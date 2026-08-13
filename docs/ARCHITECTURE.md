@@ -148,8 +148,10 @@
 | D26 | 驱动分层：接口层规范归 HiveBase，实现层独立驱动包；POC 用 virtio 验证（默认） | 治理机制按需演进 |
 | D27 | 启动链承载映射：QEMU BootROM → rustsbi-qemu（=stage0+HiveBase-M，M 态 trap+SBI）→ `boot/` crate（=HiveBase-H 进入点，0x80200000 进入 HS）。Task B 起 HiveBase-H 核心实现位于 `hivebase/` crate，boot 仅保留启动进入与交接 | PLAN 禁自写 SBI；rustsbi-qemu 即 rustsbi 官方 QEMU 平台固件，与 D4"复用基础设施"一致；自研 M 态固件不增加 POC 验证价值（默认决策，可推翻） |
 | D28 | Task B 验证配置：guest 恒等映射（GPA=HPA，hgatp Sv39x4，G 阶段翻译真实生效）+ 静态分区配额（配额=区域大小）+ HS 顺序运行循环（时间片调度归 Task C）。trap 委派：HS 自主配置面 = stvec/hedeleg；**medeleg/mideleg 归 M 态固件**（QEMU 11 实测 HS 读写 medeleg 均触发 illegal-instruction），委派覆盖由行为探针验证 | 验证"两级隔离"主线的最小必要复杂度；按需映射/超售与调度在对应演进触发条件出现时升级（默认决策，可推翻；medeleg 归属为平台实测修正） |
+| D29 | SoS 内核运行形态：`sos-kernel` 作为 hivebase 的 **VS 级 guest** 运行（G 阶段恒等映射），其用户进程为 VU 模式；内核自建 VS 级 Sv39 页表（内核页 U=0、进程页 U=1）；内核 guest 区域静态固定（0x85000000..0x87000000，32MiB，链接=装载地址，免 PIC），内核镜像由 QEMU `-device loader` 在装配期装入（POC 装配机制，Task F 包机制取代） | ARCHITECTURE §2.1 SoS 系统层=guest OS 内 VS 微内核+用户态服务，与 HiveBase-H 分层自洽（默认决策，可推翻） |
+| D30 | VS 定时器虚拟化路径：HS 转发 SBI TIME set_timer（VS ecall→HS→M，转发时清 hvip.VSTIP）；HS 使能 sstatus.SIE + **sie.STIE** 接收 M 侧委派的 STIP（rustsbi-qemu mideleg=全委派，已源码+实测确认）；HS 收到 S-timer 中断时**先应答**（sbi set_timer(MAX) 清 STIP 防重入）再置 hvip.VSTIP 经 hideleg(bit6) 注入 VS；内核（VS）须自开其虚拟 sie.STIE + SIE 才能接收 VSTIP。时间片调度在内核，HS 不感知进程 | PLAN 验证"时间片轮转可见"需要真实定时器；这是 H 扩展定时器虚拟化的标准路径（含实测修正：每因使能位 + 重入应答，默认决策可推翻） |
 
-> D20–D28 为架构师默认决策，用户可随时推翻；推翻时更新本表并调整对应任务。
+> D20–D30 为架构师默认决策，用户可随时推翻；推翻时更新本表并调整对应任务。
 
 ## 5. 未决问题
 

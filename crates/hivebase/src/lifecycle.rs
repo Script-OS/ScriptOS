@@ -122,6 +122,64 @@ pub fn create(
     Ok(handle)
 }
 
+/// C1 内核 guest 创建路径（D29）：区域固定（0x85000000..0x87000000，
+/// 分配器 init 已预留 in-use 记录），页表走池分配器，**不做镜像 memcpy**——
+/// 内核镜像由 QEMU `-device loader` 在装配期装入（链接=装载地址）。
+pub fn create_kernel_fixture(
+    name: &'static str,
+    region_start: usize,
+    region_size: usize,
+) -> Result<usize, CreateError> {
+    let (root, mid) = match alloc::pt_alloc() {
+        Ok(ok) => ok,
+        Err(_) => {
+            putstr("[hivebase] create kernel guest '");
+            putstr(name);
+            putstr("' DENIED: page-table pool exhausted — system continues\n");
+            return Err(CreateError::NoPageTable);
+        }
+    };
+    let handle = match alloc_slot() {
+        Some(h) => h,
+        None => {
+            alloc::pt_free(root);
+            putstr("[hivebase] create kernel guest '");
+            putstr(name);
+            putstr("' DENIED: guest table full — system continues\n");
+            return Err(CreateError::GuestTableFull);
+        }
+    };
+    unsafe {
+        build_identity_map(root, mid, region_start, region_size);
+        // SAFETY：handle 由 alloc_slot 返回（在界内、已置 in_use）。
+        let ctx = &mut (&mut *GUESTS.0.get())[handle].ctx;
+        *ctx = GuestContext::new();
+        ctx.handle = handle;
+        ctx.name_ptr = name.as_ptr();
+        ctx.name_len = name.len();
+        ctx.sepc = region_start;
+        ctx.vsatp = 0; // Bare：G 阶段负责翻译；VS 级页表由内核自建（D29）
+        ctx.hgatp_root = root;
+        ctx.region_start = region_start;
+        ctx.region_size = region_size;
+        // 无镜像：image_start/image_len 保持 null/0
+    }
+    putstr("[hivebase] create guest '");
+    putstr(name);
+    putstr("' (kernel fixture, ");
+    putdec(region_size >> 20);
+    putstr(" MiB) -> handle ");
+    putdec(handle);
+    putstr(": region ");
+    puthex(region_start);
+    putstr("..");
+    puthex(region_start + region_size);
+    putstr(", hgatp root ");
+    puthex(root);
+    putstr(", image loaded by QEMU -device loader (no memcpy)\n");
+    Ok(handle)
+}
+
 /// B1 fixture 创建路径：区域固定（静态 guest A/B，位于区域分配器范围之下），
 /// 页表走池分配器。仅供 B1 回归场景使用。
 pub fn create_fixture(

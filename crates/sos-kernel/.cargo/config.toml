@@ -1,0 +1,12 @@
+# sos-kernel 局部构建配置：riscv 目标 + 自有链接脚本（链接 0x85000000，
+# 与 D29「链接=装载地址、内核非 PIC」一致；在 crates/sos-kernel 下执行
+# cargo 命令才会生效，不影响 workspace 其它成员的 host 构建）。
+[build]
+target = "riscv64gc-unknown-none-elf"
+
+[target.riscv64gc-unknown-none-elf]
+rustflags = [
+    # 链接脚本路径相对 workspace 根
+    "-C", "link-arg=-Tcrates/sos-kernel/linker.ld",
+    "-C", "panic=abort",
+]

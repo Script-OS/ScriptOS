@@ -1,6 +1,6 @@
 # crates/ — Cargo workspace 代码目录
 
-Cargo workspace 已初始化（Task A，2026-08-13）：共 10 个成员 crate（`boot` + `hivebase` 已实现 + 8 个占位），
+Cargo workspace 已初始化（Task A，2026-08-13）：共 10 个成员 crate（`boot` + `hivebase` + `sos-kernel` 已实现 + 7 个占位），
 成员列表见根 `Cargo.toml`，目录与任务映射见 `../docs/PLAN.md` §1。
 
 ## 各 crate 状态
@@ -8,8 +8,9 @@ Cargo workspace 已初始化（Task A，2026-08-13）：共 10 个成员 crate�
 | crate | 状态 | 说明 |
 |---|---|---|
 | `boot` | 已实现（Task A） | HiveBase-H 进入点：rustsbi-qemu（M）→ boot（HS，链接 0x80200000）；hgatp CSR 实测验证 HS + 交接 hivebase；经真实 QEMU 启动链验证 |
-| `hivebase` | 已实现（Task B1/B2 review 通过，M1 达成） | H 扩展 hypervisor 基础（D28）：HS trap 入口/出口（stvec/hedeleg 为 HS 配置面；medeleg 为 M 级 CSR 归 rustsbi 配置，见 PLAN.md「B1 平台事实」）、guest 上下文、hgatp Sv39x4 恒等映射（GPA=HPA，叶 PTE 含 U 位）、顺序运行循环、SBI console 虚拟化（VS ecall → HS → M 转发）、崩溃隔离（A 非法指令仅 A 终止、B 继续）。B2：HPA 区域分配器（2MiB first-fit + 配额拒绝，0x84000000..0x8fe00000）、页表池分配器（8 组）、workspace 生命周期（create/destroy/restart，真实回收与重建）、G 阶段 fault 越界遏制（scause 20/21/23 显式分类）、SYSTEM 边界占位（类型级不可构造）。全部经真实 QEMU 验证（A Dead/B Done/C 越界遏制/地址复用/重启/配额拒绝/SYSTEM 拒绝，退出码 0） |
-| 其余 8 个 | 占位 | 仅空 `lib.rs`（文档注释，无任何公共 API），职责由对应任务定义（`../docs/PLAN.md` §3） |
+| `hivebase` | 已实现（Task B1/B2 review 通过，M1 达成） | H 扩展 hypervisor 基础（D28）：HS trap 入口/出口（stvec/hedeleg 为 HS 配置面；medeleg 为 M 级 CSR 归 rustsbi 配置，见 PLAN.md「B1 平台事实」）、guest 上下文、hgatp Sv39x4 恒等映射（GPA=HPA，叶 PTE 含 U 位）、顺序运行循环、SBI console 虚拟化（VS ecall → HS → M 转发）、崩溃隔离（A 非法指令仅 A 终止、B 继续）。B2：HPA 区域分配器（2MiB first-fit + 配额拒绝，0x84000000..0x8fe00000）、页表池分配器（8 组）、workspace 生命周期（create/destroy/restart，真实回收与重建）、G 阶段 fault 越界遏制（scause 20/21/23 显式分类）、SYSTEM 边界占位（类型级不可构造）。C1 扩展（D30）：TIME set_timer 与 SRST 转发、S-timer→ack→hvip.VSTIP→hideleg 注入、sie.STIE 每因使能位。全部经真实 QEMU 验证（A Dead/B Done/C 越界遏制/地址复用/重启/配额拒绝/SYSTEM 拒绝，退出码 0） |
+| `sos-kernel` | 已实现（Task C1，review 通过） | 极简微内核（D29/D30，VS 级 guest，链接 0x85000000、QEMU loader 装入）：VS 级 Sv39 页表（内核 U=0/用户 U=1）、VU 进程（PIC 映像）、trap 入口（sepc 区间区分来源）与 syscall 分发（print/yield，私有编号，C2 迁入 shared/）、真实 VS 定时器时间片轮转（SBI set_timer → HS 注入 VSTI → 内核调度）。经真实 QEMU 验证：satp Sv39 启用、6 时间片 P1/P2 交替输出、SRST shutdown 退出码 0 |
+| 其余 7 个 | 占位 | 仅空 `lib.rs`（文档注释，无任何公共 API），职责由对应任务定义（`../docs/PLAN.md` §3） |
 
 - 各 crate 职责与验证标准：见 `../docs/PLAN.md` §3
 - 共享契约（syscall ABI、错误语义）owner：`sos-kernel`（`shared/` crate，Task C）

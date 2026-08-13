@@ -1,16 +1,18 @@
 #!/bin/sh
-# ScriptOS 启动链运行脚本（真实 QEMU 验证，Task A + B1 + B2）。
+# ScriptOS 启动链运行脚本（真实 QEMU 验证，Task A + B1 + B2 + C1）。
 #
-# 启动链（ARCHITECTURE.md D27/D28）：
+# 启动链（ARCHITECTURE.md D27/D28/D29/D30）：
 #   QEMU BootROM → rustsbi-qemu（M 态 trap + SBI）→ boot（HS，链接 0x80200000）
-# boot 实测读取 hgatp（HS 独有 CSR）打印 HS 确认，交接给 hivebase（Task B1/B2）：
-# HS 配置 trap 委派 → B1 回归（A 非法指令隔离终止、B 完整运行）→ B2 场景
-# （C 越界遏制、destroy/reuse、restart、配额拒绝、SYSTEM 拒绝）→
-# B2 OK → SBI Shutdown。
+# boot 实测 hgatp 打印 HS 确认，交接 hivebase（Task B1/B2/C1）：B1 回归
+# （A 非法指令隔离终止、B 完整运行）→ B2 场景（C 越界遏制、destroy/reuse、
+# restart、配额拒绝、SYSTEM 拒绝）→ 内核 guest（sos-kernel，镜像由
+# -device loader 装入 0x85000000）→ VS 定时器时间片轮转（P1/P2 交替输出）
+# → 内核 SRST shutdown。
 #
-# 用法：./run.sh（可从任意目录调用）
+# 用法：./run.sh（可从任意目录调用；需先分别构建 boot 与 sos-kernel）
 # 成功判定：QEMU 退出码为 0、日志含 "HS mode CONFIRMED"（Task A）、
-# "guest A = Dead, guest B = Done"（B1 回归）与 "[hivebase] B2 OK:"（Task B2）。
+# "guest A = Dead, guest B = Done"（B1 回归）、"[hivebase] B2 OK:"（Task B2）
+# 与 "[sos-kernel] C1 done"（Task C1）。
 # 日志：完整 QEMU 输出写入 target/boot.log，结束时统一打印（保证失败路径也不丢日志）。
 set -u
 cd "$(dirname "$0")"
@@ -64,7 +66,9 @@ qemu-system-riscv64 \
     -m 256M \
     -nographic \
     -bios "$FW" \
-    -kernel "$ELF" > "$LOG" 2>&1 &
+    -kernel "$ELF" \
+    -device loader,file=../../target/riscv64gc-unknown-none-elf/release/sos-kernel,addr=0x85000000 \
+    > "$LOG" 2>&1 &
 QEMU_PID=$!
 
 # 兜底超时 60s：正常路径 boot 经 SBI shutdown 数秒内退出；若 QEMU 挂死，
@@ -104,7 +108,13 @@ if ! grep -qF "[hivebase] B2 OK:" "$LOG"; then
     echo "完整日志: $LOG" >&2
     exit 1
 fi
+if ! grep -qF "[sos-kernel] C1 done" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 '[sos-kernel] C1 done'，Task C1（VS 定时器时间片轮转）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
 
 echo ""
-echo "OK: 真实启动链验证通过（rustsbi 引导 + HS 确认 + B1 崩溃隔离 + B2 quota/lifecycle/isolation + SBI shutdown，QEMU 退出码 0）"
+echo "OK: 真实启动链验证通过（rustsbi 引导 + HS 确认 + B1 隔离 + B2 quota/lifecycle + C1 VS 定时器轮转 + SBI shutdown，QEMU 退出码 0）"
 exit 0

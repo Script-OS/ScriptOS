@@ -92,6 +92,12 @@ _hs_trap_entry:
     ld      s11, 0x078(t1)
     ld      t2, 0x080(t1)
     csrw    sstatus, t2
+    # handler 运行期间清 SIE：host frame 保存的 sstatus 是 SIE=1 状态，
+    # 若保持会使 STIP 等中断在 handler 内嵌套交付（sscratch 此时是 guest t0
+    # 暂存，嵌套 trap 会破坏上下文）。resume 路径 sret 前会重新置
+    # SPIE/SIE（SIE 由 sret 从 SPIE 恢复）。
+    li      t2, 0x2
+    csrc    sstatus, t2
 
     # Rust trap 分类：a0=ctx, a1=scause, a2=sepc, a3=stval, a4=htval
     mv      a0, t0
@@ -120,8 +126,9 @@ resume_guest:
     ld      t0, 0(t0)
     li      t1, 0x180           # hstatus.SPV(bit7) | hstatus.SPVP(bit8)
     csrw    hstatus, t1
-    li      t1, 0x100           # sstatus.SPP(bit8) = 1 → sret 进 VS（而非 VU）
-    csrs    sstatus, t1
+    li      t1, 0x122           # sstatus：SPP(bit8)=1 进 VS、SPIE(bit5)=1、
+    csrs    sstatus, t1         # SIE(bit2)=1 —— sret 后 SIE←SPIE=1，
+                                # HS 在 guest 运行期间可收 STIP（D30）
     # 先用 t1 恢复控制寄存器（t1 = guest x6 尚未加载）
     ld      t1, 0x100(t0)
     csrw    sepc, t1
@@ -208,8 +215,8 @@ _enter_guest:
     mv      t0, a0
     li      t1, 0x180           # hstatus.SPV | hstatus.SPVP
     csrw    hstatus, t1
-    li      t1, 0x100           # sstatus.SPP=1 → sret 进 VS（而非 VU）
-    csrs    sstatus, t1
+    li      t1, 0x122           # sstatus：SPP=1 进 VS、SPIE/SIE=1
+    csrs    sstatus, t1         # （sret 后 HS SIE←SPIE=1，可收 STIP）
     ld      t1, 0x100(t0)
     csrw    sepc, t1
     ld      t1, 0x108(t0)

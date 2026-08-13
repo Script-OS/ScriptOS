@@ -1,0 +1,93 @@
+//! `sos-kernel` —— SoS 极简微内核（VS 模式 guest，Task C1）。
+//!
+//! 运行形态（`docs/ARCHITECTURE.md` D29）：本内核是 hivebase 的 VS 级 guest
+//! （G 阶段恒等映射，区域 0x85000000..0x87000000，镜像由 QEMU `-device loader`
+//! 装配期装入）；用户进程为 VU 模式；内核自建 VS 级 Sv39 页表（内核页 U=0、
+//! 进程页 U=1）。
+//!
+//! 时间片（D30）：SBI TIME set_timer（ecall → HS 转发 M）→ M 定时器 →
+//! STIP → HS 注入 hvip.VSTIP → hideleg(bit6) → 内核 VS 定时器中断 → 轮转。
+//!
+//! C1 范围：特权组件仅四样（IPC/调度/分页/中断）的最小面 —— 固定 2 进程、
+//! Sv39 页表、VU trap 入口 + syscall 分发（print/yield，私有编号，C2 迁入
+//! shared/）、真实定时器时间片轮转。IPC 归 C2。
+//!
+//! 不实现：IPC（C2）、文件/网络/驱动（一律用户态，非内核职责）、
+//! 行为审计（D22，Task D）。
+
+#![no_std]
+#![no_main]
+
+use core::arch::global_asm;
+use core::panic::PanicInfo;
+
+mod console;
+mod csr;
+mod mmu;
+mod proc;
+mod trap;
+
+use console::{halt, putdec, puthex, putstr};
+
+global_asm!(include_str!("entry.S"));
+global_asm!(include_str!("p1.S"));
+global_asm!(include_str!("p2.S"));
+
+// 进程映像（PIC 汇编嵌入内核镜像，内核复制到用户地址空间）
+extern "C" {
+    static p1_start: u8;
+    static p1_end: u8;
+    static p2_start: u8;
+    static p2_end: u8;
+}
+
+/// 内核入口（VS 模式，hivebase sret 进入；镜像已由 QEMU loader 装入）。
+#[no_mangle]
+pub extern "C" fn rust_main(_hartid: usize, _opaque: usize) -> ! {
+    putstr("[sos-kernel] boot: VS-mode kernel @ 0x85000000 (D29), building Sv39 page tables\n");
+
+    // 先复制进程映像到用户 HPA（此时 satp 尚未启用、内核处于 Bare 直写阶段；
+    // 启用页表后用户页 U=1，内核无 SUM 权限写用户页会 store page fault）。
+    unsafe {
+        copy_image(mmu::P1_HPA, &raw const p1_start, &raw const p1_end);
+        copy_image(mmu::P2_HPA, &raw const p2_start, &raw const p2_end);
+    }
+    putstr("[sos-kernel] process images copied: P1 -> ");
+    puthex(mmu::P1_HPA);
+    putstr(" (VA ");
+    puthex(mmu::P1_VBASE);
+    putstr("), P2 -> ");
+    puthex(mmu::P2_HPA);
+    putstr(" (VA ");
+    puthex(mmu::P2_VBASE);
+    putstr(")\n");
+
+    mmu::init();
+    putstr("[sos-kernel] satp = ");
+    puthex(csr::read_satp());
+    putstr(" (Sv39 active: kernel U=0, user U=1)\n");
+
+    trap::start_scheduler(); // 不返回（进程轮转至 SRST shutdown）
+}
+
+unsafe fn copy_image(dst: usize, start: *const u8, end: *const u8) {
+    let len = end as usize - start as usize;
+    let dst = dst as *mut u8;
+    for i in 0..len {
+        *dst.add(i) = *start.add(i);
+    }
+}
+
+#[panic_handler]
+fn panic(info: &PanicInfo) -> ! {
+    putstr("[sos-kernel] PANIC: ");
+    if let Some(location) = info.location() {
+        putstr(location.file());
+        putstr(":");
+        putdec(location.line() as usize);
+    } else {
+        putstr("unknown location");
+    }
+    putstr(" — halting\n");
+    halt();
+}

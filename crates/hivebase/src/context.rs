@@ -110,6 +110,12 @@ pub const GUEST_A_SIZE: usize = 0x0100_0000; // 16 MiB
 pub const GUEST_B_START: usize = 0x8300_0000;
 pub const GUEST_B_SIZE: usize = 0x0100_0000; // 16 MiB
 
+/// 内核 guest（sos-kernel）区域（D29）：静态固定 0x85000000..0x87000000
+/// （32MiB，链接=装载地址，内核非 PIC）；镜像由 QEMU `-device loader` 装配期
+/// 装入（POC 装配机制，Task F 包机制取代），hivebase 创建时不做 memcpy。
+pub const KERNEL_GUEST_START: usize = 0x8500_0000;
+pub const KERNEL_GUEST_SIZE: usize = 0x0200_0000; // 32 MiB
+
 // 注：B1 静态页表地址（GUEST_A_ROOT=0x81000000 等）已被 alloc.rs 的池布局取代
 // （组 i 基址 = 池起点 + i*0x8000，组 0/1 几何位置与 B1 一致），其 16KiB 对齐
 // 与容量正确性由 alloc.rs 的 const 断言承担，此处不再重复常量。
@@ -119,6 +125,10 @@ const _: () = {
     assert!(HS_RESERVED_START < HS_RESERVED_END);
     assert!(HS_RESERVED_END == PAGE_TABLE_POOL_START); // 页表池紧接 HS 保留区
     assert!(GUEST_A_START + GUEST_A_SIZE == GUEST_B_START); // 区域紧邻
+    // B 区结束 = 分配器起点（alloc.rs REGION_ALLOC_BASE）；
+    // 分配器首块（B2 的 C/D 区）16MiB，其后才是内核 guest 区。
+    assert!(GUEST_B_START + GUEST_B_SIZE == 0x8400_0000);
+    assert!(KERNEL_GUEST_START == 0x8400_0000 + 16 * 1024 * 1024);
 };
 
 /// 当前 guest 上下文指针（`hs_entry.S` 按符号读写；Rust 侧冗余写入使其成为链接根符号）。

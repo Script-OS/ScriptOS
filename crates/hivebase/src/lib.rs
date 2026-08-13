@@ -27,7 +27,7 @@ mod trap;
 use console::{halt, putdec, puthex, putstr};
 use context::{
     GUEST_A_SIZE, GUEST_A_START, GUEST_B_SIZE, GUEST_B_START, HS_RESERVED_END, HS_RESERVED_START,
-    PAGE_TABLE_POOL_SIZE,
+    KERNEL_GUEST_SIZE, KERNEL_GUEST_START, PAGE_TABLE_POOL_SIZE,
 };
 use mmu::hgatp_value;
 
@@ -152,7 +152,7 @@ unsafe fn scenario() {
     }
     putstr("[hivebase] SYSTEM boundary: no runtime entry path exists (type-level gate)\n");
 
-    // ---- 7. 汇总 + B2 OK + shutdown ----
+    // ---- 7. 汇总 + B2 OK ----
     let a_state = lifecycle::ctx(ha).expect("ctx A").state;
     let b_state = lifecycle::ctx(hb).expect("ctx B").state;
     putstr("[hivebase] summary: guest A = ");
@@ -160,7 +160,14 @@ unsafe fn scenario() {
     putstr(", guest B = ");
     putstr(state_str(b_state));
     putstr("\n[hivebase] B2 OK: quota + lifecycle + isolation verified (destroy-reuse, restart, quota-deny, SYSTEM-deny)\n");
-    putstr("[hivebase] shutting down via SBI system_reset(Shutdown)\n");
+
+    // ---- 8. C1 内核 guest（sos-kernel，D29/D30）----
+    // 内核镜像已由 QEMU -device loader 装入 0x85000000；hivebase 只建 G 阶段
+    // 恒等映射并进入 VS。定时器虚拟化（set_timer 转发 + VSTIP 注入）见 trap.rs。
+    let hk = lifecycle::create_kernel_fixture("kernel", KERNEL_GUEST_START, KERNEL_GUEST_SIZE)
+        .expect("kernel guest must be created");
+    run_by_handle(hk); // 内核运行至 SBI SRST shutdown（正常不返回）
+    putstr("[hivebase] kernel guest terminated unexpectedly — shutting down\n");
     let ret = sbi_rt::system_reset(sbi_rt::Shutdown, sbi_rt::NoReason);
     putstr("[hivebase] ERROR: SBI shutdown returned unexpectedly (error = ");
     putdec(ret.error as usize);
