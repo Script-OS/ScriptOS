@@ -8,7 +8,7 @@ Cargo workspace 已初始化（Task A，2026-08-13）：共 10 个成员 crate�
 | crate | 状态 | 说明 |
 |---|---|---|
 | `boot` | 已实现（Task A） | HiveBase-H 进入点：rustsbi-qemu（M）→ boot（HS，链接 0x80200000）；hgatp CSR 实测验证 HS + 交接 hivebase；经真实 QEMU 启动链验证 |
-| `hivebase` | 已实现（Task B1，review 通过） | H 扩展 hypervisor 基础（D28）：HS trap 入口/出口（stvec/hedeleg 为 HS 配置面；medeleg 为 M 级 CSR 归 rustsbi 配置，见 PLAN.md「B1 平台事实」）、guest 上下文、hgatp Sv39x4 恒等映射（GPA=HPA，叶 PTE 含 U 位）、顺序运行循环、SBI console 虚拟化（VS ecall → HS → M 转发）、崩溃隔离（A 非法指令仅 A 终止、B 继续）；经真实 QEMU 验证（A Dead/B Done，退出码 0） |
+| `hivebase` | 已实现（Task B1/B2 review 通过，M1 达成） | H 扩展 hypervisor 基础（D28）：HS trap 入口/出口（stvec/hedeleg 为 HS 配置面；medeleg 为 M 级 CSR 归 rustsbi 配置，见 PLAN.md「B1 平台事实」）、guest 上下文、hgatp Sv39x4 恒等映射（GPA=HPA，叶 PTE 含 U 位）、顺序运行循环、SBI console 虚拟化（VS ecall → HS → M 转发）、崩溃隔离（A 非法指令仅 A 终止、B 继续）。B2：HPA 区域分配器（2MiB first-fit + 配额拒绝，0x84000000..0x8fe00000）、页表池分配器（8 组）、workspace 生命周期（create/destroy/restart，真实回收与重建）、G 阶段 fault 越界遏制（scause 20/21/23 显式分类）、SYSTEM 边界占位（类型级不可构造）。全部经真实 QEMU 验证（A Dead/B Done/C 越界遏制/地址复用/重启/配额拒绝/SYSTEM 拒绝，退出码 0） |
 | 其余 8 个 | 占位 | 仅空 `lib.rs`（文档注释，无任何公共 API），职责由对应任务定义（`../docs/PLAN.md` §3） |
 
 - 各 crate 职责与验证标准：见 `../docs/PLAN.md` §3
@@ -16,7 +16,7 @@ Cargo workspace 已初始化（Task A，2026-08-13）：共 10 个成员 crate�
 - boot 局部配置 riscv 目标（`boot/.cargo/config.toml`）；workspace 级不强制 target，
   其余 crate 保持 host 构建能力（如 lore-store 的 E1）
 
-## boot 构建与运行（Task A + B1 验证复现）
+## boot 构建与运行（Task A + B1 + B2 验证复现）
 
 ```sh
 cd crates/boot
@@ -24,7 +24,8 @@ cd crates/boot
 RUSTC="$(rustup which rustc --toolchain stable 2>/dev/null)" \
   "$(rustup which cargo --toolchain stable 2>/dev/null)" build --release
 ./run.sh        # 真实 QEMU 启动链；成功要求 QEMU 退出码 0 + 日志含
-                # "HS mode CONFIRMED"（Task A）与 "guest A = Dead, guest B = Done"（Task B1）
+                # "HS mode CONFIRMED"（Task A）、"guest A = Dead, guest B = Done"（B1 回归）
+                # 与 "[hivebase] B2 OK:"（Task B2 quota/lifecycle/isolation）
 ```
 
 说明：

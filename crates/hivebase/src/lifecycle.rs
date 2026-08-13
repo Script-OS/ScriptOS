@@ -1,0 +1,317 @@
+//! workspace 生命周期原语（Task B2：create/destroy/restart）。
+//!
+//! guest 表为固定容量数组（8 槽，与页表池组数一致）：句柄 = 槽下标。
+//! B1 的静态 guest A/B 经 `create_fixture` 路径创建（区域固定 0x82000000/0x83000000、
+//! 位于区域分配器范围之下，页表走池分配器 first-fit 恰好取到组 0/1 —— 与 B1
+//! 页表地址一致，日志不回归）。
+//!
+//! 约束（B2）：destroy 只用于已终止（Dead/Done）的 guest，不支持抢占运行中的
+//! guest（无调度，Task C）；restart 重置上下文并重新载入镜像（真实重建）。
+//!
+//! 并发说明：B2 单 hart 顺序执行、无中断路由，guest 表访问都是同一执行流内的
+//! 顺序访问，无数据竞争。可变全局用 `UnsafeCell` 包装类型承载（`static` 要求
+//! `Sync`，而 `UnsafeCell` 本身 `!Sync`，故以非 pub 包装类型 + `unsafe impl Sync`
+//! 恢复，SAFETY 论证见 `Guests` 定义处），所有访问经 `unsafe { &*X.0.get() }`，
+//! SAFETY 依据 = 单 hart 顺序模型。
+
+use core::cell::UnsafeCell;
+
+use crate::alloc::{self, AllocError, REGION_ALLOC_BASE};
+use crate::console::{putdec, puthex, putstr};
+use crate::context::{GuestContext, GuestState};
+use crate::mmu::build_identity_map;
+
+/// guest 表容量（句柄空间上限）。
+pub const MAX_GUESTS: usize = 8;
+
+#[derive(Clone, Copy)]
+struct GuestSlot {
+    in_use: bool,
+    ctx: GuestContext,
+}
+
+/// 单 hart 固件全局：B2 无多线程、无中断路由（mideleg 未配置），
+/// 所有访问都在同一顺序执行流中，不存在并发访问路径；
+/// `UnsafeCell` 仅承载内部可变性（`UnsafeCell` 本身 `!Sync`，本包装
+/// 以 SAFETY 论证恢复 `Sync` 以满足 `static` 的类型约束）。
+struct Guests(UnsafeCell<[GuestSlot; MAX_GUESTS]>);
+/// SAFETY：`Guests` 非 pub（仅本 crate 内使用）；本 crate 运行于单 hart
+/// 顺序执行模型（无线程、无中断路由），所有访问点（unsafe 块）都在同一
+/// 执行流内顺序发生，不存在跨执行流共享或数据竞争。
+unsafe impl Sync for Guests {}
+
+static GUESTS: Guests = Guests(UnsafeCell::new([GuestSlot {
+    in_use: false,
+    ctx: GuestContext::new(),
+}; MAX_GUESTS]));
+
+/// 创建失败（结构化拒绝；诊断已在 create 内部打印）。
+#[derive(Debug, PartialEq, Eq)]
+pub enum CreateError {
+    NoRegion,
+    NoPageTable,
+    GuestTableFull,
+}
+
+/// 生命周期操作失败（防御性：句柄越界/未在用）。
+#[derive(Debug, PartialEq, Eq)]
+pub struct BadHandle;
+
+/// 创建 guest：从区域分配器取 2MiB 对齐区域 + 从页表池取一组页表，
+/// 构建 G 阶段恒等映射并把镜像复制进区域。任一资源耗尽 → 打印诊断并返回
+/// 结构化错误（已分配资源回滚），系统继续运行。
+pub fn create(
+    name: &'static str,
+    size: usize,
+    image_start: *const u8,
+    image_end: *const u8,
+) -> Result<usize, CreateError> {
+    let (region_start, region_size) = match alloc::region_alloc(size) {
+        Ok(ok) => ok,
+        Err(AllocError::OutOfRegion) => {
+            putstr("[hivebase] create guest '");
+            putstr(name);
+            putstr("': ");
+            putdec(size >> 20);
+            putstr(" MiB DENIED: region allocator exhausted (free ");
+            putdec(alloc::region_free_total() >> 20);
+            putstr(" MiB) — system continues\n");
+            return Err(CreateError::NoRegion);
+        }
+        Err(AllocError::OutOfPageTables) => {
+            return Err(CreateError::NoPageTable);
+        }
+    };
+    let (root, mid) = match alloc::pt_alloc() {
+        Ok(ok) => ok,
+        Err(_) => {
+            alloc::region_free(region_start, region_size);
+            putstr("[hivebase] create guest '");
+            putstr(name);
+            putstr("' DENIED: page-table pool exhausted — system continues\n");
+            return Err(CreateError::NoPageTable);
+        }
+    };
+    let handle = match alloc_slot() {
+        Some(h) => h,
+        None => {
+            alloc::region_free(region_start, region_size);
+            alloc::pt_free(root);
+            putstr("[hivebase] create guest '");
+            putstr(name);
+            putstr("' DENIED: guest table full — system continues\n");
+            return Err(CreateError::GuestTableFull);
+        }
+    };
+    unsafe {
+        init_guest_slot(handle, name, region_start, region_size, root, mid, image_start, image_end);
+    }
+    putstr("[hivebase] create guest '");
+    putstr(name);
+    putstr("' (");
+    putdec(region_size >> 20);
+    putstr(" MiB) -> handle ");
+    putdec(handle);
+    putstr(": region ");
+    puthex(region_start);
+    putstr("..");
+    puthex(region_start + region_size);
+    putstr(", hgatp root ");
+    puthex(root);
+    putstr("\n");
+    Ok(handle)
+}
+
+/// B1 fixture 创建路径：区域固定（静态 guest A/B，位于区域分配器范围之下），
+/// 页表走池分配器。仅供 B1 回归场景使用。
+pub fn create_fixture(
+    name: &'static str,
+    region_start: usize,
+    region_size: usize,
+    image_start: *const u8,
+    image_end: *const u8,
+) -> Result<usize, CreateError> {
+    let (root, mid) = match alloc::pt_alloc() {
+        Ok(ok) => ok,
+        Err(_) => {
+            putstr("[hivebase] create fixture '");
+            putstr(name);
+            putstr("' DENIED: page-table pool exhausted — system continues\n");
+            return Err(CreateError::NoPageTable);
+        }
+    };
+    let handle = match alloc_slot() {
+        Some(h) => h,
+        None => {
+            alloc::pt_free(root);
+            putstr("[hivebase] create fixture '");
+            putstr(name);
+            putstr("' DENIED: guest table full — system continues\n");
+            return Err(CreateError::GuestTableFull);
+        }
+    };
+    unsafe {
+        init_guest_slot(handle, name, region_start, region_size, root, mid, image_start, image_end);
+    }
+    putstr("[hivebase] create guest '");
+    putstr(name);
+    putstr("' (fixture, ");
+    putdec(region_size >> 20);
+    putstr(" MiB) -> handle ");
+    putdec(handle);
+    putstr(": region ");
+    puthex(region_start);
+    putstr("..");
+    puthex(region_start + region_size);
+    putstr(", hgatp root ");
+    puthex(root);
+    putstr("\n");
+    Ok(handle)
+}
+
+/// 销毁 guest：真实回收区域（在分配器范围内的）与页表组，槽位释放可复用。
+/// 仅允许销毁已终止（Dead/Done）的 guest（B2 无抢占，Task C 才支持运行中销毁）。
+pub fn destroy(handle: usize) -> Result<(), BadHandle> {
+    // SAFETY：单 hart 顺序执行（模块头注释）。
+    unsafe {
+        let slot = get_slot_mut(handle).ok_or(BadHandle)?;
+        if slot.ctx.state == GuestState::Running {
+            // 防御性拒绝：B2 不允许销毁运行中的 guest。
+            return Err(BadHandle);
+        }
+        let region_start = slot.ctx.region_start;
+        let region_size = slot.ctx.region_size;
+        let root = slot.ctx.hgatp_root;
+        let name = slot.ctx.name_str();
+        // fixture 静态区域（< 分配器起点）不属于分配器，跳过区域回收。
+        let region_reclaimed =
+            region_start >= REGION_ALLOC_BASE && alloc::region_free(region_start, region_size);
+        let pt_reclaimed = alloc::pt_free(root);
+        slot.in_use = false;
+        putstr("[hivebase] destroy guest '");
+        putstr(name);
+        putstr("': region ");
+        puthex(region_start);
+        if region_reclaimed {
+            putstr(" + page tables reclaimed (reusable)\n");
+        } else {
+            putstr(" (fixture, outside allocator range) + page tables reclaimed\n");
+        }
+        debug_assert!(pt_reclaimed);
+        let _ = pt_reclaimed;
+        Ok(())
+    }
+}
+
+/// 重启 guest：重置上下文（寄存器/状态归 Running）并重新载入镜像（真实重建）。
+pub fn restart(handle: usize) -> Result<(), BadHandle> {
+    // SAFETY：单 hart 顺序执行（模块头注释）。
+    unsafe {
+        let slot = get_slot_mut(handle).ok_or(BadHandle)?;
+        let ctx = &mut slot.ctx;
+        let name = ctx.name_str();
+        let region_start = ctx.region_start;
+        let region_size = ctx.region_size;
+        let root = ctx.hgatp_root;
+        let image_start = ctx.image_start;
+        let image_len = ctx.image_len;
+        *ctx = GuestContext::new();
+        ctx.handle = handle;
+        ctx.name_ptr = name.as_ptr();
+        ctx.name_len = name.len();
+        ctx.sepc = region_start;
+        ctx.vsatp = 0; // Bare：VS 级不分页（B2 不变）
+        ctx.region_start = region_start;
+        ctx.region_size = region_size;
+        ctx.hgatp_root = root;
+        ctx.image_start = image_start;
+        ctx.image_len = image_len;
+        for i in 0..image_len {
+            *((region_start as *mut u8).add(i)) = *image_start.add(i);
+        }
+        putstr("[hivebase] restart guest '");
+        putstr(name);
+        putstr("': context reset + image reloaded (");
+        putdec(image_len);
+        putstr(" bytes)\n");
+        Ok(())
+    }
+}
+
+/// 按句柄读 guest 上下文（Copy，供场景打印/汇总）。
+pub fn ctx(handle: usize) -> Option<GuestContext> {
+    get_slot(handle).map(|s| s.ctx)
+}
+
+/// 按句柄取可变上下文（供 run_guest 使用）。
+///
+/// SAFETY：调用方保证同一时刻只有一个 guest 在运行循环中借用；
+/// 单 hart 顺序模型下天然成立。
+pub unsafe fn ctx_mut(handle: usize) -> Option<&'static mut GuestContext> {
+    get_slot_mut(handle).map(|s| &mut s.ctx)
+}
+
+fn alloc_slot() -> Option<usize> {
+    // SAFETY：单 hart 顺序执行。
+    unsafe {
+        for (i, s) in (&mut *GUESTS.0.get()).iter_mut().enumerate() {
+            if !s.in_use {
+                s.in_use = true;
+                return Some(i);
+            }
+        }
+    }
+    None
+}
+
+fn get_slot(handle: usize) -> Option<&'static GuestSlot> {
+    // SAFETY：单 hart 顺序执行。
+    unsafe {
+        if handle < MAX_GUESTS && (&*GUESTS.0.get())[handle].in_use {
+            Some(&(&*GUESTS.0.get())[handle])
+        } else {
+            None
+        }
+    }
+}
+
+unsafe fn get_slot_mut(handle: usize) -> Option<&'static mut GuestSlot> {
+    // SAFETY：单 hart 顺序执行；调用方保证无重叠借用。
+    if handle < MAX_GUESTS && (&*GUESTS.0.get())[handle].in_use {
+        Some(&mut (&mut *GUESTS.0.get())[handle])
+    } else {
+        None
+    }
+}
+
+/// 初始化一个 guest 槽：构建 G 阶段恒等映射 + 复制镜像 + 初始上下文。
+unsafe fn init_guest_slot(
+    handle: usize,
+    name: &'static str,
+    region_start: usize,
+    region_size: usize,
+    root: usize,
+    mid: usize,
+    image_start: *const u8,
+    image_end: *const u8,
+) {
+    build_identity_map(root, mid, region_start, region_size);
+    let image_len = image_end as usize - image_start as usize;
+    let dst = region_start as *mut u8;
+    for i in 0..image_len {
+        *dst.add(i) = *image_start.add(i);
+    }
+    // SAFETY：handle 由 alloc_slot 返回（在界内、已置 in_use）。
+    let ctx = &mut (&mut *GUESTS.0.get())[handle].ctx;
+    *ctx = GuestContext::new();
+    ctx.handle = handle;
+    ctx.name_ptr = name.as_ptr();
+    ctx.name_len = name.len();
+    ctx.sepc = region_start;
+    ctx.vsatp = 0; // Bare：VS 级不分页（B2 不变）
+    ctx.hgatp_root = root;
+    ctx.region_start = region_start;
+    ctx.region_size = region_size;
+    ctx.image_start = image_start;
+    ctx.image_len = image_len;
+}

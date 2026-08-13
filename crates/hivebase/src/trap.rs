@@ -12,10 +12,12 @@
 //! - 不得委派 ecall from HS(9)：HS 自身 SBI 调用（console 转发、shutdown）直达
 //!   M 态 rustsbi；本任务不写 mideleg，无中断路由（时间片/定时器归 Task C）。
 //! - hedeleg 保持 0（默认）：不把 trap 继续委派到 VS。
+//! - B2 越界遏制：scause=20/21/23（guest-page fault）显式分类为「访问未映射
+//!   GPA」→ 仅该 guest 被终止（Dead），其余 guest 继续（见 hs_trap_handle）。
 //!
 //! 上下文切换契约见 `hs_entry.S` 头部注释（host frame / sscratch 约定）。
 
-use crate::console::{halt, putchar, puthex, putstr};
+use crate::console::{halt, putchar, putdec, puthex, putstr};
 use crate::context::{GuestContext, GuestState, CURRENT_GUEST};
 use crate::csr;
 use crate::mmu::hgatp_value;
@@ -84,13 +86,43 @@ extern "C" fn hs_trap_handle(
         2 => {
             // 非法指令：B1 崩溃隔离探针路径（VS→HS trap 必须落入本 handler，
             // 若落入 M 态 rustsbi 则探针失败 —— Reject Condition）。
-            putstr("[hivebase] guest trap: scause=2 (illegal instruction), sepc=");
+            putstr("[hivebase] guest ");
+            putstr(g.name_str());
+            putstr(" trap: scause=2 (illegal instruction), sepc=");
             puthex(sepc);
             putstr(", stval=");
             puthex(stval);
             putstr(", htval=");
             puthex(htval);
             putstr("\n[hivebase] VS->HS trap path CONFIRMED (handled in HS, not M)\n");
+            g.state = GuestState::Dead;
+            1
+        }
+        20 | 21 | 23 => {
+            // guest-page fault：B2 越界遏制路径（G 阶段翻译失败 = 访问未映射 GPA）。
+            // 显式区分指令(20)/load(21)/store(23)，stval = guest VA（satp=Bare 时即 GPA），
+            // htval = faulting GPA >> 2。
+            putstr("[hivebase] guest ");
+            putstr(g.name_str());
+            putstr(" trap: scause=");
+            putdec(scause);
+            putstr(" (guest-page fault: ");
+            putstr(match scause {
+                20 => "instruction fetch",
+                21 => "load",
+                _ => "store/AMO",
+            });
+            putstr("), sepc=");
+            puthex(sepc);
+            putstr(", stval(GVA)=");
+            puthex(stval);
+            putstr(", htval(GPA>>2)=");
+            puthex(htval);
+            putstr(" (GPA ");
+            puthex(htval << 2);
+            putstr(")\n[hivebase] out-of-bounds GPA access contained: terminating guest ");
+            putstr(g.name_str());
+            putstr(" (state = Dead)\n");
             g.state = GuestState::Dead;
             1
         }
@@ -103,12 +135,16 @@ extern "C" fn hs_trap_handle(
                     0
                 }
                 ECALL_YIELD_DONE => {
-                    putstr("[hivebase] guest yield-done (B1 private ecall 0x5941): state = Done\n");
+                    putstr("[hivebase] guest ");
+                    putstr(g.name_str());
+                    putstr(" yield-done (B1 private ecall 0x5941): state = Done\n");
                     g.state = GuestState::Done;
                     1
                 }
                 other => {
-                    putstr("[hivebase] guest unknown ecall: a7=");
+                    putstr("[hivebase] guest ");
+                    putstr(g.name_str());
+                    putstr(" unknown ecall: a7=");
                     puthex(other);
                     putstr(" — terminating guest (state = Dead)\n");
                     g.state = GuestState::Dead;
@@ -117,7 +153,9 @@ extern "C" fn hs_trap_handle(
             }
         }
         other => {
-            putstr("[hivebase] guest trap: scause=");
+            putstr("[hivebase] guest ");
+            putstr(g.name_str());
+            putstr(" trap: scause=");
             puthex(other);
             putstr(", sepc=");
             puthex(sepc);

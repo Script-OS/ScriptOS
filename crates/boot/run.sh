@@ -1,15 +1,16 @@
 #!/bin/sh
-# ScriptOS 启动链运行脚本（真实 QEMU 验证，Task A + B1）。
+# ScriptOS 启动链运行脚本（真实 QEMU 验证，Task A + B1 + B2）。
 #
 # 启动链（ARCHITECTURE.md D27/D28）：
 #   QEMU BootROM → rustsbi-qemu（M 态 trap + SBI）→ boot（HS，链接 0x80200000）
-# boot 实测读取 hgatp（HS 独有 CSR）打印 HS 确认，交接给 hivebase（Task B1）：
-# HS 配置 trap 委派 → 创建 guest A/B（hgatp Sv39x4 恒等映射）→ 顺序运行
-# （A 非法指令被隔离终止，B 完整运行至 yield-done）→ 汇总 → SBI Shutdown。
+# boot 实测读取 hgatp（HS 独有 CSR）打印 HS 确认，交接给 hivebase（Task B1/B2）：
+# HS 配置 trap 委派 → B1 回归（A 非法指令隔离终止、B 完整运行）→ B2 场景
+# （C 越界遏制、destroy/reuse、restart、配额拒绝、SYSTEM 拒绝）→
+# B2 OK → SBI Shutdown。
 #
 # 用法：./run.sh（可从任意目录调用）
-# 成功判定：QEMU 退出码为 0、日志含 "HS mode CONFIRMED"（Task A）且含
-# "guest A = Dead, guest B = Done"（Task B1 崩溃隔离）。
+# 成功判定：QEMU 退出码为 0、日志含 "HS mode CONFIRMED"（Task A）、
+# "guest A = Dead, guest B = Done"（B1 回归）与 "[hivebase] B2 OK:"（Task B2）。
 # 日志：完整 QEMU 输出写入 target/boot.log，结束时统一打印（保证失败路径也不丢日志）。
 set -u
 cd "$(dirname "$0")"
@@ -97,7 +98,13 @@ if ! grep -q "guest A = Dead, guest B = Done" "$LOG"; then
     echo "完整日志: $LOG" >&2
     exit 1
 fi
+if ! grep -qF "[hivebase] B2 OK:" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 '[hivebase] B2 OK:'，Task B2（配额/生命周期/隔离）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
 
 echo ""
-echo "OK: 真实启动链验证通过（rustsbi 引导 + HS 确认 + B1 guest 崩溃隔离 + SBI shutdown，QEMU 退出码 0）"
+echo "OK: 真实启动链验证通过（rustsbi 引导 + HS 确认 + B1 崩溃隔离 + B2 quota/lifecycle/isolation + SBI shutdown，QEMU 退出码 0）"
 exit 0
