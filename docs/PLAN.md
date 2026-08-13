@@ -62,10 +62,11 @@ D 后并行：{F, G, I}
 - **禁止**：越过 M 层直接实现 HS 功能
 
 ### Task B：HiveBase-H
-- **状态**：实现中（2026-08-13 启动；拆分为 B1 → B2 逐步推进，见下）
+- **状态**：实现中（2026-08-13 启动；B1 完成（review 通过 2026-08-13）；B2 待 B1 review）
 - **目标**：VS guest 创建/切换、VS 页表管理、workspace 生命周期原语、内存配额、SYSTEM 边界
-- **实现映射（D28）**：guest 恒等映射（GPA=HPA、hgatp Sv39x4）+ 静态分区配额 + HS 顺序运行循环 + HS 自主 trap 委派；实现位于 `hivebase/` crate（D27：boot 仅保留进入点与交接）
-- **B1（本步）**：HS trap 入口/出口、guest 上下文、hgatp Sv39x4 恒等映射根、guest 创建/销毁、顺序运行循环、SBI console 虚拟化（VS ecall → HS → M 转发）、崩溃隔离（guest A 非法指令仅 A 被终止，B 继续）
+- **实现映射（D28）**：guest 恒等映射（GPA=HPA、hgatp Sv39x4）+ 静态分区配额 + HS 顺序运行循环；trap 委派 HS 自主配置面 = stvec/hedeleg，medeleg 归 M 态固件（平台实测）；实现位于 `hivebase/` crate（D27：boot 仅保留进入点与交接）
+- **B1（完成，review 通过 2026-08-13）**：HS trap 入口/出口、guest 上下文、hgatp Sv39x4 恒等映射根、guest 创建/销毁、顺序运行循环、SBI console 虚拟化（VS ecall → HS → M 转发）、崩溃隔离（guest A 非法指令仅 A 被终止，B 继续）
+- **B1 平台事实（QEMU 11.0.3 实测，2026-08-13，架构师探针验证）**：① G 阶段（hgatp）叶 PTE 必须 U=1（QEMU 以 U 视角执行 G 阶段 walk），非叶 PTE 的 A/D/U 必须为 0，否则每次访存均报 guest-page fault；② SRET 进入 VS 需 sstatus.SPP=1 + hstatus.SPV=1（SPP=名义特权级，SPVP 只影响 HLV/HLVX/HSV，不参与 sret）；③ HS 不可读写 medeleg/mideleg（illegal instruction），hedeleg 可读写；④ VS 来源的 illegal-instruction（scause=2）与 ecall-from-VS（scause=10）经固件委派落入 HS stvec
 - **B2（B1 review 后）**：HPA 区域静态分配器 + 创建配额拒绝、G 阶段 fault 越界遏制、workspace 生命周期原语、SYSTEM 边界占位
 - **验证**：两个 guest 并存，一个崩溃不影响另一个；配额超限被拒（QEMU 实机验证）
 - **约束**：不实现调度细节；接口定型后不可删减（D5/D6）；网络渠道规范归本任务（D26）
@@ -136,5 +137,5 @@ D 后并行：{F, G, I}
 | 任务 | 状态 | 备注 |
 |---|---|---|
 | A 启动链 | 完成 | 固件 0.2.0-alpha.3 CI + sha256 锁定；真实 QEMU 验证 HS 进入 |
-| B HiveBase-H | 实现中（B1） | D28：恒等映射+静态分区+顺序循环+HS 自主委派；B2 待 B1 review |
+| B HiveBase-H | 实现中（B1 完成；B2 待 B1 review） | D28：恒等映射+静态分区+顺序循环；平台事实见 Task B 行；B1 真实 QEMU 验证：A 打印 A123→非法指令 scause=2→Dead，B 打印 B12345→Done，汇总后 SBI shutdown 退出码 0 |
 | C–I | 未开始 | — |

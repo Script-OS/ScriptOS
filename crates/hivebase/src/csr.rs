@@ -1,0 +1,38 @@
+//! CSR 访问原语（含 H 扩展 CSR，HS 模式执行）。
+//! 风格与 boot crate 一致：inline asm，0 行自研 SBI，不引入外部依赖。
+
+macro_rules! define_csr_read {
+    ($name:ident, $csr:literal) => {
+        #[inline]
+        pub fn $name() -> usize {
+            let value: usize;
+            unsafe {
+                core::arch::asm!(
+                    concat!("csrr {value}, ", $csr),
+                    value = out(reg) value,
+                    options(nomem, nostack, preserves_flags)
+                );
+            }
+            value
+        }
+    };
+}
+
+macro_rules! define_csr_write {
+    ($name:ident, $csr:literal) => {
+        #[inline]
+        pub fn $name(value: usize) {
+            unsafe {
+                core::arch::asm!(
+                    concat!("csrw ", $csr, ", {value}"),
+                    value = in(reg) value,
+                    options(nomem, nostack, preserves_flags)
+                );
+            }
+        }
+    };
+}
+
+define_csr_read!(read_stvec, "stvec");
+define_csr_write!(write_stvec, "stvec");
+define_csr_write!(write_hgatp, "hgatp");

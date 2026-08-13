@@ -9,3 +9,6 @@ target/
 .idea/
 .vscode/
 *.swp
+
+# MCP 工具临时目录
+.playwright-mcp/

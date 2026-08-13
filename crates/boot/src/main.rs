@@ -4,9 +4,9 @@
 //! `QEMU BootROM → rustsbi-qemu（M 态 trap + SBI）→ 本 crate（HS，链接 0x80200000）`。
 //!
 //! 本任务只验证「进入 HS」：实测读取 hgatp CSR（仅 H 扩展存在，在 VS/M 模式下
-//! 读取会触发 illegal instruction trap），打印实测值与明确 HS 确认，再通过
-//! SBI SRST(Shutdown) 干净退出 QEMU。VS guest、页表、调度、内存配额等属于
-//! Task B/C，本 crate 不实现。
+//! 读取会触发 illegal instruction trap），打印实测值与明确 HS 确认，然后调用
+//! `hivebase::start()` 把控制权交给 HiveBase-H（Task B1）。VS guest、页表、
+//! 调度、内存配额等由 `hivebase` crate 实现，本 crate 不实现。
 
 #![no_std]
 #![no_main]
@@ -138,13 +138,8 @@ pub extern "C" fn rust_main(hartid: usize, _opaque: usize) -> ! {
     puthex(hgatp);
     putstr("\n");
     putstr("[ScriptOS boot] HS mode CONFIRMED: hgatp is HS-only, readable => running in HS\n");
-
-    putstr("[ScriptOS boot] shutting down via SBI system_reset(Shutdown)\n");
-    let ret = sbi_rt::system_reset(sbi_rt::Shutdown, sbi_rt::NoReason);
-    putstr("[ScriptOS boot] ERROR: SBI shutdown returned unexpectedly (error = ");
-    putdec(ret.error as usize);
-    putstr("), halting\n");
-    halt();
+    putstr("[ScriptOS boot] handing off to hivebase (HiveBase-H core, Task B1)\n");
+    hivebase::start();
 }
 
 #[panic_handler]

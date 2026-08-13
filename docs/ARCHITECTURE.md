@@ -147,7 +147,7 @@
 | D25 | 同步文件标记 API 在 lore 集成时设计，二阶段实现（默认） | 不阻塞一阶段 |
 | D26 | 驱动分层：接口层规范归 HiveBase，实现层独立驱动包；POC 用 virtio 验证（默认） | 治理机制按需演进 |
 | D27 | 启动链承载映射：QEMU BootROM → rustsbi-qemu（=stage0+HiveBase-M，M 态 trap+SBI）→ `boot/` crate（=HiveBase-H 进入点，0x80200000 进入 HS）。Task B 起 HiveBase-H 核心实现位于 `hivebase/` crate，boot 仅保留启动进入与交接 | PLAN 禁自写 SBI；rustsbi-qemu 即 rustsbi 官方 QEMU 平台固件，与 D4"复用基础设施"一致；自研 M 态固件不增加 POC 验证价值（默认决策，可推翻） |
-| D28 | Task B 验证配置：guest 恒等映射（GPA=HPA，hgatp Sv39x4，G 阶段翻译真实生效）+ 静态分区配额（配额=区域大小）+ HS 顺序运行循环（时间片调度归 Task C）+ HS 自主配置 trap 委派（medeleg/mideleg/stvec，不依赖固件默认值） | 验证"两级隔离"主线的最小必要复杂度；按需映射/超售与调度在对应演进触发条件出现时升级（默认决策，可推翻） |
+| D28 | Task B 验证配置：guest 恒等映射（GPA=HPA，hgatp Sv39x4，G 阶段翻译真实生效）+ 静态分区配额（配额=区域大小）+ HS 顺序运行循环（时间片调度归 Task C）。trap 委派：HS 自主配置面 = stvec/hedeleg；**medeleg/mideleg 归 M 态固件**（QEMU 11 实测 HS 读写 medeleg 均触发 illegal-instruction），委派覆盖由行为探针验证 | 验证"两级隔离"主线的最小必要复杂度；按需映射/超售与调度在对应演进触发条件出现时升级（默认决策，可推翻；medeleg 归属为平台实测修正） |
 
 > D20–D28 为架构师默认决策，用户可随时推翻；推翻时更新本表并调整对应任务。
 
