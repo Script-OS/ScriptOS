@@ -1,4 +1,4 @@
-//! `sos-kernel` —— SoS 极简微内核（VS 模式 guest，Task C1）。
+//! `sos-kernel` —— SoS 极简微内核（VS 模式 guest，Task C1+C2）。
 //!
 //! 运行形态（`docs/ARCHITECTURE.md` D29）：本内核是 hivebase 的 VS 级 guest
 //! （G 阶段恒等映射，区域 0x85000000..0x87000000，镜像由 QEMU `-device loader`
@@ -8,12 +8,12 @@
 //! 时间片（D30）：SBI TIME set_timer（ecall → HS 转发 M）→ M 定时器 →
 //! STIP → HS 注入 hvip.VSTIP → hideleg(bit6) → 内核 VS 定时器中断 → 轮转。
 //!
-//! C1 范围：特权组件仅四样（IPC/调度/分页/中断）的最小面 —— 固定 2 进程、
-//! Sv39 页表、VU trap 入口 + syscall 分发（print/yield，私有编号，C2 迁入
-//! shared/）、真实定时器时间片轮转。IPC 归 C2。
+//! 特权组件仅四样（IPC/调度/分页/中断）的最小面：固定 2 进程、Sv39 页表、
+//! VU trap 入口 + syscall 分发（print/yield/ipc_send/ipc_recv，编号见
+//! `shared/` 契约 D31）、真实定时器时间片轮转、IPC send/recv（recv 阻塞 +
+//! 唤醒，结构化错误）。
 //!
-//! 不实现：IPC（C2）、文件/网络/驱动（一律用户态，非内核职责）、
-//! 行为审计（D22，Task D）。
+//! 不实现：文件/网络/驱动（一律用户态，非内核职责）、行为审计（D22，Task D）。
 
 #![no_std]
 #![no_main]
@@ -23,6 +23,7 @@ use core::panic::PanicInfo;
 
 mod console;
 mod csr;
+mod ipc;
 mod mmu;
 mod proc;
 mod trap;

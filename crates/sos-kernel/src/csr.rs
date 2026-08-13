@@ -25,7 +25,10 @@ macro_rules! define_csr_write {
                 core::arch::asm!(
                     concat!("csrw ", $csr, ", {value}"),
                     value = in(reg) value,
-                    options(nomem, nostack, preserves_flags)
+                    // 注意：不加 options(nomem)——CSR 写必须是内存序列化点。
+                    // C2 实测：SUM 窗口（写 sstatus）后的用户内存 load 会被
+                    // nomem 允许的指令重排提到 SUM 写之前 → load page fault。
+                    options(nostack, preserves_flags)
                 );
             }
         }

@@ -59,6 +59,9 @@ version = "0.1.0"
 [[package]]
 name = "sos-kernel"
 version = "0.1.0"
+dependencies = [
+ "shared",
+]
 
 [[package]]
 name = "sos-services"

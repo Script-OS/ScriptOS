@@ -121,14 +121,28 @@ _hs_trap_entry:
 #   注意：SPVP 不参与 sret（只影响 HLV/HLVX/HSV）；SPP 才是名义特权级来源
 #   （特权规范 v1.12 + QEMU 11 helper_sret 实测，B1 平台事实②）。
 #   用寄存器形式置位：csrsi 的立即数只有 5 位，SPP=bit8 放不下。
+#
+# 时序缺陷修复（C2 review，根因闭环 2026-08-13）：本处不得置 SIE=1——
+# 0x122 的 SIE=1 会制造 sret 前约 28 条指令的中断窗口。S-timer 中断
+# （STIP）若在该窗口 pending，HS trap 入口会把「resume 尾部的寄存器与
+# HS PC（如 0x802010a2 处的 csrw sepc）」当作 guest 状态保存进
+# GuestContext（V=0 陷阱 SPV←0、不做寄存器 swap），随后本函数重跑并用
+# 被污染的 GuestContext sret——guest 以 HS 的寄存器残值进入 HS 代码段，
+# 后续在 V=0 泄露态下经真实 sscratch 把 HS 状态写进 sos-kernel 的
+# ProcessContext（实测指纹：P2.sepc=0x802010a2、P2.satp=vsstatus=
+# 0x200000000、P2.state=vsatp 低字节=7、P2.regs[6]=0x122），resume_proc
+# 以垃圾 sepc/satp sret 回 VU → G 阶段指令取指 fault（scause=20）。
+# 修复：只置 SPP|SPIE=1（0x120），SIE 保持 0 直到 sret 完成
+# （SIE←SPIE=1）——中断只能在 guest 运行期间（V=1）交付，HS trap 入口
+# 此时保存的是真实的 guest 状态，路径正确；D30「HS 在 guest 运行期间
+# 可收 STIP」不受影响（sret 后 SIE=1）。
 resume_guest:
     la      t0, CURRENT_GUEST
     ld      t0, 0(t0)
     li      t1, 0x180           # hstatus.SPV(bit7) | hstatus.SPVP(bit8)
     csrw    hstatus, t1
-    li      t1, 0x122           # sstatus：SPP(bit8)=1 进 VS、SPIE(bit5)=1、
-    csrs    sstatus, t1         # SIE(bit2)=1 —— sret 后 SIE←SPIE=1，
-                                # HS 在 guest 运行期间可收 STIP（D30）
+    li      t1, 0x120           # sstatus：SPP(bit8)=1 进 VS、SPIE(bit5)=1、
+    csrs    sstatus, t1         # SIE 保持 0（sret 后 SIE←SPIE=1，见上方根因注释）
     # 先用 t1 恢复控制寄存器（t1 = guest x6 尚未加载）
     ld      t1, 0x100(t0)
     csrw    sepc, t1
@@ -215,8 +229,8 @@ _enter_guest:
     mv      t0, a0
     li      t1, 0x180           # hstatus.SPV | hstatus.SPVP
     csrw    hstatus, t1
-    li      t1, 0x122           # sstatus：SPP=1 进 VS、SPIE/SIE=1
-    csrs    sstatus, t1         # （sret 后 HS SIE←SPIE=1，可收 STIP）
+    li      t1, 0x120           # sstatus：SPP=1 进 VS、SPIE=1（SIE 保持 0：
+    csrs    sstatus, t1         # sret 前屏蔽中断窗口，见 resume_guest 根因注释）
     ld      t1, 0x100(t0)
     csrw    sepc, t1
     ld      t1, 0x108(t0)

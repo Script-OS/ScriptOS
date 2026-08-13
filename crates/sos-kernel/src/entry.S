@@ -93,15 +93,31 @@ _kernel_trap:
     csrr    t1, satp
     sd      t1, 0x108(t0)        # ctx->satp
 
+    # 时序缺陷修复（C2 review 根因闭环 2026-08-13，纵深防御）：内核态全程
+    # 屏蔽 VS 定时器中断。根因在 HS 侧（hivebase resume_guest 的 sret 前
+    # SIE=1 窗口，见 hs_entry.S 根因注释），本侧屏蔽消除同一链条的第二环：
+    # QEMU 11 的 VS↔HS 往返对 guest sstatus 有交换污染——trap 交付清 SIE
+    # 但 SPIE 保持 1，handler 内任何 SBI ecall 往返后内核态 SIE 被恢复为
+    # 1，VSTIP 一旦 pending 即在内核态交付（from-S 路径），打断 handler
+    # 半成品并破坏其 t 寄存器临时值。这里清 SPIE=0：此后每次 HS 往返恢复
+    # SIE←SPIE=0，内核态 SIE 恒 0，VSTI 只能等到 sret 回 VU 后交付
+    # （from-U 路径，状态完整）。
+    li      t2, 0x20
+    csrc    sstatus, t2
+
     # 切到内核栈，调用 Rust 分发：a0=scause, a1=sepc, a2=stval
     la      sp, _stack_top
     csrr    a0, scause
     csrr    a1, sepc
     csrr    a2, stval
     call    kernel_trap_handle
-    # 返回 0/1 都恢复 CURRENT_CTX 指向的进程（可能已被 handler 切换）
-    li      t2, 0x100           # 清 SPP：回 VU（csrc 立即数仅 5 位，寄存器形式）
+    # 返回 0/1 都恢复 CURRENT_CTX 指向的进程（可能已被 handler 切换）。
+    # sret 前最终 sstatus 显式写死（不依赖 HS 往返保留值）：
+    #   SPP=0 回 VU；SIE=0 内核态不接中断；SPIE=1 → sret 后 VU 恢复 SIE=1。
+    li      t2, 0x102           # SPP | SIE（csrc 立即数仅 5 位，寄存器形式）
     csrc    sstatus, t2
+    li      t2, 0x20            # SPIE
+    csrs    sstatus, t2
 
 resume_proc:
     la      t0, CURRENT_CTX
@@ -148,9 +164,15 @@ resume_proc:
 
 # 内核态（S）被 VS 级中断/异常打断：不交换 sscratch、不保存进程上下文
 # （外层 from-U trap 已保存）；handler 处理后 sret 回 S 断点。
+# 时序缺陷修复（C2 review 根因闭环 2026-08-13，纵深防御）：入口清
+# SIE+SPIE——本路径内的任何 SBI ecall 往返后 SIE 保持 0（HS 往返按
+# SIE←SPIE 恢复），sret 回内核断点后不被重入。VSTI 分支见 trap.rs：
+# 内核态交付只应答定时器、不做轮转（防御，SIE 屏蔽后该分支不可达）。
 trap_from_s:
     # 诊断：设内核栈（S 态被中断时 sp 是打断点的 sp，可能是进程 sp=0）
     la      sp, _stack_top
+    li      t2, 0x22            # SIE | SPIE
+    csrc    sstatus, t2
     csrr    a0, scause
     csrr    a1, sepc
     csrr    a2, stval

@@ -72,12 +72,12 @@ D 后并行：{F, G, I}
 - **约束**：不实现调度细节；接口定型后不可删减（D5/D6）；网络渠道规范归本任务（D26）
 
 ### Task C：极简微内核
-- **状态**：实现中（2026-08-13 启动；C1 完成（review 通过 2026-08-13）；C2 待 C1 review）
+- **状态**：完成（review 通过 2026-08-13；C1+C2 含时序缺陷根因闭环）
 - **目标**：IPC + 调度 + 分页 + 中断；启动第一个用户态进程；定义 `shared/` 契约（syscall ABI、错误语义）
 - **实现映射（D29/D30）**：sos-kernel 作为 hivebase 的 VS 级 guest（区域固定 0x85000000..0x87000000，QEMU loader 装配期装入）；用户进程 = VU 模式；内核自建 VS 级 Sv39 页表；时间片 = VS 定时器中断（HS 转发 set_timer + hvip/hideleg 注入，调度在内核）；进程演示 = PIC 嵌入进程映像
 - **C1（完成，review 通过 2026-08-13）**：hivebase 定时器虚拟化（ecall 转发表加 TIME set_timer 与 SRST shutdown、S-timer 中断→hvip.VSTIP→hideleg 注入、sstatus.SIE 使能）+ sos-kernel 骨架（VS 入口、自清 bss、Sv39 页表、VU 进程创建、VU trap 入口与 syscall 分发 print/yield、真实定时器时间片轮转、两进程交替输出、SBI shutdown）。**验证摘要（真实 QEMU）**：satp Sv39 启用（0x8000000000085004）、HS 注入行（S-timer→ack(MAX)→hvip.VSTIP injected）、6 个 VS 定时器时间片 P1/P2 交替输出（1111/2222 多轮）、SRST shutdown 退出码 0。**实现补充事实**：VS 级中断交付 VS 时 vscause 写 S 级编号（VSTI 在内核观察为 cause=5，规范 §8.6.1）；vsstatus.SPP 会被 HS 往返的 hypervisor 寄存器 swap 污染为脏值，内核 trap 入口按 sepc 地址区间（用户区<0x80000000/内核区≥0x80000000）区分来源而非 SPP；HS sret 回 VS 会恢复 vsstatus 的 S 字段，内核 resume 需显式清 SPP 回 VU
 - **C1 平台事实（补充，2026-08-13 架构师探针实测）**：⑤ rustsbi-qemu 源码 `mideleg=!0`（STIP 已委派 HS，coder 原「未委派」结论不成立）；真根因 = 每因使能位：HS 须开 sie.STIE（仅 sstatus.SIE 不够），且 HS 中断处理必须先 sbi set_timer(MAX) 应答清 STIP 防重入，再注入 hvip.VSTIP；内核（VS）侧须开其虚拟 sie.STIE+SIE 才能收到 VSTIP。csrsi 立即数仅 5 位，置 bit≥5 必须 li+csrs 寄存器形式
-- **C2（C1 review 后）**：IPC 子系统（send/recv 阻塞语义 + 消息队列 + 错误语义）→ 同步定义 `shared/` 契约（syscall ABI 编号表、错误枚举、消息结构；owner=sos-kernel，契约变更须回本任务确认）
+- **C2（完成，review 通过 2026-08-13）**：IPC 子系统（D31：send/recv，recv 阻塞 + 消息队列 + 结构化错误语义；进程状态 Running/Blocked）+ `shared/` 契约定义。功能验证（真实 QEMU）通过：P1→P2 ×4、QueueFull、InvalidPid、Blocked→唤醒、往返校验（K/K）、SRST shutdown。**时序缺陷根因闭环**：压力复验 ~1/8 概率在随机时间片崩溃——VU 进程被 resume 到 HS 镜像区 0x802010a2 且 satp=Bare 垃圾值（0x200000000）→ G 阶段指令取指 fault（scause=20，GPA 0x802010a0）。根因（行级实证）= hivebase `resume_guest`/`_enter_guest` 在 sret 前 `csrs sstatus, 0x122`（SIE=1）制造约 28 条指令的中断窗口：S-timer 中断（STIP）在该窗口交付时（V=0 陷阱 SPV←0、不做 hypervisor 寄存器 swap），HS trap 入口把 resume 尾部寄存器与 HS PC 当作 guest 状态存入 GuestContext；随后 resume_guest 重跑以被污染状态 sret，guest 携 HS 寄存器残值（t0=GuestContext 指针、t1=0x122）进入 HS 代码段，后续在 V=0 泄露态下经真实 sscratch 把 HS 状态写入 sos-kernel ProcessContext（实测指纹：P.sepc=0x802010a2、P.satp=vsstatus 形值 0x200000000、P.state=vsatp 低字节 0x07、P.regs[6]=0x122）→ resume_proc 以垃圾 sepc/satp sret 回 VU。**修复**：HS 尾部只置 SPP|SPIE（0x120），SIE 由 sret 自身恢复（SIE←SPIE=1）——STIP 只能在 guest 运行期间（V=1）交付，HS trap 入口保存的是真实 guest 状态；D30「HS 在 guest 运行期间可收 STIP」不受影响。sos-kernel 侧保留内核态 SIE/SPIE 屏蔽 + from-S VSTI 只应答分支作纵深防御（防 handler t 寄存器被 from-S 打断）。**压力验证**：修复前 3/25 失败；修复后 49 次连续全过 + 3×yes 扰动负载 5 次全过（共 54 次，均退出码 0 且 C2 OK）
 - **验证**：用户态进程 IPC 消息往返、时间片轮转可见（QEMU 实机验证）
 - **约束**：特权组件仅四样（IPC/调度/分页/中断）；契约变更必须回本任务确认
 - **禁止**：加入任何非特权组件职责（文件、网络、驱动等一律用户态）
@@ -143,5 +143,5 @@ D 后并行：{F, G, I}
 |---|---|---|
 | A 启动链 | 完成 | 固件 0.2.0-alpha.3 CI + sha256 锁定；真实 QEMU 验证 HS 进入 |
 | B HiveBase-H | 完成（M1 达成） | D28：恒等映射+静态分区+顺序循环；平台事实见 Task B 行；B1/B2 真实 QEMU 验证：A 非法指令→Dead、B 完整运行→Done、C 越界读 scause=21→遏制终止、destroy→create 地址复用、restart 重建、200MiB 配额拒绝、SYSTEM 拒绝，退出码 0 |
-| C 极简微内核 | 实现中（C1 完成，C2 待 C1 review） | D29/D30：内核为 VS 级 guest、VS 级 Sv39 页表、VS 定时器虚拟化；C1 真实 QEMU 验证：6 时间片 P1/P2 交替输出 + SRST shutdown 退出码 0；C2 后定义 shared/ 契约 |
+| C 极简微内核 | 完成 | D29/D30/D31：内核为 VS 级 guest、VS 级 Sv39 页表、VS 定时器虚拟化、shared/ 契约；真实 QEMU 验证：C1 六时间片交替 + C2 IPC 往返/阻塞唤醒/QueueFull/InvalidPid，退出码 0；C2 时序缺陷（HS resume 尾部 SIE 窗口）根因闭环，49+5 次压力全过 |
 | D–I | 未开始 | — |

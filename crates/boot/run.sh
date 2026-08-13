@@ -114,7 +114,13 @@ if ! grep -qF "[sos-kernel] C1 done" "$LOG"; then
     echo "完整日志: $LOG" >&2
     exit 1
 fi
+if ! grep -qF "[sos-kernel] C2 OK:" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 '[sos-kernel] C2 OK:'，Task C2（IPC/阻塞调度/契约语义）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
 
 echo ""
-echo "OK: 真实启动链验证通过（rustsbi 引导 + HS 确认 + B1 隔离 + B2 quota/lifecycle + C1 VS 定时器轮转 + SBI shutdown，QEMU 退出码 0）"
+echo "OK: 真实启动链验证通过（rustsbi 引导 + HS 确认 + B1 隔离 + B2 quota/lifecycle + C1 定时器轮转 + C2 IPC 语义 + SBI shutdown，QEMU 退出码 0）"
 exit 0

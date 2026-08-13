@@ -6,4 +6,6 @@ description = "SoS 极简微内核（VS 模式 guest，Task C1）：IPC/调度/�
 
 # C1 零外部依赖：SBI 调用（console/TIME/SRST）经 ecall 内联汇编发出，
 # 由 hivebase（HS）转发到 M 态 rustsbi；0 行自研 SBI。
+# C2 唯一新增依赖：shared/ 公共契约（path，D31）。
 [dependencies]
+shared = { path = "../shared" }
