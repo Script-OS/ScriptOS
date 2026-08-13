@@ -1,0 +1,11 @@
+# boot 的局部构建配置：仅对在 crates/boot/（或其子目录）下执行的 cargo 命令生效，
+# 不在 workspace 级强制 riscv target（lore-store 的 E1 需要在 host 上测试）。
+[build]
+target = "riscv64gc-unknown-none-elf"
+
+[target.riscv64gc-unknown-none-elf]
+rustflags = [
+    # 注意：cargo 在 workspace 根目录下调用 rustc/lld，链接脚本路径相对 workspace 根。
+    "-C", "link-arg=-Tcrates/boot/linker.ld",
+    "-C", "panic=abort",
+]

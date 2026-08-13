@@ -1,0 +1,18 @@
+# ScriptOS Cargo workspace（docs/PLAN.md §1：Task A 初始化）。
+# 注意：workspace 级不设置 [build] target —— boot 的 riscv 目标由
+# crates/boot/.cargo/config.toml 局部指定，其余 crate（如 lore-store 的 E1）
+# 保留在 host 上构建/测试的能力。
+[workspace]
+resolver = "2"
+members = [
+    "crates/boot",
+    "crates/hivebase",
+    "crates/lore-store",
+    "crates/net",
+    "crates/packaging",
+    "crates/runtime-wasm",
+    "crates/security",
+    "crates/shared",
+    "crates/sos-kernel",
+    "crates/sos-services",
+]

@@ -1,0 +1,2 @@
+# 构建产物与固件（cargo build 产物 + rustsbi-qemu 固件，见 build-fw.sh）
+target/

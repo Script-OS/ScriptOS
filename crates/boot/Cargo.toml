@@ -1,0 +1,9 @@
+[package]
+name = "boot"
+version = "0.1.0"
+edition = "2021"
+description = "HiveBase-H 进入点（Task A）：rustsbi-qemu → HS 模式验证 → SBI shutdown"
+
+[dependencies]
+# rustsbi 官方 SBI 调用库（对接到 rustsbi-qemu 固件的 SBI 实现）
+sbi-rt = { version = "0.0.3", default-features = false, features = ["legacy"] }

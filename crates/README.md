@@ -1,0 +1,36 @@
+# crates/ — Cargo workspace 代码目录
+
+Cargo workspace 已初始化（Task A，2026-08-13）：共 10 个成员 crate（`boot` + 9 个占位），
+成员列表见根 `Cargo.toml`，目录与任务映射见 `../docs/PLAN.md` §1。
+
+## 各 crate 状态
+
+| crate | 状态 | 说明 |
+|---|---|---|
+| `boot` | 已实现（Task A） | HiveBase-H 进入点：rustsbi-qemu（M）→ boot（HS，链接 0x80200000）；hgatp CSR 实测验证 HS + SBI Shutdown 干净退出；经真实 QEMU 启动链验证 |
+| 其余 9 个 | 占位 | 仅空 `lib.rs`（文档注释，无任何公共 API），职责由对应任务定义（`../docs/PLAN.md` §3） |
+
+- 各 crate 职责与验证标准：见 `../docs/PLAN.md` §3
+- 共享契约（syscall ABI、错误语义）owner：`sos-kernel`（`shared/` crate，Task C）
+- boot 局部配置 riscv 目标（`boot/.cargo/config.toml`）；workspace 级不强制 target，
+  其余 crate 保持 host 构建能力（如 lore-store 的 E1）
+
+## boot 构建与运行（Task A 验证复现）
+
+```sh
+cd crates/boot
+./build-fw.sh   # 下载并校验 rustsbi-qemu 固件（sha256 锁定；幂等）
+RUSTC="$(rustup which rustc --toolchain stable 2>/dev/null)" \
+  "$(rustup which cargo --toolchain stable 2>/dev/null)" build --release
+./run.sh        # 真实 QEMU 启动链；成功要求 QEMU 退出码 0 + 日志含 "HS mode CONFIRMED"
+```
+
+说明：
+
+- 产物在 workspace 根 `target/riscv64gc-unknown-none-elf/release/boot`。
+- 本机 PATH 中 Homebrew rustc 缺少 riscv bare-metal 目标，故上面用 `RUSTC` 环境变量
+  指定 rustup stable 工具链的 rustc；若 PATH 中 rustc 自带该目标，直接
+  `cargo build --release` 即可。
+- 固件来源与治理（Unreleased CI 资产 + sha256 锁定、v0.2.0-alpha.2 否决原因、
+  源码构建升级路径）见 `boot/build-fw.sh` 头部注释。
+- QEMU 完整日志写入 `boot/target/boot.log`（由 `run.sh` 落盘并打印）。

@@ -1,0 +1,95 @@
+#!/bin/sh
+# ScriptOS Task A 启动链运行脚本（真实 QEMU 验证）。
+#
+# 启动链（ARCHITECTURE.md D27）：
+#   QEMU BootROM → rustsbi-qemu（M 态 trap + SBI）→ boot（HS，链接 0x80200000）
+# boot 实测读取 hgatp（HS 独有 CSR，VS/M 下读取会 trap）打印 HS 确认，
+# 随后经 SBI SRST(Shutdown) 干净退出，QEMU 以退出码 0 结束。
+#
+# 用法：./run.sh（可从任意目录调用）
+# 成功判定：QEMU 退出码为 0 且日志包含 "HS mode CONFIRMED"。
+# 日志：完整 QEMU 输出写入 target/boot.log，结束时统一打印（保证失败路径也不丢日志）。
+set -u
+cd "$(dirname "$0")"
+
+FW="target/fw/rustsbi-qemu.bin"
+LOG="target/boot.log"
+
+# boot ELF 查找（相对 crates/boot，其距仓库根两层）：
+# - 候选 1：仓库根 target/（cargo 对 workspace 成员统一使用根 target 目录，
+#           实际产物位置）；crates/boot 距根两层，故为 ../../target。
+# - 候选 2：crates/boot/target/（兼容非 workspace 或 CARGO_TARGET_DIR 等场景）。
+ELF=""
+for candidate in "../../target/riscv64gc-unknown-none-elf/release/boot" \
+                 "target/riscv64gc-unknown-none-elf/release/boot"; do
+    if [ -f "$candidate" ]; then
+        ELF="$candidate"
+        break
+    fi
+done
+
+# ---- 前置检查（负向路径：报错清晰 + 非零退出） ----
+
+if ! command -v qemu-system-riscv64 >/dev/null 2>&1; then
+    echo "错误: 未找到 qemu-system-riscv64（需要 QEMU riscv64 支持）" >&2
+    exit 1
+fi
+if [ ! -f "$FW" ]; then
+    echo "错误: 未找到 rustsbi-qemu 固件: $FW" >&2
+    echo "请先运行: ./build-fw.sh" >&2
+    exit 1
+fi
+if [ -z "$ELF" ]; then
+    echo "错误: 未找到 boot ELF（../../target/riscv64gc-unknown-none-elf/release/boot，即仓库根 target 目录）" >&2
+    echo "请在 crates/boot 下构建；本机 PATH 中 Homebrew rustc 缺少 riscv 目标时用如下写法:" >&2
+    echo '  RUSTC="$(rustup which rustc --toolchain stable 2>/dev/null)" "$(rustup which cargo --toolchain stable 2>/dev/null)" build --release' >&2
+    exit 1
+fi
+
+mkdir -p target
+: > "$LOG"
+
+echo "启动真实启动链: QEMU BootROM -> rustsbi-qemu(M) -> boot(HS)..."
+echo "固件: $FW"
+echo "内核: $ELF"
+
+# 后台运行 QEMU，输出落盘。不用管道 tee 是为了保持 $! 即 QEMU 进程 pid，
+# 使兜底超时哨兵能精确终止 QEMU（管道会让 $! 变成 tee 的 pid）。
+qemu-system-riscv64 \
+    -M virt \
+    -cpu rv64 \
+    -m 256M \
+    -nographic \
+    -bios "$FW" \
+    -kernel "$ELF" > "$LOG" 2>&1 &
+QEMU_PID=$!
+
+# 兜底超时 60s：正常路径 boot 经 SBI shutdown 数秒内退出；若 QEMU 挂死，
+# 哨兵进程终止它，防止自动化卡住（被超时终止视为失败）。
+( sleep 60; kill -TERM "$QEMU_PID" 2>/dev/null; sleep 2; kill -KILL "$QEMU_PID" 2>/dev/null ) &
+TIMER_PID=$!
+
+wait "$QEMU_PID"
+QEMU_STATUS=$?
+kill "$TIMER_PID" 2>/dev/null
+wait "$TIMER_PID" 2>/dev/null
+
+# 统一打印完整日志（无论成功失败）
+cat "$LOG"
+
+if [ "$QEMU_STATUS" -ne 0 ]; then
+    echo "" >&2
+    echo "错误: QEMU 退出码 ${QEMU_STATUS}（期望 0；被 60s 兜底超时终止同样视为失败）" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -q "HS mode CONFIRMED" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 'HS mode CONFIRMED'，HS 实测验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+
+echo ""
+echo "OK: 真实启动链验证通过（rustsbi 引导 + hgatp 实测 + HS 确认 + SBI shutdown，QEMU 退出码 0）"
+exit 0
