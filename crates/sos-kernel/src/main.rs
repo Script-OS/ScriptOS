@@ -1,4 +1,4 @@
-//! `sos-kernel` —— SoS 极简微内核（VS 模式 guest，Task C1+C2）。
+//! `sos-kernel` —— SoS 极简微内核（VS 模式 guest，Task C1+C2 + Task D1）。
 //!
 //! 运行形态（`docs/ARCHITECTURE.md` D29）：本内核是 hivebase 的 VS 级 guest
 //! （G 阶段恒等映射，区域 0x85000000..0x87000000，镜像由 QEMU `-device loader`
@@ -8,12 +8,15 @@
 //! 时间片（D30）：SBI TIME set_timer（ecall → HS 转发 M）→ M 定时器 →
 //! STIP → HS 注入 hvip.VSTIP → hideleg(bit6) → 内核 VS 定时器中断 → 轮转。
 //!
-//! 特权组件仅四样（IPC/调度/分页/中断）的最小面：固定 2 进程、Sv39 页表、
-//! VU trap 入口 + syscall 分发（print/yield/ipc_send/ipc_recv，编号见
-//! `shared/` 契约 D31）、真实定时器时间片轮转、IPC send/recv（recv 阻塞 +
-//! 唤醒，结构化错误）。
+//! 特权组件仅四样（IPC/调度/分页/中断）的最小面。
+//! D1 扩展（D33/E5/E6，特权组件仍仅四样，只加原语）：
+//! - 动态进程表 8 槽；每进程独立 Sv39 根（内核区共享 U=0、用户区独立 U=1）
+//! - syscall 5-8：process_create / map_block / unmap_block / process_exit
+//!   （2MiB 区块；分配策略在 MM 服务，D2）
+//! - IPC 队列弹性扩容（初始 4，占满从内核池翻倍；池耗尽 QueueFull）
 //!
-//! 不实现：文件/网络/驱动（一律用户态，非内核职责）、行为审计（D22，Task D）。
+//! 不实现：文件/网络/驱动（一律用户态，非内核职责）、行为审计（D22，Task D）、
+//! 区块分配策略与注册表（MM/IPC 服务，D2）。
 
 #![no_std]
 #![no_main]
@@ -28,13 +31,14 @@ mod mmu;
 mod proc;
 mod trap;
 
-use console::{halt, putdec, puthex, putstr};
+use console::{halt, puthex, putstr};
 
 global_asm!(include_str!("entry.S"));
 global_asm!(include_str!("p1.S"));
 global_asm!(include_str!("p2.S"));
 
-// 进程映像（PIC 汇编嵌入内核镜像，内核复制到用户地址空间）
+// 进程映像（PIC 汇编嵌入内核镜像，内核复制到用户 HPA；服务二进制由
+// QEMU -device loader 装配期装入，不经此处复制）
 extern "C" {
     static p1_start: u8;
     static p1_end: u8;
@@ -49,6 +53,7 @@ pub extern "C" fn rust_main(_hartid: usize, _opaque: usize) -> ! {
 
     // 先复制进程映像到用户 HPA（此时 satp 尚未启用、内核处于 Bare 直写阶段；
     // 启用页表后用户页 U=1，内核无 SUM 权限写用户页会 store page fault）。
+    // service-pm 与 client-test 镜像已由 QEMU -device loader 装入（run.sh）。
     unsafe {
         copy_image(mmu::P1_HPA, &raw const p1_start, &raw const p1_end);
         copy_image(mmu::P2_HPA, &raw const p2_start, &raw const p2_end);
@@ -64,11 +69,28 @@ pub extern "C" fn rust_main(_hartid: usize, _opaque: usize) -> ! {
     putstr(")\n");
 
     mmu::init();
+    proc::init();
     putstr("[sos-kernel] satp = ");
     puthex(csr::read_satp());
     putstr(" (Sv39 active: kernel U=0, user U=1)\n");
 
-    trap::start_scheduler(); // 不返回（进程轮转至 SRST shutdown）
+    // 创建 P1（slot 0）、service-pm（slot 1 = well-known pid 1，D33）、
+    // P2（slot 2）。每进程独立 Sv39 根（E5 落地）；PM/P2 的 HPA 镜像由
+    // QEMU loader / 内核复制装配，创建路径与 process_create 同一原语。
+    proc::create_process(mmu::P1_HPA, image_len(&raw const p1_start, &raw const p1_end), mmu::P1_VBASE)
+        .expect("P1 must be created");
+    proc::create_process(mmu::PM_HPA, mmu::MEGAPAGE, mmu::PM_VBASE).expect("service-pm must be created");
+    proc::create_process(mmu::P2_HPA, image_len(&raw const p2_start, &raw const p2_end), mmu::P2_VBASE)
+        .expect("P2 must be created");
+    putstr("[sos-kernel] per-process Sv39 roots (E5): P1 satp ");
+    puthex(mmu::proc_satp(proc::SLOT_P1));
+    putstr(", PM satp ");
+    puthex(mmu::proc_satp(proc::SLOT_PM));
+    putstr(", P2 satp ");
+    puthex(mmu::proc_satp(proc::SLOT_P2));
+    putstr(" — distinct roots, kernel region shared (VU cannot read satp: S-level CSR)\n");
+
+    trap::start_scheduler(); // 不返回（进程轮转至 D1 终局 SRST shutdown）
 }
 
 unsafe fn copy_image(dst: usize, start: *const u8, end: *const u8) {
@@ -79,13 +101,17 @@ unsafe fn copy_image(dst: usize, start: *const u8, end: *const u8) {
     }
 }
 
+fn image_len(start: *const u8, end: *const u8) -> usize {
+    end as usize - start as usize
+}
+
 #[panic_handler]
 fn panic(info: &PanicInfo) -> ! {
     putstr("[sos-kernel] PANIC: ");
     if let Some(location) = info.location() {
         putstr(location.file());
         putstr(":");
-        putdec(location.line() as usize);
+        putstr(console::putdec_str(location.line() as usize));
     } else {
         putstr("unknown location");
     }

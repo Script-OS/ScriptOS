@@ -55,20 +55,35 @@ pub fn putstr(s: &str) {
     }
 }
 
-pub fn putdec(mut n: usize) {
+pub fn putdec(n: usize) {
+    putstr(putdec_str(n));
+}
+
+/// putdec 的字符串形式（供组合打印）：返回静态缓冲（单 hart 顺序模型下
+/// 复用安全）。
+pub fn putdec_str(mut n: usize) -> &'static str {
+    // 24 字节：最多 20 位数字 + NUL 终止。
+    static mut BUF: [u8; 24] = [0; 24];
     if n == 0 {
-        putchar(b'0');
-        return;
+        // SAFETY：单 hart 顺序执行。
+        unsafe {
+            BUF[0] = b'0';
+            BUF[1] = 0;
+            return core::str::from_utf8_unchecked(&BUF[0..1]);
+        }
     }
-    let mut buf = [0u8; 20];
-    let mut i = buf.len();
+    let mut i = 23usize;
     while n > 0 {
         i -= 1;
-        buf[i] = b'0' + (n % 10) as u8;
+        // SAFETY：单 hart 顺序执行。
+        unsafe { BUF[i] = b'0' + (n % 10) as u8 };
         n /= 10;
     }
-    for b in &buf[i..] {
-        putchar(*b);
+    // 数字占 BUF[i..23]，BUF[23] 为 NUL（i ≤ 22，不会覆盖数字）。
+    // SAFETY：单 hart 顺序执行。
+    unsafe {
+        BUF[23] = 0;
+        core::str::from_utf8_unchecked(&BUF[i..24])
     }
 }
 

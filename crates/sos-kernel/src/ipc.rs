@@ -1,8 +1,10 @@
-//! IPC 子系统（Task C2，D31 语义）：send/recv 系统调用 + 阻塞/唤醒。
+//! IPC 子系统（Task C2 D31 语义 + Task D1 弹性扩容）：send/recv 系统调用 + 阻塞/唤醒。
 //!
 //! 语义（契约见 shared/）：
 //! - send（非阻塞）：读用户消息（sstatus.SUM 窗口）→ 校验 recver pid
-//!   （InvalidPid）→ 队列满返回 QueueFull → 否则入队；
+//!   （InvalidPid，含已退出槽）→ 队列满时**弹性扩容**（D33：从内核 IPC 池
+//!   翻倍扩容，见 proc.rs try_grow）→ 池耗尽返回 QueueFull（E6 回收重试
+//!   与归因是 D2 验证面，本步保留语义入口）→ 否则入队；
 //!   若 recver 处于 Blocked（recv 空队列）→ 投递消息并唤醒（回填其
 //!   recv 缓冲区 + a0=Success + 状态转 Running）。
 //! - recv：队列空 → 进程置 Blocked（调度器跳过，不占时间片），调用方负责
@@ -13,7 +15,7 @@
 //! 开/关 SUM（uaccess 惯例），窗口内不触发 trap（无 ecall、无页错误预期——
 //! 用户缓冲区位于已映射进程页）。
 
-use crate::console::{putdec, puthex, putstr};
+use crate::console::{puthex, putstr};
 use crate::csr;
 use crate::proc::{self, ProcState};
 use shared::{Error, Message};
@@ -22,12 +24,6 @@ use shared::{Error, Message};
 pub enum RecvOutcome {
     Ok,
     Blocked,
-}
-
-/// 打印 pid 标识（P1/P2…）。
-fn putpid(pid: usize) {
-    putstr("P");
-    putdec(pid + 1);
 }
 
 /// 载荷前 4 字节（小端 u32，证据打印用）。
@@ -63,13 +59,40 @@ unsafe fn write_user(ptr: usize, msg: &Message) {
     });
 }
 
+/// 跨进程用户内存写（唤醒回填路径）：经**目标进程自己的 Sv39 根**逐 8 字节
+/// 翻译（E5 独立地址空间——内核当前运行在发送方的根下，直接经 satp 写
+/// 目标 VA 会页错误；C2 共享根时代该边界被掩盖）。HPA 落在内核 guest 区域
+/// （所有根的共享内核区恒等映射），直写无需 SUM。
+/// 翻译失败 = 目标进程的用户映射与契约不符（内核语义错误），诊断停机。
+unsafe fn write_user_via(pid: usize, ptr: usize, msg: &Message) {
+    let src = msg as *const Message as *const u8;
+    let mut off = 0usize;
+    while off < core::mem::size_of::<Message>() {
+        let va = ptr + off;
+        match crate::mmu::translate_user(pid, va) {
+            Some(hpa) => {
+                core::ptr::copy_nonoverlapping(src.add(off), hpa as *mut u8, 8);
+            }
+            None => {
+                putstr("[sos-kernel] PANIC: cross-process uaccess to unmapped VA ");
+                puthex(va);
+                putstr(" of ");
+                putstr(proc::name(pid));
+                putstr(" — halting\n");
+                crate::console::halt();
+            }
+        }
+        off += 8;
+    }
+}
+
 /// SYSCALL_IPC_SEND（a0=recver pid、a1=消息指针）。返回 Error（结构化）。
 pub unsafe fn ipc_send(sender: usize, recver_pid: usize, msg_ptr: usize) -> Error {
-    if recver_pid >= proc::MAX_PROCS {
+    if recver_pid >= proc::MAX_PROCS || proc::state(recver_pid) == ProcState::Exited {
         putstr("[sos-kernel] IPC: send ");
-        putpid(sender);
+        putstr(proc::name(sender));
         putstr(" -> pid ");
-        putdec(recver_pid);
+        putstr(crate::console::putdec_str(recver_pid));
         putstr(" = InvalidPid\n");
         return Error::InvalidPid;
     }
@@ -80,34 +103,43 @@ pub unsafe fn ipc_send(sender: usize, recver_pid: usize, msg_ptr: usize) -> Erro
 
     let recv = proc::proc_ctx_mut(recver_pid);
     if recv.queue.is_full() {
-        putstr("[sos-kernel] IPC: send ");
-        putpid(sender);
-        putstr(" -> ");
-        putpid(recver_pid);
-        putstr(" = QueueFull (queue 4/4)\n");
-        return Error::QueueFull;
+        // D33 弹性扩容：占满 → 从内核 IPC 池翻倍（4→8→16→32）；
+        // 池耗尽 → QueueFull（E6 的耗尽回收重试与消耗归因是 D2 验证面）。
+        if recv.queue.try_grow(proc::name(recver_pid)).is_none() {
+            putstr("[sos-kernel] IPC: send ");
+            putstr(proc::name(sender));
+            putstr(" -> ");
+            putstr(proc::name(recver_pid));
+            putstr(" = QueueFull (queue ");
+            putstr(crate::console::putdec_str(recv.queue.cap));
+            putstr("/");
+            putstr(crate::console::putdec_str(recv.queue.cap));
+            putstr(", elastic pool exhausted)\n");
+            return Error::QueueFull;
+        }
     }
     let magic = payload_magic(&msg);
     recv.queue.push(msg);
     putstr("[sos-kernel] IPC: send ");
-    putpid(sender);
+    putstr(proc::name(sender));
     putstr(" -> ");
-    putpid(recver_pid);
+    putstr(proc::name(recver_pid));
     putstr(" queued (magic ");
     puthex(magic as usize);
     putstr(")\n");
 
     if recv.state == ProcState::Blocked {
         // 唤醒：回填消息到 recv 进程的 recv 缓冲区（其 a0 保存的指针）
-        // + a0 = Success + 状态转 Running。
+        // + a0 = Success + 状态转 Running。回填经 recver 自己的根翻译
+        // （E5 独立地址空间，见 write_user_via）。
         recv.state = ProcState::Running;
         let rbuf = recv.regs[10];
-        write_user(rbuf, &recv.queue.pop());
+        write_user_via(recver_pid, rbuf, &recv.queue.pop());
         recv.regs[10] = Error::Success as usize;
         putstr("[sos-kernel] IPC: ");
-        putpid(recver_pid);
+        putstr(proc::name(recver_pid));
         putstr(" woken by message from ");
-        putpid(sender);
+        putstr(proc::name(sender));
         putstr(" (Blocked -> Running, msg delivered)\n");
     }
     Error::Success
@@ -120,15 +152,15 @@ pub unsafe fn ipc_recv(cur: usize, msg_ptr: usize) -> RecvOutcome {
     if ctx.queue.is_empty() {
         ctx.state = ProcState::Blocked;
         putstr("[sos-kernel] IPC: ");
-        putpid(cur);
+        putstr(proc::name(cur));
         putstr(" recv: empty queue -> Blocked (skipped by scheduler)\n");
         return RecvOutcome::Blocked;
     }
     let msg = ctx.queue.pop();
     putstr("[sos-kernel] IPC: ");
-    putpid(cur);
+    putstr(proc::name(cur));
     putstr(" recv <- message from ");
-    putpid(msg.sender as usize);
+    putstr(proc::name(msg.sender as usize));
     putstr(" (magic ");
     puthex(payload_magic(&msg) as usize);
     putstr(")\n");

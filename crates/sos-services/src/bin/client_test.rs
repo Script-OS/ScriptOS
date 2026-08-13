@@ -1,0 +1,73 @@
+//! client-test —— P3 客户端测试进程（Task D1）。
+//!
+//! VU 用户态进程：由 service-pm 经内核原语 process_create 创建（镜像 HPA
+//! 0x86E00000，QEMU loader 装入；VA 0x40000000 统一链接），运行在**自己的
+//! 独立 Sv39 根**下（E5 落地证据：内核在创建时打印新根 satp，与 P1/PM/P2
+//! 互异；VU 无法读 satp——S 级 CSR 会触发 illegal-instruction）。
+//!
+//! 行为：打印标识 → 发一条消息给 P1（payload 魔数 0xD1D1D1D1）→
+//! spin+yield 循环跨几片 → process_exit（槽释放、根销毁、队列槽归还池）。
+
+#![no_std]
+#![no_main]
+
+use core::arch::global_asm;
+use core::panic::PanicInfo;
+
+global_asm!(include_str!("../../entry.S"));
+
+use shared::Message;
+use sos_services::console::{putdec, putstr};
+use sos_services::syscall;
+
+/// P1 的 pid（proc.rs 槽 0）。
+const P1_PID: usize = 0;
+/// 发给 P1 的消息魔数（P1 侧 lwu 校验，p1.S 互指）。
+const MAGIC_HELLO: u32 = 0xD1D1_D1D1;
+
+/// 服务入口（entry.S 清 bss 后调用；不返回）。
+#[no_mangle]
+pub extern "C" fn rust_main() -> ! {
+    putstr("[sos-services] client-test (P3): running in VU at VA 0x40000000 (independent Sv39 root mapped by service-pm)\n");
+
+    let mut msg = Message::new();
+    msg.payload[0..4].copy_from_slice(&MAGIC_HELLO.to_le_bytes());
+    let err = syscall::ipc_send(P1_PID, &msg);
+    putstr("[sos-services] client-test: hello sent to P1, err ");
+    putdec(err as usize);
+    putstr(" (Success expected)\n");
+
+    // yield + 跨片 spin（与 P1/P2 相同的空转段手法：真实时间片轮转证据）
+    for round in 0..3 {
+        putstr("[sos-services] client-test: yield round ");
+        putdec(round + 1);
+        putstr("/3\n");
+        spin(5_000_000);
+        syscall::yield_now();
+    }
+    putstr("[sos-services] client-test: yield loop done, calling process_exit\n");
+    syscall::process_exit();
+}
+
+/// 空转（空 asm 防止被优化消除；跨时间片的空转段，同 p1.S/p2.S 手法）。
+fn spin(n: usize) {
+    for _ in 0..n {
+        unsafe {
+            core::arch::asm!("", options(nomem, nostack));
+        }
+    }
+}
+
+#[panic_handler]
+fn panic(info: &PanicInfo) -> ! {
+    putstr("[sos-services] client-test PANIC: ");
+    if let Some(location) = info.location() {
+        putstr(location.file());
+        putstr(":");
+        putdec(location.line() as usize);
+    } else {
+        putstr("unknown location");
+    }
+    putstr(" — spin (visible via watchdog)\n");
+    loop {}
+}

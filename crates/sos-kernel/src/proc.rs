@@ -1,75 +1,210 @@
-//! 最小进程表、上下文切换与 IPC 队列（C2：固定 2 进程 + 每进程定长队列）。
+//! 进程表、上下文切换与 IPC 队列（D1：8 槽动态进程表 + 弹性 IPC 队列）。
 //!
 //! ProcessContext 布局契约：entry.S 按字节偏移访问 regs/sepc/satp
 //! （regs @ 0..256、sepc @ 0x100、satp @ 0x108），offset_of! 静态断言守护。
-//! C2 新增 state/queue 字段位于 asm 不访问的尾部（offset >= 0x110）。
+//! state/queue 字段位于 asm 不访问的尾部（offset >= 0x110）。
+//!
+//! D1 演进（D33/E5/E6）：
+//! - 进程表 8 槽（Task C 为固定 2）：slot 0=P1、1=service-pm（well-known
+//!   pid 1=进程管理）、2=P2、3=P3（被 PM 经 process_create 创建），4-7 空闲；
+//!   空闲槽以 state=Exited 标记，process_create 复用。
+//! - 每进程独立 Sv39 根（satp 互异）由 mmu.rs 管理，本模块在创建/退出时
+//!   调用根构造/销毁。
+//! - IPC 队列弹性扩容（E6 的前置语义，D33）：每进程队列初始容量 4，占满时
+//!   从内核 IPC 池翻倍扩容（4→8→16→32，上限 MAX_QUEUE_CAP）；池耗尽 → 调用方
+//!   返回 QueueFull（E6 的「耗尽回收重试 + 归因初始调用者」是 D2 验证面，
+//!   本步只保留语义入口）。池总量 32 的说明见 IPC_POOL_TOTAL。
 
 use core::cell::UnsafeCell;
 
-/// IPC 队列容量（固定；QueueFull 语义的边界）。
-pub const IPC_QUEUE_CAP: usize = 4;
+use crate::console::{putdec, puthex, putstr};
 
-/// 进程运行状态（调度语义：Blocked 不参与时间片轮转）。
+/// IPC 队列初始容量（D1：4 起；不得初始就做大——扩容必须真实触发）。
+pub const IPC_QUEUE_INIT_CAP: usize = 4;
+/// 每进程队列容量上限（翻倍链 4→8→16→32）。
+pub const MAX_QUEUE_CAP: usize = 32;
+/// 内核 IPC 池总量（条）：8 进程 × 初始 4 = 32 基准；单进程翻倍链
+/// 4→8→16→32 亦恰为 32。池耗尽 → QueueFull（E6 回收重试归 D2）。
+pub const IPC_POOL_TOTAL: usize = 32;
+
+/// 进程运行状态（调度语义：Blocked 不参与时间片轮转；Exited 为空闲槽）。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(u8)]
 pub enum ProcState {
     Running = 0,
     Blocked = 1,
+    /// 空闲槽 / 已退出（D1）：不参与调度，可被 process_create 复用。
+    Exited = 2,
 }
 
-/// 每进程固定容量消息队列（环形）。
+/// 槽位命名（well-known，D33：pid 1 = 进程管理服务；P1/P2 为 Task C 遗留
+/// 测试进程，D1 起迁至 slot 0/2 —— 证据行文字「P1/P2」不回归）。
+pub const PROC_NAMES: [&str; MAX_PROCS] = ["P1", "PM", "P2", "P3", "P4", "P5", "P6", "P7"];
+
+/// well-known 槽（D33 pid 1 = 进程管理服务）。
+pub const SLOT_P1: usize = 0;
+pub const SLOT_PM: usize = 1;
+pub const SLOT_P2: usize = 2;
+pub const SLOT_P3: usize = 3;
+
+/// 每进程消息队列（弹性，环形）：槽内元素是内核 IPC 池的下标，
+/// 消息数据本体在池中（扩容只搬 8 字节下标，不搬 40 字节消息）。
 #[derive(Clone, Copy)]
 #[repr(C)]
 pub struct MessageQueue {
-    pub buf: [shared::Message; IPC_QUEUE_CAP],
+    /// 池下标环（按 head/count/cap 索引；cap 之外的下标为 usize::MAX）。
+    pub slots: [usize; MAX_QUEUE_CAP],
     pub head: usize,
     pub count: usize,
+    /// 当前容量（初始 4，占满时翻倍至 MAX_QUEUE_CAP；0 = 未分配）。
+    pub cap: usize,
 }
 
 impl MessageQueue {
     pub const fn new() -> Self {
         Self {
-            buf: [shared::Message::new(); IPC_QUEUE_CAP],
+            slots: [usize::MAX; MAX_QUEUE_CAP],
             head: 0,
             count: 0,
+            cap: 0,
         }
     }
 
     pub fn is_full(&self) -> bool {
-        self.count >= IPC_QUEUE_CAP
+        self.count >= self.cap
     }
 
     pub fn is_empty(&self) -> bool {
         self.count == 0
     }
 
-    /// 入队（调用方保证非满）。
+    /// 入队（调用方保证非满且 cap > 0）。
     pub fn push(&mut self, msg: shared::Message) {
-        let idx = (self.head + self.count) % IPC_QUEUE_CAP;
-        self.buf[idx] = msg;
+        let idx = (self.head + self.count) % self.cap;
+        let slot = self.slots[idx];
+        // SAFETY：单 hart 顺序执行；slot 由队列初始化/扩容分配。
+        unsafe {
+            (&mut *IPC_POOL.0.get())[slot] = msg;
+        }
         self.count += 1;
     }
 
     /// 出队（调用方保证非空）。
     pub fn pop(&mut self) -> shared::Message {
-        let msg = self.buf[self.head];
-        self.head = (self.head + 1) % IPC_QUEUE_CAP;
+        let slot = self.slots[self.head];
+        self.head = (self.head + 1) % self.cap;
         self.count -= 1;
-        msg
+        // SAFETY：单 hart 顺序执行。
+        unsafe { (&*IPC_POOL.0.get())[slot] }
+    }
+
+    /// 弹性扩容（D33）：占满时调用。从内核池再分配 self.cap 个槽（翻倍），
+    /// 并把现有 count 条下标重整到 slots[0..count]（消息数据不动）。
+    /// 池余量不足 → 返回 None（调用方按 QueueFull 语义返回）。
+    /// 注意：消息队列的内核池槽位消耗归因于接收方进程（E6 归因语义的
+    /// 前置事实；回收重试归 D2）。
+    pub fn try_grow(&mut self, proc_name: &str) -> Option<usize> {
+        let new_cap = self.cap * 2;
+        if new_cap > MAX_QUEUE_CAP {
+            return None;
+        }
+        let mut newslots = [usize::MAX; MAX_QUEUE_CAP];
+        if !pool_alloc(self.cap, &mut newslots) {
+            return None;
+        }
+        // 重整：现有 count 条按序搬到 slots[0..count]（仅搬下标）
+        let cap = self.cap;
+        for i in 0..self.count {
+            let idx = (self.head + i) % cap;
+            if i != idx {
+                self.slots[i] = self.slots[idx];
+            }
+        }
+        self.head = 0;
+        for i in 0..cap {
+            self.slots[cap + i] = newslots[i];
+        }
+        self.cap = new_cap;
+        putstr("[sos-kernel] IPC queue of ");
+        putstr(proc_name);
+        putstr(" grew: ");
+        putdec(cap);
+        putstr(" -> ");
+        putdec(new_cap);
+        putstr(" (elastic pool)\n");
+        Some(new_cap)
     }
 }
 
-/// 进程上下文（含 satp：C2 两进程共享同一内核 Sv39 页表，值相同，
-/// 但切换路径完整保存/恢复）。
+/// 内核 IPC 池：所有进程队列的消息与槽位的唯一存储（D31 数据面在内核）。
+#[repr(align(8))]
+struct IpcPool(UnsafeCell<[shared::Message; IPC_POOL_TOTAL]>);
+/// SAFETY：非 pub、单 hart 顺序执行（D1 无多核、无并发路径）。
+unsafe impl Sync for IpcPool {}
+/// 池槽位占用位图（true = 已分配）。
+struct PoolUsed(UnsafeCell<[bool; IPC_POOL_TOTAL]>);
+/// SAFETY：同 IpcPool。
+unsafe impl Sync for PoolUsed {}
+
+static IPC_POOL: IpcPool = IpcPool(UnsafeCell::new([shared::Message::new(); IPC_POOL_TOTAL]));
+static POOL_USED: PoolUsed = PoolUsed(UnsafeCell::new([false; IPC_POOL_TOTAL]));
+
+/// 从池分配 n 个槽（n ≤ MAX_QUEUE_CAP），下标写入 out[0..n]。
+/// 余量不足 → false（不部分分配）。
+fn pool_alloc(n: usize, out: &mut [usize; MAX_QUEUE_CAP]) -> bool {
+    // SAFETY：单 hart 顺序执行。
+    unsafe {
+        let used = &mut *POOL_USED.0.get();
+        let mut found = 0;
+        let mut i = 0;
+        while i < IPC_POOL_TOTAL && found < n {
+            if !used[i] {
+                out[found] = i;
+                found += 1;
+            }
+            i += 1;
+        }
+        if found < n {
+            return false;
+        }
+        for k in 0..n {
+            used[out[k]] = true;
+        }
+    }
+    true
+}
+
+/// 归还队列占用的全部池槽（进程退出路径）。
+fn pool_free_queue(q: &MessageQueue) {
+    // SAFETY：单 hart 顺序执行。
+    unsafe {
+        let used = &mut *POOL_USED.0.get();
+        for i in 0..q.cap {
+            let slot = q.slots[(q.head + i) % q.cap];
+            debug_assert!(slot < IPC_POOL_TOTAL);
+            if slot < IPC_POOL_TOTAL {
+                used[slot] = false;
+            }
+        }
+    }
+}
+
+/// 池余量（诊断）。
+pub fn pool_free_total() -> usize {
+    // SAFETY：单 hart 顺序执行。
+    unsafe { (&*POOL_USED.0.get()).iter().filter(|u| !**u).count() }
+}
+
+/// 进程上下文（含 satp：D1 起每进程独立 Sv39 根，值互异）。
 #[derive(Clone, Copy)]
 #[repr(C)]
 pub struct ProcessContext {
     pub regs: [usize; 32],
     pub sepc: usize,
     pub satp: usize,
-    /// 运行状态（Running/Blocked，C2）。
+    /// 运行状态（Running/Blocked/Exited）。
     pub state: ProcState,
-    /// IPC 消息队列（C2）。
+    /// IPC 消息队列（弹性，D1）。
     pub queue: MessageQueue,
 }
 
@@ -88,19 +223,19 @@ impl ProcessContext {
             regs: [0; 32],
             sepc: 0,
             satp: 0,
-            state: ProcState::Running,
+            state: ProcState::Exited,
             queue: MessageQueue::new(),
         }
     }
 }
 
-/// 固定进程数（C2：P1/P2 两个）。
-pub const MAX_PROCS: usize = 2;
+/// 进程表容量（D1：8 槽；Task C 为固定 2）。
+pub const MAX_PROCS: usize = 8;
 
 /// 单 hart 内核全局：进程表与当前 ctx 指针；`UnsafeCell` 包装承载
 /// 运行期写入（`static` 要求 `Sync`，而 `UnsafeCell` 本身 `!Sync`）。
 struct Procs(UnsafeCell<[ProcessContext; MAX_PROCS]>);
-/// SAFETY：非 pub、单 hart 顺序执行（C1/C2 无多核、无并发路径）；
+/// SAFETY：非 pub、单 hart 顺序执行（无多核、无并发路径）；
 /// trap 入口/切换均在单一执行流内发生。
 unsafe impl Sync for Procs {}
 
@@ -115,10 +250,36 @@ unsafe impl Sync for CurrentCtx {}
 #[used]
 pub static CURRENT_CTX: CurrentCtx = CurrentCtx(UnsafeCell::new(0));
 
+/// 进程表初始化：全部槽 Exited、队列未分配（cap=0）。
+pub fn init() {
+    // SAFETY：启动期单线程写入。
+    unsafe {
+        for p in (&mut *PROCS.0.get()).iter_mut() {
+            *p = ProcessContext::new();
+        }
+    }
+}
+
 /// 取进程上下文（可变）。
 pub unsafe fn proc_ctx_mut(i: usize) -> &'static mut ProcessContext {
     // SAFETY：调用方保证无重叠借用（单 hart 顺序模型）。
     &mut (&mut *PROCS.0.get())[i]
+}
+
+/// 进程状态（mmu/diag/调度用）。
+pub fn state(i: usize) -> ProcState {
+    // SAFETY：单 hart 顺序执行。
+    unsafe { (&*PROCS.0.get())[i].state }
+}
+
+/// 槽是否存活（非 Exited）。
+pub fn is_alive(i: usize) -> bool {
+    i < MAX_PROCS && state(i) != ProcState::Exited
+}
+
+/// 槽位诊断名（证据行用）。
+pub fn name(i: usize) -> &'static str {
+    PROC_NAMES[i]
 }
 
 /// 当前进程 ctx 指针（Rust 侧）。
@@ -135,9 +296,125 @@ pub fn switch_to(i: usize) {
     }
 }
 
-/// 时间片轮转：找当前进程之后的第一个 Running 进程（Blocked 被跳过，
-/// 不占时间片）。若没有任何 Running 进程（全部 Blocked = 调度死锁，
-/// 属内核语义错误）返回 None，调用方打印诊断停机。
+/// 创建进程（内核原语，SYSCALL_PROCESS_CREATE 的实现面；分配策略在
+/// MM 服务，D2）：找空闲槽 → 校验参数 → 构造独立 Sv39 根 → 映射目标 VA
+/// 到镜像 HPA（2MiB 区块）→ 队列初始 4 槽 → 置 Running。
+/// 成功返回新 pid；失败返回结构化 Error（槽耗尽 NoFreeSlot /
+/// 参数非法 InvalidArg）。调用方（trap 分发）把结果写回 a0/a1。
+pub fn create_process(hpa: usize, size: usize, va: usize) -> Result<usize, shared::Error> {
+    use shared::Error;
+    // 校验（镜像区块分配/所有权表属 MM 服务，D2；此处只校验几何与边界）
+    if hpa % crate::mmu::MEGAPAGE != 0
+        || hpa < crate::mmu::IMG_HPA_MIN
+        || hpa + crate::mmu::MEGAPAGE
+            > crate::mmu::KERNEL_VBASE + crate::mmu::KERNEL_VSIZE
+    {
+        putstr("[sos-kernel] process_create: image HPA ");
+        puthex(hpa);
+        putstr(" = InvalidArg (2MiB-aligned, inside kernel guest region, not the kernel image block)\n");
+        return Err(Error::InvalidArg);
+    }
+    if size == 0 || size > crate::mmu::MEGAPAGE {
+        putstr("[sos-kernel] process_create: size ");
+        putdec(size);
+        putstr(" = InvalidArg (must be 0 < size <= 2MiB block)\n");
+        return Err(Error::InvalidArg);
+    }
+    if va % crate::mmu::MEGAPAGE != 0 || va < crate::mmu::USER_VBASE || va >= crate::mmu::USER_VEND {
+        putstr("[sos-kernel] process_create: VA ");
+        puthex(va);
+        putstr(" = InvalidArg (2MiB-aligned user VA in 0x40000000..0x80000000)\n");
+        return Err(Error::InvalidArg);
+    }
+    // 找空闲槽
+    let slot = {
+        // SAFETY：单 hart 顺序执行。
+        let procs = unsafe { &mut *PROCS.0.get() };
+        match procs.iter().position(|p| p.state == ProcState::Exited) {
+            Some(i) => i,
+            None => {
+                putstr("[sos-kernel] process_create: process table full = NoFreeSlot\n");
+                return Err(Error::NoFreeSlot);
+            }
+        }
+    };
+    // 构造独立 Sv39 根（先建根，再置进程状态——map_block 要求槽已存活）
+    crate::mmu::init_proc_root(slot);
+    // SAFETY：单 hart 顺序执行；slot 独占借用（空闲槽无其它引用）。
+    unsafe {
+        let p = &mut (&mut *PROCS.0.get())[slot];
+        *p = ProcessContext::new();
+        p.state = ProcState::Running;
+        p.sepc = va;
+        p.satp = crate::mmu::proc_satp(slot);
+        // 队列初始 4 槽（内核 IPC 池；池耗尽 = 系统资源耗尽，启动期不可达）
+        let mut newslots = [usize::MAX; MAX_QUEUE_CAP];
+        if !pool_alloc(IPC_QUEUE_INIT_CAP, &mut newslots) {
+            putstr("[sos-kernel] PANIC: IPC pool exhausted at process-create time, halting\n");
+            crate::console::halt();
+        }
+        for k in 0..IPC_QUEUE_INIT_CAP {
+            p.queue.slots[k] = newslots[k];
+        }
+        p.queue.cap = IPC_QUEUE_INIT_CAP;
+    }
+    // 用户区首区块：目标 VA -> 镜像 HPA（U=1, RWX）。参数已校验 + 槽已
+    // 置 Running，此调用不会失败；失败路径仅防御性保留。
+    let err = crate::mmu::map_block(slot, va, hpa, 0x7);
+    if err != Error::Success {
+        putstr("[sos-kernel] PANIC: map_block failed during process_create, halting\n");
+        crate::console::halt();
+    }
+    putstr("[sos-kernel] process_create: pid ");
+    putdec(slot);
+    putstr(" (");
+    putstr(name(slot));
+    putstr("), image ");
+    puthex(hpa);
+    putstr(" (size ");
+    putdec(size);
+    putstr(") -> VA ");
+    puthex(va);
+    putstr(", root satp ");
+    puthex(crate::mmu::proc_satp(slot));
+    putstr(" (new per-process Sv39 root)\n");
+    Ok(slot)
+}
+
+/// 退出进程（SYSCALL_PROCESS_EXIT 实现面）：队列槽归还内核池、销毁独立
+/// Sv39 根、槽置 Exited（可复用）。调用方负责调度切换与 D1 终局编排。
+///
+/// 关键不变量：本函数在「被退出进程自己的根」下运行（trap 内 satp =
+/// 当前进程根），**必须先切回内核自身根再销毁**——否则清零根表后内核
+/// 代码随之失去映射，陷入自陷死循环。切换后由 resume_proc 按下一进程
+/// 的 ctx->satp 恢复。
+pub fn exit_process(pid: usize) {
+    // 切回内核自身根（内核区恒等；root[1]=0，无用户区——内核上下文合法）。
+    crate::csr::write_satp(crate::mmu::satp_value());
+    unsafe {
+        core::arch::asm!("sfence.vma", options(nomem, nostack, preserves_flags));
+    }
+    // SAFETY：单 hart 顺序执行；pid 为当前（或已在运行中的）进程。
+    unsafe {
+        let p = &mut (&mut *PROCS.0.get())[pid];
+        pool_free_queue(&p.queue);
+        crate::mmu::teardown_proc_root(pid);
+        *p = ProcessContext::new();
+        // state 已为 Exited；显式保持
+    }
+    putstr("[sos-kernel] process_exit: pid ");
+    putdec(pid);
+    putstr(" (");
+    putstr(name(pid));
+    putstr(") freed: queue slots returned to pool (");
+    putdec(pool_free_total());
+    putstr(" free), root torn down\n");
+}
+
+/// 时间片轮转：找当前进程之后的第一个 Running 进程（Blocked 被跳过、
+/// 不占时间片；Exited 为空闲槽）。若没有任何 Running 进程（全部
+/// Blocked/Exited = 调度死锁，属内核语义错误）返回 None，调用方打印
+/// 诊断停机。
 pub fn next_running(cur: usize) -> Option<usize> {
     unsafe {
         for step in 1..=MAX_PROCS {

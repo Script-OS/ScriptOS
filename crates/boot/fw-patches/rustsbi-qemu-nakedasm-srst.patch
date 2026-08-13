@@ -1,0 +1,173 @@
+diff --git a/rustsbi-qemu/src/main.rs b/rustsbi-qemu/src/main.rs
+index faa8472..e62e83f 100644
+--- a/rustsbi-qemu/src/main.rs
++++ b/rustsbi-qemu/src/main.rs
+@@ -1,7 +1,10 @@
+ #![no_std]
+ #![no_main]
+-#![feature(naked_functions, asm_const)]
++#![feature(naked_functions)]
+ #![deny(warnings)]
++#![allow(static_mut_refs)]
++
++use core::arch::naked_asm;
+ 
+ mod clint;
+ mod dbcn;
+@@ -48,7 +51,7 @@ use trap_vec::trap_vec;
+ #[no_mangle]
+ #[link_section = ".text.entry"]
+ unsafe extern "C" fn _start() -> ! {
+-    asm!(
++    naked_asm!(
+         "   call {locate_stack}
+             call {rust_main}
+             j    {trap}
+@@ -56,7 +59,6 @@ unsafe extern "C" fn _start() -> ! {
+         locate_stack = sym trap_stack::locate,
+         rust_main    = sym rust_main,
+         trap         = sym trap_vec,
+-        options(noreturn),
+     )
+ }
+ 
+diff --git a/rustsbi-qemu/src/qemu_test.rs b/rustsbi-qemu/src/qemu_test.rs
+index e9ee7a4..e5331f9 100644
+--- a/rustsbi-qemu/src/qemu_test.rs
++++ b/rustsbi-qemu/src/qemu_test.rs
+@@ -5,7 +5,6 @@ use rustsbi::{
+     },
+     Reset, SbiRet,
+ };
+-use sifive_test_device::SifiveTestDevice;
+ use spin::Once;
+ 
+ pub(crate) struct QemuTest(usize);
+@@ -22,13 +21,35 @@ pub(crate) fn get() -> &'static QemuTest {
+ 
+ impl Reset for QemuTest {
+     fn system_reset(&self, reset_type: u32, reset_reason: u32) -> SbiRet {
+-        let test = unsafe { &*(TEST.wait().0 as *const SifiveTestDevice) };
+         match reset_type {
+-            RESET_TYPE_SHUTDOWN => match reset_reason {
+-                RESET_REASON_NO_REASON => test.pass(),
+-                RESET_REASON_SYSTEM_FAILURE => test.fail(-1 as _),
+-                value => test.fail(value as _),
+-            },
++            RESET_TYPE_SHUTDOWN => {
++                // QEMU 11 兼容性修复（ScriptOS 2026-08-13，PLAN Task D 平台事实）：
++                // QEMU 11.0.3 hw/misc/sifive_test.c 的写处理只调用
++                // qemu_system_shutdown_request_with_code（优雅关机请求，函数返回），
++                // 不再立即退出进程；sifive-test-device crate 的 pass()/fail() 均为
++                // `-> !` + unreachable!()，写 MMIO 后必触发 M 态 panic —— panic
++                // handler 再调 system_reset(SYSTEM_FAILURE) 与 QEMU 主循环竞态，
++                // 退出码在 0/255 间抖动。此处改为直接写 MMIO 后停机，把退出
++                // 交还给 QEMU 主循环（确定性退出码）。
++                let base = TEST.wait().0 as *mut u32;
++                let code: u32 = match reset_reason {
++                    // FINISHER_PASS + code 0 → QEMU 退出码 0
++                    RESET_REASON_NO_REASON => 0x0000_5555,
++                    // FINISHER_FAIL + code 1 → QEMU 退出码 1（panic 路径确定性失败）
++                    RESET_REASON_SYSTEM_FAILURE => 0x0001_3333,
++                    value => ((value as u32 & 0xffff) << 16) | 0x3333,
++                };
++                // SAFETY：base 来自设备树解析的 SiFive test 设备 MMIO 地址
++                // （QEMU virt = 0x100000），按 4 字节对齐写 u32（QEMU
++                // sifive_test valid.max_access_size=4）；M 态下 rustsbi 自身
++                // PMP 不拦截（pmp01 无 L 位，只约束 S/U）。
++                unsafe { base.write_volatile(code); }
++                // 停机等待 QEMU 主循环处理关机请求并退出进程；若 QEMU 配置
++                // 异常永不退出，固件挂起由外层看门狗接管（可观察失败）。
++                loop {
++                    core::hint::spin_loop();
++                }
++            }
+             RESET_TYPE_COLD_REBOOT | RESET_TYPE_WARM_REBOOT => {
+                 // test.reset();
+                 todo!()
+diff --git a/rustsbi-qemu/src/trap_stack.rs b/rustsbi-qemu/src/trap_stack.rs
+index e8b3b3e..f053ea1 100644
+--- a/rustsbi-qemu/src/trap_stack.rs
++++ b/rustsbi-qemu/src/trap_stack.rs
+@@ -10,7 +10,7 @@ static mut ROOT_STACK: [Stack; NUM_HART_MAX] = [Stack::ZERO; NUM_HART_MAX];
+ /// 定位每个 hart 的栈。
+ #[naked]
+ pub(crate) unsafe extern "C" fn locate() {
+-    core::arch::asm!(
++    core::arch::naked_asm!(
+         "   la   sp, {stack}
+             li   t0, {per_hart_stack_size}
+             csrr t1, mhartid
+@@ -24,7 +24,6 @@ pub(crate) unsafe extern "C" fn locate() {
+         per_hart_stack_size = const LEN_STACK_PER_HART,
+         stack               =   sym ROOT_STACK,
+         move_stack          =   sym fast_trap::reuse_stack_for_trap,
+-        options(noreturn),
+     )
+ }
+ 
+diff --git a/rustsbi-qemu/src/trap_vec.rs b/rustsbi-qemu/src/trap_vec.rs
+index 7092edb..8ef738b 100644
+--- a/rustsbi-qemu/src/trap_vec.rs
++++ b/rustsbi-qemu/src/trap_vec.rs
+@@ -1,6 +1,6 @@
+ use crate::clint::CLINT;
+ use aclint::SifiveClint as Clint;
+-use core::arch::asm;
++use core::arch::naked_asm;
+ use fast_trap::trap_entry;
+ 
+ /// 中断向量表
+@@ -10,7 +10,7 @@ use fast_trap::trap_entry;
+ /// 裸函数。
+ #[naked]
+ pub(crate) unsafe extern "C" fn trap_vec() {
+-    asm!(
++    naked_asm!(
+         ".align 2",
+         ".option push",
+         ".option norvc",
+@@ -30,7 +30,7 @@ pub(crate) unsafe extern "C" fn trap_vec() {
+         default = sym trap_entry,
+         mtimer  = sym mtimer,
+         msoft   = sym msoft,
+-        options(noreturn)
++        
+     )
+ }
+ 
+@@ -41,7 +41,7 @@ pub(crate) unsafe extern "C" fn trap_vec() {
+ /// 裸函数。
+ #[naked]
+ unsafe extern "C" fn mtimer() {
+-    asm!(
++    naked_asm!(
+         // 换栈：
+         // sp      : M sp
+         // mscratch: S sp
+@@ -81,7 +81,7 @@ unsafe extern "C" fn mtimer() {
+         clint_ptr    =   sym CLINT,
+         //                   Clint::write_mtimecmp_naked(&self, hart_idx, val)
+         set_mtimecmp =   sym Clint::write_mtimecmp_naked,
+-        options(noreturn)
++        
+     )
+ }
+ 
+@@ -92,7 +92,7 @@ unsafe extern "C" fn mtimer() {
+ /// 裸函数。
+ #[naked]
+ unsafe extern "C" fn msoft() {
+-    asm!(
++    naked_asm!(
+         // 换栈：
+         // sp      : M sp
+         // mscratch: S sp
+@@ -125,6 +125,6 @@ unsafe extern "C" fn msoft() {
+         clint_ptr  = sym CLINT,
+         //               Clint::clear_msip_naked(&self, hart_idx)
+         clear_msip = sym Clint::clear_msip_naked,
+-        options(noreturn)
++        
+     )
+ }

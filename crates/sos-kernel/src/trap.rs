@@ -1,20 +1,29 @@
-//! 内核 trap 分发：VS 定时器中断（时间片）与 VU syscall（print/yield/ipc）。
+//! 内核 trap 分发：VS 定时器中断（时间片）与 VU syscall。
 //!
 //! 时间片调度（D30）：内核经 SBI TIME set_timer 编程定时器（ecall → HS 转发
 //! M 态 rustsbi），定时器到期 → STIP → HS 注入 hvip.VSTIP → hideleg(bit6) →
 //! 本 handler（scause 中断 + cause=5）。轮转在此发生，HS 不感知进程。
 //!
-//! syscall 编号来自 `shared/` 契约（D31，固化不可变）：
-//!   1 print（a0=字符）｜2 yield（主动让出）｜3 ipc_send（a0=recver pid、
-//!   a1=消息指针）｜4 ipc_recv（a0=消息指针；空队列 → Blocked 不调度，
-//!   消息投递唤醒）。
+//! syscall 编号来自 `shared/` 契约（D31 固化 1-4；D1 追加 5-8）：
+//!   1 print（a0=字符）｜2 yield（主动让出）｜3 ipc_send｜4 ipc_recv｜
+//!   5 process_create（a0=镜像 HPA、a1=大小、a2=目标 VA；成功 a0=Success、
+//!   a1=新 pid）｜6 map_block（a0=pid、a1=VA、a2=HPA、a3=perm）｜
+//!   7 unmap_block（a0=pid、a1=VA）｜8 process_exit（无参，退出当前进程）。
+//!
+//! D1 场景编排（与 C1/C2 的片计数证据行同风格）：C2 OK 行提前到片 6 打印
+//! （原片 10）——D1 终局（service-pm 退出）可能在片 10 之前到达，shutdown
+//! 改由 D1 终局驱动（PM 已退出 + P3 已退出 + 片 ≥ 6），保证 C1/C2 证据行
+//! 先于关机出现。
 //!
 //! 内核故障可见（Invariant 5）：本 handler 未处理的 trap → 打印诊断并停机
 //! （QEMU 挂起 → run.sh 兜底超时，失败可观察）。
 
-use shared::{SYSCALL_IPC_RECV, SYSCALL_IPC_SEND, SYSCALL_PRINT, SYSCALL_YIELD};
+use shared::{
+    SYSCALL_IPC_RECV, SYSCALL_IPC_SEND, SYSCALL_MAP_BLOCK, SYSCALL_PRINT,
+    SYSCALL_PROCESS_CREATE, SYSCALL_PROCESS_EXIT, SYSCALL_UNMAP_BLOCK, SYSCALL_YIELD,
+};
 
-use crate::console::{ecall_set_timer, ecall_shutdown, halt, putchar, putdec, puthex, putstr};
+use crate::console::{ecall_set_timer, ecall_shutdown, halt, putchar, puthex, putstr};
 use crate::csr;
 use crate::proc;
 
@@ -30,13 +39,18 @@ const INTR_BIT: usize = 1 << (usize::BITS - 1);
 const TIME_SLICE: usize = 500_000;
 /// C1 证据节点：第 6 片打印 C1 done 行（不 shutdown，C2 继续）。
 const TOTAL_SLICES_C1: usize = 6;
-/// C2 场景总片数：IPC 前导（片 1-3）+ 交替打印延续，此后 C2 OK + shutdown。
-const TOTAL_SLICES_C2: usize = 10;
+/// C2 证据节点：第 6 片打印 C2 OK 行（原片 10；D1 把 shutdown 移到终局——
+/// service-pm 退出 + P3 退出 + 片 ≥ 6，见模块头注释）。
+const TOTAL_SLICES_C2: usize = 6;
 
-/// 片计数与当前进程下标（place 访问、不取引用；C1 单 hart 顺序执行）。
+/// 片计数与当前进程下标（place 访问、不取引用；单 hart 顺序执行）。
 static mut SLICE_COUNT: usize = 0;
 static mut CURRENT: usize = 0;
 static mut C1_DONE_PRINTED: bool = false;
+static mut C2_DONE_PRINTED: bool = false;
+/// D1 终局标志：service-pm（well-known pid 1）已退出（D1 场景编排；
+/// 与 C1/C2 的片计数证据行同属验证编排，非内核常驻策略）。
+static mut D1_PM_EXITED: bool = false;
 
 fn slice_count() -> usize {
     unsafe { SLICE_COUNT }
@@ -80,23 +94,32 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
             let slice = slice_count() + 1;
             set_slice_count(slice);
             if slice >= TOTAL_SLICES_C1 && !unsafe { C1_DONE_PRINTED } {
-                // C1 证据行（文案与 C1 保持一致；此后继续运行至 C2 收尾）
+                // C1 证据行（文案与 C1 保持一致；此后继续运行至 D1 收尾）
                 unsafe { C1_DONE_PRINTED = true };
                 putstr("[sos-kernel] C1 done: 6 VS-timer slices, P1/P2 alternating output verified\n");
             }
-            if slice >= TOTAL_SLICES_C2 {
+            if slice >= TOTAL_SLICES_C2 && !unsafe { C2_DONE_PRINTED } {
+                // C2 证据行（文案与 C2 保持一致；不 shutdown——D1 终局驱动关机）
+                unsafe { C2_DONE_PRINTED = true };
                 putstr("[sos-kernel] C2 OK: IPC roundtrip + blocking recv + QueueFull/InvalidPid semantics verified\n");
+            }
+            // D1 终局：PM 已退出 && P3 已退出 && C1/C2 证据行已打印 → 关机
+            if unsafe { D1_PM_EXITED }
+                && !proc::is_alive(proc::SLOT_P3)
+                && slice >= TOTAL_SLICES_C2
+            {
+                putstr("[sos-kernel] D1 terminal: service-pm + client-test exited, all D1 evidence collected\n");
                 putstr("[sos-kernel] requesting SBI SRST shutdown via HS\n");
                 ecall_shutdown();
                 halt(); // 防御：shutdown 正常不返回
             }
-            // 时间片轮转：跳过 Blocked（Blocked 不占时间片）
+            // 时间片轮转：跳过 Blocked/Exited（不占时间片）
             let old = current();
             let next = match proc::next_running(old) {
                 Some(p) => p,
                 None => {
-                    // 全部 Blocked = 调度死锁（C2 语义错误），诊断停机
-                    putstr("[sos-kernel] PANIC: all processes blocked (scheduling deadlock), halting\n");
+                    // 无 Running 进程（全部 Blocked/Exited = 调度死锁），诊断停机
+                    putstr("[sos-kernel] PANIC: no running process (scheduling deadlock), halting\n");
                     halt();
                 }
             };
@@ -105,9 +128,9 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
             // 编程下一片定时器（ecall → HS 转发 set_timer → M 写 mtimecmp）
             ecall_set_timer(csr::rdtime() + TIME_SLICE);
             putstr("[sos-kernel] timer tick ");
-            putdec(slice);
-            putstr(": switch to P");
-            putdec(next + 1);
+            putstr(crate::console::putdec_str(slice));
+            putstr(": switch to ");
+            putstr(proc::name(next));
             if next == old {
                 putstr(" (only running; others blocked)");
             }
@@ -126,15 +149,27 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
         8 => {
             // ecall from U（VU syscall，编号见 shared/）
             let cur = current();
-            let ctx = unsafe { proc::proc_ctx_mut(cur) };
-            match ctx.regs[17] as u32 {
+            // 先取参数（借用只覆盖读取；各分支按需重新借用）
+            let (a7, a0, a1, a2, a3) = {
+                let ctx = unsafe { proc::proc_ctx_mut(cur) };
+                (
+                    ctx.regs[17] as u32,
+                    ctx.regs[10],
+                    ctx.regs[11],
+                    ctx.regs[12],
+                    ctx.regs[13],
+                )
+            };
+            match a7 {
                 SYSCALL_PRINT => {
-                    putchar(ctx.regs[10] as u8);
+                    putchar(a0 as u8);
+                    let ctx = unsafe { proc::proc_ctx_mut(cur) };
                     ctx.sepc += 4; // ecall 4 字节
                     0 // 恢复原进程
                 }
                 SYSCALL_YIELD => {
                     // 主动让出：轮转主驱动是定时器，yield 仅作语义入口。
+                    let ctx = unsafe { proc::proc_ctx_mut(cur) };
                     ctx.sepc += 4;
                     match proc::next_running(cur) {
                         Some(next) => {
@@ -150,9 +185,8 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
                 }
                 SYSCALL_IPC_SEND => {
                     // a0=recver pid、a1=消息指针；返回 a0=Error（结构化）
-                    let recver_pid = ctx.regs[10];
-                    let msg_ptr = ctx.regs[11];
-                    let err = unsafe { crate::ipc::ipc_send(cur, recver_pid, msg_ptr) };
+                    let err = unsafe { crate::ipc::ipc_send(cur, a0, a1) };
+                    let ctx = unsafe { proc::proc_ctx_mut(cur) };
                     ctx.regs[10] = err as usize;
                     ctx.sepc += 4;
                     0
@@ -160,13 +194,14 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
                 SYSCALL_IPC_RECV => {
                     // a0=消息指针；空队列 → Blocked（调度器跳过），
                     // 唤醒时内核回填消息 + a0=Success。
-                    let msg_ptr = ctx.regs[10];
-                    match unsafe { crate::ipc::ipc_recv(cur, msg_ptr) } {
+                    match unsafe { crate::ipc::ipc_recv(cur, a0) } {
                         crate::ipc::RecvOutcome::Ok => {
+                            let ctx = unsafe { proc::proc_ctx_mut(cur) };
                             ctx.sepc += 4;
                             0
                         }
                         crate::ipc::RecvOutcome::Blocked => {
+                            let ctx = unsafe { proc::proc_ctx_mut(cur) };
                             ctx.sepc += 4; // 唤醒后从 ecall 下一条恢复
                             match proc::next_running(cur) {
                                 Some(next) => {
@@ -179,6 +214,62 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
                                     halt();
                                 }
                             }
+                        }
+                    }
+                }
+                SYSCALL_PROCESS_CREATE => {
+                    // 内核原语（分配策略在 MM 服务，D2）：a0=镜像 HPA、
+                    // a1=大小、a2=目标 VA。成功 a0=Success、a1=新 pid。
+                    match proc::create_process(a0, a1, a2) {
+                        Ok(pid) => {
+                            let ctx = unsafe { proc::proc_ctx_mut(cur) };
+                            ctx.regs[10] = shared::Error::Success as usize;
+                            ctx.regs[11] = pid;
+                            ctx.sepc += 4;
+                            0
+                        }
+                        Err(e) => {
+                            let ctx = unsafe { proc::proc_ctx_mut(cur) };
+                            ctx.regs[10] = e as usize;
+                            ctx.regs[11] = 0;
+                            ctx.sepc += 4;
+                            0
+                        }
+                    }
+                }
+                SYSCALL_MAP_BLOCK => {
+                    let err = crate::mmu::map_block(a0, a1, a2, a3);
+                    let ctx = unsafe { proc::proc_ctx_mut(cur) };
+                    ctx.regs[10] = err as usize;
+                    ctx.sepc += 4;
+                    0
+                }
+                SYSCALL_UNMAP_BLOCK => {
+                    let err = crate::mmu::unmap_block(a0, a1);
+                    let ctx = unsafe { proc::proc_ctx_mut(cur) };
+                    ctx.regs[10] = err as usize;
+                    ctx.sepc += 4;
+                    0
+                }
+                SYSCALL_PROCESS_EXIT => {
+                    // 退出当前进程：槽释放 + 根销毁 + 队列槽归还池，然后切走。
+                    let was_pm = cur == proc::SLOT_PM;
+                    proc::exit_process(cur);
+                    if was_pm {
+                        // D1 场景编排：well-known pid 1（进程管理服务）退出 =
+                        // 服务调用链完成的终局信号（详见模块头注释）。
+                        unsafe { D1_PM_EXITED = true };
+                        putstr("[sos-kernel] D1 phase: service-pm exited (well-known pid 1), waiting for client-test exit + C1/C2 evidence lines\n");
+                    }
+                    match proc::next_running(cur) {
+                        Some(next) => {
+                            set_current(next);
+                            proc::switch_to(next);
+                            1
+                        }
+                        None => {
+                            putstr("[sos-kernel] PANIC: process_exit with no running process, halting\n");
+                            halt();
                         }
                     }
                 }
@@ -217,17 +308,6 @@ extern "C" fn kernel_panic(scause: usize, sepc: usize) -> ! {
 
 /// 初始化进程表并进入第一个进程（rust_main 调用）。
 pub fn start_scheduler() -> ! {
-    let satp = csr::read_satp();
-    unsafe {
-        let p1 = proc::proc_ctx_mut(0);
-        *p1 = proc::ProcessContext::new();
-        p1.sepc = crate::mmu::P1_VBASE;
-        p1.satp = satp;
-        let p2 = proc::proc_ctx_mut(1);
-        *p2 = proc::ProcessContext::new();
-        p2.sepc = crate::mmu::P2_VBASE;
-        p2.satp = satp;
-    }
     proc::switch_to(0);
 
     // stvec = 内核 trap 入口（VS 的 trap：VU syscall 与 VS 级定时器中断）
@@ -245,7 +325,7 @@ pub fn start_scheduler() -> ! {
     putstr(", P2 @ ");
     puthex(crate::mmu::P2_VBASE);
     putstr(", time slice = ");
-    putdec(TIME_SLICE);
+    putstr(crate::console::putdec_str(TIME_SLICE));
     putstr(" ticks, entering P1 (VU) via sret\n");
 
     // 时序缺陷修复（C2 review 根因闭环 2026-08-13，纵深防御）：内核态

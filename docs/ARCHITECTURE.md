@@ -178,8 +178,9 @@
 | D30 | VS 定时器虚拟化路径：HS 转发 SBI TIME set_timer（VS ecall→HS→M，转发时清 hvip.VSTIP）；HS 使能 sstatus.SIE + **sie.STIE** 接收 M 侧委派的 STIP（rustsbi-qemu mideleg=全委派，已源码+实测确认）；HS 收到 S-timer 中断时**先应答**（sbi set_timer(MAX) 清 STIP 防重入）再置 hvip.VSTIP 经 hideleg(bit6) 注入 VS；内核（VS）须自开其虚拟 sie.STIE + SIE 才能接收 VSTIP。时间片调度在内核，HS 不感知进程 | PLAN 验证"时间片轮转可见"需要真实定时器；这是 H 扩展定时器虚拟化的标准路径（含实测修正：每因使能位 + 重入应答，默认决策可推翻） |
 | D31 | shared/ 公共契约（Task C 定义，owner=sos-kernel）：syscall ABI = VU ecall + a7 编号表（print/ipc_send/ipc_recv，编号固化后不可变）；错误语义 = 结构化枚举（Success/InvalidPid/QueueFull 等，禁空结果吞没）；IPC 消息 = 定长载荷 + sender/recver 标识；阻塞语义仅 recv（无消息→Blocked 不调度，消息投递唤醒），send 满队列返回 QueueFull（阻塞 send 属演进项）；测试进程为 PIC 汇编，按契约硬编码编号与布局（注释互指），Rust 用户进程未来直接依赖 shared/ | IPC 主线（POC 第 3 条验证线）的最小契约面；契约只含语义不变量，不含进程表/调度器内部实现（默认决策，可推翻） |
 | D32 | 历史设计意图吸收：archive 原始笔记 12 项补充（§2.8 E1–E12）作为设计方向与任务输入并入权威文档；「no kernel / Linux 兼容进内核 / 每 CPU 一内核」三项已被 D7/D15 取代，不再作为目标 | 治理要求单一权威来源；吸收不推翻任何已决决策（默认决策，可推翻） |
+| D33 | Task D 服务栈运行模型（E2/E5/E6 落地）：系统服务 = VU 进程（well-known pid：1=进程管理、2=Memory Manager、3=IPC 注册服务），Blocked-recv 空闲被调度器跳过（Xous 式「未工作进程休眠」）；**进程独立地址空间**（每进程独立 Sv39 根：内核区 U=0 共享、用户区 U=1 独立，全区统一链接 VA 0x40000000——E5 落地）；内核新增原语但不扩大特权组件：process_create/exit、map_block/unmap_block（2MiB 区块：页表操作在内核、分配策略在 MM 服务——D13 落地）；IPC 队列弹性扩容（初始 4、占满从内核池扩容、池耗尽按 E6 回收重试+归因初始调用者）；服务二进制由 QEMU loader 装配期装入（D29 同机制，Task F 包机制取代）；syscall 只追加编号 5+（D31 不可变不变量） | POC 第 3 条主线「微内核+服务栈」的最小服务模型；全部源自 §2.8 设计意图与 D13/D14（默认决策，可推翻） |
 
-> D20–D32 为架构师默认决策，用户可随时推翻；推翻时更新本表并调整对应任务。
+> D20–D33 为架构师默认决策，用户可随时推翻；推翻时更新本表并调整对应任务。
 
 ## 5. 未决问题
 

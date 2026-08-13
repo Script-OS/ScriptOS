@@ -23,6 +23,36 @@ pub const SYSCALL_IPC_SEND: u32 = 3;
 /// 唤醒后 a0 = Success。返回 a0 = `Error`。
 pub const SYSCALL_IPC_RECV: u32 = 4;
 
+// ---------------------------------------------------------------------------
+// Task D1 追加（编号 5+；1-4 编号/语义/布局不可变，见 D31）。
+// 服务侧调用方：sos-services 的 service-pm（Rust，直接依赖本 crate）；
+// 汇编客户端 P1 按下方 ABI 硬编码请求/回复布局（见 sos-kernel/src/p1.S）。
+// ---------------------------------------------------------------------------
+
+/// 创建进程（进程管理服务调用的内核原语）：a0 = 镜像 HPA 源（2MiB 对齐、
+/// 位于内核 guest 区域内）、a1 = 镜像大小（>0 且 ≤2MiB 区块）、
+/// a2 = 目标 VA（2MiB 对齐、用户区 0x40000000..0x80000000）。
+/// 内核构造**该进程独立的 Sv39 根页表**（内核区 U=0 共享、用户区 U=1 独立）
+/// 并把目标 VA 映射到镜像 HPA（2MiB 区块粒度）。
+/// 成功：a0 = `Error::Success`、a1 = 新 pid；失败：a0 = 具体错误码
+/// （NoFreeSlot = 进程表无空闲槽；InvalidArg = VA/HPA/大小非法）。
+pub const SYSCALL_PROCESS_CREATE: u32 = 5;
+
+/// 区块映射原语：a0 = 进程 pid、a1 = VA（2MiB 对齐、用户区）、
+/// a2 = 2MiB 区块 HPA（2MiB 对齐、内核 guest 区域内）、a3 = perm
+/// （bit0=R、bit1=W、bit2=X，非 0 且 ≤7）。返回 a0 = `Error`。
+/// 页表操作在内核；区块的分配策略在 Memory Manager 服务（D2，D13）。
+pub const SYSCALL_MAP_BLOCK: u32 = 6;
+
+/// 区块解除映射原语：a0 = 进程 pid、a1 = VA（2MiB 对齐、用户区）。
+/// 清空该进程用户中间表的对应 leaf（幂等：未映射的 VA 同样返回 Success）。
+/// 返回 a0 = `Error`（InvalidPid = 进程不存在；InvalidArg = VA 非法）。
+pub const SYSCALL_UNMAP_BLOCK: u32 = 7;
+
+/// 退出当前进程（无参数）：释放进程槽（独立 Sv39 根销毁、IPC 队列槽归还
+/// 内核池），调度器不再选中。不返回（当前上下文被释放，内核切到下一进程）。
+pub const SYSCALL_PROCESS_EXIT: u32 = 8;
+
 /// syscall 结构化错误（a0 返回；repr 与取值固化不可变，只可追加）。
 /// 禁止空结果吞没：所有失败路径必须返回具体错误码并被调用方观察。
 #[repr(u32)]
@@ -33,7 +63,14 @@ pub enum Error {
     /// 接收方 pid 不存在（send 参数错误）。
     InvalidPid = 1,
     /// 接收方消息队列已满（非阻塞 send；阻塞 send 属演进项，不实现）。
+    /// D1 起亦含「队列扩容申请失败（内核 IPC 池耗尽）」；E6 的池耗尽
+    /// 回收重试与归因是 D2 的验证面，本步只保留该语义入口。
     QueueFull = 2,
+    /// 进程表无空闲槽（process_create；Task D1 追加）。
+    NoFreeSlot = 3,
+    /// 参数非法：VA/HPA 未 2MiB 对齐、大小越界、perm 非法、HPA 越出
+    /// 内核 guest 区域（process_create/map_block/unmap_block；Task D1 追加）。
+    InvalidArg = 4,
 }
 
 /// IPC 消息：定长载荷 + sender/recver 标识（D31）。

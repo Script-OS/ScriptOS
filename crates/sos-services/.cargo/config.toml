@@ -1,0 +1,19 @@
+# sos-services 局部构建配置（Task D1）：
+# - riscv 目标 + 自有链接脚本（VA 0x40000000 统一链接；在 crates/sos-services 下
+#   执行 cargo 命令才会生效，不影响 workspace 其它成员的 host 构建）
+# - `--oformat=binary`：服务镜像输出为**平铺二进制**。原因（D29 同机制差异）：
+#   ELF 镜像被 QEMU `-device loader` 按 ELF 程序头装载到链接地址 0x40000000
+#   （QEMU virt 无该处 RAM）；平铺镜像则由 run.sh 以 `addr=` 装入固定 HPA
+#   （service-pm @ 0x86C00000、client-test @ 0x86E00000），内核经 process_create
+#   把 VA 0x40000000 映射到该 HPA。镜像首字节即 _start（linker.ld 保证），
+#   bss 随镜像装载（QEMU RAM 上电清零，entry.S 再显式清零）。
+[build]
+target = "riscv64gc-unknown-none-elf"
+
+[target.riscv64gc-unknown-none-elf]
+rustflags = [
+    # 链接脚本路径相对 workspace 根
+    "-C", "link-arg=-Tcrates/sos-services/linker.ld",
+    "-C", "link-arg=--oformat=binary",
+    "-C", "panic=abort",
+]

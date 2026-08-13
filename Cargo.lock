@@ -66,3 +66,6 @@ dependencies = [
 [[package]]
 name = "sos-services"
 version = "0.1.0"
+dependencies = [
+ "shared",
+]
