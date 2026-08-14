@@ -1,4 +1,5 @@
-//! HS trap 入口/出口与 trap 分类（Task B1 授权复杂度 + C1 定时器虚拟化扩展）。
+//! HS trap 入口/出口与 trap 分类（Task B1 授权复杂度 + C1 定时器虚拟化扩展 +
+//! F2 per-guest 定时器与轮转返回码）。
 //!
 //! 委派语义（D28/D30）与平台事实：
 //! - **medeleg/mideleg 是 M 级 CSR**：特权级规范 H 扩展章节明确「M-mode uses
@@ -16,6 +17,11 @@
 //!   置 hvip.VSTIP + 经 hideleg(bit6) 注入 VS 定时器中断；转发 SBI TIME
 //!   set_timer 时清 hvip.VSTIP；hcounteren.TM=1 让 VS guest 可 rdtime。
 //!   时间片调度在 sos-kernel（VS），HS 不感知进程。
+//! - **F2（D44）per-guest 定时器 + 轮转返回码**：set_timer 不再直接转发 M——
+//!   更新该 guest 的 deadline 并返回 TRAP_ROT_SET_TIMER；STIP 返回
+//!   TRAP_ROT_STIP（比较 mtime 与两个 deadline、定向注入 VSTIP、重编程
+//!   mtimecmp = min 由 lib.rs 轮转循环完成）；SRST 返回 TRAP_ROT_SRST
+//!   （延迟到两 guest 证据收口）。返回码见 `TRAP_*` 常量。
 //! - hedeleg 保持 0（默认）：不把 trap 继续委派到 VS（hideleg bit6 除外，D30）。
 //! - B2 越界遏制：scause=20/21/23（guest-page fault）显式分类为「访问未映射
 //!   GPA」→ 仅该 guest 被终止（Dead），其余 guest 继续（见 hs_trap_handle）。
@@ -29,7 +35,7 @@ use crate::mmu::hgatp_value;
 
 extern "C" {
     fn _hs_trap_entry();
-    fn _enter_guest(ctx: *mut GuestContext);
+    fn _enter_guest(ctx: *mut GuestContext) -> usize;
 }
 
 /// B1 期望的 M→HS 委派位（由 M 态 rustsbi 配置；HS 无法读写 medeleg，
@@ -67,8 +73,23 @@ const INTR_CAUSE_STIMER: usize = 5;
 /// sip/hvip 的 VSTIP 位（bit6；hideleg bit6 委派 VS 级定时器中断）。
 const HVIP_VSTIP: usize = 1 << 6;
 
-/// 首次注入/转发只打印一次（避免每个时间片刷屏）。
-static mut VSTIP_INJECT_PRINTED: bool = false;
+/// hs_trap_handle 返回码（F2 轮转扩展；hs_entry.S 的终止路径把 a0 原样带回
+/// 给 run_guest 的调用方 = 轮转循环）。0（resume，sret 回 VS/VU）沿用既有
+/// 字面量；非 0 码命名如下：
+/// - TRAP_TERMINATE = 1：终止当前 guest（Dead/Done 已写入 ctx.state）；
+/// - TRAP_ROT_SET_TIMER = 2：set_timer 轮转点——ctx.timer_deadline 已更新为
+///   该 guest 的 deadline、hvip.VSTIP 已清；轮转循环按 min(两 guest deadline)
+///   重编程 mtimecmp；
+/// - TRAP_ROT_STIP = 3：STIP 轮转点——轮转循环比较 mtime 与两个 deadline、
+///   向到期的 guest(s) 定向注入 VSTIP（写 hvip 前保存旧值）、重编程 mtimecmp；
+/// - TRAP_ROT_SRST = 4：SRST 轮转点——轮转循环记录关机请求、延迟到两 guest
+///   证据收口后真正转发 M（双 guest 语义：先收口再关机）。
+pub const TRAP_TERMINATE: usize = 1;
+pub const TRAP_ROT_SET_TIMER: usize = 2;
+pub const TRAP_ROT_STIP: usize = 3;
+pub const TRAP_ROT_SRST: usize = 4;
+
+/// 首次转发只打印一次（避免每个时间片刷屏）。
 static mut SET_TIMER_FWD_PRINTED: bool = false;
 
 /// 委派配置（D30）：**hedeleg** bit8 = VU ecall 委派 VS（用户进程 syscall
@@ -123,15 +144,30 @@ pub fn configure_traps() {
     putstr(" (bit6 VSTI -> VS), hvip = 0, hcounteren.TM = 1, sstatus.SIE = 1 (HS receives STIP)\n");
 }
 
-/// 运行一个 guest 直到 trap 终止（Dead/Done）。返回后由调用方检查 ctx.state。
+/// 运行一个 guest 直到 trap 终止（Dead/Done）或到达轮转点（set_timer/STIP/SRST）。
+/// 返回 hs_trap_handle 的返回码（TRAP_*）；调用方按码决定恢复/切换。
 /// hgatp 在此处按 guest 切换（G 阶段真实生效）。
-pub unsafe fn run_guest(ctx: &mut GuestContext) {
+///
+/// F2 per-guest pending 注入位（saved_hvip 只存 VSTIP 位，0 或 0x40）：
+/// 进入时恢复该 guest 的 pending VSTIP，返回时保存其未应答的 VSTIP 位。
+/// **QEMU 11 实测语义**：hvip 的 VS* 位（2/6/10）与 mip 共享同一存储
+/// （csr.c rmw_hvip64 注释「maintained in mip…single source of truth」；
+/// `csrr hvip` 返回 mip 值）——因此对 hvip 的写必须按**读-改-写只动 bit6**，
+/// 否则全写会破坏 STIP/SSIP/SEIP（本实现曾实测踩坑：全写 saved_hvip 造成
+/// mip.STIP 被伪造/清除，guest 定时器链路失效）。
+pub unsafe fn run_guest(ctx: &mut GuestContext) -> usize {
     csr::write_hgatp(hgatp_value(ctx.hgatp_root));
+    // 恢复该 guest 的 pending VSTIP：清除当前 bit6、置入其 saved 位
+    // （读-改-写保留其余位）。guest 自身经 vsip 写入的应答直接反映在
+    // mip/hvip 的 bit6 上，因此这里恢复的是「该 guest 最后一次离开时的状态」。
+    csr::write_hvip((csr::read_hvip() & !HVIP_VSTIP) | ctx.saved_hvip);
     // 与 hs_entry.S 同步：CURRENT_GUEST 由 _enter_guest 写入，这里冗余写入
     // 使该符号成为链接根（避免被 linker GC）。
     CURRENT_GUEST = ctx as *mut GuestContext as usize;
-    _enter_guest(ctx);
-    // 返回 = guest 已终止；不变量：终止的 guest 不再进入（由调用方循环保证）。
+    let code = _enter_guest(ctx);
+    // 离开 guest：保存其未应答的 VSTIP 位（0 或 0x40；其余位不入账）
+    ctx.saved_hvip = csr::read_hvip() & HVIP_VSTIP;
+    code
 }
 
 /// HS trap 分类（由 hs_entry.S 调用，C ABI：a0=ctx, a1=scause, a2=sepc, a3=stval, a4=htval）。
@@ -150,19 +186,13 @@ extern "C" fn hs_trap_handle(
     if scause >> (usize::BITS - 1) == 1 {
         let cause = scause & !(1 << (usize::BITS - 1));
         if cause == INTR_CAUSE_STIMER {
-            // D30：S-timer（M 已委派 STIP，mideleg bit5 由固件置 !0——架构师
-            // 探针已证伪「固件未委派」）。**先应答防重入**：sbi_rt::set_timer
-            // 到远未来（rustsbi 内部先 clear_stimer 再写 mtimecmp，MAX 即
-            // 解除武装）→ 再置 hvip.VSTIP。经 hideleg(bit6) 注入 VS 定时器
-            // 中断；guest（VS）若 vsie.VSTIE=1 会在下一条指令边界进其 vstvec。
-            // 不得终止 guest：中断必须恢复（0 = resume）。
-            sbi_rt::set_timer(u64::MAX);
-            csr::write_hvip(csr::read_hvip() | HVIP_VSTIP);
-            if !unsafe { VSTIP_INJECT_PRINTED } {
-                unsafe { VSTIP_INJECT_PRINTED = true };
-                putstr("[hivebase] S-timer -> ack(MAX) -> hvip.VSTIP injected (hideleg bit6), guest resumed\n");
-            }
-            return 0;
+            // F2（D44）：per-guest 定时器上下文。STIP 的应答（重编程 mtimecmp =
+            // min(两个 deadline)，等价旧「ack(MAX)」防重入语义）与「比较 mtime
+            // 与两个 deadline、向到期的 guest(s) 定向注入 VSTIP（写 hvip 前
+            // 保存旧值）」由 lib.rs 轮转循环完成——需要两个 guest 的 deadline
+            // 视野，此处只返回轮转码。不得在 trap 内应答或注入（单一所有者 =
+            // 轮转循环）。中断不终止 guest。
+            return TRAP_ROT_STIP;
         }
         // 其他中断：C1 不路由（软件/外部中断虚拟化归 C2/D），终止 + 诊断。
         putstr("[hivebase] guest ");
@@ -236,25 +266,22 @@ extern "C" fn hs_trap_handle(
                 SBI_EID_TIME => {
                     let fid = g.regs[16]; // a6
                     if fid == SBI_FID_SET_TIMER {
-                        // D30：转发 set_timer 到 M（rustsbi 内部先 clear_stimer
-                        // 再写 mtimecmp），并清 hvip.VSTIP
-                        //（新定时器开始前撤销旧的注入）。
+                        // F2（D44）per-guest 定时器上下文：不再直接转发 M——
+                        // 更新**该 guest** 的 deadline（轮转循环按
+                        // min(两个 deadline) 重编程 mtimecmp），并清其
+                        // hvip.VSTIP（新定时器开始前撤销旧的注入）。
+                        // 单 guest 场景（另一 guest 未运行）下行为与 D30
+                        // 等价（min = 该 deadline）。
                         if !unsafe { SET_TIMER_FWD_PRINTED } {
                             unsafe { SET_TIMER_FWD_PRINTED = true };
                             putstr("[hivebase] SBI TIME set_timer forwarding (a0=");
                             puthex(g.regs[10]);
                             putstr(")\n");
                         }
-                        sbi_rt::set_timer(g.regs[10] as u64);
+                        g.timer_deadline = g.regs[10] as u64;
                         csr::write_hvip(csr::read_hvip() & !HVIP_VSTIP);
-                        if !unsafe { SET_TIMER_FWD_PRINTED } {
-                            // 首次转发后打印 sip 观察
-                            putstr("[hivebase] SBI TIME set_timer forwarded, hvip.VSTIP cleared, sip=");
-                            puthex(csr::read_sip());
-                            putstr("\n");
-                        }
                         g.sepc = sepc + 4;
-                        0
+                        TRAP_ROT_SET_TIMER
                     } else {
                         putstr("[hivebase] guest ");
                         putstr(g.name_str());
@@ -268,15 +295,11 @@ extern "C" fn hs_trap_handle(
                 SBI_EID_SRST => {
                     let fid = g.regs[16];
                     if fid == SBI_FID_SRST_RESET {
-                        // D29 关机路径：guest 请求 SRST shutdown → 转发 M。
-                        // 正常不返回；若返回则打印诊断并恢复 guest。
-                        let ret =
-                            sbi_rt::system_reset(sbi_rt::Shutdown, sbi_rt::NoReason);
-                        putstr("[hivebase] SRST shutdown returned unexpectedly (error = ");
-                        putdec(ret.error as usize);
-                        putstr("), resuming guest\n");
-                        g.sepc = sepc + 4;
-                        0
+                        // F2（D44）双 guest 语义：SRST 由轮转循环延迟——
+                        // 记录关机请求、轮转到另一 guest 收集其证据，两 guest
+                        // 均不可运行后再真正转发 M（lib.rs run_rotation）。
+                        // 单 guest 场景（另一 guest 已终止）下等价于直接关机。
+                        TRAP_ROT_SRST
                     } else {
                         putstr("[hivebase] guest ");
                         putstr(g.name_str());

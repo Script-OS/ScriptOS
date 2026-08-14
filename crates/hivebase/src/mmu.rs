@@ -1,7 +1,9 @@
-//! G 阶段页表（hgatp Sv39x4，GPA=HPA 恒等映射，D28）。
+//! G 阶段页表（hgatp Sv39x4，GPA=HPA 恒等映射，D28；F2 偏移映射 + 只读共享区）。
 //!
 //! Sv39x4 root：16 KiB 对齐、2048 项（GPA[40:30] 索引）；中间表 4 KiB（GPA[29:21]）。
 //! B1 用 2MB 大页 leaf ×8 覆盖 16 MiB guest 区域；guest satp = Bare（VS 级不分页）。
+//! F2（D44）新增：`build_offset_map`（第二 guest B2 的 G 阶段偏移映射）与
+//! `build_shared_map`（共享包 cache 区 R|X 恒等映射，追加到既有中间表）。
 
 const PTE_V: usize = 1 << 0;
 const PTE_R: usize = 1 << 1;
@@ -22,6 +24,10 @@ const PTE_D: usize = 1 << 7;
 /// TRANSLATE_FAIL（cpu_helper.c 非叶检查），见 build_identity_map。
 const PTE_LEAF_FLAGS: usize = PTE_V | PTE_R | PTE_W | PTE_X | PTE_U | PTE_A | PTE_D;
 
+/// 共享包 cache 区 leaf 权限（F2/D44）：V|R|X|U|A|D——**只读**（无 W），
+/// 两 guest 的 G 阶段均以此 perm 恒等映射 cache 区（无写映射）。
+const PTE_SHARED_LEAF_FLAGS: usize = PTE_V | PTE_R | PTE_X | PTE_U | PTE_A | PTE_D;
+
 const ROOT_ENTRIES: usize = 16 * 1024 / 8; // 2048（Sv39x4 根表项数）
 const MID_ENTRIES: usize = 4 * 1024 / 8; // 512
 const MEGAPAGE: usize = 2 * 1024 * 1024;
@@ -32,28 +38,69 @@ pub fn hgatp_value(root: usize) -> usize {
     (SV39X4_MODE << 60) | (root >> 12)
 }
 
+/// 区间映射核心：把 GPA `[gpa_start, gpa_start+size)` 映射到
+/// `[hpa_start, hpa_start+size)`，2MiB 大页 leaf、权限 flags。
+/// **不零化任何表**——调用方决定（新建表零化 / 追加映射保留既有条目）。
+/// 前置条件：gpa_start/hpa_start/size 均 2MiB 对齐、size 为 2MiB 整数倍、
+/// 区间不越出同一 1GiB root 项（GPA 的 root 索引一致）。
+unsafe fn map_range(
+    root: usize,
+    mid: usize,
+    gpa_start: usize,
+    hpa_start: usize,
+    size: usize,
+    flags: usize,
+) {
+    let root_tbl = root as *mut usize;
+    let mid_tbl = mid as *mut usize;
+    // root 索引 = GPA[40:30]（Sv39x4 根表有 2048 项）
+    // 非叶 PTE 只写 V（A/D/U 必须为 0，见 PTE_LEAF_FLAGS 注释）
+    root_tbl
+        .add((gpa_start >> 30) & (ROOT_ENTRIES - 1))
+        .write((mid >> 2) | PTE_V);
+    // 中间表 2MB leaf：索引 = GPA[29:21]；leaf PTE = (HPA >> 2) | flags
+    //（2MiB 对齐 ⇒ ppn[0]=0，addr>>2 == ppn<<10）
+    let mut idx = (gpa_start >> 21) & (MID_ENTRIES - 1);
+    let mut addr = hpa_start;
+    let mut left = size / MEGAPAGE;
+    while left > 0 {
+        mid_tbl.add(idx).write((addr >> 2) | flags);
+        idx += 1;
+        addr += MEGAPAGE;
+        left -= 1;
+    }
+}
+
 /// 为 guest 区域构建恒等映射（GPA = HPA）。
 /// 前置条件：root 16KiB 对齐、mid 4KiB 对齐、region 2MiB 对齐、
 /// region_size 为 2MiB 整数倍（B1 静态常量满足）。
 pub unsafe fn build_identity_map(root: usize, mid: usize, region: usize, region_size: usize) {
     core::ptr::write_bytes(root as *mut u8, 0, 16 * 1024);
     core::ptr::write_bytes(mid as *mut u8, 0, 4 * 1024);
-    let root_tbl = root as *mut usize;
-    let mid_tbl = mid as *mut usize;
-    // root 索引 = GPA[40:30]（Sv39x4 根表有 2048 项）
-    // 非叶 PTE 只写 V（A/D/U 必须为 0，见 PTE_LEAF_FLAGS 注释）
-    root_tbl
-        .add((region >> 30) & (ROOT_ENTRIES - 1))
-        .write((mid >> 2) | PTE_V);
-    // 中间表 2MB leaf：索引 = GPA[29:21]；leaf PTE = (addr >> 2) | flags
-    //（2MiB 对齐 ⇒ ppn[0]=0，addr>>2 == ppn<<10）
-    let mut idx = (region >> 21) & (MID_ENTRIES - 1);
-    let mut addr = region;
-    let mut left = region_size / MEGAPAGE;
-    while left > 0 {
-        mid_tbl.add(idx).write((addr >> 2) | PTE_LEAF_FLAGS);
-        idx += 1;
-        addr += MEGAPAGE;
-        left -= 1;
-    }
+    map_range(root, mid, region, region, region_size, PTE_LEAF_FLAGS);
+}
+
+/// F2（D44）偏移映射：把 GPA `[gpa_start, gpa_start+size)` 映射到
+/// `[hpa_start, hpa_start+size)`（GPA ≠ HPA，offset = hpa - gpa）。
+/// 用途：第二 guest B2 的 hgatp 把 GPA 0x85000000..0x87000000 映射到
+/// HPA 0x87000000..0x89000000——复用同一套 sos-kernel/服务二进制
+/// （链接地址不变、装载 HPA 平移），内核代码零改动。
+/// 几何要求与 build_identity_map 相同；**新建并零化** root/mid。
+pub unsafe fn build_offset_map(
+    root: usize,
+    mid: usize,
+    gpa_start: usize,
+    hpa_start: usize,
+    size: usize,
+) {
+    core::ptr::write_bytes(root as *mut u8, 0, 16 * 1024);
+    core::ptr::write_bytes(mid as *mut u8, 0, 4 * 1024);
+    map_range(root, mid, gpa_start, hpa_start, size, PTE_LEAF_FLAGS);
+}
+
+/// F2（D44）共享包 cache 区映射：恒等 + 只读 R|X，**追加**到既有中间表
+/// （与内核区共享同一 root/mid——0x85000000 与 0x89000000 同属 root 索引 2）。
+/// 因此**不得零化表**（会抹掉已建的内核区映射）；只写入 cache 区条目。
+pub unsafe fn build_shared_map(root: usize, mid: usize, region: usize, region_size: usize) {
+    map_range(root, mid, region, region, region_size, PTE_SHARED_LEAF_FLAGS);
 }

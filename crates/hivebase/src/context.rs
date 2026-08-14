@@ -6,6 +6,7 @@ global_asm!(include_str!("hs_entry.S"));
 global_asm!(include_str!("guest_a.S"));
 global_asm!(include_str!("guest_b.S"));
 global_asm!(include_str!("guest_c.S"));
+global_asm!(include_str!("guest_f2b.S"));
 
 /// guest 运行状态。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -16,10 +17,11 @@ pub enum GuestState {
     Done = 2,
 }
 
-/// guest 上下文（HS 视角，Task B1 授权复杂度）。
+/// guest 上下文（HS 视角，Task B1 授权复杂度；F2 扩展 per-guest 定时器上下文）。
 ///
 /// 布局契约：`hs_entry.S` 直接按字节偏移访问 regs/sepc/vsstatus/vsatp 字段，
 /// 偏移由下方 `offset_of!` 静态断言守护；修改本结构必须同步 `hs_entry.S`。
+/// F2 新增字段（timer_deadline/saved_hvip）位于结构尾部，汇编不访问。
 #[derive(Clone, Copy)]
 #[repr(C)]
 pub struct GuestContext {
@@ -31,6 +33,17 @@ pub struct GuestContext {
     pub vsstatus: usize,
     /// guest satp（B1 恒为 Bare = 0；VS 级分页归 B2/C）。
     pub vsatp: usize,
+    /// guest stvec（VS 视角 = vstvec CSR）。F2：guest 可自主写 vstvec
+    /// （内核 trap 入口 / B2 探针的 VSTI handler），且 CSR 全 guest 共享——
+    /// 轮转必须按 guest 保存/恢复（B2 覆盖 vstvec 曾使 kernel guest 的
+    /// trap 落入 B2 的 GPA 空间，实测踩坑）。
+    pub vstvec: usize,
+    /// guest sie（VS 视角 = vsie CSR）。F2：同上——每因使能位为 guest 状态，
+    /// 轮转必须按 guest 保存/恢复。
+    pub vsie: usize,
+    /// guest sscratch（VS 视角 = vsscratch CSR）。F2：同上——内核以之保存
+    /// 当前进程上下文指针，轮转必须按 guest 保存/恢复。
+    pub vsscratch: usize,
     /// 运行状态（Running/Dead/Done）。
     pub state: GuestState,
     /// G 阶段（hgatp Sv39x4）root 页表物理地址（16KiB 对齐）。
@@ -49,6 +62,15 @@ pub struct GuestContext {
     pub image_start: *const u8,
     /// 镜像字节数（B2）。
     pub image_len: usize,
+    /// per-guest 定时器 deadline（mtime ticks；u64::MAX = 未武装）。F2（D44）：
+    /// HS 在 STIP 时比较 mtime 与**两个** guest 的 deadline，向到期的 guest(s)
+    /// 定向注入 VSTIP；转发 guest 的 set_timer 时更新**该 guest** 的 deadline。
+    pub timer_deadline: u64,
+    /// 轮转时保存/恢复的 pending VSTIP 位（F2）：只存 bit6（0 或 0x40）。
+    /// 离开 guest 时保存其未应答的 VSTIP（run_guest 返回路径），进入时恢复；
+    /// guest 自身对 VSTIP 的应答（VS 写 sip）经 QEMU 的 hvip/mip 共享存储
+    /// 直接反映在 CSR bit6 上，保存时回读（见 trap.rs run_guest 注释）。
+    pub saved_hvip: usize,
 }
 
 // hs_entry.S 硬编码偏移的编译期守护（偏移不一致直接编译失败）。
@@ -57,6 +79,9 @@ const _: () = {
     assert!(core::mem::offset_of!(GuestContext, sepc) == 256);
     assert!(core::mem::offset_of!(GuestContext, vsstatus) == 264);
     assert!(core::mem::offset_of!(GuestContext, vsatp) == 272);
+    assert!(core::mem::offset_of!(GuestContext, vstvec) == 280);
+    assert!(core::mem::offset_of!(GuestContext, vsie) == 288);
+    assert!(core::mem::offset_of!(GuestContext, vsscratch) == 296);
 };
 
 impl GuestContext {
@@ -66,6 +91,9 @@ impl GuestContext {
             sepc: 0,
             vsstatus: 0,
             vsatp: 0,
+            vstvec: 0,
+            vsie: 0,
+            vsscratch: 0,
             state: GuestState::Running,
             hgatp_root: 0,
             region_start: 0,
@@ -75,6 +103,8 @@ impl GuestContext {
             name_len: 0,
             image_start: core::ptr::null(),
             image_len: 0,
+            timer_deadline: u64::MAX,
+            saved_hvip: 0,
         }
     }
 
@@ -116,6 +146,22 @@ pub const GUEST_B_SIZE: usize = 0x0100_0000; // 16 MiB
 pub const KERNEL_GUEST_START: usize = 0x8500_0000;
 pub const KERNEL_GUEST_SIZE: usize = 0x0200_0000; // 32 MiB
 
+/// 第二 guest（B2，Task F2/D44）区域：HPA 0x87000000..0x89000000（32MiB），
+/// 区域分配器预留 in-use（配额语义）。B2 的 hgatp 把 GPA 0x85000000..0x87000000
+/// 偏移映射到本区域（offset = `GUEST_OFFSET`）——复用同一套 sos-kernel/服务
+/// 二进制（QEMU loader 把同一批镜像装到本区对应偏移），内核代码零改动。
+pub const B_GUEST_START: usize = 0x8700_0000;
+pub const B_GUEST_SIZE: usize = 0x0200_0000; // 32 MiB
+
+/// 共享包 cache 区（0x89000000..0x8A000000，16MiB，只读 R|X，配额豁免，D44）：
+/// A/B2 的 hgatp 均恒等映射本段；公共内容由 QEMU loader 装配期载入（run.sh
+/// 生成 "SOSC0001..." 并装载）。无写映射（两 guest 的 G 阶段 perm 仅 R+X）。
+pub const SHARED_CACHE_START: usize = 0x8900_0000;
+pub const SHARED_CACHE_SIZE: usize = 0x0100_0000; // 16 MiB
+
+/// B2 hgatp 的 G 阶段偏移：GPA 0x85000000..0x87000000 → HPA 0x87000000..0x89000000。
+pub const GUEST_OFFSET: usize = 0x0200_0000;
+
 // 注：B1 静态页表地址（GUEST_A_ROOT=0x81000000 等）已被 alloc.rs 的池布局取代
 // （组 i 基址 = 池起点 + i*0x8000，组 0/1 几何位置与 B1 一致），其 16KiB 对齐
 // 与容量正确性由 alloc.rs 的 const 断言承担，此处不再重复常量。
@@ -129,6 +175,13 @@ const _: () = {
     // 分配器首块（B2 的 C/D 区）16MiB，其后才是内核 guest 区。
     assert!(GUEST_B_START + GUEST_B_SIZE == 0x8400_0000);
     assert!(KERNEL_GUEST_START == 0x8400_0000 + 16 * 1024 * 1024);
+    // F2（D44）：内核区 → B 区 → 共享 cache 区依次紧邻；偏移量自洽。
+    assert!(KERNEL_GUEST_START + KERNEL_GUEST_SIZE == B_GUEST_START);
+    assert!(B_GUEST_START == KERNEL_GUEST_START + GUEST_OFFSET);
+    assert!(B_GUEST_START + B_GUEST_SIZE == SHARED_CACHE_START);
+    assert!(SHARED_CACHE_START + SHARED_CACHE_SIZE == 0x8A00_0000);
+    // 偏移映射的 GPA 范围恰为内核区（同一套二进制复用同一链接地址）。
+    assert!(KERNEL_GUEST_START + GUEST_OFFSET == B_GUEST_START);
 };
 
 /// 当前 guest 上下文指针（`hs_entry.S` 按符号读写；Rust 侧冗余写入使其成为链接根符号）。

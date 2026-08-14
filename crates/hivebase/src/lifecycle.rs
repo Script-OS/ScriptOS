@@ -18,8 +18,11 @@ use core::cell::UnsafeCell;
 
 use crate::alloc::{self, AllocError, REGION_ALLOC_BASE};
 use crate::console::{putdec, puthex, putstr};
-use crate::context::{GuestContext, GuestState};
-use crate::mmu::build_identity_map;
+use crate::context::{
+    GuestContext, GuestState, GUEST_OFFSET, KERNEL_GUEST_START, SHARED_CACHE_SIZE,
+    SHARED_CACHE_START,
+};
+use crate::mmu::{build_identity_map, build_offset_map, build_shared_map};
 
 /// guest 表容量（句柄空间上限）。
 pub const MAX_GUESTS: usize = 8;
@@ -125,6 +128,8 @@ pub fn create(
 /// C1 内核 guest 创建路径（D29）：区域固定（0x85000000..0x87000000，
 /// 分配器 init 已预留 in-use 记录），页表走池分配器，**不做镜像 memcpy**——
 /// 内核镜像由 QEMU `-device loader` 在装配期装入（链接=装载地址）。
+/// F2（D44）扩展：hgatp 追加共享包 cache 区（0x89000000..0x8A000000）
+/// 恒等 R|X 映射（追加到同一中间表，不零化——cache 与内核区同属 root 索引 2）。
 pub fn create_kernel_fixture(
     name: &'static str,
     region_start: usize,
@@ -151,6 +156,8 @@ pub fn create_kernel_fixture(
     };
     unsafe {
         build_identity_map(root, mid, region_start, region_size);
+        // F2（D44）：共享包 cache 区恒等 R|X（只读，无写映射；追加不零化）
+        build_shared_map(root, mid, SHARED_CACHE_START, SHARED_CACHE_SIZE);
         // SAFETY：handle 由 alloc_slot 返回（在界内、已置 in_use）。
         let ctx = &mut (&mut *GUESTS.0.get())[handle].ctx;
         *ctx = GuestContext::new();
@@ -177,6 +184,100 @@ pub fn create_kernel_fixture(
     putstr(", hgatp root ");
     puthex(root);
     putstr(", image loaded by QEMU -device loader (no memcpy)\n");
+    Ok(handle)
+}
+
+/// F2（D44）第二 guest B2 创建路径：G 阶段**偏移映射** + 共享包 cache 区映射。
+///
+/// - 区域 = 0x87000000..0x89000000（分配器 init 已预留 in-use，配额语义）；
+/// - hgatp 把 GPA `KERNEL_GUEST_START..+region_size` 偏移映射到 `region_start..`
+///   （offset = GUEST_OFFSET = 0x02000000）——复用同一套 sos-kernel/服务二进制
+///   （QEMU loader 把同一批镜像装到本区对应偏移），内核代码零改动；
+/// - 共享包 cache 区（0x89000000..0x8A000000）恒等 R|X 映射（追加到同一中间表，
+///   不零化——cache 与内核区同属 root 索引 2）；
+/// - 探针镜像 memcpy 到 `probe_hpa`（B2 区域内），入口 GPA = probe_hpa - offset
+///   （偏移映射生效——GPA 落在映射的 0x85000000..0x87000000 区间内）。
+/// 页表走池分配器；不做其他镜像 memcpy（同 kernel fixture 的 loader 装配语义）。
+pub fn create_offset_fixture(
+    name: &'static str,
+    region_start: usize,
+    region_size: usize,
+    probe_hpa: usize,
+    image_start: *const u8,
+    image_end: *const u8,
+) -> Result<usize, CreateError> {
+    let (root, mid) = match alloc::pt_alloc() {
+        Ok(ok) => ok,
+        Err(_) => {
+            putstr("[hivebase] create guest '");
+            putstr(name);
+            putstr("' DENIED: page-table pool exhausted — system continues\n");
+            return Err(CreateError::NoPageTable);
+        }
+    };
+    let handle = match alloc_slot() {
+        Some(h) => h,
+        None => {
+            alloc::pt_free(root);
+            putstr("[hivebase] create guest '");
+            putstr(name);
+            putstr("' DENIED: guest table full — system continues\n");
+            return Err(CreateError::GuestTableFull);
+        }
+    };
+    unsafe {
+        // 偏移映射：GPA 0x85000000..0x87000000 → HPA 0x87000000..0x89000000
+        build_offset_map(root, mid, KERNEL_GUEST_START, region_start, region_size);
+        // 共享包 cache 区：恒等 R|X（只读，无写映射；追加不零化）
+        build_shared_map(root, mid, SHARED_CACHE_START, SHARED_CACHE_SIZE);
+        let image_len = image_end as usize - image_start as usize;
+        let dst = probe_hpa as *mut u8;
+        for i in 0..image_len {
+            *dst.add(i) = *image_start.add(i);
+        }
+        // SAFETY：handle 由 alloc_slot 返回（在界内、已置 in_use）。
+        let ctx = &mut (&mut *GUESTS.0.get())[handle].ctx;
+        *ctx = GuestContext::new();
+        ctx.handle = handle;
+        ctx.name_ptr = name.as_ptr();
+        ctx.name_len = name.len();
+        ctx.sepc = probe_hpa - GUEST_OFFSET; // 入口 GPA（偏移映射下执行）
+        ctx.vsatp = 0; // Bare：G 阶段负责翻译
+        ctx.hgatp_root = root;
+        ctx.region_start = region_start;
+        ctx.region_size = region_size;
+        ctx.image_start = image_start;
+        ctx.image_len = image_len;
+    }
+    putstr("[hivebase] create guest '");
+    putstr(name);
+    putstr("' (F2 offset fixture, ");
+    putdec(region_size >> 20);
+    putstr(" MiB) -> handle ");
+    putdec(handle);
+    putstr(": region ");
+    puthex(region_start);
+    putstr("..");
+    puthex(region_start + region_size);
+    putstr(", hgatp root ");
+    puthex(root);
+    putstr(" (GPA ");
+    puthex(KERNEL_GUEST_START);
+    putstr("..");
+    puthex(KERNEL_GUEST_START + region_size);
+    putstr(" offset-mapped, offset ");
+    puthex(GUEST_OFFSET);
+    putstr("), shared cache ");
+    puthex(SHARED_CACHE_START);
+    putstr("..");
+    puthex(SHARED_CACHE_START + SHARED_CACHE_SIZE);
+    putstr(" identity R|X, probe @ HPA ");
+    puthex(probe_hpa);
+    putstr(" (entry GPA ");
+    puthex(probe_hpa - GUEST_OFFSET);
+    putstr(", image ");
+    putdec(image_end as usize - image_start as usize);
+    putstr(" bytes)\n");
     Ok(handle)
 }
 

@@ -44,4 +44,3 @@ define_csr_write!(write_hvip, "hvip");
 define_csr_write!(write_hcounteren, "hcounteren");
 define_csr_read!(read_sstatus, "sstatus");
 define_csr_write!(write_sstatus, "sstatus");
-define_csr_read!(read_sip, "sip");

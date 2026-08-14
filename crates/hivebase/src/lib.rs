@@ -1,4 +1,4 @@
-//! `hivebase` —— HiveBase-H（HS 底座，Task B1 + B2）。
+//! `hivebase` —— HiveBase-H（HS 底座，Task B1 + B2 + F2）。
 //!
 //! B1（`docs/PLAN.md` §3）：HS trap 入口/出口与 VS→HS trap 路径实测、guest
 //! 上下文、hgatp Sv39x4 恒等映射（GPA=HPA，G 阶段真实生效）、SBI console
@@ -9,9 +9,16 @@
 //! 遏制（scause 20/21/23 显式分类，`trap.rs`）、SYSTEM 边界占位（类型级不可
 //! 构造，`system.rs`）。
 //!
-//! 不实现：调度/时间片/中断路由/队列（Task C）、分配器碎片整理（Deferred）、
-//! VS 级分页（B2/C）、正式 syscall ABI（Task C —— yield-done 用私有 ecall
-//! 0x5941 表示，见 `trap.rs`）。
+//! F2（D44）：双 guest 化——per-guest 定时器上下文（GuestContext 的
+//! timer_deadline/saved_hvip；STIP 比较 mtime 与两个 deadline、定向 VSTIP
+//! 注入）、guest 轮转运行循环（`run_rotation`：trap/定时器驱动的固定次序
+//! A↔B2 轮转）、第二 guest B2（0x87000000..0x89000000，G 阶段偏移映射复用
+//! 同一套 sos-kernel/服务二进制）、共享包 cache 区（0x89000000..0x8A000000，
+//! R|X 只读、配额豁免，两 guest G 阶段恒等映射，QEMU loader 装配期载入）。
+//!
+//! 不实现：调度策略（固定次序轮转 ceiling，见 PLAN Task F2 Deferred）、
+//! 分配器碎片整理（Deferred）、VS 级分页（内核自建，D29）、正式 syscall
+//! ABI（Task C —— yield-done 用私有 ecall 0x5941 表示，见 `trap.rs`）。
 
 #![no_std]
 
@@ -26,8 +33,9 @@ mod trap;
 
 use console::{halt, putdec, puthex, putstr};
 use context::{
-    GUEST_A_SIZE, GUEST_A_START, GUEST_B_SIZE, GUEST_B_START, HS_RESERVED_END, HS_RESERVED_START,
-    KERNEL_GUEST_SIZE, KERNEL_GUEST_START, PAGE_TABLE_POOL_SIZE,
+    B_GUEST_SIZE, B_GUEST_START, GUEST_A_SIZE, GUEST_A_START, GUEST_B_SIZE, GUEST_B_START,
+    HS_RESERVED_END, HS_RESERVED_START, KERNEL_GUEST_SIZE, KERNEL_GUEST_START,
+    PAGE_TABLE_POOL_SIZE, SHARED_CACHE_START,
 };
 use mmu::hgatp_value;
 
@@ -40,12 +48,25 @@ extern "C" {
     static guest_b_end: u8;
     static guest_c_start: u8;
     static guest_c_end: u8;
+    static guest_f2b_start: u8;
+    static guest_f2b_end: u8;
 }
 
 /// 区域分配器粒度示例请求（B2 场景：C/D 各 16MiB）。
 const GUEST_16M: usize = 16 * 1024 * 1024;
 /// 配额拒绝请求：超过分配器全部自由空间（范围 190MiB）。
 const QUOTA_REQ: usize = 200 * 1024 * 1024;
+
+/// F2（D44）：B2 探针镜像的 HPA（B 区域内空闲 2MiB 区块——同一批 sos-kernel/
+/// 服务二进制已由 QEMU loader 装到 B 区对应偏移，探针不覆盖任何装配镜像）。
+/// 入口 GPA = HPA - GUEST_OFFSET（偏移映射下执行）。
+const B2_PROBE_HPA: usize = 0x87E0_0000;
+/// 共享包 cache 区公共内容魔数（run.sh 生成 "SOSC0001..." 装载到 0x89000000；
+/// 与 guest_f2b.S 校验互指）：word0 = "SOSC" LE、word1 = "0001" LE。
+const SHARED_MAGIC0: usize = 0x4353_4f53;
+const SHARED_MAGIC1: usize = 0x3130_3030;
+/// hvip.VSTIP（bit6；与 trap.rs HVIP_VSTIP 同义，轮转循环注入用）。
+const HVIP_VSTIP_BIT: usize = 1 << 6;
 
 /// boot（Task A）在确认进入 HS 后调用本函数交接；本函数执行 B2 验证场景后
 /// 经 SBI shutdown 干净退出，不返回。
@@ -84,7 +105,11 @@ pub fn start() -> ! {
 /// 4. restart(B) → B 再次完整打印 → 再次 Done（真实重建）；
 /// 5. 配额拒绝：200MiB 请求被结构化拒绝，系统继续；
 /// 6. SYSTEM entry → DENIED；
-/// 7. B2 OK 成功行 → SBI shutdown（QEMU 退出码 0）。
+/// 7. B2 OK 成功行；
+/// 8. F2（D44）：kernel guest A + 第二 guest B2 双 guest 轮转——
+///    A 侧共享区 HLV 校验 → B2 创建（偏移映射 + 共享区 R|X）→ 轮转循环
+///    （A 完整 F1 链不回归 + B2 轻量场景：boot/共享区校验/越界隔离负向）
+///    → 两 guest 收口 → F2 OK → SBI shutdown（QEMU 退出码 0）。
 unsafe fn scenario() {
     // ---- 1. B1 回归：静态 fixture A / B ----
     let ha = lifecycle::create_fixture(
@@ -161,18 +186,53 @@ unsafe fn scenario() {
     putstr(state_str(b_state));
     putstr("\n[hivebase] B2 OK: quota + lifecycle + isolation verified (destroy-reuse, restart, quota-deny, SYSTEM-deny)\n");
 
-    // ---- 8. C1 内核 guest（sos-kernel，D29/D30）----
-    // 内核镜像已由 QEMU -device loader 装入 0x85000000；hivebase 只建 G 阶段
-    // 恒等映射并进入 VS。定时器虚拟化（set_timer 转发 + VSTIP 注入）见 trap.rs。
+    // ---- 8. F2（D44）：内核 guest A（sos-kernel，D29/D30）+ 第二 guest B2 双 guest 轮转 ----
+    // 内核镜像已由 QEMU -device loader 装入 0x85000000；B2 区域
+    // （0x87000000..0x89000000）由同一批镜像在偏移处装配；共享包 cache 区
+    // （0x89000000）公共内容由 loader 装配期载入（run.sh）。定时器虚拟化
+    // （per-guest deadline + 定向 VSTIP 注入）见 trap.rs 与本文件 run_rotation。
     let hk = lifecycle::create_kernel_fixture("kernel", KERNEL_GUEST_START, KERNEL_GUEST_SIZE)
         .expect("kernel guest must be created");
-    run_by_handle(hk); // 内核运行至 SBI SRST shutdown（正常不返回）
-    putstr("[hivebase] kernel guest terminated unexpectedly — shutting down\n");
-    let ret = sbi_rt::system_reset(sbi_rt::Shutdown, sbi_rt::NoReason);
-    putstr("[hivebase] ERROR: SBI shutdown returned unexpectedly (error = ");
-    putdec(ret.error as usize);
-    putstr("), halting\n");
-    halt();
+
+    // A 侧共享区校验：hivebase 经 kernel guest 的 hgatp 用 HLV 读（G 阶段真实
+    // 生效——A 的 hgatp 含 cache 区 R|X 恒等映射；A 的 guest 代码零改动且其
+    // VS 级页表不覆盖 0x89000000，故 A 侧校验由 HS 以 HLV 完成。HLV 成功即
+    // 证明 A 的 G 阶段可翻译该 GPA）。
+    {
+        let a_root = lifecycle::ctx(hk).expect("ctx kernel").hgatp_root;
+        csr::write_hgatp(hgatp_value(a_root));
+        let w0 = hlv_read_word(SHARED_CACHE_START);
+        let w1 = hlv_read_word(SHARED_CACHE_START + 4);
+        putstr("[hivebase] shared cache verify via guest kernel hgatp (HLV): GPA ");
+        puthex(SHARED_CACHE_START);
+        putstr(" -> HPA ");
+        puthex(SHARED_CACHE_START);
+        putstr(" word0=");
+        puthex(w0);
+        putstr(" word1=");
+        puthex(w1);
+        if w0 == SHARED_MAGIC0 && w1 == SHARED_MAGIC1 {
+            putstr(" (R|X) OK\n");
+        } else {
+            putstr(" (R|X) MISMATCH — halting\n");
+            halt();
+        }
+    }
+
+    let hb2 = lifecycle::create_offset_fixture(
+        "B2",
+        B_GUEST_START,
+        B_GUEST_SIZE,
+        B2_PROBE_HPA,
+        &raw const guest_f2b_start,
+        &raw const guest_f2b_end,
+    )
+    .expect("guest B2 must be created");
+
+    // F2 轮转循环：kernel guest A 与 B2 按固定次序轮转（trap/定时器驱动），
+    // 直至两 guest 证据收口 → F2 OK → SRST shutdown（正常不返回）。
+    run_rotation(hk, hb2);
+    halt(); // 防御：run_rotation 内已 SRST shutdown（正常不返回）
 }
 
 /// 顺序运行一个 guest 直到 trap 终止（Dead/Done）。B2 不变式：终止的 guest
@@ -184,8 +244,201 @@ unsafe fn run_by_handle(handle: usize) {
     putstr(": hgatp = ");
     puthex(hgatp_value(ctx.hgatp_root));
     putstr("\n");
-    trap::run_guest(ctx);
-    // run_guest 返回 ⇒ guest 已终止；trap 分类诊断由 hs_trap_handle 打印。
+    let _code = trap::run_guest(ctx);
+    // run_guest 返回 ⇒ guest 已终止或到达轮转点；B1/B2 fixture 无定时器、
+    // 无 SRST，只会经终止码返回。trap 分类诊断由 hs_trap_handle 打印。
+}
+
+/// F2（D44）双 guest 轮转循环：kernel guest A 与 B2 按固定次序轮转。
+///
+/// 轮转点（hs_trap_handle 返回码）：set_timer（TRAP_ROT_SET_TIMER）/ STIP
+/// （TRAP_ROT_STIP）/ SRST（TRAP_ROT_SRST）；console putchar 等普通 trap 恢复
+/// 同一 guest（返回 0，不轮转），保证双方证据行的输出完整连续。每轮
+/// 进入前恢复该 guest 的 hgatp/hvip/上下文（run_guest 内做），离开时保存
+/// hvip（含 guest 自身对 VSTIP 的应答结果）。STIP 时比较 mtime 与两个
+/// deadline：哪个（些）到期就向哪个（些）guest 注入 VSTIP（写 hvip 前保存
+/// 旧值）；重编程 mtimecmp = min(剩余 deadline)。终止/关机请求的 guest 的
+/// deadline 解除武装（MAX）。
+///
+/// 确定性时间线：A 先入（boot + 首片 set_timer → 轮转）→ B2 round 1（boot +
+/// 共享区校验 + set_timer(100k) → 轮转）→ A 运行至 B2 deadline 到期（STIP →
+/// 注入 B2 → 轮转）→ B2 round 2（VSTI 应答 + 越界 → B2 Dead）→ A 继续其
+/// F1 链（A 的 per-guest 定时器语义与单 guest 时一致：其 deadline 值原样
+/// 编程、VSTIP 原样交付；B2 已死时轮转退化为恢复 A，等价 D30 路径）→
+/// A 的 SRST → 两 guest 收口 → 真正 SRST。
+unsafe fn run_rotation(handle_a: usize, handle_b: usize) {
+    // A/B2 各自一次性的注入证据行（A 保持 C1 原文案，见打印处注释）。
+    static mut A_INJECT_PRINTED: bool = false;
+    static mut B2_INJECT_PRINTED: bool = false;
+
+    let mut current = handle_a;
+    let mut prev: Option<usize> = None;
+    let mut shutdown_requested = false;
+
+    loop {
+        // ---- 进入 current：轮转行（切换时打印）+ run_guest 内恢复 hgatp/hvip ----
+        if prev != Some(current) {
+            let c = lifecycle::ctx(current).expect("current guest ctx must be in use");
+            putstr("[hivebase] rotate: entering guest ");
+            putstr(c.name_str());
+            putstr(": hgatp = ");
+            puthex(hgatp_value(c.hgatp_root));
+            putstr(", hvip = ");
+            puthex(c.saved_hvip);
+            putstr(" (per-guest restore)\n");
+            prev = Some(current);
+        }
+        let code =
+            trap::run_guest(lifecycle::ctx_mut(current).expect("current guest ctx must be in use"));
+        // run_guest 返回时已把当前 hvip 保存进 current.saved_hvip。
+
+        let other = if current == handle_a { handle_b } else { handle_a };
+        let other_runnable = lifecycle::ctx(other)
+            .map(|c| c.state == context::GuestState::Running)
+            .unwrap_or(false);
+
+        match code {
+            trap::TRAP_TERMINATE => {
+                // 终止（Dead/Done）的 guest：deadline 解除武装（不参与 mtimecmp）
+                if let Some(c) = lifecycle::ctx_mut(current) {
+                    c.timer_deadline = u64::MAX;
+                }
+                if !other_runnable {
+                    break;
+                }
+                current = other;
+            }
+            trap::TRAP_ROT_SET_TIMER => {
+                // set_timer：deadline 已更新、hvip.VSTIP 已清（trap.rs）；
+                // 重编程 mtimecmp = min(两个 deadline)。
+                reprogram_timer(handle_a, handle_b);
+                if !other_runnable {
+                    continue;
+                }
+                current = other;
+            }
+            trap::TRAP_ROT_STIP => {
+                // STIP：比较 mtime 与两个 deadline，向到期的 guest(s) 注入 VSTIP。
+                // run_guest 返回时已把当前 guest 的 VSTIP 位保存进其
+                // saved_hvip；此处在其上叠加注入位（软件记账），当前 guest
+                // 另需读-改-写 CSR bit6（QEMU 11 hvip/mip 共享存储，全写会
+                // 破坏 STIP，见 trap.rs run_guest 注释）。
+                let now = rdtime();
+                for (h, is_current) in [
+                    (handle_a, handle_a == current),
+                    (handle_b, handle_b == current),
+                ] {
+                    if let Some(c) = lifecycle::ctx_mut(h) {
+                        if c.timer_deadline != u64::MAX && now >= c.timer_deadline {
+                            c.timer_deadline = u64::MAX;
+                            // 写 hvip 前保存旧值：saved_hvip 已在 run_guest
+                            // 返回时保存；此处在其上叠加注入位。
+                            c.saved_hvip |= HVIP_VSTIP_BIT;
+                            if is_current {
+                                // 当前 guest 的 VSTIP 仍在 CSR 中：注入后同步
+                                // （读-改-写只动 bit6，保留 STIP 等其余位）。
+                                csr::write_hvip(csr::read_hvip() | HVIP_VSTIP_BIT);
+                            }
+                            if h == handle_a {
+                                // A 的一次性注入行：保持 C1 原文案。此时序下
+                                // A 的到期总发生在 B2 已死（deadline=MAX）时，
+                                // 剩余 deadline 均为 MAX → 重编程即 ack(MAX)，
+                                // 且 B2 不可运行 → 恢复 A——文案与实际行为一致
+                                // （时间线保证见函数头注释）。
+                                if !A_INJECT_PRINTED {
+                                    A_INJECT_PRINTED = true;
+                                    putstr("[hivebase] S-timer -> ack(MAX) -> hvip.VSTIP injected (hideleg bit6), guest resumed\n");
+                                }
+                            } else if !B2_INJECT_PRINTED {
+                                B2_INJECT_PRINTED = true;
+                                putstr("[hivebase] S-timer: guest B2 deadline expired -> VSTIP injected into B2 (per-guest saved_hvip), rotating\n");
+                            }
+                        }
+                    }
+                }
+                reprogram_timer(handle_a, handle_b);
+                if !other_runnable {
+                    continue;
+                }
+                current = other;
+            }
+            trap::TRAP_ROT_SRST => {
+                // SRST：记录关机请求，轮转到另一 guest 收集其证据；
+                // 两 guest 均不可运行后再真正转发 M。
+                shutdown_requested = true;
+                if let Some(c) = lifecycle::ctx_mut(current) {
+                    c.timer_deadline = u64::MAX;
+                    c.state = context::GuestState::Done;
+                }
+                if !other_runnable {
+                    break;
+                }
+                current = other;
+            }
+            _ => break, // 0（resume，sret 回 guest）不会返回；其余为防御
+        }
+    }
+
+    // ---- 两 guest 均不可运行：收口 ----
+    if shutdown_requested {
+        putstr("[hivebase] F2 OK: dual-guest rotation (per-guest timer contexts + G-stage offset mapping) and shared package cache (R|X, same HPA 0x89000000) verified — guest kernel shutdown via SRST, guest B2 = Dead\n");
+    } else {
+        putstr("[hivebase] kernel guest terminated unexpectedly — shutting down\n");
+    }
+    let ret = sbi_rt::system_reset(sbi_rt::Shutdown, sbi_rt::NoReason);
+    putstr("[hivebase] ERROR: SBI shutdown returned unexpectedly (error = ");
+    putdec(ret.error as usize);
+    putstr("), halting\n");
+    halt();
+}
+
+/// 重编程 mtimecmp = min(两个 guest 的 deadline)（MAX = 未武装/已终止）。
+/// sbi_rt::set_timer 内部先清 STIP 再写 mtimecmp（D30 防重入语义）。
+unsafe fn reprogram_timer(handle_a: usize, handle_b: usize) {
+    let da = lifecycle::ctx(handle_a)
+        .map(|c| c.timer_deadline)
+        .unwrap_or(u64::MAX);
+    let db = lifecycle::ctx(handle_b)
+        .map(|c| c.timer_deadline)
+        .unwrap_or(u64::MAX);
+    let next = if da <= db { da } else { db };
+    sbi_rt::set_timer(next);
+}
+
+/// 当前 mtime（HS 模式读 time CSR；mcounteren.TM 由 rustsbi-qemu 置 !0）。
+fn rdtime() -> u64 {
+    let t: u64;
+    unsafe {
+        core::arch::asm!(
+            "rdtime {t}",
+            t = out(reg) t,
+            options(nomem, nostack, preserves_flags)
+        );
+    }
+    t
+}
+
+/// HLV 读（word）：以当前 hgatp 的 G 阶段翻译读 GPA——用于经 kernel guest
+/// 的 hgatp 验证共享 cache 区映射（A 侧校验；HLV 成功即证明 A 的 G 阶段
+/// 可翻译该 GPA，若映射缺失则 guest-page fault → hs_unexpected_trap 停机）。
+///
+/// 编码说明：目标 riscv64gc-unknown-none-elf 的默认 march 不含 H 扩展，
+/// LLVM 集成汇编器拒绝 `hlv.w` 助记符（"instruction requires 'H'"）。
+/// 为不越出授权面（boot/.cargo/config.toml 的 rustflags 不在 Allowed Change
+/// Surface），按特权规范 1.12 直接编码：HLV.W = 0110100_00010_rs1_100_rd_1110011
+/// （编码经 GNU binutils 反汇编实证），此处 rs1=a0（addr）、rd=t0（结果），
+/// 即 0x680542F3。
+unsafe fn hlv_read_word(addr: usize) -> usize {
+    let v: usize;
+    unsafe {
+        core::arch::asm!(
+            ".word 0x680542f3", // hlv.w t0, 0(a0)
+            in("a0") addr,
+            out("t0") v,
+            options(nomem, nostack, preserves_flags)
+        );
+    }
+    v
 }
 
 fn state_str(state: context::GuestState) -> &'static str {

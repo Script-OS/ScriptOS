@@ -6,6 +6,9 @@
 #   ctx->sepc       @ 0x100
 #   ctx->vsstatus   @ 0x108
 #   ctx->vsatp      @ 0x110
+#   ctx->vstvec     @ 0x118   （F2：guest 可写 CSR，轮转按 guest 保存/恢复）
+#   ctx->vsie       @ 0x120   （F2：同上）
+#   ctx->vsscratch  @ 0x128   （F2：同上）
 #
 # HOST_FRAME（context.rs 的 #[no_mangle] static，17 字）：
 #   sp, ra, gp, tp, s0..s11, sstatus
@@ -64,13 +67,20 @@ _hs_trap_entry:
     csrr    t1, sscratch        # t1 = guest t0
     sd      t1, 0x028(t0)
 
-    # 保存 guest 控制寄存器
+    # 保存 guest 控制寄存器（F2：vstvec/vsie/vsscratch 为 guest 可写 CSR，
+    # 全 guest 共享——轮转按 guest 保存/恢复，见 context.rs 字段注释）
     csrr    t1, sepc
     sd      t1, 0x100(t0)
     csrr    t1, vsstatus
     sd      t1, 0x108(t0)
     csrr    t1, vsatp
     sd      t1, 0x110(t0)
+    csrr    t1, vstvec
+    sd      t1, 0x118(t0)
+    csrr    t1, vsie
+    sd      t1, 0x120(t0)
+    csrr    t1, vsscratch
+    sd      t1, 0x128(t0)
 
     # 恢复 HS 运行环境（host frame）
     la      t1, HOST_FRAME
@@ -150,6 +160,12 @@ resume_guest:
     csrw    vsstatus, t1
     ld      t1, 0x110(t0)
     csrw    vsatp, t1
+    ld      t1, 0x118(t0)
+    csrw    vstvec, t1
+    ld      t1, 0x120(t0)
+    csrw    vsie, t1
+    ld      t1, 0x128(t0)
+    csrw    vsscratch, t1
     csrw    sscratch, t0        # 下次 trap 需要 ctx 指针
     ld      x1, 0x008(t0)
     ld      x2, 0x010(t0)
@@ -237,6 +253,12 @@ _enter_guest:
     csrw    vsstatus, t1
     ld      t1, 0x110(t0)
     csrw    vsatp, t1
+    ld      t1, 0x118(t0)
+    csrw    vstvec, t1
+    ld      t1, 0x120(t0)
+    csrw    vsie, t1
+    ld      t1, 0x128(t0)
+    csrw    vsscratch, t1
     csrw    sscratch, t0        # 下次 trap 需要 ctx 指针
     ld      x1, 0x008(t0)
     ld      x2, 0x010(t0)

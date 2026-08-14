@@ -31,7 +31,8 @@
 use core::cell::UnsafeCell;
 
 use crate::context::{
-    KERNEL_GUEST_SIZE, KERNEL_GUEST_START, PAGE_TABLE_POOL_SIZE, PAGE_TABLE_POOL_START,
+    B_GUEST_SIZE, B_GUEST_START, KERNEL_GUEST_SIZE, KERNEL_GUEST_START, PAGE_TABLE_POOL_SIZE,
+    PAGE_TABLE_POOL_START, SHARED_CACHE_SIZE, SHARED_CACHE_START,
 };
 
 // ---------------------------------------------------------------------------
@@ -79,12 +80,17 @@ pub enum AllocError {
     OutOfPageTables,
 }
 
-/// 启动时初始化：自由范围 + 内核 guest 预留（D29）放入记录数组。
+/// 启动时初始化：自由范围 + 内核 guest 预留（D29）+ 第二 guest B2 与共享
+/// cache 区预留（F2/D44）放入记录数组。
 ///
 /// 记录布局（B2 的 C/D 分配行为不回归）：
 /// - 记录 0：0x84000000..0x85000000（16MiB，自由；B2 的 C/D 区域）
 /// - 记录 1：0x85000000..0x87000000（32MiB，in-use；sos-kernel 内核 guest 预留）
-/// - 记录 2：0x87000000..0x8FE00000（自由；剩余区）
+/// - 记录 2：0x87000000..0x89000000（32MiB，in-use；F2 第二 guest B2 预留——
+///   走正常配额语义，即本分配器的 in-use 记账，任何 create 都无法占用）
+/// - 记录 3：0x89000000..0x8A000000（16MiB，in-use；F2 共享包 cache 区——
+///   配额豁免：预留 in-use 使分配器永不分发，且不计入自由配额）
+/// - 记录 4：0x8A000000..0x8FE00000（自由；剩余区）
 pub fn init() {
     // SAFETY：单 hart 顺序执行（模块头注释），启动阶段无并发访问者。
     unsafe {
@@ -99,8 +105,18 @@ pub fn init() {
             in_use: true,
         };
         (&mut *REGIONS.0.get())[2] = RegionRecord {
-            start: KERNEL_GUEST_START + KERNEL_GUEST_SIZE,
-            size: REGION_ALLOC_END - (KERNEL_GUEST_START + KERNEL_GUEST_SIZE),
+            start: B_GUEST_START,
+            size: B_GUEST_SIZE,
+            in_use: true,
+        };
+        (&mut *REGIONS.0.get())[3] = RegionRecord {
+            start: SHARED_CACHE_START,
+            size: SHARED_CACHE_SIZE,
+            in_use: true,
+        };
+        (&mut *REGIONS.0.get())[4] = RegionRecord {
+            start: SHARED_CACHE_START + SHARED_CACHE_SIZE,
+            size: REGION_ALLOC_END - (SHARED_CACHE_START + SHARED_CACHE_SIZE),
             in_use: false,
         };
     }
