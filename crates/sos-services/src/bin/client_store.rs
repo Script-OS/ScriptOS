@@ -10,7 +10,8 @@
 //! commit → R1 → branch create/switch "exp "（@ R1，当前 tip）→ 生成 v3
 //! （v1 尾段修改）→ commit → R3 → 切回 "main" → 生成 v2（v1 中段修改）→
 //! commit → R2 + 去重证据行 → checkout R1 逐字节校验 → history(main)/history(exp)
-//! 分支独立校验 → done → E2b OK → exit。
+//! 分支独立校验 → done → E2b OK → **pm 退出协议**（F1 D43：exit_request →
+//! pm 流程回收内容块 → 批准 → 内核 exit 为末步；不再直接 process_exit）。
 //!
 //! 数据面：内容与 revision/历史全部经 MM 区块共享映射（HPA 传递），
 //! 禁止把内容塞进 IPC 消息流；信任模型见 service_store 模块头。
@@ -27,6 +28,8 @@ global_asm!(include_str!("../../entry.S"));
 use shared::{Error, Message};
 use sos_services::console::{putdec, puthex, puthex_bytes, putstr};
 use sos_services::mm_protocol::CMD_ALLOC;
+use sos_services::pm_protocol::PM_PID;
+use sos_services::protocol::CMD_EXIT_REQUEST;
 use sos_services::store_protocol::{
     BRANCH_CREATE, BRANCH_SWITCH, CMD_BRANCH, CMD_CHECKOUT, CMD_COMMIT, CMD_DONE, CMD_GO,
     CMD_HISTORY, ERR_SUCCESS, MAGIC_GO,
@@ -154,9 +157,33 @@ pub extern "C" fn rust_main() -> ! {
     }
     putstr("[sos-services] client-store: branch independent — main at R2, exp at R3 (shared parent R1)\n");
 
-    // done → store（ack 后本进程退出；store 释放区块并触发终局）。
+    // done → store（ack 后本进程退出；store 保留 3 块进入 F1 阶段）。
     store_done();
     putstr("[sos-services] E2b OK: commit/checkout/branch/dedup semantics verified end-to-end via shared-block data plane\n");
+    // F1（D43）：退出走 pm 服务协议——exit_request → pm 流程（注销条目 →
+    // 依赖者撤出 → MM 回收本进程内容块 → 批准）→ 内核 exit 为末步。
+    let req = unsafe { &mut *SEND.0.get() };
+    *req = Message::new();
+    req.payload[0] = CMD_EXIT_REQUEST;
+    let err = syscall::ipc_send(PM_PID, req);
+    putstr("[sos-services] client-store: exit_request sent to service-pm (D43), err ");
+    putdec(err as usize);
+    putstr("\n");
+    loop {
+        let reply = recv_reply();
+        // 批准判别含 sender==pm（防御性加固）。
+        if reply.sender as usize == PM_PID && reply.payload[0] == CMD_EXIT_REQUEST {
+            let reply_err = u32::from_le_bytes([reply.payload[4], reply.payload[5], reply.payload[6], reply.payload[7]]);
+            if reply_err != ERR_SUCCESS {
+                putstr("[sos-services] client-store: exit approval FAIL err ");
+                putdec(reply_err as usize);
+                putstr("\n");
+                loop {}
+            }
+            break;
+        }
+    }
+    putstr("[sos-services] client-store: exit granted by service-pm — kernel exit (pm protocol final step)\n");
     syscall::process_exit();
 }
 

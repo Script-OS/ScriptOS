@@ -1,7 +1,7 @@
 #!/bin/sh
-# ScriptOS 启动链运行脚本（真实 QEMU 验证，Task A + B1 + B2 + C1 + C2 + D1 + D2 + E2b）。
+# ScriptOS 启动链运行脚本（真实 QEMU 验证，Task A + B1 + B2 + C1 + C2 + D1 + D2 + E2b + F1）。
 #
-# 启动链（ARCHITECTURE.md D27/D28/D29/D30/D33/D34/D35）：
+# 启动链（ARCHITECTURE.md D27/D28/D29/D30/D33/D34/D35/D36/D42/D43/D44）：
 #   QEMU BootROM → rustsbi-qemu（M 态 trap + SBI）→ boot（HS，链接 0x80200000）
 # boot 实测 hgatp 打印 HS 确认，交接 hivebase（Task B1/B2/C1）：B1 回归
 # （A 非法指令隔离终止、B 完整运行）→ B2 场景（C 越界遏制、destroy/reuse、
@@ -14,7 +14,9 @@
 # NotFound + 阈值预扩容 + E6 回收重试）→ E2b 存储服务（IPC-REG 编排创建
 # service-store/client-store：store 向 MM 申请 3 块 RAM 后端；client 经
 # 共享映射 commit/checkout/branch/history；去重/分支独立/逐字节校验证据）
-# → 内核 SRST shutdown。
+# → F1 包/装配机制（service-assembler pid 8：装配图 G1-G5 → 统一键空间
+# 绑定 → 增量 reconciliation → 撤包顺序 → L-Raise → E12 系统级优先 →
+# 收敛检查 → pm 退出协议全序列 → IPC-REG 终局 → pm 自退）→ 内核 SRST shutdown。
 #
 # 用法：./run.sh（可从任意目录调用；需先分别构建 boot / sos-kernel /
 #   shared / sos-services；固件已锁定，勿重新构建）
@@ -31,7 +33,22 @@
 # "[sos-services] client-store: checkout R1 verified"（E2b 检出）、
 # "[sos-services] client-store: branch independent"（E2b 分支）、
 # "[sos-services] E2b OK:"（E2b 场景收口）、
-# "[sos-services] service-store: E2b final stats"（E2b 终局）。
+# "[sos-services] service-store: E2b final stats"（E2b 终局）、
+# "[sos-services] service-assembler: boot"（F1 装配器 boot）、
+# "[sos-services] service-assembler: reconcile: subtree [entry app] re-assembled"
+#   （F1 增量 reconciliation）、
+# "[sos-services] service-assembler: withdraw: entry app stopped"（F1 撤包：
+#   依赖者先停）、
+# "[sos-services] service-assembler: entry lib: reclaimed"（F1 撤包：
+#   提供者后回收）、
+# "[sos-services] service-assembler: entry badp: FAILED"（F1 L-Raise 失败行）、
+# "[sos-services] service-assembler: entry badp: rolled back"（F1 L-Raise 回滚 + 不重试行）、
+# "[sos-services] service-assembler: resolve: key 0x726f7473 -> system provider (E12)"
+#   （F1 E12 系统级优先）、
+# "[sos-services] service-assembler: converged:"（F1 收敛检查）、
+# "[sos-services] F1 OK:"（F1 场景收口）、
+# "[sos-services] service-pm: exit protocol pid 6: exit granted"（F1 D43
+#   退出协议全序列）。
 # 日志：完整 QEMU 输出写入 target/boot.log，结束时统一打印（保证失败路径也不丢日志）。
 set -u
 cd "$(dirname "$0")"
@@ -79,7 +96,8 @@ MM_IMG="../../target/riscv64gc-unknown-none-elf/release/service-mm"
 IP_IMG="../../target/riscv64gc-unknown-none-elf/release/service-ipc-reg"
 ST_IMG="../../target/riscv64gc-unknown-none-elf/release/service-store"
 CS_IMG="../../target/riscv64gc-unknown-none-elf/release/client-store"
-for img in "$KERNEL_IMG" "$PM_IMG" "$P3_IMG" "$MM_IMG" "$IP_IMG" "$ST_IMG" "$CS_IMG"; do
+ASM_IMG="../../target/riscv64gc-unknown-none-elf/release/service-assembler"
+for img in "$KERNEL_IMG" "$PM_IMG" "$P3_IMG" "$MM_IMG" "$IP_IMG" "$ST_IMG" "$CS_IMG" "$ASM_IMG"; do
     if [ ! -f "$img" ]; then
         echo "错误: 未找到镜像 $img" >&2
         echo "请分别在 crates/sos-kernel 与 crates/sos-services 下构建（见上方 RUSTC 写法）" >&2
@@ -93,7 +111,7 @@ mkdir -p target
 echo "启动真实启动链: QEMU BootROM -> rustsbi-qemu(M) -> boot(HS)..."
 echo "固件: $FW"
 echo "内核: $ELF"
-echo "服务镜像: PM 0x86C00000, P3 0x86E00000, MM 0x85200000, IPC-REG 0x85400000, STORE 0x86200000, CLIENT-STORE 0x86400000"
+echo "服务镜像: PM 0x86C00000, P3 0x86E00000, MM 0x85200000, IPC-REG 0x85400000, STORE 0x86200000, CLIENT-STORE 0x86400000, ASSEMBLER 0x86600000"
 
 # 后台运行 QEMU，输出落盘。不用管道 tee 是为了保持 $! 即 QEMU 进程 pid，
 # 使兜底超时哨兵能精确终止 QEMU（管道会让 $! 变成 tee 的 pid）。
@@ -111,6 +129,7 @@ qemu-system-riscv64 \
     -device loader,file=../../target/riscv64gc-unknown-none-elf/release/service-ipc-reg,addr=0x85400000 \
     -device loader,file=../../target/riscv64gc-unknown-none-elf/release/service-store,addr=0x86200000 \
     -device loader,file=../../target/riscv64gc-unknown-none-elf/release/client-store,addr=0x86400000 \
+    -device loader,file=../../target/riscv64gc-unknown-none-elf/release/service-assembler,addr=0x86600000 \
     > "$LOG" 2>&1 &
 QEMU_PID=$!
 
@@ -230,6 +249,80 @@ if ! grep -qF "[sos-services] service-store: E2b final stats" "$LOG"; then
     exit 1
 fi
 
+# ---- F1 判定（包/装配机制，D36/D39/D42/D43）----
+if ! grep -qF "[sos-services] service-assembler: boot" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 '[sos-services] service-assembler: boot'，Task F1（装配器 pid 8 boot）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "[sos-services] service-assembler: reconcile: subtree [entry app] re-assembled" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 'reconcile: subtree [entry app] re-assembled'，Task F1（增量 reconciliation）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "[sos-services] service-assembler: withdraw: entry app stopped" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 'withdraw: entry app stopped'，Task F1（撤包：依赖者先停，D40①）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "[sos-services] service-assembler: entry lib: reclaimed" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 'entry lib: reclaimed'，Task F1（撤包：提供者后回收，D40①）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "[sos-services] service-assembler: entry badp: FAILED" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 'entry badp: FAILED'，Task F1（L-Raise 失败记录）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "[sos-services] service-assembler: entry badp: rolled back" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 'entry badp: rolled back'，Task F1（L-Raise 回滚 + 不自动重试）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "[sos-services] service-assembler: resolve: key 0x00000000726f7473 -> system provider (E12)" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 'resolve: key 0x00000000726f7473 -> system provider (E12)'，Task F1（E12 系统级优先）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "[sos-services] service-assembler: converged:" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 '[sos-services] service-assembler: converged:'，Task F1（收敛检查）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "[sos-services] F1 OK:" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 '[sos-services] F1 OK:'，Task F1（场景收口）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "[sos-services] service-pm: exit protocol pid 6: exit granted" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 'exit protocol pid 6: exit granted'，Task F1（D43 退出协议全序列）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "[sos-services] service-pm: exit protocol pid 6: MM reclaim - 3 blocks freed" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 'exit protocol pid 6: MM reclaim - 3 blocks freed'，Task F1（退出流程区块回收）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "[sos-services] service-assembler: withdraw: binding 0x00000000726f7473" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 'withdraw: binding 0x00000000726f7473'，Task F1（依赖者撤出 ack 序列）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+
 echo ""
-echo "OK: 真实启动链验证通过（rustsbi 引导 + HS 确认 + B1 隔离 + B2 quota/lifecycle + C1 定时器轮转 + C2 IPC 语义 + D1 服务栈（弹性扩容 + 真实 IPC 进程创建 + 独立地址空间）+ D2 服务栈（MM 区块 alloc/free/复用 + IPC-REG 注册/NotFound + 阈值预扩容 + E6 回收归因）+ E2b 存储服务（store RAM 后端 3 块 + 共享映射 commit/checkout + 内容寻址去重 + 分支独立 + 检出逐字节校验）+ SBI shutdown，QEMU 退出码 0）"
+echo "OK: 真实启动链验证通过（rustsbi 引导 + HS 确认 + B1 隔离 + B2 quota/lifecycle + C1 定时器轮转 + C2 IPC 语义 + D1 服务栈（弹性扩容 + 真实 IPC 进程创建 + 独立地址空间）+ D2 服务栈（MM 区块 alloc/free/复用 + IPC-REG 注册/NotFound + 阈值预扩容 + E6 回收归因）+ E2b 存储服务（store RAM 后端 3 块 + 共享映射 commit/checkout + 内容寻址去重 + 分支独立 + 检出逐字节校验）+ F1 包/装配机制（装配图 G1-G5 + 统一键空间 + 增量 reconciliation + 撤包顺序 + L-Raise + E12 系统级优先 + 收敛 + pm 退出协议全序列）+ SBI shutdown，QEMU 退出码 0）"
 exit 0

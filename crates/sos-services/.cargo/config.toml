@@ -16,4 +16,15 @@ rustflags = [
     "-C", "link-arg=-Tcrates/sos-services/linker.ld",
     "-C", "link-arg=--oformat=binary",
     "-C", "panic=abort",
+    # F1（2026-08-14 实测修正）：本 crate release 固定 opt-level = 2。
+    # 原因：O3 在 riscv64gc 上对 service-assembler 的 f1_scenario（全量
+    # 内联图/包提交 + reconcile + 收敛检查的重度函数）产生确定性误编译
+    # ——收敛段对静态条目表/栈上数组的读取使用错误基址寄存器（实测：lb
+    # 偏移 188/190 以 0 基址读 0xBC/0xBE → 页错误；寄存器活跃域错误致
+    # dead-key 数组读出他进程常量如 0x20204d50/0x3f3f3f3f；崩溃点随代码
+    # 布局漂移——加调试行即移位，O2 全程稳定）。O2 下 F1 场景全链验证
+    # 通过（G1-G5 + 收敛 + 退出级联）。服务均为 IPC 绑定型负载，O2 无
+    # 性能影响；若未来升级工具链可回归 O3 复验（触发条件：rustc/LLVM
+    # riscv64 后端修复或本 crate 重构消除巨型内联函数）。
+    "-C", "opt-level=2",
 ]

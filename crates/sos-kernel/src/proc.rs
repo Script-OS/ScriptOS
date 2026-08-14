@@ -36,9 +36,22 @@ pub const PRE_EXPAND_MIN_CAP: usize = 8;
 /// 语义要求 MM 队列在洪水中扩容 4→8（满时 grow）+ 8→16（阈值 pre-expand）
 /// 消耗 12 槽后以「余 8 < 16」失败（"elastic pool exhausted" QueueFull
 /// 证据）。核算：E6 后驻留 = P1 4 + P2 32 + MM 16 + IP 4 = 56，
-/// 余 8 恰供 E2b 两进程（64 = 56 + 8）。容量参数非契约；池耗尽 →
-/// QueueFull（E6 的回收重试与归因是 D2 的验证面）。
-pub const IPC_POOL_TOTAL: usize = 64;
+/// 余 8 恰供 E2b 两进程（64 = 56 + 8）。
+/// F1 扩容（架构师裁决 2026-08-14，洪水动力学推导）：64 → 72——
+/// D43 强制 pm 常驻（+4 槽：退出服务不可在 E6 后重建——池已满则
+/// process_create 必 panic，且重建会落 slot 5 破坏 slot 0–7 身份）；
+/// D44 强制装配器预创建 pid 8（+4 槽：slot 8 仅在 D1 done 时刻可达，
+/// 彼时 slot 0–7 全占用、P3 尚未退出）。D2 洪水起点占用 =
+/// 52 + 4(pm) + 4(asm) = 60；池 64 下空闲仅 4 → MM grow 4→8 后 0 空闲
+/// → pre-expand 8→16 必然失败（需 8）→「pre-expanded: 8 -> 16」证据行
+/// 消失、QueueFull 提前至第 10 条 ping——已 review 的 E6 动力学被削弱。
+/// 72 = 60 + 12：洪水起点空闲 12 = 与 64 池世界逐槽一致（grow −4、
+/// pre-expand −8、第 18 条 QueueFull「queue 16/16, elastic pool
+/// exhausted」、attempts 1-4、归因行全部不回归）。E6 后驻留 72/72；
+/// E2b 后 client 退出 −4 → 68/72；F1 无新进程、无队列扩容，4 槽余量
+/// 充足。容量参数非契约；池耗尽 → QueueFull（E6 的回收重试与归因是
+/// D2 的验证面）。
+pub const IPC_POOL_TOTAL: usize = 72;
 
 /// 进程运行状态（调度语义：Blocked 不参与时间片轮转；Exited 为空闲槽）。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -52,8 +65,11 @@ pub enum ProcState {
 
 /// 槽位命名（well-known，D33/D34：pid 1=进程管理、2=Memory Manager、
 /// 3=IPC 注册服务；P1/P2/P3 为测试进程——D2 起 P2/P3 迁至 slot 4/5 为
-/// well-known 2/3 让位，证据行文字「P1/P2/P3」不回归）。
-pub const PROC_NAMES: [&str; MAX_PROCS] = ["P1", "PM", "MM", "IP", "P2", "P3", "P6", "P7"];
+/// well-known 2/3 让位，证据行文字「P1/P2/P3」不回归；E2b 起 slot 6/7
+/// = service-store/client-store（P6/P7）；F1 起 slot 8 = service-assembler
+/// （D36 well-known pid 8，D44 进程表 12 槽）。9-11 空闲备用。
+pub const PROC_NAMES: [&str; MAX_PROCS] =
+    ["P1", "PM", "MM", "IP", "P2", "P3", "P6", "P7", "ASM", "P9", "P10", "P11"];
 
 /// well-known 槽（D33 pid 1 = 进程管理；D34 pid 2 = MM、pid 3 = IPC 注册）。
 pub const SLOT_P1: usize = 0;
@@ -298,8 +314,11 @@ impl ProcessContext {
     }
 }
 
-/// 进程表容量（D1：8 槽；Task C 为固定 2）。
-pub const MAX_PROCS: usize = 8;
+/// 进程表容量（D1：8 槽；Task C 为固定 2。F1 D44：8 → 12——slot 0–7
+/// 身份不变（P1/PM/MM/IP/P2/P3/store/client），slot 8 = service-assembler
+/// （D36 well-known pid 8），9-11 空闲备用。每进程独立 Sv39 根表
+/// （mmu.rs ProcRoots/ProcMidsUser）随本常量自动扩为 12 组）。
+pub const MAX_PROCS: usize = 12;
 
 /// 单 hart 内核全局：进程表与当前 ctx 指针；`UnsafeCell` 包装承载
 /// 运行期写入（`static` 要求 `Sync`，而 `UnsafeCell` 本身 `!Sync`）。

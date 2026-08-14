@@ -1,0 +1,1034 @@
+//! service-assembler —— 包装配器服务（Task F1，well-known pid 8，D36/D39/D42/D43）。
+//!
+//! VU 用户态进程：独立 Sv39 根（E5）、统一链接 VA 0x40000000、镜像 HPA
+//! 0x86600000（QEMU loader 装入，run.sh）；由 service-pm 在 D1 done 预创建
+//! （彼时 slot 0–7 全占用，确定性落入 slot 8 = pid 8，D44）。
+//!
+//! 职责（D36：装配图解析 / 版本策略 / reconciliation 为 SoS 层用户态编排
+//! 服务）：
+//! - 装配图解析：图 = 声明式条目树（条目名、包 revision、realm），图本身
+//!   经 store commit 成为内容寻址对象（图 revision = commit，D39）。
+//! - 包内容：包描述符 = （d 依赖键表、p 提供键表、内容 revision 指向 store
+//!   对象）；装配时经 store checkout 物化 + 校验（内容可达证据）。
+//! - 统一键空间绑定（D42）：p 键经 IPC-REG register-asm 注册为装配器条目
+//!   provider（库绑定，随装配图条目存活）；d 键经 lookup 解析——命中进程
+//!   provider = 系统级（E12 日志 + bind-dep 运行时依赖边），命中装配器
+//!   条目 = 图内绑定，未命中 = 依赖不可满足。
+//! - **增量 reconciliation**（Cordis 收敛语义，D39）：改一个 entry → 仅该
+//!   子树重装配（diff 驱动，未动条目不重新 checkout/注册/解析——「rest
+//!   untouched」为真实跳过）。
+//! - **撤包顺序（D40①）**：条目移除时依赖者先撤（解绑 + 停用日志先出）、
+//!   提供者后回收（p 键注销日志后出）——日志顺序可证。
+//! - **L-Raise（D40②）**：包启动失败（如依赖键未注册）→ 回滚该条目已装
+//!   效应（注销已注册 p 键）→ 失败记录在条目 + 不自动重试（后续 reconcile
+//!   不触碰失败条目，失败日志只出现一次）。
+//! - **收敛检查**：静止状态 ≡ 从零装配——对当前图重新解析（纯函数）与活
+//!   绑定表/注册表状态逐项比对，一致才打印 converged 证据行。
+//!
+//! F1 场景（本进程自驱，接 E2b OK 之后；编排 = 场景驱动与装配语义同进程，
+//! 与 client-store 驱动 E2b 场景同模式）：
+//!   G1（lib + app）装配可见 → G2（app v2）增量行 → G3（撤 lib）app 先停、
+//!   lib 后回收 → G4（badpkg 依赖 miss）L-Raise 回滚 + 不重试 → G5（cli
+//!   依赖 stor）E12 命中 → 收敛 → F1 OK → 退出级联（store → 本进程 → MM
+//!   → IPC-REG → pm 自退，全部走 pm 退出协议）。
+//!
+//! 无堆（固定数组，不声明 global_allocator）；内容数据面 = 本进程的 MM
+//! 区块（VA 0x50000000）经 store 共享映射读写，逐字节语义真实。
+
+#![no_std]
+#![no_main]
+
+use core::arch::global_asm;
+use core::cell::UnsafeCell;
+use core::panic::PanicInfo;
+
+global_asm!(include_str!("../../entry.S"));
+
+use shared::{Error, Message};
+use sos_services::asm_protocol::{
+    CODE_MAGIC, GRAPH_ENTRY_SIZE, GRAPH_MAGIC, GRAPH_OFF_COUNT, GRAPH_OFF_ENTRIES,
+    GRAPH_OFF_MAGIC, GRAPH_TOTAL, KEY_APP, KEY_BADK, KEY_CLI, KEY_LIB, KEY_MISS, MAX_ENTRIES,
+    MAX_KEYS, PKG_MAGIC, PKG_OFF_CODE_LEN, PKG_OFF_CODE_REV, PKG_OFF_D_COUNT, PKG_OFF_D_KEYS,
+    PKG_OFF_MAGIC, PKG_OFF_P_COUNT, PKG_OFF_P_KEYS, PKG_TOTAL, REALM_DEFAULT,
+};
+use sos_services::console::{putdec, puthex, putstr};
+use sos_services::mm_protocol::CMD_ALLOC;
+use sos_services::pm_protocol::{IP_PID, MAGIC_WITHDRAW, MAGIC_WITHDRAW_ACK, PM_PID};
+use sos_services::protocol::CMD_EXIT_REQUEST;
+use sos_services::reg_protocol::{
+    CMD_BIND_DEP, CMD_DEREG_ASM, CMD_LOOKUP, CMD_REGISTER_ASM, KIND_ASM_ENTRY, KIND_PROC,
+};
+use sos_services::store_protocol::{
+    ASM_PID, CMD_CHECKOUT, CMD_COMMIT, CMD_SHUTDOWN, ERR_SUCCESS, MAGIC_F1_TERMINAL, MAGIC_GO_F1,
+    NAME_STOR, ST_PID,
+};
+use sos_services::syscall;
+
+/// MM 的 well-known pid。
+const MM_PID: usize = 2;
+/// 本进程区块映射 VA（MM alloc 默认）。
+const BLOCK_VA: usize = 0x5000_0000;
+/// 代码内容对象长度（|CODE_MAGIC u32|label u32|零填充| = 64B）。
+const CODE_LEN: usize = 64;
+
+/// 绑定记录（d 键 → provider）。
+#[derive(Clone, Copy)]
+struct Binding {
+    d_key: u32,
+    /// KIND_PROC（系统进程 provider）/ KIND_ASM_ENTRY（图内条目）。
+    kind: u32,
+    /// provider pid（proc）或装配器自身 pid（asm 条目一律 owner=装配器）。
+    pid: usize,
+    /// 图内条目的名字（asm kind 有效；proc kind 为 0）。
+    provider: u32,
+    used: bool,
+}
+
+const EMPTY_BINDING: Binding = Binding { d_key: 0, kind: 0, pid: 0, provider: 0, used: false };
+
+/// 装配图条目（实例化状态）。
+#[derive(Clone, Copy)]
+struct Entry {
+    name: u32,
+    pkg_rev: [u8; 32],
+    realm: u32,
+    present: bool,
+    p_keys: [u32; MAX_KEYS],
+    p_count: usize,
+    /// p 键是否已注册在统一键空间（IPC-REG）。
+    reg: [bool; MAX_KEYS],
+    d_keys: [u32; MAX_KEYS],
+    d_count: usize,
+    bind: [Binding; MAX_KEYS],
+    /// L-Raise：启动失败记录在条目（不自动重试——后续 reconcile 跳过）。
+    failed: bool,
+    /// 依赖被撤（提供者移除）→ 停用（不提供、不绑定，非失败）。
+    inactive: bool,
+}
+
+const EMPTY_ENTRY: Entry = Entry {
+    name: 0,
+    pkg_rev: [0; 32],
+    realm: 0,
+    present: false,
+    p_keys: [0; MAX_KEYS],
+    p_count: 0,
+    reg: [false; MAX_KEYS],
+    d_keys: [0; MAX_KEYS],
+    d_count: 0,
+    bind: [EMPTY_BINDING; MAX_KEYS],
+    failed: false,
+    inactive: false,
+};
+
+/// 条目表（单 hart 顺序执行）。
+struct Entries(UnsafeCell<[Entry; MAX_ENTRIES]>);
+/// SAFETY：单 hart 顺序执行（VU 进程无多核、无并发路径）。
+unsafe impl Sync for Entries {}
+static ENTRIES: Entries = Entries(UnsafeCell::new([EMPTY_ENTRY; MAX_ENTRIES]));
+
+/// 内容区块 HPA（MM alloc 返回；store 数据面映射用）。
+struct ScratchHpa(UnsafeCell<usize>);
+/// SAFETY：同 Entries。
+unsafe impl Sync for ScratchHpa {}
+static SCRATCH_HPA: ScratchHpa = ScratchHpa(UnsafeCell::new(0));
+
+/// recv 缓冲。
+struct RecvBuf(UnsafeCell<Message>);
+/// SAFETY：同 Entries。
+unsafe impl Sync for RecvBuf {}
+static RECV: RecvBuf = RecvBuf(UnsafeCell::new(Message::new()));
+
+/// 发送缓冲。
+struct SendBuf(UnsafeCell<Message>);
+/// SAFETY：同 Entries。
+unsafe impl Sync for SendBuf {}
+static SEND: SendBuf = SendBuf(UnsafeCell::new(Message::new()));
+
+/// 服务入口（entry.S 清 bss 后调用；不返回）。
+#[no_mangle]
+pub extern "C" fn rust_main() -> ! {
+    putstr("[sos-services] service-assembler: boot at VA 0x40000000 (pid 8, well-known assembler; own Sv39 root, D36)\n");
+
+    // 等 go（IPC-REG 在 E2b bye 后发送）。
+    loop {
+        let msg = unsafe { &mut *RECV.0.get() };
+        let err = syscall::ipc_recv(msg);
+        if err == Error::Success && msg.payload[0..4] == MAGIC_GO_F1.to_le_bytes() {
+            break;
+        }
+    }
+    putstr("[sos-services] service-assembler: go received, starting F1 scenario (D39/D42/D43)\n");
+
+    // 内容区块（装配器唯一的 MM 区块：图/包/代码对象的数据面）。
+    let hpa = mm_alloc();
+    // SAFETY：单 hart 顺序执行。
+    unsafe { *SCRATCH_HPA.0.get() = hpa };
+    putstr("[sos-services] service-assembler: MM alloc -> HPA ");
+    puthex(hpa);
+    putstr(", VA 0x50000000 (assembly data block)\n");
+
+    f1_scenario();
+    shutdown_cascade();
+}
+
+/// F1 场景五步（见模块头）。
+fn f1_scenario() {
+    let hpa = scratch_hpa();
+
+    // ---- 内容对象与包描述符（经 store 数据面 commit）----
+    let code_lib = commit_blob(hpa, u32::from_le_bytes(*b"lib1"));
+    let code_app1 = commit_blob(hpa, u32::from_le_bytes(*b"app1"));
+    let code_app2 = commit_blob(hpa, u32::from_le_bytes(*b"app2"));
+    let code_bad = commit_blob(hpa, u32::from_le_bytes(*b"bad1"));
+    let code_cli = commit_blob(hpa, u32::from_le_bytes(*b"cli1"));
+    putstr("[sos-services] service-assembler: 5 code objects committed (content revisions in service-store)\n");
+
+    let pkg_lib = commit_pkg(hpa, &[KEY_LIB], &[], &code_lib);
+    let pkg_app1 = commit_pkg(hpa, &[KEY_APP], &[KEY_LIB], &code_app1);
+    let pkg_app2 = commit_pkg(hpa, &[KEY_APP], &[KEY_LIB], &code_app2);
+    let pkg_bad = commit_pkg(hpa, &[KEY_BADK], &[KEY_MISS], &code_bad);
+    let pkg_cli = commit_pkg(hpa, &[KEY_CLI], &[NAME_STOR], &code_cli);
+    putstr("[sos-services] service-assembler: 5 package descriptors committed (d/p keys + content revision, D39 peer-dependency format)\n");
+
+    // ---- G1：lib + app → 装配可见 ----
+    let g1 = commit_graph(hpa, &[(KEY_LIB, pkg_lib), (KEY_APP, pkg_app1)]);
+    putstr("[sos-services] service-assembler: assembly graph G1 committed (lib + app; graph revision = commit, D39)\n");
+    reconcile(&g1);
+
+    // ---- G2：app v2 → 增量 reconciliation ----
+    let g2 = commit_graph(hpa, &[(KEY_LIB, pkg_lib), (KEY_APP, pkg_app2)]);
+    putstr("[sos-services] service-assembler: assembly graph G2 committed (app -> v2)\n");
+    reconcile(&g2);
+
+    // ---- G3：撤 lib → app 先停、lib 后回收（D40①）----
+    let g3 = commit_graph(hpa, &[(KEY_APP, pkg_app2)]);
+    putstr("[sos-services] service-assembler: assembly graph G3 committed (lib removed)\n");
+    reconcile(&g3);
+
+    // ---- G4：badpkg（依赖 miss）→ L-Raise ----
+    let g4 = commit_graph(hpa, &[(KEY_APP, pkg_app2), (KEY_BADK, pkg_bad)]);
+    putstr("[sos-services] service-assembler: assembly graph G4 committed (badpkg added, d key unresolved)\n");
+    reconcile(&g4);
+
+    // ---- G5：cli（依赖 stor）→ E12 系统级优先 ----
+    let g5 = commit_graph(hpa, &[
+        (KEY_APP, pkg_app2),
+        (KEY_BADK, pkg_bad),
+        (KEY_CLI, pkg_cli),
+    ]);
+    putstr("[sos-services] service-assembler: assembly graph G5 committed (cli added, d key stor)\n");
+    reconcile(&g5);
+
+    // ---- 收敛：静止状态 ≡ 从零装配 ----
+    convergence_check();
+
+    putstr("[sos-services] F1 OK: D43 pm exit protocol + D42 unified keyspace + D39 assembly graph + incremental reconciliation + L-Raise + E12 system-provider-first verified\n");
+}
+
+/// 退出级联（D43 全序列证据在 pm 侧）：
+/// ① store 先退（其退出流程会向本进程发 withdraw 通知——本进程是 stor 的
+///   运行时依赖者，E12 绑定边）→ ② 本进程撤出绑定并 ack（依赖者先撤）→
+/// ③ F1 terminal 给 IPC-REG（其 shutdown MM 后走 pm 协议）→ ④ 本进程
+/// exit_request（pm 流程：注销 CLI 条目 → MM 回收区块 → 批准 → 内核 exit）。
+fn shutdown_cascade() -> ! {
+    putstr("[sos-services] service-assembler: shutdown cascade — service-store first (provider exit protocol, D43)\n");
+    let req = unsafe { &mut *SEND.0.get() };
+    *req = Message::new();
+    req.payload[0] = CMD_SHUTDOWN;
+    let err = syscall::ipc_send(ST_PID, req);
+    putstr("[sos-services] service-assembler: shutdown sent to service-store (pid 6), err ");
+    putdec(err as usize);
+    putstr("\n");
+
+    // 等 pm 的 withdraw 通知（store 退出流程步 ②：依赖者撤出）。
+    loop {
+        let msg = unsafe { &mut *RECV.0.get() };
+        let err = syscall::ipc_recv(msg);
+        if err != Error::Success {
+            continue;
+        }
+        if msg.payload[0..4] == MAGIC_WITHDRAW.to_le_bytes() {
+            let provider = u32::from_le_bytes([msg.payload[4], msg.payload[5], msg.payload[6], msg.payload[7]]) as usize;
+            if provider == ST_PID {
+                // 撤出：解绑指向该提供者的全部绑定（committed view 运行时依赖边）。
+                withdraw_bindings(provider);
+                let ack = unsafe { &mut *SEND.0.get() };
+                *ack = Message::new();
+                ack.payload[0..4].copy_from_slice(&MAGIC_WITHDRAW_ACK.to_le_bytes());
+                ack.payload[4..8].copy_from_slice(&(provider as u32).to_le_bytes());
+                let ack_err = syscall::ipc_send(PM_PID, ack);
+                putstr("[sos-services] service-assembler: withdraw ack sent to service-pm, err ");
+                putdec(ack_err as usize);
+                putstr("\n");
+                break;
+            }
+        }
+    }
+
+    // F1 terminal → IPC-REG（其 shutdown MM 后走 pm 协议；MM 退出前本进程
+    // 已完成 exit——pm 队列 FIFO 保证顺序：本进程 exit_request 先于 MM）。
+    let sig = unsafe { &mut *SEND.0.get() };
+    *sig = Message::new();
+    sig.payload[0..4].copy_from_slice(&MAGIC_F1_TERMINAL.to_le_bytes());
+    let err = syscall::ipc_send(IP_PID, sig);
+    putstr("[sos-services] service-assembler: F1 terminal sent to IPC-REG (pid 3), err ");
+    putdec(err as usize);
+    putstr("\n");
+
+    // 本进程 exit_request（pm 流程末步 = 批准后的内核 exit）。
+    let req = unsafe { &mut *SEND.0.get() };
+    *req = Message::new();
+    req.payload[0] = CMD_EXIT_REQUEST;
+    let err = syscall::ipc_send(PM_PID, req);
+    putstr("[sos-services] service-assembler: exit_request sent to service-pm (pid 1), err ");
+    putdec(err as usize);
+    putstr("\n");
+    loop {
+        let msg = unsafe { &mut *RECV.0.get() };
+        let err = syscall::ipc_recv(msg);
+        // 批准判别含 sender==pm（防御性加固）。
+        if err == Error::Success && msg.sender as usize == PM_PID && msg.payload[0] == CMD_EXIT_REQUEST {
+            break;
+        }
+    }
+    putstr("[sos-services] service-assembler: exit granted by service-pm — kernel exit (pm protocol final step)\n");
+    syscall::process_exit();
+}
+
+/// 撤出指向某提供者 pid 的全部绑定（依赖者先撤，D40①）。
+fn withdraw_bindings(provider: usize) {
+    // SAFETY：单 hart 顺序执行。
+    unsafe {
+        let entries = &mut *ENTRIES.0.get();
+        for e in entries.iter_mut() {
+            if !e.present {
+                continue;
+            }
+            for b in e.bind.iter_mut() {
+                if b.used && b.kind == KIND_PROC && b.pid == provider {
+                    putstr("[sos-services] service-assembler: withdraw: binding ");
+                    puthex(b.d_key as usize);
+                    putstr(" (system provider pid ");
+                    putdec(provider);
+                    putstr(") removed — provider exiting\n");
+                    b.used = false;
+                }
+            }
+        }
+    }
+}
+
+/// reconcile（增量）：checkout 新图 → diff 条目表 →
+/// ① 移除条目：依赖者先撤、提供者后回收；② 变更条目：仅该子树重装配；
+/// ③ 新增条目：装载 + 注册 + 解析（失败 = L-Raise 回滚 + 记录 + 不重试）；
+/// ④ 未动条目：真实跳过（不重新 checkout/注册/解析）。
+fn reconcile(graph_rev: &[u8; 32]) {
+    let hpa = scratch_hpa();
+    let len = store_checkout(hpa, graph_rev);
+    if len != GRAPH_TOTAL {
+        putstr("[sos-services] service-assembler: reconcile FAIL (graph checkout len)\n");
+        loop {}
+    }
+    // 解析新图条目列表
+    let count = rd_u32(GRAPH_OFF_COUNT) as usize;
+    if rd_u32(GRAPH_OFF_MAGIC) != GRAPH_MAGIC || count > MAX_ENTRIES {
+        putstr("[sos-services] service-assembler: reconcile FAIL (graph malformed)\n");
+        loop {}
+    }
+    let mut new_names = [0u32; MAX_ENTRIES];
+    let mut new_revs = [[0u8; 32]; MAX_ENTRIES];
+    for i in 0..count {
+        let off = GRAPH_OFF_ENTRIES + i * GRAPH_ENTRY_SIZE;
+        new_names[i] = rd_u32(off);
+        let mut rev = [0u8; 32];
+        // SAFETY：区块已映射本进程（R|W）。
+        unsafe {
+            core::ptr::copy_nonoverlapping((BLOCK_VA + off + 4) as *const u8, rev.as_mut_ptr(), 32);
+        }
+        new_revs[i] = rev;
+    }
+
+    // ① 移除：旧图有、新图无
+    // SAFETY：单 hart 顺序执行。
+    unsafe {
+        let entries = &mut *ENTRIES.0.get();
+        for i in 0..MAX_ENTRIES {
+            let e = entries[i];
+            if e.present && !new_names[..count].contains(&e.name) {
+                remove_entry(entries, i);
+            }
+        }
+    }
+
+    // ②/③ 变更与新增（diff 驱动；未动条目跳过）
+    let mut untouched = [0u32; MAX_ENTRIES];
+    let mut untouched_count = 0usize;
+    for i in 0..count {
+        let name = new_names[i];
+        let rev = new_revs[i];
+        // SAFETY：单 hart 顺序执行。
+        unsafe {
+            let entries = &mut *ENTRIES.0.get();
+            match entries.iter().position(|e| e.present && e.name == name) {
+                Some(idx) if entries[idx].pkg_rev == rev => {
+                    // 未动：真实跳过（不 checkout、不注册、不解析）
+                    untouched[untouched_count] = name;
+                    untouched_count += 1;
+                }
+                Some(idx) => {
+                    // 变更：仅该子树重装配
+                    entries[idx].pkg_rev = rev;
+                    entries[idx].realm = REALM_DEFAULT;
+                    let n = re_attach(entries, idx);
+                    putstr("[sos-services] service-assembler: reconcile: subtree [entry ");
+                    put_tag(name);
+                    putstr("] re-assembled (");
+                    putdec(n);
+                    putstr(" bindings), rest untouched");
+                    if untouched_count > 0 {
+                        putstr(" (");
+                        for t in 0..untouched_count {
+                            if t > 0 {
+                                putstr(", ");
+                            }
+                            put_tag(untouched[t]);
+                        }
+                        putstr(")");
+                    }
+                    putstr("\n");
+                }
+                None => {
+                    // 新增：装载 + 注册 + 解析（L-Raise）
+                    let idx = entries.iter().position(|e| !e.present).unwrap_or(MAX_ENTRIES);
+                    if idx >= MAX_ENTRIES {
+                        putstr("[sos-services] service-assembler: reconcile FAIL (entry table full)\n");
+                        loop {}
+                    }
+                    entries[idx] = EMPTY_ENTRY;
+                    entries[idx].name = name;
+                    entries[idx].pkg_rev = rev;
+                    entries[idx].realm = REALM_DEFAULT;
+                    entries[idx].present = true;
+                    if re_attach(entries, idx) == usize::MAX {
+                        // L-Raise 已在 re_attach 内完成（回滚 + 记录）
+                        putstr("[sos-services] service-assembler: reconcile: added entry ");
+                        put_tag(name);
+                        putstr(" failed (L-Raise), remaining entries continued\n");
+                    } else {
+                        putstr("[sos-services] service-assembler: assemble: entry ");
+                        put_tag(name);
+                        putstr(" attached (");
+                        putdec(entries[idx].bind.iter().filter(|b| b.used).count());
+                        putstr(" bindings)\n");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// 装载 + 注册 p 键 + 解析 d 键。成功返回绑定数；失败返回 usize::MAX 并
+/// 完成 L-Raise（回滚已注册 p 键 + 失败记录 + 不自动重试）。
+fn re_attach(entries: &mut [Entry; MAX_ENTRIES], idx: usize) -> usize {
+    let hpa = scratch_hpa();
+    // 装载：checkout 包描述符 + 解析 + checkout 内容 revision（可达证据）
+    // SAFETY：单 hart 顺序执行。
+    if !unsafe { load_pkg(hpa, &mut entries[idx]) } {
+        // SAFETY：单 hart 顺序执行。
+        unsafe { l_raise(entries, idx) };
+        return usize::MAX;
+    }
+    // 注册 p 键（效应建立）
+    for i in 0..entries[idx].p_count {
+        let key = entries[idx].p_keys[i];
+        if !reg_register_asm(key) {
+            putstr("[sos-services] service-assembler: entry ");
+            put_tag(entries[idx].name);
+            putstr(": FAILED — provider key registration error\n");
+            // SAFETY：单 hart 顺序执行。
+            unsafe { l_raise(entries, idx) };
+            return usize::MAX;
+        }
+        entries[idx].reg[i] = true;
+    }
+    // 解析 d 键（统一键空间：注册表先查）
+    for i in 0..entries[idx].d_count {
+        let key = entries[idx].d_keys[i];
+        let (hit, pid, kind) = reg_lookup(key);
+        if !hit {
+            putstr("[sos-services] service-assembler: entry ");
+            put_tag(entries[idx].name);
+            putstr(": FAILED — dependency ");
+            puthex(key as usize);
+            putstr(" unresolved (not registered)\n");
+            // SAFETY：单 hart 顺序执行。
+            unsafe { l_raise(entries, idx) };
+            return usize::MAX;
+        }
+        if kind == KIND_PROC {
+            // 系统级优先（E12）：命中进程 provider——先查注册表 provider
+            // （系统级），未命中才走图内绑定（asm 条目）；命中时记依赖边。
+            entries[idx].bind[i] = Binding { d_key: key, kind: KIND_PROC, pid, provider: 0, used: true };
+            let _ = reg_bind_dep(key, ASM_PID);
+            putstr("[sos-services] service-assembler: resolve: key ");
+            puthex(key as usize);
+            putstr(" -> system provider (E12)\n");
+        } else {
+            // 图内绑定（装配器条目 provider）
+            let provider = provider_name_of(entries, key);
+            entries[idx].bind[i] = Binding { d_key: key, kind: KIND_ASM_ENTRY, pid, provider, used: true };
+            putstr("[sos-services] service-assembler: bind ");
+            put_tag(entries[idx].name);
+            putstr(".d[");
+            putdec(i);
+            putstr("] ");
+            puthex(key as usize);
+            putstr(" -> entry ");
+            put_tag(provider);
+            putstr(" (graph provider)\n");
+        }
+    }
+    entries[idx].failed = false;
+    entries[idx].inactive = false;
+    entries[idx].bind.iter().filter(|b| b.used).count()
+}
+
+/// 装载包描述符（checkout → 解析 d/p/内容 revision → checkout 内容校验）。
+unsafe fn load_pkg(hpa: usize, e: &mut Entry) -> bool {
+    let len = store_checkout(hpa, &e.pkg_rev);
+    if len != PKG_TOTAL || rd_u32(PKG_OFF_MAGIC) != PKG_MAGIC {
+        putstr("[sos-services] service-assembler: entry ");
+        put_tag(e.name);
+        putstr(": package checkout FAIL (revision unreachable)\n");
+        return false;
+    }
+    let d_count = rd_u32(PKG_OFF_D_COUNT) as usize;
+    let p_count = rd_u32(PKG_OFF_P_COUNT) as usize;
+    if d_count > MAX_KEYS || p_count > MAX_KEYS {
+        return false;
+    }
+    e.d_count = d_count;
+    e.p_count = p_count;
+    for i in 0..MAX_KEYS {
+        e.d_keys[i] = 0;
+        e.p_keys[i] = 0;
+        e.reg[i] = false;
+        e.bind[i] = EMPTY_BINDING;
+    }
+    for i in 0..d_count {
+        e.d_keys[i] = rd_u32(PKG_OFF_D_KEYS + i * 4);
+    }
+    for i in 0..p_count {
+        e.p_keys[i] = rd_u32(PKG_OFF_P_KEYS + i * 4);
+    }
+    // 内容 revision 可达性（装配语义：包内容 = store 对象）
+    let mut code_rev = [0u8; 32];
+    unsafe {
+        core::ptr::copy_nonoverlapping(
+            (BLOCK_VA + PKG_OFF_CODE_REV) as *const u8,
+            code_rev.as_mut_ptr(),
+            32,
+        );
+    }
+    let clen = store_checkout(hpa, &code_rev);
+    if clen < CODE_LEN || rd_u32(0) != CODE_MAGIC {
+        putstr("[sos-services] service-assembler: entry ");
+        put_tag(e.name);
+        putstr(": content revision FAIL (not found)\n");
+        return false;
+    }
+    putstr("[sos-services] service-assembler: entry ");
+    put_tag(e.name);
+    putstr(": package loaded (p ");
+    putdec(e.p_count);
+    putstr(" keys, d ");
+    putdec(e.d_count);
+    putstr(" keys, content revision reachable)\n");
+    true
+}
+
+/// L-Raise（D40②）：回滚该条目已装效应（注销已注册 p 键）→ 失败记录在
+/// 条目（failed=true，后续 reconcile 不重试）。回滚日志行由本函数打出
+/// （FAILED 行由 re_attach 打出，两行组成 L-Raise 证据）。
+unsafe fn l_raise(entries: &mut [Entry; MAX_ENTRIES], idx: usize) {
+    let e = &mut entries[idx];
+    let mut rolled = 0usize;
+    for i in 0..e.p_count {
+        if e.reg[i] {
+            let _ = reg_dereg_asm(e.p_keys[i]);
+            e.reg[i] = false;
+            rolled += 1;
+        }
+    }
+    e.failed = true;
+    e.inactive = false;
+    putstr("[sos-services] service-assembler: entry ");
+    put_tag(e.name);
+    putstr(": rolled back (");
+    putdec(rolled);
+    putstr(" provider key(s) uninstalled), no auto-retry\n");
+}
+
+/// 移除条目（D40① 顺序）：依赖者先撤（其它条目指向本条目的绑定先解绑 +
+/// 停用），提供者后回收（本条目 p 键注销）。
+unsafe fn remove_entry(entries: &mut [Entry; MAX_ENTRIES], idx: usize) {
+    let name = entries[idx].name;
+    // ① 依赖者先撤
+    for i in 0..MAX_ENTRIES {
+        if i == idx || !entries[i].present {
+            continue;
+        }
+        let dep_name = entries[i].name;
+        let mut touched = false;
+        for b in entries[i].bind.iter_mut() {
+            if b.used && b.kind == KIND_ASM_ENTRY && b.provider == name {
+                putstr("[sos-services] service-assembler: withdraw: entry ");
+                put_tag(dep_name);
+                putstr(" stopped (dependent of ");
+                put_tag(name);
+                putstr(" removed)\n");
+                b.used = false;
+                touched = true;
+            }
+        }
+        if touched {
+            entries[i].inactive = true;
+            // 停用条目的 p 键一并注销（不提供）
+            for p in 0..entries[i].p_count {
+                if entries[i].reg[p] {
+                    let _ = reg_dereg_asm(entries[i].p_keys[p]);
+                    entries[i].reg[p] = false;
+                    putstr("[sos-services] service-assembler: entry ");
+                    put_tag(dep_name);
+                    putstr(": provider key ");
+                    puthex(entries[i].p_keys[p] as usize);
+                    putstr(" deregistered (inactive)\n");
+                }
+            }
+        }
+    }
+    // ② 提供者后回收
+    for p in 0..entries[idx].p_count {
+        if entries[idx].reg[p] {
+            let _ = reg_dereg_asm(entries[idx].p_keys[p]);
+            entries[idx].reg[p] = false;
+        }
+    }
+    putstr("[sos-services] service-assembler: entry ");
+    put_tag(name);
+    putstr(": reclaimed (provider key(s) deregistered)\n");
+    entries[idx] = EMPTY_ENTRY;
+}
+
+/// 收敛检查（Cordis 收敛定理的 POC 形式）：对当前图**从零重新解析**
+/// （纯函数：d 键 → 注册表 lookup）与活绑定表逐项比对，键空间状态
+/// （存活键命中 / 死亡键 NotFound）与从零装配的预期一致才打印证据行。
+/// #[inline(never)]：本函数体量大、与 f1_scenario 全量内联后 O3 在
+/// riscv64 上的合并代码块出现寄存器活跃域错误（实测：收敛段随机地址
+/// 读取崩溃，O2 无此问题）——独立函数边界消除该合并面。
+#[inline(never)]
+fn convergence_check() {
+    let mut ok = true;
+    // SAFETY：单 hart 顺序执行。
+    unsafe {
+        let entries = &*ENTRIES.0.get();
+        let mut present = 0usize;
+        let mut active = 0usize;
+        let mut inactive = 0usize;
+        let mut failed = 0usize;
+        let mut bindings = 0usize;
+        for e in entries.iter() {
+            if !e.present {
+                continue;
+            }
+            present += 1;
+            if e.failed {
+                failed += 1;
+                continue;
+            }
+            if e.inactive {
+                inactive += 1;
+            } else {
+                active += 1;
+            }
+            // ① 从零重解析 d 键 → 与活绑定比对
+            for i in 0..e.d_count {
+                let (hit, pid, kind) = reg_lookup(e.d_keys[i]);
+                let b = e.bind[i];
+                let expected = if e.inactive { false } else { hit };
+                if expected != b.used {
+                    ok = false;
+                    putstr("[sos-services] service-assembler: convergence FAIL (binding presence mismatch, entry ");
+                    put_tag(e.name);
+                    putstr(")\n");
+                    continue;
+                }
+                if b.used {
+                    bindings += 1;
+                    if b.kind != kind || b.pid != pid {
+                        ok = false;
+                        putstr("[sos-services] service-assembler: convergence FAIL (binding target mismatch, entry ");
+                        put_tag(e.name);
+                        putstr(")\n");
+                    }
+                }
+            }
+            // ② 已注册 p 键集合与活跃状态一致
+            for p in 0..e.p_count {
+                let (hit, _, kind) = reg_lookup(e.p_keys[p]);
+                let expect_registered = !e.failed && !e.inactive && e.reg[p];
+                if hit != expect_registered || (hit && kind != KIND_ASM_ENTRY) {
+                    ok = false;
+                    putstr("[sos-services] service-assembler: convergence FAIL (provider key state mismatch, entry ");
+                    put_tag(e.name);
+                    putstr(")\n");
+                }
+            }
+        }
+        // ③ 键空间终态：死亡键 NotFound、存活键命中正确 provider
+        for dead in [KEY_LIB, KEY_APP, KEY_BADK, KEY_MISS] {
+            let (hit, _, _) = reg_lookup(dead);
+            if hit {
+                ok = false;
+                putstr("[sos-services] service-assembler: convergence FAIL (dead key ");
+                puthex(dead as usize);
+                putstr(" still registered)\n");
+            }
+        }
+        let (hit_cli, pid_cli, kind_cli) = reg_lookup(KEY_CLI);
+        if !hit_cli || pid_cli != ASM_PID || kind_cli != KIND_ASM_ENTRY {
+            ok = false;
+            putstr("[sos-services] service-assembler: convergence FAIL (key cli state)\n");
+        }
+        let (hit_stor, pid_stor, kind_stor) = reg_lookup(NAME_STOR);
+        if !hit_stor || pid_stor != ST_PID || kind_stor != KIND_PROC {
+            ok = false;
+            putstr("[sos-services] service-assembler: convergence FAIL (key stor state)\n");
+        }
+        putstr("[sos-services] service-assembler: converged: ");
+        putdec(present);
+        putstr(" entries (");
+        putdec(active);
+        putstr(" active, ");
+        putdec(inactive);
+        putstr(" inactive, ");
+        putdec(failed);
+        putstr(" failed), ");
+        putdec(bindings);
+        putstr(" bindings — registry state matches from-scratch assembly");
+        if ok {
+            putstr("\n");
+        } else {
+            putstr(" [MISMATCH]\n");
+            loop {}
+        }
+    }
+}
+
+/// 图内 provider 名：该键所属的 present 条目的名字（asm 条目 owner 均为
+/// 装配器，lookup 只回 pid——条目名由条目表给出）。
+/// 注意：接受调用方的 entries 切片（不得在调用方持有 &mut entries 期间
+/// 重新借用 ENTRIES 静态——同一数据活着的 &mut + & 是 UB，O3 noalias
+/// 会误编译；F1 实测修正）。
+fn provider_name_of(entries: &[Entry; MAX_ENTRIES], key: u32) -> u32 {
+    for e in entries.iter() {
+        if e.present && !e.failed && !e.inactive {
+            for p in 0..e.p_count {
+                if e.p_keys[p] == key && e.reg[p] {
+                    return e.name;
+                }
+            }
+        }
+    }
+    0
+}
+
+// ---------------------------------------------------------------------------
+// 数据面与协议 helper
+// ---------------------------------------------------------------------------
+
+fn scratch_hpa() -> usize {
+    // SAFETY：单 hart 顺序执行。
+    unsafe { *SCRATCH_HPA.0.get() }
+}
+
+/// MM alloc（默认 VA 0x50000000）→ 区块 HPA。
+fn mm_alloc() -> usize {
+    let req = unsafe { &mut *SEND.0.get() };
+    *req = Message::new();
+    req.payload[0] = CMD_ALLOC;
+    let err = syscall::ipc_send(MM_PID, req);
+    if err != Error::Success {
+        putstr("[sos-services] service-assembler: alloc send failed\n");
+        loop {}
+    }
+    let reply = recv_reply();
+    let reply_err = u32::from_le_bytes([reply.payload[4], reply.payload[5], reply.payload[6], reply.payload[7]]);
+    if reply_err != 0 {
+        putstr("[sos-services] service-assembler: alloc FAIL\n");
+        loop {}
+    }
+    u64::from_le_bytes([
+        reply.payload[16], reply.payload[17], reply.payload[18], reply.payload[19],
+        reply.payload[20], reply.payload[21], reply.payload[22], reply.payload[23],
+    ]) as usize
+}
+
+/// store commit(hpa, len) → revision（store 写回区块 offset 0）。
+fn store_commit(hpa: usize, len: usize) -> Option<[u8; 32]> {
+    let req = unsafe { &mut *SEND.0.get() };
+    *req = Message::new();
+    req.payload[0] = CMD_COMMIT;
+    req.payload[4..12].copy_from_slice(&(hpa as u64).to_le_bytes());
+    req.payload[12..16].copy_from_slice(&(len as u32).to_le_bytes());
+    let err = syscall::ipc_send(ST_PID, req);
+    if err != Error::Success {
+        putstr("[sos-services] service-assembler: commit send failed\n");
+        loop {}
+    }
+    let reply = recv_reply();
+    let reply_err = u32::from_le_bytes([reply.payload[4], reply.payload[5], reply.payload[6], reply.payload[7]]);
+    if reply_err != ERR_SUCCESS {
+        putstr("[sos-services] service-assembler: commit FAIL err ");
+        putdec(reply_err as usize);
+        putstr("\n");
+        return None;
+    }
+    // SAFETY：区块已映射本进程；store 已把 revision 写回 offset 0。
+    let mut rev = [0u8; 32];
+    unsafe {
+        core::ptr::copy_nonoverlapping(BLOCK_VA as *const u8, rev.as_mut_ptr(), 32);
+    }
+    Some(rev)
+}
+
+/// store checkout(revision) → 内容长度（内容物化到区块 offset 0）。
+fn store_checkout(hpa: usize, revision: &[u8; 32]) -> usize {
+    // SAFETY：区块已映射本进程。
+    unsafe {
+        core::ptr::copy_nonoverlapping(revision.as_ptr(), BLOCK_VA as *mut u8, 32);
+    }
+    let req = unsafe { &mut *SEND.0.get() };
+    *req = Message::new();
+    req.payload[0] = CMD_CHECKOUT;
+    req.payload[4..12].copy_from_slice(&(hpa as u64).to_le_bytes());
+    let err = syscall::ipc_send(ST_PID, req);
+    if err != Error::Success {
+        putstr("[sos-services] service-assembler: checkout send failed\n");
+        loop {}
+    }
+    let reply = recv_reply();
+    let reply_err = u32::from_le_bytes([reply.payload[4], reply.payload[5], reply.payload[6], reply.payload[7]]);
+    if reply_err != ERR_SUCCESS {
+        putstr("[sos-services] service-assembler: checkout FAIL err ");
+        putdec(reply_err as usize);
+        putstr("\n");
+        return 0;
+    }
+    u64::from_le_bytes([
+        reply.payload[8], reply.payload[9], reply.payload[10], reply.payload[11],
+        reply.payload[12], reply.payload[13], reply.payload[14], reply.payload[15],
+    ]) as usize
+}
+
+/// IPC-REG：register-asm。
+fn reg_register_asm(name: u32) -> bool {
+    let req = unsafe { &mut *SEND.0.get() };
+    *req = Message::new();
+    req.payload[0] = CMD_REGISTER_ASM;
+    req.payload[4..8].copy_from_slice(&name.to_le_bytes());
+    send_and_check_err(IP_PID, CMD_REGISTER_ASM)
+}
+
+/// IPC-REG：dereg-asm。
+fn reg_dereg_asm(name: u32) -> bool {
+    let req = unsafe { &mut *SEND.0.get() };
+    *req = Message::new();
+    req.payload[0] = CMD_DEREG_ASM;
+    req.payload[4..8].copy_from_slice(&name.to_le_bytes());
+    send_and_check_err(IP_PID, CMD_DEREG_ASM)
+}
+
+/// IPC-REG：bind-dep（E12 运行时依赖边）。
+fn reg_bind_dep(name: u32, dep: usize) -> bool {
+    let req = unsafe { &mut *SEND.0.get() };
+    *req = Message::new();
+    req.payload[0] = CMD_BIND_DEP;
+    req.payload[4..8].copy_from_slice(&name.to_le_bytes());
+    req.payload[8..12].copy_from_slice(&(dep as u32).to_le_bytes());
+    send_and_check_err(IP_PID, CMD_BIND_DEP)
+}
+
+/// IPC-REG：lookup → (hit, pid, kind)。
+fn reg_lookup(name: u32) -> (bool, usize, u32) {
+    let req = unsafe { &mut *SEND.0.get() };
+    *req = Message::new();
+    req.payload[0] = CMD_LOOKUP;
+    req.payload[4..8].copy_from_slice(&name.to_le_bytes());
+    let err = syscall::ipc_send(IP_PID, req);
+    if err != Error::Success {
+        return (false, 0, 0);
+    }
+    let reply = recv_reply();
+    let reply_err = u32::from_le_bytes([reply.payload[4], reply.payload[5], reply.payload[6], reply.payload[7]]);
+    if reply_err != 0 {
+        return (false, 0, 0);
+    }
+    let pid = u64::from_le_bytes([
+        reply.payload[8], reply.payload[9], reply.payload[10], reply.payload[11],
+        reply.payload[12], reply.payload[13], reply.payload[14], reply.payload[15],
+    ]) as usize;
+    let kind = u32::from_le_bytes([
+        reply.payload[16], reply.payload[17], reply.payload[18], reply.payload[19],
+    ]);
+    (true, pid, kind)
+}
+
+/// 发送 + 等回复 + 校验 err==0（register/dereg/bind 通用）。
+fn send_and_check_err(pid: usize, cmd: u8) -> bool {
+    let req = unsafe { &*SEND.0.get() };
+    let err = syscall::ipc_send(pid, req);
+    if err != Error::Success {
+        putstr("[sos-services] service-assembler: send cmd ");
+        putdec(cmd as usize);
+        putstr(" failed err ");
+        putdec(err as usize);
+        putstr("\n");
+        return false;
+    }
+    let reply = recv_reply();
+    let reply_err = u32::from_le_bytes([reply.payload[4], reply.payload[5], reply.payload[6], reply.payload[7]]);
+    if reply_err != 0 {
+        putstr("[sos-services] service-assembler: cmd ");
+        putdec(cmd as usize);
+        putstr(" reply err ");
+        putdec(reply_err as usize);
+        putstr("\n");
+        return false;
+    }
+    true
+}
+
+/// 等待并返回回复消息。
+fn recv_reply() -> Message {
+    let reply = unsafe { &mut *RECV.0.get() };
+    let err = syscall::ipc_recv(reply);
+    if err != Error::Success {
+        putstr("[sos-services] service-assembler: reply recv failed err ");
+        putdec(err as usize);
+        putstr("\n");
+        loop {}
+    }
+    *reply
+}
+
+/// commit 代码内容对象（64B：|CODE_MAGIC|label|零填充|）→ revision。
+fn commit_blob(hpa: usize, label: u32) -> [u8; 32] {
+    // SAFETY：区块已映射本进程（R|W）。
+    unsafe {
+        for i in 0..CODE_LEN {
+            ((BLOCK_VA + i) as *mut u8).write(0);
+        }
+        wr_u32(0, CODE_MAGIC);
+        wr_u32(4, label);
+    }
+    match store_commit(hpa, CODE_LEN) {
+        Some(rev) => rev,
+        None => {
+            putstr("[sos-services] service-assembler: blob commit failed\n");
+            loop {}
+        }
+    }
+}
+
+/// commit 包描述符（PKG_TOTAL 布局，见 asm_protocol）→ revision。
+fn commit_pkg(hpa: usize, p_keys: &[u32], d_keys: &[u32], code_rev: &[u8; 32]) -> [u8; 32] {
+    // SAFETY：区块已映射本进程（R|W）。
+    unsafe {
+        for i in 0..PKG_TOTAL {
+            ((BLOCK_VA + i) as *mut u8).write(0);
+        }
+        wr_u32(PKG_OFF_MAGIC, PKG_MAGIC);
+        wr_u32(PKG_OFF_D_COUNT, d_keys.len() as u32);
+        for (i, k) in d_keys.iter().enumerate() {
+            wr_u32(PKG_OFF_D_KEYS + i * 4, *k);
+        }
+        wr_u32(PKG_OFF_P_COUNT, p_keys.len() as u32);
+        for (i, k) in p_keys.iter().enumerate() {
+            wr_u32(PKG_OFF_P_KEYS + i * 4, *k);
+        }
+        wr_u32(PKG_OFF_CODE_LEN, CODE_LEN as u32);
+        core::ptr::copy_nonoverlapping(code_rev.as_ptr(), (BLOCK_VA + PKG_OFF_CODE_REV) as *mut u8, 32);
+    }
+    match store_commit(hpa, PKG_TOTAL) {
+        Some(rev) => rev,
+        None => {
+            putstr("[sos-services] service-assembler: pkg commit failed\n");
+            loop {}
+        }
+    }
+}
+
+/// commit 装配图（GRAPH_TOTAL 布局）→ revision。
+fn commit_graph(hpa: usize, entries: &[(u32, [u8; 32])]) -> [u8; 32] {
+    // SAFETY：区块已映射本进程（R|W）。
+    unsafe {
+        for i in 0..GRAPH_TOTAL {
+            ((BLOCK_VA + i) as *mut u8).write(0);
+        }
+        wr_u32(GRAPH_OFF_MAGIC, GRAPH_MAGIC);
+        wr_u32(GRAPH_OFF_COUNT, entries.len() as u32);
+        for (i, (name, rev)) in entries.iter().enumerate() {
+            let off = GRAPH_OFF_ENTRIES + i * GRAPH_ENTRY_SIZE;
+            wr_u32(off, *name);
+            core::ptr::copy_nonoverlapping(rev.as_ptr(), (BLOCK_VA + off + 4) as *mut u8, 32);
+            wr_u32(off + 36, REALM_DEFAULT);
+        }
+    }
+    match store_commit(hpa, GRAPH_TOTAL) {
+        Some(rev) => rev,
+        None => {
+            putstr("[sos-services] service-assembler: graph commit failed\n");
+            loop {}
+        }
+    }
+}
+
+/// 读区块 u32（offset 4 对齐）。
+fn rd_u32(off: usize) -> u32 {
+    // SAFETY：区块已映射本进程。
+    unsafe { ((BLOCK_VA + off) as *const u32).read() }
+}
+
+/// 写区块 u32（offset 4 对齐）。
+unsafe fn wr_u32(off: usize, v: u32) {
+    // SAFETY：调用方保证区块已映射（R|W）。
+    unsafe { ((BLOCK_VA + off) as *mut u32).write(v) };
+}
+
+/// 打印 4 字节键标签（去尾随空格/零）。
+fn put_tag(tag: u32) {
+    let b = tag.to_le_bytes();
+    let mut end = 4;
+    while end > 0 && (b[end - 1] == b' ' || b[end - 1] == 0) {
+        end -= 1;
+    }
+    for c in &b[..end] {
+        syscall::putchar(*c);
+    }
+}
+
+#[panic_handler]
+fn panic(info: &PanicInfo) -> ! {
+    putstr("[sos-services] service-assembler PANIC: ");
+    if let Some(location) = info.location() {
+        putstr(location.file());
+        putstr(":");
+        putdec(location.line() as usize);
+    } else {
+        putstr("unknown location");
+    }
+    putstr(" — spin (visible via watchdog)\n");
+    loop {}
+}

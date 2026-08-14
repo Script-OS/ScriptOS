@@ -7,15 +7,20 @@
 //! - boot：经真实 IPC 向 MM 申请 3 块 2MiB 区块（映射到自身 VA
 //!   0x50000000/0x50200000/0x50400000，MM alloc 的 va 参数），包装为
 //!   [`RamBackend`]（块内顺序对象布局 + 线性扫描，`StoreBackend` 真实语义：
-//!   put 去重返回、stats 计数来自后端自身逻辑）。
-//! - recv 循环提供 commit / checkout / branch / history / done。
+//!   put 去重返回、stats 计数来自后端自身逻辑）。**F1 追加**：boot 完成后
+//!   向 IPC-REG 注册自身为进程 provider「stor」（pid 6，D42 统一键空间；
+//!   E12 系统级优先的命中目标）。
+//! - recv 循环提供 commit / checkout / branch / history / done / shutdown。
 //! - 共享读数据面：commit/checkout/history 经 MM map 命令把**客户端的区块
 //!   HPA** 只读映射进自身根的瞬时 VA 0x50600000（与存储区块 VA 不重叠）——
 //!   「store 经内核映射后的真实内存访问」逐字节语义；禁止把内容塞进 IPC 流。
 //! - 信任模型：client 把区块 HPA 交给 store 属 POC 内部信任（CAP 权限管控
 //!   归 Task G）；map 只作用于 store 自身根（内核 map_block 原语 + MM 池内校验）。
-//! - done：回 ack → 释放 3 块（MM free）→ 打印 final stats → 向 IPC-REG 发
-//!   bye（内核终局 SRST shutdown 的门闩是 IPC-REG 退出，见 service_ipc_reg）。
+//! - done：回 ack → 打印 final stats → 向 IPC-REG 发 bye。**F1 起不释放区块、
+//!   不退出**——3 块 RAM 后端保留继续服务装配器（F1 的图/包 commit 与
+//!   checkout），区块回收与退出改由 F1 末 pm 退出协议执行（D43）。
+//! - shutdown（F1 终局）：本进程走 pm 退出协议（exit_request → pm 流程：
+//!   注销 stor 条目 → 依赖者撤出 → MM 回收 3 块 → 批准 → 内核 exit）。
 //!
 //! 堆：本进程是 sos-services 中唯一声明 `#[global_allocator]` 的 bin
 //! （bump 1MiB，容量论证见 lib.rs bump 模块）——检出物化 256KiB × 2 次 +
@@ -37,13 +42,16 @@ use lore_store::{Error as LoreError, Hash, Repo};
 use shared::{Error, Message};
 use sos_services::bump::BumpAllocator;
 use sos_services::console::{putdec, puthex, putstr};
-use sos_services::mm_protocol::{CMD_ALLOC, CMD_FREE, CMD_MAP, PERM_R, PERM_RW};
+use sos_services::mm_protocol::{CMD_ALLOC, CMD_MAP, PERM_R, PERM_RW};
+use sos_services::pm_protocol::PM_PID;
+use sos_services::protocol::CMD_EXIT_REQUEST;
+use sos_services::reg_protocol::CMD_REGISTER;
 use sos_services::store_protocol::{
     BRANCH_CREATE, BRANCH_SWITCH, CMD_BRANCH, CMD_CHECKOUT, CMD_COMMIT, CMD_DONE, CMD_GO,
-    CMD_HISTORY, ERR_BACKEND, ERR_BRANCH_EXISTS, ERR_BRANCH_NOT_FOUND, ERR_BRANCH_TIP_EMPTY,
-    ERR_HASH_MISMATCH, ERR_INVALID_ARG, ERR_MALFORMED_OBJECT, ERR_OBJECT_NOT_FOUND,
-    ERR_REVISION_NOT_FOUND, ERR_SUCCESS, MAGIC_BYE_E2B, MAGIC_GO, MAGIC_STORE_READY, SCRATCH_VA,
-    STORE_BLOCK_VAS,
+    CMD_HISTORY, CMD_SHUTDOWN, ERR_BACKEND, ERR_BRANCH_EXISTS, ERR_BRANCH_NOT_FOUND,
+    ERR_BRANCH_TIP_EMPTY, ERR_HASH_MISMATCH, ERR_INVALID_ARG, ERR_MALFORMED_OBJECT,
+    ERR_OBJECT_NOT_FOUND, ERR_REVISION_NOT_FOUND, ERR_SUCCESS, MAGIC_BYE_E2B, MAGIC_GO,
+    MAGIC_STORE_READY, NAME_STOR, SCRATCH_VA, STORE_BLOCK_VAS, ST_PID,
 };
 use sos_services::syscall;
 
@@ -191,7 +199,8 @@ struct ReplyBuf(UnsafeCell<Message>);
 unsafe impl Sync for ReplyBuf {}
 static REPLY: ReplyBuf = ReplyBuf(UnsafeCell::new(Message::new()));
 
-/// 存储区块 HPA（boot 时向 MM 申请，done 时归还）。
+/// 存储区块 HPA（boot 时向 MM 申请并记录；F1 起区块回收由 pm → MM 的
+/// reclaim 按 owner 追踪执行，本表仅作 boot 校验记录）。
 struct BlockHpas(UnsafeCell<[usize; 3]>);
 /// SAFETY：同 RecvBuf。
 unsafe impl Sync for BlockHpas {}
@@ -227,6 +236,11 @@ pub extern "C" fn rust_main() -> ! {
     putstr("[sos-services] service-store: ready signal sent to IPC-REG (err ");
     putdec(err as usize);
     putstr(")\n");
+    // F1（D42）：注册自身为进程 provider「stor」——统一键空间的系统级
+    // provider（E12 命中目标；本进程死亡时条目经 pm 退出流程自动注销）。
+    // 顺序注意：注册必须在 ready 信号**之后**——IPC-REG 的 ready 等待循环
+    // 只认 ready 魔数（非 ready 消息会被消费丢弃，注册请求若先到会死锁）。
+    register_as_provider();
     loop {
         let msg = unsafe { &mut *RECV.0.get() };
         let err = syscall::ipc_recv(msg);
@@ -242,11 +256,75 @@ pub extern "C" fn rust_main() -> ! {
             CMD_BRANCH => handle_branch(&mut repo, msg),
             CMD_HISTORY => handle_history(&repo, msg),
             CMD_DONE => handle_done(&mut repo, msg),
+            CMD_SHUTDOWN => {
+                putstr("[sos-services] service-store: shutdown received — pm exit protocol (D43: dereg stor -> dependents withdraw -> MM reclaim 3 blocks -> exit)\n");
+                let mut req = Message::new();
+                req.payload[0] = CMD_EXIT_REQUEST;
+                let send_err = syscall::ipc_send(PM_PID, &req);
+                putstr("[sos-services] service-store: exit_request sent to service-pm (pid 1), err ");
+                putdec(send_err as usize);
+                putstr("\n");
+                wait_exit_approval();
+            }
             other => {
                 putstr("[sos-services] service-store: unknown command ");
                 putdec(other as usize);
                 putstr(" — ignored\n");
             }
+        }
+    }
+}
+
+/// F1（D42）：注册自身为进程 provider「stor」（pid 6，系统级）。
+fn register_as_provider() {
+    let mut req = Message::new();
+    req.payload[0] = CMD_REGISTER;
+    req.payload[4..8].copy_from_slice(&NAME_STOR.to_le_bytes());
+    req.payload[8..12].copy_from_slice(&(ST_PID as u32).to_le_bytes());
+    let err = syscall::ipc_send(IP_PID, &req);
+    if err != Error::Success {
+        putstr("[sos-services] service-store: provider register send failed err ");
+        putdec(err as usize);
+        putstr("\n");
+        loop {}
+    }
+    // 等注册回复（loop-until-match：client 已放行，其 commit 可能与回复
+    // 交错到达本进程队列——只认 CMD_REGISTER 回显）。
+    loop {
+        let reply = recv_reply();
+        if reply.payload[0] == CMD_REGISTER {
+            let reply_err = u32::from_le_bytes([reply.payload[4], reply.payload[5], reply.payload[6], reply.payload[7]]);
+            if reply_err != 0 {
+                putstr("[sos-services] service-store: provider register FAIL err ");
+                putdec(reply_err as usize);
+                putstr("\n");
+                loop {}
+            }
+            break;
+        }
+        putstr("[sos-services] service-store: unexpected message during provider register (payload[0]=");
+        putdec(reply.payload[0] as usize);
+        putstr(") — ignored\n");
+    }
+    putstr("[sos-services] service-store: registered process provider 'stor' (pid 6) — unified key space (D42), E12 system-provider target\n");
+}
+
+/// 等 pm 批准并退出（批准后内核 exit = pm 流程末步；区块回收已由 pm →
+/// MM 完成，本进程不再自行 free）。
+fn wait_exit_approval() -> ! {
+    loop {
+        let msg = unsafe { &mut *RECV.0.get() };
+        let err = syscall::ipc_recv(msg);
+        if err != Error::Success {
+            putstr("[sos-services] service-store: recv error ");
+            putdec(err as usize);
+            putstr(" — continue\n");
+            continue;
+        }
+        // 批准判别含 sender==pm（防御性加固：编号空间与服务命令正交）。
+        if msg.sender as usize == PM_PID && msg.payload[0] == CMD_EXIT_REQUEST {
+            putstr("[sos-services] service-store: exit granted by service-pm — kernel exit (pm protocol final step)\n");
+            syscall::process_exit();
         }
     }
 }
@@ -484,31 +562,11 @@ fn handle_history(repo: &Repo<RamBackend>, msg: &Message) {
     reply(CMD_HISTORY, ERR_SUCCESS, chain.len() as u64, 0);
 }
 
-/// 命令 6：done——回 ack → MM free ×3 → final stats → bye → exit。
+/// 命令 6：done——回 ack → 打印 final stats（E2b 证据行）→ bye → **F1 起
+/// 保留 3 块存活**（装配器还需要本服务 commit/checkout 图与包对象；区块
+/// 回收与退出改由 F1 末 pm 退出协议执行，D43）。
 fn handle_done(repo: &mut Repo<RamBackend>, _msg: &Message) {
     reply(CMD_DONE, ERR_SUCCESS, 0, 0);
-    // 归还 3 块存储区块。
-    for i in 0..3 {
-        let hpa = unsafe { (&*BLOCK_HPAS.0.get())[i] };
-        let mut req = Message::new();
-        req.payload[0] = CMD_FREE;
-        req.payload[4..12].copy_from_slice(&(hpa as u64).to_le_bytes());
-        let err = syscall::ipc_send(2, &req);
-        if err == Error::Success {
-            let reply = recv_reply();
-            putstr("[sos-services] service-store: done free ");
-            putdec(i + 1);
-            putstr("/3 (HPA ");
-            puthex(hpa);
-            putstr("), err ");
-            putdec(u32::from_le_bytes([reply.payload[4], reply.payload[5], reply.payload[6], reply.payload[7]]) as usize);
-            putstr("\n");
-        } else {
-            putstr("[sos-services] service-store: done free send failed err ");
-            putdec(err as usize);
-            putstr("\n");
-        }
-    }
     let stats = repo.stats();
     putstr("[sos-services] service-store: E2b final stats — objects ");
     putdec(stats.objects as usize);
@@ -526,8 +584,7 @@ fn handle_done(repo: &mut Repo<RamBackend>, _msg: &Message) {
     let err = syscall::ipc_send(IP_PID, &bye);
     putstr("[sos-services] service-store: E2b terminal — bye sent to IPC-REG (err ");
     putdec(err as usize);
-    putstr("), exiting\n");
-    syscall::process_exit();
+    putstr("), F1 phase: backend retained (3 blocks kept, serving assembly commits/checkouts)\n");
 }
 
 /// 经 MM map 命令把客户端区块 HPA 映射进自身根的指定 VA。

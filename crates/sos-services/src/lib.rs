@@ -24,8 +24,34 @@ pub mod protocol {
     /// 命令 1：创建进程。参数：payload[4..8]=镜像大小 u32 LE、
     /// payload[8..16]=镜像 HPA u64 LE、payload[16..24]=目标 VA u64 LE。
     pub const CMD_CREATE: u8 = 1;
-    /// 命令 2：客户端校验完成（service-pm 打印 D1 OK 后 process_exit）。
+    /// 命令 2：客户端校验完成（service-pm 打印 D1 OK；F1 起 pm 常驻——
+    /// 打印后预创建 store/client/assembler 并继续服务，不再退出，D43）。
     pub const CMD_DONE: u8 = 2;
+    /// 命令 3：退出请求（F1，D43）。服务请求退出 → pm 执行退出流程
+    /// （通知 IPC-REG 注销条目 → 通知依赖者撤出并等 ack → 通知 MM 回收
+    /// 区块 → 回复批准）。请求方收到批准（payload[0]=3、[4..8]=Success）
+    /// 后自行调内核 process_exit = pm 流程末步（syscall 契约无「代退」
+    /// 语义，见 shared/ SYSCALL_PROCESS_EXIT）。
+    pub const CMD_EXIT_REQUEST: u8 = 3;
+}
+
+/// service-pm 退出协议辅助常量（F1，D43；与 protocol 模块互指）。
+///
+/// 退出流程（pm 侧顺序，日志序列 = 注销→依赖撤出→区块回收→exit）：
+/// 1. 向 IPC-REG 发 CMD_DEREG_PROC(pid)，拿回该 pid 条目的依赖者表；
+/// 2. 逐依赖者发 withdraw 通知（MAGIC_WITHDRAW + 提供者 pid）并**阻塞等
+///    ack**（MAGIC_WITHDRAW_ACK）——D40① 依赖者先撤、提供者后回收；
+/// 3. 向 MM 发 CMD_RECLAIM(pid) 回收其全部区块（MM 已退出时 InvalidPid
+///    → 记日志跳过）；
+/// 4. 回复批准（命令回显 + Success），请求方内核 exit 为末步。
+pub mod pm_protocol {
+    /// pm → 依赖者的撤出通知魔数（payload[0..4]；[4..8]=提供者 pid u32 LE）。
+    pub const MAGIC_WITHDRAW: u32 = 0xF143_0001;
+    /// 依赖者 → pm 的撤出完成 ack（payload[0..4]；[4..8]=提供者 pid）。
+    pub const MAGIC_WITHDRAW_ACK: u32 = 0xF143_0002;
+    /// pm / IPC-REG 的 well-known pid（D33/D34）。
+    pub const PM_PID: usize = 1;
+    pub const IP_PID: usize = 3;
 }
 
 /// service-mm 协议（Task D2，D34；P1 汇编客户端互指）。
@@ -43,6 +69,11 @@ pub mod protocol {
 ///   HPA（须在区块池内）映射到**请求方进程自身**的指定 VA——共享读数据面：
 ///   service-store 把客户端的区块映射进自己的根（信任模型：client 把 HPA 交给
 ///   store 属 POC 内部信任，CAP 权限管控归 Task G）。回复 [4..8]=Error。
+/// - reclaim（F1，D43）：请求 payload[0]=5、[4..12]=pid u64 LE。回收该 pid
+///   名下全部区块（unmap + 置空闲，owner 追踪见 service_mm）。回复 [4..8]=Error、
+///   [8..16]=回收块数 u64 LE。pm 退出流程的区块回收步。
+/// - shutdown（F1 终局）：请求 payload[0]=6。MM 回 ack 后走 pm 退出协议
+///   （exit_request → 批准 → 内核 exit）。
 pub mod mm_protocol {
     pub const CMD_ALLOC: u8 = 1;
     pub const CMD_FREE: u8 = 2;
@@ -50,28 +81,68 @@ pub mod mm_protocol {
     pub const CMD_PING: u8 = 3;
     /// E2b 共享映射命令（HPA → 请求方进程自身 VA）。
     pub const CMD_MAP: u8 = 4;
+    /// F1 退出流程区块回收命令（pm → MM；回收 pid 名下全部区块）。
+    pub const CMD_RECLAIM: u8 = 5;
+    /// F1 终局 shutdown（ack 后走 pm 退出协议）。
+    pub const CMD_SHUTDOWN: u8 = 6;
     /// 区块映射到请求方进程的目标 VA（D34 场景固定）。
     pub const BLOCK_VA: usize = 0x5000_0000;
     /// perm R|W（bit0=R、bit1=W；无 X——数据区块）。
     pub const PERM_RW: usize = 0x3;
     /// perm R（E2b 共享读：store 只读客户端区块）。
     pub const PERM_R: usize = 0x1;
+    /// 区块池容量（D34 6 块；F1 D44 + 裁决 2026-08-14：6→8——新增 2 块为
+    /// 「死亡镜像复用」：client-store 镜像块 0x86400000（E2b 末死亡）与
+    /// P3 镜像块 0x86E00000（D2 前死亡）。分配顺序纪律见 service_mm
+    /// BLOCK_POOL 注释）。
+    pub const POOL_SIZE: usize = 8;
 }
 
 /// service-ipc-reg 协议（Task D2，D34；P1 汇编客户端互指）。
 ///
 /// - register：请求 payload[0]=1、[4..8]=名字 u32 LE（4 字节标签）、
-///   [8..12]=pid u32 LE。回复 [4..8]=Error。
+///   [8..12]=pid u32 LE。回复 [4..8]=Error。D42 语义：**进程 provider**
+///   （kind=KIND_PROC、owner=该 pid），进程经 pm 退出协议死亡时条目自动
+///   注销（CMD_DEREG_PROC）。
 /// - lookup：请求 payload[0]=2、[4..8]=名字 u32 LE。
-///   回复 [4..8]=Error（未注册 = NotFound）、[8..16]=pid u64 LE（命中时）。
+///   回复 [4..8]=Error（未注册 = NotFound）、[8..16]=pid u64 LE（命中时）、
+///   [16..20]=kind u32 LE（F1 追加：KIND_PROC / KIND_ASM_ENTRY）。
 /// - done：请求 payload[0]=3（客户端 D2 校验完成：服务打印 D2 OK 后
-///   process_exit，内核终局 SRST shutdown）。
+///   进入 E2b 编排；F1 起不再自行退出——D43 走 pm 退出协议）。
+/// - register-asm（F1，D42）：请求 payload[0]=4、[4..8]=名字 u32 LE。
+///   **装配器条目 provider**（kind=KIND_ASM_ENTRY、owner=发送方=装配器），
+///   库绑定随装配图条目存活（装配器经 CMD_DEREG_ASM 显式注销；装配器进程
+///   死亡时随 owner 自动注销）。回复 [4..8]=Error。
+/// - dereg-asm（F1）：请求 payload[0]=5、[4..8]=名字 u32 LE。装配器撤包/
+///   L-Raise 回滚用。回复 [4..8]=Error。
+/// - dereg-proc（F1，D43）：请求 payload[0]=6、[4..12]=pid u64 LE。注销该
+///   pid 名下全部条目（两种 kind），并从其余条目的依赖表中剔除该 pid。
+///   回复 [4..8]=Error、[8..12]=注销条目数 u32 LE、[12..16]=依赖者数
+///   u32 LE、[16..32]=依赖者 pid 表（u32 LE × 4，上限见 DEP_MAX）。
+/// - bind-dep（F1，E12）：请求 payload[0]=7、[4..8]=名字 u32 LE、
+///   [8..12]=依赖者 pid u32 LE。装配器把「d 键 → 系统进程 provider」的
+///   解析记成运行时依赖边（committed view），provider 死亡时依赖者获
+///   withdraw 通知（D40①）。回复 [4..8]=Error。
 pub mod reg_protocol {
     pub const CMD_REGISTER: u8 = 1;
     pub const CMD_LOOKUP: u8 = 2;
     pub const CMD_DONE: u8 = 3;
+    /// F1 装配器条目 provider 注册（owner=发送方）。
+    pub const CMD_REGISTER_ASM: u8 = 4;
+    /// F1 装配器条目显式注销（撤包 / L-Raise 回滚）。
+    pub const CMD_DEREG_ASM: u8 = 5;
+    /// F1 注销某 pid 全部条目（pm 退出流程步 1）。
+    pub const CMD_DEREG_PROC: u8 = 6;
+    /// F1 运行时依赖边登记（E12 系统级命中）。
+    pub const CMD_BIND_DEP: u8 = 7;
+    /// 条目类型：进程 provider（与服务进程存活绑定，D42/D43）。
+    pub const KIND_PROC: u32 = 0;
+    /// 条目类型：装配器条目 provider（库绑定，随装配图条目存活，D42）。
+    pub const KIND_ASM_ENTRY: u32 = 1;
     /// D2 场景注册的名字标签（"PM  " 的 u32 LE）。
     pub const NAME_PM: u32 = 0x2020_4D50;
+    /// 每条目依赖者表上限（POC 规模；dereg-proc 回复载荷可装 4 个 u32）。
+    pub const DEP_MAX: usize = 4;
 }
 
 /// service-store 协议（Task E2b；client-store 与 P1 汇编客户端互指）。
@@ -98,14 +169,17 @@ pub mod reg_protocol {
 /// - history（=5）：请求 [4..12]=区块 HPA u64 LE、[12..16]=分支名 u32 LE。
 ///   服务端把链上条目写入区块 offset 0：`[u32 count][(u64 seq)(32B revision)
 ///   × count]`（最新在前）。
-/// - done（=6）：客户端 E2b 校验完成：服务端释放存储区块（unmap + MM free）
-///   后打印 final stats 与 E2b terminal 行，再向 IPC-REG 发 bye 并
-///   process_exit（IPC-REG 收到 bye 后退出 → 内核终局 SRST shutdown，D36）。
-///   服务端不退出前的回复：先回 ack（命令回显 + Success），客户端凭 ack 退出。
+/// - done（=6）：客户端 E2b 校验完成：服务端回 ack 后打印 final stats 与
+///   E2b terminal 行，再向 IPC-REG 发 bye。**F1 起不再释放区块/退出**——
+///   3 块 RAM 后端保留继续服务装配器（F1 的图/包 commit 与 checkout），
+///   区块回收与退出改由 F1 末的 pm 退出协议执行（D43）。
+/// - shutdown（=7，F1 终局）：装配器发起——本进程走 pm 退出协议
+///   （exit_request → pm 流程：注销 stor 条目 → 依赖者撤出 → MM 回收
+///   3 块 → 批准 → 内核 exit）。
 ///
 /// 回复（全部命令，payload）：[0]=命令回显、[4..8]=错误码 u32 LE、
 /// [8..16]=值 0 u64 LE、[16..24]=值 1 u64 LE（commit：块数/去重块数；
-/// checkout：内容长度；history：条目数；branch/done：0）。
+/// checkout：内容长度；history：条目数；branch/done/shutdown：0）。
 ///
 /// 错误码（payload[4..8]，服务级命名空间；与 shared::Error 的 syscall 层
 /// 错误码独立）：0=Success、1=RevisionNotFound、2=BranchNotFound、
@@ -119,20 +193,37 @@ pub mod store_protocol {
     pub const CMD_BRANCH: u8 = 4;
     pub const CMD_HISTORY: u8 = 5;
     pub const CMD_DONE: u8 = 6;
+    /// F1 终局 shutdown（装配器 → store：走 pm 退出协议）。
+    pub const CMD_SHUTDOWN: u8 = 7;
     /// 分支动作：1=create、2=switch。
     pub const BRANCH_CREATE: u32 = 1;
     pub const BRANCH_SWITCH: u32 = 2;
     /// P1 → client-store 的启动信号魔数（payload[0..4]）。
     pub const MAGIC_GO: u32 = 0xE2B0_0001;
+    /// IPC-REG → service-assembler 的 F1 启动信号（payload[0..4]；E2b bye 后发送）。
+    pub const MAGIC_GO_F1: u32 = 0xF1A0_0001;
+    /// service-assembler → IPC-REG 的 F1 终局信号（payload[0..4]；装配器
+    /// 收到 store 退出流程的 withdraw 通知并 ack 后发送——IPC-REG 据此
+    /// shutdown MM 并走 pm 退出协议）。
+    pub const MAGIC_F1_TERMINAL: u32 = 0xF1A0_0002;
     /// service-store 的 well-known 槽（slot 6 = pid 6；P2/P3 占 slot 4/5，
     /// 内核进程表 8 槽 0-7——E2b 规格的「pid 4/5」与槽位事实冲突，以本常量为准）。
     pub const ST_PID: usize = 6;
     /// client-store 的 well-known 槽（slot 7 = pid 7）。
     pub const CS_PID: usize = 7;
+    /// service-assembler 的 well-known 槽（slot 8 = pid 8，D36/D44）。
+    pub const ASM_PID: usize = 8;
     /// service-store 镜像 HPA（QEMU loader 装入；IPC-REG 经 process_create 创建）。
     pub const STORE_HPA: usize = 0x8620_0000;
     /// client-store 镜像 HPA。
     pub const CLIENT_HPA: usize = 0x8640_0000;
+    /// service-assembler 镜像 HPA（F1：QEMU loader 装入；service-pm 在
+    /// D1 done 预创建——彼时 slot 0–7 全占用，确定性落入 slot 8）。
+    pub const ASM_HPA: usize = 0x8660_0000;
+    /// service-store 自注册的进程 provider 名（"stor" 的 u32 LE；E12
+    /// 系统级优先的命中目标——d 键解析先查注册表，命中进程 provider
+    /// 即系统级绑定）。
+    pub const NAME_STOR: u32 = 0x726F_7473;
     /// 服务进程镜像大小（2MiB 区块粒度）与统一链接 VA。
     pub const MEGAPAGE: usize = 0x20_0000;
     pub const IMAGE_VA: usize = 0x4000_0000;
@@ -159,6 +250,61 @@ pub mod store_protocol {
     pub const ERR_MALFORMED_OBJECT: u32 = 7;
     pub const ERR_BACKEND: u32 = 8;
     pub const ERR_INVALID_ARG: u32 = 9;
+}
+
+/// service-assembler 协议与包/装配图格式（Task F1，D39/D38/D42）。
+///
+/// 包格式（D39：peer-dependency 语义——依赖由环境供给而非打包自带）：
+///   包描述符 = （d 依赖键表、p 提供键表、内容 revision 指向 service-store
+///   对象），描述符本身经 store commit 成为内容寻址对象（包 revision）。
+///   内容 revision = 包代码/载荷的 store 对象（POC 为标记 blob，装配时
+///   检出校验存在性即内容可达证据）。
+/// 装配图（D39）：实例化决策（装哪些包/版本/隔离域）——条目树 =
+///   （条目名 4B 标签、包 revision 32B、realm u32）；图本身为 store 对象
+///   （图 revision = commit）。版本键 = workspace 级 realm（D38：F1 单
+///   realm，键模型预留 realm 参数常量 REALM_DEFAULT）。
+///
+/// 布局（写进装配器内容区块，逐字节小端；offset 常量与场景代码互指）：
+/// - 包描述符：|magic u32|d_count u32|d keys u32×4|p_count u32|p keys
+///   u32×4|code_len u32|code_rev 32B|（PKG_TOTAL = 80B）。
+/// - 装配图：|magic u32|entry_count u32|entries（name u32 + pkg_rev 32B
+///   + realm u32）×4|（GRAPH_TOTAL = 8 + 40×4 = 168B）。
+pub mod asm_protocol {
+    /// 包描述符魔数。
+    pub const PKG_MAGIC: u32 = 0xF1A0_5001;
+    /// 代码内容对象魔数（内容 revision 指向的 store 对象首 4 字节）。
+    pub const CODE_MAGIC: u32 = 0xC0DE_F001;
+    /// 装配图魔数。
+    pub const GRAPH_MAGIC: u32 = 0xF1A0_6001;
+    /// workspace 级 realm（D38：F1 单 realm；键模型预留 realm 参数常量）。
+    pub const REALM_DEFAULT: u32 = 1;
+    /// 条目/键上限（F1 场景规模：4 条目、每包 ≤4 d/p 键）。
+    pub const MAX_ENTRIES: usize = 4;
+    pub const MAX_KEYS: usize = 4;
+    /// 包描述符布局 offset。
+    pub const PKG_OFF_MAGIC: usize = 0;
+    pub const PKG_OFF_D_COUNT: usize = 4;
+    pub const PKG_OFF_D_KEYS: usize = 8;
+    pub const PKG_OFF_P_COUNT: usize = 24;
+    pub const PKG_OFF_P_KEYS: usize = 28;
+    pub const PKG_OFF_CODE_LEN: usize = 44;
+    pub const PKG_OFF_CODE_REV: usize = 48;
+    /// 包描述符总长（80B）。
+    pub const PKG_TOTAL: usize = 80;
+    /// 装配图布局 offset。
+    pub const GRAPH_OFF_MAGIC: usize = 0;
+    pub const GRAPH_OFF_COUNT: usize = 4;
+    pub const GRAPH_OFF_ENTRIES: usize = 8;
+    /// 单条目 = name u32 + pkg_rev 32B + realm u32。
+    pub const GRAPH_ENTRY_SIZE: usize = 40;
+    /// 装配图总长（8 + 40×4 = 168B）。
+    pub const GRAPH_TOTAL: usize = 168;
+    /// F1 场景键标签（u32 = 4 字节标签的 LE 字节序；如 KEY_LIB = "lib "）。
+    pub const KEY_LIB: u32 = 0x2062_696C; // "lib "
+    pub const KEY_APP: u32 = 0x2070_7061; // "app "
+    pub const KEY_CLI: u32 = 0x2069_6C63; // "cli "
+    pub const KEY_BADK: u32 = 0x7064_6162; // "badp"（L-Raise 失败包条目）
+    pub const KEY_MISS: u32 = 0x7373_696D; // "miss"
 }
 
 /// VU ecall 封装（编号/语义见 shared/ 契约；内核在 sepc+4 后恢复）。

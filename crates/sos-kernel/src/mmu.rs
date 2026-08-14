@@ -74,6 +74,15 @@ pub const MM_VBASE: usize = 0x4000_0000;
 pub const IP_HPA: usize = 0x8540_0000;
 /// service-ipc-reg 用户虚拟区（统一链接 VA，D33）。
 pub const IP_VBASE: usize = 0x4000_0000;
+/// service-assembler 镜像 HPA（F1 D36/D44：QEMU loader 装入 0x86600000，
+/// well-known pid 8；由 service-pm 在 D1 done 预创建——彼时 slot 0–7 全
+/// 占用，确定性落入 slot 8；sos-services/service_pm.rs 经 store_protocol::
+/// ASM_HPA 创建，本常量供断言/run.sh 互指）。
+#[allow(dead_code)]
+pub const ASM_HPA: usize = 0x8660_0000;
+/// service-assembler 用户虚拟区（统一链接 VA，D33）。
+#[allow(dead_code)]
+pub const ASM_VBASE: usize = 0x4000_0000;
 /// MM 服务区块池范围（D34：固定 6 块 @ 0x85600000..0x86200000；分配策略
 /// 在服务层，内核只校验 map_block 的 HPA 几何与边界）。常量供
 /// service-mm/p1.S 互指（内核不直接引用池内容）。
@@ -82,6 +91,17 @@ pub const MM_POOL_START: usize = 0x8560_0000;
 /// 区块池结束（含）。
 #[allow(dead_code)]
 pub const MM_POOL_END: usize = 0x8620_0000;
+/// F1 池扩展块 7（D44 区块池 6→8 + 架构师裁决 2026-08-14「死亡镜像复用」）：
+/// client-store 镜像块 0x86400000——CS 于 E2b 末经 pm 退出协议死亡，其镜像
+/// 块归还池。分配顺序纪律见 service-mm BLOCK_POOL 注释：场景峰值并发
+/// = P1 块0 + store 3 + client 1 + assembler 1 = 6 → 池下标 0-5；下标 6/7
+/// 永不可达。本常量供编译期断言（内核不直接引用池内容）。
+#[allow(dead_code)]
+pub const MM_POOL_REUSE_CS: usize = 0x8640_0000;
+/// F1 池扩展块 8：P3（client-test）镜像块 0x86E00000——P3 于 D2 前经 pm
+/// 退出协议死亡，其镜像块归还池（纪律同 MM_POOL_REUSE_CS）。
+#[allow(dead_code)]
+pub const MM_POOL_REUSE_P3: usize = 0x86E0_0000;
 
 /// 镜像可映射的最低 HPA：内核镜像+栈占用首个 2MiB 区块（0x85000000 起），
 /// 该区块不得以 U=1 暴露给进程（否则用户可读写内核镜像）。
@@ -92,30 +112,59 @@ const MID_ENTRIES: usize = 512;
 
 // D1/D2 静态布局不变量（编译期校验：几何自洽 + 镜像区/区块池互不重叠）。
 // P3 常量在此被引用（p1.S/run.sh 亦按此硬编码互指）。
+// F1（D44）：新增 ASM 镜像 0x86600000 与池扩展块（死亡镜像复用）断言——
+// 静态断言只能锁几何（对齐/区域内/不与常活镜像重叠）；「池块 7/8 在可达
+// 分配时刻前其镜像进程已死亡」是时序事实，由 sos-services/service_mm.rs
+// BLOCK_POOL 注释的分配顺序纪律保证（峰值并发 6 块 → 下标 0-5）。
 const _: () = {
     assert!(P1_HPA % MEGAPAGE == 0 && P2_HPA % MEGAPAGE == 0);
     assert!(PM_HPA % MEGAPAGE == 0 && P3_HPA % MEGAPAGE == 0);
     assert!(MM_HPA % MEGAPAGE == 0 && IP_HPA % MEGAPAGE == 0);
+    assert!(ASM_HPA % MEGAPAGE == 0);
     assert!(P1_HPA >= IMG_HPA_MIN && P1_HPA + MEGAPAGE <= KERNEL_VBASE + KERNEL_VSIZE);
     assert!(P2_HPA >= IMG_HPA_MIN && P2_HPA + MEGAPAGE <= KERNEL_VBASE + KERNEL_VSIZE);
     assert!(PM_HPA >= IMG_HPA_MIN && PM_HPA + MEGAPAGE <= KERNEL_VBASE + KERNEL_VSIZE);
     assert!(P3_HPA >= IMG_HPA_MIN && P3_HPA + MEGAPAGE <= KERNEL_VBASE + KERNEL_VSIZE);
     assert!(MM_HPA >= IMG_HPA_MIN && MM_HPA + MEGAPAGE <= KERNEL_VBASE + KERNEL_VSIZE);
     assert!(IP_HPA >= IMG_HPA_MIN && IP_HPA + MEGAPAGE <= KERNEL_VBASE + KERNEL_VSIZE);
+    assert!(ASM_HPA >= IMG_HPA_MIN && ASM_HPA + MEGAPAGE <= KERNEL_VBASE + KERNEL_VSIZE);
     assert!(MM_POOL_START % MEGAPAGE == 0 && MM_POOL_END % MEGAPAGE == 0);
     assert!(MM_POOL_START >= IMG_HPA_MIN && MM_POOL_END <= KERNEL_VBASE + KERNEL_VSIZE);
-    // 区块池（0x85600000..0x86200000）与全部镜像区无重叠
+    // 区块池首 6 块（0x85600000..0x86200000）与全部镜像区无重叠
     assert!(MM_POOL_END <= P1_HPA);
     assert!(IP_HPA + MEGAPAGE <= MM_POOL_START);
+    // F1 池扩展块几何：CS 镜像块与 P3 镜像块（死亡镜像复用，裁决 2026-08-14）
+    assert!(MM_POOL_REUSE_CS % MEGAPAGE == 0 && MM_POOL_REUSE_CS >= IMG_HPA_MIN
+        && MM_POOL_REUSE_CS + MEGAPAGE <= KERNEL_VBASE + KERNEL_VSIZE);
+    assert!(MM_POOL_REUSE_P3 % MEGAPAGE == 0 && MM_POOL_REUSE_P3 >= IMG_HPA_MIN
+        && MM_POOL_REUSE_P3 + MEGAPAGE <= KERNEL_VBASE + KERNEL_VSIZE);
+    // 池块 7 = client-store 镜像块（sos-services store_protocol::CLIENT_HPA）
+    assert!(MM_POOL_REUSE_CS == 0x8640_0000);
+    // 池块 8 = P3 镜像块
+    assert!(MM_POOL_REUSE_P3 == P3_HPA);
+    // 复用块位于首 6 块区间之上、常活镜像之下；ASM 镜像夹在两复用块之间
+    assert!(MM_POOL_REUSE_CS >= MM_POOL_END && MM_POOL_REUSE_CS != MM_POOL_END);
+    assert!(MM_POOL_REUSE_CS + MEGAPAGE == ASM_HPA);
+    assert!(ASM_HPA + MEGAPAGE == P1_HPA);
+    assert!(MM_POOL_REUSE_P3 > ASM_HPA && MM_POOL_REUSE_P3 + MEGAPAGE <= KERNEL_VBASE + KERNEL_VSIZE);
+    // 复用块不与常活镜像（ASM/P1/P2/PM/MM/IP）重叠
+    assert!(MM_POOL_REUSE_CS != ASM_HPA && MM_POOL_REUSE_P3 != ASM_HPA);
+    assert!(MM_POOL_REUSE_CS != P1_HPA && MM_POOL_REUSE_CS != P2_HPA && MM_POOL_REUSE_CS != PM_HPA);
+    assert!(MM_POOL_REUSE_CS != MM_HPA && MM_POOL_REUSE_CS != IP_HPA);
+    assert!(MM_POOL_REUSE_P3 != P1_HPA && MM_POOL_REUSE_P3 != P2_HPA && MM_POOL_REUSE_P3 != PM_HPA);
+    // 全部镜像区两两互异
     assert!(P1_HPA != P2_HPA && P1_HPA != PM_HPA && P1_HPA != P3_HPA);
     assert!(P2_HPA != PM_HPA && P2_HPA != P3_HPA && PM_HPA != P3_HPA);
     assert!(MM_HPA != IP_HPA && MM_HPA != P1_HPA && IP_HPA != P2_HPA);
+    assert!(ASM_HPA != MM_HPA && ASM_HPA != IP_HPA && ASM_HPA != P1_HPA
+        && ASM_HPA != P2_HPA && ASM_HPA != PM_HPA && ASM_HPA != P3_HPA);
     assert!(P1_VBASE % MEGAPAGE == 0 && P1_VBASE >= USER_VBASE && P1_VBASE < USER_VEND);
     assert!(P2_VBASE % MEGAPAGE == 0 && P2_VBASE >= USER_VBASE && P2_VBASE < USER_VEND);
     assert!(PM_VBASE % MEGAPAGE == 0 && PM_VBASE >= USER_VBASE && PM_VBASE < USER_VEND);
     assert!(P3_VBASE % MEGAPAGE == 0 && P3_VBASE >= USER_VBASE && P3_VBASE < USER_VEND);
     assert!(MM_VBASE % MEGAPAGE == 0 && MM_VBASE >= USER_VBASE && MM_VBASE < USER_VEND);
     assert!(IP_VBASE % MEGAPAGE == 0 && IP_VBASE >= USER_VBASE && IP_VBASE < USER_VEND);
+    assert!(ASM_VBASE % MEGAPAGE == 0 && ASM_VBASE >= USER_VBASE && ASM_VBASE < USER_VEND);
 };
 
 /// 内核自身根表（启动期至首个 _enter_user 前使用；此后内核随进程根运行）。
@@ -133,7 +182,7 @@ static KERNEL_ROOT: KernelRoot = KernelRoot(UnsafeCell::new([0; 512]));
 static KERNEL_MID_KERNEL: KernelMid = KernelMid(UnsafeCell::new([0; 512]));
 
 /// 每进程独立 Sv39 根表（root[2]→共享内核中间表、root[1]→本进程用户中间表）。
-/// 8 槽 × 4KiB = 32KiB（内核 .bss 内，位于 0x85000000 区块，远低于镜像区）。
+/// 12 槽 × 4KiB = 48KiB（内核 .bss 内，位于 0x85000000 区块，远低于镜像区）。
 #[repr(align(4096))]
 struct ProcRoots(UnsafeCell<[[usize; 512]; proc::MAX_PROCS]>);
 /// SAFETY：同 KernelRoot —— 非 pub、单 hart 顺序执行。
