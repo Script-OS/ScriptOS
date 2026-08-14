@@ -9,7 +9,12 @@
 //! - register(name, pid)：注册（重名覆盖；表满 NoFreeSlot）。
 //! - lookup(name)：命中回 pid（Error::Success + pid）；未注册回
 //!   Error::NotFound（结构化可见性语义，禁止空结果吞没）。
-//! - done：客户端 D2 校验完成 → 打印 D2 OK → process_exit（内核终局）。
+//! - done：客户端 D2 校验完成 → 打印 D2 OK → **E2b 编排**（D36）：
+//!   service-store 与 client-store 已由 service-pm 在 D1 done 时预创建
+//!   （well-known pid 6/7——彼时槽 1/5 仍占用，避免内核槽复用导致身份漂移），
+//!   本进程发 go 启动两者 → 等待 store 的 E2b bye → process_exit（内核终局
+//!   SRST shutdown）。本进程保持存活是 D2 终局条件的自然门闩：内核 shutdown
+//!   条件含「IPC-REG 已退出」，本进程在 E2b 完成后才退出 → D2 后不提前关机。
 
 #![no_std]
 #![no_main]
@@ -23,6 +28,7 @@ global_asm!(include_str!("../../entry.S"));
 use shared::{Error, Message};
 use sos_services::console::{putdec, puthex, putstr};
 use sos_services::reg_protocol::{CMD_DONE, CMD_LOOKUP, CMD_REGISTER};
+use sos_services::store_protocol::{CMD_GO, CS_PID, MAGIC_BYE_E2B, MAGIC_GO, MAGIC_STORE_READY, ST_PID};
 use sos_services::syscall;
 
 /// 注册表条目。
@@ -66,20 +72,57 @@ pub extern "C" fn rust_main() -> ! {
             putstr(" — continue\n");
             continue;
         }
+        // E2b bye（store 完成后发送）在任何命令匹配之前检查：payload[0..4]
+        // 是魔数而非单字节命令，避免落入 unknown 分支。
+        if msg.payload[0..4] == MAGIC_BYE_E2B.to_le_bytes() {
+            putstr("[sos-services] service-ipc-reg: E2b bye received from service-store — orchestration complete, exiting (kernel final SRST shutdown)\n");
+            syscall::process_exit();
+        }
         match msg.payload[0] {
             CMD_REGISTER => handle_register(msg),
             CMD_LOOKUP => handle_lookup(msg),
             CMD_DONE => {
                 putstr("[sos-services] D2 OK: MM alloc/map/free/reuse + IPC-REG register/lookup/NotFound + threshold pre-expand + E6 reclaim verified\n");
-                syscall::process_exit();
-            }
-            other => {
+                e2b_orchestrate();
+            }            other => {
                 putstr("[sos-services] service-ipc-reg: unknown command ");
                 putdec(other as usize);
                 putstr(" — ignored\n");
             }
         }
     }
+}
+
+/// E2b 编排（D36）：service-store 与 client-store 已由 service-pm 在 D1 done
+/// 时预创建（slot 6/7 = well-known pid 6/7——slot 1/5 彼时仍被 PM/P3 占用，
+/// 避免内核槽复用导致 pid 身份漂移）。本进程只做启动信号：向 store 发 go
+/// （触发其 boot alloc，P1 的 D2 alloc 已先占块 0，D2 证据不回归）与
+/// client-store 发 go（场景启动），然后 recv 阻塞等待 store 的 bye。
+fn e2b_orchestrate() {
+    putstr("[sos-services] service-ipc-reg: E2b orchestration — go to service-store (pid 6) then client-store (pid 7)\n");
+    let mut go = Message::new();
+    go.payload[0] = CMD_GO;
+    go.payload[4..8].copy_from_slice(&MAGIC_GO.to_le_bytes());
+    let send_err = syscall::ipc_send(ST_PID, &go);
+    putstr("[sos-services] service-ipc-reg: go signal sent to service-store (pid 6), err ");
+    putdec(send_err as usize);
+    putstr("\n");
+    // 就绪握手：等 store 完成 3 块 boot alloc 后再放行 client（防其 commit
+    // 与 store 的 boot alloc 回复竞态，D36 实测修正）。
+    loop {
+        let msg = unsafe { &mut *RECV.0.get() };
+        let err = syscall::ipc_recv(msg);
+        if err == Error::Success
+            && msg.payload[0..4] == MAGIC_STORE_READY.to_le_bytes()
+        {
+            putstr("[sos-services] service-ipc-reg: store ready received, releasing client-store\n");
+            break;
+        }
+    }
+    let send_err = syscall::ipc_send(CS_PID, &go);
+    putstr("[sos-services] service-ipc-reg: go signal sent to client-store (pid 7), err ");
+    putdec(send_err as usize);
+    putstr(" — waiting for E2b bye\n");
 }
 
 /// 命令 1：register（payload[4..8]=名字、[8..12]=pid）。重名覆盖。

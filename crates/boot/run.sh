@@ -1,7 +1,7 @@
 #!/bin/sh
-# ScriptOS 启动链运行脚本（真实 QEMU 验证，Task A + B1 + B2 + C1 + C2 + D1 + D2）。
+# ScriptOS 启动链运行脚本（真实 QEMU 验证，Task A + B1 + B2 + C1 + C2 + D1 + D2 + E2b）。
 #
-# 启动链（ARCHITECTURE.md D27/D28/D29/D30/D33/D34）：
+# 启动链（ARCHITECTURE.md D27/D28/D29/D30/D33/D34/D35/D36）：
 #   QEMU BootROM → rustsbi-qemu（M 态 trap + SBI）→ boot（HS，链接 0x80200000）
 # boot 实测 hgatp 打印 HS 确认，交接 hivebase（Task B1/B2/C1）：B1 回归
 # （A 非法指令隔离终止、B 完整运行）→ B2 场景（C 越界遏制、destroy/reuse、
@@ -11,7 +11,10 @@
 # 固定 HPA，内核 process_create 映射 VA 0x40000000 → P1 真实 IPC 请求
 # 创建 P3 → P3 独立地址空间运行）→ D2 服务栈（service-mm/service-ipc-reg
 # 平铺镜像由 loader 装入 → P1 真实 IPC alloc/free/复用 + register/lookup/
-# NotFound + 阈值预扩容 + E6 回收重试）→ 内核 SRST shutdown。
+# NotFound + 阈值预扩容 + E6 回收重试）→ E2b 存储服务（IPC-REG 编排创建
+# service-store/client-store：store 向 MM 申请 3 块 RAM 后端；client 经
+# 共享映射 commit/checkout/branch/history；去重/分支独立/逐字节校验证据）
+# → 内核 SRST shutdown。
 #
 # 用法：./run.sh（可从任意目录调用；需先分别构建 boot / sos-kernel /
 #   shared / sos-services；固件已锁定，勿重新构建）
@@ -22,7 +25,13 @@
 # "[sos-services] D1 OK:"（Task D1 服务栈）、
 # "[sos-kernel] IPC queue of P2 pre-expanded:"（D2 阈值预扩容）、
 # "[sos-kernel] IPC pool reclaimed:"（D2 E6 归因）、
-# "[sos-services] D2 OK:"（Task D2 服务栈）。
+# "[sos-services] D2 OK:"（Task D2 服务栈）、
+# "[sos-services] service-store: boot"（E2b store boot）、
+# "[sos-services] client-store: dedup evidence"（E2b 去重）、
+# "[sos-services] client-store: checkout R1 verified"（E2b 检出）、
+# "[sos-services] client-store: branch independent"（E2b 分支）、
+# "[sos-services] E2b OK:"（E2b 场景收口）、
+# "[sos-services] service-store: E2b final stats"（E2b 终局）。
 # 日志：完整 QEMU 输出写入 target/boot.log，结束时统一打印（保证失败路径也不丢日志）。
 set -u
 cd "$(dirname "$0")"
@@ -68,7 +77,9 @@ PM_IMG="../../target/riscv64gc-unknown-none-elf/release/service-pm"
 P3_IMG="../../target/riscv64gc-unknown-none-elf/release/client-test"
 MM_IMG="../../target/riscv64gc-unknown-none-elf/release/service-mm"
 IP_IMG="../../target/riscv64gc-unknown-none-elf/release/service-ipc-reg"
-for img in "$KERNEL_IMG" "$PM_IMG" "$P3_IMG" "$MM_IMG" "$IP_IMG"; do
+ST_IMG="../../target/riscv64gc-unknown-none-elf/release/service-store"
+CS_IMG="../../target/riscv64gc-unknown-none-elf/release/client-store"
+for img in "$KERNEL_IMG" "$PM_IMG" "$P3_IMG" "$MM_IMG" "$IP_IMG" "$ST_IMG" "$CS_IMG"; do
     if [ ! -f "$img" ]; then
         echo "错误: 未找到镜像 $img" >&2
         echo "请分别在 crates/sos-kernel 与 crates/sos-services 下构建（见上方 RUSTC 写法）" >&2
@@ -82,7 +93,7 @@ mkdir -p target
 echo "启动真实启动链: QEMU BootROM -> rustsbi-qemu(M) -> boot(HS)..."
 echo "固件: $FW"
 echo "内核: $ELF"
-echo "服务镜像: PM 0x86C00000, P3 0x86E00000, MM 0x85200000, IPC-REG 0x85400000"
+echo "服务镜像: PM 0x86C00000, P3 0x86E00000, MM 0x85200000, IPC-REG 0x85400000, STORE 0x86200000, CLIENT-STORE 0x86400000"
 
 # 后台运行 QEMU，输出落盘。不用管道 tee 是为了保持 $! 即 QEMU 进程 pid，
 # 使兜底超时哨兵能精确终止 QEMU（管道会让 $! 变成 tee 的 pid）。
@@ -98,6 +109,8 @@ qemu-system-riscv64 \
     -device loader,file=../../target/riscv64gc-unknown-none-elf/release/client-test,addr=0x86E00000 \
     -device loader,file=../../target/riscv64gc-unknown-none-elf/release/service-mm,addr=0x85200000 \
     -device loader,file=../../target/riscv64gc-unknown-none-elf/release/service-ipc-reg,addr=0x85400000 \
+    -device loader,file=../../target/riscv64gc-unknown-none-elf/release/service-store,addr=0x86200000 \
+    -device loader,file=../../target/riscv64gc-unknown-none-elf/release/client-store,addr=0x86400000 \
     > "$LOG" 2>&1 &
 QEMU_PID=$!
 
@@ -180,7 +193,43 @@ if ! grep -qF "[sos-services] D2 OK:" "$LOG"; then
     echo "完整日志: $LOG" >&2
     exit 1
 fi
+if ! grep -qF "[sos-services] service-store: boot" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 '[sos-services] service-store: boot'，Task E2b（store 服务 boot）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "[sos-services] client-store: dedup evidence" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 '[sos-services] client-store: dedup evidence'，Task E2b（内容寻址去重）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "[sos-services] client-store: checkout R1 verified" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 '[sos-services] client-store: checkout R1 verified'，Task E2b（检出逐字节校验）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "[sos-services] client-store: branch independent" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 '[sos-services] client-store: branch independent'，Task E2b（分支独立）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "[sos-services] E2b OK:" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 '[sos-services] E2b OK:'，Task E2b（客户端场景收口）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "[sos-services] service-store: E2b final stats" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 '[sos-services] service-store: E2b final stats'，Task E2b（store 终局）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
 
 echo ""
-echo "OK: 真实启动链验证通过（rustsbi 引导 + HS 确认 + B1 隔离 + B2 quota/lifecycle + C1 定时器轮转 + C2 IPC 语义 + D1 服务栈（弹性扩容 + 真实 IPC 进程创建 + 独立地址空间）+ D2 服务栈（MM 区块 alloc/free/复用 + IPC-REG 注册/NotFound + 阈值预扩容 + E6 回收归因）+ SBI shutdown，QEMU 退出码 0）"
+echo "OK: 真实启动链验证通过（rustsbi 引导 + HS 确认 + B1 隔离 + B2 quota/lifecycle + C1 定时器轮转 + C2 IPC 语义 + D1 服务栈（弹性扩容 + 真实 IPC 进程创建 + 独立地址空间）+ D2 服务栈（MM 区块 alloc/free/复用 + IPC-REG 注册/NotFound + 阈值预扩容 + E6 回收归因）+ E2b 存储服务（store RAM 后端 3 块 + 共享映射 commit/checkout + 内容寻址去重 + 分支独立 + 检出逐字节校验）+ SBI shutdown，QEMU 退出码 0）"
 exit 0

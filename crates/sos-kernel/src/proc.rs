@@ -13,7 +13,7 @@
 //! - IPC 队列弹性扩容（E6 的前置语义，D33）：每进程队列初始容量 4，占满时
 //!   从内核 IPC 池翻倍扩容（4→8→16→32，上限 MAX_QUEUE_CAP）；池耗尽 → 调用方
 //!   返回 QueueFull（E6 的「耗尽回收重试 + 归因初始调用者」是 D2 验证面，
-//!   本步只保留语义入口）。池总量 32 的说明见 IPC_POOL_TOTAL。
+//!   本步只保留语义入口）。池总量与核算见 IPC_POOL_TOTAL（E2b 扩容至 64）。
 
 use core::cell::UnsafeCell;
 
@@ -31,8 +31,14 @@ pub const PRE_EXPAND_MIN_CAP: usize = 8;
 /// 内核 IPC 池总量（条）。D2 场景峰值（D34）：boot 5 进程 × 4 = 20、
 /// P2 扩容链 +12（4→8→16）、P3 创建 +4、D2 预扩容 P2 16→32 +16 ——
 /// 峰值恰为 44（P3/PM 在 D2 阶段前已退出，其 8 槽归还后腾出预扩容余量）。
-/// 池耗尽 → QueueFull（E6 的回收重试与归因是 D2 的验证面）。
-pub const IPC_POOL_TOTAL: usize = 44;
+/// E2b 扩容（架构师裁决 2026-08-14）：44 → 64——新增 service-store 与
+/// client-store 两个进程各需初始队列 4 槽（共 8），且 E6 洪水的真实耗尽
+/// 语义要求 MM 队列在洪水中扩容 4→8（满时 grow）+ 8→16（阈值 pre-expand）
+/// 消耗 12 槽后以「余 8 < 16」失败（"elastic pool exhausted" QueueFull
+/// 证据）。核算：E6 后驻留 = P1 4 + P2 32 + MM 16 + IP 4 = 56，
+/// 余 8 恰供 E2b 两进程（64 = 56 + 8）。容量参数非契约；池耗尽 →
+/// QueueFull（E6 的回收重试与归因是 D2 的验证面）。
+pub const IPC_POOL_TOTAL: usize = 64;
 
 /// 进程运行状态（调度语义：Blocked 不参与时间片轮转；Exited 为空闲槽）。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

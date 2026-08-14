@@ -14,6 +14,13 @@ use crate::hash::Hash;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BackendError(&'static str);
 
+impl BackendError {
+    /// 构造后端错误（E2b 的外部后端实现入口；字段保持私有，构造经此唯一出口）。
+    pub const fn new(reason: &'static str) -> Self {
+        BackendError(reason)
+    }
+}
+
 impl core::fmt::Display for BackendError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str(self.0)

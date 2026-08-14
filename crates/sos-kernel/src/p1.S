@@ -40,7 +40,8 @@
 #   err==5（NotFound，可见性语义）→
 #   预扩容触发：send 一条给 P2（队列 count 12 ≥ 16/2 → 内核
 #   "pre-expanded: 16 -> 32 (threshold)"）→
-#   E6 回收重试（MM ping，payload[0]=3）：尝试 1 填满 → 第 6 条 QueueFull →
+#   E6 回收重试（MM ping，payload[0]=3）：尝试 1 填满 → 第 18 条 QueueFull
+#   （池 64：MM 洪水中 grow 4→8 + pre-expand 8→16 后余 8 < 16，真实耗尽）→
 #   yield 让 MM 排空（内核打印归因行）→ 尝试 2 成功 → 尝试 3 再填满
 #   QueueFull → yield → 尝试 4 成功 → done（payload[0]=3）→ IPC-REG
 #   （打印 D2 OK 后 exit，内核终局 SRST shutdown）→ C1 交替打印循环。
@@ -326,8 +327,10 @@ p1_start:
     jal     ra, print_str
     # 9) E6 回收重试（MM ping = payload[0]=3；尝试行由本进程打印，
     #    排空归因行由内核打印）
-    #    尝试 1：5 条 ping（1 直接投递 + 4 入队 → 满）→ 第 6 条 QueueFull
-    li      s3, 5
+    #    尝试 1：17 条 ping（1 直接投递 + 16 入队；池 64 下 MM 队列
+    #    grow 4→8 + pre-expand 8→16 后 16/16 满）→ 第 18 条 QueueFull
+    #    （grow 16→32 需 16、余 8 → 真实 pool exhausted）
+    li      s3, 17
 34:
     li      t0, 3
     sb      t0, 8(s0)
@@ -362,8 +365,8 @@ p1_start:
     bnez    a0, 38f
     la      t2, p1_str_e6_a2
     jal     ra, print_str
-    # 尝试 3：再填满 → 第 6 条 QueueFull
-    li      s3, 5
+    # 尝试 3：再填满（17 条 ping → 16/16）→ 第 18 条 QueueFull
+    li      s3, 17
 37:
     li      t0, 3
     sb      t0, 8(s0)

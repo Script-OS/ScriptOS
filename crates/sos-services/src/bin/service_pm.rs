@@ -26,6 +26,7 @@ global_asm!(include_str!("../../entry.S"));
 use shared::{Error, Message};
 use sos_services::console::{putdec, puthex, putstr};
 use sos_services::protocol::{CMD_CREATE, CMD_DONE};
+use sos_services::store_protocol::{CLIENT_HPA, CS_PID, IMAGE_VA, MEGAPAGE, STORE_HPA, ST_PID};
 use sos_services::syscall;
 
 /// recv 缓冲（单 hart 顺序执行；UnsafeCell 承载运行期写入，理由同内核静态）。
@@ -57,6 +58,38 @@ pub extern "C" fn rust_main() -> ! {
         match msg.payload[0] {
             CMD_CREATE => handle_create(sender, msg),
             CMD_DONE => {
+                // E2b 预创建（D36）：本进程退出前创建 service-store + client-store
+                // ——此刻槽 1-5 全部占用（本进程 + P3 尚未退出），内核 process_create
+                // 取首个 Exited 槽 → 两进程确定性落入 slot 6/7 = well-known pid 6/7
+                // （ST_PID/CS_PID）；若在 D2 done 后才创建，槽 1/5 已被 PM/P3 让出
+                // 会被复用，pid 身份漂移。两进程创建后阻塞等 go（IPC-REG 在 D2
+                // done 后发送），store 的 boot alloc 延后到 go——P1 的 D2 alloc
+                // 先占块 0（0x85600000，p1.S 硬编码校验），D2 证据不回归。
+                putstr("[sos-services] service-pm: E2b pre-create — service-store + client-store (well-known pid 6/7, D36)\n");
+                let (err, st_pid) = syscall::process_create(STORE_HPA, MEGAPAGE, IMAGE_VA);
+                putstr("[sos-services] service-pm: process_create(service-store, HPA ");
+                puthex(STORE_HPA);
+                putstr(") -> pid ");
+                putdec(st_pid);
+                putstr(", err ");
+                putdec(err as usize);
+                putstr("\n");
+                if err != Error::Success || st_pid != ST_PID {
+                    putstr("[sos-services] service-pm: PANIC: store pre-create mismatch, spin\n");
+                    loop {}
+                }
+                let (err, cs_pid) = syscall::process_create(CLIENT_HPA, MEGAPAGE, IMAGE_VA);
+                putstr("[sos-services] service-pm: process_create(client-store, HPA ");
+                puthex(CLIENT_HPA);
+                putstr(") -> pid ");
+                putdec(cs_pid);
+                putstr(", err ");
+                putdec(err as usize);
+                putstr("\n");
+                if err != Error::Success || cs_pid != CS_PID {
+                    putstr("[sos-services] service-pm: PANIC: client pre-create mismatch, spin\n");
+                    loop {}
+                }
                 putstr("[sos-services] D1 OK: process-create via real IPC + per-process Sv39 roots + elastic IPC growth + service lifecycle verified\n");
                 syscall::process_exit();
             }
