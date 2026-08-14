@@ -310,7 +310,7 @@ pub mod asm_protocol {
 /// VU ecall 封装（编号/语义见 shared/ 契约；内核在 sepc+4 后恢复）。
 pub mod syscall {
     use core::arch::asm;
-    use shared::{Error, Message, SYSCALL_IPC_RECV, SYSCALL_IPC_SEND, SYSCALL_PROCESS_CREATE, SYSCALL_PROCESS_EXIT, SYSCALL_PRINT, SYSCALL_YIELD};
+    use shared::{Error, Message, SYSCALL_IPC_RECV, SYSCALL_IPC_SEND, SYSCALL_PROCESS_CREATE, SYSCALL_PROCESS_EXIT, SYSCALL_PRINT, SYSCALL_WATCH, SYSCALL_YIELD};
 
     /// 从内核返回的 usize 重建 Error（Error 为 repr(u32)，内核写入 a0 即其值）。
     fn err_of(v: usize) -> Error {
@@ -445,6 +445,29 @@ pub mod syscall {
                 options(noreturn)
             );
         }
+    }
+
+    /// 死亡观察注册/清除（SYSCALL_WATCH，F1b D43 + 用户裁决 2026-08-14）：
+    /// a0 = 被观察 pid、a1 = op（WATCH_OP_REGISTER 注册 / WATCH_OP_CLEAR
+    /// 清除），watcher = 调用者自身。清除仅在现有 watcher == 调用者时生效
+    /// （第三方 → InvalidArg；无 watcher → 幂等 Success）。返回结构化 Error
+    /// （Success / InvalidPid = pid 不存在或已退出 / InvalidArg = op 非法
+    /// 或第三方 watcher 清除）。被观察进程死亡转换时内核向本进程投递死亡
+    /// 记录（sender = 死亡 pid、payload = MAGIC_DEATH + DeathCause，见
+    /// shared/ 契约）。
+    #[inline]
+    pub fn watch(pid: usize, op: usize) -> Error {
+        let err: usize;
+        unsafe {
+            asm!(
+                "ecall",
+                inlateout("a0") pid => err,
+                in("a1") op,
+                in("a7") SYSCALL_WATCH,
+                options(nostack, preserves_flags)
+            );
+        }
+        err_of(err)
     }
 }
 

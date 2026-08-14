@@ -68,7 +68,7 @@ D 后并行：{F1, G, I}；F1 后 {F1b, F2}（F1b 可与 F2 并行）
 - **目标**：VS guest 创建/切换、VS 页表管理、workspace 生命周期原语、内存配额、SYSTEM 边界
 - **实现映射（D28）**：guest 恒等映射（GPA=HPA、hgatp Sv39x4）+ 静态分区配额 + HS 顺序运行循环；trap 委派 HS 自主配置面 = stvec/hedeleg，medeleg 归 M 态固件（平台实测）；实现位于 `hivebase/` crate（D27：boot 仅保留进入点与交接）
 - **B1（完成，review 通过 2026-08-13）**：HS trap 入口/出口、guest 上下文、hgatp Sv39x4 恒等映射根、guest 创建/销毁、顺序运行循环、SBI console 虚拟化（VS ecall → HS → M 转发）、崩溃隔离（guest A 非法指令仅 A 被终止，B 继续）
-- **B1 平台事实（QEMU 11.0.3 实测，2026-08-13，架构师探针验证）**：① G 阶段（hgatp）叶 PTE 必须 U=1（QEMU 以 U 视角执行 G 阶段 walk），非叶 PTE 的 A/D/U 必须为 0，否则每次访存均报 guest-page fault；② SRET 进入 VS 需 sstatus.SPP=1 + hstatus.SPV=1（SPP=名义特权级，SPVP 只影响 HLV/HLVX/HSV，不参与 sret）；③ HS 不可读写 medeleg/mideleg（illegal instruction），hedeleg 可读写；④ VS 来源的 illegal-instruction（scause=2）与 ecall-from-VS（scause=10）经固件委派落入 HS stvec
+- **B1 平台事实（QEMU 11.0.3 实测，2026-08-13，架构师探针验证）**：① G 阶段（hgatp）叶 PTE 必须 U=1（QEMU 以 U 视角执行 G 阶段 walk），非叶 PTE 的 A/D/U 必须为 0，否则每次访存均报 guest-page fault；② SRET 进入 VS 需 sstatus.SPP=1 + hstatus.SPV=1（SPP=名义特权级，SPVP 只影响 HLV/HLVX/HSV，不参与 sret）；③ HS 不可读写 medeleg/mideleg（illegal instruction），hedeleg 可读写；④ VS 来源的 illegal-instruction（scause=2）与 ecall-from-VS（scause=10）经固件委派落入 HS stvec——**F1b 修正（2026-08-14）**：hedeleg bit2 委派落地后，guest 的 VS 态非法指令改经其自身 stvec（不再是 HS 路径），「VS->HS trap path CONFIRMED」行随正确演进消失；VS→HS 通道仍由 ecall-from-VS（scause=10）与 guest-page fault（20/21/23）持续验证
 - **B2（完成，review 通过 2026-08-13）**：HPA 区域静态分配器（2MiB first-fit、可回收）+ 创建配额拒绝、G 阶段 fault 越界遏制（scause=20/21/23 显式分类、越界 guest 终止）、workspace 生命周期原语（create/destroy/restart，destroy 真实回收可复用、restart 真实重建）、SYSTEM 边界占位（类型级不可构造 + DENIED 诊断）
 - **验证**：两个 guest 并存，一个崩溃不影响另一个；配额超限被拒（QEMU 实机验证）
 - **约束**：不实现调度细节；接口定型后不可删减（D5/D6）；网络渠道规范归本任务（D26）
@@ -120,7 +120,9 @@ D 后并行：{F1, G, I}；F1 后 {F1b, F2}（F1b 可与 F2 并行）
 - **本会话独立 review（2026-08-14，架构师；独立 QEMU 复验 1/1 通过，EXIT=0 全判定命中）**：结论 **PASS**。已知限制入档：① pm withdraw 等待无超时兜底（协作式假设；归 F1b Deferred——强杀需内核 kill 原语，另立项）；② 调用方对已死服务的阻塞调用永久 spin（归 F1b Deferred）；③ 跨服务命令编号共享 payload 字节、靠 sender-pid 判别（F1 已注释承认，命名空间化为演进项）。观察项：E2b 终局行为变更（store 保留 3 块不退出，服务装配器）为 F1 必要使能，E2b 证据链保留且已在协议注释更新——可接受。
 
 ### Task F1b：死亡报告通道（VU 致命 fault 死亡转换 + watch syscall）
-- **状态**：已立项（2026-08-14 clarify，D43 修订；不实现，待启动）
+- **状态**：完成（review 通过 2026-08-14）
+- **F1b 验证摘要（2026-08-14，真实 QEMU，13 次全过 = 12 压力 + 1 终稿复验，均 EXIT=0 零 panic）**：两条裁决落地——① hedeleg bit2（hivebase/trap.rs `HEDELEG_C1` 加 `(1<<2)` + 注释/日志文案）：VU 非法指令经委派落入 VS 内核死亡转换；B1 判定不回归（guest A 死亡机制实证变化：scause=2 委派 VS → stvec=0 → GPA 0 取指 G 阶段 fault（scause=20）→ HS 遏制终止，「guest A = Dead」判定行不变；VS→HS trap path 改由 ecall-from-VS 与 guest-page fault 路径持续验证，入档修正）。② 「批准时撤销 watch」（watch a1=op：0 注册/1 清除；第三方 watcher 清除 → InvalidArg、无 watcher → 幂等 Success，内核区分文案）：pm 在 exit granted 回复前对批准对象清除（P3 特殊路径 exit_request→批准→bye→同片 exit 同覆盖，p1.S「bye 后立即 exit」硬保证不回归）→ **协议退出零死亡记录**（`death: pid 5/6/7/8, watcher none` 四行实证；MM/IP 走 no-op 清除）。场景证据：5 分支 rogue 全命中（scause=2/13/15 各诊断行 + unknown syscall a7=0x5aa + 绕协议 exit cause=Exit）→ 死亡记录 exactly-once=5（watch 表随槽复位；未 watch rogue 0 投递「watcher none」）→ pm 失效流程（dereg-proc 1→0 条目 + withdraw + MM reclaim，与协议退出同一代码路径）→ 注册条目随死亡清理（post-death lookup 'rog1' NotFound）；负向：watch 已死 pid/越界 pid → InvalidPid、op=7 → InvalidArg。B1–F1 全链 28 判定 + F1b 新判定（watch 注册/清除、P3 清除、MM no-op、协议退出无记录、exactly-once=5）全命中；五 crate（boot/hivebase/sos-kernel/sos-services/shared）干净重建零警告零错误；SRST shutdown 退出码 0。实现落点：hivebase/trap.rs（bit2 一行常量）、shared（SYSCALL_WATCH 语义 + WATCH_OP_*）、sos-kernel proc.rs（watch 四分支）/trap.rs（a1 分发）、service_pm.rs（注册三处 + 批准前清除一处）、run.sh（F1b 判定链）
+- **F1b 平台事实与裁决（2026-08-14）**：① **hedeleg bit2 授权**：VU 态非法指令（scause=2）不经 hedeleg 委派不会落入 VS 内核——直达 HS 导致 hivebase 终止整个 kernel guest（实测）；hivebase `HEDELEG_C1` 加 `(1<<2)` 属 D28/D30 的 HS 自主委派配置面（hedeleg 本就是 HS 可读写 CSR），非装配语义/运行模型改造，架构师批准；B1 的 guest-A 探针是 VS 态非法指令（medeleg→HS 路径），与 VU bit2 委派互不干扰（实验已证 B1 判定不回归）。② **用户裁决「批准时撤销 watch」**：pm 批准 exit_request 前调 watch 清除（syscall 9 扩展 a1=op：0=注册/1=清除，仅 watcher==调用者生效）→ 协议退出不产生死亡记录；死亡记录只覆盖绕协议 exit 与 VU 致命 fault 两类
 
 **Implementation Goal**：① 内核：VU 致命 fault（非法指令 scause=2、用户态 load/store page fault 13/15、未知 syscall）不再整机 halt，改为 `exit_process` 同款死亡转换（槽释放/根销毁/队列槽归还池）+ 结构化诊断行（pid + scause + sepc + stval）；② 新 syscall `watch`（a7=9）：watcher = 调用者自身，注册对该 pid 的死亡观察；死亡转换时内核向 watcher 投递结构化死亡记录 Message（sender = 死亡 pid，payload = cause 枚举 Exit/Fault）；③ pm：对全部自己创建的进程调 watch；收到死亡记录后走与协议退出相同的失效流程（dereg-proc → 依赖者 withdraw+ack → MM reclaim）；④ 验证场景：流氓进程非法指令 → death record → pm 失效流程证据；直接 exit syscall 绕协议 → 同一流程。
 
@@ -177,7 +179,7 @@ D 后并行：{F1, G, I}；F1 后 {F1b, F2}（F1b 可与 F2 并行）
 |---|---|---|
 | **M1** | A + B | HiveBase 在 QEMU 跑起来，两个 VS guest 页表隔离生效 |
 | **M2** | C + D | 微内核 + 服务栈跑通，第一个原生 app 执行 |
-| **M3** | E + F1 + F1b + F2 | 包/装配 + 快照回滚/分支生效（POC 第一优先项；F1 服务层装配完成、F1b 死亡报告通道、F2 双 guest 跨 guest 只读共享） |
+| **M3** | E + F1 + F1b + F2 | 包/装配 + 快照回滚/分支生效（POC 第一优先项；F1 服务层装配完成、F1b 死亡报告通道完成、F2 双 guest 跨 guest 只读共享） |
 | **M4** | G + H + I | Capability、网络渠道、wasm 双轨收口 |
 
 ## 6. 打回条件（coder 必须停止并反馈）
@@ -196,4 +198,4 @@ D 后并行：{F1, G, I}；F1 后 {F1b, F2}（F1b 可与 F2 并行）
 | C 极简微内核 | 完成 | D29/D30/D31：内核为 VS 级 guest、VS 级 Sv39 页表、VS 定时器虚拟化、shared/ 契约；真实 QEMU 验证：C1 六时间片交替 + C2 IPC 往返/阻塞唤醒/QueueFull/InvalidPid，退出码 0；C2 时序缺陷（HS resume 尾部 SIE 窗口）根因闭环，49+5 次压力全过 |
 | D 系统服务栈 | 完成（M2 达成） | D33/D34：服务=VU 进程（独立地址空间、统一 VA 0x40000000；well-known pid 1=PM、2=MM、3=IPC-REG，P2/P3 迁 slot 4/5 让位）、内核原语 process_create/exit + map_block/unmap_block、IPC 弹性扩容（满时 grew 4→8→16 + 阈值 pre-expanded 8→16/16→32，池 44 耗尽 QueueFull）。D1 验证摘要（真实 QEMU，2026-08-13）：B1/B2/C1/C2 证据不回归 + P1→PM 真实 IPC 创建请求 → process_create（独立根 satp 互异）→ P3 VU 运行/发消息/退出 + 负向 InvalidArg/InvalidPid + D1 OK。D2 验证摘要（真实 QEMU，2026-08-14）：MM alloc→内核 map_block→P1 写读魔数校验（真实映射）→free→unmap→同块复用（块表位图日志）+ IPC-REG register/lookup 命中 pid 1 + 未注册名 NotFound（err=5）+ 阈值预扩容 16→32 + E6 池耗尽 QueueFull→yield 排空→重试 4 次逐次日志→成功 + 归因行（slots freed for MM, attributed to sender P1）+ D2 OK→终局 SRST shutdown；16 次连续全过（10 串行 + 3×2 并行扰动），退出码 0、零 panic |
 | E lore 集成 | 完成（review 通过 2026-08-14） | E1 评估→D35→E2a 自研语义子集库（blake3 + 自研 FastCDC 分块器）→E2b 系统服务接入（service-store/client-store + 共享映射数据面 + 真实去重/检出/分支证据，10/10 压力全过）；验证摘要见 Task E 行 |
-| F 包/装配机制 | F1 完成（review 通过 2026-08-14）；F1b 已确认待立项；F2 未启动 | F1 服务层装配（service-assembler pid 8 + pm 退出协议 D43 + 统一键空间 D42 + 增量 reconciliation + L-Raise + E12，12/12 压力全过）；F1b 死亡报告通道（VU 致命 fault 死亡转换 + watch syscall）见 Task F1b 行；F2 双 guest 跨 guest 只读共享独立立项，见 Task F2 行 |
+| F 包/装配机制 | F1 完成（review 通过 2026-08-14）；F1b 完成（review 通过 2026-08-14）；F2 未启动 | F1 服务层装配（service-assembler pid 8 + pm 退出协议 D43 + 统一键空间 D42 + 增量 reconciliation + L-Raise + E12，12/12 压力全过）；F1b 死亡报告通道（VU 致命 fault 死亡转换 + watch 9 注册/清除 + 批准时撤销 watch + 死亡记录 exactly-once=5 + pm 失效流程，13 次全过）见 Task F1b 行；F2 双 guest 跨 guest 只读共享独立立项，见 Task F2 行 |

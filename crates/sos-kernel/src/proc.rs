@@ -291,7 +291,17 @@ pub struct ProcessContext {
     pub state: ProcState,
     /// IPC 消息队列（弹性，D1）。
     pub queue: MessageQueue,
+    /// F1b（D43）死亡观察者：本进程死亡转换时内核向 watcher 投递死亡记录；
+    /// [`WATCHER_NONE`] = 无。每进程一个 watcher 槽；槽复位（进程死亡/创建）
+    /// 时随 [`ProcessContext::new`] 清空——死亡记录 exactly-once 的基座。
+    /// 局限（单 watcher 字段设计，多 watcher/审计归因归 Task G）：watcher
+    /// 进程自身死亡后其槽被复用，指向它的旧 watcher 字段会把记录投给新占
+    /// 用者——本场景 pm 常驻且是唯一 watcher，不可达；投递前仍按存活校验兜底。
+    pub watcher: u32,
 }
+
+/// 无观察者哨兵（watcher 字段初值）。
+pub const WATCHER_NONE: u32 = u32::MAX;
 
 const _: () = {
     assert!(core::mem::offset_of!(ProcessContext, regs) == 0);
@@ -300,6 +310,7 @@ const _: () = {
     // state/queue 必须在 asm 不访问的尾部（>= 0x110）
     assert!(core::mem::offset_of!(ProcessContext, state) >= 0x110);
     assert!(core::mem::offset_of!(ProcessContext, queue) >= 0x110);
+    assert!(core::mem::offset_of!(ProcessContext, watcher) >= 0x110);
 };
 
 impl ProcessContext {
@@ -310,6 +321,7 @@ impl ProcessContext {
             satp: 0,
             state: ProcState::Exited,
             queue: MessageQueue::new(),
+            watcher: WATCHER_NONE,
         }
     }
 }
@@ -467,6 +479,83 @@ pub fn create_process(hpa: usize, size: usize, va: usize) -> Result<usize, share
     puthex(crate::mmu::proc_satp(slot));
     putstr(" (new per-process Sv39 root)\n");
     Ok(slot)
+}
+
+/// 死亡观察注册/清除（SYSCALL_WATCH 实现面，F1b D43 + 用户裁决 2026-08-14
+/// 「批准时撤销 watch」）：a0 = 被观察 pid、a1 = op（0 注册 / 1 清除）、
+/// watcher = 调用者自身。注册：记录到被观察进程的 watcher 槽（每进程一个；
+/// 重复注册覆盖）。清除：现有 watcher == 调用者 → 清空（协议退出批准路径，
+/// 死亡转换不再投递）；现有 watcher 为无 → 幂等 Success（无观察关系可撤销，
+/// pm 对内核 boot 创建的 MM/IP 批准退出时走此路径）；第三方 watcher →
+/// InvalidArg 结构化拒绝。内核只报告事实，不承载依赖/服务语义（生命周期
+/// 策略在 pm 用户态）。返回结构化 Error（InvalidPid = pid 越界或已退出；
+/// InvalidArg = op 非 0/1 或第三方 watcher 清除）。
+pub fn watch(pid: usize, op: usize, watcher: usize) -> shared::Error {
+    if op != shared::WATCH_OP_REGISTER as usize && op != shared::WATCH_OP_CLEAR as usize {
+        putstr("[sos-kernel] watch: pid ");
+        putdec(pid);
+        putstr(", op ");
+        putdec(op);
+        putstr(" = InvalidArg (op must be 0 register / 1 clear)\n");
+        return shared::Error::InvalidArg;
+    }
+    if pid >= MAX_PROCS || state(pid) == ProcState::Exited {
+        putstr("[sos-kernel] watch: pid ");
+        putdec(pid);
+        putstr(" = InvalidPid (no such live process)\n");
+        return shared::Error::InvalidPid;
+    }
+    // SAFETY：单 hart 顺序执行。
+    let holder = unsafe { (&*PROCS.0.get())[pid].watcher };
+    if op == shared::WATCH_OP_REGISTER as usize {
+        unsafe { (&mut *PROCS.0.get())[pid].watcher = watcher as u32 };
+        putstr("[sos-kernel] watch: pid ");
+        putdec(pid);
+        putstr(" (");
+        putstr(name(pid));
+        putstr(") watcher = ");
+        putdec(watcher);
+        putstr(" (");
+        putstr(name(watcher));
+        putstr(")\n");
+        return shared::Error::Success;
+    }
+    // op = 清除
+    if holder == WATCHER_NONE {
+        putstr("[sos-kernel] watch clear: pid ");
+        putdec(pid);
+        putstr(" (");
+        putstr(name(pid));
+        putstr(") — no watcher held (no-op)\n");
+        return shared::Error::Success;
+    }
+    if holder as usize == watcher {
+        unsafe { (&mut *PROCS.0.get())[pid].watcher = WATCHER_NONE };
+        putstr("[sos-kernel] watch clear: pid ");
+        putdec(pid);
+        putstr(" (");
+        putstr(name(pid));
+        putstr(") by watcher ");
+        putdec(watcher);
+        putstr(" (");
+        putstr(name(watcher));
+        putstr(") — watcher cleared\n");
+        return shared::Error::Success;
+    }
+    putstr("[sos-kernel] watch clear: pid ");
+    putdec(pid);
+    putstr(" (");
+    putstr(name(pid));
+    putstr(") refused — holder ");
+    putdec(holder as usize);
+    putstr(" (");
+    putstr(name(holder as usize));
+    putstr(") != caller ");
+    putdec(watcher);
+    putstr(" (");
+    putstr(name(watcher));
+    putstr(") = InvalidArg\n");
+    shared::Error::InvalidArg
 }
 
 /// 退出进程（SYSCALL_PROCESS_EXIT 实现面）：队列槽归还内核池、销毁独立

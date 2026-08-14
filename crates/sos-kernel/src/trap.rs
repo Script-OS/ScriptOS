@@ -4,11 +4,19 @@
 //! M 态 rustsbi），定时器到期 → STIP → HS 注入 hvip.VSTIP → hideleg(bit6) →
 //! 本 handler（scause 中断 + cause=5）。轮转在此发生，HS 不感知进程。
 //!
-//! syscall 编号来自 `shared/` 契约（D31 固化 1-4；D1 追加 5-8）：
+//! syscall 编号来自 `shared/` 契约（D31 固化 1-4；D1 追加 5-8；F1b 追加 9）：
 //!   1 print（a0=字符）｜2 yield（主动让出）｜3 ipc_send｜4 ipc_recv｜
 //!   5 process_create（a0=镜像 HPA、a1=大小、a2=目标 VA；成功 a0=Success、
 //!   a1=新 pid）｜6 map_block（a0=pid、a1=VA、a2=HPA、a3=perm）｜
-//!   7 unmap_block（a0=pid、a1=VA）｜8 process_exit（无参，退出当前进程）。
+//!   7 unmap_block（a0=pid、a1=VA）｜8 process_exit（无参，退出当前进程）｜
+//!   9 watch（a0=被观察 pid、a1=op 0 注册/1 清除；watcher = 调用者自身，
+//!   批准时撤销 watch = 用户裁决 2026-08-14，F1b D43）。
+//!
+//! F1b 死亡转换（D43）：VU 致命 fault（非法指令 scause=2、用户态 load/store
+//! page fault 13/15、未知 syscall）不再整机 halt——与 exit syscall 完全同款
+//! 的死亡转换（复用 exit_process）+ 结构化诊断行（pid + scause + sepc +
+//! stval）+ 向注册 watcher 投递死亡记录（exactly-once）。内核态 trap
+//! （sepc ≥ 0x80000000）保持 PANIC 停机（内核语义错误）。
 //!
 //! D1/D2 场景编排（与 C1/C2 的片计数证据行同风格）：C2 OK 行提前到片 6 打印
 //! （原片 10）——D1/D2 终局（service-ipc-reg 退出）可能在片 10 之前到达，
@@ -20,10 +28,11 @@
 
 use shared::{
     SYSCALL_IPC_RECV, SYSCALL_IPC_SEND, SYSCALL_MAP_BLOCK, SYSCALL_PRINT,
-    SYSCALL_PROCESS_CREATE, SYSCALL_PROCESS_EXIT, SYSCALL_UNMAP_BLOCK, SYSCALL_YIELD,
+    SYSCALL_PROCESS_CREATE, SYSCALL_PROCESS_EXIT, SYSCALL_UNMAP_BLOCK, SYSCALL_WATCH,
+    SYSCALL_YIELD,
 };
 
-use crate::console::{ecall_set_timer, ecall_shutdown, halt, putchar, puthex, putstr};
+use crate::console::{ecall_set_timer, ecall_shutdown, halt, putchar, putdec, puthex, putstr};
 use crate::csr;
 use crate::proc;
 
@@ -260,7 +269,10 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
                     // 退出当前进程：槽释放 + 根销毁 + 队列槽归还池，然后切走。
                     let was_pm = cur == proc::SLOT_PM;
                     let was_ip = cur == proc::SLOT_IP;
-                    proc::exit_process(cur);
+                    // F1b（D43）：死亡转换与 exit syscall 完全同款（复用
+                    // exit_process，禁止第二套逻辑）——watcher 在槽复位前取出，
+                    // 死亡记录 exactly-once 投递（无 watcher = 结构化日志）。
+                    death_convert(cur, shared::DeathCause::Exit);
                     if was_pm {
                         // D1 场景编排：well-known pid 1（进程管理服务）退出 =
                         // D1 证据完成信号（D2 阶段继续，不再关机）。
@@ -273,27 +285,57 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
                         unsafe { D2_IP_EXITED = true };
                         putstr("[sos-kernel] D2 phase: service-ipc-reg exited (well-known pid 3), D2 evidence complete\n");
                     }
-                    match proc::next_running(cur) {
-                        Some(next) => {
-                            set_current(next);
-                            proc::switch_to(next);
-                            1
-                        }
-                        None => {
-                            putstr("[sos-kernel] PANIC: process_exit with no running process, halting\n");
-                            halt();
-                        }
-                    }
+                    return death_switch(cur);
+                }
+                SYSCALL_WATCH => {
+                    // F1b（D43 + 用户裁决）：a0 = 被观察 pid、a1 = op
+                    // （0 注册 / 1 清除），watcher = 调用者自身。
+                    // 内核只记录观察关系并报告死亡事实，不承载依赖/服务语义。
+                    let err = proc::watch(a0, a1, cur);
+                    let ctx = unsafe { proc::proc_ctx_mut(cur) };
+                    ctx.regs[10] = err as usize;
+                    ctx.sepc += 4;
+                    0
                 }
                 other => {
-                    putstr("[sos-kernel] PANIC: unknown syscall a7=");
+                    // F1b（D43）：未知 syscall = VU 致命 fault（不再整机停机）。
+                    // 结构化诊断行（pid + a7 + sepc）+ exit_process 同款死亡转换。
+                    putstr("[sos-kernel] fatal: pid ");
+                    putdec(cur);
+                    putstr(" (");
+                    putstr(proc::name(cur));
+                    putstr("), unknown syscall a7=");
                     puthex(other as usize);
-                    putstr(", halting\n");
-                    halt();
+                    putstr(", sepc=");
+                    puthex(sepc);
+                    putstr(" — death transition (F1b)\n");
+                    death_convert(cur, shared::DeathCause::Fault);
+                    return death_switch(cur);
                 }
             }
         }
         other => {
+            // F1b（D43）：from-U 致命 fault（非法指令 scause=2、用户态
+            // load/store page fault 13/15）= 单进程死亡转换（与 exit syscall
+            // 同款 exit_process），其余进程/guest 继续（与 B1 guest 级隔离
+            // 分层一致）。内核态 trap（sepc ≥ 0x80000000）保持 PANIC 停机
+            // ——那是内核语义错误，不是进程死亡。
+            let cur = current();
+            if sepc < 0x8000_0000 && (other == 2 || other == 13 || other == 15) {
+                putstr("[sos-kernel] fatal: pid ");
+                putdec(cur);
+                putstr(" (");
+                putstr(proc::name(cur));
+                putstr("), scause=");
+                putdec(other);
+                putstr(", sepc=");
+                puthex(sepc);
+                putstr(", stval=");
+                puthex(stval);
+                putstr(" — VU fatal trap, death transition (F1b)\n");
+                death_convert(cur, shared::DeathCause::Fault);
+                return death_switch(cur);
+            }
             putstr("[sos-kernel] PANIC: unhandled trap scause=");
             puthex(other);
             putstr(", sepc=");
@@ -302,6 +344,41 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
             puthex(stval);
             putstr(" — halting (kernel fault visible via QEMU hang)\n");
             crate::mmu::diag_dump();
+            halt();
+        }
+    }
+}
+
+/// F1b（D43）：死亡转换公共路径——exit syscall 与 VU 致命 fault 共用
+/// （Required Invariants ④：复用 exit_process，禁止第二套死亡逻辑）。
+/// 顺序：先取 watcher（exit_process 复位槽会清空 watch 表）→ 同款
+/// exit_process 转换 → 死亡记录 exactly-once 投递（无 watcher = 结构化
+/// 日志，不静默）。调用方随后经 [`death_switch`] 切到下一 Running 进程。
+fn death_convert(pid: usize, cause: shared::DeathCause) {
+    let watcher = unsafe { proc::proc_ctx_mut(pid) }.watcher;
+    proc::exit_process(pid);
+    if watcher == proc::WATCHER_NONE {
+        putstr("[sos-kernel] death: pid ");
+        putdec(pid);
+        putstr(" (");
+        putstr(proc::name(pid));
+        putstr("), watcher none — no death record delivered\n");
+    } else {
+        crate::ipc::death_record_deliver(pid, watcher as usize, cause);
+    }
+}
+
+/// F1b（D43）：死亡转换后的调度切换（exit syscall 与致命 fault 共用的
+/// 尾段）。返回 trap 分发返回值：1 = 恢复切换后的 CURRENT_CTX。
+fn death_switch(pid: usize) -> usize {
+    match proc::next_running(pid) {
+        Some(next) => {
+            set_current(next);
+            proc::switch_to(next);
+            1
+        }
+        None => {
+            putstr("[sos-kernel] PANIC: death transition with no running process, halting\n");
             halt();
         }
     }

@@ -74,10 +74,15 @@ static mut SET_TIMER_FWD_PRINTED: bool = false;
 /// 委派配置（D30）：**hedeleg** bit8 = VU ecall 委派 VS（用户进程 syscall
 /// 必须落入内核 trap 分发）；bit12/13/15 = VS 级 page fault 委派 VS
 /// （内核启用 Sv39 后，进程页错误由内核页表逻辑处理，否则直达 HS 终止 guest）。
+/// **bit2 = VU illegal-instruction 委派 VS（F1b 死亡转换前提，架构师裁决
+/// 2026-08-14）**：无 bit2 时 VU 非法指令直达 HS 杀死整个 kernel guest；
+/// B1 的 guest-A 探针（VS 态非法指令）随之改经「委派 VS → stvec=0 → GPA 0
+/// 取指 G 阶段 fault → HS 遏制终止」，判定行「guest A = Dead」不回归
+/// （实测）。
 /// **hideleg** bit6 = VS 级定时器中断委派 VS。
 /// 两个寄存器分工：hedeleg=异常、hideleg=中断（写反会导致 VU ecall 落 HS）。
 /// VS ecall（bit10）不委派：内核自身的 SBI 调用经 HS 转发到 M。
-const HEDELEG_C1: usize = (1 << 8) | (1 << 12) | (1 << 13) | (1 << 15);
+const HEDELEG_C1: usize = (1 << 2) | (1 << 8) | (1 << 12) | (1 << 13) | (1 << 15);
 const HIDELEG_C1: usize = 1 << 6; // VSTI -> VS
 
 /// 安装 HS trap handler 并自主配置 trap 委派与中断路径（D28 + D30）。
@@ -113,7 +118,7 @@ pub fn configure_traps() {
     putstr(" — verified behaviorally by VS->HS probe\n");
     putstr("[hivebase] D30 timer path: hedeleg = ");
     puthex(HEDELEG_C1);
-    putstr(" (bit8 VU-ecall + bit12/13/15 VS-page-fault -> VS), hideleg = ");
+    putstr(" (bit2 VU-illegal-instruction + bit8 VU-ecall + bit12/13/15 VS-page-fault -> VS), hideleg = ");
     puthex(HIDELEG_C1);
     putstr(" (bit6 VSTI -> VS), hvip = 0, hcounteren.TM = 1, sstatus.SIE = 1 (HS receives STIP)\n");
 }

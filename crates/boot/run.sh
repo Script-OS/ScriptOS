@@ -48,7 +48,18 @@
 # "[sos-services] service-assembler: converged:"（F1 收敛检查）、
 # "[sos-services] F1 OK:"（F1 场景收口）、
 # "[sos-services] service-pm: exit protocol pid 6: exit granted"（F1 D43
-#   退出协议全序列）。
+#   退出协议全序列）、
+# "[sos-kernel] watch: pid "（F1b watch 注册）、
+# "[sos-kernel] fatal: pid "（F1b VU 致命 fault 诊断行，scause=2/13/15 +
+#   unknown syscall a7=0x5aa 分支）、
+# "[sos-kernel] death record: pid "（F1b 死亡记录投递；计数恰 5 = exactly-once，
+#   仅 5 个 watched rogue——协议退出经「批准时撤销 watch」不产生记录）、
+# "[sos-kernel] watch clear: pid "（F1b 用户裁决：pm 批准 exit_request 前
+#   撤销 watch；含 P3 特殊路径与 MM/IP no-op 分支）、
+# "[sos-kernel] death: pid " + "watcher none"（F1b 负向：未 watch 无投递 +
+#   协议退出 pid 6/8 批准后清除 → 无死亡记录）、
+# "[sos-services] service-pm: death invalidation pid "（F1b pm 失效流程）、
+# "[sos-services] F1b OK:"（F1b 场景收口）。
 # 日志：完整 QEMU 输出写入 target/boot.log，结束时统一打印（保证失败路径也不丢日志）。
 set -u
 cd "$(dirname "$0")"
@@ -323,6 +334,133 @@ if ! grep -qF "[sos-services] service-assembler: withdraw: binding 0x00000000726
     exit 1
 fi
 
+# ---- F1b 判定（死亡报告通道，D43 watch syscall 编号 9）----
+if ! grep -qF "[sos-kernel] watch: pid " "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 '[sos-kernel] watch: pid '，Task F1b（watch 注册）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "[sos-kernel] fatal: pid " "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 '[sos-kernel] fatal: pid '，Task F1b（VU 致命 fault 诊断行）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -q "fatal: pid .* scause=2," "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 fatal scause=2 诊断行，Task F1b（非法指令死亡分支，hedeleg bit2 委派）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -q "fatal: pid .* scause=13" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 fatal scause=13 诊断行，Task F1b（load page fault 死亡分支）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -q "fatal: pid .* scause=15" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 fatal scause=15 诊断行，Task F1b（store page fault 死亡分支）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "unknown syscall a7=0x00000000000005aa" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 unknown syscall a7 诊断行，Task F1b（未知 syscall 死亡分支）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "[sos-kernel] death record: pid " "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 '[sos-kernel] death record: pid '，Task F1b（死亡记录投递）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "no death record delivered" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 'no death record delivered'，Task F1b（负向：未 watch 无投递）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "[sos-services] service-pm: death record from pid " "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 'service-pm: death record from pid '，Task F1b（pm 收到死亡记录）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "[sos-services] service-pm: death invalidation pid " "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 'service-pm: death invalidation pid '，Task F1b（pm 失效流程）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "[sos-services] service-pm: F1b post-death lookup 'rog1' -> NotFound" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 F1b post-death lookup NotFound 行，Task F1b（provided-by 条目随死亡清理）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "[sos-services] service-pm: F1b negative rogue: unwatched create" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 'F1b negative rogue: unwatched create'，Task F1b（负向场景）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "[sos-services] F1b OK:" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 '[sos-services] F1b OK:'，Task F1b（场景收口）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+# ---- F1b 用户裁决「批准时撤销 watch」（2026-08-14）----
+if ! grep -qF "[sos-kernel] watch clear: pid " "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 '[sos-kernel] watch clear: pid '，Task F1b（批准时撤销 watch）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "[sos-kernel] watch clear: pid 5 (P3) by watcher 1 (PM)" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 P3 的 watch clear 行，Task F1b（P3 特殊路径 exit_request→批准→bye→同片 exit 同样撤销）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "[sos-kernel] watch clear: pid 2 (MM)" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 MM 的 watch clear 行，Task F1b（非 pm 创建进程批准路径 no-op 清除）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "[sos-kernel] watch: pid 999, op 7 = InvalidArg" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 op 非法结构化拒绝行，Task F1b（watch a1=op 契约负向）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "death: pid 6 (P6), watcher none" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 'death: pid 6 (P6), watcher none'，Task F1b（store 协议退出无死亡记录负向）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "death: pid 8 (ASM), watcher none" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 'death: pid 8 (ASM), watcher none'，Task F1b（assembler 协议退出无死亡记录负向）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+# exactly-once + 协议退出无记录：死亡记录投递计数恰 5（仅 5 个 watched
+# 流氓进程；协议退出 P3/client/store/assembler 经批准时撤销 watch = 0 投递；
+# 未 watch 流氓 0 投递；无重复）。计数 >5 即协议退出产生了记录或重复投递。
+DEATH_RECORDS=$(grep -c "\[sos-kernel\] death record: pid " "$LOG")
+if [ "$DEATH_RECORDS" -ne 5 ]; then
+    echo "" >&2
+    echo "错误: 死亡记录投递计数 = ${DEATH_RECORDS}（期望 5），Task F1b（exactly-once + 协议退出无死亡记录）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+
 echo ""
-echo "OK: 真实启动链验证通过（rustsbi 引导 + HS 确认 + B1 隔离 + B2 quota/lifecycle + C1 定时器轮转 + C2 IPC 语义 + D1 服务栈（弹性扩容 + 真实 IPC 进程创建 + 独立地址空间）+ D2 服务栈（MM 区块 alloc/free/复用 + IPC-REG 注册/NotFound + 阈值预扩容 + E6 回收归因）+ E2b 存储服务（store RAM 后端 3 块 + 共享映射 commit/checkout + 内容寻址去重 + 分支独立 + 检出逐字节校验）+ F1 包/装配机制（装配图 G1-G5 + 统一键空间 + 增量 reconciliation + 撤包顺序 + L-Raise + E12 系统级优先 + 收敛 + pm 退出协议全序列）+ SBI shutdown，QEMU 退出码 0）"
+echo "OK: 真实启动链验证通过（rustsbi 引导 + HS 确认 + B1 隔离 + B2 quota/lifecycle + C1 定时器轮转 + C2 IPC 语义 + D1 服务栈（弹性扩容 + 真实 IPC 进程创建 + 独立地址空间）+ D2 服务栈（MM 区块 alloc/free/复用 + IPC-REG 注册/NotFound + 阈值预扩容 + E6 回收归因）+ E2b 存储服务（store RAM 后端 3 块 + 共享映射 commit/checkout + 内容寻址去重 + 分支独立 + 检出逐字节校验）+ F1 包/装配机制（装配图 G1-G5 + 统一键空间 + 增量 reconciliation + 撤包顺序 + L-Raise + E12 系统级优先 + 收敛 + pm 退出协议全序列）+ F1b 死亡报告通道（watch 9 注册/清除 + VU 致命 fault 死亡转换 + 死亡记录投递 exactly-once=5 + 批准时撤销 watch（协议退出无死亡记录）+ pm 失效流程 + 负向）+ SBI shutdown，QEMU 退出码 0）"
 exit 0

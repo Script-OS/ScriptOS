@@ -53,6 +53,51 @@ pub const SYSCALL_UNMAP_BLOCK: u32 = 7;
 /// 内核池），调度器不再选中。不返回（当前上下文被释放，内核切到下一进程）。
 pub const SYSCALL_PROCESS_EXIT: u32 = 8;
 
+// ---------------------------------------------------------------------------
+// Task F1b 追加（编号 9；0–8 编号/语义/布局不可变，见 D31/D33/D43）。
+// 调用方：sos-services 的 service-pm（Rust，直接依赖本 crate）。
+// ---------------------------------------------------------------------------
+
+/// 死亡观察注册/清除（F1b，D43 + 用户裁决 2026-08-14「批准时撤销 watch」）：
+/// a0 = 被观察 pid、a1 = op（[`WATCH_OP_REGISTER`] 注册 / [`WATCH_OP_CLEAR`]
+/// 清除）。注册时 watcher = **调用者自身**（每进程一个 watcher 槽，重复
+/// watch 覆盖旧值）；清除时**仅当现有 watcher == 调用者时生效**，watcher
+/// 为第三方 → InvalidArg 结构化拒绝（内核打印区分文案）；现有 watcher 为
+/// 无 → 幂等 Success（无观察关系可撤销，pm 对非自身创建的进程批准退出时
+/// 走此路径）。被观察进程发生死亡转换（exit
+/// syscall 或 VU 致命 fault）时，内核向 watcher 投递死亡记录 Message
+/// （sender = 死亡 pid、payload 见 [`MAGIC_DEATH`]/[`DeathCause`]）。
+/// **协议退出无死亡记录**：pm 在批准 exit_request 前调清除 → 请求方随后
+/// 内核 exit 的死亡转换不再投递；死亡记录只覆盖绕协议 exit 与 VU 致命
+/// fault 两类非协议死亡。
+/// 返回 a0 = `Error`（Success / InvalidPid = pid 不存在或已退出；
+/// InvalidArg = op 非 0/1，或清除时现有 watcher 为第三方）。
+pub const SYSCALL_WATCH: u32 = 9;
+
+/// watch op：注册（watcher = 调用者自身；重复注册覆盖旧值）。
+pub const WATCH_OP_REGISTER: u32 = 0;
+/// watch op：清除（仅当现有 watcher == 调用者时生效；第三方 watcher →
+/// InvalidArg；无 watcher → 幂等 Success）。
+pub const WATCH_OP_CLEAR: u32 = 1;
+
+/// 死亡记录魔数（payload[0..4]，u32 LE）：与单字节命令编号空间正交
+/// （服务层据魔数判别死亡记录——payload[0] 会与命令编号撞车，判别必须
+/// 先于命令 match）。
+pub const MAGIC_DEATH: u32 = 0xF1B0_0001;
+/// 死亡记录 cause 偏移：payload[4..8] = `DeathCause`（u32 LE）。
+pub const DEATH_CAUSE_OFF: usize = 4;
+
+/// 死亡原因（F1b，D43；watch 死亡记录载荷，值固化不可变）。
+#[repr(u32)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum DeathCause {
+    /// 进程经 exit syscall 死亡（协议路径末步或绕协议直接 exit）。
+    Exit = 0,
+    /// VU 致命 fault 死亡（非法指令 scause=2 / 用户态 load/store page
+    /// fault 13/15 / 未知 syscall）。
+    Fault = 1,
+}
+
 /// syscall 结构化错误（a0 返回；repr 与取值固化不可变，只可追加）。
 /// 禁止空结果吞没：所有失败路径必须返回具体错误码并被调用方观察。
 #[repr(u32)]

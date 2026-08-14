@@ -10,12 +10,16 @@
 //! - recv：队列空 → 进程置 Blocked（调度器跳过，不占时间片），调用方负责
 //!   调度切换；非空 → 出队回填用户缓冲区。
 //! - 数据面在内核队列（D31）；进程通过 ecall 走本模块，无共享内存直读。
+//! - **死亡记录投递（F1b D43）**：死亡转换时内核经
+//!   [`death_record_deliver`] 向 watcher 投递结构化记录（sender = 死亡 pid、
+//!   载荷 = MAGIC_DEATH + DeathCause），复用与 ipc_send 相同的入队/唤醒
+//!   机制（enqueue_or_wake，E6 归因同模式）；exactly-once，池耗尽停机可见。
 //!
 //! 内核访问用户页（U=1）需要 sstatus.SUM=1：read_user/write_user 以短窗口
 //! 开/关 SUM（uaccess 惯例），窗口内不触发 trap（无 ecall、无页错误预期——
 //! 用户缓冲区位于已映射进程页）。
 
-use crate::console::{puthex, putstr};
+use crate::console::{putdec, puthex, putstr};
 use crate::csr;
 use crate::proc::{self, ProcState};
 use shared::{Error, Message};
@@ -100,8 +104,20 @@ pub unsafe fn ipc_send(sender: usize, recver_pid: usize, msg_ptr: usize) -> Erro
     read_user(msg_ptr, &mut msg);
     msg.sender = sender as u32;
     msg.recver = recver_pid as u32;
+    // SAFETY：单 hart 顺序执行（见 enqueue_or_wake 内 UnsafeCell 约定）。
+    unsafe { enqueue_or_wake(sender, recver_pid, msg) }
+}
 
-    let recv = proc::proc_ctx_mut(recver_pid);
+/// 入队/直投递公共尾段（F1b 起 ipc_send 与死亡记录投递共用同一机制，
+/// E6 归因同模式：池消耗按 msg.sender 计数）。队列满 → 弹性扩容；
+/// 池耗尽 → Err(QueueFull)（调用方决定语义：syscall 返回错误码；
+/// 死亡记录投递 = 系统资源耗尽，停机可见——exactly-once 不变量禁静默丢弃）。
+///
+/// SAFETY：单 hart 顺序执行；recver_pid 已通过存活校验且 != 当前访问
+/// 冲突的借用（与 ipc_send 原有约定一致）。
+unsafe fn enqueue_or_wake(sender: usize, recver_pid: usize, msg: Message) -> Error {
+    // SAFETY：单 hart 顺序执行。
+    let recv = unsafe { proc::proc_ctx_mut(recver_pid) };
     if recv.queue.is_full() {
         // D33 弹性扩容：占满 → 从内核 IPC 池翻倍（4→8→16→32）；
         // 池耗尽 → QueueFull（E6 的耗尽回收重试与消耗归因是 D2 验证面）。
@@ -165,6 +181,56 @@ pub unsafe fn ipc_send(sender: usize, recver_pid: usize, msg_ptr: usize) -> Erro
         }
     }
     Error::Success
+}
+
+/// F1b（D43）：死亡记录投递——内核在死亡转换（exit syscall 或 VU 致命
+/// fault）后调用：构造结构化记录（sender = 死亡 pid、payload[0..4] =
+/// MAGIC_DEATH、payload[4..8] = DeathCause）经与 ipc_send 相同的入队机制
+/// 投递 watcher（E6 归因同模式：池消耗按死亡 pid 计数）。exactly-once 由
+/// 唯一死亡转换调用一次保证（禁止任何其它调用点）。
+/// watcher 已死 / 自观察 / 越界 = 防御性跳过（结构化日志，不吞没）——
+/// 正常路径不可达（watcher 槽在投递前刚经存活校验）。
+pub fn death_record_deliver(dying: usize, watcher: usize, cause: shared::DeathCause) {
+    if watcher >= proc::MAX_PROCS
+        || watcher == dying
+        || proc::state(watcher) == ProcState::Exited
+    {
+        putstr("[sos-kernel] death: pid ");
+        putdec(dying);
+        putstr(" (");
+        putstr(proc::name(dying));
+        putstr("), watcher ");
+        putdec(watcher);
+        putstr(" dead/self — no death record delivered\n");
+        return;
+    }
+    let mut msg = Message::new();
+    msg.sender = dying as u32;
+    msg.recver = watcher as u32;
+    msg.payload[0..4].copy_from_slice(&shared::MAGIC_DEATH.to_le_bytes());
+    msg.payload[shared::DEATH_CAUSE_OFF..shared::DEATH_CAUSE_OFF + 4]
+        .copy_from_slice(&(cause as u32).to_le_bytes());
+    putstr("[sos-kernel] death record: pid ");
+    putdec(dying);
+    putstr(" (");
+    putstr(proc::name(dying));
+    putstr(") -> watcher pid ");
+    putdec(watcher);
+    putstr(" (");
+    putstr(proc::name(watcher));
+    putstr("), cause ");
+    putstr(match cause {
+        shared::DeathCause::Exit => "Exit",
+        shared::DeathCause::Fault => "Fault",
+    });
+    putstr("\n");
+    // SAFETY：单 hart 顺序执行；watcher 已通过存活校验。
+    if unsafe { enqueue_or_wake(dying, watcher, msg) } != Error::Success {
+        // 死亡记录不可丢弃（exactly-once + pm 失效流程的唯一触发源）；
+        // 池耗尽 = 系统资源耗尽 → 诊断停机（可见失败，不静默吞没）。
+        putstr("[sos-kernel] PANIC: death record delivery failed (IPC pool exhausted), halting\n");
+        crate::console::halt();
+    }
 }
 
 /// SYSCALL_IPC_RECV（a0=消息指针）。空队列 → 置 Blocked 并返回 Blocked
