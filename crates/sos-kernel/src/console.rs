@@ -60,9 +60,10 @@ pub fn putdec(n: usize) {
 }
 
 /// putdec 的字符串形式（供组合打印）：返回静态缓冲（单 hart 顺序模型下
-/// 复用安全）。
+/// 复用安全）。注意：返回值不含 NUL（BUF[23] 仅作内部终止哨兵），避免
+/// 向串口输出嵌入 NUL 字节污染日志。
 pub fn putdec_str(mut n: usize) -> &'static str {
-    // 24 字节：最多 20 位数字 + NUL 终止。
+    // 24 字节：最多 20 位数字 + 终止哨兵。
     static mut BUF: [u8; 24] = [0; 24];
     if n == 0 {
         // SAFETY：单 hart 顺序执行。
@@ -79,11 +80,12 @@ pub fn putdec_str(mut n: usize) -> &'static str {
         unsafe { BUF[i] = b'0' + (n % 10) as u8 };
         n /= 10;
     }
-    // 数字占 BUF[i..23]，BUF[23] 为 NUL（i ≤ 22，不会覆盖数字）。
+    // 数字占 BUF[i..23]，BUF[23] 为哨兵（i ≤ 22，不会覆盖数字）；
+    // 返回切片不含哨兵。
     // SAFETY：单 hart 顺序执行。
     unsafe {
         BUF[23] = 0;
-        core::str::from_utf8_unchecked(&BUF[i..24])
+        core::str::from_utf8_unchecked(&BUF[i..23])
     }
 }
 

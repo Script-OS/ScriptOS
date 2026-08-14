@@ -66,6 +66,22 @@ pub const PM_HPA: usize = 0x86C0_0000;
 /// 常量供 run.sh/p1.S 互指使用；内核不直接引用（PM 经请求参数传入）。
 #[allow(dead_code)]
 pub const P3_HPA: usize = 0x86E0_0000;
+/// service-mm 镜像 HPA（D2：QEMU loader 装入，well-known pid 2）。
+pub const MM_HPA: usize = 0x8520_0000;
+/// service-mm 用户虚拟区（统一链接 VA，D33）。
+pub const MM_VBASE: usize = 0x4000_0000;
+/// service-ipc-reg 镜像 HPA（D2：QEMU loader 装入，well-known pid 3）。
+pub const IP_HPA: usize = 0x8540_0000;
+/// service-ipc-reg 用户虚拟区（统一链接 VA，D33）。
+pub const IP_VBASE: usize = 0x4000_0000;
+/// MM 服务区块池范围（D34：固定 6 块 @ 0x85600000..0x86200000；分配策略
+/// 在服务层，内核只校验 map_block 的 HPA 几何与边界）。常量供
+/// service-mm/p1.S 互指（内核不直接引用池内容）。
+#[allow(dead_code)]
+pub const MM_POOL_START: usize = 0x8560_0000;
+/// 区块池结束（含）。
+#[allow(dead_code)]
+pub const MM_POOL_END: usize = 0x8620_0000;
 
 /// 镜像可映射的最低 HPA：内核镜像+栈占用首个 2MiB 区块（0x85000000 起），
 /// 该区块不得以 U=1 暴露给进程（否则用户可读写内核镜像）。
@@ -74,21 +90,32 @@ pub const IMG_HPA_MIN: usize = KERNEL_VBASE + MEGAPAGE;
 /// 中间表项数。
 const MID_ENTRIES: usize = 512;
 
-// D1 静态布局不变量（编译期校验：几何自洽 + 镜像区互不重叠）。
+// D1/D2 静态布局不变量（编译期校验：几何自洽 + 镜像区/区块池互不重叠）。
 // P3 常量在此被引用（p1.S/run.sh 亦按此硬编码互指）。
 const _: () = {
     assert!(P1_HPA % MEGAPAGE == 0 && P2_HPA % MEGAPAGE == 0);
     assert!(PM_HPA % MEGAPAGE == 0 && P3_HPA % MEGAPAGE == 0);
+    assert!(MM_HPA % MEGAPAGE == 0 && IP_HPA % MEGAPAGE == 0);
     assert!(P1_HPA >= IMG_HPA_MIN && P1_HPA + MEGAPAGE <= KERNEL_VBASE + KERNEL_VSIZE);
     assert!(P2_HPA >= IMG_HPA_MIN && P2_HPA + MEGAPAGE <= KERNEL_VBASE + KERNEL_VSIZE);
     assert!(PM_HPA >= IMG_HPA_MIN && PM_HPA + MEGAPAGE <= KERNEL_VBASE + KERNEL_VSIZE);
     assert!(P3_HPA >= IMG_HPA_MIN && P3_HPA + MEGAPAGE <= KERNEL_VBASE + KERNEL_VSIZE);
+    assert!(MM_HPA >= IMG_HPA_MIN && MM_HPA + MEGAPAGE <= KERNEL_VBASE + KERNEL_VSIZE);
+    assert!(IP_HPA >= IMG_HPA_MIN && IP_HPA + MEGAPAGE <= KERNEL_VBASE + KERNEL_VSIZE);
+    assert!(MM_POOL_START % MEGAPAGE == 0 && MM_POOL_END % MEGAPAGE == 0);
+    assert!(MM_POOL_START >= IMG_HPA_MIN && MM_POOL_END <= KERNEL_VBASE + KERNEL_VSIZE);
+    // 区块池（0x85600000..0x86200000）与全部镜像区无重叠
+    assert!(MM_POOL_END <= P1_HPA);
+    assert!(IP_HPA + MEGAPAGE <= MM_POOL_START);
     assert!(P1_HPA != P2_HPA && P1_HPA != PM_HPA && P1_HPA != P3_HPA);
     assert!(P2_HPA != PM_HPA && P2_HPA != P3_HPA && PM_HPA != P3_HPA);
+    assert!(MM_HPA != IP_HPA && MM_HPA != P1_HPA && IP_HPA != P2_HPA);
     assert!(P1_VBASE % MEGAPAGE == 0 && P1_VBASE >= USER_VBASE && P1_VBASE < USER_VEND);
     assert!(P2_VBASE % MEGAPAGE == 0 && P2_VBASE >= USER_VBASE && P2_VBASE < USER_VEND);
     assert!(PM_VBASE % MEGAPAGE == 0 && PM_VBASE >= USER_VBASE && PM_VBASE < USER_VEND);
     assert!(P3_VBASE % MEGAPAGE == 0 && P3_VBASE >= USER_VBASE && P3_VBASE < USER_VEND);
+    assert!(MM_VBASE % MEGAPAGE == 0 && MM_VBASE >= USER_VBASE && MM_VBASE < USER_VEND);
+    assert!(IP_VBASE % MEGAPAGE == 0 && IP_VBASE >= USER_VBASE && IP_VBASE < USER_VEND);
 };
 
 /// 内核自身根表（启动期至首个 _enter_user 前使用；此后内核随进程根运行）。

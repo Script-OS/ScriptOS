@@ -83,12 +83,12 @@ D 后并行：{F, G, I}
 - **禁止**：加入任何非特权组件职责（文件、网络、驱动等一律用户态）
 
 ### Task D：系统服务栈
-- **状态**：实现中（2026-08-13 启动；D1 完成（review 通过）；D2 待 D1 review）
+- **状态**：完成（review 通过 2026-08-14）
 - **目标**：进程管理、Memory Manager（分配策略）、IPC 管理服务（注册/查找/申请 + 弹性池预扩容）
 - **实现映射（D33）**：服务 = VU 进程（well-known pid 1/2/3），独立地址空间（每进程独立 Sv39 根，统一链接 VA 0x40000000）；内核原语 process_create/exit + map_block/unmap_block（2MiB 区块）；IPC 队列弹性扩容（初始 4）；服务二进制 QEMU loader 装配期装入；syscall 只追加 5+
 - **设计输入（ARCHITECTURE §2.8）**：E2 指令执行注册表（行为按类型注册，服务调用可封装为指令）、E5 进程与独立地址空间绑定（区块表；替换 Task C 共享页表简化）、E6 IPC 耗尽重复回收直到成功 + 消耗归因初始调用者
 - **D1（本步）**：内核扩展（动态进程表 ≤8、每进程独立 Sv39 根、process_create/exit、map_block/unmap_block、IPC 队列弹性扩容、syscall 5-8 追加）+ `sos-services` crate（进程管理服务 service-pm：Rust VU 进程，真实 IPC 收请求→调内核创建 P3→回复）+ 客户端测试进程（独立地址空间运行）+ B1/B2/C1/C2 全证据回归
-- **D2（D1 review 后）**：Memory Manager 服务（2MiB 区块分配策略 + 区块表）+ IPC 管理服务（注册/查找/申请/可见性管控）+ 弹性池预扩容触发验证 + E6 回收重试与归因验证
+- **D2（完成，D34）**：Memory Manager 服务（2MiB 区块策略 + 区块表，真实 IPC → 内核 map_block/unmap_block）+ IPC 管理服务（名字注册表 register/lookup + NotFound 可见性语义）+ 阈值预扩容（count ≥ 容量一半 → pre-expand 日志）+ E6 回收重试与归因验证（池耗尽 → yield 排空重试 ≤N 次 + 归因行）
 - **D1 平台事实（2026-08-13，架构师定位 + 已修复）**：QEMU 11.0.3 sifive_test 写处理只登记优雅关机请求（qemu_system_shutdown_request_with_code，函数返回），rustsbi-qemu 0.2.0-alpha.3 的 SRST 处理器经 sifive-test-device pass()/fail()（`-> !` + unreachable!()）写 MMIO 后必触发 M 态 panic，与 QEMU 主循环竞态导致退出码 0/255 抖动（coder 首轮「11/11 稳定」仅以退出码 0 为判据，属误判；架构师 5 次复验 2 次 255）。已按 build-fw.sh 升级路径源码重建固件：固定 commit b82151a + 补丁 fw-patches/{rustsbi-qemu-nakedasm-srst,fast-trap-naked,aclint-naked}.patch（SRST 直写 MMIO 后停机 + 依赖 crate 的 asm!-in-naked 改 naked_asm!，E0787）+ 固定工具链 nightly-2025-03-15 + --remap-path-prefix 保证跨机器可复现 + 产物 sha256 重锁；修复后 10+10 次压力全过、零 panic
 - **验证**：服务经真实 IPC 被调用；弹性池预扩容触发（QEMU 实机验证）
 - **约束**：全部用户态；不实现行为审计（D22，仅留接口）
@@ -152,5 +152,5 @@ D 后并行：{F, G, I}
 | A 启动链 | 完成 | 固件 0.2.0-alpha.3 CI + sha256 锁定；真实 QEMU 验证 HS 进入 |
 | B HiveBase-H | 完成（M1 达成） | D28：恒等映射+静态分区+顺序循环；平台事实见 Task B 行；B1/B2 真实 QEMU 验证：A 非法指令→Dead、B 完整运行→Done、C 越界读 scause=21→遏制终止、destroy→create 地址复用、restart 重建、200MiB 配额拒绝、SYSTEM 拒绝，退出码 0 |
 | C 极简微内核 | 完成 | D29/D30/D31：内核为 VS 级 guest、VS 级 Sv39 页表、VS 定时器虚拟化、shared/ 契约；真实 QEMU 验证：C1 六时间片交替 + C2 IPC 往返/阻塞唤醒/QueueFull/InvalidPid，退出码 0；C2 时序缺陷（HS resume 尾部 SIE 窗口）根因闭环，49+5 次压力全过 |
-| D 系统服务栈 | 实现中（D1 完成（review 通过）；D2 待 D1 review） | D33：服务=VU 进程（独立地址空间、统一 VA 0x40000000）、内核原语 process_create/exit + map_block/unmap_block、IPC 弹性扩容（4 起翻倍、池 32 耗尽 QueueFull）。D1 验证摘要（真实 QEMU，2026-08-13）：B1/B2/C1/C2 证据不回归 + 扩容行 4→8→16 + P1→PM 真实 IPC 创建请求 → process_create pid 3（独立根 satp 互异）→ P3 VU 运行/发消息/退出 + 负向 InvalidArg/InvalidPid + D1 OK → 终局 SRST shutdown；11 次连续全过（5 串行 + 3×2 并行扰动），退出码 0 |
-| D–I | 未开始 | — |
+| D 系统服务栈 | 完成（M2 达成） | D33/D34：服务=VU 进程（独立地址空间、统一 VA 0x40000000；well-known pid 1=PM、2=MM、3=IPC-REG，P2/P3 迁 slot 4/5 让位）、内核原语 process_create/exit + map_block/unmap_block、IPC 弹性扩容（满时 grew 4→8→16 + 阈值 pre-expanded 8→16/16→32，池 44 耗尽 QueueFull）。D1 验证摘要（真实 QEMU，2026-08-13）：B1/B2/C1/C2 证据不回归 + P1→PM 真实 IPC 创建请求 → process_create（独立根 satp 互异）→ P3 VU 运行/发消息/退出 + 负向 InvalidArg/InvalidPid + D1 OK。D2 验证摘要（真实 QEMU，2026-08-14）：MM alloc→内核 map_block→P1 写读魔数校验（真实映射）→free→unmap→同块复用（块表位图日志）+ IPC-REG register/lookup 命中 pid 1 + 未注册名 NotFound（err=5）+ 阈值预扩容 16→32 + E6 池耗尽 QueueFull→yield 排空→重试 4 次逐次日志→成功 + 归因行（slots freed for MM, attributed to sender P1）+ D2 OK→终局 SRST shutdown；16 次连续全过（10 串行 + 3×2 并行扰动），退出码 0、零 panic |
+| E–I | 未开始 | — |

@@ -14,9 +14,12 @@
 //! - syscall 5-8：process_create / map_block / unmap_block / process_exit
 //!   （2MiB 区块；分配策略在 MM 服务，D2）
 //! - IPC 队列弹性扩容（初始 4，占满从内核池翻倍；池耗尽 QueueFull）
+//! D2 扩展（D34）：well-known pid 2=service-mm、3=service-ipc-reg（boot
+//! 创建）；IPC 阈值预扩容（count ≥ cap/2，日志 "pre-expanded"）与 E6
+//! 归因统计（按 sender 计数，排空打印归因行）——仍不扩大特权组件。
 //!
 //! 不实现：文件/网络/驱动（一律用户态，非内核职责）、行为审计（D22，Task D）、
-//! 区块分配策略与注册表（MM/IPC 服务，D2）。
+//! 区块分配策略与注册表（MM/IPC 服务，D2 服务层）。
 
 #![no_std]
 #![no_main]
@@ -75,17 +78,26 @@ pub extern "C" fn rust_main(_hartid: usize, _opaque: usize) -> ! {
     putstr(" (Sv39 active: kernel U=0, user U=1)\n");
 
     // 创建 P1（slot 0）、service-pm（slot 1 = well-known pid 1，D33）、
-    // P2（slot 2）。每进程独立 Sv39 根（E5 落地）；PM/P2 的 HPA 镜像由
-    // QEMU loader / 内核复制装配，创建路径与 process_create 同一原语。
+    // service-mm（slot 2 = well-known pid 2，D34）、service-ipc-reg
+    // （slot 3 = well-known pid 3，D34）、P2（slot 4；D2 起 P2/P3 为
+    // well-known 服务让位）。每进程独立 Sv39 根（E5 落地）；服务与 P2 的
+    // HPA 镜像由 QEMU loader / 内核复制装配，创建路径与 process_create
+    // 同一原语。
     proc::create_process(mmu::P1_HPA, image_len(&raw const p1_start, &raw const p1_end), mmu::P1_VBASE)
         .expect("P1 must be created");
     proc::create_process(mmu::PM_HPA, mmu::MEGAPAGE, mmu::PM_VBASE).expect("service-pm must be created");
+    proc::create_process(mmu::MM_HPA, mmu::MEGAPAGE, mmu::MM_VBASE).expect("service-mm must be created");
+    proc::create_process(mmu::IP_HPA, mmu::MEGAPAGE, mmu::IP_VBASE).expect("service-ipc-reg must be created");
     proc::create_process(mmu::P2_HPA, image_len(&raw const p2_start, &raw const p2_end), mmu::P2_VBASE)
         .expect("P2 must be created");
     putstr("[sos-kernel] per-process Sv39 roots (E5): P1 satp ");
     puthex(mmu::proc_satp(proc::SLOT_P1));
     putstr(", PM satp ");
     puthex(mmu::proc_satp(proc::SLOT_PM));
+    putstr(", MM satp ");
+    puthex(mmu::proc_satp(proc::SLOT_MM));
+    putstr(", IP satp ");
+    puthex(mmu::proc_satp(proc::SLOT_IP));
     putstr(", P2 satp ");
     puthex(mmu::proc_satp(proc::SLOT_P2));
     putstr(" — distinct roots, kernel region shared (VU cannot read satp: S-level CSR)\n");

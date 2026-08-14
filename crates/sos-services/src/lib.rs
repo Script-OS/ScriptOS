@@ -28,6 +28,39 @@ pub mod protocol {
     pub const CMD_DONE: u8 = 2;
 }
 
+/// service-mm 协议（Task D2，D34；P1 汇编客户端互指）。
+///
+/// - alloc：请求 payload[0]=1。回复 payload[0]=1、[4..8]=Error、
+///   [8..16]=块 VA u64 LE、[16..24]=块 HPA u64 LE（Success 时有效）。
+/// - free：请求 payload[0]=2、[4..12]=块 HPA u64 LE。回复 [4..8]=Error。
+/// - ping：请求 payload[0]=3（E6 排空填充：只记日志不回复）。
+pub mod mm_protocol {
+    pub const CMD_ALLOC: u8 = 1;
+    pub const CMD_FREE: u8 = 2;
+    /// E6 场景填充命令（服务只记日志不回复，避免回复淹没客户端队列）。
+    pub const CMD_PING: u8 = 3;
+    /// 区块映射到请求方进程的目标 VA（D34 场景固定）。
+    pub const BLOCK_VA: usize = 0x5000_0000;
+    /// perm R|W（bit0=R、bit1=W；无 X——数据区块）。
+    pub const PERM_RW: usize = 0x3;
+}
+
+/// service-ipc-reg 协议（Task D2，D34；P1 汇编客户端互指）。
+///
+/// - register：请求 payload[0]=1、[4..8]=名字 u32 LE（4 字节标签）、
+///   [8..12]=pid u32 LE。回复 [4..8]=Error。
+/// - lookup：请求 payload[0]=2、[4..8]=名字 u32 LE。
+///   回复 [4..8]=Error（未注册 = NotFound）、[8..16]=pid u64 LE（命中时）。
+/// - done：请求 payload[0]=3（客户端 D2 校验完成：服务打印 D2 OK 后
+///   process_exit，内核终局 SRST shutdown）。
+pub mod reg_protocol {
+    pub const CMD_REGISTER: u8 = 1;
+    pub const CMD_LOOKUP: u8 = 2;
+    pub const CMD_DONE: u8 = 3;
+    /// D2 场景注册的名字标签（"PM  " 的 u32 LE）。
+    pub const NAME_PM: u32 = 0x2020_4D50;
+}
+
 /// VU ecall 封装（编号/语义见 shared/ 契约；内核在 sepc+4 后恢复）。
 pub mod syscall {
     use core::arch::asm;
@@ -40,7 +73,8 @@ pub mod syscall {
             1 => Error::InvalidPid,
             2 => Error::QueueFull,
             3 => Error::NoFreeSlot,
-            _ => Error::InvalidArg,
+            4 => Error::InvalidArg,
+            _ => Error::NotFound,
         }
     }
 

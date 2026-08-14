@@ -16,3 +16,11 @@ path = "src/bin/service_pm.rs"
 [[bin]]
 name = "client-test"
 path = "src/bin/client_test.rs"
+
+[[bin]]
+name = "service-mm"
+path = "src/bin/service_mm.rs"
+
+[[bin]]
+name = "service-ipc-reg"
+path = "src/bin/service_ipc_reg.rs"

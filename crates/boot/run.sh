@@ -1,7 +1,7 @@
 #!/bin/sh
-# ScriptOS 启动链运行脚本（真实 QEMU 验证，Task A + B1 + B2 + C1 + C2 + D1）。
+# ScriptOS 启动链运行脚本（真实 QEMU 验证，Task A + B1 + B2 + C1 + C2 + D1 + D2）。
 #
-# 启动链（ARCHITECTURE.md D27/D28/D29/D30/D33）：
+# 启动链（ARCHITECTURE.md D27/D28/D29/D30/D33/D34）：
 #   QEMU BootROM → rustsbi-qemu（M 态 trap + SBI）→ boot（HS，链接 0x80200000）
 # boot 实测 hgatp 打印 HS 确认，交接 hivebase（Task B1/B2/C1）：B1 回归
 # （A 非法指令隔离终止、B 完整运行）→ B2 场景（C 越界遏制、destroy/reuse、
@@ -9,15 +9,20 @@
 # -device loader 装入 0x85000000）→ VS 定时器时间片轮转 → IPC/阻塞调度
 # （C1/C2 证据）→ D1 服务栈（service-pm/client-test 平铺镜像由 loader 装入
 # 固定 HPA，内核 process_create 映射 VA 0x40000000 → P1 真实 IPC 请求
-# 创建 P3 → P3 独立地址空间运行 → PM 退出终局）→ 内核 SRST shutdown。
+# 创建 P3 → P3 独立地址空间运行）→ D2 服务栈（service-mm/service-ipc-reg
+# 平铺镜像由 loader 装入 → P1 真实 IPC alloc/free/复用 + register/lookup/
+# NotFound + 阈值预扩容 + E6 回收重试）→ 内核 SRST shutdown。
 #
 # 用法：./run.sh（可从任意目录调用；需先分别构建 boot / sos-kernel /
-#   shared / sos-services）
+#   shared / sos-services；固件已锁定，勿重新构建）
 # 成功判定：QEMU 退出码为 0、日志含 "HS mode CONFIRMED"（Task A）、
 # "guest A = Dead, guest B = Done"（B1 回归）、"[hivebase] B2 OK:"（Task B2）、
 # "[sos-kernel] C1 done"（Task C1）、"[sos-kernel] C2 OK:"（Task C2）、
 # "[sos-kernel] IPC queue of P2 grew:"（D1 弹性扩容）、
-# "[sos-services] D1 OK:"（Task D1 服务栈）。
+# "[sos-services] D1 OK:"（Task D1 服务栈）、
+# "[sos-kernel] IPC queue of P2 pre-expanded:"（D2 阈值预扩容）、
+# "[sos-kernel] IPC pool reclaimed:"（D2 E6 归因）、
+# "[sos-services] D2 OK:"（Task D2 服务栈）。
 # 日志：完整 QEMU 输出写入 target/boot.log，结束时统一打印（保证失败路径也不丢日志）。
 set -u
 cd "$(dirname "$0")"
@@ -56,12 +61,14 @@ if [ -z "$ELF" ]; then
     exit 1
 fi
 
-# D1 服务镜像（平铺二进制，--oformat=binary；详见 sos-services/.cargo/config.toml）。
+# D1/D2 服务镜像（平铺二进制，--oformat=binary；详见 sos-services/.cargo/config.toml）。
 # 必须先构建 sos-kernel 与 sos-services（各自目录），再运行本脚本。
 KERNEL_IMG="../../target/riscv64gc-unknown-none-elf/release/sos-kernel"
 PM_IMG="../../target/riscv64gc-unknown-none-elf/release/service-pm"
 P3_IMG="../../target/riscv64gc-unknown-none-elf/release/client-test"
-for img in "$KERNEL_IMG" "$PM_IMG" "$P3_IMG"; do
+MM_IMG="../../target/riscv64gc-unknown-none-elf/release/service-mm"
+IP_IMG="../../target/riscv64gc-unknown-none-elf/release/service-ipc-reg"
+for img in "$KERNEL_IMG" "$PM_IMG" "$P3_IMG" "$MM_IMG" "$IP_IMG"; do
     if [ ! -f "$img" ]; then
         echo "错误: 未找到镜像 $img" >&2
         echo "请分别在 crates/sos-kernel 与 crates/sos-services 下构建（见上方 RUSTC 写法）" >&2
@@ -75,7 +82,7 @@ mkdir -p target
 echo "启动真实启动链: QEMU BootROM -> rustsbi-qemu(M) -> boot(HS)..."
 echo "固件: $FW"
 echo "内核: $ELF"
-echo "服务镜像: $PM_IMG (HPA 0x86C00000), $P3_IMG (HPA 0x86E00000)"
+echo "服务镜像: PM 0x86C00000, P3 0x86E00000, MM 0x85200000, IPC-REG 0x85400000"
 
 # 后台运行 QEMU，输出落盘。不用管道 tee 是为了保持 $! 即 QEMU 进程 pid，
 # 使兜底超时哨兵能精确终止 QEMU（管道会让 $! 变成 tee 的 pid）。
@@ -89,6 +96,8 @@ qemu-system-riscv64 \
     -device loader,file=../../target/riscv64gc-unknown-none-elf/release/sos-kernel,addr=0x85000000 \
     -device loader,file=../../target/riscv64gc-unknown-none-elf/release/service-pm,addr=0x86C00000 \
     -device loader,file=../../target/riscv64gc-unknown-none-elf/release/client-test,addr=0x86E00000 \
+    -device loader,file=../../target/riscv64gc-unknown-none-elf/release/service-mm,addr=0x85200000 \
+    -device loader,file=../../target/riscv64gc-unknown-none-elf/release/service-ipc-reg,addr=0x85400000 \
     > "$LOG" 2>&1 &
 QEMU_PID=$!
 
@@ -153,7 +162,25 @@ if ! grep -qF "[sos-services] D1 OK:" "$LOG"; then
     echo "完整日志: $LOG" >&2
     exit 1
 fi
+if ! grep -qF "[sos-kernel] IPC queue of P2 pre-expanded:" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 '[sos-kernel] IPC queue of P2 pre-expanded:'，Task D2（阈值预扩容）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "[sos-kernel] IPC pool reclaimed:" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 '[sos-kernel] IPC pool reclaimed:'，Task D2（E6 回收归因）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "[sos-services] D2 OK:" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 '[sos-services] D2 OK:'，Task D2（服务栈：MM/IPC 注册服务）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
 
 echo ""
-echo "OK: 真实启动链验证通过（rustsbi 引导 + HS 确认 + B1 隔离 + B2 quota/lifecycle + C1 定时器轮转 + C2 IPC 语义 + D1 服务栈（弹性扩容 + 真实 IPC 进程创建 + 独立地址空间）+ SBI shutdown，QEMU 退出码 0）"
+echo "OK: 真实启动链验证通过（rustsbi 引导 + HS 确认 + B1 隔离 + B2 quota/lifecycle + C1 定时器轮转 + C2 IPC 语义 + D1 服务栈（弹性扩容 + 真实 IPC 进程创建 + 独立地址空间）+ D2 服务栈（MM 区块 alloc/free/复用 + IPC-REG 注册/NotFound + 阈值预扩容 + E6 回收归因）+ SBI shutdown，QEMU 退出码 0）"
 exit 0

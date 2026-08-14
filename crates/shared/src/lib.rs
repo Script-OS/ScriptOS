@@ -71,6 +71,9 @@ pub enum Error {
     /// 参数非法：VA/HPA 未 2MiB 对齐、大小越界、perm 非法、HPA 越出
     /// 内核 guest 区域（process_create/map_block/unmap_block；Task D1 追加）。
     InvalidArg = 4,
+    /// 名字未注册（IPC 注册服务 lookup；Task D2 追加——最小可见性语义，
+    /// 服务层名字注册表经真实 IPC 查询，见 sos-services/src/bin/service_ipc_reg.rs）。
+    NotFound = 5,
 }
 
 /// IPC 消息：定长载荷 + sender/recver 标识（D31）。

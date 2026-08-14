@@ -120,6 +120,7 @@ pub unsafe fn ipc_send(sender: usize, recver_pid: usize, msg_ptr: usize) -> Erro
     }
     let magic = payload_magic(&msg);
     recv.queue.push(msg);
+    proc::pool_usage_inc(sender); // E6 归因：入队消息按 sender 计数
     putstr("[sos-kernel] IPC: send ");
     putstr(proc::name(sender));
     putstr(" -> ");
@@ -131,16 +132,37 @@ pub unsafe fn ipc_send(sender: usize, recver_pid: usize, msg_ptr: usize) -> Erro
     if recv.state == ProcState::Blocked {
         // 唤醒：回填消息到 recv 进程的 recv 缓冲区（其 a0 保存的指针）
         // + a0 = Success + 状态转 Running。回填经 recver 自己的根翻译
-        // （E5 独立地址空间，见 write_user_via）。
+        // （E5 独立地址空间，见 write_user_via）。直接投递的消息不占队列
+        // 余量（push→pop 净零），归因计数随之回退、不打印归因行。
         recv.state = ProcState::Running;
         let rbuf = recv.regs[10];
-        write_user_via(recver_pid, rbuf, &recv.queue.pop());
+        let delivered = recv.queue.pop();
+        proc::pool_usage_dec(delivered.sender as usize);
+        write_user_via(recver_pid, rbuf, &delivered);
         recv.regs[10] = Error::Success as usize;
         putstr("[sos-kernel] IPC: ");
         putstr(proc::name(recver_pid));
         putstr(" woken by message from ");
         putstr(proc::name(sender));
         putstr(" (Blocked -> Running, msg delivered)\n");
+    } else {
+        // D34 阈值预扩容（HongMeng「余量低于阈值预先扩容」）：入队后
+        // count ≥ cap/2、cap ≥ PRE_EXPAND_MIN_CAP（4 槽队列保留满时扩容链，
+        // D1 证据「grew: 4 -> 8」不回归）、未到池上限 → 翻倍并打印
+        // "pre-expanded"（与满时 "grew" 区分）。池余量不足 → 跳过并打印
+        // 诊断（不吞没）。
+        if recv.queue.cap >= proc::PRE_EXPAND_MIN_CAP
+            && recv.queue.count >= recv.queue.cap / 2
+            && recv.queue.cap < proc::MAX_QUEUE_CAP
+        {
+            if proc::pool_free_total() >= recv.queue.cap {
+                recv.queue.try_pre_grow(proc::name(recver_pid));
+            } else {
+                putstr("[sos-kernel] IPC queue of ");
+                putstr(proc::name(recver_pid));
+                putstr(" pre-expand skipped (pool exhausted)\n");
+            }
+        }
     }
     Error::Success
 }
@@ -157,6 +179,16 @@ pub unsafe fn ipc_recv(cur: usize, msg_ptr: usize) -> RecvOutcome {
         return RecvOutcome::Blocked;
     }
     let msg = ctx.queue.pop();
+    // E6 归因（D34）：排空路径每回收一条消息打印归因行——该槽被接收方
+    // 释放复用，消耗归因于初始发送者（调用链开销归因语义）。
+    proc::pool_usage_dec(msg.sender as usize);
+    putstr("[sos-kernel] IPC pool reclaimed: slots freed for ");
+    putstr(proc::name(cur));
+    putstr(" (attributed to sender ");
+    putstr(proc::name(msg.sender as usize));
+    putstr(", usage ");
+    putstr(crate::console::putdec_str(proc::pool_usage(msg.sender as usize)));
+    putstr(")\n");
     putstr("[sos-kernel] IPC: ");
     putstr(proc::name(cur));
     putstr(" recv <- message from ");

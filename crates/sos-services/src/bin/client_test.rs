@@ -6,7 +6,9 @@
 //! 互异；VU 无法读 satp——S 级 CSR 会触发 illegal-instruction）。
 //!
 //! 行为：打印标识 → 发一条消息给 P1（payload 魔数 0xD1D1D1D1）→
-//! spin+yield 循环跨几片 → process_exit（槽释放、根销毁、队列槽归还池）。
+//! spin+yield 循环跨几片 → 发 bye（魔数 0xE6D3B7E5；D2 场景用——P1 以
+//! 它为「P3 即将退出」信号，保证本进程 4 个池槽归还后 P1 才发起 D2
+//! 预扩容，池余量确定）→ process_exit（槽释放、根销毁、队列槽归还池）。
 
 #![no_std]
 #![no_main]
@@ -24,6 +26,8 @@ use sos_services::syscall;
 const P1_PID: usize = 0;
 /// 发给 P1 的消息魔数（P1 侧 lwu 校验，p1.S 互指）。
 const MAGIC_HELLO: u32 = 0xD1D1_D1D1;
+/// bye 魔数（D2：P3 退出信号，P1 侧 lwu 校验，p1.S 互指）。
+const MAGIC_BYE: u32 = 0xE6D3_B7E5;
 
 /// 服务入口（entry.S 清 bss 后调用；不返回）。
 #[no_mangle]
@@ -45,6 +49,14 @@ pub extern "C" fn rust_main() -> ! {
         spin(5_000_000);
         syscall::yield_now();
     }
+    // D2：bye（退出信号，见模块头注释）——send 后立即 exit，P1 收到 bye
+    // 时本进程已把 4 个池槽归还（单核顺序保证）。
+    let mut bye = Message::new();
+    bye.payload[0..4].copy_from_slice(&MAGIC_BYE.to_le_bytes());
+    let bye_err = syscall::ipc_send(P1_PID, &bye);
+    putstr("[sos-services] client-test: bye sent to P1, err ");
+    putdec(bye_err as usize);
+    putstr("\n");
     putstr("[sos-services] client-test: yield loop done, calling process_exit\n");
     syscall::process_exit();
 }

@@ -23,9 +23,16 @@ use crate::console::{putdec, puthex, putstr};
 pub const IPC_QUEUE_INIT_CAP: usize = 4;
 /// 每进程队列容量上限（翻倍链 4→8→16→32）。
 pub const MAX_QUEUE_CAP: usize = 32;
-/// 内核 IPC 池总量（条）：8 进程 × 初始 4 = 32 基准；单进程翻倍链
-/// 4→8→16→32 亦恰为 32。池耗尽 → QueueFull（E6 回收重试归 D2）。
-pub const IPC_POOL_TOTAL: usize = 32;
+/// 阈值预扩容的最小容量（D34）：4 槽队列（初始容量）保留满时扩容链
+/// （D1 证据「grew: 4 -> 8」不回归）；容量 ≥ 8 的队列启用阈值预扩容
+/// （入队后 count ≥ cap/2 → 翻倍，日志 "pre-expanded"）。D34「余量低于
+/// 阈值预先扩容」（HongMeng）在 4 槽粒度上无意义，故以 8 槽为阈值起点。
+pub const PRE_EXPAND_MIN_CAP: usize = 8;
+/// 内核 IPC 池总量（条）。D2 场景峰值（D34）：boot 5 进程 × 4 = 20、
+/// P2 扩容链 +12（4→8→16）、P3 创建 +4、D2 预扩容 P2 16→32 +16 ——
+/// 峰值恰为 44（P3/PM 在 D2 阶段前已退出，其 8 槽归还后腾出预扩容余量）。
+/// 池耗尽 → QueueFull（E6 的回收重试与归因是 D2 的验证面）。
+pub const IPC_POOL_TOTAL: usize = 44;
 
 /// 进程运行状态（调度语义：Blocked 不参与时间片轮转；Exited 为空闲槽）。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -37,15 +44,18 @@ pub enum ProcState {
     Exited = 2,
 }
 
-/// 槽位命名（well-known，D33：pid 1 = 进程管理服务；P1/P2 为 Task C 遗留
-/// 测试进程，D1 起迁至 slot 0/2 —— 证据行文字「P1/P2」不回归）。
-pub const PROC_NAMES: [&str; MAX_PROCS] = ["P1", "PM", "P2", "P3", "P4", "P5", "P6", "P7"];
+/// 槽位命名（well-known，D33/D34：pid 1=进程管理、2=Memory Manager、
+/// 3=IPC 注册服务；P1/P2/P3 为测试进程——D2 起 P2/P3 迁至 slot 4/5 为
+/// well-known 2/3 让位，证据行文字「P1/P2/P3」不回归）。
+pub const PROC_NAMES: [&str; MAX_PROCS] = ["P1", "PM", "MM", "IP", "P2", "P3", "P6", "P7"];
 
-/// well-known 槽（D33 pid 1 = 进程管理服务）。
+/// well-known 槽（D33 pid 1 = 进程管理；D34 pid 2 = MM、pid 3 = IPC 注册）。
 pub const SLOT_P1: usize = 0;
 pub const SLOT_PM: usize = 1;
-pub const SLOT_P2: usize = 2;
-pub const SLOT_P3: usize = 3;
+pub const SLOT_MM: usize = 2;
+pub const SLOT_IP: usize = 3;
+pub const SLOT_P2: usize = 4;
+pub const SLOT_P3: usize = 5;
 
 /// 每进程消息队列（弹性，环形）：槽内元素是内核 IPC 池的下标，
 /// 消息数据本体在池中（扩容只搬 8 字节下标，不搬 40 字节消息）。
@@ -98,12 +108,10 @@ impl MessageQueue {
         unsafe { (&*IPC_POOL.0.get())[slot] }
     }
 
-    /// 弹性扩容（D33）：占满时调用。从内核池再分配 self.cap 个槽（翻倍），
-    /// 并把现有 count 条下标重整到 slots[0..count]（消息数据不动）。
-    /// 池余量不足 → 返回 None（调用方按 QueueFull 语义返回）。
-    /// 注意：消息队列的内核池槽位消耗归因于接收方进程（E6 归因语义的
-    /// 前置事实；回收重试归 D2）。
-    pub fn try_grow(&mut self, proc_name: &str) -> Option<usize> {
+    /// 扩容实现（翻倍）：从内核池再分配 self.cap 个槽，并把现有 count 条
+    /// 下标重整到 slots[0..count]（消息数据不动）。池余量不足 → None。
+    /// 返回 (旧容量, 新容量)；日志由 try_grow / try_pre_grow 按触发语义打印。
+    fn grow_impl(&mut self) -> Option<(usize, usize)> {
         let new_cap = self.cap * 2;
         if new_cap > MAX_QUEUE_CAP {
             return None;
@@ -125,13 +133,33 @@ impl MessageQueue {
             self.slots[cap + i] = newslots[i];
         }
         self.cap = new_cap;
+        Some((cap, new_cap))
+    }
+
+    /// 满时扩容（D1 语义，D33）：队列占满时调用，日志 "(elastic pool)"。
+    pub fn try_grow(&mut self, proc_name: &str) -> Option<usize> {
+        let (old_cap, new_cap) = self.grow_impl()?;
         putstr("[sos-kernel] IPC queue of ");
         putstr(proc_name);
         putstr(" grew: ");
-        putdec(cap);
+        putdec(old_cap);
         putstr(" -> ");
         putdec(new_cap);
         putstr(" (elastic pool)\n");
+        Some(new_cap)
+    }
+
+    /// 阈值预扩容（D2 语义，D34）：入队后 count ≥ cap/2 且 cap ≥
+    /// PRE_EXPAND_MIN_CAP 时调用，日志 "(threshold)"，与满时扩容日志区分。
+    pub fn try_pre_grow(&mut self, proc_name: &str) -> Option<usize> {
+        let (old_cap, new_cap) = self.grow_impl()?;
+        putstr("[sos-kernel] IPC queue of ");
+        putstr(proc_name);
+        putstr(" pre-expanded: ");
+        putdec(old_cap);
+        putstr(" -> ");
+        putdec(new_cap);
+        putstr(" (threshold)\n");
         Some(new_cap)
     }
 }
@@ -193,6 +221,41 @@ fn pool_free_queue(q: &MessageQueue) {
 pub fn pool_free_total() -> usize {
     // SAFETY：单 hart 顺序执行。
     unsafe { (&*POOL_USED.0.get()).iter().filter(|u| !**u).count() }
+}
+
+/// E6 归因统计（D34）：每进程作为 **sender** 当前占用的池槽数
+/// （= 系统中排队中的、sender 为该进程的消息数；直接投递 push→pop
+/// 净零）。消息入队 +1、出队 -1；归因行由 ipc_recv 排空路径打印。
+struct PoolUsage(UnsafeCell<[usize; MAX_PROCS]>);
+/// SAFETY：同 IpcPool —— 非 pub、单 hart 顺序执行。
+unsafe impl Sync for PoolUsage {}
+
+static IPC_POOL_USAGE: PoolUsage = PoolUsage(UnsafeCell::new([0; MAX_PROCS]));
+
+/// 进程 pid 作为 sender 的当前池消耗。
+pub fn pool_usage(pid: usize) -> usize {
+    // SAFETY：单 hart 顺序执行。
+    unsafe { (&*IPC_POOL_USAGE.0.get())[pid] }
+}
+
+/// 归因 +1（消息入队）。
+pub fn pool_usage_inc(pid: usize) {
+    // SAFETY：单 hart 顺序执行。
+    unsafe {
+        (&mut *IPC_POOL_USAGE.0.get())[pid] += 1;
+    }
+}
+
+/// 归因 -1（消息出队/投递）。
+pub fn pool_usage_dec(pid: usize) {
+    // SAFETY：单 hart 顺序执行；调用方保证计数不越界（与入队一一对应）。
+    unsafe {
+        let u = &mut (&mut *IPC_POOL_USAGE.0.get())[pid];
+        debug_assert!(*u > 0);
+        if *u > 0 {
+            *u -= 1;
+        }
+    }
 }
 
 /// 进程上下文（含 satp：D1 起每进程独立 Sv39 根，值互异）。

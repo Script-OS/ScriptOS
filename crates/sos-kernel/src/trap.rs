@@ -10,10 +10,10 @@
 //!   a1=新 pid）｜6 map_block（a0=pid、a1=VA、a2=HPA、a3=perm）｜
 //!   7 unmap_block（a0=pid、a1=VA）｜8 process_exit（无参，退出当前进程）。
 //!
-//! D1 场景编排（与 C1/C2 的片计数证据行同风格）：C2 OK 行提前到片 6 打印
-//! （原片 10）——D1 终局（service-pm 退出）可能在片 10 之前到达，shutdown
-//! 改由 D1 终局驱动（PM 已退出 + P3 已退出 + 片 ≥ 6），保证 C1/C2 证据行
-//! 先于关机出现。
+//! D1/D2 场景编排（与 C1/C2 的片计数证据行同风格）：C2 OK 行提前到片 6 打印
+//! （原片 10）——D1/D2 终局（service-ipc-reg 退出）可能在片 10 之前到达，
+//! shutdown 由 D2 终局驱动（PM 已退出 + IPC 注册服务已退出 + P3 已退出 +
+//! 片 ≥ 6），保证 C1/C2/D1 证据行先于关机出现。
 //!
 //! 内核故障可见（Invariant 5）：本 handler 未处理的 trap → 打印诊断并停机
 //! （QEMU 挂起 → run.sh 兜底超时，失败可观察）。
@@ -39,8 +39,8 @@ const INTR_BIT: usize = 1 << (usize::BITS - 1);
 const TIME_SLICE: usize = 500_000;
 /// C1 证据节点：第 6 片打印 C1 done 行（不 shutdown，C2 继续）。
 const TOTAL_SLICES_C1: usize = 6;
-/// C2 证据节点：第 6 片打印 C2 OK 行（原片 10；D1 把 shutdown 移到终局——
-/// service-pm 退出 + P3 退出 + 片 ≥ 6，见模块头注释）。
+/// C2 证据节点：第 6 片打印 C2 OK 行（原片 10；D1 把 shutdown 移到终局，
+/// D2 沿用——终局由服务退出信号驱动，见模块头注释）。
 const TOTAL_SLICES_C2: usize = 6;
 
 /// 片计数与当前进程下标（place 访问、不取引用；单 hart 顺序执行）。
@@ -48,9 +48,12 @@ static mut SLICE_COUNT: usize = 0;
 static mut CURRENT: usize = 0;
 static mut C1_DONE_PRINTED: bool = false;
 static mut C2_DONE_PRINTED: bool = false;
-/// D1 终局标志：service-pm（well-known pid 1）已退出（D1 场景编排；
+/// D1 证据标志：service-pm（well-known pid 1）已退出（D1 场景编排；
 /// 与 C1/C2 的片计数证据行同属验证编排，非内核常驻策略）。
 static mut D1_PM_EXITED: bool = false;
+/// D2 终局标志：service-ipc-reg（well-known pid 3）已退出（打印 D2 OK 后
+/// process_exit）——D2 场景编排的终局信号（同上，非内核常驻策略）。
+static mut D2_IP_EXITED: bool = false;
 
 fn slice_count() -> usize {
     unsafe { SLICE_COUNT }
@@ -103,12 +106,14 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
                 unsafe { C2_DONE_PRINTED = true };
                 putstr("[sos-kernel] C2 OK: IPC roundtrip + blocking recv + QueueFull/InvalidPid semantics verified\n");
             }
-            // D1 终局：PM 已退出 && P3 已退出 && C1/C2 证据行已打印 → 关机
-            if unsafe { D1_PM_EXITED }
+            // D2 终局（D34）：PM 已退出（D1 证据完成）&& IPC 注册服务已
+            // 退出（D2 OK 已打印）&& P3 已退出 && C1/C2 证据行已打印 → 关机。
+            // D1 起关机改由终局驱动（不再按片数），D2 沿用同一编排风格。
+            if unsafe { D1_PM_EXITED && D2_IP_EXITED }
                 && !proc::is_alive(proc::SLOT_P3)
                 && slice >= TOTAL_SLICES_C2
             {
-                putstr("[sos-kernel] D1 terminal: service-pm + client-test exited, all D1 evidence collected\n");
+                putstr("[sos-kernel] D2 terminal: service-pm + client-test + service-ipc-reg exited, all D1/D2 evidence collected\n");
                 putstr("[sos-kernel] requesting SBI SRST shutdown via HS\n");
                 ecall_shutdown();
                 halt(); // 防御：shutdown 正常不返回
@@ -254,12 +259,19 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
                 SYSCALL_PROCESS_EXIT => {
                     // 退出当前进程：槽释放 + 根销毁 + 队列槽归还池，然后切走。
                     let was_pm = cur == proc::SLOT_PM;
+                    let was_ip = cur == proc::SLOT_IP;
                     proc::exit_process(cur);
                     if was_pm {
                         // D1 场景编排：well-known pid 1（进程管理服务）退出 =
-                        // 服务调用链完成的终局信号（详见模块头注释）。
+                        // D1 证据完成信号（D2 阶段继续，不再关机）。
                         unsafe { D1_PM_EXITED = true };
-                        putstr("[sos-kernel] D1 phase: service-pm exited (well-known pid 1), waiting for client-test exit + C1/C2 evidence lines\n");
+                        putstr("[sos-kernel] D1 phase: service-pm exited (well-known pid 1), D1 evidence complete — continuing to D2 phase\n");
+                    }
+                    if was_ip {
+                        // D2 场景编排：well-known pid 3（IPC 注册服务）在打印
+                        // D2 OK 后退出 = D2 证据完成信号（终局见 timer tick）。
+                        unsafe { D2_IP_EXITED = true };
+                        putstr("[sos-kernel] D2 phase: service-ipc-reg exited (well-known pid 3), D2 evidence complete\n");
                     }
                     match proc::next_running(cur) {
                         Some(next) => {
