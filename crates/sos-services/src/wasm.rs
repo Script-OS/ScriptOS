@@ -1,0 +1,1306 @@
+//! wasm MVP 解释器子集（Task I，D46）——service-exec 的执行核心。
+//!
+//! 支持子集（D46 授权面）：二进制模块解析（magic/version/type/import/
+//! function/memory/export/code/data 段，最小校验 + 结构化错误）+ i32/i64
+//! 栈机（算术/比较/clz/ctz/popcnt/移位/旋转）+ i32/i64 线性内存 load/store
+//! + 控制流（block/loop/br/br_if/call）+ **import 调用**（经宿主闭包桥接
+//! 真实 syscall = libos 雏形，见 service_exec.rs 的 import_call 闭包）。
+//!
+//! 明确不支持（MVP 子集外，Deferred Concerns 已登记）：if/else/br_table/
+//! call_indirect、f32/f64、table/global 段语义、memory.grow、多内存、
+//! start 段执行、非 func import。**无类型验证器**（模块受信任/已知；
+//! 验证器与完整特性属 Deferred 升级路径）。任何结构/执行错误返回
+//! [`Error`]，由 service-exec 打印诊断并走 pm 退出协议（不静默）。
+//!
+//! 实现形态约束（D46）：零依赖、no_std、无堆分配——解析结果与执行状态全部
+//! 落在调用方提供的栈/缓冲上（service-exec 把值栈与线性内存放在 MM 可写
+//! 区块，本模块只经切片访问）。单 hart 顺序执行，无并发路径。
+
+/// 表容量上限（POC 规模；超限 = TooComplex 结构化拒绝）。
+pub const MAX_TYPES: usize = 8;
+pub const MAX_IMPORTS: usize = 8;
+pub const MAX_FUNCS: usize = 8;
+pub const MAX_EXPORTS: usize = 8;
+pub const MAX_DATA: usize = 4;
+pub const MAX_LOCALS: usize = 16;
+/// 调用深度上限。
+const FRAME_DEPTH: usize = 16;
+/// 控制栈深度上限（block/loop/函数级标签）。
+const CTRL_DEPTH: usize = 16;
+
+/// 解释器结构化错误（模块解析失败/非法指令/栈溢出 → 诊断 + 进程退出协议）。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Error {
+    /// magic 错误（读到的 u32；期望 0x0061736D）。
+    BadMagic(u32),
+    /// 版本错误（期望 1）。
+    BadVersion(u32),
+    /// 段结构非法（越界 / LEB 非法 / 名字超限 / 数据 offset expr 非 const）。
+    Malformed,
+    /// 超出固定表容量（MAX_* 上限，POC 子集边界）。
+    TooComplex,
+    /// 合法 wasm 但超出 MVP 子集（if/else/br_table/call_indirect 等）。
+    UnsupportedOpcode(u8, usize),
+    /// import 类型非 func（table/memory/global import 不支持）。
+    UnsupportedImport(u8),
+    /// 未知 opcode 字节。
+    UnknownOpcode(u8, usize),
+    /// 值栈下溢。
+    StackUnderflow,
+    /// 值栈上溢（超调用方提供的槽数）。
+    StackOverflow,
+    /// 调用深度超限。
+    CallDepth,
+    /// call 函数索引非法。
+    BadCall(usize),
+    /// br 标签深度非法。
+    BadLabel(usize),
+    /// local 索引越界。
+    BadLocal(usize),
+    /// 线性内存越界（有效地址）。
+    MemOob(usize),
+    /// 陷阱（unreachable / 除零）。
+    Trap,
+    /// 无 func 导出入口。
+    NoEntryPoint,
+}
+
+impl Error {
+    /// 诊断描述（执行器日志用；结构化错误不静默）。返回（名字, 参数0, 参数1）。
+    pub fn describe(&self) -> (&'static str, usize, usize) {
+        match *self {
+            Error::BadMagic(v) => ("BadMagic", v as usize, 0),
+            Error::BadVersion(v) => ("BadVersion", v as usize, 0),
+            Error::Malformed => ("Malformed", 0, 0),
+            Error::TooComplex => ("TooComplex", 0, 0),
+            Error::UnsupportedOpcode(op, pc) => ("UnsupportedOpcode", op as usize, pc),
+            Error::UnsupportedImport(k) => ("UnsupportedImport", k as usize, 0),
+            Error::UnknownOpcode(op, pc) => ("UnknownOpcode", op as usize, pc),
+            Error::StackUnderflow => ("StackUnderflow", 0, 0),
+            Error::StackOverflow => ("StackOverflow", 0, 0),
+            Error::CallDepth => ("CallDepth", 0, 0),
+            Error::BadCall(i) => ("BadCall", i, 0),
+            Error::BadLabel(d) => ("BadLabel", d, 0),
+            Error::BadLocal(i) => ("BadLocal", i, 0),
+            Error::MemOob(a) => ("MemOob", a, 0),
+            Error::Trap => ("Trap", 0, 0),
+            Error::NoEntryPoint => ("NoEntryPoint", 0, 0),
+        }
+    }
+}
+
+/// 函数类型（参数/结果类型字节：0x7F=i32、0x7E=i64）。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct FuncType {
+    pub params: [u8; 4],
+    pub n_params: usize,
+    pub results: [u8; 2],
+    pub n_results: usize,
+}
+
+/// import 条目（MVP 仅 func import）。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Import {
+    pub module: [u8; 16],
+    pub module_len: usize,
+    pub field: [u8; 16],
+    pub field_len: usize,
+    pub kind: u8,
+    pub type_idx: usize,
+}
+
+/// 导出条目。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Export {
+    pub name: [u8; 16],
+    pub name_len: usize,
+    pub kind: u8,
+    pub idx: usize,
+}
+
+/// 定义函数的代码体（locals 类型表 + 指令区间，指令在模块缓冲内）。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct CodeBody {
+    pub locals: [u8; MAX_LOCALS],
+    pub n_locals: usize,
+    pub body_off: usize,
+    pub body_len: usize,
+}
+
+/// 数据段（地址 = offset expr 的 i32.const 结果；字节仍在模块缓冲内）。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct DataSeg {
+    pub addr: u32,
+    pub off: usize,
+    pub len: usize,
+}
+
+/// 解析产物（全部固定数组，落在调用方栈上）。
+#[derive(Debug, PartialEq)]
+pub struct Module {
+    pub types: [FuncType; MAX_TYPES],
+    pub n_types: usize,
+    pub imports: [Import; MAX_IMPORTS],
+    pub n_imports: usize,
+    /// 全部函数（import 在前、定义在后）的 type idx。
+    pub func_types: [usize; MAX_FUNCS],
+    pub n_funcs: usize,
+    pub code: [CodeBody; MAX_FUNCS],
+    pub n_code: usize,
+    pub exports: [Export; MAX_EXPORTS],
+    pub n_exports: usize,
+    pub mem_pages_min: u32,
+    pub data: [DataSeg; MAX_DATA],
+    pub n_data: usize,
+}
+
+impl Module {
+    pub fn new() -> Self {
+        Module {
+            types: [FuncType { params: [0; 4], n_params: 0, results: [0; 2], n_results: 0 }; MAX_TYPES],
+            n_types: 0,
+            imports: [Import { module: [0; 16], module_len: 0, field: [0; 16], field_len: 0, kind: 0, type_idx: 0 }; MAX_IMPORTS],
+            n_imports: 0,
+            func_types: [0; MAX_FUNCS],
+            n_funcs: 0,
+            code: [CodeBody { locals: [0; MAX_LOCALS], n_locals: 0, body_off: 0, body_len: 0 }; MAX_FUNCS],
+            n_code: 0,
+            exports: [Export { name: [0; 16], name_len: 0, kind: 0, idx: 0 }; MAX_EXPORTS],
+            n_exports: 0,
+            mem_pages_min: 0,
+            data: [DataSeg { addr: 0, off: 0, len: 0 }; MAX_DATA],
+            n_data: 0,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 底层读取 helper（LEB128 有界解码；越界 = Malformed）
+// ---------------------------------------------------------------------------
+
+fn rd_u8(buf: &[u8], pos: &mut usize) -> Result<u8, Error> {
+    let b = *buf.get(*pos).ok_or(Error::Malformed)?;
+    *pos += 1;
+    Ok(b)
+}
+
+fn rd_u32(buf: &[u8], pos: &mut usize) -> Result<u32, Error> {
+    let mut v: u32 = 0;
+    let mut shift = 0u32;
+    loop {
+        let b = rd_u8(buf, pos)?;
+        v |= ((b & 0x7F) as u32) << shift;
+        if b & 0x80 == 0 {
+            return Ok(v);
+        }
+        shift += 7;
+        if shift >= 35 {
+            return Err(Error::Malformed);
+        }
+    }
+}
+
+fn rd_i32(buf: &[u8], pos: &mut usize) -> Result<i32, Error> {
+    let mut v: u32 = 0;
+    let mut shift = 0u32;
+    let mut b: u8;
+    loop {
+        b = rd_u8(buf, pos)?;
+        v |= ((b & 0x7F) as u32) << shift;
+        if b & 0x80 == 0 {
+            break;
+        }
+        shift += 7;
+        if shift >= 35 {
+            return Err(Error::Malformed);
+        }
+    }
+    if shift < 32 && (b & 0x40) != 0 {
+        v |= !0u32 << shift;
+    }
+    Ok(v as i32)
+}
+
+fn rd_i64(buf: &[u8], pos: &mut usize) -> Result<i64, Error> {
+    let mut v: u64 = 0;
+    let mut shift = 0u64;
+    let mut b: u8;
+    loop {
+        b = rd_u8(buf, pos)?;
+        v |= ((b & 0x7F) as u64) << shift;
+        if b & 0x80 == 0 {
+            break;
+        }
+        shift += 7;
+        if shift >= 70 {
+            return Err(Error::Malformed);
+        }
+    }
+    if shift < 64 && (b & 0x40) != 0 {
+        v |= !0u64 << shift;
+    }
+    Ok(v as i64)
+}
+
+/// 段级 Reader（受 end 约束；内部经子切片调用 rd_* 保证不越段读取）。
+struct Reader<'a> {
+    buf: &'a [u8],
+    pos: usize,
+    end: usize,
+}
+
+impl<'a> Reader<'a> {
+    fn u8(&mut self) -> Result<u8, Error> {
+        if self.pos >= self.end {
+            return Err(Error::Malformed);
+        }
+        let b = self.buf[self.pos];
+        self.pos += 1;
+        Ok(b)
+    }
+    fn u32_leb(&mut self) -> Result<u32, Error> {
+        let bounded = &self.buf[..self.end];
+        let v = rd_u32(bounded, &mut self.pos)?;
+        Ok(v)
+    }
+    fn i32_leb(&mut self) -> Result<i32, Error> {
+        let bounded = &self.buf[..self.end];
+        let v = rd_i32(bounded, &mut self.pos)?;
+        Ok(v)
+    }
+    fn name(&mut self, out: &mut [u8]) -> Result<usize, Error> {
+        let len = self.u32_leb()? as usize;
+        if len > out.len() || self.pos + len > self.end {
+            return Err(Error::Malformed);
+        }
+        out[..len].copy_from_slice(&self.buf[self.pos..self.pos + len]);
+        self.pos += len;
+        Ok(len)
+    }
+    fn skip(&mut self, n: usize) -> Result<(), Error> {
+        if self.pos + n > self.end {
+            return Err(Error::Malformed);
+        }
+        self.pos += n;
+        Ok(())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 模块解析（最小校验 + 结构化错误；段 id 未知/custom 的处理见 parse）
+// ---------------------------------------------------------------------------
+
+pub fn parse(buf: &[u8]) -> Result<Module, Error> {
+    let mut m = Module::new();
+    if buf.len() < 8 {
+        return Err(Error::Malformed);
+    }
+    let magic = u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]);
+    if magic != 0x6D73_6100 {
+        return Err(Error::BadMagic(magic));
+    }
+    let ver = u32::from_le_bytes([buf[4], buf[5], buf[6], buf[7]]);
+    if ver != 1 {
+        return Err(Error::BadVersion(ver));
+    }
+    let mut pos = 8usize;
+    while pos < buf.len() {
+        // 顶层 reader（段头在 buf 上直接读）
+        if buf[pos] == 0 {
+            // custom 段（标准允许；MVP 跳过）
+            let mut r = Reader { buf, pos: pos + 1, end: buf.len() };
+            let size = r.u32_leb()? as usize;
+            r.skip(size)?;
+            pos = r.pos;
+            continue;
+        }
+        let mut head = Reader { buf, pos, end: buf.len() };
+        let id = head.u8()?;
+        let size = head.u32_leb()? as usize;
+        let sec_end = head.pos.checked_add(size).filter(|e| *e <= buf.len()).ok_or(Error::Malformed)?;
+        let mut sec = Reader { buf, pos: head.pos, end: sec_end };
+        match id {
+            1 => {
+                parse_types(&mut m, &mut sec)?;
+                require_end(&sec)?;
+            }
+            2 => {
+                parse_imports(&mut m, &mut sec)?;
+                require_end(&sec)?;
+            }
+            3 => {
+                parse_functions(&mut m, &mut sec)?;
+                require_end(&sec)?;
+            }
+            4 | 6 | 8 | 9 => {
+                // table/global/start/element：MVP 子集不支持，整段跳过
+                // （子集边界 = 支持面内模块不使用；出现即视为「可解析但不
+                // 执行」——start 段不执行，与 D46 子集声明一致）。
+            }
+            5 => {
+                parse_memory(&mut m, &mut sec)?;
+                require_end(&sec)?;
+            }
+            7 => {
+                parse_exports(&mut m, &mut sec)?;
+                require_end(&sec)?;
+            }
+            10 => {
+                parse_code(&mut m, &mut sec)?;
+                require_end(&sec)?;
+            }
+            11 => {
+                parse_data(&mut m, &mut sec)?;
+                require_end(&sec)?;
+            }
+            _ => return Err(Error::Malformed),
+        }
+        pos = sec_end;
+    }
+    // 交叉校验：function 段数量 == code 段数量；type idx 全部合法
+    if m.n_funcs != m.n_imports + m.n_code {
+        return Err(Error::Malformed);
+    }
+    for i in 0..m.n_funcs {
+        if m.func_types[i] >= m.n_types {
+            return Err(Error::Malformed);
+        }
+    }
+    Ok(m)
+}
+
+/// 段解析必须完整消费（残留字节 = 结构非法）。
+fn require_end(r: &Reader) -> Result<(), Error> {
+    if r.pos != r.end {
+        return Err(Error::Malformed);
+    }
+    Ok(())
+}
+
+fn parse_types(m: &mut Module, r: &mut Reader) -> Result<(), Error> {
+    let count = r.u32_leb()? as usize;
+    if count > MAX_TYPES || m.n_types + count > MAX_TYPES {
+        return Err(Error::TooComplex);
+    }
+    for _ in 0..count {
+        if r.u8()? != 0x60 {
+            return Err(Error::Malformed);
+        }
+        let np = r.u32_leb()? as usize;
+        if np > 4 {
+            return Err(Error::TooComplex);
+        }
+        let mut ft = FuncType { params: [0; 4], n_params: np, results: [0; 2], n_results: 0 };
+        for i in 0..np {
+            let t = r.u8()?;
+            if t != 0x7F && t != 0x7E {
+                return Err(Error::Malformed);
+            }
+            ft.params[i] = t;
+        }
+        let nr = r.u32_leb()? as usize;
+        if nr > 2 {
+            return Err(Error::TooComplex);
+        }
+        for i in 0..nr {
+            let t = r.u8()?;
+            if t != 0x7F && t != 0x7E {
+                return Err(Error::Malformed);
+            }
+            ft.results[i] = t;
+        }
+        ft.n_results = nr;
+        m.types[m.n_types] = ft;
+        m.n_types += 1;
+    }
+    Ok(())
+}
+
+fn parse_imports(m: &mut Module, r: &mut Reader) -> Result<(), Error> {
+    let count = r.u32_leb()? as usize;
+    if count > MAX_IMPORTS {
+        return Err(Error::TooComplex);
+    }
+    for _ in 0..count {
+        let mut imp = Import { module: [0; 16], module_len: 0, field: [0; 16], field_len: 0, kind: 0, type_idx: 0 };
+        imp.module_len = r.name(&mut imp.module)?;
+        imp.field_len = r.name(&mut imp.field)?;
+        imp.kind = r.u8()?;
+        match imp.kind {
+            0 => {
+                imp.type_idx = r.u32_leb()? as usize;
+                m.func_types[m.n_funcs] = imp.type_idx;
+                m.n_funcs += 1;
+            }
+            other => return Err(Error::UnsupportedImport(other)),
+        }
+        m.imports[m.n_imports] = imp;
+        m.n_imports += 1;
+    }
+    Ok(())
+}
+
+fn parse_functions(m: &mut Module, r: &mut Reader) -> Result<(), Error> {
+    let count = r.u32_leb()? as usize;
+    if m.n_funcs + count > MAX_FUNCS {
+        return Err(Error::TooComplex);
+    }
+    for _ in 0..count {
+        let t = r.u32_leb()? as usize;
+        m.func_types[m.n_funcs] = t;
+        m.n_funcs += 1;
+    }
+    Ok(())
+}
+
+fn parse_memory(m: &mut Module, r: &mut Reader) -> Result<(), Error> {
+    let count = r.u32_leb()? as usize;
+    if count > 1 {
+        return Err(Error::TooComplex);
+    }
+    if count == 1 {
+        let flags = r.u8()?;
+        if flags & !1 != 0 {
+            return Err(Error::Malformed);
+        }
+        m.mem_pages_min = r.u32_leb()?;
+        if flags & 1 != 0 {
+            let _max = r.u32_leb()?;
+        }
+    }
+    Ok(())
+}
+
+fn parse_exports(m: &mut Module, r: &mut Reader) -> Result<(), Error> {
+    let count = r.u32_leb()? as usize;
+    if m.n_exports + count > MAX_EXPORTS {
+        return Err(Error::TooComplex);
+    }
+    for _ in 0..count {
+        let mut e = Export { name: [0; 16], name_len: 0, kind: 0, idx: 0 };
+        e.name_len = r.name(&mut e.name)?;
+        e.kind = r.u8()?;
+        e.idx = r.u32_leb()? as usize;
+        m.exports[m.n_exports] = e;
+        m.n_exports += 1;
+    }
+    Ok(())
+}
+
+fn parse_code(m: &mut Module, r: &mut Reader) -> Result<(), Error> {
+    let count = r.u32_leb()? as usize;
+    if m.n_code + count > MAX_FUNCS {
+        return Err(Error::TooComplex);
+    }
+    for _ in 0..count {
+        let body_size = r.u32_leb()? as usize;
+        let body_end = r.pos.checked_add(body_size).filter(|e| *e <= r.end).ok_or(Error::Malformed)?;
+        let mut body = Reader { buf: r.buf, pos: r.pos, end: body_end };
+        let mut locals = [0u8; MAX_LOCALS];
+        let mut n_locals = 0usize;
+        let groups = body.u32_leb()? as usize;
+        for _ in 0..groups {
+            let n = body.u32_leb()? as usize;
+            let t = body.u8()?;
+            if t != 0x7F && t != 0x7E {
+                return Err(Error::Malformed);
+            }
+            for _ in 0..n {
+                if n_locals >= MAX_LOCALS {
+                    return Err(Error::TooComplex);
+                }
+                locals[n_locals] = t;
+                n_locals += 1;
+            }
+        }
+        m.code[m.n_code] = CodeBody {
+            locals,
+            n_locals,
+            body_off: body.pos,
+            body_len: body_end - body.pos,
+        };
+        m.n_code += 1;
+        r.pos = body_end;
+    }
+    Ok(())
+}
+
+fn parse_data(m: &mut Module, r: &mut Reader) -> Result<(), Error> {
+    let count = r.u32_leb()? as usize;
+    if count > MAX_DATA {
+        return Err(Error::TooComplex);
+    }
+    for _ in 0..count {
+        if r.u32_leb()? != 0 {
+            return Err(Error::TooComplex); // 多内存
+        }
+        // offset expr：MVP 仅支持 i32.const + end
+        if r.u8()? != 0x41 {
+            return Err(Error::Malformed);
+        }
+        let addr = r.i32_leb()? as u32;
+        if r.u8()? != 0x0B {
+            return Err(Error::Malformed);
+        }
+        let len = r.u32_leb()? as usize;
+        let off = r.pos;
+        r.skip(len)?;
+        m.data[m.n_data] = DataSeg { addr, off, len };
+        m.n_data += 1;
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// 执行引擎（栈机）
+// ---------------------------------------------------------------------------
+
+const KIND_BLOCK: u8 = 0;
+const KIND_LOOP: u8 = 1;
+const KIND_FUNC: u8 = 2;
+
+#[derive(Clone, Copy)]
+struct Frame {
+    func: usize,
+    /// 返回点（调用方 pc；仅调用路径有效）。
+    pc: usize,
+    /// 本帧值栈基址（调用方参数弹出后的 sp）。
+    base_sp: usize,
+    n_locals: usize,
+    locals: [u64; MAX_LOCALS],
+}
+
+#[derive(Clone, Copy)]
+struct Ctrl {
+    kind: u8,
+    /// 标签入口处的值栈高度（br 截断用）。
+    height: usize,
+    /// loop 的起始指令偏移（br 跳回目标）。
+    start: usize,
+}
+
+/// 值栈 push（i32 以符号扩展后的 u64 存储；i64 原样）。
+fn push(vs: &mut [u64], sp: &mut usize, v: u64) -> Result<(), Error> {
+    if *sp >= vs.len() {
+        return Err(Error::StackOverflow);
+    }
+    vs[*sp] = v;
+    *sp += 1;
+    Ok(())
+}
+
+fn pop(vs: &mut [u64], sp: &mut usize) -> Result<u64, Error> {
+    if *sp == 0 {
+        return Err(Error::StackUnderflow);
+    }
+    *sp -= 1;
+    Ok(vs[*sp])
+}
+
+/// i32 值符号扩展（解释器内 i32 一律以 sext32 形式存栈）。
+fn sext32(v: u32) -> u64 {
+    (v as i32 as i64) as u64
+}
+
+/// 指令 + 操作数总长（pc 推进与 br 标签扫描共用）。
+fn op_len(buf: &[u8], pc: usize) -> Result<usize, Error> {
+    let op = *buf.get(pc).ok_or(Error::Malformed)?;
+    let mut o = pc + 1;
+    match op {
+        0x02 | 0x03 | 0x04 => {
+            rd_u8(buf, &mut o)?;
+        }
+        0x0C | 0x0D | 0x10 | 0x20..=0x23 => {
+            rd_u32(buf, &mut o)?;
+        }
+        0x11 => {
+            rd_u32(buf, &mut o)?;
+            rd_u32(buf, &mut o)?;
+        }
+        0x28..=0x3E => {
+            rd_u32(buf, &mut o)?; // align（忽略）
+            rd_u32(buf, &mut o)?; // offset
+        }
+        0x41 => {
+            rd_i32(buf, &mut o)?;
+        }
+        0x42 => {
+            rd_i64(buf, &mut o)?;
+        }
+        _ => {}
+    }
+    Ok(o - pc)
+}
+
+/// 从当前 pc 向前找匹配的 end（块标签的跳转目标；深度计数跳过嵌套结构）。
+/// `initial_depth` = 目标块之上仍打开的结构数 + 1（目标块自身）——br 的标签
+/// 深度即目标块之上打开的结构数，故调用方传 depth + 1。
+fn matching_end(buf: &[u8], mut pc: usize, initial_depth: u32) -> Result<usize, Error> {
+    let mut depth = initial_depth;
+    loop {
+        let op = *buf.get(pc).ok_or(Error::Malformed)?;
+        match op {
+            0x02 | 0x03 | 0x04 => depth += 1,
+            0x0B => {
+                depth -= 1;
+                if depth == 0 {
+                    return Ok(pc);
+                }
+            }
+            _ => {}
+        }
+        pc += op_len(buf, pc)?;
+    }
+}
+
+/// 函数返回公共路径（自然 end 与 br 到函数标签共用）：取出返回值（≤1）→
+/// 截断值栈到被返回帧的 base_sp → 弹帧 → 返回调用方 pc。返回 None = 入口
+/// 函数返回（程序完成）。
+fn ret_from_func(
+    module: &Module,
+    vs: &mut [u64],
+    sp: &mut usize,
+    frames: &mut [Frame; FRAME_DEPTH],
+    nf: &mut usize,
+) -> Result<Option<usize>, Error> {
+    let callee = frames[*nf - 1];
+    let ft = &module.types[module.func_types[callee.func]];
+    let result = if ft.n_results == 1 {
+        if *sp <= callee.base_sp {
+            return Err(Error::StackUnderflow);
+        }
+        Some(vs[*sp - 1])
+    } else {
+        None
+    };
+    let base = callee.base_sp;
+    *nf -= 1;
+    *sp = base;
+    if let Some(v) = result {
+        push(vs, sp, v)?;
+    }
+    if *nf == 0 {
+        Ok(None)
+    } else {
+        Ok(Some(frames[*nf - 1].pc))
+    }
+}
+
+/// br 标签跳转（br/br_if/return 共用）：loop → 跳回 start；block → 跳到
+/// 匹配的 end（end 指令随后执行并弹标签）；函数级 → [`ret_from_func`]。
+/// 返回 None = 入口函数返回（程序完成）；Some(pc) = 跳转目标。
+fn do_br(
+    module: &Module,
+    buf: &[u8],
+    depth: usize,
+    pc: usize,
+    sp: &mut usize,
+    ctrls: &mut [Ctrl; CTRL_DEPTH],
+    nc: &mut usize,
+    frames: &mut [Frame; FRAME_DEPTH],
+    nf: &mut usize,
+    vs: &mut [u64],
+) -> Result<Option<usize>, Error> {
+    if depth >= *nc {
+        return Err(Error::BadLabel(depth));
+    }
+    let target = ctrls[*nc - 1 - depth];
+    match target.kind {
+        KIND_LOOP => {
+            *sp = target.height;
+            Ok(Some(target.start))
+        }
+        KIND_BLOCK => {
+            // 弹出目标块之上的全部标签（br 语义 = 退出所有内层结构），
+            // 跳转到块的 end——end 随后弹掉目标块自身。
+            *nc -= depth;
+            *sp = target.height;
+            Ok(Some(matching_end(buf, pc, depth as u32 + 1)?))
+        }
+        _ => {
+            *nc = *nc - 1 - depth;
+            ret_from_func(module, vs, sp, frames, nf)
+        }
+    }
+}
+
+/// 数据段实例化（线性内存写入；显式 memory 段为子集边界）。
+fn instantiate_data(module: &Module, buf: &[u8], mem: &mut [u8]) -> Result<(), Error> {
+    if module.n_data > 0 && module.mem_pages_min == 0 {
+        return Err(Error::Malformed);
+    }
+    for i in 0..module.n_data {
+        let d = &module.data[i];
+        let start = d.addr as usize;
+        let end = start.checked_add(d.len).ok_or(Error::MemOob(start))?;
+        let src_end = d.off.checked_add(d.len).ok_or(Error::Malformed)?;
+        let src = buf.get(d.off..src_end).ok_or(Error::Malformed)?;
+        let dst = mem.get_mut(start..end).ok_or(Error::MemOob(start))?;
+        dst.copy_from_slice(src);
+    }
+    Ok(())
+}
+
+/// 执行模块：入口 = 导出名 "run"（否则首个 func 导出）。`import_call` =
+/// import 桥接闭包（func idx + 参数数组 → 可选结果；D46 libos 雏形的宿主
+/// 侧，见 service_exec.rs）。返回执行指令数（每个分发的 opcode 计 1，
+/// 含 block/loop/end/br/br_if——测试模块的精确断言基线 = 62）。
+///
+/// 值栈/线性内存由调用方切片提供（service-exec 放于 MM 可写区块）。
+pub fn run<F>(
+    module: &Module,
+    buf: &[u8],
+    vs: &mut [u64],
+    mem: &mut [u8],
+    mut import_call: F,
+) -> Result<u64, Error>
+where
+    F: FnMut(usize, &mut [u64; 4]) -> Option<u64>,
+{
+    if (module.mem_pages_min as usize) * 65536 > mem.len() {
+        return Err(Error::MemOob(module.mem_pages_min as usize * 65536));
+    }
+    instantiate_data(module, buf, mem)?;
+
+    // 入口解析
+    let mut entry = None;
+    for i in 0..module.n_exports {
+        let e = &module.exports[i];
+        if e.kind == 0 {
+            if entry.is_none() {
+                entry = Some(e.idx);
+            }
+            if e.name_len == 3 && &e.name[..3] == b"run" {
+                entry = Some(e.idx);
+                break;
+            }
+        }
+    }
+    let entry = entry.ok_or(Error::NoEntryPoint)?;
+    if entry >= module.n_funcs || entry < module.n_imports {
+        return Err(Error::BadCall(entry));
+    }
+    let entry_ft = &module.types[module.func_types[entry]];
+    if entry_ft.n_params != 0 {
+        return Err(Error::Malformed);
+    }
+    let entry_body = &module.code[entry - module.n_imports];
+    let entry_locals = entry_ft.n_params + entry_body.n_locals;
+    if entry_locals > MAX_LOCALS {
+        return Err(Error::TooComplex);
+    }
+
+    let mut sp: usize = 0;
+    let mut frames = [Frame { func: 0, pc: 0, base_sp: 0, n_locals: 0, locals: [0; MAX_LOCALS] }; FRAME_DEPTH];
+    let mut nf: usize = 1;
+    frames[0] = Frame { func: entry, pc: 0, base_sp: 0, n_locals: entry_locals, locals: [0; MAX_LOCALS] };
+    let mut ctrls = [Ctrl { kind: 0, height: 0, start: 0 }; CTRL_DEPTH];
+    let mut nc: usize = 1;
+    ctrls[0] = Ctrl { kind: KIND_FUNC, height: 0, start: 0 };
+
+    let mut pc = entry_body.body_off;
+    let mut count: u64 = 0;
+
+    loop {
+        let op = *buf.get(pc).ok_or(Error::Malformed)?;
+        count += 1;
+        let next_pc = pc + op_len(buf, pc)?;
+        let frame_idx = nf - 1;
+        let (n_locals, mut locals) = {
+            let f = &mut frames[frame_idx];
+            (f.n_locals, f.locals)
+        };
+        let mut jump: Option<usize> = None;
+
+        match op {
+            0x00 => return Err(Error::Trap),
+            0x01 => {}
+            0x02 | 0x03 => {
+                let bt = *buf.get(pc + 1).ok_or(Error::Malformed)?;
+                if bt != 0x40 {
+                    return Err(Error::UnsupportedOpcode(op, pc));
+                }
+                if nc >= CTRL_DEPTH {
+                    return Err(Error::TooComplex);
+                }
+                ctrls[nc] = Ctrl {
+                    kind: if op == 0x02 { KIND_BLOCK } else { KIND_LOOP },
+                    height: sp,
+                    start: pc + 2,
+                };
+                nc += 1;
+            }
+            0x04 | 0x05 | 0x0E | 0x11 => return Err(Error::UnsupportedOpcode(op, pc)),
+            0x0B => {
+                if nc == 0 {
+                    return Err(Error::Malformed);
+                }
+                let c = ctrls[nc - 1];
+                nc -= 1;
+                if c.kind == KIND_FUNC {
+                    match ret_from_func(module, vs, &mut sp, &mut frames, &mut nf)? {
+                        Some(t) => jump = Some(t),
+                        None => return Ok(count),
+                    }
+                }
+            }
+            0x0C | 0x0D | 0x0F => {
+                let depth = if op == 0x0F {
+                    nc - 1
+                } else {
+                    let mut o = pc + 1;
+                    rd_u32(buf, &mut o)? as usize
+                };
+                if op == 0x0D {
+                    let cond = pop(vs, &mut sp)?;
+                    if cond == 0 {
+                        jump = None;
+                    } else {
+                        match do_br(module, buf, depth, pc, &mut sp, &mut ctrls, &mut nc, &mut frames, &mut nf, vs)? {
+                            Some(t) => jump = Some(t),
+                            None => return Ok(count),
+                        }
+                    }
+                } else {
+                    match do_br(module, buf, depth, pc, &mut sp, &mut ctrls, &mut nc, &mut frames, &mut nf, vs)? {
+                        Some(t) => jump = Some(t),
+                        None => return Ok(count),
+                    }
+                }
+            }
+            0x10 => {
+                let mut o = pc + 1;
+                let fidx = rd_u32(buf, &mut o)? as usize;
+                if fidx < module.n_imports {
+                    // ---- import 桥接（D46 libos 雏形）----
+                    // 参数出栈 → 宿主闭包（映射到真实 syscall）→ 结果入栈。
+                    // 宿主契约：n_results==1 时返回 Some(v)，否则必须 None。
+                    let imp = &module.imports[fidx];
+                    if imp.kind != 0 {
+                        return Err(Error::UnsupportedImport(imp.kind));
+                    }
+                    let ft = &module.types[imp.type_idx];
+                    if ft.n_params > 4 {
+                        return Err(Error::TooComplex);
+                    }
+                    if sp < ft.n_params {
+                        return Err(Error::StackUnderflow);
+                    }
+                    let mut args = [0u64; 4];
+                    for i in 0..ft.n_params {
+                        args[i] = vs[sp - ft.n_params + i];
+                    }
+                    sp -= ft.n_params;
+                    let ret = import_call(fidx, &mut args);
+                    if ft.n_results == 1 {
+                        push(vs, &mut sp, ret.ok_or(Error::Malformed)?)?;
+                    } else if ret.is_some() {
+                        return Err(Error::Malformed);
+                    }
+                } else {
+                    if fidx >= module.n_funcs {
+                        return Err(Error::BadCall(fidx));
+                    }
+                    if nf >= FRAME_DEPTH {
+                        return Err(Error::CallDepth);
+                    }
+                    let ft = &module.types[module.func_types[fidx]];
+                    let body = &module.code[fidx - module.n_imports];
+                    let new_n_locals = ft.n_params + body.n_locals;
+                    if new_n_locals > MAX_LOCALS {
+                        return Err(Error::TooComplex);
+                    }
+                    if sp < ft.n_params {
+                        return Err(Error::StackUnderflow);
+                    }
+                    let mut new_locals = [0u64; MAX_LOCALS];
+                    for i in 0..ft.n_params {
+                        new_locals[i] = vs[sp - ft.n_params + i];
+                    }
+                    sp -= ft.n_params;
+                    frames[frame_idx].pc = next_pc;
+                    frames[nf] = Frame {
+                        func: fidx,
+                        pc: 0,
+                        base_sp: sp,
+                        n_locals: new_n_locals,
+                        locals: new_locals,
+                    };
+                    nf += 1;
+                    ctrls[nc] = Ctrl { kind: KIND_FUNC, height: sp, start: 0 };
+                    nc += 1;
+                    jump = Some(body.body_off);
+                }
+            }
+            0x1A => {
+                pop(vs, &mut sp)?;
+            }
+            0x1B => {
+                let c = pop(vs, &mut sp)?;
+                let b = pop(vs, &mut sp)?;
+                let a = pop(vs, &mut sp)?;
+                push(vs, &mut sp, if c != 0 { a } else { b })?;
+            }
+            0x20 | 0x21 | 0x22 | 0x23 => {
+                let mut o = pc + 1;
+                let idx = rd_u32(buf, &mut o)? as usize;
+                if idx >= n_locals {
+                    return Err(Error::BadLocal(idx));
+                }
+                match op {
+                    0x20 => push(vs, &mut sp, locals[idx])?,
+                    0x21 => locals[idx] = pop(vs, &mut sp)?,
+                    _ => {
+                        let v = pop(vs, &mut sp)?;
+                        locals[idx] = v;
+                        push(vs, &mut sp, v)?;
+                    }
+                }
+            }
+            0x28 | 0x29 | 0x2D | 0x36 | 0x37 | 0x3A => {
+                let mut o = pc + 1;
+                let _align = rd_u32(buf, &mut o)?; // 对齐忽略（MVP 原生访问语义）
+                let offset = rd_u32(buf, &mut o)? as usize;
+                match op {
+                    0x28 => {
+                        let ea = pop(vs, &mut sp)? as u32 as usize;
+                        let addr = ea.wrapping_add(offset);
+                        let b = mem.get(addr..addr + 4).ok_or(Error::MemOob(addr))?;
+                        push(vs, &mut sp, sext32(u32::from_le_bytes([b[0], b[1], b[2], b[3]])))?;
+                    }
+                    0x29 => {
+                        let ea = pop(vs, &mut sp)? as u32 as usize;
+                        let addr = ea.wrapping_add(offset);
+                        let b = mem.get(addr..addr + 8).ok_or(Error::MemOob(addr))?;
+                        let mut w = [0u8; 8];
+                        w.copy_from_slice(b);
+                        push(vs, &mut sp, u64::from_le_bytes(w))?;
+                    }
+                    0x2D => {
+                        let ea = pop(vs, &mut sp)? as u32 as usize;
+                        let addr = ea.wrapping_add(offset);
+                        let b = *mem.get(addr).ok_or(Error::MemOob(addr))?;
+                        push(vs, &mut sp, b as u64)?;
+                    }
+                    0x36 => {
+                        let val = pop(vs, &mut sp)? as u32;
+                        let ea = pop(vs, &mut sp)? as u32 as usize;
+                        let addr = ea.wrapping_add(offset);
+                        let b = mem.get_mut(addr..addr + 4).ok_or(Error::MemOob(addr))?;
+                        b.copy_from_slice(&val.to_le_bytes());
+                    }
+                    0x37 => {
+                        let val = pop(vs, &mut sp)?;
+                        let ea = pop(vs, &mut sp)? as u32 as usize;
+                        let addr = ea.wrapping_add(offset);
+                        let b = mem.get_mut(addr..addr + 8).ok_or(Error::MemOob(addr))?;
+                        b.copy_from_slice(&val.to_le_bytes());
+                    }
+                    _ => {
+                        let val = pop(vs, &mut sp)? as u32;
+                        let ea = pop(vs, &mut sp)? as u32 as usize;
+                        let addr = ea.wrapping_add(offset);
+                        let b = mem.get_mut(addr).ok_or(Error::MemOob(addr))?;
+                        *b = val as u8;
+                    }
+                }
+            }
+            0x41 => {
+                let mut o = pc + 1;
+                let v = rd_i32(buf, &mut o)?;
+                push(vs, &mut sp, sext32(v as u32))?;
+            }
+            0x42 => {
+                let mut o = pc + 1;
+                let v = rd_i64(buf, &mut o)?;
+                push(vs, &mut sp, v as u64)?;
+            }
+            0x45 => {
+                let a = pop(vs, &mut sp)?;
+                push(vs, &mut sp, (a == 0) as u64)?;
+            }
+            0x46..=0x4F => {
+                let b = pop(vs, &mut sp)?;
+                let a = pop(vs, &mut sp)?;
+                let r = match op {
+                    0x46 => a == b,
+                    0x47 => a != b,
+                    0x48 => (a as i32) < (b as i32),
+                    0x49 => (a as u32) < (b as u32),
+                    0x4A => (a as i32) > (b as i32),
+                    0x4B => (a as u32) > (b as u32),
+                    0x4C => (a as i32) <= (b as i32),
+                    0x4D => (a as u32) <= (b as u32),
+                    0x4E => (a as i32) >= (b as i32),
+                    _ => (a as u32) >= (b as u32),
+                };
+                push(vs, &mut sp, r as u64)?;
+            }
+            0x50 => {
+                let a = pop(vs, &mut sp)?;
+                push(vs, &mut sp, (a == 0) as u64)?;
+            }
+            0x51..=0x5A => {
+                let b = pop(vs, &mut sp)?;
+                let a = pop(vs, &mut sp)?;
+                let r = match op {
+                    0x51 => a == b,
+                    0x52 => a != b,
+                    0x53 => (a as i64) < (b as i64),
+                    0x54 => a < b,
+                    0x55 => (a as i64) > (b as i64),
+                    0x56 => a > b,
+                    0x57 => (a as i64) <= (b as i64),
+                    0x58 => a <= b,
+                    0x59 => (a as i64) >= (b as i64),
+                    _ => a >= b,
+                };
+                push(vs, &mut sp, r as u64)?;
+            }
+            0x67..=0x78 => {
+                let b = pop(vs, &mut sp)?;
+                let r = match op {
+                    0x67 => (b as u32).leading_zeros() as u64,
+                    0x68 => (b as u32).trailing_zeros() as u64,
+                    0x69 => (b as u32).count_ones() as u64,
+                    _ => {
+                        let a = pop(vs, &mut sp)?;
+                        match op {
+                            0x6A => sext32((a as u32).wrapping_add(b as u32)),
+                            0x6B => sext32((a as u32).wrapping_sub(b as u32)),
+                            0x6C => sext32((a as u32).wrapping_mul(b as u32)),
+                            0x6D => {
+                                if b as u32 == 0 {
+                                    return Err(Error::Trap);
+                                }
+                                sext32((a as i32).wrapping_div(b as i32) as u32)
+                            }
+                            0x6E => {
+                                if b as u32 == 0 {
+                                    return Err(Error::Trap);
+                                }
+                                sext32((a as u32) / (b as u32))
+                            }
+                            0x6F => {
+                                if b as u32 == 0 {
+                                    return Err(Error::Trap);
+                                }
+                                sext32((a as i32).wrapping_rem(b as i32) as u32)
+                            }
+                            0x70 => {
+                                if b as u32 == 0 {
+                                    return Err(Error::Trap);
+                                }
+                                sext32((a as u32) % (b as u32))
+                            }
+                            0x71 => sext32((a as u32) & (b as u32)),
+                            0x72 => sext32((a as u32) | (b as u32)),
+                            0x73 => sext32((a as u32) ^ (b as u32)),
+                            0x74 => sext32((a as u32).wrapping_shl(b as u32 & 31)),
+                            0x75 => sext32(((a as i32) >> (b as u32 & 31)) as u32),
+                            0x76 => sext32((a as u32) >> (b as u32 & 31)),
+                            0x77 => sext32((a as u32).rotate_left(b as u32 & 31)),
+                            _ => sext32((a as u32).rotate_right(b as u32 & 31)),
+                        }
+                    }
+                };
+                push(vs, &mut sp, r)?;
+            }
+            0x79..=0x8A => {
+                let b = pop(vs, &mut sp)?;
+                let r = match op {
+                    0x79 => (b as u64).leading_zeros() as u64,
+                    0x7A => (b as u64).trailing_zeros() as u64,
+                    0x7B => (b as u64).count_ones() as u64,
+                    _ => {
+                        let a = pop(vs, &mut sp)?;
+                        match op {
+                            0x7C => a.wrapping_add(b),
+                            0x7D => a.wrapping_sub(b),
+                            0x7E => a.wrapping_mul(b),
+                            0x7F => {
+                                if b == 0 {
+                                    return Err(Error::Trap);
+                                }
+                                (a as i64).wrapping_div(b as i64) as u64
+                            }
+                            0x80 => {
+                                if b == 0 {
+                                    return Err(Error::Trap);
+                                }
+                                a / b
+                            }
+                            0x81 => {
+                                if b == 0 {
+                                    return Err(Error::Trap);
+                                }
+                                (a as i64).wrapping_rem(b as i64) as u64
+                            }
+                            0x82 => {
+                                if b == 0 {
+                                    return Err(Error::Trap);
+                                }
+                                a % b
+                            }
+                            0x83 => a & b,
+                            0x84 => a | b,
+                            0x85 => a ^ b,
+                            0x86 => a.wrapping_shl(b as u32 & 63),
+                            0x87 => ((a as i64) >> (b as u32 & 63)) as u64,
+                            0x88 => a >> (b as u32 & 63),
+                            0x89 => a.rotate_left(b as u32 & 63),
+                            _ => a.rotate_right(b as u32 & 63),
+                        }
+                    }
+                };
+                push(vs, &mut sp, r)?;
+            }
+            other => return Err(Error::UnknownOpcode(other, pc)),
+        }
+
+        frames[frame_idx].locals = locals;
+        pc = match jump {
+            Some(t) => t,
+            None => next_pc,
+        };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 测试模块字节（与 crates/boot/run.sh 的 printf 生成**逐字节互指**，
+    /// 与 sos_services::exec_protocol::{MODULE_LEN, EXPECTED_INSTRUCTIONS}
+    /// 互指；勿单独改一边）。128 字节；语义：import env.print(i32) →
+    /// 循环 load8_u 打印线性内存 "WASM"（数据段 @0）→ 6*7=42 → div/rem
+    /// 打印 "42"。逐字段说明见 run.sh。
+    const TEST_MODULE: [u8; 131] = [
+        0x00, 0x61, 0x73, 0x6D, // magic \0asm
+        0x01, 0x00, 0x00, 0x00, // version 1
+        0x01, 0x08, 0x02, // type: 2×
+        0x60, 0x01, 0x7F, 0x00, // type 0: (i32)->()（import print 签名）
+        0x60, 0x00, 0x00, // type 1: ()->()（run 签名）
+        0x02, 0x0D, 0x01, // import: 1×
+        0x03, 0x65, 0x6E, 0x76, // "env"
+        0x05, 0x70, 0x72, 0x69, 0x6E, 0x74, // "print"
+        0x00, 0x00, // func, type 0
+        0x03, 0x02, 0x01, 0x01, // function: 1×, type 1（() -> ()）
+        0x05, 0x03, 0x01, 0x00, 0x01, // memory: 1×, min 1 page
+        0x07, 0x07, 0x01, 0x03, 0x72, 0x75, 0x6E, 0x00, 0x01, // export "run" = func 1
+        0x0A, 0x42, 0x01, 0x40, // code: 1 body, 64B
+        0x01, 0x01, 0x7F, // locals: 1× i32
+        0x41, 0x00, // i32.const 0
+        0x21, 0x00, // local.set 0
+        0x02, 0x40, // block
+        0x03, 0x40, // loop
+        0x20, 0x00, // local.get 0
+        0x41, 0x04, // i32.const 4
+        0x4F, // i32.ge_u
+        0x0D, 0x01, // br_if 1（i>=4 -> 出 block）
+        0x20, 0x00, // local.get 0
+        0x2D, 0x00, 0x00, // i32.load8_u @i
+        0x10, 0x00, // call 0（import print）
+        0x20, 0x00, // local.get 0
+        0x41, 0x01, // i32.const 1
+        0x6A, // i32.add
+        0x21, 0x00, // local.set 0
+        0x0C, 0x00, // br 0（回 loop）
+        0x0B, // end loop
+        0x0B, // end block
+        0x41, 0x06, // i32.const 6
+        0x41, 0x07, // i32.const 7
+        0x6C, // i32.mul（42）
+        0x21, 0x00, // local.set 0
+        0x20, 0x00, // local.get 0
+        0x41, 0x0A, // i32.const 10
+        0x6E, // i32.div_u（4）
+        0x41, 0x30, // i32.const 48
+        0x6A, // i32.add（'4'）
+        0x10, 0x00, // call 0
+        0x20, 0x00, // local.get 0
+        0x41, 0x0A, // i32.const 10
+        0x6F, // i32.rem_u（2）
+        0x41, 0x30, // i32.const 48
+        0x6A, // i32.add（'2'）
+        0x10, 0x00, // call 0
+        0x0B, // end func
+        0x0B, 0x0A, 0x01, 0x00, // data: 1 seg, memidx 0
+        0x41, 0x00, 0x0B, // offset: i32.const 0
+        0x04, 0x57, 0x41, 0x53, 0x4D, // "WASM"
+    ];
+
+    #[test]
+    fn wasm_module_parses_and_runs() {
+        let module = parse(&TEST_MODULE).expect("parse");
+        assert_eq!(module.n_types, 2);
+        assert_eq!(module.n_imports, 1);
+        assert_eq!(module.n_funcs, 2);
+        assert_eq!(module.n_exports, 1);
+        assert_eq!(module.mem_pages_min, 1);
+        assert_eq!(module.n_data, 1);
+        assert_eq!(module.n_code, 1);
+
+        let mut vs = [0u64; 256];
+        let mut mem = [0u8; 65536];
+        let mut out = [0u8; 16];
+        let mut out_len = 0usize;
+        let mut prints = 0u32;
+        let n = run(&module, &TEST_MODULE, &mut vs, &mut mem, |idx, args| {
+            assert_eq!(idx, 0);
+            out[out_len] = (args[0] as u32) as u8;
+            out_len += 1;
+            prints += 1;
+            None
+        })
+        .expect("run");
+        assert_eq!(n, 74);
+        assert_eq!(&out[..6], b"WASM42");
+        assert_eq!(prints, 6);
+        assert_eq!(out_len, 6);
+    }
+
+    #[test]
+    fn rejects_bad_magic_and_version() {
+        let mut bad = TEST_MODULE;
+        bad[0] = 0x7F;
+        assert_eq!(parse(&bad), Err(Error::BadMagic(0x6D73_617F)));
+        let mut badver = TEST_MODULE;
+        badver[4] = 2;
+        assert_eq!(parse(&badver), Err(Error::BadVersion(2)));
+    }
+
+    #[test]
+    fn rejects_unknown_opcode_and_truncation() {
+        let mut bad = TEST_MODULE;
+        // 首条 i32.const 0（code 段 body 首指令，偏移 57）换成 0xFF
+        bad[58] = 0xFF;
+        let module = parse(&bad).expect("parse still ok");
+        let mut vs = [0u64; 256];
+        let mut mem = [0u8; 65536];
+        let err = run(&module, &bad, &mut vs, &mut mem, |_, _| None).unwrap_err();
+        assert_eq!(err, Error::UnknownOpcode(0xFF, 58));
+        // 截断模块 = 结构非法
+        assert_eq!(parse(&TEST_MODULE[..100]), Err(Error::Malformed));
+    }
+
+    #[test]
+    fn rejects_mem_too_small_and_empty_module() {
+        // 线性内存小于声明页数 → MemOob（页数检查先于数据段实例化）
+        let module = parse(&TEST_MODULE).expect("parse still ok");
+        let mut vs = [0u64; 256];
+        let mut mem = [0u8; 128];
+        let err = run(&module, &TEST_MODULE, &mut vs, &mut mem, |_, _| None).unwrap_err();
+        assert_eq!(err, Error::MemOob(65536));
+        // 空模块（仅 header）= 无导出入口
+        let mut vs = [0u64; 256];
+        let mut mem = [0u8; 65536];
+        let empty: [u8; 8] = [0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00];
+        let module = parse(&empty).expect("header-only parse ok");
+        assert_eq!(
+            run(&module, &empty, &mut vs, &mut mem, |_, _| None).unwrap_err(),
+            Error::NoEntryPoint
+        );
+    }
+
+}

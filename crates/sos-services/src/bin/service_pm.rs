@@ -82,7 +82,11 @@ use sos_services::cap_protocol::{
     CMD_SYSTEM_REQUEST, DIE_MAGIC, G_MAGIC, GO_MAGIC, RESULT_MAGIC, USER_ID,
 };
 use sos_services::console::{putdec, puthex, puthex_bytes, putstr};
-use sos_services::mm_protocol::{CMD_ALLOC, CMD_FREE, CMD_RECLAIM};
+use sos_services::exec_protocol::{
+    EXEC_CACHE_HPA, EXEC_PID, EXEC_W_VA, EXEC_W_VA_PM, EXPECTED_INSTRUCTIONS, EXPECTED_PRINTS,
+    GO_MAGIC as I_GO_MAGIC, RESULT_MAGIC as I_RESULT_MAGIC,
+};
+use sos_services::mm_protocol::{CMD_ALLOC, CMD_FREE, CMD_RECLAIM, PERM_RW};
 use sos_services::pm_protocol::{IP_PID, MAGIC_WITHDRAW, MAGIC_WITHDRAW_ACK, PM_PID};
 use sos_services::protocol::{CMD_CREATE, CMD_DONE, CMD_EXIT_REQUEST};
 use sos_services::reg_protocol::{CMD_DEREG_PROC, CMD_LOOKUP, CMD_REGISTER};
@@ -175,6 +179,29 @@ struct GDone(UnsafeCell<bool>);
 /// SAFETY：同 UserCaps。
 unsafe impl Sync for GDone {}
 static G_DONE: GDone = GDone(UnsafeCell::new(false));
+
+// ---- Task I（D46）：wasm 双轨执行器场景状态 ----
+/// I 场景已执行标志（触发 = IP 的 exit_request——IPC 池数学见 i_scenario）。
+struct IDone(UnsafeCell<bool>);
+/// SAFETY：同 UserCaps。
+unsafe impl Sync for IDone {}
+static I_DONE: IDone = IDone(UnsafeCell::new(false));
+/// exec 可写状态块 HPA（阶段 1 = MM 的 exit_request 时经 MM alloc 取得；
+/// 0 = 尚未分配——IP 触发点必须非零，否则 PANIC）。
+struct ExecWHpa(UnsafeCell<usize>);
+/// SAFETY：同 UserCaps。
+unsafe impl Sync for ExecWHpa {}
+static EXEC_W_HPA: ExecWHpa = ExecWHpa(UnsafeCell::new(0));
+/// G 场景 bot X 代码块 HPA（I 场景填充进程复用 BOT_BLOB；g_scenario 写入）。
+struct GBotXHpa(UnsafeCell<usize>);
+/// SAFETY：同 UserCaps。
+unsafe impl Sync for GBotXHpa {}
+static G_BOT_X_HPA: GBotXHpa = GBotXHpa(UnsafeCell::new(0));
+/// G 场景 bot Y 代码块 HPA（同上）。
+struct GBotYHpa(UnsafeCell<usize>);
+/// SAFETY：同 UserCaps。
+unsafe impl Sync for GBotYHpa {}
+static G_BOT_Y_HPA: GBotYHpa = GBotYHpa(UnsafeCell::new(0));
 
 /// 内核时间片长度（ticks；trap.rs TIME_SLICE 互指）——「N 片等价时间」的
 /// 片长基准（G 场景 deadline = now + N 片）。
@@ -373,6 +400,25 @@ fn handle_exit_request(sender: usize) {
     if sender == ST_PID && !g_done {
         unsafe { *G_DONE.0.get() = true };
         g_scenario();
+    }
+
+    // Task I（D46）：两段触发（IPC 池与 slot 数学迫使拆分，见 i_scenario）：
+    // 阶段 1 = MM 的 exit_request——MM 处于 wait_exit_approval 并继续服务
+    //   alloc（D43 语义），为 exec 分配可写状态块（本时刻区块池 free=4）。
+    // 阶段 2 = IP 的 exit_request——彼时 slot 5/6/7/8 已 Exited、slot 2
+    //   （MM）待调度退出；i_scenario 先探针等 MM 死亡（释放 slot 2 + 归还
+    //   16 池槽）再以 5 填充进程（+20）占满 2/5/6/7/8 后 exec（+4）确定性
+    //   落 slot 9（驻留 44/72 + 24 = 68 ≤ 72，见 i_scenario 头注释）。
+    let i_block = unsafe { *EXEC_W_HPA.0.get() };
+    if sender == MM_PID && i_block == 0 {
+        let hpa = i_mm_alloc();
+        // SAFETY：单 hart 顺序执行。
+        unsafe { *EXEC_W_HPA.0.get() = hpa };
+    }
+    let i_done = unsafe { *I_DONE.0.get() };
+    if sender == IP_PID && !i_done {
+        unsafe { *I_DONE.0.get() = true };
+        i_scenario();
     }
 
     // ① 通知 IPC-REG 注销其条目（返回依赖者表）
@@ -1116,10 +1162,17 @@ fn g_scenario() {
     putstr("[sos-services] service-pm: G scenario — CAP snapshot + timeboxed grant + interception (D45/D40③/D10/D12)\n");
 
     // 3 个区块：bot X 代码、bot Y 代码、checkout 数据块（池 8 块此刻余 4，
-    // 分配 3 块后池满——G 之后无新分配，退出级联的 reclaim 计数不回归）。
+    // 分配 3 块后池满）。G 后仍有 Task I 的 1 块新分配（exec 可写状态块，
+    // 彼时 store/asm 已退出归还 4 块——池余量充足，见 i_scenario）。
     let code_x = g_mm_alloc(G_CODE_X_VA, "bot X code");
     let code_y = g_mm_alloc(G_CODE_Y_VA, "bot Y code");
     let data = g_mm_alloc(G_DATA_VA, "checkout data");
+    // SAFETY：单 hart 顺序执行。I 场景的 slot 填充进程复用这两块的
+    // BOT_BLOB（recv 循环 + DIE 退出路径）。
+    unsafe {
+        *G_BOT_X_HPA.0.get() = code_x;
+        *G_BOT_Y_HPA.0.get() = code_y;
+    }
     // 注意：g_write_bot 首参 = PM 侧映射 VA（非 HPA——HPA 是内核区地址，
     // 直写会 store page fault 致死；共享物理块经各自根的 VA 访问）。
     g_write_bot(G_CODE_X_VA, data);
@@ -1245,6 +1298,275 @@ fn g_scenario() {
     // 步骤 7：G OK → 退出级联继续（store 退出协议未受扰动）。判定行纯
     // ASCII（日志管道非 ASCII 二次编码，judgment 约定）。
     putstr("[sos-services] G OK: CAP snapshot inheritance + timeboxed grant + real expiry + revoke + SYSTEM boundary verified (D45/D40-3/D10/D12)\n");
+}
+
+// ---------------------------------------------------------------------------
+// Task I（D46）场景：wasm 双轨执行器——运行期从共享包 cache 区装载程序。
+// 两段触发（见 handle_exit_request）：
+// - **阶段 1（MM 的 exit_request）**：MM 处于 wait_exit_approval 并继续
+//   服务 alloc（D43 语义）——为 exec 分配可写状态块（彼时区块池 free=4：
+//   P1 块0 + G 3 块在用，store/asm 已归还）。
+// - **阶段 2（IP 的 exit_request）**：彼时 slot 5/6/7/8 已 Exited、slot 2
+//   （MM）已批准退出但**尚未被调度执行 exit**（pm 经 pending 直接处理 IP
+//   请求，不经阻塞 recv——MM 无运行窗口）。阶段 2 先以存活探针等 MM 真正
+//   死亡（归还其 16 个 IPC 池槽），再创建 **5 个填充进程**（全部复用 G 的
+//   bot X 块 BOT_BLOB：recv 循环 + DIE 退出；不 watch → 无死亡记录，F1b
+//   计数恰 5 不回归）占 slot 2/5/6/7/8——MM 死亡释放 slot 2，填充进程亦从
+//   slot 2 起落位——exec 确定性落 slot 9 = well-known pid 9（EXEC）。
+//   **IPC 池数学**：MM 死后驻留 44/72（P1 4 + P2 32 + IP 4 + PM 4），
+//   free=28——填充 ×5（+20）与 exec（+4）共 24 ≤ 28 精确可行；填充/exec
+//   死亡后逐项归还，后续协议余量充足。
+// ---------------------------------------------------------------------------
+
+/// I 场景填充进程的期望 slot（彼时全部 Exited；exec 落其后的首个空槽 9）。
+const I_FILLER_SLOTS: [usize; 5] = [2, 5, 6, 7, 8];
+
+fn i_scenario() {
+    putstr("[sos-services] service-pm: I scenario — wasm dual-track executor loaded from package cache region at runtime (D46)\n");
+
+    // ① 等 MM 真正死亡（已批准、待调度执行 exit）：其 16 个 IPC 池槽归还
+    //    后填充进程才有池余量（见函数头 IPC 池数学）。MM 已因批准消息直接
+    //    投递而唤醒（Running），探针消息入其队列（良性、随 exit 释放），
+    //    MM 一旦被调度即退出 → 探针转 InvalidPid。
+    probe_exit(MM_PID, "wait MM exited");
+
+    // ② 填充进程占 slot 2/5/6/7/8（BOT_BLOB 仍在 G 的 bot X 块内，直接创建；
+    //    五个填充者共享同一块的 recv 缓冲偏移——内核写入同值 DIE_MAGIC，
+    //    良性，无需独立块）
+    let bot_x = unsafe { *G_BOT_X_HPA.0.get() };
+    let mut fillers = [0usize; 5];
+    for i in 0..I_FILLER_SLOTS.len() {
+        let (e, p) = syscall::process_create(bot_x, G_BOT_SIZE, IMAGE_VA);
+        fillers[i] = p;
+        if e != Error::Success || p != I_FILLER_SLOTS[i] {
+            putstr("[sos-services] service-pm: PANIC: I slot filler mismatch (slot ");
+            putdec(i);
+            putstr(" -> pid ");
+            putdec(p);
+            putstr("), spin\n");
+            loop {}
+        }
+    }
+    putstr("[sos-services] service-pm: I slot fillers created (slots 2/5/6/7/8) — exec will land slot 9 (well-known pid 9, D46)\n");
+
+    // ③ 运行期装载：process_create 源 = cache 区 HPA（内核证据行
+    //    "process_create: pid 9 (EXEC) <- package cache region 0x89000000"）。
+    //    创建与 map_block 为连续 syscall（无阻塞/yield 间隔），exec 首次
+    //    调度时可写块必已映射；exec 首片 yield 为残余竞态窗口的纵深防护
+    //    （~200ns 真实时间窗口，见 exec_entry.S 注释）。
+    let w_hpa = unsafe { *EXEC_W_HPA.0.get() };
+    if w_hpa == 0 {
+        putstr("[sos-services] service-pm: PANIC: exec writable block not allocated (phase 1), spin\n");
+        loop {}
+    }
+    let (err, pid) = syscall::process_create(EXEC_CACHE_HPA, MEGAPAGE, IMAGE_VA);
+    putstr("[sos-services] service-pm: process_create(service-exec, HPA ");
+    puthex(EXEC_CACHE_HPA);
+    putstr(") -> pid ");
+    putdec(pid);
+    putstr(", err ");
+    putdec(err as usize);
+    putstr("\n");
+    if err != Error::Success || pid != EXEC_PID {
+        putstr("[sos-services] service-pm: PANIC: exec create mismatch, spin\n");
+        loop {}
+    }
+    cap_snapshot_record(pid);
+    let werr = syscall::watch(pid, WATCH_OP_REGISTER as usize);
+    if werr != Error::Success {
+        putstr("[sos-services] service-pm: PANIC: exec watch failed, spin\n");
+        loop {}
+    }
+    let merr = syscall::map_block(pid, EXEC_W_VA, w_hpa, PERM_RW);
+    putstr("[sos-services] service-pm: I exec writable state mapped -> pid ");
+    putdec(pid);
+    putstr(", VA 0x40400000 (stack + value stack + wasm linear memory), err ");
+    putdec(merr as usize);
+    putstr("\n");
+    if merr != Error::Success {
+        putstr("[sos-services] service-pm: PANIC: exec block map failed, spin\n");
+        loop {}
+    }
+
+    // ④ GO → 等 RESULT（非预期消息暂存 pending——exec 的 exit_request 可能
+    //    先到；exec 若提前死亡 = 死亡记录 → PANIC 可见，不无限等待）
+    let go = unsafe { &mut *REPLY.0.get() };
+    *go = Message::new();
+    go.payload[0..4].copy_from_slice(&I_GO_MAGIC.to_le_bytes());
+    let gerr = syscall::ipc_send(pid, go);
+    if gerr != Error::Success {
+        putstr("[sos-services] service-pm: PANIC: exec GO send failed, spin\n");
+        loop {}
+    }
+    let result = wait_msg(is_exec_result(pid));
+    if payload_u32(&result, 0) == MAGIC_DEATH {
+        putstr("[sos-services] service-pm: PANIC: exec died before RESULT (death record), spin\n");
+        loop {}
+    }
+    let result_err = payload_u32(&result, 4);
+    let n = payload_u64(&result, 8);
+    let prints = payload_u32(&result, 16);
+    putstr("[sos-services] service-pm: I exec result verified — ");
+    putdec(n as usize);
+    putstr(" instructions, ");
+    putdec(prints as usize);
+    putstr(" print syscalls (import roundtrip)\n");
+    if result_err != 0 || n != EXPECTED_INSTRUCTIONS || prints != EXPECTED_PRINTS {
+        putstr("[sos-services] service-pm: PANIC: I exec result mismatch (err ");
+        putdec(result_err as usize);
+        putstr(", N ");
+        putdec(n as usize);
+        putstr(", prints ");
+        putdec(prints as usize);
+        putstr("), spin\n");
+        loop {}
+    }
+
+    // ⑤ 填充进程退出（DIE + 存活探针；无 watch → 无死亡记录）。必须先于
+    //    exec 的退出协议：slot 2 的填充进程会拦截发往 pid 2 的消息——
+    //    reclaim_blocks(9) 的 MM 请求必须在填充进程退出后才发，彼时 MM 已
+    //    死 → InvalidPid → 结构化跳过（"MM exited — skip"）。
+    for f in fillers.iter() {
+        i_filler_exit(*f);
+    }
+
+    // ⑥ exec 退出协议（复用同一套 helper；主循环路径不可达——pm 在 IP 的
+    //    exit 后自退，exec 的 exit_request 若排队将永不被服务）。顺序：
+    //    等 exit_request（已在 pending；判别含 sender==exec）→ dereg →
+    //    回收（MM 已死 → InvalidPid 跳过）→ watch 清除 → 批准。
+    let _req = wait_msg(is_exec_exit_request(pid));
+    let (entry_count, dep_count, deps) = dereg_entries(pid);
+    putstr("[sos-services] service-pm: exit protocol pid ");
+    putdec(pid);
+    putstr(": registry dereg — ");
+    putdec(entry_count);
+    putstr(" entries, ");
+    putdec(dep_count);
+    putstr(" dependents\n");
+    for i in 0..dep_count {
+        notify_withdraw(pid, deps[i]);
+    }
+    let blocks = reclaim_blocks(pid);
+    putstr("[sos-services] service-pm: exit protocol pid ");
+    putdec(pid);
+    putstr(": MM reclaim - ");
+    putdec(blocks);
+    putstr(" blocks freed\n");
+    let werr2 = syscall::watch(pid, WATCH_OP_CLEAR as usize);
+    if werr2 != Error::Success {
+        putstr("[sos-services] service-pm: PANIC: exec watch clear failed, spin\n");
+        loop {}
+    }
+    let reply = unsafe { &mut *REPLY.0.get() };
+    *reply = Message::new();
+    reply.payload[0] = CMD_EXIT_REQUEST;
+    reply.payload[4..8].copy_from_slice(&(Error::Success as u32).to_le_bytes());
+    let serr = syscall::ipc_send(pid, reply);
+    putstr("[sos-services] service-pm: exit protocol pid ");
+    putdec(pid);
+    putstr(": exit granted (kernel exit follows), reply err ");
+    putdec(serr as usize);
+    putstr("\n");
+
+    // ⑦ 等 exec 死亡（批准后内核 exit）。可写状态块不显式 free——MM 已死
+    //    （账本 moot；块 owner=pm，随 pm 自退与系统关机一并终结）。
+    probe_exit(pid, "exec");
+}
+
+fn i_mm_alloc() -> usize {
+    let req = unsafe { &mut *REPLY.0.get() };
+    *req = Message::new();
+    req.payload[0] = CMD_ALLOC;
+    req.payload[8..16].copy_from_slice(&(EXEC_W_VA_PM as u64).to_le_bytes());
+    let send_err = syscall::ipc_send(MM_PID, req);
+    if send_err != Error::Success {
+        putstr("[sos-services] service-pm: I alloc send failed err ");
+        putdec(send_err as usize);
+        putstr(" — spin\n");
+        loop {}
+    }
+    let reply = wait_msg(is_mm_reply_of(CMD_ALLOC));
+    let reply_err =
+        u32::from_le_bytes([reply.payload[4], reply.payload[5], reply.payload[6], reply.payload[7]]);
+    let hpa = u64::from_le_bytes([
+        reply.payload[16], reply.payload[17], reply.payload[18], reply.payload[19],
+        reply.payload[20], reply.payload[21], reply.payload[22], reply.payload[23],
+    ]) as usize;
+    putstr("[sos-services] service-pm: I MM alloc (exec writable state) -> HPA ");
+    puthex(hpa);
+    putstr(", VA ");
+    puthex(EXEC_W_VA_PM);
+    putstr(", err ");
+    putdec(reply_err as usize);
+    putstr("\n");
+    if reply_err != 0 || hpa == 0 {
+        putstr("[sos-services] service-pm: PANIC: I alloc failed, spin\n");
+        loop {}
+    }
+    hpa
+}
+
+/// 填充进程退出（DIE 魔数 + ipc_send 存活探针；G 的 g_bot_exit 同款模式，
+/// 独立日志行避免回改已 review 的 G 场景）。
+fn i_filler_exit(bot: usize) {
+    let die = unsafe { &mut *REPLY.0.get() };
+    *die = Message::new();
+    die.payload[0..4].copy_from_slice(&DIE_MAGIC.to_le_bytes());
+    let serr = syscall::ipc_send(bot, die);
+    if serr != Error::Success {
+        putstr("[sos-services] service-pm: PANIC: I filler DIE send failed, spin\n");
+        loop {}
+    }
+    probe_exit(bot, "filler");
+}
+
+/// 存活探针等进程死亡（探针消息被目标进程的等待循环消费，良性；G 同款）。
+fn probe_exit(pid: usize, label: &str) {
+    let probe = unsafe { &mut *REPLY.0.get() };
+    *probe = Message::new();
+    loop {
+        let perr = syscall::ipc_send(pid, probe);
+        if perr == Error::InvalidPid {
+            break;
+        }
+        syscall::yield_now();
+    }
+    putstr("[sos-services] service-pm: I step: ");
+    putstr(label);
+    putstr(" pid ");
+    putdec(pid);
+    putstr(" exited — queue slots freed\n");
+}
+
+/// 从 Message.payload 的 4 字节对齐 offset 读 u32（**volatile 强制真实加载**）。
+/// 依据（Task I 实测）：recv 缓冲内容由内核在 ecall 期间写入；编译器对同一
+/// 缓冲的跨 ecall 缓存属 layout 敏感的 O2 误调度（riscv64 后端，与本项目
+/// 已入档的 O3 误编译同病类）——实测 RESULT 的 prints 字段被读成 pre-ecall
+/// 陈旧值 0，而内存实际为 6（debug 逐字节转储实证）；加一条无关调试打印
+/// 或 volatile 读均修复，普通索引读回归。故本场景关键载荷一律经本 helper。
+fn payload_u32(msg: &Message, off: usize) -> u32 {
+    // SAFETY：off 为 4 对齐（4/8/16/0）；Message 布局见 shared/ 契约。
+    unsafe { core::ptr::read_volatile(msg.payload.as_ptr().add(off) as *const u32) }
+}
+
+/// 从 Message.payload 的 4 字节对齐 offset 读 u64（两个 volatile u32 组合，
+/// 避免 8 字节对齐假设；理由见 [`payload_u32`]）。
+fn payload_u64(msg: &Message, off: usize) -> u64 {
+    (payload_u32(msg, off) as u64) | ((payload_u32(msg, off + 4) as u64) << 32)
+}
+
+/// exec 结果判别（sender == exec 且 RESULT 魔数命中；死亡记录同样匹配——
+/// 上层按 MAGIC_DEATH 判别提前死亡，避免无限等待）。
+fn is_exec_result(pid: usize) -> impl Fn(&Message) -> bool {
+    move |m: &Message| {
+        m.sender as usize == pid
+            && (payload_u32(m, 0) == I_RESULT_MAGIC || payload_u32(m, 0) == MAGIC_DEATH)
+    }
+}
+
+/// exec 退出请求判别（sender == exec 且命令 = CMD_EXIT_REQUEST）。
+fn is_exec_exit_request(pid: usize) -> impl Fn(&Message) -> bool {
+    move |m: &Message| m.sender as usize == pid && m.payload[0] == CMD_EXIT_REQUEST
 }
 
 /// MM alloc（指定 VA）→ 区块 HPA（G 场景 3 块；F1b 的默认 VA 版不共用——

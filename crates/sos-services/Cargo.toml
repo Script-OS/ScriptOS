@@ -40,3 +40,7 @@ path = "src/bin/client_store.rs"
 [[bin]]
 name = "service-assembler"
 path = "src/bin/service_assembler.rs"
+
+[[bin]]
+name = "service-exec"
+path = "src/bin/service_exec.rs"

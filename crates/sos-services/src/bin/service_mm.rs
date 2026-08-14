@@ -53,9 +53,12 @@ use sos_services::syscall;
 /// = 6 → 下标 0-5；**Task G 场景（接 F1b 后）峰值 8 = P1 + store 3 +
 /// assembler 1 + G 3 块（bot X 代码 / bot Y 代码 / checkout 数据）→
 /// 下标 4/6/7 在彼时可达**——彼时两镜像进程均已死亡，纪律前提成立。
-/// G 之后无新分配（退出级联只回收）。POC 确定性场景保证；若未来分配
-/// 模式变化（新进程/新块需求）必须先复核此纪律——升级路径：池块地址
-/// 重新布局或扩容内核 guest 区域（mmu.rs MM_POOL_REUSE_CS/P3 断言同步改）。
+/// **Task I（D46）**：G 后仍有一次新分配——exec 可写状态块（触发点 = 本
+/// 进程的 exit_request，wait_exit_approval 继续服务 alloc）——彼时
+/// store/asm 已退出归还 4 块，分配落空闲下标，峰值 8 不破；之后退出级联
+/// 只回收。POC 确定性场景保证；若未来分配模式变化（新进程/新块需求）必须
+/// 先复核此纪律——升级路径：池块地址重新布局或扩容内核 guest 区域
+/// （mmu.rs MM_POOL_REUSE_CS/P3 断言同步改）。
 const BLOCK_POOL: [usize; POOL_SIZE] = [
     0x8560_0000,
     0x8580_0000,

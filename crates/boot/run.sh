@@ -1,5 +1,5 @@
 #!/bin/sh
-# ScriptOS 启动链运行脚本（真实 QEMU 验证，Task A + B1 + B2 + C1 + C2 + D1 + D2 + E2b + F1 + F1b + F2 + G）。
+# ScriptOS 启动链运行脚本（真实 QEMU 验证，Task A + B1 + B2 + C1 + C2 + D1 + D2 + E2b + F1 + F1b + F2 + G + I）。
 #
 # 启动链（ARCHITECTURE.md D27/D28/D29/D30/D33/D34/D35/D36/D42/D43/D44）：
 #   QEMU BootROM → rustsbi-qemu（M 态 trap + SBI）→ boot（HS，链接 0x80200000）
@@ -30,6 +30,12 @@
 # 的 D40③ interception 检查点 + rdtime timeboxed 授权 + SYSTEM 拒绝诊断；
 # G 场景接 F1b 后自驱：bot X 快照实证 → 用户级 revoke → bot Y 未授权
 # CapDenied → 授权成功 → 真实过期 CapExpired → revoke CapDenied → G OK）→
+# I wasm 双轨执行器（D46：执行器映像/模块装入共享 cache 区 0x89200000/
+# 0x89400000 → pm 在退出级联自驱 I 场景（MM 退出请求时分配可写状态块；
+# IP 退出请求时先等 MM 死亡 → 5 个填充进程占 slot 2/5/6/7/8 →
+# process_create(源=cache 区 HPA) 创建 service-exec slot 9 → 可写状态块映射
+# → wasm 模块经 U=1 R 共享映射直读装载 → 解释执行（import print → 真实
+# syscall 往返，输出 "WASM42"）→ I OK（74 指令精确断言）→ pm 退出协议 →
 # 内核 SRST shutdown。
 #
 # 用法：./run.sh（可从任意目录调用；需先分别构建 boot / sos-kernel /
@@ -107,7 +113,21 @@
 # "[sos-services] service-pm: G step: pid 5 checkout after revoke -> CapDenied"
 #   （G 撤销后拒绝）、
 # "[sos-services] service-pm: SYSTEM request DENIED"（G SYSTEM 仅开机入口）、
-# "[sos-services] G OK:"（G 场景收口）。
+# "[sos-services] G OK:"（G 场景收口）、
+# "[sos-kernel] process_create: pid 9 (EXEC) <- package cache region"（I 运行期
+#   从 cache 区装载执行器，D46）、
+# "[sos-services] service-exec: boot"（I 执行器 boot）、
+# "[sos-services] service-exec: module loaded from package cache VA 0x89400000"
+#   （I wasm 模块经共享 U=1 R 映射直读装载）、
+# "WASM42"（I wasm app 经 import print 的输出——"WASM" 四字符 + 6*7=42 算术
+#   结果，6 次真实 print syscall 往返）、
+# "[sos-services] I OK: wasm app executed 74 instructions, syscall roundtrip
+#   via import print"（I 场景收口，精确指令数断言）、
+# "[sos-services] service-pm: I exec result verified"（I pm 侧结果校验）、
+# "[sos-kernel] map_block: pid 9, VA 0x0000000040400000"（I 执行器可写状态块映射）、
+# "[sos-services] service-pm: exit protocol pid 9: exit granted"（I 执行器经
+#   pm 退出协议）、
+# "death: pid 9 (EXEC), watcher none"（I 协议退出无死亡记录）。
 # 日志：完整 QEMU 输出写入 target/boot.log，结束时统一打印（保证失败路径也不丢日志）。
 set -u
 cd "$(dirname "$0")"
@@ -156,7 +176,8 @@ IP_IMG="../../target/riscv64gc-unknown-none-elf/release/service-ipc-reg"
 ST_IMG="../../target/riscv64gc-unknown-none-elf/release/service-store"
 CS_IMG="../../target/riscv64gc-unknown-none-elf/release/client-store"
 ASM_IMG="../../target/riscv64gc-unknown-none-elf/release/service-assembler"
-for img in "$KERNEL_IMG" "$PM_IMG" "$P3_IMG" "$MM_IMG" "$IP_IMG" "$ST_IMG" "$CS_IMG" "$ASM_IMG"; do
+EXEC_IMG="../../target/riscv64gc-unknown-none-elf/release/service-exec"
+for img in "$KERNEL_IMG" "$PM_IMG" "$P3_IMG" "$MM_IMG" "$IP_IMG" "$ST_IMG" "$CS_IMG" "$ASM_IMG" "$EXEC_IMG"; do
     if [ ! -f "$img" ]; then
         echo "错误: 未找到镜像 $img" >&2
         echo "请分别在 crates/sos-kernel 与 crates/sos-services 下构建（见上方 RUSTC 写法）" >&2
@@ -171,6 +192,60 @@ mkdir -p target
 # word1="0001"=0x31303030——与 hivebase lib.rs SHARED_MAGIC0/1 及 guest_f2b.S
 # 校验互指，三处必须一致）
 printf 'SOSC0001ScriptOS shared package cache v1 (F2)\n' > target/shared-cache.bin
+
+# Task I（D46）：wasm 测试模块（手工构造字节，**逐字段注释**；QEMU loader
+# 装入共享 cache 区偏移 +0x400000 = 0x89400000，service-exec 经内核共享
+# 中间表 U=1 R 只读映射直读装载——「运行期从存储装载程序」数据路径）。
+# 功能：import env.print(i32) → 循环 i32.load8_u 打印线性内存 "WASM" 四字符
+# （数据段 @0）→ i32 算术 6*7=42 → div_u/rem_u 打印 "42"（共 6 次 print
+# syscall 往返）。解释器执行指令数 = 74（service-exec 断言精确值；与
+# sos-services src/wasm.rs host 测试 fixture 及 exec_protocol 常量互指，
+# 勿单独改一边）。
+# 模块结构（webassembly 1.0，131 字节）：
+#   00 61 73 6D                 magic \0asm
+#   01 00 00 00                 version 1
+#   01 08 02 60 01 7F 00 60 00 00
+#                               type 段：2 个函数类型——(i32)->() 为 import
+#                               print 签名；()->() 为 run 签名
+#   02 0D 01 03 65 6E 76 05 70 72 69 6E 74 00 00
+#                               import 段：1 个 import——"env"."print"，
+#                               kind=func，type 0
+#   03 02 01 01                 function 段：1 个定义函数，type 1（()->()）
+#   05 03 01 00 01              memory 段：1 个内存，min 1 页（64KiB）
+#   07 07 01 03 72 75 6E 00 01  export 段："run" = func idx 1
+#   0A 42 01 40 01 01 7F ...    code 段：1 个函数体（64B；locals：1×i32；
+#                               指令序列见下）
+#   0B 0A 01 00 41 00 0B 04 57 41 53 4D
+#                               data 段：1 个数据段 @ i32.const 0 = "WASM"
+# code 段指令序列（61 字节）：
+#   41 00       i32.const 0
+#   21 00       local.set 0（i=0）
+#   02 40       block
+#   03 40       loop
+#   20 00       local.get 0
+#   41 04       i32.const 4
+#   4F          i32.ge_u（i>=4?）
+#   0D 01       br_if 1（真 → 出 block）
+#   20 00       local.get 0
+#   2D 00 00    i32.load8_u 0(i)（线性内存读字符）
+#   10 00       call 0（import print）
+#   20 00 41 01 6A 21 00
+#               local.get 0; i32.const 1; i32.add; local.set 0（i++）
+#   0C 00       br 0（回 loop）
+#   0B 0B       end loop; end block
+#   41 06 41 07 6C 21 00
+#               i32.const 6; i32.const 7; i32.mul（42）; local.set 0
+#   20 00 41 0A 6E 41 30 6A 10 00
+#               x/10+48 → print（'4'）
+#   20 00 41 0A 6F 41 30 6A 10 00
+#               x%10+48 → print（'2'）
+#   0B          end func
+printf '\x00\x61\x73\x6D\x01\x00\x00\x00\x01\x08\x02\x60\x01\x7F\x00\x60\x00\x00\x02\x0D\x01\x03\x65\x6E\x76\x05\x70\x72\x69\x6E\x74\x00\x00\x03\x02\x01\x01\x05\x03\x01\x00\x01\x07\x07\x01\x03\x72\x75\x6E\x00\x01\x0A\x42\x01\x40\x01\x01\x7F\x41\x00\x21\x00\x02\x40\x03\x40\x20\x00\x41\x04\x4F\x0D\x01\x20\x00\x2D\x00\x00\x10\x00\x20\x00\x41\x01\x6A\x21\x00\x0C\x00\x0B\x0B\x41\x06\x41\x07\x6C\x21\x00\x20\x00\x41\x0A\x6E\x41\x30\x6A\x10\x00\x20\x00\x41\x0A\x6F\x41\x30\x6A\x10\x00\x0B\x0B\x0A\x01\x00\x41\x00\x0B\x04\x57\x41\x53\x4D' > target/wasm-app.wasm
+WASM_LEN=$(wc -c < target/wasm-app.wasm | tr -d ' ')
+if [ "$WASM_LEN" != "131" ]; then
+    echo "错误: wasm-app.wasm 长度 ${WASM_LEN}（期望 131），模块生成有误" >&2
+    exit 1
+fi
 
 # F2：B 区内核镜像 = 同一 sos-kernel 的平铺二进制（sos-kernel 是 ELF；QEMU
 # generic loader 对 ELF 忽略 addr 参数、按 program header 地址装载，无法
@@ -189,6 +264,7 @@ echo "固件: $FW"
 echo "内核: $ELF"
 echo "服务镜像: PM 0x86C00000, P3 0x86E00000, MM 0x85200000, IPC-REG 0x85400000, STORE 0x86200000, CLIENT-STORE 0x86400000, ASSEMBLER 0x86600000"
 echo "F2: B 区镜像 = 同一批 flat bin 装到 0x87000000 起偏移（+0x02000000），共享 cache 0x89000000（R|X 只读）"
+echo "I: 执行器映像 cache+0x200000 = 0x89200000（运行期 process_create 装载），wasm 模块 cache+0x400000 = 0x89400000"
 
 # 后台运行 QEMU，输出落盘。不用管道 tee 是为了保持 $! 即 QEMU 进程 pid，
 # 使兜底超时哨兵能精确终止 QEMU（管道会让 $! 变成 tee 的 pid）。
@@ -216,6 +292,8 @@ qemu-system-riscv64 \
     -device loader,file=../../target/riscv64gc-unknown-none-elf/release/service-pm,addr=0x88C00000 \
     -device loader,file=../../target/riscv64gc-unknown-none-elf/release/client-test,addr=0x88E00000 \
     -device loader,file=target/shared-cache.bin,addr=0x89000000 \
+    -device loader,file=../../target/riscv64gc-unknown-none-elf/release/service-exec,addr=0x89200000 \
+    -device loader,file=target/wasm-app.wasm,addr=0x89400000 \
     > "$LOG" 2>&1 &
 QEMU_PID=$!
 
@@ -656,6 +734,62 @@ if ! grep -qF "[sos-services] G OK:" "$LOG"; then
     exit 1
 fi
 
+# ---- I 判定（wasm 双轨执行器，D46）----
+if ! grep -qF "[sos-kernel] process_create: pid 9 (EXEC) <- package cache region" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 'process_create: pid 9 (EXEC) <- package cache region'，Task I（运行期从 cache 区装载执行器）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "[sos-services] service-exec: boot" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 '[sos-services] service-exec: boot'，Task I（执行器 boot）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "[sos-services] service-exec: module loaded from package cache VA 0x89400000" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到执行器模块装载行，Task I（wasm 模块经共享只读映射直读装载）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "WASM42" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 'WASM42'，Task I（wasm app 经 import print 输出）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "[sos-services] I OK: wasm app executed 74 instructions, syscall roundtrip via import print" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 'I OK: wasm app executed 74 instructions, syscall roundtrip via import print'，Task I（syscall 往返 + 精确指令数）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "[sos-services] service-pm: I exec result verified" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 'I exec result verified'，Task I（pm 侧结果校验）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "[sos-kernel] map_block: pid 9, VA 0x0000000040400000" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 'map_block: pid 9, VA 0x0000000040400000'，Task I（执行器可写状态块映射）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "[sos-services] service-pm: exit protocol pid 9: exit granted" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 'exit protocol pid 9: exit granted'，Task I（执行器经 pm 退出协议）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "death: pid 9 (EXEC), watcher none" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 'death: pid 9 (EXEC), watcher none'，Task I（协议退出无死亡记录）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+
 echo ""
-echo "OK: 真实启动链验证通过（rustsbi 引导 + HS 确认 + B1 隔离 + B2 quota/lifecycle + C1 定时器轮转 + C2 IPC 语义 + D1 服务栈（弹性扩容 + 真实 IPC 进程创建 + 独立地址空间）+ D2 服务栈（MM 区块 alloc/free/复用 + IPC-REG 注册/NotFound + 阈值预扩容 + E6 回收归因）+ E2b 存储服务（store RAM 后端 3 块 + 共享映射 commit/checkout + 内容寻址去重 + 分支独立 + 检出逐字节校验）+ F1 包/装配机制（装配图 G1-G5 + 统一键空间 + 增量 reconciliation + 撤包顺序 + L-Raise + E12 系统级优先 + 收敛 + pm 退出协议全序列）+ F1b 死亡报告通道（watch 9 注册/清除 + VU 致命 fault 死亡转换 + 死亡记录投递 exactly-once=5 + 批准时撤销 watch（协议退出无死亡记录）+ pm 失效流程 + 负向）+ F2 双 guest 跨 guest 只读共享（guest B2 偏移映射下启动 + A/B2 同一 HPA 共享区校验 + per-guest 定时器定向 VSTIP + 固定次序轮转 + B2 越界隔离负向）+ G Capability 权限（进程启动快照拷贝 + cap 命令组 + store checkout D40③ interception 检查点 + 用户级 revoke 快照实证 + timeboxed 授权 rdtime 真实过期 CapExpired + revoke CapDenied + SYSTEM 拒绝 + G OK）+ SBI shutdown，QEMU 退出码 0）"
+echo "OK: 真实启动链验证通过（rustsbi 引导 + HS 确认 + B1 隔离 + B2 quota/lifecycle + C1 定时器轮转 + C2 IPC 语义 + D1 服务栈（弹性扩容 + 真实 IPC 进程创建 + 独立地址空间）+ D2 服务栈（MM 区块 alloc/free/复用 + IPC-REG 注册/NotFound + 阈值预扩容 + E6 回收归因）+ E2b 存储服务（store RAM 后端 3 块 + 共享映射 commit/checkout + 内容寻址去重 + 分支独立 + 检出逐字节校验）+ F1 包/装配机制（装配图 G1-G5 + 统一键空间 + 增量 reconciliation + 撤包顺序 + L-Raise + E12 系统级优先 + 收敛 + pm 退出协议全序列）+ F1b 死亡报告通道（watch 9 注册/清除 + VU 致命 fault 死亡转换 + 死亡记录投递 exactly-once=5 + 批准时撤销 watch（协议退出无死亡记录）+ pm 失效流程 + 负向）+ F2 双 guest 跨 guest 只读共享（guest B2 偏移映射下启动 + A/B2 同一 HPA 共享区校验 + per-guest 定时器定向 VSTIP + 固定次序轮转 + B2 越界隔离负向）+ G Capability 权限（进程启动快照拷贝 + cap 命令组 + store checkout D40③ interception 检查点 + 用户级 revoke 快照实证 + timeboxed 授权 rdtime 真实过期 CapExpired + revoke CapDenied + SYSTEM 拒绝 + G OK）+ I wasm 双轨执行器（执行器映像 cache 区装载 + 运行期 process_create（slot 9，R|X）+ wasm 模块 U=1 R 共享映射直读 + 自研解释器 74 指令 + import print → 真实 syscall 往返 "WASM42" + I OK + pm 退出协议）+ SBI shutdown，QEMU 退出码 0）"
 exit 0

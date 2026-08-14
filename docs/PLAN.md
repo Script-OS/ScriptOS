@@ -43,7 +43,8 @@ A → B → C → D ──→ F1（包/装配，服务层）→ F1b（死亡报�
        ↘ E1（lore 库层，可最早启动）→ E2（服务接入，依赖 D）→ F1
        ↘ H（B 完成后即可，与 C/D 并行）
        ↘ F2（hivebase 双 guest + 跨 guest 只读共享，依赖 B + F1）
-D 后并行：{F1, G, I}；F1 后 {F1b, F2}（F1b 可与 F2 并行）
+       ↘ J（交互闭环：输入 + 包启动 + shell，依赖 F1 + F1b + F2 + I 合入）
+D 后并行：{F1, G, I}；F1 后 {F1b, F2}（F1b 可与 F2 并行）；J 依赖 F1/F1b/F2/I 合入后启动
 ```
 
 | 批次 | 任务 | 并行性 |
@@ -52,6 +53,7 @@ D 后并行：{F1, G, I}；F1 后 {F1b, F2}（F1b 可与 F2 并行）
 | 可提前 | E1（lore 库层验证，host 上即可） | 与 A/B/C 并行 |
 | 并行 | H（依赖 B）、E2（依赖 D）、G（依赖 D+B）、F1（依赖 E2）、I（依赖 D） | 文件树互斥，可并行 |
 | 后续 | F1b（死亡报告通道，依赖 F1 + Task C 确认编号 9）、F2（依赖 B + F1，hivebase/boot crate 授权面） | F1 完成后启动，独立 review；F1b 与 F2 可并行 |
+| 后续 | J（交互闭环，依赖 F1 + F1b + F2 + I 合入；J1 的 W1 固件验证与 W5 ps 可在合入前并行准备） | 合入后启动；hivebase/sos-kernel/sos-services 文件所有权按任务归口 |
 
 ## 3. 任务规格
 
@@ -167,10 +169,22 @@ D 后并行：{F1, G, I}；F1 后 {F1b, F2}（F1b 可与 F2 并行）
 - **约束**：接口层规范归 HiveBase（D26）
 
 ### Task I：wasm 双轨执行器
-- **目标**：执行器服务接入 wasmtime，wasm 载体跑通
+- **状态**：完成（review 通过 2026-08-14）
+- **I 架构裁决（2026-08-14，coder 行级核算 + 架构师批准）**：① 授权 proc.rs 四处最小改动（HPA 校验放行 cache 区、PROC_NAMES[9]="EXEC"、cache 区镜像 perm **R|X(0x5) 而非 RWX**——误写转 VU store fault 走 F1b 单进程死亡而非 G 阶段杀死整个 guest、cache 区来源日志行）；② cache 区 VS 映射 **U=1 R**（执行器 VU 直读 cache VA 处 wasm 模块 = 运行期装载的真实数据路径）；执行器可写状态块经 MM alloc + map_block(0x40400000, RW) 独立提供
+- **实现映射（D46）**：自研 wasm MVP 解释器子集（wasmtime 不进系统，D35 同款原则）——service-exec（well-known pid 9）内嵌 Rust 解释器（模块二进制解析 magic/version/type/import/function/memory/export/code/data 段 + i32/i64 栈机（算术/比较/移位/旋转/clz/ctz/popcnt）+ 内存 load/store + block/loop/br/br_if/call + **import 桥接真实 print syscall = libos 雏形**；结构化错误 → 诊断 + 退出协议，不静默）；执行器映像 QEMU loader 装入共享包 cache 区 0x89200000（+0x200000）、wasm 测试模块（131B 手写字节，run.sh printf 逐字段注释 + 长度自检）装入 0x89400000（+0x400000）；内核 mmu.rs 内核根加 cache 区 **U=1 R** 只读映射（8 叶）+ process_create 放行 cache 区 HPA + cache 区来源映像 **R|X**（安全理由见裁决①）+ `PROC_NAMES[9]="EXEC"` + cache 区来源证据日志行；pm 在退出级联自驱 I 场景（两段触发：MM 的 exit_request 时经 MM alloc 取得可写状态块；IP 的 exit_request 时先探针等 MM 死亡 → 5 个填充进程占 slot 2/5/6/7/8 → process_create(源=cache 区 HPA) 确定性落 slot 9）→ exec 经 U=1 R 共享映射直读 cache VA 装载模块 → 解释执行 → 输出 "WASM42"（6 次 import print → 真实 syscall 往返）→ 74 指令精确断言 → I OK → pm 退出协议（批准时撤销 watch → 无死亡记录，F1b 计数恰 5 不回归）
+- **验证摘要（真实 QEMU，2026-08-14，压力 10/10 全过）**：B1–G 全链 67 判定回归全命中 + I 新 9 判定（`process_create: pid 9 (EXEC) <- package cache region` / service-exec boot / module loaded（131B，7 段计数 = 真实解析证据）/ "WASM42" 原始 import 输出 / `I OK: wasm app executed 74 instructions, syscall roundtrip via import print` / pm I exec result verified / `map_block: pid 9, VA 0x40400000`（可写状态块）/ `exit protocol pid 9: exit granted` / `death: pid 9 (EXEC), watcher none`）全命中；SRST 退出码 0 零 panic。host 侧解释器单测 4/4 绿（parse+run N=74 输出 "WASM42" + BadMagic/BadVersion/UnknownOpcode/截断/线性内存不足/空模块 NoEntryPoint 负向；测试 fixture 与 run.sh 生成模块逐字节一致实证）
+- **实现补充事实（2026-08-14，coder 实测）**：① **slot 9 落位的池/槽数学**：退出级联中 store/asm/MM 相继退出使 slot 5-8 全部空闲且 IPC 池余量逐触发点变化——最终设计 = 两段触发 + 5 个填充进程（复用 G 的 BOT_BLOB，共享同块 recv 缓冲写入同值 DIE_MAGIC 良性）占 slot 2/5/6/7/8；exec 退出协议的 reclaim 步必须在填充进程退出后执行（slot 2 填充者会拦截发往 pid 2 的消息——实测死锁修正）；② **执行器进程形态**：cache 区映像 G 阶段只读 → 自有 exec_entry.S（sp=0x40404000 指向可写块、**首片 yield** 为 create/map 间 ~200ns 真实时间竞态窗口的纵深防护——yield 纯寄存器无内存访问，未映射也安全）、零可变 static（.bss/.data 为空，disasm 实证全部 store 为 sp/s6 相对）、值栈/线性内存位于 pm 经 map_block 映射进 exec 根的 MM 区块；③ **O2 布局敏感误调度**（与 F1 已入档 O3 误编译同病类，riscv64 后端）：pm 对 exec RESULT 载荷的普通索引读被优化成 pre-ecall 陈旧寄存器值（prints 实测读成 0 而内存实际为 6，逐字节转储实证；无关调试打印或 volatile 读均修复、普通读回归）——`payload_u32/payload_u64` volatile 读 helper 修复并注释，exec 的 GO/批准判别同款 volatile；④ 运行期装载证据 = 内核 process_create 的 cache 区分支日志（image 0x89200000、perm R|X）+ exec boot 行 + 模块装载行（7 段计数）；⑤ 压力期间观察到既存环境性 flake（与本次变更无关）：宿主高负载（load 9-12，Grow 客户端并行构建）下真实时间片边界落入服务打印中段 → P1/P2 噪声打断已 review 证据行——宿主机平静后 10/10 全过（机制：CLINT 为真实时间、证据行为逐字符 putstr；评审历史约 60+ 次运行未触发）
+- **目标**：wasm 双轨执行器（自研 MVP 解释器子集，D46；wasmtime 不进系统）
 - **设计输入（ARCHITECTURE §2.8）**：E10 IR 检查点执行模型（block 边界 checkpoint、caller 保存现场、block 参数、temp 隔离）——wasm 载体之外的深层设计参考，POC 不实现
-- **验证**：wasm app 经执行器完成一次系统调用往返
+- **验证**：wasm app 经执行器完成一次系统调用往返（import print → 真实 syscall）
 - **约束**：独立任务可后置；原生路径不得因它阻塞（D19）
+
+### Task J：控制台输入 + 包启动 + shell（交互闭环）
+- **状态**：已立项（2026-08-14 计划定稿；不启动。前置门禁：Task I 合入（sos-kernel/sos-services 文件所有权）+ Task C 确认 syscall 编号 11）
+- **目标**：J1 输入链——W1 固件验证（rustsbi-qemu@b82151a console_getchar；缺失走 fw-patches 补丁 + sha256 重锁）→ W2 HS getchar 转发（hivebase ecall 转发表，F2 已合入）→ W3 syscall getchar（**编号 11**，非阻塞 + NoData 结构化错误，内核不缓存）；J2 包启动——W5 pm ps 命令（零内核改动）+ W6 装配器 launch（包内容 = 真实可执行平铺二进制 → store checkout 物化到空闲 MM 块 → process_create，复用 D46 路径）；J3 shell 服务（well-known pid 10，slot 9 已被 service-exec 占用）
+- **设计输入（ADR）**：D47（输入路径与语义，双 guest 下输入归属 guest A 独占）、D48（launch 与 ps）、D49（shell 形态）；F1b（死亡转换承接 app 崩溃）、G（cat 须处理 CapDenied 结构化错误）
+- **验证（真实 QEMU）**：终端敲入 `echo hi` → 回显 + 输出；`run <entry>` → app 启动打印 → 退出回收证据（pm 协议序列）；`ps` 列表；`cat <rev>`；bad command 结构化错误行；崩溃 app → F1b death record → 系统继续；`exit` → 全链 SRST 退出码 0；B1–I 全链判定回归
+- **约束**：不改 syscall 0–10；hivebase 仅加 getchar 转发路径（F2 语义不动）；shell 前台独占控制台（job control 非目标）；不引入 FS/argv/env/sleep syscall
 
 ## 4. 全局禁止事项（所有任务）
 
@@ -187,7 +201,7 @@ D 后并行：{F1, G, I}；F1 后 {F1b, F2}（F1b 可与 F2 并行）
 | **M1** | A + B | HiveBase 在 QEMU 跑起来，两个 VS guest 页表隔离生效 |
 | **M2** | C + D | 微内核 + 服务栈跑通，第一个原生 app 执行 |
 | **M3** | E + F1 + F1b + F2 | 达成（2026-08-14）：包/装配 + 快照回滚/分支生效（POC 第一优先项；E2b 存储服务完成、F1 服务层装配完成、F1b 死亡报告通道完成、F2 双 guest 跨 guest 只读共享完成） |
-| **M4** | G + H + I | Capability、网络渠道、wasm 双轨收口 |
+| **M4** | G + H + I + J | Capability（G 已完成）、网络渠道、wasm 双轨、交互闭环（输入 + 包启动 + shell）收口 |
 
 ## 6. 打回条件（coder 必须停止并反馈）
 
@@ -207,3 +221,5 @@ D 后并行：{F1, G, I}；F1 后 {F1b, F2}（F1b 可与 F2 并行）
 | E lore 集成 | 完成（review 通过 2026-08-14） | E1 评估→D35→E2a 自研语义子集库（blake3 + 自研 FastCDC 分块器）→E2b 系统服务接入（service-store/client-store + 共享映射数据面 + 真实去重/检出/分支证据，10/10 压力全过）；验证摘要见 Task E 行 |
 | F 包/装配机制 | F1 完成（review 通过 2026-08-14）；F1b 完成（review 通过 2026-08-14）；F2 完成（review 通过 2026-08-14，M3 达成） | F1 服务层装配（service-assembler pid 8 + pm 退出协议 D43 + 统一键空间 D42 + 增量 reconciliation + L-Raise + E12，12/12 压力全过）；F1b 死亡报告通道（VU 致命 fault 死亡转换 + watch 9 注册/清除 + 批准时撤销 watch + 死亡记录 exactly-once=5 + pm 失效流程，13 次全过）见 Task F1b 行；F2 双 guest 跨 guest 只读共享（per-guest 定时器上下文 + 固定次序轮转 + B2 偏移映射复用同一套二进制 + 共享包 cache 区 R|X 只读 + 隔离负向，12/12 压力全过，55 条判定全命中）见 Task F2 行 |
 | G Capability 权限 | 完成（review 通过 2026-08-14，M4 第一项） | D45 最小权限面：CAP 并入 PM（cap 命令组 query/grant-timeboxed/revoke/system_request + 进程启动快照 = 用户 CAP 集拷贝 + 临时授权表 rdtime deadline）；store checkout D40③ interception 检查点（策略在 PM、store 只 query）；SYSCALL_TIME=10 内核一行转发 rdtime；Error 追加 CapDenied=6/CapExpired=7；SYSTEM 运行期拒绝诊断。真实 QEMU 验证：B1–F2 55 判定回归 + G 12 判定（快照日志/用户级 revoke 快照实证/CapDenied×2/授权成功/CapExpired×1/revoke/SYSTEM 拒绝/G OK），压力 10/10 全过、SRST 退出码 0 零 panic；验证摘要与实现补充事实见 Task G 行 |
+| I wasm 双轨执行器 | 完成（review 通过 2026-08-14，M4 第二项） | D46 自研 MVP 解释器子集（wasmtime 不进系统）：service-exec（well-known pid 9）内嵌解释器（解析 + i32/i64 栈机 + 内存 + 控制流 + call + import 桥接真实 print syscall = libos 雏形）；执行器映像装入 cache 区 0x89200000 运行期 process_create 装载（slot 9，R|X——裁决授权 proc.rs 最小改动）；wasm 模块 131B 手写字节经 U=1 R 共享映射直读装载；pm 两段触发自驱场景（5 填充进程占 slot 2/5/6/7/8）；真实 QEMU：B1–G 67 判定回归 + I 9 判定（"WASM42" + 74 指令 + I OK + 退出协议无死亡记录），压力 10/10 全过、退出码 0 零 panic；host 解释器单测 4/4；验证摘要与实现补充事实（含 O2 误调度 volatile 修复）见 Task I 行 |
+| J 交互闭环 | 已立项（不启动） | 控制台输入（getchar syscall 11，非阻塞+NoData）+ 装配器 launch（包→块→进程）+ shell 服务 pid 10（D47–D49）；前置 = Task I 合入 + Task C 确认编号 11 |

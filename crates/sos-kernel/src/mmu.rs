@@ -34,6 +34,9 @@ const PTE_D: usize = 1 << 7;
 const PTE_KERNEL_LEAF: usize = PTE_V | PTE_R | PTE_W | PTE_X | PTE_A | PTE_D;
 /// 用户 leaf 公共位（U=1）：V|U|A|D；R/W/X 由 perm 参数决定。
 const PTE_USER_COMMON: usize = PTE_V | PTE_U | PTE_A | PTE_D;
+/// cache 区 leaf（D46，Task I）：V|R|U|A|D——只读、用户可读（无 W/X）。
+/// 与 hivebase G 阶段 R|X 的组合：VS 段收紧为 R（无 X），VU 只能读不能执行。
+const PTE_CACHE_LEAF: usize = PTE_V | PTE_R | PTE_U | PTE_A | PTE_D;
 
 /// 内核区（D29：0x85000000..0x87000000，恒等）。
 pub const KERNEL_VBASE: usize = 0x8500_0000;
@@ -44,6 +47,15 @@ pub const MEGAPAGE: usize = 2 * 1024 * 1024;
 pub const USER_VBASE: usize = 0x4000_0000;
 /// 用户区上界（含）。
 pub const USER_VEND: usize = 0x8000_0000;
+
+/// 共享包 cache 区（D46/F2：0x89000000..0x8A000000，16MiB，QEMU loader 装配期
+/// 装入执行器映像与 wasm 模块；hivebase G 阶段 R|X 只读、配额豁免）。
+/// 内核根对 cache 区加 **U=1 R** 只读映射（Task I 授权内核改动）——执行器
+/// （VU）直读 cache VA 装载 wasm 模块 = D46「运行期从存储装载程序」的 VS 级
+/// 数据路径；全部 VU 进程共享只读访问（与 F2 跨 guest 只读共享语义一致）。
+pub const CACHE_VBASE: usize = 0x8900_0000;
+/// cache 区大小（16MiB）。
+pub const CACHE_VSIZE: usize = 0x0100_0000;
 
 /// P1 用户虚拟区（2MiB）。
 pub const P1_VBASE: usize = 0x4000_0000;
@@ -167,6 +179,13 @@ const _: () = {
     assert!(MM_VBASE % MEGAPAGE == 0 && MM_VBASE >= USER_VBASE && MM_VBASE < USER_VEND);
     assert!(IP_VBASE % MEGAPAGE == 0 && IP_VBASE >= USER_VBASE && IP_VBASE < USER_VEND);
     assert!(ASM_VBASE % MEGAPAGE == 0 && ASM_VBASE >= USER_VBASE && ASM_VBASE < USER_VEND);
+    // D46（Task I）：cache 区几何——2MiB 对齐、紧邻 B 区之后、与内核区无重叠、
+    // 8 个 2MiB leaf 落在共享中间表 vpn[2]=2 段内（0x89000000>>30 == 2）。
+    assert!(CACHE_VBASE % MEGAPAGE == 0 && CACHE_VSIZE % MEGAPAGE == 0);
+    assert!(CACHE_VBASE >= KERNEL_VBASE + KERNEL_VSIZE);
+    assert!(CACHE_VBASE + CACHE_VSIZE == 0x8A00_0000);
+    assert!(CACHE_VBASE >> 30 == KERNEL_VBASE >> 30);
+    assert!(CACHE_VSIZE / MEGAPAGE == 8);
 };
 
 /// 内核自身根表（启动期至首个 _enter_user 前使用；此后内核随进程根运行）。
@@ -215,11 +234,12 @@ fn va_valid(va: usize) -> bool {
 }
 
 /// 镜像 HPA 校验：2MiB 对齐、在内核 guest 区域内、且不低于 IMG_HPA_MIN
-/// （首个 2MiB 区块属内核镜像，不得映射给进程）。
+/// （首个 2MiB 区块属内核镜像，不得映射给进程）；**或落在共享包 cache 区**
+/// （D46 Task I：执行器映像源 = cache 区偏移，运行期装载路径）。
 fn hpa_valid(hpa: usize) -> bool {
     hpa % MEGAPAGE == 0
-        && hpa >= IMG_HPA_MIN
-        && hpa + MEGAPAGE <= KERNEL_VBASE + KERNEL_VSIZE
+        && ((hpa >= IMG_HPA_MIN && hpa + MEGAPAGE <= KERNEL_VBASE + KERNEL_VSIZE)
+            || (hpa >= CACHE_VBASE && hpa + MEGAPAGE <= CACHE_VBASE + CACHE_VSIZE))
 }
 
 /// perm 位校验：bit0=R、bit1=W、bit2=X，非 0 且 ≤7。
@@ -283,6 +303,20 @@ pub fn init() {
             addr += MEGAPAGE;
             left -= 1;
         }
+
+        // D46（Task I）：cache 区 0x89000000..0x8A000000 只读映射（U=1 R，
+        // 2MB leaf ×8）。与内核区同属 root[2]（vpn[2]=2）——所有进程根共享
+        // 本中间表，VU 进程均可只读访问 cache VA（执行器由此直读装载 wasm
+        // 模块；无 W：VU 写 cache VA = store page fault → F1b 单进程死亡）。
+        let mut addr = CACHE_VBASE;
+        let mut idx = (CACHE_VBASE >> 21) & 0x1FF;
+        let mut left = CACHE_VSIZE / MEGAPAGE;
+        while left > 0 {
+            mid_kernel[idx] = (addr >> 2) | PTE_CACHE_LEAF;
+            idx += 1;
+            addr += MEGAPAGE;
+            left -= 1;
+        }
     }
 
     crate::csr::write_satp(satp_value());
@@ -341,7 +375,7 @@ pub fn map_block(pid: usize, va: usize, hpa: usize, perm: usize) -> Error {
         putdec(pid);
         putstr(", HPA ");
         puthex(hpa);
-        putstr(" = InvalidArg (must be 2MiB-aligned, inside kernel guest region)\n");
+        putstr(" = InvalidArg (must be 2MiB-aligned, inside kernel guest region or package cache region)\n");
         return Error::InvalidArg;
     }
     if !perm_valid(perm) {

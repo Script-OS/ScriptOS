@@ -8,13 +8,20 @@
 //! 模块：
 //! - [`syscall`]：VU ecall 封装（print/yield/ipc_send/ipc_recv/process_create/
 //!   map_block/unmap_block/process_exit/watch/time，编号见 shared/）。
+//!   （仅 riscv64 目标编译——含 ecall 内联汇编；host 测试构建见 wasm 模块）
 //! - [`console`]：经 print syscall 的输出（putstr/putdec/puthex）。
+//!   （仅 riscv64 目标编译，理由同 syscall）
 //! - [`protocol`]：service-pm 请求/回复 Message.payload 布局（P1 汇编客户端
 //!   按同布局硬编码，见 sos-kernel/src/p1.S 注释互指）。
 //! - [`cap_protocol`]：service-pm cap 命令组（Task G，D45——query /
 //!   grant-timeboxed / revoke / system_request，权限位与用户标签）。
+//! - [`exec_protocol`]：service-exec 双轨执行器常量（Task I，D46）。
+//! - [`wasm`]：wasm MVP 解释器子集（Task I，D46——service-exec 的执行核心；
+//!   纯逻辑无内联汇编，host 上可 `cargo test --lib` 验证解析/执行语义）。
 
 #![no_std]
+
+pub mod wasm;
 
 /// service-pm 请求/回复协议（Task D1 约定；P1 汇编客户端互指）。
 ///
@@ -373,7 +380,58 @@ pub mod asm_protocol {
     pub const KEY_MISS: u32 = 0x7373_696D; // "miss"
 }
 
+/// service-exec 双轨执行器常量（Task I，D46；service_exec.rs / run.sh /
+/// 内核 proc.rs 日志互指）。
+///
+/// 运行期装载形态（D46）：
+/// - 执行器映像（flat bin）由 QEMU loader 装入共享包 cache 区
+///   +0x200000（HPA 0x89200000）；pm 在 I 场景经
+///   process_create(源=cache 区 HPA, perm R|X) 运行期创建——「运行期从
+///   存储装载程序」路径首次打通（内核证据行互指见 proc.rs create_process）。
+/// - wasm 测试模块（131B 字节文件）由 run.sh 生成并装入 cache 区
+///   +0x400000（HPA 0x89400000）；执行器经内核共享中间表的 U=1 R 只读
+///   映射直读该 VA 装载模块（mmu.rs PTE_CACHE_LEAF）。
+pub mod exec_protocol {
+    /// service-exec well-known pid（D46；slot 9——I 场景以填充进程占位
+    /// slot 2/5/6/7/8 后创建，确定性落入本槽，见 service_pm i_scenario 注释）。
+    pub const EXEC_PID: usize = 9;
+    /// 执行器映像 HPA（cache 区 0x89000000 + 0x200000；run.sh loader 装入）。
+    pub const EXEC_CACHE_HPA: usize = 0x8920_0000;
+    /// wasm 测试模块 VA（cache 区 0x89000000 + 0x400000；run.sh 装入）。
+    pub const MODULE_CACHE_VA: usize = 0x8940_0000;
+    /// 模块字节长度（与 run.sh printf 生成 + host 测试 fixture 互指）。
+    pub const MODULE_LEN: usize = 131;
+    /// 执行器可写状态块 VA（MM alloc 的 2MiB 区块，pm 经 map_block 映射进
+    /// exec 根）：栈 0x40400000..0x40404000（16KiB，向下生长）、解释器
+    /// 值栈 0x40404000..0x40404800（256×u64）、wasm 线性内存
+    /// 0x40408000..0x40508000（64KiB = 1 页）。
+    pub const EXEC_W_VA: usize = 0x4040_0000;
+    /// 执行器栈顶（exec_entry.S 设置；栈向下生长 16KiB）。
+    pub const EXEC_STACK_TOP: usize = EXEC_W_VA + 0x4000;
+    /// 解释器值栈 VA。
+    pub const EXEC_VALUE_STACK_VA: usize = EXEC_W_VA + 0x4000;
+    /// wasm 线性内存 VA。
+    pub const EXEC_LINEAR_MEM_VA: usize = EXEC_W_VA + 0x8000;
+    /// pm 侧分配可写块的瞬时映射 VA（pm 根内空闲段；仅 pm 记账用）。
+    pub const EXEC_W_VA_PM: usize = 0x5060_0000;
+    /// pm → exec 的 go 魔数（payload[0..4]；创建 + 可写块映射后发送）。
+    pub const GO_MAGIC: u32 = 0x4900_0001;
+    /// exec → pm 的结果魔数（payload[0..4]；[4..8]=err u32（0=成功）、
+    /// [8..16]=执行指令数 u64、[16..20]=import print 调用数 u32）。
+    pub const RESULT_MAGIC: u32 = 0x4900_0002;
+    /// 测试模块的精确执行指令数（解释器计数语义：每个分发的 opcode 计 1，
+    /// 含 block/loop/end/br/br_if——74 = 4（const/set/block/loop）+
+    /// 4×12（i=0..3 完整循环轮，各含 br 0）+ 4（i=4 末轮
+    /// get/const/ge_u/br_if）+ 1（block end）+ 17（算术尾段 + 函数 end）。
+    /// 与 wasm.rs host 测试断言同一常量。
+    pub const EXPECTED_INSTRUCTIONS: u64 = 74;
+    /// 期望的 import print 调用次数（"WASM" 4 字符 + "42" 2 数字）。
+    pub const EXPECTED_PRINTS: u32 = 6;
+}
+
 /// VU ecall 封装（编号/语义见 shared/ 契约；内核在 sepc+4 后恢复）。
+/// 仅 riscv64 目标编译（含 ecall 内联汇编；host 测试构建不引用本模块）。
+#[cfg(target_arch = "riscv64")]
 pub mod syscall {
     use core::arch::asm;
     use shared::{Error, Message, SYSCALL_IPC_RECV, SYSCALL_IPC_SEND, SYSCALL_PROCESS_CREATE, SYSCALL_PROCESS_EXIT, SYSCALL_PRINT, SYSCALL_TIME, SYSCALL_WATCH, SYSCALL_YIELD};
@@ -561,7 +619,8 @@ pub mod syscall {
     }
 }
 
-/// 经 print syscall 的输出。
+/// 经 print syscall 的输出。仅 riscv64 目标编译（依赖 [`syscall`]）。
+#[cfg(target_arch = "riscv64")]
 pub mod console {
     use crate::syscall::putchar;
 

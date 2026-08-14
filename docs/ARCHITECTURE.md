@@ -30,7 +30,7 @@
 ├──────────────────────────────────────────────────────────┤
 │ SoS 系统层（guest OS 内，用户态服务）：                    │
 │   进程管理 / Memory Manager / IPC 管理服务 / FS /          │
-│   驱动 / 网络 / 包/装配服务（装配器）/                     │
+│   驱动 / 网络 / 包/装配（装配器）/ shell /                │
 │   Service Set（含 Posix adapter）                         │
 │   极简微内核（VS 模式）：IPC + 调度 + 分页 + 中断           │
 ├──────────────────────────────────────────────────────────┤
@@ -142,6 +142,8 @@
 5. **快照回滚 / 分支**：基于 lore 修订链的 workspace 生命周期验证。
 6. **网络渠道抽象**：OS 统一渠道接口（应用只看性能指标）。
 
+**POC 追加验证线（D47–D49，Task J）**：「获取用户输入 → 启动基本 APP → shell」交互闭环——主线 1（包/装配）与主线 3（微内核+服务栈）的交互面收口：控制台输入链（getchar syscall 11，非阻塞 + NoData）+ 装配器 launch（包 → 块 → 进程）+ 独立 shell 服务（pid 10）。非目标：FS、argv/env、job control。
+
 **POC 第二阶段（可选）**：lore server 跨机部署 + shadow 挂载模式。
 **执行形态（双轨并行，D19）**：包格式支持两种载体——原生 RISC-V 二进制（rustc 静态链接）与 IR（wasm，经执行器 JIT/AOT）。原生为主路径，wasm 执行器为独立任务（可后置，不阻塞主线）。wasm 执行器任务的设计参考：archive IR 可行性草稿的检查点执行模型（block 边界 checkpoint、caller 保存现场、block 参数、block 间 temp 隔离）——自研 IR 执行模型为设计方向（§2.8 E10），不进入 POC。
 **明确后置**：异构算子队列调度、统一虚拟内存、自研组网、UB 网络、进程行为审计全量实现、GUI（定位于用户层应用，见 D20）。
@@ -197,7 +199,14 @@
 
 | D45 | Task G Capability 最小落地（D10/D11/D40③）：CAP = (权限位集, UserID, 时限)；**CAP 能力并入 PM**（无新进程——A guest 16 个 2MiB 槽物理占满，独立权限服务无槽；且权限继承链本属进程创建语义，收口 archive「权限在内存管理还是进程管理」= 进程管理）；PM 新增 cap 命令组（query / grant-timeboxed / revoke）；**进程启动快照**：PM 创建进程时从当前用户 CAP 集取子集存入进程记录（检查在服务层，内核零改动）；**interception 检查（D40③）**：资源服务（store checkout 为验证面）在访问点向 PM query 请求者权限（策略在 context、访问时合并元数据）；**时限语义**：临时授权带 rdtime deadline（shared 追加 SYSCALL_TIME=10，内核一行转发），每次检查过期即拒（结构化错误）；**SYSTEM 边界**：运行期 SYSTEM 请求路径保持 B2 类型级不可构造 + 服务层拒绝诊断；用户 = 单用户标签（D41），CAP 集 boot 时静态定义 | POC 第 4 条主线的最小权限面；全部服务层语义，内核只加 time 一行（默认决策，可推翻） |
 
-> D20–D45 为架构师默认决策，用户可随时推翻；推翻时更新本表并调整对应任务。
+| D46 | Task I wasm 执行器形态（D19/E10/D35 落地）：**自研 wasm MVP 解释器子集**（用户态服务 service-exec，well-known pid 9）——wasmtime 为 std 重量级生态不可进系统（D35 同款原则，host 侧可用但 POC 不用）；支持子集 = 二进制模块解析 + i32/i64 算术/内存/控制流（block/loop/br/br_if）/call + **import 桥接 syscall**（libos 雏形）；**执行器映像装入包 cache 区**（0x89000000..0x8A000000，F2 共享只读区的首次真实使用 = 「运行期从存储装载程序」路径打通），内核 VS 页表加 cache 区只读映射（授权），assembler/PM 经 process_create 从 cache 区 HPA 创建执行器；验证 = wasm app 模块经执行器完成一次系统调用往返（print import → 真实 syscall）；E10 自研 IR 检查点模型仍为设计方向（本任务不实现） | POC 第 7 条双轨的 IR 载体验证最小面；解释器 ~数百行，与「自研核心」（D4）一致（默认决策，可推翻） |
+
+| D47 | 控制台输入路径（Task J1）：UART → SBI legacy console_getchar → HS 转发 → 新 syscall getchar（**编号 11**，Task C 确认；10 已被 SYSCALL_TIME 占用，D45）；语义 = 非阻塞 + NoData 结构化错误（与 D31 一致，内核不缓存，输入缓冲在 shell 层）；HS 转发面 = hivebase ecall 转发表（F2 已合入，门禁解除）；固件支持待 W1 验证（rustsbi-qemu@b82151a console_getchar，缺失走 fw-patches 补丁 + sha256 重锁）；双 guest 共享 UART → 输入归属 guest A 独占（POC 默认） | 输入是交互闭环全链第一缺口；非阻塞语义避免内核等待队列新复杂度（用户确认 2026-08-14，可推翻） |
+| D48 | APP 启动路径（Task J2）：装配器加 launch 命令——包内容 = 真实可执行平铺二进制（no_std、统一链接 VA 0x40000000，与 client-test 同构）；launch = store checkout 物化到空闲 MM 块 → process_create（复用 D46 已打通的「运行期从存储装载程序」路径）；app 退出走 pm 协议、崩溃由 F1b 死亡转换接管；pm 加 ps 命令（零内核改动，pm 已持有创建清单） | F1 只做绑定未做进程实例化；D46 已实证块/cache → process_create 可行（用户确认 2026-08-14，可推翻） |
+| D49 | shell 形态（Task J3）：独立 shell 服务 **well-known pid 10**（slot 9 已被 service-exec 占用，D46）；读行循环（getchar 轮询 + yield、echo、backspace 0x7f/0x08）；命令表 help/echo/run/ps/cat/exit；前台独占控制台纪律（等 app 退出再读输入）；cat 走 store checkout（无 FS，须处理 G 的 CapDenied 结构化错误）；exit 走 pm 退出协议。非目标：FS、argv/env、job control、sleep syscall、输入重定向、双 guest 输入复用 | 「基本 APP + shell」的最小交互闭环（用户确认 2026-08-14，可推翻） |
+
+> D20–D46 为架构师默认决策，用户可随时推翻；推翻时更新本表并调整对应任务。
+> D47–D49 为 2026-08-14 交互闭环（Task J）用户确认决策，同样可推翻。
 > D36–D44 为 2026-08-14 clarify 会话用户确认决策（Cordis 借鉴落地与 Task F 拆分），同样可推翻。
 
 ## 5. 未决问题
@@ -226,6 +235,7 @@
 - 进程内细粒度组件 / fiber（D40 推论）：当出现进程内插件式组合需求（服务内多组件动态装卸）时（届时在服务进程内引入 fiber 层）。
 - 进程状态迁移（DSU 式）：当「干净重激活」语义下的保活迁移成为硬需求时（D37）。
 - 反应式语义全面推广：Task F1 落地撤出顺序 + 存活绑定后，若需推广到全部服务调用时（D40①）。
+- 双 guest 输入复用：当多 guest 交互（guest B 输入 / 控制台切换）成为硬需求时（D47 当前 guest A 独占）。
 
 ## 7. 文档维护规则
 
