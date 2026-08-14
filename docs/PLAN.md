@@ -7,7 +7,7 @@
 
 POC 第一阶段验证 6 条主线（+1 双轨执行）：
 
-1. 包/装配机制（优先）
+1. 包/装配机制（优先；F1 服务层装配 + F2 hivebase 双 guest 跨 guest 只读共享）
 2. 两级隔离（VS 虚拟机 workspace + 轻量沙盒）
 3. 极简微内核 + 系统服务栈
 4. Capability 权限
@@ -27,7 +27,7 @@ crates/                       # Cargo workspace（任务启动时初始化）
 ├── sos-kernel/               # Task C：极简微内核（共享契约 owner）
 ├── sos-services/             # Task D：系统服务栈
 ├── lore-store/               # Task E：lore 集成
-├── packaging/                # Task F：包/装配
+├── packaging/                # Task F1：包/装配（服务层；F2 改造 hivebase/boot）
 ├── security/                 # Task G：Capability
 ├── net/                      # Task H：网络渠道抽象
 ├── runtime-wasm/             # Task I：wasm 执行器
@@ -39,17 +39,19 @@ crates/                       # Cargo workspace（任务启动时初始化）
 ## 2. 依赖与并行规划
 
 ```
-A → B → C → D ──→ F（包机制）
-       ↘ E1（lore 库层，可最早启动）→ E2（服务接入，依赖 D）→ F
+A → B → C → D ──→ F1（包/装配，服务层）
+       ↘ E1（lore 库层，可最早启动）→ E2（服务接入，依赖 D）→ F1
        ↘ H（B 完成后即可，与 C/D 并行）
-D 后并行：{F, G, I}
+       ↘ F2（hivebase 双 guest + 跨 guest 只读共享，依赖 B + F1）
+D 后并行：{F1, G, I}；F1 后 F2
 ```
 
 | 批次 | 任务 | 并行性 |
 |---|---|---|
 | 严格顺序 | A → B → C → D | 启动链，必须串行 |
 | 可提前 | E1（lore 库层验证，host 上即可） | 与 A/B/C 并行 |
-| 并行 | H（依赖 B）、E2（依赖 D）、G（依赖 D+B）、F（依赖 E2）、I（依赖 D） | 文件树互斥，可并行 |
+| 并行 | H（依赖 B）、E2（依赖 D）、G（依赖 D+B）、F1（依赖 E2）、I（依赖 D） | 文件树互斥，可并行 |
+| 后续 | F2（依赖 B + F1，hivebase/boot crate 授权面） | F1 完成后启动，独立 review |
 
 ## 3. 任务规格
 
@@ -106,14 +108,22 @@ D 后并行：{F, G, I}
 - **E1 裁剪评估（2026-08-14，coder；证据=各 crate Cargo.toml/源码实况）**：lore-revision（82.7K LOC，841 async fn，tonic/quinn/rustls/otel/keyring/tokio 依赖）：no_std **不可行**，async 结构性（state.rs 8.4K/123 async 为存取路径核心），提取四语义≈自研等量，**XL**；lore-storage（23K，383 async，lz4/zstd C 依赖）：chunker/fragment_engine/write_tracker 全 tokio 耦合、compress.rs 纯净但 C 依赖对 bare-metal 不友好，**L**；lore-base（6.3K，tokio/libc/backtrace/parking_lot）：Hash/类型/错误宏可提取（blake3/zerocopy/hex 均 no_std 友好）但需自研存储后端，**S–M**；lore-proto（12.7K，tonic）：prost 消息 alloc-only 可提取、tonic 层 no_std 不可行，**M**；lore-io（4.9K，runtime-free waker 设计）：io-uring/overlapped 后端与本系统无关，不提取、仅设计参考；lore-transport（10.9K）：quinn/rustls + fork 问题，**不可提取**。四语义覆盖度：内容寻址=Hash/nametable 核心小但嵌于异步 store 层；修订链=state/commit 全异步；分块去重=fastcdc **无 no_std 版本**（本行原「fastcdc 本身 no_std 干净」论断为 E1 未验证推断，已被 E2a 交叉构建证伪并修正，见 E2a 打回事实）；轻量分支=103 async fn 与 transport 纠缠。**结论建议**：系统内走「自研语义子集」（blake3 已验证 no_std；分块去重的依赖形态待 D35 修订——见 E2a 打回事实），不 vendor/不提取 lore 代码；lore 保留 host 侧使用前需先解决 fork patch + MSRV 两事实（D35 决策）
 - **E1（完成，评估产出 = D35 决策输入，已被架构师采纳）**：宿主构建两条硬事实与裁剪评估见上方两条（结论 = 系统内自研语义子集 + lore 本体 host 侧 CLI/server）
 
-### Task F：包/装配机制（POC 第一优先）
-- **目标**：装配图解析、只读映射、版本多样化；包与数据同步共用 lore 底座
-- **设计输入（ARCHITECTURE §2.8）**：E3 data/safe/temp 三层数据空间、E11 镜像创建三类型（全/软件/文件镜像）、E12 系统级优先策略（系统包优先、第三方包管理器对接规则）
-- **验证**：按装配图装配两个不同版本的应用环境，只读共享生效
-- **约束**：包格式预留 IR 载体（D19）；装配语义与 D6 统一抽象一致
+### Task F1：包/装配机制（服务层，POC 第一优先）
+- **状态**：未启动（设计输入按 D36–D44 修订，2026-08-14）
+- **目标**：包格式（d/p 依赖声明 + 内容 revision）；装配图解析与增量 reconciliation；统一键空间（注册表增量扩展：进程 provider / 装配器条目 provider，D42）；退出走 pm 服务协议（D43）；L-Raise 失败语义；E12 系统级优先解析策略
+- **设计输入（ARCHITECTURE §2.8 + ADR）**：D36（装配器 = 用户态编排服务，well-known pid 8）、D37（干净重激活）、D38（workspace 级 realm，单键单 provider）、D39（装配图 + 包内声明）、D40（①撤出顺序+存活绑定 ②L-Raise ③interception 留 Task G）、D42、D43、D44（进程表 8→12、MM 区块池 6→8 常量授权）；E3 data/safe/temp 三层数据空间（落点分离）、E11 镜像创建三类型（= 配置投影）、E12 系统级优先策略
+- **验证（真实 QEMU，单 guest）**：装配一个环境（图 → 绑定 → 进程/库绑定可见）；改图增量重装配（改一个 entry → 仅该子树重装配，evidence 行）；撤包 → 依赖者先停、提供者后回收（存活绑定可见）；启动失败 → 已装效应恢复 + 不自动重试；B1–E2b 全链证据回归
+- **约束**：包格式预留 IR 载体（D19）；装配语义与 D6 统一抽象一致；不回改 Task D 已 review 语义（仅增量扩展）；syscall 契约不动（Task C）；slot 0–7 身份不变（D44）
+
+### Task F2：HiveBase 双 guest + 跨 guest 只读共享（独立立项，依赖 F1）
+- **状态**：未启动（hivebase/boot crate 授权面，独立 review）
+- **目标**：per-guest 定时器上下文（双 deadline、定向 VSTIP 注入）；guest 轮转运行循环（trap/定时器驱动）；第二 guest 区域（0x87000000..0x89000000，32MiB）与配额；共享包 cache 区（0x89000000..0x8A000000，只读，两 guest G 阶段恒等映射、配额豁免，QEMU loader 装配期载入）；第二套内核/服务镜像装配；双 guest 同时运行各自装配域
+- **验证（真实 QEMU）**：guest A 装包 v1、guest B 装包 v2 同时运行；公共内容块 HPA 一致（跨 guest 只读共享证据）；两 guest 证据行收口后 SRST 退出码 0；B1–F1 全链回归
+- **约束**：不推翻 D28/D30 已决语义（增量）；配额豁免仅限包 cache 区；hivebase 运行模型改造独立 review（run.sh 头注释的前向引用已在 D44 会话修正）
 
 ### Task G：Capability 权限
 - **目标**：CAP 继承链（启动快照）、时限授权、SYSTEM 仅开机入口
+- **设计输入（D40③）**：CAP 载体 = 进程包装启动快照（committed view 固化，中途不漂移）；时限授权与 safe 写门控 = interception 元数据（策略在 context、运行时可调）；检查点在 SoS 服务层（D11 不变）
 - **验证**：时限过期后权限被拒；进程启动仅得用户 CAP 子集；SYSTEM 边界拒绝运行路径
 - **约束**：检查在 SoS 服务层，边界配额在 HiveBase（D11）
 
@@ -142,7 +152,7 @@ D 后并行：{F, G, I}
 |---|---|---|
 | **M1** | A + B | HiveBase 在 QEMU 跑起来，两个 VS guest 页表隔离生效 |
 | **M2** | C + D | 微内核 + 服务栈跑通，第一个原生 app 执行 |
-| **M3** | E + F | 包/装配 + 快照回滚/分支生效（POC 第一优先项） |
+| **M3** | E + F1 + F2 | 包/装配 + 快照回滚/分支生效（POC 第一优先项；F1 服务层装配、F2 双 guest 跨 guest 只读共享） |
 | **M4** | G + H + I | Capability、网络渠道、wasm 双轨收口 |
 
 ## 6. 打回条件（coder 必须停止并反馈）
