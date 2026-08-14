@@ -39,11 +39,11 @@ crates/                       # Cargo workspace（任务启动时初始化）
 ## 2. 依赖与并行规划
 
 ```
-A → B → C → D ──→ F1（包/装配，服务层）
+A → B → C → D ──→ F1（包/装配，服务层）→ F1b（死亡报告通道）
        ↘ E1（lore 库层，可最早启动）→ E2（服务接入，依赖 D）→ F1
        ↘ H（B 完成后即可，与 C/D 并行）
        ↘ F2（hivebase 双 guest + 跨 guest 只读共享，依赖 B + F1）
-D 后并行：{F1, G, I}；F1 后 F2
+D 后并行：{F1, G, I}；F1 后 {F1b, F2}（F1b 可与 F2 并行）
 ```
 
 | 批次 | 任务 | 并行性 |
@@ -51,7 +51,7 @@ D 后并行：{F1, G, I}；F1 后 F2
 | 严格顺序 | A → B → C → D | 启动链，必须串行 |
 | 可提前 | E1（lore 库层验证，host 上即可） | 与 A/B/C 并行 |
 | 并行 | H（依赖 B）、E2（依赖 D）、G（依赖 D+B）、F1（依赖 E2）、I（依赖 D） | 文件树互斥，可并行 |
-| 后续 | F2（依赖 B + F1，hivebase/boot crate 授权面） | F1 完成后启动，独立 review |
+| 后续 | F1b（死亡报告通道，依赖 F1 + Task C 确认编号 9）、F2（依赖 B + F1，hivebase/boot crate 授权面） | F1 完成后启动，独立 review；F1b 与 F2 可并行 |
 
 ## 3. 任务规格
 
@@ -110,13 +110,20 @@ D 后并行：{F1, G, I}；F1 后 F2
 
 ### Task F1：包/装配机制（服务层，POC 第一优先）
 - **状态**：完成（review 通过 2026-08-14）
-- **目标**：包格式（d/p 依赖声明 + 内容 revision，lore tree object）；装配图解析与增量 reconciliation；统一键空间（注册表增量扩展：进程 provider / 装配器条目 provider，D42）；退出走 pm 服务协议（D43）；死亡报告通道（VU 致命 fault 死亡转换 + watch syscall，D43）；L-Raise 失败语义；E12 系统级优先解析策略
+- **目标**：包格式（d/p 依赖声明 + 内容 revision，lore tree object）；装配图解析与增量 reconciliation；统一键空间（注册表增量扩展：进程 provider / 装配器条目 provider，D42）；退出走 pm 服务协议（D43）；L-Raise 失败语义；E12 系统级优先解析策略
 - **验证摘要（真实 QEMU，2026-08-14，12/12 压力全过）**：B1–E2b 全链证据回归（16 条判定全命中，E6 动力学在池 72 下逐行等价——P2 grew 4→8 + pre-expanded 8→16/16→32、MM 洪水 grew 4→8 + pre-expanded 8→16 + 「queue 16/16, elastic pool exhausted」QueueFull + attempts 1-4 + 归因行全部出现）+ F1 场景七步：装配图 G1（lib+app 装配绑定日志）→ G2（app v2）增量行「reconcile: subtree [entry app] re-assembled (1 bindings), rest untouched (lib)」→ G3 撤 lib（「withdraw: entry app stopped」先于「entry lib: reclaimed」，D40① 顺序）→ G4 badpkg（依赖 0x7373696d 未注册 →「FAILED」+「rolled back (1 provider key(s) uninstalled), no auto-retry」两行，一次失败不重试）→ G5 cli（d 键 stor →「resolve: key 0x00000000726f7473 -> system provider (E12)」+ bind-dep 运行时依赖边）→ 收敛检查「converged: 3 entries (1 active, 1 inactive, 1 failed), 1 bindings — registry state matches from-scratch assembly」→ F1 OK → 退出级联（store pid 6 全序列：registry dereg 1 条目 1 依赖者 → dependent 8 withdraw notified → withdrawn ack → MM reclaim 3 blocks → exit granted → assembler/MM/IPC-REG 依次走协议 → pm 注销 "PM  " 条目自清理 → IP 退出 → pm 终局自退）→ 内核 D2 terminal → SRST shutdown 退出码 0 零 panic。全部服务（P3/client/store/assembler/MM/IPC-REG）迁移 pm 退出协议；内核 exit 仅 pm 流程末步与兜底路径。
 - **实现补充事实（2026-08-14，coder 实测）**：① 内核 IPC 池 64→72（裁决执行；核算注释在 proc.rs IPC_POOL_TOTAL）；② MM 区块池 6→8 = 死亡镜像复用（CS 镜像 0x86400000 E2b 末死亡、P3 镜像 0x86E00000 D2 前死亡；场景峰值并发 6 块 → 池下标 6/7 不可达，纪律注释在 service_mm BLOCK_POOL 与 mmu.rs 断言）；③ sos-services release 固定 opt-level=2（O3 在 riscv64gc 上对装配器巨型内联函数产生确定性误编译——错误基址寄存器读取、崩溃点随代码布局漂移；O2 全程稳定，注释在 .cargo/config.toml）；④ IPC-REG 注册表 8→16 条 + 条目类型 proc/asm-entry + CMD_REGISTER_ASM/DEREG_ASM/DEREG_PROC/BIND_DEP；MM owner/VA 追踪 + CMD_RECLAIM；⑤ 装配器自驱场景（无独立编排进程——镜像块预算 16 块全占，见 mmu.rs 布局断言）；⑥ p1.S 硬保证不回归：P3 走 exit_request→批准→bye→同片立即 exit（「bye 后立即 exit」池槽归还保证不变）；⑦ 编号空间撞车实测修正：CMD_DEREG_PROC(6) 与 MM CMD_SHUTDOWN(6) 同值致 IPC-REG 误判 ack 死锁——ack/批准判别一律含 sender pid 校验。
 - **设计输入（ARCHITECTURE §2.8 + ADR）**：D36（装配器 = 用户态编排服务，well-known pid 8）、D37（干净重激活）、D38（workspace 级 realm，单键单 provider）、D39（装配图 + 包内声明）、D40（①撤出顺序+存活绑定 ②L-Raise ③interception 留 Task G）、D42、D43、D44（进程表 8→12、MM 区块池 6→8 常量授权）；E3 data/safe/temp 三层数据空间（落点分离）、E11 镜像创建三类型（= 配置投影）、E12 系统级优先策略
-- **验证（真实 QEMU，单 guest）**：装配一个环境（图 → 绑定 → 进程/库绑定可见）；改图增量重装配（改一个 entry → 仅该子树重装配，evidence 行）；撤包 → 依赖者先停、提供者后回收（存活绑定可见）；启动失败 → 已装效应恢复 + 不自动重试；故障路径 → 流氓进程非法指令触发 death record → pm 失效流程可见（与协议路径对照，依赖者容错 teardown）；B1–E2b 全链证据回归
-- **约束**：包格式预留 IR 载体（D19）；装配语义与 D6 统一抽象一致；不回改 Task D 已 review 语义（仅增量扩展）；syscall 追加仅编号 9 watch（Task C 确认，既有编号 0–8 语义不动）；slot 0–7 身份不变（D44）；pm 自身死亡 = 系统退化（POC 风险记录，兜底 = HiveBase guest restart，不自动重启）
+- **验证（真实 QEMU，单 guest）**：装配一个环境（图 → 绑定 → 进程/库绑定可见）；改图增量重装配（改一个 entry → 仅该子树重装配，evidence 行）；撤包 → 依赖者先停、提供者后回收（存活绑定可见）；启动失败 → 已装效应恢复 + 不自动重试；B1–E2b 全链证据回归
+- **约束**：包格式预留 IR 载体（D19）；装配语义与 D6 统一抽象一致；不回改 Task D 已 review 语义（仅增量扩展）；syscall 契约不动（Task C）；slot 0–7 身份不变（D44）
 - **F1 架构裁决（2026-08-14，coder 行级核算 + 架构师批准）**：① `IPC_POOL_TOTAL 64 → 72`（pm 常驻 +4、装配器预创建 +4 后洪水起点 60，72 池使空闲 12 与现有动力学逐槽一致，D2 的 E6 证据行不回归；proc.rs 注释含完整核算）；② MM 区块池 6→8 的新块取 client-store/P3 镜像块（0x86400000/0x86E00000）——「死亡镜像复用」语义，峰值并发 5 块保证池下标 6/7 不可达，mmu.rs 静态断言 + 分配顺序纪律注释；③ trap.rs 两条阶段文案在 F1 终局以旧措辞出现属纯文案过期，接受不改
+
+### Task F1b：死亡报告通道（VU 致命 fault 死亡转换 + watch syscall）
+- **状态**：已确认待立项（2026-08-14 clarify，D43 修订；F1 已交付，本任务为 F1 后增量）
+- **目标**：① VU 致命 fault（非法指令/用户态页错误/未知 syscall）从整机 halt 改为 Exited 死亡转换 + 诊断行；② 新 syscall `watch`（编号 9，D33 追加路径，Task C 确认）注册 watcher（POC = pm）；死亡转换时内核投递结构化死亡记录（死亡 pid + cause，复用 Message.sender 语义）；pm 据此走与协议退出相同的失效流程（通知 IPC-REG 失效 → 依赖者撤出 → 通知 MM 回收区块）
+- **设计输入**：D43（修订版——内核只报告自身对象事实 kernel reports，生命周期策略在 pm userspace policy，不引入轮询）
+- **验证（真实 QEMU）**：流氓进程非法指令 → death record → pm 失效流程可见（与协议路径对照，依赖者容错 teardown）；绕协议路径（直接 exit syscall）→ death record → 同一流程；B1–F1 全链回归
+- **约束**：既有 syscall 编号 0–8 语义不动；pm 自身死亡 = 系统退化（POC 风险记录，兜底 = HiveBase guest restart，不自动重启）
 
 ### Task F2：HiveBase 双 guest + 跨 guest 只读共享（独立立项，依赖 F1）
 - **状态**：未启动（hivebase/boot crate 授权面，独立 review）
@@ -155,7 +162,7 @@ D 后并行：{F1, G, I}；F1 后 F2
 |---|---|---|
 | **M1** | A + B | HiveBase 在 QEMU 跑起来，两个 VS guest 页表隔离生效 |
 | **M2** | C + D | 微内核 + 服务栈跑通，第一个原生 app 执行 |
-| **M3** | E + F1 + F2 | 包/装配 + 快照回滚/分支生效（POC 第一优先项；F1 服务层装配、F2 双 guest 跨 guest 只读共享） |
+| **M3** | E + F1 + F1b + F2 | 包/装配 + 快照回滚/分支生效（POC 第一优先项；F1 服务层装配完成、F1b 死亡报告通道、F2 双 guest 跨 guest 只读共享） |
 | **M4** | G + H + I | Capability、网络渠道、wasm 双轨收口 |
 
 ## 6. 打回条件（coder 必须停止并反馈）
@@ -174,4 +181,4 @@ D 后并行：{F1, G, I}；F1 后 F2
 | C 极简微内核 | 完成 | D29/D30/D31：内核为 VS 级 guest、VS 级 Sv39 页表、VS 定时器虚拟化、shared/ 契约；真实 QEMU 验证：C1 六时间片交替 + C2 IPC 往返/阻塞唤醒/QueueFull/InvalidPid，退出码 0；C2 时序缺陷（HS resume 尾部 SIE 窗口）根因闭环，49+5 次压力全过 |
 | D 系统服务栈 | 完成（M2 达成） | D33/D34：服务=VU 进程（独立地址空间、统一 VA 0x40000000；well-known pid 1=PM、2=MM、3=IPC-REG，P2/P3 迁 slot 4/5 让位）、内核原语 process_create/exit + map_block/unmap_block、IPC 弹性扩容（满时 grew 4→8→16 + 阈值 pre-expanded 8→16/16→32，池 44 耗尽 QueueFull）。D1 验证摘要（真实 QEMU，2026-08-13）：B1/B2/C1/C2 证据不回归 + P1→PM 真实 IPC 创建请求 → process_create（独立根 satp 互异）→ P3 VU 运行/发消息/退出 + 负向 InvalidArg/InvalidPid + D1 OK。D2 验证摘要（真实 QEMU，2026-08-14）：MM alloc→内核 map_block→P1 写读魔数校验（真实映射）→free→unmap→同块复用（块表位图日志）+ IPC-REG register/lookup 命中 pid 1 + 未注册名 NotFound（err=5）+ 阈值预扩容 16→32 + E6 池耗尽 QueueFull→yield 排空→重试 4 次逐次日志→成功 + 归因行（slots freed for MM, attributed to sender P1）+ D2 OK→终局 SRST shutdown；16 次连续全过（10 串行 + 3×2 并行扰动），退出码 0、零 panic |
 | E lore 集成 | 完成（review 通过 2026-08-14） | E1 评估→D35→E2a 自研语义子集库（blake3 + 自研 FastCDC 分块器）→E2b 系统服务接入（service-store/client-store + 共享映射数据面 + 真实去重/检出/分支证据，10/10 压力全过）；验证摘要见 Task E 行 |
-| F 包/装配机制 | F1 完成（review 通过 2026-08-14）；F2 未启动 | F1 服务层装配（service-assembler pid 8 + pm 退出协议 D43 + 统一键空间 D42 + 增量 reconciliation + L-Raise + E12，12/12 压力全过）；F2 双 guest 跨 guest 只读共享独立立项，见 Task F2 行 |
+| F 包/装配机制 | F1 完成（review 通过 2026-08-14）；F1b 已确认待立项；F2 未启动 | F1 服务层装配（service-assembler pid 8 + pm 退出协议 D43 + 统一键空间 D42 + 增量 reconciliation + L-Raise + E12，12/12 压力全过）；F1b 死亡报告通道（VU 致命 fault 死亡转换 + watch syscall）见 Task F1b 行；F2 双 guest 跨 guest 只读共享独立立项，见 Task F2 行 |
