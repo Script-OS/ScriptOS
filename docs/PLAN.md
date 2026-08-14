@@ -117,13 +117,28 @@ D 后并行：{F1, G, I}；F1 后 {F1b, F2}（F1b 可与 F2 并行）
 - **验证（真实 QEMU，单 guest）**：装配一个环境（图 → 绑定 → 进程/库绑定可见）；改图增量重装配（改一个 entry → 仅该子树重装配，evidence 行）；撤包 → 依赖者先停、提供者后回收（存活绑定可见）；启动失败 → 已装效应恢复 + 不自动重试；B1–E2b 全链证据回归
 - **约束**：包格式预留 IR 载体（D19）；装配语义与 D6 统一抽象一致；不回改 Task D 已 review 语义（仅增量扩展）；syscall 契约不动（Task C）；slot 0–7 身份不变（D44）
 - **F1 架构裁决（2026-08-14，coder 行级核算 + 架构师批准）**：① `IPC_POOL_TOTAL 64 → 72`（pm 常驻 +4、装配器预创建 +4 后洪水起点 60，72 池使空闲 12 与现有动力学逐槽一致，D2 的 E6 证据行不回归；proc.rs 注释含完整核算）；② MM 区块池 6→8 的新块取 client-store/P3 镜像块（0x86400000/0x86E00000）——「死亡镜像复用」语义，峰值并发 5 块保证池下标 6/7 不可达，mmu.rs 静态断言 + 分配顺序纪律注释；③ trap.rs 两条阶段文案在 F1 终局以旧措辞出现属纯文案过期，接受不改
+- **本会话独立 review（2026-08-14，架构师；独立 QEMU 复验 1/1 通过，EXIT=0 全判定命中）**：结论 **PASS**。已知限制入档：① pm withdraw 等待无超时兜底（协作式假设；归 F1b Deferred——强杀需内核 kill 原语，另立项）；② 调用方对已死服务的阻塞调用永久 spin（归 F1b Deferred）；③ 跨服务命令编号共享 payload 字节、靠 sender-pid 判别（F1 已注释承认，命名空间化为演进项）。观察项：E2b 终局行为变更（store 保留 3 块不退出，服务装配器）为 F1 必要使能，E2b 证据链保留且已在协议注释更新——可接受。
 
 ### Task F1b：死亡报告通道（VU 致命 fault 死亡转换 + watch syscall）
-- **状态**：已确认待立项（2026-08-14 clarify，D43 修订；F1 已交付，本任务为 F1 后增量）
-- **目标**：① VU 致命 fault（非法指令/用户态页错误/未知 syscall）从整机 halt 改为 Exited 死亡转换 + 诊断行；② 新 syscall `watch`（编号 9，D33 追加路径，Task C 确认）注册 watcher（POC = pm）；死亡转换时内核投递结构化死亡记录（死亡 pid + cause，复用 Message.sender 语义）；pm 据此走与协议退出相同的失效流程（通知 IPC-REG 失效 → 依赖者撤出 → 通知 MM 回收区块）
-- **设计输入**：D43（修订版——内核只报告自身对象事实 kernel reports，生命周期策略在 pm userspace policy，不引入轮询）
-- **验证（真实 QEMU）**：流氓进程非法指令 → death record → pm 失效流程可见（与协议路径对照，依赖者容错 teardown）；绕协议路径（直接 exit syscall）→ death record → 同一流程；B1–F1 全链回归
-- **约束**：既有 syscall 编号 0–8 语义不动；pm 自身死亡 = 系统退化（POC 风险记录，兜底 = HiveBase guest restart，不自动重启）
+- **状态**：已立项（2026-08-14 clarify，D43 修订；不实现，待启动）
+
+**Implementation Goal**：① 内核：VU 致命 fault（非法指令 scause=2、用户态 load/store page fault 13/15、未知 syscall）不再整机 halt，改为 `exit_process` 同款死亡转换（槽释放/根销毁/队列槽归还池）+ 结构化诊断行（pid + scause + sepc + stval）；② 新 syscall `watch`（a7=9）：watcher = 调用者自身，注册对该 pid 的死亡观察；死亡转换时内核向 watcher 投递结构化死亡记录 Message（sender = 死亡 pid，payload = cause 枚举 Exit/Fault）；③ pm：对全部自己创建的进程调 watch；收到死亡记录后走与协议退出相同的失效流程（dereg-proc → 依赖者 withdraw+ack → MM reclaim）；④ 验证场景：流氓进程非法指令 → death record → pm 失效流程证据；直接 exit syscall 绕协议 → 同一流程。
+
+**Allowed Change Surface**：`crates/sos-kernel/src/{trap.rs, proc.rs, ipc.rs}`（死亡转换 + watch 表字段 + 内核侧消息投递）；`crates/shared/`（syscall 编号 9 + watch 契约注释）；`crates/sos-services/src/bin/service_pm.rs`（watch 注册 + 死亡记录处理）；`crates/boot/run.sh`（新证据判定行）；`docs/PLAN.md`、`crates/README.md`（完成记录）。不得动：hivebase、assembler 装配语义、IPC-REG/MM 协议语义、syscall 0–8。
+
+**Required Invariants**：① VU 致命 fault = 单进程死亡，其余进程/guest 继续（与 B1 guest 级隔离分层一致）；② 死亡记录 exactly-once（每进程仅一次死亡转换，watch 表随进程槽复位清空）；③ 既有 syscall 编号 0–8 语义与错误码不动（D31/D33）；④ 死亡转换与 exit syscall 完全同款（复用 exit_process，禁止第二套逻辑）；⑤ pm 失效流程 = 协议路径同一代码路径（不复制）；⑥ B1–F1 全链证据（16+12 判定）回归，新场景为追加判定；⑦ 内核只报告事实（pid + cause），不承载依赖/服务语义。
+
+**Authorized Complexity**：watch syscall（编号 9，D33 追加路径）+ 每进程 watcher 字段（u32，usize::MAX = 无）+ 死亡记录投递复用内核消息入队机制（E6 归因同模式）+ VU fatal trap 分支分类 + pm 死亡记录分支。无新数据结构超出一个字段与一个枚举。
+
+**Forbidden Simplifications**：① 死亡记录不得硬编码投递 pm（watcher 必须显式注册）；② 不得用轮询/探测替代；③ 不得让 VU fault 保持整机 halt 或"终止但无记录"；④ 不得把 IPC-REG 依赖者/注册语义放进内核；⑤ 不得复制 exit 逻辑为第二套死亡路径；⑥ 不得改 syscall 0–8 编号或 Error 语义；⑦ pm 死亡记录处理不得吞错误（UnknownSender 必须结构化日志）。
+
+**Dependencies And Ownership**：shared/ 契约 owner = Task C（编号 9 需 Task C 确认——本规格即确认请求）；sos-kernel = Task C owned crate（本规格为修改授权）；service_pm = sos-services（Task D/F1 授权面延续）；run.sh = boot crate。顺序：契约确认 → 内核死亡转换 + watch → pm 处理 → 场景编排与证据 → 全链回归。
+
+**Verification Tier**：Tier 3（死亡/失败路径、跨模块、IPC 语义）。真实 QEMU 入口：① 流氓进程非法指令 → 诊断行 + death record + pm 失效流程证据（依赖者 withdraw 先行于 reclaim）；② 绕协议 exit → 同一流程证据；③ 双进程连续死亡 → watch 表正确复位（exactly-once）；④ B1–F1 全链 28 判定回归；⑤ 负向：watch 未注册进程死亡 → 无投递、系统不异常。失败判据 = 任何判定行缺失、进程死亡拖死其余进程、或死亡记录重复。
+
+**Deferred Concerns**（ceiling / trigger / upgrade path）：① 依赖者 ack 超时兜底：pm withdraw 等待无超时（F1 review 已知限制）——ceiling = 协作式场景（全部服务为受控测试程序）；trigger = 恶意/缺陷依赖者或生产级服务出现；upgrade = rdtime deadline + 超时跳过记录（强杀需内核 kill 原语，另立项）。② 挂起调用的失效传播：调用方对已死服务的阻塞 IPC 永久 spin——ceiling = POC 单线程顺序场景；trigger = 异步/并发调用出现；upgrade = 调用超时或死亡记录广播至调用方。③ pm 自身死亡恢复：系统退化，兜底 = HiveBase guest restart（B2 已有），不自动重启。④ 多 watcher 与死亡记录审计归因（Task G）。
+
+**Reject Conditions**：① Task C 拒绝 syscall 编号 9 或要求改动 0–8；② 需要修改 hivebase 或装配器装配语义；③ B1–F1 回归失败且无法归因于新场景编排；④ VU 死亡转换与 B1 guest 级隔离语义冲突无法分层消解；⑤ 需要引入轮询或内核内依赖语义才能完成。
 
 ### Task F2：HiveBase 双 guest + 跨 guest 只读共享（独立立项，依赖 F1）
 - **状态**：未启动（hivebase/boot crate 授权面，独立 review）
