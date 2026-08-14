@@ -1,6 +1,6 @@
 # crates/ — Cargo workspace 代码目录
 
-Cargo workspace 已初始化（Task A，2026-08-13）：共 10 个成员 crate（`boot` + `hivebase` + `sos-kernel` + `sos-services` 已实现 + 6 个占位），
+Cargo workspace 已初始化（Task A，2026-08-13）：共 10 个成员 crate（`boot` + `hivebase` + `sos-kernel` + `sos-services` + `lore-store` 已实现 + `shared` 已定义 + 5 个占位），
 成员列表见根 `Cargo.toml`，目录与任务映射见 `../docs/PLAN.md` §1。
 
 ## 各 crate 状态
@@ -12,7 +12,8 @@ Cargo workspace 已初始化（Task A，2026-08-13）：共 10 个成员 crate�
 | `sos-kernel` | 已实现（Task C1+C2 review 通过；D1/D2 扩展已实现，review 通过） | 极简微内核（D29/D30，VS 级 guest，链接 0x85000000、QEMU loader 装入）：VS 级 Sv39 页表（内核 U=0/用户 U=1）、VU 进程（PIC 映像）、trap 入口（sepc 区间区分来源）与 syscall 分发、真实 VS 定时器时间片轮转（SBI set_timer → HS 注入 VSTI → 内核调度）、IPC（D31：send/recv + 阻塞唤醒 + 结构化错误）。经真实 QEMU 验证：C1 六时间片交替输出、C2 IPC 往返/QueueFull/InvalidPid、SRST shutdown 退出码 0。C2 时序缺陷根因闭环（HS resume 尾部 SIE=1 中断窗口，详见 PLAN.md Task C C2 行 + hivebase hs_entry.S 注释）；压力验证：修复后连续 49 次 + 3×`yes` 扰动负载 5 次全部退出码 0 且 C2 OK（修复前 ~1/8 失败）。**D1 扩展（D33/E5/E6）**：8 槽动态进程表、每进程独立 Sv39 根（satp 互异、内核区共享，E5 落地）、syscall 5-8（process_create/map_block/unmap_block/process_exit，2MiB 区块原语；分配策略在 MM 服务 D2）、IPC 队列弹性扩容（初始 4 起翻倍、内核池、池耗尽 QueueFull）、跨进程 uaccess 经目标进程根翻译（E5 独立地址空间的真实边界）。**D2 扩展（D34/E6）**：well-known pid 2=MM、3=IPC-REG（P2/P3 迁 slot 4/5）、IPC 阈值预扩容（count ≥ cap/2 且 cap ≥ 8 → "pre-expanded" 日志，与满时 "grew" 区分；4 槽队列保留满时扩容链使 D1 证据不回归）、E6 归因统计（每进程按 sender 计数池消耗，排空打印 "IPC pool reclaimed" 归因行） |
 | `shared` | 已定义（Task C2 契约 owner=sos-kernel；D1 追加 5-8；D2 追加 NotFound） | 公共契约（D31）：syscall 编号表（print/yield/ipc_send/ipc_recv 固化只可追加）、Error 枚举（Success/InvalidPid/QueueFull）、Message 结构（40 字节定长，sender@0/recver@4/payload@8）；只含契约不含实现；汇编测试进程按布局硬编码互指。D1 追加（不改 1-4 与既有取值/布局）：SYSCALL 5=process_create、6=map_block、7=unmap_block、8=process_exit + Error::NoFreeSlot/InvalidArg。D2 追加：Error::NotFound=5（IPC 注册服务 lookup 的可见性语义） |
 | `sos-services` | 已实现（Task D1+D2，review 通过） | 系统服务栈（D33/D34）：service-pm（进程管理，well-known pid 1）+ service-mm（Memory Manager，pid 2：6 块 × 2MiB 区块表 @0x85600000..0x86200000，alloc/free 经真实 IPC → 内核 map_block/unmap_block）+ service-ipc-reg（IPC 管理，pid 3：8 条名字注册表 register/lookup + NotFound 可见性）+ client-test（P3）。全部 VU 用户态、独立 Sv39 根、统一链接 VA 0x40000000，平铺二进制（`--oformat=binary`）经 QEMU `-device loader` 装入固定 HPA。真实 IPC 调用链：P1 → PM 创建 P3 → P1 → MM alloc/free/复用（写读魔数校验真实映射）→ P1 → IPC-REG 注册/查找/NotFound → 预扩容 → E6 池耗尽回收重试。经真实 QEMU 验证，D1 11 次 + D2 16 次连续全过（含并行扰动），退出码 0 |
-| 其余 6 个 | 占位 | 仅空 `lib.rs`（文档注释，无任何公共 API），职责由对应任务定义（`../docs/PLAN.md` §3） |
+| `lore-store` | 已实现（Task E2a，2026-08-14） | lore 语义子集库（D35 修订：自研替代 lore 库集成）：blake3 内容寻址（域分离三种对象 Chunk/Manifest/Commit）+ 自研 FastCDC 分块器（gear 滚动哈希，min 16KiB/avg 64KiB/max 256KiB，规格溯源 ATC'16 论文）+ `StoreBackend` trait（get/put/has/stats，put 去重返回 + stats 去重计数；`MemBackend` 参考实现）+ 不可变修订链（commit 地址只覆盖 parents+tree，seq 为链元数据）+ 轻量分支 + 检出全链路读回哈希校验。**no_std + alloc**（依赖仅 blake3 1.8.6 default-features=false；E1/E2a 打回事实与 D35 见 `../docs/PLAN.md` Task E）。验证：六条 host 测试全绿（去重/修订链/分支/检出+损坏检测/跨块边界去重/切块确定性边界）+ riscv64gc-unknown-none-elf 交叉 check 通过（rustup stable，RUSTC 咒语） |
+| 其余 4 个 | 占位 | 仅空 `lib.rs`（文档注释，无任何公共 API），职责由对应任务定义（`../docs/PLAN.md` §3） |
 
 - 各 crate 职责与验证标准：见 `../docs/PLAN.md` §3
 - 共享契约（syscall ABI、错误语义）owner：`sos-kernel`（`shared/` crate，Task C）
