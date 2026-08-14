@@ -1,5 +1,5 @@
 #!/bin/sh
-# ScriptOS 启动链运行脚本（真实 QEMU 验证，Task A + B1 + B2 + C1 + C2 + D1 + D2 + E2b + F1 + F1b + F2）。
+# ScriptOS 启动链运行脚本（真实 QEMU 验证，Task A + B1 + B2 + C1 + C2 + D1 + D2 + E2b + F1 + F1b + F2 + G）。
 #
 # 启动链（ARCHITECTURE.md D27/D28/D29/D30/D33/D34/D35/D36/D42/D43/D44）：
 #   QEMU BootROM → rustsbi-qemu（M 态 trap + SBI）→ boot（HS，链接 0x80200000）
@@ -26,6 +26,10 @@
 # → 统一键空间绑定 → 增量 reconciliation → 撤包顺序 → L-Raise → E12 系统级
 # 优先 → 收敛检查 → pm 退出协议全序列 → IPC-REG 终局 → pm 自退）→ F1b 死亡
 # 报告通道（watch 9 + VU 致命 fault 死亡转换 + 死亡记录 exactly-once）→
+# G Capability 权限（CAP 并入 PM：进程启动快照 + cap 命令组 + store checkout
+# 的 D40③ interception 检查点 + rdtime timeboxed 授权 + SYSTEM 拒绝诊断；
+# G 场景接 F1b 后自驱：bot X 快照实证 → 用户级 revoke → bot Y 未授权
+# CapDenied → 授权成功 → 真实过期 CapExpired → revoke CapDenied → G OK）→
 # 内核 SRST shutdown。
 #
 # 用法：./run.sh（可从任意目录调用；需先分别构建 boot / sos-kernel /
@@ -85,7 +89,25 @@
 #   定时器上下文——B2 deadline 在 kernel guest 运行期间到期 → HS 定向注入）、
 # "out-of-bounds GPA access contained: terminating guest B2 (state = Dead)"
 #   （F2 隔离负向——B2 越界仅 B2 死，kernel guest 继续）、
-# "[hivebase] F2 OK:"（F2 场景收口——两 guest 证据收口后 SRST）。
+# "[hivebase] F2 OK:"（F2 场景收口——两 guest 证据收口后 SRST）、
+# "[sos-services] service-pm: cap snapshot: pid 5 <- user caps {STORE_READ, IPC_USE}"
+#   （G 进程启动快照——用户 CAP 集子集拷贝入 PM 进程记录，D45/D10）、
+# "[sos-services] service-pm: cap snapshot: pid 5 <- user caps {IPC_USE}"
+#   （G 用户级 revoke 后新进程仅得子集）、
+# "[sos-services] service-pm: G step: pid 5 checkout after user-level revoke -> Success"
+#   （G 快照实证——创建后改用户 CAP 不影响已建进程，D10）、
+# "[sos-services] service-store: checkout CapDenied: pid 5"（G D40③
+#   interception 拒绝；计数恰 2 = 未授权 + revoke 后）、
+# "[sos-services] service-pm: cap grant STORE_READ -> pid 5, deadline now + 12 slices"
+#   （G timeboxed 授权，rdtime 基准；12 片 = 往返余量，见 G_GRANT_SLICES 论证）、
+# "[sos-services] service-pm: G step: pid 5 checkout with grant -> Success"
+#   （G 授权成功）、
+# "[sos-services] service-store: checkout CapExpired: pid 5"（G 时限真实
+#   过期；计数恰 1）、
+# "[sos-services] service-pm: G step: pid 5 checkout after revoke -> CapDenied"
+#   （G 撤销后拒绝）、
+# "[sos-services] service-pm: SYSTEM request DENIED"（G SYSTEM 仅开机入口）、
+# "[sos-services] G OK:"（G 场景收口）。
 # 日志：完整 QEMU 输出写入 target/boot.log，结束时统一打印（保证失败路径也不丢日志）。
 set -u
 cd "$(dirname "$0")"
@@ -558,6 +580,82 @@ if ! grep -qF "[hivebase] F2 OK:" "$LOG"; then
     exit 1
 fi
 
+# ---- G 判定（Capability 权限，D45/D40③/D10/D12）----
+if ! grep -qF "[sos-services] service-pm: cap snapshot: pid 5 <- user caps {STORE_READ, IPC_USE}, subset of user set" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 bot X 的快照行（user caps {STORE_READ, IPC_USE}），Task G（进程启动快照）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "[sos-services] service-pm: cap snapshot: pid 5 <- user caps {IPC_USE}, subset of user set" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 bot Y 的快照行（user caps {IPC_USE}），Task G（用户级 revoke 后新进程仅得子集）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "[sos-services] service-pm: cap user set: cap 0x0000000000000001 revoked" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到用户级 revoke 行，Task G（用户 CAP 集运行期收窄）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "[sos-services] service-pm: G step: pid 5 checkout after user-level revoke -> Success (snapshot retained, D10 snapshot semantics)" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到快照保留实证行，Task G（创建后改用户 CAP 不影响已建进程，D10）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+CAP_DENIED=$(grep -cF "[sos-services] service-store: checkout CapDenied: pid 5" "$LOG")
+if [ "$CAP_DENIED" -ne 2 ]; then
+    echo "" >&2
+    echo "错误: store checkout CapDenied 行计数 = ${CAP_DENIED}（期望 2：未授权 + revoke 后），Task G（D40③ interception 拒绝）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "[sos-services] service-pm: cap grant STORE_READ -> pid 5, deadline now + 12 slices (timeboxed, rdtime-based)" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 timeboxed 授权行（now + 12 片），Task G（时限授权）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "[sos-services] service-pm: G step: pid 5 checkout with grant -> Success (timeboxed grant active)" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到授权成功行，Task G（授权后 checkout 成功）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+CAP_EXPIRED=$(grep -cF "[sos-services] service-store: checkout CapExpired: pid 5" "$LOG")
+if [ "$CAP_EXPIRED" -ne 1 ]; then
+    echo "" >&2
+    echo "错误: store checkout CapExpired 行计数 = ${CAP_EXPIRED}（期望 1），Task G（rdtime deadline 真实过期）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "[sos-services] service-pm: cap revoke cap 0x0000000000000001 from pid 5" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 revoke 行，Task G（临时授权撤销）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "[sos-services] service-pm: G step: pid 5 checkout after revoke -> CapDenied (timeboxed grant revoked)" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 revoke 后 CapDenied 行，Task G（撤销后拒绝）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "[sos-services] service-pm: SYSTEM request DENIED - no runtime SYSTEM path" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 SYSTEM 拒绝行，Task G（SYSTEM 仅开机入口，D12）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "[sos-services] G OK:" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 '[sos-services] G OK:'，Task G（场景收口）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+
 echo ""
-echo "OK: 真实启动链验证通过（rustsbi 引导 + HS 确认 + B1 隔离 + B2 quota/lifecycle + C1 定时器轮转 + C2 IPC 语义 + D1 服务栈（弹性扩容 + 真实 IPC 进程创建 + 独立地址空间）+ D2 服务栈（MM 区块 alloc/free/复用 + IPC-REG 注册/NotFound + 阈值预扩容 + E6 回收归因）+ E2b 存储服务（store RAM 后端 3 块 + 共享映射 commit/checkout + 内容寻址去重 + 分支独立 + 检出逐字节校验）+ F1 包/装配机制（装配图 G1-G5 + 统一键空间 + 增量 reconciliation + 撤包顺序 + L-Raise + E12 系统级优先 + 收敛 + pm 退出协议全序列）+ F1b 死亡报告通道（watch 9 注册/清除 + VU 致命 fault 死亡转换 + 死亡记录投递 exactly-once=5 + 批准时撤销 watch（协议退出无死亡记录）+ pm 失效流程 + 负向）+ F2 双 guest 跨 guest 只读共享（guest B2 偏移映射下启动 + A/B2 同一 HPA 共享区校验 + per-guest 定时器定向 VSTIP + 固定次序轮转 + B2 越界隔离负向）+ SBI shutdown，QEMU 退出码 0）"
+echo "OK: 真实启动链验证通过（rustsbi 引导 + HS 确认 + B1 隔离 + B2 quota/lifecycle + C1 定时器轮转 + C2 IPC 语义 + D1 服务栈（弹性扩容 + 真实 IPC 进程创建 + 独立地址空间）+ D2 服务栈（MM 区块 alloc/free/复用 + IPC-REG 注册/NotFound + 阈值预扩容 + E6 回收归因）+ E2b 存储服务（store RAM 后端 3 块 + 共享映射 commit/checkout + 内容寻址去重 + 分支独立 + 检出逐字节校验）+ F1 包/装配机制（装配图 G1-G5 + 统一键空间 + 增量 reconciliation + 撤包顺序 + L-Raise + E12 系统级优先 + 收敛 + pm 退出协议全序列）+ F1b 死亡报告通道（watch 9 注册/清除 + VU 致命 fault 死亡转换 + 死亡记录投递 exactly-once=5 + 批准时撤销 watch（协议退出无死亡记录）+ pm 失效流程 + 负向）+ F2 双 guest 跨 guest 只读共享（guest B2 偏移映射下启动 + A/B2 同一 HPA 共享区校验 + per-guest 定时器定向 VSTIP + 固定次序轮转 + B2 越界隔离负向）+ G Capability 权限（进程启动快照拷贝 + cap 命令组 + store checkout D40③ interception 检查点 + 用户级 revoke 快照实证 + timeboxed 授权 rdtime 真实过期 CapExpired + revoke CapDenied + SYSTEM 拒绝 + G OK）+ SBI shutdown，QEMU 退出码 0）"
 exit 0

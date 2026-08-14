@@ -7,10 +7,12 @@
 //!
 //! 模块：
 //! - [`syscall`]：VU ecall 封装（print/yield/ipc_send/ipc_recv/process_create/
-//!   map_block/unmap_block/process_exit，编号见 shared/）。
+//!   map_block/unmap_block/process_exit/watch/time，编号见 shared/）。
 //! - [`console`]：经 print syscall 的输出（putstr/putdec/puthex）。
 //! - [`protocol`]：service-pm 请求/回复 Message.payload 布局（P1 汇编客户端
 //!   按同布局硬编码，见 sos-kernel/src/p1.S 注释互指）。
+//! - [`cap_protocol`]：service-pm cap 命令组（Task G，D45——query /
+//!   grant-timeboxed / revoke / system_request，权限位与用户标签）。
 
 #![no_std]
 
@@ -54,6 +56,61 @@ pub mod pm_protocol {
     pub const IP_PID: usize = 3;
 }
 
+/// service-pm cap 命令组协议（Task G，D45：CAP 能力并入 PM；只追加新命令
+/// 编号 4-7，命令 1-3 语义不变）。
+///
+/// CAP = (权限位集, UserID, 时限)——单用户标签（D41），CAP 集 boot 时静态
+/// 定义（PM 内常量，见 service_pm.rs）；进程启动快照 = 创建时从当前用户
+/// CAP 集拷贝子集存入 PM 进程记录（拷贝语义：后续用户 CAP 变化不影响已建
+/// 进程，D10）；临时授权 = (目标 pid, cap 位, rdtime deadline)，逐次检查
+/// 真实过期。
+///
+/// - cap_query：请求 payload[0]=4、[4..12]=目标 pid u64 LE、[12..16]=cap
+///   u32 LE（cap 位，可为位组合）。回复 [4..8]=`shared::Error`
+///   （Success = 快照含权或授权有效；CapExpired = 授权过期已被消费；
+///   CapDenied = 无快照权且无有效授权）、[8..16]=判定授权的 deadline u64
+///   LE（Success/CapExpired 时有效；快照命中 = 0）。**store 的 checkout
+///   interception 检查点（D40③）经本命令向 PM 查询请求者权限**。
+/// - cap_grant_timeboxed：请求 payload[0]=5、[4..12]=目标 pid u64 LE、
+///   [12..16]=cap u32 LE、[16..24]=deadline u64 LE（rdtime ticks；调用方
+///   经 SYSCALL_TIME 取当前值后加时限）。同 (目标, cap) 已有授权则覆盖。
+///   回复 [4..8]=Error。
+/// - cap_revoke：请求 payload[0]=6、[4..12]=目标 u64 LE（pid = 撤销该进程
+///   临时授权；[`CAP_TARGET_USER`] = 撤销**用户级** CAP 集位——影响此后
+///   创建的进程快照，不影响已建进程快照，D10）、[12..16]=cap u32 LE。
+///   回复 [4..8]=Error。
+/// - system_request：请求 payload[0]=7（运行期 SYSTEM 权限请求）。回复
+///   [4..8]=`shared::Error::CapDenied`——**恒拒**：SYSTEM 仅开机/单用户
+///   模式入口（D12），运行期无任何进入路径（B2 类型级不可构造保持，本
+///   命令 = 服务层拒绝诊断面）。
+pub mod cap_protocol {
+    pub const CMD_CAP_QUERY: u8 = 4;
+    pub const CMD_CAP_GRANT: u8 = 5;
+    pub const CMD_CAP_REVOKE: u8 = 6;
+    pub const CMD_SYSTEM_REQUEST: u8 = 7;
+    /// 权限位（cap 位集 u32；只追加新位）。
+    /// 存储资源读权限（store checkout 的 interception 检查对象，D40③）。
+    pub const CAP_STORE_READ: u32 = 1 << 0;
+    /// IPC 使用权限（用户默认持有；POC 场景的第二个位）。
+    pub const CAP_IPC_USE: u32 = 1 << 1;
+    /// 单用户标签（D41：同一 workspace 属多用户时权限不区分；CAP 集的
+    /// UserID 成分 = 本常量）。
+    pub const USER_ID: u32 = 0x7573_6572; // "user"
+    /// cap_revoke 的用户级目标哨兵（撤销用户 CAP 集位——此后创建的进程
+    /// 快照不再含该位；已建进程快照不受影响，D10 拷贝语义）。
+    pub const CAP_TARGET_USER: u32 = 0xFFFF_FFFF;
+    /// G 场景编排：PM → checkout bot 的 go 魔数（payload[0..4]）。
+    pub const GO_MAGIC: u32 = 0x6000_0001;
+    /// G 场景编排：bot → PM 的轮次结果魔数（payload[0..4]；[4..8]=store
+    /// 回复 err u32 LE、[8..16]=store 回复 val0 u64 LE）。
+    pub const RESULT_MAGIC: u32 = 0x6000_0002;
+    /// G 场景编排：PM → bot 的退出魔数（payload[0..4]；bot 收到后
+    /// process_exit——释放 IPC 池槽，bot Y 创建需要：池 72 已满）。
+    pub const DIE_MAGIC: u32 = 0x6000_0003;
+    /// G 场景 commit 的内容对象魔数（checkout 成功后的字节级物化证据）。
+    pub const G_MAGIC: u32 = 0x6000_A001;
+}
+
 /// service-mm 协议（Task D2，D34；P1 汇编客户端互指）。
 ///
 /// - alloc：请求 payload[0]=1、**payload[8..16]=目标 VA u64 LE（0/非法值 =
@@ -68,7 +125,8 @@ pub mod pm_protocol {
 ///   [20..28]=perm u64 LE（bit0=R、bit1=W，与内核 map_block 同义）。把指定
 ///   HPA（须在区块池内）映射到**请求方进程自身**的指定 VA——共享读数据面：
 ///   service-store 把客户端的区块映射进自己的根（信任模型：client 把 HPA 交给
-///   store 属 POC 内部信任，CAP 权限管控归 Task G）。回复 [4..8]=Error。
+///   store——checkout 的 CAP 权限管控已由 Task G 落地（D40③ 检查点，见
+///   service_store.rs）；commit 仍属 POC 内部信任，单用户场景）。回复 [4..8]=Error。
 /// - reclaim（F1，D43）：请求 payload[0]=5、[4..12]=pid u64 LE。回收该 pid
 ///   名下全部区块（unmap + 置空闲，owner 追踪见 service_mm）。回复 [4..8]=Error、
 ///   [8..16]=回收块数 u64 LE。pm 退出流程的区块回收步。
@@ -185,7 +243,9 @@ pub mod reg_protocol {
 /// 错误码独立）：0=Success、1=RevisionNotFound、2=BranchNotFound、
 /// 3=BranchExists、4=BranchTipEmpty、5=ObjectNotFound、6=HashMismatch、
 /// 7=MalformedObject、8=Backend、9=InvalidArg（参数非法/区块不可映射/
-/// 内容超区块上限）。
+/// 内容超区块上限）。**Task G 追加（D45，只追加）**：10=CapDenied、
+/// 11=CapExpired（checkout interception 检查点的结构化拒绝——store 向
+/// PM cap_query 请求者无权限/授权过期，D40③）。
 pub mod store_protocol {
     pub const CMD_GO: u8 = 1;
     pub const CMD_COMMIT: u8 = 2;
@@ -250,6 +310,12 @@ pub mod store_protocol {
     pub const ERR_MALFORMED_OBJECT: u32 = 7;
     pub const ERR_BACKEND: u32 = 8;
     pub const ERR_INVALID_ARG: u32 = 9;
+    /// Task G（D45，D40③）：checkout 请求者无 CAP_STORE_READ（pm cap_query
+    /// → CapDenied）——interception 检查点结构化拒绝。
+    pub const ERR_CAP_DENIED: u32 = 10;
+    /// Task G（D45）：checkout 请求者临时授权已过期（pm cap_query →
+    /// CapExpired；授权被消费）。与 CapDenied 结构化区分。
+    pub const ERR_CAP_EXPIRED: u32 = 11;
 }
 
 /// service-assembler 协议与包/装配图格式（Task F1，D39/D38/D42）。
@@ -310,9 +376,10 @@ pub mod asm_protocol {
 /// VU ecall 封装（编号/语义见 shared/ 契约；内核在 sepc+4 后恢复）。
 pub mod syscall {
     use core::arch::asm;
-    use shared::{Error, Message, SYSCALL_IPC_RECV, SYSCALL_IPC_SEND, SYSCALL_PROCESS_CREATE, SYSCALL_PROCESS_EXIT, SYSCALL_PRINT, SYSCALL_WATCH, SYSCALL_YIELD};
+    use shared::{Error, Message, SYSCALL_IPC_RECV, SYSCALL_IPC_SEND, SYSCALL_PROCESS_CREATE, SYSCALL_PROCESS_EXIT, SYSCALL_PRINT, SYSCALL_TIME, SYSCALL_WATCH, SYSCALL_YIELD};
 
-    /// 从内核返回的 usize 重建 Error（Error 为 repr(u32)，内核写入 a0 即其值）。
+    /// 从内核返回的 usize 重建 Error（Error 为 repr(u32)，内核写入 a0 即其值；
+    /// 未知值按 NotFound 收敛——契约只追加，服务侧不因未知新码崩溃）。
     fn err_of(v: usize) -> Error {
         match v {
             0 => Error::Success,
@@ -320,6 +387,9 @@ pub mod syscall {
             2 => Error::QueueFull,
             3 => Error::NoFreeSlot,
             4 => Error::InvalidArg,
+            5 => Error::NotFound,
+            6 => Error::CapDenied,
+            7 => Error::CapExpired,
             _ => Error::NotFound,
         }
     }
@@ -468,6 +538,26 @@ pub mod syscall {
             );
         }
         err_of(err)
+    }
+
+    /// 读 mtime（SYSCALL_TIME，Task G D45 时限语义的时钟源）：内核转发
+    /// rdtime，返回完整 u64（a0=低 32 位、a1=高 32 位，见 shared/ 契约）。
+    /// VU 进程不可直接执行 rdtime（VS 的 scounteren 未使能 TM → 非法指令
+    /// 死亡转换），cap 时限检查一律经本封装。
+    #[inline]
+    pub fn time() -> u64 {
+        let lo: usize;
+        let hi: usize;
+        unsafe {
+            asm!(
+                "ecall",
+                in("a7") SYSCALL_TIME,
+                lateout("a0") lo,
+                lateout("a1") hi,
+                options(nostack, preserves_flags)
+            );
+        }
+        (lo as u64 & 0xFFFF_FFFF) | ((hi as u64) << 32)
     }
 }
 

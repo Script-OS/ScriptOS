@@ -80,6 +80,17 @@ pub const WATCH_OP_REGISTER: u32 = 0;
 /// InvalidArg；无 watcher → 幂等 Success）。
 pub const WATCH_OP_CLEAR: u32 = 1;
 
+// ---------------------------------------------------------------------------
+// Task G 追加（编号 10；0–9 编号/语义/布局不可变，见 D31/D33/D45）。
+// 调用方：sos-services 的 service-pm（Rust，直接依赖本 crate）。
+// ---------------------------------------------------------------------------
+
+/// 读 mtime（rdtime 转发，D45 时限语义的时钟源）：VU 进程不可直接执行
+/// rdtime（VS 的 scounteren 未使能 TM → 非法指令死亡转换），经本 syscall
+/// 转发。返回 u64：a0 = 低 32 位、a1 = 高 32 位（与 RISC-V mtime 全宽
+/// 一致；QEMU virt CLINT = 10MHz → 100ns/tick）。
+pub const SYSCALL_TIME: u32 = 10;
+
 /// 死亡记录魔数（payload[0..4]，u32 LE）：与单字节命令编号空间正交
 /// （服务层据魔数判别死亡记录——payload[0] 会与命令编号撞车，判别必须
 /// 先于命令 match）。
@@ -119,6 +130,13 @@ pub enum Error {
     /// 名字未注册（IPC 注册服务 lookup；Task D2 追加——最小可见性语义，
     /// 服务层名字注册表经真实 IPC 查询，见 sos-services/src/bin/service_ipc_reg.rs）。
     NotFound = 5,
+    /// 权限不足（Task G 追加，D45）：cap_query 目标进程既无快照权也无
+    /// 有效临时授权（服务层 Capability 语义；内核不承载权限语义）。
+    CapDenied = 6,
+    /// 授权已过期（Task G 追加，D45）：cap_query 目标进程的临时授权
+    /// deadline ≤ 当前 rdtime（每次检查真实过期，过期授权即被消费；
+    /// 与 CapDenied 结构化区分）。
+    CapExpired = 7,
 }
 
 /// IPC 消息：定长载荷 + sender/recver 标识（D31）。

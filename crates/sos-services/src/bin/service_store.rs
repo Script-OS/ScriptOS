@@ -14,13 +14,17 @@
 //! - 共享读数据面：commit/checkout/history 经 MM map 命令把**客户端的区块
 //!   HPA** 只读映射进自身根的瞬时 VA 0x50600000（与存储区块 VA 不重叠）——
 //!   「store 经内核映射后的真实内存访问」逐字节语义；禁止把内容塞进 IPC 流。
-//! - 信任模型：client 把区块 HPA 交给 store 属 POC 内部信任（CAP 权限管控
-//!   归 Task G）；map 只作用于 store 自身根（内核 map_block 原语 + MM 池内校验）。
+//! - **Task G（D40③/D45）interception 检查点**：checkout 在访问点向 PM
+//!   cap_query **请求者**是否持有 CAP_STORE_READ——策略在 PM（context），
+//!   本服务不内嵌任何策略表，只 query；无权限 → ERR_CAP_DENIED 结构化
+//!   拒绝、授权过期 → ERR_CAP_EXPIRED（结构化区分）、通过 → 正常 checkout。
 //! - done：回 ack → 打印 final stats → 向 IPC-REG 发 bye。**F1 起不释放区块、
 //!   不退出**——3 块 RAM 后端保留继续服务装配器（F1 的图/包 commit 与
 //!   checkout），区块回收与退出改由 F1 末 pm 退出协议执行（D43）。
 //! - shutdown（F1 终局）：本进程走 pm 退出协议（exit_request → pm 流程：
 //!   注销 stor 条目 → 依赖者撤出 → MM 回收 3 块 → 批准 → 内核 exit）。
+//!   **批准等待期间继续服务 checkout/commit**（D43「teardown 期间依赖
+//!   可读」+ G 场景在 pm 退出协议内自驱的需要，见 wait_exit_approval）。
 //!
 //! 堆：本进程是 sos-services 中唯一声明 `#[global_allocator]` 的 bin
 //! （bump 1MiB，容量论证见 lib.rs bump 模块）——检出物化 256KiB × 2 次 +
@@ -41,6 +45,7 @@ use lore_store::backend::{BackendError, BackendStats, StoreBackend};
 use lore_store::{Error as LoreError, Hash, Repo};
 use shared::{Error, Message};
 use sos_services::bump::BumpAllocator;
+use sos_services::cap_protocol::{CAP_STORE_READ, CMD_CAP_QUERY};
 use sos_services::console::{putdec, puthex, putstr};
 use sos_services::mm_protocol::{CMD_ALLOC, CMD_MAP, PERM_R, PERM_RW};
 use sos_services::pm_protocol::PM_PID;
@@ -49,9 +54,9 @@ use sos_services::reg_protocol::CMD_REGISTER;
 use sos_services::store_protocol::{
     BRANCH_CREATE, BRANCH_SWITCH, CMD_BRANCH, CMD_CHECKOUT, CMD_COMMIT, CMD_DONE, CMD_GO,
     CMD_HISTORY, CMD_SHUTDOWN, ERR_BACKEND, ERR_BRANCH_EXISTS, ERR_BRANCH_NOT_FOUND,
-    ERR_BRANCH_TIP_EMPTY, ERR_HASH_MISMATCH, ERR_INVALID_ARG, ERR_MALFORMED_OBJECT,
-    ERR_OBJECT_NOT_FOUND, ERR_REVISION_NOT_FOUND, ERR_SUCCESS, MAGIC_BYE_E2B, MAGIC_GO,
-    MAGIC_STORE_READY, NAME_STOR, SCRATCH_VA, STORE_BLOCK_VAS, ST_PID,
+    ERR_BRANCH_TIP_EMPTY, ERR_CAP_DENIED, ERR_CAP_EXPIRED, ERR_HASH_MISMATCH, ERR_INVALID_ARG,
+    ERR_MALFORMED_OBJECT, ERR_OBJECT_NOT_FOUND, ERR_REVISION_NOT_FOUND, ERR_SUCCESS,
+    MAGIC_BYE_E2B, MAGIC_GO, MAGIC_STORE_READY, NAME_STOR, SCRATCH_VA, STORE_BLOCK_VAS, ST_PID,
 };
 use sos_services::syscall;
 
@@ -264,7 +269,7 @@ pub extern "C" fn rust_main() -> ! {
                 putstr("[sos-services] service-store: exit_request sent to service-pm (pid 1), err ");
                 putdec(send_err as usize);
                 putstr("\n");
-                wait_exit_approval();
+                wait_exit_approval(&mut repo);
             }
             other => {
                 putstr("[sos-services] service-store: unknown command ");
@@ -311,7 +316,14 @@ fn register_as_provider() {
 
 /// 等 pm 批准并退出（批准后内核 exit = pm 流程末步；区块回收已由 pm →
 /// MM 完成，本进程不再自行 free）。
-fn wait_exit_approval() -> ! {
+///
+/// **D43「teardown 期间依赖可读」+ Task G（D45）**：批准等待期间继续
+/// 服务 checkout 与 commit——G 场景在 pm 的 store 退出协议内自驱
+/// （F1b 之后），彼时本进程正处于批准等待，interception 检查点
+/// （checkout 的 D40③ cap query）与场景内容对象 commit 必须继续服务；
+/// checkout 为只读、commit 为 G 场景的唯一写路径（对象只增，不影响
+/// 已打印的 E2b/F1 证据）。其它命令仍忽略（退出流程不扩大服务面）。
+fn wait_exit_approval(repo: &mut Repo<RamBackend>) -> ! {
     loop {
         let msg = unsafe { &mut *RECV.0.get() };
         let err = syscall::ipc_recv(msg);
@@ -325,6 +337,16 @@ fn wait_exit_approval() -> ! {
         if msg.sender as usize == PM_PID && msg.payload[0] == CMD_EXIT_REQUEST {
             putstr("[sos-services] service-store: exit granted by service-pm — kernel exit (pm protocol final step)\n");
             syscall::process_exit();
+        }
+        // D43 teardown 期间依赖可读（G 场景 checkout/commit 继续服务）
+        match msg.payload[0] {
+            CMD_CHECKOUT => handle_checkout(&*repo, msg),
+            CMD_COMMIT => handle_commit(&mut *repo, msg),
+            other => {
+                putstr("[sos-services] service-store: command ");
+                putdec(other as usize);
+                putstr(" during exit approval wait — ignored\n");
+            }
         }
     }
 }
@@ -438,7 +460,34 @@ fn handle_commit(repo: &mut Repo<RamBackend>, msg: &Message) {
 }
 
 /// 命令 3：checkout(hpa)——revision 在区块 offset 0；物化 + 逐对象哈希校验后写回。
+///
+/// **Task G（D40③）interception 检查点**：本服务在访问点向 PM query
+/// **请求者**（checkout 请求的 sender）是否持有 CAP_STORE_READ——策略在
+/// PM（context，运行时可调），本服务**不内嵌任何策略表，只 query**。
+/// 无权限 → ERR_CAP_DENIED 结构化拒绝；授权过期 → ERR_CAP_EXPIRED
+/// （与 CapDenied 结构化区分）；通过 → 正常 checkout。
 fn handle_checkout(repo: &Repo<RamBackend>, msg: &Message) {
+    // ---- D40③ interception 检查点（Task G，D45）：访问点 query PM ----
+    let requester = msg.sender as usize;
+    let cap_err = pm_cap_query(requester, CAP_STORE_READ);
+    if cap_err != shared::Error::Success as u32 {
+        if cap_err == shared::Error::CapExpired as u32 {
+            putstr("[sos-services] service-store: checkout CapExpired: pid ");
+            putdec(requester);
+            putstr(" CAP_STORE_READ grant deadline passed (pm cap_query, D40-3 interception; grant consumed)\n");
+            reply(CMD_CHECKOUT, ERR_CAP_EXPIRED, 0, 0);
+        } else {
+            putstr("[sos-services] service-store: checkout CapDenied: pid ");
+            putdec(requester);
+            putstr(" lacks CAP_STORE_READ (pm cap_query: no snapshot, no valid grant; D40-3 interception)\n");
+            reply(CMD_CHECKOUT, ERR_CAP_DENIED, 0, 0);
+        }
+        return;
+    }
+    putstr("[sos-services] service-store: checkout cap check ok: pid ");
+    putdec(requester);
+    putstr(" CAP_STORE_READ (pm cap_query, D40-3)\n");
+
     let hpa = u64::from_le_bytes([
         msg.payload[4], msg.payload[5], msg.payload[6], msg.payload[7],
         msg.payload[8], msg.payload[9], msg.payload[10], msg.payload[11],
@@ -585,6 +634,32 @@ fn handle_done(repo: &mut Repo<RamBackend>, _msg: &Message) {
     putstr("[sos-services] service-store: E2b terminal — bye sent to IPC-REG (err ");
     putdec(err as usize);
     putstr("), F1 phase: backend retained (3 blocks kept, serving assembly commits/checkouts)\n");
+}
+
+/// Task G（D40③）：向 PM query 请求者权限——store 只做访问点 query，
+/// 不内嵌任何策略表（策略在 PM，context）。返回 shared::Error 值
+/// （Success / CapDenied / CapExpired）。发送失败按 CapDenied 保守拒绝。
+fn pm_cap_query(requester: usize, cap: u32) -> u32 {
+    let mut req = Message::new();
+    req.payload[0] = CMD_CAP_QUERY;
+    req.payload[4..12].copy_from_slice(&(requester as u64).to_le_bytes());
+    req.payload[12..16].copy_from_slice(&cap.to_le_bytes());
+    let err = syscall::ipc_send(PM_PID, &req);
+    if err != Error::Success {
+        putstr("[sos-services] service-store: cap query send failed err ");
+        putdec(err as usize);
+        putstr(" — deny (conservative)\n");
+        return shared::Error::CapDenied as u32;
+    }
+    loop {
+        let reply = recv_reply();
+        if reply.sender as usize == PM_PID && reply.payload[0] == CMD_CAP_QUERY {
+            return u32::from_le_bytes([reply.payload[4], reply.payload[5], reply.payload[6], reply.payload[7]]);
+        }
+        putstr("[sos-services] service-store: unexpected message during cap query (payload[0]=");
+        putdec(reply.payload[0] as usize);
+        putstr(") — ignored\n");
+    }
 }
 
 /// 经 MM map 命令把客户端区块 HPA 映射进自身根的指定 VA。

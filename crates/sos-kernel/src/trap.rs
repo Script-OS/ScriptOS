@@ -4,13 +4,16 @@
 //! M 态 rustsbi），定时器到期 → STIP → HS 注入 hvip.VSTIP → hideleg(bit6) →
 //! 本 handler（scause 中断 + cause=5）。轮转在此发生，HS 不感知进程。
 //!
-//! syscall 编号来自 `shared/` 契约（D31 固化 1-4；D1 追加 5-8；F1b 追加 9）：
+//! syscall 编号来自 `shared/` 契约（D31 固化 1-4；D1 追加 5-8；F1b 追加 9；
+//! G 追加 10）：
 //!   1 print（a0=字符）｜2 yield（主动让出）｜3 ipc_send｜4 ipc_recv｜
 //!   5 process_create（a0=镜像 HPA、a1=大小、a2=目标 VA；成功 a0=Success、
 //!   a1=新 pid）｜6 map_block（a0=pid、a1=VA、a2=HPA、a3=perm）｜
 //!   7 unmap_block（a0=pid、a1=VA）｜8 process_exit（无参，退出当前进程）｜
 //!   9 watch（a0=被观察 pid、a1=op 0 注册/1 清除；watcher = 调用者自身，
-//!   批准时撤销 watch = 用户裁决 2026-08-14，F1b D43）。
+//!   批准时撤销 watch = 用户裁决 2026-08-14，F1b D43）｜
+//!   10 time（rdtime 转发：a0=低 32 位、a1=高 32 位——G 时限语义的时钟源，
+//!   D45；VU 不可直接 rdtime，scounteren.TM 未使能）。
 //!
 //! F1b 死亡转换（D43）：VU 致命 fault（非法指令 scause=2、用户态 load/store
 //! page fault 13/15、未知 syscall）不再整机 halt——与 exit syscall 完全同款
@@ -28,7 +31,7 @@
 
 use shared::{
     SYSCALL_IPC_RECV, SYSCALL_IPC_SEND, SYSCALL_MAP_BLOCK, SYSCALL_PRINT,
-    SYSCALL_PROCESS_CREATE, SYSCALL_PROCESS_EXIT, SYSCALL_UNMAP_BLOCK, SYSCALL_WATCH,
+    SYSCALL_PROCESS_CREATE, SYSCALL_PROCESS_EXIT, SYSCALL_TIME, SYSCALL_UNMAP_BLOCK, SYSCALL_WATCH,
     SYSCALL_YIELD,
 };
 
@@ -294,6 +297,18 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
                     let err = proc::watch(a0, a1, cur);
                     let ctx = unsafe { proc::proc_ctx_mut(cur) };
                     ctx.regs[10] = err as usize;
+                    ctx.sepc += 4;
+                    0
+                }
+                SYSCALL_TIME => {
+                    // Task G（D45）：VU 进程不可直接 rdtime（scounteren 未使能
+                    // TM → 非法指令死亡），经本 syscall 转发 mtime——内核只
+                    // 转发硬件时间事实，不承载任何权限语义（检查在服务层）。
+                    // u64 拆 a0 = 低 32 位、a1 = 高 32 位（shared 契约）。
+                    let t = csr::rdtime();
+                    let ctx = unsafe { proc::proc_ctx_mut(cur) };
+                    ctx.regs[10] = t & 0xFFFF_FFFF;
+                    ctx.regs[11] = t >> 32;
                     ctx.sepc += 4;
                     0
                 }

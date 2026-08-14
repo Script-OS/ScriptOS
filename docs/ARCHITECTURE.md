@@ -195,7 +195,9 @@
 | D43 | 进程死亡路径（修订 2026-08-14）：内核是权威死亡转换的拥有者——exit syscall 已有 Exited 转换（槽释放/根销毁/队列槽归还池）。**已实现（Task F1，55242fa）**：协议路径——pm exit_request 全服务迁移（注销 → 依赖者 withdraw+ack → MM 回收 → 批准 → 内核 exit 末步），teardown 期间依赖可读。**F1 后增量（Task F1b，已确认待立项）**：① VU 致命 fault（非法指令/用户态页错误/未知 syscall）从整机 halt 改为同一死亡转换 + 诊断行；② 新 syscall `watch`（编号 9，D33 追加路径，Task C 确认）注册 watcher（POC = pm），死亡转换时内核投递结构化死亡记录（死亡 pid + cause，复用 Message.sender 语义）——内核只报告自身对象事实（kernel reports），生命周期策略在 pm（userspace policy），不引入轮询。故障/绕协议路径依赖瞬间不可达，依赖者 teardown 必须容错。pm 自身死亡 = 系统退化，粗粒度兜底 = HiveBase guest restart（B2 已有），POC 不自动重启 | D40① 存活绑定的前置依赖：死亡事实已存在于内核权威状态转换中，缺口是观察通道而非检测协议——watch 报告通道补齐之（用户确认 2026-08-14，可推翻） |
 | D44 | Task F 拆分与授权：F1 = 服务层包/装配机制（单 guest，先交付）；F2 = hivebase 双 guest 化 + 跨 guest 只读共享（独立立项、独立 review）——per-guest 定时器上下文（双 deadline、定向 VSTIP）、guest 轮转运行循环、第二 guest 区域（0x87000000..0x89000000）与配额、共享包 cache 区（0x89000000..0x8A000000 只读，两 guest G 阶段恒等映射、配额豁免，QEMU loader 装配期载入）；授权 sos-kernel 常量扩展：进程表 8→12（slot 0–7 身份不变）、MM 区块池 6→8、IPC 池 64→72（三者均已在 Task F1 落地）；watch syscall 编号 9 归 Task F1b | 双 guest 验证的是「workspace = VM 级」核心抽象的物理证据（跨 VM 只读共享 = 「base 系统 cache 零件」的物理形态）；hivebase 运行模型改造量 ≈ mini Task B3，必须独立 review（用户确认 2026-08-14，可推翻） |
 
-> D20–D35 为架构师默认决策，用户可随时推翻；推翻时更新本表并调整对应任务。
+| D45 | Task G Capability 最小落地（D10/D11/D40③）：CAP = (权限位集, UserID, 时限)；**CAP 能力并入 PM**（无新进程——A guest 16 个 2MiB 槽物理占满，独立权限服务无槽；且权限继承链本属进程创建语义，收口 archive「权限在内存管理还是进程管理」= 进程管理）；PM 新增 cap 命令组（query / grant-timeboxed / revoke）；**进程启动快照**：PM 创建进程时从当前用户 CAP 集取子集存入进程记录（检查在服务层，内核零改动）；**interception 检查（D40③）**：资源服务（store checkout 为验证面）在访问点向 PM query 请求者权限（策略在 context、访问时合并元数据）；**时限语义**：临时授权带 rdtime deadline（shared 追加 SYSCALL_TIME=10，内核一行转发），每次检查过期即拒（结构化错误）；**SYSTEM 边界**：运行期 SYSTEM 请求路径保持 B2 类型级不可构造 + 服务层拒绝诊断；用户 = 单用户标签（D41），CAP 集 boot 时静态定义 | POC 第 4 条主线的最小权限面；全部服务层语义，内核只加 time 一行（默认决策，可推翻） |
+
+> D20–D45 为架构师默认决策，用户可随时推翻；推翻时更新本表并调整对应任务。
 > D36–D44 为 2026-08-14 clarify 会话用户确认决策（Cordis 借鉴落地与 Task F 拆分），同样可推翻。
 
 ## 5. 未决问题

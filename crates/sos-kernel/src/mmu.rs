@@ -93,9 +93,10 @@ pub const MM_POOL_START: usize = 0x8560_0000;
 pub const MM_POOL_END: usize = 0x8620_0000;
 /// F1 池扩展块 7（D44 区块池 6→8 + 架构师裁决 2026-08-14「死亡镜像复用」）：
 /// client-store 镜像块 0x86400000——CS 于 E2b 末经 pm 退出协议死亡，其镜像
-/// 块归还池。分配顺序纪律见 service-mm BLOCK_POOL 注释：场景峰值并发
-/// = P1 块0 + store 3 + client 1 + assembler 1 = 6 → 池下标 0-5；下标 6/7
-/// 永不可达。本常量供编译期断言（内核不直接引用池内容）。
+/// 块归还池。时序纪律（权威注释见 service-mm BLOCK_POOL）：峰值并发
+/// 8 块（F1b/G 场景；G = P1 块0 + store 3 + asm 1 + 3 块场景区块）；
+/// 下标 6/7 仅在 CS/P3 镜像进程死亡后可达，死亡镜像复用前提不变。
+/// 本常量供编译期断言（内核不直接引用池内容）。
 #[allow(dead_code)]
 pub const MM_POOL_REUSE_CS: usize = 0x8640_0000;
 /// F1 池扩展块 8：P3（client-test）镜像块 0x86E00000——P3 于 D2 前经 pm
@@ -114,8 +115,9 @@ const MID_ENTRIES: usize = 512;
 // P3 常量在此被引用（p1.S/run.sh 亦按此硬编码互指）。
 // F1（D44）：新增 ASM 镜像 0x86600000 与池扩展块（死亡镜像复用）断言——
 // 静态断言只能锁几何（对齐/区域内/不与常活镜像重叠）；「池块 7/8 在可达
-// 分配时刻前其镜像进程已死亡」是时序事实，由 sos-services/service_mm.rs
-// BLOCK_POOL 注释的分配顺序纪律保证（峰值并发 6 块 → 下标 0-5）。
+// 分配时刻前其镜像进程已死亡」是时序事实——峰值并发 8 块（F1b/G 场景），
+// 下标 6/7 仅在 CS/P3 镜像进程死亡后可达，死亡镜像复用前提不变；
+// 权威时序纪律见 sos-services/service_mm.rs BLOCK_POOL 注释。
 const _: () = {
     assert!(P1_HPA % MEGAPAGE == 0 && P2_HPA % MEGAPAGE == 0);
     assert!(PM_HPA % MEGAPAGE == 0 && P3_HPA % MEGAPAGE == 0);
