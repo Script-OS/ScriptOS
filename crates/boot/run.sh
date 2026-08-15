@@ -67,7 +67,13 @@
 # 用法：./run.sh（可从任意目录调用；需先分别构建 boot / sos-kernel /
 #   shared / sos-services；固件已锁定，勿重新构建；F2 需 riscv64-elf-objcopy
 #   （Homebrew: riscv64-elf-binutils，用于 B 区内核平铺镜像））
-# 成功判定：QEMU 退出码为 0、日志含 "HS mode CONFIRMED"（Task A）、
+#   ./run.sh interactive = 交互模式：构建检查/镜像装配/QEMU 参数/echo helper
+#   生命周期与验证模式完全一致；仅输入侧直通终端（无注入管道、无判定 grep），
+#   日志仍落盘 target/boot.log（另起 tail 实时回显终端）。约 40s 进入 shell，
+#   提示符出现前不要敲键盘（UART RX FIFO 16B、shell 未启动时输入会丢）；
+#   命令表见 shell help。敲 exit → 全链级联 → SRST → QEMU 退出码 0；
+#   收尾仅检查 QEMU 退出码（非 0 = QEMU 被 kill/异常退出，报错说明）。
+# 成功判定（验证模式；交互模式仅检查 QEMU 退出码）：QEMU 退出码为 0、日志含 "HS mode CONFIRMED"（Task A）、
 # "guest A = Dead, guest B = Done"（B1 回归）、"[hivebase] B2 OK:"（Task B2）、
 # "[sos-kernel] C1 done"（Task C1）、"[sos-kernel] C2 OK:"（Task C2）、
 # "[sos-kernel] IPC queue of P2 grew:"（D1 弹性扩容）、
@@ -157,6 +163,14 @@
 # 日志：完整 QEMU 输出写入 target/boot.log，结束时统一打印（保证失败路径也不丢日志）。
 set -u
 cd "$(dirname "$0")"
+
+# 模式：无参数 = 验证模式（判定链/注入节奏/日志落盘与既往完全一致）；
+# interactive = 交互模式（输入直通终端 + 仅查 QEMU 退出码，见头注释用法段）。
+MODE="${1:-}"
+if [ -n "$MODE" ] && [ "$MODE" != "interactive" ]; then
+    echo "用法: ./run.sh [interactive]（无参数 = 完整验证模式）" >&2
+    exit 1
+fi
 
 FW="target/fw/rustsbi-qemu.bin"
 LOG="target/boot.log"
@@ -320,6 +334,73 @@ echo "I: 执行器映像 cache+0x200000 = 0x89200000（运行期 process_create 
 echo "J: shell 映像 cache+0x600000 = 0x89600000（运行期 process_create 装载，R|X），hello 包内容 cache+0x800000 = 0x89800000（assembler 提交到 store）"
 echo "J4: blk 映像 cache+0xA00000 = 0x89A00000（运行期 process_create 装载，R|X，D50）；RAM disk 0x8A000000..0x8C000000（32MiB，A guest G 阶段 RW + 内核 VS 根 U=1 RW）"
 
+# QEMU 命令行：验证/交互两模式共享（勿复制维护——交互模式同一参数集）。
+# 参数不含空格/通配符，展开依赖 word-splitting；若未来路径引入空格，
+# 须改为逐参数写入两处调用。
+QEMU_CMD="qemu-system-riscv64 \
+    -M virt \
+    -cpu rv64 \
+    -m 256M \
+    -nographic \
+    -bios $FW \
+    -kernel $ELF \
+    -device loader,file=../../target/riscv64gc-unknown-none-elf/release/sos-kernel,addr=0x85000000 \
+    -device loader,file=../../target/riscv64gc-unknown-none-elf/release/service-pm,addr=0x86C00000 \
+    -device loader,file=../../target/riscv64gc-unknown-none-elf/release/client-test,addr=0x86E00000 \
+    -device loader,file=../../target/riscv64gc-unknown-none-elf/release/service-mm,addr=0x85200000 \
+    -device loader,file=../../target/riscv64gc-unknown-none-elf/release/service-ipc-reg,addr=0x85400000 \
+    -device loader,file=../../target/riscv64gc-unknown-none-elf/release/service-store,addr=0x86200000 \
+    -device loader,file=../../target/riscv64gc-unknown-none-elf/release/client-store,addr=0x86400000 \
+    -device loader,file=../../target/riscv64gc-unknown-none-elf/release/service-assembler,addr=0x86600000 \
+    -device loader,file=target/sos-kernel-b.bin,addr=0x87000000 \
+    -device loader,file=../../target/riscv64gc-unknown-none-elf/release/service-mm,addr=0x87200000 \
+    -device loader,file=../../target/riscv64gc-unknown-none-elf/release/service-ipc-reg,addr=0x87400000 \
+    -device loader,file=../../target/riscv64gc-unknown-none-elf/release/service-store,addr=0x88200000 \
+    -device loader,file=../../target/riscv64gc-unknown-none-elf/release/client-store,addr=0x88400000 \
+    -device loader,file=../../target/riscv64gc-unknown-none-elf/release/service-assembler,addr=0x88600000 \
+    -device loader,file=../../target/riscv64gc-unknown-none-elf/release/service-pm,addr=0x88C00000 \
+    -device loader,file=../../target/riscv64gc-unknown-none-elf/release/client-test,addr=0x88E00000 \
+    -device loader,file=target/shared-cache.bin,addr=0x89000000 \
+    -device loader,file=../../target/riscv64gc-unknown-none-elf/release/service-exec,addr=0x89200000 \
+    -device loader,file=target/wasm-app.wasm,addr=0x89400000 \
+    -device loader,file=../../target/riscv64gc-unknown-none-elf/release/service-shell,addr=0x89600000 \
+    -device loader,file=../../target/riscv64gc-unknown-none-elf/release/service-hello,addr=0x89800000 \
+    -device loader,file=../../target/riscv64gc-unknown-none-elf/release/service-blk,addr=0x89A00000 \
+    -device loader,file=../../target/riscv64gc-unknown-none-elf/release/service-net,addr=0x89C00000 \
+    -device loader,file=../../target/riscv64gc-unknown-none-elf/release/net-test,addr=0x89E00000 \
+    -netdev socket,id=n1,listen=:18001 \
+    -device virtio-net-device,netdev=n1"
+
+# 交互模式（./run.sh interactive）：与验证模式同一构建检查/镜像装配/
+# echo helper 生命周期/QEMU 命令行；仅输入侧不做注入管道（QEMU stdin
+# 直接继承终端，键盘直通 UART）、收尾不做判定 grep（仅查 QEMU 退出码）。
+# 输出仍落盘 $LOG；另起 tail -f 把日志实时回显终端（人工使用必需）。
+# 交互模式不设 180s 兜底超时：人工会话时长不定，结束 = 用户敲 exit
+# （级联收口 → SRST，退出码 0）或 Ctrl-C/kill（QEMU 非 0，报错说明）。
+if [ "$MODE" = "interactive" ]; then
+    echo "交互模式: 系统约 40s 后进入 shell（场景证据链跑完）；提示符出现前不要敲键盘（UART RX FIFO 16B、shell 未启动时输入会丢）；命令表见 shell help"
+    # POSIX：非交互 shell 中后台命令的 stdin 会被置为 /dev/null——QEMU 必须
+    # 前台运行才能真正继承脚本 stdin（终端或管道直通 UART）；tail 先起
+    # （后台读日志文件，实时回显终端）。QEMU 退出码即命令返回值。
+    tail -f "$LOG" &
+    TAIL_PID=$!
+    $QEMU_CMD > "$LOG" 2>&1
+    QEMU_STATUS=$?
+    kill "$TAIL_PID" 2>/dev/null
+    wait "$TAIL_PID" 2>/dev/null
+    # Task H：QEMU 结束后终止 echo helper（生命周期与验证模式一致）
+    kill "$ECHO_PID" 2>/dev/null
+    wait "$ECHO_PID" 2>/dev/null
+    if [ "$QEMU_STATUS" -ne 0 ]; then
+        echo "" >&2
+        echo "错误: QEMU 退出码 ${QEMU_STATUS}（交互模式期望 0 = shell exit → 级联收口 → SRST 正常关机；非 0 = QEMU 被 kill/异常退出）" >&2
+        echo "完整日志: $LOG" >&2
+        exit 1
+    fi
+    echo "交互模式: QEMU 经 SRST 正常关机（退出码 0）；完整日志: $LOG"
+    exit 0
+fi
+
 # Task J（D47）输入注入：QEMU -nographic 下宿主 stdin 即 UART 输入。以
 # sleep 节奏经管道逐条注入（每条 < 16 字节——UART RX FIFO 16B 不溢出；
 # 2-5s 间隔覆盖命令处理时间）。T0=40s：shell 于 ~tick 450（~23s）进入
@@ -351,40 +432,7 @@ echo "J4: blk 映像 cache+0xA00000 = 0x89A00000（运行期 process_create 装�
   printf 'rollback main\n'
   sleep 2
   printf 'exit\n'
-) | qemu-system-riscv64 \
-    -M virt \
-    -cpu rv64 \
-    -m 256M \
-    -nographic \
-    -bios "$FW" \
-    -kernel "$ELF" \
-    -device loader,file=../../target/riscv64gc-unknown-none-elf/release/sos-kernel,addr=0x85000000 \
-    -device loader,file=../../target/riscv64gc-unknown-none-elf/release/service-pm,addr=0x86C00000 \
-    -device loader,file=../../target/riscv64gc-unknown-none-elf/release/client-test,addr=0x86E00000 \
-    -device loader,file=../../target/riscv64gc-unknown-none-elf/release/service-mm,addr=0x85200000 \
-    -device loader,file=../../target/riscv64gc-unknown-none-elf/release/service-ipc-reg,addr=0x85400000 \
-    -device loader,file=../../target/riscv64gc-unknown-none-elf/release/service-store,addr=0x86200000 \
-    -device loader,file=../../target/riscv64gc-unknown-none-elf/release/client-store,addr=0x86400000 \
-    -device loader,file=../../target/riscv64gc-unknown-none-elf/release/service-assembler,addr=0x86600000 \
-    -device loader,file=target/sos-kernel-b.bin,addr=0x87000000 \
-    -device loader,file=../../target/riscv64gc-unknown-none-elf/release/service-mm,addr=0x87200000 \
-    -device loader,file=../../target/riscv64gc-unknown-none-elf/release/service-ipc-reg,addr=0x87400000 \
-    -device loader,file=../../target/riscv64gc-unknown-none-elf/release/service-store,addr=0x88200000 \
-    -device loader,file=../../target/riscv64gc-unknown-none-elf/release/client-store,addr=0x88400000 \
-    -device loader,file=../../target/riscv64gc-unknown-none-elf/release/service-assembler,addr=0x88600000 \
-    -device loader,file=../../target/riscv64gc-unknown-none-elf/release/service-pm,addr=0x88C00000 \
-    -device loader,file=../../target/riscv64gc-unknown-none-elf/release/client-test,addr=0x88E00000 \
-    -device loader,file=target/shared-cache.bin,addr=0x89000000 \
-    -device loader,file=../../target/riscv64gc-unknown-none-elf/release/service-exec,addr=0x89200000 \
-    -device loader,file=target/wasm-app.wasm,addr=0x89400000 \
-    -device loader,file=../../target/riscv64gc-unknown-none-elf/release/service-shell,addr=0x89600000 \
-    -device loader,file=../../target/riscv64gc-unknown-none-elf/release/service-hello,addr=0x89800000 \
-    -device loader,file=../../target/riscv64gc-unknown-none-elf/release/service-blk,addr=0x89A00000 \
-    -device loader,file=../../target/riscv64gc-unknown-none-elf/release/service-net,addr=0x89C00000 \
-    -device loader,file=../../target/riscv64gc-unknown-none-elf/release/net-test,addr=0x89E00000 \
-    -netdev socket,id=n1,listen=:18001 \
-    -device virtio-net-device,netdev=n1 \
-    > "$LOG" 2>&1 &
+) | $QEMU_CMD > "$LOG" 2>&1 &
 QEMU_PID=$!
 
 # 兜底超时 180s（J 相位交互输入使总时长 ~70s；正常路径 boot 经 SBI
