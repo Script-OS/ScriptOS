@@ -111,15 +111,20 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
             }
             let slice = slice_count() + 1;
             set_slice_count(slice);
-            if slice >= TOTAL_SLICES_C1 && !unsafe { C1_DONE_PRINTED } {
-                // C1 证据行（文案与 C1 保持一致；此后继续运行至 D1 收尾）
-                unsafe { C1_DONE_PRINTED = true };
-                putstr("[sos-kernel] C1 done: 6 VS-timer slices, P1/P2 alternating output verified\n");
-            }
-            if slice >= TOTAL_SLICES_C2 && !unsafe { C2_DONE_PRINTED } {
-                // C2 证据行（文案与 C2 保持一致；不 shutdown——D1 终局驱动关机）
-                unsafe { C2_DONE_PRINTED = true };
-                putstr("[sos-kernel] C2 OK: IPC roundtrip + blocking recv + QueueFull/InvalidPid semantics verified\n");
+            // Task K（NORMAL）：C1/C2 证据行与 timer tick/switch 行 = 场景
+            // 噪音类（NORMAL 下 P1/P2 静默、无交替输出，证据文案失真），
+            // 源头抑制；PANIC/fatal/死亡记录/SRST 行保持可见。
+            if !crate::mmu::mode_normal() {
+                if slice >= TOTAL_SLICES_C1 && !unsafe { C1_DONE_PRINTED } {
+                    // C1 证据行（文案与 C1 保持一致；此后继续运行至 D1 收尾）
+                    unsafe { C1_DONE_PRINTED = true };
+                    putstr("[sos-kernel] C1 done: 6 VS-timer slices, P1/P2 alternating output verified\n");
+                }
+                if slice >= TOTAL_SLICES_C2 && !unsafe { C2_DONE_PRINTED } {
+                    // C2 证据行（文案与 C2 保持一致；不 shutdown——D1 终局驱动关机）
+                    unsafe { C2_DONE_PRINTED = true };
+                    putstr("[sos-kernel] C2 OK: IPC roundtrip + blocking recv + QueueFull/InvalidPid semantics verified\n");
+                }
             }
             // D2 终局（D34）：PM 已退出（D1 证据完成）&& IPC 注册服务已
             // 退出（D2 OK 已打印）&& P3 已退出 && C1/C2 证据行已打印 → 关机。
@@ -147,14 +152,17 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
             proc::switch_to(next);
             // 编程下一片定时器（ecall → HS 转发 set_timer → M 写 mtimecmp）
             ecall_set_timer(csr::rdtime() + TIME_SLICE);
-            putstr("[sos-kernel] timer tick ");
-            putstr(crate::console::putdec_str(slice));
-            putstr(": switch to ");
-            putstr(proc::name(next));
-            if next == old {
-                putstr(" (only running; others blocked)");
+            // Task K（NORMAL）：timer tick/switch 行 = 噪音类，源头抑制。
+            if !crate::mmu::mode_normal() {
+                putstr("[sos-kernel] timer tick ");
+                putstr(crate::console::putdec_str(slice));
+                putstr(": switch to ");
+                putstr(proc::name(next));
+                if next == old {
+                    putstr(" (only running; others blocked)");
+                }
+                putstr("\n");
             }
-            putstr("\n");
             return 1; // 恢复切换后的进程
         }
         putstr("[sos-kernel] PANIC: unexpected interrupt scause=");
@@ -282,14 +290,20 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
                     if was_pm {
                         // D1 场景编排：well-known pid 1（进程管理服务）退出 =
                         // D1 证据完成信号（D2 阶段继续，不再关机）。
+                        // Task K（NORMAL）：场景编排行 = 噪音类，源头抑制
+                        // （退出事实经 death/process_exit 行与 SRST 行可见）。
                         unsafe { D1_PM_EXITED = true };
-                        putstr("[sos-kernel] D1 phase: service-pm exited (well-known pid 1), D1 evidence complete — continuing to D2 phase\n");
+                        if !crate::mmu::mode_normal() {
+                            putstr("[sos-kernel] D1 phase: service-pm exited (well-known pid 1), D1 evidence complete — continuing to D2 phase\n");
+                        }
                     }
                     if was_ip {
                         // D2 场景编排：well-known pid 3（IPC 注册服务）在打印
                         // D2 OK 后退出 = D2 证据完成信号（终局见 timer tick）。
                         unsafe { D2_IP_EXITED = true };
-                        putstr("[sos-kernel] D2 phase: service-ipc-reg exited (well-known pid 3), D2 evidence complete\n");
+                        if !crate::mmu::mode_normal() {
+                            putstr("[sos-kernel] D2 phase: service-ipc-reg exited (well-known pid 3), D2 evidence complete\n");
+                        }
                     }
                     return death_switch(cur);
                 }

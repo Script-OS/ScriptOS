@@ -12,6 +12,21 @@
     .globl p2_end
     .option norvc            # 同 p1.S：保证 4 字节指令、sepc+4 语义正确
 p2_start:
+    # ---- Task K（2026-08-15）：启动模式字节检查（与 p1.S 同款）----
+    # NORMAL 下跳过 C2 前导（P1 不发消息，recv 会永久 Blocked）与 '2222'
+    # 交替打印，静默 yield 循环——演示进程输出不影响系统正常运行。
+    lui     t0, 0x89000
+    slli    t0, t0, 32
+    srli    t0, t0, 32          # 规范地址 0x89000000
+    lbu     t1, 0x20(t0)
+    li      t2, 'N'
+    beq     t1, t2, p2_normal_silent
+    j       p2_verify_start
+p2_normal_silent:
+    li      a7, 2               # SYSCALL_YIELD
+    ecall
+    j       p2_normal_silent
+p2_verify_start:
     # ---- recv 第一条（P1 发来的消息）----
     la      s1, p2_msg2            # 保存缓冲指针
     mv      a0, s1

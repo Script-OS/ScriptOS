@@ -236,6 +236,35 @@ const _: () = {
     assert!(MMIO_VBASE <= 0x1000_1000 && 0x1000_1000 + 0x200 <= MMIO_VBASE + MMIO_VSIZE);
 };
 
+// ---------------------------------------------------------------------------
+// Task K（2026-08-15）：启动模式字节——shared-cache.bin offset 0x20
+// （HPA = VA = 0x89000020，cache 区 G 阶段恒等 R|X）。'N' = NORMAL
+// （interactive 模式：无演示进程输出、无场景自驱、抑制噪音日志类）；
+// 'V' 或任何其它值 = VERIFY（默认，全部测试场景与证据行逐字回归）。
+// boot 时读一次（satp 启用前的 Bare 直写阶段）；读取失败/值非 V/N 一律
+// 按 VERIFY 处理（防御性默认——测试判定不因未知字节消失）。本模块持有
+// 静态：读点 = init() 首行（main.rs 调用序列 copy_image → mmu::init →
+// proc::init → process_create ×5，全部 gated 日志点都在其后）。
+// ---------------------------------------------------------------------------
+
+/// 模式字节地址（cache 区 +0x20；run.sh 生成 shared-cache.bin 时写入）。
+const MODE_BYTE_ADDR: usize = CACHE_VBASE + 0x20;
+/// NORMAL 模式字节值。
+const MODE_NORMAL: u8 = b'N';
+
+/// 启动模式（0 = 未初始化，b'N' = NORMAL，其余 = VERIFY）。
+struct BootMode(UnsafeCell<u8>);
+/// SAFETY：非 pub、单 hart 顺序执行（与其它启动期静态同款）。
+unsafe impl Sync for BootMode {}
+
+static BOOT_MODE: BootMode = BootMode(UnsafeCell::new(0));
+
+/// NORMAL 模式？（false = VERIFY）。噪音日志 gate 的唯一判定源。
+pub fn mode_normal() -> bool {
+    // SAFETY：单 hart 顺序执行；init() 启动期写一次，此后只读。
+    unsafe { *BOOT_MODE.0.get() == MODE_NORMAL }
+}
+
 /// 内核自身根表（启动期至首个 _enter_user 前使用；此后内核随进程根运行）。
 #[repr(align(4096))]
 struct KernelRoot(UnsafeCell<[usize; 512]>);
@@ -341,6 +370,14 @@ pub fn diag_dump() {
 /// 构建内核自身根表并启用（写入 satp + sfence.vma）。root[1] 置空
 /// （内核上下文不运行用户代码，用户映射随进程根切换）。
 pub fn init() {
+    // Task K（2026-08-15）：boot 读一次模式字节——此刻 satp 尚未启用
+    // （Bare 直写阶段，main.rs 先复制镜像后调本函数），VA 0x89000020 经
+    // G 阶段恒等 R|X 直读 HPA 同址。值非 'N' 一律 VERIFY（防御性默认）。
+    // SAFETY：单 hart 顺序执行；只读一次，此后静态不变。
+    unsafe {
+        let byte = core::ptr::read_volatile(MODE_BYTE_ADDR as *const u8);
+        *BOOT_MODE.0.get() = if byte == MODE_NORMAL { MODE_NORMAL } else { b'V' };
+    }
     // SAFETY：启动期单线程写入（见 KernelRoot 注释）。
     unsafe {
         let root = &mut *KERNEL_ROOT.0.get();
@@ -489,15 +526,19 @@ pub fn map_block(pid: usize, va: usize, hpa: usize, perm: usize) -> Error {
     unsafe {
         core::arch::asm!("sfence.vma", options(nomem, nostack, preserves_flags));
     }
-    putstr("[sos-kernel] map_block: pid ");
-    putdec(pid);
-    putstr(", VA ");
-    puthex(va);
-    putstr(" -> HPA ");
-    puthex(hpa);
-    putstr(" (2MiB, perm ");
-    puthex(perm);
-    putstr(")\n");
+    // Task K（NORMAL）：map_block 成功行 = 噪音类（服务启动的常规映射），
+    // NORMAL 下源头抑制；错误行（上方 InvalidPid/InvalidArg）保持可见。
+    if !mode_normal() {
+        putstr("[sos-kernel] map_block: pid ");
+        putdec(pid);
+        putstr(", VA ");
+        puthex(va);
+        putstr(" -> HPA ");
+        puthex(hpa);
+        putstr(" (2MiB, perm ");
+        puthex(perm);
+        putstr(")\n");
+    }
     Error::Success
 }
 
@@ -526,11 +567,14 @@ pub fn unmap_block(pid: usize, va: usize) -> Error {
     unsafe {
         core::arch::asm!("sfence.vma", options(nomem, nostack, preserves_flags));
     }
-    putstr("[sos-kernel] unmap_block: pid ");
-    putdec(pid);
-    putstr(", VA ");
-    puthex(va);
-    putstr(" cleared\n");
+    // Task K（NORMAL）：unmap_block 成功行 = 噪音类（同 map_block 纪律）。
+    if !mode_normal() {
+        putstr("[sos-kernel] unmap_block: pid ");
+        putdec(pid);
+        putstr(", VA ");
+        puthex(va);
+        putstr(" cleared\n");
+    }
     Error::Success
 }
 

@@ -111,6 +111,15 @@ pub extern "C" fn rust_main() -> ! {
             putstr(" — continue\n");
             continue;
         }
+        // Task K（NORMAL）：store 的 ready 信号（MAGIC_STORE_READY）在
+        // NORMAL 下落入主循环（无 E2b 编排等待窗口）——识别并忽略，防
+        // payload[0]=2 与 CMD_LOOKUP 撞车造成 IP↔store 无限 ping-pong
+        // （协议语义零改动；VERIFY 下 ready 由 e2b_orchestrate 等待循环
+        // 消费，本分支不可达）。
+        if msg.payload[0..4] == MAGIC_STORE_READY.to_le_bytes() {
+            putstr("[sos-services] service-ipc-reg: store ready received (NORMAL mode) — service loop continues\n");
+            continue;
+        }
         // E2b bye（store 完成后发送）在任何命令匹配之前检查：payload[0..4]
         // 是魔数而非单字节命令，避免落入 unknown 分支。F1 起不再退出——
         // 转 F1 阶段（go 装配器）并继续服务（D43）。

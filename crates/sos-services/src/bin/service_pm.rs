@@ -104,7 +104,8 @@ use sos_services::shell_protocol::{
 };
 use sos_services::store_protocol::{
     ASM_HPA, ASM_PID, CLIENT_HPA, CS_PID, ERR_CAP_DENIED, ERR_CAP_EXPIRED, ERR_SUCCESS,
-    CMD_COMMIT, IMAGE_VA, MEGAPAGE, STORE_HPA, ST_PID,
+    CMD_COMMIT, CMD_GO, CMD_SHUTDOWN as ST_CMD_SHUTDOWN, IMAGE_VA, MAGIC_GO, MAGIC_GO_F1, MEGAPAGE,
+    STORE_HPA, ST_PID,
 };
 use sos_services::syscall;
 
@@ -112,6 +113,40 @@ use sos_services::syscall;
 const MM_PID: usize = 2;
 /// pending 暂存上限（并发 exit_request 交错防护；场景峰值 ~3，8 为裕量）。
 const PENDING_MAX: usize = 8;
+
+// ---------------------------------------------------------------------------
+// Task K（2026-08-15）：启动模式字节——shared-cache.bin offset 0x20，VA
+// 0x89000020 直读（cache 区经内核共享中间表 U=1 R 映射，VU 可读；与内核
+// mmu.rs / p1.S / p2.S 读同一地址）。'N' = NORMAL（服务安静启动直达
+// shell：跳过全部场景钩子、无演示进程输出）；'V' 或任何其它值 = VERIFY
+// （默认，全部测试场景与证据行逐字回归）。boot 读一次存静态。
+// ---------------------------------------------------------------------------
+
+/// 模式字节地址（cache 区 +0x20）。
+const MODE_BYTE_VA: usize = 0x8900_0020;
+/// NORMAL 模式字节值。
+const MODE_NORMAL: u8 = b'N';
+
+/// NORMAL 模式标志（rust_main 启动期读一次；此后运行期不变）。
+struct ModeNormal(UnsafeCell<bool>);
+/// SAFETY：单 hart 顺序执行（VU 进程无并发路径，与其它静态同款）。
+unsafe impl Sync for ModeNormal {}
+static MODE_NORMAL_STATE: ModeNormal = ModeNormal(UnsafeCell::new(false));
+
+/// NORMAL 模式？（false = VERIFY）。场景钩子 gate 与关断级联的判定源。
+fn mode_normal() -> bool {
+    // SAFETY：单 hart 顺序执行。
+    unsafe { *MODE_NORMAL_STATE.0.get() }
+}
+
+/// NORMAL 关断级联步进（Task K）：0 = 空闲；1 = blk 关断已发出（等 blk
+/// exit_request → 发 net 关断）；2 = net 关断已发出（→ 发 store 关断）；
+/// 3 = store 关断已发出（→ 发汇编器 fabricated withdraw → F1 terminal
+/// 链自然收口）；4 = 完成。
+struct NShutdownStep(UnsafeCell<u32>);
+/// SAFETY：同 ModeNormal。
+unsafe impl Sync for NShutdownStep {}
+static N_SHUTDOWN_STEP: NShutdownStep = NShutdownStep(UnsafeCell::new(0));
 
 // ---- F1b（D43）：死亡报告通道场景常量 ----
 /// 流氓进程注册名（"rog1" 的 u32 LE；IPC-REG 进程 provider，death 后经
@@ -402,6 +437,17 @@ static PENDING_COUNT: PendingCount = PendingCount(UnsafeCell::new(0));
 #[no_mangle]
 pub extern "C" fn rust_main() -> ! {
     putstr("[sos-services] service-pm: boot at VA 0x40000000 (pid 1, well-known PM; own Sv39 root, satp printed kernel-side)\n");
+    // Task K（2026-08-15）：boot 读一次模式字节（VA 0x89000020，cache 区
+    // U=1 R 共享映射直读）。'N' → NORMAL 启动序列（服务安静启动直达
+    // shell）；其余值（含读取异常）一律 VERIFY（防御性默认）。
+    // SAFETY：单 hart 顺序执行。
+    unsafe {
+        let byte = core::ptr::read_volatile(MODE_BYTE_VA as *const u8);
+        *MODE_NORMAL_STATE.0.get() = byte == MODE_NORMAL;
+    }
+    if mode_normal() {
+        normal_boot();
+    }
     loop {
         let msg = next_msg();
         let sender = msg.sender as usize;
@@ -506,8 +552,9 @@ fn handle_exit_request(sender: usize) {
     // F1b（D43）：死亡报告通道场景在 F1 OK 后终局级联的首个 exit_request
     // （sender = store pid 6）时自驱——彼时全部服务存活（IPC-REG/MM 可
     // 服务失效流程），场景结束后继续 pid 6 的退出协议（证据顺序不交叠）。
+    // Task K（NORMAL）：场景钩子全部 mode gate——NORMAL 直走协议。
     let f1b_done = unsafe { *F1B_DONE.0.get() };
-    if sender == ST_PID && !f1b_done {
+    if sender == ST_PID && !f1b_done && !mode_normal() {
         unsafe { *F1B_DONE.0.get() = true };
         f1b_scenario();
     }
@@ -517,7 +564,7 @@ fn handle_exit_request(sender: usize) {
     // 期间依赖可读」），cap interception 的逐轮验证以真实 IPC 完成；
     // 场景结束后继续 pid 6 的退出协议（dereg/withdraw/reclaim/批准）。
     let g_done = unsafe { *G_DONE.0.get() };
-    if sender == ST_PID && !g_done {
+    if sender == ST_PID && !g_done && !mode_normal() {
         unsafe { *G_DONE.0.get() = true };
         g_scenario();
     }
@@ -528,9 +575,9 @@ fn handle_exit_request(sender: usize) {
     // cat/run 依赖），待 shell exit 后由本函数（shell 的 exit_request
     // 路径）继续执行（STORE_EXIT_PENDING）。彼时 G 的用户级 revoke 已
     // 生效：shell 快照无 STORE_READ → cat 的 D40③ interception 返回
-    // CapDenied（G 语义，不绕过）。
+    // CapDenied（G 语义，不绕过）。Task K（NORMAL）：mode gate 跳过。
     let j_done = unsafe { *J_DONE.0.get() };
-    if sender == ST_PID && !j_done {
+    if sender == ST_PID && !j_done && !mode_normal() {
         unsafe { *J_DONE.0.get() = true };
         j_scenario();
         // SAFETY：单 hart 顺序执行。
@@ -546,8 +593,9 @@ fn handle_exit_request(sender: usize) {
     //   （MM）待调度退出；i_scenario 先探针等 MM 死亡（释放 slot 2 + 归还
     //   16 池槽）再以 5 填充进程（+20）占满 2/5/6/7/8 后 exec（+4）确定性
     //   落 slot 9（驻留 44/88 + 24 = 68 ≤ 88，见 i_scenario 头注释）。
+    // Task K（NORMAL）：两阶段全部 mode gate 跳过。
     let i_block = unsafe { *EXEC_W_HPA.0.get() };
-    if sender == MM_PID && i_block == 0 {
+    if sender == MM_PID && i_block == 0 && !mode_normal() {
         let hpa = i_mm_alloc();
         // SAFETY：单 hart 顺序执行。
         unsafe { *EXEC_W_HPA.0.get() = hpa };
@@ -565,7 +613,7 @@ fn handle_exit_request(sender: usize) {
     // （I 2 + H 4）后 free 1——err=0 逐条日志实证（禁止静默）。区块不显式
     // 归还（MM 已死，账本 moot——与 I 的 exec W/filler 块同款纪律）。
     let h_dma = unsafe { *H_NET_DMA_HPA.0.get() };
-    if sender == MM_PID && h_dma == 0 {
+    if sender == MM_PID && h_dma == 0 && !mode_normal() {
         let h_filler = g_mm_alloc(H_FILLER_VA, "H filler blob (R7 phase-1)");
         let h_net_w = g_mm_alloc(H_NET_W_VA_PM, "H net writable (R7 phase-1)");
         let h_net_dma = g_mm_alloc(H_NET_DMA_VA_PM, "H net DMA (R7 phase-1)");
@@ -579,7 +627,7 @@ fn handle_exit_request(sender: usize) {
         }
     }
     let i_done = unsafe { *I_DONE.0.get() };
-    if sender == IP_PID && !i_done {
+    if sender == IP_PID && !i_done && !mode_normal() {
         unsafe { *I_DONE.0.get() = true };
         i_scenario();
     }
@@ -594,7 +642,7 @@ fn handle_exit_request(sender: usize) {
     // 24 + net 4 = 92 > 88；E6 又把池封顶 ≤91——无解，打回证据经架构师
     // 独立复核批准 R1/R7）。
     let h_done = unsafe { *H_DONE.0.get() };
-    if sender == MM_PID && !h_done {
+    if sender == MM_PID && !h_done && !mode_normal() {
         // SAFETY：单 hart 顺序执行。
         unsafe { *H_DONE.0.get() = true };
         h_scenario();
@@ -625,9 +673,288 @@ fn handle_exit_request(sender: usize) {
         }
     }
 
+    // Task K（NORMAL）：shell 退出协议完成后驱动关断级联——blk → net →
+    // store → 汇编器（fabricated withdraw → F1 terminal 链自然收口）→
+    // MM → asm → IP → pm 自退 → 内核 SRST。级联步进按各服务 exit_request
+    // 依次推进（N_SHUTDOWN_STEP）；每步复用既有协议路径（CMD_SHUTDOWN 由
+    // 各服务 handler 转 exit_request → exit_protocol_steps，零协议改动）。
+    if sender == SHELL_PID && mode_normal() {
+        putstr("[sos-services] service-pm: NORMAL shutdown cascade — shell exited, sending shutdown to service-blk (pid 11)\n");
+        n_cascade_send(CMD_BLK_SHUTDOWN, BLK_PID);
+    }
+    if mode_normal() {
+        // SAFETY：单 hart 顺序执行。
+        let step = unsafe { *N_SHUTDOWN_STEP.0.get() };
+        match (step, sender) {
+            (1, BLK_PID) => {
+                putstr("[sos-services] service-pm: NORMAL shutdown cascade — blk exited, sending shutdown to service-net (pid 12)\n");
+                n_cascade_send(CMD_NET_SHUTDOWN, NET_PID);
+            }
+            (2, NET_PID) => {
+                putstr("[sos-services] service-pm: NORMAL shutdown cascade — net exited, sending shutdown to service-store (pid 6)\n");
+                n_cascade_send(ST_CMD_SHUTDOWN, ST_PID);
+            }
+            (3, ST_PID) => {
+                // 汇编器在 NORMAL 下未登记 stor 依赖边（无 F1 场景）——
+                // store 退出协议不会自动通知它。pm 以同款 withdraw 消息
+                // 触发其既有收口路径（withdraw ack → F1 terminal → IP →
+                // MM → asm → IP → pm 自退），协议消息零改动。
+                putstr("[sos-services] service-pm: NORMAL shutdown cascade — store exited, sending fabricated withdraw (provider 6) to assembler (pid 8) to trigger F1 terminal chain\n");
+                notify_withdraw(ST_PID, ASM_PID);
+                // SAFETY：单 hart 顺序执行。
+                unsafe { *N_SHUTDOWN_STEP.0.get() = 4 };
+                putstr("[sos-services] service-pm: NORMAL shutdown cascade — assembler withdraw ack received, F1 terminal chain continues (MM -> asm -> IP -> pm self-exit -> kernel SRST)\n");
+            }
+            _ => {}
+        }
+    }
+
     if sender == IP_PID {
         putstr("[sos-services] service-pm: all services exited via pm protocol — final self-exit (D43)\n");
         syscall::process_exit();
+    }
+}
+
+/// Task K（NORMAL）：关断级联单步发送（CMD_SHUTDOWN → 目标服务；服务
+/// handler 转 exit_request → 本进程主循环按序处理，见 N_SHUTDOWN_STEP）。
+/// 发送失败 = 级联前提破坏 → PANIC spin（禁止静默）。
+fn n_cascade_send(cmd: u8, target: usize) {
+    let req = unsafe { &mut *REPLY.0.get() };
+    *req = Message::new();
+    req.payload[0] = cmd;
+    let serr = syscall::ipc_send(target, req);
+    if serr != Error::Success {
+        putstr("[sos-services] service-pm: PANIC: NORMAL cascade shutdown send failed (pid ");
+        putdec(target);
+        putstr(", cmd ");
+        putdec(cmd as usize);
+        putstr(", err ");
+        putdec(serr as usize);
+        putstr("), spin\n");
+        loop {}
+    }
+    // SAFETY：单 hart 顺序执行。
+    unsafe { *N_SHUTDOWN_STEP.0.get() += 1 };
+}
+
+// ---------------------------------------------------------------------------
+// Task K（2026-08-15）：NORMAL 启动序列——复用既有创建代码路径（precreate/
+// GO/map_block/填充进程占位），剥离场景包装。填充进程占位使各服务确定性
+// 落 well-known slot（协议常量 pid 身份零改动）：
+// - store（slot 6）：1 filler 占 slot 5 → 创建 → go（CMD_GO + MAGIC_GO，
+//   与 IPC-REG 同款 magic——store/IPC-REG 零改动）。
+// - blk（slot 11）+ net（slot 12）：5 filler 占 5/7/8/9/10 → **先分配**
+//   （blk W / net W / net DMA 三块）→ 创建 → map → GO（config=1 virtio）
+//   → filler DIE。先分配后创建 = H 场景 phase-1 同纪律：j_mm_alloc 阻塞
+//   pm 等 MM 回复期间若服务已创建，轮转（slot 1→2..→12）会先给服务第二
+//   片执行其 rust_main 栈写，而区块尚未映射 → 页错误死亡（首轮实现实测
+//   net fatal scause=15）。创建与 map 之间零阻塞，轮转必经 slot 1 先回
+//   pm 完成映射。
+// - assembler（slot 8）：2 filler 占 5/7 → 创建 → **filler 块归还** → GO
+//   （MAGIC_GO_F1；NORMAL 下汇编器经模式字节跳过装配场景进入服务主循环，
+//   自行 alloc 数据区块（取得归还的 filler 块）→ j_prep → 自行归还——
+//   区块池稳态 7/8，run hello 的 app 区块需要池余量）。
+// - shell（slot 10）：3 filler 占 5/7/9 → **先分配**可写块（= 汇编器归还
+//   的 filler 块，重写 BOT_BLOB 后兼作本相位填充镜像——J4 共享块纪律：
+//   填充代码/数据 < offset 0x200、shell 栈顶 offset 0x4000 向下生长，
+//   写入区距填充代码区 ≥ 15.5KiB 余量）→ 创建 + 映射 + GO（携带块
+//   HPA——blktest 共享块数据面）→ filler DIE。
+// IPC 池峰值核算（池 88）：boot 20 → blk+net 相位峰值 52 → 稳态 40。
+// 区块池峰值核算（池 8）：store 3 + filler 1 + blk W 1 + net W/DMA 2 =
+// 7 峰值（blk+net 相位）→ 汇编器相位 filler 归还、asm 数据区块即借即还
+// → shell 相位 7/8 → 稳态 7/8（run hello 的 app 区块 +1 → 8/8 → 退出
+// 归还）。
+// 演示进程不创建：client-store/client-test（P3）在 NORMAL 下无创建请求
+// （P1 静默 yield）→ 永不落槽；P1/P2 由内核 boot 创建但静默 yield。
+// ---------------------------------------------------------------------------
+
+/// NORMAL filler blob 的 pm 侧映射 VA（G 场景 bot X 同值——NORMAL 无 G
+/// 场景，pm 根内 0x50000000 段空闲）。
+const N_FILLER_VA_PM: usize = 0x5000_0000;
+
+/// Task K（NORMAL）：服务启动序列（见上方核算注释）。执行于 rust_main
+/// 主循环之前；任何 pid 漂移/alloc 失败/GO 失败 = 前提破坏 → PANIC spin
+/// （禁止静默）。exit 路径复用 exit_protocol_steps（钩子已 mode gate）。
+fn normal_boot() {
+    putstr("[sos-services] service-pm: NORMAL mode — service startup sequence (store -> blk -> net -> assembler -> shell), no scenarios, no demo processes\n");
+
+    // filler blob 块（MM alloc，owner=pm；写 BOT_BLOB——填充进程只走
+    // DIE 路径，与 I/J/H 场景同款纪律；全相位复用同一块）。
+    let filler_hpa = g_mm_alloc(N_FILLER_VA_PM, "NORMAL filler blob");
+    g_write_bot(N_FILLER_VA_PM, 0);
+
+    // ---- ① store（well-known slot 6）----
+    n_create_filler(filler_hpa, 5);
+    precreate(STORE_HPA, ST_PID, "service-store");
+    n_filler_exit(5);
+    // go（CMD_GO + MAGIC_GO，与 IPC-REG 的 E2b 编排同款 magic——store 的
+    // boot alloc 3 块 + ready 信号 + 注册「stor」由 store 自身完成）。
+    let go = unsafe { &mut *REPLY.0.get() };
+    *go = Message::new();
+    go.payload[0] = CMD_GO;
+    go.payload[4..8].copy_from_slice(&MAGIC_GO.to_le_bytes());
+    let gerr = syscall::ipc_send(ST_PID, go);
+    putstr("[sos-services] service-pm: NORMAL go sent to service-store (pid 6, same magic as E2b orchestration), err ");
+    putdec(gerr as usize);
+    putstr("\n");
+    if gerr != Error::Success {
+        putstr("[sos-services] service-pm: PANIC: NORMAL store go send failed, spin\n");
+        loop {}
+    }
+
+    // ---- ② blk（slot 11）+ net（slot 12）----
+    // **先分配后创建（H 场景 phase-1 同纪律）**：j_mm_alloc 会阻塞 pm 等
+    // MM 回复——若在 process_create 之后分配，轮转（slot 1→2..→12）期间
+    // blk/net 的入口首片 yield 被消耗、第二片执行 rust_main 栈写时区块
+    // 尚未映射 → 页错误死亡（首轮实现实测：net 在 pm 收到 alloc 回复前
+    // 已 fatal scause=15）。创建与 map_block 之间保持零阻塞（纯 syscall），
+    // 轮转任何时刻经 slot 1 都会先回到 pm 完成映射。
+    for slot in [5usize, 7, 8, 9, 10] {
+        n_create_filler(filler_hpa, slot);
+    }
+    let blk_w = j_mm_alloc(BLK_W_VA_PM);
+    let net_w = j_mm_alloc(H_NET_W_VA_PM);
+    let net_dma = j_mm_alloc(H_NET_DMA_VA_PM);
+    // SAFETY：单 hart 顺序执行。
+    unsafe {
+        *BLK_W_HPA.0.get() = blk_w;
+        *H_NET_W_HPA.0.get() = net_w;
+        *H_NET_DMA_HPA.0.get() = net_dma;
+    }
+    precreate(BLK_CACHE_HPA, BLK_PID, "service-blk");
+    let merr = syscall::map_block(BLK_PID, BLK_W_VA, blk_w, PERM_RW);
+    if merr != Error::Success {
+        putstr("[sos-services] service-pm: PANIC: NORMAL blk writable map failed, spin\n");
+        loop {}
+    }
+    let go = unsafe { &mut *REPLY.0.get() };
+    *go = Message::new();
+    go.payload[0..4].copy_from_slice(&J4_GO_MAGIC.to_le_bytes());
+    let gerr = syscall::ipc_send(BLK_PID, go);
+    if gerr != Error::Success {
+        putstr("[sos-services] service-pm: PANIC: NORMAL blk GO send failed, spin\n");
+        loop {}
+    }
+    precreate(NET_CACHE_HPA, NET_PID, "service-net");
+    let merr = syscall::map_block(NET_PID, NET_W_VA, net_w, PERM_RW);
+    if merr != Error::Success {
+        putstr("[sos-services] service-pm: PANIC: NORMAL net writable map failed, spin\n");
+        loop {}
+    }
+    let merr = syscall::map_block(NET_PID, NET_DMA_VA, net_dma, PERM_RW);
+    if merr != Error::Success {
+        putstr("[sos-services] service-pm: PANIC: NORMAL net DMA map failed, spin\n");
+        loop {}
+    }
+    let go = unsafe { &mut *REPLY.0.get() };
+    *go = Message::new();
+    go.payload[0..4].copy_from_slice(&H_GO_MAGIC.to_le_bytes());
+    go.payload[4..8].copy_from_slice(&CHANNEL_VIRTIO.to_le_bytes());
+    go.payload[8..16].copy_from_slice(&(net_dma as u64).to_le_bytes());
+    let gerr = syscall::ipc_send(NET_PID, go);
+    if gerr != Error::Success {
+        putstr("[sos-services] service-pm: PANIC: NORMAL net GO send failed, spin\n");
+        loop {}
+    }
+    for slot in [5usize, 7, 8, 9, 10] {
+        n_filler_exit(slot);
+    }
+
+    // ---- ③ assembler（slot 8）----
+    n_create_filler(filler_hpa, 5);
+    n_create_filler(filler_hpa, 7);
+    precreate(ASM_HPA, ASM_PID, "service-assembler");
+    n_filler_exit(5);
+    n_filler_exit(7);
+    // filler 块归还池——汇编器 GO 后自行 alloc 其数据区块（取得本块），
+    // j_prep 提交 launch 内容后汇编器再自行归还（区块池稳态 7/8，
+    // run hello 的 app 区块需要余量；核算见 normal_boot 头注释）。
+    if !j_mm_free(filler_hpa) {
+        putstr("[sos-services] service-pm: PANIC: NORMAL filler block free failed, spin\n");
+        loop {}
+    }
+    let go = unsafe { &mut *REPLY.0.get() };
+    *go = Message::new();
+    go.payload[0..4].copy_from_slice(&MAGIC_GO_F1.to_le_bytes());
+    let gerr = syscall::ipc_send(ASM_PID, go);
+    if gerr != Error::Success {
+        putstr("[sos-services] service-pm: PANIC: NORMAL assembler go send failed, spin\n");
+        loop {}
+    }
+
+    // ---- ④ shell（slot 10）----
+    // 先分配 shell 可写块（j_mm_alloc 阻塞期间 shell 尚未创建，无首片
+    // yield 竞态窗口）。**J4 共享块纪律**：本块 = 汇编器归还的 filler 块，
+    // 重写 BOT_BLOB 后用作本相位填充进程镜像（填充代码/数据 < offset
+    // 0x200；shell 栈顶 = offset 0x4000 向下生长，写入区距填充代码区
+    // ≥ 15.5KiB 余量——与 VERIFY J4 的 blk/botX 共享块同款纪律）。
+    let shell_w = j_mm_alloc(SHELL_W_VA_PM);
+    // SAFETY：单 hart 顺序执行。
+    unsafe { *SHELL_W_HPA.0.get() = shell_w };
+    g_write_bot(SHELL_W_VA_PM, 0);
+    n_create_filler(shell_w, 5);
+    n_create_filler(shell_w, 7);
+    n_create_filler(shell_w, 9);
+    precreate(SHELL_CACHE_HPA, SHELL_PID, "service-shell");
+    let merr = syscall::map_block(SHELL_PID, SHELL_W_VA, shell_w, PERM_RW);
+    if merr != Error::Success {
+        putstr("[sos-services] service-pm: PANIC: NORMAL shell writable map failed, spin\n");
+        loop {}
+    }
+    let go = unsafe { &mut *REPLY.0.get() };
+    *go = Message::new();
+    go.payload[0..4].copy_from_slice(&J_GO_MAGIC.to_le_bytes());
+    go.payload[4..12].copy_from_slice(&(shell_w as u64).to_le_bytes());
+    let gerr = syscall::ipc_send(SHELL_PID, go);
+    if gerr != Error::Success {
+        putstr("[sos-services] service-pm: PANIC: NORMAL shell GO send failed, spin\n");
+        loop {}
+    }
+    n_filler_exit(5);
+    n_filler_exit(7);
+    n_filler_exit(9);
+
+    // filler 块已在汇编器相位前归还；shell W 块全程归 shell。区块池稳态
+    // = store 3 + blk W + net W/DMA + shell W = 7/8（汇编器数据区块已
+    // 自行归还），run hello 的 app 区块经 handle_run 分配/释放往返。
+    putstr("[sos-services] service-pm: NORMAL startup complete — shell pid 10 read-line loop active, waiting for user input\n");
+}
+
+/// Task K（NORMAL）：填充进程创建（BOT_BLOB 源块；期望 slot 漂移 →
+/// PANIC spin）。
+fn n_create_filler(filler_hpa: usize, expect_pid: usize) {
+    let (err, pid) = syscall::process_create(filler_hpa, G_BOT_SIZE, IMAGE_VA);
+    if err != Error::Success || pid != expect_pid {
+        putstr("[sos-services] service-pm: PANIC: NORMAL filler slot mismatch (expected pid ");
+        putdec(expect_pid);
+        putstr(", got pid ");
+        putdec(pid);
+        putstr(", err ");
+        putdec(err as usize);
+        putstr("), spin\n");
+        loop {}
+    }
+}
+
+/// Task K（NORMAL）：填充进程退出（DIE 魔数 + ipc_send 存活探针；G 的
+/// g_bot_exit 同款模式，独立日志行避免回改已 review 的场景）。
+fn n_filler_exit(filler: usize) {
+    let die = unsafe { &mut *REPLY.0.get() };
+    *die = Message::new();
+    die.payload[0..4].copy_from_slice(&DIE_MAGIC.to_le_bytes());
+    let serr = syscall::ipc_send(filler, die);
+    if serr != Error::Success {
+        putstr("[sos-services] service-pm: PANIC: NORMAL filler DIE send failed, spin\n");
+        loop {}
+    }
+    let probe = unsafe { &mut *REPLY.0.get() };
+    *probe = Message::new();
+    loop {
+        let perr = syscall::ipc_send(filler, probe);
+        if perr == Error::InvalidPid {
+            break;
+        }
+        syscall::yield_now();
     }
 }
 
@@ -698,7 +1025,11 @@ fn exit_protocol_steps(sender: usize) {
             unsafe { *BLK_W_HPA.0.get() = 0 };
             putstr("[sos-services] service-pm: J4 blk writable state freed (owner = pm; G botX block returned to pool)\n");
         }
-        putstr("[sos-services] J4 OK: RAM disk block service pid 11 (read/write/size shared-block data plane, out-of-range structured) + shell snapshot/rollback/caps via real store/pm protocols verified (D50)\n");
+        // Task K（NORMAL）：J4 OK 行 = 场景判定行，mode gate（NORMAL 下
+        // blk 退出是常规关断级联一步，非场景收口）。
+        if !mode_normal() {
+            putstr("[sos-services] J4 OK: RAM disk block service pid 11 (read/write/size shared-block data plane, out-of-range structured) + shell snapshot/rollback/caps via real store/pm protocols verified (D50)\n");
+        }
     }
 
     // ④ IPC-REG 退出 = 终局级联：pm 自身清理（IP 仍存活可服务注销）

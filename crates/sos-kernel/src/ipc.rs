@@ -137,13 +137,17 @@ unsafe fn enqueue_or_wake(sender: usize, recver_pid: usize, msg: Message) -> Err
     let magic = payload_magic(&msg);
     recv.queue.push(msg);
     proc::pool_usage_inc(sender); // E6 归因：入队消息按 sender 计数
-    putstr("[sos-kernel] IPC: send ");
-    putstr(proc::name(sender));
-    putstr(" -> ");
-    putstr(proc::name(recver_pid));
-    putstr(" queued (magic ");
-    puthex(magic as usize);
-    putstr(")\n");
+    // Task K（NORMAL）：send 成功入队行 = IPC 噪音类，源头抑制；
+    // 错误行（上方 InvalidPid/QueueFull）保持可见。
+    if !crate::mmu::mode_normal() {
+        putstr("[sos-kernel] IPC: send ");
+        putstr(proc::name(sender));
+        putstr(" -> ");
+        putstr(proc::name(recver_pid));
+        putstr(" queued (magic ");
+        puthex(magic as usize);
+        putstr(")\n");
+    }
 
     if recv.state == ProcState::Blocked {
         // 唤醒：回填消息到 recv 进程的 recv 缓冲区（其 a0 保存的指针）
@@ -156,11 +160,13 @@ unsafe fn enqueue_or_wake(sender: usize, recver_pid: usize, msg: Message) -> Err
         proc::pool_usage_dec(delivered.sender as usize);
         write_user_via(recver_pid, rbuf, &delivered);
         recv.regs[10] = Error::Success as usize;
-        putstr("[sos-kernel] IPC: ");
-        putstr(proc::name(recver_pid));
-        putstr(" woken by message from ");
-        putstr(proc::name(sender));
-        putstr(" (Blocked -> Running, msg delivered)\n");
+        if !crate::mmu::mode_normal() {
+            putstr("[sos-kernel] IPC: ");
+            putstr(proc::name(recver_pid));
+            putstr(" woken by message from ");
+            putstr(proc::name(sender));
+            putstr(" (Blocked -> Running, msg delivered)\n");
+        }
     } else {
         // D34 阈值预扩容（HongMeng「余量低于阈值预先扩容」）：入队后
         // count ≥ cap/2、cap ≥ PRE_EXPAND_MIN_CAP（4 槽队列保留满时扩容链，
@@ -239,29 +245,35 @@ pub unsafe fn ipc_recv(cur: usize, msg_ptr: usize) -> RecvOutcome {
     let ctx = proc::proc_ctx_mut(cur);
     if ctx.queue.is_empty() {
         ctx.state = ProcState::Blocked;
-        putstr("[sos-kernel] IPC: ");
-        putstr(proc::name(cur));
-        putstr(" recv: empty queue -> Blocked (skipped by scheduler)\n");
+        // Task K（NORMAL）：recv 空队列 → Blocked 行 = IPC 噪音类，源头抑制。
+        if !crate::mmu::mode_normal() {
+            putstr("[sos-kernel] IPC: ");
+            putstr(proc::name(cur));
+            putstr(" recv: empty queue -> Blocked (skipped by scheduler)\n");
+        }
         return RecvOutcome::Blocked;
     }
     let msg = ctx.queue.pop();
     // E6 归因（D34）：排空路径每回收一条消息打印归因行——该槽被接收方
     // 释放复用，消耗归因于初始发送者（调用链开销归因语义）。
     proc::pool_usage_dec(msg.sender as usize);
-    putstr("[sos-kernel] IPC pool reclaimed: slots freed for ");
-    putstr(proc::name(cur));
-    putstr(" (attributed to sender ");
-    putstr(proc::name(msg.sender as usize));
-    putstr(", usage ");
-    putstr(crate::console::putdec_str(proc::pool_usage(msg.sender as usize)));
-    putstr(")\n");
-    putstr("[sos-kernel] IPC: ");
-    putstr(proc::name(cur));
-    putstr(" recv <- message from ");
-    putstr(proc::name(msg.sender as usize));
-    putstr(" (magic ");
-    puthex(payload_magic(&msg) as usize);
-    putstr(")\n");
+    // Task K（NORMAL）：归因行与 recv 成功行 = IPC 噪音类，源头抑制。
+    if !crate::mmu::mode_normal() {
+        putstr("[sos-kernel] IPC pool reclaimed: slots freed for ");
+        putstr(proc::name(cur));
+        putstr(" (attributed to sender ");
+        putstr(proc::name(msg.sender as usize));
+        putstr(", usage ");
+        putstr(crate::console::putdec_str(proc::pool_usage(msg.sender as usize)));
+        putstr(")\n");
+        putstr("[sos-kernel] IPC: ");
+        putstr(proc::name(cur));
+        putstr(" recv <- message from ");
+        putstr(proc::name(msg.sender as usize));
+        putstr(" (magic ");
+        puthex(payload_magic(&msg) as usize);
+        putstr(")\n");
+    }
     write_user(msg_ptr, &msg);
     ctx.regs[10] = Error::Success as usize;
     RecvOutcome::Ok

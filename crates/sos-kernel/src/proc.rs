@@ -201,13 +201,16 @@ impl MessageQueue {
     /// 满时扩容（D1 语义，D33）：队列占满时调用，日志 "(elastic pool)"。
     pub fn try_grow(&mut self, proc_name: &str) -> Option<usize> {
         let (old_cap, new_cap) = self.grow_impl()?;
-        putstr("[sos-kernel] IPC queue of ");
-        putstr(proc_name);
-        putstr(" grew: ");
-        putdec(old_cap);
-        putstr(" -> ");
-        putdec(new_cap);
-        putstr(" (elastic pool)\n");
+        // Task K（NORMAL）：扩容成功行 = IPC 噪音类，源头抑制。
+        if !crate::mmu::mode_normal() {
+            putstr("[sos-kernel] IPC queue of ");
+            putstr(proc_name);
+            putstr(" grew: ");
+            putdec(old_cap);
+            putstr(" -> ");
+            putdec(new_cap);
+            putstr(" (elastic pool)\n");
+        }
         Some(new_cap)
     }
 
@@ -215,13 +218,16 @@ impl MessageQueue {
     /// PRE_EXPAND_MIN_CAP 时调用，日志 "(threshold)"，与满时扩容日志区分。
     pub fn try_pre_grow(&mut self, proc_name: &str) -> Option<usize> {
         let (old_cap, new_cap) = self.grow_impl()?;
-        putstr("[sos-kernel] IPC queue of ");
-        putstr(proc_name);
-        putstr(" pre-expanded: ");
-        putdec(old_cap);
-        putstr(" -> ");
-        putdec(new_cap);
-        putstr(" (threshold)\n");
+        // Task K（NORMAL）：预扩容成功行 = IPC 噪音类，源头抑制。
+        if !crate::mmu::mode_normal() {
+            putstr("[sos-kernel] IPC queue of ");
+            putstr(proc_name);
+            putstr(" pre-expanded: ");
+            putdec(old_cap);
+            putstr(" -> ");
+            putdec(new_cap);
+            putstr(" (threshold)\n");
+        }
         Some(new_cap)
     }
 }
@@ -523,33 +529,39 @@ pub fn create_process(hpa: usize, size: usize, va: usize) -> Result<usize, share
     }
     if in_cache_region {
         // D46（Task I）运行期装载证据：源 = 共享包 cache 区。
-        putstr("[sos-kernel] process_create: pid ");
-        putdec(slot);
-        putstr(" (");
-        putstr(name(slot));
-        putstr(") <- package cache region 0x89000000, image ");
-        puthex(hpa);
-        putstr(" (size ");
-        putdec(size);
-        putstr(") -> VA ");
-        puthex(va);
-        putstr(", perm R|X (G-stage read-only), root satp ");
-        puthex(crate::mmu::proc_satp(slot));
-        putstr(" — D46 runtime load from shared package cache\n");
+        // Task K（NORMAL）：process_create 成功行 = 噪音类，源头抑制；
+        // 错误行（上方 InvalidArg/NoFreeSlot）保持可见。
+        if !crate::mmu::mode_normal() {
+            putstr("[sos-kernel] process_create: pid ");
+            putdec(slot);
+            putstr(" (");
+            putstr(name(slot));
+            putstr(") <- package cache region 0x89000000, image ");
+            puthex(hpa);
+            putstr(" (size ");
+            putdec(size);
+            putstr(") -> VA ");
+            puthex(va);
+            putstr(", perm R|X (G-stage read-only), root satp ");
+            puthex(crate::mmu::proc_satp(slot));
+            putstr(" — D46 runtime load from shared package cache\n");
+        }
     } else {
-        putstr("[sos-kernel] process_create: pid ");
-        putdec(slot);
-        putstr(" (");
-        putstr(name(slot));
-        putstr("), image ");
-        puthex(hpa);
-        putstr(" (size ");
-        putdec(size);
-        putstr(") -> VA ");
-        puthex(va);
-        putstr(", root satp ");
-        puthex(crate::mmu::proc_satp(slot));
-        putstr(" (new per-process Sv39 root)\n");
+        if !crate::mmu::mode_normal() {
+            putstr("[sos-kernel] process_create: pid ");
+            putdec(slot);
+            putstr(" (");
+            putstr(name(slot));
+            putstr("), image ");
+            puthex(hpa);
+            putstr(" (size ");
+            putdec(size);
+            putstr(") -> VA ");
+            puthex(va);
+            putstr(", root satp ");
+            puthex(crate::mmu::proc_satp(slot));
+            putstr(" (new per-process Sv39 root)\n");
+        }
     }
     Ok(slot)
 }
@@ -582,37 +594,45 @@ pub fn watch(pid: usize, op: usize, watcher: usize) -> shared::Error {
     let holder = unsafe { (&*PROCS.0.get())[pid].watcher };
     if op == shared::WATCH_OP_REGISTER as usize {
         unsafe { (&mut *PROCS.0.get())[pid].watcher = watcher as u32 };
-        putstr("[sos-kernel] watch: pid ");
-        putdec(pid);
-        putstr(" (");
-        putstr(name(pid));
-        putstr(") watcher = ");
-        putdec(watcher);
-        putstr(" (");
-        putstr(name(watcher));
-        putstr(")\n");
+        // Task K（NORMAL）：watch 注册成功行 = 常规行，源头抑制；
+        // 错误行（上方 InvalidArg/InvalidPid）保持可见。
+        if !crate::mmu::mode_normal() {
+            putstr("[sos-kernel] watch: pid ");
+            putdec(pid);
+            putstr(" (");
+            putstr(name(pid));
+            putstr(") watcher = ");
+            putdec(watcher);
+            putstr(" (");
+            putstr(name(watcher));
+            putstr(")\n");
+        }
         return shared::Error::Success;
     }
     // op = 清除
     if holder == WATCHER_NONE {
-        putstr("[sos-kernel] watch clear: pid ");
-        putdec(pid);
-        putstr(" (");
-        putstr(name(pid));
-        putstr(") — no watcher held (no-op)\n");
+        if !crate::mmu::mode_normal() {
+            putstr("[sos-kernel] watch clear: pid ");
+            putdec(pid);
+            putstr(" (");
+            putstr(name(pid));
+            putstr(") — no watcher held (no-op)\n");
+        }
         return shared::Error::Success;
     }
     if holder as usize == watcher {
         unsafe { (&mut *PROCS.0.get())[pid].watcher = WATCHER_NONE };
-        putstr("[sos-kernel] watch clear: pid ");
-        putdec(pid);
-        putstr(" (");
-        putstr(name(pid));
-        putstr(") by watcher ");
-        putdec(watcher);
-        putstr(" (");
-        putstr(name(watcher));
-        putstr(") — watcher cleared\n");
+        if !crate::mmu::mode_normal() {
+            putstr("[sos-kernel] watch clear: pid ");
+            putdec(pid);
+            putstr(" (");
+            putstr(name(pid));
+            putstr(") by watcher ");
+            putdec(watcher);
+            putstr(" (");
+            putstr(name(watcher));
+            putstr(") — watcher cleared\n");
+        }
         return shared::Error::Success;
     }
     putstr("[sos-kernel] watch clear: pid ");

@@ -52,7 +52,7 @@ use sos_services::asm_protocol::{
     PKG_OFF_MAGIC, PKG_OFF_P_COUNT, PKG_OFF_P_KEYS, PKG_TOTAL, REALM_DEFAULT,
 };
 use sos_services::console::{putdec, puthex, putstr};
-use sos_services::mm_protocol::{CMD_ALLOC, PERM_RW};
+use sos_services::mm_protocol::{CMD_ALLOC, CMD_FREE, PERM_RW};
 use sos_services::pm_protocol::{IP_PID, MAGIC_WITHDRAW, MAGIC_WITHDRAW_ACK, PM_PID};
 use sos_services::protocol::CMD_EXIT_REQUEST;
 use sos_services::reg_protocol::{
@@ -165,7 +165,8 @@ static SEND: SendBuf = SendBuf(UnsafeCell::new(Message::new()));
 pub extern "C" fn rust_main() -> ! {
     putstr("[sos-services] service-assembler: boot at VA 0x40000000 (pid 8, well-known assembler; own Sv39 root, D36)\n");
 
-    // 等 go（IPC-REG 在 E2b bye 后发送）。
+    // 等 go（IPC-REG 在 E2b bye 后发送；Task K（NORMAL）下由 service-pm
+    // 以同款 magic 发送——go 后按模式字节分流）。
     loop {
         let msg = unsafe { &mut *RECV.0.get() };
         let err = syscall::ipc_recv(msg);
@@ -183,8 +184,24 @@ pub extern "C" fn rust_main() -> ! {
     puthex(hpa);
     putstr(", VA 0x50000000 (assembly data block)\n");
 
+    // Task K（2026-08-15）：NORMAL 下 go 使其进入**服务主循环**（j_prep
+    // 提交 launch 内容 + CMD_LAUNCH 服务 + store 退出级联的 withdraw 处理）
+    // ——不跑装配场景；VERIFY 流程逐字不变。
+    if mode_normal() {
+        normal_service_loop();
+    }
     f1_scenario();
     shutdown_cascade();
+}
+
+/// Task K（NORMAL）：启动模式字节——VA 0x89000020（cache 区经内核共享
+/// 中间表 U=1 R 映射，VU 直读；与内核 mmu.rs / p1.S / p2.S / service-pm
+/// 读同一地址）。'N' = NORMAL；其余值一律 VERIFY（防御性默认）。
+const MODE_BYTE_VA: usize = 0x8900_0020;
+
+fn mode_normal() -> bool {
+    // SAFETY：VA 0x89000020 在 cache 区 U=1 R 共享映射内。
+    unsafe { core::ptr::read_volatile(MODE_BYTE_VA as *const u8) == b'N' }
 }
 
 /// F1 场景五步（见模块头）。
@@ -260,10 +277,65 @@ fn shutdown_cascade() -> ! {
     putstr("[sos-services] service-assembler: shutdown sent to service-store (pid 6), err ");
     putdec(err as usize);
     putstr("\n");
+    cascade_service_loop()
+}
 
-    // 等 pm 的 withdraw 通知（store 退出流程步 ②：依赖者撤出）。
-    // **Task J（D48）**：等待期间服务 pm 的 CMD_LAUNCH（shell 相位的
-    // `run` 命令——pm 分配区块后经本命令 checkout 物化 + process_create）。
+/// Task K（NORMAL）：go 后进入服务主循环——不跑装配场景、不向 store 发
+/// shutdown（NORMAL 关断级联由 pm 驱动）。j_prep 提交 launch 内容后
+/// **释放数据区块**（revision 已存静态、handle_launch 不经 BLOCK_VA；
+/// NORMAL 区块池稳态 7/8，run hello 的 app 区块需要池余量——见 service_pm
+/// normal_boot 头注释）并进入与 VERIFY shutdown_cascade 共用的等待循环
+/// （CMD_LAUNCH 服务 + store 退出级联的 withdraw 处理 + F1 terminal 链收口）。
+fn normal_service_loop() -> ! {
+    putstr("[sos-services] service-assembler: NORMAL mode — service main loop (CMD_LAUNCH for shell run; no F1 assembly scenario)\n");
+    j_prep();
+    // NORMAL：数据区块归还池（内容已在 store 对象内、revision 已存静态）。
+    let hpa = scratch_hpa();
+    let req = unsafe { &mut *SEND.0.get() };
+    *req = Message::new();
+    req.payload[0] = CMD_FREE;
+    req.payload[4..12].copy_from_slice(&(hpa as u64).to_le_bytes());
+    let err = syscall::ipc_send(MM_PID, req);
+    putstr("[sos-services] service-assembler: NORMAL data block free (HPA ");
+    puthex(hpa);
+    putstr(") -> err ");
+    putdec(err as usize);
+    putstr(" — pool room for run-hello app block\n");
+    if err != Error::Success {
+        putstr("[sos-services] service-assembler: PANIC: NORMAL data block free send failed, spin\n");
+        loop {}
+    }
+    // 等 free 回复（loop-until-match：只认 sender==MM 且 payload[0]==
+    // CMD_FREE——NORMAL 下汇编器是唯一等待者，防御性判别防串扰）。
+    loop {
+        let reply = recv_reply();
+        if reply.sender as usize == MM_PID && reply.payload[0] == CMD_FREE {
+            let reply_err =
+                u32::from_le_bytes([reply.payload[4], reply.payload[5], reply.payload[6], reply.payload[7]]);
+            if reply_err != 0 {
+                putstr("[sos-services] service-assembler: PANIC: NORMAL data block free failed err ");
+                putdec(reply_err as usize);
+                putstr(", spin\n");
+                loop {}
+            }
+            break;
+        }
+        putstr("[sos-services] service-assembler: unexpected message during NORMAL free wait (payload[0]=");
+        putdec(reply.payload[0] as usize);
+        putstr(") — ignored\n");
+    }
+    // SAFETY：单 hart 顺序执行。
+    unsafe { *SCRATCH_HPA.0.get() = 0 };
+    cascade_service_loop()
+}
+
+/// 等待循环公共段（shutdown_cascade 与 normal_service_loop 共用，禁止
+/// 复制第二套）：等 pm 的 withdraw 通知（store 退出流程步 ②：依赖者撤出）。
+/// **Task J（D48）**：等待期间服务 pm 的 CMD_LAUNCH（shell 相位的 `run`
+/// 命令——pm 分配区块后经本命令 checkout 物化 + process_create）。
+/// withdraw ack 后发 F1 terminal → IPC-REG（其 shutdown MM 后走 pm 协议）→
+/// 本进程 exit_request → 批准 → 内核 exit（pm 流程末步）。
+fn cascade_service_loop() -> ! {
     loop {
         let msg = unsafe { &mut *RECV.0.get() };
         let err = syscall::ipc_recv(msg);

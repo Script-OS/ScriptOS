@@ -1,5 +1,5 @@
 #!/bin/sh
-# ScriptOS 启动链运行脚本（真实 QEMU 验证，Task A + B1 + B2 + C1 + C2 + D1 + D2 + E2b + F1 + F1b + F2 + G + I + J + J4 + H）。
+# ScriptOS 启动链运行脚本（真实 QEMU 验证，Task A + B1 + B2 + C1 + C2 + D1 + D2 + E2b + F1 + F1b + F2 + G + I + J + J4 + H + K）。
 #
 # 启动链（ARCHITECTURE.md D27/D28/D29/D30/D33/D34/D35/D36/D42/D43/D44）：
 #   QEMU BootROM → rustsbi-qemu（M 态 trap + SBI）→ boot（HS，链接 0x80200000）
@@ -67,12 +67,17 @@
 # 用法：./run.sh（可从任意目录调用；需先分别构建 boot / sos-kernel /
 #   shared / sos-services；固件已锁定，勿重新构建；F2 需 riscv64-elf-objcopy
 #   （Homebrew: riscv64-elf-binutils，用于 B 区内核平铺镜像））
-#   ./run.sh interactive = 交互模式：构建检查/镜像装配/QEMU 参数/echo helper
-#   生命周期与验证模式完全一致；仅输入侧直通终端（无注入管道、无判定 grep），
-#   日志仍落盘 target/boot.log（另起 tail 实时回显终端）。约 40s 进入 shell，
-#   提示符出现前不要敲键盘（UART RX FIFO 16B、shell 未启动时输入会丢）；
-#   命令表见 shell help。敲 exit → 全链级联 → SRST → QEMU 退出码 0；
-#   收尾仅检查 QEMU 退出码（非 0 = QEMU 被 kill/异常退出，报错说明）。
+#   ./run.sh interactive = Task K NORMAL 启动形态：构建检查/镜像装配/QEMU
+#   参数/echo helper 生命周期与验证模式完全一致；shared-cache.bin 模式字节
+#   写 'N'（offset 0x20）——无演示进程输出、无场景自驱、内核抑制噪音日志，
+#   服务安静启动直达 shell（约 10-20s）。输入侧直通终端/管道（无注入节奏），
+#   日志仍落盘 target/boot.log（另起 tail 实时回显终端）。提示符 "sos> "
+#   出现前不要敲键盘（UART RX FIFO 16B、shell 未启动时输入会丢）；命令表
+#   见 shell help。敲 exit → 全链级联 → SRST → QEMU 退出码 0。收尾判定
+#   三条：提示符出现 + 零洪水行（timer tick/1111/2222/IPC 噪音 grep -c = 0）
+#   + shell exit 级联（exit protocol pid 10: exit granted）；任一条失败
+#   报错退出 1。管道验证（CI）：宿主以 sleep 节奏注入命令序列
+#   （echo hi/ps/run hello/snapshot s1/caps/blktest/rollback main/exit 类）。
 # 成功判定（验证模式；交互模式仅检查 QEMU 退出码）：QEMU 退出码为 0、日志含 "HS mode CONFIRMED"（Task A）、
 # "guest A = Dead, guest B = Done"（B1 回归）、"[hivebase] B2 OK:"（Task B2）、
 # "[sos-kernel] C1 done"（Task C1）、"[sos-kernel] C2 OK:"（Task C2）、
@@ -244,8 +249,21 @@ mkdir -p target
 
 # F2 共享包 cache 区公共内容（装配期载入 0x89000000；word0="SOSC"=0x43534f53、
 # word1="0001"=0x31303030——与 hivebase lib.rs SHARED_MAGIC0/1 及 guest_f2b.S
-# 校验互指，三处必须一致）
-printf 'SOSC0001ScriptOS shared package cache v1 (F2)\n' > target/shared-cache.bin
+# 校验互指，三处必须一致）。
+# Task K（2026-08-15）：offset 0x20（第 32 字节）承载**启动模式字节**——
+# 'V' = VERIFY（默认，全部测试场景与证据行逐字回归）、'N' = NORMAL
+# （interactive：无演示进程输出、无场景自驱、内核抑制噪音日志、服务安静
+# 启动直达 shell）。字节位置在文本 "pa<mode>che" 中段：F2 校验只读
+# word0/word1（offset 0/4），本字节不影响 F2 判定。三读点（内核 rust_main
+# 前 / p1.S/p2.S / service-pm）各在启动时直读一次 VA 0x89000020（cache 区
+# 恒等映射）。
+MODE_BYTE="V"
+if [ "$MODE" = "interactive" ]; then
+    MODE_BYTE="N"
+fi
+printf 'SOSC0001ScriptOS shared package ' > target/shared-cache.bin   # 前 32 字节（0x00..0x1F）
+printf '%s' "$MODE_BYTE" >> target/shared-cache.bin                   # 模式字节 @ 0x20
+printf 'ache v1 (F2)\n' >> target/shared-cache.bin                    # 尾 13 字节（0x21..0x2D）
 
 # Task I（D46）：wasm 测试模块（手工构造字节，**逐字段注释**；QEMU loader
 # 装入共享 cache 区偏移 +0x400000 = 0x89400000，service-exec 经内核共享
@@ -371,14 +389,19 @@ QEMU_CMD="qemu-system-riscv64 \
     -netdev socket,id=n1,listen=:18001 \
     -device virtio-net-device,netdev=n1"
 
-# 交互模式（./run.sh interactive）：与验证模式同一构建检查/镜像装配/
-# echo helper 生命周期/QEMU 命令行；仅输入侧不做注入管道（QEMU stdin
-# 直接继承终端，键盘直通 UART）、收尾不做判定 grep（仅查 QEMU 退出码）。
-# 输出仍落盘 $LOG；另起 tail -f 把日志实时回显终端（人工使用必需）。
-# 交互模式不设 180s 兜底超时：人工会话时长不定，结束 = 用户敲 exit
-# （级联收口 → SRST，退出码 0）或 Ctrl-C/kill（QEMU 非 0，报错说明）。
+# 交互模式（./run.sh interactive）= Task K NORMAL 启动形态：与验证模式同一
+# 构建检查/镜像装配/echo helper 生命周期/QEMU 命令行；shared-cache.bin 模式
+# 字节写 'N'（上方生成处）——系统服务安静启动直达 shell（无演示进程输出、
+# 无场景自驱、内核抑制噪音日志）。仅输入侧不做注入管道（QEMU stdin 直接
+# 继承终端或宿主管道，键盘直通 UART）、收尾判定简化为「提示符出现 + 零
+# 洪水行 + shell exit 级联 + 退出码 0」。输出仍落盘 $LOG；另起 tail -f 把
+# 日志实时回显终端（人工使用必需）。交互模式不设 180s 兜底超时：人工会话
+# 时长不定，结束 = 用户敲 exit（级联收口 → SRST，退出码 0）或 Ctrl-C/kill
+# （QEMU 非 0，报错说明）。管道验证（CI）：宿主以 sleep 节奏向 stdin 注入
+# 命令序列（每条 < 16 字节——UART RX FIFO 16B 不溢出），提示符 "sos> "
+# 出现后开始注入。
 if [ "$MODE" = "interactive" ]; then
-    echo "交互模式: 系统约 40s 后进入 shell（场景证据链跑完）；提示符出现前不要敲键盘（UART RX FIFO 16B、shell 未启动时输入会丢）；命令表见 shell help"
+    echo "NORMAL 模式: 服务安静启动直达 shell（约 10-20s；提示符 'sos> ' 出现前不要敲键盘——UART RX FIFO 16B、shell 未启动时输入会丢）；命令表见 shell help；敲 exit → 全链级联 → SRST → QEMU 退出码 0"
     # POSIX：非交互 shell 中后台命令的 stdin 会被置为 /dev/null——QEMU 必须
     # 前台运行才能真正继承脚本 stdin（终端或管道直通 UART）；tail 先起
     # （后台读日志文件，实时回显终端）。QEMU 退出码即命令返回值。
@@ -397,7 +420,33 @@ if [ "$MODE" = "interactive" ]; then
         echo "完整日志: $LOG" >&2
         exit 1
     fi
-    echo "交互模式: QEMU 经 SRST 正常关机（退出码 0）；完整日志: $LOG"
+    # ---- Task K（NORMAL）判定三条：提示符出现 + 零洪水行 + shell exit 级联 ----
+    if ! grep -qF "sos> " "$LOG"; then
+        echo "" >&2
+        echo "错误: 日志中未找到 shell 提示符 'sos> '，NORMAL 模式未进入交互状态" >&2
+        echo "完整日志: $LOG" >&2
+        exit 1
+    fi
+    if ! grep -qF "[sos-services] service-pm: exit protocol pid 10: exit granted" "$LOG"; then
+        echo "" >&2
+        echo "错误: 日志中未找到 'exit protocol pid 10: exit granted'，NORMAL 退出级联未收口" >&2
+        echo "完整日志: $LOG" >&2
+        exit 1
+    fi
+    # 零洪水断言：内核噪音类在 NORMAL 下被源头抑制（非日志过滤——内核
+    # gate 在输出点），任何残留行都意味着 gate 漏网或演示进程泄漏。
+    # "1111/2222" 排除 MM 区块表位图行（"block table free=01111111" 的
+    # 连续 1 位是合法启动行，非 P1/P2 演示输出）——F2 轮转可能把该行
+    # 切在任意字节处，故按 "free="/"1=free"/"=free" 三种片段形态排除
+    # （含未切行）。
+    FLOOD=$(grep -E "\[sos-kernel\] timer tick|\[sos-kernel\] IPC: send .*queued|woken by message from|empty queue -> Blocked|\[sos-kernel\] IPC pool reclaimed|recv <- message from|\[sos-kernel\] IPC queue of|1111|2222" "$LOG" | grep -vcE "free=|1=free|=free")
+    if [ "$FLOOD" -ne 0 ]; then
+        echo "" >&2
+        echo "错误: NORMAL 模式洪水行计数 = ${FLOOD}（期望 0 = 零 timer tick/1111/2222/IPC 噪音；源头抑制失效）" >&2
+        echo "完整日志: $LOG" >&2
+        exit 1
+    fi
+    echo "NORMAL 模式: 提示符出现 + 零洪水行 + shell exit 级联 + SRST 正常关机（退出码 0）；完整日志: $LOG"
     exit 0
 fi
 
