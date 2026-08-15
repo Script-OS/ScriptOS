@@ -37,6 +37,12 @@ const PTE_USER_COMMON: usize = PTE_V | PTE_U | PTE_A | PTE_D;
 /// cache 区 leaf（D46，Task I）：V|R|U|A|D——只读、用户可读（无 W/X）。
 /// 与 hivebase G 阶段 R|X 的组合：VS 段收紧为 R（无 X），VU 只能读不能执行。
 const PTE_CACHE_LEAF: usize = PTE_V | PTE_R | PTE_U | PTE_A | PTE_D;
+/// RAM disk 块设备区 leaf（D50，Task J4）：V|R|W|U|A|D——用户可读**可写**、
+/// 不可执行（无 X）。块设备服务（VU）直读直写数据面：经内核共享中间表
+/// 映射进**全部** VU 进程根（与 cache 区同款共享段），服务以 VA
+/// 0x8A000000 + 块号×512 直接搬运；hivebase G 阶段对 A guest 本区 RW
+/// （B2 无本区 G 阶段映射——数据面归 guest A 的块设备服务，D50）。
+const PTE_RAMDISK_LEAF: usize = PTE_V | PTE_R | PTE_W | PTE_U | PTE_A | PTE_D;
 
 /// 内核区（D29：0x85000000..0x87000000，恒等）。
 pub const KERNEL_VBASE: usize = 0x8500_0000;
@@ -56,6 +62,15 @@ pub const USER_VEND: usize = 0x8000_0000;
 pub const CACHE_VBASE: usize = 0x8900_0000;
 /// cache 区大小（16MiB）。
 pub const CACHE_VSIZE: usize = 0x0100_0000;
+
+/// RAM disk 块设备区（D50/Task J4：0x8A000000..0x8C000000，32MiB，512B 块
+/// ×65536——FS 无关块设备数据面；与 hivebase RAMDISK_START/SIZE 互指）。
+/// 内核共享中间表（root[2]）加 **U=1 RW** 映射（无 X）——块设备服务
+/// （service-blk，well-known pid 11）VU 直读直写；全部 VU 进程共享本段
+/// （与 cache 区同款共享中间表，D46/D50）。
+pub const RAMDISK_VBASE: usize = 0x8A00_0000;
+/// RAM disk 区大小（32MiB = 65536 块 × 512B）。
+pub const RAMDISK_VSIZE: usize = 0x0200_0000;
 
 /// P1 用户虚拟区（2MiB）。
 pub const P1_VBASE: usize = 0x4000_0000;
@@ -186,6 +201,14 @@ const _: () = {
     assert!(CACHE_VBASE + CACHE_VSIZE == 0x8A00_0000);
     assert!(CACHE_VBASE >> 30 == KERNEL_VBASE >> 30);
     assert!(CACHE_VSIZE / MEGAPAGE == 8);
+    // D50（Task J4）：RAM disk 区几何——2MiB 对齐、紧邻 cache 区、16 个
+    // 2MiB leaf 落在同一共享中间表 vpn[2]=2 段内（0x8A000000>>30 == 2）、
+    // 与 hivebase RAMDISK_START/SIZE 互指一致。
+    assert!(RAMDISK_VBASE % MEGAPAGE == 0 && RAMDISK_VSIZE % MEGAPAGE == 0);
+    assert!(RAMDISK_VBASE == CACHE_VBASE + CACHE_VSIZE);
+    assert!(RAMDISK_VBASE + RAMDISK_VSIZE == 0x8C00_0000);
+    assert!(RAMDISK_VBASE >> 30 == KERNEL_VBASE >> 30);
+    assert!(RAMDISK_VSIZE / MEGAPAGE == 16);
 };
 
 /// 内核自身根表（启动期至首个 _enter_user 前使用；此后内核随进程根运行）。
@@ -313,6 +336,20 @@ pub fn init() {
         let mut left = CACHE_VSIZE / MEGAPAGE;
         while left > 0 {
             mid_kernel[idx] = (addr >> 2) | PTE_CACHE_LEAF;
+            idx += 1;
+            addr += MEGAPAGE;
+            left -= 1;
+        }
+
+        // D50（Task J4）：RAM disk 区 0x8A000000..0x8C000000 U=1 RW 映射
+        // （2MB leaf ×16，无 X——数据面）。同样追加到共享中间表：块设备
+        // 服务（VU）以 VA 0x8A000000 + 块号×512 直读直写（G 阶段 A guest
+        // 本区 RW，hivebase 同步映射）。全部 VU 进程共享本段。
+        let mut addr = RAMDISK_VBASE;
+        let mut idx = (RAMDISK_VBASE >> 21) & 0x1FF;
+        let mut left = RAMDISK_VSIZE / MEGAPAGE;
+        while left > 0 {
+            mid_kernel[idx] = (addr >> 2) | PTE_RAMDISK_LEAF;
             idx += 1;
             addr += MEGAPAGE;
             left -= 1;

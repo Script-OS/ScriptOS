@@ -208,6 +208,13 @@ pub mod reg_protocol {
     pub const NAME_PM: u32 = 0x2020_4D50;
     /// 每条目依赖者表上限（POC 规模；dereg-proc 回复载荷可装 4 个 u32）。
     pub const DEP_MAX: usize = 4;
+    /// J4（D50，池 88 适配）：IPC-REG → client-test（P3）的 D2 done 退出
+    /// 信号（payload[0..4]）。P3 的 bye 先行（P1 的 D2 步骤 0 依赖），
+    /// **内核 exit 延后到本信号之后**——P3 在 D2 E6 洪水期间保持存活
+    /// （其 4 个 IPC 池槽被占用），使池 88 下洪水动力学与 84 池世界逐字
+    /// 一致（见 proc.rs IPC_POOL_TOTAL 注释）。D2 OK 后 IPC-REG 发送，
+    /// P3 收到即 process_exit（pm 批准已先行、watch 已清 → 无死亡记录）。
+    pub const MAGIC_P3_EXIT_GO: u32 = 0xD2D0_0001;
 }
 
 /// service-store 协议（Task E2b；client-store 与 P1 汇编客户端互指）。
@@ -241,10 +248,16 @@ pub mod reg_protocol {
 /// - shutdown（=7，F1 终局）：装配器发起——本进程走 pm 退出协议
 ///   （exit_request → pm 流程：注销 stor 条目 → 依赖者撤出 → MM 回收
 ///   3 块 → 批准 → 内核 exit）。
+/// - branch-tip（=8，J4/D50 追加——只追加新命令，1-7 语义不变）：请求
+///   [4..8]=分支名 u32 LE。回复 [0]=8、[4..8]=err、[8..16]=tip seq u64
+///   （最新在前链首）、[16..24]=tip revision 前 8 字节 u64。shell 的
+///   `snapshot <name>` 经本命令打印新分支 tip；完整 32B 地址由本服务日志
+///   打印（puthex_bytes）。
 ///
 /// 回复（全部命令，payload）：[0]=命令回显、[4..8]=错误码 u32 LE、
 /// [8..16]=值 0 u64 LE、[16..24]=值 1 u64 LE（commit：块数/去重块数；
-/// checkout：内容长度；history：条目数；branch/done/shutdown：0）。
+/// checkout：内容长度；history：条目数；branch-tip：seq/地址前 8 字节；
+/// branch/done/shutdown：0）。
 ///
 /// 错误码（payload[4..8]，服务级命名空间；与 shared::Error 的 syscall 层
 /// 错误码独立）：0=Success、1=RevisionNotFound、2=BranchNotFound、
@@ -262,6 +275,9 @@ pub mod store_protocol {
     pub const CMD_DONE: u8 = 6;
     /// F1 终局 shutdown（装配器 → store：走 pm 退出协议）。
     pub const CMD_SHUTDOWN: u8 = 7;
+    /// J4（D50）分支 tip 查询（只追加新命令，1-7 语义不变；shell snapshot
+    /// 打印新分支 tip——seq + revision 前 8 字节，完整地址见 store 日志）。
+    pub const CMD_BRANCH_TIP: u8 = 8;
     /// 分支动作：1=create、2=switch。
     pub const BRANCH_CREATE: u32 = 1;
     pub const BRANCH_SWITCH: u32 = 2;
@@ -489,6 +505,77 @@ pub mod shell_protocol {
     /// assembler 侧 launch 的区块瞬时映射 VA（汇编器根内空闲段；写
     /// revision 用——store checkout 从该区块 offset 0 读 revision）。
     pub const APP_VA_ASM: usize = 0x5060_0000;
+}
+
+/// service-blk 块设备服务协议（Task J4，D50；service_blk.rs / service_pm /
+/// service_shell / run.sh 互指）。
+///
+/// RAM disk 块设备层（FS 无关地基，不预设 FS 格式）：专用区域
+/// 0x8A000000..0x8C000000（32MiB，hivebase 分配器预留 + A guest G 阶段
+/// 恒等 RW + 内核 VS 根 U=1 RW——服务 VU 直读直写数据面）。块 = 512B，
+/// 32MiB = 65536 块，**块号寻址**（无目录/文件/inode 语义——FS 待用户设计）。
+///
+/// 数据面（禁止 IPC 消息流冒充）：客户端（shell）经 MM alloc 的共享区块
+/// 承载 512B 缓冲（块内 offset 由请求携带）；服务经 MM map 命令把该区块
+/// HPA 映射进自身根（SCRATCH_VA）后逐字节搬运——read = RAM disk VA →
+/// 共享块、write = 共享块 → RAM disk VA。越界块号 → 结构化错误。
+///
+/// 服务形态（与 exec/shell 同模式，D46/D49）：映像 QEMU loader 装入共享
+/// cache 区 0x89A00000（R|X），pm 经 process_create 运行期创建（slot 11）；
+/// 可写状态块经 MM alloc/map_block(0x40400000, RW)（J4 裁决：用 J 相位
+/// 释放的 G botX 块）；boot 时注册 IPC-REG 进程 provider「blk 」（D42
+/// 统一键空间）；退出走 pm 协议（批准时撤销 watch → 无死亡记录）。
+pub mod blk_protocol {
+    /// service-blk well-known pid（D50；slot 11——J4 在填充进程 + shell
+    /// 存活时创建，确定性落入本槽，见 service_pm j_scenario）。
+    pub const BLK_PID: usize = 11;
+    /// blk 映像 HPA（共享包 cache 区 0x89000000 + 0xA00000；run.sh loader
+    /// 装配期装入；pm 经 process_create(源=cache 区 HPA, R|X) 运行期创建）。
+    pub const BLK_CACHE_HPA: usize = 0x89A0_0000;
+    /// 命令 1：read（块号, 目标共享块 HPA, 块内 offset）——RAM disk →
+    /// 共享块。请求 [4..12]=块号 u64 LE、[12..20]=HPA u64 LE、
+    /// [20..24]=offset u32 LE。回复 [0]=1、[4..8]=err、[8..16]=搬运字节数。
+    pub const CMD_READ: u8 = 1;
+    /// 命令 2：write（块号, 源共享块 HPA, 块内 offset）——共享块 →
+    /// RAM disk。请求/回复布局同 read。
+    pub const CMD_WRITE: u8 = 2;
+    /// 命令 3：size——无参数。回复 [0]=3、[4..8]=err、[8..16]=块总数 u64、
+    /// [16..24]=块字节数 u64。
+    pub const CMD_SIZE: u8 = 3;
+    /// 命令 4：shutdown（pm → blk）——blk 走 pm 退出协议
+    /// （exit_request → 批准 → 内核 exit；批准等待期间继续服务 1-3）。
+    pub const CMD_SHUTDOWN: u8 = 4;
+    /// RAM disk 数据面 VA（与 sos-kernel mmu.rs RAMDISK_VBASE 互指）——
+    /// 内核共享中间表 U=1 RW 映射进全部 VU 进程根，服务直读直写。
+    pub const RAMDISK_VBASE: usize = 0x8A00_0000;
+    /// RAM disk 大小（32MiB）。
+    pub const RAMDISK_VSIZE: usize = 0x0200_0000;
+    /// 块大小（512B，D50）。
+    pub const BLOCK_SIZE: usize = 512;
+    /// 块总数（32MiB / 512B = 65536）。
+    pub const BLOCK_COUNT: usize = RAMDISK_VSIZE / BLOCK_SIZE;
+    /// 服务自注册的进程 provider 名（"blk " 的 u32 LE；D42 统一键空间）。
+    pub const NAME_BLK: u32 = 0x206B_6C62;
+    /// blk 可写状态块 VA（MM alloc 的 2MiB 区块，pm 经 map_block 映射进
+    /// blk 根）：栈 0x40400000..0x40404000（16KiB，向下生长）、recv/send
+    /// 消息缓冲 0x40404100 起（各 40B）。
+    pub const BLK_W_VA: usize = 0x4040_0000;
+    /// blk 栈顶（blk_entry.S 设置；栈向下生长 16KiB）。
+    pub const BLK_STACK_TOP: usize = BLK_W_VA + 0x4000;
+    /// pm 侧分配 blk 可写块的瞬时映射 VA（pm 根内空闲段；仅 pm 记账用）。
+    pub const BLK_W_VA_PM: usize = 0x50A0_0000;
+    /// blk 侧共享客户端区块的瞬时映射 VA（MM map 数据面；与可写块 VA
+    /// 不重叠——可写块在用户区 0x40400000，本 VA 在 0x50C00000 段；避开
+    /// store/pm 的 0x50600000 段瞬时 VA 复用）。
+    pub const SCRATCH_VA: usize = 0x50C0_0000;
+    /// pm → blk 的 go 魔数（payload[0..4]；创建 + 可写块映射后发送）。
+    pub const GO_MAGIC: u32 = 0x4B00_0001;
+    /// 服务错误码（0=Success；结构化，禁止空结果吞没）。
+    pub const ERR_SUCCESS: u32 = 0;
+    /// 块号越界（≥ 65536）。
+    pub const ERR_OUT_OF_RANGE: u32 = 1;
+    /// 参数非法（共享块映射失败 / offset + 512 > 2MiB）。
+    pub const ERR_INVALID_ARG: u32 = 2;
 }
 
 /// VU ecall 封装（编号/语义见 shared/ 契约；内核在 sepc+4 后恢复）。

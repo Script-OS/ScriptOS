@@ -28,6 +28,11 @@ const PTE_LEAF_FLAGS: usize = PTE_V | PTE_R | PTE_W | PTE_X | PTE_U | PTE_A | PT
 /// 两 guest 的 G 阶段均以此 perm 恒等映射 cache 区（无写映射）。
 const PTE_SHARED_LEAF_FLAGS: usize = PTE_V | PTE_R | PTE_X | PTE_U | PTE_A | PTE_D;
 
+/// RAM disk 块设备区 leaf 权限（J4/D50）：V|R|W|U|A|D——**RW 无 X**（数据面，
+/// 非代码）。仅 A guest（kernel guest）的 G 阶段恒等映射本段（B2 无本区
+/// 映射——数据面归 guest A 的块设备服务）。
+const PTE_RAMDISK_LEAF_FLAGS: usize = PTE_V | PTE_R | PTE_W | PTE_U | PTE_A | PTE_D;
+
 const ROOT_ENTRIES: usize = 16 * 1024 / 8; // 2048（Sv39x4 根表项数）
 const MID_ENTRIES: usize = 4 * 1024 / 8; // 512
 const MEGAPAGE: usize = 2 * 1024 * 1024;
@@ -103,4 +108,12 @@ pub unsafe fn build_offset_map(
 /// 因此**不得零化表**（会抹掉已建的内核区映射）；只写入 cache 区条目。
 pub unsafe fn build_shared_map(root: usize, mid: usize, region: usize, region_size: usize) {
     map_range(root, mid, region, region, region_size, PTE_SHARED_LEAF_FLAGS);
+}
+
+/// J4（D50）RAM disk 块设备区映射：恒等 + RW（无 X），**追加**到既有中间表
+/// （0x8A000000 与内核区/cache 区同属 root 索引 2，中间表 512 项覆盖
+/// 0x80000000..0xC0000000 段全部 2MiB 索引）。同样**不得零化表**。
+/// 仅 A guest（kernel guest）的 hgatp 使用（create_kernel_fixture 追加）。
+pub unsafe fn build_ramdisk_map(root: usize, mid: usize, region: usize, region_size: usize) {
+    map_range(root, mid, region, region, region_size, PTE_RAMDISK_LEAF_FLAGS);
 }

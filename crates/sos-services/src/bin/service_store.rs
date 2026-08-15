@@ -46,14 +46,14 @@ use lore_store::{Error as LoreError, Hash, Repo};
 use shared::{Error, Message};
 use sos_services::bump::BumpAllocator;
 use sos_services::cap_protocol::{CAP_STORE_READ, CMD_CAP_QUERY};
-use sos_services::console::{putdec, puthex, putstr};
+use sos_services::console::{putdec, puthex, puthex_bytes, putstr};
 use sos_services::mm_protocol::{CMD_ALLOC, CMD_MAP, PERM_R, PERM_RW};
 use sos_services::pm_protocol::PM_PID;
 use sos_services::protocol::CMD_EXIT_REQUEST;
 use sos_services::reg_protocol::CMD_REGISTER;
 use sos_services::store_protocol::{
-    BRANCH_CREATE, BRANCH_SWITCH, CMD_BRANCH, CMD_CHECKOUT, CMD_COMMIT, CMD_DONE, CMD_GO,
-    CMD_HISTORY, CMD_SHUTDOWN, ERR_BACKEND, ERR_BRANCH_EXISTS, ERR_BRANCH_NOT_FOUND,
+    BRANCH_CREATE, BRANCH_SWITCH, CMD_BRANCH, CMD_BRANCH_TIP, CMD_CHECKOUT, CMD_COMMIT, CMD_DONE,
+    CMD_GO, CMD_HISTORY, CMD_SHUTDOWN, ERR_BACKEND, ERR_BRANCH_EXISTS, ERR_BRANCH_NOT_FOUND,
     ERR_BRANCH_TIP_EMPTY, ERR_CAP_DENIED, ERR_CAP_EXPIRED, ERR_HASH_MISMATCH, ERR_INVALID_ARG,
     ERR_MALFORMED_OBJECT, ERR_OBJECT_NOT_FOUND, ERR_REVISION_NOT_FOUND, ERR_SUCCESS,
     MAGIC_BYE_E2B, MAGIC_GO, MAGIC_STORE_READY, NAME_STOR, SCRATCH_VA, STORE_BLOCK_VAS, ST_PID,
@@ -261,6 +261,7 @@ pub extern "C" fn rust_main() -> ! {
             CMD_BRANCH => handle_branch(&mut repo, msg),
             CMD_HISTORY => handle_history(&repo, msg),
             CMD_DONE => handle_done(&mut repo, msg),
+            CMD_BRANCH_TIP => handle_branch_tip(&repo, msg),
             CMD_SHUTDOWN => {
                 putstr("[sos-services] service-store: shutdown received — pm exit protocol (D43: dereg stor -> dependents withdraw -> MM reclaim 3 blocks -> exit)\n");
                 let mut req = Message::new();
@@ -317,12 +318,14 @@ fn register_as_provider() {
 /// 等 pm 批准并退出（批准后内核 exit = pm 流程末步；区块回收已由 pm →
 /// MM 完成，本进程不再自行 free）。
 ///
-/// **D43「teardown 期间依赖可读」+ Task G（D45）**：批准等待期间继续
-/// 服务 checkout 与 commit——G 场景在 pm 的 store 退出协议内自驱
-/// （F1b 之后），彼时本进程正处于批准等待，interception 检查点
-/// （checkout 的 D40③ cap query）与场景内容对象 commit 必须继续服务；
-/// checkout 为只读、commit 为 G 场景的唯一写路径（对象只增，不影响
-/// 已打印的 E2b/F1 证据）。其它命令仍忽略（退出流程不扩大服务面）。
+/// **D43「teardown 期间依赖可读」+ Task G（D45）+ Task J4（D50）**：批准
+/// 等待期间继续服务 checkout/commit/branch/branch-tip——G 场景在 pm 的
+/// store 退出协议内自驱（F1b 之后），彼时本进程正处于批准等待，interception
+/// 检查点（checkout 的 D40③ cap query）与场景内容对象 commit 必须继续服务；
+/// J4 的 shell `snapshot`/`rollback` 在 J 相位（批准等待）经 branch 命令
+/// 真实操作分支。checkout 为只读、commit 为 G 场景的唯一写路径、branch
+/// create/switch 为 shell 能力操作的元数据路径（对象只增，不影响已打印的
+/// E2b/F1 证据）。其它命令仍忽略（退出流程不扩大服务面）。
 fn wait_exit_approval(repo: &mut Repo<RamBackend>) -> ! {
     loop {
         let msg = unsafe { &mut *RECV.0.get() };
@@ -338,10 +341,13 @@ fn wait_exit_approval(repo: &mut Repo<RamBackend>) -> ! {
             putstr("[sos-services] service-store: exit granted by service-pm — kernel exit (pm protocol final step)\n");
             syscall::process_exit();
         }
-        // D43 teardown 期间依赖可读（G 场景 checkout/commit 继续服务）
+        // D43 teardown 期间依赖可读（G 场景 checkout/commit + J4 branch/tip
+        // 继续服务）
         match msg.payload[0] {
             CMD_CHECKOUT => handle_checkout(&*repo, msg),
             CMD_COMMIT => handle_commit(&mut *repo, msg),
+            CMD_BRANCH => handle_branch(&mut *repo, msg),
+            CMD_BRANCH_TIP => handle_branch_tip(&*repo, msg),
             other => {
                 putstr("[sos-services] service-store: command ");
                 putdec(other as usize);
@@ -564,6 +570,48 @@ fn handle_branch(repo: &mut Repo<RamBackend>, msg: &Message) {
             reply(CMD_BRANCH, lore_err_to_code(&e), 0, 0);
         }
     }
+}
+
+/// 命令 8：branch-tip(branch)——J4（D50）追加：shell `snapshot` 打印新分支
+/// tip 用。回复 err + seq u64 + revision 前 8 字节 u64；完整 32B 地址由本
+/// 日志行打印（puthex_bytes）。分支不存在 → BranchNotFound；tip 空 →
+/// BranchTipEmpty（结构化，不吞没）。
+fn handle_branch_tip(repo: &Repo<RamBackend>, msg: &Message) {
+    let tag: [u8; 4] = msg.payload[4..8].try_into().unwrap();
+    let name = branch_name(tag);
+    let chain = match repo.history(&name) {
+        Ok(chain) => chain,
+        Err(e) => {
+            putstr("[sos-services] service-store: branch tip failed: ");
+            putstr(lore_err_str(&e));
+            putstr("\n");
+            reply(CMD_BRANCH_TIP, lore_err_to_code(&e), 0, 0);
+            return;
+        }
+    };
+    let tip = match chain.first() {
+        Some(c) => c,
+        None => {
+            putstr("[sos-services] service-store: branch tip(");
+            putstr(&name);
+            putstr(") = BranchTipEmpty\n");
+            reply(CMD_BRANCH_TIP, ERR_BRANCH_TIP_EMPTY, 0, 0);
+            return;
+        }
+    };
+    let tip_addr = tip.address();
+    let addr = tip_addr.as_bytes();
+    let prefix = u64::from_le_bytes([
+        addr[0], addr[1], addr[2], addr[3], addr[4], addr[5], addr[6], addr[7],
+    ]);
+    putstr("[sos-services] service-store: branch tip(");
+    putstr(&name);
+    putstr(") -> seq ");
+    putdec(tip.seq as usize);
+    putstr(", addr ");
+    puthex_bytes(addr);
+    putstr("\n");
+    reply(CMD_BRANCH_TIP, ERR_SUCCESS, tip.seq, prefix);
 }
 
 /// 命令 5：history(branch)——链条目写入客户端区块 offset 0：

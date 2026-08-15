@@ -159,6 +159,13 @@ pub const B_GUEST_SIZE: usize = 0x0200_0000; // 32 MiB
 pub const SHARED_CACHE_START: usize = 0x8900_0000;
 pub const SHARED_CACHE_SIZE: usize = 0x0100_0000; // 16 MiB
 
+/// RAM disk 块设备区（0x8A000000..0x8C000000，32MiB，D50/J4）：FS 无关的
+/// 块设备数据面——分配器预留 in-use（正常配额记账），**仅 A guest**（kernel
+/// guest）的 hgatp 恒等 RW 映射（B2 无本区映射——数据面归 guest A 的块设备
+/// 服务，D50）。块设备服务映像位于共享 cache 区（0x89A00000，运行期装载）。
+pub const RAMDISK_START: usize = 0x8A00_0000;
+pub const RAMDISK_SIZE: usize = 0x0200_0000; // 32 MiB
+
 /// B2 hgatp 的 G 阶段偏移：GPA 0x85000000..0x87000000 → HPA 0x87000000..0x89000000。
 pub const GUEST_OFFSET: usize = 0x0200_0000;
 
@@ -180,6 +187,12 @@ const _: () = {
     assert!(B_GUEST_START == KERNEL_GUEST_START + GUEST_OFFSET);
     assert!(B_GUEST_START + B_GUEST_SIZE == SHARED_CACHE_START);
     assert!(SHARED_CACHE_START + SHARED_CACHE_SIZE == 0x8A00_0000);
+    // J4（D50）：RAM disk 区紧接共享 cache 区之后，32MiB 2MiB 对齐、在
+    // 分配器范围内（0x8C000000 < REGION_ALLOC_END）——分配器正常记账。
+    assert!(SHARED_CACHE_START + SHARED_CACHE_SIZE == RAMDISK_START);
+    assert!(RAMDISK_START + RAMDISK_SIZE == 0x8C00_0000);
+    assert!(RAMDISK_SIZE % (2 * 1024 * 1024) == 0);
+    assert!(RAMDISK_START >> 30 == KERNEL_GUEST_START >> 30); // 同一 root 索引（1GiB 段）
     // 偏移映射的 GPA 范围恰为内核区（同一套二进制复用同一链接地址）。
     assert!(KERNEL_GUEST_START + GUEST_OFFSET == B_GUEST_START);
 };

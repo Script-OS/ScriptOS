@@ -205,9 +205,12 @@
 | D48 | APP 启动路径（Task J2）：装配器加 launch 命令——包内容 = 真实可执行平铺二进制（no_std、统一链接 VA 0x40000000，与 client-test 同构）；launch = store checkout 物化到空闲 MM 块 → process_create（复用 D46 已打通的「运行期从存储装载程序」路径）；app 退出走 pm 协议、崩溃由 F1b 死亡转换接管；pm 加 ps 命令（零内核改动，pm 已持有创建清单） | F1 只做绑定未做进程实例化；D46 已实证块/cache → process_create 可行（用户确认 2026-08-14，可推翻） |
 | D49 | shell 形态（Task J3）：独立 shell 服务 **well-known pid 10**（slot 9 已被 service-exec 占用，D46）；读行循环（getchar 轮询 + yield、echo、backspace 0x7f/0x08）；命令表 help/echo/run/ps/cat/exit；前台独占控制台纪律（等 app 退出再读输入）；cat 走 store checkout（无 FS，须处理 G 的 CapDenied 结构化错误）；exit 走 pm 退出协议。非目标：FS、argv/env、job control、sleep syscall、输入重定向、双 guest 输入复用 | 「基本 APP + shell」的最小交互闭环（用户确认 2026-08-14，可推翻） |
 
+| D50 | 存储演进第一步（FS 待用户详细设计）：**RAM disk 块设备层**（FS 无关地基）——专用区域 0x8A000000..0x8C000000（32MiB，hivebase 分配器预留 + A guest G 阶段恒等 RW 映射 + 内核 VS 根 U=1 映射），用户态块设备服务（well-known pid 11，块号寻址 512B 块，read/write/size 协议）；**shell 能力操作**（J4b）：`snapshot <name>`（store 分支创建）、`rollback <rev>`（store 检出切换）、`caps [pid]`（pm 权限快照查询）——ScriptOS 招牌能力暴露给人工操作；lore-store FsBackend 与 shell ls/cd 真实路径待用户 FS 设计后实施 | RAM disk 先行使 FS 语义地基就绪且不预设 FS 格式；块设备服务 = D26 驱动分层的第一个真实设备形态（用户确认 2026-08-15，可推翻） |
+
 > D20–D46 为架构师默认决策，用户可随时推翻；推翻时更新本表并调整对应任务。
 > D47–D49 为 2026-08-14 交互闭环（Task J）用户确认决策，同样可推翻。
 > D36–D44 为 2026-08-14 clarify 会话用户确认决策（Cordis 借鉴落地与 Task F 拆分），同样可推翻。
+> D50 为 2026-08-15 用户确认决策（RAM disk 先行；FS 详细设计待用户）。
 
 ## 5. 未决问题
 

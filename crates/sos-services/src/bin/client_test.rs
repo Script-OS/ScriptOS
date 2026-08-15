@@ -8,9 +8,13 @@
 //! 行为：打印标识 → 发一条消息给 P1（payload 魔数 0xD1D1D1D1）→
 //! spin+yield 循环跨几片 → **F1（D43）退出协议迁移**：exit_request →
 //! pm 流程（无条目/无依赖/无区块 → 批准）→ 发 bye（魔数 0xE6D3B7E5；
-//! D2 场景用——P1 以它为「P3 即将退出」信号）→ **同片内立即
-//! process_exit**（bye 后立即 exit 的池槽归还保证不变——P1 收到 bye 时
-//! 本进程已把 4 个池槽归还，单核顺序保证，p1.S 互指）。
+//! D2 场景用——P1 以它为「P3 即将退出」信号）→ **J4（D50，池 88 适配）**：
+//! bye 后**不再立即 exit**——阻塞等 IPC-REG 的 MAGIC_P3_EXIT_GO（D2 done
+//! 信号）后才 process_exit。本进程在 D2 E6 洪水期间保持存活（其 4 个
+//! IPC 池槽被占用），使池 88 下洪水动力学与 84 池世界逐字一致（88 − 64
+//! 驻留 = 24 空闲，与 84 − 60 = 24 逐槽一致，见 proc.rs IPC_POOL_TOTAL
+//! 注释）。pm 批准已先行（watch 已清）→ 本进程最终 exit 不产生死亡记录
+//! （F1b exactly-once 计数不回归）。
 
 #![no_std]
 #![no_main]
@@ -24,10 +28,13 @@ use shared::{Error, Message};
 use sos_services::console::{putdec, putstr};
 use sos_services::pm_protocol::PM_PID;
 use sos_services::protocol::CMD_EXIT_REQUEST;
+use sos_services::reg_protocol::MAGIC_P3_EXIT_GO;
 use sos_services::syscall;
 
 /// P1 的 pid（proc.rs 槽 0）。
 const P1_PID: usize = 0;
+/// IPC-REG 的 well-known pid（J4 退出信号来源）。
+const IP_PID: u32 = 3;
 /// 发给 P1 的消息魔数（P1 侧 lwu 校验，p1.S 互指）。
 const MAGIC_HELLO: u32 = 0xD1D1_D1D1;
 /// bye 魔数（D2：P3 退出信号，P1 侧 lwu 校验，p1.S 互指）。
@@ -80,15 +87,31 @@ pub extern "C" fn rust_main() -> ! {
         }
     }
     putstr("[sos-services] client-test: exit granted by service-pm — bye then kernel exit (pm protocol final step)\n");
-    // D2：bye（退出信号，见模块头注释）——send 后立即 exit，P1 收到 bye
-    // 时本进程已把 4 个池槽归还（单核顺序保证）。
+    // D2：bye（退出信号，见模块头注释）——P1 的 D2 步骤 0 等待本信号；
+    // **J4（D50，池 88 适配）**：bye 后不再立即 exit——阻塞等 IPC-REG 的
+    // MAGIC_P3_EXIT_GO（D2 done 后发送）。本进程在 E6 洪水期间存活（4 池
+    // 槽占用），池 88 下洪水动力学与 84 池世界逐字一致；pm 批准已先行
+    // （watch 已清），最终 exit 无死亡记录（F1b 计数不回归）。
     let mut bye = Message::new();
     bye.payload[0..4].copy_from_slice(&MAGIC_BYE.to_le_bytes());
     let bye_err = syscall::ipc_send(P1_PID, &bye);
     putstr("[sos-services] client-test: bye sent to P1, err ");
     putdec(bye_err as usize);
     putstr("\n");
-    putstr("[sos-services] client-test: yield loop done, calling process_exit\n");
+    loop {
+        let reply = unsafe { &mut *RECV.0.get() };
+        let err = syscall::ipc_recv(reply);
+        if err != Error::Success {
+            continue;
+        }
+        // volatile：内核在 ecall 期间写入（跨 ecall O2 误调度纪律）。
+        let sender = unsafe { core::ptr::read_volatile(&reply.sender as *const u32) };
+        let magic = unsafe { core::ptr::read_volatile(reply.payload.as_ptr() as *const u32) };
+        if sender == IP_PID && magic == MAGIC_P3_EXIT_GO {
+            break;
+        }
+    }
+    putstr("[sos-services] client-test: exit go received from IPC-REG (D2 done, J4 pool-88 adaptation), calling process_exit\n");
     syscall::process_exit();
 }
 

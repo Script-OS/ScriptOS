@@ -77,6 +77,9 @@ use core::panic::PanicInfo;
 global_asm!(include_str!("../../entry.S"));
 
 use shared::{Error, Message, DEATH_CAUSE_OFF, MAGIC_DEATH, WATCH_OP_CLEAR, WATCH_OP_REGISTER};
+use sos_services::blk_protocol::{
+    BLK_CACHE_HPA, BLK_PID, BLK_W_VA, BLK_W_VA_PM, CMD_SHUTDOWN as CMD_BLK_SHUTDOWN, GO_MAGIC as J4_GO_MAGIC,
+};
 use sos_services::cap_protocol::{
     CAP_IPC_USE, CAP_STORE_READ, CAP_TARGET_USER, CMD_CAP_GRANT, CMD_CAP_QUERY, CMD_CAP_REVOKE,
     CMD_SYSTEM_REQUEST, DIE_MAGIC, G_MAGIC, GO_MAGIC, RESULT_MAGIC, USER_ID,
@@ -196,7 +199,15 @@ struct ExecWHpa(UnsafeCell<usize>);
 /// SAFETY：同 UserCaps。
 unsafe impl Sync for ExecWHpa {}
 static EXEC_W_HPA: ExecWHpa = ExecWHpa(UnsafeCell::new(0));
-/// G 场景 bot X 代码块 HPA（I 场景填充进程复用 BOT_BLOB；g_scenario 写入）。
+/// I 场景填充块 HPA（J4/R5：阶段 1 = MM 的 exit_request 窗口经 MM alloc
+/// 取得——MM 存活且服务 alloc 的唯一窗口；阶段 2 只读。0 = 尚未分配）。
+struct FillerHpa(UnsafeCell<usize>);
+/// SAFETY：同 UserCaps。
+unsafe impl Sync for FillerHpa {}
+static FILLER_HPA: FillerHpa = FillerHpa(UnsafeCell::new(0));
+/// G 场景 bot X 代码块 HPA（g_scenario 写入；**J4 起仅作 G 相位记账**——
+/// J 相位释放该块给 blk 可写状态块（裁决 2026-08-15），I 场景填充源改为
+/// 新分配块 + BOT_BLOB 常量重写，见 i_scenario）。
 struct GBotXHpa(UnsafeCell<usize>);
 /// SAFETY：同 UserCaps。
 unsafe impl Sync for GBotXHpa {}
@@ -249,6 +260,14 @@ struct JAppState(UnsafeCell<u32>);
 /// SAFETY：同 UserCaps。
 unsafe impl Sync for JAppState {}
 static J_APP_STATE: JAppState = JAppState(UnsafeCell::new(0));
+
+// ---- Task J4（D50）：RAM disk 块设备服务场景状态 ----
+/// blk 可写状态块 HPA（j_scenario J4 段经 MM alloc 取得——J4 裁决：用 J
+/// 相位释放的 G botX 块；0 = 未分配——blk 退出协议释放后归零）。
+struct BlkWHpa(UnsafeCell<usize>);
+/// SAFETY：同 UserCaps。
+unsafe impl Sync for BlkWHpa {}
+static BLK_W_HPA: BlkWHpa = BlkWHpa(UnsafeCell::new(0));
 
 /// 内核时间片长度（ticks；trap.rs TIME_SLICE 互指）——「N 片等价时间」的
 /// 片长基准（G 场景 deadline = now + N 片）。
@@ -471,16 +490,23 @@ fn handle_exit_request(sender: usize) {
 
     // Task I（D46）：两段触发（IPC 池与 slot 数学迫使拆分，见 i_scenario）：
     // 阶段 1 = MM 的 exit_request——MM 处于 wait_exit_approval 并继续服务
-    //   alloc（D43 语义），为 exec 分配可写状态块（本时刻区块池 free=4）。
+    //   alloc（D43 语义），为 exec 分配可写状态块 + I 填充块（R5 双分配）。
     // 阶段 2 = IP 的 exit_request——彼时 slot 5/6/7/8 已 Exited、slot 2
     //   （MM）待调度退出；i_scenario 先探针等 MM 死亡（释放 slot 2 + 归还
     //   16 池槽）再以 5 填充进程（+20）占满 2/5/6/7/8 后 exec（+4）确定性
-    //   落 slot 9（驻留 44/72 + 24 = 68 ≤ 72，见 i_scenario 头注释）。
+    //   落 slot 9（驻留 44/88 + 24 = 68 ≤ 88，见 i_scenario 头注释）。
     let i_block = unsafe { *EXEC_W_HPA.0.get() };
     if sender == MM_PID && i_block == 0 {
         let hpa = i_mm_alloc();
         // SAFETY：单 hart 顺序执行。
         unsafe { *EXEC_W_HPA.0.get() = hpa };
+        // J4（R5，2026-08-15）：I 场景填充块亦在本窗口分配——阶段 1 是
+        // MM 存活且服务 alloc 的唯一有效窗口；阶段 2 彼时 MM 已死（探针
+        // 等其死亡），再 alloc 必 InvalidPid（J4 首轮实现实测 spin）。
+        // g_mm_alloc 内部校验 err != 0 / hpa == 0 → PANIC spin（禁止静默）。
+        let filler_hpa = g_mm_alloc(G_CODE_X_VA, "I filler blob (J4 fresh block)");
+        // SAFETY：单 hart 顺序执行。
+        unsafe { *FILLER_HPA.0.get() = filler_hpa };
     }
     let i_done = unsafe { *I_DONE.0.get() };
     if sender == IP_PID && !i_done {
@@ -494,11 +520,22 @@ fn handle_exit_request(sender: usize) {
     // store 退出协议（dereg stor → 依赖者（assembler）撤出 → MM 回收
     // 3 块 → 批准 → store 退出），此后退出级联按 F1/F1b/G/I 的既有
     // 时序自然恢复（assembler F1 terminal → MM → asm → IP → pm 自退）。
+    // J4（D50）：先向 blk 发送 shutdown——blk 走 pm 退出协议；其
+    // exit_request 在本函数处理 store 退出协议期间到达、经 wait_msg 暂存
+    // pending，store 协议完成后由主循环按序处理（blk 退出 → 区块归还 → 
+    // J4 OK 行），随后退出级联继续。
     if sender == SHELL_PID {
         // SAFETY：单 hart 顺序执行。
         let pending = unsafe { *STORE_EXIT_PENDING.0.get() };
         if pending {
             unsafe { *STORE_EXIT_PENDING.0.get() = false };
+            let sd = unsafe { &mut *REPLY.0.get() };
+            *sd = Message::new();
+            sd.payload[0] = CMD_BLK_SHUTDOWN;
+            let serr = syscall::ipc_send(BLK_PID, sd);
+            putstr("[sos-services] service-pm: J4 blk shutdown sent (pid 11, D50), err ");
+            putdec(serr as usize);
+            putstr("\n");
             putstr("[sos-services] J OK: console input (getchar syscall 11 non-blocking + NoData) + package launch (hello via assembler checkout->block->process_create, crash via F1b death record) + shell pid 10 (read-line loop: echo/run/ps/cat/exit) verified (D47/D48/D49)\n");
             exit_protocol_steps(ST_PID);
         }
@@ -561,6 +598,23 @@ fn exit_protocol_steps(sender: usize) {
             unsafe { *SHELL_W_HPA.0.get() = 0 };
             putstr("[sos-services] service-pm: J shell writable state freed (owner = pm)\n");
         }
+    }
+
+    // ③‴ Task J4（D50）：blk 的退出协议完成后释放其可写状态块
+    // （owner = pm；= J 相位释放的 G botX 块——裁决 2026-08-15）。
+    if sender == BLK_PID {
+        // SAFETY：单 hart 顺序执行。
+        let w = unsafe { *BLK_W_HPA.0.get() };
+        if w != 0 {
+            if !j_mm_free(w) {
+                putstr("[sos-services] service-pm: PANIC: blk writable block free failed, spin\n");
+                loop {}
+            }
+            // SAFETY：单 hart 顺序执行。
+            unsafe { *BLK_W_HPA.0.get() = 0 };
+            putstr("[sos-services] service-pm: J4 blk writable state freed (owner = pm; G botX block returned to pool)\n");
+        }
+        putstr("[sos-services] J4 OK: RAM disk block service pid 11 (read/write/size shared-block data plane, out-of-range structured) + shell snapshot/rollback/caps via real store/pm protocols verified (D50)\n");
     }
 
     // ④ IPC-REG 退出 = 终局级联：pm 自身清理（IP 仍存活可服务注销）
@@ -1289,9 +1343,9 @@ fn g_scenario() {
     let code_x = g_mm_alloc(G_CODE_X_VA, "bot X code");
     let code_y = g_mm_alloc(G_CODE_Y_VA, "bot Y code");
     let data = g_mm_alloc(G_DATA_VA, "checkout data");
-    // SAFETY：单 hart 顺序执行。I 场景的 slot 填充进程复用这两块的
-    // BOT_BLOB（recv 循环 + DIE 退出路径）。Task J：记录 data 块 HPA——
-    // j_scenario 归还 G 的 bot Y + data 两区块（bot X 保留给 I 填充进程）。
+    // SAFETY：单 hart 顺序执行。Task J：记录 data 块 HPA——j_scenario 归还
+    // G 的 bot Y + data 两区块；**J4：bot X 区块亦在 J 相位释放**（blk 可写
+    // 状态块，裁决 2026-08-15）——I 场景填充源改走新块，见 i_scenario。
     unsafe {
         *G_BOT_X_HPA.0.get() = code_x;
         *G_BOT_Y_HPA.0.get() = code_y;
@@ -1428,18 +1482,23 @@ fn g_scenario() {
 // Task I（D46）场景：wasm 双轨执行器——运行期从共享包 cache 区装载程序。
 // 两段触发（见 handle_exit_request）：
 // - **阶段 1（MM 的 exit_request）**：MM 处于 wait_exit_approval 并继续
-//   服务 alloc（D43 语义）——为 exec 分配可写状态块（彼时区块池 free=4：
-//   P1 块0 + G 3 块在用，store/asm 已归还）。
+//   服务 alloc（D43 语义）——为 exec 分配可写状态块 + **I 填充块**
+//   （R5，2026-08-15）双分配；两次 alloc 的回复 err=0 以日志行实证
+//   （err≠0 → PANIC spin，禁止静默继续）。
 // - **阶段 2（IP 的 exit_request）**：彼时 slot 5/6/7/8 已 Exited、slot 2
 //   （MM）已批准退出但**尚未被调度执行 exit**（pm 经 pending 直接处理 IP
 //   请求，不经阻塞 recv——MM 无运行窗口）。阶段 2 先以存活探针等 MM 真正
-//   死亡（归还其 16 个 IPC 池槽），再创建 **5 个填充进程**（全部复用 G 的
-//   bot X 块 BOT_BLOB：recv 循环 + DIE 退出；不 watch → 无死亡记录，F1b
-//   计数恰 5 不回归）占 slot 2/5/6/7/8——MM 死亡释放 slot 2，填充进程亦从
-//   slot 2 起落位——exec 确定性落 slot 9 = well-known pid 9（EXEC）。
-//   **IPC 池数学**：MM 死后驻留 44/72（P1 4 + P2 32 + IP 4 + PM 4），
-//   free=28——填充 ×5（+20）与 exec（+4）共 24 ≤ 28 精确可行；填充/exec
-//   死亡后逐项归还，后续协议余量充足。
+//   死亡（归还其 16 个 IPC 池槽），再创建 **5 个填充进程**（**J4 裁决
+//   2026-08-15**：G 的 bot X 块已在 J 相位释放给 blk 可写状态块——填充源
+//   改为新分配块 + 从 pm 二进制 BOT_BLOB 常量重写；**R5**：分配在阶段 1
+//   完成并存 FILLER_HPA——阶段 2 彼时 MM 已死，alloc 必 InvalidPid（J4
+//   首轮实现实测 spin）；recv 循环 + DIE 退出；不 watch → 无死亡记录，
+//   F1b 计数恰 5 不回归）占 slot 2/5/6/7/8——MM 死亡释放 slot 2，填充
+//   进程亦从 slot 2 起落位——exec 确定性落 slot 9 = well-known pid 9
+//   （EXEC）。
+//   **IPC 池数学（池 88，J4 裁决）**：MM 死后驻留 44/88（P1 4 + P2 32 +
+//   IP 4 + PM 4），free=44——填充 ×5（+20）与 exec（+4）共 24 ≤ 44
+//   精确可行；填充/exec 死亡后逐项归还，后续协议余量充足。
 // ---------------------------------------------------------------------------
 
 /// I 场景填充进程的期望 slot（彼时全部 Exited；exec 落其后的首个空槽 9）。
@@ -1454,13 +1513,25 @@ fn i_scenario() {
     //    MM 一旦被调度即退出 → 探针转 InvalidPid。
     probe_exit(MM_PID, "wait MM exited");
 
-    // ② 填充进程占 slot 2/5/6/7/8（BOT_BLOB 仍在 G 的 bot X 块内，直接创建；
-    //    五个填充者共享同一块的 recv 缓冲偏移——内核写入同值 DIE_MAGIC，
-    //    良性，无需独立块）
-    let bot_x = unsafe { *G_BOT_X_HPA.0.get() };
+    // ② 填充进程占 slot 2/5/6/7/8。**J4（裁决 #2 + R5，2026-08-15）**：
+    //    G 的 bot X 块已在 J 相位释放（blk 可写状态块），填充源 =
+    //    **新分配块 + 从 pm 二进制 BOT_BLOB 常量重写**（g_write_bot 同款
+    //    数据面；hpa 字段写 0——填充进程只走 DIE 路径，不触碰 checkout
+    //    字段）。分配窗口 = 阶段 1（MM 存活且服务 alloc 的唯一窗口；J4
+    //    首轮实现把 alloc 放本处（MM 已死）致 InvalidPid spin——实测
+    //    教训）；本处只读 FILLER_HPA 静态（0 → PANIC）。五个填充者共享
+    //    同一块的 recv 缓冲偏移——内核写入同值 DIE_MAGIC，良性，与既有
+    //    纪律一致。
+    // SAFETY：单 hart 顺序执行。
+    let filler_hpa = unsafe { *FILLER_HPA.0.get() };
+    if filler_hpa == 0 {
+        putstr("[sos-services] service-pm: PANIC: I filler HPA missing, spin\n");
+        loop {}
+    }
+    g_write_bot(G_CODE_X_VA, 0);
     let mut fillers = [0usize; 5];
     for i in 0..I_FILLER_SLOTS.len() {
-        let (e, p) = syscall::process_create(bot_x, G_BOT_SIZE, IMAGE_VA);
+        let (e, p) = syscall::process_create(filler_hpa, G_BOT_SIZE, IMAGE_VA);
         fillers[i] = p;
         if e != Error::Success || p != I_FILLER_SLOTS[i] {
             putstr("[sos-services] service-pm: PANIC: I slot filler mismatch (slot ");
@@ -1668,20 +1739,31 @@ fn probe_exit(pid: usize, label: &str) {
 // ---------------------------------------------------------------------------
 
 /// J 场景（在 store 的 exit_request 处理内执行；见 handle_exit_request）：
-/// ① 归还 G 的 bot Y + checkout 数据两区块（bot X 保留——I 场景填充进程的
-///   BOT_BLOB 来源）→ ② 3 填充进程占 slot 5/7/9（BOT_BLOB 循环）→
-/// ③ MM alloc shell 可写状态块（owner=pm）→ ④ process_create(源=cache 区
-///   HPA 0x89600000, R|X) 创建 shell——填充进程占位下确定性落 slot 10 =
-///   well-known pid 10（D49；IPC 池数学：彼时驻留 68/84，填充 3×4 +
-///   shell 4 = 16 恰好，见 proc.rs IPC_POOL_TOTAL）→ ⑤ map_block 可写块
-///   0x40400000 → ⑥ GO → ⑦ 填充进程 DIE 退出（不 watch → 无死亡记录，
-///   F1b 计数恰 6 不回归）。此后 store 退出协议挂起（STORE_EXIT_PENDING），
-///   shell 相位以消息驱动方式运行（ps/run/death record/exit_request 均走
-///   本进程主循环既有路径）。
+/// ① 归还 G 的 bot Y + checkout 数据两区块 → ② 3 填充进程占 slot 5/7/9
+///   （BOT_BLOB 循环，源 = bot X 块）→ ③ MM alloc shell 可写状态块
+///   （owner=pm）→ ④ process_create(源=cache 区 HPA 0x89600000, R|X)
+///   创建 shell——填充进程占位下确定性落 slot 10 = well-known pid 10
+///   （D49；IPC 池数学：彼时驻留 68/88，填充 3×4 + shell 4 = 16，见
+///   proc.rs IPC_POOL_TOTAL）→ ⑤ map_block 可写块 0x40400000 → ⑥ GO
+///   （J4 扩展：payload[4..12] 携带 shell 块 HPA——blktest 共享块数据面）→
+///   ⑦ **J4（D50，架构师裁决 2026-08-15）**：释放 G 的 bot X 块 →
+///   MM alloc blk 可写状态块（取释放的 botX 块——裁决 #3）→
+///   process_create(源=cache 区 HPA 0x89A00000, R|X) 创建 blk——填充进程
+///   + shell 全部存活下确定性落 slot 11 = well-known pid 11（BLK；池 88 =
+///   68 + 12 + 4 + 4，裁决 #1）→ map_block 0x40400000 → GO。**共享块纪律
+///   （裁决注释）**：blk 的可写状态块 = 填充进程仍在执行的 botX 块——
+///   填充代码/数据 < offset 0x200，blk 栈顶 = offset 0x4000（16KiB 向下
+///   生长），写入区距填充代码区 ≥ 15.5KiB 余量（blk 栈深 ≪ 1KiB）；
+///   填充进程于 ⑧ DIE 退出后该块完全归 blk → ⑧ 填充进程 DIE 退出
+///   （不 watch → 无死亡记录，F1b 计数恰 6 不回归）。此后 store 退出
+///   协议挂起（STORE_EXIT_PENDING），shell 相位以消息驱动方式运行
+///   （ps/run/caps/snapshot/blktest/death record/exit_request 均走本进程
+///   主循环既有路径）。
 fn j_scenario() {
     putstr("[sos-services] service-pm: J phase — shell service (pid 10, D49) triggered at store exit_request (after F1b/G); store exit protocol deferred\n");
 
-    // ① 归还 G 的 bot Y + checkout 数据两区块（bot X 保留给 I 填充进程）。
+    // ① 归还 G 的 bot Y + checkout 数据两区块（bot X 保留——J4 段释放给
+    //    blk 可写状态块，架构师裁决 2026-08-15）。
     // SAFETY：单 hart 顺序执行。
     let bot_y = unsafe { *G_BOT_Y_HPA.0.get() };
     let data = unsafe { *G_DATA_HPA.0.get() };
@@ -1758,16 +1840,67 @@ fn j_scenario() {
     }
 
     // ⑤ GO → shell 进入读行循环（输入由宿主 run.sh 经 UART 注入）。
+    //    J4（D50）：GO 消息携带 shell 块 HPA（payload[4..12] u64 LE）——
+    //    blktest 的共享块数据面参数。
     let go = unsafe { &mut *REPLY.0.get() };
     *go = Message::new();
     go.payload[0..4].copy_from_slice(&J_GO_MAGIC.to_le_bytes());
+    go.payload[4..12].copy_from_slice(&(w_hpa as u64).to_le_bytes());
     let gerr = syscall::ipc_send(pid, go);
     if gerr != Error::Success {
         putstr("[sos-services] service-pm: PANIC: shell GO send failed, spin\n");
         loop {}
     }
 
-    // ⑥ 填充进程退出（DIE + 存活探针；无 watch → 无死亡记录，F1b 计数
+    // ⑦ J4（D50）：RAM disk 块设备服务（well-known pid 11）。释放 botX →
+    //    blk 可写状态块取释放的 botX 块（裁决 #3）→ 创建 blk（填充 + shell
+    //    存活 → slot 11；池 88 = 68 + 12 + 4 + 4，裁决 #1）→ map → GO。
+    if !j_mm_free(bot_x) {
+        putstr("[sos-services] service-pm: PANIC: J4 botX block free failed, spin\n");
+        loop {}
+    }
+    let blk_w_hpa = j_mm_alloc(BLK_W_VA_PM);
+    // SAFETY：单 hart 顺序执行。
+    unsafe { *BLK_W_HPA.0.get() = blk_w_hpa };
+    let (err, pid) = syscall::process_create(BLK_CACHE_HPA, MEGAPAGE, IMAGE_VA);
+    putstr("[sos-services] service-pm: process_create(service-blk, HPA ");
+    puthex(BLK_CACHE_HPA);
+    putstr(") -> pid ");
+    putdec(pid);
+    putstr(", err ");
+    putdec(err as usize);
+    putstr("\n");
+    if err != Error::Success || pid != BLK_PID {
+        putstr("[sos-services] service-pm: PANIC: blk create mismatch, spin\n");
+        loop {}
+    }
+    cap_snapshot_record(pid);
+    let werr = syscall::watch(pid, WATCH_OP_REGISTER as usize);
+    if werr != Error::Success {
+        putstr("[sos-services] service-pm: PANIC: blk watch failed, spin\n");
+        loop {}
+    }
+    let merr = syscall::map_block(pid, BLK_W_VA, blk_w_hpa, PERM_RW);
+    putstr("[sos-services] service-pm: J4 blk writable state mapped -> pid ");
+    putdec(pid);
+    putstr(", VA 0x40400000 (stack + msg buffers; block = freed G botX block, ruling 2026-08-15), err ");
+    putdec(merr as usize);
+    putstr("\n");
+    if merr != Error::Success {
+        putstr("[sos-services] service-pm: PANIC: blk block map failed, spin\n");
+        loop {}
+    }
+    let go = unsafe { &mut *REPLY.0.get() };
+    *go = Message::new();
+    go.payload[0..4].copy_from_slice(&J4_GO_MAGIC.to_le_bytes());
+    let gerr = syscall::ipc_send(pid, go);
+    if gerr != Error::Success {
+        putstr("[sos-services] service-pm: PANIC: blk GO send failed, spin\n");
+        loop {}
+    }
+    putstr("[sos-services] service-pm: J4 blk service created (pid 11, D50) — ramdisk 0x8A000000..0x8C000000 data plane, commands: read/write/size\n");
+
+    // ⑧ 填充进程退出（DIE + 存活探针；无 watch → 无死亡记录，F1b 计数
     //    不回归；slot 5/7/9 归还——I 场景的填充进程落位不回归）。
     for f in fillers.iter() {
         j_filler_exit(*f);
@@ -1872,7 +2005,7 @@ fn handle_ps(sender: usize) {
     ps_row(8, "asm", "running");
     ps_row(9, "exec", "not-created");
     ps_row(10, "SH", "running");
-    ps_row(11, "-", "free");
+    ps_row(11, "blk", "running");
     // SAFETY：单 hart 顺序执行。
     let j_app = unsafe { *J_APP_PID.0.get() };
     if j_app != 0 {
@@ -2019,6 +2152,14 @@ fn is_launch_reply(msg: &Message) -> bool {
 /// checkout 期间 pm 正在等 launch 回复，只 stash 会死锁；G 的 g_wait_msg
 /// 同款纪律）；其余暂存 pending 按序回流（与 wait_msg 同款纪律）。
 /// handle_run 的 launch 等待与 j_mm_alloc/j_mm_free 的 MM 回复等待共用。
+/// **J4 实测活锁修复（2026-08-15）**：pending 恒含非匹配消息时，re-stash
+/// 后的 continue 跳过 recv 使本函数永不阻塞、静默空转（J4 关断级联
+/// 实证）；修复 = re-stash 后落穿 recv_msg（与 wait_msg 对齐），cap_query
+/// 分支的 continue 保留（处理后立即可答，无回复等待）。
+/// **J4 实测保序修复（R6，2026-08-15）**：pending 路径原用 stash（队尾
+/// 追加）破坏 FIFO——asm 退出请求被移到 MM/IP 之后、i_scenario 运行时
+/// slot 8 仍占用致填充落位 PANIC；修复 = push_pending_front 塞回队首，
+/// 与 wait_msg 的 pending 路径逐字同构（落穿 recv 保持不动）。
 fn j_wait_msg<F: Fn(&Message) -> bool>(pred: F) -> Message {
     loop {
         if let Some(m) = pop_pending() {
@@ -2029,11 +2170,10 @@ fn j_wait_msg<F: Fn(&Message) -> bool>(pred: F) -> Message {
                 handle_cap_query(&m);
                 continue;
             }
-            if !stash(&m) {
+            if !push_pending_front(&m) {
                 putstr("[sos-services] service-pm: PANIC: pending overflow (J wait), spin\n");
                 loop {}
             }
-            continue;
         }
         let msg = recv_msg();
         if pred(&msg) {
@@ -2301,6 +2441,13 @@ fn g_data_magic_ok() -> bool {
 /// G 场景的服务等待：预期消息直接返回；**cap_query 命令立即处理**（store
 /// 的 interception 查询阻塞等待本进程回复——只 stash 会死锁）；其余暂存
 /// pending 按序回流（与 wait_msg 同款纪律）。
+/// **J4 同款活锁预防修复（2026-08-15）**：与 j_wait_msg 同形态的缺陷——
+/// re-stash 后的 continue 跳过 recv，pending 恒含非匹配消息时永不阻塞；
+/// 修复 = re-stash 后落穿 recv_msg（与 wait_msg 对齐），cap_query 分支的
+/// continue 保留（处理后立即可答，无回复等待）。
+/// **J4 同款保序修复（R6，2026-08-15）**：pending 路径原用 stash（队尾
+/// 追加）破坏 FIFO 契约（与 j_wait_msg 同源）；修复 = push_pending_front
+/// 塞回队首，与 wait_msg 的 pending 路径逐字同构。
 fn g_wait_msg<F: Fn(&Message) -> bool>(pred: F) -> Message {
     loop {
         if let Some(m) = pop_pending() {
@@ -2311,11 +2458,10 @@ fn g_wait_msg<F: Fn(&Message) -> bool>(pred: F) -> Message {
                 handle_cap_query(&m);
                 continue;
             }
-            if !stash(&m) {
+            if !push_pending_front(&m) {
                 putstr("[sos-services] service-pm: PANIC: pending overflow (G wait), spin\n");
                 loop {}
             }
-            continue;
         }
         let msg = recv_msg();
         if pred(&msg) {

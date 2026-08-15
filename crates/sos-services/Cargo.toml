@@ -52,3 +52,7 @@ path = "src/bin/service_shell.rs"
 [[bin]]
 name = "service-hello"
 path = "src/bin/service_hello.rs"
+
+[[bin]]
+name = "service-blk"
+path = "src/bin/service_blk.rs"

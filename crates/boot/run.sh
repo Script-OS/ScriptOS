@@ -1,5 +1,5 @@
 #!/bin/sh
-# ScriptOS 启动链运行脚本（真实 QEMU 验证，Task A + B1 + B2 + C1 + C2 + D1 + D2 + E2b + F1 + F1b + F2 + G + I + J）。
+# ScriptOS 启动链运行脚本（真实 QEMU 验证，Task A + B1 + B2 + C1 + C2 + D1 + D2 + E2b + F1 + F1b + F2 + G + I + J + J4）。
 #
 # 启动链（ARCHITECTURE.md D27/D28/D29/D30/D33/D34/D35/D36/D42/D43/D44）：
 #   QEMU BootROM → rustsbi-qemu（M 态 trap + SBI）→ boot（HS，链接 0x80200000）
@@ -47,6 +47,15 @@
 # STORE_READ）→ run crash（64 零字节 unimp → F1b 死亡转换 → 死亡记录 → pm
 # 失效流程 + 区块释放）→ exit（shell pm 协议退出 → J OK → 挂起的 store
 # 退出协议恢复 → 退出级联继续）→ 内核 SRST shutdown。
+# J4 RAM disk 块设备 + shell 能力操作（D50：J 场景内创建 service-blk
+# slot 11——填充进程 + shell 存活时确定性落位，池 88（架构师裁决
+# 2026-08-15）；映像 cache 区 0x89A00000；可写状态块 = J 相位释放的 G
+# botX 块。注入追加：snapshot s1（store branch create + tip 查询）→
+# caps（pm cap_query 双位 → 权限集行）→ blktest（shell 共享块 512B 模式
+# → blk write 块 42 → 缓冲破坏 → blk read → 逐字节校验 → 越界块号
+# 结构化负向 → size 几何行）→ rollback main（store branch switch）→
+# exit → 挂起 store 退出协议恢复前先 blk shutdown（pm 协议退出 + 区块
+# 归还 + J4 OK）。
 #
 # 用法：./run.sh（可从任意目录调用；需先分别构建 boot / sos-kernel /
 #   shared / sos-services；固件已锁定，勿重新构建；F2 需 riscv64-elf-objcopy
@@ -189,7 +198,8 @@ ASM_IMG="../../target/riscv64gc-unknown-none-elf/release/service-assembler"
 EXEC_IMG="../../target/riscv64gc-unknown-none-elf/release/service-exec"
 SHELL_IMG="../../target/riscv64gc-unknown-none-elf/release/service-shell"
 HELLO_IMG="../../target/riscv64gc-unknown-none-elf/release/service-hello"
-for img in "$KERNEL_IMG" "$PM_IMG" "$P3_IMG" "$MM_IMG" "$IP_IMG" "$ST_IMG" "$CS_IMG" "$ASM_IMG" "$EXEC_IMG" "$SHELL_IMG" "$HELLO_IMG"; do
+BLK_IMG="../../target/riscv64gc-unknown-none-elf/release/service-blk"
+for img in "$KERNEL_IMG" "$PM_IMG" "$P3_IMG" "$MM_IMG" "$IP_IMG" "$ST_IMG" "$CS_IMG" "$ASM_IMG" "$EXEC_IMG" "$SHELL_IMG" "$HELLO_IMG" "$BLK_IMG"; do
     if [ ! -f "$img" ]; then
         echo "错误: 未找到镜像 $img" >&2
         echo "请分别在 crates/sos-kernel 与 crates/sos-services 下构建（见上方 RUSTC 写法）" >&2
@@ -287,6 +297,7 @@ echo "服务镜像: PM 0x86C00000, P3 0x86E00000, MM 0x85200000, IPC-REG 0x85400
 echo "F2: B 区镜像 = 同一批 flat bin 装到 0x87000000 起偏移（+0x02000000），共享 cache 0x89000000（R|X 只读）"
 echo "I: 执行器映像 cache+0x200000 = 0x89200000（运行期 process_create 装载），wasm 模块 cache+0x400000 = 0x89400000"
 echo "J: shell 映像 cache+0x600000 = 0x89600000（运行期 process_create 装载，R|X），hello 包内容 cache+0x800000 = 0x89800000（assembler 提交到 store）"
+echo "J4: blk 映像 cache+0xA00000 = 0x89A00000（运行期 process_create 装载，R|X，D50）；RAM disk 0x8A000000..0x8C000000（32MiB，A guest G 阶段 RW + 内核 VS 根 U=1 RW）"
 
 # Task J（D47）输入注入：QEMU -nographic 下宿主 stdin 即 UART 输入。以
 # sleep 节奏经管道逐条注入（每条 < 16 字节——UART RX FIFO 16B 不溢出；
@@ -295,6 +306,8 @@ echo "J: shell 映像 cache+0x600000 = 0x89600000（运行期 process_create 装
 # 行存在性，不依赖精确时序）。`$!` 仍为 QEMU 进程 pid（管道末元素）。
 # 不用 tee 的原因同前（保持可精确终止）；输入侧为 subshell，QEMU 退出后
 # 其 printf 触发 SIGPIPE 自然结束。
+# J4（D50）：在 run crash 之后追加 snapshot/caps/blktest/rollback 四命令
+# （各 2s 间隔；全部 < 16B）。
 ( sleep 40
   printf 'echo hi\n'
   sleep 2
@@ -308,6 +321,14 @@ echo "J: shell 映像 cache+0x600000 = 0x89600000（运行期 process_create 装
   sleep 2
   printf 'run crash\n'
   sleep 5
+  printf 'snapshot s1\n'
+  sleep 2
+  printf 'caps\n'
+  sleep 2
+  printf 'blktest\n'
+  sleep 2
+  printf 'rollback main\n'
+  sleep 2
   printf 'exit\n'
 ) | qemu-system-riscv64 \
     -M virt \
@@ -337,6 +358,7 @@ echo "J: shell 映像 cache+0x600000 = 0x89600000（运行期 process_create 装
     -device loader,file=target/wasm-app.wasm,addr=0x89400000 \
     -device loader,file=../../target/riscv64gc-unknown-none-elf/release/service-shell,addr=0x89600000 \
     -device loader,file=../../target/riscv64gc-unknown-none-elf/release/service-hello,addr=0x89800000 \
+    -device loader,file=../../target/riscv64gc-unknown-none-elf/release/service-blk,addr=0x89A00000 \
     > "$LOG" 2>&1 &
 QEMU_PID=$!
 
@@ -953,6 +975,106 @@ if ! grep -qF "[sos-services] J OK: console input" "$LOG"; then
     exit 1
 fi
 
+# ---- J4 判定（RAM disk 块设备服务 + shell 能力操作，D50）----
+if ! grep -qF "[sos-kernel] process_create: pid 11 (BLK) <- package cache region" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 'process_create: pid 11 (BLK) <- package cache region'，Task J4（blk 运行期从 cache 区装载，slot 11，D50）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "[sos-services] service-blk: boot" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 '[sos-services] service-blk: boot'，Task J4（块设备服务 boot，pid 11）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "[sos-services] service-blk: registered provider 'blk ' (pid 11)" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 blk 的 IPC-REG 注册行，Task J4（D42 统一键空间条目）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "[sos-services] service-shell: snapshot s1 -> ok (branch created, tip seq" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 snapshot 结果行（分支创建 + tip 打印），Task J4（snapshot 经真实 store 协议）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "[sos-services] service-store: branch create s1 -> ok" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 store 分支创建行，Task J4（snapshot 真实分支操作证据）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "[sos-services] service-shell: caps 10 -> {IPC_USE} (pm cap_query, D45)" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 caps 权限行（shell 快照 {IPC_USE}），Task J4（caps 经真实 pm 协议）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "[sos-services] service-blk: write block 42 <- shared block 512B (data plane via MM map)" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 blk write 证据行，Task J4（共享块数据面搬运）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "[sos-services] service-blk: read block 42 -> shared block 512B (data plane via MM map)" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 blk read 证据行，Task J4（共享块数据面搬运）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "[sos-services] service-shell: blktest -> read/write roundtrip byte-exact (block 42, 512B via service-blk shared-block data plane)" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 blktest 往返校验行，Task J4（块设备往返逐字节校验）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "[sos-services] service-shell: blktest -> out-of-range block 65536 = structured OutOfRange" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到越界块号结构化负向行，Task J4（OutOfRange 结构化错误）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "[sos-services] service-blk: size -> 65536 blocks x 512B (32MiB ramdisk" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 blk size 几何行，Task J4（65536 块 × 512B）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "[sos-services] service-shell: rollback main -> ok (branch switched)" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 rollback 切换行，Task J4（rollback 经真实 store 协议）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "[sos-services] service-store: branch switch main -> ok" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 store 分支切换行，Task J4（rollback 真实分支操作证据）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "[sos-services] service-pm: exit protocol pid 11: exit granted" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 'exit protocol pid 11: exit granted'，Task J4（blk 走 pm 退出协议）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "death: pid 11 (BLK), watcher none" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 'death: pid 11 (BLK), watcher none'，Task J4（blk 协议退出无死亡记录）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "[sos-services] J4 OK: RAM disk block service pid 11" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 'J4 OK: RAM disk block service pid 11'，Task J4（场景收口）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+# blk 经 pm 退出协议（批准时撤销 watch）→ 死亡记录计数仍恰 6 不回归
+#（上方既有计数判定覆盖）。J 的 shell 快照 {IPC_USE} 亦经 caps 命令实证。
+
 echo ""
-echo "OK: 真实启动链验证通过（rustsbi 引导 + HS 确认 + B1 隔离 + B2 quota/lifecycle + C1 定时器轮转 + C2 IPC 语义 + D1 服务栈（弹性扩容 + 真实 IPC 进程创建 + 独立地址空间）+ D2 服务栈（MM 区块 alloc/free/复用 + IPC-REG 注册/NotFound + 阈值预扩容 + E6 回收归因）+ E2b 存储服务（store RAM 后端 3 块 + 共享映射 commit/checkout + 内容寻址去重 + 分支独立 + 检出逐字节校验）+ F1 包/装配机制（装配图 G1-G5 + 统一键空间 + 增量 reconciliation + 撤包顺序 + L-Raise + E12 系统级优先 + 收敛 + pm 退出协议全序列）+ F1b 死亡报告通道（watch 9 注册/清除 + VU 致命 fault 死亡转换 + 死亡记录投递 exactly-once=6（5 rogues + 1 J crash app）+ 批准时撤销 watch（协议退出无死亡记录）+ pm 失效流程 + 负向）+ F2 双 guest 跨 guest 只读共享（guest B2 偏移映射下启动 + A/B2 同一 HPA 共享区校验 + per-guest 定时器定向 VSTIP + 固定次序轮转 + B2 越界隔离负向）+ G Capability 权限（进程启动快照拷贝 + cap 命令组 + store checkout D40③ interception 检查点 + 用户级 revoke 快照实证 + timeboxed 授权 rdtime 真实过期 CapExpired + revoke CapDenied + SYSTEM 拒绝 + G OK）+ I wasm 双轨执行器（执行器映像 cache 区装载 + 运行期 process_create（slot 9，R|X）+ wasm 模块 U=1 R 共享映射直读 + 自研解释器 74 指令 + import print → 真实 syscall 往返 WASM42 + I OK + pm 退出协议）+ J 交互闭环（固件 getchar 非阻塞补丁 + syscall 11 + NoData；shell pid 10（cache 区 R|X + 可写状态块）：输入注入 echo hi 回显/badcmd 结构化错误/run hello 装配器 launch（store checkout → MM 块 → process_create → HELLO → pm 协议退出 + 区块释放）/ps 清单/cat CapDenied（D40③，G 语义）/run crash F1b 死亡接管/exit pm 协议 → J OK）+ SBI shutdown，QEMU 退出码 0）"
+echo "OK: 真实启动链验证通过（rustsbi 引导 + HS 确认 + B1 隔离 + B2 quota/lifecycle + C1 定时器轮转 + C2 IPC 语义 + D1 服务栈（弹性扩容 + 真实 IPC 进程创建 + 独立地址空间）+ D2 服务栈（MM 区块 alloc/free/复用 + IPC-REG 注册/NotFound + 阈值预扩容 + E6 回收归因）+ E2b 存储服务（store RAM 后端 3 块 + 共享映射 commit/checkout + 内容寻址去重 + 分支独立 + 检出逐字节校验）+ F1 包/装配机制（装配图 G1-G5 + 统一键空间 + 增量 reconciliation + 撤包顺序 + L-Raise + E12 系统级优先 + 收敛 + pm 退出协议全序列）+ F1b 死亡报告通道（watch 9 注册/清除 + VU 致命 fault 死亡转换 + 死亡记录投递 exactly-once=6（5 rogues + 1 J crash app）+ 批准时撤销 watch（协议退出无死亡记录）+ pm 失效流程 + 负向）+ F2 双 guest 跨 guest 只读共享（guest B2 偏移映射下启动 + A/B2 同一 HPA 共享区校验 + per-guest 定时器定向 VSTIP + 固定次序轮转 + B2 越界隔离负向）+ G Capability 权限（进程启动快照拷贝 + cap 命令组 + store checkout D40③ interception 检查点 + 用户级 revoke 快照实证 + timeboxed 授权 rdtime 真实过期 CapExpired + revoke CapDenied + SYSTEM 拒绝 + G OK）+ I wasm 双轨执行器（执行器映像 cache 区装载 + 运行期 process_create（slot 9，R|X）+ wasm 模块 U=1 R 共享映射直读 + 自研解释器 74 指令 + import print → 真实 syscall 往返 WASM42 + I OK + pm 退出协议）+ J 交互闭环（固件 getchar 非阻塞补丁 + syscall 11 + NoData；shell pid 10（cache 区 R|X + 可写状态块）：输入注入 echo hi 回显/badcmd 结构化错误/run hello 装配器 launch（store checkout → MM 块 → process_create → HELLO → pm 协议退出 + 区块释放）/ps 清单/cat CapDenied（D40③，G 语义）/run crash F1b 死亡接管/exit pm 协议 → J OK）+ J4 RAM disk 块设备 + shell 能力操作（D50：RAM disk 0x8A000000..0x8C000000 分配器预留 + A guest G 阶段 RW + 内核 VS 根 U=1 RW；service-blk pid 11（cache 0x89A00000 R|X + 可写状态块 = 释放的 G botX 块）：read/write 共享块数据面往返逐字节校验 + 越界结构化 + size 几何 + IPC-REG 注册 + pm 退出协议；shell snapshot s1（branch create + tip）/caps {IPC_USE}/rollback main（branch switch）经真实 store/pm 协议 + J4 OK）+ SBI shutdown，QEMU 退出码 0）"
 exit 0

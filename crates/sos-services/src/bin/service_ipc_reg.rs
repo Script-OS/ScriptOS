@@ -43,6 +43,7 @@ use shared::{Error, Message};
 use sos_services::console::{putdec, puthex, putstr};
 use sos_services::mm_protocol::CMD_SHUTDOWN;
 use sos_services::pm_protocol::PM_PID;
+use sos_services::reg_protocol::MAGIC_P3_EXIT_GO;
 use sos_services::protocol::CMD_EXIT_REQUEST;
 use sos_services::reg_protocol::{
     CMD_BIND_DEP, CMD_DEREG_ASM, CMD_DEREG_PROC, CMD_DONE, CMD_LOOKUP, CMD_REGISTER,
@@ -148,8 +149,21 @@ pub extern "C" fn rust_main() -> ! {
 /// 避免内核槽复用导致 pid 身份漂移）。本进程只做启动信号：向 store 发 go
 /// （触发其 boot alloc，P1 的 D2 alloc 已先占块 0，D2 证据不回归）与
 /// client-store 发 go（场景启动），然后 recv 阻塞等待 store 的 bye。
+/// **J4（D50，池 88 适配）**：先向 client-test（P3，pid 5）发退出信号
+/// （MAGIC_P3_EXIT_GO）——P3 在 E6 洪水期间保持存活使池 88 下洪水动力学
+/// 与 84 池世界逐字一致（其 bye 已先行、pm 批准已先行）；P3 收到后立即
+/// process_exit（watch 已清 → 无死亡记录，F1b 计数不回归）。
 fn e2b_orchestrate() {
     putstr("[sos-services] service-ipc-reg: E2b orchestration — go to service-store (pid 6) then client-store (pid 7)\n");
+    // J4（D50）：P3 退出信号（D2 done）——P3 的 bye 已在洪水前发送、pm
+    // 批准已先行，本信号只放行其内核 exit（洪水期间 P3 存活 = 池 88 的
+    // E6 动力学与 84 池逐字一致的基座）。
+    let mut p3_go = Message::new();
+    p3_go.payload[0..4].copy_from_slice(&MAGIC_P3_EXIT_GO.to_le_bytes());
+    let p3_err = syscall::ipc_send(5, &p3_go);
+    putstr("[sos-services] service-ipc-reg: P3 exit signal sent (D2 done, J4 pool-88 adaptation), err ");
+    putdec(p3_err as usize);
+    putstr("\n");
     let mut go = Message::new();
     go.payload[0] = CMD_GO;
     go.payload[4..8].copy_from_slice(&MAGIC_GO.to_le_bytes());

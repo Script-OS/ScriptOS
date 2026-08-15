@@ -62,7 +62,26 @@ pub const PRE_EXPAND_MIN_CAP: usize = 8;
 /// 逐字一致（72 池余 0 同样失败）；attempts 1-4、归因行、pre-expand
 /// skipped 行全部不回归（已实测复核：queue 16/16 行 ×3 保留）。填充/
 /// hello/crash 进程的池消耗经退出逐项归还。
-pub const IPC_POOL_TOTAL: usize = 84;
+/// J4 扩容（Task J4，架构师裁决 2026-08-15「选项 A」）：84 → 88——
+/// RAM disk 块设备服务（service-blk，well-known pid 11，D50）须在 3 个
+/// J 填充进程 + shell 全部存活时创建才能确定性落 slot 11（内核
+/// create_process 取**首个** Exited 槽——填充退出后首空槽是 5 而非 11）；
+/// 彼时池 68 + 12 + 4 = 84/84 恰满，blk 需 +4 → 88。
+/// **E6 洪水动力学逐字一致（J4 适配 + 行级核算）**：洪水时刻实际驻留 =
+/// 60（P1 4 + PM 4 + MM 4 + IP 4 + P2 32 + store 4 + client 4 + asm 4；
+/// P3 于洪水前 bye——D2 步骤 0 门闩）。池 88 下若 P3 照旧于洪水前退出，
+/// 洪水起点空闲 = 28 → grow −4、pre-expand 8→16 −8 后余 16 ≥ 16 →
+/// MM 队列 16→32 预扩容**成功**、「queue 16/16, elastic pool exhausted」
+/// 证据行消失（p1.S 第 18 条 QueueFull 断言失败——实测复核）。
+/// **J4 适配（client_test + service_ipc_reg，sos-services）**：P3 的
+/// bye 先行（D2 步骤 0 不变）、内核 exit 延后到 IPC-REG 的 D2 done 信号
+/// ——P3 在 E6 洪水期间保持存活（驻留 64），洪水起点空闲 = 88 − 64 =
+/// 24，与 84 池世界（84 − 60 = 24）**逐槽一致**：grow −4、pre-expand
+/// −8 后余 12 < 16 → skip →「queue 16/16, elastic pool exhausted」第
+/// 18 条 QueueFull、attempts 1-4、归因行、pre-expand skipped 行全部与
+/// 84 池世界逐字一致。P3 的 pm 批准先行（watch 已清）→ 最终 exit 无
+/// 死亡记录（F1b 计数不回归）。blk 4 槽经其 pm 协议退出逐项归还。
+pub const IPC_POOL_TOTAL: usize = 88;
 
 /// 进程运行状态（调度语义：Blocked 不参与时间片轮转；Exited 为空闲槽）。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -81,11 +100,13 @@ pub enum ProcState {
 /// （D36 well-known pid 8，D44 进程表 12 槽）。Task I（D46）：slot 9 =
 /// service-exec（wasm 双轨执行器，well-known pid 9——I 场景以填充进程占位
 /// slot 2/5/6/7/8 后创建，确定性落入本槽，见 service_pm i_scenario）。
-/// **Task J（D49）：slot 10 = service-shell（SH，well-known pid 10）**——
+/// Task J（D49）：slot 10 = service-shell（SH，well-known pid 10）——
 /// J 场景以填充进程占位 slot 5/7/9 后创建，确定性落入本槽，见
-/// service_pm j_scenario。11 空闲备用。
+/// service_pm j_scenario。**Task J4（D50）：slot 11 = service-blk（BLK，
+/// well-known pid 11，RAM disk 块设备服务）**——J4 在填充进程 + shell
+/// 存活时创建，确定性落入本槽（架构师裁决 2026-08-15）。
 pub const PROC_NAMES: [&str; MAX_PROCS] =
-    ["P1", "PM", "MM", "IP", "P2", "P3", "P6", "P7", "ASM", "EXEC", "SH", "P11"];
+    ["P1", "PM", "MM", "IP", "P2", "P3", "P6", "P7", "ASM", "EXEC", "SH", "BLK"];
 
 /// well-known 槽（D33 pid 1 = 进程管理；D34 pid 2 = MM、pid 3 = IPC 注册）。
 pub const SLOT_P1: usize = 0;
