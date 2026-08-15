@@ -90,6 +90,11 @@ use sos_services::exec_protocol::{
     GO_MAGIC as I_GO_MAGIC, RESULT_MAGIC as I_RESULT_MAGIC,
 };
 use sos_services::mm_protocol::{CMD_ALLOC, CMD_FREE, CMD_RECLAIM, PERM_RW};
+use sos_services::net_protocol::{
+    APP_CACHE_HPA, APP_GO_MAGIC, APP_RESULT_MAGIC, APP_W_VA, CHANNEL_SIMULATED, CHANNEL_VIRTIO,
+    CMD_SHUTDOWN as CMD_NET_SHUTDOWN, CMD_SWITCH as CMD_NET_SWITCH, FRAME_LEN, FRAMES_PER_ROUND,
+    GO_MAGIC as H_GO_MAGIC, NET_CACHE_HPA, NET_DMA_VA, NET_PID, NET_SCRATCH_VA, NET_W_VA,
+};
 use sos_services::pm_protocol::{IP_PID, MAGIC_WITHDRAW, MAGIC_WITHDRAW_ACK, PM_PID};
 use sos_services::protocol::{CMD_CREATE, CMD_DONE, CMD_EXIT_REQUEST};
 use sos_services::reg_protocol::{CMD_DEREG_PROC, CMD_LOOKUP, CMD_REGISTER};
@@ -144,8 +149,9 @@ const BLOB_EXIT: [u32; 2] = [0x0080_0893, 0x0000_0073];
 /// | CAP_IPC_USE）。运行期可经 cap_revoke(CAP_TARGET_USER) 收窄——只影响
 /// **此后**创建的进程快照（D10 拷贝语义，已建进程不受影响）。
 const USER_CAPS_BOOT: u32 = CAP_STORE_READ | CAP_IPC_USE;
-/// 进程快照表容量 = 内核进程表（MAX_PROCS 12；pid 即下标）。
-const SNAP_CAP: usize = 12;
+/// 进程快照表容量 = 内核进程表（MAX_PROCS；F1 D44 起 12、Task H/R7 起 13
+/// ——pid 即下标，net = 12）。
+const SNAP_CAP: usize = 13;
 /// 快照「无记录」哨兵（与「记录存在但位集为空」区分；无记录 → deny-by-default）。
 const SNAP_NONE: u32 = 0xFFFF_FFFF;
 /// 临时授权表容量（POC 规模；同 (目标, cap) 覆盖、空槽 cap=0）。
@@ -268,6 +274,51 @@ struct BlkWHpa(UnsafeCell<usize>);
 /// SAFETY：同 UserCaps。
 unsafe impl Sync for BlkWHpa {}
 static BLK_W_HPA: BlkWHpa = BlkWHpa(UnsafeCell::new(0));
+
+// ---- Task H（D16/R7）：网络渠道场景状态（架构师裁决 2026-08-15） ----
+/// H 场景已执行标志（触发 = MM 的 exit_request、exit_protocol_steps(MM)
+/// 返回之后——R7 插入点；一次触发后不再重入）。
+struct HDone(UnsafeCell<bool>);
+/// SAFETY：同 UserCaps。
+unsafe impl Sync for HDone {}
+static H_DONE: HDone = HDone(UnsafeCell::new(false));
+/// H filler blob 块 HPA（阶段 1 = MM 的 exit_request 窗口经 MM alloc 取得；
+/// 0 = 未分配——H 场景开始时必须非零，否则 PANIC）。
+struct HFillerHpa(UnsafeCell<usize>);
+/// SAFETY：同 UserCaps。
+unsafe impl Sync for HFillerHpa {}
+static H_FILLER_HPA: HFillerHpa = HFillerHpa(UnsafeCell::new(0));
+/// net 可写状态块 HPA（阶段 1 分配；0 = 未分配）。
+struct HNetWHpa(UnsafeCell<usize>);
+/// SAFETY：同 UserCaps。
+unsafe impl Sync for HNetWHpa {}
+static H_NET_W_HPA: HNetWHpa = HNetWHpa(UnsafeCell::new(0));
+/// net DMA 块 HPA（阶段 1 分配；virtio 环/缓冲 + simulated 回环；0 = 未分配）。
+struct HNetDmaHpa(UnsafeCell<usize>);
+/// SAFETY：同 UserCaps。
+unsafe impl Sync for HNetDmaHpa {}
+static H_NET_DMA_HPA: HNetDmaHpa = HNetDmaHpa(UnsafeCell::new(0));
+/// app 可写块 HPA（阶段 1 分配；app1/app2 两轮复用同一块——R7：app1 退出
+/// 后 pm 保留块、app2 创建后重新 map_block 进 app2 根；0 = 未分配）。
+struct HAppHpa(UnsafeCell<usize>);
+/// SAFETY：同 UserCaps。
+unsafe impl Sync for HAppHpa {}
+static H_APP_HPA: HAppHpa = HAppHpa(UnsafeCell::new(0));
+/// slot 2 幸存者 filler pid（app 确定性落 slot 5 的占位；H 场景末 DIE）。
+struct HSlot2Filler(UnsafeCell<usize>);
+/// SAFETY：同 UserCaps。
+unsafe impl Sync for HSlot2Filler {}
+static H_SLOT2_FILLER: HSlot2Filler = HSlot2Filler(UnsafeCell::new(0));
+/// 轮 1（virtio）吞吐（app1 RESULT 携带；指标断言数据源）。
+struct HVirtioTp(UnsafeCell<u64>);
+/// SAFETY：同 UserCaps。
+unsafe impl Sync for HVirtioTp {}
+static H_VIRTIO_TP: HVirtioTp = HVirtioTp(UnsafeCell::new(0));
+/// 轮 2（simulated）吞吐（app2 RESULT 携带）。
+struct HSimTp(UnsafeCell<u64>);
+/// SAFETY：同 UserCaps。
+unsafe impl Sync for HSimTp {}
+static H_SIM_TP: HSimTp = HSimTp(UnsafeCell::new(0));
 
 /// 内核时间片长度（ticks；trap.rs TIME_SLICE 互指）——「N 片等价时间」的
 /// 片长基准（G 场景 deadline = now + N 片）。
@@ -508,6 +559,25 @@ fn handle_exit_request(sender: usize) {
         // SAFETY：单 hart 顺序执行。
         unsafe { *FILLER_HPA.0.get() = filler_hpa };
     }
+    // Task H（R7，2026-08-15）：H 四分配同窗口（MM 存活且服务 alloc 的唯一
+    // 窗口——H 场景在 MM 退出协议后执行，彼时 MM 已死）。区块池彼时 free
+    // 恰 7（boot.log 行 4249 实证：P1 块 0 占用、其余 7 块空闲），六分配
+    // （I 2 + H 4）后 free 1——err=0 逐条日志实证（禁止静默）。区块不显式
+    // 归还（MM 已死，账本 moot——与 I 的 exec W/filler 块同款纪律）。
+    let h_dma = unsafe { *H_NET_DMA_HPA.0.get() };
+    if sender == MM_PID && h_dma == 0 {
+        let h_filler = g_mm_alloc(H_FILLER_VA, "H filler blob (R7 phase-1)");
+        let h_net_w = g_mm_alloc(H_NET_W_VA_PM, "H net writable (R7 phase-1)");
+        let h_net_dma = g_mm_alloc(H_NET_DMA_VA_PM, "H net DMA (R7 phase-1)");
+        let h_app = g_mm_alloc(H_APP_VA_PM, "H app block (R7 phase-1)");
+        // SAFETY：单 hart 顺序执行。
+        unsafe {
+            *H_FILLER_HPA.0.get() = h_filler;
+            *H_NET_W_HPA.0.get() = h_net_w;
+            *H_NET_DMA_HPA.0.get() = h_net_dma;
+            *H_APP_HPA.0.get() = h_app;
+        }
+    }
     let i_done = unsafe { *I_DONE.0.get() };
     if sender == IP_PID && !i_done {
         unsafe { *I_DONE.0.get() = true };
@@ -515,6 +585,20 @@ fn handle_exit_request(sender: usize) {
     }
 
     exit_protocol_steps(sender);
+
+    // Task H（R7，架构师裁决 2026-08-15）：H 场景在 MM 的退出协议完成
+    // （批准待退）后自驱——插入点 = MM_PID 分支内、exit_protocol_steps
+    // 返回之后（级联 = blk → asm → MM（阶段 1 六分配 + H 场景）→ IP
+    // （i_scenario 原样；其 probe_exit(MM) 即刻 InvalidPid，代码零改动））。
+    // 原规格 BLK 插入点方案因池数学不成立打回（blk 死后驻留 64、6 filler
+    // 24 + net 4 = 92 > 88；E6 又把池封顶 ≤91——无解，打回证据经架构师
+    // 独立复核批准 R1/R7）。
+    let h_done = unsafe { *H_DONE.0.get() };
+    if sender == MM_PID && !h_done {
+        // SAFETY：单 hart 顺序执行。
+        unsafe { *H_DONE.0.get() = true };
+        h_scenario();
+    }
 
     // Task J（D49）：shell 的退出协议完成后收口 J 相位——继续被挂起的
     // store 退出协议（dereg stor → 依赖者（assembler）撤出 → MM 回收
@@ -1932,6 +2016,473 @@ fn j_filler_exit(filler: usize) {
     putstr(" exited — queue slots freed\n");
 }
 
+// ---------------------------------------------------------------------------
+// Task H（D16/R7）场景：统一网络渠道接口（virtio 真实设备往返 + simulated
+// 内部回环；同一 app 二进制两轮，渠道切换 = 服务 CMD_SWITCH 热切换，app
+// 零修改——GO 语义两轮相同）。触发 = MM 的 exit_request、退出协议之后
+// （见 handle_exit_request；级联 = blk → asm → MM → IP）。
+//
+// 池/槽数学（R7 行级预演，架构师独立复核通过 2026-08-15）：
+// - 阶段 1（MM 的 exit_request 处理内，MM 存活服务 alloc）：I 双分配 +
+//   H 四分配共 6 块（区块池彼时 free 7——boot.log 行 4249 实证）；IPC 池
+//   彼时驻留 64/88（P1 4 + P2 32 + PM 4 + IP 4 + MM 16 + ASM 4）。
+// - H 场景：probe_exit(MM) → MM 死亡归还 16 槽 → 44/88。
+// - 8 filler 占 slot 2/5/6/7/8/9/10/11（+32 = 76）→ net 落 slot 12
+//   （+4 = **峰值 80 ≤ 88** ✓）。
+// - DIE 7 filler（slot 5/6/7/8/9/10/11，-28 = 52）、**保留 slot 2 filler**
+//   （app 确定性落 slot 5 的占位）。
+// - app1 落 slot 5（+4 = 56）→ 轮 1（virtio）→ 退出协议（-4）→
+//   CMD_SWITCH(2) → app2 落 slot 5（+4）→ 轮 2（simulated）→ 指标断言
+//   → 退出协议（-4）→ net 退出协议（-4）→ 杀 slot 2 filler（-4）→
+//   44/88，free 44。
+// - i_scenario（原样执行）：5 filler +20 → 64、exec +4 → 68 ≤ 88——与既有
+//   I 数学逐字对称（起点 44 不变）；I 判定逐字不回归。
+// - 区块池：H 用 4 块（≤ 6）；MM 已死 → H 的 4 块不显式归还（账本 moot，
+//   与 I 的 exec W/filler 块同款纪律）；i_scenario 不需新块（exec W 已
+//   分配、exec 从 cache 区创建）→ 无回归。
+// - 死亡计数：filler 无 watch（0 记录）、net/app 协议退出（批准时撤销
+//   watch → 0 记录）→ 计数恰 6 不回归。
+// ---------------------------------------------------------------------------
+
+/// H filler blob 的 pm 侧映射 VA（G 场景 bot Y 旧 VA 0x50200000——G 区块
+/// 已在 J 相位归还，映射已解除；与 I filler 的 G_CODE_X_VA 分离，避免
+/// i_scenario 的 g_write_bot 写错块——R7 纪律）。
+const H_FILLER_VA: usize = 0x5020_0000;
+/// net 可写块的 pm 侧瞬时映射 VA（pm 根内空闲段；blk 的 0x50A00000 段与
+/// store 的 0x50600000 段均避开）。
+const H_NET_W_VA_PM: usize = 0x50C0_0000;
+/// net DMA 块的 pm 侧瞬时映射 VA。
+const H_NET_DMA_VA_PM: usize = 0x50E0_0000;
+/// app 块的 pm 侧瞬时映射 VA（J 的 launch 用同值——H 时刻 J 已结束，复用）。
+const H_APP_VA_PM: usize = 0x5080_0000;
+/// H filler 期望 slot（MM 死后全部空闲；net 落其后的首个空槽 12）。
+const H_FILLER_SLOTS: [usize; 8] = [2, 5, 6, 7, 8, 9, 10, 11];
+
+fn h_scenario() {
+    putstr("[sos-services] service-pm: H scenario — unified network channel interface (R7 insertion after MM exit protocol, D16/D26)\n");
+
+    // ① 阶段 1 分配校验（四静态必须非零——违反 = 场景前提破坏）
+    // SAFETY：单 hart 顺序执行。
+    let filler_hpa = unsafe { *H_FILLER_HPA.0.get() };
+    let net_w_hpa = unsafe { *H_NET_W_HPA.0.get() };
+    let net_dma_hpa = unsafe { *H_NET_DMA_HPA.0.get() };
+    let app_hpa = unsafe { *H_APP_HPA.0.get() };
+    if filler_hpa == 0 || net_w_hpa == 0 || net_dma_hpa == 0 || app_hpa == 0 {
+        putstr("[sos-services] service-pm: PANIC: H phase-1 blocks missing, spin\n");
+        loop {}
+    }
+
+    // ② 写 H filler blob（BOT_BLOB + hpa 字段 0——填充进程只走 DIE 路径；
+    //    H_FILLER_VA 映射 = filler 块）
+    g_write_bot(H_FILLER_VA, 0);
+
+    // ③ 等 MM 真正死亡（批准待退 → 调度执行 exit：归还其 16 池槽 → 44/88）
+    h_probe_exit(MM_PID, "MM exited");
+
+    // ④ 8 filler 占 slot 2/5/6/7/8/9/10/11（BOT_BLOB 循环；共享同块 recv
+    //    缓冲偏移写入同值 DIE_MAGIC——良性，与 I/J 同款纪律；不 watch →
+    //    无死亡记录）
+    let mut fillers = [0usize; 8];
+    for (i, exp) in H_FILLER_SLOTS.iter().enumerate() {
+        let (e, p) = syscall::process_create(filler_hpa, G_BOT_SIZE, IMAGE_VA);
+        fillers[i] = p;
+        if e != Error::Success || p != *exp {
+            putstr("[sos-services] service-pm: PANIC: H slot filler mismatch (slot ");
+            putdec(i);
+            putstr(" -> pid ");
+            putdec(p);
+            putstr("), spin\n");
+            loop {}
+        }
+    }
+    putstr("[sos-services] service-pm: H slot fillers created (slots 2/5/6/7/8/9/10/11) — net will land slot 12 (well-known pid 12, D16/R7)\n");
+
+    // ⑤ net 创建（slot 12，源 = cache 区 HPA 0x89C00000 R|X）+ watch +
+    //    快照 + 三块映射（可写/DMA/app 预映射——R7：帧数据面不经过 MM，
+    //    CMD_SEND/RECV 经 NET_SCRATCH_VA 直访）
+    let (err, pid) = syscall::process_create(NET_CACHE_HPA, MEGAPAGE, IMAGE_VA);
+    putstr("[sos-services] service-pm: process_create(service-net, HPA ");
+    puthex(NET_CACHE_HPA);
+    putstr(") -> pid ");
+    putdec(pid);
+    putstr(", err ");
+    putdec(err as usize);
+    putstr("\n");
+    if err != Error::Success || pid != NET_PID {
+        putstr("[sos-services] service-pm: PANIC: net create mismatch, spin\n");
+        loop {}
+    }
+    cap_snapshot_record(pid);
+    let werr = syscall::watch(pid, WATCH_OP_REGISTER as usize);
+    if werr != Error::Success {
+        putstr("[sos-services] service-pm: PANIC: net watch failed, spin\n");
+        loop {}
+    }
+    let merr = syscall::map_block(pid, NET_W_VA, net_w_hpa, PERM_RW);
+    putstr("[sos-services] service-pm: H net writable mapped -> pid ");
+    putdec(pid);
+    putstr(", VA 0x40400000 (stack + driver state), err ");
+    putdec(merr as usize);
+    putstr("\n");
+    if merr != Error::Success {
+        putstr("[sos-services] service-pm: PANIC: net writable map failed, spin\n");
+        loop {}
+    }
+    let merr = syscall::map_block(pid, NET_DMA_VA, net_dma_hpa, PERM_RW);
+    putstr("[sos-services] service-pm: H net DMA mapped -> pid ");
+    putdec(pid);
+    putstr(", VA 0x40A00000 (virtio rings + frame buffers), err ");
+    putdec(merr as usize);
+    putstr("\n");
+    if merr != Error::Success {
+        putstr("[sos-services] service-pm: PANIC: net DMA map failed, spin\n");
+        loop {}
+    }
+    let merr = syscall::map_block(pid, NET_SCRATCH_VA, app_hpa, PERM_RW);
+    putstr("[sos-services] service-pm: H app block pre-mapped into net root -> VA ");
+    puthex(NET_SCRATCH_VA);
+    putstr(" (R7 frame data plane, no MM map), err ");
+    putdec(merr as usize);
+    putstr("\n");
+    if merr != Error::Success {
+        putstr("[sos-services] service-pm: PANIC: net scratch map failed, spin\n");
+        loop {}
+    }
+
+    // ⑥ GO → net（初始渠道 = virtio；DMA 块 HPA 随 GO 携带）
+    let go = unsafe { &mut *REPLY.0.get() };
+    *go = Message::new();
+    go.payload[0..4].copy_from_slice(&H_GO_MAGIC.to_le_bytes());
+    go.payload[4..8].copy_from_slice(&CHANNEL_VIRTIO.to_le_bytes());
+    go.payload[8..16].copy_from_slice(&(net_dma_hpa as u64).to_le_bytes());
+    let gerr = syscall::ipc_send(pid, go);
+    if gerr != Error::Success {
+        putstr("[sos-services] service-pm: PANIC: H net GO send failed, spin\n");
+        loop {}
+    }
+
+    // ⑦ DIE 7 filler（slot 5/6/7/8/9/10/11），**保留 slot 2 filler**——
+    //    app 确定性落 slot 5 的占位
+    for f in fillers.iter().skip(1) {
+        h_filler_exit(*f);
+    }
+    // SAFETY：单 hart 顺序执行。
+    unsafe { *H_SLOT2_FILLER.0.get() = fillers[0] };
+
+    // ⑧ app1（slot 5）→ 轮 1（virtio）→ RESULT 校验 → 退出协议
+    let app1 = h_app_create("app1");
+    let (ok, rx_bytes, tp) = h_app_round(app1);
+    if ok != 0 || rx_bytes != (FRAMES_PER_ROUND * FRAME_LEN) as u64 {
+        putstr("[sos-services] service-pm: PANIC: H app1 round mismatch (ok ");
+        putdec(ok as usize);
+        putstr(", rx_bytes ");
+        putdec(rx_bytes as usize);
+        putstr("), spin\n");
+        loop {}
+    }
+    // SAFETY：单 hart 顺序执行。
+    unsafe { *H_VIRTIO_TP.0.get() = tp };
+    putstr("[sos-services] service-pm: H app1 round (virtio): ");
+    putdec(FRAMES_PER_ROUND);
+    putstr(" frames x ");
+    putdec(FRAME_LEN);
+    putstr("B byte-exact, throughput_bps ");
+    putdec(tp as usize);
+    putstr("\n");
+    h_exit_protocol(app1, "app1");
+
+    // ⑨ CMD_SWITCH(2) → net 热切换（app 零修改，GO 语义两轮相同）
+    h_net_switch(CHANNEL_SIMULATED);
+
+    // ⑩ app2（slot 5——slot 2 filler 仍存活占位）→ 轮 2（simulated）→
+    //    指标断言（virtio > simulated，违反 → PANIC——禁止放宽）→ 退出协议
+    let app2 = h_app_create("app2");
+    let (ok, rx_bytes, tp) = h_app_round(app2);
+    if ok != 0 || rx_bytes != (FRAMES_PER_ROUND * FRAME_LEN) as u64 {
+        putstr("[sos-services] service-pm: PANIC: H app2 round mismatch (ok ");
+        putdec(ok as usize);
+        putstr(", rx_bytes ");
+        putdec(rx_bytes as usize);
+        putstr("), spin\n");
+        loop {}
+    }
+    // SAFETY：单 hart 顺序执行。
+    unsafe { *H_SIM_TP.0.get() = tp };
+    putstr("[sos-services] service-pm: H app2 round (simulated): ");
+    putdec(FRAMES_PER_ROUND);
+    putstr(" frames x ");
+    putdec(FRAME_LEN);
+    putstr("B byte-exact, throughput_bps ");
+    putdec(tp as usize);
+    putstr("\n");
+    // SAFETY：单 hart 顺序执行。
+    let tp_v = unsafe { *H_VIRTIO_TP.0.get() };
+    let tp_s = unsafe { *H_SIM_TP.0.get() };
+    putstr("[sos-services] service-pm: H metric assert: virtio throughput_bps ");
+    putdec(tp_v as usize);
+    putstr(" > simulated ");
+    putdec(tp_s as usize);
+    putstr(" (D16/D26)\n");
+    if tp_v <= tp_s {
+        putstr("[sos-services] service-pm: PANIC: H metric assert violated (virtio <= simulated), spin\n");
+        loop {}
+    }
+    h_exit_protocol(app2, "app2");
+
+    // ⑪ net 退出协议（CMD_SHUTDOWN → exit_request → exit_protocol_steps：
+    //    registry dereg 经 IP（存活 ✓）；MM reclaim 跳过（MM 已死）；watch
+    //    清除 → 批准。H OK 行打印于此）
+    h_net_shutdown();
+
+    // ⑫ 杀 slot 2 filler（占位使命完成；无 watch → 无死亡记录）→ 池回
+    //    44/88，free 44——i_scenario 原样执行（起点不变）
+    // SAFETY：单 hart 顺序执行。
+    let slot2 = unsafe { *H_SLOT2_FILLER.0.get() };
+    h_filler_exit(slot2);
+    // SAFETY：单 hart 顺序执行。
+    unsafe { *H_SLOT2_FILLER.0.get() = 0 };
+}
+
+/// H app 创建（slot 5 断言 + watch + app 块映射——同一块两轮复用，R7）。
+fn h_app_create(label: &str) -> usize {
+    let app_hpa = unsafe { *H_APP_HPA.0.get() };
+    let (err, pid) = syscall::process_create(APP_CACHE_HPA, MEGAPAGE, IMAGE_VA);
+    putstr("[sos-services] service-pm: process_create(net-test ");
+    putstr(label);
+    putstr(", HPA ");
+    puthex(APP_CACHE_HPA);
+    putstr(") -> pid ");
+    putdec(pid);
+    putstr(", err ");
+    putdec(err as usize);
+    putstr("\n");
+    if err != Error::Success || pid != 5 {
+        putstr("[sos-services] service-pm: PANIC: H app slot mismatch (");
+        putstr(label);
+        putstr("), spin\n");
+        loop {}
+    }
+    cap_snapshot_record(pid);
+    let werr = syscall::watch(pid, WATCH_OP_REGISTER as usize);
+    if werr != Error::Success {
+        putstr("[sos-services] service-pm: PANIC: H app watch failed, spin\n");
+        loop {}
+    }
+    let merr = syscall::map_block(pid, APP_W_VA, app_hpa, PERM_RW);
+    putstr("[sos-services] service-pm: H app block mapped -> pid ");
+    putdec(pid);
+    putstr(", VA 0x40400000 (");
+    putstr(label);
+    putstr("), err ");
+    putdec(merr as usize);
+    putstr("\n");
+    if merr != Error::Success {
+        putstr("[sos-services] service-pm: PANIC: H app map failed, spin\n");
+        loop {}
+    }
+    pid
+}
+
+/// H app 一轮：GO → RESULT（+ 死亡记录判别——app 提前死亡 → PANIC 可见）。
+/// 返回 (round_ok, rx_bytes, throughput_bps)。
+fn h_app_round(pid: usize) -> (u32, u64, u64) {
+    let go = unsafe { &mut *REPLY.0.get() };
+    *go = Message::new();
+    go.payload[0..4].copy_from_slice(&APP_GO_MAGIC.to_le_bytes());
+    let gerr = syscall::ipc_send(pid, go);
+    if gerr != Error::Success {
+        putstr("[sos-services] service-pm: PANIC: H app GO send failed, spin\n");
+        loop {}
+    }
+    let result = h_wait_msg(is_app_result(pid));
+    if payload_u32(&result, 0) == MAGIC_DEATH {
+        putstr("[sos-services] service-pm: PANIC: H app died before RESULT (death record), spin\n");
+        loop {}
+    }
+    (
+        payload_u32(&result, 4),
+        payload_u64(&result, 8),
+        payload_u64(&result, 16),
+    )
+}
+
+/// H app 退出协议（等 exit_request → **H 专属内联协议**：dereg → MM reclaim
+/// 显式跳过 → watch 清除 → 批准）→ 等死亡。
+///
+/// 为何不直接复用 exit_protocol_steps（R7 实现事实）：其 reclaim 步向 MM
+/// （pid 2）发 CMD_RECLAIM——H 场景里 **slot 2 幸存者 filler 存活**
+/// （app 确定性落 slot 5 的占位，必须存活至 app2 创建），会拦截发往 pid 2
+/// 的消息且不回复 → pm 永久等待（实测 stall）。I 场景同根事实的解法是
+/// 「先退 filler 再 reclaim」（slot 2 空 → InvalidPid 结构化跳过）；H 场景
+/// 占位使命使 filler 无法先退——故 reclaim 步显式跳过（MM 已死、区块
+/// owner=pm、账本 moot——与 I 的 exec W 块同款纪律）。
+fn h_exit_protocol(pid: usize, label: &str) {
+    let _req = h_wait_msg(is_exit_request_of(pid));
+    let (entry_count, dep_count, deps) = dereg_entries(pid);
+    putstr("[sos-services] service-pm: exit protocol pid ");
+    putdec(pid);
+    putstr(": registry dereg — ");
+    putdec(entry_count);
+    putstr(" entries, ");
+    putdec(dep_count);
+    putstr(" dependents\n");
+    for i in 0..dep_count {
+        notify_withdraw(pid, deps[i]);
+    }
+    putstr("[sos-services] service-pm: exit protocol pid ");
+    putdec(pid);
+    putstr(": MM reclaim skipped (MM dead + slot-2 filler intercept; blocks moot, R7)\n");
+    let werr = syscall::watch(pid, WATCH_OP_CLEAR as usize);
+    putstr("[sos-services] service-pm: watch clear(");
+    putdec(pid);
+    putstr(") before exit grant -> err ");
+    putdec(werr as usize);
+    putstr("\n");
+    if werr != Error::Success {
+        putstr("[sos-services] service-pm: PANIC: H watch clear failed before exit grant, spin\n");
+        loop {}
+    }
+    let reply = unsafe { &mut *REPLY.0.get() };
+    *reply = Message::new();
+    reply.payload[0] = CMD_EXIT_REQUEST;
+    reply.payload[4..8].copy_from_slice(&(Error::Success as u32).to_le_bytes());
+    let serr = syscall::ipc_send(pid, reply);
+    putstr("[sos-services] service-pm: exit protocol pid ");
+    putdec(pid);
+    putstr(": exit granted (kernel exit follows), reply err ");
+    putdec(serr as usize);
+    putstr("\n");
+    h_probe_exit(pid, label);
+}
+
+/// CMD_SWITCH → net（等回复 err=0；失败 → PANIC spin）。
+fn h_net_switch(target: u32) {
+    let req = unsafe { &mut *REPLY.0.get() };
+    *req = Message::new();
+    req.payload[0] = CMD_NET_SWITCH;
+    req.payload[4..8].copy_from_slice(&target.to_le_bytes());
+    let serr = syscall::ipc_send(NET_PID, req);
+    if serr != Error::Success {
+        putstr("[sos-services] service-pm: PANIC: H net switch send failed, spin\n");
+        loop {}
+    }
+    let reply = h_wait_msg(is_net_reply_of(CMD_NET_SWITCH));
+    let reply_err = payload_u32(&reply, 4);
+    putstr("[sos-services] service-pm: H net channel switched -> ");
+    putdec(target as usize);
+    putstr(" (CMD_SWITCH hot driver swap, D26), err ");
+    putdec(reply_err as usize);
+    putstr("\n");
+    if reply_err != 0 {
+        putstr("[sos-services] service-pm: PANIC: H net switch failed, spin\n");
+        loop {}
+    }
+}
+
+/// net 退出协议（CMD_SHUTDOWN → exit_request → H 专属内联协议——与
+/// h_exit_protocol 同款：dereg 经 IP（存活 ✓）、MM reclaim 显式跳过
+/// （MM 已死 + slot-2 filler 拦截，账本 moot）；H OK 行打印于此）。
+fn h_net_shutdown() {
+    let req = unsafe { &mut *REPLY.0.get() };
+    *req = Message::new();
+    req.payload[0] = CMD_NET_SHUTDOWN;
+    let serr = syscall::ipc_send(NET_PID, req);
+    if serr != Error::Success {
+        putstr("[sos-services] service-pm: PANIC: H net shutdown send failed, spin\n");
+        loop {}
+    }
+    h_exit_protocol(NET_PID, "net exited");
+    putstr("[sos-services] H OK: unified channel interface, same app, two channels, metrics differ (D16/D26)\n");
+}
+
+/// H 填充进程退出（DIE 魔数 + ipc_send 存活探针；G 的 g_bot_exit 同款模式，
+/// 独立日志行避免回改已 review 的场景）。
+fn h_filler_exit(filler: usize) {
+    let die = unsafe { &mut *REPLY.0.get() };
+    *die = Message::new();
+    die.payload[0..4].copy_from_slice(&DIE_MAGIC.to_le_bytes());
+    let serr = syscall::ipc_send(filler, die);
+    if serr != Error::Success {
+        putstr("[sos-services] service-pm: PANIC: H filler DIE send failed, spin\n");
+        loop {}
+    }
+    h_probe_exit(filler, "filler");
+}
+
+/// H 存活探针等进程死亡（探针消息被目标进程的等待循环消费，良性；G 同款）。
+fn h_probe_exit(pid: usize, label: &str) {
+    let probe = unsafe { &mut *REPLY.0.get() };
+    *probe = Message::new();
+    loop {
+        let perr = syscall::ipc_send(pid, probe);
+        if perr == Error::InvalidPid {
+            break;
+        }
+        syscall::yield_now();
+    }
+    putstr("[sos-services] service-pm: H step: ");
+    putstr(label);
+    putstr(" pid ");
+    putdec(pid);
+    putstr(" exited — queue slots freed\n");
+}
+
+/// H 场景的服务等待（j_wait_msg 同款纪律：pending 保序 + cap_query 即时服务
+/// + re-stash 后落穿 recv——J4 活锁/保序修复的同一形态）。
+fn h_wait_msg<F: Fn(&Message) -> bool>(pred: F) -> Message {
+    loop {
+        if let Some(m) = pop_pending() {
+            if pred(&m) {
+                return m;
+            }
+            if m.payload[0] == CMD_CAP_QUERY {
+                handle_cap_query(&m);
+                continue;
+            }
+            if !push_pending_front(&m) {
+                putstr("[sos-services] service-pm: PANIC: pending overflow (H wait), spin\n");
+                loop {}
+            }
+        }
+        let msg = recv_msg();
+        if pred(&msg) {
+            return msg;
+        }
+        if msg.payload[0] == CMD_CAP_QUERY {
+            handle_cap_query(&msg);
+            continue;
+        }
+        putstr("[sos-services] service-pm: H wait: unexpected message stashed (payload[0]=");
+        putdec(msg.payload[0] as usize);
+        putstr(", sender pid ");
+        putdec(msg.sender as usize);
+        putstr(")\n");
+        if !stash(&msg) {
+            putstr("[sos-services] service-pm: PANIC: pending overflow (H wait), spin\n");
+            loop {}
+        }
+    }
+}
+
+/// app 结果判别（sender == app 且 RESULT 魔数或死亡记录命中——上层按
+/// MAGIC_DEATH 判别提前死亡，避免无限等待）。
+fn is_app_result(pid: usize) -> impl Fn(&Message) -> bool {
+    move |m: &Message| {
+        m.sender as usize == pid
+            && (payload_u32(m, 0) == APP_RESULT_MAGIC || payload_u32(m, 0) == MAGIC_DEATH)
+    }
+}
+
+/// net 回复判别（payload[0] = 命令回显 && sender == net）。
+fn is_net_reply_of(cmd: u8) -> impl Fn(&Message) -> bool {
+    move |m: &Message| m.sender as usize == NET_PID && m.payload[0] == cmd
+}
+
+/// 退出请求判别（sender == pid 且命令 = CMD_EXIT_REQUEST）。
+fn is_exit_request_of(pid: usize) -> impl Fn(&Message) -> bool {
+    move |m: &Message| m.sender as usize == pid && m.payload[0] == CMD_EXIT_REQUEST
+}
+
 /// MM alloc（指定 VA）→ 区块 HPA（J 场景：shell 可写块 / app 区块；
 /// G 的 g_mm_alloc 不共用——各自日志/校验语义独立，避免回改已 review 场景）。
 fn j_mm_alloc(va: usize) -> usize {
@@ -2006,6 +2557,7 @@ fn handle_ps(sender: usize) {
     ps_row(9, "exec", "not-created");
     ps_row(10, "SH", "running");
     ps_row(11, "blk", "running");
+    ps_row(12, "NET", "not-created");
     // SAFETY：单 hart 顺序执行。
     let j_app = unsafe { *J_APP_PID.0.get() };
     if j_app != 0 {
@@ -2024,7 +2576,7 @@ fn handle_ps(sender: usize) {
     *reply = Message::new();
     reply.payload[0] = CMD_PS;
     reply.payload[4..8].copy_from_slice(&(Error::Success as u32).to_le_bytes());
-    reply.payload[8..16].copy_from_slice(&(12u64).to_le_bytes());
+    reply.payload[8..16].copy_from_slice(&(13u64).to_le_bytes());
     let send_err = syscall::ipc_send(sender, reply);
     if send_err != Error::Success {
         putstr("[sos-services] service-pm: ps reply send failed err ");

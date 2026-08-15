@@ -105,8 +105,11 @@ pub enum ProcState {
 /// service_pm j_scenario。**Task J4（D50）：slot 11 = service-blk（BLK，
 /// well-known pid 11，RAM disk 块设备服务）**——J4 在填充进程 + shell
 /// 存活时创建，确定性落入本槽（架构师裁决 2026-08-15）。
+/// **Task H（D16/R7）：slot 12 = service-net（NET，well-known pid 12，
+/// 网络渠道服务）**——H 场景（R7：MM 退出协议后）以 8 填充进程占 slot
+/// 2/5/6/7/8/9/10/11 后创建，确定性落入本槽；MAX_PROCS 13（R7 授权）。
 pub const PROC_NAMES: [&str; MAX_PROCS] =
-    ["P1", "PM", "MM", "IP", "P2", "P3", "P6", "P7", "ASM", "EXEC", "SH", "BLK"];
+    ["P1", "PM", "MM", "IP", "P2", "P3", "P6", "P7", "ASM", "EXEC", "SH", "BLK", "NET"];
 
 /// well-known 槽（D33 pid 1 = 进程管理；D34 pid 2 = MM、pid 3 = IPC 注册）。
 pub const SLOT_P1: usize = 0;
@@ -366,8 +369,13 @@ impl ProcessContext {
 /// 进程表容量（D1：8 槽；Task C 为固定 2。F1 D44：8 → 12——slot 0–7
 /// 身份不变（P1/PM/MM/IP/P2/P3/store/client），slot 8 = service-assembler
 /// （D36 well-known pid 8），9-11 空闲备用。每进程独立 Sv39 根表
-/// （mmu.rs ProcRoots/ProcMidsUser）随本常量自动扩为 12 组）。
-pub const MAX_PROCS: usize = 12;
+/// （mmu.rs ProcRoots/ProcMidsUser）随本常量自动扩为 12 组。
+/// **Task H（D16/R7，架构师裁决 2026-08-15）：12 → 13**——slot 12 =
+/// service-net（well-known pid 12；H 场景以 8 填充进程占 slot
+/// 2/5/6/7/8/9/10/11 后创建，确定性落入本槽；池数学见 service_pm
+/// h_scenario 头注释——峰值 80 ≤ 88，R7 独立复核通过）。根表数组
+/// （ProcRoots/ProcMidsUser）随本常量自动扩为 13 组。
+pub const MAX_PROCS: usize = 13;
 
 /// 单 hart 内核全局：进程表与当前 ctx 指针；`UnsafeCell` 包装承载
 /// 运行期写入（`static` 要求 `Sync`，而 `UnsafeCell` 本身 `!Sync`）。

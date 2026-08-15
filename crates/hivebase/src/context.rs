@@ -166,6 +166,17 @@ pub const SHARED_CACHE_SIZE: usize = 0x0100_0000; // 16 MiB
 pub const RAMDISK_START: usize = 0x8A00_0000;
 pub const RAMDISK_SIZE: usize = 0x0200_0000; // 32 MiB
 
+/// virtio MMIO 设备区（Task H/D16：0x10000000..0x10200000，2MiB，恒等 RW）。
+/// QEMU virt 机 virtio-mmio 基址 0x10001000 落在本区（首槽；实现时读 magic
+/// 0x74726976 实证）。**仅 A guest**（kernel guest）的 hgatp 恒等映射本段
+/// （B2 无本区映射——设备归 guest A 的网络渠道服务，与 RAM disk 同款纪律）。
+/// G 阶段 root 索引 0（0x10000000 >> 30 == 0），与内核区/cache/ramdisk 的
+/// root 索引 2 不同根项——hivebase 侧在 root[0] 挂同一中间表（见 mmu.rs
+/// build_mmio_map）。per-process 设备映射（4KiB 叶级 + 设备授权表）为
+/// Deferred Concern：ceiling = 全可信进程；trigger = 不可信进程引入。
+pub const MMIO_START: usize = 0x1000_0000;
+pub const MMIO_SIZE: usize = 0x0020_0000; // 2 MiB（1 个 2MiB 叶）
+
 /// B2 hgatp 的 G 阶段偏移：GPA 0x85000000..0x87000000 → HPA 0x87000000..0x89000000。
 pub const GUEST_OFFSET: usize = 0x0200_0000;
 
@@ -193,6 +204,14 @@ const _: () = {
     assert!(RAMDISK_START + RAMDISK_SIZE == 0x8C00_0000);
     assert!(RAMDISK_SIZE % (2 * 1024 * 1024) == 0);
     assert!(RAMDISK_START >> 30 == KERNEL_GUEST_START >> 30); // 同一 root 索引（1GiB 段）
+    // Task H：MMIO 区几何——2MiB 对齐、单叶（2MiB）、root 索引 0（与内核区
+    // root 索引 2 不同根项）、不与任何既有区域重叠、覆盖 QEMU virtio-mmio
+    // 基址 0x10001000。
+    assert!(MMIO_START % (2 * 1024 * 1024) == 0 && MMIO_SIZE % (2 * 1024 * 1024) == 0);
+    assert!(MMIO_SIZE / (2 * 1024 * 1024) == 1);
+    assert!(MMIO_START >> 30 == 0 && MMIO_START >> 30 != KERNEL_GUEST_START >> 30);
+    assert!(MMIO_START + MMIO_SIZE <= GUEST_A_START); // 低于全部 guest 区域
+    assert!(MMIO_START <= 0x1000_1000 && 0x1000_1000 + 0x200 <= MMIO_START + MMIO_SIZE);
     // 偏移映射的 GPA 范围恰为内核区（同一套二进制复用同一链接地址）。
     assert!(KERNEL_GUEST_START + GUEST_OFFSET == B_GUEST_START);
 };

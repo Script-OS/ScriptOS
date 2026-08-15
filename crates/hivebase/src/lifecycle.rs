@@ -19,10 +19,12 @@ use core::cell::UnsafeCell;
 use crate::alloc::{self, AllocError, REGION_ALLOC_BASE};
 use crate::console::{putdec, puthex, putstr};
 use crate::context::{
-    GuestContext, GuestState, GUEST_OFFSET, KERNEL_GUEST_START, RAMDISK_SIZE, RAMDISK_START,
-    SHARED_CACHE_SIZE, SHARED_CACHE_START,
+    GuestContext, GuestState, GUEST_OFFSET, KERNEL_GUEST_START, MMIO_SIZE, MMIO_START,
+    RAMDISK_SIZE, RAMDISK_START, SHARED_CACHE_SIZE, SHARED_CACHE_START,
 };
-use crate::mmu::{build_identity_map, build_offset_map, build_ramdisk_map, build_shared_map};
+use crate::mmu::{
+    build_identity_map, build_mmio_map, build_offset_map, build_ramdisk_map, build_shared_map,
+};
 
 /// guest 表容量（句柄空间上限）。
 pub const MAX_GUESTS: usize = 8;
@@ -132,6 +134,9 @@ pub fn create(
 /// 恒等 R|X 映射（追加到同一中间表，不零化——cache 与内核区同属 root 索引 2）。
 /// J4（D50）扩展：hgatp 追加 RAM disk 块设备区（0x8A000000..0x8C000000）
 /// 恒等 **RW** 映射（追加到同一中间表；无 X——数据面）。仅 A guest 映射本区。
+/// Task H（D16/R7）扩展：hgatp 追加 virtio MMIO 设备区
+/// （0x10000000..0x102000000）恒等 **RW** 映射（追加到同一中间表，root 索引 0；
+/// 无 X——MMIO 寄存器面）。仅 A guest 映射本区（设备归 guest A 的网络渠道服务）。
 pub fn create_kernel_fixture(
     name: &'static str,
     region_start: usize,
@@ -162,6 +167,8 @@ pub fn create_kernel_fixture(
         build_shared_map(root, mid, SHARED_CACHE_START, SHARED_CACHE_SIZE);
         // J4（D50）：RAM disk 块设备区恒等 RW（无 X；追加不零化）
         build_ramdisk_map(root, mid, RAMDISK_START, RAMDISK_SIZE);
+        // Task H（D16）：virtio MMIO 设备区恒等 RW（无 X；追加不零化，root[0]）
+        build_mmio_map(root, mid, MMIO_START, MMIO_SIZE);
         // SAFETY：handle 由 alloc_slot 返回（在界内、已置 in_use）。
         let ctx = &mut (&mut *GUESTS.0.get())[handle].ctx;
         *ctx = GuestContext::new();
@@ -191,7 +198,11 @@ pub fn create_kernel_fixture(
     puthex(RAMDISK_START);
     putstr("..");
     puthex(RAMDISK_START + RAMDISK_SIZE);
-    putstr(" identity RW (D50)\n");
+    putstr(" identity RW (D50), virtio MMIO ");
+    puthex(MMIO_START);
+    putstr("..");
+    puthex(MMIO_START + MMIO_SIZE);
+    putstr(" identity RW (D16)\n");
     Ok(handle)
 }
 

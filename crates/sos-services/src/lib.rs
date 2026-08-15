@@ -578,6 +578,113 @@ pub mod blk_protocol {
     pub const ERR_INVALID_ARG: u32 = 2;
 }
 
+/// service-net 网络渠道服务协议（Task H，D16/D26/R7；service_net.rs /
+/// service_pm / net_test.rs / net crate / run.sh 互指）。
+///
+/// 渠道协议（R7 裁决 2026-08-15 后的数据面形态）：
+/// - 命令：CMD_SEND(1)/CMD_RECV(2)/CMD_METRICS(3)/CMD_SWITCH(4)/CMD_SHUTDOWN(5)。
+/// - GO（pm → net）：payload[0..4]=GO_MAGIC、[4..8]=初始渠道 id u32
+///   （CHANNEL_VIRTIO=1 / CHANNEL_SIMULATED=2）、[8..16]=DMA 块 HPA u64 LE。
+/// - **帧数据面（R7）**：客户端块 HPA 在 net 创建后由 pm 经内核 map_block
+///   **预映射**进 net 根（NET_SCRATCH_VA——R7 裁决：MM 在 H 时刻已死，
+///   服务不再走 MM CMD_MAP/SCRATCH 流程；请求里的 HPA 参数保留但服务侧
+///   以预映射 VA 为准）。CMD_SEND 请求 [4..12]=客户端块 HPA u64 LE、
+///   [12..16]=块内 offset u32 LE、[16..20]=帧长 u32 LE——服务从
+///   NET_SCRATCH_VA + offset 拷贝帧字节（IPC payload 只带元数据，禁止
+///   消息流冒充帧数据面）。CMD_RECV 请求同布局（[16..20]=缓冲上限 u32）——
+///   服务收到帧后写回 NET_SCRATCH_VA + offset，回复 [8..16]=帧长 u64 LE。
+/// - CMD_SWITCH 请求 [4..8]=目标渠道 id——**热切换驱动**（app 零修改：
+///   渠道选择在服务侧，GO 语义两轮相同，D26）。
+/// - CMD_METRICS：无参数；回复 [4..8]=err、[8..16]=throughput_bps u64、
+///   [16..24]=avg_latency_ticks u64、[24..28]=rx_frames u32；完整指标行
+///   由服务日志打印（run.sh 判定）。
+/// - CMD_SHUTDOWN（pm → net）：走 pm 退出协议（批准等待期间继续服务 1-4，
+///   blk 同款 D43 teardown 可读）。
+/// - 服务错误码：ERR_NOT_READY=1（帧未到，重试）、ERR_INVALID_ARG=2、
+///   ERR_BAD_CHANNEL=3、ERR_DEVICE=4、ERR_BUF_TOO_SMALL=5。
+///
+/// 服务形态（与 exec/shell/blk 同模式，D46/D49/D50）：映像 QEMU loader 装入
+/// 共享 cache 区 0x89C00000（R|X）；可写状态块 + DMA 块（virtio 环/缓冲 +
+/// simulated 回环缓冲）经 pm alloc + map_block（R7 阶段 1 六分配，区块池
+/// 数学见 service_pm h_scenario 头注释）；boot 注册 IPC-REG 进程 provider
+/// 「net 」；退出走 pm 协议（批准时撤销 watch → 无死亡记录）。
+pub mod net_protocol {
+    /// service-net well-known pid（D16/R7；slot 12——H 场景以 8 填充进程占
+    /// slot 2/5/6/7/8/9/10/11 后创建，确定性落入本槽，见 service_pm
+    /// h_scenario；MAX_PROCS 13）。
+    pub const NET_PID: usize = 12;
+    /// net 映像 HPA（共享包 cache 区 0x89000000 + 0xC00000；run.sh loader
+    /// 装配期装入；pm 经 process_create(源=cache 区 HPA, R|X) 运行期创建）。
+    pub const NET_CACHE_HPA: usize = 0x89C0_0000;
+    /// net-test app 映像 HPA（cache 区 + 0xE00000；两轮渠道同一二进制）。
+    pub const APP_CACHE_HPA: usize = 0x89E0_0000;
+    /// 命令 1：send（帧从客户端块 → 渠道 TX）。
+    pub const CMD_SEND: u8 = 1;
+    /// 命令 2：recv（渠道 RX → 客户端块）。
+    pub const CMD_RECV: u8 = 2;
+    /// 命令 3：metrics（当前渠道累计指标）。
+    pub const CMD_METRICS: u8 = 3;
+    /// 命令 4：switch（热切换驱动）。
+    pub const CMD_SWITCH: u8 = 4;
+    /// 命令 5：shutdown（pm → net：走 pm 退出协议）。
+    pub const CMD_SHUTDOWN: u8 = 5;
+    /// 渠道 id：virtio（真实设备 + 宿主 echo helper 往返）。
+    pub const CHANNEL_VIRTIO: u32 = 1;
+    /// 渠道 id：simulated（内部回环 + token bucket 限速）。
+    pub const CHANNEL_SIMULATED: u32 = 2;
+    /// pm → net 的 go 魔数（payload[0..4]；创建 + 三块映射后发送）。
+    pub const GO_MAGIC: u32 = 0x4C00_0001;
+    /// pm → app 的 go 魔数（payload[0..4]；两轮相同——GO 语义两轮相同，D26）。
+    pub const APP_GO_MAGIC: u32 = 0x4C00_0002;
+    /// app → pm 的轮次结果魔数（payload[0..4]；[4..8]=round_ok u32、
+    /// [8..16]=rx_bytes u64、[16..24]=throughput_bps u64、[24..28]=frames u32）。
+    pub const APP_RESULT_MAGIC: u32 = 0x4C00_0003;
+    /// 服务自注册的进程 provider 名（"net " 的 u32 LE；D42 统一键空间）。
+    pub const NAME_NET: u32 = 0x2074_656E;
+    /// net 可写状态块 VA（MM alloc 区块，pm 经 map_block 映射进 net 根）：
+    /// 栈 0x40400000..0x40404000（16KiB，向下生长）、recv/reply 消息缓冲、
+    /// 驱动状态区 0x40420000 起（virtio/simulated driver 实例 + 帧临时缓冲）。
+    pub const NET_W_VA: usize = 0x4040_0000;
+    /// net 栈顶（net_entry.S 设置；栈向下生长 16KiB）。
+    pub const NET_STACK_TOP: usize = NET_W_VA + 0x4000;
+    /// net DMA 块 VA（MM alloc 区块，pm 经 map_block 映射进 net 根）：
+    /// virtio 描述符/avail/used 环 + RX/TX 帧缓冲池（布局见 net crate
+    /// virtio::DESC_TX_OFF 等——设备 DMA 区，寄存器写 HPA）。
+    pub const NET_DMA_VA: usize = 0x40A0_0000;
+    /// net 根内对客户端块（app 块）的**预映射 VA**（R7：pm 在 net 创建后
+    /// GO 前经内核 map_block 预映射，服务 CMD_SEND/RECV 直接经本 VA 搬运——
+    /// MM 在 H 时刻已死，不再走 MM CMD_MAP/SCRATCH 流程）。
+    pub const NET_SCRATCH_VA: usize = 0x40C0_0000;
+    /// net-test app 可写块 VA（MM alloc 区块，pm 经 map_block 映射进 app 根）：
+    /// 栈 0x40400000..0x40404000、recv/reply 缓冲、帧缓冲 0x40408000
+    /// （发送区）/ 0x4040A000（接收区）。
+    pub const APP_W_VA: usize = 0x4040_0000;
+    /// app 栈顶（app entry 设置；栈向下生长 16KiB）。
+    pub const APP_STACK_TOP: usize = APP_W_VA + 0x4000;
+    /// app 块内帧发送区偏移（8 × 1024B = 8KiB）。
+    pub const APP_TX_OFF: usize = 0x8000;
+    /// app 块内帧接收区偏移（8 × 1024B）。
+    pub const APP_RX_OFF: usize = 0xA000;
+    /// 每轮帧数（8 帧——simulated 队列容量 = SIM_QUEUE_CAP 8）。
+    pub const FRAMES_PER_ROUND: usize = 8;
+    /// 帧总长（14B 以太头 + 1010B payload；与 net_echo.py 定长帧互指）。
+    pub const FRAME_LEN: usize = 1024;
+    /// EtherType（POC 私有 L2 协议标签，Deferred ③：真实 IP 栈另立）。
+    pub const ETHERTYPE_POC: u16 = 0x88B5;
+    /// 服务错误码（0=Success；结构化）。
+    pub const ERR_SUCCESS: u32 = 0;
+    /// 帧未就绪（recv 无帧/限速未到——调用方重试）。
+    pub const ERR_NOT_READY: u32 = 1;
+    /// 参数非法（offset/长度越界等）。
+    pub const ERR_INVALID_ARG: u32 = 2;
+    /// 未知渠道 id。
+    pub const ERR_BAD_CHANNEL: u32 = 3;
+    /// 设备错误（virtio 初始化/发送确认失败）。
+    pub const ERR_DEVICE: u32 = 4;
+    /// 缓冲不足（帧大于缓冲上限）。
+    pub const ERR_BUF_TOO_SMALL: u32 = 5;
+}
+
 /// VU ecall 封装（编号/语义见 shared/ 契约；内核在 sepc+4 后恢复）。
 /// 仅 riscv64 目标编译（含 ecall 内联汇编；host 测试构建不引用本模块）。
 #[cfg(target_arch = "riscv64")]

@@ -1,5 +1,5 @@
 #!/bin/sh
-# ScriptOS 启动链运行脚本（真实 QEMU 验证，Task A + B1 + B2 + C1 + C2 + D1 + D2 + E2b + F1 + F1b + F2 + G + I + J + J4）。
+# ScriptOS 启动链运行脚本（真实 QEMU 验证，Task A + B1 + B2 + C1 + C2 + D1 + D2 + E2b + F1 + F1b + F2 + G + I + J + J4 + H）。
 #
 # 启动链（ARCHITECTURE.md D27/D28/D29/D30/D33/D34/D35/D36/D42/D43/D44）：
 #   QEMU BootROM → rustsbi-qemu（M 态 trap + SBI）→ boot（HS，链接 0x80200000）
@@ -56,6 +56,13 @@
 # 结构化负向 → size 几何行）→ rollback main（store branch switch）→
 # exit → 挂起 store 退出协议恢复前先 blk shutdown（pm 协议退出 + 区块
 # 归还 + J4 OK）。
+# Task H 网络渠道抽象（D16/D26/R7：统一渠道接口——同一 app 二进制两渠道
+# 各跑一轮，渠道切换 = 服务 CMD_SWITCH 热切换（app 零修改，GO 语义两轮
+# 相同）；virtio 真实设备 + QEMU socket 后端 + 宿主 echo helper
+# （net_echo.py，定长帧回显）逐字节往返、simulated 内部回环（rdtime
+# 截止时间 + token bucket 限速）；pm 指标断言 virtio 吞吐 > simulated
+# （违反 PANIC）。R7 插入点 = MM 退出协议之后（原 BLK 插入点方案池数学
+# 92 > 88 打回——见 PLAN Task H 行）。H 判定见下方新增段。
 #
 # 用法：./run.sh（可从任意目录调用；需先分别构建 boot / sos-kernel /
 #   shared / sos-services；固件已锁定，勿重新构建；F2 需 riscv64-elf-objcopy
@@ -199,7 +206,9 @@ EXEC_IMG="../../target/riscv64gc-unknown-none-elf/release/service-exec"
 SHELL_IMG="../../target/riscv64gc-unknown-none-elf/release/service-shell"
 HELLO_IMG="../../target/riscv64gc-unknown-none-elf/release/service-hello"
 BLK_IMG="../../target/riscv64gc-unknown-none-elf/release/service-blk"
-for img in "$KERNEL_IMG" "$PM_IMG" "$P3_IMG" "$MM_IMG" "$IP_IMG" "$ST_IMG" "$CS_IMG" "$ASM_IMG" "$EXEC_IMG" "$SHELL_IMG" "$HELLO_IMG" "$BLK_IMG"; do
+NET_IMG="../../target/riscv64gc-unknown-none-elf/release/service-net"
+APP_IMG="../../target/riscv64gc-unknown-none-elf/release/net-test"
+for img in "$KERNEL_IMG" "$PM_IMG" "$P3_IMG" "$MM_IMG" "$IP_IMG" "$ST_IMG" "$CS_IMG" "$ASM_IMG" "$EXEC_IMG" "$SHELL_IMG" "$HELLO_IMG" "$BLK_IMG" "$NET_IMG" "$APP_IMG"; do
     if [ ! -f "$img" ]; then
         echo "错误: 未找到镜像 $img" >&2
         echo "请分别在 crates/sos-kernel 与 crates/sos-services 下构建（见上方 RUSTC 写法）" >&2
@@ -290,6 +299,18 @@ else
     exit 1
 fi
 
+# Task H（D16）：宿主 echo helper（QEMU socket 后端对端）。QEMU `listen`
+# 模式（helper 主动连接、失败循环重试）——先于 QEMU 启动；QEMU 结束后
+# 终止并打印其日志。
+if ! command -v python3 >/dev/null 2>&1; then
+    echo "错误: 未找到 python3（Task H 宿主 echo helper 需要）" >&2
+    exit 1
+fi
+NET_ECHO_LOG="target/net-echo.log"
+: > "$NET_ECHO_LOG"
+python3 net_echo.py 2>> "$NET_ECHO_LOG" &
+ECHO_PID=$!
+
 echo "启动真实启动链: QEMU BootROM -> rustsbi-qemu(M) -> boot(HS)..."
 echo "固件: $FW"
 echo "内核: $ELF"
@@ -359,6 +380,10 @@ echo "J4: blk 映像 cache+0xA00000 = 0x89A00000（运行期 process_create 装�
     -device loader,file=../../target/riscv64gc-unknown-none-elf/release/service-shell,addr=0x89600000 \
     -device loader,file=../../target/riscv64gc-unknown-none-elf/release/service-hello,addr=0x89800000 \
     -device loader,file=../../target/riscv64gc-unknown-none-elf/release/service-blk,addr=0x89A00000 \
+    -device loader,file=../../target/riscv64gc-unknown-none-elf/release/service-net,addr=0x89C00000 \
+    -device loader,file=../../target/riscv64gc-unknown-none-elf/release/net-test,addr=0x89E00000 \
+    -netdev socket,id=n1,listen=:18001 \
+    -device virtio-net-device,netdev=n1 \
     > "$LOG" 2>&1 &
 QEMU_PID=$!
 
@@ -372,6 +397,12 @@ wait "$QEMU_PID"
 QEMU_STATUS=$?
 kill "$TIMER_PID" 2>/dev/null
 wait "$TIMER_PID" 2>/dev/null
+
+# Task H：QEMU 结束后终止 echo helper 并打印其日志（判定证据的一部分）
+kill "$ECHO_PID" 2>/dev/null
+wait "$ECHO_PID" 2>/dev/null
+echo "---- net-echo helper log ----"
+cat "$NET_ECHO_LOG"
 
 # 统一打印完整日志（无论成功失败）
 cat "$LOG"
@@ -1075,6 +1106,93 @@ fi
 # blk 经 pm 退出协议（批准时撤销 watch）→ 死亡记录计数仍恰 6 不回归
 #（上方既有计数判定覆盖）。J 的 shell 快照 {IPC_USE} 亦经 caps 命令实证。
 
+# ---- H 判定（网络渠道抽象，D16/D26/R7）----
+if ! grep -qF "[sos-kernel] process_create: pid 12 (NET) <- package cache region" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 'process_create: pid 12 (NET) <- package cache region'，Task H（net 运行期从 cache 区装载，slot 12，R7）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "[sos-services] service-net: boot" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 '[sos-services] service-net: boot'，Task H（渠道服务 boot，pid 12）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "[sos-services] service-net: virtio mmio 0x0000000010008000 magic 0x74726976" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 virtio magic 证据行（实测设备槽 0x10008000），Task H（QEMU virtio-mmio 平台事实实证：magic 0x74726976）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "[sos-services] service-net: virtio legacy flow: GuestPageSize 4096 + QueueAlign + QueuePFN queues rx0/tx1 num 128, DRIVER_OK" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 legacy 流证据行，Task H（QEMU 11 实测 Version=1：GuestPageSize + QueuePFN + DRIVER_OK——平台事实按实测处理）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "[sos-services] service-net: registered provider 'net ' (pid 12)" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 net 的 IPC-REG 注册行，Task H（D42 统一键空间条目）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "[sos-services] service-net: switch -> channel 2 (simulated) (hot driver swap, D26)" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 CMD_SWITCH 热切换行，Task H（渠道切换 = 服务热切换，app 零修改）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "[sos-services] net-test: round complete - 8 frames x 1024B byte-exact" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 net-test 轮次校验行，Task H（帧往返 byte-exact）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+NET_ROUNDS=$(grep -cF "[sos-services] net-test: round complete" "$LOG")
+if [ "$NET_ROUNDS" -ne 2 ]; then
+    echo "" >&2
+    echo "错误: net-test 轮次行计数 = ${NET_ROUNDS}（期望 2 = virtio 轮 + simulated 轮），Task H（同一 app 二进制两渠道各跑一轮）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "[sos-services] service-pm: H metric assert: virtio throughput_bps " "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 pm 指标断言行，Task H（virtio 吞吐 > simulated 吞吐的机器验证）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "[sos-services] service-pm: exit protocol pid 12: exit granted" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 'exit protocol pid 12: exit granted'，Task H（net 走 pm 退出协议）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "death: pid 12 (NET), watcher none" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 'death: pid 12 (NET), watcher none'，Task H（net 协议退出无死亡记录）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "[sos-services] H OK: unified channel interface, same app, two channels, metrics differ (D16/D26)" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 'H OK: unified channel interface'，Task H（场景收口）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+# 宿主 echo helper：两轮渠道中仅 virtio 轮走真实设备 → helper 恰回显 8 帧
+#（net-test 每轮 8 帧；simulated 轮不触达 helper）
+NET_ECHOED=$(grep -cF "net-echo: frame " "$NET_ECHO_LOG")
+if [ "$NET_ECHOED" -ne 8 ]; then
+    echo "" >&2
+    echo "错误: 宿主 echo helper 回显帧数 = ${NET_ECHOED}（期望 8 = virtio 轮 8 帧），Task H（真实设备 + socket 后端 + helper 往返）验证未通过" >&2
+    echo "echo helper 日志: $NET_ECHO_LOG" >&2
+    exit 1
+fi
+# H 全部走协议退出/无 watch → 死亡记录计数仍恰 6（上方既有计数判定覆盖）；
+# 池/槽数学（R7）：峰值 80 ≤ 88、H 后回 44 → i_scenario 原样（I 判定
+# 逐字不回归，上方既有 I 判定覆盖）。
+
 echo ""
-echo "OK: 真实启动链验证通过（rustsbi 引导 + HS 确认 + B1 隔离 + B2 quota/lifecycle + C1 定时器轮转 + C2 IPC 语义 + D1 服务栈（弹性扩容 + 真实 IPC 进程创建 + 独立地址空间）+ D2 服务栈（MM 区块 alloc/free/复用 + IPC-REG 注册/NotFound + 阈值预扩容 + E6 回收归因）+ E2b 存储服务（store RAM 后端 3 块 + 共享映射 commit/checkout + 内容寻址去重 + 分支独立 + 检出逐字节校验）+ F1 包/装配机制（装配图 G1-G5 + 统一键空间 + 增量 reconciliation + 撤包顺序 + L-Raise + E12 系统级优先 + 收敛 + pm 退出协议全序列）+ F1b 死亡报告通道（watch 9 注册/清除 + VU 致命 fault 死亡转换 + 死亡记录投递 exactly-once=6（5 rogues + 1 J crash app）+ 批准时撤销 watch（协议退出无死亡记录）+ pm 失效流程 + 负向）+ F2 双 guest 跨 guest 只读共享（guest B2 偏移映射下启动 + A/B2 同一 HPA 共享区校验 + per-guest 定时器定向 VSTIP + 固定次序轮转 + B2 越界隔离负向）+ G Capability 权限（进程启动快照拷贝 + cap 命令组 + store checkout D40③ interception 检查点 + 用户级 revoke 快照实证 + timeboxed 授权 rdtime 真实过期 CapExpired + revoke CapDenied + SYSTEM 拒绝 + G OK）+ I wasm 双轨执行器（执行器映像 cache 区装载 + 运行期 process_create（slot 9，R|X）+ wasm 模块 U=1 R 共享映射直读 + 自研解释器 74 指令 + import print → 真实 syscall 往返 WASM42 + I OK + pm 退出协议）+ J 交互闭环（固件 getchar 非阻塞补丁 + syscall 11 + NoData；shell pid 10（cache 区 R|X + 可写状态块）：输入注入 echo hi 回显/badcmd 结构化错误/run hello 装配器 launch（store checkout → MM 块 → process_create → HELLO → pm 协议退出 + 区块释放）/ps 清单/cat CapDenied（D40③，G 语义）/run crash F1b 死亡接管/exit pm 协议 → J OK）+ J4 RAM disk 块设备 + shell 能力操作（D50：RAM disk 0x8A000000..0x8C000000 分配器预留 + A guest G 阶段 RW + 内核 VS 根 U=1 RW；service-blk pid 11（cache 0x89A00000 R|X + 可写状态块 = 释放的 G botX 块）：read/write 共享块数据面往返逐字节校验 + 越界结构化 + size 几何 + IPC-REG 注册 + pm 退出协议；shell snapshot s1（branch create + tip）/caps {IPC_USE}/rollback main（branch switch）经真实 store/pm 协议 + J4 OK）+ SBI shutdown，QEMU 退出码 0）"
+echo "OK: 真实启动链验证通过（rustsbi 引导 + HS 确认 + B1 隔离 + B2 quota/lifecycle + C1 定时器轮转 + C2 IPC 语义 + D1 服务栈（弹性扩容 + 真实 IPC 进程创建 + 独立地址空间）+ D2 服务栈（MM 区块 alloc/free/复用 + IPC-REG 注册/NotFound + 阈值预扩容 + E6 回收归因）+ E2b 存储服务（store RAM 后端 3 块 + 共享映射 commit/checkout + 内容寻址去重 + 分支独立 + 检出逐字节校验）+ F1 包/装配机制（装配图 G1-G5 + 统一键空间 + 增量 reconciliation + 撤包顺序 + L-Raise + E12 系统级优先 + 收敛 + pm 退出协议全序列）+ F1b 死亡报告通道（watch 9 注册/清除 + VU 致命 fault 死亡转换 + 死亡记录投递 exactly-once=6（5 rogues + 1 J crash app）+ 批准时撤销 watch（协议退出无死亡记录）+ pm 失效流程 + 负向）+ F2 双 guest 跨 guest 只读共享（guest B2 偏移映射下启动 + A/B2 同一 HPA 共享区校验 + per-guest 定时器定向 VSTIP + 固定次序轮转 + B2 越界隔离负向）+ G Capability 权限（进程启动快照拷贝 + cap 命令组 + store checkout D40③ interception 检查点 + 用户级 revoke 快照实证 + timeboxed 授权 rdtime 真实过期 CapExpired + revoke CapDenied + SYSTEM 拒绝 + G OK）+ I wasm 双轨执行器（执行器映像 cache 区装载 + 运行期 process_create（slot 9，R|X）+ wasm 模块 U=1 R 共享映射直读 + 自研解释器 74 指令 + import print → 真实 syscall 往返 WASM42 + I OK + pm 退出协议）+ J 交互闭环（固件 getchar 非阻塞补丁 + syscall 11 + NoData；shell pid 10（cache 区 R|X + 可写状态块）：输入注入 echo hi 回显/badcmd 结构化错误/run hello 装配器 launch（store checkout → MM 块 → process_create → HELLO → pm 协议退出 + 区块释放）/ps 清单/cat CapDenied（D40③，G 语义）/run crash F1b 死亡接管/exit pm 协议 → J OK）+ J4 RAM disk 块设备 + shell 能力操作（D50：RAM disk 0x8A000000..0x8C000000 分配器预留 + A guest G 阶段 RW + 内核 VS 根 U=1 RW；service-blk pid 11（cache 0x89A00000 R|X + 可写状态块 = 释放的 G botX 块）：read/write 共享块数据面往返逐字节校验 + 越界结构化 + size 几何 + IPC-REG 注册 + pm 退出协议；shell snapshot s1（branch create + tip）/caps {IPC_USE}/rollback main（branch switch）经真实 store/pm 协议 + J4 OK）+ H 网络渠道抽象（D16/D26/R7：统一渠道接口——同一 app 二进制两渠道各跑一轮（virtio 真实设备 0x10008000（QEMU 11 实测槽 7、Version=1 legacy：GuestPageSize+QueueAlign+QueuePFN）经 QEMU socket 后端 [4B 长度前缀] 成帧 + 宿主 echo helper 逐字节回显、simulated 内部回环（rdtime 截止 + token bucket 384B/s 限速））；渠道切换 = 服务 CMD_SWITCH 热切换（app 零修改，GO 语义两轮相同）；pm 指标断言 virtio 吞吐 > simulated（违反 PANIC）；死亡计数恰 6 不回归、I 判定逐字不回归；R7 插入点 = MM 退出协议之后（8 filler + slot-2 幸存者占位，峰值池 80 ≤ 88）+ SBI shutdown，QEMU 退出码 0）"
 exit 0

@@ -44,6 +44,14 @@ const PTE_CACHE_LEAF: usize = PTE_V | PTE_R | PTE_U | PTE_A | PTE_D;
 /// （B2 无本区 G 阶段映射——数据面归 guest A 的块设备服务，D50）。
 const PTE_RAMDISK_LEAF: usize = PTE_V | PTE_R | PTE_W | PTE_U | PTE_A | PTE_D;
 
+/// virtio MMIO 设备区 leaf（Task H，D16）：V|R|W|U|A|D——用户可读**可写**、
+/// 不可执行（无 X）。网络渠道服务（VU）直访设备寄存器：经内核**共享中间表**
+/// 映射进全部 VU 进程根（root[0] → KERNEL_MID_MMIO，与 ramdisk 同款共享段）。
+/// hivebase G 阶段对 A guest 本区 RW（Task H 追加）。per-process 设备映射
+/// 为 Deferred Concern（ceiling = 全可信进程；trigger = 不可信进程引入；
+/// upgrade = 4KiB 叶级映射 + 设备授权表）。
+const PTE_MMIO_LEAF: usize = PTE_V | PTE_R | PTE_W | PTE_U | PTE_A | PTE_D;
+
 /// 内核区（D29：0x85000000..0x87000000，恒等）。
 pub const KERNEL_VBASE: usize = 0x8500_0000;
 pub const KERNEL_VSIZE: usize = 0x0200_0000; // 32MiB
@@ -71,6 +79,15 @@ pub const CACHE_VSIZE: usize = 0x0100_0000;
 pub const RAMDISK_VBASE: usize = 0x8A00_0000;
 /// RAM disk 区大小（32MiB = 65536 块 × 512B）。
 pub const RAMDISK_VSIZE: usize = 0x0200_0000;
+
+/// virtio MMIO 设备区（Task H/D16：0x10000000..0x102000000，2MiB，恒等 RW）。
+/// QEMU virt 机 virtio-mmio 基址 0x10001000 落在本区（首槽；net 服务实现时
+/// 读 magic 0x74726976 实证）。与 hivebase MMIO_START/SIZE 互指。root 索引 0
+/// （0x10000000 >> 30 == 0）——内核共享中间表 KERNEL_MID_MMIO 挂在全部根的
+/// root[0]（内核区/cache/ramdisk 在 root[2]）。VU 直访 VA 0x10000000 段。
+pub const MMIO_VBASE: usize = 0x1000_0000;
+/// MMIO 区大小（2MiB = 1 个 2MiB 叶）。
+pub const MMIO_VSIZE: usize = 0x0020_0000;
 
 /// P1 用户虚拟区（2MiB）。
 pub const P1_VBASE: usize = 0x4000_0000;
@@ -209,6 +226,14 @@ const _: () = {
     assert!(RAMDISK_VBASE + RAMDISK_VSIZE == 0x8C00_0000);
     assert!(RAMDISK_VBASE >> 30 == KERNEL_VBASE >> 30);
     assert!(RAMDISK_VSIZE / MEGAPAGE == 16);
+    // Task H（D16）：MMIO 区几何——2MiB 对齐、单叶（2MiB）、root 索引 0
+    // （与内核区 root 索引 2 不同根项）、与全部既有区不重叠、覆盖 QEMU
+    // virtio-mmio 基址 0x10001000、与 hivebase MMIO_START/SIZE 互指一致。
+    assert!(MMIO_VBASE % MEGAPAGE == 0 && MMIO_VSIZE % MEGAPAGE == 0);
+    assert!(MMIO_VSIZE / MEGAPAGE == 1);
+    assert!(MMIO_VBASE >> 30 == 0 && MMIO_VBASE >> 30 != KERNEL_VBASE >> 30);
+    assert!(MMIO_VBASE + MMIO_VSIZE <= USER_VBASE); // 低于用户区
+    assert!(MMIO_VBASE <= 0x1000_1000 && 0x1000_1000 + 0x200 <= MMIO_VBASE + MMIO_VSIZE);
 };
 
 /// 内核自身根表（启动期至首个 _enter_user 前使用；此后内核随进程根运行）。
@@ -224,6 +249,16 @@ unsafe impl Sync for KernelMid {}
 
 static KERNEL_ROOT: KernelRoot = KernelRoot(UnsafeCell::new([0; 512]));
 static KERNEL_MID_KERNEL: KernelMid = KernelMid(UnsafeCell::new([0; 512]));
+
+/// 内核共享 MMIO 中间表（Task H，D16）：root[0] → 本表（全部进程根共享——
+/// 与 KERNEL_MID_KERNEL 同款共享段模式）。索引 128 = 0x10000000..0x10200000
+/// 的 U=1 RW 叶（virtio MMIO 设备区）。
+#[repr(align(4096))]
+struct KernelMidMmio(UnsafeCell<[usize; 512]>);
+/// SAFETY：同 KernelRoot。
+unsafe impl Sync for KernelMidMmio {}
+
+static KERNEL_MID_MMIO: KernelMidMmio = KernelMidMmio(UnsafeCell::new([0; 512]));
 
 /// 每进程独立 Sv39 根表（root[2]→共享内核中间表、root[1]→本进程用户中间表）。
 /// 12 槽 × 4KiB = 48KiB（内核 .bss 内，位于 0x85000000 区块，远低于镜像区）。
@@ -354,6 +389,24 @@ pub fn init() {
             addr += MEGAPAGE;
             left -= 1;
         }
+
+        // Task H（D16）：virtio MMIO 设备区 0x10000000..0x10200000 U=1 RW
+        // 映射（2MB leaf ×1，无 X——设备寄存器面）。独立共享中间表
+        // KERNEL_MID_MMIO，挂 root[0]（MMIO root 索引 0 与内核区 root 索引
+        // 2 不同根项）；全部 VU 进程根共享（网络渠道服务 VU 直访设备寄存器）。
+        // hivebase G 阶段对 A guest 本区 RW（Task H 追加，两级映射齐备）。
+        root[0] = (&KERNEL_MID_MMIO as *const KernelMidMmio as usize >> 2) | PTE_V;
+        let mid_mmio = &mut *KERNEL_MID_MMIO.0.get();
+        mid_mmio.iter_mut().for_each(|p| *p = 0);
+        let mut mmio_idx = (MMIO_VBASE >> 21) & 0x1FF;
+        let mut addr = MMIO_VBASE;
+        let mut left = MMIO_VSIZE / MEGAPAGE;
+        while left > 0 {
+            mid_mmio[mmio_idx] = (addr >> 2) | PTE_MMIO_LEAF;
+            mmio_idx += 1;
+            addr += MEGAPAGE;
+            left -= 1;
+        }
     }
 
     crate::csr::write_satp(satp_value());
@@ -363,7 +416,8 @@ pub fn init() {
 }
 
 /// 构造进程 i 的独立 Sv39 根：root[2] → 共享内核中间表、root[1] →
-/// 该进程的用户中间表（清零）。进程创建路径使用。
+/// 该进程的用户中间表（清零）、root[0] → 共享 MMIO 中间表（Task H，D16——
+/// 全部 VU 进程可直访设备寄存器面）。进程创建路径使用。
 pub fn init_proc_root(i: usize) {
     // SAFETY：单 hart 顺序执行；i 由进程表持有（槽已占用）。
     unsafe {
@@ -373,6 +427,7 @@ pub fn init_proc_root(i: usize) {
         mid.iter_mut().for_each(|p| *p = 0);
         root[2] = (&KERNEL_MID_KERNEL as *const KernelMid as usize >> 2) | PTE_V;
         root[1] = (mid.as_ptr() as usize >> 2) | PTE_V;
+        root[0] = (&KERNEL_MID_MMIO as *const KernelMidMmio as usize >> 2) | PTE_V;
     }
 }
 
