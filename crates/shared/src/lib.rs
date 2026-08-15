@@ -91,6 +91,19 @@ pub const WATCH_OP_CLEAR: u32 = 1;
 /// 一致；QEMU virt CLINT = 10MHz → 100ns/tick）。
 pub const SYSCALL_TIME: u32 = 10;
 
+// ---------------------------------------------------------------------------
+// Task J 追加（编号 11；0–10 编号/语义/布局不可变，见 D31/D33/D45）。
+// 调用方：sos-services 的 service-shell（Rust，直接依赖本 crate）。
+// ---------------------------------------------------------------------------
+
+/// 控制台输入（D47，Task J）：非阻塞 getchar——VU 进程经本 syscall 请求
+/// 一个输入字符，内核经 VS ecall a7=2（SBI legacy console_getchar）转发
+/// HS → M 态 rustsbi（固件补丁提供非阻塞语义，见 crates/boot/build-fw.sh）。
+/// 返回 a0 = `Error`（Success = 有字符、a1 = 字符值 0..=255；
+/// NoData = 当前无输入）。**内核不缓存**：输入缓冲在 shell 层
+/// （读行循环 = getchar 轮询 + yield）。
+pub const SYSCALL_GETCHAR: u32 = 11;
+
 /// 死亡记录魔数（payload[0..4]，u32 LE）：与单字节命令编号空间正交
 /// （服务层据魔数判别死亡记录——payload[0] 会与命令编号撞车，判别必须
 /// 先于命令 match）。
@@ -137,6 +150,10 @@ pub enum Error {
     /// deadline ≤ 当前 rdtime（每次检查真实过期，过期授权即被消费；
     /// 与 CapDenied 结构化区分）。
     CapExpired = 7,
+    /// 无输入数据（Task J 追加，D47）：getchar（syscall 11）当前无字符
+    /// 可读（SBI legacy console_getchar 返回 -1 的映射）。非阻塞语义的
+    /// 结构化表达，与「字符存在」的 Success 区分；禁止空结果吞没。
+    NoData = 8,
 }
 
 /// IPC 消息：定长载荷 + sender/recver 标识（D31）。

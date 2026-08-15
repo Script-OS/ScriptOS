@@ -1,5 +1,5 @@
 #!/bin/sh
-# ScriptOS 启动链运行脚本（真实 QEMU 验证，Task A + B1 + B2 + C1 + C2 + D1 + D2 + E2b + F1 + F1b + F2 + G + I）。
+# ScriptOS 启动链运行脚本（真实 QEMU 验证，Task A + B1 + B2 + C1 + C2 + D1 + D2 + E2b + F1 + F1b + F2 + G + I + J）。
 #
 # 启动链（ARCHITECTURE.md D27/D28/D29/D30/D33/D34/D35/D36/D42/D43/D44）：
 #   QEMU BootROM → rustsbi-qemu（M 态 trap + SBI）→ boot（HS，链接 0x80200000）
@@ -35,8 +35,18 @@
 # IP 退出请求时先等 MM 死亡 → 5 个填充进程占 slot 2/5/6/7/8 →
 # process_create(源=cache 区 HPA) 创建 service-exec slot 9 → 可写状态块映射
 # → wasm 模块经 U=1 R 共享映射直读装载 → 解释执行（import print → 真实
-# syscall 往返，输出 "WASM42"）→ I OK（74 指令精确断言）→ pm 退出协议 →
-# 内核 SRST shutdown。
+# syscall 往返，输出 "WASM42"）→ I OK（74 指令精确断言）→ pm 退出协议）→
+# J 交互闭环（D47/D48/D49：store 的 exit_request 时在 F1b/G 之后自驱 J 场景
+# ——归还 G 的两区块、3 填充进程占 slot 5/7/9、process_create(源=cache 区
+# 0x89600000) 创建 service-shell slot 10、可写状态块 0x40400000 映射、GO；
+# store 退出协议挂起至 shell exit。宿主经 QEMU stdin 注入命令序列（sleep
+# 节奏 + 管道，见下方输入注入）：echo hi（回显）→ badcmd（结构化错误）→
+# run hello（装配器 launch：store checkout 物化 MM 块 → process_create →
+# HELLO 输出 → pm 协议退出 → 区块释放）→ ps（pm 清单）→ cat deadbeef
+# （G 的 D40③ interception → CapDenied——shell 快照经用户级 revoke 无
+# STORE_READ）→ run crash（64 零字节 unimp → F1b 死亡转换 → 死亡记录 → pm
+# 失效流程 + 区块释放）→ exit（shell pm 协议退出 → J OK → 挂起的 store
+# 退出协议恢复 → 退出级联继续）→ 内核 SRST shutdown。
 #
 # 用法：./run.sh（可从任意目录调用；需先分别构建 boot / sos-kernel /
 #   shared / sos-services；固件已锁定，勿重新构建；F2 需 riscv64-elf-objcopy
@@ -177,13 +187,24 @@ ST_IMG="../../target/riscv64gc-unknown-none-elf/release/service-store"
 CS_IMG="../../target/riscv64gc-unknown-none-elf/release/client-store"
 ASM_IMG="../../target/riscv64gc-unknown-none-elf/release/service-assembler"
 EXEC_IMG="../../target/riscv64gc-unknown-none-elf/release/service-exec"
-for img in "$KERNEL_IMG" "$PM_IMG" "$P3_IMG" "$MM_IMG" "$IP_IMG" "$ST_IMG" "$CS_IMG" "$ASM_IMG" "$EXEC_IMG"; do
+SHELL_IMG="../../target/riscv64gc-unknown-none-elf/release/service-shell"
+HELLO_IMG="../../target/riscv64gc-unknown-none-elf/release/service-hello"
+for img in "$KERNEL_IMG" "$PM_IMG" "$P3_IMG" "$MM_IMG" "$IP_IMG" "$ST_IMG" "$CS_IMG" "$ASM_IMG" "$EXEC_IMG" "$SHELL_IMG" "$HELLO_IMG"; do
     if [ ! -f "$img" ]; then
         echo "错误: 未找到镜像 $img" >&2
         echo "请分别在 crates/sos-kernel 与 crates/sos-services 下构建（见上方 RUSTC 写法）" >&2
         exit 1
     fi
 done
+
+# Task J（D48）：hello 包内容以固定 HELLO_LEN（32KiB）提交（assembler 读
+# cache VA 固定长度 + 尾部零填充）——flat 镜像必须小于该长度（否则内容截断）。
+HELLO_LEN_BYTES=32768
+HELLO_SIZE=$(wc -c < "$HELLO_IMG" | tr -d ' ')
+if [ "$HELLO_SIZE" -ge "$HELLO_LEN_BYTES" ]; then
+    echo "错误: service-hello 镜像 ${HELLO_SIZE} 字节 ≥ ${HELLO_LEN_BYTES}（HELLO_LEN），包内容提交会截断" >&2
+    exit 1
+fi
 
 mkdir -p target
 : > "$LOG"
@@ -265,10 +286,30 @@ echo "内核: $ELF"
 echo "服务镜像: PM 0x86C00000, P3 0x86E00000, MM 0x85200000, IPC-REG 0x85400000, STORE 0x86200000, CLIENT-STORE 0x86400000, ASSEMBLER 0x86600000"
 echo "F2: B 区镜像 = 同一批 flat bin 装到 0x87000000 起偏移（+0x02000000），共享 cache 0x89000000（R|X 只读）"
 echo "I: 执行器映像 cache+0x200000 = 0x89200000（运行期 process_create 装载），wasm 模块 cache+0x400000 = 0x89400000"
+echo "J: shell 映像 cache+0x600000 = 0x89600000（运行期 process_create 装载，R|X），hello 包内容 cache+0x800000 = 0x89800000（assembler 提交到 store）"
 
-# 后台运行 QEMU，输出落盘。不用管道 tee 是为了保持 $! 即 QEMU 进程 pid，
-# 使兜底超时哨兵能精确终止 QEMU（管道会让 $! 变成 tee 的 pid）。
-qemu-system-riscv64 \
+# Task J（D47）输入注入：QEMU -nographic 下宿主 stdin 即 UART 输入。以
+# sleep 节奏经管道逐条注入（每条 < 16 字节——UART RX FIFO 16B 不溢出；
+# 2-5s 间隔覆盖命令处理时间）。T0=40s：shell 于 ~tick 450（~23s）进入
+# 读行循环，40s 时注入首条——留 ~17s 裕量（压力复验稳定；判定基于日志
+# 行存在性，不依赖精确时序）。`$!` 仍为 QEMU 进程 pid（管道末元素）。
+# 不用 tee 的原因同前（保持可精确终止）；输入侧为 subshell，QEMU 退出后
+# 其 printf 触发 SIGPIPE 自然结束。
+( sleep 40
+  printf 'echo hi\n'
+  sleep 2
+  printf 'badcmd\n'
+  sleep 2
+  printf 'run hello\n'
+  sleep 5
+  printf 'ps\n'
+  sleep 2
+  printf 'cat deadbeef\n'
+  sleep 2
+  printf 'run crash\n'
+  sleep 5
+  printf 'exit\n'
+) | qemu-system-riscv64 \
     -M virt \
     -cpu rv64 \
     -m 256M \
@@ -294,12 +335,15 @@ qemu-system-riscv64 \
     -device loader,file=target/shared-cache.bin,addr=0x89000000 \
     -device loader,file=../../target/riscv64gc-unknown-none-elf/release/service-exec,addr=0x89200000 \
     -device loader,file=target/wasm-app.wasm,addr=0x89400000 \
+    -device loader,file=../../target/riscv64gc-unknown-none-elf/release/service-shell,addr=0x89600000 \
+    -device loader,file=../../target/riscv64gc-unknown-none-elf/release/service-hello,addr=0x89800000 \
     > "$LOG" 2>&1 &
 QEMU_PID=$!
 
-# 兜底超时 60s：正常路径 boot 经 SBI shutdown 数秒内退出；若 QEMU 挂死，
-# 哨兵进程终止它，防止自动化卡住（被超时终止视为失败）。
-( sleep 60; kill -TERM "$QEMU_PID" 2>/dev/null; sleep 2; kill -KILL "$QEMU_PID" 2>/dev/null ) &
+# 兜底超时 180s（J 相位交互输入使总时长 ~70s；正常路径 boot 经 SBI
+# shutdown 在输入节奏结束 + 级联收口后退出）：若 QEMU 挂死，哨兵进程
+# 终止它，防止自动化卡住（被超时终止视为失败）。
+( sleep 180; kill -TERM "$QEMU_PID" 2>/dev/null; sleep 2; kill -KILL "$QEMU_PID" 2>/dev/null ) &
 TIMER_PID=$!
 
 wait "$QEMU_PID"
@@ -603,13 +647,14 @@ if ! grep -qF "death: pid 8 (ASM), watcher none" "$LOG"; then
     echo "完整日志: $LOG" >&2
     exit 1
 fi
-# exactly-once + 协议退出无记录：死亡记录投递计数恰 5（仅 5 个 watched
-# 流氓进程；协议退出 P3/client/store/assembler 经批准时撤销 watch = 0 投递；
-# 未 watch 流氓 0 投递；无重复）。计数 >5 即协议退出产生了记录或重复投递。
+# exactly-once + 协议退出无记录：死亡记录投递计数恰 6（5 个 watched
+# 流氓进程 + 1 个 J 崩溃 app；协议退出 P3/client/store/assembler/hello/
+# shell 经批准时撤销 watch = 0 投递；未 watch 流氓与 J 填充进程 0 投递；
+# 无重复）。计数 >6 即协议退出产生了记录或重复投递。
 DEATH_RECORDS=$(grep -c "\[sos-kernel\] death record: pid " "$LOG")
-if [ "$DEATH_RECORDS" -ne 5 ]; then
+if [ "$DEATH_RECORDS" -ne 6 ]; then
     echo "" >&2
-    echo "错误: 死亡记录投递计数 = ${DEATH_RECORDS}（期望 5），Task F1b（exactly-once + 协议退出无死亡记录）验证未通过" >&2
+    echo "错误: 死亡记录投递计数 = ${DEATH_RECORDS}（期望 6 = 5 F1b rogues + 1 J crash app），Task F1b/J（exactly-once + 协议退出无死亡记录）验证未通过" >&2
     echo "完整日志: $LOG" >&2
     exit 1
 fi
@@ -789,7 +834,125 @@ if ! grep -qF "death: pid 9 (EXEC), watcher none" "$LOG"; then
     echo "完整日志: $LOG" >&2
     exit 1
 fi
+# 注（Task J）：J 场景的 slot 9 填充进程（未 watch）死亡时同样打印
+# 「death: pid 9 (EXEC), watcher none」——本判定行出现两次（J 填充 + I exec
+# 协议退出），语义上两处均无死亡记录；exec 自身的行在 I 场景段（顺序上
+# 晚于 J 填充行），死亡记录计数判定（恰 6）保证无多余投递。
+
+# ---- J 判定（交互闭环，D47/D48/D49）----
+if ! grep -qF "[sos-kernel] process_create: pid 10 (SH) <- package cache region" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 'process_create: pid 10 (SH) <- package cache region'，Task J（shell 运行期从 cache 区装载，slot 10）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "[sos-services] service-shell: boot" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 '[sos-services] service-shell: boot'，Task J（shell 服务 boot，pid 10）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "echo hi" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到回显的 'echo hi'，Task J（输入注入 → UART → getchar syscall 11 → shell 回显全链）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "[sos-services] service-shell: unknown command: badcmd" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 'unknown command: badcmd'，Task J（bad command 结构化错误行）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "[sos-services] service-assembler: J prep: hello content committed" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 'J prep: hello content committed'，Task J（包内容提交到 store，launch 前提）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "[sos-services] service-pm: J run: app 'hello' launched pid 5" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 "J run: app 'hello' launched pid 5"，Task J（run hello → launch → app 启动）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "[sos-services] service-hello: boot" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 '[sos-services] service-hello: boot'，Task J（hello app 启动）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "HELLO from package launch (D48)" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 'HELLO from package launch (D48)'，Task J（app 启动打印）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "[sos-services] service-pm: J app pid 5 (hello) exit protocol (pm protocol exit)" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 hello 的协议退出 + 区块释放行，Task J（app 退出回收证据，pm 协议序列）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "[sos-services] service-pm: ps: pid 10 (SH) running" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 'ps: pid 10 (SH) running'，Task J（ps 清单：pid/name/state）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "[sos-services] service-pm: ps: app pid 5 (hello) exited (J launch record)" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 ps 的 app 记录行，Task J（ps 含 launch 清单记录）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "[sos-services] service-shell: cat deadbeef -> CapDenied" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 'cat deadbeef -> CapDenied'，Task J（cat 的 D40③ interception 结构化拒绝，G 语义不绕过）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "[sos-services] service-store: checkout CapDenied: pid 10" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 'checkout CapDenied: pid 10'，Task J（store 访问点 CapDenied——shell 快照无 STORE_READ）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+# 崩溃 app：scause=2 的 fatal 行计数恰 3（F1b 流氓 2 条 scause=2 + J 崩溃
+# app 1 条；F1b 的 5 分支 rogue 中非法指令分支出现两次——首尾各一）；
+# 死亡记录总数见上方计数判定（6）。
+FATAL_SCAUSE2=$(grep -c "fatal: pid .* scause=2," "$LOG")
+if [ "$FATAL_SCAUSE2" -ne 3 ]; then
+    echo "" >&2
+    echo "错误: fatal scause=2 行计数 = ${FATAL_SCAUSE2}（期望 3 = F1b 流氓 2 + J 崩溃 app 1），Task J（崩溃 app → F1b 死亡转换接管）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "[sos-services] service-pm: J app pid 5 (crash) death invalidation (F1b death record path)" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到崩溃 app 的死亡失效 + 区块释放行，Task J（F1b death record 接管 + 系统继续）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "[sos-services] service-pm: exit protocol pid 10: exit granted" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 'exit protocol pid 10: exit granted'，Task J（shell exit 走 pm 协议）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "death: pid 10 (SH), watcher none" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 'death: pid 10 (SH), watcher none'，Task J（shell 协议退出无死亡记录）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "[sos-services] J OK: console input" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 'J OK: console input'，Task J（交互闭环收口）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
 
 echo ""
-echo "OK: 真实启动链验证通过（rustsbi 引导 + HS 确认 + B1 隔离 + B2 quota/lifecycle + C1 定时器轮转 + C2 IPC 语义 + D1 服务栈（弹性扩容 + 真实 IPC 进程创建 + 独立地址空间）+ D2 服务栈（MM 区块 alloc/free/复用 + IPC-REG 注册/NotFound + 阈值预扩容 + E6 回收归因）+ E2b 存储服务（store RAM 后端 3 块 + 共享映射 commit/checkout + 内容寻址去重 + 分支独立 + 检出逐字节校验）+ F1 包/装配机制（装配图 G1-G5 + 统一键空间 + 增量 reconciliation + 撤包顺序 + L-Raise + E12 系统级优先 + 收敛 + pm 退出协议全序列）+ F1b 死亡报告通道（watch 9 注册/清除 + VU 致命 fault 死亡转换 + 死亡记录投递 exactly-once=5 + 批准时撤销 watch（协议退出无死亡记录）+ pm 失效流程 + 负向）+ F2 双 guest 跨 guest 只读共享（guest B2 偏移映射下启动 + A/B2 同一 HPA 共享区校验 + per-guest 定时器定向 VSTIP + 固定次序轮转 + B2 越界隔离负向）+ G Capability 权限（进程启动快照拷贝 + cap 命令组 + store checkout D40③ interception 检查点 + 用户级 revoke 快照实证 + timeboxed 授权 rdtime 真实过期 CapExpired + revoke CapDenied + SYSTEM 拒绝 + G OK）+ I wasm 双轨执行器（执行器映像 cache 区装载 + 运行期 process_create（slot 9，R|X）+ wasm 模块 U=1 R 共享映射直读 + 自研解释器 74 指令 + import print → 真实 syscall 往返 "WASM42" + I OK + pm 退出协议）+ SBI shutdown，QEMU 退出码 0）"
+echo "OK: 真实启动链验证通过（rustsbi 引导 + HS 确认 + B1 隔离 + B2 quota/lifecycle + C1 定时器轮转 + C2 IPC 语义 + D1 服务栈（弹性扩容 + 真实 IPC 进程创建 + 独立地址空间）+ D2 服务栈（MM 区块 alloc/free/复用 + IPC-REG 注册/NotFound + 阈值预扩容 + E6 回收归因）+ E2b 存储服务（store RAM 后端 3 块 + 共享映射 commit/checkout + 内容寻址去重 + 分支独立 + 检出逐字节校验）+ F1 包/装配机制（装配图 G1-G5 + 统一键空间 + 增量 reconciliation + 撤包顺序 + L-Raise + E12 系统级优先 + 收敛 + pm 退出协议全序列）+ F1b 死亡报告通道（watch 9 注册/清除 + VU 致命 fault 死亡转换 + 死亡记录投递 exactly-once=6（5 rogues + 1 J crash app）+ 批准时撤销 watch（协议退出无死亡记录）+ pm 失效流程 + 负向）+ F2 双 guest 跨 guest 只读共享（guest B2 偏移映射下启动 + A/B2 同一 HPA 共享区校验 + per-guest 定时器定向 VSTIP + 固定次序轮转 + B2 越界隔离负向）+ G Capability 权限（进程启动快照拷贝 + cap 命令组 + store checkout D40③ interception 检查点 + 用户级 revoke 快照实证 + timeboxed 授权 rdtime 真实过期 CapExpired + revoke CapDenied + SYSTEM 拒绝 + G OK）+ I wasm 双轨执行器（执行器映像 cache 区装载 + 运行期 process_create（slot 9，R|X）+ wasm 模块 U=1 R 共享映射直读 + 自研解释器 74 指令 + import print → 真实 syscall 往返 WASM42 + I OK + pm 退出协议）+ J 交互闭环（固件 getchar 非阻塞补丁 + syscall 11 + NoData；shell pid 10（cache 区 R|X + 可写状态块）：输入注入 echo hi 回显/badcmd 结构化错误/run hello 装配器 launch（store checkout → MM 块 → process_create → HELLO → pm 协议退出 + 区块释放）/ps 清单/cat CapDenied（D40③，G 语义）/run crash F1b 死亡接管/exit pm 协议 → J OK）+ SBI shutdown，QEMU 退出码 0）"
 exit 0

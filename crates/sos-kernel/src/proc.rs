@@ -51,7 +51,18 @@ pub const PRE_EXPAND_MIN_CAP: usize = 8;
 /// E2b 后 client 退出 −4 → 68/72；F1 无新进程、无队列扩容，4 槽余量
 /// 充足。容量参数非契约；池耗尽 → QueueFull（E6 的回收重试与归因是
 /// D2 的验证面）。
-pub const IPC_POOL_TOTAL: usize = 72;
+/// J 扩容（Task J，coder 核算 2026-08-15）：72 → 84——J 场景在 store 的
+/// exit_request 处理内（F1b/G 之后、store 退出协议之前）创建 shell
+/// （well-known pid 10，D49）：彼时驻留 = P1 4 + PM 4 + MM 16 + IP 4 +
+/// P2 32 + store 4 + asm 4 = 68；shell 落 slot 10 需 3 个填充进程
+/// （slot 5/7/9，各 4 槽 = 12）+ shell 自身 4 → 84 = 68 + 16 恰好。
+/// **D2 E6 洪水动力学不回归（核算）**：84 池下洪水起点空闲 = 84 − 60 =
+/// 24；MM grow 4→8（−4）、pre-expand 8→16（−8）后余 12 < 16 →
+/// 「queue 16/16, elastic pool exhausted」第 18 条 QueueFull 与 72 池
+/// 逐字一致（72 池余 0 同样失败）；attempts 1-4、归因行、pre-expand
+/// skipped 行全部不回归（已实测复核：queue 16/16 行 ×3 保留）。填充/
+/// hello/crash 进程的池消耗经退出逐项归还。
+pub const IPC_POOL_TOTAL: usize = 84;
 
 /// 进程运行状态（调度语义：Blocked 不参与时间片轮转；Exited 为空闲槽）。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -69,9 +80,12 @@ pub enum ProcState {
 /// = service-store/client-store（P6/P7）；F1 起 slot 8 = service-assembler
 /// （D36 well-known pid 8，D44 进程表 12 槽）。Task I（D46）：slot 9 =
 /// service-exec（wasm 双轨执行器，well-known pid 9——I 场景以填充进程占位
-/// slot 2/5/6/7/8 后创建，确定性落入本槽，见 service_pm i_scenario）。10-11 空闲备用。
+/// slot 2/5/6/7/8 后创建，确定性落入本槽，见 service_pm i_scenario）。
+/// **Task J（D49）：slot 10 = service-shell（SH，well-known pid 10）**——
+/// J 场景以填充进程占位 slot 5/7/9 后创建，确定性落入本槽，见
+/// service_pm j_scenario。11 空闲备用。
 pub const PROC_NAMES: [&str; MAX_PROCS] =
-    ["P1", "PM", "MM", "IP", "P2", "P3", "P6", "P7", "ASM", "EXEC", "P10", "P11"];
+    ["P1", "PM", "MM", "IP", "P2", "P3", "P6", "P7", "ASM", "EXEC", "SH", "P11"];
 
 /// well-known 槽（D33 pid 1 = 进程管理；D34 pid 2 = MM、pid 3 = IPC 注册）。
 pub const SLOT_P1: usize = 0;

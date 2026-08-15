@@ -429,12 +429,74 @@ pub mod exec_protocol {
     pub const EXPECTED_PRINTS: u32 = 6;
 }
 
+/// Task J 交互闭环常量（D47/D48/D49；service-pm / service-assembler /
+/// service-shell / service-hello / run.sh 互指）。
+///
+/// 相位（见 service_pm j_scenario 注释）：J 场景在 store 的 exit_request
+/// 处理内（F1b/G 之后、store 退出协议之前）触发——彼时 store 处于批准
+/// 等待并继续服务 checkout/commit、MM/assembler/IPC-REG 全部存活，
+/// 且 G 的用户级 revoke 已生效（shell 快照无 STORE_READ → cat 的
+/// D40③ interception 结构化 CapDenied，G 语义不绕过）。
+pub mod shell_protocol {
+    /// service-shell well-known pid（D49；slot 10——J 场景以填充进程占位
+    /// slot 5/7/9 后创建，确定性落入本槽，见 service_pm j_scenario）。
+    pub const SHELL_PID: usize = 10;
+    /// shell 映像 HPA（共享包 cache 区 0x89000000 + 0x600000；run.sh
+    /// loader 装配期装入；pm 经 process_create(源=cache 区 HPA, R|X)
+    /// 运行期创建——与 service-exec 同模式，D46/D49）。
+    pub const SHELL_CACHE_HPA: usize = 0x8960_0000;
+    /// hello app 映像 VA（cache 区 0x89000000 + 0x800000；assembler 经
+    /// 内核共享中间表 U=1 R 直读该 VA 提交包内容到 store；launch 经
+    /// checkout 物化到 MM 区块后 process_create 执行——D48 包启动路径）。
+    pub const HELLO_CACHE_VA: usize = 0x8980_0000;
+    /// hello 包内容提交长度（固定 32KiB：flat 镜像 + 尾部零填充——
+    /// cache RAM 上电清零、无其它写入方；run.sh 前置校验镜像 < 32KiB）。
+    pub const HELLO_LEN: usize = 0x8000;
+    /// 崩溃 app 内容长度（64 零字节 = 全 unimp——首指令非法 → F1b 死亡转换）。
+    pub const CRASH_LEN: usize = 64;
+    /// pm → shell 的 go 魔数（payload[0..4]；创建 + 可写块映射后发送）。
+    pub const J_GO_MAGIC: u32 = 0x4A00_0001;
+    /// pm 命令：ps（shell → pm；payload[0]=8）。回复 [0]=8、[4..8]=err、
+    /// [8..16]=条目数 u64；清单由 pm 打印（run.sh 判定行）。
+    pub const CMD_PS: u8 = 8;
+    /// pm 命令：run（shell → pm；payload[0]=9、[4..8]=app 标签 u32）。
+    /// 回复 [0]=9、[4..8]=err、[8..16]=pid u64。pm 流程：MM alloc 区块
+    /// （owner=pm）→ assembler CMD_LAUNCH（checkout 物化 + process_create）
+    /// → watch(app) + 清单记录 → 回复 shell。app 死亡后 pm 释放区块。
+    pub const CMD_RUN: u8 = 9;
+    /// assembler 命令：launch（pm → assembler；payload[0]=0x4A、
+    /// [1]=which（0=hello/1=crash）、[4..12]=区块 HPA u64、
+    /// [12..16]=大小 u32）。回复 [0]=0x4A、[4..8]=err、[8..16]=pid u64。
+    pub const CMD_LAUNCH: u8 = 0x4A;
+    /// app 标签（"hell"/"cras" 的 u32 LE）。
+    pub const APP_HELLO: u32 = 0x6C6C_6568;
+    pub const APP_CRASH: u32 = 0x7361_7263;
+    /// launch 目标序号（payload[1]）。
+    pub const WHICH_HELLO: u8 = 0;
+    pub const WHICH_CRASH: u8 = 1;
+    /// shell 可写状态块 VA（MM alloc 的 2MiB 区块，pm 经 map_block 映射进
+    /// shell 根）：栈 0x40400000..0x40404000、读行缓冲/消息缓冲见
+    /// service_shell 布局。
+    pub const SHELL_W_VA: usize = 0x4040_0000;
+    /// shell 栈顶（shell_entry.S 设置；栈向下生长 16KiB）。
+    pub const SHELL_STACK_TOP: usize = SHELL_W_VA + 0x4000;
+    /// pm 侧分配 shell 可写块的瞬时映射 VA（pm 根内空闲段）。
+    pub const SHELL_W_VA_PM: usize = 0x5060_0000;
+    /// pm 侧分配 app 区块的瞬时映射 VA（launch 的 checkout 数据面——
+    /// assembler 经内核 map_block 把同一 HPA 映射进自身根后写 revision，
+    /// store 经 MM map 把同一 HPA 映射进自身根物化内容）。
+    pub const APP_VA_PM: usize = 0x5080_0000;
+    /// assembler 侧 launch 的区块瞬时映射 VA（汇编器根内空闲段；写
+    /// revision 用——store checkout 从该区块 offset 0 读 revision）。
+    pub const APP_VA_ASM: usize = 0x5060_0000;
+}
+
 /// VU ecall 封装（编号/语义见 shared/ 契约；内核在 sepc+4 后恢复）。
 /// 仅 riscv64 目标编译（含 ecall 内联汇编；host 测试构建不引用本模块）。
 #[cfg(target_arch = "riscv64")]
 pub mod syscall {
     use core::arch::asm;
-    use shared::{Error, Message, SYSCALL_IPC_RECV, SYSCALL_IPC_SEND, SYSCALL_PROCESS_CREATE, SYSCALL_PROCESS_EXIT, SYSCALL_PRINT, SYSCALL_TIME, SYSCALL_WATCH, SYSCALL_YIELD};
+    use shared::{Error, Message, SYSCALL_GETCHAR, SYSCALL_IPC_RECV, SYSCALL_IPC_SEND, SYSCALL_PROCESS_CREATE, SYSCALL_PROCESS_EXIT, SYSCALL_PRINT, SYSCALL_TIME, SYSCALL_WATCH, SYSCALL_YIELD};
 
     /// 从内核返回的 usize 重建 Error（Error 为 repr(u32)，内核写入 a0 即其值；
     /// 未知值按 NotFound 收敛——契约只追加，服务侧不因未知新码崩溃）。
@@ -448,6 +510,7 @@ pub mod syscall {
             5 => Error::NotFound,
             6 => Error::CapDenied,
             7 => Error::CapExpired,
+            8 => Error::NoData,
             _ => Error::NotFound,
         }
     }
@@ -616,6 +679,27 @@ pub mod syscall {
             );
         }
         (lo as u64 & 0xFFFF_FFFF) | ((hi as u64) << 32)
+    }
+
+    /// 控制台输入（SYSCALL_GETCHAR，Task J D47 非阻塞语义）：内核经 VS
+    /// ecall a7=2 转发 HS→M rustsbi（固件补丁非阻塞——有数据返回字符、
+    /// 无数据返回 -1），内核把 -1 映射为 NoData、字符映射为
+    /// (Success, a1=字符)。返回 (Error, 字符)；字符仅在 Success 时有效。
+    /// 内核不缓存：轮询节奏（NoData → yield）由调用方（shell 读行循环）负责。
+    #[inline]
+    pub fn getchar() -> (Error, u8) {
+        let err: usize;
+        let ch: usize;
+        unsafe {
+            asm!(
+                "ecall",
+                in("a7") SYSCALL_GETCHAR,
+                lateout("a0") err,
+                lateout("a1") ch,
+                options(nostack, preserves_flags)
+            );
+        }
+        (err_of(err), ch as u8)
     }
 }
 

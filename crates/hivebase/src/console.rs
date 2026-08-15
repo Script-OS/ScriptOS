@@ -11,6 +11,17 @@ pub fn putchar(c: u8) {
     sbi_rt::legacy::console_putchar(c as usize);
 }
 
+/// SBI legacy console_getchar（Task J D47）：返回字符（0..=255）或
+/// usize::MAX = -1（无数据）。**固件侧非阻塞语义由 fw-patches/
+/// rustsbi-qemu-getchar-nonblock.patch 提供**（b82151a 原实现为阻塞
+/// spin——会冻结整个 guest 直到宿主注入下一字节；sha256 已重锁，见
+/// build-fw.sh）。HS 转发路径（trap.rs a7=2 条目）把返回值写回 guest a0。
+#[inline]
+#[allow(deprecated)]
+pub fn getchar() -> usize {
+    sbi_rt::legacy::console_getchar()
+}
+
 pub fn putstr(s: &str) {
     for c in s.bytes() {
         putchar(c);

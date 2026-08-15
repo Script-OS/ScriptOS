@@ -17,6 +17,23 @@ pub fn ecall_putchar(c: u8) {
     }
 }
 
+/// SBI legacy console_getchar（a7=2；Task J D47）：VS ecall → HS 转发 →
+/// M 态 rustsbi（固件补丁非阻塞语义）。返回字符 0..=255 或 usize::MAX
+/// （-1 = 无数据）。内核只转发不缓存（输入缓冲在 shell 层）。
+#[inline]
+pub fn ecall_getchar() -> usize {
+    let c: usize;
+    unsafe {
+        core::arch::asm!(
+            "ecall",
+            in("a7") 2usize,
+            lateout("a0") c,
+            options(nomem, nostack, preserves_flags)
+        );
+    }
+    c
+}
+
 /// SBI TIME set_timer（a7="TIME", a6=0, a0=stime_value）。
 #[inline]
 pub fn ecall_set_timer(stime_value: usize) {

@@ -5,7 +5,7 @@
 //! 本 handler（scause 中断 + cause=5）。轮转在此发生，HS 不感知进程。
 //!
 //! syscall 编号来自 `shared/` 契约（D31 固化 1-4；D1 追加 5-8；F1b 追加 9；
-//! G 追加 10）：
+//! G 追加 10；J 追加 11）：
 //!   1 print（a0=字符）｜2 yield（主动让出）｜3 ipc_send｜4 ipc_recv｜
 //!   5 process_create（a0=镜像 HPA、a1=大小、a2=目标 VA；成功 a0=Success、
 //!   a1=新 pid）｜6 map_block（a0=pid、a1=VA、a2=HPA、a3=perm）｜
@@ -13,7 +13,10 @@
 //!   9 watch（a0=被观察 pid、a1=op 0 注册/1 清除；watcher = 调用者自身，
 //!   批准时撤销 watch = 用户裁决 2026-08-14，F1b D43）｜
 //!   10 time（rdtime 转发：a0=低 32 位、a1=高 32 位——G 时限语义的时钟源，
-//!   D45；VU 不可直接 rdtime，scounteren.TM 未使能）。
+//!   D45；VU 不可直接 rdtime，scounteren.TM 未使能）｜
+//!   11 getchar（D47：非阻塞控制台输入——VS ecall a7=2 转发 HS→M rustsbi
+//!   （固件补丁非阻塞）；-1 → a0=NoData 结构化错误；字符 → a0=Success、
+//!   a1=字符 0..=255；内核不缓存，输入缓冲在 shell 层）。
 //!
 //! F1b 死亡转换（D43）：VU 致命 fault（非法指令 scause=2、用户态 load/store
 //! page fault 13/15、未知 syscall）不再整机 halt——与 exit syscall 完全同款
@@ -30,7 +33,7 @@
 //! （QEMU 挂起 → run.sh 兜底超时，失败可观察）。
 
 use shared::{
-    SYSCALL_IPC_RECV, SYSCALL_IPC_SEND, SYSCALL_MAP_BLOCK, SYSCALL_PRINT,
+    SYSCALL_GETCHAR, SYSCALL_IPC_RECV, SYSCALL_IPC_SEND, SYSCALL_MAP_BLOCK, SYSCALL_PRINT,
     SYSCALL_PROCESS_CREATE, SYSCALL_PROCESS_EXIT, SYSCALL_TIME, SYSCALL_UNMAP_BLOCK, SYSCALL_WATCH,
     SYSCALL_YIELD,
 };
@@ -309,6 +312,24 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
                     let ctx = unsafe { proc::proc_ctx_mut(cur) };
                     ctx.regs[10] = t & 0xFFFF_FFFF;
                     ctx.regs[11] = t >> 32;
+                    ctx.sepc += 4;
+                    0
+                }
+                SYSCALL_GETCHAR => {
+                    // Task J（D47）：非阻塞控制台输入——VS ecall a7=2 经 HS
+                    // 转发 M 态 rustsbi（固件补丁非阻塞语义，见
+                    // crates/boot/build-fw.sh）；返回值 = 字符 0..=255 或
+                    // usize::MAX（-1 = 无数据）。**内核不缓存**：-1 映射为
+                    // NoData 结构化错误（a0=Error::NoData）；字符映射为
+                    // a0=Success + a1=字符。输入缓冲在 shell 层（读行循环）。
+                    let c = crate::console::ecall_getchar();
+                    let ctx = unsafe { proc::proc_ctx_mut(cur) };
+                    if (c as u32) == u32::MAX {
+                        ctx.regs[10] = shared::Error::NoData as usize;
+                    } else {
+                        ctx.regs[10] = shared::Error::Success as usize;
+                        ctx.regs[11] = c as u8 as usize;
+                    }
                     ctx.sepc += 4;
                     0
                 }

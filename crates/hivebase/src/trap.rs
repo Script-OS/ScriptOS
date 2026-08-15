@@ -53,6 +53,10 @@ const MEDELEG_EXPECTED: usize = (1 << 2) // illegal instruction
 
 /// SBI legacy console_putchar（guest VS ecall → HS 转发 M 态 rustsbi）。
 const ECALL_CONSOLE_PUTCHAR: usize = 1;
+/// SBI legacy console_getchar（Task J D47：guest VS ecall → HS 转发 M 态
+/// rustsbi；返回值字符 0..=255 或 usize::MAX=-1 无数据写回 guest a0）。
+/// 固件侧非阻塞语义由 fw-patches/rustsbi-qemu-getchar-nonblock.patch 提供。
+const ECALL_CONSOLE_GETCHAR: usize = 2;
 
 /// B1 私有约定：guest "yield-done"（HS 标记 Done）。
 /// Task C 定义正式 syscall ABI 前保持局部；该值不会到达 M 态（bit10 已委派给 HS）。
@@ -254,6 +258,17 @@ extern "C" fn hs_trap_handle(
                 ECALL_CONSOLE_PUTCHAR => {
                     putchar(g.regs[10] as u8);
                     g.sepc = sepc + 4; // ecall 4 字节，恢复点 = 下一条指令
+                    0
+                }
+                ECALL_CONSOLE_GETCHAR => {
+                    // Task J（D47）：转发 SBI legacy console_getchar 到 M 态
+                    // rustsbi（非阻塞补丁语义：字符 0..=255 / usize::MAX 无数据），
+                    // 返回值原样写回 guest a0（-1 原样——内核侧 syscall 11
+                    // 负责映射 NoData 结构化错误）。恢复同一 guest（返回 0），
+                    // 不轮转：输入归属 guest A 独占（D47，guest B2 彼时已死）。
+                    let c = crate::console::getchar();
+                    g.regs[10] = c;
+                    g.sepc = sepc + 4;
                     0
                 }
                 ECALL_YIELD_DONE => {

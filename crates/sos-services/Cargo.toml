@@ -44,3 +44,11 @@ path = "src/bin/service_assembler.rs"
 [[bin]]
 name = "service-exec"
 path = "src/bin/service_exec.rs"
+
+[[bin]]
+name = "service-shell"
+path = "src/bin/service_shell.rs"
+
+[[bin]]
+name = "service-hello"
+path = "src/bin/service_hello.rs"

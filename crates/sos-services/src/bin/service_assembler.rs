@@ -52,11 +52,14 @@ use sos_services::asm_protocol::{
     PKG_OFF_MAGIC, PKG_OFF_P_COUNT, PKG_OFF_P_KEYS, PKG_TOTAL, REALM_DEFAULT,
 };
 use sos_services::console::{putdec, puthex, putstr};
-use sos_services::mm_protocol::CMD_ALLOC;
+use sos_services::mm_protocol::{CMD_ALLOC, PERM_RW};
 use sos_services::pm_protocol::{IP_PID, MAGIC_WITHDRAW, MAGIC_WITHDRAW_ACK, PM_PID};
 use sos_services::protocol::CMD_EXIT_REQUEST;
 use sos_services::reg_protocol::{
     CMD_BIND_DEP, CMD_DEREG_ASM, CMD_LOOKUP, CMD_REGISTER_ASM, KIND_ASM_ENTRY, KIND_PROC,
+};
+use sos_services::shell_protocol::{
+    APP_VA_ASM, CMD_LAUNCH, CRASH_LEN, HELLO_CACHE_VA, HELLO_LEN, WHICH_CRASH, WHICH_HELLO,
 };
 use sos_services::store_protocol::{
     ASM_PID, CMD_CHECKOUT, CMD_COMMIT, CMD_SHUTDOWN, ERR_SUCCESS, MAGIC_F1_TERMINAL, MAGIC_GO_F1,
@@ -132,6 +135,18 @@ struct ScratchHpa(UnsafeCell<usize>);
 /// SAFETY：同 Entries。
 unsafe impl Sync for ScratchHpa {}
 static SCRATCH_HPA: ScratchHpa = ScratchHpa(UnsafeCell::new(0));
+
+// ---- Task J（D48）：launch 的包内容 revision（j_prep 提交）----
+/// hello app 内容 revision（j_prep 经 store commit 写回）。
+struct HelloRev(UnsafeCell<[u8; 32]>);
+/// SAFETY：单 hart 顺序执行。
+unsafe impl Sync for HelloRev {}
+static HELLO_REV: HelloRev = HelloRev(UnsafeCell::new([0; 32]));
+/// 崩溃 app 内容 revision（64 零字节 = 全 unimp；首指令非法 → F1b 死亡转换）。
+struct CrashRev(UnsafeCell<[u8; 32]>);
+/// SAFETY：单 hart 顺序执行。
+unsafe impl Sync for CrashRev {}
+static CRASH_REV: CrashRev = CrashRev(UnsafeCell::new([0; 32]));
 
 /// recv 缓冲。
 struct RecvBuf(UnsafeCell<Message>);
@@ -227,11 +242,16 @@ fn f1_scenario() {
 }
 
 /// 退出级联（D43 全序列证据在 pm 侧）：
-/// ① store 先退（其退出流程会向本进程发 withdraw 通知——本进程是 stor 的
-///   运行时依赖者，E12 绑定边）→ ② 本进程撤出绑定并 ack（依赖者先撤）→
-/// ③ F1 terminal 给 IPC-REG（其 shutdown MM 后走 pm 协议）→ ④ 本进程
-/// exit_request（pm 流程：注销 CLI 条目 → MM 回收区块 → 批准 → 内核 exit）。
+/// ① **J prep（Task J D48）**：提交 hello 包内容与崩溃 app 内容到 store
+///   （彼时 store 仍在正常 recv 循环服务 commit）——launch 的 checkout 源；
+/// ② store 先退（其退出流程会向本进程发 withdraw 通知——本进程是 stor 的
+///   运行时依赖者，E12 绑定边）→ ③ 本进程撤出绑定并 ack（依赖者先撤）；
+///   **withdraw 等待期间服务 pm 的 CMD_LAUNCH**（J 场景的 shell 相位在
+///   store 批准等待期间运行——launch 是此时唯一活跃命令）→ ④ F1 terminal
+///   给 IPC-REG（其 shutdown MM 后走 pm 协议）→ ⑤ 本进程 exit_request
+///   （pm 流程：注销 CLI 条目 → MM 回收区块 → 批准 → 内核 exit）。
 fn shutdown_cascade() -> ! {
+    j_prep();
     putstr("[sos-services] service-assembler: shutdown cascade — service-store first (provider exit protocol, D43)\n");
     let req = unsafe { &mut *SEND.0.get() };
     *req = Message::new();
@@ -242,6 +262,8 @@ fn shutdown_cascade() -> ! {
     putstr("\n");
 
     // 等 pm 的 withdraw 通知（store 退出流程步 ②：依赖者撤出）。
+    // **Task J（D48）**：等待期间服务 pm 的 CMD_LAUNCH（shell 相位的
+    // `run` 命令——pm 分配区块后经本命令 checkout 物化 + process_create）。
     loop {
         let msg = unsafe { &mut *RECV.0.get() };
         let err = syscall::ipc_recv(msg);
@@ -263,6 +285,10 @@ fn shutdown_cascade() -> ! {
                 putstr("\n");
                 break;
             }
+        }
+        if msg.payload[0] == CMD_LAUNCH && msg.sender as usize == PM_PID {
+            // Task J（D48）：launch——store checkout 物化到区块 + process_create。
+            handle_launch(msg);
         }
     }
 
@@ -294,6 +320,175 @@ fn shutdown_cascade() -> ! {
     }
     putstr("[sos-services] service-assembler: exit granted by service-pm — kernel exit (pm protocol final step)\n");
     syscall::process_exit();
+}
+
+// ---------------------------------------------------------------------------
+// Task J（D48）：launch 的包内容准备（j_prep）与 launch 命令实现。
+// ---------------------------------------------------------------------------
+
+/// J prep：把两个「包内容」提交到 store（彼时 store 仍正常服务 commit）——
+/// ① hello app：no_std 平铺二进制（QEMU loader 装入共享包 cache 区
+/// 0x89800000，run.sh；本进程经内核共享中间表的 U=1 R 只读映射直读——
+/// D46 数据路径同款）→ ② 崩溃 app：64 零字节（全 unimp——首指令非法指令
+/// → F1b 死亡转换接管）。两 revision 存静态，launch 时按 which 选用。
+fn j_prep() {
+    let hpa = scratch_hpa();
+    // ① hello 包内容（固定 HELLO_LEN = 32KiB：flat 镜像 + 尾部零填充；
+    // cache RAM 上电清零、无其它写入方；run.sh 前置校验镜像 < 32KiB）。
+    // SAFETY：cache 区经内核共享中间表 U=1 R 映射（全部 VU 进程可读）；
+    // 内容区块由 MM 映射进本进程根（R|W）。
+    unsafe {
+        core::ptr::copy_nonoverlapping(
+            HELLO_CACHE_VA as *const u8,
+            BLOCK_VA as *mut u8,
+            HELLO_LEN,
+        );
+    }
+    let hello_rev = match store_commit(hpa, HELLO_LEN) {
+        Some(rev) => rev,
+        None => {
+            putstr("[sos-services] service-assembler: J prep FAIL (hello commit)\n");
+            loop {}
+        }
+    };
+    // SAFETY：单 hart 顺序执行。
+    unsafe { *HELLO_REV.0.get() = hello_rev };
+
+    // ② 崩溃 app 内容（64 零字节 = 全 unimp 指令）。
+    // SAFETY：内容区块已映射本进程（R|W）。
+    unsafe {
+        for i in 0..CRASH_LEN {
+            ((BLOCK_VA + i) as *mut u8).write(0);
+        }
+    }
+    let crash_rev = match store_commit(hpa, CRASH_LEN) {
+        Some(rev) => rev,
+        None => {
+            putstr("[sos-services] service-assembler: J prep FAIL (crash commit)\n");
+            loop {}
+        }
+    };
+    // SAFETY：单 hart 顺序执行。
+    unsafe { *CRASH_REV.0.get() = crash_rev };
+
+    putstr("[sos-services] service-assembler: J prep: hello content committed (");
+    putdec(HELLO_LEN);
+    putstr(" bytes) + crash blob committed (");
+    putdec(CRASH_LEN);
+    putstr(" bytes) — package contents in service-store, launch-ready (D48)\n");
+}
+
+/// Task J（D48）：launch——store checkout 物化到空闲 MM 区块（区块由 pm
+/// 分配、owner=pm；revision 写入区块 offset 0 后 checkout 物化同一区块）
+/// → process_create(VA 0x40000000) → 回复 pid（给 pm，pm 转发 shell）。
+/// 复用 D46 已打通的「运行期从存储装载程序」路径（区块 → process_create）。
+fn handle_launch(msg: &Message) {
+    // **先快照 sender 与参数**：msg 指向本进程唯一的 RECV 静态缓冲，
+    // 后续 checkout 的 recv_reply() 复用同一缓冲——晚读 msg.sender 会读到
+    // store 回复的 sender（pid 6），launch 回复将发错对象（实测卡死：
+    // pm 永远等不到 launch 回复、store 收到 0x4A "command 74 ignored"）。
+    // （与 service_pm payload_u32 同源纪律：共享 recv 缓冲跨 ecall 复用。）
+    let sender = msg.sender as usize;
+    let which = msg.payload[1];
+    let hpa = u64::from_le_bytes([
+        msg.payload[4], msg.payload[5], msg.payload[6], msg.payload[7],
+        msg.payload[8], msg.payload[9], msg.payload[10], msg.payload[11],
+    ]) as usize;
+    let size = u32::from_le_bytes([
+        msg.payload[12], msg.payload[13], msg.payload[14], msg.payload[15],
+    ]) as usize;
+    let (rev, expect_len) = if which == WHICH_HELLO {
+        // SAFETY：单 hart 顺序执行。
+        (unsafe { *HELLO_REV.0.get() }, HELLO_LEN)
+    } else if which == WHICH_CRASH {
+        // SAFETY：单 hart 顺序执行。
+        (unsafe { *CRASH_REV.0.get() }, CRASH_LEN)
+    } else {
+        putstr("[sos-services] service-assembler: J launch: unknown which ");
+        putdec(which as usize);
+        putstr(" — reply InvalidArg\n");
+        launch_reply(sender, Error::InvalidArg, 0);
+        return;
+    };
+    putstr("[sos-services] service-assembler: J launch: ");
+    putstr(if which == WHICH_HELLO { "hello" } else { "crash" });
+    putstr(" — checkout rev -> block ");
+    puthex(hpa);
+    putstr(" -> process_create(VA 0x40000000), size ");
+    putdec(size);
+    putstr("\n");
+
+    // 把区块 HPA 映射进本进程根（内核 map_block 原语——几何校验即可，
+    // 区块所有权在 MM 服务账本，本路径为 J 场景数据面）→ 写 revision
+    // 到区块 offset 0（store checkout 从请求 HPA 的 offset 0 读 revision）。
+    let merr = syscall::map_block(ASM_PID, APP_VA_ASM, hpa, PERM_RW);
+    if merr != Error::Success {
+        putstr("[sos-services] service-assembler: J launch FAIL (map_block err ");
+        putdec(merr as usize);
+        putstr(")\n");
+        launch_reply(sender, merr, 0);
+        return;
+    }
+    // SAFETY：APP_VA_ASM 已映射该区块（R|W）。
+    unsafe {
+        core::ptr::copy_nonoverlapping(rev.as_ptr(), APP_VA_ASM as *mut u8, 32);
+    }
+
+    // store checkout（区块 HPA）：store 读 revision → 物化内容写回同一区块。
+    let req = unsafe { &mut *SEND.0.get() };
+    *req = Message::new();
+    req.payload[0] = CMD_CHECKOUT;
+    req.payload[4..12].copy_from_slice(&(hpa as u64).to_le_bytes());
+    let err = syscall::ipc_send(ST_PID, req);
+    if err != Error::Success {
+        putstr("[sos-services] service-assembler: J launch checkout send failed err ");
+        putdec(err as usize);
+        putstr("\n");
+        syscall::unmap_block(ASM_PID, APP_VA_ASM);
+        launch_reply(sender, err, 0);
+        return;
+    }
+    let reply = recv_reply();
+    let reply_err = u32::from_le_bytes([reply.payload[4], reply.payload[5], reply.payload[6], reply.payload[7]]);
+    let len = u64::from_le_bytes([
+        reply.payload[8], reply.payload[9], reply.payload[10], reply.payload[11],
+        reply.payload[12], reply.payload[13], reply.payload[14], reply.payload[15],
+    ]) as usize;
+    if reply_err != ERR_SUCCESS || len != expect_len {
+        putstr("[sos-services] service-assembler: J launch checkout FAIL (err ");
+        putdec(reply_err as usize);
+        putstr(", len ");
+        putdec(len);
+        putstr(") — spin (scenario premise)\n");
+        loop {}
+    }
+    syscall::unmap_block(ASM_PID, APP_VA_ASM);
+
+    // process_create：区块 HPA 为镜像源（内核 guest 区域 → RWX），
+    // VA 0x40000000——D48 的「包内容 = 真实可执行平铺二进制」运行路径。
+    let (cerr, pid) = syscall::process_create(hpa, size, 0x4000_0000);
+    putstr("[sos-services] service-assembler: J launch: process_create -> pid ");
+    putdec(pid);
+    putstr(", err ");
+    putdec(cerr as usize);
+    putstr("\n");
+    launch_reply(sender, cerr, pid);
+}
+
+/// launch 回复（pm → 转发 shell）：payload[0]=CMD_LAUNCH、[4..8]=err、
+/// [8..16]=pid。
+fn launch_reply(to: usize, err: Error, pid: usize) {
+    let reply = unsafe { &mut *SEND.0.get() };
+    *reply = Message::new();
+    reply.payload[0] = CMD_LAUNCH;
+    reply.payload[4..8].copy_from_slice(&(err as u32).to_le_bytes());
+    reply.payload[8..16].copy_from_slice(&(pid as u64).to_le_bytes());
+    let send_err = syscall::ipc_send(to, reply);
+    if send_err != Error::Success {
+        putstr("[sos-services] service-assembler: J launch reply send failed err ");
+        putdec(send_err as usize);
+        putstr("\n");
+    }
 }
 
 /// 撤出指向某提供者 pid 的全部绑定（依赖者先撤，D40①）。

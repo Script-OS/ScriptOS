@@ -16,6 +16,11 @@
 #      static.crates.io 下载 + sha256 锁定）的 naked 函数内 `asm!` →
 #      `naked_asm!`（同为 E0787）；经 workspace Cargo.toml 的
 #      [patch.crates-io] 指向 vendor 目录生效。
+#   3. rustsbi-qemu-getchar-nonblock.patch（Task J D47，2026-08-15）：legacy
+#      console_getchar（a7=2）由阻塞 spin 改为非阻塞——有数据返回字符
+#      （0..=255）、无数据返回 -1（usize::MAX）。ScriptOS 输入模型
+#      （内核不缓存 + shell 层 getchar 轮询 + yield）要求非阻塞语义；
+#      阻塞版会把整个 guest 冻结在 M 态 spin 直到宿主注入下一字节。
 # - **工具链固定原因**：rustsbi-qemu 及其依赖在 naked 函数中使用 `asm!`，新版
 #   rustc 已是硬错误（E0787）；本脚本已打补丁改用 `naked_asm!`，工具链固定
 #   nightly-2025-03-15（`naked_asm!` 已可用、其余行为与本补丁集验证一致）。
@@ -37,13 +42,14 @@ FW_COMMIT="b82151acee79c36bb73955a266b9ed7adb86fdb3"
 FW_TOOLCHAIN="nightly-2025-03-15"
 FW_TARGET="riscv64imac-unknown-none-elf"
 FW_REPO="https://github.com/rustsbi/rustsbi-qemu"
-FW_BIN_SHA256="288a8783c58126013544d21504e113489c056ffb44b75959ad64c46641a40150"
+FW_BIN_SHA256="94978ea4d8217db1f9fceaa48179da53e58f41fa7a39d39be8ac46190487694a"
 FW_DIR="target/fw"
 FW_SRC="$FW_DIR/rustsbi-qemu-src"
 FW_BIN="$FW_DIR/rustsbi-qemu.bin"
 PATCH_MAIN="$(pwd)/fw-patches/rustsbi-qemu-nakedasm-srst.patch"
 PATCH_FT="$(pwd)/fw-patches/fast-trap-naked.patch"
 PATCH_AC="$(pwd)/fw-patches/aclint-naked.patch"
+PATCH_J="$(pwd)/fw-patches/rustsbi-qemu-getchar-nonblock.patch"
 CRATE_FT_URL="https://static.crates.io/crates/fast-trap/fast-trap-0.0.1.crate"
 CRATE_FT_SHA256="7fbe69badc2e0dc98ad2787648fa140b5772d24b49e9a6b180a67e1348f7544c"
 CRATE_AC_URL="https://static.crates.io/crates/aclint/aclint-0.0.0.crate"
@@ -111,6 +117,25 @@ else
 fi
 if ! grep -q "QEMU 11 兼容性修复" "$FW_SRC/rustsbi-qemu/src/qemu_test.rs"; then
     echo "错误: 补丁未生效（qemu_test.rs 缺修复标记注释）" >&2
+    exit 1
+fi
+
+# ---- 2a. 应用 getchar 非阻塞补丁（Task J D47；幂等：标记注释检测）----
+if [ ! -f "$PATCH_J" ]; then
+    echo "错误: 缺少补丁 $PATCH_J" >&2
+    exit 1
+fi
+if git -C "$FW_SRC" apply --check "$PATCH_J" 2>/dev/null; then
+    git -C "$FW_SRC" apply "$PATCH_J" || {
+        echo "错误: 补丁应用失败: $PATCH_J" >&2
+        exit 1
+    }
+    echo "已应用 getchar 非阻塞补丁: $PATCH_J"
+else
+    echo "getchar 非阻塞补丁已应用（幂等跳过）"
+fi
+if ! grep -q "ScriptOS fw-patch (Task J D47)" "$FW_SRC/rustsbi-qemu/src/main.rs"; then
+    echo "错误: 补丁未生效（main.rs 缺 getchar 非阻塞标记注释）" >&2
     exit 1
 fi
 

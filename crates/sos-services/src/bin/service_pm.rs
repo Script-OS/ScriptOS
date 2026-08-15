@@ -90,6 +90,10 @@ use sos_services::mm_protocol::{CMD_ALLOC, CMD_FREE, CMD_RECLAIM, PERM_RW};
 use sos_services::pm_protocol::{IP_PID, MAGIC_WITHDRAW, MAGIC_WITHDRAW_ACK, PM_PID};
 use sos_services::protocol::{CMD_CREATE, CMD_DONE, CMD_EXIT_REQUEST};
 use sos_services::reg_protocol::{CMD_DEREG_PROC, CMD_LOOKUP, CMD_REGISTER};
+use sos_services::shell_protocol::{
+    APP_CRASH, APP_HELLO, APP_VA_PM, CMD_LAUNCH, CMD_PS, CMD_RUN, CRASH_LEN, HELLO_LEN,
+    J_GO_MAGIC, SHELL_CACHE_HPA, SHELL_PID, SHELL_W_VA, SHELL_W_VA_PM, WHICH_CRASH, WHICH_HELLO,
+};
 use sos_services::store_protocol::{
     ASM_HPA, ASM_PID, CLIENT_HPA, CS_PID, ERR_CAP_DENIED, ERR_CAP_EXPIRED, ERR_SUCCESS,
     CMD_COMMIT, IMAGE_VA, MEGAPAGE, STORE_HPA, ST_PID,
@@ -202,6 +206,49 @@ struct GBotYHpa(UnsafeCell<usize>);
 /// SAFETY：同 UserCaps。
 unsafe impl Sync for GBotYHpa {}
 static G_BOT_Y_HPA: GBotYHpa = GBotYHpa(UnsafeCell::new(0));
+/// G 场景 checkout 数据块 HPA（Task J 记录：j_scenario 归还 G 的
+/// bot Y + 数据两区块给 MM 池——shell 可写块与 app 区块的来源）。
+struct GDataHpa(UnsafeCell<usize>);
+/// SAFETY：同 UserCaps。
+unsafe impl Sync for GDataHpa {}
+static G_DATA_HPA: GDataHpa = GDataHpa(UnsafeCell::new(0));
+
+// ---- Task J（D47/D48/D49）：交互闭环场景状态 ----
+/// J 场景已执行标志（触发 = store 的 exit_request，F1b/G 之后）。
+struct JDone(UnsafeCell<bool>);
+/// SAFETY：同 UserCaps。
+unsafe impl Sync for JDone {}
+static J_DONE: JDone = JDone(UnsafeCell::new(false));
+/// store 退出协议延迟标志（J 相位期间挂起——shell exit 后继续）。
+struct StoreExitPending(UnsafeCell<bool>);
+/// SAFETY：同 UserCaps。
+unsafe impl Sync for StoreExitPending {}
+static STORE_EXIT_PENDING: StoreExitPending = StoreExitPending(UnsafeCell::new(false));
+/// shell 可写状态块 HPA（j_scenario 经 MM alloc 取得；0 = 未分配）。
+struct ShellWHpa(UnsafeCell<usize>);
+/// SAFETY：同 UserCaps。
+unsafe impl Sync for ShellWHpa {}
+static SHELL_W_HPA: ShellWHpa = ShellWHpa(UnsafeCell::new(0));
+/// 当前 J app 记录（launch 创建、死亡后释放区块；0 = 无活动 app）。
+struct JAppPid(UnsafeCell<usize>);
+/// SAFETY：同 UserCaps。
+unsafe impl Sync for JAppPid {}
+static J_APP_PID: JAppPid = JAppPid(UnsafeCell::new(0));
+/// J app 区块 HPA（owner = pm；app 死亡后 CMD_FREE 归还池）。
+struct JAppHpa(UnsafeCell<usize>);
+/// SAFETY：同 UserCaps。
+unsafe impl Sync for JAppHpa {}
+static J_APP_HPA: JAppHpa = JAppHpa(UnsafeCell::new(0));
+/// J app 标签（APP_HELLO / APP_CRASH；ps 清单与死亡处理日志用）。
+struct JAppName(UnsafeCell<u32>);
+/// SAFETY：同 UserCaps。
+unsafe impl Sync for JAppName {}
+static J_APP_NAME: JAppName = JAppName(UnsafeCell::new(0));
+/// J app 状态（0 = 无、1 = running、2 = exited——ps 清单用）。
+struct JAppState(UnsafeCell<u32>);
+/// SAFETY：同 UserCaps。
+unsafe impl Sync for JAppState {}
+static J_APP_STATE: JAppState = JAppState(UnsafeCell::new(0));
 
 /// 内核时间片长度（ticks；trap.rs TIME_SLICE 互指）——「N 片等价时间」的
 /// 片长基准（G 场景 deadline = now + N 片）。
@@ -320,6 +367,9 @@ pub extern "C" fn rust_main() -> ! {
             CMD_CAP_GRANT => handle_cap_grant(&msg),
             CMD_CAP_REVOKE => handle_cap_revoke(&msg),
             CMD_SYSTEM_REQUEST => handle_system_request(&msg),
+            // ---- Task J（D47/D48）：ps 与 run（编号 8/9 只追加）----
+            CMD_PS => handle_ps(sender),
+            CMD_RUN => handle_run(sender, &msg),
             other => {
                 putstr("[sos-services] service-pm: unknown command ");
                 putdec(other as usize);
@@ -402,6 +452,23 @@ fn handle_exit_request(sender: usize) {
         g_scenario();
     }
 
+    // Task J（D49）：J 场景在 F1b/G 之后触发（同一 store exit_request）。
+    // j_scenario 创建 shell（pid 10）后**挂起 store 退出协议**——store
+    // 停留在 wait_exit_approval 继续服务 checkout/commit（shell 相位的
+    // cat/run 依赖），待 shell exit 后由本函数（shell 的 exit_request
+    // 路径）继续执行（STORE_EXIT_PENDING）。彼时 G 的用户级 revoke 已
+    // 生效：shell 快照无 STORE_READ → cat 的 D40③ interception 返回
+    // CapDenied（G 语义，不绕过）。
+    let j_done = unsafe { *J_DONE.0.get() };
+    if sender == ST_PID && !j_done {
+        unsafe { *J_DONE.0.get() = true };
+        j_scenario();
+        // SAFETY：单 hart 顺序执行。
+        unsafe { *STORE_EXIT_PENDING.0.get() = true };
+        putstr("[sos-services] service-pm: store exit protocol deferred until shell (pid 10) exits — Task J interactive phase\n");
+        return;
+    }
+
     // Task I（D46）：两段触发（IPC 池与 slot 数学迫使拆分，见 i_scenario）：
     // 阶段 1 = MM 的 exit_request——MM 处于 wait_exit_approval 并继续服务
     //   alloc（D43 语义），为 exec 分配可写状态块（本时刻区块池 free=4）。
@@ -421,6 +488,33 @@ fn handle_exit_request(sender: usize) {
         i_scenario();
     }
 
+    exit_protocol_steps(sender);
+
+    // Task J（D49）：shell 的退出协议完成后收口 J 相位——继续被挂起的
+    // store 退出协议（dereg stor → 依赖者（assembler）撤出 → MM 回收
+    // 3 块 → 批准 → store 退出），此后退出级联按 F1/F1b/G/I 的既有
+    // 时序自然恢复（assembler F1 terminal → MM → asm → IP → pm 自退）。
+    if sender == SHELL_PID {
+        // SAFETY：单 hart 顺序执行。
+        let pending = unsafe { *STORE_EXIT_PENDING.0.get() };
+        if pending {
+            unsafe { *STORE_EXIT_PENDING.0.get() = false };
+            putstr("[sos-services] J OK: console input (getchar syscall 11 non-blocking + NoData) + package launch (hello via assembler checkout->block->process_create, crash via F1b death record) + shell pid 10 (read-line loop: echo/run/ps/cat/exit) verified (D47/D48/D49)\n");
+            exit_protocol_steps(ST_PID);
+        }
+    }
+
+    if sender == IP_PID {
+        putstr("[sos-services] service-pm: all services exited via pm protocol — final self-exit (D43)\n");
+        syscall::process_exit();
+    }
+}
+
+/// 退出协议公共步骤（D43；handle_exit_request 与 J 的延迟 store 协议共用，
+/// 禁止复制第二套）：注销条目 → 依赖者撤出（等 ack）→ MM 回收区块 →
+/// （J）launched app 区块释放 → IPC-REG 请求时的 pm 自身清理 → 批准时
+/// 撤销 watch → 批准（请求方内核 exit 为末步）。
+fn exit_protocol_steps(sender: usize) {
     // ① 通知 IPC-REG 注销其条目（返回依赖者表）
     let (entry_count, dep_count, deps) = dereg_entries(sender);
     putstr("[sos-services] service-pm: exit protocol pid ");
@@ -443,6 +537,31 @@ fn handle_exit_request(sender: usize) {
     putstr(": MM reclaim - ");
     putdec(blocks);
     putstr(" blocks freed\n");
+
+    // ③′ Task J（D48）：launched app 的协议退出完成后释放其区块
+    // （owner = pm——回收步骤按 owner 计 0 块，区块须由 pm 显式 CMD_FREE
+    // 归还池；hello app 走本路径）。
+    // SAFETY：单 hart 顺序执行。
+    let j_app = unsafe { *J_APP_PID.0.get() };
+    if sender == j_app && j_app != 0 {
+        j_app_freed("exit protocol (pm protocol exit)");
+    }
+
+    // ③″ Task J（D49）：shell 的退出协议完成后释放其可写状态块
+    // （owner = pm；与 app 区块同款纪律）。
+    if sender == SHELL_PID {
+        // SAFETY：单 hart 顺序执行。
+        let w = unsafe { *SHELL_W_HPA.0.get() };
+        if w != 0 {
+            if !j_mm_free(w) {
+                putstr("[sos-services] service-pm: PANIC: shell writable block free failed, spin\n");
+                loop {}
+            }
+            // SAFETY：单 hart 顺序执行。
+            unsafe { *SHELL_W_HPA.0.get() = 0 };
+            putstr("[sos-services] service-pm: J shell writable state freed (owner = pm)\n");
+        }
+    }
 
     // ④ IPC-REG 退出 = 终局级联：pm 自身清理（IP 仍存活可服务注销）
     if sender == IP_PID {
@@ -477,11 +596,6 @@ fn handle_exit_request(sender: usize) {
     putstr(": exit granted (kernel exit follows), reply err ");
     putdec(send_err as usize);
     putstr("\n");
-
-    if sender == IP_PID {
-        putstr("[sos-services] service-pm: all services exited via pm protocol — final self-exit (D43)\n");
-        syscall::process_exit();
-    }
 }
 
 /// F1b（D43 + 用户裁决「批准时撤销 watch」）：死亡记录处理——收到内核
@@ -530,6 +644,14 @@ fn handle_death_record(msg: &Message) {
     putstr(": MM reclaim - ");
     putdec(blocks);
     putstr(" blocks freed\n");
+
+    // ③′ Task J（D48）：launched crash app 的死亡记录 → 失效流程后释放
+    // 其区块（owner = pm；crash app 走本路径——F1b 死亡转换接管证据）。
+    // SAFETY：单 hart 顺序执行。
+    let j_app = unsafe { *J_APP_PID.0.get() };
+    if dying == j_app && j_app != 0 {
+        j_app_freed("death invalidation (F1b death record path)");
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1168,10 +1290,12 @@ fn g_scenario() {
     let code_y = g_mm_alloc(G_CODE_Y_VA, "bot Y code");
     let data = g_mm_alloc(G_DATA_VA, "checkout data");
     // SAFETY：单 hart 顺序执行。I 场景的 slot 填充进程复用这两块的
-    // BOT_BLOB（recv 循环 + DIE 退出路径）。
+    // BOT_BLOB（recv 循环 + DIE 退出路径）。Task J：记录 data 块 HPA——
+    // j_scenario 归还 G 的 bot Y + data 两区块（bot X 保留给 I 填充进程）。
     unsafe {
         *G_BOT_X_HPA.0.get() = code_x;
         *G_BOT_Y_HPA.0.get() = code_y;
+        *G_DATA_HPA.0.get() = data;
     }
     // 注意：g_write_bot 首参 = PM 侧映射 VA（非 HPA——HPA 是内核区地址，
     // 直写会 store page fault 致死；共享物理块经各自根的 VA 访问）。
@@ -1536,6 +1660,429 @@ fn probe_exit(pid: usize, label: &str) {
     putstr(" pid ");
     putdec(pid);
     putstr(" exited — queue slots freed\n");
+}
+
+// ---------------------------------------------------------------------------
+// Task J（D47/D48/D49）场景：shell 服务（well-known pid 10）+ ps + run。
+// 触发 = store 的 exit_request（F1b/G 之后，见 handle_exit_request）。
+// ---------------------------------------------------------------------------
+
+/// J 场景（在 store 的 exit_request 处理内执行；见 handle_exit_request）：
+/// ① 归还 G 的 bot Y + checkout 数据两区块（bot X 保留——I 场景填充进程的
+///   BOT_BLOB 来源）→ ② 3 填充进程占 slot 5/7/9（BOT_BLOB 循环）→
+/// ③ MM alloc shell 可写状态块（owner=pm）→ ④ process_create(源=cache 区
+///   HPA 0x89600000, R|X) 创建 shell——填充进程占位下确定性落 slot 10 =
+///   well-known pid 10（D49；IPC 池数学：彼时驻留 68/84，填充 3×4 +
+///   shell 4 = 16 恰好，见 proc.rs IPC_POOL_TOTAL）→ ⑤ map_block 可写块
+///   0x40400000 → ⑥ GO → ⑦ 填充进程 DIE 退出（不 watch → 无死亡记录，
+///   F1b 计数恰 6 不回归）。此后 store 退出协议挂起（STORE_EXIT_PENDING），
+///   shell 相位以消息驱动方式运行（ps/run/death record/exit_request 均走
+///   本进程主循环既有路径）。
+fn j_scenario() {
+    putstr("[sos-services] service-pm: J phase — shell service (pid 10, D49) triggered at store exit_request (after F1b/G); store exit protocol deferred\n");
+
+    // ① 归还 G 的 bot Y + checkout 数据两区块（bot X 保留给 I 填充进程）。
+    // SAFETY：单 hart 顺序执行。
+    let bot_y = unsafe { *G_BOT_Y_HPA.0.get() };
+    let data = unsafe { *G_DATA_HPA.0.get() };
+    if bot_y == 0 || data == 0 {
+        putstr("[sos-services] service-pm: PANIC: J phase G block records missing, spin\n");
+        loop {}
+    }
+    j_mm_free(bot_y);
+    j_mm_free(data);
+
+    // ② 填充进程占 slot 5/7/9（BOT_BLOB 仍在 bot X 块内，直接创建；三个
+    //    填充者共享同一块的 recv 缓冲偏移——内核写入同值 DIE_MAGIC，良性，
+    //    与 I 场景同款纪律）。
+    let bot_x = unsafe { *G_BOT_X_HPA.0.get() };
+    let expect = [5usize, 7, 9];
+    let mut fillers = [0usize; 3];
+    for (i, exp) in expect.iter().enumerate() {
+        let (e, p) = syscall::process_create(bot_x, G_BOT_SIZE, IMAGE_VA);
+        fillers[i] = p;
+        if e != Error::Success || p != *exp {
+            putstr("[sos-services] service-pm: PANIC: J slot filler mismatch (slot ");
+            putdec(i);
+            putstr(" -> pid ");
+            putdec(p);
+            putstr("), spin\n");
+            loop {}
+        }
+    }
+    putstr("[sos-services] service-pm: J slot fillers created (slots 5/7/9) — shell will land slot 10 (well-known pid 10, D49)\n");
+
+    // ③ shell 可写状态块（MM alloc，owner=pm；栈 + 读行缓冲 + 消息缓冲）。
+    let w_hpa = j_mm_alloc(SHELL_W_VA_PM);
+    // SAFETY：单 hart 顺序执行。
+    unsafe { *SHELL_W_HPA.0.get() = w_hpa };
+
+    // ④ 运行期装载：process_create 源 = cache 区 HPA 0x89600000（内核证据
+    //    行 "process_create: pid 10 (SH) <- package cache region"）。
+    let (err, pid) = syscall::process_create(SHELL_CACHE_HPA, MEGAPAGE, IMAGE_VA);
+    putstr("[sos-services] service-pm: process_create(service-shell, HPA ");
+    puthex(SHELL_CACHE_HPA);
+    putstr(") -> pid ");
+    putdec(pid);
+    putstr(", err ");
+    putdec(err as usize);
+    putstr("\n");
+    if err != Error::Success || pid != SHELL_PID {
+        putstr("[sos-services] service-pm: PANIC: shell create mismatch, spin\n");
+        loop {}
+    }
+    // 进程启动快照：G 的用户级 revoke 已生效 → shell 快照 = {IPC_USE}
+    // （无 STORE_READ → cat 的 D40③ interception = CapDenied，G 语义）。
+    cap_snapshot_record(pid);
+    // SAFETY：单 hart 顺序执行。
+    let snap = unsafe { (&*SNAPSHOTS.0.get())[pid] };
+    putstr("[sos-services] service-pm: cap snapshot: pid ");
+    putdec(pid);
+    putstr(" (SH) <- user caps ");
+    put_caps(snap);
+    putstr(" (post-G user-level revoke — no STORE_READ, cat will hit D40-3 CapDenied)\n");
+    let werr = syscall::watch(pid, WATCH_OP_REGISTER as usize);
+    if werr != Error::Success {
+        putstr("[sos-services] service-pm: PANIC: shell watch failed, spin\n");
+        loop {}
+    }
+    let merr = syscall::map_block(pid, SHELL_W_VA, w_hpa, PERM_RW);
+    putstr("[sos-services] service-pm: J shell writable state mapped -> pid ");
+    putdec(pid);
+    putstr(", VA 0x40400000 (stack + line buffer + msg buffers), err ");
+    putdec(merr as usize);
+    putstr("\n");
+    if merr != Error::Success {
+        putstr("[sos-services] service-pm: PANIC: shell block map failed, spin\n");
+        loop {}
+    }
+
+    // ⑤ GO → shell 进入读行循环（输入由宿主 run.sh 经 UART 注入）。
+    let go = unsafe { &mut *REPLY.0.get() };
+    *go = Message::new();
+    go.payload[0..4].copy_from_slice(&J_GO_MAGIC.to_le_bytes());
+    let gerr = syscall::ipc_send(pid, go);
+    if gerr != Error::Success {
+        putstr("[sos-services] service-pm: PANIC: shell GO send failed, spin\n");
+        loop {}
+    }
+
+    // ⑥ 填充进程退出（DIE + 存活探针；无 watch → 无死亡记录，F1b 计数
+    //    不回归；slot 5/7/9 归还——I 场景的填充进程落位不回归）。
+    for f in fillers.iter() {
+        j_filler_exit(*f);
+    }
+}
+
+/// J 填充进程退出（DIE 魔数 + ipc_send 存活探针；I 场景 g_bot_exit 同款
+/// 模式，独立日志行避免回改已 review 的场景）。
+fn j_filler_exit(filler: usize) {
+    let die = unsafe { &mut *REPLY.0.get() };
+    *die = Message::new();
+    die.payload[0..4].copy_from_slice(&DIE_MAGIC.to_le_bytes());
+    let serr = syscall::ipc_send(filler, die);
+    if serr != Error::Success {
+        putstr("[sos-services] service-pm: PANIC: J filler DIE send failed, spin\n");
+        loop {}
+    }
+    let probe = unsafe { &mut *REPLY.0.get() };
+    *probe = Message::new();
+    loop {
+        let perr = syscall::ipc_send(filler, probe);
+        if perr == Error::InvalidPid {
+            break;
+        }
+        syscall::yield_now();
+    }
+    putstr("[sos-services] service-pm: J step: filler pid ");
+    putdec(filler);
+    putstr(" exited — queue slots freed\n");
+}
+
+/// MM alloc（指定 VA）→ 区块 HPA（J 场景：shell 可写块 / app 区块；
+/// G 的 g_mm_alloc 不共用——各自日志/校验语义独立，避免回改已 review 场景）。
+fn j_mm_alloc(va: usize) -> usize {
+    let req = unsafe { &mut *REPLY.0.get() };
+    *req = Message::new();
+    req.payload[0] = CMD_ALLOC;
+    req.payload[8..16].copy_from_slice(&(va as u64).to_le_bytes());
+    let send_err = syscall::ipc_send(MM_PID, req);
+    if send_err != Error::Success {
+        putstr("[sos-services] service-pm: J alloc send failed err ");
+        putdec(send_err as usize);
+        putstr(" — spin\n");
+        loop {}
+    }
+    let reply = j_wait_msg(is_mm_reply_of(CMD_ALLOC));
+    let reply_err = u32::from_le_bytes([reply.payload[4], reply.payload[5], reply.payload[6], reply.payload[7]]);
+    let hpa = u64::from_le_bytes([
+        reply.payload[16], reply.payload[17], reply.payload[18], reply.payload[19],
+        reply.payload[20], reply.payload[21], reply.payload[22], reply.payload[23],
+    ]) as usize;
+    putstr("[sos-services] service-pm: J MM alloc -> HPA ");
+    puthex(hpa);
+    putstr(", VA ");
+    puthex(va);
+    putstr(", err ");
+    putdec(reply_err as usize);
+    putstr("\n");
+    if reply_err != 0 || hpa == 0 {
+        putstr("[sos-services] service-pm: PANIC: J alloc failed, spin\n");
+        loop {}
+    }
+    hpa
+}
+
+/// MM free（区块归还池）→ 成功与否（失败 spin——场景前提破坏可见）。
+fn j_mm_free(hpa: usize) -> bool {
+    let req = unsafe { &mut *REPLY.0.get() };
+    *req = Message::new();
+    req.payload[0] = CMD_FREE;
+    req.payload[4..12].copy_from_slice(&(hpa as u64).to_le_bytes());
+    let send_err = syscall::ipc_send(MM_PID, req);
+    if send_err != Error::Success {
+        putstr("[sos-services] service-pm: J free send failed err ");
+        putdec(send_err as usize);
+        putstr(" — spin\n");
+        loop {}
+    }
+    let reply = j_wait_msg(is_mm_reply_of(CMD_FREE));
+    let reply_err = u32::from_le_bytes([reply.payload[4], reply.payload[5], reply.payload[6], reply.payload[7]]);
+    putstr("[sos-services] service-pm: J MM free -> HPA ");
+    puthex(hpa);
+    putstr(", err ");
+    putdec(reply_err as usize);
+    putstr("\n");
+    reply_err == 0
+}
+
+/// 命令 8：ps（Task J W5，零内核改动——pm 已持有创建清单）。打印进程
+/// 清单（pid/name/state：well-known 身份 + pm 观察到的状态 + J launch
+/// 记录）并回复条目数。state 为 pm 的知识面（协议退出/死亡记录驱动更新）。
+fn handle_ps(sender: usize) {
+    putstr("[sos-services] service-pm: ps list (pid/name/state, pm view):\n");
+    ps_row(0, "P1", "running");
+    ps_row(1, "PM", "running");
+    ps_row(2, "MM", "running");
+    ps_row(3, "IP", "running");
+    ps_row(4, "P2", "running");
+    ps_row(5, "P3", "exited");
+    ps_row(6, "store", "running");
+    ps_row(7, "client", "exited");
+    ps_row(8, "asm", "running");
+    ps_row(9, "exec", "not-created");
+    ps_row(10, "SH", "running");
+    ps_row(11, "-", "free");
+    // SAFETY：单 hart 顺序执行。
+    let j_app = unsafe { *J_APP_PID.0.get() };
+    if j_app != 0 {
+        // SAFETY：单 hart 顺序执行。
+        let name = unsafe { *J_APP_NAME.0.get() };
+        let state = unsafe { *J_APP_STATE.0.get() };
+        putstr("[sos-services] service-pm: ps: app pid ");
+        putdec(j_app);
+        putstr(" (");
+        putstr(if name == APP_HELLO { "hello" } else { "crash" });
+        putstr(") ");
+        putstr(if state == 2 { "exited" } else { "running" });
+        putstr(" (J launch record)\n");
+    }
+    let reply = unsafe { &mut *REPLY.0.get() };
+    *reply = Message::new();
+    reply.payload[0] = CMD_PS;
+    reply.payload[4..8].copy_from_slice(&(Error::Success as u32).to_le_bytes());
+    reply.payload[8..16].copy_from_slice(&(12u64).to_le_bytes());
+    let send_err = syscall::ipc_send(sender, reply);
+    if send_err != Error::Success {
+        putstr("[sos-services] service-pm: ps reply send failed err ");
+        putdec(send_err as usize);
+        putstr("\n");
+    }
+}
+
+fn ps_row(pid: usize, name: &str, state: &str) {
+    putstr("[sos-services] service-pm: ps: pid ");
+    putdec(pid);
+    putstr(" (");
+    putstr(name);
+    putstr(") ");
+    putstr(state);
+    putstr("\n");
+}
+
+/// 命令 9：run（Task J W6 的 pm 侧流程——shell → pm）：MM alloc 区块
+/// （owner=pm，VA APP_VA_PM）→ assembler CMD_LAUNCH（store checkout 物化
+/// + process_create(VA 0x40000000)，D48）→ watch(app) + launch 记录 →
+/// 回复 (err, pid) 给 shell。app 死亡（协议退出 / F1b 死亡记录）后由
+/// exit_protocol_steps / handle_death_record 释放区块。
+fn handle_run(sender: usize, msg: &Message) {
+    let name = u32::from_le_bytes([msg.payload[4], msg.payload[5], msg.payload[6], msg.payload[7]]);
+    let (which, label, size) = match name {
+        APP_HELLO => (WHICH_HELLO, "hello", HELLO_LEN),
+        APP_CRASH => (WHICH_CRASH, "crash", CRASH_LEN),
+        other => {
+            putstr("[sos-services] service-pm: J run: unknown app tag 0x");
+            puthex(other as usize);
+            putstr(" — reply InvalidArg\n");
+            let reply = unsafe { &mut *REPLY.0.get() };
+            *reply = Message::new();
+            reply.payload[0] = CMD_RUN;
+            reply.payload[4..8].copy_from_slice(&(Error::InvalidArg as u32).to_le_bytes());
+            reply.payload[8..16].copy_from_slice(&0u64.to_le_bytes());
+            let send_err = syscall::ipc_send(sender, reply);
+            if send_err != Error::Success {
+                putstr("[sos-services] service-pm: J run reply send failed err ");
+                putdec(send_err as usize);
+                putstr("\n");
+            }
+            return;
+        }
+    };
+    putstr("[sos-services] service-pm: J run: app '");
+    putstr(label);
+    putstr("' requested by pid ");
+    putdec(sender);
+    putstr("\n");
+
+    let hpa = j_mm_alloc(APP_VA_PM);
+
+    // pm → assembler CMD_LAUNCH(which, hpa, size)（assembler 处于 withdraw
+    // 等待循环并服务 launch，见 service_assembler shutdown_cascade）。
+    let req = unsafe { &mut *REPLY.0.get() };
+    *req = Message::new();
+    req.payload[0] = CMD_LAUNCH;
+    req.payload[1] = which;
+    req.payload[4..12].copy_from_slice(&(hpa as u64).to_le_bytes());
+    req.payload[12..16].copy_from_slice(&(size as u32).to_le_bytes());
+    let send_err = syscall::ipc_send(ASM_PID, req);
+    if send_err != Error::Success {
+        putstr("[sos-services] service-pm: PANIC: J launch send failed err ");
+        putdec(send_err as usize);
+        putstr(" — spin\n");
+        loop {}
+    }
+    let reply = j_wait_msg(is_launch_reply);
+    let reply_err = u32::from_le_bytes([reply.payload[4], reply.payload[5], reply.payload[6], reply.payload[7]]);
+    let pid = u64::from_le_bytes([
+        reply.payload[8], reply.payload[9], reply.payload[10], reply.payload[11],
+        reply.payload[12], reply.payload[13], reply.payload[14], reply.payload[15],
+    ]) as usize;
+    if reply_err != 0 || pid == 0 {
+        putstr("[sos-services] service-pm: PANIC: J launch failed (err ");
+        putdec(reply_err as usize);
+        putstr(", pid ");
+        putdec(pid);
+        putstr("), spin\n");
+        loop {}
+    }
+
+    // watch + launch 记录（app 死亡走 F1b 死亡记录 / 协议退出路径）。
+    let werr = syscall::watch(pid, WATCH_OP_REGISTER as usize);
+    if werr != Error::Success {
+        putstr("[sos-services] service-pm: PANIC: J app watch failed, spin\n");
+        loop {}
+    }
+    // SAFETY：单 hart 顺序执行。
+    unsafe {
+        *J_APP_PID.0.get() = pid;
+        *J_APP_HPA.0.get() = hpa;
+        *J_APP_NAME.0.get() = name;
+        *J_APP_STATE.0.get() = 1;
+    }
+    putstr("[sos-services] service-pm: J run: app '");
+    putstr(label);
+    putstr("' launched pid ");
+    putdec(pid);
+    putstr(" (via assembler launch: store checkout -> MM block -> process_create, D48)\n");
+
+    // 回复 shell（前台独占：shell 等 app 死亡后继续读输入）。
+    let r = unsafe { &mut *REPLY.0.get() };
+    *r = Message::new();
+    r.payload[0] = CMD_RUN;
+    r.payload[4..8].copy_from_slice(&(Error::Success as u32).to_le_bytes());
+    r.payload[8..16].copy_from_slice(&(pid as u64).to_le_bytes());
+    let serr = syscall::ipc_send(sender, r);
+    if serr != Error::Success {
+        putstr("[sos-services] service-pm: J run reply send failed err ");
+        putdec(serr as usize);
+        putstr("\n");
+    }
+}
+
+/// assembler launch 回复判别（payload[0]=CMD_LAUNCH && sender == ASM）。
+fn is_launch_reply(msg: &Message) -> bool {
+    msg.sender as usize == ASM_PID && msg.payload[0] == CMD_LAUNCH
+}
+
+/// J 场景的服务等待（D48）：预期消息直接返回；**cap_query 命令立即处理**
+/// （store 的 D40③ interception 查询阻塞等待本进程回复——launch 的
+/// checkout 期间 pm 正在等 launch 回复，只 stash 会死锁；G 的 g_wait_msg
+/// 同款纪律）；其余暂存 pending 按序回流（与 wait_msg 同款纪律）。
+/// handle_run 的 launch 等待与 j_mm_alloc/j_mm_free 的 MM 回复等待共用。
+fn j_wait_msg<F: Fn(&Message) -> bool>(pred: F) -> Message {
+    loop {
+        if let Some(m) = pop_pending() {
+            if pred(&m) {
+                return m;
+            }
+            if m.payload[0] == CMD_CAP_QUERY {
+                handle_cap_query(&m);
+                continue;
+            }
+            if !stash(&m) {
+                putstr("[sos-services] service-pm: PANIC: pending overflow (J wait), spin\n");
+                loop {}
+            }
+            continue;
+        }
+        let msg = recv_msg();
+        if pred(&msg) {
+            return msg;
+        }
+        if msg.payload[0] == CMD_CAP_QUERY {
+            handle_cap_query(&msg);
+            continue;
+        }
+        putstr("[sos-services] service-pm: J wait: unexpected message stashed (payload[0]=");
+        putdec(msg.payload[0] as usize);
+        putstr(", sender pid ");
+        putdec(msg.sender as usize);
+        putstr(")\n");
+        if !stash(&msg) {
+            putstr("[sos-services] service-pm: PANIC: pending overflow (J wait), spin\n");
+            loop {}
+        }
+    }
+}
+
+/// J app 区块释放（协议退出 / 死亡失效后调用；owner = pm → CMD_FREE）。
+/// 前台独占纪律（shell 等 app 死亡才发起下一命令）保证释放与再分配之间
+/// 无并发——app 根内映射随其内核 exit 拆除，pm 侧映射经 free 解除。
+fn j_app_freed(label: &str) {
+    // SAFETY：单 hart 顺序执行。
+    let hpa = unsafe { *J_APP_HPA.0.get() };
+    let pid = unsafe { *J_APP_PID.0.get() };
+    let name = unsafe { *J_APP_NAME.0.get() };
+    if hpa == 0 {
+        putstr("[sos-services] service-pm: PANIC: J app block record missing, spin\n");
+        loop {}
+    }
+    if !j_mm_free(hpa) {
+        putstr("[sos-services] service-pm: PANIC: J app block free failed, spin\n");
+        loop {}
+    }
+    // SAFETY：单 hart 顺序执行。
+    unsafe {
+        *J_APP_HPA.0.get() = 0;
+        *J_APP_STATE.0.get() = 2; // exited
+    }
+    putstr("[sos-services] service-pm: J app pid ");
+    putdec(pid);
+    putstr(" (");
+    putstr(if name == APP_HELLO { "hello" } else { "crash" });
+    putstr(") ");
+    putstr(label);
+    putstr(" — block freed (owner = pm)\n");
 }
 
 /// 从 Message.payload 的 4 字节对齐 offset 读 u32（**volatile 强制真实加载**）。

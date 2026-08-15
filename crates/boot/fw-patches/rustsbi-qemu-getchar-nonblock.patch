@@ -1,0 +1,51 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ScriptOS <scriptos@localhost>
+Date: Fri, 15 Aug 2026 00:00:00 +0000
+Subject: [PATCH] ScriptOS Task J (D47): legacy console_getchar 非阻塞语义
+
+rustsbi-qemu@b82151a 的 legacy console_getchar（a7=2）为阻塞 spin：
+循环等 UART 读满 1 字节才返回。ScriptOS 的输入模型（D47）是
+「内核不缓存、shell 层 getchar 轮询 + yield」，需要非阻塞语义：
+有数据返回字符（0..=255），无数据返回 -1（usize::MAX，SBI legacy
+约定的「无数据」返回）。阻塞语义会冻结整个 guest（VS ecall 经 HS
+转发后 M 态 spin），使轮询无法进行。
+
+与 SRST/naked 主补丁独立：本补丁只改 main.rs 的
+LEGACY_CONSOLE_GETCHAR else 分支（补丁叠加顺序见 build-fw.sh）。
+---
+ rustsbi-qemu/src/main.rs | 15 +++++++++------
+ 1 file changed, 9 insertions(+), 6 deletions(-)
+
+diff --git a/rustsbi-qemu/src/main.rs b/rustsbi-qemu/src/main.rs
+index faa8472..c4c1ae8 100644
+--- a/rustsbi-qemu/src/main.rs
++++ b/rustsbi-qemu/src/main.rs
+@@ -256,15 +256,20 @@ extern "C" fn fast_handler(
+                                 ret.value = a1;
+                             }
+                             legacy::LEGACY_CONSOLE_GETCHAR => {
++                                // ScriptOS fw-patch (Task J D47): 非阻塞语义——
++                                // 有数据返回字符（0..=255）、无数据返回 -1
++                                // （usize::MAX，SBI legacy 约定的「无数据」）。
++                                // 原实现 spin 等数据：getchar 轮询 + yield 的
++                                // 输入模型要求非阻塞（阻塞会冻结整个 guest，
++                                // 直到宿主注入下一字节）。
+                                 let mut c = 0u8;
+                                 let uart = uart16550::UART.lock();
+-                                loop {
+-                                    if uart.get().read(core::slice::from_mut(&mut c)) == 1 {
+-                                        ret.error = c as _;
+-                                        ret.value = a1;
+-                                        break;
+-                                    }
++                                if uart.get().read(core::slice::from_mut(&mut c)) == 1 {
++                                    ret.error = c as _;
++                                } else {
++                                    ret.error = usize::MAX;
+                                 }
++                                ret.value = a1;
+                             }
+                             _ => {}
+                         }
+-- 
+2.39.0
