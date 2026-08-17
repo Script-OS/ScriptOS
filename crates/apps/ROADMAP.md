@@ -17,7 +17,7 @@
 
 | 命令 | 分类 | 实现要点 | 备注 |
 |---|---|---|---|
-| **`wc [-c|-l] <path>`** | A | **pilot**（用户已确认 2026-08-17）：vfs READ（data_len=0 整文件）→ 计数（-c 直接取协议返回字节数、-l 数 '\n'）；首个使用 parse_opts 的命令 | 同步落地演进项 E1（槽头）+ E2（parse_opts） |
+| **`wc [-c|-l] <path>`** | A | **pilot**（用户已确认 2026-08-17）：vfs READ（data_len=0 整文件）→ 计数（-c 直接取协议返回字节数、-l 数 '\n'）；首个使用 parse_opts 的命令 | 同步落地演进项 E1（槽头）+ E2（parse_opts）；**第 15 命令**（shell = 第 14，D54）——已立项 Task M5（D55） |
 | `touch <path>` | A | vfs WRITE 空内容（0 字节）创建语义——需核实 vfs WRITE data_len=0 语义 | 无 mtime 语义（见清单②） |
 | `pwd` | A | 打印 argv[0]（shell 已把 cwd 作为参数传入——M2 事实） | 极简；验证约定 |
 | `clear` | A | 输出 ANSI 转义 `ESC[2J ESC[H`（putchar 逐字节） | 无 OS 依赖 |
@@ -59,13 +59,29 @@
 | `netstat`-like | 无（service-net CMD_METRICS 已有） | 渠道指标展示 |
 | `caps` 扩展（授权列表） | 无（pm cap_query 已有） | 现状 caps 已覆盖查询面 |
 
-## 3. 框架演进项（未实现；实现 = Task M 系列立项）
+## 2.1 Shell app 特性（Task Shell-app/D54 引用；2026-08-17 用户确认进 roadmap，后续参考 ironclad-shell 实现）
 
+> **治理（2026-08-17 增量分析裁定）**：`/bin/shell` 是 OS 启动后的默认交互 shell，在 coreutils 框架中**作为一个 app 独立演进**——v1 实现任务 = Task Shell-app（D54，`docs/SHELL-APP.md` 只管 v1 实现与判定迁移）；v1 之后的一切特性增量（下表）由本文件驱动立项（Task M 系列批次，与其它命令同治理）。**单一权威 = 本表**；`docs/SHELL-APP.md` §6 只作指针不重复维护。
+
+> `/bin/shell`（第 14 命令）v1 = 核心 REPL/解析/分发（Task Shell-app）；以下特性全部为**计划**，不随 v1 实现。除历史记录外，依赖均引用 §4 清单既有条目。
+
+| 特性 | 依赖 | ceiling | trigger | upgrade |
+|---|---|---|---|---|
+| 环境变量（set/export/PS1/`$VAR` 展开/动态 PATH） | §4 ⑥（argv 块环境区；D52④ 修订需用户确认） | argv 块 1KiB 参数区、PATH 固定 `/bin` | 用户确认 D52④ 修订 + 命令面需求（printenv/export 等） | argv 块扩展环境区或新协议字段 + shell 传递；PS1 读 env（ironclad MYPS1 参考） |
+| 历史记录（.history，ironclad 同款 50 行上限） | 零 OS 依赖（vfs WRITE/READ + cwd 落盘） | v1 无历史 | v1 收口后用户确认 | 与行编辑（§4 ⑧）联动；上限/位置可配置 |
+| 管道/重定向（`\|`、`>`、`<`） | §4 ④（pipe 原语 = 内核 Task C + shell 语法 + stdout 抽象） | 前台串行、无进程间数据流 | §4 ④ 立项（多进程数据流需求出现） | pipe 原语 + 解析语法扩展（CommandList 分发模式参照 ironclad） |
+| 退出码（RESULT）与 `&&`/`\|\|` | §4 ⑤ | 前台等待无结果码 | test/`[` 类命令立项 | RESULT 载荷 + 语法扩展 |
+| demo ×7 迁移（v1.1） | 零 OS 依赖（vfs/pm 既有协议） | v1 无 demo | v1 收口后用户确认 | 按 N3 现有故事线移植；镜像预算超限时走 E4 |
+| 行编辑增强（tab 补全/光标移动） | §4 ⑧（终端面或保持 shell 内编辑） | 单字符编辑（echo/backspace） | 用户实测体验不足 | shell 内编辑扩展（零 OS 依赖）或终端面查询/设置 |
+| 嵌套 shell（`shell` 命令） | CMD_EXEC 显式 argv 源 HPA 字段（M1 CMD_RUN [16..24] 先例） | 隐式源固定 boot shell 块 | 嵌套 shell 需求立项 | CMD_EXEC 载荷 + argv 源 HPA（协议追加，VERIFY 零影响） |
+| VERIFY 单 shell 化 | Task Shell-app 收口后 | 双 shell（服务 = 测试驱动） | 用户要求消除双实现 | VERIFY J 相位判定迁移为 app shell 输出（判定迁移清单扩展） |
+
+## 3. 框架演进项（未实现；**已立项 Task M5（D55，`docs/PLAN.md` Task M 系列 M5 行——推荐实现顺序 = Shell-app（D54）先行 → M5（wc = 第 15 命令）后行）**；其余实现 = Task M 系列立项）
 ### E1 槽自描述头（消灭尺寸镜像 + 错序运行时检测）——首个框架改造
 
 - **目标**：`bin_protocol` 的 `*_BIN_LEN` 常量与 run.sh `BIN_LENS` 两处尺寸镜像删除；run.sh 打包时自动生成槽头；pm `bin_fill` 运行时校验。槽布局 = `|tag u32 LE|len u32 LE|镜像@槽+8|`；tag = 命令名前 4 字节（不足右侧空格补齐——与既有 TAG_* 编码同规则，run.sh 从名字派生、零新增镜像表）；len = 构建期实测自动写入。镜像上限 = FS_CONTENT_MAX − 8。
 - **ceiling**：现状 = 尺寸同步靠人工、顺序错配静默装错命令。
-- **trigger**：下一批新命令立项时随 pilot（wc）一并落地。
+- **trigger**：已触发——Task M5（D55）立项随 pilot（wc）一并落地。
 - **upgrade**：无（自含改造）；后续槽区耗尽走 E4。
 - 影响面（届时核定）：`bin_protocol`（BIN_HEADER_LEN/IMAGE_CAP/BinApp 去 len）、`service_pm`（bin_fill 读头校验 + PANIC、handle_exec 的 len 守卫迁至 vfs READ 返回的真实 rlen）、run.sh 打包段、`cmd_tests.rs` 表测试。VERIFY 零影响（不跑 /bin）；/bin 树每次 boot 重建（RAM 后端）→ 零迁移。
 

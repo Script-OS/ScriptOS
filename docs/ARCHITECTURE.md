@@ -45,6 +45,8 @@
 
 **默认二进制应用仓库（coreutils，2026-08-17 入档，Task M4/D53）**：用户层 `/bin` 应用以 `crates/apps` 为 ScriptOS 独有 coreutils 仓库（D52 第三层 ABI 的可执行体现；每个命令 = 链接 VA + 可写块 + GO + 退出协议 + argv 块的完整链）。仓库规范与路线图随 crate 独立演进（`crates/apps/COREUTILS.md` / `ROADMAP.md`）；对 OS 侧 ABI 的新需求仅在路线图「OS 依赖清单」标注、由 OS 侧（Task C/D 系列）单独分析立项，coreutils 侧只消费。
 
+**shell 应用化（2026-08-17 入档，Task Shell-app/D54）**：交互 shell 由服务形态（D49，well-known pid 10）演进为 `/bin/shell` 用户态应用（crates/apps 第 14 命令，D52 第三层 ABI 的可执行体现）——**NORMAL（'N'/'D'）boot 默认 shell 由 pm 经 boot exec 链启动**（单块双角色：镜像 + 数据面，布局断言收紧 < 0x14000；pid 10 固定、退出级联/协议零改动）；**VERIFY（'V'）保留服务 shell 作 J 相位测试驱动**（测试归测试，K 原则）。架构决策 AD-1..AD-10 与 roadmap（env/历史/管道重定向/demo/嵌套 shell）见 `docs/SHELL-APP.md`。D49 对 NORMAL 模式被本决策取代，对 VERIFY 保留。
+
 启动链：`BootROM → stage0 → HiveBase(M) → HiveBase-H(HS) → SoS Kernel(VS)`。
 四级特权（RISC-V H 扩展）：VU-0 / VS-1 / HS-1 / M-3。
 **资源治理语义（设计方向，§2.8 E1）**：sudo 式资源升级 = 鉴权后向 HiveBase 申请更多资源（非 root 接管）；HiveBase 有权在空闲时冻结/缩减 workspace 资源投入远程计算；B2 已实现静态配额，动态申请/冻结为下一层演进。
