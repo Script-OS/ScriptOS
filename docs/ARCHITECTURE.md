@@ -95,7 +95,7 @@
   - 用户态 Memory Manager 服务：分配策略（用户态无需向内核申请内存）。
   - 设计方向（后置）：统一虚拟内存（CPU/GPU/外设内存统一编址、动态调度）、可丢弃/不可丢弃内存分类、栈表统一管理。
 - **IPC**：独立 IPC 管理服务（注册/查找/申请、可见性管控）+ 独立 IPC 池 + **弹性预扩容**（参考 HongMeng，池余量低于阈值时预先扩容）；与内存管理分离。补充语义（§2.8 E6）：IPC 池耗尽阻塞时的重复资源回收直到成功、IPC 消耗归因于初始调用者。**Task F 增量语义（D42/D43）**：注册表条目与提供者进程存活绑定（provided-by，进程亡则条目失效）；进程退出走 pm 服务协议（通知失效 → 依赖者撤出 → 区块回收 → 内核 exit），内核 exit 仅兜底页表回收；注册表支持装配器条目型 provider（库绑定）。
-- **调度**：内核仅本地 CPU 调度（时间片轮转、idle 常驻）；异构算子队列（CPU/GPU 队列、负载评估）作为**用户态计算调度服务，设计后置**；本地队列是基础，分布式调度后续加入。
+- **调度**：内核仅本地 CPU 调度（时间片轮转、idle 常驻）；异构算子队列（CPU/GPU 队列、负载评估）作为**用户态计算调度服务，设计后置**；本地队列是基础，分布式调度后续加入。**多 hart 调度演进（D56–D64，用户确认 2026-08-17）见 §2.9**——HS 层 guest 调度机制（pick_next 决策点/central→DSQ 形态）与多 hart 规则 R1–R11 为当前权威。
 
 ### 2.6 网络与分布式
 
@@ -135,7 +135,48 @@
 
 **已被后续决策取代的原始想法（不再作为目标）**：「完全模块化 kernel（no kernel）」（D7 定极简微内核）、「内核提供 Linux 兼容层 syscall」（定为 Service adapter/libos 非核心）、「每 CPU 一个内核取全局共享队列」（D15 本地调度先行）。
 
+### 2.9 调度机制与多 hart 演进（D56–D64，2026-08-17 用户确认）
+
+**三层调度关系**（职责分离，互不替代）：① HS 层 guest 轮转（`run_rotation`，调度对象 = guest）；② HS 层前台输入路由（`ws switch`，调度对象 = 控制台输入归属，不改执行权）；③ VS 层进程调度（内核 `next_running`，调度对象 = VU 进程）。**共同不变量：切换只发生在 trap 边界**——这是诊断行原子性与验证锚点的根基。
+
+**机制面稳定不变量**（多 hart 演进不可破坏）：
+1. 轮转只在 trap 边界发生（每 hart 自己的 trap 边界）；
+2. ctx 保存/恢复机器 hart 中立（`GuestContext` 为完整执行快照——guest 在 hart 间迁移 = 移交 ctx 指针，切换代码零改动）；
+3. 默认策略恒为现 RR（固定次序轮转），VERIFY 恒选 RR；
+4. VERIFY 判定锚点保持 `-smp 1` 逐字零回归（D63）。
+
+**形态演进**（参考 scx/sched_ext 的机制/策略分离、DSQ、central scheduling；rCore-N SMP 与 K210 多核报告的启动协议、per-hart 锚定与单所有权教训）：
+- **现状（单 hart）**：单个 `run_rotation` 固定次序扫描 ws 表 + 单 mtimecmp = min(全体 deadline)。
+- **S2 central scheduling**：决策 hart（hart 0）独占全部共享状态（guest 表/分配器/调度决策/调度诊断行），执行 hart 只跑自己的 guest 集、在 trap 边界经**请求槽 + IPI** 请示（RPC）；每 hart 编程自己的 mtimecmp（覆盖自己 guest 集的 min deadline）。
+- **S3 分层 DSQ（Deferred，演进触发条件见 §6）**：per-hart 本地队列（免锁）+ 全局队列（锁/原子）+ 空闲 hart 工作窃取（scx DSQ 模型）。
+- **guest:hart 1:1 分区、guest 单 vCPU**（D58）——多 hart 改动集中在 hivebase/boot 层，sos-kernel 与服务栈零改动；单 guest 多 vCPU 为 Deferred（触发条件见 §6）。
+
+**guest 状态机**（S1 起，D61）：`Ready / Running(hart) / Dead / Done` 四分；**单所有权不变量**：每个 guest 恰在 {某 hart 的 Running, Ready 集, Dead/Done} 之一（预防 K210 报告记载的「正在某核执行 + 仍在就绪队列 → 被另一核抢跑」bug 类）；切换时执行 hart 先放回 Ready 集再取下一个（对应 K210 `run_current_thread_later`）。
+
+**策略面**：调度决策点 = `pick_next`（S1 抽象；**hart 中立契约**：输入 = 本 hart 视角的队列快照（值语义），不引用全局轮转迭代状态——S1 写出的策略代码多 hart 下零改动）。策略 = RR（默认）/ 前台优先（S4，D62：前台 guest 优先获得时间片、后台让路）/ EDF 相对截止期（设计方向，scx_lavd 思路，利用既有 per-guest deadline + VSTIP 机制）。
+
+**多 hart 规则 R1–R11**（自 2026-08-17 起对所有相关任务生效）：
+- R1 状态三分法：新状态只允许 (a) boot 后不可变 / (b) per-hart / (c) hart0 独占（其它 hart 经 trap/IPI 请求）；禁止新增「全局可变 + 单 hart 论证」第四形态。
+- R2 pick_next hart 中立（见上）。
+- R3 跨 hart 唤醒只经 `kick_hart(hart)` 边界（单 hart 下 no-op；多 hart = SBI IPI）；禁止直接写其它 hart 的状态。
+- R4 调度/分配器诊断行由决策 hart 独占打印（central 形态 = hart 0）。
+- R5 每 hart 定时器循环：mtimecmp 重编程以「该 hart 的 guest 集」为单位（现集合 = 全集，未来 = 分区）。
+- R6 per-hart 执行环境自足：HOST_FRAME/CURRENT_GUEST/轮转 static/HS 栈全部 per-hart；boot 契约显式化——`rust_main(hartid)` 按 hartid 分流（hart 0 = 全局初始化 + send_ipi 唤醒；副 hart = per-hart 初始化），停靠协议兼作 .bss 安全屏障（副 hart 在 hart 0 完成初始化前不碰任何全局——K210 教训）。
+- R7 控制台行原子性（D59）：record 级串行化，见下。
+- R8 输入路径串行化：`uart_poke_rx` + getchar 序列只允许前台 guest 的宿主 hart 执行；后台 hart 只查 FOREGROUND 标志返回 NoData，不碰 UART 寄存器。
+- R9 分配器永归决策 hart：REGIONS/PT_POOL/ws 表所有权不随形态演进转移（分配器上锁无限期推迟）。
+- R10 多对象状态变更单线程化：create/destroy/switch/RPC 等一律经决策 hart 的 dispatch 路径串行执行，执行 hart 只做单对象无嵌套操作（按构造消除 WAIT_LOCK 类死锁）。
+- R11 共享设备初始化一次性（hart 0），per-hart 资源各自初始化。
+
+**控制台输出模型（D59，用户方案确认）**：锁的是一条 **record** 而非字符——per-hart 格式化缓冲 → `spin_lock_irqsave`（RISC-V AMO `.aq/.rl`；锁前关本 hart 中断防「持锁被同锁的 interrupt printk 抢占」自死锁）→ 整条 record 持锁输出 → unlock/restore。panic 路径：**panic owner hart 选举**（首个 panic 的 hart 独占输出）+ emergency 无锁 raw UART（liveness 优先于排版）。guest 侧输出经 HS 转发为字符粒度、不承诺 record 级——跨 guest 交错由**归一化锚点**（W2_FLAT 先例）容忍。演进三阶段：Phase 1 = 持锁整条输出（S2 起点，QEMU 模拟串口下持锁成本可忽略）；Phase 2 = 先格式化后持锁（per-hart buffer）；Phase 3 = record ring buffer + console owner（Deferred，触发条件见 §6）。
+
+**空闲模型（D60）**：建 **UART RX 中断路由**（M 态固件 → HS → 唤醒前台宿主 hart + input-pending 标志）作为 WFI 空闲的前提；guest 侧 getchar API 语义不变（轮询兼容——空闲层受益、guest 面零改动）；路由的 guest 面细节（保持轮询兼容 vs 阻塞式 getchar）待 S2 设计细化（§5 未决 7）。依赖固件升级（D57）。
+
+**安全网**（吸收 scx watchdog/starvation）：per-guest 饥饿计数（连续 N 个轮转点未被选中 → 结构化诊断 + 强制调度一次，不静默不整机 halt）；`pick_next` 返回非法句柄/死 guest → 结构化错误 + 回退 RR（对应 scx「非法返回值即卸载」的静态等价物）；两者必须有可断言锚点（负向测试）。
+
 ## 3. POC 范围（第一阶段验证主线）
+
+**POC 追加验证线（D56–D64，Task SM）**：多 hart 调度演进——HS 层 guest 调度机制（pick_next 决策点 + 状态机四分 + 饥饿 watchdog）+ 多 hart central 形态（-smp 2 验证/-smp 4 验收）+ 前台优先策略（S4）；详细路线见 PLAN Task SM 系列与 §2.9。
 
 **6 项验证主线**（其余机制仅设计不实现）：
 
@@ -215,6 +256,21 @@
 > D47–D49 为 2026-08-14 交互闭环（Task J）用户确认决策，同样可推翻。
 > D36–D44 为 2026-08-14 clarify 会话用户确认决策（Cordis 借鉴落地与 Task F 拆分），同样可推翻。
 > D50 为 2026-08-15 用户确认决策（RAM disk 先行；FS 详细设计待用户）。
+> D51–D55 定义于 PLAN.md（FS-1、Task M 系列、Shell-app），本表自 D56 续。
+
+### 多 hart 调度演进决策（2026-08-17，用户逐项确认）
+
+| # | 决策 | 理由 |
+|---|---|---|
+| D56 | 目标 hart 数 = **2 验证 / 4 验收**；路线 **S0→S1→S2→S4**（S0 规则与登记 → S1 机制面抽象 → S2 多 hart central → S4 前台优先策略）；S3 分层 DSQ 与 N5 等为 Deferred | -smp 2 覆盖「决策 hart + 执行 hart」关键场景，-smp 4 为验收目标；机制面先行保证 S2 时策略面与状态机已就位（用户确认 2026-08-17，可推翻） |
+| D57 | **固件升级 rustsbi 0.4.1**（用户建议：已更新到 0.4.1）——S2 preflight 首项；升级后重验 B1/C1/D1 平台事实（SRST panic、getchar 非阻塞、aclint/nakedasm 补丁对应面、sha256 重锁）；若出现阻塞问题**回报用户再决策**，不自行回退补丁链或换版本 | 0.2.0-alpha.3 为历史锁定版本，0.4.1 具备更完整的 HSM/IPI/PLIC 能力面；历史 SRST panic 教训要求升级走 preflight 验证而非随 S2 混改（用户确认 2026-08-17，可推翻） |
+| D58 | 多 hart 形态：**S2 = central scheduling**（hart 0 独占决策/共享状态/诊断行，执行 hart 经请求槽 + IPI RPC）+ **guest:hart 1:1 分区 + guest 单 vCPU**（内核/服务栈零改动）；S3 = per-hart 本地队列 + 全局队列 + 工作窃取（scx DSQ 模型） | central 形态让现有不变量（trap 边界轮转、诊断行原子、分配器无锁）最大程度存活；1:1 分区亲和无迁移（K210 实证）；scx_central→DSQ 演进历史压缩为我们的路线（用户确认 2026-08-17，可推翻） |
+| D59 | 控制台输出模型 = **record 级 AMO 锁**（用户方案）：per-hart 格式化 → `spin_lock_irqsave`（AMO `.aq/.rl`、锁前关本 hart 中断）→ 整条 record 持锁输出；panic = owner hart 选举 + emergency 无锁 raw UART；guest 侧字符粒度输出由归一化锚点（W2_FLAT 先例）容忍；Phase 2/3（先格式化后持锁 / record ring buffer）Deferred | 「锁一条 record 而非一个字符」是用户给出的并发序列化原则；irq-save 防持锁自死锁；panic liveness 优先于排版（用户确认 2026-08-17，可推翻） |
+| D60 | 空闲模型 = **建 UART RX 中断路由**（M 态固件 → HS → 唤醒前台宿主 hart + input-pending 标志）作为 WFI 前提；guest getchar API 语义不变（轮询兼容）；依赖 D57 固件升级 | 解决「WFI 空闲 vs 轮询控制台」冲突的正解；guest 面零改动使范围最小；路由细节（阻塞式 vs 轮询兼容）留 S2 设计（用户确认 2026-08-17，可推翻） |
+| D61 | **guest 状态机四分（Ready/Running(hart)/Dead/Done）进 S1**，含单所有权不变量 | K210 报告记载「正在执行 + 仍在就绪队列 → 双跑」真实 bug 类的前瞻预防；单 hart 下零行为变化，S2 从重构变启用（用户确认 2026-08-17，可推翻） |
+| D62 | S4 优先级策略语义 = **前台优先**（前台 guest 优先获得时间片、后台让路） | scx_rustland「交互优先」思路对应现有交互诉求；EDF 相对截止期为后续设计方向（用户确认 2026-08-17，可推翻） |
+| D63 | 验证载体：**VERIFY 保持 -smp 1 逐字零回归 + 新增 verify-mp.sh** 承载多 hart 锚点 | 现有判定集是全部历史证据的回归基线，多 hart 化一次性迁移风险不可控；独立入口可证伪地验证新形态（用户确认 2026-08-17，可推翻） |
+| D64 | per-hart 时间统计（N5，K210 ThreadTrace 思路）= **Deferred** | 不阻塞 S2；trigger = 需要测量 guest 亲和性/决策开销时立任务（用户确认 2026-08-17，可推翻） |
 
 ## 5. 未决问题
 
@@ -224,6 +280,7 @@
 4. **wasm 执行器的深度**：D19 定双轨，但 wasm 侧做到"能跑 hello world"还是"完整包语义"待执行器任务确认。
 5. **同步文件标记 API 语义**：D25 定为设计方向，具体 API 形态待 lore 集成阶段产出。
 6. **SYSTEM 的调度特权**：内核调度是否给予 SYSTEM 自由执行一定调度的能力（archive 遗留问题）；默认方向 = 否（D12 SYSTEM 仅开机入口的推论），待 Task D/C 演进时确认。
+7. **UART RX 中断路由的 guest 面语义**（D60）：保持轮询兼容（中断只唤醒空闲 hart、getchar 语义不变）还是演进为阻塞式 getchar——待 S2 设计细化时定；POC 默认前者。
 
 > 已通过默认决策收口的原问题（GUI 归属 D20、补充模型时机 D21、进程包装范围 D22、隔离语义 D23、server 拓扑 D24、标记 API D25、驱动分层 D26）不再列为未决。
 > 多用户共享 workspace 权限（原未决 6）经 D41 收口，不再列为未决。
@@ -231,7 +288,15 @@
 ## 6. 演进触发条件
 
 - lore centralized → 去中心化：当"无服务器组网"成为硬需求时重估（D8/D17）。
-- 异构队列调度升级：当多核/异构设备成为主要矛盾时（D15）。
+- 异构队列调度升级：当多核/异构设备成为主要矛盾时（D15）；多 hart **机制**演进已立项（D56–D64，§2.9），异构算子队列仍后置。
+- central → 分层 DSQ（S3）：当 hart 数超过 4 或需要 hart 亲和/负载均衡时（D58）；届时分配器/全局队列引入锁与原子。
+- 分配器/共享状态上锁：当所有权需要离开决策 hart 时（R9 维持期间无需）。
+- 控制台 Phase 2/3（先格式化后持锁 → record ring buffer + console owner）：当真实硬件波特率下持锁输出成为可观测瓶颈时（D59；QEMU 模拟串口下 Phase 1 足够）。
+- 运行时策略热切换：当 NORMAL 用户想现场对比调度策略时（boot 时选择 + 重启生效先行）。
+- 用户态调度策略服务（scx_rustland 思路）：当策略需要动态状态或频繁实验时；upgrade = syscall 12 追加 op（沿既有转发链）。
+- 进程级调度策略（优先级/截止期）：当 guest 内服务延迟/吞吐竞争成为主要矛盾时（S4 之后；内核 next_running 契约点已预留）。
+- 单 guest 多 vCPU：当 guest 内并行成为硬需求时（届时 GuestContext 派生多 vCPU 上下文 + guest 内 IPI）。
+- per-hart 时间统计（N5）：当需要测量 guest 亲和性/决策开销时（D64）。
 - 统一虚拟内存升级：当真实异构内存（GPU/DPU）进入验证范围时（内存三层之上的第四层扩展）。
 - 自研组网并入：当分布式组网实验线（Aware/PBFT，全 Rust）验证成熟时（D17）。
 - 系统内存储子集 ↔ lore 对象格式桥接：当 POC 二阶段 lore server 跨机同步接入时评估（D35）。

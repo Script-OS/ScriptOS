@@ -55,6 +55,7 @@ D 后并行：{F1, G, I}；F1 后 {F1b, F2}（F1b 可与 F2 并行）；J 依赖
 | 并行 | H（依赖 B）、E2（依赖 D）、G（依赖 D+B）、F1（依赖 E2）、I（依赖 D） | 文件树互斥，可并行 |
 | 后续 | F1b（死亡报告通道，依赖 F1 + Task C 确认编号 9）、F2（依赖 B + F1，hivebase/boot crate 授权面） | F1 完成后启动，独立 review；F1b 与 F2 可并行 |
 | 后续 | J（交互闭环，依赖 F1 + F1b + F2 + I 合入；J1 的 W1 固件验证与 W5 ps 可在合入前并行准备） | 合入后启动；hivebase/sos-kernel/sos-services 文件所有权按任务归口 |
+| 后续 | SM（多 hart 调度演进，依赖 W2/W2-FIX 合入；S0/S1 可与 M5/Shell-app/N3 并行启动；S2 需固件升级 preflight 先行） | 文件所有权：hivebase/boot/run.sh（+ 新 verify-mp.sh）；sos-kernel 预计零改动（guest 单 vCPU，D58） |
 
 ## 3. 任务规格
 
@@ -280,6 +281,21 @@ D 后并行：{F1, G, I}；F1 后 {F1b, F2}（F1b 可与 F2 并行）；J 依赖
 
 **当前路线（2026-08-16 批准；2026-08-17 全部完成）**：FS-1（完成）→ N1（完成）→ M1（完成）→ M2（完成）→ **FIX-HS（完成，架构师 review 通过 2026-08-16：双根因机制级闭环——①HS sret 的 SPP 无条件置 1 使 VU 来源陷阱 sret 落入 VS 特权（QEMU helper_sret/STIP-V=1 不区分 VS/VU 实证）②vsepc 跨轮转 stale 携带（B2 探针 spin PC 0x85e00090 流入 kernel guest）；修复 = trap_priv（hstatus.SPVP 落盘）+ vsepc 按 guest 保存/恢复；TRAP_RING 取证 + sync-vsepc 反例指纹入档；coder load 扰动压力 20/20 零 flake + VERIFY 3/3，架构师独立复验压力 6/6 + VERIFY 2/2）** → **W1（完成，架构师 review 通过）** → **M3+N2+N3（完成，架构师 review 通过）** → **W2（完成，架构师 review 通过 2026-08-17：独立复验 VERIFY 1/1（review 修正 W2_FLAT 归一化后）+ NORMAL 1/1 attempt-1 直过；双 workspace 并存可见——B workspace 真实内核自驱启动 + 前台切换 + 输入路由 + 隔离 + SRST 双收口；coder 打回 demo net 抢占竞态 → 裁决 A + entry.S t1 修复追认入面）** → **三模式 debug 分级（完成 2026-08-17：'V'/'D'/'N' 三元化——K 原则最终形态，见状态表行与本轮 Coder Result）** → **W2-FIX 交互缺陷修复（完成 2026-08-17：打回后按架构师裁决扩面修复——探针 20ms spin + 零 VSTIP 终稿 / switch 三重校验 + 前台不变 / shell 前台跳变提示符重印；VERIFY 2/2 + 'D' 3/3 + 'N' 3/3，见状态表行与本轮 Coder Result）**。**路线收口：W3（跨 workspace 共享用户面）+ workspace 配额 + N3 demo 切换条目为 Deferred 后置项。** **M4（完成 2026-08-17，D53）**：coreutils 仓库规范与框架文档化（COREUTILS.md + ROADMAP.md + 全局文档同步，零代码）——实现批次规格已入本文件（M5 九字段见 Task M 系列 M5 行；M6/M7/M8 行已立），OS 侧依赖实现（ROADMAP 清单十条）由用户选定后在对应任务系列立项。**Shell-app（计划批准 2026-08-17，D54）**：`/bin/shell` 用户态应用替换 NORMAL boot 服务 shell（coreutils 第 14 命令 + pm boot exec 链 + VERIFY 保留服务 shell + 判定迁移）——架构权威 `docs/SHELL-APP.md`，coder handoff 待用户确认后启动（建议先于 M5：shell 是交互面主线，且其 boot exec 链不依赖 wc/E1/E2）。**M5（计划批准待启动 2026-08-17，D55）**：E1 槽自描述头 + E2 parse_opts + E3 scaffold + wc pilot（第 15 命令；九字段规格见 Task M 系列 M5 行；基线互指——Shell-app 先行则本任务基线 = 14 命令、反向顺序则文案同步迁移）→ **M6+（backlog 批次，待用户选批立项）**；OS 侧依赖实现（ROADMAP 清单十条）由用户选定后在对应任务系列立项。
 
+### Task SM 系列：多 hart 调度演进（2026-08-17 立项，D56–D64；用户逐项确认十决策）
+
+- **状态**：计划批准（架构师 2026-08-17 提交）。决策权威 = `ARCHITECTURE.md` §2.9 + §4 D56–D64；本行是任务拆分与路线的权威来源。设计输入 = scx/sched_ext（机制/策略分离、DSQ、central、watchdog）+ rCore-N SMP 报告 + K210 多核移植报告（启动协议/per-hart 锚定/单所有权与 .bss 教训——两文档要点已并入 §2.9）。
+- **路线**：**S0 → S1 → S2（含 preflight）→ S4**；S3/N5/单 guest 多 vCPU/用户态策略服务/控制台 Phase 2-3 为 Deferred（各自触发条件见 ARCHITECTURE §6）。
+- **S0 规则与登记**（纯文档/注释，零行为变化）：R1–R11 已在 ARCHITECTURE §2.9 生效；产出「单 hart 假设登记清单」——全部「单 hart 顺序执行」SAFETY 论证处（workspace.rs/alloc.rs/lifecycle.rs/bump 等 35+ 处）+ HOST_FRAME/CURRENT_GUEST/run_rotation static mut（6 个）的多 hart 迁移标注 + boot 契约显式化（`rust_main(hartid)` 分流语义 + 停靠 = .bss 屏障不变量，K210 教训入档）。允许改动面：注释与文档。
+- **S1 机制面（单 hart 运行，默认 RR 零回归）**：① `pick_next` 决策点抽象（hart 中立契约：输入 = 本 hart 视角队列快照值语义——R2；替换 `next_runnable` 线性扫描为策略回调，默认 RR 语义逐字等价）；② **guest 状态机四分**（D61：Ready/Running(hart)/Dead/Done + 单所有权不变量——K210 double-run bug 类预防；ws_status/switch/destroy 校验面适配，状态可见语义零变化）；③ idle disarm（guest 自我报告空闲 → deadline=MAX 不参与轮转；S2 接 UART RX 中断唤醒，D60）；④ 饥饿 watchdog（per-guest 连续未选中计数超限 → 结构化诊断 + 强制调度一次；pick_next 非法返回 → 结构化错误 + 回退 RR——两者负向可断言）；⑤ R8 输入串行化重构（poke+getchar 只由前台宿主 hart 执行，后台只查 FOREGROUND 返回 NoData——单 hart 下零风险、S2 前置必修）。禁止：改 RR 语义、改 VERIFY 判定、引入锁/原子（单 hart 尚不需要）。验证：VERIFY/NORMAL 既有判定逐字回归 + 新增负向锚点（饥饿诊断、非法 pick 回退）；host 测试不回归。
+- **S2 preflight（S2 前置，可独立立项先行）**：① **固件升级 rustsbi 0.4.1（D57）**——重验 B1/C1/D1 平台事实（SRST panic、getchar 非阻塞、aclint/nakedasm 补丁对应面、W1 串口交付链行为），sha256 重锁；阻塞问题回报用户决策。② 平台事实矩阵实测入档：mp_hook 停靠与 `send_ipi` 唤醒（副 hart 打印 hartid）、`-smp 2` H 扩展 per-hart CSR 矩阵（hgatp/hvip/hedeleg/hideleg 逐项，类比 B1 平台事实流程）、hvip/mip 共享存储 quirk 多 hart 表现、console_putchar 多 hart 并发行为、副 hart HS 栈来源（必要时 hivebase .bss 自备 per-hart 栈）、UART RX 中断能力（PLIC/UART16550，D60 前提）。产出 = 平台事实条目并入对应模块头注释 + PLAN 本行。
+- **S2 central scheduling（-smp 2 验证 / -smp 4 验收，D56/D58）**：六个机制件（每个独立可验收）：S2-1 副 hart 唤醒链与 boot 分流（hart 0 全局 init → send_ipi → 副 hart per-hart init → 各自 run_rotation；R6/R11）；S2-2 per-hart 锚定（sscratch/当前 ctx 锚定方案——HOST_FRAME/CURRENT_GUEST/轮转 static per-hart 化，每 hart 有 per-hart idle ctx；K210 tp 方案为备选）；S2-3 状态机启用（S1 四分在 Running(hart) 上落地）；S2-4 WS12 跨 hart RPC（请求槽 + IPI kick + 阻塞等待——WFI+IPI，回复写回 guest a0/a1；R3/R9/R10）；S2-5 多 hart 关机协议（SRST 广播收口 → 执行 hart 终止当前 guest → 全部 WFI → 决策 hart 真正 SRST——W2 双收口语义多 hart 化）；S2-6 控制台纪律落地（D59 record 级 AMO 锁 + per-hart 格式化 + irq-save + panic owner 选举 + emergency raw UART；R4 决策 hart 独占调度诊断行；R8 前台宿主独占 UART；D60 UART RX 中断路由唤醒空闲 hart）。内核/服务栈零改动（guest 单 vCPU，D58——改动越面即打回）。
+- **S4 前台优先策略（D62）**：`pick_next` 的新策略实现——前台 guest 优先获得时间片、后台让路（交互 guest 不被探针/后台饿死）；VERIFY 恒 RR；判定新增前台优先锚点，VERIFY 零回归。
+- **验证载体（D63）**：VERIFY 保持 `-smp 1` 逐字零回归；新增 `verify-mp.sh`（boot crate 所有权）承载 -smp 2/-smp 4 锚点（副 hart 进入、per-hart RPC 往返、关机收口、饥饿诊断负向、console 不交错 record 断言）；S1 由既有 VERIFY/NORMAL + 新增负向验证。
+- **Deferred（各带触发条件，详见 ARCHITECTURE §6）**：S3 分层 DSQ（hart>4 或负载均衡需求）；N5 per-hart 时间统计（D64）；单 guest 多 vCPU；用户态调度策略服务；EDF 相对截止期；控制台 Phase 2/3；运行时策略热切换。
+- **打回条件**：VERIFY 判定漂移且无法归因于本任务新增锚点；固件升级破坏既有平台事实且无替代路径（回报用户，D57）；S2 需要修改 sos-kernel 语义或共享契约（内核/服务零改动线被打破）；引入 BPF/verifier/热插拔类组件；S1 引入锁或改变 RR 行为。
+
+
+
 ## 4. 全局禁止事项（所有任务）
 
 - 不引入宏内核组件——系统功能一律用户态服务。
@@ -296,8 +312,10 @@ D 后并行：{F1, G, I}；F1 后 {F1b, F2}（F1b 可与 F2 并行）；J 依赖
 | **M2** | C + D | 微内核 + 服务栈跑通，第一个原生 app 执行 |
 | **M3** | E + F1 + F1b + F2 | 达成（2026-08-14）：包/装配 + 快照回滚/分支生效（POC 第一优先项；E2b 存储服务完成、F1 服务层装配完成、F1b 死亡报告通道完成、F2 双 guest 跨 guest 只读共享完成） |
 | **M4** | G + H + I + J | Capability（G 已完成）、网络渠道（H 已完成）、wasm 双轨、交互闭环（输入 + 包启动 + shell）收口（2026-08-15 达成） |
+| **M5（多 hart）** | SM 系列 S2 | central 形态验收：-smp 2 验证、-smp 4 验收——副 hart 唤醒链 + per-hart 执行环境 + 跨 hart RPC + 多 hart 关机 + 控制台 record 级串行化（D56–D64；VERIFY -smp 1 零回归 + verify-mp.sh 锚点全命中） |
 
 > 注：Task M 系列的 **M4（coreutils 框架文档化，2026-08-17，D53）** 为应用层文档任务，不构成新里程碑，跟踪见 §7 任务状态表（`M4 coreutils 框架文档` 行）；其实现批次规格已入 PLAN——**M5（框架 E1/E2/E3 + wc pilot，D55）** 见 Task M 系列 M5 行、**Shell-app（D54）** 见其独立节；M6/M7/M8 批次与 OS 侧依赖实现（ROADMAP 清单十条）在立项时归入对应任务系列。
+> 里程碑 M5 与 Task M 系列批次名 M5（D55）同号不同物：里程碑表列的是多 hart central 形态验收，Task M 系列的 M5 是 coreutils 框架实现任务——两处互不冲突（参照 M4 注的既有先例）。
 
 ## 6. 打回条件（coder 必须停止并反馈）
 
@@ -327,6 +345,7 @@ D 后并行：{F1, G, I}；F1 后 {F1b, F2}（F1b 可与 F2 并行）；J 依赖
 | W1 workspace 管理通路 | 完成（2026-08-16，review 待架构师） | syscall 12 workspace op 组（list/status/create/destroy/restart；内核只校验/转发 ecall 0x57533132 → HS hivebase guest 表——内核零 workspace 语义）+ hivebase workspace id 空间（0=kernel/1=B2/2..7 动态）+ 动态 guest 表 ops（B2 原语复用 + 真实回收 + 地址复用）+ 轮转动态 guest 集（F2 固定次序扩为动态集，SRST 全系统收口）+ guest_w.S 探针（W1 时代 VERIFY spin/NORMAL 即刻终止——QEMU 11 串口输入交付链缺陷规避；**W2-FIX 起 20ms deadline + spin、零 VSTIP 机制——模式门控自杀移除**）+ /bin/ws 命令族（13 命令第 13 槽）+ pm ws_scenario（FS 后插入）+ VERIFY/NORMAL 判定与注入；VERIFY 4/4 + NORMAL 4/4 零 flake、死亡恰 6 不回归；验证摘要与实现补充事实见 Task W 系列行 |
 | W2 双 workspace 并存可见 | 完成（架构师 review 通过 2026-08-17） | 架构裁决 A1-A6：B-clone（0x8E000000，SOSC 复制 + 模式字节 'N'；B 的 G 阶段 cache 首块改指——B 内核/pm 读 VA 0x89000020 得 'N' → 噪音 gate + normal_boot 静默启动）+ B-ramdisk 32MiB（0x8C000000..0x8E000000，GPA 0x8A000000..0x8C000000 偏移 RW——vfs 藏匿/blk 数据面隔离）+ B 区 = 内核平铺 + 内核装配域（pm/mm/ipc-reg/store/assembler；client-store/client-test 移除）+ 前台状态/getchar 独占路由（默认 0=A；后台 NoData）+ syscall 12 op 5 switch/op 6 self + shell 提示符 [A]/[B] + /bin/ws switch 子命令 + VERIFY = B2 探针（F2 判定逐字 + pm ws_scenario status(1)=Dead 前提）/NORMAL = B workspace 内核（A 的 op 6 触发创建）+ SRST 双收口（NORMAL 全系统同步收口/VERIFY A 收口后 boot B → B_READY（op 6 信号）→ 同步收口）+ B 侧 FS 授权自刷新（长后台空闲到期 → CMD_CAP_GRANT 既有通路重授——W2 实测缺陷修复）+ 内核 entry.S t1 保存次序修复（FS-1 既存缺陷异步面——B store FastCDC GEAR 基址被 VSTI 打断覆盖；架构师追认）+ demo net 抢占竞态修复（coder 打回 → 裁决 A：pm create→map×3 零输出直连）；VERIFY 修复前 3/3 + Fix A 后 2/2、NORMAL Fix A 后 3/3、架构师独立复验 VERIFY 1/1（W2_FLAT 判定归一化修正后）+ NORMAL 1/1 attempt-1；判定迁移清单与污染审计表见 Task W 系列行。**三模式分级（2026-08-17）**：B-clone 字节改 'D'（VERIFY/interactive-debug；interactive 纯净 NORMAL 下写 'N'——B 与 A 同款纯净，零噪音断言覆盖全日志） |
 | M3 交互打磨 | 待启动（依赖 M2） | cwd 提示符 + help 列 /bin + 错误消息统一 + 路径相对 cwd |
+| SM 多 hart 调度演进 | 计划批准（2026-08-17，D56–D64） | S0→S1→S2→S4 路线（S0 规则登记 → S1 机制面 pick_next+状态机四分+idle disarm+饥饿 watchdog+R8 → S2 preflight（rustsbi 0.4.1 升级 + 平台事实矩阵）→ S2 central（六机制件）→ S4 前台优先）；-smp 2 验证/-smp 4 验收（里程碑 M5）；VERIFY -smp 1 零回归 + verify-mp.sh；规则 R1–R11 与设计细节权威 = ARCHITECTURE §2.9 |
 | M4 coreutils 框架文档 | 完成（2026-08-17，D53；零代码） | coreutils 仓库规范与框架文档化：`crates/apps/COREUTILS.md`（规范权威——uutils 映射/分类法/编写规范/预算表/新增命令触点清单/测试矩阵）+ `crates/apps/ROADMAP.md`（路线图权威——命令 backlog P0/P1/P2 + B 类候选 + 框架演进项 E1-E5 各带 ceiling/trigger/upgrade + OS 侧 ABI 依赖清单十条，只标注不实现）。接口原则：coreutils crate 独立演进，OS 依赖由 OS 侧单独分析实现。详见 Task M 系列 M4 行 |
 | M5 coreutils 框架实现 | 计划批准待启动（2026-08-17，D55） | E1 槽自描述头（tag+len 头、删全部 `*_BIN_LEN`/BIN_LENS 镜像、错序运行时 PANIC 化）+ E2 parse_opts + E3 scaffold + pilot `wc`（第 15 命令，shell 为第 14——D54 已定）；推荐实现顺序 = Shell-app 先行、基线互指见 Task M 系列 M5 行（九字段规格 + Tier 2 真实入口验收：VERIFY 1/1 + NORMAL 'D' ≥3/3 + 错序 PANIC 对抗性检查） |
 | M6 P0 命令第二批 | 待用户选批立项 | backlog 见 `crates/apps/ROADMAP.md` §2 P0 表（touch/pwd/clear/sleep/cmp/blake3sum/find/rm -r/小文件 cp-mv）；沿用 M5 后机械新增流程（E3 + E1） |
