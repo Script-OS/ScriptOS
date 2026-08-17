@@ -44,3 +44,7 @@ define_csr_write!(write_hvip, "hvip");
 define_csr_write!(write_hcounteren, "hcounteren");
 define_csr_read!(read_sstatus, "sstatus");
 define_csr_write!(write_sstatus, "sstatus");
+// D57（S2 preflight，2026-08-17）：stimecmp（Sstc 定时器比较寄存器）。
+// HS 可写需 menvcfg.STCE=1——新固件（RustSBI Prototyper，rustsbi 0.4.1）已
+// 置位，评估探针实证 HS 读写成功；QEMU 11 `-cpu rv64` 恒含 Sstc。
+define_csr_write!(write_stimecmp, "stimecmp");

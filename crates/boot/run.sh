@@ -2,7 +2,7 @@
 # ScriptOS 启动链运行脚本（真实 QEMU 验证，Task A + B1 + B2 + C1 + C2 + D1 + D2 + E2b + F1 + F1b + F2 + G + I + J + J4 + H + K + FS-1 + N1 + M1）。
 #
 # 启动链（ARCHITECTURE.md D27/D28/D29/D30/D33/D34/D35/D36/D42/D43/D44）：
-#   QEMU BootROM → rustsbi-qemu（M 态 trap + SBI）→ boot（HS，链接 0x80200000）
+#   QEMU BootROM → RustSBI Prototyper（rustsbi 0.4.1，M 态 trap + SBI）→ boot（HS，链接 0x80200000）
 # boot 实测 hgatp 打印 HS 确认，交接 hivebase（Task B1/B2/C1/F2）：B1 回归
 # （A 非法指令隔离终止、B 完整运行）→ B2 场景（C 越界遏制、destroy/reuse、
 # restart、配额拒绝、SYSTEM 拒绝）→ F2 双 guest 轮转（内核 guest A + 第二
@@ -123,9 +123,24 @@
 #   次计数判定；'N' 用户序列条件判定）；shell 空闲段（每 512 次 NoData
 #   查一次 op 6）前台跳变检测 → switch 1/0 后 [B]/[A] 提示符立即重印
 #   （顺序判定在 W2FIX_FLAT 归一化流上做，switch HS 行为原子锚点）。
+# - **D57 固件升级（2026-08-17，S2 preflight 落地）**：rustsbi-qemu
+#   0.2.0-alpha.3（b82151a + 4 补丁）→ **RustSBI Prototyper（rustsbi 0.4.1
+#   系 @ b317b309，jump 模式，零补丁）**；构建链 = build-fw.sh（nightly
+#   2026-05-11 + riscv64gc + -Zbuild-std + 产物 sha256 锁定，幂等）。
+#   平台事实同步：① **em-dash 双编码消失**——新固件 console 输出干净
+#   UTF-8（实测新固件日志 0 处 garble / 13+ 处干净 em-dash；旧固件全日志
+#   百处级 "â€"" 形态）；既有判定均「截断于 dash 前」，
+#   兼容零迁移（判定锚点与文案零改动）；② **`-smp 2` 下 boot hart 由
+#   QEMU BootROM 竞速决定**（评估实测两次分别 hart 0 / hart 1；落地复验
+#   8/8 次 hart 0——单机竞速倾向、非固件确定性；未启动副 hart 在 M 态
+#   wfi 停靠零干扰）——S2 central boot 分流必须 hart 中立；③ **Sstc
+#   契约**：hivebase configure_traps 写 stimecmp=MAX（HS 经 menvcfg.STCE=1
+#   可写，见 hivebase trap.rs；旧固件无 Sstc，等价契约由 M 态 mtimecmp=MAX
+#   承担）；④ SRST/getchar 上游原生（零补丁），B1 链实测不回归。
 #
 # 用法：./run.sh（可从任意目录调用；需先分别构建 boot / sos-kernel /
-#   shared / sos-services；固件已锁定，勿重新构建；F2 需 riscv64-elf-objcopy
+#   shared / sos-services；固件由 ./build-fw.sh 源码构建（零补丁 + sha256
+#   锁定，幂等）；F2 需 riscv64-elf-objcopy
 #   （Homebrew: riscv64-elf-binutils，用于 B 区内核平铺镜像））
 #   ./run.sh interactive = 纯净 NORMAL（'N'，三模式 debug 分级 2026-08-17）：
 #   构建检查/镜像装配/QEMU 参数/echo helper 生命周期与验证模式完全一致；
@@ -256,7 +271,7 @@ case "$MODE" in
        exit 1 ;;
 esac
 
-FW="target/fw/rustsbi-qemu.bin"
+FW="target/fw/rustsbi-prototyper.bin"
 LOG="target/boot.log"
 
 # boot ELF 查找（相对 crates/boot，其距仓库根两层）：
@@ -279,7 +294,7 @@ if ! command -v qemu-system-riscv64 >/dev/null 2>&1; then
     exit 1
 fi
 if [ ! -f "$FW" ]; then
-    echo "错误: 未找到 rustsbi-qemu 固件: $FW" >&2
+    echo "错误: 未找到 RustSBI Prototyper 固件: $FW" >&2
     echo "请先运行: ./build-fw.sh" >&2
     exit 1
 fi
@@ -530,7 +545,7 @@ NET_ECHO_LOG="target/net-echo.log"
 python3 net_echo.py 2>> "$NET_ECHO_LOG" &
 ECHO_PID=$!
 
-echo "启动真实启动链: QEMU BootROM -> rustsbi-qemu(M) -> boot(HS)..."
+echo "启动真实启动链: QEMU BootROM -> RustSBI Prototyper (rustsbi 0.4.1, M) -> boot(HS)..."
 echo "固件: $FW"
 echo "内核: $ELF"
 echo "服务镜像: PM 0x86C00000, P3 0x86E00000, MM 0x85200000, IPC-REG 0x85400000, STORE 0x86200000, CLIENT-STORE 0x86400000, ASSEMBLER 0x86600000"
@@ -2499,5 +2514,5 @@ fi
 # 逐字不回归，上方既有 I 判定覆盖）。
 
 echo ""
-echo "OK: 真实启动链验证通过（rustsbi 引导 + HS 确认 + B1 隔离 + B2 quota/lifecycle + C1 定时器轮转 + C2 IPC 语义 + D1 服务栈（弹性扩容 + 真实 IPC 进程创建 + 独立地址空间）+ D2 服务栈（MM 区块 alloc/free/复用 + IPC-REG 注册/NotFound + 阈值预扩容 + E6 回收归因）+ E2b 存储服务（store RAM 后端 3 块 + 共享映射 commit/checkout + 内容寻址去重 + 分支独立 + 检出逐字节校验）+ F1 包/装配机制（装配图 G1-G5 + 统一键空间 + 增量 reconciliation + 撤包顺序 + L-Raise + E12 系统级优先 + 收敛 + pm 退出协议全序列）+ F1b 死亡报告通道（watch 9 注册/清除 + VU 致命 fault 死亡转换 + 死亡记录投递 exactly-once=6（5 rogues + 1 J crash app）+ 批准时撤销 watch（协议退出无死亡记录）+ pm 失效流程 + 负向）+ F2 双 guest 跨 guest 只读共享（guest B2 偏移映射下启动 + A/B2 同一 HPA 共享区校验 + per-guest 定时器定向 VSTIP + 固定次序轮转 + B2 越界隔离负向）+ G Capability 权限（进程启动快照拷贝 + cap 命令组 + store checkout D40③ interception 检查点 + 用户级 revoke 快照实证 + timeboxed 授权 rdtime 真实过期 CapExpired + revoke CapDenied + SYSTEM 拒绝 + G OK）+ I wasm 双轨执行器（执行器映像 cache 区装载 + 运行期 process_create（slot 9，R|X）+ wasm 模块 U=1 R 共享映射直读 + 自研解释器 74 指令 + import print → 真实 syscall 往返 WASM42 + I OK + pm 退出协议）+ J 交互闭环（固件 getchar 非阻塞补丁 + syscall 11 + NoData；shell pid 10（cache 区 R|X + 可写状态块）：输入注入 echo hi 回显/badcmd 结构化错误/run hello 装配器 launch（store checkout → MM 块 → process_create → HELLO → pm 协议退出 + 区块释放）/ps 清单/cat CapDenied（D40③，G 语义）/run crash F1b 死亡接管/exit pm 协议 → J OK）+ J4 RAM disk 块设备 + shell 能力操作（D50：RAM disk 0x8A000000..0x8C000000 分配器预留 + A guest G 阶段 RW + 内核 VS 根 U=1 RW；service-blk pid 11（cache 0x89A00000 R|X + 可写状态块 = 释放的 G botX 块）：read/write 共享块数据面往返逐字节校验 + 越界结构化 + size 几何 + IPC-REG 注册 + pm 退出协议；shell snapshot s1（branch create + tip）/caps {IPC_USE}/rollback main（branch switch）经真实 store/pm 协议 + J4 OK）+ H 网络渠道抽象（D16/D26/R7：统一渠道接口——同一 app 二进制两渠道各跑一轮（virtio 真实设备 0x10008000（QEMU 11 实测槽 7、Version=1 legacy：GuestPageSize+QueueAlign+QueuePFN）经 QEMU socket 后端 [4B 长度前缀] 成帧 + 宿主 echo helper 逐字节回显、simulated 内部回环（rdtime 截止 + token bucket 384B/s 限速））；渠道切换 = 服务 CMD_SWITCH 热切换（app 零修改，GO 语义两轮相同）；pm 指标断言 virtio 吞吐 > simulated（违反 PANIC）；死亡计数恰 6 不回归、I 判定逐字不回归；R7 插入点 = MM 退出协议之后（8 filler + slot-2 幸存者占位，峰值池 80 ≤ 88）+ W1 workspace 管理通路与生命周期（syscall 12 转发链（VU → 内核校验/转发 → VS ecall 0x57533132 → HS hivebase guest 表，内核零 workspace 语义）+ list/status/create/destroy/restart 全 op（初始 2 → create 3 → 地址复用 → restart 同区 → 净零回落 2）+ id 0 destroy 结构化 InvalidArg + 动态 guest 真实进入轮转（[guest-W] probe + rotate 行）+ 死亡计数恰 6 不回归（VS guest 无 VU 死亡记录）+ SBI shutdown，QEMU 退出码 0）"
+echo "OK: 真实启动链验证通过（rustsbi 引导 + HS 确认 + B1 隔离 + B2 quota/lifecycle + C1 定时器轮转 + C2 IPC 语义 + D1 服务栈（弹性扩容 + 真实 IPC 进程创建 + 独立地址空间）+ D2 服务栈（MM 区块 alloc/free/复用 + IPC-REG 注册/NotFound + 阈值预扩容 + E6 回收归因）+ E2b 存储服务（store RAM 后端 3 块 + 共享映射 commit/checkout + 内容寻址去重 + 分支独立 + 检出逐字节校验）+ F1 包/装配机制（装配图 G1-G5 + 统一键空间 + 增量 reconciliation + 撤包顺序 + L-Raise + E12 系统级优先 + 收敛 + pm 退出协议全序列）+ F1b 死亡报告通道（watch 9 注册/清除 + VU 致命 fault 死亡转换 + 死亡记录投递 exactly-once=6（5 rogues + 1 J crash app）+ 批准时撤销 watch（协议退出无死亡记录）+ pm 失效流程 + 负向）+ F2 双 guest 跨 guest 只读共享（guest B2 偏移映射下启动 + A/B2 同一 HPA 共享区校验 + per-guest 定时器定向 VSTIP + 固定次序轮转 + B2 越界隔离负向）+ G Capability 权限（进程启动快照拷贝 + cap 命令组 + store checkout D40③ interception 检查点 + 用户级 revoke 快照实证 + timeboxed 授权 rdtime 真实过期 CapExpired + revoke CapDenied + SYSTEM 拒绝 + G OK）+ I wasm 双轨执行器（执行器映像 cache 区装载 + 运行期 process_create（slot 9，R|X）+ wasm 模块 U=1 R 共享映射直读 + 自研解释器 74 指令 + import print → 真实 syscall 往返 WASM42 + I OK + pm 退出协议）+ J 交互闭环（固件 getchar 原生非阻塞（D57 新固件）+ syscall 11 + NoData；shell pid 10（cache 区 R|X + 可写状态块）：输入注入 echo hi 回显/badcmd 结构化错误/run hello 装配器 launch（store checkout → MM 块 → process_create → HELLO → pm 协议退出 + 区块释放）/ps 清单/cat CapDenied（D40③，G 语义）/run crash F1b 死亡接管/exit pm 协议 → J OK）+ J4 RAM disk 块设备 + shell 能力操作（D50：RAM disk 0x8A000000..0x8C000000 分配器预留 + A guest G 阶段 RW + 内核 VS 根 U=1 RW；service-blk pid 11（cache 0x89A00000 R|X + 可写状态块 = 释放的 G botX 块）：read/write 共享块数据面往返逐字节校验 + 越界结构化 + size 几何 + IPC-REG 注册 + pm 退出协议；shell snapshot s1（branch create + tip）/caps {IPC_USE}/rollback main（branch switch）经真实 store/pm 协议 + J4 OK）+ H 网络渠道抽象（D16/D26/R7：统一渠道接口——同一 app 二进制两渠道各跑一轮（virtio 真实设备 0x10008000（QEMU 11 实测槽 7、Version=1 legacy：GuestPageSize+QueueAlign+QueuePFN）经 QEMU socket 后端 [4B 长度前缀] 成帧 + 宿主 echo helper 逐字节回显、simulated 内部回环（rdtime 截止 + token bucket 384B/s 限速））；渠道切换 = 服务 CMD_SWITCH 热切换（app 零修改，GO 语义两轮相同）；pm 指标断言 virtio 吞吐 > simulated（违反 PANIC）；死亡计数恰 6 不回归、I 判定逐字不回归；R7 插入点 = MM 退出协议之后（8 filler + slot-2 幸存者占位，峰值池 80 ≤ 88）+ W1 workspace 管理通路与生命周期（syscall 12 转发链（VU → 内核校验/转发 → VS ecall 0x57533132 → HS hivebase guest 表，内核零 workspace 语义）+ list/status/create/destroy/restart 全 op（初始 2 → create 3 → 地址复用 → restart 同区 → 净零回落 2）+ id 0 destroy 结构化 InvalidArg + 动态 guest 真实进入轮转（[guest-W] probe + rotate 行）+ 死亡计数恰 6 不回归（VS guest 无 VU 死亡记录）+ SBI shutdown，QEMU 退出码 0）"
 exit 0

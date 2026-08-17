@@ -1,59 +1,62 @@
 #!/bin/sh
-# rustsbi-qemu 固件构建与校验（Task A 定义；Task D1 平台事实起改为固定 commit 源码构建）。
+# ScriptOS 固件构建与校验（Task A 定义；D57/S2 preflight 升级，2026-08-17）。
 #
-# 固件来源与治理（2026-08-13 起）：
-# - **源码构建**：git 固定 commit（rustsbi-qemu 仓库 main 分支）+ 本地补丁
-#   `fw-patches/`（见下）+ 固定 nightly 工具链 + riscv64imac-unknown-none-elf
-#   目标 + 产物 bin sha256 锁定。
-# - **补丁集**：
-#   1. rustsbi-qemu-nakedasm-srst.patch：① QEMU 11 SRST 兼容性修复（test 设备
-#      写入后停机等待优雅关机请求，替代 sifive-test-device 的 pass()/fail()
-#      的 `-> !` + unreachable——旧路径在 QEMU 11 必然 M 态 panic 并与主循环
-#      关机请求竞态，退出码 0/255 抖动，见 docs/PLAN.md Task D「D1 平台事实」）；
-#      ② 该仓库自身 naked 函数内 `asm!` → `naked_asm!`（新版 rustc E0787）；
-#      ③ `#![allow(static_mut_refs)]`（新版 rustc 的 deny lint）。
-#   2. fast-trap-naked.patch / aclint-naked.patch：依赖 crate（0.0.1 / 0.0.0，
-#      static.crates.io 下载 + sha256 锁定）的 naked 函数内 `asm!` →
-#      `naked_asm!`（同为 E0787）；经 workspace Cargo.toml 的
-#      [patch.crates-io] 指向 vendor 目录生效。
-#   3. rustsbi-qemu-getchar-nonblock.patch（Task J D47，2026-08-15）：legacy
-#      console_getchar（a7=2）由阻塞 spin 改为非阻塞——有数据返回字符
-#      （0..=255）、无数据返回 -1（usize::MAX）。ScriptOS 输入模型
-#      （内核不缓存 + shell 层 getchar 轮询 + yield）要求非阻塞语义；
-#      阻塞版会把整个 guest 冻结在 M 态 spin 直到宿主注入下一字节。
-# - **工具链固定原因**：rustsbi-qemu 及其依赖在 naked 函数中使用 `asm!`，新版
-#   rustc 已是硬错误（E0787）；本脚本已打补丁改用 `naked_asm!`，工具链固定
-#   nightly-2025-03-15（`naked_asm!` 已可用、其余行为与本补丁集验证一致）。
-# - **旧下载路径弃用原因（保留记录）**：Unreleased release 资产（main 分支 CI
-#   构建，横幅 0.2.0-alpha.3）在 QEMU 11.0.3 上 SRST shutdown 走
-#   sifive_test_device pass()/fail()（`-> !` + unreachable!()）——写 MMIO 后
-#   必触发 M 态 panic，panic handler 再调 system_reset(FAILURE) 与 QEMU 主循环
-#   的优雅关机请求（qemu_system_shutdown_request_with_code，函数返回）竞态，
-#   退出码 0/255 抖动（架构师 5 次复验 2 次 255；D1 更长场景放大竞态窗口）。
-#   本脚本即旧脚本头部注释所写「升级路径」的首次触发。
-# - 升级路径：若未来 QEMU 改变 sifive_test 语义或上游 rustsbi-qemu 修复 SRST，
-#   重新评估 commit/补丁/工具链并回填产物 sha256（勿直接放行新 sha）。
+# 固件来源与治理（2026-08-17 起）：
+# - **源码构建**：git 固定 commit（rustsbi/rustsbi 仓库 main）+ **补丁集 =
+#   恰此一项**（fw-patches/rustsbi-prototyper-medeleg-delegation.patch，D57-A
+#   决策）+ 固定 nightly 工具链 + riscv64gc-unknown-none-elf 目标 + 产物 bin
+#   sha256 锁定。
+# - **新固件** = RustSBI Prototyper（rustsbi 0.4.1 系，jump 模式——直接跳转
+#   0x80200000 交接 boot crate；上游 commit b317b309，2026-08-17 评估锁定）。
+#   旧 rustsbi-qemu 仓库已归档（b82151a = 原锁定 commit），旧路径废弃。
+# - **补丁集 = 恰此一项（D57-A，2026-08-17）**：上游 main.rs:171-180 无条件
+#   清除 medeleg bit2/bit4（illegal-instruction / load-misaligned；bit0 上游
+#   本就未清）——QEMU 11 陷阱交付序（cpu_helper.c:2355-2358）先判 medeleg
+#   再判 hedeleg/vsmode_exc，清除这些位会遮蔽 H 扩展 hedeleg 委派（VU/VS
+#   陷阱改投 M，delegate 软件转发无 H 处理 → mret V=1 落入 HS stvec →
+#   guest 页表取指 fault → 内核 PANIC scause=0xc @ 0x80200f5c，'D' run
+#   crash 链确定性死亡）。本补丁仅移除 bit2/bit4 的清除（保留 bit9
+#   ecall-from-HS 与 bit6 store/AMO misaligned 在 M 态的真实 M 陷阱处理），
+#   恢复 medeleg → S(HS) → hedeleg bit2 → VS stvec 的 F1b 死亡接管链。
+#   旧 4 补丁（nakedasm-srst / fast-trap-naked / aclint-naked /
+#   getchar-nonblock）全部废弃删除——SRST 上游已修（直写 MMIO + wfi 停机，
+#   退出码 0 确定性）；naked asm! 上游已修（prototyper 自身零
+#   asm!-in-naked，aclint/fast-trap 升级为 git rev 依赖且已 naked_asm! 化）；
+#   getchar 上游原生非阻塞（无数据返回 usize::MAX）。补丁集出现第二项或
+#   未知改动 → 停止反馈，重新评估上游版本/决策。
+# - **工具链固定原因**：上游 workspace rust-toolchain.toml pin nightly-2026-05-11
+#   （edition 2024 + rustsbi 0.4.1 需 rustc ≥ 1.88；3 个近期 nightly 干净构建
+#   中选定）。构建需 `-Zbuild-std=core,alloc`（requires rust-src 组件）+ 目标
+#   riscv64gc-unknown-none-elf（rustc 内建目标，build-std 下**无需** rustup
+#   target add——评估实测；rustlib 下仅需 rust-src）+ RUSTFLAGS
+#   `-C relocation-model=pie -C link-arg=-pie`（上游 xtask 协议）。
+# - **config.toml**：构建前把 prototyper/prototyper/config/default.toml 复制到
+#   <源码根>/target/config.toml——cfg.rs 的 include_toml!("../../target/config.toml")
+#   编译期嵌入（jump_address=0x80200000 / num_hart_max=8 等）。
+# - **跨机可复现**：--remap-path-prefix 把源码树与 cargo 缓存路径从产物中
+#   固定化（`<src>/=` 空目标 → 相对路径；`$HOME/.cargo=/cargo`）。build-std
+#   的 rust-src 路径保持绝对（评估产物实测同款——与评估候选 sha 逐字节一致
+#   的复现性来源；跨机复现需同 home 路径下同版本工具链，勿另行加 remap）。
+# - **升级路径**：若未来升级 commit/工具链，先重新评估平台事实（SRST/
+#   getchar/Sstc/委派配置），再构建并**实测回填**产物 sha256（勿直接放行
+#   评估/他人提供的 sha——本脚本第 7 步是构建后实测校验，只认实测值）。
 #
 # 用法：./build-fw.sh（可从任意目录调用；幂等：固件就位且 sha256 校验通过则直接退出 0）
 set -u
 cd "$(dirname "$0")"
+SCRIPT_DIR="$PWD"
 
-FW_COMMIT="b82151acee79c36bb73955a266b9ed7adb86fdb3"
-FW_TOOLCHAIN="nightly-2025-03-15"
-FW_TARGET="riscv64imac-unknown-none-elf"
-FW_REPO="https://github.com/rustsbi/rustsbi-qemu"
-FW_BIN_SHA256="94978ea4d8217db1f9fceaa48179da53e58f41fa7a39d39be8ac46190487694a"
+FW_COMMIT="b317b3092d0d508bd8248f1d06dc8e0d144b4f21"
+FW_TOOLCHAIN="nightly-2026-05-11"
+FW_TARGET="riscv64gc-unknown-none-elf"
+FW_REPO="https://github.com/rustsbi/rustsbi"
+FW_BIN_SHA256="ad5ed6154c6171c54aee5d69bbbba615ae6215ad60f82fe24a7d55c348008f42"
+FW_PATCH="rustsbi-prototyper-medeleg-delegation.patch"
+FW_PATCH_PATH="$SCRIPT_DIR/fw-patches/$FW_PATCH"
 FW_DIR="target/fw"
-FW_SRC="$FW_DIR/rustsbi-qemu-src"
-FW_BIN="$FW_DIR/rustsbi-qemu.bin"
-PATCH_MAIN="$(pwd)/fw-patches/rustsbi-qemu-nakedasm-srst.patch"
-PATCH_FT="$(pwd)/fw-patches/fast-trap-naked.patch"
-PATCH_AC="$(pwd)/fw-patches/aclint-naked.patch"
-PATCH_J="$(pwd)/fw-patches/rustsbi-qemu-getchar-nonblock.patch"
-CRATE_FT_URL="https://static.crates.io/crates/fast-trap/fast-trap-0.0.1.crate"
-CRATE_FT_SHA256="7fbe69badc2e0dc98ad2787648fa140b5772d24b49e9a6b180a67e1348f7544c"
-CRATE_AC_URL="https://static.crates.io/crates/aclint/aclint-0.0.0.crate"
-CRATE_AC_SHA256="8a01ba40421eca6c4f1afcedd8465fba6d9e5ef8e0e13060d0141e4cded4ab4a"
+FW_SRC="$FW_DIR/rustsbi-upstream"
+FW_BIN="$FW_DIR/rustsbi-prototyper.bin"
+FW_CONFIG_SRC="$FW_SRC/prototyper/prototyper/config/default.toml"
 
 # macOS 无 sha256sum 时回退 shasum -a 256
 sha256_file() {
@@ -83,7 +86,7 @@ mkdir -p "$FW_DIR"
 
 # ---- 1. 获取源码（固定 commit）----
 if [ ! -d "$FW_SRC/.git" ]; then
-    echo "获取 rustsbi-qemu 源码（固定 commit ${FW_COMMIT}）..."
+    echo "获取 rustsbi 源码（固定 commit ${FW_COMMIT}）..."
     git init -q "$FW_SRC" \
         && git -C "$FW_SRC" remote add origin "$FW_REPO" \
         && git -C "$FW_SRC" fetch -q --depth 1 origin "$FW_COMMIT" \
@@ -91,8 +94,8 @@ if [ ! -d "$FW_SRC/.git" ]; then
         || rm -rf "$FW_SRC"
 fi
 if [ ! -d "$FW_SRC/.git" ]; then
-    echo "错误: 无法获取 rustsbi-qemu 源码（网络不可用？）" >&2
-    echo "  处理: 人工放置源码到 $FW_SRC（git 仓库，HEAD = $FW_COMMIT），重跑本脚本" >&2
+    echo "错误: 无法获取 rustsbi 源码（网络不可用？）" >&2
+    echo "  处理: 人工放置源码到 ${FW_SRC}（git 仓库，HEAD = ${FW_COMMIT}），重跑本脚本" >&2
     exit 1
 fi
 ACTUAL_COMMIT=$(git -C "$FW_SRC" rev-parse HEAD)
@@ -101,128 +104,87 @@ if [ "$ACTUAL_COMMIT" != "$FW_COMMIT" ]; then
     exit 1
 fi
 
-# ---- 2. 应用主补丁（SRST + naked_asm + lints；幂等：已应用则跳过）----
-if [ ! -f "$PATCH_MAIN" ]; then
-    echo "错误: 缺少补丁 $PATCH_MAIN" >&2
+# ---- 2. 补丁集断言（D57-A）：源码树改动必须恰为已知补丁一项 ----
+if [ ! -f "$FW_PATCH_PATH" ]; then
+    echo "错误: 缺少补丁文件 ${FW_PATCH_PATH}（D57-A 补丁集 = 恰此一项）" >&2
     exit 1
 fi
-if git -C "$FW_SRC" apply --check "$PATCH_MAIN" 2>/dev/null; then
-    git -C "$FW_SRC" apply "$PATCH_MAIN" || {
-        echo "错误: 补丁应用失败: $PATCH_MAIN" >&2
+DIRTY=$(git -C "$FW_SRC" status --porcelain)
+case "$DIRTY" in
+    "")
+        git -C "$FW_SRC" apply --check "$FW_PATCH_PATH" || {
+            echo "错误: 补丁 ${FW_PATCH} 无法应用到 commit ${FW_COMMIT}（上下文漂移？先评估）" >&2
+            exit 1
+        }
+        git -C "$FW_SRC" apply "$FW_PATCH_PATH" || {
+            echo "错误: 补丁 ${FW_PATCH} 应用失败" >&2
+            exit 1
+        }
+        echo "已应用补丁: ${FW_PATCH}（D57-A：medeleg bit2/bit4 委派保留，恢复 H 扩展 hedeleg 链）"
+        ;;
+    " M prototyper/prototyper/src/main.rs")
+        ;;
+    *)
+        echo "错误: 源码树有未知改动（D57-A 补丁集 = 恰此一项 ${FW_PATCH}；出现其它差异先评估，不得加补丁）:" >&2
+        git -C "$FW_SRC" status --porcelain >&2
         exit 1
-    }
-    echo "已应用主补丁: $PATCH_MAIN"
-else
-    echo "主补丁已应用（幂等跳过）"
-fi
-if ! grep -q "QEMU 11 兼容性修复" "$FW_SRC/rustsbi-qemu/src/qemu_test.rs"; then
-    echo "错误: 补丁未生效（qemu_test.rs 缺修复标记注释）" >&2
-    exit 1
-fi
-
-# ---- 2a. 应用 getchar 非阻塞补丁（Task J D47；幂等：标记注释检测）----
-if [ ! -f "$PATCH_J" ]; then
-    echo "错误: 缺少补丁 $PATCH_J" >&2
-    exit 1
-fi
-if git -C "$FW_SRC" apply --check "$PATCH_J" 2>/dev/null; then
-    git -C "$FW_SRC" apply "$PATCH_J" || {
-        echo "错误: 补丁应用失败: $PATCH_J" >&2
-        exit 1
-    }
-    echo "已应用 getchar 非阻塞补丁: $PATCH_J"
-else
-    echo "getchar 非阻塞补丁已应用（幂等跳过）"
-fi
-if ! grep -q "ScriptOS fw-patch (Task J D47)" "$FW_SRC/rustsbi-qemu/src/main.rs"; then
-    echo "错误: 补丁未生效（main.rs 缺 getchar 非阻塞标记注释）" >&2
+        ;;
+esac
+# 内容级校验：工作树 diff 必须与补丁文件逐字节一致——补丁文件上的额外/缺失
+# 修改同样拒收，并顺带锁定补丁内容完整性（porcelain 只查文件名，抓不到
+# 同一文件内的第二处改动）。
+if ! git -C "$FW_SRC" diff | cmp -s - "$FW_PATCH_PATH"; then
+    echo "错误: 源码树改动与补丁 ${FW_PATCH} 内容不一致（额外/缺失修改或补丁漂移）:" >&2
+    git -C "$FW_SRC" status --porcelain >&2
     exit 1
 fi
 
-# ---- 2b. vendor 依赖 crate（fast-trap/aclint 打 naked_asm 补丁）----
-vendor_crate() {
-    name="$1"; url="$2"; sha="$3"; patch="$4"; dirname="$5"
-    if [ -f "$FW_SRC/vendor/$dirname/.patched" ]; then
-        echo "vendor $name 已就位（幂等跳过）"
-        return 0
-    fi
-    mkdir -p "$FW_SRC/vendor"
-    crate_tmp="$(pwd)/$FW_SRC/vendor/$dirname.crate.tmp.$$"
-    if ! (curl -fSL --retry 3 -o "$crate_tmp" "$url" || wget -O "$crate_tmp" "$url"); then
-        echo "错误: 下载 $name crate 失败: $url" >&2
-        rm -f "$crate_tmp"
-        exit 1
-    fi
-    actual=$(sha256_file "$crate_tmp")
-    if [ "$actual" != "$sha" ]; then
-        echo "错误: $name crate sha256 校验失败（期望 $sha，实际 $actual）" >&2
-        rm -f "$crate_tmp"
-        exit 1
-    fi
-    rm -rf "$FW_SRC/vendor/$dirname" "$FW_SRC/vendor/$dirname-0.0.1" "$FW_SRC/vendor/$dirname-0.0.0"
-    ( cd "$FW_SRC/vendor" && tar xzf "$crate_tmp" ) || { echo "错误: 解包 $name 失败" >&2; rm -f "$crate_tmp"; exit 1; }
-    rm -f "$crate_tmp"
-    # .crate 解出 <name>-<version>/，重命名为固定目录
-    extracted=$(cd "$FW_SRC/vendor" && ls -d "$dirname"-* 2>/dev/null | head -1)
-    [ -n "$extracted" ] || { echo "错误: 未找到解包目录 $dirname-*" >&2; exit 1; }
-    mv "$FW_SRC/vendor/$extracted" "$FW_SRC/vendor/$dirname"
-    # 应用 naked_asm 补丁（-p2：去掉 vendor/<dirname>/ 前缀）
-    ( cd "$FW_SRC/vendor/$dirname" && patch -p2 -s < "$patch" ) || {
-        echo "错误: $name 补丁应用失败: $patch" >&2
-        exit 1
-    }
-    touch "$FW_SRC/vendor/$dirname/.patched"
-    echo "vendor $name 补丁已应用"
-}
-vendor_crate "fast-trap" "$CRATE_FT_URL" "$CRATE_FT_SHA256" "$PATCH_FT" "fast-trap"
-vendor_crate "aclint" "$CRATE_AC_URL" "$CRATE_AC_SHA256" "$PATCH_AC" "aclint"
-
-# ---- 2c. workspace Cargo.toml 追加 [patch.crates-io]（幂等）----
-if ! grep -q "\[patch.crates-io\]" "$FW_SRC/Cargo.toml"; then
-    cat >> "$FW_SRC/Cargo.toml" <<'PATCH_EOF'
-
-[patch.crates-io]
-aclint = { path = "vendor/aclint" }
-fast-trap = { path = "vendor/fast-trap" }
-PATCH_EOF
-    echo "workspace [patch.crates-io] 已追加"
+# ---- 3. 构建期 config.toml（include_toml! 编译期嵌入；幂等复制）----
+FW_CONFIG="$FW_SRC/target/config.toml"
+if [ ! -f "$FW_CONFIG_SRC" ]; then
+    echo "错误: 缺少 default.toml: $FW_CONFIG_SRC" >&2
+    exit 1
 fi
+mkdir -p "$FW_SRC/target"
+cp "$FW_CONFIG_SRC" "$FW_CONFIG"
 
-# ---- 3. 固定工具链与目标检查 ----
+# ---- 4. 固定工具链检查（-Zbuild-std 需 rust-src 组件；target 无需预装——
+#        riscv64gc-unknown-none-elf 是 rustc 内建目标，build-std 自源编译）----
 RUSTC="$(rustup which rustc --toolchain "$FW_TOOLCHAIN" 2>/dev/null)" || {
     echo "错误: 缺少固定工具链 ${FW_TOOLCHAIN}" >&2
     echo "  安装: rustup toolchain install ${FW_TOOLCHAIN} --profile minimal" >&2
-    echo "        rustup target add ${FW_TARGET} --toolchain ${FW_TOOLCHAIN}" >&2
+    echo "        rustup component add rust-src --toolchain ${FW_TOOLCHAIN}" >&2
     exit 1
 }
 CARGO="$(rustup which cargo --toolchain "$FW_TOOLCHAIN" 2>/dev/null)" || {
     echo "错误: 缺少固定工具链 ${FW_TOOLCHAIN} 的 cargo" >&2
     exit 1
 }
-if ! rustup target list --toolchain "$FW_TOOLCHAIN" --installed 2>/dev/null | grep -q "$FW_TARGET"; then
-    echo "错误: 工具链 ${FW_TOOLCHAIN} 缺少目标 ${FW_TARGET}" >&2
-    echo "  安装: rustup target add ${FW_TARGET} --toolchain ${FW_TOOLCHAIN}" >&2
+if ! rustup component list --toolchain "$FW_TOOLCHAIN" --installed 2>/dev/null | grep -q "rust-src"; then
+    echo "错误: 工具链 ${FW_TOOLCHAIN} 缺少 rust-src 组件（-Zbuild-std=core,alloc 需要）" >&2
+    echo "  安装: rustup component add rust-src --toolchain ${FW_TOOLCHAIN}" >&2
     exit 1
 fi
 
-# ---- 4. 构建 rustsbi-qemu（release；--remap-path-prefix 把构建/依赖路径
-#         从产物中固定化，保证跨机器 sha256 可复现）----
-echo "构建 rustsbi-qemu（${FW_TOOLCHAIN} + ${FW_TARGET}，commit ${FW_COMMIT}）..."
-FW_RUSTFLAGS="--remap-path-prefix=$FW_SRC=/rustsbi-qemu-src --remap-path-prefix=$HOME/.cargo=/cargo"
+# ---- 5. 构建 rustsbi-prototyper（release + jump 模式；复刻上游 xtask 协议：
+#        -Zbuild-std=core,alloc + pie + remap-path 跨机可复现）----
+echo "构建 rustsbi-prototyper（${FW_TOOLCHAIN} + ${FW_TARGET}，commit ${FW_COMMIT}，补丁 ${FW_PATCH}）..."
+FW_RUSTFLAGS="-C relocation-model=pie -C link-arg=-pie --remap-path-prefix=$FW_SRC/= --remap-path-prefix=$HOME/.cargo=/cargo"
 ( cd "$FW_SRC" \
-    && RUSTC="$RUSTC" RUSTFLAGS="$FW_RUSTFLAGS" "$CARGO" build --release -p rustsbi-qemu --target "$FW_TARGET" ) \
+    && RUSTC="$RUSTC" RUSTFLAGS="$FW_RUSTFLAGS" "$CARGO" build --release \
+        -p rustsbi-prototyper --target "$FW_TARGET" --features jump \
+        -Zbuild-std=core,alloc ) \
     || {
-        echo "错误: rustsbi-qemu 构建失败" >&2
+        echo "错误: rustsbi-prototyper 构建失败" >&2
         exit 1
     }
-FW_ELF="$FW_SRC/target/$FW_TARGET/release/rustsbi-qemu"
+FW_ELF="$FW_SRC/target/$FW_TARGET/release/rustsbi-prototyper"
 if [ ! -f "$FW_ELF" ]; then
     echo "错误: 构建产物缺失: $FW_ELF" >&2
     exit 1
 fi
 
-# ---- 5. ELF -> 平铺 bin（objcopy 按可用性回退；系统 llvm-objcopy 优先，
-#         rustup 工具链的 llvm-tools 组件常缺 llvm-objcopy）----
+# ---- 6. ELF -> 平铺 bin（objcopy 按可用性回退）----
 OBJCOPY=""
 for candidate in \
     "$(command -v llvm-objcopy 2>/dev/null)" \
@@ -234,8 +196,8 @@ for candidate in \
     fi
 done
 if [ -z "$OBJCOPY" ]; then
-    echo "错误: 缺少 objcopy（llvm-objcopy / rust-objcopy / objcopy）" >&2
-    echo "  安装: rustup component add llvm-tools-preview --toolchain ${FW_TOOLCHAIN}" >&2
+    echo "错误: 缺少 objcopy（llvm-objcopy / objcopy / rust-objcopy）" >&2
+    echo "  安装: brew install llvm 或 rustup component add llvm-tools-preview --toolchain ${FW_TOOLCHAIN}" >&2
     exit 1
 fi
 
@@ -246,16 +208,16 @@ trap 'rm -f "$FW_BIN_TMP"' EXIT HUP INT TERM
     exit 1
 }
 
-# ---- 6. 产物 sha256 锁定 ----
+# ---- 7. 产物 sha256 锁定 ----
 ACTUAL=$(sha256_file "$FW_BIN_TMP")
 if [ "$ACTUAL" != "$FW_BIN_SHA256" ]; then
-    echo "错误: 固件 bin sha256 校验失败（源码/工具链/补丁任一变化都会导致）" >&2
+    echo "错误: 固件 bin sha256 校验失败（源码/工具链/依赖任一变化都会导致）" >&2
     echo "  期望: $FW_BIN_SHA256" >&2
     echo "  实际: $ACTUAL" >&2
-    echo "  处理: 不要直接改 sha256 放行；先评估差异来源（commit/补丁/工具链），" >&2
-    echo "        确认后再回填本脚本的 FW_BIN_SHA256。" >&2
+    echo "  处理: 不要直接改 sha256 放行；先评估差异来源（commit/工具链/依赖锁），" >&2
+    echo "        确认后构建实测再回填本脚本的 FW_BIN_SHA256。" >&2
     exit 1
 fi
 mv "$FW_BIN_TMP" "$FW_BIN"
-echo "固件就绪: ${FW_BIN}（sha256 校验通过，构建自 commit ${FW_COMMIT}）"
+echo "固件就绪: ${FW_BIN}（sha256 校验通过，构建自 commit ${FW_COMMIT} + 补丁 ${FW_PATCH}）"
 exit 0

@@ -6,7 +6,8 @@
 //!   medeleg/mideleg to delegate some traps to HS-mode」，HS 无权读写（QEMU 11.0.3
 //!   实测：HS 执行 `csrw medeleg`/`csrr medeleg` 均触发 illegal-instruction trap；
 //!   架构师独立探针复核确认，见 docs/PLAN.md Task B「B1 平台事实」③）。
-//!   本环境由 rustsbi-qemu（M 态）在交接前配置 medeleg，HS 侧自主配置 stvec。
+//!   本环境由 M 态固件（RustSBI Prototyper，rustsbi 0.4.1，D57 起）在交接前
+//!   配置 medeleg，HS 侧自主配置 stvec。
 //! - 委派覆盖（bit2 illegal-instruction / bit10 ecall-from-VS 等）由 VS→HS 探针
 //!   行为实测验证（HS 无法读 medeleg，只能行为验证）：见 `hs_trap_handle` 的
 //!   scause=2 分支 —— 探针失败（trap 落入 M 态 rustsbi）即 Reject Condition。
@@ -55,7 +56,9 @@ const MEDELEG_EXPECTED: usize = (1 << 2) // illegal instruction
 const ECALL_CONSOLE_PUTCHAR: usize = 1;
 /// SBI legacy console_getchar（Task J D47：guest VS ecall → HS 转发 M 态
 /// rustsbi；返回值字符 0..=255 或 usize::MAX=-1 无数据写回 guest a0）。
-/// 固件侧非阻塞语义由 fw-patches/rustsbi-qemu-getchar-nonblock.patch 提供。
+/// 固件侧非阻塞语义 = 上游原生（D57 新固件 RustSBI Prototyper：无数据
+/// 立即返回 usize::MAX，无 spin；旧链 b82151a 曾需 getchar-nonblock 补丁，
+/// 该补丁已随 D57 废弃删除）。
 const ECALL_CONSOLE_GETCHAR: usize = 2;
 
 /// B1 私有约定：guest "yield-done"（HS 标记 Done）。
@@ -126,6 +129,17 @@ const HIDELEG_C1: usize = 1 << 6; // VSTI -> VS
 /// （HS 接收 M 委派的 STIP）。
 pub fn configure_traps() {
     csr::write_stvec(_hs_trap_entry as usize);
+    // D57（S2 preflight，2026-08-17）：Sstc 契约初始化——必先于 SIE/STIE 使能。
+    // 新固件（RustSBI Prototyper，rustsbi 0.4.1 @ b317b309）在 Sstc 可用时走
+    // stimecmp 定时器路径，但进入 S 态前不初始化 stimecmp——QEMU 复位值 0，
+    // mtime ≥ stimecmp 恒真 → boot hart 一进入 HS 即 STIP 挂起；本函数（此刻
+    // sscratch 未设）收到 cause=5 → hs_unexpected_trap → halt（评估实测 B1 链
+    // 死亡）。旧固件无 Sstc，等价契约由 M 态 Clint::clear() 写 mtimecmp=MAX
+    // 承担。HS 经 menvcfg.STCE=1（新固件置位，探针实证）可直接写 stimecmp：
+    // 写 usize::MAX 清挂起 STIP（等价旧「ack(MAX)」防重入语义），随后 STIE/
+    // SIE 使能即无瞬时交付风险。写入点选择在 stvec 之后（若 CSR 意外非法，
+    // 陷阱仍能落入已安装的 stvec 打印诊断，而非跳 0 地址）。
+    csr::write_stimecmp(usize::MAX);
     csr::write_hedeleg(HEDELEG_C1); // VU ecall → VS（内核 syscall 分发）
     csr::write_hideleg(HIDELEG_C1); // VS 定时器中断 → VS（时间片）
     csr::write_hvip(0); // 初始无注入
