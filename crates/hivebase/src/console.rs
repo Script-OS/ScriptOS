@@ -22,6 +22,54 @@ pub fn getchar() -> usize {
     sbi_rt::legacy::console_getchar()
 }
 
+/// W1（QEMU 11 串口交付链 workaround ①）：guest 侧 UART RX 探活读。
+///
+/// 行级机制（QEMU 11.0.3 chardev/char-fd.c + char-mux.c + hw/char/serial.c
+/// 实测）：串口输入的交付链 = stdin → stdio fd chardev → mux（32 字节
+/// 环形缓冲）→ serial。stdio 的 fd watch 在 can_write=0 后停读 stdin，
+/// 其 re-arm 依赖 serial RBR（偏移 0）读路径的 `qemu_chr_fe_accept_input`
+/// ——guest 的常规 getchar 读循环只在 LSR.DR=1 时读 RBR，若 mux 缓冲滞留
+/// 而 DR 已清（vCPU 读与主循环排空的竞态窗口），后续轮询只见 DR=0 →
+/// 永不读 RBR → 无 accept_input → 交付链永久卡死（W1 实测：动态 guest
+/// spin 轮转期间输入路径冻结，serial trace 实证 guest 侧轮询健康而交付
+/// 停止；最终修复 = guest_w.S 模式门控（NORMAL 探针即刻终止）+ 本探活
+/// 读双保险）。本函数在 **DR=0 时**读一次 RBR——QEMU 的 RBR 读路径无条件
+/// 触发 accept_input（re-arm + mux 排空）。DR=1 时跳过（数据归 M 态
+/// getchar 消费，禁止抢占）。**顺序纪律：探活读先于 M 态 getchar**（见
+/// trap.rs）——re-arm 触发的交付经主循环异步落地，晚于本 trap 的 M 读，
+/// 下一轮 getchar 自然消费；反序时交付可落在探活读的 LSR 检查与 RBR 读
+/// 之间被 dummy 读吞掉（W1 实测丢字节）。HS 物理访问直通设备（hgatp 只
+/// 作用于 guest，不影响 HS 自身）。
+#[inline]
+pub fn uart_poke_rx() {
+    // SAFETY：HS 模式物理访问；0x10000000/5 = QEMU virt UART0
+    // （RBR/LSR，与 rustsbi-qemu 的 uart16550 映射同址）；只读不写。
+    unsafe {
+        let lsr = core::ptr::read_volatile(0x1000_0005usize as *const u8);
+        if lsr & 1 == 0 {
+            core::ptr::read_volatile(0x1000_0000usize as *const u8);
+        }
+    }
+}
+
+/// W1（QEMU 11 串口交付链 workaround ②）：boot 时使能 16550a RX FIFO。
+///
+/// 行级机制：FCR=0（复位默认，rustsbi-qemu 不配置 UART 寄存器）时 QEMU
+/// serial 处于**非 FIFO 模式**——can_receive = !(LSR.DR)，即 RBR 内有
+/// 未读字节时整条交付链按 1 字节流控停滞。写 FCR=0x01（FE 使能，ITL=1）
+/// 后 RX 侧为 FIFO 语义（16 字节容量、DR = FIFO 非空），突发输入落 FIFO
+/// 不因 DR 流控逐字节停滞；guest 侧（M 态 uart16550 读 LSR/RBR）与输出
+/// 路径（写 THR + THRE 检查）在 FIFO 模式下语义不变。与 uart_poke_rx
+/// 同属 W1 输入交付加固（根因修复 = guest_w.S 模式门控）。HS 物理写
+/// 直通设备（同 uart_poke_rx 论证）；单 hart boot 期执行一次。
+#[inline]
+pub fn uart_enable_fifo() {
+    // SAFETY：HS 模式物理访问；0x10000002 = QEMU virt UART0 FCR。
+    unsafe {
+        core::ptr::write_volatile(0x1000_0002usize as *mut u8, 0x01u8);
+    }
+}
+
 pub fn putstr(s: &str) {
     for c in s.bytes() {
         putchar(c);

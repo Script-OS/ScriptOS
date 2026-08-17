@@ -48,6 +48,7 @@ use sos_services::pm_protocol::PM_PID;
 use sos_services::protocol::CMD_EXIT_REQUEST;
 use sos_services::reg_protocol::CMD_REGISTER;
 use sos_services::syscall;
+use sos_services::quiet;
 
 /// IPC-REG 的 well-known pid（注册目标）。
 const IP_PID: usize = 3;
@@ -77,7 +78,9 @@ pub extern "C" fn rust_main() -> ! {
             break;
         }
     }
-    putstr("[sos-services] service-blk: go received — ramdisk 0x8A000000..0x8C000000 (32MiB, 65536 blocks x 512B), recv loop (read/write/size; no FS semantics, D50)\n");
+    if !quiet() {
+        putstr("[sos-services] service-blk: go received — ramdisk 0x8A000000..0x8C000000 (32MiB, 65536 blocks x 512B), recv loop (read/write/size; no FS semantics, D50)\n");
+    }
 
     // D42（统一键空间）：注册自身为进程 provider「blk 」——本进程死亡时
     // 条目经 pm 退出流程自动注销（provided-by 存活绑定）。
@@ -98,13 +101,17 @@ pub extern "C" fn rust_main() -> ! {
             CMD_WRITE => handle_write(msg),
             CMD_SIZE => handle_size(msg),
             CMD_SHUTDOWN => {
-                putstr("[sos-services] service-blk: shutdown received from pm — pm exit protocol (D43)\n");
+                if !quiet() {
+                    putstr("[sos-services] service-blk: shutdown received from pm — pm exit protocol (D43)\n");
+                }
                 let mut req = Message::new();
                 req.payload[0] = CMD_EXIT_REQUEST;
                 let send_err = syscall::ipc_send(PM_PID, &req);
-                putstr("[sos-services] service-blk: exit_request sent to service-pm (pid 1), err ");
-                putdec(send_err as usize);
-                putstr("\n");
+                if !quiet() {
+                    putstr("[sos-services] service-blk: exit_request sent to service-pm (pid 1), err ");
+                    putdec(send_err as usize);
+                    putstr("\n");
+                }
                 wait_exit_approval();
             }
             other => {
@@ -144,11 +151,15 @@ fn register_as_provider() {
             }
             break;
         }
-        putstr("[sos-services] service-blk: unexpected message during provider register (payload[0]=");
-        putdec(reply.payload[0] as usize);
-        putstr(") — ignored\n");
+        if !quiet() {
+            putstr("[sos-services] service-blk: unexpected message during provider register (payload[0]=");
+            putdec(reply.payload[0] as usize);
+            putstr(") — ignored\n");
+        }
     }
-    putstr("[sos-services] service-blk: registered provider 'blk ' (pid 11) — unified key space (D42), D50 block device\n");
+    if !quiet() {
+        putstr("[sos-services] service-blk: registered provider 'blk ' (pid 11) — unified key space (D42), D50 block device\n");
+    }
 }
 
 /// 等 pm 批准并退出；期间继续服务 read/write/size（D43 teardown 可读）。
@@ -166,7 +177,9 @@ fn wait_exit_approval() -> ! {
         let sender = unsafe { core::ptr::read_volatile(&msg.sender as *const u32) };
         let cmd = unsafe { core::ptr::read_volatile(msg.payload.as_ptr()) };
         if sender as usize == PM_PID && cmd == CMD_EXIT_REQUEST {
-            putstr("[sos-services] service-blk: exit granted by service-pm — kernel exit (pm protocol final step)\n");
+            if !quiet() {
+                putstr("[sos-services] service-blk: exit granted by service-pm — kernel exit (pm protocol final step)\n");
+            }
             syscall::process_exit();
         }
         match cmd {
@@ -174,9 +187,11 @@ fn wait_exit_approval() -> ! {
             CMD_WRITE => handle_write(msg),
             CMD_SIZE => handle_size(msg),
             other => {
-                putstr("[sos-services] service-blk: command ");
-                putdec(other as usize);
-                putstr(" during exit approval wait — ignored\n");
+                if !quiet() {
+                    putstr("[sos-services] service-blk: command ");
+                    putdec(other as usize);
+                    putstr(" during exit approval wait — ignored\n");
+                }
             }
         }
     }
@@ -216,9 +231,11 @@ fn handle_read(msg: &Message) {
     let src = RAMDISK_VBASE + block_no * BLOCK_SIZE;
     copy_bytes(SCRATCH_VA + offset, src);
     syscall::unmap_block(BLK_PID, SCRATCH_VA);
-    putstr("[sos-services] service-blk: read block ");
-    putdec(block_no);
-    putstr(" -> shared block 512B (data plane via MM map)\n");
+    if !quiet() {
+        putstr("[sos-services] service-blk: read block ");
+        putdec(block_no);
+        putstr(" -> shared block 512B (data plane via MM map)\n");
+    }
     reply(CMD_READ, ERR_SUCCESS, BLOCK_SIZE as u64, 0);
 }
 
@@ -248,9 +265,11 @@ fn handle_write(msg: &Message) {
     let dst = RAMDISK_VBASE + block_no * BLOCK_SIZE;
     copy_bytes(dst, SCRATCH_VA + offset);
     syscall::unmap_block(BLK_PID, SCRATCH_VA);
-    putstr("[sos-services] service-blk: write block ");
-    putdec(block_no);
-    putstr(" <- shared block 512B (data plane via MM map)\n");
+    if !quiet() {
+        putstr("[sos-services] service-blk: write block ");
+        putdec(block_no);
+        putstr(" <- shared block 512B (data plane via MM map)\n");
+    }
     reply(CMD_WRITE, ERR_SUCCESS, BLOCK_SIZE as u64, 0);
 }
 
@@ -276,11 +295,13 @@ fn copy_bytes(dst: usize, src: usize) {
 /// 命令 3：size——块总数与块字节数（几何事实，无参数）。
 fn handle_size(msg: &Message) {
     let _ = msg;
-    putstr("[sos-services] service-blk: size -> ");
-    putdec(BLOCK_COUNT);
-    putstr(" blocks x ");
-    putdec(BLOCK_SIZE);
-    putstr("B (32MiB ramdisk 0x8A000000..0x8C000000, D50)\n");
+    if !quiet() {
+        putstr("[sos-services] service-blk: size -> ");
+        putdec(BLOCK_COUNT);
+        putstr(" blocks x ");
+        putdec(BLOCK_SIZE);
+        putstr("B (32MiB ramdisk 0x8A000000..0x8C000000, D50)\n");
+    }
     reply(CMD_SIZE, ERR_SUCCESS, BLOCK_COUNT as u64, BLOCK_SIZE as u64);
 }
 
@@ -301,13 +322,15 @@ fn mm_map(hpa: usize) -> bool {
     }
     let reply = recv_reply();
     let reply_err = payload_u32(&reply, 4);
-    putstr("[sos-services] service-blk: mm_map HPA ");
-    puthex(hpa);
-    putstr(" -> VA ");
-    puthex(SCRATCH_VA);
-    putstr(" (perm RW), err ");
-    putdec(reply_err as usize);
-    putstr("\n");
+    if !quiet() {
+        putstr("[sos-services] service-blk: mm_map HPA ");
+        puthex(hpa);
+        putstr(" -> VA ");
+        puthex(SCRATCH_VA);
+        putstr(" (perm RW), err ");
+        putdec(reply_err as usize);
+        putstr("\n");
+    }
     reply_err == 0
 }
 

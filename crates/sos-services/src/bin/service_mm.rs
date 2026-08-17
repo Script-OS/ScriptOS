@@ -42,6 +42,7 @@ use sos_services::mm_protocol::{
 use sos_services::pm_protocol::PM_PID;
 use sos_services::protocol::CMD_EXIT_REQUEST;
 use sos_services::syscall;
+use sos_services::quiet;
 
 /// 区块池（D34：固定 6 块，2MiB 对齐、内核 guest 区域内。F1 D44 + 裁决
 /// 2026-08-14：6→8 块——新增 2 块为「死亡镜像复用」：下标 6 =
@@ -124,16 +125,20 @@ pub extern "C" fn rust_main() -> ! {
             }
             CMD_RECLAIM => handle_reclaim(sender, msg),
             CMD_SHUTDOWN => {
-                putstr("[sos-services] service-mm: shutdown received from pid ");
-                putdec(sender);
-                putstr(" — ack then pm exit protocol (D43)\n");
+                if !quiet() {
+                    putstr("[sos-services] service-mm: shutdown received from pid ");
+                    putdec(sender);
+                    putstr(" — ack then pm exit protocol (D43)\n");
+                }
                 reply(sender, CMD_SHUTDOWN, Error::Success, 0, 0);
                 let mut req = Message::new();
                 req.payload[0] = CMD_EXIT_REQUEST;
                 let send_err = syscall::ipc_send(PM_PID, &req);
-                putstr("[sos-services] service-mm: exit_request sent to service-pm (pid 1), err ");
-                putdec(send_err as usize);
-                putstr("\n");
+                if !quiet() {
+                    putstr("[sos-services] service-mm: exit_request sent to service-pm (pid 1), err ");
+                    putdec(send_err as usize);
+                    putstr("\n");
+                }
                 wait_exit_approval();
             }
             other => {
@@ -162,7 +167,9 @@ fn wait_exit_approval() -> ! {
         // 批准判别含 sender==pm：CMD_EXIT_REQUEST(3) 与 CMD_PING(3) 同值，
         // 洪水 ping 若在等待期到达会被误判为批准（防御性加固）。
         if msg.sender as usize == PM_PID && msg.payload[0] == CMD_EXIT_REQUEST {
-            putstr("[sos-services] service-mm: exit granted by service-pm — kernel exit (pm protocol final step)\n");
+            if !quiet() {
+                putstr("[sos-services] service-mm: exit granted by service-pm — kernel exit (pm protocol final step)\n");
+            }
             syscall::process_exit();
         }
         let sender = msg.sender as usize;
@@ -175,9 +182,11 @@ fn wait_exit_approval() -> ! {
             }
             CMD_RECLAIM => handle_reclaim(sender, msg),
             other => {
-                putstr("[sos-services] service-mm: command ");
-                putdec(other as usize);
-                putstr(" during exit wait — ignored\n");
+                if !quiet() {
+                    putstr("[sos-services] service-mm: command ");
+                    putdec(other as usize);
+                    putstr(" during exit wait — ignored\n");
+                }
             }
         }
     }
@@ -227,15 +236,17 @@ fn handle_alloc(sender: usize, msg: &Message) {
             (&mut *BLOCK_VAS.0.get())[idx] = va;
         }
     }
-    putstr("[sos-services] service-mm: alloc -> pid ");
-    putdec(sender);
-    putstr(", block ");
-    puthex(hpa);
-    putstr(" -> VA ");
-    puthex(va);
-    putstr(", err ");
-    putdec(err as usize);
-    putstr("\n");
+    if !quiet() {
+        putstr("[sos-services] service-mm: alloc -> pid ");
+        putdec(sender);
+        putstr(", block ");
+        puthex(hpa);
+        putstr(" -> VA ");
+        puthex(va);
+        putstr(", err ");
+        putdec(err as usize);
+        putstr("\n");
+    }
     reply(sender, CMD_ALLOC, err, va, hpa);
     print_block_table();
 }
@@ -269,15 +280,17 @@ fn handle_free(sender: usize, msg: &Message) {
                     (&mut *BLOCK_VAS.0.get())[i] = 0;
                 }
             }
-            putstr("[sos-services] service-mm: free -> pid ");
-            putdec(sender);
-            putstr(", block ");
-            puthex(hpa);
-            putstr(" unmapped (VA ");
-            puthex(va);
-            putstr("), err ");
-            putdec(err as usize);
-            putstr("\n");
+            if !quiet() {
+                putstr("[sos-services] service-mm: free -> pid ");
+                putdec(sender);
+                putstr(", block ");
+                puthex(hpa);
+                putstr(" unmapped (VA ");
+                puthex(va);
+                putstr("), err ");
+                putdec(err as usize);
+                putstr("\n");
+            }
             reply(sender, CMD_FREE, err, 0, 0);
             print_block_table();
         }
@@ -315,17 +328,19 @@ fn handle_map(sender: usize, msg: &Message) {
         return;
     }
     let err = syscall::map_block(sender, va, hpa, perm);
-    putstr("[sos-services] service-mm: map HPA ");
-    puthex(hpa);
-    putstr(" -> pid ");
-    putdec(sender);
-    putstr(", VA ");
-    puthex(va);
-    putstr(", perm ");
-    puthex(perm);
-    putstr(", err ");
-    putdec(err as usize);
-    putstr("\n");
+    if !quiet() {
+        putstr("[sos-services] service-mm: map HPA ");
+        puthex(hpa);
+        putstr(" -> pid ");
+        putdec(sender);
+        putstr(", VA ");
+        puthex(va);
+        putstr(", perm ");
+        puthex(perm);
+        putstr(", err ");
+        putdec(err as usize);
+        putstr("\n");
+    }
     reply(sender, CMD_MAP, err, 0, 0);
 }
 
@@ -354,24 +369,28 @@ fn handle_reclaim(sender: usize, msg: &Message) {
                 }
                 freed += 1;
             }
-            putstr("[sos-services] service-mm: reclaim pid ");
-            putdec(pid);
-            putstr(": block ");
-            puthex(hpa);
-            putstr(" (VA ");
-            puthex(va);
-            putstr(") unmapped, err ");
-            putdec(err as usize);
-            putstr("\n");
+            if !quiet() {
+                putstr("[sos-services] service-mm: reclaim pid ");
+                putdec(pid);
+                putstr(": block ");
+                puthex(hpa);
+                putstr(" (VA ");
+                puthex(va);
+                putstr(") unmapped, err ");
+                putdec(err as usize);
+                putstr("\n");
+            }
         }
     }
-    putstr("[sos-services] service-mm: reclaim pid ");
-    putdec(pid);
-    putstr(": ");
-    putdec(freed);
-    putstr(" blocks freed (requested by pid ");
-    putdec(sender);
-    putstr(")\n");
+    if !quiet() {
+        putstr("[sos-services] service-mm: reclaim pid ");
+        putdec(pid);
+        putstr(": ");
+        putdec(freed);
+        putstr(" blocks freed (requested by pid ");
+        putdec(sender);
+        putstr(")\n");
+    }
     let reply = unsafe { &mut *REPLY.0.get() };
     *reply = Message::new();
     reply.payload[0] = CMD_RECLAIM;
@@ -405,14 +424,18 @@ fn reply(sender: usize, cmd: u8, err: Error, va: usize, hpa: usize) {
 }
 
 /// 块表状态打印（'1' = free、'0' = used；分配策略证据）。
+/// N1：bitmap 状态行随 MM alloc/free 协议步骤日志静默（Task K 零洪水判定
+/// 的 free=/1=free/=free 排除片段在 NORMAL 下不再产生）。
 fn print_block_table() {
     // SAFETY：单 hart 顺序执行。
     let blocks = unsafe { &*BLOCKS.0.get() };
-    putstr("[sos-services] service-mm: block table free=");
-    for used in blocks.iter() {
-        syscall::putchar(if *used { b'0' } else { b'1' });
+    if !quiet() {
+        putstr("[sos-services] service-mm: block table free=");
+        for used in blocks.iter() {
+            syscall::putchar(if *used { b'0' } else { b'1' });
+        }
+        putstr(" (1=free, 0=used)\n");
     }
-    putstr(" (1=free, 0=used)\n");
 }
 
 #[panic_handler]

@@ -30,6 +30,7 @@ mod lifecycle;
 mod mmu;
 mod system;
 mod trap;
+mod workspace;
 
 use console::{halt, putdec, puthex, putstr};
 use context::{
@@ -73,7 +74,15 @@ const HVIP_VSTIP_BIT: usize = 1 << 6;
 pub fn start() -> ! {
     putstr("\n[hivebase] HiveBase-H init (Task B2): configuring HS trap delegation\n");
     trap::configure_traps();
+    // W1（QEMU 11 串口流控 workaround ②）：使能 16550a RX FIFO——非 FIFO
+    // 模式下 QEMU serial 的 can_receive = !(LSR.DR) 使整条 chardev 交付链
+    // 按 1 字节流控停滞（动态 guest 轮转改变 guest 轮询时序后输入路径
+    // 确定性卡死，W1 实测；机制见 console.rs uart_enable_fifo 注释）。
+    console::uart_enable_fifo();
     alloc::init();
+    // W2：启动模式读点（B 侧 guest 装配判定源——VERIFY = F2 探针、
+    // NORMAL 面（'N'/'D'）= B workspace 真实内核；见 mode_normal 注释）。
+    unsafe { read_boot_mode() };
     putstr("[hivebase] memory layout: HS reserved ");
     puthex(HS_RESERVED_START);
     putstr("..");
@@ -219,19 +228,47 @@ unsafe fn scenario() {
         }
     }
 
-    let hb2 = lifecycle::create_offset_fixture(
-        "B2",
-        B_GUEST_START,
-        B_GUEST_SIZE,
-        B2_PROBE_HPA,
-        &raw const guest_f2b_start,
-        &raw const guest_f2b_end,
-    )
-    .expect("guest B2 must be created");
+    // W2：B 侧 guest 装配按启动模式分流——
+    // - VERIFY：B2（ws 1）= F2 探针（B1–J/F2 判定逐字回归；pm ws_scenario 的
+    //   status(1)=Dead 前提）；B workspace 内核在 A 的 SRST 收口相位 boot
+    //   （静默 boot 证据，零污染）。
+    // - NORMAL：ws 1 留空——A 的 shell 首次 op 6（boot 完成）时创建 B
+    //   workspace 真实内核（boot 相位错开：A 完整 boot 后 B 才 boot，
+    //   双方证据行互不切碎；见 workspace.rs ws_self）。
+    if mode_normal() {
+        workspace::register(0, hk);
+        workspace::mark_interactive(0);
+        putstr("[hivebase] W2 NORMAL mode: ws 0 = kernel guest A (handle ");
+        putdec(hk);
+        putstr(") registered; ws 1 = B workspace created on A shell identity query (op 6) — B boots quiet NORMAL after A boot completes (no VERIFY scenario chain in B)\n");
+    } else {
+        let hb2 = lifecycle::create_offset_fixture(
+            "B2",
+            B_GUEST_START,
+            B_GUEST_SIZE,
+            B2_PROBE_HPA,
+            &raw const guest_f2b_start,
+            &raw const guest_f2b_end,
+        )
+        .expect("guest B2 must be created");
+
+        // W1：ws id 空间固定注册——ws 0 = kernel guest A、ws 1 = B2（F2 探针）。
+        // 轮转循环以 ws 表为动态 guest 集（F2 固定次序 A↔B2 扩为动态集）。
+        workspace::register(0, hk);
+        workspace::mark_interactive(0);
+        workspace::register(1, hb2);
+        putstr("[hivebase] W1 workspace ids registered: ws 0 = kernel guest A (handle ");
+        putdec(hk);
+        putstr("), ws 1 = B2 (handle ");
+        putdec(hb2);
+        putstr(") — dynamic guests join via syscall 12 (D28); B workspace kernel boots at SRST close-out (W2)\n");
+    }
 
     // F2 轮转循环：kernel guest A 与 B2 按固定次序轮转（trap/定时器驱动），
     // 直至两 guest 证据收口 → F2 OK → SRST shutdown（正常不返回）。
-    run_rotation(hk, hb2);
+    // W1：轮转集 = ws 表（kernel + B2 + 动态 guest——动态 create 加入、
+    // destroy 移除；per-guest 定时器上下文按既有模式）。
+    run_rotation();
     halt(); // 防御：run_rotation 内已 SRST shutdown（正常不返回）
 }
 
@@ -250,15 +287,19 @@ unsafe fn run_by_handle(handle: usize) {
 }
 
 /// F2（D44）双 guest 轮转循环：kernel guest A 与 B2 按固定次序轮转。
+/// W1 扩展：轮转集 = **ws 表**（ws 0 = kernel、ws 1 = B2、ws 2.. = 动态
+/// guest——动态 create 加入轮转、destroy 移除；per-guest 定时器上下文按
+/// 既有模式）。动态 guest 不存在时行为与 F2 逐字一致（两 guest 固定次序
+/// A→B2 是 ws 表初始内容的特例）。
 ///
 /// 轮转点（hs_trap_handle 返回码）：set_timer（TRAP_ROT_SET_TIMER）/ STIP
 /// （TRAP_ROT_STIP）/ SRST（TRAP_ROT_SRST）；console putchar 等普通 trap 恢复
 /// 同一 guest（返回 0，不轮转），保证双方证据行的输出完整连续。每轮
 /// 进入前恢复该 guest 的 hgatp/hvip/上下文（run_guest 内做），离开时保存
-/// hvip（含 guest 自身对 VSTIP 的应答结果）。STIP 时比较 mtime 与两个
-/// deadline：哪个（些）到期就向哪个（些）guest 注入 VSTIP（写 hvip 前保存
-/// 旧值）；重编程 mtimecmp = min(剩余 deadline)。终止/关机请求的 guest 的
-/// deadline 解除武装（MAX）。
+/// hvip（含 guest 自身对 VSTIP 的应答结果）。STIP 时比较 mtime 与全部
+/// guest 的 deadline：哪个（些）到期就向哪个（些）guest 注入 VSTIP（写
+/// hvip 前保存旧值）；重编程 mtimecmp = min(全部 deadline)。终止/关机请求
+/// 的 guest 的 deadline 解除武装（MAX）。
 ///
 /// 确定性时间线：A 先入（boot + 首片 set_timer → 轮转）→ B2 round 1（boot +
 /// 共享区校验 + set_timer(100k) → 轮转）→ A 运行至 B2 deadline 到期（STIP →
@@ -266,36 +307,99 @@ unsafe fn run_by_handle(handle: usize) {
 /// F1 链（A 的 per-guest 定时器语义与单 guest 时一致：其 deadline 值原样
 /// 编程、VSTIP 原样交付；B2 已死时轮转退化为恢复 A，等价 D30 路径）→
 /// A 的 SRST → 两 guest 收口 → 真正 SRST。
-unsafe fn run_rotation(handle_a: usize, handle_b: usize) {
+///
+/// W1 动态相位（VERIFY ws_scenario / NORMAL `ws create` 期间）：动态 guest
+/// 加入后轮转次序 = kernel → B2(VERIFY Dead 跳过) → W2 → kernel …；W2
+/// **20ms deadline + spin、零 VSTIP 机制**（guest_w.S：W2-FIX 2026-08-17
+/// 终稿——片长必须 ≤ 内核片（50ms），否则探针的远期 deadline 恒占
+/// 「干净进入」槽（唯一无 pending VSTIP 的进入 = 内核 guest 的 VU 时间
+/// 片来源），内核 guest 每次进入都带 pending VSTIP → 立即 set_timer 轮转
+/// → VU（shell）永无执行 → getchar 轮询停 → 输入链冻结——'D' 实测
+/// rotation trace 定位；20ms 片使探针 deadline 恒为最小、每次 STIP 注入
+/// 并由其 set_timer ecall 清除（trap.rs SET_TIMER 分支清 hvip.VSTIP），
+/// 干净进入槽轮转回内核 guest；VSTI handler 机制因 QEMU 11 应答不可靠面
+/// 整体移除、spin 而非 WFI（WFI 停摆 vCPU → 虚拟时钟冻结 → STIP 唤醒与
+/// chardev 自愈全停摆——'N' 实测），见 guest_w.S 头注释），destroy 后
+/// 移除。**节奏说明**：W2 存活期间 A 的真实时间片被 W2 的片打断（STIP
+/// 中断 A → 注入 W2 → 轮转），A 的 VS 定时器语义不变（其 deadline/VSTIP
+/// 原样编程/交付，仅真实时间变长）——ws 场景插入点按此选定（避开判定
+/// 密集区，见 service_pm）。
+///
+/// W1 关机语义：SRST 请求 = 全系统收口——所有存活 guest 解除武装 + 置 Done
+/// （动态 spin 探针无关机请求路径，不终止会永续轮转），随后真正转发 M。
+/// W2（A6）双收口：SRST 先收口当前 guest——NORMAL 下其余存活 guest（B
+/// workspace）同步收口（B 空转或 B 侧同步关机）；VERIFY 下 A 的 SRST 先
+/// boot B workspace（静默 boot 证据：B 内核 boot → 服务静默启动 → B shell
+/// 提示符），B 的 shell 首次 op 6（B_READY）后 N 个轮转点同步收口 B →
+/// 真正 SRST（F2 同款「先收口再关机」语义）。
+unsafe fn run_rotation() {
     // A/B2 各自一次性的注入证据行（A 保持 C1 原文案，见打印处注释）。
     static mut A_INJECT_PRINTED: bool = false;
     static mut B2_INJECT_PRINTED: bool = false;
+    // W2（VERIFY SRST 收口相位）：B workspace 是否已创建 + 收口轮转计数。
+    static mut B_KERNEL_BOOTED: bool = false;
+    static mut B_READY_ROTATIONS: usize = 0;
+    static mut SRST_ROTATIONS: usize = 0;
+    // W2（2026-08-17）：NORMAL rotate 证据行噪音门控——per-guest 一次性标记，
+    // 下标 = guest 句柄（guest 表槽下标 < MAX_GUESTS，与打印处的 guest 身份
+    // 同维度）。destroy→create 复用同一槽下标时该 guest 的首入行早已打印，
+    // NORMAL 存在性锚点（rotate: entering guest W2/B2）不受影响。
+    static mut ROTATE_ENTRY_PRINTED: [bool; lifecycle::MAX_GUESTS] =
+        [false; lifecycle::MAX_GUESTS];
 
-    let mut current = handle_a;
+    // ws 表固定条目：ws 0 = kernel guest A、ws 1 = B2（VERIFY：探针；
+    // NORMAL：B workspace——A boot 后由 op 6 触发创建，见 workspace.rs）。
+    let kernel_handle = workspace::snapshot()[0];
+    let b2_handle = workspace::snapshot()[1];
+
+    let mut current = kernel_handle;
     let mut prev: Option<usize> = None;
     let mut shutdown_requested = false;
 
     loop {
+        // ---- W2 VERIFY：SRST 收口相位的 B 侧收口判定 ----
+        // B_READY（B 的 shell 首次 op 6）之后 N 个轮转点收口——B 的提示符/
+        // banner 是同步 putchar（trap 内完成），1-2 个轮转点即足，取 5 余量；
+        // 防御上限 1200 轮转点（~60s）防 B 永不 READY 的无限轮转。
+        if shutdown_requested && workspace::b_ready() && B_READY_ROTATIONS >= 5 {
+            putstr("[hivebase] W2: B workspace boot complete (shell identity op 6) + close-out rotations — sync shutdown, dual SRST close-out\n");
+            close_out_all();
+            break;
+        }
+        if shutdown_requested && SRST_ROTATIONS >= 1200 {
+            putstr("[hivebase] W2: B workspace close-out rotation cap reached — forcing sync shutdown\n");
+            close_out_all();
+            break;
+        }
         // ---- 进入 current：轮转行（切换时打印）+ run_guest 内恢复 hgatp/hvip ----
         if prev != Some(current) {
             let c = lifecycle::ctx(current).expect("current guest ctx must be in use");
-            putstr("[hivebase] rotate: entering guest ");
-            putstr(c.name_str());
-            putstr(": hgatp = ");
-            puthex(hgatp_value(c.hgatp_root));
-            putstr(", hvip = ");
-            puthex(c.saved_hvip);
-            putstr(" (per-guest restore)\n");
+            // ---- W2 噪音门控（2026-08-17）：NORMAL 面（'N'/'D'）下 rotate
+            // 证据行 per-guest 仅首次进入时打印一次，之后的切换静默 ----
+            // 噪音来源：NORMAL 的 B workspace 常驻后 A/B 双内核按 ~50ms 片轮流
+            // 切换，每片一次 rotate 行（用户实测 4759 行/会话刷屏）。门控依据：
+            // VERIFY 判定逐字依赖全部 rotate 行（F2/W1 回归基线计数），VERIFY
+            // 下本门控恒 false；NORMAL 判定只依赖两处存在性锚点（`rotate:
+            // entering guest W2` / `rotate: entering guest B2`）——每 guest 首入
+            // 一次即命中。B-clone 与模式字节的关系：hivebase 直读的是真实 cache
+            // 0x89000020 = A 的模式字节（HS satp=0 Bare 物理直读，见
+            // read_boot_mode）——正确；不得经 guest G 阶段翻译（HLV 走 guest
+            // hgatp，B guest 会读到其 B-clone 映射的 'N'，非本意）。
+            if !mode_normal() || !ROTATE_ENTRY_PRINTED[current] {
+                putstr("[hivebase] rotate: entering guest ");
+                putstr(c.name_str());
+                putstr(": hgatp = ");
+                puthex(hgatp_value(c.hgatp_root));
+                putstr(", hvip = ");
+                puthex(c.saved_hvip);
+                putstr(" (per-guest restore)\n");
+                ROTATE_ENTRY_PRINTED[current] = true;
+            }
             prev = Some(current);
         }
         let code =
             trap::run_guest(lifecycle::ctx_mut(current).expect("current guest ctx must be in use"));
         // run_guest 返回时已把当前 hvip 保存进 current.saved_hvip。
-
-        let other = if current == handle_a { handle_b } else { handle_a };
-        let other_runnable = lifecycle::ctx(other)
-            .map(|c| c.state == context::GuestState::Running)
-            .unwrap_or(false);
 
         match code {
             trap::TRAP_TERMINATE => {
@@ -303,85 +407,135 @@ unsafe fn run_rotation(handle_a: usize, handle_b: usize) {
                 if let Some(c) = lifecycle::ctx_mut(current) {
                     c.timer_deadline = u64::MAX;
                 }
-                if !other_runnable {
-                    break;
+                match next_runnable(current) {
+                    Some(next) => current = next,
+                    None => break,
                 }
-                current = other;
             }
             trap::TRAP_ROT_SET_TIMER => {
                 // set_timer：deadline 已更新、hvip.VSTIP 已清（trap.rs）；
-                // 重编程 mtimecmp = min(两个 deadline)。
-                reprogram_timer(handle_a, handle_b);
-                if !other_runnable {
-                    continue;
+                // 重编程 mtimecmp = min(全部 guest 的 deadline)。
+                if shutdown_requested {
+                    SRST_ROTATIONS += 1;
+                    if workspace::b_ready() {
+                        B_READY_ROTATIONS += 1;
+                    }
                 }
-                current = other;
+                reprogram_timer();
+                match next_runnable(current) {
+                    Some(next) => current = next,
+                    None => continue,
+                }
             }
             trap::TRAP_ROT_STIP => {
-                // STIP：比较 mtime 与两个 deadline，向到期的 guest(s) 注入 VSTIP。
-                // run_guest 返回时已把当前 guest 的 VSTIP 位保存进其
+                // STIP：比较 mtime 与全部 guest 的 deadline，向到期的 guest(s)
+                // 注入 VSTIP。run_guest 返回时已把当前 guest 的 VSTIP 位保存进其
                 // saved_hvip；此处在其上叠加注入位（软件记账），当前 guest
                 // 另需读-改-写 CSR bit6（QEMU 11 hvip/mip 共享存储，全写会
                 // 破坏 STIP，见 trap.rs run_guest 注释）。
+                if shutdown_requested {
+                    SRST_ROTATIONS += 1;
+                    if workspace::b_ready() {
+                        B_READY_ROTATIONS += 1;
+                    }
+                }
                 let now = rdtime();
-                for (h, is_current) in [
-                    (handle_a, handle_a == current),
-                    (handle_b, handle_b == current),
-                ] {
+                for h in workspace::snapshot() {
+                    if h == usize::MAX {
+                        continue;
+                    }
                     if let Some(c) = lifecycle::ctx_mut(h) {
                         if c.timer_deadline != u64::MAX && now >= c.timer_deadline {
                             c.timer_deadline = u64::MAX;
                             // 写 hvip 前保存旧值：saved_hvip 已在 run_guest
                             // 返回时保存；此处在其上叠加注入位。
                             c.saved_hvip |= HVIP_VSTIP_BIT;
-                            if is_current {
+                            if h == current {
                                 // 当前 guest 的 VSTIP 仍在 CSR 中：注入后同步
                                 // （读-改-写只动 bit6，保留 STIP 等其余位）。
                                 csr::write_hvip(csr::read_hvip() | HVIP_VSTIP_BIT);
                             }
-                            if h == handle_a {
+                            if h == kernel_handle {
                                 // A 的一次性注入行：保持 C1 原文案。此时序下
                                 // A 的到期总发生在 B2 已死（deadline=MAX）时，
                                 // 剩余 deadline 均为 MAX → 重编程即 ack(MAX)，
                                 // 且 B2 不可运行 → 恢复 A——文案与实际行为一致
-                                // （时间线保证见函数头注释）。
+                                // （时间线保证见函数头注释；动态 guest 存在期
+                                // 不触发——W2 存活期间 A 的到期发生在 W2 片
+                                // 打断之前/之后，首行时机在 B2 死后、W2 创建前
+                                // 的既有 F2 相位，不回归）。
                                 if !A_INJECT_PRINTED {
                                     A_INJECT_PRINTED = true;
                                     putstr("[hivebase] S-timer -> ack(MAX) -> hvip.VSTIP injected (hideleg bit6), guest resumed\n");
                                 }
-                            } else if !B2_INJECT_PRINTED {
+                            } else if h == b2_handle && !B2_INJECT_PRINTED {
                                 B2_INJECT_PRINTED = true;
                                 putstr("[hivebase] S-timer: guest B2 deadline expired -> VSTIP injected into B2 (per-guest saved_hvip), rotating\n");
                             }
                         }
                     }
                 }
-                reprogram_timer(handle_a, handle_b);
-                if !other_runnable {
-                    continue;
+                reprogram_timer();
+                match next_runnable(current) {
+                    Some(next) => current = next,
+                    None => continue,
                 }
-                current = other;
             }
             trap::TRAP_ROT_SRST => {
-                // SRST：记录关机请求，轮转到另一 guest 收集其证据；
-                // 两 guest 均不可运行后再真正转发 M。
+                // W2（A6）双收口：SRST 请求来自当前 guest（A 或 B）——先收口
+                // 当前 guest，再按模式处理其余：
+                // - NORMAL：B workspace 已 boot（B 空转）→ 全系统同步收口
+                //   （B 侧同步关机——W1 全系统收口语义扩展）。
+                // - VERIFY：A 的 SRST → 先 boot B workspace 收集静默 boot
+                //   证据（B 内核 boot → 服务静默启动 → B shell 提示符）→
+                //   B_READY 后同步收口 B → 真正 SRST（F2 同款「先收口再
+                //   关机」语义）。
                 shutdown_requested = true;
                 if let Some(c) = lifecycle::ctx_mut(current) {
                     c.timer_deadline = u64::MAX;
                     c.state = context::GuestState::Done;
                 }
-                if !other_runnable {
+                if mode_normal() {
+                    putstr("[hivebase] W2: SRST request — B workspace idle or B-side sync shutdown: closing out all live workspaces (dual close-out)\n");
+                    close_out_all();
                     break;
+                } else if !B_KERNEL_BOOTED {
+                    B_KERNEL_BOOTED = true;
+                    putstr("[hivebase] W2: SRST from guest kernel A — A closed out; booting B workspace (quiet NORMAL, offset-mapped) for close-out evidence\n");
+                    match lifecycle::create_workspace_b_fixture("WB") {
+                        Ok(h) => {
+                            workspace::register(2, h);
+                            workspace::mark_interactive(2);
+                            putstr("[hivebase] W2: B workspace ws id 2 created (guest 'WB', handle ");
+                            putdec(h);
+                            putstr(") — entry GPA 0x85000000 -> HPA 0x87000000, B-clone (mode byte 'D') + shared cache + B-ramdisk\n");
+                            current = h;
+                            continue;
+                        }
+                        Err(_) => {
+                            // create 已打印结构化诊断；B 缺席 → 直接全系统收口。
+                            putstr("[hivebase] W2: B workspace create FAILED — falling back to full close-out\n");
+                            close_out_all();
+                            break;
+                        }
+                    }
                 }
-                current = other;
+                // VERIFY + B 已 boot：B_READY 置位前继续轮转（B sole
+                // runnable；B_READY 由 B 的 shell op 6 置位）。
+                current = next_runnable(current).unwrap_or(current);
+                continue;
             }
             _ => break, // 0（resume，sret 回 guest）不会返回；其余为防御
         }
     }
 
-    // ---- 两 guest 均不可运行：收口 ----
+    // ---- 全部 guest 收口 ----
     if shutdown_requested {
-        putstr("[hivebase] F2 OK: dual-guest rotation (per-guest timer contexts + G-stage offset mapping) and shared package cache (R|X, same HPA 0x89000000) verified — guest kernel shutdown via SRST, guest B2 = Dead\n");
+        if mode_normal() {
+            putstr("[hivebase] F2 OK: dual-guest rotation (per-guest timer contexts + G-stage offset mapping) and shared package cache (R|X) verified — guest kernel shutdown via SRST, B workspace (B2) sync-shutdown (W2 dual close-out)\n");
+        } else {
+            putstr("[hivebase] F2 OK: dual-guest rotation (per-guest timer contexts + G-stage offset mapping) and shared package cache (R|X) verified — guest kernel shutdown via SRST, guest B2 = Dead (F2 probe), B workspace (WB) quiet-booted + sync-shutdown (W2 dual close-out)\n");
+        }
     } else {
         putstr("[hivebase] kernel guest terminated unexpectedly — shutting down\n");
     }
@@ -392,16 +546,61 @@ unsafe fn run_rotation(handle_a: usize, handle_b: usize) {
     halt();
 }
 
-/// 重编程 mtimecmp = min(两个 guest 的 deadline)（MAX = 未武装/已终止）。
+/// W2（A6）全系统收口：所有存活 guest 解除武装 + 置 Done（B 侧同步关机）。
+/// SRST 请求 guest 已在调用前收口（Deadline 清 + Done）。
+unsafe fn close_out_all() {
+    for h in workspace::snapshot() {
+        if h == usize::MAX {
+            continue;
+        }
+        if let Some(c) = lifecycle::ctx_mut(h) {
+            c.timer_deadline = u64::MAX;
+            c.state = context::GuestState::Done;
+        }
+    }
+}
+
+/// 轮转集内下一个可运行 guest（**真轮转次序**——从 current 在 ws 表中的
+/// 下一位置环形扫描，取第一个 Running guest）。
+/// W2（2026-08-17）修复：原实现取「ws 序首个其它 Running guest」——
+/// {kernel, B2, W2} 三者齐活时 kernel↔B2 永续互转、W2 饿死（W1 时代
+/// B2 恒 Dead 未暴露；W2 的 NORMAL 下 B2 存活 → 实测 `ws create` 后
+/// 「rotate: entering guest W2」永不出现、探针从未运行）。环形扫描给
+/// kernel → B2 → W2 → kernel 的真实轮转；两 guest 齐活时（F2 相位、
+/// VERIFY 的 kernel+B2 探针）与旧次序逐字节一致（current 的下一位置
+/// 即另一个 guest）；单 guest 可运行时返回 None（停在当前，含 VERIFY
+/// SRST 相位的 B 独占运行）。
+fn next_runnable(current: usize) -> Option<usize> {
+    let snap = workspace::snapshot();
+    let start = snap.iter().position(|&h| h == current)?;
+    for off in 1..=snap.len() {
+        let h = snap[(start + off) % snap.len()];
+        if h == usize::MAX || h == current {
+            continue;
+        }
+        if let Some(c) = lifecycle::ctx(h) {
+            if c.state == context::GuestState::Running {
+                return Some(h);
+            }
+        }
+    }
+    None
+}
+
+/// 重编程 mtimecmp = min(全部 guest 的 deadline)（MAX = 未武装/已终止）。
 /// sbi_rt::set_timer 内部先清 STIP 再写 mtimecmp（D30 防重入语义）。
-unsafe fn reprogram_timer(handle_a: usize, handle_b: usize) {
-    let da = lifecycle::ctx(handle_a)
-        .map(|c| c.timer_deadline)
-        .unwrap_or(u64::MAX);
-    let db = lifecycle::ctx(handle_b)
-        .map(|c| c.timer_deadline)
-        .unwrap_or(u64::MAX);
-    let next = if da <= db { da } else { db };
+unsafe fn reprogram_timer() {
+    let mut next = u64::MAX;
+    for h in workspace::snapshot() {
+        if h == usize::MAX {
+            continue;
+        }
+        if let Some(c) = lifecycle::ctx(h) {
+            if c.timer_deadline <= next {
+                next = c.timer_deadline;
+            }
+        }
+    }
     sbi_rt::set_timer(next);
 }
 
@@ -446,5 +645,42 @@ fn state_str(state: context::GuestState) -> &'static str {
         context::GuestState::Running => "Running",
         context::GuestState::Dead => "Dead",
         context::GuestState::Done => "Done",
+    }
+}
+
+// ---------------------------------------------------------------------------
+// W2：hivebase 的启动模式读点（与 Task K 的内核/p1.S/p2.S/service-pm 读点
+// 同源——shared-cache.bin offset 0x20，HPA 0x89000020）。HS 以物理直读
+// （HS 无自身分页，satp=0）区分 VERIFY/NORMAL 以装配 B 侧 guest：
+// - VERIFY（'V'）：B2（ws 1）= F2 探针（B1–J/F2 判定逐字回归 + pm ws_scenario
+//   status(1)=Dead 前提）；B workspace 内核在 A 的 SRST 收口相位 boot
+//   （静默 boot 证据 + 零污染）。
+// - NORMAL 面（'N'/'D'——三模式 debug 分级 2026-08-17：'N' 纯净 / 'D'
+//   应用级 debug，B 装配与轮转门控同款）：B2（ws 1）= B workspace 真实
+//   内核（`ws switch 1` 目标），A 的 shell 首次 op 6（boot 完成信号）时
+//   创建（boot 相位错开防日志互切）。
+// 值非 'N'/'D' 一律按 VERIFY（防御性默认——与内核同纪律）。
+// ---------------------------------------------------------------------------
+
+static BOOT_MODE_NORMAL: BootModeNormal = BootModeNormal(core::cell::UnsafeCell::new(false));
+
+struct BootModeNormal(core::cell::UnsafeCell<bool>);
+/// SAFETY：非 pub、单 hart 顺序执行（启动期读一次，此后只读）。
+unsafe impl Sync for BootModeNormal {}
+
+/// NORMAL 面启动模式？（false = VERIFY；'N'/'D' 均 true——B 装配与轮转
+/// 首入门控对两种 NORMAL 面同款）。scenario() 首行读一次。
+pub fn mode_normal() -> bool {
+    // SAFETY：单 hart 顺序执行；启动期写一次，此后只读。
+    unsafe { *BOOT_MODE_NORMAL.0.get() }
+}
+
+/// 读共享 cache 模式字节（HPA 0x89000020；HS 物理直读，与 Task K 三读点
+/// 同源同址）。'N'/'D' = NORMAL 面，其余 = VERIFY（防御性默认）。
+unsafe fn read_boot_mode() {
+    let byte = core::ptr::read_volatile((SHARED_CACHE_START + 0x20) as *const u8);
+    // SAFETY：单 hart 启动期唯一写者。
+    unsafe {
+        *BOOT_MODE_NORMAL.0.get() = byte == b'N' || byte == b'D';
     }
 }

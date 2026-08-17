@@ -54,6 +54,7 @@ use sos_services::pm_protocol::PM_PID;
 use sos_services::protocol::CMD_EXIT_REQUEST;
 use sos_services::reg_protocol::CMD_REGISTER;
 use sos_services::syscall;
+use sos_services::quiet;
 
 /// IPC-REG 的 well-known pid（注册目标）。
 const IP_PID: usize = 3;
@@ -175,18 +176,20 @@ fn virtio_boot(dma_hpa: usize) {
         }
     }
     let drv = virtio_drv();
-    putstr("[sos-services] service-net: virtio mmio ");
-    puthex(drv.mmio);
-    putstr(" magic 0x74726976, version ");
-    putdec(drv.version as usize);
-    putstr(" (legacy, QEMU 11 measured), device id ");
-    putdec(drv.device_id as usize);
-    putstr(" (net), features 0x");
-    puthex(drv.features_lo as usize);
-    putstr(", MAC ");
-    puthex_bytes(&drv.mac);
-    putstr(" (config 0x100, D16)\n");
-    putstr("[sos-services] service-net: virtio legacy flow: GuestPageSize 4096 + QueueAlign + QueuePFN queues rx0/tx1 num 128, DRIVER_OK (QEMU 11 Version=1 measured, D16)\n");
+    if !quiet() {
+        putstr("[sos-services] service-net: virtio mmio ");
+        puthex(drv.mmio);
+        putstr(" magic 0x74726976, version ");
+        putdec(drv.version as usize);
+        putstr(" (legacy, QEMU 11 measured), device id ");
+        putdec(drv.device_id as usize);
+        putstr(" (net), features 0x");
+        puthex(drv.features_lo as usize);
+        putstr(", MAC ");
+        puthex_bytes(&drv.mac);
+        putstr(" (config 0x100, D16)\n");
+        putstr("[sos-services] service-net: virtio legacy flow: GuestPageSize 4096 + QueueAlign + QueuePFN queues rx0/tx1 num 128, DRIVER_OK (QEMU 11 Version=1 measured, D16)\n");
+    }
     state_write(STATE_VIRTIO_READY, 1);
 }
 
@@ -200,7 +203,9 @@ fn simulated_boot() {
         );
     }
     state_write(STATE_SIM_READY, 1);
-    putstr("[sos-services] service-net: simulated channel ready (loopback bufs + rdtime deadline + token bucket, D26)\n");
+    if !quiet() {
+        putstr("[sos-services] service-net: simulated channel ready (loopback bufs + rdtime deadline + token bucket, D26)\n");
+    }
 }
 
 /// 当前渠道名（日志用；纯 ASCII）。
@@ -227,15 +232,17 @@ pub extern "C" fn rust_main() -> ! {
             break (payload_u32(&msg, 4), payload_u64(&msg, 8) as usize);
         }
     };
-    putstr("[sos-services] service-net: go received — channel ");
-    putdec(go_channel as usize);
-    putstr(" (");
-    putstr(channel_name(go_channel));
-    putstr("), dma block HPA ");
-    puthex(dma_hpa);
-    putstr(" (R7: client block pre-mapped at VA ");
-    puthex(NET_SCRATCH_VA);
-    putstr(")\n");
+    if !quiet() {
+        putstr("[sos-services] service-net: go received — channel ");
+        putdec(go_channel as usize);
+        putstr(" (");
+        putstr(channel_name(go_channel));
+        putstr("), dma block HPA ");
+        puthex(dma_hpa);
+        putstr(" (R7: client block pre-mapped at VA ");
+        puthex(NET_SCRATCH_VA);
+        putstr(")\n");
+    }
     state_write64(STATE_DMA_HPA, dma_hpa as u64);
     // 状态区清零（可写块 = 复用的 MM 池块，内容为前主残留——就绪标志/
     // 渠道标志必须以零为「未构造」哨兵；实测残留非零值使 switch 跳过
@@ -263,7 +270,9 @@ pub extern "C" fn rust_main() -> ! {
     // D42（统一键空间）：注册自身为进程 provider「net 」。
     register_as_provider();
 
-    putstr("[sos-services] service-net: recv loop (send/recv/metrics/switch/shutdown; frame data plane via pre-mapped client block, D16)\n");
+    if !quiet() {
+        putstr("[sos-services] service-net: recv loop (send/recv/metrics/switch/shutdown; frame data plane via pre-mapped client block, D16)\n");
+    }
     loop {
         let msg = recv_msg_mut();
         let err = syscall::ipc_recv(msg);
@@ -280,13 +289,17 @@ pub extern "C" fn rust_main() -> ! {
             CMD_METRICS => handle_metrics(msg),
             CMD_SWITCH => handle_switch(msg),
             CMD_SHUTDOWN => {
-                putstr("[sos-services] service-net: shutdown received from pm — pm exit protocol (D43)\n");
+                if !quiet() {
+                    putstr("[sos-services] service-net: shutdown received from pm — pm exit protocol (D43)\n");
+                }
                 let mut req = Message::new();
                 req.payload[0] = CMD_EXIT_REQUEST;
                 let send_err = syscall::ipc_send(PM_PID, &req);
-                putstr("[sos-services] service-net: exit_request sent to service-pm (pid 1), err ");
-                putdec(send_err as usize);
-                putstr("\n");
+                if !quiet() {
+                    putstr("[sos-services] service-net: exit_request sent to service-pm (pid 1), err ");
+                    putdec(send_err as usize);
+                    putstr("\n");
+                }
                 wait_exit_approval();
             }
             other => {
@@ -324,11 +337,15 @@ fn register_as_provider() {
             }
             break;
         }
-        putstr("[sos-services] service-net: unexpected message during provider register (payload[0]=");
-        putdec(reply.payload[0] as usize);
-        putstr(") — ignored\n");
+        if !quiet() {
+            putstr("[sos-services] service-net: unexpected message during provider register (payload[0]=");
+            putdec(reply.payload[0] as usize);
+            putstr(") — ignored\n");
+        }
     }
-    putstr("[sos-services] service-net: registered provider 'net ' (pid 12) — unified key space (D42), D16 channel service\n");
+    if !quiet() {
+        putstr("[sos-services] service-net: registered provider 'net ' (pid 12) — unified key space (D42), D16 channel service\n");
+    }
 }
 
 /// 等 pm 批准并退出；期间继续服务 send/recv/metrics/switch（D43 teardown 可读）。
@@ -346,7 +363,9 @@ fn wait_exit_approval() -> ! {
         let sender = unsafe { core::ptr::read_volatile(&msg.sender as *const u32) };
         let cmd = unsafe { core::ptr::read_volatile(msg.payload.as_ptr()) };
         if sender as usize == PM_PID && cmd == CMD_EXIT_REQUEST {
-            putstr("[sos-services] service-net: exit granted by service-pm — kernel exit (pm protocol final step)\n");
+            if !quiet() {
+                putstr("[sos-services] service-net: exit granted by service-pm — kernel exit (pm protocol final step)\n");
+            }
             syscall::process_exit();
         }
         match cmd {
@@ -355,9 +374,11 @@ fn wait_exit_approval() -> ! {
             CMD_METRICS => handle_metrics(msg),
             CMD_SWITCH => handle_switch(msg),
             other => {
-                putstr("[sos-services] service-net: command ");
-                putdec(other as usize);
-                putstr(" during exit approval wait — ignored\n");
+                if !quiet() {
+                    putstr("[sos-services] service-net: command ");
+                    putdec(other as usize);
+                    putstr(" during exit approval wait — ignored\n");
+                }
             }
         }
     }
@@ -420,15 +441,17 @@ fn handle_send(msg: &Message) {
         CHANNEL_SIMULATED => sim_drv().metrics().tx_frames,
         _ => 0,
     };
-    putstr("[sos-services] service-net: send frame ");
-    putdec(len);
-    putstr("B via channel ");
-    putstr(channel_name(active));
-    putstr(" -> err ");
-    putdec(code as usize);
-    putstr(" (tx ");
-    putdec(tx as usize);
-    putstr(" frames)\n");
+    if !quiet() {
+        putstr("[sos-services] service-net: send frame ");
+        putdec(len);
+        putstr("B via channel ");
+        putstr(channel_name(active));
+        putstr(" -> err ");
+        putdec(code as usize);
+        putstr(" (tx ");
+        putdec(tx as usize);
+        putstr(" frames)\n");
+    }
     reply(CMD_SEND, code, tx, 0);
 }
 
@@ -464,13 +487,15 @@ fn handle_recv(msg: &Message) {
                 CHANNEL_SIMULATED => sim_drv().metrics().rx_frames,
                 _ => 0,
             };
-            putstr("[sos-services] service-net: recv frame ");
-            putdec(len);
-            putstr("B via channel ");
-            putstr(channel_name(active));
-            putstr(" (rx ");
-            putdec(rx as usize);
-            putstr(" frames)\n");
+            if !quiet() {
+                putstr("[sos-services] service-net: recv frame ");
+                putdec(len);
+                putstr("B via channel ");
+                putstr(channel_name(active));
+                putstr(" (rx ");
+                putdec(rx as usize);
+                putstr(" frames)\n");
+            }
             reply(CMD_RECV, ERR_SUCCESS, len as u64, 0);
         }
         Err(e) => {
@@ -490,23 +515,25 @@ fn handle_metrics(msg: &Message) {
         CHANNEL_SIMULATED => sim_drv().metrics(),
         _ => ChannelMetrics::default(),
     };
-    putstr("[sos-services] service-net: metrics channel ");
-    putstr(channel_name(active));
-    putstr(": tx_frames=");
-    putdec(m.tx_frames as usize);
-    putstr(" rx_frames=");
-    putdec(m.rx_frames as usize);
-    putstr(" tx_bytes=");
-    putdec(m.tx_bytes as usize);
-    putstr(" rx_bytes=");
-    putdec(m.rx_bytes as usize);
-    putstr(" elapsed_ticks=");
-    putdec(m.elapsed_ticks() as usize);
-    putstr(" throughput_bps=");
-    putdec(m.throughput_bps() as usize);
-    putstr(" avg_latency_ticks=");
-    putdec(m.avg_latency_ticks() as usize);
-    putstr("\n");
+    if !quiet() {
+        putstr("[sos-services] service-net: metrics channel ");
+        putstr(channel_name(active));
+        putstr(": tx_frames=");
+        putdec(m.tx_frames as usize);
+        putstr(" rx_frames=");
+        putdec(m.rx_frames as usize);
+        putstr(" tx_bytes=");
+        putdec(m.tx_bytes as usize);
+        putstr(" rx_bytes=");
+        putdec(m.rx_bytes as usize);
+        putstr(" elapsed_ticks=");
+        putdec(m.elapsed_ticks() as usize);
+        putstr(" throughput_bps=");
+        putdec(m.throughput_bps() as usize);
+        putstr(" avg_latency_ticks=");
+        putdec(m.avg_latency_ticks() as usize);
+        putstr("\n");
+    }
     let reply = reply_msg_mut();
     *reply = Message::new();
     reply.payload[0] = CMD_METRICS;
@@ -523,9 +550,11 @@ fn handle_switch(msg: &Message) {
     let target = payload_u32(msg, 4);
     let active = state_read(STATE_ACTIVE);
     if target == active {
-        putstr("[sos-services] service-net: switch -> channel ");
-        putdec(target as usize);
-        putstr(" (no-op, already active)\n");
+        if !quiet() {
+            putstr("[sos-services] service-net: switch -> channel ");
+            putdec(target as usize);
+            putstr(" (no-op, already active)\n");
+        }
         reply(CMD_SWITCH, ERR_SUCCESS, 0, 0);
         return;
     }
@@ -552,11 +581,13 @@ fn handle_switch(msg: &Message) {
             return;
         }
     }
-    putstr("[sos-services] service-net: switch -> channel ");
-    putdec(target as usize);
-    putstr(" (");
-    putstr(channel_name(target));
-    putstr(") (hot driver swap, D26)\n");
+    if !quiet() {
+        putstr("[sos-services] service-net: switch -> channel ");
+        putdec(target as usize);
+        putstr(" (");
+        putstr(channel_name(target));
+        putstr(") (hot driver swap, D26)\n");
+    }
     reply(CMD_SWITCH, ERR_SUCCESS, 0, 0);
 }
 

@@ -16,7 +16,12 @@
 //!   D45；VU 不可直接 rdtime，scounteren.TM 未使能）｜
 //!   11 getchar（D47：非阻塞控制台输入——VS ecall a7=2 转发 HS→M rustsbi
 //!   （固件补丁非阻塞）；-1 → a0=NoData 结构化错误；字符 → a0=Success、
-//!   a1=字符 0..=255；内核不缓存，输入缓冲在 shell 层）。
+//!   a1=字符 0..=255；内核不缓存，输入缓冲在 shell 层）｜
+//!   12 workspace（W1：a0=op 0..4、a1=id、a2=reserved 必须 0——内核只
+//!   校验 op/a2 并经 VS ecall a7=0x57533132 转发 HS（hivebase guest 表，
+//!   D28）；**内核不实现 guest 表、不承载 workspace 语义**——(err, data)
+//!   原样传回，字段表见 shared/ SYSCALL_WORKSPACE。W2 追加 op 5 switch
+//!   （前台切换）/op 6 self（自身 ws id + 前台查询）——白名单 0..6）。
 //!
 //! F1b 死亡转换（D43）：VU 致命 fault（非法指令 scause=2、用户态 load/store
 //! page fault 13/15、未知 syscall）不再整机 halt——与 exit syscall 完全同款
@@ -35,7 +40,7 @@
 use shared::{
     SYSCALL_GETCHAR, SYSCALL_IPC_RECV, SYSCALL_IPC_SEND, SYSCALL_MAP_BLOCK, SYSCALL_PRINT,
     SYSCALL_PROCESS_CREATE, SYSCALL_PROCESS_EXIT, SYSCALL_TIME, SYSCALL_UNMAP_BLOCK, SYSCALL_WATCH,
-    SYSCALL_YIELD,
+    SYSCALL_WORKSPACE, SYSCALL_YIELD,
 };
 
 use crate::console::{ecall_set_timer, ecall_shutdown, halt, putchar, putdec, puthex, putstr};
@@ -347,6 +352,29 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
                     ctx.sepc += 4;
                     0
                 }
+                SYSCALL_WORKSPACE => {
+                    // Task W1（syscall 12）：workspace 操作组——a0=op（0..6，
+                    // W2 追加 5 switch/6 self）、a1=id、a2=reserved（必须 0）。
+                    // 内核只校验 op/a2 并经 VS ecall a7=0x57533132 转发 HS
+                    // （hivebase guest 表，D28）；**不实现 guest 表、不承载
+                    // workspace 语义**（生命周期/区域/轮转/前台路由都在 HS）。
+                    // (err, data) 原样传回 a0/a1（字段表见 shared/
+                    // SYSCALL_WORKSPACE 契约）。id 的越界/在位/不可销毁检查
+                    // 由 HS 执行（内核对 ws id 空间无知识）。
+                    if a2 != 0 || a0 > 6 {
+                        let ctx = unsafe { proc::proc_ctx_mut(cur) };
+                        ctx.regs[10] = shared::Error::InvalidArg as usize;
+                        ctx.regs[11] = 0;
+                    } else {
+                        let (err, data) = crate::console::ecall_workspace(a0, a1);
+                        let ctx = unsafe { proc::proc_ctx_mut(cur) };
+                        ctx.regs[10] = err;
+                        ctx.regs[11] = data;
+                    }
+                    let ctx = unsafe { proc::proc_ctx_mut(cur) };
+                    ctx.sepc += 4;
+                    0
+                }
                 other => {
                     // F1b（D43）：未知 syscall = VU 致命 fault（不再整机停机）。
                     // 结构化诊断行（pid + a7 + sepc）+ exit_process 同款死亡转换。
@@ -408,11 +436,16 @@ fn death_convert(pid: usize, cause: shared::DeathCause) {
     let watcher = unsafe { proc::proc_ctx_mut(pid) }.watcher;
     proc::exit_process(pid);
     if watcher == proc::WATCHER_NONE {
-        putstr("[sos-kernel] death: pid ");
-        putdec(pid);
-        putstr(" (");
-        putstr(proc::name(pid));
-        putstr("), watcher none — no death record delivered\n");
+        // 三模式 debug 分级（2026-08-17）：watcher-none 行 = 退出转换噪音
+        // ——'D' 保留为 interactive-debug 证据、'N' 纯净静默；死亡记录
+        // 投递行（下方 death_record_deliver）保持可见（真实错误面）。
+        if !crate::mmu::mode_clean() {
+            putstr("[sos-kernel] death: pid ");
+            putdec(pid);
+            putstr(" (");
+            putstr(proc::name(pid));
+            putstr("), watcher none — no death record delivered\n");
+        }
     } else {
         crate::ipc::death_record_deliver(pid, watcher as usize, cause);
     }

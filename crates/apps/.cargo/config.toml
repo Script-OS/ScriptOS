@@ -1,0 +1,19 @@
+# apps 局部构建配置（Task M1，D52）：
+# - 不设置 [build] target：`cargo test -p apps` 保持 host 构建/测试能力
+#   （apps::cmd 的 argv 解析为纯逻辑，host 以可参数化 VA + 假块验证——
+#   边界/负向单测必须真实可跑）。
+# - riscv 构建 = 显式 `cargo build --release --target riscv64gc-unknown-none-elf`
+#   （在 crates/apps 下执行，本文件被发现并生效）：
+#   `-T` 链接脚本（VA 0x40000000 统一链接 + ARGV_OFF 静态断言；路径相对
+#   workspace 根——cargo 自 workspace 根调用 rustc，同 sos-services 惯例）、
+#   `--oformat=binary`（平铺二进制：echo 镜像由 run.sh 装入 RAM disk
+#   0x8A400000，assembler j_prep 直读提交 store——HELLO 同款包内容路径）、
+#   panic=abort、opt-level=2（riscv64 后端 O3 误编译病史，F1 已入档——
+#   本 crate 同纪律）。
+[target.riscv64gc-unknown-none-elf]
+rustflags = [
+    "-C", "link-arg=-Tcrates/apps/linker.ld",
+    "-C", "link-arg=--oformat=binary",
+    "-C", "panic=abort",
+    "-C", "opt-level=2",
+]

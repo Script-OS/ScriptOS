@@ -16,10 +16,11 @@ pkill -f "qemu-system-riscv64" 2>/dev/null
 sleep 1
 
 (
-  # 轮询提示符（上限 120s；NORMAL 启动 ~10-20s）
+  # 轮询提示符（上限 120s；NORMAL 启动 ~10-20s；M3 起提示符带 cwd =
+  # "sos:/>"）
   i=0
   while [ "$i" -lt 240 ]; do
-    if grep -q "sos> " target/boot.log 2>/dev/null; then
+    if grep -q "sos:/>" target/boot.log 2>/dev/null; then
       break
     fi
     sleep 0.5

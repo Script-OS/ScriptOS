@@ -123,6 +123,38 @@ pub unsafe fn build_ramdisk_map(root: usize, mid: usize, region: usize, region_s
     map_range(root, mid, region, region, region_size, PTE_RAMDISK_LEAF_FLAGS);
 }
 
+/// W2（A1）B-clone 映射：GPA 0x89000000..0x89200000 → HPA `B_CLONE_START`
+/// （R|X，cache 首块 2MiB），**追加**到既有中间表（不得零化——与内核区/
+/// cache 区同属 root 索引 2）。B workspace 的内核/pm 读 VA 0x89000020 经
+/// 本映射落 clone 区 → 模式字节 'N'（run.sh 写入）。A guest 不使用本映射
+/// （A 侧 cache 8 块恒等共享不变）。
+pub unsafe fn build_bclone_map(root: usize, mid: usize) {
+    map_range(
+        root,
+        mid,
+        crate::context::SHARED_CACHE_START,
+        crate::context::B_CLONE_START,
+        crate::context::B_CLONE_SIZE,
+        PTE_SHARED_LEAF_FLAGS,
+    );
+}
+
+/// W2（A2）B-ramdisk 映射：GPA 0x8A000000..0x8C000000 → HPA `B_RAMDISK_START`
+/// （RW 无 X，恒等 VA、偏移 HPA），**追加**（不得零化）。B workspace 的
+/// 内核 VS 级对 0x8A000000 的 U=1 RW 映射经本 G 阶段条目落到 B 自己的
+/// ramdisk——vfs 镜像藏匿/blk 数据面 per-workspace 隔离。A guest 不使用
+/// （A 侧 ramdisk 恒等 RW 不变）。
+pub unsafe fn build_bramdisk_map(root: usize, mid: usize) {
+    map_range(
+        root,
+        mid,
+        crate::context::RAMDISK_START,
+        crate::context::B_RAMDISK_START,
+        crate::context::B_RAMDISK_SIZE,
+        PTE_RAMDISK_LEAF_FLAGS,
+    );
+}
+
 /// Task H（D16）virtio MMIO 设备区映射：恒等 + RW（无 X），**追加**到既有
 /// root/中间表（0x10000000 属 root 索引 0——与内核区 root 索引 2 不同根项；
 /// map_range 按 GPA 计算根项并写入，中间表复用同一张（索引 128 覆盖

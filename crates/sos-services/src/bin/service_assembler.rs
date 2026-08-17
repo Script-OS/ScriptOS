@@ -59,13 +59,15 @@ use sos_services::reg_protocol::{
     CMD_BIND_DEP, CMD_DEREG_ASM, CMD_LOOKUP, CMD_REGISTER_ASM, KIND_ASM_ENTRY, KIND_PROC,
 };
 use sos_services::shell_protocol::{
-    APP_VA_ASM, CMD_LAUNCH, CRASH_LEN, HELLO_CACHE_VA, HELLO_LEN, WHICH_CRASH, WHICH_HELLO,
+    APP_VA_ASM, CMD_LAUNCH, CRASH_LEN, ECHO_LEN, ECHO_RAMDISK_VA, HELLO_CACHE_VA, HELLO_LEN,
+    WHICH_CRASH, WHICH_ECHO, WHICH_HELLO,
 };
 use sos_services::store_protocol::{
     ASM_PID, CMD_CHECKOUT, CMD_COMMIT, CMD_SHUTDOWN, ERR_SUCCESS, MAGIC_F1_TERMINAL, MAGIC_GO_F1,
     NAME_STOR, ST_PID,
 };
 use sos_services::syscall;
+use sos_services::quiet;
 
 /// MM 的 well-known pid。
 const MM_PID: usize = 2;
@@ -147,6 +149,12 @@ struct CrashRev(UnsafeCell<[u8; 32]>);
 /// SAFETY：单 hart 顺序执行。
 unsafe impl Sync for CrashRev {}
 static CRASH_REV: CrashRev = CrashRev(UnsafeCell::new([0; 32]));
+/// **Task M1（D52）**：echo 命令 app 内容 revision（j_prep 提交——镜像自
+/// RAM disk 0x8A400000 直读，HELLO 同款包内容路径）。
+struct EchoRev(UnsafeCell<[u8; 32]>);
+/// SAFETY：单 hart 顺序执行。
+unsafe impl Sync for EchoRev {}
+static ECHO_REV: EchoRev = EchoRev(UnsafeCell::new([0; 32]));
 
 /// recv 缓冲。
 struct RecvBuf(UnsafeCell<Message>);
@@ -174,34 +182,29 @@ pub extern "C" fn rust_main() -> ! {
             break;
         }
     }
-    putstr("[sos-services] service-assembler: go received, starting F1 scenario (D39/D42/D43)\n");
+    if !quiet() {
+        putstr("[sos-services] service-assembler: go received, starting F1 scenario (D39/D42/D43)\n");
+    }
 
     // 内容区块（装配器唯一的 MM 区块：图/包/代码对象的数据面）。
     let hpa = mm_alloc();
     // SAFETY：单 hart 顺序执行。
     unsafe { *SCRATCH_HPA.0.get() = hpa };
-    putstr("[sos-services] service-assembler: MM alloc -> HPA ");
-    puthex(hpa);
-    putstr(", VA 0x50000000 (assembly data block)\n");
+    if !quiet() {
+        putstr("[sos-services] service-assembler: MM alloc -> HPA ");
+        puthex(hpa);
+        putstr(", VA 0x50000000 (assembly data block)\n");
+    }
 
     // Task K（2026-08-15）：NORMAL 下 go 使其进入**服务主循环**（j_prep
     // 提交 launch 内容 + CMD_LAUNCH 服务 + store 退出级联的 withdraw 处理）
-    // ——不跑装配场景；VERIFY 流程逐字不变。
-    if mode_normal() {
+    // ——不跑装配场景；VERIFY 流程逐字不变。Task N1（2026-08-16）：模式
+    // 判定收敛为 sos_services::quiet()。
+    if quiet() {
         normal_service_loop();
     }
     f1_scenario();
     shutdown_cascade();
-}
-
-/// Task K（NORMAL）：启动模式字节——VA 0x89000020（cache 区经内核共享
-/// 中间表 U=1 R 映射，VU 直读；与内核 mmu.rs / p1.S / p2.S / service-pm
-/// 读同一地址）。'N' = NORMAL；其余值一律 VERIFY（防御性默认）。
-const MODE_BYTE_VA: usize = 0x8900_0020;
-
-fn mode_normal() -> bool {
-    // SAFETY：VA 0x89000020 在 cache 区 U=1 R 共享映射内。
-    unsafe { core::ptr::read_volatile(MODE_BYTE_VA as *const u8) == b'N' }
 }
 
 /// F1 场景五步（见模块头）。
@@ -296,11 +299,13 @@ fn normal_service_loop() -> ! {
     req.payload[0] = CMD_FREE;
     req.payload[4..12].copy_from_slice(&(hpa as u64).to_le_bytes());
     let err = syscall::ipc_send(MM_PID, req);
-    putstr("[sos-services] service-assembler: NORMAL data block free (HPA ");
-    puthex(hpa);
-    putstr(") -> err ");
-    putdec(err as usize);
-    putstr(" — pool room for run-hello app block\n");
+    if !quiet() {
+        putstr("[sos-services] service-assembler: NORMAL data block free (HPA ");
+        puthex(hpa);
+        putstr(") -> err ");
+        putdec(err as usize);
+        putstr(" — pool room for run-hello app block\n");
+    }
     if err != Error::Success {
         putstr("[sos-services] service-assembler: PANIC: NORMAL data block free send failed, spin\n");
         loop {}
@@ -320,9 +325,11 @@ fn normal_service_loop() -> ! {
             }
             break;
         }
-        putstr("[sos-services] service-assembler: unexpected message during NORMAL free wait (payload[0]=");
-        putdec(reply.payload[0] as usize);
-        putstr(") — ignored\n");
+        if !quiet() {
+            putstr("[sos-services] service-assembler: unexpected message during NORMAL free wait (payload[0]=");
+            putdec(reply.payload[0] as usize);
+            putstr(") — ignored\n");
+        }
     }
     // SAFETY：单 hart 顺序执行。
     unsafe { *SCRATCH_HPA.0.get() = 0 };
@@ -352,9 +359,11 @@ fn cascade_service_loop() -> ! {
                 ack.payload[0..4].copy_from_slice(&MAGIC_WITHDRAW_ACK.to_le_bytes());
                 ack.payload[4..8].copy_from_slice(&(provider as u32).to_le_bytes());
                 let ack_err = syscall::ipc_send(PM_PID, ack);
-                putstr("[sos-services] service-assembler: withdraw ack sent to service-pm, err ");
-                putdec(ack_err as usize);
-                putstr("\n");
+                if !quiet() {
+                    putstr("[sos-services] service-assembler: withdraw ack sent to service-pm, err ");
+                    putdec(ack_err as usize);
+                    putstr("\n");
+                }
                 break;
             }
         }
@@ -370,18 +379,22 @@ fn cascade_service_loop() -> ! {
     *sig = Message::new();
     sig.payload[0..4].copy_from_slice(&MAGIC_F1_TERMINAL.to_le_bytes());
     let err = syscall::ipc_send(IP_PID, sig);
-    putstr("[sos-services] service-assembler: F1 terminal sent to IPC-REG (pid 3), err ");
-    putdec(err as usize);
-    putstr("\n");
+    if !quiet() {
+        putstr("[sos-services] service-assembler: F1 terminal sent to IPC-REG (pid 3), err ");
+        putdec(err as usize);
+        putstr("\n");
+    }
 
     // 本进程 exit_request（pm 流程末步 = 批准后的内核 exit）。
     let req = unsafe { &mut *SEND.0.get() };
     *req = Message::new();
     req.payload[0] = CMD_EXIT_REQUEST;
     let err = syscall::ipc_send(PM_PID, req);
-    putstr("[sos-services] service-assembler: exit_request sent to service-pm (pid 1), err ");
-    putdec(err as usize);
-    putstr("\n");
+    if !quiet() {
+        putstr("[sos-services] service-assembler: exit_request sent to service-pm (pid 1), err ");
+        putdec(err as usize);
+        putstr("\n");
+    }
     loop {
         let msg = unsafe { &mut *RECV.0.get() };
         let err = syscall::ipc_recv(msg);
@@ -390,7 +403,9 @@ fn cascade_service_loop() -> ! {
             break;
         }
     }
-    putstr("[sos-services] service-assembler: exit granted by service-pm — kernel exit (pm protocol final step)\n");
+    if !quiet() {
+        putstr("[sos-services] service-assembler: exit granted by service-pm — kernel exit (pm protocol final step)\n");
+    }
     syscall::process_exit();
 }
 
@@ -398,11 +413,14 @@ fn cascade_service_loop() -> ! {
 // Task J（D48）：launch 的包内容准备（j_prep）与 launch 命令实现。
 // ---------------------------------------------------------------------------
 
-/// J prep：把两个「包内容」提交到 store（彼时 store 仍正常服务 commit）——
+/// J prep：把三个「包内容」提交到 store（彼时 store 仍正常服务 commit）——
 /// ① hello app：no_std 平铺二进制（QEMU loader 装入共享包 cache 区
 /// 0x89800000，run.sh；本进程经内核共享中间表的 U=1 R 只读映射直读——
 /// D46 数据路径同款）→ ② 崩溃 app：64 零字节（全 unimp——首指令非法指令
-/// → F1b 死亡转换接管）。两 revision 存静态，launch 时按 which 选用。
+/// → F1b 死亡转换接管）→ ③ **M1（D52）echo 命令 app**：平铺二进制由
+/// run.sh 装入 RAM disk 0x8A400000，本进程经内核共享中间表 U=1 RW 直读
+/// 提交（HELLO 同款「装配期装入、运行期直读提交」路径）。三 revision 存
+/// 静态，launch 时按 which 选用。
 fn j_prep() {
     let hpa = scratch_hpa();
     // ① hello 包内容（固定 HELLO_LEN = 32KiB：flat 镜像 + 尾部零填充；
@@ -443,11 +461,42 @@ fn j_prep() {
     // SAFETY：单 hart 顺序执行。
     unsafe { *CRASH_REV.0.get() = crash_rev };
 
-    putstr("[sos-services] service-assembler: J prep: hello content committed (");
-    putdec(HELLO_LEN);
-    putstr(" bytes) + crash blob committed (");
-    putdec(CRASH_LEN);
-    putstr(" bytes) — package contents in service-store, launch-ready (D48)\n");
+    // ③ **M1（D52）**：echo 命令 app 内容（固定 ECHO_LEN = 64KiB：flat
+    // 镜像 + 尾部零填充；RAM disk 0x8A400000——run.sh 装配期装入；本进程
+    // 经内核共享中间表 U=1 RW 直读提交——HELLO 同款包内容路径（cache 区
+    // → RAM disk 区，同为装配期装入、运行期直读的包内容数据面）。run.sh
+    // 前置校验镜像 < 64KiB。volatile 逐字节（跨映射面 O2 纪律，同 pm
+    // vfs_materialize）。
+    // SAFETY：RAM disk 区经内核共享中间表 U=1 RW 映射（全部 VU 进程）；
+    // 内容区块由 MM 映射进本进程根（R|W）。
+    unsafe {
+        for i in 0..ECHO_LEN {
+            let b = core::ptr::read_volatile((ECHO_RAMDISK_VA + i) as *const u8);
+            core::ptr::write_volatile((BLOCK_VA + i) as *mut u8, b);
+        }
+    }
+    let echo_rev = match store_commit(hpa, ECHO_LEN) {
+        Some(rev) => rev,
+        None => {
+            putstr("[sos-services] service-assembler: J prep FAIL (echo commit)\n");
+            loop {}
+        }
+    };
+    // SAFETY：单 hart 顺序执行。
+    unsafe { *ECHO_REV.0.get() = echo_rev };
+
+    if !quiet() {
+        putstr("[sos-services] service-assembler: J prep: hello content committed (");
+        putdec(HELLO_LEN);
+        putstr(" bytes) + crash blob committed (");
+        putdec(CRASH_LEN);
+        putstr(" bytes) — package contents in service-store, launch-ready (D48)\n");
+    }
+    if !quiet() {
+        putstr("[sos-services] service-assembler: J prep: echo content committed (");
+        putdec(ECHO_LEN);
+        putstr(" bytes) from RAM disk 0x8A400000 — M1 argv ABI command app (D52)\n");
+    }
 }
 
 /// Task J（D48）：launch——store checkout 物化到空闲 MM 区块（区块由 pm
@@ -475,6 +524,9 @@ fn handle_launch(msg: &Message) {
     } else if which == WHICH_CRASH {
         // SAFETY：单 hart 顺序执行。
         (unsafe { *CRASH_REV.0.get() }, CRASH_LEN)
+    } else if which == WHICH_ECHO {
+        // SAFETY：单 hart 顺序执行。
+        (unsafe { *ECHO_REV.0.get() }, ECHO_LEN)
     } else {
         putstr("[sos-services] service-assembler: J launch: unknown which ");
         putdec(which as usize);
@@ -482,13 +534,21 @@ fn handle_launch(msg: &Message) {
         launch_reply(sender, Error::InvalidArg, 0);
         return;
     };
-    putstr("[sos-services] service-assembler: J launch: ");
-    putstr(if which == WHICH_HELLO { "hello" } else { "crash" });
-    putstr(" — checkout rev -> block ");
-    puthex(hpa);
-    putstr(" -> process_create(VA 0x40000000), size ");
-    putdec(size);
-    putstr("\n");
+    if !quiet() {
+        putstr("[sos-services] service-assembler: J launch: ");
+        putstr(if which == WHICH_HELLO {
+            "hello"
+        } else if which == WHICH_CRASH {
+            "crash"
+        } else {
+            "echo"
+        });
+        putstr(" — checkout rev -> block ");
+        puthex(hpa);
+        putstr(" -> process_create(VA 0x40000000), size ");
+        putdec(size);
+        putstr("\n");
+    }
 
     // 把区块 HPA 映射进本进程根（内核 map_block 原语——几何校验即可，
     // 区块所有权在 MM 服务账本，本路径为 J 场景数据面）→ 写 revision
@@ -539,11 +599,13 @@ fn handle_launch(msg: &Message) {
     // process_create：区块 HPA 为镜像源（内核 guest 区域 → RWX），
     // VA 0x40000000——D48 的「包内容 = 真实可执行平铺二进制」运行路径。
     let (cerr, pid) = syscall::process_create(hpa, size, 0x4000_0000);
-    putstr("[sos-services] service-assembler: J launch: process_create -> pid ");
-    putdec(pid);
-    putstr(", err ");
-    putdec(cerr as usize);
-    putstr("\n");
+    if !quiet() {
+        putstr("[sos-services] service-assembler: J launch: process_create -> pid ");
+        putdec(pid);
+        putstr(", err ");
+        putdec(cerr as usize);
+        putstr("\n");
+    }
     launch_reply(sender, cerr, pid);
 }
 

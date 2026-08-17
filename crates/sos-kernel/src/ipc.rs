@@ -93,11 +93,16 @@ unsafe fn write_user_via(pid: usize, ptr: usize, msg: &Message) {
 /// SYSCALL_IPC_SEND（a0=recver pid、a1=消息指针）。返回 Error（结构化）。
 pub unsafe fn ipc_send(sender: usize, recver_pid: usize, msg_ptr: usize) -> Error {
     if recver_pid >= proc::MAX_PROCS || proc::state(recver_pid) == ProcState::Exited {
-        putstr("[sos-kernel] IPC: send ");
-        putstr(proc::name(sender));
-        putstr(" -> pid ");
-        putstr(crate::console::putdec_str(recver_pid));
-        putstr(" = InvalidPid\n");
+        // 三模式 debug 分级（2026-08-17）：InvalidPid 行含 shell 前台探针
+        // 的良性竞态（等命令死亡期间的存活探针）——'D' 保留为
+        // interactive-debug 证据、'N' 纯净静默（错误码返回语义不变）。
+        if !crate::mmu::mode_clean() {
+            putstr("[sos-kernel] IPC: send ");
+            putstr(proc::name(sender));
+            putstr(" -> pid ");
+            putstr(crate::console::putdec_str(recver_pid));
+            putstr(" = InvalidPid\n");
+        }
         return Error::InvalidPid;
     }
     let mut msg = Message::new();

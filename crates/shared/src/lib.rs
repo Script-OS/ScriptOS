@@ -104,6 +104,84 @@ pub const SYSCALL_TIME: u32 = 10;
 /// （读行循环 = getchar 轮询 + yield）。
 pub const SYSCALL_GETCHAR: u32 = 11;
 
+// ---------------------------------------------------------------------------
+// Task W1 追加（编号 12；0–11 编号/语义/布局不可变）。ABI 扩展经用户批准
+// （2026-08-16，Task W 系列架构缺口①）；调用方 = sos-services 的 service-pm
+// （VERIFY 场景）与 /bin/ws 命令 app（NORMAL）。
+// ---------------------------------------------------------------------------
+
+/// workspace 操作组（W1，2026-08-16；W2 追加 op 5/6）：a7=12、a0=op
+/// （[`WS_OP_LIST`]..[`WS_OP_RESTART`] + [`WS_OP_SWITCH`]/[`WS_OP_SELF`]）、
+/// a1=id（list/create/self 忽略；status/destroy/restart/switch 为目标
+/// ws id）、a2=reserved（**必须 0**，未来扩展保留位）。
+///
+/// **特权组件职责**：workspace 生命周期在 HiveBase（HS，D28——guest 表、
+/// HPA 区域分配器、轮转集都在 HS）。内核只校验 op/a2 并经 VS ecall
+/// a7=0x57533132 转发 HS，**不承载 workspace 语义、不实现 guest 表**
+/// （转发透明——任何 guest 表/区域/轮转状态都由 HS 维护）。
+///
+/// **ws id 空间**（用户可见；与 guest 表句柄分离，HS 侧映射）：
+/// 0 = kernel guest A（固定注册；**不可 destroy/restart → InvalidArg**）、
+/// 1 = B2（F2 偏移映射探针 guest，固定注册）、2..7 = 动态 guest
+/// （first-fit 分配/回收，上限 = guest 表容量 MAX_GUESTS=8）。
+///
+/// 返回字段表（a0=`Error`、a1=data；全部 op 失败时 data 无意义）：
+/// - list：Success + a1 = count（位 0..8）| 在位位图（位 8..16；
+///   bit i = ws id i 在位）。
+/// - status：Success + a1 = 状态（位 0..8，[`WS_STATE_RUNNING`]=0 运行 /
+///   [`WS_STATE_DEAD`]=1 已终止 / [`WS_STATE_DONE`]=2 已完成）|
+///   region_start（位 8..；guest 区域 HPA 起点——/bin/ws 的 per-guest
+///   region 证据行与地址复用证据的数据源）。
+/// - create：Success + a1 = 新 ws id（2..7）；HS 从区域分配器取空闲 2MiB
+///   区块 + 装载恒等映射探针镜像 + 注册进轮转集。
+/// - destroy：Success + a1 = 0（真实回收：区域/页表/guest 槽/ws id 全部
+///   释放可复用）。
+/// - restart：Success + a1 = 新 ws id（destroy-if-occupied + create；
+///   同区重建——first-fit 记录序保证回收后立即重建落同区域，见 hivebase
+///   workspace.rs；region 经 status 取得）。
+/// - 错误：InvalidArg = op 越界 / a2≠0 / id 越界（≥8）或不在位 / id 0 的
+///   destroy/restart；NoSpace = create/restart 无空闲区域/页表组/guest
+///   表槽/ws id（结构化拒绝，系统继续）。
+pub const SYSCALL_WORKSPACE: u32 = 12;
+
+/// workspace op：list（回复 guest 数 + 在位位图，字段表见 [`SYSCALL_WORKSPACE`]）。
+pub const WS_OP_LIST: u32 = 0;
+/// workspace op：status(id)（回复状态 + region_start）。
+pub const WS_OP_STATUS: u32 = 1;
+/// workspace op：create（空闲 HPA 区创建 guest + 探针镜像装载；回复新 ws id）。
+pub const WS_OP_CREATE: u32 = 2;
+/// workspace op：destroy(id)（真实回收；id 0 = kernel guest → InvalidArg）。
+pub const WS_OP_DESTROY: u32 = 3;
+/// workspace op：restart(id)（destroy-if-occupied + create 同区；回复新 ws id）。
+pub const WS_OP_RESTART: u32 = 4;
+
+// ---------------------------------------------------------------------------
+// Task W2 追加（op 5/6；0–11 syscall 编号与 12 的既有 op 0–4 语义/布局
+// 不可变）。调用方：/bin/ws 的 `switch` 子命令（op 5）与 service-shell
+// （op 6——提示符 [A]/[B] 身份查询）。
+// ---------------------------------------------------------------------------
+
+/// workspace op：switch(id)——控制台前台切换（W2，2026-08-16）：前台 guest
+/// 独占控制台输入（hivebase 的 getchar 转发只向前台 ws id 的 guest 内核
+/// 交付真实字符；后台 guest 的 getchar 一律 NoData(-1)。**输出不受限制**
+/// ——putchar 照常，仅输入路由）。a1 = 目标 ws id（必须在位；越界/不在位
+/// → InvalidArg）。成功：a0 = Success、a1 = 0（前台已切换）。
+pub const WS_OP_SWITCH: u32 = 5;
+/// workspace op：self()——自身 ws id + 是否前台查询（W2，2026-08-16；
+/// shell 提示符 [A]/[B] 的身份来源）。a1 忽略（转发 0）。
+/// 成功：a0 = Success、a1 = self_id（位 0..8）| (是否前台 1/0)<<8。
+/// 副作用（HS 侧，非契约字段）：非 0 ws id 的首次调用置「B workspace
+/// 静默 boot 完成」信号（VERIFY 的 SRST 收口相位以之收口 B）；
+/// ws 0 的调用在 NORMAL 下触发 B workspace 创建（boot 相位错开）。
+pub const WS_OP_SELF: u32 = 6;
+
+/// workspace guest 状态：Running（运行中/可轮转）。
+pub const WS_STATE_RUNNING: u32 = 0;
+/// workspace guest 状态：Dead（trap 终止——隔离负向路径）。
+pub const WS_STATE_DEAD: u32 = 1;
+/// workspace guest 状态：Done（正常收口）。
+pub const WS_STATE_DONE: u32 = 2;
+
 /// 死亡记录魔数（payload[0..4]，u32 LE）：与单字节命令编号空间正交
 /// （服务层据魔数判别死亡记录——payload[0] 会与命令编号撞车，判别必须
 /// 先于命令 match）。
@@ -154,6 +232,11 @@ pub enum Error {
     /// 可读（SBI legacy console_getchar 返回 -1 的映射）。非阻塞语义的
     /// 结构化表达，与「字符存在」的 Success 区分；禁止空结果吞没。
     NoData = 8,
+    /// 空闲资源耗尽（Task W1 追加）：workspace create/restart 无空闲
+    /// guest 区域/页表组/guest 表槽/ws id（HS 侧结构化拒绝的映射，
+    /// 系统继续运行）。与 NoFreeSlot（进程表）语义正交——本码覆盖
+    /// workspace（HS guest 表/区域分配器）空间耗尽。
+    NoSpace = 9,
 }
 
 /// IPC 消息：定长载荷 + sender/recver 标识（D31）。

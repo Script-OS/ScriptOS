@@ -23,7 +23,8 @@ use crate::context::{
     RAMDISK_SIZE, RAMDISK_START, SHARED_CACHE_SIZE, SHARED_CACHE_START,
 };
 use crate::mmu::{
-    build_identity_map, build_mmio_map, build_offset_map, build_ramdisk_map, build_shared_map,
+    build_bclone_map, build_bramdisk_map, build_identity_map, build_mmio_map, build_offset_map,
+    build_ramdisk_map, build_shared_map,
 };
 
 /// guest 表容量（句柄空间上限）。
@@ -212,11 +213,17 @@ pub fn create_kernel_fixture(
 /// - hgatp 把 GPA `KERNEL_GUEST_START..+region_size` 偏移映射到 `region_start..`
 ///   （offset = GUEST_OFFSET = 0x02000000）——复用同一套 sos-kernel/服务二进制
 ///   （QEMU loader 把同一批镜像装到本区对应偏移），内核代码零改动；
-/// - 共享包 cache 区（0x89000000..0x8A000000）恒等 R|X 映射（追加到同一中间表，
-///   不零化——cache 与内核区同属 root 索引 2）；
+/// - **W2（A1）**：共享包 cache 区映射改为 **B-clone 首块 + 余 7 块恒等**——
+///   GPA 0x89000000..0x89200000 → B-clone（R|X；探针的 word0 校验指向
+///   clone，内容一致——F2 判定等价迁移，见 PLAN Task W A1）+
+///   0x89200000..0x8A000000 恒等 R|X（追加到同一中间表，不零化）；
 /// - 探针镜像 memcpy 到 `probe_hpa`（B2 区域内），入口 GPA = probe_hpa - offset
 ///   （偏移映射生效——GPA 落在映射的 0x85000000..0x87000000 区间内）。
 /// 页表走池分配器；不做其他镜像 memcpy（同 kernel fixture 的 loader 装配语义）。
+/// **VERIFY 模式专用**（B2 = F2 探针，判定逐字回归）；NORMAL 的 B workspace
+/// 走 [`create_workspace_b_fixture`]（真实内核 boot）。探针无 B-ramdisk 映射
+/// （其越界读 GPA 0x8A000000 必须 G 阶段 fault → 仅 B2 终止——F2 隔离负向
+/// 判定逐字）。
 pub fn create_offset_fixture(
     name: &'static str,
     region_start: usize,
@@ -247,8 +254,14 @@ pub fn create_offset_fixture(
     unsafe {
         // 偏移映射：GPA 0x85000000..0x87000000 → HPA 0x87000000..0x89000000
         build_offset_map(root, mid, KERNEL_GUEST_START, region_start, region_size);
-        // 共享包 cache 区：恒等 R|X（只读，无写映射；追加不零化）
-        build_shared_map(root, mid, SHARED_CACHE_START, SHARED_CACHE_SIZE);
+        // W2（A1）：cache 首块 → B-clone（R|X）+ 余 7 块恒等 R|X（追加不零化）
+        build_bclone_map(root, mid);
+        build_shared_map(
+            root,
+            mid,
+            SHARED_CACHE_START + crate::context::B_CLONE_SIZE,
+            SHARED_CACHE_SIZE - crate::context::B_CLONE_SIZE,
+        );
         let image_len = image_end as usize - image_start as usize;
         let dst = probe_hpa as *mut u8;
         for i in 0..image_len {
@@ -286,8 +299,14 @@ pub fn create_offset_fixture(
     puthex(KERNEL_GUEST_START + region_size);
     putstr(" offset-mapped, offset ");
     puthex(GUEST_OFFSET);
-    putstr("), shared cache ");
+    putstr("), cache ");
     puthex(SHARED_CACHE_START);
+    putstr("..");
+    puthex(SHARED_CACHE_START + crate::context::B_CLONE_SIZE);
+    putstr(" -> B-clone ");
+    puthex(crate::context::B_CLONE_START);
+    putstr(" (R|X), cache ");
+    puthex(SHARED_CACHE_START + crate::context::B_CLONE_SIZE);
     putstr("..");
     puthex(SHARED_CACHE_START + SHARED_CACHE_SIZE);
     putstr(" identity R|X, probe @ HPA ");
@@ -297,6 +316,99 @@ pub fn create_offset_fixture(
     putstr(", image ");
     putdec(image_end as usize - image_start as usize);
     putstr(" bytes)\n");
+    Ok(handle)
+}
+
+/// W2：B workspace 内核 guest 创建路径（NORMAL 的 ws 1 / VERIFY SRST 收口
+/// 相位）——B 区第二完整 workspace 自驱启动的 guest 装配。
+///
+/// - 区域固定 = 0x87000000..0x89000000（分配器 init 预留 in-use，配额语义；
+///   同 create_offset_fixture 的固定区域路径）；
+/// - hgatp：偏移映射（GPA 0x85000000..0x87000000 → B 区）+ B-clone（cache
+///   首块 → 0x8E000000，R|X——模式字节 'N' 落位）+ cache 余 7 块恒等 R|X
+///   + **B-ramdisk**（GPA 0x8A000000..0x8C000000 → 0x8C000000，RW——B 的
+///   vfs/blk 数据面隔离）；
+/// - 入口 = GPA 0x85000000（内核镜像 QEMU loader 平铺装入 B 区 0x87000000
+///   起——objcopy 机制，见 run.sh）；**无 memcpy**（内核 + pm/mm/ip/store/
+///   assembler 装配域镜像均由 loader 装入）。
+/// - **无 virtio MMIO 映射**：net 在 B 非常驻（FS-1 裁决「NORMAL 不常驻
+///   net」；B 侧 demo net 非 W2 范围——如需网必先映射 MMIO，ceiling 见
+///   Coder Result Deferred）。
+pub fn create_workspace_b_fixture(name: &'static str) -> Result<usize, CreateError> {
+    let region_start = crate::context::B_GUEST_START;
+    let region_size = crate::context::B_GUEST_SIZE;
+    let (root, mid) = match alloc::pt_alloc() {
+        Ok(ok) => ok,
+        Err(_) => {
+            putstr("[hivebase] create B workspace guest '");
+            putstr(name);
+            putstr("' DENIED: page-table pool exhausted — system continues\n");
+            return Err(CreateError::NoPageTable);
+        }
+    };
+    let handle = match alloc_slot() {
+        Some(h) => h,
+        None => {
+            alloc::pt_free(root);
+            putstr("[hivebase] create B workspace guest '");
+            putstr(name);
+            putstr("' DENIED: guest table full — system continues\n");
+            return Err(CreateError::GuestTableFull);
+        }
+    };
+    unsafe {
+        // 偏移映射：GPA 0x85000000..0x87000000 → HPA 0x87000000..0x89000000
+        build_offset_map(root, mid, KERNEL_GUEST_START, region_start, region_size);
+        // W2（A1）：cache 首块 → B-clone（R|X）+ 余 7 块恒等 R|X（追加不零化）
+        build_bclone_map(root, mid);
+        build_shared_map(
+            root,
+            mid,
+            SHARED_CACHE_START + crate::context::B_CLONE_SIZE,
+            SHARED_CACHE_SIZE - crate::context::B_CLONE_SIZE,
+        );
+        // W2（A2）：B-ramdisk（恒等 VA、偏移 HPA，RW 无 X；追加不零化）
+        build_bramdisk_map(root, mid);
+        // SAFETY：handle 由 alloc_slot 返回（在界内、已置 in_use）。
+        let ctx = &mut (&mut *GUESTS.0.get())[handle].ctx;
+        *ctx = GuestContext::new();
+        ctx.handle = handle;
+        ctx.name_ptr = name.as_ptr();
+        ctx.name_len = name.len();
+        ctx.sepc = KERNEL_GUEST_START; // 内核入口 GPA（偏移映射下执行）
+        ctx.vsatp = 0; // Bare：G 阶段负责翻译；VS 级页表由内核自建（D29）
+        ctx.hgatp_root = root;
+        ctx.region_start = region_start;
+        ctx.region_size = region_size;
+        // 无镜像：内核/服务镜像由 QEMU loader 装配（image_start/len null/0）
+    }
+    putstr("[hivebase] create B workspace guest '");
+    putstr(name);
+    putstr("' (W2 kernel fixture, ");
+    putdec(region_size >> 20);
+    putstr(" MiB) -> handle ");
+    putdec(handle);
+    putstr(": region ");
+    puthex(region_start);
+    putstr("..");
+    puthex(region_start + region_size);
+    putstr(", hgatp root ");
+    puthex(root);
+    putstr(" (entry GPA ");
+    puthex(KERNEL_GUEST_START);
+    putstr(" offset-mapped, offset ");
+    puthex(GUEST_OFFSET);
+    putstr("), cache [0] -> B-clone ");
+    puthex(crate::context::B_CLONE_START);
+    putstr(" (R|X), cache [1..8] identity R|X, B-ramdisk ");
+    puthex(crate::context::B_RAMDISK_START);
+    putstr("..");
+    puthex(crate::context::B_RAMDISK_START + crate::context::B_RAMDISK_SIZE);
+    putstr(" (GPA ");
+    puthex(RAMDISK_START);
+    putstr("..");
+    puthex(RAMDISK_START + RAMDISK_SIZE);
+    putstr(" RW) — kernel image loaded by QEMU -device loader (no memcpy)\n");
     Ok(handle)
 }
 

@@ -1,0 +1,576 @@
+//! Task W1：workspace id 空间 + 动态 guest 操作（list/status/create/destroy/
+//! restart；syscall 12 → 内核 VS ecall a7=0x57533132 转发 HS 的分发面）。
+//!
+//! **ws id 空间**（用户可见；与 guest 表句柄分离）：
+//! - ws 0 = kernel guest A（固定注册，scenario 建 kernel fixture 后注册）；
+//! - ws 1 = B2（F2 偏移映射探针 guest，固定注册）；
+//! - ws 2..7 = 动态 guest（first-fit 分配/回收；上限 = MAX_GUESTS=8）。
+//! 句柄（guest 表槽下标）经本表映射；**轮转循环以本表为动态 guest 集**
+//! （kernel + B2 + 动态——F2 的固定次序 A↔B2 扩为动态集，见 lib.rs
+//! `run_rotation`）。
+//!
+//! 生命周期语义（D28 职责在 HiveBase，内核只转发）：
+//! - create = 区域分配器（0x84000000..0x8FE00000，B2 的分配器）取空闲
+//!   2MiB 区块 + 页表池组 + guest 槽 + 恒等映射 + **共享 cache 区 R|X
+//!   追加映射（与 B2 同款的 G 阶段装配面；探针本身不再读模式字节——
+//!   W2-FIX 起恒 spin，见 guest_w.S 头注释）** + memcpy ws 探针
+//!   （guest_w.S，恒等映射 PC-relative，entry = region_start）+
+//!   注册进 ws 表（轮转集）——复用 B2 的 lifecycle::create 原语，
+//!   零新分配路径；
+//! - destroy = **真实回收**（区域归还分配器、页表组归还池、槽释放、
+//!   ws id 释放）——first-fit 记录序保证「destroy 后立即 create 落同
+//!   HPA」（行级核算见下），地址复用证据；
+//! - restart = destroy-if-occupied + create（同区重建——destroy 释放的
+//!   记录序在数组前部、后续 create 的 first-fit 命中同一记录；回复新
+//!   ws id（first-fit = 原 id））。
+//!
+//! **W2-FIX（2026-08-17，用户实测缺陷修复）**：
+//! - 探针恒 spin（guest_w.S 模式门控自杀移除）——`ws create` 后 guest
+//!   保持 Running（status 可见）；switch 目标校验负责拒绝「把非交互
+//!   探针设为前台」（前台死 guest = 交互冻结的根因）。
+//! - **交互标志**：per-ws-id 静态位（INTERACTIVE）——内核装配域 guest
+//!   （ws 0 kernel A、NORMAL ws 1 = B workspace 内核、VERIFY ws 2 =
+//!   SRST 收口相位的 WB 内核）在注册处显式 mark；动态探针（ws 2..7）
+//!   与 F2 探针（VERIFY ws 1）不 mark = 非交互。release() 清除——防止
+//!   destroy 内核 guest 后同 ws id 复用的探针继承交互位。
+//! - **ws_switch 三重校验**：(a) 在册、(b) Running、(c) 交互——任一
+//!   不满足 → InvalidArg + HS 结构化诊断行 + **前台不变**。
+//! - **self 诊断行与 B 创建的一次性门控**：NORMAL 下 shell 的空闲段
+//!   周期性重查 op 6（前台跳变检测，service_shell.rs）——诊断行
+//!   per-ws-id 首次打印后静默（既有判定锚点全锚定首次调用）；A 的
+//!   B workspace 创建只由 A 的**首次** op 6 触发（无门控时 `ws destroy
+//!   1` 后 B 会被周期性查询静默复活）。
+//!
+//! **first-fit 记录序行级核算**（alloc.rs init 布局；W2 更新）：
+//! 记录 0 = 0x84000000..0x85000000（B2 的 C/D 区，D 未销毁 → in-use）、
+//! 记录 7 = 0x8E200000..0x8FE00000（30MiB 自由——W2 的 B-ramdisk
+//! （0x8C000000..0x8E000000）与 B-clone（0x8E000000..0x8E200000）in-use
+//! 预留把自由区起点自 W1 时代的 0x8C000000 迁至 0x8E200000）——ws create
+//! 2MiB 命中记录 7（start 0x8E200000），余量 28MiB 拆入新记录槽（数组
+//! 后部）；destroy 释放记录 7 → 下次 create 的 first-fit 从数组头部扫描
+//! 先命中记录 7 → 同 HPA 0x8E200000（地址复用机制不变，地址值迁移——
+//! run.sh/PLAN 判定锚点同步迁移）。restart 的同区重建依赖同一事实
+//! （destroy 与 create 之间无其它分配者——单 hart trap 上下文顺序执行）。
+//!
+//! destroy 语义扩展（对 B2 的 lifecycle::destroy）：ws destroy 允许
+//! Running guest——先把状态置 Dead（= 终止 + 回收）。安全依据：ws ops
+//! 只在**活动 guest**（当前 trap 中的 guest）的执行流内被处理，目标 guest
+//! 必非活动 guest；活动 guest 不可销毁由 id 0 拒绝 + 纵深防御指针比较
+//! 双重覆盖。轮转集内 Dead guest 天然跳过（state != Running）。
+//!
+//! 并发说明：全部操作在 HS trap 上下文执行（单 hart 顺序模型），与
+//! lifecycle/alloc 相同的 UnsafeCell 承载 + `unsafe impl Sync` 论证。
+
+use core::cell::UnsafeCell;
+
+use crate::console::{putdec, puthex, putstr};
+use crate::context::{GuestState, CURRENT_GUEST};
+
+// 探针镜像（context.rs global_asm 嵌入的独立 section；create 时 memcpy）。
+extern "C" {
+    static guest_w_start: u8;
+    static guest_w_end: u8;
+}
+
+/// ws id 空间容量（= guest 表容量 MAX_GUESTS=8；ws 0/1 固定占用）。
+pub const WS_MAX: usize = crate::lifecycle::MAX_GUESTS;
+
+/// 动态 guest 区域大小（2MiB = 区域分配粒度；探针 < 1KiB）。
+pub const WS_REGION_SIZE: usize = 2 * 1024 * 1024;
+
+/// shared::Error 数值（hivebase 无 shared 依赖——契约面见 crates/shared/
+/// src/lib.rs 的 `Error` 枚举，两处数值必须一致；只追加新码）。
+const ERR_SUCCESS: usize = 0; // Error::Success
+const ERR_INVALID_ARG: usize = 4; // Error::InvalidArg
+const ERR_NOSPACE: usize = 9; // Error::NoSpace（Task W1 追加）
+
+/// workspace op 编号（shared WS_OP_* 同值；两处必须一致）。
+const WS_OP_LIST: usize = 0;
+const WS_OP_STATUS: usize = 1;
+const WS_OP_CREATE: usize = 2;
+const WS_OP_DESTROY: usize = 3;
+const WS_OP_RESTART: usize = 4;
+/// W2：控制台前台切换（`ws switch <n>`——前台 guest 独占控制台输入）。
+const WS_OP_SWITCH: usize = 5;
+/// W2：自身 ws id + 是否前台查询（shell 提示符 [A]/[B] 的身份来源；B
+/// workspace 的首次调用 = B 静默 boot 完成的信号，VERIFY SRST 收口相位用）。
+const WS_OP_SELF: usize = 6;
+
+/// W2：控制台前台 ws id（默认 0 = kernel guest A）。getchar 转发只向前台
+/// guest 的内核交付真实字符；后台 guest 的 getchar 一律 NoData（-1）。
+/// 输出（putchar）不受前台限制——仅输入路由。
+static FOREGROUND: Foreground = Foreground(UnsafeCell::new(0));
+
+/// B workspace 静默 boot 完成信号（B 的 shell 首次 op 6 identity 查询置位；
+/// VERIFY 的 SRST 收口相位以之为「B 已 boot」的确定性信号——比固定轮转
+/// 计数更稳、可证伪）。NORMAL 下同样置位（无消费方，无害）。
+static B_READY: BReady = BReady(UnsafeCell::new(false));
+
+/// 动态 guest 诊断名池（ws id 2..7 → 下标 id-2）。
+const WS_NAMES: [&str; 6] = ["W2", "W3", "W4", "W5", "W6", "W7"];
+
+/// 未用哨兵（usize::MAX；句柄空间 0..8 永不取此值）。
+const WS_FREE: usize = usize::MAX;
+
+#[derive(Clone, Copy)]
+struct WsSlot {
+    /// guest 表句柄（WS_FREE = 未用）。
+    handle: usize,
+}
+
+/// 单 hart 固件全局（与 lifecycle/alloc 相同并发论证：非 pub、单 hart
+/// 顺序执行、无中断路由；UnsafeCell 仅承载内部可变性）。
+struct WsTable(UnsafeCell<[WsSlot; WS_MAX]>);
+/// SAFETY：`WsTable` 非 pub（仅本 crate）；本 crate 运行于单 hart 顺序
+/// 执行模型，所有访问点（unsafe 块）都在同一执行流内顺序发生。
+unsafe impl Sync for WsTable {}
+
+static WS: WsTable = WsTable(UnsafeCell::new([WsSlot { handle: WS_FREE }; WS_MAX]));
+
+/// W2-FIX：per-ws-id 交互标志（内核装配域 guest = 交互、动态探针 =
+/// 非交互）。ws_switch 三重校验第 (c) 项；release() 清除。
+struct Interactive(UnsafeCell<[bool; WS_MAX]>);
+/// SAFETY：同 WsTable（非 pub、单 hart 顺序执行）。
+unsafe impl Sync for Interactive {}
+
+static INTERACTIVE: Interactive = Interactive(UnsafeCell::new([false; WS_MAX]));
+
+/// W2-FIX：per-ws-id 的 self 诊断行一次性门控（NORMAL 下 shell 空闲段
+/// 周期性 op 6 重查——逐次打印 = 日志洪水；既有判定锚点全锚定首次调用）。
+struct SelfPrinted(UnsafeCell<[bool; WS_MAX]>);
+/// SAFETY：同 WsTable（非 pub、单 hart 顺序执行）。
+unsafe impl Sync for SelfPrinted {}
+
+static SELF_PRINTED: SelfPrinted = SelfPrinted(UnsafeCell::new([false; WS_MAX]));
+
+/// 标记 ws id 为交互式（内核装配域 guest 的注册点调用：ws 0 = kernel A、
+/// NORMAL ws 1 = B workspace 内核、VERIFY ws 2 = SRST 收口相位的 WB）。
+pub fn mark_interactive(ws_id: usize) {
+    if ws_id >= WS_MAX {
+        return;
+    }
+    // SAFETY：单 hart 顺序执行。
+    unsafe { (&mut *INTERACTIVE.0.get())[ws_id] = true }
+}
+
+/// 交互式判定（ws_switch 三重校验第 (c) 项）。
+fn is_interactive(ws_id: usize) -> bool {
+    if ws_id >= WS_MAX {
+        return false;
+    }
+    // SAFETY：单 hart 顺序执行。
+    unsafe { (&*INTERACTIVE.0.get())[ws_id] }
+}
+
+/// self 诊断行是否已为该 ws id 打印过（一次性门控）。
+fn self_printed(ws_id: usize) -> bool {
+    if ws_id >= WS_MAX {
+        return true;
+    }
+    // SAFETY：单 hart 顺序执行。
+    unsafe { (&*SELF_PRINTED.0.get())[ws_id] }
+}
+
+fn mark_self_printed(ws_id: usize) {
+    if ws_id >= WS_MAX {
+        return;
+    }
+    // SAFETY：单 hart 顺序执行。
+    unsafe { (&mut *SELF_PRINTED.0.get())[ws_id] = true }
+}
+
+/// W2：前台 ws id 承载（默认 0）。单 hart 顺序执行（同 WsTable 论证）。
+struct Foreground(UnsafeCell<usize>);
+/// SAFETY：同 WsTable（非 pub、单 hart 顺序执行）。
+unsafe impl Sync for Foreground {}
+
+/// W2：B workspace boot 完成信号（同 WsTable 论证）。
+struct BReady(UnsafeCell<bool>);
+/// SAFETY：同 WsTable（非 pub、单 hart 顺序执行）。
+unsafe impl Sync for BReady {}
+
+/// 当前前台 ws id（getchar 路由判定源）。
+pub fn foreground() -> usize {
+    // SAFETY：单 hart 顺序执行。
+    unsafe { *FOREGROUND.0.get() }
+}
+
+fn set_foreground(id: usize) {
+    // SAFETY：单 hart 顺序执行。
+    unsafe { *FOREGROUND.0.get() = id }
+}
+
+/// B workspace 静默 boot 完成？
+pub fn b_ready() -> bool {
+    // SAFETY：单 hart 顺序执行。
+    unsafe { *B_READY.0.get() }
+}
+
+/// 置位 B 静默 boot 完成信号（B 的 shell 首次 op 6 时调用）。
+fn mark_b_ready() {
+    // SAFETY：单 hart 顺序执行。
+    unsafe { *B_READY.0.get() = true }
+}
+
+/// 当前活动 guest 的 ws id（按 ctx 指针与 CURRENT_GUEST 比对——trap 上下文
+/// 的当前 guest 即 syscall 12 的发出者）。不在 ws 表 → None（防御）。
+pub fn current_ws_id() -> Option<usize> {
+    for id in 0..WS_MAX {
+        if let Some(h) = handle_of(id) {
+            // SAFETY：单 hart trap 上下文顺序执行；仅指针比对，无跨界借用。
+            unsafe {
+                if let Some(c) = crate::lifecycle::ctx_mut(h) {
+                    if (c as *mut crate::context::GuestContext as usize)
+                        == crate::context::CURRENT_GUEST
+                    {
+                        return Some(id);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// 固定注册（scenario：kernel guest = ws 0、B2 = ws 1）。
+pub fn register(ws_id: usize, handle: usize) {
+    // SAFETY：单 hart 顺序执行（模块头注释）。
+    unsafe {
+        (&mut *WS.0.get())[ws_id].handle = handle;
+    }
+}
+
+/// 轮转循环的 guest 集快照：ws id → 句柄（WS_FREE = 未用）。
+/// 返回 Copy 数组（单 hart 顺序模型下无并发读风险）。
+pub fn snapshot() -> [usize; WS_MAX] {
+    // SAFETY：单 hart 顺序执行。
+    unsafe {
+        let mut out = [WS_FREE; WS_MAX];
+        for (i, s) in (&*WS.0.get()).iter().enumerate() {
+            out[i] = s.handle;
+        }
+        out
+    }
+}
+
+fn handle_of(ws_id: usize) -> Option<usize> {
+    if ws_id >= WS_MAX {
+        return None;
+    }
+    // SAFETY：单 hart 顺序执行。
+    unsafe {
+        let h = (&*WS.0.get())[ws_id].handle;
+        if h == WS_FREE {
+            None
+        } else {
+            Some(h)
+        }
+    }
+}
+
+/// 释放 ws id（destroy 路径）。W2-FIX：交互标志一并清除——destroy 内核
+/// guest 后同 ws id 可能被 first-fit 复用于动态探针，交互位不得残留。
+fn release(ws_id: usize) {
+    // SAFETY：单 hart 顺序执行。
+    unsafe {
+        (&mut *WS.0.get())[ws_id].handle = WS_FREE;
+        (&mut *INTERACTIVE.0.get())[ws_id] = false;
+    }
+}
+
+/// workspace op 分发（trap.rs ecall 0x57533132 条目调用；单 hart trap 上下文）。
+/// 返回 (err, data)——字段表见 shared/ SYSCALL_WORKSPACE 契约。
+pub fn ws_dispatch(op: usize, id: usize, reserved: usize) -> (usize, usize) {
+    if reserved != 0 {
+        // 内核侧已校验 reserved=0；本检查为 HS 纵深防御。
+        return (ERR_INVALID_ARG, 0);
+    }
+    match op {
+        WS_OP_LIST => ws_list(),
+        WS_OP_STATUS => ws_status(id),
+        WS_OP_CREATE => ws_create(),
+        WS_OP_DESTROY => ws_destroy(id),
+        WS_OP_RESTART => ws_restart(id),
+        WS_OP_SWITCH => ws_switch(id),
+        WS_OP_SELF => ws_self(),
+        _ => (ERR_INVALID_ARG, 0),
+    }
+}
+
+/// switch(id)：控制台前台切换（W2）——前台 guest 独占 getchar 真实字符，
+/// 后台一律 NoData。**W2-FIX 三重校验**（用户实测缺陷 1/2：switch 到死
+/// guest/探针 = 前台死 guest → getchar 路由无处可去 → 交互冻结）：
+/// 目标必须 (a) 在册、(b) Running、(c) 交互式——任一不满足 → InvalidArg
+/// + HS 结构化诊断行 + **前台不变**（原语义「Dead/Done 也允许」废除：
+/// 切换权归用户但死 guest 无输入语义，只会制造冻结）。HS 侧证据行原子
+/// （putstr 在单 trap 执行流内完成，轮转只在 trap 边界发生——run.sh
+/// 判定锚点纪律）。
+fn ws_switch(id: usize) -> (usize, usize) {
+    let handle = match handle_of(id) {
+        Some(h) => h,
+        None => {
+            putstr("[hivebase] ws op: switch id ");
+            putdec(id);
+            putstr(" DENIED: out of range / not occupied (InvalidArg)\n");
+            return (ERR_INVALID_ARG, 0);
+        }
+    };
+    let ctx = crate::lifecycle::ctx(handle).expect("ws ctx must exist");
+    if ctx.state != crate::context::GuestState::Running {
+        putstr("[hivebase] ws op: switch id ");
+        putdec(id);
+        putstr(" DENIED: guest not running (state = ");
+        putdec(ctx.state as usize);
+        putstr(") (InvalidArg)\n");
+        return (ERR_INVALID_ARG, 0);
+    }
+    if !is_interactive(id) {
+        putstr("[hivebase] ws op: switch id ");
+        putdec(id);
+        putstr(" DENIED: guest not interactive (dynamic probe) (InvalidArg)\n");
+        return (ERR_INVALID_ARG, 0);
+    }
+    set_foreground(id);
+    putstr("[hivebase] ws op: switch -> foreground ws id ");
+    putdec(id);
+    putstr(" (guest '");
+    putstr(ctx.name_str());
+    putstr("')\n");
+    (ERR_SUCCESS, 0)
+}
+
+/// self()：自身 ws id + 是否前台（W2）——a1 = id | (前台?1:0)<<8。当前
+/// guest 不在 ws 表 → InvalidArg（防御；syscall 12 只来自 ws 注册 guest）。
+/// 副作用：非 0 ws id 的调用置 B_READY（B 静默 boot 完成信号）；ws 0 的
+/// **首次**调用在 NORMAL 下触发 B workspace 创建（A boot 完成 → B 相位
+/// 错开启动，避免双栈 boot 日志互切污染 A 判定——见 lib.rs W2 注释）。
+/// **W2-FIX 门控**：诊断行 per-ws-id 首次打印后静默（NORMAL 下 shell
+/// 空闲段周期重查 op 6 做前台跳变检测——逐次打印 = 日志洪水；既有判定
+/// 锚点全锚定首次调用）；B 创建只在 A 的首次 op 6 触发（无门控时周期
+/// 重查会在 `ws destroy 1` 后静默复活 B）。VERIFY 路径零变化（mode_normal
+/// = false 恒不创建；WB 的 shell op 6 首行打印、后续静默）。
+fn ws_self() -> (usize, usize) {
+    let self_id = match current_ws_id() {
+        Some(i) => i,
+        None => {
+            putstr("[hivebase] ws op: self DENIED: current guest not in ws table (InvalidArg)\n");
+            return (ERR_INVALID_ARG, 0);
+        }
+    };
+    let fg = if foreground() == self_id { 1 } else { 0 };
+    let first = !self_printed(self_id);
+    if first {
+        putstr("[hivebase] ws op: self -> ws id ");
+        putdec(self_id);
+        putstr(" (foreground ");
+        putdec(fg);
+        putstr(")\n");
+        mark_self_printed(self_id);
+    }
+    if self_id != 0 {
+        // B workspace 的 shell 已 GO——静默 boot 完成（VERIFY SRST 收口
+        // 相位的确定性信号；NORMAL 下无害）。周期重查重复置位为幂等。
+        mark_b_ready();
+    } else if crate::mode_normal() && first && handle_of(1).is_none() {
+        // NORMAL：A boot 完成（A 的 shell **首次**身份查询）→ 创建 B
+        // workspace。相位错开理由：B 与 A 并发 boot 会互切对方 boot 证据行
+        // （[sos-kernel]/[sos-services] 同前缀不可区分），A 的 boot 相位
+        // 判定（N1 三行断言/NET 死亡计数等）被切碎污染——A 先完整 boot，
+        // B 随后 boot（彼时 A 静默空转），双方证据行均完整。
+        match crate::lifecycle::create_workspace_b_fixture("B2") {
+            Ok(h) => {
+                register(1, h);
+                mark_interactive(1);
+                putstr("[hivebase] W2: A workspace boot complete (shell identity op 6) — B workspace created: ws id 1 (guest 'B2', handle ");
+                putdec(h);
+                putstr("), entry GPA 0x85000000 offset-mapped -> HPA 0x87000000, B-clone + shared cache + B-ramdisk (quiet NORMAL boot follows)\n");
+            }
+            Err(_) => {
+                // create 内部已打印结构化诊断；B 缺席 = 后续 switch 1 会
+                // InvalidArg（结构化可见，不静默）。
+                putstr("[hivebase] W2: B workspace create FAILED (see diagnostic above) — ws 1 remains unoccupied\n");
+            }
+        }
+    }
+    (ERR_SUCCESS, self_id | (fg << 8))
+}
+
+/// list：a1 = count | (bitmap << 8)（bit i = ws id i 在位）。
+/// 附带 HS 侧证据行（架构师 review 2026-08-16：run.sh NORMAL 判定计数
+/// 锚点必须是 HS 侧行——HS putstr 在单次 trap 执行流内完成、轮转只在
+/// trap 边界发生，HS 行原子不可切分；app（VU）侧 putstr 可被轮转在任意
+/// 字节切分，计数锚点会被切碎误报）。
+fn ws_list() -> (usize, usize) {
+    let mut count = 0usize;
+    let mut bitmap = 0usize;
+    for id in 0..WS_MAX {
+        if handle_of(id).is_some() {
+            count += 1;
+            bitmap |= 1 << id;
+        }
+    }
+    putstr("[hivebase] ws op: list -> ");
+    putdec(count);
+    putstr(" guests, bitmap ");
+    puthex(bitmap);
+    putstr("\n");
+    (ERR_SUCCESS, count | (bitmap << 8))
+}
+
+/// status(id)：a1 = state | (region_start << 8)（state = GuestState 同值
+/// Running=0/Dead=1/Done=2）。id 越界/不在位 → InvalidArg。
+fn ws_status(id: usize) -> (usize, usize) {
+    let handle = match handle_of(id) {
+        Some(h) => h,
+        None => {
+            putstr("[hivebase] ws op: status id ");
+            putdec(id);
+            putstr(" DENIED: out of range / not occupied (InvalidArg)\n");
+            return (ERR_INVALID_ARG, 0);
+        }
+    };
+    let ctx = match crate::lifecycle::ctx(handle) {
+        Some(c) => c,
+        None => return (ERR_INVALID_ARG, 0),
+    };
+    let state = ctx.state as usize;
+    (ERR_SUCCESS, state | (ctx.region_start << 8))
+}
+
+/// create：区域分配器取 2MiB 区块 + 页表组 + guest 槽 → 恒等映射 + 探针
+/// memcpy → ws 表注册（轮转集接入）。回复新 ws id。任一资源耗尽 →
+/// NoSpace 结构化拒绝。
+fn ws_create() -> (usize, usize) {
+    // 第一个空闲 ws id（first-fit；0/1 已固定注册）。
+    let ws_id = match (0..WS_MAX).find(|&i| handle_of(i).is_none()) {
+        Some(i) => i,
+        None => {
+            putstr("[hivebase] ws op: create DENIED: ws id space exhausted (NoSpace)\n");
+            return (ERR_NOSPACE, 0);
+        }
+    };
+    if ws_id < 2 {
+        // 不可达防御：ws 0/1 在 run_rotation 前恒已固定注册（syscall 12
+        // 本身来自 kernel guest 的运行期——注册必已发生）。
+        putstr("[hivebase] ws op: create DENIED: fixed ws ids 0/1 not registered (NoSpace)\n");
+        return (ERR_NOSPACE, 0);
+    }
+    let name = WS_NAMES[ws_id - 2];
+    let handle = match crate::lifecycle::create(
+        name,
+        WS_REGION_SIZE,
+        &raw const guest_w_start,
+        &raw const guest_w_end,
+    ) {
+        Ok(h) => h,
+        Err(_) => {
+            // lifecycle::create 内部已打印结构化诊断（区域/页表/表满）。
+            return (ERR_NOSPACE, 0);
+        }
+    };
+    // 追加共享包 cache 区 R|X 映射（B2 同款 G 阶段装配面；探针本身不再
+    // 读模式字节——W2-FIX 起恒 spin，见 guest_w.S 头注释；映射保留为
+    // 动态 guest 与 B2 一致的标准 G 阶段形态）。cache 区（0x89000000）与
+    // ws 区域（0x8E200000，W2 起——B-ramdisk/B-clone 预留前移）同属
+    // root 索引 2、共用同一中间表——追加不零化（build_identity_map 已
+    // 零化并建好区域条目）。
+    let ctx0 = crate::lifecycle::ctx(handle).expect("ws guest ctx must exist");
+    let mid = ctx0.hgatp_root + crate::alloc::PT_GROUP_MID_OFF;
+    unsafe {
+        crate::mmu::build_shared_map(
+            ctx0.hgatp_root,
+            mid,
+            crate::context::SHARED_CACHE_START,
+            crate::context::SHARED_CACHE_SIZE,
+        );
+    }
+    register(ws_id, handle);
+    let ctx = crate::lifecycle::ctx(handle).expect("ws guest ctx must exist");
+    putstr("[hivebase] ws op: create -> ws id ");
+    putdec(ws_id);
+    putstr(" (guest '");
+    putstr(name);
+    putstr("', handle ");
+    putdec(handle);
+    putstr("), region ");
+    puthex(ctx.region_start);
+    putstr("..");
+    puthex(ctx.region_start + ctx.region_size);
+    putstr(" (2 MiB, identity probe loaded, joined rotation)\n");
+    (ERR_SUCCESS, ws_id)
+}
+
+/// destroy(id)：真实回收（区域/页表组/槽/ws id）。id 0 = kernel guest →
+/// InvalidArg；越界/不在位 → InvalidArg。Running guest 先置 Dead（终止 +
+/// 回收——目标 guest 必非活动 guest，见模块头论证）。
+fn ws_destroy(id: usize) -> (usize, usize) {
+    match ws_destroy_impl(id) {
+        Ok(()) => {
+            putstr("[hivebase] ws op: destroy -> ws id ");
+            putdec(id);
+            putstr(" reclaimed (region freed, reusable)\n");
+            (ERR_SUCCESS, 0)
+        }
+        Err(e) => (e, 0),
+    }
+}
+
+/// destroy 无日志实现（restart 复用；失败时不打印——由调用方打印）。
+fn ws_destroy_impl(id: usize) -> Result<(), usize> {
+    if id == 0 {
+        putstr("[hivebase] ws op: destroy id 0 DENIED: kernel guest is not destroyable (InvalidArg)\n");
+        return Err(ERR_INVALID_ARG);
+    }
+    let handle = handle_of(id).ok_or(ERR_INVALID_ARG)?;
+    // SAFETY：单 hart trap 上下文顺序执行；handle 在界内且占用。
+    unsafe {
+        let ctx = crate::lifecycle::ctx_mut(handle).ok_or(ERR_INVALID_ARG)?;
+        // 纵深防御：活动 guest（当前 trap 中的 guest）不可销毁——ws ops
+        // 只从活动 guest A 发出且 id 0 已拒，本检查理论不可达，保留为
+        // 边界守卫。
+        if (ctx as *mut crate::context::GuestContext as usize) == CURRENT_GUEST {
+            putstr("[hivebase] ws op: destroy DENIED: active guest (InvalidArg)\n");
+            return Err(ERR_INVALID_ARG);
+        }
+        if ctx.state == GuestState::Running {
+            // ws destroy = 终止 + 回收（B2 的 Running 拒绝守卫针对活动
+            // guest 的抢占语义；ws 语义下目标 guest 已静止）。
+            ctx.state = GuestState::Dead;
+        }
+    }
+    crate::lifecycle::destroy(handle).map_err(|_| ERR_INVALID_ARG)?;
+    release(id);
+    Ok(())
+}
+
+/// restart(id)：destroy-if-occupied + create（同区重建——first-fit 记录序
+/// 保证，见模块头行级核算）。回复新 ws id（first-fit = 原 id）。id 0 →
+/// InvalidArg；创建资源耗尽 → NoSpace。
+fn ws_restart(id: usize) -> (usize, usize) {
+    if id == 0 {
+        putstr("[hivebase] ws op: restart id 0 DENIED: kernel guest is not restartable (InvalidArg)\n");
+        return (ERR_INVALID_ARG, 0);
+    }
+    if id >= WS_MAX {
+        putstr("[hivebase] ws op: restart id ");
+        putdec(id);
+        putstr(" DENIED: out of range (InvalidArg)\n");
+        return (ERR_INVALID_ARG, 0);
+    }
+    if handle_of(id).is_some() {
+        if let Err(e) = ws_destroy_impl(id) {
+            return (e, 0);
+        }
+    }
+    let (err, new_id) = ws_create();
+    if err == ERR_SUCCESS {
+        let ctx = crate::lifecycle::ctx(handle_of(new_id).expect("ws ctx"))
+            .expect("ws guest ctx must exist");
+        putstr("[hivebase] ws op: restart -> ws id ");
+        putdec(new_id);
+        putstr(" recreated (destroy + create), region ");
+        puthex(ctx.region_start);
+        putstr("\n");
+    }
+    (err, new_id)
+}

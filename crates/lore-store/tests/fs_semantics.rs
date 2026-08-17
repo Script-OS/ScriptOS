@@ -1,0 +1,288 @@
+//! FsBackend 语义验证（Task FS-1，Tier 2，host，真实公共入口）：
+//!
+//! 1. `fs_edits_walk_and_read`——树编辑/遍历/检出：mkdir/write → ls 层级
+//!    正确、read 逐字节等于写入、stat 类型正确；
+//! 2. `fs_commits_are_content_addressed_and_deduplicated`——提交形态与 CoW
+//!    证据：每次编辑产生新修订（父链保留、历史可遍历）；同内容重写零新增
+//!    内容对象（块级去重 stats 证据）；树重提交只新增变化对象；
+//! 3. `fs_snapshot_branch_isolation_and_rollback`——快照/回滚：snapshot 后
+//!    写入落新分支；rollback 回旧分支 → 新文件消失、旧文件逐字节复原；
+//!    分支树互相隔离；
+//! 4. `fs_bootstrap_skips_blob_commits`——bootstrap：树提交与 blob 提交
+//!    交错（模拟装配图/包内容共存于 main）时定位最新树提交恢复 FS 根；
+//! 5. `fs_errors_are_structured`——负向：ENOENT/ENOTDIR/EISDIR/EEXIST/
+//!    EINVAL 路径/EOSPC（收紧上限验证），全部结构化返回、无 panic；
+//! 6. `fs_tree_serialization_is_canonical`——canonical 编码：同条目集
+//!    （不同编辑顺序到达）→ 同序列化字节 → 同树提交地址（内容寻址）。
+
+use lore_store::fs::{EntryKind, FsError};
+use lore_store::{FsBackend, FsStore, MemBackend, Repo};
+
+/// 构造 FsBackend<Repo<MemBackend>>（真实 E2a 语义 + 去重统计）。
+fn new_fs() -> FsBackend<Repo<MemBackend>> {
+    FsBackend::new(Repo::new(MemBackend::new()))
+}
+
+#[test]
+fn fs_edits_walk_and_read() {
+    let mut fs = new_fs();
+    fs.bootstrap().expect("bootstrap empty repo");
+
+    fs.mkdir("/a").expect("mkdir /a");
+    fs.mkdir("/a/sub").expect("mkdir /a/sub");
+    fs.write("/a/f1", b"content-one\n").expect("write /a/f1");
+    fs.write("/a/sub/f2", b"content-two\n").expect("write /a/sub/f2");
+    fs.write("/top", b"top-level\n").expect("write /top");
+
+    // ls 层级：根 = a + top；/a = f1 + sub；/a/sub = f2。
+    let root = fs.ls("/").expect("ls /");
+    assert_eq!(
+        root,
+        vec![
+            (String::from("a"), EntryKind::Dir),
+            (String::from("top"), EntryKind::File),
+        ]
+    );
+    let a = fs.ls("/a").expect("ls /a");
+    assert_eq!(
+        a,
+        vec![
+            (String::from("f1"), EntryKind::File),
+            (String::from("sub"), EntryKind::Dir),
+        ]
+    );
+    let sub = fs.ls("/a/sub").expect("ls /a/sub");
+    assert_eq!(sub, vec![(String::from("f2"), EntryKind::File)]);
+
+    // read 逐字节；stat 类型。
+    assert_eq!(fs.read("/a/f1").expect("read f1"), b"content-one\n");
+    assert_eq!(fs.read("/a/sub/f2").expect("read f2"), b"content-two\n");
+    assert_eq!(fs.stat("/a").expect("stat /a").0, EntryKind::Dir);
+    assert_eq!(fs.stat("/top").expect("stat /top").0, EntryKind::File);
+
+    // 覆盖写：同路径新版本，read 返回新内容。
+    fs.write("/a/f1", b"content-one-v2\n").expect("overwrite");
+    assert_eq!(fs.read("/a/f1").expect("read v2"), b"content-one-v2\n");
+    let root = fs.ls("/").expect("ls / after overwrite");
+    assert_eq!(root.len(), 2, "overwrite does not duplicate entries");
+
+    // rm：条目消失。
+    fs.rm("/top").expect("rm /top");
+    assert_eq!(fs.ls("/").expect("ls after rm").len(), 1);
+}
+
+#[test]
+fn fs_commits_are_content_addressed_and_deduplicated() {
+    let mut fs = new_fs();
+    fs.bootstrap().expect("bootstrap");
+
+    fs.mkdir("/d").expect("mkdir");
+    let stats0 = repo_stats(&fs);
+    fs.write("/d/f1", b"payload-alpha\n").expect("write f1");
+    let stats1 = repo_stats(&fs);
+    // 一次 write 新增对象 = 内容（1 块 + manifest）+ 树（1 块 + manifest）+ 2 commit ≤ 6。
+    let grew = stats1.objects - stats0.objects;
+    assert!(grew >= 4 && grew <= 6, "write grows {grew} objects (content+tree+commits)");
+
+    // 父链保留：历史可从 tip 遍历到根（≥ mkdir + write 两个树提交）。
+    let revisions = fs.store().branch_revisions("main").expect("history");
+    assert!(revisions.len() >= 2, "chain has all tree commits");
+
+    // 同内容写到新路径：底层内容对象（chunk + manifest）全部去重。
+    let dedup1 = repo_stats(&fs).put_deduplicated;
+    fs.write("/d/f1-copy", b"payload-alpha\n").expect("write copy");
+    let stats2 = repo_stats(&fs);
+    // 新增 = 内容 commit + 树（单块 + manifest）+ 树 commit = 4；
+    // dedup 计数 +2 = 内容 chunk + manifest（底层对象零新增）。
+    assert_eq!(
+        stats2.put_deduplicated - dedup1, 2,
+        "same content re-write dedups underlying chunk+manifest"
+    );
+    assert!(
+        stats2.objects - stats1.objects <= 4,
+        "copy write adds handle+tree commits only (grew {})",
+        stats2.objects - stats1.objects
+    );
+    assert_eq!(
+        fs.read("/d/f1-copy").expect("read copy"),
+        fs.read("/d/f1").expect("read f1"),
+        "same content → byte-identical reads"
+    );
+
+    // 同内容重写同路径：底层对象仍全部去重（句柄/树提交如实新增——提交
+    // 形态披露见 fs.rs 模块注释）。
+    let stats3_before = repo_stats(&fs);
+    fs.write("/d/f1", b"payload-alpha\n").expect("rewrite same");
+    let stats3 = repo_stats(&fs);
+    assert_eq!(
+        stats3.put_deduplicated - stats3_before.put_deduplicated, 2,
+        "identical rewrite reuses content chunk+manifest (dedup evidence)"
+    );
+    assert!(
+        stats3.objects - stats3_before.objects <= 4,
+        "identical rewrite adds handle+tree objects only (grew {})",
+        stats3.objects - stats3_before.objects
+    );
+}
+
+#[test]
+fn fs_snapshot_branch_isolation_and_rollback() {
+    let mut fs = new_fs();
+    fs.bootstrap().expect("bootstrap");
+    fs.mkdir("/a").expect("mkdir /a");
+    fs.write("/a/f1", b"base-version\n").expect("write base");
+
+    // snapshot s1（分支 create + switch；写落 s1）。
+    fs.snapshot("s1").expect("snapshot s1");
+    assert_eq!(fs.current_branch(), "s1");
+    fs.write("/a/f2", b"snapshot-only\n").expect("write on s1");
+    assert_eq!(fs.read("/a/f2").expect("read on s1"), b"snapshot-only\n");
+    let s1_tip = fs.tip();
+    assert!(!s1_tip.is_zero(), "s1 has a tree commit");
+
+    // rollback main：s1 独占内容消失，既有内容逐字节复原。
+    fs.rollback("main").expect("rollback main");
+    assert_eq!(fs.current_branch(), "main");
+    assert_eq!(
+        fs.read("/a/f1").expect("read f1 after rollback"),
+        b"base-version\n",
+        "pre-snapshot content byte-exact after rollback"
+    );
+    match fs.read("/a/f2") {
+        Err(FsError::NotFound { path }) => assert_eq!(path, "/a/f2"),
+        other => panic!("expected NotFound after rollback, got {other:?}"),
+    }
+    let main_tip = fs.tip();
+    assert_ne!(main_tip, s1_tip, "branch tips are isolated");
+
+    // 回 s1：快照内容复原（双向一致）。
+    fs.rollback("s1").expect("rollback s1");
+    assert_eq!(fs.read("/a/f2").expect("f2 back on s1"), b"snapshot-only\n");
+    assert_eq!(fs.tip(), s1_tip, "s1 tip restored");
+
+    // main 上新写不影响 s1（分支隔离）。
+    fs.rollback("main").expect("back to main");
+    fs.write("/a/f3", b"main-only\n").expect("write on main");
+    fs.rollback("s1").expect("peek s1");
+    match fs.read("/a/f3") {
+        Err(FsError::NotFound { .. }) => {}
+        other => panic!("main write must not leak into s1, got {other:?}"),
+    }
+}
+
+#[test]
+fn fs_bootstrap_skips_blob_commits() {
+    let mut fs = new_fs();
+    fs.bootstrap().expect("bootstrap");
+    let repo = fs.store_mut();
+
+    // 模拟 main 链上的 blob 提交（装配图/包内容等非树对象）与树提交交错。
+    let _blob1 = repo.commit_content(b"assembly-graph-blob").expect("blob 1");
+    fs.mkdir("/cfg").expect("mkdir");
+    fs.store_mut()
+        .commit_content(b"package-content-blob")
+        .expect("blob 2");
+    fs.write("/cfg/app", b"app-config\n").expect("write");
+    fs.store_mut().commit_content(b"late-blob").expect("blob 3 (newest tip)");
+
+    // 新 FsBackend（同一后端）bootstrap：跳过 blob tip 定位最新树提交。
+    let repo = fs.into_store();
+    let mut fs2 = FsBackend::new(repo);
+    fs2.bootstrap().expect("bootstrap 2");
+    assert_eq!(
+        fs2.read("/cfg/app").expect("tree recovered"),
+        b"app-config\n",
+        "bootstrap finds newest tree commit among blob commits"
+    );
+    assert_eq!(fs2.ls("/").expect("ls")[0].0, "cfg");
+    // 恢复后的写继续推进（tip = 树提交，非 blob tip）。
+    fs2.write("/cfg/app2", b"second\n").expect("write after bootstrap");
+    assert_eq!(fs2.read("/cfg/app2").expect("read"), b"second\n");
+}
+
+#[test]
+fn fs_errors_are_structured() {
+    // 上限 = 8 头 + "/a"（38B）+ "/file0"（42B）= 88 → 96 容纳两条目、三条目必超。
+    let mut fs = new_fs().with_tree_cap(96);
+    fs.bootstrap().expect("bootstrap");
+    fs.mkdir("/a").expect("mkdir");
+
+    // ENOENT：读/删不存在路径；写经不存在的父目录。
+    assert_eq!(fs.read("/nope"), Err(FsError::NotFound { path: String::from("/nope") }));
+    assert_eq!(fs.rm("/nope"), Err(FsError::NotFound { path: String::from("/nope") }));
+    assert_eq!(
+        fs.write("/ghost/f", b"x"),
+        Err(FsError::NotFound { path: String::from("/ghost") })
+    );
+    // ENOTDIR：ls 一个文件；写经文件中转。
+    fs.write("/file0", b"x").expect("write file0");
+    assert_eq!(
+        fs.ls("/file0"),
+        Err(FsError::NotADirectory { path: String::from("/file0") })
+    );
+    assert_eq!(
+        fs.write("/file0/deeper", b"x"),
+        Err(FsError::NotADirectory { path: String::from("/file0") })
+    );
+    // EISDIR：read/rm 目录。
+    assert_eq!(fs.read("/a"), Err(FsError::IsADirectory { path: String::from("/a") }));
+    assert_eq!(fs.rm("/a"), Err(FsError::IsADirectory { path: String::from("/a") }));
+    // EEXIST：mkdir 已存在（文件或目录）。
+    assert_eq!(fs.mkdir("/a"), Err(FsError::AlreadyExists { path: String::from("/a") }));
+    assert_eq!(fs.mkdir("/file0"), Err(FsError::AlreadyExists { path: String::from("/file0") }));
+    // EINVAL：非绝对 / 空分量 / `..` / 尾斜杠 / 根写。
+    assert_eq!(
+        fs.write("relative", b"x"),
+        Err(FsError::BadPath { path: String::from("relative") })
+    );
+    assert_eq!(
+        fs.mkdir("/a//b"),
+        Err(FsError::BadPath { path: String::from("/a//b") })
+    );
+    assert_eq!(
+        fs.mkdir("/a/../b"),
+        Err(FsError::BadPath { path: String::from("/a/../b") })
+    );
+    assert_eq!(
+        fs.mkdir("/trailing/"),
+        Err(FsError::BadPath { path: String::from("/trailing/") })
+    );
+    assert_eq!(fs.write("/", b"x"), Err(FsError::BadPath { path: String::from("/") }));
+    // ENOSPC：树序列化超收紧上限（结构化，树不推进）。
+    assert_eq!(fs.mkdir("/b"), Err(FsError::NoSpace));
+    assert_eq!(fs.mkdir("/c"), Err(FsError::NoSpace));
+    // 失败不推进：/b、/c 不可见，既有树可用。
+    let entries = fs.ls("/").expect("ls after ENOSPC");
+    assert!(entries.iter().all(|(n, _)| n != "b" && n != "c"));
+    fs.write("/file0", b"still-writable\n").expect("existing tree still writable");
+}
+
+#[test]
+fn fs_tree_serialization_is_canonical() {
+    // 确定性内容寻址：两个独立后端按**同一操作序列**重建 → 条目集与树
+    // tip 地址逐一相同（canonical 序列化 + 提交地址只由链与内容决定）。
+    let build = || {
+        let mut fs = new_fs();
+        fs.bootstrap().expect("bootstrap");
+        fs.mkdir("/b").expect("b");
+        fs.mkdir("/a").expect("a");
+        fs.write("/a/f", b"same\n").expect("f");
+        fs
+    };
+    let fs_a = build();
+    let fs_b = build();
+    assert_eq!(
+        fs_a.tip(), fs_b.tip(),
+        "identical op sequence → identical serialized tree commit address"
+    );
+    assert_eq!(fs_a.entries(), fs_b.entries());
+    // 条目集按 path 严格递增（canonical 序）。
+    let paths: Vec<&str> = fs_a.entries().iter().map(|e| e.path.as_str()).collect();
+    let mut sorted = paths.clone();
+    sorted.sort();
+    assert_eq!(paths, sorted, "entries kept in canonical path order");
+}
+
+fn repo_stats(fs: &FsBackend<Repo<MemBackend>>) -> lore_store::BackendStats {
+    fs.store().stats()
+}

@@ -12,14 +12,18 @@
     .globl p2_end
     .option norvc            # 同 p1.S：保证 4 字节指令、sepc+4 语义正确
 p2_start:
-    # ---- Task K（2026-08-15）：启动模式字节检查（与 p1.S 同款）----
-    # NORMAL 下跳过 C2 前导（P1 不发消息，recv 会永久 Blocked）与 '2222'
+    # ---- Task K（2026-08-15）+ 三模式 debug 分级（2026-08-17）：
+    # 启动模式字节检查（与 p1.S 同款）----
+    # 'N'/'D' 下跳过 C2 前导（P1 不发消息，recv 会永久 Blocked）与 '2222'
     # 交替打印，静默 yield 循环——演示进程输出不影响系统正常运行。
+    # 'V' 及其它任何值 → VERIFY 流程（防御性默认，与 p1.S/mmu.rs 同纪律）。
     lui     t0, 0x89000
     slli    t0, t0, 32
     srli    t0, t0, 32          # 规范地址 0x89000000
     lbu     t1, 0x20(t0)
     li      t2, 'N'
+    beq     t1, t2, p2_normal_silent
+    li      t2, 'D'
     beq     t1, t2, p2_normal_silent
     j       p2_verify_start
 p2_normal_silent:

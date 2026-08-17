@@ -31,8 +31,9 @@
 use core::cell::UnsafeCell;
 
 use crate::context::{
-    B_GUEST_SIZE, B_GUEST_START, KERNEL_GUEST_SIZE, KERNEL_GUEST_START, PAGE_TABLE_POOL_SIZE,
-    PAGE_TABLE_POOL_START, RAMDISK_SIZE, RAMDISK_START, SHARED_CACHE_SIZE, SHARED_CACHE_START,
+    B_CLONE_SIZE, B_CLONE_START, B_GUEST_SIZE, B_GUEST_START, B_RAMDISK_SIZE, B_RAMDISK_START,
+    KERNEL_GUEST_SIZE, KERNEL_GUEST_START, PAGE_TABLE_POOL_SIZE, PAGE_TABLE_POOL_START,
+    RAMDISK_SIZE, RAMDISK_START, SHARED_CACHE_SIZE, SHARED_CACHE_START,
 };
 
 // ---------------------------------------------------------------------------
@@ -92,7 +93,16 @@ pub enum AllocError {
 ///   配额豁免：预留 in-use 使分配器永不分发，且不计入自由配额）
 /// - 记录 4：0x8A000000..0x8C000000（32MiB，in-use；J4 RAM disk 块设备区——
 ///   D50：正常配额记账（与 B 区同款 in-use 预留），任何 create 都无法占用）
-/// - 记录 5：0x8C000000..0x8FE00000（60MiB，自由；剩余区）
+/// - 记录 5：0x8C000000..0x8E000000（32MiB，in-use；**W2 A2** B workspace
+///   独立 RAM disk——B 的 vfs 藏匿/blk 数据面 per-workspace 隔离；任何
+///   create 都无法占用）
+/// - 记录 6：0x8E000000..0x8E200000（2MiB，in-use；**W2 A1** B-clone——
+///   B 的 G 阶段 cache 首块改指本区（模式字节 'N' 落位）；任何 create 都
+///   无法占用）
+/// - 记录 7：0x8E200000..0x8FE00000（30MiB，自由；剩余区——**W1 的 ws
+///   create first-fit 自 W1 时代的 0x8C000000 迁至本区起点 0x8E200000**
+///   （B-ramdisk/B-clone 前移所致；destroy→create 同区复用机制不变——
+///   判定锚点迁移见 run.sh））
 pub fn init() {
     // SAFETY：单 hart 顺序执行（模块头注释），启动阶段无并发访问者。
     unsafe {
@@ -122,8 +132,18 @@ pub fn init() {
             in_use: true,
         };
         (&mut *REGIONS.0.get())[5] = RegionRecord {
-            start: RAMDISK_START + RAMDISK_SIZE,
-            size: REGION_ALLOC_END - (RAMDISK_START + RAMDISK_SIZE),
+            start: B_RAMDISK_START,
+            size: B_RAMDISK_SIZE,
+            in_use: true,
+        };
+        (&mut *REGIONS.0.get())[6] = RegionRecord {
+            start: B_CLONE_START,
+            size: B_CLONE_SIZE,
+            in_use: true,
+        };
+        (&mut *REGIONS.0.get())[7] = RegionRecord {
+            start: B_CLONE_START + B_CLONE_SIZE,
+            size: REGION_ALLOC_END - (B_CLONE_START + B_CLONE_SIZE),
             in_use: false,
         };
     }

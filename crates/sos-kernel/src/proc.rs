@@ -108,8 +108,15 @@ pub enum ProcState {
 /// **Task H（D16/R7）：slot 12 = service-net（NET，well-known pid 12，
 /// 网络渠道服务）**——H 场景（R7：MM 退出协议后）以 8 填充进程占 slot
 /// 2/5/6/7/8/9/10/11 后创建，确定性落入本槽；MAX_PROCS 13（R7 授权）。
-pub const PROC_NAMES: [&str; MAX_PROCS] =
-    ["P1", "PM", "MM", "IP", "P2", "P3", "P6", "P7", "ASM", "EXEC", "SH", "BLK", "NET"];
+/// **Task FS-1（D51/D52，架构师已授权）：slot 13 = service-vfs（VFS，
+/// well-known pid 13，虚拟文件系统服务——VFS 统一路由 + lorefs/tmpfs
+/// 双后端）**——NORMAL 下以填充进程占 slot 12 后确定性落位（service_pm
+/// normal_boot）；VERIFY 下 vfs 由 FS 场景在 shell 退出后创建（落首个
+/// 空闲槽，pm 以实际 pid 驱动——彼时 IPC 池/区块预算方才可行，见
+/// service_pm fs_scenario 头注释）。MAX_PROCS 14。
+pub const PROC_NAMES: [&str; MAX_PROCS] = [
+    "P1", "PM", "MM", "IP", "P2", "P3", "P6", "P7", "ASM", "EXEC", "SH", "BLK", "NET", "VFS",
+];
 
 /// well-known 槽（D33 pid 1 = 进程管理；D34 pid 2 = MM、pid 3 = IPC 注册）。
 pub const SLOT_P1: usize = 0;
@@ -381,7 +388,12 @@ impl ProcessContext {
 /// 2/5/6/7/8/9/10/11 后创建，确定性落入本槽；池数学见 service_pm
 /// h_scenario 头注释——峰值 80 ≤ 88，R7 独立复核通过）。根表数组
 /// （ProcRoots/ProcMidsUser）随本常量自动扩为 13 组。
-pub const MAX_PROCS: usize = 13;
+/// **Task FS-1（D51/D52，架构师已授权）：13 → 14**——slot 13 =
+/// service-vfs（well-known pid 13；IPC 池 88 不扩——FS-1 行级核算：
+/// NORMAL 峰值 56/88（6 填充 + vfs + blk）；VERIFY 的 vfs 在 shell 退出后
+/// 创建/退出（峰值 76/88），J4 相位峰值维持 88/88 逐字不回归——vfs 不与
+/// J4 的填充/shell/blk 共存）。根表数组随本常量自动扩为 14 组。
+pub const MAX_PROCS: usize = 14;
 
 /// 单 hart 内核全局：进程表与当前 ctx 指针；`UnsafeCell` 包装承载
 /// 运行期写入（`static` 要求 `Sync`，而 `UnsafeCell` 本身 `!Sync`）。
@@ -672,13 +684,19 @@ pub fn exit_process(pid: usize) {
         *p = ProcessContext::new();
         // state 已为 Exited；显式保持
     }
-    putstr("[sos-kernel] process_exit: pid ");
-    putdec(pid);
-    putstr(" (");
-    putstr(name(pid));
-    putstr(") freed: queue slots returned to pool (");
-    putdec(pool_free_total());
-    putstr(" free), root torn down\n");
+    // 三模式 debug 分级（2026-08-17）：process_exit 成功行 = 协议退出转换
+    // 噪音——'D'（interactive-debug）保留为命令执行证据行、'N'（纯净
+    // NORMAL）静默；VERIFY 逐字不变（mode_clean() 恒 false）。退出事实经
+    // SRST 行与错误路径可见，无静默失败。
+    if !crate::mmu::mode_clean() {
+        putstr("[sos-kernel] process_exit: pid ");
+        putdec(pid);
+        putstr(" (");
+        putstr(name(pid));
+        putstr(") freed: queue slots returned to pool (");
+        putdec(pool_free_total());
+        putstr(" free), root torn down\n");
+    }
 }
 
 /// 时间片轮转：找当前进程之后的第一个 Running 进程（Blocked 被跳过、

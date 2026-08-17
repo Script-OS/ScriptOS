@@ -27,6 +27,7 @@ use sos_services::console::{putdec, putstr};
 use sos_services::pm_protocol::PM_PID;
 use sos_services::protocol::CMD_EXIT_REQUEST;
 use sos_services::syscall;
+use sos_services::quiet;
 
 /// recv 缓冲（单 hart 顺序执行；UnsafeCell 承载运行期写入，理由同其它服务）。
 struct RecvBuf(UnsafeCell<Message>);
@@ -35,18 +36,28 @@ unsafe impl Sync for RecvBuf {}
 static RECV: RecvBuf = RecvBuf(UnsafeCell::new(Message::new()));
 
 /// 服务入口（entry.S 清 bss 后调用；不返回）。
+/// Task N1（2026-08-16）：协议步骤行（boot / exit requested / exit_request
+/// sent / exit granted）包 `if !quiet()` gate——NORMAL 下 `run hello` 全程
+/// = 命令回显 + HELLO 输出 + 提示符三行（run.sh 三行断言）；HELLO 输出
+/// 是应用输出，不得 gate。
 #[no_mangle]
 pub extern "C" fn rust_main() -> ! {
-    putstr("[sos-services] service-hello: boot at VA 0x40000000 (J package app, launched from store checkout via assembler launch, D48)\n");
+    if !quiet() {
+        putstr("[sos-services] service-hello: boot at VA 0x40000000 (J package app, launched from store checkout via assembler launch, D48)\n");
+    }
     putstr("HELLO from package launch (D48)\n");
-    putstr("[sos-services] service-hello: exit requested via pm protocol (D43)\n");
+    if !quiet() {
+        putstr("[sos-services] service-hello: exit requested via pm protocol (D43)\n");
+    }
 
     let mut req = Message::new();
     req.payload[0] = CMD_EXIT_REQUEST;
     let send_err = syscall::ipc_send(PM_PID, &req);
-    putstr("[sos-services] service-hello: exit_request sent to service-pm (pid 1), err ");
-    putdec(send_err as usize);
-    putstr("\n");
+    if !quiet() {
+        putstr("[sos-services] service-hello: exit_request sent to service-pm (pid 1), err ");
+        putdec(send_err as usize);
+        putstr("\n");
+    }
 
     loop {
         let msg = unsafe { &mut *RECV.0.get() };
@@ -56,7 +67,9 @@ pub extern "C" fn rust_main() -> ! {
             break;
         }
     }
-    putstr("[sos-services] service-hello: exit granted by service-pm — kernel exit (pm protocol final step)\n");
+    if !quiet() {
+        putstr("[sos-services] service-hello: exit granted by service-pm — kernel exit (pm protocol final step)\n");
+    }
     syscall::process_exit();
 }
 

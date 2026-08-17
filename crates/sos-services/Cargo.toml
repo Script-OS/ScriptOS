@@ -68,3 +68,7 @@ path = "src/bin/service_net.rs"
 name = "net-test"
 path = "src/bin/net_test.rs"
 
+[[bin]]
+name = "service-vfs"
+path = "src/bin/service_vfs.rs"
+

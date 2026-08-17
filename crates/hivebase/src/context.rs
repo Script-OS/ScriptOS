@@ -7,6 +7,7 @@ global_asm!(include_str!("guest_a.S"));
 global_asm!(include_str!("guest_b.S"));
 global_asm!(include_str!("guest_c.S"));
 global_asm!(include_str!("guest_f2b.S"));
+global_asm!(include_str!("guest_w.S"));
 
 /// guest 运行状态。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -44,6 +45,25 @@ pub struct GuestContext {
     /// guest sscratch（VS 视角 = vsscratch CSR）。F2：同上——内核以之保存
     /// 当前进程上下文指针，轮转必须按 guest 保存/恢复。
     pub vsscratch: usize,
+    /// 陷阱来源特权（FIX-HS）：陷阱入口从 hstatus.SPVP 保存（VU=0/VS=1），
+    /// resume/_enter_guest 以此恢复 HS 级 sstatus.SPP（sret 目标特权级）。
+    /// 行级理由：SPVP 是全局 CSR——轮转循环在 _enter_guest 前运行另一 guest
+    /// 时，其陷阱/恢复会覆写 hstatus.SPVP，无法跨轮转携带陷阱来源特权；
+    /// 且保存的 vsstatus.SPP 不是可靠判别源（B2 探针合法地以 VS+SIE=1+SPP=0
+    /// 运行，其陷阱的 vsstatus.SPP=0 与 VU 陷阱同值——见 hs_entry.S 根因注释）。
+    /// 初值 1（VS）：新 guest 一律从 VS 进入（内核/probe 启动态）。
+    pub trap_priv: usize,
+    /// guest 陷阱时的 sepc（FIX-HS）：陷阱入口从 vsepc 保存（swap 后 env->vsepc
+    /// = 陷阱瞬间 guest 的活动 sepc，见 hs_entry.S 根因注释），
+    /// resume/_enter_guest 写回 vsepc。行级理由：sret 的 swap（V=0→V=1）把
+    /// env->vsepc 装回活动 sepc——不按 guest 落盘时跨轮转携带上一 guest 的
+    /// 残留（实测指纹：B2 探针 spin 0x85e00090 流入 kernel guest）；且不得
+    /// 用「ctx->sepc（陷阱 PC）」同步 vsepc——反例：STIP 打断内核 resume_proc
+    /// 中途时，guest 活动 sepc 是 resume_proc 刚写入的进程 PC（≠ 陷阱 PC），
+    /// 用陷阱 PC 覆写后内核续跑 resume_proc 的 sret 把进程送上内核代码地址
+    /// （实测指纹 scause=0xc, sepc=0x85000134）。必须保存/恢复 sepc-at-trap
+    /// 原值——与 QEMU swap 的 sepc/vsepc 成对语义一致。
+    pub vsepc: usize,
     /// 运行状态（Running/Dead/Done）。
     pub state: GuestState,
     /// G 阶段（hgatp Sv39x4）root 页表物理地址（16KiB 对齐）。
@@ -82,6 +102,10 @@ const _: () = {
     assert!(core::mem::offset_of!(GuestContext, vstvec) == 280);
     assert!(core::mem::offset_of!(GuestContext, vsie) == 288);
     assert!(core::mem::offset_of!(GuestContext, vsscratch) == 296);
+    // FIX-HS：trap_priv 由 hs_entry.S 按 0x130 直接访问（见该字段注释）。
+    assert!(core::mem::offset_of!(GuestContext, trap_priv) == 304);
+    // FIX-HS：vsepc 由 hs_entry.S 按 0x138 直接访问（见该字段注释）。
+    assert!(core::mem::offset_of!(GuestContext, vsepc) == 312);
 };
 
 impl GuestContext {
@@ -94,6 +118,8 @@ impl GuestContext {
             vstvec: 0,
             vsie: 0,
             vsscratch: 0,
+            trap_priv: 1, // FIX-HS：新 guest 从 VS 进入（内核/probe 启动态）
+            vsepc: 0,     // FIX-HS：guest 陷阱时 sepc（首入前无陷阱，0 = 上电复位值）
             state: GuestState::Running,
             hgatp_root: 0,
             region_start: 0,
@@ -177,6 +203,24 @@ pub const RAMDISK_SIZE: usize = 0x0200_0000; // 32 MiB
 pub const MMIO_START: usize = 0x1000_0000;
 pub const MMIO_SIZE: usize = 0x0020_0000; // 2 MiB（1 个 2MiB 叶）
 
+/// W2（A2）：B workspace 独立 RAM disk 区（HPA 0x8C000000..0x8E000000，
+/// 32MiB，2MiB 对齐）。**仅 B workspace**（kernel-B guest）的 hgatp 以
+/// GPA 0x8A000000..0x8C000000（恒等 VA、偏移 HPA）映射本段——B 的 vfs
+/// 镜像藏匿/blk 数据面 per-workspace 隔离（共享 A 的 ramdisk = 跨
+/// workspace 数据损坏）。分配器 init 预留 in-use（A 的 ws create 不可占用）。
+/// run.sh 把 vfs 平铺镜像装入 0x8C200000（相对 B-ramdisk 基址 +0x200000）。
+pub const B_RAMDISK_START: usize = 0x8C00_0000;
+pub const B_RAMDISK_SIZE: usize = 0x0200_0000; // 32 MiB
+
+/// W2（A1）：B-clone 区（HPA 0x8E000000..0x8E200000，2MiB）。B workspace 的
+/// G 阶段把 cache 首块 GPA 0x89000000..0x89200000 改指本区（R|X）——
+/// run.sh 复制 SOSC 数据块内容 + 模式字节 'N'（offset 0x20）写入；B 的内核/
+/// pm 读同一 VA 0x89000020 得 'N' → 内核噪音 gate + pm normal_boot 静默
+/// 启动（B 绝不执行 VERIFY 场景链）。A 侧不变（cache 8 块恒等共享）。
+/// 分配器 init 预留 in-use（A 的 ws create 不可占用）。
+pub const B_CLONE_START: usize = 0x8E00_0000;
+pub const B_CLONE_SIZE: usize = 0x0020_0000; // 2 MiB
+
 /// B2 hgatp 的 G 阶段偏移：GPA 0x85000000..0x87000000 → HPA 0x87000000..0x89000000。
 pub const GUEST_OFFSET: usize = 0x0200_0000;
 
@@ -204,6 +248,16 @@ const _: () = {
     assert!(RAMDISK_START + RAMDISK_SIZE == 0x8C00_0000);
     assert!(RAMDISK_SIZE % (2 * 1024 * 1024) == 0);
     assert!(RAMDISK_START >> 30 == KERNEL_GUEST_START >> 30); // 同一 root 索引（1GiB 段）
+    // W2（A2/A1）：B-ramdisk 紧接 A ramdisk、B-clone 紧接 B-ramdisk、B-clone
+    // 终点不越区域分配器终点；全部 2MiB 对齐；GPA 侧（ramdisk 0x8A000000、
+    // clone 0x89000000）与内核区同 root 索引 2（共用同一中间表）。
+    assert!(B_RAMDISK_START == RAMDISK_START + RAMDISK_SIZE);
+    assert!(B_RAMDISK_SIZE % (2 * 1024 * 1024) == 0);
+    assert!(B_RAMDISK_START >> 30 == KERNEL_GUEST_START >> 30);
+    assert!(B_CLONE_START == B_RAMDISK_START + B_RAMDISK_SIZE);
+    assert!(B_CLONE_SIZE == 2 * 1024 * 1024);
+    assert!(B_CLONE_START % (2 * 1024 * 1024) == 0);
+    assert!(B_CLONE_START + B_CLONE_SIZE <= 0x8FE0_0000); // REGION_ALLOC_END
     // Task H：MMIO 区几何——2MiB 对齐、单叶（2MiB）、root 索引 0（与内核区
     // root 索引 2 不同根项）、不与任何既有区域重叠、覆盖 QEMU virtio-mmio
     // 基址 0x10001000。

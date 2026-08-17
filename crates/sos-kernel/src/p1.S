@@ -51,16 +51,21 @@
     .globl p1_end
     .option norvc            # 保证 4 字节指令、sepc+4 语义正确
 p1_start:
-    # ---- Task K（2026-08-15）：启动模式字节检查 ----
+    # ---- Task K（2026-08-15）+ 三模式 debug 分级（2026-08-17）：
+    # 启动模式字节检查 ----
     # 读 VA 0x89000020（cache 区经内核共享中间表 U=1 R 映射，VU 直读；
-    # run.sh 生成 shared-cache.bin offset 0x20，'N' = NORMAL）——NORMAL 下
-    # 跳过全部 C2/D1/D2 证据与请求、静默 yield 循环（pm 在 NORMAL 下不依赖
-    # P1 请求；测试归测试，测试不影响系统正常运行）。其余值 → VERIFY 流程。
+    # run.sh 生成 shared-cache.bin offset 0x20）——'N'（纯净 NORMAL）与
+    # 'D'（应用级 debug）均跳过全部 C2/D1/D2 证据与请求、静默 yield 循环
+    # （pm 在 NORMAL 面下不依赖 P1 请求；测试归测试，测试不影响系统正常
+    # 运行）。'V' 及其它任何值 → VERIFY 流程（防御性默认：值非三态一律
+    # VERIFY，与内核 mmu.rs 同纪律）。
     lui     t0, 0x89000
     slli    t0, t0, 32
     srli    t0, t0, 32          # 规范地址 0x89000000（bit31=1，li 会符号扩展）
     lbu     t1, 0x20(t0)        # offset 0x20 = 模式字节
     li      t2, 'N'
+    beq     t1, t2, p1_normal_silent
+    li      t2, 'D'
     beq     t1, t2, p1_normal_silent
     j       p1_verify_start
 p1_normal_silent:

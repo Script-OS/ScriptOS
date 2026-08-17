@@ -54,6 +54,7 @@ use sos_services::store_protocol::{
     MAGIC_STORE_READY, ST_PID,
 };
 use sos_services::syscall;
+use sos_services::quiet;
 
 /// MM 的 well-known pid。
 const MM_PID: usize = 2;
@@ -117,7 +118,9 @@ pub extern "C" fn rust_main() -> ! {
         // （协议语义零改动；VERIFY 下 ready 由 e2b_orchestrate 等待循环
         // 消费，本分支不可达）。
         if msg.payload[0..4] == MAGIC_STORE_READY.to_le_bytes() {
-            putstr("[sos-services] service-ipc-reg: store ready received (NORMAL mode) — service loop continues\n");
+            if !quiet() {
+                putstr("[sos-services] service-ipc-reg: store ready received (NORMAL mode) — service loop continues\n");
+            }
             continue;
         }
         // E2b bye（store 完成后发送）在任何命令匹配之前检查：payload[0..4]
@@ -130,7 +133,9 @@ pub extern "C" fn rust_main() -> ! {
         }
         // F1 terminal（装配器终局信号）：shutdown MM → 本进程走 pm 退出协议。
         if msg.payload[0..4] == MAGIC_F1_TERMINAL.to_le_bytes() {
-            putstr("[sos-services] service-ipc-reg: F1 terminal received from assembler — final shutdown sequence (D43)\n");
+            if !quiet() {
+                putstr("[sos-services] service-ipc-reg: F1 terminal received from assembler — final shutdown sequence (D43)\n");
+            }
             final_shutdown();
         }
         match msg.payload[0] {
@@ -217,9 +222,11 @@ fn final_shutdown() -> ! {
     let mut req = Message::new();
     req.payload[0] = CMD_SHUTDOWN;
     let send_err = syscall::ipc_send(MM_PID, &req);
-    putstr("[sos-services] service-ipc-reg: shutdown sent to service-mm (pid 2), err ");
-    putdec(send_err as usize);
-    putstr("\n");
+    if !quiet() {
+        putstr("[sos-services] service-ipc-reg: shutdown sent to service-mm (pid 2), err ");
+        putdec(send_err as usize);
+        putstr("\n");
+    }
     // 等 MM 的 ack（MM 回 ack 后自行走 pm 退出协议）。ack 判别必须含
     // sender==MM：CMD_SHUTDOWN(6) 与 CMD_DEREG_PROC(6) 编号相同，pm 的
     // 注销请求与本 ack 同 payload[0]（实测死锁修正 2026-08-14）；非 ack
@@ -242,19 +249,25 @@ fn final_shutdown() -> ! {
             CMD_DEREG_PROC => handle_dereg_proc(msg),
             CMD_BIND_DEP => handle_bind_dep(msg),
             other => {
-                putstr("[sos-services] service-ipc-reg: command ");
-                putdec(other as usize);
-                putstr(" during shutdown wait — ignored\n");
+                if !quiet() {
+                    putstr("[sos-services] service-ipc-reg: command ");
+                    putdec(other as usize);
+                    putstr(" during shutdown wait — ignored\n");
+                }
             }
         }
     }
-    putstr("[sos-services] service-ipc-reg: service-mm shutdown ack received — requesting own exit via pm protocol (D43)\n");
+    if !quiet() {
+        putstr("[sos-services] service-ipc-reg: service-mm shutdown ack received — requesting own exit via pm protocol (D43)\n");
+    }
     let mut req = Message::new();
     req.payload[0] = CMD_EXIT_REQUEST;
     let send_err = syscall::ipc_send(PM_PID, &req);
-    putstr("[sos-services] service-ipc-reg: exit_request sent to service-pm (pid 1), err ");
-    putdec(send_err as usize);
-    putstr("\n");
+    if !quiet() {
+        putstr("[sos-services] service-ipc-reg: exit_request sent to service-pm (pid 1), err ");
+        putdec(send_err as usize);
+        putstr("\n");
+    }
     wait_exit_approval()
 }
 
@@ -272,7 +285,9 @@ fn wait_exit_approval() -> ! {
         // 批准判别含 sender==pm：CMD_EXIT_REQUEST(3) 与 CMD_DONE(3) 同值
         // （防御性加固，与 final_shutdown 的 ack 判别同因）。
         if msg.sender as usize == PM_PID && msg.payload[0] == CMD_EXIT_REQUEST {
-            putstr("[sos-services] service-ipc-reg: exit granted by service-pm — kernel exit (pm protocol final step)\n");
+            if !quiet() {
+                putstr("[sos-services] service-ipc-reg: exit granted by service-pm — kernel exit (pm protocol final step)\n");
+            }
             syscall::process_exit();
         }
         // 批准前继续服务（D43：本进程是注销流程的服务端）
@@ -284,9 +299,11 @@ fn wait_exit_approval() -> ! {
             CMD_DEREG_PROC => handle_dereg_proc(msg),
             CMD_BIND_DEP => handle_bind_dep(msg),
             other => {
-                putstr("[sos-services] service-ipc-reg: command ");
-                putdec(other as usize);
-                putstr(" during exit wait — ignored\n");
+                if !quiet() {
+                    putstr("[sos-services] service-ipc-reg: command ");
+                    putdec(other as usize);
+                    putstr(" during exit wait — ignored\n");
+                }
             }
         }
     }
@@ -305,11 +322,13 @@ fn handle_register(msg: &Message) {
                 e.owner = pid;
                 e.kind = KIND_PROC;
                 e.dep_count = 0;
-                putstr("[sos-services] service-ipc-reg: register name=");
-                puthex(name as usize);
-                putstr(" -> pid ");
-                putdec(pid as usize);
-                putstr(" (process provider, overwrite)\n");
+                if !quiet() {
+                    putstr("[sos-services] service-ipc-reg: register name=");
+                    puthex(name as usize);
+                    putstr(" -> pid ");
+                    putdec(pid as usize);
+                    putstr(" (process provider, overwrite)\n");
+                }
                 reply(CMD_REGISTER, Error::Success, 0, 0);
                 return;
             }
@@ -321,11 +340,13 @@ fn handle_register(msg: &Message) {
                 e.kind = KIND_PROC;
                 e.used = true;
                 e.dep_count = 0;
-                putstr("[sos-services] service-ipc-reg: register name=");
-                puthex(name as usize);
-                putstr(" -> pid ");
-                putdec(pid as usize);
-                putstr(" (process provider)\n");
+                if !quiet() {
+                    putstr("[sos-services] service-ipc-reg: register name=");
+                    puthex(name as usize);
+                    putstr(" -> pid ");
+                    putdec(pid as usize);
+                    putstr(" (process provider)\n");
+                }
                 reply(CMD_REGISTER, Error::Success, 0, 0);
                 return;
             }
@@ -419,13 +440,15 @@ fn handle_dereg_proc(msg: &Message) {
         // ① 注销该 pid 名下条目并收集依赖者
         for e in regs.iter_mut() {
             if e.used && e.owner == pid {
-                putstr("[sos-services] service-ipc-reg: dereg proc ");
-                putdec(pid as usize);
-                putstr(": entry ");
-                puthex(e.name as usize);
-                putstr(" (kind ");
-                putdec(e.kind as usize);
-                putstr(") removed\n");
+                if !quiet() {
+                    putstr("[sos-services] service-ipc-reg: dereg proc ");
+                    putdec(pid as usize);
+                    putstr(": entry ");
+                    puthex(e.name as usize);
+                    putstr(" (kind ");
+                    putdec(e.kind as usize);
+                    putstr(") removed\n");
+                }
                 for i in 0..e.dep_count as usize {
                     let dep = e.deps[i];
                     if !deps[..dep_count].contains(&dep) && dep_count < DEP_MAX {
@@ -451,13 +474,15 @@ fn handle_dereg_proc(msg: &Message) {
             }
         }
     }
-    putstr("[sos-services] service-ipc-reg: dereg proc ");
-    putdec(pid as usize);
-    putstr(": ");
-    putdec(entry_count);
-    putstr(" entries removed, ");
-    putdec(dep_count);
-    putstr(" dependents\n");
+    if !quiet() {
+        putstr("[sos-services] service-ipc-reg: dereg proc ");
+        putdec(pid as usize);
+        putstr(": ");
+        putdec(entry_count);
+        putstr(" entries removed, ");
+        putdec(dep_count);
+        putstr(" dependents\n");
+    }
     let reply = unsafe { &mut *REPLY.0.get() };
     *reply = Message::new();
     reply.payload[0] = CMD_DEREG_PROC;

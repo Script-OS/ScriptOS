@@ -62,6 +62,14 @@ const ECALL_CONSOLE_GETCHAR: usize = 2;
 /// Task C 定义正式 syscall ABI 前保持局部；该值不会到达 M 态（bit10 已委派给 HS）。
 const ECALL_YIELD_DONE: usize = 0x5941;
 
+/// W1 workspace 操作组（syscall 12 → 内核 VS ecall 转发；与 sos-kernel
+/// console.rs 的 ecall_workspace 互指，两处必须一致）。a0=op、a1=id、
+/// a2=reserved（内核已校验 0）。guest 表/区域/轮转语义都在 HS（D28）——
+/// 内核只转发，本值不会到达 M 态（bit10 已委派给 HS）。
+/// W2 追加：op 5 = 前台切换（switch）、op 6 = 自身 ws id + 前台查询
+/// （shell 提示符 [A]/[B]；B 的首次 op 6 = B 静默 boot 完成信号）。
+const ECALL_WS_OPS: usize = 0x5753_3132; // "WS12"
+
 /// SBI v0.2+ EID：TIME（"TIME"）。
 const SBI_EID_TIME: usize = 0x5449_4D45;
 /// SBI v0.2+ EID：SRST（"SRST"）。
@@ -265,8 +273,32 @@ extern "C" fn hs_trap_handle(
                     // rustsbi（非阻塞补丁语义：字符 0..=255 / usize::MAX 无数据），
                     // 返回值原样写回 guest a0（-1 原样——内核侧 syscall 11
                     // 负责映射 NoData 结构化错误）。恢复同一 guest（返回 0），
-                    // 不轮转：输入归属 guest A 独占（D47，guest B2 彼时已死）。
-                    let c = crate::console::getchar();
+                    // 不轮转。
+                    // **W2（A4）前台独占路由**：真实字符只交付前台 ws id 的
+                    // guest 内核；后台 guest 一律 NoData（-1）——输出不受
+                    // 限制（putchar 照常），仅输入路由。默认前台 = ws 0
+                    // （kernel guest A，D47 语义不变）。
+                    // W1：RX FIFO 已使能（console.rs uart_enable_fifo，boot 期
+                    // 一次）——QEMU serial 的 can_receive 由 1 字节流控变为
+                    // 16 字节 FIFO 余量。交付链的 stdio fd watch 在 can_write=0
+                    // 后需 accept_input re-arm：以探活读触发（DR=0 时读 RBR →
+                    // QEMU RBR 读路径无条件 chr accept_input；DR=1 时跳过防
+                    // 抢真实数据）。**顺序纪律：探活读必须先于 M 态 getchar**
+                    // ——re-arm 触发的交付经主循环 BH 异步落地（晚于本 trap 的
+                    // M 读），下一轮 getchar 自然消费；若 M 读在前，交付可落
+                    // 在探活读的 LSR 检查与 RBR 读之间被 dummy 读吞掉（W1 实测
+                    // 丢字节）。**W2 补充**：探活读对前后台 getchar 一律执行
+                    // （不消费真实数据、保持交付链 re-arm 健康——后台 guest
+                    // 的密集轮询正好维持 re-arm）；后台 guest 跳过 M 读，
+                    // 数据等前台消费。
+                    crate::console::uart_poke_rx();
+                    let c = if crate::workspace::current_ws_id()
+                        == Some(crate::workspace::foreground())
+                    {
+                        crate::console::getchar()
+                    } else {
+                        usize::MAX
+                    };
                     g.regs[10] = c;
                     g.sepc = sepc + 4;
                     0
@@ -277,6 +309,20 @@ extern "C" fn hs_trap_handle(
                     putstr(" yield-done (B1 private ecall 0x5941): state = Done\n");
                     g.state = GuestState::Done;
                     1
+                }
+                ECALL_WS_OPS => {
+                    // W1（syscall 12）：workspace 操作组——内核只校验参数并
+                    // 转发（a0=op、a1=id、a2=reserved 已内核校验 0）；guest
+                    // 表动态操作（list/status/create/destroy/restart）在 HS
+                    // 执行（D28 职责），(err, data) 写回 guest a0/a1
+                    // （TrapReturn 同款 a0/a1 传递）。恢复同一 guest（返回
+                    // 0）：ws ops 来自活动 guest A，其执行流不被打断。
+                    let (err, data) =
+                        crate::workspace::ws_dispatch(g.regs[10], g.regs[11], g.regs[12]);
+                    g.regs[10] = err;
+                    g.regs[11] = data;
+                    g.sepc = sepc + 4;
+                    0
                 }
                 SBI_EID_TIME => {
                     let fid = g.regs[16]; // a6

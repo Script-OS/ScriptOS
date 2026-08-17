@@ -6,10 +6,13 @@
 # 0x85000000..0x87000000 偏移映射到 HPA 0x87000000..0x89000000（offset 0x02000000），
 # 故本探针以 GPA 0x85E00000 在 VS 模式执行——「同一链接 GPA、不同 HPA」的偏移映射
 # 行为证据（若 B2 的 hgatp 是恒等映射，GPA 0x85E00000 会执行 A 区 MM 池的零页 →
-# 非法指令即死）。共享包 cache 区（0x89000000..0x8A000000）由 B2 的 hgatp 恒等
-# R|X 映射（只读），公共内容由 QEMU loader 装配期载入（run.sh 生成 "SOSC0001..."
-# 并装载到 0x89000000；word0="SOSC"=0x43534f53、word1="0001"=0x31303030，
-# 与 hivebase lib.rs 常量及 run.sh 判定互指）。
+# 非法指令即死）。共享包 cache 区映射（W2 A1 起）：GPA 0x89000000..0x89200000 →
+# B-clone（0x8E000000，R|X；word0/word1 与公共内容一致——run.sh 复制 SOSC 数据块
+# + 模式字节 'N'），0x89200000..0x8A000000 恒等 R|X（只读）。公共内容由 QEMU loader
+# 装配期载入（run.sh 生成 "SOSC0001..."；word0="SOSC"=0x43534f53、word1="0001"=
+# 0x31303030，与 hivebase lib.rs 常量及 run.sh 判定互指）。**F2 判定等价迁移
+# （架构裁决 A1，2026-08-16）**：B 的 word0 校验指向 B-clone——内容一致，
+# 校验行文案同步（"-> HPA 0x8E000000 (B-clone)"），迁移说明入档（PLAN Task W）。
 #
 # 场景（轻量）：装 VS 定时器 handler → 打印 boot 行 → 读共享区校验打印 →
 # set_timer 武装 B2 的 per-guest deadline（HS 记录、重编程 mtimecmp=min、轮转回
@@ -91,7 +94,7 @@ f2b_print:
 f2b_str_boot:
     .asciz  "[guest-B2] boot: offset-mapped VS guest (GPA 0x85E00000 -> HPA 0x87E00000, hgatp offset 0x02000000), VS timer handler installed\n"
 f2b_str_cache_ok:
-    .asciz  "[guest-B2] shared cache verify: GPA 0x89000000 -> HPA 0x89000000, word0=0x43534f53 word1=0x31303030 (R|X) OK\n"
+    .asciz  "[guest-B2] shared cache verify: GPA 0x89000000 -> HPA 0x8E000000 (B-clone), word0=0x43534f53 word1=0x31303030 (R|X) OK\n"
 f2b_str_cache_bad:
     .asciz  "[guest-B2] shared cache verify FAILED (magic mismatch)\n"
 f2b_str_round2:

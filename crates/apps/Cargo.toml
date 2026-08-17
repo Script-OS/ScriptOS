@@ -1,0 +1,66 @@
+[package]
+name = "apps"
+version = "0.1.0"
+edition = "2021"
+description = "系统命令应用 crate（Task M1/M2，D52）：apps::cmd 模板库（argv 块协议解析 + pm 退出协议封装）+ apps::client（/bin 命令公共运行库）+ 13 命令 app（echo/ls/cat/mkdir/rm/write/ps/snapshot/rollback/caps/blktest/run/ws——/bin 命令族；ws 为 W1 追加）"
+
+# 依赖：shared/ 公共契约（Message/Error/syscall 编号，D31）与 sos-services
+# 支持库（syscall ecall 封装 / console 打印 / pm 协议常量 / vfs 协议常量 /
+# quiet()——复用既有能力，不复制平行实现）。lore-store/net 经 sos-services
+# 传递依赖编译（lib 本体仅链接被引用模块，未引用代码经链接 GC 剔除——hello
+# app 同款形态）。
+[dependencies]
+shared = { path = "../shared" }
+sos-services = { path = "../sos-services" }
+
+[[bin]]
+name = "echo"
+path = "src/bin/echo.rs"
+
+[[bin]]
+name = "ls"
+path = "src/bin/ls.rs"
+
+[[bin]]
+name = "cat"
+path = "src/bin/cat.rs"
+
+[[bin]]
+name = "mkdir"
+path = "src/bin/mkdir.rs"
+
+[[bin]]
+name = "rm"
+path = "src/bin/rm.rs"
+
+[[bin]]
+name = "write"
+path = "src/bin/write.rs"
+
+[[bin]]
+name = "ps"
+path = "src/bin/ps.rs"
+
+[[bin]]
+name = "snapshot"
+path = "src/bin/snapshot.rs"
+
+[[bin]]
+name = "rollback"
+path = "src/bin/rollback.rs"
+
+[[bin]]
+name = "caps"
+path = "src/bin/caps.rs"
+
+[[bin]]
+name = "blktest"
+path = "src/bin/blktest.rs"
+
+[[bin]]
+name = "run"
+path = "src/bin/run.rs"
+
+[[bin]]
+name = "ws"
+path = "src/bin/ws.rs"

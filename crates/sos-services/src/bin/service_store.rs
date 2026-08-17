@@ -59,6 +59,8 @@ use sos_services::store_protocol::{
     MAGIC_BYE_E2B, MAGIC_GO, MAGIC_STORE_READY, NAME_STOR, SCRATCH_VA, STORE_BLOCK_VAS, ST_PID,
 };
 use sos_services::syscall;
+use sos_services::clean;
+use sos_services::quiet;
 
 #[global_allocator]
 static ALLOC: BumpAllocator = BumpAllocator::new();
@@ -228,19 +230,25 @@ pub extern "C" fn rust_main() -> ! {
             break;
         }
     }
-    putstr("[sos-services] service-store: go received, booting 3 x 2MiB RAM backend\n");
+    if !quiet() {
+        putstr("[sos-services] service-store: go received, booting 3 x 2MiB RAM backend\n");
+    }
     boot_blocks();
     let backend = RamBackend::new();
     let mut repo: Repo<RamBackend> = Repo::new(backend);
-    putstr("[sos-services] service-store: RAM backend ready — 3 blocks @ VA 0x50000000/0x50200000/0x50400000, recv loop\n");
+    if !quiet() {
+        putstr("[sos-services] service-store: RAM backend ready — 3 blocks @ VA 0x50000000/0x50200000/0x50400000, recv loop\n");
+    }
     // 就绪握手：boot 完成后通知 IPC-REG（其收到后才放行 client-store 的 go，
     // 避免 client 的 commit 与本进程 boot 期间的 MM alloc 回复竞态）。
     let mut ready = Message::new();
     ready.payload[0..4].copy_from_slice(&MAGIC_STORE_READY.to_le_bytes());
     let err = syscall::ipc_send(IP_PID, &ready);
-    putstr("[sos-services] service-store: ready signal sent to IPC-REG (err ");
-    putdec(err as usize);
-    putstr(")\n");
+    if !quiet() {
+        putstr("[sos-services] service-store: ready signal sent to IPC-REG (err ");
+        putdec(err as usize);
+        putstr(")\n");
+    }
     // F1（D42）：注册自身为进程 provider「stor」——统一键空间的系统级
     // provider（E12 命中目标；本进程死亡时条目经 pm 退出流程自动注销）。
     // 顺序注意：注册必须在 ready 信号**之后**——IPC-REG 的 ready 等待循环
@@ -263,13 +271,17 @@ pub extern "C" fn rust_main() -> ! {
             CMD_DONE => handle_done(&mut repo, msg),
             CMD_BRANCH_TIP => handle_branch_tip(&repo, msg),
             CMD_SHUTDOWN => {
-                putstr("[sos-services] service-store: shutdown received — pm exit protocol (D43: dereg stor -> dependents withdraw -> MM reclaim 3 blocks -> exit)\n");
+                if !quiet() {
+                    putstr("[sos-services] service-store: shutdown received — pm exit protocol (D43: dereg stor -> dependents withdraw -> MM reclaim 3 blocks -> exit)\n");
+                }
                 let mut req = Message::new();
                 req.payload[0] = CMD_EXIT_REQUEST;
                 let send_err = syscall::ipc_send(PM_PID, &req);
-                putstr("[sos-services] service-store: exit_request sent to service-pm (pid 1), err ");
-                putdec(send_err as usize);
-                putstr("\n");
+                if !quiet() {
+                    putstr("[sos-services] service-store: exit_request sent to service-pm (pid 1), err ");
+                    putdec(send_err as usize);
+                    putstr("\n");
+                }
                 wait_exit_approval(&mut repo);
             }
             other => {
@@ -308,11 +320,15 @@ fn register_as_provider() {
             }
             break;
         }
-        putstr("[sos-services] service-store: unexpected message during provider register (payload[0]=");
-        putdec(reply.payload[0] as usize);
-        putstr(") — ignored\n");
+        if !quiet() {
+            putstr("[sos-services] service-store: unexpected message during provider register (payload[0]=");
+            putdec(reply.payload[0] as usize);
+            putstr(") — ignored\n");
+        }
     }
-    putstr("[sos-services] service-store: registered process provider 'stor' (pid 6) — unified key space (D42), E12 system-provider target\n");
+    if !quiet() {
+        putstr("[sos-services] service-store: registered process provider 'stor' (pid 6) — unified key space (D42), E12 system-provider target\n");
+    }
 }
 
 /// 等 pm 批准并退出（批准后内核 exit = pm 流程末步；区块回收已由 pm →
@@ -338,20 +354,27 @@ fn wait_exit_approval(repo: &mut Repo<RamBackend>) -> ! {
         }
         // 批准判别含 sender==pm（防御性加固：编号空间与服务命令正交）。
         if msg.sender as usize == PM_PID && msg.payload[0] == CMD_EXIT_REQUEST {
-            putstr("[sos-services] service-store: exit granted by service-pm — kernel exit (pm protocol final step)\n");
+            if !quiet() {
+                putstr("[sos-services] service-store: exit granted by service-pm — kernel exit (pm protocol final step)\n");
+            }
             syscall::process_exit();
         }
         // D43 teardown 期间依赖可读（G 场景 checkout/commit + J4 branch/tip
-        // 继续服务）
+        // + **FS-1（D51）history** 继续服务——vfs 的 lorefs bootstrap/rollback
+        // 沿分支历史定位树提交（裁决④「bootstrap/rollback 沿历史跳过非树
+        // 提交」），历史查询必须在批准等待期间可用）。
         match msg.payload[0] {
             CMD_CHECKOUT => handle_checkout(&*repo, msg),
             CMD_COMMIT => handle_commit(&mut *repo, msg),
             CMD_BRANCH => handle_branch(&mut *repo, msg),
             CMD_BRANCH_TIP => handle_branch_tip(&*repo, msg),
+            CMD_HISTORY => handle_history(&*repo, msg),
             other => {
-                putstr("[sos-services] service-store: command ");
-                putdec(other as usize);
-                putstr(" during exit approval wait — ignored\n");
+                if !quiet() {
+                    putstr("[sos-services] service-store: command ");
+                    putdec(other as usize);
+                    putstr(" during exit approval wait — ignored\n");
+                }
             }
         }
     }
@@ -380,15 +403,17 @@ fn boot_blocks() {
             reply.payload[16], reply.payload[17], reply.payload[18], reply.payload[19],
             reply.payload[20], reply.payload[21], reply.payload[22], reply.payload[23],
         ]) as usize;
-        putstr("[sos-services] service-store: boot alloc ");
-        putdec(i + 1);
-        putstr("/3 -> HPA ");
-        puthex(hpa);
-        putstr(", VA ");
-        puthex(reply_va);
-        putstr(", err ");
-        putdec(reply_err as usize);
-        putstr("\n");
+        if !quiet() {
+            putstr("[sos-services] service-store: boot alloc ");
+            putdec(i + 1);
+            putstr("/3 -> HPA ");
+            puthex(hpa);
+            putstr(", VA ");
+            puthex(reply_va);
+            putstr(", err ");
+            putdec(reply_err as usize);
+            putstr("\n");
+        }
         if reply_err != 0 || reply_va != *va || hpa == 0 {
             putstr("[sos-services] service-store: boot alloc mismatch, spin\n");
             loop {}
@@ -448,15 +473,17 @@ fn handle_commit(repo: &mut Repo<RamBackend>, msg: &Message) {
     }
     syscall::unmap_block(own_pid(msg), SCRATCH_VA);
     let stats_after = repo.stats();
-    putstr("[sos-services] service-store: commit -> objects ");
-    putdec(stats_before.objects as usize);
-    putstr(" -> ");
-    putdec(stats_after.objects as usize);
-    putstr(" (chunks ");
-    putdec(outcome.chunk_count);
-    putstr(", deduplicated ");
-    putdec(outcome.chunks_deduplicated);
-    putstr(")\n");
+    if !quiet() {
+        putstr("[sos-services] service-store: commit -> objects ");
+        putdec(stats_before.objects as usize);
+        putstr(" -> ");
+        putdec(stats_after.objects as usize);
+        putstr(" (chunks ");
+        putdec(outcome.chunk_count);
+        putstr(", deduplicated ");
+        putdec(outcome.chunks_deduplicated);
+        putstr(")\n");
+    }
     reply(
         CMD_COMMIT,
         ERR_SUCCESS,
@@ -490,9 +517,11 @@ fn handle_checkout(repo: &Repo<RamBackend>, msg: &Message) {
         }
         return;
     }
-    putstr("[sos-services] service-store: checkout cap check ok: pid ");
-    putdec(requester);
-    putstr(" CAP_STORE_READ (pm cap_query, D40-3)\n");
+    if !quiet() {
+        putstr("[sos-services] service-store: checkout cap check ok: pid ");
+        putdec(requester);
+        putstr(" CAP_STORE_READ (pm cap_query, D40-3)\n");
+    }
 
     let hpa = u64::from_le_bytes([
         msg.payload[4], msg.payload[5], msg.payload[6], msg.payload[7],
@@ -533,9 +562,11 @@ fn handle_checkout(repo: &Repo<RamBackend>, msg: &Message) {
         core::ptr::copy_nonoverlapping(content.as_ptr(), SCRATCH_VA as *mut u8, content.len());
     }
     syscall::unmap_block(own_pid(msg), SCRATCH_VA);
-    putstr("[sos-services] service-store: checkout -> materialized ");
-    putdec(content.len());
-    putstr(" bytes\n");
+    if !quiet() {
+        putstr("[sos-services] service-store: checkout -> materialized ");
+        putdec(content.len());
+        putstr(" bytes\n");
+    }
     reply(CMD_CHECKOUT, ERR_SUCCESS, content.len() as u64, 0);
 }
 
@@ -557,10 +588,15 @@ fn handle_branch(repo: &mut Repo<RamBackend>, msg: &Message) {
     };
     match result {
         Ok(()) => {
-            putstr("[sos-services] service-store: branch ");
-            putstr(if action == BRANCH_CREATE { "create " } else { "switch " });
-            putstr(&name);
-            putstr(" -> ok\n");
+            // run.sh NORMAL 判定证据行（FS-1：snapshot/rollback 经 vfs →
+            // store 分支操作）——N1 例外保留；三模式 debug 分级
+            // （2026-08-17）：'D'/'V' 打印、'N' 纯净静默。
+            if !clean() {
+                putstr("[sos-services] service-store: branch ");
+                putstr(if action == BRANCH_CREATE { "create " } else { "switch " });
+                putstr(&name);
+                putstr(" -> ok\n");
+            }
             reply(CMD_BRANCH, ERR_SUCCESS, 0, 0);
         }
         Err(e) => {
@@ -604,13 +640,15 @@ fn handle_branch_tip(repo: &Repo<RamBackend>, msg: &Message) {
     let prefix = u64::from_le_bytes([
         addr[0], addr[1], addr[2], addr[3], addr[4], addr[5], addr[6], addr[7],
     ]);
-    putstr("[sos-services] service-store: branch tip(");
-    putstr(&name);
-    putstr(") -> seq ");
-    putdec(tip.seq as usize);
-    putstr(", addr ");
-    puthex_bytes(addr);
-    putstr("\n");
+    if !quiet() {
+        putstr("[sos-services] service-store: branch tip(");
+        putstr(&name);
+        putstr(") -> seq ");
+        putdec(tip.seq as usize);
+        putstr(", addr ");
+        puthex_bytes(addr);
+        putstr("\n");
+    }
     reply(CMD_BRANCH_TIP, ERR_SUCCESS, tip.seq, prefix);
 }
 
@@ -651,11 +689,13 @@ fn handle_history(repo: &Repo<RamBackend>, msg: &Message) {
         }
     }
     syscall::unmap_block(own_pid(msg), SCRATCH_VA);
-    putstr("[sos-services] service-store: history(");
-    putstr(&name);
-    putstr(") -> ");
-    putdec(chain.len());
-    putstr(" entries\n");
+    if !quiet() {
+        putstr("[sos-services] service-store: history(");
+        putstr(&name);
+        putstr(") -> ");
+        putdec(chain.len());
+        putstr(" entries\n");
+    }
     reply(CMD_HISTORY, ERR_SUCCESS, chain.len() as u64, 0);
 }
 
@@ -704,9 +744,11 @@ fn pm_cap_query(requester: usize, cap: u32) -> u32 {
         if reply.sender as usize == PM_PID && reply.payload[0] == CMD_CAP_QUERY {
             return u32::from_le_bytes([reply.payload[4], reply.payload[5], reply.payload[6], reply.payload[7]]);
         }
-        putstr("[sos-services] service-store: unexpected message during cap query (payload[0]=");
-        putdec(reply.payload[0] as usize);
-        putstr(") — ignored\n");
+        if !quiet() {
+            putstr("[sos-services] service-store: unexpected message during cap query (payload[0]=");
+            putdec(reply.payload[0] as usize);
+            putstr(") — ignored\n");
+        }
     }
 }
 
@@ -727,15 +769,17 @@ fn mm_map(hpa: usize, va: usize, perm: usize) -> bool {
     }
     let reply = recv_reply();
     let reply_err = u32::from_le_bytes([reply.payload[4], reply.payload[5], reply.payload[6], reply.payload[7]]);
-    putstr("[sos-services] service-store: mm_map HPA ");
-    puthex(hpa);
-    putstr(" -> VA ");
-    puthex(va);
-    putstr(" (perm ");
-    puthex(perm);
-    putstr("), err ");
-    putdec(reply_err as usize);
-    putstr("\n");
+    if !quiet() {
+        putstr("[sos-services] service-store: mm_map HPA ");
+        puthex(hpa);
+        putstr(" -> VA ");
+        puthex(va);
+        putstr(" (perm ");
+        puthex(perm);
+        putstr("), err ");
+        putdec(reply_err as usize);
+        putstr("\n");
+    }
     reply_err == 0
 }
 

@@ -237,11 +237,17 @@ const _: () = {
 };
 
 // ---------------------------------------------------------------------------
-// Task K（2026-08-15）：启动模式字节——shared-cache.bin offset 0x20
-// （HPA = VA = 0x89000020，cache 区 G 阶段恒等 R|X）。'N' = NORMAL
-// （interactive 模式：无演示进程输出、无场景自驱、抑制噪音日志类）；
-// 'V' 或任何其它值 = VERIFY（默认，全部测试场景与证据行逐字回归）。
-// boot 时读一次（satp 启用前的 Bare 直写阶段）；读取失败/值非 V/N 一律
+// Task K（2026-08-15）+ 三模式 debug 分级（2026-08-17）：启动模式字节——
+// shared-cache.bin offset 0x20（HPA = VA = 0x89000020，cache 区 G 阶段恒等
+// R|X）。三元化：
+// - 'V' = VERIFY（默认，全部测试场景与证据行逐字回归）；
+// - 'D' = 应用级 debug（interactive-debug：K 噪音 gate 保持 + clean gate
+//   关闭——命令执行证据行（exec 链/退出与死亡转换行）照常打印，承载
+//   interactive-debug 全判定集）；
+// - 'N' = 纯净 NORMAL（interactive：K 噪音 gate 保持 + clean gate 打开——
+//   仅用户可见输出；内核只留 boot 行、SRST 行、PANIC/fatal、死亡记录
+//   投递行）。
+// boot 时读一次（satp 启用前的 Bare 直写阶段）；读取失败/值非 V/D/N 一律
 // 按 VERIFY 处理（防御性默认——测试判定不因未知字节消失）。本模块持有
 // 静态：读点 = init() 首行（main.rs 调用序列 copy_image → mmu::init →
 // proc::init → process_create ×5，全部 gated 日志点都在其后）。
@@ -251,16 +257,28 @@ const _: () = {
 const MODE_BYTE_ADDR: usize = CACHE_VBASE + 0x20;
 /// NORMAL 模式字节值。
 const MODE_NORMAL: u8 = b'N';
+/// DEBUG 模式字节值。
+const MODE_DEBUG: u8 = b'D';
 
-/// 启动模式（0 = 未初始化，b'N' = NORMAL，其余 = VERIFY）。
+/// 启动模式（0 = 未初始化，b'N' = NORMAL、b'D' = DEBUG，其余 = VERIFY）。
 struct BootMode(UnsafeCell<u8>);
 /// SAFETY：非 pub、单 hart 顺序执行（与其它启动期静态同款）。
 unsafe impl Sync for BootMode {}
 
 static BOOT_MODE: BootMode = BootMode(UnsafeCell::new(0));
 
-/// NORMAL 模式？（false = VERIFY）。噪音日志 gate 的唯一判定源。
+/// NORMAL 面模式？（'D' | 'N'；false = VERIFY）。K 噪音日志 gate 的判定源
+/// （语义不变：VERIFY 全日志，'D'/'N' 均静默噪音类）。
 pub fn mode_normal() -> bool {
+    // SAFETY：单 hart 顺序执行；init() 启动期写一次，此后只读。
+    let m = unsafe { *BOOT_MODE.0.get() };
+    m == MODE_NORMAL || m == MODE_DEBUG
+}
+
+/// 纯净 NORMAL 模式？（== 'N'）。clean gate 的判定源——仅 'N' 静默
+/// 命令执行证据行（process_exit 成功行 / death watcher-none 行 /
+/// IPC InvalidPid 行）；'D' 与 'V' 均打印。
+pub fn mode_clean() -> bool {
     // SAFETY：单 hart 顺序执行；init() 启动期写一次，此后只读。
     unsafe { *BOOT_MODE.0.get() == MODE_NORMAL }
 }
@@ -370,13 +388,15 @@ pub fn diag_dump() {
 /// 构建内核自身根表并启用（写入 satp + sfence.vma）。root[1] 置空
 /// （内核上下文不运行用户代码，用户映射随进程根切换）。
 pub fn init() {
-    // Task K（2026-08-15）：boot 读一次模式字节——此刻 satp 尚未启用
-    // （Bare 直写阶段，main.rs 先复制镜像后调本函数），VA 0x89000020 经
-    // G 阶段恒等 R|X 直读 HPA 同址。值非 'N' 一律 VERIFY（防御性默认）。
+    // Task K（2026-08-15）+ 三模式分级（2026-08-17）：boot 读一次模式字节
+    // ——此刻 satp 尚未启用（Bare 直写阶段，main.rs 先复制镜像后调本函数），
+    // VA 0x89000020 经 G 阶段恒等 R|X 直读 HPA 同址。值非 'V'/'D'/'N' 一律
+    // VERIFY（防御性默认）。
     // SAFETY：单 hart 顺序执行；只读一次，此后静态不变。
     unsafe {
         let byte = core::ptr::read_volatile(MODE_BYTE_ADDR as *const u8);
-        *BOOT_MODE.0.get() = if byte == MODE_NORMAL { MODE_NORMAL } else { b'V' };
+        *BOOT_MODE.0.get() =
+            if byte == MODE_NORMAL || byte == MODE_DEBUG { byte } else { b'V' };
     }
     // SAFETY：启动期单线程写入（见 KernelRoot 注释）。
     unsafe {

@@ -5,6 +5,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/apps",
     "crates/boot",
     "crates/hivebase",
     "crates/lore-store",

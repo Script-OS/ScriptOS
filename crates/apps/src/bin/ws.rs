@@ -1,0 +1,333 @@
+//! apps/bin/ws —— Task W1（D28）：`ws` = /bin/ws（workspace 管理命令）。
+//!
+//! 全部经 syscall 12 直调（shared SYSCALL_WORKSPACE 契约：内核只校验
+//! op/a2 并 ecall 转发 HS——guest 表/区域/轮转语义在 HiveBase，内核不
+//! 承载 workspace 语义）：
+//! - `ws list`：guest 数 + 在位位图 + 每 guest 一行 id/state/region；
+//! - `ws status <id>`：单 guest 状态 + region（十进制 id，0..7）；
+//! - `ws create`：新动态 guest（→ 新 id + region 证据行）；
+//! - `ws destroy <id>` / `ws restart <id>`：真实回收 / 同区重建；
+//! - `ws switch <id>`（W2，2026-08-16）：控制台前台切换（op 5——前台
+//!   guest 独占 getchar，后台 NoData）。
+//! - 结构化错误打印（InvalidArg/NoSpace，N1 不吞错误）。
+//! 退出走 apps::cmd exit_protocol（协议退出零死亡记录）。
+#![cfg_attr(target_arch = "riscv64", no_std)]
+#![cfg_attr(target_arch = "riscv64", no_main)]
+
+#[cfg(target_arch = "riscv64")]
+use core::arch::global_asm;
+
+#[cfg(target_arch = "riscv64")]
+global_asm!(include_str!("../../entry.S"));
+
+#[cfg(target_arch = "riscv64")]
+use apps::client;
+#[cfg(target_arch = "riscv64")]
+use apps::cmd::{arg, exit_protocol, parse_pid, ws_state_name};
+#[cfg(target_arch = "riscv64")]
+use shared::{
+    Error, WS_OP_CREATE, WS_OP_DESTROY, WS_OP_LIST, WS_OP_RESTART, WS_OP_STATUS, WS_OP_SWITCH,
+};
+#[cfg(target_arch = "riscv64")]
+use sos_services::console::{putdec, puthex8, puthex32, putstr};
+#[cfg(target_arch = "riscv64")]
+use sos_services::quiet;
+#[cfg(target_arch = "riscv64")]
+use sos_services::syscall;
+
+/// 状态码 → 显示名；未知值 → None（调用方以 putdec 如实打印码，不吞没）。
+#[cfg(target_arch = "riscv64")]
+fn ws_state_str(state: u32) -> Option<&'static str> {
+    ws_state_name(state)
+}
+
+/// 十进制 id 解析（argv[i]；空/非数字/超 3 位 → None → usage 行）。
+#[cfg(target_arch = "riscv64")]
+fn ws_id_arg(i: usize) -> Option<usize> {
+    match arg(i) {
+        Some(s) => parse_pid(s),
+        None => None,
+    }
+}
+
+/// status 单次调用 → (state, region)。
+#[cfg(target_arch = "riscv64")]
+fn ws_status_raw(id: usize) -> (Error, u32, usize) {
+    let (err, data) = syscall::workspace(WS_OP_STATUS as usize, id, 0);
+    (err, (data & 0xff) as u32, data >> 8)
+}
+
+/// 单 guest 一行：`ws: id I: state S, region 0x...`。
+#[cfg(target_arch = "riscv64")]
+fn ws_print_guest(id: usize) {
+    let (err, state, region) = ws_status_raw(id);
+    if err != Error::Success {
+        putstr("ws: id ");
+        putdec(id);
+        putstr(": status failed err ");
+        putdec(err as usize);
+        putstr("\n");
+        return;
+    }
+    putstr("ws: id ");
+    putdec(id);
+    putstr(": state ");
+    let name = ws_state_name(state);
+    match name {
+        Some(n) => putstr(n),
+        None => {
+            putdec(state as usize);
+        }
+    }
+    putstr(", region ");
+    puthex32(region);
+    putstr("\n");
+}
+
+/// `ws list`：guest 数 + 位图 + 每 guest 一行。
+#[cfg(target_arch = "riscv64")]
+fn ws_list() {
+    let (err, data) = syscall::workspace(WS_OP_LIST as usize, 0, 0);
+    if err != Error::Success {
+        putstr("ws: list failed err ");
+        putdec(err as usize);
+        putstr(" (structured, not silent)\n");
+        return;
+    }
+    let count = data & 0xff;
+    let bitmap = (data >> 8) & 0xff;
+    putstr("ws: ");
+    putdec(count);
+    putstr(" guests, bitmap ");
+    puthex8(bitmap);
+    putstr("\n");
+    for id in 0..8usize {
+        if bitmap & (1 << id) != 0 {
+            ws_print_guest(id);
+        }
+    }
+}
+
+/// `ws create`：新动态 guest + region 证据行。
+#[cfg(target_arch = "riscv64")]
+fn ws_create() {
+    let (err, id) = syscall::workspace(WS_OP_CREATE as usize, 0, 0);
+    if err != Error::Success {
+        putstr("ws: create -> ");
+        putstr(ws_err_name(err));
+        putstr(" (structured, not silent)\n");
+        return;
+    }
+    let (serr, state, region) = ws_status_raw(id);
+    if serr != Error::Success {
+        putstr("ws: created id ");
+        putdec(id);
+        putstr(" (region status failed err ");
+        putdec(serr as usize);
+        putstr(")\n");
+        return;
+    }
+    putstr("ws: created id ");
+    putdec(id);
+    putstr(", region ");
+    puthex32(region);
+    putstr(" (");
+    match ws_state_str(state) {
+        Some(n) => putstr(n),
+        None => {
+            putdec(state as usize);
+        }
+    }
+    putstr(")\n");
+}
+
+/// `ws status <id>`。
+#[cfg(target_arch = "riscv64")]
+fn ws_status_cmd(id: usize) {
+    let (err, state, region) = ws_status_raw(id);
+    if err != Error::Success {
+        putstr("ws: status id ");
+        putdec(id);
+        putstr(" -> ");
+        putstr(ws_err_name(err));
+        putstr(" (structured, not silent)\n");
+        return;
+    }
+    putstr("ws: id ");
+    putdec(id);
+    putstr(": state ");
+    match ws_state_str(state) {
+        Some(n) => putstr(n),
+        None => {
+            putdec(state as usize);
+        }
+    }
+    putstr(", region ");
+    puthex32(region);
+    putstr("\n");
+}
+
+/// `ws destroy <id>` / `ws restart <id>`。
+#[cfg(target_arch = "riscv64")]
+fn ws_destroy_cmd(id: usize) {
+    let (err, _) = syscall::workspace(WS_OP_DESTROY as usize, id, 0);
+    if err != Error::Success {
+        putstr("ws: destroy id ");
+        putdec(id);
+        putstr(" -> ");
+        putstr(ws_err_name(err));
+        putstr(" (structured, not silent)\n");
+        return;
+    }
+    putstr("ws: destroyed id ");
+    putdec(id);
+    putstr("\n");
+}
+
+#[cfg(target_arch = "riscv64")]
+fn ws_restart_cmd(id: usize) {
+    let (err, new_id) = syscall::workspace(WS_OP_RESTART as usize, id, 0);
+    if err != Error::Success {
+        putstr("ws: restart id ");
+        putdec(id);
+        putstr(" -> ");
+        putstr(ws_err_name(err));
+        putstr(" (structured, not silent)\n");
+        return;
+    }
+    let (serr, state, region) = ws_status_raw(new_id);
+    putstr("ws: restarted id ");
+    putdec(new_id);
+    putstr(", region ");
+    if serr == Error::Success {
+        puthex32(region);
+    } else {
+        putstr("?");
+    }
+    putstr(" (");
+    if serr == Error::Success {
+        match ws_state_str(state) {
+            Some(n) => putstr(n),
+            None => {
+                putdec(state as usize);
+            }
+        }
+    } else {
+        putstr("?");
+    }
+    putstr(")\n");
+}
+
+/// `ws switch <id>`（W2，2026-08-16）：控制台前台切换——syscall 12 op 5
+/// （真实通路：内核只校验/转发 → HS hivebase 设前台；前台 guest 独占
+/// getchar 真实字符，后台一律 NoData）。app 侧证据行（辅助存在性——计数
+/// 判定锚点用 HS 侧原子行，W1 review 纪律）。**W2-FIX（2026-08-17）**：
+/// InvalidArg = 目标不可切换（非交互探针 / 非 Running / 不在位——HS 侧
+/// 结构化诊断行逐项区分）且**前台不变**——app 映射为用户可读形态。
+/// 文案从简：本镜像受 /bin 槽位字节预算约束（BIN_APPS len 在授权面外）。
+#[cfg(target_arch = "riscv64")]
+fn ws_switch_cmd(id: usize) {
+    let (err, _) = syscall::workspace(WS_OP_SWITCH as usize, id, 0);
+    if err != Error::Success {
+        putstr("ws: switch id ");
+        putdec(id);
+        putstr(" -> ");
+        putstr(ws_err_name(err));
+        putstr(": not switchable (probe/not running/not occupied); foreground remains unchanged\n");
+        return;
+    }
+    putstr("ws: foreground switched to ws id ");
+    putdec(id);
+    putstr("\n");
+}
+
+#[cfg(target_arch = "riscv64")]
+fn ws_err_name(err: Error) -> &'static str {
+    match err {
+        Error::InvalidArg => "InvalidArg",
+        Error::NoSpace => "NoSpace",
+        _ => "Error",
+    }
+}
+
+#[cfg(target_arch = "riscv64")]
+fn ws_usage() {
+    putstr("ws: usage: ws <list|status <id>|create|destroy <id>|restart <id>|switch <id>>\n");
+}
+
+#[cfg(target_arch = "riscv64")]
+#[no_mangle]
+pub extern "C" fn rust_main() -> ! {
+    if !quiet() {
+        putstr("[sos-services] apps-ws: boot (W1 /bin ws command, D28)\n");
+    }
+    client::wait_go();
+    let sub = match arg(0) {
+        Some(s) => s,
+        None => {
+            ws_usage();
+            exit_protocol();
+        }
+    };
+    match sub {
+        "list" => {
+            ws_list();
+            exit_protocol();
+        }
+        "create" => {
+            ws_create();
+            exit_protocol();
+        }
+        "status" => match ws_id_arg(1) {
+            Some(id) => {
+                ws_status_cmd(id);
+                exit_protocol();
+            }
+            None => {
+                ws_usage();
+                exit_protocol();
+            }
+        },
+        "destroy" => match ws_id_arg(1) {
+            Some(id) => {
+                ws_destroy_cmd(id);
+                exit_protocol();
+            }
+            None => {
+                ws_usage();
+                exit_protocol();
+            }
+        },
+        "restart" => match ws_id_arg(1) {
+            Some(id) => {
+                ws_restart_cmd(id);
+                exit_protocol();
+            }
+            None => {
+                ws_usage();
+                exit_protocol();
+            }
+        },
+        "switch" => match ws_id_arg(1) {
+            Some(id) => {
+                ws_switch_cmd(id);
+                exit_protocol();
+            }
+            None => {
+                ws_usage();
+                exit_protocol();
+            }
+        },
+        _ => {
+            // 未知子命令 → usage（结构化，不猜测）。
+            ws_usage();
+            exit_protocol();
+        }
+    }
+}
+
+#[cfg(target_arch = "riscv64")]
+apps::app_panic_handler!("apps-ws");
+
+#[cfg(not(target_arch = "riscv64"))]
+fn main() {}

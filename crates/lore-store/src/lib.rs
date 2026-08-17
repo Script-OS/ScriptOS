@@ -21,12 +21,14 @@ extern crate alloc;
 
 pub mod backend;
 pub mod chunker;
+pub mod fs;
 pub mod hash;
 pub mod object;
 pub mod store;
 
 pub use backend::{BackendError, BackendStats, MemBackend, StoreBackend};
 pub use chunker::{chunks, Chunks, CHUNK_AVG, CHUNK_MAX, CHUNK_MIN};
+pub use fs::{EntryKind, FsBackend, FsEntry, FsError, FsStore, MAX_TREE_BYTES, TREE_MAGIC};
 pub use hash::Hash;
 pub use object::chunk_address;
 pub use store::{BranchTip, Commit, CommitOutcome, Error, Repo, DEFAULT_BRANCH};

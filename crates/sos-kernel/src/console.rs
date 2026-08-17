@@ -34,6 +34,31 @@ pub fn ecall_getchar() -> usize {
     c
 }
 
+/// workspace 操作组转发（syscall 12，Task W1）：VS ecall a7=0x57533132
+/// （"WS12"）→ HS（hivebase guest 表，D28）。内核只校验参数并转发，
+/// **不承载 workspace 语义**——(err, data) 原样传回（a0/a1）。字段语义
+/// 按 op 见 shared/ SYSCALL_WORKSPACE 契约（list 位图/status 状态+区域/
+/// create/destroy/restart id）。
+/// 注意 a2 显式置 0：内核校验的 reserved 来自 VU 调用方，而 HS 侧以
+/// g.regs[12]（内核的 a2 寄存器）防御性复查——不显式置 0 会把内核 a2
+/// 残值传给 HS（首轮实测 reserved 垃圾 → InvalidArg）。
+#[inline]
+pub fn ecall_workspace(op: usize, id: usize) -> (usize, usize) {
+    let err: usize;
+    let data: usize;
+    unsafe {
+        core::arch::asm!(
+            "ecall",
+            inlateout("a0") op => err,
+            inlateout("a1") id => data,
+            in("a2") 0usize,
+            in("a7") 0x5753_3132usize, // "WS12"（与 hivebase trap.rs ECALL_WS_OPS 互指）
+            options(nomem, nostack, preserves_flags)
+        );
+    }
+    (err, data)
+}
+
 /// SBI TIME set_timer（a7="TIME", a6=0, a0=stime_value）。
 #[inline]
 pub fn ecall_set_timer(stime_value: usize) {

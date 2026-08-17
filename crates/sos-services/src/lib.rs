@@ -21,6 +21,75 @@
 
 #![no_std]
 
+// ---------------------------------------------------------------------------
+// Task N1（2026-08-16）：服务级 NORMAL 静默 gate（quiet()）。
+// 三模式 debug 分级（2026-08-17）：追加 clean() gate（纯净 NORMAL）。
+//
+// 启动模式字节 = shared-cache.bin offset 0x20（'V'/'D'/'N'，run.sh 生成
+// 写入），VA 0x89000020（共享包 cache 区经内核共享中间表 U=1 R 映射进全部
+// VU 根，服务可直读；与内核 mmu.rs / p1.S / p2.S 同源读点）。三元化：
+// - 'V' = VERIFY（quiet() 与 clean() 均恒 false——全部日志逐字打印）；
+// - 'D' = 应用级 debug（quiet() 为 true——协议步骤日志静默；clean() 为
+//   false——命令执行证据行照常打印，承载 interactive-debug 全判定集）；
+// - 'N' = 纯净 NORMAL（quiet() 与 clean() 均 true——仅用户可见输出）。
+// 任何其它值一律按 VERIFY（防御性默认）。
+//
+// **实现形态（与规格「首次调用缓存到 static」的偏差，coder 实测修正）**：
+// 本函数**每次调用直读模式字节，不落任何可变 static**。原因：cache 区
+// 装载的服务（shell/blk/net/exec——映像 R|X、无 W）有「零可变 static，
+// .bss/.data 为空」硬纪律（shell_entry.S/blk_entry.S/net_entry.S 头注释）——
+// 缓存 static 会使 .bss 非空，其首次写入（缓存赋值）在 R|X 映像区触发
+// store page fault 死亡（VERIFY 实测 fatal scause=15 stval 落在 .bss）。
+// 逐次读语义与缓存等价：模式字节 boot 后不回写（常数），「值非 'N' 恒
+// false」不变；代价 = 每次 gate 判定一次 volatile 读（协议步骤频率，非
+// 热路径）。
+//
+// 用法：协议步骤日志（exit_request 发送/批准、registry dereg/register
+// ack、MM alloc/map/reclaim 成功行、cap grant/revoke 常规行、GO/boot/
+// ready 行、launch 协议行、blk/net 协议步骤行）包 `if !quiet() { ... }`
+// gate。**不得 gate**：err != Success 路径打印、PANIC/fatal/死亡记录、
+// CAP 拒绝诊断、shell 用户可见输出（提示符/回显/应用输出/命令结果）。
+// 例外（run.sh NORMAL 判定的证据行，见 docs/PLAN.md Task N1 行）：pm 的
+// shell/vfs exit granted 行、FS vfs 创建/授权行、vfs boot/registered 行、
+// vfs tmpfs per-command 结果行、store branch create/switch 行——这些
+// 证据行在 'D' 下保持打印（interactive-debug 判定锚点）、在 'N' 下由
+// **clean()** gate 静默（纯净面）。shell 委托行（cd -> ok 等）同纪律。
+// ---------------------------------------------------------------------------
+
+/// NORMAL 面静默？（读模式字节；值非 'V' 恒 true——'D'/'N' 均静默协议
+/// 步骤日志，与内核 mmu.rs mode_normal() 同纪律；'V' 恒 false 逐字打印）。
+/// 无缓存 static（R|X 映像零 .bss 纪律，见模块头注释）。
+#[cfg(target_arch = "riscv64")]
+pub fn quiet() -> bool {
+    // SAFETY：VA 0x89000020 在 cache 区 U=1 R 共享映射内（全部 VU 根）。
+    unsafe { core::ptr::read_volatile(0x8900_0020usize as *const u8) != b'V' }
+}
+
+/// 纯净 NORMAL？（读模式字节；值 == 'N' 才 true——'D' 与 'V' 均 false）。
+/// 证据行 gate：N1 例外清单（exit granted pid 10/13、FS vfs created、
+/// cap grant 行、vfs boot/registered、tmpfs per-command 行、store branch
+/// create/switch 行）、pm exec 证据行、shell 委托行——'N' 下静默、
+/// 'D'（interactive-debug 判定锚点）与 'V' 保持打印。无缓存 static
+/// （理由同 quiet()）。
+#[cfg(target_arch = "riscv64")]
+pub fn clean() -> bool {
+    // SAFETY：VA 0x89000020 在 cache 区 U=1 R 共享映射内（全部 VU 根）。
+    unsafe { core::ptr::read_volatile(0x8900_0020usize as *const u8) == b'N' }
+}
+
+/// host 构建（`cargo test --lib` 的 wasm 模块验证）：无模式字节——
+/// 恒 false（VERIFY 语义，防御性默认）。
+#[cfg(not(target_arch = "riscv64"))]
+pub fn quiet() -> bool {
+    false
+}
+
+/// host 构建：恒 false（VERIFY 语义，防御性默认）。
+#[cfg(not(target_arch = "riscv64"))]
+pub fn clean() -> bool {
+    false
+}
+
 pub mod wasm;
 
 /// service-pm 请求/回复协议（Task D1 约定；P1 汇编客户端互指）。
@@ -100,6 +169,14 @@ pub mod cap_protocol {
     pub const CAP_STORE_READ: u32 = 1 << 0;
     /// IPC 使用权限（用户默认持有；POC 场景的第二个位）。
     pub const CAP_IPC_USE: u32 = 1 << 1;
+    /// **Task FS-1（D51/D52，只追加新位）**：文件系统读权限（vfs 的
+    /// LS/STAT/READ interception 检查对象——D40③ 同款访问点拦截）。
+    /// 注：任务规格草案写「FS_READ=2/FS_WRITE=4」，但值 2 已被 CAP_IPC_USE
+    /// 占用（G 语义不回归约束），故取下一组空闲位 1<<2 / 1<<3——位值
+    /// 偏差已在 Coder Result 披露待架构师追认。
+    pub const CAP_FS_READ: u32 = 1 << 2;
+    /// 文件系统写权限（vfs 的 WRITE/MKDIR/RM/SNAPSHOT/ROLLBACK 拦截对象）。
+    pub const CAP_FS_WRITE: u32 = 1 << 3;
     /// 单用户标签（D41：同一 workspace 属多用户时权限不区分；CAP 集的
     /// UserID 成分 = 本常量）。
     pub const USER_ID: u32 = 0x7573_6572; // "user"
@@ -471,14 +548,27 @@ pub mod shell_protocol {
     /// 崩溃 app 内容长度（64 零字节 = 全 unimp——首指令非法 → F1b 死亡转换）。
     pub const CRASH_LEN: usize = 64;
     /// pm → shell 的 go 魔数（payload[0..4]；创建 + 可写块映射后发送）。
+    /// **FS-1（D51）**：payload[4..12] = 可写状态块 HPA u64 LE（J4 blktest
+    /// 数据面参数）；payload[12..16] = **vfs 动态 pid u32 LE**——vfs 的
+    /// 落位随模式不同（VERIFY = 首个空闲槽 5、NORMAL = slot 13），shell
+    /// 的文件命令（cat/snapshot/rollback/…）经本字段确定请求目标。
     pub const J_GO_MAGIC: u32 = 0x4A00_0001;
     /// pm 命令：ps（shell → pm；payload[0]=8）。回复 [0]=8、[4..8]=err、
     /// [8..16]=条目数 u64；清单由 pm 打印（run.sh 判定行）。
     pub const CMD_PS: u8 = 8;
-    /// pm 命令：run（shell → pm；payload[0]=9、[4..8]=app 标签 u32）。
-    /// 回复 [0]=9、[4..8]=err、[8..16]=pid u64。pm 流程：MM alloc 区块
-    /// （owner=pm）→ assembler CMD_LAUNCH（checkout 物化 + process_create）
-    /// → watch(app) + 清单记录 → 回复 shell。app 死亡后 pm 释放区块。
+    /// pm 命令：run（shell / /bin/run → pm；payload[0]=9、[4..8]=app 标签
+    /// u32）。**Task M1（D52）argv 透传**：payload[8..12]=argv_len u32、
+    /// [12..16]=argv_off u32（argv 源块内 offset——argv 字节区 NUL 分隔；
+    /// **Task M2（D52）** payload[16..24]=argv 源 HPA u64 LE——shell 直发
+    /// = shell 自己的 W 块（SHELL_ARGV_OFF 起）、/bin/run 转发 = run 的 W
+    /// 块；**数据面经共享块**：源块 → pm → app 块，禁止 IPC 消息流冒充
+    /// argv；空 argv = len 0，run hello/crash 不带 argv 行为逐字不变）。
+    /// 回复 [0]=9、[4..8]=err、[8..16]=pid u64。
+    /// pm 流程：argv 校验（argc ≤ 16、区 ≤ 1KiB——违规 InvalidArg 结构化
+    /// 回复）→ MM alloc 区块（owner=pm）→ **argv 块写入**（app 块 ARGV_OFF，
+    /// CMD_LAUNCH 之前——checkout 只写 [0, len) 不触碰）→ assembler
+    /// CMD_LAUNCH（checkout 物化 + process_create）→ watch(app) + 清单
+    /// 记录 → 回复 shell。app 死亡后 pm 释放区块。
     pub const CMD_RUN: u8 = 9;
     /// assembler 命令：launch（pm → assembler；payload[0]=0x4A、
     /// [1]=which（0=hello/1=crash）、[4..12]=区块 HPA u64、
@@ -487,15 +577,59 @@ pub mod shell_protocol {
     /// app 标签（"hell"/"cras" 的 u32 LE）。
     pub const APP_HELLO: u32 = 0x6C6C_6568;
     pub const APP_CRASH: u32 = 0x7361_7263;
+    /// **Task M2（D52）**：CMD_RUN 载荷 [16..24] = argv 源 HPA u64 LE
+    /// （/bin/run 的 W 块 HPA——argv 字节区在其中；VERIFY 的 shell 直发
+    /// 路径同带本字段 = shell 自己的 W 块 HPA，语义不变）。pm 据源 HPA
+    /// 瞬映射读取（禁止 IPC 消息流冒充 argv）。
+    /// **Task M1（D52）**：echo 命令 app 标签（"echo" 的 u32 LE）。
+    pub const APP_ECHO: u32 = 0x6F68_6365;
     /// launch 目标序号（payload[1]）。
     pub const WHICH_HELLO: u8 = 0;
     pub const WHICH_CRASH: u8 = 1;
+    /// **Task M1（D52）**：echo launch 目标序号。
+    pub const WHICH_ECHO: u8 = 2;
+    /// **Task M1（D52）**：echo 包内容长度（固定 64KiB：flat 镜像 + 尾部
+    /// 零填充——RAM disk 上电清零、无其它写入方；run.sh 前置校验镜像
+    /// < 64KiB）。app 链接布局末端 < 0x40010000（apps/linker.ld 静态断言
+    /// 亦保证 < ARGV_OFF）。
+    pub const ECHO_LEN: usize = 0x1_0000;
+    /// **Task M1（D52）**：echo 平铺镜像在 RAM disk 的存放地址（run.sh
+    /// loader 装配期装入；assembler j_prep 经内核共享中间表 U=1 RW 直读
+    /// 提交到 store——HELLO 同款「装配期装入、运行期直读提交」包内容路径）。
+    pub const ECHO_RAMDISK_VA: usize = 0x8A40_0000;
+    // ---- Task M1（D52）argv 块协议（第三层 ABI 首段；与 crates/apps/
+    // apps::cmd 的 ARGV_* 常量互指，两处必须一致）----
+    /// app 块内 argv 块 offset（ARGV_OFF；VA = 0x4001F000）。布局 =
+    /// |argc u32 LE|argv[0..argc] 指针（**绝对 VA**）u32 LE × argc|字符串
+    /// 区 NUL 分隔|。pm 在 CMD_LAUNCH 之前写入（pm 根内 APP_VA_PM +
+    /// ARGV_OFF）——checkout 只写 [0, len) 且 len ≤ ECHO_LEN 64KiB <
+    /// ARGV_OFF，两区不重叠（apps/linker.ld 静态断言链接布局末端 <
+    /// ARGV_OFF；不变量：argv 区不得与 checkout 区重叠）。
+    pub const ARGV_OFF: usize = 0x1_F000;
+    /// argv 区上限（1KiB；含头 + 指针数组 + 字符串区）。
+    pub const ARGV_MAX: usize = 1024;
+    /// argc 上限（pm 写入前校验；apps::cmd 读取时钳制）。
+    pub const ARGC_MAX: usize = 16;
+    /// shell 可写块内 argv 字节区 offset（SHELL_ARGV_OFF；VA = SHELL_W_VA
+    /// + 0x1C000 = 0x4041C000——FS-1 布局空闲区：DATA_OFF 0x18000 起内容
+    /// 上限 ≤ 0x3E00，[0x1C000, 0x1C400) 无其它占用方，已核实）。
+    pub const SHELL_ARGV_OFF: usize = 0x1_C000;
+    /// shell argv 字节区上限（1KiB；行输入 ≤ 255B，防御性钳制）。
+    pub const SHELL_ARGV_MAX: usize = 1024;
     /// shell 可写状态块 VA（MM alloc 的 2MiB 区块，pm 经 map_block 映射进
-    /// shell 根）：栈 0x40400000..0x40404000、读行缓冲/消息缓冲见
-    /// service_shell 布局。
+    /// shell 根）：栈 + 读行缓冲/消息缓冲 + cwd 缓冲（布局见
+    /// service_shell）。
     pub const SHELL_W_VA: usize = 0x4040_0000;
     /// shell 栈顶（shell_entry.S 设置；栈向下生长 16KiB）。
-    pub const SHELL_STACK_TOP: usize = SHELL_W_VA + 0x4000;
+    /// **FS-1（D51）栈搬迁**：旧值 SHELL_W_VA + 0x4000（0x40404000）——
+    /// 栈区 [0x40400000, 0x40404000) 与 vfs 协议的 store-IO 独占区
+    /// （客户端区块 [0, 0x4000)）重叠，vfs 处理 lorefs 操作会破坏 shell
+    /// 栈（架构裁决 2026-08-16）。新栈顶 = SHELL_W_VA + 0xC000
+    /// （0x4040C000，向下生长至 0x40408000）——与行缓冲/消息缓冲
+    /// [0x40404000, 0x40404200)（块内 offset 0x4000..0x4200，属协议区外）、
+    /// PATH_OFF 0x14000、DATA_OFF 0x18000、blk 缓冲 offset 0x10000 均不
+    /// 冲突。
+    pub const SHELL_STACK_TOP: usize = SHELL_W_VA + 0xC000;
     /// pm 侧分配 shell 可写块的瞬时映射 VA（pm 根内空闲段）。
     pub const SHELL_W_VA_PM: usize = 0x5060_0000;
     /// pm 侧分配 app 区块的瞬时映射 VA（launch 的 checkout 数据面——
@@ -505,6 +639,124 @@ pub mod shell_protocol {
     /// assembler 侧 launch 的区块瞬时映射 VA（汇编器根内空闲段；写
     /// revision 用——store checkout 从该区块 offset 0 读 revision）。
     pub const APP_VA_ASM: usize = 0x5060_0000;
+}
+
+/// Task M2（D52）：/bin 命令族协议与镜像布局（service_pm / service_shell /
+/// crates/apps / run.sh 互指）。
+///
+/// 命令集 = 12 个 apps 命令 app（echo/ls/cat/mkdir/rm/write/ps/snapshot/
+/// rollback/caps/blktest/run）+ **W1 追加 ws（第 13 槽）**。镜像字节源 =
+/// cache 区 **hello 槽尾**：run.sh 把 13 个平铺镜像按 4KiB 对齐槽
+/// （[`BIN_SLOT`]）紧凑打包进 [`BIN_CACHE_BASE`] = 0x89810000 起（hello 槽
+/// = cache 区 0x89800000..0x89A00000；hello 内容 32KiB 占用 [0, 0x8000)，
+/// /bin 区自 +0x10000 起不重叠；13 槽 × 16KiB = 0x34000 终点 0x89844000 ≤
+/// 0x89A00000 预算）。每命令镜像 ≤ FS_CONTENT_MAX（15872B = 15.5KB 硬纪律；
+/// run.sh 打包前置校验 + pm 侧运行时检查双层）。
+///
+/// /bin 树（lorefs）：pm 在 NORMAL boot（vfs GO 之后、assembler/shell
+/// 之前）驱动 **vfs WRITE** 填充 /bin/<cmd>——pm 直读 cache VA（U=1 R
+/// 共享映射）→ 客户端区块 DATA 区 → vfs CoW 提交（store/vfs 协议零
+/// 新增，known_revs 边界不破）。exec 链：shell vfs STAT `/bin/<cmd>`
+/// （PATH 查找）→ pm CMD_EXEC：j_mm_alloc 镜像块 → vfs READ（镜像块 =
+/// 客户端区块，内容落 DATA_OFF——vfs 既有语义；pm 拷贝至块 offset 0 =
+/// 链接 VA 0x40000000 起点）→ argv 写入镜像块 ARGV_OFF（M1
+/// write_argv_block）→ j_mm_alloc W 块（vfs 客户端数据面）→ 先分配后
+/// 创建 → process_create(镜像块) → map_block(app, 0x40400000, W块, RW)
+/// → cap grant FS_READ|FS_WRITE → watch → GO → 回复 pid → shell 前台
+/// 探针等待退出。命令退出 = apps::cmd exit_protocol → pm 退出协议 →
+/// 两区块归还（j_app_freed 扩展）；崩溃 = F1b 死亡记录 → pm 失效 +
+/// 区块回收 + shell 继续。区块账：NORMAL 稳态 6/8 → exec 峰值 8/8
+/// （镜像+W）→ 退出回 6/8；`run <app>` 的 app 区块复用 /bin/run 的
+/// W 块（行级核算见 service_pm handle_exec/handle_run 注释）。
+pub mod bin_protocol {
+    /// pm 命令：exec（shell → pm；payload[0]=CMD_EXEC、[4..8]=命令名 tag
+    /// u32、[8..12]=argv_len u32、[12..16]=argv_off u32——argv 字节区在
+    /// **shell 可写块**（SHELL_ARGV_OFF，M1 同款）。回复 [0]=10、
+    /// [4..8]=err、[8..16]=pid u64。pm 流程见模块头（vfs READ → 镜像块
+    /// → argv → W 块 → create → map → grant → watch → GO → 回复）。
+    pub const CMD_EXEC: u8 = 10;
+    /// pm → 命令 app 的 go 魔数（payload[0..4]；[4..12]=W 块 HPA u64 LE
+    /// ——vfs/blk 数据面参数 + /bin/run 的 CMD_RUN argv 源；M1 汇编器
+    /// launch 路径的 echo 无 W 块 → HPA=0）。
+    pub const EXEC_GO_MAGIC: u32 = 0x4E00_0001;
+    /// 命令 app 的 W 块 VA（pm 经 map_block 映射进 app 根；vfs 客户端
+    /// 区块：path @ PATH_OFF、内容 @ DATA_OFF——shell 同款布局；blk
+    /// 缓冲 @ offset 0x10000；run 的 argv 转发区 @ SHELL_ARGV_OFF）。
+    pub const APP_W_VA: usize = 0x4040_0000;
+    /// /bin 镜像打包基址（cache 区 hello 槽尾：0x89800000 + 0x10000；
+    /// run.sh 打包脚本与下表互指，两处顺序/槽距必须一致）。
+    pub const BIN_CACHE_BASE: usize = 0x8981_0000;
+    /// 每命令槽大小（4KiB 对齐紧凑排布；镜像 ≤ FS_CONTENT_MAX
+    /// 15872 < 16384 保证槽内放置）。
+    pub const BIN_SLOT: usize = 0x4000;
+    /// /bin 区预算（hello 槽 2MiB − base 偏移；run.sh 前置校验总大小
+    /// 不越 0x89A00000 边界）。
+    pub const BIN_REGION_BUDGET: usize = 0x1F0_000;
+
+    /// 命令名 tag（4 字节标签，u32 LE；与 [`BIN_APPS`] 表互指——shell
+    /// 按命令行字符串查表、pm 按 tag 查表）。
+    pub const TAG_ECHO: u32 = 0x6F68_6365; // "echo"
+    pub const TAG_LS: u32 = 0x2020_736C; // "ls  "
+    pub const TAG_CAT: u32 = 0x2074_6163; // "cat "
+    pub const TAG_MKDIR: u32 = 0x6964_6B6D; // "mkdi"
+    pub const TAG_RM: u32 = 0x2020_6D72; // "rm  "
+    pub const TAG_WRITE: u32 = 0x7469_7277; // "writ"
+    pub const TAG_PS: u32 = 0x2020_7370; // "ps  "
+    pub const TAG_SNAPSHOT: u32 = 0x7061_6E73; // "snap"
+    pub const TAG_ROLLBACK: u32 = 0x6C6C_6F72; // "roll"
+    pub const TAG_CAPS: u32 = 0x7370_6163; // "caps"
+    pub const TAG_BLKTEST: u32 = 0x746B_6C62; // "blkt"
+    pub const TAG_RUN: u32 = 0x206E_7572; // "run "
+    /// **Task W1**：ws（workspace 管理命令；第 13 槽——12 槽已满，加新槽）。
+    pub const TAG_WS: u32 = 0x2020_7377; // "ws  "
+
+    /// /bin 命令表条目（tag ↔ 显示名 ↔ cache VA ↔ 镜像字节数）。
+    pub struct BinApp {
+        pub tag: u32,
+        pub name: &'static str,
+        /// 镜像 cache VA（= BIN_CACHE_BASE + 槽序 × BIN_SLOT）。
+        pub va: usize,
+        /// 镜像字节数（run.sh 打包校验镜像 ≤ len；pm 按 len 读 cache VA
+        /// 提交/物化）。
+        pub len: usize,
+    }
+
+    /// 13 命令地址表（顺序与 run.sh 打包顺序互指，两处必须一致；
+    /// ws = 第 13 槽——M2 的 12 槽已满，W1 追加新槽，预算核算：
+    /// 13×16KiB = 0x34000 ≤ hello 槽尾预算 0x1F0000，不越 0x89A00000）。
+    pub const BIN_APPS: &[BinApp] = &[
+        BinApp { tag: TAG_ECHO, name: "echo", va: BIN_CACHE_BASE + 0 * BIN_SLOT, len: ECHO_BIN_LEN },
+        BinApp { tag: TAG_LS, name: "ls", va: BIN_CACHE_BASE + 1 * BIN_SLOT, len: LS_BIN_LEN },
+        BinApp { tag: TAG_CAT, name: "cat", va: BIN_CACHE_BASE + 2 * BIN_SLOT, len: CAT_BIN_LEN },
+        BinApp { tag: TAG_MKDIR, name: "mkdir", va: BIN_CACHE_BASE + 3 * BIN_SLOT, len: MKDIR_BIN_LEN },
+        BinApp { tag: TAG_RM, name: "rm", va: BIN_CACHE_BASE + 4 * BIN_SLOT, len: RM_BIN_LEN },
+        BinApp { tag: TAG_WRITE, name: "write", va: BIN_CACHE_BASE + 5 * BIN_SLOT, len: WRITE_BIN_LEN },
+        BinApp { tag: TAG_PS, name: "ps", va: BIN_CACHE_BASE + 6 * BIN_SLOT, len: PS_BIN_LEN },
+        BinApp { tag: TAG_SNAPSHOT, name: "snapshot", va: BIN_CACHE_BASE + 7 * BIN_SLOT, len: SNAPSHOT_BIN_LEN },
+        BinApp { tag: TAG_ROLLBACK, name: "rollback", va: BIN_CACHE_BASE + 8 * BIN_SLOT, len: ROLLBACK_BIN_LEN },
+        BinApp { tag: TAG_CAPS, name: "caps", va: BIN_CACHE_BASE + 9 * BIN_SLOT, len: CAPS_BIN_LEN },
+        BinApp { tag: TAG_BLKTEST, name: "blktest", va: BIN_CACHE_BASE + 10 * BIN_SLOT, len: BLKTEST_BIN_LEN },
+        BinApp { tag: TAG_RUN, name: "run", va: BIN_CACHE_BASE + 11 * BIN_SLOT, len: RUN_BIN_LEN },
+        BinApp { tag: TAG_WS, name: "ws", va: BIN_CACHE_BASE + 12 * BIN_SLOT, len: WS_BIN_LEN },
+    ];
+
+    // 各命令镜像字节数（run.sh 打包校验镜像 ≤ 此值；与 sos-services 本表
+    // 互指——构建后按实际大小同步；放置即 4KiB 槽内零填充）。
+    pub const ECHO_BIN_LEN: usize = 5104;
+    pub const LS_BIN_LEN: usize = 9448;
+    pub const CAT_BIN_LEN: usize = 9496;
+    pub const MKDIR_BIN_LEN: usize = 9480;
+    pub const RM_BIN_LEN: usize = 9448;
+    pub const WRITE_BIN_LEN: usize = 9632;
+    pub const PS_BIN_LEN: usize = 4808;
+    pub const SNAPSHOT_BIN_LEN: usize = 9520;
+    pub const ROLLBACK_BIN_LEN: usize = 9512;
+    pub const CAPS_BIN_LEN: usize = 9224;
+    pub const BLKTEST_BIN_LEN: usize = 9352;
+    pub const RUN_BIN_LEN: usize = 9288;
+    /// **Task W1**：ws 命令镜像字节数（构建后实测同步）。
+    /// **W2（2026-08-16）**：switch 子命令加入后实测 14016（构建同步）。
+    pub const WS_BIN_LEN: usize = 14016;
 }
 
 /// service-blk 块设备服务协议（Task J4，D50；service_blk.rs / service_pm /
@@ -685,12 +937,136 @@ pub mod net_protocol {
     pub const ERR_BUF_TOO_SMALL: u32 = 5;
 }
 
+/// service-vfs 虚拟文件系统服务协议（Task FS-1，D51/D52；service_vfs.rs /
+/// service_pm / service_shell / run.sh 互指）。
+///
+/// 架构（D51 方案 C 分层混合）：VFS 统一路径路由——`/` = lorefs（lore
+/// 仓库当前分支 tip 上的最新树提交；快照/回滚 = 分支操作）、`/tmp` =
+/// tmpfs（内存 inode 树，不参与快照）；`/disk` FAT32 只读后置（FS-2）。
+/// 接口面 = IPC 协议 + 共享块数据面（零新 syscall）；vfs ↔ store 经 IPC
+/// （后端单一所有者 = store 不变——lorefs 对象只经 store 既有命令
+/// commit/checkout/branch/branch-tip/history 存取）。
+///
+/// 服务形态：**镜像无静态槽**（cache 区 8 槽与内核 guest 区 16 块均已满，
+/// 行级核实 2026-08-16）——flat 镜像由 run.sh 装入 RAM disk 未用区
+/// 0x8A200000（blktest 仅用块 42，无冲突），pm 运行期复制进 MM 池块
+/// （内核 guest 区 HPA → process_create RWX 映射 → .bss 可写）后创建，
+/// = D46「运行期从存储装载程序」+ D50 RAM disk 数据面的组合延伸。
+/// vfs 合计恰好 1 个 MM 块（镜像块兼作全部可写状态：64KiB 链接栈 +
+/// 1MiB bump 堆 + tmpfs——不占独立可写块）。
+///
+/// 数据面（请求 payload 布局，全部 32B 内）：
+/// `[0]=cmd`、`[4..12]=客户端区块 HPA u64 LE`、`[12..16]=path 块内
+/// offset u32 LE`、`[16..20]=path 长 u32 LE`、`[20..24]=data 块内
+/// offset u32 LE`、`[24..28]=data 长 u32 LE`。路径与内容字节在客户端
+/// 区块（vfs 经 MM map 映射进自身根的 [`SCRATCH_VA`] 后读写，与
+/// store/blk 同款共享块数据面；禁止 IPC 消息流冒充内容）。
+///
+/// 客户端区块内布局约定（vfs_protocol 定义、客户端遵守）：
+/// - `[0x0..0x4000)`：vfs ↔ store 数据面（store 协议硬编码内容在区块
+///   offset 0——客户端须保证本区可被 vfs 破坏性使用；shell 已把栈移至
+///   offset ≥ 0x4000）。
+/// - `[PATH_OFF..)`：路径字节；`[DATA_OFF..)`：内容/ls 结果字节。
+///
+/// 回复：`[0]=命令回显、[4..8]=err、[8..16]=值 0、[16..24]=值 1`
+/// （READ：字节数；LS：结果字节数；STAT：kind（1=file 2=dir）/0；
+/// SNAPSHOT：分支 tip seq/0）。
+///
+/// 错误码（结构化，禁止空结果吞没）：0=Success、1=ENOENT、2=EISDIR、
+/// 3=ENOTDIR、4=EEXIST、5=ENOSPC、6=EINVAL 路径、7=CapDenied
+/// （pm cap_query 无 FS_READ/FS_WRITE——D40③ 同款访问点拦截）、
+/// 8=InvalidArg（区块/长度非法）、9=Store（下层 store 错误，值 1 = store
+/// 错误码）、10=ENAMETOOLONG。
+pub mod vfs_protocol {
+    /// service-vfs well-known pid（D51；NORMAL = slot 13——MAX_PROCS 14
+    /// 下以填充进程占 12 后确定性落位。VERIFY 中 vfs 由 pm 的 FS 场景在
+    /// shell 退出后驱动（彼时槽位/区块预算方才可行，见 service_pm
+    /// fs_scenario 头注释），不与 shell 交互——shell 的文件命令在 vfs
+    /// 缺席时可见降级，见 service_shell）。
+    pub const VFS_PID: usize = 13;
+    /// vfs 镜像在 RAM disk 的存放地址（HPA = VA；run.sh 装配期装入）。
+    pub const VFS_RAMDISK_VA: usize = 0x8A20_0000;
+    /// vfs 镜像运行期复制上限（字节；run.sh 前置校验镜像 < 本值——与
+    /// HELLO_LEN 同款纪律。flat 镜像只含 text/rodata/data，.bss 由
+    /// entry.S 清零）。
+    pub const VFS_IMAGE_LEN: usize = 0x4_0000;
+    /// vfs ↔ store 数据面在客户端区块内的独占区（[0, 0x4000)，16KiB；
+    /// store 协议内容硬编码 offset 0——文件内容上限 = 区大小）。
+    pub const STORE_IO_OFF: usize = 0;
+    pub const STORE_IO_SIZE: usize = 0x4_000;
+    /// 客户端区块内路径字节 offset。
+    pub const PATH_OFF: usize = 0x1_4000;
+    /// 客户端区块内内容/ls 结果字节 offset。
+    pub const DATA_OFF: usize = 0x1_8000;
+    /// 单文件内容上限（= store 数据面区大小；超出 → ENAMETOOLONG）。
+    pub const FS_CONTENT_MAX: usize = STORE_IO_SIZE - 512;
+    /// vfs 根内对客户端区块的瞬时映射 VA（vfs 根内空闲段）。
+    pub const SCRATCH_VA: usize = 0x5000_0000;
+    /// pm → vfs 的 go 魔数（payload[0..4]）。
+    pub const GO_MAGIC: u32 = 0x4D00_0001;
+    /// 服务自注册的进程 provider 名（"vfs " 的 u32 LE；D42 统一键空间）。
+    pub const NAME_VFS: u32 = 0x2073_6676;
+    // ---- 命令（payload[0]）----
+    /// 目录列举（路径 → DATA 区 newline 分隔的名字行；kind 后缀 `/`）。
+    pub const CMD_LS: u8 = 1;
+    /// 条目元数据（→ 值 0 = kind、值 1 = 0）。
+    pub const CMD_STAT: u8 = 2;
+    /// 读文件（内容 → 客户端 DATA 区；→ 值 0 = 字节数）。FS_READ 拦截。
+    pub const CMD_READ: u8 = 3;
+    /// 写文件（DATA 区内容 + 长度）。FS_WRITE 拦截。
+    pub const CMD_WRITE: u8 = 4;
+    /// 建目录。FS_WRITE 拦截。
+    pub const CMD_MKDIR: u8 = 5;
+    /// 删文件（目录 → EISDIR）。FS_WRITE 拦截。
+    pub const CMD_RM: u8 = 6;
+    /// 快照（lorefs 根 = 分支 create + switch；与既有 snapshot 同源）。
+    /// FS_WRITE 拦截。
+    pub const CMD_SNAPSHOT: u8 = 7;
+    /// 回滚（lorefs 根 = 分支 switch + 整树恢复）。FS_WRITE 拦截。
+    pub const CMD_ROLLBACK: u8 = 8;
+    /// 挂载表查询（无 cap 要求——公共元数据）。
+    pub const CMD_MOUNTS: u8 = 9;
+    /// shutdown（pm → vfs）：走 pm 退出协议（批准等待期间继续服务 1-9）。
+    pub const CMD_SHUTDOWN: u8 = 10;
+    // ---- 错误码 ----
+    pub const ERR_SUCCESS: u32 = 0;
+    pub const ERR_NOENT: u32 = 1;
+    pub const ERR_ISDIR: u32 = 2;
+    pub const ERR_NOTDIR: u32 = 3;
+    pub const ERR_EXISTS: u32 = 4;
+    pub const ERR_NOSPC: u32 = 5;
+    pub const ERR_BADPATH: u32 = 6;
+    /// pm cap_query → CapDenied（D40③ 同款访问点拦截，结构化）。
+    pub const ERR_CAP_DENIED: u32 = 7;
+    pub const ERR_INVALID_ARG: u32 = 8;
+    /// 下层 store 错误（值 1 携带 store 错误码）。
+    pub const ERR_STORE: u32 = 9;
+    pub const ERR_NAMETOOLONG: u32 = 10;
+    // ---- 挂载表（静态，D51；动态 mount/unmount = Deferred）----
+    /// `/`：lorefs 后端（lore 仓库当前分支 tip）。
+    pub const MOUNT_ROOT: &str = "lorefs";
+    /// `/tmp`：tmpfs 后端（内存 inode 树；不参与快照——内存语义）。
+    pub const MOUNT_TMP: &str = "tmpfs";
+}
+
 /// VU ecall 封装（编号/语义见 shared/ 契约；内核在 sepc+4 后恢复）。
 /// 仅 riscv64 目标编译（含 ecall 内联汇编；host 测试构建不引用本模块）。
+///
+/// **FS-1 契约修正（2026-08-16，coder 实测根因）**：全部 asm! 声明
+/// `out("t1") _`（clobber 声明——asm! 语法以虚拟输出寄存器表达）——内核 trap 入口（sos-kernel entry.S）在保存进程 t1
+/// **之前**先用 t1 判断 trap 来源（csrr t1, sepc）→ 进程 t1 被覆盖为 0
+/// 并随上下文恢复（既存内核缺陷，Task C 时期；历史从未暴露 = 寄存器
+/// 分配碰巧）。本模块旧 asm! 未声明 clobber → LLVM 合法地把常量地址
+/// 放进 t1 跨 ecall 复用；service-shell 的新文件命令代码布局变化后暴露：
+/// ecall 后以 t1=0 读地址 0x28 → fatal scause=13（实测 stval=0x28）。
+/// clobber 声明使 LLVM 在每次 ecall 后重载 t1——**语义零变化**（syscall
+/// 编号/参数/错误码不动），全部 bin 重编译，代码生成与内核实际行为对齐。
+/// 注：内核 entry.S 的保存顺序修复属 sos-kernel（Task C owned）范围，
+/// 本任务不改（规格 Reject ①）——服务侧以契约声明修正覆盖。
 #[cfg(target_arch = "riscv64")]
 pub mod syscall {
     use core::arch::asm;
-    use shared::{Error, Message, SYSCALL_GETCHAR, SYSCALL_IPC_RECV, SYSCALL_IPC_SEND, SYSCALL_PROCESS_CREATE, SYSCALL_PROCESS_EXIT, SYSCALL_PRINT, SYSCALL_TIME, SYSCALL_WATCH, SYSCALL_YIELD};
+    use shared::{Error, Message, SYSCALL_GETCHAR, SYSCALL_IPC_RECV, SYSCALL_IPC_SEND, SYSCALL_PROCESS_CREATE, SYSCALL_PROCESS_EXIT, SYSCALL_PRINT, SYSCALL_TIME, SYSCALL_WATCH, SYSCALL_WORKSPACE, SYSCALL_YIELD};
 
     /// 从内核返回的 usize 重建 Error（Error 为 repr(u32)，内核写入 a0 即其值；
     /// 未知值按 NotFound 收敛——契约只追加，服务侧不因未知新码崩溃）。
@@ -705,6 +1081,7 @@ pub mod syscall {
             6 => Error::CapDenied,
             7 => Error::CapExpired,
             8 => Error::NoData,
+            9 => Error::NoSpace,
             _ => Error::NotFound,
         }
     }
@@ -717,7 +1094,7 @@ pub mod syscall {
                 "ecall",
                 in("a7") SYSCALL_PRINT,
                 in("a0") c as usize,
-                options(nostack, preserves_flags)
+                options(nostack, preserves_flags), out("t1") _
             );
         }
     }
@@ -729,7 +1106,7 @@ pub mod syscall {
             asm!(
                 "ecall",
                 in("a7") SYSCALL_YIELD,
-                options(nostack, preserves_flags)
+                options(nostack, preserves_flags), out("t1") _
             );
         }
     }
@@ -745,7 +1122,7 @@ pub mod syscall {
                 inlateout("a0") recver => err,
                 in("a1") msg,
                 in("a7") SYSCALL_IPC_SEND,
-                options(nostack, preserves_flags)
+                options(nostack, preserves_flags), out("t1") _
             );
         }
         err_of(err)
@@ -761,7 +1138,7 @@ pub mod syscall {
                 "ecall",
                 inlateout("a0") msg => err,
                 in("a7") SYSCALL_IPC_RECV,
-                options(nostack, preserves_flags)
+                options(nostack, preserves_flags), out("t1") _
             );
         }
         err_of(err)
@@ -779,7 +1156,7 @@ pub mod syscall {
                 inlateout("a1") size => pid,
                 in("a2") va,
                 in("a7") SYSCALL_PROCESS_CREATE,
-                options(nostack, preserves_flags)
+                options(nostack, preserves_flags), out("t1") _
             );
         }
         (err_of(err), pid)
@@ -797,7 +1174,7 @@ pub mod syscall {
                 in("a2") hpa,
                 in("a3") perm,
                 in("a7") shared::SYSCALL_MAP_BLOCK,
-                options(nostack, preserves_flags)
+                options(nostack, preserves_flags), out("t1") _
             );
         }
         err_of(err)
@@ -813,7 +1190,7 @@ pub mod syscall {
                 inlateout("a0") pid => err,
                 in("a1") va,
                 in("a7") shared::SYSCALL_UNMAP_BLOCK,
-                options(nostack, preserves_flags)
+                options(nostack, preserves_flags), out("t1") _
             );
         }
         err_of(err)
@@ -849,7 +1226,7 @@ pub mod syscall {
                 inlateout("a0") pid => err,
                 in("a1") op,
                 in("a7") SYSCALL_WATCH,
-                options(nostack, preserves_flags)
+                options(nostack, preserves_flags), out("t1") _
             );
         }
         err_of(err)
@@ -869,7 +1246,7 @@ pub mod syscall {
                 in("a7") SYSCALL_TIME,
                 lateout("a0") lo,
                 lateout("a1") hi,
-                options(nostack, preserves_flags)
+                options(nostack, preserves_flags), out("t1") _
             );
         }
         (lo as u64 & 0xFFFF_FFFF) | ((hi as u64) << 32)
@@ -890,10 +1267,33 @@ pub mod syscall {
                 in("a7") SYSCALL_GETCHAR,
                 lateout("a0") err,
                 lateout("a1") ch,
-                options(nostack, preserves_flags)
+                options(nostack, preserves_flags), out("t1") _
             );
         }
         (err_of(err), ch as u8)
+    }
+
+    /// workspace 操作组（SYSCALL_WORKSPACE，Task W1）：a0=op（WS_OP_*）、
+    /// a1=id、a2=reserved（必须 0）。内核校验 op/a2 并经 VS ecall
+    /// a7=0x57533132 转发 HS（hivebase guest 表，D28——内核不承载
+    /// workspace 语义）。返回 (Error, data)——data 字段表按 op 见
+    /// shared/ SYSCALL_WORKSPACE 契约（list = count|位图；status =
+    /// 状态|region_start；create/destroy/restart = ws id）。
+    #[inline]
+    pub fn workspace(op: usize, id: usize, reserved: usize) -> (Error, usize) {
+        let err: usize;
+        let data: usize;
+        unsafe {
+            asm!(
+                "ecall",
+                inlateout("a0") op => err,
+                inlateout("a1") id => data,
+                in("a2") reserved,
+                in("a7") SYSCALL_WORKSPACE,
+                options(nostack, preserves_flags), out("t1") _
+            );
+        }
+        (err_of(err), data)
     }
 }
 
@@ -933,6 +1333,26 @@ pub mod console {
         }
     }
 
+    /// 2 位十六进制（0xNN；W1 证据行：8 位位图等小值——紧凑锚点，
+    /// 与 puthex 的 16 位全宽区分；高位置零截断）。
+    pub fn puthex8(v: usize) {
+        putstr("0x");
+        for shift in (0..8).step_by(4).rev() {
+            let nibble = ((v >> shift) & 0xf) as u8;
+            putchar(if nibble < 10 { b'0' + nibble } else { b'a' + nibble - 10 });
+        }
+    }
+
+    /// 8 位十六进制（0xNNNNNNNN；W1 证据行：region HPA 类 32 位值——紧凑
+    /// 锚点；高位超 32 位截断）。
+    pub fn puthex32(v: usize) {
+        putstr("0x");
+        for shift in (0..32).step_by(4).rev() {
+            let nibble = ((v >> shift) & 0xf) as u8;
+            putchar(if nibble < 10 { b'0' + nibble } else { b'a' + nibble - 10 });
+        }
+    }
+
     /// 任意字节串的小写十六进制输出（E2b：32 字节 revision 地址的证据打印）。
     pub fn puthex_bytes(bytes: &[u8]) {
         for b in bytes {
@@ -951,19 +1371,36 @@ pub mod console {
 /// 容量论证（E2b 场景，256KiB 内容）：检出物化 3 次 × 256KiB = 768KiB
 /// （bump 不回收，峰值即累计）+ 提交瞬态（manifest/commit 对象 <64KiB）
 /// → 1MiB 堆充足。**不得**在其它 bin 声明 `#[global_allocator]`（它们不
-/// 分配，声明只会把 1MiB 塞进各自 .bss）。
+/// 分配，声明只会把堆塞进各自 .bss）。
+/// **N3 修订（2026-08-16）**：NORMAL 交互会话的 exec 泄漏暴露 1MiB 边界
+/// （~30KB/exec × 38 exec + /bin 填充 ~200KB ≈ 1.4MB）→ HEAP_SIZE 扩至
+/// 1.75MiB（槽位行级核算见 HEAP_SIZE 注释）。ceiling = 单会话累计分配
+/// ~1.75MiB（bump 不回收）；trigger = store PANIC alloc.rs:437（OOM）；
+/// upgrade path = 真实回收分配器或修订 GC（Deferred，随交互会话形态演进）。
 ///
 /// 语义与界限：单 hart 顺序执行、无锁；分配只前进（leak 语义——内容寻址
 /// 对象本身存于 MM 区块不进堆，堆只承载元数据与瞬态缓冲，与「POC RAM
 /// 易失」一致）；对齐 16；容量耗尽 → 返回 null（alloc 失败语义，调用方
-/// 按 OOM 处理——本场景容量论证下不可达，防御性诊断）。
+/// 按 OOM 处理——容量论证覆盖场景内不可达，防御性诊断）。
 pub mod bump {
     use core::alloc::{GlobalAlloc, Layout};
     use core::cell::UnsafeCell;
     use core::ptr;
 
-    /// 堆区大小（1MiB，见模块头容量论证）。
-    pub const HEAP_SIZE: usize = 1024 * 1024;
+    /// 堆区大小（**1.75MiB——N3 扩容，2026-08-16**；原 1MiB 容量论证见
+    /// 模块头）。扩容事实：bump 语义 = 分配不释放，NORMAL 交互会话的每
+    /// 次 /bin exec 在 store 侧泄漏 ~30KB（vfs READ → CMD_CHECKOUT →
+    /// commit/manifest/chunk/content 各 Vec）+/bin 填充 ~200KB（每命令
+    /// 的 commit 瞬态 chunk Vec）——M2/W1 会话（25 exec + 13 填充）已
+    /// ~1.0MB 抵界；N3 demo 追加 ~13 exec → 实测 store PANIC
+    /// （alloc.rs:437，第 26 次 exec）。**槽位账（行级）**：store 槽
+    /// 0x86200000..0x86400000（2MiB）——镜像 54KB + 堆 1.75MiB + 栈
+    /// 64KB ≈ 1.87MB ≤ 2MiB ✓；vfs 镜像块（MM 池块 2MiB，RWX）——镜像
+    /// 77KB + 堆 + 栈 ≈ 1.89MB ≤ 2MiB ✓；.bss 为 NOBITS 不进平铺文件
+    /// （run.sh 镜像大小校验不受影响）；VERIFY 零影响（容量余量变大、
+    /// 行为不变，无判定依赖堆大小）。ceiling/trigger/upgrade 见模块头
+    /// 修订版。
+    pub const HEAP_SIZE: usize = 0x1C_0000; // 1.75 MiB
 
     struct Heap(UnsafeCell<[u8; HEAP_SIZE]>);
     /// SAFETY：非 pub、单 hart 顺序执行（VU 进程无并发路径）。
@@ -1005,4 +1442,81 @@ pub mod bump {
             // bump 语义：不释放（leak；见模块头）。
         }
     }
+}
+
+/// Task M2（D52）：/bin 命令表一致性 host 单测（`cargo test -p
+/// sos-services`——tag/名字/VA 唯一性、镜像 ≤ FS_CONTENT_MAX、槽对齐与
+/// hello 槽预算；run.sh 打包脚本与 [`bin_protocol::BIN_APPS`] 互指）。
+#[cfg(test)]
+mod bin_table_tests {
+    use super::bin_protocol::{BIN_APPS, BIN_CACHE_BASE, BIN_REGION_BUDGET, BIN_SLOT};
+    use super::vfs_protocol::FS_CONTENT_MAX;
+
+    #[test]
+    fn bin_table_has_13_unique_entries() {
+        // W1 追加 ws 第 13 槽后表长 13（旧断言 12 为 W1 遗留 stale——
+        // 三模式 debug 分级任务实测复现并修正，表内容零改动）。
+        assert_eq!(BIN_APPS.len(), 13);
+        for (i, a) in BIN_APPS.iter().enumerate() {
+            for (j, b) in BIN_APPS.iter().enumerate() {
+                if i != j {
+                    assert_ne!(a.tag, b.tag, "tag collision at {} vs {}", a.name, b.name);
+                    assert_ne!(a.name, b.name, "name dup");
+                    assert_ne!(a.va, b.va, "VA collision at {}", a.name);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn bin_images_fit_slot_content_max_and_budget() {
+        for (i, a) in BIN_APPS.iter().enumerate() {
+            assert!(
+                a.len > 0 && a.len <= FS_CONTENT_MAX,
+                "{}: len {} over FS_CONTENT_MAX",
+                a.name,
+                a.len
+            );
+            assert_eq!(
+                a.va,
+                BIN_CACHE_BASE + i * BIN_SLOT,
+                "{}: VA/slot drift (run.sh packaging order inter-ref)",
+                a.name
+            );
+        }
+        let end = BIN_CACHE_BASE + BIN_APPS.len() * BIN_SLOT;
+        assert!(
+            end - BIN_CACHE_BASE <= BIN_REGION_BUDGET,
+            "bundle over hello slot 2MiB budget"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Task N2/N3（2026-08-16）：demo 编排协议常量（shell 内建 demo 命令与 pm
+// 的协作面）。只追加新命令编号 11，1-10 语义不变。
+//
+// - CMD_NET_DEMO：demo net 需要 pm 执行 net 按需创建/退出（进程生命周期
+//   owner = pm——filler 纪律/区块分配/watch/cap 快照全在 pm；FS-1 裁决
+//   ①「NORMAL 不常驻 net」的按需触发路径）。shell 前台等待回复。
+// - BANNER：NORMAL boot banner（shell 在 GO 后打印；**仅 NORMAL**——
+//   VERIFY 的 shell 行为逐字不变）。
+// - DEMO_FS_REGRANT_TICKS：demo caps 重授权时限（shell → pm
+//   CMD_CAP_GRANT 的 deadline 时长，与 pm 侧 FS_GRANT_SLICES_LONG(2000)
+//   × G_TIME_SLICE_TICKS(500_000) 同值互指——normal_boot 的 shell 长
+//   授权同款）。
+// ---------------------------------------------------------------------------
+pub mod demo_protocol {
+    /// pm 命令：net demo（shell → pm；payload[0]=CMD_NET_DEMO）。pm 执行
+    /// net 按需创建（3 filler 占 5/7/9 → net 落 slot 12 + 三块映射 +
+    /// simulated 渠道一轮）→ CMD_SHUTDOWN 退出协议 → 区块归还，回复
+    /// [0]=11、[4..8]=err、[8..16]=rx_bytes u64 LE、[16..24]=
+    /// throughput_bps u64 LE（CMD_METRICS 实测值——禁止硬编码）。
+    pub const CMD_NET_DEMO: u8 = 11;
+    /// NORMAL boot banner（一行；shell GO 后打印）。run.sh NORMAL 判定
+    /// 锚点与本节互指。**纯 ASCII**（非 ASCII 字节会被 QEMU 控制台二次
+    /// 编码，judgment 约定）。
+    pub const BANNER: &str = "[sos-services] service-shell: ScriptOS v0.1-alpha - NORMAL mode (interactive; services quiet) - features: fs+snapshot / caps / blk / ws / net-on-demand; try 'help' / 'about' / 'feat' / 'demo <feat>'";
+    /// demo caps 的 FS_READ 重授权时限（rdtime ticks）。
+    pub const DEMO_FS_REGRANT_TICKS: u64 = 1_000_000_000;
 }
