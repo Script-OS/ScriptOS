@@ -1083,7 +1083,8 @@ pub mod vfs_protocol {
     pub const CMD_LS: u8 = 1;
     /// 条目元数据（→ 值 0 = kind、值 1 = 文件字节数；目录 = 0）。
     /// FS-4：值 1 = 字节数。CLOCK-1：回复 payload[24..32] = mtime u64 LE
-    ///（rdtime ticks；0 = 未知——lorefs 树未存时间；tmpfs 写/mkdir 填）。
+    ///（rdtime ticks；0 = 未知）。CLOCK-2：lorefs 树 reserved=1 带 mtime；
+    /// tmpfs 写/mkdir 填。
     pub const CMD_STAT: u8 = 2;
 
     /// STAT 回复 `payload[24..32]` = mtime（rdtime ticks；短载荷 / 旧客户端 = 0）。

@@ -1036,6 +1036,18 @@ if [ "$MODE" = "interactive" ] || [ "$MODE" = "interactive-debug" ]; then
         echo "完整日志: $LOG" >&2
         exit 1
     fi
+    if ! printf '%s' "$LOG_FLAT" | grep -qE "d 0 bin @[1-9]"; then
+        echo "" >&2
+        echo "错误: 日志中未找到 'd 0 bin @<nonzero>'，Task CLOCK-2（lorefs 树 mtime）验证未通过" >&2
+        echo "完整日志: $LOG" >&2
+        exit 1
+    fi
+    if ! printf '%s' "$LOG_FLAT" | grep -qF "ls -l / -> "; then
+        echo "" >&2
+        echo "错误: 日志中未找到 'ls -l / -> '，Task CLOCK-2 验证未通过" >&2
+        echo "完整日志: $LOG" >&2
+        exit 1
+    fi
     if ! printf '%s' "$LOG_FLAT" | grep -qF "grep ell /tmp/note.txt -> 1 matches"; then
         echo "" >&2
         echo "错误: 日志中未找到 'grep ell /tmp/note.txt -> 1 matches'，Task M8-3 验证未通过" >&2

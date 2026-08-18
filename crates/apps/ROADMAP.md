@@ -25,7 +25,7 @@
 | **`sleep <secs>`** | A | **已落地（M6）**：syscall 10（rdtime）忙等 + yield；0 秒立即成功 | 单调时钟，无墙钟依赖 |
 | **`cmp <a> <b>`** | A | **已落地（M6）**：双 vfs READ 切片逐字节比较 | 文件 ≤ 15872 限制内 |
 | **`blake3sum <path>`** | A | **已落地（M6）**：apps 直接依赖 blake3 1.8.6 no_std | 内容寻址基因 |
-| **`find <dir> -name <pat>`** | A | **已落地（M6）**：vfs LS 递归、子串匹配、深度上限 8 | 无 `-newer`（清单②） |
+| **`find <dir> -name <pat>`** | A | **已落地（M6）**：vfs LS 递归、子串匹配、深度上限 8 | `-newer` 现可立项（CLOCK-2 后 lorefs/tmpfs 均有 mtime） |
 | **`rm -r <dir>`** | A | **已落地（M6）**：parse_opts `-r` + LS 递归 + RM 自底向上；tmpfs 空目录可删 | 无 `-r` 仍 EISDIR |
 | **小文件 `cp`/`mv`** | A | **已落地（M6）**：READ → WRITE（mv 再 RM src） | 大文件/流式 = 清单①③ |
 
@@ -36,7 +36,7 @@
 | `head`/`tail [-n N] <path>` | ①（offset+len 读） | **M8-1 已落地**：`[-n N|-c N]`，默认 `-n 10`；`-c` 走 FS-2 部分读 |
 | `dd if= of= bs= count=` | ①③（部分读 + 流式/追加写） | **M8-5 `if=`/`of=` 已落地**：整文件复制。`bs=`/`count=` Deferred |
 | 大文件 `wc`/`cp` | ①③ | 同上 |
-| `ls -l` | ②（STAT 元数据：mtime/大小） | **M8-2 已落地**；**CLOCK-1b**：`f\|d <size> <name> @<mtime>` |
+| `ls -l` | ②（STAT 元数据：mtime/大小） | **M8-2 已落地**；**CLOCK-1b**：`f\|d <size> <name> @<mtime>`；**CLOCK-2**：lorefs 非 0 |
 | `touch -d`/`date` | ②⑦（元数据 + 墙钟） | date 单独也需 ⑦ |
 | `kill <pid>` | ⑨（kill 原语） | F1b 已记录「强杀需内核 kill 原语」 |
 
@@ -120,12 +120,12 @@
 | # | 依赖 | 需求命令 | 当前阻塞点（已核实） | 建议方向 | OS 侧归属 |
 |---|---|---|---|---|---|
 | ① | vfs 部分读（offset + len） | head/tail/dd/大文件 wc/cp | CMD_READ = 整文件读入客户端共享块、文件 ≤ FS_CONTENT_MAX 15872（vfs_protocol） | CMD_READ 载荷加 offset/len（或新命令 READ_AT）；保持零拷贝共享块数据面。**OS 侧已立项 FS-2**（`docs/PLAN.md` Task FS-2：复用 CMD_READ=3，[28..32]=offset；coreutils 本条不实现 head/tail） | vfs 服务（FS 系列） |
-| ② | vfs 元数据（mtime/大小/更多 kind 位） | ls -l/touch -d/find -newer | **FS-4 大小已落地**（树条目带 size，STAT 不 checkout——AD-3 单块 offset 0 = shell `.text`，checkout 取 len 会盖 execute_line）。**CLOCK-1（2026-08-18）**：STAT `[24..32]`=mtime u64（rdtime ticks）；tmpfs 写/mkdir 填；lorefs 仍 0 | lorefs 树带时间；`ls -l` 消费面属 M8 | vfs 服务 + 存储层 |
+| ② | vfs 元数据（mtime/大小/更多 kind 位） | ls -l/touch -d/find -newer | **FS-4 大小已落地**（树条目带 size，STAT 不 checkout——AD-3 单块 offset 0 = shell `.text`，checkout 取 len 会盖 execute_line）。**CLOCK-1（2026-08-18）**：STAT `[24..32]`=mtime u64（rdtime ticks）；tmpfs 写/mkdir 填。**CLOCK-2**：lorefs 树 `reserved=1` + mtime；STAT 不 checkout；v0 `reserved=0` mtime=0 | `find -newer`；`date`/`touch -d` 仍要 ⑦ | vfs 服务 + 存储层 |
 | ③ | 流式/追加写（offset write / append） | 大文件 cp/dd/`>>` | **FS-3 已落地（2026-08-18）**：CMD_WRITE [28..32]=offset；0=覆盖、`0xFFFFFFFF`=追加、N=定点（空洞零填）；`write_apply`；文件仍 ≤ FS_CONTENT_MAX | 超上限流式后端 | vfs 服务 |
 | ④ | 管道与重定向（`\|` / `>` / `<`） | 命令组合/grep 管道/sort 流式 | **PIPE-1 已落地（2026-08-18）**：shell 解析 + W 块 stdout 捕获 + `/tmp/.pipe` 顺序交接；`>`/`>>` = vfs WRITE/APPEND。无内核 pipe | 内核 pipe + 并发流 | shell（POC）/ 内核（upgrade） |
 | ⑤ | 进程退出码（RESULT 落地） | test/`[`、`&&`/`\|\|` | **RESULT-1 已落地（2026-08-18）**：exit_request `[4..8]`=status，pm 写入 shell 块 `LAST_STATUS_OFF`，apps-shell `'D'` 打印 `last_status N`。`&&`/`\|\|` / `test` 仍缺 | 语法扩展 + 内核 exit 带码后置 | pm/shell 协议 + 内核 |
 | ⑥ | 环境变量 / 动态 PATH | printenv/export/set/自定义 PATH | **ENV-1 已落地（2026-08-18）**：env 区 `ENV_OFF`；`$VAR` 展开；`export`/`unset`/`printenv` 内建；PATH `:` STAT；默认仍 `/bin`（D52④ 修订） | PS1；独立 `/bin/printenv` | shell + pm |
-| ⑦ | 墙钟时间 | date/touch -d/ls -l 时间戳 | **CLOCK-1 起步已落地（2026-08-18）**：STAT `[24..32]`=mtime（rdtime ticks，非 Unix 墙钟）；tmpfs 已填；lorefs 0。`date`/`touch -d` 仍缺纪元 | RTC 或 boot 纪元 + 偏移；真机 RTC 后置 | 内核/服务（时钟源） |
+| ⑦ | 墙钟时间 | date/touch -d/ls -l 时间戳 | **CLOCK-1 起步已落地（2026-08-18）**：STAT `[24..32]`=mtime（rdtime ticks，非 Unix 墙钟）；tmpfs 已填。**CLOCK-2**：lorefs 树带同一时钟。`date`/`touch -d` 仍缺纪元 | RTC 或 boot 纪元 + 偏移；真机 RTC 后置 | 内核/服务（时钟源） |
 | ⑧ | 终端控制/行编辑面 | stty（clear 可纯 app 实现，无此依赖） | **TERM-1（2026-08-18）**：取舍 = **shell 内编辑为唯一终端面**（已落地 Ctrl+A/E/B/F/K/U/W/L/C、方向键、Tab）；getchar 11 不变 | 规范 termios/stty 后置（trigger=查询/设置需求） | shell（评估已收口） |
 | ⑨ | kill 原语（强杀挂起进程） | kill/超时兜底 | F1b Deferred ① 已记录「强杀需内核 kill 原语，另立项」；协作式退出假设 | 内核 kill 原语 + pm 失效流程复用（F1b 死亡记录同路径） | 内核 + pm |
 | ⑩ | 熵源 | shred/sort -R | 系统无熵源 | **app 侧可绕开**：blake3 哈希序列作伪随机（lore 依赖已有）——此项为可选项，仅当需要真熵时升级为 OS 依赖 | （可选项）内核/服务 |

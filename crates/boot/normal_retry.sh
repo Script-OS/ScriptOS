@@ -83,6 +83,8 @@ for attempt in 1 2 3 4 5 6 7 8 9 10; do
     printf 'head -x /tmp/note.txt\n'; sleep 2
     printf 'head /nosuchfile\n'; sleep 2
     printf 'ls -l /tmp\n'; sleep 2
+    # CLOCK-2：lorefs `/bin` mkdir 时记下 rdtime；`ls -l /` 见非 0。
+    printf 'ls -l /\n'; sleep 2
     printf 'grep ell /tmp/note.txt\n'; sleep 2
     printf 'echo piped | grep piped\n'; sleep 3
     printf 'test -f /tmp/note.txt\n'; sleep 2

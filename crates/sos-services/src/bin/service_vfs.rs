@@ -26,8 +26,9 @@
 //! `vfs_protocol::read_slice`（lorefs/tmpfs 共用）。
 //! **Task FS-3**：CMD_WRITE 同字段 = 写 offset；0=覆盖、`WRITE_APPEND`=追加、
 //! N=从 N 起写（空洞零填）。经 `write_apply`。
-//! **Task CLOCK-1**：STAT 回复 `[24..32]`=mtime u64（rdtime）；tmpfs 写/mkdir
-//! 填 `syscall::time()`；lorefs 仍 0（树格式未改）。
+//! **Task CLOCK-1 / CLOCK-2**：STAT 回复 `[24..32]`=mtime u64（rdtime）；
+//! tmpfs 写/mkdir 填 `syscall::time()`；lorefs 写/mkdir 把同一时钟记进树
+//! （`reserved=1`；STAT 读树上 mtime，不 checkout）。
 //! cap 拦截（D40③ 同款访问点模式）：LS/STAT/READ → CAP_FS_READ；
 //! WRITE/MKDIR/RM/SNAPSHOT/ROLLBACK → CAP_FS_WRITE——策略在 PM（运行期
 //! 可调），本服务只 query、不内嵌策略表；无权限 → ERR_CAP_DENIED 结构化
@@ -1143,8 +1144,8 @@ fn fs_ls(path: &str) {
 
 fn fs_stat(path: &str) {
     match lorefs().stat_meta(path) {
-        Ok((kind, size)) => {
-            reply(CMD_STAT, ERR_SUCCESS, kind as u64, size);
+        Ok((kind, size, mtime)) => {
+            reply_mtime(CMD_STAT, ERR_SUCCESS, kind as u64, size, mtime);
         }
         Err(e) => {
             put_fs_err(CMD_STAT, path, &e);
@@ -1217,7 +1218,7 @@ fn fs_write(path: &str, data_off: usize, data_len: usize, write_off: u32) {
             }
         }
     };
-    match lorefs().write(path, &content) {
+    match lorefs().write(path, &content, syscall::time()) {
         Ok(()) => {
             if !quiet() {
                 putstr("[sos-services] service-vfs: write ");
@@ -1236,7 +1237,7 @@ fn fs_write(path: &str, data_off: usize, data_len: usize, write_off: u32) {
 }
 
 fn fs_mkdir(path: &str) {
-    match lorefs().mkdir(path) {
+    match lorefs().mkdir(path, syscall::time()) {
         Ok(()) => {
             if !quiet() {
                 putstr("[sos-services] service-vfs: mkdir ");

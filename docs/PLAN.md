@@ -302,9 +302,31 @@ D 后并行：{F1, G, I}；F1 后 {F1b, F2}（F1b 可与 F2 并行）；J 依赖
 
 **Verification Tier**：`'D'` `f 5 note.txt @` 且非 `@0`。VERIFY 1/1。
 
-**Deferred**：墙钟格式化；lorefs 非 0。
+**Deferred**：墙钟格式化；lorefs 非 0 = CLOCK-2。
 
 **验证摘要（2026-08-18）**：ls 9720B。**VERIFY 1/1**（一次 FS_WRITE 切行重试）。**`'D'` attempt-1**：`f 5 note.txt @<nonzero>`；M8-2 锚 `f 5 note.txt` 仍命中。
+
+### Task CLOCK-2：lorefs 树 mtime（CLOCK-1 Deferred；状态=实现完成 2026-08-18）
+
+> CLOCK-1 协议已腾出 STAT `[24..32]`；tmpfs 写/mkdir 已填 rdtime；lorefs 仍恒 0（树格式无时间）。`ls -l /` 因而 `@0`。本任务把时间记进树条目。不 checkout。不改 syscall / CMD_STAT / kind / size。
+
+**Implementation Goal**：树条目 `reserved=1` + size 后跟 mtime u64 LE。`reserved=0` 旧树仍可 parse，mtime=0。写 / mkdir 由 vfs 传入 `syscall::time()`。`stat_meta` → `(kind, size, mtime)`。`fs_stat` 走 `reply_mtime`。根 `/` mtime=0。`'D'` `ls -l /` 见 `d 0 bin @<nonzero>`。既有 `f 5 note.txt` 锚不动。
+
+**Allowed Change Surface**：`docs/PLAN.md`；`crates/apps/ROADMAP.md` §4 ②⑦；`lore-store` `FsEntry` / serialize / parse / `stat_meta` / write / mkdir + `fs_semantics`；`service_vfs` CLOCK-1 注释 + `fs_stat` / write / mkdir；run.sh 判定 + `normal_retry` 注入。不得动：syscall 0–12、CMD_STAT 编号、kind/size 语义、STAT checkout、tmpfs、`date`/`touch -d`。
+
+**Required Invariants**：kind/size 不变；STAT 不 checkout（AD-3）；v0 `reserved=0` 仍可 parse；mtime=0 仍=未知；rdtime 非 Unix epoch；populated 33；`f 5 note.txt` 仍命中。
+
+**Authorized Complexity**：树条目 +8B + reserved 分派；write/mkdir 多一个 u64。无新 syscall / 命令 / crate。
+
+**Forbidden Simplifications**：STAT checkout 取时间；改 syscall；把 mtime 塞进 size/kind；只填内存不落树（rollback 会丢）。
+
+**Verification Tier**：host lore-store（mtime 填入 + v0 兼容）+ sos-services lib；vfs 交叉；VERIFY 1/1；`'D'` `d 0 bin @[1-9]` + `f 5 note.txt @[1-9]`。
+
+**Deferred**：墙钟 / RTC；`date`/`touch -d`；`find -newer`。
+
+**Reject Conditions**：VERIFY 漂移；STAT 再 checkout；v0 树 parse 失败；`f 5 note.txt` 失锚。
+
+**验证摘要（2026-08-18）**：host lore-store e1 6 + fs 7（含 `fs_mtime_roundtrip_and_v0_compat`）、sos-services lib 20/20。vfs 交叉。**VERIFY 1/1**（两次切行 flake 后过）。**`'D'` attempt-1**：`d 0 bin @2911260` + `f 5 note.txt @141062310`；populated 33。
 
 ### Task TERM-1：终端面取舍（ROADMAP 清单 ⑧；状态=评估落地——零新 syscall）
 
@@ -992,6 +1014,7 @@ D 后并行：{F1, G, I}；F1 后 {F1b, F2}（F1b 可与 F2 并行）；J 依赖
 | PT-5 内核/MM 只谈 GPA | 实现完成（2026-08-18，D65） | map_block a2 = GPA。VERIFY 1/1。池地址/I/F2 不漂 |
 | CLOCK-1 STAT mtime 起步 | 实现完成（2026-08-18；host+交叉） | 清单 ⑦ 起步 + ② mtime 字段：STAT `[24..32]`=rdtime；tmpfs 填；lorefs 0。非 Unix 墙钟 |
 | CLOCK-1b ls -l mtime | 实现完成（2026-08-18） | `f\|d <size> <name> @<mtime>`。`'D'` tmpfs 非 0 |
+| CLOCK-2 lorefs 树 mtime | 实现完成（2026-08-18） | 树 reserved=1 + mtime；STAT 不 checkout；v0 兼容。`'D'` `d 0 bin @<nonzero>` |
 | TERM-1 终端面取舍 | 评估落地（2026-08-18；零新 syscall） | 清单 ⑧：shell 内行编辑为唯一终端面；getchar 11 不变 |
 | M1 argv ABI | 完成（review 待架构师，2026-08-16） | D52 第三层 ABI 首段：argv 块协议（app 块 ARGV_OFF 0x1F000 = |argc u32 LE|绝对 VA 指针数组|NUL 分隔字符串区|，区 ≤1KiB、argc ≤16；pm 在 CMD_LAUNCH 前经共享块数据面写入——shell 块 SHELL_ARGV_OFF 0x1C000 → pm → app 块，禁止 IPC 消息流冒充）+ crates/apps（apps::cmd 模板库：VaMem 注入解析 argc/arg + pm 退出协议封装 + host 10 条单测；echo 命令 app：RAM disk 0x8A400000 装配 → j_prep 提交 store → launch 链真实）+ `run <app> <args...>` argv 透传（CMD_RUN 载荷 argv_len/argv_off；argc>16 或区超限 → InvalidArg 结构化）+ run.sh NORMAL 判定（argc=0 负向 + argv 证据行，计数恰 1）。VERIFY 逐字回归 + NORMAL echo 实测；验证摘要与实现补充事实见 Task M 系列 M1 行 |
 | M2 /bin + PATH | 完成（2026-08-16，review 待架构师） | apps crate 12 命令二进制 → NORMAL boot pm 经 vfs WRITE 填充 lorefs /bin 树（cache 槽尾 0x89810000 打包 + BIN_APPS 地址表互指）→ shell 非内建 PATH 查找 exec（vfs STAT → CMD_EXEC：vfs READ 物化镜像块 + W 块 + argv + GO）→ 前台等待 → 崩溃 F1b 死亡接管；判定等价迁移 + LOG_FLAT 碎片归一化；验证摘要与实现补充事实见 Task M 系列 M2 行 |

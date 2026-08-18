@@ -8,7 +8,9 @@
 //!   rollback 沿分支历史**跳过非树提交**（TREE_MAGIC 判别）定位 FS 根。
 //! - **树序列化（canonical）**：条目按 path 字节序排序；同树 → 同字节 →
 //!   同地址。每条 = path 长 + kind + reserved + object 32B + **size u64**
-//!   + path。STAT 读树上 size，不 checkout。编辑 = 重建序列化 → 新 tip。
+//!   + **mtime u64（reserved=1）** + path。`reserved=0` = CLOCK-1 及更早
+//!   （无 mtime 字段，STAT 报 0）。STAT 读树上 size/mtime，不 checkout。
+//!   编辑 = 重建序列化 → 新 tip。
 //! - **CoW 形态（如实披露）**：每次树编辑提交整棵树的序列化字节；
 //!   FastCDC 内容定义切块使未变化区域的块字节与前一提交相同 → 后端按块
 //!   地址去重（实测见 tests/fs_semantics.rs：重写同内容零新增内容对象；
@@ -46,6 +48,14 @@ pub const MAX_TREE_BYTES: usize = 64 * 1024;
 pub const WALK_LIMIT: usize = 64;
 /// 路径总长上限（字节）。
 pub const PATH_MAX: usize = 128;
+/// 树条目 reserved=0：CLOCK-1 及更早（无 mtime 字段）。
+const TREE_RESERVED_V0: u8 = 0;
+/// 树条目 reserved=1：CLOCK-2（size 后跟 mtime u64 LE）。
+const TREE_RESERVED_V1: u8 = 1;
+/// v0 固定头（path_len + kind + reserved + object + size）。
+const ENTRY_FIXED_V0: usize = 44;
+/// v1 固定头（v0 + mtime）。
+const ENTRY_FIXED_V1: usize = 52;
 
 /// 树条目类型。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,7 +76,8 @@ impl EntryKind {
 }
 
 /// 一条树条目：路径 + 类型 + 对象地址（File = 内容提交地址；Dir = ZERO）
-/// + 文件字节数（Dir = 0）。size 随写落入树，STAT 不得再 checkout
+/// + 文件字节数（Dir = 0）+ mtime（rdtime ticks；0 = 未知）。
+/// size/mtime 随写落入树，STAT 不得再 checkout
 /// （AD-3 客户端块 offset 0 = `/bin/shell` .text）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FsEntry {
@@ -74,6 +85,7 @@ pub struct FsEntry {
     pub kind: EntryKind,
     pub object: Hash,
     pub size: u64,
+    pub mtime: u64,
 }
 
 /// FsBackend 结构化错误（无 panic、无静默）。
@@ -187,24 +199,26 @@ fn check_path(path: &str, allow_root: bool) -> Result<(), FsError> {
 }
 
 /// 序列化树（canonical：条目按 path 排序由调用方保证）。
+/// CLOCK-2：reserved=1 + size 后跟 mtime（新树一律 v1）。
 fn serialize_tree(entries: &[FsEntry]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(8 + entries.len() * 56);
+    let mut out = Vec::with_capacity(8 + entries.len() * 64);
     out.extend_from_slice(&TREE_MAGIC.to_le_bytes());
     out.extend_from_slice(&(entries.len() as u32).to_le_bytes());
     for e in entries {
         let path = e.path.as_bytes();
         out.extend_from_slice(&(path.len() as u16).to_le_bytes());
         out.push(e.kind as u8);
-        out.push(0); // reserved（canonical 固定 0）
+        out.push(TREE_RESERVED_V1);
         out.extend_from_slice(e.object.as_bytes());
         out.extend_from_slice(&e.size.to_le_bytes());
+        out.extend_from_slice(&e.mtime.to_le_bytes());
         out.extend_from_slice(path);
     }
     out
 }
 
-/// 严格解析树序列化（魔数 / 类型合法 / reserved==0 / 路径严格递增 /
-/// 长度逐条自洽且无尾部冗余）。
+/// 严格解析树序列化（魔数 / 类型合法 / reserved∈{0,1} / 路径严格递增 /
+/// 长度逐条自洽且无尾部冗余）。reserved=0 → mtime=0（CLOCK-1 树）。
 fn parse_tree(bytes: &[u8]) -> Option<Vec<FsEntry>> {
     if bytes.len() < 8 {
         return None;
@@ -214,27 +228,40 @@ fn parse_tree(bytes: &[u8]) -> Option<Vec<FsEntry>> {
     }
     let count = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]) as usize;
     // 容量防御：损坏输入的 count 可达 u32 上限——以实际字节数的下界截断。
-    let mut entries = Vec::with_capacity(count.min(bytes.len() / 44));
+    let mut entries = Vec::with_capacity(count.min(bytes.len() / ENTRY_FIXED_V0));
     let mut pos = 8usize;
     let mut prev = String::new();
     for _ in 0..count {
-        if pos + 44 > bytes.len() {
+        if pos + 4 > bytes.len() {
             return None;
         }
         let plen = u16::from_le_bytes([bytes[pos], bytes[pos + 1]]) as usize;
-        if plen == 0 || pos + 44 + plen > bytes.len() {
+        let reserved = bytes[pos + 3];
+        let fixed = match reserved {
+            TREE_RESERVED_V0 => ENTRY_FIXED_V0,
+            TREE_RESERVED_V1 => ENTRY_FIXED_V1,
+            _ => return None,
+        };
+        if plen == 0 || pos + fixed + plen > bytes.len() {
             return None;
         }
         let kind = EntryKind::from_u8(bytes[pos + 2])?;
-        if bytes[pos + 3] != 0 {
-            return None;
-        }
         let mut raw = [0u8; 32];
         raw.copy_from_slice(&bytes[pos + 4..pos + 36]);
         let mut size_raw = [0u8; 8];
         size_raw.copy_from_slice(&bytes[pos + 36..pos + 44]);
         let size = u64::from_le_bytes(size_raw);
-        let path = core::str::from_utf8(&bytes[pos + 44..pos + 44 + plen]).ok()?.to_string();
+        let mtime = if reserved == TREE_RESERVED_V1 {
+            let mut t = [0u8; 8];
+            t.copy_from_slice(&bytes[pos + 44..pos + 52]);
+            u64::from_le_bytes(t)
+        } else {
+            0
+        };
+        let path_off = pos + fixed;
+        let path = core::str::from_utf8(&bytes[path_off..path_off + plen])
+            .ok()?
+            .to_string();
         if path <= prev {
             return None; // 严格递增（canonical）
         }
@@ -244,8 +271,9 @@ fn parse_tree(bytes: &[u8]) -> Option<Vec<FsEntry>> {
             kind,
             object: Hash::from(raw),
             size,
+            mtime,
         });
-        pos += 44 + plen;
+        pos += fixed + plen;
     }
     if pos != bytes.len() {
         return None; // 尾部冗余 = 非规范编码
@@ -346,15 +374,19 @@ impl<S: FsStore> FsBackend<S> {
         }
     }
 
-    /// STAT 元数据（FS-4）：(kind, size)。目录 size=0；文件 = 写入时记下的
-    /// 字节数。不得 checkout（store I/O 打客户端块 offset 0）。
-    pub fn stat_meta(&self, path: &str) -> Result<(EntryKind, u64), FsError> {
+    /// STAT 元数据（FS-4 + CLOCK-2）：(kind, size, mtime)。目录 size=0；
+    /// 文件 = 写入时记下的字节数。mtime = 树上 ticks（v0 树 = 0）。
+    /// 不得 checkout（store I/O 打客户端块 offset 0）。根 `/` mtime=0。
+    pub fn stat_meta(&self, path: &str) -> Result<(EntryKind, u64, u64), FsError> {
         let (kind, _) = self.stat(path)?;
-        if kind != EntryKind::File {
-            return Ok((kind, 0));
+        if path == "/" {
+            return Ok((kind, 0, 0));
         }
         match self.find(path) {
-            Some(e) => Ok((kind, e.size)),
+            Some(e) => {
+                let size = if e.kind == EntryKind::File { e.size } else { 0 };
+                Ok((e.kind, size, e.mtime))
+            }
             None => Err(FsError::NotFound {
                 path: path.to_string(),
             }),
@@ -418,7 +450,8 @@ impl<S: FsStore> FsBackend<S> {
     }
 
     /// write：内容提交 → 树编辑 → 新树提交 → tip 推进（CoW，父链保留）。
-    pub fn write(&mut self, path: &str, content: &[u8]) -> Result<(), FsError> {
+    /// `mtime` 由调用方注入（vfs = `syscall::time()`；host 测试可写 0）。
+    pub fn write(&mut self, path: &str, content: &[u8], mtime: u64) -> Result<(), FsError> {
         check_path(path, false)?;
         self.require_parent_dir(path)?;
         if let Some(e) = self.find(path) {
@@ -434,6 +467,7 @@ impl<S: FsStore> FsBackend<S> {
             kind: EntryKind::File,
             object,
             size: content.len() as u64,
+            mtime,
         };
         self.commit_edited(|tree| {
             match tree.iter().position(|e| e.path == path) {
@@ -445,7 +479,8 @@ impl<S: FsStore> FsBackend<S> {
     }
 
     /// mkdir：空目录条目（object = ZERO）。父目录必须存在且为目录。
-    pub fn mkdir(&mut self, path: &str) -> Result<(), FsError> {
+    /// `mtime` 由调用方注入（同 [`Self::write`]）。
+    pub fn mkdir(&mut self, path: &str, mtime: u64) -> Result<(), FsError> {
         check_path(path, false)?;
         self.require_parent_dir(path)?;
         if self.find(path).is_some() {
@@ -458,6 +493,7 @@ impl<S: FsStore> FsBackend<S> {
             kind: EntryKind::Dir,
             object: Hash::ZERO,
             size: 0,
+            mtime,
         };
         self.commit_edited(|tree| {
             tree.push(entry);
