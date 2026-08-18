@@ -5,7 +5,7 @@
 //! 装入 RAM disk 未用区 0x8A200000（blktest 仅用块 42），pm 运行期复制进
 //! MM 池块后经 process_create 创建（内核 guest 区 HPA → RWX → .bss 可写；
 //! = D46「运行期从存储装载程序」+ D50 RAM disk 数据面的组合延伸）。
-//! 本进程全部可写状态（64KiB 链接栈 + 1MiB size-class 堆 + tmpfs inode 表/8KiB heap）
+//! 本进程全部可写状态（64KiB 链接栈 + 1MiB+64KiB size-class 堆 + tmpfs inode 表/8KiB heap）
 //! 都在镜像块 .bss 内——**不占独立 MM 可写块**（资源账见 service_pm
 //! fs_scenario / normal_boot 头注释）。
 //!

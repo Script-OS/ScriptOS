@@ -542,6 +542,28 @@ D 后并行：{F1, G, I}；F1 后 {F1b, F2}（F1b 可与 F2 并行）；J 依赖
 
 **验证摘要（2026-08-18）**：host `cargo test -p mem` **13/13**。QEMU **VERIFY 1/1 EXIT=0**。**`'D'` attempt-1**：populated 30 + 全序列 + 零 `out of memory`/`heap exhausted`。store/vfs 1MiB 页堆扛住长会话。
 
+### Task MEM-9：store/vfs 堆 +1 页（M8-5 触发；状态=实现完成 2026-08-18）
+
+> M8-5 第 33 槽 `/bin/dd` 后 `'D'` 两次在 switch-0 后 `ls` 命中 `service-store PANIC: library/alloc/src/alloc.rs:437`。M8-4（32 槽）同序列 attempt-1 过。触发 = 33 份 lorefs `/bin` 物化 + 长会话 checkout 把 16×64KiB 页顶满（MEM-8 空页才回收）。不是新泄漏补丁，是容量 +1 页。
+
+**Implementation Goal**：`HEAP_SIZE` 1MiB → 1MiB+64KiB（17 页）。2MiB 服务块账仍成立（镜像 + 堆 + 64KiB 栈 < 2MiB）。tmpfs 8KiB / syscall / VERIFY J 不动。
+
+**Allowed Change Surface**：`sos-services` `bump::HEAP_SIZE` + 注释 + host pin；store/vfs 注释；PLAN / 状态表。不得动 tmpfs、syscall、内核、hivebase。
+
+**Required Invariants**：host pin 新值；M8-5 `'D'` 零 alloc panic；VERIFY 1/1。
+
+**Authorized Complexity**：常量 +1 页。不改分配器。
+
+**Forbidden Simplifications**：回到 1.75MiB；顺手改 tmpfs。
+
+**Verification Tier**：host `HEAP_SIZE==0x110000`。VERIFY 1/1。`'D'` 1/1 含 dd 证据、零 store PANIC。
+
+**Deferred**：页内整理；按对象 GC lore 中间树。
+
+**Reject Conditions**：tmpfs ENOSPC 消失；VERIFY 漂移。
+
+**验证摘要（2026-08-18）**：host pin `HEAP_SIZE==0x110000` + sos-services 20/20。**VERIFY 1/1**。**`'D'` attempt-1** 零 store PANIC + M8-5 dd 证据。2MiB 块账仍成立。
+
 ### Task PT：页表与物理内存所有权（D65；状态=PT-5 实现完成 2026-08-18）
 
 > 用户 2026-08-18：「QEMU 只指定给多少硬件内存，ScriptOS 自行把内存管理起来，包括起始虚拟地址和物理地址的页表转换。结合 Tolaria 页表资料与本架构，设计独有页表管理，登记 PLAN/架构，分批实现。」权威设计 = `ARCHITECTURE.md` §2.10 + D65。本系列是那份设计的任务拆分。**不是** Linux mm 移植，**不是** 影子页表。
@@ -723,7 +745,7 @@ D 后并行：{F1, G, I}；F1 后 {F1b, F2}（F1b 可与 F2 并行）；J 依赖
 
 **Reject Conditions**：VERIFY 漂移；槽越界。
 
-**验证摘要（2026-08-18）**：host apps 40+6、sos-services 20/20。**VERIFY 1/1**。`'D'`：`dd if=/tmp/note.txt of=/tmp/d.out -> 5 bytes`；sort/uniq 锚点不回归；populated 33。33×48KiB 终点 0x8999C000 < 0x89A00000。长会话 store 堆顶满见后续 MEM-9。
+**验证摘要（2026-08-18）**：host apps 40+6、sos-services 20/20。**VERIFY 1/1**。首轮 `'D'` 两次在 switch-0 后 `ls` 命中 store alloc panic（33 `/bin` 物化顶满 16 页）→ MEM-9 +1 页后 **`'D'` attempt-1**：`dd if=/tmp/note.txt of=/tmp/d.out -> 5 bytes`；sort/uniq 锚点不回归；populated 33；零 PANIC。33×48KiB 终点 0x8999C000 < 0x89A00000。
 
 ### Task M8-4：`sort` + `uniq`（ROADMAP P2 ④⑤ 内存内起步；状态=实现完成 2026-08-18）
 
@@ -908,6 +930,7 @@ D 后并行：{F1, G, I}；F1 后 {F1b, F2}（F1b 可与 F2 并行）；J 依赖
 | MEM-6 ws shrink | 实现完成（2026-08-18） | syscall 12 op 9。`'D'` grow 4 → shrink 2 → quota 2。VERIFY 1/1。W1 复用起点不回归。 |
 | MEM-7 相邻空闲合并 | 实现完成（2026-08-18） | heap 大对象 + HPA 记录 coalesce。host 11/11。`'D'` 28 MiB @ 0x8e200000。VERIFY 1/1（切行重试）。 |
 | MEM-8 64KiB page heap | 实现完成（2026-08-18） | mem 13/13。VERIFY 1/1 + `'D'` 1/1 零 OOM |
+| MEM-9 store/vfs +1 页 | 实现完成（2026-08-18） | HEAP_SIZE +64KiB。`'D'` 零 store PANIC |
 | PT-1 发现硬件 RAM | 实现完成（2026-08-18，D65） | DTB `/memory` → 256 MiB via dtb。VERIFY 1/1。零改映射 |
 | PT-2 HPA 帧池 | 实现完成（2026-08-18，D65） | 128 total / 106 reserved / 22 free。VERIFY 1/1。零改映射 |
 | PT-3 动态 guest G 阶段 | 实现完成（2026-08-18，D65） | 散帧叶 GPA≠HPA + 帧池取还复原。VERIFY 1/1。id 0/1 恒等 |

@@ -1544,6 +1544,8 @@ pub mod console {
 /// **MEM-2（2026-08-18）**：分配器从「只进不退 bump」换成 [`mem::Heap`]。
 /// **MEM-3（2026-08-18）**：`HEAP_SIZE` 1.75MiB → **1MiB**（撤销 N3 泄漏
 /// 扩容；活对象峰值按 E2b 原论证 = 物化 256KiB + 元数据）。
+/// **MEM-9（2026-08-18）**：+1×64KiB 页（M8-5 第 33 槽 `/bin` 物化后
+/// `'D'` 长会话 store alloc panic；17 页，非回到 1.75MiB）。
 ///
 /// 语义与界限：单 hart 顺序执行、无锁；内容寻址对象仍在 MM 区块不进堆；
 /// `layout.align() > 16` 或耗尽 → null（alloc 失败）。tmpfs 8KiB first-fit
@@ -1555,11 +1557,12 @@ pub mod bump {
 
     use mem::Heap;
 
-    /// 堆区大小（**1MiB——MEM-3 撤销 N3 1.75MiB 泄漏扩容**）。
+    /// 堆区大小（**MEM-9：1MiB + 64KiB = 17 页**；MEM-3 的 1MiB 底线
+    /// 加上 M8-5 第 33 `/bin` 物化所需的一页）。
     /// **槽位账（行级）**：store 槽 0x86200000..0x86400000（2MiB）——
-    /// 镜像 + 堆 1MiB + 栈 64KB ≤ 2MiB；vfs 镜像块同款 2MiB RWX。
+    /// 镜像 + 堆 1088KiB + 栈 64KB ≤ 2MiB；vfs 镜像块同款 2MiB RWX。
     /// .bss 为 NOBITS 不进平铺文件。
-    pub const HEAP_SIZE: usize = 0x10_0000; // 1 MiB
+    pub const HEAP_SIZE: usize = 0x11_0000; // 1 MiB + 64 KiB
 
     #[repr(align(16))]
     struct Arena([u8; HEAP_SIZE]);
@@ -1865,7 +1868,7 @@ mod bump_recycle_tests {
 
     #[test]
     fn size_class_recycles_aligns_and_is_one_mib() {
-        assert_eq!(HEAP_SIZE, 0x10_0000);
+        assert_eq!(HEAP_SIZE, 0x11_0000);
         reset_for_test();
         let a = BumpAllocator::new();
         unsafe {
