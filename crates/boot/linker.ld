@@ -38,8 +38,12 @@ SECTIONS
         *(.sbss .sbss.*)
         *(.bss .bss.*)
         . = ALIGN(16);
-        . += 0x20000;            /* 128 KiB 启动栈 */
+        . += 0x20000;            /* 128 KiB 启动栈（hart 0） */
         _stack_top = .;
+        /* S2-1：HSM 拉起的 hart 栈（含 boot hart≠0 时的 hart 0）。
+           每 hart 16 KiB × 4（-smp 4 预留）。 */
+        . += 0x4000 * 4;
+        _stack_secondary_end = .;
         _bss_end = .;
     }
 

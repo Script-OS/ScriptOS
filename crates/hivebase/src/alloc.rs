@@ -25,6 +25,7 @@
 //! 本身 `!Sync`，故以非 pub 包装类型 + `unsafe impl Sync` 恢复，SAFETY 论证见
 //! `Regions`/`PtGroups` 定义处），所有访问经 `unsafe { &*X.0.get() }`，
 //! SAFETY 依据 = 单 hart 顺序模型（见各 unsafe 块注释）。
+//! S0 R1：REGIONS / PT_GROUPS = (c) hart0 独占（R9：分配器永归决策 hart）。
 //!
 //! 耗尽时返回结构化错误（`AllocError`），由调用方打印诊断；绝不 panic、绝不静默。
 
@@ -64,10 +65,12 @@ const EMPTY_RECORD: RegionRecord = RegionRecord { start: 0, size: 0, in_use: fal
 /// 所有访问都在同一顺序执行流中，不存在并发访问路径；
 /// `UnsafeCell` 仅承载内部可变性（`UnsafeCell` 本身 `!Sync`，本包装
 /// 以 SAFETY 论证恢复 `Sync` 以满足 `static` 的类型约束）。
+/// R1 (c) hart0 独占。
 struct Regions(UnsafeCell<[RegionRecord; REGION_MAX_RECORDS]>);
 /// SAFETY：`Regions` 非 pub（仅本 crate 内使用）；本 crate 运行于单 hart
 /// 顺序执行模型（无线程、无中断路由），所有访问点（unsafe 块）都在同一
 /// 执行流内顺序发生，不存在跨执行流共享或数据竞争。
+/// R1 (c) hart0 独占（R9）。
 unsafe impl Sync for Regions {}
 
 static REGIONS: Regions = Regions(UnsafeCell::new([EMPTY_RECORD; REGION_MAX_RECORDS]));
@@ -245,8 +248,10 @@ pub const PT_GROUP_MID_OFF: usize = 0x4000;
 pub const PT_POOL_GROUPS: usize = 8;
 
 /// 单 hart 固件全局（与 `Regions` 相同的并发论证，见其 SAFETY 注释）。
+/// R1 (c) hart0 独占。
 struct PtGroups(UnsafeCell<[bool; PT_POOL_GROUPS]>);
 /// SAFETY：同 `Regions` —— 非 pub、单 hart 顺序执行模型、无并发访问路径。
+/// R1 (c) hart0 独占（R9）。
 unsafe impl Sync for PtGroups {}
 
 static PT_GROUPS: PtGroups = PtGroups(UnsafeCell::new([false; PT_POOL_GROUPS]));

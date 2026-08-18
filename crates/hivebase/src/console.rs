@@ -62,6 +62,7 @@ pub fn uart_poke_rx() {
 /// 路径（写 THR + THRE 检查）在 FIFO 模式下语义不变。与 uart_poke_rx
 /// 同属 W1 输入交付加固（根因修复 = guest_w.S 模式门控）。HS 物理写
 /// 直通设备（同 uart_poke_rx 论证）；单 hart boot 期执行一次。
+/// R1 (c) 共享设备初始化一次性（R11，hart 0）；S1 仅 hart 0 跑到此处。
 #[inline]
 pub fn uart_enable_fifo() {
     // SAFETY：HS 模式物理访问；0x10000002 = QEMU virt UART0 FCR。
@@ -70,15 +71,23 @@ pub fn uart_enable_fifo() {
     }
 }
 
-pub fn putstr(s: &str) {
+fn putstr_raw(s: &str) {
     for c in s.bytes() {
         putchar(c);
     }
 }
 
+pub fn putstr(s: &str) {
+    let sie = record_lock();
+    putstr_raw(s);
+    record_unlock(sie);
+}
+
 pub fn putdec(mut n: usize) {
+    let sie = record_lock();
     if n == 0 {
         putchar(b'0');
+        record_unlock(sie);
         return;
     }
     let mut buf = [0u8; 20];
@@ -91,14 +100,55 @@ pub fn putdec(mut n: usize) {
     for b in &buf[i..] {
         putchar(*b);
     }
+    record_unlock(sie);
+}
+
+/// D59 Phase 1（S2-1 提前落地）：AMO 锁一条 putstr/putdec/puthex，锁前关 SIE。
+/// 完整「一行 = 多次 helper」仍可能在调用边界交错；单次 putstr 锚点连续。
+static RECORD_LOCK: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+fn record_lock() -> usize {
+    let sie: usize;
+    unsafe {
+        core::arch::asm!("csrrc {s}, sstatus, {b}", s = out(reg) sie, b = in(reg) 2, options(nomem, nostack));
+    }
+    while RECORD_LOCK
+        .compare_exchange(
+            0,
+            1,
+            core::sync::atomic::Ordering::Acquire,
+            core::sync::atomic::Ordering::Relaxed,
+        )
+        .is_err()
+    {
+        core::hint::spin_loop();
+    }
+    sie & 2
+}
+
+fn record_unlock(sie_bit: usize) {
+    RECORD_LOCK.store(0, core::sync::atomic::Ordering::Release);
+    if sie_bit != 0 {
+        unsafe {
+            core::arch::asm!("csrs sstatus, {b}", b = in(reg) 2, options(nomem, nostack));
+        }
+    }
+}
+
+/// 整条 record 持锁输出（= `putstr`；单次调用内连续）。
+pub fn putstr_record(s: &str) {
+    putstr(s);
 }
 
 pub fn puthex(v: usize) {
-    putstr("0x");
+    let sie = record_lock();
+    putchar(b'0');
+    putchar(b'x');
     for shift in (0..usize::BITS).step_by(4).rev() {
         let nibble = ((v >> shift) & 0xf) as u8;
         putchar(if nibble < 10 { b'0' + nibble } else { b'a' + nibble - 10 });
     }
+    record_unlock(sie);
 }
 
 /// 停机（无限 wfi 循环）：仅用于错误终止路径，使 QEMU 挂起、run.sh 兜底超时，

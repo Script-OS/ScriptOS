@@ -40,8 +40,8 @@ uutils/coreutils 的工程结构（2026-08 web 核实）：`src/uu/<util>/` 每�
 
 - **A 类——经典 coreutils 子集**：文件/文本操作（现状：echo/ls/cat/mkdir/rm/write；候选见 ROADMAP backlog）。
 - **B 类——ScriptOS 系统命令**：系统能力面（现状：ps/caps/run/snapshot/rollback/blktest/ws；候选见 ROADMAP backlog）。
-- **shell（B 类，第 14 命令，计划；D54）**：OS 启动后的默认交互 shell（替换 boot 服务 shell）。**在 coreutils 框架中作为一个 app 独立演进**（2026-08-17 增量分析裁定）——v1 实现 = Task Shell-app（架构权威 `docs/SHELL-APP.md`，只管 v1 实现与判定迁移）；v1 之后的一切特性增量（env/历史/管道/demo 迁移/行编辑/嵌套 shell/VERIFY 单 shell 化）由 `ROADMAP.md` §2.1 驱动立项（Task M 系列批次，与其它命令同治理）。
-- **注册表唯一权威** = `sos_services::bin_protocol::BIN_APPS`（tag ↔ 名 ↔ cache VA ↔ 镜像字节数，13 项；tag 编码 = 命令名前 4 字节、不足右侧空格补齐，与 TAG_* 常量同规则）。本文件与 ROADMAP 的索引表只引用、不重复维护；新增命令必须同步登记（§7）。
+- **shell（B 类，第 14 命令；D54）**：OS 启动后的默认交互 shell（替换 NORMAL boot 服务 shell）。**在 coreutils 框架中作为一个 app 独立演进**——v1 = Task Shell-app（架构权威 `docs/SHELL-APP.md`，只管 v1 实现与判定迁移）；v1 之后的一切特性增量（env/历史/管道/demo 迁移/行编辑/嵌套 shell/VERIFY 单 shell 化）由 `ROADMAP.md` §2.1 驱动立项（Task M 系列批次，与其它命令同治理）。
+- **注册表唯一权威** = `sos_services::bin_protocol::BIN_APPS`（tag ↔ 名 ↔ 槽 VA，15 项；镜像长度在槽头；tag 编码 = 命令名前 4 字节、不足右侧空格补齐，与 TAG_* / `tag_from_name` 同规则）。本文件与 ROADMAP 的索引表只引用、不重复维护；新增命令必须同步登记（§7）。
 - **shell help 分组**（service_shell `help_grouped`）= 运行时展示分组（文件/系统/内建/ScriptOS 特性），随命令增加同步更新，但展示归展示、注册表归注册表，二者不互相替代。
 
 ## 4. 仓库组织规范
@@ -53,7 +53,7 @@ crates/apps/
 │                         #   panic=abort、opt-level=2——O3 误编译病史纪律）；不设
 │                         #   [build] target → host `cargo test -p apps` 保持可跑
 ├── entry.S               # 全部命令共用进入点（gp/sp/清 bss → rust_main）
-├── linker.ld             # VA 0x40000000 统一链接；布局 < 0x4001F000 静态断言
+├── linker.ld             # VA 0x40000000 统一链接；布局 < 0x40014000 静态断言（AD-3 PATH_OFF）
 ├── COREUTILS.md          # 本文件：规范权威
 ├── ROADMAP.md            # 路线图 + 命令 backlog + OS 依赖清单
 ├── src/
@@ -75,7 +75,7 @@ src/bin/<name>.rs  →  apps::cmd / apps::client  →  sos_services（协议常�
 
 ## 5. 命令编写规范（强制元素清单，以现状为事实）
 
-每个 `src/bin/<name>.rs` 必须满足（13 个既有命令全部符合；新命令逐条对照）：
+每个 `src/bin/<name>.rs` 必须满足（15 个命令全部符合；新命令逐条对照）：
 
 1. 双目标形态：riscv64 = `#![no_std]` + `#![no_main]` + `global_asm!(include_str!("../../entry.S"))`；host = `fn main() {}` 桩（cargo test 的 bin harness）。
 2. `rust_main() -> !` 以 `client::wait_go()` 起始（/bin exec 路径携带 W 块 HPA；M1 launch 路径补发 GO、HPA=0）。
@@ -86,40 +86,37 @@ src/bin/<name>.rs  →  apps::cmd / apps::client  →  sos_services（协议常�
 7. 输出纪律：证据行由**真实行为**逐字节产生（禁止硬编码）；错误行 = `name <ctx> -> ERR (structured, not silent)`；未知选项/ENOENT/CapDenied 等全部结构化可见。
 8. 数据面纪律：vfs/blk 数据经 W 块共享区块（PATH_OFF/DATA_OFF 等），禁止 IPC 消息流冒充内容。
 9. 纯逻辑（解析/计数/子命令映射）下沉到 `apps::cmd` 并以 host 单测覆盖（VaMem 注入先例：macOS 无法承载 sub-4GiB 映射，解析层必须可注入）。
-10. 尺寸纪律：镜像 ≤ FS_CONTENT_MAX（15872，vfs 协议常量；实际安全余量见 §6 预算表）；命令功能膨胀逼近上限时先查 ROADMAP 演进项（槽头自描述/槽宽提升），不得静默突破。
+10. 尺寸纪律：镜像 ≤ IMAGE_CAP（15864）；命令功能膨胀逼近上限时先查 ROADMAP 演进项（槽宽提升），不得静默突破。
 
 ## 6. 预算与限制（权威数值表；改动必须回本表）
 
 | 项 | 数值 | 事实来源 |
 |---|---|---|
-| 镜像字节上限 | ≤ FS_CONTENT_MAX = 15872（STORE_IO_SIZE 0x4000 − 512） | `sos_services::vfs_protocol` |
+| 镜像字节上限 | ≤ IMAGE_CAP = 15864（FS_CONTENT_MAX − BIN_HEADER_LEN 8） | `bin_protocol` E1 |
 | /bin 槽大小 / 对齐 | 16KiB / 4KiB（镜像 < 16384 才不越槽） | `bin_protocol::BIN_SLOT` |
 | /bin 打包区 | cache VA 0x89810000 起、终点 ≤ 0x89A00000（hello 槽 2MiB 边界；预算 ≈124 槽） | `bin_protocol::BIN_CACHE_BASE/BIN_REGION_BUDGET` + run.sh |
 | argv 块 | ARGV_OFF 0x1F000、区 ≤ 1KiB、argc ≤ 16 | `apps::cmd` + pm 写入侧校验 |
-| 链接布局 | VA 0x40000000；text/rodata/data/bss+16KiB 栈 < 0x4001F000（linker.ld ASSERT） | `apps/linker.ld` |
+| 链接布局 | VA 0x40000000；text/rodata/data/bss+16KiB 栈 < 0x40014000（linker.ld ASSERT，AD-3 PATH_OFF） | `apps/linker.ld` |
 | 系统资源账 | MM 池 8 / IPC 池 88 / 进程槽 14 / 区块账峰值 8/8 | sos-kernel/sos-services 常量（apps 不得突破） |
 | 构建形态 | riscv = 显式 `--target riscv64gc-unknown-none-elf` 平铺二进制；host = cargo test | `apps/.cargo/config.toml` |
 
-**现状镜像尺寸**（2026-08-17 实测，与 `bin_protocol::*_BIN_LEN` 及 run.sh `BIN_LENS` 三处互指）：echo 5104 / ls 9448 / cat 9496 / mkdir 9480 / rm 9448 / write 9632 / ps 4808 / snapshot 9520 / rollback 9512 / caps 9224 / blktest 9352 / run 9288 / ws 14016（总 104312B + ws = 118328B，13 槽 × 16KiB = 208KiB）。
+**E1 后（2026-08-17，D55）**：尺寸不再镜像。槽头 `len` 由 run.sh 打包写入；pm `bin_fill` 读头校验 tag + len ≤ IMAGE_CAP。15 槽 × 16KiB。
 
-**互指纪律（现状）**：镜像字节数在三处维护（`bin_protocol` `*_BIN_LEN` 常量 / run.sh `BIN_LENS` / 实际构建产物），构建后按实测同步；run.sh 打包前置校验（镜像存在 + ≤ 表上限 + ≤ FS_CONTENT_MAX + 槽预算）与 pm 运行时检查双层。**已知缺陷（现状事实）**：BIN_APPS 顺序与 run.sh 打包顺序错配无运行时检测（静默装错命令内容）——修复 = ROADMAP 演进项「槽自描述头」。
+**互指纪律**：run.sh `name:path` 列表顺序与 `BIN_APPS` 互指；tag 由名字派生（`tag_from_name`）。前置校验（镜像存在 + ≤ IMAGE_CAP + 槽预算）+ pm 槽头 tag/len PANIC。错序 → 运行时 PANIC。
 
 ## 7. 新增命令清单（现状 9–10 触点；收敛计划见 ROADMAP）
 
-新增一个命令的**现状**全触点（每步都不可省）：
+当前已登记 **15 命令**（`BIN_APPS`；shell = 第 14，wc = 第 15）。新增命令触点（E1/E3 后）：
 
-1. `src/bin/<name>.rs`（§5 规范 + 双目标形态）
-2. `Cargo.toml` 追加 `[[bin]]`
-3. `sos-services/src/lib.rs` `bin_protocol`：`TAG_<NAME>` + `BIN_APPS` 表项 + `<NAME>_BIN_LEN`（构建后实测同步）
-4. `crates/boot/run.sh`：IMG 路径变量 + 打包循环列表 + `BIN_LENS` 表项
-5. `tests/cmd_tests.rs`：bin 表测试（项数/tag 唯一/槽对齐）与纯逻辑单测
-6. `service_pm.rs`：「FS /bin populated: N commands」证据行名列表与计数
-7. `service_shell.rs`：`help_grouped` 分组（若属既有分组）+ 非内建路径解析覆盖核实
-8. `crates/boot/normal_retry.sh`：注入序列（正向 + 负向各 ≥1）与 watchdog 预算
-9. `crates/boot/run.sh` NORMAL 判定段：命令证据行断言（计数/存在性）
-10. 文档：本文件索引（§3）+ ROADMAP backlog 状态 + `docs/PLAN.md` 任务行 + `crates/README.md` apps 行
-
-收敛计划（**未实现；已立项 Task M5，D55**——E1/E2/E3 + wc pilot 同批，九字段规格见 `docs/PLAN.md` Task M 系列 M5 行）：scaffold 脚本 `new-command.sh`（自动生成 1/2 并打印剩余步骤）+ 槽自描述头（消灭 3/4 的尺寸镜像 + 错序运行时 PANIC 化）+ parse_opts（选项约定锚点）——全部见 ROADMAP 演进项，落地时本清单同步改写为机械流程。
+1. `new-command.sh <name>`（生成 `src/bin/<name>.rs` + `Cargo.toml [[bin]]`）
+2. `bin_protocol`：`TAG_<NAME>` + `BIN_APPS` 行（无 `*_BIN_LEN`）
+3. `run.sh`：`name:path` 打包列表
+4. `tests/cmd_tests.rs`：表测试 + 纯逻辑
+5. `service_pm.rs`：populated 计数/名单
+6. apps-shell `help_grouped` + 必要时 `is_path_cmd`
+7. `normal_retry.sh` 注入
+8. `run.sh` NORMAL 判定
+9. COREUTILS/ROADMAP/PLAN/README 索引
 
 ## 8. 测试矩阵（发布门禁）
 

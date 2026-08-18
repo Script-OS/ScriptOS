@@ -13,6 +13,7 @@
 //! `Sync`，而 `UnsafeCell` 本身 `!Sync`，故以非 pub 包装类型 + `unsafe impl Sync`
 //! 恢复，SAFETY 论证见 `Guests` 定义处），所有访问经 `unsafe { &*X.0.get() }`，
 //! SAFETY 依据 = 单 hart 顺序模型。
+//! S0 R1：GUESTS 表 = (c) hart0 独占（R9：分配器/guest 表所有权不随形态转移）。
 
 use core::cell::UnsafeCell;
 
@@ -40,10 +41,12 @@ struct GuestSlot {
 /// 所有访问都在同一顺序执行流中，不存在并发访问路径；
 /// `UnsafeCell` 仅承载内部可变性（`UnsafeCell` 本身 `!Sync`，本包装
 /// 以 SAFETY 论证恢复 `Sync` 以满足 `static` 的类型约束）。
+/// R1 (c) hart0 独占。
 struct Guests(UnsafeCell<[GuestSlot; MAX_GUESTS]>);
 /// SAFETY：`Guests` 非 pub（仅本 crate 内使用）；本 crate 运行于单 hart
 /// 顺序执行模型（无线程、无中断路由），所有访问点（unsafe 块）都在同一
 /// 执行流内顺序发生，不存在跨执行流共享或数据竞争。
+/// R1 (c) hart0 独占（S2 经决策 hart RPC）。
 unsafe impl Sync for Guests {}
 
 static GUESTS: Guests = Guests(UnsafeCell::new([GuestSlot {
@@ -465,8 +468,8 @@ pub fn destroy(handle: usize) -> Result<(), BadHandle> {
     // SAFETY：单 hart 顺序执行（模块头注释）。
     unsafe {
         let slot = get_slot_mut(handle).ok_or(BadHandle)?;
-        if slot.ctx.state == GuestState::Running {
-            // 防御性拒绝：B2 不允许销毁运行中的 guest。
+        if matches!(slot.ctx.state, GuestState::Running { .. }) {
+            // 防御性拒绝：仍在某 hart 上执行的 guest 不可销毁（Ready 可）。
             return Err(BadHandle);
         }
         let region_start = slot.ctx.region_start;
@@ -493,7 +496,7 @@ pub fn destroy(handle: usize) -> Result<(), BadHandle> {
     }
 }
 
-/// 重启 guest：重置上下文（寄存器/状态归 Running）并重新载入镜像（真实重建）。
+/// 重启 guest：重置上下文（寄存器/状态归 Ready）并重新载入镜像（真实重建）。
 pub fn restart(handle: usize) -> Result<(), BadHandle> {
     // SAFETY：单 hart 顺序执行（模块头注释）。
     unsafe {

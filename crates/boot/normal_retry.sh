@@ -14,12 +14,9 @@
 # 匹配到自己的 wrapper、kill 自杀于 xargs 中途、QEMU 未被杀 → 尝试永久
 # 挂起，实测踩坑）。
 # **Task M3+N2+N3（2026-08-16）**：提示符带 cwd（sos:/> / sos:/tmp>）；
-# 注入序列在 rollback main 之后追加 demo 命令族（about/feat/demo
-# snapshot/caps/crash/blk/wasm/net/ws——demo net 的 simulated 限速轮
-# ~20s、demo ws 8 次 exec，间隔取 5-6s 覆盖前台阻塞期；输入侧经管道
-# 缓冲交付，FIFO/交付链加固见 W1）；watchdog 300s → 480s（序列总时长
-# ~4-5min）。
-# **Task W2（2026-08-16）**：demo ws 之后、exit 之前插入前台切换块——
+# 注入序列在 rollback main 之后追加 help/about/feat。
+# **Task Shell-app / D54**：demo ×7 删除（→ ROADMAP）；help/about/feat 保留。
+# **Task W2（2026-08-16）**：help/about/feat 之后、exit 之前插入前台切换块——
 # `ws switch 1`（op 5 → HS 设 B 前台）→ B 命令族（echo hi/ls/mkdir demo/
 # run hello/ws list/run crash/ls——B 的独立 /bin/vfs/store 全链 + B 内
 # 崩溃隔离证据：run crash 之后 ls 仍执行）→ `ws switch 0`（回 A）→ A
@@ -35,6 +32,9 @@ for attempt in 1 2 3 4 5 6 7 8 9 10; do
   pgrep -f "qemu-system-riscv6[4]" | xargs -r kill 2>/dev/null
   pgrep -f "net_echo.p[y]" | xargs -r kill 2>/dev/null
   sleep 3
+  # 注入侧与 run.sh 并行启动：不清空旧 log 会立刻命中上一轮的
+  # "sos:/>" / "ws op: self -> ws id 1"，命令灌进 UART 过早。
+  : > target/boot.log
   echo "===== NORMAL attempt $attempt ====="
   ( sleep 1200; pgrep -f "qemu-system-riscv6[4]" | xargs -r kill 2>/dev/null ) &
   WATCH=$!
@@ -49,6 +49,10 @@ for attempt in 1 2 3 4 5 6 7 8 9 10; do
     printf 'mkdir demo\n'; sleep 2
     printf 'write note.txt hello\n'; sleep 2
     printf 'cat note.txt\n'; sleep 2
+    printf 'wc -l /tmp/note.txt\n'; sleep 2
+    printf 'wc -c /tmp/note.txt\n'; sleep 2
+    printf 'wc -x /tmp/note.txt\n'; sleep 2
+    printf 'wc /nosuchfile\n'; sleep 2
     printf 'ls\n'; sleep 2
     printf 'rm note.txt\n'; sleep 2
     printf 'ps\n'; sleep 2
@@ -78,22 +82,10 @@ for attempt in 1 2 3 4 5 6 7 8 9 10; do
     printf 'blktest\n'; sleep 4
     printf 'run crash\n'; sleep 5
     printf 'rollback main\n'; sleep 2
-    # ---- Task N3（2026-08-16）：demo 命令族（shell 内建；全部经真实
-    # 协议链——快照回滚经 vfs/store、caps 经 pm cap 命令组、crash 经
-    # /bin/run exec + F1b、blk 经 /bin exec、wasm 说明 + ps 现状证据、
-    # net 经 pm 按需创建/退出、ws 经 /bin/ws exec 链）。demo net 的
-    # simulated 限速轮 ~20s、demo ws 8 次 exec——间隔 5-6s 覆盖前台
-    # 阻塞期（输入经管道缓冲交付）----
+    # ---- Task N3 + D54：help/about/feat（demo ×7 已删 → ROADMAP）----
     printf 'help\n'; sleep 3
     printf 'about\n'; sleep 3
     printf 'feat\n'; sleep 3
-    printf 'demo snapshot\n'; sleep 5
-    printf 'demo caps\n'; sleep 5
-    printf 'demo crash\n'; sleep 6
-    printf 'demo blk\n'; sleep 5
-    printf 'demo wasm\n'; sleep 3
-    printf 'demo net\n'; sleep 6
-    printf 'demo ws\n'; sleep 6
     # ---- Task W2（2026-08-16）：前台切换 + B workspace 命令族 ----
     # ws switch 1（A 前台输入经真实通路 op 5 → HS 设 B 前台；此后注入的
     # 字符经 getchar 路由只交付 B 的内核——A 的 shell 读 NoData）→ B
@@ -109,7 +101,8 @@ for attempt in 1 2 3 4 5 6 7 8 9 10; do
     # ---- 回 A：ws switch 0 → A 提示符 [A]sos:/> → A 命令继续 ----
     printf 'ws switch 0\n'; sleep 3
     printf 'ps\n'; sleep 2
-    printf 'ls\n'; sleep 2
+    printf 'ls\n'; sleep 3
+    printf 'exit\n'; sleep 2
     printf 'exit\n'
   ) | ./run.sh interactive-debug > /tmp/normal_out_$attempt.txt 2>&1
   RC=$?

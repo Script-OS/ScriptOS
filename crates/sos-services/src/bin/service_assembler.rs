@@ -64,7 +64,7 @@ use sos_services::shell_protocol::{
 };
 use sos_services::store_protocol::{
     ASM_PID, CMD_CHECKOUT, CMD_COMMIT, CMD_SHUTDOWN, ERR_SUCCESS, MAGIC_F1_TERMINAL, MAGIC_GO_F1,
-    NAME_STOR, ST_PID,
+    MAGIC_PREP_READY, NAME_STOR, ST_PID,
 };
 use sos_services::syscall;
 use sos_services::quiet;
@@ -333,6 +333,16 @@ fn normal_service_loop() -> ! {
     }
     // SAFETY：单 hart 顺序执行。
     unsafe { *SCRATCH_HPA.0.get() = 0 };
+    // 通知 pm：j_prep 已提交且数据块已归还。pm 据此才进入 shell 相位
+    // （shell GO 之后才会接输入；提前 GO 会与本函数抢池）。
+    let ack = unsafe { &mut *SEND.0.get() };
+    *ack = Message::new();
+    ack.payload[0..4].copy_from_slice(&MAGIC_PREP_READY.to_le_bytes());
+    let aerr = syscall::ipc_send(PM_PID, ack);
+    if aerr != Error::Success {
+        putstr("[sos-services] service-assembler: PANIC: NORMAL prep-ready send failed, spin\n");
+        loop {}
+    }
     cascade_service_loop()
 }
 

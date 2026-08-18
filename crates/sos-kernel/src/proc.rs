@@ -189,13 +189,18 @@ impl MessageQueue {
         if !pool_alloc(self.cap, &mut newslots) {
             return None;
         }
-        // 重整：现有 count 条按序搬到 slots[0..count]（仅搬下标）
+        // 重整：把旧 cap 个下标按环序（自 head 起）搬到 slots[0..cap]，
+        // 再把新分配的 cap 个下标接到 slots[cap..2*cap]。必须经临时缓冲
+        // ——原地 `slots[i] = slots[(head+i)%cap]` 在 head != 0 时会覆盖
+        // 尚未搬出的活槽（VERIFY 实证：ALLOC 入队后 MM 16→32 预扩容丢掉
+        // 队尾 ALLOC，store boot_blocks 永等回复）。
         let cap = self.cap;
-        for i in 0..self.count {
-            let idx = (self.head + i) % cap;
-            if i != idx {
-                self.slots[i] = self.slots[idx];
-            }
+        let mut ordered = [usize::MAX; MAX_QUEUE_CAP];
+        for i in 0..cap {
+            ordered[i] = self.slots[(self.head + i) % cap];
+        }
+        for i in 0..cap {
+            self.slots[i] = ordered[i];
         }
         self.head = 0;
         for i in 0..cap {

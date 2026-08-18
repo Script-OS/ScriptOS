@@ -5,12 +5,12 @@
  * run.sh 装入 RAM disk 0x8A400000，assembler j_prep 直读提交 store，
  * `run <app>` 时 checkout 物化到 2MiB 区块（RWX）后 process_create。
  *
- * argv 块协议（不变量 ⑤）：pm 在 CMD_LAUNCH 之前把 argv 块写入 app 区块
- * ARGV_OFF = 0x1F000（VA 0x4001F000）——checkout 只写 [0, len)（len =
- * ECHO_LEN 64KiB），argv 区与 checkout 区不得重叠。本脚本把 .text/
- * .rodata/.data/.bss + 栈全部压在 0x40010000 以下，并以 ASSERT 静态断言
- * 链接布局末端 < 0x4001F000（ARGV_OFF）——布局漂移在链接期失败，不进入
- * 运行期。
+ * argv 块协议（不变量 ⑤）+ Task Shell-app AD-3 单块布局：pm 在
+ * CMD_LAUNCH/CMD_EXEC 之前把 argv 块写入 app 区块 ARGV_OFF = 0x1F000
+ * （VA 0x4001F000）。shell 镜像块即数据面：PATH_OFF 0x14000 / DATA_OFF
+ * 0x18000 / SHELL_ARGV_OFF 0x1C000 与代码/栈互不重叠。ASSERT 把布局末端
+ * 收紧到 < 0x40014000（PATH_OFF）——既有 13 bin 最大布局 ≈0x8000，越界
+ * 在链接期失败，不进入运行期。
  */
 OUTPUT_ARCH(riscv)
 ENTRY(_start)
@@ -58,7 +58,7 @@ SECTIONS
     }
 }
 
-/* argv 块协议静态断言（不变量 ⑤）：链接布局末端（含栈）必须小于
- * ARGV_OFF 0x1F000——与 checkout 区 [0, len) 及 argv 区 [0x1F000, +1KiB)
- * 三者互不重叠。违规在链接期失败。 */
-ASSERT(_stack_top < BASE_ADDRESS + 0x1F000, "app link layout overlaps argv block at VA 0x4001F000 (ARGV_OFF)")
+/* AD-3 单块布局静态断言：链接布局末端（含栈）必须小于 PATH_OFF
+ * 0x14000——与 vfs path 区 [0x14000, 0x18000)、DATA 区、argv 转发区
+ * 及自身 argv 块互不重叠。违规在链接期失败。 */
+ASSERT(_stack_top < BASE_ADDRESS + 0x14000, "app link layout overlaps shell data plane at VA 0x40014000 (PATH_OFF)")

@@ -33,8 +33,9 @@
 //!   SRST 收口相位的 WB 内核）在注册处显式 mark；动态探针（ws 2..7）
 //!   与 F2 探针（VERIFY ws 1）不 mark = 非交互。release() 清除——防止
 //!   destroy 内核 guest 后同 ws id 复用的探针继承交互位。
-//! - **ws_switch 三重校验**：(a) 在册、(b) Running、(c) 交互——任一
-//!   不满足 → InvalidArg + HS 结构化诊断行 + **前台不变**。
+//! - **ws_switch 三重校验**：(a) 在册、(b) Ready 或 Running{hart}（对外
+//!   仍报 Running）、(c) 交互——任一不满足 → InvalidArg + HS 结构化诊断行
+//!   + **前台不变**。
 //! - **self 诊断行与 B 创建的一次性门控**：NORMAL 下 shell 的空闲段
 //!   周期性重查 op 6（前台跳变检测，service_shell.rs）——诊断行
 //!   per-ws-id 首次打印后静默（既有判定锚点全锚定首次调用）；A 的
@@ -56,10 +57,13 @@
 //! Running guest——先把状态置 Dead（= 终止 + 回收）。安全依据：ws ops
 //! 只在**活动 guest**（当前 trap 中的 guest）的执行流内被处理，目标 guest
 //! 必非活动 guest；活动 guest 不可销毁由 id 0 拒绝 + 纵深防御指针比较
-//! 双重覆盖。轮转集内 Dead guest 天然跳过（state != Running）。
+//! 双重覆盖。轮转集内 Dead/Done guest 天然跳过（!is_live）。
 //!
 //! 并发说明：全部操作在 HS trap 上下文执行（单 hart 顺序模型），与
 //! lifecycle/alloc 相同的 UnsafeCell 承载 + `unsafe impl Sync` 论证。
+//! S0 R1：本模块全部可变全局 = (c) hart0 独占（R9/R10：ws 表/前台/交互
+//! 位不随形态转移；S2 执行 hart 经 RPC）。禁止新增「全局可变 + 单 hart
+//! 论证」第四形态。
 
 use core::cell::UnsafeCell;
 
@@ -120,9 +124,11 @@ struct WsSlot {
 
 /// 单 hart 固件全局（与 lifecycle/alloc 相同并发论证：非 pub、单 hart
 /// 顺序执行、无中断路由；UnsafeCell 仅承载内部可变性）。
+/// R1 (c) hart0 独占。
 struct WsTable(UnsafeCell<[WsSlot; WS_MAX]>);
 /// SAFETY：`WsTable` 非 pub（仅本 crate）；本 crate 运行于单 hart 顺序
 /// 执行模型，所有访问点（unsafe 块）都在同一执行流内顺序发生。
+/// R1 (c) hart0 独占（S2 经决策 hart RPC）。
 unsafe impl Sync for WsTable {}
 
 static WS: WsTable = WsTable(UnsafeCell::new([WsSlot { handle: WS_FREE }; WS_MAX]));
@@ -130,7 +136,7 @@ static WS: WsTable = WsTable(UnsafeCell::new([WsSlot { handle: WS_FREE }; WS_MAX
 /// W2-FIX：per-ws-id 交互标志（内核装配域 guest = 交互、动态探针 =
 /// 非交互）。ws_switch 三重校验第 (c) 项；release() 清除。
 struct Interactive(UnsafeCell<[bool; WS_MAX]>);
-/// SAFETY：同 WsTable（非 pub、单 hart 顺序执行）。
+/// SAFETY：同 WsTable（非 pub、单 hart 顺序执行）。R1 (c) hart0 独占。
 unsafe impl Sync for Interactive {}
 
 static INTERACTIVE: Interactive = Interactive(UnsafeCell::new([false; WS_MAX]));
@@ -138,7 +144,7 @@ static INTERACTIVE: Interactive = Interactive(UnsafeCell::new([false; WS_MAX]));
 /// W2-FIX：per-ws-id 的 self 诊断行一次性门控（NORMAL 下 shell 空闲段
 /// 周期性 op 6 重查——逐次打印 = 日志洪水；既有判定锚点全锚定首次调用）。
 struct SelfPrinted(UnsafeCell<[bool; WS_MAX]>);
-/// SAFETY：同 WsTable（非 pub、单 hart 顺序执行）。
+/// SAFETY：同 WsTable（非 pub、单 hart 顺序执行）。R1 (c) hart0 独占。
 unsafe impl Sync for SelfPrinted {}
 
 static SELF_PRINTED: SelfPrinted = SelfPrinted(UnsafeCell::new([false; WS_MAX]));
@@ -181,18 +187,33 @@ fn mark_self_printed(ws_id: usize) {
 
 /// W2：前台 ws id 承载（默认 0）。单 hart 顺序执行（同 WsTable 论证）。
 struct Foreground(UnsafeCell<usize>);
-/// SAFETY：同 WsTable（非 pub、单 hart 顺序执行）。
+/// SAFETY：同 WsTable（非 pub、单 hart 顺序执行）。R1 (c) hart0 独占。
 unsafe impl Sync for Foreground {}
 
 /// W2：B workspace boot 完成信号（同 WsTable 论证）。
 struct BReady(UnsafeCell<bool>);
-/// SAFETY：同 WsTable（非 pub、单 hart 顺序执行）。
+/// SAFETY：同 WsTable（非 pub、单 hart 顺序执行）。R1 (c) hart0 独占。
 unsafe impl Sync for BReady {}
 
 /// 当前前台 ws id（getchar 路由判定源）。
 pub fn foreground() -> usize {
-    // SAFETY：单 hart 顺序执行。
+    // SAFETY：单 hart 顺序执行。R1 (c) hart0 独占。
     unsafe { *FOREGROUND.0.get() }
+}
+
+/// R8：本 hart 是否前台 guest 的宿主。
+/// S1 单 hart：等价于 `current_ws_id() == Some(foreground())`。
+pub fn is_foreground_host_hart() -> bool {
+    current_ws_id() == Some(foreground())
+}
+
+/// R8：本 hart 可否碰 UART（poke + getchar）。
+/// S1 单 hart 恒 true——唯一 hart 仍对前后台 getchar 一律 poke（chardev
+/// re-arm）。S2：仅前台宿主 hart；后台 hart 只查 FOREGROUND 返回 NoData。
+/// `inline(never)`：避免 release 把恒 true 内联后判 else 不可达。
+#[inline(never)]
+pub fn this_hart_may_touch_uart() -> bool {
+    true
 }
 
 fn set_foreground(id: usize) {
@@ -316,11 +337,12 @@ fn ws_switch(id: usize) -> (usize, usize) {
         }
     };
     let ctx = crate::lifecycle::ctx(handle).expect("ws ctx must exist");
-    if ctx.state != crate::context::GuestState::Running {
+    // Ready 或 Running{hart} 均可切换（Ready = 可运行未上 hart）。
+    if !ctx.state.is_live() {
         putstr("[hivebase] ws op: switch id ");
         putdec(id);
         putstr(" DENIED: guest not running (state = ");
-        putdec(ctx.state as usize);
+        putdec(ctx.state.visible_code());
         putstr(") (InvalidArg)\n");
         return (ERR_INVALID_ARG, 0);
     }
@@ -417,8 +439,8 @@ fn ws_list() -> (usize, usize) {
     (ERR_SUCCESS, count | (bitmap << 8))
 }
 
-/// status(id)：a1 = state | (region_start << 8)（state = GuestState 同值
-/// Running=0/Dead=1/Done=2）。id 越界/不在位 → InvalidArg。
+/// status(id)：a1 = state | (region_start << 8)（对外码 Running=0/Dead=1/
+/// Done=2；Ready 与 Running{hart} 都报 0）。id 越界/不在位 → InvalidArg。
 fn ws_status(id: usize) -> (usize, usize) {
     let handle = match handle_of(id) {
         Some(h) => h,
@@ -433,7 +455,7 @@ fn ws_status(id: usize) -> (usize, usize) {
         Some(c) => c,
         None => return (ERR_INVALID_ARG, 0),
     };
-    let state = ctx.state as usize;
+    let state = ctx.state.visible_code();
     (ERR_SUCCESS, state | (ctx.region_start << 8))
 }
 
@@ -532,9 +554,9 @@ fn ws_destroy_impl(id: usize) -> Result<(), usize> {
             putstr("[hivebase] ws op: destroy DENIED: active guest (InvalidArg)\n");
             return Err(ERR_INVALID_ARG);
         }
-        if ctx.state == GuestState::Running {
+        if ctx.state.is_live() {
             // ws destroy = 终止 + 回收（B2 的 Running 拒绝守卫针对活动
-            // guest 的抢占语义；ws 语义下目标 guest 已静止）。
+            // guest 的抢占语义；ws 语义下目标 guest 已静止，Ready 亦同）。
             ctx.state = GuestState::Dead;
         }
     }

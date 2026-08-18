@@ -82,7 +82,7 @@ use sos_services::blk_protocol::{
     BLK_CACHE_HPA, BLK_PID, BLK_W_VA, BLK_W_VA_PM, CMD_SHUTDOWN as CMD_BLK_SHUTDOWN, GO_MAGIC as J4_GO_MAGIC,
 };
 use sos_services::bin_protocol::{
-    BIN_APPS, CMD_EXEC, EXEC_GO_MAGIC, TAG_RUN,
+    BIN_APPS, BIN_HEADER_LEN, CMD_EXEC, EXEC_GO_MAGIC, IMAGE_CAP, TAG_RUN, TAG_SHELL,
 };
 use sos_services::cap_protocol::{
     CAP_FS_READ, CAP_FS_WRITE, CAP_IPC_USE, CAP_STORE_READ, CAP_TARGET_USER, CMD_CAP_GRANT,
@@ -113,13 +113,14 @@ use sos_services::shell_protocol::{
 };
 use sos_services::store_protocol::{
     ASM_HPA, ASM_PID, CLIENT_HPA, CS_PID, ERR_CAP_DENIED, ERR_CAP_EXPIRED, ERR_SUCCESS,
-    CMD_COMMIT, CMD_GO, CMD_SHUTDOWN as ST_CMD_SHUTDOWN, IMAGE_VA, MAGIC_GO, MAGIC_GO_F1, MEGAPAGE,
+    CMD_COMMIT, CMD_GO, CMD_SHUTDOWN as ST_CMD_SHUTDOWN, IMAGE_VA, MAGIC_GO, MAGIC_GO_F1,
+    MAGIC_PREP_READY, MEGAPAGE,
     STORE_HPA, ST_PID,
 };
 use sos_services::syscall;
 use sos_services::vfs_protocol::{
     CMD_LS, CMD_MKDIR, CMD_READ, CMD_RM, CMD_ROLLBACK, CMD_SHUTDOWN as CMD_VFS_SHUTDOWN,
-    CMD_SNAPSHOT, CMD_WRITE, DATA_OFF, ERR_NOENT, ERR_NOSPC, FS_CONTENT_MAX,
+    CMD_SNAPSHOT, CMD_WRITE, DATA_OFF, ERR_NOENT, ERR_NOSPC,
     GO_MAGIC as FS_GO_MAGIC, PATH_OFF, VFS_IMAGE_LEN, VFS_PID, VFS_RAMDISK_VA,
 };
 use sos_services::quiet;
@@ -945,23 +946,25 @@ fn n_cascade_send(cmd: u8, target: usize) {
 //   无需 map_block）→ process_create(RWX) → GO。
 // - **M2（D52）/bin 填充**：vfs GO 之后、assembler 之前——pm 自授
 //   FS_READ|FS_WRITE → 客户端区块（+1 块，峰值 7/8）→ vfs MKDIR /bin +
-//   12 × vfs WRITE /bin/<cmd>（镜像字节 = cache 槽尾 0x89810000 直读，
-//   BIN_APPS 地址表；lorefs CoW 树提交）→ 客户端区块归还（6/8）。
-// - assembler（slot 8）：2 filler 占 5/7 → 创建 → **filler 块归还** → GO
-//   （MAGIC_GO_F1；NORMAL 下汇编器经模式字节跳过装配场景进入服务主循环，
-//   自行 alloc 数据区块（取得归还的 filler 块）→ j_prep → 自行归还——
-//   区块池稳态 6/8，run hello 的 app 区块需要池余量）。
-// - shell（slot 10）：3 filler 占 5/7/9 → **先分配**可写块（= 汇编器归还
-//   的 filler 块，重写 BOT_BLOB 后兼作本相位填充镜像——J4 共享块纪律：
-//   填充代码/数据 < offset 0x200、shell 栈顶 offset 0x4000 向下生长，
-//   写入区距填充代码区 ≥ 15.5KiB 余量）→ 创建 + 映射 + GO（携带块 HPA +
-//   vfs pid）→ filler DIE → **grant shell FS_READ|FS_WRITE**（文件命令
-//   + snapshot/rollback 经 vfs 的权限来源）。
+//   14 × vfs WRITE /bin/<cmd>（镜像字节 = cache 槽尾 0x89810000 直读，
+//   BIN_APPS 地址表，含 /bin/shell；lorefs CoW 树提交）→ 客户端区块归还（6/8）。
+// - assembler（slot 8）：2 filler 占 5/7 → 创建（占住 slot 8）→ DIE 5/7
+//   → GO（MAGIC_GO_F1）→ **等 MAGIC_PREP_READY**（j_prep + 数据块归还）。
+//   池：GO 时 6/8（store3+blk+vfs+filler）→ j_prep +1 = 7/8 → 归还 6/8。
+// - shell（slot 10，**AD-2 / D54**）：必须在 PREP_READY 之后——REPL 一
+//   GO 就接输入，exec 峰值 +2；与 j_prep 重叠会 9/8（'D' 实测 echo 抢在
+//   j_prep 前）。沿用 vfs 相位 filler 写 BOT_BLOB → 3 filler 占 5/7/9 →
+//   单块 @ SHELL_W_VA_PM 物化 `/bin/shell` → process_create 落 pid 10 →
+//   cap_snapshot（USER_CAPS_BOOT）+ grant FS → watch → GO（EXEC_GO_MAGIC
+//   + 本块 HPA）。**不做** map_block(0x40400000)；**不写** M2_EXEC_PID。
+//   峰值 7/8（+shell），DIE 后归还 filler → 稳态 6/8。
 // IPC 池峰值核算（池 88）：boot 20 → blk 相位 40 → vfs 相位峰值 64 →
 //   稳态 40。
 // 区块池峰值核算（池 8）：store 3 + filler 1 + blk W 1 = 5（blk 相位）→
-//   +vfs 1 = 6（vfs 相位）→ /bin 填充 +1 = 7（峰值）→ 归还 6 → 汇编器
-//   相位 filler 归还、asm 数据区块即借即还 → shell 相位 6/8 → 稳态 6/8。
+//   +vfs 1 = 6（vfs 相位）→ /bin 填充 +1 = 7（峰值）→ 归还 6 →
+//   assembler GO 后 j_prep +1 = 7/8 → PREP_READY 归还 6/8 → shell
+//   相位 +1 单块 = 7/8 → filler 归还 → 稳态 6/8（store 3 + blk W 1
+//   + vfs 1 + shell 单块 1）。
 //   **M2 exec 账**：每命令 exec = 镜像块 + W 块 → 峰值 8/8 → 退出回 6/8；
 //   `run <app>` = /bin/run exec（8/8）→ 被启动 app 复用 run 的 W 块
 //   （仍 8/8，见 handle_run）→ app 退出 7/8 → run 退出 6/8。
@@ -1090,13 +1093,6 @@ fn normal_boot() {
     precreate(ASM_HPA, ASM_PID, "service-assembler");
     n_filler_exit(5);
     n_filler_exit(7);
-    // filler 块归还池——汇编器 GO 后自行 alloc 其数据区块（取得本块），
-    // j_prep 提交 launch 内容后汇编器再自行归还（区块池稳态 7/8，
-    // run hello 的 app 区块需要余量；核算见 normal_boot 头注释）。
-    if !j_mm_free(filler_hpa) {
-        putstr("[sos-services] service-pm: PANIC: NORMAL filler block free failed, spin\n");
-        loop {}
-    }
     let go = unsafe { &mut *REPLY.0.get() };
     *go = Message::new();
     go.payload[0..4].copy_from_slice(&MAGIC_GO_F1.to_le_bytes());
@@ -1105,67 +1101,17 @@ fn normal_boot() {
         putstr("[sos-services] service-pm: PANIC: NORMAL assembler go send failed, spin\n");
         loop {}
     }
+    // 等 j_prep + 数据块归还。shell 必须在这之后才 GO——否则 REPL 接
+    // 输入 exec（+2 块）与 j_prep（+1）叠在 filler 仍占用时打满 9/8。
+    n_wait_assembler_prep();
 
-    // ---- ④ shell（slot 10）----
-    // 先分配 shell 可写块（j_mm_alloc 阻塞期间 shell 尚未创建，无首片
-    // yield 竞态窗口）。**J4 共享块纪律**：本块 = 汇编器归还的 filler 块，
-    // 重写 BOT_BLOB 后用作本相位填充进程镜像（填充代码/数据 < offset
-    // 0x200；shell 栈顶 = offset 0x4000 向下生长，写入区距填充代码区
-    // ≥ 15.5KiB 余量——与 VERIFY J4 的 blk/botX 共享块同款纪律）。
-    let shell_w = j_mm_alloc(SHELL_W_VA_PM);
-    // SAFETY：单 hart 顺序执行。
-    unsafe { *SHELL_W_HPA.0.get() = shell_w };
-    g_write_bot(SHELL_W_VA_PM, 0);
-    n_create_filler(shell_w, 5);
-    n_create_filler(shell_w, 7);
-    n_create_filler(shell_w, 9);
-    precreate(SHELL_CACHE_HPA, SHELL_PID, "service-shell");
-    let merr = syscall::map_block(SHELL_PID, SHELL_W_VA, shell_w, PERM_RW);
-    if merr != Error::Success {
-        putstr("[sos-services] service-pm: PANIC: NORMAL shell writable map failed, spin\n");
+    // ---- ④′ shell（slot 10，AD-2 / D54 boot exec 变体）----
+    // assembler 已占 slot 8，fillers 5/7/9 落到期望 pid。filler 块沿用
+    // vfs 相位留下的那一块。j_prep 已还块，本相位峰值 7/8。
+    n_boot_shell(filler_hpa);
+    if !j_mm_free(filler_hpa) {
+        putstr("[sos-services] service-pm: PANIC: NORMAL filler block free failed, spin\n");
         loop {}
-    }
-    let go = unsafe { &mut *REPLY.0.get() };
-    *go = Message::new();
-    go.payload[0..4].copy_from_slice(&J_GO_MAGIC.to_le_bytes());
-    go.payload[4..12].copy_from_slice(&(shell_w as u64).to_le_bytes());
-    // **FS-1（D51）**：GO 携带 vfs 动态 pid（NORMAL = 13）。
-    go.payload[12..16].copy_from_slice(&(VFS_PID as u32).to_le_bytes());
-    let gerr = syscall::ipc_send(SHELL_PID, go);
-    if gerr != Error::Success {
-        putstr("[sos-services] service-pm: PANIC: NORMAL shell GO send failed, spin\n");
-        loop {}
-    }
-    n_filler_exit(5);
-    n_filler_exit(7);
-    n_filler_exit(9);
-
-    // **FS-1（D51）**：NORMAL 下给 shell 授 FS_READ|FS_WRITE（cap grant
-    // 证据行——文件命令与 snapshot/rollback 经 vfs 的权限来源；时限 =
-    // 长授权覆盖交互全程）。
-    let now = syscall::time();
-    let deadline = now + FS_GRANT_SLICES_LONG * G_TIME_SLICE_TICKS;
-    if !cap_grant_impl(SHELL_PID, CAP_FS_READ, deadline) {
-        putstr("[sos-services] service-pm: PANIC: NORMAL shell FS_READ grant failed, spin\n");
-        loop {}
-    }
-    if !cap_grant_impl(SHELL_PID, CAP_FS_WRITE, deadline) {
-        putstr("[sos-services] service-pm: PANIC: NORMAL shell FS_WRITE grant failed, spin\n");
-        loop {}
-    }
-    // run.sh NORMAL 判定证据行（FS-1：文件命令 + snapshot/rollback 经 vfs
-    // 的权限来源）——N1 例外保留；三模式 debug 分级（2026-08-17）：
-    // 'D'/'V' 打印、'N' 纯净静默。
-    if !clean() {
-        putstr("[sos-services] service-pm: cap grant FS_READ|FS_WRITE -> pid 10 (FS-1: file commands + snapshot/rollback via vfs, timeboxed rdtime deadline)\n");
-    }
-
-    // filler 块已在汇编器相位前归还；shell W 块全程归 shell。**FS-1 稳态**
-    // = store 3 + blk W 1 + vfs 1 + shell W 1 = 6/8（net 不常驻——架构裁决
-    // 2026-08-16；汇编器数据区块已自行归还），run hello 的 app 区块经
-    // handle_run 分配/释放往返（峰值 7/8）。
-    if !quiet() {
-        putstr("[sos-services] service-pm: NORMAL startup complete — shell pid 10 read-line loop active, vfs pid 13 serving / (lorefs) + /tmp (tmpfs)\n");
     }
 }
 
@@ -1204,6 +1150,109 @@ fn n_filler_exit(filler: usize) {
             break;
         }
         syscall::yield_now();
+    }
+}
+
+/// NORMAL boot：等 assembler j_prep + 数据块归还（MAGIC_PREP_READY）。
+/// 期间不应有 shell 输入（shell 尚未 GO）。
+fn n_wait_assembler_prep() {
+    let _ = j_wait_msg(|m| {
+        m.sender as usize == ASM_PID && m.payload[0..4] == MAGIC_PREP_READY.to_le_bytes()
+    });
+}
+
+/// AD-2（D54）：NORMAL boot shell exec 变体。单块 @ SHELL_W_VA_PM 物化
+/// `/bin/shell`，落 well-known pid 10。不做 map_block(0x40400000)、不写
+/// M2_EXEC_PID（退出归还走既有 SHELL_W_HPA 分支）。
+fn n_boot_shell(filler_hpa: usize) {
+    // 单块（镜像即数据面，AD-3）。先分配后创建：j_mm_alloc 阻塞期间
+    // shell 尚未创建，无首片 yield 竞态。
+    let shell_w = j_mm_alloc(SHELL_W_VA_PM);
+    // SAFETY：单 hart 顺序执行。
+    unsafe { *SHELL_W_HPA.0.get() = shell_w };
+
+    // fillers 5/7/9 占位（pid 10 固定）。BOT_BLOB 用 normal_boot 既有
+    // filler 块（vfs 相位留下的，本函数不另 alloc、不归还——归还在
+    // assembler 相位）。物化 /bin/shell 写 shell_w，不覆盖 filler 映像。
+    g_write_bot(N_FILLER_VA_PM, 0);
+    n_create_filler(filler_hpa, 5);
+    n_create_filler(filler_hpa, 7);
+    n_create_filler(filler_hpa, 9);
+
+    let entry = match BIN_APPS.iter().find(|a| a.tag == TAG_SHELL) {
+        Some(e) => e,
+        None => {
+            putstr("[sos-services] service-pm: PANIC: NORMAL boot shell: /bin/shell missing, spin\n");
+            loop {}
+        }
+    };
+    let (path_buf, pn) = exec_bin_path(entry.name);
+    let path_str = core::str::from_utf8(&path_buf[..pn]).unwrap_or("");
+    let (err, rlen) = exec_materialize_bin(SHELL_W_VA_PM, shell_w, path_str);
+    if err != 0 || rlen == 0 || rlen as usize > IMAGE_CAP {
+        putstr("[sos-services] service-pm: PANIC: NORMAL boot shell vfs READ /bin/shell err ");
+        putdec(err as usize);
+        putstr(" rlen ");
+        putdec(rlen as usize);
+        putstr(", spin\n");
+        loop {}
+    }
+    write_argv_block_at(SHELL_W_VA_PM, 0, SHELL_W_VA_PM, 0, 0);
+
+    let (cerr, pid) = syscall::process_create(shell_w, MEGAPAGE, IMAGE_VA);
+    if cerr != Error::Success || pid != SHELL_PID {
+        putstr("[sos-services] service-pm: PANIC: NORMAL boot shell process_create mismatch (expected pid 10, got pid ");
+        putdec(pid);
+        putstr(", err ");
+        putdec(cerr as usize);
+        putstr("), spin\n");
+        loop {}
+    }
+
+    // 启动快照（precreate / 旧服务 shell 同款）：USER_CAPS_BOOT =
+    // STORE_READ|IPC_USE。缺这一步则 /bin/caps 只见 FS 授权位，'D'
+    // 判定行 `{STORE_READ, IPC_USE, FS_READ, FS_WRITE}` 失配。
+    cap_snapshot_record(pid);
+
+    // cap grant FS_READ|FS_WRITE（app）+ pm 自身 FS_READ 刷新（handle_exec
+    // ⑥ 同款长授权）。不做 map_block(0x40400000)。
+    let now = syscall::time();
+    let deadline = now + FS_GRANT_SLICES_LONG * G_TIME_SLICE_TICKS;
+    if !cap_grant_impl(pid, CAP_FS_READ, deadline) || !cap_grant_impl(pid, CAP_FS_WRITE, deadline)
+    {
+        putstr("[sos-services] service-pm: PANIC: NORMAL boot shell FS grant failed, spin\n");
+        loop {}
+    }
+    if !cap_grant_impl(PM_PID, CAP_FS_READ, deadline) {
+        putstr("[sos-services] service-pm: PANIC: NORMAL boot shell pm FS_READ refresh failed, spin\n");
+        loop {}
+    }
+    let werr = syscall::watch(pid, WATCH_OP_REGISTER as usize);
+    if werr != Error::Success {
+        putstr("[sos-services] service-pm: PANIC: NORMAL boot shell watch failed, spin\n");
+        loop {}
+    }
+    let gerr = exec_send_go(pid, shell_w);
+    if gerr != Error::Success {
+        putstr("[sos-services] service-pm: PANIC: NORMAL boot shell GO send failed, spin\n");
+        loop {}
+    }
+
+    n_filler_exit(5);
+    n_filler_exit(7);
+    n_filler_exit(9);
+    // filler 块不在此归还——调用方在 PREP_READY 之后 free。
+
+    // 不写 M2_EXEC_PID（AD-9：防与 exec_freed 双重释放）。SHELL_W_HPA 已记。
+    // 'D' 证据行；'N' clean gate。cap grant 行 = 既有 interactive-debug 锚点。
+    if !clean() {
+        putstr("[sos-services] service-pm: NORMAL boot shell: exec /bin/shell -> pid ");
+        putdec(pid);
+        putstr(" (vfs READ->block->process_create->argv->grant->watch->GO, D54)\n");
+        putstr("[sos-services] service-pm: cap grant FS_READ|FS_WRITE -> pid 10 (FS-1: file commands + snapshot/rollback via vfs, timeboxed rdtime deadline)\n");
+    }
+    if !quiet() {
+        putstr("[sos-services] service-pm: NORMAL startup complete — shell pid 10 read-line loop active, vfs pid 13 serving / (lorefs) + /tmp (tmpfs)\n");
     }
 }
 
@@ -1259,19 +1308,43 @@ fn bin_fill() {
     let client_hpa = j_mm_alloc(BIN_FILL_VA_PM);
     // MKDIR /bin（lorefs 树提交；空树 bootstrap → bin 目录）。
     fs_req_check(vfs_pid, BIN_FILL_VA_PM, client_hpa, CMD_MKDIR, "/bin", 0);
-    // 逐命令 WRITE（镜像字节 = cache 槽尾直读，共享映射数据面）。
+    // 逐命令 WRITE。E1：读槽头 tag+len，tag ≠ 表项 → PANIC（错序/错名）；
+    // 镜像从 va+BIN_HEADER_LEN 起。
     for app in BIN_APPS {
-        if app.len == 0 || app.len > FS_CONTENT_MAX {
-            putstr("[sos-services] service-pm: PANIC: /bin image ");
+        let hdr_tag = unsafe {
+            let mut b = [0u8; 4];
+            for (i, slot) in b.iter_mut().enumerate() {
+                *slot = core::ptr::read_volatile((app.va + i) as *const u8);
+            }
+            u32::from_le_bytes(b)
+        };
+        let img_len = unsafe {
+            let mut b = [0u8; 4];
+            for (i, slot) in b.iter_mut().enumerate() {
+                *slot = core::ptr::read_volatile((app.va + 4 + i) as *const u8);
+            }
+            u32::from_le_bytes(b) as usize
+        };
+        if hdr_tag != app.tag {
+            putstr("[sos-services] service-pm: PANIC: /bin slot tag mismatch for ");
             putstr(app.name);
-            putstr(" len over FS_CONTENT_MAX, spin\n");
+            putstr(" (table 0x");
+            puthex(app.tag as usize);
+            putstr(" header 0x");
+            puthex(hdr_tag as usize);
+            putstr("), spin\n");
             loop {}
         }
-        // cache VA → 客户端区块 DATA_OFF（volatile 直读，U=1 R 共享映射）。
+        if img_len == 0 || img_len > IMAGE_CAP {
+            putstr("[sos-services] service-pm: PANIC: /bin image ");
+            putstr(app.name);
+            putstr(" header len over IMAGE_CAP, spin\n");
+            loop {}
+        }
         // SAFETY：BIN_CACHE 区经内核共享中间表映射进本进程根（R，D46 同款）。
         unsafe {
-            for i in 0..app.len {
-                let b = core::ptr::read_volatile((app.va + i) as *const u8);
+            for i in 0..img_len {
+                let b = core::ptr::read_volatile((app.va + BIN_HEADER_LEN + i) as *const u8);
                 core::ptr::write_volatile((BIN_FILL_VA_PM + DATA_OFF + i) as *mut u8, b);
             }
         }
@@ -1287,14 +1360,14 @@ fn bin_fill() {
             pn += 1;
         }
         let path_str = core::str::from_utf8(&path[..pn]).unwrap_or("");
-        fs_req_check(vfs_pid, BIN_FILL_VA_PM, client_hpa, CMD_WRITE, path_str, app.len as u32);
+        fs_req_check(vfs_pid, BIN_FILL_VA_PM, client_hpa, CMD_WRITE, path_str, img_len as u32);
         if !quiet() {
             putstr("[sos-services] service-pm: /bin fill: ");
             putstr(path_str);
             putstr(" <- cache VA ");
             puthex(app.va);
             putstr(" (");
-            putdec(app.len);
+            putdec(img_len);
             putstr(" bytes, vfs WRITE)\n");
         }
     }
@@ -1303,7 +1376,7 @@ fn bin_fill() {
         putstr("[sos-services] service-pm: PANIC: /bin fill client block free failed, spin\n");
         loop {}
     }
-    putstr("[sos-services] service-pm: FS /bin populated: 13 commands (echo/ls/cat/mkdir/rm/write/ps/snapshot/rollback/caps/blktest/run/ws) via vfs WRITE -> lorefs CoW tree (D52/W1, images from cache slot tail 0x89810000)\n");
+    putstr("[sos-services] service-pm: FS /bin populated: 15 commands (echo/ls/cat/mkdir/rm/write/ps/snapshot/rollback/caps/blktest/run/ws/shell,wc) via vfs WRITE -> lorefs CoW tree (D52/W1/D54/D55, images from cache slot tail 0x89810000)\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -1701,6 +1774,49 @@ fn demo_net_round() -> (bool, u64, u64, u32) {
     )
 }
 
+/// `/bin/<name>` 路径（≤ 16 字节；BIN_APPS 名均远短于此）。
+fn exec_bin_path(name: &str) -> ([u8; 16], usize) {
+    let mut path = [0u8; 16];
+    let mut pn = 0usize;
+    for b in b"/bin/".iter() {
+        path[pn] = *b;
+        pn += 1;
+    }
+    for b in name.bytes() {
+        path[pn] = b;
+        pn += 1;
+    }
+    (path, pn)
+}
+
+/// vfs READ `/bin/<cmd>` 到客户端区块 DATA_OFF，再拷到块 offset 0（链接
+/// VA 起点）。handle_exec 与 AD-2 boot shell 共用。返回 (err, rlen)。
+fn exec_materialize_bin(client_va: usize, client_hpa: usize, path: &str) -> (u32, u32) {
+    let vfs_pid = unsafe { *VFS_ACTUAL_PID.0.get() };
+    let (err, rlen, _) = fs_req(vfs_pid, client_va, client_hpa, CMD_READ, path, 0);
+    if err == 0 {
+        // 内容从 DATA_OFF 拷贝到 offset 0（不重叠：len ≤ 15872 < 0x18000）。
+        // SAFETY：client_va 映射本进程根；单 hart 顺序执行。
+        unsafe {
+            for i in 0..rlen as usize {
+                let b = core::ptr::read_volatile((client_va + DATA_OFF + i) as *const u8);
+                core::ptr::write_volatile((client_va + i) as *mut u8, b);
+            }
+        }
+    }
+    (err, rlen as u32)
+}
+
+/// GO（EXEC_GO_MAGIC + [4..12]=W 块 HPA）。handle_exec 与 AD-2 boot
+/// shell 共用；调用方各自打印 PANIC 文案。
+fn exec_send_go(pid: usize, w_hpa: usize) -> Error {
+    let go = unsafe { &mut *REPLY.0.get() };
+    *go = Message::new();
+    go.payload[0..4].copy_from_slice(&EXEC_GO_MAGIC.to_le_bytes());
+    go.payload[4..12].copy_from_slice(&(w_hpa as u64).to_le_bytes());
+    syscall::ipc_send(pid, go)
+}
+
 /// **命令 10：exec**（M2，shell → pm）：tag → 地址表 → j_mm_alloc 镜像块
 /// → vfs READ /bin/<cmd>（镜像块 = 客户端区块；vfs 内容落 DATA_OFF——
 /// vfs 既有语义，本侧拷贝至块 offset 0 = 链接 VA 0x40000000 起点）→
@@ -1725,12 +1841,6 @@ fn handle_exec(sender: usize, msg: &Message) {
             return;
         }
     };
-    if entry.len == 0 || entry.len > FS_CONTENT_MAX {
-        putstr("[sos-services] service-pm: PANIC: exec /bin/");
-        putstr(entry.name);
-        putstr(" len over FS_CONTENT_MAX, spin\n");
-        loop {}
-    }
     // argv 校验（shell 块 argv 区；argc ≤ 16、区 ≤ 1KiB——违规结构化回复）。
     let argc = match argv_scan(SHELL_W_VA_PM, argv_off, argv_len) {
         Some(a) => a,
@@ -1749,19 +1859,9 @@ fn handle_exec(sender: usize, msg: &Message) {
     let img_hpa = j_mm_alloc(APP_VA_PM);
     // ② vfs READ /bin/<cmd>（内容物化到客户端区块 DATA_OFF——vfs 既有
     //   语义；本侧拷贝到块 offset 0 = 链接 VA 起点）。
-    let vfs_pid = unsafe { *VFS_ACTUAL_PID.0.get() };
-    let mut path = [0u8; 16];
-    let mut pn = 0usize;
-    for b in b"/bin/".iter() {
-        path[pn] = *b;
-        pn += 1;
-    }
-    for b in entry.name.bytes() {
-        path[pn] = b;
-        pn += 1;
-    }
-    let path_str = core::str::from_utf8(&path[..pn]).unwrap_or("");
-    let (err, rlen, _) = fs_req(vfs_pid, APP_VA_PM, img_hpa, CMD_READ, path_str, 0);
+    let (path_buf, pn) = exec_bin_path(entry.name);
+    let path_str = core::str::from_utf8(&path_buf[..pn]).unwrap_or("");
+    let (err, rlen) = exec_materialize_bin(APP_VA_PM, img_hpa, path_str);
     if err != 0 {
         putstr("[sos-services] service-pm: exec failed: ");
         putstr(path_str);
@@ -1775,13 +1875,11 @@ fn handle_exec(sender: usize, msg: &Message) {
         exec_reply_err(sender, Error::NotFound);
         return;
     }
-    // 内容从 DATA_OFF 拷贝到 offset 0（不重叠：len ≤ 15872 < 0x18000）。
-    // SAFETY：APP_VA_PM 映射本进程根（镜像块）；单 hart 顺序执行。
-    unsafe {
-        for i in 0..rlen as usize {
-            let b = core::ptr::read_volatile((APP_VA_PM + DATA_OFF + i) as *const u8);
-            core::ptr::write_volatile((APP_VA_PM + i) as *mut u8, b);
-        }
+    if rlen == 0 || rlen as usize > IMAGE_CAP {
+        putstr("[sos-services] service-pm: PANIC: exec /bin/");
+        putstr(entry.name);
+        putstr(" vfs READ rlen over IMAGE_CAP, spin\n");
+        loop {}
     }
     // ③ argv 块写入（镜像块 ARGV_OFF；CMD_LAUNCH 同款不变量——checkout
     //   已物化 [0, rlen) 且 rlen ≤ FS_CONTENT_MAX < ARGV_OFF，不重叠）。
@@ -1833,11 +1931,7 @@ fn handle_exec(sender: usize, msg: &Message) {
         *M2_EXEC_W_HPA.0.get() = w_hpa;
         *M2_EXEC_NAME.0.get() = tag;
     }
-    let go = unsafe { &mut *REPLY.0.get() };
-    *go = Message::new();
-    go.payload[0..4].copy_from_slice(&EXEC_GO_MAGIC.to_le_bytes());
-    go.payload[4..12].copy_from_slice(&(w_hpa as u64).to_le_bytes());
-    let gerr = syscall::ipc_send(pid, go);
+    let gerr = exec_send_go(pid, w_hpa);
     if gerr != Error::Success {
         putstr("[sos-services] service-pm: PANIC: exec GO send failed err ");
         putdec(gerr as usize);

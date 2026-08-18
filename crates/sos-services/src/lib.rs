@@ -366,6 +366,10 @@ pub mod store_protocol {
     /// 收到 store 退出流程的 withdraw 通知并 ack 后发送——IPC-REG 据此
     /// shutdown MM 并走 pm 退出协议）。
     pub const MAGIC_F1_TERMINAL: u32 = 0xF1A0_0002;
+    /// NORMAL boot：assembler j_prep + 数据块归还完成后发给 pm（payload[0..4]）。
+    /// pm 收到后再跑 shell 相位——否则 shell 提前接输入 exec 与 j_prep 抢池
+    /// （'D' 实测 echo/exec + j_prep = 9/8 → commit err 9）。
+    pub const MAGIC_PREP_READY: u32 = 0xF1A0_0003;
     /// service-store 的 well-known 槽（slot 6 = pid 6；P2/P3 占 slot 4/5，
     /// 内核进程表 8 槽 0-7——E2b 规格的「pid 4/5」与槽位事实冲突，以本常量为准）。
     pub const ST_PID: usize = 6;
@@ -641,17 +645,15 @@ pub mod shell_protocol {
     pub const APP_VA_ASM: usize = 0x5060_0000;
 }
 
-/// Task M2（D52）：/bin 命令族协议与镜像布局（service_pm / service_shell /
-/// crates/apps / run.sh 互指）。
+/// Task M2（D52）+ **Task M5（D55，E1 槽自描述头）**：/bin 命令族协议与
+/// 镜像布局（service_pm / crates/apps / run.sh 互指）。
 ///
-/// 命令集 = 12 个 apps 命令 app（echo/ls/cat/mkdir/rm/write/ps/snapshot/
-/// rollback/caps/blktest/run）+ **W1 追加 ws（第 13 槽）**。镜像字节源 =
-/// cache 区 **hello 槽尾**：run.sh 把 13 个平铺镜像按 4KiB 对齐槽
-/// （[`BIN_SLOT`]）紧凑打包进 [`BIN_CACHE_BASE`] = 0x89810000 起（hello 槽
-/// = cache 区 0x89800000..0x89A00000；hello 内容 32KiB 占用 [0, 0x8000)，
-/// /bin 区自 +0x10000 起不重叠；13 槽 × 16KiB = 0x34000 终点 0x89844000 ≤
-/// 0x89A00000 预算）。每命令镜像 ≤ FS_CONTENT_MAX（15872B = 15.5KB 硬纪律；
-/// run.sh 打包前置校验 + pm 侧运行时检查双层）。
+/// 命令集 = 15（M2 12 + W1 ws + D54 shell + **M5 wc**）。镜像源 = cache
+/// 区 hello 槽尾：run.sh 按 16KiB 槽打包进 [`BIN_CACHE_BASE`]。**E1 槽头**
+/// = `|tag u32 LE|len u32 LE|镜像@槽+8|`（tag = 名前 4 字节、右侧空格补齐，
+/// 与 TAG_* 同规则；len = 构建期实测）。镜像上限 = [`IMAGE_CAP`] = 15864。
+/// 错序/错名：pm `bin_fill` 读头 tag ≠ 表项 → PANIC。尺寸不再镜像为
+/// `*_BIN_LEN` / `BIN_LENS`。
 ///
 /// /bin 树（lorefs）：pm 在 NORMAL boot（vfs GO 之后、assembler/shell
 /// 之前）驱动 **vfs WRITE** 填充 /bin/<cmd>——pm 直读 cache VA（U=1 R
@@ -686,9 +688,13 @@ pub mod bin_protocol {
     /// /bin 镜像打包基址（cache 区 hello 槽尾：0x89800000 + 0x10000；
     /// run.sh 打包脚本与下表互指，两处顺序/槽距必须一致）。
     pub const BIN_CACHE_BASE: usize = 0x8981_0000;
-    /// 每命令槽大小（4KiB 对齐紧凑排布；镜像 ≤ FS_CONTENT_MAX
-    /// 15872 < 16384 保证槽内放置）。
+    /// 每命令槽大小（4KiB 对齐紧凑排布；头 8B + 镜像 ≤ IMAGE_CAP 保证
+    /// 槽内放置）。
     pub const BIN_SLOT: usize = 0x4000;
+    /// E1 槽头长度（tag u32 + len u32）。
+    pub const BIN_HEADER_LEN: usize = 8;
+    /// 镜像上限（FS_CONTENT_MAX − 槽头；run.sh 前置 + pm PANIC 双层）。
+    pub const IMAGE_CAP: usize = super::vfs_protocol::FS_CONTENT_MAX - BIN_HEADER_LEN;
     /// /bin 区预算（hello 槽 2MiB − base 偏移；run.sh 前置校验总大小
     /// 不越 0x89A00000 边界）。
     pub const BIN_REGION_BUDGET: usize = 0x1F0_000;
@@ -709,54 +715,47 @@ pub mod bin_protocol {
     pub const TAG_RUN: u32 = 0x206E_7572; // "run "
     /// **Task W1**：ws（workspace 管理命令；第 13 槽——12 槽已满，加新槽）。
     pub const TAG_WS: u32 = 0x2020_7377; // "ws  "
+    /// **Task Shell-app（D54）**：shell（第 14 槽；名前 4 字节 "shel"）。
+    pub const TAG_SHELL: u32 = 0x6C65_6873; // "shel"
+    /// **Task M5（D55）**：wc（第 15 槽；"wc  "）。
+    pub const TAG_WC: u32 = 0x2020_6377; // "wc  "
 
-    /// /bin 命令表条目（tag ↔ 显示名 ↔ cache VA ↔ 镜像字节数）。
+    /// 名前 4 字节 tag（不足右侧空格补齐；与 TAG_* / run.sh 派生同规则）。
+    pub fn tag_from_name(name: &str) -> u32 {
+        let b = name.as_bytes();
+        let mut t = [b' '; 4];
+        let n = b.len().min(4);
+        t[..n].copy_from_slice(&b[..n]);
+        u32::from_le_bytes(t)
+    }
+
+    /// /bin 命令表条目（tag ↔ 显示名 ↔ 槽 VA）。镜像长度在槽头，不在表内。
     pub struct BinApp {
         pub tag: u32,
         pub name: &'static str,
-        /// 镜像 cache VA（= BIN_CACHE_BASE + 槽序 × BIN_SLOT）。
+        /// 槽起始 cache VA（= BIN_CACHE_BASE + 槽序 × BIN_SLOT；镜像 @ va+8）。
         pub va: usize,
-        /// 镜像字节数（run.sh 打包校验镜像 ≤ len；pm 按 len 读 cache VA
-        /// 提交/物化）。
-        pub len: usize,
     }
 
-    /// 13 命令地址表（顺序与 run.sh 打包顺序互指，两处必须一致；
-    /// ws = 第 13 槽——M2 的 12 槽已满，W1 追加新槽，预算核算：
-    /// 13×16KiB = 0x34000 ≤ hello 槽尾预算 0x1F0000，不越 0x89A00000）。
+    /// 15 命令地址表（顺序与 run.sh 打包 `name:path` 列表互指；
+    /// 15×16KiB = 0x3C000 ≤ hello 槽尾预算 0x1F0000）。
     pub const BIN_APPS: &[BinApp] = &[
-        BinApp { tag: TAG_ECHO, name: "echo", va: BIN_CACHE_BASE + 0 * BIN_SLOT, len: ECHO_BIN_LEN },
-        BinApp { tag: TAG_LS, name: "ls", va: BIN_CACHE_BASE + 1 * BIN_SLOT, len: LS_BIN_LEN },
-        BinApp { tag: TAG_CAT, name: "cat", va: BIN_CACHE_BASE + 2 * BIN_SLOT, len: CAT_BIN_LEN },
-        BinApp { tag: TAG_MKDIR, name: "mkdir", va: BIN_CACHE_BASE + 3 * BIN_SLOT, len: MKDIR_BIN_LEN },
-        BinApp { tag: TAG_RM, name: "rm", va: BIN_CACHE_BASE + 4 * BIN_SLOT, len: RM_BIN_LEN },
-        BinApp { tag: TAG_WRITE, name: "write", va: BIN_CACHE_BASE + 5 * BIN_SLOT, len: WRITE_BIN_LEN },
-        BinApp { tag: TAG_PS, name: "ps", va: BIN_CACHE_BASE + 6 * BIN_SLOT, len: PS_BIN_LEN },
-        BinApp { tag: TAG_SNAPSHOT, name: "snapshot", va: BIN_CACHE_BASE + 7 * BIN_SLOT, len: SNAPSHOT_BIN_LEN },
-        BinApp { tag: TAG_ROLLBACK, name: "rollback", va: BIN_CACHE_BASE + 8 * BIN_SLOT, len: ROLLBACK_BIN_LEN },
-        BinApp { tag: TAG_CAPS, name: "caps", va: BIN_CACHE_BASE + 9 * BIN_SLOT, len: CAPS_BIN_LEN },
-        BinApp { tag: TAG_BLKTEST, name: "blktest", va: BIN_CACHE_BASE + 10 * BIN_SLOT, len: BLKTEST_BIN_LEN },
-        BinApp { tag: TAG_RUN, name: "run", va: BIN_CACHE_BASE + 11 * BIN_SLOT, len: RUN_BIN_LEN },
-        BinApp { tag: TAG_WS, name: "ws", va: BIN_CACHE_BASE + 12 * BIN_SLOT, len: WS_BIN_LEN },
+        BinApp { tag: TAG_ECHO, name: "echo", va: BIN_CACHE_BASE + 0 * BIN_SLOT },
+        BinApp { tag: TAG_LS, name: "ls", va: BIN_CACHE_BASE + 1 * BIN_SLOT },
+        BinApp { tag: TAG_CAT, name: "cat", va: BIN_CACHE_BASE + 2 * BIN_SLOT },
+        BinApp { tag: TAG_MKDIR, name: "mkdir", va: BIN_CACHE_BASE + 3 * BIN_SLOT },
+        BinApp { tag: TAG_RM, name: "rm", va: BIN_CACHE_BASE + 4 * BIN_SLOT },
+        BinApp { tag: TAG_WRITE, name: "write", va: BIN_CACHE_BASE + 5 * BIN_SLOT },
+        BinApp { tag: TAG_PS, name: "ps", va: BIN_CACHE_BASE + 6 * BIN_SLOT },
+        BinApp { tag: TAG_SNAPSHOT, name: "snapshot", va: BIN_CACHE_BASE + 7 * BIN_SLOT },
+        BinApp { tag: TAG_ROLLBACK, name: "rollback", va: BIN_CACHE_BASE + 8 * BIN_SLOT },
+        BinApp { tag: TAG_CAPS, name: "caps", va: BIN_CACHE_BASE + 9 * BIN_SLOT },
+        BinApp { tag: TAG_BLKTEST, name: "blktest", va: BIN_CACHE_BASE + 10 * BIN_SLOT },
+        BinApp { tag: TAG_RUN, name: "run", va: BIN_CACHE_BASE + 11 * BIN_SLOT },
+        BinApp { tag: TAG_WS, name: "ws", va: BIN_CACHE_BASE + 12 * BIN_SLOT },
+        BinApp { tag: TAG_SHELL, name: "shell", va: BIN_CACHE_BASE + 13 * BIN_SLOT },
+        BinApp { tag: TAG_WC, name: "wc", va: BIN_CACHE_BASE + 14 * BIN_SLOT },
     ];
-
-    // 各命令镜像字节数（run.sh 打包校验镜像 ≤ 此值；与 sos-services 本表
-    // 互指——构建后按实际大小同步；放置即 4KiB 槽内零填充）。
-    pub const ECHO_BIN_LEN: usize = 5104;
-    pub const LS_BIN_LEN: usize = 9448;
-    pub const CAT_BIN_LEN: usize = 9496;
-    pub const MKDIR_BIN_LEN: usize = 9480;
-    pub const RM_BIN_LEN: usize = 9448;
-    pub const WRITE_BIN_LEN: usize = 9632;
-    pub const PS_BIN_LEN: usize = 4808;
-    pub const SNAPSHOT_BIN_LEN: usize = 9520;
-    pub const ROLLBACK_BIN_LEN: usize = 9512;
-    pub const CAPS_BIN_LEN: usize = 9224;
-    pub const BLKTEST_BIN_LEN: usize = 9352;
-    pub const RUN_BIN_LEN: usize = 9288;
-    /// **Task W1**：ws 命令镜像字节数（构建后实测同步）。
-    /// **W2（2026-08-16）**：switch 子命令加入后实测 14016（构建同步）。
-    pub const WS_BIN_LEN: usize = 14016;
 }
 
 /// service-blk 块设备服务协议（Task J4，D50；service_blk.rs / service_pm /
@@ -958,7 +957,8 @@ pub mod net_protocol {
 /// 数据面（请求 payload 布局，全部 32B 内）：
 /// `[0]=cmd`、`[4..12]=客户端区块 HPA u64 LE`、`[12..16]=path 块内
 /// offset u32 LE`、`[16..20]=path 长 u32 LE`、`[20..24]=data 块内
-/// offset u32 LE`、`[24..28]=data 长 u32 LE`。路径与内容字节在客户端
+/// offset u32 LE`、`[24..28]=data 长 u32 LE`、`[28..32]=READ offset
+/// u32 LE`（Task FS-2；WRITE/LS/STAT 不读该字段）。路径与内容字节在客户端
 /// 区块（vfs 经 MM map 映射进自身根的 [`SCRATCH_VA`] 后读写，与
 /// store/blk 同款共享块数据面；禁止 IPC 消息流冒充内容）。
 ///
@@ -969,8 +969,9 @@ pub mod net_protocol {
 /// - `[PATH_OFF..)`：路径字节；`[DATA_OFF..)`：内容/ls 结果字节。
 ///
 /// 回复：`[0]=命令回显、[4..8]=err、[8..16]=值 0、[16..24]=值 1`
-/// （READ：字节数；LS：结果字节数；STAT：kind（1=file 2=dir）/0；
-/// SNAPSHOT：分支 tip seq/0）。
+/// （READ：值 0 = **本次返回字节数**（非整文件总长；FS-2）；值 1 = 0
+/// （STAT 元数据是清单 ②，本任务不做）；LS：结果字节数；STAT：kind
+/// （1=file 2=dir）/0；SNAPSHOT：分支 tip seq/0）。
 ///
 /// 错误码（结构化，禁止空结果吞没）：0=Success、1=ENOENT、2=EISDIR、
 /// 3=ENOTDIR、4=EEXIST、5=ENOSPC、6=EINVAL 路径、7=CapDenied
@@ -1011,7 +1012,26 @@ pub mod vfs_protocol {
     pub const CMD_LS: u8 = 1;
     /// 条目元数据（→ 值 0 = kind、值 1 = 0）。
     pub const CMD_STAT: u8 = 2;
-    /// 读文件（内容 → 客户端 DATA 区；→ 值 0 = 字节数）。FS_READ 拦截。
+    /// 读文件（内容 → 客户端 DATA 区；→ 值 0 = **本次返回字节数**）。
+    /// FS_READ 拦截。编号 3 固化（Task FS-2 不改编号、不新命令）。
+    ///
+    /// 请求载荷（相对 Message.payload）：
+    /// `[0]=3`、`[4..12]=客户端区块 HPA`、`[12..16]=path_off`、
+    /// `[16..20]=path_len`、`[20..24]=data_off`、`[24..28]=data_len`
+    /// （= 请求长度 L；0 = 读到 EOF）、`[28..32]=offset` u32 LE
+    /// （旧客户端 `Message::new` 清零 = 0）。
+    ///
+    /// 兼容语义：
+    /// - `offset=0 && len=0` → 整文件（**旧行为**；值 0 = 返回字节数）
+    /// - `offset=N && len=0` → 从 N 到 EOF（`file_len.saturating_sub(N)`，
+    ///   上限 [`FS_CONTENT_MAX`]）
+    /// - `offset=N && len=L>0` → `min(L, remaining, FS_CONTENT_MAX)`
+    /// - `offset > file_len` → Success + 0 字节（POSIX pread past EOF）
+    /// - 目录 → EISDIR；ENOENT 等旧错误码不变
+    /// - `len=0` 不得被 `data_len > FS_CONTENT_MAX` 守卫误杀；
+    ///   `len>0 && len>FS_CONTENT_MAX` → InvalidArg
+    ///
+    /// WRITE 完全不读 `[28..32]`。切片实现 = [`read_slice`]（lorefs/tmpfs 共用）。
     pub const CMD_READ: u8 = 3;
     /// 写文件（DATA 区内容 + 长度）。FS_WRITE 拦截。
     pub const CMD_WRITE: u8 = 4;
@@ -1047,6 +1067,30 @@ pub mod vfs_protocol {
     pub const MOUNT_ROOT: &str = "lorefs";
     /// `/tmp`：tmpfs 后端（内存 inode 树；不参与快照——内存语义）。
     pub const MOUNT_TMP: &str = "tmpfs";
+
+    /// CMD_READ 切片（Task FS-2）：从整对象内容切出本次返回区间。
+    ///
+    /// - `len == 0` → 从 `offset` 读到 EOF（上限 [`FS_CONTENT_MAX`]）
+    /// - `len > 0` → `min(len, remaining, FS_CONTENT_MAX)`
+    /// - `offset >= content.len()` → 空切片（POSIX pread past EOF）
+    ///
+    /// 整文件路径（`offset=0 && len=0`）若内容 > [`FS_CONTENT_MAX`]，
+    /// 服务层仍报 ENAMETOOLONG（旧行为）；本 helper 只做切片，不报错。
+    /// lorefs / tmpfs 必须走本函数，禁止复制两套。
+    pub fn read_slice(content: &[u8], offset: u32, len: u32) -> &[u8] {
+        let start = offset as usize;
+        if start >= content.len() {
+            return &[];
+        }
+        let remaining = content.len() - start;
+        let want = if len == 0 {
+            remaining
+        } else {
+            (len as usize).min(remaining)
+        };
+        let want = want.min(FS_CONTENT_MAX);
+        &content[start..start + want]
+    }
 }
 
 /// VU ecall 封装（编号/语义见 shared/ 契约；内核在 sepc+4 后恢复）。
@@ -1444,20 +1488,23 @@ pub mod bump {
     }
 }
 
-/// Task M2（D52）：/bin 命令表一致性 host 单测（`cargo test -p
-/// sos-services`——tag/名字/VA 唯一性、镜像 ≤ FS_CONTENT_MAX、槽对齐与
-/// hello 槽预算；run.sh 打包脚本与 [`bin_protocol::BIN_APPS`] 互指）。
+/// Task M2/M5：/bin 命令表一致性 host 单测（tag/名字/VA 唯一、槽对齐、
+/// 槽头几何 +8、tag = tag_from_name；run.sh 打包与表互指）。
 #[cfg(test)]
 mod bin_table_tests {
-    use super::bin_protocol::{BIN_APPS, BIN_CACHE_BASE, BIN_REGION_BUDGET, BIN_SLOT};
+    use super::bin_protocol::{
+        tag_from_name, BIN_APPS, BIN_CACHE_BASE, BIN_HEADER_LEN, BIN_REGION_BUDGET, BIN_SLOT,
+        IMAGE_CAP, TAG_WC,
+    };
     use super::vfs_protocol::FS_CONTENT_MAX;
 
     #[test]
-    fn bin_table_has_13_unique_entries() {
-        // W1 追加 ws 第 13 槽后表长 13（旧断言 12 为 W1 遗留 stale——
-        // 三模式 debug 分级任务实测复现并修正，表内容零改动）。
-        assert_eq!(BIN_APPS.len(), 13);
+    fn bin_table_has_15_unique_entries() {
+        assert_eq!(BIN_APPS.len(), 15);
+        assert_eq!(BIN_APPS[14].name, "wc");
+        assert_eq!(BIN_APPS[14].tag, TAG_WC);
         for (i, a) in BIN_APPS.iter().enumerate() {
+            assert_eq!(a.tag, tag_from_name(a.name), "{}: tag ≠ tag_from_name", a.name);
             for (j, b) in BIN_APPS.iter().enumerate() {
                 if i != j {
                     assert_ne!(a.tag, b.tag, "tag collision at {} vs {}", a.name, b.name);
@@ -1469,14 +1516,11 @@ mod bin_table_tests {
     }
 
     #[test]
-    fn bin_images_fit_slot_content_max_and_budget() {
+    fn bin_slots_aligned_header_geometry_and_budget() {
+        assert_eq!(BIN_HEADER_LEN, 8);
+        assert_eq!(IMAGE_CAP, FS_CONTENT_MAX - BIN_HEADER_LEN);
+        assert!(BIN_HEADER_LEN + IMAGE_CAP < BIN_SLOT);
         for (i, a) in BIN_APPS.iter().enumerate() {
-            assert!(
-                a.len > 0 && a.len <= FS_CONTENT_MAX,
-                "{}: len {} over FS_CONTENT_MAX",
-                a.name,
-                a.len
-            );
             assert_eq!(
                 a.va,
                 BIN_CACHE_BASE + i * BIN_SLOT,
@@ -1489,6 +1533,60 @@ mod bin_table_tests {
             end - BIN_CACHE_BASE <= BIN_REGION_BUDGET,
             "bundle over hello slot 2MiB budget"
         );
+    }
+}
+
+/// Task FS-2：CMD_READ `read_slice` host 单测（真实 helper 路径）。
+#[cfg(test)]
+mod vfs_read_slice_tests {
+    use super::vfs_protocol::{read_slice, FS_CONTENT_MAX};
+
+    #[test]
+    fn read_slice_whole_file_offset0_len0() {
+        let c = b"hello world";
+        assert_eq!(read_slice(c, 0, 0), b"hello world");
+        assert_eq!(read_slice(b"", 0, 0), b"");
+    }
+
+    #[test]
+    fn read_slice_mid_offset() {
+        let c = b"hello world";
+        assert_eq!(read_slice(c, 6, 5), b"world");
+        assert_eq!(read_slice(c, 6, 0), b"world");
+        assert_eq!(read_slice(c, 1, 3), b"ell");
+    }
+
+    #[test]
+    fn read_slice_offset_eq_len_is_empty() {
+        let c = b"hello";
+        assert_eq!(read_slice(c, 5, 0), b"");
+        assert_eq!(read_slice(c, 5, 10), b"");
+    }
+
+    #[test]
+    fn read_slice_past_eof_is_empty() {
+        let c = b"hello";
+        assert_eq!(read_slice(c, 6, 0), b"");
+        assert_eq!(read_slice(c, 100, 4), b"");
+        assert_eq!(read_slice(b"", 1, 0), b"");
+    }
+
+    #[test]
+    fn read_slice_len_truncates() {
+        let c = b"hello world";
+        assert_eq!(read_slice(c, 0, 5), b"hello");
+        assert_eq!(read_slice(c, 7, 100), b"orld");
+    }
+
+    #[test]
+    fn read_slice_caps_at_fs_content_max() {
+        let big = [b'x'; FS_CONTENT_MAX + 10];
+        assert_eq!(read_slice(&big, 0, 0).len(), FS_CONTENT_MAX);
+        assert_eq!(
+            read_slice(&big, 0, (FS_CONTENT_MAX as u32) + 1).len(),
+            FS_CONTENT_MAX
+        );
+        assert_eq!(read_slice(&big, 10, 0).len(), FS_CONTENT_MAX);
     }
 }
 

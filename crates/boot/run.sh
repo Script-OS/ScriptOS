@@ -342,7 +342,12 @@ RUN_IMG="../../target/riscv64gc-unknown-none-elf/release/run"
 # Task W1：ws 命令 app（第 13 槽；BIN_APPS 顺序与 sos-services lib.rs
 # bin_protocol::BIN_APPS 互指，两处必须一致）。
 WS_IMG="../../target/riscv64gc-unknown-none-elf/release/ws"
-for img in "$KERNEL_IMG" "$PM_IMG" "$P3_IMG" "$MM_IMG" "$IP_IMG" "$ST_IMG" "$CS_IMG" "$ASM_IMG" "$EXEC_IMG" "$SHELL_IMG" "$HELLO_IMG" "$BLK_IMG" "$NET_IMG" "$APP_IMG" "$VFS_IMG" "$ECHO_IMG" "$LS_IMG" "$CAT_IMG" "$MKDIR_IMG" "$RM_IMG" "$WRITE_IMG" "$PS_IMG" "$SNAP_IMG" "$ROLL_IMG" "$CAPS_IMG" "$BLKT_IMG" "$RUN_IMG" "$WS_IMG"; do
+# Task Shell-app（D54）：/bin/shell 第 14 槽（与 SHELL_IMG=service-shell 区分——
+# 后者仍是 VERIFY J 相位测试驱动，loader 装入 cache 0x89600000）。
+SHELL_APP_IMG="../../target/riscv64gc-unknown-none-elf/release/shell"
+# Task M5（D55）：wc 第 15 槽。
+WC_IMG="../../target/riscv64gc-unknown-none-elf/release/wc"
+for img in "$KERNEL_IMG" "$PM_IMG" "$P3_IMG" "$MM_IMG" "$IP_IMG" "$ST_IMG" "$CS_IMG" "$ASM_IMG" "$EXEC_IMG" "$SHELL_IMG" "$HELLO_IMG" "$BLK_IMG" "$NET_IMG" "$APP_IMG" "$VFS_IMG" "$ECHO_IMG" "$LS_IMG" "$CAT_IMG" "$MKDIR_IMG" "$RM_IMG" "$WRITE_IMG" "$PS_IMG" "$SNAP_IMG" "$ROLL_IMG" "$CAPS_IMG" "$BLKT_IMG" "$RUN_IMG" "$WS_IMG" "$SHELL_APP_IMG" "$WC_IMG"; do
     if [ ! -f "$img" ]; then
         echo "错误: 未找到镜像 $img" >&2
         echo "请分别在 crates/sos-kernel 与 crates/sos-services 下构建（见上方 RUSTC 写法）" >&2
@@ -377,47 +382,42 @@ if [ "$ECHO_SIZE" -ge "$ECHO_LEN_BYTES" ]; then
     exit 1
 fi
 
-# Task M2（D52）：/bin 命令族打包——13 平铺镜像按 4KiB 对齐槽（16KiB/槽）
-# 紧凑拼接进 cache 区 hello 槽尾 0x89810000 起（hello 槽 = 0x89800000..
-# 0x89A00000；hello 内容 32KiB 占用 [0, 0x8000)，/bin 区自 +0x10000 起
-# 不重叠）。**顺序与 sos-services lib.rs bin_protocol::BIN_APPS 互指**
-# （两处必须一致；W1 追加 ws 第 13 槽——13×16KiB = 0x34000，终点
-# 0x89844000 ≤ 0x89A00000 预算）；每镜像 ≤ FS_CONTENT_MAX
-# （15872 = 15.5KB，硬纪律——打包脚本前置校验 + pm 侧运行时检查双层）；
-# 总大小前置校验不越 hello 槽 2MiB 边界。apps 的 riscv 构建直接输出平铺
-# 二进制（--oformat=binary，M1 同款），无需 objcopy 平铺步骤。
+# Task M5（D55）E1：/bin 打包 = name:path 列表 + 自动槽头
+# |tag u32 LE|len u32 LE|镜像@+8|。顺序与 BIN_APPS 互指。镜像 ≤ IMAGE_CAP
+# 15864；头+镜像 < 16KiB 槽。尺寸不再维护 BIN_LENS。
 BIN_CACHE_BASE_DEC=$((0x89810000))
 BIN_SLOT_BYTES=$((0x4000))
 BIN_BUDGET_END=$((0x89A00000))
+BIN_HEADER_LEN=8
+IMAGE_CAP=15864
 BIN_TOTAL_BYTES=0
-# 每命令镜像字节数上限表（与 lib.rs BIN_APPS 的 len 互指——打包校验
-# 镜像 ≤ 此值防截断；偏差时以 sos-services 侧常量为准更新本表）。
-BIN_LENS="5104 9448 9496 9480 9448 9632 4808 9520 9512 9224 9352 9288 14016"
 : > target/bin-apps.bin
-BIN_IDX=0
-for img in "$ECHO_IMG" "$LS_IMG" "$CAT_IMG" "$MKDIR_IMG" "$RM_IMG" "$WRITE_IMG" "$PS_IMG" "$SNAP_IMG" "$ROLL_IMG" "$CAPS_IMG" "$BLKT_IMG" "$RUN_IMG" "$WS_IMG"; do
-    BIN_IDX=$((BIN_IDX + 1))
+for spec in \
+    "echo:$ECHO_IMG" "ls:$LS_IMG" "cat:$CAT_IMG" "mkdir:$MKDIR_IMG" \
+    "rm:$RM_IMG" "write:$WRITE_IMG" "ps:$PS_IMG" "snapshot:$SNAP_IMG" \
+    "rollback:$ROLL_IMG" "caps:$CAPS_IMG" "blktest:$BLKT_IMG" "run:$RUN_IMG" \
+    "ws:$WS_IMG" "shell:$SHELL_APP_IMG" "wc:$WC_IMG"
+do
+    name=${spec%%:*}
+    img=${spec#*:}
     SIZE=$(wc -c < "$img" | tr -d ' ')
-    MAXLEN=$(echo "$BIN_LENS" | awk -v i="$BIN_IDX" '{print $i}')
-    if [ "$SIZE" -gt "$MAXLEN" ]; then
-        echo "错误: $img 镜像 ${SIZE} 字节 > 表上限 ${MAXLEN}（bin_protocol::BIN_APPS len——同步更新 sos-services 常量表与本脚本 BIN_LENS）" >&2
+    if [ "$SIZE" -gt "$IMAGE_CAP" ]; then
+        echo "错误: $img 镜像 ${SIZE} 字节 > IMAGE_CAP ${IMAGE_CAP}（E1 槽头后硬限）" >&2
         exit 1
     fi
-    if [ "$SIZE" -gt 15872 ]; then
-        echo "错误: $img 镜像 ${SIZE} 字节 > FS_CONTENT_MAX 15872（15.5KB 硬纪律）" >&2
+    if [ $((SIZE + BIN_HEADER_LEN)) -gt "$BIN_SLOT_BYTES" ]; then
+        echo "错误: $img 头+镜像 $((SIZE + BIN_HEADER_LEN)) ≥ 槽 ${BIN_SLOT_BYTES}" >&2
         exit 1
     fi
-    if [ "$SIZE" -ge "$BIN_SLOT_BYTES" ]; then
-        echo "错误: $img 镜像 ${SIZE} 字节 ≥ 槽大小 ${BIN_SLOT_BYTES}（4KiB 对齐槽）" >&2
-        exit 1
-    fi
+    # tag = 名前 4 字节、右侧空格补齐（与 TAG_* / tag_from_name 同规则）。
+    TAG4=$(printf '%-4.4s' "$name")
+    printf '%s' "$TAG4" >> target/bin-apps.bin
+    # len u32 LE
+    python3 -c "import sys; sys.stdout.buffer.write(int(sys.argv[1]).to_bytes(4,'little'))" "$SIZE" >> target/bin-apps.bin
     cat "$img" >> target/bin-apps.bin
-    PAD=$((BIN_SLOT_BYTES - SIZE))
+    PAD=$((BIN_SLOT_BYTES - BIN_HEADER_LEN - SIZE))
     dd if=/dev/zero bs=1 count="$PAD" 2>/dev/null >> target/bin-apps.bin
     BIN_TOTAL_BYTES=$((BIN_TOTAL_BYTES + BIN_SLOT_BYTES))
-    if [ "$SIZE" -ne "$MAXLEN" ]; then
-        echo "提示: $img 镜像 ${SIZE} 字节 < 表上限 ${MAXLEN}（BIN_APPS len 可收紧；尾零无害但建议同步）" >&2
-    fi
 done
 BIN_BUNDLE_END=$((BIN_CACHE_BASE_DEC + BIN_TOTAL_BYTES))
 if [ "$BIN_BUNDLE_END" -gt "$BIN_BUDGET_END" ]; then
@@ -723,9 +723,9 @@ if [ "$MODE" = "interactive" ] || [ "$MODE" = "interactive-debug" ]; then
         echo "完整日志: $LOG" >&2
         exit 1
     fi
-    if ! printf '%s' "$LOG_FLAT" | grep -qF "[sos-services] service-shell: cd -> ok (cwd = /tmp)"; then
+    if ! printf '%s' "$LOG_FLAT" | grep -qF "[sos-services] apps-shell: cd -> ok (cwd = /tmp)"; then
         echo "" >&2
-        echo "错误: 日志中未找到 'cd -> ok (cwd = /tmp)'，FS-1（NORMAL cd 经 vfs STAT 校验 + cwd 状态更新）验证未通过" >&2
+        echo "错误: 日志中未找到 'apps-shell: cd -> ok (cwd = /tmp)'，FS-1/D54（NORMAL cd 经 vfs STAT 校验 + cwd 状态更新——委托行前缀迁 apps-shell）验证未通过" >&2
         echo "完整日志: $LOG" >&2
         exit 1
     fi
@@ -756,6 +756,41 @@ if [ "$MODE" = "interactive" ] || [ "$MODE" = "interactive-debug" ]; then
     if ! printf '%s' "$LOG_FLAT" | grep -qF "[sos-services] service-vfs: ls /tmp -> "; then
         echo "" >&2
         echo "错误: 日志中未找到 vfs 的 tmpfs ls 行，FS-1（NORMAL ls 目录列举）验证未通过" >&2
+        echo "完整日志: $LOG" >&2
+        exit 1
+    fi
+    # Task M5（D55）：wc 四证据（-l / -c / 未知选项 / ENOENT）计数恰 1。
+    WC_L=$(printf '%s' "$LOG_FLAT" | grep -cF "wc /tmp/note.txt -> 0 lines")
+    if [ "$WC_L" -ne 1 ]; then
+        echo "" >&2
+        echo "错误: wc -l 证据行计数 = ${WC_L}（期望 1 = 'wc /tmp/note.txt -> 0 lines'），Task M5（D55 wc -l）验证未通过" >&2
+        echo "完整日志: $LOG" >&2
+        exit 1
+    fi
+    WC_C=$(printf '%s' "$LOG_FLAT" | grep -cF "wc /tmp/note.txt -> 5 bytes")
+    if [ "$WC_C" -ne 1 ]; then
+        echo "" >&2
+        echo "错误: wc -c 证据行计数 = ${WC_C}（期望 1 = 'wc /tmp/note.txt -> 5 bytes'），Task M5（D55 wc -c）验证未通过" >&2
+        echo "完整日志: $LOG" >&2
+        exit 1
+    fi
+    WC_X=$(printf '%s' "$LOG_FLAT" | grep -cF "wc: unknown option -x")
+    if [ "$WC_X" -ne 1 ]; then
+        echo "" >&2
+        echo "错误: wc 未知选项证据行计数 = ${WC_X}（期望 1），Task M5（D55 wc -x 负向）验证未通过" >&2
+        echo "完整日志: $LOG" >&2
+        exit 1
+    fi
+    WC_E=$(printf '%s' "$LOG_FLAT" | grep -cF "wc /nosuchfile -> ENOENT")
+    if [ "$WC_E" -ne 1 ]; then
+        echo "" >&2
+        echo "错误: wc ENOENT 证据行计数 = ${WC_E}（期望 1），Task M5（D55 wc /nosuchfile 负向）验证未通过" >&2
+        echo "完整日志: $LOG" >&2
+        exit 1
+    fi
+    if ! printf '%s' "$LOG_FLAT" | grep -qF "wc [-c|-l] <path>"; then
+        echo "" >&2
+        echo "错误: 日志中未找到 help 含 'wc [-c|-l] <path>'，Task M5（D55 help 分组）验证未通过" >&2
         echo "完整日志: $LOG" >&2
         exit 1
     fi
@@ -853,11 +888,18 @@ if [ "$MODE" = "interactive" ] || [ "$MODE" = "interactive-debug" ]; then
         exit 1
     fi
     # ---- Task M2（D52）/bin 命令族 + PATH + exec 判定 ----
-    # ① /bin 填充证据（NORMAL boot，vfs GO 之后——13 命令经 vfs WRITE
-    #    进 lorefs CoW 树；M2 12 + W1 的 ws 第 13 槽）。
-    if ! check_line "FS /bin populated: 13 commands" "via vfs WRITE -> lorefs CoW tree"; then
+    # ① /bin 填充证据（NORMAL boot，vfs GO 之后——14 命令经 vfs WRITE
+    #    进 lorefs CoW 树；M2 12 + W1 ws + D54 shell）。
+    if ! check_line "FS /bin populated: 15 commands" "via vfs WRITE -> lorefs CoW tree"; then
         echo "" >&2
-        echo "错误: 日志中未找到 'FS /bin populated: 13 commands'，Task M2/W1（/bin 填充——cache 槽尾直读 → vfs WRITE → lorefs 树）验证未通过" >&2
+        echo "错误: 日志中未找到 'FS /bin populated: 15 commands'，Task M2/W1/D54/D55（/bin 填充——槽头直读 → vfs WRITE → lorefs 树）验证未通过" >&2
+        echo "完整日志: $LOG" >&2
+        exit 1
+    fi
+    # ①′ boot shell exec 证据（'D' 打印——AD-2 链，pid 10 固定）。
+    if ! check_line "NORMAL boot shell: exec /bin/shell" "-> pid 10 (vfs READ->block"; then
+        echo "" >&2
+        echo "错误: 日志中未找到 'NORMAL boot shell: exec /bin/shell -> pid 10'，Task Shell-app（AD-2 boot exec 链）验证未通过" >&2
         echo "完整日志: $LOG" >&2
         exit 1
     fi
@@ -952,14 +994,12 @@ if [ "$MODE" = "interactive" ] || [ "$MODE" = "interactive-debug" ]; then
         echo "完整日志: $LOG" >&2
         exit 1
     fi
-    # **W2 计数判定**：B 侧 `run crash` 同样走 B 的 F1b 死亡接管（B 内核
-    # 独立死亡记录 + B 继续）——同一文案共 3（A 的 run crash + A 的 demo
-    # crash（N3 经 /bin/run exec 链）+ B workspace 的 run crash；B 侧相位
-    # A 静默，LOG_FLAT 无切分污染）。
+    # **W2 计数判定 / D54 重基线**：demo crash 删除后同一文案恰 2
+    # （A 的 run crash + B workspace 的 run crash）。
     CRASH_INVAL=$(printf '%s' "$LOG_FLAT" | grep -oF "J app pid 7 (crash) death invalidation" | wc -l | tr -d ' ')
-    if [ "$CRASH_INVAL" -ne 3 ]; then
+    if [ "$CRASH_INVAL" -ne 2 ]; then
         echo "" >&2
-        echo "错误: 'J app pid 7 (crash) death invalidation' 计数 = ${CRASH_INVAL}（期望 3 = A 的 run crash + A 的 demo crash + B workspace 的 run crash——B 内核独立 F1b 死亡接管），Task W2（B 内崩溃不影响 B 自身/A 的隔离证据）验证未通过" >&2
+        echo "错误: 'J app pid 7 (crash) death invalidation' 计数 = ${CRASH_INVAL}（期望 2 = A 的 run crash + B workspace 的 run crash——D54 扣除 demo crash），Task W2（B 内崩溃不影响 B 自身/A 的隔离证据）验证未通过" >&2
         echo "完整日志: $LOG" >&2
         exit 1
     fi
@@ -979,15 +1019,13 @@ if [ "$MODE" = "interactive" ] || [ "$MODE" = "interactive-debug" ]; then
     #   架构师 review 2026-08-16 实测修正）；app（VU）侧 putstr 可被轮转在
     #   任意字节切分——app 行只作辅助存在性判定（双锚点 check_line），
     #   不做计数**。
-    # ① 初始/收口/演示 list（HS 侧 list 证据行——count == 2、位图
-    #    0x0000000000000003 = ws 0 kernel A + ws 1 B2）。**N3（2026-08-16）
-    #    计数迁移**：注入序列追加 demo ws（2 次 list：首 + 净零收口）→
-    #    期望 2 → 4。**W2（2026-08-16）计数迁移**：B 侧命令族 `ws list`
-    #    （B workspace 的 /bin/ws exec 链）再 +1 → 期望 4 → 5。
+    # ① 初始/收口 list（HS 侧 list 证据行——count == 2、位图
+    #    0x0000000000000003 = ws 0 kernel A + ws 1 B2）。**D54 重基线**：
+    #    扣除 demo ws 两次 list → 期望 3 = W1 初始+净零收口 + B 侧 ws list。
     WS_LIST2=$(grep -cF "[hivebase] ws op: list -> 2 guests, bitmap 0x0000000000000003" "$LOG")
-    if [ "$WS_LIST2" -ne 5 ]; then
+    if [ "$WS_LIST2" -ne 3 ]; then
         echo "" >&2
-        echo "错误: '[hivebase] ws op: list -> 2 guests, bitmap 0x…03' 计数 = ${WS_LIST2}（期望 5 = W1 初始+净零收口 + demo ws 首+净零收口 + B 侧 ws list），Task W1/N3/W2（NORMAL ws list 经 syscall 12 往返）验证未通过" >&2
+        echo "错误: '[hivebase] ws op: list -> 2 guests, bitmap 0x…03' 计数 = ${WS_LIST2}（期望 3 = W1 初始+净零收口 + B 侧 ws list——D54 扣除 demo ws），Task W1/W2（NORMAL ws list 经 syscall 12 往返）验证未通过" >&2
         echo "完整日志: $LOG" >&2
         exit 1
     fi
@@ -1003,14 +1041,13 @@ if [ "$MODE" = "interactive" ] || [ "$MODE" = "interactive-debug" ]; then
     #    （**W2 判定等价迁移**：B-ramdisk（0x8C000000..0x8E000000）与
     #    B-clone（0x8E000000..0x8E200000）in-use 预留把 first-fit 起点自
     #    0x8c000000 迁至 0x8e200000；行级核算见 hivebase workspace.rs）；
-    #    W1 块 = 显式 create ×2 +
-    #    restart 内部 create ×1 = 3；**N3（2026-08-16）计数迁移**：
-    #    demo ws 再显式 create ×2 + restart 内部 ×1 → 共 6，断言 ≥4 =
-    #    W1 两次 + demo 两次 create 同 HPA 证据）。
+    #    W1 块 = 显式 create ×2 + restart 内部 create ×1 = 3。
+    #    **D54 重基线**：扣除 demo ws → 断言 ≥2 = W1 两次 destroy 后
+    #    create 同 HPA 证据。
     WS_CREATE2=$(grep -cF "[hivebase] ws op: create -> ws id 2 (guest 'W2', handle 5), region 0x000000008e200000" "$LOG")
-    if [ "$WS_CREATE2" -lt 4 ]; then
+    if [ "$WS_CREATE2" -lt 2 ]; then
         echo "" >&2
-        echo "错误: '[hivebase] ws op: create -> ws id 2 … region 0x000000008e200000' 计数 = ${WS_CREATE2}（期望 ≥4 = W1 两次 + demo ws 两次 destroy 后 create 同 HPA——地址复用证据），Task W1/N3/W2（NORMAL ws create 真实回收 + 复用）验证未通过" >&2
+        echo "错误: '[hivebase] ws op: create -> ws id 2 … region 0x000000008e200000' 计数 = ${WS_CREATE2}（期望 ≥2 = W1 两次 create 同 HPA——D54 扣除 demo ws），Task W1/W2（NORMAL ws create 真实回收 + 复用）验证未通过" >&2
         echo "完整日志: $LOG" >&2
         exit 1
     fi
@@ -1032,12 +1069,11 @@ if [ "$MODE" = "interactive" ] || [ "$MODE" = "interactive-debug" ]; then
         exit 1
     fi
     # ④ 显式 destroy（HS 侧 destroy 行原子计数——restart 内部 destroy
-    #    走无日志 impl，不计入）。**N3（2026-08-16）计数迁移**：demo ws
-    #    再显式 destroy ×2 → 期望 2 → 4。
+    #    走无日志 impl，不计入）。**D54 重基线**：扣除 demo ws 两轮 → 期望 2。
     WS_DESTROY2=$(grep -cF "[hivebase] ws op: destroy -> ws id 2 reclaimed (region freed, reusable)" "$LOG")
-    if [ "$WS_DESTROY2" -ne 4 ]; then
+    if [ "$WS_DESTROY2" -ne 2 ]; then
         echo "" >&2
-        echo "错误: '[hivebase] ws op: destroy -> ws id 2 reclaimed' 计数 = ${WS_DESTROY2}（期望 4 = W1 两轮 + demo ws 两轮显式 destroy），Task W1/N3（NORMAL ws destroy 真实回收）验证未通过" >&2
+        echo "错误: '[hivebase] ws op: destroy -> ws id 2 reclaimed' 计数 = ${WS_DESTROY2}（期望 2 = W1 两轮显式 destroy——D54 扣除 demo ws），Task W1（NORMAL ws destroy 真实回收）验证未通过" >&2
         echo "完整日志: $LOG" >&2
         exit 1
     fi
@@ -1171,11 +1207,13 @@ if [ "$MODE" = "interactive" ] || [ "$MODE" = "interactive-debug" ]; then
             exit 1
         fi
     fi
-    # ⑧ B 侧命令族证据：B 的独立 vfs 树（mkdir /demo → lorefs 树提交——
-    #    A 侧只有 /tmp/demo 的 tmpfs 行，本行为 B 专属证据）。
-    if ! check_line "service-vfs: mkdir /demo" "lorefs tree commit"; then
+    # ⑧ B 侧命令族证据：B 的独立 vfs 树（cwd=/ 下 mkdir demo → /demo）。
+    #    D54：lorefs 成功行 quiet() gate（'D' 不打印 service-vfs lorefs
+    #    行）；证据迁至 /bin/mkdir 用户可见行。A 侧是 /tmp/demo（tmpfs），
+    #    `/demo` 为 B 专属。
+    if ! printf '%s' "$LOG_FLAT" | grep -qF "mkdir /demo -> ok"; then
         echo "" >&2
-        echo "错误: 日志中未找到 B workspace 的 'service-vfs: mkdir /demo -> ok (lorefs tree commit)'，Task W2（B 的独立 /bin/vfs/store 全链）验证未通过" >&2
+        echo "错误: 日志中未找到 B workspace 的 'mkdir /demo -> ok'，Task W2/D54（B 的独立 /bin/vfs 全链——apps-mkdir 用户可见行）验证未通过" >&2
         echo "完整日志: $LOG" >&2
         exit 1
     fi
@@ -1205,13 +1243,12 @@ if [ "$MODE" = "interactive" ] || [ "$MODE" = "interactive-debug" ]; then
         echo "完整日志: $LOG" >&2
         exit 1
     fi
-    # ---- Task N3（2026-08-16）demo 命令族判定：about/feat 存在性 + 每 demo
-    #    的收口证据行（全部经真实协议链；见 lib.rs demo_protocol 与
-    #    service_shell/service_pm 的 demo 段——禁止硬编码输出）。
-    # M3 help 分组（NORMAL；四组——file/system/builtins/ScriptOS features）。
-    if ! check_line "help - command groups:" "demo <snapshot|caps|crash|blk|wasm|net|ws>"; then
+    # ---- Task N3 保留段 + D54：help/about/feat 存在性（demo ×7 删除 → roadmap）。
+    # M3 help 分组（apps-shell：四组——file/system/builtins/ScriptOS features；
+    # 命令面已去掉 demo 列表，第二锚点迁至实际分组行）。
+    if ! check_line "help - command groups:" "feat (list) / about (system intro)"; then
         echo "" >&2
-        echo "错误: 日志中未找到 help 分组行，Task M3（NORMAL help 分组——文件/系统/内建/ScriptOS 特性）验证未通过" >&2
+        echo "错误: 日志中未找到 help 分组行，Task M3/D54（NORMAL help 分组——文件/系统/内建/ScriptOS 特性）验证未通过" >&2
         echo "完整日志: $LOG" >&2
         exit 1
     fi
@@ -1227,95 +1264,23 @@ if [ "$MODE" = "interactive" ] || [ "$MODE" = "interactive-debug" ]; then
         echo "完整日志: $LOG" >&2
         exit 1
     fi
-    # demo snapshot：写 → snapshot demo1 → 改 → rollback main → 复原证据
-    # （字节比对在 shell 侧真实执行——破坏即 spin，判定行不存在 = 失败）。
-    if ! check_line "demo snapshot: a lorefs file" "rollback evidence: /demo-snap.txt == 'hello v1'"; then
-        echo "" >&2
-        echo "错误: 日志中未找到 demo snapshot 故事线与复原证据行，Task N3（快照回滚故事线经真实 vfs/store 协议）验证未通过" >&2
-        echo "完整日志: $LOG" >&2
-        exit 1
-    fi
-    # demo caps：caps 查询 + revoke → 真实 vfs CapDenied 拦截 → 重授权恢复。
-    if ! check_line "demo caps: per-process cap snapshots" "access restored: read /tmp/caps-demo.txt"; then
-        echo "" >&2
-        echo "错误: 日志中未找到 demo caps 故事线（拦截 + 恢复证据），Task N3（caps 拦截故事线经真实 pm cap 协议 + vfs 拦截）验证未通过" >&2
-        echo "完整日志: $LOG" >&2
-        exit 1
-    fi
-    if ! check_line "interception: read /tmp/caps-demo.txt" "real vfs interception via pm cap_query"; then
-        echo "" >&2
-        echo "错误: 日志中未找到 demo caps 的 CapDenied 拦截证据行，Task N3（真实 vfs CapDenied——禁止硬编码）验证未通过" >&2
-        echo "完整日志: $LOG" >&2
-        exit 1
-    fi
-    # demo crash：/bin/run exec → F1b 死亡接管 → shell 继续。
-    if ! check_line "demo crash: launch a crashing app" "shell continues (isolation evidence)"; then
-        echo "" >&2
-        echo "错误: 日志中未找到 demo crash 故事线收口行，Task N3（崩溃隔离故事线经真实 /bin/run + F1b）验证未通过" >&2
-        echo "完整日志: $LOG" >&2
-        exit 1
-    fi
-    # demo blk：/bin/blktest exec 链收口。
-    if ! check_line "demo blk: RAM disk block device" "size geometry above"; then
-        echo "" >&2
-        echo "错误: 日志中未找到 demo blk 故事线收口行，Task N3（块设备故事线经真实 /bin exec 链）验证未通过" >&2
-        echo "完整日志: $LOG" >&2
-        exit 1
-    fi
-    # demo wasm：说明性降级（架构师预授权）——须如实标注 + ps 现状证据。
-    if ! check_line "demo wasm: wasm executor" "current-state evidence"; then
-        echo "" >&2
-        echo "错误: 日志中未找到 demo wasm 说明性降级行（如实标注 + ps 现状证据），Task N3（wasm 降级不伪装）验证未通过" >&2
-        echo "完整日志: $LOG" >&2
-        exit 1
-    fi
-    # demo net：pm 按需创建/退出全链证据（net 真实 boot + 8/8 峰值 + 一轮
-    #   byte-exact + 退出协议 + 区块归还 6/8 + 无死亡记录）。
-    if ! check_line "demo net: on-demand net service" "W/DMA blocks freed -> pool back to 6/8"; then
-        echo "" >&2
-        echo "错误: 日志中未找到 demo net 的按需创建/退出收口行，Task N3/FS-1 裁决①（net 按需：创建/退出协议完整 + 区块归还）验证未通过" >&2
-        echo "完整日志: $LOG" >&2
-        exit 1
-    fi
-    if ! check_line "service-net: boot at VA 0x40000000" "D16/D26)"; then
-        echo "" >&2
-        echo "错误: 日志中未找到 service-net boot 行，Task N3（demo net 真实服务创建证据）验证未通过" >&2
-        echo "完整日志: $LOG" >&2
-        exit 1
-    fi
-    if ! check_line "demo net: round complete" "CMD_METRICS real values)"; then
-        echo "" >&2
-        echo "错误: 日志中未找到 demo net 一轮收口行（8 帧 byte-exact + 真实指标——禁止硬编码），Task N3（simulated 渠道一轮）验证未通过" >&2
-        echo "完整日志: $LOG" >&2
-        exit 1
-    fi
-    # demo net 退出协议完整性（正/负双断言）：① 零死亡记录（协议退出 =
-    #    watch 清除先于批准——非协议死亡才有 "death record" 投递）；
-    #    ② "death: pid 12 (NET), watcher none" 恰 3 = A 的 boot 期 slot-12
-    #    filler（vfs 相位 6 filler 之一）+ A 的 demo net 协议退出 +
-    #    B workspace 的 boot 期 slot-12 filler（W2 计数迁移 2 → 3）。
+    # D54 重基线：demo net 删除后 "death: pid 12 (NET), watcher none" 恰 2
+    # = A 的 boot 期 slot-12 filler + B workspace 的 boot 期 slot-12 filler。
     NET_DEATH_REC=$(grep -cF "death record: pid 12" "$LOG")
     if [ "$NET_DEATH_REC" -ne 0 ]; then
         echo "" >&2
-        echo "错误: 'death record: pid 12' 计数 = ${NET_DEATH_REC}（期望 0 = net 经退出协议零死亡记录——watch 清除先于批准），Task N3（net 退出协议完整）验证未通过" >&2
+        echo "错误: 'death record: pid 12' 计数 = ${NET_DEATH_REC}（期望 0 = 无 net 非协议死亡记录），Task N3/D54 验证未通过" >&2
         echo "完整日志: $LOG" >&2
         exit 1
     fi
     NET_DEATH_NONE=$(grep -cF "death: pid 12 (NET), watcher none" "$LOG")
-    if [ "$NET_DEATH_NONE" -ne 3 ]; then
+    if [ "$NET_DEATH_NONE" -ne 2 ]; then
         echo "" >&2
-        echo "错误: 'death: pid 12 (NET), watcher none' 计数 = ${NET_DEATH_NONE}（期望 3 = A 的 boot 期 slot-12 filler + A 的 demo net 协议退出 + B workspace 的 boot 期 slot-12 filler——watcher none 语义；W2 计数迁移 2 → 3），Task N3/W2（demo net 退出证据 + B 的 normal_boot 同款相位）验证未通过" >&2
+        echo "错误: 'death: pid 12 (NET), watcher none' 计数 = ${NET_DEATH_NONE}（期望 2 = A boot slot-12 filler + B boot slot-12 filler——D54 扣除 demo net），Task W2/D54 验证未通过" >&2
         echo "完整日志: $LOG" >&2
         exit 1
     fi
-    # demo ws：/bin/ws exec 链故事线收口（计数判定 = 上方 W1 段迁移后锚点）。
-    if ! check_line "demo ws: workspace lifecycle" "net-zero close"; then
-        echo "" >&2
-        echo "错误: 日志中未找到 demo ws 故事线收口行，Task N3（workspace 故事线经真实 /bin/ws exec 链）验证未通过" >&2
-        echo "完整日志: $LOG" >&2
-        exit 1
-    fi
-    echo "NORMAL 模式: 提示符出现（sos:/> 带 cwd）+ 零洪水行 + shell exit 级联 + boot banner + FS-1 vfs 全命令链（cd/mkdir/write/cat/rm/ls/snapshot/rollback/caps/blktest）+ M2 /bin 命令族 + PATH exec（echo hi/mkdir/write/cat/ls/rm/ps/snapshot/rollback/caps/blktest 全经 /bin 路径 + nosuchcmd 结构化负向 + run crash F1b 死亡接管）+ N1 run hello 三行静默（回显 + HELLO + 提示符，零服务协议行）+ M1 echo argv ABI（argc=0 负向行 + argv 证据行）+ W1 ws 命令族（list/create/status/destroy/restart 全经 /bin exec + syscall 12 往返 + destroy→create 地址复用 + 动态 guest 轮转接入）+ M3 cwd 提示符 + N2 banner + N3 demo 命令族（about/feat/demo snapshot/caps/crash/blk/wasm/net/ws 全经真实协议链——net 按需创建/退出 + 区块归还 6/8 + 零死亡记录）+ W2-FIX（ws switch 2 结构化拒绝 + 前台不变 + switch 1/0 后 [B]/[A] 提示符立即重印）+ SRST 正常关机（退出码 0）；完整日志: $LOG"
+    echo "NORMAL 模式: 提示符出现（sos:/> 带 cwd）+ 零洪水行 + shell exit 级联 + boot banner + FS-1 vfs 全命令链 + M2 /bin 命令族 + PATH exec + nosuchcmd 结构化负向 + run crash F1b 死亡接管 + N1 run hello 三行静默 + M1 echo argv ABI + W1 ws 命令族 + M3 cwd 提示符 + N2 banner + N3 help/about/feat（demo ×7 已删）+ D54 boot shell exec + W2-FIX + SRST 正常关机（退出码 0）；完整日志: $LOG"
     exit 0
 fi
 
@@ -1355,7 +1320,7 @@ fi
         echo "完整日志: $LOG" >&2
         exit 1
     fi
-    SVC_NOISE=$(grep -cE "exec /bin/|service-shell: cd -> ok|FS vfs service created|cap grant FS_READ\|FS_WRITE|service-vfs: boot|registered provider 'vfs '|service-vfs: (mkdir|write|read|rm|ls) /tmp|service-store: branch |exit protocol pid 10|exit protocol pid 13" "$LOG")
+    SVC_NOISE=$(grep -cE "exec /bin/|service-shell: cd -> ok|apps-shell: cd -> ok|FS vfs service created|cap grant FS_READ\|FS_WRITE|service-vfs: boot|registered provider 'vfs '|service-vfs: (mkdir|write|read|rm|ls) /tmp|service-store: branch |exit protocol pid 10|exit protocol pid 13" "$LOG")
     if [ "$SVC_NOISE" -ne 0 ]; then
         echo "" >&2
         echo "错误: 纯净 NORMAL 服务证据行计数 = ${SVC_NOISE}（期望 0 = 零 exec 行/委托行/N1 例外协议证据行——clean gate 漏网；banner/提示符/命令结果/结构化错误行不在计数内）" >&2

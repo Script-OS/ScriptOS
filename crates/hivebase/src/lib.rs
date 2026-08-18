@@ -16,9 +16,11 @@
 //! 同一套 sos-kernel/服务二进制）、共享包 cache 区（0x89000000..0x8A000000，
 //! R|X 只读、配额豁免，两 guest G 阶段恒等映射，QEMU loader 装配期载入）。
 //!
-//! 不实现：调度策略（固定次序轮转 ceiling，见 PLAN Task F2 Deferred）、
-//! 分配器碎片整理（Deferred）、VS 级分页（内核自建，D29）、正式 syscall
-//! ABI（Task C —— yield-done 用私有 ecall 0x5941 表示，见 `trap.rs`）。
+//! 调度：S1 `sched` 模块 = `pick_next` 决策点（默认 RR 与原 `next_runnable`
+//! 环形扫描逐字等价）+ D61 状态机四分 + 饥饿 watchdog。VERIFY 恒 RR。
+//!
+//! 不实现：分配器碎片整理（Deferred）、VS 级分页（内核自建，D29）、正式
+//! syscall ABI（Task C —— yield-done 用私有 ecall 0x5941 表示，见 `trap.rs`）。
 
 #![no_std]
 
@@ -28,6 +30,8 @@ mod context;
 mod csr;
 mod lifecycle;
 mod mmu;
+mod mp;
+mod sched;
 mod system;
 mod trap;
 mod workspace;
@@ -69,6 +73,16 @@ const SHARED_MAGIC1: usize = 0x3130_3030;
 /// hvip.VSTIP（bit6；与 trap.rs HVIP_VSTIP 同义，轮转循环注入用）。
 const HVIP_VSTIP_BIT: usize = 1 << 6;
 
+/// S2-1：第一个进入 payload 的 hart 成为 init hart。
+pub fn claim_init_hart(hartid: usize) -> bool {
+    mp::claim_init_hart(hartid)
+}
+
+/// S2-1：副 hart 确认 HS 后停靠（不进 `run_rotation`）。
+pub fn start_secondary(hartid: usize) -> ! {
+    mp::start_secondary(hartid);
+}
+
 /// boot（Task A）在确认进入 HS 后调用本函数交接；本函数执行 B2 验证场景后
 /// 经 SBI shutdown 干净退出，不返回。
 pub fn start() -> ! {
@@ -80,6 +94,9 @@ pub fn start() -> ! {
     // 确定性卡死，W1 实测；机制见 console.rs uart_enable_fifo 注释）。
     console::uart_enable_fifo();
     alloc::init();
+    // S2-1：共享设备已由 hart 0 初始化（R11）后再拉副 hart。
+    // `-smp 1` 下 hart_start 失败并继续——VERIFY 零变化。
+    mp::bringup_secondary();
     // W2：启动模式读点（B 侧 guest 装配判定源——VERIFY = F2 探针、
     // NORMAL 面（'N'/'D'）= B workspace 真实内核；见 mode_normal 注释）。
     unsafe { read_boot_mode() };
@@ -275,6 +292,7 @@ unsafe fn scenario() {
 /// 顺序运行一个 guest 直到 trap 终止（Dead/Done）。B2 不变式：终止的 guest
 /// 不再进入（除非 restart）。
 unsafe fn run_by_handle(handle: usize) {
+    sched::mark_running(handle, sched::THIS_HART);
     let ctx = lifecycle::ctx_mut(handle).expect("guest handle must be in use");
     putstr("[hivebase] entering guest ");
     putstr(ctx.name_str());
@@ -334,6 +352,7 @@ unsafe fn run_by_handle(handle: usize) {
 /// 真正 SRST（F2 同款「先收口再关机」语义）。
 unsafe fn run_rotation() {
     // A/B2 各自一次性的注入证据行（A 保持 C1 原文案，见打印处注释）。
+    // R1 (c) hart0 独占（S2 central：决策 hart 独占调度诊断 / 收口计数）。
     static mut A_INJECT_PRINTED: bool = false;
     static mut B2_INJECT_PRINTED: bool = false;
     // W2（VERIFY SRST 收口相位）：B workspace 是否已创建 + 收口轮转计数。
@@ -344,6 +363,7 @@ unsafe fn run_rotation() {
     // 下标 = guest 句柄（guest 表槽下标 < MAX_GUESTS，与打印处的 guest 身份
     // 同维度）。destroy→create 复用同一槽下标时该 guest 的首入行早已打印，
     // NORMAL 存在性锚点（rotate: entering guest W2/B2）不受影响。
+    // R1 (c) hart0 独占。
     static mut ROTATE_ENTRY_PRINTED: [bool; lifecycle::MAX_GUESTS] =
         [false; lifecycle::MAX_GUESTS];
 
@@ -355,6 +375,8 @@ unsafe fn run_rotation() {
     let mut current = kernel_handle;
     let mut prev: Option<usize> = None;
     let mut shutdown_requested = false;
+    // 初态 Ready；进入轮转标 Running{0}（D61 单所有权）。
+    sched::mark_running(current, sched::THIS_HART);
 
     loop {
         // ---- W2 VERIFY：SRST 收口相位的 B 侧收口判定 ----
@@ -407,7 +429,7 @@ unsafe fn run_rotation() {
                 if let Some(c) = lifecycle::ctx_mut(current) {
                     c.timer_deadline = u64::MAX;
                 }
-                match next_runnable(current) {
+                match sched::rotate_to_next(current) {
                     Some(next) => current = next,
                     None => break,
                 }
@@ -422,7 +444,7 @@ unsafe fn run_rotation() {
                     }
                 }
                 reprogram_timer();
-                match next_runnable(current) {
+                match sched::rotate_to_next(current) {
                     Some(next) => current = next,
                     None => continue,
                 }
@@ -476,7 +498,7 @@ unsafe fn run_rotation() {
                     }
                 }
                 reprogram_timer();
-                match next_runnable(current) {
+                match sched::rotate_to_next(current) {
                     Some(next) => current = next,
                     None => continue,
                 }
@@ -509,6 +531,7 @@ unsafe fn run_rotation() {
                             putstr("[hivebase] W2: B workspace ws id 2 created (guest 'WB', handle ");
                             putdec(h);
                             putstr(") — entry GPA 0x85000000 -> HPA 0x87000000, B-clone (mode byte 'D') + shared cache + B-ramdisk\n");
+                            sched::mark_running(h, sched::THIS_HART);
                             current = h;
                             continue;
                         }
@@ -522,7 +545,7 @@ unsafe fn run_rotation() {
                 }
                 // VERIFY + B 已 boot：B_READY 置位前继续轮转（B sole
                 // runnable；B_READY 由 B 的 shell op 6 置位）。
-                current = next_runnable(current).unwrap_or(current);
+                current = sched::rotate_to_next(current).unwrap_or(current);
                 continue;
             }
             _ => break, // 0（resume，sret 回 guest）不会返回；其余为防御
@@ -558,33 +581,6 @@ unsafe fn close_out_all() {
             c.state = context::GuestState::Done;
         }
     }
-}
-
-/// 轮转集内下一个可运行 guest（**真轮转次序**——从 current 在 ws 表中的
-/// 下一位置环形扫描，取第一个 Running guest）。
-/// W2（2026-08-17）修复：原实现取「ws 序首个其它 Running guest」——
-/// {kernel, B2, W2} 三者齐活时 kernel↔B2 永续互转、W2 饿死（W1 时代
-/// B2 恒 Dead 未暴露；W2 的 NORMAL 下 B2 存活 → 实测 `ws create` 后
-/// 「rotate: entering guest W2」永不出现、探针从未运行）。环形扫描给
-/// kernel → B2 → W2 → kernel 的真实轮转；两 guest 齐活时（F2 相位、
-/// VERIFY 的 kernel+B2 探针）与旧次序逐字节一致（current 的下一位置
-/// 即另一个 guest）；单 guest 可运行时返回 None（停在当前，含 VERIFY
-/// SRST 相位的 B 独占运行）。
-fn next_runnable(current: usize) -> Option<usize> {
-    let snap = workspace::snapshot();
-    let start = snap.iter().position(|&h| h == current)?;
-    for off in 1..=snap.len() {
-        let h = snap[(start + off) % snap.len()];
-        if h == usize::MAX || h == current {
-            continue;
-        }
-        if let Some(c) = lifecycle::ctx(h) {
-            if c.state == context::GuestState::Running {
-                return Some(h);
-            }
-        }
-    }
-    None
 }
 
 /// 重编程 mtimecmp = min(全部 guest 的 deadline)（MAX = 未武装/已终止）。
@@ -642,7 +638,8 @@ unsafe fn hlv_read_word(addr: usize) -> usize {
 
 fn state_str(state: context::GuestState) -> &'static str {
     match state {
-        context::GuestState::Running => "Running",
+        context::GuestState::Ready => "Ready",
+        context::GuestState::Running { .. } => "Running",
         context::GuestState::Dead => "Dead",
         context::GuestState::Done => "Done",
     }
@@ -666,6 +663,7 @@ static BOOT_MODE_NORMAL: BootModeNormal = BootModeNormal(core::cell::UnsafeCell:
 
 struct BootModeNormal(core::cell::UnsafeCell<bool>);
 /// SAFETY：非 pub、单 hart 顺序执行（启动期读一次，此后只读）。
+/// R1 (a) boot 后不可变。
 unsafe impl Sync for BootModeNormal {}
 
 /// NORMAL 面启动模式？（false = VERIFY；'N'/'D' 均 true——B 装配与轮转

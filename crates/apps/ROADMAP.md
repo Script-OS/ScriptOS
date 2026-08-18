@@ -1,7 +1,7 @@
 # ScriptOS coreutils——路线图（crate 内独立演进；本文件 churn 高于规范故独立成文）
 
 > 本文件是 ScriptOS coreutils 的**路线图权威来源**，随 `crates/apps` crate 独立演进；规范/预算/编写约定见同目录 `COREUTILS.md`，任务立项与 D# 决策见 `docs/PLAN.md` Task M 系列。
-> 2026-08-17 文档化阶段（Task M4，D53）所立：**本文件全部条目均为「计划」，无任何已实现内容**（pilot 与框架演进项均未开工）。
+> 2026-08-17：**E1/E2/E3 + wc pilot 已随 Task M5（D55）落地**（见 `docs/PLAN.md` Task M 系列 M5 行）。其余 backlog 仍为计划。
 > 一切实现类条目必须先经 `docs/PLAN.md` Task M 系列立项（Coder Task Spec 九字段 + 架构师 review），不得从本文件直接开工。
 
 ## 1. 演进原则
@@ -17,7 +17,7 @@
 
 | 命令 | 分类 | 实现要点 | 备注 |
 |---|---|---|---|
-| **`wc [-c|-l] <path>`** | A | **pilot**（用户已确认 2026-08-17）：vfs READ（data_len=0 整文件）→ 计数（-c 直接取协议返回字节数、-l 数 '\n'）；首个使用 parse_opts 的命令 | 同步落地演进项 E1（槽头）+ E2（parse_opts）；**第 15 命令**（shell = 第 14，D54）——已立项 Task M5（D55） |
+| **`wc [-c|-l] <path>`** | A | **pilot 已落地（M5/D55）**：vfs READ 整文件 → `-c` 字节 / `-l` 数 `'\n'`（默认 `-l`）；`parse_opts` 首个用户 | 第 15 命令 |
 | `touch <path>` | A | vfs WRITE 空内容（0 字节）创建语义——需核实 vfs WRITE data_len=0 语义 | 无 mtime 语义（见清单②） |
 | `pwd` | A | 打印 argv[0]（shell 已把 cwd 作为参数传入——M2 事实） | 极简；验证约定 |
 | `clear` | A | 输出 ANSI 转义 `ESC[2J ESC[H`（putchar 逐字节） | 无 OS 依赖 |
@@ -76,8 +76,8 @@
 | 嵌套 shell（`shell` 命令） | CMD_EXEC 显式 argv 源 HPA 字段（M1 CMD_RUN [16..24] 先例） | 隐式源固定 boot shell 块 | 嵌套 shell 需求立项 | CMD_EXEC 载荷 + argv 源 HPA（协议追加，VERIFY 零影响） |
 | VERIFY 单 shell 化 | Task Shell-app 收口后 | 双 shell（服务 = 测试驱动） | 用户要求消除双实现 | VERIFY J 相位判定迁移为 app shell 输出（判定迁移清单扩展） |
 
-## 3. 框架演进项（未实现；**已立项 Task M5（D55，`docs/PLAN.md` Task M 系列 M5 行——推荐实现顺序 = Shell-app（D54）先行 → M5（wc = 第 15 命令）后行）**；其余实现 = Task M 系列立项）
-### E1 槽自描述头（消灭尺寸镜像 + 错序运行时检测）——首个框架改造
+## 3. 框架演进项（**E1/E2/E3 已随 Task M5 落地**；E4/E5 仍为计划）
+### E1 槽自描述头（消灭尺寸镜像 + 错序运行时检测）——**已落地（M5/D55）**
 
 - **目标**：`bin_protocol` 的 `*_BIN_LEN` 常量与 run.sh `BIN_LENS` 两处尺寸镜像删除；run.sh 打包时自动生成槽头；pm `bin_fill` 运行时校验。槽布局 = `|tag u32 LE|len u32 LE|镜像@槽+8|`；tag = 命令名前 4 字节（不足右侧空格补齐——与既有 TAG_* 编码同规则，run.sh 从名字派生、零新增镜像表）；len = 构建期实测自动写入。镜像上限 = FS_CONTENT_MAX − 8。
 - **ceiling**：现状 = 尺寸同步靠人工、顺序错配静默装错命令。
@@ -118,7 +118,7 @@
 
 | # | 依赖 | 需求命令 | 当前阻塞点（已核实） | 建议方向 | OS 侧归属 |
 |---|---|---|---|---|---|
-| ① | vfs 部分读（offset + len） | head/tail/dd/大文件 wc/cp | CMD_READ = 整文件读入客户端共享块、文件 ≤ FS_CONTENT_MAX 15872（vfs_protocol） | CMD_READ 载荷加 offset/len（或新命令 READ_AT）；保持零拷贝共享块数据面 | vfs 服务（FS 系列） |
+| ① | vfs 部分读（offset + len） | head/tail/dd/大文件 wc/cp | CMD_READ = 整文件读入客户端共享块、文件 ≤ FS_CONTENT_MAX 15872（vfs_protocol） | CMD_READ 载荷加 offset/len（或新命令 READ_AT）；保持零拷贝共享块数据面。**OS 侧已立项 FS-2**（`docs/PLAN.md` Task FS-2：复用 CMD_READ=3，[28..32]=offset；coreutils 本条不实现 head/tail） | vfs 服务（FS 系列） |
 | ② | vfs 元数据（mtime/大小/更多 kind 位） | ls -l/touch -d/find -newer | CMD_STAT 值 0=kind、值 1 恒 0（无时间戳/大小） | STAT 元数据字段扩展；时间戳源联动 ⑦ | vfs 服务 + 存储层 |
 | ③ | 流式/追加写（offset write / append） | 大文件 cp/dd/`>>` | CMD_WRITE = 全量覆盖写（无 offset/append） | WRITE 载荷加 offset/append 语义 | vfs 服务 |
 | ④ | 管道与重定向（`\|` / `>` / `<`） | 命令组合/grep 管道/sort 流式 | 无 pipe 原语；IPC 为 40B 定长消息（shared 契约）；shell 无重定向语法 | pipe 原语（IPC 流式化或新 syscall）+ shell 管道/重定向语法；进程 stdout 抽象 | 内核（Task C）+ shell |

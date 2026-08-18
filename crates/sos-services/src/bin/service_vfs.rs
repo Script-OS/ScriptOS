@@ -21,6 +21,9 @@
 //! - `/disk` = FAT32 只读挂载后置（FS-2）。
 //!
 //! 接口面 = IPC 协议 + 共享块数据面（零新 syscall；协议见 `vfs_protocol`）。
+//! **Task FS-2**：CMD_READ 载荷 `[28..32]=offset` u32；`offset=0 &&
+//! data_len=0` 仍为整文件（VERIFY/cat/exec 物化零回归）；部分读经
+//! `vfs_protocol::read_slice`（lorefs/tmpfs 共用）。
 //! cap 拦截（D40③ 同款访问点模式）：LS/STAT/READ → CAP_FS_READ；
 //! WRITE/MKDIR/RM/SNAPSHOT/ROLLBACK → CAP_FS_WRITE——策略在 PM（运行期
 //! 可调），本服务只 query、不内嵌策略表；无权限 → ERR_CAP_DENIED 结构化
@@ -63,11 +66,11 @@ use sos_services::syscall;
 use sos_services::clean;
 use sos_services::quiet;
 use sos_services::vfs_protocol::{
-    CMD_LS, CMD_MKDIR, CMD_MOUNTS, CMD_READ, CMD_RM, CMD_ROLLBACK, CMD_SHUTDOWN, CMD_SNAPSHOT,
-    CMD_STAT, CMD_WRITE, DATA_OFF, ERR_BADPATH, ERR_CAP_DENIED, ERR_EXISTS, ERR_INVALID_ARG,
-    ERR_ISDIR, ERR_NAMETOOLONG, ERR_NOENT, ERR_NOSPC, ERR_NOTDIR, ERR_STORE, ERR_SUCCESS,
-    FS_CONTENT_MAX, GO_MAGIC, MOUNT_ROOT, MOUNT_TMP, NAME_VFS, SCRATCH_VA, STORE_IO_OFF,
-    STORE_IO_SIZE,
+    read_slice, CMD_LS, CMD_MKDIR, CMD_MOUNTS, CMD_READ, CMD_RM, CMD_ROLLBACK, CMD_SHUTDOWN,
+    CMD_SNAPSHOT, CMD_STAT, CMD_WRITE, DATA_OFF, ERR_BADPATH, ERR_CAP_DENIED, ERR_EXISTS,
+    ERR_INVALID_ARG, ERR_ISDIR, ERR_NAMETOOLONG, ERR_NOENT, ERR_NOSPC, ERR_NOTDIR, ERR_STORE,
+    ERR_SUCCESS, FS_CONTENT_MAX, GO_MAGIC, MOUNT_ROOT, MOUNT_TMP, NAME_VFS, SCRATCH_VA,
+    STORE_IO_OFF, STORE_IO_SIZE,
 };
 
 #[global_allocator]
@@ -899,11 +902,19 @@ fn handle_fs(cmd: u8, msg: &Message) {
     let path_len = payload_u32(msg, 16) as usize;
     let data_off = payload_u32(msg, 20) as usize;
     let data_len = payload_u32(msg, 24) as usize;
+    // READ：len=0 表示整文件，不得被本守卫误杀（0 ≯ FS_CONTENT_MAX）。
+    // READ + len>0 且 len>FS_CONTENT_MAX → InvalidArg（与 WRITE 同守卫）。
     if hpa == 0 || path_len > 128 || data_len > FS_CONTENT_MAX {
         putstr("[sos-services] service-vfs: request = InvalidArg (block/path/len)\n");
         reply(cmd, ERR_INVALID_ARG, 0, 0);
         return;
     }
+    // Task FS-2：仅 READ 读 payload[28..32]（WRITE/LS/STAT 不读该字段）。
+    let read_off = if cmd == CMD_READ {
+        payload_u32(msg, 28)
+    } else {
+        0
+    };
     if !mm_map_client(hpa) {
         reply(cmd, ERR_INVALID_ARG, 0, 0);
         return;
@@ -923,7 +934,7 @@ fn handle_fs(cmd: u8, msg: &Message) {
         }
     };
 
-    dispatch(cmd, path, data_off, data_len);
+    dispatch(cmd, path, data_off, data_len, read_off);
 
     syscall::unmap_block(own_pid(), SCRATCH_VA);
 }
@@ -938,7 +949,8 @@ fn own_pid() -> usize {
 }
 
 /// 命令分发（客户端区块已映射；路径已校验 UTF-8）。
-fn dispatch(cmd: u8, path: &str, data_off: usize, data_len: usize) {
+/// `read_off` 仅 CMD_READ 有意义（WRITE 传入 0 且不消费）。
+fn dispatch(cmd: u8, path: &str, data_off: usize, data_len: usize, read_off: u32) {
     // snapshot/rollback 的参数 = 分支名（非 '/' 前缀路径）——不走
     // split_path（会误判 BadPath）。分支操作不读树（snapshot 只动分支、
     // rollback 经自身 tips/历史定位恢复）→ bootstrap 非必需；后续首个
@@ -988,8 +1000,8 @@ fn dispatch(cmd: u8, path: &str, data_off: usize, data_len: usize) {
         (CMD_LS, true) => tmp_ls(&comps[1..]),
         (CMD_STAT, false) => fs_stat(path),
         (CMD_STAT, true) => tmp_stat(&comps[1..]),
-        (CMD_READ, false) => fs_read(path),
-        (CMD_READ, true) => tmp_read(&comps[1..]),
+        (CMD_READ, false) => fs_read(path, read_off, data_len as u32),
+        (CMD_READ, true) => tmp_read(&comps[1..], read_off, data_len as u32),
         (CMD_WRITE, false) => fs_write(path, data_off, data_len),
         (CMD_WRITE, true) => tmp_write(&comps[1..], data_off, data_len),
         (CMD_MKDIR, false) => fs_mkdir(path),
@@ -1105,22 +1117,35 @@ fn fs_stat(path: &str) {
     }
 }
 
-fn fs_read(path: &str) {
+fn fs_read(path: &str, offset: u32, len: u32) {
     match lorefs().read(path) {
         Ok(content) => {
-            if content.len() > FS_CONTENT_MAX {
+            // 整文件路径保留旧 ENAMETOOLONG 守卫（offset=0 && len=0）。
+            if offset == 0 && len == 0 && content.len() > FS_CONTENT_MAX {
                 reply(CMD_READ, ERR_NAMETOOLONG, 0, 0);
                 return;
             }
-            block_write(DATA_OFF, &content);
+            let slice = read_slice(&content, offset, len);
+            block_write(DATA_OFF, slice);
             if !quiet() {
-                putstr("[sos-services] service-vfs: read ");
-                put_path(path);
-                putstr(" -> ");
-                putdec(content.len());
-                putstr(" bytes (lorefs, verified checkout)\n");
+                if offset == 0 && len == 0 {
+                    // VERIFY 锚点：offset=0&&len=0 路径逐字保留。
+                    putstr("[sos-services] service-vfs: read ");
+                    put_path(path);
+                    putstr(" -> ");
+                    putdec(slice.len());
+                    putstr(" bytes (lorefs, verified checkout)\n");
+                } else {
+                    putstr("[sos-services] service-vfs: read ");
+                    put_path(path);
+                    putstr(" off=");
+                    putdec(offset as usize);
+                    putstr(" len=");
+                    putdec(slice.len());
+                    putstr(" (lorefs)\n");
+                }
             }
-            reply(CMD_READ, ERR_SUCCESS, content.len() as u64, 0);
+            reply(CMD_READ, ERR_SUCCESS, slice.len() as u64, 0);
         }
         Err(e) => {
             put_fs_err(CMD_READ, path, &e);
@@ -1283,7 +1308,7 @@ fn tmp_stat(comps: &[&str]) {
     }
 }
 
-fn tmp_read(comps: &[&str]) {
+fn tmp_read(comps: &[&str], offset: u32, req_len: u32) {
     if comps.is_empty() {
         reply(CMD_READ, ERR_ISDIR, 0, 0);
         return;
@@ -1291,27 +1316,39 @@ fn tmp_read(comps: &[&str]) {
     match tmpfs_walk(comps, false) {
         Some(idx) => {
             // SAFETY：单 hart 顺序执行。
-            let (off, len) = {
+            let (off, file_len) = {
                 let nodes = unsafe { &*TMP_NODES.0.get() };
                 (nodes[idx].off, nodes[idx].len)
             };
-            let mut out = vec![0u8; len as usize];
+            let mut out = vec![0u8; file_len as usize];
             // SAFETY：arena 在 .bss 内、off/len 由分配器维护。
             unsafe {
                 let arena = &*TMP_ARENA.0.get();
-                out.copy_from_slice(&arena[off as usize..(off + len) as usize]);
+                out.copy_from_slice(&arena[off as usize..(off + file_len) as usize]);
             }
-            block_write(DATA_OFF, &out);
-            // 三模式 debug 分级（2026-08-17）：tmpfs per-command 结果行 =
-            // N1 例外证据行——'D'/'V' 打印、'N' 纯净静默。
-            if !clean() {
+            let slice = read_slice(&out, offset, req_len);
+            block_write(DATA_OFF, slice);
+            if offset == 0 && req_len == 0 {
+                // 三模式 debug 分级（2026-08-17）：tmpfs per-command 结果行 =
+                // N1 例外证据行——'D'/'V' 打印、'N' 纯净静默。
+                // VERIFY 锚点：offset=0&&len=0 路径逐字保留。
+                if !clean() {
+                    putstr("[sos-services] service-vfs: read ");
+                    put_tmp_path(comps);
+                    putstr(" -> ");
+                    putdec(slice.len());
+                    putstr(" bytes (tmpfs)\n");
+                }
+            } else if !quiet() {
                 putstr("[sos-services] service-vfs: read ");
                 put_tmp_path(comps);
-                putstr(" -> ");
-                putdec(len as usize);
-                putstr(" bytes (tmpfs)\n");
+                putstr(" off=");
+                putdec(offset as usize);
+                putstr(" len=");
+                putdec(slice.len());
+                putstr(" (tmpfs)\n");
             }
-            reply(CMD_READ, ERR_SUCCESS, len as u64, 0);
+            reply(CMD_READ, ERR_SUCCESS, slice.len() as u64, 0);
         }
         None => {
             if tmpfs_walk(comps, true).is_some() {

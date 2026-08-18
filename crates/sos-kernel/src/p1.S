@@ -21,8 +21,10 @@
 # "grew"/"pre-expanded"）→ 第 17 条池耗尽 QueueFull → send pid 999
 # InvalidPid → recv（空 → Blocked）→ 被 P2 回发唤醒 → 校验 0xC1C1C1C1
 # → 'K'（OK）/'X'（FAIL）。
-# D1 阶段（真实 IPC 服务调用，D33）：构建创建请求 → send 到 PM → recv 回复
-# （校验 Error==Success 且 pid==5）→ recv P3 消息（校验 0xD1D1D1D1）
+# D1 阶段（真实 IPC 服务调用，D33；D57 回归① 序无关收包）：构建创建请求
+# → send 到 PM → recv 循环（判别 sender：PM 回复 vs P3 hello，不假设到达
+# 序——D31 只保证同接收者 FIFO，跨发送者序不在契约内）→ 两包齐后按
+# 规范序校验/打印（Error==Success 且 pid==5；P3 魔数 0xD1D1D1D1）
 # → send done 给 PM（D1 OK）→ D2 阶段。
 # 请求/回复布局（与 sos-services/src/lib.rs 协议常量互指）：
 #   创建请求 payload[0]=命令 1、[4..8]=镜像大小 u32 LE、
@@ -131,18 +133,58 @@ p1_verify_start:
     mv      a1, s0
     li      a7, 3
     ecall
-    # ---- recv 回复（PM 处理期间 Blocked；回复投递时唤醒并回填 p1_msg4）----
+    # ---- D1 序无关收包（D57 回归① / D31 契约）----
+    # PM handle_create 在回复前还有 cap/watch/负向打印段；P3 创建后立即
+    # 发 hello。D31 只保证同接收者 FIFO，不保证跨发送者序——新固件相位
+    # 漂移使时间片边界落入 create→回复窗口，P3 hello 可先于 PM 回复到达。
+    # 正当修复 = 按 sender 判别后缓冲，齐包再按规范序校验/打印。
+    # s2=got_pm  s3=got_p3  s4=pm_ok  s5=p3_ok（D2 起全部复用，本段后作废）
+    li      s2, 0
+    li      s3, 0
+    li      s4, 0
+    li      s5, 0
     la      s1, p1_msg4
+d1_recv:
     mv      a0, s1
-    li      a7, 4
+    li      a7, 4               # SYSCALL_IPC_RECV
     ecall
-    # ---- 校验回复：payload[4..8] = Error（0 = Success）、[8..16] = pid（5）
-    #      （Message 偏移 = payload 偏移 + 8）----
+    lwu     t0, 0(s1)           # Message.sender
+    li      t1, 1               # PM well-known pid
+    beq     t0, t1, d1_is_pm
+    li      t1, 5               # P3 = slot 5
+    beq     t0, t1, d1_is_p3
+    # 未知 sender：丢弃再收（不计入 got_*，防误关循环）
+    j       d1_recv
+d1_is_pm:
+    bnez    s2, d1_pm_dup       # 重复 PM 回复 → 可见失败
+    li      s2, 1
+    # 校验：payload[4..8]=Error（0=Success）、[8..16]=pid（5）
+    # Message 偏移 = payload 偏移 + 8
     lwu     t0, 12(s1)
-    bnez    t0, 4f
+    bnez    t0, d1_check
     ld      t0, 16(s1)
-    li      t1, 5               # P3 = slot 5（D2：MM/IP 占 well-known 2/3）
-    bne     t0, t1, 4f
+    li      t1, 5
+    bne     t0, t1, d1_check
+    li      s4, 1
+    j       d1_check
+d1_pm_dup:
+    li      s4, 0
+    j       d1_check
+d1_is_p3:
+    bnez    s3, d1_p3_dup       # 重复 / 过早 bye → 可见失败
+    li      s3, 1
+    lwu     t0, 8(s1)           # payload[0..4] = P3 魔数
+    li      t1, 0xD1D1D1D1
+    bne     t0, t1, d1_check
+    li      s5, 1
+    j       d1_check
+d1_p3_dup:
+    li      s5, 0               # 只打 P3；不改已校验的 PM 标志
+d1_check:
+    beqz    s2, d1_recv
+    beqz    s3, d1_recv
+    # 两包齐：规范序打印（PM 再 P3），与到达序无关——判定锚点逐字
+    beqz    s4, 4f
     la      t2, p1_str_reply_ok
     jal     ra, print_str
     j       5f
@@ -150,14 +192,7 @@ p1_verify_start:
     la      t2, p1_str_reply_bad
     jal     ra, print_str
 5:
-    # ---- recv P3 消息（P3 发送前 Blocked；投递时唤醒并回填 p1_msg4）----
-    la      s1, p1_msg4
-    mv      a0, s1
-    li      a7, 4
-    ecall
-    lwu     t0, 8(s1)           # payload[0..4] = P3 魔数 0xD1D1D1D1
-    li      t1, 0xD1D1D1D1
-    bne     t0, t1, 6f
+    beqz    s5, 6f
     la      t2, p1_str_p3_ok
     jal     ra, print_str
     j       7f
@@ -350,20 +385,17 @@ p1_verify_start:
     la      t2, p1_str_preexpand
     jal     ra, print_str
     # 9) E6 回收重试（MM ping = payload[0]=3；尝试行由本进程打印，
-    #    排空归因行由内核打印）
-    #    尝试 1：17 条 ping（1 直接投递 + 16 入队；池 64 下 MM 队列
-    #    grow 4→8 + pre-expand 8→16 后 16/16 满）→ 第 18 条 QueueFull
-    #    （grow 16→32 需 16、余 8 → 真实 pool exhausted）
-    li      s3, 17
-34:
-    li      t0, 3
-    sb      t0, 8(s0)
-    li      a0, 2
-    mv      a1, s0
-    li      a7, 3
-    ecall
-    addi    s3, s3, -1
-    bnez    s3, 34b
+    #    排空归因行由内核打印）。
+    #    旧实现假设 17+1 条洪水原子、第 18 条必 QueueFull。D57 固件相位
+    #    漂移下 MM 可在洪水中途获调度排空（本轮实测：tick 35 切入 MM
+    #    后第 18 条变 Success → 误判 FAIL）。与 D1 同款：不假设跨进程
+    #    时序。契约要证明的是「池耗尽 QueueFull → yield 排空 → Success
+    #    → 再耗尽 → 再 Success」，不是恰好 17+1。
+    #    s3 = 本轮洪水剩余次数；s4 = 外层重试（D2 此后不再用）。
+    li      s4, 8
+e6_a1_outer:
+    li      s3, 32
+e6_a1_send:
     li      t0, 3
     sb      t0, 8(s0)
     li      a0, 2
@@ -371,35 +403,44 @@ p1_verify_start:
     li      a7, 3
     ecall
     li      t1, 2               # QueueFull
-    bne     a0, t1, 38f
+    beq     a0, t1, e6_a1_hit
+    addi    s3, s3, -1
+    bnez    s3, e6_a1_send
+    li      a7, 2               # 洪水未见 QueueFull：MM 并发排空，yield 再灌
+    ecall
+    addi    s4, s4, -1
+    bnez    s4, e6_a1_outer
+    j       38f
+e6_a1_hit:
     la      t2, p1_str_e6_a1
     jal     ra, print_str
-    j       36f
-36:
-    # yield → MM 排空（内核打印归因行）
     li      a7, 2
     ecall
-    # 尝试 2：成功（MM 已排空、直接投递）
+    # 尝试 2：Success；若仍 QueueFull 则 MM 尚未排空，yield 再试
+    li      s4, 8
+e6_a2:
     li      t0, 3
     sb      t0, 8(s0)
     li      a0, 2
     mv      a1, s0
     li      a7, 3
     ecall
-    bnez    a0, 38f
+    beqz    a0, e6_a2_ok
+    li      t1, 2
+    bne     a0, t1, 38f
+    li      a7, 2
+    ecall
+    addi    s4, s4, -1
+    bnez    s4, e6_a2
+    j       38f
+e6_a2_ok:
     la      t2, p1_str_e6_a2
     jal     ra, print_str
-    # 尝试 3：再填满（17 条 ping → 16/16）→ 第 18 条 QueueFull
-    li      s3, 17
-37:
-    li      t0, 3
-    sb      t0, 8(s0)
-    li      a0, 2
-    mv      a1, s0
-    li      a7, 3
-    ecall
-    addi    s3, s3, -1
-    bnez    s3, 37b
+    # 尝试 3：再灌到 QueueFull
+    li      s4, 8
+e6_a3_outer:
+    li      s3, 32
+e6_a3_send:
     li      t0, 3
     sb      t0, 8(s0)
     li      a0, 2
@@ -407,19 +448,37 @@ p1_verify_start:
     li      a7, 3
     ecall
     li      t1, 2
-    bne     a0, t1, 38f
+    beq     a0, t1, e6_a3_hit
+    addi    s3, s3, -1
+    bnez    s3, e6_a3_send
+    li      a7, 2
+    ecall
+    addi    s4, s4, -1
+    bnez    s4, e6_a3_outer
+    j       38f
+e6_a3_hit:
     la      t2, p1_str_e6_a3
     jal     ra, print_str
     li      a7, 2
     ecall
-    # 尝试 4：最终成功
+    # 尝试 4：最终 Success
+    li      s4, 8
+e6_a4:
     li      t0, 3
     sb      t0, 8(s0)
     li      a0, 2
     mv      a1, s0
     li      a7, 3
     ecall
-    bnez    a0, 38f
+    beqz    a0, e6_a4_ok
+    li      t1, 2
+    bne     a0, t1, 38f
+    li      a7, 2
+    ecall
+    addi    s4, s4, -1
+    bnez    s4, e6_a4
+    j       38f
+e6_a4_ok:
     la      t2, p1_str_e6_a4
     jal     ra, print_str
     # 10) done → IPC-REG（打印 D2 OK 后 exit；内核终局 SRST shutdown）

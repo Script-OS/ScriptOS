@@ -105,6 +105,7 @@ pub const TRAP_ROT_STIP: usize = 3;
 pub const TRAP_ROT_SRST: usize = 4;
 
 /// 首次转发只打印一次（避免每个时间片刷屏）。
+/// R1 (c) hart0 独占（调度/转发诊断行，R4）。
 static mut SET_TIMER_FWD_PRINTED: bool = false;
 
 /// 委派配置（D30）：**hedeleg** bit8 = VU ecall 委派 VS（用户进程 syscall
@@ -305,11 +306,18 @@ extern "C" fn hs_trap_handle(
                     // （不消费真实数据、保持交付链 re-arm 健康——后台 guest
                     // 的密集轮询正好维持 re-arm）；后台 guest 跳过 M 读，
                     // 数据等前台消费。
-                    crate::console::uart_poke_rx();
-                    let c = if crate::workspace::current_ws_id()
-                        == Some(crate::workspace::foreground())
-                    {
-                        crate::console::getchar()
+                    // S1 R8：`this_hart_may_touch_uart`（S1 恒 true：唯一
+                    // hart 仍 poke，前后台一律；S2 后台 hart = false，不碰
+                    // UART）+ `is_foreground_host_hart`（= current==foreground，
+                    // 与重构前逐字等价）决定是否 getchar。单 hart：poke 仍
+                    // 先于 getchar；后台 guest 仍 NoData。
+                    let c = if crate::workspace::this_hart_may_touch_uart() {
+                        crate::console::uart_poke_rx();
+                        if crate::workspace::is_foreground_host_hart() {
+                            crate::console::getchar()
+                        } else {
+                            usize::MAX
+                        }
                     } else {
                         usize::MAX
                     };

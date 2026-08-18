@@ -122,8 +122,21 @@ extern "C" fn trap_report(cause: usize, epc: usize) {
 }
 
 /// rustsbi 进入点：a0 = hartid，a1 = opaque（未使用）。
+///
+/// S0/S2-1 boot 契约（R6，K210 教训）：
+/// - hart 0（`_start`）= .bss 清零 + 全局初始化 + `hivebase::start()`
+///   （内部 HSM `hart_start` + `send_ipi` 唤醒副 hart）。
+/// - 副 hart（`_start_secondary`）= 自备栈、不二次清 .bss → 本函数
+///   确认 HS 后 `hivebase::start_secondary` 停靠。S2-2 才进 `run_rotation`
+///   （HOST_FRAME/CURRENT_GUEST 尚未 per-hart）。
+/// S1/`-smp 1`：只有 hart 0 进入，行为与唤醒前逐字等价。
 #[no_mangle]
 pub extern "C" fn rust_main(hartid: usize, _opaque: usize) -> ! {
+    // 非 init hart（HSM 拉起）：跳过横幅，避免与 init hart 切碎锚点。
+    if !hivebase::claim_init_hart(hartid) {
+        hivebase::start_secondary(hartid);
+    }
+
     putstr("\n[ScriptOS boot] HiveBase-H entry: hart ");
     putdec(hartid);
     putstr(", pc = ");

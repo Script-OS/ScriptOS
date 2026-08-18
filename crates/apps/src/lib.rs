@@ -4,17 +4,16 @@
 //! - [`cmd`]：命令应用模板库——argv 块协议解析（argc/arg，volatile 读 +
 //!   边界校验 + NUL/UTF-8 处理，越界 → `None` 不 panic）+ pm 退出协议封装
 //!   （`exit_protocol()`，hello 同款：exit_request → 等 pm 批准 → 内核
-//!   process_exit）+ M2 纯解析 helper（`parse_pid`/`launch_tag`）。argv
+//!   process_exit）+ M2 纯解析 helper（`parse_pid`/`launch_tag`）+
+//!   **Task Shell-app（D54）** tokenize / dispatch 分类 / resolve_path
+//!   （空 arg → cwd 原样，相对 → 拼 cwd；纯函数、不依赖绝对 VA）。argv
 //!   解析核心为纯逻辑（内存访问经 [`VaMem`] 注入），host 上以「可参数化
 //!   VA + 假块」真实单测（边界/负向，见 tests/cmd_tests.rs）。
 //! - [`client`]（Task M2）：/bin 命令 app 公共运行库——GO 等待（W 块 HPA
 //!   缓存）+ IPC send/recv + volatile 载荷读 + vfs/blk/pm 请求封装
 //!   （共享块数据面，禁止 IPC 消息流冒充）。仅 riscv64。
-//! - `echo` + 12 个命令 bin（src/bin/*.rs）：M2 的 12 命令命令族
-//!   （echo/ls/cat/mkdir/rm/write/ps/snapshot/rollback/caps/blktest/run）
-//!   + **W1 追加 `ws`**（第 13 命令：workspace 管理——list/status/create/
-//!   destroy/restart 经 syscall 12 直调，内核只校验/转发，workspace 语义
-//!   在 HiveBase（D28））。
+//! - `echo` + 14 个命令 bin（src/bin/*.rs）：M2 的 12 命令命令族
+//!   + **W1 `ws`**（第 13）+ **D54 `shell`**（第 14）+ **M5 `wc`**（第 15）。
 //!
 //! argv 块协议（D52；与 sos_services::shell_protocol 的 ARGV_* 常量互指，
 //! 两处必须一致）：
@@ -241,6 +240,257 @@ pub mod cmd {
             _ => None,
         }
     }
+
+    // ---- Task Shell-app（D54）纯逻辑：tokenize / dispatch / resolve_path ----
+
+    /// vfs 路径上限（与 service_shell PATH_MAX / vfs split_path 同值 128）。
+    pub const SHELL_PATH_MAX: usize = 128;
+
+    /// REPL 分发分类（v1 内建 = cd/exit/help/about/feat；其余 PATH exec）。
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum ShellCmd {
+        Empty,
+        Cd,
+        Exit,
+        Help,
+        About,
+        Feat,
+        Path,
+    }
+
+    /// 空白分词：空格分隔、空段跳过。写入 `out`，返回 token 数（受 `out`
+    /// 容量钳制）。不依赖绝对 VA。
+    #[inline(never)]
+    pub fn tokenize<'a>(line: &'a [u8], out: &mut [&'a [u8]]) -> usize {
+        let mut n = 0usize;
+        let mut i = 0usize;
+        while i < line.len() && n < out.len() {
+            while i < line.len() && line[i] == b' ' {
+                i += 1;
+            }
+            if i >= line.len() {
+                break;
+            }
+            let start = i;
+            while i < line.len() && line[i] != b' ' {
+                i += 1;
+            }
+            out[n] = &line[start..i];
+            n += 1;
+        }
+        n
+    }
+
+    /// 拆首 token = 命令、去前导空格后余段 = 参数（echo/write 余段保空格）。
+    #[inline(never)]
+    pub fn split_cmd(line: &[u8]) -> (&[u8], &[u8]) {
+        let mut i = 0usize;
+        while i < line.len() && line[i] == b' ' {
+            i += 1;
+        }
+        let start = i;
+        while i < line.len() && line[i] != b' ' {
+            i += 1;
+        }
+        let cmd = &line[start..i];
+        while i < line.len() && line[i] == b' ' {
+            i += 1;
+        }
+        (cmd, &line[i..])
+    }
+
+    /// 内建 vs PATH 分类（v1 不含 demo；未知名 → Path，由 PATH STAT 裁决）。
+    #[inline(never)]
+    pub fn classify(cmd: &[u8]) -> ShellCmd {
+        match cmd {
+            b"" => ShellCmd::Empty,
+            b"cd" => ShellCmd::Cd,
+            b"exit" => ShellCmd::Exit,
+            b"help" => ShellCmd::Help,
+            b"about" => ShellCmd::About,
+            b"feat" => ShellCmd::Feat,
+            _ => ShellCmd::Path,
+        }
+    }
+
+    /// 按 cwd 解析路径（POSIX / FS-1 review 修正）：
+    /// - 空 arg → cwd 原样（无参 `ls` = 列当前目录，不加尾 `/`）；
+    /// - 以 `/` 起 → 绝对路径原样（截断到 `out`/`SHELL_PATH_MAX`）；
+    /// - 相对 → cwd 拼接（cwd 为 `/` 时不加额外分隔符）。
+    #[inline(never)]
+    pub fn resolve_path(cwd: &[u8], arg: &[u8], out: &mut [u8]) -> usize {
+        let cap = out.len().min(SHELL_PATH_MAX);
+        if arg.first() == Some(&b'/') {
+            let n = arg.len().min(cap);
+            out[..n].copy_from_slice(&arg[..n]);
+            return n;
+        }
+        if arg.is_empty() {
+            let n = cwd.len().min(cap);
+            if n > 0 {
+                out[..n].copy_from_slice(&cwd[..n]);
+            }
+            return n;
+        }
+        let mut n = 0usize;
+        if !cwd.is_empty() {
+            n = cwd.len().min(cap);
+            out[..n].copy_from_slice(&cwd[..n]);
+            let is_root = n == 1 && out[0] == b'/';
+            if !is_root && n < cap {
+                out[n] = b'/';
+                n += 1;
+            }
+        }
+        let mut i = 0usize;
+        while n < cap && i < arg.len() {
+            out[n] = arg[i];
+            n += 1;
+            i += 1;
+        }
+        n
+    }
+
+    /// 路径类命令（exec 前按 cwd 把首参解析为绝对路径）。
+    pub fn is_path_cmd(cmd: &[u8]) -> bool {
+        matches!(cmd, b"ls" | b"cat" | b"mkdir" | b"rm" | b"write")
+    }
+
+    // ---- NORMAL 默认 shell 用户可见文案（apps-shell 打印；VERIFY 服务
+    // shell 仍用 demo_protocol::BANNER，字节稳定）----
+
+    /// N2 banner（不 gate）。无 `service-shell:` 前缀、不推销 demo。
+    pub const NORMAL_BANNER: &str = "ScriptOS v0.1-alpha - NORMAL mode (interactive; services quiet) - features: fs+snapshot / caps / blk / ws / net-on-demand; try 'help' / 'about' / 'feat'\n";
+    /// help 文件命令组（含 wc）。
+    pub const HELP_FILE_LINE: &str = "  file commands:    ls [path] / cat <path> / mkdir <path> / rm <path> / write <path> <text> / wc [-c|-l] <path> / snapshot <name> / rollback <branch>\n";
+    /// help 系统命令组。
+    pub const HELP_SYS_LINE: &str = "  system commands:  ps / caps [pid] / blktest / run <app> [args...] / ws <op> [id] / echo <text>\n";
+    /// help 内建组。
+    pub const HELP_BUILTIN_LINE: &str = "  builtins:         cd <path> / exit / help\n";
+    /// help 特性组（无 demo）。
+    pub const HELP_FEAT_LINE: &str = "  ScriptOS features: feat (list) / about (system intro)\n";
+    /// about 正文。
+    pub const ABOUT_BODY: &str = "ScriptOS - a RISC-V microkernel research OS (QEMU virt): HS hypervisor (hivebase) + VS kernel + userland service stack (pm/mm/ipc-reg/store/assembler/blk/vfs/shell) with capabilities, CoW-snapshot filesystem and dynamic workspaces\n";
+    /// about 尾句（不指向 demo）。
+    pub const ABOUT_TAIL: &str = "try 'help' (command groups) and 'feat' (feature list)\n";
+    /// feat 各行（含 wc；尾句不指向 demo）。
+    pub const FEAT_LINES: &[&str] = &[
+        "ScriptOS features:\n",
+        "  fs:      ls/cat/mkdir/rm/write/wc + snapshot/rollback (lorefs CoW snapshots at /, tmpfs at /tmp)\n",
+        "  caps:    caps [pid] - per-process cap snapshots + timeboxed grants + vfs interception (CapDenied)\n",
+        "  crash:   run crash - F1b death records, system survives (isolation)\n",
+        "  blk:     blktest - RAM disk 65536 x 512B shared-block data plane\n",
+        "  wasm:    wasm executor (VERIFY scenario capability - I/D46)\n",
+        "  net:     on-demand network channel service (virtio/simulated unified interface)\n",
+        "  ws:      ws list/create/status/destroy/restart - dynamic workspace guests\n",
+        "try 'help' for the command list\n",
+    ];
+
+    // ---- Task M5（D55）：parse_opts + count_lines ----
+
+    /// 选项解析结果：`bits` = 已知选项位图（`known[i]` → bit i）；
+    /// `pos` = 第一个位置参数在 argv 中的下标。
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct ParseOpts {
+        pub bits: u32,
+        pub pos: usize,
+    }
+
+    /// 选项解析错误：未知单字符 / 组合或长选项（v1 不支持）。
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum ParseOptsErr {
+        Unknown(u8),
+        Combined,
+    }
+
+    /// 单破折号短选项、单字符、不支持组合（`-ab`）/长选项/选项带值。
+    /// `--` 终止选项。未知选项 → `Unknown`。
+    pub fn parse_opts(args: &[&str], known: &[u8]) -> Result<ParseOpts, ParseOptsErr> {
+        let mut bits = 0u32;
+        let mut i = 0usize;
+        while i < args.len() {
+            let a = args[i];
+            if a == "--" {
+                return Ok(ParseOpts { bits, pos: i + 1 });
+            }
+            if a.as_bytes().first() == Some(&b'-') && a.len() > 1 {
+                if a.len() != 2 {
+                    return Err(ParseOptsErr::Combined);
+                }
+                let ch = a.as_bytes()[1];
+                match known.iter().position(|&k| k == ch) {
+                    Some(idx) if idx < 32 => bits |= 1 << idx,
+                    _ => return Err(ParseOptsErr::Unknown(ch)),
+                }
+                i += 1;
+                continue;
+            }
+            return Ok(ParseOpts { bits, pos: i });
+        }
+        Ok(ParseOpts { bits, pos: i })
+    }
+
+    /// 数 `data` 中的 `'\n'`（`wc -l`；host 可测）。
+    pub fn count_lines(data: &[u8]) -> usize {
+        data.iter().filter(|&&b| b == b'\n').count()
+    }
+
+    /// 构建 exec argv 字节区（NUL 分隔）写入 `out`。
+    #[inline(never)]
+    pub fn encode_exec_argv(cmd: &[u8], arg: &[u8], cwd: &[u8], out: &mut [u8]) -> Option<usize> {
+        fn append(out: &mut [u8], cur: usize, tok: &[u8]) -> Option<usize> {
+            let end = cur.checked_add(tok.len())?.checked_add(1)?;
+            if end > out.len() {
+                return None;
+            }
+            out[cur..cur + tok.len()].copy_from_slice(tok);
+            out[cur + tok.len()] = 0;
+            Some(end)
+        }
+        let mut argv_len = 0usize;
+        if is_path_cmd(cmd) {
+            let mut i = 0usize;
+            while i < arg.len() && arg[i] != b' ' {
+                i += 1;
+            }
+            let path_tok = &arg[..i];
+            let rest = &arg[i..];
+            let mut path = [0u8; SHELL_PATH_MAX];
+            if cmd == b"ls" || !path_tok.is_empty() {
+                let n = resolve_path(cwd, path_tok, &mut path);
+                if n > 0 {
+                    argv_len = append(out, argv_len, &path[..n])?;
+                }
+            }
+            if cmd == b"write" {
+                let mut j = 0usize;
+                while j < rest.len() && rest[j] == b' ' {
+                    j += 1;
+                }
+                if j < rest.len() {
+                    argv_len = append(out, argv_len, &rest[j..])?;
+                }
+            }
+            return Some(argv_len);
+        }
+        if cmd == b"echo" {
+            return append(out, 0, arg);
+        }
+        let mut k = 0usize;
+        while k < arg.len() {
+            while k < arg.len() && arg[k] == b' ' {
+                k += 1;
+            }
+            let start = k;
+            while k < arg.len() && arg[k] != b' ' {
+                k += 1;
+            }
+            if k > start {
+                argv_len = append(out, argv_len, &arg[start..k])?;
+            }
+        }
+        Some(argv_len)
+    }
 }
 
 /// Task M2（D52）：命令 app 公共 panic handler（每 bin 以本宏声明——
@@ -425,7 +675,14 @@ pub mod client {
 
     /// vfs 单次请求（cmd + path + data_len；path → PATH_VA）→ 等回复。
     /// 返回 (err, val0, val1)。W HPA = 客户端区块参数（GO 携带）。
+    /// offset 默认 0（`Message::new` 清零 + 本封装）——CMD_READ 仍为整文件。
     pub fn vfs_io(cmd: u8, path: &str, data_len: u32) -> (u32, u64, u64) {
+        vfs_io_at(cmd, path, 0, data_len)
+    }
+
+    /// vfs 单次请求（cmd + path + offset + len）。CMD_READ 语义见
+    /// `vfs_protocol`（offset=0 + len=0 = 整文件）。WRITE 忽略 offset。
+    pub fn vfs_io_at(cmd: u8, path: &str, offset: u32, len: u32) -> (u32, u64, u64) {
         put_path(path);
         let msg = send_msg_mut();
         *msg = Message::new();
@@ -434,7 +691,8 @@ pub mod client {
         msg.payload[12..16].copy_from_slice(&(PATH_OFF as u32).to_le_bytes());
         msg.payload[16..20].copy_from_slice(&(path.len() as u32).to_le_bytes());
         msg.payload[20..24].copy_from_slice(&(DATA_OFF as u32).to_le_bytes());
-        msg.payload[24..28].copy_from_slice(&data_len.to_le_bytes());
+        msg.payload[24..28].copy_from_slice(&len.to_le_bytes());
+        msg.payload[28..32].copy_from_slice(&offset.to_le_bytes());
         let serr = syscall::ipc_send(VFS_PID, msg);
         if serr != Error::Success {
             putstr("[sos-services] apps: vfs send failed err ");

@@ -219,14 +219,21 @@ fn launch_tag_maps_known_apps_and_rejects_unknown() {
 
 #[test]
 fn bin_table_tags_are_unique_and_slot_aligned() {
-    // 与 sos-services lib.rs 的 bin_protocol::BIN_APPS 一致性抽查：13 命令
-    // （M2 12 + W1 的 ws 第 13 槽）的 tag 唯一、VA 槽对齐（run.sh 打包与
-    // 常量表互指的 host 侧锚点）。
-    use sos_services::bin_protocol::{BIN_APPS, BIN_CACHE_BASE, BIN_SLOT};
-    assert_eq!(BIN_APPS.len(), 13);
-    let mut seen = [0u32; 13];
+    use sos_services::bin_protocol::{
+        tag_from_name, BIN_APPS, BIN_CACHE_BASE, BIN_HEADER_LEN, BIN_SLOT, IMAGE_CAP, TAG_SHELL,
+        TAG_WC,
+    };
+    assert_eq!(BIN_APPS.len(), 15);
+    assert_eq!(BIN_APPS[13].name, "shell");
+    assert_eq!(BIN_APPS[13].tag, TAG_SHELL);
+    assert_eq!(BIN_APPS[14].name, "wc");
+    assert_eq!(BIN_APPS[14].tag, TAG_WC);
+    assert_eq!(BIN_HEADER_LEN, 8);
+    assert_eq!(IMAGE_CAP, 15864);
+    let mut seen = [0u32; 15];
     for (i, a) in BIN_APPS.iter().enumerate() {
         assert_eq!(a.va, BIN_CACHE_BASE + i * BIN_SLOT);
+        assert_eq!(a.tag, tag_from_name(a.name));
         for t in seen.iter() {
             assert_ne!(*t, a.tag, "tag collision at {}", a.name);
         }
@@ -280,4 +287,198 @@ fn ws_parse_pid_covers_id_space() {
     assert_eq!(parse_pid(""), None);
     assert_eq!(parse_pid("x"), None);
     assert_eq!(parse_pid("9999"), None);
+}
+
+// ---------------------------------------------------------------------------
+// Task Shell-app（D54）纯逻辑：tokenize / classify / resolve_path /
+// encode_exec_argv。失败判据 = 任一条不绿。
+// ---------------------------------------------------------------------------
+
+use apps::cmd::{
+    classify, encode_exec_argv, is_path_cmd, resolve_path, split_cmd, tokenize, ShellCmd,
+    SHELL_PATH_MAX,
+};
+
+#[test]
+fn tokenize_splits_on_spaces_and_skips_empty() {
+    let mut out = [&[][..]; 8];
+    assert_eq!(tokenize(b"", &mut out), 0);
+    assert_eq!(tokenize(b"   ", &mut out), 0);
+    assert_eq!(tokenize(b"ls", &mut out), 1);
+    assert_eq!(out[0], b"ls");
+    assert_eq!(tokenize(b"  echo   hi  there  ", &mut out), 3);
+    assert_eq!(out[0], b"echo");
+    assert_eq!(out[1], b"hi");
+    assert_eq!(out[2], b"there");
+    // 容量钳制。
+    let mut tiny = [&[][..]; 1];
+    assert_eq!(tokenize(b"a b c", &mut tiny), 1);
+    assert_eq!(tiny[0], b"a");
+}
+
+#[test]
+fn split_cmd_strips_leading_and_keeps_remainder() {
+    assert_eq!(split_cmd(b""), (&b""[..], &b""[..]));
+    assert_eq!(split_cmd(b"   "), (&b""[..], &b""[..]));
+    assert_eq!(split_cmd(b"cd /tmp"), (&b"cd"[..], &b"/tmp"[..]));
+    assert_eq!(split_cmd(b"  echo   hi  there"), (&b"echo"[..], &b"hi  there"[..]));
+    assert_eq!(split_cmd(b"exit"), (&b"exit"[..], &b""[..]));
+}
+
+#[test]
+fn classify_builtins_vs_path() {
+    assert_eq!(classify(b""), ShellCmd::Empty);
+    assert_eq!(classify(b"cd"), ShellCmd::Cd);
+    assert_eq!(classify(b"exit"), ShellCmd::Exit);
+    assert_eq!(classify(b"help"), ShellCmd::Help);
+    assert_eq!(classify(b"about"), ShellCmd::About);
+    assert_eq!(classify(b"feat"), ShellCmd::Feat);
+    // v1 不实现 demo：走 PATH（ENOENT → unknown command）。
+    assert_eq!(classify(b"demo"), ShellCmd::Path);
+    assert_eq!(classify(b"ls"), ShellCmd::Path);
+    assert_eq!(classify(b"shell"), ShellCmd::Path);
+    assert_eq!(classify(b"CD"), ShellCmd::Path);
+}
+
+#[test]
+fn resolve_path_empty_relative_absolute() {
+    let mut out = [0u8; SHELL_PATH_MAX];
+    // 空 arg → cwd 原样（无尾 `/`）。
+    assert_eq!(resolve_path(b"/", b"", &mut out), 1);
+    assert_eq!(&out[..1], b"/");
+    assert_eq!(resolve_path(b"/tmp", b"", &mut out), 4);
+    assert_eq!(&out[..4], b"/tmp");
+    // 相对：根目录不加额外分隔符。
+    assert_eq!(resolve_path(b"/", b"foo", &mut out), 4);
+    assert_eq!(&out[..4], b"/foo");
+    assert_eq!(resolve_path(b"/tmp", b"bar", &mut out), 8);
+    assert_eq!(&out[..8], b"/tmp/bar");
+    // 绝对原样。
+    assert_eq!(resolve_path(b"/tmp", b"/abs", &mut out), 4);
+    assert_eq!(&out[..4], b"/abs");
+    // cwd 空 + 相对 → 原样拷贝。
+    assert_eq!(resolve_path(b"", b"rel", &mut out), 3);
+    assert_eq!(&out[..3], b"rel");
+}
+
+#[test]
+fn resolve_path_truncates_to_cap() {
+    let mut tiny = [0u8; 8];
+    assert_eq!(resolve_path(b"/tmp/dir", b"abcdef", &mut tiny), 8);
+    assert_eq!(&tiny, b"/tmp/dir");
+    let mut abs = [0u8; 4];
+    assert_eq!(resolve_path(b"/tmp", b"/abcdefgh", &mut abs), 4);
+    assert_eq!(&abs, b"/abc");
+}
+
+#[test]
+fn is_path_cmd_matches_five_file_ops() {
+    assert!(is_path_cmd(b"ls"));
+    assert!(is_path_cmd(b"cat"));
+    assert!(is_path_cmd(b"mkdir"));
+    assert!(is_path_cmd(b"rm"));
+    assert!(is_path_cmd(b"write"));
+    assert!(!is_path_cmd(b"echo"));
+    assert!(!is_path_cmd(b"ps"));
+    assert!(!is_path_cmd(b"ws"));
+}
+
+#[test]
+fn encode_exec_argv_path_echo_and_tokenize() {
+    let mut out = [0u8; 64];
+    // 无参 ls → cwd 原样。
+    let n = encode_exec_argv(b"ls", b"", b"/tmp", &mut out).unwrap();
+    assert_eq!(&out[..n], b"/tmp\0");
+    // 相对 ls。
+    let n = encode_exec_argv(b"ls", b"foo", b"/tmp", &mut out).unwrap();
+    assert_eq!(&out[..n], b"/tmp/foo\0");
+    // 无参 cat → 零元素（app 打印 usage）。
+    let n = encode_exec_argv(b"cat", b"", b"/tmp", &mut out).unwrap();
+    assert_eq!(n, 0);
+    // write 路径 + 余段空格保留。
+    let n = encode_exec_argv(b"write", b"x hello  world", b"/", &mut out).unwrap();
+    assert_eq!(&out[..n], b"/x\0hello  world\0");
+    // echo 余段原样一段。
+    let n = encode_exec_argv(b"echo", b"hi  there", b"/", &mut out).unwrap();
+    assert_eq!(&out[..n], b"hi  there\0");
+    // 其余 tokenize。
+    let n = encode_exec_argv(b"ws", b"status 2", b"/", &mut out).unwrap();
+    assert_eq!(&out[..n], b"status\02\0");
+}
+
+#[test]
+fn encode_exec_argv_rejects_overflow() {
+    let mut tiny = [0u8; 3];
+    assert!(encode_exec_argv(b"echo", b"toolong", b"/", &mut tiny).is_none());
+}
+
+// ---------------------------------------------------------------------------
+// Task M5（D55）：parse_opts + count_lines。
+// ---------------------------------------------------------------------------
+
+use apps::cmd::{count_lines, parse_opts, ParseOptsErr};
+
+#[test]
+fn parse_opts_normal_unknown_double_dash_and_empty() {
+    let p = parse_opts(&["-l", "note.txt"], b"cl").unwrap();
+    assert_eq!(p.bits, 1 << 1);
+    assert_eq!(p.pos, 1);
+    let p = parse_opts(&["-c", "/tmp/a"], b"cl").unwrap();
+    assert_eq!(p.bits, 1 << 0);
+    assert_eq!(p.pos, 1);
+    let p = parse_opts(&["note.txt"], b"cl").unwrap();
+    assert_eq!(p.bits, 0);
+    assert_eq!(p.pos, 0);
+    let p = parse_opts(&["--", "-l"], b"cl").unwrap();
+    assert_eq!(p.bits, 0);
+    assert_eq!(p.pos, 1);
+    let p = parse_opts(&[], b"cl").unwrap();
+    assert_eq!(p.bits, 0);
+    assert_eq!(p.pos, 0);
+    assert_eq!(parse_opts(&["-x"], b"cl"), Err(ParseOptsErr::Unknown(b'x')));
+    assert_eq!(parse_opts(&["-cl"], b"cl"), Err(ParseOptsErr::Combined));
+    assert_eq!(parse_opts(&["--lines"], b"cl"), Err(ParseOptsErr::Combined));
+}
+
+#[test]
+fn count_lines_counts_newlines_only() {
+    assert_eq!(count_lines(b""), 0);
+    assert_eq!(count_lines(b"hello"), 0);
+    assert_eq!(count_lines(b"a\nb\n"), 2);
+    assert_eq!(count_lines(b"\n"), 1);
+}
+
+/// NORMAL 默认 shell 用户可见文案（apps-shell 实际 putstr 的同一常量）。
+#[test]
+fn normal_shell_copy_matches_current_surface() {
+    use apps::cmd::{
+        ABOUT_BODY, ABOUT_TAIL, FEAT_LINES, HELP_BUILTIN_LINE, HELP_FEAT_LINE, HELP_FILE_LINE,
+        HELP_SYS_LINE, NORMAL_BANNER,
+    };
+    assert!(NORMAL_BANNER.contains("ScriptOS v0.1-alpha"));
+    assert!(NORMAL_BANNER.contains("net-on-demand; try 'help'"));
+    assert!(!NORMAL_BANNER.contains("service-shell:"));
+    assert!(!NORMAL_BANNER.contains("demo"));
+    assert!(HELP_FILE_LINE.contains("wc [-c|-l] <path>"));
+    assert!(!HELP_FEAT_LINE.contains("demo"));
+    assert!(!ABOUT_TAIL.contains("demo"));
+    let surfaces = [
+        NORMAL_BANNER,
+        HELP_FILE_LINE,
+        HELP_SYS_LINE,
+        HELP_BUILTIN_LINE,
+        HELP_FEAT_LINE,
+        ABOUT_BODY,
+        ABOUT_TAIL,
+    ];
+    for s in surfaces {
+        assert!(!s.contains("service-shell:"), "{s:?}");
+        assert!(!s.contains("demo <feat>"), "{s:?}");
+    }
+    for line in FEAT_LINES {
+        assert!(!line.contains("service-shell:"), "{line:?}");
+        assert!(!line.contains("demo <feat>"), "{line:?}");
+        assert!(!line.contains("try 'demo"), "{line:?}");
+    }
+    assert!(FEAT_LINES.iter().any(|l| l.contains("wc")));
 }

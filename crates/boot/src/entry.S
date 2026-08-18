@@ -2,6 +2,10 @@
 #
 # rustsbi-qemu 固件（M 态）mret 到 0x80200000（SUPERVISOR_ENTRY）后执行 _start，
 # 调用约定：a0 = hartid，a1 = opaque（本 crate 不使用，原样传给 rust_main）。
+#
+# S0/S2-1 boot 契约（R6）：.bss 清零只由固件 boot hart 走 `_start`。
+# 副 hart 经 SBI HSM `hart_start` 落到 `_start_secondary`——不二次清 .bss
+# （K210「停靠 = .bss 屏障」）。栈 = `_stack_top + (hartid-1)*16KiB`。
 
     .section .text.entry
     .globl _start
@@ -19,6 +23,21 @@ _start:
     addi    t0, t0, 8
     j       1b
 2:
+    call    rust_main
+    j       .
+
+# S2-1：副 hart HSM 入口。a0=hartid、a1=opaque。satp=0、SIE=0（SBI HSM）。
+# 不碰 .bss。sp 落在 hart 0 已清零的副栈区。
+    .globl _start_secondary
+_start_secondary:
+    .option push
+    .option norelax
+    la      gp, __global_pointer$
+    la      t0, _stack_top
+    addi    t1, a0, 1           # hart id → 槽 1..4（槽 0 不用，避开 128KiB 主栈）
+    slli    t1, t1, 14          # * 16 KiB
+    add     sp, t0, t1
+    .option pop
     call    rust_main
     j       .
 

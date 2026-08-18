@@ -2,7 +2,7 @@
 name = "apps"
 version = "0.1.0"
 edition = "2021"
-description = "系统命令应用 crate（Task M1/M2，D52）：apps::cmd 模板库（argv 块协议解析 + pm 退出协议封装）+ apps::client（/bin 命令公共运行库）+ 13 命令 app（echo/ls/cat/mkdir/rm/write/ps/snapshot/rollback/caps/blktest/run/ws——/bin 命令族；ws 为 W1 追加）"
+description = "系统命令应用 crate（Task M1/M2/Shell-app/M5，D52/D54/D55）：apps::cmd 模板库 + 15 命令 app（…/shell/wc）"
 
 # 依赖：shared/ 公共契约（Message/Error/syscall 编号，D31）与 sos-services
 # 支持库（syscall ecall 封装 / console 打印 / pm 协议常量 / vfs 协议常量 /
@@ -64,3 +64,11 @@ path = "src/bin/run.rs"
 [[bin]]
 name = "ws"
 path = "src/bin/ws.rs"
+
+[[bin]]
+name = "shell"
+path = "src/bin/shell.rs"
+
+[[bin]]
+name = "wc"
+path = "src/bin/wc.rs"

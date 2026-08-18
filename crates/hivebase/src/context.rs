@@ -9,13 +9,37 @@ global_asm!(include_str!("guest_c.S"));
 global_asm!(include_str!("guest_f2b.S"));
 global_asm!(include_str!("guest_w.S"));
 
-/// guest 运行状态。
+/// guest 运行状态（S1 / D61 四分）。
+///
+/// 单所有权不变量：每个 guest 恰在 {某 hart 的 `Running`, Ready 集, Dead/Done}
+/// 之一——禁止「正在某核执行 + 仍在 Ready 集」（K210 double-run）。
+/// 可见语义（ws_status / switch / 判定锚点）：Ready 与 `Running { .. }` 对外
+/// 均为 Running=0；打印用 [`GuestState::visible_code`]，不依赖 discriminant。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-#[repr(u8)]
+#[repr(C, u8)]
 pub enum GuestState {
-    Running = 0,
-    Dead = 1,
-    Done = 2,
+    /// 可运行、未上 hart。
+    Ready,
+    /// 正在 `hart` 上执行。S1 单 hart 下 hart 恒 0。
+    Running { hart: u8 },
+    Dead,
+    Done,
+}
+
+impl GuestState {
+    /// 可调度 / 可切换（Ready = 可运行未上 hart）。
+    pub fn is_live(self) -> bool {
+        matches!(self, GuestState::Ready | GuestState::Running { .. })
+    }
+
+    /// 对外状态码：Ready|Running → 0，Dead → 1，Done → 2（旧 repr(u8) 同值）。
+    pub fn visible_code(self) -> usize {
+        match self {
+            GuestState::Ready | GuestState::Running { .. } => 0,
+            GuestState::Dead => 1,
+            GuestState::Done => 2,
+        }
+    }
 }
 
 /// guest 上下文（HS 视角，Task B1 授权复杂度；F2 扩展 per-guest 定时器上下文）。
@@ -64,7 +88,7 @@ pub struct GuestContext {
     /// （实测指纹 scause=0xc, sepc=0x85000134）。必须保存/恢复 sepc-at-trap
     /// 原值——与 QEMU swap 的 sepc/vsepc 成对语义一致。
     pub vsepc: usize,
-    /// 运行状态（Running/Dead/Done）。
+    /// 运行状态（Ready / Running{hart} / Dead / Done）。
     pub state: GuestState,
     /// G 阶段（hgatp Sv39x4）root 页表物理地址（16KiB 对齐）。
     pub hgatp_root: usize,
@@ -91,6 +115,10 @@ pub struct GuestContext {
     /// guest 自身对 VSTIP 的应答（VS 写 sip）经 QEMU 的 hvip/mip 共享存储
     /// 直接反映在 CSR bit6 上，保存时回读（见 trap.rs run_guest 注释）。
     pub saved_hvip: usize,
+    /// S1 饥饿计数：连续未被 pick_next 选中的轮转点数；被选中清零。
+    pub starve_skip: u32,
+    /// S1 idle-disarm 位。既有 guest 不置位（钩子见 `sched::idle_disarm`）。
+    pub idle: bool,
 }
 
 // hs_entry.S 硬编码偏移的编译期守护（偏移不一致直接编译失败）。
@@ -120,7 +148,7 @@ impl GuestContext {
             vsscratch: 0,
             trap_priv: 1, // FIX-HS：新 guest 从 VS 进入（内核/probe 启动态）
             vsepc: 0,     // FIX-HS：guest 陷阱时 sepc（首入前无陷阱，0 = 上电复位值）
-            state: GuestState::Running,
+            state: GuestState::Ready,
             hgatp_root: 0,
             region_start: 0,
             region_size: 0,
@@ -131,6 +159,8 @@ impl GuestContext {
             image_len: 0,
             timer_deadline: u64::MAX,
             saved_hvip: 0,
+            starve_skip: 0,
+            idle: false,
         }
     }
 
@@ -271,11 +301,13 @@ const _: () = {
 };
 
 /// 当前 guest 上下文指针（`hs_entry.S` 按符号读写；Rust 侧冗余写入使其成为链接根符号）。
+/// R1 (b) per-hart：S2 每 hart 一份（与 HOST_FRAME / 轮转 static 同迁）。
 #[no_mangle]
 #[used]
 pub static mut CURRENT_GUEST: usize = 0;
 
 /// HS 运行环境保存帧（`hs_entry.S` 布局：sp, ra, gp, tp, s0..s11, sstatus，共 17 字）。
+/// R1 (b) per-hart：S2 每 hart 一份。
 #[no_mangle]
 #[used]
 pub static mut HOST_FRAME: [usize; 17] = [0; 17];
