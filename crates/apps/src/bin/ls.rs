@@ -114,7 +114,7 @@ pub extern "C" fn rust_main() -> ! {
                         }
                     }
                     let joined = core::str::from_utf8(&full[..fnlen]).unwrap_or("");
-                    let (st, kind, size, _mtime) = client::vfs_stat(joined);
+                    let (st, kind, size, mtime) = client::vfs_stat(joined);
                     if st == 0 {
                         if is_dir || kind == 2 {
                             putstr("d ");
@@ -126,6 +126,8 @@ pub extern "C" fn rust_main() -> ! {
                         if let Ok(ns) = core::str::from_utf8(name) {
                             putstr(ns);
                         }
+                        putstr(" @");
+                        putdec(mtime as usize);
                         putstr("\n");
                     }
                 }

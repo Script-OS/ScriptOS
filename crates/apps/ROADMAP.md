@@ -36,7 +36,7 @@
 | `head`/`tail [-n N] <path>` | ①（offset+len 读） | **M8-1 已落地**：`[-n N|-c N]`，默认 `-n 10`；`-c` 走 FS-2 部分读 |
 | `dd if= of= bs= count=` | ①③（部分读 + 流式/追加写） | **M8-5 `if=`/`of=` 已落地**：整文件复制。`bs=`/`count=` Deferred |
 | 大文件 `wc`/`cp` | ①③ | 同上 |
-| `ls -l` | ②（STAT 元数据：mtime/大小） | **M8-2 已落地**：`-l` 打 `f\|d <size> <name>`（mtime 已读未打印） |
+| `ls -l` | ②（STAT 元数据：mtime/大小） | **M8-2 已落地**；**CLOCK-1b**：`f\|d <size> <name> @<mtime>` |
 | `touch -d`/`date` | ②⑦（元数据 + 墙钟） | date 单独也需 ⑦ |
 | `kill <pid>` | ⑨（kill 原语） | F1b 已记录「强杀需内核 kill 原语」 |
 

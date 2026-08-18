@@ -290,7 +290,21 @@ D 后并行：{F1, G, I}；F1 后 {F1b, F2}（F1b 可与 F2 并行）；J 依赖
 
 **Verification Tier**：sos-services lib（含 `stat_mtime`）+ vfs 交叉。QEMU 由 VERIFY 覆盖「旧 STAT 客户端零回归」。
 
-**Deferred**：lorefs 树带时间；boot 纪元 / RTC（真墙钟）；`date`/`touch -d`/`ls -l` 消费面。
+**Deferred**：lorefs 树带时间；boot 纪元 / RTC（真墙钟）；`date`/`touch -d`。`ls -l` 消费面 = CLOCK-1b。
+
+### Task CLOCK-1b：`ls -l` 打印 mtime（CLOCK-1 消费面；状态=实现完成 2026-08-18）
+
+**Implementation Goal**：`ls -l` 行 `f|d <size> <name> @<mtime>`。tmpfs 非 0；lorefs `@0`。既有锚 `f 5 note.txt` 仍为子串。零新槽、零新 syscall。
+
+**Allowed Change Surface**：ls.rs；run.sh 判定；PLAN/ROADMAP。不得动 STAT 协议、VERIFY J。
+
+**Required Invariants**：`f 5 note.txt` 仍命中；populated 33。
+
+**Verification Tier**：`'D'` `f 5 note.txt @` 且非 `@0`。VERIFY 1/1。
+
+**Deferred**：墙钟格式化；lorefs 非 0。
+
+**验证摘要（2026-08-18）**：ls 9720B。**VERIFY 1/1**（一次 FS_WRITE 切行重试）。**`'D'` attempt-1**：`f 5 note.txt @<nonzero>`；M8-2 锚 `f 5 note.txt` 仍命中。
 
 ### Task TERM-1：终端面取舍（ROADMAP 清单 ⑧；状态=评估落地——零新 syscall）
 
@@ -977,6 +991,7 @@ D 后并行：{F1, G, I}；F1 后 {F1b, F2}（F1b 可与 F2 并行）；J 依赖
 | PT-4 页表页出帧池 | 实现完成（2026-08-18，D65） | 64 组 slab @ 0x81200000。VERIFY 1/1。C/D/W1 不漂 |
 | PT-5 内核/MM 只谈 GPA | 实现完成（2026-08-18，D65） | map_block a2 = GPA。VERIFY 1/1。池地址/I/F2 不漂 |
 | CLOCK-1 STAT mtime 起步 | 实现完成（2026-08-18；host+交叉） | 清单 ⑦ 起步 + ② mtime 字段：STAT `[24..32]`=rdtime；tmpfs 填；lorefs 0。非 Unix 墙钟 |
+| CLOCK-1b ls -l mtime | 实现完成（2026-08-18） | `f\|d <size> <name> @<mtime>`。`'D'` tmpfs 非 0 |
 | TERM-1 终端面取舍 | 评估落地（2026-08-18；零新 syscall） | 清单 ⑧：shell 内行编辑为唯一终端面；getchar 11 不变 |
 | M1 argv ABI | 完成（review 待架构师，2026-08-16） | D52 第三层 ABI 首段：argv 块协议（app 块 ARGV_OFF 0x1F000 = |argc u32 LE|绝对 VA 指针数组|NUL 分隔字符串区|，区 ≤1KiB、argc ≤16；pm 在 CMD_LAUNCH 前经共享块数据面写入——shell 块 SHELL_ARGV_OFF 0x1C000 → pm → app 块，禁止 IPC 消息流冒充）+ crates/apps（apps::cmd 模板库：VaMem 注入解析 argc/arg + pm 退出协议封装 + host 10 条单测；echo 命令 app：RAM disk 0x8A400000 装配 → j_prep 提交 store → launch 链真实）+ `run <app> <args...>` argv 透传（CMD_RUN 载荷 argv_len/argv_off；argc>16 或区超限 → InvalidArg 结构化）+ run.sh NORMAL 判定（argc=0 负向 + argv 证据行，计数恰 1）。VERIFY 逐字回归 + NORMAL echo 实测；验证摘要与实现补充事实见 Task M 系列 M1 行 |
 | M2 /bin + PATH | 完成（2026-08-16，review 待架构师） | apps crate 12 命令二进制 → NORMAL boot pm 经 vfs WRITE 填充 lorefs /bin 树（cache 槽尾 0x89810000 打包 + BIN_APPS 地址表互指）→ shell 非内建 PATH 查找 exec（vfs STAT → CMD_EXEC：vfs READ 物化镜像块 + W 块 + argv + GO）→ 前台等待 → 崩溃 F1b 死亡接管；判定等价迁移 + LOG_FLAT 碎片归一化；验证摘要与实现补充事实见 Task M 系列 M2 行 |

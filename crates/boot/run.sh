@@ -1024,6 +1024,12 @@ if [ "$MODE" = "interactive" ] || [ "$MODE" = "interactive-debug" ]; then
         echo "完整日志: $LOG" >&2
         exit 1
     fi
+    if ! printf '%s' "$LOG_FLAT" | grep -qE "f 5 note.txt @[1-9]"; then
+        echo "" >&2
+        echo "错误: 日志中未找到 'f 5 note.txt @<nonzero>'，Task CLOCK-1b（tmpfs mtime）验证未通过" >&2
+        echo "完整日志: $LOG" >&2
+        exit 1
+    fi
     if ! printf '%s' "$LOG_FLAT" | grep -qF "ls -l /tmp -> "; then
         echo "" >&2
         echo "错误: 日志中未找到 'ls -l /tmp -> '，Task M8-2 验证未通过" >&2
