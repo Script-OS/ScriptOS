@@ -406,7 +406,7 @@ pub mod cmd {
     /// N2 banner（不 gate）。无 `service-shell:` 前缀、不推销 demo。
     pub const NORMAL_BANNER: &str = "ScriptOS v0.1-alpha - NORMAL mode (interactive; services quiet) - features: fs+snapshot / caps / blk / ws / net-on-demand; try 'help' / 'about' / 'feat'\n";
     /// help 文件命令组（含 wc + M6 文件命令）。
-    pub const HELP_FILE_LINE: &str = "  file commands:    ls [-l] [path] / cat <path> / mkdir <path> / rm [-r] <path> / write <path> <text> / wc [-c|-l] <path> / head|tail [-n N|-c N] <path> / grep <pat> <file> / sort <file> / uniq <file> / dd if=<src> of=<dst> / touch <path> / cmp <a> <b> / blake3sum <path> / find <dir> {-name <pat>|-newer <ref>} / cp <src> <dst> / mv <src> <dst> / snapshot <name> / rollback <branch>\n";
+    pub const HELP_FILE_LINE: &str = "  file commands:    ls [-l] [path] / cat <path> / mkdir <path> / rm [-r] <path> / write <path> <text> / wc [-c|-l] <path> / head|tail [-n N|-c N] <path> / grep <pat> <file> / sort <file> / uniq <file> / dd if=<src> of=<dst> / tr <from> <to> <file> / cut -f N <file> / touch <path> / cmp <a> <b> / blake3sum <path> / find <dir> {-name <pat>|-newer <ref>} / cp <src> <dst> / mv <src> <dst> / snapshot <name> / rollback <branch>\n";
     /// help 系统命令组。
     pub const HELP_SYS_LINE: &str = "  system commands:  ps / caps [pid] / blktest / run <app> [args...] / ws <op> [id] / echo <text> / pwd / clear / sleep <secs> / test -f|-d|-z|-n <x> | <a> =|!= <b> / lore status|log|checkout / netstat\n";
     /// help 内建组。
@@ -686,6 +686,50 @@ pub mod cmd {
         }
     }
 
+    /// M8-6：`from`/`to` 等长 1:1 映射。空或长度不等 → None。
+    pub fn tr_apply(src: &[u8], from: &[u8], to: &[u8], out: &mut [u8]) -> Option<usize> {
+        if from.is_empty() || from.len() != to.len() || src.len() > out.len() {
+            return None;
+        }
+        for (i, &b) in src.iter().enumerate() {
+            let mut mapped = b;
+            for (j, &f) in from.iter().enumerate() {
+                if f == b {
+                    mapped = to[j];
+                    break;
+                }
+            }
+            out[i] = mapped;
+        }
+        Some(src.len())
+    }
+
+    /// M8-6：1-based 空白分隔字段。n=0 或越界 → 空切片。
+    pub fn cut_field(line: &[u8], n: usize) -> &[u8] {
+        if n == 0 {
+            return &[];
+        }
+        let mut i = 0usize;
+        let mut field = 0usize;
+        while i < line.len() {
+            while i < line.len() && line[i] == b' ' {
+                i += 1;
+            }
+            if i >= line.len() {
+                break;
+            }
+            let start = i;
+            while i < line.len() && line[i] != b' ' {
+                i += 1;
+            }
+            field += 1;
+            if field == n {
+                return &line[start..i];
+            }
+        }
+        &[]
+    }
+
     /// 相邻相同行使后者丢掉。`keep[i]=true` 表示保留 `spans[i]`。返回保留数。
     pub fn uniq_adjacent(data: &[u8], spans: &[(usize, usize)], keep: &mut [bool]) -> usize {
         let n = spans.len().min(keep.len());
@@ -859,6 +903,50 @@ pub mod cmd {
             }
             if cmd == b"ls" && path_i == 0 && !cwd.is_empty() {
                 argv_len = append(out, argv_len, cwd)?;
+            }
+            return Some(argv_len);
+        }
+        if cmd == b"tr" || cmd == b"cut" {
+            let mut last_start = 0usize;
+            let mut last_end = 0usize;
+            let mut k = 0usize;
+            while k < arg.len() {
+                while k < arg.len() && arg[k] == b' ' {
+                    k += 1;
+                }
+                if k >= arg.len() {
+                    break;
+                }
+                last_start = k;
+                while k < arg.len() && arg[k] != b' ' {
+                    k += 1;
+                }
+                last_end = k;
+            }
+            k = 0;
+            while k < arg.len() {
+                while k < arg.len() && arg[k] == b' ' {
+                    k += 1;
+                }
+                if k >= arg.len() {
+                    break;
+                }
+                let start = k;
+                while k < arg.len() && arg[k] != b' ' {
+                    k += 1;
+                }
+                let tok = &arg[start..k];
+                if start == last_start && last_end > last_start {
+                    let mut path = [0u8; SHELL_PATH_MAX];
+                    let n = resolve_path(cwd, tok, &mut path);
+                    if n > 0 {
+                        argv_len = append(out, argv_len, &path[..n])?;
+                    } else {
+                        argv_len = append(out, argv_len, tok)?;
+                    }
+                } else {
+                    argv_len = append(out, argv_len, tok)?;
+                }
             }
             return Some(argv_len);
         }

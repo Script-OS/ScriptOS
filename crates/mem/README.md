@@ -44,7 +44,7 @@ line but live in hivebase: they resize the guest HPA region, not this heap.
 - **MEM-1**: library + host tests only.
 - **MEM-2/3/9**: `sos-services::bump::BumpAllocator` wraps this heap over a
   **1 MiB + 64 KiB** `.bss` arena (store + vfs `#[global_allocator]`；MEM-3
-  撤销 N3 的 1.75 MiB 泄漏扩容；MEM-9 为第 33 `/bin` 物化 +1 页)。
+  撤销 N3 的 1.75 MiB 泄漏扩容；MEM-9/10 为 `/bin` 物化各 +1 页)。
 - **MEM-4**: tmpfs 文件内容走独立 8 KiB `Heap`（ENOSPC 契约仍 8KiB，
   不并进 1MiB 通用堆）。
 - **MEM-7**: 大对象相邻 free 合并；hivebase HPA 记录同样合并。

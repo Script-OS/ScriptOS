@@ -771,6 +771,10 @@ pub mod bin_protocol {
     pub const TAG_UNIQ: u32 = 0x7169_6E75; // "uniq"
     /// **Task M8-5**：dd（第 33 槽；"dd  "）。
     pub const TAG_DD: u32 = 0x2020_6464; // "dd  "
+    /// **Task M8-6**：tr（第 34 槽；"tr  "）。
+    pub const TAG_TR: u32 = 0x2020_7274; // "tr  "
+    /// **Task M8-6**：cut（第 35 槽；"cut "）。
+    pub const TAG_CUT: u32 = 0x2074_7563; // "cut "
 
     /// 名前 4 字节 tag（不足右侧空格补齐；与 TAG_* / run.sh 派生同规则）。
     pub fn tag_from_name(name: &str) -> u32 {
@@ -789,8 +793,8 @@ pub mod bin_protocol {
         pub va: usize,
     }
 
-    /// 33 命令地址表（顺序与 run.sh 打包 `name:path` 列表互指；
-    /// 33×48KiB = 0x18C000；BIN_CACHE_BASE + 0x18C000 = 0x8999C000 < 0x89A00000）。
+    /// 35 命令地址表（顺序与 run.sh 打包 `name:path` 列表互指；
+    /// 35×48KiB = 0x1A4000；BIN_CACHE_BASE + 0x1A4000 = 0x899B4000 < 0x89A00000）。
     pub const BIN_APPS: &[BinApp] = &[
         BinApp { tag: TAG_ECHO, name: "echo", va: BIN_CACHE_BASE + 0 * BIN_SLOT },
         BinApp { tag: TAG_LS, name: "ls", va: BIN_CACHE_BASE + 1 * BIN_SLOT },
@@ -825,6 +829,8 @@ pub mod bin_protocol {
         BinApp { tag: TAG_SORT, name: "sort", va: BIN_CACHE_BASE + 30 * BIN_SLOT },
         BinApp { tag: TAG_UNIQ, name: "uniq", va: BIN_CACHE_BASE + 31 * BIN_SLOT },
         BinApp { tag: TAG_DD, name: "dd", va: BIN_CACHE_BASE + 32 * BIN_SLOT },
+        BinApp { tag: TAG_TR, name: "tr", va: BIN_CACHE_BASE + 33 * BIN_SLOT },
+        BinApp { tag: TAG_CUT, name: "cut", va: BIN_CACHE_BASE + 34 * BIN_SLOT },
     ];
 }
 
@@ -1545,8 +1551,8 @@ pub mod console {
 /// **MEM-2（2026-08-18）**：分配器从「只进不退 bump」换成 [`mem::Heap`]。
 /// **MEM-3（2026-08-18）**：`HEAP_SIZE` 1.75MiB → **1MiB**（撤销 N3 泄漏
 /// 扩容；活对象峰值按 E2b 原论证 = 物化 256KiB + 元数据）。
-/// **MEM-9（2026-08-18）**：+1×64KiB 页（M8-5 第 33 槽 `/bin` 物化后
-/// `'D'` 长会话 store alloc panic；17 页，非回到 1.75MiB）。
+/// **MEM-9（2026-08-18）**：+1×64KiB 页（M8-5 第 33 槽）。
+/// **MEM-10（2026-08-18）**：再 +1 页（M8-6 第 35 槽同样顶满；18 页）。
 ///
 /// 语义与界限：单 hart 顺序执行、无锁；内容寻址对象仍在 MM 区块不进堆；
 /// `layout.align() > 16` 或耗尽 → null（alloc 失败）。tmpfs 8KiB first-fit
@@ -1558,12 +1564,11 @@ pub mod bump {
 
     use mem::Heap;
 
-    /// 堆区大小（**MEM-9：1MiB + 64KiB = 17 页**；MEM-3 的 1MiB 底线
-    /// 加上 M8-5 第 33 `/bin` 物化所需的一页）。
+    /// 堆区大小（**MEM-10：1MiB + 128KiB = 18 页**）。
     /// **槽位账（行级）**：store 槽 0x86200000..0x86400000（2MiB）——
-    /// 镜像 + 堆 1088KiB + 栈 64KB ≤ 2MiB；vfs 镜像块同款 2MiB RWX。
+    /// 镜像 + 堆 1152KiB + 栈 64KB ≤ 2MiB；vfs 镜像块同款 2MiB RWX。
     /// .bss 为 NOBITS 不进平铺文件。
-    pub const HEAP_SIZE: usize = 0x11_0000; // 1 MiB + 64 KiB
+    pub const HEAP_SIZE: usize = 0x12_0000; // 1 MiB + 128 KiB
 
     #[repr(align(16))]
     struct Arena([u8; HEAP_SIZE]);
@@ -1644,13 +1649,14 @@ pub mod bump {
 mod bin_table_tests {
     use super::bin_protocol::{
         tag_from_name, BIN_APPS, BIN_CACHE_BASE, BIN_HEADER_LEN, BIN_REGION_BUDGET, BIN_SLOT,
-        IMAGE_CAP, TAG_DD, TAG_LORE, TAG_MV, TAG_NETSTAT, TAG_SORT, TAG_UNIQ, TAG_WC,
+        IMAGE_CAP, TAG_CUT, TAG_DD, TAG_LORE, TAG_MV, TAG_NETSTAT, TAG_SORT, TAG_TR, TAG_UNIQ,
+        TAG_WC,
     };
     use super::vfs_protocol::FS_CONTENT_MAX;
 
     #[test]
     fn bin_table_has_24_unique_entries() {
-        assert_eq!(BIN_APPS.len(), 33);
+        assert_eq!(BIN_APPS.len(), 35);
         assert_eq!(BIN_APPS[14].name, "wc");
         assert_eq!(BIN_APPS[14].tag, TAG_WC);
         assert_eq!(BIN_APPS[23].name, "mv");
@@ -1669,6 +1675,10 @@ mod bin_table_tests {
         assert_eq!(BIN_APPS[31].tag, TAG_UNIQ);
         assert_eq!(BIN_APPS[32].name, "dd");
         assert_eq!(BIN_APPS[32].tag, TAG_DD);
+        assert_eq!(BIN_APPS[33].name, "tr");
+        assert_eq!(BIN_APPS[33].tag, TAG_TR);
+        assert_eq!(BIN_APPS[34].name, "cut");
+        assert_eq!(BIN_APPS[34].tag, TAG_CUT);
         for (i, a) in BIN_APPS.iter().enumerate() {
             assert_eq!(a.tag, tag_from_name(a.name), "{}: tag ≠ tag_from_name", a.name);
             for (j, b) in BIN_APPS.iter().enumerate() {
@@ -1869,7 +1879,7 @@ mod bump_recycle_tests {
 
     #[test]
     fn size_class_recycles_aligns_and_is_one_mib() {
-        assert_eq!(HEAP_SIZE, 0x11_0000);
+        assert_eq!(HEAP_SIZE, 0x12_0000);
         reset_for_test();
         let a = BumpAllocator::new();
         unsafe {

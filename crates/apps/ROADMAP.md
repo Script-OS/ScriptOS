@@ -47,7 +47,7 @@
 | `grep <pat> [file...]` | ④（管道/流式） | **M8-3 已落地**：子串匹配；管道经 `/tmp/.pipe` |
 | `test`/`[ expr ]` | ⑤（退出码） | **M8-3 `test` 已落地**（`-f|-d|-z|-n` / `=`/`!=`）；`[` Deferred |
 | `printenv`/`export`/`set` | ⑥（环境变量） | **shell 内建已落地（ENV-1）**；独立 `/bin/printenv` 仍缺（M8） |
-| `sort`/`uniq`/`tr`/`cut` | ④⑤（流式 + 退出码） | **M8-4 `sort`/`uniq` 已落地**：内存内全文（≤256 行）；管道经 `/tmp/.pipe`。`tr`/`cut` 仍分批 |
+| `sort`/`uniq`/`tr`/`cut` | ④⑤（流式 + 退出码） | **M8-4 `sort`/`uniq` 已落地**。**M8-6 `tr`/`cut` 已落地**：`tr` 等长 1:1；`cut -f N` 空白字段 |
 
 ### B 类扩展（ScriptOS 系统命令候选）
 
@@ -102,9 +102,9 @@
 
 ### E4 /bin 槽区预算演进
 
-- **ceiling**：/bin 区 0x89810000..0x89A00000；E4 ①b 已落地（2026-08-18）= 48KiB/槽。当前 33 槽（终点 0x8999C000 < 0x89A00000；下一槽会越界，须先扩预算或缩槽）。
-- **trigger（已触发）**：blake3sum 23240 与行编辑后 apps-shell > 16KiB 槽 + IMAGE_CAP 15864。
-- **upgrade**（按序评估）：①**已落地**槽宽 16KiB→32KiB + STORE_IO 32KiB（IMAGE_CAP=32248）；①b**已落地** 32→48KiB（ENV-1/PIPE-1 后 shell 36736 > 32248；IMAGE_CAP=48632）；②新打包区（hello 槽外另寻 cache 区或 RAM disk 区，需装配面协调）；③multicall（E5）。
+- **ceiling**：/bin 区 0x89810000..0x89A00000；E4 ①b = 48KiB/槽。**预算 = 41 槽**（`0x1F0000 / 0xC000`）。M8-6 后 35 槽，终点 `0x899B4000`。余 6。
+- **trigger（①/①b 已消耗）**：blake3sum / apps-shell 曾超 16/32KiB。② 的 trigger = **41 槽用尽**（先前「第 34 槽越界」是 `0x8999C000+0xC000` 加算错误）。
+- **upgrade**（按序评估）：①**已落地** 16→32KiB；①b**已落地** 32→48KiB；②新打包区（hello 槽外，41 槽用尽后再立项）；③multicall（E5）。
 
 ### E5 multicall 二进制（拒绝中的保留项）
 

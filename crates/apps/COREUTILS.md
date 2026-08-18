@@ -94,7 +94,7 @@ src/bin/<name>.rs  →  apps::cmd / apps::client  →  sos_services（协议常�
 |---|---|---|
 | 镜像字节上限 | ≤ IMAGE_CAP = 48632（FS_CONTENT_MAX − BIN_HEADER_LEN 8） | `bin_protocol` E1 + E4 ①b |
 | /bin 槽大小 / 对齐 | 48KiB / 4KiB（E4 ①b：ENV-1/PIPE-1 后 shell） | `bin_protocol::BIN_SLOT` |
-| /bin 打包区 | cache VA 0x89810000 起、终点 ≤ 0x89A00000（hello 槽 2MiB 边界；预算 ≈124 槽） | `bin_protocol::BIN_CACHE_BASE/BIN_REGION_BUDGET` + run.sh |
+| /bin 打包区 | cache VA 0x89810000 起、终点 ≤ 0x89A00000（hello 槽 2MiB 边界；**41 × 48KiB**） | `bin_protocol::BIN_CACHE_BASE/BIN_REGION_BUDGET` + run.sh |
 | argv 块 | ARGV_OFF 0x1F000、区 ≤ 1KiB、argc ≤ 16 | `apps::cmd` + pm 写入侧校验 |
 | 链接布局 | VA 0x40000000；text/rodata/data/bss+16KiB 栈 < 0x40014000（linker.ld ASSERT，AD-3 PATH_OFF） | `apps/linker.ld` |
 | 系统资源账 | MM 池 8 / IPC 池 88 / 进程槽 14 / 区块账峰值 8/8 | sos-kernel/sos-services 常量（apps 不得突破） |
@@ -106,7 +106,7 @@ src/bin/<name>.rs  →  apps::cmd / apps::client  →  sos_services（协议常�
 
 ## 7. 新增命令清单（现状 9–10 触点；收敛计划见 ROADMAP）
 
-当前已登记 **33 命令**（`BIN_APPS`；shell = 第 14，wc = 第 15，M6 P0 = 第 16–24，M8-1 head/tail = 第 25–26，M8-3 grep/test = 第 27–28，M7 lore/netstat = 第 29–30，M8-4 sort/uniq = 第 31–32，M8-5 dd = 第 33）。新增命令触点（E1/E3 后）：
+当前已登记 **35 命令**（`BIN_APPS`；… M8-5 dd = 第 33，**M8-6 tr/cut = 第 34–35**）。新增命令触点（E1/E3 后）：
 
 1. `new-command.sh <name>`（生成 `src/bin/<name>.rs` + `Cargo.toml [[bin]]`）
 2. `bin_protocol`：`TAG_<NAME>` + `BIN_APPS` 行（无 `*_BIN_LEN`）

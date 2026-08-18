@@ -622,6 +622,26 @@ D 后并行：{F1, G, I}；F1 后 {F1b, F2}（F1b 可与 F2 并行）；J 依赖
 
 **验证摘要（2026-08-18）**：host pin `HEAP_SIZE==0x110000` + sos-services 20/20。**VERIFY 1/1**。**`'D'` attempt-1** 零 store PANIC + M8-5 dd 证据。2MiB 块账仍成立。
 
+### Task MEM-10：store/vfs 堆再 +1 页（M8-6 触发；状态=实现完成 2026-08-18）
+
+> M8-6 第 35 槽后 `'D'` 再次 `service-store PANIC: library/alloc/src/alloc.rs:437`。`tr`/`cut` 本身已出证据。同 MEM-9：容量 +1 页，不是泄漏补丁。
+
+**Implementation Goal**：`HEAP_SIZE` 1MiB+64KiB → 1MiB+128KiB（18 页）。2MiB 服务块账仍成立。tmpfs / syscall / VERIFY J 不动。
+
+**Allowed Change Surface**：`bump::HEAP_SIZE` + 注释 + host pin；store/vfs 注释；PLAN / 状态表。不得动 tmpfs、syscall、内核。
+
+**Required Invariants**：host pin `0x120000`；`'D'` 零 store PANIC；VERIFY 1/1。
+
+**Authorized Complexity**：常量 +1 页。
+
+**Forbidden Simplifications**：回到 1.75MiB。
+
+**Verification Tier**：host pin。VERIFY 1/1。`'D'` 含 tr/cut + 零 PANIC。
+
+**Reject Conditions**：tmpfs ENOSPC 消失；VERIFY 漂移。
+
+**验证摘要（2026-08-18）**：host pin `HEAP_SIZE==0x120000`。**`'D'` attempt-2** 零 store PANIC。2MiB 块账仍成立。
+
 ### Task PT：页表与物理内存所有权（D65；状态=PT-5 实现完成 2026-08-18）
 
 > 用户 2026-08-18：「QEMU 只指定给多少硬件内存，ScriptOS 自行把内存管理起来，包括起始虚拟地址和物理地址的页表转换。结合 Tolaria 页表资料与本架构，设计独有页表管理，登记 PLAN/架构，分批实现。」权威设计 = `ARCHITECTURE.md` §2.10 + D65。本系列是那份设计的任务拆分。**不是** Linux mm 移植，**不是** 影子页表。
@@ -783,7 +803,29 @@ D 后并行：{F1, G, I}；F1 后 {F1b, F2}（F1b 可与 F2 并行）；J 依赖
 **Reject Conditions**：VERIFY 漂移；caps 默认行变；槽越界。
 
 **验证摘要（2026-08-18）**：host apps 38+6、sos-services lib 20/20。**VERIFY 1/1**（MEM-8 同轮，28 命令面；本批判定在 `'D'`）。**`'D'` attempt-1**：`lore status -> / = lorefs, /tmp = tmpfs (2 mounts)`；`lore log main -> tip seq 64`；`lore checkout main -> ok`；`netstat -> not running`；populated 30。caps 默认行不动。
-- **Task M8：P1/P2 命令（状态=分批；M8-1..5 完成）**：head/tail + `ls -l` + grep/test + sort/uniq + dd 已齐。其余（kill/date/printenv/tr/cut/`[`）暂停：下一 48KiB 槽会越 0x89A00000；kill/date 需 OS 原语；printenv 仍内建；`[` Deferred。
+- **Task M8：P1/P2 命令（状态=分批；M8-1..6）**：head/tail + `ls -l` + grep/test + sort/uniq + dd + **tr/cut（M8-6）**。其余暂停：kill/date 需 OS 原语；printenv 仍内建；`[` Deferred。**预算更正（2026-08-18）**：hello 槽尾 `0x89810000..0x89A00000` ÷ 48KiB = **41 槽**（不是 33）。33 槽终点 `0x8999C000`；第 34 槽起 `0x899A8000`（`0x8999C000+0xC000`，先前误加成 `0x89A08000`）。E4-② 推迟到 41 槽用尽。
+
+### Task M8-6：`tr` + `cut`（ROADMAP P2 ④；状态=实现完成 2026-08-18）
+
+> 槽预算更正后仍有 8 个 48KiB 空位。本批落地内存内 `tr`/`cut`。零新 syscall。不新打包区。
+
+**Implementation Goal**：① `tr <from> <to> <file>`：等长字节集 1:1 映射，证据 `tr <from> <to> <file> -> N bytes`。空集 / 不等长 → status 1。② `cut -f N <file>`：每行第 N 个空白分隔字段（1 起），证据 `cut <file> -> N lines`。N=0 / 非数字 / 缺 `-f` → status 1。第 34/35 槽（终点 `0x899B4000` < `0x89A00000`）。
+
+**Allowed Change Surface**：`apps::cmd` tr/cut 纯函数 + encode 末参路径；`src/bin/{tr,cut}.rs`；Cargo.toml；bin_protocol；populated；help；line_edit COMMANDS；run.sh / normal_retry；PLAN / ROADMAP / COREUTILS。不得动：syscall、内核、VERIFY J、printenv 内建。
+
+**Required Invariants**：populated 35；槽区 ≤ 0x89A00000；dd / `find /tmp -> 3 matches` 锚不动。
+
+**Authorized Complexity**：字节表映射 + 空白字段。无 `-d`/`-s`/`-c` 区间。
+
+**Forbidden Simplifications**：硬编码输出；改 printenv 分流；悄悄扩 E4-②。
+
+**Verification Tier**：host 映射/字段 + 表 35。`'D'`：`tr ac xz /tmp/tr.in -> 3 bytes`；`cut /tmp/cut.in -> 1 lines`。VERIFY 1/1。
+
+**Deferred**：`tr -d`；`cut -c` / 自定义 `-d`；E4-②；kill/date/`[`/`/bin/printenv`。
+
+**Reject Conditions**：VERIFY 漂移；槽越界；33 命令锚点丢。
+
+**验证摘要（2026-08-18）**：host apps 43+8、sos-services 20/20。tr 9624B / cut 9728B / shell 40448B。**VERIFY 1/1**（切行重试）。**`'D'` attempt-2**（attempt-1 help 注入漏）：`xbz` + `tr ac xz /tmp/tr.in -> 3 bytes`；`cut /tmp/cut.in -> 1 lines`；populated 35。35×48KiB 终点 `0x899B4000`。首轮 store OOM → MEM-10。
 
 ### Task HIST-2：历史落盘 + Ctrl+P/N（ROADMAP §2.1 upgrade；状态=实现完成 2026-08-18）
 
@@ -1029,6 +1071,7 @@ D 后并行：{F1, G, I}；F1 后 {F1b, F2}（F1b 可与 F2 并行）；J 依赖
 | MEM-7 相邻空闲合并 | 实现完成（2026-08-18） | heap 大对象 + HPA 记录 coalesce。host 11/11。`'D'` 28 MiB @ 0x8e200000。VERIFY 1/1（切行重试）。 |
 | MEM-8 64KiB page heap | 实现完成（2026-08-18） | mem 13/13。VERIFY 1/1 + `'D'` 1/1 零 OOM |
 | MEM-9 store/vfs +1 页 | 实现完成（2026-08-18） | HEAP_SIZE +64KiB。`'D'` 零 store PANIC |
+| MEM-10 store/vfs 再 +1 页 | 实现完成（2026-08-18） | HEAP_SIZE 0x120000。`'D'` 零 store PANIC |
 | PT-1 发现硬件 RAM | 实现完成（2026-08-18，D65） | DTB `/memory` → 256 MiB via dtb。VERIFY 1/1。零改映射 |
 | PT-2 HPA 帧池 | 实现完成（2026-08-18，D65） | 128 total / 106 reserved / 22 free。VERIFY 1/1。零改映射 |
 | PT-3 动态 guest G 阶段 | 实现完成（2026-08-18，D65） | 散帧叶 GPA≠HPA + 帧池取还复原。VERIFY 1/1。id 0/1 恒等 |
@@ -1049,7 +1092,7 @@ D 后并行：{F1, G, I}；F1 后 {F1b, F2}（F1b 可与 F2 并行）；J 依赖
 | M5 coreutils 框架实现 | 实现完成（2026-08-17，D55；QEMU 门禁通过，待架构师 review） | E1 槽头（删全部 `*_BIN_LEN`/BIN_LENS；tag+len 头；错序 PANIC）+ E2 parse_opts + E3 new-command.sh + wc 第 15 命令（9728B）。host apps 27/27（含 D54 文案常量测试）+ sos-services lib 12/12；VERIFY 1/1（一次 FS_WRITE 切行 flake 重试即过）+ 'D' 3/3 attempt-1。验证摘要见 Task M 系列 M5 行 |
 | M6 P0 命令第二批 | 实现完成（2026-08-18；'D' 1/1） | 24 命令 + rm `-r` + E4 32KiB 槽。'D' attempt-1 全序列 + M6 证据；VERIFY 1/1 |
 | M7 B 类系统命令 | 实现完成（2026-08-18） | lore + netstat。`'D'` tip seq / not running。providers/meminfo Deferred |
-| M8 P1/P2 命令 | M8-1..5 完成 | head/tail + `ls -l` + grep/test + sort/uniq + dd。其余暂停（槽预算/OS 原语） |
+| M8 P1/P2 命令 | M8-1..6 | +tr/cut。其余暂停（OS 原语 / 内建 / `[`）。预算 41 槽 |
 | HIST-1 shell 历史 | 实现完成（2026-08-18） | 50 条内存环 + ↑/↓。`'D'` zhist ×2 |
 | HIST-2 历史落盘 | 实现完成（2026-08-18） | `/tmp/.history` 空闲刷盘 + Ctrl+P/N。`'D'` cat 见 zhist |
 | Shell-app /bin/shell 用户态应用 | 实现完成 + 行编辑 + ENV-1/PIPE-1（2026-08-18） | v1 同前。行编辑同前。**ENV-1/PIPE-1**：内建 export/unset/printenv + `$VAR` + `|` `>` `>>` `<`。镜像 36736，E4 ①b 48KiB 槽。VERIFY 服务 shell 不动。 |

@@ -223,10 +223,10 @@ fn launch_tag_maps_known_apps_and_rejects_unknown() {
 #[test]
 fn bin_table_tags_are_unique_and_slot_aligned() {
     use sos_services::bin_protocol::{
-        tag_from_name, BIN_APPS, BIN_CACHE_BASE, BIN_HEADER_LEN, BIN_SLOT, IMAGE_CAP, TAG_DD,
-        TAG_LORE, TAG_MV, TAG_NETSTAT, TAG_SHELL, TAG_SORT, TAG_UNIQ, TAG_WC,
+        tag_from_name, BIN_APPS, BIN_CACHE_BASE, BIN_HEADER_LEN, BIN_SLOT, IMAGE_CAP, TAG_CUT,
+        TAG_DD, TAG_LORE, TAG_MV, TAG_NETSTAT, TAG_SHELL, TAG_SORT, TAG_TR, TAG_UNIQ, TAG_WC,
     };
-    assert_eq!(BIN_APPS.len(), 33);
+    assert_eq!(BIN_APPS.len(), 35);
     assert_eq!(BIN_APPS[13].name, "shell");
     assert_eq!(BIN_APPS[13].tag, TAG_SHELL);
     assert_eq!(BIN_APPS[14].name, "wc");
@@ -248,11 +248,15 @@ fn bin_table_tags_are_unique_and_slot_aligned() {
     assert_eq!(BIN_APPS[31].tag, TAG_UNIQ);
     assert_eq!(BIN_APPS[32].name, "dd");
     assert_eq!(BIN_APPS[32].tag, TAG_DD);
+    assert_eq!(BIN_APPS[33].name, "tr");
+    assert_eq!(BIN_APPS[33].tag, TAG_TR);
+    assert_eq!(BIN_APPS[34].name, "cut");
+    assert_eq!(BIN_APPS[34].tag, TAG_CUT);
     assert_eq!(BIN_HEADER_LEN, 8);
     assert_eq!(BIN_SLOT, 0xC000);
     assert_eq!(IMAGE_CAP, sos_services::vfs_protocol::FS_CONTENT_MAX - BIN_HEADER_LEN);
     assert!(BIN_HEADER_LEN + IMAGE_CAP < BIN_SLOT);
-    let mut seen = [0u32; 33];
+    let mut seen = [0u32; 35];
     for (i, a) in BIN_APPS.iter().enumerate() {
         assert_eq!(a.va, BIN_CACHE_BASE + i * BIN_SLOT);
         assert_eq!(a.tag, tag_from_name(a.name));
@@ -527,6 +531,11 @@ fn encode_exec_argv_path_echo_and_tokenize() {
     // M8-5：dd if=/of= 后缀按 cwd 解析。
     let n = encode_exec_argv(b"dd", b"if=note.txt of=d.out", b"/tmp", &mut out).unwrap();
     assert_eq!(&out[..n], b"if=/tmp/note.txt\0of=/tmp/d.out\0");
+    // M8-6：tr/cut 末参按 cwd 解析。
+    let n = encode_exec_argv(b"tr", b"ac xz tr.in", b"/tmp", &mut out).unwrap();
+    assert_eq!(&out[..n], b"ac\0xz\0/tmp/tr.in\0");
+    let n = encode_exec_argv(b"cut", b"-f 2 cut.in", b"/tmp", &mut out).unwrap();
+    assert_eq!(&out[..n], b"-f\02\0/tmp/cut.in\0");
 }
 
 #[test]
@@ -667,6 +676,8 @@ fn normal_shell_copy_matches_current_surface() {
     assert!(HELP_FILE_LINE.contains("sort <file>"));
     assert!(HELP_FILE_LINE.contains("uniq <file>"));
     assert!(HELP_FILE_LINE.contains("dd if=<src> of=<dst>"));
+    assert!(HELP_FILE_LINE.contains("tr <from> <to> <file>"));
+    assert!(HELP_FILE_LINE.contains("cut -f N <file>"));
     assert!(HELP_FILE_LINE.contains("find <dir> {-name <pat>|-newer <ref>}"));
     assert!(HELP_SYS_LINE.contains("test -f|-d"));
     assert!(HELP_FILE_LINE.contains("touch <path>"));
@@ -703,7 +714,8 @@ fn normal_shell_copy_matches_current_surface() {
 // ---------------------------------------------------------------------------
 
 use apps::cmd::{
-    cmp_first_diff, hex_lower, mtime_is_newer, name_matches, parse_ls_entry, parse_secs,
+    cmp_first_diff, cut_field, hex_lower, mtime_is_newer, name_matches, parse_ls_entry,
+    parse_secs, tr_apply,
 };
 
 #[test]
@@ -735,6 +747,24 @@ fn mtime_is_newer_requires_both_nonzero_and_strict_gt() {
     assert!(!mtime_is_newer(0, 1));
     assert!(!mtime_is_newer(1, 0));
     assert!(!mtime_is_newer(0, 0));
+}
+
+#[test]
+fn tr_apply_maps_equal_sets_and_rejects_mismatch() {
+    let mut out = [0u8; 8];
+    assert_eq!(tr_apply(b"abc", b"ac", b"xz", &mut out), Some(3));
+    assert_eq!(&out[..3], b"xbz");
+    assert_eq!(tr_apply(b"abc", b"a", b"xy", &mut out), None);
+    assert_eq!(tr_apply(b"abc", b"", b"", &mut out), None);
+}
+
+#[test]
+fn cut_field_is_one_based_whitespace() {
+    assert_eq!(cut_field(b"a b c", 1), b"a");
+    assert_eq!(cut_field(b"a b c", 2), b"b");
+    assert_eq!(cut_field(b"a  b  c", 3), b"c");
+    assert_eq!(cut_field(b"a b c", 4), b"");
+    assert_eq!(cut_field(b"a b c", 0), b"");
 }
 
 #[test]

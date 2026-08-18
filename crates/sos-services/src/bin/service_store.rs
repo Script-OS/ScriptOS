@@ -27,7 +27,7 @@
 //!   可读」+ G 场景在 pm 退出协议内自驱的需要，见 wait_exit_approval）。
 //!
 //! 堆：store / vfs 各自声明 `#[global_allocator]`（独立 .bss）。
-//! MEM-2/3/9：1MiB+64KiB arena 上 `mem::Heap` 回收（N3 1.75MiB 扩容已撤销；MEM-9 +1 页）。
+//! MEM-2/3/9/10：1MiB+128KiB arena 上 `mem::Heap` 回收（MEM-10 = M8-6 第 35 槽再 +1 页）。
 //! 内容寻址对象存于 MM 区块不进堆。
 
 #![no_std]
