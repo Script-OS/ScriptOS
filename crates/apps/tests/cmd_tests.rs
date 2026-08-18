@@ -512,6 +512,9 @@ fn encode_exec_argv_path_echo_and_tokenize() {
     // M6：find 仅首参解析，-name pat 原样。
     let n = encode_exec_argv(b"find", b"/tmp -name t", b"/", &mut out).unwrap();
     assert_eq!(&out[..n], b"/tmp\0-name\0t\0");
+    // FIND-1：-newer 后一路径按 cwd 解析。
+    let n = encode_exec_argv(b"find", b"rd -newer t", b"/tmp", &mut out).unwrap();
+    assert_eq!(&out[..n], b"/tmp/rd\0-newer\0/tmp/t\0");
     // M6：rm -r 透传选项后解析路径。
     let n = encode_exec_argv(b"rm", b"-r demo", b"/tmp", &mut out).unwrap();
     assert_eq!(&out[..n], b"-r\0/tmp/demo\0");
@@ -664,6 +667,7 @@ fn normal_shell_copy_matches_current_surface() {
     assert!(HELP_FILE_LINE.contains("sort <file>"));
     assert!(HELP_FILE_LINE.contains("uniq <file>"));
     assert!(HELP_FILE_LINE.contains("dd if=<src> of=<dst>"));
+    assert!(HELP_FILE_LINE.contains("find <dir> {-name <pat>|-newer <ref>}"));
     assert!(HELP_SYS_LINE.contains("test -f|-d"));
     assert!(HELP_FILE_LINE.contains("touch <path>"));
     assert!(HELP_FILE_LINE.contains("rm [-r] <path>"));
@@ -698,7 +702,9 @@ fn normal_shell_copy_matches_current_surface() {
 // parse_ls_entry。
 // ---------------------------------------------------------------------------
 
-use apps::cmd::{cmp_first_diff, hex_lower, name_matches, parse_ls_entry, parse_secs};
+use apps::cmd::{
+    cmp_first_diff, hex_lower, mtime_is_newer, name_matches, parse_ls_entry, parse_secs,
+};
 
 #[test]
 fn parse_secs_accepts_valid_and_rejects_invalid() {
@@ -719,6 +725,16 @@ fn name_matches_is_substring_not_glob() {
     assert!(!name_matches(b"demo", b"t"));
     assert!(!name_matches(b"ab", b"*"));
     assert!(!name_matches(b"ab", b"abc"));
+}
+
+#[test]
+fn mtime_is_newer_requires_both_nonzero_and_strict_gt() {
+    assert!(mtime_is_newer(2, 1));
+    assert!(!mtime_is_newer(1, 1));
+    assert!(!mtime_is_newer(1, 2));
+    assert!(!mtime_is_newer(0, 1));
+    assert!(!mtime_is_newer(1, 0));
+    assert!(!mtime_is_newer(0, 0));
 }
 
 #[test]

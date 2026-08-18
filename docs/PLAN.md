@@ -322,11 +322,33 @@ D 后并行：{F1, G, I}；F1 后 {F1b, F2}（F1b 可与 F2 并行）；J 依赖
 
 **Verification Tier**：host lore-store（mtime 填入 + v0 兼容）+ sos-services lib；vfs 交叉；VERIFY 1/1；`'D'` `d 0 bin @[1-9]` + `f 5 note.txt @[1-9]`。
 
-**Deferred**：墙钟 / RTC；`date`/`touch -d`；`find -newer`。
+**Deferred**：墙钟 / RTC；`date`/`touch -d`；`find -newer` = FIND-1。
 
 **Reject Conditions**：VERIFY 漂移；STAT 再 checkout；v0 树 parse 失败；`f 5 note.txt` 失锚。
 
 **验证摘要（2026-08-18）**：host lore-store e1 6 + fs 7（含 `fs_mtime_roundtrip_and_v0_compat`）、sos-services lib 20/20。vfs 交叉。**VERIFY 1/1**（两次切行 flake 后过）。**`'D'` attempt-1**：`d 0 bin @2911260` + `f 5 note.txt @141062310`；populated 33。
+
+### Task FIND-1：`find -newer`（CLOCK-2 消费面；状态=实现完成 2026-08-18）
+
+> CLOCK-2 后 lorefs/tmpfs STAT 均有 mtime。本任务给既有 `/bin/find` 加 `-newer <ref>`。零新槽、零新 syscall。
+
+**Implementation Goal**：`find <dir> -newer <ref>`：STAT ref，递归 LS，子条目 STAT mtime **严格大于** ref 才命中。mtime=0（未知）不命中。`-name` 行为与 `find /tmp -> 3 matches` 锚不动。不组合 `-name`+`-newer`。
+
+**Allowed Change Surface**：`find.rs`；`apps::cmd` 比较助手 + encode 解析 `-newer` 后一路径；help 一行；`cmd_tests`；run.sh / `normal_retry`；PLAN / ROADMAP。不得动：syscall、vfs 协议、BIN_APPS、VERIFY J、`find /tmp -name t` 计数。
+
+**Required Invariants**：`find /tmp -> 3 matches` 仍恰 1；populated 33；镜像 ≤ IMAGE_CAP。
+
+**Authorized Complexity**：walk 多分派；比较纯函数。无新命令 / 槽 / glob。
+
+**Forbidden Simplifications**：硬编码命中列表；改 `-name` 子串语义；mtime=0 当最新。
+
+**Verification Tier**：host cmd 比较 + encode。`'D'`：`find /tmp/rd -newer /tmp/t` 见 `find: /tmp/rd/f` + `find /tmp/rd -> 1 matches`。VERIFY 1/1。
+
+**Deferred**：`-name`+`-newer` 组合；glob；`-mtime` 墙钟天数。
+
+**Reject Conditions**：`find /tmp -> 3 matches` 漂移；VERIFY 漂移；新槽。
+
+**验证摘要（2026-08-18）**：host apps 41+8。find 9744B / shell 36256B。**VERIFY 1/1**。**`'D'` attempt-1**：`find: /tmp/rd/f` + `find /tmp/rd -> 1 matches`；`find /tmp -> 3 matches` 不回归。
 
 ### Task TERM-1：终端面取舍（ROADMAP 清单 ⑧；状态=评估落地——零新 syscall）
 
@@ -1015,6 +1037,7 @@ D 后并行：{F1, G, I}；F1 后 {F1b, F2}（F1b 可与 F2 并行）；J 依赖
 | CLOCK-1 STAT mtime 起步 | 实现完成（2026-08-18；host+交叉） | 清单 ⑦ 起步 + ② mtime 字段：STAT `[24..32]`=rdtime；tmpfs 填；lorefs 0。非 Unix 墙钟 |
 | CLOCK-1b ls -l mtime | 实现完成（2026-08-18） | `f\|d <size> <name> @<mtime>`。`'D'` tmpfs 非 0 |
 | CLOCK-2 lorefs 树 mtime | 实现完成（2026-08-18） | 树 reserved=1 + mtime；STAT 不 checkout；v0 兼容。`'D'` `d 0 bin @<nonzero>` |
+| FIND-1 find -newer | 实现完成（2026-08-18） | CLOCK-2 消费面。`'D'` `find /tmp/rd -> 1 matches` |
 | TERM-1 终端面取舍 | 评估落地（2026-08-18；零新 syscall） | 清单 ⑧：shell 内行编辑为唯一终端面；getchar 11 不变 |
 | M1 argv ABI | 完成（review 待架构师，2026-08-16） | D52 第三层 ABI 首段：argv 块协议（app 块 ARGV_OFF 0x1F000 = |argc u32 LE|绝对 VA 指针数组|NUL 分隔字符串区|，区 ≤1KiB、argc ≤16；pm 在 CMD_LAUNCH 前经共享块数据面写入——shell 块 SHELL_ARGV_OFF 0x1C000 → pm → app 块，禁止 IPC 消息流冒充）+ crates/apps（apps::cmd 模板库：VaMem 注入解析 argc/arg + pm 退出协议封装 + host 10 条单测；echo 命令 app：RAM disk 0x8A400000 装配 → j_prep 提交 store → launch 链真实）+ `run <app> <args...>` argv 透传（CMD_RUN 载荷 argv_len/argv_off；argc>16 或区超限 → InvalidArg 结构化）+ run.sh NORMAL 判定（argc=0 负向 + argv 证据行，计数恰 1）。VERIFY 逐字回归 + NORMAL echo 实测；验证摘要与实现补充事实见 Task M 系列 M1 行 |
 | M2 /bin + PATH | 完成（2026-08-16，review 待架构师） | apps crate 12 命令二进制 → NORMAL boot pm 经 vfs WRITE 填充 lorefs /bin 树（cache 槽尾 0x89810000 打包 + BIN_APPS 地址表互指）→ shell 非内建 PATH 查找 exec（vfs STAT → CMD_EXEC：vfs READ 物化镜像块 + W 块 + argv + GO）→ 前台等待 → 崩溃 F1b 死亡接管；判定等价迁移 + LOG_FLAT 碎片归一化；验证摘要与实现补充事实见 Task M 系列 M2 行 |

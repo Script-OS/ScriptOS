@@ -1,6 +1,7 @@
-//! apps/bin/find —— Task M6：`find <dir> -name <pat>` = /bin/find。
+//! apps/bin/find —— Task M6 + FIND-1：`find <dir> {-name <pat>|-newer <ref>}`。
 //!
-//! vfs LS 递归（深度上限 8），名字子串匹配（非 glob）。每命中一行
+//! vfs LS 递归（深度上限 8）。`-name` = 名字子串（非 glob）。
+//! `-newer` = STAT mtime 严格大于 ref（0 = 未知，不命中）。每命中一行
 //! `find: <path>`，摘要 `find <dir> -> N matches`。
 #![cfg_attr(target_arch = "riscv64", no_std)]
 #![cfg_attr(target_arch = "riscv64", no_main)]
@@ -15,8 +16,8 @@ global_asm!(include_str!("../../entry.S"));
 use apps::client;
 #[cfg(target_arch = "riscv64")]
 use apps::cmd::{
-    arg, argc, exit_protocol, name_matches, parse_ls_entry, resolve_path, FIND_MAX_DEPTH,
-    SHELL_PATH_MAX,
+    arg, argc, exit_protocol, mtime_is_newer, name_matches, parse_ls_entry, resolve_path,
+    FIND_MAX_DEPTH, SHELL_PATH_MAX,
 };
 #[cfg(target_arch = "riscv64")]
 use sos_services::console::{putdec, putstr};
@@ -29,7 +30,14 @@ use sos_services::vfs_protocol::CMD_LS;
 const LIST_CAP: usize = 1024;
 
 #[cfg(target_arch = "riscv64")]
-fn walk(dir: &str, pat: &[u8], depth: usize, hits: &mut usize) {
+#[derive(Clone, Copy)]
+enum Filter<'a> {
+    Name(&'a [u8]),
+    Newer(u64),
+}
+
+#[cfg(target_arch = "riscv64")]
+fn walk(dir: &str, filter: Filter, depth: usize, hits: &mut usize) {
     let (err, len, _) = client::vfs_io(CMD_LS, dir, 0);
     if err != 0 {
         if depth == 0 {
@@ -66,14 +74,21 @@ fn walk(dir: &str, pat: &[u8], depth: usize, hits: &mut usize) {
             Ok(s) if !s.is_empty() => s,
             _ => continue,
         };
-        if name_matches(name, pat) {
+        let keep = match filter {
+            Filter::Name(pat) => name_matches(name, pat),
+            Filter::Newer(refer) => {
+                let (st, _, _, mt) = client::vfs_stat(child_s);
+                st == 0 && mtime_is_newer(mt, refer)
+            }
+        };
+        if keep {
             putstr("find: ");
             putstr(child_s);
             putstr("\n");
             *hits += 1;
         }
         if is_dir && depth + 1 < FIND_MAX_DEPTH {
-            walk(child_s, pat, depth + 1, hits);
+            walk(child_s, filter, depth + 1, hits);
         }
     }
 }
@@ -86,32 +101,39 @@ pub extern "C" fn rust_main() -> ! {
     }
     client::wait_go();
     if argc() != 3 {
-        putstr("find: usage: find <dir> -name <pat>\n");
+        putstr("find: usage: find <dir> {-name <pat>|-newer <ref>}\n");
         exit_protocol();
     }
     let dir = match arg(0) {
         Some(p) if !p.is_empty() => p,
         _ => {
-            putstr("find: usage: find <dir> -name <pat>\n");
+            putstr("find: usage: find <dir> {-name <pat>|-newer <ref>}\n");
             exit_protocol();
         }
     };
-    match arg(1) {
-        Some("-name") => {}
-        _ => {
-            putstr("find: usage: find <dir> -name <pat>\n");
-            exit_protocol();
+    let pred = arg(1);
+    let val = arg(2);
+    let filter = match (pred, val) {
+        (Some("-name"), Some(p)) => Filter::Name(p.as_bytes()),
+        (Some("-newer"), Some(r)) => {
+            let (st, _, _, mt) = client::vfs_stat(r);
+            if st != 0 {
+                putstr("find ");
+                putstr(r);
+                putstr(" -> ");
+                putstr(client::vfs_err_name(st));
+                putstr(" (structured, not silent)\n");
+                exit_protocol();
+            }
+            Filter::Newer(mt)
         }
-    }
-    let pat = match arg(2) {
-        Some(p) => p.as_bytes(),
-        None => {
-            putstr("find: usage: find <dir> -name <pat>\n");
+        _ => {
+            putstr("find: usage: find <dir> {-name <pat>|-newer <ref>}\n");
             exit_protocol();
         }
     };
     let mut hits = 0usize;
-    walk(dir, pat, 0, &mut hits);
+    walk(dir, filter, 0, &mut hits);
     putstr("find ");
     putstr(dir);
     putstr(" -> ");

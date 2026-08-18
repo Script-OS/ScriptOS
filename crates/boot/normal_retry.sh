@@ -68,6 +68,8 @@ for attempt in 1 2 3 4 5 6 7 8 9 10; do
     printf 'mv /tmp/u /tmp/v\n'; sleep 2
     printf 'mkdir /tmp/rd\n'; sleep 2
     printf 'touch /tmp/rd/f\n'; sleep 2
+    # FIND-1：/tmp/rd/f 在 /tmp/t 之后 touch，mtime 严格更新。
+    printf 'find /tmp/rd -newer /tmp/t\n'; sleep 2
     printf 'rm -r /tmp/rd\n'; sleep 2
     # ---- ENV-1 / PIPE-1：唯一值，不扰动既有 echo hi 计数 ----
     printf 'export FOO=envok1\n'; sleep 2

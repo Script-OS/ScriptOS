@@ -933,6 +933,18 @@ if [ "$MODE" = "interactive" ] || [ "$MODE" = "interactive-debug" ]; then
         echo "完整日志: $LOG" >&2
         exit 1
     fi
+    if ! printf '%s' "$LOG_FLAT" | grep -qF "find: /tmp/rd/f"; then
+        echo "" >&2
+        echo "错误: 日志中未找到 'find: /tmp/rd/f'，Task FIND-1（-newer）验证未通过" >&2
+        echo "完整日志: $LOG" >&2
+        exit 1
+    fi
+    if ! printf '%s' "$LOG_FLAT" | grep -qF "find /tmp/rd -> 1 matches"; then
+        echo "" >&2
+        echo "错误: 日志中未找到 'find /tmp/rd -> 1 matches'，Task FIND-1（-newer）验证未通过" >&2
+        echo "完整日志: $LOG" >&2
+        exit 1
+    fi
     CP_OK=$(printf '%s' "$LOG_FLAT" | grep -cF "cp /tmp/t /tmp/u -> ok")
     if [ "$CP_OK" -ne 1 ]; then
         echo "" >&2

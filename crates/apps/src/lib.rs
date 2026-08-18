@@ -406,7 +406,7 @@ pub mod cmd {
     /// N2 banner（不 gate）。无 `service-shell:` 前缀、不推销 demo。
     pub const NORMAL_BANNER: &str = "ScriptOS v0.1-alpha - NORMAL mode (interactive; services quiet) - features: fs+snapshot / caps / blk / ws / net-on-demand; try 'help' / 'about' / 'feat'\n";
     /// help 文件命令组（含 wc + M6 文件命令）。
-    pub const HELP_FILE_LINE: &str = "  file commands:    ls [-l] [path] / cat <path> / mkdir <path> / rm [-r] <path> / write <path> <text> / wc [-c|-l] <path> / head|tail [-n N|-c N] <path> / grep <pat> <file> / sort <file> / uniq <file> / dd if=<src> of=<dst> / touch <path> / cmp <a> <b> / blake3sum <path> / find <dir> -name <pat> / cp <src> <dst> / mv <src> <dst> / snapshot <name> / rollback <branch>\n";
+    pub const HELP_FILE_LINE: &str = "  file commands:    ls [-l] [path] / cat <path> / mkdir <path> / rm [-r] <path> / write <path> <text> / wc [-c|-l] <path> / head|tail [-n N|-c N] <path> / grep <pat> <file> / sort <file> / uniq <file> / dd if=<src> of=<dst> / touch <path> / cmp <a> <b> / blake3sum <path> / find <dir> {-name <pat>|-newer <ref>} / cp <src> <dst> / mv <src> <dst> / snapshot <name> / rollback <branch>\n";
     /// help 系统命令组。
     pub const HELP_SYS_LINE: &str = "  system commands:  ps / caps [pid] / blktest / run <app> [args...] / ws <op> [id] / echo <text> / pwd / clear / sleep <secs> / test -f|-d|-z|-n <x> | <a> =|!= <b> / lore status|log|checkout / netstat\n";
     /// help 内建组。
@@ -766,8 +766,8 @@ pub mod cmd {
     }
 
     /// 构建 exec argv 字节区（NUL 分隔）写入 `out`。
-    /// M6：`pwd` 把 cwd 作为唯一 argv；cp/mv 解析两个路径；find 仅首参；
-    /// rm 把 `-r` 原样透传后再解析路径。
+    /// M6：`pwd` 把 cwd 作为唯一 argv；cp/mv 解析两个路径；find 首参 +
+    /// `-newer` 后一路径；rm 把 `-r` 原样透传后再解析路径。
     #[inline(never)]
     pub fn encode_exec_argv(cmd: &[u8], arg: &[u8], cwd: &[u8], out: &mut [u8]) -> Option<usize> {
         fn append(out: &mut [u8], cur: usize, tok: &[u8]) -> Option<usize> {
@@ -812,6 +812,7 @@ pub mod cmd {
             }
             let mut k = 0usize;
             let mut path_i = 0usize;
+            let mut find_newer = false;
             while k < arg.len() {
                 while k < arg.len() && arg[k] == b' ' {
                     k += 1;
@@ -828,7 +829,13 @@ pub mod cmd {
                     continue;
                 }
                 let is_opt = tok.first() == Some(&b'-') && tok.len() > 1;
-                let resolve = if is_opt {
+                let resolve = if cmd == b"find" && find_newer {
+                    find_newer = false;
+                    true
+                } else if is_opt {
+                    if cmd == b"find" && tok == b"-newer" {
+                        find_newer = true;
+                    }
                     false
                 } else if cmd == b"cp" || cmd == b"mv" {
                     true
@@ -928,6 +935,11 @@ pub mod cmd {
             return false;
         }
         name.windows(pat.len()).any(|w| w == pat)
+    }
+
+    /// FIND-1：mtime 严格大于才算 newer。任一侧 0（未知）= 否。
+    pub fn mtime_is_newer(child: u64, refer: u64) -> bool {
+        child > 0 && refer > 0 && child > refer
     }
 
     /// 小写十六进制（host 可测；blake3sum 打印用）。

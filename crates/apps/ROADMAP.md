@@ -25,7 +25,7 @@
 | **`sleep <secs>`** | A | **已落地（M6）**：syscall 10（rdtime）忙等 + yield；0 秒立即成功 | 单调时钟，无墙钟依赖 |
 | **`cmp <a> <b>`** | A | **已落地（M6）**：双 vfs READ 切片逐字节比较 | 文件 ≤ 15872 限制内 |
 | **`blake3sum <path>`** | A | **已落地（M6）**：apps 直接依赖 blake3 1.8.6 no_std | 内容寻址基因 |
-| **`find <dir> -name <pat>`** | A | **已落地（M6）**：vfs LS 递归、子串匹配、深度上限 8 | `-newer` 现可立项（CLOCK-2 后 lorefs/tmpfs 均有 mtime） |
+| **`find <dir> -name <pat>`** | A | **已落地（M6）**：vfs LS 递归、子串匹配、深度上限 8。**FIND-1 已落地**：`-newer <ref>` 严格大于 | 组合谓词 / glob |
 | **`rm -r <dir>`** | A | **已落地（M6）**：parse_opts `-r` + LS 递归 + RM 自底向上；tmpfs 空目录可删 | 无 `-r` 仍 EISDIR |
 | **小文件 `cp`/`mv`** | A | **已落地（M6）**：READ → WRITE（mv 再 RM src） | 大文件/流式 = 清单①③ |
 
