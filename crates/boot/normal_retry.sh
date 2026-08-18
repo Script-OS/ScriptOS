@@ -85,6 +85,10 @@ for attempt in 1 2 3 4 5 6 7 8 9 10; do
     printf 'test -f /tmp/note.txt\n'; sleep 2
     printf 'test -f /nosuchfile\n'; sleep 2
     printf 'test hello = hello\n'; sleep 2
+    printf 'lore status\n'; sleep 2
+    printf 'lore log main\n'; sleep 2
+    printf 'lore checkout main\n'; sleep 2
+    printf 'netstat\n'; sleep 2
     printf 'ls\n'; sleep 2
     printf 'rm note.txt\n'; sleep 2
     printf 'ps\n'; sleep 2

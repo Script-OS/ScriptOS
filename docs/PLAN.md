@@ -360,7 +360,7 @@ D 后并行：{F1, G, I}；F1 后 {F1b, F2}（F1b 可与 F2 并行）；J 依赖
 
 **验证摘要（2026-08-18）**：host parse 单测。QEMU `'D'` 同轮：`echo redir > /tmp/o` + `cat /tmp/o -> 27 bytes`；`echo piped | wc -l` → `/tmp/.pipe` 27B + `wc /tmp/.pipe -> 1 lines`。**VERIFY 1/1**。实现：`split_pipes`/`strip_redir`；GO bit0 捕获；pm 拷 W `STDOUT_OFF` → shell `PIPE_BUF_OFF`；`>`/`>>` = vfs WRITE/APPEND。无内核 pipe。
 
-### Task MEM：系统内存管理（摆脱写死配额；状态=MEM-7 完成；MEM-8 host 完成 QEMU 未收口；主线转 Task PT / D65）
+### Task MEM：系统内存管理（摆脱写死配额；状态=MEM-8 完成 2026-08-18）
 
 > 用户 2026-08-18：「转向丰富系统本身，比如系统内存管理，参考 microsoft/mimalloc，比如 workspace 的内存动态分配，逐步摆脱写死的依赖。」**不是**把 mimalloc 15k LOC 搬进 no_std。参考的是 size-class + 空闲链表，落到 ScriptOS 的两层：① caller arena 上的堆库（替换日后服务里的写死缓冲）；② workspace HPA 区域可增长（B2 静态 2MiB 配额的第一刀动态化 = E1/W3 配额调整的起步）。
 
@@ -520,7 +520,7 @@ D 后并行：{F1, G, I}；F1 后 {F1b, F2}（F1b 可与 F2 并行）；J 依赖
 
 **验证摘要（2026-08-18）**：host `cargo test -p mem` **11/11**（+`large_adjacent_free_coalesces`）。交叉 boot/hivebase/sos-services 零警零错。QEMU **`'D'` attempt-3**（前 2 次 = 既有 UART 吞 argv / B mkdir 注入漏，非分配器）；HS `region coalesce: 1 merge(s), largest free 28 MiB @ 0x8e200000` ×3 + create 仍 `0x8e200000`。**VERIFY 1/1**（先 0/1 FS_WRITE 授权行 rotate 切，既有病类；日志已有 coalesce + W1 复用）。size-class 链不动；大对象 / HPA 只并 `A.end==B.start`。
 
-### Task MEM-8：64KiB page heap（第一刀；状态=host 完成 2026-08-18，QEMU 未收口——PT 优先）
+### Task MEM-8：64KiB page heap（第一刀；状态=实现完成 2026-08-18）
 
 > MEM-7 Deferred 首项。class 链占满 arena 后，另一 class / 大对象无法复用那片地址。mimalloc 把 arena 切成 64KiB 页，页空则整页还给别的 class。不是 TLS/mmap，不是 vendor。
 
@@ -540,7 +540,7 @@ D 后并行：{F1, G, I}；F1 后 {F1b, F2}（F1b 可与 F2 并行）；J 依赖
 
 **Reject Conditions**：tmpfs ENOSPC 消失；store/vfs OOM；VERIFY 漂移且无法归因。
 
-**验证摘要（2026-08-18，host only）**：`cargo test -p mem` **13/13**（+空页换 class + split 低/高）。sos-services 交叉已编。QEMU 门禁未跑完（用户转向 D65 页表线）。代码保留，不宣称 QEMU 完成。
+**验证摘要（2026-08-18）**：host `cargo test -p mem` **13/13**。QEMU **VERIFY 1/1 EXIT=0**。**`'D'` attempt-1**：populated 30 + 全序列 + 零 `out of memory`/`heap exhausted`。store/vfs 1MiB 页堆扛住长会话。
 
 ### Task PT：页表与物理内存所有权（D65；状态=PT-5 实现完成 2026-08-18）
 
@@ -684,7 +684,25 @@ D 后并行：{F1, G, I}；F1 后 {F1b, F2}（F1b 可与 F2 并行）；J 依赖
   - **验证摘要（真实 QEMU + host，2026-08-17）**：host apps `--lib --tests` **26/26**（+parse_opts / count_lines / 15 项表）+ sos-services lib **12/12**。riscv apps+sos-services 零警零错。**VERIFY 1/1** EXIT=0（一次 FS_WRITE 授权行 rotate 切行，平静重试即过——既有病类）。**'D' 3/3 attempt-1**：populated 15 + `wc /tmp/note.txt -> 0 lines` / `-> 5 bytes` / `unknown option -x` / `wc /nosuchfile -> ENOENT` 各恰 1 + help 含 `wc [-c|-l] <path>` + 既有全序列不回归 + SRST 0。E1 槽头已在 B 收口 `populated: 15` 证明（tag 匹配、无 PANIC）。
   - **实现补充事实**：① 槽头 = run.sh `printf '%-4.4s'` + python3 LE u32 len + 镜像 + 槽内填零；pm `bin_fill` volatile 读头。② `BinApp` 删 `len`；`handle_exec`/`n_boot_shell` 以 vfs READ `rlen` 校验 IMAGE_CAP。③ wc 默认 `-l`（非 GNU）；相对路径未进 `is_path_cmd`（选项在路径前）——注入用绝对路径。④ `new-command.sh` 幂等生成骨架 + `[[bin]]`。
 - **Task M6：P0 命令第二批（状态=实现完成 2026-08-18；QEMU 'D' 1/1）**：用户选批全部 P0。24 `BIN_APPS`（+touch/pwd/clear/sleep/cmp/blake3sum/find/cp/mv；rm `-r`）。**E4 ① 同批**：槽 16→32KiB + `STORE_IO` 32KiB（`IMAGE_CAP=32248`）。host apps `--lib --tests` 32+6 + sos-services 17/17。**'D' attempt-1**：populated 24 + M6 证据行 + 既有全序列 + SRST 0。VERIFY 1/1（同日）。
-- **Task M7：B 类系统命令（状态=待用户选批立项）**：零依赖部分（lore 命令族/netstat-like/caps 扩展）可随 M6 批次；依赖 OS 侧协议扩展部分（providers 需 IPC-REG 列表、meminfo 需 MM 查询、quota 需 workspace 配额查询——W3 Deferred 既有）等待下方 OS 依赖清单对应项落地。
+- **Task M7：B 类系统命令（状态=实现完成 2026-08-18；用户选零依赖批）**
+
+**Implementation Goal**：零 OS 新协议。① `/bin/lore`：`status` = vfs CMD_MOUNTS → `lore status -> / = lorefs, /tmp = tmpfs`；`checkout <branch>` = vfs CMD_ROLLBACK；`log [branch]` = store CMD_BRANCH_TIP（默认 main）→ `lore log <b> -> tip seq N`。② `/bin/netstat`：net CMD_METRICS；服务不在 → `netstat -> not running`；在则打印 throughput。quota 已是 `/bin/ws quota`。caps 查询面已覆盖，本批不加新 caps 二进制。第 29/30 槽。providers/meminfo Deferred。
+
+**Allowed Change Surface**：apps lore/netstat + Cargo.toml + help；bin_protocol 表/测试；pm populated；run.sh 打包/判定；normal_retry 注入；PLAN/ROADMAP。不得动 syscall/内核/VERIFY J、caps 默认行。
+
+**Required Invariants**：populated 30；槽区 ≤ 0x89A00000；`caps 10 -> {…}` 逐字；VERIFY `-smp 1`。
+
+**Authorized Complexity**：两命令走既有 vfs/store/net 协议。无 list/stats 新命令。
+
+**Forbidden Simplifications**：硬编码 tip/吞吐；改 caps 默认证据行。
+
+**Verification Tier**：host 表 30。`'D'`：`lore status`、`lore checkout main`、`lore log main`、`netstat -> not running`。VERIFY 1/1。
+
+**Deferred**：providers、meminfo、lore log 全链 history 块、netstat 在 net 存活时的吞吐行（需 net 常驻）。
+
+**Reject Conditions**：VERIFY 漂移；caps 默认行变；槽越界。
+
+**验证摘要（2026-08-18）**：host apps 38+6、sos-services lib 20/20。**VERIFY 1/1**（MEM-8 同轮，28 命令面；本批判定在 `'D'`）。**`'D'` attempt-1**：`lore status -> / = lorefs, /tmp = tmpfs (2 mounts)`；`lore log main -> tip seq 64`；`lore checkout main -> ok`；`netstat -> not running`；populated 30。caps 默认行不动。
 - **Task M8：P1/P2 命令（状态=分批；M8-1..3 完成）**：head/tail + `ls -l` + grep/test 已齐。其余（dd/kill/date/printenv/sort/uniq/tr/cut/`[`）仍分批。
 - **Task M8-3：`grep` + `test`（ROADMAP P2 ④⑤；状态=实现完成 2026-08-18）**
 
@@ -849,7 +867,7 @@ D 后并行：{F1, G, I}；F1 后 {F1b, F2}（F1b 可与 F2 并行）；J 依赖
 | MEM-5 ws quota 查询 | 实现完成（2026-08-18） | syscall 12 op 8。`'D'` grow 后 `size 4 MiB`。VERIFY 1/1。不改 status 打包。 |
 | MEM-6 ws shrink | 实现完成（2026-08-18） | syscall 12 op 9。`'D'` grow 4 → shrink 2 → quota 2。VERIFY 1/1。W1 复用起点不回归。 |
 | MEM-7 相邻空闲合并 | 实现完成（2026-08-18） | heap 大对象 + HPA 记录 coalesce。host 11/11。`'D'` 28 MiB @ 0x8e200000。VERIFY 1/1（切行重试）。 |
-| MEM-8 64KiB page heap | host 完成（2026-08-18）；QEMU 未收口 | mem 13/13。用户转向 D65/PT，不宣称 QEMU 完成 |
+| MEM-8 64KiB page heap | 实现完成（2026-08-18） | mem 13/13。VERIFY 1/1 + `'D'` 1/1 零 OOM |
 | PT-1 发现硬件 RAM | 实现完成（2026-08-18，D65） | DTB `/memory` → 256 MiB via dtb。VERIFY 1/1。零改映射 |
 | PT-2 HPA 帧池 | 实现完成（2026-08-18，D65） | 128 total / 106 reserved / 22 free。VERIFY 1/1。零改映射 |
 | PT-3 动态 guest G 阶段 | 实现完成（2026-08-18，D65） | 散帧叶 GPA≠HPA + 帧池取还复原。VERIFY 1/1。id 0/1 恒等 |
@@ -866,7 +884,7 @@ D 后并行：{F1, G, I}；F1 后 {F1b, F2}（F1b 可与 F2 并行）；J 依赖
 | M4 coreutils 框架文档 | 完成（2026-08-17，D53；零代码） | coreutils 仓库规范与框架文档化：`crates/apps/COREUTILS.md`（规范权威——uutils 映射/分类法/编写规范/预算表/新增命令触点清单/测试矩阵）+ `crates/apps/ROADMAP.md`（路线图权威——命令 backlog P0/P1/P2 + B 类候选 + 框架演进项 E1-E5 各带 ceiling/trigger/upgrade + OS 侧 ABI 依赖清单十条，只标注不实现）。接口原则：coreutils crate 独立演进，OS 依赖由 OS 侧单独分析实现。详见 Task M 系列 M4 行 |
 | M5 coreutils 框架实现 | 实现完成（2026-08-17，D55；QEMU 门禁通过，待架构师 review） | E1 槽头（删全部 `*_BIN_LEN`/BIN_LENS；tag+len 头；错序 PANIC）+ E2 parse_opts + E3 new-command.sh + wc 第 15 命令（9728B）。host apps 27/27（含 D54 文案常量测试）+ sos-services lib 12/12；VERIFY 1/1（一次 FS_WRITE 切行 flake 重试即过）+ 'D' 3/3 attempt-1。验证摘要见 Task M 系列 M5 行 |
 | M6 P0 命令第二批 | 实现完成（2026-08-18；'D' 1/1） | 24 命令 + rm `-r` + E4 32KiB 槽。'D' attempt-1 全序列 + M6 证据；VERIFY 1/1 |
-| M7 B 类系统命令 | 待用户选批立项 | 零依赖部分（lore 命令族/netstat-like/caps 扩展）可随 M6；providers/meminfo/quota 待 OS 依赖清单对应项落地 |
+| M7 B 类系统命令 | 实现完成（2026-08-18） | lore + netstat。`'D'` tip seq / not running。providers/meminfo Deferred |
 | M8 P1/P2 命令 | M8-1..3 完成 | head/tail + `ls -l` + grep/test。下一批 = sort/uniq 或 dd |
 | Shell-app /bin/shell 用户态应用 | 实现完成 + 行编辑 + ENV-1/PIPE-1（2026-08-18） | v1 同前。行编辑同前。**ENV-1/PIPE-1**：内建 export/unset/printenv + `$VAR` + `|` `>` `>>` `<`。镜像 36736，E4 ①b 48KiB 槽。VERIFY 服务 shell 不动。 |
 | N1 服务级 NORMAL 静默 | 完成（review 通过 2026-08-16） | sos_services quiet()（读模式字节 VA 0x89000020、值非 'N' 恒 false）+ 全部服务（mm/store/pm/ipc-reg/blk/net/shell/assembler/vfs/hello）协议步骤日志 `if !quiet()` gate（错误/PANIC/死亡记录/拒绝诊断/用户可见输出保留）+ run.sh NORMAL run hello 三行断言。VERIFY 1/1 全过零漂移、NORMAL 3/3 连续全过（三判定 + 三行断言 + FS 全命令链 + SRST 0）、lore-store 12/12 + wasm 4/4 绿、五 crate 零警零错；验证摘要与实现补充事实见 Task N 系列行 |

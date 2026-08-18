@@ -223,10 +223,10 @@ fn launch_tag_maps_known_apps_and_rejects_unknown() {
 #[test]
 fn bin_table_tags_are_unique_and_slot_aligned() {
     use sos_services::bin_protocol::{
-        tag_from_name, BIN_APPS, BIN_CACHE_BASE, BIN_HEADER_LEN, BIN_SLOT, IMAGE_CAP, TAG_MV,
-        TAG_SHELL, TAG_WC,
+        tag_from_name, BIN_APPS, BIN_CACHE_BASE, BIN_HEADER_LEN, BIN_SLOT, IMAGE_CAP, TAG_LORE,
+        TAG_MV, TAG_NETSTAT, TAG_SHELL, TAG_WC,
     };
-    assert_eq!(BIN_APPS.len(), 28);
+    assert_eq!(BIN_APPS.len(), 30);
     assert_eq!(BIN_APPS[13].name, "shell");
     assert_eq!(BIN_APPS[13].tag, TAG_SHELL);
     assert_eq!(BIN_APPS[14].name, "wc");
@@ -238,11 +238,15 @@ fn bin_table_tags_are_unique_and_slot_aligned() {
     assert_eq!(BIN_APPS[25].name, "tail");
     assert_eq!(BIN_APPS[26].name, "grep");
     assert_eq!(BIN_APPS[27].name, "test");
+    assert_eq!(BIN_APPS[28].name, "lore");
+    assert_eq!(BIN_APPS[28].tag, TAG_LORE);
+    assert_eq!(BIN_APPS[29].name, "netstat");
+    assert_eq!(BIN_APPS[29].tag, TAG_NETSTAT);
     assert_eq!(BIN_HEADER_LEN, 8);
     assert_eq!(BIN_SLOT, 0xC000);
     assert_eq!(IMAGE_CAP, sos_services::vfs_protocol::FS_CONTENT_MAX - BIN_HEADER_LEN);
     assert!(BIN_HEADER_LEN + IMAGE_CAP < BIN_SLOT);
-    let mut seen = [0u32; 28];
+    let mut seen = [0u32; 30];
     for (i, a) in BIN_APPS.iter().enumerate() {
         assert_eq!(a.va, BIN_CACHE_BASE + i * BIN_SLOT);
         assert_eq!(a.tag, tag_from_name(a.name));

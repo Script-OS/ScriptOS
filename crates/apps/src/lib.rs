@@ -407,7 +407,7 @@ pub mod cmd {
     /// help 文件命令组（含 wc + M6 文件命令）。
     pub const HELP_FILE_LINE: &str = "  file commands:    ls [-l] [path] / cat <path> / mkdir <path> / rm [-r] <path> / write <path> <text> / wc [-c|-l] <path> / head|tail [-n N|-c N] <path> / grep <pat> <file> / touch <path> / cmp <a> <b> / blake3sum <path> / find <dir> -name <pat> / cp <src> <dst> / mv <src> <dst> / snapshot <name> / rollback <branch>\n";
     /// help 系统命令组。
-    pub const HELP_SYS_LINE: &str = "  system commands:  ps / caps [pid] / blktest / run <app> [args...] / ws <op> [id] / echo <text> / pwd / clear / sleep <secs> / test -f|-d|-z|-n <x> | <a> =|!= <b>\n";
+    pub const HELP_SYS_LINE: &str = "  system commands:  ps / caps [pid] / blktest / run <app> [args...] / ws <op> [id] / echo <text> / pwd / clear / sleep <secs> / test -f|-d|-z|-n <x> | <a> =|!= <b> / lore status|log|checkout / netstat\n";
     /// help 内建组。
     pub const HELP_BUILTIN_LINE: &str = "  builtins:         cd <path> / exit / help / export / unset / printenv\n";
     /// help 特性组（无 demo）。
@@ -419,7 +419,7 @@ pub mod cmd {
     /// feat 各行（含 wc；尾句不指向 demo）。
     pub const FEAT_LINES: &[&str] = &[
         "ScriptOS features:\n",
-        "  fs:      ls/cat/mkdir/rm/write/wc/head/tail/touch/cmp/blake3sum/find/cp/mv + snapshot/rollback (lorefs CoW snapshots at /, tmpfs at /tmp)\n",
+        "  fs:      ls/cat/mkdir/rm/write/wc/head/tail/touch/cmp/blake3sum/find/cp/mv + snapshot/rollback + lore (lorefs CoW snapshots at /, tmpfs at /tmp)\n",
         "  caps:    caps [pid] - per-process cap snapshots + timeboxed grants + vfs interception (CapDenied)\n",
         "  crash:   run crash - F1b death records, system survives (isolation)\n",
         "  blk:     blktest - RAM disk 65536 x 512B shared-block data plane\n",

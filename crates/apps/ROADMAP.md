@@ -54,10 +54,10 @@
 | 命令 | 依赖 | 说明 |
 |---|---|---|
 | `quota [ws <id>]` | OS 侧：workspace 配额查询/调整（**MEM-5/6 已落地** `/bin/ws quota` op 8 + `shrink` op 9；MEM-1 grow = op 7）。非相邻 / id 0/1 sudo 仍后置。 | workspace 级配额查询/调整 |
-| `lore log/status/checkout <branch>` 命令族 | 无（store 协议已有 history/branch/checkout） | 内容版本操作的用户面，很 ScriptOS |
+| `lore log/status/checkout <branch>` 命令族 | **M7 已落地**：status=vfs mounts；checkout=vfs rollback；log=store branch-tip | 全链 history 块仍后置 |
 | `providers` | OS 侧：IPC-REG 列表查询协议（现状仅 register/lookup，无 list） | 统一键空间可见性 |
 | `meminfo` | OS 侧：MM 服务查询协议（现状 alloc/free/map/reclaim，无 stats） | 区块池状态 |
-| `netstat`-like | 无（service-net CMD_METRICS 已有） | 渠道指标展示 |
+| `netstat`-like | **M7 已落地**：CMD_METRICS；net 未常驻 → `not running` | 渠道指标展示 |
 | `caps` 扩展（授权列表） | 无（pm cap_query 已有） | 现状 caps 已覆盖查询面 |
 
 ## 2.1 Shell app 特性（Task Shell-app/D54 引用；2026-08-17 用户确认进 roadmap，后续参考 ironclad-shell 实现）
