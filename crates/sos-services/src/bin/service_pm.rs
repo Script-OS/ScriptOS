@@ -1382,7 +1382,7 @@ fn bin_fill() {
         putstr("[sos-services] service-pm: PANIC: /bin fill client block free failed, spin\n");
         loop {}
     }
-    putstr("[sos-services] service-pm: FS /bin populated: 30 commands (echo/ls/cat/mkdir/rm/write/ps/snapshot/rollback/caps/blktest/run/ws/shell,wc,touch,pwd,clear,sleep,cmp,blake3sum,find,cp,mv,head,tail,grep,test,lore,netstat) via vfs WRITE -> lorefs CoW tree (D52/W1/D54/D55/M6/M7/M8, images from cache slot tail 0x89810000)\n");
+    putstr("[sos-services] service-pm: FS /bin populated: 32 commands (echo/ls/cat/mkdir/rm/write/ps/snapshot/rollback/caps/blktest/run/ws/shell,wc,touch,pwd,clear,sleep,cmp,blake3sum,find,cp,mv,head,tail,grep,test,lore,netstat,sort,uniq) via vfs WRITE -> lorefs CoW tree (D52/W1/D54/D55/M6/M7/M8, images from cache slot tail 0x89810000)\n");
 }
 
 // ---------------------------------------------------------------------------

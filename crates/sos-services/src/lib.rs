@@ -765,6 +765,10 @@ pub mod bin_protocol {
     pub const TAG_LORE: u32 = 0x6572_6F6C; // "lore"
     /// **Task M7**：netstat（第 30 槽；"nets"）。
     pub const TAG_NETSTAT: u32 = 0x7374_656E; // "nets"
+    /// **Task M8-4**：sort（第 31 槽；"sort"）。
+    pub const TAG_SORT: u32 = 0x7472_6F73; // "sort"
+    /// **Task M8-4**：uniq（第 32 槽；"uniq"）。
+    pub const TAG_UNIQ: u32 = 0x7169_6E75; // "uniq"
 
     /// 名前 4 字节 tag（不足右侧空格补齐；与 TAG_* / run.sh 派生同规则）。
     pub fn tag_from_name(name: &str) -> u32 {
@@ -783,8 +787,8 @@ pub mod bin_protocol {
         pub va: usize,
     }
 
-    /// 30 命令地址表（顺序与 run.sh 打包 `name:path` 列表互指；
-    /// 30×48KiB = 0x168000；BIN_CACHE_BASE + 0x168000 = 0x89978000 < 0x89A00000）。
+    /// 32 命令地址表（顺序与 run.sh 打包 `name:path` 列表互指；
+    /// 32×48KiB = 0x180000；BIN_CACHE_BASE + 0x180000 = 0x89990000 < 0x89A00000）。
     pub const BIN_APPS: &[BinApp] = &[
         BinApp { tag: TAG_ECHO, name: "echo", va: BIN_CACHE_BASE + 0 * BIN_SLOT },
         BinApp { tag: TAG_LS, name: "ls", va: BIN_CACHE_BASE + 1 * BIN_SLOT },
@@ -816,6 +820,8 @@ pub mod bin_protocol {
         BinApp { tag: TAG_TEST, name: "test", va: BIN_CACHE_BASE + 27 * BIN_SLOT },
         BinApp { tag: TAG_LORE, name: "lore", va: BIN_CACHE_BASE + 28 * BIN_SLOT },
         BinApp { tag: TAG_NETSTAT, name: "netstat", va: BIN_CACHE_BASE + 29 * BIN_SLOT },
+        BinApp { tag: TAG_SORT, name: "sort", va: BIN_CACHE_BASE + 30 * BIN_SLOT },
+        BinApp { tag: TAG_UNIQ, name: "uniq", va: BIN_CACHE_BASE + 31 * BIN_SLOT },
     ];
 }
 
@@ -1631,13 +1637,13 @@ pub mod bump {
 mod bin_table_tests {
     use super::bin_protocol::{
         tag_from_name, BIN_APPS, BIN_CACHE_BASE, BIN_HEADER_LEN, BIN_REGION_BUDGET, BIN_SLOT,
-        IMAGE_CAP, TAG_LORE, TAG_MV, TAG_NETSTAT, TAG_WC,
+        IMAGE_CAP, TAG_LORE, TAG_MV, TAG_NETSTAT, TAG_SORT, TAG_UNIQ, TAG_WC,
     };
     use super::vfs_protocol::FS_CONTENT_MAX;
 
     #[test]
     fn bin_table_has_24_unique_entries() {
-        assert_eq!(BIN_APPS.len(), 30);
+        assert_eq!(BIN_APPS.len(), 32);
         assert_eq!(BIN_APPS[14].name, "wc");
         assert_eq!(BIN_APPS[14].tag, TAG_WC);
         assert_eq!(BIN_APPS[23].name, "mv");
@@ -1650,6 +1656,10 @@ mod bin_table_tests {
         assert_eq!(BIN_APPS[28].tag, TAG_LORE);
         assert_eq!(BIN_APPS[29].name, "netstat");
         assert_eq!(BIN_APPS[29].tag, TAG_NETSTAT);
+        assert_eq!(BIN_APPS[30].name, "sort");
+        assert_eq!(BIN_APPS[30].tag, TAG_SORT);
+        assert_eq!(BIN_APPS[31].name, "uniq");
+        assert_eq!(BIN_APPS[31].tag, TAG_UNIQ);
         for (i, a) in BIN_APPS.iter().enumerate() {
             assert_eq!(a.tag, tag_from_name(a.name), "{}: tag ≠ tag_from_name", a.name);
             for (j, b) in BIN_APPS.iter().enumerate() {

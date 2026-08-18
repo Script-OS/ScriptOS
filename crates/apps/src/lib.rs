@@ -396,6 +396,7 @@ pub mod cmd {
         matches!(
             cmd,
             b"ls" | b"cat" | b"mkdir" | b"rm" | b"write" | b"touch" | b"cp" | b"mv" | b"find"
+                | b"sort" | b"uniq"
         )
     }
 
@@ -405,7 +406,7 @@ pub mod cmd {
     /// N2 banner（不 gate）。无 `service-shell:` 前缀、不推销 demo。
     pub const NORMAL_BANNER: &str = "ScriptOS v0.1-alpha - NORMAL mode (interactive; services quiet) - features: fs+snapshot / caps / blk / ws / net-on-demand; try 'help' / 'about' / 'feat'\n";
     /// help 文件命令组（含 wc + M6 文件命令）。
-    pub const HELP_FILE_LINE: &str = "  file commands:    ls [-l] [path] / cat <path> / mkdir <path> / rm [-r] <path> / write <path> <text> / wc [-c|-l] <path> / head|tail [-n N|-c N] <path> / grep <pat> <file> / touch <path> / cmp <a> <b> / blake3sum <path> / find <dir> -name <pat> / cp <src> <dst> / mv <src> <dst> / snapshot <name> / rollback <branch>\n";
+    pub const HELP_FILE_LINE: &str = "  file commands:    ls [-l] [path] / cat <path> / mkdir <path> / rm [-r] <path> / write <path> <text> / wc [-c|-l] <path> / head|tail [-n N|-c N] <path> / grep <pat> <file> / sort <file> / uniq <file> / touch <path> / cmp <a> <b> / blake3sum <path> / find <dir> -name <pat> / cp <src> <dst> / mv <src> <dst> / snapshot <name> / rollback <branch>\n";
     /// help 系统命令组。
     pub const HELP_SYS_LINE: &str = "  system commands:  ps / caps [pid] / blktest / run <app> [args...] / ws <op> [id] / echo <text> / pwd / clear / sleep <secs> / test -f|-d|-z|-n <x> | <a> =|!= <b> / lore status|log|checkout / netstat\n";
     /// help 内建组。
@@ -603,6 +604,69 @@ pub mod cmd {
             n += 1;
         }
         n
+    }
+
+    /// 行区间（不含 `'\n'`）。返回写入 `out` 的条数。
+    pub fn line_spans(data: &[u8], out: &mut [(usize, usize)]) -> usize {
+        if data.is_empty() || out.is_empty() {
+            return 0;
+        }
+        let mut n = 0usize;
+        let mut s = 0usize;
+        for (i, &b) in data.iter().enumerate() {
+            if b == b'\n' {
+                if n < out.len() {
+                    out[n] = (s, i);
+                    n += 1;
+                }
+                s = i + 1;
+            }
+        }
+        if s < data.len() && n < out.len() {
+            out[n] = (s, data.len());
+            n += 1;
+        }
+        n
+    }
+
+    /// 把 `0..n` 写成按行字节序排列的下标（插入排序；host 可测）。
+    pub fn sort_span_order(data: &[u8], spans: &[(usize, usize)], order: &mut [usize]) {
+        let n = spans.len().min(order.len());
+        for i in 0..n {
+            order[i] = i;
+        }
+        for i in 1..n {
+            let mut j = i;
+            while j > 0 {
+                let a = spans[order[j - 1]];
+                let b = spans[order[j]];
+                if data[a.0..a.1] <= data[b.0..b.1] {
+                    break;
+                }
+                order.swap(j - 1, j);
+                j -= 1;
+            }
+        }
+    }
+
+    /// 相邻相同行使后者丢掉。`keep[i]=true` 表示保留 `spans[i]`。返回保留数。
+    pub fn uniq_adjacent(data: &[u8], spans: &[(usize, usize)], keep: &mut [bool]) -> usize {
+        let n = spans.len().min(keep.len());
+        let mut out = 0usize;
+        for i in 0..n {
+            let stay = if i == 0 {
+                true
+            } else {
+                let p = spans[i - 1];
+                let c = spans[i];
+                data[p.0..p.1] != data[c.0..c.1]
+            };
+            keep[i] = stay;
+            if stay {
+                out += 1;
+            }
+        }
+        out
     }
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]

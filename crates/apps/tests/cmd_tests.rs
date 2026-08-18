@@ -224,9 +224,9 @@ fn launch_tag_maps_known_apps_and_rejects_unknown() {
 fn bin_table_tags_are_unique_and_slot_aligned() {
     use sos_services::bin_protocol::{
         tag_from_name, BIN_APPS, BIN_CACHE_BASE, BIN_HEADER_LEN, BIN_SLOT, IMAGE_CAP, TAG_LORE,
-        TAG_MV, TAG_NETSTAT, TAG_SHELL, TAG_WC,
+        TAG_MV, TAG_NETSTAT, TAG_SHELL, TAG_SORT, TAG_UNIQ, TAG_WC,
     };
-    assert_eq!(BIN_APPS.len(), 30);
+    assert_eq!(BIN_APPS.len(), 32);
     assert_eq!(BIN_APPS[13].name, "shell");
     assert_eq!(BIN_APPS[13].tag, TAG_SHELL);
     assert_eq!(BIN_APPS[14].name, "wc");
@@ -242,11 +242,15 @@ fn bin_table_tags_are_unique_and_slot_aligned() {
     assert_eq!(BIN_APPS[28].tag, TAG_LORE);
     assert_eq!(BIN_APPS[29].name, "netstat");
     assert_eq!(BIN_APPS[29].tag, TAG_NETSTAT);
+    assert_eq!(BIN_APPS[30].name, "sort");
+    assert_eq!(BIN_APPS[30].tag, TAG_SORT);
+    assert_eq!(BIN_APPS[31].name, "uniq");
+    assert_eq!(BIN_APPS[31].tag, TAG_UNIQ);
     assert_eq!(BIN_HEADER_LEN, 8);
     assert_eq!(BIN_SLOT, 0xC000);
     assert_eq!(IMAGE_CAP, sos_services::vfs_protocol::FS_CONTENT_MAX - BIN_HEADER_LEN);
     assert!(BIN_HEADER_LEN + IMAGE_CAP < BIN_SLOT);
-    let mut seen = [0u32; 30];
+    let mut seen = [0u32; 32];
     for (i, a) in BIN_APPS.iter().enumerate() {
         assert_eq!(a.va, BIN_CACHE_BASE + i * BIN_SLOT);
         assert_eq!(a.tag, tag_from_name(a.name));
@@ -462,6 +466,8 @@ fn is_path_cmd_matches_file_ops() {
     assert!(is_path_cmd(b"cp"));
     assert!(is_path_cmd(b"mv"));
     assert!(is_path_cmd(b"find"));
+    assert!(is_path_cmd(b"sort"));
+    assert!(is_path_cmd(b"uniq"));
     assert!(!is_path_cmd(b"echo"));
     assert!(!is_path_cmd(b"ps"));
     assert!(!is_path_cmd(b"ws"));
@@ -601,6 +607,25 @@ fn first_and_last_n_lines_slices() {
     assert_eq!(last_n_lines(b"hello", 3), b"hello");
 }
 
+#[test]
+fn sort_and_uniq_line_helpers() {
+    use apps::cmd::{line_spans, sort_span_order, uniq_adjacent};
+    let data = b"b\na\nb\n";
+    let mut spans = [(0, 0); 8];
+    let n = line_spans(data, &mut spans);
+    assert_eq!(n, 3);
+    assert_eq!(&data[spans[0].0..spans[0].1], b"b");
+    let mut order = [0usize; 8];
+    sort_span_order(data, &spans[..n], &mut order);
+    assert_eq!(&data[spans[order[0]].0..spans[order[0]].1], b"a");
+    assert_eq!(&data[spans[order[1]].0..spans[order[1]].1], b"b");
+    let adj = b"a\na\nb\n";
+    let n = line_spans(adj, &mut spans);
+    let mut keep = [false; 8];
+    assert_eq!(uniq_adjacent(adj, &spans[..n], &mut keep), 2);
+    assert!(keep[0] && !keep[1] && keep[2]);
+}
+
 /// NORMAL 默认 shell 用户可见文案（apps-shell 实际 putstr 的同一常量）。
 #[test]
 fn normal_shell_copy_matches_current_surface() {
@@ -616,6 +641,8 @@ fn normal_shell_copy_matches_current_surface() {
     assert!(HELP_FILE_LINE.contains("wc [-c|-l] <path>"));
     assert!(HELP_FILE_LINE.contains("head|tail [-n N|-c N] <path>"));
     assert!(HELP_FILE_LINE.contains("grep <pat> <file>"));
+    assert!(HELP_FILE_LINE.contains("sort <file>"));
+    assert!(HELP_FILE_LINE.contains("uniq <file>"));
     assert!(HELP_SYS_LINE.contains("test -f|-d"));
     assert!(HELP_FILE_LINE.contains("touch <path>"));
     assert!(HELP_FILE_LINE.contains("rm [-r] <path>"));

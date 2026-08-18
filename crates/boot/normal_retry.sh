@@ -89,6 +89,13 @@ for attempt in 1 2 3 4 5 6 7 8 9 10; do
     printf 'lore log main\n'; sleep 2
     printf 'lore checkout main\n'; sleep 2
     printf 'netstat\n'; sleep 2
+    # ---- M8-4：sort / uniq（note.txt = hello 1 行；管道交接 /tmp/.pipe；
+    # 两行相同再 uniq）----
+    printf 'sort /tmp/note.txt\n'; sleep 2
+    printf 'echo piped | sort\n'; sleep 3
+    printf 'echo hello > /tmp/dup.txt\n'; sleep 2
+    printf 'echo hello >> /tmp/dup.txt\n'; sleep 2
+    printf 'uniq /tmp/dup.txt\n'; sleep 2
     printf 'ls\n'; sleep 2
     printf 'rm note.txt\n'; sleep 2
     printf 'ps\n'; sleep 2

@@ -703,7 +703,27 @@ D 后并行：{F1, G, I}；F1 后 {F1b, F2}（F1b 可与 F2 并行）；J 依赖
 **Reject Conditions**：VERIFY 漂移；caps 默认行变；槽越界。
 
 **验证摘要（2026-08-18）**：host apps 38+6、sos-services lib 20/20。**VERIFY 1/1**（MEM-8 同轮，28 命令面；本批判定在 `'D'`）。**`'D'` attempt-1**：`lore status -> / = lorefs, /tmp = tmpfs (2 mounts)`；`lore log main -> tip seq 64`；`lore checkout main -> ok`；`netstat -> not running`；populated 30。caps 默认行不动。
-- **Task M8：P1/P2 命令（状态=分批；M8-1..3 完成）**：head/tail + `ls -l` + grep/test 已齐。其余（dd/kill/date/printenv/sort/uniq/tr/cut/`[`）仍分批。
+- **Task M8：P1/P2 命令（状态=分批；M8-1..4 完成）**：head/tail + `ls -l` + grep/test + sort/uniq 已齐。下一批 = dd。其余（kill/date/printenv/tr/cut/`[`）仍分批。
+
+### Task M8-4：`sort` + `uniq`（ROADMAP P2 ④⑤ 内存内起步；状态=实现完成 2026-08-18）
+
+**Implementation Goal**：`sort <file>` 按行字典序（字节序）排序后打印，证据 `sort <file> -> N lines`。`uniq <file>` 去掉**相邻**重复行，证据 `uniq <file> -> N lines`。管道文件作参数。ENOENT/缺参 status 1。第 31/32 槽。零新 syscall。`printenv` 仍 shell 内建。
+
+**Allowed Change Surface**：apps::cmd 行序/去重 + 单测；src/bin/{sort,uniq}.rs；Cargo.toml；bin_protocol；populated；help；is_path_cmd；run.sh/normal_retry；PLAN/ROADMAP。不得动 syscall/内核/VERIFY J、printenv 内建。
+
+**Required Invariants**：populated 32；槽区 ≤ 0x89A00000；grep/test 锚点不动。
+
+**Authorized Complexity**：≤256 行插入排序；uniq 只比邻行。无 `-u`/`-n`/`-f`。
+
+**Forbidden Simplifications**：硬编码输出；改 printenv 分流。
+
+**Verification Tier**：host 行序/去重单测。`'D'`：`sort /tmp/note.txt -> 1 lines`；`echo piped | sort`；写两行相同再 `uniq`。VERIFY 1/1。
+
+**Deferred**：`sort -n`/`-r`；`uniq -c`；tr/cut；`/bin/printenv`；dd/kill/date。
+
+**Reject Conditions**：VERIFY 漂移；槽越界。
+
+**验证摘要（2026-08-18）**：host apps 39+6、sos-services lib 20/20。**VERIFY 1/1 EXIT=0**（populated 32 在 B 收口可见）。**`'D'` attempt-1**：`sort /tmp/note.txt -> 1 lines`；`echo piped | sort` → `sort /tmp/.pipe -> 1 lines`；`echo hello > /tmp/dup.txt` + `>>` 再 `uniq /tmp/dup.txt -> 1 lines`（54B/两行相邻去重）；populated 32。32×48KiB 终点 0x89990000 < 0x89A00000。
 - **Task M8-3：`grep` + `test`（ROADMAP P2 ④⑤；状态=实现完成 2026-08-18）**
 
 **Implementation Goal**：`grep <pat> <file>` 子串匹配（`name_matches`），打印命中行 + `grep <pat> <file> -> N matches`，N=0 则 status 1。管道 = 上一段 `/tmp/.pipe` 作文件。`test -f|-d <path>` / `test -z|-n <s>` / `test <a> =|!= <b>`，证据 `test … -> 0|1` + `exit_protocol_status`。第 27/28 槽。`[` Deferred。
@@ -885,7 +905,7 @@ D 后并行：{F1, G, I}；F1 后 {F1b, F2}（F1b 可与 F2 并行）；J 依赖
 | M5 coreutils 框架实现 | 实现完成（2026-08-17，D55；QEMU 门禁通过，待架构师 review） | E1 槽头（删全部 `*_BIN_LEN`/BIN_LENS；tag+len 头；错序 PANIC）+ E2 parse_opts + E3 new-command.sh + wc 第 15 命令（9728B）。host apps 27/27（含 D54 文案常量测试）+ sos-services lib 12/12；VERIFY 1/1（一次 FS_WRITE 切行 flake 重试即过）+ 'D' 3/3 attempt-1。验证摘要见 Task M 系列 M5 行 |
 | M6 P0 命令第二批 | 实现完成（2026-08-18；'D' 1/1） | 24 命令 + rm `-r` + E4 32KiB 槽。'D' attempt-1 全序列 + M6 证据；VERIFY 1/1 |
 | M7 B 类系统命令 | 实现完成（2026-08-18） | lore + netstat。`'D'` tip seq / not running。providers/meminfo Deferred |
-| M8 P1/P2 命令 | M8-1..3 完成 | head/tail + `ls -l` + grep/test。下一批 = sort/uniq 或 dd |
+| M8 P1/P2 命令 | M8-1..4 完成 | head/tail + `ls -l` + grep/test + sort/uniq。下一批 = dd |
 | Shell-app /bin/shell 用户态应用 | 实现完成 + 行编辑 + ENV-1/PIPE-1（2026-08-18） | v1 同前。行编辑同前。**ENV-1/PIPE-1**：内建 export/unset/printenv + `$VAR` + `|` `>` `>>` `<`。镜像 36736，E4 ①b 48KiB 槽。VERIFY 服务 shell 不动。 |
 | N1 服务级 NORMAL 静默 | 完成（review 通过 2026-08-16） | sos_services quiet()（读模式字节 VA 0x89000020、值非 'N' 恒 false）+ 全部服务（mm/store/pm/ipc-reg/blk/net/shell/assembler/vfs/hello）协议步骤日志 `if !quiet()` gate（错误/PANIC/死亡记录/拒绝诊断/用户可见输出保留）+ run.sh NORMAL run hello 三行断言。VERIFY 1/1 全过零漂移、NORMAL 3/3 连续全过（三判定 + 三行断言 + FS 全命令链 + SRST 0）、lore-store 12/12 + wasm 4/4 绿、五 crate 零警零错；验证摘要与实现补充事实见 Task N 系列行 |
 | 三模式 debug 分级 | 完成（架构师 review 通过 2026-08-17） | 模式字节 0x89000020 三元化：'V' = VERIFY（逐字不回归）/ 'D' = 应用级 debug（= 现 NORMAL 全行为，承载现 NORMAL 全判定集——run.sh interactive-debug）/ 'N' = 纯净 NORMAL（零 debug 干扰——内核只留 boot/SRST/PANIC/fatal/死亡记录投递行、服务只留用户可见面；run.sh interactive 新判定集 = 提示符 + banner + 零噪音扩展断言 + 退出码 0）。实现：内核 mmu.rs 三态读点 + mode_clean()、process_exit 成功行/death watcher-none 行/IPC InvalidPid 行 clean gate（proc.rs/trap.rs/ipc.rs）、sos_services clean() 助手（quiet() = != 'V' 语义扩展）、N1 例外证据行 + pm exec 行 + shell cd 委托行 clean gate（pm/vfs/shell/store）、hivebase mode_normal() = != 'V'（B 装配/轮转首入门控对 'D'/'N' 同款）、p1.S/p2.S 'D' 静默、run.sh 三分支 + B-clone 'D'（interactive 纯净下 'N'）。门禁：VERIFY 1 次全判定回归 + interactive-debug ≥3 次现 NORMAL 全判定集 + interactive ≥3 次新判定集 + 用户实测序列（help/ls/cd tmp/ls/cat/demo snapshot/exit）日志仅用户可见行。**架构师 review（2026-08-17）**：独立复验 'N' 纯净 1/1（32 行日志、零噪音断言通过）+ 'D' 1/1 attempt-1 直过；4 处越面披露（hivebase 一行比较 / p1.S-p2.S 'D' 分支 / service_store.rs 分支行 gate / B-clone 在纯净下 'N'）全部追认——每项均为规格内部矛盾的合理消解且有行为证据 |
