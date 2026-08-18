@@ -365,7 +365,8 @@ LORE_IMG="../../target/riscv64gc-unknown-none-elf/release/lore"
 NETSTAT_IMG="../../target/riscv64gc-unknown-none-elf/release/netstat"
 SORT_IMG="../../target/riscv64gc-unknown-none-elf/release/sort"
 UNIQ_IMG="../../target/riscv64gc-unknown-none-elf/release/uniq"
-for img in "$KERNEL_IMG" "$PM_IMG" "$P3_IMG" "$MM_IMG" "$IP_IMG" "$ST_IMG" "$CS_IMG" "$ASM_IMG" "$EXEC_IMG" "$SHELL_IMG" "$HELLO_IMG" "$BLK_IMG" "$NET_IMG" "$APP_IMG" "$VFS_IMG" "$ECHO_IMG" "$LS_IMG" "$CAT_IMG" "$MKDIR_IMG" "$RM_IMG" "$WRITE_IMG" "$PS_IMG" "$SNAP_IMG" "$ROLL_IMG" "$CAPS_IMG" "$BLKT_IMG" "$RUN_IMG" "$WS_IMG" "$SHELL_APP_IMG" "$WC_IMG" "$TOUCH_IMG" "$PWD_IMG" "$CLEAR_IMG" "$SLEEP_IMG" "$CMP_IMG" "$BLAKE3SUM_IMG" "$FIND_IMG" "$CP_IMG" "$MV_IMG" "$HEAD_IMG" "$TAIL_IMG" "$GREP_IMG" "$TEST_IMG" "$LORE_IMG" "$NETSTAT_IMG" "$SORT_IMG" "$UNIQ_IMG"; do
+DD_IMG="../../target/riscv64gc-unknown-none-elf/release/dd"
+for img in "$KERNEL_IMG" "$PM_IMG" "$P3_IMG" "$MM_IMG" "$IP_IMG" "$ST_IMG" "$CS_IMG" "$ASM_IMG" "$EXEC_IMG" "$SHELL_IMG" "$HELLO_IMG" "$BLK_IMG" "$NET_IMG" "$APP_IMG" "$VFS_IMG" "$ECHO_IMG" "$LS_IMG" "$CAT_IMG" "$MKDIR_IMG" "$RM_IMG" "$WRITE_IMG" "$PS_IMG" "$SNAP_IMG" "$ROLL_IMG" "$CAPS_IMG" "$BLKT_IMG" "$RUN_IMG" "$WS_IMG" "$SHELL_APP_IMG" "$WC_IMG" "$TOUCH_IMG" "$PWD_IMG" "$CLEAR_IMG" "$SLEEP_IMG" "$CMP_IMG" "$BLAKE3SUM_IMG" "$FIND_IMG" "$CP_IMG" "$MV_IMG" "$HEAD_IMG" "$TAIL_IMG" "$GREP_IMG" "$TEST_IMG" "$LORE_IMG" "$NETSTAT_IMG" "$SORT_IMG" "$UNIQ_IMG" "$DD_IMG"; do
     if [ ! -f "$img" ]; then
         echo "错误: 未找到镜像 $img" >&2
         echo "请分别在 crates/sos-kernel 与 crates/sos-services 下构建（见上方 RUSTC 写法）" >&2
@@ -420,7 +421,8 @@ for spec in \
     "mv:$MV_IMG" "head:$HEAD_IMG" "tail:$TAIL_IMG" \
     "grep:$GREP_IMG" "test:$TEST_IMG" \
     "lore:$LORE_IMG" "netstat:$NETSTAT_IMG" \
-    "sort:$SORT_IMG" "uniq:$UNIQ_IMG"
+    "sort:$SORT_IMG" "uniq:$UNIQ_IMG" \
+    "dd:$DD_IMG"
 do
     name=${spec%%:*}
     img=${spec#*:}
@@ -1099,6 +1101,12 @@ if [ "$MODE" = "interactive" ] || [ "$MODE" = "interactive-debug" ]; then
         echo "完整日志: $LOG" >&2
         exit 1
     fi
+    if ! printf '%s' "$LOG_FLAT" | grep -qF "dd if=/tmp/note.txt of=/tmp/d.out -> 5 bytes"; then
+        echo "" >&2
+        echo "错误: 日志中未找到 'dd if=/tmp/note.txt of=/tmp/d.out -> 5 bytes'，Task M8-5 验证未通过" >&2
+        echo "完整日志: $LOG" >&2
+        exit 1
+    fi
     if ! printf '%s' "$LOG_FLAT" | grep -qF "[sos-services] service-store: branch create s1 -> ok"; then
         echo "" >&2
         echo "错误: 日志中未找到 store 分支创建行，FS-1（NORMAL snapshot s1 经 vfs → store 分支操作）验证未通过" >&2
@@ -1197,9 +1205,9 @@ if [ "$MODE" = "interactive" ] || [ "$MODE" = "interactive-debug" ]; then
     # ---- Task M2（D52）/bin 命令族 + PATH + exec 判定 ----
     # ① /bin 填充证据（NORMAL boot，vfs GO 之后——14 命令经 vfs WRITE
     #    进 lorefs CoW 树；M2 12 + W1 ws + D54 shell）。
-    if ! check_line "FS /bin populated: 32 commands" "via vfs WRITE -> lorefs CoW tree"; then
+    if ! check_line "FS /bin populated: 33 commands" "via vfs WRITE -> lorefs CoW tree"; then
         echo "" >&2
-        echo "错误: 日志中未找到 'FS /bin populated: 32 commands'，Task M2/W1/D54/D55/M6/M7/M8（/bin 填充——槽头直读 → vfs WRITE → lorefs 树）验证未通过" >&2
+        echo "错误: 日志中未找到 'FS /bin populated: 33 commands'，Task M2/W1/D54/D55/M6/M7/M8（/bin 填充——槽头直读 → vfs WRITE → lorefs 树）验证未通过" >&2
         echo "完整日志: $LOG" >&2
         exit 1
     fi

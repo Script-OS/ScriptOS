@@ -223,10 +223,10 @@ fn launch_tag_maps_known_apps_and_rejects_unknown() {
 #[test]
 fn bin_table_tags_are_unique_and_slot_aligned() {
     use sos_services::bin_protocol::{
-        tag_from_name, BIN_APPS, BIN_CACHE_BASE, BIN_HEADER_LEN, BIN_SLOT, IMAGE_CAP, TAG_LORE,
-        TAG_MV, TAG_NETSTAT, TAG_SHELL, TAG_SORT, TAG_UNIQ, TAG_WC,
+        tag_from_name, BIN_APPS, BIN_CACHE_BASE, BIN_HEADER_LEN, BIN_SLOT, IMAGE_CAP, TAG_DD,
+        TAG_LORE, TAG_MV, TAG_NETSTAT, TAG_SHELL, TAG_SORT, TAG_UNIQ, TAG_WC,
     };
-    assert_eq!(BIN_APPS.len(), 32);
+    assert_eq!(BIN_APPS.len(), 33);
     assert_eq!(BIN_APPS[13].name, "shell");
     assert_eq!(BIN_APPS[13].tag, TAG_SHELL);
     assert_eq!(BIN_APPS[14].name, "wc");
@@ -246,11 +246,13 @@ fn bin_table_tags_are_unique_and_slot_aligned() {
     assert_eq!(BIN_APPS[30].tag, TAG_SORT);
     assert_eq!(BIN_APPS[31].name, "uniq");
     assert_eq!(BIN_APPS[31].tag, TAG_UNIQ);
+    assert_eq!(BIN_APPS[32].name, "dd");
+    assert_eq!(BIN_APPS[32].tag, TAG_DD);
     assert_eq!(BIN_HEADER_LEN, 8);
     assert_eq!(BIN_SLOT, 0xC000);
     assert_eq!(IMAGE_CAP, sos_services::vfs_protocol::FS_CONTENT_MAX - BIN_HEADER_LEN);
     assert!(BIN_HEADER_LEN + IMAGE_CAP < BIN_SLOT);
-    let mut seen = [0u32; 32];
+    let mut seen = [0u32; 33];
     for (i, a) in BIN_APPS.iter().enumerate() {
         assert_eq!(a.va, BIN_CACHE_BASE + i * BIN_SLOT);
         assert_eq!(a.tag, tag_from_name(a.name));
@@ -519,6 +521,9 @@ fn encode_exec_argv_path_echo_and_tokenize() {
     // PIPE-1：wc 非 path_cmd，管道交接路径按 token 原样。
     let n = encode_exec_argv(b"wc", b"-l /tmp/.pipe", b"/tmp", &mut out).unwrap();
     assert_eq!(&out[..n], b"-l\0/tmp/.pipe\0");
+    // M8-5：dd if=/of= 后缀按 cwd 解析。
+    let n = encode_exec_argv(b"dd", b"if=note.txt of=d.out", b"/tmp", &mut out).unwrap();
+    assert_eq!(&out[..n], b"if=/tmp/note.txt\0of=/tmp/d.out\0");
 }
 
 #[test]
@@ -626,6 +631,21 @@ fn sort_and_uniq_line_helpers() {
     assert!(keep[0] && !keep[1] && keep[2]);
 }
 
+#[test]
+fn parse_dd_if_of_and_errors() {
+    use apps::cmd::{parse_dd, DdErr};
+    let p = parse_dd(&["if=/tmp/a", "of=/tmp/b"]).unwrap();
+    assert_eq!(p.iff, "/tmp/a");
+    assert_eq!(p.of, "/tmp/b");
+    let p = parse_dd(&["of=out", "if=in"]).unwrap();
+    assert_eq!(p.iff, "in");
+    assert_eq!(p.of, "out");
+    assert_eq!(parse_dd(&["if=/tmp/a"]), Err(DdErr::Usage));
+    assert_eq!(parse_dd(&["if=", "of=x"]), Err(DdErr::Usage));
+    assert_eq!(parse_dd(&["if=a", "bs=512"]), Err(DdErr::Unknown));
+    assert_eq!(parse_dd(&[]), Err(DdErr::Usage));
+}
+
 /// NORMAL 默认 shell 用户可见文案（apps-shell 实际 putstr 的同一常量）。
 #[test]
 fn normal_shell_copy_matches_current_surface() {
@@ -643,6 +663,7 @@ fn normal_shell_copy_matches_current_surface() {
     assert!(HELP_FILE_LINE.contains("grep <pat> <file>"));
     assert!(HELP_FILE_LINE.contains("sort <file>"));
     assert!(HELP_FILE_LINE.contains("uniq <file>"));
+    assert!(HELP_FILE_LINE.contains("dd if=<src> of=<dst>"));
     assert!(HELP_SYS_LINE.contains("test -f|-d"));
     assert!(HELP_FILE_LINE.contains("touch <path>"));
     assert!(HELP_FILE_LINE.contains("rm [-r] <path>"));

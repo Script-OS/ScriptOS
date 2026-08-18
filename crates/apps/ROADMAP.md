@@ -34,7 +34,7 @@
 | 命令 | 依赖清单条目 | 说明 |
 |---|---|---|
 | `head`/`tail [-n N] <path>` | ①（offset+len 读） | **M8-1 已落地**：`[-n N|-c N]`，默认 `-n 10`；`-c` 走 FS-2 部分读 |
-| `dd if= of= bs= count=` | ①③（部分读 + 流式/追加写） | 无流式前只能 ≤15872 复制 |
+| `dd if= of= bs= count=` | ①③（部分读 + 流式/追加写） | **M8-5 `if=`/`of=` 已落地**：整文件复制。`bs=`/`count=` Deferred |
 | 大文件 `wc`/`cp` | ①③ | 同上 |
 | `ls -l` | ②（STAT 元数据：mtime/大小） | **M8-2 已落地**：`-l` 打 `f\|d <size> <name>`（mtime 已读未打印） |
 | `touch -d`/`date` | ②⑦（元数据 + 墙钟） | date 单独也需 ⑦ |
@@ -102,7 +102,7 @@
 
 ### E4 /bin 槽区预算演进
 
-- **ceiling**：/bin 区 0x89810000..0x89A00000；E4 ①b 已落地（2026-08-18）= 48KiB/槽。当前 32 槽（终点 0x89990000 < 0x89A00000）。
+- **ceiling**：/bin 区 0x89810000..0x89A00000；E4 ①b 已落地（2026-08-18）= 48KiB/槽。当前 33 槽（终点 0x8999C000 < 0x89A00000；下一槽会越界，须先扩预算或缩槽）。
 - **trigger（已触发）**：blake3sum 23240 与行编辑后 apps-shell > 16KiB 槽 + IMAGE_CAP 15864。
 - **upgrade**（按序评估）：①**已落地**槽宽 16KiB→32KiB + STORE_IO 32KiB（IMAGE_CAP=32248）；①b**已落地** 32→48KiB（ENV-1/PIPE-1 后 shell 36736 > 32248；IMAGE_CAP=48632）；②新打包区（hello 槽外另寻 cache 区或 RAM disk 区，需装配面协调）；③multicall（E5）。
 

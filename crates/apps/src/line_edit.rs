@@ -13,6 +13,7 @@ pub const COMMANDS: &[&[u8]] = &[
     b"clear",
     b"cmp",
     b"cp",
+    b"dd",
     b"echo",
     b"exit",
     b"feat",

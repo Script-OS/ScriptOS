@@ -769,6 +769,8 @@ pub mod bin_protocol {
     pub const TAG_SORT: u32 = 0x7472_6F73; // "sort"
     /// **Task M8-4**：uniq（第 32 槽；"uniq"）。
     pub const TAG_UNIQ: u32 = 0x7169_6E75; // "uniq"
+    /// **Task M8-5**：dd（第 33 槽；"dd  "）。
+    pub const TAG_DD: u32 = 0x2020_6464; // "dd  "
 
     /// 名前 4 字节 tag（不足右侧空格补齐；与 TAG_* / run.sh 派生同规则）。
     pub fn tag_from_name(name: &str) -> u32 {
@@ -787,8 +789,8 @@ pub mod bin_protocol {
         pub va: usize,
     }
 
-    /// 32 命令地址表（顺序与 run.sh 打包 `name:path` 列表互指；
-    /// 32×48KiB = 0x180000；BIN_CACHE_BASE + 0x180000 = 0x89990000 < 0x89A00000）。
+    /// 33 命令地址表（顺序与 run.sh 打包 `name:path` 列表互指；
+    /// 33×48KiB = 0x18C000；BIN_CACHE_BASE + 0x18C000 = 0x8999C000 < 0x89A00000）。
     pub const BIN_APPS: &[BinApp] = &[
         BinApp { tag: TAG_ECHO, name: "echo", va: BIN_CACHE_BASE + 0 * BIN_SLOT },
         BinApp { tag: TAG_LS, name: "ls", va: BIN_CACHE_BASE + 1 * BIN_SLOT },
@@ -822,6 +824,7 @@ pub mod bin_protocol {
         BinApp { tag: TAG_NETSTAT, name: "netstat", va: BIN_CACHE_BASE + 29 * BIN_SLOT },
         BinApp { tag: TAG_SORT, name: "sort", va: BIN_CACHE_BASE + 30 * BIN_SLOT },
         BinApp { tag: TAG_UNIQ, name: "uniq", va: BIN_CACHE_BASE + 31 * BIN_SLOT },
+        BinApp { tag: TAG_DD, name: "dd", va: BIN_CACHE_BASE + 32 * BIN_SLOT },
     ];
 }
 
@@ -1637,13 +1640,13 @@ pub mod bump {
 mod bin_table_tests {
     use super::bin_protocol::{
         tag_from_name, BIN_APPS, BIN_CACHE_BASE, BIN_HEADER_LEN, BIN_REGION_BUDGET, BIN_SLOT,
-        IMAGE_CAP, TAG_LORE, TAG_MV, TAG_NETSTAT, TAG_SORT, TAG_UNIQ, TAG_WC,
+        IMAGE_CAP, TAG_DD, TAG_LORE, TAG_MV, TAG_NETSTAT, TAG_SORT, TAG_UNIQ, TAG_WC,
     };
     use super::vfs_protocol::FS_CONTENT_MAX;
 
     #[test]
     fn bin_table_has_24_unique_entries() {
-        assert_eq!(BIN_APPS.len(), 32);
+        assert_eq!(BIN_APPS.len(), 33);
         assert_eq!(BIN_APPS[14].name, "wc");
         assert_eq!(BIN_APPS[14].tag, TAG_WC);
         assert_eq!(BIN_APPS[23].name, "mv");
@@ -1660,6 +1663,8 @@ mod bin_table_tests {
         assert_eq!(BIN_APPS[30].tag, TAG_SORT);
         assert_eq!(BIN_APPS[31].name, "uniq");
         assert_eq!(BIN_APPS[31].tag, TAG_UNIQ);
+        assert_eq!(BIN_APPS[32].name, "dd");
+        assert_eq!(BIN_APPS[32].tag, TAG_DD);
         for (i, a) in BIN_APPS.iter().enumerate() {
             assert_eq!(a.tag, tag_from_name(a.name), "{}: tag ≠ tag_from_name", a.name);
             for (j, b) in BIN_APPS.iter().enumerate() {

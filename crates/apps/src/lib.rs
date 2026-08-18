@@ -406,7 +406,7 @@ pub mod cmd {
     /// N2 banner（不 gate）。无 `service-shell:` 前缀、不推销 demo。
     pub const NORMAL_BANNER: &str = "ScriptOS v0.1-alpha - NORMAL mode (interactive; services quiet) - features: fs+snapshot / caps / blk / ws / net-on-demand; try 'help' / 'about' / 'feat'\n";
     /// help 文件命令组（含 wc + M6 文件命令）。
-    pub const HELP_FILE_LINE: &str = "  file commands:    ls [-l] [path] / cat <path> / mkdir <path> / rm [-r] <path> / write <path> <text> / wc [-c|-l] <path> / head|tail [-n N|-c N] <path> / grep <pat> <file> / sort <file> / uniq <file> / touch <path> / cmp <a> <b> / blake3sum <path> / find <dir> -name <pat> / cp <src> <dst> / mv <src> <dst> / snapshot <name> / rollback <branch>\n";
+    pub const HELP_FILE_LINE: &str = "  file commands:    ls [-l] [path] / cat <path> / mkdir <path> / rm [-r] <path> / write <path> <text> / wc [-c|-l] <path> / head|tail [-n N|-c N] <path> / grep <pat> <file> / sort <file> / uniq <file> / dd if=<src> of=<dst> / touch <path> / cmp <a> <b> / blake3sum <path> / find <dir> -name <pat> / cp <src> <dst> / mv <src> <dst> / snapshot <name> / rollback <branch>\n";
     /// help 系统命令组。
     pub const HELP_SYS_LINE: &str = "  system commands:  ps / caps [pid] / blktest / run <app> [args...] / ws <op> [id] / echo <text> / pwd / clear / sleep <secs> / test -f|-d|-z|-n <x> | <a> =|!= <b> / lore status|log|checkout / netstat\n";
     /// help 内建组。
@@ -547,6 +547,43 @@ pub mod cmd {
             n,
             path_i: i,
         })
+    }
+
+    /// `dd if=<src> of=<dst>`（M8-5；无 bs/count/skip/seek）。
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct DdSpec<'a> {
+        pub iff: &'a str,
+        pub of: &'a str,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum DdErr {
+        Usage,
+        Unknown,
+    }
+
+    pub fn parse_dd<'a>(args: &[&'a str]) -> Result<DdSpec<'a>, DdErr> {
+        let mut iff = None;
+        let mut of = None;
+        for a in args {
+            if let Some(v) = a.strip_prefix("if=") {
+                if v.is_empty() {
+                    return Err(DdErr::Usage);
+                }
+                iff = Some(v);
+            } else if let Some(v) = a.strip_prefix("of=") {
+                if v.is_empty() {
+                    return Err(DdErr::Usage);
+                }
+                of = Some(v);
+            } else {
+                return Err(DdErr::Unknown);
+            }
+        }
+        match (iff, of) {
+            (Some(i), Some(o)) => Ok(DdSpec { iff: i, of: o }),
+            _ => Err(DdErr::Usage),
+        }
     }
 
     /// 前 `n` 行（含换行；不足则全文；无尾换行的末段算一行）。
@@ -815,6 +852,51 @@ pub mod cmd {
             }
             if cmd == b"ls" && path_i == 0 && !cwd.is_empty() {
                 argv_len = append(out, argv_len, cwd)?;
+            }
+            return Some(argv_len);
+        }
+        if cmd == b"dd" {
+            let mut k = 0usize;
+            while k < arg.len() {
+                while k < arg.len() && arg[k] == b' ' {
+                    k += 1;
+                }
+                if k >= arg.len() {
+                    break;
+                }
+                let start = k;
+                while k < arg.len() && arg[k] != b' ' {
+                    k += 1;
+                }
+                let tok = &arg[start..k];
+                let kv = if tok.starts_with(b"if=") {
+                    Some((&b"if="[..], &tok[3..]))
+                } else if tok.starts_with(b"of=") {
+                    Some((&b"of="[..], &tok[3..]))
+                } else {
+                    None
+                };
+                if let Some((pref, path_tok)) = kv {
+                    if path_tok.is_empty() {
+                        argv_len = append(out, argv_len, tok)?;
+                    } else {
+                        let mut path = [0u8; SHELL_PATH_MAX];
+                        let n = resolve_path(cwd, path_tok, &mut path);
+                        if n == 0 {
+                            argv_len = append(out, argv_len, tok)?;
+                        } else {
+                            let mut joined = [0u8; SHELL_PATH_MAX + 4];
+                            if pref.len() + n > joined.len() {
+                                return None;
+                            }
+                            joined[..pref.len()].copy_from_slice(pref);
+                            joined[pref.len()..pref.len() + n].copy_from_slice(&path[..n]);
+                            argv_len = append(out, argv_len, &joined[..pref.len() + n])?;
+                        }
+                    }
+                } else {
+                    argv_len = append(out, argv_len, tok)?;
+                }
             }
             return Some(argv_len);
         }

@@ -2,7 +2,7 @@
 name = "apps"
 version = "0.1.0"
 edition = "2021"
-description = "系统命令应用 crate（Task M1/M2/Shell-app/M5/M6/M7/M8）：apps::cmd + 32 命令 app（+sort/uniq）"
+description = "系统命令应用 crate（Task M1/M2/Shell-app/M5/M6/M7/M8）：apps::cmd + 33 命令 app（+dd）"
 
 # 依赖：shared/ 公共契约（Message/Error/syscall 编号，D31）与 sos-services
 # 支持库（syscall ecall 封装 / console 打印 / pm 协议常量 / vfs 协议常量 /
@@ -141,3 +141,7 @@ path = "src/bin/sort.rs"
 [[bin]]
 name = "uniq"
 path = "src/bin/uniq.rs"
+
+[[bin]]
+name = "dd"
+path = "src/bin/dd.rs"

@@ -41,7 +41,7 @@ uutils/coreutils 的工程结构（2026-08 web 核实）：`src/uu/<util>/` 每�
 - **A 类——经典 coreutils 子集**：文件/文本操作（现状：echo/ls/cat/mkdir/rm/write；候选见 ROADMAP backlog）。
 - **B 类——ScriptOS 系统命令**：系统能力面（现状：ps/caps/run/snapshot/rollback/blktest/ws；候选见 ROADMAP backlog）。
 - **shell（B 类，第 14 命令；D54）**：OS 启动后的默认交互 shell（替换 NORMAL boot 服务 shell）。**在 coreutils 框架中作为一个 app 独立演进**——v1 = Task Shell-app（架构权威 `docs/SHELL-APP.md`，只管 v1 实现与判定迁移）；v1 之后的一切特性增量（env/历史/管道/demo 迁移/行编辑/嵌套 shell/VERIFY 单 shell 化）由 `ROADMAP.md` §2.1 驱动立项（Task M 系列批次，与其它命令同治理）。
-- **注册表唯一权威** = `sos_services::bin_protocol::BIN_APPS`（tag ↔ 名 ↔ 槽 VA，32 项；镜像长度在槽头；tag 编码 = 命令名前 4 字节、不足右侧空格补齐，与 TAG_* / `tag_from_name` 同规则）。本文件与 ROADMAP 的索引表只引用、不重复维护；新增命令必须同步登记（§7）。
+- **注册表唯一权威** = `sos_services::bin_protocol::BIN_APPS`（tag ↔ 名 ↔ 槽 VA，33 项；镜像长度在槽头；tag 编码 = 命令名前 4 字节、不足右侧空格补齐，与 TAG_* / `tag_from_name` 同规则）。本文件与 ROADMAP 的索引表只引用、不重复维护；新增命令必须同步登记（§7）。
 - **shell help 分组**（service_shell `help_grouped`）= 运行时展示分组（文件/系统/内建/ScriptOS 特性），随命令增加同步更新，但展示归展示、注册表归注册表，二者不互相替代。
 
 ## 4. 仓库组织规范
@@ -106,7 +106,7 @@ src/bin/<name>.rs  →  apps::cmd / apps::client  →  sos_services（协议常�
 
 ## 7. 新增命令清单（现状 9–10 触点；收敛计划见 ROADMAP）
 
-当前已登记 **32 命令**（`BIN_APPS`；shell = 第 14，wc = 第 15，M6 P0 = 第 16–24，M8-1 head/tail = 第 25–26，M8-3 grep/test = 第 27–28，M7 lore/netstat = 第 29–30，M8-4 sort/uniq = 第 31–32）。新增命令触点（E1/E3 后）：
+当前已登记 **33 命令**（`BIN_APPS`；shell = 第 14，wc = 第 15，M6 P0 = 第 16–24，M8-1 head/tail = 第 25–26，M8-3 grep/test = 第 27–28，M7 lore/netstat = 第 29–30，M8-4 sort/uniq = 第 31–32，M8-5 dd = 第 33）。新增命令触点（E1/E3 后）：
 
 1. `new-command.sh <name>`（生成 `src/bin/<name>.rs` + `Cargo.toml [[bin]]`）
 2. `bin_protocol`：`TAG_<NAME>` + `BIN_APPS` 行（无 `*_BIN_LEN`）
