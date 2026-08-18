@@ -45,6 +45,9 @@ for attempt in 1 2 3 4 5 6 7 8 9 10; do
     done
     sleep 1
     printf 'echo hi\n'; sleep 2
+    # ---- HIST-1：独立串，不扰动 echo hi 计数 ----
+    printf 'echo zhist\n'; sleep 2
+    printf '\033[A\n'; sleep 2
     printf 'cd /tmp\n'; sleep 2
     printf 'mkdir demo\n'; sleep 2
     printf 'write note.txt hello\n'; sleep 2

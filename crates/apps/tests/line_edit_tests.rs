@@ -22,6 +22,37 @@ fn decode_ctrl_a_e_and_arrows() {
     assert_eq!(decode(&mut e, b'['), None);
     assert_eq!(decode(&mut e, b'3'), None);
     assert_eq!(decode(&mut e, b'~'), Some(Key::Delete));
+    assert_eq!(decode(&mut e, 0x1b), None);
+    assert_eq!(decode(&mut e, b'['), None);
+    assert_eq!(decode(&mut e, b'A'), Some(Key::Up));
+    assert_eq!(decode(&mut e, 0x1b), None);
+    assert_eq!(decode(&mut e, b'['), None);
+    assert_eq!(decode(&mut e, b'B'), Some(Key::Down));
+}
+
+#[test]
+fn hist_ring_push_up_down_and_dedup() {
+    use apps::line_edit::{hist_down, hist_get, hist_push, hist_up, HIST_CAP, LINE_CAP};
+    let mut store = [[0u8; LINE_CAP]; HIST_CAP];
+    let mut lens = [0u16; HIST_CAP];
+    let mut count = 0usize;
+    let mut head = 0usize;
+    hist_push(&mut store, &mut lens, &mut count, &mut head, b"one");
+    hist_push(&mut store, &mut lens, &mut count, &mut head, b"one");
+    assert_eq!(count, 1);
+    hist_push(&mut store, &mut lens, &mut count, &mut head, b"two");
+    assert_eq!(count, 2);
+    let mut nav = 0usize;
+    assert!(hist_up(count, &mut nav));
+    assert_eq!(hist_get(&store, &lens, count, head, nav), Some(&b"two"[..]));
+    assert!(hist_up(count, &mut nav));
+    assert_eq!(hist_get(&store, &lens, count, head, nav), Some(&b"one"[..]));
+    assert!(!hist_up(count, &mut nav));
+    assert!(hist_down(&mut nav));
+    assert_eq!(hist_get(&store, &lens, count, head, nav), Some(&b"two"[..]));
+    assert!(hist_down(&mut nav));
+    assert_eq!(nav, 0);
+    assert_eq!(hist_get(&store, &lens, count, head, 0), None);
 }
 
 #[test]

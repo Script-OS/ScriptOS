@@ -31,7 +31,7 @@ use apps::cmd::{
     HELP_BUILTIN_LINE, HELP_FEAT_LINE, HELP_FILE_LINE, HELP_SYS_LINE, NORMAL_BANNER,
 };
 #[cfg(target_arch = "riscv64")]
-use apps::line_edit::{self, decode, Esc, Key, COMMANDS};
+use apps::line_edit::{self, decode, Esc, Key, COMMANDS, HIST_CAP};
 #[cfg(target_arch = "riscv64")]
 use shared::{Error, Message, WS_OP_SELF};
 #[cfg(target_arch = "riscv64")]
@@ -143,6 +143,23 @@ static ENV: EnvBuf = EnvBuf(core::cell::UnsafeCell::new([0; ENV_MAX]));
 static ENV_LEN: U32Cell = U32Cell(core::cell::UnsafeCell::new(0));
 
 #[cfg(target_arch = "riscv64")]
+struct HistStore(core::cell::UnsafeCell<[[u8; LINE_CAP]; HIST_CAP]>);
+#[cfg(target_arch = "riscv64")]
+unsafe impl Sync for HistStore {}
+#[cfg(target_arch = "riscv64")]
+static HIST: HistStore = HistStore(core::cell::UnsafeCell::new([[0; LINE_CAP]; HIST_CAP]));
+#[cfg(target_arch = "riscv64")]
+struct HistLens(core::cell::UnsafeCell<[u16; HIST_CAP]>);
+#[cfg(target_arch = "riscv64")]
+unsafe impl Sync for HistLens {}
+#[cfg(target_arch = "riscv64")]
+static HIST_LENS: HistLens = HistLens(core::cell::UnsafeCell::new([0; HIST_CAP]));
+#[cfg(target_arch = "riscv64")]
+static HIST_COUNT: U32Cell = U32Cell(core::cell::UnsafeCell::new(0));
+#[cfg(target_arch = "riscv64")]
+static HIST_HEAD: U32Cell = U32Cell(core::cell::UnsafeCell::new(0));
+
+#[cfg(target_arch = "riscv64")]
 #[no_mangle]
 pub extern "C" fn rust_main() -> ! {
     if !quiet() {
@@ -189,6 +206,7 @@ pub extern "C" fn rust_main() -> ! {
     let mut idle_polls: usize = 0;
     let mut esc = Esc::Idle;
     let mut tab_again = false;
+    let mut hist_nav = 0usize;
     loop {
         let (err, ch) = syscall::getchar();
         if err == Error::NoData {
@@ -225,17 +243,20 @@ pub extern "C" fn rust_main() -> ! {
         match key {
             Key::Enter => {
                 putstr("\n");
+                hist_push_current();
+                hist_nav = 0;
                 execute_line();
                 line_reset();
                 prompt();
             }
             Key::Interrupt => {
                 putstr("^C\n");
+                hist_nav = 0;
                 line_reset();
                 prompt();
             }
             Key::Ignore => {}
-            other => handle_key(other, &mut tab_again),
+            other => handle_key(other, &mut tab_again, &mut hist_nav),
         }
     }
 }
@@ -310,7 +331,7 @@ fn refresh() {
 
 #[cfg(target_arch = "riscv64")]
 #[inline(never)]
-fn handle_key(key: Key, tab_again: &mut bool) {
+fn handle_key(key: Key, tab_again: &mut bool, hist_nav: &mut usize) {
     let mut buf = [0u8; LINE_CAP];
     let (mut len, mut cur) = load_line(&mut buf);
     match key {
@@ -397,7 +418,70 @@ fn handle_key(key: Key, tab_again: &mut bool) {
         Key::Tab => {
             do_tab(&mut buf, &mut len, &mut cur, tab_again);
         }
+        Key::Up => {
+            let count = hist_count();
+            if line_edit::hist_up(count, hist_nav) {
+                apply_hist(*hist_nav, &mut buf, &mut len, &mut cur);
+            }
+        }
+        Key::Down => {
+            if line_edit::hist_down(hist_nav) {
+                apply_hist(*hist_nav, &mut buf, &mut len, &mut cur);
+            }
+        }
         _ => {}
+    }
+}
+
+#[cfg(target_arch = "riscv64")]
+fn hist_count() -> usize {
+    unsafe { core::ptr::read_volatile(HIST_COUNT.0.get()) as usize }
+}
+
+#[cfg(target_arch = "riscv64")]
+fn hist_push_current() {
+    let n = line_len().min(LINE_CAP);
+    if n == 0 {
+        return;
+    }
+    let mut tmp = [0u8; LINE_CAP];
+    for i in 0..n {
+        tmp[i] = unsafe { core::ptr::read_volatile((LINE.0.get() as *const u8).add(i)) };
+    }
+    let mut count = hist_count();
+    let mut head = unsafe { core::ptr::read_volatile(HIST_HEAD.0.get()) as usize };
+    unsafe {
+        line_edit::hist_push(
+            &mut *HIST.0.get(),
+            &mut *HIST_LENS.0.get(),
+            &mut count,
+            &mut head,
+            &tmp[..n],
+        );
+        core::ptr::write_volatile(HIST_COUNT.0.get(), count as u32);
+        core::ptr::write_volatile(HIST_HEAD.0.get(), head as u32);
+    }
+}
+
+#[cfg(target_arch = "riscv64")]
+fn apply_hist(nav: usize, buf: &mut [u8; LINE_CAP], len: &mut usize, cur: &mut usize) {
+    if nav == 0 {
+        *len = 0;
+        *cur = 0;
+        store_line(buf, 0, 0);
+        refresh();
+        return;
+    }
+    let count = hist_count();
+    let head = unsafe { core::ptr::read_volatile(HIST_HEAD.0.get()) as usize };
+    let got = unsafe { line_edit::hist_get(&*HIST.0.get(), &*HIST_LENS.0.get(), count, head, nav) };
+    if let Some(s) = got {
+        let n = s.len().min(LINE_CAP);
+        buf[..n].copy_from_slice(&s[..n]);
+        *len = n;
+        *cur = n;
+        store_line(buf, n, n);
+        refresh();
     }
 }
 

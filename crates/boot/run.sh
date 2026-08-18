@@ -1238,6 +1238,13 @@ if [ "$MODE" = "interactive" ] || [ "$MODE" = "interactive-debug" ]; then
     # /bin/echo exec 链）→ 期望 1 → 2（A + B 各一条；B 侧相位 A 静默空转、
     # LOG_FLAT 无切分污染）。**计数构造**：LOG_FLAT 为单行拼接流——
     # `grep -c` 数行恒 0/1，多出现次数必须 `grep -oF | wc -l`。
+    HISTOK=$(printf '%s' "$LOG_FLAT" | grep -oF "echo: argc=1 argv[1]=zhist" | wc -l | tr -d ' ')
+    if [ "$HISTOK" -ne 2 ]; then
+        echo "" >&2
+        echo "错误: 'echo: argc=1 argv[1]=zhist' 计数 = ${HISTOK}（期望 2 = 首敲 + Up/Enter 重放），Task HIST-1 验证未通过" >&2
+        echo "完整日志: $LOG" >&2
+        exit 1
+    fi
     ECHO_HI=$(printf '%s' "$LOG_FLAT" | grep -oF "echo: argc=1 argv[1]=hi" | wc -l | tr -d ' ')
     if [ "$ECHO_HI" -ne 2 ]; then
         echo "" >&2

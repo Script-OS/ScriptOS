@@ -54,6 +54,8 @@ pub enum Key {
     Clear,
     Tab,
     Interrupt,
+    Up,
+    Down,
     Ignore,
 }
 
@@ -111,9 +113,13 @@ pub fn decode(esc: &mut Esc, b: u8) -> Option<Key> {
             *esc = Esc::Idle;
             Some(Key::End)
         }
-        (Esc::Csi, b'A' | b'B') => {
+        (Esc::Csi, b'A') => {
             *esc = Esc::Idle;
-            Some(Key::Ignore)
+            Some(Key::Up)
+        }
+        (Esc::Csi, b'B') => {
+            *esc = Esc::Idle;
+            Some(Key::Down)
         }
         (Esc::Csi, d) if d.is_ascii_digit() => {
             *esc = Esc::CsiNum(d);
@@ -303,4 +309,70 @@ pub fn split_path_token(tok: &[u8]) -> (&[u8], &[u8]) {
         Some(i) => (&tok[..=i], &tok[i + 1..]),
         None => (b"", tok),
     }
+}
+
+/// HIST-1：内存环上限（ironclad 同款 50）。
+pub const HIST_CAP: usize = 50;
+
+/// 入环。空行跳过；与当前最新一条相同则跳过。`head` 为下一写入下标。
+pub fn hist_push(
+    store: &mut [[u8; LINE_CAP]],
+    lens: &mut [u16],
+    count: &mut usize,
+    head: &mut usize,
+    line: &[u8],
+) {
+    if line.is_empty() || store.is_empty() || lens.len() < store.len() {
+        return;
+    }
+    let cap = store.len().min(HIST_CAP);
+    if *count > 0 {
+        let last = (*head + cap - 1) % cap;
+        let n = lens[last] as usize;
+        if n == line.len() && &store[last][..n] == line {
+            return;
+        }
+    }
+    let i = *head % cap;
+    let n = line.len().min(LINE_CAP);
+    store[i][..n].copy_from_slice(&line[..n]);
+    lens[i] = n as u16;
+    *head = (*head + 1) % cap;
+    if *count < cap {
+        *count += 1;
+    }
+}
+
+/// `nav`：0 = 编辑中的空/当前行；1 = 最新历史。Up 加一，Down 减一。
+pub fn hist_up(count: usize, nav: &mut usize) -> bool {
+    if *nav >= count {
+        return false;
+    }
+    *nav += 1;
+    true
+}
+
+pub fn hist_down(nav: &mut usize) -> bool {
+    if *nav == 0 {
+        return false;
+    }
+    *nav -= 1;
+    true
+}
+
+/// `nav>=1` 时取环中那一条（1 = 最新）。
+pub fn hist_get<'a>(
+    store: &'a [[u8; LINE_CAP]],
+    lens: &[u16],
+    count: usize,
+    head: usize,
+    nav: usize,
+) -> Option<&'a [u8]> {
+    if nav == 0 || nav > count || store.is_empty() {
+        return None;
+    }
+    let cap = store.len().min(HIST_CAP);
+    let idx = (head + cap - nav) % cap;
+    let n = lens[idx] as usize;
+    Some(&store[idx][..n.min(LINE_CAP)])
 }

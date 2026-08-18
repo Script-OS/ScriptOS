@@ -727,6 +727,26 @@ D 后并行：{F1, G, I}；F1 后 {F1b, F2}（F1b 可与 F2 并行）；J 依赖
 **验证摘要（2026-08-18）**：host apps 38+6、sos-services lib 20/20。**VERIFY 1/1**（MEM-8 同轮，28 命令面；本批判定在 `'D'`）。**`'D'` attempt-1**：`lore status -> / = lorefs, /tmp = tmpfs (2 mounts)`；`lore log main -> tip seq 64`；`lore checkout main -> ok`；`netstat -> not running`；populated 30。caps 默认行不动。
 - **Task M8：P1/P2 命令（状态=分批；M8-1..5 完成）**：head/tail + `ls -l` + grep/test + sort/uniq + dd 已齐。其余（kill/date/printenv/tr/cut/`[`）暂停：下一 48KiB 槽会越 0x89A00000；kill/date 需 OS 原语；printenv 仍内建；`[` Deferred。
 
+### Task HIST-1：shell 命令历史（ROADMAP §2.1；状态=实现完成 2026-08-18）
+
+**Implementation Goal**：apps-shell 内存环 50 条（ironclad 同款上限）。非空行 Enter 入环（与上一条相同则跳过）。`↑`/`↓`（CSI A/B）调出/退回；退尽则空行。证据：`echo zhist` 再 Up+Enter → `echo: argc=1 argv[1]=zhist` 计数 2。零新槽、零新 syscall。不落盘。
+
+**Allowed Change Surface**：`line_edit` Key::Up/Down + hist 纯逻辑/单测；`shell.rs` 环与刷新；run.sh/normal_retry；PLAN/ROADMAP。不得动 syscall/内核/VERIFY J、BIN_APPS。
+
+**Required Invariants**：镜像仍 ≤ IMAGE_CAP；布局 < PATH_OFF 0x14000；既有 echo 计数锚点不动。
+
+**Authorized Complexity**：50×行环 + 游标。无文件 `.history`。
+
+**Forbidden Simplifications**：硬编码回放；改既有 `echo hi` 计数（证据串不得以 `hi` 为前缀）。
+
+**Verification Tier**：host hist/decode 单测。`'D'`：`zhist` 行计数 2。VERIFY 1/1。
+
+**Deferred**：vfs 落盘 `.history`；Ctrl+P/N；搜索。
+
+**Reject Conditions**：VERIFY 漂移；镜像越 IMAGE_CAP。
+
+**验证摘要（2026-08-18）**：host line_edit 7/7（+hist 环）。shell 镜像 36144 ≤ IMAGE_CAP。**VERIFY 1/1**。**`'D'` attempt-1**：`echo zhist` + CSI-A/Enter → `argv[1]=zhist` 计数 2；既有 `echo hi` 仍为 2。
+
 ### Task M8-5：`dd`（ROADMAP P1 `if=`/`of=` 起步；状态=实现完成 2026-08-18）
 
 **Implementation Goal**：`dd if=<src> of=<dst>` 整文件复制（vfs READ → 同块 DATA 原位 WRITE）。证据 `dd if=<src> of=<dst> -> N bytes`。缺 `if=`/`of=`、未知 operand、ENOENT → status 1。第 33 槽（末个 48KiB 槽：33×48KiB 终点 0x8999C000 < 0x89A00000）。零新 syscall。无 `bs=`/`count=`/`skip=`/`seek=`。
@@ -949,6 +969,7 @@ D 后并行：{F1, G, I}；F1 后 {F1b, F2}（F1b 可与 F2 并行）；J 依赖
 | M6 P0 命令第二批 | 实现完成（2026-08-18；'D' 1/1） | 24 命令 + rm `-r` + E4 32KiB 槽。'D' attempt-1 全序列 + M6 证据；VERIFY 1/1 |
 | M7 B 类系统命令 | 实现完成（2026-08-18） | lore + netstat。`'D'` tip seq / not running。providers/meminfo Deferred |
 | M8 P1/P2 命令 | M8-1..5 完成 | head/tail + `ls -l` + grep/test + sort/uniq + dd。其余暂停（槽预算/OS 原语） |
+| HIST-1 shell 历史 | 实现完成（2026-08-18） | 50 条内存环 + ↑/↓。`'D'` zhist ×2 |
 | Shell-app /bin/shell 用户态应用 | 实现完成 + 行编辑 + ENV-1/PIPE-1（2026-08-18） | v1 同前。行编辑同前。**ENV-1/PIPE-1**：内建 export/unset/printenv + `$VAR` + `|` `>` `>>` `<`。镜像 36736，E4 ①b 48KiB 槽。VERIFY 服务 shell 不动。 |
 | N1 服务级 NORMAL 静默 | 完成（review 通过 2026-08-16） | sos_services quiet()（读模式字节 VA 0x89000020、值非 'N' 恒 false）+ 全部服务（mm/store/pm/ipc-reg/blk/net/shell/assembler/vfs/hello）协议步骤日志 `if !quiet()` gate（错误/PANIC/死亡记录/拒绝诊断/用户可见输出保留）+ run.sh NORMAL run hello 三行断言。VERIFY 1/1 全过零漂移、NORMAL 3/3 连续全过（三判定 + 三行断言 + FS 全命令链 + SRST 0）、lore-store 12/12 + wasm 4/4 绿、五 crate 零警零错；验证摘要与实现补充事实见 Task N 系列行 |
 | 三模式 debug 分级 | 完成（架构师 review 通过 2026-08-17） | 模式字节 0x89000020 三元化：'V' = VERIFY（逐字不回归）/ 'D' = 应用级 debug（= 现 NORMAL 全行为，承载现 NORMAL 全判定集——run.sh interactive-debug）/ 'N' = 纯净 NORMAL（零 debug 干扰——内核只留 boot/SRST/PANIC/fatal/死亡记录投递行、服务只留用户可见面；run.sh interactive 新判定集 = 提示符 + banner + 零噪音扩展断言 + 退出码 0）。实现：内核 mmu.rs 三态读点 + mode_clean()、process_exit 成功行/death watcher-none 行/IPC InvalidPid 行 clean gate（proc.rs/trap.rs/ipc.rs）、sos_services clean() 助手（quiet() = != 'V' 语义扩展）、N1 例外证据行 + pm exec 行 + shell cd 委托行 clean gate（pm/vfs/shell/store）、hivebase mode_normal() = != 'V'（B 装配/轮转首入门控对 'D'/'N' 同款）、p1.S/p2.S 'D' 静默、run.sh 三分支 + B-clone 'D'（interactive 纯净下 'N'）。门禁：VERIFY 1 次全判定回归 + interactive-debug ≥3 次现 NORMAL 全判定集 + interactive ≥3 次新判定集 + 用户实测序列（help/ls/cd tmp/ls/cat/demo snapshot/exit）日志仅用户可见行。**架构师 review（2026-08-17）**：独立复验 'N' 纯净 1/1（32 行日志、零噪音断言通过）+ 'D' 1/1 attempt-1 直过；4 处越面披露（hivebase 一行比较 / p1.S-p2.S 'D' 分支 / service_store.rs 分支行 gate / B-clone 在纯净下 'N'）全部追认——每项均为规格内部矛盾的合理消解且有行为证据 |
