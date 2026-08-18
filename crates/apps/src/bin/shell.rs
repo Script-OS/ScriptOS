@@ -8,6 +8,7 @@
 //! + Ctrl+A/E/B/F/K/U/W/L/C、方向键、Tab（命令表 + vfs LS 路径）
 //! + W2-FIX 前台跳变重印。ENV-1/PIPE-1：export/unset/printenv + `$VAR`
 //! + `|` `>` `>>` `<`（stdout 捕获 + `/tmp/.pipe` 顺序交接）。
+//! HIST-1/2：50 条内存环 + ↑/↓/Ctrl+P/N；`/tmp/.history` 整文件读写。
 //!
 //! vfs 客户端自写（协议同构 client::vfs_io，数据面 VA 指向本块内区，
 //! 禁止使用 client 的 W_VA=0x40400000）。boot shell argc=0 合法。
@@ -56,8 +57,8 @@ use sos_services::shell_protocol::{
 use sos_services::syscall;
 #[cfg(target_arch = "riscv64")]
 use sos_services::vfs_protocol::{
-    CMD_LS, CMD_STAT, CMD_WRITE, DATA_OFF, ERR_CAP_DENIED, ERR_EXISTS, ERR_NOTDIR, PATH_OFF,
-    VFS_PID, WRITE_APPEND,
+    CMD_LS, CMD_READ, CMD_STAT, CMD_WRITE, DATA_OFF, ERR_CAP_DENIED, ERR_EXISTS, ERR_NOTDIR,
+    PATH_OFF, VFS_PID, WRITE_APPEND,
 };
 
 /// 自身镜像块基址（AD-3：数据面与代码同块）。
@@ -158,6 +159,11 @@ static HIST_LENS: HistLens = HistLens(core::cell::UnsafeCell::new([0; HIST_CAP])
 static HIST_COUNT: U32Cell = U32Cell(core::cell::UnsafeCell::new(0));
 #[cfg(target_arch = "riscv64")]
 static HIST_HEAD: U32Cell = U32Cell(core::cell::UnsafeCell::new(0));
+#[cfg(target_arch = "riscv64")]
+static HIST_DIRTY: U32Cell = U32Cell(core::cell::UnsafeCell::new(0));
+
+#[cfg(target_arch = "riscv64")]
+const HIST_PATH: &[u8] = b"/tmp/.history";
 
 #[cfg(target_arch = "riscv64")]
 #[no_mangle]
@@ -199,6 +205,7 @@ pub extern "C" fn rust_main() -> ! {
         if !quiet() {
             putstr("[sos-services] apps-shell: go received — read-line loop (getchar syscall 11 non-blocking poll + yield)\n");
         }
+        hist_load_file();
         line_reset();
         prompt();
         greeted = true;
@@ -214,12 +221,14 @@ pub extern "C" fn rust_main() -> ! {
             idle_polls += 1;
             if idle_polls >= 512 {
                 idle_polls = 0;
+                hist_flush_if_dirty();
                 let (serr, sdata) = syscall::workspace(WS_OP_SELF as usize, 0, 0);
                 if serr == Error::Success {
                     let fg = ((sdata >> 8) & 1) == 1;
                     if fg && !was_foreground {
                         if !greeted {
                             putstr(NORMAL_BANNER);
+                            hist_load_file();
                             line_reset();
                             greeted = true;
                         }
@@ -460,6 +469,56 @@ fn hist_push_current() {
         );
         core::ptr::write_volatile(HIST_COUNT.0.get(), count as u32);
         core::ptr::write_volatile(HIST_HEAD.0.get(), head as u32);
+        core::ptr::write_volatile(HIST_DIRTY.0.get(), 1);
+    }
+}
+
+#[cfg(target_arch = "riscv64")]
+fn hist_flush_if_dirty() {
+    if unsafe { core::ptr::read_volatile(HIST_DIRTY.0.get()) } == 0 {
+        return;
+    }
+    hist_save_file();
+    unsafe { core::ptr::write_volatile(HIST_DIRTY.0.get(), 0) };
+}
+
+#[cfg(target_arch = "riscv64")]
+fn hist_save_file() {
+    let count = hist_count();
+    let head = unsafe { core::ptr::read_volatile(HIST_HEAD.0.get()) as usize };
+    let mut tmp = [0u8; 4096];
+    let n = unsafe {
+        line_edit::hist_dump(&*HIST.0.get(), &*HIST_LENS.0.get(), count, head, &mut tmp)
+    };
+    for i in 0..n {
+        unsafe { core::ptr::write_volatile((DATA_VA + i) as *mut u8, tmp[i]) };
+    }
+    let _ = vfs_io(CMD_WRITE, HIST_PATH, n as u32);
+}
+
+#[cfg(target_arch = "riscv64")]
+fn hist_load_file() {
+    let (err, len, _) = vfs_io(CMD_READ, HIST_PATH, 0);
+    if err != 0 {
+        return;
+    }
+    let n = (len as usize).min(4096);
+    let mut tmp = [0u8; 4096];
+    for i in 0..n {
+        tmp[i] = unsafe { core::ptr::read_volatile((DATA_VA + i) as *const u8) };
+    }
+    let mut count = 0usize;
+    let mut head = 0usize;
+    unsafe {
+        line_edit::hist_load_text(
+            &mut *HIST.0.get(),
+            &mut *HIST_LENS.0.get(),
+            &mut count,
+            &mut head,
+            &tmp[..n],
+        );
+        core::ptr::write_volatile(HIST_COUNT.0.get(), count as u32);
+        core::ptr::write_volatile(HIST_HEAD.0.get(), head as u32);
     }
 }
 
@@ -654,7 +713,10 @@ fn execute_line() {
         match classify(cmd) {
             ShellCmd::Empty => {}
             ShellCmd::Cd => cd_cmd(&argb[..an]),
-            ShellCmd::Exit => exit_protocol(),
+            ShellCmd::Exit => {
+                hist_flush_if_dirty();
+                exit_protocol()
+            }
             ShellCmd::Help => help_grouped(),
             ShellCmd::About => about_cmd(),
             ShellCmd::Feat => feat_cmd(),

@@ -83,6 +83,8 @@ pub fn decode(esc: &mut Esc, b: u8) -> Option<Key> {
         (Esc::Idle, 0x0c) => Some(Key::Clear),
         (Esc::Idle, 0x09) => Some(Key::Tab),
         (Esc::Idle, 0x03) => Some(Key::Interrupt),
+        (Esc::Idle, 0x10) => Some(Key::Up),
+        (Esc::Idle, 0x0e) => Some(Key::Down),
         (Esc::Idle, 0x1b) => {
             *esc = Esc::Esc;
             None
@@ -375,4 +377,52 @@ pub fn hist_get<'a>(
     let idx = (head + cap - nav) % cap;
     let n = lens[idx] as usize;
     Some(&store[idx][..n.min(LINE_CAP)])
+}
+
+/// 最旧在前、每条一行（含 `'\n'`）。返回写入字节数。
+pub fn hist_dump(
+    store: &[[u8; LINE_CAP]],
+    lens: &[u16],
+    count: usize,
+    head: usize,
+    out: &mut [u8],
+) -> usize {
+    let mut w = 0usize;
+    for step in (1..=count).rev() {
+        let Some(s) = hist_get(store, lens, count, head, step) else {
+            continue;
+        };
+        if w + s.len() + 1 > out.len() {
+            break;
+        }
+        out[w..w + s.len()].copy_from_slice(s);
+        w += s.len();
+        out[w] = b'\n';
+        w += 1;
+    }
+    w
+}
+
+/// 从文本重建环（先清空）。空行跳过。
+pub fn hist_load_text(
+    store: &mut [[u8; LINE_CAP]],
+    lens: &mut [u16],
+    count: &mut usize,
+    head: &mut usize,
+    data: &[u8],
+) {
+    *count = 0;
+    *head = 0;
+    let mut s = 0usize;
+    for i in 0..=data.len() {
+        let end = if i == data.len() || data[i] == b'\n' {
+            i
+        } else {
+            continue;
+        };
+        if end > s {
+            hist_push(store, lens, count, head, &data[s..end]);
+        }
+        s = i + 1;
+    }
 }

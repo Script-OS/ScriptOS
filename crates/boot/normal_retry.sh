@@ -100,6 +100,7 @@ for attempt in 1 2 3 4 5 6 7 8 9 10; do
     printf 'echo hello >> /tmp/dup.txt\n'; sleep 2
     printf 'uniq /tmp/dup.txt\n'; sleep 2
     printf 'dd if=/tmp/note.txt of=/tmp/d.out\n'; sleep 2
+    printf 'cat /tmp/.history\n'; sleep 2
     printf 'ls\n'; sleep 2
     printf 'rm note.txt\n'; sleep 2
     printf 'ps\n'; sleep 2

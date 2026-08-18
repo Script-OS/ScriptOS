@@ -69,7 +69,7 @@
 | 特性 | 依赖 | ceiling | trigger | upgrade |
 |---|---|---|---|---|
 | 环境变量（set/export/PS1/`$VAR` 展开/动态 PATH） | §4 ⑥ | **ENV-1 已落地（2026-08-18）**：env 区 + `$VAR` + `export`/`unset`/`printenv` + PATH `:` 查找。默认仍 `PATH=/bin` | 用户确认 D52④ 修订 | PS1；`/bin/printenv` 独立命令（M8） |
-| 历史记录（.history，ironclad 同款 50 行上限） | 零 OS 依赖（vfs WRITE/READ + cwd 落盘） | **HIST-1 内存环已落地（2026-08-18）**：50 条 + `↑`/`↓` | 落盘需求 | vfs `.history`；Ctrl+P/N |
+| 历史记录（.history，ironclad 同款 50 行上限） | 零 OS 依赖（vfs WRITE/READ + cwd 落盘） | **HIST-1/2 已落地（2026-08-18）**：50 条 + ↑/↓/Ctrl+P/N；`/tmp/.history` 空闲刷盘 | cwd 相对路径 | lorefs 跨 boot |
 | 管道/重定向（`\|`、`>`、`<`） | §4 ④ | **PIPE-1 已落地（2026-08-18）**：解析 `|` `>` `>>` `<`；stdout 捕获 + `/tmp/.pipe` 顺序交接（无内核 pipe） | 多进程并发流 | 内核 pipe syscall + stdin 读 |
 | 退出码（RESULT）与 `&&`/`\|\|` | §4 ⑤ | 前台等待无结果码 | test/`[` 类命令立项 | RESULT 载荷 + 语法扩展 |
 | demo ×7 迁移（v1.1） | 零 OS 依赖（vfs/pm 既有协议） | v1 无 demo | v1 收口后用户确认 | 按 N3 现有故事线移植；镜像预算超限时走 E4 |

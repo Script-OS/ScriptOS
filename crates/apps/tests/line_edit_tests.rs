@@ -13,6 +13,8 @@ fn decode_ctrl_a_e_and_arrows() {
     assert_eq!(decode(&mut e, 0x02), Some(Key::Left));
     assert_eq!(decode(&mut e, 0x06), Some(Key::Right));
     assert_eq!(decode(&mut e, 0x09), Some(Key::Tab));
+    assert_eq!(decode(&mut e, 0x10), Some(Key::Up));
+    assert_eq!(decode(&mut e, 0x0e), Some(Key::Down));
     assert_eq!(decode(&mut e, 0x1b), None);
     assert_eq!(e, Esc::Esc);
     assert_eq!(decode(&mut e, b'['), None);
@@ -53,6 +55,28 @@ fn hist_ring_push_up_down_and_dedup() {
     assert!(hist_down(&mut nav));
     assert_eq!(nav, 0);
     assert_eq!(hist_get(&store, &lens, count, head, 0), None);
+}
+
+#[test]
+fn hist_dump_and_load_roundtrip() {
+    use apps::line_edit::{hist_dump, hist_get, hist_load_text, hist_push, HIST_CAP, LINE_CAP};
+    let mut store = [[0u8; LINE_CAP]; HIST_CAP];
+    let mut lens = [0u16; HIST_CAP];
+    let mut count = 0usize;
+    let mut head = 0usize;
+    hist_push(&mut store, &mut lens, &mut count, &mut head, b"echo hi");
+    hist_push(&mut store, &mut lens, &mut count, &mut head, b"echo zhist");
+    let mut buf = [0u8; 64];
+    let n = hist_dump(&store, &lens, count, head, &mut buf);
+    assert_eq!(&buf[..n], b"echo hi\necho zhist\n");
+    let mut s2 = [[0u8; LINE_CAP]; HIST_CAP];
+    let mut l2 = [0u16; HIST_CAP];
+    let mut c2 = 9usize;
+    let mut h2 = 9usize;
+    hist_load_text(&mut s2, &mut l2, &mut c2, &mut h2, &buf[..n]);
+    assert_eq!(c2, 2);
+    assert_eq!(hist_get(&s2, &l2, c2, h2, 1), Some(&b"echo zhist"[..]));
+    assert_eq!(hist_get(&s2, &l2, c2, h2, 2), Some(&b"echo hi"[..]));
 }
 
 #[test]

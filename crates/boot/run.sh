@@ -925,10 +925,11 @@ if [ "$MODE" = "interactive" ] || [ "$MODE" = "interactive-debug" ]; then
         echo "完整日志: $LOG" >&2
         exit 1
     fi
-    FIND_SUM=$(printf '%s' "$LOG_FLAT" | grep -cF "find /tmp -> 2 matches")
+    # HIST-2：`/tmp/.history` 名含 `t`（find 子串语义）→ 3 = note.txt + t + .history
+    FIND_SUM=$(printf '%s' "$LOG_FLAT" | grep -cF "find /tmp -> 3 matches")
     if [ "$FIND_SUM" -ne 1 ]; then
         echo "" >&2
-        echo "错误: find 摘要行计数 = ${FIND_SUM}（期望 1 = 'find /tmp -> 2 matches'），Task M6 验证未通过" >&2
+        echo "错误: find 摘要行计数 = ${FIND_SUM}（期望 1 = 'find /tmp -> 3 matches'，含 HIST-2 .history），Task M6/HIST-2 验证未通过" >&2
         echo "完整日志: $LOG" >&2
         exit 1
     fi
@@ -1238,6 +1239,18 @@ if [ "$MODE" = "interactive" ] || [ "$MODE" = "interactive-debug" ]; then
     # /bin/echo exec 链）→ 期望 1 → 2（A + B 各一条；B 侧相位 A 静默空转、
     # LOG_FLAT 无切分污染）。**计数构造**：LOG_FLAT 为单行拼接流——
     # `grep -c` 数行恒 0/1，多出现次数必须 `grep -oF | wc -l`。
+    if ! printf '%s' "$LOG_FLAT" | grep -qF "cat /tmp/.history ->"; then
+        echo "" >&2
+        echo "错误: 日志中未找到 'cat /tmp/.history ->'，Task HIST-2（落盘）验证未通过" >&2
+        echo "完整日志: $LOG" >&2
+        exit 1
+    fi
+    if ! printf '%s' "$LOG_FLAT" | grep -qF "echo zhist"; then
+        echo "" >&2
+        echo "错误: 日志中未找到历史文件内容 'echo zhist'，Task HIST-2 验证未通过" >&2
+        echo "完整日志: $LOG" >&2
+        exit 1
+    fi
     HISTOK=$(printf '%s' "$LOG_FLAT" | grep -oF "echo: argc=1 argv[1]=zhist" | wc -l | tr -d ' ')
     if [ "$HISTOK" -ne 2 ]; then
         echo "" >&2
