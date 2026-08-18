@@ -7,7 +7,8 @@
 //!   与其它 blob 提交（装配图、包内容等）共存于同一分支链，bootstrap /
 //!   rollback 沿分支历史**跳过非树提交**（TREE_MAGIC 判别）定位 FS 根。
 //! - **树序列化（canonical）**：条目按 path 字节序排序；同树 → 同字节 →
-//!   同地址。编辑 = 重建序列化 → 新内容提交 → 新 tip（不可变父链保留）。
+//!   同地址。每条 = path 长 + kind + reserved + object 32B + **size u64**
+//!   + path。STAT 读树上 size，不 checkout。编辑 = 重建序列化 → 新 tip。
 //! - **CoW 形态（如实披露）**：每次树编辑提交整棵树的序列化字节；
 //!   FastCDC 内容定义切块使未变化区域的块字节与前一提交相同 → 后端按块
 //!   地址去重（实测见 tests/fs_semantics.rs：重写同内容零新增内容对象；
@@ -64,12 +65,15 @@ impl EntryKind {
     }
 }
 
-/// 一条树条目：路径 + 类型 + 对象地址（File = 内容提交地址；Dir = ZERO）。
+/// 一条树条目：路径 + 类型 + 对象地址（File = 内容提交地址；Dir = ZERO）
+/// + 文件字节数（Dir = 0）。size 随写落入树，STAT 不得再 checkout
+/// （AD-3 客户端块 offset 0 = `/bin/shell` .text）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FsEntry {
     pub path: String,
     pub kind: EntryKind,
     pub object: Hash,
+    pub size: u64,
 }
 
 /// FsBackend 结构化错误（无 panic、无静默）。
@@ -184,7 +188,7 @@ fn check_path(path: &str, allow_root: bool) -> Result<(), FsError> {
 
 /// 序列化树（canonical：条目按 path 排序由调用方保证）。
 fn serialize_tree(entries: &[FsEntry]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(8 + entries.len() * 48);
+    let mut out = Vec::with_capacity(8 + entries.len() * 56);
     out.extend_from_slice(&TREE_MAGIC.to_le_bytes());
     out.extend_from_slice(&(entries.len() as u32).to_le_bytes());
     for e in entries {
@@ -193,6 +197,7 @@ fn serialize_tree(entries: &[FsEntry]) -> Vec<u8> {
         out.push(e.kind as u8);
         out.push(0); // reserved（canonical 固定 0）
         out.extend_from_slice(e.object.as_bytes());
+        out.extend_from_slice(&e.size.to_le_bytes());
         out.extend_from_slice(path);
     }
     out
@@ -209,15 +214,15 @@ fn parse_tree(bytes: &[u8]) -> Option<Vec<FsEntry>> {
     }
     let count = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]) as usize;
     // 容量防御：损坏输入的 count 可达 u32 上限——以实际字节数的下界截断。
-    let mut entries = Vec::with_capacity(count.min(bytes.len() / 36));
+    let mut entries = Vec::with_capacity(count.min(bytes.len() / 44));
     let mut pos = 8usize;
     let mut prev = String::new();
     for _ in 0..count {
-        if pos + 36 > bytes.len() {
+        if pos + 44 > bytes.len() {
             return None;
         }
         let plen = u16::from_le_bytes([bytes[pos], bytes[pos + 1]]) as usize;
-        if plen == 0 || pos + 36 + plen > bytes.len() {
+        if plen == 0 || pos + 44 + plen > bytes.len() {
             return None;
         }
         let kind = EntryKind::from_u8(bytes[pos + 2])?;
@@ -226,7 +231,10 @@ fn parse_tree(bytes: &[u8]) -> Option<Vec<FsEntry>> {
         }
         let mut raw = [0u8; 32];
         raw.copy_from_slice(&bytes[pos + 4..pos + 36]);
-        let path = core::str::from_utf8(&bytes[pos + 36..pos + 36 + plen]).ok()?.to_string();
+        let mut size_raw = [0u8; 8];
+        size_raw.copy_from_slice(&bytes[pos + 36..pos + 44]);
+        let size = u64::from_le_bytes(size_raw);
+        let path = core::str::from_utf8(&bytes[pos + 44..pos + 44 + plen]).ok()?.to_string();
         if path <= prev {
             return None; // 严格递增（canonical）
         }
@@ -235,8 +243,9 @@ fn parse_tree(bytes: &[u8]) -> Option<Vec<FsEntry>> {
             path,
             kind,
             object: Hash::from(raw),
+            size,
         });
-        pos += 36 + plen;
+        pos += 44 + plen;
     }
     if pos != bytes.len() {
         return None; // 尾部冗余 = 非规范编码
@@ -337,6 +346,21 @@ impl<S: FsStore> FsBackend<S> {
         }
     }
 
+    /// STAT 元数据（FS-4）：(kind, size)。目录 size=0；文件 = 写入时记下的
+    /// 字节数。不得 checkout（store I/O 打客户端块 offset 0）。
+    pub fn stat_meta(&self, path: &str) -> Result<(EntryKind, u64), FsError> {
+        let (kind, _) = self.stat(path)?;
+        if kind != EntryKind::File {
+            return Ok((kind, 0));
+        }
+        match self.find(path) {
+            Some(e) => Ok((kind, e.size)),
+            None => Err(FsError::NotFound {
+                path: path.to_string(),
+            }),
+        }
+    }
+
     /// ls：目录的直接子条目（名字 + 类型；按 path 序）。
     pub fn ls(&self, path: &str) -> Result<Vec<(String, EntryKind)>, FsError> {
         check_path(path, true)?;
@@ -409,6 +433,7 @@ impl<S: FsStore> FsBackend<S> {
             path: path.to_string(),
             kind: EntryKind::File,
             object,
+            size: content.len() as u64,
         };
         self.commit_edited(|tree| {
             match tree.iter().position(|e| e.path == path) {
@@ -432,6 +457,7 @@ impl<S: FsStore> FsBackend<S> {
             path: path.to_string(),
             kind: EntryKind::Dir,
             object: Hash::ZERO,
+            size: 0,
         };
         self.commit_edited(|tree| {
             tree.push(entry);

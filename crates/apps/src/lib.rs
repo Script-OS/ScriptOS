@@ -12,8 +12,9 @@
 //! - [`client`]（Task M2）：/bin 命令 app 公共运行库——GO 等待（W 块 HPA
 //!   缓存）+ IPC send/recv + volatile 载荷读 + vfs/blk/pm 请求封装
 //!   （共享块数据面，禁止 IPC 消息流冒充）。仅 riscv64。
-//! - `echo` + 14 个命令 bin（src/bin/*.rs）：M2 的 12 命令命令族
-//!   + **W1 `ws`**（第 13）+ **D54 `shell`**（第 14）+ **M5 `wc`**（第 15）。
+//! - `echo` + 23 个命令 bin（src/bin/*.rs）：M2 的 12 命令命令族
+//!   + **W1 `ws`**（第 13）+ **D54 `shell`**（第 14）+ **M5 `wc`**（第 15）
+//!   + **M6 P0** touch/pwd/clear/sleep/cmp/blake3sum/find/cp/mv（第 16–24；rm -r 扩既有 rm）。
 //!
 //! argv 块协议（D52；与 sos_services::shell_protocol 的 ARGV_* 常量互指，
 //! 两处必须一致）：
@@ -29,6 +30,9 @@
 //!   同仓库 payload_u32/line_len 先例）。
 
 #![no_std]
+
+/// apps-shell 行编辑（Ctrl+A/E / 方向键 / Tab）；纯逻辑，host 可测。
+pub mod line_edit;
 
 /// 命令应用模板库（D52 第三层 ABI：argv 块 + pm 退出协议）。
 pub mod cmd {
@@ -150,9 +154,16 @@ pub mod cmd {
     /// sender == pm——防御性加固，编号空间与服务命令正交）→ 内核
     /// process_exit（pm 流程末步）。协议步骤行包 `if !quiet()` gate
     /// （Task N1：NORMAL 下 app 全程 = 输出 + 提示符，无服务噪音）。
-    /// 仅 riscv64（含 ecall）。
+    /// 仅 riscv64（含 ecall）。**RESULT-1**：等价 `exit_protocol_status(0)`。
     #[cfg(target_arch = "riscv64")]
     pub fn exit_protocol() -> ! {
+        exit_protocol_status(0)
+    }
+
+    /// RESULT-1：exit_request 载荷 `[4..8]`=status u32 LE（0=成功）。
+    /// 旧客户端不写该字段（Message::new 清零）= 0。
+    #[cfg(target_arch = "riscv64")]
+    pub fn exit_protocol_status(code: u32) -> ! {
         use shared::{Error, Message};
         use sos_services::console::{putdec, putstr};
         use sos_services::pm_protocol::PM_PID;
@@ -164,6 +175,7 @@ pub mod cmd {
         }
         let mut req = Message::new();
         req.payload[0] = CMD_EXIT_REQUEST;
+        req.payload[4..8].copy_from_slice(&exit_status_bytes(code));
         let send_err = syscall::ipc_send(PM_PID, &req);
         if !quiet() {
             putstr("[sos-services] apps: exit_request sent to service-pm (pid 1), err ");
@@ -187,6 +199,19 @@ pub mod cmd {
         syscall::process_exit();
     }
 
+    /// RESULT-1：status → 载荷 `[4..8]` 四字节（host 可测）。
+    pub fn exit_status_bytes(code: u32) -> [u8; 4] {
+        code.to_le_bytes()
+    }
+
+    /// RESULT-1：从 exit_request 风格 payload 读 status（不足 8 字节 → 0）。
+    pub fn exit_status_from_payload(payload: &[u8]) -> u32 {
+        if payload.len() < 8 {
+            return 0;
+        }
+        u32::from_le_bytes([payload[4], payload[5], payload[6], payload[7]])
+    }
+
     // ---- Task M2（D52）纯解析 helper（host 可测）----
 
     /// 十进制 pid 解析（纯数字；空/超 3 位/非数字 → None）。/bin/caps 的
@@ -203,6 +228,11 @@ pub mod cmd {
             v = v * 10 + (c - b'0') as usize;
         }
         Some(v)
+    }
+
+    /// 十进制秒解析（与 [`parse_pid`] 同规则：1–3 位纯数字）。/bin/sleep 用。
+    pub fn parse_secs(s: &str) -> Option<usize> {
+        parse_pid(s)
     }
 
     /// launch app 标签解析（/bin/run 的 argv[1] → pm CMD_RUN 的 app tag；
@@ -226,6 +256,9 @@ pub mod cmd {
             "destroy" => Some(shared::WS_OP_DESTROY),
             "restart" => Some(shared::WS_OP_RESTART),
             "switch" => Some(shared::WS_OP_SWITCH),
+            "grow" => Some(shared::WS_OP_GROW),
+            "quota" => Some(shared::WS_OP_QUOTA),
+            "shrink" => Some(shared::WS_OP_SHRINK),
             _ => None,
         }
     }
@@ -255,6 +288,9 @@ pub mod cmd {
         Help,
         About,
         Feat,
+        Export,
+        Unset,
+        Printenv,
         Path,
     }
 
@@ -309,6 +345,9 @@ pub mod cmd {
             b"help" => ShellCmd::Help,
             b"about" => ShellCmd::About,
             b"feat" => ShellCmd::Feat,
+            b"export" => ShellCmd::Export,
+            b"unset" => ShellCmd::Unset,
+            b"printenv" => ShellCmd::Printenv,
             _ => ShellCmd::Path,
         }
     }
@@ -352,8 +391,12 @@ pub mod cmd {
     }
 
     /// 路径类命令（exec 前按 cwd 把首参解析为绝对路径）。
+    /// M6：touch/cp/mv/find 加入；cp/mv 解析两个路径；find 仅首参。
     pub fn is_path_cmd(cmd: &[u8]) -> bool {
-        matches!(cmd, b"ls" | b"cat" | b"mkdir" | b"rm" | b"write")
+        matches!(
+            cmd,
+            b"ls" | b"cat" | b"mkdir" | b"rm" | b"write" | b"touch" | b"cp" | b"mv" | b"find"
+        )
     }
 
     // ---- NORMAL 默认 shell 用户可见文案（apps-shell 打印；VERIFY 服务
@@ -361,12 +404,12 @@ pub mod cmd {
 
     /// N2 banner（不 gate）。无 `service-shell:` 前缀、不推销 demo。
     pub const NORMAL_BANNER: &str = "ScriptOS v0.1-alpha - NORMAL mode (interactive; services quiet) - features: fs+snapshot / caps / blk / ws / net-on-demand; try 'help' / 'about' / 'feat'\n";
-    /// help 文件命令组（含 wc）。
-    pub const HELP_FILE_LINE: &str = "  file commands:    ls [path] / cat <path> / mkdir <path> / rm <path> / write <path> <text> / wc [-c|-l] <path> / snapshot <name> / rollback <branch>\n";
+    /// help 文件命令组（含 wc + M6 文件命令）。
+    pub const HELP_FILE_LINE: &str = "  file commands:    ls [-l] [path] / cat <path> / mkdir <path> / rm [-r] <path> / write <path> <text> / wc [-c|-l] <path> / head|tail [-n N|-c N] <path> / grep <pat> <file> / touch <path> / cmp <a> <b> / blake3sum <path> / find <dir> -name <pat> / cp <src> <dst> / mv <src> <dst> / snapshot <name> / rollback <branch>\n";
     /// help 系统命令组。
-    pub const HELP_SYS_LINE: &str = "  system commands:  ps / caps [pid] / blktest / run <app> [args...] / ws <op> [id] / echo <text>\n";
+    pub const HELP_SYS_LINE: &str = "  system commands:  ps / caps [pid] / blktest / run <app> [args...] / ws <op> [id] / echo <text> / pwd / clear / sleep <secs> / test -f|-d|-z|-n <x> | <a> =|!= <b>\n";
     /// help 内建组。
-    pub const HELP_BUILTIN_LINE: &str = "  builtins:         cd <path> / exit / help\n";
+    pub const HELP_BUILTIN_LINE: &str = "  builtins:         cd <path> / exit / help / export / unset / printenv\n";
     /// help 特性组（无 demo）。
     pub const HELP_FEAT_LINE: &str = "  ScriptOS features: feat (list) / about (system intro)\n";
     /// about 正文。
@@ -376,7 +419,7 @@ pub mod cmd {
     /// feat 各行（含 wc；尾句不指向 demo）。
     pub const FEAT_LINES: &[&str] = &[
         "ScriptOS features:\n",
-        "  fs:      ls/cat/mkdir/rm/write/wc + snapshot/rollback (lorefs CoW snapshots at /, tmpfs at /tmp)\n",
+        "  fs:      ls/cat/mkdir/rm/write/wc/head/tail/touch/cmp/blake3sum/find/cp/mv + snapshot/rollback (lorefs CoW snapshots at /, tmpfs at /tmp)\n",
         "  caps:    caps [pid] - per-process cap snapshots + timeboxed grants + vfs interception (CapDenied)\n",
         "  crash:   run crash - F1b death records, system survives (isolation)\n",
         "  blk:     blktest - RAM disk 65536 x 512B shared-block data plane\n",
@@ -435,7 +478,195 @@ pub mod cmd {
         data.iter().filter(|&&b| b == b'\n').count()
     }
 
+    /// M8-1：`head`/`tail` 计数模式。
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum CountKind {
+        Lines,
+        Bytes,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct HeadTailSpec {
+        pub kind: CountKind,
+        pub n: u32,
+        pub path_i: usize,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum HeadTailErr {
+        Unknown(u8),
+        Combined,
+        NeedValue,
+        BadValue,
+        Usage,
+    }
+
+    /// `[-n N|-c N] <path>`。默认 `-n 10`。不支持组合/`-n10`。
+    pub fn parse_head_tail(args: &[&str]) -> Result<HeadTailSpec, HeadTailErr> {
+        let mut kind = CountKind::Lines;
+        let mut n = 10u32;
+        let mut i = 0usize;
+        while i < args.len() {
+            let a = args[i];
+            if a == "--" {
+                i += 1;
+                break;
+            }
+            if a.as_bytes().first() == Some(&b'-') && a.len() > 1 {
+                if a.len() != 2 {
+                    return Err(HeadTailErr::Combined);
+                }
+                let ch = a.as_bytes()[1];
+                if ch != b'n' && ch != b'c' {
+                    return Err(HeadTailErr::Unknown(ch));
+                }
+                if i + 1 >= args.len() {
+                    return Err(HeadTailErr::NeedValue);
+                }
+                let v = parse_pid(args[i + 1]).ok_or(HeadTailErr::BadValue)?;
+                if v == 0 {
+                    return Err(HeadTailErr::BadValue);
+                }
+                kind = if ch == b'c' {
+                    CountKind::Bytes
+                } else {
+                    CountKind::Lines
+                };
+                n = v as u32;
+                i += 2;
+                continue;
+            }
+            break;
+        }
+        if i >= args.len() || i + 1 != args.len() {
+            return Err(HeadTailErr::Usage);
+        }
+        Ok(HeadTailSpec {
+            kind,
+            n,
+            path_i: i,
+        })
+    }
+
+    /// 前 `n` 行（含换行；不足则全文；无尾换行的末段算一行）。
+    pub fn first_n_lines(data: &[u8], n: usize) -> &[u8] {
+        if n == 0 || data.is_empty() {
+            return &[];
+        }
+        let mut seen = 0usize;
+        for (i, &b) in data.iter().enumerate() {
+            if b == b'\n' {
+                seen += 1;
+                if seen == n {
+                    return &data[..=i];
+                }
+            }
+        }
+        data
+    }
+
+    /// 后 `n` 行（无尾换行的末段算一行；文件尾换行属于最后一行）。
+    pub fn last_n_lines(data: &[u8], n: usize) -> &[u8] {
+        if n == 0 || data.is_empty() {
+            return &[];
+        }
+        let mut counted = 0usize;
+        let mut i = data.len();
+        while i > 0 && counted < n {
+            i -= 1;
+            if data[i] == b'\n' && i + 1 < data.len() {
+                counted += 1;
+                if counted == n {
+                    return &data[i + 1..];
+                }
+            }
+        }
+        data
+    }
+
+    /// `data` 中含 `pat` 的行数（无尾换行的末段也算一行）。
+    pub fn grep_count(data: &[u8], pat: &[u8]) -> usize {
+        if data.is_empty() {
+            return 0;
+        }
+        let mut n = 0usize;
+        let mut s = 0usize;
+        for (i, &b) in data.iter().enumerate() {
+            if b == b'\n' {
+                if name_matches(&data[s..i], pat) {
+                    n += 1;
+                }
+                s = i + 1;
+            }
+        }
+        if s < data.len() && name_matches(&data[s..], pat) {
+            n += 1;
+        }
+        n
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum TestKind {
+        File,
+        Dir,
+        Empty,
+        Nonempty,
+        Eq,
+        Ne,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct TestSpec {
+        pub kind: TestKind,
+        pub a: usize,
+        pub b: usize,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum TestErr {
+        Usage,
+    }
+
+    /// `test -f|-d|-z|-n <x>` 或 `test <a> =|!= <b>`。
+    pub fn parse_test(args: &[&str]) -> Result<TestSpec, TestErr> {
+        match args {
+            ["-f", _] => Ok(TestSpec {
+                kind: TestKind::File,
+                a: 1,
+                b: 1,
+            }),
+            ["-d", _] => Ok(TestSpec {
+                kind: TestKind::Dir,
+                a: 1,
+                b: 1,
+            }),
+            ["-z", _] => Ok(TestSpec {
+                kind: TestKind::Empty,
+                a: 1,
+                b: 1,
+            }),
+            ["-n", _] => Ok(TestSpec {
+                kind: TestKind::Nonempty,
+                a: 1,
+                b: 1,
+            }),
+            [_, "=", _] => Ok(TestSpec {
+                kind: TestKind::Eq,
+                a: 0,
+                b: 2,
+            }),
+            [_, "!=", _] => Ok(TestSpec {
+                kind: TestKind::Ne,
+                a: 0,
+                b: 2,
+            }),
+            _ => Err(TestErr::Usage),
+        }
+    }
+
     /// 构建 exec argv 字节区（NUL 分隔）写入 `out`。
+    /// M6：`pwd` 把 cwd 作为唯一 argv；cp/mv 解析两个路径；find 仅首参；
+    /// rm 把 `-r` 原样透传后再解析路径。
     #[inline(never)]
     pub fn encode_exec_argv(cmd: &[u8], arg: &[u8], cwd: &[u8], out: &mut [u8]) -> Option<usize> {
         fn append(out: &mut [u8], cur: usize, tok: &[u8]) -> Option<usize> {
@@ -447,22 +678,28 @@ pub mod cmd {
             out[cur + tok.len()] = 0;
             Some(end)
         }
+        if cmd == b"pwd" {
+            if cwd.is_empty() {
+                return Some(0);
+            }
+            return append(out, 0, cwd);
+        }
         let mut argv_len = 0usize;
         if is_path_cmd(cmd) {
-            let mut i = 0usize;
-            while i < arg.len() && arg[i] != b' ' {
-                i += 1;
-            }
-            let path_tok = &arg[..i];
-            let rest = &arg[i..];
-            let mut path = [0u8; SHELL_PATH_MAX];
-            if cmd == b"ls" || !path_tok.is_empty() {
-                let n = resolve_path(cwd, path_tok, &mut path);
-                if n > 0 {
-                    argv_len = append(out, argv_len, &path[..n])?;
-                }
-            }
             if cmd == b"write" {
+                let mut i = 0usize;
+                while i < arg.len() && arg[i] != b' ' {
+                    i += 1;
+                }
+                let path_tok = &arg[..i];
+                let rest = &arg[i..];
+                let mut path = [0u8; SHELL_PATH_MAX];
+                if !path_tok.is_empty() {
+                    let n = resolve_path(cwd, path_tok, &mut path);
+                    if n > 0 {
+                        argv_len = append(out, argv_len, &path[..n])?;
+                    }
+                }
                 let mut j = 0usize;
                 while j < rest.len() && rest[j] == b' ' {
                     j += 1;
@@ -470,6 +707,50 @@ pub mod cmd {
                 if j < rest.len() {
                     argv_len = append(out, argv_len, &rest[j..])?;
                 }
+                return Some(argv_len);
+            }
+            let mut k = 0usize;
+            let mut path_i = 0usize;
+            while k < arg.len() {
+                while k < arg.len() && arg[k] == b' ' {
+                    k += 1;
+                }
+                if k >= arg.len() {
+                    break;
+                }
+                let start = k;
+                while k < arg.len() && arg[k] != b' ' {
+                    k += 1;
+                }
+                let tok = &arg[start..k];
+                if tok.is_empty() {
+                    continue;
+                }
+                let is_opt = tok.first() == Some(&b'-') && tok.len() > 1;
+                let resolve = if is_opt {
+                    false
+                } else if cmd == b"cp" || cmd == b"mv" {
+                    true
+                } else if cmd == b"find" {
+                    path_i == 0
+                } else {
+                    path_i == 0
+                };
+                if !is_opt {
+                    path_i += 1;
+                }
+                if resolve {
+                    let mut path = [0u8; SHELL_PATH_MAX];
+                    let n = resolve_path(cwd, tok, &mut path);
+                    if n > 0 {
+                        argv_len = append(out, argv_len, &path[..n])?;
+                    }
+                } else {
+                    argv_len = append(out, argv_len, tok)?;
+                }
+            }
+            if cmd == b"ls" && path_i == 0 && !cwd.is_empty() {
+                argv_len = append(out, argv_len, cwd)?;
             }
             return Some(argv_len);
         }
@@ -490,6 +771,353 @@ pub mod cmd {
             }
         }
         Some(argv_len)
+    }
+
+    /// find `-name` 子串匹配（非 glob）。空 pat = 全匹配。
+    pub fn name_matches(name: &[u8], pat: &[u8]) -> bool {
+        if pat.is_empty() {
+            return true;
+        }
+        if name.len() < pat.len() {
+            return false;
+        }
+        name.windows(pat.len()).any(|w| w == pat)
+    }
+
+    /// 小写十六进制（host 可测；blake3sum 打印用）。
+    pub fn hex_lower(bytes: &[u8], out: &mut [u8]) -> Option<usize> {
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        let n = bytes.len().checked_mul(2)?;
+        if out.len() < n {
+            return None;
+        }
+        for (i, b) in bytes.iter().enumerate() {
+            out[i * 2] = HEX[(b >> 4) as usize];
+            out[i * 2 + 1] = HEX[(b & 0xf) as usize];
+        }
+        Some(n)
+    }
+
+    /// 逐字节比较：相同 → None；首个差异下标（0 起；较短一方先结束 = 其长度）。
+    pub fn cmp_first_diff(a: &[u8], b: &[u8]) -> Option<usize> {
+        let n = a.len().min(b.len());
+        for i in 0..n {
+            if a[i] != b[i] {
+                return Some(i);
+            }
+        }
+        if a.len() != b.len() {
+            Some(n)
+        } else {
+            None
+        }
+    }
+
+    /// 解析 vfs LS 一行：`name` 或 `name/`（目录后缀）。空行 → None。
+    pub fn parse_ls_entry(line: &[u8]) -> Option<(&[u8], bool)> {
+        if line.is_empty() {
+            return None;
+        }
+        if line.last() == Some(&b'/') {
+            let name = &line[..line.len() - 1];
+            if name.is_empty() {
+                return None;
+            }
+            Some((name, true))
+        } else {
+            Some((line, false))
+        }
+    }
+
+    /// find 递归深度上限。
+    pub const FIND_MAX_DEPTH: usize = 8;
+
+    // ---- ENV-1 / PIPE-1（host 可测）----
+
+    /// env / 管道捕获区上限（与 shell 块 ENV_OFF 几何互指）。
+    pub const ENV_MAX: usize = 1024;
+    pub const ENV_MAX_COUNT: usize = 16;
+    pub const ENV_OFF: usize = 0x2_0000;
+    pub const STDOUT_OFF: usize = 0x2_2000;
+    pub const STDOUT_MAX: usize = 2048;
+    pub const PIPE_BUF_OFF: usize = 0x2_4000;
+    pub const EXEC_FLAG_CAPTURE: u32 = 1;
+
+    /// 打包 env：`|count u32 LE|KEY=VAL\\0 …|`。
+    pub fn env_pack(pairs: &[(&[u8], &[u8])], out: &mut [u8]) -> Option<usize> {
+        if pairs.len() > ENV_MAX_COUNT || out.len() < 4 {
+            return None;
+        }
+        out[..4].copy_from_slice(&(pairs.len() as u32).to_le_bytes());
+        let mut cur = 4usize;
+        for (k, v) in pairs {
+            let need = k.len() + 1 + v.len() + 1;
+            if cur + need > out.len() {
+                return None;
+            }
+            out[cur..cur + k.len()].copy_from_slice(k);
+            cur += k.len();
+            out[cur] = b'=';
+            cur += 1;
+            out[cur..cur + v.len()].copy_from_slice(v);
+            cur += v.len();
+            out[cur] = 0;
+            cur += 1;
+        }
+        Some(cur)
+    }
+
+    /// 在打包区里找 key（不含 `=`）。
+    pub fn env_get<'a>(packed: &'a [u8], key: &[u8]) -> Option<&'a [u8]> {
+        if packed.len() < 4 {
+            return None;
+        }
+        let n = u32::from_le_bytes([packed[0], packed[1], packed[2], packed[3]]) as usize;
+        let mut i = 4usize;
+        for _ in 0..n {
+            if i >= packed.len() {
+                return None;
+            }
+            let start = i;
+            while i < packed.len() && packed[i] != 0 {
+                i += 1;
+            }
+            let ent = &packed[start..i];
+            if i < packed.len() {
+                i += 1;
+            }
+            if let Some(eq) = ent.iter().position(|&c| c == b'=') {
+                if &ent[..eq] == key {
+                    return Some(&ent[eq + 1..]);
+                }
+            }
+        }
+        None
+    }
+
+    /// 写/覆盖一条。返回新打包长度。
+    pub fn env_set(packed: &mut [u8], plen: usize, key: &[u8], val: &[u8]) -> Option<usize> {
+        let mut pairs: [(&[u8], &[u8]); ENV_MAX_COUNT] = [(&[], &[]); ENV_MAX_COUNT];
+        let mut n = 0usize;
+        let mut scratch = [0u8; ENV_MAX];
+        let used = plen.min(packed.len()).min(ENV_MAX);
+        scratch[..used].copy_from_slice(&packed[..used]);
+        if used >= 4 {
+            let cnt = u32::from_le_bytes([scratch[0], scratch[1], scratch[2], scratch[3]]) as usize;
+            let mut i = 4usize;
+            for _ in 0..cnt.min(ENV_MAX_COUNT) {
+                let start = i;
+                while i < used && scratch[i] != 0 {
+                    i += 1;
+                }
+                let ent = &scratch[start..i];
+                if i < used {
+                    i += 1;
+                }
+                if let Some(eq) = ent.iter().position(|&c| c == b'=') {
+                    if &ent[..eq] != key && n < ENV_MAX_COUNT {
+                        pairs[n] = (&ent[..eq], &ent[eq + 1..]);
+                        n += 1;
+                    }
+                }
+            }
+        }
+        if n >= ENV_MAX_COUNT {
+            return None;
+        }
+        pairs[n] = (key, val);
+        n += 1;
+        env_pack(&pairs[..n], packed)
+    }
+
+    /// 删除一条。
+    pub fn env_unset(packed: &mut [u8], plen: usize, key: &[u8]) -> Option<usize> {
+        let mut pairs: [(&[u8], &[u8]); ENV_MAX_COUNT] = [(&[], &[]); ENV_MAX_COUNT];
+        let mut scratch = [0u8; ENV_MAX];
+        let used = plen.min(packed.len()).min(ENV_MAX);
+        scratch[..used].copy_from_slice(&packed[..used]);
+        let mut n = 0usize;
+        if used >= 4 {
+            let cnt = u32::from_le_bytes([scratch[0], scratch[1], scratch[2], scratch[3]]) as usize;
+            let mut i = 4usize;
+            for _ in 0..cnt.min(ENV_MAX_COUNT) {
+                let start = i;
+                while i < used && scratch[i] != 0 {
+                    i += 1;
+                }
+                let ent = &scratch[start..i];
+                if i < used {
+                    i += 1;
+                }
+                if let Some(eq) = ent.iter().position(|&c| c == b'=') {
+                    if &ent[..eq] != key && n < ENV_MAX_COUNT {
+                        pairs[n] = (&ent[..eq], &ent[eq + 1..]);
+                        n += 1;
+                    }
+                }
+            }
+        }
+        env_pack(&pairs[..n], packed)
+    }
+
+    /// PATH 下一分量。`start` = 上次返回的 next。
+    pub fn path_next(path: &[u8], start: usize) -> (Option<&[u8]>, usize) {
+        if start >= path.len() {
+            return (None, start);
+        }
+        let mut i = start;
+        while i < path.len() && path[i] == b':' {
+            i += 1;
+        }
+        if i >= path.len() {
+            return (None, i);
+        }
+        let s = i;
+        while i < path.len() && path[i] != b':' {
+            i += 1;
+        }
+        (Some(&path[s..i]), i)
+    }
+
+    /// `$VAR` / `${VAR}` 展开。未知变量 → 空。
+    pub fn expand_vars(src: &[u8], packed: &[u8], out: &mut [u8]) -> Option<usize> {
+        let mut i = 0usize;
+        let mut o = 0usize;
+        while i < src.len() {
+            if src[i] == b'$' && i + 1 < src.len() {
+                let (name, next) = if src[i + 1] == b'{' {
+                    let mut j = i + 2;
+                    while j < src.len() && src[j] != b'}' {
+                        j += 1;
+                    }
+                    if j >= src.len() {
+                        return None;
+                    }
+                    (&src[i + 2..j], j + 1)
+                } else {
+                    let mut j = i + 1;
+                    if j < src.len() && (src[j] == b'_' || src[j].is_ascii_alphabetic()) {
+                        j += 1;
+                        while j < src.len() && (src[j] == b'_' || src[j].is_ascii_alphanumeric()) {
+                            j += 1;
+                        }
+                    }
+                    (&src[i + 1..j], j)
+                };
+                if let Some(val) = env_get(packed, name) {
+                    if o + val.len() > out.len() {
+                        return None;
+                    }
+                    out[o..o + val.len()].copy_from_slice(val);
+                    o += val.len();
+                }
+                i = next;
+                continue;
+            }
+            if o >= out.len() {
+                return None;
+            }
+            out[o] = src[i];
+            o += 1;
+            i += 1;
+        }
+        Some(o)
+    }
+
+    /// 一行里的 I/O 重定向（整行一份；管道段各自 strip）。
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct IoRedir<'a> {
+        pub stdout: Option<&'a [u8]>,
+        pub append: bool,
+        pub stdin: Option<&'a [u8]>,
+    }
+
+    /// 去掉 `>` `>>` `<` 及其路径 token，剩下的写入 `keep`，返回 token 数。
+    pub fn strip_redir<'a>(stage: &'a [u8], io: &mut IoRedir<'a>, keep: &mut [&'a [u8]]) -> usize {
+        let mut toks: [&[u8]; 16] = [&b""[..]; 16];
+        let n = tokenize(stage, &mut toks);
+        let mut k = 0usize;
+        let mut i = 0usize;
+        while i < n && k < keep.len() {
+            if toks[i] == b">" || toks[i] == b">>" {
+                io.append = toks[i] == b">>";
+                if i + 1 < n {
+                    io.stdout = Some(toks[i + 1]);
+                    i += 2;
+                    continue;
+                }
+            } else if toks[i] == b"<" {
+                if i + 1 < n {
+                    io.stdin = Some(toks[i + 1]);
+                    i += 2;
+                    continue;
+                }
+            }
+            keep[k] = toks[i];
+            k += 1;
+            i += 1;
+        }
+        k
+    }
+
+    /// 空格拼接 token（给 encode_exec_argv 当 arg）。
+    pub fn join_tokens(toks: &[&[u8]], out: &mut [u8]) -> Option<usize> {
+        let mut o = 0usize;
+        for (i, t) in toks.iter().enumerate() {
+            if i > 0 {
+                if o >= out.len() {
+                    return None;
+                }
+                out[o] = b' ';
+                o += 1;
+            }
+            if o + t.len() > out.len() {
+                return None;
+            }
+            out[o..o + t.len()].copy_from_slice(t);
+            o += t.len();
+        }
+        Some(o)
+    }
+
+    /// 按 `|` 切段（最多 `out.len()` 段）。返回段数。
+    pub fn split_pipes<'a>(line: &'a [u8], out: &mut [&'a [u8]]) -> usize {
+        let mut n = 0usize;
+        let mut start = 0usize;
+        let mut i = 0usize;
+        while i < line.len() && n < out.len() {
+            if line[i] == b'|' {
+                let mut a = start;
+                let mut b = i;
+                while a < b && line[a] == b' ' {
+                    a += 1;
+                }
+                while b > a && line[b - 1] == b' ' {
+                    b -= 1;
+                }
+                if a < b {
+                    out[n] = &line[a..b];
+                    n += 1;
+                }
+                start = i + 1;
+            }
+            i += 1;
+        }
+        if n < out.len() {
+            let mut a = start;
+            let mut b = line.len();
+            while a < b && line[a] == b' ' {
+                a += 1;
+            }
+            while b > a && line[b - 1] == b' ' {
+                b -= 1;
+            }
+            if a < b {
+                out[n] = &line[a..b];
+                n += 1;
+            }
+        }
+        n
     }
 }
 
@@ -574,6 +1202,10 @@ pub mod client {
     unsafe impl Sync for WStore {}
     static W_HPA: WStore = WStore(UnsafeCell::new(0));
 
+    struct CapStore(UnsafeCell<usize>);
+    unsafe impl Sync for CapStore {}
+    static CAP_BASE: CapStore = CapStore(UnsafeCell::new(0));
+
     #[inline]
     pub fn send_msg_mut() -> &'static mut Message {
         // SAFETY：单 hart 顺序执行；本进程唯一使用者。
@@ -593,9 +1225,8 @@ pub mod client {
         unsafe { *W_HPA.0.get() }
     }
 
-    /// 等 pm 的 GO（EXEC_GO_MAGIC + [4..12]=W 块 HPA u64 LE）→ 缓存并
-    /// 返回 W HPA。GO 到达即 W 块映射已就位（pm 的 map_block 先于 GO 发送
-    /// ——K 纪律）。M1 汇编器 launch 路径的 echo 无 W 块 → HPA=0。
+    /// 等 pm 的 GO（EXEC_GO_MAGIC + [4..12]=W 块 HPA u64 LE +
+    /// [12..16]=flags）。bit0 = stdout 捕获（W 已映射 `APP_W_VA`）。
     pub fn wait_go() -> usize {
         loop {
             let msg = recv_msg_mut();
@@ -603,10 +1234,73 @@ pub mod client {
             let magic = unsafe { core::ptr::read_volatile(msg.payload.as_ptr() as *const u32) };
             if err == Error::Success && magic == EXEC_GO_MAGIC {
                 let hpa = (vu32(msg, 4) as u64) | ((vu32(msg, 8) as u64) << 32);
+                let flags = vu32(msg, 12);
                 // SAFETY：单 hart 顺序执行。
                 unsafe { *W_HPA.0.get() = hpa as usize };
+                if flags & super::cmd::EXEC_FLAG_CAPTURE != 0 && hpa != 0 {
+                    unsafe {
+                        *CAP_BASE.0.get() = W_VA + super::cmd::STDOUT_OFF;
+                    }
+                }
                 return hpa as usize;
             }
+        }
+    }
+
+    /// PIPE-1：用户输出。捕获开启时写入 W 块 stdout 区，否则 UART。
+    pub fn out_str(s: &str) {
+        let base = unsafe { *CAP_BASE.0.get() };
+        if base == 0 {
+            putstr(s);
+            return;
+        }
+        for b in s.bytes() {
+            out_byte(base, b);
+        }
+    }
+
+    pub fn out_dec(n: usize) {
+        let base = unsafe { *CAP_BASE.0.get() };
+        if base == 0 {
+            putdec(n);
+            return;
+        }
+        if n == 0 {
+            out_byte(base, b'0');
+            return;
+        }
+        let mut buf = [0u8; 20];
+        let mut i = buf.len();
+        let mut v = n;
+        while v > 0 {
+            i -= 1;
+            buf[i] = b'0' + (v % 10) as u8;
+            v /= 10;
+        }
+        for b in &buf[i..] {
+            out_byte(base, *b);
+        }
+    }
+
+    fn out_byte(base: usize, b: u8) {
+        // SAFETY：W 块已映射；头 = flag u32 + len u32 + bytes。
+        unsafe {
+            let lp = (base + 4) as *mut u32;
+            let len = core::ptr::read_volatile(lp) as usize;
+            if len < super::cmd::STDOUT_MAX {
+                core::ptr::write_volatile((base + 8 + len) as *mut u8, b);
+                core::ptr::write_volatile(lp, (len + 1) as u32);
+            }
+        }
+    }
+
+    /// 单字节用户输出（捕获或 UART）。
+    pub fn out_raw(b: u8) {
+        let base = unsafe { *CAP_BASE.0.get() };
+        if base == 0 {
+            let _ = sos_services::syscall::putchar(b);
+        } else {
+            out_byte(base, b);
         }
     }
 
@@ -680,8 +1374,31 @@ pub mod client {
         vfs_io_at(cmd, path, 0, data_len)
     }
 
-    /// vfs 单次请求（cmd + path + offset + len）。CMD_READ 语义见
-    /// `vfs_protocol`（offset=0 + len=0 = 整文件）。WRITE 忽略 offset。
+    /// vfs 单次请求（cmd + path + offset + len）。CMD_READ / CMD_WRITE
+    /// 语义见 `vfs_protocol`（WRITE offset=0 = 覆盖；`WRITE_APPEND` = 追加）。
+    /// STAT：`(err, kind, size, mtime)`。mtime = 回复 `[24..32]`（CLOCK-1）。
+    pub fn vfs_stat(path: &str) -> (u32, u64, u64, u64) {
+        put_path(path);
+        let msg = send_msg_mut();
+        *msg = Message::new();
+        msg.payload[0] = sos_services::vfs_protocol::CMD_STAT;
+        msg.payload[4..12].copy_from_slice(&(w_hpa() as u64).to_le_bytes());
+        msg.payload[12..16].copy_from_slice(&(PATH_OFF as u32).to_le_bytes());
+        msg.payload[16..20].copy_from_slice(&(path.len() as u32).to_le_bytes());
+        msg.payload[20..24].copy_from_slice(&(DATA_OFF as u32).to_le_bytes());
+        let serr = syscall::ipc_send(VFS_PID, msg);
+        if serr != Error::Success {
+            return (0xFFFF_FFFF, 0, 0, 0);
+        }
+        let reply = wait_reply(VFS_PID, sos_services::vfs_protocol::CMD_STAT);
+        (
+            vu32(&reply, 4),
+            vu64(&reply, 8),
+            vu64(&reply, 16),
+            vu64(&reply, 24),
+        )
+    }
+
     pub fn vfs_io_at(cmd: u8, path: &str, offset: u32, len: u32) -> (u32, u64, u64) {
         put_path(path);
         let msg = send_msg_mut();

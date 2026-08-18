@@ -90,6 +90,52 @@ pub unsafe fn build_identity_map(root: usize, mid: usize, region: usize, region_
     map_range(root, mid, region, region, region_size, PTE_LEAF_FLAGS);
 }
 
+/// MEM-1：给已有恒等映射**追加**一段（不零化表）。`region` 必须紧挨
+/// 既有区域高地址；几何要求同 [`map_range`]。
+pub unsafe fn extend_identity_map(root: usize, mid: usize, region: usize, region_size: usize) {
+    map_range(root, mid, region, region, region_size, PTE_LEAF_FLAGS);
+}
+
+/// PT-3：单帧 GPA→HPA（可散）。不零化表。调用方随后 `hfence.gvma`。
+pub unsafe fn map_frame(root: usize, mid: usize, gpa: usize, hpa: usize) {
+    map_range(root, mid, gpa, hpa, MEGAPAGE, PTE_LEAF_FLAGS);
+}
+
+/// PT-3：清一帧 GPA 叶。
+pub unsafe fn unmap_frame(mid: usize, gpa: usize) {
+    shrink_identity_map(0, mid, gpa, MEGAPAGE);
+}
+
+/// 回读 2MiB 叶的 HPA。V=0 → None。
+pub unsafe fn leaf_hpa(mid: usize, gpa: usize) -> Option<usize> {
+    let mid_tbl = mid as *const usize;
+    let idx = (gpa >> 21) & (MID_ENTRIES - 1);
+    let pte = mid_tbl.add(idx).read();
+    if pte & PTE_V == 0 {
+        None
+    } else {
+        Some((pte >> 10) << 12)
+    }
+}
+
+/// MEM-6：清掉高地址一段恒等 leaf（写 0，不碰 root/其它 leaf）。
+/// `region`/`region_size` 几何同 [`map_range`]。调用方随后 `hfence.gvma`。
+pub unsafe fn shrink_identity_map(_root: usize, mid: usize, region: usize, region_size: usize) {
+    let mid_tbl = mid as *mut usize;
+    let mut idx = (region >> 21) & (MID_ENTRIES - 1);
+    let mut left = region_size / MEGAPAGE;
+    while left > 0 {
+        mid_tbl.add(idx).write(0);
+        idx += 1;
+        left -= 1;
+    }
+}
+
+/// G 阶段 TLB 失效（grow 追加 PTE 后）。无参 = 刷全部 G-stage。
+pub unsafe fn hfence_gvma() {
+    core::arch::asm!("hfence.gvma", options(nomem, nostack, preserves_flags));
+}
+
 /// F2（D44）偏移映射：把 GPA `[gpa_start, gpa_start+size)` 映射到
 /// `[hpa_start, hpa_start+size)`（GPA ≠ HPA，offset = hpa - gpa）。
 /// 用途：第二 guest B2 的 hgatp 把 GPA 0x85000000..0x87000000 映射到

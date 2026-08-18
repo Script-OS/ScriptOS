@@ -6,6 +6,7 @@ version = 4
 name = "apps"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "shared",
  "sos-services",
 ]
@@ -102,6 +103,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "mem"
+version = "0.1.0"
+
+[[package]]
 name = "net"
 version = "0.1.0"
 
@@ -154,6 +159,7 @@ name = "sos-services"
 version = "0.1.0"
 dependencies = [
  "lore-store",
+ "mem",
  "net",
  "shared",
 ]

@@ -9,6 +9,7 @@ members = [
     "crates/boot",
     "crates/hivebase",
     "crates/lore-store",
+    "crates/mem",
     "crates/net",
     "crates/packaging",
     "crates/runtime-wasm",

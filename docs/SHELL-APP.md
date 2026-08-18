@@ -27,7 +27,7 @@ std 用户程序 shell：`Ironclad` REPL 主循环（PS1 → read → prepare �
 
 | ironclad 做法 | 处置 | ScriptOS 对应 |
 |---|---|---|
-| REPL 主循环（PS1 → read → parse → dispatch → loop） | **采纳（模式）** | shell app `run` 循环：`prompt()` → `read_line()`（getchar 11 轮询 + echo/backspace）→ `parse`（tokenize + 前导空格）→ `dispatch`（内建 vs PATH） |
+| REPL 主循环（PS1 → read → parse → dispatch → loop） | **采纳（模式）** | shell app `run` 循环：`prompt()` → `read_line()`（getchar 11 + 行编辑：Ctrl+A/E 等 + Tab）→ `parse` → `dispatch` |
 | 内建 vs PATH 命令分发 | **采纳（模式，已有）** | 内建（cd/exit/help/about/feat）vs vfs STAT → pm CMD_EXEC（D52 既有链） |
 | 错误处理（ErrorHandler 模式） | **采纳（模式）** | 结构化错误行（`... -> ERR (structured, not silent)`，N1 纪律；不 panic 不吞没） |
 | 空白分词 parser | **改造** | 语义同构（空格 tokenize、空段跳过）；`$VAR` 展开 = roadmap（ROADMAP ⑥） |
@@ -63,6 +63,7 @@ shell app **只有一块**（2MiB RWX，映射 VA 0x40000000），数据面区�
 
 | 区 | 块内 offset | 用途 |
 |---|---|---|
+| [0, STORE_IO_SIZE) | < 0xC000 | vfs↔store 数据面（协议硬编码 offset 0；E4 ①b 48KiB）。**与 `.text` 重叠**——vfs `StoreIpc` 必须 save/restore；STAT 不得再 checkout 取 size |
 | [0, _stack_top) | < 0x14000 | 代码/rodata/data/.bss + 16KiB 栈（**链接布局断言收紧点**） |
 | 0x10000 | — | （v1 不使用；blktest 为子进程，用其自身 W 块——预留对齐） |
 | 0x14000 | PATH_OFF | vfs 客户端 path 区（shell 写 → vfs 读） |

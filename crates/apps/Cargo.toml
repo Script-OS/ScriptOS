@@ -2,16 +2,17 @@
 name = "apps"
 version = "0.1.0"
 edition = "2021"
-description = "系统命令应用 crate（Task M1/M2/Shell-app/M5，D52/D54/D55）：apps::cmd 模板库 + 15 命令 app（…/shell/wc）"
+description = "系统命令应用 crate（Task M1/M2/Shell-app/M5/M6/M8，D52/D54/D55）：apps::cmd 模板库 + 28 命令 app（…/head/tail/grep/test）"
 
 # 依赖：shared/ 公共契约（Message/Error/syscall 编号，D31）与 sos-services
 # 支持库（syscall ecall 封装 / console 打印 / pm 协议常量 / vfs 协议常量 /
 # quiet()——复用既有能力，不复制平行实现）。lore-store/net 经 sos-services
 # 传递依赖编译（lib 本体仅链接被引用模块，未引用代码经链接 GC 剔除——hello
-# app 同款形态）。
+# app 同款形态）。blake3 = blake3sum 专用（default-features=false，同 lore-store）。
 [dependencies]
 shared = { path = "../shared" }
 sos-services = { path = "../sos-services" }
+blake3 = { version = "1.8.6", default-features = false }
 
 [[bin]]
 name = "echo"
@@ -72,3 +73,55 @@ path = "src/bin/shell.rs"
 [[bin]]
 name = "wc"
 path = "src/bin/wc.rs"
+
+[[bin]]
+name = "touch"
+path = "src/bin/touch.rs"
+
+[[bin]]
+name = "pwd"
+path = "src/bin/pwd.rs"
+
+[[bin]]
+name = "clear"
+path = "src/bin/clear.rs"
+
+[[bin]]
+name = "sleep"
+path = "src/bin/sleep.rs"
+
+[[bin]]
+name = "cmp"
+path = "src/bin/cmp.rs"
+
+[[bin]]
+name = "blake3sum"
+path = "src/bin/blake3sum.rs"
+
+[[bin]]
+name = "find"
+path = "src/bin/find.rs"
+
+[[bin]]
+name = "cp"
+path = "src/bin/cp.rs"
+
+[[bin]]
+name = "mv"
+path = "src/bin/mv.rs"
+
+[[bin]]
+name = "head"
+path = "src/bin/head.rs"
+
+[[bin]]
+name = "tail"
+path = "src/bin/tail.rs"
+
+[[bin]]
+name = "grep"
+path = "src/bin/grep.rs"
+
+[[bin]]
+name = "test"
+path = "src/bin/test.rs"

@@ -1,0 +1,89 @@
+//! apps::line_edit host 单测：按键解码、行内编辑、Tab 公共前缀。
+
+use apps::line_edit::{
+    backspace, common_prefix_len, decode, filter_prefix, insert, is_command_token, kill_to_start,
+    kill_word, replace_token, split_path_token, token_span, COMMANDS, Esc, Key,
+};
+
+#[test]
+fn decode_ctrl_a_e_and_arrows() {
+    let mut e = Esc::Idle;
+    assert_eq!(decode(&mut e, 0x01), Some(Key::Home));
+    assert_eq!(decode(&mut e, 0x05), Some(Key::End));
+    assert_eq!(decode(&mut e, 0x02), Some(Key::Left));
+    assert_eq!(decode(&mut e, 0x06), Some(Key::Right));
+    assert_eq!(decode(&mut e, 0x09), Some(Key::Tab));
+    assert_eq!(decode(&mut e, 0x1b), None);
+    assert_eq!(e, Esc::Esc);
+    assert_eq!(decode(&mut e, b'['), None);
+    assert_eq!(decode(&mut e, b'D'), Some(Key::Left));
+    assert_eq!(e, Esc::Idle);
+    assert_eq!(decode(&mut e, 0x1b), None);
+    assert_eq!(decode(&mut e, b'['), None);
+    assert_eq!(decode(&mut e, b'3'), None);
+    assert_eq!(decode(&mut e, b'~'), Some(Key::Delete));
+}
+
+#[test]
+fn insert_middle_and_home_end_shapes() {
+    let mut buf = [0u8; 32];
+    let mut len = 0usize;
+    let mut cur = 0usize;
+    for c in b"echo" {
+        assert!(insert(&mut buf, &mut len, &mut cur, *c));
+    }
+    assert_eq!(&buf[..len], b"echo");
+    assert_eq!(cur, 4);
+    cur = 2;
+    assert!(insert(&mut buf, &mut len, &mut cur, b'X'));
+    assert_eq!(&buf[..len], b"ecXho");
+    assert!(backspace(&mut buf, &mut len, &mut cur));
+    assert_eq!(&buf[..len], b"echo");
+}
+
+#[test]
+fn kill_word_and_kill_to_start() {
+    let mut buf = *b"ls  /tmp/x";
+    let mut len = 10usize;
+    let mut cur = 10usize;
+    kill_word(&mut buf, &mut len, &mut cur);
+    assert_eq!(&buf[..len], b"ls  ");
+    assert_eq!(cur, 4);
+    kill_to_start(&mut buf, &mut len, &mut cur);
+    assert_eq!(len, 0);
+}
+
+#[test]
+fn token_and_command_vs_path() {
+    let line = b"cat /tm";
+    assert_eq!(token_span(line, 7, 7), (4, 7));
+    assert!(!is_command_token(line, 4));
+    assert!(is_command_token(b"ca", 0));
+    assert_eq!(split_path_token(b"/tmp/f"), (b"/tmp/".as_ref(), b"f".as_ref()));
+    assert_eq!(split_path_token(b"rel"), (b"".as_ref(), b"rel".as_ref()));
+}
+
+#[test]
+fn tab_common_prefix_from_command_list() {
+    let mut out: [&[u8]; 8] = [&[]; 8];
+    let n = filter_prefix(COMMANDS, b"c", &mut out);
+    assert!(n >= 3);
+    assert!(out[..n].iter().any(|c| *c == b"cat"));
+    assert!(out[..n].iter().any(|c| *c == b"cd"));
+    let p = common_prefix_len(&out[..n]);
+    assert_eq!(p, 1);
+    let n2 = filter_prefix(COMMANDS, b"cap", &mut out);
+    assert_eq!(n2, 1);
+    assert_eq!(out[0], b"caps");
+}
+
+#[test]
+fn replace_token_grows_and_shrinks() {
+    let mut buf = [0u8; 32];
+    buf[..5].copy_from_slice(b"ca /x");
+    let mut len = 5usize;
+    let mut cur = 2usize;
+    assert!(replace_token(&mut buf, &mut len, &mut cur, 0, 2, b"cat"));
+    assert_eq!(&buf[..len], b"cat /x");
+    assert_eq!(cur, 3);
+}

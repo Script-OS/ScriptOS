@@ -1,0 +1,7 @@
+[package]
+name = "mem"
+version = "0.1.0"
+edition = "2021"
+description = "ScriptOS size-class heap (MEM-1): no_std, caller arena, mimalloc-inspired classes — not a vendor port"
+
+[dependencies]

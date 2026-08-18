@@ -16,7 +16,7 @@ global_asm!(include_str!("../../entry.S"));
 #[cfg(target_arch = "riscv64")]
 use apps::client;
 #[cfg(target_arch = "riscv64")]
-use apps::cmd::{arg, argc, exit_protocol};
+use apps::cmd::{arg, argc, exit_protocol, exit_protocol_status};
 #[cfg(target_arch = "riscv64")]
 use sos_services::console::{putdec, putstr};
 #[cfg(target_arch = "riscv64")]
@@ -33,13 +33,13 @@ pub extern "C" fn rust_main() -> ! {
     client::wait_go();
     if argc() == 0 {
         putstr("cat: usage: cat <path>\n");
-        exit_protocol();
+        exit_protocol_status(1);
     }
     let path = match arg(0) {
         Some(p) => p,
         None => {
             putstr("cat: usage: cat <path>\n");
-            exit_protocol();
+            exit_protocol_status(1);
         }
     };
     let (err, len, _) = client::vfs_io(CMD_READ, path, 0);
@@ -51,18 +51,20 @@ pub extern "C" fn rust_main() -> ! {
         putstr(" -> ");
         putdec(len as usize);
         putstr(" bytes\n");
+        exit_protocol();
     } else if err == ERR_CAP_DENIED {
         putstr("cat ");
         putstr(path);
         putstr(" -> CapDenied (no CAP_FS_READ; D40-3 interception at vfs)\n");
+        exit_protocol_status(1);
     } else {
         putstr("cat ");
         putstr(path);
         putstr(" -> ");
         putstr(client::vfs_err_name(err));
         putstr(" (structured, not silent)\n");
+        exit_protocol_status(1);
     }
-    exit_protocol()
 }
 
 #[cfg(target_arch = "riscv64")]

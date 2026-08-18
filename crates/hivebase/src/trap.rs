@@ -30,7 +30,7 @@
 //! 上下文切换契约见 `hs_entry.S` 头部注释（host frame / sscratch 约定）。
 
 use crate::console::{halt, putchar, putdec, puthex, putstr};
-use crate::context::{GuestContext, GuestState, CURRENT_GUEST};
+use crate::context::{this_hart, GuestContext, GuestState, CURRENT_GUESTS};
 use crate::csr;
 use crate::mmu::hgatp_value;
 
@@ -67,10 +67,12 @@ const ECALL_YIELD_DONE: usize = 0x5941;
 
 /// W1 workspace 操作组（syscall 12 → 内核 VS ecall 转发；与 sos-kernel
 /// console.rs 的 ecall_workspace 互指，两处必须一致）。a0=op、a1=id、
-/// a2=reserved（内核已校验 0）。guest 表/区域/轮转语义都在 HS（D28）——
+/// a2=reserved（op 0–6/8 内核已校验 0；MEM-1/6 op 7/9 的 a2 = 2MiB
+/// 单位数，内核原样转发）。guest 表/区域/轮转语义都在 HS（D28）——
 /// 内核只转发，本值不会到达 M 态（bit10 已委派给 HS）。
 /// W2 追加：op 5 = 前台切换（switch）、op 6 = 自身 ws id + 前台查询
 /// （shell 提示符 [A]/[B]；B 的首次 op 6 = B 静默 boot 完成信号）。
+/// MEM-1 追加：op 7 = grow。MEM-5：op 8 = quota。MEM-6：op 9 = shrink。
 const ECALL_WS_OPS: usize = 0x5753_3132; // "WS12"
 
 /// SBI v0.2+ EID：TIME（"TIME"）。
@@ -188,9 +190,13 @@ pub unsafe fn run_guest(ctx: &mut GuestContext) -> usize {
     // （读-改-写保留其余位）。guest 自身经 vsip 写入的应答直接反映在
     // mip/hvip 的 bit6 上，因此这里恢复的是「该 guest 最后一次离开时的状态」。
     csr::write_hvip((csr::read_hvip() & !HVIP_VSTIP) | ctx.saved_hvip);
-    // 与 hs_entry.S 同步：CURRENT_GUEST 由 _enter_guest 写入，这里冗余写入
-    // 使该符号成为链接根（避免被 linker GC）。
-    CURRENT_GUEST = ctx as *mut GuestContext as usize;
+    // 与 hs_entry.S 同步：CURRENT_GUESTS[tp] 由 _enter_guest 写入，这里
+    // 冗余写入使该符号成为链接根（避免被 linker GC）。
+    let hart = this_hart();
+    if hart < crate::context::MAX_HARTS {
+        CURRENT_GUESTS[hart] = ctx as *mut GuestContext as usize;
+        ctx.host_hart = hart;
+    }
     let code = _enter_guest(ctx);
     // 离开 guest：保存其未应答的 VSTIP 位（0 或 0x40；其余位不入账）
     ctx.saved_hvip = csr::read_hvip() & HVIP_VSTIP;
@@ -334,13 +340,18 @@ extern "C" fn hs_trap_handle(
                 }
                 ECALL_WS_OPS => {
                     // W1（syscall 12）：workspace 操作组——内核只校验参数并
-                    // 转发（a0=op、a1=id、a2=reserved 已内核校验 0）；guest
-                    // 表动态操作（list/status/create/destroy/restart）在 HS
-                    // 执行（D28 职责），(err, data) 写回 guest a0/a1
+                    // 转发（a0=op、a1=id、a2=reserved：op 0–6/8 已校验 0，
+                    // MEM-1/6 op 7/9 原样传单位数）；guest 表动态操作
+                    // （list/status/create/destroy/restart/switch/self/grow/quota/shrink）
+                    // 在 HS 执行（D28 职责），(err, data) 写回 guest a0/a1
                     // （TrapReturn 同款 a0/a1 传递）。恢复同一 guest（返回
                     // 0）：ws ops 来自活动 guest A，其执行流不被打断。
-                    let (err, data) =
-                        crate::workspace::ws_dispatch(g.regs[10], g.regs[11], g.regs[12]);
+                    let (err, data) = crate::rpc::call(
+                        crate::rpc::OP_WS,
+                        g.regs[10],
+                        g.regs[11],
+                        g.regs[12],
+                    );
                     g.regs[10] = err;
                     g.regs[11] = data;
                     g.sepc = sepc + 4;

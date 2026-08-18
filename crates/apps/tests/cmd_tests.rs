@@ -16,7 +16,10 @@
 //!   非 UTF-8 拒绝；
 //! - 负向：i ≥ argc → None、argc=0 → arg(0)=None、坏指针不 panic。
 
-use apps::cmd::{arg_at_with, argc_at_with, VaMem, ARGC_MAX, ARGV_MAX, ARGV_OFF};
+use apps::cmd::{
+    arg_at_with, argc_at_with, exit_status_bytes, exit_status_from_payload, VaMem, ARGC_MAX,
+    ARGV_MAX, ARGV_OFF,
+};
 
 /// 假块（4KiB，承载 argv 区 [ARGV_OFF, ARGV_OFF+ARGV_MAX) 的 VA 域内容）。
 struct FakeBlock([u8; 4096]);
@@ -220,17 +223,26 @@ fn launch_tag_maps_known_apps_and_rejects_unknown() {
 #[test]
 fn bin_table_tags_are_unique_and_slot_aligned() {
     use sos_services::bin_protocol::{
-        tag_from_name, BIN_APPS, BIN_CACHE_BASE, BIN_HEADER_LEN, BIN_SLOT, IMAGE_CAP, TAG_SHELL,
-        TAG_WC,
+        tag_from_name, BIN_APPS, BIN_CACHE_BASE, BIN_HEADER_LEN, BIN_SLOT, IMAGE_CAP, TAG_MV,
+        TAG_SHELL, TAG_WC,
     };
-    assert_eq!(BIN_APPS.len(), 15);
+    assert_eq!(BIN_APPS.len(), 28);
     assert_eq!(BIN_APPS[13].name, "shell");
     assert_eq!(BIN_APPS[13].tag, TAG_SHELL);
     assert_eq!(BIN_APPS[14].name, "wc");
     assert_eq!(BIN_APPS[14].tag, TAG_WC);
+    assert_eq!(BIN_APPS[15].name, "touch");
+    assert_eq!(BIN_APPS[23].name, "mv");
+    assert_eq!(BIN_APPS[23].tag, TAG_MV);
+    assert_eq!(BIN_APPS[24].name, "head");
+    assert_eq!(BIN_APPS[25].name, "tail");
+    assert_eq!(BIN_APPS[26].name, "grep");
+    assert_eq!(BIN_APPS[27].name, "test");
     assert_eq!(BIN_HEADER_LEN, 8);
-    assert_eq!(IMAGE_CAP, 15864);
-    let mut seen = [0u32; 15];
+    assert_eq!(BIN_SLOT, 0xC000);
+    assert_eq!(IMAGE_CAP, sos_services::vfs_protocol::FS_CONTENT_MAX - BIN_HEADER_LEN);
+    assert!(BIN_HEADER_LEN + IMAGE_CAP < BIN_SLOT);
+    let mut seen = [0u32; 28];
     for (i, a) in BIN_APPS.iter().enumerate() {
         assert_eq!(a.va, BIN_CACHE_BASE + i * BIN_SLOT);
         assert_eq!(a.tag, tag_from_name(a.name));
@@ -241,6 +253,66 @@ fn bin_table_tags_are_unique_and_slot_aligned() {
     }
 }
 
+#[test]
+fn env_pack_get_set_and_expand() {
+    use apps::cmd::{env_get, env_pack, env_set, expand_vars, path_next};
+    let mut buf = [0u8; 256];
+    let n = env_pack(&[(b"PATH", b"/bin"), (b"FOO", b"hi")], &mut buf).unwrap();
+    assert_eq!(env_get(&buf[..n], b"PATH"), Some(b"/bin".as_ref()));
+    assert_eq!(env_get(&buf[..n], b"FOO"), Some(b"hi".as_ref()));
+    assert_eq!(env_get(&buf[..n], b"NOPE"), None);
+    let n = env_set(&mut buf, n, b"FOO", b"bar").unwrap();
+    assert_eq!(env_get(&buf[..n], b"FOO"), Some(b"bar".as_ref()));
+    let mut out = [0u8; 64];
+    let m = expand_vars(b"x$FOO/${PATH}!", &buf[..n], &mut out).unwrap();
+    assert_eq!(&out[..m], b"xbar//bin!");
+    let (d0, n0) = path_next(b"/bin:/tmp", 0);
+    assert_eq!(d0, Some(b"/bin".as_ref()));
+    let (d1, n1) = path_next(b"/bin:/tmp", n0);
+    assert_eq!(d1, Some(b"/tmp".as_ref()));
+    assert_eq!(path_next(b"/bin:/tmp", n1).0, None);
+}
+
+#[test]
+fn parse_stages_redir_and_pipe() {
+    use apps::cmd::{join_tokens, split_pipes, strip_redir, IoRedir};
+    let mut stages: [&[u8]; 4] = [&b""[..]; 4];
+    let n = split_pipes(b"echo hi | wc -l", &mut stages);
+    assert_eq!(n, 2);
+    assert_eq!(stages[0], b"echo hi");
+    assert_eq!(stages[1], b"wc -l");
+    let mut io = IoRedir::default();
+    let mut keep: [&[u8]; 8] = [&b""[..]; 8];
+    let k = strip_redir(b"echo hi > /tmp/o", &mut io, &mut keep);
+    assert_eq!(k, 2);
+    assert_eq!(keep[0], b"echo");
+    assert_eq!(keep[1], b"hi");
+    assert_eq!(io.stdout, Some(b"/tmp/o".as_ref()));
+    assert!(!io.append);
+    let mut joined = [0u8; 16];
+    let jn = join_tokens(&keep[1..k], &mut joined).unwrap();
+    assert_eq!(&joined[..jn], b"hi");
+    let mut io2 = IoRedir::default();
+    let k2 = strip_redir(b"cat < /tmp/i", &mut io2, &mut keep);
+    assert_eq!(k2, 1);
+    assert_eq!(keep[0], b"cat");
+    assert_eq!(io2.stdin, Some(b"/tmp/i".as_ref()));
+}
+
+#[test]
+fn exit_status_payload_roundtrip() {
+    assert_eq!(exit_status_bytes(0), [0, 0, 0, 0]);
+    assert_eq!(exit_status_bytes(1), [1, 0, 0, 0]);
+    assert_eq!(exit_status_from_payload(&[3, 0, 0, 0, 1, 0, 0, 0]), 1);
+    assert_eq!(exit_status_from_payload(&[3]), 0);
+    assert_eq!(exit_status_from_payload(&[]), 0);
+    assert_eq!(
+        sos_services::shell_protocol::LAST_STATUS_OFF,
+        0x13FF8
+    );
+    assert!(sos_services::shell_protocol::LAST_STATUS_OFF < 0x14000);
+}
+
 // ---------------------------------------------------------------------------
 // Task W1（D28）纯解析 helper：ws_sub_op（/bin/ws 子命令 → syscall 12 op）
 // 与 ws_state_name（状态码 → 显示名）。host 真实执行——失败判据 = 任一条
@@ -248,8 +320,9 @@ fn bin_table_tags_are_unique_and_slot_aligned() {
 // ---------------------------------------------------------------------------
 
 use apps::cmd::{ws_state_name, ws_sub_op};
-use shared::{WS_OP_CREATE, WS_OP_DESTROY, WS_OP_LIST, WS_OP_RESTART, WS_OP_STATUS,
-             WS_OP_SWITCH, WS_STATE_DEAD, WS_STATE_DONE, WS_STATE_RUNNING};
+use shared::{WS_OP_CREATE, WS_OP_DESTROY, WS_OP_GROW, WS_OP_LIST, WS_OP_QUOTA, WS_OP_RESTART,
+             WS_OP_SHRINK,
+             WS_OP_STATUS, WS_OP_SWITCH, WS_STATE_DEAD, WS_STATE_DONE, WS_STATE_RUNNING};
 
 #[test]
 fn ws_sub_op_maps_all_commands_and_rejects_unknown() {
@@ -259,6 +332,9 @@ fn ws_sub_op_maps_all_commands_and_rejects_unknown() {
     assert_eq!(ws_sub_op("destroy"), Some(WS_OP_DESTROY));
     assert_eq!(ws_sub_op("restart"), Some(WS_OP_RESTART));
     assert_eq!(ws_sub_op("switch"), Some(WS_OP_SWITCH));
+    assert_eq!(ws_sub_op("grow"), Some(WS_OP_GROW));
+    assert_eq!(ws_sub_op("quota"), Some(WS_OP_QUOTA));
+    assert_eq!(ws_sub_op("shrink"), Some(WS_OP_SHRINK));
     // 负向：未知/空/前缀空白 → None（结构化 usage，不猜测）。
     assert_eq!(ws_sub_op(""), None);
     assert_eq!(ws_sub_op("lis"), None);
@@ -372,15 +448,22 @@ fn resolve_path_truncates_to_cap() {
 }
 
 #[test]
-fn is_path_cmd_matches_five_file_ops() {
+fn is_path_cmd_matches_file_ops() {
     assert!(is_path_cmd(b"ls"));
     assert!(is_path_cmd(b"cat"));
     assert!(is_path_cmd(b"mkdir"));
     assert!(is_path_cmd(b"rm"));
     assert!(is_path_cmd(b"write"));
+    assert!(is_path_cmd(b"touch"));
+    assert!(is_path_cmd(b"cp"));
+    assert!(is_path_cmd(b"mv"));
+    assert!(is_path_cmd(b"find"));
     assert!(!is_path_cmd(b"echo"));
     assert!(!is_path_cmd(b"ps"));
     assert!(!is_path_cmd(b"ws"));
+    assert!(!is_path_cmd(b"pwd"));
+    assert!(!is_path_cmd(b"cmp"));
+    assert!(!is_path_cmd(b"blake3sum"));
 }
 
 #[test]
@@ -389,6 +472,8 @@ fn encode_exec_argv_path_echo_and_tokenize() {
     // 无参 ls → cwd 原样。
     let n = encode_exec_argv(b"ls", b"", b"/tmp", &mut out).unwrap();
     assert_eq!(&out[..n], b"/tmp\0");
+    let n = encode_exec_argv(b"ls", b"-l", b"/tmp", &mut out).unwrap();
+    assert_eq!(&out[..n], b"-l\0/tmp\0");
     // 相对 ls。
     let n = encode_exec_argv(b"ls", b"foo", b"/tmp", &mut out).unwrap();
     assert_eq!(&out[..n], b"/tmp/foo\0");
@@ -404,6 +489,26 @@ fn encode_exec_argv_path_echo_and_tokenize() {
     // 其余 tokenize。
     let n = encode_exec_argv(b"ws", b"status 2", b"/", &mut out).unwrap();
     assert_eq!(&out[..n], b"status\02\0");
+    // M6：pwd 注入 cwd。
+    let n = encode_exec_argv(b"pwd", b"", b"/tmp", &mut out).unwrap();
+    assert_eq!(&out[..n], b"/tmp\0");
+    // M6：cp/mv 两个路径。
+    let n = encode_exec_argv(b"cp", b"t u", b"/tmp", &mut out).unwrap();
+    assert_eq!(&out[..n], b"/tmp/t\0/tmp/u\0");
+    let n = encode_exec_argv(b"mv", b"/a /b", b"/tmp", &mut out).unwrap();
+    assert_eq!(&out[..n], b"/a\0/b\0");
+    // M6：find 仅首参解析，-name pat 原样。
+    let n = encode_exec_argv(b"find", b"/tmp -name t", b"/", &mut out).unwrap();
+    assert_eq!(&out[..n], b"/tmp\0-name\0t\0");
+    // M6：rm -r 透传选项后解析路径。
+    let n = encode_exec_argv(b"rm", b"-r demo", b"/tmp", &mut out).unwrap();
+    assert_eq!(&out[..n], b"-r\0/tmp/demo\0");
+    // M6：touch 首参。
+    let n = encode_exec_argv(b"touch", b"t", b"/tmp", &mut out).unwrap();
+    assert_eq!(&out[..n], b"/tmp/t\0");
+    // PIPE-1：wc 非 path_cmd，管道交接路径按 token 原样。
+    let n = encode_exec_argv(b"wc", b"-l /tmp/.pipe", b"/tmp", &mut out).unwrap();
+    assert_eq!(&out[..n], b"-l\0/tmp/.pipe\0");
 }
 
 #[test]
@@ -448,6 +553,50 @@ fn count_lines_counts_newlines_only() {
     assert_eq!(count_lines(b"\n"), 1);
 }
 
+#[test]
+fn parse_head_tail_default_valued_and_errors() {
+    use apps::cmd::{parse_head_tail, CountKind, HeadTailErr};
+    let p = parse_head_tail(&["note.txt"]).unwrap();
+    assert_eq!(p.kind, CountKind::Lines);
+    assert_eq!(p.n, 10);
+    assert_eq!(p.path_i, 0);
+    let p = parse_head_tail(&["-c", "2", "/tmp/note.txt"]).unwrap();
+    assert_eq!(p.kind, CountKind::Bytes);
+    assert_eq!(p.n, 2);
+    assert_eq!(p.path_i, 2);
+    let p = parse_head_tail(&["-n", "1", "/tmp/a"]).unwrap();
+    assert_eq!(p.kind, CountKind::Lines);
+    assert_eq!(p.n, 1);
+    assert_eq!(parse_head_tail(&["-x", "f"]), Err(HeadTailErr::Unknown(b'x')));
+    assert_eq!(parse_head_tail(&["-n"]), Err(HeadTailErr::NeedValue));
+    assert_eq!(parse_head_tail(&["-c", "0", "f"]), Err(HeadTailErr::BadValue));
+    assert_eq!(parse_head_tail(&[]), Err(HeadTailErr::Usage));
+}
+
+#[test]
+fn grep_count_and_parse_test() {
+    use apps::cmd::{grep_count, parse_test, TestErr, TestKind};
+    assert_eq!(grep_count(b"hello", b"ell"), 1);
+    assert_eq!(grep_count(b"a\nb\nac\n", b"a"), 2);
+    assert_eq!(grep_count(b"zz\n", b"a"), 0);
+    let t = parse_test(&["-f", "/tmp/x"]).unwrap();
+    assert_eq!(t.kind, TestKind::File);
+    assert_eq!(t.a, 1);
+    let t = parse_test(&["hello", "=", "hello"]).unwrap();
+    assert_eq!(t.kind, TestKind::Eq);
+    assert_eq!(parse_test(&[]), Err(TestErr::Usage));
+}
+
+#[test]
+fn first_and_last_n_lines_slices() {
+    use apps::cmd::{first_n_lines, last_n_lines};
+    assert_eq!(first_n_lines(b"a\nb\nc\n", 2), b"a\nb\n");
+    assert_eq!(first_n_lines(b"hello", 1), b"hello");
+    assert_eq!(last_n_lines(b"a\nb\nc", 1), b"c");
+    assert_eq!(last_n_lines(b"a\nb\n", 1), b"b\n");
+    assert_eq!(last_n_lines(b"hello", 3), b"hello");
+}
+
 /// NORMAL 默认 shell 用户可见文案（apps-shell 实际 putstr 的同一常量）。
 #[test]
 fn normal_shell_copy_matches_current_surface() {
@@ -459,7 +608,15 @@ fn normal_shell_copy_matches_current_surface() {
     assert!(NORMAL_BANNER.contains("net-on-demand; try 'help'"));
     assert!(!NORMAL_BANNER.contains("service-shell:"));
     assert!(!NORMAL_BANNER.contains("demo"));
+    assert!(HELP_FILE_LINE.contains("ls [-l] [path]"));
     assert!(HELP_FILE_LINE.contains("wc [-c|-l] <path>"));
+    assert!(HELP_FILE_LINE.contains("head|tail [-n N|-c N] <path>"));
+    assert!(HELP_FILE_LINE.contains("grep <pat> <file>"));
+    assert!(HELP_SYS_LINE.contains("test -f|-d"));
+    assert!(HELP_FILE_LINE.contains("touch <path>"));
+    assert!(HELP_FILE_LINE.contains("rm [-r] <path>"));
+    assert!(HELP_SYS_LINE.contains("pwd"));
+    assert!(HELP_SYS_LINE.contains("sleep <secs>"));
     assert!(!HELP_FEAT_LINE.contains("demo"));
     assert!(!ABOUT_TAIL.contains("demo"));
     let surfaces = [
@@ -481,4 +638,60 @@ fn normal_shell_copy_matches_current_surface() {
         assert!(!line.contains("try 'demo"), "{line:?}");
     }
     assert!(FEAT_LINES.iter().any(|l| l.contains("wc")));
+    assert!(FEAT_LINES.iter().any(|l| l.contains("blake3sum")));
+}
+
+// ---------------------------------------------------------------------------
+// Task M6：name_matches / hex_lower / parse_secs / cmp_first_diff /
+// parse_ls_entry。
+// ---------------------------------------------------------------------------
+
+use apps::cmd::{cmp_first_diff, hex_lower, name_matches, parse_ls_entry, parse_secs};
+
+#[test]
+fn parse_secs_accepts_valid_and_rejects_invalid() {
+    assert_eq!(parse_secs("0"), Some(0));
+    assert_eq!(parse_secs("1"), Some(1));
+    assert_eq!(parse_secs("999"), Some(999));
+    assert_eq!(parse_secs(""), None);
+    assert_eq!(parse_secs("1000"), None);
+    assert_eq!(parse_secs("1a"), None);
+    assert_eq!(parse_secs("-1"), None);
+}
+
+#[test]
+fn name_matches_is_substring_not_glob() {
+    assert!(name_matches(b"note.txt", b"t"));
+    assert!(name_matches(b"t", b"t"));
+    assert!(name_matches(b"abc", b""));
+    assert!(!name_matches(b"demo", b"t"));
+    assert!(!name_matches(b"ab", b"*"));
+    assert!(!name_matches(b"ab", b"abc"));
+}
+
+#[test]
+fn hex_lower_encodes_lowercase() {
+    let mut out = [0u8; 8];
+    assert_eq!(hex_lower(&[0x00, 0xab, 0xff, 0x10], &mut out), Some(8));
+    assert_eq!(&out, b"00abff10");
+    let mut tiny = [0u8; 3];
+    assert!(hex_lower(&[0x00, 0x01], &mut tiny).is_none());
+}
+
+#[test]
+fn cmp_first_diff_identical_and_offset() {
+    assert_eq!(cmp_first_diff(b"hello", b"hello"), None);
+    assert_eq!(cmp_first_diff(b"", b""), None);
+    assert_eq!(cmp_first_diff(b"ab", b"ac"), Some(1));
+    assert_eq!(cmp_first_diff(b"ab", b"abc"), Some(2));
+    assert_eq!(cmp_first_diff(b"abc", b"ab"), Some(2));
+    assert_eq!(cmp_first_diff(b"x", b"y"), Some(0));
+}
+
+#[test]
+fn parse_ls_entry_strips_dir_slash() {
+    assert_eq!(parse_ls_entry(b""), None);
+    assert_eq!(parse_ls_entry(b"/"), None);
+    assert_eq!(parse_ls_entry(b"note.txt"), Some((&b"note.txt"[..], false)));
+    assert_eq!(parse_ls_entry(b"demo/"), Some((&b"demo"[..], true)));
 }

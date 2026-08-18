@@ -27,6 +27,7 @@ crates/                       # Cargo workspace（任务启动时初始化）
 ├── sos-kernel/               # Task C：极简微内核（共享契约 owner）
 ├── sos-services/             # Task D：系统服务栈
 ├── lore-store/               # Task E：lore 集成
+├── mem/                      # Task MEM：size-class 堆（caller arena；非 mimalloc 移植）
 ├── packaging/                # Task F1：包/装配（服务层；F2 改造 hivebase/boot）
 ├── security/                 # Task G：Capability
 ├── net/                      # Task H：网络渠道抽象
@@ -56,7 +57,7 @@ D 后并行：{F1, G, I}；F1 后 {F1b, F2}（F1b 可与 F2 并行）；J 依赖
 | 后续 | F1b（死亡报告通道，依赖 F1 + Task C 确认编号 9）、F2（依赖 B + F1，hivebase/boot crate 授权面） | F1 完成后启动，独立 review；F1b 与 F2 可并行 |
 | 后续 | J（交互闭环，依赖 F1 + F1b + F2 + I 合入；J1 的 W1 固件验证与 W5 ps 可在合入前并行准备） | 合入后启动；hivebase/sos-kernel/sos-services 文件所有权按任务归口 |
 | 后续 | SM（多 hart 调度演进，依赖 W2/W2-FIX 合入；S0/S1 可与 M5/Shell-app/N3 并行启动；S2 需固件升级 preflight 先行） | 文件所有权：hivebase/boot/run.sh（+ 新 verify-mp.sh）；sos-kernel 预计零改动（guest 单 vCPU，D58） |
-| **2026-08-17 架构师三线并行规划（POC 后阶段权威，用户批准启动）** | **A 特权线**：SM 系列 S0/S1 → S2 preflight → S2-1..6 central（-smp 2 验证/-smp 4 验收）→ S4 前台优先——hivebase/boot 排他、sos-kernel 零改动红线（D58）。**B 应用线**：Shell-app（D54，先行）→ M5（wc pilot）→ M6 选批 → M7/M8——apps/service_pm/service_shell/run.sh。**C OS 依赖线**：ROADMAP 清单 ① offset+len 读 → ③ 流式写 → ② STAT 元数据 → ⑦ 墙钟（FS/时钟系列，sos-services 面）；④ 管道/fd ⑤ 退出码（D52④ 修订待用户确认）⑥ env ⑧ 终端按用户决策顺序立项。**并行约束**：run.sh 三线共享——S1 判定块纯追加先行合入，随后 Shell-app 判定迁移（轻量错峰）；QEMU 验证资源（端口 18001 + 宿主负载敏感 flake）串行使用；主要矛盾 = 单 hart 顺序执行假设（内核 42 处 + hivebase 53 处论证）——S1 的 R1 三分法审计 + pick_next hart 中立契约（R2）是多 hart 的正确前置（先换骨架后上并发）。门禁恒为：VERIFY -smp 1 逐字回归 + 'D'/'N' 判定集 + 零 flake |
+| **2026-08-17 架构师三线并行规划（POC 后阶段权威，用户批准启动）** | **A 特权线**：SM 系列 S0/S1 → S2 preflight → S2-1..6 central（-smp 2 验证/-smp 4 验收）→ S4 前台优先——hivebase/boot 排他、sos-kernel 零改动红线（D58）。**B 应用线**：Shell-app（D54，先行）→ M5（wc pilot）→ M6 选批 → M7/M8——apps/service_pm/service_shell/run.sh。**C OS 依赖线**：ROADMAP 清单 ① offset+len 读 → ③ 流式写 → ② STAT 元数据 → ⑦ 墙钟（FS/时钟系列，sos-services 面）；④ 管道/重定向（PIPE-1 已落地）⑤ 退出码（RESULT-1 已落地）⑥ env（ENV-1 已落地，D52④ 默认仍 `/bin`）⑧ 终端（TERM-1 已落地）。`&&`/`||`/内核 pipe/PS1 仍后置。**并行约束**：run.sh 三线共享——S1 判定块纯追加先行合入，随后 Shell-app 判定迁移（轻量错峰）；QEMU 验证资源（端口 18001 + 宿主负载敏感 flake）串行使用；主要矛盾 = 单 hart 顺序执行假设（内核 42 处 + hivebase 53 处论证）——S1 的 R1 三分法审计 + pick_next hart 中立契约（R2）是多 hart 的正确前置（先换骨架后上并发）。门禁恒为：VERIFY -smp 1 逐字回归 + 'D'/'N' 判定集 + 零 flake |
 
 ## 3. 任务规格
 
@@ -241,6 +242,418 @@ D 后并行：{F1, G, I}；F1 后 {F1b, F2}（F1b 可与 F2 并行）；J 依赖
 
 **验证摘要（host + 交叉，2026-08-17）**：lore-store 12/12；sos-services lib 12/12（bin 表 2 + wasm 4 + `read_slice` 6）；apps 16/16；sos-services + apps riscv64 `--release` 零警零错。
 
+### Task FS-3：vfs CMD_WRITE offset/append（ROADMAP 清单 ③；状态=实现完成——host+交叉）
+
+> coreutils 大文件 `cp`/`dd`/`>>` 的 OS 依赖。不新命令、不新 syscall；复用 CMD_WRITE=4，载荷尾 4B（FS-2 起 READ 已用；旧 WRITE 客户端清零 = 覆盖）。
+
+**Implementation Goal**：CMD_WRITE 支持覆盖 / 追加 / 定点写。`offset=0` 整文件覆盖（旧行为，含 `data_len=0` 空文件）。`offset=0xFFFFFFFF` 追加。`offset=N` 从 N 起写，超过原长零填。结果 > FS_CONTENT_MAX → InvalidArg。lorefs/tmpfs 先读出再 `write_apply` 再整对象写回（不引入流式后端）。值 0 = 本次写入字节数。
+
+**Allowed Change Surface**：`docs/PLAN.md`（本节 + 状态表）；`crates/apps/ROADMAP.md` §4 ③；`crates/sos-services/src/lib.rs` `vfs_protocol`（CMD_WRITE 注释 + `WRITE_APPEND` + `write_apply` + host 测）；`crates/sos-services/src/bin/service_vfs.rs`（WRITE 读 [28..32]，`fs_write`/`tmp_write`）；`crates/apps/src/lib.rs` `vfs_io_at` 注释。不得动：syscall/shared/内核/hivebase/`bin_protocol`、CMD_WRITE 编号、READ/LS/STAT、`service_pm::fs_req` / `service_shell::fs_io` 调用点（仍走 offset=0）、lore-store 写 API。
+
+**Required Invariants**：① syscall/shared 零改动；② CMD_WRITE=4 不动；③ `offset=0` = 覆盖（VERIFY write 行逐字）；④ `WRITE_APPEND` = 追加；⑤ `offset=N` 可增长、空洞零填；⑥ 超 FS_CONTENT_MAX → InvalidArg；⑦ 目录 EISDIR；⑧ 值 0 = 本次写入字节数；⑨ 旧客户端 `Message::new` 清零仍覆盖；⑩ host 测走真实 helper。
+
+**Authorized Complexity**：载荷尾 4B 启用 + 一个纯函数 `write_apply`。无新 syscall/命令/流式后端。
+
+**Forbidden Simplifications**：新命令 WRITE_AT / 改编号；漂旧 VERIFY 写锚点；改 READ/LS/STAT 或 pm/shell 既有调用点。
+
+**Dependencies And Ownership**：依赖 FS-1/FS-2。契约 owner = `vfs_protocol`。
+
+**Verification Tier**：Tier 2。`cargo test -p sos-services --lib`（含 `write_apply`）+ apps host + riscv 交叉。覆盖兼容 = offset=0。
+
+**Deferred Concerns**：文件 > FS_CONTENT_MAX 流式后端 / 清单 ② STAT。
+
+**Reject Conditions**：需改 syscall/shared/内核；旧客户端覆盖写无法零回归。
+
+### Task FS-4：vfs CMD_STAT 文件大小（ROADMAP 清单 ② 大小半截；状态=实现完成——host+交叉）
+
+> `ls -l` 需要 size。mtime 仍无（墙钟 = ⑦）。不新命令；CMD_STAT=2，值 1 = 字节数（目录 0）。tmpfs 本已返回 `n.len`；lorefs 经 `stat_meta` 检出内容长度。
+
+**Implementation Goal**：lorefs STAT 值 1 = 文件大小。kind 仍值 0。旧客户端只读 kind 零回归。
+
+**Allowed Change Surface**：`docs/PLAN.md`；`crates/apps/ROADMAP.md` §4 ②；`lore-store` `stat_meta` + fs_semantics 一行；`vfs_protocol` STAT 注释；`service_vfs::fs_stat`。不得动：syscall、CMD_STAT 编号、kind 编码、mtime。
+
+**Required Invariants**：kind 不变；目录 size=0；文件 size=内容长；mtime 仍不声称。
+
+**Verification Tier**：lore-store fs_semantics 6/6（含 size 断言）+ vfs 交叉。
+
+**Deferred**：mtime / ls -l（⑦）。**AD-3 覆盖（2026-08-18 闭合）**：`stat_meta` 现读树上 size（写时记下）；`StoreIpc` save/restore 仍覆盖 READ/WRITE/HISTORY。经验教训见 SM 行。
+
+### Task CLOCK-1：STAT mtime 起步（ROADMAP 清单 ⑦ 半截 + ② mtime 字段；状态=实现完成——host+交叉）
+
+> `ls -l` / `touch -d` / `date` 需要时间戳。不新 syscall、不新命令。CMD_STAT 回复 payload `[24..32]` = mtime u64 LE。时钟源 = 既有 `SYSCALL_TIME`（rdtime ticks，非 Unix 墙钟）。
+
+**Implementation Goal**：协议腾出 mtime 字段；tmpfs 写/mkdir 填 `syscall::time()`；lorefs 仍 0（树格式不改）。旧客户端只读值 0/值 1 零回归。
+
+**Allowed Change Surface**：`docs/PLAN.md`；`crates/apps/ROADMAP.md` §4 ②⑦；`vfs_protocol` STAT 注释 + `stat_mtime`；`service_vfs` tmpfs `TmpNode.mtime` + `reply_mtime`。不得动：syscall 0–12、CMD_STAT 编号、kind/size 语义、lore-store 树格式、`date`/`ls -l`/`touch -d` 命令（M8）。
+
+**Required Invariants**：kind/size 不变；旧 STAT 值 0/1 路径零回归；mtime=0 表示未知；rdtime 不是 Unix epoch。
+
+**Verification Tier**：sos-services lib（含 `stat_mtime`）+ vfs 交叉。QEMU 由 VERIFY 覆盖「旧 STAT 客户端零回归」。
+
+**Deferred**：lorefs 树带时间；boot 纪元 / RTC（真墙钟）；`date`/`touch -d`/`ls -l` 消费面。
+
+### Task TERM-1：终端面取舍（ROADMAP 清单 ⑧；状态=评估落地——零新 syscall）
+
+> `stty` / 规范终端模式面。当前 getchar=11 非阻塞单字符。行编辑已在 `/bin/shell` 内（Ctrl+A/E 等 + Tab）。
+
+**Implementation Goal**：评估取舍并记录结论——**保持 shell 内编辑为唯一终端面**，不新 syscall、不新内核终端模式。`clear` 仍纯 app（ANSI）。
+
+**Allowed Change Surface**：`docs/PLAN.md`；`crates/apps/ROADMAP.md` §4 ⑧。不得动：syscall 0–12、shared、内核、hivebase。
+
+**Required Invariants**：getchar 11 / NoData 语义不变；VERIFY 服务 shell 不动。
+
+**Deferred**：规范 termios/stty（trigger=应用需要查询/设置模式）；历史联动。
+
+### Task RESULT-1：退出码通道（ROADMAP 清单 ⑤ 起步；状态=实现完成 2026-08-18）
+
+> D52 第三层已写 GO/RESULT，M1 起 RESULT 对 `/bin` 退出码 Deferred。`exit_protocol` 现无状态字节；shell 前台只 `probe_exit`（InvalidPid）。不改 syscall 0–12。**不**做 `&&`/`||` 语法、不做内核 exit 带码、不改 D52④ PATH。⑤ 与 ⑥ 不同：本项不修订 PATH/argv 环境区。
+
+**Implementation Goal**：`exit_protocol` 载荷 `[4..8]`=status u32（0=成功，非 0=失败；缺省 0 兼容旧客户端）→ pm 记下最近一次 **CMD_EXEC 子进程** 的 status → shell `probe_exit` 之后经既有 pm 回复或死亡/退出路径读到该值并保存（供后续 `&&`/`||`）。VERIFY 服务 shell 不消费。零新 syscall。
+
+**Allowed Change Surface**：`apps::cmd::exit_protocol`（可选 status）；各 `/bin` 可分批改失败路径为非 0（本项至少 echo 成功=0 + 一条失败命令）；`service_pm` 记录 last-exec-status；`apps/bin/shell.rs` 收码；`docs/PLAN.md`；`ROADMAP.md` §4 ⑤。不得动：syscall、shared Error 0–7、内核 exit、VERIFY J 判定文案、D52④。
+
+**Required Invariants**：旧 `exit_protocol()` = status 0；协议退出仍撤销 watch（零死亡记录）；区块/槽账不变；VERIFY 逐字。
+
+**Authorized Complexity**：payload 4 字节 + pm 一个 u32 字段 + shell 一个 last_status。无新命令号（走 exit_request 既有命令）。
+
+**Forbidden Simplifications**：用打印字符串冒充退出码；改内核 process_exit ABI；顺手做管道/env。
+
+**Dependencies And Ownership**：apps + service_pm。若被迫加 syscall 或改内核 exit → 停止。
+
+**Verification Tier**：host 不覆盖 ecall。QEMU `'D'`：成功命令后 last_status=0；一条失败路径（ENOENT/usage）非 0。VERIFY 1/1。
+
+**Deferred**：`&&`/`||` 语法；`test`/`[`（M8）；内核 exit 带码。
+
+**Reject Conditions**：需改 syscall/shared/内核；VERIFY 漂移且无法归因。
+
+**验证摘要（2026-08-18）**：host apps 33+6。QEMU `'D'` 短链：`echo hi` → `last_status 0`；`wc /nosuchfile` → ENOENT + `last_status 1`；exit protocol pid 10。**VERIFY 1/1 EXIT=0**（一次 FS_WRITE 切行重试，既有病类）。实现：`exit_protocol()`=`status 0`；`exit_protocol_status` 写 `[4..8]`；pm 仅当 sender==M2_EXEC_PID 写入 `SHELL_W+LAST_STATUS_OFF`（0x13FF8）；F1b 写 255；shell `probe_exit` 后读并 `'D'` 打印；cat/wc 失败路径 status 1。无新命令号、无内核改动。
+
+### Task ENV-1：环境变量 + 动态 PATH（ROADMAP 清单 ⑥；状态=实现完成 2026-08-18）
+
+> 用户 2026-08-18：「④⑥ 都需要做」。D52④「PATH 固定 `/bin`」修订为本项：默认仍 `/bin`，可 `export PATH=` 覆盖。不新 syscall。printenv/export/unset = **shell 内建**（不新 /bin 命令）。
+
+**Implementation Goal**：env 区 `ENV_OFF=0x20000`（|count u32|`KEY=VAL\0`…，≤1KiB、≤16 条）。shell 维护 env（默认 `PATH=/bin`）；`$VAR`/`${VAR}` 展开；`export`/`unset`/`printenv`；CMD_EXEC `[16..20]=env_len` `[20..24]=env_off`，pm 写入子进程镜像块 `ENV_OFF`。PATH 查找按 `:` 分段 STAT。
+
+**Allowed Change Surface**：`apps::cmd`（env/expand/path_next + 单测）；`shell.rs` 内建；`service_pm` handle_exec 写 env；`shell_protocol`/`bin_protocol` 常量；`run.sh`/`normal_retry.sh` `'D'` 注入与判定；PLAN/ROADMAP。不得动：syscall 0–12、内核、VERIFY J 文案。
+
+**Required Invariants**：未 export 时 PATH 仍 `/bin`（既有 exec 链零回归）；env 缺省 count=0 兼容旧客户端；区块账不变。
+
+**Verification Tier**：host cmd 单测 + QEMU `'D'`：`export FOO=hi` / `printenv FOO` / `echo $FOO` / PATH 仍能 exec。VERIFY 1/1。
+
+**Deferred**：PS1；`/bin/printenv` 独立命令（M8）。
+
+**验证摘要（2026-08-18）**：host apps 35+6。QEMU `'D'` attempt-2：`export FOO=envok1` → `export ok`；`printenv FOO` → `envok1`；`echo $FOO` → `echo: argc=1 argv[1]=envok1`；既有 `/bin` PATH exec 不回归。**VERIFY 1/1**（一次 FS_WRITE 切行重试）。实现：env 区 `ENV_OFF`；shell 内建 + `$VAR` 展开；CMD_EXEC 传 env；PATH `:` STAT（查找写 NUL，防 `/bin/write` 尾污染 `/bin/catte`）。E4 ①b：槽/STORE_IO 48KiB（shell 36736 > 旧 IMAGE_CAP 32248）。
+
+### Task PIPE-1：管道与重定向（ROADMAP 清单 ④；状态=实现完成 2026-08-18）
+
+> 用户 2026-08-18 同期批准。POC 不做内核 fd/pipe syscall（40B IPC 不能流式；无 fd 表）。**stdout 抽象** = W 块捕获区（GO flag）；`>`/`>>` = 捕获后 vfs WRITE/APPEND；`|` = 捕获写入 `/tmp/.pipe` 再作为下一命令文件参数（顺序交接）；`<` = 把文件路径并入 argv。ceiling = 无并发生产者/消费者。upgrade = 内核 pipe syscall + stdin 读。
+
+**Implementation Goal**：shell 解析 `|` `>` `>>` `<`（host 可测）；CMD_EXEC `[24..28]=flags` bit0=捕获；pm 在 W 块 `STDOUT_OFF` 置 flag，退出前拷到 shell `PIPE_BUF_OFF`；apps `console` 在 flag=1 时 putchar 进捕获区（不打 UART）。最多 3 段管道。
+
+**Allowed Change Surface**：`apps::cmd` parse_stages；`shell.rs` 分发；`service_pm` handle_exec/exec_freed/GO flags；`sos_services::console` 捕获钩子；`apps::client::wait_go`；判定与注入；PLAN/ROADMAP。不得动：syscall 0–12、内核、VERIFY J。
+
+**Required Invariants**：无重定向时 putchar 仍 UART；捕获不碰 AD-3 `.text`（区在 0x22000+）；VERIFY 服务 shell 零消费。
+
+**Verification Tier**：host parse 单测 + QEMU `'D'`：`echo hi > /tmp/o` + `cat /tmp/o`；`echo hi | wc -l`。VERIFY 1/1。
+
+**Deferred**：内核 pipe；并发流；stderr；`2>`。
+
+**验证摘要（2026-08-18）**：host parse 单测。QEMU `'D'` 同轮：`echo redir > /tmp/o` + `cat /tmp/o -> 27 bytes`；`echo piped | wc -l` → `/tmp/.pipe` 27B + `wc /tmp/.pipe -> 1 lines`。**VERIFY 1/1**。实现：`split_pipes`/`strip_redir`；GO bit0 捕获；pm 拷 W `STDOUT_OFF` → shell `PIPE_BUF_OFF`；`>`/`>>` = vfs WRITE/APPEND。无内核 pipe。
+
+### Task MEM：系统内存管理（摆脱写死配额；状态=MEM-7 完成；MEM-8 host 完成 QEMU 未收口；主线转 Task PT / D65）
+
+> 用户 2026-08-18：「转向丰富系统本身，比如系统内存管理，参考 microsoft/mimalloc，比如 workspace 的内存动态分配，逐步摆脱写死的依赖。」**不是**把 mimalloc 15k LOC 搬进 no_std。参考的是 size-class + 空闲链表，落到 ScriptOS 的两层：① caller arena 上的堆库（替换日后服务里的写死缓冲）；② workspace HPA 区域可增长（B2 静态 2MiB 配额的第一刀动态化 = E1/W3 配额调整的起步）。
+
+### Task MEM-1：size-class 堆 + workspace grow（状态=实现完成 2026-08-18）
+
+**Implementation Goal**：① `crates/mem`：`no_std`、零依赖、caller 提供 arena；size class 16..=1024 + 大对象 bump/first-fit；8 字节头；host 单测覆盖复用/OOM/double-free。② syscall 12 **op 7 `WS_OP_GROW`**：a1=id、a2=额外 2MiB 单位数（≥1）；只吃紧邻空闲记录 + 追加恒等映射；id 0/1 拒；回复 data=新 size 字节。create 默认仍 2MiB（W1 复用 start HPA 不变量）。`/bin/ws grow <id> <n>`。
+
+**Allowed Change Surface**：`crates/mem/**`；根 `Cargo.toml` 成员；`shared` 只追加 `WS_OP_GROW=7` + a2 例外说明（op 0–6 仍必须 0）；hivebase `alloc::region_grow` / `mmu::extend_identity_map` / `workspace::ws_grow`；sos-kernel trap 白名单 0..7 且 op 7 转发 a2；`apps` `ws.rs`/`ws_sub_op`/单测；`run.sh`/`normal_retry.sh` 判定与注入；PLAN/ARCHITECTURE/crates/README/ROADMAP quota 行。不得动：create 默认 2MiB、VERIFY J 文案、W1 region 起点 `0x8e200000`、syscall 0–11、D58 以外的 sos-kernel 行为（本项只动 syscall 12 转发面）。
+
+**Required Invariants**：op 0–6 + a2=0 逐字；VERIFY ws_scenario 不调 grow；destroy→create 仍落 `0x8e200000`；VERIFY `-smp 1` 逐字。
+
+**Authorized Complexity**：heap ~200 行 + grow 一条相邻扩展。无 mimalloc 页堆/TLS/mmap。无 coalesce。
+
+**Forbidden Simplifications**：把 mimalloc 源码 vendor 进来；grow 搬迁 guest；改 create 默认大小；顺手做 MM 区块动态化 / 服务堆接入（MEM-2）。
+
+**Dependencies And Ownership**：堆库 = `mem`；grow 语义 = hivebase（D28）；契约追加 = shared / sos-kernel 转发。若被迫新 syscall 编号 → 停止。
+
+**Verification Tier**：host `cargo test -p mem` + `cargo test -p apps`（ws grow 映射）。QEMU `'D'`：`ws grow 2 1` → HS `size 4 MiB` + app `grew id 2`；既有 W1 复用/restart 不回归。VERIFY 1/1。
+
+**Deferred**：MEM-2 把服务写死缓冲迁到 `mem` 堆；64 KiB page heap / 多 hart shard；grow 非相邻 / shrink / W3 完整配额查询；id 0/1 资源升级（E1 sudo 式鉴权）。
+
+**Reject Conditions**：vendor mimalloc；VERIFY 漂移且无法归因；create 默认不再 2MiB 导致 W1 复用锚点失效。
+
+**验证摘要（2026-08-18）**：host `cargo test -p mem` **10/10**（class 复用/跨 class 不串/大对象/OOM/double-free）。apps `--lib --tests` **38+6**（`ws_sub_op("grow")`）。交叉 boot/hivebase/sos-kernel/sos-services/apps 零警零错。QEMU **`'D'` attempt-1**：HS `[hivebase] ws op: grow -> ws id 2, region 0x000000008e200000 size 4 MiB` + app `ws: grew id 2, size 4 MiB`；随后 create 仍 `0x8e200000..0x8e400000 (2 MiB)`（W1 复用起点）。**VERIFY 1/1 EXIT=0**（ws_scenario 不调 grow）。实现：`crates/mem` caller arena；`region_grow` 只吃紧邻空闲；syscall 12 op 7 转发 a2；id 0/1 拒。非 mimalloc 移植。
+
+### Task MEM-2：服务 bump 堆改为 size-class 回收（状态=实现完成 2026-08-18）
+
+> MEM-1 Deferred「把服务写死缓冲迁到 mem 堆」。实证痛点已在册：`BumpAllocator` 只分配不释放 → NORMAL 会话 ~30KB/exec 泄漏，HEAP_SIZE 1MiB→1.75MiB 是扩容补丁不是回收。store/vfs 的 `#[global_allocator]` 是系统里唯一的通用堆。
+
+**Implementation Goal**：`sos-services::bump` 同一 1.75MiB `.bss` arena 上改走 `mem::Heap`；`dealloc` 按 class / 大对象链表回收。`HEAP_SIZE` 与槽位账不动。`mem` 头改 16 字节，payload 16 对齐（`GlobalAlloc`）。tmpfs 8KiB first-fit **不动**（ENOSPC 契约）。零新 syscall。
+
+**Allowed Change Surface**：`crates/mem`（头 16B / 对齐，host 测同步）；`sos-services` `bump` 模块 + `Cargo.toml` 加 `mem`；store/vfs 头注释；PLAN / `mem/README.md` / crates/README。不得动：HEAP_SIZE、tmpfs、syscall、VERIFY J 文案、W 块 offset、hivebase grow。
+
+**Required Invariants**：store/vfs 仍各有独立 1.75MiB `.bss` 堆；镜像 NOBITS 堆不进平铺文件；vfs 平铺 < 256KiB；E2b checkout / `'D'` 长会话不 OOM。
+
+**Authorized Complexity**：GlobalAlloc 薄封装 + 头 16B。不引入锁、不缩堆、不改 lore-store。
+
+**Forbidden Simplifications**：继续只扩 HEAP_SIZE；vendor mimalloc；顺手改 tmpfs / MM 区块池。
+
+**Dependencies And Ownership**：堆语义 = `mem`；接入 = sos-services bump。若被迫改 syscall / 区块账 → 停止。
+
+**Verification Tier**：host `mem` + sos-services bump 复用单测。VERIFY 1/1（E2b 物化回收后仍过）。`'D'` 1/1（原泄漏会话）。
+
+**Deferred**：缩 HEAP_SIZE；tmpfs 迁 heap；W 块 offset 动态化；64KiB page heap。
+
+**Reject Conditions**：VERIFY 漂移且无法归因；vfs 镜像 ≥256KiB；会话 OOM。
+
+**验证摘要（2026-08-18）**：host `mem` 10/10 + sos-services lib **21/21**（+2 recycle）。交叉 store 54272 / vfs 82032（<256KiB）。QEMU **`'D'` attempt-5**（前 4 次 = 既有 UART 吞首字节 / rotate 切行 / 注入漏命令，非堆损坏；第 5 次全序列含 grow 4MiB）。**VERIFY 1/1**（两次 FS_WRITE 授权行 rotate 切行重试，既有病类）。实现：同一 1.75MiB `.bss` arena + `mem::Heap`；`dealloc` 回收；头 16B。tmpfs / HEAP_SIZE / 槽账不动。
+
+### Task MEM-3：撤销 N3 泄漏扩容（HEAP_SIZE 1.75→1MiB；状态=实现完成 2026-08-18）
+
+> MEM-2 Deferred 首项。1.75MiB 是 bump 不回收时的累计补丁（~30KB/exec × 会话）。回收后活对象峰值应按 E2b 原论证回到 1MiB（256KiB 物化 + 元数据；顺序 checkout 复用同一大块）。
+
+**Implementation Goal**：`HEAP_SIZE = 0x10_0000`（1MiB）。槽位账改写：store/vfs 2MiB 块内 镜像+1MiB 堆+64KiB 栈。tmpfs / syscall / VERIFY J 不动。OOM = 既有 null→alloc panic，可观察。
+
+**Allowed Change Surface**：`sos-services` `bump::HEAP_SIZE` + 头注释；store/vfs 注释；`mem/README` 消费者行；PLAN / crates/README / 状态表。不得动：tmpfs、syscall、grow、W 块 offset。
+
+**Required Invariants**：E2b checkout 不 OOM；`'D'` 长会话不 OOM；vfs 平铺仍 <256KiB；.bss NOBITS。
+
+**Authorized Complexity**：改一个常量。禁止顺手做水位打印改既有判定行。
+
+**Forbidden Simplifications**：留 1.75「以防万一」；缩到 1MiB 以下无峰值证据。
+
+**Verification Tier**：host pin `HEAP_SIZE==1MiB`。VERIFY 1/1。`'D'` 1/1。失败 = store/vfs alloc panic。
+
+**Deferred**：再缩；tmpfs 迁堆；W 块 offset。
+
+**Reject Conditions**：E2b/`'D'` OOM；VERIFY 漂移且无法归因。
+
+**验证摘要（2026-08-18）**：host sos-services lib **20/20**（回收+对齐+`HEAP_SIZE==1MiB` 合成一条，避 static 并行互踩）。交叉 store/vfs 镜像尺寸未变（NOBITS）。QEMU **`'D'` attempt-2**（attempt-1 help 行注入漏，既有 UART 病类）零 PANIC / 零 alloc OOM + grow 4MiB。**VERIFY 1/1 EXIT=0** attempt-1。1.75MiB 泄漏补丁已撤销。
+
+### Task MEM-4：tmpfs 内容区改走 `mem::Heap`（状态=实现完成 2026-08-18）
+
+> MEM-3 Deferred「tmpfs 迁堆」。`/tmp` 另有一套 first-fit + 16 槽空闲表（表满则泄漏）。与 store/vfs 通用堆重复。8KiB 上限是 VERIFY ENOSPC 契约（写 12000B），不能并进 1MiB 通用堆。
+
+**Implementation Goal**：同一 8KiB `.bss` arena 上 `mem::Heap`。`tmpfs_alloc`/`tmpfs_free` 改 heap；删 cursor + free 表。节点仍存 arena 内 payload 偏移 + len（len=0 无块）。ENOSPC 文案 `tmpfs write ENOSPC: arena` 逐字。零新 syscall。
+
+**Allowed Change Surface**：`service_vfs.rs` tmpfs 分配面 + 头注释；`mem/README` 消费者；PLAN / 状态表。不得动：`TMPFS_ARENA=8KiB`、ENOSPC 判定锚点、通用 `HEAP_SIZE`、syscall、lorefs。
+
+**Required Invariants**：写 12000B → 同一 ENOSPC 行；`/tmp/note.txt` 小文件 roundtrip；inode 64 上限不动。
+
+**Authorized Complexity**：换分配器，不改 vfs 协议。
+
+**Forbidden Simplifications**：并进 1MiB 通用堆（会破坏 8KiB ENOSPC）；留 first-fit 双轨。
+
+**Verification Tier**：VERIFY 1/1（ENOSPC 锚点）。`'D'` `/tmp` 命令不回归。
+
+**Deferred**：W 块 offset；64KiB page heap；再缩 1MiB。
+
+**Reject Conditions**：ENOSPC 行消失或改文案；小文件写坏。
+
+**验证摘要（2026-08-18）**：交叉 vfs 82032 未涨。VERIFY 先 0/1（FS_WRITE 授权行 rotate 切，既有病类；日志已有 `tmpfs write ENOSPC: arena (8192B)` + `FS tmpfs roundtrip ok`）→ 重试 **1/1 EXIT=0**。`'D'` attempt-1 全过。删 first-fit/空闲表；8KiB 独立 Heap，不并进 1MiB 通用堆。
+
+### Task MEM-5：workspace 配额查询（W3 查询面起步；状态=实现完成 2026-08-18）
+
+> grow（MEM-1）能扩，status 只回 `region_start`。把 size 塞进 status 的 `data>>8` 会污染 W1 的 `0x8e200000` 锚点。独立 op 8。
+
+**Implementation Goal**：syscall 12 **op 8 `WS_OP_QUOTA`**：a1=id、a2=0；成功 data=region_size 字节。id 0/1 可查（32MiB 预留）。`/bin/ws quota <id>`。grow 后注入 `ws quota 2` → 4 MiB。
+
+**Allowed Change Surface**：shared 只追加 `WS_OP_QUOTA=8`；内核白名单 0..8（op 8 的 a2 必须 0）；hivebase `ws_quota`；apps `ws.rs`/`ws_sub_op`/单测；inject/判定；PLAN/ROADMAP quota 行。不得动：status 打包、create 2MiB、VERIFY J。
+
+**Required Invariants**：status `data>>8` 仍是 start；op 0–6 a2=0；op 7 a2≥1。
+
+**Authorized Complexity**：一查 size，不改配额策略、不做 shrink。
+
+**Forbidden Simplifications**：改 status 位布局冒充查询。
+
+**Verification Tier**：host `ws_sub_op("quota")`。`'D'`：HS + app `size 4 MiB`。VERIFY 1/1（ws_scenario 不调 op 8）。
+
+**Deferred**：shrink；非相邻 grow；W3 共享 cache 目录化。
+
+**Reject Conditions**：W1 region 锚点漂移；VERIFY 因 op 白名单回归。
+
+**验证摘要（2026-08-18）**：host apps `--lib --tests` **38+6**（`ws_sub_op("quota")`）。交叉 boot/hivebase/sos-kernel/apps 零警零错。QEMU **`'D'` attempt-1**：HS `[hivebase] ws op: quota -> ws id 2, size 4 MiB` + app `ws: id 2, size 4 MiB`；grow 4 MiB；随后 create 仍 `0x8e200000..0x8e400000 (2 MiB)`。**VERIFY 1/1 EXIT=0**（ws_scenario 不调 op 8）。独立 op 8，status `data>>8` 仍是 start。
+
+### Task MEM-6：workspace shrink（W3 调整面对偶；状态=实现完成 2026-08-18）
+
+> grow 能扩不能还。查询面（MEM-5）已能读 size。缩回高地址 2MiB 单位，把余量还进 first-fit。不搬迁、不合并不相邻。
+
+**Implementation Goal**：syscall 12 **op 9 `WS_OP_SHRINK`**：a1=id、a2=单位数（≥1）；只削高地址；剩余必须 ≥2MiB；id 0/1 拒。还记录：紧邻空闲则向下延伸，否则新空闲槽。清高地址恒等 PTE + `hfence.gvma`。成功 data=新 size 字节。`/bin/ws shrink <id> <n>`。grow 后 `ws shrink 2 1` → 2 MiB，再 `ws quota 2` → 2 MiB。
+
+**Allowed Change Surface**：shared 只追加 `WS_OP_SHRINK=9`；内核白名单 0..9（op 7/9 的 a2≥1）；hivebase `region_shrink` / `shrink_identity_map` / `ws_shrink`；apps `ws.rs`/`ws_sub_op`/单测；inject/判定；PLAN/ROADMAP/ARCHITECTURE。不得动：status 打包、create 2MiB、VERIFY J。
+
+**Required Invariants**：status `data>>8` 仍是 start；op 0–6/8 a2=0；op 7/9 a2≥1；destroy→create 仍 `0x8e200000`。
+
+**Authorized Complexity**：grow 的逆：削高地址 + 还一条空闲。不 coalesce 非相邻、不缩 0/1、不改 create 默认。
+
+**Forbidden Simplifications**：只改记账不清 PTE（guest 仍能摸已还页）；缩到 2MiB 以下（探针在起点）。
+
+**Verification Tier**：host `ws_sub_op("shrink")`。`'D'`：HS + app shrink `size 2 MiB` + 二次 quota `size 2 MiB`。VERIFY 1/1。
+
+**Deferred**：非相邻 grow；W3 共享 cache 目录化；id 0/1 sudo。
+
+**Reject Conditions**：W1 region 锚点漂移；VERIFY 因 op 白名单回归；shrink 后 create 不再 2MiB 起点。
+
+**验证摘要（2026-08-18）**：host apps `--lib --tests` **38+6**（`ws_sub_op("shrink")`）。交叉 boot/hivebase/sos-kernel/apps 零警零错。QEMU **`'D'` attempt-1**：grow 4 MiB → quota 4 → shrink 2 → quota 2；HS `shrink -> ws id 2, region 0x000000008e200000 size 2 MiB` + app `ws: shrunk id 2, size 2 MiB`；随后 create 仍 `0x8e200000..0x8e400000 (2 MiB)`。**VERIFY 1/1 EXIT=0**。只削高地址 + 清 PTE；id 0/1 / 剩余 <2MiB 拒。
+
+### Task MEM-7：相邻空闲合并（堆大对象 + HPA 记录；状态=实现完成 2026-08-18）
+
+> grow/shrink 之后 destroy 会留下两条紧邻空闲（2MiB + 余量）。32 槽不合并会把 first-fit 写死耗尽。`mem::Heap` 大对象同样 first-fit 不合并且无法拼回更大块。mimalloc 的下一刀是 coalesce，不是 page heap。
+
+**Implementation Goal**：① `mem::Heap` 大对象 free 后合并地址相邻块（`A.end == B.start`，吞掉被并块的 16B 头）。size-class 链不动。host 单测：两块 large 释放后再申请大于单块的 size 成功。② hivebase `region_free`/`region_shrink` 后合并紧邻空闲记录。destroy→create 仍 `0x8e200000`。零新 syscall。
+
+**Allowed Change Surface**：`crates/mem`（large 链 + host 测）；hivebase `alloc.rs`（`coalesce_free`）+ 可选 HS 诊断行；PLAN / `mem/README` / crates/README / 状态表。不得动：create 2MiB、status 打包、syscall 白名单、VERIFY J 文案。
+
+**Required Invariants**：W1 复用起点；class 复用指针不变；double-free 仍 no-op。
+
+**Authorized Complexity**：free 后扫一遍合并。不 split large、不做 64KiB page heap、不合并不相邻。
+
+**Forbidden Simplifications**：只改注释宣称「会合并」；改 first-fit 成 best-fit。
+
+**Verification Tier**：host `cargo test -p mem`（+coalesce）。`'D'`：shrink+destroy 后 HS coalesce 行 + create 仍 `0x8e200000`。VERIFY 1/1。
+
+**Deferred**：64KiB page heap；非相邻 grow；W3 共享 cache 目录化；id 0/1 sudo；W 块 offset。
+
+**Reject Conditions**：W1 锚点漂移；class 跨档复用；VERIFY 漂移且无法归因。
+
+**验证摘要（2026-08-18）**：host `cargo test -p mem` **11/11**（+`large_adjacent_free_coalesces`）。交叉 boot/hivebase/sos-services 零警零错。QEMU **`'D'` attempt-3**（前 2 次 = 既有 UART 吞 argv / B mkdir 注入漏，非分配器）；HS `region coalesce: 1 merge(s), largest free 28 MiB @ 0x8e200000` ×3 + create 仍 `0x8e200000`。**VERIFY 1/1**（先 0/1 FS_WRITE 授权行 rotate 切，既有病类；日志已有 coalesce + W1 复用）。size-class 链不动；大对象 / HPA 只并 `A.end==B.start`。
+
+### Task MEM-8：64KiB page heap（第一刀；状态=host 完成 2026-08-18，QEMU 未收口——PT 优先）
+
+> MEM-7 Deferred 首项。class 链占满 arena 后，另一 class / 大对象无法复用那片地址。mimalloc 把 arena 切成 64KiB 页，页空则整页还给别的 class。不是 TLS/mmap，不是 vendor。
+
+**Implementation Goal**：`mem::Heap` 按页记账。`PAGE=64KiB`；arena &lt; 64KiB（tmpfs 8KiB、host 小测）= 单页，class+large 仍共一个 bump。arena ≥ 128KiB：class 页从低地址长，large 从高地址长。页 `live==0` 时摘掉该页上的 class 空闲链并回收。store/vfs 1MiB = 16 页。零新 syscall。
+
+**Allowed Change Surface**：`crates/mem`（Heap + host 测）；`mem/README`；PLAN / crates/README / 状态表。不得动：HEAP_SIZE、tmpfs 8KiB、syscall、hivebase、VERIFY J。
+
+**Required Invariants**：8KiB ENOSPC 仍触发；1MiB 堆 E2b/`'D'` 不 OOM；class 复用（页未空时）指针不变；double-free 仍 no-op。
+
+**Authorized Complexity**：页 live + 回收位图。不 per-page 独立 class 链表（沿用全局 class 链，回收时摘节点）。无 TLS。
+
+**Forbidden Simplifications**：小 arena 也强制 64KiB（会弄死 tmpfs）；空页不摘链就回收（UAF）。
+
+**Verification Tier**：host `cargo test -p mem`（+空页换 class）。VERIFY 1/1。`'D'` 1/1 零 alloc OOM。
+
+**Deferred**：多 hart shard；非相邻 grow；W3 共享 cache；id 0/1 sudo；W 块 offset。
+
+**Reject Conditions**：tmpfs ENOSPC 消失；store/vfs OOM；VERIFY 漂移且无法归因。
+
+**验证摘要（2026-08-18，host only）**：`cargo test -p mem` **13/13**（+空页换 class + split 低/高）。sos-services 交叉已编。QEMU 门禁未跑完（用户转向 D65 页表线）。代码保留，不宣称 QEMU 完成。
+
+### Task PT：页表与物理内存所有权（D65；状态=PT-5 实现完成 2026-08-18）
+
+> 用户 2026-08-18：「QEMU 只指定给多少硬件内存，ScriptOS 自行把内存管理起来，包括起始虚拟地址和物理地址的页表转换。结合 Tolaria 页表资料与本架构，设计独有页表管理，登记 PLAN/架构，分批实现。」权威设计 = `ARCHITECTURE.md` §2.10 + D65。本系列是那份设计的任务拆分。**不是** Linux mm 移植，**不是** 影子页表。
+
+### Task PT-1：发现硬件 RAM（状态=实现完成 2026-08-18）
+
+**Implementation Goal**：从 rustsbi 交给 payload 的 opaque（FDT）解析 `/memory` `reg`；失败则试 `0x80070000`（本固件实测 DTB 落点）；再失败则 fallback `0x80000000`+256MiB 并打标。打印 `[hivebase] PT-1 ram: 0x…0x… (N MiB) via dtb|fallback`。与现行 `REGION_ALLOC_*` 对照一行（覆盖/不足）。**零改映射**。
+
+**Allowed Change Surface**：boot 把 a1 传给 hivebase；`hivebase` 新 `ram.rs` + `start` 调用；run.sh 存在性判定；PLAN/ARCHITECTURE。不得动：alloc 记录、hgatp、satp、syscall、VERIFY J 文案。
+
+**Required Invariants**：现行 `region allocator:` 行仍打印原区间；B2/W1 HPA 锚点不动。
+
+**Authorized Complexity**：最小 FDT walker（magic + struct + `#address-cells`/`#size-cells` + `device_type=memory` 的 `reg`）。无通用 DTB 库。
+
+**Forbidden Simplifications**：把 `-m 256M` 再写死一遍当「发现」；PT-1 就改映射。
+
+**Verification Tier**：VERIFY + `'D'` 见 `PT-1 ram:` 且含 `256 MiB`。既有判定不回归。
+
+**Deferred**：帧池（PT-2）；动态 G 阶段（PT-3）；PT 页从帧池出（PT-4）；MM 去 HPA 常量（PT-5）。
+
+**Reject Conditions**：改任何 PTE/REGION_*；VERIFY 因新行计数误伤（新行必须不撞既有锚点）。
+
+**验证摘要（2026-08-18）**：QEMU **VERIFY 1/1 EXIT=0**。证据 `[hivebase] PT-1 ram: 0x80000000..0x90000000 (256 MiB) via dtb` + `PT-1 vs region: … covered`。opaque/a1 即 FDT（非 fallback）。零改映射。
+
+### Task PT-2：HPA 帧池（状态=实现完成 2026-08-18；依赖 PT-1）
+
+**Implementation Goal**：把 PT-1 发现的 RAM 切成 2MiB HPA 帧。登记 reserved：`[discovered.base, REGION_ALLOC_BASE)`（固件 / DTB / HS / PT 池 / guest A·B）、分配器范围内现行 in-use 装配区（内核 / B2 / cache / ramdisk / B-ramdisk / B-clone）、`[REGION_ALLOC_END, discovered.end)`。打印 `[hivebase] PT-2 frames: N total, R reserved, F free (2 MiB)`。自由帧计数可查。**hgatp 仍按今日静态表构建。region_alloc 记录不动。不发帧。**
+
+**Allowed Change Surface**：hivebase 新 `frames.rs` + `start_with_dtb` 调用；run.sh 存在性判定；PLAN / ARCHITECTURE / crates/README。不得动：alloc 记录、hgatp、satp、syscall、VERIFY J 文案、`REGION_*`、W1 起点。
+
+**Required Invariants**：`region allocator:` 行仍打印原区间；PT-1 行仍在；B2/W1 HPA 锚点不动。本批自由帧与 `region_alloc` 空闲同构（`-m 256M` 期望 128 total / 22 free）。
+
+**Authorized Complexity**：静态 reserved 表，上限 512 帧（1 GiB）。无 buddy、无 `alloc_frame`。
+
+**Forbidden Simplifications**：把帧数写死成 128 当「发现」；PT-2 就改 hgatp / 发帧；把 MMIO（非 RAM）算进帧池。
+
+**Dependencies And Ownership**：RAM 窗口 = `ram.rs`；帧记账 = `frames.rs`；映射仍 = `mmu.rs` 静态表。
+
+**Verification Tier**：VERIFY + `'D'` 见 `PT-2 frames:` 且含 `128 total`。既有判定不回归。
+
+**Deferred**：`alloc_frame` / 非相邻 grow（PT-3）；PT 页从帧池出（PT-4）；MM 去 HPA 常量（PT-5）。
+
+**Reject Conditions**：改任何 PTE / `REGION_*`；VERIFY 因新行误伤（新行不得撞既有锚点）。
+
+**验证摘要（2026-08-18）**：QEMU **VERIFY 1/1 EXIT=0**。证据 `[hivebase] PT-2 frames: 128 total, 106 reserved, 22 free (2 MiB)`（与 `region_alloc` 空闲同构：16+28 MiB）。PT-1 `via dtb` 不回归；`region allocator: 0x84000000..0x8fe00000` 不动；hgatp 根仍 0x81000000 起静态池。零改映射、不发帧。
+
+### Task PT-3：动态 guest G 阶段（状态=实现完成 2026-08-18；依赖 PT-2）
+
+**Implementation Goal**：动态 ws 的 GPA 窗口保持连续；HPA 可散。grow 先吃紧邻（MEM-1 路径不回归），无紧邻则 `region_alloc` 取 2MiB 帧、按帧建 G 阶段叶（GPA ≠ HPA）+ `hfence.gvma`。shrink / destroy 按 GPA 高地址先还散帧。id 0/1 与 loader 区仍恒等。create 默认仍 2MiB、W1 起点 `0x8e200000` 不动。启动期打印帧池 alloc/free 复原 + scatter leaf 回读。
+
+**Allowed Change Surface**：`frames.rs` alloc/free + 与 `region_*` 同步；`mmu.rs` `map_frame`/`unmap_frame`/`leaf_hpa`；`GuestContext` 尾部 `prefix_size`/`extra_*`；`workspace` grow/shrink；`lifecycle` destroy 还散帧；`start_with_dtb` 冒烟；run.sh 存在性判定；PLAN/ARCHITECTURE。不得动：syscall 0–12 编号、create 默认 2MiB、W1 起点、id 0/1 映射、内核 satp、VERIFY J 文案。
+
+**Required Invariants**：相邻 grow 文案/4 MiB 不回归；destroy→create 仍 `0x8e200000`；id 0/1 拒 grow/shrink；VERIFY `-smp 1`。
+
+**Authorized Complexity**：每 guest 最多 16 个散帧；`map_range` 已有 GPA≠HPA。无 buddy、不改 8 组 PT 池（PT-4）。
+
+**Forbidden Simplifications**：搬 guest 拼 HPA；影子页表；PT-3 就改内核 satp / loader 恒等。
+
+**Dependencies And Ownership**：HPA = 帧池 + region 记录同步；G 阶段叶 = hivebase mmu；策略仍在 MM。
+
+**Verification Tier**：VERIFY 见 `PT-3 pool:` 复原 + `PT-3 pte:` scatter leaf。既有判定不回归。`'D'` 相邻 grow 4 MiB 不回归。
+
+**Deferred**：create 整段改走帧池（仍 region first-fit，W1）；PT 页出帧池（PT-4）；MM 去 HPA 常量（PT-5）。
+
+**Reject Conditions**：W1 起点漂移；id 0/1 被 grow；VERIFY 因新行误伤。
+
+**验证摘要（2026-08-18）**：QEMU **VERIFY 1/1 EXIT=0**。证据 `PT-3 pool: alloc/free 2 MiB @ 0x84000000 (count restored)` + `PT-3 pte: GPA 0x8e200000 -> HPA 0x8e600000 (scatter leaf ok)`。PT-1/PT-2 不回归；W1/B2 锚点不动。grow 仍先紧邻，无邻则散帧 + `hfence.gvma`。id 0/1 恒等。
+
+### Task PT-4：页表页出帧池（状态=实现完成 2026-08-18；依赖 PT-3）
+
+**Implementation Goal**：8 组写死 PT 池退役。root/mid 改从一帧 2MiB slab 切 32KiB 组（Sv39x4 root 16KiB 对齐 + mid 4KiB，几何不变）。slab 落在已 reserved 的空闲帧 `0x81200000`（boot-land 空隙），**不** `alloc_frame` 抢 `0x84000000`（C/D / W1 first-fit 不变量）。容量 64 组。打印 `[hivebase] PT-4 slab: 0x…, 64 groups (2 MiB frame)`。`pt_alloc`/`pt_free` API 形状不变。
+
+**Allowed Change Surface**：`alloc.rs` PT 池；`context.rs` slab 基址；`lib.rs` 打印 + 冒烟仍走 `pt_alloc`；run.sh 存在性判定；PLAN/ARCHITECTURE/crates/README。不得动：syscall、satp、create 默认 2MiB、W1 起点、id 0/1 映射、自由帧 22、`REGION_*`。
+
+**Required Invariants**：PT-1/2/3 行仍在；C/D 仍 `0x84000000`；W1 仍 `0x8e200000`；配额「free 28 MiB」不回归；VERIFY `-smp 1`。
+
+**Authorized Complexity**：一帧 64 槽 bitmap。不向自由池再要第二帧（耗尽仍 `OutOfPageTables`）。
+
+**Forbidden Simplifications**：继续 8 组写死；从 first-fit 自由帧偷 slab 导致 W1 漂移。
+
+**Dependencies And Ownership**：帧库存 = `frames.rs`；切组 = `alloc::pt_*`。guest 建表仍 `mmu.rs`。
+
+**Verification Tier**：VERIFY 见 `PT-4 slab:` 且含 `64 groups`。既有判定不回归。
+
+**Deferred**：多 slab / 自由帧扩 PT（trigger = 64 组不够）；PT-5 MM GPA。
+
+**Reject Conditions**：C/D 或 W1 HPA 漂移；自由帧数不再 22；VERIFY 因新行误伤。
+
+**验证摘要（2026-08-18）**：QEMU **VERIFY 1/1 EXIT=0**。证据 `PT-4 slab: 0x81200000, 64 groups (2 MiB frame)`。guest A hgatp root `0x81200000`（旧 8 组池 0x81000000 退役）。C/D 仍 `0x84000000`；配额 `free 28 MiB`；PT-2 仍 `22 free`。不抢 first-fit。
+
+### Task PT-5：内核/MM 只谈 GPA 区块（状态=实现完成 2026-08-18；依赖 PT-3）
+
+**Implementation Goal**：syscall 6 `map_block` a2、syscall 5 镜像源，对内核与 MM 都是 **GPA**（workspace 窗口），不是 HPA。恒等窗口下数值与今日相同。MM 区块池地址表与分配策略不动。打印 `[hivebase] PT-5: map_block a2 is GPA`。内核成功行 `-> GPA`。P1/F2 既有「HPA」证据行不动（G 阶段 GPA→HPA 仍正确）。
+
+**Allowed Change Surface**：`shared` 契约注释；sos-kernel `map_block`/`create_process` 参数与校验名、trap 注释、成功行文案；sos-services syscall 封装 + `service_mm` 注释/内部名；hivebase 一行；run.sh 存在性判定；PLAN/ARCHITECTURE/crates/README。不得动：syscall 编号/布局、MM 池地址、P1.S 证据串、F2/W2 `GPA -> HPA` 行、4KiB、换出。
+
+**Required Invariants**：I 判定 `map_block: pid 9, VA 0x40400000` 仍命中；C/D/`0x8e200000`/22 free；VERIFY `-smp 1`。
+
+**Authorized Complexity**：改名 + 契约注释。不搬区块池、不改 satp 几何。
+
+**Forbidden Simplifications**：把 G 阶段校验行改成 GPA=GPA；顺手 4KiB；改 MM 策略。
+
+**Dependencies And Ownership**：契约 = shared；映射原语 = sos-kernel；策略 = MM。HPA 仍只在 HiveBase。
+
+**Verification Tier**：VERIFY 见 `PT-5: map_block a2 is GPA` + 既有 I/F2 判定。数值不漂。
+
+**Deferred**：散帧 workspace 上 MM 池不再写死 GPA 常量；4KiB；换出。
+
+**Reject Conditions**：I/F2 锚点漂；MM 池地址变；VERIFY 因新行误伤。
+
+**验证摘要（2026-08-18）**：QEMU **VERIFY 1/1 EXIT=0**（attempt-1 FS_WRITE 授权行轮转切行，retry 过）。证据 `PT-5: map_block a2 is GPA (workspace window)` + 内核 `map_block: … -> GPA 0x86800000`（数值与旧 HPA 常量同）。I `pid 9, VA 0x40400000` / F2 `GPA -> HPA` 不回归。MM 池地址不动。
+
 ### Task M 系列：最小系统——命令即二进制 + PATH + argv ABI（D52）
 - **状态**：计划批准（2026-08-16 用户批准写入；依赖 FS-1）。**M1 完成（架构师 review 通过 2026-08-16：独立复验 NORMAL 1/1——`echo: argc=2 argv[1]=hello argv[2]=world` + `echo: argc=0` 证据行命中、三行断言与 FS 判定不回归、EXIT=0）**
 - **D52 决策**（用户确认 2026-08-16）：①系统命令集独立为应用 crate `crates/apps/`（workspace 成员）；②`/bin` 文件格式 = sos 平铺映像（ELF 工具链 → objcopy，统一链接 VA 0x40000000 + entry 约定），**不做内核侧 ELF 解析**；wasm 双轨后置（ceiling=解释器 MVP import 面；trigger=协议 import ABI 覆盖命令需求；upgrade=/bin 双格式共存）；③argv 块进命令进程可写块固定 offset（零新 syscall，pm 填充）；④PATH = POC 固定 `/bin` 查找；⑤`cd`/`exit` 保留 shell 内建（cwd 是 shell 进程状态；exit 是 shell 生命周期）
@@ -270,10 +683,45 @@ D 后并行：{F1, G, I}；F1 后 {F1b, F2}（F1b 可与 F2 并行）；J 依赖
   - **Reject Conditions**：需改 syscall/shared；需改 vfs/pm 协议既有编号/语义（仅允许 bin_fill/handle_exec 内部调整）；需动内核/池核算；VERIFY 漂移且无法证明与打包顺序无关；槽头改造无法在 NORMAL 全链证明；需引入 alloc/新依赖（含 clap 类）；既有 13 命令行为或证据行被改；host 或 riscv 构建无法保持零警零错。
   - **验证摘要（真实 QEMU + host，2026-08-17）**：host apps `--lib --tests` **26/26**（+parse_opts / count_lines / 15 项表）+ sos-services lib **12/12**。riscv apps+sos-services 零警零错。**VERIFY 1/1** EXIT=0（一次 FS_WRITE 授权行 rotate 切行，平静重试即过——既有病类）。**'D' 3/3 attempt-1**：populated 15 + `wc /tmp/note.txt -> 0 lines` / `-> 5 bytes` / `unknown option -x` / `wc /nosuchfile -> ENOENT` 各恰 1 + help 含 `wc [-c|-l] <path>` + 既有全序列不回归 + SRST 0。E1 槽头已在 B 收口 `populated: 15` 证明（tag 匹配、无 PANIC）。
   - **实现补充事实**：① 槽头 = run.sh `printf '%-4.4s'` + python3 LE u32 len + 镜像 + 槽内填零；pm `bin_fill` volatile 读头。② `BinApp` 删 `len`；`handle_exec`/`n_boot_shell` 以 vfs READ `rlen` 校验 IMAGE_CAP。③ wc 默认 `-l`（非 GNU）；相对路径未进 `is_path_cmd`（选项在路径前）——注入用绝对路径。④ `new-command.sh` 幂等生成骨架 + `[[bin]]`。
-- **Task M6：P0 命令第二批（状态=待用户选批立项）**：backlog 见 `crates/apps/ROADMAP.md` §2 P0 表（touch/pwd/clear/sleep/cmp/blake3sum/find 最小版/rm -r 最小版/小文件 cp-mv——每命令独立验收：host 单测 + NORMAL 注入 + 证据行；沿用 M5 后的机械新增流程（E3 scaffold + E1 槽头自动 len + BIN_APPS 登记））。用户选批后立项。
+- **Task M6：P0 命令第二批（状态=实现完成 2026-08-18；QEMU 'D' 1/1）**：用户选批全部 P0。24 `BIN_APPS`（+touch/pwd/clear/sleep/cmp/blake3sum/find/cp/mv；rm `-r`）。**E4 ① 同批**：槽 16→32KiB + `STORE_IO` 32KiB（`IMAGE_CAP=32248`）。host apps `--lib --tests` 32+6 + sos-services 17/17。**'D' attempt-1**：populated 24 + M6 证据行 + 既有全序列 + SRST 0。VERIFY 1/1（同日）。
 - **Task M7：B 类系统命令（状态=待用户选批立项）**：零依赖部分（lore 命令族/netstat-like/caps 扩展）可随 M6 批次；依赖 OS 侧协议扩展部分（providers 需 IPC-REG 列表、meminfo 需 MM 查询、quota 需 workspace 配额查询——W3 Deferred 既有）等待下方 OS 依赖清单对应项落地。
-- **Task M8：P1/P2 命令（状态=待 OS 侧立项）**：head/tail/dd/ls -l/kill/date/grep/test/printenv/sort/uniq/tr/cut——按 OS 依赖清单对应项落地顺序分批；各项需求与阻塞点见 `crates/apps/ROADMAP.md` §4。
-- **OS 侧依赖立项清单（coreutils 需求接口；OS 侧 owner，只登记不实现）**：十条（① vfs offset+len 读 **——FS-2 已落地（见 Task FS-2 节）** ② vfs STAT 元数据 ③ vfs 流式/追加写 ④ 管道与重定向 ⑤ 退出码 RESULT ⑥ 环境变量/动态 PATH ⑦ 墙钟时间 ⑧ 终端控制 ⑨ kill 原语 ⑩ 熵源（可选项））——完整规格（需求命令/当前阻塞点/建议方向/ceiling-trigger-upgrade）在 `crates/apps/ROADMAP.md` §4（单一权威，本表不重复）。各项由用户选定后在对应任务系列立项：①②③ → FS 系列；④⑤⑥⑧ → 内核/shell/pm（⑤涉及 D52④ 修订需用户确认；⑥的 Shell-app v1.1 特性表见 ROADMAP §2.1）；⑦ → 时钟源（内核/服务）；⑨ → 内核 + pm（F1b Deferred ① 已在册）；⑩ → 可选项。coreutils 侧在落地后按新协议消费，不自行实现。
+- **Task M8：P1/P2 命令（状态=分批；M8-1..3 完成）**：head/tail + `ls -l` + grep/test 已齐。其余（dd/kill/date/printenv/sort/uniq/tr/cut/`[`）仍分批。
+- **Task M8-3：`grep` + `test`（ROADMAP P2 ④⑤；状态=实现完成 2026-08-18）**
+
+**Implementation Goal**：`grep <pat> <file>` 子串匹配（`name_matches`），打印命中行 + `grep <pat> <file> -> N matches`，N=0 则 status 1。管道 = 上一段 `/tmp/.pipe` 作文件。`test -f|-d <path>` / `test -z|-n <s>` / `test <a> =|!= <b>`，证据 `test … -> 0|1` + `exit_protocol_status`。第 27/28 槽。`[` Deferred。
+
+**Allowed Change Surface**：apps::cmd 纯逻辑+单测；src/bin/{grep,test}.rs；Cargo.toml；bin_protocol；populated；help；run.sh/normal_retry；PLAN/ROADMAP/COREUTILS。不得动 syscall/内核/VERIFY J。
+
+**Verification Tier**：host + `'D'`：`grep ell /tmp/note.txt -> 1`；`echo piped | grep piped`；`test -f /tmp/note.txt -> 0`；`test -f /nosuchfile -> 1`；`test hello = hello -> 0`。VERIFY 1/1。
+
+**Deferred**：regex/`-i`/`-v`；`[` 配对 `]`；`-eq` 数值。
+
+**验证摘要（2026-08-18）**：host apps 38 + sos-services 19。`'D'` attempt-1：`grep ell /tmp/note.txt -> 1 matches`；`echo piped | grep piped` → `grep piped /tmp/.pipe -> 1 matches`；`test -f /tmp/note.txt -> 0`；`test -f /nosuchfile -> 1`；`test hello = hello -> 0`；populated 28。**VERIFY 1/1**。
+- **Task M8-1：`head`/`tail`（ROADMAP P1 ①；状态=实现完成 2026-08-18）**
+
+**Implementation Goal**：`head|tail [-n N|-c N] <path>`。默认 `-n 10`。`-c` 走 `vfs_io_at`（head offset=0 len=N；tail STAT size 后 offset=size−N）。`-n` 整文件读后 `first_n_lines`/`last_n_lines`（host 可测；无尾换行的末段算 1 行）。未知选项/缺路径/ENOENT 结构化 + status 1。第 25/26 槽。不新 syscall。
+
+**Allowed Change Surface**：`apps::cmd` parse_head_tail + 行切片 + 单测；`src/bin/{head,tail}.rs`；Cargo.toml；bin_protocol TAG/BIN_APPS；service_pm populated；help/feat；run.sh 打包/判定；normal_retry 注入；PLAN/ROADMAP/COREUTILS。不得动：syscall、内核、VERIFY J 文案。
+
+**Required Invariants**：既有 wc `parse_opts` 语义不动；populated 26；槽区 ≤ 0x89A00000；无重定向时输出 UART。
+
+**Verification Tier**：host 单测 + QEMU `'D'`：`head -c 2 /tmp/note.txt` → 2 bytes；`tail -c 3` → 3 bytes；`head -n 1` 整文件 5 bytes；未知 `-x`；ENOENT。VERIFY 1/1。
+
+**Deferred**：组合 `-n10`；stdin/`-`；多文件。
+
+**Reject Conditions**：改 syscall/内核；VERIFY 漂移且无法归因。
+
+**验证摘要（2026-08-18）**：host apps 37 + sos-services 19。QEMU `'D'` attempt-1：`head -c 2 /tmp/note.txt -> 2 bytes`；`tail -c 3 -> 3 bytes`；`head -n 1 -> 5 bytes`；`unknown option -x`；`head /nosuchfile -> ENOENT`；populated 26。**VERIFY 1/1 EXIT=0**。26×48KiB 终点 0x89948000 < 0x89A00000。
+
+- **Task M8-2：`ls -l`（ROADMAP P1 ②；状态=实现完成 2026-08-18）**：既有 `/bin/ls` 加 `-l`。默认无选项行为与 `ls -> N entries` 锚点不动。`-l` 对每个条目 STAT（kind/size/mtime rdtime）。证据行 `ls -l <path> -> N entries` + `f <size> <name>`。**验证**：host 37；`'D'` attempt-1 `f 5 note.txt` + `ls -l /tmp ->`；VERIFY 1/1。
+
+**Implementation Goal**：`parse_opts` `-l`；无 path 仍注入 cwd。不新槽、不新 syscall。
+
+**Allowed Change Surface**：ls.rs、encode_exec_argv ls 无路径仍带 cwd、client STAT mtime、help、注入/判定、PLAN/ROADMAP。不得动 VERIFY J。
+
+**Verification Tier**：host 单测 + `'D'` `ls -l /tmp` 见 `f 5 note.txt`。VERIFY 1/1。
+
+- **OS 侧依赖立项清单（coreutils 需求接口；OS 侧 owner，只登记不实现）**：十条（① vfs offset+len 读 **——FS-2 已落地** ② vfs STAT 元数据 ③ vfs 流式/追加写 **——FS-3 落地中（见 Task FS-3 节）** ④ 管道与重定向 ⑤ 退出码 RESULT ⑥ 环境变量/动态 PATH ⑦ 墙钟时间 ⑧ 终端控制 ⑨ kill 原语 ⑩ 熵源（可选项））——完整规格（需求命令/当前阻塞点/建议方向/ceiling-trigger-upgrade）在 `crates/apps/ROADMAP.md` §4（单一权威，本表不重复）。各项由用户选定后在对应任务系列立项：①②③ → FS 系列；④⑤⑥⑧ → 内核/shell/pm（⑤涉及 D52④ 修订需用户确认；⑥的 Shell-app v1.1 特性表见 ROADMAP §2.1）；⑦ → 时钟源（内核/服务）；⑨ → 内核 + pm（F1b Deferred ① 已在册）；⑩ → 可选项。coreutils 侧在落地后按新协议消费，不自行实现。
 
 ### Task Shell-app：`/bin/shell` 用户态应用替换 boot 服务 shell（2026-08-17 立项，D54；架构权威 = `docs/SHELL-APP.md`）
 - **状态**：计划批准（用户 2026-08-17 确认：shell app 实现参考 ironclad-shell 基本功能与模式，不照抄；需要 OS（pm）与 coreutils（apps）协同更改；在 docs/ 下建单独文档；当前 shell 作为 OS 启动默认 shell，后续再扩展；v1 = 核心 REPL/解析/分发，env/历史/管道重定向进 roadmap）。**治理（2026-08-17 增量分析裁定）**：`/bin/shell` 在 coreutils 框架中作为一个 app **独立演进**——本任务（D54）只落地 v1 实现与判定迁移；v1 之后的一切特性增量由 `crates/apps/ROADMAP.md` §2.1 驱动立项（Task M 系列批次，与其它命令同治理；`docs/SHELL-APP.md` §6 只作指针不重复维护）。
@@ -306,7 +754,7 @@ D 后并行：{F1, G, I}；F1 后 {F1b, F2}（F1b 可与 F2 并行）；J 依赖
 - **W2 验证摘要（真实 QEMU，2026-08-17）**：VERIFY 修复前连续 3/3 全过 + Fix A 后复验 2/2（B1–J/F2 全判定回归——F2 B 侧共享区校验行按 A1 等价迁移至 B-clone；W1 region 锚点迁移 0x8e200000；死亡计数恰 6、fatal 3/1/1 不回归（B 零污染）；B 静默 boot 证据（boot 行恰 2 + [B]sos + vfs created pid 13 + op 6 self 2）+ SRST 双收口 + EXIT=0 零 panic 零 flake）+ NORMAL 连续 3/3 attempt-1 直过（双提示符等待 → A 命令族全回归（含 demo net——Fix A 后零 PANIC）→ switch 1 → B 命令族（echo hi/ls/mkdir demo/run hello/ws list/run crash/ls——B 的独立 /bin/vfs/store 全链 + B 崩溃隔离）→ switch 0 → A 继续 → exit 双收口 EXIT=0 零 flake）；host `cargo test -p apps` 16/16 + `cargo test -p lore-store` 12/12 不回归；五 crate + apps riscv 构建零警零错。首轮缺陷定位链（不计入终稿压力）：B 的 FS 授权到期（CapExpired → 授权自刷新修复）、内核 entry.S t1 覆盖缺陷（W2 实测复现 FS-1 既存缺陷的异步面——修复后零复现，架构师追认入面）、提示符切分致等待超时（等待锚点迁 HS 原子行）、demo net 抢占竞态（打回 → 裁决 A 修复，见实现补充事实 ⑫）。
 - **W2 实现补充事实（2026-08-17，coder 实测）**：① **B-clone/B-ramdisk 地址表与 G 阶段映射**：B-clone = 0x8E000000..0x8E200000（2MiB，R|X——GPA 0x89000000..0x89200000 改指；run.sh 生成 target/b-clone.bin = SOSC 数据块复制 + 模式字节 'N' 恒写 offset 0x20）；B-ramdisk = 0x8C000000..0x8E000000（32MiB，RW 无 X——GPA 0x8A000000..0x8C000000 偏移映射）；B workspace 的 G 阶段 = 偏移内核区（0x85000000..0x87000000 → B 区）+ B-clone + cache 余 7 块恒等 R|X + B-ramdisk RW；F2 探针（VERIFY）的 G 阶段 = 偏移内核区 + B-clone + cache 余 7 块（无 B-ramdisk——探针越界读 0x8A000000 必须 fault）。分配器记录：0..4 不变 + 5 = B-ramdisk in-use + 6 = B-clone in-use + 7 = 0x8E200000..0x8FE00000 自由 28MiB——**W1 的 ws create first-fit 自 0x8c000000 迁至 0x8e200000**（destroy→create 同区复用机制不变）。② **A3 判读（供架构师复核）**：B 区 loader 表 = 内核平铺 + pm/mm/ipc-reg/store/assembler 5 服务（内核 main.rs create_process(PM/MM/IP_HPA) 与 pm normal_boot precreate(STORE/ASM_HPA) 的常量在授权面之外，必须保留镜像）；移除 client-store/client-test（VERIFY 演示进程，B 绝不创建）；运行期服务（shell/blk/net/exec + vfs + /bin apps）全部来自共享 cache（0x892/0x894/0x896/0x898/0x89A/0x89C/0x89E00000）与 B-ramdisk（vfs 0x8C200000）——「B 的服务全部运行期从共享 cache 装载」对运行期服务字面成立。③ **前台状态与 getchar 路由（行级）**：workspace.rs FOREGROUND 静态（默认 0）+ ws_switch（op 5：handle_of 在位校验 → set_foreground → HS 原子证据行）/ws_self（op 6：current_ws_id = ws 表按 ctx 指针比对 CURRENT_GUEST → self_id | fg<<8；副作用 = 非 0 ws 置 B_READY、ws 0 在 NORMAL 且 ws 1 空时创建 B workspace）；trap.rs getchar 分支 = uart_poke_rx 恒执行（交付链 re-arm 健康）→ current_ws_id == foreground ? M 态 getchar : usize::MAX（后台 NoData，不消费真实数据）。④ **chardev 缺陷（W1 残余风险 1）与 B 侧输入冻结实测定位与解决（行级）**：B shell 输入实测暴露两类问题——(a) **W1 已入档缺陷未复现于交付链本身**：前后台 shell 的密集 getchar 轮询（实测 ~25k 次/s）恒触发 uart_poke_rx 的 accept_input re-arm + boot 期 FIFO 使能，交付链健康（W1 残余风险 1 的升级路径「shell 密集轮询」闭合，无需固件/QEMU 修复）；(b) **「switch 后 B 收不到输入」的真根因 = 内核 entry.S 的 t1 覆盖缺陷**（FS-1 已入档「内核 trap 入口先覆盖 t1 再保存」的既存缺陷的异步面）：VSTI 在 VU 交付时 entry.S 先 `csrr t1,sepc` 覆盖 t1 再保存——VU 进程的 t1 每次陷阱后变 0/1；编译器把循环不变量放 t1 的代码被 VSTI 打断即用 0 值继续——B 的 store 的 FastCDC GEAR 表基址在 t1（chunker.rs GEAR 常量表，循环全程 t1 承载），轮转下 B 的片界 VSTI 落入循环 → `ld 0(a5)` 页错误（实测 scause=13 sepc=0x40005774 stval=0，反汇编行级定位）→ store 死亡 → pm 失效链 → B 的 /bin 填充/vfs 提交永久等待（「B 静默 boot 卡死」的同源形态）；B 的 shell 同病类死亡 = 输入冻结的直接形态。修复 = **sos-kernel entry.S 两行位移**（`sd x6,0x030(t0)` 移至 `csrr t1,sepc` 之前——保存先于暂存；from-S 路径的 ctx[x6] 写入为不可达路径（内核态 SIE=0 纪律）的纵深防御代价，sscratch 由 resume_proc 修复）——**授权面外最小内核修复（sos-kernel/src/entry.S），coder 打回面披露 → 架构师追认入面（2026-08-17 裁决 2：Task C 面缺陷的正确修法；注释写明 FS-1 review 已记录的缺陷根源 + B workspace FastCDC GEAR 表基址暴露路径；服务侧 asm! clobber 声明保留为纵深防御）**。修复后 B 的 store/shell 零死亡、B 命令族全链、双向切换输入路由实测通过。⑤ **判定迁移清单（逐条）**：VERIFY——(1) F2 B 侧共享区校验行 "HPA 0x89000000" → "HPA 0x8E000000 (B-clone)"（A1 声明）；(2)-(5) W1 ws_scenario 的 4 条 pm 侧 region 锚点 0x8c000000 → 0x8e200000（create/status/reuse/restart——allocator 预留前移的必然）。NORMAL——(6) RUN_HELLO_WINDOW 提示符 `^sos:` → `^\[A\]sos:`（身份前缀）；(7) WS_LIST2 4 → 5（B 侧 ws list +1）；(8) WS_CREATE2 HS 锚点 region 0x8c000000 → 0x8e200000；(9) restart HS 行 region 同迁；(10)-(12) app 侧 created/status/restarted check_line region 同迁；(13) ECHO_HI 1 → 2（B 侧 echo hi）；(14) LS_APP ≥1 → ≥3（B 崩溃后 ls ×2 + A ×1）。⑥ **A 计数判定污染审计表**（VERIFY 中 B 的可能输出 vs A 的计数判定）：死亡记录 "death record: pid " 恰 6——B 零（filler 走 DIE=exit syscall、watcher none → "death:" 非 "death record:"）✓；fatal scause=2/13/15 恰 3/1/1——B 零 fatal ✓；unknown syscall a7=0x5aa——B 无 ✓；IPC 池 grew/pre-expanded/reclaimed——B 内核 gate ✓；"death: pid 6 (P6)"/"death: pid 8 (ASM)" 存在性——B 的 filler 死亡为 "death: pid 5 (P3) watcher none"（slot 名）不撞锚 ✓；[sos-kernel] boot 行——B 恰贡献 1（新判定计数恰 2 = A + B）✓；[sos-services] pm 场景行（cap snapshot/death invalidation/W1 ws 行）——B 的 pm 走 normal_boot 不跑场景 ✓；B 的 normal_boot 三行（FS vfs created pid 13/cap grant FS_READ|FS_WRITE//bin populated）在 VERIFY 无对应计数判定 ✓（"created pid 13" 为 W2 新存在性判定——A 在 VERIFY 的 vfs 创建文案不同，无伪命中）。⑦ **双栈区块账**：B 的池/槽/区块全部 per-guest（B 内核自己的 8 块 MM 池 = 0x87600000..0x88200000 + 0x88400000 + 0x88E00000 死亡镜像复用块——偏移映射下同一常量天然成立；VERIFY 中 F2 探针块 0x87E00000 位于 B 池块 4，探针已死后 B 的 vfs 物化覆盖为良性（入档））；A 的资源账零变化；hivebase 资源账：VERIFY = 页表组 6/8、guest 槽 6/8（A/B/C-D/kernel/B2 探针/WB）；NORMAL = 页表组 5/8、guest 槽 5/8（A/B/C-D/kernel/B2 内核）+ 动态 W2 循环。⑧ **B 区装配域镜像与 MM 池几何**：B 的内核 tiled @0x87000000；pm@0x88C00000、mm@0x87200000、ipc-reg@0x87400000、store@0x88200000、assembler@0x88600000（run.sh loader；client-store@0x88400000/client-test@0x88E00000 移除——两址为 B 的 MM 池死亡镜像复用块，B 峰值 exec 8/8 以零页数据块使用，无镜像依赖）。⑨ **B 侧 FS 授权到期缺陷（W2 NORMAL 首轮实测定位与修复，行级）**：B 的 pm 在 normal_boot 授 shell FS_READ|FS_WRITE（timeboxed rdtime deadline ~100s，FS_GRANT_SLICES_LONG(2000)）；A 的整段命令相位 ~90s 期间 B 后台空转、无 exec 刷新链——B 的首命令 STAT 时授权已过期（pm cap_query CapExpired 消费 → 后续 CapDenied，"vfs err 7" 全命令失败，实测日志行级定位）——**且 pm 自身（pid 1）的 FS 授权同批到期**（handle_exec 的 vfs READ 以 pm 身份查询——shell 单侧修复后 exec 仍在 pm READ 步 CapDenied，二轮实测定位）。修复 = **shell 侧授权自刷新**（service_shell.rs exec_cmd：STAT 得 CapDenied → 经 pm CMD_CAP_GRANT（demo caps 同款既有通路，零新协议/零新 pm 代码）重授**本进程与 pm 自身**的 FS_READ|FS_WRITE（时限 DEMO_FS_REGRANT_TICKS = 与 normal_boot 长授权同款）→ 重试一次；随后每次 exec 的 pm 侧刷新（M2 handle_exec）维持授权链存活）。timeboxed 授权语义不破坏（刷新即授权生命周期本义；demo caps 的 revoke→CapDenied 证据路径不经 exec_cmd 的 STAT 不受影响）。⑩ **NORMAL 驱动与等待面修复**：normal_retry 的注入就绪等待锚点自 `[B]sos`（B 提示符——9 字符打印可被轮转切分，实测切于 "]" 与 "sos:" 之间 → 裸 grep 永不命中 → 等待超时 → 注入迟到 → watchdog 误杀）迁至 **HS 原子行 `ws op: self -> ws id 1`**（B 的 shell GO 证据——HS putstr 单 trap 流内完成不可切分，W1 review 纪律）；run.sh 的 [B]sos 判定保持 check_line（LOG_FLAT 双锚点——碎片拼接后命中，切分免疫）。NORMAL 的 NET_DEATH_NONE 计数迁移 2 → 3（B 的 normal_boot 同款 vfs 相位 slot-12 filler 死亡 +1）；ECHO_HI 1 → 2、HELLO 恰 2、crash invalidation 恰 3（A run crash + A demo crash + B run crash）、LS_APP ≥3（B 崩溃后 ls ×2）、WS_LIST2 4 → 5（B 侧 ws list）——全部 W2 相位连带的判定迁移，入 ⑤ 清单。⑪ **压力与 flake**：VERIFY 修复前 3/3 连续全过 + Fix A 后复验 2/2 连续全过（另 1 次 coder 自伤——运行中编辑 run.sh 致 shell 增量读脚本语法错，非系统缺陷、不计入，已按纪律不再运行中改脚本）；NORMAL Fix A 后 3/3 连续 attempt-1 直过（每轮全证据复核：[B]sos ×9、switch 1/0、mkdir /demo、demo net round ×2、crash invalidation 恰 3、exit protocol pid 10、SRST 双收口、PANIC=0；首轮缺陷定位失败 N 次不计入终稿）；已入档既存类环境性 flake（F2 首轮转处/宿主高负载）未出现。⑫ **demo net 抢占竞态（coder 打回 → 架构师裁决 A，2026-08-17；W2 打回根因链行级证据）**：NORMAL 终稿压力期 A 侧 `demo net` 稳定失败（~2/4 次）——`fatal: pid 12 (NET), scause=15, sepc=0x400006d4, stval=0x40403ff8`（net rust_main 首条 store 打 W 块，未映射）落在 `process_create` 证据行打印途中 → `watch: pid 12 = InvalidPid` → PANIC。根因链（rdtime 打点实测，/tmp/w2dbg_t1.txt）：① 内核 `next_running(1)` 线性扫描跳过 Blocked 的 shell/fillers/vfs——pm 被 VSTI 抢占后唯一 Running 的下一进程 = 刚创建的 net(12)；net 第 1 片 = entry yield 回 pm、第 2 片 = rust_main → fault（两次调度事件）；② 每片调度 = VSTI 注入（from-U 时间片轮转）；注入节奏实测健康（STIP 成对 ~3.5ms 内 + 对间 ~50ms；guest deadline 恒 rdtime+~0x79500 ≈ 49.7ms——定时器链路无 bug）；③ 窗口 = create→watch ≈ 90–150ms（~75 字符证据行 × 每 entry ~1.2–2.0ms——**大头 = 每轮 ~90 字符 rotate 证据行（W1 证据契约逐字固定）+ B2 常驻 churn**）→ 两次注入（~50ms 间隔）轻松落入；④ W1 从未触发 = B2（F2 探针）早死 → 轮转退化 A-only → 每 entry ~30–50µs → 窗口 ~2–4ms ≪ 50ms。in-surface 排除表（逐项）：减慢/停止注入（FS 授权按 slice 过期→FS-1 判定断）、轮转量子调参（rotate 行成本主导 + W1 判定漂移）、NORMAL 抑制 rotate 行（窗口 ~2–4ms 但残留 ~2–5%/次 flake，违反零 flake 不变量）、console 突发期延迟注入（时序启发式 = flake by design）、net entry recv 门控（cache 区镜像 R|X——recv 缓冲必须落 W 未映射，循环依赖）、加长 TIME_SLICE（C1/C2 slice 语义 + FS slice 经济）、新 syscall（违反不变量①）。**裁决 A 执行（service_pm.rs handle_net_demo）**：process_create → map_block×3 **零 VU 输出直连** → 证据行逐字合并打印（create 行仍先于 map 行——判定锚点不变）→ cap_snapshot_record → watch → GO；窗口缩至 ~10 条 VU 指令（µs 级，残留 ~1e-5/次可接受）；窗口内死亡由 map_block InvalidPid 显性 PANIC 兜底（不静默）。裁决 B（内核 Created 态）被拒（爆炸半径不符）。执行后 NORMAL 连续 3/3 attempt-1 直过（demo net 零 PANIC）。
 - **W2-FIX 交互缺陷修复（2026-08-17，用户实测三缺陷）**：① 切到死 workspace 交互冻结（W1 workaround「模式门控终止」：NORMAL 探针越界自杀 → `ws switch 2` 后前台 = 死 guest → getchar 路由无处可去）② 创建第三个 workspace 看似失败（同一根因——create 全链成功但探针即死）③ switch 后提示符不立即出现（B shell 不知自己成为前台，无重印机制）。**实现**：guest_w.S 移除模式门控自杀——**终稿 = 20ms deadline + WFI 睡眠、零 VSTIP 机制**（目标 1 的「恒 spin」实测不可行，根因链三段：a) spin 探针（200ms 片）的远期 deadline 恒占轮转「干净进入」槽（唯一无 pending VSTIP 的进入 = 内核 guest 的 VU 时间片来源）→ 内核 A/B 每次进入都带 pending VSTIP → 立即 set_timer 轮转 → VU（shell）永无执行 → getchar 轮询停 → 输入链冻结（'D' 实测 ws create 后冻结 ~13min；rotation trace 实证风暴中内核干净进入 = 0）；b) 片长缩至 20ms 后干净进入槽轮转回内核 guest（trace 实证），但探针 VSTI 应答链暴露 QEMU 11 不可靠面——VS 级陷阱清 vsstatus.SIE 且把 vsie.VSTIE(0x40) 消费翻译为 STIE(0x20)；探针 handler 无 sret 路径（set_timer ecall 落入 HS 轮转离开）→ 不显式重开则下一次注入永不交付（僵尸：deadline 被 HS 置 MAX、saved VSTIP 永挂 → 全 deadline MAX 时全系统无 trap 楔死）；显式重开（SIE+VSTIE+清 sip bit5/6）实测 3 次完整应答后仍落入无限重发循环（'12' marker 实证——pending 位在应答后仍存活，软件记账经 putchar 陷阱的 saved/restore 每轮重建 pending）；c) 终稿移除 VSTIP 机制（stvec/vsie/SIE 一律不装）——注入的 pending VSTIP 无使能位永不交付；探针每次轮转访问的 set_timer ecall 由 HS 清除 CSR 位（trap.rs SET_TIMER 分支）→ pending 不残留。20ms ≤ 内核片 50ms → 探针 deadline 恒为最小 → 干净进入槽轮转回内核 guest（trace 实证内核干净进入 5818 次/轮、交替干净/pending 健康）；d) **WFI → spin 终稿修正（架构师裁决扩面后）**：WFI 睡眠使 vCPU 停摆、QEMU 11 虚拟时钟停止推进 → 时钟驱动的 STIP 唤醒与 chardev 主循环自愈全停摆——'N' 实测 serial trace 在探针首个 WFI 后访问率自 ~600 行/s 塌缩至 ~2 行/s、输入链永久停顿；monitor 聚焦切换注入实测恢复（stdio 路径存活、字节滞留 mux/串口侧——断点逐环取证：serial RBR 读路径 accept_input 无条件（QEMU 11 serial.c 源码核证）、mux 按聚焦前端 per-ring 缓冲、fd watch 由 io_watch_poll 的 can_read 电平转换重建、聚焦切换经 mux_chr_update_read_handlers 重建 stdio watch——WFI 停摆虚拟时钟后全部自愈路径失去主循环迭代驱动）；spin 保持 vCPU/时钟推进，STIP 每 20ms 正常抢占，轮转与输入链健康（CPU 燃烧可接受——探针语义；20ms 片 ≠ 「恒 spin」的 200ms 饥饿根因，diag-5 trace 实证 20ms spin 下内核干净进入恢复）。workspace.rs ws_switch 三重校验（在册 → Running → 交互；per-ws-id 交互标志 INTERACTIVE——内核装配域注册处 mark_interactive（ws 0 kernel A / NORMAL ws 1 B workspace 内核 / VERIFY ws 2 WB）、release() 清除防 destroy 后同 id 探针继承）+ 三种 HS 结构化诊断行 + 前台不变；service_shell.rs 读行循环 NoData 路径每 512 次查一次 op 6 fg 位（false→true 跳变 → prompt() 立即重印，含 [A]/[B] 前缀与 cwd；VERIFY quiet() gate 零改动）；op 6 诊断行 per-ws-id 一次性门控（周期重查不刷屏；既有判定锚点全锚定首次调用）+ A 的 B 创建仅首次 op 6 触发（周期重查不复活 destroy 后的 B）。**判定迁移清单（逐条）**：D1 'D' 的 W1 ③ status 注释迁移（Dead → Running；锚点本不含状态零改动）；D2 guest_w.S boot 行文案（"mode-gated: VERIFY spins, NORMAL terminates" → "20ms deadline + spin"；全部判定只锚定 `[guest-W] ws probe boot` 前缀，零迁移）；D3 'D' 新增 switch 2 拒绝计数恰 1（normal_retry 注入恰一次）+ switch 1/0 后 [B]/[A]sos 顺序判定（W2FIX_FLAT 专用归一化流——保留 [hivebase] ws op 行作原子顺序锚点）；D4 'N' 用户序列条件判定（switch 1 行存在才验证拒绝 + 双顺序——verify-normal.sh 旧序列兼容）；D5 normal_retry 序列追加 `ws switch 2`；D6 apps/ws switch 错误行用户可读化 + 文案从简（镜像 14016B 字节预算——BIN_APPS len 在授权面外不可迁）。**验证**：VERIFY 2/2 全判定回归 EXIT=0（rotate: entering guest W2 ×19、boot 行、status Running、op 6 self 2 全证据；PANIC=0）；'D' 3/3（normal_retry 全判定集——含 switch 2 拒绝计数恰 1 + [B]/[A] 顺序判定）；'N' 3/3（用户实测序列全链 ws create→Running→status 2→switch 2 结构化拒绝+前台不变→switch 1→B echo hi→switch 0→[B]/[A] 提示符即时重印→exit→SRST 双收口，EXIT=0 零噪音断言零 flake）；host 不回归（apps 16/16 + lore-store 12/12）；五 crate + apps riscv 构建零警零错；W3（真实交互 workspace 含 shell）仍为 Deferred 大项。
-- **W3（Deferred）**：跨 workspace 共享的用户面暴露（共享 cache 目录化）+ workspace 级配额查询/调整
+- **W3（Deferred）**：跨 workspace 共享的用户面暴露（共享 cache 目录化）+ workspace 级配额查询/调整。**MEM-1/5/6（2026-08-18）**：op 7 相邻 grow + op 8 quota + op 9 高地址 shrink（id 0/1 不可）。非相邻 / 共享 cache 目录化 / id 0/1 sudo 仍后置。
 - **约束**：F2 轮转/共享语义不回归（B2 探针证据保留或等价迁移）；per-guest 定时器/轮转语义不动；hivebase 改动独立 review（F2 先例）
 
 **当前路线（2026-08-16 批准；2026-08-17 全部完成）**：FS-1（完成）→ N1（完成）→ M1（完成）→ M2（完成）→ **FIX-HS（完成，架构师 review 通过 2026-08-16：双根因机制级闭环——①HS sret 的 SPP 无条件置 1 使 VU 来源陷阱 sret 落入 VS 特权（QEMU helper_sret/STIP-V=1 不区分 VS/VU 实证）②vsepc 跨轮转 stale 携带（B2 探针 spin PC 0x85e00090 流入 kernel guest）；修复 = trap_priv（hstatus.SPVP 落盘）+ vsepc 按 guest 保存/恢复；TRAP_RING 取证 + sync-vsepc 反例指纹入档；coder load 扰动压力 20/20 零 flake + VERIFY 3/3，架构师独立复验压力 6/6 + VERIFY 2/2）** → **W1（完成，架构师 review 通过）** → **M3+N2+N3（完成，架构师 review 通过）** → **W2（完成，架构师 review 通过 2026-08-17：独立复验 VERIFY 1/1（review 修正 W2_FLAT 归一化后）+ NORMAL 1/1 attempt-1 直过；双 workspace 并存可见——B workspace 真实内核自驱启动 + 前台切换 + 输入路由 + 隔离 + SRST 双收口；coder 打回 demo net 抢占竞态 → 裁决 A + entry.S t1 修复追认入面）** → **三模式 debug 分级（完成 2026-08-17：'V'/'D'/'N' 三元化——K 原则最终形态，见状态表行与本轮 Coder Result）** → **W2-FIX 交互缺陷修复（完成 2026-08-17：打回后按架构师裁决扩面修复——探针 20ms spin + 零 VSTIP 终稿 / switch 三重校验 + 前台不变 / shell 前台跳变提示符重印；VERIFY 2/2 + 'D' 3/3 + 'N' 3/3，见状态表行与本轮 Coder Result）**。**路线收口：W3（跨 workspace 共享用户面）+ workspace 配额 + N3 demo 切换条目为 Deferred 后置项。** **M4（完成 2026-08-17，D53）**：coreutils 仓库规范与框架文档化（COREUTILS.md + ROADMAP.md + 全局文档同步，零代码）——实现批次规格已入本文件（M5 九字段见 Task M 系列 M5 行；M6/M7/M8 行已立），OS 侧依赖实现（ROADMAP 清单十条）由用户选定后在对应任务系列立项。**Shell-app（实现完成 2026-08-17，D54；QEMU 门禁通过，待架构师 review）**：`/bin/shell` 用户态应用替换 NORMAL boot 服务 shell（第 14 命令 + pm boot exec + VERIFY 保留服务 shell + 判定迁移）——架构权威 `docs/SHELL-APP.md`；VERIFY 1/1 + 'D' 3/3 + 'N' 3/3，见 Task Shell-app 节。**M5（计划批准待启动 2026-08-17，D55）**：E1 槽自描述头 + E2 parse_opts + E3 scaffold + wc pilot（第 15 命令；九字段规格见 Task M 系列 M5 行；基线互指——Shell-app 先行则本任务基线 = 14 命令、反向顺序则文案同步迁移）→ **M6+（backlog 批次，待用户选批立项）**；OS 侧依赖实现（ROADMAP 清单十条）由用户选定后在对应任务系列立项。
@@ -320,8 +768,24 @@ D 后并行：{F1, G, I}；F1 后 {F1b, F2}（F1b 可与 F2 并行）；J 依赖
 - **S1 实现（2026-08-17；代码落地，QEMU 由主会话串行——Shell-app 同日 VERIFY 1/1 / 'D' 3/3 / 'N' 3/3 覆盖默认 RR 零回归）**：hivebase `sched.rs` = `QueueSnapshot` 值语义 + `pick_next`/`pick_next_rr`（VERIFY 恒 RR，次序 kernel→B2→W2 与原 `next_runnable` 环形扫描等价）+ `rotate_to_next`（park Ready → pick → mark Running{0}）+ 饥饿阈值 **64** + idle_disarm HS 钩子（既有 guest 不调用）。`GuestState` 四分：`ws_status`/`ws_switch` 可见语义 Ready≡Running=0。R8 谓词 `is_foreground_host_hart` / `this_hart_may_touch_uart`（S1 poke 仍一律执行）。S0 R1 三分法注释落在 hivebase static mut + boot `rust_main(hartid)` / `entry.S` .bss 屏障。交叉构建 hivebase+boot release。负向锚点未进 `run.sh`（只打结构化行）：`[hivebase] pick_next: invalid handle ` / `[hivebase] starve: guest `。
 - **S2 preflight（S2 前置，可独立立项先行）**：① **固件升级 rustsbi 0.4.1（D57）——评估完成 + 落地执行中（2026-08-17；评估报告 = target/fw-eval/REPORT.md（gitignored 评估产物），结论与本行决策记录为权威）**。**决策记录**：新固件 = rustsbi/rustsbi main @ **b317b309**（RustSBI Prototyper，jump 模式 0x80200000；旧 rustsbi-qemu 仓库已归档、b82151a 旧路径废弃）；工具链 = **nightly-2026-05-11**（上游 pin；3 个近期 nightly 干净构建中选定）；**补丁集 = 恰此一项（D57-A 决策，2026-08-17）**：`rustsbi-prototyper-medeleg-delegation.patch`（fw-patches/）——保留 medeleg bit2/bit0/bit4 委派 S（上游 main.rs:171-180 无条件清除 bit2/bit4 遮蔽 H 扩展 hedeleg 委派，根因链见「D57 阻断」回归②；bit0 上游本就未清）；M 态软件转发保留给真实 M 态陷阱（bit9 ecall-from-HS 与 bit6 store/AMO-misaligned 仍留 M）；build-fw.sh 断言 = 补丁集恰此一项（porcelain 恰 1 文件 + 工作树 diff 与补丁逐字节一致，未知改动仍拒）。旧 4 补丁 nakedasm-srst/fast-trap-naked/aclint-naked/getchar-nonblock 全部废弃删除——SRST 上游已修（直写 MMIO+wfi，退出码 0 确定性）、naked asm! 上游已修（aclint/fast-trap git rev 依赖已 naked_asm! 化）、getchar 上游原生非阻塞）；**Sstc「boot 即挂起 STIP」= 必处理项，我方适配（落地）**：hivebase configure_traps 启动期写 `stimecmp = usize::MAX`（HS 经 menvcfg.STCE=1 可写，探针实证；旧固件无 Sstc 无此问题；注释见 hivebase trap.rs）；构建 = build-fw.sh 重写（补丁集恰一项 + config.toml 复制（include_toml 编译期嵌入）+ `-Zbuild-std=core,alloc` + pie + remap-path）+ 产物 sha256 重锁 = **ad5ed6154c61…008f42**（D57-A 补丁后构建实测；零补丁基线 cbbca7510…890f7 与评估候选逐字节一致，存史）。**平台事实三条入档**：① em-dash 双编码消失（新固件 console 输出干净 UTF-8——实测新固件日志 0 处 garble / 13+ 处干净 em-dash，旧固件全日志百处级 "â€"" 形态；既有判定均「截断于 dash 前」——兼容零迁移，run.sh 注释与 Task J 行事实已同步）；② `-smp 2` 下 boot hart 由 QEMU BootROM 竞速决定（评估实测两次分别 hart 0/1；本任务落地复验 8/8 次 hart 0——单机竞速倾向、非固件确定性；未启动副 hart M 态 wfi 停靠零干扰，firmware 横幅 Enabled HARTs [0,1] 与完整链正常推进）；③ stvec 目标必须 4 字节对齐（探针教训——SUBALIGN(4)；sec_trap 曾落 0x80200022 → stvec mode=2 → 重入风暴）。**验证状态（D57-A 落地完成，2026-08-17）**：五 crate + apps 干净重建零警零错 ✓；VERIFY 1/1：B1/B2/C1/C2/D1 判定全过 + 零 PANIC + C1 定时器行（S-timer→ack(MAX)→hvip.VSTIP injected）保持——如实停在回归①（D2 OK 缺失 + "[P1] PM reply FAIL" 消息序失同步签名，与阻断记录同相位；不掩盖、不在本任务修复）；'D' 3 轮驱动 2 次 attempt-1 全过（run crash → F1b 死亡接管 → shell 继续，crash invalidation 恰 3 / 零 PANIC——回归②闭合）+ 1 次 attempt-1 环境性 flake（demo net GO 后 IPC 队列消息损坏致 (0,0) InvalidArg 死循环；run-1/run-3 同相位 byte-exact 干净、attempt-2 重试即过，签名与 Task K ② 已入档病类同族）；SRST 压力 10/10 退出码 0 零 panic（'N' 形态全链 boot→exit；W2 SRST 行 10/10）；'N' 纯净 NORMAL 判定集 1/1 EXIT=0 ✓（零补丁落地时记录，SRST 正常关机 + 零噪音断言 + 0 garble）；T2 探针行级证据 vscause=2 硬件直写（对照 M-delegate 基线 VS 视图 scause=0）。**D57 阻断（coder 打回，待架构师裁决；2026-08-17 落地实测，两起独立回归）**：**① VERIFY**：全判定链在新固件下系统性停在 D1 相位（2/2 复现，同一切点）——P1 的 recv 先收到 P3 hello（magic d1d1d1d1）而非 PM 的 create 回复（"[P1] PM reply FAIL" → 消息序失同步 → D2 永不收口 → 兜底超时）。根因链 = **P1 的消息序假设（pre-existing 竞态）被固件切换暴露**：P1 假设 PM 回复先于 P3 hello 到达（同接收者 FIFO = 到达序，D31 契约不保证跨发送者序）；PM 的 handle_create 在回复前还有 cap snapshot/watch/负向测试多个打印段——新固件使 guest 侧有效执行速率/相位漂移（M 态 console 路径速度差异 + boot 相位迁移），时间片边界恰落入 create→回复窗口（旧固件相位下 30+ 次 VERIFY 从未触发）；切点逐字节一致（tick 3→P2、tick 4→P3 后 P3 hello 抢先）。**② 'D'（interactive-debug）——根因已行级闭环（2026-08-17，逐环取证）**：A 的 run crash 注入点确定性内核 PANIC（2/2，同点同址）——"PANIC: unhandled trap scause=0xc, sepc=stval=0x80200f5c"（0x80200f5c = _hs_trap_entry 反汇编实证）。**完整陷阱链（QEMU -d int 全系统 trace + /tmp/d57-trap-probe 隔离探针 + QEMU 11.0.3 源码三层实证）**：① crash app（VU，VA 0x40000000）执行 0x0000（illegal）→ ② QEMU 交付序（cpu_helper.c:2355-2358）：`mode = (medeleg bit2 ? S : M)` **先于** hedeleg/vsmode_exc 判定——新固件 main.rs:171-180 无条件清除 medeleg bit2/bit0/bit4（旧固件 bit2 委托）→ VU 非法指令改投 **M 态**（hivebase 的 hedeleg bit2 被 medeleg 遮蔽，F1b 路径失效）→ ③ 固件 illegal_instruction_handler::delegate()（trap/handler.rs:217-233）软件转发：写 S 级 sepc/scause/stval + MPP=S + mepc=stvec + mret，**不处理 H 扩展（不读 hedeleg、不清 MPV）** → ④ QEMU helper_mret（op_helper.c）：prev_virt = mstatus.MPV（陷阱入 M 时 cpu_helper.c:2463 置 1）→ **以 VS 模式（V=1）mret 到 HS stvec** → ⑤ VS 模式在 0x80200f5c 取指（内核 guest 页表无 0x80200000 映射）→ exec_page_fault（scause=12）→ hedeleg bit12 → 内核 from-S（sepc ≥ 0x80000000）→ PANIC。**隔离探针实证**：T3（VS 源 0x0000）→ 转发再入证据 ss=vsscratch 标记 0xBEEF0003（V=1 实证）、scause 视图=0（合成的 scause=2 落在 scause_hs，VS 视图不可见）、sepc 视图=guest 自身 sepc；T2（VU 源 0x0000，hedeleg bit2=1）→ 同款 M-delegate 链（trace 单条 illegal 后无后续 trap + 记录视图 V=1）——hedeleg 被 medeleg 遮蔽的直接实证。**三路径判定**：a）固件配置开关 = **无**（medeleg 清除无条件硬编码；config.toml 无陷阱键；hypervisor feature 仅影响 rfence.rs）；b）hivebase/hs_entry.S 适配 = **不可行**（转发再入在 guest 页表下执行，HS 入口代码根本不会运行——取指先 fault；合成陷阱态在 HS 级视图不可见；任何适配需把 HS 代码映射进每个 guest = 隔离破坏）；c）**固件契约断裂成立**——delegate 软件转发是纯 S 模式（无 H）设计，与 H 扩展 hypervisor 的 hedeleg 陷阱委托模型不兼容。**修复候选（供用户 D57 决策，均在授权面外）**：① 回退旧固件（b82151a + 4 补丁，git 历史完好；代价 = 失去 HSM/IPI/SUSP/RFENCE——S2 central 无 SMP 能力）；② fork prototyper 修 delegate 的 H 语义（V=1 源陷阱经 hedeleg 注入 guest（写 vscause/vsepc + 回 vstvec）或至少清 MPV 使 V=0 转发 + hs_entry 适配合成陷阱）——「零补丁」目标需重新定义为「固定 commit 源码构建」（fork 非补丁集）；③ 上游 issue/PR 等合入（周期不可控）；④ 另寻固件（无现成替代）。回归①修复候选：A）p1.S 序无关收包（D31 契约不保证跨发送者序，demo 假设修复的正当所有者）；B）service_pm handle_create 先回复后负向（窗口缩至 ~50µs，残留非零 flake 面）。评估报告 §3「全链推进」仅覆盖 NORMAL 形态（服务场景链从未在新固件上运行过）——VERIFY/'D' 场景链的回归缺口即本次落地暴露。**D57-A 决策执行记录（2026-08-17，用户确认，回归②闭合）**：修复候选 ①-④ 中经用户决策取「补丁恰一项」路线——新固件 + `rustsbi-prototyper-medeleg-delegation.patch`（medeleg bit2/bit4 清除移除，bit0 上游本就未清；bit9 ecall-from-HS 与 bit6 store-misaligned 留 M 的真实 M 陷阱处理不动）；build-fw.sh 断言放宽为补丁集恰此一项（porcelain 恰 1 文件 + 工作树 diff 与补丁逐字节一致）+ sha 重锁 ad5ed6154c61…008f42（本任务构建实测）。验证：五 crate + apps 干净重建零警零错；VERIFY 1/1 到 D2 判定前全过（B1/B2/C1/C2/D1 判定命中、零 PANIC）并如实停在回归①（D2 OK 缺失 + "[P1] PM reply FAIL" 消息序失同步签名）；'D' 2/2 attempt-1 全过（run crash → F1b 死亡接管 → shell 继续，crash invalidation 恰 3、零 PANIC）；T2 探针复验行级证据 = vscause=2 硬件直写（对照 M-delegate 基线 VS 视图 scause=0）——medeleg → S(HS) → hedeleg bit2 → VS stvec 链恢复实证；SRST 压力 10/10 退出码 0 零 panic；旧固件链回退面保持（rustsbi-qemu.bin/源码原位，git 历史 sha 94978ea4… 未动）。② 平台事实矩阵实测入档：mp_hook 停靠与 `send_ipi` 唤醒（副 hart 打印 hartid）、`-smp 2` H 扩展 per-hart CSR 矩阵（hgatp/hvip/hedeleg/hideleg 逐项，类比 B1 平台事实流程）、hvip/mip 共享存储 quirk 多 hart 表现、console_putchar 多 hart 并发行为、副 hart HS 栈来源（必要时 hivebase .bss 自备 per-hart 栈）、UART RX 中断能力（PLIC/UART16550，D60 前提）。产出 = 平台事实条目并入对应模块头注释 + PLAN 本行。
 - **S2-1 实现（2026-08-18；唤醒链落地，副 hart 停靠不进 `run_rotation`）**：固件 boot hart 竞速（D57 平台事实②）→ 第一个进入 payload 的 hart 做全局 init（R11），HSM `hart_start` 拉起其余 hart（`_start_secondary` 不二次清 .bss，K210 屏障）。副 hart 进 HS 后停靠——S2-2 才进 `run_rotation`（HOST_FRAME 尚未 per-hart）。`send_ipi` 返回 success，但副 hart 在 SIE=0 下读 `sip.SSIP` 恒 0（开 SIE 需 stvec，属 S2-4）；唤醒可见性 = 共享 `KICK` 旗 + `entered`/`kick received` 行。D59 Phase 1 提前：`putstr`/`putdec`/`puthex` AMO 锁 + irq-save（单次 helper 连续）。`verify-mp.sh`（-smp 2，固件+boot，20s）：副 hart 进入 + kick。VERIFY `-smp 1` 1/1（一次 FS_WRITE 切行重试）——`hart_start skipped` 一行，场景链零回归。sos-kernel 零改动（D58）。
+- **S2-2 实现（2026-08-18；per-hart 锚定，副 hart 仍停靠）**：`HOST_FRAMES`/`CURRENT_GUESTS` 各 4 槽（stride 256/8）；`GuestContext.host_hart` @ 0x140（陷阱入口 tp 是 guest x4，不能用来索引）；boot `tp=hartid`；`hs_entry.S` 按 hart 索引。per-hart `IDLE_CTXS` 就位。`verify-mp.sh` 追加 `S2-2 host_frame hart N ok`。VERIFY `-smp 1` 1/1（2026-08-18，E4 后复验）。sos-kernel 零改动。
+- **S2-3 实现（2026-08-18；`Running(hart)` 落地，副 hart 仍停靠）**：`rotate_to_next` / `run_by_handle` / 初态标 `Running { this_hart_id() }`，不再写死 0。`-smp 1` 恒 hart 0。副 hart 不进 `run_rotation`（无 S2-4 RPC 前双跑）。sos-kernel 零改动。
+- **S2-4 实现（2026-08-18；RPC 槽 + boot ping）**：决策 hart = init hart（R11）。`rpc::call` 同 hart 本地、跨 hart 写槽 + `kick_hart` + 忙等 DONE。WS12 经 RPC（smp 1 = 本地）。副 hart kick 后 ping，`verify-mp` 见 `S2-4 rpc hart N ok`。副 hart 仍停靠。`serve_boot_ping` 须收齐 **全部** 副 hart ping（`-smp 4` 三发；过早返回未完成的 `call` 卡死）。sos-kernel 零改动。
+- **S2-5 实现（2026-08-18；关机法定人数）**：`HALT_DRILL`/`HALT_REAL` + ack 位图。副 hart 忙等停靠（SIE=0 WFI 看不见旗）。boot 演习收齐 ack 不 SRST；真 SRST 前 `halt_secondaries_for_srst`。`verify-mp`：`halt ack` + `halt quorum ok`。`-smp 1` 无副 hart 直接过。
+- **S2-6 实现（2026-08-18；控制台纪律）**：panic owner 选举 + emergency raw UART；R8 有副 hart 时仅前台宿主 poke UART；R4 starve 行仅决策 hart。D59 Phase 1 锁沿用。D60 UART RX 中断路由仍后置（需 SIE+PLIC）。
 - **S2 central scheduling（-smp 2 验证 / -smp 4 验收，D56/D58）**：六个机制件（每个独立可验收）：S2-1 副 hart 唤醒链与 boot 分流（**已落地**，见上；ceiling = 副 hart 停靠）→ S2-2 per-hart 锚定后才「各自 run_rotation」（R6/R11）；S2-2 per-hart 锚定（sscratch/当前 ctx 锚定方案——HOST_FRAME/CURRENT_GUEST/轮转 static per-hart 化，每 hart 有 per-hart idle ctx；K210 tp 方案为备选）；S2-3 状态机启用（S1 四分在 Running(hart) 上落地）；S2-4 WS12 跨 hart RPC（请求槽 + IPI kick + 阻塞等待——WFI+IPI，回复写回 guest a0/a1；R3/R9/R10）；S2-5 多 hart 关机协议（SRST 广播收口 → 执行 hart 终止当前 guest → 全部 WFI → 决策 hart 真正 SRST——W2 双收口语义多 hart 化）；S2-6 控制台纪律落地（D59 record 级 AMO 锁 + per-hart 格式化 + irq-save + panic owner 选举 + emergency raw UART；R4 决策 hart 独占调度诊断行；R8 前台宿主独占 UART；D60 UART RX 中断路由唤醒空闲 hart）。内核/服务栈零改动（guest 单 vCPU，D58——改动越面即打回）。
 - **S4 前台优先策略（D62）**：`pick_next` 的新策略实现——前台 guest 优先获得时间片、后台让路（交互 guest 不被探针/后台饿死）；VERIFY 恒 RR；判定新增前台优先锚点，VERIFY 零回归。
+- **S4 实现（2026-08-18）**：`QueueSnapshot.fg` 值语义捕获前台句柄。`pick_next`：VERIFY → `pick_next_rr`；NORMAL（'N'/'D'）→ `pick_next_fg`（后台片结束立刻回前台，从前台出发仍 RR）。两 guest 与 RR 同构；三 guest 以上前台每隔一片（探针不能连跑）。一次性行 `[hivebase] S4 pick_next: foreground-first (ws id N)`——'D' 存在性判定，VERIFY 负向不得出现。sos-kernel 零改动。
+- **S4 验证（2026-08-18）**：host 无 hivebase 单测环境（no_std）。**VERIFY 1/1 EXIT=0**（S4 行负向未出现；全判定回归）。verify-mp -smp 2 EXIT=0。'D' 日志见 S4 行（ws id 0）。
+- **实际使用 / debug 分离（2026-08-18）**：hivebase `mode_clean()`=`'N'`。HS 成功诊断（ws op / rotate 首入 / S4 行）在 `'N'` 静默。**`'N'` 不再于首次 op 6 自检拉 B**——`ws switch 1` 懒创建。apps-shell 仅前台印 banner/提示符（后台 B 不抢串口）。`'D'` 仍预创建 B + 全诊断（判定锚点）。VERIFY 收口创建 WB 时 `set_foreground(2)`——否则后台不印 `[B]sos`，W2 判定失配。**VERIFY 1/1 EXIT=0**（2026-08-18，vfs save/restore 后；一次 FS_WRITE 切行 + 一次收口前台未设，修后复验过）。
+- **`/bin/shell` echo 后非法指令（2026-08-18，已闭合）**：`echo hi` 后 `scause=2 sepc=0x4000100c stval=0x61205d73`。行级窗口：boot materialize / rust_main / `exec-enter` 仍为镜像字 `0x864a002c`；`vfs_io(STAT)` 返回后 `0x40001000` 起 16B = `/bin/echo` 文件 `0x1000` 处 `"[sos-services] apps"`（echo 5104B）。**根因**：FS-4 `stat_meta` 为取 size 对文件做 `checkout_content`；store 协议把内容写在客户端块 offset 0（`STORE_IO_OFF`）。AD-3 单块下客户端块 = shell 镜像，STAT `/bin/echo` 把 echo 平铺盖住 `execute_line`。HPA 三分无别名；栈压穿已排除。**修**：① `StoreIpc` 每次 store 往返 save/restore `[0, STORE_IO_SIZE)`（READ/WRITE/HISTORY 仍要）；② lorefs 树条目带 size，`stat_meta` 不再 checkout。QEMU 'D' 短链：`echo hi` → `cd /tmp` → `ls` → `exit protocol pid 10`，零 pid 10 fatal。S4 非根因。
+- **经验教训（2026-08-18，本缺陷 + 隔离回归）**：
+  1. **共享块分区是契约，不是注释。** 协议写「客户端须允许 `[0, STORE_IO)` 被破坏」而 AD-3 把 `.text` 放在 offset 0——E4 把该区抬到 32KiB、FS-4 STAT 再 checkout，三件事单独都对，交在同一 HPA 上就是静默改 `.text`。以后：要么链接期/运行期断言「可执行镜像不得作 store I/O 客户端」，要么 I/O 根本不要打 offset 0。
+  2. **非法指令的 stval 是被写进去的字节，不是译码误报。** 先对 **所有** 候选镜像同一偏移做 16B 比对。本例 `0x61205d73` 看起来像 shell `PREFIX`，其实是 echo@0x1000——两串共享 `"[sos-services] apps"` 前 16B。4 字转储 + 跨文件比对一次就能排除「PREFIX 被 memcpy 到 0x1000」。
+  3. **时间切开的 peek 比栈假设便宜。** boot / `rust_main` / `exec-enter` / `after-stat` 四个点一轮 QEMU 就能定写者。先排除 HPA 别名和栈压穿是对的，但不要在排除后继续猜 pm 野写。
+  4. **为元数据去物化整文件是设计倒退。** STAT size 应在写时落树。checkout 取 `len()` 会把任意 `/bin/*` 盖到调用者块头。
+  5. **用户面隔离会吃掉判定生产者。** 后台不印提示符对 `'N'`/`'D'` 正确；VERIFY 收口断言 `[B]sos` 却依赖后台 B 印提示符。改 gate 时同步改断言，或收口时 `set_foreground`（本次做法）。
+  6. **构建面：** apps/sos-services 必须在 crate 目录构建才吃到 `.cargo/config.toml`（`--oformat=binary`、链接脚本）。sos-services host 测从仓库根 `cargo test -p sos-services`。杀 QEMU 用 `pkill -x qemu-system-riscv64`，禁止 `pgrep -f`（会匹配到包装脚本）。
 - **验证载体（D63）**：VERIFY 保持 `-smp 1` 逐字零回归；新增 `verify-mp.sh`（boot crate 所有权）承载 -smp 2/-smp 4 锚点（副 hart 进入、per-hart RPC 往返、关机收口、饥饿诊断负向、console 不交错 record 断言）；S1 由既有 VERIFY/NORMAL + 新增负向验证。
 - **Deferred（各带触发条件，详见 ARCHITECTURE §6）**：S3 分层 DSQ（hart>4 或负载均衡需求）；N5 per-hart 时间统计（D64）；单 guest 多 vCPU；用户态调度策略服务；EDF 相对截止期；控制台 Phase 2/3；运行时策略热切换。
 - **打回条件**：VERIFY 判定漂移且无法归因于本任务新增锚点；固件升级破坏既有平台事实且无替代路径（回报用户，D57）；S2 需要修改 sos-kernel 语义或共享契约（内核/服务零改动线被打破）；引入 BPF/verifier/热插拔类组件；S1 引入锁或改变 RR 行为。
@@ -373,18 +837,38 @@ D 后并行：{F1, G, I}；F1 后 {F1b, F2}（F1b 可与 F2 并行）；J 依赖
 | K 启动模式分离 | 完成（review 待架构师，2026-08-15） | boot 模式字节（shared-cache.bin offset 0x20，'V'/'N'）驱动 VERIFY/NORMAL 双形态：内核噪音日志 gate（保留错误/死亡/SRST 行）+ P1/P2 NORMAL 静默 yield + pm normal_boot（填充进程占位落 well-known slot、先分配后创建、服务安静启动直达 shell）+ NORMAL 关断级联（复用 exit_protocol_steps + fabricated withdraw → F1 terminal 链 → SRST）+ assembler NORMAL 服务主循环（j_prep 后数据区块即借即还）+ IPC-REG ready 识别 + run.sh interactive 判定三条（提示符/零洪水/exit granted）。VERIFY 7/7 全过零漂移（判定 21 行、死亡恰 6）、NORMAL 管道连续 5 次全过（零洪水行、全命令真实经 store/blk/pm 协议、SRST 退出码 0）、五 crate 构建零警零错；环境性 flake 披露与实现补充事实见 Task K 行。**三模式分级（2026-08-17）**：模式字节三元化 'V'/'D'/'N'（见「三模式 debug 分级」行） |
 | FS-1 文件系统核心 | 完成（架构师 review 通过 2026-08-16） | D51：vfs 服务（VERIFY 落首个空闲槽 5 / NORMAL slot 13）+ lorefs（CoW 树提交/快照回滚原生）+ tmpfs（ENOSPC 结构化）+ shell 真实文件命令；MAX_PROCS 14。VERIFY 5/5 + 架构师复验 1/1、NORMAL 通过 5 轮 + 修正后 2/2 + 架构师终验 1/1（含无参 ls）、lore-store 12/12 绿；判定等价迁移清单、架构裁决与 review 追认见 Task FS-1 行 |
 | FS-2 vfs CMD_READ offset+len | 实现完成（2026-08-17；host+交叉） | ROADMAP 清单 ①：CMD_READ=3 载荷 [28..32]=offset u32；offset=0+len=0 整文件零回归；部分读经 `vfs_protocol::read_slice`；host lore-store 12/12 + sos-services lib 12/12（含 slice 6）+ apps 16/16；riscv 交叉零警零错；九字段见 Task FS-2 节 |
+| FS-3 vfs CMD_WRITE offset/append | 实现完成（2026-08-18；host+交叉） | ROADMAP 清单 ③：CMD_WRITE=4 [28..32]=offset；0=覆盖、`WRITE_APPEND`=追加、N=定点零填；`write_apply` 5 测；sos-services lib 17/17；九字段见 Task FS-3 节 |
+| FS-4 vfs CMD_STAT 大小 | 实现完成（2026-08-18；树带 size + save/restore） | 清单 ②：STAT 值 1 = 树上 size。checkout 取 len 会盖 AD-3 `.text`。经验教训见 SM 行 |
+| RESULT-1 退出码起步 | 实现完成（2026-08-18） | 清单 ⑤：exit_request `[4..8]`=status；pm 写 shell 块 `LAST_STATUS_OFF`；`'D'` echo→0 / wc ENOENT→1。VERIFY 服务 shell 不消费 |
+| ENV-1 环境变量 + PATH | 实现完成（2026-08-18） | 清单 ⑥：env 区 + `$VAR` + export/unset/printenv 内建；默认 PATH=/bin；`'D'` export/printenv/echo $FOO。E4 ①b 48KiB 槽。VERIFY 1/1 |
+| PIPE-1 管道/重定向 | 实现完成（2026-08-18） | 清单 ④：`|` `>` `>>` `<`；stdout 捕获 + `/tmp/.pipe`；`'D'` `> /tmp/o` + `echo \| wc -l`。无内核 pipe。VERIFY 1/1 |
+| MEM-1 size-class 堆 + ws grow | 实现完成（2026-08-18） | 非 mimalloc 移植。`crates/mem` 10/10 + `'D'` grow 2→4 MiB + W1 复用起点不回归。VERIFY 1/1。 |
+| MEM-2 服务堆回收 | 实现完成（2026-08-18） | store/vfs bump → `mem::Heap` 回收。host 21/21。`'D'` + VERIFY 1/1（切行重试）。HEAP_SIZE/tmpfs 不动。 |
+| MEM-3 撤销泄漏扩容 | 实现完成（2026-08-18） | `HEAP_SIZE` 1.75→1MiB。`'D'` + VERIFY 1/1 零 OOM。 |
+| MEM-4 tmpfs 迁 heap | 实现完成（2026-08-18） | `/tmp` 8KiB `mem::Heap`。ENOSPC 锚点逐字。VERIFY 1/1 + `'D'` 1/1。 |
+| MEM-5 ws quota 查询 | 实现完成（2026-08-18） | syscall 12 op 8。`'D'` grow 后 `size 4 MiB`。VERIFY 1/1。不改 status 打包。 |
+| MEM-6 ws shrink | 实现完成（2026-08-18） | syscall 12 op 9。`'D'` grow 4 → shrink 2 → quota 2。VERIFY 1/1。W1 复用起点不回归。 |
+| MEM-7 相邻空闲合并 | 实现完成（2026-08-18） | heap 大对象 + HPA 记录 coalesce。host 11/11。`'D'` 28 MiB @ 0x8e200000。VERIFY 1/1（切行重试）。 |
+| MEM-8 64KiB page heap | host 完成（2026-08-18）；QEMU 未收口 | mem 13/13。用户转向 D65/PT，不宣称 QEMU 完成 |
+| PT-1 发现硬件 RAM | 实现完成（2026-08-18，D65） | DTB `/memory` → 256 MiB via dtb。VERIFY 1/1。零改映射 |
+| PT-2 HPA 帧池 | 实现完成（2026-08-18，D65） | 128 total / 106 reserved / 22 free。VERIFY 1/1。零改映射 |
+| PT-3 动态 guest G 阶段 | 实现完成（2026-08-18，D65） | 散帧叶 GPA≠HPA + 帧池取还复原。VERIFY 1/1。id 0/1 恒等 |
+| PT-4 页表页出帧池 | 实现完成（2026-08-18，D65） | 64 组 slab @ 0x81200000。VERIFY 1/1。C/D/W1 不漂 |
+| PT-5 内核/MM 只谈 GPA | 实现完成（2026-08-18，D65） | map_block a2 = GPA。VERIFY 1/1。池地址/I/F2 不漂 |
+| CLOCK-1 STAT mtime 起步 | 实现完成（2026-08-18；host+交叉） | 清单 ⑦ 起步 + ② mtime 字段：STAT `[24..32]`=rdtime；tmpfs 填；lorefs 0。非 Unix 墙钟 |
+| TERM-1 终端面取舍 | 评估落地（2026-08-18；零新 syscall） | 清单 ⑧：shell 内行编辑为唯一终端面；getchar 11 不变 |
 | M1 argv ABI | 完成（review 待架构师，2026-08-16） | D52 第三层 ABI 首段：argv 块协议（app 块 ARGV_OFF 0x1F000 = |argc u32 LE|绝对 VA 指针数组|NUL 分隔字符串区|，区 ≤1KiB、argc ≤16；pm 在 CMD_LAUNCH 前经共享块数据面写入——shell 块 SHELL_ARGV_OFF 0x1C000 → pm → app 块，禁止 IPC 消息流冒充）+ crates/apps（apps::cmd 模板库：VaMem 注入解析 argc/arg + pm 退出协议封装 + host 10 条单测；echo 命令 app：RAM disk 0x8A400000 装配 → j_prep 提交 store → launch 链真实）+ `run <app> <args...>` argv 透传（CMD_RUN 载荷 argv_len/argv_off；argc>16 或区超限 → InvalidArg 结构化）+ run.sh NORMAL 判定（argc=0 负向 + argv 证据行，计数恰 1）。VERIFY 逐字回归 + NORMAL echo 实测；验证摘要与实现补充事实见 Task M 系列 M1 行 |
 | M2 /bin + PATH | 完成（2026-08-16，review 待架构师） | apps crate 12 命令二进制 → NORMAL boot pm 经 vfs WRITE 填充 lorefs /bin 树（cache 槽尾 0x89810000 打包 + BIN_APPS 地址表互指）→ shell 非内建 PATH 查找 exec（vfs STAT → CMD_EXEC：vfs READ 物化镜像块 + W 块 + argv + GO）→ 前台等待 → 崩溃 F1b 死亡接管；判定等价迁移 + LOG_FLAT 碎片归一化；验证摘要与实现补充事实见 Task M 系列 M2 行 |
 | W1 workspace 管理通路 | 完成（2026-08-16，review 待架构师） | syscall 12 workspace op 组（list/status/create/destroy/restart；内核只校验/转发 ecall 0x57533132 → HS hivebase guest 表——内核零 workspace 语义）+ hivebase workspace id 空间（0=kernel/1=B2/2..7 动态）+ 动态 guest 表 ops（B2 原语复用 + 真实回收 + 地址复用）+ 轮转动态 guest 集（F2 固定次序扩为动态集，SRST 全系统收口）+ guest_w.S 探针（W1 时代 VERIFY spin/NORMAL 即刻终止——QEMU 11 串口输入交付链缺陷规避；**W2-FIX 起 20ms deadline + spin、零 VSTIP 机制——模式门控自杀移除**）+ /bin/ws 命令族（13 命令第 13 槽）+ pm ws_scenario（FS 后插入）+ VERIFY/NORMAL 判定与注入；VERIFY 4/4 + NORMAL 4/4 零 flake、死亡恰 6 不回归；验证摘要与实现补充事实见 Task W 系列行 |
 | W2 双 workspace 并存可见 | 完成（架构师 review 通过 2026-08-17） | 架构裁决 A1-A6：B-clone（0x8E000000，SOSC 复制 + 模式字节 'N'；B 的 G 阶段 cache 首块改指——B 内核/pm 读 VA 0x89000020 得 'N' → 噪音 gate + normal_boot 静默启动）+ B-ramdisk 32MiB（0x8C000000..0x8E000000，GPA 0x8A000000..0x8C000000 偏移 RW——vfs 藏匿/blk 数据面隔离）+ B 区 = 内核平铺 + 内核装配域（pm/mm/ipc-reg/store/assembler；client-store/client-test 移除）+ 前台状态/getchar 独占路由（默认 0=A；后台 NoData）+ syscall 12 op 5 switch/op 6 self + shell 提示符 [A]/[B] + /bin/ws switch 子命令 + VERIFY = B2 探针（F2 判定逐字 + pm ws_scenario status(1)=Dead 前提）/NORMAL = B workspace 内核（A 的 op 6 触发创建）+ SRST 双收口（NORMAL 全系统同步收口/VERIFY A 收口后 boot B → B_READY（op 6 信号）→ 同步收口）+ B 侧 FS 授权自刷新（长后台空闲到期 → CMD_CAP_GRANT 既有通路重授——W2 实测缺陷修复）+ 内核 entry.S t1 保存次序修复（FS-1 既存缺陷异步面——B store FastCDC GEAR 基址被 VSTI 打断覆盖；架构师追认）+ demo net 抢占竞态修复（coder 打回 → 裁决 A：pm create→map×3 零输出直连）；VERIFY 修复前 3/3 + Fix A 后 2/2、NORMAL Fix A 后 3/3、架构师独立复验 VERIFY 1/1（W2_FLAT 判定归一化修正后）+ NORMAL 1/1 attempt-1；判定迁移清单与污染审计表见 Task W 系列行。**三模式分级（2026-08-17）**：B-clone 字节改 'D'（VERIFY/interactive-debug；interactive 纯净 NORMAL 下写 'N'——B 与 A 同款纯净，零噪音断言覆盖全日志） |
-| M3 交互打磨 | 待启动（依赖 M2） | cwd 提示符 + help 列 /bin + 错误消息统一 + 路径相对 cwd |
-| SM 多 hart 调度演进 | S0+S1 落地；S2-1 唤醒链落地（2026-08-18） | S0/S1 同前。**S2-1**：HSM `hart_start` + 首 hart 全局 init + 副 hart `_start_secondary` 停靠；`verify-mp.sh` -smp 2 副 hart 进入；VERIFY `-smp 1` 1/1。S2-2 per-hart 锚定 / S2-3..6 / S4 待启动。规则 R1–R11 权威 = ARCHITECTURE §2.9 |
+| M3 交互打磨 | 完成（2026-08-16） | cwd 提示符 + help 列 /bin + 错误消息统一（见 Task M3 行） |
+| SM 多 hart 调度演进 | S0..S2-6 + S4 + -smp 4 机制验收（2026-08-18） | **S4** VERIFY 1/1 恒 RR。**verify-mp** -smp 2/-smp 4 进入+frame+RPC+halt quorum。副 hart 仍停靠。D60 后置。 |
 | M4 coreutils 框架文档 | 完成（2026-08-17，D53；零代码） | coreutils 仓库规范与框架文档化：`crates/apps/COREUTILS.md`（规范权威——uutils 映射/分类法/编写规范/预算表/新增命令触点清单/测试矩阵）+ `crates/apps/ROADMAP.md`（路线图权威——命令 backlog P0/P1/P2 + B 类候选 + 框架演进项 E1-E5 各带 ceiling/trigger/upgrade + OS 侧 ABI 依赖清单十条，只标注不实现）。接口原则：coreutils crate 独立演进，OS 依赖由 OS 侧单独分析实现。详见 Task M 系列 M4 行 |
 | M5 coreutils 框架实现 | 实现完成（2026-08-17，D55；QEMU 门禁通过，待架构师 review） | E1 槽头（删全部 `*_BIN_LEN`/BIN_LENS；tag+len 头；错序 PANIC）+ E2 parse_opts + E3 new-command.sh + wc 第 15 命令（9728B）。host apps 27/27（含 D54 文案常量测试）+ sos-services lib 12/12；VERIFY 1/1（一次 FS_WRITE 切行 flake 重试即过）+ 'D' 3/3 attempt-1。验证摘要见 Task M 系列 M5 行 |
-| M6 P0 命令第二批 | 待用户选批立项 | backlog 见 `crates/apps/ROADMAP.md` §2 P0 表（touch/pwd/clear/sleep/cmp/blake3sum/find/rm -r/小文件 cp-mv）；沿用 M5 后机械新增流程（E3 + E1） |
+| M6 P0 命令第二批 | 实现完成（2026-08-18；'D' 1/1） | 24 命令 + rm `-r` + E4 32KiB 槽。'D' attempt-1 全序列 + M6 证据；VERIFY 1/1 |
 | M7 B 类系统命令 | 待用户选批立项 | 零依赖部分（lore 命令族/netstat-like/caps 扩展）可随 M6；providers/meminfo/quota 待 OS 依赖清单对应项落地 |
-| M8 P1/P2 命令 | 待 OS 侧立项 | head/tail/dd/ls -l/kill/date/grep/test/printenv/sort/uniq/tr/cut——按 ROADMAP §4 OS 依赖清单落地顺序分批 |
-| Shell-app /bin/shell 用户态应用 | 实现完成（2026-08-17；QEMU 门禁通过，待架构师 review） | Task A：`/bin/shell` 第 14 命令（15680B）。Task B：AD-2 boot exec + `cap_snapshot_record` + assembler `MAGIC_PREP_READY` 串行（j_prep 还块后再 GO shell）。Task C：run.sh 第 14 槽 + BIN_LENS 15680 + `'D'` 判定迁移（cd 前缀 apps-shell、populated 14、boot exec 证据、demo ×7 删除、W1/W2 计数重基线、B `mkdir /demo -> ok`）+ normal_retry 去 demo / 清 log / 双 exit。VERIFY 1/1 + 'D' 3/3 + 'N' 3/3 + host 24/24。**2026-08-18 文案打磨**：banner/help/about/feat 抽成 `apps::cmd` 宿主可测常量（无 `service-shell:` / 无 `demo <feat>` / help 含 wc）；host 27/27。架构权威 = `docs/SHELL-APP.md`；验证摘要见 Task Shell-app 节 |
+| M8 P1/P2 命令 | M8-1..3 完成 | head/tail + `ls -l` + grep/test。下一批 = sort/uniq 或 dd |
+| Shell-app /bin/shell 用户态应用 | 实现完成 + 行编辑 + ENV-1/PIPE-1（2026-08-18） | v1 同前。行编辑同前。**ENV-1/PIPE-1**：内建 export/unset/printenv + `$VAR` + `|` `>` `>>` `<`。镜像 36736，E4 ①b 48KiB 槽。VERIFY 服务 shell 不动。 |
 | N1 服务级 NORMAL 静默 | 完成（review 通过 2026-08-16） | sos_services quiet()（读模式字节 VA 0x89000020、值非 'N' 恒 false）+ 全部服务（mm/store/pm/ipc-reg/blk/net/shell/assembler/vfs/hello）协议步骤日志 `if !quiet()` gate（错误/PANIC/死亡记录/拒绝诊断/用户可见输出保留）+ run.sh NORMAL run hello 三行断言。VERIFY 1/1 全过零漂移、NORMAL 3/3 连续全过（三判定 + 三行断言 + FS 全命令链 + SRST 0）、lore-store 12/12 + wasm 4/4 绿、五 crate 零警零错；验证摘要与实现补充事实见 Task N 系列行 |
 | 三模式 debug 分级 | 完成（架构师 review 通过 2026-08-17） | 模式字节 0x89000020 三元化：'V' = VERIFY（逐字不回归）/ 'D' = 应用级 debug（= 现 NORMAL 全行为，承载现 NORMAL 全判定集——run.sh interactive-debug）/ 'N' = 纯净 NORMAL（零 debug 干扰——内核只留 boot/SRST/PANIC/fatal/死亡记录投递行、服务只留用户可见面；run.sh interactive 新判定集 = 提示符 + banner + 零噪音扩展断言 + 退出码 0）。实现：内核 mmu.rs 三态读点 + mode_clean()、process_exit 成功行/death watcher-none 行/IPC InvalidPid 行 clean gate（proc.rs/trap.rs/ipc.rs）、sos_services clean() 助手（quiet() = != 'V' 语义扩展）、N1 例外证据行 + pm exec 行 + shell cd 委托行 clean gate（pm/vfs/shell/store）、hivebase mode_normal() = != 'V'（B 装配/轮转首入门控对 'D'/'N' 同款）、p1.S/p2.S 'D' 静默、run.sh 三分支 + B-clone 'D'（interactive 纯净下 'N'）。门禁：VERIFY 1 次全判定回归 + interactive-debug ≥3 次现 NORMAL 全判定集 + interactive ≥3 次新判定集 + 用户实测序列（help/ls/cd tmp/ls/cat/demo snapshot/exit）日志仅用户可见行。**架构师 review（2026-08-17）**：独立复验 'N' 纯净 1/1（32 行日志、零噪音断言通过）+ 'D' 1/1 attempt-1 直过；4 处越面披露（hivebase 一行比较 / p1.S-p2.S 'D' 分支 / service_store.rs 分支行 gate / B-clone 在纯净下 'N'）全部追认——每项均为规格内部矛盾的合理消解且有行为证据 |
 | W2-FIX 交互缺陷修复 | 完成（架构师 review 通过 2026-08-17：独立复验 'N' 用户实测序列 1/1——ws create → Running → switch 2 结构化拒绝 + 前台不变 → switch 1 → [B]sos 立即出现 → echo → switch 0 → [A]sos 立即出现 → SRST 双收口，零噪音断言通过） | 用户实测三缺陷：① 切到死 workspace 交互冻结 ② 第三 workspace 创建看似失败（同根因）③ switch 后提示符不立即出现。实现：guest_w.S 模式门控自杀移除 → **20ms deadline + spin、零 VSTIP 机制**（终稿——扩面诊断链：原「恒 spin」的 200ms 远期 deadline 吞噬轮转「干净进入」槽 → 内核 VU 饥饿 → 输入冻结（trace 实证）；VSTI handler 的 QEMU 11 应答不可靠面（VS 陷阱清 SIE + 消费 VSTIE、handler 无 sret 路径 → 僵尸/楔死，'12' marker 实证无限重发）；WFI 睡眠停摆 vCPU → 虚拟时钟冻结 → STIP 唤醒与 chardev 自愈停摆（'N' 实测 serial trace 访问率 600/s→2/s 塌缩 + monitor 聚焦切换恢复证据）——20ms spin + 零 VSTIP = 三重根因全消解）；ws_switch 三重校验（在册/Running/交互——per-ws-id 交互标志 mark_interactive/release 清除）+ 三种 HS 结构化拒绝诊断行 + 前台不变；shell 空闲段（每 512 次 NoData 查一次 op 6 fg 位）false→true 跳变 → 立即重印 [A]/[B] 提示符；op 6 诊断行一次性门控 + B 创建仅 A 首次 op 6 触发。判定：'D' 追加 ws switch 2 拒绝计数恰 1 + switch 1/0 后 [B]/[A]sos 顺序判定（W2FIX_FLAT 归一化流）；'N' 用户序列条件判定。**验证**：VERIFY 2/2 + 'D' 3/3（normal_retry 全判定集）+ 'N' 3/3（用户实测序列全链 + EXIT=0）+ 架构师独立复验 'N' 1/1 + host 不回归——见本轮 Coder Result |

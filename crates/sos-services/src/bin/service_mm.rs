@@ -1,20 +1,20 @@
 //! service-mm —— Memory Manager 服务（Task D2，well-known pid 2，D34）。
 //!
 //! VU 用户态进程：独立 Sv39 根（E5）、VA 0x40000000 统一链接、镜像由 QEMU
-//! loader 装配期装入 HPA 0x85200000（run.sh），内核 boot 时经 process_create
-//! 原语创建（slot 2）。
+//! loader 装配期装入 GPA 0x85200000（run.sh；恒等窗口下 = 旧 HPA 常量），
+//! 内核 boot 时经 process_create 原语创建（slot 2）。
 //!
 //! 职责（D34，分配策略在服务层、页表操作在内核原语）：
 //! - 持有 2MiB 区块表：固定 6 块池 @0x85600000..0x86200000（2MiB 对齐、
-//!   内核 guest 区域内、与内核镜像/进程映像无重叠）。**F1（D44 + 裁决
+//!   workspace 窗口内、与内核镜像/进程映像无重叠）。**F1（D44 + 裁决
 //!   2026-08-14）：6→8 块——新增 2 块为「死亡镜像复用」**：client-store
 //!   镜像块 0x86400000 与 P3 镜像块 0x86E00000（分配顺序纪律见 BLOCK_POOL
-//!   注释）。
+//!   注释）。PT-5：池地址是 GPA，策略不变。
 //! - alloc：选空闲块 → 调内核 syscall map_block（映射到请求方进程的
 //!   请求 VA——payload[8..16]，0 = 默认 0x50000000；perm R|W）→ 回复
-//!   Error + 块 VA + 块 HPA。F1 追加：owner 追踪（退出流程回收的依据）。
-//! - free：校验块 HPA 在池内且已分配 → unmap_block → 置空闲 → 回复。
-//! - map（E2b）：池内 HPA → 请求方进程自身指定 VA（共享读数据面）。
+//!   Error + 块 VA + 块 GPA。F1 追加：owner 追踪（退出流程回收的依据）。
+//! - free：校验块 GPA 在池内且已分配 → unmap_block → 置空闲 → 回复。
+//! - map（E2b）：池内 GPA → 请求方进程自身指定 VA（共享读数据面）。
 //! - ping：E6 场景填充（只记日志不回复，避免回复淹没客户端队列）。
 //! - reclaim（F1，D43）：回收 pid 名下全部区块（unmap + 置空闲）→ 回复
 //!   回收块数。pm 退出流程的区块回收步——退出服务不再自行 free，账本
@@ -329,7 +329,7 @@ fn handle_map(sender: usize, msg: &Message) {
     }
     let err = syscall::map_block(sender, va, hpa, perm);
     if !quiet() {
-        putstr("[sos-services] service-mm: map HPA ");
+        putstr("[sos-services] service-mm: map GPA ");
         puthex(hpa);
         putstr(" -> pid ");
         putdec(sender);

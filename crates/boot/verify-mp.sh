@@ -42,5 +42,70 @@ if ! grep -qF "[hivebase] S2-1 hart_start hart 1 -> error 0" "$LOG" \
     echo "完整日志: $LOG" >&2
     exit 1
 fi
-echo "S2-1 OK: -smp 2 副 hart 进入 HS + IPI；日志: $LOG"
+if ! grep -qE "\[hivebase\] S2-2 host_frame hart [01] ok" "$LOG"; then
+    echo "错误: 未见 S2-2 per-hart HOST_FRAMES 回读行" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qE "\[hivebase\] S2-4 rpc hart [01] ok" "$LOG"; then
+    echo "错误: 未见 S2-4 跨 hart RPC ping 往返行" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qE "\[hivebase\] S2-5 halt ack hart [01]" "$LOG"; then
+    echo "错误: 未见 S2-5 副 hart halt ack" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "[hivebase] S2-5 halt quorum ok" "$LOG"; then
+    echo "错误: 未见 S2-5 halt quorum" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+echo "S2-1/S2-5 OK: -smp 2 进入 + frame + RPC + halt quorum；日志: $LOG"
+
+# ---- -smp 4 验收（里程碑 M5 / D56）----
+LOG4="target/mp4.log"
+: > "$LOG4"
+qemu-system-riscv64 -M virt -cpu rv64 -m 256M -nographic -smp 4 \
+    -bios "$FW" -kernel "$ELF" > "$LOG4" 2>&1 &
+QEMU_PID=$!
+( sleep 20; kill -TERM "$QEMU_PID" 2>/dev/null; sleep 1; kill -KILL "$QEMU_PID" 2>/dev/null ) &
+wait "$QEMU_PID" 2>/dev/null
+ENTERED=$(grep -cE "\[hivebase\] hart [0-3]: entered HS \(S2-1\)" "$LOG4" || true)
+KICKED=$(grep -cE "\[hivebase\] hart [0-3]: kick received \(S2-1\)" "$LOG4" || true)
+FRAMES=$(grep -cE "\[hivebase\] S2-2 host_frame hart [0-3] ok" "$LOG4" || true)
+RPCS=$(grep -cE "\[hivebase\] S2-4 rpc hart [0-3] ok" "$LOG4" || true)
+ACKS=$(grep -cE "\[hivebase\] S2-5 halt ack hart [0-3]" "$LOG4" || true)
+if [ "$ENTERED" -lt 3 ]; then
+    echo "错误: -smp 4 副 hart 进入行 = ${ENTERED}（期望 ≥3）" >&2
+    echo "完整日志: $LOG4" >&2
+    exit 1
+fi
+if [ "$KICKED" -lt 3 ]; then
+    echo "错误: -smp 4 kick 行 = ${KICKED}（期望 ≥3）" >&2
+    echo "完整日志: $LOG4" >&2
+    exit 1
+fi
+if [ "$FRAMES" -lt 4 ]; then
+    echo "错误: -smp 4 host_frame 行 = ${FRAMES}（期望 ≥4 = init+3 副）" >&2
+    echo "完整日志: $LOG4" >&2
+    exit 1
+fi
+if [ "$RPCS" -lt 3 ]; then
+    echo "错误: -smp 4 rpc 行 = ${RPCS}（期望 ≥3）" >&2
+    echo "完整日志: $LOG4" >&2
+    exit 1
+fi
+if [ "$ACKS" -lt 3 ]; then
+    echo "错误: -smp 4 halt ack 行 = ${ACKS}（期望 ≥3）" >&2
+    echo "完整日志: $LOG4" >&2
+    exit 1
+fi
+if ! grep -qF "[hivebase] S2-5 halt quorum ok" "$LOG4"; then
+    echo "错误: -smp 4 未见 halt quorum" >&2
+    echo "完整日志: $LOG4" >&2
+    exit 1
+fi
+echo "S2-1/S2-5 OK: -smp 4 三副 hart 进入 + frame + RPC + halt quorum；日志: $LOG4"
 exit 0

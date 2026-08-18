@@ -38,7 +38,9 @@ use apps::cmd::{arg, argc, exit_protocol};
 #[cfg(target_arch = "riscv64")]
 use apps::client;
 #[cfg(target_arch = "riscv64")]
-use sos_services::console::{putdec, putstr};
+use apps::client::{out_dec, out_str};
+#[cfg(target_arch = "riscv64")]
+use sos_services::console::putstr;
 #[cfg(target_arch = "riscv64")]
 use sos_services::quiet;
 
@@ -57,24 +59,22 @@ pub extern "C" fn rust_main() -> ! {
     let n = argc();
     if n == 0 {
         // 零 argv：结构化 argc=0 行（run.sh NORMAL 负向判定「run echo」）。
-        putstr("echo: argc=0\n");
+        out_str("echo: argc=0\n");
     } else {
-        putstr("echo: argc=");
-        putdec(n);
+        out_str("echo: argc=");
+        out_dec(n);
         let mut i = 0usize;
         while i < n {
-            putstr(" argv[");
-            putdec(i + 1);
-            putstr("]=");
+            out_str(" argv[");
+            out_dec(i + 1);
+            out_str("]=");
             match arg(i) {
-                // argv 逐字节回显（禁止硬编码；证据行由 argv 产生）。
-                Some(s) => putstr(s),
-                // 防御：坏块指针 → 可见占位（apps::cmd 不 panic）。
-                None => putstr("<bad>"),
+                Some(s) => out_str(s),
+                None => out_str("<bad>"),
             }
             i += 1;
         }
-        putstr("\n");
+        out_str("\n");
     }
     exit_protocol()
 }

@@ -9,15 +9,14 @@
 //!    记录数组初始化：第 0 条 = 整个自由范围，其余为空（size=0）。
 //!    split 时若无空记录槽则不 split（整块分配，允许内部碎片）；
 //!    释放只清 in_use 标志，不合并相邻块（碎片整理 Deferred）。
+//!    MEM-1：`region_grow` 只吃紧邻空闲记录（不搬迁、不合并）。
+//!    MEM-6：`region_shrink` 只削高地址（剩余 ≥ 2MiB）；紧邻空闲则向下
+//!    延伸，否则新开空闲槽。
+//!    MEM-7：`region_free` / `region_shrink` 之后合并紧邻空闲记录。
 //!
-//! 2. **页表池分配器**：固定 8 组，每组 = 16KiB root（Sv39x4）+ 4KiB 中间表。
-//!    池布局：组 i 基址 = 池起点 + i*0x8000（32KiB 步长）。root 必须 16KiB 对齐，
-//!    root(16KiB)+mid(4KiB)=20KiB 无法让下一组 root 保持 16KiB 对齐，
-//!    故取 32KiB 步长（每组 12KiB 填充，B2 不使用）。8 组 × 32KiB = 256KiB ≤ 池 1MiB。
-//!    组 0/1 的 root/mid = 0x81000000/0x81004000 与 0x81008000/0x8100C000，
-//!    与 B1 静态页表地址一致（A/B fixture 经本分配器 first-fit 恰好拿到组 0/1）。
-//!    几何正确性由下方 const 断言承担（16KiB 对齐、容量不越池界）；
-//!    B1 的 GUEST_A_ROOT 等常量已被本池布局取代（context.rs 注释）。
+//! 2. **页表 slab（PT-4）**：一帧 2MiB（`PT_SLAB_START` = 0x81200000，boot-land
+//!    reserved 空隙，不抢 REGION first-fit）。每组仍 32KiB（16KiB root + 4KiB
+//!    mid + 12KiB 填充，root 16KiB 对齐）。64 组。8 组写死池退役。
 //!
 //! 并发说明：B2 单 hart 顺序执行、无中断路由（mideleg 未配置），所有访问点
 //! 都是同一执行流内的顺序访问，无数据竞争。
@@ -33,8 +32,8 @@ use core::cell::UnsafeCell;
 
 use crate::context::{
     B_CLONE_SIZE, B_CLONE_START, B_GUEST_SIZE, B_GUEST_START, B_RAMDISK_SIZE, B_RAMDISK_START,
-    KERNEL_GUEST_SIZE, KERNEL_GUEST_START, PAGE_TABLE_POOL_SIZE, PAGE_TABLE_POOL_START,
-    RAMDISK_SIZE, RAMDISK_START, SHARED_CACHE_SIZE, SHARED_CACHE_START,
+    KERNEL_GUEST_SIZE, KERNEL_GUEST_START, PT_SLAB_START, RAMDISK_SIZE, RAMDISK_START,
+    SHARED_CACHE_SIZE, SHARED_CACHE_START,
 };
 
 // ---------------------------------------------------------------------------
@@ -193,22 +192,195 @@ pub fn region_alloc(size: usize) -> Result<(usize, usize), AllocError> {
         let r = &mut (&mut *REGIONS.0.get())[idx];
         r.size = new_size;
         r.in_use = true;
+        crate::frames::mark_used(start, new_size);
         Ok((start, new_size))
     }
 }
 
-/// 释放区域（不合并相邻块；碎片整理 Deferred）。未找到返回 false。
+/// 释放区域。找到后合并紧邻空闲（MEM-7）。未找到返回 false。
 pub fn region_free(start: usize, _size: usize) -> bool {
     // SAFETY：单 hart 顺序执行。
     unsafe {
         for r in (&mut *REGIONS.0.get()).iter_mut() {
             if r.in_use && r.start == start {
+                let sz = r.size;
                 r.in_use = false;
+                crate::frames::mark_free(start, sz);
+                coalesce_free();
                 return true;
             }
         }
     }
     false
+}
+
+/// 把 `start` 处的 in-use 记录向高地址扩 `extra` 字节（2MiB 对齐）。
+/// 只吃**紧邻**的一条空闲记录（`free.start == start + used.size`）；
+/// 不搬迁、不合并不跨越 in-use。相邻空闲不足 / 找不到 → `OutOfRegion`。
+/// MEM-1：workspace grow 的 HPA 面；create 默认仍 2MiB。
+pub fn region_grow(start: usize, extra: usize) -> Result<usize, AllocError> {
+    let extra = align_up(extra, REGION_BLOCK);
+    if extra == 0 || extra > REGION_ALLOC_END - REGION_ALLOC_BASE {
+        return Err(AllocError::OutOfRegion);
+    }
+    // SAFETY：单 hart 顺序执行。
+    let used_idx = unsafe {
+        (&*REGIONS.0.get())
+            .iter()
+            .position(|r| r.in_use && r.start == start)
+    };
+    let used_idx = match used_idx {
+        Some(i) => i,
+        None => return Err(AllocError::OutOfRegion),
+    };
+    let (used_start, used_size) = unsafe {
+        let r = &(&*REGIONS.0.get())[used_idx];
+        (r.start, r.size)
+    };
+    let need_at = used_start + used_size;
+    let adj_idx = unsafe {
+        (&*REGIONS.0.get())
+            .iter()
+            .position(|r| !r.in_use && r.size > 0 && r.start == need_at)
+    };
+    let adj_idx = match adj_idx {
+        Some(i) => i,
+        None => return Err(AllocError::OutOfRegion),
+    };
+    let adj_size = unsafe { (&*REGIONS.0.get())[adj_idx].size };
+    if adj_size < extra {
+        return Err(AllocError::OutOfRegion);
+    }
+    // SAFETY：单 hart；idx 来自上方扫描且期间无其他写入者。
+    unsafe {
+        (&mut *REGIONS.0.get())[used_idx].size = used_size + extra;
+        if adj_size == extra {
+            (&mut *REGIONS.0.get())[adj_idx] = EMPTY_RECORD;
+        } else {
+            let adj = &mut (&mut *REGIONS.0.get())[adj_idx];
+            adj.start = need_at + extra;
+            adj.size = adj_size - extra;
+        }
+    }
+    crate::frames::mark_used(need_at, extra);
+    Ok(used_size + extra)
+}
+
+/// 把 `start` 处的 in-use 记录从高地址收回 `extra` 字节（2MiB 对齐）。
+/// 剩余必须 ≥ [`REGION_BLOCK`]。紧邻空闲（`free.start == start + old`）
+/// 则向下延伸；否则新开空闲槽。无槽 / 不够削 → `OutOfRegion`。
+/// MEM-6：workspace shrink 的 HPA 面。
+pub fn region_shrink(start: usize, extra: usize) -> Result<usize, AllocError> {
+    let extra = align_up(extra, REGION_BLOCK);
+    if extra == 0 {
+        return Err(AllocError::OutOfRegion);
+    }
+    // SAFETY：单 hart 顺序执行。
+    let used_idx = unsafe {
+        (&*REGIONS.0.get())
+            .iter()
+            .position(|r| r.in_use && r.start == start)
+    };
+    let used_idx = match used_idx {
+        Some(i) => i,
+        None => return Err(AllocError::OutOfRegion),
+    };
+    let (used_start, used_size) = unsafe {
+        let r = &(&*REGIONS.0.get())[used_idx];
+        (r.start, r.size)
+    };
+    if extra >= used_size || used_size - extra < REGION_BLOCK {
+        return Err(AllocError::OutOfRegion);
+    }
+    let new_size = used_size - extra;
+    let release_at = used_start + new_size;
+    let old_end = used_start + used_size;
+    let adj_idx = unsafe {
+        (&*REGIONS.0.get())
+            .iter()
+            .position(|r| !r.in_use && r.size > 0 && r.start == old_end)
+    };
+    // SAFETY：单 hart；idx 来自上方扫描且期间无其他写入者。
+    unsafe {
+        if let Some(adj) = adj_idx {
+            let r = &mut (&mut *REGIONS.0.get())[adj];
+            r.start = release_at;
+            r.size += extra;
+        } else {
+            match free_record_slot() {
+                Some(slot) => {
+                    (&mut *REGIONS.0.get())[slot] = RegionRecord {
+                        start: release_at,
+                        size: extra,
+                        in_use: false,
+                    };
+                }
+                None => return Err(AllocError::OutOfRegion),
+            }
+        }
+        (&mut *REGIONS.0.get())[used_idx].size = new_size;
+        crate::frames::mark_free(release_at, extra);
+        coalesce_free();
+    }
+    Ok(new_size)
+}
+
+/// 合并所有 `A.start + A.size == B.start` 的空闲对（MEM-7）。
+/// 返回合并次数；`hs_note` 时打一行诊断（'D'/'V'）。
+fn coalesce_free() -> usize {
+    let mut n = 0usize;
+    loop {
+        let found = unsafe {
+            let regs = &*REGIONS.0.get();
+            let mut hit = None;
+            'outer: for i in 0..REGION_MAX_RECORDS {
+                if regs[i].in_use || regs[i].size == 0 {
+                    continue;
+                }
+                for j in 0..REGION_MAX_RECORDS {
+                    if i == j || regs[j].in_use || regs[j].size == 0 {
+                        continue;
+                    }
+                    if regs[i].start.wrapping_add(regs[i].size) == regs[j].start {
+                        hit = Some((i, j));
+                        break 'outer;
+                    }
+                }
+            }
+            hit
+        };
+        match found {
+            Some((keep, drop)) => {
+                unsafe {
+                    let add = (&*REGIONS.0.get())[drop].size;
+                    (&mut *REGIONS.0.get())[keep].size += add;
+                    (&mut *REGIONS.0.get())[drop] = EMPTY_RECORD;
+                }
+                n += 1;
+            }
+            None => break,
+        }
+    }
+    if n > 0 && crate::hs_note() {
+        // 取刚合并后的最大空闲块作锚点（W1 区在 0x8e200000）。
+        let (start, size) = unsafe {
+            let mut best = (0usize, 0usize);
+            for r in (&*REGIONS.0.get()).iter() {
+                if !r.in_use && r.size > best.1 {
+                    best = (r.start, r.size);
+                }
+            }
+            best
+        };
+        crate::console::putstr("[hivebase] region coalesce: ");
+        crate::console::putdec(n);
+        crate::console::putstr(" merge(s), largest free ");
+        crate::console::putdec(size >> 20);
+        crate::console::putstr(" MiB @ ");
+        crate::console::puthex(start);
+        crate::console::putstr("\n");
+    }
+    n
 }
 
 fn free_record_slot() -> Option<usize> {
@@ -236,7 +408,7 @@ pub fn region_free_total() -> usize {
 }
 
 // ---------------------------------------------------------------------------
-// 页表池分配器
+// 页表 slab（PT-4）：2MiB 帧切 32KiB 组。8 组写死池退役。
 // ---------------------------------------------------------------------------
 
 /// 每组步长：32KiB。root 必须 16KiB 对齐，而 root(16KiB)+mid(4KiB)=20KiB
@@ -244,25 +416,34 @@ pub fn region_free_total() -> usize {
 pub const PT_GROUP_STRIDE: usize = 0x8000;
 /// 组内中间表偏移（root + 0x4000）。
 pub const PT_GROUP_MID_OFF: usize = 0x4000;
-/// 固定容量：8 组。
-pub const PT_POOL_GROUPS: usize = 8;
+/// 一帧 2MiB / 32KiB = 64 组。
+pub const PT_POOL_GROUPS: usize = crate::frames::FRAME / PT_GROUP_STRIDE;
 
 /// 单 hart 固件全局（与 `Regions` 相同的并发论证，见其 SAFETY 注释）。
 /// R1 (c) hart0 独占。
-struct PtGroups(UnsafeCell<[bool; PT_POOL_GROUPS]>);
+struct PtGroups(UnsafeCell<[u8; PT_POOL_GROUPS]>);
 /// SAFETY：同 `Regions` —— 非 pub、单 hart 顺序执行模型、无并发访问路径。
 /// R1 (c) hart0 独占（R9）。
 unsafe impl Sync for PtGroups {}
 
-static PT_GROUPS: PtGroups = PtGroups(UnsafeCell::new([false; PT_POOL_GROUPS]));
+static PT_GROUPS: PtGroups = PtGroups(UnsafeCell::new([0; PT_POOL_GROUPS]));
 
-// 池几何编译期校验（16KiB 对齐 + 容量不越池界）。B1 的 GUEST_A_ROOT 等静态
-// 页表常量已被本池布局取代（组 0/1 几何与 B1 一致），其正确性由此断言承担。
 const _: () = {
-    assert!(PT_GROUP_STRIDE % (16 * 1024) == 0); // root 16KiB 对齐
+    assert!(PT_GROUP_STRIDE % (16 * 1024) == 0);
     assert!(PT_GROUP_MID_OFF == 0x4000);
-    assert!(PT_POOL_GROUPS * PT_GROUP_STRIDE <= PAGE_TABLE_POOL_SIZE);
+    assert!(PT_POOL_GROUPS == 64);
+    assert!(PT_SLAB_START % crate::frames::FRAME == 0);
 };
+
+/// 启动期登记 slab 基址（帧已在 PT-2 reserved）。打印 PT-4 行。
+pub fn pt_slab_init() {
+    use crate::console::{putdec, puthex, putstr};
+    putstr("[hivebase] PT-4 slab: ");
+    puthex(PT_SLAB_START);
+    putstr(", ");
+    putdec(PT_POOL_GROUPS);
+    putstr(" groups (2 MiB frame)\n");
+}
 
 /// 分配一组页表（first-fit），返回 (root, mid)。
 pub fn pt_alloc() -> Result<(usize, usize), AllocError> {
@@ -270,9 +451,9 @@ pub fn pt_alloc() -> Result<(usize, usize), AllocError> {
     unsafe {
         let groups = &mut *PT_GROUPS.0.get();
         for i in 0..PT_POOL_GROUPS {
-            if !groups[i] {
-                groups[i] = true;
-                let base = PAGE_TABLE_POOL_START + i * PT_GROUP_STRIDE;
+            if groups[i] == 0 {
+                groups[i] = 1;
+                let base = PT_SLAB_START + i * PT_GROUP_STRIDE;
                 return Ok((base, base + PT_GROUP_MID_OFF));
             }
         }
@@ -280,9 +461,9 @@ pub fn pt_alloc() -> Result<(usize, usize), AllocError> {
     Err(AllocError::OutOfPageTables)
 }
 
-/// 释放一组页表（按 root 反查组号）。未找到/不在池内返回 false。
+/// 释放一组页表（按 root 反查组号）。未找到/不在 slab 内返回 false。
 pub fn pt_free(root: usize) -> bool {
-    let base = root.wrapping_sub(PAGE_TABLE_POOL_START);
+    let base = root.wrapping_sub(PT_SLAB_START);
     if base % PT_GROUP_STRIDE != 0 {
         return false;
     }
@@ -293,8 +474,8 @@ pub fn pt_free(root: usize) -> bool {
     // SAFETY：单 hart 顺序执行。
     unsafe {
         let groups = &mut *PT_GROUPS.0.get();
-        if groups[i] {
-            groups[i] = false;
+        if groups[i] != 0 {
+            groups[i] = 0;
             return true;
         }
     }

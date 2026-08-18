@@ -14,9 +14,12 @@
 #   ctx->vsepc      @ 0x138   （FIX-HS：guest 陷阱时的活动 sepc，入口从 vsepc 保存
 #                               （swap 后 env->vsepc = 陷阱瞬间 guest 的活动 sepc），
 #                               resume/_enter_guest 写回 vsepc）
+#   ctx->host_hart  @ 0x140   （S2-2：进入本 guest 的宿主 hart。陷阱入口 tp
+#                               是 guest x4，用本字段索引 HOST_FRAMES）
 #
-# HOST_FRAME（context.rs 的 #[no_mangle] static，17 字）：
-#   sp, ra, gp, tp, s0..s11, sstatus
+# HOST_FRAMES（context.rs 的 #[no_mangle] static，stride 256）：
+#   每 hart 17 字：sp, ra, gp, tp, s0..s11, sstatus
+# CURRENT_GUESTS（stride 8）：每 hart 当前 ctx 指针
 #
 # sscratch 约定：非 0 = 当前 guest 上下文指针（进入 guest 前写入，终止路径清零）。
 # 若 trap 落入本入口而 sscratch 为 0（HS 自身异常），走 hs_unexpected_trap 诊断停机。
@@ -98,8 +101,12 @@ _hs_trap_entry:
     andi    t1, t1, 1
     sd      t1, 0x130(t0)
 
-    # 恢复 HS 运行环境（host frame）
-    la      t1, HOST_FRAME
+    # 恢复 HS 运行环境（HOST_FRAMES[ctx->host_hart]）
+    # 陷阱入口 tp 是 guest x4，必须从 ctx 取宿主 hart。
+    ld      t2, 0x140(t0)
+    la      t1, HOST_FRAMES
+    slli    t2, t2, 8
+    add     t1, t1, t2
     ld      sp, 0x000(t1)
     ld      ra, 0x008(t1)
     ld      gp, 0x010(t1)
@@ -137,7 +144,9 @@ _hs_trap_entry:
     j       resume_guest
 1:
     csrw    sscratch, zero     # 之后 HS 自身异常可被确定性诊断（见 2:）
-    la      t0, HOST_FRAME
+    la      t0, HOST_FRAMES    # tp 已从 host frame 恢复 = hartid
+    slli    t1, tp, 8
+    add     t0, t0, t1
     ld      ra, 0x008(t0)
     ret
 
@@ -202,7 +211,9 @@ _hs_trap_entry:
 # 必须保存/恢复 sepc-at-trap 原值——与 QEMU swap 的 sepc/vsepc 成对语义
 # 完全一致。
 resume_guest:
-    la      t0, CURRENT_GUEST
+    la      t0, CURRENT_GUESTS # tp 已从 host frame 恢复 = hartid
+    slli    t1, tp, 3
+    add     t0, t0, t1
     ld      t0, 0(t0)
     li      t1, 0x180           # hstatus.SPV(bit7) | hstatus.SPVP(bit8)
     csrw    hstatus, t1
@@ -283,8 +294,10 @@ resume_guest:
     .option push
     .option norelax
 _enter_guest:
-    # 保存 HS 运行环境（host frame）
-    la      t1, HOST_FRAME
+    # 保存 HS 运行环境（HOST_FRAMES[tp]，此时 tp = hartid）
+    la      t1, HOST_FRAMES
+    slli    t2, tp, 8
+    add     t1, t1, t2
     sd      sp, 0x000(t1)
     sd      ra, 0x008(t1)
     sd      gp, 0x010(t1)
@@ -304,8 +317,13 @@ _enter_guest:
     csrr    t2, sstatus
     sd      t2, 0x080(t1)
 
-    # CURRENT_GUEST = ctx
-    la      t1, CURRENT_GUEST
+    # ctx->host_hart = tp（陷阱入口用；tp 此时仍是 hartid）
+    sd      tp, 0x140(a0)
+
+    # CURRENT_GUESTS[tp] = ctx
+    la      t1, CURRENT_GUESTS
+    slli    t2, tp, 3
+    add     t1, t1, t2
     sd      a0, 0(t1)
 
     # 恢复 guest 上下文（t0 = ctx 基址）

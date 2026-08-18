@@ -15,7 +15,7 @@ global_asm!(include_str!("../../entry.S"));
 #[cfg(target_arch = "riscv64")]
 use apps::client;
 #[cfg(target_arch = "riscv64")]
-use apps::cmd::{arg, argc, count_lines, exit_protocol, parse_opts, ParseOptsErr};
+use apps::cmd::{arg, argc, count_lines, exit_protocol, exit_protocol_status, parse_opts, ParseOptsErr};
 #[cfg(target_arch = "riscv64")]
 use sos_services::console::{putdec, putstr};
 #[cfg(target_arch = "riscv64")]
@@ -51,28 +51,28 @@ pub extern "C" fn rust_main() -> ! {
                 putstr(s);
             }
             putstr(" (structured, not silent)\n");
-            exit_protocol();
+            exit_protocol_status(1);
         }
         Err(ParseOptsErr::Combined) => {
             putstr("wc: usage: wc [-c|-l] <path> (structured, not silent)\n");
-            exit_protocol();
+            exit_protocol_status(1);
         }
     };
     let want_c = parsed.bits & OPT_C != 0;
     let want_l = parsed.bits & OPT_L != 0;
     if want_c && want_l {
         putstr("wc: usage: wc [-c|-l] <path> (structured, not silent)\n");
-        exit_protocol();
+        exit_protocol_status(1);
     }
     let bytes_mode = want_c;
     if parsed.pos >= n || n - parsed.pos != 1 {
         putstr("wc: usage: wc [-c|-l] <path>\n");
-        exit_protocol();
+        exit_protocol_status(1);
     }
     let path = argv[parsed.pos];
     if path.is_empty() {
         putstr("wc: usage: wc [-c|-l] <path>\n");
-        exit_protocol();
+        exit_protocol_status(1);
     }
     let (err, len, _) = client::vfs_io(CMD_READ, path, 0);
     if err != 0 {
@@ -87,7 +87,7 @@ pub extern "C" fn rust_main() -> ! {
             putstr(client::vfs_err_name(err));
             putstr(" (structured, not silent)\n");
         }
-        exit_protocol();
+        exit_protocol_status(1);
     }
     let nval = if bytes_mode {
         len as usize

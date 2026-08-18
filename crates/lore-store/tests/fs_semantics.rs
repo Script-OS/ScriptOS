@@ -59,6 +59,11 @@ fn fs_edits_walk_and_read() {
     assert_eq!(fs.read("/a/sub/f2").expect("read f2"), b"content-two\n");
     assert_eq!(fs.stat("/a").expect("stat /a").0, EntryKind::Dir);
     assert_eq!(fs.stat("/top").expect("stat /top").0, EntryKind::File);
+    assert_eq!(fs.stat_meta("/a").expect("stat_meta /a"), (EntryKind::Dir, 0));
+    assert_eq!(
+        fs.stat_meta("/a/f1").expect("stat_meta f1"),
+        (EntryKind::File, b"content-one\n".len() as u64)
+    );
 
     // 覆盖写：同路径新版本，read 返回新内容。
     fs.write("/a/f1", b"content-one-v2\n").expect("overwrite");
@@ -202,8 +207,8 @@ fn fs_bootstrap_skips_blob_commits() {
 
 #[test]
 fn fs_errors_are_structured() {
-    // 上限 = 8 头 + "/a"（38B）+ "/file0"（42B）= 88 → 96 容纳两条目、三条目必超。
-    let mut fs = new_fs().with_tree_cap(96);
+    // 上限 = 8 头 + "/a"（46B）+ "/file0"（50B）= 104 → 112 容纳两条目、三条目必超。
+    let mut fs = new_fs().with_tree_cap(112);
     fs.bootstrap().expect("bootstrap");
     fs.mkdir("/a").expect("mkdir");
 

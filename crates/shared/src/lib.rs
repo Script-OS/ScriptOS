@@ -29,19 +29,21 @@ pub const SYSCALL_IPC_RECV: u32 = 4;
 // 汇编客户端 P1 按下方 ABI 硬编码请求/回复布局（见 sos-kernel/src/p1.S）。
 // ---------------------------------------------------------------------------
 
-/// 创建进程（进程管理服务调用的内核原语）：a0 = 镜像 HPA 源（2MiB 对齐、
-/// 位于内核 guest 区域内）、a1 = 镜像大小（>0 且 ≤2MiB 区块）、
+/// 创建进程（进程管理服务调用的内核原语）：a0 = 镜像 GPA 源（2MiB 对齐、
+/// 位于本 workspace 窗口内；恒等窗口下数值 = 旧「HPA」常量）、
+/// a1 = 镜像大小（>0 且 ≤2MiB 区块）、
 /// a2 = 目标 VA（2MiB 对齐、用户区 0x40000000..0x80000000）。
 /// 内核构造**该进程独立的 Sv39 根页表**（内核区 U=0 共享、用户区 U=1 独立）
-/// 并把目标 VA 映射到镜像 HPA（2MiB 区块粒度）。
+/// 并把目标 VA 映射到镜像 GPA（2MiB 区块粒度）。HPA 不进本 syscall。
 /// 成功：a0 = `Error::Success`、a1 = 新 pid；失败：a0 = 具体错误码
-/// （NoFreeSlot = 进程表无空闲槽；InvalidArg = VA/HPA/大小非法）。
+/// （NoFreeSlot = 进程表无空闲槽；InvalidArg = VA/GPA/大小非法）。
 pub const SYSCALL_PROCESS_CREATE: u32 = 5;
 
 /// 区块映射原语：a0 = 进程 pid、a1 = VA（2MiB 对齐、用户区）、
-/// a2 = 2MiB 区块 HPA（2MiB 对齐、内核 guest 区域内）、a3 = perm
+/// a2 = 2MiB 区块 **GPA**（2MiB 对齐、本 workspace 窗口 / cache 区；
+/// 恒等窗口下数值与旧 HPA 常量相同）、a3 = perm
 /// （bit0=R、bit1=W、bit2=X，非 0 且 ≤7）。返回 a0 = `Error`。
-/// 页表操作在内核；区块的分配策略在 Memory Manager 服务（D2，D13）。
+/// 页表操作在内核（GVA↔GPA）；区块策略在 MM；HPA 在 HiveBase（D13/D65）。
 pub const SYSCALL_MAP_BLOCK: u32 = 6;
 
 /// 区块解除映射原语：a0 = 进程 pid、a1 = VA（2MiB 对齐、用户区）。
@@ -110,10 +112,11 @@ pub const SYSCALL_GETCHAR: u32 = 11;
 // （VERIFY 场景）与 /bin/ws 命令 app（NORMAL）。
 // ---------------------------------------------------------------------------
 
-/// workspace 操作组（W1，2026-08-16；W2 追加 op 5/6）：a7=12、a0=op
-/// （[`WS_OP_LIST`]..[`WS_OP_RESTART`] + [`WS_OP_SWITCH`]/[`WS_OP_SELF`]）、
-/// a1=id（list/create/self 忽略；status/destroy/restart/switch 为目标
-/// ws id）、a2=reserved（**必须 0**，未来扩展保留位）。
+/// workspace 操作组（W1，2026-08-16；W2 追加 op 5/6；MEM-1 追加 op 7
+/// grow）：a7=12、a0=op（[`WS_OP_LIST`]..[`WS_OP_SELF`] + [`WS_OP_GROW`]）、
+/// a1=id（list/create/self 忽略；status/destroy/restart/switch/grow 为
+/// 目标 ws id）、a2=reserved（op 0–6 **必须 0**；op 7 = 额外 2MiB 单位数，
+/// **必须 ≥1**）。
 ///
 /// **特权组件职责**：workspace 生命周期在 HiveBase（HS，D28——guest 表、
 /// HPA 区域分配器、轮转集都在 HS）。内核只校验 op/a2 并经 VS ecall
@@ -139,9 +142,13 @@ pub const SYSCALL_GETCHAR: u32 = 11;
 /// - restart：Success + a1 = 新 ws id（destroy-if-occupied + create；
 ///   同区重建——first-fit 记录序保证回收后立即重建落同区域，见 hivebase
 ///   workspace.rs；region 经 status 取得）。
-/// - 错误：InvalidArg = op 越界 / a2≠0 / id 越界（≥8）或不在位 / id 0 的
-///   destroy/restart；NoSpace = create/restart 无空闲区域/页表组/guest
-///   表槽/ws id（结构化拒绝，系统继续）。
+/// - grow（MEM-1）：Success + a1 = 新 region 大小（字节）。a2 = 额外
+///   2MiB 单位数（≥1）。只许相邻空闲 HPA 扩展；id 0/1（kernel A / B2）
+///   不可 grow。create 默认仍 2MiB（W1 复用起点不变量）。
+/// - 错误：InvalidArg = op 越界 / op 0–6 且 a2≠0 / op 7 且 a2=0 /
+///   id 越界（≥8）或不在位 / id 0 的 destroy/restart / id 0/1 的 grow；
+///   NoSpace = create/restart/grow 无空闲区域（grow = 无足够相邻空闲）/
+///   页表组/guest 表槽/ws id（结构化拒绝，系统继续）。
 pub const SYSCALL_WORKSPACE: u32 = 12;
 
 /// workspace op：list（回复 guest 数 + 在位位图，字段表见 [`SYSCALL_WORKSPACE`]）。
@@ -174,6 +181,41 @@ pub const WS_OP_SWITCH: u32 = 5;
 /// 静默 boot 完成」信号（VERIFY 的 SRST 收口相位以之收口 B）；
 /// ws 0 的调用在 NORMAL 下触发 B workspace 创建（boot 相位错开）。
 pub const WS_OP_SELF: u32 = 6;
+
+// ---------------------------------------------------------------------------
+// Task MEM-1 追加（op 7；syscall 12 编号与 op 0–6 语义/布局不可变）。
+// 调用方：/bin/ws 的 `grow` 子命令。内核只校验 op/a2 并转发 a2（不再
+// 对 op 7 强制 a2=0）；语义在 HiveBase。
+// ---------------------------------------------------------------------------
+
+/// workspace op：grow(id, units)——把动态 guest 的 HPA 区域向高地址扩
+/// `units` 个 2MiB（MEM-1，2026-08-18）。a1 = 目标 ws id（必须在位且
+/// ≥2；id 0/1 → InvalidArg）；a2 = 额外单位数（必须 ≥1，0 → InvalidArg）。
+/// 只扩展**紧邻**的空闲记录（不搬迁、不合并不跨越 in-use）。成功：
+/// a0 = Success、a1 = 新 region 大小（字节）。相邻空闲不足 → NoSpace。
+pub const WS_OP_GROW: u32 = 7;
+
+// ---------------------------------------------------------------------------
+// Task MEM-5 / W3 查询面（op 8；op 0–7 语义/布局不可变）。
+// 不把 size 塞进 status 的 data>>8——会污染 W1 region 锚点。
+// ---------------------------------------------------------------------------
+
+/// workspace op：quota(id)——查询 guest 区域大小（MEM-5，2026-08-18）。
+/// a1 = 目标 ws id（必须在位；越界/不在位 → InvalidArg）。a2 必须 0。
+/// id 0/1 可查（kernel A / B 预留区）。成功：a0 = Success、a1 = size 字节。
+pub const WS_OP_QUOTA: u32 = 8;
+
+// ---------------------------------------------------------------------------
+// Task MEM-6 / W3 调整面对偶（op 9；op 0–8 语义/布局不可变）。
+// grow 的逆：只削高地址，剩余 ≥ 2MiB。
+// ---------------------------------------------------------------------------
+
+/// workspace op：shrink(id, units)——从高地址收回 `units` 个 2MiB
+/// （MEM-6，2026-08-18）。a1 = 目标 ws id（必须在位且 ≥2；id 0/1 →
+/// InvalidArg）；a2 = 收回单位数（必须 ≥1，0 → InvalidArg）。
+/// 剩余必须 ≥ 2MiB（create 默认 / 探针起点）。成功：a0 = Success、
+/// a1 = 新 region 大小（字节）。不够削 / 无空闲槽记账 → NoSpace。
+pub const WS_OP_SHRINK: u32 = 9;
 
 /// workspace guest 状态：Running（运行中/可轮转）。
 pub const WS_STATE_RUNNING: u32 = 0;
@@ -215,8 +257,9 @@ pub enum Error {
     QueueFull = 2,
     /// 进程表无空闲槽（process_create；Task D1 追加）。
     NoFreeSlot = 3,
-    /// 参数非法：VA/HPA 未 2MiB 对齐、大小越界、perm 非法、HPA 越出
-    /// 内核 guest 区域（process_create/map_block/unmap_block；Task D1 追加）。
+    /// 参数非法：VA/GPA 未 2MiB 对齐、大小越界、perm 非法、GPA 越出
+    /// workspace 窗口（process_create/map_block/unmap_block；Task D1 追加；
+    /// PT-5：帧参数是 GPA）。
     InvalidArg = 4,
     /// 名字未注册（IPC 注册服务 lookup；Task D2 追加——最小可见性语义，
     /// 服务层名字注册表经真实 IPC 查询，见 sos-services/src/bin/service_ipc_reg.rs）。

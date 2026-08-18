@@ -1,7 +1,8 @@
 # ScriptOS coreutils——路线图（crate 内独立演进；本文件 churn 高于规范故独立成文）
 
 > 本文件是 ScriptOS coreutils 的**路线图权威来源**，随 `crates/apps` crate 独立演进；规范/预算/编写约定见同目录 `COREUTILS.md`，任务立项与 D# 决策见 `docs/PLAN.md` Task M 系列。
-> 2026-08-17：**E1/E2/E3 + wc pilot 已随 Task M5（D55）落地**（见 `docs/PLAN.md` Task M 系列 M5 行）。其余 backlog 仍为计划。
+> 2026-08-17：**E1/E2/E3 + wc pilot 已随 Task M5（D55）落地**（见 `docs/PLAN.md` Task M 系列 M5 行）。
+> 2026-08-18：**Task M6 P0 选批已落地**：touch / pwd / clear / sleep / cmp / blake3sum / find / rm -r / 小文件 cp/mv。
 > 一切实现类条目必须先经 `docs/PLAN.md` Task M 系列立项（Coder Task Spec 九字段 + 架构师 review），不得从本文件直接开工。
 
 ## 1. 演进原则
@@ -18,24 +19,24 @@
 | 命令 | 分类 | 实现要点 | 备注 |
 |---|---|---|---|
 | **`wc [-c|-l] <path>`** | A | **pilot 已落地（M5/D55）**：vfs READ 整文件 → `-c` 字节 / `-l` 数 `'\n'`（默认 `-l`）；`parse_opts` 首个用户 | 第 15 命令 |
-| `touch <path>` | A | vfs WRITE 空内容（0 字节）创建语义——需核实 vfs WRITE data_len=0 语义 | 无 mtime 语义（见清单②） |
-| `pwd` | A | 打印 argv[0]（shell 已把 cwd 作为参数传入——M2 事实） | 极简；验证约定 |
-| `clear` | A | 输出 ANSI 转义 `ESC[2J ESC[H`（putchar 逐字节） | 无 OS 依赖 |
-| `sleep <secs>` | A | syscall 10（time/rdtime，G 扩展）忙等 + yield | 单调时钟，无墙钟依赖 |
-| `cmp <a> <b>` | A | 双 vfs READ + 逐字节比较 + 差异行 | 文件 ≤ 15872 限制内 |
-| `blake3sum <path>` | A | 复用 blake3 哈希（lore-store 已依赖 blake3 1.8.6 no_std；实现前核实 lore-store hash 模块公共 API 暴露程度，否则 apps 直接依赖 blake3——workspace 级依赖决策，无 OS 依赖） | 内容寻址基因，很 ScriptOS |
-| `find <dir> -name <pat>` | A | vfs LS 递归（无 OS 依赖；子串匹配纯逻辑）；深度上限防栈/时间失控 | 无 `-newer` 等元数据选项（清单②） |
-| `rm -r <dir>` | A | LS 递归 + RM 自底向上（或单层 + 结构化 EISDIR 提示递归未实现） | 先最小形态 |
-| 小文件 `cp`/`mv` | A | READ → WRITE 复用共享块数据面；≤ 15872 限制 | 大文件/流式 = 清单①③ |
+| **`touch <path>`** | A | **已落地（M6）**：vfs WRITE 0 字节创建 | tmpfs WRITE 更新 STAT mtime（CLOCK-1）；无 `-d`（见清单②⑦） |
+| **`pwd`** | A | **已落地（M6）**：`encode_exec_argv` 注入 cwd，打印 `pwd -> <cwd>` | 第 17 命令 |
+| **`clear`** | A | **已落地（M6）**：ANSI `ESC[2J ESC[H` + 证据行 `clear -> ok` | 无 OS 依赖 |
+| **`sleep <secs>`** | A | **已落地（M6）**：syscall 10（rdtime）忙等 + yield；0 秒立即成功 | 单调时钟，无墙钟依赖 |
+| **`cmp <a> <b>`** | A | **已落地（M6）**：双 vfs READ 切片逐字节比较 | 文件 ≤ 15872 限制内 |
+| **`blake3sum <path>`** | A | **已落地（M6）**：apps 直接依赖 blake3 1.8.6 no_std | 内容寻址基因 |
+| **`find <dir> -name <pat>`** | A | **已落地（M6）**：vfs LS 递归、子串匹配、深度上限 8 | 无 `-newer`（清单②） |
+| **`rm -r <dir>`** | A | **已落地（M6）**：parse_opts `-r` + LS 递归 + RM 自底向上；tmpfs 空目录可删 | 无 `-r` 仍 EISDIR |
+| **小文件 `cp`/`mv`** | A | **已落地（M6）**：READ → WRITE（mv 再 RM src） | 大文件/流式 = 清单①③ |
 
 ### P1——需 OS 侧小扩展（先标注清单，OS 侧立项后再实现）
 
 | 命令 | 依赖清单条目 | 说明 |
 |---|---|---|
-| `head`/`tail [-n N] <path>` | ①（offset+len 读） | 全文件读可先做最小版，但语义不完整 |
+| `head`/`tail [-n N] <path>` | ①（offset+len 读） | **M8-1 已落地**：`[-n N|-c N]`，默认 `-n 10`；`-c` 走 FS-2 部分读 |
 | `dd if= of= bs= count=` | ①③（部分读 + 流式/追加写） | 无流式前只能 ≤15872 复制 |
 | 大文件 `wc`/`cp` | ①③ | 同上 |
-| `ls -l` | ②（STAT 元数据：mtime/大小） | 当前 STAT 值 1 恒 0 |
+| `ls -l` | ②（STAT 元数据：mtime/大小） | **M8-2 已落地**：`-l` 打 `f\|d <size> <name>`（mtime 已读未打印） |
 | `touch -d`/`date` | ②⑦（元数据 + 墙钟） | date 单独也需 ⑦ |
 | `kill <pid>` | ⑨（kill 原语） | F1b 已记录「强杀需内核 kill 原语」 |
 
@@ -43,16 +44,16 @@
 
 | 命令 | 依赖清单条目 | 说明 |
 |---|---|---|
-| `grep <pat> [file...]` | ④（管道/流式） | 单文件全读最小版可先做（P0 化）；管道形态才完整 |
-| `test`/`[ expr ]` | ⑤（退出码） | 无退出码则无意义 |
-| `printenv`/`export`/`set` | ⑥（环境变量） | 当前 argv 块无环境区 |
+| `grep <pat> [file...]` | ④（管道/流式） | **M8-3 已落地**：子串匹配；管道经 `/tmp/.pipe` |
+| `test`/`[ expr ]` | ⑤（退出码） | **M8-3 `test` 已落地**（`-f|-d|-z|-n` / `=`/`!=`）；`[` Deferred |
+| `printenv`/`export`/`set` | ⑥（环境变量） | **shell 内建已落地（ENV-1）**；独立 `/bin/printenv` 仍缺（M8） |
 | `sort`/`uniq`/`tr`/`cut` | ④⑤（流式 + 退出码） | 内存内全文件版可 P0 化起步 |
 
 ### B 类扩展（ScriptOS 系统命令候选）
 
 | 命令 | 依赖 | 说明 |
 |---|---|---|
-| `quota [ws <id>]` | OS 侧：workspace 配额查询（W3 Deferred 已有；syscall 12 或 HS 侧扩展） | workspace 级配额查询/调整 |
+| `quota [ws <id>]` | OS 侧：workspace 配额查询/调整（**MEM-5/6 已落地** `/bin/ws quota` op 8 + `shrink` op 9；MEM-1 grow = op 7）。非相邻 / id 0/1 sudo 仍后置。 | workspace 级配额查询/调整 |
 | `lore log/status/checkout <branch>` 命令族 | 无（store 协议已有 history/branch/checkout） | 内容版本操作的用户面，很 ScriptOS |
 | `providers` | OS 侧：IPC-REG 列表查询协议（现状仅 register/lookup，无 list） | 统一键空间可见性 |
 | `meminfo` | OS 侧：MM 服务查询协议（现状 alloc/free/map/reclaim，无 stats） | 区块池状态 |
@@ -67,12 +68,12 @@
 
 | 特性 | 依赖 | ceiling | trigger | upgrade |
 |---|---|---|---|---|
-| 环境变量（set/export/PS1/`$VAR` 展开/动态 PATH） | §4 ⑥（argv 块环境区；D52④ 修订需用户确认） | argv 块 1KiB 参数区、PATH 固定 `/bin` | 用户确认 D52④ 修订 + 命令面需求（printenv/export 等） | argv 块扩展环境区或新协议字段 + shell 传递；PS1 读 env（ironclad MYPS1 参考） |
+| 环境变量（set/export/PS1/`$VAR` 展开/动态 PATH） | §4 ⑥ | **ENV-1 已落地（2026-08-18）**：env 区 + `$VAR` + `export`/`unset`/`printenv` + PATH `:` 查找。默认仍 `PATH=/bin` | 用户确认 D52④ 修订 | PS1；`/bin/printenv` 独立命令（M8） |
 | 历史记录（.history，ironclad 同款 50 行上限） | 零 OS 依赖（vfs WRITE/READ + cwd 落盘） | v1 无历史 | v1 收口后用户确认 | 与行编辑（§4 ⑧）联动；上限/位置可配置 |
-| 管道/重定向（`\|`、`>`、`<`） | §4 ④（pipe 原语 = 内核 Task C + shell 语法 + stdout 抽象） | 前台串行、无进程间数据流 | §4 ④ 立项（多进程数据流需求出现） | pipe 原语 + 解析语法扩展（CommandList 分发模式参照 ironclad） |
+| 管道/重定向（`\|`、`>`、`<`） | §4 ④ | **PIPE-1 已落地（2026-08-18）**：解析 `|` `>` `>>` `<`；stdout 捕获 + `/tmp/.pipe` 顺序交接（无内核 pipe） | 多进程并发流 | 内核 pipe syscall + stdin 读 |
 | 退出码（RESULT）与 `&&`/`\|\|` | §4 ⑤ | 前台等待无结果码 | test/`[` 类命令立项 | RESULT 载荷 + 语法扩展 |
 | demo ×7 迁移（v1.1） | 零 OS 依赖（vfs/pm 既有协议） | v1 无 demo | v1 收口后用户确认 | 按 N3 现有故事线移植；镜像预算超限时走 E4 |
-| 行编辑增强（tab 补全/光标移动） | §4 ⑧（终端面或保持 shell 内编辑） | 单字符编辑（echo/backspace） | 用户实测体验不足 | shell 内编辑扩展（零 OS 依赖）或终端面查询/设置 |
+| 行编辑增强（tab 补全/光标移动） | §4 ⑧（shell 内编辑，零新 syscall） | **已落地（2026-08-18）**：Ctrl+A/E/B/F/K/U/W/L/C、方向键、Delete、Tab（命令表 + vfs LS 路径；二次 Tab 列候选） | 用户实测体验不足 | 历史联动 / 终端查询面 |
 | 嵌套 shell（`shell` 命令） | CMD_EXEC 显式 argv 源 HPA 字段（M1 CMD_RUN [16..24] 先例） | 隐式源固定 boot shell 块 | 嵌套 shell 需求立项 | CMD_EXEC 载荷 + argv 源 HPA（协议追加，VERIFY 零影响） |
 | VERIFY 单 shell 化 | Task Shell-app 收口后 | 双 shell（服务 = 测试驱动） | 用户要求消除双实现 | VERIFY J 相位判定迁移为 app shell 输出（判定迁移清单扩展） |
 
@@ -101,9 +102,9 @@
 
 ### E4 /bin 槽区预算演进
 
-- **ceiling**：/bin 区 0x89810000..0x89A00000 ≈ 124 槽（16KiB/槽）；当前 13 槽。
-- **trigger**：run.sh 打包前置校验因区预算拒绝新命令。
-- **upgrade**（按序评估）：①槽宽 16KiB→32KiB（run.sh 与 bin_protocol 各一处、区预算减半至 62 槽）；②新打包区（hello 槽外另寻 cache 区或 RAM disk 区，需装配面协调）；③multicall（E5）。
+- **ceiling**：/bin 区 0x89810000..0x89A00000；E4 ① 已落地（2026-08-18）= 32KiB/槽（约 62 槽）。当前 24 槽。
+- **trigger（已触发）**：blake3sum 23240 与行编辑后 apps-shell > 16KiB 槽 + IMAGE_CAP 15864。
+- **upgrade**（按序评估）：①**已落地**槽宽 16KiB→32KiB + STORE_IO 32KiB（IMAGE_CAP=32248）；①b**已落地** 32→48KiB（ENV-1/PIPE-1 后 shell 36736 > 32248；IMAGE_CAP=48632）；②新打包区（hello 槽外另寻 cache 区或 RAM disk 区，需装配面协调）；③multicall（E5）。
 
 ### E5 multicall 二进制（拒绝中的保留项）
 
@@ -119,13 +120,13 @@
 | # | 依赖 | 需求命令 | 当前阻塞点（已核实） | 建议方向 | OS 侧归属 |
 |---|---|---|---|---|---|
 | ① | vfs 部分读（offset + len） | head/tail/dd/大文件 wc/cp | CMD_READ = 整文件读入客户端共享块、文件 ≤ FS_CONTENT_MAX 15872（vfs_protocol） | CMD_READ 载荷加 offset/len（或新命令 READ_AT）；保持零拷贝共享块数据面。**OS 侧已立项 FS-2**（`docs/PLAN.md` Task FS-2：复用 CMD_READ=3，[28..32]=offset；coreutils 本条不实现 head/tail） | vfs 服务（FS 系列） |
-| ② | vfs 元数据（mtime/大小/更多 kind 位） | ls -l/touch -d/find -newer | CMD_STAT 值 0=kind、值 1 恒 0（无时间戳/大小） | STAT 元数据字段扩展；时间戳源联动 ⑦ | vfs 服务 + 存储层 |
-| ③ | 流式/追加写（offset write / append） | 大文件 cp/dd/`>>` | CMD_WRITE = 全量覆盖写（无 offset/append） | WRITE 载荷加 offset/append 语义 | vfs 服务 |
-| ④ | 管道与重定向（`\|` / `>` / `<`） | 命令组合/grep 管道/sort 流式 | 无 pipe 原语；IPC 为 40B 定长消息（shared 契约）；shell 无重定向语法 | pipe 原语（IPC 流式化或新 syscall）+ shell 管道/重定向语法；进程 stdout 抽象 | 内核（Task C）+ shell |
-| ⑤ | 进程退出码（RESULT 落地） | test/`[`、`&&`/`\|\|` | RESULT 协议 M1 起 Deferred；exit_protocol 无结果码通道 | pm/shell 协议 RESULT 载荷（退出码）+ 内核 exit 带码（如需） | pm/shell 协议 + 内核 |
-| ⑥ | 环境变量 / 动态 PATH | printenv/export/set/自定义 PATH | argv 块无环境区（ARGC_MAX 16/ARGV_MAX 1KiB 仅参数）；PATH 固定 `/bin`（D52④） | argv 块扩展环境区或新协议字段 + shell 传递；PATH 动态化 | shell + pm（D52④ 修订需用户确认） |
-| ⑦ | 墙钟时间 | date/touch -d/ls -l 时间戳 | SYSCALL_TIME=10 = rdtime（单调计时，G 扩展；VU 不可直接 rdtime） | RTC 或 boot 基准 + 偏移（先起步）；真机 RTC 后置 | 内核/服务（时钟源） |
-| ⑧ | 终端控制/行编辑面 | stty（clear 可纯 app 实现，无此依赖） | getchar syscall 11 = 非阻塞单字符面（NoData 语义）；行编辑在 shell 内 | 终端模式查询/设置面（或保持 shell 内编辑为唯一形态——评估后取舍） | shell/内核 |
+| ② | vfs 元数据（mtime/大小/更多 kind 位） | ls -l/touch -d/find -newer | **FS-4 大小已落地**（树条目带 size，STAT 不 checkout——AD-3 单块 offset 0 = shell `.text`，checkout 取 len 会盖 execute_line）。**CLOCK-1（2026-08-18）**：STAT `[24..32]`=mtime u64（rdtime ticks）；tmpfs 写/mkdir 填；lorefs 仍 0 | lorefs 树带时间；`ls -l` 消费面属 M8 | vfs 服务 + 存储层 |
+| ③ | 流式/追加写（offset write / append） | 大文件 cp/dd/`>>` | **FS-3 已落地（2026-08-18）**：CMD_WRITE [28..32]=offset；0=覆盖、`0xFFFFFFFF`=追加、N=定点（空洞零填）；`write_apply`；文件仍 ≤ FS_CONTENT_MAX | 超上限流式后端 | vfs 服务 |
+| ④ | 管道与重定向（`\|` / `>` / `<`） | 命令组合/grep 管道/sort 流式 | **PIPE-1 已落地（2026-08-18）**：shell 解析 + W 块 stdout 捕获 + `/tmp/.pipe` 顺序交接；`>`/`>>` = vfs WRITE/APPEND。无内核 pipe | 内核 pipe + 并发流 | shell（POC）/ 内核（upgrade） |
+| ⑤ | 进程退出码（RESULT 落地） | test/`[`、`&&`/`\|\|` | **RESULT-1 已落地（2026-08-18）**：exit_request `[4..8]`=status，pm 写入 shell 块 `LAST_STATUS_OFF`，apps-shell `'D'` 打印 `last_status N`。`&&`/`\|\|` / `test` 仍缺 | 语法扩展 + 内核 exit 带码后置 | pm/shell 协议 + 内核 |
+| ⑥ | 环境变量 / 动态 PATH | printenv/export/set/自定义 PATH | **ENV-1 已落地（2026-08-18）**：env 区 `ENV_OFF`；`$VAR` 展开；`export`/`unset`/`printenv` 内建；PATH `:` STAT；默认仍 `/bin`（D52④ 修订） | PS1；独立 `/bin/printenv` | shell + pm |
+| ⑦ | 墙钟时间 | date/touch -d/ls -l 时间戳 | **CLOCK-1 起步已落地（2026-08-18）**：STAT `[24..32]`=mtime（rdtime ticks，非 Unix 墙钟）；tmpfs 已填；lorefs 0。`date`/`touch -d` 仍缺纪元 | RTC 或 boot 纪元 + 偏移；真机 RTC 后置 | 内核/服务（时钟源） |
+| ⑧ | 终端控制/行编辑面 | stty（clear 可纯 app 实现，无此依赖） | **TERM-1（2026-08-18）**：取舍 = **shell 内编辑为唯一终端面**（已落地 Ctrl+A/E/B/F/K/U/W/L/C、方向键、Tab）；getchar 11 不变 | 规范 termios/stty 后置（trigger=查询/设置需求） | shell（评估已收口） |
 | ⑨ | kill 原语（强杀挂起进程） | kill/超时兜底 | F1b Deferred ① 已记录「强杀需内核 kill 原语，另立项」；协作式退出假设 | 内核 kill 原语 + pm 失效流程复用（F1b 死亡记录同路径） | 内核 + pm |
 | ⑩ | 熵源 | shred/sort -R | 系统无熵源 | **app 侧可绕开**：blake3 哈希序列作伪随机（lore 依赖已有）——此项为可选项，仅当需要真熵时升级为 OS 依赖 | （可选项）内核/服务 |
 

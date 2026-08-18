@@ -9,6 +9,8 @@
 //! - `ws destroy <id>` / `ws restart <id>`：真实回收 / 同区重建；
 //! - `ws switch <id>`（W2，2026-08-16）：控制台前台切换（op 5——前台
 //!   guest 独占 getchar，后台 NoData）。
+//! - `ws grow <id> <n>`（MEM-1）：向高地址扩 n 个 2MiB（op 7；id 0/1
+//!   不可；create 默认仍 2MiB）。
 //! - 结构化错误打印（InvalidArg/NoSpace，N1 不吞错误）。
 //! 退出走 apps::cmd exit_protocol（协议退出零死亡记录）。
 #![cfg_attr(target_arch = "riscv64", no_std)]
@@ -26,7 +28,9 @@ use apps::client;
 use apps::cmd::{arg, exit_protocol, parse_pid, ws_state_name};
 #[cfg(target_arch = "riscv64")]
 use shared::{
-    Error, WS_OP_CREATE, WS_OP_DESTROY, WS_OP_LIST, WS_OP_RESTART, WS_OP_STATUS, WS_OP_SWITCH,
+    Error, WS_OP_CREATE, WS_OP_DESTROY, WS_OP_GROW, WS_OP_LIST, WS_OP_QUOTA, WS_OP_RESTART,
+    WS_OP_SHRINK,
+    WS_OP_STATUS, WS_OP_SWITCH,
 };
 #[cfg(target_arch = "riscv64")]
 use sos_services::console::{putdec, puthex8, puthex32, putstr};
@@ -241,6 +245,64 @@ fn ws_switch_cmd(id: usize) {
     putstr("\n");
 }
 
+/// `ws grow <id> <n>`（MEM-1）：syscall 12 op 7，a2 = n 个 2MiB。
+/// 成功行含新 size（MiB）——HS 侧原子行才是计数锚点。
+#[cfg(target_arch = "riscv64")]
+fn ws_grow_cmd(id: usize, units: usize) {
+    let (err, new_size) = syscall::workspace(WS_OP_GROW as usize, id, units);
+    if err != Error::Success {
+        putstr("ws: grow id ");
+        putdec(id);
+        putstr(" -> ");
+        putstr(ws_err_name(err));
+        putstr(" (structured, not silent)\n");
+        return;
+    }
+    putstr("ws: grew id ");
+    putdec(id);
+    putstr(", size ");
+    putdec(new_size >> 20);
+    putstr(" MiB\n");
+}
+
+/// `ws shrink <id> <n>`（MEM-6）：syscall 12 op 9，a2 = n 个 2MiB。
+#[cfg(target_arch = "riscv64")]
+fn ws_shrink_cmd(id: usize, units: usize) {
+    let (err, new_size) = syscall::workspace(WS_OP_SHRINK as usize, id, units);
+    if err != Error::Success {
+        putstr("ws: shrink id ");
+        putdec(id);
+        putstr(" -> ");
+        putstr(ws_err_name(err));
+        putstr(" (structured, not silent)\n");
+        return;
+    }
+    putstr("ws: shrunk id ");
+    putdec(id);
+    putstr(", size ");
+    putdec(new_size >> 20);
+    putstr(" MiB\n");
+}
+
+/// `ws quota <id>`（MEM-5）：syscall 12 op 8，回复 size 字节。
+#[cfg(target_arch = "riscv64")]
+fn ws_quota_cmd(id: usize) {
+    let (err, size) = syscall::workspace(WS_OP_QUOTA as usize, id, 0);
+    if err != Error::Success {
+        putstr("ws: quota id ");
+        putdec(id);
+        putstr(" -> ");
+        putstr(ws_err_name(err));
+        putstr(" (structured, not silent)\n");
+        return;
+    }
+    putstr("ws: id ");
+    putdec(id);
+    putstr(", size ");
+    putdec(size >> 20);
+    putstr(" MiB\n");
+}
+
 #[cfg(target_arch = "riscv64")]
 fn ws_err_name(err: Error) -> &'static str {
     match err {
@@ -252,7 +314,7 @@ fn ws_err_name(err: Error) -> &'static str {
 
 #[cfg(target_arch = "riscv64")]
 fn ws_usage() {
-    putstr("ws: usage: ws <list|status <id>|create|destroy <id>|restart <id>|switch <id>>\n");
+    putstr("ws: usage: ws <list|status <id>|create|destroy <id>|restart <id>|switch <id>|grow <id> <n>|quota <id>|shrink <id> <n>>\n");
 }
 
 #[cfg(target_arch = "riscv64")]
@@ -314,6 +376,36 @@ pub extern "C" fn rust_main() -> ! {
                 exit_protocol();
             }
             None => {
+                ws_usage();
+                exit_protocol();
+            }
+        },
+        "grow" => match (ws_id_arg(1), ws_id_arg(2)) {
+            (Some(id), Some(units)) => {
+                ws_grow_cmd(id, units);
+                exit_protocol();
+            }
+            _ => {
+                ws_usage();
+                exit_protocol();
+            }
+        },
+        "quota" => match ws_id_arg(1) {
+            Some(id) => {
+                ws_quota_cmd(id);
+                exit_protocol();
+            }
+            None => {
+                ws_usage();
+                exit_protocol();
+            }
+        },
+        "shrink" => match (ws_id_arg(1), ws_id_arg(2)) {
+            (Some(id), Some(units)) => {
+                ws_shrink_cmd(id, units);
+                exit_protocol();
+            }
+            _ => {
                 ws_usage();
                 exit_protocol();
             }

@@ -5,7 +5,7 @@
 //! 装入 RAM disk 未用区 0x8A200000（blktest 仅用块 42），pm 运行期复制进
 //! MM 池块后经 process_create 创建（内核 guest 区 HPA → RWX → .bss 可写；
 //! = D46「运行期从存储装载程序」+ D50 RAM disk 数据面的组合延伸）。
-//! 本进程全部可写状态（64KiB 链接栈 + 1MiB bump 堆 + tmpfs inode 表/arena）
+//! 本进程全部可写状态（64KiB 链接栈 + 1MiB size-class 堆 + tmpfs inode 表/8KiB heap）
 //! 都在镜像块 .bss 内——**不占独立 MM 可写块**（资源账见 service_pm
 //! fs_scenario / normal_boot 头注释）。
 //!
@@ -15,8 +15,8 @@
 //!   snapshot/rollback 同源）。对象只经 **store 既有 IPC 命令**
 //! （commit/checkout/branch/branch-tip/history + 共享块数据面）存取——
 //! 后端单一所有者 = store，本进程不触碰 store 的后端区块。
-//! - `/tmp` = tmpfs：.bss 内有界 inode 树（64 节点 + 8KiB arena，结构化
-//!   ENOSPC）；**内存语义——不参与快照/回滚**（snapshot/rollback 只作用于
+//! - `/tmp` = tmpfs：.bss 内有界 inode 树（64 节点 + 8KiB `mem::Heap`，
+//!   结构化 ENOSPC）；**内存语义——不参与快照/回滚**（snapshot/rollback 只作用于
 //!   lorefs 根挂载，D51）。
 //! - `/disk` = FAT32 只读挂载后置（FS-2）。
 //!
@@ -24,6 +24,10 @@
 //! **Task FS-2**：CMD_READ 载荷 `[28..32]=offset` u32；`offset=0 &&
 //! data_len=0` 仍为整文件（VERIFY/cat/exec 物化零回归）；部分读经
 //! `vfs_protocol::read_slice`（lorefs/tmpfs 共用）。
+//! **Task FS-3**：CMD_WRITE 同字段 = 写 offset；0=覆盖、`WRITE_APPEND`=追加、
+//! N=从 N 起写（空洞零填）。经 `write_apply`。
+//! **Task CLOCK-1**：STAT 回复 `[24..32]`=mtime u64（rdtime）；tmpfs 写/mkdir
+//! 填 `syscall::time()`；lorefs 仍 0（树格式未改）。
 //! cap 拦截（D40③ 同款访问点模式）：LS/STAT/READ → CAP_FS_READ；
 //! WRITE/MKDIR/RM/SNAPSHOT/ROLLBACK → CAP_FS_WRITE——策略在 PM（运行期
 //! 可调），本服务只 query、不内嵌策略表；无权限 → ERR_CAP_DENIED 结构化
@@ -41,6 +45,7 @@ extern crate alloc;
 use core::arch::global_asm;
 use core::cell::{Cell, UnsafeCell};
 use core::panic::PanicInfo;
+use core::ptr::NonNull;
 
 global_asm!(include_str!("../../entry.S"));
 
@@ -50,6 +55,7 @@ use alloc::vec::Vec;
 
 use lore_store::fs::EntryKind;
 use lore_store::{FsBackend, FsError, FsStore, Hash};
+use mem::Heap;
 use shared::{Error, Message};
 use sos_services::bump::BumpAllocator;
 use sos_services::cap_protocol::{CAP_FS_READ, CAP_FS_WRITE, CMD_CAP_QUERY};
@@ -66,10 +72,10 @@ use sos_services::syscall;
 use sos_services::clean;
 use sos_services::quiet;
 use sos_services::vfs_protocol::{
-    read_slice, CMD_LS, CMD_MKDIR, CMD_MOUNTS, CMD_READ, CMD_RM, CMD_ROLLBACK, CMD_SHUTDOWN,
-    CMD_SNAPSHOT, CMD_STAT, CMD_WRITE, DATA_OFF, ERR_BADPATH, ERR_CAP_DENIED, ERR_EXISTS,
-    ERR_INVALID_ARG, ERR_ISDIR, ERR_NAMETOOLONG, ERR_NOENT, ERR_NOSPC, ERR_NOTDIR, ERR_STORE,
-    ERR_SUCCESS, FS_CONTENT_MAX, GO_MAGIC, MOUNT_ROOT, MOUNT_TMP, NAME_VFS, SCRATCH_VA,
+    read_slice, write_apply, CMD_LS, CMD_MKDIR, CMD_MOUNTS, CMD_READ, CMD_RM, CMD_ROLLBACK,
+    CMD_SHUTDOWN, CMD_SNAPSHOT, CMD_STAT, CMD_WRITE, DATA_OFF, ERR_BADPATH, ERR_CAP_DENIED,
+    ERR_EXISTS, ERR_INVALID_ARG, ERR_ISDIR, ERR_NAMETOOLONG, ERR_NOENT, ERR_NOSPC, ERR_NOTDIR,
+    ERR_STORE, ERR_SUCCESS, FS_CONTENT_MAX, GO_MAGIC, MOUNT_ROOT, MOUNT_TMP, NAME_VFS, SCRATCH_VA,
     STORE_IO_OFF, STORE_IO_SIZE,
 };
 
@@ -101,6 +107,17 @@ struct ClientHpa(UnsafeCell<usize>);
 unsafe impl Sync for ClientHpa {}
 static CLIENT_HPA: ClientHpa = ClientHpa(UnsafeCell::new(0));
 
+/// store 协议把内容写在客户端区块 offset 0（[`STORE_IO_OFF`]）。AD-3
+/// `/bin/shell` 的镜像块即客户端块，`.text` 落在 `[0, STORE_IO_SIZE)`——
+/// FS-4 `stat_meta` checkout 整文件取 size 会把 `/bin/echo` 等镜像盖住
+/// execute_line（实测 sepc=0x4000100c，stval = echo@0x1000 的
+/// `"[sos-services] apps"`）。操作前把该区搬到本进程 .bss，store 往返后
+/// 写回。普通 app 的 W 块本区本就可破坏，save/restore 语义等价。
+struct StoreIoSave(UnsafeCell<[u8; STORE_IO_SIZE]>);
+/// SAFETY：同 RecvBuf。
+unsafe impl Sync for StoreIoSave {}
+static STORE_IO_SAVE: StoreIoSave = StoreIoSave(UnsafeCell::new([0; STORE_IO_SIZE]));
+
 /// lorefs bootstrap 已完成标志（首个 lorefs 操作前惰性执行——bootstrap
 /// 需要 store 数据面 = 客户端区块，GO 时无客户端）。
 struct Bootstrapped(Cell<bool>);
@@ -111,12 +128,11 @@ unsafe impl Sync for Bootstrapped {}
 
 /// tmpfs 节点数上限（含根）。
 const TMPFS_NODES: usize = 64;
-/// tmpfs 内容 arena 上限（字节）——ENOSPC 结构化边界。
+/// tmpfs 内容 arena 上限（字节）——ENOSPC 结构化边界。MEM-4 起走
+/// `mem::Heap`（不再自建 first-fit / 空闲表）。
 const TMPFS_ARENA: usize = 8 * 1024;
 /// 名字分量上限（字节，不含 NUL）。
 const TMPFS_NAME_MAX: usize = 31;
-/// 空闲区段表上限（溢出 = 区段泄漏至重启——有界，ENOSPC 语义不受影响）。
-const TMPFS_FREE_SLOTS: usize = 16;
 
 #[derive(Clone, Copy)]
 struct TmpNode {
@@ -126,9 +142,11 @@ struct TmpNode {
     name: [u8; TMPFS_NAME_MAX],
     /// 父节点下标（根 = 0 自指）。
     parent: u16,
-    /// 文件内容区段（arena 内 off/len；目录未用）。
+    /// 文件内容：arena 内 payload 偏移（`mem::Heap`；len=0 则无块）。
     off: u32,
     len: u32,
+    /// 上次写入的 rdtime（SYSCALL_TIME；⑦ 起步，非墙钟）。
+    mtime: u64,
 }
 
 impl TmpNode {
@@ -140,6 +158,7 @@ impl TmpNode {
         parent: 0,
         off: 0,
         len: 0,
+        mtime: 0,
     };
 
     fn name_str(&self) -> &str {
@@ -152,22 +171,34 @@ struct TmpNodes(UnsafeCell<[TmpNode; TMPFS_NODES]>);
 unsafe impl Sync for TmpNodes {}
 static TMP_NODES: TmpNodes = TmpNodes(UnsafeCell::new([TmpNode::EMPTY; TMPFS_NODES]));
 
-struct TmpArena(UnsafeCell<[u8; TMPFS_ARENA]>);
+#[repr(align(16))]
+struct TmpArenaBytes([u8; TMPFS_ARENA]);
+struct TmpArena(UnsafeCell<TmpArenaBytes>);
 /// SAFETY：同 RecvBuf。
 unsafe impl Sync for TmpArena {}
-static TMP_ARENA: TmpArena = TmpArena(UnsafeCell::new([0; TMPFS_ARENA]));
+static TMP_ARENA: TmpArena = TmpArena(UnsafeCell::new(TmpArenaBytes([0; TMPFS_ARENA])));
 
-/// arena bump 游标（字节）。
-struct TmpCursor(UnsafeCell<u32>);
+struct TmpHeap(UnsafeCell<Option<Heap>>);
 /// SAFETY：同 RecvBuf。
-unsafe impl Sync for TmpCursor {}
-static TMP_CURSOR: TmpCursor = TmpCursor(UnsafeCell::new(0));
+unsafe impl Sync for TmpHeap {}
+static TMP_HEAP: TmpHeap = TmpHeap(UnsafeCell::new(None));
 
-/// 空闲区段表（(off, len)；first-fit 复用）。
-struct TmpFree(UnsafeCell<[(u32, u32); TMPFS_FREE_SLOTS]>);
-/// SAFETY：同 RecvBuf。
-unsafe impl Sync for TmpFree {}
-static TMP_FREE: TmpFree = TmpFree(UnsafeCell::new([(0, 0); TMPFS_FREE_SLOTS]));
+fn tmpfs_heap() -> &'static mut Heap {
+    // SAFETY：单 hart；tmpfs alloc/free 唯一入口。
+    unsafe {
+        let slot = &mut *TMP_HEAP.0.get();
+        if slot.is_none() {
+            let base = (*TMP_ARENA.0.get()).0.as_mut_ptr();
+            *slot = Some(Heap::new(base, TMPFS_ARENA));
+        }
+        slot.as_mut().unwrap()
+    }
+}
+
+fn tmpfs_base() -> usize {
+    // SAFETY：arena 静态，地址恒定。
+    unsafe { (*TMP_ARENA.0.get()).0.as_mut_ptr() as usize }
+}
 
 /// tmpfs 初始化：根目录（下标 0，parent 自指）。
 fn tmpfs_init() {
@@ -182,52 +213,31 @@ fn tmpfs_init() {
             parent: 0,
             off: 0,
             len: 0,
+            mtime: 0,
         };
     }
 }
 
-/// arena 分配（first-fit 空闲区段 → bump；无界禁止——失败 = None）。
+/// 内容分配（MEM-4：`mem::Heap`；size 0 = 无块，偏移 0）。
 fn tmpfs_alloc(size: u32) -> Option<u32> {
-    // SAFETY：单 hart 顺序执行。
-    unsafe {
-        let free = &mut *TMP_FREE.0.get();
-        for slot in free.iter_mut() {
-            if slot.1 >= size {
-                let off = slot.0;
-                if slot.1 == size {
-                    *slot = (0, 0);
-                } else {
-                    slot.0 += size;
-                    slot.1 -= size;
-                }
-                return Some(off);
-            }
-        }
-        let cursor = &mut *TMP_CURSOR.0.get();
-        if *cursor + size > TMPFS_ARENA as u32 {
-            return None;
-        }
-        let off = *cursor;
-        *cursor += size;
-        Some(off)
+    if size == 0 {
+        return Some(0);
     }
+    let p = tmpfs_heap().alloc(size as usize)?;
+    Some((p.as_ptr() as usize - tmpfs_base()) as u32)
 }
 
-/// arena 释放（区段入表；表满 = 泄漏至重启——有界）。
+/// 内容释放（len=0 无块）。
 fn tmpfs_free(off: u32, len: u32) {
     if len == 0 {
         return;
     }
-    // SAFETY：单 hart 顺序执行。
+    let p = (tmpfs_base() + off as usize) as *mut u8;
+    // SAFETY：off/len 来自本堆的成功 alloc。
     unsafe {
-        let free = &mut *TMP_FREE.0.get();
-        for slot in free.iter_mut() {
-            if slot.1 == 0 {
-                *slot = (off, len);
-                return;
-            }
+        if let Some(nn) = NonNull::new(p) {
+            tmpfs_heap().dealloc(nn);
         }
-        putstr("[sos-services] service-vfs: tmpfs free list full — extent leaked until reboot (bounded)\n");
     }
 }
 
@@ -263,7 +273,7 @@ fn tmpfs_walk(comps: &[&str], want_dir: bool) -> Option<usize> {
 /// store IPC 数据面 + 分支操作的 [`FsStore`] 实现。
 ///
 /// 内容数据面 = **当前请求的客户端区块** offset 0（store 协议硬编码内容
-/// 在区块 offset 0；客户端区块的 [0, 0x4000) 为 vfs↔store 独占区——见
+/// 在区块 offset 0；客户端区块的 [0, STORE_IO_SIZE) 为 vfs↔store 独占区——见
 /// `vfs_protocol` 布局约定）。客户端区块已由请求处理方映射在
 /// [`SCRATCH_VA`]（本结构的方法只在请求处理期内调用）。
 ///
@@ -296,6 +306,7 @@ impl FsStore for StoreIpc {
                 "vfs: content over store I/O zone",
             )));
         }
+        with_store_io(|| {
         block_write(STORE_IO_OFF, content);
         let msg = send_msg_mut();
         *msg = Message::new();
@@ -319,6 +330,7 @@ impl FsStore for StoreIpc {
             self.known_revs.push(rev);
         }
         Ok(rev)
+        })
     }
 
     fn checkout_content(&self, revision: &Hash) -> Result<Vec<u8>, lore_store::Error> {
@@ -328,6 +340,7 @@ impl FsStore for StoreIpc {
             // 侧大对象物化（256KiB blob 物化压垮 store bump 堆，实测）。
             return Ok(Vec::new());
         }
+        with_store_io(|| {
         block_write(STORE_IO_OFF, revision.as_bytes());
         let msg = send_msg_mut();
         *msg = Message::new();
@@ -357,6 +370,7 @@ impl FsStore for StoreIpc {
             pos += n;
         }
         Ok(out)
+        })
     }
 
     fn branch_create(&mut self, name: &str) -> Result<(), lore_store::Error> {
@@ -368,6 +382,7 @@ impl FsStore for StoreIpc {
     }
 
     fn branch_revisions(&self, name: &str) -> Result<Vec<Hash>, lore_store::Error> {
+        with_store_io(|| {
         let tag = branch_tag(name);
         let msg = send_msg_mut();
         *msg = Message::new();
@@ -396,6 +411,7 @@ impl FsStore for StoreIpc {
             out.push(Hash::from(raw));
         }
         Ok(out)
+        })
     }
 }
 
@@ -470,6 +486,25 @@ fn block_read(off: usize, out: &mut [u8]) {
         // SAFETY：同 block_write。
         *b = unsafe { core::ptr::read_volatile((SCRATCH_VA + off + i) as *const u8) };
     }
+}
+
+/// 保存/恢复客户端块 `[0, STORE_IO_SIZE)`，包住 store 往返（AD-3 镜像块）。
+fn with_store_io<T>(f: impl FnOnce() -> T) -> T {
+    // SAFETY：请求处理期 SCRATCH_VA 已映射；单 hart 顺序执行。
+    unsafe {
+        let save = &mut *STORE_IO_SAVE.0.get();
+        for i in 0..STORE_IO_SIZE {
+            save[i] = core::ptr::read_volatile((SCRATCH_VA + i) as *const u8);
+        }
+    }
+    let r = f();
+    unsafe {
+        let save = &*STORE_IO_SAVE.0.get();
+        for i in 0..STORE_IO_SIZE {
+            core::ptr::write_volatile((SCRATCH_VA + i) as *mut u8, save[i]);
+        }
+    }
+    r
 }
 
 /// MM map：把客户端区块 HPA 映射进自身根的 SCRATCH_VA（R|W）。
@@ -583,7 +618,12 @@ fn store_reply_err(label: &str, code: u32) -> lore_store::Error {
 }
 
 /// 回复请求方：payload[0]=命令回显、[4..8]=err、[8..16]=值 0、[16..24]=值 1。
+/// STAT 另写 [24..32]=mtime u64（⑦ rdtime；无则 0）。
 fn reply(cmd: u8, code: u32, value0: u64, value1: u64) {
+    reply_mtime(cmd, code, value0, value1, 0);
+}
+
+fn reply_mtime(cmd: u8, code: u32, value0: u64, value1: u64, mtime: u64) {
     // sender 由内核在 recv 期间写入——volatile。
     let sender =
         unsafe { core::ptr::read_volatile(&(*(RECV.0.get() as *const Message)).sender as *const u32) }
@@ -594,6 +634,7 @@ fn reply(cmd: u8, code: u32, value0: u64, value1: u64) {
     msg.payload[4..8].copy_from_slice(&code.to_le_bytes());
     msg.payload[8..16].copy_from_slice(&value0.to_le_bytes());
     msg.payload[16..24].copy_from_slice(&value1.to_le_bytes());
+    msg.payload[24..32].copy_from_slice(&mtime.to_le_bytes());
     let err = syscall::ipc_send(sender, msg);
     if err != Error::Success {
         putstr("[sos-services] service-vfs: reply send failed err ");
@@ -909,8 +950,8 @@ fn handle_fs(cmd: u8, msg: &Message) {
         reply(cmd, ERR_INVALID_ARG, 0, 0);
         return;
     }
-    // Task FS-2：仅 READ 读 payload[28..32]（WRITE/LS/STAT 不读该字段）。
-    let read_off = if cmd == CMD_READ {
+    // FS-2/FS-3：READ/WRITE 读 payload[28..32]（LS/STAT 不读）。
+    let io_off = if cmd == CMD_READ || cmd == CMD_WRITE {
         payload_u32(msg, 28)
     } else {
         0
@@ -934,7 +975,7 @@ fn handle_fs(cmd: u8, msg: &Message) {
         }
     };
 
-    dispatch(cmd, path, data_off, data_len, read_off);
+    dispatch(cmd, path, data_off, data_len, io_off);
 
     syscall::unmap_block(own_pid(), SCRATCH_VA);
 }
@@ -949,8 +990,8 @@ fn own_pid() -> usize {
 }
 
 /// 命令分发（客户端区块已映射；路径已校验 UTF-8）。
-/// `read_off` 仅 CMD_READ 有意义（WRITE 传入 0 且不消费）。
-fn dispatch(cmd: u8, path: &str, data_off: usize, data_len: usize, read_off: u32) {
+/// `io_off`：READ = 读 offset；WRITE = 写 offset（0=覆盖）。
+fn dispatch(cmd: u8, path: &str, data_off: usize, data_len: usize, io_off: u32) {
     // snapshot/rollback 的参数 = 分支名（非 '/' 前缀路径）——不走
     // split_path（会误判 BadPath）。分支操作不读树（snapshot 只动分支、
     // rollback 经自身 tips/历史定位恢复）→ bootstrap 非必需；后续首个
@@ -1000,10 +1041,10 @@ fn dispatch(cmd: u8, path: &str, data_off: usize, data_len: usize, read_off: u32
         (CMD_LS, true) => tmp_ls(&comps[1..]),
         (CMD_STAT, false) => fs_stat(path),
         (CMD_STAT, true) => tmp_stat(&comps[1..]),
-        (CMD_READ, false) => fs_read(path, read_off, data_len as u32),
-        (CMD_READ, true) => tmp_read(&comps[1..], read_off, data_len as u32),
-        (CMD_WRITE, false) => fs_write(path, data_off, data_len),
-        (CMD_WRITE, true) => tmp_write(&comps[1..], data_off, data_len),
+        (CMD_READ, false) => fs_read(path, io_off, data_len as u32),
+        (CMD_READ, true) => tmp_read(&comps[1..], io_off, data_len as u32),
+        (CMD_WRITE, false) => fs_write(path, data_off, data_len, io_off),
+        (CMD_WRITE, true) => tmp_write(&comps[1..], data_off, data_len, io_off),
         (CMD_MKDIR, false) => fs_mkdir(path),
         (CMD_MKDIR, true) => tmp_mkdir(&comps[1..]),
         (CMD_RM, false) => fs_rm(path),
@@ -1101,14 +1142,9 @@ fn fs_ls(path: &str) {
 }
 
 fn fs_stat(path: &str) {
-    match lorefs().stat(path) {
-        Ok((kind, _)) => {
-            reply(
-                CMD_STAT,
-                ERR_SUCCESS,
-                kind as u64,
-                0,
-            );
+    match lorefs().stat_meta(path) {
+        Ok((kind, size)) => {
+            reply(CMD_STAT, ERR_SUCCESS, kind as u64, size);
         }
         Err(e) => {
             put_fs_err(CMD_STAT, path, &e);
@@ -1154,9 +1190,33 @@ fn fs_read(path: &str, offset: u32, len: u32) {
     }
 }
 
-fn fs_write(path: &str, data_off: usize, data_len: usize) {
-    let mut content = vec![0u8; data_len];
-    block_read(data_off, &mut content);
+fn fs_write(path: &str, data_off: usize, data_len: usize, write_off: u32) {
+    let mut incoming = vec![0u8; data_len];
+    block_read(data_off, &mut incoming);
+    let content = if write_off == 0 {
+        incoming
+    } else {
+        let existing = match lorefs().read(path) {
+            Ok(c) => c,
+            Err(FsError::NotFound { .. }) => Vec::new(),
+            Err(e) => {
+                put_fs_err(CMD_WRITE, path, &e);
+                reply(CMD_WRITE, fs_err_code(&e), 0, 0);
+                return;
+            }
+        };
+        let mut out = vec![0u8; FS_CONTENT_MAX];
+        match write_apply(&existing, write_off, &incoming, &mut out) {
+            Some(n) => {
+                out.truncate(n);
+                out
+            }
+            None => {
+                reply(CMD_WRITE, ERR_INVALID_ARG, 0, 0);
+                return;
+            }
+        }
+    };
     match lorefs().write(path, &content) {
         Ok(()) => {
             if !quiet() {
@@ -1294,11 +1354,12 @@ fn tmp_stat(comps: &[&str]) {
             // SAFETY：单 hart 顺序执行。
             let nodes = unsafe { &*TMP_NODES.0.get() };
             let n = nodes[idx];
-            reply(
+            reply_mtime(
                 CMD_STAT,
                 ERR_SUCCESS,
                 if n.is_dir { EntryKind::Dir as u64 } else { EntryKind::File as u64 },
                 n.len as u64,
+                n.mtime,
             );
         }
         None => match tmpfs_walk(comps, true) {
@@ -1323,7 +1384,7 @@ fn tmp_read(comps: &[&str], offset: u32, req_len: u32) {
             let mut out = vec![0u8; file_len as usize];
             // SAFETY：arena 在 .bss 内、off/len 由分配器维护。
             unsafe {
-                let arena = &*TMP_ARENA.0.get();
+                let arena = &(*TMP_ARENA.0.get()).0;
                 out.copy_from_slice(&arena[off as usize..(off + file_len) as usize]);
             }
             let slice = read_slice(&out, offset, req_len);
@@ -1360,7 +1421,7 @@ fn tmp_read(comps: &[&str], offset: u32, req_len: u32) {
     }
 }
 
-fn tmp_write(comps: &[&str], data_off: usize, data_len: usize) {
+fn tmp_write(comps: &[&str], data_off: usize, data_len: usize, write_off: u32) {
     if comps.is_empty() {
         reply(CMD_WRITE, ERR_ISDIR, 0, 0);
         return;
@@ -1377,8 +1438,40 @@ fn tmp_write(comps: &[&str], data_off: usize, data_len: usize) {
         reply(CMD_WRITE, ERR_NAMETOOLONG, 0, 0);
         return;
     }
-    // 分配内容区段（覆盖写 = 先释放旧区段）。
     let existing = tmpfs_walk(comps, false);
+    if existing.is_none() && tmpfs_walk(comps, true).is_some() {
+        reply(CMD_WRITE, ERR_ISDIR, 0, 0);
+        return;
+    }
+    let mut incoming = vec![0u8; data_len];
+    block_read(data_off, &mut incoming);
+    let content = if write_off == 0 {
+        incoming
+    } else {
+        let old = if let Some(idx) = existing {
+            // SAFETY：单 hart；先拷旧内容再释放。
+            unsafe {
+                let n = (*TMP_NODES.0.get())[idx];
+                let arena = &(*TMP_ARENA.0.get()).0;
+                let mut v = vec![0u8; n.len as usize];
+                v.copy_from_slice(&arena[n.off as usize..(n.off + n.len) as usize]);
+                v
+            }
+        } else {
+            Vec::new()
+        };
+        let mut out = vec![0u8; FS_CONTENT_MAX];
+        match write_apply(&old, write_off, &incoming, &mut out) {
+            Some(n) => {
+                out.truncate(n);
+                out
+            }
+            None => {
+                reply(CMD_WRITE, ERR_INVALID_ARG, 0, 0);
+                return;
+            }
+        }
+    };
     if let Some(idx) = existing {
         // SAFETY：单 hart 顺序执行。
         unsafe {
@@ -1387,11 +1480,9 @@ fn tmp_write(comps: &[&str], data_off: usize, data_len: usize) {
             tmpfs_free(n.off, n.len);
             nodes[idx].used = false;
         }
-    } else if tmpfs_walk(comps, true).is_some() {
-        reply(CMD_WRITE, ERR_ISDIR, 0, 0);
-        return;
     }
-    let off = match tmpfs_alloc(data_len as u32) {
+    let new_len = content.len();
+    let off = match tmpfs_alloc(new_len as u32) {
         Some(off) => off,
         None => {
             putstr("[sos-services] service-vfs: tmpfs write ENOSPC: arena (");
@@ -1410,11 +1501,7 @@ fn tmp_write(comps: &[&str], data_off: usize, data_len: usize) {
         } else {
             tmpfs_walk(&comps[..comps.len() - 1], true).unwrap_or(0) as u16
         };
-        let idx = existing.or_else(|| {
-            nodes
-                .iter()
-                .position(|n| !n.used)
-        });
+        let idx = existing.or_else(|| nodes.iter().position(|n| !n.used));
         match idx {
             Some(i) => {
                 let mut nm = [0u8; TMPFS_NAME_MAX];
@@ -1426,7 +1513,8 @@ fn tmp_write(comps: &[&str], data_off: usize, data_len: usize) {
                     name: nm,
                     parent,
                     off,
-                    len: data_len as u32,
+                    len: new_len as u32,
+                    mtime: syscall::time(),
                 };
                 true
             }
@@ -1434,19 +1522,17 @@ fn tmp_write(comps: &[&str], data_off: usize, data_len: usize) {
         }
     };
     if !placed {
-        tmpfs_free(off, data_len as u32);
+        tmpfs_free(off, new_len as u32);
         putstr("[sos-services] service-vfs: tmpfs write ENOSPC: node table (");
         putdec(TMPFS_NODES);
         putstr(") exhausted — structured, not silent\n");
         reply(CMD_WRITE, ERR_NOSPC, 0, 0);
         return;
     }
-    let mut content = vec![0u8; data_len];
-    block_read(data_off, &mut content);
     // SAFETY：off/len 由分配器保证在 arena 内。
     unsafe {
-        let arena = &mut *TMP_ARENA.0.get();
-        arena[off as usize..(off + data_len as u32) as usize].copy_from_slice(&content);
+        let arena = &mut (*TMP_ARENA.0.get()).0;
+        arena[off as usize..off as usize + new_len].copy_from_slice(&content);
     }
     // 三模式 debug 分级（2026-08-17）：tmpfs per-command 结果行 = N1 例外
     // 证据行——'D'/'V' 打印、'N' 纯净静默。
@@ -1498,6 +1584,7 @@ fn tmp_mkdir(comps: &[&str]) {
                     parent,
                     off: 0,
                     len: 0,
+                    mtime: syscall::time(),
                 };
                 true
             }
@@ -1542,8 +1629,31 @@ fn tmp_rm(comps: &[&str]) {
         reply(CMD_RM, ERR_SUCCESS, 0, 0);
         return;
     }
-    if tmpfs_walk(comps, true).is_some() {
-        reply(CMD_RM, ERR_ISDIR, 0, 0);
+    if let Some(idx) = tmpfs_walk(comps, true) {
+        // 空目录可删（M6 rm -r 自底向上末步）；非空仍 EISDIR。
+        // SAFETY：单 hart 顺序执行。
+        let has_child = unsafe {
+            let nodes = &*TMP_NODES.0.get();
+            nodes
+                .iter()
+                .enumerate()
+                .any(|(i, n)| n.used && n.parent as usize == idx && i != idx)
+        };
+        if has_child {
+            reply(CMD_RM, ERR_ISDIR, 0, 0);
+            return;
+        }
+        // SAFETY：单 hart 顺序执行。
+        unsafe {
+            let nodes = &mut *TMP_NODES.0.get();
+            nodes[idx] = TmpNode::EMPTY;
+        }
+        if !clean() {
+            putstr("[sos-services] service-vfs: rm ");
+            put_tmp_path(comps);
+            putstr(" -> ok (tmpfs)\n");
+        }
+        reply(CMD_RM, ERR_SUCCESS, 0, 0);
     } else {
         reply(CMD_RM, ERR_NOENT, 0, 0);
     }

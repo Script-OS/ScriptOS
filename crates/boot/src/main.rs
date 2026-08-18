@@ -127,8 +127,8 @@ extern "C" fn trap_report(cause: usize, epc: usize) {
 /// - hart 0（`_start`）= .bss 清零 + 全局初始化 + `hivebase::start()`
 ///   （内部 HSM `hart_start` + `send_ipi` 唤醒副 hart）。
 /// - 副 hart（`_start_secondary`）= 自备栈、不二次清 .bss → 本函数
-///   确认 HS 后 `hivebase::start_secondary` 停靠。S2-2 才进 `run_rotation`
-///   （HOST_FRAME/CURRENT_GUEST 尚未 per-hart）。
+///   确认 HS 后 `hivebase::start_secondary` 停靠。S2-2 锚定 HOST_FRAMES/
+///   CURRENT_GUESTS + `tp=hartid`；S2-3 才进 `run_rotation`。
 /// S1/`-smp 1`：只有 hart 0 进入，行为与唤醒前逐字等价。
 #[no_mangle]
 pub extern "C" fn rust_main(hartid: usize, _opaque: usize) -> ! {
@@ -152,20 +152,25 @@ pub extern "C" fn rust_main(hartid: usize, _opaque: usize) -> ! {
     putstr("\n");
     putstr("[ScriptOS boot] HS mode CONFIRMED: hgatp is HS-only, readable => running in HS\n");
     putstr("[ScriptOS boot] handing off to hivebase (HiveBase-H core, Task B1)\n");
-    hivebase::start();
+    hivebase::start_with_dtb(_opaque);
 }
 
 #[panic_handler]
 fn panic(info: &PanicInfo) -> ! {
-    putstr("\n[ScriptOS boot] PANIC: ");
-    if let Some(location) = info.location() {
-        putstr(location.file());
-        putchar(b':');
-        putdec(location.line() as usize);
-    } else {
-        putstr("unknown location");
+    // S2-6：首个 panic 的 hart 独占输出；其它 hart 静默停。
+    let hart = hivebase::this_hart();
+    if !hivebase::panic_try_own(hart) {
+        halt();
     }
-    putstr("\n[ScriptOS boot] halting\n");
+    hivebase::putstr_emergency("\n[ScriptOS boot] PANIC: ");
+    if let Some(location) = info.location() {
+        hivebase::putstr_emergency(location.file());
+        hivebase::putstr_emergency(":");
+        hivebase::putdec_emergency(location.line() as usize);
+    } else {
+        hivebase::putstr_emergency("unknown location");
+    }
+    hivebase::putstr_emergency("\n[ScriptOS boot] halting\n");
     halt();
 }
 

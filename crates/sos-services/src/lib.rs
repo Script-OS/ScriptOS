@@ -620,6 +620,22 @@ pub mod shell_protocol {
     pub const SHELL_ARGV_OFF: usize = 0x1_C000;
     /// shell argv 字节区上限（1KiB；行输入 ≤ 255B，防御性钳制）。
     pub const SHELL_ARGV_MAX: usize = 1024;
+    /// RESULT-1：最近一次 CMD_EXEC 子进程 status（u32 LE）。块内 offset
+    /// 在 PATH_OFF 之下、典型栈顶之上；pm 经 `SHELL_W_VA_PM` 写入，
+    /// apps-shell 经 `0x40000000 + LAST_STATUS_OFF` 读。F1b 死亡 = 255。
+    pub const LAST_STATUS_OFF: usize = 0x13FF8;
+    /// F1b / 绕协议死亡的 status 哨兵（非 0）。
+    pub const LAST_STATUS_FAULT: u32 = 255;
+    /// ENV-1：镜像/shell 块内 env 区（|count u32|`KEY=VAL\\0`…）。
+    pub const ENV_OFF: usize = 0x2_0000;
+    pub const ENV_MAX: usize = 1024;
+    /// PIPE-1：app W 块 stdout 捕获头（flag u32 + len u32 + bytes）。
+    pub const STDOUT_OFF: usize = 0x2_2000;
+    pub const STDOUT_MAX: usize = 2048;
+    /// PIPE-1：shell 块内捕获交接区（len u32 + bytes）。
+    pub const PIPE_BUF_OFF: usize = 0x2_4000;
+    /// CMD_EXEC flags bit0 = 捕获 stdout。
+    pub const EXEC_FLAG_CAPTURE: u32 = 1;
     /// shell 可写状态块 VA（MM alloc 的 2MiB 区块，pm 经 map_block 映射进
     /// shell 根）：栈 + 读行缓冲/消息缓冲 + cwd 缓冲（布局见
     /// service_shell）。
@@ -648,10 +664,10 @@ pub mod shell_protocol {
 /// Task M2（D52）+ **Task M5（D55，E1 槽自描述头）**：/bin 命令族协议与
 /// 镜像布局（service_pm / crates/apps / run.sh 互指）。
 ///
-/// 命令集 = 15（M2 12 + W1 ws + D54 shell + **M5 wc**）。镜像源 = cache
-/// 区 hello 槽尾：run.sh 按 16KiB 槽打包进 [`BIN_CACHE_BASE`]。**E1 槽头**
+/// 命令集 = 28（M2 12 + W1 ws + D54 shell + M5 wc + M6 P0 9 + M8-1 head/tail + **M8-3 grep/test**）。镜像源 = cache
+/// 区 hello 槽尾：run.sh 按 48KiB 槽（E4 ①b：ENV-1/PIPE-1 后 shell 超 32KiB）打包进 [`BIN_CACHE_BASE`]。**E1 槽头**
 /// = `|tag u32 LE|len u32 LE|镜像@槽+8|`（tag = 名前 4 字节、右侧空格补齐，
-/// 与 TAG_* 同规则；len = 构建期实测）。镜像上限 = [`IMAGE_CAP`] = 15864。
+/// 与 TAG_* 同规则；len = 构建期实测）。镜像上限 = [`IMAGE_CAP`]（随 FS_CONTENT_MAX）。
 /// 错序/错名：pm `bin_fill` 读头 tag ≠ 表项 → PANIC。尺寸不再镜像为
 /// `*_BIN_LEN` / `BIN_LENS`。
 ///
@@ -688,9 +704,9 @@ pub mod bin_protocol {
     /// /bin 镜像打包基址（cache 区 hello 槽尾：0x89800000 + 0x10000；
     /// run.sh 打包脚本与下表互指，两处顺序/槽距必须一致）。
     pub const BIN_CACHE_BASE: usize = 0x8981_0000;
-    /// 每命令槽大小（4KiB 对齐紧凑排布；头 8B + 镜像 ≤ IMAGE_CAP 保证
-    /// 槽内放置）。
-    pub const BIN_SLOT: usize = 0x4000;
+    /// 每命令槽大小（E4 ①b：48KiB；头 8B + 镜像 ≤ IMAGE_CAP）。
+    /// 触发：ENV-1/PIPE-1 后 apps-shell > 32KiB 槽。
+    pub const BIN_SLOT: usize = 0xC000;
     /// E1 槽头长度（tag u32 + len u32）。
     pub const BIN_HEADER_LEN: usize = 8;
     /// 镜像上限（FS_CONTENT_MAX − 槽头；run.sh 前置 + pm PANIC 双层）。
@@ -719,6 +735,32 @@ pub mod bin_protocol {
     pub const TAG_SHELL: u32 = 0x6C65_6873; // "shel"
     /// **Task M5（D55）**：wc（第 15 槽；"wc  "）。
     pub const TAG_WC: u32 = 0x2020_6377; // "wc  "
+    /// **Task M6**：touch（第 16 槽；"touc"）。
+    pub const TAG_TOUCH: u32 = 0x6375_6F74; // "touc"
+    /// **Task M6**：pwd（第 17 槽；"pwd "）。
+    pub const TAG_PWD: u32 = 0x2064_7770; // "pwd "
+    /// **Task M6**：clear（第 18 槽；"clea"）。
+    pub const TAG_CLEAR: u32 = 0x6165_6C63; // "clea"
+    /// **Task M6**：sleep（第 19 槽；"slee"）。
+    pub const TAG_SLEEP: u32 = 0x6565_6C73; // "slee"
+    /// **Task M6**：cmp（第 20 槽；"cmp "）。
+    pub const TAG_CMP: u32 = 0x2070_6D63; // "cmp "
+    /// **Task M6**：blake3sum（第 21 槽；"blak"；≠ TAG_BLKTEST "blkt"）。
+    pub const TAG_BLAKE3SUM: u32 = 0x6B61_6C62; // "blak"
+    /// **Task M6**：find（第 22 槽；"find"）。
+    pub const TAG_FIND: u32 = 0x646E_6966; // "find"
+    /// **Task M6**：cp（第 23 槽；"cp  "）。
+    pub const TAG_CP: u32 = 0x2020_7063; // "cp  "
+    /// **Task M6**：mv（第 24 槽；"mv  "）。
+    pub const TAG_MV: u32 = 0x2020_766D; // "mv  "
+    /// **Task M8-1**：head（第 25 槽；"head"）。
+    pub const TAG_HEAD: u32 = 0x6461_6568; // "head"
+    /// **Task M8-1**：tail（第 26 槽；"tail"）。
+    pub const TAG_TAIL: u32 = 0x6C69_6174; // "tail"
+    /// **Task M8-3**：grep（第 27 槽；"grep"）。
+    pub const TAG_GREP: u32 = 0x7065_7267; // "grep"
+    /// **Task M8-3**：test（第 28 槽；"test"）。
+    pub const TAG_TEST: u32 = 0x7473_6574; // "test"
 
     /// 名前 4 字节 tag（不足右侧空格补齐；与 TAG_* / run.sh 派生同规则）。
     pub fn tag_from_name(name: &str) -> u32 {
@@ -737,8 +779,8 @@ pub mod bin_protocol {
         pub va: usize,
     }
 
-    /// 15 命令地址表（顺序与 run.sh 打包 `name:path` 列表互指；
-    /// 15×16KiB = 0x3C000 ≤ hello 槽尾预算 0x1F0000）。
+    /// 28 命令地址表（顺序与 run.sh 打包 `name:path` 列表互指；
+    /// 28×48KiB = 0x150000；BIN_CACHE_BASE + 0x150000 = 0x89960000 < 0x89A00000）。
     pub const BIN_APPS: &[BinApp] = &[
         BinApp { tag: TAG_ECHO, name: "echo", va: BIN_CACHE_BASE + 0 * BIN_SLOT },
         BinApp { tag: TAG_LS, name: "ls", va: BIN_CACHE_BASE + 1 * BIN_SLOT },
@@ -755,6 +797,19 @@ pub mod bin_protocol {
         BinApp { tag: TAG_WS, name: "ws", va: BIN_CACHE_BASE + 12 * BIN_SLOT },
         BinApp { tag: TAG_SHELL, name: "shell", va: BIN_CACHE_BASE + 13 * BIN_SLOT },
         BinApp { tag: TAG_WC, name: "wc", va: BIN_CACHE_BASE + 14 * BIN_SLOT },
+        BinApp { tag: TAG_TOUCH, name: "touch", va: BIN_CACHE_BASE + 15 * BIN_SLOT },
+        BinApp { tag: TAG_PWD, name: "pwd", va: BIN_CACHE_BASE + 16 * BIN_SLOT },
+        BinApp { tag: TAG_CLEAR, name: "clear", va: BIN_CACHE_BASE + 17 * BIN_SLOT },
+        BinApp { tag: TAG_SLEEP, name: "sleep", va: BIN_CACHE_BASE + 18 * BIN_SLOT },
+        BinApp { tag: TAG_CMP, name: "cmp", va: BIN_CACHE_BASE + 19 * BIN_SLOT },
+        BinApp { tag: TAG_BLAKE3SUM, name: "blake3sum", va: BIN_CACHE_BASE + 20 * BIN_SLOT },
+        BinApp { tag: TAG_FIND, name: "find", va: BIN_CACHE_BASE + 21 * BIN_SLOT },
+        BinApp { tag: TAG_CP, name: "cp", va: BIN_CACHE_BASE + 22 * BIN_SLOT },
+        BinApp { tag: TAG_MV, name: "mv", va: BIN_CACHE_BASE + 23 * BIN_SLOT },
+        BinApp { tag: TAG_HEAD, name: "head", va: BIN_CACHE_BASE + 24 * BIN_SLOT },
+        BinApp { tag: TAG_TAIL, name: "tail", va: BIN_CACHE_BASE + 25 * BIN_SLOT },
+        BinApp { tag: TAG_GREP, name: "grep", va: BIN_CACHE_BASE + 26 * BIN_SLOT },
+        BinApp { tag: TAG_TEST, name: "test", va: BIN_CACHE_BASE + 27 * BIN_SLOT },
     ];
 }
 
@@ -957,21 +1012,21 @@ pub mod net_protocol {
 /// 数据面（请求 payload 布局，全部 32B 内）：
 /// `[0]=cmd`、`[4..12]=客户端区块 HPA u64 LE`、`[12..16]=path 块内
 /// offset u32 LE`、`[16..20]=path 长 u32 LE`、`[20..24]=data 块内
-/// offset u32 LE`、`[24..28]=data 长 u32 LE`、`[28..32]=READ offset
-/// u32 LE`（Task FS-2；WRITE/LS/STAT 不读该字段）。路径与内容字节在客户端
+/// offset u32 LE`、`[24..28]=data 长 u32 LE`、`[28..32]=READ/WRITE
+/// offset u32 LE`（FS-2 读 / FS-3 写；LS/STAT 不读）。路径与内容字节在客户端
 /// 区块（vfs 经 MM map 映射进自身根的 [`SCRATCH_VA`] 后读写，与
 /// store/blk 同款共享块数据面；禁止 IPC 消息流冒充内容）。
 ///
 /// 客户端区块内布局约定（vfs_protocol 定义、客户端遵守）：
-/// - `[0x0..0x4000)`：vfs ↔ store 数据面（store 协议硬编码内容在区块
-///   offset 0——客户端须保证本区可被 vfs 破坏性使用；shell 已把栈移至
-///   offset ≥ 0x4000）。
+/// - `[0x0..STORE_IO_SIZE)`：vfs ↔ store 数据面（E4 ①b 起 48KiB；store
+///   协议内容硬编码 offset 0）。AD-3 `/bin/shell` 镜像块即客户端块，
+///   `.text` 落在本区——vfs `StoreIpc` 对每次 store 往返 save/restore
+///   本区（见 service_vfs），否则 FS-4 STAT checkout 会盖掉 execute_line。
 /// - `[PATH_OFF..)`：路径字节；`[DATA_OFF..)`：内容/ls 结果字节。
 ///
 /// 回复：`[0]=命令回显、[4..8]=err、[8..16]=值 0、[16..24]=值 1`
-/// （READ：值 0 = **本次返回字节数**（非整文件总长；FS-2）；值 1 = 0
-/// （STAT 元数据是清单 ②，本任务不做）；LS：结果字节数；STAT：kind
-/// （1=file 2=dir）/0；SNAPSHOT：分支 tip seq/0）。
+/// （READ：值 0 = **本次返回字节数**；STAT：kind / 字节数（FS-4，目录 0）；
+/// LS：结果字节数；SNAPSHOT：分支 tip seq/0）。
 ///
 /// 错误码（结构化，禁止空结果吞没）：0=Success、1=ENOENT、2=EISDIR、
 /// 3=ENOTDIR、4=EEXIST、5=ENOSPC、6=EINVAL 路径、7=CapDenied
@@ -991,10 +1046,11 @@ pub mod vfs_protocol {
     /// HELLO_LEN 同款纪律。flat 镜像只含 text/rodata/data，.bss 由
     /// entry.S 清零）。
     pub const VFS_IMAGE_LEN: usize = 0x4_0000;
-    /// vfs ↔ store 数据面在客户端区块内的独占区（[0, 0x4000)，16KiB；
-    /// store 协议内容硬编码 offset 0——文件内容上限 = 区大小）。
+    /// vfs ↔ store 数据面在客户端区块内的独占区（[0, 0xC000)，48KiB；
+    /// E4 ①b：抬到 48KiB 以容纳 ENV-1/PIPE-1 后的 /bin/shell；仍低于 PATH_OFF）。
+    /// store 协议内容硬编码 offset 0——文件内容上限 = 区大小。
     pub const STORE_IO_OFF: usize = 0;
-    pub const STORE_IO_SIZE: usize = 0x4_000;
+    pub const STORE_IO_SIZE: usize = 0xC_000;
     /// 客户端区块内路径字节 offset。
     pub const PATH_OFF: usize = 0x1_4000;
     /// 客户端区块内内容/ls 结果字节 offset。
@@ -1010,8 +1066,20 @@ pub mod vfs_protocol {
     // ---- 命令（payload[0]）----
     /// 目录列举（路径 → DATA 区 newline 分隔的名字行；kind 后缀 `/`）。
     pub const CMD_LS: u8 = 1;
-    /// 条目元数据（→ 值 0 = kind、值 1 = 0）。
+    /// 条目元数据（→ 值 0 = kind、值 1 = 文件字节数；目录 = 0）。
+    /// FS-4：值 1 = 字节数。CLOCK-1：回复 payload[24..32] = mtime u64 LE
+    ///（rdtime ticks；0 = 未知——lorefs 树未存时间；tmpfs 写/mkdir 填）。
     pub const CMD_STAT: u8 = 2;
+
+    /// STAT 回复 `payload[24..32]` = mtime（rdtime ticks；短载荷 / 旧客户端 = 0）。
+    pub fn stat_mtime(payload: &[u8]) -> u64 {
+        if payload.len() < 32 {
+            return 0;
+        }
+        let mut b = [0u8; 8];
+        b.copy_from_slice(&payload[24..32]);
+        u64::from_le_bytes(b)
+    }
     /// 读文件（内容 → 客户端 DATA 区；→ 值 0 = **本次返回字节数**）。
     /// FS_READ 拦截。编号 3 固化（Task FS-2 不改编号、不新命令）。
     ///
@@ -1031,10 +1099,22 @@ pub mod vfs_protocol {
     /// - `len=0` 不得被 `data_len > FS_CONTENT_MAX` 守卫误杀；
     ///   `len>0 && len>FS_CONTENT_MAX` → InvalidArg
     ///
-    /// WRITE 完全不读 `[28..32]`。切片实现 = [`read_slice`]（lorefs/tmpfs 共用）。
+    /// WRITE 载荷 `[28..32]` 见 [`CMD_WRITE`]（Task FS-3）。切片 = [`read_slice`]。
     pub const CMD_READ: u8 = 3;
     /// 写文件（DATA 区内容 + 长度）。FS_WRITE 拦截。
+    ///
+    /// 请求载荷同 READ；`[28..32]=offset` u32 LE（旧客户端清零 = 0）。
+    ///
+    /// - `offset=0` → **整文件覆盖**（旧行为；`data_len=0` = 空文件 / touch）
+    /// - `offset=`[`WRITE_APPEND`]（`0xFFFF_FFFF`）→ 追加
+    /// - `offset=N` → 从 N 起覆盖；`N > file_len` 零填空洞后写入
+    /// - 结果长度 > [`FS_CONTENT_MAX`] → InvalidArg
+    /// - 目录 → EISDIR；ENOENT 当 offset≠0 视为空文件再写（创建）
+    ///
+    /// 值 0 = 本次写入字节数。实现 = [`write_apply`]（lorefs/tmpfs 共用）。
     pub const CMD_WRITE: u8 = 4;
+    /// CMD_WRITE 追加哨兵（payload[28..32]）。
+    pub const WRITE_APPEND: u32 = 0xFFFF_FFFF;
     /// 建目录。FS_WRITE 拦截。
     pub const CMD_MKDIR: u8 = 5;
     /// 删文件（目录 → EISDIR）。FS_WRITE 拦截。
@@ -1090,6 +1170,38 @@ pub mod vfs_protocol {
         };
         let want = want.min(FS_CONTENT_MAX);
         &content[start..start + want]
+    }
+
+    /// CMD_WRITE 合成（Task FS-3）：把 `data` 落到 `existing` 上，写入 `out`。
+    ///
+    /// 返回新文件长度。`out` 须 ≥ [`FS_CONTENT_MAX`]。超上限 → `None`。
+    /// lorefs / tmpfs 必须走本函数。
+    pub fn write_apply(existing: &[u8], offset: u32, data: &[u8], out: &mut [u8]) -> Option<usize> {
+        if data.len() > FS_CONTENT_MAX || out.len() < FS_CONTENT_MAX {
+            return None;
+        }
+        if offset == 0 {
+            out[..data.len()].copy_from_slice(data);
+            return Some(data.len());
+        }
+        let start = if offset == WRITE_APPEND {
+            existing.len()
+        } else {
+            offset as usize
+        };
+        let end = start.checked_add(data.len())?;
+        if end > FS_CONTENT_MAX {
+            return None;
+        }
+        let new_len = end.max(existing.len());
+        if new_len > FS_CONTENT_MAX {
+            return None;
+        }
+        out[..new_len].fill(0);
+        let keep = existing.len().min(new_len);
+        out[..keep].copy_from_slice(&existing[..keep]);
+        out[start..end].copy_from_slice(data);
+        Some(new_len)
     }
 }
 
@@ -1206,16 +1318,16 @@ pub mod syscall {
         (err_of(err), pid)
     }
 
-    /// 区块映射（SYSCALL_MAP_BLOCK）：a0=pid、a1=VA、a2=HPA、a3=perm。
+    /// 区块映射（SYSCALL_MAP_BLOCK）：a0=pid、a1=VA、a2=GPA、a3=perm。
     #[inline]
-    pub fn map_block(pid: usize, va: usize, hpa: usize, perm: usize) -> Error {
+    pub fn map_block(pid: usize, va: usize, gpa: usize, perm: usize) -> Error {
         let err: usize;
         unsafe {
             asm!(
                 "ecall",
                 inlateout("a0") pid => err,
                 in("a1") va,
-                in("a2") hpa,
+                in("a2") gpa,
                 in("a3") perm,
                 in("a7") shared::SYSCALL_MAP_BLOCK,
                 options(nostack, preserves_flags), out("t1") _
@@ -1408,82 +1520,101 @@ pub mod console {
     }
 }
 
-/// 简易 bump 分配器（Task E2b，D36）：service-store 需要堆（lore-store 的
-/// Repo/Vec/String 走 alloc），而 sos-services 保持 0 外部依赖——自研最小
-/// bump（只分配不释放）覆盖 POC 场景。
+/// 服务进程通用堆（Task E2b bump → **MEM-2 size-class 回收**）。
 ///
-/// 容量论证（E2b 场景，256KiB 内容）：检出物化 3 次 × 256KiB = 768KiB
-/// （bump 不回收，峰值即累计）+ 提交瞬态（manifest/commit 对象 <64KiB）
-/// → 1MiB 堆充足。**不得**在其它 bin 声明 `#[global_allocator]`（它们不
-/// 分配，声明只会把堆塞进各自 .bss）。
-/// **N3 修订（2026-08-16）**：NORMAL 交互会话的 exec 泄漏暴露 1MiB 边界
-/// （~30KB/exec × 38 exec + /bin 填充 ~200KB ≈ 1.4MB）→ HEAP_SIZE 扩至
-/// 1.75MiB（槽位行级核算见 HEAP_SIZE 注释）。ceiling = 单会话累计分配
-/// ~1.75MiB（bump 不回收）；trigger = store PANIC alloc.rs:437（OOM）；
-/// upgrade path = 真实回收分配器或修订 GC（Deferred，随交互会话形态演进）。
+/// store / vfs 声明 `#[global_allocator]`（lore-store 的 Repo/Vec/String
+/// 走 alloc）。其它 bin **不得**声明（它们不分配，声明只会把堆
+/// 塞进各自 .bss）。
 ///
-/// 语义与界限：单 hart 顺序执行、无锁；分配只前进（leak 语义——内容寻址
-/// 对象本身存于 MM 区块不进堆，堆只承载元数据与瞬态缓冲，与「POC RAM
-/// 易失」一致）；对齐 16；容量耗尽 → 返回 null（alloc 失败语义，调用方
-/// 按 OOM 处理——容量论证覆盖场景内不可达，防御性诊断）。
+/// **MEM-2（2026-08-18）**：分配器从「只进不退 bump」换成 [`mem::Heap`]。
+/// **MEM-3（2026-08-18）**：`HEAP_SIZE` 1.75MiB → **1MiB**（撤销 N3 泄漏
+/// 扩容；活对象峰值按 E2b 原论证 = 物化 256KiB + 元数据）。
+///
+/// 语义与界限：单 hart 顺序执行、无锁；内容寻址对象仍在 MM 区块不进堆；
+/// `layout.align() > 16` 或耗尽 → null（alloc 失败）。tmpfs 8KiB first-fit
+/// 不走本堆（ENOSPC 契约独立）。
 pub mod bump {
     use core::alloc::{GlobalAlloc, Layout};
     use core::cell::UnsafeCell;
-    use core::ptr;
+    use core::ptr::{self, NonNull};
 
-    /// 堆区大小（**1.75MiB——N3 扩容，2026-08-16**；原 1MiB 容量论证见
-    /// 模块头）。扩容事实：bump 语义 = 分配不释放，NORMAL 交互会话的每
-    /// 次 /bin exec 在 store 侧泄漏 ~30KB（vfs READ → CMD_CHECKOUT →
-    /// commit/manifest/chunk/content 各 Vec）+/bin 填充 ~200KB（每命令
-    /// 的 commit 瞬态 chunk Vec）——M2/W1 会话（25 exec + 13 填充）已
-    /// ~1.0MB 抵界；N3 demo 追加 ~13 exec → 实测 store PANIC
-    /// （alloc.rs:437，第 26 次 exec）。**槽位账（行级）**：store 槽
-    /// 0x86200000..0x86400000（2MiB）——镜像 54KB + 堆 1.75MiB + 栈
-    /// 64KB ≈ 1.87MB ≤ 2MiB ✓；vfs 镜像块（MM 池块 2MiB，RWX）——镜像
-    /// 77KB + 堆 + 栈 ≈ 1.89MB ≤ 2MiB ✓；.bss 为 NOBITS 不进平铺文件
-    /// （run.sh 镜像大小校验不受影响）；VERIFY 零影响（容量余量变大、
-    /// 行为不变，无判定依赖堆大小）。ceiling/trigger/upgrade 见模块头
-    /// 修订版。
-    pub const HEAP_SIZE: usize = 0x1C_0000; // 1.75 MiB
+    use mem::Heap;
 
-    struct Heap(UnsafeCell<[u8; HEAP_SIZE]>);
+    /// 堆区大小（**1MiB——MEM-3 撤销 N3 1.75MiB 泄漏扩容**）。
+    /// **槽位账（行级）**：store 槽 0x86200000..0x86400000（2MiB）——
+    /// 镜像 + 堆 1MiB + 栈 64KB ≤ 2MiB；vfs 镜像块同款 2MiB RWX。
+    /// .bss 为 NOBITS 不进平铺文件。
+    pub const HEAP_SIZE: usize = 0x10_0000; // 1 MiB
+
+    #[repr(align(16))]
+    struct Arena([u8; HEAP_SIZE]);
+
+    struct ArenaCell(UnsafeCell<Arena>);
     /// SAFETY：非 pub、单 hart 顺序执行（VU 进程无并发路径）。
-    unsafe impl Sync for Heap {}
+    unsafe impl Sync for ArenaCell {}
 
-    static HEAP: Heap = Heap(UnsafeCell::new([0; HEAP_SIZE]));
+    struct HeapCell(UnsafeCell<Option<Heap>>);
+    /// SAFETY：同 ArenaCell。
+    unsafe impl Sync for HeapCell {}
 
-    /// bump 分配器实例（bin 内以 `#[global_allocator]` 声明）。
+    static ARENA: ArenaCell = ArenaCell(UnsafeCell::new(Arena([0; HEAP_SIZE])));
+    static HEAP: HeapCell = HeapCell(UnsafeCell::new(None));
+
+    fn heap() -> &'static mut Heap {
+        // SAFETY：单 hart；本函数是 alloc/dealloc 的唯一入口。
+        unsafe {
+            let slot = &mut *HEAP.0.get();
+            if slot.is_none() {
+                let base = (*ARENA.0.get()).0.as_mut_ptr();
+                *slot = Some(Heap::new(base, HEAP_SIZE));
+            }
+            slot.as_mut().unwrap()
+        }
+    }
+
+    /// 堆分配器实例（bin 内以 `#[global_allocator]` 声明）。
+    /// 类型名保留 `BumpAllocator`：两处声明面零改动。
     pub struct BumpAllocator {
-        next: UnsafeCell<usize>,
+        _priv: (),
     }
     /// SAFETY：非 pub、单 hart 顺序执行。
     unsafe impl Sync for BumpAllocator {}
 
     impl BumpAllocator {
         pub const fn new() -> Self {
-            BumpAllocator {
-                next: UnsafeCell::new(0),
-            }
+            BumpAllocator { _priv: () }
         }
     }
 
     unsafe impl GlobalAlloc for BumpAllocator {
         unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-            let base = HEAP.0.get() as usize;
-            let next = self.next.get();
-            // SAFETY：单 hart 顺序执行（见 BumpAllocator 注释）。
-            let cur = unsafe { *next };
-            let aligned = (cur + layout.align() - 1) & !(layout.align() - 1);
-            if aligned + layout.size() > HEAP_SIZE {
-                // OOM：本场景容量论证下不可达；返回 null（alloc 失败语义）。
+            if layout.size() == 0 {
+                return layout.align() as *mut u8;
+            }
+            if layout.align() > 16 {
                 return ptr::null_mut();
             }
-            unsafe { *next = aligned + layout.size() };
-            (base + aligned) as *mut u8
+            heap()
+                .alloc(layout.size())
+                .map(|p| p.as_ptr())
+                .unwrap_or(ptr::null_mut())
         }
 
-        unsafe fn dealloc(&self, _ptr: *mut u8, _layout: Layout) {
-            // bump 语义：不释放（leak；见模块头）。
+        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+            if layout.size() == 0 {
+                return;
+            }
+            if let Some(p) = NonNull::new(ptr) {
+                heap().dealloc(p);
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub fn reset_for_test() {
+        unsafe {
+            *HEAP.0.get() = None;
+            (*ARENA.0.get()).0.fill(0);
         }
     }
 }
@@ -1494,15 +1625,21 @@ pub mod bump {
 mod bin_table_tests {
     use super::bin_protocol::{
         tag_from_name, BIN_APPS, BIN_CACHE_BASE, BIN_HEADER_LEN, BIN_REGION_BUDGET, BIN_SLOT,
-        IMAGE_CAP, TAG_WC,
+        IMAGE_CAP, TAG_MV, TAG_WC,
     };
     use super::vfs_protocol::FS_CONTENT_MAX;
 
     #[test]
-    fn bin_table_has_15_unique_entries() {
-        assert_eq!(BIN_APPS.len(), 15);
+    fn bin_table_has_24_unique_entries() {
+        assert_eq!(BIN_APPS.len(), 28);
         assert_eq!(BIN_APPS[14].name, "wc");
         assert_eq!(BIN_APPS[14].tag, TAG_WC);
+        assert_eq!(BIN_APPS[23].name, "mv");
+        assert_eq!(BIN_APPS[23].tag, TAG_MV);
+        assert_eq!(BIN_APPS[24].name, "head");
+        assert_eq!(BIN_APPS[25].name, "tail");
+        assert_eq!(BIN_APPS[26].name, "grep");
+        assert_eq!(BIN_APPS[27].name, "test");
         for (i, a) in BIN_APPS.iter().enumerate() {
             assert_eq!(a.tag, tag_from_name(a.name), "{}: tag ≠ tag_from_name", a.name);
             for (j, b) in BIN_APPS.iter().enumerate() {
@@ -1590,6 +1727,81 @@ mod vfs_read_slice_tests {
     }
 }
 
+/// Task FS-3：CMD_WRITE `write_apply` host 单测。
+#[cfg(test)]
+mod vfs_write_apply_tests {
+    use super::vfs_protocol::{write_apply, FS_CONTENT_MAX, WRITE_APPEND};
+
+    fn apply<'a>(
+        existing: &[u8],
+        offset: u32,
+        data: &[u8],
+        buf: &'a mut [u8],
+    ) -> Option<&'a [u8]> {
+        write_apply(existing, offset, data, buf).map(|n| &buf[..n])
+    }
+
+    #[test]
+    fn overwrite_offset0_replaces() {
+        let mut buf = [0u8; FS_CONTENT_MAX];
+        assert_eq!(apply(b"hello", 0, b"xy", &mut buf), Some(b"xy".as_ref()));
+        assert_eq!(apply(b"hello", 0, b"", &mut buf), Some(b"".as_ref()));
+        assert_eq!(apply(b"", 0, b"ab", &mut buf), Some(b"ab".as_ref()));
+    }
+
+    #[test]
+    fn append_extends() {
+        let mut buf = [0u8; FS_CONTENT_MAX];
+        assert_eq!(
+            apply(b"hello", WRITE_APPEND, b" world", &mut buf),
+            Some(b"hello world".as_ref())
+        );
+        assert_eq!(apply(b"", WRITE_APPEND, b"ab", &mut buf), Some(b"ab".as_ref()));
+    }
+
+    #[test]
+    fn mid_offset_overwrites_and_grows() {
+        let mut buf = [0u8; FS_CONTENT_MAX];
+        assert_eq!(apply(b"hello", 1, b"i", &mut buf), Some(b"hillo".as_ref()));
+        assert_eq!(apply(b"ab", 2, b"cd", &mut buf), Some(b"abcd".as_ref()));
+    }
+
+    #[test]
+    fn past_eof_zero_fills() {
+        let mut buf = [0u8; FS_CONTENT_MAX];
+        assert_eq!(apply(b"ab", 4, b"z", &mut buf), Some(b"ab\0\0z".as_ref()));
+    }
+
+    #[test]
+    fn over_cap_is_none() {
+        let mut buf = [0u8; FS_CONTENT_MAX];
+        let data = [b'x'; FS_CONTENT_MAX + 1];
+        assert!(apply(b"", 0, &data, &mut buf).is_none());
+        let almost = [b'y'; 8];
+        let exist = [b'z'; FS_CONTENT_MAX - 4];
+        assert!(apply(&exist, WRITE_APPEND, &almost, &mut buf).is_none());
+    }
+}
+
+/// Task CLOCK-1：STAT `stat_mtime` host 单测。
+#[cfg(test)]
+mod vfs_stat_mtime_tests {
+    use super::vfs_protocol::stat_mtime;
+
+    #[test]
+    fn short_payload_is_zero() {
+        assert_eq!(stat_mtime(&[]), 0);
+        assert_eq!(stat_mtime(&[0; 24]), 0);
+    }
+
+    #[test]
+    fn reads_le_u64_at_24() {
+        let mut p = [0u8; 32];
+        p[24..32].copy_from_slice(&0x0102_0304_0506_0708u64.to_le_bytes());
+        assert_eq!(stat_mtime(&p), 0x0102_0304_0506_0708);
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Task N2/N3（2026-08-16）：demo 编排协议常量（shell 内建 demo 命令与 pm
 // 的协作面）。只追加新命令编号 11，1-10 语义不变。
@@ -1617,4 +1829,37 @@ pub mod demo_protocol {
     pub const BANNER: &str = "[sos-services] service-shell: ScriptOS v0.1-alpha - NORMAL mode (interactive; services quiet) - features: fs+snapshot / caps / blk / ws / net-on-demand; try 'help' / 'about' / 'feat' / 'demo <feat>'";
     /// demo caps 的 FS_READ 重授权时限（rdtime ticks）。
     pub const DEMO_FS_REGRANT_TICKS: u64 = 1_000_000_000;
+}
+
+/// MEM-2/3：`BumpAllocator` 经 `mem::Heap` 回收。单测合成一条——
+/// 堆是进程级 static，分测并行会互相 `reset`。
+#[cfg(test)]
+mod bump_recycle_tests {
+    use super::bump::{reset_for_test, BumpAllocator, HEAP_SIZE};
+    use core::alloc::{GlobalAlloc, Layout};
+
+    #[test]
+    fn size_class_recycles_aligns_and_is_one_mib() {
+        assert_eq!(HEAP_SIZE, 0x10_0000);
+        reset_for_test();
+        let a = BumpAllocator::new();
+        unsafe {
+            let small = Layout::from_size_align(24, 1).unwrap();
+            let p1 = a.alloc(small);
+            assert!(!p1.is_null());
+            assert_eq!(p1 as usize % 16, 0);
+            a.dealloc(p1, small);
+            let p2 = a.alloc(small);
+            assert_eq!(p1, p2, "class free list must reuse");
+            a.dealloc(p2, small);
+
+            let large = Layout::from_size_align(2048, 8).unwrap();
+            let q1 = a.alloc(large);
+            assert!(!q1.is_null());
+            a.dealloc(q1, large);
+            let q2 = a.alloc(large);
+            assert_eq!(q1, q2, "large first-fit must reuse");
+            a.dealloc(q2, large);
+        }
+    }
 }

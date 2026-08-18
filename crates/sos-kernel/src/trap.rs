@@ -8,7 +8,7 @@
 //! G 追加 10；J 追加 11）：
 //!   1 print（a0=字符）｜2 yield（主动让出）｜3 ipc_send｜4 ipc_recv｜
 //!   5 process_create（a0=镜像 HPA、a1=大小、a2=目标 VA；成功 a0=Success、
-//!   a1=新 pid）｜6 map_block（a0=pid、a1=VA、a2=HPA、a3=perm）｜
+//!   a1=新 pid）｜6 map_block（a0=pid、a1=VA、a2=GPA、a3=perm）｜
 //!   7 unmap_block（a0=pid、a1=VA）｜8 process_exit（无参，退出当前进程）｜
 //!   9 watch（a0=被观察 pid、a1=op 0 注册/1 清除；watcher = 调用者自身，
 //!   批准时撤销 watch = 用户裁决 2026-08-14，F1b D43）｜
@@ -17,11 +17,12 @@
 //!   11 getchar（D47：非阻塞控制台输入——VS ecall a7=2 转发 HS→M rustsbi
 //!   （固件补丁非阻塞）；-1 → a0=NoData 结构化错误；字符 → a0=Success、
 //!   a1=字符 0..=255；内核不缓存，输入缓冲在 shell 层）｜
-//!   12 workspace（W1：a0=op 0..4、a1=id、a2=reserved 必须 0——内核只
-//!   校验 op/a2 并经 VS ecall a7=0x57533132 转发 HS（hivebase guest 表，
-//!   D28）；**内核不实现 guest 表、不承载 workspace 语义**——(err, data)
-//!   原样传回，字段表见 shared/ SYSCALL_WORKSPACE。W2 追加 op 5 switch
-//!   （前台切换）/op 6 self（自身 ws id + 前台查询）——白名单 0..6）。
+//!   12 workspace（W1：a0=op、a1=id、a2=reserved——内核只校验 op/a2 并
+//!   经 VS ecall a7=0x57533132 转发 HS（hivebase guest 表，D28）；
+//!   **内核不实现 guest 表、不承载 workspace 语义**——(err, data) 原样
+//!   传回，字段表见 shared/ SYSCALL_WORKSPACE。W2 追加 op 5 switch /
+//!   op 6 self；MEM-1 追加 op 7 grow（a2 = 额外 2MiB 单位数，必须 ≥1；
+//!   其余 op a2 必须 0）——白名单 0..7）。
 //!
 //! F1b 死亡转换（D43）：VU 致命 fault（非法指令 scause=2、用户态 load/store
 //! page fault 13/15、未知 syscall）不再整机 halt——与 exit syscall 完全同款
@@ -353,20 +354,16 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
                     0
                 }
                 SYSCALL_WORKSPACE => {
-                    // Task W1（syscall 12）：workspace 操作组——a0=op（0..6，
-                    // W2 追加 5 switch/6 self）、a1=id、a2=reserved（必须 0）。
-                    // 内核只校验 op/a2 并经 VS ecall a7=0x57533132 转发 HS
-                    // （hivebase guest 表，D28）；**不实现 guest 表、不承载
-                    // workspace 语义**（生命周期/区域/轮转/前台路由都在 HS）。
-                    // (err, data) 原样传回 a0/a1（字段表见 shared/
-                    // SYSCALL_WORKSPACE 契约）。id 的越界/在位/不可销毁检查
-                    // 由 HS 执行（内核对 ws id 空间无知识）。
-                    if a2 != 0 || a0 > 6 {
+                    // Task W1（syscall 12）：workspace 操作组——a0=op（0..9，
+                    // W2 追加 5/6；MEM-1 追加 7 grow；MEM-5 追加 8 quota；
+                    // MEM-6 追加 9 shrink）、a1=id、a2=reserved（op 0–6/8
+                    // 必须 0；op 7/9 = 2MiB 单位数，必须 ≥1）。内核只校验/转发。
+                    if a0 > 9 || (a0 != 7 && a0 != 9 && a2 != 0) || ((a0 == 7 || a0 == 9) && a2 == 0) {
                         let ctx = unsafe { proc::proc_ctx_mut(cur) };
                         ctx.regs[10] = shared::Error::InvalidArg as usize;
                         ctx.regs[11] = 0;
                     } else {
-                        let (err, data) = crate::console::ecall_workspace(a0, a1);
+                        let (err, data) = crate::console::ecall_workspace(a0, a1, a2);
                         let ctx = unsafe { proc::proc_ctx_mut(cur) };
                         ctx.regs[10] = err;
                         ctx.regs[11] = data;

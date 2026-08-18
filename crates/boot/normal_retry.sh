@@ -53,6 +53,38 @@ for attempt in 1 2 3 4 5 6 7 8 9 10; do
     printf 'wc -c /tmp/note.txt\n'; sleep 2
     printf 'wc -x /tmp/note.txt\n'; sleep 2
     printf 'wc /nosuchfile\n'; sleep 2
+    # ---- Task M6：P0 命令短块（sleep 2s；不打断既有序列）----
+    printf 'touch /tmp/t\n'; sleep 2
+    printf 'pwd\n'; sleep 2
+    printf 'clear\n'; sleep 2
+    printf 'sleep 0\n'; sleep 2
+    printf 'cmp /tmp/note.txt /tmp/note.txt\n'; sleep 2
+    printf 'blake3sum /tmp/note.txt\n'; sleep 2
+    printf 'find /tmp -name t\n'; sleep 2
+    printf 'cp /tmp/t /tmp/u\n'; sleep 2
+    printf 'mv /tmp/u /tmp/v\n'; sleep 2
+    printf 'mkdir /tmp/rd\n'; sleep 2
+    printf 'touch /tmp/rd/f\n'; sleep 2
+    printf 'rm -r /tmp/rd\n'; sleep 2
+    # ---- ENV-1 / PIPE-1：唯一值，不扰动既有 echo hi 计数 ----
+    printf 'export FOO=envok1\n'; sleep 2
+    printf 'printenv FOO\n'; sleep 2
+    printf 'echo $FOO\n'; sleep 2
+    printf 'echo redir > /tmp/o\n'; sleep 2
+    printf 'cat /tmp/o\n'; sleep 2
+    printf 'echo piped | wc -l\n'; sleep 3
+    # ---- M8-1：head/tail（note.txt = hello 5B）----
+    printf 'head -c 2 /tmp/note.txt\n'; sleep 2
+    printf 'tail -c 3 /tmp/note.txt\n'; sleep 2
+    printf 'head -n 1 /tmp/note.txt\n'; sleep 2
+    printf 'head -x /tmp/note.txt\n'; sleep 2
+    printf 'head /nosuchfile\n'; sleep 2
+    printf 'ls -l /tmp\n'; sleep 2
+    printf 'grep ell /tmp/note.txt\n'; sleep 2
+    printf 'echo piped | grep piped\n'; sleep 3
+    printf 'test -f /tmp/note.txt\n'; sleep 2
+    printf 'test -f /nosuchfile\n'; sleep 2
+    printf 'test hello = hello\n'; sleep 2
     printf 'ls\n'; sleep 2
     printf 'rm note.txt\n'; sleep 2
     printf 'ps\n'; sleep 2
@@ -70,9 +102,15 @@ for attempt in 1 2 3 4 5 6 7 8 9 10; do
     # 探针自 W1 的「即刻终止（Dead）」改回恒 spin（Running）但非交互 →
     # HS 结构化拒绝 + 前台不变（用户实测缺陷 1/2 的回归判定；后续 A 命令
     # 继续执行 = 前台不变证据）。
+    # **MEM-1**：status 2 与 switch 2 之间插入 `ws grow 2 1`——create
+    # 仍 2MiB；grow 吃紧邻空闲 +2MiB；destroy 后 first-fit 复用同一 start。
     printf 'ws list\n'; sleep 2
     printf 'ws create\n'; sleep 3
     printf 'ws status 2\n'; sleep 2
+    printf 'ws grow 2 1\n'; sleep 2
+    printf 'ws quota 2\n'; sleep 2
+    printf 'ws shrink 2 1\n'; sleep 2
+    printf 'ws quota 2\n'; sleep 2
     printf 'ws switch 2\n'; sleep 2
     printf 'ws destroy 2\n'; sleep 3
     printf 'ws create\n'; sleep 3

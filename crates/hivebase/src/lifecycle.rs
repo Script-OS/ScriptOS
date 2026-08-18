@@ -385,6 +385,9 @@ pub fn create_workspace_b_fixture(name: &'static str) -> Result<usize, CreateErr
         ctx.region_size = region_size;
         // 无镜像：内核/服务镜像由 QEMU loader 装配（image_start/len null/0）
     }
+    if !crate::hs_note() {
+        return Ok(handle);
+    }
     putstr("[hivebase] create B workspace guest '");
     putstr(name);
     putstr("' (W2 kernel fixture, ");
@@ -474,8 +477,14 @@ pub fn destroy(handle: usize) -> Result<(), BadHandle> {
         }
         let region_start = slot.ctx.region_start;
         let region_size = slot.ctx.region_size;
+        let extra_n = slot.ctx.extra_n as usize;
+        let extras = slot.ctx.extra_hpa;
         let root = slot.ctx.hgatp_root;
         let name = slot.ctx.name_str();
+        // PT-3：先还散帧（独立 in-use 记录），再还恒等前缀。
+        for i in 0..extra_n {
+            let _ = alloc::region_free(extras[i], crate::frames::FRAME);
+        }
         // fixture 静态区域（< 分配器起点）不属于分配器，跳过区域回收。
         let region_reclaimed =
             region_start >= REGION_ALLOC_BASE && alloc::region_free(region_start, region_size);
@@ -516,6 +525,7 @@ pub fn restart(handle: usize) -> Result<(), BadHandle> {
         ctx.vsatp = 0; // Bare：VS 级不分页（B2 不变）
         ctx.region_start = region_start;
         ctx.region_size = region_size;
+        ctx.prefix_size = region_size;
         ctx.hgatp_root = root;
         ctx.image_start = image_start;
         ctx.image_len = image_len;
@@ -605,6 +615,7 @@ unsafe fn init_guest_slot(
     ctx.hgatp_root = root;
     ctx.region_start = region_start;
     ctx.region_size = region_size;
+    ctx.prefix_size = region_size;
     ctx.image_start = image_start;
     ctx.image_len = image_len;
 }

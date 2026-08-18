@@ -108,8 +108,10 @@ use sos_services::protocol::{CMD_CREATE, CMD_DONE, CMD_EXIT_REQUEST};
 use sos_services::reg_protocol::{CMD_DEREG_PROC, CMD_LOOKUP, CMD_REGISTER};
 use sos_services::shell_protocol::{
     APP_CRASH, APP_ECHO, APP_HELLO, APP_VA_PM, ARGC_MAX, ARGV_MAX, ARGV_OFF, CMD_LAUNCH,
-    CMD_PS, CMD_RUN, CRASH_LEN, ECHO_LEN, HELLO_LEN, J_GO_MAGIC, SHELL_CACHE_HPA, SHELL_PID,
-    SHELL_W_VA, SHELL_W_VA_PM, WHICH_CRASH, WHICH_ECHO, WHICH_HELLO,
+    CMD_PS, CMD_RUN, CRASH_LEN, ECHO_LEN, HELLO_LEN, J_GO_MAGIC, LAST_STATUS_FAULT,
+    ENV_MAX, ENV_OFF, EXEC_FLAG_CAPTURE, LAST_STATUS_OFF, PIPE_BUF_OFF, SHELL_CACHE_HPA,
+    SHELL_PID, SHELL_W_VA, SHELL_W_VA_PM, STDOUT_MAX, STDOUT_OFF, WHICH_CRASH,
+    WHICH_ECHO, WHICH_HELLO,
 };
 use sos_services::store_protocol::{
     ASM_HPA, ASM_PID, CLIENT_HPA, CS_PID, ERR_CAP_DENIED, ERR_CAP_EXPIRED, ERR_SUCCESS,
@@ -331,6 +333,9 @@ struct M2ExecName(UnsafeCell<u32>);
 /// SAFETY：同 UserCaps。
 unsafe impl Sync for M2ExecName {}
 static M2_EXEC_NAME: M2ExecName = M2ExecName(UnsafeCell::new(0));
+struct M2ExecFlags(UnsafeCell<u32>);
+unsafe impl Sync for M2ExecFlags {}
+static M2_EXEC_FLAGS: M2ExecFlags = M2ExecFlags(UnsafeCell::new(0));
 /// exec 命令 W 块的 pm 侧映射 VA（j_mm_alloc 目标 VA；H 场景的
 /// H_NET_W_VA_PM 同值但互斥——exec 仅 NORMAL、H 场景仅 VERIFY）。
 const M2_EXEC_W_VA_PM: usize = 0x50C0_0000;
@@ -612,7 +617,7 @@ pub extern "C" fn rust_main() -> ! {
                 putstr("[sos-services] D1 OK: process-create via real IPC + per-process Sv39 roots + elastic IPC growth + service lifecycle verified\n");
                 putstr("[sos-services] service-pm: staying alive as exit service (D43) — serving create/exit requests until final cascade\n");
             }
-            CMD_EXIT_REQUEST => handle_exit_request(sender),
+            CMD_EXIT_REQUEST => handle_exit_request(sender, &msg),
             // ---- Task G（D45）：cap 命令组（编号 4-7 只追加；1-3 不变）----
             CMD_CAP_QUERY => handle_cap_query(&msg),
             CMD_CAP_GRANT => handle_cap_grant(&msg),
@@ -692,7 +697,8 @@ fn precreate(hpa: usize, expect_pid: usize, name: &str) {
 /// 命令 3：退出请求（D43）。流程：注销条目 → 依赖者撤出（等 ack）→
 /// MM 回收区块 → 批准（请求方内核 exit 为末步）。IPC-REG 的请求触发
 /// pm 自身清理 + 终局自退级联。
-fn handle_exit_request(sender: usize) {
+fn handle_exit_request(sender: usize, msg: &Message) {
+    note_exec_status(sender, payload_u32(msg, 4));
     if !quiet() {
         putstr("[sos-services] service-pm: exit protocol pid ");
         putdec(sender);
@@ -1232,7 +1238,7 @@ fn n_boot_shell(filler_hpa: usize) {
         putstr("[sos-services] service-pm: PANIC: NORMAL boot shell watch failed, spin\n");
         loop {}
     }
-    let gerr = exec_send_go(pid, shell_w);
+    let gerr = exec_send_go(pid, shell_w, 0);
     if gerr != Error::Success {
         putstr("[sos-services] service-pm: PANIC: NORMAL boot shell GO send failed, spin\n");
         loop {}
@@ -1376,7 +1382,7 @@ fn bin_fill() {
         putstr("[sos-services] service-pm: PANIC: /bin fill client block free failed, spin\n");
         loop {}
     }
-    putstr("[sos-services] service-pm: FS /bin populated: 15 commands (echo/ls/cat/mkdir/rm/write/ps/snapshot/rollback/caps/blktest/run/ws/shell,wc) via vfs WRITE -> lorefs CoW tree (D52/W1/D54/D55, images from cache slot tail 0x89810000)\n");
+    putstr("[sos-services] service-pm: FS /bin populated: 28 commands (echo/ls/cat/mkdir/rm/write/ps/snapshot/rollback/caps/blktest/run/ws/shell,wc,touch,pwd,clear,sleep,cmp,blake3sum,find,cp,mv,head,tail,grep,test) via vfs WRITE -> lorefs CoW tree (D52/W1/D54/D55/M6/M8, images from cache slot tail 0x89810000)\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -1795,7 +1801,7 @@ fn exec_materialize_bin(client_va: usize, client_hpa: usize, path: &str) -> (u32
     let vfs_pid = unsafe { *VFS_ACTUAL_PID.0.get() };
     let (err, rlen, _) = fs_req(vfs_pid, client_va, client_hpa, CMD_READ, path, 0);
     if err == 0 {
-        // 内容从 DATA_OFF 拷贝到 offset 0（不重叠：len ≤ 15872 < 0x18000）。
+        // 内容从 DATA_OFF 拷贝到 offset 0（不重叠：len ≤ IMAGE_CAP < 0x18000）。
         // SAFETY：client_va 映射本进程根；单 hart 顺序执行。
         unsafe {
             for i in 0..rlen as usize {
@@ -1809,11 +1815,12 @@ fn exec_materialize_bin(client_va: usize, client_hpa: usize, path: &str) -> (u32
 
 /// GO（EXEC_GO_MAGIC + [4..12]=W 块 HPA）。handle_exec 与 AD-2 boot
 /// shell 共用；调用方各自打印 PANIC 文案。
-fn exec_send_go(pid: usize, w_hpa: usize) -> Error {
+fn exec_send_go(pid: usize, w_hpa: usize, flags: u32) -> Error {
     let go = unsafe { &mut *REPLY.0.get() };
     *go = Message::new();
     go.payload[0..4].copy_from_slice(&EXEC_GO_MAGIC.to_le_bytes());
     go.payload[4..12].copy_from_slice(&(w_hpa as u64).to_le_bytes());
+    go.payload[12..16].copy_from_slice(&flags.to_le_bytes());
     syscall::ipc_send(pid, go)
 }
 
@@ -1884,8 +1891,37 @@ fn handle_exec(sender: usize, msg: &Message) {
     // ③ argv 块写入（镜像块 ARGV_OFF；CMD_LAUNCH 同款不变量——checkout
     //   已物化 [0, rlen) 且 rlen ≤ FS_CONTENT_MAX < ARGV_OFF，不重叠）。
     write_argv_block_at(APP_VA_PM, argc, SHELL_W_VA_PM, argv_off, argv_len);
+    let env_len = payload_u32(msg, 16) as usize;
+    let env_off = payload_u32(msg, 20) as usize;
+    let flags = payload_u32(msg, 24);
+    if env_len > 0 && env_len <= ENV_MAX && env_off + env_len <= 0x2_1000 {
+        unsafe {
+            for i in 0..env_len {
+                let b = core::ptr::read_volatile((SHELL_W_VA_PM + env_off + i) as *const u8);
+                core::ptr::write_volatile((APP_VA_PM + ENV_OFF + i) as *mut u8, b);
+            }
+        }
+    }
     // ④ W 块（vfs 客户端数据面）。
     let w_hpa = j_mm_alloc(M2_EXEC_W_VA_PM);
+    unsafe {
+        core::ptr::write_volatile((M2_EXEC_W_VA_PM + STDOUT_OFF) as *mut u32, 0);
+        core::ptr::write_volatile((M2_EXEC_W_VA_PM + STDOUT_OFF + 4) as *mut u32, 0);
+        if flags & EXEC_FLAG_CAPTURE != 0 {
+            core::ptr::write_volatile((M2_EXEC_W_VA_PM + STDOUT_OFF) as *mut u32, 1);
+        }
+    }
+    let shell_w = unsafe { *SHELL_W_HPA.0.get() };
+    if shell_w != 0 && (img_hpa == shell_w || w_hpa == shell_w) {
+        putstr("[sos-services] service-pm: PANIC: exec HPA aliases /bin/shell block (img ");
+        puthex(img_hpa);
+        putstr(" w ");
+        puthex(w_hpa);
+        putstr(" shell ");
+        puthex(shell_w);
+        putstr("), spin\n");
+        loop {}
+    }
     // ⑤ 先分配后创建：process_create 与 map_block 之间零阻塞（K 纪律）。
     let (cerr, pid) = syscall::process_create(img_hpa, MEGAPAGE, IMAGE_VA);
     if cerr != Error::Success || pid == 0 {
@@ -1930,8 +1966,9 @@ fn handle_exec(sender: usize, msg: &Message) {
         *M2_EXEC_IMG_HPA.0.get() = img_hpa;
         *M2_EXEC_W_HPA.0.get() = w_hpa;
         *M2_EXEC_NAME.0.get() = tag;
+        *M2_EXEC_FLAGS.0.get() = flags;
     }
-    let gerr = exec_send_go(pid, w_hpa);
+    let gerr = exec_send_go(pid, w_hpa, flags);
     if gerr != Error::Success {
         putstr("[sos-services] service-pm: PANIC: exec GO send failed err ");
         putdec(gerr as usize);
@@ -1949,6 +1986,12 @@ fn handle_exec(sender: usize, msg: &Message) {
         putstr(entry.name);
         putstr(" -> pid ");
         putdec(pid);
+        putstr(" img ");
+        puthex(img_hpa);
+        putstr(" w ");
+        puthex(w_hpa);
+        putstr(" shellW ");
+        puthex(shell_w);
         putstr(" (vfs STAT->READ->block->process_create->argv->W-map->GO, D52)\n");
     }
     // ⑨ 回复 shell（前台独占：shell 等命令死亡后继续读输入）。
@@ -1984,6 +2027,44 @@ fn exec_reply_err(sender: usize, err: Error) {
     }
 }
 
+/// RESULT-1：CMD_EXEC 子进程退出时把 status 写到 boot shell 块。
+fn note_exec_status(sender: usize, code: u32) {
+    let e_pid = unsafe { *M2_EXEC_PID.0.get() };
+    if e_pid == 0 || sender != e_pid {
+        return;
+    }
+    publish_last_status(code);
+}
+
+fn copy_stdout_to_shell() {
+    let sw = unsafe { *SHELL_W_HPA.0.get() };
+    if sw == 0 {
+        return;
+    }
+    let len = unsafe {
+        core::ptr::read_volatile((M2_EXEC_W_VA_PM + STDOUT_OFF + 4) as *const u32) as usize
+    };
+    let n = len.min(STDOUT_MAX);
+    unsafe {
+        core::ptr::write_volatile((SHELL_W_VA_PM + PIPE_BUF_OFF) as *mut u32, n as u32);
+        for i in 0..n {
+            let b = core::ptr::read_volatile((M2_EXEC_W_VA_PM + STDOUT_OFF + 8 + i) as *const u8);
+            core::ptr::write_volatile((SHELL_W_VA_PM + PIPE_BUF_OFF + 4 + i) as *mut u8, b);
+        }
+    }
+}
+
+fn publish_last_status(code: u32) {
+    let sw = unsafe { *SHELL_W_HPA.0.get() };
+    if sw == 0 {
+        return;
+    }
+    // SAFETY：SHELL_W 已映射 SHELL_W_VA_PM；LAST_STATUS_OFF < PATH_OFF。
+    unsafe {
+        core::ptr::write_volatile((SHELL_W_VA_PM + LAST_STATUS_OFF) as *mut u32, code);
+    }
+}
+
 /// exec 命令退出/死亡的区块归还（镜像块 + W 块；W 已交接给被启动 app
 /// 时记录已清零 → 只还镜像块）。禁止静默——记录缺失 = PANIC spin。
 fn exec_freed(label: &str) {
@@ -1992,6 +2073,10 @@ fn exec_freed(label: &str) {
     let img = unsafe { *M2_EXEC_IMG_HPA.0.get() };
     let w = unsafe { *M2_EXEC_W_HPA.0.get() };
     let name = unsafe { *M2_EXEC_NAME.0.get() };
+    let flags = unsafe { *M2_EXEC_FLAGS.0.get() };
+    if flags & EXEC_FLAG_CAPTURE != 0 && w != 0 {
+        copy_stdout_to_shell();
+    }
     if img == 0 {
         putstr("[sos-services] service-pm: PANIC: exec image block record missing, spin\n");
         loop {}
@@ -2010,6 +2095,7 @@ fn exec_freed(label: &str) {
         *M2_EXEC_IMG_HPA.0.get() = 0;
         *M2_EXEC_W_HPA.0.get() = 0;
         *M2_EXEC_NAME.0.get() = 0;
+        *M2_EXEC_FLAGS.0.get() = 0;
     }
     if !quiet() {
         putstr("[sos-services] service-pm: exec app pid ");
@@ -2259,6 +2345,7 @@ fn handle_death_record(msg: &Message) {
     // SAFETY：单 hart 顺序执行。
     let e_pid = unsafe { *M2_EXEC_PID.0.get() };
     if dying == e_pid && e_pid != 0 {
+        publish_last_status(LAST_STATUS_FAULT);
         exec_freed("death invalidation (F1b death record path)");
     }
 }

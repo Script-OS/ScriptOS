@@ -49,7 +49,7 @@
 
 启动链：`BootROM → stage0 → HiveBase(M) → HiveBase-H(HS) → SoS Kernel(VS)`。
 四级特权（RISC-V H 扩展）：VU-0 / VS-1 / HS-1 / M-3。
-**资源治理语义（设计方向，§2.8 E1）**：sudo 式资源升级 = 鉴权后向 HiveBase 申请更多资源（非 root 接管）；HiveBase 有权在空闲时冻结/缩减 workspace 资源投入远程计算；B2 已实现静态配额，动态申请/冻结为下一层演进。
+**资源治理语义（设计方向，§2.8 E1）**：sudo 式资源升级 = 鉴权后向 HiveBase 申请更多资源（非 root 接管）；HiveBase 有权在空闲时冻结/缩减 workspace 资源投入远程计算；B2 已实现静态配额。**第一刀动态化 = MEM-1/5/6（2026-08-18）**：动态 guest 可 `ws grow`/`ws shrink` 相邻 2MiB（op 7/9）并用 `ws quota` 查 size（op 8）；kernel A / B2 仍静态。完整 sudo 鉴权 / 冻结 / 非相邻仍为下一层。
 
 ### 2.2 核心抽象：Workspace
 
@@ -89,11 +89,11 @@
 ### 2.5 内核机制
 
 - **极简微内核**（VS 模式特权组件仅）：IPC + 调度 + 分页 + 中断。其余全部用户态服务。
-- **内存三层职责**：
-  - HiveBase：VS 页表（workspace 内存边界、配额）。
-  - SoS 内核：UV 页表（进程隔离）。
-  - 用户态 Memory Manager 服务：分配策略（用户态无需向内核申请内存）。
-  - 设计方向（后置）：统一虚拟内存（CPU/GPU/外设内存统一编址、动态调度）、可丢弃/不可丢弃内存分类、栈表统一管理。
+- **内存三层职责**（D13；页表形态见 §2.10 / D65）：
+  - HiveBase：G 阶段页表（hgatp，workspace GPA 窗口 ↔ HPA 帧）+ 物理帧池 + 配额。
+  - SoS 内核：VS 级 satp（进程 GVA ↔ GPA；分页原语，不含分配策略）。
+  - 用户态 Memory Manager：分配策略（哪块 GPA 给谁）。用户态不向内核申请物理帧。
+  - 设计方向（后置）：统一虚拟内存（CPU/GPU/外设）、可丢弃/不可丢弃分类、栈表（E9）。
 - **IPC**：独立 IPC 管理服务（注册/查找/申请、可见性管控）+ 独立 IPC 池 + **弹性预扩容**（参考 HongMeng，池余量低于阈值时预先扩容）；与内存管理分离。补充语义（§2.8 E6）：IPC 池耗尽阻塞时的重复资源回收直到成功、IPC 消耗归因于初始调用者。**Task F 增量语义（D42/D43）**：注册表条目与提供者进程存活绑定（provided-by，进程亡则条目失效）；进程退出走 pm 服务协议（通知失效 → 依赖者撤出 → 区块回收 → 内核 exit），内核 exit 仅兜底页表回收；注册表支持装配器条目型 provider（库绑定）。
 - **调度**：内核仅本地 CPU 调度（时间片轮转、idle 常驻）；异构算子队列（CPU/GPU 队列、负载评估）作为**用户态计算调度服务，设计后置**；本地队列是基础，分布式调度后续加入。**多 hart 调度演进（D56–D64，用户确认 2026-08-17）见 §2.9**——HS 层 guest 调度机制（pick_next 决策点/central→DSQ 形态）与多 hart 规则 R1–R11 为当前权威。
 
@@ -120,7 +120,7 @@
 
 | # | 补充项 | 内容摘要 | 来源笔记 | 归属 |
 |---|---|---|---|---|
-| E1 | 资源治理语义 | sudo 式资源升级 = 鉴权后向 HiveBase 申请更多资源（非 root 接管）；HiveBase 可冻结/缩减空闲 workspace 资源投入远程计算；进程迁移时存储资源一并迁移；核间调度网络化的序列化安全问题 | HiveBase原始设计 | 设计方向；B2 静态配额之上演进 |
+| E1 | 资源治理语义 | sudo 式资源升级 = 鉴权后向 HiveBase 申请更多资源（非 root 接管）；HiveBase 可冻结/缩减空闲 workspace 资源投入远程计算；进程迁移时存储资源一并迁移；核间调度网络化的序列化安全问题 | HiveBase原始设计 | 设计方向；B2 静态配额之上演进。**MEM-1/5/6 起步**：动态 guest 相邻 grow/shrink + quota 查询（无鉴权/无冻结/无非相邻） |
 | E2 | 指令执行注册表 | 任何行为（执行/IPC/RPC）在系统指令表中按类型注册；RPC 可封装为指令而非新二进制 | SOS基本哲学 | 设计方向；Task D/F 输入 |
 | E3 | data/safe/temp 三层数据空间 | workspace 内软件包数据：data 工作区共用 / safe 每包独立需用户单独授权 / temp 每软件独立 | 原始设计文档 | §2.2；Task F1 输入 |
 | E4 | workspace 切换 freeze 语义 | 切换 workspace 时 freeze 非 daemon 进程并设 timeout 时限；引入 daemon 概念 | 原始设计文档 | §2.2 生命周期；Task D/B 演进 |
@@ -173,6 +173,51 @@
 **空闲模型（D60）**：建 **UART RX 中断路由**（M 态固件 → HS → 唤醒前台宿主 hart + input-pending 标志）作为 WFI 空闲的前提；guest 侧 getchar API 语义不变（轮询兼容——空闲层受益、guest 面零改动）；路由的 guest 面细节（保持轮询兼容 vs 阻塞式 getchar）待 S2 设计细化（§5 未决 7）。依赖固件升级（D57）。
 
 **安全网**（吸收 scx watchdog/starvation）：per-guest 饥饿计数（连续 N 个轮转点未被选中 → 结构化诊断 + 强制调度一次，不静默不整机 halt）；`pick_next` 返回非法句柄/死 guest → 结构化错误 + 回退 RR（对应 scx「非法返回值即卸载」的静态等价物）；两者必须有可断言锚点（负向测试）。
+
+### 2.10 页表与物理内存所有权（D65，2026-08-18）
+
+> 目标：QEMU 只指定这块「硬件」有多少 RAM；虚实转换、帧分配、workspace 窗口全部由 ScriptOS 自管。不是移植 Linux mm，也不是 mimalloc。
+
+**现状（要摆脱的写死）**：`run.sh -m 256M` 已给出 RAM，但系统把 `0x80000000..0x90000000` 与一批 HPA（内核 32MiB、B2、cache、ramdisk、MM 池 8×2MiB）写死在常量里。G 阶段几乎恒等（GPA=HPA，D28）；grow 只能吃紧邻空闲。换 `-m` 或非相邻空闲即失效。
+
+**硬件事实（RISC-V H-ext + Tolaria）**：
+
+| 层 | CSR | 翻译 | 所有者 |
+|---|---|---|---|
+| VS | satp Sv39 | GVA → GPA | sos-kernel |
+| HS | hgatp Sv39x4 | GPA → HPA | hivebase |
+| M | 无客户页表 | — | rustsbi |
+
+这是硬件两级翻译（Tolaria《内存虚拟化》的 EPT/NPT 对应物）。**禁止影子页表**（VMM 再维护一套 GVA→HPA）：H 扩展就是为了不做这个。改 PTE 后必须 `sfence.vma` / `hfence.gvma`（Tolaria《页表遍历与 TLB 一致性》：TLB 软件失效）。缺页（scause 12/13/15 VS；20/21/23 G 阶段）按需建映射，不是启动时铺满恒等。G 阶段叶 **U=1**（QEMU 11 平台事实，与 VS 的 U 位语义不同）。
+
+**ScriptOS 独有点（相对 Linux / 相对影子页表）**：
+
+1. **Workspace-first GPA**：一个 workspace 对内看见连续 GPA 窗口；HPA 帧可散布。grow = 再要帧并接到窗口高地址，不必 HPA 紧邻。这是 MEM-6 Deferred「非相邻 grow」的架构解，不是搬 guest。
+2. **三层不合并**：HiveBase 不管「哪个进程该得哪页」；内核不管「哪帧空闲」；MM 不管 PTE 位。Linux 把三件事揉进一个 mm_struct——我们刻意拆开（D13）。
+3. **没有 VMA 树**：映射描述 = workspace 区记录 + 进程区块表（E5）。缺页查这两张表，不引入 maple-tree/vma。
+4. **默认 2MiB 叶**：与现 G 阶段、MM 区块、ws grow 单位同构。4KiB 只在「单区块内再切」时 upgrade（E9 栈表 / 文件映射）。
+5. **帧池来自发现的 RAM**：DTB `/memory` `reg` 减去保留（固件、HS、QEMU loader 镜像、MMIO）。页表页本身也从帧池出，淘汰写死 8 组 PT 池。
+6. **装配镜像先保留**：`-device loader` 写入的 HPA 在发现后记 reserved，PT-1/2 不搬。运行期装载（cache / vfs 物化）走帧池。
+
+**地址角色**（以后不再混用「物理」一词）：
+
+```
+QEMU -m N  ──►  Host RAM  ──►  HPA（真实机器页）
+guest 以为的物理地址      ──►  GPA（workspace 窗口）
+进程指针                  ──►  GVA（统一链接 0x40000000 + W 块 …）
+```
+
+**分批（PLAN Task PT；实现不得一次改完）**：
+
+| 批 | 做什么 | 明确不做什么 |
+|---|---|---|
+| PT-1 | 发现 RAM（DTB `/memory` 或 opaque）；打印基址/长度；与现行 REGION_* 对照 | 不改任何映射 |
+| PT-2 | HPA 帧池（2MiB）；现行静态区登记为 reserved；自由帧与 `region_alloc` 空闲同构 | 不改 hgatp 内容；不发帧 |
+| PT-3 | 动态 guest 的 G 阶段按帧建映射（GPA 连续、HPA 可散）；grow 先紧邻、否则散帧 + `hfence.gvma` | 不改内核 satp；loader / id 0/1 仍恒等；create 默认 2MiB |
+| PT-4 | 页表页从 2MiB 帧切组（64 组）；8 组写死池退役。slab 用 reserved 空隙帧，不抢自由 first-fit | 不改 syscall 0–12；不改 W1/C/D 起点 |
+| PT-5 | 内核/MM 看见「GPA 区块」（`map_block` a2 / create 镜像源）；恒等窗口数值不变 | 不做 4KiB 通用页、不做换出；不改 MM 池地址 |
+
+**明确拒绝**：影子页表；把 MM 策略搬进内核；把 G 阶段建表搬进 guest；Linux buddy/slab/VMA；PT-1 就改 `-device loader` 地址。
 
 ## 3. POC 范围（第一阶段验证主线）
 
@@ -271,6 +316,7 @@
 | D62 | S4 优先级策略语义 = **前台优先**（前台 guest 优先获得时间片、后台让路） | scx_rustland「交互优先」思路对应现有交互诉求；EDF 相对截止期为后续设计方向（用户确认 2026-08-17，可推翻） |
 | D63 | 验证载体：**VERIFY 保持 -smp 1 逐字零回归 + 新增 verify-mp.sh** 承载多 hart 锚点 | 现有判定集是全部历史证据的回归基线，多 hart 化一次性迁移风险不可控；独立入口可证伪地验证新形态（用户确认 2026-08-17，可推翻） |
 | D64 | per-hart 时间统计（N5，K210 ThreadTrace 思路）= **Deferred** | 不阻塞 S2；trigger = 需要测量 guest 亲和性/决策开销时立任务（用户确认 2026-08-17，可推翻） |
+| D65 | **页表与物理内存所有权（ScriptOS 独有，非 Linux 移植）**：① QEMU 只声明硬件 RAM（`-m` + DTB `/memory`）；系统发现后自管。② 两级硬件翻译，**禁止影子页表**——VS satp = GVA→GPA，HS hgatp = GPA→HPA（RISC-V H-ext ≈ EPT/NPT，Tolaria《内存虚拟化》）。③ 三层职责不变（D13）：HiveBase 拥有 HPA 帧 + G 阶段；内核拥有 satp 操作；MM 拥有策略。④ 默认粒度为 **2MiB 大页**（与现 G 阶段叶、MM 区块、ws grow 同构）；4KiB 为 upgrade。⑤ workspace 身份 = **连续 GPA 窗口**；HPA 帧可散布（非相邻 grow 的正解，禁止搬 guest）。⑥ 无 Linux VMA/buddy/五层折叠；「vma」= workspace 区 + 进程区块表（E5）。⑦ 改页表后必须显式 `hfence.gvma` / `sfence.vma`（Tolaria：TLB 软件失效）。⑧ G 阶段叶 U=1（QEMU 11 平台事实）。⑨ 页表页本身从帧池分配（取代写死 8 组 PT 池）。⑩ loader 装入的镜像 HPA 在 PT-2 起记为保留帧，不在 PT-1 改映射。D28 恒等映射是验证用起步配置，被本决策在 PT-3 起局部取代（装配镜像区仍可恒等） | 用户 2026-08-18：摆脱写死 HPA、由系统自管虚实转换。素材 = Tolaria 页表/缺页/TLB/EPT + 既有 D13/D28/D29。默认决策，可推翻 |
 
 ## 5. 未决问题
 
@@ -297,10 +343,11 @@
 - 进程级调度策略（优先级/截止期）：当 guest 内服务延迟/吞吐竞争成为主要矛盾时（S4 之后；内核 next_running 契约点已预留）。
 - 单 guest 多 vCPU：当 guest 内并行成为硬需求时（届时 GuestContext 派生多 vCPU 上下文 + guest 内 IPI）。
 - per-hart 时间统计（N5）：当需要测量 guest 亲和性/决策开销时（D64）。
+- 恒等 GPA=HPA → 帧池 + 非恒等 G 阶段（D65）：当 QEMU `-m` 成为唯一硬件内存输入、写死 HPA 表成为主要矛盾时（Task PT 系列；本条件已触发，2026-08-18）。
 - 统一虚拟内存升级：当真实异构内存（GPU/DPU）进入验证范围时（内存三层之上的第四层扩展）。
 - 自研组网并入：当分布式组网实验线（Aware/PBFT，全 Rust）验证成熟时（D17）。
 - 系统内存储子集 ↔ lore 对象格式桥接：当 POC 二阶段 lore server 跨机同步接入时评估（D35）。
-- 动态资源申请/冻结（E1）：当 POC 验证静态配额后需要 sudo 式资源升级或远程算力调度时（HiveBase 配额层演进）。
+- 动态资源申请/冻结（E1）：MEM-1/5/6 已落地相邻 grow/shrink + quota 查询（动态 guest、无鉴权）。完整 sudo 式升级 / 冻结 / 非相邻 / 远程算力调度仍后置。
 - 进程独立地址空间（E5）：Task D 实现进程管理服务时（Task C 的共享页表简化随之替换）。
 - 栈表统一管理（E9）：当轻量沙盒级 workspace 或高进程数场景出现栈资源冲突时。
 - 同 workspace 内多版本并存（D38）：当单个 workspace 需同时装载同一依赖的不同版本时（届时键模型升级为 per-package 子 realm 或命名空间键 K×P）。

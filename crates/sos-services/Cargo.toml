@@ -12,6 +12,8 @@ description = "SoS 系统服务栈（Task D1）：service-pm 进程管理服务 
 [dependencies]
 shared = { path = "../shared" }
 lore-store = { path = "../lore-store" }
+# MEM-2：size-class 堆（替换 bump 只进不退）。no_std、零传递依赖。
+mem = { path = "../mem" }
 # Task H（D16）：net 渠道抽象 crate（Channel trait + virtio/simulated 双驱动；
 # no_std 零依赖，host 可测——服务进程侧经 syscall 10 注入 rdtime 时钟）。
 net = { path = "../net" }

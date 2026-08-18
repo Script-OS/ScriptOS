@@ -10,13 +10,14 @@
 //!   - 两 guest 齐活 → 互转（F2 相位 / VERIFY kernel+B2）；
 //!   - `{kernel, B2, W2}` 三者齐活 → kernel → B2 → W2 → kernel；
 //!   - 单 guest 可运行 → `None`（停在当前，含 VERIFY SRST 相位 B 独占）。
-//! - VERIFY 恒选 RR。S1 的 NORMAL 亦 RR（S4 才加前台优先）。
+//! - VERIFY 恒选 RR。NORMAL 面（'N'/'D'）走 [`pick_next_fg`]（S4 / D62）：
+//!   后台片结束后立刻回到前台；从前台出发仍 RR 让路给下一个后台。
 //! - 返回非法句柄 / Dead/Done → `[hivebase] pick_next: invalid handle … fallback RR`。
 //!
 //! # 状态机不变量（D61）
 //! 每个 guest 恰在 {某 hart 的 `Running`, Ready 集, Dead/Done} 之一。
 //! 切换（K210 `run_current_thread_later`）：执行 hart 先把 current 放回 Ready，
-//! 再 `pick_next`，再把 next 标 `Running { hart }`。S1 hart id 恒 0。
+//! 再 `pick_next`，再把 next 标 `Running { hart }`。S2-3 hart = `this_hart()`。
 //!
 //! # 饥饿 watchdog
 //! 每决策点：被选中清零，其余 Ready +1；≥ [`STARVE_THRESHOLD`] →
@@ -35,8 +36,16 @@ use crate::workspace;
 /// 快照容量 = ws 表宽（occupied 序列，不含空槽）。
 const SNAP_CAP: usize = workspace::WS_MAX;
 
-/// S1 单 hart：执行 hart id 恒 0。S2 改为 per-hart 读。
-pub const THIS_HART: u8 = 0;
+/// S2-3：本 hart id（boot `tp`；trap 恢复 host frame 后可读）。
+/// `-smp 1` 恒 0。副 hart 仍停靠，不进 `run_rotation`。
+pub fn this_hart_id() -> u8 {
+    let h = crate::context::this_hart();
+    if h >= crate::context::MAX_HARTS {
+        0
+    } else {
+        h as u8
+    }
+}
 
 /// 连续未被选中的轮转点上限。
 ///
@@ -62,6 +71,8 @@ pub struct QueueEntry {
 pub struct QueueSnapshot {
     entries: [QueueEntry; SNAP_CAP],
     len: usize,
+    /// 前台 guest 句柄（S4；未在册 = None）。值语义，策略不读全局。
+    pub fg: Option<usize>,
 }
 
 impl QueueSnapshot {
@@ -81,13 +92,63 @@ impl QueueSnapshot {
             entries[len] = QueueEntry { handle: h, runnable };
             len += 1;
         }
-        QueueSnapshot { entries, len }
+        QueueSnapshot {
+            entries,
+            len,
+            fg: workspace::foreground_handle(),
+        }
     }
 }
 
-/// 策略入口（hart 中立）。S1 / VERIFY 恒 RR。
+/// 策略入口（hart 中立）。VERIFY 恒 RR；NORMAL 面前台优先（S4 / D62）。
 pub fn pick_next(snap: &QueueSnapshot, current: usize) -> Option<usize> {
+    if crate::mode_normal() {
+        if crate::hs_note() {
+            log_s4_once();
+        }
+        pick_next_fg(snap, current)
+    } else {
+        pick_next_rr(snap, current)
+    }
+}
+
+fn snap_runnable(snap: &QueueSnapshot, handle: usize) -> bool {
+    (0..snap.len).any(|i| snap.entries[i].handle == handle && snap.entries[i].runnable)
+}
+
+/// S4：后台片结束后立刻回前台；从前台出发仍 RR（后台让路但不独占）。
+///
+/// 两 guest 时与 RR 同构（A↔B）。三 guest 以上前台拿每隔一片
+/// （A→B→A→W→A…），探针不能连跑饿死交互 guest。饥饿 watchdog 仍兜底。
+pub fn pick_next_fg(snap: &QueueSnapshot, current: usize) -> Option<usize> {
+    if let Some(fg) = snap.fg {
+        if current != fg && snap_runnable(snap, fg) {
+            return Some(fg);
+        }
+    }
     pick_next_rr(snap, current)
+}
+
+/// 一次性策略激活行（R4；VERIFY 不走本路径）。
+fn log_s4_once() {
+    if crate::context::this_hart() != crate::mp::init_hart_id() {
+        return;
+    }
+    static LOGGED: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+    if LOGGED
+        .compare_exchange(
+            0,
+            1,
+            core::sync::atomic::Ordering::AcqRel,
+            core::sync::atomic::Ordering::Acquire,
+        )
+        .is_err()
+    {
+        return;
+    }
+    putstr("[hivebase] S4 pick_next: foreground-first (ws id ");
+    putdec(workspace::foreground());
+    putstr(")\n");
 }
 
 /// 默认 RR：从 current 的下一位置环形扫描，取第一个 runnable。
@@ -191,6 +252,13 @@ fn apply_starve(picked: Option<usize>, current: usize) -> Option<usize> {
     }
 
     if let Some((h, n)) = force {
+        // R4：调度诊断行仅决策 hart。
+        if crate::context::this_hart() != crate::mp::init_hart_id() {
+            if let Some(c) = unsafe { lifecycle::ctx_mut(h) } {
+                c.starve_skip = 0;
+            }
+            return Some(h);
+        }
         let name = lifecycle::ctx(h).map(|c| c.name_str()).unwrap_or("?");
         putstr("[hivebase] starve: guest ");
         putstr(name);
@@ -214,7 +282,7 @@ pub fn park_ready(handle: usize) {
     }
 }
 
-/// 标 Running{hart}。S1 `hart` 恒 [`THIS_HART`]。
+/// 标 Running{hart}。S2-3 由 [`rotate_to_next`] 传入 [`this_hart_id`]。
 pub fn mark_running(handle: usize, hart: u8) {
     if let Some(c) = unsafe { lifecycle::ctx_mut(handle) } {
         c.state = GuestState::Running { hart };
@@ -233,13 +301,13 @@ pub fn rotate_to_next(current: usize) -> Option<usize> {
     let chosen = apply_starve(picked, current);
     match chosen {
         Some(h) => {
-            mark_running(h, THIS_HART);
+            mark_running(h, this_hart_id());
             Some(h)
         }
         None => {
             if let Some(c) = lifecycle::ctx(current) {
                 if c.state.is_live() && !c.idle {
-                    mark_running(current, THIS_HART);
+                    mark_running(current, this_hart_id());
                 }
             }
             None
@@ -270,7 +338,44 @@ mod tests {
         for i in 0..len {
             entries[i] = QueueEntry { handle: handles[i], runnable: run[i] };
         }
-        QueueSnapshot { entries, len }
+        QueueSnapshot { entries, len, fg: None }
+    }
+
+    #[test]
+    fn fg_from_background_returns_fg() {
+        let mut s = snap(&[0, 1, 2], &[true, true, true]);
+        s.fg = Some(0);
+        assert_eq!(pick_next_rr(&s, 1), Some(2));
+        assert_eq!(pick_next_fg(&s, 1), Some(0));
+    }
+
+    #[test]
+    fn fg_from_fg_uses_rr() {
+        let mut s = snap(&[0, 1, 2], &[true, true, true]);
+        s.fg = Some(0);
+        assert_eq!(pick_next_fg(&s, 0), Some(1));
+        assert_eq!(pick_next_fg(&s, 0), pick_next_rr(&s, 0));
+    }
+
+    #[test]
+    fn fg_not_runnable_falls_back_rr() {
+        let mut s = snap(&[0, 1, 2], &[false, true, true]);
+        s.fg = Some(0);
+        assert_eq!(pick_next_fg(&s, 1), Some(2));
+    }
+
+    #[test]
+    fn fg_absent_is_rr() {
+        let s = snap(&[0, 1, 2], &[true, true, true]);
+        assert_eq!(pick_next_fg(&s, 1), pick_next_rr(&s, 1));
+    }
+
+    #[test]
+    fn fg_two_guests_equals_rr() {
+        let mut s = snap(&[0, 1], &[true, true]);
+        s.fg = Some(0);
+        assert_eq!(pick_next_fg(&s, 0), pick_next_rr(&s, 0));
+        assert_eq!(pick_next_fg(&s, 1), pick_next_rr(&s, 1));
     }
 
     #[test]

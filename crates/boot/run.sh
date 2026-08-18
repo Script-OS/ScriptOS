@@ -347,7 +347,21 @@ WS_IMG="../../target/riscv64gc-unknown-none-elf/release/ws"
 SHELL_APP_IMG="../../target/riscv64gc-unknown-none-elf/release/shell"
 # Task M5（D55）：wc 第 15 槽。
 WC_IMG="../../target/riscv64gc-unknown-none-elf/release/wc"
-for img in "$KERNEL_IMG" "$PM_IMG" "$P3_IMG" "$MM_IMG" "$IP_IMG" "$ST_IMG" "$CS_IMG" "$ASM_IMG" "$EXEC_IMG" "$SHELL_IMG" "$HELLO_IMG" "$BLK_IMG" "$NET_IMG" "$APP_IMG" "$VFS_IMG" "$ECHO_IMG" "$LS_IMG" "$CAT_IMG" "$MKDIR_IMG" "$RM_IMG" "$WRITE_IMG" "$PS_IMG" "$SNAP_IMG" "$ROLL_IMG" "$CAPS_IMG" "$BLKT_IMG" "$RUN_IMG" "$WS_IMG" "$SHELL_APP_IMG" "$WC_IMG"; do
+# Task M6：P0 第 16–24 槽（rm 仍用既有 RM_IMG）。
+TOUCH_IMG="../../target/riscv64gc-unknown-none-elf/release/touch"
+PWD_IMG="../../target/riscv64gc-unknown-none-elf/release/pwd"
+CLEAR_IMG="../../target/riscv64gc-unknown-none-elf/release/clear"
+SLEEP_IMG="../../target/riscv64gc-unknown-none-elf/release/sleep"
+CMP_IMG="../../target/riscv64gc-unknown-none-elf/release/cmp"
+BLAKE3SUM_IMG="../../target/riscv64gc-unknown-none-elf/release/blake3sum"
+FIND_IMG="../../target/riscv64gc-unknown-none-elf/release/find"
+CP_IMG="../../target/riscv64gc-unknown-none-elf/release/cp"
+MV_IMG="../../target/riscv64gc-unknown-none-elf/release/mv"
+HEAD_IMG="../../target/riscv64gc-unknown-none-elf/release/head"
+TAIL_IMG="../../target/riscv64gc-unknown-none-elf/release/tail"
+GREP_IMG="../../target/riscv64gc-unknown-none-elf/release/grep"
+TEST_IMG="../../target/riscv64gc-unknown-none-elf/release/test"
+for img in "$KERNEL_IMG" "$PM_IMG" "$P3_IMG" "$MM_IMG" "$IP_IMG" "$ST_IMG" "$CS_IMG" "$ASM_IMG" "$EXEC_IMG" "$SHELL_IMG" "$HELLO_IMG" "$BLK_IMG" "$NET_IMG" "$APP_IMG" "$VFS_IMG" "$ECHO_IMG" "$LS_IMG" "$CAT_IMG" "$MKDIR_IMG" "$RM_IMG" "$WRITE_IMG" "$PS_IMG" "$SNAP_IMG" "$ROLL_IMG" "$CAPS_IMG" "$BLKT_IMG" "$RUN_IMG" "$WS_IMG" "$SHELL_APP_IMG" "$WC_IMG" "$TOUCH_IMG" "$PWD_IMG" "$CLEAR_IMG" "$SLEEP_IMG" "$CMP_IMG" "$BLAKE3SUM_IMG" "$FIND_IMG" "$CP_IMG" "$MV_IMG" "$HEAD_IMG" "$TAIL_IMG" "$GREP_IMG" "$TEST_IMG"; do
     if [ ! -f "$img" ]; then
         echo "错误: 未找到镜像 $img" >&2
         echo "请分别在 crates/sos-kernel 与 crates/sos-services 下构建（见上方 RUSTC 写法）" >&2
@@ -384,19 +398,23 @@ fi
 
 # Task M5（D55）E1：/bin 打包 = name:path 列表 + 自动槽头
 # |tag u32 LE|len u32 LE|镜像@+8|。顺序与 BIN_APPS 互指。镜像 ≤ IMAGE_CAP
-# 15864；头+镜像 < 16KiB 槽。尺寸不再维护 BIN_LENS。
+# 48632；头+镜像 < 48KiB 槽（E4 ①b）。尺寸不再维护 BIN_LENS。
 BIN_CACHE_BASE_DEC=$((0x89810000))
-BIN_SLOT_BYTES=$((0x4000))
+BIN_SLOT_BYTES=$((0xC000))
 BIN_BUDGET_END=$((0x89A00000))
 BIN_HEADER_LEN=8
-IMAGE_CAP=15864
+IMAGE_CAP=48632
 BIN_TOTAL_BYTES=0
 : > target/bin-apps.bin
 for spec in \
     "echo:$ECHO_IMG" "ls:$LS_IMG" "cat:$CAT_IMG" "mkdir:$MKDIR_IMG" \
     "rm:$RM_IMG" "write:$WRITE_IMG" "ps:$PS_IMG" "snapshot:$SNAP_IMG" \
     "rollback:$ROLL_IMG" "caps:$CAPS_IMG" "blktest:$BLKT_IMG" "run:$RUN_IMG" \
-    "ws:$WS_IMG" "shell:$SHELL_APP_IMG" "wc:$WC_IMG"
+    "ws:$WS_IMG" "shell:$SHELL_APP_IMG" "wc:$WC_IMG" \
+    "touch:$TOUCH_IMG" "pwd:$PWD_IMG" "clear:$CLEAR_IMG" "sleep:$SLEEP_IMG" \
+    "cmp:$CMP_IMG" "blake3sum:$BLAKE3SUM_IMG" "find:$FIND_IMG" "cp:$CP_IMG" \
+    "mv:$MV_IMG" "head:$HEAD_IMG" "tail:$TAIL_IMG" \
+    "grep:$GREP_IMG" "test:$TEST_IMG"
 do
     name=${spec%%:*}
     img=${spec#*:}
@@ -644,6 +662,42 @@ if [ "$MODE" = "interactive" ] || [ "$MODE" = "interactive-debug" ]; then
         echo "完整日志: $LOG" >&2
         exit 1
     fi
+    if ! grep -qF "[hivebase] PT-1 ram:" "$LOG" || ! grep -qF "(256 MiB) via " "$LOG"; then
+        echo "" >&2
+        echo "错误: 日志中未找到 '[hivebase] PT-1 ram: … (256 MiB)'，Task PT-1（发现硬件 RAM）验证未通过" >&2
+        echo "完整日志: $LOG" >&2
+        exit 1
+    fi
+    if ! grep -qF "[hivebase] PT-2 frames:" "$LOG" || ! grep -qF "128 total" "$LOG"; then
+        echo "" >&2
+        echo "错误: 日志中未找到 '[hivebase] PT-2 frames: … 128 total'，Task PT-2（HPA 帧池）验证未通过" >&2
+        echo "完整日志: $LOG" >&2
+        exit 1
+    fi
+    if ! grep -qF "[hivebase] PT-3 pool:" "$LOG" || ! grep -qF "(count restored)" "$LOG"; then
+        echo "" >&2
+        echo "错误: 日志中未找到 '[hivebase] PT-3 pool: … (count restored)'，Task PT-3（帧池取还）验证未通过" >&2
+        echo "完整日志: $LOG" >&2
+        exit 1
+    fi
+    if ! grep -qF "[hivebase] PT-3 pte:" "$LOG" || ! grep -qF "(scatter leaf ok)" "$LOG"; then
+        echo "" >&2
+        echo "错误: 日志中未找到 '[hivebase] PT-3 pte: … (scatter leaf ok)'，Task PT-3（散帧叶）验证未通过" >&2
+        echo "完整日志: $LOG" >&2
+        exit 1
+    fi
+    if ! grep -qF "[hivebase] PT-4 slab:" "$LOG" || ! grep -qF "64 groups" "$LOG"; then
+        echo "" >&2
+        echo "错误: 日志中未找到 '[hivebase] PT-4 slab: … 64 groups'，Task PT-4（页表帧 slab）验证未通过" >&2
+        echo "完整日志: $LOG" >&2
+        exit 1
+    fi
+    if ! grep -qF "[hivebase] PT-5: map_block a2 is GPA" "$LOG"; then
+        echo "" >&2
+        echo "错误: 日志中未找到 '[hivebase] PT-5: map_block a2 is GPA'，Task PT-5（内核/MM GPA）验证未通过" >&2
+        echo "完整日志: $LOG" >&2
+        exit 1
+    fi
     # 零洪水断言：内核噪音类在 NORMAL 下被源头抑制（非日志过滤——内核
     # gate 在输出点），任何残留行都意味着 gate 漏网或演示进程泄漏。
     # "1111/2222" 排除 MM 区块表位图行（"block table free=01111111" 的
@@ -788,9 +842,206 @@ if [ "$MODE" = "interactive" ] || [ "$MODE" = "interactive-debug" ]; then
         echo "完整日志: $LOG" >&2
         exit 1
     fi
+    # RESULT-1：echo hi → last_status 0；wc 失败路径 → last_status 1。
+    if ! printf '%s' "$LOG_FLAT" | grep -qF "last_status 0"; then
+        echo "" >&2
+        echo "错误: 日志中未找到 'last_status 0'，Task RESULT-1（echo 成功退出码）验证未通过" >&2
+        echo "完整日志: $LOG" >&2
+        exit 1
+    fi
+    if ! printf '%s' "$LOG_FLAT" | grep -qF "last_status 1"; then
+        echo "" >&2
+        echo "错误: 日志中未找到 'last_status 1'，Task RESULT-1（wc ENOENT/usage 失败退出码）验证未通过" >&2
+        echo "完整日志: $LOG" >&2
+        exit 1
+    fi
     if ! printf '%s' "$LOG_FLAT" | grep -qF "wc [-c|-l] <path>"; then
         echo "" >&2
         echo "错误: 日志中未找到 help 含 'wc [-c|-l] <path>'，Task M5（D55 help 分组）验证未通过" >&2
+        echo "完整日志: $LOG" >&2
+        exit 1
+    fi
+    # Task M6：P0 命令证据行（计数恰 1；注入见 normal_retry.sh wc 块之后）。
+    TOUCH_OK=$(printf '%s' "$LOG_FLAT" | grep -cF "touch /tmp/t -> ok")
+    if [ "$TOUCH_OK" -ne 1 ]; then
+        echo "" >&2
+        echo "错误: touch 证据行计数 = ${TOUCH_OK}（期望 1 = 'touch /tmp/t -> ok'），Task M6 验证未通过" >&2
+        echo "完整日志: $LOG" >&2
+        exit 1
+    fi
+    PWD_OK=$(printf '%s' "$LOG_FLAT" | grep -cF "pwd -> /tmp")
+    if [ "$PWD_OK" -ne 1 ]; then
+        echo "" >&2
+        echo "错误: pwd 证据行计数 = ${PWD_OK}（期望 1 = 'pwd -> /tmp'），Task M6 验证未通过" >&2
+        echo "完整日志: $LOG" >&2
+        exit 1
+    fi
+    CLEAR_OK=$(printf '%s' "$LOG_FLAT" | grep -cF "clear -> ok")
+    if [ "$CLEAR_OK" -ne 1 ]; then
+        echo "" >&2
+        echo "错误: clear 证据行计数 = ${CLEAR_OK}（期望 1 = 'clear -> ok'），Task M6 验证未通过" >&2
+        echo "完整日志: $LOG" >&2
+        exit 1
+    fi
+    SLEEP_OK=$(printf '%s' "$LOG_FLAT" | grep -cF "sleep 0 -> ok")
+    if [ "$SLEEP_OK" -ne 1 ]; then
+        echo "" >&2
+        echo "错误: sleep 证据行计数 = ${SLEEP_OK}（期望 1 = 'sleep 0 -> ok'），Task M6 验证未通过" >&2
+        echo "完整日志: $LOG" >&2
+        exit 1
+    fi
+    CMP_OK=$(printf '%s' "$LOG_FLAT" | grep -cF "cmp /tmp/note.txt /tmp/note.txt -> identical")
+    if [ "$CMP_OK" -ne 1 ]; then
+        echo "" >&2
+        echo "错误: cmp 证据行计数 = ${CMP_OK}（期望 1 = identical），Task M6 验证未通过" >&2
+        echo "完整日志: $LOG" >&2
+        exit 1
+    fi
+    B3_OK=$(printf '%s' "$LOG_FLAT" | grep -cF "blake3sum /tmp/note.txt -> ")
+    if [ "$B3_OK" -ne 1 ]; then
+        echo "" >&2
+        echo "错误: blake3sum 证据行计数 = ${B3_OK}（期望 1），Task M6 验证未通过" >&2
+        echo "完整日志: $LOG" >&2
+        exit 1
+    fi
+    FIND_HIT=$(printf '%s' "$LOG_FLAT" | grep -cF "find: /tmp/t")
+    if [ "$FIND_HIT" -ne 1 ]; then
+        echo "" >&2
+        echo "错误: find 命中行计数 = ${FIND_HIT}（期望 1 = 'find: /tmp/t'），Task M6 验证未通过" >&2
+        echo "完整日志: $LOG" >&2
+        exit 1
+    fi
+    FIND_SUM=$(printf '%s' "$LOG_FLAT" | grep -cF "find /tmp -> 2 matches")
+    if [ "$FIND_SUM" -ne 1 ]; then
+        echo "" >&2
+        echo "错误: find 摘要行计数 = ${FIND_SUM}（期望 1 = 'find /tmp -> 2 matches'），Task M6 验证未通过" >&2
+        echo "完整日志: $LOG" >&2
+        exit 1
+    fi
+    CP_OK=$(printf '%s' "$LOG_FLAT" | grep -cF "cp /tmp/t /tmp/u -> ok")
+    if [ "$CP_OK" -ne 1 ]; then
+        echo "" >&2
+        echo "错误: cp 证据行计数 = ${CP_OK}（期望 1），Task M6 验证未通过" >&2
+        echo "完整日志: $LOG" >&2
+        exit 1
+    fi
+    MV_OK=$(printf '%s' "$LOG_FLAT" | grep -cF "mv /tmp/u /tmp/v -> ok")
+    if [ "$MV_OK" -ne 1 ]; then
+        echo "" >&2
+        echo "错误: mv 证据行计数 = ${MV_OK}（期望 1），Task M6 验证未通过" >&2
+        echo "完整日志: $LOG" >&2
+        exit 1
+    fi
+    RMR_OK=$(printf '%s' "$LOG_FLAT" | grep -cF "rm -r /tmp/rd -> ok")
+    if [ "$RMR_OK" -ne 1 ]; then
+        echo "" >&2
+        echo "错误: rm -r 证据行计数 = ${RMR_OK}（期望 1 = 'rm -r /tmp/rd -> ok'），Task M6 验证未通过" >&2
+        echo "完整日志: $LOG" >&2
+        exit 1
+    fi
+    # ENV-1：export / printenv / $VAR 展开（唯一值 envok1，不扰动 echo hi 计数）。
+    if ! printf '%s' "$LOG_FLAT" | grep -qF "export ok"; then
+        echo "" >&2
+        echo "错误: 日志中未找到 'export ok'，Task ENV-1（export 内建）验证未通过" >&2
+        echo "完整日志: $LOG" >&2
+        exit 1
+    fi
+    if ! printf '%s' "$LOG_FLAT" | grep -qF "echo: argc=1 argv[1]=envok1"; then
+        echo "" >&2
+        echo "错误: 日志中未找到 'echo: argc=1 argv[1]=envok1'，Task ENV-1（\$VAR 展开）验证未通过" >&2
+        echo "完整日志: $LOG" >&2
+        exit 1
+    fi
+    # PIPE-1：> 重定向 + | 顺序交接。
+    if ! printf '%s' "$LOG_FLAT" | grep -qF "echo: argc=1 argv[1]=redir"; then
+        echo "" >&2
+        echo "错误: 日志中未找到 'echo: argc=1 argv[1]=redir'，Task PIPE-1（> /tmp/o + cat）验证未通过" >&2
+        echo "完整日志: $LOG" >&2
+        exit 1
+    fi
+    if ! printf '%s' "$LOG_FLAT" | grep -qF "cat /tmp/o -> 27 bytes"; then
+        echo "" >&2
+        echo "错误: 日志中未找到 'cat /tmp/o -> 27 bytes'，Task PIPE-1（重定向内容长度）验证未通过" >&2
+        echo "完整日志: $LOG" >&2
+        exit 1
+    fi
+    if ! printf '%s' "$LOG_FLAT" | grep -qF "wc /tmp/.pipe -> 1 lines"; then
+        echo "" >&2
+        echo "错误: 日志中未找到 'wc /tmp/.pipe -> 1 lines'，Task PIPE-1（echo | wc -l）验证未通过" >&2
+        echo "完整日志: $LOG" >&2
+        exit 1
+    fi
+    # M8-1：head/tail FS-2 部分读 + 行切片。
+    if ! printf '%s' "$LOG_FLAT" | grep -qF "head /tmp/note.txt -> 2 bytes"; then
+        echo "" >&2
+        echo "错误: 日志中未找到 'head /tmp/note.txt -> 2 bytes'，Task M8-1（head -c）验证未通过" >&2
+        echo "完整日志: $LOG" >&2
+        exit 1
+    fi
+    if ! printf '%s' "$LOG_FLAT" | grep -qF "tail /tmp/note.txt -> 3 bytes"; then
+        echo "" >&2
+        echo "错误: 日志中未找到 'tail /tmp/note.txt -> 3 bytes'，Task M8-1（tail -c）验证未通过" >&2
+        echo "完整日志: $LOG" >&2
+        exit 1
+    fi
+    HEAD5=$(printf '%s' "$LOG_FLAT" | grep -cF "head /tmp/note.txt -> 5 bytes")
+    if [ "$HEAD5" -ne 1 ]; then
+        echo "" >&2
+        echo "错误: 'head /tmp/note.txt -> 5 bytes' 计数 = ${HEAD5}（期望 1 = head -n 1），Task M8-1 验证未通过" >&2
+        echo "完整日志: $LOG" >&2
+        exit 1
+    fi
+    if ! printf '%s' "$LOG_FLAT" | grep -qF "head: unknown option -x"; then
+        echo "" >&2
+        echo "错误: 日志中未找到 'head: unknown option -x'，Task M8-1 负向验证未通过" >&2
+        echo "完整日志: $LOG" >&2
+        exit 1
+    fi
+    if ! printf '%s' "$LOG_FLAT" | grep -qF "head /nosuchfile -> ENOENT"; then
+        echo "" >&2
+        echo "错误: 日志中未找到 'head /nosuchfile -> ENOENT'，Task M8-1 ENOENT 验证未通过" >&2
+        echo "完整日志: $LOG" >&2
+        exit 1
+    fi
+    if ! printf '%s' "$LOG_FLAT" | grep -qF "f 5 note.txt"; then
+        echo "" >&2
+        echo "错误: 日志中未找到 'f 5 note.txt'，Task M8-2（ls -l STAT size）验证未通过" >&2
+        echo "完整日志: $LOG" >&2
+        exit 1
+    fi
+    if ! printf '%s' "$LOG_FLAT" | grep -qF "ls -l /tmp -> "; then
+        echo "" >&2
+        echo "错误: 日志中未找到 'ls -l /tmp -> '，Task M8-2 验证未通过" >&2
+        echo "完整日志: $LOG" >&2
+        exit 1
+    fi
+    if ! printf '%s' "$LOG_FLAT" | grep -qF "grep ell /tmp/note.txt -> 1 matches"; then
+        echo "" >&2
+        echo "错误: 日志中未找到 'grep ell /tmp/note.txt -> 1 matches'，Task M8-3 验证未通过" >&2
+        echo "完整日志: $LOG" >&2
+        exit 1
+    fi
+    if ! printf '%s' "$LOG_FLAT" | grep -qF "grep piped /tmp/.pipe -> 1 matches"; then
+        echo "" >&2
+        echo "错误: 日志中未找到 'grep piped /tmp/.pipe -> 1 matches'，Task M8-3（管道交接）验证未通过" >&2
+        echo "完整日志: $LOG" >&2
+        exit 1
+    fi
+    if ! printf '%s' "$LOG_FLAT" | grep -qF "test -f /tmp/note.txt -> 0"; then
+        echo "" >&2
+        echo "错误: 日志中未找到 'test -f /tmp/note.txt -> 0'，Task M8-3 验证未通过" >&2
+        echo "完整日志: $LOG" >&2
+        exit 1
+    fi
+    if ! printf '%s' "$LOG_FLAT" | grep -qF "test -f /nosuchfile -> 1"; then
+        echo "" >&2
+        echo "错误: 日志中未找到 'test -f /nosuchfile -> 1'，Task M8-3 负向验证未通过" >&2
+        echo "完整日志: $LOG" >&2
+        exit 1
+    fi
+    if ! printf '%s' "$LOG_FLAT" | grep -qF "test hello = hello -> 0"; then
+        echo "" >&2
+        echo "错误: 日志中未找到 'test hello = hello -> 0'，Task M8-3 字符串相等验证未通过" >&2
         echo "完整日志: $LOG" >&2
         exit 1
     fi
@@ -856,7 +1107,9 @@ if [ "$MODE" = "interactive" ] || [ "$MODE" = "interactive-debug" ]; then
         !in_win && /run hello/ && $0 !~ /echo/ && $0 !~ /^\[sos-services\]/ { in_win = 1; next }
         in_win && /HELLO/ { hello++; next }
         in_win && /^\[A\]sos:/ { prompt = 1; exit }
-        in_win && /^\[sos-services\]/ { svc++ }
+        # RESULT-1：last_status 是 'D' 用户可见证据行（clean gate），不是
+        # quiet() 应抑制的协议步骤。
+        in_win && /^\[sos-services\]/ && $0 !~ /last_status / { svc++ }
         END {
             if (!prompt) { print "NO_PROMPT"; exit }
             if (hello != 1) { print "BAD_HELLO"; exit }
@@ -890,9 +1143,9 @@ if [ "$MODE" = "interactive" ] || [ "$MODE" = "interactive-debug" ]; then
     # ---- Task M2（D52）/bin 命令族 + PATH + exec 判定 ----
     # ① /bin 填充证据（NORMAL boot，vfs GO 之后——14 命令经 vfs WRITE
     #    进 lorefs CoW 树；M2 12 + W1 ws + D54 shell）。
-    if ! check_line "FS /bin populated: 15 commands" "via vfs WRITE -> lorefs CoW tree"; then
+    if ! check_line "FS /bin populated: 28 commands" "via vfs WRITE -> lorefs CoW tree"; then
         echo "" >&2
-        echo "错误: 日志中未找到 'FS /bin populated: 15 commands'，Task M2/W1/D54/D55（/bin 填充——槽头直读 → vfs WRITE → lorefs 树）验证未通过" >&2
+        echo "错误: 日志中未找到 'FS /bin populated: 28 commands'，Task M2/W1/D54/D55/M6/M8（/bin 填充——槽头直读 → vfs WRITE → lorefs 树）验证未通过" >&2
         echo "完整日志: $LOG" >&2
         exit 1
     fi
@@ -1068,6 +1321,59 @@ if [ "$MODE" = "interactive" ] || [ "$MODE" = "interactive-debug" ]; then
         echo "完整日志: $LOG" >&2
         exit 1
     fi
+    # ③′ MEM-1 grow：HS 原子行（size 4 MiB）+ app 辅助存在性。create
+    #    仍 2MiB、region start 0x8e200000 不迁移。
+    if ! grep -qF "[hivebase] ws op: grow -> ws id 2, region 0x000000008e200000 size 4 MiB" "$LOG"; then
+        echo "" >&2
+        echo "错误: 日志中未找到 '[hivebase] ws op: grow -> ws id 2 … size 4 MiB'，Task MEM-1（workspace 相邻 2MiB 动态扩展）验证未通过" >&2
+        echo "完整日志: $LOG" >&2
+        exit 1
+    fi
+    if ! check_line "ws: grew id 2," "size 4 MiB"; then
+        echo "" >&2
+        echo "错误: 日志中未找到 app 侧 'ws: grew id 2, size 4 MiB'，Task MEM-1（/bin/ws grow 输出证据）验证未通过" >&2
+        echo "完整日志: $LOG" >&2
+        exit 1
+    fi
+    # ③″ MEM-5 quota：grow 后查 size（独立 op，不改 status 打包）。
+    if ! grep -qF "[hivebase] ws op: quota -> ws id 2, size 4 MiB" "$LOG"; then
+        echo "" >&2
+        echo "错误: 日志中未找到 '[hivebase] ws op: quota -> ws id 2, size 4 MiB'，Task MEM-5（配额查询）验证未通过" >&2
+        echo "完整日志: $LOG" >&2
+        exit 1
+    fi
+    if ! check_line "ws: id 2, size" "4 MiB"; then
+        echo "" >&2
+        echo "错误: 日志中未找到 app 侧 'ws: id 2, size 4 MiB'，Task MEM-5（/bin/ws quota）验证未通过" >&2
+        echo "完整日志: $LOG" >&2
+        exit 1
+    fi
+    # ③‴ MEM-6 shrink：grow 后削回 2MiB，二次 quota 证实。
+    if ! grep -qF "[hivebase] ws op: shrink -> ws id 2, region 0x000000008e200000 size 2 MiB" "$LOG"; then
+        echo "" >&2
+        echo "错误: 日志中未找到 '[hivebase] ws op: shrink -> ws id 2 … size 2 MiB'，Task MEM-6（workspace 高地址收回）验证未通过" >&2
+        echo "完整日志: $LOG" >&2
+        exit 1
+    fi
+    if ! check_line "ws: shrunk id 2," "size 2 MiB"; then
+        echo "" >&2
+        echo "错误: 日志中未找到 app 侧 'ws: shrunk id 2, size 2 MiB'，Task MEM-6（/bin/ws shrink）验证未通过" >&2
+        echo "完整日志: $LOG" >&2
+        exit 1
+    fi
+    if ! grep -qF "[hivebase] ws op: quota -> ws id 2, size 2 MiB" "$LOG"; then
+        echo "" >&2
+        echo "错误: 日志中未找到 '[hivebase] ws op: quota -> ws id 2, size 2 MiB'，Task MEM-6（shrink 后配额）验证未通过" >&2
+        echo "完整日志: $LOG" >&2
+        exit 1
+    fi
+    # ③⁗ MEM-7 coalesce：shrink+destroy 后两条空闲并回 28MiB @ 0x8e200000。
+    if ! grep -qF "[hivebase] region coalesce: 1 merge(s), largest free 28 MiB @ 0x000000008e200000" "$LOG"; then
+        echo "" >&2
+        echo "错误: 日志中未找到 '[hivebase] region coalesce: 1 merge(s), largest free 28 MiB @ 0x8e200000'，Task MEM-7（相邻空闲合并）验证未通过" >&2
+        echo "完整日志: $LOG" >&2
+        exit 1
+    fi
     # ④ 显式 destroy（HS 侧 destroy 行原子计数——restart 内部 destroy
     #    走无日志 impl，不计入）。**D54 重基线**：扣除 demo ws 两轮 → 期望 2。
     WS_DESTROY2=$(grep -cF "[hivebase] ws op: destroy -> ws id 2 reclaimed (region freed, reusable)" "$LOG")
@@ -1103,6 +1409,13 @@ if [ "$MODE" = "interactive" ] || [ "$MODE" = "interactive-debug" ]; then
     if ! grep -qF "[hivebase] rotate: entering guest W2" "$LOG"; then
         echo "" >&2
         echo "错误: 日志中未找到 '[hivebase] rotate: entering guest W2'，Task W1（NORMAL 动态 guest 真实接入轮转）验证未通过" >&2
+        echo "完整日志: $LOG" >&2
+        exit 1
+    fi
+    # S4（D62）：NORMAL 面前台优先策略激活行（VERIFY 恒 RR，不得出现）。
+    if ! grep -qF "[hivebase] S4 pick_next: foreground-first (ws id " "$LOG"; then
+        echo "" >&2
+        echo "错误: 日志中未找到 '[hivebase] S4 pick_next: foreground-first'，Task S4（NORMAL 面前台优先策略激活）验证未通过" >&2
         echo "完整日志: $LOG" >&2
         exit 1
     fi
@@ -1347,7 +1660,8 @@ fi
     # 纯净判定集本身不依赖注入内容。诊断行/重印提示符均为用户可见面，
     # 不在零噪音断言集内（switch 拒绝的 HS 诊断行 = [hivebase] 行——
     # K_NOISE/SVC_NOISE 均不计数）。
-    if grep -qF "[hivebase] ws op: switch -> foreground ws id 1" "$LOG"; then
+    # 纯净面不再打 HS switch 成功行——用用户可见 [B]sos 作「发生过切 B」。
+    if grep -qF "[B]sos" "$LOG" || grep -qF "[hivebase] ws op: switch -> foreground ws id 1" "$LOG"; then
         # ① switch 2 拒绝（探针恒 spin 为 Running 但非交互 → DENIED；
         #    前台不变由后续 A 命令继续执行承载）。
         if ! grep -qF "[hivebase] ws op: switch id 2 DENIED: guest not interactive" "$LOG"; then
@@ -1451,6 +1765,42 @@ fi
 if ! grep -q "HS mode CONFIRMED" "$LOG"; then
     echo "" >&2
     echo "错误: 日志中未找到 'HS mode CONFIRMED'，HS 实测验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "[hivebase] PT-1 ram:" "$LOG" || ! grep -qF "(256 MiB) via " "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 '[hivebase] PT-1 ram: … (256 MiB)'，Task PT-1（发现硬件 RAM）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "[hivebase] PT-2 frames:" "$LOG" || ! grep -qF "128 total" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 '[hivebase] PT-2 frames: … 128 total'，Task PT-2（HPA 帧池）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "[hivebase] PT-3 pool:" "$LOG" || ! grep -qF "(count restored)" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 '[hivebase] PT-3 pool: … (count restored)'，Task PT-3（帧池取还）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "[hivebase] PT-3 pte:" "$LOG" || ! grep -qF "(scatter leaf ok)" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 '[hivebase] PT-3 pte: … (scatter leaf ok)'，Task PT-3（散帧叶）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "[hivebase] PT-4 slab:" "$LOG" || ! grep -qF "64 groups" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 '[hivebase] PT-4 slab: … 64 groups'，Task PT-4（页表帧 slab）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "[hivebase] PT-5: map_block a2 is GPA" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 '[hivebase] PT-5: map_block a2 is GPA'，Task PT-5（内核/MM GPA）验证未通过" >&2
     echo "完整日志: $LOG" >&2
     exit 1
 fi
@@ -1769,6 +2119,13 @@ fi
 if ! grep -qF "[hivebase] rotate:" "$LOG"; then
     echo "" >&2
     echo "错误: 日志中未找到 '[hivebase] rotate:'，Task F2（guest 轮转运行循环——A/B2 固定次序切换 + per-guest hgatp/hvip 恢复）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+# S4：VERIFY 恒 RR——前台优先激活行不得出现。
+if grep -qF "[hivebase] S4 pick_next: foreground-first" "$LOG"; then
+    echo "" >&2
+    echo "错误: VERIFY 日志出现 S4 前台优先行（必须恒 RR），Task S4（VERIFY 零回归）验证未通过" >&2
     echo "完整日志: $LOG" >&2
     exit 1
 fi

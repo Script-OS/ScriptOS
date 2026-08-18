@@ -11,7 +11,8 @@
 //!   （独立地址空间 → 全区同 VA 合法）。
 //!
 //! 2MiB 区块粒度（D33）：map/unmap 只操作用户中间表的 2MiB leaf；
-//! 区块的分配策略在 Memory Manager 服务（D2），内核只提供映射原语。
+//! 区块的分配策略在 Memory Manager 服务（D2），内核只提供 **GVA↔GPA**
+//! 映射原语（PT-5）。HPA 不进内核；恒等窗口下 GPA 数值 = 旧 HPA 常量。
 //!
 //! 注意：这是 VS 级页表 —— U 位语义正常（U=0 内核、U=1 用户），
 //! 与 G 阶段叶 PTE 必须 U=1 的 QEMU 行为（B1 平台事实①）无关。
@@ -128,8 +129,8 @@ pub const ASM_HPA: usize = 0x8660_0000;
 #[allow(dead_code)]
 pub const ASM_VBASE: usize = 0x4000_0000;
 /// MM 服务区块池范围（D34：固定 6 块 @ 0x85600000..0x86200000；分配策略
-/// 在服务层，内核只校验 map_block 的 HPA 几何与边界）。常量供
-/// service-mm/p1.S 互指（内核不直接引用池内容）。
+/// 在服务层，内核只校验 map_block 的 **GPA** 几何与边界）。常量供
+/// service-mm/p1.S 互指（内核不直接引用池内容）。PT-5：这些是 GPA。
 #[allow(dead_code)]
 pub const MM_POOL_START: usize = 0x8560_0000;
 /// 区块池结束（含）。
@@ -148,7 +149,7 @@ pub const MM_POOL_REUSE_CS: usize = 0x8640_0000;
 #[allow(dead_code)]
 pub const MM_POOL_REUSE_P3: usize = 0x86E0_0000;
 
-/// 镜像可映射的最低 HPA：内核镜像+栈占用首个 2MiB 区块（0x85000000 起），
+/// 镜像可映射的最低 GPA：内核镜像+栈占用首个 2MiB 区块（0x85000000 起），
 /// 该区块不得以 U=1 暴露给进程（否则用户可读写内核镜像）。
 pub const IMG_HPA_MIN: usize = KERNEL_VBASE + MEGAPAGE;
 
@@ -338,13 +339,13 @@ fn va_valid(va: usize) -> bool {
     va % MEGAPAGE == 0 && va >= USER_VBASE && va < USER_VEND
 }
 
-/// 镜像 HPA 校验：2MiB 对齐、在内核 guest 区域内、且不低于 IMG_HPA_MIN
-/// （首个 2MiB 区块属内核镜像，不得映射给进程）；**或落在共享包 cache 区**
-/// （D46 Task I：执行器映像源 = cache 区偏移，运行期装载路径）。
-fn hpa_valid(hpa: usize) -> bool {
-    hpa % MEGAPAGE == 0
-        && ((hpa >= IMG_HPA_MIN && hpa + MEGAPAGE <= KERNEL_VBASE + KERNEL_VSIZE)
-            || (hpa >= CACHE_VBASE && hpa + MEGAPAGE <= CACHE_VBASE + CACHE_VSIZE))
+/// 镜像/区块 GPA 校验：2MiB 对齐、在本 workspace 窗口内、且不低于
+/// IMG_HPA_MIN（首个 2MiB 属内核镜像，不得映射给进程）；**或落在共享包
+/// cache 区**（D46 Task I）。PT-5：参数是 GPA，不是 HPA。
+fn gpa_valid(gpa: usize) -> bool {
+    gpa % MEGAPAGE == 0
+        && ((gpa >= IMG_HPA_MIN && gpa + MEGAPAGE <= KERNEL_VBASE + KERNEL_VSIZE)
+            || (gpa >= CACHE_VBASE && gpa + MEGAPAGE <= CACHE_VBASE + CACHE_VSIZE))
 }
 
 /// perm 位校验：bit0=R、bit1=W、bit2=X，非 0 且 ≤7。
@@ -502,9 +503,10 @@ pub fn teardown_proc_root(i: usize) {
     }
 }
 
-/// SYSCALL_MAP_BLOCK（a0=pid、a1=VA、a2=HPA、a3=perm）：在进程 pid 的用户
+/// SYSCALL_MAP_BLOCK（a0=pid、a1=VA、a2=GPA、a3=perm）：在进程 pid 的用户
 /// 中间表写入 2MiB leaf（U=1 + 按 perm 置 R/W/X）。返回 Error（结构化）。
-pub fn map_block(pid: usize, va: usize, hpa: usize, perm: usize) -> Error {
+/// PT-5：a2 是 GPA（workspace 窗口），不是 HPA。
+pub fn map_block(pid: usize, va: usize, gpa: usize, perm: usize) -> Error {
     if pid >= proc::MAX_PROCS || proc::state(pid) == proc::ProcState::Exited {
         putstr("[sos-kernel] map_block: pid ");
         putdec(pid);
@@ -519,12 +521,12 @@ pub fn map_block(pid: usize, va: usize, hpa: usize, perm: usize) -> Error {
         putstr(" = InvalidArg (must be 2MiB-aligned user VA in 0x40000000..0x80000000)\n");
         return Error::InvalidArg;
     }
-    if !hpa_valid(hpa) {
+    if !gpa_valid(gpa) {
         putstr("[sos-kernel] map_block: pid ");
         putdec(pid);
-        putstr(", HPA ");
-        puthex(hpa);
-        putstr(" = InvalidArg (must be 2MiB-aligned, inside kernel guest region or package cache region)\n");
+        putstr(", GPA ");
+        puthex(gpa);
+        putstr(" = InvalidArg (must be 2MiB-aligned, inside workspace window or package cache region)\n");
         return Error::InvalidArg;
     }
     if !perm_valid(perm) {
@@ -540,7 +542,7 @@ pub fn map_block(pid: usize, va: usize, hpa: usize, perm: usize) -> Error {
         let mid = &mut (&mut *PROC_MIDS_USER.0.get())[pid];
         // perm bit0=R→PTE_R、bit1=W→PTE_W、bit2=X→PTE_X（位序一致）
         mid[(va >> 21) & (MID_ENTRIES - 1)] =
-            (hpa >> 2) | PTE_USER_COMMON | (perm << 1);
+            (gpa >> 2) | PTE_USER_COMMON | (perm << 1);
     }
     // 全量刷新：若 pid 是当前进程，新映射立即生效；其它进程不受影响。
     unsafe {
@@ -553,8 +555,8 @@ pub fn map_block(pid: usize, va: usize, hpa: usize, perm: usize) -> Error {
         putdec(pid);
         putstr(", VA ");
         puthex(va);
-        putstr(" -> HPA ");
-        puthex(hpa);
+        putstr(" -> GPA ");
+        puthex(gpa);
         putstr(" (2MiB, perm ");
         puthex(perm);
         putstr(")\n");

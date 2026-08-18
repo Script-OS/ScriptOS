@@ -26,9 +26,9 @@
 //!   **批准等待期间继续服务 checkout/commit**（D43「teardown 期间依赖
 //!   可读」+ G 场景在 pm 退出协议内自驱的需要，见 wait_exit_approval）。
 //!
-//! 堆：本进程是 sos-services 中唯一声明 `#[global_allocator]` 的 bin
-//! （bump 1MiB，容量论证见 lib.rs bump 模块）——检出物化 256KiB × 2 次 +
-//! 提交瞬态元数据 ≤ 768KiB。内容寻址对象存于 MM 区块不进堆。
+//! 堆：store / vfs 各自声明 `#[global_allocator]`（独立 .bss）。
+//! MEM-2/3：1MiB arena 上 `mem::Heap` 回收（N3 1.75MiB 扩容已撤销）。
+//! 内容寻址对象存于 MM 区块不进堆。
 
 #![no_std]
 #![no_main]

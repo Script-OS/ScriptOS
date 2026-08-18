@@ -5,7 +5,8 @@
 #
 # S0/S2-1 boot 契约（R6）：.bss 清零只由固件 boot hart 走 `_start`。
 # 副 hart 经 SBI HSM `hart_start` 落到 `_start_secondary`——不二次清 .bss
-# （K210「停靠 = .bss 屏障」）。栈 = `_stack_top + (hartid-1)*16KiB`。
+# （K210「停靠 = .bss 屏障」）。栈 = `_stack_top + (hartid+1)*16KiB`。
+# S2-2：`tp = hartid`（host 侧恒持；进 guest 前写入 HOST_FRAMES，陷阱恢复）。
 
     .section .text.entry
     .globl _start
@@ -23,6 +24,7 @@ _start:
     addi    t0, t0, 8
     j       1b
 2:
+    mv      tp, a0              # S2-2：host tp = hartid
     call    rust_main
     j       .
 
@@ -38,6 +40,7 @@ _start_secondary:
     slli    t1, t1, 14          # * 16 KiB
     add     sp, t0, t1
     .option pop
+    mv      tp, a0              # S2-2：host tp = hartid
     call    rust_main
     j       .
 

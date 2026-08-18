@@ -140,6 +140,44 @@ pub fn putstr_record(s: &str) {
     putstr(s);
 }
 
+/// D59 panic owner：首个 panic 的 hart 独占；其它 hart 返回 false。
+static PANIC_OWNER: core::sync::atomic::AtomicUsize =
+    core::sync::atomic::AtomicUsize::new(usize::MAX);
+
+pub fn panic_try_own(hart: usize) -> bool {
+    match PANIC_OWNER.compare_exchange(
+        usize::MAX,
+        hart,
+        core::sync::atomic::Ordering::AcqRel,
+        core::sync::atomic::Ordering::Acquire,
+    ) {
+        Ok(_) => true,
+        Err(owner) => owner == hart,
+    }
+}
+
+/// panic 路径无锁 raw UART（liveness 优先于排版）。
+pub fn putstr_emergency(s: &str) {
+    putstr_raw(s);
+}
+
+pub fn putdec_emergency(mut n: usize) {
+    if n == 0 {
+        putchar(b'0');
+        return;
+    }
+    let mut buf = [0u8; 20];
+    let mut i = buf.len();
+    while n > 0 {
+        i -= 1;
+        buf[i] = b'0' + (n % 10) as u8;
+        n /= 10;
+    }
+    for b in &buf[i..] {
+        putchar(*b);
+    }
+}
+
 pub fn puthex(v: usize) {
     let sie = record_lock();
     putchar(b'0');

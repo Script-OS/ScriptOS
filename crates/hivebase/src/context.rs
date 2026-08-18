@@ -88,6 +88,10 @@ pub struct GuestContext {
     /// （实测指纹 scause=0xc, sepc=0x85000134）。必须保存/恢复 sepc-at-trap
     /// 原值——与 QEMU swap 的 sepc/vsepc 成对语义一致。
     pub vsepc: usize,
+    /// 进入本 guest 的宿主 hart（S2-2）。`_enter_guest` 在 sret 前从 HS `tp`
+    /// 写入。陷阱入口的 `tp` 是 guest x4，不能用来索引 `HOST_FRAMES`——必须
+    /// 从本字段取 hart，再恢复 `HOST_FRAMES[host_hart]`（含 host `tp`）。
+    pub host_hart: usize,
     /// 运行状态（Ready / Running{hart} / Dead / Done）。
     pub state: GuestState,
     /// G 阶段（hgatp Sv39x4）root 页表物理地址（16KiB 对齐）。
@@ -119,6 +123,12 @@ pub struct GuestContext {
     pub starve_skip: u32,
     /// S1 idle-disarm 位。既有 guest 不置位（钩子见 `sched::idle_disarm`）。
     pub idle: bool,
+    /// PT-3：与 `region_start` 紧邻的 HPA 前缀长度（恒等段）。
+    /// `region_size` = GPA 窗口 = prefix + extra_n × 2MiB。
+    pub prefix_size: usize,
+    /// 散帧 HPA（GPA = region_start + prefix_size + i×2MiB）。
+    pub extra_hpa: [usize; 16],
+    pub extra_n: u8,
 }
 
 // hs_entry.S 硬编码偏移的编译期守护（偏移不一致直接编译失败）。
@@ -134,6 +144,8 @@ const _: () = {
     assert!(core::mem::offset_of!(GuestContext, trap_priv) == 304);
     // FIX-HS：vsepc 由 hs_entry.S 按 0x138 直接访问（见该字段注释）。
     assert!(core::mem::offset_of!(GuestContext, vsepc) == 312);
+    // S2-2：host_hart 由 hs_entry.S 按 0x140 直接访问。
+    assert!(core::mem::offset_of!(GuestContext, host_hart) == 320);
 };
 
 impl GuestContext {
@@ -148,6 +160,7 @@ impl GuestContext {
             vsscratch: 0,
             trap_priv: 1, // FIX-HS：新 guest 从 VS 进入（内核/probe 启动态）
             vsepc: 0,     // FIX-HS：guest 陷阱时 sepc（首入前无陷阱，0 = 上电复位值）
+            host_hart: 0, // S2-2：进入前由 _enter_guest 覆写为当时 HS tp
             state: GuestState::Ready,
             hgatp_root: 0,
             region_start: 0,
@@ -161,6 +174,9 @@ impl GuestContext {
             saved_hvip: 0,
             starve_skip: 0,
             idle: false,
+            prefix_size: 0,
+            extra_hpa: [0; 16],
+            extra_n: 0,
         }
     }
 
@@ -184,9 +200,13 @@ impl GuestContext {
 pub const HS_RESERVED_START: usize = 0x8020_0000;
 pub const HS_RESERVED_END: usize = 0x8100_0000;
 
-/// G 阶段页表池（HS 私有，不映射进任何 guest；布局见 alloc.rs）。
+/// G 阶段页表池（HS 私有；PT-4 前 8 组写死，现仅作布局锚点）。
+#[allow(dead_code)]
 pub const PAGE_TABLE_POOL_START: usize = 0x8100_0000;
+#[allow(dead_code)]
 pub const PAGE_TABLE_POOL_SIZE: usize = 0x0010_0000; // 1 MiB
+/// PT-4：页表 slab = 紧接旧池的 reserved 空隙帧（2MiB）。不抢 REGION first-fit。
+pub const PT_SLAB_START: usize = PAGE_TABLE_POOL_START + 0x0020_0000;
 
 /// guest A 区域（GPA=HPA 恒等；B1/B2 静态 fixture，在区域分配器范围之下）。
 pub const GUEST_A_START: usize = 0x8200_0000;
@@ -254,14 +274,15 @@ pub const B_CLONE_SIZE: usize = 0x0020_0000; // 2 MiB
 /// B2 hgatp 的 G 阶段偏移：GPA 0x85000000..0x87000000 → HPA 0x87000000..0x89000000。
 pub const GUEST_OFFSET: usize = 0x0200_0000;
 
-// 注：B1 静态页表地址（GUEST_A_ROOT=0x81000000 等）已被 alloc.rs 的池布局取代
-// （组 i 基址 = 池起点 + i*0x8000，组 0/1 几何位置与 B1 一致），其 16KiB 对齐
-// 与容量正确性由 alloc.rs 的 const 断言承担，此处不再重复常量。
+// 注：B1 静态页表地址（GUEST_A_ROOT=0x81000000 等）已被 PT-4 slab
+// （PT_SLAB_START + i*0x8000）取代。16KiB 对齐由 alloc.rs 断言承担。
 
 // 布局不变量编译期校验（几何自洽；页表池几何见 alloc.rs 断言）。
 const _: () = {
     assert!(HS_RESERVED_START < HS_RESERVED_END);
-    assert!(HS_RESERVED_END == PAGE_TABLE_POOL_START); // 页表池紧接 HS 保留区
+    assert!(HS_RESERVED_END == PAGE_TABLE_POOL_START); // 旧页表池紧接 HS 保留区
+    assert!(PT_SLAB_START == PAGE_TABLE_POOL_START + 0x0020_0000); // 下一 2MiB 帧
+    assert!(PT_SLAB_START + 0x0020_0000 <= GUEST_A_START); // 不踩 guest A
     assert!(GUEST_A_START + GUEST_A_SIZE == GUEST_B_START); // 区域紧邻
     // B 区结束 = 分配器起点（alloc.rs REGION_ALLOC_BASE）；
     // 分配器首块（B2 的 C/D 区）16MiB，其后才是内核 guest 区。
@@ -300,14 +321,75 @@ const _: () = {
     assert!(KERNEL_GUEST_START + GUEST_OFFSET == B_GUEST_START);
 };
 
-/// 当前 guest 上下文指针（`hs_entry.S` 按符号读写；Rust 侧冗余写入使其成为链接根符号）。
-/// R1 (b) per-hart：S2 每 hart 一份（与 HOST_FRAME / 轮转 static 同迁）。
-#[no_mangle]
-#[used]
-pub static mut CURRENT_GUEST: usize = 0;
+/// 支持的物理 hart 数（S2-1/`-smp 4` 验收上限）。
+pub const MAX_HARTS: usize = 4;
+/// `HOST_FRAMES` 步长（字节）。`hs_entry.S` 用 `slli hart, 8` 索引。
+#[allow(dead_code)]
+pub const HOST_FRAME_STRIDE: usize = 256;
 
 /// HS 运行环境保存帧（`hs_entry.S` 布局：sp, ra, gp, tp, s0..s11, sstatus，共 17 字）。
-/// R1 (b) per-hart：S2 每 hart 一份。
+#[derive(Clone, Copy)]
+#[repr(C, align(256))]
+pub struct HostFrame {
+    pub words: [usize; 17],
+}
+
+impl HostFrame {
+    pub const fn empty() -> Self {
+        Self { words: [0; 17] }
+    }
+}
+
+const _: () = {
+    assert!(core::mem::size_of::<HostFrame>() == HOST_FRAME_STRIDE);
+    assert!(core::mem::align_of::<HostFrame>() == HOST_FRAME_STRIDE);
+};
+
+/// 当前 guest 上下文指针（`hs_entry.S` 按符号读写；Rust 侧冗余写入使其成为链接根符号）。
+/// R1 (b) per-hart（S2-2）。
 #[no_mangle]
 #[used]
-pub static mut HOST_FRAME: [usize; 17] = [0; 17];
+pub static mut CURRENT_GUESTS: [usize; MAX_HARTS] = [0; MAX_HARTS];
+
+/// HS 运行环境保存帧。R1 (b) per-hart（S2-2）；步长 256。
+#[no_mangle]
+#[used]
+pub static mut HOST_FRAMES: [HostFrame; MAX_HARTS] = [HostFrame::empty(); MAX_HARTS];
+
+/// per-hart idle ctx（S2-2 锚定；S2-3 才接入 `pick_next`）。
+pub static mut IDLE_CTXS: [GuestContext; MAX_HARTS] = [GuestContext::new(); MAX_HARTS];
+
+/// boot 把 `tp` 设为 hartid（`entry.S` `_start` / `_start_secondary`）。
+/// trap 路径在恢复 host frame 之后 `tp` 才再次等于 hartid。
+#[inline]
+pub fn this_hart() -> usize {
+    let tp: usize;
+    unsafe {
+        core::arch::asm!(
+            "mv {t}, tp",
+            t = out(reg) tp,
+            options(nomem, nostack, preserves_flags)
+        );
+    }
+    tp
+}
+
+/// 本 hart 当前 guest ctx 指针（0 = 无）。调用方须在 host 上下文（`tp`=hartid）。
+#[inline]
+pub fn current_guest_ptr() -> usize {
+    let h = this_hart();
+    if h >= MAX_HARTS {
+        return 0;
+    }
+    unsafe { CURRENT_GUESTS[h] }
+}
+
+/// init hart 在拉副 hart 之前填 idle ctx 的 `host_hart`（R11）。
+pub fn init_idle_ctxs() {
+    unsafe {
+        for h in 0..MAX_HARTS {
+            IDLE_CTXS[h] = GuestContext::new();
+            IDLE_CTXS[h].host_hart = h;
+        }
+    }
+}

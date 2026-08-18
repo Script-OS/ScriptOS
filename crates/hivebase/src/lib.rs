@@ -17,7 +17,8 @@
 //! R|X 只读、配额豁免，两 guest G 阶段恒等映射，QEMU loader 装配期载入）。
 //!
 //! 调度：S1 `sched` 模块 = `pick_next` 决策点（默认 RR 与原 `next_runnable`
-//! 环形扫描逐字等价）+ D61 状态机四分 + 饥饿 watchdog。VERIFY 恒 RR。
+//! 环形扫描逐字等价）+ D61 状态机四分 + 饥饿 watchdog。VERIFY 恒 RR；
+//! NORMAL 面 S4 前台优先（D62）。
 //!
 //! 不实现：分配器碎片整理（Deferred）、VS 级分页（内核自建，D29）、正式
 //! syscall ABI（Task C —— yield-done 用私有 ecall 0x5941 表示，见 `trap.rs`）。
@@ -25,12 +26,15 @@
 #![no_std]
 
 mod alloc;
+mod frames;
+mod ram;
 mod console;
 mod context;
 mod csr;
 mod lifecycle;
 mod mmu;
 mod mp;
+mod rpc;
 mod sched;
 mod system;
 mod trap;
@@ -39,8 +43,7 @@ mod workspace;
 use console::{halt, putdec, puthex, putstr};
 use context::{
     B_GUEST_SIZE, B_GUEST_START, GUEST_A_SIZE, GUEST_A_START, GUEST_B_SIZE, GUEST_B_START,
-    HS_RESERVED_END, HS_RESERVED_START, KERNEL_GUEST_SIZE, KERNEL_GUEST_START,
-    PAGE_TABLE_POOL_SIZE, SHARED_CACHE_START,
+    HS_RESERVED_END, HS_RESERVED_START, KERNEL_GUEST_SIZE, KERNEL_GUEST_START, SHARED_CACHE_START,
 };
 use mmu::hgatp_value;
 
@@ -78,7 +81,25 @@ pub fn claim_init_hart(hartid: usize) -> bool {
     mp::claim_init_hart(hartid)
 }
 
-/// S2-1：副 hart 确认 HS 后停靠（不进 `run_rotation`）。
+/// S2-6：panic owner 选举 + emergency 输出。
+pub fn panic_try_own(hartid: usize) -> bool {
+    console::panic_try_own(hartid)
+}
+
+pub fn putstr_emergency(s: &str) {
+    console::putstr_emergency(s);
+}
+
+pub fn putdec_emergency(n: usize) {
+    console::putdec_emergency(n);
+}
+
+pub fn this_hart() -> usize {
+    context::this_hart()
+}
+
+/// S2-1/S2-2：副 hart 确认 HS、证明本 hart HOST_FRAMES 槽后停靠。
+/// S2-3 才进 `run_rotation`。
 pub fn start_secondary(hartid: usize) -> ! {
     mp::start_secondary(hartid);
 }
@@ -86,6 +107,11 @@ pub fn start_secondary(hartid: usize) -> ! {
 /// boot（Task A）在确认进入 HS 后调用本函数交接；本函数执行 B2 验证场景后
 /// 经 SBI shutdown 干净退出，不返回。
 pub fn start() -> ! {
+    start_with_dtb(0)
+}
+
+/// `dtb` = rustsbi 交给 payload 的 a1（FDT）。PT-1 在改任何映射之前发现 RAM。
+pub fn start_with_dtb(dtb: usize) -> ! {
     putstr("\n[hivebase] HiveBase-H init (Task B2): configuring HS trap delegation\n");
     trap::configure_traps();
     // W1（QEMU 11 串口流控 workaround ②）：使能 16550a RX FIFO——非 FIFO
@@ -93,10 +119,22 @@ pub fn start() -> ! {
     // 按 1 字节流控停滞（动态 guest 轮转改变 guest 轮询时序后输入路径
     // 确定性卡死，W1 实测；机制见 console.rs uart_enable_fifo 注释）。
     console::uart_enable_fifo();
+    ram::discover(dtb);
     alloc::init();
+    // PT-2：库存 2MiB 帧。不改 REGION_*、不改 hgatp。
+    frames::init();
+    // PT-4：页表组改走 reserved 空隙帧 slab。不抢 0x84000000。
+    alloc::pt_slab_init();
+    pt3_smoke();
+    putstr("[hivebase] PT-5: map_block a2 is GPA (workspace window)\n");
+    // S2-2：idle ctx 在拉副 hart 之前填 host_hart（R11）。
+    context::init_idle_ctxs();
     // S2-1：共享设备已由 hart 0 初始化（R11）后再拉副 hart。
     // `-smp 1` 下 hart_start 失败并继续——VERIFY 零变化。
     mp::bringup_secondary();
+    mp::prove_host_frame();
+    rpc::serve_boot_ping();
+    mp::prove_halt_quorum();
     // W2：启动模式读点（B 侧 guest 装配判定源——VERIFY = F2 探针、
     // NORMAL 面（'N'/'D'）= B workspace 真实内核；见 mode_normal 注释）。
     unsafe { read_boot_mode() };
@@ -104,14 +142,12 @@ pub fn start() -> ! {
     puthex(HS_RESERVED_START);
     putstr("..");
     puthex(HS_RESERVED_END);
-    putstr(", page-table pool +");
-    putdec(PAGE_TABLE_POOL_SIZE >> 10);
-    putstr(" KiB (HS-private)\n");
+    putstr(", PT-4 slab 64 x 32KiB (HS-private)\n");
     putstr("[hivebase] region allocator: ");
     puthex(alloc::REGION_ALLOC_BASE);
     putstr("..");
     puthex(alloc::REGION_ALLOC_END);
-    putstr(" (2MiB first-fit), page-table pool: ");
+    putstr(" (2MiB first-fit), page-table slab: ");
     putdec(alloc::PT_POOL_GROUPS);
     putstr(" groups\n");
 
@@ -120,6 +156,51 @@ pub fn start() -> ! {
     }
     // scenario 内已 SBI shutdown；到达此处仅当 shutdown 意外返回。
     halt();
+}
+
+/// PT-3 冒烟：帧池取还复原 + scatter 叶回读。不占用 scenario 资源。
+fn pt3_smoke() {
+    let (_, _, free0) = frames::stats();
+    let h = match frames::alloc_frame() {
+        Some(x) => x,
+        None => {
+            putstr("[hivebase] PT-3 pool: DENIED (no free frame)\n");
+            return;
+        }
+    };
+    let restored = frames::free_frame(h) && frames::stats().2 == free0;
+    putstr("[hivebase] PT-3 pool: alloc/free 2 MiB @ ");
+    puthex(h);
+    putstr(if restored {
+        " (count restored)\n"
+    } else {
+        " (count NOT restored)\n"
+    });
+    let (root, mid) = match alloc::pt_alloc() {
+        Ok(p) => p,
+        Err(_) => {
+            putstr("[hivebase] PT-3 pte: DENIED (pt pool)\n");
+            return;
+        }
+    };
+    let gpa = 0x8E20_0000usize;
+    let hpa = 0x8E60_0000usize;
+    let got = unsafe {
+        crate::mmu::map_frame(root, mid, gpa, hpa);
+        let v = crate::mmu::leaf_hpa(mid, gpa);
+        crate::mmu::unmap_frame(mid, gpa);
+        v
+    };
+    let _ = alloc::pt_free(root);
+    putstr("[hivebase] PT-3 pte: GPA ");
+    puthex(gpa);
+    putstr(" -> HPA ");
+    puthex(hpa);
+    if got == Some(hpa) {
+        putstr(" (scatter leaf ok)\n");
+    } else {
+        putstr(" (scatter leaf FAIL)\n");
+    }
 }
 
 /// B2 验证场景（顺序确定；每一步的成功/失败都有可 grep 的日志行）。
@@ -292,7 +373,7 @@ unsafe fn scenario() {
 /// 顺序运行一个 guest 直到 trap 终止（Dead/Done）。B2 不变式：终止的 guest
 /// 不再进入（除非 restart）。
 unsafe fn run_by_handle(handle: usize) {
-    sched::mark_running(handle, sched::THIS_HART);
+    sched::mark_running(handle, sched::this_hart_id());
     let ctx = lifecycle::ctx_mut(handle).expect("guest handle must be in use");
     putstr("[hivebase] entering guest ");
     putstr(ctx.name_str());
@@ -376,9 +457,10 @@ unsafe fn run_rotation() {
     let mut prev: Option<usize> = None;
     let mut shutdown_requested = false;
     // 初态 Ready；进入轮转标 Running{0}（D61 单所有权）。
-    sched::mark_running(current, sched::THIS_HART);
+    sched::mark_running(current, sched::this_hart_id());
 
     loop {
+        crate::rpc::poll();
         // ---- W2 VERIFY：SRST 收口相位的 B 侧收口判定 ----
         // B_READY（B 的 shell 首次 op 6）之后 N 个轮转点收口——B 的提示符/
         // banner 是同步 putchar（trap 内完成），1-2 个轮转点即足，取 5 余量；
@@ -407,7 +489,9 @@ unsafe fn run_rotation() {
             // 0x89000020 = A 的模式字节（HS satp=0 Bare 物理直读，见
             // read_boot_mode）——正确；不得经 guest G 阶段翻译（HLV 走 guest
             // hgatp，B guest 会读到其 B-clone 映射的 'N'，非本意）。
-            if !mode_normal() || !ROTATE_ENTRY_PRINTED[current] {
+            // 'N'：零 rotate 行（自检/轮转不得污染实际使用）。
+            // 'D'：每 guest 首入一次（判定锚点）。VERIFY：每片都打。
+            if !mode_normal() || (hs_note() && !ROTATE_ENTRY_PRINTED[current]) {
                 putstr("[hivebase] rotate: entering guest ");
                 putstr(c.name_str());
                 putstr(": hgatp = ");
@@ -528,10 +612,13 @@ unsafe fn run_rotation() {
                         Ok(h) => {
                             workspace::register(2, h);
                             workspace::mark_interactive(2);
+                            // 收口相位 A 已 Done：把前台交给 B，否则 AD-3
+                            // apps-shell 后台不印提示符，VERIFY `[B]sos:` 判定失配。
+                            workspace::set_foreground(2);
                             putstr("[hivebase] W2: B workspace ws id 2 created (guest 'WB', handle ");
                             putdec(h);
                             putstr(") — entry GPA 0x85000000 -> HPA 0x87000000, B-clone (mode byte 'D') + shared cache + B-ramdisk\n");
-                            sched::mark_running(h, sched::THIS_HART);
+                            sched::mark_running(h, sched::this_hart_id());
                             current = h;
                             continue;
                         }
@@ -562,6 +649,7 @@ unsafe fn run_rotation() {
     } else {
         putstr("[hivebase] kernel guest terminated unexpectedly — shutting down\n");
     }
+    mp::halt_secondaries_for_srst();
     let ret = sbi_rt::system_reset(sbi_rt::Shutdown, sbi_rt::NoReason);
     putstr("[hivebase] ERROR: SBI shutdown returned unexpectedly (error = ");
     putdec(ret.error as usize);
@@ -660,17 +748,34 @@ fn state_str(state: context::GuestState) -> &'static str {
 // ---------------------------------------------------------------------------
 
 static BOOT_MODE_NORMAL: BootModeNormal = BootModeNormal(core::cell::UnsafeCell::new(false));
+static BOOT_MODE_CLEAN: BootModeClean = BootModeClean(core::cell::UnsafeCell::new(false));
 
 struct BootModeNormal(core::cell::UnsafeCell<bool>);
 /// SAFETY：非 pub、单 hart 顺序执行（启动期读一次，此后只读）。
 /// R1 (a) boot 后不可变。
 unsafe impl Sync for BootModeNormal {}
 
+struct BootModeClean(core::cell::UnsafeCell<bool>);
+/// SAFETY：同 BootModeNormal。
+unsafe impl Sync for BootModeClean {}
+
 /// NORMAL 面启动模式？（false = VERIFY；'N'/'D' 均 true——B 装配与轮转
 /// 首入门控对两种 NORMAL 面同款）。scenario() 首行读一次。
 pub fn mode_normal() -> bool {
     // SAFETY：单 hart 顺序执行；启动期写一次，此后只读。
     unsafe { *BOOT_MODE_NORMAL.0.get() }
+}
+
+/// 纯净 NORMAL？（`'N'` 才 true）。HS 成功诊断行 / 自检拉 B / S4 激活行
+/// / rotate 首入在此面静默——实际使用与 interactive-debug 分离。
+pub fn mode_clean() -> bool {
+    // SAFETY：同 mode_normal。
+    unsafe { *BOOT_MODE_CLEAN.0.get() }
+}
+
+/// HS 成功诊断行？（`'N'` 静默；`'D'`/`'V'` 打印。DENIED/PANIC 不走此门）。
+pub fn hs_note() -> bool {
+    !mode_clean()
 }
 
 /// 读共享 cache 模式字节（HPA 0x89000020；HS 物理直读，与 Task K 三读点
@@ -680,5 +785,6 @@ unsafe fn read_boot_mode() {
     // SAFETY：单 hart 启动期唯一写者。
     unsafe {
         *BOOT_MODE_NORMAL.0.get() = byte == b'N' || byte == b'D';
+        *BOOT_MODE_CLEAN.0.get() = byte == b'N';
     }
 }

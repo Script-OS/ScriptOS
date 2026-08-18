@@ -41,7 +41,7 @@ uutils/coreutils 的工程结构（2026-08 web 核实）：`src/uu/<util>/` 每�
 - **A 类——经典 coreutils 子集**：文件/文本操作（现状：echo/ls/cat/mkdir/rm/write；候选见 ROADMAP backlog）。
 - **B 类——ScriptOS 系统命令**：系统能力面（现状：ps/caps/run/snapshot/rollback/blktest/ws；候选见 ROADMAP backlog）。
 - **shell（B 类，第 14 命令；D54）**：OS 启动后的默认交互 shell（替换 NORMAL boot 服务 shell）。**在 coreutils 框架中作为一个 app 独立演进**——v1 = Task Shell-app（架构权威 `docs/SHELL-APP.md`，只管 v1 实现与判定迁移）；v1 之后的一切特性增量（env/历史/管道/demo 迁移/行编辑/嵌套 shell/VERIFY 单 shell 化）由 `ROADMAP.md` §2.1 驱动立项（Task M 系列批次，与其它命令同治理）。
-- **注册表唯一权威** = `sos_services::bin_protocol::BIN_APPS`（tag ↔ 名 ↔ 槽 VA，15 项；镜像长度在槽头；tag 编码 = 命令名前 4 字节、不足右侧空格补齐，与 TAG_* / `tag_from_name` 同规则）。本文件与 ROADMAP 的索引表只引用、不重复维护；新增命令必须同步登记（§7）。
+- **注册表唯一权威** = `sos_services::bin_protocol::BIN_APPS`（tag ↔ 名 ↔ 槽 VA，24 项；镜像长度在槽头；tag 编码 = 命令名前 4 字节、不足右侧空格补齐，与 TAG_* / `tag_from_name` 同规则）。本文件与 ROADMAP 的索引表只引用、不重复维护；新增命令必须同步登记（§7）。
 - **shell help 分组**（service_shell `help_grouped`）= 运行时展示分组（文件/系统/内建/ScriptOS 特性），随命令增加同步更新，但展示归展示、注册表归注册表，二者不互相替代。
 
 ## 4. 仓库组织规范
@@ -75,7 +75,7 @@ src/bin/<name>.rs  →  apps::cmd / apps::client  →  sos_services（协议常�
 
 ## 5. 命令编写规范（强制元素清单，以现状为事实）
 
-每个 `src/bin/<name>.rs` 必须满足（15 个命令全部符合；新命令逐条对照）：
+每个 `src/bin/<name>.rs` 必须满足（24 个命令全部符合；新命令逐条对照）：
 
 1. 双目标形态：riscv64 = `#![no_std]` + `#![no_main]` + `global_asm!(include_str!("../../entry.S"))`；host = `fn main() {}` 桩（cargo test 的 bin harness）。
 2. `rust_main() -> !` 以 `client::wait_go()` 起始（/bin exec 路径携带 W 块 HPA；M1 launch 路径补发 GO、HPA=0）。
@@ -86,27 +86,27 @@ src/bin/<name>.rs  →  apps::cmd / apps::client  →  sos_services（协议常�
 7. 输出纪律：证据行由**真实行为**逐字节产生（禁止硬编码）；错误行 = `name <ctx> -> ERR (structured, not silent)`；未知选项/ENOENT/CapDenied 等全部结构化可见。
 8. 数据面纪律：vfs/blk 数据经 W 块共享区块（PATH_OFF/DATA_OFF 等），禁止 IPC 消息流冒充内容。
 9. 纯逻辑（解析/计数/子命令映射）下沉到 `apps::cmd` 并以 host 单测覆盖（VaMem 注入先例：macOS 无法承载 sub-4GiB 映射，解析层必须可注入）。
-10. 尺寸纪律：镜像 ≤ IMAGE_CAP（15864）；命令功能膨胀逼近上限时先查 ROADMAP 演进项（槽宽提升），不得静默突破。
+10. 尺寸纪律：镜像 ≤ IMAGE_CAP（E4 ①b = 48632）；膨胀逼近上限时再走 ROADMAP E4 ②/③，不得静默突破。
 
 ## 6. 预算与限制（权威数值表；改动必须回本表）
 
 | 项 | 数值 | 事实来源 |
 |---|---|---|
-| 镜像字节上限 | ≤ IMAGE_CAP = 15864（FS_CONTENT_MAX − BIN_HEADER_LEN 8） | `bin_protocol` E1 |
-| /bin 槽大小 / 对齐 | 16KiB / 4KiB（镜像 < 16384 才不越槽） | `bin_protocol::BIN_SLOT` |
+| 镜像字节上限 | ≤ IMAGE_CAP = 48632（FS_CONTENT_MAX − BIN_HEADER_LEN 8） | `bin_protocol` E1 + E4 ①b |
+| /bin 槽大小 / 对齐 | 48KiB / 4KiB（E4 ①b：ENV-1/PIPE-1 后 shell） | `bin_protocol::BIN_SLOT` |
 | /bin 打包区 | cache VA 0x89810000 起、终点 ≤ 0x89A00000（hello 槽 2MiB 边界；预算 ≈124 槽） | `bin_protocol::BIN_CACHE_BASE/BIN_REGION_BUDGET` + run.sh |
 | argv 块 | ARGV_OFF 0x1F000、区 ≤ 1KiB、argc ≤ 16 | `apps::cmd` + pm 写入侧校验 |
 | 链接布局 | VA 0x40000000；text/rodata/data/bss+16KiB 栈 < 0x40014000（linker.ld ASSERT，AD-3 PATH_OFF） | `apps/linker.ld` |
 | 系统资源账 | MM 池 8 / IPC 池 88 / 进程槽 14 / 区块账峰值 8/8 | sos-kernel/sos-services 常量（apps 不得突破） |
 | 构建形态 | riscv = 显式 `--target riscv64gc-unknown-none-elf` 平铺二进制；host = cargo test | `apps/.cargo/config.toml` |
 
-**E1 后（2026-08-17，D55）**：尺寸不再镜像。槽头 `len` 由 run.sh 打包写入；pm `bin_fill` 读头校验 tag + len ≤ IMAGE_CAP。15 槽 × 16KiB。
+**E1 后（2026-08-17，D55）**：尺寸不再镜像。槽头 `len` 由 run.sh 打包写入；pm `bin_fill` 读头校验 tag + len ≤ IMAGE_CAP。**E4 ①（2026-08-18）**：槽 32KiB + STORE_IO 32KiB。**E4 ①b（2026-08-18）**：槽/STORE_IO 48KiB（IMAGE_CAP=48632）；24 槽 × 48KiB = 0x120000；BIN_CACHE_BASE + 0x120000 = 0x89930000 < 0x89A00000。
 
 **互指纪律**：run.sh `name:path` 列表顺序与 `BIN_APPS` 互指；tag 由名字派生（`tag_from_name`）。前置校验（镜像存在 + ≤ IMAGE_CAP + 槽预算）+ pm 槽头 tag/len PANIC。错序 → 运行时 PANIC。
 
 ## 7. 新增命令清单（现状 9–10 触点；收敛计划见 ROADMAP）
 
-当前已登记 **15 命令**（`BIN_APPS`；shell = 第 14，wc = 第 15）。新增命令触点（E1/E3 后）：
+当前已登记 **28 命令**（`BIN_APPS`；shell = 第 14，wc = 第 15，M6 P0 = 第 16–24，M8-1 head/tail = 第 25–26，M8-3 grep/test = 第 27–28）。新增命令触点（E1/E3 后）：
 
 1. `new-command.sh <name>`（生成 `src/bin/<name>.rs` + `Cargo.toml [[bin]]`）
 2. `bin_protocol`：`TAG_<NAME>` + `BIN_APPS` 行（无 `*_BIN_LEN`）

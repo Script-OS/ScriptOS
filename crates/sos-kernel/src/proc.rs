@@ -466,29 +466,29 @@ pub fn switch_to(i: usize) {
 
 /// 创建进程（内核原语，SYSCALL_PROCESS_CREATE 的实现面；分配策略在
 /// MM 服务，D2）：找空闲槽 → 校验参数 → 构造独立 Sv39 根 → 映射目标 VA
-/// 到镜像 HPA（2MiB 区块）→ 队列初始 4 槽 → 置 Running。
+/// 到镜像 GPA（2MiB 区块）→ 队列初始 4 槽 → 置 Running。
 /// 成功返回新 pid；失败返回结构化 Error（槽耗尽 NoFreeSlot /
 /// 参数非法 InvalidArg）。调用方（trap 分发）把结果写回 a0/a1。
 ///
-/// D46（Task I）：镜像 HPA 可落在**共享包 cache 区**（0x89000000..0x8A000000）
+/// D46（Task I）：镜像 GPA 可落在**共享包 cache 区**（0x89000000..0x8A000000）
 /// ——执行器映像由 QEMU loader 装配期装入 cache 区，本路径在运行期从 cache
 /// 区创建进程 =「运行期从存储装载程序」首次打通。cache 区来源的映像以
 /// **R|X** 映射（非 RWX）：G 阶段对 cache 区无 W（hivebase 只读共享），
 /// R|X 使执行器对映像区的任何误写转 VU store page fault → F1b 单进程死亡
 /// 转换（诊断可见），而非 G 阶段 guest-page fault 杀死整个内核 guest。
-pub fn create_process(hpa: usize, size: usize, va: usize) -> Result<usize, shared::Error> {
+pub fn create_process(gpa: usize, size: usize, va: usize) -> Result<usize, shared::Error> {
     use shared::Error;
     // 校验（镜像区块分配/所有权表属 MM 服务，D2；此处只校验几何与边界）
-    let in_kernel_region = hpa % crate::mmu::MEGAPAGE == 0
-        && hpa >= crate::mmu::IMG_HPA_MIN
-        && hpa + crate::mmu::MEGAPAGE <= crate::mmu::KERNEL_VBASE + crate::mmu::KERNEL_VSIZE;
-    let in_cache_region = hpa % crate::mmu::MEGAPAGE == 0
-        && hpa >= crate::mmu::CACHE_VBASE
-        && hpa + crate::mmu::MEGAPAGE <= crate::mmu::CACHE_VBASE + crate::mmu::CACHE_VSIZE;
+    let in_kernel_region = gpa % crate::mmu::MEGAPAGE == 0
+        && gpa >= crate::mmu::IMG_HPA_MIN
+        && gpa + crate::mmu::MEGAPAGE <= crate::mmu::KERNEL_VBASE + crate::mmu::KERNEL_VSIZE;
+    let in_cache_region = gpa % crate::mmu::MEGAPAGE == 0
+        && gpa >= crate::mmu::CACHE_VBASE
+        && gpa + crate::mmu::MEGAPAGE <= crate::mmu::CACHE_VBASE + crate::mmu::CACHE_VSIZE;
     if !in_kernel_region && !in_cache_region {
-        putstr("[sos-kernel] process_create: image HPA ");
-        puthex(hpa);
-        putstr(" = InvalidArg (2MiB-aligned, inside kernel guest region or package cache region)\n");
+        putstr("[sos-kernel] process_create: image GPA ");
+        puthex(gpa);
+        putstr(" = InvalidArg (2MiB-aligned, inside workspace window or package cache region)\n");
         return Err(Error::InvalidArg);
     }
     if size == 0 || size > crate::mmu::MEGAPAGE {
@@ -535,11 +535,11 @@ pub fn create_process(hpa: usize, size: usize, va: usize) -> Result<usize, share
         }
         p.queue.cap = IPC_QUEUE_INIT_CAP;
     }
-    // 用户区首区块：目标 VA -> 镜像 HPA（U=1）。cache 区来源 = R|X
-    // （D46 安全理由见函数头注释）；内核 guest 区域来源 = RWX（既有语义）。
+    // 用户区首区块：目标 VA -> 镜像 GPA（U=1）。cache 区来源 = R|X
+    // （D46 安全理由见函数头注释）；workspace 窗口来源 = RWX（既有语义）。
     // 参数已校验 + 槽已置 Running，此调用不会失败；失败路径仅防御性保留。
     let perm = if in_cache_region { 0x5 } else { 0x7 };
-    let err = crate::mmu::map_block(slot, va, hpa, perm);
+    let err = crate::mmu::map_block(slot, va, gpa, perm);
     if err != Error::Success {
         putstr("[sos-kernel] PANIC: map_block failed during process_create, halting\n");
         crate::console::halt();
@@ -554,7 +554,7 @@ pub fn create_process(hpa: usize, size: usize, va: usize) -> Result<usize, share
             putstr(" (");
             putstr(name(slot));
             putstr(") <- package cache region 0x89000000, image ");
-            puthex(hpa);
+            puthex(gpa);
             putstr(" (size ");
             putdec(size);
             putstr(") -> VA ");
@@ -570,7 +570,7 @@ pub fn create_process(hpa: usize, size: usize, va: usize) -> Result<usize, share
             putstr(" (");
             putstr(name(slot));
             putstr("), image ");
-            puthex(hpa);
+            puthex(gpa);
             putstr(" (size ");
             putdec(size);
             putstr(") -> VA ");
