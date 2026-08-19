@@ -26,6 +26,9 @@
 //!   新句柄对象 + 新树块，如实计入提交形态）。
 //! - **快照/回滚 = 分支操作（与既有 snapshot/rollback 同源）**：
 //!   snapshot = 分支 create + switch；rollback = 分支 switch + 根树恢复。
+//! - **虚拟 ino（FS-LORE Dual）**：POSIX 门面用 [`virtual_ino`]。不落树。
+//!   后路 trigger（大树 / 硬链 / dataset）再引入 per-dir Merkle 或持久 ino，
+//!   **本模块不实现**。
 //!
 //! 后端接入面 = [`FsStore`]（内容提交/检出/分支操作的最小语义集）：
 //! host 测试以 `FsStore for Repo<MemBackend>` 走真实 E2a 语义；系统内
@@ -72,6 +75,43 @@ impl EntryKind {
             2 => Some(EntryKind::Dir),
             _ => None,
         }
+    }
+}
+
+/// POSIX 门面虚拟 inode 号（不落树、不 checkout）。
+///
+/// - `"/"` → `1`
+/// - 目录：`blake3(b"LFDI" || path)` 前 8 字节 LE，最高位置 1。
+///   `path` 必须是绝对路径、UTF-8、无尾 `/`（根不走此式）。
+/// - 文件：内容 commit 地址前 8 字节 LE。覆盖写换对象 → ino 变
+///   （刻意 POSIX 偏差；硬链后路按对象身份才稳）。
+pub fn virtual_ino(path: &str, kind: EntryKind, object: &Hash) -> u64 {
+    if path == "/" {
+        return 1;
+    }
+    match kind {
+        EntryKind::Dir => {
+            let mut hasher = blake3::Hasher::new();
+            hasher.update(b"LFDI");
+            hasher.update(path.as_bytes());
+            let d = *hasher.finalize().as_bytes();
+            let mut ino = u64::from_le_bytes([d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7]]);
+            ino |= 1u64 << 63;
+            if ino == 1 {
+                ino = 1u64 << 63;
+            }
+            ino
+        }
+        EntryKind::File => u64::from_le_bytes([
+            object.as_bytes()[0],
+            object.as_bytes()[1],
+            object.as_bytes()[2],
+            object.as_bytes()[3],
+            object.as_bytes()[4],
+            object.as_bytes()[5],
+            object.as_bytes()[6],
+            object.as_bytes()[7],
+        ]),
     }
 }
 

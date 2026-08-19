@@ -346,3 +346,33 @@ fn fs_mtime_roundtrip_and_v0_compat() {
 fn repo_stats(fs: &FsBackend<Repo<MemBackend>>) -> lore_store::BackendStats {
     fs.store().stats()
 }
+
+#[test]
+fn fs_virtual_ino_path_and_object_rules() {
+    use lore_store::virtual_ino;
+    use lore_store::Hash;
+
+    assert_eq!(virtual_ino("/", EntryKind::Dir, &Hash::ZERO), 1);
+    let bin = virtual_ino("/bin", EntryKind::Dir, &Hash::ZERO);
+    assert_ne!(bin, 1);
+    assert_eq!(bin, virtual_ino("/bin", EntryKind::Dir, &Hash::ZERO));
+    assert_eq!(bin, virtual_ino("/bin", EntryKind::Dir, &Hash::from([9u8; 32])));
+    assert!(bin & (1u64 << 63) != 0);
+
+    let mut fs = new_fs();
+    fs.bootstrap().unwrap();
+    fs.write("/f", b"aaa", 0).unwrap();
+    let (_, obj0) = fs.stat("/f").unwrap();
+    let i0 = virtual_ino("/f", EntryKind::File, &obj0);
+    fs.write("/f", b"bbb", 0).unwrap();
+    let (_, obj1) = fs.stat("/f").unwrap();
+    let i1 = virtual_ino("/f", EntryKind::File, &obj1);
+    assert_ne!(i0, i1, "overwrite changes file ino");
+
+    fs.mkdir("/d", 0).unwrap();
+    fs.snapshot("snap").unwrap();
+    fs.mkdir("/d2", 0).unwrap();
+    fs.rollback("snap").unwrap();
+    let d = virtual_ino("/d", EntryKind::Dir, &Hash::ZERO);
+    assert_eq!(d, virtual_ino("/d", EntryKind::Dir, &Hash::ZERO));
+}

@@ -58,7 +58,7 @@ use sos_services::syscall;
 #[cfg(target_arch = "riscv64")]
 use sos_services::vfs_protocol::{
     CMD_LS, CMD_READ, CMD_STAT, CMD_WRITE, DATA_OFF, ERR_CAP_DENIED, ERR_EXISTS, ERR_NOTDIR,
-    PATH_OFF, VFS_PID, WRITE_APPEND,
+    ERR_ROFS, PATH_OFF, VFS_PID, WRITE_APPEND,
 };
 
 /// 自身镜像块基址（AD-3：数据面与代码同块）。
@@ -1059,6 +1059,7 @@ fn vfs_err_name(code: u32) -> &'static str {
     match code {
         ERR_NOTDIR => "ENOTDIR",
         ERR_EXISTS => "EEXIST",
+        ERR_ROFS => "EROFS",
         _ => client::vfs_err_name(code),
     }
 }

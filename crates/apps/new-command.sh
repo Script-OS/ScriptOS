@@ -67,7 +67,7 @@ else
 fi
 echo "remaining (COREUTILS.md §7):"
 echo "  3. sos-services bin_protocol: TAG + BIN_APPS row"
-echo "  4. run.sh: name:path pack list"
+echo "  4. run.sh: BIN_SPECS (fat-root/bin/<name>)"
 echo "  5. tests/cmd_tests.rs: table + logic tests"
 echo "  6. service_pm populated line"
 echo "  7. apps-shell help_grouped + is_path_cmd if needed"

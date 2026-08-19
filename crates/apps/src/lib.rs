@@ -1415,7 +1415,8 @@ pub mod client {
     use sos_services::pm_protocol::PM_PID;
     use sos_services::syscall;
     use sos_services::vfs_protocol::{
-        DATA_OFF, ERR_CAP_DENIED, ERR_ISDIR, ERR_NAMETOOLONG, ERR_NOENT, ERR_NOSPC, ERR_STORE,
+        DATA_OFF, ERR_CAP_DENIED, ERR_ISDIR, ERR_NAMETOOLONG, ERR_NOENT, ERR_NOSPC, ERR_ROFS,
+        ERR_STORE,
         PATH_OFF, VFS_PID,
     };
 
@@ -1676,6 +1677,7 @@ pub mod client {
             ERR_NOSPC => "ENOSPC",
             ERR_NAMETOOLONG => "ENAMETOOLONG",
             ERR_STORE => "Store",
+            ERR_ROFS => "EROFS",
             _ => "Error",
         }
     }

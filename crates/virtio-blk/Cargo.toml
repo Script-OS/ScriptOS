@@ -1,0 +1,8 @@
+[package]
+name = "virtio-blk"
+version = "0.1.0"
+edition = "2021"
+description = "virtio-blk legacy MMIO driver (FS-BLK). Zero .bss/.data; all state in the caller W block."
+
+[lib]
+name = "virtio_blk"

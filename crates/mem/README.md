@@ -36,6 +36,7 @@ line but live in hivebase: they resize the guest HPA region, not this heap.
   large list. MEM-7 coalesces address-adjacent large frees (size-class
   lists stay per-class).
 - Exclusive owner of the arena for the `Heap` lifetime (caller contract).
+- FS-RAM：`crates/fs` ramfs 的 8KiB 内容区也走本堆（不并进服务 1MiB 堆）。
 - Header is 16 bytes (MEM-2): user pointers are 16-aligned so `GlobalAlloc`
   in `sos-services::bump` can recycle Vec/String without a second pad layer.
 

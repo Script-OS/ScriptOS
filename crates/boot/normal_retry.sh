@@ -93,6 +93,10 @@ for attempt in 1 2 3 4 5 6 7 8 9 10; do
     printf 'test -f /nosuchfile\n'; sleep 2
     printf 'test hello = hello\n'; sleep 2
     printf 'lore status\n'; sleep 2
+    printf 'ls /disk\n'; sleep 2
+    printf 'cat /disk/README.TXT\n'; sleep 2
+    printf 'write /disk/x y\n'; sleep 2
+    printf 'cat /disk/x\n'; sleep 2
     printf 'lore log main\n'; sleep 2
     printf 'lore checkout main\n'; sleep 2
     printf 'netstat\n'; sleep 2

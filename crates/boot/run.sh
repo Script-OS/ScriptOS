@@ -69,18 +69,14 @@
 # 恰 1）+ 正向 `run echo hello world` → "echo: argc=2 argv[1]=hello
 # argv[2]=world"（计数恰 1——证据行由 argv 逐字节产生）。VERIFY 判定
 # 逐字不回归（hello/crash 判定不动；j_prep 追加 echo 提交行）。
-# Task M2（D52）/bin 命令族 + PATH + exec：12 命令 app 镜像（echo/ls/cat/
-# mkdir/rm/write/ps/snapshot/rollback/caps/blktest/run）按 4KiB 对齐槽打包
-# 进 cache 槽尾 0x89810000 起（BIN_APPS 顺序与 sos-services lib.rs
-# bin_protocol 常量表互指 + 每镜像 ≤ FS_CONTENT_MAX 15872 前置校验 + 总
-# 大小不越 hello 槽 2MiB 边界）→ NORMAL boot 中 pm 直读 cache VA 经 vfs
-# WRITE 填充 lorefs /bin 树 → shell 非内建（cd/exit/help 除外）经 vfs
-# STAT 查找 → pm CMD_EXEC（vfs READ 物化镜像块 + W 块 + process_create
-# + argv + GO；区块账稳态 6/8 → 峰值 8/8；run <app> 复用 /bin/run 的 W
-# 块）→ 前台等待 → 崩溃 = F1b 死亡接管 shell 继续。判定 = /bin 填充行 +
-# exec 链行 + 迁移后的 app 证据行（echo hi/mkdir/write/cat/ls/rm/ps/
-# snapshot/rollback/caps/blktest）+ nosuchcmd PATH 查找失败结构化负向 +
-# run crash 死亡失效 + shell 继续；VERIFY 判定零动（VERIFY 不跑 /bin）。
+# Task M2（D52）/bin 命令族 + PATH + exec + **BIN-LORE**：35 命令镜像
+# 写入 FAT `/bin/<name>`（fatimg --from-dir target/fat-root），NORMAL boot
+# 中 pm vfs READ `/disk/bin/<n>` → WRITE lorefs `/bin/<n>`。不再打包
+# cache 槽 0x89810000。BIN_APPS 顺序与 sos-services lib.rs 互指 + 每镜像
+# ≤ IMAGE_CAP（= FS_CONTENT_MAX）。shell 非内建经 vfs STAT → pm CMD_EXEC
+# （vfs READ `/bin/<cmd>` 物化 + W 块 + process_create + argv + GO）。
+# 判定 = populated from /disk/bin + exec 链 + 既有 app 证据行。VERIFY
+# 不跑 /bin 填充。
 # Task H 网络渠道抽象（D16/D26/R7：统一渠道接口——同一 app 二进制两渠道
 # 各跑一轮，渠道切换 = 服务 CMD_SWITCH 热切换（app 零修改，GO 语义两轮
 # 相同）；virtio 真实设备 + QEMU socket 后端 + 宿主 echo helper
@@ -325,9 +321,8 @@ VFS_IMG="../../target/riscv64gc-unknown-none-elf/release/service-vfs"
 # Task M1（D52）：echo 命令 app 镜像（apps crate；装入 RAM disk 0x8A400000，
 # assembler j_prep 直读提交 store）。
 ECHO_IMG="../../target/riscv64gc-unknown-none-elf/release/echo"
-# Task M2（D52）：12 命令 app 镜像（apps crate；打包进 cache 槽尾
-# 0x89810000 起——见下方 bin 打包段；BIN_APPS 顺序与 sos-services lib.rs
-# bin_protocol::BIN_APPS 互指，两处必须一致）。
+# Task M2 / BIN-LORE：命令 app 镜像（apps crate；投递 = FAT /bin/<name>，
+# 见下方 fat-root 段；BIN_APPS 顺序与 sos-services lib.rs 互指）。
 LS_IMG="../../target/riscv64gc-unknown-none-elf/release/ls"
 CAT_IMG="../../target/riscv64gc-unknown-none-elf/release/cat"
 MKDIR_IMG="../../target/riscv64gc-unknown-none-elf/release/mkdir"
@@ -403,53 +398,34 @@ if [ "$ECHO_SIZE" -ge "$ECHO_LEN_BYTES" ]; then
     exit 1
 fi
 
-# Task M5（D55）E1：/bin 打包 = name:path 列表 + 自动槽头
-# |tag u32 LE|len u32 LE|镜像@+8|。顺序与 BIN_APPS 互指。镜像 ≤ IMAGE_CAP
-# 48632；头+镜像 < 48KiB 槽（E4 ①b）。尺寸不再维护 BIN_LENS。
-BIN_CACHE_BASE_DEC=$((0x89810000))
-BIN_SLOT_BYTES=$((0xC000))
-BIN_BUDGET_END=$((0x89A00000))
-BIN_HEADER_LEN=8
-IMAGE_CAP=48632
-BIN_TOTAL_BYTES=0
-: > target/bin-apps.bin
-for spec in \
-    "echo:$ECHO_IMG" "ls:$LS_IMG" "cat:$CAT_IMG" "mkdir:$MKDIR_IMG" \
-    "rm:$RM_IMG" "write:$WRITE_IMG" "ps:$PS_IMG" "snapshot:$SNAP_IMG" \
-    "rollback:$ROLL_IMG" "caps:$CAPS_IMG" "blktest:$BLKT_IMG" "run:$RUN_IMG" \
-    "ws:$WS_IMG" "shell:$SHELL_APP_IMG" "wc:$WC_IMG" \
-    "touch:$TOUCH_IMG" "pwd:$PWD_IMG" "clear:$CLEAR_IMG" "sleep:$SLEEP_IMG" \
-    "cmp:$CMP_IMG" "blake3sum:$BLAKE3SUM_IMG" "find:$FIND_IMG" "cp:$CP_IMG" \
-    "mv:$MV_IMG" "head:$HEAD_IMG" "tail:$TAIL_IMG" \
-    "grep:$GREP_IMG" "test:$TEST_IMG" \
-    "lore:$LORE_IMG" "netstat:$NETSTAT_IMG" \
-    "sort:$SORT_IMG" "uniq:$UNIQ_IMG" \
-    "dd:$DD_IMG" "tr:$TR_IMG" "cut:$CUT_IMG"
-do
+# BIN-LORE：镜像 ≤ IMAGE_CAP = FS_CONTENT_MAX（STORE_IO 48KiB − 512）。
+# 不再打 48KiB cache 槽 / 槽头。顺序与 BIN_APPS 互指。
+IMAGE_CAP=48640
+BIN_SPECS="\
+echo:$ECHO_IMG ls:$LS_IMG cat:$CAT_IMG mkdir:$MKDIR_IMG \
+rm:$RM_IMG write:$WRITE_IMG ps:$PS_IMG snapshot:$SNAP_IMG \
+rollback:$ROLL_IMG caps:$CAPS_IMG blktest:$BLKT_IMG run:$RUN_IMG \
+ws:$WS_IMG shell:$SHELL_APP_IMG wc:$WC_IMG \
+touch:$TOUCH_IMG pwd:$PWD_IMG clear:$CLEAR_IMG sleep:$SLEEP_IMG \
+cmp:$CMP_IMG blake3sum:$BLAKE3SUM_IMG find:$FIND_IMG cp:$CP_IMG \
+mv:$MV_IMG head:$HEAD_IMG tail:$TAIL_IMG \
+grep:$GREP_IMG test:$TEST_IMG \
+lore:$LORE_IMG netstat:$NETSTAT_IMG \
+sort:$SORT_IMG uniq:$UNIQ_IMG \
+dd:$DD_IMG tr:$TR_IMG cut:$CUT_IMG"
+BIN_COUNT=0
+for spec in $BIN_SPECS; do
     name=${spec%%:*}
     img=${spec#*:}
     SIZE=$(wc -c < "$img" | tr -d ' ')
     if [ "$SIZE" -gt "$IMAGE_CAP" ]; then
-        echo "错误: $img 镜像 ${SIZE} 字节 > IMAGE_CAP ${IMAGE_CAP}（E1 槽头后硬限）" >&2
+        echo "错误: $img 镜像 ${SIZE} 字节 > IMAGE_CAP ${IMAGE_CAP}（FS_CONTENT_MAX）" >&2
         exit 1
     fi
-    if [ $((SIZE + BIN_HEADER_LEN)) -gt "$BIN_SLOT_BYTES" ]; then
-        echo "错误: $img 头+镜像 $((SIZE + BIN_HEADER_LEN)) ≥ 槽 ${BIN_SLOT_BYTES}" >&2
-        exit 1
-    fi
-    # tag = 名前 4 字节、右侧空格补齐（与 TAG_* / tag_from_name 同规则）。
-    TAG4=$(printf '%-4.4s' "$name")
-    printf '%s' "$TAG4" >> target/bin-apps.bin
-    # len u32 LE
-    python3 -c "import sys; sys.stdout.buffer.write(int(sys.argv[1]).to_bytes(4,'little'))" "$SIZE" >> target/bin-apps.bin
-    cat "$img" >> target/bin-apps.bin
-    PAD=$((BIN_SLOT_BYTES - BIN_HEADER_LEN - SIZE))
-    dd if=/dev/zero bs=1 count="$PAD" 2>/dev/null >> target/bin-apps.bin
-    BIN_TOTAL_BYTES=$((BIN_TOTAL_BYTES + BIN_SLOT_BYTES))
+    BIN_COUNT=$((BIN_COUNT + 1))
 done
-BIN_BUNDLE_END=$((BIN_CACHE_BASE_DEC + BIN_TOTAL_BYTES))
-if [ "$BIN_BUNDLE_END" -gt "$BIN_BUDGET_END" ]; then
-    echo "错误: /bin 打包总大小越 hello 槽 2MiB 边界（0x$(printf '%x' "$BIN_BUNDLE_END") > 0x89A00000）" >&2
+if [ "$BIN_COUNT" -ne 35 ]; then
+    echo "错误: BIN_SPECS 计数 ${BIN_COUNT} ≠ 35（与 BIN_APPS 互指）" >&2
     exit 1
 fi
 
@@ -585,6 +561,59 @@ echo "J4: blk 映像 cache+0xA00000 = 0x89A00000（运行期 process_create 装�
 echo "FS-1: vfs 镜像装入 RAM disk 0x8A200000（blktest 仅用块 42 无冲突；pm 运行期复制进 MM 池块后 process_create RWX——运行期从存储装载程序 + RAM disk 数据面组合，D51）"
 echo "M1: echo 命令 app 镜像装入 RAM disk 0x8A400000（assembler j_prep 直读提交 store；argv ABI 命令 app，D52）"
 
+# FS-FAT-W + BIN-LORE：测试文件在宿主 fat-test/；命令镜像进 fat-root/bin/。
+# vvfat 直挂 virtio = ~500MiB MBR 盘，按扇区 IPC 扫 FAT 楔死 VERIFY，不用。
+# fatimg --from-dir 打进 64MiB FAT32 raw（superfloppy，含 /bin/<name>）。
+# 可覆盖：FAT_TEST_DIR=… DISK_IMG=…
+: "${FAT_TEST_DIR:=fat-test}"
+: "${DISK_IMG:=target/disk.img}"
+FATIMG=""
+for c in ../../target/release/fatimg ../../target/debug/fatimg; do
+    if [ -x "$c" ]; then
+        FATIMG="$c"
+        break
+    fi
+done
+if [ -z "$FATIMG" ]; then
+    echo "错误: 未找到 fatimg（cargo build -p fs --features fatimg --bin fatimg）" >&2
+    exit 1
+fi
+if [ ! -d "$FAT_TEST_DIR" ]; then
+    echo "错误: 未找到测试目录 $FAT_TEST_DIR" >&2
+    exit 1
+fi
+FAT_ROOT=target/fat-root
+rm -rf "$FAT_ROOT"
+mkdir -p "$FAT_ROOT/bin"
+# Test files (README / LFN) then overlay BIN_APPS images at bin/<name>.
+for f in "$FAT_TEST_DIR"/*; do
+    [ -f "$f" ] || continue
+    base=$(basename "$f")
+    case "$base" in .*) continue ;; esac
+    cp "$f" "$FAT_ROOT/"
+done
+for spec in $BIN_SPECS; do
+    name=${spec%%:*}
+    img=${spec#*:}
+    cp "$img" "$FAT_ROOT/bin/$name"
+done
+"$FATIMG" --from-dir "$FAT_ROOT" "$DISK_IMG"
+echo "FS-FAT: virtio-blk raw $DISK_IMG from host $FAT_TEST_DIR + /bin ($BIN_COUNT apps) (device after virtio-net)"
+
+VFS_FLAT="../../target/riscv64gc-unknown-none-elf/release/service-vfs"
+if [ -f "$VFS_FLAT" ]; then
+    VFS_SZ=$(wc -c < "$VFS_FLAT" | tr -d ' ')
+    echo "FS-FAT: service-vfs flat ${VFS_SZ}B (budget 180KiB unicode-off / hard 256KiB)"
+    if [ "$VFS_SZ" -gt 262144 ]; then
+        echo "错误: service-vfs ${VFS_SZ} > VFS_IMAGE_LEN 256KiB" >&2
+        exit 1
+    fi
+    if [ "$VFS_SZ" -gt 184320 ]; then
+        echo "错误: service-vfs ${VFS_SZ} > 180KiB（开 unicode 前门）" >&2
+        exit 1
+    fi
+fi
+
 # QEMU 命令行：验证/交互两模式共享（勿复制维护——交互模式同一参数集）。
 # 参数不含空格/通配符，展开依赖 word-splitting；若未来路径引入空格，
 # 须改为逐参数写入两处调用。
@@ -620,10 +649,11 @@ QEMU_CMD="qemu-system-riscv64 \
     -device loader,file=../../target/riscv64gc-unknown-none-elf/release/service-vfs,addr=0x8A200000 \
     -device loader,file=../../target/riscv64gc-unknown-none-elf/release/service-vfs,addr=0x8C200000 \
     -device loader,file=../../target/riscv64gc-unknown-none-elf/release/echo,addr=0x8A400000 \
-    -device loader,file=target/bin-apps.bin,addr=0x89810000 \
     -device loader,file=target/b-clone.bin,addr=0x8E000000 \
     -netdev socket,id=n1,listen=:18001 \
-    -device virtio-net-device,netdev=n1"
+    -device virtio-net-device,netdev=n1 \
+    -drive if=none,file=$DISK_IMG,format=raw,id=fatdisk \
+    -device virtio-blk-device,drive=fatdisk"
 
 # 交互模式（./run.sh interactive / interactive-debug）= Task K NORMAL 启动
 # 形态（三模式 debug 分级 2026-08-17）：与验证模式同一构建检查/镜像装配/
@@ -1098,6 +1128,30 @@ if [ "$MODE" = "interactive" ] || [ "$MODE" = "interactive-debug" ]; then
         echo "完整日志: $LOG" >&2
         exit 1
     fi
+    if ! printf '%s' "$LOG_FLAT" | grep -qF "/disk = fatfs"; then
+        echo "" >&2
+        echo "错误: 日志中未找到 '/disk = fatfs'，Task FS-FAT（lore status 名字列表）验证未通过" >&2
+        echo "完整日志: $LOG" >&2
+        exit 1
+    fi
+    if ! printf '%s' "$LOG_FLAT" | grep -qF "ScriptOS /disk FAT32 sample"; then
+        echo "" >&2
+        echo "错误: 日志中未找到 /disk/README.TXT 内容，Task FS-FAT 验证未通过" >&2
+        echo "完整日志: $LOG" >&2
+        exit 1
+    fi
+    if ! printf '%s' "$LOG_FLAT" | grep -qF "write /disk/x -> ok"; then
+        echo "" >&2
+        echo "错误: 日志中未找到 write /disk/x，Task FS-FAT-W（guest FAT 写）验证未通过" >&2
+        echo "完整日志: $LOG" >&2
+        exit 1
+    fi
+    if ! printf '%s' "$LOG_FLAT" | grep -qF "cat /disk/x -> 1 bytes"; then
+        echo "" >&2
+        echo "错误: 日志中未找到 cat /disk/x -> 1 bytes，Task FS-FAT-W 验证未通过" >&2
+        echo "完整日志: $LOG" >&2
+        exit 1
+    fi
     if ! printf '%s' "$LOG_FLAT" | grep -qF "lore log main -> tip seq"; then
         echo "" >&2
         echo "错误: 日志中未找到 'lore log main -> tip seq'，Task M7（store branch-tip）验证未通过" >&2
@@ -1252,7 +1306,7 @@ if [ "$MODE" = "interactive" ] || [ "$MODE" = "interactive-debug" ]; then
     #    进 lorefs CoW 树；M2 12 + W1 ws + D54 shell）。
     if ! check_line "FS /bin populated: 35 commands" "via vfs WRITE -> lorefs CoW tree"; then
         echo "" >&2
-        echo "错误: 日志中未找到 'FS /bin populated: 35 commands'，Task M2/W1/D54/D55/M6/M7/M8（/bin 填充——槽头直读 → vfs WRITE → lorefs 树）验证未通过" >&2
+        echo "错误: 日志中未找到 'FS /bin populated: 35 commands'，Task BIN-LORE（/bin 填充——READ /disk/bin → vfs WRITE → lorefs 树）验证未通过" >&2
         echo "完整日志: $LOG" >&2
         exit 1
     fi
@@ -2591,6 +2645,12 @@ if ! grep -qF "[sos-services] service-shell: blktest -> out-of-range block 65536
     echo "完整日志: $LOG" >&2
     exit 1
 fi
+if ! grep -qE 'service-blk: virtio-blk mmio 0x[0-9a-f]+ DeviceID 2 DRIVER_OK, capacity [1-9][0-9]* sectors' "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 virtio-blk DRIVER_OK + capacity 证据行，Task FS-BLK（disk_id=1 第二盘）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
 if ! grep -qF "[sos-services] service-blk: size -> 65536 blocks x 512B (32MiB ramdisk" "$LOG"; then
     echo "" >&2
     echo "错误: 日志中未找到 blk size 几何行，Task J4（65536 块 × 512B）验证未通过" >&2
@@ -2718,6 +2778,18 @@ if ! grep -qF "[sos-services] FS OK: vfs full semantics verified" "$LOG"; then
     echo "" >&2
     echo "错误: 日志中未找到 'FS OK: vfs full semantics verified'，Task FS-1（场景收口）验证未通过" >&2
     echo "完整日志: $LOG" >&2
+    exit 1
+fi
+if ! grep -qF "[sos-services] service-pm: FS fatfs RW ok:" "$LOG"; then
+    echo "" >&2
+    echo "错误: 日志中未找到 fatfs RW 证据行，Task FS-FAT-W（/disk README + write/read x）验证未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
+HOST_X=$("$FATIMG" --cat "$DISK_IMG" x 2>/dev/null || true)
+if [ "$HOST_X" != "x" ]; then
+    echo "" >&2
+    echo "错误: 宿主 fatimg --cat $DISK_IMG x = '${HOST_X}'（期望 x），Task FS-FAT-W 互通失败" >&2
     exit 1
 fi
 # vfs 经 pm 退出协议（批准时撤销 watch → 无死亡记录）：vfs 落 slot 5 →

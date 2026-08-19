@@ -21,9 +21,13 @@
 //!   自身根（SCRATCH_VA，MM map 同款数据面）→ RAM disk VA → 共享块 512B
 //!   逐字节搬运 → unmap → 回复。
 //! - write(块号, 源共享块 HPA, 块内 offset)：反向搬运（共享块 → RAM disk）。
-//! - size：回复块总数与块字节数（65536 × 512）。
-//! - 越界块号（≥65536）/ 非法参数 → 结构化错误（ERR_OUT_OF_RANGE /
-//!   ERR_INVALID_ARG），禁止空结果吞没。
+//! - size：回复块总数与块字节数（盘 0：65536 × 512；盘 1：virtio capacity）。
+//! - 越界块号（盘 0 ≥65536 / 盘 1 ≥capacity）/ 非法参数 → 结构化错误
+//!   （ERR_OUT_OF_RANGE / ERR_INVALID_ARG），禁止空结果吞没。
+//! - FS-BLK / FS-FAT-W：`disk_id` 零兼容（旧客户端清零 = 盘 0）。盘 1 =
+//!   virtio-blk（环在 W 块 `0x40410000`，状态 `0x40404200`）。盘 1
+//!   `CMD_WRITE` 走 virtio OUT（bounce copy-in）。GO `[4..12]=W_GPA`；
+//!   GPA=0 则跳过 virtio init。
 //! - boot 时注册 IPC-REG 进程 provider「blk 」（pid 11，D42 统一键空间——
 //!   进程死亡时条目经 pm 退出流程自动注销）。
 //! - shutdown（pm → blk）：走 pm 退出协议（exit_request → 批准 → 内核
@@ -39,9 +43,11 @@ global_asm!(include_str!("../../blk_entry.S"));
 
 use shared::{Error, Message};
 use sos_services::blk_protocol::{
-    BLK_PID, BLOCK_COUNT, BLOCK_SIZE, CMD_READ, CMD_SHUTDOWN, CMD_SIZE, CMD_WRITE, ERR_INVALID_ARG,
-    ERR_OUT_OF_RANGE, ERR_SUCCESS, GO_MAGIC, NAME_BLK, RAMDISK_VBASE, SCRATCH_VA,
+    BLK_PID, BLK_W_VA, BLOCK_COUNT, BLOCK_SIZE, CMD_READ, CMD_SHUTDOWN, CMD_SIZE, CMD_WRITE,
+    DISK_ID_OFF_RW, DISK_ID_OFF_SIZE, DISK_RAM, DISK_VIRTIO, ERR_INVALID_ARG, ERR_OUT_OF_RANGE,
+    ERR_SUCCESS, GO_MAGIC, NAME_BLK, RAMDISK_VBASE, SCRATCH_VA,
 };
+use virtio_blk::{BlkError, VirtioBlk, BLK_VIRTIO_OFF, DEVICE_ID_BLK, VIRTIO_MMIO_BASE};
 use sos_services::console::{putdec, puthex, putstr};
 use sos_services::mm_protocol::{CMD_MAP, PERM_RW};
 use sos_services::pm_protocol::PM_PID;
@@ -60,6 +66,8 @@ const RECV_MSG: usize = 0x4040_4100;
 /// 回复/中转 recv 缓冲（固定 VA，可写状态块内；本进程零可变 static——
 /// cache 区映像 R|X 无写，.bss/.data 必须为空，见 blk_entry.S 注释）。
 const REPLY_MSG: usize = 0x4040_4128;
+/// virtio-blk 驱动状态（W 块切片，crate 不持 static）。
+const VIRTIO_STATE: usize = 0x4040_4200;
 
 /// 服务入口（blk_entry.S 设置栈后调用；不返回）。
 #[no_mangle]
@@ -78,6 +86,8 @@ pub extern "C" fn rust_main() -> ! {
             break;
         }
     }
+    let w_gpa = payload_u64(&msg, 4) as usize;
+    virtio_boot(w_gpa);
     if !quiet() {
         putstr("[sos-services] service-blk: go received — ramdisk 0x8A000000..0x8C000000 (32MiB, 65536 blocks x 512B), recv loop (read/write/size; no FS semantics, D50)\n");
     }
@@ -206,6 +216,11 @@ fn wait_exit_approval() -> ! {
 /// 客户端缓冲 VA 几何不一致（BLK_BUF_VA 块内 1MiB vs 载荷 offset 64KiB，
 /// 已修），非本进程载荷解析错误。
 fn handle_read(msg: &Message) {
+    let disk = payload_u32(msg, DISK_ID_OFF_RW);
+    if disk != DISK_RAM {
+        handle_disk1_read(msg, disk);
+        return;
+    }
     let block_no = payload_u64(msg, 4) as usize;
     let hpa = payload_u64(msg, 12) as usize;
     let offset = payload_u32(msg, 20) as usize;
@@ -241,6 +256,18 @@ fn handle_read(msg: &Message) {
 
 /// 命令 2：write(块号, 源共享块 HPA, offset)——共享块 → RAM disk 512B。
 fn handle_write(msg: &Message) {
+    let disk = payload_u32(msg, DISK_ID_OFF_RW);
+    if disk == DISK_VIRTIO {
+        handle_disk1_write(msg);
+        return;
+    }
+    if disk != DISK_RAM {
+        putstr("[sos-services] service-blk: write disk ");
+        putdec(disk as usize);
+        putstr(" = InvalidArg (unknown disk_id)\n");
+        reply(CMD_WRITE, ERR_INVALID_ARG, 0, 0);
+        return;
+    }
     let block_no = payload_u64(msg, 4) as usize;
     let hpa = payload_u64(msg, 12) as usize;
     let offset = payload_u32(msg, 20) as usize;
@@ -292,9 +319,20 @@ fn copy_bytes(dst: usize, src: usize) {
     }
 }
 
-/// 命令 3：size——块总数与块字节数（几何事实，无参数）。
+/// 命令 3：size——块总数与块字节数。盘 0 文案逐字（J4 grep 锚）。
 fn handle_size(msg: &Message) {
-    let _ = msg;
+    let disk = payload_u32(msg, DISK_ID_OFF_SIZE);
+    if disk == DISK_VIRTIO {
+        handle_disk1_size();
+        return;
+    }
+    if disk != DISK_RAM {
+        putstr("[sos-services] service-blk: size disk ");
+        putdec(disk as usize);
+        putstr(" = InvalidArg (unknown disk_id)\n");
+        reply(CMD_SIZE, ERR_INVALID_ARG, 0, 0);
+        return;
+    }
     if !quiet() {
         putstr("[sos-services] service-blk: size -> ");
         putdec(BLOCK_COUNT);
@@ -303,6 +341,183 @@ fn handle_size(msg: &Message) {
         putstr("B (32MiB ramdisk 0x8A000000..0x8C000000, D50)\n");
     }
     reply(CMD_SIZE, ERR_SUCCESS, BLOCK_COUNT as u64, BLOCK_SIZE as u64);
+}
+
+/// 记下 W 块 DMA 地址（QEMU 要 HPA），**不**扫 MMIO。盘 1 首次 I/O 才 init。
+fn virtio_boot(w_gpa: usize) {
+    let drv = virtio_drv();
+    if w_gpa == 0 {
+        *drv = VirtioBlk::new(0, 0, 0);
+        return;
+    }
+    *drv = VirtioBlk::new(
+        VIRTIO_MMIO_BASE,
+        BLK_W_VA + BLK_VIRTIO_OFF,
+        w_gpa + BLK_VIRTIO_OFF,
+    );
+}
+
+fn ensure_virtio() -> bool {
+    let drv = virtio_drv();
+    if drv.ready_ok {
+        return true;
+    }
+    if drv.dma_gpa == 0 {
+        return false;
+    }
+    match drv.init() {
+        Ok(()) => {
+            if !quiet() {
+                putstr("[sos-services] service-blk: virtio-blk mmio ");
+                puthex(drv.mmio);
+                putstr(" DeviceID ");
+                putdec(DEVICE_ID_BLK as usize);
+                putstr(" DRIVER_OK, capacity ");
+                putdec(drv.capacity as usize);
+                putstr(" sectors\n");
+            }
+            true
+        }
+        Err(_) => {
+            putstr("[sos-services] service-blk: virtio-blk init failed stage ");
+            putdec(drv.init_stage as usize);
+            putstr(" (disk 1 unavailable)\n");
+            false
+        }
+    }
+}
+
+fn handle_disk1_read(msg: &Message, disk: u32) {
+    if disk != DISK_VIRTIO {
+        putstr("[sos-services] service-blk: read disk ");
+        putdec(disk as usize);
+        putstr(" = InvalidArg (unknown disk_id)\n");
+        reply(CMD_READ, ERR_INVALID_ARG, 0, 0);
+        return;
+    }
+    if !ensure_virtio() {
+        putstr("[sos-services] service-blk: read disk 1 = InvalidArg (virtio not ready)\n");
+        reply(CMD_READ, ERR_INVALID_ARG, 0, 0);
+        return;
+    }
+    let drv = virtio_drv();
+    let block_no = payload_u64(msg, 4);
+    let hpa = payload_u64(msg, 12) as usize;
+    let offset = payload_u32(msg, 20) as usize;
+    if block_no >= drv.capacity {
+        putstr("[sos-services] service-blk: read disk 1 block ");
+        putdec(block_no as usize);
+        putstr(" = OutOfRange (max ");
+        putdec(drv.capacity.saturating_sub(1) as usize);
+        putstr(")\n");
+        reply(CMD_READ, ERR_OUT_OF_RANGE, 0, 0);
+        return;
+    }
+    if offset + BLOCK_SIZE > 0x20_0000 {
+        putstr("[sos-services] service-blk: read disk 1 = InvalidArg (offset)\n");
+        reply(CMD_READ, ERR_INVALID_ARG, 0, 0);
+        return;
+    }
+    match drv.transfer(block_no, false) {
+        Ok(()) => {
+            if !mm_map(hpa) {
+                putstr("[sos-services] service-blk: read disk 1 = InvalidArg (copy-out)\n");
+                reply(CMD_READ, ERR_INVALID_ARG, 0, 0);
+                return;
+            }
+            copy_bytes(SCRATCH_VA + offset, drv.bounce_va());
+            syscall::unmap_block(BLK_PID, SCRATCH_VA);
+            if !quiet() {
+                putstr("[sos-services] service-blk: read disk 1 block ");
+                putdec(block_no as usize);
+                putstr(" -> client 512B (virtio-blk DMA)\n");
+            }
+            reply(CMD_READ, ERR_SUCCESS, BLOCK_SIZE as u64, 0);
+        }
+        Err(BlkError::DeviceError) | Err(BlkError::IoError) => {
+            putstr("[sos-services] service-blk: read disk 1 block ");
+            putdec(block_no as usize);
+            putstr(" = InvalidArg (virtio I/O)\n");
+            reply(CMD_READ, ERR_INVALID_ARG, 0, 0);
+        }
+    }
+}
+
+fn handle_disk1_write(msg: &Message) {
+    if !ensure_virtio() {
+        putstr("[sos-services] service-blk: write disk 1 = InvalidArg (virtio not ready)\n");
+        reply(CMD_WRITE, ERR_INVALID_ARG, 0, 0);
+        return;
+    }
+    let drv = virtio_drv();
+    let block_no = payload_u64(msg, 4);
+    let hpa = payload_u64(msg, 12) as usize;
+    let offset = payload_u32(msg, 20) as usize;
+    if block_no >= drv.capacity {
+        putstr("[sos-services] service-blk: write disk 1 block ");
+        putdec(block_no as usize);
+        putstr(" = OutOfRange (max ");
+        putdec(drv.capacity.saturating_sub(1) as usize);
+        putstr(")\n");
+        reply(CMD_WRITE, ERR_OUT_OF_RANGE, 0, 0);
+        return;
+    }
+    if offset + BLOCK_SIZE > 0x20_0000 {
+        putstr("[sos-services] service-blk: write disk 1 = InvalidArg (offset)\n");
+        reply(CMD_WRITE, ERR_INVALID_ARG, 0, 0);
+        return;
+    }
+    if !mm_map(hpa) {
+        putstr("[sos-services] service-blk: write disk 1 = InvalidArg (copy-in)\n");
+        reply(CMD_WRITE, ERR_INVALID_ARG, 0, 0);
+        return;
+    }
+    copy_bytes(drv.bounce_va(), SCRATCH_VA + offset);
+    syscall::unmap_block(BLK_PID, SCRATCH_VA);
+    match drv.transfer(block_no, true) {
+        Ok(()) => {
+            if !quiet() {
+                putstr("[sos-services] service-blk: write disk 1 block ");
+                putdec(block_no as usize);
+                putstr(" <- client 512B (virtio-blk DMA)\n");
+            }
+            reply(CMD_WRITE, ERR_SUCCESS, BLOCK_SIZE as u64, 0);
+        }
+        Err(BlkError::DeviceError) | Err(BlkError::IoError) => {
+            putstr("[sos-services] service-blk: write disk 1 block ");
+            putdec(block_no as usize);
+            putstr(" = InvalidArg (virtio I/O)\n");
+            reply(CMD_WRITE, ERR_INVALID_ARG, 0, 0);
+        }
+    }
+}
+
+fn handle_disk1_size() {
+    if !ensure_virtio() {
+        putstr("[sos-services] service-blk: size disk 1 = InvalidArg (virtio not ready)\n");
+        reply(CMD_SIZE, ERR_INVALID_ARG, 0, 0);
+        return;
+    }
+    let drv = virtio_drv();
+    if !quiet() {
+        putstr("[sos-services] service-blk: size disk 1 -> ");
+        putdec(drv.capacity as usize);
+        putstr(" blocks x ");
+        putdec(BLOCK_SIZE);
+        putstr("B (virtio-blk capacity)\n");
+    }
+    reply(
+        CMD_SIZE,
+        ERR_SUCCESS,
+        drv.capacity,
+        BLOCK_SIZE as u64,
+    );
+}
+
+#[inline]
+fn virtio_drv() -> &'static mut VirtioBlk {
+    // SAFETY：固定 VA 的可写区块；本进程唯一使用者（单 hart 顺序执行）。
+    unsafe { &mut *(VIRTIO_STATE as *mut VirtioBlk) }
 }
 
 /// 经 MM map 命令把客户端区块 HPA 映射进自身根的 SCRATCH_VA（R|W）。

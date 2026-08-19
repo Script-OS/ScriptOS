@@ -1,0 +1,445 @@
+//! virtio-blk legacy MMIO 驱动（Task FS-BLK）。
+//!
+//! 平台事实与 [`net::virtio`] 同一份 QEMU 11 virt 机实测：Version=1、
+//! GuestPageSize + QueueAlign + QueuePFN、无 FEATURES_OK。本 crate **零
+//! `.bss`/`.data`**——无 `static`；全部状态由调用方提供的 W 块切片持有
+//! （`service-blk` 映像 R|X，`blk_entry.S` 不清 bss）。
+//!
+//! 扫描 `0x10001000` 起 8 槽找 DeviceID=2，不硬编码槽号。单队列 16 描述符。
+//! 每 I/O 三条链：`virtio_blk_req` 16B + 512B 数据 + 1B status。
+//! QueuePFN = `(dma_gpa) >> 12`，调用方传入 **GPA**（A 恒等窗下数值 = 旧 HPA）。
+
+#![no_std]
+
+/// QEMU virt 机 virtio-mmio 首槽（扫描起点）。
+pub const VIRTIO_MMIO_BASE: usize = 0x1000_1000;
+/// 槽间距（DTB 实证 0x1000；8 槽）。
+pub const VIRTIO_MMIO_SLOT_STRIDE: usize = 0x1000;
+/// 槽数。
+pub const VIRTIO_MMIO_SLOTS: usize = 8;
+/// virtio-blk DeviceID。
+pub const DEVICE_ID_BLK: u32 = 2;
+/// virtio magic。
+pub const MAGIC_VIRTIO: u32 = 0x7472_6976;
+/// QEMU 11 virt 机 legacy Version。
+pub const VERSION_LEGACY: u32 = 1;
+
+/// 单队列描述符数（2 的幂；FS-BLK 规格 = 16）。
+pub const QUEUE_CAP: usize = 16;
+/// 扇区字节。
+pub const SECTOR_SIZE: usize = 512;
+
+/// W 块内环基址偏移（4KiB 对齐；QueuePFN = `(W_GPA + BLK_VIRTIO_OFF) >> 12`）。
+pub const BLK_VIRTIO_OFF: usize = 0x1_0000;
+
+// ---- 环内布局（相对 BLK_VIRTIO_OFF；legacy 三环连续） ----
+/// 描述符表（16 × 16B = 256B）。
+pub const DESC_OFF: usize = 0x0000;
+/// avail 环（4 + 16×2 = 36B；紧随 desc）。
+pub const AVAIL_OFF: usize = 0x0100;
+/// used 环（4 对齐紧随 avail）。
+pub const USED_OFF: usize = 0x0124;
+/// `virtio_blk_req`（type/reserved/sector，16B）。
+pub const REQ_HDR_OFF: usize = 0x0200;
+/// 1B 状态（设备写）。
+pub const STATUS_OFF: usize = 0x0210;
+/// 驱动自有 512B bounce（4KiB 页内 512 对齐；再拷到调用方）。
+pub const DATA_BOUNCE_OFF: usize = 0x0400;
+/// DMA 切片最小需求。
+pub const DMA_MIN_SIZE: usize = 0x0600;
+
+/// virtio-blk 请求 type：读设备（IN）。
+pub const VIRTIO_BLK_T_IN: u32 = 0;
+/// virtio-blk 请求 type：写设备（OUT）。驱动实现；盘 1 写闸在 service-blk。
+pub const VIRTIO_BLK_T_OUT: u32 = 1;
+
+/// 设备状态：成功。
+pub const VIRTIO_BLK_S_OK: u8 = 0;
+
+// ---- MMIO 寄存器（legacy） ----
+const REG_MAGIC: usize = 0x000;
+const REG_VERSION: usize = 0x004;
+const REG_DEVICE_ID: usize = 0x008;
+const REG_DEVICE_FEATURES: usize = 0x010;
+const REG_DEVICE_FEATURES_SEL: usize = 0x014;
+const REG_DRIVER_FEATURES: usize = 0x020;
+const REG_DRIVER_FEATURES_SEL: usize = 0x024;
+const REG_GUEST_PAGE_SIZE: usize = 0x028;
+const REG_QUEUE_SEL: usize = 0x030;
+const REG_QUEUE_NUM_MAX: usize = 0x034;
+const REG_QUEUE_NUM: usize = 0x038;
+const REG_QUEUE_ALIGN: usize = 0x03C;
+const REG_QUEUE_PFN: usize = 0x040;
+const REG_QUEUE_NOTIFY: usize = 0x050;
+const REG_STATUS: usize = 0x070;
+const REG_CONFIG: usize = 0x100;
+
+const STATUS_ACKNOWLEDGE: u32 = 1;
+const STATUS_DRIVER: u32 = 2;
+const STATUS_DRIVER_OK: u32 = 4;
+
+const DESC_F_NEXT: u32 = 1;
+const DESC_F_WRITE: u32 = 2;
+
+const REAP_BOUND: u32 = 1_000_000;
+
+const _: () = {
+    assert!(DESC_OFF % 4096 == 0);
+    assert!(AVAIL_OFF == DESC_OFF + QUEUE_CAP * 16);
+    let avail = 4 + QUEUE_CAP * 2;
+    assert!(USED_OFF == (AVAIL_OFF + avail + 3) & !3);
+    assert!(USED_OFF % 4 == 0);
+    assert!(REQ_HDR_OFF >= USED_OFF + 4 + QUEUE_CAP * 8);
+    assert!(STATUS_OFF == REQ_HDR_OFF + 16);
+    assert!(DATA_BOUNCE_OFF % 512 == 0);
+    assert!(DATA_BOUNCE_OFF >= STATUS_OFF + 1);
+    assert!(DMA_MIN_SIZE >= DATA_BOUNCE_OFF + SECTOR_SIZE);
+    assert!(BLK_VIRTIO_OFF % 4096 == 0);
+};
+
+/// 驱动错误（结构化；禁止空结果吞没）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlkError {
+    /// 扫描/Version/队列/DRIVER_OK 失败。
+    DeviceError,
+    /// 设备回报非 OK 状态，或 used 轮询耗尽。
+    IoError,
+}
+
+/// 驱动状态（调用方就位到 W 块 `0x40404200`；本 crate 不持 static）。
+#[repr(C)]
+pub struct VirtioBlk {
+    pub mmio: usize,
+    pub dma_va: usize,
+    pub dma_gpa: usize,
+    pub version: u32,
+    pub device_id: u32,
+    /// config+0 的 u64 扇区数。未 init / 失败 = 0。
+    pub capacity: u64,
+    pub ready_ok: bool,
+    /// 0=成功/未跑；1=扫描；2=version；3=队列；4=DRIVER_OK。
+    pub init_stage: u32,
+    used_seen: u16,
+    /// B 区 G 阶段偏移：首笔 DMA 失败后把 `dma_gpa` += [`GUEST_OFFSET`]。
+    offset_tried: bool,
+}
+
+/// B workspace G 阶段偏移（与 hivebase `GUEST_OFFSET` 互指）。
+pub const GUEST_OFFSET: usize = 0x0200_0000;
+
+impl VirtioBlk {
+    /// 不触达设备。`mmio` = 扫描起点（通常 [`VIRTIO_MMIO_BASE`]）。
+    /// `dma_gpa` 必须是环基 **GPA**（4KiB 对齐）。
+    pub fn new(mmio: usize, dma_va: usize, dma_gpa: usize) -> Self {
+        VirtioBlk {
+            mmio,
+            dma_va,
+            dma_gpa,
+            version: 0,
+            device_id: 0,
+            capacity: 0,
+            ready_ok: false,
+            init_stage: 0,
+            used_seen: 0,
+            offset_tried: false,
+        }
+    }
+
+    /// legacy 10 步 init。失败不置 `ready_ok`。找第 0 个 DeviceID=2。
+    pub fn init(&mut self) -> Result<(), BlkError> {
+        self.init_nth(0)
+    }
+
+    /// 找第 `n` 个 DeviceID=2（0-based），再走 legacy 10 步。
+    pub fn init_nth(&mut self, n: usize) -> Result<(), BlkError> {
+        self.init_stage = 1;
+        let mut seen = 0usize;
+        let mut found = 0usize;
+        let start = if self.mmio == 0 {
+            VIRTIO_MMIO_BASE
+        } else {
+            self.mmio
+        };
+        for slot in 0..VIRTIO_MMIO_SLOTS {
+            let base = start + slot * VIRTIO_MMIO_SLOT_STRIDE;
+            let magic = mmio_read32(base, REG_MAGIC);
+            let device = mmio_read32(base, REG_DEVICE_ID);
+            if magic == MAGIC_VIRTIO && device == DEVICE_ID_BLK {
+                if seen == n {
+                    found = base;
+                    break;
+                }
+                seen += 1;
+            }
+        }
+        if found == 0 {
+            return Err(BlkError::DeviceError);
+        }
+        self.mmio = found;
+        self.version = mmio_read32(self.mmio, REG_VERSION);
+        self.device_id = mmio_read32(self.mmio, REG_DEVICE_ID);
+        self.init_stage = 2;
+        if self.version != VERSION_LEGACY || self.device_id != DEVICE_ID_BLK {
+            return Err(BlkError::DeviceError);
+        }
+        mmio_write32(self.mmio, REG_STATUS, 0);
+        mmio_write32(self.mmio, REG_STATUS, STATUS_ACKNOWLEDGE);
+        mmio_write32(self.mmio, REG_STATUS, STATUS_ACKNOWLEDGE | STATUS_DRIVER);
+        mmio_write32(self.mmio, REG_DEVICE_FEATURES_SEL, 0);
+        let _ = mmio_read32(self.mmio, REG_DEVICE_FEATURES);
+        mmio_write32(self.mmio, REG_DRIVER_FEATURES_SEL, 0);
+        mmio_write32(self.mmio, REG_DRIVER_FEATURES, 0);
+        mmio_write32(self.mmio, REG_GUEST_PAGE_SIZE, 4096);
+        self.init_stage = 3;
+        if !self.setup_queue() {
+            return Err(BlkError::DeviceError);
+        }
+        mmio_write32(
+            self.mmio,
+            REG_STATUS,
+            STATUS_ACKNOWLEDGE | STATUS_DRIVER | STATUS_DRIVER_OK,
+        );
+        self.ready_ok = mmio_read32(self.mmio, REG_STATUS) & STATUS_DRIVER_OK != 0;
+        self.init_stage = 4;
+        if !self.ready_ok {
+            return Err(BlkError::DeviceError);
+        }
+        let lo = mmio_read32(self.mmio, REG_CONFIG) as u64;
+        let hi = mmio_read32(self.mmio, REG_CONFIG + 4) as u64;
+        self.capacity = lo | (hi << 32);
+        self.init_stage = 0;
+        Ok(())
+    }
+
+    fn setup_queue(&mut self) -> bool {
+        mmio_write32(self.mmio, REG_QUEUE_SEL, 0);
+        let num_max = mmio_read32(self.mmio, REG_QUEUE_NUM_MAX);
+        if (num_max as usize) < QUEUE_CAP {
+            return false;
+        }
+        mmio_write32(self.mmio, REG_QUEUE_NUM, QUEUE_CAP as u32);
+        mmio_write32(self.mmio, REG_QUEUE_ALIGN, 4);
+        mmio_write32(self.mmio, REG_QUEUE_PFN, (self.dma_gpa >> 12) as u32);
+        dma_write16(self.dma_va, AVAIL_OFF, 0);
+        dma_write16(self.dma_va, AVAIL_OFF + 2, 0);
+        dma_write16(self.dma_va, USED_OFF, 0);
+        dma_write16(self.dma_va, USED_OFF + 2, 0);
+        self.used_seen = 0;
+        true
+    }
+
+    /// 填 3 描述符 + avail（纯内存；kick 由 [`Self::transfer`] 做）。
+    /// `write==false` → IN（设备写 data）；`write==true` → OUT。
+    pub fn enqueue(&mut self, sector: u64, data_gpa: u64, write: bool) {
+        let hdr = self.dma_va + REQ_HDR_OFF;
+        let ty = if write {
+            VIRTIO_BLK_T_OUT
+        } else {
+            VIRTIO_BLK_T_IN
+        };
+        dma_write32(hdr, 0, ty);
+        dma_write32(hdr, 4, 0);
+        dma_write32(hdr, 8, sector as u32);
+        dma_write32(hdr, 12, (sector >> 32) as u32);
+        unsafe {
+            core::ptr::write_volatile((self.dma_va + STATUS_OFF) as *mut u8, 0xff);
+        }
+
+        let hdr_gpa = (self.dma_gpa + REQ_HDR_OFF) as u64;
+        let st_gpa = (self.dma_gpa + STATUS_OFF) as u64;
+        write_desc(self.dma_va, 0, hdr_gpa, 16, DESC_F_NEXT, 1);
+        let data_flags = if write {
+            DESC_F_NEXT
+        } else {
+            DESC_F_NEXT | DESC_F_WRITE
+        };
+        write_desc(self.dma_va, 1, data_gpa, SECTOR_SIZE as u32, data_flags, 2);
+        write_desc(self.dma_va, 2, st_gpa, 1, DESC_F_WRITE, 0);
+
+        let avail_idx = dma_read16(self.dma_va, AVAIL_OFF + 2);
+        dma_write16(
+            self.dma_va,
+            AVAIL_OFF + 4 + (avail_idx as usize & (QUEUE_CAP - 1)) * 2,
+            0,
+        );
+        dma_write16(self.dma_va, AVAIL_OFF + 2, avail_idx.wrapping_add(1));
+        core::sync::atomic::fence(core::sync::atomic::Ordering::Release);
+    }
+
+    pub fn kick(&mut self) {
+        mmio_write32(self.mmio, REG_QUEUE_NOTIFY, 0);
+    }
+
+    /// 有界 used 轮询。无 MMIO。超限 → [`BlkError::IoError`]。
+    pub fn reap(&mut self) -> Result<u8, BlkError> {
+        core::sync::atomic::fence(core::sync::atomic::Ordering::Acquire);
+        let mut bound = REAP_BOUND;
+        loop {
+            let used_idx = dma_read16(self.dma_va, USED_OFF + 2);
+            if used_idx != self.used_seen {
+                self.used_seen = used_idx;
+                let st = unsafe { core::ptr::read_volatile((self.dma_va + STATUS_OFF) as *const u8) };
+                return Ok(st);
+            }
+            if bound == 0 {
+                return Err(BlkError::IoError);
+            }
+            bound -= 1;
+        }
+    }
+
+    /// Drop the queue (PFN=0) and reinstall. QEMU resets last_avail/inuse.
+    fn recycle_queue(&mut self) {
+        mmio_write32(self.mmio, REG_QUEUE_SEL, 0);
+        mmio_write32(self.mmio, REG_QUEUE_PFN, 0);
+        let _ = self.setup_queue();
+    }
+
+    /// 提交一扇区并等待完成。数据走环内 [`DATA_BOUNCE_OFF`]；调用方再拷走。
+    pub fn transfer(&mut self, sector: u64, write: bool) -> Result<(), BlkError> {
+        // 每笔重装队列：① QEMU 16 次后 inuse 满；② A/B 轮转共用一台盘。
+        if self.used_seen != 0 {
+            self.recycle_queue();
+        }
+        if self.try_one(sector, write).is_ok() {
+            return Ok(());
+        }
+        // B：MM 池地址是 GPA，QEMU DMA 要 HPA = GPA+OFFSET。
+        if !self.offset_tried {
+            self.offset_tried = true;
+            self.dma_gpa = self.dma_gpa.wrapping_add(GUEST_OFFSET);
+            self.recycle_queue();
+            if self.try_one(sector, write).is_ok() {
+                return Ok(());
+            }
+        }
+        self.recycle_queue();
+        Err(BlkError::IoError)
+    }
+
+    fn try_one(&mut self, sector: u64, write: bool) -> Result<(), BlkError> {
+        let data_gpa = (self.dma_gpa + DATA_BOUNCE_OFF) as u64;
+        self.enqueue(sector, data_gpa, write);
+        self.kick();
+        match self.reap()? {
+            VIRTIO_BLK_S_OK => Ok(()),
+            _ => Err(BlkError::IoError),
+        }
+    }
+
+    pub fn bounce_va(&self) -> usize {
+        self.dma_va + DATA_BOUNCE_OFF
+    }
+}
+
+fn write_desc(dma: usize, idx: u16, addr: u64, len: u32, flags: u32, next: u16) {
+    let off = DESC_OFF + idx as usize * 16;
+    dma_write32(dma, off, addr as u32);
+    dma_write32(dma, off + 4, (addr >> 32) as u32);
+    dma_write32(dma, off + 8, len);
+    dma_write16(dma, off + 12, flags as u16);
+    dma_write16(dma, off + 14, next);
+}
+
+#[inline]
+fn mmio_read32(mmio: usize, off: usize) -> u32 {
+    unsafe { core::ptr::read_volatile((mmio + off) as *const u32) }
+}
+
+#[inline]
+fn mmio_write32(mmio: usize, off: usize, val: u32) {
+    unsafe { core::ptr::write_volatile((mmio + off) as *mut u32, val) }
+}
+
+#[inline]
+fn dma_write32(dma: usize, off: usize, val: u32) {
+    unsafe { core::ptr::write_volatile((dma + off) as *mut u32, val) }
+}
+
+#[inline]
+fn dma_write16(dma: usize, off: usize, val: u16) {
+    unsafe { core::ptr::write_volatile((dma + off) as *mut u16, val) }
+}
+
+#[inline]
+fn dma_read16(dma: usize, off: usize) -> u16 {
+    unsafe { core::ptr::read_volatile((dma + off) as *const u16) }
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+    use super::*;
+
+    fn fake_dma() -> (std::vec::Vec<u8>, usize) {
+        let buf = std::vec![0u8; 4096];
+        let va = buf.as_ptr() as usize;
+        (buf, va)
+    }
+
+    fn dma_read32(dma: usize, off: usize) -> u32 {
+        unsafe { core::ptr::read_volatile((dma + off) as *const u32) }
+    }
+
+    #[test]
+    fn ring_layout_is_sane() {
+        assert!(DMA_MIN_SIZE < 4096);
+        assert_eq!(AVAIL_OFF, DESC_OFF + QUEUE_CAP * 16);
+        assert_eq!(USED_OFF, (AVAIL_OFF + 4 + QUEUE_CAP * 2 + 3) & !3);
+        assert!(REQ_HDR_OFF >= USED_OFF + 4 + QUEUE_CAP * 8);
+        assert_eq!(BLK_VIRTIO_OFF % 4096, 0);
+        assert_eq!((0x8600_0000usize + BLK_VIRTIO_OFF) % 4096, 0);
+    }
+
+    #[test]
+    fn enqueue_in_writes_three_desc_chain() {
+        let (_buf, va) = fake_dma();
+        let gpa = 0x8601_0000usize;
+        let data_gpa = 0x8700_0200u64;
+        let mut d = VirtioBlk::new(0, va, gpa);
+        d.enqueue(42, data_gpa, false);
+        assert_eq!(dma_read32(va, DESC_OFF), (gpa + REQ_HDR_OFF) as u32);
+        assert_eq!(dma_read32(va, DESC_OFF + 8), 16);
+        assert_eq!(dma_read16(va, DESC_OFF + 12), DESC_F_NEXT as u16);
+        assert_eq!(dma_read16(va, DESC_OFF + 14), 1);
+        assert_eq!(dma_read32(va, DESC_OFF + 16), data_gpa as u32);
+        assert_eq!(dma_read32(va, DESC_OFF + 24), SECTOR_SIZE as u32);
+        assert_eq!(
+            dma_read16(va, DESC_OFF + 28),
+            (DESC_F_NEXT | DESC_F_WRITE) as u16
+        );
+        assert_eq!(dma_read16(va, DESC_OFF + 30), 2);
+        assert_eq!(dma_read32(va, DESC_OFF + 32), (gpa + STATUS_OFF) as u32);
+        assert_eq!(dma_read32(va, DESC_OFF + 40), 1);
+        assert_eq!(dma_read16(va, DESC_OFF + 44), DESC_F_WRITE as u16);
+        assert_eq!(dma_read16(va, AVAIL_OFF + 2), 1);
+        assert_eq!(dma_read16(va, AVAIL_OFF + 4), 0);
+        assert_eq!(dma_read32(va, REQ_HDR_OFF), VIRTIO_BLK_T_IN);
+        assert_eq!(dma_read32(va, REQ_HDR_OFF + 8), 42);
+        let st = unsafe { core::ptr::read_volatile((va + STATUS_OFF) as *const u8) };
+        assert_eq!(st, 0xff);
+    }
+
+    #[test]
+    fn enqueue_out_data_is_device_read() {
+        let (_buf, va) = fake_dma();
+        let mut d = VirtioBlk::new(0, va, 0x8601_0000);
+        d.enqueue(7, 0x8800_0000, true);
+        assert_eq!(dma_read32(va, REQ_HDR_OFF), VIRTIO_BLK_T_OUT);
+        assert_eq!(dma_read32(va, REQ_HDR_OFF + 8), 7);
+        assert_eq!(dma_read16(va, DESC_OFF + 28), DESC_F_NEXT as u16);
+        assert_eq!(dma_read16(va, DESC_OFF + 44), DESC_F_WRITE as u16);
+    }
+
+    #[test]
+    fn reap_waits_then_reads_status() {
+        let (_buf, va) = fake_dma();
+        let mut d = VirtioBlk::new(0, va, 0x8601_0000);
+        d.enqueue(0, 0x8700_0000, false);
+        assert_eq!(d.reap(), Err(BlkError::IoError));
+        unsafe { core::ptr::write_volatile((va + STATUS_OFF) as *mut u8, VIRTIO_BLK_S_OK) };
+        dma_write16(va, USED_OFF + 2, 1);
+        assert_eq!(d.reap(), Ok(VIRTIO_BLK_S_OK));
+        assert_eq!(d.used_seen, 1);
+    }
+}

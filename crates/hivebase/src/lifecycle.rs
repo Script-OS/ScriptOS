@@ -334,9 +334,9 @@ pub fn create_offset_fixture(
 /// - 入口 = GPA 0x85000000（内核镜像 QEMU loader 平铺装入 B 区 0x87000000
 ///   起——objcopy 机制，见 run.sh）；**无 memcpy**（内核 + pm/mm/ip/store/
 ///   assembler 装配域镜像均由 loader 装入）。
-/// - **无 virtio MMIO 映射**：net 在 B 非常驻（FS-1 裁决「NORMAL 不常驻
-///   net」；B 侧 demo net 非 W2 范围——如需网必先映射 MMIO，ceiling 见
-///   Coder Result Deferred）。
+/// - **virtio MMIO 恒等 RW**：物理挂载可见性在本层（G 阶段映射）。
+///   未指定隐藏 → 默认可见（权限 tag 层未齐）。F2 探针不加。
+///   设备由 HS 轮转串行；每笔 I/O 重装 QueuePFN。
 pub fn create_workspace_b_fixture(name: &'static str) -> Result<usize, CreateError> {
     let region_start = crate::context::B_GUEST_START;
     let region_size = crate::context::B_GUEST_SIZE;
@@ -372,6 +372,8 @@ pub fn create_workspace_b_fixture(name: &'static str) -> Result<usize, CreateErr
         );
         // W2（A2）：B-ramdisk（恒等 VA、偏移 HPA，RW 无 X；追加不零化）
         build_bramdisk_map(root, mid);
+        // 与 A 同挂载：virtio MMIO 恒等 RW（/disk = fatfs）。
+        build_mmio_map(root, mid, MMIO_START, MMIO_SIZE);
         // SAFETY：handle 由 alloc_slot 返回（在界内、已置 in_use）。
         let ctx = &mut (&mut *GUESTS.0.get())[handle].ctx;
         *ctx = GuestContext::new();
@@ -414,7 +416,11 @@ pub fn create_workspace_b_fixture(name: &'static str) -> Result<usize, CreateErr
     puthex(RAMDISK_START);
     putstr("..");
     puthex(RAMDISK_START + RAMDISK_SIZE);
-    putstr(" RW) — kernel image loaded by QEMU -device loader (no memcpy)\n");
+    putstr(" RW), virtio MMIO ");
+    puthex(MMIO_START);
+    putstr("..");
+    puthex(MMIO_START + MMIO_SIZE);
+    putstr(" identity RW — kernel image loaded by QEMU -device loader (no memcpy)\n");
     Ok(handle)
 }
 

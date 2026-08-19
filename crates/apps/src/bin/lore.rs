@@ -77,7 +77,7 @@ pub extern "C" fn rust_main() -> ! {
     if op == "status" {
         let (err, n, _) = client::vfs_io(CMD_MOUNTS, "/", 0);
         if err == 0 {
-            putstr("lore status -> / = lorefs, /tmp = tmpfs (");
+            putstr("lore status -> / = lorefs, /tmp = tmpfs, /disk = fatfs (");
             putdec(n as usize);
             putstr(" mounts)\n");
         } else {

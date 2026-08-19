@@ -5,8 +5,9 @@
 //! 装入 RAM disk 未用区 0x8A200000（blktest 仅用块 42），pm 运行期复制进
 //! MM 池块后经 process_create 创建（内核 guest 区 HPA → RWX → .bss 可写；
 //! = D46「运行期从存储装载程序」+ D50 RAM disk 数据面的组合延伸）。
-//! 本进程全部可写状态（64KiB 链接栈 + 1MiB+128KiB size-class 堆 + tmpfs inode 表/8KiB heap）
-//! 都在镜像块 .bss 内——**不占独立 MM 可写块**（资源账见 service_pm
+//! 本进程全部可写状态（64KiB 链接栈 + 1MiB+128KiB size-class 堆 + ramfs
+//! 64 节点/8KiB，链进本映像 .bss）都在镜像块内——**不占独立 MM 可写块**
+//! （资源账见 service_pm
 //! fs_scenario / normal_boot 头注释）。
 //!
 //! 架构（D51 方案 C 分层混合）：
@@ -18,7 +19,11 @@
 //! - `/tmp` = tmpfs：.bss 内有界 inode 树（64 节点 + 8KiB `mem::Heap`，
 //!   结构化 ENOSPC）；**内存语义——不参与快照/回滚**（snapshot/rollback 只作用于
 //!   lorefs 根挂载，D51）。
-//! - `/disk` = FAT32 只读挂载后置（FS-2）。
+//! - `/disk` = FAT32（virtio-blk disk_id=1；FS-FAT-W 可写）。
+//!
+//! **FS-VFS**：路径命令经 `crates/fs` `match_mount` + `walk` + `Inode`。
+//! lorefs/tmpfs 仍以本 bin 内 inode shim 实现（抽出 = FS-RAM / FS-LORE）。
+//! `CMD_SNAPSHOT`/`CMD_ROLLBACK` 不进 `Inode`。
 //!
 //! 接口面 = IPC 协议 + 共享块数据面（零新 syscall；协议见 `vfs_protocol`）。
 //! **Task FS-2**：CMD_READ 载荷 `[28..32]=offset` u32；`offset=0 &&
@@ -46,7 +51,7 @@ extern crate alloc;
 use core::arch::global_asm;
 use core::cell::{Cell, UnsafeCell};
 use core::panic::PanicInfo;
-use core::ptr::NonNull;
+
 
 global_asm!(include_str!("../../entry.S"));
 
@@ -54,9 +59,17 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
+use alloc::rc::Rc;
+
+use fs::fs_impls::fatfs::{fat_volume_lba, BlkIoError, BlkStorage, FatFs};
+use fs::fs_impls::ramfs::{self, RamWriteErr};
+use fs::vfs::{
+    format_dirent, match_mount, parent_and_name, register, walk, FileOps, FileSystem, FsFlags,
+    FsProperties, FsType, Inode, InodeRef, NodeKind, VfsError,
+};
+use lore_store::virtual_ino;
 use lore_store::fs::EntryKind;
 use lore_store::{FsBackend, FsError, FsStore, Hash};
-use mem::Heap;
 use shared::{Error, Message};
 use sos_services::bump::BumpAllocator;
 use sos_services::cap_protocol::{CAP_FS_READ, CAP_FS_WRITE, CMD_CAP_QUERY};
@@ -72,12 +85,17 @@ use sos_services::store_protocol::{
 use sos_services::syscall;
 use sos_services::clean;
 use sos_services::quiet;
+use sos_services::blk_protocol::{
+    BLK_PID, BLOCK_SIZE, CMD_READ as BLK_CMD_READ, CMD_SIZE as BLK_CMD_SIZE,
+    CMD_WRITE as BLK_CMD_WRITE, DISK_ID_OFF_RW, DISK_ID_OFF_SIZE, DISK_VIRTIO,
+    ERR_SUCCESS as BLK_OK,
+};
 use sos_services::vfs_protocol::{
     read_slice, write_apply, CMD_LS, CMD_MKDIR, CMD_MOUNTS, CMD_READ, CMD_RM, CMD_ROLLBACK,
     CMD_SHUTDOWN, CMD_SNAPSHOT, CMD_STAT, CMD_WRITE, DATA_OFF, ERR_BADPATH, ERR_CAP_DENIED,
     ERR_EXISTS, ERR_INVALID_ARG, ERR_ISDIR, ERR_NAMETOOLONG, ERR_NOENT, ERR_NOSPC, ERR_NOTDIR,
-    ERR_STORE, ERR_SUCCESS, FS_CONTENT_MAX, GO_MAGIC, MOUNT_ROOT, MOUNT_TMP, NAME_VFS, SCRATCH_VA,
-    STORE_IO_OFF, STORE_IO_SIZE,
+    ERR_ROFS, ERR_STORE, ERR_SUCCESS, FS_CONTENT_MAX, GO_MAGIC, MOUNT_DISK, MOUNT_ROOT, MOUNT_TMP,
+    NAME_VFS, SCRATCH_VA, STORE_IO_OFF, STORE_IO_SIZE, VFS_RAMDISK_VA, WRITE_APPEND,
 };
 
 #[global_allocator]
@@ -119,154 +137,32 @@ struct StoreIoSave(UnsafeCell<[u8; STORE_IO_SIZE]>);
 unsafe impl Sync for StoreIoSave {}
 static STORE_IO_SAVE: StoreIoSave = StoreIoSave(UnsafeCell::new([0; STORE_IO_SIZE]));
 
+/// FAT 扇区 bounce（运行映像 .bss，住在 VFS_HPA 池块内，不是 stash）。
+#[repr(align(512))]
+struct FatBounce([u8; 512]);
+struct FatBounceCell(UnsafeCell<FatBounce>);
+unsafe impl Sync for FatBounceCell {}
+static FAT_BOUNCE: FatBounceCell = FatBounceCell(UnsafeCell::new(FatBounce([0; 512])));
+
+/// vfs GO `[4..12]` = 运行期池块 GPA（`j_mm_alloc` / `vfs_materialize`）。
+struct VfsPoolHpa(UnsafeCell<usize>);
+unsafe impl Sync for VfsPoolHpa {}
+static VFS_POOL_HPA: VfsPoolHpa = VfsPoolHpa(UnsafeCell::new(0));
+
+struct FatSlot(UnsafeCell<Option<FatFs>>);
+unsafe impl Sync for FatSlot {}
+static FAT: FatSlot = FatSlot(UnsafeCell::new(None));
+
 /// lorefs bootstrap 已完成标志（首个 lorefs 操作前惰性执行——bootstrap
 /// 需要 store 数据面 = 客户端区块，GO 时无客户端）。
 struct Bootstrapped(Cell<bool>);
 /// SAFETY：同 RecvBuf（单 hart 顺序执行）。
 unsafe impl Sync for Bootstrapped {}
 
-// ---- tmpfs（.bss 有界 inode 树；内存语义——不参与快照，D51）----
+// ---- tmpfs 在 `fs::fs_impls::ramfs`（FS-RAM）。挂载名仍 tmpfs。----
 
-/// tmpfs 节点数上限（含根）。
-const TMPFS_NODES: usize = 64;
-/// tmpfs 内容 arena 上限（字节）——ENOSPC 结构化边界。MEM-4 起走
-/// `mem::Heap`（不再自建 first-fit / 空闲表）。
-const TMPFS_ARENA: usize = 8 * 1024;
-/// 名字分量上限（字节，不含 NUL）。
-const TMPFS_NAME_MAX: usize = 31;
-
-#[derive(Clone, Copy)]
-struct TmpNode {
-    used: bool,
-    is_dir: bool,
-    name_len: u8,
-    name: [u8; TMPFS_NAME_MAX],
-    /// 父节点下标（根 = 0 自指）。
-    parent: u16,
-    /// 文件内容：arena 内 payload 偏移（`mem::Heap`；len=0 则无块）。
-    off: u32,
-    len: u32,
-    /// 上次写入的 rdtime（SYSCALL_TIME；⑦ 起步，非墙钟）。
-    mtime: u64,
-}
-
-impl TmpNode {
-    const EMPTY: TmpNode = TmpNode {
-        used: false,
-        is_dir: false,
-        name_len: 0,
-        name: [0; TMPFS_NAME_MAX],
-        parent: 0,
-        off: 0,
-        len: 0,
-        mtime: 0,
-    };
-
-    fn name_str(&self) -> &str {
-        core::str::from_utf8(&self.name[..self.name_len as usize]).unwrap_or("")
-    }
-}
-
-struct TmpNodes(UnsafeCell<[TmpNode; TMPFS_NODES]>);
-/// SAFETY：同 RecvBuf。
-unsafe impl Sync for TmpNodes {}
-static TMP_NODES: TmpNodes = TmpNodes(UnsafeCell::new([TmpNode::EMPTY; TMPFS_NODES]));
-
-#[repr(align(16))]
-struct TmpArenaBytes([u8; TMPFS_ARENA]);
-struct TmpArena(UnsafeCell<TmpArenaBytes>);
-/// SAFETY：同 RecvBuf。
-unsafe impl Sync for TmpArena {}
-static TMP_ARENA: TmpArena = TmpArena(UnsafeCell::new(TmpArenaBytes([0; TMPFS_ARENA])));
-
-struct TmpHeap(UnsafeCell<Option<Heap>>);
-/// SAFETY：同 RecvBuf。
-unsafe impl Sync for TmpHeap {}
-static TMP_HEAP: TmpHeap = TmpHeap(UnsafeCell::new(None));
-
-fn tmpfs_heap() -> &'static mut Heap {
-    // SAFETY：单 hart；tmpfs alloc/free 唯一入口。
-    unsafe {
-        let slot = &mut *TMP_HEAP.0.get();
-        if slot.is_none() {
-            let base = (*TMP_ARENA.0.get()).0.as_mut_ptr();
-            *slot = Some(Heap::new(base, TMPFS_ARENA));
-        }
-        slot.as_mut().unwrap()
-    }
-}
-
-fn tmpfs_base() -> usize {
-    // SAFETY：arena 静态，地址恒定。
-    unsafe { (*TMP_ARENA.0.get()).0.as_mut_ptr() as usize }
-}
-
-/// tmpfs 初始化：根目录（下标 0，parent 自指）。
 fn tmpfs_init() {
-    // SAFETY：单 hart 顺序执行；boot 期单次调用。
-    unsafe {
-        let nodes = &mut *TMP_NODES.0.get();
-        nodes[0] = TmpNode {
-            used: true,
-            is_dir: true,
-            name_len: 0,
-            name: [0; TMPFS_NAME_MAX],
-            parent: 0,
-            off: 0,
-            len: 0,
-            mtime: 0,
-        };
-    }
-}
-
-/// 内容分配（MEM-4：`mem::Heap`；size 0 = 无块，偏移 0）。
-fn tmpfs_alloc(size: u32) -> Option<u32> {
-    if size == 0 {
-        return Some(0);
-    }
-    let p = tmpfs_heap().alloc(size as usize)?;
-    Some((p.as_ptr() as usize - tmpfs_base()) as u32)
-}
-
-/// 内容释放（len=0 无块）。
-fn tmpfs_free(off: u32, len: u32) {
-    if len == 0 {
-        return;
-    }
-    let p = (tmpfs_base() + off as usize) as *mut u8;
-    // SAFETY：off/len 来自本堆的成功 alloc。
-    unsafe {
-        if let Some(nn) = NonNull::new(p) {
-            tmpfs_heap().dealloc(nn);
-        }
-    }
-}
-
-/// 逐分量定位节点（从根下标 0 起；返回终点下标）。缺失/类型不符 = None。
-fn tmpfs_walk(comps: &[&str], want_dir: bool) -> Option<usize> {
-    // SAFETY：单 hart 顺序执行。
-    let nodes = unsafe { &*TMP_NODES.0.get() };
-    let mut cur = 0usize;
-    for (i, c) in comps.iter().enumerate() {
-        let last = i + 1 == comps.len();
-        let expect_dir = !last || want_dir;
-        let mut next = None;
-        for (idx, n) in nodes.iter().enumerate() {
-            if n.used && n.parent as usize == cur && n.name_str() == *c {
-                next = Some(idx);
-                break;
-            }
-        }
-        let idx = next?;
-        if expect_dir && !nodes[idx].is_dir {
-            return None;
-        }
-        if !expect_dir && nodes[idx].is_dir {
-            return None;
-        }
-        cur = idx;
-    }
-    Some(cur)
+    ramfs::init();
 }
 
 // ---- lorefs 的 store IPC 接入面（FsStore trait 实现）----
@@ -706,6 +602,7 @@ fn fs_err_name(code: u32) -> &'static str {
         ERR_INVALID_ARG => "InvalidArg",
         ERR_STORE => "Store",
         ERR_NAMETOOLONG => "ENAMETOOLONG",
+        ERR_ROFS => "EROFS",
         _ => "Unknown",
     }
 }
@@ -758,6 +655,344 @@ fn lorefs() -> &'static mut FsBackend<StoreIpc> {
     slot.as_mut().unwrap()
 }
 
+fn vfs_err_code(e: &VfsError) -> u32 {
+    match e {
+        VfsError::NotFound => ERR_NOENT,
+        VfsError::NotADirectory => ERR_NOTDIR,
+        VfsError::IsADirectory => ERR_ISDIR,
+        VfsError::AlreadyExists => ERR_EXISTS,
+        VfsError::NoSpace => ERR_NOSPC,
+        VfsError::BadPath => ERR_BADPATH,
+        VfsError::NameTooLong => ERR_NAMETOOLONG,
+        VfsError::ReadOnly => ERR_ROFS,
+        VfsError::Backend => ERR_STORE,
+    }
+}
+
+fn join_abs(parent: &str, name: &str) -> String {
+    if parent == "/" {
+        alloc::format!("/{name}")
+    } else {
+        alloc::format!("{parent}/{name}")
+    }
+}
+
+fn kind_from_entry(k: EntryKind) -> NodeKind {
+    match k {
+        EntryKind::File => NodeKind::File,
+        EntryKind::Dir => NodeKind::Dir,
+    }
+}
+
+// ---- FS-VFS inode shims（仍住在本 bin；抽出 = FS-RAM / FS-LORE）----
+
+struct LoreMount;
+struct LoreNode {
+    path: String,
+}
+
+impl FileSystem for LoreMount {
+    fn name(&self) -> &'static str {
+        "lorefs"
+    }
+    fn root_inode(&self) -> InodeRef {
+        Rc::new(LoreNode {
+            path: String::from("/"),
+        })
+    }
+}
+
+impl FileOps for LoreNode {
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<usize, VfsError> {
+        let content = lorefs().read(&self.path).map_err(fs_to_vfs)?;
+        let start = offset as usize;
+        if start >= content.len() {
+            return Ok(0);
+        }
+        let n = (content.len() - start).min(buf.len());
+        buf[..n].copy_from_slice(&content[start..start + n]);
+        Ok(n)
+    }
+
+    fn readdir_at(&self, offset: u64) -> Result<Vec<(String, NodeKind)>, VfsError> {
+        let entries = lorefs().ls(&self.path).map_err(fs_to_vfs)?;
+        Ok(entries
+            .into_iter()
+            .skip(offset as usize)
+            .map(|(n, k)| (n, kind_from_entry(k)))
+            .collect())
+    }
+}
+
+impl Inode for LoreNode {
+    fn ino(&self) -> u64 {
+        match lorefs().stat(&self.path) {
+            Ok((kind, obj)) => virtual_ino(&self.path, kind, &obj),
+            Err(_) => 0,
+        }
+    }
+    fn type_(&self) -> NodeKind {
+        self.metadata().map(|m| m.kind).unwrap_or(NodeKind::File)
+    }
+    fn size(&self) -> u64 {
+        self.metadata().map(|m| m.size).unwrap_or(0)
+    }
+    fn mtime(&self) -> u64 {
+        self.metadata().map(|m| m.mtime).unwrap_or(0)
+    }
+    fn metadata(&self) -> Result<fs::vfs::NodeMeta, VfsError> {
+        let (kind, size, mtime) = lorefs().stat_meta(&self.path).map_err(fs_to_vfs)?;
+        let (_, obj) = lorefs().stat(&self.path).map_err(fs_to_vfs)?;
+        Ok(fs::vfs::NodeMeta {
+            kind: kind_from_entry(kind),
+            size,
+            mtime,
+            ino: virtual_ino(&self.path, kind, &obj),
+        })
+    }
+    fn lookup(&self, name: &str) -> Result<InodeRef, VfsError> {
+        let child = join_abs(&self.path, name);
+        lorefs().stat_meta(&child).map_err(fs_to_vfs)?;
+        Ok(Rc::new(LoreNode { path: child }))
+    }
+    fn create(&self, name: &str, kind: NodeKind) -> Result<InodeRef, VfsError> {
+        let child = join_abs(&self.path, name);
+        match kind {
+            NodeKind::Dir => lorefs().mkdir(&child, syscall::time()).map_err(fs_to_vfs)?,
+            NodeKind::File => lorefs()
+                .write(&child, &[], syscall::time())
+                .map_err(fs_to_vfs)?,
+        }
+        Ok(Rc::new(LoreNode { path: child }))
+    }
+    fn unlink(&self, name: &str) -> Result<(), VfsError> {
+        lorefs().rm(&join_abs(&self.path, name)).map_err(fs_to_vfs)
+    }
+}
+
+fn fs_to_vfs(e: FsError) -> VfsError {
+    match e {
+        FsError::Store(_) => VfsError::Backend,
+        FsError::NotFound { .. } => VfsError::NotFound,
+        FsError::NotADirectory { .. } => VfsError::NotADirectory,
+        FsError::IsADirectory { .. } => VfsError::IsADirectory,
+        FsError::AlreadyExists { .. } => VfsError::AlreadyExists,
+        FsError::NoSpace => VfsError::NoSpace,
+        FsError::BadPath { .. } => VfsError::BadPath,
+    }
+}
+
+struct TmpMount;
+
+impl FileSystem for TmpMount {
+    fn name(&self) -> &'static str {
+        "tmpfs"
+    }
+    fn root_inode(&self) -> InodeRef {
+        ramfs::global().root_inode()
+    }
+}
+
+struct LoreFsType;
+struct TmpFsType;
+static LORE_FS_TYPE: LoreFsType = LoreFsType;
+static TMP_FS_TYPE: TmpFsType = TmpFsType;
+
+impl FsType for LoreFsType {
+    fn name(&self) -> &'static str {
+        "lorefs"
+    }
+    fn properties(&self) -> FsProperties {
+        FsProperties::empty()
+    }
+    fn create(&self) -> Result<Rc<dyn FileSystem>, VfsError> {
+        Ok(Rc::new(LoreMount))
+    }
+}
+
+impl FsType for TmpFsType {
+    fn name(&self) -> &'static str {
+        "tmpfs"
+    }
+    fn properties(&self) -> FsProperties {
+        FsProperties::empty()
+    }
+    fn create(&self) -> Result<Rc<dyn FileSystem>, VfsError> {
+        Ok(Rc::new(TmpMount))
+    }
+}
+
+fn backend_fs(name: &str) -> &'static dyn FileSystem {
+    match name {
+        "tmpfs" => {
+            static TMP: TmpMount = TmpMount;
+            &TMP
+        }
+        "fatfs" => {
+            static FATM: FatMount = FatMount;
+            &FATM
+        }
+        _ => {
+            static LORE: LoreMount = LoreMount;
+            &LORE
+        }
+    }
+}
+
+struct FatMount;
+
+impl FileSystem for FatMount {
+    fn name(&self) -> &'static str {
+        "fatfs"
+    }
+    fn flags(&self) -> FsFlags {
+        FsFlags::empty()
+    }
+    fn root_inode(&self) -> InodeRef {
+        // SAFETY：fat_ensure 之后才 walk。
+        unsafe { (*FAT.0.get()).as_ref().expect("fatfs not mounted").root_inode() }
+    }
+}
+
+fn bounce_off() -> u32 {
+    (core::ptr::addr_of!(FAT_BOUNCE) as usize - 0x4000_0000) as u32
+}
+
+fn vfs_pool_hpa() -> usize {
+    unsafe { *VFS_POOL_HPA.0.get() }
+}
+
+fn fat_read512(lba: u64, buf: &mut [u8]) -> Result<(), BlkIoError> {
+    if buf.len() != BLOCK_SIZE {
+        return Err(BlkIoError::Io);
+    }
+    let hpa = vfs_pool_hpa();
+    if hpa == 0 || hpa == VFS_RAMDISK_VA {
+        return Err(BlkIoError::Io);
+    }
+    let msg = send_msg_mut();
+    *msg = Message::new();
+    msg.payload[0] = BLK_CMD_READ;
+    msg.payload[4..12].copy_from_slice(&lba.to_le_bytes());
+    msg.payload[12..20].copy_from_slice(&(hpa as u64).to_le_bytes());
+    msg.payload[20..24].copy_from_slice(&bounce_off().to_le_bytes());
+    msg.payload[DISK_ID_OFF_RW..DISK_ID_OFF_RW + 4].copy_from_slice(&DISK_VIRTIO.to_le_bytes());
+    let err = syscall::ipc_send(BLK_PID, msg);
+    if err != Error::Success {
+        return Err(BlkIoError::Io);
+    }
+    let reply = wait_blk_reply(BLK_CMD_READ);
+    if payload_u32(&reply, 4) != BLK_OK {
+        return Err(BlkIoError::Io);
+    }
+    // SAFETY：bounce 在本映像 .bss（VFS_HPA 池块）；blk DMA 已完成。
+    let src = unsafe { &*FAT_BOUNCE.0.get() };
+    buf.copy_from_slice(&src.0);
+    Ok(())
+}
+
+fn fat_write512(lba: u64, buf: &[u8]) -> Result<(), BlkIoError> {
+    if buf.len() != BLOCK_SIZE {
+        return Err(BlkIoError::Io);
+    }
+    let hpa = vfs_pool_hpa();
+    if hpa == 0 || hpa == VFS_RAMDISK_VA {
+        return Err(BlkIoError::Io);
+    }
+    // SAFETY：bounce 在本映像 .bss（VFS_HPA 池块）。
+    {
+        let dst = unsafe { &mut *FAT_BOUNCE.0.get() };
+        dst.0.copy_from_slice(buf);
+    }
+    let msg = send_msg_mut();
+    *msg = Message::new();
+    msg.payload[0] = BLK_CMD_WRITE;
+    msg.payload[4..12].copy_from_slice(&lba.to_le_bytes());
+    msg.payload[12..20].copy_from_slice(&(hpa as u64).to_le_bytes());
+    msg.payload[20..24].copy_from_slice(&bounce_off().to_le_bytes());
+    msg.payload[DISK_ID_OFF_RW..DISK_ID_OFF_RW + 4].copy_from_slice(&DISK_VIRTIO.to_le_bytes());
+    if syscall::ipc_send(BLK_PID, msg) != Error::Success {
+        return Err(BlkIoError::Io);
+    }
+    let reply = wait_blk_reply(BLK_CMD_WRITE);
+    if payload_u32(&reply, 4) != BLK_OK {
+        return Err(BlkIoError::Io);
+    }
+    Ok(())
+}
+
+fn wait_blk_reply(cmd: u8) -> Message {
+    loop {
+        let reply = recv_reply();
+        let sender = unsafe { core::ptr::read_volatile(&reply.sender as *const u32) } as usize;
+        let echo = unsafe { core::ptr::read_volatile(reply.payload.as_ptr()) };
+        if sender == BLK_PID && echo == cmd {
+            return reply;
+        }
+        if sender == PM_PID && echo == CMD_SHUTDOWN {
+            shutdown_flow();
+        }
+        if !quiet() {
+            putstr("[sos-services] service-vfs: unexpected message during blk wait (payload[0]=");
+            putdec(echo as usize);
+            putstr(") — ignored\n");
+        }
+    }
+}
+
+fn fat_ensure() -> Result<(), VfsError> {
+    // SAFETY：单 hart。
+    if unsafe { (*FAT.0.get()).is_some() } {
+        return Ok(());
+    }
+    let hpa = vfs_pool_hpa();
+    if hpa == 0 || hpa == VFS_RAMDISK_VA {
+        putstr("[sos-services] service-vfs: fatfs mount refused: VFS_HPA missing or stash\n");
+        return Err(VfsError::Backend);
+    }
+    let msg = send_msg_mut();
+    *msg = Message::new();
+    msg.payload[0] = BLK_CMD_SIZE;
+    msg.payload[DISK_ID_OFF_SIZE..DISK_ID_OFF_SIZE + 4].copy_from_slice(&DISK_VIRTIO.to_le_bytes());
+    if syscall::ipc_send(BLK_PID, msg) != Error::Success {
+        return Err(VfsError::Backend);
+    }
+    let reply = wait_blk_reply(BLK_CMD_SIZE);
+    if payload_u32(&reply, 4) != BLK_OK {
+        return Err(VfsError::Backend);
+    }
+    let nsectors = payload_u64(&reply, 8);
+    if nsectors == 0 {
+        return Err(VfsError::Backend);
+    }
+    let mut sec0 = [0u8; 512];
+    if fat_read512(0, &mut sec0).is_err() {
+        return Err(VfsError::Backend);
+    }
+    let base = fat_volume_lba(&sec0);
+    let vis = nsectors.saturating_sub(base);
+    if vis == 0 {
+        return Err(VfsError::Backend);
+    }
+    let storage = BlkStorage::new(vis, base, fat_read512, Some(fat_write512));
+    let fs = FatFs::mount(storage)?;
+    unsafe { *FAT.0.get() = Some(fs) };
+    if !quiet() {
+        putstr("[sos-services] service-vfs: fatfs mounted /disk (disk_id=1, ");
+        putdec(vis as usize);
+        putstr(" sectors, part lba ");
+        putdec(base as usize);
+        putstr(", bounce in VFS_HPA pool)\n");
+    }
+    Ok(())
+}
+
+fn register_fs_types() {
+    fs::init();
+    let _ = register(&LORE_FS_TYPE);
+    let _ = register(&TMP_FS_TYPE);
+}
+
 /// 服务入口（entry.S 清 bss、设链接栈后调用；不返回）。
 #[no_mangle]
 pub extern "C" fn rust_main() -> ! {
@@ -776,13 +1011,17 @@ pub extern "C" fn rust_main() -> ! {
         let err = syscall::ipc_recv(msg);
         let magic = unsafe { core::ptr::read_volatile(msg.payload.as_ptr() as *const u32) };
         if err == Error::Success && magic == GO_MAGIC {
+            let hpa = payload_u64(msg, 4) as usize;
+            // SAFETY：GO 后单次写入；禁止 stash / 零。
+            unsafe { *VFS_POOL_HPA.0.get() = hpa };
             break;
         }
     }
     if !quiet() {
-        putstr("[sos-services] service-vfs: go received — mounts: / = lorefs (lore repo branch tip, snapshot/rollback = branch ops), /tmp = tmpfs (volatile, no snapshot), /disk = fat32-ro (FS-2 deferred) (D51)\n");
+        putstr("[sos-services] service-vfs: go received — mounts: / = lorefs (lore repo branch tip, snapshot/rollback = branch ops), /tmp = tmpfs (volatile, no snapshot), /disk = fatfs (FAT32, virtio-blk) (D51)\n");
     }
     tmpfs_init();
+    register_fs_types();
     register_as_provider();
 
     loop {
@@ -911,8 +1150,10 @@ fn handle_mounts() {
     putstr(MOUNT_ROOT);
     putstr(" (lore repo current branch tip; CoW tree commits), /tmp = ");
     putstr(MOUNT_TMP);
-    putstr(" (volatile inode tree, excluded from snapshot), /disk = fat32-ro (FS-2 deferred) (D51)\n");
-    reply(CMD_MOUNTS, ERR_SUCCESS, 2, 0);
+    putstr(" (volatile inode tree, excluded from snapshot), /disk = ");
+    putstr(MOUNT_DISK);
+    putstr(" (FAT32, virtio-blk disk_id=1) (D51)\n");
+    reply(CMD_MOUNTS, ERR_SUCCESS, 3, 0);
 }
 
 /// FS 命令公共前置：cap 拦截 → 客户端区块映射 → 路径读取 → 分发。
@@ -991,12 +1232,15 @@ fn own_pid() -> usize {
 }
 
 /// 命令分发（客户端区块已映射；路径已校验 UTF-8）。
-/// `io_off`：READ = 读 offset；WRITE = 写 offset（0=覆盖）。
+///
+/// Linux VFS 形（Tolaria《Linux 文件系统》：path_init → link_path_walk →
+/// 末组件）。这里：`split_path` 校验 → `match_mount` 选 super → `walk`
+/// 逐级 `lookup`。`file`/`dentry` 本波不做。snapshot/rollback 仍是
+/// lore 分支，不进 inode。
+///
+/// WRITE 仍走既有 `fs_write`/`tmp_write`：一次 lore 提交（多一次
+/// create 空文件会改 tip seq），ENOSPC 文案逐字。
 fn dispatch(cmd: u8, path: &str, data_off: usize, data_len: usize, io_off: u32) {
-    // snapshot/rollback 的参数 = 分支名（非 '/' 前缀路径）——不走
-    // split_path（会误判 BadPath）。分支操作不读树（snapshot 只动分支、
-    // rollback 经自身 tips/历史定位恢复）→ bootstrap 非必需；后续首个
-    // 树操作时惰性 bootstrap。
     if cmd == CMD_SNAPSHOT {
         fs_snapshot(path);
         return;
@@ -1005,19 +1249,37 @@ fn dispatch(cmd: u8, path: &str, data_off: usize, data_len: usize, io_off: u32) 
         fs_rollback(path);
         return;
     }
-    let comps = match split_path(path) {
-        Ok(c) => c,
-        Err(code) => {
-            put_path_err(cmd, path, code);
-            reply(cmd, code, 0, 0);
+    if let Err(code) = split_path(path) {
+        put_path_err(cmd, path, code);
+        reply(cmd, code, 0, 0);
+        return;
+    }
+    let Some((fs_name, _prefix, rel)) = match_mount(path) else {
+        put_path_err(cmd, path, ERR_BADPATH);
+        reply(cmd, ERR_BADPATH, 0, 0);
+        return;
+    };
+    let is_tmp = fs_name == "tmpfs";
+    let is_disk = fs_name == "fatfs";
+
+    if is_disk {
+        if let Err(e) = fat_ensure() {
+            reply(cmd, vfs_err_code(&e), 0, 0);
             return;
         }
-    };
-    // 路由：/tmp → tmpfs；其余（含 /）→ lorefs。
-    let is_tmp = comps.first() == Some(&"tmp");
+    }
 
-    // lorefs 惰性 bootstrap（需要客户端区块 = 已映射，此处方可执行）。
-    if !is_tmp && !BOOTSTRAPPED.0.get() {
+    if matches!(cmd, CMD_WRITE | CMD_MKDIR | CMD_RM)
+        && backend_fs(fs_name).flags().contains(FsFlags::RDONLY)
+    {
+        putstr("[sos-services] service-vfs: ");
+        put_path(path);
+        putstr(" = EROFS (RDONLY)\n");
+        reply(cmd, ERR_ROFS, 0, 0);
+        return;
+    }
+
+    if !is_tmp && !is_disk && !BOOTSTRAPPED.0.get() {
         match lorefs().bootstrap() {
             Ok(()) => {
                 BOOTSTRAPPED.0.set(true);
@@ -1037,20 +1299,282 @@ fn dispatch(cmd: u8, path: &str, data_off: usize, data_len: usize, io_off: u32) 
         }
     }
 
-    match (cmd, is_tmp) {
-        (CMD_LS, false) => fs_ls(path),
-        (CMD_LS, true) => tmp_ls(&comps[1..]),
-        (CMD_STAT, false) => fs_stat(path),
-        (CMD_STAT, true) => tmp_stat(&comps[1..]),
-        (CMD_READ, false) => fs_read(path, io_off, data_len as u32),
-        (CMD_READ, true) => tmp_read(&comps[1..], io_off, data_len as u32),
-        (CMD_WRITE, false) => fs_write(path, data_off, data_len, io_off),
-        (CMD_WRITE, true) => tmp_write(&comps[1..], data_off, data_len, io_off),
-        (CMD_MKDIR, false) => fs_mkdir(path),
-        (CMD_MKDIR, true) => tmp_mkdir(&comps[1..]),
-        (CMD_RM, false) => fs_rm(path),
-        (CMD_RM, true) => tmp_rm(&comps[1..]),
+    let fs = backend_fs(fs_name);
+    match cmd {
+        CMD_LS => dispatch_ls(path, fs, rel, is_tmp),
+        CMD_STAT => dispatch_stat(path, fs, rel, is_tmp),
+        CMD_READ => dispatch_read(path, fs, rel, is_tmp, io_off, data_len as u32),
+        CMD_WRITE => {
+            // 末组件 create-on-write 留在既有写路径（单次 commit / ENOSPC）。
+            if is_tmp {
+                let comps: Vec<&str> = if rel == "/" {
+                    Vec::new()
+                } else {
+                    rel[1..].split('/').collect()
+                };
+                tmp_write(&comps, data_off, data_len, io_off);
+            } else if is_disk {
+                disk_write(fs, rel, data_off, data_len, io_off);
+            } else {
+                fs_write(path, data_off, data_len, io_off);
+            }
+        }
+        CMD_MKDIR => dispatch_mkdir(path, fs, rel, is_tmp),
+        CMD_RM => dispatch_rm(path, fs, rel, is_tmp),
         _ => reply(cmd, ERR_INVALID_ARG, 0, 0),
+    }
+}
+
+fn dispatch_ls(path: &str, fs: &dyn FileSystem, rel: &str, is_tmp: bool) {
+    let node = match walk(fs, rel) {
+        Ok(n) => n,
+        Err(e) => {
+            // tmpfs LS 文件/中途非目录：旧实现 want_dir → ENOENT，无日志。
+            let code = if is_tmp {
+                ERR_NOENT
+            } else {
+                vfs_err_code(&e)
+            };
+            if !is_tmp {
+                put_path_err(CMD_LS, path, code);
+            }
+            reply(CMD_LS, code, 0, 0);
+            return;
+        }
+    };
+    if node.type_() == NodeKind::File {
+        if is_tmp {
+            reply(CMD_LS, ERR_NOENT, 0, 0);
+        } else {
+            put_path_err(CMD_LS, path, ERR_NOTDIR);
+            reply(CMD_LS, ERR_NOTDIR, 0, 0);
+        }
+        return;
+    }
+    let mut entries = match node.readdir_at(0) {
+        Ok(e) => e,
+        Err(e) => {
+            if !is_tmp {
+                put_path_err(CMD_LS, path, vfs_err_code(&e));
+            }
+            reply(CMD_LS, if is_tmp { ERR_NOENT } else { vfs_err_code(&e) }, 0, 0);
+            return;
+        }
+    };
+    if path == "/" {
+        if !entries.iter().any(|(n, _)| n == "tmp") {
+            entries.push((String::from("tmp"), NodeKind::Dir));
+        }
+        if !entries.iter().any(|(n, _)| n == "disk") {
+            entries.push((String::from("disk"), NodeKind::Dir));
+        }
+    }
+    let mut out = String::new();
+    for (n, k) in &entries {
+        format_dirent(n, *k, &mut out);
+    }
+    let bytes = out.as_bytes();
+    block_write(DATA_OFF, bytes);
+    if is_tmp {
+        if !clean() {
+            putstr("[sos-services] service-vfs: ls ");
+            put_path(path);
+            putstr(" -> ");
+            putdec(entries.len());
+            putstr(" entries (tmpfs, volatile)\n");
+        }
+    } else if !quiet() {
+        putstr("[sos-services] service-vfs: ls ");
+        put_path(path);
+        putstr(" -> ");
+        putdec(entries.len());
+        putstr(" entries (lorefs)\n");
+    }
+    reply(CMD_LS, ERR_SUCCESS, bytes.len() as u64, entries.len() as u64);
+}
+
+fn dispatch_stat(path: &str, fs: &dyn FileSystem, rel: &str, is_tmp: bool) {
+    match walk(fs, rel) {
+        Ok(n) => {
+            let meta = match n.metadata() {
+                Ok(m) => m,
+                Err(e) => {
+                    if !is_tmp {
+                        put_path_err(CMD_STAT, path, vfs_err_code(&e));
+                    }
+                    reply(CMD_STAT, vfs_err_code(&e), 0, 0);
+                    return;
+                }
+            };
+            let kind = if meta.kind == NodeKind::Dir {
+                EntryKind::Dir as u64
+            } else {
+                EntryKind::File as u64
+            };
+            let size = if meta.kind == NodeKind::Dir { 0 } else { meta.size };
+            reply_mtime(CMD_STAT, ERR_SUCCESS, kind, size, meta.mtime);
+        }
+        Err(e) => {
+            if !is_tmp {
+                put_path_err(CMD_STAT, path, vfs_err_code(&e));
+            }
+            reply(CMD_STAT, vfs_err_code(&e), 0, 0);
+        }
+    }
+}
+
+fn dispatch_read(path: &str, fs: &dyn FileSystem, rel: &str, is_tmp: bool, offset: u32, len: u32) {
+    let node = match walk(fs, rel) {
+        Ok(n) => n,
+        Err(e) => {
+            if !is_tmp {
+                put_path_err(CMD_READ, path, vfs_err_code(&e));
+            }
+            reply(CMD_READ, vfs_err_code(&e), 0, 0);
+            return;
+        }
+    };
+    if node.type_() == NodeKind::Dir {
+        reply(CMD_READ, ERR_ISDIR, 0, 0);
+        return;
+    }
+    let mut hold = vec![0u8; FS_CONTENT_MAX + 1];
+    let got = match node.read_at(0, &mut hold) {
+        Ok(n) => n,
+        Err(e) => {
+            if !is_tmp {
+                put_path_err(CMD_READ, path, vfs_err_code(&e));
+            }
+            reply(CMD_READ, vfs_err_code(&e), 0, 0);
+            return;
+        }
+    };
+    if offset == 0 && len == 0 && got > FS_CONTENT_MAX {
+        reply(CMD_READ, ERR_NAMETOOLONG, 0, 0);
+        return;
+    }
+    let slice = read_slice(&hold[..got.min(FS_CONTENT_MAX)], offset, len);
+    block_write(DATA_OFF, slice);
+    if is_tmp {
+        if offset == 0 && len == 0 {
+            if !clean() {
+                putstr("[sos-services] service-vfs: read ");
+                put_path(path);
+                putstr(" -> ");
+                putdec(slice.len());
+                putstr(" bytes (tmpfs)\n");
+            }
+        } else if !quiet() {
+            putstr("[sos-services] service-vfs: read ");
+            put_path(path);
+            putstr(" off=");
+            putdec(offset as usize);
+            putstr(" len=");
+            putdec(slice.len());
+            putstr(" (tmpfs)\n");
+        }
+    } else if !quiet() {
+        if offset == 0 && len == 0 {
+            putstr("[sos-services] service-vfs: read ");
+            put_path(path);
+            putstr(" -> ");
+            putdec(slice.len());
+            putstr(" bytes (lorefs, verified checkout)\n");
+        } else {
+            putstr("[sos-services] service-vfs: read ");
+            put_path(path);
+            putstr(" off=");
+            putdec(offset as usize);
+            putstr(" len=");
+            putdec(slice.len());
+            putstr(" (lorefs)\n");
+        }
+    }
+    reply(CMD_READ, ERR_SUCCESS, slice.len() as u64, 0);
+}
+
+fn dispatch_mkdir(path: &str, fs: &dyn FileSystem, rel: &str, is_tmp: bool) {
+    if is_tmp {
+        ramfs::global().set_clock(syscall::time());
+    }
+    let Some((parent_rel, name)) = parent_and_name(rel) else {
+        reply(CMD_MKDIR, ERR_EXISTS, 0, 0);
+        return;
+    };
+    let parent = match walk(fs, parent_rel) {
+        Ok(n) => n,
+        Err(e) => {
+            if !is_tmp {
+                put_path_err(CMD_MKDIR, path, vfs_err_code(&e));
+            }
+            reply(CMD_MKDIR, vfs_err_code(&e), 0, 0);
+            return;
+        }
+    };
+    match parent.create(name, NodeKind::Dir) {
+        Ok(_) => {
+            if is_tmp {
+                if !clean() {
+                    putstr("[sos-services] service-vfs: mkdir ");
+                    put_path(path);
+                    putstr(" -> ok (tmpfs)\n");
+                }
+            } else if !quiet() {
+                putstr("[sos-services] service-vfs: mkdir ");
+                put_path(path);
+                putstr(" -> ok (lorefs tree commit)\n");
+            }
+            reply(CMD_MKDIR, ERR_SUCCESS, 0, 0);
+        }
+        Err(VfsError::NoSpace) if is_tmp => {
+            putstr("[sos-services] service-vfs: tmpfs mkdir ENOSPC: node table exhausted — structured\n");
+            reply(CMD_MKDIR, ERR_NOSPC, 0, 0);
+        }
+        Err(e) => {
+            if !is_tmp {
+                put_path_err(CMD_MKDIR, path, vfs_err_code(&e));
+            }
+            reply(CMD_MKDIR, vfs_err_code(&e), 0, 0);
+        }
+    }
+}
+
+fn dispatch_rm(path: &str, fs: &dyn FileSystem, rel: &str, is_tmp: bool) {
+    let Some((parent_rel, name)) = parent_and_name(rel) else {
+        reply(CMD_RM, ERR_ISDIR, 0, 0);
+        return;
+    };
+    let parent = match walk(fs, parent_rel) {
+        Ok(n) => n,
+        Err(e) => {
+            if !is_tmp {
+                put_path_err(CMD_RM, path, vfs_err_code(&e));
+            }
+            reply(CMD_RM, vfs_err_code(&e), 0, 0);
+            return;
+        }
+    };
+    match parent.unlink(name) {
+        Ok(()) => {
+            if is_tmp {
+                if !clean() {
+                    putstr("[sos-services] service-vfs: rm ");
+                    put_path(path);
+                    putstr(" -> ok (tmpfs)\n");
+                }
+            } else if !quiet() {
+                putstr("[sos-services] service-vfs: rm ");
+                put_path(path);
+                putstr(" -> ok (lorefs tree commit)\n");
+            }
+            reply(CMD_RM, ERR_SUCCESS, 0, 0);
+        }
+        Err(e) => {
+            if !is_tmp {
+                put_path_err(CMD_RM, path, vfs_err_code(&e));
+            }
+            reply(CMD_RM, vfs_err_code(&e), 0, 0);
+        }
     }
 }
 
@@ -1103,6 +1627,7 @@ fn fs_rollback(name: &str) {
 
 // ---- lorefs 命令实现 ----
 
+#[allow(dead_code)]
 fn fs_ls(path: &str) {
     match lorefs().ls(path) {
         Ok(entries) => {
@@ -1142,6 +1667,7 @@ fn fs_ls(path: &str) {
     }
 }
 
+#[allow(dead_code)]
 fn fs_stat(path: &str) {
     match lorefs().stat_meta(path) {
         Ok((kind, size, mtime)) => {
@@ -1154,6 +1680,7 @@ fn fs_stat(path: &str) {
     }
 }
 
+#[allow(dead_code)]
 fn fs_read(path: &str, offset: u32, len: u32) {
     match lorefs().read(path) {
         Ok(content) => {
@@ -1236,6 +1763,7 @@ fn fs_write(path: &str, data_off: usize, data_len: usize, write_off: u32) {
     }
 }
 
+#[allow(dead_code)]
 fn fs_mkdir(path: &str) {
     match lorefs().mkdir(path, syscall::time()) {
         Ok(()) => {
@@ -1253,6 +1781,7 @@ fn fs_mkdir(path: &str) {
     }
 }
 
+#[allow(dead_code)]
 fn fs_rm(path: &str) {
     match lorefs().rm(path) {
         Ok(()) => {
@@ -1300,364 +1829,154 @@ fn put_path_err(cmd: u8, path: &str, code: u32) {
 
 // ---- tmpfs 命令实现（路径分量已剥去 "tmp"）----
 
-/// 打印 tmpfs 完整路径（诊断行用；comps 为剥去 "tmp" 后的分量）。
-fn put_tmp_path(comps: &[&str]) {
-    putstr("/tmp");
-    for c in comps {
-        putstr("/");
-        putstr(c);
-    }
-}
-
-fn tmp_ls(comps: &[&str]) {
-    match tmpfs_walk(comps, true) {
-        Some(dir) => {
-            // SAFETY：单 hart 顺序执行。
-            let nodes = unsafe { &*TMP_NODES.0.get() };
-            let mut out = String::new();
-            let mut count = 0usize;
-            for n in nodes.iter() {
-                if n.used && n.parent as usize == dir {
-                    out.push_str(n.name_str());
-                    if n.is_dir {
-                        out.push('/');
-                    }
-                    out.push('\n');
-                    count += 1;
-                }
-            }
-            let bytes = out.as_bytes();
-            block_write(DATA_OFF, bytes);
-            // 三模式 debug 分级（2026-08-17）：tmpfs per-command 结果行 =
-            // N1 例外证据行——'D'/'V' 打印、'N' 纯净静默。
-            if !clean() {
-                putstr("[sos-services] service-vfs: ls ");
-                put_tmp_path(comps);
-                putstr(" -> ");
-                putdec(count);
-                putstr(" entries (tmpfs, volatile)\n");
-            }
-            reply(CMD_LS, ERR_SUCCESS, bytes.len() as u64, count as u64);
-        }
-        None => {
-            reply(CMD_LS, ERR_NOENT, 0, 0);
-        }
-    }
-}
-
-fn tmp_stat(comps: &[&str]) {
-    if comps.is_empty() {
-        reply(CMD_STAT, ERR_SUCCESS, EntryKind::Dir as u64, 0);
+fn disk_write(fs: &dyn FileSystem, rel: &str, data_off: usize, data_len: usize, write_off: u32) {
+    if rel == "/" {
+        reply(CMD_WRITE, ERR_ISDIR, 0, 0);
         return;
     }
-    match tmpfs_walk(comps, false) {
-        Some(idx) => {
-            // SAFETY：单 hart 顺序执行。
-            let nodes = unsafe { &*TMP_NODES.0.get() };
-            let n = nodes[idx];
-            reply_mtime(
-                CMD_STAT,
-                ERR_SUCCESS,
-                if n.is_dir { EntryKind::Dir as u64 } else { EntryKind::File as u64 },
-                n.len as u64,
-                n.mtime,
-            );
+    let Some((parent_rel, name)) = parent_and_name(rel) else {
+        reply(CMD_WRITE, ERR_ISDIR, 0, 0);
+        return;
+    };
+    let parent = match walk(fs, parent_rel) {
+        Ok(n) => n,
+        Err(e) => {
+            reply(CMD_WRITE, vfs_err_code(&e), 0, 0);
+            return;
         }
-        None => match tmpfs_walk(comps, true) {
-            Some(_) => reply(CMD_STAT, ERR_SUCCESS, EntryKind::Dir as u64, 0),
-            None => reply(CMD_STAT, ERR_NOENT, 0, 0),
+    };
+    let file = match parent.lookup(name) {
+        Ok(n) if n.type_() == NodeKind::Dir => {
+            reply(CMD_WRITE, ERR_ISDIR, 0, 0);
+            return;
+        }
+        Ok(n) => n,
+        Err(VfsError::NotFound) => match parent.create(name, NodeKind::File) {
+            Ok(n) => n,
+            Err(e) => {
+                reply(CMD_WRITE, vfs_err_code(&e), 0, 0);
+                return;
+            }
         },
-    }
-}
-
-fn tmp_read(comps: &[&str], offset: u32, req_len: u32) {
-    if comps.is_empty() {
-        reply(CMD_READ, ERR_ISDIR, 0, 0);
-        return;
-    }
-    match tmpfs_walk(comps, false) {
-        Some(idx) => {
-            // SAFETY：单 hart 顺序执行。
-            let (off, file_len) = {
-                let nodes = unsafe { &*TMP_NODES.0.get() };
-                (nodes[idx].off, nodes[idx].len)
-            };
-            let mut out = vec![0u8; file_len as usize];
-            // SAFETY：arena 在 .bss 内、off/len 由分配器维护。
-            unsafe {
-                let arena = &(*TMP_ARENA.0.get()).0;
-                out.copy_from_slice(&arena[off as usize..(off + file_len) as usize]);
-            }
-            let slice = read_slice(&out, offset, req_len);
-            block_write(DATA_OFF, slice);
-            if offset == 0 && req_len == 0 {
-                // 三模式 debug 分级（2026-08-17）：tmpfs per-command 结果行 =
-                // N1 例外证据行——'D'/'V' 打印、'N' 纯净静默。
-                // VERIFY 锚点：offset=0&&len=0 路径逐字保留。
-                if !clean() {
-                    putstr("[sos-services] service-vfs: read ");
-                    put_tmp_path(comps);
-                    putstr(" -> ");
-                    putdec(slice.len());
-                    putstr(" bytes (tmpfs)\n");
+        Err(e) => {
+            reply(CMD_WRITE, vfs_err_code(&e), 0, 0);
+            return;
+        }
+    };
+    let mut incoming = vec![0u8; data_len];
+    block_read(data_off, &mut incoming);
+    let off = if write_off == WRITE_APPEND {
+        file.size()
+    } else {
+        write_off as u64
+    };
+    match file.write_at(off, &incoming) {
+        Ok(n) => {
+            if !quiet() {
+                putstr("[sos-services] service-vfs: write ");
+                put_path("/disk");
+                if rel != "/" {
+                    put_path(rel);
                 }
-            } else if !quiet() {
-                putstr("[sos-services] service-vfs: read ");
-                put_tmp_path(comps);
-                putstr(" off=");
-                putdec(offset as usize);
-                putstr(" len=");
-                putdec(slice.len());
-                putstr(" (tmpfs)\n");
+                putstr(" -> ");
+                putdec(n);
+                putstr(" bytes (fatfs)\n");
             }
-            reply(CMD_READ, ERR_SUCCESS, slice.len() as u64, 0);
+            reply(CMD_WRITE, ERR_SUCCESS, n as u64, 0);
         }
-        None => {
-            if tmpfs_walk(comps, true).is_some() {
-                reply(CMD_READ, ERR_ISDIR, 0, 0);
-            } else {
-                reply(CMD_READ, ERR_NOENT, 0, 0);
-            }
+        Err(e) => {
+            reply(CMD_WRITE, vfs_err_code(&e), 0, 0);
         }
     }
 }
 
+/// 打印 tmpfs 完整路径（诊断行用；comps 为剥去 "tmp" 后的分量）。
 fn tmp_write(comps: &[&str], data_off: usize, data_len: usize, write_off: u32) {
     if comps.is_empty() {
         reply(CMD_WRITE, ERR_ISDIR, 0, 0);
         return;
     }
-    if comps.len() > 1 {
-        // 父目录必须存在且为目录。
-        if tmpfs_walk(&comps[..comps.len() - 1], true).is_none() {
-            reply(CMD_WRITE, ERR_NOENT, 0, 0);
-            return;
-        }
-    }
-    let name = comps[comps.len() - 1];
-    if name.len() > TMPFS_NAME_MAX {
-        reply(CMD_WRITE, ERR_NAMETOOLONG, 0, 0);
-        return;
-    }
-    let existing = tmpfs_walk(comps, false);
-    if existing.is_none() && tmpfs_walk(comps, true).is_some() {
+    ramfs::global().set_clock(syscall::time());
+    let rel = {
+        let mut s = String::from("/");
+        s.push_str(&comps.join("/"));
+        s
+    };
+    let Some((parent_rel, name)) = parent_and_name(&rel) else {
         reply(CMD_WRITE, ERR_ISDIR, 0, 0);
         return;
-    }
-    let mut incoming = vec![0u8; data_len];
-    block_read(data_off, &mut incoming);
-    let content = if write_off == 0 {
-        incoming
-    } else {
-        let old = if let Some(idx) = existing {
-            // SAFETY：单 hart；先拷旧内容再释放。
-            unsafe {
-                let n = (*TMP_NODES.0.get())[idx];
-                let arena = &(*TMP_ARENA.0.get()).0;
-                let mut v = vec![0u8; n.len as usize];
-                v.copy_from_slice(&arena[n.off as usize..(n.off + n.len) as usize]);
-                v
-            }
-        } else {
-            Vec::new()
-        };
-        let mut out = vec![0u8; FS_CONTENT_MAX];
-        match write_apply(&old, write_off, &incoming, &mut out) {
-            Some(n) => {
-                out.truncate(n);
-                out
-            }
-            None => {
-                reply(CMD_WRITE, ERR_INVALID_ARG, 0, 0);
-                return;
-            }
+    };
+    let parent = match walk(ramfs::global(), parent_rel) {
+        Ok(n) => n,
+        Err(e) => {
+            reply(CMD_WRITE, vfs_err_code(&e), 0, 0);
+            return;
         }
     };
-    if let Some(idx) = existing {
-        // SAFETY：单 hart 顺序执行。
-        unsafe {
-            let nodes = &mut *TMP_NODES.0.get();
-            let n = nodes[idx];
-            tmpfs_free(n.off, n.len);
-            nodes[idx].used = false;
+    let file = match parent.lookup(name) {
+        Ok(n) if n.type_() == NodeKind::Dir => {
+            reply(CMD_WRITE, ERR_ISDIR, 0, 0);
+            return;
         }
-    }
-    let new_len = content.len();
-    let off = match tmpfs_alloc(new_len as u32) {
-        Some(off) => off,
-        None => {
+        Ok(n) => n,
+        Err(VfsError::NotFound) => match parent.create(name, NodeKind::File) {
+            Ok(n) => n,
+            Err(VfsError::NoSpace) => {
+                putstr("[sos-services] service-vfs: tmpfs write ENOSPC: node table (");
+                putdec(ramfs::NODES);
+                putstr(") exhausted — structured, not silent\n");
+                reply(CMD_WRITE, ERR_NOSPC, 0, 0);
+                return;
+            }
+            Err(e) => {
+                reply(CMD_WRITE, vfs_err_code(&e), 0, 0);
+                return;
+            }
+        },
+        Err(e) => {
+            reply(CMD_WRITE, vfs_err_code(&e), 0, 0);
+            return;
+        }
+    };
+    let mut incoming = vec![0u8; data_len];
+    block_read(data_off, &mut incoming);
+    match ramfs::global().write_bytes(file.ino() as usize - 1, write_off, &incoming, FS_CONTENT_MAX) {
+        Ok(_) => {}
+        Err(RamWriteErr::ArenaFull) => {
             putstr("[sos-services] service-vfs: tmpfs write ENOSPC: arena (");
-            putdec(TMPFS_ARENA);
+            putdec(ramfs::ARENA);
             putstr("B) or node table exhausted — structured, not silent\n");
             reply(CMD_WRITE, ERR_NOSPC, 0, 0);
             return;
         }
-    };
-    // 节点：覆盖或新建。
-    // SAFETY：单 hart 顺序执行。
-    let placed = unsafe {
-        let nodes = &mut *TMP_NODES.0.get();
-        let parent = if comps.len() == 1 {
-            0
-        } else {
-            tmpfs_walk(&comps[..comps.len() - 1], true).unwrap_or(0) as u16
-        };
-        let idx = existing.or_else(|| nodes.iter().position(|n| !n.used));
-        match idx {
-            Some(i) => {
-                let mut nm = [0u8; TMPFS_NAME_MAX];
-                nm[..name.len()].copy_from_slice(name.as_bytes());
-                nodes[i] = TmpNode {
-                    used: true,
-                    is_dir: false,
-                    name_len: name.len() as u8,
-                    name: nm,
-                    parent,
-                    off,
-                    len: new_len as u32,
-                    mtime: syscall::time(),
-                };
-                true
-            }
-            None => false,
+        Err(RamWriteErr::NodeFull) => {
+            putstr("[sos-services] service-vfs: tmpfs write ENOSPC: node table (");
+            putdec(ramfs::NODES);
+            putstr(") exhausted — structured, not silent\n");
+            reply(CMD_WRITE, ERR_NOSPC, 0, 0);
+            return;
         }
-    };
-    if !placed {
-        tmpfs_free(off, new_len as u32);
-        putstr("[sos-services] service-vfs: tmpfs write ENOSPC: node table (");
-        putdec(TMPFS_NODES);
-        putstr(") exhausted — structured, not silent\n");
-        reply(CMD_WRITE, ERR_NOSPC, 0, 0);
-        return;
+        Err(RamWriteErr::IsDir) => {
+            reply(CMD_WRITE, ERR_ISDIR, 0, 0);
+            return;
+        }
+        Err(RamWriteErr::InvalidArg) => {
+            reply(CMD_WRITE, ERR_INVALID_ARG, 0, 0);
+            return;
+        }
     }
-    // SAFETY：off/len 由分配器保证在 arena 内。
-    unsafe {
-        let arena = &mut (*TMP_ARENA.0.get()).0;
-        arena[off as usize..off as usize + new_len].copy_from_slice(&content);
-    }
-    // 三模式 debug 分级（2026-08-17）：tmpfs per-command 结果行 = N1 例外
-    // 证据行——'D'/'V' 打印、'N' 纯净静默。
     if !clean() {
         putstr("[sos-services] service-vfs: write ");
-        put_tmp_path(comps);
+        put_path("/tmp");
+        for c in comps {
+            putstr("/");
+            putstr(c);
+        }
         putstr(" -> ");
         putdec(data_len);
         putstr(" bytes (tmpfs)\n");
     }
     reply(CMD_WRITE, ERR_SUCCESS, data_len as u64, 0);
-}
-
-fn tmp_mkdir(comps: &[&str]) {
-    if comps.is_empty() {
-        reply(CMD_MKDIR, ERR_EXISTS, 0, 0);
-        return;
-    }
-    if tmpfs_walk(comps, false).is_some() || tmpfs_walk(comps, true).is_some() {
-        reply(CMD_MKDIR, ERR_EXISTS, 0, 0);
-        return;
-    }
-    let name = comps[comps.len() - 1];
-    if name.len() > TMPFS_NAME_MAX {
-        reply(CMD_MKDIR, ERR_NAMETOOLONG, 0, 0);
-        return;
-    }
-    if comps.len() > 1 && tmpfs_walk(&comps[..comps.len() - 1], true).is_none() {
-        reply(CMD_MKDIR, ERR_NOENT, 0, 0);
-        return;
-    }
-    // SAFETY：单 hart 顺序执行。
-    let placed = unsafe {
-        let nodes = &mut *TMP_NODES.0.get();
-        let parent = if comps.len() == 1 {
-            0
-        } else {
-            tmpfs_walk(&comps[..comps.len() - 1], true).unwrap_or(0) as u16
-        };
-        match nodes.iter().position(|n| !n.used) {
-            Some(i) => {
-                let mut nm = [0u8; TMPFS_NAME_MAX];
-                nm[..name.len()].copy_from_slice(name.as_bytes());
-                nodes[i] = TmpNode {
-                    used: true,
-                    is_dir: true,
-                    name_len: name.len() as u8,
-                    name: nm,
-                    parent,
-                    off: 0,
-                    len: 0,
-                    mtime: syscall::time(),
-                };
-                true
-            }
-            None => false,
-        }
-    };
-    if !placed {
-        putstr("[sos-services] service-vfs: tmpfs mkdir ENOSPC: node table exhausted — structured\n");
-        reply(CMD_MKDIR, ERR_NOSPC, 0, 0);
-        return;
-    }
-    // 三模式 debug 分级（2026-08-17）：tmpfs per-command 结果行 = N1 例外
-    // 证据行——'D'/'V' 打印、'N' 纯净静默。
-    if !clean() {
-        putstr("[sos-services] service-vfs: mkdir ");
-        put_tmp_path(comps);
-        putstr(" -> ok (tmpfs)\n");
-    }
-    reply(CMD_MKDIR, ERR_SUCCESS, 0, 0);
-}
-
-fn tmp_rm(comps: &[&str]) {
-    if comps.is_empty() {
-        reply(CMD_RM, ERR_ISDIR, 0, 0);
-        return;
-    }
-    if let Some(idx) = tmpfs_walk(comps, false) {
-        // SAFETY：单 hart 顺序执行。
-        unsafe {
-            let nodes = &mut *TMP_NODES.0.get();
-            let n = nodes[idx];
-            tmpfs_free(n.off, n.len);
-            nodes[idx] = TmpNode::EMPTY;
-        }
-        // 三模式 debug 分级（2026-08-17）：tmpfs per-command 结果行 = N1
-        // 例外证据行——'D'/'V' 打印、'N' 纯净静默。
-        if !clean() {
-            putstr("[sos-services] service-vfs: rm ");
-            put_tmp_path(comps);
-            putstr(" -> ok (tmpfs)\n");
-        }
-        reply(CMD_RM, ERR_SUCCESS, 0, 0);
-        return;
-    }
-    if let Some(idx) = tmpfs_walk(comps, true) {
-        // 空目录可删（M6 rm -r 自底向上末步）；非空仍 EISDIR。
-        // SAFETY：单 hart 顺序执行。
-        let has_child = unsafe {
-            let nodes = &*TMP_NODES.0.get();
-            nodes
-                .iter()
-                .enumerate()
-                .any(|(i, n)| n.used && n.parent as usize == idx && i != idx)
-        };
-        if has_child {
-            reply(CMD_RM, ERR_ISDIR, 0, 0);
-            return;
-        }
-        // SAFETY：单 hart 顺序执行。
-        unsafe {
-            let nodes = &mut *TMP_NODES.0.get();
-            nodes[idx] = TmpNode::EMPTY;
-        }
-        if !clean() {
-            putstr("[sos-services] service-vfs: rm ");
-            put_tmp_path(comps);
-            putstr(" -> ok (tmpfs)\n");
-        }
-        reply(CMD_RM, ERR_SUCCESS, 0, 0);
-    } else {
-        reply(CMD_RM, ERR_NOENT, 0, 0);
-    }
 }
 
 #[panic_handler]

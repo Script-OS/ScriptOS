@@ -7,8 +7,8 @@
 //! 装入 RAM disk 0x8A400000，assembler j_prep 直读提交 store（echo 包
 //! 内容 revision），`run echo` 时 launch 把内容 checkout 物化到空闲 MM
 //! 区块（RWX）并 process_create(VA 0x40000000)——HELLO 同款「运行期从
-//! 存储装载程序」链。**M2 路径**：run.sh 把同一镜像打包进 cache 槽尾
-//! 0x89810000（hello 槽尾），pm 经 vfs WRITE 填充 lorefs `/bin/echo`，
+//! 存储装载程序」链。**M2 / BIN-LORE 路径**：同一镜像在 FAT `/bin/echo`，
+//! pm READ `/disk/bin/echo` → WRITE lorefs `/bin/echo`，
 //! `echo hi` 时 shell 经 vfs STAT → pm CMD_EXEC（vfs READ 物化 → 镜像块
 //! + W 块 → process_create → GO）——两路径统一以 apps::client::wait_go()
 //! 起始（M1 路径的 GO 由 pm 在 launch 后补发，W 块 HPA=0——echo 不用 W）。

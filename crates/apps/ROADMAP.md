@@ -100,11 +100,11 @@
 - **trigger**：pilot（wc）之后、第二批命令立项时。
 - **upgrade**：触点 3/4 的进一步自动化依赖 E1（槽头后尺寸不再手工）。
 
-### E4 /bin 槽区预算演进
+### E4 /bin 槽区预算演进（**BIN-LORE 已取消槽预算**）
 
-- **ceiling**：/bin 区 0x89810000..0x89A00000；E4 ①b = 48KiB/槽。**预算 = 41 槽**（`0x1F0000 / 0xC000`）。M8-6 后 35 槽，终点 `0x899B4000`。余 6。
-- **trigger（①/①b 已消耗）**：blake3sum / apps-shell 曾超 16/32KiB。② 的 trigger = **41 槽用尽**（先前「第 34 槽越界」是 `0x8999C000+0xC000` 加算错误）。
-- **upgrade**（按序评估）：①**已落地** 16→32KiB；①b**已落地** 32→48KiB；②新打包区（hello 槽外，41 槽用尽后再立项）；③multicall（E5）。
+- **ceiling（历史）**：原 /bin 区 0x89810000..0x89A00000、41 × 48KiB。**BIN-LORE（2026-08-19）**：投递改走 FAT `/disk/bin` → lorefs `/bin`，cache 槽退役。余下硬限 = `IMAGE_CAP` = `FS_CONTENT_MAX`（48640）。
+- **trigger（①/①b 已消耗；② 取消）**：blake3sum / apps-shell 曾超 16/32KiB。② 新打包区不再立项。
+- **upgrade**：①**已落地** 16→32KiB；①b**已落地** 32→48KiB；②**BIN-LORE 取代**；③multicall（E5）；超 48KiB 镜像走 FS Deferred 流式。
 
 ### E5 multicall 二进制（拒绝中的保留项）
 
@@ -121,7 +121,7 @@
 |---|---|---|---|---|---|
 | ① | vfs 部分读（offset + len） | head/tail/dd/大文件 wc/cp | CMD_READ = 整文件读入客户端共享块、文件 ≤ FS_CONTENT_MAX 15872（vfs_protocol） | CMD_READ 载荷加 offset/len（或新命令 READ_AT）；保持零拷贝共享块数据面。**OS 侧已立项 FS-2**（`docs/PLAN.md` Task FS-2：复用 CMD_READ=3，[28..32]=offset；coreutils 本条不实现 head/tail） | vfs 服务（FS 系列） |
 | ② | vfs 元数据（mtime/大小/更多 kind 位） | ls -l/touch -d/find -newer | **FS-4 大小已落地**（树条目带 size，STAT 不 checkout——AD-3 单块 offset 0 = shell `.text`，checkout 取 len 会盖 execute_line）。**CLOCK-1（2026-08-18）**：STAT `[24..32]`=mtime u64（rdtime ticks）；tmpfs 写/mkdir 填。**CLOCK-2**：lorefs 树 `reserved=1` + mtime；STAT 不 checkout；v0 `reserved=0` mtime=0 | `find -newer`；`date`/`touch -d` 仍要 ⑦ | vfs 服务 + 存储层 |
-| ③ | 流式/追加写（offset write / append） | 大文件 cp/dd/`>>` | **FS-3 已落地（2026-08-18）**：CMD_WRITE [28..32]=offset；0=覆盖、`0xFFFFFFFF`=追加、N=定点（空洞零填）；`write_apply`；文件仍 ≤ FS_CONTENT_MAX | 超上限流式后端 | vfs 服务 |
+| ③ | 流式/追加写（offset write / append） | 大文件 cp/dd/`>>` | **FS-3 已落地**。**FS-FAT-W（2026-08-19）**：`/disk` 可写；测试面 = QEMU vvfat 宿主目录。用户文件权威副本改走 QEMU raw（STORE-DISK），禁止再划 guest RAM 存文件 | 超上限流式；store 上 raw | vfs + store |
 | ④ | 管道与重定向（`\|` / `>` / `<`） | 命令组合/grep 管道/sort 流式 | **PIPE-1 已落地（2026-08-18）**：shell 解析 + W 块 stdout 捕获 + `/tmp/.pipe` 顺序交接；`>`/`>>` = vfs WRITE/APPEND。无内核 pipe | 内核 pipe + 并发流 | shell（POC）/ 内核（upgrade） |
 | ⑤ | 进程退出码（RESULT 落地） | test/`[`、`&&`/`\|\|` | **RESULT-1 已落地（2026-08-18）**：exit_request `[4..8]`=status，pm 写入 shell 块 `LAST_STATUS_OFF`，apps-shell `'D'` 打印 `last_status N`。`&&`/`\|\|` / `test` 仍缺 | 语法扩展 + 内核 exit 带码后置 | pm/shell 协议 + 内核 |
 | ⑥ | 环境变量 / 动态 PATH | printenv/export/set/自定义 PATH | **ENV-1 已落地（2026-08-18）**：env 区 `ENV_OFF`；`$VAR` 展开；`export`/`unset`/`printenv` 内建；PATH `:` STAT；默认仍 `/bin`（D52④ 修订） | PS1；独立 `/bin/printenv` | shell + pm |

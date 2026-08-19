@@ -28,6 +28,8 @@ crates/                       # Cargo workspace（任务启动时初始化）
 ├── sos-services/             # Task D：系统服务栈
 ├── lore-store/               # Task E：lore 集成
 ├── mem/                      # Task MEM：size-class 堆（caller arena；非 mimalloc 移植）
+├── fs/                       # Task FS-ARCH：Asterinas 形 vfs/ + fs_impls/（骨架已立）
+├── virtio-blk/               # Task FS-BLK：块设备驱动（不进 fs/）
 ├── packaging/                # Task F1：包/装配（服务层；F2 改造 hivebase/boot）
 ├── security/                 # Task G：Capability
 ├── net/                      # Task H：网络渠道抽象
@@ -58,6 +60,8 @@ D 后并行：{F1, G, I}；F1 后 {F1b, F2}（F1b 可与 F2 并行）；J 依赖
 | 后续 | J（交互闭环，依赖 F1 + F1b + F2 + I 合入；J1 的 W1 固件验证与 W5 ps 可在合入前并行准备） | 合入后启动；hivebase/sos-kernel/sos-services 文件所有权按任务归口 |
 | 后续 | SM（多 hart 调度演进，依赖 W2/W2-FIX 合入；S0/S1 可与 M5/Shell-app/N3 并行启动；S2 需固件升级 preflight 先行） | 文件所有权：hivebase/boot/run.sh（+ 新 verify-mp.sh）；sos-kernel 预计零改动（guest 单 vCPU，D58） |
 | **2026-08-17 架构师三线并行规划（POC 后阶段权威，用户批准启动）** | **A 特权线**：SM 系列 S0/S1 → S2 preflight → S2-1..6 central（-smp 2 验证/-smp 4 验收）→ S4 前台优先——hivebase/boot 排他、sos-kernel 零改动红线（D58）。**B 应用线**：Shell-app（D54，先行）→ M5（wc pilot）→ M6 选批 → M7/M8——apps/service_pm/service_shell/run.sh。**C OS 依赖线**：ROADMAP 清单 ① offset+len 读 → ③ 流式写 → ② STAT 元数据 → ⑦ 墙钟（FS/时钟系列，sos-services 面）；④ 管道/重定向（PIPE-1 已落地）⑤ 退出码（RESULT-1 已落地）⑥ env（ENV-1 已落地，D52④ 默认仍 `/bin`）⑧ 终端（TERM-1 已落地）。`&&`/`||`/内核 pipe/PS1 仍后置。**并行约束**：run.sh 三线共享——S1 判定块纯追加先行合入，随后 Shell-app 判定迁移（轻量错峰）；QEMU 验证资源（端口 18001 + 宿主负载敏感 flake）串行使用；主要矛盾 = 单 hart 顺序执行假设（内核 42 处 + hivebase 53 处论证）——S1 的 R1 三分法审计 + pick_next hart 中立契约（R2）是多 hart 的正确前置（先换骨架后上并发）。门禁恒为：VERIFY -smp 1 逐字回归 + 'D'/'N' 判定集 + 零 flake |
+| **2026-08-19 原生 FS 架构（用户协同；机制权威 = `docs/FS-ARCH.md`）** | **FS-ARCH-0** → **FS-VFS** → 并行 **FS-RAM** / **FS-LORE** / **FS-BLK** → **FS-FAT**（RO 收口）→ **FS-FAT-W**（**2026-08-19 用户批准施工**）。块设备仍是 `virtio-blk`。 |
+| **2026-08-19 用户续批（FS-FAT 收口后）** | 顺序：**FS-FAT-W**（收口基本 FS）→ **BIN-LORE**（`/bin` 从 cache 槽预算改挂 lorefs，投递改走已完成的 FAT/`/disk`）→ **M8 续**（`/bin/printenv` + `[`；`kill`/`date` 随 clock）→ **SHELL-V**（启动默认 = `/bin/shell`，VERIFY 单 shell 化）→ **FS Deferred**（>15872 流式 / STAT `ino` / 动态 mount / B `/disk`）→ 其余 Deferred → **clock**。`sos-kernel` 本波仍零改（kill 原语随 clock/⑨）。 |
 
 ## 3. 任务规格
 
@@ -217,6 +221,7 @@ D 后并行：{F1, G, I}；F1 后 {F1b, F2}（F1b 可与 F2 并行）；J 依赖
 - **架构师独立 review（2026-08-16）：PASS（含 1 处真实缺陷闭环）**。独立验证：host 12/12 + net 17/17；VERIFY 1/1（EXIT=0，FS OK、双 CapDenied pid 10/7、fatal 3/1/1、死亡 6 记录）；NORMAL 终验 1/1（无参 `ls` 序列全命中 + EXIT=0）。**review 发现并修正缺陷**：`resolve_path` 空 arg 拼出 `cwd/`（尾斜杠）→ vfs EINVAL——无参 `ls` 失败（coder 原序列用显式绝对路径未覆盖此路径）；修正 = 空 arg 直接返回 cwd 原样 + normal_boot 启动行文案 net→vfs（一行）。**追认批准（coder 披露项）**：R2 vfs 落槽 5 + J app 判定 4 条 pid 5→7 迁移（cat 经 vfs 要求 vfs 在 J 相位存在——原始指令该点内部矛盾，最小语义等价迁移消解）；R3 store wait_exit_approval 追加 CMD_HISTORY 一行（D43 teardown 可读 + G 先例）；R4 known_revs 历史回溯边界（POC 单实例；ceiling/trigger/upgrade 已入档）；R5 normal_boot filler 4→6（落位数学修正）；R6 J 相位回收汇编器闲置数据区块（实测必要）。内核 t1 clobber 论断经 entry.S 行级核实属实（csrr t1, sepc 先于保存 x6）——契约修正批准。观察项：NORMAL 早期既存类 flake 暴露率 ~50%（0x85e00090 + 新地址 0x40000068 同病类）→ 归 W 系列 hivebase 改动时立项修复
 - **验证**：host FsBackend 单测（树编辑/CoW 父链/分支隔离/回滚一致/ENOSPC）；VERIFY 全判定回归 + FS 段新增（两后端 + 拦截 + 快照往返）+ 压力 ≥5；NORMAL 命令全序列 ≥5；五 crate 零警零错
 - **约束**：零新 syscall；vfs 经 IPC 用 store（后端单一所有者）；cat 真实化后 CapDenied 判定等价保留
+- **深化（2026-08-19）**：虚拟 Inode 契约 / Dual lorefs / 宿主 FAT32 = `FS-ARCH` 系列（机制 = `docs/FS-ARCH.md`）
 
 ### Task FS-2：vfs CMD_READ offset+len（ROADMAP 清单 ①；状态=实现完成——host+交叉；QEMU 整文件读由兼容论证覆盖）
 
@@ -349,6 +354,257 @@ D 后并行：{F1, G, I}；F1 后 {F1b, F2}（F1b 可与 F2 并行）；J 依赖
 **Reject Conditions**：`find /tmp -> 3 matches` 漂移；VERIFY 漂移；新槽。
 
 **验证摘要（2026-08-18）**：host apps 41+8。find 9744B / shell 36256B。**VERIFY 1/1**。**`'D'` attempt-1**：`find: /tmp/rd/f` + `find /tmp/rd -> 1 matches`；`find /tmp -> 3 matches` 不回归。
+
+### Task FS-ARCH 系列：原生文件系统架构（2026-08-19 用户协同；机制权威 = `docs/FS-ARCH.md`）
+
+> 用户四条：① VFS 必须向服务暴露虚拟 Inode（Linux 哲学；lorefs 内部可以没有 inode 表，但要合成；ramfs/FAT 用 inode 组织）。② lorefs = Dual（POSIX inode 门面盖在 lore 对象上）。③ `/disk` = 宿主可见 FAT32 virtio-blk 镜像（≥64MiB + LFN），和其他电脑互通。④ FAT 只读先行，写登记为 FS-FAT-W。
+> 顺序：FS-ARCH-0 → FS-VFS → 并行 FS-RAM / FS-LORE / FS-BLK → FS-FAT → FS-FAT-W（只登记）。`sos-kernel` 零改动；不发明 M8；不开 E4-②。
+
+### Task FS-ARCH-0：原生 FS 决策记录（D51 深化；状态=设计完成并登记 2026-08-19）
+
+**Implementation Goal**：把 D51 方案 C 写成可执行约束：VFS 契约 = 虚拟 Inode；lorefs Dual；`/disk` = 宿主 FAT32 virtio 镜像；ramfs/fatfs 靠依赖；快照仅 lore 分支；不抢与 D51 冲突的 D 号。只改文档。
+
+**Allowed Change Surface**：`docs/PLAN.md`（本节 + 状态表）；`docs/ARCHITECTURE.md` 决策表 **仅当用户批准 D 号**。不得动任何 crate / `run.sh` / 内核。
+
+**Required Invariants**：D51 三挂载语义不变；PLAN 仍是活权威；syscall 0–12 不动；vfs CMD 1–10 不动。
+
+**Authorized Complexity**：一份决策记录。无代码。
+
+**Forbidden Simplifications**：把本文当已改 PLAN；发明 D66 写入 ARCHITECTURE 而不经用户；把路径型 `VfsBackend` 或 RAM disk FAT16 写成已定实现。
+
+**Dependencies And Ownership**：无代码依赖。owner = 架构师 / PLAN。
+
+**Verification Tier**：文档审阅。无 QEMU。
+
+**Deferred Concerns**：正式 D 号；B 的 `/disk`；FAT 写（见 FS-FAT-W）。
+
+**Reject Conditions**：改内核；改 D51 方案 C；把 OpenZFS 列为本轮实现。
+
+---
+
+### Task FS-VFS：`FileSystem` + `Inode` + 注册表 + 路径走路门面（状态=实现完成 2026-08-19）
+
+**Implementation Goal**：`crates/fs`（Asterinas 形：`vfs/` + `fs_impls/`；`file/`/`pipe/` 不预留，按需再建；`no_std+alloc`，**零外部依赖**，手工 `FsFlags`/`FsProperties`）。骨架已立。本任务填满 `vfs/`：`walk`/`strip_mount`、`FsType` 注册 lorefs/tmpfs（memory）。`service_vfs::dispatch`：`split_path` → `strip_mount` → `walk` → inode 方法。`CMD_LS` 由**服务**把 `readdir_at` 编成 `name` + 可选 `'/'` + `'\n'`。`CMD_WRITE` 走 create-on-write 算法（缺则 `create(File)`）。lorefs 与 tmpfs **先仍在本 bin**（inode shim），再由 FS-RAM/FS-LORE 迁入 `fs_impls/`。`CMD_SNAPSHOT`/`ROLLBACK` 仍短路到 `FsBackend`。CMD 号、载荷、`read_slice`/`write_apply`、cap 位置不动。两后端对外行为逐字等价。`readdir_at`：`offset==0` 全量；非零 = 跳过 N 条。
+
+**Allowed Change Surface**：`crates/fs/**`（已建）；根 `Cargo.toml`（已加 member）；`crates/README.md`；PLAN 本节+状态表；`service_vfs.rs` dispatch/`fs_*`/`tmp_*` 接线；`vfs_protocol` **仅注释**。不得动：syscall、shared、内核、hivebase、CMD 编号、lore-store 树格式、`FsBackend` 签名、tmpfs 64/8KiB、`run.sh` 既有锚、apps。
+
+**Required Invariants**：① syscall 0–12 与 CMD 1–10 不动；② VERIFY FS 段逐字（ENOSPC 文案、lorefs CoW、CapDenied pid）；③ `'D'` `find /tmp -> 3 matches` 恰 1（依赖 LS `name/`+`\n`）；④ lore 子串锚；⑤ `ls /` 仍合成 `tmp/`；⑥ STAT 不 checkout；⑦ NORMAL 6/8；⑧ `touch`/`write` 缺文件仍创建。
+
+**Authorized Complexity**：一个小 crate + shim + if/else 改走路 + 一段 create-on-write。无新 syscall/命令/dentry/dyn 池/`ino` 协议字段/`bitflags` crate。
+
+**Forbidden Simplifications**：把 VFS 搬进内核；把 snapshot 塞进 `Inode`；改挂载名；顺手抽 ramfs / 链 fatfs / 开 virtio-blk；引入 fd 表。
+
+**Dependencies And Ownership**：依赖 FS-ARCH-0。owner = `crates/fs`（`vfs/`）+ `vfs_protocol`。`service_vfs` 消费。
+
+**Verification Tier**：`cargo test -p fs`（`walk`/`strip_mount` / 默认 ENOTDIR / 假 FS / 拒 `..`）；lore-store + sos-services lib；riscv 交叉；VERIFY `-smp 1` 1/1；`'D'` `/tmp` 锚。
+
+**Deferred Concerns**：抽出 ramfs；虚拟 inode 深化；`/disk`；动态 mount；STAT 载荷带 `ino`。
+
+**Reject Conditions**：VERIFY 漂移且不能归因 rotate 切行；改内核/syscall/CMD；STAT checkout；ENOSPC 文案变化。
+
+**验证摘要（2026-08-19）**：host `cargo test -p fs` 8/8（`strip_mount`/`walk` 拒 `..` / 假 FS / LS 行格式 / 最长前缀）；sos-services lib 20/20；lore-store fs_semantics 7/7。riscv `service-vfs` 90224B ≤ `VFS_IMAGE_LEN`。**VERIFY 1/1** EXIT=0：`FS OK` + `tmpfs write ENOSPC: arena` + CapDenied pid 10/7。**`'D'` attempt-1**：`find /tmp -> 3 matches`。dispatch = `match_mount` + `walk` + inode；WRITE 仍一次 lore 提交；snapshot/rollback 不进 Inode。对照 Tolaria《Linux 文件系统》：`FileSystem`≈superblock，`Inode`=inode，`walk`=`link_path_walk`；无 dentry/file。
+
+---
+
+### Task FS-RAM：inode 组织的 `crates/fs` ramfs（状态=实现完成 2026-08-19）
+
+**Implementation Goal**：把 tmpfs 抽到 `crates/fs/src/fs_impls/ramfs`：真实 inode 表，目录持有子节点，`ino=槽+1`，`impl FileSystem+Inode`。`fs_impls/tmpfs.rs` 仍是 ramfs 别名（挂载名 `tmpfs`）。服务只留 ENOSPC 文案与 cap/协议。
+
+**Allowed Change Surface**：`crates/fs/src/fs_impls/ramfs/**`、`tmpfs.rs`；`service_vfs.rs` 删内联 tmpfs；`mem/README.md` 一行；PLAN / crates/README。不得动：8KiB、64 节点、ENOSPC 锚、`HEAP_SIZE`、syscall、lorefs、`MOUNT_TMP`、find。
+
+**Required Invariants**：写 12000B → 同一 ENOSPC 行；`/tmp/note.txt` 往返；64 inode；`find /tmp -> 3 matches` 恰 1；HIST-2；tmpfs mtime 非 0。
+
+**Authorized Complexity**：搬迁 + 目录子列表 + `impl Inode`。无新命令、无并堆。
+
+**Forbidden Simplifications**：并进 1MiB 堆；改挂载名为 `ramfs`；放松 64/8KiB；无限 hashmap。
+
+**Dependencies And Ownership**：依赖 FS-VFS。owner = `crates/fs`（`fs_impls/ramfs`）。
+
+**Verification Tier**：`cargo test -p fs`（节点满/arena 满/`ino` 稳定）；交叉 vfs；VERIFY 1/1；`'D'` `/tmp`。
+
+**Deferred Concerns**：ramfs 迁出 vfs 镜像块；swap。
+
+**Reject Conditions**：ENOSPC 文案变；`find /tmp -> 3 matches` 漂移；VERIFY 漂移。
+
+**验证摘要（2026-08-19）**：`cargo test -p fs` 12/12（含 ramfs 节点满 / 12KiB 写 ENOSPC / ino 稳定）。service-vfs 删内联表，走 `ramfs::global()`。**VERIFY 1/1** `tmpfs write ENOSPC: arena`。**`'D'` attempt-1** `find /tmp -> 3 matches`。挂载名仍 `tmpfs`。
+
+---
+
+### Task FS-LORE：虚拟 inode 门面（非 ZFS；状态=实现完成 2026-08-19）
+
+**Implementation Goal**：`LoreFs`/`LoreInode` 合成虚拟节点：`lookup` 走树，`metadata` 不 checkout，`read_at` 才 checkout。在 **`lore-store` 导出 `pub fn virtual_ino(path, kind, object) -> u64`**（规范绝对路径：`"/"`→1；目录=`b"LFDI"||b"/bin"`；文件=commit[:8]）。适配器一行转发。`fs.rs` 头注释写后路 trigger。树格式、`TREE_MAGIC`、CLOCK-2、store 协议不动。snapshot/rollback 仍只经 `FsBackend`。`lore-store` **不**依赖 `vfs`。
+
+**Allowed Change Surface**：`lore-store/src/fs.rs`（`virtual_ino` + 注释）；`tests/fs_semantics.rs`（只测纯函数：同内容同 ino、覆盖后 ino 变、同路径目录 rollback 后 ino 不变）；`crates/fs/src/fs_impls/lorefs/**` Dual 适配器；`service_vfs.rs` 接线；PLAN。不得动：序列化布局、store 协议、syscall、ramfs、fatfs 依赖、M8、E4-②。
+
+**Required Invariants**：`fs_semantics` 全绿（含 `virtual_ino`）；snapshot/rollback VERIFY；`reserved=1` mtime；v0 可 parse；AD-3。
+
+**Authorized Complexity**：一个纯函数 + 虚拟 inode 包装。零新对象类型、零树字段、零 `vfs` 依赖。
+
+**Forbidden Simplifications**：开始写目录 Merkle；STAT checkout；改 `TREE_MAGIC`；把 `ino` 塞进 STAT 值 1。
+
+**Dependencies And Ownership**：依赖 FS-VFS。owner = `lore-store`（语义）+ `crates/fs`（`fs_impls/lorefs` 门面）。store 仍是对象唯一所有者。`lore-store` **不**依赖 `fs`。
+
+**Verification Tier**：lore-store host；VERIFY snapshot/rollback；`'D'` `d 0 bin @[1-9]`。
+
+**Deferred Concerns**：树内持久 ino；硬链 `nlink`；per-dir Merkle；tx；BlkBackend 池；dataset。
+
+**Reject Conditions**：树格式变化；新 store 命令；ZFS 实现；动 M8 / E4-②。
+
+**验证摘要（2026-08-19）**：`virtual_ino` 导出；`fs_semantics` 8/8（含覆盖后文件 ino 变、目录 rollback 后 ino 不变）。`LoreNode::ino`/`metadata` 转发。STAT 载荷仍不带 ino。**VERIFY 1/1** snapshot/rollback 不回归。**`'D'`** `d 0 bin @2956080`。
+
+---
+
+### Task FS-BLK：virtio-blk 第二盘 + 镜像装配（状态=实现完成 2026-08-19）
+
+**Implementation Goal**：`crates/virtio-blk` legacy 驱动（**零 `.bss`/`.data`**，状态全在调用方 W 块切片）。init 按本文 10 步抄 net：reset→ACK→DRIVER、Features 写 0、GuestPageSize=4096、QueueSel=0、QueueNum=16、**QueueAlign=4**、QueuePFN=`(W_GPA+0x10000)>>12`、DRIVER_OK、**config+0 u64 = capacity**。3 描述符链 hdr+data+status。`service-blk`：盘 0 逐字不变；盘 1 = virtio-blk。`disk_id` 零兼容。GO `[4..12]=W_GPA`。盘 1 `CMD_WRITE` **拒绝**。`run.sh`：64MiB 零文件 + `-device virtio-blk-device` **写在 net 之后**。hivebase / 内核 / syscall 零改。
+
+**Allowed Change Surface**：新 `crates/virtio-blk/**`；`service_blk.rs`；`blk_protocol`（disk_id / GO W_GPA / 盘 1 几何）；`service_pm` GO 填 W_GPA；`run.sh` QEMU 行 + 零镜像；`blktest` 不得改语义；PLAN / crates/README。若 H 的 `0x10008000` 碎：**只许在本任务**把 grep 改为扫描语义并写实现补充事实。不得动：syscall、内核、hivebase 页表、vfs CMD、RAM disk 几何、LBA 42、cache 槽、net 驱动源码。
+
+**Required Invariants**：① blktest byte-exact + OutOfRange + size（盘 0）；② NORMAL 6/8；③ blk 映像与 `virtio-blk` crate 仍无 .bss；④ **VERIFY 1/1 含 H `0x10008000` 行，或本任务已迁判定**；⑤ 盘 1 WRITE → 结构化拒绝；⑥ 盘 1 SIZE = config capacity；⑦ 不覆盖 `0x8A200000` / `0x8A400000`。
+
+**Authorized Complexity**：一个无 static 的驱动 crate + blk 分盘 + GO 8 字节 + QEMU 两行。无新 pid、无新 MM 块、无 FAT 解析。
+
+**Forbidden Simplifications**：新 disk 服务；vfs 直摸 MMIO；硬编码槽号；盘 1 复用 RAM disk LBA；打开盘 1 写；QueueAlign=0；用 HPA 而不是 GPA 填 QueuePFN。
+
+**Dependencies And Ownership**：可与 FS-VFS 并行（文件树：blk vs vfs）。owner = `virtio-blk` + `blk_protocol`。
+
+**Verification Tier**：host 环布局测（对标 net）；交叉 blk（`nm`/size 确认无 .bss）；**VERIFY 1/1 含 H 是合入门禁**；`'D'` blktest。盘 1 SIZE 证据行。
+
+**Deferred Concerns**：FAT 超块（FS-FAT）；盘 1 写（FS-FAT-W）；B 的 MMIO。
+
+**Reject Conditions**：blktest 回归失败；**H net 槽判定碎且本 PR 未修**；加了 MM 块导致 6/8 破；改内核；crate 引入 `.bss`。
+
+**验证摘要（2026-08-19）**：`crates/virtio-blk` legacy 10 步 + 3-desc 链；host 4/4。`disk_id` 零兼容 host 2/2。`service-blk` 14904B，crate `nm` 无 B/D/C。`run.sh` 64MiB `target/disk.img` + `-device virtio-blk-device` 写在 net 之后。**实测槽**：blk DeviceID=2 **槽 6 = `0x10007000`**；net 仍 **`0x10008000`**（H 门禁未迁）。capacity **131072**（config，64MiB/512）。盘 1 `CMD_WRITE` → `ERR_READ_ONLY=3`。**B 无 virtio MMIO**：`normal_boot` 不填 W_GPA（A NORMAL 与 B 同路径）；VERIFY A 的 `j_scenario` 填 W_GPA 并 init。**VERIFY 1/1**（一次 D1 切行重试）含 H `0x10008000` + DRIVER_OK + 盘 0 blktest/size。**`'D'`** `/bin/blktest` byte-exact + OutOfRange + size。
+
+**实现补充事实**：① QEMU virt 机两设备时仍从槽尾分配：先 net=槽 7、后 blk=槽 6。② 首轮 `normal_boot` 填 W_GPA → B 扫 `0x10001000` G-stage fault 杀 WB。③ FS-FAT 落地 A NORMAL 盘 1 时须惰性 init 或 A-only 填 GPA，禁止对 B 扫 MMIO。
+
+---
+
+### Task FS-FAT：FAT32+LFN 只读适配 + `/disk`（状态=实现完成 2026-08-19）
+
+**Implementation Goal**：`crates/fs/src/fs_impls/fatfs`：`BlkStorage` → blk `disk_id=1`，bounce = vfs `.bss` `FAT_BOUNCE` + vfs GO `[4..12]=VFS_HPA`（`j_mm_alloc`/`vfs_materialize` 池块，**禁止** `VFS_RAMDISK_VA`）。`FatInode` 持 `Rc<RefCell<fatfs::FileSystem<BlkStorage>>>` + `rel`，每次 `read_at`/`readdir_at` 重开（不存 `File`/`Dir`）。`flags=RDONLY`。host `fatimg`（`crates/fs` bin）：**`FormatVolumeOptions::new().fat_type(Fat32).bytes_per_cluster(512)`** + `assert_eq!(fs.fat_type(), Fat32)`，再写 `README.TXT` + LFN 名。静态表加 `/disk`。`CMD_MOUNTS`=3。`ls /` 合成 `disk/`。WRITE/MKDIR/RM → `ERR_ROFS=11`，客户端打印 **`EROFS`**。mtime=0。`/bin/lore` **必须**打印 `, /disk = fatfs`。互通：宿主写 → guest `ls`/`cat`。
+
+**Allowed Change Surface**：`crates/fs/src/fs_impls/fatfs/**`（含 host bin `fatimg` + optional `fatfs` git dep）；根 `Cargo.lock`；`vfs_protocol` `MOUNT_DISK`/`ERR_ROFS`；`service_vfs.rs` 挂表 + 只读闸 + `ls /` 合成 + `FAT_BOUNCE` + 惰性 `FileSystem::new`；`service_pm` **两处** vfs GO（`normal_boot` + VERIFY `fs_scenario`）填 **`VFS_HPA`**（非 stash）；`apps/src/lib.rs` `vfs_err_name` + `apps/src/bin/shell.rs` + `service_shell.rs` 加 `EROFS`；**`lore.rs` 名字列表必改**；`run.sh` 格式化 + **追加**判定（针 `EROFS`、`cat /disk/README.TXT`、`llvm-size`/`wc -c`）；`normal_retry.sh` 可选；PLAN。不得动：syscall、内核、store、lore 树、tmpfs 契约、CMD 号、`VFS_IMAGE_LEN` 上限、盘 0、`apps/linker.ld` 的 `0x14000` 断言（不收紧到 `0xC000`）。
+
+**Required Invariants**：① VERIFY/`'D'` `/tmp` 锚不动；② lore 子串仍命中且整行含 `/disk = fatfs`；③ guest `cat /disk/README.TXT` 与镜像一致；④ `/disk` WRITE 打印 `EROFS`（码 11）；⑤ bounce 在 **`VFS_HPA` 池块** 内，不碰 requester PATH/DATA、不碰 stash；⑥ vfs flat ≤ 256KiB（开 unicode 前 ≤180KiB）；⑦ NORMAL 6/8；⑧ blktest 不回归；⑨ 镜像 `fat_type()==Fat32`；⑩ **`normal_boot` 与 `fs_scenario` 两处 GO `[4..12]` 均为非零 `VFS_HPA`，且 ≠ `VFS_RAMDISK_VA`**。
+
+**Authorized Complexity**：适配 crate + 预置 FAT32（显式 options）+ 挂表 + 错误码 11 + GO 8 字节。无 guest 写、无新 MM 块、无客户端 0xC000 洞。
+
+**Forbidden Simplifications**：vendor 整树；0.3.6；RAM disk 切片当 FAT；无参 `FormatVolumeOptions::new()`（会得到 FAT16）；钉 requester HPA；**GO 填 `VFS_RAMDISK_VA` / `0x8A200000`**；只改一处 GO；把 `File`/`Dir` 存进 `FatInode`；开 `log_level_*`/`std`/`chrono`；改 ENOSPC 文案；lore.rs 只改计数不改名字。
+
+**Dependencies And Ownership**：依赖 FS-VFS + FS-BLK。owner = `crates/fs`（`fs_impls/fatfs`）+ `vfs_protocol` disk 常量。
+
+**Verification Tier**：host：`format_volume` 后 `fat_type()==Fat32` + LFN `readdir`；交叉印 `wc -c` vs 180KiB/256KiB；VERIFY 1/1；`'D'` `cat /disk/README.TXT` + `EROFS` + LFN 名 `ls` 可见 + `lore status` 含 `/disk = fatfs`。
+
+**Deferred Concerns**：guest 写 = FS-FAT-W；unicode（体积门后）；扇区缓存；FAT readdir cookie；B `/disk`；>15872 流式。
+
+**Reject Conditions**：VERIFY/`find /tmp` 漂移；镜像实际是 FAT16；flat 超 256KiB 却偷改上限；stash/LBA 42 被碰；引入 logger；bounce 用 requester HPA；**任一 vfs GO 携带 `VFS_RAMDISK_VA` / `0x8A200000` 或零**。
+
+**验证摘要（2026-08-19）**：host `fatimg` + `fat32_format` 2/2（显式 Fat32；无参 options 仍 FAT16）。`service-vfs` **135280B** ≤ 180KiB。盘 1 DMA 走 W 块内 512 对齐 bounce 再拷调用方（跨块 GPA 直 DMA 首轮 I/O 失败）。blk **惰性 init**（B 不扫 MMIO）。vfs GO 两处填池 `VFS_HPA`。**VERIFY 1/1**：`fatfs mounted /disk (131072 sectors)` + README 28B + `EROFS` + `FS fatfs RO ok`；H `0x10008000` 不碎。`CMD_MOUNTS`=3；`lore status` 含 `/disk = fatfs`。
+
+**实现补充事实**：① rust-fatfs `File`/`Dir` 不进 inode，按 `rel` 重开。② `ERR_ROFS=11`。③ `normal_boot` 与 `j_scenario` 均填 blk W_GPA，但 init 推迟到首次 `disk_id=1`。
+
+---
+
+### Task FS-FAT-W：guest FAT 写（状态=实现完成 2026-08-19；VERIFY 1/1）
+
+**Implementation Goal**：打开盘 1 写闸。`BlkStorage::write` 真写扇区（`write512` 回调 + 非整扇区 RMW）。`FatInode::{write_at,create,unlink,rmdir,resize}` 走 rust-fatfs（`create_file`/`create_dir`/`remove`/`truncate`；`File`/`Dir` 仍不存 inode，按 `rel` 重开）。`FatFs`/`FatMount` `flags` 去掉 `RDONLY`。`service-blk` 盘 1 `CMD_WRITE` 走 virtio OUT（W 块 bounce 先 copy-in 再 `transfer(write=true)`）。`service_vfs` 去掉 `/disk` EROFS 闸；`CMD_WRITE` `/disk` 走 inode create-on-write，不再误进 lorefs `fs_write`。每写 `flush`（write-through）。互通反向：guest 写 → 宿主 `fatimg --cat` 可见。
+
+**Allowed Change Surface**：`crates/fs/src/fs_impls/fatfs/**`；`fatimg` 加 `--cat`；`service_blk.rs` 盘 1 WRITE；`blk_protocol` 注释（`ERR_READ_ONLY` 码保留，盘 1 不再用）；`service_vfs.rs` 闸/WRITE 分路/`fat_write512`；`service_pm` `fs_scenario` ④′；`run.sh`/`normal_retry.sh` 锚点 RO→写往返；PLAN / ROADMAP 一行。不得动：syscall、内核、hivebase、盘 0、LBA 42、`/tmp` 锚、CMD 号、`VFS_IMAGE_LEN`、STORE_IO、cache 槽（BIN-LORE 另立）。
+
+**Required Invariants**：① VERIFY `/tmp` 与 lorefs snapshot/rollback 逐字；② H `0x10008000`；③ README + LFN 仍在；④ `write /disk/x` 成功且读回；⑤ 宿主 `--cat` 见同一内容；⑥ 盘 0 blktest 不回归；⑦ NORMAL 6/8；⑧ B 仍不扫 MMIO（惰性 init）；⑨ bounce 仍在 W 块 / VFS_HPA，不碰 stash。
+
+**Authorized Complexity**：storage 写回调 + inode 五方法 + blk 盘 1 WRITE + vfs 一条 WRITE 分路 + fatimg `--cat`。无新 pid、无新 MM 块、无脏缓存层。
+
+**Forbidden Simplifications**：只改闸不真写盘；跨块 GPA DMA（必须 bounce）；顺手做 BIN-LORE / M8 / 流式；改 ENOSPC 文案。
+
+**Dependencies And Ownership**：依赖 FS-FAT。owner = `crates/fs` fatfs + `virtio-blk`/`service_blk` + `vfs_protocol` 注释。
+
+**Verification Tier**：host `fat32_format` + BlkStorage 写往返；交叉 vfs/blk；VERIFY 1/1（新锚 `FS fatfs RW ok` 替换 `RO ok`）；`'D'` `write /disk/x -> ok` + `cat` 见内容；QEMU 退出后宿主目录 `fat-test/x` 可见（vvfat）。FAT 类型接受 FAT16/32（vvfat 常见 FAT16）。
+
+**Deferred Concerns**：fdisk 多分区；FAT12/16 混挂；扇区缓存；unicode。
+
+**Reject Conditions**：VERIFY `/tmp` 漂移；盘 0 回归失败；B 扫 MMIO；改内核。
+
+**验证摘要（2026-08-19）**：**VERIFY 1/1** EXIT=0：`fatfs mounted /disk (131072 sectors, part lba 0)` + `write /disk/x -> 1 bytes (fatfs)` + `FS fatfs RW ok`；H `0x10008000` 不碎。宿主 `fatimg --cat disk.img x` = `x`。测试文件来自 `crates/boot/fat-test/`，`fatimg --from-dir` 打进 64MiB FAT32 raw（vvfat 直挂 virtio = ~500MiB MBR + dirty FSInfo，按扇区 IPC 扫 FAT 楔死，不用）。8 槽写穿缓存：无缓存时写 FAT 同一扇区空转；64 槽结构体过 64KiB VU 栈 → README EINVAL。盘 1 virtio OUT 真写。
+
+**实现补充事实**：① QEMU `fat:rw:dir` 作 virtio-blk 是带 MBR 的 ~503MiB 盘，不是 superfloppy。② rust-fatfs 写 FAT 后若读不到刚写的扇区会在同一 LBA 上 alloc 死循环。
+
+---
+
+### 启动妥协盘点（2026-08-19；接到已完成部分）
+
+组件不全时的临时接法，以及现在接到哪。
+
+| 妥协 | 现状（代码事实） | 接到 | 任务 |
+|---|---|---|---|
+| `/bin` cache 槽预算 | **BIN-LORE 已退役槽**。投递 = FAT `/disk/bin/<n>` → lorefs `/bin` | 已接到 FAT raw | **BIN-LORE**（本批） |
+| store / 用户文件在 RAM | store 3×2MiB MM 块；RAM disk 32MiB 也当过藏匿点 | QEMU **raw** virtio 盘 = lore 对象持久化（lorefs 读写语义不变） | **STORE-DISK** |
+| FAT 测试靠 fatimg 每次重格式化 | `target/disk.img` 64MiB raw | QEMU **vvfat** 挂宿主 `fat-test/`（README / LFN / 用例文件） | **FS-FAT-W / VVFAT** |
+| ramfs 当通用盘 | `/tmp` 8KiB 易失 | **仅 VFS 未起来时的 init**；用户文件不进 ramfs | 纪律（本批起） |
+| `FS_CONTENT_MAX` ≈48KiB | store 数据面 `[0, STORE_IO)`；AD-3 `/bin/shell` `.text` 与该区重叠 | 流式读/写，exec 不再整文件塞 DATA_OFF | FS Deferred 流式（BIN-LORE 之后） |
+| VERIFY 双 shell | NORMAL = `/bin/shell`；VERIFY = `service_shell` 作 J 驱动（AD-4） | 启动默认一律 `/bin/shell` | **SHELL-V** |
+| `/disk` 只读 | FS-FAT RDONLY 闸 + blk 盘 1 `ERR_READ_ONLY` | guest 写 + 宿主可见 | **FS-FAT-W**（本批） |
+| vfs 镜像 RAM disk stash | `0x8A200000` 平铺，pm 复制进池块。135280B > `FS_CONTENT_MAX`，不能走今天的 vfs 文件 | 流式之后可改 `/disk` 投递 | FS Deferred 流式 |
+| NORMAL 不常驻 net | MM 池 8/8，稳态 6/8 | 仍受池约束；不本批扩池 | 后置 |
+| B 无 `/disk` | **已接到（原文 `archive/原始设计文档.md`）**：物理挂载 = hivebase G 阶段；FS 可见 = USER/WORKSPACE 归属 tag。未指定物理隐藏且权限层未齐 → 默认都可见。A/B 都映射 virtio MMIO；每笔 I/O 重装 QueuePFN | 已接到 | **BIN-LORE** |
+| `printenv` 内建 / 无 `[` | M8 暂停 | M8 续 | **M8-7** |
+| `\|` 走 `/tmp/.pipe` | PIPE-1；无内核 pipe | 后置（用户：clock 之后才到这类） | 后置 |
+| STAT 不带 `ino` / 无动态 mount | FS-VFS Deferred | 协议追加须另立规格 | FS Deferred |
+
+**仍后置（本批不碰）**：`&&`/`||`、内核 pipe、PS1、E4-②（BIN-LORE 直接取消槽预算）、W3 剩余、S3/N5/D60、CLOCK-3、kill、lore server、异构队列。
+
+---
+
+### Task STORE-DISK：lore 对象上 QEMU raw（状态=待 FS-FAT-W；用户 2026-08-19）
+
+> 用户：「数据存储用 QEMU 挂 raw，类似 lorefs 读写。不要再从内存划区存文件。VFS 没起来时才用 ramfs 做 init。」
+
+**Implementation Goal**：新 raw 镜像 `target/lore.img` + 第二块 virtio-blk（**写在 net 之后**，H `0x10008000` 必须仍命中）。`disk_id=2`。`lore-store` 增加块后端（`StoreBackend` 已是缝）：对象 get/put 走 blk 扇区，不再把用户文件内容放在 MM 3×2MiB RAM。工作集可以暂用现有堆，**权威副本在 raw**。lorefs 门面不动（仍 Dual / 树 CoW / 快照=分支）。
+
+**Allowed Change Surface**：`lore-store` 后端；`service_store`；`service_blk` 第二 virtio；`blk_protocol` disk_id=2；`run.sh` raw 镜像 + 第二 `-device virtio-blk-device`（net 之后）；PLAN。不得动：syscall、内核、树格式、`TREE_MAGIC`、VERIFY lore 去重锚语义。
+
+**Required Invariants**：E2b 去重/检出/分支证据仍成立（可迁「经 raw」）；H net 槽不碎；RAM disk **不再**承载文件；blktest 若仍用盘 0 须在规格里写明「只测块设备，不是文件」。
+
+**Forbidden Simplifications**：把 raw 当第二个 FAT；把对象再镜像进 0x8A000000；改树格式。
+
+**Dependencies**：FS-FAT-W（盘 1 写闸已开；本任务是盘 2）。
+
+---
+
+### Task BIN-LORE：`/bin` 投递改挂 lorefs（状态=实现完成 2026-08-19）
+
+**Implementation Goal**：消灭 `/bin` cache 槽预算。`fatimg` 把 `BIN_APPS` 镜像写入 FAT `/bin/<name>`。`bin_fill` 改为 vfs READ `/disk/bin/<name>` → WRITE `/bin/<name>`（lorefs）。`BIN_APPS` 只留 tag+名（去 `va`）。run.sh 不再按 48KiB 槽打包 `0x89810000`。exec 仍 vfs READ `/bin/<cmd>`。populated 文案迁「from /disk/bin」。
+
+**Allowed Change Surface**：`fatimg`；`bin_protocol`（去槽 VA）；`service_pm::bin_fill`；run.sh 打包段；`cmd_tests` 表；PLAN / COREUTILS 预算表。不得动：exec 协议、SHELL_PID、VERIFY J、syscall、内核。
+
+**Required Invariants**：populated 35；`/bin/shell` boot；IMAGE 仍 ≤ 今日 `FS_CONTENT_MAX`（流式另立）；VERIFY 不跑 `/bin` 填充则零影响或判定迁「无槽」。
+
+**Forbidden Simplifications**：把 `/bin` 改挂 ramfs 或只 PATH=`/disk/bin` 而不落 lorefs；顺手抬 `FS_CONTENT_MAX`。
+
+**Dependencies**：FS-FAT-W。
+
+**验证摘要（2026-08-19）**：host fatimg 递归 `--from-dir` + `fat32_format` 5/5；`BIN_APPS` 去 `va`；`IMAGE_CAP = FS_CONTENT_MAX`；run.sh 不再打 `0x89810000` 槽。**可见性（原文 `archive/原始设计文档.md`）**：物理挂载 = hivebase G 阶段；FS = USER/WORKSPACE tag；未指定且权限层未齐 → 默认都可见。B 映射 virtio MMIO；QueuePFN 首笔失败则 +`GUEST_OFFSET`（B GPA≠HPA）。**VERIFY 1/1** EXIT=0：A `FS fatfs RW ok`；B close-out `FS /bin populated: 35 commands (... from /disk/bin)` + `[B]sos:/>`。H `0x10008000` 不碎。
+
+---
+
+### Task SHELL-V：启动默认 `/bin/shell`（状态=待 BIN-LORE）
+
+**Implementation Goal**：VERIFY 也走 `/bin/shell`（取消 AD-4 服务 shell 作 J 驱动）。J 判定迁到 app shell 输出。pid 10 / 退出级联不变。
+
+**Allowed Change Surface**：`service_pm` VERIFY shell 相位；`service_shell` 可留作死代码或删启动；run.sh J 判定；`SHELL-APP.md` AD-4。不得动：syscall、内核、pid 10。
+
+**Dependencies**：BIN-LORE（VERIFY 也要能读到 `/bin/shell`——或 VERIFY 仍走 cache 直到 BIN-LORE 合入）。
+
+---
+
+### Task M8-7：`/bin/printenv` + `[`（状态=待 BIN-LORE；用户批准 M8 续）
+
+**Implementation Goal**：独立 `/bin/printenv`（消费 ENV-1 区；内建可留别名）。`[` 与 `test` 同语义，名作 argv[0]。`kill`/`date` **不**做（clock / ⑨）。
+
+**Dependencies**：BIN-LORE（新命令不再占槽）。clock 之后才做 `date`/`touch -d`/`kill`。
+
+---
 
 ### Task TERM-1：终端面取舍（ROADMAP 清单 ⑧；状态=评估落地——零新 syscall）
 
@@ -1081,6 +1337,18 @@ D 后并行：{F1, G, I}；F1 后 {F1b, F2}（F1b 可与 F2 并行）；J 依赖
 | CLOCK-1b ls -l mtime | 实现完成（2026-08-18） | `f\|d <size> <name> @<mtime>`。`'D'` tmpfs 非 0 |
 | CLOCK-2 lorefs 树 mtime | 实现完成（2026-08-18） | 树 reserved=1 + mtime；STAT 不 checkout；v0 兼容。`'D'` `d 0 bin @<nonzero>` |
 | FIND-1 find -newer | 实现完成（2026-08-18） | CLOCK-2 消费面。`'D'` `find /tmp/rd -> 1 matches` |
+| FS-ARCH-0 原生 FS 决策 | 设计完成并登记（2026-08-19） | VFS=虚拟 Inode；lorefs Dual；`/disk`=宿主 FAT32 virtio；机制 = `docs/FS-ARCH.md`。不抢 D66 |
+| FS-VFS FileSystem+Inode | 实现完成（2026-08-19） | `crates/fs` walk + service_vfs inode shim。VERIFY 1/1 + `'D'` `find /tmp -> 3 matches`。CMD 1–10 不动 |
+| FS-RAM inode ramfs | 实现完成（2026-08-19） | `fs_impls/ramfs`；挂载名 `tmpfs`；VERIFY ENOSPC + `'D'` find /tmp |
+| FS-LORE 虚拟 inode 门面 | 实现完成（2026-08-19） | `virtual_ino`；覆盖后文件 ino 变；STAT 载荷不带 ino |
+| FS-BLK virtio-blk 第二盘 | 实现完成（2026-08-19） | 槽 6=`0x10007000` capacity 131072；net 仍 `0x10008000`；B 不填 W_GPA。VERIFY 1/1 + `'D'` blktest |
+| FS-FAT FAT32 只读 /disk | 实现完成（2026-08-19） | fatimg FAT32+LFN；vfs 135280B；VERIFY README+EROFS；惰性 virtio |
+| FS-FAT-W guest FAT 写 | 实现完成（2026-08-19；VERIFY 1/1） | 盘 1 可写；测试文件 = 宿主 `fat-test/` → fatimg raw；`--cat x` 互通 |
+| STORE-DISK lore 上 raw | 待 FS-FAT-W | 用户文件权威副本 = QEMU raw；禁止再划 RAM 存文件 |
+| BIN-LORE /bin 投递 | 实现完成（2026-08-19） | 槽预算退役；FAT `/disk/bin` → lorefs `/bin`；A/B 同挂载 |
+| SHELL-V 默认 /bin/shell | 待 BIN-LORE | VERIFY 单 shell 化 |
+| M8-7 printenv + `[` | 待 BIN-LORE | M8 续；kill/date 随 clock |
+| 启动妥协盘点 | 已登记（2026-08-19） | 见 FS-ARCH 系列盘点段 |
 | TERM-1 终端面取舍 | 评估落地（2026-08-18；零新 syscall） | 清单 ⑧：shell 内行编辑为唯一终端面；getchar 11 不变 |
 | M1 argv ABI | 完成（review 待架构师，2026-08-16） | D52 第三层 ABI 首段：argv 块协议（app 块 ARGV_OFF 0x1F000 = |argc u32 LE|绝对 VA 指针数组|NUL 分隔字符串区|，区 ≤1KiB、argc ≤16；pm 在 CMD_LAUNCH 前经共享块数据面写入——shell 块 SHELL_ARGV_OFF 0x1C000 → pm → app 块，禁止 IPC 消息流冒充）+ crates/apps（apps::cmd 模板库：VaMem 注入解析 argc/arg + pm 退出协议封装 + host 10 条单测；echo 命令 app：RAM disk 0x8A400000 装配 → j_prep 提交 store → launch 链真实）+ `run <app> <args...>` argv 透传（CMD_RUN 载荷 argv_len/argv_off；argc>16 或区超限 → InvalidArg 结构化）+ run.sh NORMAL 判定（argc=0 负向 + argv 证据行，计数恰 1）。VERIFY 逐字回归 + NORMAL echo 实测；验证摘要与实现补充事实见 Task M 系列 M1 行 |
 | M2 /bin + PATH | 完成（2026-08-16，review 待架构师） | apps crate 12 命令二进制 → NORMAL boot pm 经 vfs WRITE 填充 lorefs /bin 树（cache 槽尾 0x89810000 打包 + BIN_APPS 地址表互指）→ shell 非内建 PATH 查找 exec（vfs STAT → CMD_EXEC：vfs READ 物化镜像块 + W 块 + argv + GO）→ 前台等待 → 崩溃 F1b 死亡接管；判定等价迁移 + LOG_FLAT 碎片归一化；验证摘要与实现补充事实见 Task M 系列 M2 行 |
@@ -1092,7 +1360,7 @@ D 后并行：{F1, G, I}；F1 后 {F1b, F2}（F1b 可与 F2 并行）；J 依赖
 | M5 coreutils 框架实现 | 实现完成（2026-08-17，D55；QEMU 门禁通过，待架构师 review） | E1 槽头（删全部 `*_BIN_LEN`/BIN_LENS；tag+len 头；错序 PANIC）+ E2 parse_opts + E3 new-command.sh + wc 第 15 命令（9728B）。host apps 27/27（含 D54 文案常量测试）+ sos-services lib 12/12；VERIFY 1/1（一次 FS_WRITE 切行 flake 重试即过）+ 'D' 3/3 attempt-1。验证摘要见 Task M 系列 M5 行 |
 | M6 P0 命令第二批 | 实现完成（2026-08-18；'D' 1/1） | 24 命令 + rm `-r` + E4 32KiB 槽。'D' attempt-1 全序列 + M6 证据；VERIFY 1/1 |
 | M7 B 类系统命令 | 实现完成（2026-08-18） | lore + netstat。`'D'` tip seq / not running。providers/meminfo Deferred |
-| M8 P1/P2 命令 | M8-1..6 | +tr/cut。其余暂停（OS 原语 / 内建 / `[`）。预算 41 槽 |
+| M8 P1/P2 命令 | M8-1..6 完成；M8-7 待 BIN-LORE | 用户批准续。printenv/`[` 走 BIN-LORE 后新命令；kill/date 随 clock |
 | HIST-1 shell 历史 | 实现完成（2026-08-18） | 50 条内存环 + ↑/↓。`'D'` zhist ×2 |
 | HIST-2 历史落盘 | 实现完成（2026-08-18） | `/tmp/.history` 空闲刷盘 + Ctrl+P/N。`'D'` cat 见 zhist |
 | Shell-app /bin/shell 用户态应用 | 实现完成 + 行编辑 + ENV-1/PIPE-1（2026-08-18） | v1 同前。行编辑同前。**ENV-1/PIPE-1**：内建 export/unset/printenv + `$VAR` + `|` `>` `>>` `<`。镜像 36736，E4 ①b 48KiB 槽。VERIFY 服务 shell 不动。 |

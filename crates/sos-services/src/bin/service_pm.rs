@@ -82,7 +82,7 @@ use sos_services::blk_protocol::{
     BLK_CACHE_HPA, BLK_PID, BLK_W_VA, BLK_W_VA_PM, CMD_SHUTDOWN as CMD_BLK_SHUTDOWN, GO_MAGIC as J4_GO_MAGIC,
 };
 use sos_services::bin_protocol::{
-    BIN_APPS, BIN_HEADER_LEN, CMD_EXEC, EXEC_GO_MAGIC, IMAGE_CAP, TAG_RUN, TAG_SHELL,
+    BIN_APPS, CMD_EXEC, EXEC_GO_MAGIC, IMAGE_CAP, TAG_RUN, TAG_SHELL,
 };
 use sos_services::cap_protocol::{
     CAP_FS_READ, CAP_FS_WRITE, CAP_IPC_USE, CAP_STORE_READ, CAP_TARGET_USER, CMD_CAP_GRANT,
@@ -950,10 +950,10 @@ fn n_cascade_send(cmd: u8, target: usize) {
 //   前创建」不可同时成立——彼时 slot 8/10 空；修正后 vfs 确定性落 13）→
 //   先分配 vfs 镜像块 → RAM disk 0x8A200000 直读复制（pm 根内共享映射，
 //   无需 map_block）→ process_create(RWX) → GO。
-// - **M2（D52）/bin 填充**：vfs GO 之后、assembler 之前——pm 自授
+// - **M2 / BIN-LORE /bin 填充**：vfs GO 之后、assembler 之前——pm 自授
 //   FS_READ|FS_WRITE → 客户端区块（+1 块，峰值 7/8）→ vfs MKDIR /bin +
-//   14 × vfs WRITE /bin/<cmd>（镜像字节 = cache 槽尾 0x89810000 直读，
-//   BIN_APPS 地址表，含 /bin/shell；lorefs CoW 树提交）→ 客户端区块归还（6/8）。
+//   35 × READ `/disk/bin/<n>` → WRITE `/bin/<n>`（FAT 镜像，lorefs CoW）
+//   → 客户端区块归还（6/8）。不再读 cache 槽。
 // - assembler（slot 8）：2 filler 占 5/7 → 创建（占住 slot 8）→ DIE 5/7
 //   → GO（MAGIC_GO_F1）→ **等 MAGIC_PREP_READY**（j_prep + 数据块归还）。
 //   池：GO 时 6/8（store3+blk+vfs+filler）→ j_prep +1 = 7/8 → 归还 6/8。
@@ -1042,6 +1042,8 @@ fn normal_boot() {
     let go = unsafe { &mut *REPLY.0.get() };
     *go = Message::new();
     go.payload[0..4].copy_from_slice(&J4_GO_MAGIC.to_le_bytes());
+    // MM 池地址（A 上 = GPA = HPA）。B 偏移由 virtio-blk 首笔失败后 +0x2000000 自纠。
+    go.payload[4..12].copy_from_slice(&(blk_w as u64).to_le_bytes());
     let gerr = syscall::ipc_send(BLK_PID, go);
     if gerr != Error::Success {
         putstr("[sos-services] service-pm: PANIC: NORMAL blk GO send failed, spin\n");
@@ -1077,6 +1079,7 @@ fn normal_boot() {
     let go = unsafe { &mut *REPLY.0.get() };
     *go = Message::new();
     go.payload[0..4].copy_from_slice(&FS_GO_MAGIC.to_le_bytes());
+    go.payload[4..12].copy_from_slice(&(vfs_hpa as u64).to_le_bytes());
     let gerr = syscall::ipc_send(VFS_PID, go);
     if gerr != Error::Success {
         putstr("[sos-services] service-pm: PANIC: NORMAL vfs GO send failed, spin\n");
@@ -1086,11 +1089,8 @@ fn normal_boot() {
         n_filler_exit(slot);
     }
 
-    // ---- ③′ **Task M2（D52）**：/bin 填充（vfs GO 之后、assembler/shell
-    //   之前——A1 裁决：vfs 提交自己的树，store/vfs 协议零新增）。pm 直读
-    //   cache 槽尾地址表（BIN_APPS）→ 客户端区块 DATA 区 → vfs WRITE
-    //   /bin/<cmd>（lorefs CoW 树提交）。区块账（池 8）：store 3 + blk W 1
-    //   + vfs 1 + filler 1 + 填充客户端 1 = 7/8 峰值 → 归还回 6/8。
+    // ---- ③′ **BIN-LORE**：/bin 填充（vfs GO 之后、assembler/shell 之前）。
+    //   A/B 同挂载：READ `/disk/bin/<n>` → WRITE `/bin/<n>`。
     bin_fill();
 
     // ---- ④ assembler（slot 8）----
@@ -1288,13 +1288,10 @@ fn vfs_materialize(block_va: usize) {
 // Task M2（D52）：/bin 命令族——填充 + exec + 区块回收。
 // ---------------------------------------------------------------------------
 
-/// **/bin 填充**（NORMAL boot，vfs GO 之后）：pm 自授 FS_READ|FS_WRITE →
-/// 客户端区块（vfs 数据面，owner=pm）→ vfs MKDIR /bin → 逐命令：cache
-/// VA 直读镜像字节（BIN_APPS 地址表）→ 客户端区块 DATA 区 → vfs WRITE
-/// /bin/<cmd>（lorefs CoW 树提交——vfs 提交自己的树，store/vfs 协议零
-/// 新增；known_revs 边界不破）。每命令镜像 ≤ FS_CONTENT_MAX 硬纪律
-/// （run.sh 打包校验 + 本侧运行时检查双层——违反 = PANIC spin）。
+/// **/bin 填充**（BIN-LORE）：vfs MKDIR /bin → 逐命令 READ `/disk/bin/<n>`
+/// → WRITE `/bin/<n>`（lorefs）。镜像在 FAT，不占 cache 槽。
 /// 区块账：峰值 7/8（+填充客户端区块），完成后归还回 6/8。
+/// A/B 同路径（物理挂载默认可见；可见性过滤归权限 tag，未齐则全可见）。
 fn bin_fill() {
     // pm 自授 FS_READ|FS_WRITE（长时限；vfs WRITE/MKDIR 与后续 exec 的
     // vfs READ 的权限来源）。
@@ -1314,67 +1311,45 @@ fn bin_fill() {
     let client_hpa = j_mm_alloc(BIN_FILL_VA_PM);
     // MKDIR /bin（lorefs 树提交；空树 bootstrap → bin 目录）。
     fs_req_check(vfs_pid, BIN_FILL_VA_PM, client_hpa, CMD_MKDIR, "/bin", 0);
-    // 逐命令 WRITE。E1：读槽头 tag+len，tag ≠ 表项 → PANIC（错序/错名）；
-    // 镜像从 va+BIN_HEADER_LEN 起。
     for app in BIN_APPS {
-        let hdr_tag = unsafe {
-            let mut b = [0u8; 4];
-            for (i, slot) in b.iter_mut().enumerate() {
-                *slot = core::ptr::read_volatile((app.va + i) as *const u8);
-            }
-            u32::from_le_bytes(b)
-        };
-        let img_len = unsafe {
-            let mut b = [0u8; 4];
-            for (i, slot) in b.iter_mut().enumerate() {
-                *slot = core::ptr::read_volatile((app.va + 4 + i) as *const u8);
-            }
-            u32::from_le_bytes(b) as usize
-        };
-        if hdr_tag != app.tag {
-            putstr("[sos-services] service-pm: PANIC: /bin slot tag mismatch for ");
-            putstr(app.name);
-            putstr(" (table 0x");
-            puthex(app.tag as usize);
-            putstr(" header 0x");
-            puthex(hdr_tag as usize);
-            putstr("), spin\n");
+        let (dpath, dn) = disk_bin_path(app.name);
+        let disk_str = core::str::from_utf8(&dpath[..dn]).unwrap_or("");
+        let (err, rlen, _) = fs_req(
+            vfs_pid,
+            BIN_FILL_VA_PM,
+            client_hpa,
+            CMD_READ,
+            disk_str,
+            0,
+        );
+        if err != 0 || rlen == 0 || rlen as usize > IMAGE_CAP {
+            putstr("[sos-services] service-pm: PANIC: /bin fill READ ");
+            putstr(disk_str);
+            putstr(" err ");
+            putdec(err as usize);
+            putstr(" len ");
+            putdec(rlen as usize);
+            putstr(", spin\n");
             loop {}
         }
-        if img_len == 0 || img_len > IMAGE_CAP {
-            putstr("[sos-services] service-pm: PANIC: /bin image ");
-            putstr(app.name);
-            putstr(" header len over IMAGE_CAP, spin\n");
-            loop {}
-        }
-        // SAFETY：BIN_CACHE 区经内核共享中间表映射进本进程根（R，D46 同款）。
-        unsafe {
-            for i in 0..img_len {
-                let b = core::ptr::read_volatile((app.va + BIN_HEADER_LEN + i) as *const u8);
-                core::ptr::write_volatile((BIN_FILL_VA_PM + DATA_OFF + i) as *mut u8, b);
-            }
-        }
-        // "/bin/<name>"（≤ 12 字节）。
-        let mut path = [0u8; 16];
-        let mut pn = 0usize;
-        for b in b"/bin/".iter() {
-            path[pn] = *b;
-            pn += 1;
-        }
-        for b in app.name.bytes() {
-            path[pn] = b;
-            pn += 1;
-        }
-        let path_str = core::str::from_utf8(&path[..pn]).unwrap_or("");
-        fs_req_check(vfs_pid, BIN_FILL_VA_PM, client_hpa, CMD_WRITE, path_str, img_len as u32);
+        let (lpath, ln) = exec_bin_path(app.name);
+        let lore_str = core::str::from_utf8(&lpath[..ln]).unwrap_or("");
+        fs_req_check(
+            vfs_pid,
+            BIN_FILL_VA_PM,
+            client_hpa,
+            CMD_WRITE,
+            lore_str,
+            rlen as u32,
+        );
         if !quiet() {
             putstr("[sos-services] service-pm: /bin fill: ");
-            putstr(path_str);
-            putstr(" <- cache VA ");
-            puthex(app.va);
+            putstr(lore_str);
+            putstr(" <- ");
+            putstr(disk_str);
             putstr(" (");
-            putdec(img_len);
-            putstr(" bytes, vfs WRITE)\n");
+            putdec(rlen as usize);
+            putstr(" bytes)\n");
         }
     }
     // 归还客户端区块 + 证据行（run.sh NORMAL 判定；boot 行保留不 gate）。
@@ -1382,7 +1357,21 @@ fn bin_fill() {
         putstr("[sos-services] service-pm: PANIC: /bin fill client block free failed, spin\n");
         loop {}
     }
-    putstr("[sos-services] service-pm: FS /bin populated: 35 commands (echo/ls/cat/mkdir/rm/write/ps/snapshot/rollback/caps/blktest/run/ws/shell,wc,touch,pwd,clear,sleep,cmp,blake3sum,find,cp,mv,head,tail,grep,test,lore,netstat,sort,uniq,dd,tr,cut) via vfs WRITE -> lorefs CoW tree (D52/W1/D54/D55/M6/M7/M8, images from cache slot tail 0x89810000)\n");
+    putstr("[sos-services] service-pm: FS /bin populated: 35 commands (echo/ls/cat/mkdir/rm/write/ps/snapshot/rollback/caps/blktest/run/ws/shell,wc,touch,pwd,clear,sleep,cmp,blake3sum,find,cp,mv,head,tail,grep,test,lore,netstat,sort,uniq,dd,tr,cut) via vfs WRITE -> lorefs CoW tree (from /disk/bin)\n");
+}
+
+fn disk_bin_path(name: &str) -> ([u8; 32], usize) {
+    let mut path = [0u8; 32];
+    let mut pn = 0usize;
+    for b in b"/disk/bin/".iter() {
+        path[pn] = *b;
+        pn += 1;
+    }
+    for b in name.bytes() {
+        path[pn] = b;
+        pn += 1;
+    }
+    (path, pn)
 }
 
 // ---------------------------------------------------------------------------
@@ -3544,6 +3533,9 @@ fn j_scenario() {
     let go = unsafe { &mut *REPLY.0.get() };
     *go = Message::new();
     go.payload[0..4].copy_from_slice(&J4_GO_MAGIC.to_le_bytes());
+    // VERIFY A only（本函数不在 B 上跑）。W_GPA = MM 分配结果（A 恒等窗
+    // 下 = GPA）。B 的 normal_boot 不填，见上。
+    go.payload[4..12].copy_from_slice(&(blk_w_hpa as u64).to_le_bytes());
     let gerr = syscall::ipc_send(pid, go);
     if gerr != Error::Success {
         putstr("[sos-services] service-pm: PANIC: blk GO send failed, spin\n");
@@ -3616,6 +3608,7 @@ fn j_scenario() {
     let go = unsafe { &mut *REPLY.0.get() };
     *go = Message::new();
     go.payload[0..4].copy_from_slice(&FS_GO_MAGIC.to_le_bytes());
+    go.payload[4..12].copy_from_slice(&(vfs_hpa as u64).to_le_bytes());
     let gerr = syscall::ipc_send(pid, go);
     if gerr != Error::Success {
         putstr("[sos-services] service-pm: PANIC: vfs GO send failed, spin\n");
@@ -3804,6 +3797,40 @@ fn fs_scenario() {
     }
     putstr("[sos-services] service-pm: FS tmpfs roundtrip ok: mkdir/write/read byte-exact/ls/rm -> ENOENT + ENOSPC structured (arena 8KiB bounded, not silent)\n");
 
+    // ④′ FS-FAT：/disk README + LFN + EROFS + ls / 含 disk/
+    let rd = fs_req(vfs_pid, FS_CLIENT_VA_PM, client_hpa, CMD_READ, "/disk/README.TXT", 0);
+    if rd.0 != 0 || !fs_data_contains(client_hpa, rd.1 as usize, b"ScriptOS /disk FAT32 sample") {
+        putstr("[sos-services] service-pm: PANIC: FS fatfs README mismatch, spin\n");
+        loop {}
+    }
+    let lsd = fs_req(vfs_pid, FS_CLIENT_VA_PM, client_hpa, CMD_LS, "/disk", 0);
+    if lsd.0 != 0
+        || !fs_data_contains(client_hpa, lsd.1 as usize, b"README.TXT")
+        || !fs_data_contains(client_hpa, lsd.1 as usize, b"LONGNAME.TXT")
+    {
+        putstr("[sos-services] service-pm: PANIC: FS fatfs ls /disk mismatch, spin\n");
+        loop {}
+    }
+    fs_write_data(client_hpa, b"x");
+    let wr = fs_req(vfs_pid, FS_CLIENT_VA_PM, client_hpa, CMD_WRITE, "/disk/x", 1);
+    if wr.0 != 0 {
+        putstr("[sos-services] service-pm: PANIC: FS fatfs write /disk/x failed (err ");
+        putdec(wr.0 as usize);
+        putstr("), spin\n");
+        loop {}
+    }
+    let rx = fs_req(vfs_pid, FS_CLIENT_VA_PM, client_hpa, CMD_READ, "/disk/x", 0);
+    if rx.0 != 0 || !fs_data_contains(client_hpa, rx.1 as usize, b"x") {
+        putstr("[sos-services] service-pm: PANIC: FS fatfs readback /disk/x mismatch, spin\n");
+        loop {}
+    }
+    let lsr = fs_req(vfs_pid, FS_CLIENT_VA_PM, client_hpa, CMD_LS, "/", 0);
+    if lsr.0 != 0 || !fs_data_contains(client_hpa, lsr.1 as usize, b"disk/") {
+        putstr("[sos-services] service-pm: PANIC: FS ls / missing disk/, spin\n");
+        loop {}
+    }
+    putstr("[sos-services] service-pm: FS fatfs RW ok: cat /disk/README.TXT + LFN ls + write/read /disk/x + ls / has disk/\n");
+
     // ⑤ 快照往返（根挂载分支语义）：snapshot fs1 → 写新文件 → rollback
     //    main → 新文件消失 + 旧文件逐字节复原。
     let s1 = fs_req(vfs_pid, FS_CLIENT_VA_PM, client_hpa, CMD_SNAPSHOT, "fs1", 0);
@@ -3904,7 +3931,7 @@ fn fs_scenario() {
     }
     // SAFETY：单 hart 顺序执行。
     unsafe { *FS_CLIENT_HPA.0.get() = 0 };
-    putstr("[sos-services] FS OK: vfs full semantics verified — lorefs CoW tree via store IPC (single backend owner) + tmpfs ENOSPC structured + cap interception (rogue CapDenied, sender pid visible) + snapshot/rollback root-mount roundtrip + vfs pm exit protocol zero death records (D51/D52)\n");
+    putstr("[sos-services] FS OK: vfs full semantics verified — lorefs CoW tree via store IPC (single backend owner) + tmpfs ENOSPC structured + fatfs RO /disk + cap interception (rogue CapDenied, sender pid visible) + snapshot/rollback root-mount roundtrip + vfs pm exit protocol zero death records (D51/D52)\n");
 }
 
 // ---------------------------------------------------------------------------

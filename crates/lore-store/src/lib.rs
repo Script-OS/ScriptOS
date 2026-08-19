@@ -26,9 +26,14 @@ pub mod hash;
 pub mod object;
 pub mod store;
 
-pub use backend::{BackendError, BackendStats, MemBackend, StoreBackend};
+pub use backend::{
+    BackendError, BackendStats, DiskBackend, MemBackend, MemSectors, SectorIo, StoreBackend,
+    LORE_DISK_MAGIC, LORE_DISK_VERSION,
+};
 pub use chunker::{chunks, Chunks, CHUNK_AVG, CHUNK_MAX, CHUNK_MIN};
-pub use fs::{EntryKind, FsBackend, FsEntry, FsError, FsStore, MAX_TREE_BYTES, TREE_MAGIC};
+pub use fs::{
+    virtual_ino, EntryKind, FsBackend, FsEntry, FsError, FsStore, MAX_TREE_BYTES, TREE_MAGIC,
+};
 pub use hash::Hash;
 pub use object::chunk_address;
 pub use store::{BranchTip, Commit, CommitOutcome, Error, Repo, DEFAULT_BRANCH};

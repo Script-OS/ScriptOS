@@ -302,6 +302,7 @@ guest 以为的物理地址      ──►  GPA（workspace 窗口）
 > D36–D44 为 2026-08-14 clarify 会话用户确认决策（Cordis 借鉴落地与 Task F 拆分），同样可推翻。
 > D50 为 2026-08-15 用户确认决策（RAM disk 先行；FS 详细设计待用户）。
 > D51–D55 定义于 PLAN.md（FS-1、Task M 系列、Shell-app），本表自 D56 续。
+> D51 方案 C 的实现拆解（2026-08-19 用户协同）= PLAN `FS-ARCH-0` + `docs/FS-ARCH.md`。正式 D 号未分配（不抢 D66）。
 
 ### 多 hart 调度演进决策（2026-08-17，用户逐项确认）
 

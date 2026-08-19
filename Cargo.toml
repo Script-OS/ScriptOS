@@ -7,6 +7,8 @@ resolver = "2"
 members = [
     "crates/apps",
     "crates/boot",
+    "crates/fs",
+    "crates/virtio-blk",
     "crates/hivebase",
     "crates/lore-store",
     "crates/mem",

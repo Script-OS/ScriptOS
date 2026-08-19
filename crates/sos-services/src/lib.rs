@@ -664,17 +664,13 @@ pub mod shell_protocol {
 /// Task M2（D52）+ **Task M5（D55，E1 槽自描述头）**：/bin 命令族协议与
 /// 镜像布局（service_pm / crates/apps / run.sh 互指）。
 ///
-/// 命令集 = 28（M2 12 + W1 ws + D54 shell + M5 wc + M6 P0 9 + M8-1 head/tail + **M8-3 grep/test**）。镜像源 = cache
-/// 区 hello 槽尾：run.sh 按 48KiB 槽（E4 ①b：ENV-1/PIPE-1 后 shell 超 32KiB）打包进 [`BIN_CACHE_BASE`]。**E1 槽头**
-/// = `|tag u32 LE|len u32 LE|镜像@槽+8|`（tag = 名前 4 字节、右侧空格补齐，
-/// 与 TAG_* 同规则；len = 构建期实测）。镜像上限 = [`IMAGE_CAP`]（随 FS_CONTENT_MAX）。
-/// 错序/错名：pm `bin_fill` 读头 tag ≠ 表项 → PANIC。尺寸不再镜像为
-/// `*_BIN_LEN` / `BIN_LENS`。
+/// 命令集 = 35。**BIN-LORE**：镜像源 = FAT `/disk/bin/<name>`（宿主目录
+/// 经 fatimg --from-dir 打进 raw）。`bin_fill` = vfs READ `/disk/bin/<n>`
+/// → WRITE `/bin/<n>`（lorefs）。不再用 cache 槽 / 槽头。镜像上限 =
+/// [`IMAGE_CAP`] = [`FS_CONTENT_MAX`]。
 ///
 /// /bin 树（lorefs）：pm 在 NORMAL boot（vfs GO 之后、assembler/shell
-/// 之前）驱动 **vfs WRITE** 填充 /bin/<cmd>——pm 直读 cache VA（U=1 R
-/// 共享映射）→ 客户端区块 DATA 区 → vfs CoW 提交（store/vfs 协议零
-/// 新增，known_revs 边界不破）。exec 链：shell vfs STAT `/bin/<cmd>`
+/// 之前）填充。exec 链：shell vfs STAT `/bin/<cmd>`
 /// （PATH 查找）→ pm CMD_EXEC：j_mm_alloc 镜像块 → vfs READ（镜像块 =
 /// 客户端区块，内容落 DATA_OFF——vfs 既有语义；pm 拷贝至块 offset 0 =
 /// 链接 VA 0x40000000 起点）→ argv 写入镜像块 ARGV_OFF（M1
@@ -701,19 +697,8 @@ pub mod bin_protocol {
     /// 区块：path @ PATH_OFF、内容 @ DATA_OFF——shell 同款布局；blk
     /// 缓冲 @ offset 0x10000；run 的 argv 转发区 @ SHELL_ARGV_OFF）。
     pub const APP_W_VA: usize = 0x4040_0000;
-    /// /bin 镜像打包基址（cache 区 hello 槽尾：0x89800000 + 0x10000；
-    /// run.sh 打包脚本与下表互指，两处顺序/槽距必须一致）。
-    pub const BIN_CACHE_BASE: usize = 0x8981_0000;
-    /// 每命令槽大小（E4 ①b：48KiB；头 8B + 镜像 ≤ IMAGE_CAP）。
-    /// 触发：ENV-1/PIPE-1 后 apps-shell > 32KiB 槽。
-    pub const BIN_SLOT: usize = 0xC000;
-    /// E1 槽头长度（tag u32 + len u32）。
-    pub const BIN_HEADER_LEN: usize = 8;
-    /// 镜像上限（FS_CONTENT_MAX − 槽头；run.sh 前置 + pm PANIC 双层）。
-    pub const IMAGE_CAP: usize = super::vfs_protocol::FS_CONTENT_MAX - BIN_HEADER_LEN;
-    /// /bin 区预算（hello 槽 2MiB − base 偏移；run.sh 前置校验总大小
-    /// 不越 0x89A00000 边界）。
-    pub const BIN_REGION_BUDGET: usize = 0x1F0_000;
+    /// 镜像上限（= FS_CONTENT_MAX。BIN-LORE 取消槽头，不再减 8）。
+    pub const IMAGE_CAP: usize = super::vfs_protocol::FS_CONTENT_MAX;
 
     /// 命令名 tag（4 字节标签，u32 LE；与 [`BIN_APPS`] 表互指——shell
     /// 按命令行字符串查表、pm 按 tag 查表）。
@@ -785,52 +770,49 @@ pub mod bin_protocol {
         u32::from_le_bytes(t)
     }
 
-    /// /bin 命令表条目（tag ↔ 显示名 ↔ 槽 VA）。镜像长度在槽头，不在表内。
+    /// /bin 命令表条目（tag ↔ 显示名）。镜像在 FAT `/disk/bin/<name>`。
     pub struct BinApp {
         pub tag: u32,
         pub name: &'static str,
-        /// 槽起始 cache VA（= BIN_CACHE_BASE + 槽序 × BIN_SLOT；镜像 @ va+8）。
-        pub va: usize,
     }
 
-    /// 35 命令地址表（顺序与 run.sh 打包 `name:path` 列表互指；
-    /// 35×48KiB = 0x1A4000；BIN_CACHE_BASE + 0x1A4000 = 0x899B4000 < 0x89A00000）。
+    /// 35 命令（顺序与 run.sh `name:path` 列表互指；投递 = `/disk/bin`）。
     pub const BIN_APPS: &[BinApp] = &[
-        BinApp { tag: TAG_ECHO, name: "echo", va: BIN_CACHE_BASE + 0 * BIN_SLOT },
-        BinApp { tag: TAG_LS, name: "ls", va: BIN_CACHE_BASE + 1 * BIN_SLOT },
-        BinApp { tag: TAG_CAT, name: "cat", va: BIN_CACHE_BASE + 2 * BIN_SLOT },
-        BinApp { tag: TAG_MKDIR, name: "mkdir", va: BIN_CACHE_BASE + 3 * BIN_SLOT },
-        BinApp { tag: TAG_RM, name: "rm", va: BIN_CACHE_BASE + 4 * BIN_SLOT },
-        BinApp { tag: TAG_WRITE, name: "write", va: BIN_CACHE_BASE + 5 * BIN_SLOT },
-        BinApp { tag: TAG_PS, name: "ps", va: BIN_CACHE_BASE + 6 * BIN_SLOT },
-        BinApp { tag: TAG_SNAPSHOT, name: "snapshot", va: BIN_CACHE_BASE + 7 * BIN_SLOT },
-        BinApp { tag: TAG_ROLLBACK, name: "rollback", va: BIN_CACHE_BASE + 8 * BIN_SLOT },
-        BinApp { tag: TAG_CAPS, name: "caps", va: BIN_CACHE_BASE + 9 * BIN_SLOT },
-        BinApp { tag: TAG_BLKTEST, name: "blktest", va: BIN_CACHE_BASE + 10 * BIN_SLOT },
-        BinApp { tag: TAG_RUN, name: "run", va: BIN_CACHE_BASE + 11 * BIN_SLOT },
-        BinApp { tag: TAG_WS, name: "ws", va: BIN_CACHE_BASE + 12 * BIN_SLOT },
-        BinApp { tag: TAG_SHELL, name: "shell", va: BIN_CACHE_BASE + 13 * BIN_SLOT },
-        BinApp { tag: TAG_WC, name: "wc", va: BIN_CACHE_BASE + 14 * BIN_SLOT },
-        BinApp { tag: TAG_TOUCH, name: "touch", va: BIN_CACHE_BASE + 15 * BIN_SLOT },
-        BinApp { tag: TAG_PWD, name: "pwd", va: BIN_CACHE_BASE + 16 * BIN_SLOT },
-        BinApp { tag: TAG_CLEAR, name: "clear", va: BIN_CACHE_BASE + 17 * BIN_SLOT },
-        BinApp { tag: TAG_SLEEP, name: "sleep", va: BIN_CACHE_BASE + 18 * BIN_SLOT },
-        BinApp { tag: TAG_CMP, name: "cmp", va: BIN_CACHE_BASE + 19 * BIN_SLOT },
-        BinApp { tag: TAG_BLAKE3SUM, name: "blake3sum", va: BIN_CACHE_BASE + 20 * BIN_SLOT },
-        BinApp { tag: TAG_FIND, name: "find", va: BIN_CACHE_BASE + 21 * BIN_SLOT },
-        BinApp { tag: TAG_CP, name: "cp", va: BIN_CACHE_BASE + 22 * BIN_SLOT },
-        BinApp { tag: TAG_MV, name: "mv", va: BIN_CACHE_BASE + 23 * BIN_SLOT },
-        BinApp { tag: TAG_HEAD, name: "head", va: BIN_CACHE_BASE + 24 * BIN_SLOT },
-        BinApp { tag: TAG_TAIL, name: "tail", va: BIN_CACHE_BASE + 25 * BIN_SLOT },
-        BinApp { tag: TAG_GREP, name: "grep", va: BIN_CACHE_BASE + 26 * BIN_SLOT },
-        BinApp { tag: TAG_TEST, name: "test", va: BIN_CACHE_BASE + 27 * BIN_SLOT },
-        BinApp { tag: TAG_LORE, name: "lore", va: BIN_CACHE_BASE + 28 * BIN_SLOT },
-        BinApp { tag: TAG_NETSTAT, name: "netstat", va: BIN_CACHE_BASE + 29 * BIN_SLOT },
-        BinApp { tag: TAG_SORT, name: "sort", va: BIN_CACHE_BASE + 30 * BIN_SLOT },
-        BinApp { tag: TAG_UNIQ, name: "uniq", va: BIN_CACHE_BASE + 31 * BIN_SLOT },
-        BinApp { tag: TAG_DD, name: "dd", va: BIN_CACHE_BASE + 32 * BIN_SLOT },
-        BinApp { tag: TAG_TR, name: "tr", va: BIN_CACHE_BASE + 33 * BIN_SLOT },
-        BinApp { tag: TAG_CUT, name: "cut", va: BIN_CACHE_BASE + 34 * BIN_SLOT },
+        BinApp { tag: TAG_ECHO, name: "echo" },
+        BinApp { tag: TAG_LS, name: "ls" },
+        BinApp { tag: TAG_CAT, name: "cat" },
+        BinApp { tag: TAG_MKDIR, name: "mkdir" },
+        BinApp { tag: TAG_RM, name: "rm" },
+        BinApp { tag: TAG_WRITE, name: "write" },
+        BinApp { tag: TAG_PS, name: "ps" },
+        BinApp { tag: TAG_SNAPSHOT, name: "snapshot" },
+        BinApp { tag: TAG_ROLLBACK, name: "rollback" },
+        BinApp { tag: TAG_CAPS, name: "caps" },
+        BinApp { tag: TAG_BLKTEST, name: "blktest" },
+        BinApp { tag: TAG_RUN, name: "run" },
+        BinApp { tag: TAG_WS, name: "ws" },
+        BinApp { tag: TAG_SHELL, name: "shell" },
+        BinApp { tag: TAG_WC, name: "wc" },
+        BinApp { tag: TAG_TOUCH, name: "touch" },
+        BinApp { tag: TAG_PWD, name: "pwd" },
+        BinApp { tag: TAG_CLEAR, name: "clear" },
+        BinApp { tag: TAG_SLEEP, name: "sleep" },
+        BinApp { tag: TAG_CMP, name: "cmp" },
+        BinApp { tag: TAG_BLAKE3SUM, name: "blake3sum" },
+        BinApp { tag: TAG_FIND, name: "find" },
+        BinApp { tag: TAG_CP, name: "cp" },
+        BinApp { tag: TAG_MV, name: "mv" },
+        BinApp { tag: TAG_HEAD, name: "head" },
+        BinApp { tag: TAG_TAIL, name: "tail" },
+        BinApp { tag: TAG_GREP, name: "grep" },
+        BinApp { tag: TAG_TEST, name: "test" },
+        BinApp { tag: TAG_LORE, name: "lore" },
+        BinApp { tag: TAG_NETSTAT, name: "netstat" },
+        BinApp { tag: TAG_SORT, name: "sort" },
+        BinApp { tag: TAG_UNIQ, name: "uniq" },
+        BinApp { tag: TAG_DD, name: "dd" },
+        BinApp { tag: TAG_TR, name: "tr" },
+        BinApp { tag: TAG_CUT, name: "cut" },
     ];
 }
 
@@ -861,14 +843,27 @@ pub mod blk_protocol {
     pub const BLK_CACHE_HPA: usize = 0x89A0_0000;
     /// 命令 1：read（块号, 目标共享块 HPA, 块内 offset）——RAM disk →
     /// 共享块。请求 [4..12]=块号 u64 LE、[12..20]=HPA u64 LE、
-    /// [20..24]=offset u32 LE。回复 [0]=1、[4..8]=err、[8..16]=搬运字节数。
+    /// [20..24]=offset u32 LE、[24..28]=disk_id u32 LE（0=RAM disk，
+    /// 1=virtio-blk FAT，2=virtio-blk lore；旧客户端清零 = 盘 0）。
+    /// 回复 [0]=1、[4..8]=err、[8..16]=搬运字节数。
     pub const CMD_READ: u8 = 1;
     /// 命令 2：write（块号, 源共享块 HPA, 块内 offset）——共享块 →
-    /// RAM disk。请求/回复布局同 read。
+    /// RAM disk。请求/回复布局同 read。FS-FAT-W：盘 1 走 virtio OUT。
     pub const CMD_WRITE: u8 = 2;
-    /// 命令 3：size——无参数。回复 [0]=3、[4..8]=err、[8..16]=块总数 u64、
-    /// [16..24]=块字节数 u64。
+    /// 命令 3：size。请求 [4..8]=disk_id u32 LE（旧客户端清零 = 盘 0）。
+    /// 回复 [0]=3、[4..8]=err、[8..16]=块总数 u64、[16..24]=块字节数 u64。
+    /// 盘 1 的块总数 = virtio-blk config capacity，不猜 64MiB。
     pub const CMD_SIZE: u8 = 3;
+    /// RAM disk（disk_id 缺省 / 旧客户端）。
+    pub const DISK_RAM: u32 = 0;
+    /// virtio-blk 第二盘（FAT `/disk`）。
+    pub const DISK_VIRTIO: u32 = 1;
+    /// virtio-blk 第三盘（lore 对象 raw，STORE-DISK）。
+    pub const DISK_LORE: u32 = 2;
+    /// CMD_READ/WRITE 的 disk_id 偏移。
+    pub const DISK_ID_OFF_RW: usize = 24;
+    /// CMD_SIZE 的 disk_id 偏移。
+    pub const DISK_ID_OFF_SIZE: usize = 4;
     /// 命令 4：shutdown（pm → blk）——blk 走 pm 退出协议
     /// （exit_request → 批准 → 内核 exit；批准等待期间继续服务 1-3）。
     pub const CMD_SHUTDOWN: u8 = 4;
@@ -896,13 +891,58 @@ pub mod blk_protocol {
     /// store/pm 的 0x50600000 段瞬时 VA 复用）。
     pub const SCRATCH_VA: usize = 0x50C0_0000;
     /// pm → blk 的 go 魔数（payload[0..4]；创建 + 可写块映射后发送）。
+    /// FS-BLK：`[4..12]=W_GPA` u64 LE（QueuePFN 用；旧 GO 未写 = 0 →
+    /// 跳过 virtio init，盘 1 → [`ERR_INVALID_ARG`]）。
     pub const GO_MAGIC: u32 = 0x4B00_0001;
     /// 服务错误码（0=Success；结构化，禁止空结果吞没）。
     pub const ERR_SUCCESS: u32 = 0;
-    /// 块号越界（≥ 65536）。
+    /// 块号越界（盘 0：≥ 65536；盘 1：≥ virtio capacity）。
     pub const ERR_OUT_OF_RANGE: u32 = 1;
-    /// 参数非法（共享块映射失败 / offset + 512 > 2MiB）。
+    /// 参数非法（共享块映射失败 / offset + 512 > 2MiB / 未知 disk_id /
+    /// 盘 1 未初始化）。
     pub const ERR_INVALID_ARG: u32 = 2;
+    /// 曾用于盘 1 只读锁（FS-BLK/FS-FAT）。FS-FAT-W 后盘 1 可写；码保留。
+    pub const ERR_READ_ONLY: u32 = 3;
+
+    /// 从请求载荷取 disk_id（零兼容：全零载荷 → 盘 0）。
+    /// host 单测用；guest 路径必须走 volatile `payload_u32`。
+    pub fn disk_id(cmd: u8, payload: &[u8; 32]) -> u32 {
+        let off = if cmd == CMD_SIZE {
+            DISK_ID_OFF_SIZE
+        } else {
+            DISK_ID_OFF_RW
+        };
+        u32::from_le_bytes([payload[off], payload[off + 1], payload[off + 2], payload[off + 3]])
+    }
+}
+
+#[cfg(test)]
+mod blk_disk_id_tests {
+    use super::blk_protocol::{
+        disk_id, CMD_READ, CMD_SIZE, CMD_WRITE, DISK_ID_OFF_RW, DISK_ID_OFF_SIZE, DISK_LORE,
+        DISK_RAM, DISK_VIRTIO,
+    };
+
+    #[test]
+    fn disk_id_zero_compat() {
+        let p = [0u8; 32];
+        assert_eq!(disk_id(CMD_READ, &p), DISK_RAM);
+        assert_eq!(disk_id(CMD_WRITE, &p), DISK_RAM);
+        assert_eq!(disk_id(CMD_SIZE, &p), DISK_RAM);
+    }
+
+    #[test]
+    fn disk_id_rw_at_24_size_at_4() {
+        let mut p = [0u8; 32];
+        p[DISK_ID_OFF_RW..DISK_ID_OFF_RW + 4].copy_from_slice(&DISK_VIRTIO.to_le_bytes());
+        assert_eq!(disk_id(CMD_READ, &p), DISK_VIRTIO);
+        assert_eq!(disk_id(CMD_WRITE, &p), DISK_VIRTIO);
+        assert_eq!(disk_id(CMD_SIZE, &p), DISK_RAM);
+        p[DISK_ID_OFF_SIZE..DISK_ID_OFF_SIZE + 4].copy_from_slice(&DISK_VIRTIO.to_le_bytes());
+        assert_eq!(disk_id(CMD_SIZE, &p), DISK_VIRTIO);
+        p[DISK_ID_OFF_RW..DISK_ID_OFF_RW + 4].copy_from_slice(&DISK_LORE.to_le_bytes());
+        assert_eq!(disk_id(CMD_READ, &p), DISK_LORE);
+    }
 }
 
 /// service-net 网络渠道服务协议（Task H，D16/D26/R7；service_net.rs /
@@ -1015,9 +1055,10 @@ pub mod net_protocol {
 /// service-vfs 虚拟文件系统服务协议（Task FS-1，D51/D52；service_vfs.rs /
 /// service_pm / service_shell / run.sh 互指）。
 ///
-/// 架构（D51 方案 C 分层混合）：VFS 统一路径路由——`/` = lorefs（lore
-/// 仓库当前分支 tip 上的最新树提交；快照/回滚 = 分支操作）、`/tmp` =
-/// tmpfs（内存 inode 树，不参与快照）；`/disk` FAT32 只读后置（FS-2）。
+/// 架构（D51 方案 C + FS-VFS）：路径经 `crates/fs` `match_mount` +
+/// `walk`（Linux VFS：path_init → link_path_walk 的用户态对应；契约 =
+/// 虚拟 Inode，无 dentry/file）。`/` = lorefs、`/tmp` = tmpfs、`/disk`
+/// FAT 后置（FS-FAT）。快照/回滚 = lore 分支，不进 Inode。
 /// 接口面 = IPC 协议 + 共享块数据面（零新 syscall）；vfs ↔ store 经 IPC
 /// （后端单一所有者 = store 不变——lorefs 对象只经 store 既有命令
 /// commit/checkout/branch/branch-tip/history 存取）。
@@ -1164,11 +1205,15 @@ pub mod vfs_protocol {
     /// 下层 store 错误（值 1 携带 store 错误码）。
     pub const ERR_STORE: u32 = 9;
     pub const ERR_NAMETOOLONG: u32 = 10;
+    /// 只读挂载（FS-FAT `/disk`）。客户端打印名 `EROFS`。
+    pub const ERR_ROFS: u32 = 11;
     // ---- 挂载表（静态，D51；动态 mount/unmount = Deferred）----
     /// `/`：lorefs 后端（lore 仓库当前分支 tip）。
     pub const MOUNT_ROOT: &str = "lorefs";
     /// `/tmp`：tmpfs 后端（内存 inode 树；不参与快照——内存语义）。
     pub const MOUNT_TMP: &str = "tmpfs";
+    /// `/disk`：FAT32（virtio-blk disk_id=1；FS-FAT-W 可写）。
+    pub const MOUNT_DISK: &str = "fatfs";
 
     /// CMD_READ 切片（Task FS-2）：从整对象内容切出本次返回区间。
     ///
@@ -1643,14 +1688,12 @@ pub mod bump {
     }
 }
 
-/// Task M2/M5：/bin 命令表一致性 host 单测（tag/名字/VA 唯一、槽对齐、
-/// 槽头几何 +8、tag = tag_from_name；run.sh 打包与表互指）。
+/// Task M2/M5/BIN-LORE：/bin 命令表一致性（tag/名字唯一；无槽 VA）。
 #[cfg(test)]
 mod bin_table_tests {
     use super::bin_protocol::{
-        tag_from_name, BIN_APPS, BIN_CACHE_BASE, BIN_HEADER_LEN, BIN_REGION_BUDGET, BIN_SLOT,
-        IMAGE_CAP, TAG_CUT, TAG_DD, TAG_LORE, TAG_MV, TAG_NETSTAT, TAG_SORT, TAG_TR, TAG_UNIQ,
-        TAG_WC,
+        tag_from_name, BIN_APPS, IMAGE_CAP, TAG_CUT, TAG_DD, TAG_LORE, TAG_MV, TAG_NETSTAT,
+        TAG_SORT, TAG_TR, TAG_UNIQ, TAG_WC,
     };
     use super::vfs_protocol::FS_CONTENT_MAX;
 
@@ -1685,30 +1728,14 @@ mod bin_table_tests {
                 if i != j {
                     assert_ne!(a.tag, b.tag, "tag collision at {} vs {}", a.name, b.name);
                     assert_ne!(a.name, b.name, "name dup");
-                    assert_ne!(a.va, b.va, "VA collision at {}", a.name);
                 }
             }
         }
     }
 
     #[test]
-    fn bin_slots_aligned_header_geometry_and_budget() {
-        assert_eq!(BIN_HEADER_LEN, 8);
-        assert_eq!(IMAGE_CAP, FS_CONTENT_MAX - BIN_HEADER_LEN);
-        assert!(BIN_HEADER_LEN + IMAGE_CAP < BIN_SLOT);
-        for (i, a) in BIN_APPS.iter().enumerate() {
-            assert_eq!(
-                a.va,
-                BIN_CACHE_BASE + i * BIN_SLOT,
-                "{}: VA/slot drift (run.sh packaging order inter-ref)",
-                a.name
-            );
-        }
-        let end = BIN_CACHE_BASE + BIN_APPS.len() * BIN_SLOT;
-        assert!(
-            end - BIN_CACHE_BASE <= BIN_REGION_BUDGET,
-            "bundle over hello slot 2MiB budget"
-        );
+    fn bin_image_cap_is_fs_content_max() {
+        assert_eq!(IMAGE_CAP, FS_CONTENT_MAX);
     }
 }
 

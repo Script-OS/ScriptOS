@@ -86,7 +86,7 @@ use sos_services::clean;
 use sos_services::vfs_protocol::{
     CMD_LS, CMD_MKDIR, CMD_READ as VFS_CMD_READ, CMD_RM, CMD_ROLLBACK, CMD_SNAPSHOT, CMD_STAT,
     CMD_WRITE as VFS_CMD_WRITE, DATA_OFF, ERR_CAP_DENIED, ERR_EXISTS, ERR_ISDIR, ERR_NAMETOOLONG,
-    ERR_NOENT, ERR_NOSPC, ERR_NOTDIR, ERR_STORE, PATH_OFF,
+    ERR_NOENT, ERR_NOSPC, ERR_NOTDIR, ERR_ROFS, ERR_STORE, PATH_OFF,
 };
 
 // ---- 可写状态块布局（VM 区块 0x40400000，R|W；映像区零写入）----
@@ -1240,6 +1240,7 @@ fn vfs_err_name(code: u32) -> &'static str {
         ERR_CAP_DENIED => "CapDenied",
         ERR_STORE => "Store",
         ERR_NAMETOOLONG => "ENAMETOOLONG",
+        ERR_ROFS => "EROFS",
         _ => "Error",
     }
 }

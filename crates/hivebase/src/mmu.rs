@@ -34,8 +34,8 @@ const PTE_SHARED_LEAF_FLAGS: usize = PTE_V | PTE_R | PTE_X | PTE_U | PTE_A | PTE
 const PTE_RAMDISK_LEAF_FLAGS: usize = PTE_V | PTE_R | PTE_W | PTE_U | PTE_A | PTE_D;
 
 /// virtio MMIO 设备区 leaf 权限（Task H/D16）：V|R|W|U|A|D——**RW 无 X**
-/// （MMIO 寄存器面，非代码；设备寄存器访问不需要 X）。仅 A guest（kernel
-/// guest）的 G 阶段恒等映射本段（B2 无本区映射——设备归 guest A）。
+/// （MMIO 寄存器面，非代码；设备寄存器访问不需要 X）。A / B workspace
+/// 内核 guest 都映射（挂载点一致）。F2 探针不加。
 const PTE_MMIO_LEAF_FLAGS: usize = PTE_V | PTE_R | PTE_W | PTE_U | PTE_A | PTE_D;
 
 const ROOT_ENTRIES: usize = 16 * 1024 / 8; // 2048（Sv39x4 根表项数）
@@ -206,7 +206,8 @@ pub unsafe fn build_bramdisk_map(root: usize, mid: usize) {
 /// map_range 按 GPA 计算根项并写入，中间表复用同一张（索引 128 覆盖
 /// 0x10000000..0x10200000，与 0x80000000 段的索引 0-15 无冲突）。
 /// 与 ramdisk 同款「不得零化表」纪律（只写入 MMIO 区条目）。
-/// 仅 A guest（kernel guest）的 hgatp 使用（create_kernel_fixture 追加）。
+/// A 的 `create_kernel_fixture` 与 B 的 `create_workspace_b_fixture` 都追加
+/// （挂载点一致：两边都能看见 `/disk`）。F2 探针不加。
 pub unsafe fn build_mmio_map(root: usize, mid: usize, region: usize, region_size: usize) {
     map_range(root, mid, region, region, region_size, PTE_MMIO_LEAF_FLAGS);
 }

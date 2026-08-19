@@ -14,9 +14,13 @@ shared = { path = "../shared" }
 lore-store = { path = "../lore-store" }
 # MEM-2：size-class 堆（替换 bump 只进不退）。no_std、零传递依赖。
 mem = { path = "../mem" }
+# FS-VFS / FS-FAT：FileSystem+Inode + fatfs guest（alloc+lfn，无 std）。
+fs = { path = "../fs", features = ["disk"] }
 # Task H（D16）：net 渠道抽象 crate（Channel trait + virtio/simulated 双驱动；
 # no_std 零依赖，host 可测——服务进程侧经 syscall 10 注入 rdtime 时钟）。
 net = { path = "../net" }
+# FS-BLK：virtio-blk legacy 驱动（零 .bss；状态在 blk W 块）。
+virtio-blk = { path = "../virtio-blk" }
 
 [[bin]]
 name = "service-pm"
