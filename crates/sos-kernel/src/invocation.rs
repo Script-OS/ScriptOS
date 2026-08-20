@@ -200,6 +200,29 @@ impl<const N: usize> InvocationArena<N> {
             None => Err(KernelStatus::InvalidHandle),
         }
     }
+
+    pub(crate) fn resolve_wait_source(
+        &self,
+        object: ObjectRef,
+        granted_rights: Rights,
+        interests: u32,
+    ) -> Result<crate::wait::WaitSourceId, KernelStatus> {
+        validate_typed_ref(object, HandleType::Invocation)?;
+        let live = match self.slots.get(object.slot as usize) {
+            Some(InvocationSlot::Live(live)) if live.generation == object.generation => live,
+            Some(InvocationSlot::Live(_))
+            | Some(InvocationSlot::Vacant { .. })
+            | Some(InvocationSlot::Retired) => return Err(KernelStatus::StaleHandle),
+            None => return Err(KernelStatus::InvalidHandle),
+        };
+        if !granted_rights.contains(INVOCATION_WAIT) {
+            return Err(KernelStatus::OperationDenied);
+        }
+        if interests == 0 || interests & !INVOCATION_TERMINAL != 0 {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        Ok(live.wait_source)
+    }
 }
 
 impl<const N: usize> Default for InvocationArena<N> {
@@ -676,14 +699,8 @@ impl<
         granted_rights: Rights,
         interests: u32,
     ) -> Result<WaitSourceId, KernelStatus> {
-        let live = self.locate(object)?;
-        if !granted_rights.contains(INVOCATION_WAIT) {
-            return Err(KernelStatus::OperationDenied);
-        }
-        if interests == 0 || interests & !INVOCATION_TERMINAL != 0 {
-            return Err(KernelStatus::InvalidDescriptor);
-        }
-        Ok(live.wait_source)
+        self.arena
+            .resolve_wait_source(object, granted_rights, interests)
     }
 }
 

@@ -399,9 +399,14 @@
   - production lifecycle 接入后，RISC-V release/ELF/债务门与完整 QEMU VERIFY
     再次通过；超过 2100 次调度、反复 Process/Thread 槽复用、fault/exit、双
     workspace close-out 均未触发 bind/unbind fail-fast。
-  - 尚未完成：把当前 Endpoint/Invocation facets 与后续 Process/Thread facet 接入
-    production composite object authority，并把 revoke/death 与 source detach 置于
-    同一 gate；production `wait_control`、恢复时
+  - IpcAuthority 已把 Endpoint/Invocation wait facet 接到同一 host composite：
+    `prepare_wait_many` 从 caller table 解析 typed target 与 spec Buffer，
+    再进入唯一 WaitCore。消费端没有 WaitReceive 的 Endpoint 在 registration 前
+    拒绝。阻塞 Receive 融合等于 wait(RequestAvailable) → Receive。
+    production composite 与 `wait_control` trap 仍未接入。
+  - 尚未完成：把 Process/Thread facet 接入 production composite object
+    authority，并把 revoke/death 与 source detach 置于同一 gate；production
+    `wait_control`、恢复时
     copyout、deadline 选择到 timer interrupt 的编程/重编程、具有独立 trap ownership
     的 kernel idle context 与 ready-empty WFI（禁止复用错误 `halt`）、
     AtomicWaitKey/unmap/CoW，以及跨 hart 锁与 wake。当前状态因此只表示 production
@@ -500,7 +505,7 @@
     Close 不 Cancel、reply/cancel/deadline/provider-death 竞争、伪造 provider/epoch、
     缺失 Wait right/非法 interest、创建过期/跨 epoch 无副作用，以及 Send 的
     continuation-only 引用与禁止 Reply；连同 AUTH/WAIT、
-    6 个 Endpoint lifecycle/queue test 和 27 个 composite IPC test，当前 kernel
+    6 个 Endpoint lifecycle/queue test 和 30 个 composite IPC test，当前 kernel
     library 为 IPC/AUTH/WAIT 测试；LIFE-1 另有 StartCommit/D90 与 SealedCaller 测试。
     shared library 为 14 tests，并通过 library `-D warnings`
     Clippy。
@@ -523,7 +528,8 @@
     handle 绑定的 publication，不是 payload。
   - host Blocking 融合已实现为 InvokeStart → Invocation.Terminal wait →
     TakeResult，并在领取后关闭内部 InvocationHandle。deadline 与 provider death
-    走同一 WaitCore/Invocation terminal。生产 `cap_invoke` Blocking 仍不得把
+    走同一 WaitCore/Invocation terminal。阻塞 Receive 融合等于 wait(Endpoint
+    readiness) → Receive。生产 `cap_invoke` Blocking 仍不得把
     挂起的 Thread 伪装成 syscall 已返回。
   - 尚未完成：delegation/audit/resource-charge 全量 CallContext、生产
     Process-table/object authority 与 trap 接线、资源归因/reclaim

@@ -3,7 +3,7 @@
 //! 各 arena 模块分别证明对象内部状态；本模块负责跨 arena/HandleTable 的全成或全不成
 //! 关系。它仍是 host-testable mechanism，不是 production trap dispatcher：
 //! InvokeStart/Send/Receive 可由 formal `cap_invoke` 按 handle type/mode 分发；
-//! host Blocking 融合走 WaitCore，production trap park 尚未接入。
+//! host Blocking Invoke/Receive 融合走 WaitCore；production trap park 尚未接入。
 
 use crate::capability::{
     abort_request_attachments, abort_result_attachments, commit_request_attachment_delivery,
@@ -15,7 +15,7 @@ use crate::capability::{
 };
 use crate::endpoint::{
     EndpointArena, EndpointAuthority, EndpointPublication, PublicationPermitArena, ENDPOINT_INVOKE,
-    ENDPOINT_RECEIVE, ENDPOINT_SEND,
+    ENDPOINT_RECEIVE, ENDPOINT_REQUEST_AVAILABLE, ENDPOINT_SEND,
 };
 use crate::invocation::{
     CallId, InvocationArena, InvocationAuthority, InvocationBinding, InvocationRequest,
@@ -30,7 +30,7 @@ use crate::wait::{
 use security::{Deadline, GrantBounds, GrantCeiling, GrantUseError, RevocationStamp, Rights};
 use shared::kernel_abi::{
     CapInvokeRequest, HandleType, InvokeMode, KernelStatus, RawHandle, TrapResultWords,
-    MAX_DESCRIPTOR_WORDS, MAX_HANDLE_ATTACHMENTS, MAX_INLINE_WORDS,
+    WaitControlRequest, MAX_DESCRIPTOR_WORDS, MAX_HANDLE_ATTACHMENTS, MAX_INLINE_WORDS,
 };
 
 /// 一次 dispatch 的内核盖章调用上下文。身份来自 StartCommit，不来自 payload。
@@ -95,6 +95,17 @@ pub enum InvokeBlockingCommit<const THREADS: usize> {
     Waiting {
         invocation: RawHandle,
         call: CallId,
+        wait: WaitId,
+        wakes: WakeBatch<THREADS>,
+    },
+}
+
+/// host 阻塞 Receive：等于 wait(Endpoint.RequestAvailable) → Receive。
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, PartialEq, Eq)]
+pub enum ReceiveBlockingCommit<const THREADS: usize> {
+    Delivered(ReceiveResult<THREADS>),
+    Waiting {
         wait: WaitId,
         wakes: WakeBatch<THREADS>,
     },
@@ -447,6 +458,140 @@ impl<
         let taken = self.take_result(caller_table, external_objects, invocation_handle, now)?;
         self.close_invocation_handle(caller_table, external_objects, invocation_handle)?;
         Ok(taken)
+    }
+
+    /// Endpoint/Invocation wait facet 经同一 IPC gate 解析，再进入唯一 WaitCore。
+    /// spec Buffer 仍由 IPC 外的 ObjectAccess 提供。
+    pub fn prepare_wait_many<O: ObjectAccess, const HANDLES: usize>(
+        &mut self,
+        table: &HandleTable<HANDLES>,
+        external_objects: &O,
+        thread: ThreadKey,
+        request: WaitControlRequest,
+        now: Deadline,
+    ) -> Result<WaitStart, KernelStatus> {
+        let router = WaitResolveRouter {
+            endpoints: self.endpoints,
+            invocations: self.invocations,
+            external: external_objects,
+        };
+        crate::wait::prepare_wait_many(table, &router, self.waits, thread, request, now)
+    }
+
+    pub fn commit_wait(&mut self, wait: WaitId, now: Deadline) -> Result<WaitCommit, KernelStatus> {
+        self.waits.commit_wait(wait, now)
+    }
+
+    pub fn take_wait_result(
+        &mut self,
+        wait: WaitId,
+    ) -> Result<crate::wait::WaitResult, KernelStatus> {
+        self.waits.take_result(wait)
+    }
+
+    /// host 阻塞 Receive。空队列时把 provider Thread 挂到 Endpoint readiness；
+    /// 已有 queued request 时立即 Receive。生产 trap 同样不得把 Waiting 当作用户返回。
+    #[allow(clippy::too_many_arguments)]
+    pub fn receive_blocking<O: ObjectAccess, const HANDLES: usize>(
+        &mut self,
+        provider_table: &mut HandleTable<HANDLES>,
+        external_objects: &mut O,
+        thread: ThreadKey,
+        endpoint_handle: RawHandle,
+        provider: ObjectRef,
+        now: Deadline,
+        deadline: Deadline,
+        reply_revocation: RevocationStamp,
+    ) -> Result<ReceiveBlockingCommit<THREADS>, KernelStatus> {
+        let capability =
+            *provider_table.resolve(endpoint_handle, HandleType::Endpoint, ENDPOINT_RECEIVE)?;
+        let source = self.endpoints.resolve_wait_source(
+            capability.object,
+            capability.grant.bounds.rights,
+            ENDPOINT_REQUEST_AVAILABLE,
+        )?;
+        let prepared = self.waits.prepare_wait(
+            thread,
+            &[WaitSpec {
+                source,
+                interests: ENDPOINT_REQUEST_AVAILABLE,
+                observed_sequence: 0,
+                user_key: 0,
+            }],
+            deadline,
+            now,
+        )?;
+        let wait = match prepared {
+            WaitStart::Immediate(result) => {
+                if result.status != KernelStatus::Success {
+                    return Err(result.status);
+                }
+                return self
+                    .receive(
+                        provider_table,
+                        external_objects,
+                        endpoint_handle,
+                        provider,
+                        now,
+                        reply_revocation,
+                    )
+                    .map(ReceiveBlockingCommit::Delivered);
+            }
+            WaitStart::Prepared(wait) => wait,
+        };
+        match self.waits.commit_wait(wait, now)? {
+            WaitCommit::Immediate(result) => {
+                self.waits.take_result(wait)?;
+                if result.status != KernelStatus::Success {
+                    return Err(result.status);
+                }
+                self.receive(
+                    provider_table,
+                    external_objects,
+                    endpoint_handle,
+                    provider,
+                    now,
+                    reply_revocation,
+                )
+                .map(ReceiveBlockingCommit::Delivered)
+            }
+            WaitCommit::Waiting => Ok(ReceiveBlockingCommit::Waiting {
+                wait,
+                wakes: WakeBatch::new(),
+            }),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn complete_receive_blocking<O: ObjectAccess, const HANDLES: usize>(
+        &mut self,
+        provider_table: &mut HandleTable<HANDLES>,
+        external_objects: &mut O,
+        endpoint_handle: RawHandle,
+        provider: ObjectRef,
+        wait: WaitId,
+        now: Deadline,
+        reply_revocation: RevocationStamp,
+    ) -> Result<ReceiveResult<THREADS>, KernelStatus> {
+        let wait_result = match self.waits.take_result(wait) {
+            Ok(result) => result,
+            Err(KernelStatus::WouldBlock) => {
+                let _wakes = self.waits.expire_due(now);
+                self.waits.take_result(wait)?
+            }
+            Err(error) => return Err(error),
+        };
+        if wait_result.status != KernelStatus::Success {
+            return Err(wait_result.status);
+        }
+        self.receive(
+            provider_table,
+            external_objects,
+            endpoint_handle,
+            provider,
+            now,
+            reply_revocation,
+        )
     }
 
     /// 第一阶段 ABI 解码之后的 typed `cap_invoke`。meta Close/Restrict/Duplicate
@@ -1504,6 +1649,71 @@ impl<
     }
 }
 
+/// wait_many 解析用的只读 router：Endpoint/Invocation wait source 在 IPC arena，
+/// spec Buffer 在外部 ObjectAccess。它不持有 WaitCore，以便与 prepare_wait 分借。
+struct WaitResolveRouter<
+    'a,
+    O,
+    const ENDPOINTS: usize,
+    const QUEUE: usize,
+    const INVOCATIONS: usize,
+> {
+    endpoints: &'a EndpointArena<ENDPOINTS, QUEUE>,
+    invocations: &'a InvocationArena<INVOCATIONS>,
+    external: &'a O,
+}
+
+impl<O: ObjectAccess, const ENDPOINTS: usize, const QUEUE: usize, const INVOCATIONS: usize>
+    ObjectAccess for WaitResolveRouter<'_, O, ENDPOINTS, QUEUE, INVOCATIONS>
+{
+    fn current_revocation(&self, object: ObjectRef) -> Result<RevocationStamp, KernelStatus> {
+        match object.kind {
+            HandleType::Endpoint => self.endpoints.current_revocation(object),
+            HandleType::Invocation => self.invocations.current_revocation(object),
+            _ => self.external.current_revocation(object),
+        }
+    }
+
+    fn buffer_len(&self, object: ObjectRef) -> Result<usize, KernelStatus> {
+        self.external.buffer_len(object)
+    }
+
+    fn read_buffer_exact(&self, object: ObjectRef, output: &mut [u8]) -> Result<(), KernelStatus> {
+        self.external.read_buffer_exact(object, output)
+    }
+
+    fn retain(&mut self, _object: ObjectRef) -> Result<(), KernelStatus> {
+        Err(KernelStatus::UnsupportedOperation)
+    }
+
+    fn release(&mut self, object: ObjectRef) {
+        let _ = object;
+    }
+}
+
+impl<O: ObjectAccess, const ENDPOINTS: usize, const QUEUE: usize, const INVOCATIONS: usize>
+    WaitObjectAccess for WaitResolveRouter<'_, O, ENDPOINTS, QUEUE, INVOCATIONS>
+{
+    fn resolve_wait_source(
+        &self,
+        object: ObjectRef,
+        granted_rights: Rights,
+        interests: u32,
+    ) -> Result<crate::wait::WaitSourceId, KernelStatus> {
+        match object.kind {
+            HandleType::Endpoint => {
+                self.endpoints
+                    .resolve_wait_source(object, granted_rights, interests)
+            }
+            HandleType::Invocation => {
+                self.invocations
+                    .resolve_wait_source(object, granted_rights, interests)
+            }
+            _ => Err(KernelStatus::WrongHandleType),
+        }
+    }
+}
+
 /// IPC arenas 与其余 kernel object authority 的临时联合 facet。它只在
 /// `IpcAuthority` gate 已独占时构造；未知 kind 交给 production composite router，
 /// 不把 File/Buffer/device 等对象塞进 IPC arena。
@@ -1736,11 +1946,13 @@ mod tests {
     use super::*;
     use crate::endpoint::{EndpointAuthority, ENDPOINT_WAIT_RECEIVE};
     use crate::lifecycle::{ExitOperationId, ReclaimDomain, TerminationActor, TerminationCause};
+    use crate::objects::ObjectAuthority;
     use core::cell::Cell;
     use shared::kernel_abi::{
         decode_request, AbsoluteDeadline, CapInvokeControl, DecodedKernelRequest, HandleAttachment,
-        InvocationDescriptorHeader, OperationId, TransferMode, TrapRequestWords,
-        KERNEL_ABI_REVISION, MAX_INVOCATION_DESCRIPTOR_BYTES, META_OPERATION_CLOSE,
+        InvocationDescriptorHeader, OperationId, TransferMode, TrapRequestWords, WaitArguments,
+        WaitControlWord, WaitOperation, WaitSpec as WireWaitSpec, KERNEL_ABI_REVISION,
+        MAX_INVOCATION_DESCRIPTOR_BYTES, META_OPERATION_CLOSE,
     };
 
     type Endpoints = EndpointArena<2, 2>;
@@ -4609,6 +4821,242 @@ mod tests {
         assert_eq!(
             caller_table.resolve(invocation, HandleType::Invocation, INVOCATION_WAIT),
             Err(KernelStatus::StaleHandle)
+        );
+    }
+
+    fn wait_many_request(
+        spec_buffer: RawHandle,
+        spec_count: u8,
+        deadline: Deadline,
+    ) -> WaitControlRequest {
+        WaitControlRequest {
+            control: WaitControlWord::new(WaitOperation::WaitMany, spec_count).unwrap(),
+            deadline: AbsoluteDeadline::new(deadline.ticks, deadline.clock_epoch),
+            arguments: WaitArguments::Many {
+                spec_count,
+                spec_buffer,
+            },
+        }
+    }
+
+    fn mint_wait_spec(
+        buffers: &mut ObjectAuthority<2, 64>,
+        table: &mut Table,
+        target: RawHandle,
+        interests: u32,
+    ) -> RawHandle {
+        let spec = WireWaitSpec {
+            target,
+            interests,
+            flags: 0,
+            expected: 0,
+            user_key: 7,
+        };
+        let object = buffers
+            .mint_buffer(&spec.to_le_bytes(), RevocationStamp::new(50, 1))
+            .unwrap();
+        table
+            .issue(
+                object,
+                grant(
+                    crate::capability::BUFFER_READ,
+                    Deadline::new(200, 1),
+                    RevocationStamp::new(50, 1),
+                ),
+            )
+            .unwrap()
+    }
+
+    #[test]
+    fn wait_many_on_endpoint_wakes_when_invoke_is_enqueued() {
+        let mut endpoints = Endpoints::new();
+        let mut invocations = Invocations::new();
+        let mut replies = Replies::new();
+        let mut waits = Core::new();
+        let thread = bind_thread(&mut waits);
+        let mut caller_table = Table::new();
+        let mut provider_table = Table::new();
+        let mut buffers = ObjectAuthority::<2, 64>::new();
+        let mut life = Life::new();
+        let caller = start_live(&mut life, 30);
+        let provider = start_live(&mut life, 31);
+        let (_, caller_endpoint, provider_endpoint) = setup_endpoint(
+            &mut endpoints,
+            &mut waits,
+            &mut caller_table,
+            &mut provider_table,
+            provider,
+            &life,
+        );
+        let spec_buffer = mint_wait_spec(
+            &mut buffers,
+            &mut provider_table,
+            provider_endpoint,
+            ENDPOINT_REQUEST_AVAILABLE,
+        );
+        let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+        let WaitStart::Prepared(wait) = ipc
+            .prepare_wait_many(
+                &provider_table,
+                &buffers,
+                thread,
+                wait_many_request(spec_buffer, 1, Deadline::new(100, 1)),
+                Deadline::new(1, 1),
+            )
+            .unwrap()
+        else {
+            panic!("empty endpoint must register a wait")
+        };
+        assert_eq!(
+            ipc.commit_wait(wait, Deadline::new(1, 1)),
+            Ok(WaitCommit::Waiting)
+        );
+        let started = ipc
+            .invoke_start(
+                &mut caller_table,
+                &mut provider_table,
+                &mut NoExternalObjects,
+                &Policy,
+                &life,
+                invoke_request(caller, caller_endpoint, 1),
+                Deadline::new(1, 1),
+            )
+            .unwrap();
+        assert_eq!(started.wakes.as_slice(), &[wait]);
+        assert_eq!(ipc.take_wait_result(wait).unwrap().user_key, 7);
+        let received = ipc
+            .receive(
+                &mut provider_table,
+                &mut NoExternalObjects,
+                provider_endpoint,
+                provider,
+                Deadline::new(2, 1),
+                RevocationStamp::new(40, 1),
+            )
+            .unwrap();
+        assert!(matches!(received, ReceiveResult::Delivered { .. }));
+        caller_table.close(started.invocation, &mut ipc).unwrap();
+    }
+
+    #[test]
+    fn receive_blocking_waits_then_delivers_the_queued_request() {
+        let mut endpoints = Endpoints::new();
+        let mut invocations = Invocations::new();
+        let mut replies = Replies::new();
+        let mut waits = Core::new();
+        let thread = bind_thread(&mut waits);
+        let mut caller_table = Table::new();
+        let mut provider_table = Table::new();
+        let mut objects = NoExternalObjects;
+        let mut life = Life::new();
+        let caller = start_live(&mut life, 30);
+        let provider = start_live(&mut life, 31);
+        let (_, caller_endpoint, provider_endpoint) = setup_endpoint(
+            &mut endpoints,
+            &mut waits,
+            &mut caller_table,
+            &mut provider_table,
+            provider,
+            &life,
+        );
+        let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+        let blocked = ipc
+            .receive_blocking(
+                &mut provider_table,
+                &mut objects,
+                thread,
+                provider_endpoint,
+                provider,
+                Deadline::new(1, 1),
+                Deadline::new(100, 1),
+                RevocationStamp::new(40, 1),
+            )
+            .unwrap();
+        let ReceiveBlockingCommit::Waiting { wait, .. } = blocked else {
+            panic!("empty endpoint receive must park")
+        };
+        let started = ipc
+            .invoke_start(
+                &mut caller_table,
+                &mut provider_table,
+                &mut objects,
+                &Policy,
+                &life,
+                invoke_request(caller, caller_endpoint, 2),
+                Deadline::new(1, 1),
+            )
+            .unwrap();
+        assert_eq!(started.wakes.as_slice(), &[wait]);
+        let received = ipc
+            .complete_receive_blocking(
+                &mut provider_table,
+                &mut objects,
+                provider_endpoint,
+                provider,
+                wait,
+                Deadline::new(2, 1),
+                RevocationStamp::new(40, 2),
+            )
+            .unwrap();
+        let ReceiveResult::Delivered { call, reply, .. } = received else {
+            panic!("blocking receive must deliver after enqueue")
+        };
+        assert_eq!(call, started.call);
+        assert_ne!(reply, RawHandle::INVALID);
+        ipc.reply(
+            &mut provider_table,
+            &mut caller_table,
+            &mut objects,
+            reply,
+            ReplyRequest {
+                provider,
+                now: Deadline::new(3, 1),
+                provider_status: 0,
+                inline: [0; 2],
+                descriptor: RawHandle::INVALID,
+                attachment_count: 0,
+            },
+        )
+        .unwrap();
+        caller_table.close(started.invocation, &mut ipc).unwrap();
+    }
+
+    #[test]
+    fn wait_many_rejects_invoke_only_endpoint_before_registration() {
+        let mut endpoints = Endpoints::new();
+        let mut invocations = Invocations::new();
+        let mut replies = Replies::new();
+        let mut waits = Core::new();
+        let thread = bind_thread(&mut waits);
+        let mut caller_table = Table::new();
+        let mut provider_table = Table::new();
+        let mut buffers = ObjectAuthority::<2, 64>::new();
+        let mut life = Life::new();
+        let provider = start_live(&mut life, 31);
+        let (_, caller_endpoint, _) = setup_endpoint(
+            &mut endpoints,
+            &mut waits,
+            &mut caller_table,
+            &mut provider_table,
+            provider,
+            &life,
+        );
+        let spec_buffer = mint_wait_spec(
+            &mut buffers,
+            &mut caller_table,
+            caller_endpoint,
+            ENDPOINT_REQUEST_AVAILABLE,
+        );
+        let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+        assert_eq!(
+            ipc.prepare_wait_many(
+                &caller_table,
+                &buffers,
+                thread,
+                wait_many_request(spec_buffer, 1, Deadline::new(100, 1)),
+                Deadline::new(1, 1),
+            ),
+            Err(KernelStatus::OperationDenied)
         );
     }
 }

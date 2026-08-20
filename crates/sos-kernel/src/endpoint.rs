@@ -283,6 +283,36 @@ impl<const N: usize, const QUEUE: usize> EndpointArena<N, QUEUE> {
             None => Err(KernelStatus::InvalidHandle),
         }
     }
+
+    pub(crate) fn resolve_wait_source(
+        &self,
+        endpoint: ObjectRef,
+        granted_rights: Rights,
+        interests: u32,
+    ) -> Result<WaitSourceId, KernelStatus> {
+        validate_ref(endpoint, HandleType::Endpoint)?;
+        let live = match self.slots.get(endpoint.slot as usize) {
+            Some(EndpointSlot::Live(live)) if live.generation == endpoint.generation => live,
+            Some(EndpointSlot::Live(_))
+            | Some(EndpointSlot::Vacant { .. })
+            | Some(EndpointSlot::Retired) => return Err(KernelStatus::StaleHandle),
+            None => return Err(KernelStatus::InvalidHandle),
+        };
+        match live.state {
+            EndpointState::Published(_) => {}
+            EndpointState::Unpublished => return Err(KernelStatus::OperationDenied),
+            EndpointState::Dead => return Err(KernelStatus::ProviderDead),
+        }
+        if !granted_rights.contains(ENDPOINT_RECEIVE)
+            || !granted_rights.contains(ENDPOINT_WAIT_RECEIVE)
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        if interests == 0 || interests & !ENDPOINT_REQUEST_AVAILABLE != 0 {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        Ok(live.wait_source)
+    }
 }
 
 impl<const N: usize, const QUEUE: usize> Default for EndpointArena<N, QUEUE> {
@@ -742,16 +772,8 @@ impl<
         granted_rights: Rights,
         interests: u32,
     ) -> Result<WaitSourceId, KernelStatus> {
-        let live = self.locate_published(object)?;
-        if !granted_rights.contains(ENDPOINT_RECEIVE)
-            || !granted_rights.contains(ENDPOINT_WAIT_RECEIVE)
-        {
-            return Err(KernelStatus::OperationDenied);
-        }
-        if interests == 0 || interests & !ENDPOINT_REQUEST_AVAILABLE != 0 {
-            return Err(KernelStatus::InvalidDescriptor);
-        }
-        Ok(live.wait_source)
+        self.arena
+            .resolve_wait_source(object, granted_rights, interests)
     }
 }
 
