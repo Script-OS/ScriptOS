@@ -10,5 +10,6 @@ pub mod capability;
 pub mod endpoint;
 pub mod invocation;
 pub mod ipc_core;
+pub mod lifecycle;
 pub mod reply;
 pub mod wait;

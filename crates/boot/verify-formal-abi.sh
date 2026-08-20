@@ -90,6 +90,7 @@ rustfmt --edition 2021 --check \
     crates/security/src/lib.rs \
     crates/sos-kernel/src/lib.rs \
     crates/sos-kernel/src/capability.rs \
+    crates/sos-kernel/src/lifecycle.rs \
     crates/sos-kernel/src/wait.rs
 ./crates/boot/check-architecture-debt.sh
 git diff --check

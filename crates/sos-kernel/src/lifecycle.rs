@@ -1,0 +1,1189 @@
+//! StartCommit 五对象原子发布。
+//!
+//! LIFE-1 的 host-testable 启动提交点。它消费 AUTH-1 已有的 InitialHandleTable
+//! staging，在同一个 authority gate 里把 GrantSnapshot、ExecutionContext、
+//! AddressSpace、首 Thread 和 initial handles 一次发布为 Live。
+//!
+//! 内核绑定 ProcessId，PM 不能补填身份。StartPermit 只能由 Assembler 或
+//! BootServiceSet 密封；permit 是内部 generational KernelPermit，不规定尚未定稿
+//! 的外部 wire 位宽。production `create_process` 仍是迁移支架，不得自称走本路径。
+//! D90 退出事务不在本切片。
+
+use crate::capability::{
+    abort_initial_handles, commit_initial_handles, prepare_initial_handles, HandleTable,
+    ObjectAccess, ObjectRef, TransferRequest,
+};
+use security::Deadline;
+use shared::kernel_abi::{
+    HandleType, KernelStatus, RawHandle, KERNEL_ABI_REVISION, MAX_HANDLE_ATTACHMENTS,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UserId(u64);
+
+impl UserId {
+    pub const fn new(raw: u64) -> Option<Self> {
+        if raw == 0 {
+            None
+        } else {
+            Some(Self(raw))
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WorkspaceId(u64);
+
+impl WorkspaceId {
+    pub const fn new(raw: u64) -> Option<Self> {
+        if raw == 0 {
+            None
+        } else {
+            Some(Self(raw))
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PackageInstanceId(u64);
+
+impl PackageInstanceId {
+    pub const fn new(raw: u64) -> Option<Self> {
+        if raw == 0 {
+            None
+        } else {
+            Some(Self(raw))
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AssemblyRevision(u64);
+
+impl AssemblyRevision {
+    pub const fn new(raw: u64) -> Option<Self> {
+        if raw == 0 {
+            None
+        } else {
+            Some(Self(raw))
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BootGenerationId(u64);
+
+impl BootGenerationId {
+    pub const fn new(raw: u64) -> Option<Self> {
+        if raw == 0 {
+            None
+        } else {
+            Some(Self(raw))
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LaunchOperationId(u64);
+
+impl LaunchOperationId {
+    pub const fn new(raw: u64) -> Option<Self> {
+        if raw == 0 {
+            None
+        } else {
+            Some(Self(raw))
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LifecycleEpoch(u64);
+
+impl LifecycleEpoch {
+    pub const fn new(raw: u64) -> Option<Self> {
+        if raw == 0 {
+            None
+        } else {
+            Some(Self(raw))
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GrantSnapshotId(u64);
+
+impl GrantSnapshotId {
+    pub const fn new(raw: u64) -> Option<Self> {
+        if raw == 0 {
+            None
+        } else {
+            Some(Self(raw))
+        }
+    }
+}
+
+/// MM-1 之前的 sealed AddressSpace 令牌。不暴露物理或客户机物理地址，也不安装 PTE。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AddressSpaceId {
+    pub slot: u32,
+    pub generation: u32,
+}
+
+impl AddressSpaceId {
+    pub const fn new(slot: u32, generation: u32) -> Option<Self> {
+        if generation == 0 {
+            None
+        } else {
+            Some(Self { slot, generation })
+        }
+    }
+}
+
+/// assembler/BootServiceSet 提交的身份。ProcessId 由内核在 Draft 槽上绑定。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExecutionContext {
+    pub user: UserId,
+    pub workspace: WorkspaceId,
+    pub package_instance: PackageInstanceId,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PermitIssuer {
+    Assembler { assembly: AssemblyRevision },
+    BootServiceSet { generation: BootGenerationId },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProcessLifecycle {
+    Draft,
+    Prepared,
+    Live,
+    StartFailed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ThreadLifecycle {
+    Created,
+    Ready,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BoundExecutionContext {
+    pub user: UserId,
+    pub workspace: WorkspaceId,
+    pub package_instance: PackageInstanceId,
+    pub process: ObjectRef,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StartFact {
+    pub process: ObjectRef,
+    pub thread: ObjectRef,
+    pub launch: LaunchOperationId,
+    pub lifecycle_epoch: LifecycleEpoch,
+    pub grant_snapshot: GrantSnapshotId,
+    pub address_space: AddressSpaceId,
+    pub issuer: PermitIssuer,
+    pub context: BoundExecutionContext,
+    pub abi_revision: u32,
+}
+
+#[derive(Clone, Copy)]
+struct PreparedImage {
+    context: ExecutionContext,
+    grant_snapshot: GrantSnapshotId,
+    address_space: AddressSpaceId,
+    thread: ObjectRef,
+    abi_revision: u32,
+}
+
+#[derive(Clone, Copy)]
+#[allow(dead_code)] // D90 才消费 StartFailed receipt 并 Retired 槽
+enum ProcessSlot {
+    Vacant {
+        next_generation: u32,
+    },
+    Draft {
+        generation: u32,
+        lifecycle_epoch: LifecycleEpoch,
+    },
+    Prepared {
+        generation: u32,
+        lifecycle_epoch: LifecycleEpoch,
+        image: PreparedImage,
+        permit: Option<ObjectRef>,
+    },
+    Live {
+        generation: u32,
+        fact: StartFact,
+    },
+    StartFailed {
+        generation: u32,
+        lifecycle_epoch: LifecycleEpoch,
+        launch: Option<LaunchOperationId>,
+    },
+    Retired,
+}
+
+impl ProcessSlot {
+    const fn fresh() -> Self {
+        Self::Vacant { next_generation: 1 }
+    }
+}
+
+#[derive(Clone, Copy)]
+#[allow(dead_code)] // D90 freeze 才消费 Ready.process 并从 Created Retired
+enum ThreadSlot {
+    Vacant { next_generation: u32 },
+    Created { generation: u32, process: ObjectRef },
+    Ready { generation: u32, process: ObjectRef },
+    Retired,
+}
+
+impl ThreadSlot {
+    const fn fresh() -> Self {
+        Self::Vacant { next_generation: 1 }
+    }
+}
+
+#[derive(Clone, Copy)]
+#[allow(dead_code)] // abort receipt 留给 D90 StartFailed 对账
+enum PermitSlot {
+    Vacant {
+        next_generation: u32,
+    },
+    Prepared {
+        generation: u32,
+        issuer: PermitIssuer,
+        launch: LaunchOperationId,
+        process: ObjectRef,
+        lifecycle_epoch: LifecycleEpoch,
+    },
+    Consumed {
+        generation: u32,
+        fact: StartFact,
+    },
+    Aborted {
+        generation: u32,
+        process: ObjectRef,
+        launch: LaunchOperationId,
+    },
+    Retired,
+}
+
+impl PermitSlot {
+    const fn fresh() -> Self {
+        Self::Vacant { next_generation: 1 }
+    }
+}
+
+/// 固定容量的 StartCommit 权威。`P/T/R/H` 是实现参数，不是 ABI。
+pub struct StartCommitAuthority<
+    const PROCESSES: usize,
+    const THREADS: usize,
+    const PERMITS: usize,
+    const HANDLES: usize,
+> {
+    processes: [ProcessSlot; PROCESSES],
+    threads: [ThreadSlot; THREADS],
+    permits: [PermitSlot; PERMITS],
+    tables: [HandleTable<HANDLES>; PROCESSES],
+}
+
+impl<const PROCESSES: usize, const THREADS: usize, const PERMITS: usize, const HANDLES: usize>
+    StartCommitAuthority<PROCESSES, THREADS, PERMITS, HANDLES>
+{
+    pub fn new() -> Self {
+        Self {
+            processes: [ProcessSlot::fresh(); PROCESSES],
+            threads: [ThreadSlot::fresh(); THREADS],
+            permits: [PermitSlot::fresh(); PERMITS],
+            tables: core::array::from_fn(|_| HandleTable::new()),
+        }
+    }
+}
+
+impl<const PROCESSES: usize, const THREADS: usize, const PERMITS: usize, const HANDLES: usize>
+    Default for StartCommitAuthority<PROCESSES, THREADS, PERMITS, HANDLES>
+{
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<const PROCESSES: usize, const THREADS: usize, const PERMITS: usize, const HANDLES: usize>
+    StartCommitAuthority<PROCESSES, THREADS, PERMITS, HANDLES>
+{
+    pub fn allocate_draft(&mut self, epoch: LifecycleEpoch) -> Result<ObjectRef, KernelStatus> {
+        let slot = self
+            .processes
+            .iter()
+            .position(|item| matches!(item, ProcessSlot::Vacant { .. }))
+            .ok_or(KernelStatus::ResourceExhausted)?;
+        let generation = match self.processes[slot] {
+            ProcessSlot::Vacant { next_generation } => next_generation,
+            _ => unreachable!("selected process slot must be vacant"),
+        };
+        self.processes[slot] = ProcessSlot::Draft {
+            generation,
+            lifecycle_epoch: epoch,
+        };
+        Ok(process_ref(slot as u32, generation))
+    }
+
+    pub fn prepare(
+        &mut self,
+        process: ObjectRef,
+        context: ExecutionContext,
+        grant_snapshot: GrantSnapshotId,
+        address_space: AddressSpaceId,
+        abi_revision: u32,
+    ) -> Result<ObjectRef, KernelStatus> {
+        let slot = self.locate_process(process)?;
+        let (generation, epoch) = match self.processes[slot] {
+            ProcessSlot::Draft {
+                generation,
+                lifecycle_epoch,
+            } => (generation, lifecycle_epoch),
+            ProcessSlot::Prepared { .. } | ProcessSlot::Live { .. } => {
+                return Err(KernelStatus::AlreadyCompleted)
+            }
+            ProcessSlot::StartFailed { .. } => return Err(KernelStatus::StalePermit),
+            ProcessSlot::Vacant { .. } | ProcessSlot::Retired => unreachable!(),
+        };
+        let thread = self.allocate_thread(process)?;
+        self.processes[slot] = ProcessSlot::Prepared {
+            generation,
+            lifecycle_epoch: epoch,
+            image: PreparedImage {
+                context,
+                grant_snapshot,
+                address_space,
+                thread,
+                abi_revision,
+            },
+            permit: None,
+        };
+        Ok(thread)
+    }
+
+    pub fn seal_permit(
+        &mut self,
+        issuer: PermitIssuer,
+        launch: LaunchOperationId,
+        process: ObjectRef,
+    ) -> Result<ObjectRef, KernelStatus> {
+        let slot = self.locate_process(process)?;
+        let (generation, epoch, permit) = match self.processes[slot] {
+            ProcessSlot::Prepared {
+                generation,
+                lifecycle_epoch,
+                permit,
+                ..
+            } => (generation, lifecycle_epoch, permit),
+            ProcessSlot::Live { .. } => return Err(KernelStatus::AlreadyCompleted),
+            ProcessSlot::Draft { .. } => return Err(KernelStatus::InvalidDescriptor),
+            ProcessSlot::StartFailed { .. } => return Err(KernelStatus::StalePermit),
+            ProcessSlot::Vacant { .. } | ProcessSlot::Retired => unreachable!(),
+        };
+        if permit.is_some() {
+            return Err(KernelStatus::AlreadyCompleted);
+        }
+        let permit_slot = self
+            .permits
+            .iter()
+            .position(|item| matches!(item, PermitSlot::Vacant { .. }))
+            .ok_or(KernelStatus::ResourceExhausted)?;
+        let permit_generation = match self.permits[permit_slot] {
+            PermitSlot::Vacant { next_generation } => next_generation,
+            _ => unreachable!("selected permit slot must be vacant"),
+        };
+        let permit = ObjectRef::new(
+            HandleType::KernelPermit,
+            permit_slot as u32,
+            permit_generation,
+        )
+        .expect("permit generation must be non-zero");
+        self.permits[permit_slot] = PermitSlot::Prepared {
+            generation: permit_generation,
+            issuer,
+            launch,
+            process: process_ref(slot as u32, generation),
+            lifecycle_epoch: epoch,
+        };
+        if let ProcessSlot::Prepared { permit: stored, .. } = &mut self.processes[slot] {
+            *stored = Some(permit);
+        }
+        Ok(permit)
+    }
+
+    pub fn prepare_handles<O: ObjectAccess, const SOURCE: usize>(
+        &mut self,
+        source: &mut HandleTable<SOURCE>,
+        process: ObjectRef,
+        permit: ObjectRef,
+        requests: &[TransferRequest],
+        objects: &mut O,
+    ) -> Result<usize, KernelStatus> {
+        let slot = self.require_prepared_with_permit(process, permit)?;
+        prepare_initial_handles(source, &mut self.tables[slot], requests, permit, objects)
+    }
+
+    pub fn start_commit<O: ObjectAccess, const SOURCE: usize>(
+        &mut self,
+        source: &mut HandleTable<SOURCE>,
+        permit: ObjectRef,
+        objects: &O,
+        now: Deadline,
+    ) -> Result<StartFact, KernelStatus> {
+        let permit_slot = self.locate_permit(permit)?;
+        match self.permits[permit_slot] {
+            PermitSlot::Consumed { fact, .. } => return Ok(fact),
+            PermitSlot::Aborted { .. } => return Err(KernelStatus::StalePermit),
+            PermitSlot::Prepared { .. } => {}
+            PermitSlot::Vacant { .. } | PermitSlot::Retired => unreachable!(),
+        }
+        let (issuer, launch, process, epoch) = match self.permits[permit_slot] {
+            PermitSlot::Prepared {
+                issuer,
+                launch,
+                process,
+                lifecycle_epoch,
+                ..
+            } => (issuer, launch, process, lifecycle_epoch),
+            _ => unreachable!("prepared permit still prepared"),
+        };
+        let process_slot = self.locate_process(process)?;
+        let (generation, image) = match self.processes[process_slot] {
+            ProcessSlot::Prepared {
+                generation,
+                lifecycle_epoch,
+                image,
+                permit: Some(found),
+            } if lifecycle_epoch.0 == epoch.0 && found == permit => (generation, image),
+            ProcessSlot::Prepared { .. } => return Err(KernelStatus::StalePermit),
+            ProcessSlot::Live { fact, .. } => return Ok(fact),
+            ProcessSlot::Draft { .. } => return Err(KernelStatus::InvalidDescriptor),
+            ProcessSlot::StartFailed { .. } => return Err(KernelStatus::StalePermit),
+            ProcessSlot::Vacant { .. } | ProcessSlot::Retired => unreachable!(),
+        };
+        if image.abi_revision != KERNEL_ABI_REVISION {
+            return Err(KernelStatus::AbiRevisionMismatch);
+        }
+        let thread_slot = self.locate_thread(image.thread)?;
+        match self.threads[thread_slot] {
+            ThreadSlot::Created { process: owner, .. } if owner == process => {}
+            ThreadSlot::Ready { .. } => return Err(KernelStatus::AlreadyCompleted),
+            _ => return Err(KernelStatus::StalePermit),
+        }
+
+        // AUTH-1 的 staging 收集把 count=0 当成“没有这次 operation”，空
+        // InitialHandleTable 是合法 StartCommit，不能误报 StalePermit。
+        if self.tables[process_slot].pending() != 0 {
+            let mut published = [RawHandle::INVALID; MAX_HANDLE_ATTACHMENTS as usize];
+            commit_initial_handles(
+                source,
+                &mut self.tables[process_slot],
+                permit,
+                &mut published,
+                objects,
+                now,
+            )?;
+        }
+
+        let fact = StartFact {
+            process,
+            thread: image.thread,
+            launch,
+            lifecycle_epoch: epoch,
+            grant_snapshot: image.grant_snapshot,
+            address_space: image.address_space,
+            issuer,
+            context: BoundExecutionContext {
+                user: image.context.user,
+                workspace: image.context.workspace,
+                package_instance: image.context.package_instance,
+                process,
+            },
+            abi_revision: image.abi_revision,
+        };
+        self.threads[thread_slot] = ThreadSlot::Ready {
+            generation: image.thread.generation,
+            process,
+        };
+        self.processes[process_slot] = ProcessSlot::Live { generation, fact };
+        self.permits[permit_slot] = PermitSlot::Consumed {
+            generation: permit.generation,
+            fact,
+        };
+        Ok(fact)
+    }
+
+    pub fn abort<O: ObjectAccess, const SOURCE: usize>(
+        &mut self,
+        source: &mut HandleTable<SOURCE>,
+        process: ObjectRef,
+        objects: &mut O,
+    ) -> Result<usize, KernelStatus> {
+        let slot = self.locate_process(process)?;
+        match self.processes[slot] {
+            ProcessSlot::Live { .. } => return Err(KernelStatus::AlreadyCompleted),
+            ProcessSlot::StartFailed { .. } => return Ok(0),
+            ProcessSlot::Draft {
+                generation,
+                lifecycle_epoch,
+            } => {
+                self.processes[slot] = ProcessSlot::StartFailed {
+                    generation,
+                    lifecycle_epoch,
+                    launch: None,
+                };
+                return Ok(0);
+            }
+            ProcessSlot::Prepared { .. } => {}
+            ProcessSlot::Vacant { .. } | ProcessSlot::Retired => unreachable!(),
+        }
+        let (generation, epoch, permit, launch) = match self.processes[slot] {
+            ProcessSlot::Prepared {
+                generation,
+                lifecycle_epoch,
+                image: _,
+                permit,
+            } => (
+                generation,
+                lifecycle_epoch,
+                permit,
+                permit.and_then(|item| self.launch_of(item)),
+            ),
+            _ => unreachable!("prepared process still prepared"),
+        };
+        let restored = if let Some(permit) = permit {
+            if self.tables[slot].pending() == 0 {
+                0
+            } else {
+                abort_initial_handles(source, &mut self.tables[slot], permit, objects)?
+            }
+        } else {
+            0
+        };
+        self.processes[slot] = ProcessSlot::StartFailed {
+            generation,
+            lifecycle_epoch: epoch,
+            launch,
+        };
+        if let Some(permit) = permit {
+            if let Ok(permit_slot) = self.locate_permit(permit) {
+                if let PermitSlot::Prepared {
+                    generation,
+                    launch,
+                    process,
+                    ..
+                } = self.permits[permit_slot]
+                {
+                    self.permits[permit_slot] = PermitSlot::Aborted {
+                        generation,
+                        process,
+                        launch,
+                    };
+                }
+            }
+        }
+        Ok(restored)
+    }
+
+    pub fn process_lifecycle(&self, process: ObjectRef) -> Result<ProcessLifecycle, KernelStatus> {
+        match self.processes[self.locate_process(process)?] {
+            ProcessSlot::Draft { .. } => Ok(ProcessLifecycle::Draft),
+            ProcessSlot::Prepared { .. } => Ok(ProcessLifecycle::Prepared),
+            ProcessSlot::Live { .. } => Ok(ProcessLifecycle::Live),
+            ProcessSlot::StartFailed { .. } => Ok(ProcessLifecycle::StartFailed),
+            ProcessSlot::Vacant { .. } | ProcessSlot::Retired => unreachable!(),
+        }
+    }
+
+    pub fn thread_lifecycle(&self, thread: ObjectRef) -> Result<ThreadLifecycle, KernelStatus> {
+        match self.threads[self.locate_thread(thread)?] {
+            ThreadSlot::Created { .. } => Ok(ThreadLifecycle::Created),
+            ThreadSlot::Ready { .. } => Ok(ThreadLifecycle::Ready),
+            ThreadSlot::Vacant { .. } | ThreadSlot::Retired => unreachable!(),
+        }
+    }
+
+    pub fn start_fact(&self, process: ObjectRef) -> Result<StartFact, KernelStatus> {
+        match self.processes[self.locate_process(process)?] {
+            ProcessSlot::Live { fact, .. } => Ok(fact),
+            _ => Err(KernelStatus::InvalidHandle),
+        }
+    }
+
+    pub fn start_failed_launch(
+        &self,
+        process: ObjectRef,
+    ) -> Result<Option<LaunchOperationId>, KernelStatus> {
+        match self.processes[self.locate_process(process)?] {
+            ProcessSlot::StartFailed { launch, .. } => Ok(launch),
+            _ => Err(KernelStatus::InvalidHandle),
+        }
+    }
+
+    pub fn handles(&self, process: ObjectRef) -> Result<&HandleTable<HANDLES>, KernelStatus> {
+        let slot = self.locate_process(process)?;
+        Ok(&self.tables[slot])
+    }
+
+    pub fn live_handles(
+        &mut self,
+        process: ObjectRef,
+    ) -> Result<&mut HandleTable<HANDLES>, KernelStatus> {
+        let slot = self.locate_process(process)?;
+        match self.processes[slot] {
+            ProcessSlot::Live { .. } => Ok(&mut self.tables[slot]),
+            ProcessSlot::Draft { .. } | ProcessSlot::Prepared { .. } => {
+                Err(KernelStatus::OperationDenied)
+            }
+            ProcessSlot::StartFailed { .. } => Err(KernelStatus::StalePermit),
+            ProcessSlot::Vacant { .. } | ProcessSlot::Retired => unreachable!(),
+        }
+    }
+
+    fn allocate_thread(&mut self, process: ObjectRef) -> Result<ObjectRef, KernelStatus> {
+        let slot = self
+            .threads
+            .iter()
+            .position(|item| matches!(item, ThreadSlot::Vacant { .. }))
+            .ok_or(KernelStatus::ResourceExhausted)?;
+        let generation = match self.threads[slot] {
+            ThreadSlot::Vacant { next_generation } => next_generation,
+            _ => unreachable!("selected thread slot must be vacant"),
+        };
+        self.threads[slot] = ThreadSlot::Created {
+            generation,
+            process,
+        };
+        Ok(ObjectRef::new(HandleType::Thread, slot as u32, generation)
+            .expect("thread generation must be non-zero"))
+    }
+
+    fn require_prepared_with_permit(
+        &self,
+        process: ObjectRef,
+        permit: ObjectRef,
+    ) -> Result<usize, KernelStatus> {
+        let slot = self.locate_process(process)?;
+        match self.processes[slot] {
+            ProcessSlot::Prepared {
+                permit: Some(found),
+                ..
+            } if found == permit => Ok(slot),
+            ProcessSlot::Live { .. } => Err(KernelStatus::AlreadyCompleted),
+            ProcessSlot::Prepared { .. } | ProcessSlot::Draft { .. } => {
+                Err(KernelStatus::StalePermit)
+            }
+            ProcessSlot::StartFailed { .. } => Err(KernelStatus::StalePermit),
+            ProcessSlot::Vacant { .. } | ProcessSlot::Retired => unreachable!(),
+        }
+    }
+
+    fn launch_of(&self, permit: ObjectRef) -> Option<LaunchOperationId> {
+        let slot = self.locate_permit(permit).ok()?;
+        match self.permits[slot] {
+            PermitSlot::Prepared { launch, .. } | PermitSlot::Aborted { launch, .. } => {
+                Some(launch)
+            }
+            PermitSlot::Consumed { fact, .. } => Some(fact.launch),
+            PermitSlot::Vacant { .. } | PermitSlot::Retired => None,
+        }
+    }
+
+    fn locate_process(&self, process: ObjectRef) -> Result<usize, KernelStatus> {
+        locate_kind(process, HandleType::Process, PROCESSES)?;
+        let slot = process.slot as usize;
+        match self.processes[slot] {
+            ProcessSlot::Vacant { next_generation: 1 } => Err(KernelStatus::InvalidHandle),
+            ProcessSlot::Vacant { .. } | ProcessSlot::Retired => Err(KernelStatus::StaleHandle),
+            ProcessSlot::Draft { generation, .. }
+            | ProcessSlot::Prepared { generation, .. }
+            | ProcessSlot::Live { generation, .. }
+            | ProcessSlot::StartFailed { generation, .. }
+                if generation == process.generation =>
+            {
+                Ok(slot)
+            }
+            _ => Err(KernelStatus::StaleHandle),
+        }
+    }
+
+    fn locate_thread(&self, thread: ObjectRef) -> Result<usize, KernelStatus> {
+        locate_kind(thread, HandleType::Thread, THREADS)?;
+        let slot = thread.slot as usize;
+        match self.threads[slot] {
+            ThreadSlot::Vacant { next_generation: 1 } => Err(KernelStatus::InvalidHandle),
+            ThreadSlot::Vacant { .. } | ThreadSlot::Retired => Err(KernelStatus::StaleHandle),
+            ThreadSlot::Created { generation, .. } | ThreadSlot::Ready { generation, .. }
+                if generation == thread.generation =>
+            {
+                Ok(slot)
+            }
+            _ => Err(KernelStatus::StaleHandle),
+        }
+    }
+
+    fn locate_permit(&self, permit: ObjectRef) -> Result<usize, KernelStatus> {
+        locate_kind(permit, HandleType::KernelPermit, PERMITS)?;
+        let slot = permit.slot as usize;
+        match self.permits[slot] {
+            PermitSlot::Vacant { next_generation: 1 } => Err(KernelStatus::InvalidHandle),
+            PermitSlot::Vacant { .. } | PermitSlot::Retired => Err(KernelStatus::StaleHandle),
+            PermitSlot::Prepared { generation, .. }
+            | PermitSlot::Consumed { generation, .. }
+            | PermitSlot::Aborted { generation, .. }
+                if generation == permit.generation =>
+            {
+                Ok(slot)
+            }
+            _ => Err(KernelStatus::StaleHandle),
+        }
+    }
+}
+
+fn process_ref(slot: u32, generation: u32) -> ObjectRef {
+    ObjectRef::new(HandleType::Process, slot, generation)
+        .expect("process generation must be non-zero")
+}
+
+fn locate_kind(object: ObjectRef, kind: HandleType, capacity: usize) -> Result<(), KernelStatus> {
+    if object.kind != kind {
+        return Err(KernelStatus::WrongHandleType);
+    }
+    if object.slot as usize >= capacity {
+        return Err(KernelStatus::InvalidHandle);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use security::{GrantBounds, GrantCeiling, RevocationStamp, Rights};
+    use shared::kernel_abi::TransferMode;
+
+    const READ: Rights = Rights::from_bits(1);
+    const WRITE: Rights = Rights::from_bits(2);
+
+    type Auth = StartCommitAuthority<2, 2, 2, 4>;
+
+    struct FakeObjects {
+        revocation: RevocationStamp,
+        fail_retain: Option<ObjectRef>,
+        retains: usize,
+        releases: usize,
+    }
+
+    impl FakeObjects {
+        fn new() -> Self {
+            Self {
+                revocation: RevocationStamp::new(11, 9),
+                fail_retain: None,
+                retains: 0,
+                releases: 0,
+            }
+        }
+    }
+
+    impl ObjectAccess for FakeObjects {
+        fn current_revocation(&self, _object: ObjectRef) -> Result<RevocationStamp, KernelStatus> {
+            Ok(self.revocation)
+        }
+
+        fn buffer_len(&self, _object: ObjectRef) -> Result<usize, KernelStatus> {
+            Err(KernelStatus::WrongHandleType)
+        }
+
+        fn read_buffer_exact(
+            &self,
+            _object: ObjectRef,
+            _output: &mut [u8],
+        ) -> Result<(), KernelStatus> {
+            Err(KernelStatus::WrongHandleType)
+        }
+
+        fn retain(&mut self, object: ObjectRef) -> Result<(), KernelStatus> {
+            if self.fail_retain == Some(object) {
+                return Err(KernelStatus::ProviderDead);
+            }
+            self.retains += 1;
+            Ok(())
+        }
+
+        fn release(&mut self, _object: ObjectRef) {
+            self.releases += 1;
+        }
+    }
+
+    fn epoch() -> LifecycleEpoch {
+        LifecycleEpoch::new(3).unwrap()
+    }
+
+    fn context() -> ExecutionContext {
+        ExecutionContext {
+            user: UserId::new(10).unwrap(),
+            workspace: WorkspaceId::new(20).unwrap(),
+            package_instance: PackageInstanceId::new(30).unwrap(),
+        }
+    }
+
+    fn snapshot() -> GrantSnapshotId {
+        GrantSnapshotId::new(40).unwrap()
+    }
+
+    fn space() -> AddressSpaceId {
+        AddressSpaceId::new(1, 2).unwrap()
+    }
+
+    fn launch() -> LaunchOperationId {
+        LaunchOperationId::new(50).unwrap()
+    }
+
+    fn assembler() -> PermitIssuer {
+        PermitIssuer::Assembler {
+            assembly: AssemblyRevision::new(60).unwrap(),
+        }
+    }
+
+    fn boot() -> PermitIssuer {
+        PermitIssuer::BootServiceSet {
+            generation: BootGenerationId::new(70).unwrap(),
+        }
+    }
+
+    fn grant(rights: Rights, depth: u8) -> GrantCeiling {
+        GrantCeiling::new(
+            GrantBounds::new(rights, Deadline::new(100, 3), 64, depth),
+            RevocationStamp::new(11, 9),
+        )
+    }
+
+    fn bounds(rights: Rights, depth: u8) -> GrantBounds {
+        GrantBounds::new(rights, Deadline::new(90, 3), 32, depth)
+    }
+
+    fn object(kind: HandleType, slot: u32, generation: u32) -> ObjectRef {
+        ObjectRef::new(kind, slot, generation).unwrap()
+    }
+
+    fn prepared(auth: &mut Auth) -> (ObjectRef, ObjectRef, ObjectRef) {
+        let process = auth.allocate_draft(epoch()).unwrap();
+        let thread = auth
+            .prepare(process, context(), snapshot(), space(), KERNEL_ABI_REVISION)
+            .unwrap();
+        let permit = auth.seal_permit(assembler(), launch(), process).unwrap();
+        (process, thread, permit)
+    }
+
+    #[test]
+    fn start_commit_publishes_five_objects_and_initial_handles_together() {
+        let mut auth = Auth::new();
+        let mut source: HandleTable<2> = HandleTable::new();
+        let original = source
+            .issue(
+                object(HandleType::File, 7, 1),
+                grant(Rights::from_bits(READ.bits() | WRITE.bits()), 1),
+            )
+            .unwrap();
+        let (process, thread, permit) = prepared(&mut auth);
+        let mut objects = FakeObjects::new();
+        assert_eq!(
+            auth.process_lifecycle(process),
+            Ok(ProcessLifecycle::Prepared)
+        );
+        assert_eq!(auth.thread_lifecycle(thread), Ok(ThreadLifecycle::Created));
+        assert_eq!(auth.handles(process).unwrap().occupied(), 0);
+
+        auth.prepare_handles(
+            &mut source,
+            process,
+            permit,
+            &[TransferRequest {
+                source: original,
+                mode: TransferMode::Move,
+                requested: bounds(READ, 1),
+            }],
+            &mut objects,
+        )
+        .unwrap();
+        assert_eq!(auth.handles(process).unwrap().occupied(), 0);
+        assert_eq!(auth.handles(process).unwrap().pending(), 1);
+        assert_eq!(
+            source.resolve(original, HandleType::File, READ),
+            Err(KernelStatus::OperationDenied)
+        );
+
+        let fact = auth
+            .start_commit(&mut source, permit, &objects, Deadline::new(50, 3))
+            .unwrap();
+        assert_eq!(fact.process, process);
+        assert_eq!(fact.thread, thread);
+        assert_eq!(fact.launch, launch());
+        assert_eq!(fact.grant_snapshot, snapshot());
+        assert_eq!(fact.address_space, space());
+        assert_eq!(fact.issuer, assembler());
+        assert_eq!(fact.context.process, process);
+        assert_eq!(fact.abi_revision, KERNEL_ABI_REVISION);
+        assert_eq!(auth.process_lifecycle(process), Ok(ProcessLifecycle::Live));
+        assert_eq!(auth.thread_lifecycle(thread), Ok(ThreadLifecycle::Ready));
+        assert_eq!(auth.handles(process).unwrap().occupied(), 1);
+        assert_eq!(auth.handles(process).unwrap().pending(), 0);
+        assert_eq!(
+            source.resolve(original, HandleType::File, READ),
+            Err(KernelStatus::StaleHandle)
+        );
+        let live = auth.live_handles(process).unwrap();
+        let published = RawHandle::new(0, 1, HandleType::File).unwrap();
+        assert!(live.resolve(published, HandleType::File, READ).is_ok());
+        assert_eq!(
+            live.resolve(published, HandleType::File, WRITE),
+            Err(KernelStatus::OperationDenied)
+        );
+    }
+
+    #[test]
+    fn empty_handles_still_go_live() {
+        let mut auth = Auth::new();
+        let mut source: HandleTable<1> = HandleTable::new();
+        let (process, thread, permit) = prepared(&mut auth);
+        let objects = FakeObjects::new();
+        let fact = auth
+            .start_commit(&mut source, permit, &objects, Deadline::new(50, 3))
+            .unwrap();
+        assert_eq!(fact.thread, thread);
+        assert_eq!(auth.process_lifecycle(process), Ok(ProcessLifecycle::Live));
+        assert_eq!(auth.handles(process).unwrap().occupied(), 0);
+        assert!(auth.handles(process).unwrap().is_quiescent());
+    }
+
+    #[test]
+    fn abort_restores_move_and_does_not_reuse_process_slot() {
+        let mut auth = Auth::new();
+        let mut source: HandleTable<2> = HandleTable::new();
+        let original = source
+            .issue(object(HandleType::Directory, 9, 3), grant(READ, 1))
+            .unwrap();
+        let original_parts = original.decode().unwrap();
+        let (process, thread, permit) = prepared(&mut auth);
+        let mut objects = FakeObjects::new();
+        auth.prepare_handles(
+            &mut source,
+            process,
+            permit,
+            &[TransferRequest {
+                source: original,
+                mode: TransferMode::Move,
+                requested: bounds(READ, 1),
+            }],
+            &mut objects,
+        )
+        .unwrap();
+
+        assert_eq!(auth.abort(&mut source, process, &mut objects), Ok(1));
+        assert_eq!(
+            auth.process_lifecycle(process),
+            Ok(ProcessLifecycle::StartFailed)
+        );
+        assert_eq!(auth.start_failed_launch(process), Ok(Some(launch())));
+        assert_eq!(auth.thread_lifecycle(thread), Ok(ThreadLifecycle::Created));
+        assert!(source
+            .resolve(original, HandleType::Directory, READ)
+            .is_ok());
+        assert_eq!(original.decode().unwrap(), original_parts);
+        assert_eq!(auth.handles(process).unwrap().occupied(), 0);
+        assert_eq!(auth.handles(process).unwrap().pending(), 0);
+        assert_eq!(auth.abort(&mut source, process, &mut objects), Ok(0));
+
+        let second = auth.allocate_draft(epoch()).unwrap();
+        assert_ne!(second.slot, process.slot);
+        assert_eq!(
+            auth.prepare(process, context(), snapshot(), space(), KERNEL_ABI_REVISION),
+            Err(KernelStatus::StalePermit)
+        );
+        assert_eq!(
+            auth.start_commit(&mut source, permit, &objects, Deadline::new(50, 3),),
+            Err(KernelStatus::StalePermit)
+        );
+    }
+
+    #[test]
+    fn duplicate_commit_returns_original_start_fact() {
+        let mut auth = Auth::new();
+        let mut source: HandleTable<1> = HandleTable::new();
+        let (process, _, permit) = prepared(&mut auth);
+        let objects = FakeObjects::new();
+        let first = auth
+            .start_commit(&mut source, permit, &objects, Deadline::new(50, 3))
+            .unwrap();
+        let second = auth
+            .start_commit(&mut source, permit, &objects, Deadline::new(50, 3))
+            .unwrap();
+        assert_eq!(first, second);
+        assert_eq!(auth.start_fact(process), Ok(first));
+        assert_eq!(
+            auth.abort(&mut source, process, &mut FakeObjects::new()),
+            Err(KernelStatus::AlreadyCompleted)
+        );
+        assert_eq!(auth.process_lifecycle(process), Ok(ProcessLifecycle::Live));
+    }
+
+    #[test]
+    fn second_permit_for_same_epoch_is_rejected() {
+        let mut auth = Auth::new();
+        let (process, _, _) = prepared(&mut auth);
+        assert_eq!(
+            auth.seal_permit(boot(), LaunchOperationId::new(51).unwrap(), process),
+            Err(KernelStatus::AlreadyCompleted)
+        );
+    }
+
+    #[test]
+    fn abi_mismatch_is_rejected_before_live() {
+        let mut auth = Auth::new();
+        let mut source: HandleTable<1> = HandleTable::new();
+        let process = auth.allocate_draft(epoch()).unwrap();
+        let thread = auth
+            .prepare(process, context(), snapshot(), space(), 0)
+            .unwrap();
+        let permit = auth.seal_permit(assembler(), launch(), process).unwrap();
+        let objects = FakeObjects::new();
+        assert_eq!(
+            auth.start_commit(&mut source, permit, &objects, Deadline::new(50, 3),),
+            Err(KernelStatus::AbiRevisionMismatch)
+        );
+        assert_eq!(
+            auth.process_lifecycle(process),
+            Ok(ProcessLifecycle::Prepared)
+        );
+        assert_eq!(auth.thread_lifecycle(thread), Ok(ThreadLifecycle::Created));
+        assert!(auth.handles(process).unwrap().is_quiescent());
+    }
+
+    #[test]
+    fn grant_recheck_failure_leaves_prepared_and_hidden_handles() {
+        let mut auth = Auth::new();
+        let mut source: HandleTable<1> = HandleTable::new();
+        let delegated = source
+            .issue(object(HandleType::Directory, 45, 1), grant(READ, 2))
+            .unwrap();
+        let (process, thread, permit) = prepared(&mut auth);
+        let mut objects = FakeObjects::new();
+        auth.prepare_handles(
+            &mut source,
+            process,
+            permit,
+            &[TransferRequest {
+                source: delegated,
+                mode: TransferMode::Delegate,
+                requested: bounds(READ, 1),
+            }],
+            &mut objects,
+        )
+        .unwrap();
+        objects.revocation = RevocationStamp::new(11, 10);
+        assert_eq!(
+            auth.start_commit(&mut source, permit, &objects, Deadline::new(50, 3),),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(
+            auth.process_lifecycle(process),
+            Ok(ProcessLifecycle::Prepared)
+        );
+        assert_eq!(auth.thread_lifecycle(thread), Ok(ThreadLifecycle::Created));
+        assert_eq!(auth.handles(process).unwrap().occupied(), 0);
+        assert_eq!(auth.handles(process).unwrap().pending(), 1);
+        assert!(source
+            .resolve(delegated, HandleType::Directory, READ)
+            .is_ok());
+    }
+
+    #[test]
+    fn live_process_rejects_further_initial_handle_staging() {
+        let mut auth = Auth::new();
+        let mut source: HandleTable<2> = HandleTable::new();
+        let extra = source
+            .issue(object(HandleType::File, 1, 1), grant(READ, 1))
+            .unwrap();
+        let (process, _, permit) = prepared(&mut auth);
+        let mut objects = FakeObjects::new();
+        auth.start_commit(&mut source, permit, &objects, Deadline::new(50, 3))
+            .unwrap();
+        assert_eq!(
+            auth.prepare_handles(
+                &mut source,
+                process,
+                permit,
+                &[TransferRequest {
+                    source: extra,
+                    mode: TransferMode::Move,
+                    requested: bounds(READ, 1),
+                }],
+                &mut objects,
+            ),
+            Err(KernelStatus::AlreadyCompleted)
+        );
+        assert_eq!(source.occupied(), 1);
+        assert_eq!(auth.handles(process).unwrap().occupied(), 0);
+    }
+
+    #[test]
+    fn boot_issuer_is_recorded_and_cannot_be_rewritten_by_commit() {
+        let mut auth = Auth::new();
+        let mut source: HandleTable<1> = HandleTable::new();
+        let process = auth.allocate_draft(epoch()).unwrap();
+        auth.prepare(process, context(), snapshot(), space(), KERNEL_ABI_REVISION)
+            .unwrap();
+        let permit = auth.seal_permit(boot(), launch(), process).unwrap();
+        let fact = auth
+            .start_commit(
+                &mut source,
+                permit,
+                &FakeObjects::new(),
+                Deadline::new(50, 3),
+            )
+            .unwrap();
+        assert_eq!(fact.issuer, boot());
+        assert_eq!(auth.start_fact(process).unwrap().issuer, boot());
+    }
+
+    #[test]
+    fn permit_cannot_commit_a_different_process() {
+        let mut auth = Auth::new();
+        let mut source: HandleTable<1> = HandleTable::new();
+        let (first, _, permit) = prepared(&mut auth);
+        let second = auth
+            .allocate_draft(LifecycleEpoch::new(4).unwrap())
+            .unwrap();
+        auth.prepare(second, context(), snapshot(), space(), KERNEL_ABI_REVISION)
+            .unwrap();
+        let objects = FakeObjects::new();
+        auth.start_commit(&mut source, permit, &objects, Deadline::new(50, 3))
+            .unwrap();
+        assert_eq!(auth.process_lifecycle(first), Ok(ProcessLifecycle::Live));
+        assert_eq!(
+            auth.process_lifecycle(second),
+            Ok(ProcessLifecycle::Prepared)
+        );
+        assert_eq!(
+            auth.thread_lifecycle(auth.start_fact(first).unwrap().thread)
+                .unwrap(),
+            ThreadLifecycle::Ready
+        );
+    }
+
+    #[test]
+    fn identity_and_address_space_tokens_reject_zero() {
+        assert_eq!(UserId::new(0), None);
+        assert_eq!(WorkspaceId::new(0), None);
+        assert_eq!(PackageInstanceId::new(0), None);
+        assert_eq!(GrantSnapshotId::new(0), None);
+        assert_eq!(AddressSpaceId::new(0, 0), None);
+        assert_eq!(LaunchOperationId::new(0), None);
+        assert_eq!(LifecycleEpoch::new(0), None);
+    }
+}

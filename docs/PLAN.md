@@ -315,11 +315,11 @@
     GrantSnapshot、ExecutionContext、InitialHandleTable、AddressSpace 和首 Thread；
     InitialHandleTable 使用 operation staging：Move 必须恢复 source exact raw
     handle/slot/generation，Delegate 必须持有独立 reference，Borrow 不得进入初始表。
-  - 尚未完成：GrantSnapshot/ExecutionContext/AddressSpace/首 Thread/initial table 的
-    五对象 StartCommit 状态机；production trap 对 0/1/2 的一次性切换；production
-    object authority/初始 Buffer 铸造、MM-backed Buffer 数据面、Endpoint arena/epoch
-    与析构 receipt；首个 typed provider operation；reply table full、D90 freeze 竞争
-    及 T4/T5 并发故障测试。
+  - 尚未完成：把 `StartCommitAuthority` 接到 production Process 表；production trap
+    对 0/1/2 的一次性切换；production object authority/初始 Buffer 铸造、MM-backed
+    Buffer 数据面、Endpoint arena/epoch 与析构 receipt；首个 typed provider
+    operation；reply table full、D90 freeze 竞争及 T4/T5 并发故障测试。
+    五对象 StartCommit 状态机本身已由 LIFE-1 的 host 机制切片落地。
     因此本任务仍是 `ACTIVE`，不能把 mechanism dispatcher 或 wire schema 误写成
     Native ABI runtime 已切换。
 - **Depends on**：CORE-1、ABI-1。
@@ -382,7 +382,8 @@
     ClockEpoch，以及 formal BufferHandle/typed target、错权/interest/reserved bits、
     expired request 不读取 descriptor、target revoke 和 Thread generation 复用。连同
     AUTH-1/descriptor/attachment 的 29 个、IPC-1 的 24 个
-    Invocation/Endpoint/composite test，当前 kernel library 共 68 个机制测试；shared
+    Invocation/Endpoint/composite test，加上 LIFE-1 的 11 个 StartCommit 测试后
+    当前 kernel library 共 79 个机制测试；shared
     的 WaitSpec/InvocationDescriptor/HandleAttachment endian roundtrip 也已进入 ABI
     gate。
   - production lifecycle 接入后，RISC-V release/ELF/债务门与完整 QEMU VERIFY
@@ -489,7 +490,8 @@
     Close 不 Cancel、reply/cancel/deadline/provider-death 竞争、伪造 provider/epoch、
     缺失 Wait right/非法 interest，以及创建过期/跨 epoch 无副作用；连同 AUTH/WAIT、
     6 个 Endpoint lifecycle/queue test 和 14 个 composite IPC test，当前 kernel
-    library 为 68 tests；shared library 为 14 tests，并通过 library `-D warnings`
+    library 为 68 个 IPC/AUTH/WAIT 测试；LIFE-1 另有 11 个 StartCommit 测试。
+    shared library 为 14 tests，并通过 library `-D warnings`
     Clippy。
   - 尚未完成：sealed publication permit 的实际校验/消费、可信完整
     CallContext/GrantSnapshot 与 resource charge 绑定、正式 typed `cap_invoke`
@@ -507,12 +509,18 @@
 ### LIFE-1 StartCommit、D90 与 Process/Thread completion
 
 - **Status**：`ACTIVE`
-- **Progress（2026-08-20，启动 handle 纵切）**：InitialHandleTable 的长期
-  `Move | Delegate` staging 已进入 HandleTable 真实状态机；Borrow 被拒绝，Delegate
-  retain 前缀失败可回滚，commit 前重查 revocation/deadline，Prepared target 始终不可
-  解析，abort 恢复 Move exact generation 并 release Delegate reference，pending staging
-  会阻止旧 Process finalization。StartPermit 自身、五对象原子发布、StartFact 与 D90
-  尚未实现。
+- **Progress（2026-08-20，启动 handle 纵切 + 五对象提交）**：InitialHandleTable
+  的长期 `Move | Delegate` staging 已进入 HandleTable 真实状态机；Borrow 被拒绝，
+  Delegate retain 前缀失败可回滚，commit 前重查 revocation/deadline，Prepared
+  target 始终不可解析，abort 恢复 Move exact generation 并 release Delegate
+  reference，pending staging 会阻止旧 Process finalization。
+  `sos-kernel::lifecycle::StartCommitAuthority` 已实现 host 可测的
+  `Draft -> Prepared -> Live | StartFailed` 提交点：Assembler/BootServiceSet
+  密封内部 KernelPermit，内核绑定 ProcessId，exact ABI revision 在提交点核对，
+  GrantSnapshot/ExecutionContext/AddressSpace/首 Thread/InitialHandleTable 一次
+  发布；空表合法，grant 重查失败保持 Prepared，abort 不把槽退回 Vacant。11 个
+  lifecycle 测试已进入 kernel library gate。production `create_process`、
+  StartPermit wire、D90 freeze/reclaim/finalize 和 CompletionRecord 尚未实现。
 - **Depends on**：AUTH-1、WAIT-1、IPC-1。
 - **Architecture**：§2.17、§2.18.3–4、§2.21.2、§2.24.4–5 / D90/D92/D100/D110。
 - **Goal**：实现 Draft/Prepared/Live/ExitPending/Reclaiming/Finalizing/Completed；assembler/BootServiceSet sealed StartPermit、InitialHandleTable 的 Move/Delegate 原子 staging、五对象原子 StartCommit、lifecycle attachment gate、TerminationFact、reclaim receipt、FinalizePermit、CompletionRecord。

@@ -1643,7 +1643,17 @@ Blocked -> Ready          # wake
 New|Ready|Running|Blocked -> Frozen -> Terminated
 ```
 
-进程可以有多个线程；一个或全部线程处于 `Waiting` 时，进程仍然是 `Live`。历史 POC 的 `ProcState::{Running, Blocked, Exited}` 曾把进程生命周期和线程调度混在一起，而且可能在所有映射尚未完成时先标记 Running。CORE-1 已删除这组混合状态并建立独立 Process/Thread 表；但是当前 `create_process` 仍在一个函数内完成根、queue、初始 Thread 和 Ready 发布，还没有 `Draft -> Prepared -> StartCommitted` 的外部事务边界，所以启动原子性债务仍由 LIFE-1/BOOT-1 接管，不能把本次结构拆分误写成 StartCommit 已完成。
+进程可以有多个线程；一个或全部线程处于 `Waiting` 时，进程仍然是 `Live`。历史 POC 的 `ProcState::{Running, Blocked, Exited}` 曾把进程生命周期和线程调度混在一起，而且可能在所有映射尚未完成时先标记 Running。CORE-1 已删除这组混合状态并建立独立 Process/Thread 表。
+
+##### LIFE-1 当前实现切片：五对象 StartCommit 机制
+
+`sos-kernel::lifecycle` 已把 `Draft -> Prepared -> Live` 收成同一个 host-testable
+authority gate。内核分配 Process 槽并绑定 ProcessId；Assembler 或 BootServiceSet
+才能密封内部 `KernelPermit`；提交点一次发布 GrantSnapshot、ExecutionContext、
+AddressSpace 令牌、首 Thread 和已经 staging 的 InitialHandleTable，并盖章
+`StartFact`。失败保持 Prepared 或进入 `StartFailed`，不把槽退回 Vacant，也不把
+Thread 标 Ready。这仍不是生产启动路径：`create_process` 继续在一个函数里装配
+POC 根/queue/初始 Thread，D90 与 StartPermit wire 也尚未实现。
 
 入口由 manifest 显式声明行为，不靠包类别或文件名猜测：
 
