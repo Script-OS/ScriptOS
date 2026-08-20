@@ -7,11 +7,12 @@
 //! 内核绑定 ProcessId，PM 不能补填身份。StartPermit 只能由 Assembler 或
 //! BootServiceSet 密封；permit 是内部 generational KernelPermit，不规定尚未定稿
 //! 的外部 wire 位宽。production `create_process` 仍是迁移支架，不得自称走本路径。
-//! D90 退出事务不在本切片。
+//! D90 freeze/reclaim/finalize 是同一 authority 的下一提交点，也不接入生产
+//! `exit_process`。
 
 use crate::capability::{
     abort_initial_handles, commit_initial_handles, prepare_initial_handles, HandleTable,
-    ObjectAccess, ObjectRef, TransferRequest,
+    ObjectAccess, ObjectRef, TransferRequest, MAX_HANDLES_PER_PROCESS,
 };
 use security::Deadline;
 use shared::kernel_abi::{
@@ -159,12 +160,83 @@ pub enum ProcessLifecycle {
     Prepared,
     Live,
     StartFailed,
+    ExitPending,
+    Reclaiming,
+    Completed,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ThreadLifecycle {
     Created,
     Ready,
+    Frozen,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExitOperationId(u64);
+
+impl ExitOperationId {
+    pub const fn new(raw: u64) -> Option<Self> {
+        if raw == 0 {
+            None
+        } else {
+            Some(Self(raw))
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TerminationCause {
+    ExitDeclared,
+    StartFailed,
+    Fault,
+    Killed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TerminationActor {
+    ProcessSelf,
+    Kernel,
+    AuthorizedController,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReclaimDomain {
+    HandleTable,
+    AddressSpace,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TerminationFact {
+    pub process: ObjectRef,
+    pub exit: ExitOperationId,
+    pub cause: TerminationCause,
+    pub actor: TerminationActor,
+    pub status: u64,
+    pub lifecycle_epoch: LifecycleEpoch,
+    pub grant_snapshot: Option<GrantSnapshotId>,
+    pub address_space: Option<AddressSpaceId>,
+    pub context: Option<BoundExecutionContext>,
+    pub attachment_count: u8,
+    pub attachments: [Option<ObjectRef>; MAX_HANDLES_PER_PROCESS],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FinalizedFact {
+    pub process: ObjectRef,
+    pub exit: ExitOperationId,
+    pub threads_released: u8,
+    pub handles_closed: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CompletionRecord {
+    pub process: ObjectRef,
+    pub exit: ExitOperationId,
+    pub termination: TerminationFact,
+    pub finalized: FinalizedFact,
+    pub handle_reclaimed: bool,
+    pub address_space_reclaimed: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -198,7 +270,31 @@ struct PreparedImage {
 }
 
 #[derive(Clone, Copy)]
-#[allow(dead_code)] // D90 才消费 StartFailed receipt 并 Retired 槽
+struct ExitRecord {
+    operation: ExitOperationId,
+    termination: TerminationFact,
+    handle_receipt: bool,
+    address_space_receipt: bool,
+    requires_address_space: bool,
+}
+
+#[derive(Clone, Copy)]
+struct SlotTombstone {
+    generation: u32,
+    completion: Option<CompletionRecord>,
+}
+
+impl SlotTombstone {
+    const fn empty() -> Self {
+        Self {
+            generation: 0,
+            completion: None,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+#[allow(dead_code)]
 enum ProcessSlot {
     Vacant {
         next_generation: u32,
@@ -221,6 +317,18 @@ enum ProcessSlot {
         generation: u32,
         lifecycle_epoch: LifecycleEpoch,
         launch: Option<LaunchOperationId>,
+        grant_snapshot: Option<GrantSnapshotId>,
+        address_space: Option<AddressSpaceId>,
+        context: Option<ExecutionContext>,
+        thread: Option<ObjectRef>,
+    },
+    ExitPending {
+        generation: u32,
+        exit: ExitRecord,
+    },
+    Reclaiming {
+        generation: u32,
+        exit: ExitRecord,
     },
     Retired,
 }
@@ -232,11 +340,12 @@ impl ProcessSlot {
 }
 
 #[derive(Clone, Copy)]
-#[allow(dead_code)] // D90 freeze 才消费 Ready.process 并从 Created Retired
+#[allow(dead_code)]
 enum ThreadSlot {
     Vacant { next_generation: u32 },
     Created { generation: u32, process: ObjectRef },
     Ready { generation: u32, process: ObjectRef },
+    Frozen { generation: u32, process: ObjectRef },
     Retired,
 }
 
@@ -288,6 +397,7 @@ pub struct StartCommitAuthority<
     threads: [ThreadSlot; THREADS],
     permits: [PermitSlot; PERMITS],
     tables: [HandleTable<HANDLES>; PROCESSES],
+    tombstones: [SlotTombstone; PROCESSES],
 }
 
 impl<const PROCESSES: usize, const THREADS: usize, const PERMITS: usize, const HANDLES: usize>
@@ -299,6 +409,7 @@ impl<const PROCESSES: usize, const THREADS: usize, const PERMITS: usize, const H
             threads: [ThreadSlot::fresh(); THREADS],
             permits: [PermitSlot::fresh(); PERMITS],
             tables: core::array::from_fn(|_| HandleTable::new()),
+            tombstones: [SlotTombstone::empty(); PROCESSES],
         }
     }
 }
@@ -348,6 +459,9 @@ impl<const PROCESSES: usize, const THREADS: usize, const PERMITS: usize, const H
             ProcessSlot::Prepared { .. } | ProcessSlot::Live { .. } => {
                 return Err(KernelStatus::AlreadyCompleted)
             }
+            ProcessSlot::ExitPending { .. } | ProcessSlot::Reclaiming { .. } => {
+                return Err(KernelStatus::ProcessExiting)
+            }
             ProcessSlot::StartFailed { .. } => return Err(KernelStatus::StalePermit),
             ProcessSlot::Vacant { .. } | ProcessSlot::Retired => unreachable!(),
         };
@@ -383,6 +497,9 @@ impl<const PROCESSES: usize, const THREADS: usize, const PERMITS: usize, const H
             } => (generation, lifecycle_epoch, permit),
             ProcessSlot::Live { .. } => return Err(KernelStatus::AlreadyCompleted),
             ProcessSlot::Draft { .. } => return Err(KernelStatus::InvalidDescriptor),
+            ProcessSlot::ExitPending { .. } | ProcessSlot::Reclaiming { .. } => {
+                return Err(KernelStatus::ProcessExiting)
+            }
             ProcessSlot::StartFailed { .. } => return Err(KernelStatus::StalePermit),
             ProcessSlot::Vacant { .. } | ProcessSlot::Retired => unreachable!(),
         };
@@ -464,6 +581,9 @@ impl<const PROCESSES: usize, const THREADS: usize, const PERMITS: usize, const H
             ProcessSlot::Prepared { .. } => return Err(KernelStatus::StalePermit),
             ProcessSlot::Live { fact, .. } => return Ok(fact),
             ProcessSlot::Draft { .. } => return Err(KernelStatus::InvalidDescriptor),
+            ProcessSlot::ExitPending { .. } | ProcessSlot::Reclaiming { .. } => {
+                return Err(KernelStatus::ProcessExiting)
+            }
             ProcessSlot::StartFailed { .. } => return Err(KernelStatus::StalePermit),
             ProcessSlot::Vacant { .. } | ProcessSlot::Retired => unreachable!(),
         };
@@ -474,6 +594,7 @@ impl<const PROCESSES: usize, const THREADS: usize, const PERMITS: usize, const H
         match self.threads[thread_slot] {
             ThreadSlot::Created { process: owner, .. } if owner == process => {}
             ThreadSlot::Ready { .. } => return Err(KernelStatus::AlreadyCompleted),
+            ThreadSlot::Frozen { .. } => return Err(KernelStatus::ProcessExiting),
             _ => return Err(KernelStatus::StalePermit),
         }
 
@@ -529,6 +650,9 @@ impl<const PROCESSES: usize, const THREADS: usize, const PERMITS: usize, const H
         match self.processes[slot] {
             ProcessSlot::Live { .. } => return Err(KernelStatus::AlreadyCompleted),
             ProcessSlot::StartFailed { .. } => return Ok(0),
+            ProcessSlot::ExitPending { .. } | ProcessSlot::Reclaiming { .. } => {
+                return Err(KernelStatus::ProcessExiting)
+            }
             ProcessSlot::Draft {
                 generation,
                 lifecycle_epoch,
@@ -537,23 +661,28 @@ impl<const PROCESSES: usize, const THREADS: usize, const PERMITS: usize, const H
                     generation,
                     lifecycle_epoch,
                     launch: None,
+                    grant_snapshot: None,
+                    address_space: None,
+                    context: None,
+                    thread: None,
                 };
                 return Ok(0);
             }
             ProcessSlot::Prepared { .. } => {}
             ProcessSlot::Vacant { .. } | ProcessSlot::Retired => unreachable!(),
         }
-        let (generation, epoch, permit, launch) = match self.processes[slot] {
+        let (generation, epoch, permit, launch, image) = match self.processes[slot] {
             ProcessSlot::Prepared {
                 generation,
                 lifecycle_epoch,
-                image: _,
+                image,
                 permit,
             } => (
                 generation,
                 lifecycle_epoch,
                 permit,
                 permit.and_then(|item| self.launch_of(item)),
+                image,
             ),
             _ => unreachable!("prepared process still prepared"),
         };
@@ -570,6 +699,10 @@ impl<const PROCESSES: usize, const THREADS: usize, const PERMITS: usize, const H
             generation,
             lifecycle_epoch: epoch,
             launch,
+            grant_snapshot: Some(image.grant_snapshot),
+            address_space: Some(image.address_space),
+            context: Some(image.context),
+            thread: Some(image.thread),
         };
         if let Some(permit) = permit {
             if let Ok(permit_slot) = self.locate_permit(permit) {
@@ -592,11 +725,16 @@ impl<const PROCESSES: usize, const THREADS: usize, const PERMITS: usize, const H
     }
 
     pub fn process_lifecycle(&self, process: ObjectRef) -> Result<ProcessLifecycle, KernelStatus> {
+        if self.completion_of(process).is_some() {
+            return Ok(ProcessLifecycle::Completed);
+        }
         match self.processes[self.locate_process(process)?] {
             ProcessSlot::Draft { .. } => Ok(ProcessLifecycle::Draft),
             ProcessSlot::Prepared { .. } => Ok(ProcessLifecycle::Prepared),
             ProcessSlot::Live { .. } => Ok(ProcessLifecycle::Live),
             ProcessSlot::StartFailed { .. } => Ok(ProcessLifecycle::StartFailed),
+            ProcessSlot::ExitPending { .. } => Ok(ProcessLifecycle::ExitPending),
+            ProcessSlot::Reclaiming { .. } => Ok(ProcessLifecycle::Reclaiming),
             ProcessSlot::Vacant { .. } | ProcessSlot::Retired => unreachable!(),
         }
     }
@@ -605,6 +743,7 @@ impl<const PROCESSES: usize, const THREADS: usize, const PERMITS: usize, const H
         match self.threads[self.locate_thread(thread)?] {
             ThreadSlot::Created { .. } => Ok(ThreadLifecycle::Created),
             ThreadSlot::Ready { .. } => Ok(ThreadLifecycle::Ready),
+            ThreadSlot::Frozen { .. } => Ok(ThreadLifecycle::Frozen),
             ThreadSlot::Vacant { .. } | ThreadSlot::Retired => unreachable!(),
         }
     }
@@ -641,9 +780,258 @@ impl<const PROCESSES: usize, const THREADS: usize, const PERMITS: usize, const H
             ProcessSlot::Draft { .. } | ProcessSlot::Prepared { .. } => {
                 Err(KernelStatus::OperationDenied)
             }
+            ProcessSlot::ExitPending { .. } | ProcessSlot::Reclaiming { .. } => {
+                Err(KernelStatus::ProcessExiting)
+            }
             ProcessSlot::StartFailed { .. } => Err(KernelStatus::StalePermit),
             ProcessSlot::Vacant { .. } | ProcessSlot::Retired => unreachable!(),
         }
+    }
+
+    pub fn declare_exit(
+        &mut self,
+        process: ObjectRef,
+        exit: ExitOperationId,
+        cause: TerminationCause,
+        actor: TerminationActor,
+        status: u64,
+    ) -> Result<TerminationFact, KernelStatus> {
+        if let Some(completion) = self.completion_of(process) {
+            return if completion.exit == exit {
+                Ok(completion.termination)
+            } else {
+                Err(KernelStatus::AlreadyCompleted)
+            };
+        }
+        let slot = self.locate_process(process)?;
+        match self.processes[slot] {
+            ProcessSlot::ExitPending { exit: record, .. }
+            | ProcessSlot::Reclaiming { exit: record, .. } => {
+                return if record.operation == exit {
+                    Ok(record.termination)
+                } else {
+                    Err(KernelStatus::AlreadyCompleted)
+                };
+            }
+            ProcessSlot::Draft { .. } | ProcessSlot::Prepared { .. } => {
+                return Err(KernelStatus::StalePermit)
+            }
+            ProcessSlot::Live { .. } | ProcessSlot::StartFailed { .. } => {}
+            ProcessSlot::Vacant { .. } | ProcessSlot::Retired => unreachable!(),
+        }
+        if self.tables[slot].has_unpublished_staging() {
+            return Err(KernelStatus::StalePermit);
+        }
+        let (generation, epoch, grant_snapshot, address_space, context) = match self.processes[slot]
+        {
+            ProcessSlot::Live { generation, fact } => {
+                if cause == TerminationCause::StartFailed {
+                    return Err(KernelStatus::InvalidDescriptor);
+                }
+                (
+                    generation,
+                    fact.lifecycle_epoch,
+                    Some(fact.grant_snapshot),
+                    Some(fact.address_space),
+                    Some(fact.context),
+                )
+            }
+            ProcessSlot::StartFailed {
+                generation,
+                lifecycle_epoch,
+                grant_snapshot,
+                address_space,
+                context,
+                ..
+            } => {
+                if cause != TerminationCause::StartFailed {
+                    return Err(KernelStatus::InvalidDescriptor);
+                }
+                (
+                    generation,
+                    lifecycle_epoch,
+                    grant_snapshot,
+                    address_space,
+                    context.map(|item| BoundExecutionContext {
+                        user: item.user,
+                        workspace: item.workspace,
+                        package_instance: item.package_instance,
+                        process,
+                    }),
+                )
+            }
+            _ => unreachable!("exit source still live or start-failed"),
+        };
+        let mut attachments = [None; MAX_HANDLES_PER_PROCESS];
+        let attachment_count = self.tables[slot].snapshot_attachments(&mut attachments);
+        self.freeze_threads(process);
+        let termination = TerminationFact {
+            process,
+            exit,
+            cause,
+            actor,
+            status,
+            lifecycle_epoch: epoch,
+            grant_snapshot,
+            address_space,
+            context,
+            attachment_count: attachment_count.min(MAX_HANDLES_PER_PROCESS) as u8,
+            attachments,
+        };
+        self.processes[slot] = ProcessSlot::ExitPending {
+            generation,
+            exit: ExitRecord {
+                operation: exit,
+                termination,
+                handle_receipt: false,
+                address_space_receipt: false,
+                requires_address_space: address_space.is_some(),
+            },
+        };
+        Ok(termination)
+    }
+
+    pub fn begin_reclaim(
+        &mut self,
+        process: ObjectRef,
+        exit: ExitOperationId,
+    ) -> Result<(), KernelStatus> {
+        if let Some(completion) = self.completion_of(process) {
+            return if completion.exit == exit {
+                Ok(())
+            } else {
+                Err(KernelStatus::AlreadyCompleted)
+            };
+        }
+        let slot = self.locate_process(process)?;
+        match self.processes[slot] {
+            ProcessSlot::Reclaiming { exit: record, .. } if record.operation == exit => Ok(()),
+            ProcessSlot::Reclaiming { .. } => Err(KernelStatus::AlreadyCompleted),
+            ProcessSlot::ExitPending {
+                generation,
+                exit: record,
+            } if record.operation == exit => {
+                self.processes[slot] = ProcessSlot::Reclaiming {
+                    generation,
+                    exit: record,
+                };
+                Ok(())
+            }
+            ProcessSlot::ExitPending { .. } => Err(KernelStatus::AlreadyCompleted),
+            _ => Err(KernelStatus::StalePermit),
+        }
+    }
+
+    pub fn record_reclaim_receipt(
+        &mut self,
+        process: ObjectRef,
+        exit: ExitOperationId,
+        domain: ReclaimDomain,
+    ) -> Result<(), KernelStatus> {
+        if let Some(completion) = self.completion_of(process) {
+            return if completion.exit == exit {
+                Ok(())
+            } else {
+                Err(KernelStatus::AlreadyCompleted)
+            };
+        }
+        let slot = self.locate_process(process)?;
+        match &mut self.processes[slot] {
+            ProcessSlot::Reclaiming { exit: record, .. } if record.operation == exit => {
+                match domain {
+                    ReclaimDomain::HandleTable => record.handle_receipt = true,
+                    ReclaimDomain::AddressSpace => {
+                        if !record.requires_address_space {
+                            return Err(KernelStatus::InvalidDescriptor);
+                        }
+                        record.address_space_receipt = true;
+                    }
+                }
+                Ok(())
+            }
+            ProcessSlot::Reclaiming { .. } => Err(KernelStatus::AlreadyCompleted),
+            ProcessSlot::ExitPending { .. } => Err(KernelStatus::StalePermit),
+            ProcessSlot::Live { .. }
+            | ProcessSlot::StartFailed { .. }
+            | ProcessSlot::Draft { .. }
+            | ProcessSlot::Prepared { .. } => Err(KernelStatus::StalePermit),
+            ProcessSlot::Vacant { .. } | ProcessSlot::Retired => unreachable!(),
+        }
+    }
+
+    pub fn finalize<O: ObjectAccess>(
+        &mut self,
+        process: ObjectRef,
+        exit: ExitOperationId,
+        objects: &mut O,
+    ) -> Result<FinalizedFact, KernelStatus> {
+        if let Some(completion) = self.completion_of(process) {
+            return if completion.exit == exit {
+                Ok(completion.finalized)
+            } else {
+                Err(KernelStatus::AlreadyCompleted)
+            };
+        }
+        let slot = self.locate_process(process)?;
+        let (generation, record) = match self.processes[slot] {
+            ProcessSlot::Reclaiming {
+                generation,
+                exit: record,
+            } if record.operation == exit => (generation, record),
+            ProcessSlot::Reclaiming { .. } => return Err(KernelStatus::AlreadyCompleted),
+            ProcessSlot::ExitPending { .. } => return Err(KernelStatus::StalePermit),
+            _ => return Err(KernelStatus::StalePermit),
+        };
+        if !record.handle_receipt
+            || (record.requires_address_space && !record.address_space_receipt)
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let handles_closed = self.tables[slot].close_all(objects)?;
+        let threads_released = self.release_threads(process);
+        let finalized = FinalizedFact {
+            process,
+            exit,
+            threads_released,
+            handles_closed,
+        };
+        let completion = CompletionRecord {
+            process,
+            exit,
+            termination: record.termination,
+            finalized,
+            handle_reclaimed: record.handle_receipt,
+            address_space_reclaimed: record.address_space_receipt,
+        };
+        self.tombstones[slot] = SlotTombstone {
+            generation,
+            completion: Some(completion),
+        };
+        self.processes[slot] = if generation == u32::MAX {
+            ProcessSlot::Retired
+        } else {
+            ProcessSlot::Vacant {
+                next_generation: generation + 1,
+            }
+        };
+        Ok(finalized)
+    }
+
+    pub fn termination_fact(&self, process: ObjectRef) -> Result<TerminationFact, KernelStatus> {
+        if let Some(completion) = self.completion_of(process) {
+            return Ok(completion.termination);
+        }
+        match self.processes[self.locate_process(process)?] {
+            ProcessSlot::ExitPending { exit, .. } | ProcessSlot::Reclaiming { exit, .. } => {
+                Ok(exit.termination)
+            }
+            _ => Err(KernelStatus::InvalidHandle),
+        }
+    }
+
+    pub fn completion_record(&self, process: ObjectRef) -> Result<CompletionRecord, KernelStatus> {
+        self.completion_of(process)
+            .ok_or(KernelStatus::InvalidHandle)
     }
 
     fn allocate_thread(&mut self, process: ObjectRef) -> Result<ObjectRef, KernelStatus> {
@@ -679,9 +1067,72 @@ impl<const PROCESSES: usize, const THREADS: usize, const PERMITS: usize, const H
             ProcessSlot::Prepared { .. } | ProcessSlot::Draft { .. } => {
                 Err(KernelStatus::StalePermit)
             }
+            ProcessSlot::ExitPending { .. } | ProcessSlot::Reclaiming { .. } => {
+                Err(KernelStatus::ProcessExiting)
+            }
             ProcessSlot::StartFailed { .. } => Err(KernelStatus::StalePermit),
             ProcessSlot::Vacant { .. } | ProcessSlot::Retired => unreachable!(),
         }
+    }
+
+    fn completion_of(&self, process: ObjectRef) -> Option<CompletionRecord> {
+        if process.kind != HandleType::Process {
+            return None;
+        }
+        let slot = process.slot as usize;
+        if slot >= PROCESSES {
+            return None;
+        }
+        let tomb = self.tombstones[slot];
+        if tomb.generation == process.generation {
+            tomb.completion
+        } else {
+            None
+        }
+    }
+
+    fn freeze_threads(&mut self, process: ObjectRef) {
+        for slot in &mut self.threads {
+            match *slot {
+                ThreadSlot::Created {
+                    generation,
+                    process: owner,
+                }
+                | ThreadSlot::Ready {
+                    generation,
+                    process: owner,
+                } if owner == process => {
+                    *slot = ThreadSlot::Frozen {
+                        generation,
+                        process,
+                    };
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn release_threads(&mut self, process: ObjectRef) -> u8 {
+        let mut released = 0u8;
+        for slot in &mut self.threads {
+            match *slot {
+                ThreadSlot::Frozen {
+                    generation,
+                    process: owner,
+                } if owner == process => {
+                    *slot = if generation == u32::MAX {
+                        ThreadSlot::Retired
+                    } else {
+                        ThreadSlot::Vacant {
+                            next_generation: generation + 1,
+                        }
+                    };
+                    released += 1;
+                }
+                _ => {}
+            }
+        }
+        released
     }
 
     fn launch_of(&self, permit: ObjectRef) -> Option<LaunchOperationId> {
@@ -705,6 +1156,8 @@ impl<const PROCESSES: usize, const THREADS: usize, const PERMITS: usize, const H
             | ProcessSlot::Prepared { generation, .. }
             | ProcessSlot::Live { generation, .. }
             | ProcessSlot::StartFailed { generation, .. }
+            | ProcessSlot::ExitPending { generation, .. }
+            | ProcessSlot::Reclaiming { generation, .. }
                 if generation == process.generation =>
             {
                 Ok(slot)
@@ -719,7 +1172,9 @@ impl<const PROCESSES: usize, const THREADS: usize, const PERMITS: usize, const H
         match self.threads[slot] {
             ThreadSlot::Vacant { next_generation: 1 } => Err(KernelStatus::InvalidHandle),
             ThreadSlot::Vacant { .. } | ThreadSlot::Retired => Err(KernelStatus::StaleHandle),
-            ThreadSlot::Created { generation, .. } | ThreadSlot::Ready { generation, .. }
+            ThreadSlot::Created { generation, .. }
+            | ThreadSlot::Ready { generation, .. }
+            | ThreadSlot::Frozen { generation, .. }
                 if generation == thread.generation =>
             {
                 Ok(slot)
@@ -1185,5 +1640,248 @@ mod tests {
         assert_eq!(AddressSpaceId::new(0, 0), None);
         assert_eq!(LaunchOperationId::new(0), None);
         assert_eq!(LifecycleEpoch::new(0), None);
+        assert_eq!(ExitOperationId::new(0), None);
+    }
+
+    fn exit_id() -> ExitOperationId {
+        ExitOperationId::new(80).unwrap()
+    }
+
+    fn live_process(auth: &mut Auth) -> (ObjectRef, ObjectRef, HandleTable<2>) {
+        let mut source: HandleTable<2> = HandleTable::new();
+        let (process, thread, permit) = prepared(auth);
+        auth.start_commit(
+            &mut source,
+            permit,
+            &FakeObjects::new(),
+            Deadline::new(50, 3),
+        )
+        .unwrap();
+        (process, thread, source)
+    }
+
+    fn finish_reclaim(auth: &mut Auth, process: ObjectRef, exit: ExitOperationId) {
+        auth.begin_reclaim(process, exit).unwrap();
+        auth.record_reclaim_receipt(process, exit, ReclaimDomain::HandleTable)
+            .unwrap();
+        auth.record_reclaim_receipt(process, exit, ReclaimDomain::AddressSpace)
+            .unwrap();
+    }
+
+    #[test]
+    fn freeze_stops_threads_and_publishes_termination_fact() {
+        let mut auth = Auth::new();
+        let mut source: HandleTable<2> = HandleTable::new();
+        let original = source
+            .issue(object(HandleType::File, 7, 1), grant(READ, 1))
+            .unwrap();
+        let (process, thread, permit) = prepared(&mut auth);
+        let mut objects = FakeObjects::new();
+        auth.prepare_handles(
+            &mut source,
+            process,
+            permit,
+            &[TransferRequest {
+                source: original,
+                mode: TransferMode::Move,
+                requested: bounds(READ, 1),
+            }],
+            &mut objects,
+        )
+        .unwrap();
+        auth.start_commit(&mut source, permit, &objects, Deadline::new(50, 3))
+            .unwrap();
+
+        let fact = auth
+            .declare_exit(
+                process,
+                exit_id(),
+                TerminationCause::ExitDeclared,
+                TerminationActor::ProcessSelf,
+                11,
+            )
+            .unwrap();
+        assert_eq!(fact.status, 11);
+        assert_eq!(fact.cause, TerminationCause::ExitDeclared);
+        assert_eq!(fact.attachment_count, 1);
+        assert_eq!(fact.attachments[0], Some(object(HandleType::File, 7, 1)));
+        assert_eq!(
+            auth.process_lifecycle(process),
+            Ok(ProcessLifecycle::ExitPending)
+        );
+        assert_eq!(auth.thread_lifecycle(thread), Ok(ThreadLifecycle::Frozen));
+        assert_eq!(
+            auth.live_handles(process).err(),
+            Some(KernelStatus::ProcessExiting)
+        );
+        assert_eq!(
+            auth.declare_exit(
+                process,
+                exit_id(),
+                TerminationCause::Killed,
+                TerminationActor::Kernel,
+                99,
+            ),
+            Ok(fact)
+        );
+        assert_eq!(
+            auth.declare_exit(
+                process,
+                ExitOperationId::new(81).unwrap(),
+                TerminationCause::Killed,
+                TerminationActor::Kernel,
+                99,
+            ),
+            Err(KernelStatus::AlreadyCompleted)
+        );
+    }
+
+    #[test]
+    fn unpublished_staging_blocks_freeze() {
+        let mut auth = Auth::new();
+        let mut source: HandleTable<2> = HandleTable::new();
+        let original = source
+            .issue(object(HandleType::File, 8, 1), grant(READ, 1))
+            .unwrap();
+        let (process, _, permit) = prepared(&mut auth);
+        let mut objects = FakeObjects::new();
+        auth.prepare_handles(
+            &mut source,
+            process,
+            permit,
+            &[TransferRequest {
+                source: original,
+                mode: TransferMode::Move,
+                requested: bounds(READ, 1),
+            }],
+            &mut objects,
+        )
+        .unwrap();
+        assert_eq!(
+            auth.declare_exit(
+                process,
+                exit_id(),
+                TerminationCause::StartFailed,
+                TerminationActor::Kernel,
+                0,
+            ),
+            Err(KernelStatus::StalePermit)
+        );
+        assert_eq!(
+            auth.process_lifecycle(process),
+            Ok(ProcessLifecycle::Prepared)
+        );
+    }
+
+    #[test]
+    fn finalize_requires_receipts_then_reuses_slot_with_new_generation() {
+        let mut auth = Auth::new();
+        let (process, thread, source) = live_process(&mut auth);
+        let mut objects = FakeObjects::new();
+        let termination = auth
+            .declare_exit(
+                process,
+                exit_id(),
+                TerminationCause::Fault,
+                TerminationActor::Kernel,
+                1,
+            )
+            .unwrap();
+        assert_eq!(
+            auth.finalize(process, exit_id(), &mut objects),
+            Err(KernelStatus::StalePermit)
+        );
+        auth.begin_reclaim(process, exit_id()).unwrap();
+        auth.record_reclaim_receipt(process, exit_id(), ReclaimDomain::HandleTable)
+            .unwrap();
+        assert_eq!(
+            auth.finalize(process, exit_id(), &mut objects),
+            Err(KernelStatus::StalePermit)
+        );
+        finish_reclaim(&mut auth, process, exit_id());
+        let finalized = auth.finalize(process, exit_id(), &mut objects).unwrap();
+        assert_eq!(finalized.threads_released, 1);
+        assert_eq!(
+            auth.process_lifecycle(process),
+            Ok(ProcessLifecycle::Completed)
+        );
+        assert_eq!(
+            auth.thread_lifecycle(thread),
+            Err(KernelStatus::StaleHandle)
+        );
+        let completion = auth.completion_record(process).unwrap();
+        assert_eq!(completion.termination, termination);
+        assert_eq!(completion.finalized, finalized);
+        assert_eq!(
+            auth.finalize(process, exit_id(), &mut objects),
+            Ok(finalized)
+        );
+
+        let again = auth.allocate_draft(epoch()).unwrap();
+        assert_eq!(again.slot, process.slot);
+        assert_ne!(again.generation, process.generation);
+        assert_eq!(
+            auth.process_lifecycle(process),
+            Ok(ProcessLifecycle::Completed)
+        );
+        assert_eq!(auth.process_lifecycle(again), Ok(ProcessLifecycle::Draft));
+        let _ = source;
+    }
+
+    #[test]
+    fn start_failed_uses_the_same_d90_path() {
+        let mut auth = Auth::new();
+        let mut source: HandleTable<1> = HandleTable::new();
+        let process = auth.allocate_draft(epoch()).unwrap();
+        auth.abort(&mut source, process, &mut FakeObjects::new())
+            .unwrap();
+        let fact = auth
+            .declare_exit(
+                process,
+                exit_id(),
+                TerminationCause::StartFailed,
+                TerminationActor::Kernel,
+                0,
+            )
+            .unwrap();
+        assert_eq!(fact.cause, TerminationCause::StartFailed);
+        assert_eq!(fact.address_space, None);
+        auth.begin_reclaim(process, exit_id()).unwrap();
+        auth.record_reclaim_receipt(process, exit_id(), ReclaimDomain::HandleTable)
+            .unwrap();
+        assert_eq!(
+            auth.record_reclaim_receipt(process, exit_id(), ReclaimDomain::AddressSpace),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        let finalized = auth
+            .finalize(process, exit_id(), &mut FakeObjects::new())
+            .unwrap();
+        assert_eq!(finalized.threads_released, 0);
+        assert_eq!(
+            auth.process_lifecycle(process),
+            Ok(ProcessLifecycle::Completed)
+        );
+    }
+
+    #[test]
+    fn freeze_closes_the_live_attachment_gate() {
+        let mut auth = Auth::new();
+        let (process, _, _source) = live_process(&mut auth);
+        auth.declare_exit(
+            process,
+            exit_id(),
+            TerminationCause::ExitDeclared,
+            TerminationActor::ProcessSelf,
+            0,
+        )
+        .unwrap();
+        assert_eq!(
+            auth.prepare(process, context(), snapshot(), space(), KERNEL_ABI_REVISION),
+            Err(KernelStatus::ProcessExiting)
+        );
+        assert_eq!(
+            auth.seal_permit(assembler(), launch(), process),
+            Err(KernelStatus::ProcessExiting)
+        );
     }
 }

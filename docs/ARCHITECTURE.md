@@ -1647,13 +1647,20 @@ New|Ready|Running|Blocked -> Frozen -> Terminated
 
 ##### LIFE-1 当前实现切片：五对象 StartCommit 机制
 
-`sos-kernel::lifecycle` 已把 `Draft -> Prepared -> Live` 收成同一个 host-testable
-authority gate。内核分配 Process 槽并绑定 ProcessId；Assembler 或 BootServiceSet
-才能密封内部 `KernelPermit`；提交点一次发布 GrantSnapshot、ExecutionContext、
-AddressSpace 令牌、首 Thread 和已经 staging 的 InitialHandleTable，并盖章
-`StartFact`。失败保持 Prepared 或进入 `StartFailed`，不把槽退回 Vacant，也不把
-Thread 标 Ready。这仍不是生产启动路径：`create_process` 继续在一个函数里装配
-POC 根/queue/初始 Thread，D90 与 StartPermit wire 也尚未实现。
+`sos-kernel::lifecycle` 已把 `Draft -> Prepared -> Live` 和 D90 的
+`Live|StartFailed -> ExitPending -> Reclaiming -> Completed` 收成同一个
+host-testable authority gate。内核分配 Process 槽并绑定 ProcessId；Assembler 或
+BootServiceSet 才能密封内部 `KernelPermit`；提交点一次发布 GrantSnapshot、
+ExecutionContext、AddressSpace 令牌、首 Thread 和已经 staging 的
+InitialHandleTable，并盖章 `StartFact`。失败保持 Prepared 或进入 `StartFailed`，
+不把槽退回 Vacant，也不把 Thread 标 Ready。freeze commit 固定不可变
+`TerminationFact` 和只读 attachment snapshot，关闭 live attachment 门，并把该
+Process 的全部 Thread 置 Frozen；未发布 Prepare 必须先 abort。PM 侧 reclaim 目前
+只记录内核机制域（HandleTable、AddressSpace）的幂等 receipt；receipt 齐全后
+finalize 才 `close_all`、释放 Thread 槽并以新 generation 复用 Process 槽，旧
+ProcessId 只命中 tombstone 上的 `CompletionRecord`。这仍不是生产路径：
+`create_process`/`exit_process` 继续在一个函数里装配或立即销毁 POC 根/queue/
+初始 Thread，StartPermit wire 和真实 MM/IPC reclaim 也尚未实现。
 
 入口由 manifest 显式声明行为，不靠包类别或文件名猜测：
 

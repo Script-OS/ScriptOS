@@ -186,6 +186,44 @@ impl<const N: usize> HandleTable<N> {
             .count()
     }
 
+    /// 尚未 commit/abort 的 Prepare。D90 freeze 必须先看到它并拒绝，
+    /// 不能在局部 close 后再报错。已 publish 的 reservation 可以随 finalize
+    /// `close_all` 释放。
+    pub fn has_unpublished_staging(&self) -> bool {
+        self.slots.iter().any(|slot| {
+            matches!(
+                slot,
+                Slot::Escrowed { .. }
+                    | Slot::Reserved {
+                        published: false,
+                        ..
+                    }
+            )
+        })
+    }
+
+    /// freeze commit 固定的只读 attachment 快照。只包含已安装 Occupied 和
+    /// 已 publish 的 reservation，不含 escrow/未发布 Prepare。
+    pub fn snapshot_attachments(&self, out: &mut [Option<ObjectRef>]) -> usize {
+        let mut count = 0;
+        for slot in &self.slots {
+            let object = match slot {
+                Slot::Occupied { capability, .. } => capability.object,
+                Slot::Reserved {
+                    capability,
+                    published: true,
+                    ..
+                } => capability.object,
+                _ => continue,
+            };
+            if count < out.len() {
+                out[count] = Some(object);
+            }
+            count += 1;
+        }
+        count
+    }
+
     pub fn is_quiescent(&self) -> bool {
         self.slots
             .iter()
@@ -330,16 +368,7 @@ impl<const N: usize> HandleTable<N> {
     pub fn close_all<O: ObjectAccess>(&mut self, objects: &mut O) -> Result<usize, KernelStatus> {
         // D90 必须先中止未发布 Prepare；已发布但尚未领取的
         // request/result reservation 已不可回滚，可以在本地无条件释放。
-        if self.slots.iter().any(|slot| {
-            matches!(
-                slot,
-                Slot::Escrowed { .. }
-                    | Slot::Reserved {
-                        published: false,
-                        ..
-                    }
-            )
-        }) {
+        if self.has_unpublished_staging() {
             return Err(KernelStatus::StalePermit);
         }
         let mut closed = 0;
