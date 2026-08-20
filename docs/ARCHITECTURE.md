@@ -888,7 +888,10 @@ fail-fast，防止后续开发者把没有 object gate 的旧 finalization 当�
 `sos-kernel::objects::ObjectAuthority` 已作为 IPC 外部的 Buffer 半区
 composite：mint 控制 Buffer、Live `install_live` 转移进 HandleTable、D90
 `close_all` 经同一 `ObjectAccess` 释放引用。Endpoint/Invocation/Reply 仍由
-`IpcObjectRouter` 路由，File/device 在本层 `WrongHandleType`。生产
+`IpcObjectRouter`/`IpcAuthority` 路由，File/device 在本层 `WrongHandleType`。
+provider 进程的 Endpoint 析构 receipt 是 D90 `ReclaimDomain::Ipc`：由
+`provider_died` 关闭 owned endpoint、终结 in-flight invocation，再由 PM 记录；
+finalize 的 `close_all` 只释放仍在 table 中的 local handle 引用。生产
 `create_process` 仍不铸造这些 handle。
 `close_all` 先拒绝未收口 escrow，再以同一 handle/lifecycle gate 完成“摘
 local entry + release exact object reference”，最后才允许地址空间 finalization。
@@ -1672,8 +1675,10 @@ InitialHandleTable，并盖章 `StartFact`。失败保持 Prepared 或进入 `St
 `TerminationFact` 和只读 attachment snapshot，关闭 live attachment 门，并把该
 Process 的全部 Thread 置 Frozen；未发布 Prepare 必须先 abort。Live 之后的动态
 handle 经同一 gate 安装：install 先提交则进入 freeze snapshot，freeze 先提交则
-返回 `ProcessExiting`。PM 侧 reclaim 目前只记录内核机制域（HandleTable、
-AddressSpace）的幂等 receipt；receipt 齐全后 finalize 才 `close_all`、释放
+返回 `ProcessExiting`。PM 侧 reclaim 目前记录内核机制域（HandleTable、AddressSpace）以及按需的 IPC
+域幂等 receipt：Live provider 在第一次 Endpoint 发布后调用
+`require_ipc_reclaim`，freeze 固定该需求；`IpcAuthority::provider_died` 成功后
+才允许记录 `ReclaimDomain::Ipc`。receipt 齐全后 finalize 才 `close_all`、释放
 Thread 槽、回收 StartPermit 槽，并以新 generation 复用 Process 槽，旧 ProcessId
 只命中 tombstone 上的 `CompletionRecord`。这仍不是生产路径：POC
 `create_process`/`exit_process` 继续立即装配或销毁根/queue/初始 Thread。内核

@@ -1368,6 +1368,7 @@ fn map_grant_use_error(error: GrantUseError) -> KernelStatus {
 mod tests {
     use super::*;
     use crate::endpoint::{EndpointAuthority, ENDPOINT_WAIT_RECEIVE};
+    use crate::lifecycle::{ExitOperationId, ReclaimDomain, TerminationActor, TerminationCause};
     use core::cell::Cell;
     use shared::kernel_abi::{
         HandleAttachment, InvocationDescriptorHeader, OperationId, TransferMode,
@@ -1400,6 +1401,21 @@ mod tests {
                 Ok(())
             } else {
                 Err(KernelStatus::UnsupportedOperation)
+            }
+        }
+    }
+
+    struct SnapshotIdentity(crate::lifecycle::SealedCaller);
+
+    impl CallerIdentityAccess for SnapshotIdentity {
+        fn sealed_caller(
+            &self,
+            process: ObjectRef,
+        ) -> Result<crate::lifecycle::SealedCaller, KernelStatus> {
+            if process == self.0.process {
+                Ok(self.0)
+            } else {
+                Err(KernelStatus::InvalidHandle)
             }
         }
     }
@@ -3532,6 +3548,113 @@ mod tests {
         assert_eq!(
             EndpointAuthority::new(&mut endpoints, &mut waits).queue_len(endpoint),
             Ok(0)
+        );
+    }
+
+    #[test]
+    fn d90_finalize_requires_provider_died_ipc_receipt_and_releases_endpoints() {
+        let mut endpoints = Endpoints::new();
+        let mut invocations = Invocations::new();
+        let mut replies = Replies::new();
+        let mut waits = Core::new();
+        let mut objects = NoExternalObjects;
+        let mut life = Life::new();
+        let caller = start_live(&mut life, 30);
+        let provider = start_live(&mut life, 31);
+        let endpoint_revocation = RevocationStamp::new(20, 1);
+        let endpoint = {
+            let mut authority = EndpointAuthority::new(&mut endpoints, &mut waits);
+            authority
+                .create_unpublished(provider, endpoint_revocation)
+                .unwrap()
+        };
+        let identity = life.sealed_caller(provider).unwrap();
+        let mut permits = crate::endpoint::PublicationPermitArena::<2>::new();
+        let permit = permits
+            .seal(
+                &life,
+                identity.issuer,
+                provider,
+                endpoint,
+                publication_for(identity.package_instance.raw()),
+                crate::endpoint::TrampolineId::new(1).unwrap(),
+            )
+            .unwrap();
+        EndpointAuthority::new(&mut endpoints, &mut waits)
+            .publish_with_permit(&mut permits, &life, permit, endpoint, provider)
+            .unwrap();
+        life.require_ipc_reclaim(provider).unwrap();
+        life.install_live(
+            provider,
+            endpoint,
+            grant(
+                Rights::from_bits(ENDPOINT_RECEIVE.bits() | ENDPOINT_WAIT_RECEIVE.bits()),
+                Deadline::new(200, 1),
+                endpoint_revocation,
+            ),
+        )
+        .unwrap();
+        EndpointAuthority::new(&mut endpoints, &mut waits)
+            .retain(endpoint)
+            .unwrap();
+        let caller_endpoint = life
+            .install_live(
+                caller,
+                endpoint,
+                grant(ENDPOINT_INVOKE, Deadline::new(200, 1), endpoint_revocation),
+            )
+            .unwrap();
+
+        let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+        let caller_identity = SnapshotIdentity(life.sealed_caller(caller).unwrap());
+        let started = {
+            let (caller_table, provider_table) = life.live_tables_mut(caller, provider).unwrap();
+            ipc.invoke_start(
+                caller_table,
+                provider_table,
+                &mut objects,
+                &Policy,
+                &caller_identity,
+                invoke_request(caller, caller_endpoint, 1),
+                Deadline::new(1, 1),
+            )
+            .unwrap()
+        };
+        let exit = ExitOperationId::new(90).unwrap();
+        life.declare_exit(
+            provider,
+            exit,
+            TerminationCause::Fault,
+            TerminationActor::Kernel,
+            1,
+        )
+        .unwrap();
+        life.begin_reclaim(provider, exit).unwrap();
+        life.record_reclaim_receipt(provider, exit, ReclaimDomain::HandleTable)
+            .unwrap();
+        life.record_reclaim_receipt(provider, exit, ReclaimDomain::AddressSpace)
+            .unwrap();
+        assert_eq!(
+            life.finalize(provider, exit, &mut ipc),
+            Err(KernelStatus::StalePermit)
+        );
+        let death = {
+            let provider_table = life.reclaim_table(provider).unwrap();
+            ipc.provider_died(provider, provider_table, &mut objects)
+                .unwrap()
+        };
+        assert_eq!(death.invalidated_endpoints, 1);
+        assert_eq!(death.drained_invocations, 1);
+        life.record_reclaim_receipt(provider, exit, ReclaimDomain::Ipc)
+            .unwrap();
+        let finalized = life.finalize(provider, exit, &mut ipc).unwrap();
+        assert_eq!(finalized.handles_closed, 1);
+        assert!(life.completion_record(provider).unwrap().ipc_reclaimed);
+        assert_eq!(
+            ipc.invocation_result(life.handles(caller).unwrap(), started.invocation)
+                .unwrap()
+                .transport,
+            KernelStatus::ProviderDead
         );
     }
 }

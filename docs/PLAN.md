@@ -318,8 +318,12 @@
   - `objects::ObjectAuthority` 已作为 IPC 外的 Buffer composite：mint 后经
     `install_live` 进入 StartCommit 进程表，D90 finalize `close_all` 释放 arena
     引用。File/device 仍非本层对象。
+  - Endpoint 析构 receipt 已落到 D90 `ReclaimDomain::Ipc`：Live provider 标记
+    后 freeze 固定需求，`provider_died` 成功才能记录 receipt，finalize 的
+    `close_all` 经 `IpcAuthority` 释放 remaining Endpoint 引用。内核仍不在
+    freeze/`exit_process` 内自行签发该 receipt。
   - 尚未完成：把 `StartCommitAuthority` 接到 production Process 表；production trap
-    对 0/1/2 的一次性切换；MM-backed Buffer 数据面、Endpoint 析构 receipt；首个
+    对 0/1/2 的一次性切换；MM-backed Buffer 数据面；首个
     typed provider operation；reply table full、D90 freeze 竞争及 T4/T5 并发故障
     测试。
     五对象 StartCommit 状态机本身已由 LIFE-1 的 host 机制切片落地。
@@ -493,7 +497,7 @@
     Close 不 Cancel、reply/cancel/deadline/provider-death 竞争、伪造 provider/epoch、
     缺失 Wait right/非法 interest、创建过期/跨 epoch 无副作用，以及 Send 的
     continuation-only 引用与禁止 Reply；连同 AUTH/WAIT、
-    6 个 Endpoint lifecycle/queue test 和 20 个 composite IPC test，当前 kernel
+    6 个 Endpoint lifecycle/queue test 和 21 个 composite IPC test，当前 kernel
     library 为 IPC/AUTH/WAIT 测试；LIFE-1 另有 StartCommit/D90 与 SealedCaller 测试。
     shared library 为 14 tests，并通过 library `-D warnings`
     Clippy。
@@ -535,15 +539,18 @@
   BootServiceSet 密封内部 KernelPermit，内核绑定 ProcessId，exact ABI revision
   在提交点核对；freeze 固定 TerminationFact、attachment snapshot 并把全部
   Thread 置 Frozen，未发布 staging 会拒绝 freeze；reclaim 按 ExitOperationId
-  收集 HandleTable/AddressSpace receipt，不全不得 finalize；finalize 后槽以新
+  收集 HandleTable/AddressSpace 以及按需的 IPC receipt，不全不得 finalize；
+  IPC receipt 只在 `require_ipc_reclaim` 之后成为必要项，并且必须先完成
+  `provider_died`，freeze/`exit_process` 不得代写。finalize 后槽以新
   generation 复用，旧 ProcessId 只命中 tombstone/CompletionRecord。Live 之后的
   动态 handle 必须经 lifecycle gate 安装，freeze 先提交则 `ProcessExiting`，
   安装先提交则进入 attachment snapshot；StartPermit 槽在 abort/finalize 后回收。
-  19 个 lifecycle 测试已进入 kernel library gate。
+  21 个 lifecycle 测试已进入 kernel library gate，并有 composite IPC+D90 证明
+  in-flight Invoke 在 provider death 后变为 ProviderDead。
   生产 `create_process`/`exit_process` 故意未切换：§2.15.1/§2.18.3 禁止内核
   从 PID、镜像路径或 well-known 角色补齐 ExecutionContext，也禁止内核在
   freeze 后代替 PM 宣告 reclaim 完成。StartPermit wire、BootServiceSet handoff、
-  PM 生命周期通路和真实 MM/IPC reclaim 仍未实现。
+  PM 生命周期通路和真实 MM reclaim 仍未实现。
 - **Depends on**：AUTH-1、WAIT-1、IPC-1。
 - **Architecture**：§2.17、§2.18.3–4、§2.21.2、§2.24.4–5 / D90/D92/D100/D110。
 - **Goal**：实现 Draft/Prepared/Live/ExitPending/Reclaiming/Finalizing/Completed；assembler/BootServiceSet sealed StartPermit、InitialHandleTable 的 Move/Delegate 原子 staging、五对象原子 StartCommit、lifecycle attachment gate、TerminationFact、reclaim receipt、FinalizePermit、CompletionRecord。

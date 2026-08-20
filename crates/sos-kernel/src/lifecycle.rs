@@ -220,6 +220,9 @@ pub enum TerminationActor {
 pub enum ReclaimDomain {
     HandleTable,
     AddressSpace,
+    /// provider Endpoint 的注销。只能由 IPC 机制 `provider_died` 成功后记录，
+    /// freeze/`exit_process` 不得自行签发。
+    Ipc,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -253,6 +256,7 @@ pub struct CompletionRecord {
     pub finalized: FinalizedFact,
     pub handle_reclaimed: bool,
     pub address_space_reclaimed: bool,
+    pub ipc_reclaimed: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -308,7 +312,9 @@ struct ExitRecord {
     termination: TerminationFact,
     handle_receipt: bool,
     address_space_receipt: bool,
+    ipc_receipt: bool,
     requires_address_space: bool,
+    requires_ipc: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -345,6 +351,7 @@ enum ProcessSlot {
     Live {
         generation: u32,
         fact: StartFact,
+        ipc_reclaim_required: bool,
     },
     StartFailed {
         generation: u32,
@@ -673,7 +680,11 @@ impl<const PROCESSES: usize, const THREADS: usize, const PERMITS: usize, const H
             generation: image.thread.generation,
             process,
         };
-        self.processes[process_slot] = ProcessSlot::Live { generation, fact };
+        self.processes[process_slot] = ProcessSlot::Live {
+            generation,
+            fact,
+            ipc_reclaim_required: false,
+        };
         self.permits[permit_slot] = PermitSlot::Consumed {
             generation: permit.generation,
             fact,
@@ -839,9 +850,14 @@ impl<const PROCESSES: usize, const THREADS: usize, const PERMITS: usize, const H
         &mut self,
         process: ObjectRef,
     ) -> Result<&mut HandleTable<HANDLES>, KernelStatus> {
+        let slot = self.live_table_slot(process)?;
+        Ok(&mut self.tables[slot])
+    }
+
+    fn live_table_slot(&self, process: ObjectRef) -> Result<usize, KernelStatus> {
         let slot = self.locate_process(process)?;
         match self.processes[slot] {
-            ProcessSlot::Live { .. } => Ok(&mut self.tables[slot]),
+            ProcessSlot::Live { .. } => Ok(slot),
             ProcessSlot::Draft { .. } | ProcessSlot::Prepared { .. } => {
                 Err(KernelStatus::OperationDenied)
             }
@@ -849,6 +865,68 @@ impl<const PROCESSES: usize, const THREADS: usize, const PERMITS: usize, const H
                 Err(KernelStatus::ProcessExiting)
             }
             ProcessSlot::StartFailed { .. } => Err(KernelStatus::StalePermit),
+            ProcessSlot::Vacant { .. } | ProcessSlot::Retired => unreachable!(),
+        }
+    }
+
+    /// 第一次作为 Endpoint provider 发布后调用。freeze 之后 PM 必须先完成
+    /// `IpcAuthority::provider_died` 再记录 `ReclaimDomain::Ipc`；本方法不产生
+    /// receipt，生产 `exit_process` 也不得代为记录。
+    pub fn require_ipc_reclaim(&mut self, process: ObjectRef) -> Result<(), KernelStatus> {
+        let slot = self.locate_process(process)?;
+        match &mut self.processes[slot] {
+            ProcessSlot::Live {
+                ipc_reclaim_required,
+                ..
+            } => {
+                *ipc_reclaim_required = true;
+                Ok(())
+            }
+            ProcessSlot::ExitPending { .. } | ProcessSlot::Reclaiming { .. } => {
+                Err(KernelStatus::ProcessExiting)
+            }
+            ProcessSlot::Draft { .. }
+            | ProcessSlot::Prepared { .. }
+            | ProcessSlot::StartFailed { .. } => Err(KernelStatus::StalePermit),
+            ProcessSlot::Vacant { .. } | ProcessSlot::Retired => unreachable!(),
+        }
+    }
+
+    /// 两个 Live Process 的 handle table。InvokeStart 需要 caller/provider 两张表，
+    /// 不能对同一 authority 连续 `live_handles`。
+    pub fn live_tables_mut(
+        &mut self,
+        first: ObjectRef,
+        second: ObjectRef,
+    ) -> Result<(&mut HandleTable<HANDLES>, &mut HandleTable<HANDLES>), KernelStatus> {
+        let first_slot = self.live_table_slot(first)?;
+        let second_slot = self.live_table_slot(second)?;
+        if first_slot == second_slot {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        if first_slot < second_slot {
+            let (left, right) = self.tables.split_at_mut(second_slot);
+            Ok((&mut left[first_slot], &mut right[0]))
+        } else {
+            let (left, right) = self.tables.split_at_mut(first_slot);
+            Ok((&mut right[0], &mut left[second_slot]))
+        }
+    }
+
+    /// freeze 之后、finalize 之前供 IPC reclaim 清理 request reservation。
+    pub fn reclaim_table(
+        &mut self,
+        process: ObjectRef,
+    ) -> Result<&mut HandleTable<HANDLES>, KernelStatus> {
+        let slot = self.locate_process(process)?;
+        match self.processes[slot] {
+            ProcessSlot::ExitPending { .. } | ProcessSlot::Reclaiming { .. } => {
+                Ok(&mut self.tables[slot])
+            }
+            ProcessSlot::Live { .. } => Err(KernelStatus::OperationDenied),
+            ProcessSlot::Draft { .. }
+            | ProcessSlot::Prepared { .. }
+            | ProcessSlot::StartFailed { .. } => Err(KernelStatus::StalePermit),
             ProcessSlot::Vacant { .. } | ProcessSlot::Retired => unreachable!(),
         }
     }
@@ -899,46 +977,52 @@ impl<const PROCESSES: usize, const THREADS: usize, const PERMITS: usize, const H
         if self.tables[slot].has_unpublished_staging() {
             return Err(KernelStatus::StalePermit);
         }
-        let (generation, epoch, grant_snapshot, address_space, context) = match self.processes[slot]
-        {
-            ProcessSlot::Live { generation, fact } => {
-                if cause == TerminationCause::StartFailed {
-                    return Err(KernelStatus::InvalidDescriptor);
-                }
-                (
+        let (generation, epoch, grant_snapshot, address_space, context, requires_ipc) =
+            match self.processes[slot] {
+                ProcessSlot::Live {
                     generation,
-                    fact.lifecycle_epoch,
-                    Some(fact.grant_snapshot),
-                    Some(fact.address_space),
-                    Some(fact.context),
-                )
-            }
-            ProcessSlot::StartFailed {
-                generation,
-                lifecycle_epoch,
-                grant_snapshot,
-                address_space,
-                context,
-                ..
-            } => {
-                if cause != TerminationCause::StartFailed {
-                    return Err(KernelStatus::InvalidDescriptor);
+                    fact,
+                    ipc_reclaim_required,
+                } => {
+                    if cause == TerminationCause::StartFailed {
+                        return Err(KernelStatus::InvalidDescriptor);
+                    }
+                    (
+                        generation,
+                        fact.lifecycle_epoch,
+                        Some(fact.grant_snapshot),
+                        Some(fact.address_space),
+                        Some(fact.context),
+                        ipc_reclaim_required,
+                    )
                 }
-                (
+                ProcessSlot::StartFailed {
                     generation,
                     lifecycle_epoch,
                     grant_snapshot,
                     address_space,
-                    context.map(|item| BoundExecutionContext {
-                        user: item.user,
-                        workspace: item.workspace,
-                        package_instance: item.package_instance,
-                        process,
-                    }),
-                )
-            }
-            _ => unreachable!("exit source still live or start-failed"),
-        };
+                    context,
+                    ..
+                } => {
+                    if cause != TerminationCause::StartFailed {
+                        return Err(KernelStatus::InvalidDescriptor);
+                    }
+                    (
+                        generation,
+                        lifecycle_epoch,
+                        grant_snapshot,
+                        address_space,
+                        context.map(|item| BoundExecutionContext {
+                            user: item.user,
+                            workspace: item.workspace,
+                            package_instance: item.package_instance,
+                            process,
+                        }),
+                        false,
+                    )
+                }
+                _ => unreachable!("exit source still live or start-failed"),
+            };
         let mut attachments = [None; MAX_HANDLES_PER_PROCESS];
         let attachment_count = self.tables[slot].snapshot_attachments(&mut attachments);
         self.freeze_threads(process);
@@ -962,7 +1046,9 @@ impl<const PROCESSES: usize, const THREADS: usize, const PERMITS: usize, const H
                 termination,
                 handle_receipt: false,
                 address_space_receipt: false,
+                ipc_receipt: false,
                 requires_address_space: address_space.is_some(),
+                requires_ipc,
             },
         };
         Ok(termination)
@@ -1023,6 +1109,12 @@ impl<const PROCESSES: usize, const THREADS: usize, const PERMITS: usize, const H
                         }
                         record.address_space_receipt = true;
                     }
+                    ReclaimDomain::Ipc => {
+                        if !record.requires_ipc {
+                            return Err(KernelStatus::InvalidDescriptor);
+                        }
+                        record.ipc_receipt = true;
+                    }
                 }
                 Ok(())
             }
@@ -1061,6 +1153,7 @@ impl<const PROCESSES: usize, const THREADS: usize, const PERMITS: usize, const H
         };
         if !record.handle_receipt
             || (record.requires_address_space && !record.address_space_receipt)
+            || (record.requires_ipc && !record.ipc_receipt)
         {
             return Err(KernelStatus::StalePermit);
         }
@@ -1079,6 +1172,7 @@ impl<const PROCESSES: usize, const THREADS: usize, const PERMITS: usize, const H
             finalized,
             handle_reclaimed: record.handle_receipt,
             address_space_reclaimed: record.address_space_receipt,
+            ipc_reclaimed: record.ipc_receipt,
         };
         self.tombstones[slot] = SlotTombstone {
             generation,
@@ -1932,6 +2026,71 @@ mod tests {
         );
         assert_eq!(auth.process_lifecycle(again), Ok(ProcessLifecycle::Draft));
         let _ = source;
+    }
+
+    #[test]
+    fn ipc_reclaim_receipt_is_required_only_after_provider_is_marked() {
+        let mut auth = Auth::new();
+        let (process, _, _) = live_process(&mut auth);
+        auth.require_ipc_reclaim(process).unwrap();
+        auth.require_ipc_reclaim(process).unwrap();
+        auth.declare_exit(
+            process,
+            exit_id(),
+            TerminationCause::ExitDeclared,
+            TerminationActor::ProcessSelf,
+            0,
+        )
+        .unwrap();
+        assert_eq!(
+            auth.require_ipc_reclaim(process),
+            Err(KernelStatus::ProcessExiting)
+        );
+        assert_eq!(auth.reclaim_table(process).unwrap().occupied(), 0);
+        auth.begin_reclaim(process, exit_id()).unwrap();
+        auth.record_reclaim_receipt(process, exit_id(), ReclaimDomain::HandleTable)
+            .unwrap();
+        auth.record_reclaim_receipt(process, exit_id(), ReclaimDomain::AddressSpace)
+            .unwrap();
+        assert_eq!(
+            auth.finalize(process, exit_id(), &mut FakeObjects::new()),
+            Err(KernelStatus::StalePermit)
+        );
+        auth.record_reclaim_receipt(process, exit_id(), ReclaimDomain::Ipc)
+            .unwrap();
+        let finalized = auth
+            .finalize(process, exit_id(), &mut FakeObjects::new())
+            .unwrap();
+        let completion = auth.completion_record(process).unwrap();
+        assert_eq!(completion.finalized, finalized);
+        assert!(completion.ipc_reclaimed);
+        assert!(completion.handle_reclaimed);
+        assert!(completion.address_space_reclaimed);
+    }
+
+    #[test]
+    fn unmarked_process_rejects_an_ipc_receipt() {
+        let mut auth = Auth::new();
+        let (process, _, _) = live_process(&mut auth);
+        auth.declare_exit(
+            process,
+            exit_id(),
+            TerminationCause::ExitDeclared,
+            TerminationActor::ProcessSelf,
+            0,
+        )
+        .unwrap();
+        auth.begin_reclaim(process, exit_id()).unwrap();
+        assert_eq!(
+            auth.record_reclaim_receipt(process, exit_id(), ReclaimDomain::Ipc),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        finish_reclaim(&mut auth, process, exit_id());
+        let completion = auth
+            .finalize(process, exit_id(), &mut FakeObjects::new())
+            .unwrap();
+        assert!(!auth.completion_record(process).unwrap().ipc_reclaimed);
+        let _ = completion;
     }
 
     #[test]
