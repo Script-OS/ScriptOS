@@ -247,6 +247,22 @@ pub struct BoundExecutionContext {
     pub process: ObjectRef,
 }
 
+/// 内核盖章的调用主体。只能从 Live StartCommit 观察，不能由 payload 自报。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SealedCaller {
+    pub process: ObjectRef,
+    pub user: UserId,
+    pub workspace: WorkspaceId,
+    pub package_instance: PackageInstanceId,
+    pub grant_snapshot: GrantSnapshotId,
+}
+
+/// IPC/dispatch 查询当前 Process 的可信身份。实现必须拒绝非 Live 和伪造 Process
+/// ObjectRef；不得从 handle payload 或 well-known 槽位补填字段。
+pub trait CallerIdentityAccess {
+    fn sealed_caller(&self, process: ObjectRef) -> Result<SealedCaller, KernelStatus>;
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StartFact {
     pub process: ObjectRef,
@@ -419,6 +435,14 @@ impl<const PROCESSES: usize, const THREADS: usize, const PERMITS: usize, const H
 {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+impl<const PROCESSES: usize, const THREADS: usize, const PERMITS: usize, const HANDLES: usize>
+    CallerIdentityAccess for StartCommitAuthority<PROCESSES, THREADS, PERMITS, HANDLES>
+{
+    fn sealed_caller(&self, process: ObjectRef) -> Result<SealedCaller, KernelStatus> {
+        StartCommitAuthority::sealed_caller(self, process)
     }
 }
 
@@ -753,6 +777,28 @@ impl<const PROCESSES: usize, const THREADS: usize, const PERMITS: usize, const H
         match self.processes[self.locate_process(process)?] {
             ProcessSlot::Live { fact, .. } => Ok(fact),
             _ => Err(KernelStatus::InvalidHandle),
+        }
+    }
+
+    pub fn sealed_caller(&self, process: ObjectRef) -> Result<SealedCaller, KernelStatus> {
+        match self.process_lifecycle(process)? {
+            ProcessLifecycle::Live => {
+                let fact = self.start_fact(process)?;
+                Ok(SealedCaller {
+                    process,
+                    user: fact.context.user,
+                    workspace: fact.context.workspace,
+                    package_instance: fact.context.package_instance,
+                    grant_snapshot: fact.grant_snapshot,
+                })
+            }
+            ProcessLifecycle::ExitPending | ProcessLifecycle::Reclaiming => {
+                Err(KernelStatus::ProcessExiting)
+            }
+            ProcessLifecycle::Completed => Err(KernelStatus::StaleHandle),
+            ProcessLifecycle::Draft
+            | ProcessLifecycle::Prepared
+            | ProcessLifecycle::StartFailed => Err(KernelStatus::OperationDenied),
         }
     }
 
@@ -1990,5 +2036,48 @@ mod tests {
             auth.finalize(process, exit, &mut FakeObjects::new())
                 .unwrap();
         }
+    }
+
+    #[test]
+    fn sealed_caller_comes_from_startcommit_and_rejects_payload_guesses() {
+        let mut auth = Auth::new();
+        let (process, _, _) = live_process(&mut auth);
+        let sealed = auth.sealed_caller(process).unwrap();
+        assert_eq!(sealed.process, process);
+        assert_eq!(sealed.user, context().user);
+        assert_eq!(sealed.workspace, context().workspace);
+        assert_eq!(sealed.package_instance, context().package_instance);
+        assert_eq!(sealed.grant_snapshot, snapshot());
+        assert_eq!(
+            auth.sealed_caller(object(HandleType::Process, 9, 1)),
+            Err(KernelStatus::InvalidHandle)
+        );
+
+        let prepared_only = auth.allocate_draft(epoch()).unwrap();
+        auth.prepare(
+            prepared_only,
+            context(),
+            snapshot(),
+            space(),
+            KERNEL_ABI_REVISION,
+        )
+        .unwrap();
+        assert_eq!(
+            auth.sealed_caller(prepared_only),
+            Err(KernelStatus::OperationDenied)
+        );
+
+        auth.declare_exit(
+            process,
+            exit_id(),
+            TerminationCause::ExitDeclared,
+            TerminationActor::ProcessSelf,
+            0,
+        )
+        .unwrap();
+        assert_eq!(
+            auth.sealed_caller(process),
+            Err(KernelStatus::ProcessExiting)
+        );
     }
 }
