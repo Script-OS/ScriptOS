@@ -324,9 +324,11 @@
     freeze/`exit_process` 内自行签发该 receipt。
   - 首个 typed provider operation 已由 IPC-1 的 Endpoint `cap_invoke`
     Start/Send/Receive 机制分发证明；仍未接入 production 0/1/2 trap。
+  - reply 返回 handle 时 caller table 满会在 terminal 前提交 `HandleTableFull`，
+    provider Move source 与 ReplyHandle 保持原样，腾出 slot 后同一 Reply 仍可完成。
   - 尚未完成：把 `StartCommitAuthority` 接到 production Process 表；production trap
-    对 0/1/2 的一次性切换；MM-backed Buffer 数据面；reply table full、D90 freeze
-    竞争及 T4/T5 并发故障测试。
+    对 0/1/2 的一次性切换；MM-backed Buffer 数据面；D90 freeze 竞争及 T4/T5
+    并发故障测试。
     五对象 StartCommit 状态机本身已由 LIFE-1 的 host 机制切片落地。
     因此本任务仍是 `ACTIVE`，不能把 mechanism dispatcher 或 wire schema 误写成
     Native ABI runtime 已切换。
@@ -498,7 +500,7 @@
     Close 不 Cancel、reply/cancel/deadline/provider-death 竞争、伪造 provider/epoch、
     缺失 Wait right/非法 interest、创建过期/跨 epoch 无副作用，以及 Send 的
     continuation-only 引用与禁止 Reply；连同 AUTH/WAIT、
-    6 个 Endpoint lifecycle/queue test 和 23 个 composite IPC test，当前 kernel
+    6 个 Endpoint lifecycle/queue test 和 24 个 composite IPC test，当前 kernel
     library 为 IPC/AUTH/WAIT 测试；LIFE-1 另有 StartCommit/D90 与 SealedCaller 测试。
     shared library 为 14 tests，并通过 library `-D warnings`
     Clippy。

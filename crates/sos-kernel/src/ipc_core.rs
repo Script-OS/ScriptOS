@@ -4095,4 +4095,141 @@ mod tests {
         );
         let _ = caller;
     }
+
+    #[test]
+    fn reply_result_attachments_fail_before_terminal_when_caller_table_is_full() {
+        let mut endpoints = Endpoints::new();
+        let mut invocations = Invocations::new();
+        let mut replies = Replies::new();
+        let mut waits = Core::new();
+        let mut caller_table = Table::new();
+        let mut provider_table = Table::new();
+        let mut life = Life::new();
+        let caller = start_live(&mut life, 30);
+        let provider = start_live(&mut life, 31);
+        let (_, caller_endpoint, provider_endpoint) = setup_endpoint(
+            &mut endpoints,
+            &mut waits,
+            &mut caller_table,
+            &mut provider_table,
+            provider,
+            &life,
+        );
+        let revocation = RevocationStamp::new(50, 1);
+        let buffer_object = object(HandleType::Buffer, 80);
+        let descriptor = provider_table
+            .issue(
+                buffer_object,
+                grant(
+                    crate::capability::BUFFER_READ,
+                    Deadline::new(200, 1),
+                    revocation,
+                ),
+            )
+            .unwrap();
+        let moved = provider_table
+            .issue(
+                object(HandleType::File, 81),
+                grant(Rights::from_bits(1), Deadline::new(200, 1), revocation),
+            )
+            .unwrap();
+        let records = [attachment(moved, TransferMode::Move)];
+        let mut objects = AttachmentObjects::new(buffer_object, &[], &records);
+        let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+        let started = ipc
+            .invoke_start(
+                &mut caller_table,
+                &mut provider_table,
+                &mut objects,
+                &Policy,
+                &life,
+                invoke_request(caller, caller_endpoint, 51),
+                Deadline::new(1, 1),
+            )
+            .unwrap();
+        let ReceiveResult::Delivered { reply, .. } = ipc
+            .receive(
+                &mut provider_table,
+                &mut objects,
+                provider_endpoint,
+                provider,
+                Deadline::new(2, 1),
+                RevocationStamp::new(40, 51),
+            )
+            .unwrap()
+        else {
+            panic!("queued invocation must be delivered")
+        };
+        let mut spare = RawHandle::INVALID;
+        while caller_table.available() != 0 {
+            spare = caller_table
+                .duplicate(
+                    started.invocation,
+                    GrantBounds::new(INVOCATION_TAKE_RESULT, Deadline::new(100, 1), 3, 0),
+                    &mut ipc,
+                )
+                .unwrap();
+        }
+        assert_eq!(
+            ipc.reply(
+                &mut provider_table,
+                &mut caller_table,
+                &mut objects,
+                reply,
+                ReplyRequest {
+                    provider,
+                    now: Deadline::new(3, 1),
+                    provider_status: 9,
+                    inline: [10, 11],
+                    descriptor,
+                    attachment_count: 1,
+                },
+            ),
+            Err(KernelStatus::HandleTableFull)
+        );
+        assert!(provider_table
+            .resolve(moved, HandleType::File, Rights::from_bits(1))
+            .is_ok());
+        assert!(provider_table
+            .resolve(reply, HandleType::Reply, REPLY_USE)
+            .is_ok());
+        assert_eq!(
+            ipc.invocation_result(&caller_table, started.invocation),
+            Err(KernelStatus::WouldBlock)
+        );
+        caller_table.close(spare, &mut ipc).unwrap();
+        let committed = ipc
+            .reply(
+                &mut provider_table,
+                &mut caller_table,
+                &mut objects,
+                reply,
+                ReplyRequest {
+                    provider,
+                    now: Deadline::new(4, 1),
+                    provider_status: 9,
+                    inline: [10, 11],
+                    descriptor,
+                    attachment_count: 1,
+                },
+            )
+            .unwrap();
+        assert_eq!(committed.invocation_status, KernelStatus::Success);
+        assert_eq!(
+            provider_table.resolve(moved, HandleType::File, Rights::from_bits(1)),
+            Err(KernelStatus::StaleHandle)
+        );
+        let taken = ipc
+            .take_result(
+                &mut caller_table,
+                &mut objects,
+                started.invocation,
+                Deadline::new(5, 1),
+            )
+            .unwrap();
+        assert_eq!(taken.delivery_status, KernelStatus::Success);
+        assert_eq!(taken.attachment_count, 1);
+        ipc.close_invocation_handle(&mut caller_table, &mut objects, started.invocation)
+            .unwrap();
+    }
 }
