@@ -30,6 +30,10 @@ impl UserId {
             Some(Self(raw))
         }
     }
+
+    pub const fn raw(self) -> u64 {
+        self.0
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,6 +46,10 @@ impl WorkspaceId {
         } else {
             Some(Self(raw))
         }
+    }
+
+    pub const fn raw(self) -> u64 {
+        self.0
     }
 }
 
@@ -56,6 +64,10 @@ impl PackageInstanceId {
             Some(Self(raw))
         }
     }
+
+    pub const fn raw(self) -> u64 {
+        self.0
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,6 +80,10 @@ impl AssemblyRevision {
         } else {
             Some(Self(raw))
         }
+    }
+
+    pub const fn raw(self) -> u64 {
+        self.0
     }
 }
 
@@ -255,6 +271,7 @@ pub struct SealedCaller {
     pub workspace: WorkspaceId,
     pub package_instance: PackageInstanceId,
     pub grant_snapshot: GrantSnapshotId,
+    pub issuer: PermitIssuer,
 }
 
 /// IPC/dispatch 查询当前 Process 的可信身份。实现必须拒绝非 Live 和伪造 Process
@@ -790,6 +807,7 @@ impl<const PROCESSES: usize, const THREADS: usize, const PERMITS: usize, const H
                     workspace: fact.context.workspace,
                     package_instance: fact.context.package_instance,
                     grant_snapshot: fact.grant_snapshot,
+                    issuer: fact.issuer,
                 })
             }
             ProcessLifecycle::ExitPending | ProcessLifecycle::Reclaiming => {
@@ -2048,6 +2066,7 @@ mod tests {
         assert_eq!(sealed.workspace, context().workspace);
         assert_eq!(sealed.package_instance, context().package_instance);
         assert_eq!(sealed.grant_snapshot, snapshot());
+        assert_eq!(sealed.issuer, assembler());
         assert_eq!(
             auth.sealed_caller(object(HandleType::Process, 9, 1)),
             Err(KernelStatus::InvalidHandle)

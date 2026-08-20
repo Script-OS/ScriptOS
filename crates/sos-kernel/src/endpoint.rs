@@ -1,11 +1,12 @@
 //! EndpointHandle 的 unpublished/published/epoch 与 bounded receive queue 机制。
 //!
 //! Endpoint 队列只保存 exact generational Invocation ObjectRef，不保存 payload 自报
-//! sender/PID。当前模块固定对象与 wait 生命周期；AssemblyRevision sealed publication
-//! permit、operation schema dispatch、CallContext、ReplyHandle 和 attachment transaction
-//! 由后续 IPC 组合层接入，不能把 [`EndpointPublication`] 当成用户可铸造凭证。
+//! sender/PID。组合层 publish 必须消费 assembler/BootServiceSet 密封的
+//! [`PublicationPermit`]；[`EndpointAuthority::publish`] 只是 permit 通过后的
+//! 机械提交，不是用户可调用的凭证。
 
 use crate::capability::{ObjectAccess, ObjectRef};
+use crate::lifecycle::{CallerIdentityAccess, PermitIssuer, SealedCaller};
 use crate::wait::{WaitCore, WaitObjectAccess, WaitSourceId, WakeBatch};
 use security::{RevocationStamp, Rights};
 use shared::kernel_abi::{HandleType, KernelStatus};
@@ -41,6 +42,182 @@ impl EndpointPublication {
             && self.interface_revision != 0
             && self.operation_set_id != 0
             && self.invocation_policy_id != 0
+    }
+
+    fn matches_caller(self, caller: SealedCaller) -> bool {
+        wide_id_matches(self.workspace_id, caller.workspace.raw())
+            && wide_id_matches(self.package_instance_id, caller.package_instance.raw())
+    }
+}
+
+fn wide_id_matches(wide: [u64; 2], id: u64) -> bool {
+    wide[0] == id && wide[1] == 0
+}
+
+/// 发布入口 trampoline 的不透明事实编号。零值拒绝；不是用户 VA。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TrampolineId(u64);
+
+impl TrampolineId {
+    pub const fn new(raw: u64) -> Option<Self> {
+        if raw == 0 {
+            None
+        } else {
+            Some(Self(raw))
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+#[allow(dead_code)]
+enum PublicationPermitSlot {
+    Vacant {
+        next_generation: u32,
+    },
+    Prepared {
+        generation: u32,
+        issuer: PermitIssuer,
+        provider: ObjectRef,
+        endpoint: ObjectRef,
+        publication: EndpointPublication,
+        #[allow(dead_code)]
+        trampoline: TrampolineId,
+    },
+    Consumed {
+        generation: u32,
+        endpoint_epoch: u64,
+    },
+    Retired,
+}
+
+impl PublicationPermitSlot {
+    const fn fresh() -> Self {
+        Self::Vacant { next_generation: 1 }
+    }
+}
+
+/// 一次性 endpoint publication permit。issuer 只能是 Assembler 或 BootServiceSet。
+pub struct PublicationPermitArena<const N: usize> {
+    slots: [PublicationPermitSlot; N],
+}
+
+impl<const N: usize> PublicationPermitArena<N> {
+    pub const fn new() -> Self {
+        Self {
+            slots: [PublicationPermitSlot::fresh(); N],
+        }
+    }
+
+    pub fn seal<I: CallerIdentityAccess>(
+        &mut self,
+        identities: &I,
+        issuer: PermitIssuer,
+        provider: ObjectRef,
+        endpoint: ObjectRef,
+        publication: EndpointPublication,
+        trampoline: TrampolineId,
+    ) -> Result<ObjectRef, KernelStatus> {
+        if !publication.is_well_formed() {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        if endpoint.kind != HandleType::Endpoint {
+            return Err(KernelStatus::WrongHandleType);
+        }
+        let caller = identities.sealed_caller(provider)?;
+        if caller.process != provider || !publication.matches_caller(caller) {
+            return Err(KernelStatus::OperationDenied);
+        }
+        if caller.issuer != issuer {
+            return Err(KernelStatus::StalePermit);
+        }
+        let slot = self
+            .slots
+            .iter()
+            .position(|item| matches!(item, PublicationPermitSlot::Vacant { .. }))
+            .ok_or(KernelStatus::ResourceExhausted)?;
+        let generation = match self.slots[slot] {
+            PublicationPermitSlot::Vacant { next_generation } => next_generation,
+            _ => unreachable!("selected publication permit slot must be vacant"),
+        };
+        self.slots[slot] = PublicationPermitSlot::Prepared {
+            generation,
+            issuer,
+            provider,
+            endpoint,
+            publication,
+            trampoline,
+        };
+        ObjectRef::new(HandleType::KernelPermit, slot as u32, generation)
+            .ok_or(KernelStatus::ResourceExhausted)
+    }
+
+    fn prepared(
+        &self,
+        permit: ObjectRef,
+        endpoint: ObjectRef,
+        provider: ObjectRef,
+    ) -> Result<(EndpointPublication, PermitIssuer, u32), KernelStatus> {
+        if permit.kind != HandleType::KernelPermit {
+            return Err(KernelStatus::WrongHandleType);
+        }
+        let slot = permit.slot as usize;
+        if slot >= N {
+            return Err(KernelStatus::InvalidHandle);
+        }
+        match self.slots[slot] {
+            PublicationPermitSlot::Vacant { next_generation: 1 } => {
+                Err(KernelStatus::InvalidHandle)
+            }
+            PublicationPermitSlot::Vacant { .. } | PublicationPermitSlot::Retired => {
+                Err(KernelStatus::StaleHandle)
+            }
+            PublicationPermitSlot::Consumed {
+                generation,
+                endpoint_epoch,
+            } if generation == permit.generation => {
+                let _ = endpoint_epoch;
+                Err(KernelStatus::AlreadyCompleted)
+            }
+            PublicationPermitSlot::Prepared {
+                generation,
+                issuer,
+                provider: sealed_provider,
+                endpoint: sealed_endpoint,
+                publication,
+                ..
+            } if generation == permit.generation => {
+                if sealed_provider != provider || sealed_endpoint != endpoint {
+                    Err(KernelStatus::StalePermit)
+                } else {
+                    Ok((publication, issuer, generation))
+                }
+            }
+            _ => Err(KernelStatus::StaleHandle),
+        }
+    }
+
+    fn consumed_epoch(&self, permit: ObjectRef) -> Result<u64, KernelStatus> {
+        let slot = permit.slot as usize;
+        match self.slots.get(slot) {
+            Some(PublicationPermitSlot::Consumed {
+                generation,
+                endpoint_epoch,
+            }) if *generation == permit.generation => Ok(*endpoint_epoch),
+            _ => Err(KernelStatus::StaleHandle),
+        }
+    }
+
+    fn mark_consumed(&mut self, permit: ObjectRef, generation: u32, endpoint_epoch: u64) {
+        self.slots[permit.slot as usize] = PublicationPermitSlot::Consumed {
+            generation,
+            endpoint_epoch,
+        };
+    }
+}
+
+impl<const N: usize> Default for PublicationPermitArena<N> {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -217,8 +394,8 @@ impl<
             .ok_or(KernelStatus::ResourceExhausted)
     }
 
-    /// 只能由已经验证 sealed AssemblyRevision 的可信控制路径调用。publish 增加的
-    /// internal reference 使 provider 关闭 root handle 不会隐式撤销公开 endpoint。
+    /// 机械提交。组合层必须先消费 [`PublicationPermitArena::seal`] 的 permit，
+    /// 再调用 [`Self::publish_with_permit`]；生产 trap 不得直接走本方法。
     pub fn publish(
         &mut self,
         endpoint: ObjectRef,
@@ -243,6 +420,28 @@ impl<
         published.state = EndpointState::Published(publication);
         self.arena.slots[endpoint.slot as usize] = EndpointSlot::Live(published);
         Ok(published.endpoint_epoch)
+    }
+
+    /// 消费一次性 publication permit 并发布 endpoint。重复消费返回原 epoch。
+    pub fn publish_with_permit<I: CallerIdentityAccess, const PERMITS: usize>(
+        &mut self,
+        permits: &mut PublicationPermitArena<PERMITS>,
+        identities: &I,
+        permit: ObjectRef,
+        endpoint: ObjectRef,
+        provider: ObjectRef,
+    ) -> Result<u64, KernelStatus> {
+        if let Ok(epoch) = permits.consumed_epoch(permit) {
+            return Ok(epoch);
+        }
+        let (publication, issuer, generation) = permits.prepared(permit, endpoint, provider)?;
+        let caller = identities.sealed_caller(provider)?;
+        if caller.issuer != issuer || !publication.matches_caller(caller) {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let epoch = self.publish(endpoint, provider, publication)?;
+        permits.mark_consumed(permit, generation, epoch);
+        Ok(epoch)
     }
 
     pub fn publication(&self, endpoint: ObjectRef) -> Result<EndpointPublication, KernelStatus> {
@@ -883,6 +1082,141 @@ mod tests {
                 2,
             ),
             Err(KernelStatus::InvalidDescriptor)
+        );
+    }
+
+    type Life = crate::lifecycle::StartCommitAuthority<2, 2, 2, 4>;
+    type Permits = PublicationPermitArena<2>;
+
+    fn start_live(life: &mut Life, package: u64) -> ObjectRef {
+        use crate::lifecycle::{
+            AddressSpaceId, AssemblyRevision, ExecutionContext, GrantSnapshotId, LaunchOperationId,
+            LifecycleEpoch, PackageInstanceId, PermitIssuer, UserId, WorkspaceId,
+        };
+        use shared::kernel_abi::KERNEL_ABI_REVISION;
+        let process = life
+            .allocate_draft(LifecycleEpoch::new(1).unwrap())
+            .unwrap();
+        life.prepare(
+            process,
+            ExecutionContext {
+                user: UserId::new(10).unwrap(),
+                workspace: WorkspaceId::new(20).unwrap(),
+                package_instance: PackageInstanceId::new(package).unwrap(),
+            },
+            GrantSnapshotId::new(40).unwrap(),
+            AddressSpaceId::new(1, process.generation).unwrap(),
+            KERNEL_ABI_REVISION,
+        )
+        .unwrap();
+        let permit = life
+            .seal_permit(
+                PermitIssuer::Assembler {
+                    assembly: AssemblyRevision::new(60).unwrap(),
+                },
+                LaunchOperationId::new(package).unwrap(),
+                process,
+            )
+            .unwrap();
+        let mut source: crate::capability::HandleTable<1> = crate::capability::HandleTable::new();
+        life.start_commit(
+            &mut source,
+            permit,
+            &NullObjects,
+            security::Deadline::new(50, 3),
+        )
+        .unwrap();
+        process
+    }
+
+    struct NullObjects;
+
+    impl ObjectAccess for NullObjects {
+        fn current_revocation(&self, _object: ObjectRef) -> Result<RevocationStamp, KernelStatus> {
+            Err(KernelStatus::WrongHandleType)
+        }
+        fn buffer_len(&self, _object: ObjectRef) -> Result<usize, KernelStatus> {
+            Err(KernelStatus::WrongHandleType)
+        }
+        fn read_buffer_exact(
+            &self,
+            _object: ObjectRef,
+            _output: &mut [u8],
+        ) -> Result<(), KernelStatus> {
+            Err(KernelStatus::WrongHandleType)
+        }
+        fn retain(&mut self, _object: ObjectRef) -> Result<(), KernelStatus> {
+            Err(KernelStatus::WrongHandleType)
+        }
+        fn release(&mut self, _object: ObjectRef) {}
+    }
+
+    fn bound_publication(package: u64) -> EndpointPublication {
+        EndpointPublication {
+            package_instance_id: [package, 0],
+            workspace_id: [20, 0],
+            interface_id: [5, 6],
+            interface_revision: 1,
+            operation_set_id: 7,
+            invocation_policy_id: 8,
+        }
+    }
+
+    #[test]
+    fn publication_permit_binds_startcommit_identity_and_is_one_shot() {
+        use crate::lifecycle::PermitIssuer;
+        let mut life = Life::new();
+        let provider = start_live(&mut life, 31);
+        let mut arena = Arena::new();
+        let mut waits = Core::new();
+        let mut permits = Permits::new();
+        let mut authority = EndpointAuthority::new(&mut arena, &mut waits);
+        let endpoint = authority
+            .create_unpublished(provider, revocation())
+            .unwrap();
+        let publication = bound_publication(31);
+        let issuer = PermitIssuer::Assembler {
+            assembly: crate::lifecycle::AssemblyRevision::new(60).unwrap(),
+        };
+        let permit = permits
+            .seal(
+                &life,
+                issuer,
+                provider,
+                endpoint,
+                publication,
+                TrampolineId::new(1).unwrap(),
+            )
+            .unwrap();
+        assert_eq!(
+            permits.seal(
+                &life,
+                issuer,
+                provider,
+                endpoint,
+                bound_publication(99),
+                TrampolineId::new(1).unwrap(),
+            ),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(
+            authority.publish_with_permit(&mut permits, &life, permit, endpoint, provider),
+            Ok(1)
+        );
+        assert_eq!(
+            authority.publish_with_permit(&mut permits, &life, permit, endpoint, provider),
+            Ok(1)
+        );
+        assert_eq!(
+            permits.seal(
+                &life,
+                issuer,
+                object(HandleType::Process, 9),
+                endpoint,
+                publication,
+                TrampolineId::new(1).unwrap(),
+            ),
+            Err(KernelStatus::InvalidHandle)
         );
     }
 }
