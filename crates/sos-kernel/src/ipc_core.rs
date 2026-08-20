@@ -2,12 +2,12 @@
 //!
 //! 各 arena 模块分别证明对象内部状态；本模块负责跨 arena/HandleTable 的全成或全不成
 //! 关系。它仍是 host-testable mechanism，不是 production trap dispatcher：
-//! InvokeStart/Send 的 CallerContext 已从 Live StartCommit 盖章；Blocking 融合、
-//! production table registry 与 trap 尚未接入。
+//! InvokeStart/Send/Receive 可由 formal `cap_invoke` 按 handle type/mode 分发；
+//! Blocking 融合、production table registry 与 trap 尚未接入。
 
 use crate::capability::{
     abort_request_attachments, abort_result_attachments, commit_request_attachment_delivery,
-    commit_result_attachment_delivery, preflight_request_attachment_delivery,
+    commit_result_attachment_delivery, dispatch_cap_invoke, preflight_request_attachment_delivery,
     preflight_result_attachment_delivery, prepare_request_attachments, prepare_result_attachments,
     publish_request_attachments, publish_result_attachments, read_invocation_descriptor,
     release_request_attachments, release_result_attachments, HandleTable, ObjectAccess, ObjectRef,
@@ -25,7 +25,10 @@ use crate::lifecycle::{CallerIdentityAccess, SealedCaller};
 use crate::reply::{ReplyArena, REPLY_USE};
 use crate::wait::{WaitCore, WakeBatch};
 use security::{Deadline, GrantBounds, GrantCeiling, GrantUseError, RevocationStamp, Rights};
-use shared::kernel_abi::{HandleType, InvokeMode, KernelStatus, RawHandle, MAX_HANDLE_ATTACHMENTS};
+use shared::kernel_abi::{
+    CapInvokeRequest, HandleType, InvokeMode, KernelStatus, RawHandle, TrapResultWords,
+    MAX_DESCRIPTOR_WORDS, MAX_HANDLE_ATTACHMENTS, MAX_INLINE_WORDS,
+};
 
 /// 一次 dispatch 的内核盖章调用上下文。身份来自 StartCommit，不来自 payload。
 /// 第一跳 origin 与 current_sender 相同；delegation/audit 链尚未展开。
@@ -73,6 +76,14 @@ pub struct InvokeStartResult<const THREADS: usize> {
 #[derive(Debug, PartialEq, Eq)]
 pub struct SendResult<const THREADS: usize> {
     pub call: CallId,
+    pub wakes: WakeBatch<THREADS>,
+}
+
+/// formal `cap_invoke` 的机制结果。`result.words` 对应 `a0..a3`；WakeBatch 必须由
+/// 外层调度提交，本函数不假装已经把 Thread 放进 ready queue。
+#[derive(Debug, PartialEq, Eq)]
+pub struct CapInvokeCommit<const THREADS: usize> {
+    pub result: TrapResultWords,
     pub wakes: WakeBatch<THREADS>,
 }
 
@@ -280,6 +291,157 @@ impl<
             false,
         )?;
         Ok(SendResult { call, wakes })
+    }
+
+    /// 第一阶段 ABI 解码之后的 typed `cap_invoke`。meta Close/Restrict/Duplicate
+    /// 仍走共用 dispatcher；Endpoint 的 Start/Send/Receive 进入本 IPC gate。
+    /// Blocking 融合与 Invocation/Reply operation schema 尚未接入，明确
+    /// `UnsupportedOperation`，不得改走旧进程号发送路径。
+    #[allow(clippy::too_many_arguments)]
+    pub fn cap_invoke<
+        P: InterfacePolicyAccess,
+        O: ObjectAccess,
+        I: CallerIdentityAccess,
+        const CURRENT: usize,
+        const PEER: usize,
+    >(
+        &mut self,
+        current_table: &mut HandleTable<CURRENT>,
+        peer_table: &mut HandleTable<PEER>,
+        external_objects: &mut O,
+        policy: &P,
+        identities: &I,
+        current_process: ObjectRef,
+        request: CapInvokeRequest,
+        now: Deadline,
+    ) -> CapInvokeCommit<THREADS> {
+        if request.control.operation().0 >= 0xffff_ff00 {
+            let mut objects = IpcObjectRouter {
+                endpoints: self.endpoints,
+                invocations: self.invocations,
+                replies: self.replies,
+                waits: self.waits,
+                external: external_objects,
+            };
+            return CapInvokeCommit {
+                result: dispatch_cap_invoke(current_table, &mut objects, request, now),
+                wakes: WakeBatch::new(),
+            };
+        }
+
+        let parts = match request.target.decode() {
+            Some(parts) => parts,
+            None => return trap_status(KernelStatus::InvalidHandle),
+        };
+        if let Err(status) = current_table.resolve(request.target, parts.kind, Rights::NONE) {
+            return trap_status(status);
+        }
+
+        match parts.kind {
+            HandleType::Endpoint => self.dispatch_endpoint_cap_invoke(
+                current_table,
+                peer_table,
+                external_objects,
+                policy,
+                identities,
+                current_process,
+                request,
+                now,
+            ),
+            _ => trap_status(KernelStatus::UnsupportedOperation),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn dispatch_endpoint_cap_invoke<
+        P: InterfacePolicyAccess,
+        O: ObjectAccess,
+        I: CallerIdentityAccess,
+        const CURRENT: usize,
+        const PEER: usize,
+    >(
+        &mut self,
+        current_table: &mut HandleTable<CURRENT>,
+        peer_table: &mut HandleTable<PEER>,
+        external_objects: &mut O,
+        policy: &P,
+        identities: &I,
+        current_process: ObjectRef,
+        request: CapInvokeRequest,
+        now: Deadline,
+    ) -> CapInvokeCommit<THREADS> {
+        match request.control.mode() {
+            InvokeMode::Blocking => trap_status(KernelStatus::UnsupportedOperation),
+            InvokeMode::Receive => {
+                match self.receive(
+                    current_table,
+                    external_objects,
+                    request.target,
+                    current_process,
+                    now,
+                    minted_revocation(now),
+                ) {
+                    Ok(ReceiveResult::Delivered { reply, wakes, .. }) => trap_handle(reply, wakes),
+                    Ok(ReceiveResult::WouldBlock { wakes }) => {
+                        trap_status_with_wakes(KernelStatus::WouldBlock, wakes)
+                    }
+                    Ok(ReceiveResult::Failed { status, wakes }) => {
+                        trap_status_with_wakes(status, wakes)
+                    }
+                    Err(status) => trap_status(status),
+                }
+            }
+            InvokeMode::Start | InvokeMode::Send => {
+                let capability =
+                    match current_table.resolve(request.target, HandleType::Endpoint, Rights::NONE)
+                    {
+                        Ok(capability) => *capability,
+                        Err(status) => return trap_status(status),
+                    };
+                let revision = match EndpointAuthority::new(self.endpoints, self.waits)
+                    .route(capability.object)
+                {
+                    Ok(route) => route.publication.interface_revision,
+                    Err(status) => return trap_status(status),
+                };
+                let deadline = Deadline::new(request.deadline.ticks, request.deadline.clock_epoch);
+                let dispatch = InvokeStartRequest {
+                    caller: current_process,
+                    endpoint: request.target,
+                    request: invocation_request_from_cap(request, revision),
+                    descriptor: request.descriptor,
+                    deadline,
+                    invocation_revocation: minted_revocation(now),
+                };
+                if request.control.mode() == InvokeMode::Start {
+                    match self.invoke_start(
+                        current_table,
+                        peer_table,
+                        external_objects,
+                        policy,
+                        identities,
+                        dispatch,
+                        now,
+                    ) {
+                        Ok(started) => trap_handle(started.invocation, started.wakes),
+                        Err(status) => trap_status(status),
+                    }
+                } else {
+                    match self.send(
+                        current_table,
+                        peer_table,
+                        external_objects,
+                        policy,
+                        identities,
+                        dispatch,
+                        now,
+                    ) {
+                        Ok(sent) => trap_handle(RawHandle::INVALID, sent.wakes),
+                        Err(status) => trap_status(status),
+                    }
+                }
+            }
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1354,6 +1516,55 @@ fn validate_process(process: ObjectRef) -> Result<(), KernelStatus> {
     Ok(())
 }
 
+fn invocation_request_from_cap(
+    request: CapInvokeRequest,
+    expected_interface_revision: u32,
+) -> InvocationRequest {
+    let mut inline = [0; MAX_INLINE_WORDS as usize];
+    inline[..request.inline_words.len()].copy_from_slice(&request.inline_words);
+    InvocationRequest {
+        expected_interface_revision,
+        operation: request.control.operation(),
+        inline_count: request.control.inline_count(),
+        inline,
+        descriptor_word_count: 0,
+        descriptor_words: [0; MAX_DESCRIPTOR_WORDS as usize],
+        attachment_count: request.control.attachment_count(),
+    }
+}
+
+fn minted_revocation(now: Deadline) -> RevocationStamp {
+    RevocationStamp::new(1, u64::from(now.clock_epoch))
+}
+
+fn trap_handle<const THREADS: usize>(
+    handle: RawHandle,
+    wakes: WakeBatch<THREADS>,
+) -> CapInvokeCommit<THREADS> {
+    CapInvokeCommit {
+        result: TrapResultWords {
+            words: [KernelStatus::Success as u64, handle.raw(), 0, 0],
+        },
+        wakes,
+    }
+}
+
+fn trap_status<const THREADS: usize>(status: KernelStatus) -> CapInvokeCommit<THREADS> {
+    trap_status_with_wakes(status, WakeBatch::new())
+}
+
+fn trap_status_with_wakes<const THREADS: usize>(
+    status: KernelStatus,
+    wakes: WakeBatch<THREADS>,
+) -> CapInvokeCommit<THREADS> {
+    CapInvokeCommit {
+        result: TrapResultWords {
+            words: [status as u64, 0, 0, 0],
+        },
+        wakes,
+    }
+}
+
 fn map_grant_use_error(error: GrantUseError) -> KernelStatus {
     match error {
         GrantUseError::ClockEpochMismatch => KernelStatus::ClockEpochMismatch,
@@ -1371,8 +1582,9 @@ mod tests {
     use crate::lifecycle::{ExitOperationId, ReclaimDomain, TerminationActor, TerminationCause};
     use core::cell::Cell;
     use shared::kernel_abi::{
-        HandleAttachment, InvocationDescriptorHeader, OperationId, TransferMode,
-        KERNEL_ABI_REVISION, MAX_INVOCATION_DESCRIPTOR_BYTES,
+        decode_request, AbsoluteDeadline, CapInvokeControl, DecodedKernelRequest, HandleAttachment,
+        InvocationDescriptorHeader, OperationId, TransferMode, TrapRequestWords,
+        KERNEL_ABI_REVISION, MAX_INVOCATION_DESCRIPTOR_BYTES, META_OPERATION_CLOSE,
     };
 
     type Endpoints = EndpointArena<2, 2>;
@@ -3656,5 +3868,231 @@ mod tests {
                 .transport,
             KernelStatus::ProviderDead
         );
+    }
+
+    fn cap_request(target: RawHandle, mode: InvokeMode, inline0: u64) -> CapInvokeRequest {
+        CapInvokeRequest {
+            target,
+            control: CapInvokeControl::new(OperationId(42), mode, 1, 0).unwrap(),
+            deadline: AbsoluteDeadline::new(100, 1),
+            inline_words: [inline0, 0],
+            descriptor: RawHandle::INVALID,
+        }
+    }
+
+    #[test]
+    fn cap_invoke_start_receive_and_send_are_typed_endpoint_operations() {
+        let mut endpoints = Endpoints::new();
+        let mut invocations = Invocations::new();
+        let mut replies = Replies::new();
+        let mut waits = Core::new();
+        let mut caller_table = Table::new();
+        let mut provider_table = Table::new();
+        let mut objects = NoExternalObjects;
+        let mut life = Life::new();
+        let caller = start_live(&mut life, 30);
+        let provider = start_live(&mut life, 31);
+        let (endpoint, caller_endpoint, provider_endpoint) = setup_endpoint(
+            &mut endpoints,
+            &mut waits,
+            &mut caller_table,
+            &mut provider_table,
+            provider,
+            &life,
+        );
+        let send_handle =
+            issue_send_handle(&mut endpoints, &mut waits, &mut caller_table, endpoint);
+        let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+
+        let blocking = ipc.cap_invoke(
+            &mut caller_table,
+            &mut provider_table,
+            &mut objects,
+            &Policy,
+            &life,
+            caller,
+            cap_request(caller_endpoint, InvokeMode::Blocking, 0xCAFE),
+            Deadline::new(1, 1),
+        );
+        assert_eq!(
+            blocking.result.words[0],
+            KernelStatus::UnsupportedOperation as u64
+        );
+
+        let consumer_receive = ipc.cap_invoke(
+            &mut caller_table,
+            &mut provider_table,
+            &mut objects,
+            &Policy,
+            &life,
+            caller,
+            cap_request(caller_endpoint, InvokeMode::Receive, 0xCAFE),
+            Deadline::new(1, 1),
+        );
+        assert_eq!(
+            consumer_receive.result.words[0],
+            KernelStatus::OperationDenied as u64
+        );
+
+        let words = TrapRequestWords {
+            words: [
+                caller_endpoint.raw(),
+                CapInvokeControl::new(OperationId(42), InvokeMode::Start, 1, 0)
+                    .unwrap()
+                    .raw(),
+                100,
+                1,
+                0xCAFE,
+                0,
+                0,
+            ],
+        };
+        let DecodedKernelRequest::CapInvoke(decoded) = decode_request(0, words).unwrap() else {
+            panic!("cap_invoke decode must accept Endpoint Start")
+        };
+        let started = ipc.cap_invoke(
+            &mut caller_table,
+            &mut provider_table,
+            &mut objects,
+            &Policy,
+            &life,
+            caller,
+            decoded,
+            Deadline::new(1, 1),
+        );
+        assert_eq!(started.result.words[0], KernelStatus::Success as u64);
+        let invocation = RawHandle::from_raw_unchecked(started.result.words[1]);
+        assert!(caller_table
+            .resolve(invocation, HandleType::Invocation, INVOCATION_WAIT)
+            .is_ok());
+
+        let received = ipc.cap_invoke(
+            &mut provider_table,
+            &mut caller_table,
+            &mut objects,
+            &Policy,
+            &life,
+            provider,
+            cap_request(provider_endpoint, InvokeMode::Receive, 0xCAFE),
+            Deadline::new(2, 1),
+        );
+        assert_eq!(received.result.words[0], KernelStatus::Success as u64);
+        let reply = RawHandle::from_raw_unchecked(received.result.words[1]);
+        assert_ne!(reply, RawHandle::INVALID);
+        ipc.reply(
+            &mut provider_table,
+            &mut caller_table,
+            &mut objects,
+            reply,
+            ReplyRequest {
+                provider,
+                now: Deadline::new(3, 1),
+                provider_status: 1,
+                inline: [0; 2],
+                descriptor: RawHandle::INVALID,
+                attachment_count: 0,
+            },
+        )
+        .unwrap();
+        caller_table.close(invocation, &mut ipc).unwrap();
+
+        let sent = ipc.cap_invoke(
+            &mut caller_table,
+            &mut provider_table,
+            &mut objects,
+            &Policy,
+            &life,
+            caller,
+            cap_request(send_handle, InvokeMode::Send, 0xCAFE),
+            Deadline::new(1, 1),
+        );
+        assert_eq!(sent.result.words[0], KernelStatus::Success as u64);
+        assert_eq!(sent.result.words[1], 0);
+        let send_received = ipc.cap_invoke(
+            &mut provider_table,
+            &mut caller_table,
+            &mut objects,
+            &Policy,
+            &life,
+            provider,
+            cap_request(provider_endpoint, InvokeMode::Receive, 0xCAFE),
+            Deadline::new(4, 1),
+        );
+        assert_eq!(send_received.result.words[0], KernelStatus::Success as u64);
+        assert_eq!(send_received.result.words[1], 0);
+
+        let closed = ipc.cap_invoke(
+            &mut caller_table,
+            &mut provider_table,
+            &mut objects,
+            &Policy,
+            &life,
+            caller,
+            CapInvokeRequest {
+                target: caller_endpoint,
+                control: CapInvokeControl::new(META_OPERATION_CLOSE, InvokeMode::Blocking, 0, 0)
+                    .unwrap(),
+                deadline: AbsoluteDeadline::new(0, 0),
+                inline_words: [0, 0],
+                descriptor: RawHandle::INVALID,
+            },
+            Deadline::new(5, 1),
+        );
+        assert_eq!(closed.result.words[0], KernelStatus::Success as u64);
+        assert_eq!(
+            caller_table.resolve(caller_endpoint, HandleType::Endpoint, ENDPOINT_INVOKE),
+            Err(KernelStatus::StaleHandle)
+        );
+    }
+
+    #[test]
+    fn cap_invoke_unknown_endpoint_op_is_effect_free() {
+        let mut endpoints = Endpoints::new();
+        let mut invocations = Invocations::new();
+        let mut replies = Replies::new();
+        let mut waits = Core::new();
+        let mut caller_table = Table::new();
+        let mut provider_table = Table::new();
+        let mut objects = NoExternalObjects;
+        let mut life = Life::new();
+        let caller = start_live(&mut life, 30);
+        let provider = start_live(&mut life, 31);
+        let (endpoint, caller_endpoint, _) = setup_endpoint(
+            &mut endpoints,
+            &mut waits,
+            &mut caller_table,
+            &mut provider_table,
+            provider,
+            &life,
+        );
+        let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+        let occupied = caller_table.occupied();
+        let denied = ipc.cap_invoke(
+            &mut caller_table,
+            &mut provider_table,
+            &mut objects,
+            &Policy,
+            &life,
+            caller,
+            CapInvokeRequest {
+                target: caller_endpoint,
+                control: CapInvokeControl::new(OperationId(7), InvokeMode::Start, 1, 0).unwrap(),
+                deadline: AbsoluteDeadline::new(100, 1),
+                inline_words: [0xCAFE, 0],
+                descriptor: RawHandle::INVALID,
+            },
+            Deadline::new(1, 1),
+        );
+        assert_eq!(
+            denied.result.words[0],
+            KernelStatus::UnsupportedOperation as u64
+        );
+        assert_eq!(caller_table.occupied(), occupied);
+        drop(ipc);
+        assert_eq!(
+            EndpointAuthority::new(&mut endpoints, &mut waits).queue_len(endpoint),
+            Ok(0)
+        );
+        let _ = caller;
     }
 }

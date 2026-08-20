@@ -1175,8 +1175,10 @@ Move/Delegate 则由 object-level one-shot TakeResult 交付或 abandon。public
 ObjectRef 不能通过 identity lookup。Send 已走同一 sealed caller / policy / FIFO
 路径，但入队成功不等于 provider 完成，Receive 也不签发 ReplyHandle。
 delegation chain、独立 AuditTraceId 与
-resource charge 账本尚未展开；Blocking 融合、reclaim reserve、production
-Process-table/object router、formal trap 和 direct handoff 都未接入。任何 production 路径在这些边界完成前
+resource charge 账本尚未展开。formal `cap_invoke` 已能把 Endpoint
+Start/Send/Receive 分进同一 IPC gate 并返回 `a0..a3`；Blocking 融合、reclaim
+reserve、production Process-table/object router、formal trap 和 direct handoff
+都未接入。任何 production 路径在这些边界完成前
 都不得把 low-level `enqueue_bound_invocation` 暴露为普通调用接口。
 
 #### 2.16.4 激活、解析与稳态调用路径

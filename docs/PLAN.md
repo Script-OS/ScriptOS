@@ -322,10 +322,11 @@
     后 freeze 固定需求，`provider_died` 成功才能记录 receipt，finalize 的
     `close_all` 经 `IpcAuthority` 释放 remaining Endpoint 引用。内核仍不在
     freeze/`exit_process` 内自行签发该 receipt。
+  - 首个 typed provider operation 已由 IPC-1 的 Endpoint `cap_invoke`
+    Start/Send/Receive 机制分发证明；仍未接入 production 0/1/2 trap。
   - 尚未完成：把 `StartCommitAuthority` 接到 production Process 表；production trap
-    对 0/1/2 的一次性切换；MM-backed Buffer 数据面；首个
-    typed provider operation；reply table full、D90 freeze 竞争及 T4/T5 并发故障
-    测试。
+    对 0/1/2 的一次性切换；MM-backed Buffer 数据面；reply table full、D90 freeze
+    竞争及 T4/T5 并发故障测试。
     五对象 StartCommit 状态机本身已由 LIFE-1 的 host 机制切片落地。
     因此本任务仍是 `ACTIVE`，不能把 mechanism dispatcher 或 wire schema 误写成
     Native ABI runtime 已切换。
@@ -497,7 +498,7 @@
     Close 不 Cancel、reply/cancel/deadline/provider-death 竞争、伪造 provider/epoch、
     缺失 Wait right/非法 interest、创建过期/跨 epoch 无副作用，以及 Send 的
     continuation-only 引用与禁止 Reply；连同 AUTH/WAIT、
-    6 个 Endpoint lifecycle/queue test 和 21 个 composite IPC test，当前 kernel
+    6 个 Endpoint lifecycle/queue test 和 23 个 composite IPC test，当前 kernel
     library 为 IPC/AUTH/WAIT 测试；LIFE-1 另有 StartCommit/D90 与 SealedCaller 测试。
     shared library 为 14 tests，并通过 library `-D warnings`
     Clippy。
@@ -513,11 +514,15 @@
     InvocationHandle，对象只由 continuation 与 queue reference 持有。满队列
     返回 `ResourceExhausted` 且不得丢弃。Receive 领取后 Success-terminal，
     `ReplyHandle` 为 INVALID；同一 FIFO 可先 Send 后 Invoke。
-  - 尚未完成：delegation/audit/resource-charge 全量 CallContext、正式 typed
-    `cap_invoke` dispatch、Blocking 融合、production Process-table/object
-    authority 与 trap 接线、资源归因/reclaim reserve、direct handoff 与 T4/T5
-    竞争。因此当前只表示 IPC-1 已开始，不表示生产 IPC 或 Native ABI runtime
-    已切换。
+  - formal `cap_invoke` 已按 handle type/mode 分发 Endpoint 的 Start/Send/
+    Receive：返回 `a0..a3`，meta Close 仍走共用 dispatcher 并经 IpcObjectRouter
+    释放引用；Blocking 融合与 Invocation/Reply operation schema 明确
+    `UnsupportedOperation`，不得改走旧进程号发送路径。expected interface revision 取自
+    handle 绑定的 publication，不是 payload。
+  - 尚未完成：delegation/audit/resource-charge 全量 CallContext、Blocking 融合、
+    production Process-table/object authority 与 trap 接线、资源归因/reclaim
+    reserve、direct handoff 与 T4/T5 竞争。因此当前只表示 IPC-1 已开始，不表示
+    生产 IPC 或 Native ABI runtime 已切换。
 - **Depends on**：AUTH-1、WAIT-1。
 - **Architecture**：§2.16、§2.24.2/6/8 / D82–D89/D110。
 - **Goal**：实现 unpublished/published Endpoint、provider-side Receive right、InvokeStart/Blocking、Send、InvocationHandle、一次性 ReplyHandle、attachment 和有界 queue/pool。
