@@ -164,7 +164,7 @@ _hs_trap_entry:
 # GuestContext（V=0 陷阱 SPV←0、不做寄存器 swap），随后本函数重跑并用
 # 被污染的 GuestContext sret——guest 以 HS 的寄存器残值进入 HS 代码段，
 # 后续在 V=0 泄露态下经真实 sscratch 把 HS 状态写进 sos-kernel 的
-# ProcessContext（实测指纹：P2.sepc=0x802010a2、P2.satp=vsstatus=
+# 当时尚未拆分的 kernel execution record（历史实测指纹：P2.sepc=0x802010a2、P2.satp=vsstatus=
 # 0x200000000、P2.state=vsatp 低字节=7、P2.regs[6]=0x122），resume_proc
 # 以垃圾 sepc/satp sret 回 VU → G 阶段指令取指 fault（scause=20）。
 # 修复：只置 SPIE=1，SIE 保持 0 直到 sret 完成（SIE←SPIE=1）——中断只能

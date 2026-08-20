@@ -6,6 +6,7 @@
 #
 # syscall 编号与 Message 布局按 shared/ 契约硬编码（D31 固化 1-4；D1 追加 5-8）：
 #   a7=1 print（a0=字符）
+#   a7=2 yield（CORE-1 register canary 的真实 trap/schedule 往返）
 #   a7=3 ipc_send（a0=recver pid、a1=消息指针；a0 返回 Error）
 #   a7=4 ipc_recv（a0=消息指针；空队列 → Blocked，唤醒后 a0=Success 且
 #       缓冲区已回填）
@@ -414,8 +415,129 @@ e6_a1_send:
 e6_a1_hit:
     la      t2, p1_str_e6_a1
     jal     ra, print_str
+    # ---- CORE-1 integer register canary ----
+    # 复用 E6 在 QueueFull 后本来就必须执行的 yield，不额外插入调度事件。
+    # 把 x1..x31 全部置为可区分值，并以故意不可用/非 ABI 对齐的 user sp
+    # 进入 trap。内核必须先保存 user frame，再切 Thread-owned kernel stack；
+    # yield 调度离开 P1 后仍须恢复同一 TrapFrame。这个 probe 比正式 ABI 对
+    # a0..a3 的 preserved 要求更强，只证明当前 yield 路径的完整 frame 往返。
+    la      s11, p1_canary_snapshot
+    li      ra,  0x0101
+    li      sp,  0x0202
+    li      gp,  0x0303
+    li      tp,  0x0404
+    li      t0,  0x0505
+    li      t1,  0x0606
+    li      t2,  0x0707
+    li      s0,  0x0808
+    li      s1,  0x0909
+    li      a0,  0x0a0a
+    li      a1,  0x0b0b
+    li      a2,  0x0c0c
+    li      a3,  0x0d0d
+    li      a4,  0x0e0e
+    li      a5,  0x0f0f
+    li      a6,  0x1010
+    li      s2,  0x1212
+    li      s3,  0x1313
+    li      s4,  0x1414
+    li      s5,  0x1515
+    li      s6,  0x1616
+    li      s7,  0x1717
+    li      s8,  0x1818
+    li      s9,  0x1919
+    li      s10, 0x1a1a
+    li      t3,  0x1c1c
+    li      t4,  0x1d1d
+    li      t5,  0x1e1e
+    li      t6,  0x1f1f
+    li      a7,  2               # x17 同时携带迁移期 yield 编号
+    ecall
+
+    # 在破坏任何待验值前，用唯一保留的 s11 base 保存全部 x1..x31。
+    sd      ra,    0(s11)
+    sd      sp,    8(s11)
+    sd      gp,   16(s11)
+    sd      tp,   24(s11)
+    sd      t0,   32(s11)
+    sd      t1,   40(s11)
+    sd      t2,   48(s11)
+    sd      s0,   56(s11)
+    sd      s1,   64(s11)
+    sd      a0,   72(s11)
+    sd      a1,   80(s11)
+    sd      a2,   88(s11)
+    sd      a3,   96(s11)
+    sd      a4,  104(s11)
+    sd      a5,  112(s11)
+    sd      a6,  120(s11)
+    sd      a7,  128(s11)
+    sd      s2,  136(s11)
+    sd      s3,  144(s11)
+    sd      s4,  152(s11)
+    sd      s5,  160(s11)
+    sd      s6,  168(s11)
+    sd      s7,  176(s11)
+    sd      s8,  184(s11)
+    sd      s9,  192(s11)
+    sd      s10, 200(s11)
+    sd      s11, 208(s11)
+    sd      t3,  216(s11)
+    sd      t4,  224(s11)
+    sd      t5,  232(s11)
+    sd      t6,  240(s11)
+
+    la      t0, p1_canary_snapshot
+    .macro  p1_check_gpr offset, expected
+    ld      t1, \offset(t0)
+    li      t2, \expected
+    bne     t1, t2, p1_canary_bad
+    .endm
+    p1_check_gpr   0, 0x0101
+    p1_check_gpr   8, 0x0202
+    p1_check_gpr  16, 0x0303
+    p1_check_gpr  24, 0x0404
+    p1_check_gpr  32, 0x0505
+    p1_check_gpr  40, 0x0606
+    p1_check_gpr  48, 0x0707
+    p1_check_gpr  56, 0x0808
+    p1_check_gpr  64, 0x0909
+    p1_check_gpr  72, 0x0a0a
+    p1_check_gpr  80, 0x0b0b
+    p1_check_gpr  88, 0x0c0c
+    p1_check_gpr  96, 0x0d0d
+    p1_check_gpr 104, 0x0e0e
+    p1_check_gpr 112, 0x0f0f
+    p1_check_gpr 120, 0x1010
+    p1_check_gpr 128, 2
+    p1_check_gpr 136, 0x1212
+    p1_check_gpr 144, 0x1313
+    p1_check_gpr 152, 0x1414
+    p1_check_gpr 160, 0x1515
+    p1_check_gpr 168, 0x1616
+    p1_check_gpr 176, 0x1717
+    p1_check_gpr 184, 0x1818
+    p1_check_gpr 192, 0x1919
+    p1_check_gpr 200, 0x1a1a
+    ld      t1, 208(t0)
+    la      t2, p1_canary_snapshot
+    bne     t1, t2, p1_canary_bad
+    p1_check_gpr 216, 0x1c1c
+    p1_check_gpr 224, 0x1d1d
+    p1_check_gpr 232, 0x1e1e
+    p1_check_gpr 240, 0x1f1f
+    .purgem p1_check_gpr
+
+    la      s0, p1_msg3          # canary 故意破坏 s0；恢复 E6 request buffer
+    j       p1_canary_done
+p1_canary_bad:
+    la      t2, p1_str_canary_bad
+    jal     ra, print_str
+p1_canary_stop:
     li      a7, 2
     ecall
+    j       p1_canary_stop
+p1_canary_done:
     # 尝试 2：Success；若仍 QueueFull 则 MM 尚未排空，yield 再试
     li      s4, 8
 e6_a2:
@@ -535,6 +657,8 @@ p1_msg3:
     .space  40                  # D1 创建请求 / D2 MM+IPC-REG 请求（见文件头注释）
 p1_msg4:
     .space  40                  # D1/D2 回复回填缓冲
+p1_str_canary_bad:
+    .asciz  "[P1] GPR31_BAD\n"
 p1_str_reply_ok:
     .asciz  "[P1] PM reply OK: pid 5, err Success (real IPC service call)\n"
 p1_str_reply_bad:
@@ -576,7 +700,7 @@ p1_str_preexpand:
 p1_str_e6_a1:
     .asciz  "[P1] E6 retry attempt 1: QueueFull (pool exhausted)\n"
 p1_str_e6_a2:
-    .asciz  "[P1] E6 retry attempt 2: Success (receiver drained)\n"
+    .asciz  "[P1] E6 retry attempt 2: Success (GPR31_OK        )\n"
 p1_str_e6_a3:
     .asciz  "[P1] E6 retry attempt 3: QueueFull (pool exhausted)\n"
 p1_str_e6_a4:
@@ -585,4 +709,7 @@ p1_str_e6_bad:
     .asciz  "[P1] E6 retry FAIL (unexpected error)\n"
 p1_str_d2_fail:
     .asciz  "[P1] D2 FAIL (see kernel/service logs)\n"
+    .balign 8
+p1_canary_snapshot:
+    .space  248                 # x1..x31，按 (register - 1) * 8 索引
 p1_end:

@@ -5,10 +5,10 @@
 //!   （InvalidPid，含已退出槽）→ 队列满时**弹性扩容**（D33：从内核 IPC 池
 //!   翻倍扩容，见 proc.rs try_grow）→ 池耗尽返回 QueueFull（E6 回收重试
 //!   与归因是 D2 验证面，本步保留语义入口）→ 否则入队；
-//!   若 recver 处于 Blocked（recv 空队列）→ 投递消息并唤醒（回填其
-//!   recv 缓冲区 + a0=Success + 状态转 Running）。
-//! - recv：队列空 → 进程置 Blocked（调度器跳过，不占时间片），调用方负责
-//!   调度切换；非空 → 出队回填用户缓冲区。
+//!   若 recver 的初始 Thread 正在等待（recv 空队列）→ 投递消息并唤醒
+//!   （回填其 recv 缓冲区 + a0=Success + Thread 状态转 Ready）。
+//! - recv：队列空 → 当前 Thread 置 WaitingLegacyIpc（调度器跳过，不占
+//!   时间片），调用方负责调度切换；非空 → 出队回填用户缓冲区。
 //! - 数据面在内核队列（D31）；进程通过 ecall 走本模块，无共享内存直读。
 //! - **死亡记录投递（F1b D43）**：死亡转换时内核经
 //!   [`death_record_deliver`] 向 watcher 投递结构化记录（sender = 死亡 pid、
@@ -21,10 +21,10 @@
 
 use crate::console::{putdec, puthex, putstr};
 use crate::csr;
-use crate::proc::{self, ProcState};
+use crate::proc::{self, ThreadState};
 use shared::{Error, Message};
 
-/// recv 结果：Ok = 已回填；Blocked = 队列空、进程已置 Blocked（调用方切调度）。
+/// recv 结果：Ok = 已回填；Blocked = 队列空、当前 Thread 已等待（调用方切调度）。
 pub enum RecvOutcome {
     Ok,
     Blocked,
@@ -32,7 +32,12 @@ pub enum RecvOutcome {
 
 /// 载荷前 4 字节（小端 u32，证据打印用）。
 fn payload_magic(msg: &Message) -> u32 {
-    u32::from_le_bytes([msg.payload[0], msg.payload[1], msg.payload[2], msg.payload[3]])
+    u32::from_le_bytes([
+        msg.payload[0],
+        msg.payload[1],
+        msg.payload[2],
+        msg.payload[3],
+    ])
 }
 
 /// sstatus.SUM 短窗口（读/写用户页）。
@@ -92,7 +97,7 @@ unsafe fn write_user_via(pid: usize, ptr: usize, msg: &Message) {
 
 /// SYSCALL_IPC_SEND（a0=recver pid、a1=消息指针）。返回 Error（结构化）。
 pub unsafe fn ipc_send(sender: usize, recver_pid: usize, msg_ptr: usize) -> Error {
-    if recver_pid >= proc::MAX_PROCS || proc::state(recver_pid) == ProcState::Exited {
+    if !proc::is_alive(recver_pid) {
         // 三模式 debug 分级（2026-08-17）：InvalidPid 行含 shell 前台探针
         // 的良性竞态（等命令死亡期间的存活探针）——'D' 保留为
         // interactive-debug 证据、'N' 纯净静默（错误码返回语义不变）。
@@ -118,77 +123,82 @@ pub unsafe fn ipc_send(sender: usize, recver_pid: usize, msg_ptr: usize) -> Erro
 /// 池耗尽 → Err(QueueFull)（调用方决定语义：syscall 返回错误码；
 /// 死亡记录投递 = 系统资源耗尽，停机可见——exactly-once 不变量禁静默丢弃）。
 ///
-/// SAFETY：单 hart 顺序执行；recver_pid 已通过存活校验且 != 当前访问
+/// SAFETY：单 hart 顺序执行；receiver 已通过存活校验且 != 当前访问
 /// 冲突的借用（与 ipc_send 原有约定一致）。
-unsafe fn enqueue_or_wake(sender: usize, recver_pid: usize, msg: Message) -> Error {
-    // SAFETY：单 hart 顺序执行。
-    let recv = unsafe { proc::proc_ctx_mut(recver_pid) };
-    if recv.queue.is_full() {
-        // D33 弹性扩容：占满 → 从内核 IPC 池翻倍（4→8→16→32）；
-        // 池耗尽 → QueueFull（E6 的耗尽回收重试与消耗归因是 D2 验证面）。
-        if recv.queue.try_grow(proc::name(recver_pid)).is_none() {
+unsafe fn enqueue_or_wake(sender: usize, receiver: usize, msg: Message) -> Error {
+    let magic = payload_magic(&msg);
+    let waiting_thread = proc::initial_thread(receiver);
+    let is_waiting = proc::thread_state(waiting_thread) == ThreadState::WaitingLegacyIpc;
+    let delivered = {
+        // SAFETY：单 hart 顺序执行；本作用域只借用 Process 的迁移期 queue。
+        let recv = unsafe { proc::process_mut(receiver) };
+        if recv.queue.is_full() {
+            // D33 弹性扩容：占满 → 从内核 IPC 池翻倍（4→8→16→32）；
+            // 池耗尽 → QueueFull（E6 的耗尽回收重试与消耗归因是 D2 验证面）。
+            if recv.queue.try_grow(proc::name(receiver)).is_none() {
+                putstr("[sos-kernel] IPC: send ");
+                putstr(proc::name(sender));
+                putstr(" -> ");
+                putstr(proc::name(receiver));
+                putstr(" = QueueFull (queue ");
+                putstr(crate::console::putdec_str(recv.queue.cap));
+                putstr("/");
+                putstr(crate::console::putdec_str(recv.queue.cap));
+                putstr(", elastic pool exhausted)\n");
+                return Error::QueueFull;
+            }
+        }
+        recv.queue.push(msg);
+        proc::pool_usage_inc(sender); // E6 归因：入队消息按 sender 计数
+                                      // Task K（NORMAL）：send 成功入队行 = IPC 噪音类，源头抑制；
+                                      // 错误行（上方 InvalidPid/QueueFull）保持可见。
+        if !crate::mmu::mode_normal() {
             putstr("[sos-kernel] IPC: send ");
             putstr(proc::name(sender));
             putstr(" -> ");
-            putstr(proc::name(recver_pid));
-            putstr(" = QueueFull (queue ");
-            putstr(crate::console::putdec_str(recv.queue.cap));
-            putstr("/");
-            putstr(crate::console::putdec_str(recv.queue.cap));
-            putstr(", elastic pool exhausted)\n");
-            return Error::QueueFull;
+            putstr(proc::name(receiver));
+            putstr(" queued (magic ");
+            puthex(magic as usize);
+            putstr(")\n");
         }
-    }
-    let magic = payload_magic(&msg);
-    recv.queue.push(msg);
-    proc::pool_usage_inc(sender); // E6 归因：入队消息按 sender 计数
-    // Task K（NORMAL）：send 成功入队行 = IPC 噪音类，源头抑制；
-    // 错误行（上方 InvalidPid/QueueFull）保持可见。
-    if !crate::mmu::mode_normal() {
-        putstr("[sos-kernel] IPC: send ");
-        putstr(proc::name(sender));
-        putstr(" -> ");
-        putstr(proc::name(recver_pid));
-        putstr(" queued (magic ");
-        puthex(magic as usize);
-        putstr(")\n");
-    }
 
-    if recv.state == ProcState::Blocked {
-        // 唤醒：回填消息到 recv 进程的 recv 缓冲区（其 a0 保存的指针）
-        // + a0 = Success + 状态转 Running。回填经 recver 自己的根翻译
-        // （E5 独立地址空间，见 write_user_via）。直接投递的消息不占队列
-        // 余量（push→pop 净零），归因计数随之回退、不打印归因行。
-        recv.state = ProcState::Running;
-        let rbuf = recv.regs[10];
-        let delivered = recv.queue.pop();
+        if is_waiting {
+            Some(recv.queue.pop())
+        } else {
+            // D34 阈值预扩容（HongMeng「余量低于阈值预先扩容」）：入队后
+            // count ≥ cap/2、cap ≥ PRE_EXPAND_MIN_CAP（4 槽队列保留满时
+            // 扩容链）。池余量不足只记录诊断，不改变 send 成功语义。
+            if recv.queue.cap >= proc::PRE_EXPAND_MIN_CAP
+                && recv.queue.count >= recv.queue.cap / 2
+                && recv.queue.cap < proc::MAX_QUEUE_CAP
+            {
+                if proc::pool_free_total() >= recv.queue.cap {
+                    recv.queue.try_pre_grow(proc::name(receiver));
+                } else {
+                    putstr("[sos-kernel] IPC queue of ");
+                    putstr(proc::name(receiver));
+                    putstr(" pre-expand skipped (pool exhausted)\n");
+                }
+            }
+            None
+        }
+    };
+
+    if let Some(delivered) = delivered {
+        // 迁移期唤醒协议仍从目标初始 Thread 的 a0 读取 recv 缓冲区；IPC-1/
+        // WAIT-1 会以 kernel-owned result slot 取代这个用户 VA 支架。
+        let rbuf = unsafe { proc::thread_frame_mut(waiting_thread) }.regs[10];
         proc::pool_usage_dec(delivered.sender as usize);
-        write_user_via(recver_pid, rbuf, &delivered);
-        recv.regs[10] = Error::Success as usize;
+        write_user_via(receiver, rbuf, &delivered);
+        unsafe { proc::thread_frame_mut(waiting_thread) }.regs[10] = Error::Success as usize;
+        let woken = proc::wake_legacy_ipc(receiver);
+        debug_assert!(woken == Some(waiting_thread));
         if !crate::mmu::mode_normal() {
             putstr("[sos-kernel] IPC: ");
-            putstr(proc::name(recver_pid));
+            putstr(proc::name(receiver));
             putstr(" woken by message from ");
             putstr(proc::name(sender));
-            putstr(" (Blocked -> Running, msg delivered)\n");
-        }
-    } else {
-        // D34 阈值预扩容（HongMeng「余量低于阈值预先扩容」）：入队后
-        // count ≥ cap/2、cap ≥ PRE_EXPAND_MIN_CAP（4 槽队列保留满时扩容链，
-        // D1 证据「grew: 4 -> 8」不回归）、未到池上限 → 翻倍并打印
-        // "pre-expanded"（与满时 "grew" 区分）。池余量不足 → 跳过并打印
-        // 诊断（不吞没）。
-        if recv.queue.cap >= proc::PRE_EXPAND_MIN_CAP
-            && recv.queue.count >= recv.queue.cap / 2
-            && recv.queue.cap < proc::MAX_QUEUE_CAP
-        {
-            if proc::pool_free_total() >= recv.queue.cap {
-                recv.queue.try_pre_grow(proc::name(recver_pid));
-            } else {
-                putstr("[sos-kernel] IPC queue of ");
-                putstr(proc::name(recver_pid));
-                putstr(" pre-expand skipped (pool exhausted)\n");
-            }
+            putstr(" (WaitingLegacyIpc -> Ready, msg delivered)\n");
         }
     }
     Error::Success
@@ -202,10 +212,7 @@ unsafe fn enqueue_or_wake(sender: usize, recver_pid: usize, msg: Message) -> Err
 /// watcher 已死 / 自观察 / 越界 = 防御性跳过（结构化日志，不吞没）——
 /// 正常路径不可达（watcher 槽在投递前刚经存活校验）。
 pub fn death_record_deliver(dying: usize, watcher: usize, cause: shared::DeathCause) {
-    if watcher >= proc::MAX_PROCS
-        || watcher == dying
-        || proc::state(watcher) == ProcState::Exited
-    {
+    if watcher >= proc::MAX_PROCS || watcher == dying || !proc::is_alive(watcher) {
         putstr("[sos-kernel] death: pid ");
         putdec(dying);
         putstr(" (");
@@ -244,35 +251,46 @@ pub fn death_record_deliver(dying: usize, watcher: usize, cause: shared::DeathCa
     }
 }
 
-/// SYSCALL_IPC_RECV（a0=消息指针）。空队列 → 置 Blocked 并返回 Blocked
-/// （调用方负责调度切换）；非空 → 回填并置 a0=Success。
-pub unsafe fn ipc_recv(cur: usize, msg_ptr: usize) -> RecvOutcome {
-    let ctx = proc::proc_ctx_mut(cur);
-    if ctx.queue.is_empty() {
-        ctx.state = ProcState::Blocked;
-        // Task K（NORMAL）：recv 空队列 → Blocked 行 = IPC 噪音类，源头抑制。
+/// SYSCALL_IPC_RECV（a0=消息指针）。空队列 → 当前 Thread 置
+/// WaitingLegacyIpc 并返回 Blocked（调用方负责调度切换）；非空 → 回填并置
+/// a0=Success。
+pub unsafe fn ipc_recv(cur_process: usize, msg_ptr: usize) -> RecvOutcome {
+    let thread = proc::current_thread();
+    debug_assert!(proc::thread_process(thread) == cur_process);
+    let msg = {
+        let process = proc::process_mut(cur_process);
+        if process.queue.is_empty() {
+            None
+        } else {
+            Some(process.queue.pop())
+        }
+    };
+    let Some(msg) = msg else {
+        proc::wait_legacy_ipc(thread);
+        // Task K（NORMAL）：recv 空队列 → waiting 行 = IPC 噪音类，源头抑制。
         if !crate::mmu::mode_normal() {
             putstr("[sos-kernel] IPC: ");
-            putstr(proc::name(cur));
-            putstr(" recv: empty queue -> Blocked (skipped by scheduler)\n");
+            putstr(proc::name(cur_process));
+            putstr(" recv: empty queue -> WaitingLegacyIpc (Thread skipped by scheduler)\n");
         }
         return RecvOutcome::Blocked;
-    }
-    let msg = ctx.queue.pop();
+    };
     // E6 归因（D34）：排空路径每回收一条消息打印归因行——该槽被接收方
     // 释放复用，消耗归因于初始发送者（调用链开销归因语义）。
     proc::pool_usage_dec(msg.sender as usize);
     // Task K（NORMAL）：归因行与 recv 成功行 = IPC 噪音类，源头抑制。
     if !crate::mmu::mode_normal() {
         putstr("[sos-kernel] IPC pool reclaimed: slots freed for ");
-        putstr(proc::name(cur));
+        putstr(proc::name(cur_process));
         putstr(" (attributed to sender ");
         putstr(proc::name(msg.sender as usize));
         putstr(", usage ");
-        putstr(crate::console::putdec_str(proc::pool_usage(msg.sender as usize)));
+        putstr(crate::console::putdec_str(proc::pool_usage(
+            msg.sender as usize,
+        )));
         putstr(")\n");
         putstr("[sos-kernel] IPC: ");
-        putstr(proc::name(cur));
+        putstr(proc::name(cur_process));
         putstr(" recv <- message from ");
         putstr(proc::name(msg.sender as usize));
         putstr(" (magic ");
@@ -280,6 +298,6 @@ pub unsafe fn ipc_recv(cur: usize, msg_ptr: usize) -> RecvOutcome {
         putstr(")\n");
     }
     write_user(msg_ptr, &msg);
-    ctx.regs[10] = Error::Success as usize;
+    proc::thread_frame_mut(thread).regs[10] = Error::Success as usize;
     RecvOutcome::Ok
 }

@@ -1,14 +1,26 @@
 # ScriptOS sos-kernel 进入点与 VU/VS trap 入口（Task C1）。
 #
 # 运行形态（D29）：内核运行在 VS 模式（hivebase 的 guest），进程运行在 VU。
-# trap 入口保存当前进程上下文（sscratch = 当前进程 ctx 指针），在内核栈上
-# 调用 Rust 分发；切换后按 CURRENT_CTX 恢复新进程并 sret 回 VU。
+# trap 入口保存当前 Thread 的 TrapFrame（sscratch = 当前 frame 指针），在该
+# Thread 独占的 kernel stack 上调用 Rust 分发；切换后按三个独立 current
+# projections 恢复 TrapFrame、AddressSpace 与 kernel stack 并 sret 回 VU。
 #
-# ProcessContext 布局（与 proc.rs 一致）：
-#   ctx->regs[x1]  @ 0x008
-#   ctx->regs[x31] @ 0x0F8
-#   ctx->sepc      @ 0x100
-#   ctx->satp      @ 0x108
+# TrapFrame 布局（与 proc.rs 编译期断言一致）：
+#   frame->regs[x1]  @ 0x008
+#   frame->regs[x31] @ 0x0F8
+#   frame->sepc      @ 0x100
+# satp 不属于 TrapFrame，只从 CURRENT_ADDRESS_SPACE_SATP 读取。
+
+# Formal Native ABI 编译期常量。数值由 main.rs 的 global_asm `const` operand
+# 直接取自 shared::kernel_abi；这里不允许写字面编号。当前只建立 Rust/assembly
+# 单一来源，旧 dispatcher 完成纵向切换前不按这些 `.equ` 分发。
+    .equ SOS_KERNEL_ABI_REVISION,        {sos_kernel_abi_revision}
+    .equ SOS_NATIVE_TRAP_ABI,            {sos_native_trap_abi}
+    .equ SOS_CALL_CAP_INVOKE,             {sos_call_cap_invoke}
+    .equ SOS_CALL_WAIT_CONTROL,           {sos_call_wait_control}
+    .equ SOS_CALL_CURRENT_EXECUTION,       {sos_call_current_execution}
+    .equ SOS_HANDLE_SLOT_BITS,             {sos_handle_slot_bits}
+    .equ SOS_HANDLE_GENERATION_BITS,       {sos_handle_generation_bits}
 
     .section .text.entry
     .globl _start
@@ -30,46 +42,26 @@ _start:
     j       .
 
 # ---------------------------------------------------------------------------
-# 内核 trap 入口（stvec 指向这里）：VU 来源 trap 与 VS 级定时器中断。
+# 内核 trap 入口（stvec 指向这里）只接受 VU 来源 trap。用户运行时 sscratch
+# 是当前 TrapFrame 指针；进入内核并保存 frame 后立即清零 sscratch。因而：
+# - sscratch != 0：来自 VU，保存完整整数 frame，切到 per-Thread kernel stack；
+# - sscratch == 0：来自内核或发生错误重入，确定性 kernel_panic。
 #
-# 两种来源（按 sepc 地址区间区分，**不用 sstatus.SPP**——SPP 会被 HS trap
-# 往返的 hypervisor 寄存器 swap 污染为脏值，不可依赖；实测 QEMU 11 中
-# VSTI 在 VU 交付后 mstatus.SPP 仍为 1）：
-# - sepc < 0x80000000（用户区）：保存当前进程上下文（sscratch = 当前进程
-#   ctx 指针），handler 处理后 resume_proc 清 SPP 回 VU。
-# - sepc >= 0x80000000（内核区）：内核态被中断/异常打断，不保存进程上下文
-#   （外层 from-U trap 已保存），直接调 handler，返回后 sret 回 S 断点。
-# 若 sscratch 未初始化（内核自身异常且无外层 trap）→ kernel_panic 诊断停机。
-# **W2 修复（2026-08-17，coder 定位）**：进程 t1 的保存移到 sepc 暂存判定
-# 之前（原实现先 csrr t1,sepc 覆盖 t1 再保存——FS-1 已入档的「内核 trap
-# 入口先覆盖 t1 再保存」既存缺陷；VU 进程的 t1 在每次陷阱后变 0/1，
-# 编译器把循环不变量放 t1 的代码被 VSTI 打断即用 0 值继续——W2 实测
-# B workspace 的 store 的 FastCDC GEAR 表基址在 t1，VSTI 落入循环 →
-# ld 0 → scause=13 sepc=0x40005774 stval=0 死亡）。
+# 不再按 sepc 地址区间猜测来源，也不保留 from-S 恢复支路。内核态始终
+# SIE=0；若该不变量失效，失败必须可见，不能在半保存状态继续执行。
 # ---------------------------------------------------------------------------
     .balign 4
     .globl _kernel_trap
     .option push
     .option norelax
 _kernel_trap:
-    csrrw   t0, sscratch, t0    # t0 = 当前进程 ctx，sscratch = 进程 t0
+    csrrw   t0, sscratch, t0    # t0 = 当前 TrapFrame，sscratch = 用户 t0
     beqz    t0, 3f
 
-    # 进程 t1 先保存——修复 FS-1 已入档的既存缺陷（「内核 trap 入口先覆盖
-    # t1 再保存」）：原实现先 csrr t1,sepc 覆盖 t1 再 sd 保存，VU 进程的
-    # t1 在每次陷阱后变 0/1——编译器把循环不变量放 t1 的代码被 VSTI 打断
-    # 即用 0 值继续（W2 实测：B workspace 的 store 的 FastCDC GEAR 表基址
-    # 在 t1，VSTI 落入循环 → ld 0 → scause=13 sepc=0x40005774 stval=0
-    # 死亡）。保存必须在任何 t1 暂存之前。from-S 路径（下方 sepc 判定）对
-    # 本 ctx[x6] 的写入为内核 t1 残值——该路径按 C2 纪律不可达（内核态
-    # SIE=0 屏蔽，仅纵深防御），外层 from-U 恢复路径不受影响。
-    sd      x6, 0x030(t0)        # 进程 t1 先保存（t1 随后要作暂存）
+    # t1 必须在任何暂存使用之前保存；W2 曾因先覆盖 t1 导致用户循环状态损坏。
+    sd      x6, 0x030(t0)
 
-    csrr    t1, sepc
-    srli    t1, t1, 31         # sepc >= 0x80000000（内核区）→ 1；用户区 → 0
-    bnez    t1, trap_from_s
-
-    # 保存进程通用寄存器（x0 恒 0 不保存；x6/t1 已在上方保存）
+    # 保存用户整数寄存器（x0 恒 0 不保存；x6/t1 已保存）。
     sd      x1, 0x008(t0)
     sd      x2, 0x010(t0)
     sd      x3, 0x018(t0)
@@ -100,48 +92,41 @@ _kernel_trap:
     sd      x30, 0x0F0(t0)
     sd      x31, 0x0F8(t0)
     csrr    t1, sscratch
-    sd      t1, 0x028(t0)        # 进程 t0
+    sd      t1, 0x028(t0)        # 用户 t0
 
     csrr    t1, sepc
-    sd      t1, 0x100(t0)        # ctx->sepc
-    csrr    t1, satp
-    sd      t1, 0x108(t0)        # ctx->satp
+    sd      t1, 0x100(t0)        # frame->sepc
+    csrw    sscratch, zero       # kernel-domain marker；嵌套 trap 必须 panic
 
-    # 时序缺陷修复（C2 review 根因闭环 2026-08-13，纵深防御）：内核态全程
-    # 屏蔽 VS 定时器中断。根因在 HS 侧（hivebase resume_guest 的 sret 前
-    # SIE=1 窗口，见 hs_entry.S 根因注释），本侧屏蔽消除同一链条的第二环：
-    # QEMU 11 的 VS↔HS 往返对 guest sstatus 有交换污染——trap 交付清 SIE
-    # 但 SPIE 保持 1，handler 内任何 SBI ecall 往返后内核态 SIE 被恢复为
-    # 1，VSTIP 一旦 pending 即在内核态交付（from-S 路径），打断 handler
-    # 半成品并破坏其 t 寄存器临时值。这里清 SPIE=0：此后每次 HS 往返恢复
-    # SIE←SPIE=0，内核态 SIE 恒 0，VSTI 只能等到 sret 回 VU 后交付
-    # （from-U 路径，状态完整）。
+    # SPIE 清零确保 handler 内 SBI 往返后内核态 SIE 仍为 0。
     li      t2, 0x20
     csrc    sstatus, t2
 
-    # 切到内核栈，调用 Rust 分发：a0=scause, a1=sepc, a2=stval
-    la      sp, _stack_top
+    # 切到当前 Thread 独占 kernel stack，调用 Rust 分发。
+    la      t2, CURRENT_KERNEL_STACK_TOP
+    ld      sp, 0(t2)
+    beqz    sp, 3f
     csrr    a0, scause
     csrr    a1, sepc
     csrr    a2, stval
     call    kernel_trap_handle
-    # 返回 0/1 都恢复 CURRENT_CTX 指向的进程（可能已被 handler 切换）。
-    # sret 前最终 sstatus 显式写死（不依赖 HS 往返保留值）：
-    #   SPP=0 回 VU；SIE=0 内核态不接中断；SPIE=1 → sret 后 VU 恢复 SIE=1。
-    li      t2, 0x102           # SPP | SIE（csrc 立即数仅 5 位，寄存器形式）
+    # 返回 0/1 都恢复 CURRENT_CTX 指向的 Thread。返回边界强制整数 execution
+    # class：清 SPP/SIE/VS/FS/SUM/MXR，仅置 SPIE，sret 后 VU SIE=1。
+    li      t2, 0xC6702         # SPP|SIE|VS|FS|SUM|MXR
     csrc    sstatus, t2
-    li      t2, 0x20            # SPIE
+    li      t2, 0x20
     csrs    sstatus, t2
 
 resume_proc:
     la      t0, CURRENT_CTX
-    ld      t0, 0(t0)            # t0 = 当前进程 ctx
+    ld      t0, 0(t0)            # t0 = 当前 Thread TrapFrame
     ld      t1, 0x100(t0)
     csrw    sepc, t1
-    ld      t1, 0x108(t0)
+    la      t1, CURRENT_ADDRESS_SPACE_SATP
+    ld      t1, 0(t1)
     csrw    satp, t1
-    sfence.vma                   # satp 写后刷新（含同值写入）
-    csrw    sscratch, t0         # 下次 trap 需要 ctx 指针
+    sfence.vma
+    csrw    sscratch, t0         # user-domain marker + 下次 trap 的 frame
     ld      x1, 0x008(t0)
     ld      x2, 0x010(t0)
     ld      x3, 0x018(t0)
@@ -172,29 +157,13 @@ resume_proc:
     ld      x29, 0x0E8(t0)
     ld      x30, 0x0F0(t0)
     ld      x31, 0x0F8(t0)
-    ld      x5, 0x028(t0)        # 进程 t0 最后恢复（t0 作基址）
+    ld      x5, 0x028(t0)        # 用户 t0 最后恢复（t0 作基址）
     sret
     .option pop
 
-# 内核态（S）被 VS 级中断/异常打断：不交换 sscratch、不保存进程上下文
-# （外层 from-U trap 已保存）；handler 处理后 sret 回 S 断点。
-# 时序缺陷修复（C2 review 根因闭环 2026-08-13，纵深防御）：入口清
-# SIE+SPIE——本路径内的任何 SBI ecall 往返后 SIE 保持 0（HS 往返按
-# SIE←SPIE 恢复），sret 回内核断点后不被重入。VSTI 分支见 trap.rs：
-# 内核态交付只应答定时器、不做轮转（防御，SIE 屏蔽后该分支不可达）。
-trap_from_s:
-    # 诊断：设内核栈（S 态被中断时 sp 是打断点的 sp，可能是进程 sp=0）
-    la      sp, _stack_top
-    li      t2, 0x22            # SIE | SPIE
-    csrc    sstatus, t2
-    csrr    a0, scause
-    csrr    a1, sepc
-    csrr    a2, stval
-    call    kernel_trap_handle
-    sret
-
-# 内核自身 trap（sscratch 未初始化）：确定性诊断停机
+# 内核自身 trap / 错误重入：确定性诊断停机。
 3:
+    csrw    sscratch, zero
     la      sp, _stack_top
     csrr    a0, scause
     csrr    a1, sepc
@@ -202,52 +171,12 @@ trap_from_s:
     j       .
 
 # ---------------------------------------------------------------------------
-# 首次进入进程：Rust 调用 _enter_user(ctx)（extern "C"，a0 = ctx），不返回。
-# 前置：sstatus.SPP=0（由 Rust 侧清）、SPIE=1（sret 恢复 SIE）。
+# 首次进入 Thread：Rust 已经通过 switch_to_thread 发布三个 current
+# projections；复用唯一恢复尾段，不接受第二份 ctx 参数。
 # ---------------------------------------------------------------------------
     .globl _enter_user
     .option push
     .option norelax
 _enter_user:
-    la      t1, CURRENT_CTX
-    sd      a0, 0(t1)
-    mv      t0, a0
-    ld      t1, 0x100(t0)
-    csrw    sepc, t1
-    ld      t1, 0x108(t0)
-    csrw    satp, t1
-    sfence.vma
-    csrw    sscratch, t0
-    ld      x1, 0x008(t0)
-    ld      x2, 0x010(t0)
-    ld      x3, 0x018(t0)
-    ld      x4, 0x020(t0)
-    ld      x6, 0x030(t0)
-    ld      x7, 0x038(t0)
-    ld      x8, 0x040(t0)
-    ld      x9, 0x048(t0)
-    ld      x10, 0x050(t0)
-    ld      x11, 0x058(t0)
-    ld      x12, 0x060(t0)
-    ld      x13, 0x068(t0)
-    ld      x14, 0x070(t0)
-    ld      x15, 0x078(t0)
-    ld      x16, 0x080(t0)
-    ld      x17, 0x088(t0)
-    ld      x18, 0x090(t0)
-    ld      x19, 0x098(t0)
-    ld      x20, 0x0A0(t0)
-    ld      x21, 0x0A8(t0)
-    ld      x22, 0x0B0(t0)
-    ld      x23, 0x0B8(t0)
-    ld      x24, 0x0C0(t0)
-    ld      x25, 0x0C8(t0)
-    ld      x26, 0x0D0(t0)
-    ld      x27, 0x0D8(t0)
-    ld      x28, 0x0E0(t0)
-    ld      x29, 0x0E8(t0)
-    ld      x30, 0x0F0(t0)
-    ld      x31, 0x0F8(t0)
-    ld      x5, 0x028(t0)
-    sret
+    j       resume_proc
     .option pop

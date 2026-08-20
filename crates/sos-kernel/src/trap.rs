@@ -27,8 +27,9 @@
 //! F1b 死亡转换（D43）：VU 致命 fault（非法指令 scause=2、用户态 load/store
 //! page fault 13/15、未知 syscall）不再整机 halt——与 exit syscall 完全同款
 //! 的死亡转换（复用 exit_process）+ 结构化诊断行（pid + scause + sepc +
-//! stval）+ 向注册 watcher 投递死亡记录（exactly-once）。内核态 trap
-//! （sepc ≥ 0x80000000）保持 PANIC 停机（内核语义错误）。
+//! stval）+ 向注册 watcher 投递死亡记录（exactly-once）。内核态 trap 由
+//! entry.S 的 `sscratch == 0` 不变量直接导向 kernel_panic，不再猜测 sepc
+//! 地址范围。
 //!
 //! D1/D2 场景编排（与 C1/C2 的片计数证据行同风格）：C2 OK 行提前到片 6 打印
 //! （原片 10）——D1/D2 终局（service-ipc-reg 退出）可能在片 10 之前到达，
@@ -64,9 +65,9 @@ const TOTAL_SLICES_C1: usize = 6;
 /// D2 沿用——终局由服务退出信号驱动，见模块头注释）。
 const TOTAL_SLICES_C2: usize = 6;
 
-/// 片计数与当前进程下标（place 访问、不取引用；单 hart 顺序执行）。
+/// 片计数（place 访问、不取引用；单 hart 顺序执行）。当前 Process/Thread
+/// 只允许从 proc 的原子 current projections 推导，不保留第二份 CURRENT。
 static mut SLICE_COUNT: usize = 0;
-static mut CURRENT: usize = 0;
 static mut C1_DONE_PRINTED: bool = false;
 static mut C2_DONE_PRINTED: bool = false;
 /// D1 证据标志：service-pm（well-known pid 1）已退出（D1 场景编排；
@@ -84,17 +85,10 @@ fn set_slice_count(v: usize) {
     unsafe { SLICE_COUNT = v };
 }
 
-fn current() -> usize {
-    unsafe { CURRENT }
-}
-
-fn set_current(v: usize) {
-    unsafe { CURRENT = v };
-}
-
 /// 由 entry.S 调用（C ABI：a0=scause, a1=sepc, a2=stval）。
-/// 返回 0 = 恢复原进程；非 0 = 恢复 CURRENT_CTX（可能已切换）。
-/// 进入本函数时当前进程上下文已由 entry.S 保存（含 trap 时 sepc/satp）。
+/// 返回 0 = 恢复原 Thread；非 0 = 恢复 CURRENT_CTX（可能已切换）。
+/// 进入本函数时当前 Thread 的 TrapFrame 已由 entry.S 保存；AddressSpace satp
+/// 和 kernel stack 是独立 current projections，不属于 TrapFrame。
 #[no_mangle]
 extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> usize {
     if scause >> (usize::BITS - 1) == 1 {
@@ -105,16 +99,6 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
             // HS 转发下一次 set_timer 时也会清）。随后经 ecall set_timer
             // 编程下一片即完成对注入的应答。
             csr::write_sip(csr::read_sip() & !(1 << 6));
-            // 时序缺陷修复（C2 review 根因闭环 2026-08-13，纵深防御）：
-            // 内核态（from-S，sepc 在内核区）交付的 VSTI 只应答 + 重编程
-            // 定时器，不做轮转——轮转会修改 CURRENT_CTX 并破坏 handler
-            // 的 t 寄存器半成品状态。根因（HS resume 尾部 SIE=1 窗口）已
-            // 在 hivebase hs_entry.S 修复；entry.S 的 SIE/SPIE 屏蔽使本
-            // 分支不可达，保留为纵深防御。
-            if sepc >= 0x8000_0000 {
-                ecall_set_timer(csr::rdtime() + TIME_SLICE);
-                return 0;
-            }
             let slice = slice_count() + 1;
             set_slice_count(slice);
             // Task K（NORMAL）：C1/C2 证据行与 timer tick/switch 行 = 场景
@@ -144,18 +128,22 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
                 ecall_shutdown();
                 halt(); // 防御：shutdown 正常不返回
             }
-            // 时间片轮转：跳过 Blocked/Exited（不占时间片）
-            let old = current();
-            let next = match proc::next_running(old) {
-                Some(p) => p,
+            // 时间片轮转：Process 不可调度；当前 Running Thread 先提交为
+            // Ready，再从 Thread 表选择下一个 Ready。
+            let old_thread = proc::current_thread();
+            let old_process = proc::thread_process(old_thread);
+            proc::make_ready(old_thread);
+            let next_thread = match proc::next_ready_thread(old_thread) {
+                Some(thread) => thread,
                 None => {
-                    // 无 Running 进程（全部 Blocked/Exited = 调度死锁），诊断停机
-                    putstr("[sos-kernel] PANIC: no running process (scheduling deadlock), halting\n");
+                    // WAIT-1 引入 IdleThread 前的迁移期防御。由于旧 Running
+                    // 已转 Ready，正常情况下至少会重新选择它自己。
+                    putstr("[sos-kernel] PANIC: no ready thread after timer tick, halting\n");
                     halt();
                 }
             };
-            set_current(next);
-            proc::switch_to(next);
+            proc::switch_to_thread(next_thread);
+            let next_process = proc::thread_process(next_thread);
             // 编程下一片定时器（ecall → HS 转发 set_timer → M 写 mtimecmp）
             ecall_set_timer(csr::rdtime() + TIME_SLICE);
             // Task K（NORMAL）：timer tick/switch 行 = 噪音类，源头抑制。
@@ -163,9 +151,11 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
                 putstr("[sos-kernel] timer tick ");
                 putstr(crate::console::putdec_str(slice));
                 putstr(": switch to ");
-                putstr(proc::name(next));
-                if next == old {
-                    putstr(" (only running; others blocked)");
+                putstr(proc::name(next_process));
+                if next_thread == old_thread {
+                    putstr(" (only ready thread; others waiting)");
+                } else if next_process == old_process {
+                    putstr(" (another Thread in same Process)");
                 }
                 putstr("\n");
             }
@@ -182,10 +172,11 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
     match scause {
         8 => {
             // ecall from U（VU syscall，编号见 shared/）
-            let cur = current();
+            let cur_thread = proc::current_thread();
+            let cur = proc::current_process();
             // 先取参数（借用只覆盖读取；各分支按需重新借用）
             let (a7, a0, a1, a2, a3) = {
-                let ctx = unsafe { proc::proc_ctx_mut(cur) };
+                let ctx = unsafe { proc::thread_frame_mut(cur_thread) };
                 (
                     ctx.regs[17] as u32,
                     ctx.regs[10],
@@ -197,22 +188,22 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
             match a7 {
                 SYSCALL_PRINT => {
                     putchar(a0 as u8);
-                    let ctx = unsafe { proc::proc_ctx_mut(cur) };
+                    let ctx = unsafe { proc::thread_frame_mut(cur_thread) };
                     ctx.sepc += 4; // ecall 4 字节
                     0 // 恢复原进程
                 }
                 SYSCALL_YIELD => {
                     // 主动让出：轮转主驱动是定时器，yield 仅作语义入口。
-                    let ctx = unsafe { proc::proc_ctx_mut(cur) };
+                    let ctx = unsafe { proc::thread_frame_mut(cur_thread) };
                     ctx.sepc += 4;
-                    match proc::next_running(cur) {
-                        Some(next) => {
-                            set_current(next);
-                            proc::switch_to(next);
+                    proc::make_ready(cur_thread);
+                    match proc::next_ready_thread(cur_thread) {
+                        Some(next_thread) => {
+                            proc::switch_to_thread(next_thread);
                             1
                         }
                         None => {
-                            putstr("[sos-kernel] PANIC: yield with no running process, halting\n");
+                            putstr("[sos-kernel] PANIC: yield with no ready thread, halting\n");
                             halt();
                         }
                     }
@@ -220,31 +211,30 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
                 SYSCALL_IPC_SEND => {
                     // a0=recver pid、a1=消息指针；返回 a0=Error（结构化）
                     let err = unsafe { crate::ipc::ipc_send(cur, a0, a1) };
-                    let ctx = unsafe { proc::proc_ctx_mut(cur) };
+                    let ctx = unsafe { proc::thread_frame_mut(cur_thread) };
                     ctx.regs[10] = err as usize;
                     ctx.sepc += 4;
                     0
                 }
                 SYSCALL_IPC_RECV => {
-                    // a0=消息指针；空队列 → Blocked（调度器跳过），
+                    // a0=消息指针；空队列 → 当前 Thread 等待（调度器跳过），
                     // 唤醒时内核回填消息 + a0=Success。
                     match unsafe { crate::ipc::ipc_recv(cur, a0) } {
                         crate::ipc::RecvOutcome::Ok => {
-                            let ctx = unsafe { proc::proc_ctx_mut(cur) };
+                            let ctx = unsafe { proc::thread_frame_mut(cur_thread) };
                             ctx.sepc += 4;
                             0
                         }
                         crate::ipc::RecvOutcome::Blocked => {
-                            let ctx = unsafe { proc::proc_ctx_mut(cur) };
+                            let ctx = unsafe { proc::thread_frame_mut(cur_thread) };
                             ctx.sepc += 4; // 唤醒后从 ecall 下一条恢复
-                            match proc::next_running(cur) {
-                                Some(next) => {
-                                    set_current(next);
-                                    proc::switch_to(next);
+                            match proc::next_ready_thread(cur_thread) {
+                                Some(next_thread) => {
+                                    proc::switch_to_thread(next_thread);
                                     1
                                 }
                                 None => {
-                                    putstr("[sos-kernel] PANIC: recv-block with no running process, halting\n");
+                                    putstr("[sos-kernel] PANIC: recv-block with no ready thread, halting\n");
                                     halt();
                                 }
                             }
@@ -256,14 +246,14 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
                     // a1=大小、a2=目标 VA。成功 a0=Success、a1=新 pid。
                     match proc::create_process(a0, a1, a2) {
                         Ok(pid) => {
-                            let ctx = unsafe { proc::proc_ctx_mut(cur) };
+                            let ctx = unsafe { proc::thread_frame_mut(cur_thread) };
                             ctx.regs[10] = shared::Error::Success as usize;
                             ctx.regs[11] = pid;
                             ctx.sepc += 4;
                             0
                         }
                         Err(e) => {
-                            let ctx = unsafe { proc::proc_ctx_mut(cur) };
+                            let ctx = unsafe { proc::thread_frame_mut(cur_thread) };
                             ctx.regs[10] = e as usize;
                             ctx.regs[11] = 0;
                             ctx.sepc += 4;
@@ -273,14 +263,14 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
                 }
                 SYSCALL_MAP_BLOCK => {
                     let err = crate::mmu::map_block(a0, a1, a2, a3);
-                    let ctx = unsafe { proc::proc_ctx_mut(cur) };
+                    let ctx = unsafe { proc::thread_frame_mut(cur_thread) };
                     ctx.regs[10] = err as usize;
                     ctx.sepc += 4;
                     0
                 }
                 SYSCALL_UNMAP_BLOCK => {
                     let err = crate::mmu::unmap_block(a0, a1);
-                    let ctx = unsafe { proc::proc_ctx_mut(cur) };
+                    let ctx = unsafe { proc::thread_frame_mut(cur_thread) };
                     ctx.regs[10] = err as usize;
                     ctx.sepc += 4;
                     0
@@ -311,14 +301,14 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
                             putstr("[sos-kernel] D2 phase: service-ipc-reg exited (well-known pid 3), D2 evidence complete\n");
                         }
                     }
-                    return death_switch(cur);
+                    return death_switch(cur_thread);
                 }
                 SYSCALL_WATCH => {
                     // F1b（D43 + 用户裁决）：a0 = 被观察 pid、a1 = op
                     // （0 注册 / 1 清除），watcher = 调用者自身。
                     // 内核只记录观察关系并报告死亡事实，不承载依赖/服务语义。
                     let err = proc::watch(a0, a1, cur);
-                    let ctx = unsafe { proc::proc_ctx_mut(cur) };
+                    let ctx = unsafe { proc::thread_frame_mut(cur_thread) };
                     ctx.regs[10] = err as usize;
                     ctx.sepc += 4;
                     0
@@ -329,7 +319,7 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
                     // 转发硬件时间事实，不承载任何权限语义（检查在服务层）。
                     // u64 拆 a0 = 低 32 位、a1 = 高 32 位（shared 契约）。
                     let t = csr::rdtime();
-                    let ctx = unsafe { proc::proc_ctx_mut(cur) };
+                    let ctx = unsafe { proc::thread_frame_mut(cur_thread) };
                     ctx.regs[10] = t & 0xFFFF_FFFF;
                     ctx.regs[11] = t >> 32;
                     ctx.sepc += 4;
@@ -343,7 +333,7 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
                     // NoData 结构化错误（a0=Error::NoData）；字符映射为
                     // a0=Success + a1=字符。输入缓冲在 shell 层（读行循环）。
                     let c = crate::console::ecall_getchar();
-                    let ctx = unsafe { proc::proc_ctx_mut(cur) };
+                    let ctx = unsafe { proc::thread_frame_mut(cur_thread) };
                     if (c as u32) == u32::MAX {
                         ctx.regs[10] = shared::Error::NoData as usize;
                     } else {
@@ -358,17 +348,20 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
                     // W2 追加 5/6；MEM-1 追加 7 grow；MEM-5 追加 8 quota；
                     // MEM-6 追加 9 shrink）、a1=id、a2=reserved（op 0–6/8
                     // 必须 0；op 7/9 = 2MiB 单位数，必须 ≥1）。内核只校验/转发。
-                    if a0 > 9 || (a0 != 7 && a0 != 9 && a2 != 0) || ((a0 == 7 || a0 == 9) && a2 == 0) {
-                        let ctx = unsafe { proc::proc_ctx_mut(cur) };
+                    if a0 > 9
+                        || (a0 != 7 && a0 != 9 && a2 != 0)
+                        || ((a0 == 7 || a0 == 9) && a2 == 0)
+                    {
+                        let ctx = unsafe { proc::thread_frame_mut(cur_thread) };
                         ctx.regs[10] = shared::Error::InvalidArg as usize;
                         ctx.regs[11] = 0;
                     } else {
                         let (err, data) = crate::console::ecall_workspace(a0, a1, a2);
-                        let ctx = unsafe { proc::proc_ctx_mut(cur) };
+                        let ctx = unsafe { proc::thread_frame_mut(cur_thread) };
                         ctx.regs[10] = err;
                         ctx.regs[11] = data;
                     }
-                    let ctx = unsafe { proc::proc_ctx_mut(cur) };
+                    let ctx = unsafe { proc::thread_frame_mut(cur_thread) };
                     ctx.sepc += 4;
                     0
                 }
@@ -385,7 +378,7 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
                     puthex(sepc);
                     putstr(" — death transition (F1b)\n");
                     death_convert(cur, shared::DeathCause::Fault);
-                    return death_switch(cur);
+                    return death_switch(cur_thread);
                 }
             }
         }
@@ -395,8 +388,9 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
             // 同款 exit_process），其余进程/guest 继续（与 B1 guest 级隔离
             // 分层一致）。内核态 trap（sepc ≥ 0x80000000）保持 PANIC 停机
             // ——那是内核语义错误，不是进程死亡。
-            let cur = current();
-            if sepc < 0x8000_0000 && (other == 2 || other == 13 || other == 15) {
+            let cur_thread = proc::current_thread();
+            let cur = proc::thread_process(cur_thread);
+            if other == 2 || other == 13 || other == 15 {
                 putstr("[sos-kernel] fatal: pid ");
                 putdec(cur);
                 putstr(" (");
@@ -409,7 +403,7 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
                 puthex(stval);
                 putstr(" — VU fatal trap, death transition (F1b)\n");
                 death_convert(cur, shared::DeathCause::Fault);
-                return death_switch(cur);
+                return death_switch(cur_thread);
             }
             putstr("[sos-kernel] PANIC: unhandled trap scause=");
             puthex(other);
@@ -428,9 +422,9 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
 /// （Required Invariants ④：复用 exit_process，禁止第二套死亡逻辑）。
 /// 顺序：先取 watcher（exit_process 复位槽会清空 watch 表）→ 同款
 /// exit_process 转换 → 死亡记录 exactly-once 投递（无 watcher = 结构化
-/// 日志，不静默）。调用方随后经 [`death_switch`] 切到下一 Running 进程。
+/// 日志，不静默）。调用方随后经 [`death_switch`] 切到下一 Ready Thread。
 fn death_convert(pid: usize, cause: shared::DeathCause) {
-    let watcher = unsafe { proc::proc_ctx_mut(pid) }.watcher;
+    let watcher = proc::watcher(pid);
     proc::exit_process(pid);
     if watcher == proc::WATCHER_NONE {
         // 三模式 debug 分级（2026-08-17）：watcher-none 行 = 退出转换噪音
@@ -449,16 +443,16 @@ fn death_convert(pid: usize, cause: shared::DeathCause) {
 }
 
 /// F1b（D43）：死亡转换后的调度切换（exit syscall 与致命 fault 共用的
-/// 尾段）。返回 trap 分发返回值：1 = 恢复切换后的 CURRENT_CTX。
-fn death_switch(pid: usize) -> usize {
-    match proc::next_running(pid) {
-        Some(next) => {
-            set_current(next);
-            proc::switch_to(next);
+/// 尾段）。`after_thread` 可已由 exit_process finalization；这里只用槽号决定
+/// 扫描起点。返回 trap 分发返回值：1 = 恢复切换后的 CURRENT_CTX。
+fn death_switch(after_thread: usize) -> usize {
+    match proc::next_ready_thread(after_thread) {
+        Some(next_thread) => {
+            proc::switch_to_thread(next_thread);
             1
         }
         None => {
-            putstr("[sos-kernel] PANIC: death transition with no running process, halting\n");
+            putstr("[sos-kernel] PANIC: death transition with no ready thread, halting\n");
             halt();
         }
     }
@@ -477,7 +471,8 @@ extern "C" fn kernel_panic(scause: usize, sepc: usize) -> ! {
 
 /// 初始化进程表并进入第一个进程（rust_main 调用）。
 pub fn start_scheduler() -> ! {
-    proc::switch_to(0);
+    let first_thread = proc::initial_thread(proc::SLOT_P1);
+    proc::switch_to_thread(first_thread);
 
     // stvec = 内核 trap 入口（VS 的 trap：VU syscall 与 VS 级定时器中断）
     csr::write_stvec(_kernel_trap as usize);
@@ -502,20 +497,28 @@ pub fn start_scheduler() -> ! {
     // 窗口，见 hs_entry.S 根因注释）；本侧消除同一链条的 guest 侧环节——
     // QEMU 11 的 HS 往返按 SIE←SPIE 恢复 sstatus，若内核态 SPIE=1 则每次
     // SBI ecall 往返后内核态 SIE 恢复为 1，VSTIP pending 时即在内核态
-    // 交付（from-S），打断 handler 半成品。修复：内核态保持 SIE=0
-    // （SPIE 亦保持 0，见 entry.S）；sret 前最后时刻置 SPIE=1——sret 后
-    // VU 侧 SIE←SPIE=1，VSTI 在 VU 态交付（from-U 路径，上下文完整）。
-    let sstatus = (csr::read_sstatus() & !(1 << 8) & !(1 << 2)) | (1 << 5);
-    csr::write_sstatus(sstatus); // SPP=0 回 VU、SIE=0、SPIE=1
+    // 交付到 kernel domain，打断 handler 半成品。修复：内核态保持 SIE=0；
+    // entry.S 保存 frame 后也清 SPIE，且 `sscratch=0` 让任何错误重入确定性
+    // panic。sret 前最后时刻置 SPIE=1，回到 VU 后才重新允许 VSTI。
+    const SSTATUS_SIE: usize = 1 << 1;
+    const SSTATUS_SPIE: usize = 1 << 5;
+    const SSTATUS_SPP: usize = 1 << 8;
+    const SSTATUS_VS: usize = 3 << 9;
+    const SSTATUS_FS: usize = 3 << 13;
+    const SSTATUS_SUM: usize = 1 << 18;
+    const SSTATUS_MXR: usize = 1 << 19;
+    let sstatus = (csr::read_sstatus()
+        & !(SSTATUS_SIE | SSTATUS_SPP | SSTATUS_VS | SSTATUS_FS | SSTATUS_SUM | SSTATUS_MXR))
+        | SSTATUS_SPIE;
+    csr::write_sstatus(sstatus);
 
-    let ctx_ptr = proc::current_ctx_ptr() as *mut proc::ProcessContext;
     unsafe {
-        _enter_user(ctx_ptr);
+        _enter_user();
     }
     halt(); // 不可达
 }
 
 extern "C" {
     fn _kernel_trap();
-    fn _enter_user(ctx: *mut proc::ProcessContext);
+    fn _enter_user();
 }

@@ -3,7 +3,8 @@
 //! D1 演进（E5 落地，D33）：每进程独立 Sv39 根页表 ——
 //! - **内核区共享**：所有根（含内核自身根与各进程根）的 root[2] 都指向同一个
 //!   `KERNEL_MID_KERNEL`（0x85000000..0x87000000 恒等、U=0）；内核在 trap 内
-//!   总是以「当前进程的根」运行（entry.S resume 恢复 ctx->satp），因此内核代码
+//!   总是以「当前进程的根」运行（entry.S 从独立 AddressSpace projection 恢复
+//!   satp），因此内核代码
 //!   在任何进程上下文都可寻址。
 //! - **用户区独立**：进程 i 的 root[1] 指向 `PROC_MIDS_USER[i]`（U=1 leaf），
 //!   只含该进程自己的映射；P1/P2 从 Task C 的共享根迁移为各持独立根
@@ -181,10 +182,16 @@ const _: () = {
     assert!(MM_POOL_END <= P1_HPA);
     assert!(IP_HPA + MEGAPAGE <= MM_POOL_START);
     // F1 池扩展块几何：CS 镜像块与 P3 镜像块（死亡镜像复用，裁决 2026-08-14）
-    assert!(MM_POOL_REUSE_CS % MEGAPAGE == 0 && MM_POOL_REUSE_CS >= IMG_HPA_MIN
-        && MM_POOL_REUSE_CS + MEGAPAGE <= KERNEL_VBASE + KERNEL_VSIZE);
-    assert!(MM_POOL_REUSE_P3 % MEGAPAGE == 0 && MM_POOL_REUSE_P3 >= IMG_HPA_MIN
-        && MM_POOL_REUSE_P3 + MEGAPAGE <= KERNEL_VBASE + KERNEL_VSIZE);
+    assert!(
+        MM_POOL_REUSE_CS % MEGAPAGE == 0
+            && MM_POOL_REUSE_CS >= IMG_HPA_MIN
+            && MM_POOL_REUSE_CS + MEGAPAGE <= KERNEL_VBASE + KERNEL_VSIZE
+    );
+    assert!(
+        MM_POOL_REUSE_P3 % MEGAPAGE == 0
+            && MM_POOL_REUSE_P3 >= IMG_HPA_MIN
+            && MM_POOL_REUSE_P3 + MEGAPAGE <= KERNEL_VBASE + KERNEL_VSIZE
+    );
     // 池块 7 = client-store 镜像块（sos-services store_protocol::CLIENT_HPA）
     assert!(MM_POOL_REUSE_CS == 0x8640_0000);
     // 池块 8 = P3 镜像块
@@ -193,7 +200,9 @@ const _: () = {
     assert!(MM_POOL_REUSE_CS >= MM_POOL_END && MM_POOL_REUSE_CS != MM_POOL_END);
     assert!(MM_POOL_REUSE_CS + MEGAPAGE == ASM_HPA);
     assert!(ASM_HPA + MEGAPAGE == P1_HPA);
-    assert!(MM_POOL_REUSE_P3 > ASM_HPA && MM_POOL_REUSE_P3 + MEGAPAGE <= KERNEL_VBASE + KERNEL_VSIZE);
+    assert!(
+        MM_POOL_REUSE_P3 > ASM_HPA && MM_POOL_REUSE_P3 + MEGAPAGE <= KERNEL_VBASE + KERNEL_VSIZE
+    );
     // 复用块不与常活镜像（ASM/P1/P2/PM/MM/IP）重叠
     assert!(MM_POOL_REUSE_CS != ASM_HPA && MM_POOL_REUSE_P3 != ASM_HPA);
     assert!(MM_POOL_REUSE_CS != P1_HPA && MM_POOL_REUSE_CS != P2_HPA && MM_POOL_REUSE_CS != PM_HPA);
@@ -203,8 +212,14 @@ const _: () = {
     assert!(P1_HPA != P2_HPA && P1_HPA != PM_HPA && P1_HPA != P3_HPA);
     assert!(P2_HPA != PM_HPA && P2_HPA != P3_HPA && PM_HPA != P3_HPA);
     assert!(MM_HPA != IP_HPA && MM_HPA != P1_HPA && IP_HPA != P2_HPA);
-    assert!(ASM_HPA != MM_HPA && ASM_HPA != IP_HPA && ASM_HPA != P1_HPA
-        && ASM_HPA != P2_HPA && ASM_HPA != PM_HPA && ASM_HPA != P3_HPA);
+    assert!(
+        ASM_HPA != MM_HPA
+            && ASM_HPA != IP_HPA
+            && ASM_HPA != P1_HPA
+            && ASM_HPA != P2_HPA
+            && ASM_HPA != PM_HPA
+            && ASM_HPA != P3_HPA
+    );
     assert!(P1_VBASE % MEGAPAGE == 0 && P1_VBASE >= USER_VBASE && P1_VBASE < USER_VEND);
     assert!(P2_VBASE % MEGAPAGE == 0 && P2_VBASE >= USER_VBASE && P2_VBASE < USER_VEND);
     assert!(PM_VBASE % MEGAPAGE == 0 && PM_VBASE >= USER_VBASE && PM_VBASE < USER_VEND);
@@ -396,8 +411,11 @@ pub fn init() {
     // SAFETY：单 hart 顺序执行；只读一次，此后静态不变。
     unsafe {
         let byte = core::ptr::read_volatile(MODE_BYTE_ADDR as *const u8);
-        *BOOT_MODE.0.get() =
-            if byte == MODE_NORMAL || byte == MODE_DEBUG { byte } else { b'V' };
+        *BOOT_MODE.0.get() = if byte == MODE_NORMAL || byte == MODE_DEBUG {
+            byte
+        } else {
+            b'V'
+        };
     }
     // SAFETY：启动期单线程写入（见 KernelRoot 注释）。
     unsafe {
@@ -493,8 +511,12 @@ pub fn init_proc_root(i: usize) {
 pub fn teardown_proc_root(i: usize) {
     // SAFETY：单 hart 顺序执行。
     unsafe {
-        (&mut *PROC_ROOTS.0.get())[i].iter_mut().for_each(|p| *p = 0);
-        (&mut *PROC_MIDS_USER.0.get())[i].iter_mut().for_each(|p| *p = 0);
+        (&mut *PROC_ROOTS.0.get())[i]
+            .iter_mut()
+            .for_each(|p| *p = 0);
+        (&mut *PROC_MIDS_USER.0.get())[i]
+            .iter_mut()
+            .for_each(|p| *p = 0);
     }
     // 防御性刷新：若该根仍残留在某 TLB 中（不应发生——退出进程不再被调度），
     // 全量 sfence 清除。
@@ -507,7 +529,7 @@ pub fn teardown_proc_root(i: usize) {
 /// 中间表写入 2MiB leaf（U=1 + 按 perm 置 R/W/X）。返回 Error（结构化）。
 /// PT-5：a2 是 GPA（workspace 窗口），不是 HPA。
 pub fn map_block(pid: usize, va: usize, gpa: usize, perm: usize) -> Error {
-    if pid >= proc::MAX_PROCS || proc::state(pid) == proc::ProcState::Exited {
+    if !proc::is_alive(pid) {
         putstr("[sos-kernel] map_block: pid ");
         putdec(pid);
         putstr(" = InvalidPid (no such process)\n");
@@ -541,8 +563,7 @@ pub fn map_block(pid: usize, va: usize, gpa: usize, perm: usize) -> Error {
     unsafe {
         let mid = &mut (&mut *PROC_MIDS_USER.0.get())[pid];
         // perm bit0=R→PTE_R、bit1=W→PTE_W、bit2=X→PTE_X（位序一致）
-        mid[(va >> 21) & (MID_ENTRIES - 1)] =
-            (gpa >> 2) | PTE_USER_COMMON | (perm << 1);
+        mid[(va >> 21) & (MID_ENTRIES - 1)] = (gpa >> 2) | PTE_USER_COMMON | (perm << 1);
     }
     // 全量刷新：若 pid 是当前进程，新映射立即生效；其它进程不受影响。
     unsafe {
@@ -567,7 +588,7 @@ pub fn map_block(pid: usize, va: usize, gpa: usize, perm: usize) -> Error {
 /// SYSCALL_UNMAP_BLOCK（a0=pid、a1=VA）：清除进程 pid 用户中间表的对应
 /// 2MiB leaf。幂等：未映射的 VA 同样返回 Success（D1 语义）。
 pub fn unmap_block(pid: usize, va: usize) -> Error {
-    if pid >= proc::MAX_PROCS || proc::state(pid) == proc::ProcState::Exited {
+    if !proc::is_alive(pid) {
         putstr("[sos-kernel] unmap_block: pid ");
         putdec(pid);
         putstr(" = InvalidPid (no such process)\n");

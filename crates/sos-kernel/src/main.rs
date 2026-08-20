@@ -36,7 +36,18 @@ mod trap;
 
 use console::{halt, puthex, putstr};
 
-global_asm!(include_str!("entry.S"));
+// Formal ABI 数值只从 shared::kernel_abi 注入汇编；entry.S 的 `.equ` 不再
+// 手抄第二份编号。当前 POC dispatcher 尚未激活这些入口，见 PLAN ABI-1。
+global_asm!(
+    include_str!("entry.S"),
+    sos_kernel_abi_revision = const shared::kernel_abi::KERNEL_ABI_REVISION,
+    sos_native_trap_abi = const shared::kernel_abi::SCRIPTOS_NATIVE_TRAP_ABI,
+    sos_call_cap_invoke = const shared::kernel_abi::KernelCall::CapInvoke as u32,
+    sos_call_wait_control = const shared::kernel_abi::KernelCall::WaitControl as u32,
+    sos_call_current_execution = const shared::kernel_abi::KernelCall::CurrentExecution as u32,
+    sos_handle_slot_bits = const shared::kernel_abi::RawHandle::SLOT_BITS,
+    sos_handle_generation_bits = const shared::kernel_abi::RawHandle::GENERATION_BITS,
+);
 global_asm!(include_str!("p1.S"));
 global_asm!(include_str!("p2.S"));
 
@@ -83,13 +94,24 @@ pub extern "C" fn rust_main(_hartid: usize, _opaque: usize) -> ! {
     // well-known 服务让位）。每进程独立 Sv39 根（E5 落地）；服务与 P2 的
     // HPA 镜像由 QEMU loader / 内核复制装配，创建路径与 process_create
     // 同一原语。
-    proc::create_process(mmu::P1_HPA, image_len(&raw const p1_start, &raw const p1_end), mmu::P1_VBASE)
-        .expect("P1 must be created");
-    proc::create_process(mmu::PM_HPA, mmu::MEGAPAGE, mmu::PM_VBASE).expect("service-pm must be created");
-    proc::create_process(mmu::MM_HPA, mmu::MEGAPAGE, mmu::MM_VBASE).expect("service-mm must be created");
-    proc::create_process(mmu::IP_HPA, mmu::MEGAPAGE, mmu::IP_VBASE).expect("service-ipc-reg must be created");
-    proc::create_process(mmu::P2_HPA, image_len(&raw const p2_start, &raw const p2_end), mmu::P2_VBASE)
-        .expect("P2 must be created");
+    proc::create_process(
+        mmu::P1_HPA,
+        image_len(&raw const p1_start, &raw const p1_end),
+        mmu::P1_VBASE,
+    )
+    .expect("P1 must be created");
+    proc::create_process(mmu::PM_HPA, mmu::MEGAPAGE, mmu::PM_VBASE)
+        .expect("service-pm must be created");
+    proc::create_process(mmu::MM_HPA, mmu::MEGAPAGE, mmu::MM_VBASE)
+        .expect("service-mm must be created");
+    proc::create_process(mmu::IP_HPA, mmu::MEGAPAGE, mmu::IP_VBASE)
+        .expect("service-ipc-reg must be created");
+    proc::create_process(
+        mmu::P2_HPA,
+        image_len(&raw const p2_start, &raw const p2_end),
+        mmu::P2_VBASE,
+    )
+    .expect("P2 must be created");
     putstr("[sos-kernel] per-process Sv39 roots (E5): P1 satp ");
     puthex(mmu::proc_satp(proc::SLOT_P1));
     putstr(", PM satp ");

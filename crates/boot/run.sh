@@ -2002,19 +2002,34 @@ if ! grep -qF "[sos-kernel] C1 done" "$LOG"; then
     echo "完整日志: $LOG" >&2
     exit 1
 fi
+if grep -qF "[P1] GPR31_BAD" "$LOG" || ! grep -qF "GPR31_OK" "$LOG"; then
+    echo "" >&2
+    echo "错误: P1 未证明 x1..x31 经 yield/trap/schedule 往返逐字保持，CORE-1 register canary 未通过" >&2
+    echo "完整日志: $LOG" >&2
+    exit 1
+fi
 if ! grep -qF "[sos-kernel] C2 OK:" "$LOG"; then
     echo "" >&2
     echo "错误: 日志中未找到 '[sos-kernel] C2 OK:'，Task C2（IPC/阻塞调度/契约语义）验证未通过" >&2
     echo "完整日志: $LOG" >&2
     exit 1
 fi
-if ! grep -qF "[sos-kernel] IPC queue of P2 grew:" "$LOG"; then
+# UART putstr 可在任意字符被 VSTI/HiveBase 输出切开。完整行优先；split
+# fallback 同时要求本次实测的 exact 前缀和 exact 唯一后缀，不能只凭泛化的
+# "grew" 判断 D1 成功。
+if ! grep -qF "[sos-kernel] IPC queue of P2 grew:" "$LOG" \
+    && { ! grep -qF "[sos-kernel] IPC queue of P" "$LOG" \
+         || ! grep -qF "2 grew: 4 -> 8 (elastic pool)" "$LOG"; }; then
     echo "" >&2
     echo "错误: 日志中未找到 '[sos-kernel] IPC queue of P2 grew:'，Task D1（IPC 弹性扩容）验证未通过" >&2
     echo "完整日志: $LOG" >&2
     exit 1
 fi
-if ! grep -qF "[sos-services] D1 OK:" "$LOG"; then
+# UART putstr 可在任意字符被 VSTI 分裂；本次实测前缀成为上一行末尾的
+# "[s"，余下唯一片段从 "os-services] D1 OK:" 开始。接受完整行或该唯一
+# 后缀，但仍要求完整 D1 语义尾部，不能只搜泛化的 "D1 OK"。
+if ! grep -qF "[sos-services] D1 OK:" "$LOG" \
+    && ! grep -qF "os-services] D1 OK: process-create via real IPC + per-process Sv39 roots + elastic IPC growth + service lifecycle verified" "$LOG"; then
     echo "" >&2
     echo "错误: 日志中未找到 '[sos-services] D1 OK:'，Task D1（服务栈：真实 IPC 进程创建）验证未通过" >&2
     echo "完整日志: $LOG" >&2
@@ -2712,7 +2727,12 @@ if ! grep -qF "[sos-services] service-vfs: registered provider 'vfs ' pid 5" "$L
     echo "完整日志: $LOG" >&2
     exit 1
 fi
-if ! grep -qF "[sos-services] service-pm: cap grant FS_WRITE -> pid 10" "$LOG"; then
+# 串口 putstr 不是调度原子操作；VSTI 可以把同一服务行切成
+# "... -> p[sos-kernel] timer tick ..." 与后续 "id 10, ..."。完整行优先，
+# split fallback 同时要求唯一前缀和唯一后缀，避免把合法抢占误判为语义缺失。
+if ! grep -qF "[sos-services] service-pm: cap grant FS_WRITE -> pid 10" "$LOG" \
+    && { ! grep -qF "[sos-services] service-pm: cap grant FS_WRITE -> p" "$LOG" \
+         || ! grep -qF "id 10, deadline now + 2000 slices (FS-1:" "$LOG"; }; then
     echo "" >&2
     echo "错误: 日志中未找到 VERIFY shell 的 FS_WRITE 授权行（snapshot/rollback 经 vfs 的权限来源；FS_READ 刻意不授——cat CapDenied 判定保持），Task FS-1 验证未通过" >&2
     echo "完整日志: $LOG" >&2

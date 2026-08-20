@@ -1,21 +1,23 @@
-//! 进程表、上下文切换与 IPC 队列（D1：8 槽动态进程表 + 弹性 IPC 队列）。
+//! Process/Thread 表、上下文切换与迁移期 IPC 队列。
 //!
-//! ProcessContext 布局契约：entry.S 按字节偏移访问 regs/sepc/satp
-//! （regs @ 0..256、sepc @ 0x100、satp @ 0x108），offset_of! 静态断言守护。
-//! state/queue 字段位于 asm 不访问的尾部（offset >= 0x110）。
+//! D100/CORE-1：Process 是地址空间、身份资源和生命周期边界，不可调度；
+//! Thread 是唯一调度对象并独占 TrapFrame、kernel stack、wait/fault reserve 与
+//! execution class。`entry.S` 只访问 TrapFrame（regs @ 0、sepc @ 0x100）；
+//! 当前 Process 的 satp 和当前 Thread 的 kernel stack 通过独立只读投影交给
+//! 汇编，禁止把它们重新塞回 Thread frame 伪装所有权。
 //!
-//! D1 演进（D33/E5/E6）：
-//! - 进程表 8 槽（Task C 为固定 2）：slot 0=P1、1=service-pm（well-known
-//!   pid 1=进程管理）、2=P2、3=P3（被 PM 经 process_create 创建），4-7 空闲；
-//!   空闲槽以 state=Exited 标记，process_create 复用。
-//! - 每进程独立 Sv39 根（satp 互异）由 mmu.rs 管理，本模块在创建/退出时
-//!   调用根构造/销毁。
-//! - IPC 队列弹性扩容（E6 的前置语义，D33）：每进程队列初始容量 4，占满时
-//!   从内核 IPC 池翻倍扩容（4→8→16→32，上限 MAX_QUEUE_CAP）；池耗尽 → 调用方
-//!   返回 QueueFull（E6 的「耗尽回收重试 + 归因初始调用者」是 D2 验证面，
-//!   本步只保留语义入口）。池总量与核算见 IPC_POOL_TOTAL（E2b 扩容至 64）。
+//! CORE-1 迁移边界：当前保留 14 槽 Process 表、PID IPC queue 和每进程一个
+//! 初始 Thread，以维持已有 VERIFY 路径；但 Process 槽不再充当 Thread 槽，
+//! Vacant/Live 也不再表达 Ready/Running/Waiting。每进程独立 Sv39 根仍由
+//! mmu.rs 构造/销毁；迁移期 IPC 池语义保持不变，之后由 Endpoint/WaitSet
+//! 取代。
 
 use core::cell::UnsafeCell;
+
+use sos_kernel::{
+    capability::{HandleTable, MAX_HANDLES_PER_PROCESS},
+    wait::{ThreadKey, WaitCore},
+};
 
 use crate::console::{putdec, puthex, putstr};
 
@@ -83,14 +85,40 @@ pub const PRE_EXPAND_MIN_CAP: usize = 8;
 /// 死亡记录（F1b 计数不回归）。blk 4 槽经其 pm 协议退出逐项归还。
 pub const IPC_POOL_TOTAL: usize = 88;
 
-/// 进程运行状态（调度语义：Blocked 不参与时间片轮转；Exited 为空闲槽）。
+/// Process 槽状态。调度器不得读取它决定谁运行。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(u8)]
-pub enum ProcState {
-    Running = 0,
-    Blocked = 1,
-    /// 空闲槽 / 已退出（D1）：不参与调度，可被 process_create 复用。
-    Exited = 2,
+pub enum ProcessState {
+    Vacant = 0,
+    Live = 1,
+    /// generation 已用尽，本次 kernel lifetime 内不再复用。
+    Retired = 2,
+}
+
+/// Thread 单所有权状态。`WaitingLegacyIpc` 只承载 IPC-1 前的旧 recv 支架，
+/// WAIT-1 会把它替换为 `Waiting(WaitId)`；它仍然是 Thread 状态，不能回填到
+/// Process。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
+pub enum ThreadState {
+    Vacant = 0,
+    Created = 1,
+    Ready = 2,
+    Running = 3,
+    WaitingLegacyIpc = 4,
+    ThreadExited = 5,
+    FrozenForProcessExit = 6,
+    /// generation 已用尽，本次 kernel lifetime 内不再复用。
+    Retired = 7,
+}
+
+/// v1 起步 execution class：只允许 RV64 integer/general registers。
+/// FPU/vector 在 trap return 时保持 Off；在有完整 save/restore 前不得启用。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
+pub enum ExecutionClass {
+    None = 0,
+    NativeRv64Integer = 1,
 }
 
 /// 槽位命名（well-known，D33/D34：pid 1=进程管理、2=Memory Manager、
@@ -338,139 +366,352 @@ pub fn pool_usage_dec(pid: usize) {
     }
 }
 
-/// 进程上下文（含 satp：D1 起每进程独立 Sv39 根，值互异）。
+/// 进程表容量。固定名字/槽仍是 POC 服务协议债务；调度器从本步起不再把
+/// process slot 当成 thread slot。
+pub const MAX_PROCS: usize = 14;
+/// CORE-1 先提供独立 Thread 容量；当前旧启动路径仍只创建一个初始 Thread，
+/// 后续 ThreadCreate permit 可以在不扩大 Process 表的前提下使用余量。
+pub const MAX_THREADS: usize = 32;
+pub const INVALID_SLOT: usize = usize::MAX;
+pub const KERNEL_STACK_BYTES: usize = 16 * 1024;
+
+/// entry.S 唯一可以读写的用户执行帧。AddressSpace/satp 不属于 Thread frame。
 #[derive(Clone, Copy)]
 #[repr(C)]
-pub struct ProcessContext {
+pub struct TrapFrame {
     pub regs: [usize; 32],
     pub sepc: usize,
-    pub satp: usize,
-    /// 运行状态（Running/Blocked/Exited）。
-    pub state: ProcState,
-    /// IPC 消息队列（弹性，D1）。
+}
+
+impl TrapFrame {
+    pub const fn new() -> Self {
+        Self {
+            regs: [0; 32],
+            sepc: 0,
+        }
+    }
+}
+
+const _: () = {
+    assert!(core::mem::offset_of!(TrapFrame, regs) == 0);
+    assert!(core::mem::offset_of!(TrapFrame, sepc) == 0x100);
+    assert!(core::mem::size_of::<TrapFrame>() == 0x108);
+};
+
+/// WAIT-1 的预留结果槽。wake path 只能写这个 kernel-owned 区域，不能保存
+/// 另一个执行上下文的 user VA。当前 legacy IPC 尚未消费它。
+#[derive(Clone, Copy)]
+#[allow(dead_code)] // WAIT-1 的固定 kernel-owned 预留，落地前禁止挪作他用。
+pub struct WaitResultReserve {
+    pub occupied: bool,
+    pub status: usize,
+    pub words: [usize; 3],
+}
+
+impl WaitResultReserve {
+    pub const fn new() -> Self {
+        Self {
+            occupied: false,
+            status: 0,
+            words: [0; 3],
+        }
+    }
+}
+
+/// PAGER-1 的 per-Thread fault wait 预留，不与普通 IPC pool 竞争。
+#[derive(Clone, Copy)]
+#[allow(dead_code)] // PAGER-1 专用预留，不得与普通 IPC pool 合并。
+pub struct FaultWaitReserve {
+    pub active: bool,
+    pub fault_va: usize,
+    pub scause: usize,
+}
+
+impl FaultWaitReserve {
+    pub const fn new() -> Self {
+        Self {
+            active: false,
+            fault_va: 0,
+            scause: 0,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Thread {
+    pub frame: TrapFrame,
+    pub state: ThreadState,
+    pub process: usize,
+    pub generation: u32,
+    pub execution_class: ExecutionClass,
+    #[allow(dead_code)]
+    pub wait_result: WaitResultReserve,
+    #[allow(dead_code)]
+    pub fault_wait: FaultWaitReserve,
+}
+
+impl Thread {
+    pub const fn vacant() -> Self {
+        Self {
+            frame: TrapFrame::new(),
+            state: ThreadState::Vacant,
+            process: INVALID_SLOT,
+            generation: 0,
+            execution_class: ExecutionClass::None,
+            wait_result: WaitResultReserve::new(),
+            fault_wait: FaultWaitReserve::new(),
+        }
+    }
+}
+
+/// Process 只持有安全/资源边界状态，不含 PC、寄存器或调度状态。
+pub struct Process {
+    pub state: ProcessState,
+    pub address_space_satp: usize,
+    /// AUTH-1：raw handle 只在此 Process-local table 中解释。当前旧 create
+    /// 路径没有 StartCommit/InitialHandleTable，因此保持空表，绝不凭 PID 或
+    /// 镜像类型隐式铸造 capability。
+    pub handles: HandleTable<MAX_HANDLES_PER_PROCESS>,
+    /// 迁移期 PID IPC queue；IPC-1 将其移动到 Endpoint object。
     pub queue: MessageQueue,
-    /// F1b（D43）死亡观察者：本进程死亡转换时内核向 watcher 投递死亡记录；
-    /// [`WATCHER_NONE`] = 无。每进程一个 watcher 槽；槽复位（进程死亡/创建）
-    /// 时随 [`ProcessContext::new`] 清空——死亡记录 exactly-once 的基座。
-    /// 局限（单 watcher 字段设计，多 watcher/审计归因归 Task G）：watcher
-    /// 进程自身死亡后其槽被复用，指向它的旧 watcher 字段会把记录投给新占
-    /// 用者——本场景 pm 常驻且是唯一 watcher，不可达；投递前仍按存活校验兜底。
+    /// 迁移期单 watcher；LIFE-1 completion handle 将取代它。
     pub watcher: u32,
+    pub initial_thread: usize,
+    pub live_threads: u16,
+    pub generation: u32,
+}
+
+impl Process {
+    pub const fn vacant() -> Self {
+        Self {
+            state: ProcessState::Vacant,
+            address_space_satp: 0,
+            handles: HandleTable::new(),
+            queue: MessageQueue::new(),
+            watcher: WATCHER_NONE,
+            initial_thread: INVALID_SLOT,
+            live_threads: 0,
+            generation: 0,
+        }
+    }
 }
 
 /// 无观察者哨兵（watcher 字段初值）。
 pub const WATCHER_NONE: u32 = u32::MAX;
 
-const _: () = {
-    assert!(core::mem::offset_of!(ProcessContext, regs) == 0);
-    assert!(core::mem::offset_of!(ProcessContext, sepc) == 256);
-    assert!(core::mem::offset_of!(ProcessContext, satp) == 264);
-    // state/queue 必须在 asm 不访问的尾部（>= 0x110）
-    assert!(core::mem::offset_of!(ProcessContext, state) >= 0x110);
-    assert!(core::mem::offset_of!(ProcessContext, queue) >= 0x110);
-    assert!(core::mem::offset_of!(ProcessContext, watcher) >= 0x110);
-};
+struct Processes(UnsafeCell<[Process; MAX_PROCS]>);
+unsafe impl Sync for Processes {}
+struct Threads(UnsafeCell<[Thread; MAX_THREADS]>);
+unsafe impl Sync for Threads {}
 
-impl ProcessContext {
-    pub const fn new() -> Self {
-        Self {
-            regs: [0; 32],
-            sepc: 0,
-            satp: 0,
-            state: ProcState::Exited,
-            queue: MessageQueue::new(),
-            watcher: WATCHER_NONE,
-        }
-    }
-}
+#[repr(C, align(16))]
+#[derive(Clone, Copy)]
+struct KernelStack([u8; KERNEL_STACK_BYTES]);
+struct KernelStacks(UnsafeCell<[KernelStack; MAX_THREADS]>);
+unsafe impl Sync for KernelStacks {}
 
-/// 进程表容量（D1：8 槽；Task C 为固定 2。F1 D44：8 → 12——slot 0–7
-/// 身份不变（P1/PM/MM/IP/P2/P3/store/client），slot 8 = service-assembler
-/// （D36 well-known pid 8），9-11 空闲备用。每进程独立 Sv39 根表
-/// （mmu.rs ProcRoots/ProcMidsUser）随本常量自动扩为 12 组。
-/// **Task H（D16/R7，架构师裁决 2026-08-15）：12 → 13**——slot 12 =
-/// service-net（well-known pid 12；H 场景以 8 填充进程占 slot
-/// 2/5/6/7/8/9/10/11 后创建，确定性落入本槽；池数学见 service_pm
-/// h_scenario 头注释——峰值 80 ≤ 88，R7 独立复核通过）。根表数组
-/// （ProcRoots/ProcMidsUser）随本常量自动扩为 13 组。
-/// **Task FS-1（D51/D52，架构师已授权）：13 → 14**——slot 13 =
-/// service-vfs（well-known pid 13；IPC 池 88 不扩——FS-1 行级核算：
-/// NORMAL 峰值 56/88（6 填充 + vfs + blk）；VERIFY 的 vfs 在 shell 退出后
-/// 创建/退出（峰值 76/88），J4 相位峰值维持 88/88 逐字不回归——vfs 不与
-/// J4 的填充/shell/blk 共存）。根表数组随本常量自动扩为 14 组。
-pub const MAX_PROCS: usize = 14;
+// Process/HandleTable 故意不实现 Copy/Clone；inline const 只负责逐槽构造，不能
+// 被替换成复制一个 authority table 的数组初始化。
+static PROCESSES: Processes = Processes(UnsafeCell::new([const { Process::vacant() }; MAX_PROCS]));
+static THREADS: Threads = Threads(UnsafeCell::new([Thread::vacant(); MAX_THREADS]));
+static KERNEL_STACKS: KernelStacks = KernelStacks(UnsafeCell::new(
+    [KernelStack([0; KERNEL_STACK_BYTES]); MAX_THREADS],
+));
 
-/// 单 hart 内核全局：进程表与当前 ctx 指针；`UnsafeCell` 包装承载
-/// 运行期写入（`static` 要求 `Sync`，而 `UnsafeCell` 本身 `!Sync`）。
-struct Procs(UnsafeCell<[ProcessContext; MAX_PROCS]>);
-/// SAFETY：非 pub、单 hart 顺序执行（无多核、无并发路径）；
-/// trap 入口/切换均在单一执行流内发生。
-unsafe impl Sync for Procs {}
+/// WAIT-1 production lifecycle 首切片。当前旧 trap 还没有公开 wait source，因此
+/// SOURCES/REGISTRATIONS 明确为 0；它只让真实 Thread create/freeze/finalize 先
+/// 进入同一个 per-Thread WaitEntry authority。第一个 waitable typed object arena
+/// 接入时再由其容量核算替换 0；不可变控制 Buffer 不是 WaitSource，不能为了宣称
+/// 已接入先造假的 source。
+type ProductionWaitCore = WaitCore<MAX_THREADS, 0, 0>;
+struct WaitAuthority(UnsafeCell<ProductionWaitCore>);
+// SAFETY：当前 production kernel 单 hart，trap handler 持续关闭 SIE；所有访问都
+// 位于 Process/Thread lifecycle gate。SMP 前必须改成同一个显式锁，不能复制状态。
+unsafe impl Sync for WaitAuthority {}
+static WAIT_AUTHORITY: WaitAuthority = WaitAuthority(UnsafeCell::new(ProductionWaitCore::new()));
 
-static PROCS: Procs = Procs(UnsafeCell::new([ProcessContext::new(); MAX_PROCS]));
-
-/// 当前进程 ctx 指针（entry.S 按符号读写；Rust 侧经 .0.get() 访问）。
-pub struct CurrentCtx(UnsafeCell<usize>);
-/// SAFETY：同 Procs —— 单 hart 顺序执行。
-unsafe impl Sync for CurrentCtx {}
+/// entry.S 消费的当前投影。三者只由 [`switch_to_thread`] 同时发布。
+#[repr(transparent)]
+pub struct CurrentProjection(UnsafeCell<usize>);
+unsafe impl Sync for CurrentProjection {}
 
 #[no_mangle]
 #[used]
-pub static CURRENT_CTX: CurrentCtx = CurrentCtx(UnsafeCell::new(0));
+pub static CURRENT_CTX: CurrentProjection = CurrentProjection(UnsafeCell::new(0));
+#[no_mangle]
+#[used]
+pub static CURRENT_ADDRESS_SPACE_SATP: CurrentProjection = CurrentProjection(UnsafeCell::new(0));
+#[no_mangle]
+#[used]
+pub static CURRENT_KERNEL_STACK_TOP: CurrentProjection = CurrentProjection(UnsafeCell::new(0));
 
-/// 进程表初始化：全部槽 Exited、队列未分配（cap=0）。
+static CURRENT_THREAD: CurrentProjection = CurrentProjection(UnsafeCell::new(INVALID_SLOT));
+
 pub fn init() {
-    // SAFETY：启动期单线程写入。
     unsafe {
-        for p in (&mut *PROCS.0.get()).iter_mut() {
-            *p = ProcessContext::new();
+        for p in (&mut *PROCESSES.0.get()).iter_mut() {
+            *p = Process::vacant();
         }
+        for t in (&mut *THREADS.0.get()).iter_mut() {
+            *t = Thread::vacant();
+        }
+        *WAIT_AUTHORITY.0.get() = ProductionWaitCore::new();
+        *CURRENT_THREAD.0.get() = INVALID_SLOT;
+        *CURRENT_CTX.0.get() = 0;
+        *CURRENT_ADDRESS_SPACE_SATP.0.get() = 0;
+        *CURRENT_KERNEL_STACK_TOP.0.get() = 0;
     }
 }
 
-/// 取进程上下文（可变）。
-pub unsafe fn proc_ctx_mut(i: usize) -> &'static mut ProcessContext {
-    // SAFETY：调用方保证无重叠借用（单 hart 顺序模型）。
-    &mut (&mut *PROCS.0.get())[i]
+fn next_generation(current: u32) -> u32 {
+    assert!(
+        current != u32::MAX,
+        "retired Process/Thread slot must never be selected as Vacant"
+    );
+    if current == 0 {
+        1
+    } else {
+        current + 1
+    }
 }
 
-/// 进程状态（mmu/diag/调度用）。
-pub fn state(i: usize) -> ProcState {
-    // SAFETY：单 hart 顺序执行。
-    unsafe { (&*PROCS.0.get())[i].state }
+fn bind_thread_wait(thread: usize, generation: u32) {
+    let key = ThreadKey::new(thread as u32, generation)
+        .expect("published Thread generation must be non-zero");
+    let result = unsafe { (&mut *WAIT_AUTHORITY.0.get()).bind_thread(key) };
+    assert!(
+        result.is_ok(),
+        "Thread publish must bind one fresh production WaitEntry"
+    );
 }
 
-/// 槽是否存活（非 Exited）。
+fn freeze_and_unbind_thread_wait(thread: usize, generation: u32) {
+    let key =
+        ThreadKey::new(thread as u32, generation).expect("live Thread generation must be non-zero");
+    let waits = unsafe { &mut *WAIT_AUTHORITY.0.get() };
+    assert!(
+        waits.freeze_thread(key).is_ok(),
+        "D90 must freeze the exact bound Thread wait entry"
+    );
+    assert!(
+        waits.unbind_thread(key).is_ok(),
+        "Thread finalization must unbind after wait freeze/detach"
+    );
+}
+
+pub unsafe fn process_mut(i: usize) -> &'static mut Process {
+    &mut (&mut *PROCESSES.0.get())[i]
+}
+
+pub unsafe fn thread_frame_mut(i: usize) -> &'static mut TrapFrame {
+    &mut (&mut *THREADS.0.get())[i].frame
+}
+
+pub fn state(i: usize) -> ProcessState {
+    unsafe { (&*PROCESSES.0.get())[i].state }
+}
+
 pub fn is_alive(i: usize) -> bool {
-    i < MAX_PROCS && state(i) != ProcState::Exited
+    i < MAX_PROCS && state(i) == ProcessState::Live
 }
 
-/// 槽位诊断名（证据行用）。
 pub fn name(i: usize) -> &'static str {
     PROC_NAMES[i]
 }
 
-/// 当前进程 ctx 指针（Rust 侧）。
-pub fn current_ctx_ptr() -> usize {
-    // SAFETY：单 hart 顺序执行。
-    unsafe { *CURRENT_CTX.0.get() }
+pub fn current_thread() -> usize {
+    unsafe { *CURRENT_THREAD.0.get() }
 }
 
-/// 切换当前进程（写 CURRENT_CTX；下一次 trap 返回按新 ctx 恢复）。
-pub fn switch_to(i: usize) {
-    // SAFETY：单 hart 顺序执行。
+pub fn current_process() -> usize {
+    thread_process(current_thread())
+}
+
+pub fn thread_process(thread: usize) -> usize {
+    unsafe { (&*THREADS.0.get())[thread].process }
+}
+
+pub fn thread_state(thread: usize) -> ThreadState {
+    unsafe { (&*THREADS.0.get())[thread].state }
+}
+
+pub fn initial_thread(process: usize) -> usize {
+    unsafe { (&*PROCESSES.0.get())[process].initial_thread }
+}
+
+pub fn watcher(process: usize) -> u32 {
+    unsafe { (&*PROCESSES.0.get())[process].watcher }
+}
+
+pub fn make_ready(thread: usize) {
     unsafe {
-        *CURRENT_CTX.0.get() = &(&*PROCS.0.get())[i] as *const ProcessContext as usize;
+        let t = &mut (&mut *THREADS.0.get())[thread];
+        debug_assert!(t.state == ThreadState::Running || t.state == ThreadState::Created);
+        t.state = ThreadState::Ready;
     }
 }
 
-/// 创建进程（内核原语，SYSCALL_PROCESS_CREATE 的实现面；分配策略在
+pub fn wait_legacy_ipc(thread: usize) {
+    unsafe {
+        let t = &mut (&mut *THREADS.0.get())[thread];
+        debug_assert!(t.state == ThreadState::Running);
+        t.state = ThreadState::WaitingLegacyIpc;
+    }
+}
+
+pub fn wake_legacy_ipc(process: usize) -> Option<usize> {
+    let thread = initial_thread(process);
+    unsafe {
+        let t = &mut (&mut *THREADS.0.get())[thread];
+        if t.state != ThreadState::WaitingLegacyIpc {
+            return None;
+        }
+        t.state = ThreadState::Ready;
+    }
+    Some(thread)
+}
+
+pub fn next_ready_thread(after: usize) -> Option<usize> {
+    unsafe {
+        for step in 1..=MAX_THREADS {
+            let thread = (after + step) % MAX_THREADS;
+            if (&*THREADS.0.get())[thread].state == ThreadState::Ready {
+                return Some(thread);
+            }
+        }
+    }
+    None
+}
+
+/// 以一个提交点发布当前 Thread、TrapFrame、AddressSpace 与 kernel stack。
+/// 调用方必须先把旧 Running Thread 转成 Ready/Waiting/Exited/Frozen。
+pub fn switch_to_thread(thread: usize) {
+    unsafe {
+        let threads = &mut *THREADS.0.get();
+        let target = &mut threads[thread];
+        debug_assert!(target.state == ThreadState::Ready || target.state == ThreadState::Running);
+        let process = target.process;
+        debug_assert!(process < MAX_PROCS);
+        debug_assert!((&*PROCESSES.0.get())[process].state == ProcessState::Live);
+        target.state = ThreadState::Running;
+
+        let stack_base = (&(*KERNEL_STACKS.0.get())[thread] as *const KernelStack) as usize;
+        *CURRENT_THREAD.0.get() = thread;
+        *CURRENT_CTX.0.get() = &target.frame as *const TrapFrame as usize;
+        *CURRENT_ADDRESS_SPACE_SATP.0.get() = (&*PROCESSES.0.get())[process].address_space_satp;
+        *CURRENT_KERNEL_STACK_TOP.0.get() = stack_base + KERNEL_STACK_BYTES;
+    }
+}
+
+/// 创建进程（旧进程创建 trap 的实现面；分配策略在
 /// MM 服务，D2）：找空闲槽 → 校验参数 → 构造独立 Sv39 根 → 映射目标 VA
-/// 到镜像 GPA（2MiB 区块）→ 队列初始 4 槽 → 置 Running。
+/// 到镜像 guest physical address（2MiB 区块）→ 队列初始 4 槽 → 发布
+/// initial Thread 为 Ready。
 /// 成功返回新 pid；失败返回结构化 Error（槽耗尽 NoFreeSlot /
 /// 参数非法 InvalidArg）。调用方（trap 分发）把结果写回 a0/a1。
 ///
-/// D46（Task I）：镜像 GPA 可落在**共享包 cache 区**（0x89000000..0x8A000000）
+/// D46（Task I）：镜像 guest physical address 可落在**共享包 cache 区**
+/// （0x89000000..0x8A000000）
 /// ——执行器映像由 QEMU loader 装配期装入 cache 区，本路径在运行期从 cache
 /// 区创建进程 =「运行期从存储装载程序」首次打通。cache 区来源的映像以
 /// **R|X** 映射（非 RWX）：G 阶段对 cache 区无 W（hivebase 只读共享），
@@ -486,7 +727,7 @@ pub fn create_process(gpa: usize, size: usize, va: usize) -> Result<usize, share
         && gpa >= crate::mmu::CACHE_VBASE
         && gpa + crate::mmu::MEGAPAGE <= crate::mmu::CACHE_VBASE + crate::mmu::CACHE_VSIZE;
     if !in_kernel_region && !in_cache_region {
-        putstr("[sos-kernel] process_create: image GPA ");
+        putstr("[sos-kernel] process_create: image guest physical address ");
         puthex(gpa);
         putstr(" = InvalidArg (2MiB-aligned, inside workspace window or package cache region)\n");
         return Err(Error::InvalidArg);
@@ -497,17 +738,21 @@ pub fn create_process(gpa: usize, size: usize, va: usize) -> Result<usize, share
         putstr(" = InvalidArg (must be 0 < size <= 2MiB block)\n");
         return Err(Error::InvalidArg);
     }
-    if va % crate::mmu::MEGAPAGE != 0 || va < crate::mmu::USER_VBASE || va >= crate::mmu::USER_VEND {
+    if va % crate::mmu::MEGAPAGE != 0 || va < crate::mmu::USER_VBASE || va >= crate::mmu::USER_VEND
+    {
         putstr("[sos-kernel] process_create: VA ");
         puthex(va);
         putstr(" = InvalidArg (2MiB-aligned user VA in 0x40000000..0x80000000)\n");
         return Err(Error::InvalidArg);
     }
-    // 找空闲槽
+    // Process 与 Thread 分别找空闲槽；两者都找到以前不发布任何状态。
     let slot = {
         // SAFETY：单 hart 顺序执行。
-        let procs = unsafe { &mut *PROCS.0.get() };
-        match procs.iter().position(|p| p.state == ProcState::Exited) {
+        let processes = unsafe { &*PROCESSES.0.get() };
+        match processes
+            .iter()
+            .position(|p| p.state == ProcessState::Vacant)
+        {
             Some(i) => i,
             None => {
                 putstr("[sos-kernel] process_create: process table full = NoFreeSlot\n");
@@ -515,29 +760,59 @@ pub fn create_process(gpa: usize, size: usize, va: usize) -> Result<usize, share
             }
         }
     };
-    // 构造独立 Sv39 根（先建根，再置进程状态——map_block 要求槽已存活）
+    let thread_slot = {
+        let threads = unsafe { &*THREADS.0.get() };
+        match threads.iter().position(|t| t.state == ThreadState::Vacant) {
+            Some(i) => i,
+            None => {
+                putstr("[sos-kernel] process_create: thread table full = NoFreeSlot\n");
+                return Err(Error::NoFreeSlot);
+            }
+        }
+    };
+
+    // 构造独立 Sv39 根（先建根，再发布 Process/Thread）。
     crate::mmu::init_proc_root(slot);
-    // SAFETY：单 hart 顺序执行；slot 独占借用（空闲槽无其它引用）。
     unsafe {
-        let p = &mut (&mut *PROCS.0.get())[slot];
-        *p = ProcessContext::new();
-        p.state = ProcState::Running;
-        p.sepc = va;
-        p.satp = crate::mmu::proc_satp(slot);
-        // 队列初始 4 槽（内核 IPC 池；池耗尽 = 系统资源耗尽，启动期不可达）
+        let processes = &mut *PROCESSES.0.get();
+        let threads = &mut *THREADS.0.get();
+        let process_generation = next_generation(processes[slot].generation);
+        let thread_generation = next_generation(threads[thread_slot].generation);
+
         let mut newslots = [usize::MAX; MAX_QUEUE_CAP];
         if !pool_alloc(IPC_QUEUE_INIT_CAP, &mut newslots) {
             putstr("[sos-kernel] PANIC: IPC pool exhausted at process-create time, halting\n");
             crate::console::halt();
         }
+
+        let p = &mut processes[slot];
+        *p = Process::vacant();
+        p.state = ProcessState::Live;
+        p.address_space_satp = crate::mmu::proc_satp(slot);
+        p.initial_thread = thread_slot;
+        p.live_threads = 1;
+        p.generation = process_generation;
         for k in 0..IPC_QUEUE_INIT_CAP {
             p.queue.slots[k] = newslots[k];
         }
         p.queue.cap = IPC_QUEUE_INIT_CAP;
+
+        let t = &mut threads[thread_slot];
+        *t = Thread::vacant();
+        t.state = ThreadState::Created;
+        t.process = slot;
+        t.generation = thread_generation;
+        t.execution_class = ExecutionClass::NativeRv64Integer;
+        t.frame.sepc = va;
+        // Thread 对调度器可见以前，exact generation 必须先绑定唯一 WaitEntry。
+        // 当前 production core 没有 source，因而这里只提交 lifecycle ownership；
+        // 后续 wait_control 仍复用同一个 entry，不得另建旁路。
+        bind_thread_wait(thread_slot, thread_generation);
+        // 当前 POC create 没有独立 Prepared/StartCommit；把唯一初始 Thread
+        // 从 Created 发布到 Ready 是同一函数内的迁移支架。
+        t.state = ThreadState::Ready;
     }
-    // 用户区首区块：目标 VA -> 镜像 GPA（U=1）。cache 区来源 = R|X
-    // （D46 安全理由见函数头注释）；workspace 窗口来源 = RWX（既有语义）。
-    // 参数已校验 + 槽已置 Running，此调用不会失败；失败路径仅防御性保留。
+    // 用户区首区块：目标 VA -> 镜像 guest physical address（U=1）。
     let perm = if in_cache_region { 0x5 } else { 0x7 };
     let err = crate::mmu::map_block(slot, va, gpa, perm);
     if err != Error::Success {
@@ -583,7 +858,7 @@ pub fn create_process(gpa: usize, size: usize, va: usize) -> Result<usize, share
     Ok(slot)
 }
 
-/// 死亡观察注册/清除（SYSCALL_WATCH 实现面，F1b D43 + 用户裁决 2026-08-14
+/// 死亡观察注册/清除（旧 watch trap 实现面，F1b D43 + 用户裁决 2026-08-14
 /// 「批准时撤销 watch」）：a0 = 被观察 pid、a1 = op（0 注册 / 1 清除）、
 /// watcher = 调用者自身。注册：记录到被观察进程的 watcher 槽（每进程一个；
 /// 重复注册覆盖）。清除：现有 watcher == 调用者 → 清空（协议退出批准路径，
@@ -601,16 +876,16 @@ pub fn watch(pid: usize, op: usize, watcher: usize) -> shared::Error {
         putstr(" = InvalidArg (op must be 0 register / 1 clear)\n");
         return shared::Error::InvalidArg;
     }
-    if pid >= MAX_PROCS || state(pid) == ProcState::Exited {
+    if pid >= MAX_PROCS || state(pid) != ProcessState::Live {
         putstr("[sos-kernel] watch: pid ");
         putdec(pid);
         putstr(" = InvalidPid (no such live process)\n");
         return shared::Error::InvalidPid;
     }
     // SAFETY：单 hart 顺序执行。
-    let holder = unsafe { (&*PROCS.0.get())[pid].watcher };
+    let holder = unsafe { (&*PROCESSES.0.get())[pid].watcher };
     if op == shared::WATCH_OP_REGISTER as usize {
-        unsafe { (&mut *PROCS.0.get())[pid].watcher = watcher as u32 };
+        unsafe { (&mut *PROCESSES.0.get())[pid].watcher = watcher as u32 };
         // Task K（NORMAL）：watch 注册成功行 = 常规行，源头抑制；
         // 错误行（上方 InvalidArg/InvalidPid）保持可见。
         if !crate::mmu::mode_normal() {
@@ -638,7 +913,7 @@ pub fn watch(pid: usize, op: usize, watcher: usize) -> shared::Error {
         return shared::Error::Success;
     }
     if holder as usize == watcher {
-        unsafe { (&mut *PROCS.0.get())[pid].watcher = WATCHER_NONE };
+        unsafe { (&mut *PROCESSES.0.get())[pid].watcher = WATCHER_NONE };
         if !crate::mmu::mode_normal() {
             putstr("[sos-kernel] watch clear: pid ");
             putdec(pid);
@@ -668,26 +943,67 @@ pub fn watch(pid: usize, op: usize, watcher: usize) -> shared::Error {
     shared::Error::InvalidArg
 }
 
-/// 退出进程（SYSCALL_PROCESS_EXIT 实现面）：队列槽归还内核池、销毁独立
-/// Sv39 根、槽置 Exited（可复用）。调用方负责调度切换与 D1 终局编排。
+/// 退出进程（旧退出 trap 实现面）：队列槽归还内核池、销毁独立
+/// Sv39 根、Thread/Process 槽 finalization 为 Vacant（可复用）或 Retired
+///（generation 已用尽）。调用方负责调度切换与 D1 终局编排。
 ///
 /// 关键不变量：本函数在「被退出进程自己的根」下运行（trap 内 satp =
 /// 当前进程根），**必须先切回内核自身根再销毁**——否则清零根表后内核
 /// 代码随之失去映射，陷入自陷死循环。切换后由 resume_proc 按下一进程
-/// 的 ctx->satp 恢复。
+/// 的 CURRENT_ADDRESS_SPACE_SATP 投影恢复。
 pub fn exit_process(pid: usize) {
     // 切回内核自身根（内核区恒等；root[1]=0，无用户区——内核上下文合法）。
     crate::csr::write_satp(crate::mmu::satp_value());
     unsafe {
         core::arch::asm!("sfence.vma", options(nomem, nostack, preserves_flags));
     }
-    // SAFETY：单 hart 顺序执行；pid 为当前（或已在运行中的）进程。
+    // 迁移期仍由旧 exit 路径立刻 finalization；但提交顺序已经固定为：
+    // freeze 所有 Thread → 撤销 Process 资源 → ThreadExited/finalize →
+    // Process Vacant/Retired。当前单 hart 且 trap handler 全程 SIE=0，这一段
+    // 不可被调度观察到半状态；completion 保留与 D90 receipts 由 LIFE-1 接管。
     unsafe {
-        let p = &mut (&mut *PROCS.0.get())[pid];
+        let processes = &mut *PROCESSES.0.get();
+        let threads = &mut *THREADS.0.get();
+        let p = &mut processes[pid];
+        for (thread, t) in threads.iter_mut().enumerate() {
+            if t.process == pid && t.state != ThreadState::Vacant {
+                t.state = ThreadState::FrozenForProcessExit;
+                // 与 Thread state freeze 位于同一个 lifecycle gate：先让 formal
+                // wait 赢得/观察 terminal 并 detach，再允许任何 object teardown。
+                freeze_and_unbind_thread_wait(thread, t.generation);
+            }
+        }
+        // 旧 create 尚未安装任何 formal handle。非空表不能在这里被静默丢弃：
+        // Reply/Invocation/Borrowed mapping 等对象必须先执行各自的 kernel-side
+        // release hook 并进入 D90 attachment snapshot。AUTH-1/LIFE-1 接通该
+        // object lifecycle 前，任何把 formal handle 偷接到旧退出路径的改动都
+        // 必须 fail-fast，而不是制造看似成功的引用泄漏。
+        assert!(
+            p.handles.is_quiescent(),
+            "legacy process exit cannot finalize a non-empty formal handle table"
+        );
+        // 空表随后随 Process::vacant 一次替换；非空表必须先由 D90 通过
+        // HandleTable::close_all + ObjectAccess release hooks 收口，旧路径没有
+        // object arena gate，不能在这里伪造一个空 hook。
         pool_free_queue(&p.queue);
         crate::mmu::teardown_proc_root(pid);
-        *p = ProcessContext::new();
-        // state 已为 Exited；显式保持
+        for t in threads.iter_mut() {
+            if t.process == pid && t.state == ThreadState::FrozenForProcessExit {
+                t.state = ThreadState::ThreadExited;
+                let generation = t.generation;
+                *t = Thread::vacant();
+                t.generation = generation;
+                if generation == u32::MAX {
+                    t.state = ThreadState::Retired;
+                }
+            }
+        }
+        let generation = p.generation;
+        *p = Process::vacant();
+        p.generation = generation;
+        if generation == u32::MAX {
+            p.state = ProcessState::Retired;
+        }
     }
     // 三模式 debug 分级（2026-08-17）：process_exit 成功行 = 协议退出转换
     // 噪音——'D'（interactive-debug）保留为命令执行证据行、'N'（纯净
@@ -702,20 +1018,4 @@ pub fn exit_process(pid: usize) {
         putdec(pool_free_total());
         putstr(" free), root torn down\n");
     }
-}
-
-/// 时间片轮转：找当前进程之后的第一个 Running 进程（Blocked 被跳过、
-/// 不占时间片；Exited 为空闲槽）。若没有任何 Running 进程（全部
-/// Blocked/Exited = 调度死锁，属内核语义错误）返回 None，调用方打印
-/// 诊断停机。
-pub fn next_running(cur: usize) -> Option<usize> {
-    unsafe {
-        for step in 1..=MAX_PROCS {
-            let p = (cur + step) % MAX_PROCS;
-            if (&*PROCS.0.get())[p].state == ProcState::Running {
-                return Some(p);
-            }
-        }
-    }
-    None
 }
