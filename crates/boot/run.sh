@@ -567,6 +567,12 @@ echo "M1: echo 命令 app 镜像装入 RAM disk 0x8A400000（assembler j_prep �
 # 可覆盖：FAT_TEST_DIR=… DISK_IMG=…
 : "${FAT_TEST_DIR:=fat-test}"
 : "${DISK_IMG:=target/disk.img}"
+# 盘镜像变量不得叫 LORE_IMG——那是 /bin/lore 应用路径（已在上方赋值）。
+: "${LORE_DISK_IMG:=target/lore.img}"
+# STORE-DISK：每轮空 raw（32MiB）。LBA0 = "LORE" + version=1，供 blk 按魔数归类。
+dd if=/dev/zero of="$LORE_DISK_IMG" bs=1048576 count=32 2>/dev/null
+printf 'LORE\001\000\000\000' | dd of="$LORE_DISK_IMG" bs=8 count=1 conv=notrunc 2>/dev/null
+echo "STORE-DISK: virtio-blk raw $LORE_DISK_IMG 32MiB (disk_id=2, after net)"
 FATIMG=""
 for c in ../../target/release/fatimg ../../target/debug/fatimg; do
     if [ -x "$c" ]; then
@@ -652,6 +658,8 @@ QEMU_CMD="qemu-system-riscv64 \
     -device loader,file=target/b-clone.bin,addr=0x8E000000 \
     -netdev socket,id=n1,listen=:18001 \
     -device virtio-net-device,netdev=n1 \
+    -drive if=none,file=$LORE_DISK_IMG,format=raw,id=loredisk \
+    -device virtio-blk-device,drive=loredisk \
     -drive if=none,file=$DISK_IMG,format=raw,id=fatdisk \
     -device virtio-blk-device,drive=fatdisk"
 

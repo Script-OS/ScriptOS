@@ -1,7 +1,7 @@
 //! STORE-DISK：`DiskBackend` host 语义（去重 / 半区 claim / 重挂载可见）。
 
 use lore_store::backend::{DiskBackend, MemSectors, StoreBackend};
-use lore_store::{Hash, SectorIo};
+use lore_store::Hash;
 
 fn h(n: u8) -> Hash {
     let mut raw = [0u8; 32];
