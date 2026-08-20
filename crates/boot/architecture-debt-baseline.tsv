@@ -1,0 +1,14 @@
+# category max_count
+# 2026-08-20 P0-C 初始快照。只允许随迁移下调；禁止为通过检查而抬高。
+legacy_syscall 84
+pid_message_ipc 819
+process_context 0
+fixed_megapage 236
+raw_console 19
+production_verify 205
+direct_srst 88
+qemu_exec_loader 23
+raw_device_mapping 37
+cross_process_uaccess 2
+embedded_scenario 16
+raw_hpa_gpa 610

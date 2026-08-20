@@ -1,0 +1,97 @@
+#!/bin/sh
+# ABI-1 外部验证入口（PLAN P0-B/ABI-1）。
+#
+# 只观察公共 Rust 契约、纯授权规则、kernel object 机制、目标 ELF 和架构债务
+# 门，不向 PM、assembler 或其他 production service 注入 VERIFY 分支。当前不
+# 启动 QEMU；正式 trap runtime 接入后，T3 probe 继续挂在本脚本而不是写回
+# 生产服务。
+set -eu
+
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
+REPO_ROOT=$(CDPATH= cd -- "$SCRIPT_DIR/../.." && pwd)
+TOOLCHAIN=${SCRIPTOS_RUST_TOOLCHAIN:-stable}
+TARGET=riscv64gc-unknown-none-elf
+KERNEL_ELF="$REPO_ROOT/target/$TARGET/release/sos-kernel"
+
+if ! command -v rustup >/dev/null 2>&1; then
+    echo "formal ABI verification requires rustup" >&2
+    exit 2
+fi
+if ! command -v rg >/dev/null 2>&1; then
+    echo "formal ABI verification requires rg" >&2
+    exit 2
+fi
+
+RUSTC_BIN=$(rustup which rustc --toolchain "$TOOLCHAIN")
+CARGO_BIN=$(rustup which cargo --toolchain "$TOOLCHAIN")
+
+find_nm() {
+    for candidate in \
+        "${SCRIPTOS_LLVM_NM:-}" \
+        /opt/homebrew/opt/llvm/bin/llvm-nm \
+        llvm-nm \
+        riscv64-elf-nm
+    do
+        [ -n "$candidate" ] || continue
+        if command -v "$candidate" >/dev/null 2>&1; then
+            command -v "$candidate"
+            return 0
+        fi
+        if [ -x "$candidate" ]; then
+            printf '%s\n' "$candidate"
+            return 0
+        fi
+    done
+    return 1
+}
+
+NM_BIN=$(find_nm) || {
+    echo "formal ABI verification requires llvm-nm or riscv64-elf-nm" >&2
+    exit 2
+}
+
+cd "$REPO_ROOT"
+
+# Homebrew cargo + rustup target sysroot 会产生误导性的 missing core；cargo/rustc
+# 必须来自同一 toolchain。
+env RUSTC="$RUSTC_BIN" "$CARGO_BIN" test \
+    -p shared -p security -p sos-kernel --lib --release
+
+env \
+    RUSTC="$RUSTC_BIN" \
+    RUSTFLAGS="-C link-arg=-Tcrates/sos-kernel/linker.ld -C panic=abort" \
+    "$CARGO_BIN" build -p sos-kernel --release --target "$TARGET"
+
+if [ ! -f "$KERNEL_ELF" ]; then
+    echo "kernel ELF missing after build: $KERNEL_ELF" >&2
+    exit 1
+fi
+
+ABI_NM=$($NM_BIN -a "$KERNEL_ELF")
+expect_absolute_symbol() {
+    value=$1
+    name=$2
+    if ! printf '%s\n' "$ABI_NM" | rg -q "^$value [aA] $name$"; then
+        echo "formal ABI ELF symbol mismatch: $name expected $value" >&2
+        exit 1
+    fi
+}
+
+expect_absolute_symbol 0000000000000001 SOS_KERNEL_ABI_REVISION
+expect_absolute_symbol 0000000000000001 SOS_NATIVE_TRAP_ABI
+expect_absolute_symbol 0000000000000000 SOS_CALL_CAP_INVOKE
+expect_absolute_symbol 0000000000000001 SOS_CALL_WAIT_CONTROL
+expect_absolute_symbol 0000000000000002 SOS_CALL_CURRENT_EXECUTION
+expect_absolute_symbol 0000000000000018 SOS_HANDLE_SLOT_BITS
+expect_absolute_symbol 0000000000000018 SOS_HANDLE_GENERATION_BITS
+
+rustfmt --edition 2021 --check \
+    crates/shared/src/kernel_abi.rs \
+    crates/security/src/lib.rs \
+    crates/sos-kernel/src/lib.rs \
+    crates/sos-kernel/src/capability.rs \
+    crates/sos-kernel/src/wait.rs
+./crates/boot/check-architecture-debt.sh
+git diff --check
+
+echo "formal ABI host/cross/ELF/debt verification passed"
