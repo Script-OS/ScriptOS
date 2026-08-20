@@ -885,10 +885,13 @@ object generation、引用计数、revocation 和有界读取，但尚未接入 
 authority、析构 receipt 或 D90 attachment snapshot。旧 create 又只产生空表，因此
 当前退出路径要求 table 完全 quiescent：Occupied、Escrowed、Reserved 任一存在都
 fail-fast，防止后续开发者把没有 object gate 的旧 finalization 当成完整析构。
-AUTH-1/LIFE-1 接入 production composite object authority 后，
-`close_all` 也必须先拒绝未收口 escrow，再以同一 handle/lifecycle gate 完成“摘
-local entry + release exact object reference + 记录 release fact”，最后才允许地址
-空间 finalization。
+`sos-kernel::objects::ObjectAuthority` 已作为 IPC 外部的 Buffer 半区
+composite：mint 控制 Buffer、Live `install_live` 转移进 HandleTable、D90
+`close_all` 经同一 `ObjectAccess` 释放引用。Endpoint/Invocation/Reply 仍由
+`IpcObjectRouter` 路由，File/device 在本层 `WrongHandleType`。生产
+`create_process` 仍不铸造这些 handle。
+`close_all` 先拒绝未收口 escrow，再以同一 handle/lifecycle gate 完成“摘
+local entry + release exact object reference”，最后才允许地址空间 finalization。
 
 授权派生不是“取个看起来更小的数”而是逐域证明：requested rights 必须是父集的
 子集；deadline 必须属于同一 ClockEpoch 且不更晚；operation budget 不得增加；

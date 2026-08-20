@@ -315,10 +315,13 @@
     GrantSnapshot、ExecutionContext、InitialHandleTable、AddressSpace 和首 Thread；
     InitialHandleTable 使用 operation staging：Move 必须恢复 source exact raw
     handle/slot/generation，Delegate 必须持有独立 reference，Borrow 不得进入初始表。
+  - `objects::ObjectAuthority` 已作为 IPC 外的 Buffer composite：mint 后经
+    `install_live` 进入 StartCommit 进程表，D90 finalize `close_all` 释放 arena
+    引用。File/device 仍非本层对象。
   - 尚未完成：把 `StartCommitAuthority` 接到 production Process 表；production trap
-    对 0/1/2 的一次性切换；production object authority/初始 Buffer 铸造、MM-backed
-    Buffer 数据面、Endpoint arena/epoch 与析构 receipt；首个 typed provider
-    operation；reply table full、D90 freeze 竞争及 T4/T5 并发故障测试。
+    对 0/1/2 的一次性切换；MM-backed Buffer 数据面、Endpoint 析构 receipt；首个
+    typed provider operation；reply table full、D90 freeze 竞争及 T4/T5 并发故障
+    测试。
     五对象 StartCommit 状态机本身已由 LIFE-1 的 host 机制切片落地。
     因此本任务仍是 `ACTIVE`，不能把 mechanism dispatcher 或 wire schema 误写成
     Native ABI runtime 已切换。
@@ -383,7 +386,7 @@
     expired request 不读取 descriptor、target revoke 和 Thread generation 复用。连同
     AUTH-1/descriptor/attachment 的 29 个、IPC-1 的 24 个
     Invocation/Endpoint/composite test，加上 LIFE-1 StartCommit/D90/SealedCaller
-    后当前 kernel library 共 89 个机制测试；shared
+    后当前 kernel library 共 91 个机制测试；shared
     的 WaitSpec/InvocationDescriptor/HandleAttachment endian roundtrip 也已进入 ABI
     gate。
   - production lifecycle 接入后，RISC-V release/ELF/债务门与完整 QEMU VERIFY

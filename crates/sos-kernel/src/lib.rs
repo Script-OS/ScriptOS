@@ -11,5 +11,6 @@ pub mod endpoint;
 pub mod invocation;
 pub mod ipc_core;
 pub mod lifecycle;
+pub mod objects;
 pub mod reply;
 pub mod wait;
