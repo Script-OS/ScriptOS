@@ -1,0 +1,467 @@
+# ScriptOS Native kernel ABI v1
+
+本文是 D110 的定量执行规格。`docs/ARCHITECTURE.md` 决定职责和安全语义，
+本文决定 revision 1 的位布局、寄存器、保留位和失败行为，
+`crates/shared/src/kernel_abi.rs` 是 Rust 侧可执行定义。三者冲突时必须停止实现并
+同时修正，不能让汇编、Rust wrapper 和内核各自保留一份“差不多相同”的常量。
+
+当前状态：**线级契约已固定，runtime 尚未激活**。现有内核仍执行历史 0–12
+POC syscall；它们不属于本 ABI。P1 迁移期间允许源码并存，不允许 runtime
+根据编号猜测并同时接受两套 ABI。正式切换以 `StartCommit` exact revision 校验、
+新 trap dispatcher 启用和旧 dispatcher 删除为同一个交付边界。
+
+## 1. 版本和适用范围
+
+| 字段 | v1 值 | 含义 |
+|---|---:|---|
+| `KernelABIRevision` | `1` | NativeLoadPlan、StartCommit 和启动描述必须 exact match |
+| `TrapAbiClass` | `1` | `ScriptOsNative`；当前不启用 foreign/Linux route |
+| XLEN | 64 | RV64；所有寄存器槽按无符号 64 bit 解释 |
+| byte order | little-endian | descriptor 和 attachment 的整数编码 |
+
+revision 不是 capability negotiation。应用不能靠探测未知 syscall 选择旧路径，也
+不能请求“至少 revision 1”。assembler 先根据 ELF requirement 生成
+NativeLoadPlan，内核在 StartCommit 再核对 exact revision；不匹配时进程没有任何
+用户态执行机会。
+
+v1 只定义三种 `KernelCall`：
+
+| `a7` | 名称 | 所有者 |
+|---:|---|---|
+| `0` | `cap_invoke` | typed handle dispatch、attachment 和 invocation commit |
+| `1` | `wait_control` | 唯一 wait core、AtomicWait/AtomicWake |
+| `2` | `current_execution` | Yield、ThreadExit、ProcessExitDeclare |
+
+其他值必须无副作用返回 `UnknownKernelCall`。未知 call、未知 operation、错型
+handle 是普通结构化失败，不是杀进程理由。
+
+## 2. 通用 trap 契约
+
+VU 用 `ecall` 进入 VS kernel：
+
+- `a7` 是 call class，`a0..a6` 是该 class 的请求槽；所有未定义字段和高位必须
+  为零。
+- 成功或结构化失败返回时，只允许改写 `a0..a3`。`a4..a7`、`ra/sp/gp/tp`、
+  `t0..t6`、`s0..s11` 和未被 ExecutionClass 声明为 clobbered 的扩展状态必须
+  恢复为 trap 前值。
+- `a0` 总是 `KernelStatus`。失败时 `a1..a3` 必须清零，不能泄漏上次调用、内核
+  临时值或其他 Process 的结果。
+- 返回 continuation 的 `sepc` 恰好推进 4 bytes。等待、抢占、direct handoff 和
+  慢路径都恢复同一个 continuation，不能二次推进或重执行已经提交的 effect。
+- trap entry 在把完整用户可见状态保存到当前 Thread 的 kernel-owned trap frame
+  以前，不得借用其中任何寄存器。内核栈和 trap frame 都不放在用户栈。
+- 返回前强制形成 VU `sstatus`：清除 supervisor privilege、SUM、MXR、内核
+  interrupt 和未保存 extension state 的可注入位。v1 的确切 mask 与 frame
+  布局由下一节固定。
+- NativeLoadPlan 未声明 FPU/vector execution class 时，相应指令 fault；声明后必须
+  按 Thread 所有权保存/恢复。v1 不允许“能执行但跨线程不保存”的中间状态。
+
+### 2.1 RV64 integer trap frame 与 domain 切换
+
+CORE-1 已经把历史 `ProcessContext` 拆开。汇编唯一可以读写的执行帧是：
+
+```text
+TrapFrame (repr(C), align 8, size 0x108)
+├── regs[0..32)    @ 0x000..0x0ff   # 每槽 u64，regs[n] 对应 xn
+└── sepc           @ 0x100          # u64
+```
+
+`satp`、Process identity、wait state、kernel stack pointer 都不在这个结构中。
+当前执行状态由三个独立投影组成：
+
+| symbol | 内容 | 所有者 |
+|---|---|---|
+| `CURRENT_CTX` | 当前 Thread 的 `TrapFrame *` | Thread scheduler |
+| `CURRENT_ADDRESS_SPACE_SATP` | 当前 Process 的 Sv39 root | Process/AddressSpace |
+| `CURRENT_KERNEL_STACK_TOP` | 当前 Thread 的 kernel stack top | Thread scheduler |
+
+当前每个 Thread 预留 16KiB、16-byte aligned 的 kernel stack。这个数值是 CORE-1
+实现参数，不是应用可查询的 ABI；后续 stack guard、demand growth 和 quota 可以
+改变物理实现，但不能退回用户栈上处理 trap，也不能让两个可并发 Thread 共享一块
+活动 kernel stack。
+
+`sscratch` 同时是执行 domain 标志和用户入口 frame 指针：
+
+1. VU 运行时，`sscratch = CURRENT_CTX`；
+2. trap entry 通过 `csrrw t0, sscratch, t0` 取得 frame，并在使用 `t1` 前先保存
+   `x6/t1`，随后保存全部 integer registers 与 `sepc`；
+3. frame 完成后立即写 `sscratch = 0`，再切到 `CURRENT_KERNEL_STACK_TOP`；
+4. kernel domain 中任何进入 VS `stvec` 的异常或错误重入都看到
+   `sscratch == 0`，直接使用 boot emergency stack 进入 `kernel_panic`，不得按
+   `sepc` 地址、用户寄存器值或脏 `SPP` 猜测来源；
+5. 返回时先恢复 exact `CURRENT_CTX`/AddressSpace，再把 frame 指针写回
+   `sscratch`，最后恢复整数寄存器并 `sret`。
+
+v1 当前唯一可运行的 execution class 是 `NativeRv64Integer`。每次返回都执行：
+
+```text
+sstatus &= !0x000c_6702  # clear SIE|SPP|VS[1:0]|FS[1:0]|SUM|MXR
+sstatus |=  0x0000_0020  # set SPIE; sret 后 VU interrupt enable
+```
+
+也就是说，`tp` 作为 `x4` 正常保存/恢复，FPU/vector 则保持 Off。在引入完整的
+per-Thread extension save area、dirty-state ownership 和 context-switch probe 前，
+任何 FPU/vector 指令都必须 fault，不能只在某些 Thread 或某些切换路径上偶然可用。
+
+阻塞操作必须提供 BootMonotonic 上的有限绝对 deadline。v1 没有“永不超时”
+sentinel；`u64::MAX` 只是普通 tick 值，若超出调用者或平台可表达范围必须拒绝。
+deadline 由 `ticks:u64 + clock_epoch:u32 + reserved:u32` 表示，reserved 必须为零。
+相对 timeout、wall clock、错误 ClockEpoch 或比既有 grant/invocation ceiling 更晚的
+deadline 都不能被静默修正。
+
+## 3. RawHandle
+
+`RawHandle` 是 64 bit 不透明值：
+
+```text
+63                 48 47                 24 23                  0
++--------------------+----------------------+--------------------+
+| type tag (16 bits) | generation (24 bits) | slot (24 bits)     |
++--------------------+----------------------+--------------------+
+```
+
+- raw `0` 无效；generation `0` 永不分配。
+- slot 只在当前 Process 的 handle table 内有意义。知道其他 Process 的 raw 数值不
+  会获得引用。
+- close/revoke/reuse 推进 generation。24 bit generation 即将回绕时永久退役该
+  slot，不能把回绕后的数值重新签发。
+- type tag 是快速拒绝和 schema 选择依据，不替代 table 中 object kind、rights、
+  object generation、endpoint epoch 和 revocation epoch 的核对。
+- handle 值只能出现在 ABI 指定的 target/result/attachment 槽。provider payload
+  中碰巧相同的整数永远不被解释为 handle。
+
+v1 类型标签为：Endpoint 1、Reply 2、Invocation 3、Process 4、Thread 5、
+Buffer 6、SharedRegion 7、Clock 8、KernelPermit 9、HiveBaseGateway 10、
+ByteSource 11、ByteSink 12、Namespace 13、Directory 14、File 15。新增 type tag
+需要新的 ABI revision；同一 type 的 provider interface 演进使用独立的
+InterfaceRevision，不消耗 kernel ABI tag。
+
+所有 handle type 保留三个内核 meta operation：
+
+| OperationId | operation |
+|---:|---|
+| `0xffff_ff00` | `Close` |
+| `0xffff_ff01` | `Restrict` |
+| `0xffff_ff02` | `Duplicate` |
+
+provider/interface 不得使用 `0xffff_ff00..=0xffff_ffff`。Close 必须能在 provider
+死亡或 object epoch 失效后本地完成；Restrict/Duplicate 只能收窄 rights、deadline
+、operation budget 和 delegation，不能刷新 provenance 或 revocation epoch。
+
+三个 meta operation 使用唯一 canonical shape：
+
+| operation | mode | `a2..a5` | `a6` | success result |
+|---|---|---|---|---|
+| Close | Blocking | 全 0 | raw 0 | `a1..a3=0` |
+| Restrict | Blocking | 全 0 | exact 32-byte `GrantRestriction` 的 BufferHandle | `a1..a3=0` |
+| Duplicate | Blocking | 全 0 | exact 32-byte `GrantRestriction` 的 BufferHandle | `a1=new RawHandle`，`a2..a3=0` |
+
+三者的 inline count 和 attachment count 都必须为 0。这里的 Blocking 只表示同一次
+调用返回结果，不允许实现真的等待 provider。Close 没有 descriptor、没有 operation
+deadline，内核只校验当前 Process 的 exact local slot/generation，然后原子摘除 entry；
+它不能因为 provider 已死、object/revocation epoch 失效、grant deadline 过期或普通
+IPC 资源耗尽而失败。对象的 kernel-local release hook 在同一提交点记录 release fact，
+provider 业务清理只能随后异步发生。
+
+`GrantRestriction` 固定 32 bytes：
+
+```text
+u64 rights
+u64 deadline_ticks
+u64 operation_budget_ceiling
+u32 deadline_epoch
+u8  delegation_depth
+u8  reserved[3]                  # 全 0
+```
+
+BufferHandle 的授权窗口必须恰好覆盖这 32 bytes；它不是普通
+`InvocationDescriptorHeader`，不能带尾随 word/attachment，也不能把调用 deadline
+当成要写入 child grant 的 deadline。Restrict 原地替换 ceiling，raw handle 不变；
+Duplicate 只有在新 local slot 和 kernel-local object reference 都已预留后才发布新
+RawHandle。任一收窄检查失败时 parent 不变。
+
+## 4. `cap_invoke`
+
+### 4.1 寄存器
+
+| register | request |
+|---|---|
+| `a0` | target `RawHandle` |
+| `a1` | `CapInvokeControl` |
+| `a2` | absolute deadline ticks |
+| `a3` | low 32: ClockEpoch；high 32: reserved=0 |
+| `a4` | inline word 0，未使用时 0 |
+| `a5` | inline word 1，未使用时 0 |
+| `a6` | invocation descriptor 的 `BufferHandle`；无 descriptor 时 raw 0 |
+| `a7` | `0` |
+
+`CapInvokeControl` 从低位到高位是：
+
+| bits | field | rule |
+|---|---|---|
+| 0..31 | `OperationId` | schema 由 target type/interface revision 决定 |
+| 32..39 | `InvokeMode` | Blocking=0、Start=1、Send=2、Receive=3 |
+| 40..47 | inline count | 0..2 |
+| 48..55 | attachment count | 0..8 |
+| 56..63 | flags | v1 必须为 0 |
+
+target、control、deadline、两个 inline word 足以覆盖 common fast path。任何超出
+inline 的 scalar word 或任何 handle attachment 都使用 `a6:BufferHandle`，不传裸
+pointer。attachment count 非零而 descriptor handle 为零、声明 count 不一致或
+多余 inline 槽非零，都返回 `InvalidDescriptor`，不能猜测调用方意图。
+
+返回时：`a0=KernelStatus`，成功后的 `a1..a3` 是 interface schema 声明的最多三个
+inline result word。若其中某一槽是 returned handle，必须由内核先在 caller table
+预留并安装后才发布 raw 值。更大结果由 operation 显式接受的可写 BufferHandle 或
+异步调用的 `InvocationHandle.TakeResult` 交付，不能临时返回用户 pointer。
+
+### 4.2 descriptor
+
+`InvocationDescriptorHeader` 固定 32 bytes：
+
+```text
+u32 abi_revision       = 1
+u16 header_bytes       = 32
+u16 flags              = 0
+u16 word_count         <= 16
+u16 attachment_count   <= 8
+u32 words_offset
+u32 attachments_offset
+u32 total_bytes
+u32 reserved0          = 0
+u32 reserved1          = 0
+```
+
+revision 1 只接受唯一的紧凑布局，不接受等价但不同的 offset：
+
+- `word_count == 0` 时 `words_offset = 0`，否则 `words_offset = 32`；
+- `attachment_count == 0` 时 `attachments_offset = 0`，否则
+  `attachments_offset = 32 + word_count * 8`；
+- `total_bytes = 32 + word_count * 8 + attachment_count * 40`，且
+  BufferHandle 的授权窗口长度必须恰好等于 `total_bytes`；
+- 因而 revision 1 的 descriptor 最大为 `32 + 16*8 + 8*40 = 480`
+  bytes。更大的数据必须作为 operation schema 声明的 typed BufferHandle 传递，不能
+  扩大控制 descriptor。
+
+紧跟 header 的内容依次是 `u64[word_count]` 和
+`HandleAttachment[attachment_count]`。每个 attachment 固定 40 bytes：
+
+```text
+RawHandle handle
+u64       rights
+u64       deadline_ticks
+u64       operation_budget_ceiling
+u32       deadline_epoch
+u8        transfer_mode       # Borrow=0, Move=1, Delegate=2
+u8        delegation_depth
+u16       reserved            # 0
+```
+
+`operation_budget_ceiling` 只在 source handle 的 exact
+`(HandleType, InterfaceRevision)` domain 内有意义。例如两个不同接口即使都使用数值
+`64`，也不能相加、比较或互换；interface schema 必须定义单位、消耗点和返回未用
+额度的规则。CPU 时间、物理内存、I/O bytes/queue entries 等多维资源仍由内核盖章
+的 `CallContext/BudgetSet` 计量，不能压成 attachment 中这个标量，也不能靠把它设大
+来突破 workspace/resource quota。
+
+kernel 必须 checked-add/multiply 全部 offset、count、size 和 end，拒绝 gap、尾随
+字节、区域换序、overlap、非规范空 offset 和整数回绕。header 中的 attachment count
+必须和 control 一致；重复 source slot 必须拒绝，不能靠数组顺序决定哪个 Move
+先发生。内核必须一次读取 exact immutable Buffer window，随后只使用复制到
+kernel-owned fixed arrays 中的 scalar 和 attachment request；准备、排队或 Receive
+期间不能再次读取调用者 buffer。
+
+request attachment 使用三阶段事务：
+
+1. **Prepare**：在 caller/provider authority gate 内验证全部 source、Grant 收窄、
+   revocation/deadline、transfer mode 与 provider table 容量；为 provider 预留不可见
+   slots。Move 暂存于可精确回滚的 escrow，Borrow/Delegate 预留 exact object
+   reference。任一失败恢复 caller 原 slot/generation，并撤销全部 reservation；
+2. **Invoke publish**：InvocationHandle、Endpoint queue entry 与全部 attachment
+   reservation 一次发布。此点推进所有 Move source generation，Move 所有权转归
+   invocation reservation；Borrow/Delegate source 仍可用。provider 的预留 slots
+   仍不可解析，因此不能在 Receive 前越过 FIFO 观察附件；
+3. **Receive delivery**：exact provider 成功领取该 request 时，才把全部 reserved
+   slots 一次变为可解析 handle，并与不可变 request/CallerContext 一同返回。若
+   invocation 在 Receive 前已经 terminal，内核释放 reservation：Move 不返还给
+   sender，Borrow/Delegate 的预留引用被释放，未公开 target slot 恢复原 generation。
+   Receive 后 Move/Delegate 按普通 target handle 生命周期存在；Borrow 在 invocation
+   terminal 时按 BorrowScope 原子撤销并推进 target generation。
+
+因此“Invoke 已成功但之后取消/超时/provider death”不会伪装成发送失败并复活 Move，
+也不会把尚未出队的附件提前暴露给 provider。任何阶段都不得出现“消息没有正式发布
+但 source Move 已丢失”或“附件可见但可信 CallerContext 尚未交付”的半状态。
+
+result attachment 复用同一 32-byte header/40-byte attachment record，但 revision 1
+的 result descriptor 必须 `word_count=0`，且只允许 `Move | Delegate`；`Borrow` 没有
+跨 Reply 存续的可信 BorrowScope，必须拒绝。Reply 在 terminal 以前为 caller 预留全部
+不可见 slots：若 `Success` 赢得唯一 terminal，才发布 reservation 并永久消费 Move；
+若 deadline/cancel/provider death/AlreadyCompleted 先赢，Move exact raw generation
+恢复、Delegate retain 释放。当前正在消费的 ReplyHandle 不能同时作为 result source。
+
+`InvocationHandle.TakeResult` 是 Invocation object 级 one-shot，不是 raw handle 级操作。
+duplicate handles 共享同一消费位；一次成功 delivery，或一次因 child revocation/deadline
+而发生的整组 release，都会使后续调用返回 `AlreadyCompleted`。后者必须把 immutable
+terminal fact 与独立 `delivery_status` 一同返回，不能回写已经发布的 provider/transport
+status。最后一个 InvocationHandle 在领取前 Close 时释放未领取 reservation，但不
+Cancel invocation；caller 若在 Reply 前已无观察 handle，成功 result Move 仍先提交再
+立即 release，绝不复活 provider source。通用 meta Close 和 Process finalization 也
+必须遵循同一 abandon 规则。
+
+Blocking 严格等价于 Start、等待 InvocationHandle、TakeResult 的融合实现；
+Receive 严格等价于等待 Endpoint readiness 后取一个请求。fast path 只减少切换，
+不改变 CallId、deadline、ReplyHandle、cancel、资源归因和错误。
+
+## 5. `wait_control`
+
+### 5.1 寄存器和控制字
+
+| register | request |
+|---|---|
+| `a0` | `WaitControlWord` |
+| `a1` | absolute deadline ticks |
+| `a2` | low 32: ClockEpoch；high 32: reserved=0 |
+| `a3..a5` | operation-specific scalar，见下表 |
+| `a6` | wait spec 数组的 `BufferHandle`；不需要时 raw 0 |
+| `a7` | `1` |
+
+`WaitControlWord`：bits 0..7 是 operation，8..15 是 spec count，16..31 flags=0，
+32..63 reserved=0。operation 为 WaitMany=0、AtomicWait=1、AtomicWakeOne=2、
+AtomicWakeN=3。最大 spec count 是 16。
+
+| operation | spec count | `a3` | `a4` | `a5` | `a6` |
+|---|---:|---|---|---|---|
+| WaitMany | 0..16 | 0 | 0 | 0 | contiguous `WaitSpec[]`；count=0 时 raw 0 |
+| AtomicWait | 0 | current local VA | expected value | width=4 或 8 | raw 0 |
+| AtomicWakeOne | 0 | current local VA | 0 | width=4 或 8 | raw 0 |
+| AtomicWakeN | 0 | current local VA | maximum wake count | width=4 或 8 | raw 0 |
+
+AtomicWait/Wake 是 ABI 唯一允许提交普通 local VA 的位置。内核立即在当前
+AddressSpace 中解析为 `MemoryObjectId + ObjectGeneration + ByteOffset +
+SyncEpoch + MappingEpoch`，校验对齐、width、mapping right 和对象同步属性；VA
+不保存为 wait key，也不能跨 Process 传递。unmap/CoW/revoke 后旧 key 的 wake 不
+得命中新 mapping。
+
+`WaitSpec` 固定 32 bytes：target RawHandle、interests u32、flags u32=0、expected
+u64、user_key u64。BufferHandle 至少覆盖 `count * 32` bytes，kernel 只读取这个
+有界前缀。count=0 表示 sleep-until deadline，不创建另一个 timer/sleep 对象。
+
+WaitMany 成功时 `a1=user_key`、`a2=observed readiness sequence`、`a3=spec index`。
+AtomicWait 被唤醒时 `a1..a3=0`；允许 spurious wake，调用方必须重读值。deadline、
+cancel、revoke、provider death 和 readiness 以同一 WaitId terminal CAS 竞争，
+失败状态的 `a1..a3` 仍全部为零。
+
+## 6. `current_execution`
+
+| register | request |
+|---|---|
+| `a0` | operation：Yield=0、ThreadExit=1、ProcessExitDeclare=2 |
+| `a1` | application status u32；高 32 必须为 0 |
+| `a2` | requested reason u32；仅 ProcessExitDeclare 使用 |
+| `a3..a6` | 0 |
+| `a7` | `2` |
+
+Yield 可以在没有其他 Ready Thread 时立即成功返回。ThreadExit 和
+ProcessExitDeclare 一旦接受就不返回；后者只做 D90 freeze commit、停止全部
+Thread 并发布可信 TerminationFact，不等待 PM 批准，也不在 trap 中释放页表、
+endpoint 或 Process slot。最终 Thread 的 `1 -> 0` 转换使用同一条 process
+termination 路径。
+
+调用方 status/reason 只是应用声明。硬件故障、controller kill、完整性破坏等
+system cause 由内核当前路径盖章，不能通过 `a2` 伪造。若退出专用 reserve 损坏，
+Process 保持 Frozen/ExitPending 并升级 workspace generation unhealthy，绝不能
+返回用户态继续运行或只回收一半资源。
+
+## 7. KernelStatus
+
+v1 的稳定值如下：
+
+| value | status | boundary |
+|---:|---|---|
+| 0 | Success | transport/mechanism 成功；之后才解释 provider result |
+| 1 | UnknownKernelCall | `a7` 未定义，无副作用 |
+| 2 | InvalidHandle | raw 编码或 local slot 无效 |
+| 3 | StaleHandle | generation/object epoch 已失效 |
+| 4 | WrongHandleType | target/attachment type 不满足 schema |
+| 5 | UnsupportedOperation | target 不支持 OperationId/mode |
+| 6 | AbiRevisionMismatch | descriptor/operation revision 不匹配 |
+| 7 | OperationDenied | rights、grant 或固定策略检查拒绝 |
+| 8 | DeadlineExceeded | absolute deadline 已到或在提交竞争中获胜 |
+| 9 | Cancelled | cancel terminal cause 获胜 |
+| 10 | WouldBlock | 仅 schema 明确允许的非阻塞路径 |
+| 11 | InvalidDescriptor | count/offset/alignment/reserved/overlap 错误 |
+| 12 | InvalidUserBuffer | fault-safe uaccess 无法完成 |
+| 13 | HandleTableFull | 目标 table slot 无法预留 |
+| 14 | ResourceExhausted | 有界 pool/budget/reclaim 后仍不足 |
+| 15 | ProcessExiting | D90 freeze 已阻止新工作 |
+| 16 | ProviderDead | exact provider/endpoint epoch 已终止 |
+| 17 | StalePermit | one-shot permit 的 generation/lifecycle 不再匹配 |
+| 18 | AlreadyCompleted | permit/reply/invocation 已提交终态 |
+| 19 | ClockEpochMismatch | deadline 属于旧或错误 BootMonotonic epoch |
+
+provider 的 `NotFound`、文件错误、包解析失败、terminal profile 错误等不加入这个
+表。它们只在 KernelStatus=Success 后按 interface revision 的 reply schema 解释。
+内核不维护 errno，也不把不同层级失败压成一个通用负数。
+
+## 8. 实现和验证门
+
+当前 Rust 定义已经锁定 enum 值、handle roundtrip、invalid bits、控制字 ceiling、
+reserved bits 和 wire size。ABI-1 仍保持 `ACTIVE`，直到以下门全部完成：
+
+1. CORE-1 已完成先保存后使用、`sstatus`、integer-only FPU/vector policy、
+   `sscratch` nested-trap 规则和真实 QEMU roundtrip；x1–x31 canary 已在既有
+   yield/schedule 路径逐字验证，且用户 `sp=0x202` 不可被误用为 kernel stack。
+   剩余门是把 TrapFrame offset 从“Rust 编译期布局断言 + 汇编字面 offset”收束为
+   同一生成源，并补 kernel synchronous fault、多 Thread 和多 hart nested/抢占
+   负向测试。
+2. 新 dispatcher 对 0/1/2 逐类验证全部保留位，未知值无副作用返回；旧 0–12
+   dispatcher 在 runtime cutover 中整体删除。
+3. AUTH-1 第一纵切已经提供真实 per-Process generational handle table、
+   Close/Restrict/Duplicate 机制和 request Borrow/Move/Delegate 三阶段 reservation，并通过 host/
+   cross/QEMU 回归；40-byte attachment、interface-scoped operation budget 和 exact
+   32-byte GrantRestriction 已固定并进入 Rust layout/decoder test。formal mechanism
+   dispatcher 已经通过 typed BufferHandle 的 rights/deadline/revocation 与 exact
+   window 读取 restriction，并调用带 object retain/release hook 的 meta operation；
+   InitialHandleTable staging 已支持长期 Move|Delegate、拒绝 Borrow，并证明 commit
+   前撤销/过期不发布、abort 恢复 Move exact generation 且 release Delegate。剩余门是把该
+   dispatcher 接入 production 0/1/2 trap、建立 production Process-table/object
+   authority、让至少一个 typed target 走通，并由 assembler/BootServiceSet sealed
+   StartCommit permit 原子绑定可信 ExecutionContext/GrantSnapshot，而不是 PID 或
+   payload 身份。
+4. WAIT-1 的独立机制首切片已经证明 registration 后二次检查、固定容量预留、
+   generational source/WaitId、唯一 terminal transition、source death 与 freeze 不
+   重复 enqueue；formal prepare 也已通过 BufferHandle exact window 读取显式小端
+   `WaitSpec`，逐项验证 local typed target、grant deadline/revocation 和 interface
+   Wait right/interest，全部成功前不挂 registration。WaitCore 也已要求 exact
+   Thread generation 先 bind，Registering/Waiting 只能在 freeze terminal 后 unbind，
+   槽复用后的旧 key 返回 StaleHandle。WaitCore 也已从同一 entry 汇总最早 absolute
+   deadline，并区分 Registering 到期（只存结果）与 Waiting 到期（唯一 WakeBatch），
+   混合 ClockEpoch 先终止旧 wait 再重编程。当前 15 个 wait test、29 个
+   AUTH/descriptor/attachment test、
+   4 个真实 Invocation/WAIT 纵切 test、6 个 Endpoint lifecycle/queue test 和 14 个
+   composite Invoke/Receive/Reply/TakeResult test 合计 68 个 kernel mechanism test。
+   Invocation 已绑定 exact caller/provider/Endpoint generation+epoch/deadline，以唯一
+   terminal transition 处理 reply/cancel/timeout/provider death，并证明 Close 最后一个
+   用户 handle 不暗中 Cancel。Endpoint 也已有 Unpublished/Published/Dead、epoch、
+   publication reference、有界 FIFO、Receive+WaitReceive 鉴权和 provider-death drain；
+   composite slow path 已进一步实现 Endpoint grant/policy 校验、不可变 request、
+   caller InvocationHandle、queue-owned reference、provider ReplyHandle、object-level
+   one-shot Reply，以及 descriptor→request Move/Borrow/Delegate→Receive delivery→
+   Reply/Cancel/deadline/provider-death cleanup，以及 result Move/Delegate attachment
+   与一次性 TakeResult；但 sealed publication permit、完整 CallContext 和
+   production trap/composite authority 尚未实现。production Thread
+   也已经在 Ready publish 前 bind，并在
+   queue/handle/address-space teardown 前 freeze/detach/unbind；当前 source/
+   registration 容量保持 0，不把旧 PID IPC 或不可变控制 Buffer 伪装为 typed
+   source。真实 Buffer arena 已证明 exact window、对象 generation、引用计数与
+   revocation，并走通 meta dispatcher，但尚未由 production authority 铸造 handle。
+   剩余门是把 waitable Endpoint/Invocation arenas 接入 production composite
+   authority 与 `wait_control`，并证明恢复时 copyout、
+   AtomicWait mapping epoch、production timer 编程/ready-empty WFI 与跨 hart
+   deadline/freeze 竞争。
+5. 目标 RISC-V no_std check、QEMU trap roundtrip、恶意 descriptor fuzz、寄存器
+   preservation probe 和 fast/slow 等价测试全部留下可复现证据。
+
+在这些门完成前，文档中的数值已经是实现输入，但不能声称系统已经运行 Native
+ABI v1。这个区分是有意的：先把契约变成可测试对象，再让 runtime 一次性切换，
+不制造长期兼容层。

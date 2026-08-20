@@ -2,7 +2,7 @@
 name = "shared"
 version = "0.1.0"
 edition = "2021"
-description = "跨 crate 公共契约（Task C2 定义，owner=sos-kernel）：syscall ABI 编号表、错误枚举、IPC 消息结构"
+description = "ScriptOS formal kernel ABI wire contracts plus migration-only POC contracts"
 
 # 契约 crate：仅 const/enum/struct 与文档，无实现、无依赖。
 [dependencies]

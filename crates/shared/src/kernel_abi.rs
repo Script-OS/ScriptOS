@@ -1,0 +1,1469 @@
+//! ScriptOS Native kernel ABI revision 1 的线级契约。
+//!
+//! 本模块只描述“位如何解释”，不放进程、调度、授权或 provider 策略。所有
+//! 来自非可信调用方的整数都必须先经过本模块定义的解码和保留位校验，不能
+//! 直接转成 Rust `enum`。完整寄存器语义见 `docs/NATIVE-ABI.md`。
+
+use core::mem::{align_of, size_of};
+
+/// ScriptOS Native kernel ABI 的精确修订号。
+///
+/// `StartCommit` 必须要求调用方和系统支持完全相同的值；不存在向后兼容范围。
+pub const KERNEL_ABI_REVISION: u32 = 1;
+
+/// Native ELF manifest 中声明的 trap ABI class。
+#[repr(u16)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrapAbiClass {
+    ScriptOsNative = 1,
+}
+
+impl TrapAbiClass {
+    pub const fn from_raw(raw: u16) -> Option<Self> {
+        match raw {
+            1 => Some(Self::ScriptOsNative),
+            _ => None,
+        }
+    }
+}
+
+/// Native ELF manifest 中标识 ScriptOS trap ABI 的值。
+pub const SCRIPTOS_NATIVE_TRAP_ABI: u16 = TrapAbiClass::ScriptOsNative as u16;
+
+/// `ecall` 输入寄存器 `a7` 中的唯一合法调用类。
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KernelCall {
+    CapInvoke = 0,
+    WaitControl = 1,
+    CurrentExecution = 2,
+}
+
+impl KernelCall {
+    pub const fn from_raw(raw: u64) -> Option<Self> {
+        match raw {
+            0 => Some(Self::CapInvoke),
+            1 => Some(Self::WaitControl),
+            2 => Some(Self::CurrentExecution),
+            _ => None,
+        }
+    }
+}
+
+/// 内核调用的传输层状态。provider 业务错误必须留在 provider 回复中。
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KernelStatus {
+    Success = 0,
+    UnknownKernelCall = 1,
+    InvalidHandle = 2,
+    StaleHandle = 3,
+    WrongHandleType = 4,
+    UnsupportedOperation = 5,
+    AbiRevisionMismatch = 6,
+    OperationDenied = 7,
+    DeadlineExceeded = 8,
+    Cancelled = 9,
+    WouldBlock = 10,
+    InvalidDescriptor = 11,
+    InvalidUserBuffer = 12,
+    HandleTableFull = 13,
+    ResourceExhausted = 14,
+    ProcessExiting = 15,
+    ProviderDead = 16,
+    StalePermit = 17,
+    AlreadyCompleted = 18,
+    ClockEpochMismatch = 19,
+}
+
+impl KernelStatus {
+    pub const fn from_raw(raw: u64) -> Option<Self> {
+        match raw {
+            0 => Some(Self::Success),
+            1 => Some(Self::UnknownKernelCall),
+            2 => Some(Self::InvalidHandle),
+            3 => Some(Self::StaleHandle),
+            4 => Some(Self::WrongHandleType),
+            5 => Some(Self::UnsupportedOperation),
+            6 => Some(Self::AbiRevisionMismatch),
+            7 => Some(Self::OperationDenied),
+            8 => Some(Self::DeadlineExceeded),
+            9 => Some(Self::Cancelled),
+            10 => Some(Self::WouldBlock),
+            11 => Some(Self::InvalidDescriptor),
+            12 => Some(Self::InvalidUserBuffer),
+            13 => Some(Self::HandleTableFull),
+            14 => Some(Self::ResourceExhausted),
+            15 => Some(Self::ProcessExiting),
+            16 => Some(Self::ProviderDead),
+            17 => Some(Self::StalePermit),
+            18 => Some(Self::AlreadyCompleted),
+            19 => Some(Self::ClockEpochMismatch),
+            _ => None,
+        }
+    }
+}
+
+/// 64-bit handle 中携带的对象类型标签。
+///
+/// 标签只用于快速拒绝明显的错型调用；对象身份仍由所属进程的 handle table
+/// 中 `(slot, generation)` 的活跃记录决定。
+#[repr(u16)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HandleType {
+    Endpoint = 1,
+    Reply = 2,
+    Invocation = 3,
+    Process = 4,
+    Thread = 5,
+    Buffer = 6,
+    SharedRegion = 7,
+    Clock = 8,
+    KernelPermit = 9,
+    HiveBaseGateway = 10,
+    ByteSource = 11,
+    ByteSink = 12,
+    Namespace = 13,
+    Directory = 14,
+    File = 15,
+}
+
+impl HandleType {
+    pub const fn from_tag(tag: u16) -> Option<Self> {
+        match tag {
+            1 => Some(Self::Endpoint),
+            2 => Some(Self::Reply),
+            3 => Some(Self::Invocation),
+            4 => Some(Self::Process),
+            5 => Some(Self::Thread),
+            6 => Some(Self::Buffer),
+            7 => Some(Self::SharedRegion),
+            8 => Some(Self::Clock),
+            9 => Some(Self::KernelPermit),
+            10 => Some(Self::HiveBaseGateway),
+            11 => Some(Self::ByteSource),
+            12 => Some(Self::ByteSink),
+            13 => Some(Self::Namespace),
+            14 => Some(Self::Directory),
+            15 => Some(Self::File),
+            _ => None,
+        }
+    }
+}
+
+/// 调用方可见的非伪造对象引用。
+///
+/// ```text
+/// 63                 48 47                 24 23                  0
+/// +--------------------+----------------------+--------------------+
+/// | type tag (16 bits) | generation (24 bits) | slot (24 bits)     |
+/// +--------------------+----------------------+--------------------+
+/// ```
+///
+/// `0` 永远无效，generation `0` 永远不分配。generation 用尽的槽必须退役，
+/// 不允许回绕后重新暴露旧 handle。
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct RawHandle(u64);
+
+impl RawHandle {
+    pub const INVALID: Self = Self(0);
+    pub const SLOT_BITS: u32 = 24;
+    pub const GENERATION_BITS: u32 = 24;
+    pub const TYPE_BITS: u32 = 16;
+    pub const SLOT_MASK: u64 = (1u64 << Self::SLOT_BITS) - 1;
+    pub const GENERATION_MASK: u64 = (1u64 << Self::GENERATION_BITS) - 1;
+
+    pub const fn new(slot: u32, generation: u32, kind: HandleType) -> Option<Self> {
+        if slot as u64 > Self::SLOT_MASK
+            || generation == 0
+            || generation as u64 > Self::GENERATION_MASK
+        {
+            return None;
+        }
+        Some(Self(
+            slot as u64
+                | ((generation as u64) << Self::SLOT_BITS)
+                | ((kind as u64) << (Self::SLOT_BITS + Self::GENERATION_BITS)),
+        ))
+    }
+
+    /// 只包装来自寄存器或描述符的位；使用前仍必须调用 [`Self::decode`]。
+    pub const fn from_raw_unchecked(raw: u64) -> Self {
+        Self(raw)
+    }
+
+    pub const fn raw(self) -> u64 {
+        self.0
+    }
+
+    pub const fn decode(self) -> Option<HandleParts> {
+        let generation = ((self.0 >> Self::SLOT_BITS) & Self::GENERATION_MASK) as u32;
+        let tag = (self.0 >> (Self::SLOT_BITS + Self::GENERATION_BITS)) as u16;
+        if generation == 0 {
+            return None;
+        }
+        match HandleType::from_tag(tag) {
+            Some(kind) => Some(HandleParts {
+                slot: (self.0 & Self::SLOT_MASK) as u32,
+                generation,
+                kind,
+            }),
+            None => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HandleParts {
+    pub slot: u32,
+    pub generation: u32,
+    pub kind: HandleType,
+}
+
+/// provider operation 的稳定编号。编号空间由 handle type 对应的 provider 拥有。
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OperationId(pub u32);
+
+/// 所有 handle type 共同保留的内核 meta operation 空间。
+/// provider/interface operation 不得占用 `0xffff_ff00..=0xffff_ffff`。
+pub const META_OPERATION_CLOSE: OperationId = OperationId(0xffff_ff00);
+pub const META_OPERATION_RESTRICT: OperationId = OperationId(0xffff_ff01);
+pub const META_OPERATION_DUPLICATE: OperationId = OperationId(0xffff_ff02);
+
+/// `cap_invoke` 的传输方式。
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InvokeMode {
+    Blocking = 0,
+    Start = 1,
+    Send = 2,
+    Receive = 3,
+}
+
+impl InvokeMode {
+    pub const fn from_raw(raw: u8) -> Option<Self> {
+        match raw {
+            0 => Some(Self::Blocking),
+            1 => Some(Self::Start),
+            2 => Some(Self::Send),
+            3 => Some(Self::Receive),
+            _ => None,
+        }
+    }
+}
+
+/// handle attachment 的交付语义。
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TransferMode {
+    Borrow = 0,
+    Move = 1,
+    Delegate = 2,
+}
+
+impl TransferMode {
+    pub const fn from_raw(raw: u8) -> Option<Self> {
+        match raw {
+            0 => Some(Self::Borrow),
+            1 => Some(Self::Move),
+            2 => Some(Self::Delegate),
+            _ => None,
+        }
+    }
+}
+
+/// BootMonotonic 上的绝对时限。
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AbsoluteDeadline {
+    pub ticks: u64,
+    pub clock_epoch: u32,
+    /// 必须为 0；未来含义只能随 ABI revision 改变。
+    pub reserved: u32,
+}
+
+impl AbsoluteDeadline {
+    pub const fn new(ticks: u64, clock_epoch: u32) -> Self {
+        Self {
+            ticks,
+            clock_epoch,
+            reserved: 0,
+        }
+    }
+
+    pub const fn is_well_formed(self) -> bool {
+        self.reserved == 0
+    }
+}
+
+/// 每次调用允许直接放在 `a4..a5` 的小参数数量。
+pub const MAX_INLINE_WORDS: u8 = 2;
+/// revision 1 的每次调用 attachment 上限。
+pub const MAX_HANDLE_ATTACHMENTS: u8 = 8;
+/// revision 1 invocation descriptor 中的额外 `u64` 参数上限。
+pub const MAX_DESCRIPTOR_WORDS: u16 = 16;
+/// canonical header + 16 words + 8 attachments 的最大精确窗口。
+pub const MAX_INVOCATION_DESCRIPTOR_BYTES: u32 = 32 + 16 * 8 + 8 * 40;
+/// revision 1 的单次 wait-many 目标上限。
+pub const MAX_WAIT_SPECS: u8 = 16;
+
+/// `cap_invoke.a1` 的位级控制字。
+///
+/// 低到高依次为 operation:32、mode:8、inline_count:8、attachment_count:8、
+/// flags:8。revision 1 的 flags 必须为 0。
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CapInvokeControl(u64);
+
+impl CapInvokeControl {
+    pub const fn new(
+        operation: OperationId,
+        mode: InvokeMode,
+        inline_count: u8,
+        attachment_count: u8,
+    ) -> Option<Self> {
+        if inline_count > MAX_INLINE_WORDS || attachment_count > MAX_HANDLE_ATTACHMENTS {
+            return None;
+        }
+        Some(Self(
+            operation.0 as u64
+                | ((mode as u64) << 32)
+                | ((inline_count as u64) << 40)
+                | ((attachment_count as u64) << 48),
+        ))
+    }
+
+    pub const fn from_raw(raw: u64) -> Option<Self> {
+        let mode = ((raw >> 32) & 0xff) as u8;
+        let inline_count = ((raw >> 40) & 0xff) as u8;
+        let attachment_count = ((raw >> 48) & 0xff) as u8;
+        let flags = (raw >> 56) as u8;
+        if InvokeMode::from_raw(mode).is_none()
+            || inline_count > MAX_INLINE_WORDS
+            || attachment_count > MAX_HANDLE_ATTACHMENTS
+            || flags != 0
+        {
+            return None;
+        }
+        Some(Self(raw))
+    }
+
+    pub const fn raw(self) -> u64 {
+        self.0
+    }
+
+    pub const fn operation(self) -> OperationId {
+        OperationId(self.0 as u32)
+    }
+
+    pub const fn mode(self) -> InvokeMode {
+        match InvokeMode::from_raw(((self.0 >> 32) & 0xff) as u8) {
+            Some(mode) => mode,
+            None => unreachable!(),
+        }
+    }
+
+    pub const fn inline_count(self) -> u8 {
+        ((self.0 >> 40) & 0xff) as u8
+    }
+
+    pub const fn attachment_count(self) -> u8 {
+        ((self.0 >> 48) & 0xff) as u8
+    }
+}
+
+/// `wait_control` 支持的内核同步操作。
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WaitOperation {
+    WaitMany = 0,
+    AtomicWait = 1,
+    AtomicWakeOne = 2,
+    AtomicWakeN = 3,
+}
+
+impl WaitOperation {
+    pub const fn from_raw(raw: u8) -> Option<Self> {
+        match raw {
+            0 => Some(Self::WaitMany),
+            1 => Some(Self::AtomicWait),
+            2 => Some(Self::AtomicWakeOne),
+            3 => Some(Self::AtomicWakeN),
+            _ => None,
+        }
+    }
+}
+
+/// `wait_control.a0` 的位级控制字。
+///
+/// operation:8、spec_count:8、flags:16、reserved:32；revision 1 中 flags 与
+/// reserved 都必须为 0。
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WaitControlWord(u64);
+
+impl WaitControlWord {
+    pub const fn new(operation: WaitOperation, spec_count: u8) -> Option<Self> {
+        if spec_count > MAX_WAIT_SPECS {
+            return None;
+        }
+        Some(Self(operation as u64 | ((spec_count as u64) << 8)))
+    }
+
+    pub const fn from_raw(raw: u64) -> Option<Self> {
+        let operation = (raw & 0xff) as u8;
+        let spec_count = ((raw >> 8) & 0xff) as u8;
+        if WaitOperation::from_raw(operation).is_none()
+            || spec_count > MAX_WAIT_SPECS
+            || (raw >> 16) != 0
+        {
+            return None;
+        }
+        Some(Self(raw))
+    }
+
+    pub const fn raw(self) -> u64 {
+        self.0
+    }
+
+    pub const fn operation(self) -> WaitOperation {
+        match WaitOperation::from_raw((self.0 & 0xff) as u8) {
+            Some(operation) => operation,
+            None => unreachable!(),
+        }
+    }
+
+    pub const fn spec_count(self) -> u8 {
+        ((self.0 >> 8) & 0xff) as u8
+    }
+}
+
+/// `current_execution` 的操作。
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CurrentExecutionOperation {
+    Yield = 0,
+    ThreadExit = 1,
+    ProcessExitDeclare = 2,
+}
+
+impl CurrentExecutionOperation {
+    pub const fn from_raw(raw: u64) -> Option<Self> {
+        match raw {
+            0 => Some(Self::Yield),
+            1 => Some(Self::ThreadExit),
+            2 => Some(Self::ProcessExitDeclare),
+            _ => None,
+        }
+    }
+}
+
+/// 跨 protection boundary 交付 handle 时的固定 40-byte 记录。
+///
+/// `operation_budget_ceiling` 属于 source handle 对应的 exact
+/// `(HandleType, InterfaceRevision)` budget domain。它不是 CPU、内存或 I/O
+/// 字节的通用配额；这些多维资源仍由可信 CallContext/BudgetSet 记账。
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HandleAttachment {
+    pub handle: RawHandle,
+    pub rights: u64,
+    pub deadline_ticks: u64,
+    pub operation_budget_ceiling: u64,
+    pub deadline_epoch: u32,
+    pub transfer_mode: u8,
+    pub delegation_depth: u8,
+    /// 必须为 0。
+    pub reserved: u16,
+}
+
+impl HandleAttachment {
+    pub const BYTE_LEN: usize = 40;
+
+    pub const fn is_well_formed(self) -> bool {
+        self.handle.decode().is_some()
+            && TransferMode::from_raw(self.transfer_mode).is_some()
+            && self.reserved == 0
+    }
+
+    pub const fn from_le_bytes(bytes: [u8; Self::BYTE_LEN]) -> Self {
+        Self {
+            handle: RawHandle::from_raw_unchecked(u64::from_le_bytes([
+                bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+            ])),
+            rights: u64::from_le_bytes([
+                bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14],
+                bytes[15],
+            ]),
+            deadline_ticks: u64::from_le_bytes([
+                bytes[16], bytes[17], bytes[18], bytes[19], bytes[20], bytes[21], bytes[22],
+                bytes[23],
+            ]),
+            operation_budget_ceiling: u64::from_le_bytes([
+                bytes[24], bytes[25], bytes[26], bytes[27], bytes[28], bytes[29], bytes[30],
+                bytes[31],
+            ]),
+            deadline_epoch: u32::from_le_bytes([bytes[32], bytes[33], bytes[34], bytes[35]]),
+            transfer_mode: bytes[36],
+            delegation_depth: bytes[37],
+            reserved: u16::from_le_bytes([bytes[38], bytes[39]]),
+        }
+    }
+
+    pub const fn to_le_bytes(self) -> [u8; Self::BYTE_LEN] {
+        let handle = self.handle.raw().to_le_bytes();
+        let rights = self.rights.to_le_bytes();
+        let deadline = self.deadline_ticks.to_le_bytes();
+        let budget = self.operation_budget_ceiling.to_le_bytes();
+        let epoch = self.deadline_epoch.to_le_bytes();
+        let reserved = self.reserved.to_le_bytes();
+        [
+            handle[0],
+            handle[1],
+            handle[2],
+            handle[3],
+            handle[4],
+            handle[5],
+            handle[6],
+            handle[7],
+            rights[0],
+            rights[1],
+            rights[2],
+            rights[3],
+            rights[4],
+            rights[5],
+            rights[6],
+            rights[7],
+            deadline[0],
+            deadline[1],
+            deadline[2],
+            deadline[3],
+            deadline[4],
+            deadline[5],
+            deadline[6],
+            deadline[7],
+            budget[0],
+            budget[1],
+            budget[2],
+            budget[3],
+            budget[4],
+            budget[5],
+            budget[6],
+            budget[7],
+            epoch[0],
+            epoch[1],
+            epoch[2],
+            epoch[3],
+            self.transfer_mode,
+            self.delegation_depth,
+            reserved[0],
+            reserved[1],
+        ]
+    }
+}
+
+/// `Restrict`/`Duplicate` 通过 `a6: BufferHandle` 提交的 exact 32-byte 收窄要求。
+///
+/// 这不是 [`InvocationDescriptorHeader`]，也不带可变长 payload。内核必须要求
+/// BufferHandle 的授权窗口恰好覆盖一个本结构，不能把尾随字节解释为扩展。
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GrantRestriction {
+    pub rights: u64,
+    pub deadline_ticks: u64,
+    pub operation_budget_ceiling: u64,
+    pub deadline_epoch: u32,
+    pub delegation_depth: u8,
+    /// revision 1 必须全部为 0。
+    pub reserved: [u8; 3],
+}
+
+impl GrantRestriction {
+    pub const BYTE_LEN: usize = 32;
+
+    pub const fn is_well_formed(self) -> bool {
+        self.reserved[0] == 0 && self.reserved[1] == 0 && self.reserved[2] == 0
+    }
+
+    /// 从 ABI 规定的小端线级记录解码；保留位合法性由调用方随后检查。
+    pub const fn from_le_bytes(bytes: [u8; Self::BYTE_LEN]) -> Self {
+        Self {
+            rights: u64::from_le_bytes([
+                bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+            ]),
+            deadline_ticks: u64::from_le_bytes([
+                bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14],
+                bytes[15],
+            ]),
+            operation_budget_ceiling: u64::from_le_bytes([
+                bytes[16], bytes[17], bytes[18], bytes[19], bytes[20], bytes[21], bytes[22],
+                bytes[23],
+            ]),
+            deadline_epoch: u32::from_le_bytes([bytes[24], bytes[25], bytes[26], bytes[27]]),
+            delegation_depth: bytes[28],
+            reserved: [bytes[29], bytes[30], bytes[31]],
+        }
+    }
+
+    pub const fn to_le_bytes(self) -> [u8; Self::BYTE_LEN] {
+        let rights = self.rights.to_le_bytes();
+        let deadline_ticks = self.deadline_ticks.to_le_bytes();
+        let operation_budget_ceiling = self.operation_budget_ceiling.to_le_bytes();
+        let deadline_epoch = self.deadline_epoch.to_le_bytes();
+        [
+            rights[0],
+            rights[1],
+            rights[2],
+            rights[3],
+            rights[4],
+            rights[5],
+            rights[6],
+            rights[7],
+            deadline_ticks[0],
+            deadline_ticks[1],
+            deadline_ticks[2],
+            deadline_ticks[3],
+            deadline_ticks[4],
+            deadline_ticks[5],
+            deadline_ticks[6],
+            deadline_ticks[7],
+            operation_budget_ceiling[0],
+            operation_budget_ceiling[1],
+            operation_budget_ceiling[2],
+            operation_budget_ceiling[3],
+            operation_budget_ceiling[4],
+            operation_budget_ceiling[5],
+            operation_budget_ceiling[6],
+            operation_budget_ceiling[7],
+            deadline_epoch[0],
+            deadline_epoch[1],
+            deadline_epoch[2],
+            deadline_epoch[3],
+            self.delegation_depth,
+            self.reserved[0],
+            self.reserved[1],
+            self.reserved[2],
+        ]
+    }
+}
+
+/// `a6: BufferHandle` 指向的 invocation descriptor 头。
+///
+/// 可变区由 `u64` 参数数组和 [`HandleAttachment`] 数组组成；offset 必须相对
+/// descriptor 起点、自然对齐、互不重叠，且全部落在 `total_bytes` 内。
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InvocationDescriptorHeader {
+    pub abi_revision: u32,
+    pub header_bytes: u16,
+    /// revision 1 必须为 0。
+    pub flags: u16,
+    pub word_count: u16,
+    pub attachment_count: u16,
+    pub words_offset: u32,
+    pub attachments_offset: u32,
+    pub total_bytes: u32,
+    /// 必须为 0。
+    pub reserved0: u32,
+    /// 必须为 0。
+    pub reserved1: u32,
+}
+
+impl InvocationDescriptorHeader {
+    pub const BYTE_LEN: usize = 32;
+
+    pub const fn has_valid_fixed_fields(self) -> bool {
+        self.abi_revision == KERNEL_ABI_REVISION
+            && self.header_bytes as usize == size_of::<Self>()
+            && self.flags == 0
+            && self.word_count <= MAX_DESCRIPTOR_WORDS
+            && self.attachment_count <= MAX_HANDLE_ATTACHMENTS as u16
+            && self.total_bytes >= self.header_bytes as u32
+            && self.total_bytes <= MAX_INVOCATION_DESCRIPTOR_BYTES
+            && self.reserved0 == 0
+            && self.reserved1 == 0
+    }
+
+    pub const fn from_le_bytes(bytes: [u8; Self::BYTE_LEN]) -> Self {
+        Self {
+            abi_revision: u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]),
+            header_bytes: u16::from_le_bytes([bytes[4], bytes[5]]),
+            flags: u16::from_le_bytes([bytes[6], bytes[7]]),
+            word_count: u16::from_le_bytes([bytes[8], bytes[9]]),
+            attachment_count: u16::from_le_bytes([bytes[10], bytes[11]]),
+            words_offset: u32::from_le_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]),
+            attachments_offset: u32::from_le_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]),
+            total_bytes: u32::from_le_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]),
+            reserved0: u32::from_le_bytes([bytes[24], bytes[25], bytes[26], bytes[27]]),
+            reserved1: u32::from_le_bytes([bytes[28], bytes[29], bytes[30], bytes[31]]),
+        }
+    }
+
+    pub const fn to_le_bytes(self) -> [u8; Self::BYTE_LEN] {
+        let revision = self.abi_revision.to_le_bytes();
+        let header = self.header_bytes.to_le_bytes();
+        let flags = self.flags.to_le_bytes();
+        let words = self.word_count.to_le_bytes();
+        let attachments = self.attachment_count.to_le_bytes();
+        let words_offset = self.words_offset.to_le_bytes();
+        let attachments_offset = self.attachments_offset.to_le_bytes();
+        let total = self.total_bytes.to_le_bytes();
+        let reserved0 = self.reserved0.to_le_bytes();
+        let reserved1 = self.reserved1.to_le_bytes();
+        [
+            revision[0],
+            revision[1],
+            revision[2],
+            revision[3],
+            header[0],
+            header[1],
+            flags[0],
+            flags[1],
+            words[0],
+            words[1],
+            attachments[0],
+            attachments[1],
+            words_offset[0],
+            words_offset[1],
+            words_offset[2],
+            words_offset[3],
+            attachments_offset[0],
+            attachments_offset[1],
+            attachments_offset[2],
+            attachments_offset[3],
+            total[0],
+            total[1],
+            total[2],
+            total[3],
+            reserved0[0],
+            reserved0[1],
+            reserved0[2],
+            reserved0[3],
+            reserved1[0],
+            reserved1[1],
+            reserved1[2],
+            reserved1[3],
+        ]
+    }
+}
+
+/// wait-many 中的固定 32-byte 目标记录。
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WaitSpec {
+    pub target: RawHandle,
+    pub interests: u32,
+    /// revision 1 必须为 0。
+    pub flags: u32,
+    pub expected: u64,
+    pub user_key: u64,
+}
+
+impl WaitSpec {
+    pub const BYTE_LEN: usize = 32;
+
+    pub const fn is_well_formed(self) -> bool {
+        self.target.decode().is_some() && self.flags == 0
+    }
+
+    /// 从 ABI 规定的小端记录解码。target/type 与 flags 的合法性由调用方在
+    /// 产生任何 registration 前统一检查。
+    pub const fn from_le_bytes(bytes: [u8; Self::BYTE_LEN]) -> Self {
+        Self {
+            target: RawHandle::from_raw_unchecked(u64::from_le_bytes([
+                bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+            ])),
+            interests: u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]),
+            flags: u32::from_le_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]),
+            expected: u64::from_le_bytes([
+                bytes[16], bytes[17], bytes[18], bytes[19], bytes[20], bytes[21], bytes[22],
+                bytes[23],
+            ]),
+            user_key: u64::from_le_bytes([
+                bytes[24], bytes[25], bytes[26], bytes[27], bytes[28], bytes[29], bytes[30],
+                bytes[31],
+            ]),
+        }
+    }
+
+    pub const fn to_le_bytes(self) -> [u8; Self::BYTE_LEN] {
+        let target = self.target.raw().to_le_bytes();
+        let interests = self.interests.to_le_bytes();
+        let flags = self.flags.to_le_bytes();
+        let expected = self.expected.to_le_bytes();
+        let user_key = self.user_key.to_le_bytes();
+        [
+            target[0],
+            target[1],
+            target[2],
+            target[3],
+            target[4],
+            target[5],
+            target[6],
+            target[7],
+            interests[0],
+            interests[1],
+            interests[2],
+            interests[3],
+            flags[0],
+            flags[1],
+            flags[2],
+            flags[3],
+            expected[0],
+            expected[1],
+            expected[2],
+            expected[3],
+            expected[4],
+            expected[5],
+            expected[6],
+            expected[7],
+            user_key[0],
+            user_key[1],
+            user_key[2],
+            user_key[3],
+            user_key[4],
+            user_key[5],
+            user_key[6],
+            user_key[7],
+        ]
+    }
+}
+
+/// trap 入口看到的 `a0..a6`。`a7` 单独携带 [`KernelCall`]。
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TrapRequestWords {
+    pub words: [u64; 7],
+}
+
+/// 可返回的 `a0..a3`；`a4..a7` 和其余通用寄存器必须保持不变。
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TrapResultWords {
+    pub words: [u64; 4],
+}
+
+/// 已通过寄存器级保留位与基本类型校验的 `cap_invoke` 请求。
+/// handle table rights、object generation 与 interface schema 仍由 dispatcher 校验。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CapInvokeRequest {
+    pub target: RawHandle,
+    pub control: CapInvokeControl,
+    pub deadline: AbsoluteDeadline,
+    pub inline_words: [u64; MAX_INLINE_WORDS as usize],
+    /// `RawHandle::INVALID` 表示没有 descriptor。
+    pub descriptor: RawHandle,
+}
+
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AtomicWidth {
+    U32 = 4,
+    U64 = 8,
+}
+
+impl AtomicWidth {
+    pub const fn from_raw(raw: u64) -> Option<Self> {
+        match raw {
+            4 => Some(Self::U32),
+            8 => Some(Self::U64),
+            _ => None,
+        }
+    }
+}
+
+/// 已通过 wire 校验的 wait 参数。这里的 local VA 只允许被 wait core 立即解析，
+/// 不能保存为 capability 或跨 Process 传递。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WaitArguments {
+    Many {
+        spec_count: u8,
+        spec_buffer: RawHandle,
+    },
+    AtomicWait {
+        local_va: u64,
+        expected: u64,
+        width: AtomicWidth,
+    },
+    AtomicWake {
+        local_va: u64,
+        maximum_count: u64,
+        width: AtomicWidth,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WaitControlRequest {
+    pub control: WaitControlWord,
+    pub deadline: AbsoluteDeadline,
+    pub arguments: WaitArguments,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CurrentExecutionRequest {
+    pub operation: CurrentExecutionOperation,
+    pub status: u32,
+    pub requested_reason: u32,
+}
+
+/// 寄存器解码后的三类逻辑请求。它不是额外 wire layout。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DecodedKernelRequest {
+    CapInvoke(CapInvokeRequest),
+    WaitControl(WaitControlRequest),
+    CurrentExecution(CurrentExecutionRequest),
+}
+
+/// 对 `a7` 与 `a0..a6` 做无副作用的第一阶段解码。
+///
+/// 该函数只处理 ABI 可以独立判断的结构约束；handle table、rights、deadline 当前
+/// 值、BufferHandle 长度和 provider schema 必须在 effect/reservation 前继续校验。
+pub fn decode_request(
+    call_raw: u64,
+    request: TrapRequestWords,
+) -> Result<DecodedKernelRequest, KernelStatus> {
+    let call = KernelCall::from_raw(call_raw).ok_or(KernelStatus::UnknownKernelCall)?;
+    match call {
+        KernelCall::CapInvoke => decode_cap_invoke(request.words),
+        KernelCall::WaitControl => decode_wait_control(request.words),
+        KernelCall::CurrentExecution => decode_current_execution(request.words),
+    }
+}
+
+fn decode_deadline(ticks: u64, epoch_word: u64) -> Result<AbsoluteDeadline, KernelStatus> {
+    if epoch_word >> 32 != 0 {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+    Ok(AbsoluteDeadline::new(ticks, epoch_word as u32))
+}
+
+fn decode_optional_buffer(raw: u64) -> Result<RawHandle, KernelStatus> {
+    if raw == 0 {
+        return Ok(RawHandle::INVALID);
+    }
+    let handle = RawHandle::from_raw_unchecked(raw);
+    let parts = handle.decode().ok_or(KernelStatus::InvalidHandle)?;
+    if parts.kind != HandleType::Buffer {
+        return Err(KernelStatus::WrongHandleType);
+    }
+    Ok(handle)
+}
+
+fn decode_cap_invoke(words: [u64; 7]) -> Result<DecodedKernelRequest, KernelStatus> {
+    let target = RawHandle::from_raw_unchecked(words[0]);
+    target.decode().ok_or(KernelStatus::InvalidHandle)?;
+    let control = CapInvokeControl::from_raw(words[1]).ok_or(KernelStatus::InvalidDescriptor)?;
+    let deadline = decode_deadline(words[2], words[3])?;
+
+    match control.inline_count() {
+        0 if words[4] != 0 || words[5] != 0 => return Err(KernelStatus::InvalidDescriptor),
+        1 if words[5] != 0 => return Err(KernelStatus::InvalidDescriptor),
+        _ => {}
+    }
+
+    let descriptor = decode_optional_buffer(words[6])?;
+    if control.attachment_count() != 0 && descriptor == RawHandle::INVALID {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+
+    // Meta operation 有唯一 canonical wire shape。Close 是不带 deadline 的
+    // local table mutation；Restrict/Duplicate 的 deadline/budget 是要写入 child
+    // grant 的 ceiling，只能从 exact GrantRestriction 读取，不能和调用 deadline
+    // 或普通 InvocationDescriptor 混用。
+    let operation = control.operation().0;
+    match operation {
+        value if value == META_OPERATION_CLOSE.0 => {
+            if control.mode() != InvokeMode::Blocking
+                || control.inline_count() != 0
+                || control.attachment_count() != 0
+                || words[2] != 0
+                || words[3] != 0
+                || descriptor != RawHandle::INVALID
+            {
+                return Err(KernelStatus::InvalidDescriptor);
+            }
+        }
+        value
+            if (value == META_OPERATION_RESTRICT.0 || value == META_OPERATION_DUPLICATE.0)
+                && (control.mode() != InvokeMode::Blocking
+                    || control.inline_count() != 0
+                    || control.attachment_count() != 0
+                    || words[2] != 0
+                    || words[3] != 0
+                    || descriptor == RawHandle::INVALID) =>
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        _ => {}
+    }
+
+    Ok(DecodedKernelRequest::CapInvoke(CapInvokeRequest {
+        target,
+        control,
+        deadline,
+        inline_words: [words[4], words[5]],
+        descriptor,
+    }))
+}
+
+fn decode_wait_control(words: [u64; 7]) -> Result<DecodedKernelRequest, KernelStatus> {
+    let control = WaitControlWord::from_raw(words[0]).ok_or(KernelStatus::InvalidDescriptor)?;
+    let deadline = decode_deadline(words[1], words[2])?;
+    let arguments = match control.operation() {
+        WaitOperation::WaitMany => {
+            if words[3] != 0 || words[4] != 0 || words[5] != 0 {
+                return Err(KernelStatus::InvalidDescriptor);
+            }
+            let spec_buffer = decode_optional_buffer(words[6])?;
+            if (control.spec_count() == 0) != (spec_buffer == RawHandle::INVALID) {
+                return Err(KernelStatus::InvalidDescriptor);
+            }
+            WaitArguments::Many {
+                spec_count: control.spec_count(),
+                spec_buffer,
+            }
+        }
+        WaitOperation::AtomicWait => {
+            if control.spec_count() != 0 || words[6] != 0 {
+                return Err(KernelStatus::InvalidDescriptor);
+            }
+            WaitArguments::AtomicWait {
+                local_va: words[3],
+                expected: words[4],
+                width: AtomicWidth::from_raw(words[5]).ok_or(KernelStatus::InvalidDescriptor)?,
+            }
+        }
+        WaitOperation::AtomicWakeOne | WaitOperation::AtomicWakeN => {
+            if control.spec_count() != 0 || words[6] != 0 {
+                return Err(KernelStatus::InvalidDescriptor);
+            }
+            let maximum_count = match control.operation() {
+                WaitOperation::AtomicWakeOne if words[4] == 0 => 1,
+                WaitOperation::AtomicWakeN if words[4] != 0 => words[4],
+                _ => return Err(KernelStatus::InvalidDescriptor),
+            };
+            WaitArguments::AtomicWake {
+                local_va: words[3],
+                maximum_count,
+                width: AtomicWidth::from_raw(words[5]).ok_or(KernelStatus::InvalidDescriptor)?,
+            }
+        }
+    };
+
+    Ok(DecodedKernelRequest::WaitControl(WaitControlRequest {
+        control,
+        deadline,
+        arguments,
+    }))
+}
+
+fn decode_current_execution(words: [u64; 7]) -> Result<DecodedKernelRequest, KernelStatus> {
+    let operation =
+        CurrentExecutionOperation::from_raw(words[0]).ok_or(KernelStatus::UnsupportedOperation)?;
+    if words[1] >> 32 != 0
+        || words[2] >> 32 != 0
+        || words[3] != 0
+        || words[4] != 0
+        || words[5] != 0
+        || words[6] != 0
+    {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+    match operation {
+        CurrentExecutionOperation::Yield if words[1] != 0 || words[2] != 0 => {
+            return Err(KernelStatus::InvalidDescriptor)
+        }
+        CurrentExecutionOperation::ThreadExit if words[2] != 0 => {
+            return Err(KernelStatus::InvalidDescriptor)
+        }
+        _ => {}
+    }
+    Ok(DecodedKernelRequest::CurrentExecution(
+        CurrentExecutionRequest {
+            operation,
+            status: words[1] as u32,
+            requested_reason: words[2] as u32,
+        },
+    ))
+}
+
+const _: () = {
+    assert!(size_of::<RawHandle>() == 8);
+    assert!(align_of::<RawHandle>() == 8);
+    assert!(size_of::<AbsoluteDeadline>() == 16);
+    assert!(size_of::<HandleAttachment>() == 40);
+    assert!(size_of::<GrantRestriction>() == 32);
+    assert!(size_of::<InvocationDescriptorHeader>() == 32);
+    assert!(size_of::<WaitSpec>() == 32);
+    assert!(size_of::<TrapRequestWords>() == 56);
+    assert!(size_of::<TrapResultWords>() == 32);
+};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn handle_round_trips_all_fields() {
+        let handle = RawHandle::new(0x12_3456, 0x65_4321, HandleType::Endpoint).unwrap();
+        assert_eq!(
+            handle.decode(),
+            Some(HandleParts {
+                slot: 0x12_3456,
+                generation: 0x65_4321,
+                kind: HandleType::Endpoint,
+            })
+        );
+        assert_eq!(handle.raw(), 0x0001_6543_2112_3456);
+    }
+
+    #[test]
+    fn handle_rejects_invalid_generation_and_type() {
+        assert_eq!(RawHandle::INVALID.decode(), None);
+        assert_eq!(RawHandle::new(0, 0, HandleType::Process), None);
+        assert_eq!(
+            RawHandle::from_raw_unchecked(0xffff_0000_0100_0000).decode(),
+            None
+        );
+        assert_eq!(RawHandle::new(0x0100_0000, 1, HandleType::Process), None);
+    }
+
+    #[test]
+    fn cap_control_rejects_unknown_or_oversized_values() {
+        let control =
+            CapInvokeControl::new(OperationId(0xfeed_beef), InvokeMode::Start, 2, 8).unwrap();
+        assert_eq!(CapInvokeControl::from_raw(control.raw()), Some(control));
+        assert_eq!(control.operation(), OperationId(0xfeed_beef));
+        assert_eq!(control.mode(), InvokeMode::Start);
+        assert_eq!(control.inline_count(), 2);
+        assert_eq!(control.attachment_count(), 8);
+        assert_eq!(
+            CapInvokeControl::new(OperationId(0), InvokeMode::Send, 3, 0),
+            None
+        );
+        assert_eq!(CapInvokeControl::from_raw(1u64 << 63), None);
+    }
+
+    #[test]
+    fn wait_control_requires_zero_reserved_bits() {
+        let control = WaitControlWord::new(WaitOperation::WaitMany, MAX_WAIT_SPECS).unwrap();
+        assert_eq!(WaitControlWord::from_raw(control.raw()), Some(control));
+        assert_eq!(control.operation(), WaitOperation::WaitMany);
+        assert_eq!(control.spec_count(), MAX_WAIT_SPECS);
+        assert_eq!(WaitControlWord::from_raw(control.raw() | (1 << 16)), None);
+    }
+
+    #[test]
+    fn wire_layouts_are_stable() {
+        assert_eq!(size_of::<RawHandle>(), 8);
+        assert_eq!(size_of::<AbsoluteDeadline>(), 16);
+        assert_eq!(core::mem::offset_of!(AbsoluteDeadline, ticks), 0);
+        assert_eq!(core::mem::offset_of!(AbsoluteDeadline, clock_epoch), 8);
+        assert_eq!(core::mem::offset_of!(AbsoluteDeadline, reserved), 12);
+        assert_eq!(size_of::<HandleAttachment>(), 40);
+        assert_eq!(core::mem::offset_of!(HandleAttachment, handle), 0);
+        assert_eq!(core::mem::offset_of!(HandleAttachment, rights), 8);
+        assert_eq!(core::mem::offset_of!(HandleAttachment, deadline_ticks), 16);
+        assert_eq!(
+            core::mem::offset_of!(HandleAttachment, operation_budget_ceiling),
+            24
+        );
+        assert_eq!(core::mem::offset_of!(HandleAttachment, deadline_epoch), 32);
+        assert_eq!(core::mem::offset_of!(HandleAttachment, transfer_mode), 36);
+        assert_eq!(
+            core::mem::offset_of!(HandleAttachment, delegation_depth),
+            37
+        );
+        assert_eq!(core::mem::offset_of!(HandleAttachment, reserved), 38);
+        assert_eq!(size_of::<GrantRestriction>(), 32);
+        assert_eq!(core::mem::offset_of!(GrantRestriction, rights), 0);
+        assert_eq!(core::mem::offset_of!(GrantRestriction, deadline_ticks), 8);
+        assert_eq!(
+            core::mem::offset_of!(GrantRestriction, operation_budget_ceiling),
+            16
+        );
+        assert_eq!(core::mem::offset_of!(GrantRestriction, deadline_epoch), 24);
+        assert_eq!(
+            core::mem::offset_of!(GrantRestriction, delegation_depth),
+            28
+        );
+        assert_eq!(core::mem::offset_of!(GrantRestriction, reserved), 29);
+        assert_eq!(size_of::<InvocationDescriptorHeader>(), 32);
+        assert_eq!(MAX_DESCRIPTOR_WORDS, 16);
+        assert_eq!(MAX_INVOCATION_DESCRIPTOR_BYTES, 480);
+        assert_eq!(
+            core::mem::offset_of!(InvocationDescriptorHeader, abi_revision),
+            0
+        );
+        assert_eq!(
+            core::mem::offset_of!(InvocationDescriptorHeader, header_bytes),
+            4
+        );
+        assert_eq!(
+            core::mem::offset_of!(InvocationDescriptorHeader, word_count),
+            8
+        );
+        assert_eq!(
+            core::mem::offset_of!(InvocationDescriptorHeader, words_offset),
+            12
+        );
+        assert_eq!(
+            core::mem::offset_of!(InvocationDescriptorHeader, attachments_offset),
+            16
+        );
+        assert_eq!(
+            core::mem::offset_of!(InvocationDescriptorHeader, total_bytes),
+            20
+        );
+        assert_eq!(size_of::<WaitSpec>(), 32);
+        assert_eq!(core::mem::offset_of!(WaitSpec, target), 0);
+        assert_eq!(core::mem::offset_of!(WaitSpec, interests), 8);
+        assert_eq!(core::mem::offset_of!(WaitSpec, flags), 12);
+        assert_eq!(core::mem::offset_of!(WaitSpec, expected), 16);
+        assert_eq!(core::mem::offset_of!(WaitSpec, user_key), 24);
+        assert_eq!(size_of::<TrapRequestWords>(), 56);
+        assert_eq!(size_of::<TrapResultWords>(), 32);
+    }
+
+    #[test]
+    fn grant_restriction_has_canonical_little_endian_encoding() {
+        let record = GrantRestriction {
+            rights: 0x0102_0304_0506_0708,
+            deadline_ticks: 0x1112_1314_1516_1718,
+            operation_budget_ceiling: 0x2122_2324_2526_2728,
+            deadline_epoch: 0x3132_3334,
+            delegation_depth: 0x41,
+            reserved: [0, 0, 0],
+        };
+        let bytes = record.to_le_bytes();
+        assert_eq!(&bytes[0..8], &[8, 7, 6, 5, 4, 3, 2, 1]);
+        assert_eq!(&bytes[24..29], &[0x34, 0x33, 0x32, 0x31, 0x41]);
+        assert_eq!(GrantRestriction::from_le_bytes(bytes), record);
+    }
+
+    #[test]
+    fn invocation_descriptor_records_have_canonical_little_endian_encoding() {
+        let header = InvocationDescriptorHeader {
+            abi_revision: KERNEL_ABI_REVISION,
+            header_bytes: InvocationDescriptorHeader::BYTE_LEN as u16,
+            flags: 0,
+            word_count: 1,
+            attachment_count: 1,
+            words_offset: 32,
+            attachments_offset: 40,
+            total_bytes: 80,
+            reserved0: 0,
+            reserved1: 0,
+        };
+        assert_eq!(
+            InvocationDescriptorHeader::from_le_bytes(header.to_le_bytes()),
+            header
+        );
+        let attachment = HandleAttachment {
+            handle: RawHandle::new(3, 5, HandleType::Buffer).unwrap(),
+            rights: 0x0102_0304_0506_0708,
+            deadline_ticks: 0x1112_1314_1516_1718,
+            operation_budget_ceiling: 0x2122_2324_2526_2728,
+            deadline_epoch: 0x3132_3334,
+            transfer_mode: TransferMode::Delegate as u8,
+            delegation_depth: 2,
+            reserved: 0,
+        };
+        assert_eq!(
+            HandleAttachment::from_le_bytes(attachment.to_le_bytes()),
+            attachment
+        );
+    }
+
+    #[test]
+    fn wait_spec_has_canonical_little_endian_encoding() {
+        let record = WaitSpec {
+            target: RawHandle::new(0x12_3456, 0x65_4321, HandleType::Invocation).unwrap(),
+            interests: 0x0102_0304,
+            flags: 0,
+            expected: 0x1112_1314_1516_1718,
+            user_key: 0x2122_2324_2526_2728,
+        };
+        let bytes = record.to_le_bytes();
+        assert_eq!(&bytes[0..8], &record.target.raw().to_le_bytes());
+        assert_eq!(&bytes[8..12], &record.interests.to_le_bytes());
+        assert_eq!(&bytes[12..16], &[0; 4]);
+        assert_eq!(&bytes[16..24], &record.expected.to_le_bytes());
+        assert_eq!(&bytes[24..32], &record.user_key.to_le_bytes());
+        assert_eq!(WaitSpec::from_le_bytes(bytes), record);
+    }
+
+    #[test]
+    fn request_decoder_accepts_canonical_cap_invoke() {
+        let target = RawHandle::new(7, 9, HandleType::Endpoint).unwrap();
+        let control = CapInvokeControl::new(OperationId(42), InvokeMode::Blocking, 1, 0).unwrap();
+        let request = TrapRequestWords {
+            words: [target.raw(), control.raw(), 100, 3, 0x55, 0, 0],
+        };
+        assert_eq!(
+            decode_request(KernelCall::CapInvoke as u64, request),
+            Ok(DecodedKernelRequest::CapInvoke(CapInvokeRequest {
+                target,
+                control,
+                deadline: AbsoluteDeadline::new(100, 3),
+                inline_words: [0x55, 0],
+                descriptor: RawHandle::INVALID,
+            }))
+        );
+    }
+
+    #[test]
+    fn request_decoder_rejects_dirty_inline_and_epoch_bits() {
+        let target = RawHandle::new(0, 1, HandleType::Endpoint).unwrap();
+        let control = CapInvokeControl::new(OperationId(0), InvokeMode::Send, 0, 0).unwrap();
+        assert_eq!(
+            decode_request(
+                KernelCall::CapInvoke as u64,
+                TrapRequestWords {
+                    words: [target.raw(), control.raw(), 1, 0, 1, 0, 0],
+                }
+            ),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        assert_eq!(
+            decode_request(
+                KernelCall::CapInvoke as u64,
+                TrapRequestWords {
+                    words: [target.raw(), control.raw(), 1, 1 << 32, 0, 0, 0],
+                }
+            ),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+    }
+
+    #[test]
+    fn meta_operations_require_their_canonical_shape() {
+        let target = RawHandle::new(3, 4, HandleType::Endpoint).unwrap();
+        let buffer = RawHandle::new(5, 6, HandleType::Buffer).unwrap();
+        let close =
+            CapInvokeControl::new(META_OPERATION_CLOSE, InvokeMode::Blocking, 0, 0).unwrap();
+        assert!(matches!(
+            decode_request(
+                KernelCall::CapInvoke as u64,
+                TrapRequestWords {
+                    words: [target.raw(), close.raw(), 0, 0, 0, 0, 0],
+                }
+            ),
+            Ok(DecodedKernelRequest::CapInvoke(_))
+        ));
+        assert_eq!(
+            decode_request(
+                KernelCall::CapInvoke as u64,
+                TrapRequestWords {
+                    words: [target.raw(), close.raw(), 1, 0, 0, 0, 0],
+                }
+            ),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+
+        let restrict =
+            CapInvokeControl::new(META_OPERATION_RESTRICT, InvokeMode::Blocking, 0, 0).unwrap();
+        assert!(matches!(
+            decode_request(
+                KernelCall::CapInvoke as u64,
+                TrapRequestWords {
+                    words: [target.raw(), restrict.raw(), 0, 0, 0, 0, buffer.raw()],
+                }
+            ),
+            Ok(DecodedKernelRequest::CapInvoke(_))
+        ));
+        assert_eq!(
+            decode_request(
+                KernelCall::CapInvoke as u64,
+                TrapRequestWords {
+                    words: [target.raw(), restrict.raw(), 0, 0, 0, 0, 0],
+                }
+            ),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+
+        let duplicate =
+            CapInvokeControl::new(META_OPERATION_DUPLICATE, InvokeMode::Start, 0, 0).unwrap();
+        assert_eq!(
+            decode_request(
+                KernelCall::CapInvoke as u64,
+                TrapRequestWords {
+                    words: [target.raw(), duplicate.raw(), 0, 0, 0, 0, buffer.raw()],
+                }
+            ),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+    }
+
+    #[test]
+    fn grant_restriction_rejects_reserved_bytes() {
+        let canonical = GrantRestriction {
+            rights: 7,
+            deadline_ticks: 100,
+            operation_budget_ceiling: 12,
+            deadline_epoch: 3,
+            delegation_depth: 1,
+            reserved: [0; 3],
+        };
+        assert!(canonical.is_well_formed());
+        assert!(!GrantRestriction {
+            reserved: [0, 1, 0],
+            ..canonical
+        }
+        .is_well_formed());
+    }
+
+    #[test]
+    fn request_decoder_requires_typed_wait_buffer() {
+        let control = WaitControlWord::new(WaitOperation::WaitMany, 1).unwrap();
+        let wrong = RawHandle::new(1, 1, HandleType::Endpoint).unwrap();
+        assert_eq!(
+            decode_request(
+                KernelCall::WaitControl as u64,
+                TrapRequestWords {
+                    words: [control.raw(), 10, 1, 0, 0, 0, wrong.raw()],
+                }
+            ),
+            Err(KernelStatus::WrongHandleType)
+        );
+        let buffer = RawHandle::new(1, 1, HandleType::Buffer).unwrap();
+        assert!(matches!(
+            decode_request(
+                KernelCall::WaitControl as u64,
+                TrapRequestWords {
+                    words: [control.raw(), 10, 1, 0, 0, 0, buffer.raw()],
+                }
+            ),
+            Ok(DecodedKernelRequest::WaitControl(_))
+        ));
+    }
+
+    #[test]
+    fn request_decoder_checks_atomic_and_current_execution_shapes() {
+        let wake = WaitControlWord::new(WaitOperation::AtomicWakeN, 0).unwrap();
+        assert_eq!(
+            decode_request(
+                KernelCall::WaitControl as u64,
+                TrapRequestWords {
+                    words: [wake.raw(), 10, 1, 0x1000, 0, 8, 0],
+                }
+            ),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        assert_eq!(
+            decode_request(
+                KernelCall::CurrentExecution as u64,
+                TrapRequestWords {
+                    words: [CurrentExecutionOperation::Yield as u64, 0, 0, 0, 0, 0, 1],
+                }
+            ),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        assert_eq!(
+            decode_request(99, TrapRequestWords { words: [0; 7] }),
+            Err(KernelStatus::UnknownKernelCall)
+        );
+    }
+}

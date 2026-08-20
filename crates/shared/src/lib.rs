@@ -1,7 +1,9 @@
-//! `shared` —— 跨 crate 公共契约（Task C2 定义；owner = sos-kernel，D31）。
+//! `shared` —— 跨 crate 公共契约。
 //!
-//! **契约固化即不可变**：以下编号、repr 与结构布局一旦写入并经验证，
-//! 后续不得改名/改号（只可追加新编号/新错误码）。契约变更必须回架构师确认。
+//! [`kernel_abi`] 是 D110 定义的 ScriptOS Native kernel ABI v1 权威线级契约。
+//! 本文件顶层保留的 `SYSCALL_*`、[`Message`] 与 [`Error`] 只服务尚未迁出的
+//! 历史 POC；它们不是正式 ABI，也不再遵循“只可追加”的演进规则。P1 切换
+//! 完成后必须整体删除，禁止为它们建立兼容 personality 或双 ABI 分发。
 //!
 //! 本 crate 只含语义不变量（const/enum/struct + 文档），**不含任何内核实现**
 //! （进程表、调度器、队列均为 sos-kernel 内部实现，不得进入本 crate）。
@@ -11,7 +13,9 @@
 
 #![no_std]
 
-/// syscall 编号表（VU ecall，a7 携带；固化不可变，只可追加）。
+pub mod kernel_abi;
+
+/// 历史 POC syscall 编号表；只允许迁移期调用方使用。
 pub const SYSCALL_PRINT: u32 = 1;
 /// 主动让出 CPU（C1 起存在；C2 保持编号不变）。
 pub const SYSCALL_YIELD: u32 = 2;
