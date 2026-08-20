@@ -1095,15 +1095,18 @@ PID Message 的完整 mechanism slow path：
 ```text
 caller local EndpointHandle
   -> fixed-cost grant + exact Endpoint publication/policy check
-  -> reserve caller InvocationHandle slot + queue/source capacity
-  -> create immutable Invocation request and caller-side wait source
-  -> publish caller InvocationHandle + exact endpoint FIFO entry
+  -> Invoke: reserve caller InvocationHandle slot + queue/source capacity
+     Send:  queue/source capacity only; caller table 不必留新 slot
+  -> create immutable Invocation request and wait source
+  -> Invoke: publish caller InvocationHandle + exact endpoint FIFO entry
+     Send:  publish FIFO entry only; 入队成功即对 caller 完成
 
 provider local EndpointHandle(Receive)
   -> verify trusted current provider + current EndpointEpoch
-  -> reserve provider ReplyHandle slot
-  -> pop exact Invocation and transfer queue reference to Reply object
-  -> deliver kernel-observed caller + immutable request + one-shot ReplyHandle
+  -> Invoke: reserve provider ReplyHandle slot, pop exact Invocation,
+     transfer queue reference to Reply object, deliver one-shot ReplyHandle
+  -> Send: pop exact Invocation, deliver kernel-observed caller + immutable
+     request, Success-terminal the one-way object, reply = INVALID
 
 ReplyHandle.Reply
   -> verify local slot/right/revocation + trusted provider + live endpoint epoch
@@ -1112,7 +1115,8 @@ ReplyHandle.Reply
   -> release Reply-owned Invocation reference
 ```
 
-InvokeStart 的次序有意不把失败留给 commit 后：caller result handle vacancy、Endpoint
+InvokeStart/Send 的次序有意不把失败留给 commit 后：caller result handle vacancy（仅
+Invoke）、Endpoint
 queue vacancy、下一次 readiness sequence、Invocation/source capacity、Endpoint grant
 的 type/right/deadline/revocation、expected interface revision 和 immutable operation
 policy 都在 publish 前检查。Invocation request 固定 expected revision、非保留
@@ -1123,11 +1127,15 @@ object fact，不能在 Receive 时从另一块用户内存重新解释。当前
 
 每条 endpoint queue entry 必须拥有独立 Invocation reference。不能拿 Pending
 continuation reference 同时冒充 queue ownership：Cancel/timeout 会释放 continuation；
-若 caller 又 Close，队列将只剩 stale ObjectRef。当前提交顺序是 create 产生 caller +
-continuation 两个 refs，enqueue 前再 retain queue ref；Receive 把 queue ref 无增减转交
-Reply object；terminal queue prefix 被清扫或 provider death drain 时才 release queue
-ref；Reply 成功、AlreadyCompleted consumption 或最后 ReplyHandle Close 时 release
-Reply ref。这让每一条结构边都对应一个可审计引用，而不是靠对象“应该还活着”。
+若 caller 又 Close，队列将只剩 stale ObjectRef。Invoke 的提交顺序是 create 产生
+caller handle + continuation 两个 refs，enqueue 前再 retain queue ref；Receive 把
+queue ref 无增减转交 Reply object。Send 的 create 只有 continuation，enqueue 前同样
+retain queue ref；caller 不持有 InvocationHandle，因此不能 Cancel/TakeResult。
+Receive 领取 Send 后在同一 gate 内 Success-terminal 并释放 queue ref，不铸造
+ReplyHandle。满队列不得丢弃，背压为 `ResourceExhausted`（v1 `KernelStatus` 尚无独立
+`QueueFull` 值）。terminal queue prefix 被清扫或 provider death drain 时才 release
+queue ref；Reply 成功、AlreadyCompleted consumption 或最后 ReplyHandle Close 时
+release Reply ref。这让每一条结构边都对应一个可审计引用，而不是靠对象“应该还活着”。
 
 Receive 不把已经 Cancel/timeout/provider-terminal 的旧 queue entry 交给 provider。
 它在 bounded FIFO 中清扫 terminal prefix、发布新的 readiness sequence并释放 exact
@@ -1151,7 +1159,7 @@ drain 出的 queue refs。in-flight Reply object 保留其 own ref，稍后由 D
 HandleTable teardown 关闭；即使 Reply 数值泄漏也不能越过 endpoint epoch 或 provider
 ExecutionContext 校验完成调用。
 
-当前 composite Start/Receive/Reply/TakeResult 已贯通 canonical descriptor 与
+当前 composite Start/Send/Receive/Reply/TakeResult 已贯通 canonical descriptor 与
 request/result attachment 事务；额外 scalar words 与 attachment count 固化进
 kernel-owned immutable Invocation record，Receive/TakeResult 都返回 fixed bounded handle
 array。永久失效的 request delivery head 会 terminal+cleanup 后继续 FIFO，
@@ -1161,8 +1169,10 @@ Move/Delegate 则由 object-level one-shot TakeResult 交付或 abandon。public
 对齐。InvokeStart 已从 Live StartCommit
 观察 `SealedCaller`（User/Workspace/PackageInstance/GrantSnapshot），Receive 交付
 的 `CallContext` 第一跳 origin 与 current_sender 相同，payload 自报的 Process
-ObjectRef 不能通过 identity lookup。delegation chain、独立 AuditTraceId 与
-resource charge 账本尚未展开；Blocking 融合、Send、reclaim reserve、production
+ObjectRef 不能通过 identity lookup。Send 已走同一 sealed caller / policy / FIFO
+路径，但入队成功不等于 provider 完成，Receive 也不签发 ReplyHandle。
+delegation chain、独立 AuditTraceId 与
+resource charge 账本尚未展开；Blocking 融合、reclaim reserve、production
 Process-table/object router、formal trap 和 direct handoff 都未接入。任何 production 路径在这些边界完成前
 都不得把 low-level `enqueue_bound_invocation` 暴露为普通调用接口。
 
@@ -2586,10 +2596,11 @@ Invocation terminal 与 Move/Delegate publish 收束在同一 composite gate，�
 object-level one-shot `TakeResult` 取得。trusted provider 目前仍只由 exact Process
 ObjectRef 表达，caller/provider HandleTable 也仍由 host composite 调用者传入，
 还没有从完整 ExecutionContext 与 production Process registry 自动导出。完整
-CallContext、Blocking/Send、resource charging、reclaim reserve、D90 snapshot、
-production object routing/trap 和 direct handoff 仍未实现。当前切片已证明
-InvokeStart/Receive/Reply/TakeResult 的对象生命周期、回复防伪、双向 attachment
-所有权与 WAIT terminal 可以共用一条机制，但不构成 production ABI cutover。
+CallContext 的 delegation/audit/charge、Blocking 融合、resource charging、reclaim
+reserve、D90 snapshot、production object routing/trap 和 direct handoff 仍未实现。
+当前切片已证明 InvokeStart/Send/Receive/Reply/TakeResult 的对象生命周期、回复防伪、
+单向事件入队背压、双向 attachment 所有权与 WAIT terminal 可以共用一条机制，但不构成
+production ABI cutover。
 
 这一区分也适用于 page fault 和 shutdown：FaultWait 使用同一个内核 wait core 和预留槽，但它是 PagerBinding 内部机制，没有可交给应用的 WaitSpec；shutdown deadline 到期会触发上层 forced state transition，不是简单唤醒一个仍可继续工作的线程。
 

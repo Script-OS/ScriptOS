@@ -489,10 +489,11 @@
     delivery status、释放整组 reservation 并一次性消费。caller 在 Reply 前关闭全部
     observer 时，成功 Move 仍提交后立即释放；最后一个 InvocationHandle 在领取前 Close
     也释放结果，通用 meta Close 与 Process close_all 均不能绕过该清理规则。
-  - 4 个 Invocation test 覆盖真实 Waiting 唤醒一次、duplicate handle 生命周期、
+  - 5 个 Invocation test 覆盖真实 Waiting 唤醒一次、duplicate handle 生命周期、
     Close 不 Cancel、reply/cancel/deadline/provider-death 竞争、伪造 provider/epoch、
-    缺失 Wait right/非法 interest，以及创建过期/跨 epoch 无副作用；连同 AUTH/WAIT、
-    6 个 Endpoint lifecycle/queue test 和 14 个 composite IPC test，当前 kernel
+    缺失 Wait right/非法 interest、创建过期/跨 epoch 无副作用，以及 Send 的
+    continuation-only 引用与禁止 Reply；连同 AUTH/WAIT、
+    6 个 Endpoint lifecycle/queue test 和 20 个 composite IPC test，当前 kernel
     library 为 IPC/AUTH/WAIT 测试；LIFE-1 另有 StartCommit/D90 与 SealedCaller 测试。
     shared library 为 14 tests，并通过 library `-D warnings`
     Clippy。
@@ -503,8 +504,13 @@
   - Endpoint publish 已消费 Assembler/BootServiceSet 一次性 `PublicationPermit`：
     package/workspace 必须匹配 provider 的 StartCommit 身份，重复消费返回原
     epoch。IpcAuthority 组合测试已走该路径；低层 `publish` 不再作为组合层入口。
+  - Send 慢路径已与 InvokeStart 共用同一 sealed caller、policy、descriptor
+    与 FIFO 提交：要求 `ENDPOINT_SEND`，入队成功不签发 caller
+    InvocationHandle，对象只由 continuation 与 queue reference 持有。满队列
+    返回 `ResourceExhausted` 且不得丢弃。Receive 领取后 Success-terminal，
+    `ReplyHandle` 为 INVALID；同一 FIFO 可先 Send 后 Invoke。
   - 尚未完成：delegation/audit/resource-charge 全量 CallContext、正式 typed
-    `cap_invoke` dispatch、Blocking 融合/Send、production Process-table/object
+    `cap_invoke` dispatch、Blocking 融合、production Process-table/object
     authority 与 trap 接线、资源归因/reclaim reserve、direct handoff 与 T4/T5
     竞争。因此当前只表示 IPC-1 已开始，不表示生产 IPC 或 Native ABI runtime
     已切换。

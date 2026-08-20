@@ -89,6 +89,9 @@ pub struct InvocationBinding {
     pub deadline: Deadline,
     pub revocation: RevocationStamp,
     pub request: InvocationRequest,
+    /// `true` 为 Invoke：caller 将持有 InvocationHandle，Receive 铸造 ReplyHandle。
+    /// `false` 为 Send：入队成功即对 caller 完成，对象只由 continuation 与 queue 持有。
+    pub expects_reply: bool,
 }
 
 /// ReplyHandle/可信 provider execution path 必须导出的 exact 回复权威。
@@ -146,8 +149,9 @@ struct LiveInvocation {
     request: InvocationRequest,
     wait_source: WaitSourceId,
     revocation: RevocationStamp,
-    /// 每个已发布 handle 一个引用；Pending 状态另持有一个内核 continuation 引用。
+    /// Invoke：caller handle + continuation；Send：仅 continuation。queue ref 另 retain。
     references: u32,
+    expects_reply: bool,
     state: InvocationState,
     /// 只对 Terminal 有意义；所有 duplicate InvocationHandle 共享这一个
     /// object-level 消费位，不能分别领取同一组返回 handle。
@@ -234,8 +238,9 @@ impl<
         Self { arena, waits }
     }
 
-    /// 创建时同时分配 wait source。初始两个引用分别属于将要发布给 caller 的
-    /// InvocationHandle 与 Pending continuation；若 source pool 耗尽，arena 不变。
+    /// 创建时同时分配 wait source。Invoke 的两个初始引用属于将要发布给 caller 的
+    /// InvocationHandle 与 Pending continuation；Send 只有 continuation，因为 caller
+    /// 不会得到 InvocationHandle。source pool 耗尽时 arena 不变。
     pub fn create(
         &mut self,
         binding: InvocationBinding,
@@ -282,7 +287,8 @@ impl<
             request: binding.request,
             wait_source,
             revocation: binding.revocation,
-            references: 2,
+            references: if binding.expects_reply { 2 } else { 1 },
+            expects_reply: binding.expects_reply,
             state: InvocationState::Pending,
             result_taken: false,
         });
@@ -326,6 +332,10 @@ impl<
 
     pub fn is_pending(&self, object: ObjectRef) -> Result<bool, KernelStatus> {
         Ok(self.locate(object)?.state == InvocationState::Pending)
+    }
+
+    pub(crate) fn expects_reply(&self, object: ObjectRef) -> Result<bool, KernelStatus> {
+        Ok(self.locate(object)?.expects_reply)
     }
 
     pub fn result(&self, object: ObjectRef) -> Result<InvocationResult, KernelStatus> {
@@ -375,7 +385,8 @@ impl<
         attachment_count: u8,
     ) -> Result<WakeBatch<THREADS>, KernelStatus> {
         let live = *self.locate(object)?;
-        if live.provider != authority.provider
+        if !live.expects_reply
+            || live.provider != authority.provider
             || live.endpoint != authority.endpoint
             || live.endpoint_epoch != authority.endpoint_epoch
         {
@@ -391,6 +402,19 @@ impl<
     /// 的唯一 Cancelled terminal transition。
     pub(crate) fn cancel(&mut self, object: ObjectRef) -> Result<WakeBatch<THREADS>, KernelStatus> {
         self.terminal(object, InvocationResult::transport(KernelStatus::Cancelled))
+    }
+
+    /// Send 被 exact provider Receive 领取后，入队对象在同一 gate 内进入 Success
+    /// terminal。这不是 provider 业务回复，也不接受 payload；Invoke 对象拒绝这条路径。
+    pub(crate) fn complete_one_way(
+        &mut self,
+        object: ObjectRef,
+    ) -> Result<WakeBatch<THREADS>, KernelStatus> {
+        let live = *self.locate(object)?;
+        if live.expects_reply {
+            return Err(KernelStatus::OperationDenied);
+        }
+        self.terminal(object, InvocationResult::transport(KernelStatus::Success))
     }
 
     /// Composite Receive 在 request attachment 已撤销/死亡、因此永远不能交付时使用。
@@ -524,14 +548,15 @@ impl<
         Ok(wakes)
     }
 
-    /// InvokeStart 的 caller handle/Endpoint queue 尚未发布时使用。只允许回滚刚创建、
-    /// references=2、仍 Pending 且从未暴露 WaitSource 的对象。
+    /// InvokeStart/Send 的 Endpoint queue 尚未发布时使用。只允许回滚刚创建、仍
+    /// Pending、且从未暴露 WaitSource 的对象。Invoke 此时 references=2，Send 为 1。
     pub(crate) fn abort_unpublished_create(
         &mut self,
         object: ObjectRef,
     ) -> Result<(), KernelStatus> {
         let live = *self.locate(object)?;
-        if live.state != InvocationState::Pending || live.references != 2 {
+        let unpublished_refs = if live.expects_reply { 2 } else { 1 };
+        if live.state != InvocationState::Pending || live.references != unpublished_refs {
             return Err(KernelStatus::OperationDenied);
         }
         let slot = object.slot as usize;
@@ -730,6 +755,7 @@ mod tests {
             endpoint_epoch,
             deadline,
             revocation: revocation(),
+            expects_reply: true,
             request: InvocationRequest {
                 expected_interface_revision: 1,
                 operation: OperationId(7),
@@ -998,5 +1024,59 @@ mod tests {
         authority.release(invocation);
         authority.provider_died(provider).unwrap();
         assert_eq!(authority.result(invocation), Err(KernelStatus::StaleHandle));
+    }
+
+    #[test]
+    fn one_way_create_holds_only_continuation_and_cannot_be_replied() {
+        let mut arena = Arena::new();
+        let mut waits = Core::new();
+        let caller = object(HandleType::Process, 1);
+        let provider = object(HandleType::Process, 2);
+        let endpoint = object(HandleType::Endpoint, 3);
+        let mut authority = InvocationAuthority::new(&mut arena, &mut waits);
+        let mut send = binding(caller, provider, endpoint, 3, Deadline::new(50, 2));
+        send.expects_reply = false;
+        let invocation = authority.create(send, Deadline::new(1, 2)).unwrap();
+        assert_eq!(authority.reference_count(invocation), Ok(1));
+        assert!(!authority.expects_reply(invocation).unwrap());
+        assert_eq!(
+            authority.reply(
+                invocation,
+                reply_authority(provider, endpoint, 3),
+                Deadline::new(2, 2),
+                0,
+                [1, 2],
+                0,
+            ),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert!(authority.is_pending(invocation).unwrap());
+        authority.retain(invocation).unwrap();
+        assert_eq!(
+            authority.abort_unpublished_create(invocation),
+            Err(KernelStatus::OperationDenied)
+        );
+        authority.release(invocation);
+        authority.abort_unpublished_create(invocation).unwrap();
+        assert_eq!(
+            authority.reference_count(invocation),
+            Err(KernelStatus::StaleHandle)
+        );
+
+        let mut live = binding(caller, provider, endpoint, 4, Deadline::new(50, 2));
+        live.expects_reply = false;
+        let queued = authority.create(live, Deadline::new(1, 2)).unwrap();
+        authority.retain(queued).unwrap();
+        assert!(authority
+            .complete_one_way(queued)
+            .unwrap()
+            .as_slice()
+            .is_empty());
+        assert_eq!(
+            authority.result(queued).unwrap().transport,
+            KernelStatus::Success
+        );
+        authority.release(queued);
+        assert_eq!(authority.result(queued), Err(KernelStatus::StaleHandle));
     }
 }
