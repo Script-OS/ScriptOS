@@ -1176,9 +1176,10 @@ ObjectRef 不能通过 identity lookup。Send 已走同一 sealed caller / polic
 路径，但入队成功不等于 provider 完成，Receive 也不签发 ReplyHandle。
 delegation chain、独立 AuditTraceId 与
 resource charge 账本尚未展开。formal `cap_invoke` 已能把 Endpoint
-Start/Send/Receive 分进同一 IPC gate 并返回 `a0..a3`；Blocking 融合、reclaim
-reserve、production Process-table/object router、formal trap 和 direct handoff
-都未接入。任何 production 路径在这些边界完成前
+Start/Send/Receive 分进同一 IPC gate 并返回 `a0..a3`。host Blocking 融合等于
+InvokeStart → wait(Invocation.Terminal) → TakeResult，生产 trap 仍未把该路径
+挂到 Thread park。reclaim reserve、production Process-table/object router、
+formal trap 和 direct handoff 都未接入。任何 production 路径在这些边界完成前
 都不得把 low-level `enqueue_bound_invocation` 暴露为普通调用接口。
 
 #### 2.16.4 激活、解析与稳态调用路径
@@ -2603,9 +2604,10 @@ Invocation terminal 与 Move/Delegate publish 收束在同一 composite gate，�
 object-level one-shot `TakeResult` 取得。trusted provider 目前仍只由 exact Process
 ObjectRef 表达，caller/provider HandleTable 也仍由 host composite 调用者传入，
 还没有从完整 ExecutionContext 与 production Process registry 自动导出。完整
-CallContext 的 delegation/audit/charge、Blocking 融合、resource charging、reclaim
+CallContext 的 delegation/audit/charge、resource charging、reclaim
 reserve、D90 snapshot、production object routing/trap 和 direct handoff 仍未实现。
-当前切片已证明 InvokeStart/Send/Receive/Reply/TakeResult 的对象生命周期、回复防伪、
+host Blocking 融合已等于 Start/wait/TakeResult。当前切片已证明
+InvokeStart/Send/Receive/Reply/TakeResult 的对象生命周期、回复防伪、
 单向事件入队背压、双向 attachment 所有权与 WAIT terminal 可以共用一条机制，但不构成
 production ABI cutover。
 

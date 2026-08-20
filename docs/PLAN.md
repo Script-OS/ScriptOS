@@ -500,7 +500,7 @@
     Close 不 Cancel、reply/cancel/deadline/provider-death 竞争、伪造 provider/epoch、
     缺失 Wait right/非法 interest、创建过期/跨 epoch 无副作用，以及 Send 的
     continuation-only 引用与禁止 Reply；连同 AUTH/WAIT、
-    6 个 Endpoint lifecycle/queue test 和 24 个 composite IPC test，当前 kernel
+    6 个 Endpoint lifecycle/queue test 和 27 个 composite IPC test，当前 kernel
     library 为 IPC/AUTH/WAIT 测试；LIFE-1 另有 StartCommit/D90 与 SealedCaller 测试。
     shared library 为 14 tests，并通过 library `-D warnings`
     Clippy。
@@ -521,8 +521,12 @@
     释放引用；Blocking 融合与 Invocation/Reply operation schema 明确
     `UnsupportedOperation`，不得改走旧进程号发送路径。expected interface revision 取自
     handle 绑定的 publication，不是 payload。
-  - 尚未完成：delegation/audit/resource-charge 全量 CallContext、Blocking 融合、
-    production Process-table/object authority 与 trap 接线、资源归因/reclaim
+  - host Blocking 融合已实现为 InvokeStart → Invocation.Terminal wait →
+    TakeResult，并在领取后关闭内部 InvocationHandle。deadline 与 provider death
+    走同一 WaitCore/Invocation terminal。生产 `cap_invoke` Blocking 仍不得把
+    挂起的 Thread 伪装成 syscall 已返回。
+  - 尚未完成：delegation/audit/resource-charge 全量 CallContext、生产
+    Process-table/object authority 与 trap 接线、资源归因/reclaim
     reserve、direct handoff 与 T4/T5 竞争。因此当前只表示 IPC-1 已开始，不表示
     生产 IPC 或 Native ABI runtime 已切换。
 - **Depends on**：AUTH-1、WAIT-1。

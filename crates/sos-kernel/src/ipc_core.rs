@@ -3,7 +3,7 @@
 //! 各 arena 模块分别证明对象内部状态；本模块负责跨 arena/HandleTable 的全成或全不成
 //! 关系。它仍是 host-testable mechanism，不是 production trap dispatcher：
 //! InvokeStart/Send/Receive 可由 formal `cap_invoke` 按 handle type/mode 分发；
-//! Blocking 融合、production table registry 与 trap 尚未接入。
+//! host Blocking 融合走 WaitCore，production trap park 尚未接入。
 
 use crate::capability::{
     abort_request_attachments, abort_result_attachments, commit_request_attachment_delivery,
@@ -19,11 +19,14 @@ use crate::endpoint::{
 };
 use crate::invocation::{
     CallId, InvocationArena, InvocationAuthority, InvocationBinding, InvocationRequest,
-    InvocationResult, INVOCATION_CANCEL, INVOCATION_TAKE_RESULT, INVOCATION_WAIT,
+    InvocationResult, INVOCATION_CANCEL, INVOCATION_TAKE_RESULT, INVOCATION_TERMINAL,
+    INVOCATION_WAIT,
 };
 use crate::lifecycle::{CallerIdentityAccess, SealedCaller};
 use crate::reply::{ReplyArena, REPLY_USE};
-use crate::wait::{WaitCore, WakeBatch};
+use crate::wait::{
+    ThreadKey, WaitCommit, WaitCore, WaitId, WaitObjectAccess, WaitSpec, WaitStart, WakeBatch,
+};
 use security::{Deadline, GrantBounds, GrantCeiling, GrantUseError, RevocationStamp, Rights};
 use shared::kernel_abi::{
     CapInvokeRequest, HandleType, InvokeMode, KernelStatus, RawHandle, TrapResultWords,
@@ -77,6 +80,24 @@ pub struct InvokeStartResult<const THREADS: usize> {
 pub struct SendResult<const THREADS: usize> {
     pub call: CallId,
     pub wakes: WakeBatch<THREADS>,
+}
+
+/// host Blocking 融合：严格等于 InvokeStart → wait(Invocation.Terminal) → TakeResult。
+/// Waiting 表示 caller Thread 已挂在 WaitCore，生产 trap 不得把它当成 syscall
+/// 已返回；complete_blocking 在 wake/deadline 之后领取结果并关闭内部 handle。
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, PartialEq, Eq)]
+pub enum InvokeBlockingCommit<const THREADS: usize> {
+    Completed {
+        taken: TakeResultCommit,
+        wakes: WakeBatch<THREADS>,
+    },
+    Waiting {
+        invocation: RawHandle,
+        call: CallId,
+        wait: WaitId,
+        wakes: WakeBatch<THREADS>,
+    },
 }
 
 /// formal `cap_invoke` 的机制结果。`result.words` 对应 `a0..a3`；WakeBatch 必须由
@@ -293,10 +314,145 @@ impl<
         Ok(SendResult { call, wakes })
     }
 
+    /// host Blocking 融合。内部走 InvokeStart，再把 caller Thread 挂到该
+    /// Invocation 的 Terminal source；成功领取后关闭内部 InvocationHandle。
+    /// 生产 `cap_invoke` Blocking 仍不得返回用户态 WouldBlock 来假装已完成。
+    #[allow(clippy::too_many_arguments)]
+    pub fn invoke_blocking<
+        P: InterfacePolicyAccess,
+        O: ObjectAccess,
+        I: CallerIdentityAccess,
+        const CALLER_HANDLES: usize,
+        const PROVIDER_HANDLES: usize,
+    >(
+        &mut self,
+        caller_table: &mut HandleTable<CALLER_HANDLES>,
+        provider_table: &mut HandleTable<PROVIDER_HANDLES>,
+        external_objects: &mut O,
+        policy: &P,
+        identities: &I,
+        thread: ThreadKey,
+        request: InvokeStartRequest,
+        now: Deadline,
+    ) -> Result<InvokeBlockingCommit<THREADS>, KernelStatus> {
+        let started = self.invoke_start(
+            caller_table,
+            provider_table,
+            external_objects,
+            policy,
+            identities,
+            request,
+            now,
+        )?;
+        let capability =
+            *caller_table.resolve(started.invocation, HandleType::Invocation, INVOCATION_WAIT)?;
+        let source = InvocationAuthority::new(self.invocations, self.waits).resolve_wait_source(
+            capability.object,
+            capability.grant.bounds.rights,
+            INVOCATION_TERMINAL,
+        )?;
+        let prepared = self.waits.prepare_wait(
+            thread,
+            &[WaitSpec {
+                source,
+                interests: INVOCATION_TERMINAL,
+                observed_sequence: 0,
+                user_key: 0,
+            }],
+            request.deadline,
+            now,
+        );
+        let wait = match prepared {
+            Ok(WaitStart::Immediate(_)) => {
+                let taken = self.take_and_close_blocking(
+                    caller_table,
+                    external_objects,
+                    started.invocation,
+                    now,
+                )?;
+                return Ok(InvokeBlockingCommit::Completed {
+                    taken,
+                    wakes: started.wakes,
+                });
+            }
+            Ok(WaitStart::Prepared(wait)) => wait,
+            Err(error) => return Err(error),
+        };
+        match self.waits.commit_wait(wait, now)? {
+            WaitCommit::Immediate(_) => {
+                self.waits.take_result(wait)?;
+                let taken = self.take_and_close_blocking(
+                    caller_table,
+                    external_objects,
+                    started.invocation,
+                    now,
+                )?;
+                Ok(InvokeBlockingCommit::Completed {
+                    taken,
+                    wakes: started.wakes,
+                })
+            }
+            WaitCommit::Waiting => Ok(InvokeBlockingCommit::Waiting {
+                invocation: started.invocation,
+                call: started.call,
+                wait,
+                wakes: started.wakes,
+            }),
+        }
+    }
+
+    /// wake 或 deadline 之后结束 Blocking。WaitId 必须已经 Terminal 或现已到期。
+    pub fn complete_blocking<O: ObjectAccess, const HANDLES: usize>(
+        &mut self,
+        caller_table: &mut HandleTable<HANDLES>,
+        external_objects: &mut O,
+        invocation_handle: RawHandle,
+        wait: WaitId,
+        now: Deadline,
+    ) -> Result<TakeResultCommit, KernelStatus> {
+        let wait_result = match self.waits.take_result(wait) {
+            Ok(result) => result,
+            Err(KernelStatus::WouldBlock) => {
+                let _wakes = self.waits.expire_due(now);
+                self.waits.take_result(wait)?
+            }
+            Err(error) => return Err(error),
+        };
+        let capability = *caller_table.resolve(
+            invocation_handle,
+            HandleType::Invocation,
+            INVOCATION_TAKE_RESULT,
+        )?;
+        if matches!(
+            wait_result.status,
+            KernelStatus::DeadlineExceeded | KernelStatus::ClockEpochMismatch
+        ) {
+            match InvocationAuthority::new(self.invocations, self.waits)
+                .expire_if_due(capability.object, now)
+            {
+                Ok(_) | Err(KernelStatus::AlreadyCompleted) | Err(KernelStatus::WouldBlock) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        self.take_and_close_blocking(caller_table, external_objects, invocation_handle, now)
+    }
+
+    fn take_and_close_blocking<O: ObjectAccess, const HANDLES: usize>(
+        &mut self,
+        caller_table: &mut HandleTable<HANDLES>,
+        external_objects: &mut O,
+        invocation_handle: RawHandle,
+        now: Deadline,
+    ) -> Result<TakeResultCommit, KernelStatus> {
+        let taken = self.take_result(caller_table, external_objects, invocation_handle, now)?;
+        self.close_invocation_handle(caller_table, external_objects, invocation_handle)?;
+        Ok(taken)
+    }
+
     /// 第一阶段 ABI 解码之后的 typed `cap_invoke`。meta Close/Restrict/Duplicate
     /// 仍走共用 dispatcher；Endpoint 的 Start/Send/Receive 进入本 IPC gate。
-    /// Blocking 融合与 Invocation/Reply operation schema 尚未接入，明确
-    /// `UnsupportedOperation`，不得改走旧进程号发送路径。
+    /// Blocking 的 host 融合是 [`Self::invoke_blocking`]；生产 trap 尚未把 Thread
+    /// 挂起，因此 cap_invoke 的 Blocking 仍是 `UnsupportedOperation`。
     #[allow(clippy::too_many_arguments)]
     pub fn cap_invoke<
         P: InterfacePolicyAccess,
@@ -4231,5 +4387,228 @@ mod tests {
         assert_eq!(taken.attachment_count, 1);
         ipc.close_invocation_handle(&mut caller_table, &mut objects, started.invocation)
             .unwrap();
+    }
+
+    fn bind_thread(waits: &mut Core) -> ThreadKey {
+        let thread = ThreadKey::new(0, 1).unwrap();
+        waits.bind_thread(thread).unwrap();
+        thread
+    }
+
+    #[test]
+    fn invoke_blocking_waits_then_matches_split_take_result() {
+        let mut endpoints = Endpoints::new();
+        let mut invocations = Invocations::new();
+        let mut replies = Replies::new();
+        let mut waits = Core::new();
+        let thread = bind_thread(&mut waits);
+        let mut caller_table = Table::new();
+        let mut provider_table = Table::new();
+        let mut objects = NoExternalObjects;
+        let mut life = Life::new();
+        let caller = start_live(&mut life, 30);
+        let provider = start_live(&mut life, 31);
+        let (_, caller_endpoint, provider_endpoint) = setup_endpoint(
+            &mut endpoints,
+            &mut waits,
+            &mut caller_table,
+            &mut provider_table,
+            provider,
+            &life,
+        );
+        let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+        let blocked = ipc
+            .invoke_blocking(
+                &mut caller_table,
+                &mut provider_table,
+                &mut objects,
+                &Policy,
+                &life,
+                thread,
+                invoke_request(caller, caller_endpoint, 1),
+                Deadline::new(1, 1),
+            )
+            .unwrap();
+        let InvokeBlockingCommit::Waiting {
+            invocation,
+            call,
+            wait,
+            ..
+        } = blocked
+        else {
+            panic!("slow-path blocking must park until reply")
+        };
+        assert!(caller_table
+            .resolve(invocation, HandleType::Invocation, INVOCATION_WAIT)
+            .is_ok());
+        let ReceiveResult::Delivered {
+            reply,
+            call: received_call,
+            ..
+        } = ipc
+            .receive(
+                &mut provider_table,
+                &mut objects,
+                provider_endpoint,
+                provider,
+                Deadline::new(2, 1),
+                RevocationStamp::new(40, 1),
+            )
+            .unwrap()
+        else {
+            panic!("queued blocking invoke must be delivered")
+        };
+        assert_eq!(received_call, call);
+        let committed = ipc
+            .reply(
+                &mut provider_table,
+                &mut caller_table,
+                &mut objects,
+                reply,
+                ReplyRequest {
+                    provider,
+                    now: Deadline::new(3, 1),
+                    provider_status: 12,
+                    inline: [0xAA, 0xBB],
+                    descriptor: RawHandle::INVALID,
+                    attachment_count: 0,
+                },
+            )
+            .unwrap();
+        assert_eq!(committed.wakes.as_slice(), &[wait]);
+        let taken = ipc
+            .complete_blocking(
+                &mut caller_table,
+                &mut objects,
+                invocation,
+                wait,
+                Deadline::new(4, 1),
+            )
+            .unwrap();
+        assert_eq!(taken.delivery_status, KernelStatus::Success);
+        assert_eq!(
+            taken.result,
+            InvocationResult::provider(12, [0xAA, 0xBB], 0)
+        );
+        assert_eq!(
+            caller_table.resolve(invocation, HandleType::Invocation, INVOCATION_WAIT),
+            Err(KernelStatus::StaleHandle)
+        );
+    }
+
+    #[test]
+    fn invoke_blocking_deadline_terminals_wait_and_invocation_together() {
+        let mut endpoints = Endpoints::new();
+        let mut invocations = Invocations::new();
+        let mut replies = Replies::new();
+        let mut waits = Core::new();
+        let thread = bind_thread(&mut waits);
+        let mut caller_table = Table::new();
+        let mut provider_table = Table::new();
+        let mut objects = NoExternalObjects;
+        let mut life = Life::new();
+        let caller = start_live(&mut life, 30);
+        let provider = start_live(&mut life, 31);
+        let (_, caller_endpoint, _) = setup_endpoint(
+            &mut endpoints,
+            &mut waits,
+            &mut caller_table,
+            &mut provider_table,
+            provider,
+            &life,
+        );
+        let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+        let blocked = ipc
+            .invoke_blocking(
+                &mut caller_table,
+                &mut provider_table,
+                &mut objects,
+                &Policy,
+                &life,
+                thread,
+                invoke_request(caller, caller_endpoint, 2),
+                Deadline::new(1, 1),
+            )
+            .unwrap();
+        let InvokeBlockingCommit::Waiting {
+            invocation, wait, ..
+        } = blocked
+        else {
+            panic!("blocking invoke must wait for a provider that never replies")
+        };
+        let taken = ipc
+            .complete_blocking(
+                &mut caller_table,
+                &mut objects,
+                invocation,
+                wait,
+                Deadline::new(100, 1),
+            )
+            .unwrap();
+        assert_eq!(taken.result.transport, KernelStatus::DeadlineExceeded);
+        assert_eq!(
+            caller_table.resolve(invocation, HandleType::Invocation, INVOCATION_WAIT),
+            Err(KernelStatus::StaleHandle)
+        );
+    }
+
+    #[test]
+    fn invoke_blocking_provider_death_completes_with_provider_dead() {
+        let mut endpoints = Endpoints::new();
+        let mut invocations = Invocations::new();
+        let mut replies = Replies::new();
+        let mut waits = Core::new();
+        let thread = bind_thread(&mut waits);
+        let mut caller_table = Table::new();
+        let mut provider_table = Table::new();
+        let mut objects = NoExternalObjects;
+        let mut life = Life::new();
+        let caller = start_live(&mut life, 30);
+        let provider = start_live(&mut life, 31);
+        let (_, caller_endpoint, _) = setup_endpoint(
+            &mut endpoints,
+            &mut waits,
+            &mut caller_table,
+            &mut provider_table,
+            provider,
+            &life,
+        );
+        let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+        let blocked = ipc
+            .invoke_blocking(
+                &mut caller_table,
+                &mut provider_table,
+                &mut objects,
+                &Policy,
+                &life,
+                thread,
+                invoke_request(caller, caller_endpoint, 3),
+                Deadline::new(1, 1),
+            )
+            .unwrap();
+        let InvokeBlockingCommit::Waiting {
+            invocation, wait, ..
+        } = blocked
+        else {
+            panic!("blocking invoke must wait until provider death")
+        };
+        let death = ipc
+            .provider_died(provider, &mut provider_table, &mut objects)
+            .unwrap();
+        assert!(death.wakes.as_slice().contains(&wait));
+        let taken = ipc
+            .complete_blocking(
+                &mut caller_table,
+                &mut objects,
+                invocation,
+                wait,
+                Deadline::new(2, 1),
+            )
+            .unwrap();
+        assert_eq!(taken.result.transport, KernelStatus::ProviderDead);
+        assert_eq!(
+            caller_table.resolve(invocation, HandleType::Invocation, INVOCATION_WAIT),
+            Err(KernelStatus::StaleHandle)
+        );
     }
 }
