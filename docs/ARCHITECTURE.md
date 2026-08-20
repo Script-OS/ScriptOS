@@ -1672,7 +1672,9 @@ New|Ready|Running|Blocked -> Frozen -> Terminated
 
 `sos-kernel::lifecycle` 已把 `Draft -> Prepared -> Live` 和 D90 的
 `Live|StartFailed -> ExitPending -> Reclaiming -> Completed` 收成同一个
-host-testable authority gate。内核分配 Process 槽并绑定 ProcessId；Assembler 或
+host-testable authority gate。`declare_exit_with_waits` 在 freeze 提交点把该
+Process 的 bound WaitCore waiter 以 ProcessFrozen 终结，Waiting Thread 不会
+进入 ready queue。内核分配 Process 槽并绑定 ProcessId；Assembler 或
 BootServiceSet 才能密封内部 `KernelPermit`；提交点一次发布 GrantSnapshot、
 ExecutionContext、AddressSpace 令牌、首 Thread 和已经 staging 的
 InitialHandleTable，并盖章 `StartFact`。失败保持 Prepared 或进入 `StartFailed`，

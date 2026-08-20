@@ -8,12 +8,13 @@
 //! BootServiceSet 密封；permit 是内部 generational KernelPermit，不规定尚未定稿
 //! 的外部 wire 位宽。production `create_process` 仍是迁移支架，不得自称走本路径。
 //! D90 freeze/reclaim/finalize 是同一 authority 的下一提交点，也不接入生产
-//! `exit_process`。
+//! `exit_process`。freeze 可同时终结该进程的 WaitCore waiter。
 
 use crate::capability::{
     abort_initial_handles, commit_initial_handles, prepare_initial_handles, HandleTable,
     ObjectAccess, ObjectRef, TransferRequest, MAX_HANDLES_PER_PROCESS,
 };
+use crate::wait::{ThreadKey, WaitCore};
 use security::{Deadline, GrantCeiling};
 use shared::kernel_abi::{
     HandleType, KernelStatus, RawHandle, KERNEL_ABI_REVISION, MAX_HANDLE_ATTACHMENTS,
@@ -1054,6 +1055,64 @@ impl<const PROCESSES: usize, const THREADS: usize, const PERMITS: usize, const H
         Ok(termination)
     }
 
+    /// D90 freeze 与 WaitCore 同一提交点：先以 ProcessFrozen 终结该进程全部
+    /// bound wait，且不把 Waiting Thread 放回 ready queue，再进入 ExitPending。
+    pub fn declare_exit_with_waits<const WT: usize, const WS: usize, const WR: usize>(
+        &mut self,
+        process: ObjectRef,
+        exit: ExitOperationId,
+        cause: TerminationCause,
+        actor: TerminationActor,
+        status: u64,
+        waits: &mut WaitCore<WT, WS, WR>,
+    ) -> Result<TerminationFact, KernelStatus> {
+        let slot = self.locate_process(process)?;
+        if self.tables[slot].has_unpublished_staging() {
+            return Err(KernelStatus::StalePermit);
+        }
+        self.freeze_waiters(process, waits)?;
+        self.declare_exit(process, exit, cause, actor, status)
+    }
+
+    /// finalize 前解开 exact Thread wait 绑定。未 bind 的 Thread 跳过。
+    pub fn finalize_with_waits<
+        O: ObjectAccess,
+        const WT: usize,
+        const WS: usize,
+        const WR: usize,
+    >(
+        &mut self,
+        process: ObjectRef,
+        exit: ExitOperationId,
+        objects: &mut O,
+        waits: &mut WaitCore<WT, WS, WR>,
+    ) -> Result<FinalizedFact, KernelStatus> {
+        self.unbind_waiters(process, waits)?;
+        self.finalize(process, exit, objects)
+    }
+
+    pub fn freeze_waiters<const WT: usize, const WS: usize, const WR: usize>(
+        &self,
+        process: ObjectRef,
+        waits: &mut WaitCore<WT, WS, WR>,
+    ) -> Result<(), KernelStatus> {
+        self.for_process_threads(process, |key| match waits.freeze_thread(key) {
+            Ok(()) | Err(KernelStatus::StaleHandle) | Err(KernelStatus::InvalidHandle) => Ok(()),
+            Err(error) => Err(error),
+        })
+    }
+
+    pub fn unbind_waiters<const WT: usize, const WS: usize, const WR: usize>(
+        &self,
+        process: ObjectRef,
+        waits: &mut WaitCore<WT, WS, WR>,
+    ) -> Result<(), KernelStatus> {
+        self.for_process_threads(process, |key| match waits.unbind_thread(key) {
+            Ok(()) | Err(KernelStatus::StaleHandle) | Err(KernelStatus::InvalidHandle) => Ok(()),
+            Err(error) => Err(error),
+        })
+    }
+
     pub fn begin_reclaim(
         &mut self,
         process: ObjectRef,
@@ -1263,6 +1322,36 @@ impl<const PROCESSES: usize, const THREADS: usize, const PERMITS: usize, const H
         }
     }
 
+    fn for_process_threads(
+        &self,
+        process: ObjectRef,
+        mut visit: impl FnMut(ThreadKey) -> Result<(), KernelStatus>,
+    ) -> Result<(), KernelStatus> {
+        for (slot, state) in self.threads.iter().enumerate() {
+            let (generation, owner) = match *state {
+                ThreadSlot::Created {
+                    generation,
+                    process: owner,
+                }
+                | ThreadSlot::Ready {
+                    generation,
+                    process: owner,
+                }
+                | ThreadSlot::Frozen {
+                    generation,
+                    process: owner,
+                } => (generation, owner),
+                ThreadSlot::Vacant { .. } | ThreadSlot::Retired => continue,
+            };
+            if owner != process {
+                continue;
+            }
+            let key = ThreadKey::new(slot as u32, generation).ok_or(KernelStatus::InvalidHandle)?;
+            visit(key)?;
+        }
+        Ok(())
+    }
+
     fn freeze_threads(&mut self, process: ObjectRef) {
         for slot in &mut self.threads {
             match *slot {
@@ -1419,6 +1508,7 @@ fn locate_kind(object: ObjectRef, kind: HandleType, capacity: usize) -> Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::wait::{WaitCommit, WaitCore, WaitStart};
     use security::{GrantBounds, GrantCeiling, RevocationStamp, Rights};
     use shared::kernel_abi::TransferMode;
 
@@ -2091,6 +2181,42 @@ mod tests {
             .unwrap();
         assert!(!auth.completion_record(process).unwrap().ipc_reclaimed);
         let _ = completion;
+    }
+
+    #[test]
+    fn freeze_detaches_waiting_thread_without_returning_it_to_ready() {
+        let mut auth = Auth::new();
+        let (process, thread, _) = live_process(&mut auth);
+        let mut waits = WaitCore::<2, 4, 4>::new();
+        let key = ThreadKey::new(thread.slot, thread.generation).unwrap();
+        waits.bind_thread(key).unwrap();
+        let WaitStart::Prepared(wait) = waits
+            .prepare_wait(key, &[], Deadline::new(100, 3), Deadline::new(1, 3))
+            .unwrap()
+        else {
+            panic!("sleep-until must register")
+        };
+        assert_eq!(
+            waits.commit_wait(wait, Deadline::new(2, 3)),
+            Ok(WaitCommit::Waiting)
+        );
+        auth.declare_exit_with_waits(
+            process,
+            exit_id(),
+            TerminationCause::ExitDeclared,
+            TerminationActor::ProcessSelf,
+            0,
+            &mut waits,
+        )
+        .unwrap();
+        assert_eq!(
+            waits.take_result(wait).unwrap().status,
+            KernelStatus::ProcessExiting
+        );
+        assert_eq!(auth.thread_lifecycle(thread), Ok(ThreadLifecycle::Frozen));
+        finish_reclaim(&mut auth, process, exit_id());
+        auth.finalize_with_waits(process, exit_id(), &mut FakeObjects::new(), &mut waits)
+            .unwrap();
     }
 
     #[test]

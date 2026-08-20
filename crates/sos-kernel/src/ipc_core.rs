@@ -434,6 +434,9 @@ impl<
             HandleType::Invocation,
             INVOCATION_TAKE_RESULT,
         )?;
+        if wait_result.status == KernelStatus::ProcessExiting {
+            return Err(KernelStatus::ProcessExiting);
+        }
         if matches!(
             wait_result.status,
             KernelStatus::DeadlineExceeded | KernelStatus::ClockEpochMismatch
@@ -5058,5 +5061,85 @@ mod tests {
             ),
             Err(KernelStatus::OperationDenied)
         );
+    }
+
+    #[test]
+    fn d90_freeze_stops_blocking_caller_without_cancelling_the_invocation() {
+        let mut endpoints = Endpoints::new();
+        let mut invocations = Invocations::new();
+        let mut replies = Replies::new();
+        let mut waits = Core::new();
+        let mut caller_table = Table::new();
+        let mut provider_table = Table::new();
+        let mut objects = NoExternalObjects;
+        let mut life = Life::new();
+        let caller = start_live(&mut life, 30);
+        let provider = start_live(&mut life, 31);
+        let caller_thread = life.start_fact(caller).unwrap().thread;
+        let thread = ThreadKey::new(caller_thread.slot, caller_thread.generation).unwrap();
+        waits.bind_thread(thread).unwrap();
+        let (_, caller_endpoint, provider_endpoint) = setup_endpoint(
+            &mut endpoints,
+            &mut waits,
+            &mut caller_table,
+            &mut provider_table,
+            provider,
+            &life,
+        );
+        let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+        let blocked = ipc
+            .invoke_blocking(
+                &mut caller_table,
+                &mut provider_table,
+                &mut objects,
+                &Policy,
+                &life,
+                thread,
+                invoke_request(caller, caller_endpoint, 4),
+                Deadline::new(1, 1),
+            )
+            .unwrap();
+        let InvokeBlockingCommit::Waiting {
+            invocation, wait, ..
+        } = blocked
+        else {
+            panic!("blocking caller must park")
+        };
+        drop(ipc);
+        let exit = ExitOperationId::new(91).unwrap();
+        life.declare_exit_with_waits(
+            caller,
+            exit,
+            TerminationCause::ExitDeclared,
+            TerminationActor::ProcessSelf,
+            0,
+            &mut waits,
+        )
+        .unwrap();
+        let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+        assert_eq!(
+            ipc.complete_blocking(
+                &mut caller_table,
+                &mut objects,
+                invocation,
+                wait,
+                Deadline::new(2, 1),
+            ),
+            Err(KernelStatus::ProcessExiting)
+        );
+        assert!(caller_table
+            .resolve(invocation, HandleType::Invocation, INVOCATION_WAIT)
+            .is_ok());
+        let received = ipc
+            .receive(
+                &mut provider_table,
+                &mut objects,
+                provider_endpoint,
+                provider,
+                Deadline::new(3, 1),
+                RevocationStamp::new(40, 4),
+            )
+            .unwrap();
+        assert!(matches!(received, ReceiveResult::Delivered { .. }));
     }
 }

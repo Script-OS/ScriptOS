@@ -326,9 +326,10 @@
     Start/Send/Receive 机制分发证明；仍未接入 production 0/1/2 trap。
   - reply 返回 handle 时 caller table 满会在 terminal 前提交 `HandleTableFull`，
     provider Move source 与 ReplyHandle 保持原样，腾出 slot 后同一 Reply 仍可完成。
+  - D90 freeze 与 WaitCore 已能在同一提交点拆掉 waiter（ProcessExiting，无 ready
+    入队）。多 hart T4/T5 竞争仍未测。
   - 尚未完成：把 `StartCommitAuthority` 接到 production Process 表；production trap
-    对 0/1/2 的一次性切换；MM-backed Buffer 数据面；D90 freeze 竞争及 T4/T5
-    并发故障测试。
+    对 0/1/2 的一次性切换；MM-backed Buffer 数据面；T4/T5 并发故障测试。
     五对象 StartCommit 状态机本身已由 LIFE-1 的 host 机制切片落地。
     因此本任务仍是 `ACTIVE`，不能把 mechanism dispatcher 或 wire schema 误写成
     Native ABI runtime 已切换。
@@ -403,7 +404,9 @@
     `prepare_wait_many` 从 caller table 解析 typed target 与 spec Buffer，
     再进入唯一 WaitCore。消费端没有 WaitReceive 的 Endpoint 在 registration 前
     拒绝。阻塞 Receive 融合等于 wait(RequestAvailable) → Receive。
-    production composite 与 `wait_control` trap 仍未接入。
+    D90 freeze 经 `declare_exit_with_waits` 终结 bound wait 为 ProcessExiting，
+    不把 Waiting Thread 返回用户态。production composite 与 `wait_control`
+    trap 仍未接入。
   - 尚未完成：把 Process/Thread facet 接入 production composite object
     authority，并把 revoke/death 与 source detach 置于同一 gate；production
     `wait_control`、恢复时
@@ -505,7 +508,7 @@
     Close 不 Cancel、reply/cancel/deadline/provider-death 竞争、伪造 provider/epoch、
     缺失 Wait right/非法 interest、创建过期/跨 epoch 无副作用，以及 Send 的
     continuation-only 引用与禁止 Reply；连同 AUTH/WAIT、
-    6 个 Endpoint lifecycle/queue test 和 30 个 composite IPC test，当前 kernel
+    6 个 Endpoint lifecycle/queue test 和 31 个 composite IPC test，当前 kernel
     library 为 IPC/AUTH/WAIT 测试；LIFE-1 另有 StartCommit/D90 与 SealedCaller 测试。
     shared library 为 14 tests，并通过 library `-D warnings`
     Clippy。
@@ -562,8 +565,10 @@
   generation 复用，旧 ProcessId 只命中 tombstone/CompletionRecord。Live 之后的
   动态 handle 必须经 lifecycle gate 安装，freeze 先提交则 `ProcessExiting`，
   安装先提交则进入 attachment snapshot；StartPermit 槽在 abort/finalize 后回收。
-  21 个 lifecycle 测试已进入 kernel library gate，并有 composite IPC+D90 证明
-  in-flight Invoke 在 provider death 后变为 ProviderDead。
+  22 个 lifecycle 测试已进入 kernel library gate，并有 composite IPC+D90 证明
+  in-flight Invoke 在 provider death 后变为 ProviderDead。D90 freeze 可在同一
+  提交点 `freeze_thread` 终结 WaitCore waiter，且不把 Thread 放回 ready queue；
+  调用方进程 freeze 不等于 Cancel 仍在队列中的 Invocation。
   生产 `create_process`/`exit_process` 故意未切换：§2.15.1/§2.18.3 禁止内核
   从 PID、镜像路径或 well-known 角色补齐 ExecutionContext，也禁止内核在
   freeze 后代替 PM 宣告 reclaim 完成。StartPermit wire、BootServiceSet handoff、
