@@ -1,0 +1,888 @@
+//! EndpointHandle 的 unpublished/published/epoch 与 bounded receive queue 机制。
+//!
+//! Endpoint 队列只保存 exact generational Invocation ObjectRef，不保存 payload 自报
+//! sender/PID。当前模块固定对象与 wait 生命周期；AssemblyRevision sealed publication
+//! permit、operation schema dispatch、CallContext、ReplyHandle 和 attachment transaction
+//! 由后续 IPC 组合层接入，不能把 [`EndpointPublication`] 当成用户可铸造凭证。
+
+use crate::capability::{ObjectAccess, ObjectRef};
+use crate::wait::{WaitCore, WaitObjectAccess, WaitSourceId, WakeBatch};
+use security::{RevocationStamp, Rights};
+use shared::kernel_abi::{HandleType, KernelStatus};
+
+/// Endpoint interface revision 1 rights。位义不跨 interface 复用。
+pub const ENDPOINT_INVOKE: Rights = Rights::from_bits(1 << 0);
+pub const ENDPOINT_SEND: Rights = Rights::from_bits(1 << 1);
+pub const ENDPOINT_RECEIVE: Rights = Rights::from_bits(1 << 2);
+pub const ENDPOINT_WAIT_RECEIVE: Rights = Rights::from_bits(1 << 3);
+
+pub const ENDPOINT_REQUEST_AVAILABLE: u32 = 1 << 0;
+
+/// IPC manager 在验证 AssemblyRevision 后交给内核的不可变 publication fact。
+///
+/// 当前 mechanism 还没有 sealed publication permit，所以该结构只能在可信内核组合
+/// 路径中构造；它不是 ABI descriptor。`operation_set_id` 和 `invocation_policy_id`
+/// 指向同一 boot generation 内已验证、不可变的控制面事实，零值拒绝。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EndpointPublication {
+    pub package_instance_id: [u64; 2],
+    pub workspace_id: [u64; 2],
+    pub interface_id: [u64; 2],
+    pub interface_revision: u32,
+    pub operation_set_id: u64,
+    pub invocation_policy_id: u64,
+}
+
+impl EndpointPublication {
+    fn is_well_formed(self) -> bool {
+        self.package_instance_id != [0; 2]
+            && self.workspace_id != [0; 2]
+            && self.interface_id != [0; 2]
+            && self.interface_revision != 0
+            && self.operation_set_id != 0
+            && self.invocation_policy_id != 0
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EndpointState {
+    Unpublished,
+    Published(EndpointPublication),
+    Dead,
+}
+
+#[derive(Clone, Copy)]
+struct LiveEndpoint<const QUEUE: usize> {
+    generation: u32,
+    provider: ObjectRef,
+    endpoint_epoch: u64,
+    revocation: RevocationStamp,
+    wait_source: WaitSourceId,
+    source_live: bool,
+    references: u32,
+    state: EndpointState,
+    queue: [Option<ObjectRef>; QUEUE],
+    queue_head: usize,
+    queue_len: usize,
+}
+
+#[derive(Clone, Copy)]
+enum EndpointSlot<const QUEUE: usize> {
+    Vacant { next_generation: u32 },
+    Live(LiveEndpoint<QUEUE>),
+    Retired,
+}
+
+impl<const QUEUE: usize> EndpointSlot<QUEUE> {
+    const fn fresh() -> Self {
+        Self::Vacant { next_generation: 1 }
+    }
+}
+
+pub struct EndpointArena<const N: usize, const QUEUE: usize> {
+    slots: [EndpointSlot<QUEUE>; N],
+}
+
+impl<const N: usize, const QUEUE: usize> EndpointArena<N, QUEUE> {
+    pub const fn new() -> Self {
+        assert!(QUEUE > 0);
+        Self {
+            slots: [EndpointSlot::fresh(); N],
+        }
+    }
+
+    pub(crate) fn current_revocation(
+        &self,
+        endpoint: ObjectRef,
+    ) -> Result<RevocationStamp, KernelStatus> {
+        validate_ref(endpoint, HandleType::Endpoint)?;
+        match self.slots.get(endpoint.slot as usize) {
+            Some(EndpointSlot::Live(live)) if live.generation == endpoint.generation => {
+                Ok(live.revocation)
+            }
+            Some(EndpointSlot::Live(_))
+            | Some(EndpointSlot::Vacant { .. })
+            | Some(EndpointSlot::Retired) => Err(KernelStatus::StaleHandle),
+            None => Err(KernelStatus::InvalidHandle),
+        }
+    }
+}
+
+impl<const N: usize, const QUEUE: usize> Default for EndpointArena<N, QUEUE> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct EndpointEnqueue<const THREADS: usize> {
+    pub wakes: WakeBatch<THREADS>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct EndpointReceive<const THREADS: usize> {
+    pub invocation: ObjectRef,
+    pub wakes: WakeBatch<THREADS>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EndpointRoute {
+    pub provider: ObjectRef,
+    pub endpoint_epoch: u64,
+    pub publication: EndpointPublication,
+}
+
+/// `provider_died` 的结果必须在同一个外层 IPC/lifecycle gate 中消费：每个 drained
+/// invocation 都要进入其唯一 ProviderDead terminal transition，之后才能释放 gate。
+#[must_use]
+#[derive(Debug, PartialEq, Eq)]
+pub struct EndpointDeath<const QUEUE: usize, const THREADS: usize> {
+    invocations: [Option<ObjectRef>; QUEUE],
+    count: usize,
+    pub wakes: WakeBatch<THREADS>,
+}
+
+impl<const QUEUE: usize, const THREADS: usize> EndpointDeath<QUEUE, THREADS> {
+    pub fn invocations(&self) -> &[Option<ObjectRef>] {
+        &self.invocations[..self.count]
+    }
+
+    pub fn count(&self) -> usize {
+        self.count
+    }
+}
+
+/// Endpoint arena 与唯一 WaitCore 的联合 authority gate。
+pub struct EndpointAuthority<
+    'a,
+    const ENDPOINTS: usize,
+    const QUEUE: usize,
+    const THREADS: usize,
+    const SOURCES: usize,
+    const REGISTRATIONS: usize,
+> {
+    arena: &'a mut EndpointArena<ENDPOINTS, QUEUE>,
+    waits: &'a mut WaitCore<THREADS, SOURCES, REGISTRATIONS>,
+}
+
+impl<
+        'a,
+        const ENDPOINTS: usize,
+        const QUEUE: usize,
+        const THREADS: usize,
+        const SOURCES: usize,
+        const REGISTRATIONS: usize,
+    > EndpointAuthority<'a, ENDPOINTS, QUEUE, THREADS, SOURCES, REGISTRATIONS>
+{
+    pub fn new(
+        arena: &'a mut EndpointArena<ENDPOINTS, QUEUE>,
+        waits: &'a mut WaitCore<THREADS, SOURCES, REGISTRATIONS>,
+    ) -> Self {
+        Self { arena, waits }
+    }
+
+    /// provider 创建 unpublished endpoint。唯一初始引用属于 provider-side root
+    /// handle；publication 成功后内核再持有一个独立引用。
+    pub fn create_unpublished(
+        &mut self,
+        provider: ObjectRef,
+        revocation: RevocationStamp,
+    ) -> Result<ObjectRef, KernelStatus> {
+        validate_ref(provider, HandleType::Process)?;
+        let slot = self
+            .arena
+            .slots
+            .iter()
+            .position(|slot| matches!(slot, EndpointSlot::Vacant { .. }))
+            .ok_or(KernelStatus::ResourceExhausted)?;
+        let generation = match self.arena.slots[slot] {
+            EndpointSlot::Vacant { next_generation } => next_generation,
+            EndpointSlot::Live(_) | EndpointSlot::Retired => unreachable!(),
+        };
+        let wait_source = self.waits.create_source()?;
+        self.arena.slots[slot] = EndpointSlot::Live(LiveEndpoint {
+            generation,
+            provider,
+            endpoint_epoch: 1,
+            revocation,
+            wait_source,
+            source_live: true,
+            references: 1,
+            state: EndpointState::Unpublished,
+            queue: [None; QUEUE],
+            queue_head: 0,
+            queue_len: 0,
+        });
+        ObjectRef::new(HandleType::Endpoint, slot as u32, generation)
+            .ok_or(KernelStatus::ResourceExhausted)
+    }
+
+    /// 只能由已经验证 sealed AssemblyRevision 的可信控制路径调用。publish 增加的
+    /// internal reference 使 provider 关闭 root handle 不会隐式撤销公开 endpoint。
+    pub fn publish(
+        &mut self,
+        endpoint: ObjectRef,
+        provider: ObjectRef,
+        publication: EndpointPublication,
+    ) -> Result<u64, KernelStatus> {
+        let live = *self.locate(endpoint)?;
+        if live.provider != provider {
+            return Err(KernelStatus::OperationDenied);
+        }
+        if live.state != EndpointState::Unpublished {
+            return Err(KernelStatus::AlreadyCompleted);
+        }
+        if !publication.is_well_formed() {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let mut published = live;
+        published.references = published
+            .references
+            .checked_add(1)
+            .ok_or(KernelStatus::ResourceExhausted)?;
+        published.state = EndpointState::Published(publication);
+        self.arena.slots[endpoint.slot as usize] = EndpointSlot::Live(published);
+        Ok(published.endpoint_epoch)
+    }
+
+    pub fn publication(&self, endpoint: ObjectRef) -> Result<EndpointPublication, KernelStatus> {
+        match self.locate(endpoint)?.state {
+            EndpointState::Published(publication) => Ok(publication),
+            EndpointState::Unpublished => Err(KernelStatus::OperationDenied),
+            EndpointState::Dead => Err(KernelStatus::ProviderDead),
+        }
+    }
+
+    pub fn endpoint_epoch(&self, endpoint: ObjectRef) -> Result<u64, KernelStatus> {
+        Ok(self.locate(endpoint)?.endpoint_epoch)
+    }
+
+    pub fn provider_endpoints(
+        &self,
+        provider: ObjectRef,
+    ) -> Result<([Option<ObjectRef>; ENDPOINTS], usize), KernelStatus> {
+        validate_ref(provider, HandleType::Process)?;
+        let mut endpoints = [None; ENDPOINTS];
+        let mut count = 0;
+        for (slot, state) in self.arena.slots.iter().enumerate() {
+            let EndpointSlot::Live(live) = state else {
+                continue;
+            };
+            if live.provider != provider || live.state == EndpointState::Dead {
+                continue;
+            }
+            endpoints[count] = ObjectRef::new(HandleType::Endpoint, slot as u32, live.generation);
+            count += 1;
+        }
+        Ok((endpoints, count))
+    }
+
+    pub fn queue_len(&self, endpoint: ObjectRef) -> Result<usize, KernelStatus> {
+        Ok(self.locate(endpoint)?.queue_len)
+    }
+
+    pub fn route(&self, endpoint: ObjectRef) -> Result<EndpointRoute, KernelStatus> {
+        let live = self.locate_published(endpoint)?;
+        let EndpointState::Published(publication) = live.state else {
+            unreachable!()
+        };
+        Ok(EndpointRoute {
+            provider: live.provider,
+            endpoint_epoch: live.endpoint_epoch,
+            publication,
+        })
+    }
+
+    pub fn preflight_invoke(&self, endpoint: ObjectRef) -> Result<EndpointRoute, KernelStatus> {
+        let live = self.locate_published(endpoint)?;
+        if live.queue_len == QUEUE {
+            return Err(KernelStatus::ResourceExhausted);
+        }
+        self.waits.preflight_publish_readiness(live.wait_source)?;
+        self.route(endpoint)
+    }
+
+    pub fn preflight_receive(
+        &self,
+        endpoint: ObjectRef,
+        provider: ObjectRef,
+        endpoint_epoch: u64,
+    ) -> Result<ObjectRef, KernelStatus> {
+        let live = self.locate_published(endpoint)?;
+        if live.provider != provider || live.endpoint_epoch != endpoint_epoch {
+            return Err(KernelStatus::OperationDenied);
+        }
+        if live.queue_len == 0 {
+            return Err(KernelStatus::WouldBlock);
+        }
+        self.waits.preflight_publish_readiness(live.wait_source)?;
+        Ok(live.queue[live.queue_head].expect("nonempty queue must have a head"))
+    }
+
+    pub fn validate_reply_authority(
+        &self,
+        endpoint: ObjectRef,
+        provider: ObjectRef,
+        endpoint_epoch: u64,
+    ) -> Result<(), KernelStatus> {
+        let live = self.locate_published(endpoint)?;
+        if live.provider != provider || live.endpoint_epoch != endpoint_epoch {
+            return Err(KernelStatus::OperationDenied);
+        }
+        Ok(())
+    }
+
+    /// 只允许外层 IPC gate 在证明 InvocationBinding 的 provider/endpoint/epoch 与本
+    /// endpoint 完全一致后调用。queue full 在 readiness/object mutation 前失败。
+    pub fn enqueue_bound_invocation(
+        &mut self,
+        endpoint: ObjectRef,
+        invocation: ObjectRef,
+    ) -> Result<EndpointEnqueue<THREADS>, KernelStatus> {
+        validate_ref(invocation, HandleType::Invocation)?;
+        self.preflight_invoke(endpoint)?;
+        let live = *self.locate_published(endpoint)?;
+        let wakes = self
+            .waits
+            .publish_readiness(live.wait_source, ENDPOINT_REQUEST_AVAILABLE)?;
+        let mut enqueued = live;
+        let tail = (enqueued.queue_head + enqueued.queue_len) % QUEUE;
+        enqueued.queue[tail] = Some(invocation);
+        enqueued.queue_len += 1;
+        self.arena.slots[endpoint.slot as usize] = EndpointSlot::Live(enqueued);
+        Ok(EndpointEnqueue { wakes })
+    }
+
+    /// Receive 的 provider/epoch 参数必须来自当前可信 execution/handle context，不能
+    /// 从 payload 读取。返回的是内部 Invocation 引用；正式 ABI 将原子铸造 ReplyHandle。
+    pub fn receive(
+        &mut self,
+        endpoint: ObjectRef,
+        provider: ObjectRef,
+        endpoint_epoch: u64,
+    ) -> Result<EndpointReceive<THREADS>, KernelStatus> {
+        let expected = self.preflight_receive(endpoint, provider, endpoint_epoch)?;
+        let live = *self.locate_published(endpoint)?;
+        let next_len = live.queue_len - 1;
+        let readiness = if next_len == 0 {
+            0
+        } else {
+            ENDPOINT_REQUEST_AVAILABLE
+        };
+        let wakes = self.waits.publish_readiness(live.wait_source, readiness)?;
+        let mut received = live;
+        let invocation = received.queue[received.queue_head]
+            .take()
+            .expect("nonempty endpoint queue head must contain invocation");
+        debug_assert_eq!(invocation, expected);
+        received.queue_head = (received.queue_head + 1) % QUEUE;
+        received.queue_len = next_len;
+        self.arena.slots[endpoint.slot as usize] = EndpointSlot::Live(received);
+        Ok(EndpointReceive { invocation, wakes })
+    }
+
+    /// 推进 endpoint epoch、终结 receive source 并原样交出所有 queued invocation。
+    /// publication internal reference 在这里释放；endpoint 不可 republish。
+    pub fn provider_died(
+        &mut self,
+        endpoint: ObjectRef,
+        provider: ObjectRef,
+    ) -> Result<EndpointDeath<QUEUE, THREADS>, KernelStatus> {
+        let live = *self.locate(endpoint)?;
+        if live.provider != provider {
+            return Err(KernelStatus::OperationDenied);
+        }
+        if live.state == EndpointState::Dead {
+            return Err(KernelStatus::AlreadyCompleted);
+        }
+        let wakes = self.waits.destroy_source(live.wait_source)?;
+        let mut dead = live;
+        dead.source_live = false;
+        dead.endpoint_epoch = dead.endpoint_epoch.saturating_add(1);
+        let was_published = matches!(dead.state, EndpointState::Published(_));
+        dead.state = EndpointState::Dead;
+        let mut invocations = [None; QUEUE];
+        let count = dead.queue_len;
+        for target in invocations.iter_mut().take(count) {
+            *target = dead.queue[dead.queue_head].take();
+            dead.queue_head = (dead.queue_head + 1) % QUEUE;
+        }
+        dead.queue_len = 0;
+        if was_published {
+            dead.references = dead
+                .references
+                .checked_sub(1)
+                .expect("published endpoint owns publication reference");
+        }
+        let slot = endpoint.slot as usize;
+        self.arena.slots[slot] = EndpointSlot::Live(dead);
+        if dead.references == 0 {
+            self.destroy_zero_ref(slot)
+                .expect("dead zero-ref endpoint must be locally destroyable");
+        }
+        Ok(EndpointDeath {
+            invocations,
+            count,
+            wakes,
+        })
+    }
+
+    fn locate(&self, endpoint: ObjectRef) -> Result<&LiveEndpoint<QUEUE>, KernelStatus> {
+        validate_ref(endpoint, HandleType::Endpoint)?;
+        let slot = endpoint.slot as usize;
+        match self.arena.slots.get(slot) {
+            Some(EndpointSlot::Live(live)) if live.generation == endpoint.generation => Ok(live),
+            Some(EndpointSlot::Live(_))
+            | Some(EndpointSlot::Vacant { .. })
+            | Some(EndpointSlot::Retired) => Err(KernelStatus::StaleHandle),
+            None => Err(KernelStatus::InvalidHandle),
+        }
+    }
+
+    fn locate_published(&self, endpoint: ObjectRef) -> Result<&LiveEndpoint<QUEUE>, KernelStatus> {
+        let live = self.locate(endpoint)?;
+        match live.state {
+            EndpointState::Published(_) => Ok(live),
+            EndpointState::Unpublished => Err(KernelStatus::OperationDenied),
+            EndpointState::Dead => Err(KernelStatus::ProviderDead),
+        }
+    }
+
+    fn destroy_zero_ref(&mut self, slot: usize) -> Result<(), KernelStatus> {
+        let live = match self.arena.slots[slot] {
+            EndpointSlot::Live(live) => live,
+            EndpointSlot::Vacant { .. } | EndpointSlot::Retired => {
+                return Err(KernelStatus::StaleHandle)
+            }
+        };
+        if live.references != 0 {
+            return Err(KernelStatus::OperationDenied);
+        }
+        if live.source_live {
+            let wakes = self.waits.destroy_source(live.wait_source)?;
+            debug_assert!(wakes.as_slice().is_empty());
+        }
+        self.arena.slots[slot] = if live.generation == u32::MAX {
+            EndpointSlot::Retired
+        } else {
+            EndpointSlot::Vacant {
+                next_generation: live.generation + 1,
+            }
+        };
+        Ok(())
+    }
+}
+
+impl<
+        const ENDPOINTS: usize,
+        const QUEUE: usize,
+        const THREADS: usize,
+        const SOURCES: usize,
+        const REGISTRATIONS: usize,
+    > ObjectAccess for EndpointAuthority<'_, ENDPOINTS, QUEUE, THREADS, SOURCES, REGISTRATIONS>
+{
+    fn current_revocation(&self, object: ObjectRef) -> Result<RevocationStamp, KernelStatus> {
+        Ok(self.locate(object)?.revocation)
+    }
+
+    fn buffer_len(&self, object: ObjectRef) -> Result<usize, KernelStatus> {
+        self.locate(object)?;
+        Err(KernelStatus::WrongHandleType)
+    }
+
+    fn read_buffer_exact(&self, object: ObjectRef, _output: &mut [u8]) -> Result<(), KernelStatus> {
+        self.locate(object)?;
+        Err(KernelStatus::WrongHandleType)
+    }
+
+    fn retain(&mut self, object: ObjectRef) -> Result<(), KernelStatus> {
+        let live = *self.locate(object)?;
+        let mut retained = live;
+        retained.references = retained
+            .references
+            .checked_add(1)
+            .ok_or(KernelStatus::ResourceExhausted)?;
+        self.arena.slots[object.slot as usize] = EndpointSlot::Live(retained);
+        Ok(())
+    }
+
+    fn release(&mut self, object: ObjectRef) {
+        let live = match self.locate(object) {
+            Ok(live) => *live,
+            Err(_) => {
+                debug_assert!(false, "release requires exact live endpoint reference");
+                return;
+            }
+        };
+        let mut released = live;
+        released.references = released
+            .references
+            .checked_sub(1)
+            .expect("live endpoint reference count cannot underflow");
+        let slot = object.slot as usize;
+        self.arena.slots[slot] = EndpointSlot::Live(released);
+        if released.references == 0 {
+            self.destroy_zero_ref(slot)
+                .expect("zero-ref endpoint must own a destroyable source");
+        }
+    }
+}
+
+impl<
+        const ENDPOINTS: usize,
+        const QUEUE: usize,
+        const THREADS: usize,
+        const SOURCES: usize,
+        const REGISTRATIONS: usize,
+    > WaitObjectAccess
+    for EndpointAuthority<'_, ENDPOINTS, QUEUE, THREADS, SOURCES, REGISTRATIONS>
+{
+    fn resolve_wait_source(
+        &self,
+        object: ObjectRef,
+        granted_rights: Rights,
+        interests: u32,
+    ) -> Result<WaitSourceId, KernelStatus> {
+        let live = self.locate_published(object)?;
+        if !granted_rights.contains(ENDPOINT_RECEIVE)
+            || !granted_rights.contains(ENDPOINT_WAIT_RECEIVE)
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        if interests == 0 || interests & !ENDPOINT_REQUEST_AVAILABLE != 0 {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        Ok(live.wait_source)
+    }
+}
+
+fn validate_ref(object: ObjectRef, expected: HandleType) -> Result<(), KernelStatus> {
+    if object.generation == 0 {
+        return Err(KernelStatus::InvalidHandle);
+    }
+    if object.kind != expected {
+        return Err(KernelStatus::WrongHandleType);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::wait::{ThreadKey, WaitCommit, WaitSpec, WaitStart};
+
+    type Arena = EndpointArena<3, 2>;
+    type Core = WaitCore<3, 5, 5>;
+
+    fn object(kind: HandleType, slot: u32) -> ObjectRef {
+        ObjectRef::new(kind, slot, 1).unwrap()
+    }
+
+    fn publication() -> EndpointPublication {
+        EndpointPublication {
+            package_instance_id: [1, 2],
+            workspace_id: [3, 4],
+            interface_id: [5, 6],
+            interface_revision: 1,
+            operation_set_id: 7,
+            invocation_policy_id: 8,
+        }
+    }
+
+    fn revocation() -> RevocationStamp {
+        RevocationStamp::new(11, 1)
+    }
+
+    #[test]
+    fn publish_enqueue_wait_and_receive_share_one_readiness_source() {
+        let mut arena = Arena::new();
+        let mut waits = Core::new();
+        let thread = ThreadKey::new(0, 1).unwrap();
+        waits.bind_thread(thread).unwrap();
+        let provider = object(HandleType::Process, 1);
+        let mut authority = EndpointAuthority::new(&mut arena, &mut waits);
+        let endpoint = authority
+            .create_unpublished(provider, revocation())
+            .unwrap();
+        assert_eq!(
+            authority.resolve_wait_source(
+                endpoint,
+                ENDPOINT_RECEIVE.intersect(ENDPOINT_WAIT_RECEIVE),
+                ENDPOINT_REQUEST_AVAILABLE,
+            ),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(authority.publish(endpoint, provider, publication()), Ok(1));
+
+        let rights = Rights::from_bits(ENDPOINT_RECEIVE.bits() | ENDPOINT_WAIT_RECEIVE.bits());
+        let source = authority
+            .resolve_wait_source(endpoint, rights, ENDPOINT_REQUEST_AVAILABLE)
+            .unwrap();
+        let WaitStart::Prepared(wait) = authority
+            .waits
+            .prepare_wait(
+                thread,
+                &[WaitSpec {
+                    source,
+                    interests: ENDPOINT_REQUEST_AVAILABLE,
+                    observed_sequence: 0,
+                    user_key: 77,
+                }],
+                security::Deadline::new(100, 1),
+                security::Deadline::new(1, 1),
+            )
+            .unwrap()
+        else {
+            panic!("empty endpoint must register")
+        };
+        assert_eq!(
+            authority
+                .waits
+                .commit_wait(wait, security::Deadline::new(2, 1)),
+            Ok(WaitCommit::Waiting)
+        );
+
+        let invocation = object(HandleType::Invocation, 9);
+        assert_eq!(
+            authority
+                .enqueue_bound_invocation(endpoint, invocation)
+                .unwrap()
+                .wakes
+                .as_slice(),
+            &[wait]
+        );
+        assert_eq!(authority.queue_len(endpoint), Ok(1));
+        let received = authority.receive(endpoint, provider, 1).unwrap();
+        assert_eq!(received.invocation, invocation);
+        assert_eq!(authority.queue_len(endpoint), Ok(0));
+        assert_eq!(authority.waits.take_result(wait).unwrap().user_key, 77);
+    }
+
+    #[test]
+    fn forged_provider_or_epoch_cannot_receive_or_publish() {
+        let mut arena = Arena::new();
+        let mut waits = Core::new();
+        let provider = object(HandleType::Process, 1);
+        let attacker = object(HandleType::Process, 2);
+        let mut authority = EndpointAuthority::new(&mut arena, &mut waits);
+        let endpoint = authority
+            .create_unpublished(provider, revocation())
+            .unwrap();
+        assert_eq!(
+            authority.publish(endpoint, attacker, publication()),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(authority.publish(endpoint, provider, publication()), Ok(1));
+        let invocation = object(HandleType::Invocation, 3);
+        authority
+            .enqueue_bound_invocation(endpoint, invocation)
+            .unwrap();
+        assert_eq!(
+            authority.receive(endpoint, attacker, 1),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(
+            authority.receive(endpoint, provider, 2),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(authority.queue_len(endpoint), Ok(1));
+        assert_eq!(
+            authority.receive(endpoint, provider, 1).unwrap().invocation,
+            invocation
+        );
+    }
+
+    #[test]
+    fn queue_exhaustion_is_effect_free() {
+        let mut arena = Arena::new();
+        let mut waits = Core::new();
+        let provider = object(HandleType::Process, 1);
+        let mut authority = EndpointAuthority::new(&mut arena, &mut waits);
+        let endpoint = authority
+            .create_unpublished(provider, revocation())
+            .unwrap();
+        authority
+            .publish(endpoint, provider, publication())
+            .unwrap();
+        let first = object(HandleType::Invocation, 1);
+        let second = object(HandleType::Invocation, 2);
+        authority.enqueue_bound_invocation(endpoint, first).unwrap();
+        authority
+            .enqueue_bound_invocation(endpoint, second)
+            .unwrap();
+        assert_eq!(
+            authority.enqueue_bound_invocation(endpoint, object(HandleType::Invocation, 3)),
+            Err(KernelStatus::ResourceExhausted)
+        );
+        assert_eq!(authority.queue_len(endpoint), Ok(2));
+        assert_eq!(
+            authority.receive(endpoint, provider, 1).unwrap().invocation,
+            first
+        );
+        assert_eq!(
+            authority.receive(endpoint, provider, 1).unwrap().invocation,
+            second
+        );
+    }
+
+    #[test]
+    fn provider_death_invalidates_epoch_drains_and_wakes_receive_waiter() {
+        let mut arena = Arena::new();
+        let mut waits = Core::new();
+        let thread = ThreadKey::new(0, 1).unwrap();
+        waits.bind_thread(thread).unwrap();
+        let provider = object(HandleType::Process, 1);
+        let mut authority = EndpointAuthority::new(&mut arena, &mut waits);
+        let endpoint = authority
+            .create_unpublished(provider, revocation())
+            .unwrap();
+        authority
+            .publish(endpoint, provider, publication())
+            .unwrap();
+        let source = authority
+            .resolve_wait_source(
+                endpoint,
+                Rights::from_bits(ENDPOINT_RECEIVE.bits() | ENDPOINT_WAIT_RECEIVE.bits()),
+                ENDPOINT_REQUEST_AVAILABLE,
+            )
+            .unwrap();
+        let WaitStart::Prepared(wait) = authority
+            .waits
+            .prepare_wait(
+                thread,
+                &[WaitSpec {
+                    source,
+                    interests: ENDPOINT_REQUEST_AVAILABLE,
+                    observed_sequence: 0,
+                    user_key: 1,
+                }],
+                security::Deadline::new(100, 1),
+                security::Deadline::new(1, 1),
+            )
+            .unwrap()
+        else {
+            panic!("empty endpoint must register")
+        };
+        authority
+            .waits
+            .commit_wait(wait, security::Deadline::new(2, 1))
+            .unwrap();
+        let a = object(HandleType::Invocation, 1);
+        let b = object(HandleType::Invocation, 2);
+        // 先 enqueue 会让上面的 waiter terminal；重新取得结果并等待当前 sequence
+        // 属于后续 test 范围。death 仍须 drain exact FIFO。
+        authority.enqueue_bound_invocation(endpoint, a).unwrap();
+        authority.enqueue_bound_invocation(endpoint, b).unwrap();
+        authority.waits.take_result(wait).unwrap();
+
+        let death = authority.provider_died(endpoint, provider).unwrap();
+        assert_eq!(death.count(), 2);
+        assert_eq!(death.invocations(), &[Some(a), Some(b)]);
+        assert_eq!(authority.endpoint_epoch(endpoint), Ok(2));
+        assert_eq!(
+            authority.receive(endpoint, provider, 1),
+            Err(KernelStatus::ProviderDead)
+        );
+        assert_eq!(
+            authority.provider_died(endpoint, provider),
+            Err(KernelStatus::AlreadyCompleted)
+        );
+
+        let waiting_endpoint = authority
+            .create_unpublished(provider, revocation())
+            .unwrap();
+        authority
+            .publish(waiting_endpoint, provider, publication())
+            .unwrap();
+        let waiting_source = authority
+            .resolve_wait_source(
+                waiting_endpoint,
+                Rights::from_bits(ENDPOINT_RECEIVE.bits() | ENDPOINT_WAIT_RECEIVE.bits()),
+                ENDPOINT_REQUEST_AVAILABLE,
+            )
+            .unwrap();
+        let WaitStart::Prepared(death_wait) = authority
+            .waits
+            .prepare_wait(
+                thread,
+                &[WaitSpec {
+                    source: waiting_source,
+                    interests: ENDPOINT_REQUEST_AVAILABLE,
+                    observed_sequence: 0,
+                    user_key: 2,
+                }],
+                security::Deadline::new(100, 1),
+                security::Deadline::new(3, 1),
+            )
+            .unwrap()
+        else {
+            panic!("empty live endpoint must register")
+        };
+        assert_eq!(
+            authority
+                .waits
+                .commit_wait(death_wait, security::Deadline::new(4, 1)),
+            Ok(WaitCommit::Waiting)
+        );
+        assert_eq!(
+            authority
+                .provider_died(waiting_endpoint, provider)
+                .unwrap()
+                .wakes
+                .as_slice(),
+            &[death_wait]
+        );
+        assert_eq!(
+            authority.waits.take_result(death_wait).unwrap().status,
+            KernelStatus::ProviderDead
+        );
+    }
+
+    #[test]
+    fn published_internal_reference_outlives_provider_root_handle() {
+        let mut arena = Arena::new();
+        let mut waits = Core::new();
+        let provider = object(HandleType::Process, 1);
+        let mut authority = EndpointAuthority::new(&mut arena, &mut waits);
+        let endpoint = authority
+            .create_unpublished(provider, revocation())
+            .unwrap();
+        authority
+            .publish(endpoint, provider, publication())
+            .unwrap();
+        authority.release(endpoint);
+        assert_eq!(authority.publication(endpoint), Ok(publication()));
+        let death = authority.provider_died(endpoint, provider).unwrap();
+        assert_eq!(death.count(), 0);
+        assert_eq!(
+            authority.publication(endpoint),
+            Err(KernelStatus::StaleHandle)
+        );
+    }
+
+    #[test]
+    fn wait_requires_both_receive_and_wait_rights() {
+        let mut arena = Arena::new();
+        let mut waits = Core::new();
+        let provider = object(HandleType::Process, 1);
+        let mut authority = EndpointAuthority::new(&mut arena, &mut waits);
+        let endpoint = authority
+            .create_unpublished(provider, revocation())
+            .unwrap();
+        authority
+            .publish(endpoint, provider, publication())
+            .unwrap();
+        assert_eq!(
+            authority.resolve_wait_source(endpoint, ENDPOINT_RECEIVE, ENDPOINT_REQUEST_AVAILABLE,),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(
+            authority.resolve_wait_source(
+                endpoint,
+                Rights::from_bits(ENDPOINT_RECEIVE.bits() | ENDPOINT_WAIT_RECEIVE.bits()),
+                2,
+            ),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+    }
+}

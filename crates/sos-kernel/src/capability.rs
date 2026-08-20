@@ -1,0 +1,2780 @@
+//! Per-Process typed generational handle table。
+//!
+//! `shared` 只定义 raw 位布局，`security` 只定义授权收窄规则；本模块拥有真正
+//! 的 local slot、对象引用和 transfer 提交点。公开方法要求调用者已经独占相关
+//! Process authority gate；当前单 hart 内核由 trap 临界区满足，SMP 阶段必须以
+//! 同一 gate 加锁，不能另外实现一套并发路径。
+
+use security::{
+    Deadline, GrantBounds, GrantCeiling, GrantUseError, NarrowError, RevocationStamp, Rights,
+};
+use shared::kernel_abi::{
+    CapInvokeRequest, GrantRestriction, HandleAttachment, HandleType, InvocationDescriptorHeader,
+    KernelStatus, RawHandle, TransferMode, TrapResultWords, MAX_DESCRIPTOR_WORDS,
+    MAX_HANDLE_ATTACHMENTS, MAX_INVOCATION_DESCRIPTOR_BYTES, META_OPERATION_CLOSE,
+    META_OPERATION_DUPLICATE, META_OPERATION_RESTRICT,
+};
+
+/// 当前实现的 per-Process 容量参数，不属于 Native ABI。
+pub const MAX_HANDLES_PER_PROCESS: usize = 32;
+
+/// 对内核对象 arena 中 exact generation 的引用；不含裸指针或用户地址。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ObjectRef {
+    pub kind: HandleType,
+    pub slot: u32,
+    pub generation: u32,
+}
+
+impl ObjectRef {
+    pub const fn new(kind: HandleType, slot: u32, generation: u32) -> Option<Self> {
+        if generation == 0 {
+            return None;
+        }
+        Some(Self {
+            kind,
+            slot,
+            generation,
+        })
+    }
+}
+
+/// HandleTable 与具体对象 arena 之间唯一的引用生命周期和 Buffer 数据边界。
+///
+/// 调用方必须在同一个 per-Process authority gate 与 object arena gate 下调用这些
+/// 方法。`retain` 可以在 effect 发布前失败；一旦成功，随后 table publish 不再有
+/// 可失败步骤。`release` 必须不可失败，即使 provider 已死或业务对象已终止也要
+/// 消耗 exact object generation 的一个 kernel reference。
+///
+/// `buffer_len` 与 `read_buffer_exact` 操作已经由 BufferHandle 固定的授权窗口，不
+/// 接受用户 VA。读取只允许从窗口起点复制 `output.len()` 的有界前缀；调用 schema
+/// 必须先用 `buffer_len` 决定它要求“恰好等长”还是“至少覆盖”。这样 exact
+/// GrantRestriction 和可带更大窗口的 WaitSpec 数组不会共享一个含混的长度规则。
+pub trait ObjectAccess {
+    fn current_revocation(&self, object: ObjectRef) -> Result<RevocationStamp, KernelStatus>;
+
+    fn buffer_len(&self, object: ObjectRef) -> Result<usize, KernelStatus>;
+
+    fn read_buffer_exact(&self, object: ObjectRef, output: &mut [u8]) -> Result<(), KernelStatus>;
+
+    fn retain(&mut self, object: ObjectRef) -> Result<(), KernelStatus>;
+
+    fn release(&mut self, object: ObjectRef);
+}
+
+/// Buffer interface revision 1 的 Read right。其位只在 Buffer domain 内解释。
+pub const BUFFER_READ: Rights = Rights::from_bits(1);
+
+/// Borrowed handle 的 invocation-local 生命周期键。零值不签发。
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BorrowScopeId(u64);
+
+impl BorrowScopeId {
+    pub const fn new(raw: u64) -> Option<Self> {
+        if raw == 0 {
+            None
+        } else {
+            Some(Self(raw))
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Retention {
+    Owned,
+    Borrowed(BorrowScopeId),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Capability {
+    pub object: ObjectRef,
+    pub grant: GrantCeiling,
+    retention: Retention,
+}
+
+impl Capability {
+    pub const fn is_borrowed(self) -> bool {
+        matches!(self.retention, Retention::Borrowed(_))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Slot {
+    /// `next_generation` 是下一次签发值；1 表示该槽从未签发。
+    Vacant { next_generation: u32 },
+    Occupied {
+        generation: u32,
+        capability: Capability,
+    },
+    /// StartCommit 前的 Move source；raw handle 暂不可使用，但 generation 尚未
+    /// 消耗。abort 必须把同一 capability 原样恢复为 Occupied。
+    Escrowed {
+        generation: u32,
+        capability: Capability,
+        operation: ObjectRef,
+    },
+    /// 原子操作的目标槽。该 raw handle 从未发布；`published` 只表示所属
+    /// Invocation 已进入 Endpoint FIFO，并不让 target Process 解析该 slot。
+    /// StartCommit 不经过中间 publish phase，始终保持 false 直到直接转 Occupied。
+    Reserved {
+        generation: u32,
+        capability: Capability,
+        operation: ObjectRef,
+        mode: TransferMode,
+        source_slot: u32,
+        source_generation: u32,
+        published: bool,
+    },
+    /// generation 已用尽，当前 Process 生命周期内永不再签发。
+    Retired,
+}
+
+impl Slot {
+    const fn fresh() -> Self {
+        Self::Vacant { next_generation: 1 }
+    }
+}
+
+/// raw handle 的解释域。相同整数放进另一张表时只可能解析到那张表自己的对象。
+pub struct HandleTable<const N: usize> {
+    slots: [Slot; N],
+}
+
+impl<const N: usize> HandleTable<N> {
+    pub const fn new() -> Self {
+        assert!(N <= RawHandle::SLOT_MASK as usize + 1);
+        Self {
+            slots: [Slot::fresh(); N],
+        }
+    }
+
+    pub fn occupied(&self) -> usize {
+        self.slots
+            .iter()
+            .filter(|slot| matches!(slot, Slot::Occupied { .. }))
+            .count()
+    }
+
+    pub fn available(&self) -> usize {
+        self.slots
+            .iter()
+            .filter(|slot| matches!(slot, Slot::Vacant { .. }))
+            .count()
+    }
+
+    /// 当前 Process 表中引用 exact object generation 的用户可见 handle 数。
+    /// reservation/escrow 不是观察权，不计入这个数字。
+    pub(crate) fn object_handle_count(&self, object: ObjectRef) -> usize {
+        self.slots
+            .iter()
+            .filter(|slot| {
+                matches!(
+                    slot,
+                    Slot::Occupied { capability, .. } if capability.object == object
+                )
+            })
+            .count()
+    }
+
+    /// StartCommit 前的 escrow/reservation 数量。它们不属于用户可见 occupied，
+    /// 但 Process finalization 前必须由 exact LaunchOperation commit/abort 清零。
+    pub fn pending(&self) -> usize {
+        self.slots
+            .iter()
+            .filter(|slot| matches!(slot, Slot::Escrowed { .. } | Slot::Reserved { .. }))
+            .count()
+    }
+
+    pub fn is_quiescent(&self) -> bool {
+        self.slots
+            .iter()
+            .all(|slot| matches!(slot, Slot::Vacant { .. } | Slot::Retired))
+    }
+
+    pub fn issue(
+        &mut self,
+        object: ObjectRef,
+        grant: GrantCeiling,
+    ) -> Result<RawHandle, KernelStatus> {
+        let slot = self
+            .slots
+            .iter()
+            .position(|slot| matches!(slot, Slot::Vacant { .. }))
+            .ok_or(KernelStatus::HandleTableFull)?;
+        self.install_at(
+            slot,
+            Capability {
+                object,
+                grant,
+                retention: Retention::Owned,
+            },
+        )
+    }
+
+    /// 查表和 rights 检查，不检查 object arena/endpoint/revocation/deadline。
+    /// 后者必须在 effect 发布前由相应 authority 继续完成。
+    pub fn resolve(
+        &self,
+        handle: RawHandle,
+        expected: HandleType,
+        required: Rights,
+    ) -> Result<&Capability, KernelStatus> {
+        let (_, capability) = self.locate(handle)?;
+        if capability.object.kind != expected {
+            return Err(KernelStatus::WrongHandleType);
+        }
+        if !capability.grant.bounds.rights.contains(required) {
+            return Err(KernelStatus::OperationDenied);
+        }
+        Ok(capability)
+    }
+
+    /// 本地关闭只摘除 exact slot/generation；不查询 provider/object 存活性。
+    /// table mutation 与不可失败的 kernel-local release hook 位于同一 authority
+    /// gate，调用成功后不会留下“handle 已消失但引用未释放”的中间状态。
+    pub fn close<O: ObjectAccess>(
+        &mut self,
+        handle: RawHandle,
+        objects: &mut O,
+    ) -> Result<(), KernelStatus> {
+        let (slot, capability) = self.locate(handle)?;
+        let object = capability.object;
+        // Result reservations 与 exact Invocation 观察权绑定。最后一个
+        // InvocationHandle 即使经过通用 meta Close，也必须先放弃未领取
+        // result；Close 不会 Cancel Pending invocation。
+        if object.kind == HandleType::Invocation && self.object_handle_count(object) == 1 {
+            self.release_published_reservations(object, objects);
+        }
+        let released = self
+            .take_slot(slot)
+            .expect("located slot must remain occupied");
+        objects.release(released.object);
+        Ok(())
+    }
+
+    /// 原地收窄。raw handle 不变，因为同一 slot 中的权限只会减少。
+    pub fn restrict(
+        &mut self,
+        handle: RawHandle,
+        requested: GrantBounds,
+    ) -> Result<(), KernelStatus> {
+        let (slot, capability) = self.locate(handle)?;
+        let narrowed = capability
+            .grant
+            .restrict(requested)
+            .map_err(map_narrow_error)?;
+        match &mut self.slots[slot] {
+            Slot::Occupied { capability, .. } => capability.grant = narrowed,
+            _ => unreachable!(),
+        }
+        Ok(())
+    }
+
+    /// same-process Duplicate；borrowed source 的副本保留相同 BorrowScope，不能
+    /// 通过 duplicate 逃出 invocation 生命周期。
+    pub fn duplicate<O: ObjectAccess>(
+        &mut self,
+        handle: RawHandle,
+        requested: GrantBounds,
+        objects: &mut O,
+    ) -> Result<RawHandle, KernelStatus> {
+        let (_, source) = self.locate(handle)?;
+        let duplicate = Capability {
+            object: source.object,
+            grant: source.grant.restrict(requested).map_err(map_narrow_error)?,
+            retention: source.retention,
+        };
+        let slot = self
+            .slots
+            .iter()
+            .position(|slot| matches!(slot, Slot::Vacant { .. }))
+            .ok_or(KernelStatus::HandleTableFull)?;
+        // retain 是最后一个可失败步骤；slot 已预留，publish 不再失败。
+        objects.retain(duplicate.object)?;
+        Ok(self
+            .install_at(slot, duplicate)
+            .expect("preflighted duplicate slot must commit"))
+    }
+
+    /// invocation 终止时清除该 scope 的全部 borrowed entries。
+    pub fn release_borrows<O: ObjectAccess>(
+        &mut self,
+        scope: BorrowScopeId,
+        objects: &mut O,
+    ) -> usize {
+        let mut released = 0;
+        for slot in 0..N {
+            let matches_scope = matches!(
+                self.slots[slot],
+                Slot::Occupied {
+                    capability: Capability {
+                        retention: Retention::Borrowed(found),
+                        ..
+                    },
+                    ..
+                } if found == scope
+            );
+            if matches_scope {
+                let capability = self
+                    .take_slot(slot)
+                    .expect("matched borrow slot must remain occupied");
+                objects.release(capability.object);
+                released += 1;
+            }
+        }
+        released
+    }
+
+    /// Process finalization 使用；关闭不依赖 provider，因此死亡对象也能清理。
+    pub fn close_all<O: ObjectAccess>(&mut self, objects: &mut O) -> Result<usize, KernelStatus> {
+        // D90 必须先中止未发布 Prepare；已发布但尚未领取的
+        // request/result reservation 已不可回滚，可以在本地无条件释放。
+        if self.slots.iter().any(|slot| {
+            matches!(
+                slot,
+                Slot::Escrowed { .. }
+                    | Slot::Reserved {
+                        published: false,
+                        ..
+                    }
+            )
+        }) {
+            return Err(KernelStatus::StalePermit);
+        }
+        let mut closed = 0;
+        for slot in 0..N {
+            let (generation, capability) = match self.slots[slot] {
+                Slot::Reserved {
+                    generation,
+                    capability,
+                    published: true,
+                    ..
+                } => (generation, capability),
+                _ => continue,
+            };
+            self.slots[slot] = Slot::Vacant {
+                next_generation: generation,
+            };
+            objects.release(capability.object);
+            closed += 1;
+        }
+        for slot in 0..N {
+            if matches!(self.slots[slot], Slot::Occupied { .. }) {
+                let capability = self
+                    .take_slot(slot)
+                    .expect("occupied slot must remain occupied");
+                objects.release(capability.object);
+                closed += 1;
+            }
+        }
+        Ok(closed)
+    }
+
+    fn release_published_reservations<O: ObjectAccess>(
+        &mut self,
+        operation: ObjectRef,
+        objects: &mut O,
+    ) -> usize {
+        let mut released = 0;
+        for slot in 0..N {
+            let (generation, capability) = match self.slots[slot] {
+                Slot::Reserved {
+                    generation,
+                    capability,
+                    operation: found,
+                    published: true,
+                    ..
+                } if found == operation => (generation, capability),
+                _ => continue,
+            };
+            self.slots[slot] = Slot::Vacant {
+                next_generation: generation,
+            };
+            objects.release(capability.object);
+            released += 1;
+        }
+        released
+    }
+
+    fn locate(&self, handle: RawHandle) -> Result<(usize, &Capability), KernelStatus> {
+        let parts = handle.decode().ok_or(KernelStatus::InvalidHandle)?;
+        let slot = parts.slot as usize;
+        if slot >= N {
+            return Err(KernelStatus::InvalidHandle);
+        }
+        match &self.slots[slot] {
+            Slot::Occupied {
+                generation,
+                capability,
+            } => {
+                if parts.generation != *generation {
+                    return Err(KernelStatus::StaleHandle);
+                }
+                if parts.kind != capability.object.kind {
+                    return Err(KernelStatus::WrongHandleType);
+                }
+                Ok((slot, capability))
+            }
+            Slot::Escrowed {
+                generation,
+                capability,
+                ..
+            } => {
+                if parts.generation != *generation {
+                    return Err(KernelStatus::StaleHandle);
+                }
+                if parts.kind != capability.object.kind {
+                    return Err(KernelStatus::WrongHandleType);
+                }
+                Err(KernelStatus::OperationDenied)
+            }
+            // Reserved raw values 从未发布，不能通过猜测观察 Prepared target。
+            Slot::Reserved { .. } | Slot::Vacant { next_generation: 1 } => {
+                Err(KernelStatus::InvalidHandle)
+            }
+            Slot::Vacant { .. } | Slot::Retired => Err(KernelStatus::StaleHandle),
+        }
+    }
+
+    fn install_at(
+        &mut self,
+        slot: usize,
+        capability: Capability,
+    ) -> Result<RawHandle, KernelStatus> {
+        let generation = match self.slots[slot] {
+            Slot::Vacant { next_generation } => next_generation,
+            Slot::Occupied { .. }
+            | Slot::Escrowed { .. }
+            | Slot::Reserved { .. }
+            | Slot::Retired => return Err(KernelStatus::HandleTableFull),
+        };
+        let raw = RawHandle::new(slot as u32, generation, capability.object.kind)
+            .ok_or(KernelStatus::ResourceExhausted)?;
+        self.slots[slot] = Slot::Occupied {
+            generation,
+            capability,
+        };
+        Ok(raw)
+    }
+
+    fn take_slot(&mut self, slot: usize) -> Option<Capability> {
+        let (generation, capability) = match self.slots[slot] {
+            Slot::Occupied {
+                generation,
+                capability,
+            } => (generation, capability),
+            Slot::Vacant { .. } | Slot::Escrowed { .. } | Slot::Reserved { .. } | Slot::Retired => {
+                return None
+            }
+        };
+        self.slots[slot] = vacated_after(generation);
+        Some(capability)
+    }
+}
+
+const fn vacated_after(generation: u32) -> Slot {
+    if generation as u64 >= RawHandle::GENERATION_MASK {
+        Slot::Retired
+    } else {
+        Slot::Vacant {
+            next_generation: generation + 1,
+        }
+    }
+}
+
+impl<const N: usize> Default for HandleTable<N> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// 一次跨 Process attachment 的全部预期约束。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TransferRequest {
+    pub source: RawHandle,
+    pub mode: TransferMode,
+    pub requested: GrantBounds,
+}
+
+impl TransferRequest {
+    const EMPTY: Self = Self {
+        source: RawHandle::INVALID,
+        mode: TransferMode::Move,
+        requested: GrantBounds::new(Rights::NONE, Deadline::new(0, 0), 0, 0),
+    };
+
+    /// 只把已经复制进 kernel-owned memory 的 wire record 转成机械 transfer
+    /// 请求。source object/interface revision 的一致性仍由调用 schema 在 batch
+    /// publish 前校验；budget 数值不能跨 interface domain 比较。
+    pub fn from_wire(attachment: HandleAttachment) -> Result<Self, KernelStatus> {
+        if !attachment.is_well_formed() {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        Ok(Self {
+            source: attachment.handle,
+            mode: match TransferMode::from_raw(attachment.transfer_mode) {
+                Some(mode) => mode,
+                None => return Err(KernelStatus::InvalidDescriptor),
+            },
+            requested: GrantBounds::new(
+                Rights::from_bits(attachment.rights),
+                Deadline::new(attachment.deadline_ticks, attachment.deadline_epoch),
+                attachment.operation_budget_ceiling,
+                attachment.delegation_depth,
+            ),
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ParsedInvocationDescriptor {
+    words: [u64; MAX_DESCRIPTOR_WORDS as usize],
+    word_count: usize,
+    attachments: [TransferRequest; MAX_HANDLE_ATTACHMENTS as usize],
+    attachment_count: usize,
+}
+
+impl ParsedInvocationDescriptor {
+    pub fn words(&self) -> &[u64] {
+        &self.words[..self.word_count]
+    }
+
+    pub fn attachments(&self) -> &[TransferRequest] {
+        &self.attachments[..self.attachment_count]
+    }
+}
+
+/// 从当前 Process 的 immutable BufferHandle 一次复制并解析 canonical invocation
+/// descriptor。header/offset/count/records 全部通过以前不返回任何 attachment request，
+/// 后续 staging 因此不再访问用户 buffer。
+pub fn read_invocation_descriptor<O: ObjectAccess, const N: usize>(
+    table: &HandleTable<N>,
+    objects: &O,
+    descriptor: RawHandle,
+    expected_attachment_count: u8,
+    now: Deadline,
+) -> Result<ParsedInvocationDescriptor, KernelStatus> {
+    if expected_attachment_count > MAX_HANDLE_ATTACHMENTS {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+    let capability = *table.resolve(descriptor, HandleType::Buffer, BUFFER_READ)?;
+    let current_revocation = objects.current_revocation(capability.object)?;
+    capability
+        .grant
+        .permits(BUFFER_READ, now, 0, current_revocation)
+        .map_err(map_grant_use_error)?;
+    let byte_count = objects.buffer_len(capability.object)?;
+    if byte_count < InvocationDescriptorHeader::BYTE_LEN
+        || byte_count > MAX_INVOCATION_DESCRIPTOR_BYTES as usize
+    {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+    let mut bytes = [0u8; MAX_INVOCATION_DESCRIPTOR_BYTES as usize];
+    objects.read_buffer_exact(capability.object, &mut bytes[..byte_count])?;
+    let mut header_bytes = [0u8; InvocationDescriptorHeader::BYTE_LEN];
+    header_bytes.copy_from_slice(&bytes[..InvocationDescriptorHeader::BYTE_LEN]);
+    let header = InvocationDescriptorHeader::from_le_bytes(header_bytes);
+    if !header.has_valid_fixed_fields()
+        || header.total_bytes as usize != byte_count
+        || header.attachment_count != expected_attachment_count as u16
+    {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+
+    let word_bytes = (header.word_count as usize)
+        .checked_mul(core::mem::size_of::<u64>())
+        .ok_or(KernelStatus::InvalidDescriptor)?;
+    let expected_words_offset = if header.word_count == 0 {
+        0
+    } else {
+        InvocationDescriptorHeader::BYTE_LEN
+    };
+    let after_words = InvocationDescriptorHeader::BYTE_LEN
+        .checked_add(word_bytes)
+        .ok_or(KernelStatus::InvalidDescriptor)?;
+    let attachment_bytes = (header.attachment_count as usize)
+        .checked_mul(HandleAttachment::BYTE_LEN)
+        .ok_or(KernelStatus::InvalidDescriptor)?;
+    let expected_attachments_offset = if header.attachment_count == 0 {
+        0
+    } else {
+        after_words
+    };
+    let expected_total = after_words
+        .checked_add(attachment_bytes)
+        .ok_or(KernelStatus::InvalidDescriptor)?;
+    if header.words_offset as usize != expected_words_offset
+        || header.attachments_offset as usize != expected_attachments_offset
+        || header.total_bytes as usize != expected_total
+    {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+
+    let mut parsed = ParsedInvocationDescriptor {
+        words: [0; MAX_DESCRIPTOR_WORDS as usize],
+        word_count: header.word_count as usize,
+        attachments: [TransferRequest::EMPTY; MAX_HANDLE_ATTACHMENTS as usize],
+        attachment_count: header.attachment_count as usize,
+    };
+    for (index, word) in parsed.words[..parsed.word_count].iter_mut().enumerate() {
+        let offset = expected_words_offset + index * core::mem::size_of::<u64>();
+        let mut encoded = [0u8; core::mem::size_of::<u64>()];
+        encoded.copy_from_slice(&bytes[offset..offset + core::mem::size_of::<u64>()]);
+        *word = u64::from_le_bytes(encoded);
+    }
+    for index in 0..parsed.attachment_count {
+        let offset = expected_attachments_offset + index * HandleAttachment::BYTE_LEN;
+        let mut encoded = [0u8; HandleAttachment::BYTE_LEN];
+        encoded.copy_from_slice(&bytes[offset..offset + HandleAttachment::BYTE_LEN]);
+        let request = TransferRequest::from_wire(HandleAttachment::from_le_bytes(encoded))?;
+        let source_slot = request
+            .source
+            .decode()
+            .ok_or(KernelStatus::InvalidHandle)?
+            .slot;
+        if parsed.attachments[..index].iter().any(|previous| {
+            previous
+                .source
+                .decode()
+                .is_some_and(|parts| parts.slot == source_slot)
+        }) {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        parsed.attachments[index] = request;
+    }
+    Ok(parsed)
+}
+
+/// 把 exact 32-byte meta-operation record 转成同一套 GrantBounds。
+///
+/// BufferHandle 的长度、读权限和“恰好 32 bytes”由 uaccess/dispatcher 在调用本
+/// 函数前验证；这里仅拒绝 reserved bits 并完成无副作用解释。
+pub fn decode_grant_restriction(
+    restriction: GrantRestriction,
+) -> Result<GrantBounds, KernelStatus> {
+    if !restriction.is_well_formed() {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+    Ok(GrantBounds::new(
+        Rights::from_bits(restriction.rights),
+        Deadline::new(restriction.deadline_ticks, restriction.deadline_epoch),
+        restriction.operation_budget_ceiling,
+        restriction.delegation_depth,
+    ))
+}
+
+/// 为 StartCommit 原子准备 InitialHandleTable。
+///
+/// 初始长期 handle 只接受 `Move` 与受限 `Delegate`：invocation-local `Borrow` 的
+/// 生命周期在 StartCommit 返回时结束，不能被伪装成进程初始能力。Move source 进入
+/// 不可用 escrow；Delegate source 保持可用，但在任何 table mutation 前增加一个
+/// exact object reference。两类 target 都先进入不可见 reservation。
+///
+/// `operation` 是 kernel 内部 exact generational permit object，不规定 StartPermit
+/// 的外部 wire 位宽。全部 source、Grant 收窄、重复 slot、目标容量和 Delegate retain
+/// 先验证；任一步失败时两张 table 逐字不变，已 retain 前缀被精确 release 回滚。
+pub fn prepare_initial_handles<O: ObjectAccess, const S: usize, const T: usize>(
+    source: &mut HandleTable<S>,
+    target: &mut HandleTable<T>,
+    requests: &[TransferRequest],
+    operation: ObjectRef,
+    objects: &mut O,
+) -> Result<usize, KernelStatus> {
+    validate_initial_operation(operation)?;
+    prepare_handle_reservations(source, target, requests, operation, None, objects)
+}
+
+/// InitialHandle 与 invocation request 共用的不可见 reservation 机制。
+/// `borrow_scope=None` 表示长期 InitialHandle，因而拒绝 Borrow；Invocation 传入
+/// exact scope。调用前由各自 wrapper 完成 operation kind 与时效校验。
+fn prepare_handle_reservations<O: ObjectAccess, const S: usize, const T: usize>(
+    source: &mut HandleTable<S>,
+    target: &mut HandleTable<T>,
+    requests: &[TransferRequest],
+    operation: ObjectRef,
+    borrow_scope: Option<BorrowScopeId>,
+    objects: &mut O,
+) -> Result<usize, KernelStatus> {
+    if requests.len() > MAX_HANDLE_ATTACHMENTS as usize {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+    if source
+        .slots
+        .iter()
+        .any(|slot| matches!(slot, Slot::Escrowed { operation: found, .. } if *found == operation))
+        || target.slots.iter().any(
+            |slot| matches!(slot, Slot::Reserved { operation: found, .. } if *found == operation),
+        )
+    {
+        return Err(KernelStatus::AlreadyCompleted);
+    }
+
+    let mut prepared: [Option<Capability>; MAX_HANDLE_ATTACHMENTS as usize] =
+        [None; MAX_HANDLE_ATTACHMENTS as usize];
+    let mut source_slots = [usize::MAX; MAX_HANDLE_ATTACHMENTS as usize];
+    let mut target_slots = [usize::MAX; MAX_HANDLE_ATTACHMENTS as usize];
+
+    for (index, request) in requests.iter().enumerate() {
+        let parts = request.source.decode().ok_or(KernelStatus::InvalidHandle)?;
+        if source_slots[..index].contains(&(parts.slot as usize)) {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let (source_slot, capability) = source.locate(request.source)?;
+        if capability.is_borrowed() {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let grant = match request.mode {
+            TransferMode::Borrow | TransferMode::Move => capability
+                .grant
+                .restrict(request.requested)
+                .map_err(map_narrow_error)?,
+            TransferMode::Delegate => capability
+                .grant
+                .delegate(request.requested)
+                .map_err(map_narrow_error)?,
+        };
+        let retention = match request.mode {
+            TransferMode::Borrow => {
+                Retention::Borrowed(borrow_scope.ok_or(KernelStatus::InvalidDescriptor)?)
+            }
+            TransferMode::Move | TransferMode::Delegate => Retention::Owned,
+        };
+        prepared[index] = Some(Capability {
+            object: capability.object,
+            grant,
+            retention,
+        });
+        source_slots[index] = source_slot;
+    }
+
+    let mut found = 0;
+    for (slot, state) in target.slots.iter().enumerate() {
+        if matches!(state, Slot::Vacant { .. }) && found < requests.len() {
+            target_slots[found] = slot;
+            found += 1;
+        }
+    }
+    if found != requests.len() {
+        return Err(KernelStatus::HandleTableFull);
+    }
+
+    // Borrow/Delegate 在不可见 reservation 期间拥有独立 reference；Move 只把
+    // source reference 暂存在 escrow，直到 operation publish 再转归 reservation。
+    let mut retained = [false; MAX_HANDLE_ATTACHMENTS as usize];
+    for (index, request) in requests.iter().enumerate() {
+        if request.mode == TransferMode::Move {
+            continue;
+        }
+        let object = prepared[index]
+            .expect("prepared handle reservation must exist")
+            .object;
+        if let Err(error) = objects.retain(object) {
+            for rollback in 0..index {
+                if retained[rollback] {
+                    objects.release(
+                        prepared[rollback]
+                            .expect("retained handle reservation must exist")
+                            .object,
+                    );
+                }
+            }
+            return Err(error);
+        }
+        retained[index] = true;
+    }
+
+    // 以上是全部可失败步骤；以下只在同一双 table/object gate 内改状态。
+    for index in 0..requests.len() {
+        let source_slot = source_slots[index];
+        let (source_generation, source_capability) = match source.slots[source_slot] {
+            Slot::Occupied {
+                generation,
+                capability,
+            } => (generation, capability),
+            _ => unreachable!("validated source must remain occupied"),
+        };
+        let target_slot = target_slots[index];
+        let target_generation = match target.slots[target_slot] {
+            Slot::Vacant { next_generation } => next_generation,
+            _ => unreachable!("preflighted target slot must remain vacant"),
+        };
+
+        if requests[index].mode == TransferMode::Move {
+            source.slots[source_slot] = Slot::Escrowed {
+                generation: source_generation,
+                capability: source_capability,
+                operation,
+            };
+        }
+        target.slots[target_slot] = Slot::Reserved {
+            generation: target_generation,
+            capability: prepared[index].expect("prepared handle reservation must exist"),
+            operation,
+            mode: requests[index].mode,
+            source_slot: source_slot as u32,
+            source_generation,
+            published: false,
+        };
+    }
+    Ok(requests.len())
+}
+
+/// StartCommit 线性化点调用：一次发布全部 reserved target handles，并永久消费
+/// Move source escrow；Delegate source 不变，prepare 时取得的引用从 reservation
+/// 转为 target entry 所有。返回的新 raw handles 此前从未对目标 Process 可见。
+pub fn commit_initial_handles<O: ObjectAccess, const S: usize, const T: usize>(
+    source: &mut HandleTable<S>,
+    target: &mut HandleTable<T>,
+    operation: ObjectRef,
+    output: &mut [RawHandle],
+    objects: &O,
+    now: Deadline,
+) -> Result<usize, KernelStatus> {
+    validate_initial_operation(operation)?;
+    let mut source_slots = [usize::MAX; MAX_HANDLE_ATTACHMENTS as usize];
+    let mut target_slots = [usize::MAX; MAX_HANDLE_ATTACHMENTS as usize];
+    let mut modes = [TransferMode::Move; MAX_HANDLE_ATTACHMENTS as usize];
+    let count = collect_initial_handle_staging(
+        source,
+        target,
+        operation,
+        &mut source_slots,
+        &mut target_slots,
+        &mut modes,
+    )?;
+    if output.len() < count {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+
+    // prepare 取得 object reference，不会冻结 revocation/deadline。StartCommit
+    // 发布前必须对全部 reserved child grant 重查当前对象权威；全部通过以前不得
+    // 让任何 target entry 可见。
+    for target_slot in &target_slots[..count] {
+        let capability = match target.slots[*target_slot] {
+            Slot::Reserved { capability, .. } => capability,
+            _ => unreachable!("validated target reservation must remain reserved"),
+        };
+        let current_revocation = objects.current_revocation(capability.object)?;
+        capability
+            .grant
+            .permits(Rights::NONE, now, 0, current_revocation)
+            .map_err(map_grant_use_error)?;
+    }
+
+    for index in 0..count {
+        let target_slot = target_slots[index];
+        let (generation, capability) = match target.slots[target_slot] {
+            Slot::Reserved {
+                generation,
+                capability,
+                ..
+            } => (generation, capability),
+            _ => unreachable!("validated target reservation must remain reserved"),
+        };
+        output[index] = RawHandle::new(target_slot as u32, generation, capability.object.kind)
+            .expect("reserved target raw handle must be representable");
+        target.slots[target_slot] = Slot::Occupied {
+            generation,
+            capability,
+        };
+    }
+    for index in 0..count {
+        if modes[index] != TransferMode::Move {
+            continue;
+        }
+        let source_slot = source_slots[index];
+        let generation = match source.slots[source_slot] {
+            Slot::Escrowed { generation, .. } => generation,
+            _ => unreachable!("validated source escrow must remain escrowed"),
+        };
+        source.slots[source_slot] = vacated_after(generation);
+    }
+    Ok(count)
+}
+
+/// StartCommit 前失败/取消使用：撤销全部 target reservation；Move source 恢复为
+/// 原 `Occupied(slot,generation,capability)`，Delegate reservation 持有的引用精确
+/// release。没有 Close/重签发，Move raw handle 与 generation 逐字恢复。
+pub fn abort_initial_handles<O: ObjectAccess, const S: usize, const T: usize>(
+    source: &mut HandleTable<S>,
+    target: &mut HandleTable<T>,
+    operation: ObjectRef,
+    objects: &mut O,
+) -> Result<usize, KernelStatus> {
+    validate_initial_operation(operation)?;
+    let mut source_slots = [usize::MAX; MAX_HANDLE_ATTACHMENTS as usize];
+    let mut target_slots = [usize::MAX; MAX_HANDLE_ATTACHMENTS as usize];
+    let mut modes = [TransferMode::Move; MAX_HANDLE_ATTACHMENTS as usize];
+    let count = collect_initial_handle_staging(
+        source,
+        target,
+        operation,
+        &mut source_slots,
+        &mut target_slots,
+        &mut modes,
+    )?;
+
+    for index in 0..count {
+        if modes[index] != TransferMode::Move {
+            continue;
+        }
+        let source_slot = source_slots[index];
+        let (generation, capability) = match source.slots[source_slot] {
+            Slot::Escrowed {
+                generation,
+                capability,
+                ..
+            } => (generation, capability),
+            _ => unreachable!("validated source escrow must remain escrowed"),
+        };
+        source.slots[source_slot] = Slot::Occupied {
+            generation,
+            capability,
+        };
+    }
+    for index in 0..count {
+        let target_slot = target_slots[index];
+        let (generation, capability) = match target.slots[target_slot] {
+            Slot::Reserved {
+                generation,
+                capability,
+                ..
+            } => (generation, capability),
+            _ => unreachable!("validated target reservation must remain reserved"),
+        };
+        target.slots[target_slot] = Slot::Vacant {
+            next_generation: generation,
+        };
+        if modes[index] == TransferMode::Delegate {
+            objects.release(capability.object);
+        }
+    }
+    Ok(count)
+}
+
+fn validate_initial_operation(operation: ObjectRef) -> Result<(), KernelStatus> {
+    if operation.kind != HandleType::KernelPermit {
+        return Err(KernelStatus::WrongHandleType);
+    }
+    Ok(())
+}
+
+fn collect_initial_handle_staging<const S: usize, const T: usize>(
+    source: &HandleTable<S>,
+    target: &HandleTable<T>,
+    operation: ObjectRef,
+    source_slots: &mut [usize; MAX_HANDLE_ATTACHMENTS as usize],
+    target_slots: &mut [usize; MAX_HANDLE_ATTACHMENTS as usize],
+    modes: &mut [TransferMode; MAX_HANDLE_ATTACHMENTS as usize],
+) -> Result<usize, KernelStatus> {
+    let mut count = 0;
+    for (target_slot, state) in target.slots.iter().enumerate() {
+        let Slot::Reserved {
+            capability,
+            operation: found,
+            mode,
+            source_slot,
+            source_generation,
+            published,
+            ..
+        } = state
+        else {
+            continue;
+        };
+        if *found != operation {
+            continue;
+        }
+        if *published {
+            return Err(KernelStatus::StalePermit);
+        }
+        if count == MAX_HANDLE_ATTACHMENTS as usize || *source_slot as usize >= S {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        if source_slots[..count].contains(&(*source_slot as usize)) {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        if *mode == TransferMode::Borrow || capability.is_borrowed() {
+            return Err(KernelStatus::StalePermit);
+        }
+        if *mode == TransferMode::Move {
+            match source.slots[*source_slot as usize] {
+                Slot::Escrowed {
+                    generation,
+                    capability: source_capability,
+                    operation: source_operation,
+                } if generation == *source_generation
+                    && source_operation == operation
+                    && source_capability.object == capability.object => {}
+                _ => return Err(KernelStatus::StalePermit),
+            }
+        }
+        source_slots[count] = *source_slot as usize;
+        target_slots[count] = target_slot;
+        modes[count] = *mode;
+        count += 1;
+    }
+
+    let source_count = source
+        .slots
+        .iter()
+        .filter(
+            |slot| matches!(slot, Slot::Escrowed { operation: found, .. } if *found == operation),
+        )
+        .count();
+    let move_count = modes[..count]
+        .iter()
+        .filter(|mode| **mode == TransferMode::Move)
+        .count();
+    if count == 0 || source_count != move_count {
+        return Err(KernelStatus::StalePermit);
+    }
+    Ok(count)
+}
+
+/// 为 exact Invocation 准备 request attachments。当前 grant 的 revocation/deadline
+/// 在任何 escrow/retain/table mutation 前核对；descriptor/schema 必须已经由上层完成
+/// 一次复制和类型校验。
+pub fn prepare_request_attachments<O: ObjectAccess, const S: usize, const T: usize>(
+    source: &mut HandleTable<S>,
+    target: &mut HandleTable<T>,
+    requests: &[TransferRequest],
+    invocation: ObjectRef,
+    objects: &mut O,
+    now: Deadline,
+) -> Result<usize, KernelStatus> {
+    validate_invocation_operation(invocation)?;
+    if requests.len() > MAX_HANDLE_ATTACHMENTS as usize {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+    for request in requests {
+        let (_, capability) = source.locate(request.source)?;
+        let current_revocation = objects.current_revocation(capability.object)?;
+        capability
+            .grant
+            .permits(Rights::NONE, now, 0, current_revocation)
+            .map_err(map_grant_use_error)?;
+    }
+    prepare_handle_reservations(
+        source,
+        target,
+        requests,
+        invocation,
+        Some(borrow_scope_for(invocation)?),
+        objects,
+    )
+}
+
+/// Invoke 的线性化点调用。所有 target reservations 仍不可见；本函数只把它们标记为
+/// 已随 Invocation/FIFO 发布，并永久消费 Move source generation。随后 terminal cleanup
+/// 只能 release Move ownership，不能复活 sender slot。
+pub fn publish_request_attachments<const S: usize, const T: usize>(
+    source: &mut HandleTable<S>,
+    target: &mut HandleTable<T>,
+    invocation: ObjectRef,
+) -> Result<usize, KernelStatus> {
+    publish_invocation_attachments(source, target, invocation, true)
+}
+
+fn publish_invocation_attachments<const S: usize, const T: usize>(
+    source: &mut HandleTable<S>,
+    target: &mut HandleTable<T>,
+    invocation: ObjectRef,
+    allow_borrow: bool,
+) -> Result<usize, KernelStatus> {
+    validate_invocation_operation(invocation)?;
+    let mut source_slots = [usize::MAX; MAX_HANDLE_ATTACHMENTS as usize];
+    let mut target_slots = [usize::MAX; MAX_HANDLE_ATTACHMENTS as usize];
+    let mut modes = [TransferMode::Move; MAX_HANDLE_ATTACHMENTS as usize];
+    let count = collect_invocation_reservations(
+        source,
+        target,
+        invocation,
+        false,
+        allow_borrow,
+        (&mut source_slots, &mut target_slots, &mut modes),
+    )?;
+
+    // 在同一 authority gate 中没有后续可失败步骤。先标记 reservation 已随
+    // Invocation 发布，再把 Move source 的唯一 reference 转归 reservation。
+    for target_slot in &target_slots[..count] {
+        match &mut target.slots[*target_slot] {
+            Slot::Reserved { published, .. } => *published = true,
+            _ => unreachable!("collected request reservation must remain reserved"),
+        }
+    }
+    for index in 0..count {
+        if modes[index] != TransferMode::Move {
+            continue;
+        }
+        let source_slot = source_slots[index];
+        let generation = match source.slots[source_slot] {
+            Slot::Escrowed { generation, .. } => generation,
+            _ => unreachable!("collected Move source must remain escrowed"),
+        };
+        source.slots[source_slot] = vacated_after(generation);
+    }
+    Ok(count)
+}
+
+/// Invoke 尚未发布时撤销 Prepare。Move 恢复 exact raw generation；Borrow/Delegate
+/// reservation 的 retain 被 release，target generation 因从未公开而不推进。
+pub fn abort_request_attachments<O: ObjectAccess, const S: usize, const T: usize>(
+    source: &mut HandleTable<S>,
+    target: &mut HandleTable<T>,
+    invocation: ObjectRef,
+    objects: &mut O,
+) -> Result<usize, KernelStatus> {
+    abort_invocation_attachments(source, target, invocation, true, objects)
+}
+
+fn abort_invocation_attachments<O: ObjectAccess, const S: usize, const T: usize>(
+    source: &mut HandleTable<S>,
+    target: &mut HandleTable<T>,
+    invocation: ObjectRef,
+    allow_borrow: bool,
+    objects: &mut O,
+) -> Result<usize, KernelStatus> {
+    validate_invocation_operation(invocation)?;
+    let mut source_slots = [usize::MAX; MAX_HANDLE_ATTACHMENTS as usize];
+    let mut target_slots = [usize::MAX; MAX_HANDLE_ATTACHMENTS as usize];
+    let mut modes = [TransferMode::Move; MAX_HANDLE_ATTACHMENTS as usize];
+    let count = collect_invocation_reservations(
+        source,
+        target,
+        invocation,
+        false,
+        allow_borrow,
+        (&mut source_slots, &mut target_slots, &mut modes),
+    )?;
+
+    for index in 0..count {
+        if modes[index] != TransferMode::Move {
+            continue;
+        }
+        let source_slot = source_slots[index];
+        let (generation, capability) = match source.slots[source_slot] {
+            Slot::Escrowed {
+                generation,
+                capability,
+                ..
+            } => (generation, capability),
+            _ => unreachable!("collected Move source must remain escrowed"),
+        };
+        source.slots[source_slot] = Slot::Occupied {
+            generation,
+            capability,
+        };
+    }
+    for index in 0..count {
+        let target_slot = target_slots[index];
+        let (generation, capability) = match target.slots[target_slot] {
+            Slot::Reserved {
+                generation,
+                capability,
+                ..
+            } => (generation, capability),
+            _ => unreachable!("collected target must remain reserved"),
+        };
+        target.slots[target_slot] = Slot::Vacant {
+            next_generation: generation,
+        };
+        if modes[index] != TransferMode::Move {
+            objects.release(capability.object);
+        }
+    }
+    Ok(count)
+}
+
+/// exact provider Receive 的 delivery 点。所有 reservation 的 grant 在公开前重查；
+/// 任一撤销/过期使全部 target handles 继续不可见，供 terminal cleanup 释放。
+pub fn deliver_request_attachments<O: ObjectAccess, const T: usize>(
+    target: &mut HandleTable<T>,
+    invocation: ObjectRef,
+    output: &mut [RawHandle],
+    objects: &O,
+    now: Deadline,
+) -> Result<usize, KernelStatus> {
+    preflight_request_attachment_delivery(target, invocation, objects, now)?;
+    commit_request_attachment_delivery(target, invocation, output)
+}
+
+/// Composite Receive 在创建 Reply/弹出 FIFO 前使用；只验证，不公开 target slot。
+pub(crate) fn preflight_request_attachment_delivery<O: ObjectAccess, const T: usize>(
+    target: &HandleTable<T>,
+    invocation: ObjectRef,
+    objects: &O,
+    now: Deadline,
+) -> Result<usize, KernelStatus> {
+    preflight_invocation_attachment_delivery(target, invocation, objects, now, true)
+}
+
+fn preflight_invocation_attachment_delivery<O: ObjectAccess, const T: usize>(
+    target: &HandleTable<T>,
+    invocation: ObjectRef,
+    objects: &O,
+    now: Deadline,
+    allow_borrow: bool,
+) -> Result<usize, KernelStatus> {
+    validate_invocation_operation(invocation)?;
+    let mut count = 0;
+    for state in &target.slots {
+        let Slot::Reserved {
+            capability,
+            operation,
+            mode,
+            published: true,
+            ..
+        } = state
+        else {
+            continue;
+        };
+        if *operation != invocation {
+            continue;
+        }
+        if (!allow_borrow && *mode == TransferMode::Borrow)
+            || (!allow_borrow && capability.is_borrowed())
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        if count == MAX_HANDLE_ATTACHMENTS as usize {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let current_revocation = objects.current_revocation(capability.object)?;
+        capability
+            .grant
+            .permits(Rights::NONE, now, 0, current_revocation)
+            .map_err(map_grant_use_error)?;
+        count += 1;
+    }
+    if count == 0 {
+        return Err(KernelStatus::StalePermit);
+    }
+    Ok(count)
+}
+
+/// `preflight_request_attachment_delivery` 成功且同一 authority gate 未释放后调用。
+/// 没有对象查询、分配或其他可失败 effect；Result 只保留内部一致性检测。
+pub(crate) fn commit_request_attachment_delivery<const T: usize>(
+    target: &mut HandleTable<T>,
+    invocation: ObjectRef,
+    output: &mut [RawHandle],
+) -> Result<usize, KernelStatus> {
+    validate_invocation_operation(invocation)?;
+    let mut target_slots = [usize::MAX; MAX_HANDLE_ATTACHMENTS as usize];
+    let mut count = 0;
+    for (target_slot, state) in target.slots.iter().enumerate() {
+        let Slot::Reserved {
+            operation,
+            published: true,
+            ..
+        } = state
+        else {
+            continue;
+        };
+        if *operation != invocation {
+            continue;
+        }
+        if count == MAX_HANDLE_ATTACHMENTS as usize {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        target_slots[count] = target_slot;
+        count += 1;
+    }
+    if count == 0 {
+        return Err(KernelStatus::StalePermit);
+    }
+    if output.len() < count {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+    for index in 0..count {
+        let target_slot = target_slots[index];
+        let (generation, capability) = match target.slots[target_slot] {
+            Slot::Reserved {
+                generation,
+                capability,
+                ..
+            } => (generation, capability),
+            _ => unreachable!("preflighted delivery target must remain reserved"),
+        };
+        output[index] = RawHandle::new(target_slot as u32, generation, capability.object.kind)
+            .expect("reserved target raw handle must be representable");
+        target.slots[target_slot] = Slot::Occupied {
+            generation,
+            capability,
+        };
+    }
+    Ok(count)
+}
+
+/// invocation 在 Receive 前 terminal 时释放 PublishedUndelivered reservations；若已
+/// delivery，只撤销属于 exact BorrowScope 的 handles。Move/Delegate delivered handles
+/// 继续由 provider table 生命周期拥有。
+pub fn release_request_attachments<O: ObjectAccess, const T: usize>(
+    target: &mut HandleTable<T>,
+    invocation: ObjectRef,
+    objects: &mut O,
+) -> Result<usize, KernelStatus> {
+    let mut released = release_undelivered_invocation_attachments(target, invocation, objects)?;
+    released += target.release_borrows(borrow_scope_for(invocation)?, objects);
+    Ok(released)
+}
+
+fn release_undelivered_invocation_attachments<O: ObjectAccess, const T: usize>(
+    target: &mut HandleTable<T>,
+    invocation: ObjectRef,
+    objects: &mut O,
+) -> Result<usize, KernelStatus> {
+    validate_invocation_operation(invocation)?;
+    Ok(target.release_published_reservations(invocation, objects))
+}
+
+/// provider result attachments 与 request 共用 exact Invocation reservation，但结果
+/// 是长期 caller capability，只允许 Move/Delegate，不存在 BorrowScope。
+pub fn prepare_result_attachments<O: ObjectAccess, const S: usize, const T: usize>(
+    source: &mut HandleTable<S>,
+    target: &mut HandleTable<T>,
+    requests: &[TransferRequest],
+    invocation: ObjectRef,
+    objects: &mut O,
+    now: Deadline,
+) -> Result<usize, KernelStatus> {
+    validate_invocation_operation(invocation)?;
+    if requests.is_empty() || requests.len() > MAX_HANDLE_ATTACHMENTS as usize {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+    for request in requests {
+        if request.mode == TransferMode::Borrow {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let (_, capability) = source.locate(request.source)?;
+        let current_revocation = objects.current_revocation(capability.object)?;
+        capability
+            .grant
+            .permits(Rights::NONE, now, 0, current_revocation)
+            .map_err(map_grant_use_error)?;
+    }
+    prepare_handle_reservations(source, target, requests, invocation, None, objects)
+}
+
+/// Reply 成为 Success terminal 后的线性化步骤。Move 在此处永久消耗，caller
+/// reservation 只是已发布但仍不可解析，直到一次性 TakeResult。
+pub(crate) fn publish_result_attachments<const S: usize, const T: usize>(
+    source: &mut HandleTable<S>,
+    target: &mut HandleTable<T>,
+    invocation: ObjectRef,
+) -> Result<usize, KernelStatus> {
+    publish_invocation_attachments(source, target, invocation, false)
+}
+
+/// Reply 没有赢得 Success terminal 时撤销尚未发布的结果。Move source
+/// 原 slot/generation 精确恢复，Delegate retain 精确释放。
+pub(crate) fn abort_result_attachments<O: ObjectAccess, const S: usize, const T: usize>(
+    source: &mut HandleTable<S>,
+    target: &mut HandleTable<T>,
+    invocation: ObjectRef,
+    objects: &mut O,
+) -> Result<usize, KernelStatus> {
+    abort_invocation_attachments(source, target, invocation, false, objects)
+}
+
+pub(crate) fn preflight_result_attachment_delivery<O: ObjectAccess, const T: usize>(
+    target: &HandleTable<T>,
+    invocation: ObjectRef,
+    objects: &O,
+    now: Deadline,
+) -> Result<usize, KernelStatus> {
+    preflight_invocation_attachment_delivery(target, invocation, objects, now, false)
+}
+
+pub(crate) fn commit_result_attachment_delivery<const T: usize>(
+    target: &mut HandleTable<T>,
+    invocation: ObjectRef,
+    output: &mut [RawHandle],
+) -> Result<usize, KernelStatus> {
+    commit_request_attachment_delivery(target, invocation, output)
+}
+
+/// 成功 Reply 已消耗 Move 后，caller 放弃或 TakeResult delivery 失败时
+/// 释放未领取 reservation。发布过的 Move 绝不复活 provider source。
+pub(crate) fn release_result_attachments<O: ObjectAccess, const T: usize>(
+    target: &mut HandleTable<T>,
+    invocation: ObjectRef,
+    objects: &mut O,
+) -> Result<usize, KernelStatus> {
+    release_undelivered_invocation_attachments(target, invocation, objects)
+}
+
+fn validate_invocation_operation(operation: ObjectRef) -> Result<(), KernelStatus> {
+    if operation.generation == 0 {
+        return Err(KernelStatus::InvalidHandle);
+    }
+    if operation.kind != HandleType::Invocation {
+        return Err(KernelStatus::WrongHandleType);
+    }
+    Ok(())
+}
+
+fn borrow_scope_for(invocation: ObjectRef) -> Result<BorrowScopeId, KernelStatus> {
+    validate_invocation_operation(invocation)?;
+    let raw = RawHandle::new(
+        invocation.slot,
+        invocation.generation,
+        HandleType::Invocation,
+    )
+    .ok_or(KernelStatus::InvalidHandle)?;
+    BorrowScopeId::new(raw.raw()).ok_or(KernelStatus::InvalidHandle)
+}
+
+fn collect_invocation_reservations<const S: usize, const T: usize>(
+    source: &HandleTable<S>,
+    target: &HandleTable<T>,
+    invocation: ObjectRef,
+    published: bool,
+    allow_borrow: bool,
+    staging: (
+        &mut [usize; MAX_HANDLE_ATTACHMENTS as usize],
+        &mut [usize; MAX_HANDLE_ATTACHMENTS as usize],
+        &mut [TransferMode; MAX_HANDLE_ATTACHMENTS as usize],
+    ),
+) -> Result<usize, KernelStatus> {
+    let (source_slots, target_slots, modes) = staging;
+    let scope = borrow_scope_for(invocation)?;
+    let mut count = 0;
+    for (target_slot, state) in target.slots.iter().enumerate() {
+        let Slot::Reserved {
+            capability,
+            operation,
+            mode,
+            source_slot,
+            source_generation,
+            published: found_published,
+            ..
+        } = state
+        else {
+            continue;
+        };
+        if *operation != invocation {
+            continue;
+        }
+        if *found_published != published {
+            return if *found_published {
+                Err(KernelStatus::AlreadyCompleted)
+            } else {
+                Err(KernelStatus::StalePermit)
+            };
+        }
+        if count == MAX_HANDLE_ATTACHMENTS as usize || *source_slot as usize >= S {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        if source_slots[..count].contains(&(*source_slot as usize)) {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        if !allow_borrow && *mode == TransferMode::Borrow {
+            return Err(KernelStatus::StalePermit);
+        }
+        match mode {
+            TransferMode::Borrow if capability.retention != Retention::Borrowed(scope) => {
+                return Err(KernelStatus::StalePermit)
+            }
+            TransferMode::Move | TransferMode::Delegate
+                if capability.retention != Retention::Owned =>
+            {
+                return Err(KernelStatus::StalePermit)
+            }
+            _ => {}
+        }
+        if *mode == TransferMode::Move && !published {
+            match source.slots[*source_slot as usize] {
+                Slot::Escrowed {
+                    generation,
+                    capability: source_capability,
+                    operation,
+                } if generation == *source_generation
+                    && operation == invocation
+                    && source_capability.object == capability.object => {}
+                _ => return Err(KernelStatus::StalePermit),
+            }
+        }
+        source_slots[count] = *source_slot as usize;
+        target_slots[count] = target_slot;
+        modes[count] = *mode;
+        count += 1;
+    }
+    if count == 0 {
+        return Err(KernelStatus::StalePermit);
+    }
+    let source_count = source
+        .slots
+        .iter()
+        .filter(|slot| matches!(slot, Slot::Escrowed { operation, .. } if *operation == invocation))
+        .count();
+    let move_count = modes[..count]
+        .iter()
+        .filter(|mode| **mode == TransferMode::Move)
+        .count();
+    if (!published && source_count != move_count) || (published && source_count != 0) {
+        return Err(KernelStatus::StalePermit);
+    }
+    Ok(count)
+}
+
+/// 已完成 shared 第一阶段线级解码后的 formal `cap_invoke` 机制分发。
+///
+/// 当前纵切只提交所有 handle type 共有的 meta operations；非 meta operation
+/// 明确返回 UnsupportedOperation，不能落回旧的进程号消息路径。调用方把返回的
+/// 四个 word 原样写入 a0..a3，其余寄存器保持不变。
+pub fn dispatch_cap_invoke<O: ObjectAccess, const N: usize>(
+    table: &mut HandleTable<N>,
+    objects: &mut O,
+    request: CapInvokeRequest,
+    now: Deadline,
+) -> TrapResultWords {
+    let result = match request.control.operation().0 {
+        operation if operation == META_OPERATION_CLOSE.0 => table
+            .close(request.target, objects)
+            .map(|()| RawHandle::INVALID),
+        operation if operation == META_OPERATION_RESTRICT.0 => {
+            read_grant_restriction(table, objects, request.descriptor, now)
+                .and_then(|requested| table.restrict(request.target, requested))
+                .map(|()| RawHandle::INVALID)
+        }
+        operation if operation == META_OPERATION_DUPLICATE.0 => {
+            read_grant_restriction(table, objects, request.descriptor, now)
+                .and_then(|requested| table.duplicate(request.target, requested, objects))
+        }
+        _ => match table.locate(request.target) {
+            Ok(_) => Err(KernelStatus::UnsupportedOperation),
+            Err(status) => Err(status),
+        },
+    };
+
+    match result {
+        Ok(handle) => TrapResultWords {
+            words: [KernelStatus::Success as u64, handle.raw(), 0, 0],
+        },
+        Err(status) => TrapResultWords {
+            words: [status as u64, 0, 0, 0],
+        },
+    }
+}
+
+fn read_grant_restriction<O: ObjectAccess, const N: usize>(
+    table: &HandleTable<N>,
+    objects: &O,
+    descriptor: RawHandle,
+    now: Deadline,
+) -> Result<GrantBounds, KernelStatus> {
+    let capability = *table.resolve(descriptor, HandleType::Buffer, BUFFER_READ)?;
+    let current_revocation = objects.current_revocation(capability.object)?;
+    capability
+        .grant
+        .permits(BUFFER_READ, now, 0, current_revocation)
+        .map_err(map_grant_use_error)?;
+
+    let mut bytes = [0u8; core::mem::size_of::<GrantRestriction>()];
+    if objects.buffer_len(capability.object)? != bytes.len() {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+    objects.read_buffer_exact(capability.object, &mut bytes)?;
+    decode_grant_restriction(GrantRestriction::from_le_bytes(bytes))
+}
+
+fn map_narrow_error(error: NarrowError) -> KernelStatus {
+    match error {
+        NarrowError::ClockEpochMismatch => KernelStatus::ClockEpochMismatch,
+        NarrowError::RightsEscalation
+        | NarrowError::DeadlineExtension
+        | NarrowError::BudgetIncrease
+        | NarrowError::DelegationDepthIncrease
+        | NarrowError::DelegationExhausted => KernelStatus::OperationDenied,
+    }
+}
+
+fn map_grant_use_error(error: GrantUseError) -> KernelStatus {
+    match error {
+        GrantUseError::ClockEpochMismatch => KernelStatus::ClockEpochMismatch,
+        GrantUseError::DeadlineExceeded => KernelStatus::DeadlineExceeded,
+        GrantUseError::RightsDenied | GrantUseError::BudgetExceeded | GrantUseError::Revoked => {
+            KernelStatus::OperationDenied
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::cell::Cell;
+    use security::{Deadline, RevocationStamp};
+    use shared::kernel_abi::{CapInvokeControl, InvokeMode};
+
+    const READ: Rights = Rights::from_bits(1);
+    const WRITE: Rights = Rights::from_bits(2);
+
+    struct FakeObjects {
+        revocation: RevocationStamp,
+        buffer_object: Option<ObjectRef>,
+        buffer_bytes: [u8; MAX_INVOCATION_DESCRIPTOR_BYTES as usize],
+        buffer_len: usize,
+        fail_retain: Option<ObjectRef>,
+        retains: usize,
+        releases: usize,
+        reads: Cell<usize>,
+    }
+
+    impl FakeObjects {
+        fn new() -> Self {
+            Self {
+                revocation: RevocationStamp::new(11, 9),
+                buffer_object: None,
+                buffer_bytes: [0; MAX_INVOCATION_DESCRIPTOR_BYTES as usize],
+                buffer_len: 0,
+                fail_retain: None,
+                retains: 0,
+                releases: 0,
+                reads: Cell::new(0),
+            }
+        }
+
+        fn with_buffer(object: ObjectRef, restriction: GrantRestriction) -> Self {
+            let mut buffer_bytes = [0; MAX_INVOCATION_DESCRIPTOR_BYTES as usize];
+            buffer_bytes[..GrantRestriction::BYTE_LEN].copy_from_slice(&restriction.to_le_bytes());
+            Self {
+                buffer_object: Some(object),
+                buffer_bytes,
+                buffer_len: GrantRestriction::BYTE_LEN,
+                ..Self::new()
+            }
+        }
+
+        fn with_descriptor(
+            object: ObjectRef,
+            words: &[u64],
+            attachments: &[HandleAttachment],
+        ) -> Self {
+            let mut buffer_bytes = [0; MAX_INVOCATION_DESCRIPTOR_BYTES as usize];
+            let words_offset = if words.is_empty() {
+                0
+            } else {
+                InvocationDescriptorHeader::BYTE_LEN
+            };
+            let after_words = InvocationDescriptorHeader::BYTE_LEN + words.len() * 8;
+            let attachments_offset = if attachments.is_empty() {
+                0
+            } else {
+                after_words
+            };
+            let total = after_words + attachments.len() * HandleAttachment::BYTE_LEN;
+            let header = InvocationDescriptorHeader {
+                abi_revision: shared::kernel_abi::KERNEL_ABI_REVISION,
+                header_bytes: InvocationDescriptorHeader::BYTE_LEN as u16,
+                flags: 0,
+                word_count: words.len() as u16,
+                attachment_count: attachments.len() as u16,
+                words_offset: words_offset as u32,
+                attachments_offset: attachments_offset as u32,
+                total_bytes: total as u32,
+                reserved0: 0,
+                reserved1: 0,
+            };
+            buffer_bytes[..InvocationDescriptorHeader::BYTE_LEN]
+                .copy_from_slice(&header.to_le_bytes());
+            for (index, word) in words.iter().enumerate() {
+                let offset = words_offset + index * 8;
+                buffer_bytes[offset..offset + 8].copy_from_slice(&word.to_le_bytes());
+            }
+            for (index, attachment) in attachments.iter().enumerate() {
+                let offset = attachments_offset + index * HandleAttachment::BYTE_LEN;
+                buffer_bytes[offset..offset + HandleAttachment::BYTE_LEN]
+                    .copy_from_slice(&attachment.to_le_bytes());
+            }
+            Self {
+                buffer_object: Some(object),
+                buffer_bytes,
+                buffer_len: total,
+                ..Self::new()
+            }
+        }
+    }
+
+    impl ObjectAccess for FakeObjects {
+        fn current_revocation(&self, _object: ObjectRef) -> Result<RevocationStamp, KernelStatus> {
+            Ok(self.revocation)
+        }
+
+        fn buffer_len(&self, object: ObjectRef) -> Result<usize, KernelStatus> {
+            if self.buffer_object == Some(object) {
+                Ok(self.buffer_len)
+            } else {
+                Err(KernelStatus::ProviderDead)
+            }
+        }
+
+        fn read_buffer_exact(
+            &self,
+            object: ObjectRef,
+            output: &mut [u8],
+        ) -> Result<(), KernelStatus> {
+            if self.buffer_object != Some(object) {
+                return Err(KernelStatus::ProviderDead);
+            }
+            if output.len() > self.buffer_len {
+                return Err(KernelStatus::InvalidDescriptor);
+            }
+            output.copy_from_slice(&self.buffer_bytes[..output.len()]);
+            self.reads.set(self.reads.get() + 1);
+            Ok(())
+        }
+
+        fn retain(&mut self, object: ObjectRef) -> Result<(), KernelStatus> {
+            if self.fail_retain == Some(object) {
+                return Err(KernelStatus::ProviderDead);
+            }
+            self.retains += 1;
+            Ok(())
+        }
+
+        fn release(&mut self, _object: ObjectRef) {
+            self.releases += 1;
+        }
+    }
+
+    fn grant(rights: Rights, depth: u8) -> GrantCeiling {
+        GrantCeiling::new(
+            GrantBounds::new(rights, Deadline::new(100, 3), 64, depth),
+            RevocationStamp::new(11, 9),
+        )
+    }
+
+    fn bounds(rights: Rights, depth: u8) -> GrantBounds {
+        GrantBounds::new(rights, Deadline::new(90, 3), 32, depth)
+    }
+
+    fn object(kind: HandleType, slot: u32, generation: u32) -> ObjectRef {
+        ObjectRef::new(kind, slot, generation).unwrap()
+    }
+
+    fn meta_request(
+        operation: shared::kernel_abi::OperationId,
+        target: RawHandle,
+        descriptor: RawHandle,
+    ) -> CapInvokeRequest {
+        CapInvokeRequest {
+            target,
+            control: CapInvokeControl::new(operation, InvokeMode::Blocking, 0, 0).unwrap(),
+            deadline: shared::kernel_abi::AbsoluteDeadline::new(0, 0),
+            inline_words: [0; 2],
+            descriptor,
+        }
+    }
+
+    fn launch_operation(slot: u32, generation: u32) -> ObjectRef {
+        object(HandleType::KernelPermit, slot, generation)
+    }
+
+    #[test]
+    fn raw_value_is_scoped_to_one_process_table() {
+        let mut a: HandleTable<2> = HandleTable::new();
+        let mut b: HandleTable<2> = HandleTable::new();
+        let handle = a
+            .issue(object(HandleType::File, 7, 1), grant(READ, 0))
+            .unwrap();
+        assert_eq!(
+            b.resolve(handle, HandleType::File, READ),
+            Err(KernelStatus::InvalidHandle)
+        );
+        let local = b
+            .issue(object(HandleType::File, 99, 1), grant(READ, 0))
+            .unwrap();
+        assert_eq!(local.raw(), handle.raw());
+        assert_eq!(
+            b.resolve(handle, HandleType::File, READ)
+                .unwrap()
+                .object
+                .slot,
+            99
+        );
+    }
+
+    #[test]
+    fn close_advances_generation_and_blocks_aba() {
+        let mut table: HandleTable<1> = HandleTable::new();
+        let mut objects = FakeObjects::new();
+        let old = table
+            .issue(object(HandleType::Process, 1, 1), grant(READ, 0))
+            .unwrap();
+        table.close(old, &mut objects).unwrap();
+        let new = table
+            .issue(object(HandleType::Process, 2, 1), grant(READ, 0))
+            .unwrap();
+        assert_ne!(old.raw(), new.raw());
+        assert_eq!(
+            table.resolve(old, HandleType::Process, READ),
+            Err(KernelStatus::StaleHandle)
+        );
+    }
+
+    #[test]
+    fn type_tag_cannot_confuse_the_occupied_object() {
+        let mut table: HandleTable<1> = HandleTable::new();
+        let handle = table
+            .issue(object(HandleType::Thread, 1, 1), grant(READ, 0))
+            .unwrap();
+        let parts = handle.decode().unwrap();
+        let forged = RawHandle::new(parts.slot, parts.generation, HandleType::Process).unwrap();
+        assert_eq!(
+            table.resolve(forged, HandleType::Process, READ),
+            Err(KernelStatus::WrongHandleType)
+        );
+    }
+
+    #[test]
+    fn restrict_and_duplicate_never_expand_rights() {
+        let mut table: HandleTable<3> = HandleTable::new();
+        let mut objects = FakeObjects::new();
+        let handle = table
+            .issue(
+                object(HandleType::Endpoint, 1, 1),
+                grant(Rights::from_bits(READ.bits() | WRITE.bits()), 2),
+            )
+            .unwrap();
+        assert_eq!(
+            table.duplicate(
+                handle,
+                bounds(Rights::from_bits(READ.bits() | WRITE.bits() | 4), 1),
+                &mut objects,
+            ),
+            Err(KernelStatus::OperationDenied)
+        );
+        let duplicate = table
+            .duplicate(handle, bounds(READ, 1), &mut objects)
+            .unwrap();
+        assert_eq!(objects.retains, 1);
+        assert!(table.resolve(duplicate, HandleType::Endpoint, READ).is_ok());
+        assert_eq!(
+            table.resolve(duplicate, HandleType::Endpoint, WRITE),
+            Err(KernelStatus::OperationDenied)
+        );
+    }
+
+    #[test]
+    fn wire_restrictions_preserve_operation_budget_ceiling() {
+        let source = RawHandle::new(2, 3, HandleType::Endpoint).unwrap();
+        let transfer = TransferRequest::from_wire(HandleAttachment {
+            handle: source,
+            rights: READ.bits(),
+            deadline_ticks: 80,
+            operation_budget_ceiling: 23,
+            deadline_epoch: 3,
+            transfer_mode: TransferMode::Delegate as u8,
+            delegation_depth: 1,
+            reserved: 0,
+        })
+        .unwrap();
+        assert_eq!(transfer.source, source);
+        assert_eq!(transfer.mode, TransferMode::Delegate);
+        assert_eq!(transfer.requested.operation_budget_ceiling, 23);
+
+        let restriction = decode_grant_restriction(GrantRestriction {
+            rights: WRITE.bits(),
+            deadline_ticks: 70,
+            operation_budget_ceiling: 19,
+            deadline_epoch: 3,
+            delegation_depth: 0,
+            reserved: [0; 3],
+        })
+        .unwrap();
+        assert_eq!(restriction.rights, WRITE);
+        assert_eq!(restriction.operation_budget_ceiling, 19);
+        assert_eq!(restriction.deadline, Deadline::new(70, 3));
+    }
+
+    #[test]
+    fn invocation_descriptor_is_copied_once_into_kernel_owned_records() {
+        let mut table: HandleTable<1> = HandleTable::new();
+        let descriptor_object = object(HandleType::Buffer, 90, 1);
+        let descriptor = table
+            .issue(descriptor_object, grant(BUFFER_READ, 0))
+            .unwrap();
+        let attachments = [
+            HandleAttachment {
+                handle: RawHandle::new(2, 3, HandleType::File).unwrap(),
+                rights: READ.bits(),
+                deadline_ticks: 80,
+                operation_budget_ceiling: 23,
+                deadline_epoch: 3,
+                transfer_mode: TransferMode::Move as u8,
+                delegation_depth: 0,
+                reserved: 0,
+            },
+            HandleAttachment {
+                handle: RawHandle::new(4, 5, HandleType::Directory).unwrap(),
+                rights: READ.bits(),
+                deadline_ticks: 70,
+                operation_budget_ceiling: 19,
+                deadline_epoch: 3,
+                transfer_mode: TransferMode::Delegate as u8,
+                delegation_depth: 1,
+                reserved: 0,
+            },
+        ];
+        let objects =
+            FakeObjects::with_descriptor(descriptor_object, &[0x1122, 0x3344], &attachments);
+
+        let parsed = read_invocation_descriptor(
+            &table,
+            &objects,
+            descriptor,
+            attachments.len() as u8,
+            Deadline::new(50, 3),
+        )
+        .unwrap();
+
+        assert_eq!(objects.reads.get(), 1);
+        assert_eq!(parsed.words(), &[0x1122, 0x3344]);
+        assert_eq!(parsed.attachments().len(), 2);
+        assert_eq!(parsed.attachments()[0].source, attachments[0].handle);
+        assert_eq!(parsed.attachments()[0].mode, TransferMode::Move);
+        assert_eq!(parsed.attachments()[1].source, attachments[1].handle);
+        assert_eq!(parsed.attachments()[1].mode, TransferMode::Delegate);
+        assert_eq!(
+            parsed.attachments()[1].requested.operation_budget_ceiling,
+            19
+        );
+    }
+
+    #[test]
+    fn invocation_descriptor_rejects_noncanonical_layout_and_duplicate_sources() {
+        let mut table: HandleTable<1> = HandleTable::new();
+        let descriptor_object = object(HandleType::Buffer, 90, 1);
+        let descriptor = table
+            .issue(descriptor_object, grant(BUFFER_READ, 0))
+            .unwrap();
+        let source = RawHandle::new(2, 3, HandleType::File).unwrap();
+        let attachment = HandleAttachment {
+            handle: source,
+            rights: READ.bits(),
+            deadline_ticks: 80,
+            operation_budget_ceiling: 23,
+            deadline_epoch: 3,
+            transfer_mode: TransferMode::Move as u8,
+            delegation_depth: 0,
+            reserved: 0,
+        };
+        let mut noncanonical =
+            FakeObjects::with_descriptor(descriptor_object, &[0x1122], &[attachment]);
+        noncanonical.buffer_bytes[16..20].copy_from_slice(&48u32.to_le_bytes());
+        assert_eq!(
+            read_invocation_descriptor(&table, &noncanonical, descriptor, 1, Deadline::new(50, 3),),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+
+        let mut duplicate = attachment;
+        duplicate.handle = RawHandle::new(2, 4, HandleType::Directory).unwrap();
+        let repeated =
+            FakeObjects::with_descriptor(descriptor_object, &[], &[attachment, duplicate]);
+        assert_eq!(
+            read_invocation_descriptor(&table, &repeated, descriptor, 2, Deadline::new(50, 3),),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        assert_eq!(table.occupied(), 1);
+    }
+
+    #[test]
+    fn move_is_all_or_nothing_when_target_is_full() {
+        let mut source: HandleTable<2> = HandleTable::new();
+        let mut target: HandleTable<1> = HandleTable::new();
+        let mut objects = FakeObjects::new();
+        let moved = source
+            .issue(object(HandleType::File, 1, 1), grant(READ, 1))
+            .unwrap();
+        target
+            .issue(object(HandleType::File, 2, 1), grant(READ, 1))
+            .unwrap();
+        let request = [TransferRequest {
+            source: moved,
+            mode: TransferMode::Move,
+            requested: bounds(READ, 1),
+        }];
+        assert_eq!(
+            prepare_request_attachments(
+                &mut source,
+                &mut target,
+                &request,
+                object(HandleType::Invocation, 30, 1),
+                &mut objects,
+                Deadline::new(50, 3),
+            ),
+            Err(KernelStatus::HandleTableFull)
+        );
+        assert!(source.resolve(moved, HandleType::File, READ).is_ok());
+    }
+
+    #[test]
+    fn batch_rejects_duplicate_source_before_any_move() {
+        let mut source: HandleTable<2> = HandleTable::new();
+        let mut target: HandleTable<2> = HandleTable::new();
+        let mut objects = FakeObjects::new();
+        let moved = source
+            .issue(object(HandleType::File, 1, 1), grant(READ, 1))
+            .unwrap();
+        let item = TransferRequest {
+            source: moved,
+            mode: TransferMode::Move,
+            requested: bounds(READ, 1),
+        };
+        assert_eq!(
+            prepare_request_attachments(
+                &mut source,
+                &mut target,
+                &[item, item],
+                object(HandleType::Invocation, 30, 1),
+                &mut objects,
+                Deadline::new(50, 3),
+            ),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        assert_eq!(target.occupied(), 0);
+        assert!(source.resolve(moved, HandleType::File, READ).is_ok());
+    }
+
+    #[test]
+    fn delegate_consumes_depth_and_borrow_ends_with_scope() {
+        let mut source: HandleTable<2> = HandleTable::new();
+        let mut target: HandleTable<3> = HandleTable::new();
+        let mut objects = FakeObjects::new();
+        let parent = source
+            .issue(object(HandleType::Directory, 4, 1), grant(READ, 2))
+            .unwrap();
+        let borrowed = source
+            .issue(object(HandleType::File, 8, 1), grant(READ, 0))
+            .unwrap();
+        let requests = [
+            TransferRequest {
+                source: parent,
+                mode: TransferMode::Delegate,
+                requested: bounds(READ, 1),
+            },
+            TransferRequest {
+                source: borrowed,
+                mode: TransferMode::Borrow,
+                requested: bounds(READ, 0),
+            },
+        ];
+        let invocation = object(HandleType::Invocation, 30, 1);
+        let mut output = [RawHandle::INVALID; 2];
+        prepare_request_attachments(
+            &mut source,
+            &mut target,
+            &requests,
+            invocation,
+            &mut objects,
+            Deadline::new(50, 3),
+        )
+        .unwrap();
+        assert_eq!(objects.retains, 2);
+        assert_eq!(target.occupied(), 0);
+        assert_eq!(target.pending(), 2);
+        publish_request_attachments(&mut source, &mut target, invocation).unwrap();
+        assert_eq!(target.occupied(), 0);
+        deliver_request_attachments(
+            &mut target,
+            invocation,
+            &mut output,
+            &objects,
+            Deadline::new(60, 3),
+        )
+        .unwrap();
+        assert_eq!(
+            target
+                .resolve(output[0], HandleType::Directory, READ)
+                .unwrap()
+                .grant
+                .bounds
+                .delegation_depth,
+            1
+        );
+        assert!(target.resolve(output[1], HandleType::File, READ).is_ok());
+        assert_eq!(
+            release_request_attachments(&mut target, invocation, &mut objects).unwrap(),
+            1
+        );
+        assert_eq!(objects.releases, 1);
+        assert_eq!(
+            target.resolve(output[1], HandleType::File, READ),
+            Err(KernelStatus::StaleHandle)
+        );
+    }
+
+    #[test]
+    fn request_move_restores_before_publish_but_never_after_publish() {
+        let mut source: HandleTable<2> = HandleTable::new();
+        let mut target: HandleTable<2> = HandleTable::new();
+        let moved = source
+            .issue(object(HandleType::File, 4, 1), grant(READ, 1))
+            .unwrap();
+        let borrowed = source
+            .issue(object(HandleType::Directory, 8, 1), grant(READ, 1))
+            .unwrap();
+        let requests = [
+            TransferRequest {
+                source: moved,
+                mode: TransferMode::Move,
+                requested: bounds(READ, 1),
+            },
+            TransferRequest {
+                source: borrowed,
+                mode: TransferMode::Borrow,
+                requested: bounds(READ, 1),
+            },
+        ];
+        let invocation = object(HandleType::Invocation, 30, 1);
+        let mut objects = FakeObjects::new();
+
+        prepare_request_attachments(
+            &mut source,
+            &mut target,
+            &requests,
+            invocation,
+            &mut objects,
+            Deadline::new(50, 3),
+        )
+        .unwrap();
+        assert_eq!(
+            source.resolve(moved, HandleType::File, READ),
+            Err(KernelStatus::OperationDenied)
+        );
+        abort_request_attachments(&mut source, &mut target, invocation, &mut objects).unwrap();
+        assert!(source.resolve(moved, HandleType::File, READ).is_ok());
+        assert_eq!(target.pending(), 0);
+
+        prepare_request_attachments(
+            &mut source,
+            &mut target,
+            &requests,
+            invocation,
+            &mut objects,
+            Deadline::new(50, 3),
+        )
+        .unwrap();
+        publish_request_attachments(&mut source, &mut target, invocation).unwrap();
+        assert_eq!(
+            source.resolve(moved, HandleType::File, READ),
+            Err(KernelStatus::StaleHandle)
+        );
+        let unpublished_target = RawHandle::new(0, 1, HandleType::File).unwrap();
+        assert_eq!(
+            target.resolve(unpublished_target, HandleType::File, READ),
+            Err(KernelStatus::InvalidHandle)
+        );
+        objects.revocation = RevocationStamp::new(12, 9);
+        let mut output = [RawHandle::INVALID; 2];
+        assert_eq!(
+            deliver_request_attachments(
+                &mut target,
+                invocation,
+                &mut output,
+                &objects,
+                Deadline::new(60, 3),
+            ),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(output, [RawHandle::INVALID; 2]);
+        assert_eq!(target.occupied(), 0);
+        assert_eq!(target.pending(), 2);
+        assert_eq!(
+            release_request_attachments(&mut target, invocation, &mut objects).unwrap(),
+            2
+        );
+        assert_eq!(target.pending(), 0);
+        assert_eq!(
+            source.resolve(moved, HandleType::File, READ),
+            Err(KernelStatus::StaleHandle)
+        );
+        assert_eq!(objects.retains, 2);
+        assert_eq!(objects.releases, 3);
+    }
+
+    #[test]
+    fn close_never_depends_on_object_liveness() {
+        let mut table: HandleTable<1> = HandleTable::new();
+        let mut objects = FakeObjects::new();
+        let dead_provider_handle = table
+            .issue(object(HandleType::Endpoint, 5, 99), grant(READ, 0))
+            .unwrap();
+        // Object arena 中是否还有 (5,99) 不参与 close。
+        assert_eq!(table.close(dead_provider_handle, &mut objects), Ok(()));
+        assert_eq!(objects.releases, 1);
+    }
+
+    #[test]
+    fn generation_exhaustion_retires_slot() {
+        let mut table: HandleTable<1> = HandleTable::new();
+        let mut objects = FakeObjects::new();
+        table.slots[0] = Slot::Vacant {
+            next_generation: RawHandle::GENERATION_MASK as u32,
+        };
+        let last = table
+            .issue(object(HandleType::Thread, 1, 1), grant(READ, 0))
+            .unwrap();
+        table.close(last, &mut objects).unwrap();
+        assert_eq!(
+            table.issue(object(HandleType::Thread, 2, 1), grant(READ, 0)),
+            Err(KernelStatus::HandleTableFull)
+        );
+    }
+
+    #[test]
+    fn formal_meta_dispatch_reads_typed_buffer_and_runs_reference_hooks() {
+        let mut table: HandleTable<4> = HandleTable::new();
+        let target_object = object(HandleType::Endpoint, 3, 1);
+        let target = table
+            .issue(
+                target_object,
+                grant(Rights::from_bits(READ.bits() | WRITE.bits()), 2),
+            )
+            .unwrap();
+        let buffer_object = object(HandleType::Buffer, 4, 1);
+        let descriptor = table.issue(buffer_object, grant(BUFFER_READ, 0)).unwrap();
+        let restriction = GrantRestriction {
+            rights: READ.bits(),
+            deadline_ticks: 90,
+            operation_budget_ceiling: 32,
+            deadline_epoch: 3,
+            delegation_depth: 1,
+            reserved: [0; 3],
+        };
+        let mut objects = FakeObjects::with_buffer(buffer_object, restriction);
+
+        let restricted = dispatch_cap_invoke(
+            &mut table,
+            &mut objects,
+            meta_request(META_OPERATION_RESTRICT, target, descriptor),
+            Deadline::new(50, 3),
+        );
+        assert_eq!(restricted.words, [KernelStatus::Success as u64, 0, 0, 0]);
+        assert_eq!(objects.reads.get(), 1);
+        assert_eq!(
+            table.resolve(target, HandleType::Endpoint, WRITE),
+            Err(KernelStatus::OperationDenied)
+        );
+
+        let duplicated = dispatch_cap_invoke(
+            &mut table,
+            &mut objects,
+            meta_request(META_OPERATION_DUPLICATE, target, descriptor),
+            Deadline::new(50, 3),
+        );
+        assert_eq!(duplicated.words[0], KernelStatus::Success as u64);
+        let duplicate = RawHandle::from_raw_unchecked(duplicated.words[1]);
+        assert!(table.resolve(duplicate, HandleType::Endpoint, READ).is_ok());
+        assert_eq!(objects.retains, 1);
+
+        let closed = dispatch_cap_invoke(
+            &mut table,
+            &mut objects,
+            meta_request(META_OPERATION_CLOSE, duplicate, RawHandle::INVALID),
+            Deadline::new(200, 99),
+        );
+        assert_eq!(closed.words, [KernelStatus::Success as u64, 0, 0, 0]);
+        assert_eq!(objects.releases, 1);
+        assert_eq!(
+            table.resolve(duplicate, HandleType::Endpoint, READ),
+            Err(KernelStatus::StaleHandle)
+        );
+    }
+
+    #[test]
+    fn formal_meta_dispatch_is_effect_free_on_bad_buffer_or_expired_grant() {
+        let mut table: HandleTable<3> = HandleTable::new();
+        let target = table
+            .issue(object(HandleType::Endpoint, 3, 1), grant(READ, 1))
+            .unwrap();
+        let buffer_object = object(HandleType::Buffer, 4, 1);
+        let descriptor = table.issue(buffer_object, grant(BUFFER_READ, 0)).unwrap();
+        let restriction = GrantRestriction {
+            rights: READ.bits(),
+            deadline_ticks: 90,
+            operation_budget_ceiling: 32,
+            deadline_epoch: 3,
+            delegation_depth: 0,
+            reserved: [0; 3],
+        };
+        let mut objects = FakeObjects::with_buffer(buffer_object, restriction);
+        for invalid_len in [31, 33] {
+            objects.buffer_len = invalid_len;
+            let invalid = dispatch_cap_invoke(
+                &mut table,
+                &mut objects,
+                meta_request(META_OPERATION_DUPLICATE, target, descriptor),
+                Deadline::new(50, 3),
+            );
+            assert_eq!(
+                invalid.words,
+                [KernelStatus::InvalidDescriptor as u64, 0, 0, 0]
+            );
+            assert_eq!(table.occupied(), 2);
+            assert_eq!(objects.retains, 0);
+        }
+
+        objects.buffer_len = 32;
+        let expired = dispatch_cap_invoke(
+            &mut table,
+            &mut objects,
+            meta_request(META_OPERATION_DUPLICATE, target, descriptor),
+            Deadline::new(101, 3),
+        );
+        assert_eq!(
+            expired.words,
+            [KernelStatus::DeadlineExceeded as u64, 0, 0, 0]
+        );
+        assert_eq!(table.occupied(), 2);
+        assert_eq!(objects.retains, 0);
+    }
+
+    #[test]
+    fn transfer_retain_failure_rolls_back_before_table_publish() {
+        let mut source: HandleTable<2> = HandleTable::new();
+        let mut target: HandleTable<2> = HandleTable::new();
+        let first_object = object(HandleType::Directory, 1, 1);
+        let second_object = object(HandleType::File, 2, 1);
+        let first = source.issue(first_object, grant(READ, 2)).unwrap();
+        let second = source.issue(second_object, grant(READ, 1)).unwrap();
+        let requests = [
+            TransferRequest {
+                source: first,
+                mode: TransferMode::Delegate,
+                requested: bounds(READ, 1),
+            },
+            TransferRequest {
+                source: second,
+                mode: TransferMode::Borrow,
+                requested: bounds(READ, 0),
+            },
+        ];
+        let mut objects = FakeObjects::new();
+        objects.fail_retain = Some(second_object);
+
+        assert_eq!(
+            prepare_request_attachments(
+                &mut source,
+                &mut target,
+                &requests,
+                object(HandleType::Invocation, 30, 1),
+                &mut objects,
+                Deadline::new(50, 3),
+            ),
+            Err(KernelStatus::ProviderDead)
+        );
+        assert_eq!(objects.retains, 1);
+        assert_eq!(objects.releases, 1);
+        assert_eq!(source.occupied(), 2);
+        assert_eq!(target.occupied(), 0);
+        assert!(source.resolve(first, HandleType::Directory, READ).is_ok());
+        assert!(source.resolve(second, HandleType::File, READ).is_ok());
+    }
+
+    #[test]
+    fn initial_handle_abort_restores_exact_move_source_generation() {
+        let mut source: HandleTable<2> = HandleTable::new();
+        let mut target: HandleTable<2> = HandleTable::new();
+        let original = source
+            .issue(
+                object(HandleType::File, 7, 1),
+                grant(Rights::from_bits(READ.bits() | WRITE.bits()), 1),
+            )
+            .unwrap();
+        let request = [TransferRequest {
+            source: original,
+            mode: TransferMode::Move,
+            requested: bounds(READ, 1),
+        }];
+        let operation = launch_operation(20, 4);
+        let mut objects = FakeObjects::new();
+
+        assert_eq!(
+            prepare_initial_handles(&mut source, &mut target, &request, operation, &mut objects),
+            Ok(1)
+        );
+        assert_eq!(
+            source.resolve(original, HandleType::File, READ),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(target.occupied(), 0);
+        assert_eq!(source.pending(), 1);
+        assert_eq!(target.pending(), 1);
+        assert!(!source.is_quiescent());
+        assert_eq!(
+            source.close_all(&mut objects),
+            Err(KernelStatus::StalePermit)
+        );
+        assert_eq!(objects.releases, 0);
+
+        assert_eq!(
+            abort_initial_handles(&mut source, &mut target, operation, &mut objects),
+            Ok(1)
+        );
+        assert!(source.resolve(original, HandleType::File, READ).is_ok());
+        assert!(source.resolve(original, HandleType::File, WRITE).is_ok());
+        assert_eq!(source.pending(), 0);
+        assert_eq!(target.pending(), 0);
+        let later = target
+            .issue(object(HandleType::File, 8, 1), grant(READ, 0))
+            .unwrap();
+        let later_parts = later.decode().unwrap();
+        assert_eq!(later_parts.slot, 0);
+        assert_eq!(later_parts.generation, 1);
+    }
+
+    #[test]
+    fn initial_handle_commit_publishes_target_and_only_then_consumes_move_source() {
+        let mut source: HandleTable<2> = HandleTable::new();
+        let mut target: HandleTable<2> = HandleTable::new();
+        let original = source
+            .issue(
+                object(HandleType::Directory, 9, 3),
+                grant(Rights::from_bits(READ.bits() | WRITE.bits()), 2),
+            )
+            .unwrap();
+        let request = [TransferRequest {
+            source: original,
+            mode: TransferMode::Move,
+            requested: bounds(READ, 1),
+        }];
+        let operation = launch_operation(21, 5);
+        let mut objects = FakeObjects::new();
+        prepare_initial_handles(&mut source, &mut target, &request, operation, &mut objects)
+            .unwrap();
+
+        let guessed_target = RawHandle::new(0, 1, HandleType::Directory).unwrap();
+        assert_eq!(
+            target.resolve(guessed_target, HandleType::Directory, READ),
+            Err(KernelStatus::InvalidHandle)
+        );
+        let mut output = [RawHandle::INVALID; 1];
+        assert_eq!(
+            commit_initial_handles(
+                &mut source,
+                &mut target,
+                operation,
+                &mut output,
+                &objects,
+                Deadline::new(50, 3),
+            ),
+            Ok(1)
+        );
+        assert_eq!(output[0], guessed_target);
+        assert!(target
+            .resolve(output[0], HandleType::Directory, READ)
+            .is_ok());
+        assert_eq!(
+            target.resolve(output[0], HandleType::Directory, WRITE),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(
+            source.resolve(original, HandleType::Directory, READ),
+            Err(KernelStatus::StaleHandle)
+        );
+        let next = source
+            .issue(object(HandleType::Directory, 10, 1), grant(READ, 0))
+            .unwrap();
+        assert_eq!(next.decode().unwrap().generation, 2);
+    }
+
+    #[test]
+    fn initial_handle_prepare_failure_has_no_partial_staging() {
+        let mut source: HandleTable<2> = HandleTable::new();
+        let mut target: HandleTable<1> = HandleTable::new();
+        let first = source
+            .issue(object(HandleType::File, 1, 1), grant(READ, 1))
+            .unwrap();
+        let second = source
+            .issue(object(HandleType::File, 2, 1), grant(READ, 1))
+            .unwrap();
+        let requests = [
+            TransferRequest {
+                source: first,
+                mode: TransferMode::Move,
+                requested: bounds(READ, 1),
+            },
+            TransferRequest {
+                source: second,
+                mode: TransferMode::Move,
+                requested: bounds(READ, 1),
+            },
+        ];
+
+        let mut objects = FakeObjects::new();
+        assert_eq!(
+            prepare_initial_handles(
+                &mut source,
+                &mut target,
+                &requests,
+                launch_operation(22, 1),
+                &mut objects,
+            ),
+            Err(KernelStatus::HandleTableFull)
+        );
+        assert!(source.resolve(first, HandleType::File, READ).is_ok());
+        assert!(source.resolve(second, HandleType::File, READ).is_ok());
+        assert_eq!(target.occupied(), 0);
+    }
+
+    #[test]
+    fn initial_handle_mixed_move_and_delegate_commit_atomically() {
+        let mut source: HandleTable<3> = HandleTable::new();
+        let mut target: HandleTable<3> = HandleTable::new();
+        let moved = source
+            .issue(object(HandleType::File, 30, 1), grant(READ, 1))
+            .unwrap();
+        let delegated_object = object(HandleType::Directory, 31, 2);
+        let delegated = source.issue(delegated_object, grant(READ, 2)).unwrap();
+        let requests = [
+            TransferRequest {
+                source: moved,
+                mode: TransferMode::Move,
+                requested: bounds(READ, 1),
+            },
+            TransferRequest {
+                source: delegated,
+                mode: TransferMode::Delegate,
+                requested: bounds(READ, 1),
+            },
+        ];
+        let operation = launch_operation(23, 1);
+        let mut objects = FakeObjects::new();
+
+        assert_eq!(
+            prepare_initial_handles(&mut source, &mut target, &requests, operation, &mut objects),
+            Ok(2)
+        );
+        assert_eq!(objects.retains, 1);
+        assert_eq!(target.occupied(), 0);
+        assert_eq!(target.pending(), 2);
+        assert_eq!(
+            source.resolve(moved, HandleType::File, READ),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert!(source
+            .resolve(delegated, HandleType::Directory, READ)
+            .is_ok());
+
+        let mut output = [RawHandle::INVALID; 2];
+        assert_eq!(
+            commit_initial_handles(
+                &mut source,
+                &mut target,
+                operation,
+                &mut output,
+                &objects,
+                Deadline::new(50, 3),
+            ),
+            Ok(2)
+        );
+        assert_eq!(target.occupied(), 2);
+        assert_eq!(target.pending(), 0);
+        assert!(target.resolve(output[0], HandleType::File, READ).is_ok());
+        assert_eq!(
+            target
+                .resolve(output[1], HandleType::Directory, READ)
+                .unwrap()
+                .object,
+            delegated_object
+        );
+        assert_eq!(
+            source.resolve(moved, HandleType::File, READ),
+            Err(KernelStatus::StaleHandle)
+        );
+        assert!(source
+            .resolve(delegated, HandleType::Directory, READ)
+            .is_ok());
+        assert_eq!(objects.releases, 0);
+    }
+
+    #[test]
+    fn initial_handle_abort_releases_delegate_and_rejects_borrow() {
+        let mut source: HandleTable<2> = HandleTable::new();
+        let mut target: HandleTable<2> = HandleTable::new();
+        let delegated = source
+            .issue(object(HandleType::Directory, 40, 1), grant(READ, 2))
+            .unwrap();
+        let operation = launch_operation(24, 1);
+        let delegate = [TransferRequest {
+            source: delegated,
+            mode: TransferMode::Delegate,
+            requested: bounds(READ, 1),
+        }];
+        let mut objects = FakeObjects::new();
+        prepare_initial_handles(&mut source, &mut target, &delegate, operation, &mut objects)
+            .unwrap();
+        assert_eq!(objects.retains, 1);
+        assert_eq!(
+            abort_initial_handles(&mut source, &mut target, operation, &mut objects),
+            Ok(1)
+        );
+        assert_eq!(objects.releases, 1);
+        assert!(source
+            .resolve(delegated, HandleType::Directory, READ)
+            .is_ok());
+        assert_eq!(target.pending(), 0);
+
+        let borrow = [TransferRequest {
+            source: delegated,
+            mode: TransferMode::Borrow,
+            requested: bounds(READ, 1),
+        }];
+        assert_eq!(
+            prepare_initial_handles(
+                &mut source,
+                &mut target,
+                &borrow,
+                launch_operation(25, 1),
+                &mut objects,
+            ),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        assert_eq!(objects.retains, 1);
+        assert_eq!(objects.releases, 1);
+        assert_eq!(target.pending(), 0);
+    }
+
+    #[test]
+    fn initial_handle_commit_rechecks_revocation_and_deadline_before_publish() {
+        let mut source: HandleTable<1> = HandleTable::new();
+        let mut target: HandleTable<1> = HandleTable::new();
+        let delegated = source
+            .issue(object(HandleType::Directory, 45, 1), grant(READ, 2))
+            .unwrap();
+        let request = [TransferRequest {
+            source: delegated,
+            mode: TransferMode::Delegate,
+            requested: bounds(READ, 1),
+        }];
+        let operation = launch_operation(27, 1);
+        let mut objects = FakeObjects::new();
+        prepare_initial_handles(&mut source, &mut target, &request, operation, &mut objects)
+            .unwrap();
+        let mut output = [RawHandle::INVALID; 1];
+
+        objects.revocation = RevocationStamp::new(11, 10);
+        assert_eq!(
+            commit_initial_handles(
+                &mut source,
+                &mut target,
+                operation,
+                &mut output,
+                &objects,
+                Deadline::new(50, 3),
+            ),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(output, [RawHandle::INVALID]);
+        assert_eq!(target.occupied(), 0);
+        assert_eq!(target.pending(), 1);
+
+        objects.revocation = RevocationStamp::new(11, 9);
+        assert_eq!(
+            commit_initial_handles(
+                &mut source,
+                &mut target,
+                operation,
+                &mut output,
+                &objects,
+                Deadline::new(91, 3),
+            ),
+            Err(KernelStatus::DeadlineExceeded)
+        );
+        assert_eq!(output, [RawHandle::INVALID]);
+        assert_eq!(target.occupied(), 0);
+        assert_eq!(target.pending(), 1);
+        assert_eq!(
+            abort_initial_handles(&mut source, &mut target, operation, &mut objects),
+            Ok(1)
+        );
+        assert_eq!(objects.retains, 1);
+        assert_eq!(objects.releases, 1);
+    }
+
+    #[test]
+    fn initial_handle_delegate_retain_failure_rolls_back_before_staging() {
+        let mut source: HandleTable<2> = HandleTable::new();
+        let mut target: HandleTable<2> = HandleTable::new();
+        let first_object = object(HandleType::Directory, 50, 1);
+        let second_object = object(HandleType::File, 51, 1);
+        let first = source.issue(first_object, grant(READ, 2)).unwrap();
+        let second = source.issue(second_object, grant(READ, 2)).unwrap();
+        let requests = [
+            TransferRequest {
+                source: first,
+                mode: TransferMode::Delegate,
+                requested: bounds(READ, 1),
+            },
+            TransferRequest {
+                source: second,
+                mode: TransferMode::Delegate,
+                requested: bounds(READ, 1),
+            },
+        ];
+        let mut objects = FakeObjects::new();
+        objects.fail_retain = Some(second_object);
+
+        assert_eq!(
+            prepare_initial_handles(
+                &mut source,
+                &mut target,
+                &requests,
+                launch_operation(26, 1),
+                &mut objects,
+            ),
+            Err(KernelStatus::ProviderDead)
+        );
+        assert_eq!(objects.retains, 1);
+        assert_eq!(objects.releases, 1);
+        assert_eq!(source.occupied(), 2);
+        assert_eq!(source.pending(), 0);
+        assert_eq!(target.occupied(), 0);
+        assert_eq!(target.pending(), 0);
+    }
+
+    #[test]
+    fn last_invocation_meta_close_releases_published_result_reservation() {
+        let mut provider: HandleTable<2> = HandleTable::new();
+        let mut caller: HandleTable<3> = HandleTable::new();
+        let invocation = object(HandleType::Invocation, 60, 1);
+        let observer = caller.issue(invocation, grant(READ, 0)).unwrap();
+        let moved = provider
+            .issue(object(HandleType::File, 61, 1), grant(READ, 0))
+            .unwrap();
+        let requests = [TransferRequest {
+            source: moved,
+            mode: TransferMode::Move,
+            requested: bounds(READ, 0),
+        }];
+        let mut objects = FakeObjects::new();
+
+        assert_eq!(
+            prepare_result_attachments(
+                &mut provider,
+                &mut caller,
+                &requests,
+                invocation,
+                &mut objects,
+                Deadline::new(50, 3),
+            ),
+            Ok(1)
+        );
+        assert_eq!(
+            publish_result_attachments(&mut provider, &mut caller, invocation),
+            Ok(1)
+        );
+        assert_eq!(caller.pending(), 1);
+        assert_eq!(
+            provider.resolve(moved, HandleType::File, READ),
+            Err(KernelStatus::StaleHandle)
+        );
+
+        caller.close(observer, &mut objects).unwrap();
+        assert_eq!(caller.pending(), 0);
+        assert_eq!(objects.releases, 2);
+    }
+}

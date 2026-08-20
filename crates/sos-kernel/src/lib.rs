@@ -1,0 +1,14 @@
+//! 可独立做 host test 的 SoS 微内核机制。
+//!
+//! kernel binary 仍拥有 trap、调度和硬件入口；这里仅放不依赖机器入口、但必须
+//! 由内核持有的对象机制，使其能在进入 QEMU 前完成确定性的状态机测试。
+
+#![no_std]
+
+pub mod buffer;
+pub mod capability;
+pub mod endpoint;
+pub mod invocation;
+pub mod ipc_core;
+pub mod reply;
+pub mod wait;

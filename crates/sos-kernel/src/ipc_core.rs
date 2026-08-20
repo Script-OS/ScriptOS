@@ -1,0 +1,2729 @@
+//! Endpoint、Invocation、Reply 与 WaitCore 的唯一组合提交边界。
+//!
+//! 各 arena 模块分别证明对象内部状态；本模块负责跨 arena/HandleTable 的全成或全不成
+//! 关系。它仍是 host-testable mechanism，不是 production trap dispatcher：完整
+//! ExecutionContext/GrantSnapshot、sealed publication permit 与 production table registry
+//! 尚未接入；request/result descriptor attachment 已在本 gate 内完成事务化。
+
+use crate::capability::{
+    abort_request_attachments, abort_result_attachments, commit_request_attachment_delivery,
+    commit_result_attachment_delivery, preflight_request_attachment_delivery,
+    preflight_result_attachment_delivery, prepare_request_attachments, prepare_result_attachments,
+    publish_request_attachments, publish_result_attachments, read_invocation_descriptor,
+    release_request_attachments, release_result_attachments, HandleTable, ObjectAccess, ObjectRef,
+    TransferRequest,
+};
+use crate::endpoint::{
+    EndpointArena, EndpointAuthority, EndpointPublication, ENDPOINT_INVOKE, ENDPOINT_RECEIVE,
+};
+use crate::invocation::{
+    CallId, InvocationArena, InvocationAuthority, InvocationBinding, InvocationRequest,
+    InvocationResult, INVOCATION_CANCEL, INVOCATION_TAKE_RESULT, INVOCATION_WAIT,
+};
+use crate::reply::{ReplyArena, REPLY_USE};
+use crate::wait::{WaitCore, WakeBatch};
+use security::{Deadline, GrantBounds, GrantCeiling, GrantUseError, RevocationStamp, Rights};
+use shared::kernel_abi::{HandleType, KernelStatus, RawHandle, MAX_HANDLE_ATTACHMENTS};
+
+/// immutable operation-set registry 的内核侧查询 facet。实现只能查询 publication 已
+/// 绑定的 exact fact，不得在稳态调用中重新按名字/最新版求解 provider。
+pub trait InterfacePolicyAccess {
+    fn authorize(
+        &self,
+        publication: EndpointPublication,
+        request: InvocationRequest,
+        attachments: &[TransferRequest],
+    ) -> Result<(), KernelStatus>;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InvokeStartRequest {
+    pub caller: ObjectRef,
+    pub endpoint: RawHandle,
+    pub request: InvocationRequest,
+    pub descriptor: RawHandle,
+    pub deadline: Deadline,
+    pub invocation_revocation: RevocationStamp,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct InvokeStartResult<const THREADS: usize> {
+    pub invocation: RawHandle,
+    pub call: CallId,
+    pub wakes: WakeBatch<THREADS>,
+}
+
+// Receive 返回 kernel-owned bounded request/attachment arrays；no_std slow path 不用 Box，
+// 也不返回指向 arena、会跨 gate 失效的借用。
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, PartialEq, Eq)]
+pub enum ReceiveResult<const THREADS: usize> {
+    Delivered {
+        reply: RawHandle,
+        call: CallId,
+        caller: ObjectRef,
+        request: InvocationRequest,
+        attachment_count: u8,
+        attachments: [RawHandle; MAX_HANDLE_ATTACHMENTS as usize],
+        wakes: WakeBatch<THREADS>,
+    },
+    WouldBlock {
+        wakes: WakeBatch<THREADS>,
+    },
+    /// 清扫 terminal queue prefix 后出现的失败。provider 未收到 request，但 dispatcher
+    /// 必须先提交 `wakes`，不能把已有 effect 塞进普通 `Err` 丢失。
+    Failed {
+        status: KernelStatus,
+        wakes: WakeBatch<THREADS>,
+    },
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct ReplyCommit<const THREADS: usize> {
+    /// `Success` 表示 provider result 成为 terminal；DeadlineExceeded 等表示另一个
+    /// transport terminal 在 exact authorized reply attempt 中获胜。
+    pub invocation_status: KernelStatus,
+    pub wakes: WakeBatch<THREADS>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReplyRequest {
+    pub provider: ObjectRef,
+    pub now: Deadline,
+    pub provider_status: u32,
+    pub inline: [u64; 2],
+    /// result descriptor 只承载 Move/Delegate attachments；当 count=0 时必须为 0。
+    pub descriptor: RawHandle,
+    pub attachment_count: u8,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct TakeResultCommit {
+    pub result: InvocationResult,
+    /// terminal fact 已经成立后，attachment 取回仍可能因撤销/过期失败。
+    /// 该失败也会一次性消费并释放整组 reservation。
+    pub delivery_status: KernelStatus,
+    pub attachment_count: u8,
+    pub attachments: [RawHandle; MAX_HANDLE_ATTACHMENTS as usize],
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct IpcProviderDeath<const THREADS: usize> {
+    pub invalidated_endpoints: usize,
+    pub drained_invocations: usize,
+    pub wakes: WakeBatch<THREADS>,
+}
+
+pub struct IpcAuthority<
+    'a,
+    const ENDPOINTS: usize,
+    const QUEUE: usize,
+    const INVOCATIONS: usize,
+    const REPLIES: usize,
+    const THREADS: usize,
+    const SOURCES: usize,
+    const REGISTRATIONS: usize,
+> {
+    endpoints: &'a mut EndpointArena<ENDPOINTS, QUEUE>,
+    invocations: &'a mut InvocationArena<INVOCATIONS>,
+    replies: &'a mut ReplyArena<REPLIES>,
+    waits: &'a mut WaitCore<THREADS, SOURCES, REGISTRATIONS>,
+}
+
+impl<
+        'a,
+        const ENDPOINTS: usize,
+        const QUEUE: usize,
+        const INVOCATIONS: usize,
+        const REPLIES: usize,
+        const THREADS: usize,
+        const SOURCES: usize,
+        const REGISTRATIONS: usize,
+    > IpcAuthority<'a, ENDPOINTS, QUEUE, INVOCATIONS, REPLIES, THREADS, SOURCES, REGISTRATIONS>
+{
+    pub fn new(
+        endpoints: &'a mut EndpointArena<ENDPOINTS, QUEUE>,
+        invocations: &'a mut InvocationArena<INVOCATIONS>,
+        replies: &'a mut ReplyArena<REPLIES>,
+        waits: &'a mut WaitCore<THREADS, SOURCES, REGISTRATIONS>,
+    ) -> Self {
+        Self {
+            endpoints,
+            invocations,
+            replies,
+            waits,
+        }
+    }
+
+    /// slow-path InvokeStart。caller Endpoint grant、immutable operation policy、输出
+    /// handle slot、Invocation/source 和 queue readiness 全部在 publish 前验证。
+    pub fn invoke_start<
+        P: InterfacePolicyAccess,
+        O: ObjectAccess,
+        const CALLER_HANDLES: usize,
+        const PROVIDER_HANDLES: usize,
+    >(
+        &mut self,
+        caller_table: &mut HandleTable<CALLER_HANDLES>,
+        provider_table: &mut HandleTable<PROVIDER_HANDLES>,
+        external_objects: &mut O,
+        policy: &P,
+        request: InvokeStartRequest,
+        now: Deadline,
+    ) -> Result<InvokeStartResult<THREADS>, KernelStatus> {
+        validate_process(request.caller)?;
+        if caller_table.available() == 0 {
+            return Err(KernelStatus::HandleTableFull);
+        }
+        let endpoint_capability =
+            *caller_table.resolve(request.endpoint, HandleType::Endpoint, ENDPOINT_INVOKE)?;
+        let endpoint_revocation = self
+            .endpoints
+            .current_revocation(endpoint_capability.object)?;
+        endpoint_capability
+            .grant
+            .permits(ENDPOINT_INVOKE, request.deadline, 1, endpoint_revocation)
+            .map_err(map_grant_use_error)?;
+
+        let route = {
+            let endpoint_authority = EndpointAuthority::new(self.endpoints, self.waits);
+            endpoint_authority.preflight_invoke(endpoint_capability.object)?
+        };
+        if route.publication.interface_revision != request.request.expected_interface_revision {
+            return Err(KernelStatus::AbiRevisionMismatch);
+        }
+
+        let parsed = if request.descriptor == RawHandle::INVALID {
+            if request.request.attachment_count != 0 {
+                return Err(KernelStatus::InvalidDescriptor);
+            }
+            None
+        } else {
+            let objects = IpcObjectRouter {
+                endpoints: self.endpoints,
+                invocations: self.invocations,
+                replies: self.replies,
+                waits: self.waits,
+                external: external_objects,
+            };
+            let parsed = read_invocation_descriptor(
+                caller_table,
+                &objects,
+                request.descriptor,
+                request.request.attachment_count,
+                now,
+            )?;
+            if parsed.words().is_empty() && parsed.attachments().is_empty() {
+                return Err(KernelStatus::InvalidDescriptor);
+            }
+            Some(parsed)
+        };
+        let descriptor_words = parsed.as_ref().map_or(&[][..], |value| value.words());
+        let attachments = parsed.as_ref().map_or(&[][..], |value| value.attachments());
+        let mut immutable_request = request.request;
+        immutable_request.set_descriptor_words(descriptor_words)?;
+        policy.authorize(route.publication, immutable_request, attachments)?;
+
+        let invocation = {
+            let mut invocation_authority = InvocationAuthority::new(self.invocations, self.waits);
+            let invocation = invocation_authority.create(
+                InvocationBinding {
+                    caller: request.caller,
+                    provider: route.provider,
+                    endpoint: endpoint_capability.object,
+                    endpoint_epoch: route.endpoint_epoch,
+                    deadline: request.deadline,
+                    revocation: request.invocation_revocation,
+                    request: immutable_request,
+                },
+                now,
+            )?;
+            // queue 对 exact Invocation 持有独立 reference；不能借 continuation ref。
+            invocation_authority.retain(invocation)?;
+            invocation
+        };
+
+        if !attachments.is_empty() {
+            let prepare = {
+                let mut objects = IpcObjectRouter {
+                    endpoints: self.endpoints,
+                    invocations: self.invocations,
+                    replies: self.replies,
+                    waits: self.waits,
+                    external: external_objects,
+                };
+                prepare_request_attachments(
+                    caller_table,
+                    provider_table,
+                    attachments,
+                    invocation,
+                    &mut objects,
+                    now,
+                )
+            };
+            if let Err(error) = prepare {
+                let mut invocation_authority =
+                    InvocationAuthority::new(self.invocations, self.waits);
+                invocation_authority.release(invocation);
+                invocation_authority
+                    .abort_unpublished_create(invocation)
+                    .expect("failed attachment prepare must leave invocation unpublished");
+                return Err(error);
+            }
+        }
+
+        let enqueue = {
+            let mut endpoint_authority = EndpointAuthority::new(self.endpoints, self.waits);
+            endpoint_authority.enqueue_bound_invocation(endpoint_capability.object, invocation)
+        };
+        let enqueue = match enqueue {
+            Ok(enqueue) => enqueue,
+            Err(error) => {
+                if !attachments.is_empty() {
+                    let mut objects = IpcObjectRouter {
+                        endpoints: self.endpoints,
+                        invocations: self.invocations,
+                        replies: self.replies,
+                        waits: self.waits,
+                        external: external_objects,
+                    };
+                    abort_request_attachments(
+                        caller_table,
+                        provider_table,
+                        invocation,
+                        &mut objects,
+                    )
+                    .expect("failed enqueue must rollback prepared request attachments");
+                }
+                let mut invocation_authority =
+                    InvocationAuthority::new(self.invocations, self.waits);
+                invocation_authority.release(invocation);
+                invocation_authority
+                    .abort_unpublished_create(invocation)
+                    .expect("failed unpublished invoke must be rollbackable");
+                return Err(error);
+            }
+        };
+        if !attachments.is_empty() {
+            publish_request_attachments(caller_table, provider_table, invocation)
+                .expect("enqueued invocation must publish all prepared request attachments");
+        }
+
+        let invocation_grant = GrantCeiling::new(
+            GrantBounds::new(
+                Rights::from_bits(
+                    INVOCATION_WAIT.bits()
+                        | INVOCATION_CANCEL.bits()
+                        | INVOCATION_TAKE_RESULT.bits(),
+                ),
+                request.deadline,
+                3,
+                0,
+            ),
+            request.invocation_revocation,
+        );
+        let invocation_handle = caller_table
+            .issue(invocation, invocation_grant)
+            .expect("preflighted caller handle slot must publish");
+        let call = InvocationAuthority::new(self.invocations, self.waits).call_id(invocation)?;
+        Ok(InvokeStartResult {
+            invocation: invocation_handle,
+            call,
+            wakes: enqueue.wakes,
+        })
+    }
+
+    /// provider Receive。terminal queue entries 会在同一 gate 中丢弃并释放 queue ref，
+    /// 不把已经 cancel/timeout 的 operation 交给 provider。第一个 Pending entry 的 queue
+    /// ref 原子转归新 Reply object，不增加或遗漏引用。
+    pub fn receive<O: ObjectAccess, const HANDLES: usize>(
+        &mut self,
+        provider_table: &mut HandleTable<HANDLES>,
+        external_objects: &mut O,
+        endpoint_handle: RawHandle,
+        provider: ObjectRef,
+        now: Deadline,
+        reply_revocation: RevocationStamp,
+    ) -> Result<ReceiveResult<THREADS>, KernelStatus> {
+        validate_process(provider)?;
+        let endpoint_capability =
+            *provider_table.resolve(endpoint_handle, HandleType::Endpoint, ENDPOINT_RECEIVE)?;
+        let endpoint_revocation = self
+            .endpoints
+            .current_revocation(endpoint_capability.object)?;
+        endpoint_capability
+            .grant
+            .permits(ENDPOINT_RECEIVE, now, 1, endpoint_revocation)
+            .map_err(map_grant_use_error)?;
+        let route =
+            EndpointAuthority::new(self.endpoints, self.waits).route(endpoint_capability.object)?;
+        if route.provider != provider {
+            return Err(KernelStatus::OperationDenied);
+        }
+
+        let mut wakes = WakeBatch::new();
+        let mut cleaned = false;
+        loop {
+            let invocation = match EndpointAuthority::new(self.endpoints, self.waits)
+                .preflight_receive(endpoint_capability.object, provider, route.endpoint_epoch)
+            {
+                Ok(invocation) => invocation,
+                Err(KernelStatus::WouldBlock) => return Ok(ReceiveResult::WouldBlock { wakes }),
+                Err(error) if cleaned => {
+                    return Ok(ReceiveResult::Failed {
+                        status: error,
+                        wakes,
+                    })
+                }
+                Err(error) => return Err(error),
+            };
+            let pending = match InvocationAuthority::new(self.invocations, self.waits)
+                .is_pending(invocation)
+            {
+                Ok(pending) => pending,
+                Err(error) if cleaned => {
+                    return Ok(ReceiveResult::Failed {
+                        status: error,
+                        wakes,
+                    })
+                }
+                Err(error) => return Err(error),
+            };
+            if !pending {
+                let request =
+                    InvocationAuthority::new(self.invocations, self.waits).request(invocation)?;
+                let removed = EndpointAuthority::new(self.endpoints, self.waits).receive(
+                    endpoint_capability.object,
+                    provider,
+                    route.endpoint_epoch,
+                )?;
+                debug_assert_eq!(removed.invocation, invocation);
+                wakes.extend(removed.wakes);
+                if request.attachment_count != 0 {
+                    let mut objects = IpcObjectRouter {
+                        endpoints: self.endpoints,
+                        invocations: self.invocations,
+                        replies: self.replies,
+                        waits: self.waits,
+                        external: external_objects,
+                    };
+                    release_request_attachments(provider_table, invocation, &mut objects)
+                        .expect("terminal queued invocation must release request attachments");
+                }
+                InvocationAuthority::new(self.invocations, self.waits).release(invocation);
+                cleaned = true;
+                continue;
+            }
+            if provider_table.available() == 0 {
+                return if cleaned {
+                    Ok(ReceiveResult::Failed {
+                        status: KernelStatus::HandleTableFull,
+                        wakes,
+                    })
+                } else {
+                    Err(KernelStatus::HandleTableFull)
+                };
+            }
+            if !self.replies.has_capacity() {
+                return if cleaned {
+                    Ok(ReceiveResult::Failed {
+                        status: KernelStatus::ResourceExhausted,
+                        wakes,
+                    })
+                } else {
+                    Err(KernelStatus::ResourceExhausted)
+                };
+            }
+            let (binding, request) = {
+                let invocation_authority = InvocationAuthority::new(self.invocations, self.waits);
+                (
+                    invocation_authority.reply_binding(invocation)?,
+                    invocation_authority.request(invocation)?,
+                )
+            };
+            if request.attachment_count != 0 {
+                let delivery_error = {
+                    let objects = IpcObjectRouter {
+                        endpoints: self.endpoints,
+                        invocations: self.invocations,
+                        replies: self.replies,
+                        waits: self.waits,
+                        external: external_objects,
+                    };
+                    preflight_request_attachment_delivery(provider_table, invocation, &objects, now)
+                        .err()
+                };
+                if let Some(error) = delivery_error {
+                    wakes.extend(
+                        InvocationAuthority::new(self.invocations, self.waits)
+                            .fail_transport(invocation, error)
+                            .expect("Pending delivery rejection must win one terminal"),
+                    );
+                    let removed = EndpointAuthority::new(self.endpoints, self.waits)
+                        .receive(endpoint_capability.object, provider, route.endpoint_epoch)
+                        .expect("preflighted queue head must remain removable under IPC gate");
+                    debug_assert_eq!(removed.invocation, invocation);
+                    wakes.extend(removed.wakes);
+                    let mut objects = IpcObjectRouter {
+                        endpoints: self.endpoints,
+                        invocations: self.invocations,
+                        replies: self.replies,
+                        waits: self.waits,
+                        external: external_objects,
+                    };
+                    release_request_attachments(provider_table, invocation, &mut objects)
+                        .expect("rejected delivery must release all request attachments");
+                    InvocationAuthority::new(self.invocations, self.waits).release(invocation);
+                    cleaned = true;
+                    continue;
+                }
+            }
+            let reply = self.replies.create(invocation, binding, reply_revocation)?;
+            let received = match EndpointAuthority::new(self.endpoints, self.waits).receive(
+                endpoint_capability.object,
+                provider,
+                route.endpoint_epoch,
+            ) {
+                Ok(received) => received,
+                Err(error) => {
+                    let held = self
+                        .replies
+                        .release(reply)
+                        .expect("new Reply object must rollback");
+                    debug_assert_eq!(held, Some(invocation));
+                    return Err(error);
+                }
+            };
+            debug_assert_eq!(received.invocation, invocation);
+            wakes.extend(received.wakes);
+            let mut attachments = [RawHandle::INVALID; MAX_HANDLE_ATTACHMENTS as usize];
+            let attachment_count = if request.attachment_count == 0 {
+                0
+            } else {
+                commit_request_attachment_delivery(provider_table, invocation, &mut attachments)
+                    .expect("preflighted attachment delivery must commit without failure")
+                    as u8
+            };
+            debug_assert_eq!(attachment_count, request.attachment_count);
+            let reply_grant = GrantCeiling::new(
+                GrantBounds::new(REPLY_USE, binding.deadline, 1, 0),
+                reply_revocation,
+            );
+            let reply_handle = provider_table
+                .issue(reply, reply_grant)
+                .expect("preflighted provider handle slot must publish");
+            return Ok(ReceiveResult::Delivered {
+                reply: reply_handle,
+                call: binding.call,
+                caller: binding.caller,
+                request,
+                attachment_count,
+                attachments,
+                wakes,
+            });
+        }
+    }
+
+    /// object-level one-shot reply。exact authorized attempt 无论成为 terminal 还是观察
+    /// AlreadyCompleted，都会消费当前 raw ReplyHandle；伪造 provider 在任何 effect 前
+    /// 失败并保留 handle。
+    pub fn reply<O: ObjectAccess, const PROVIDER_HANDLES: usize, const CALLER_HANDLES: usize>(
+        &mut self,
+        provider_table: &mut HandleTable<PROVIDER_HANDLES>,
+        caller_table: &mut HandleTable<CALLER_HANDLES>,
+        external_objects: &mut O,
+        reply_handle: RawHandle,
+        reply_request: ReplyRequest,
+    ) -> Result<ReplyCommit<THREADS>, KernelStatus> {
+        validate_process(reply_request.provider)?;
+        let capability = *provider_table.resolve(reply_handle, HandleType::Reply, REPLY_USE)?;
+        let reply_revocation = self.replies.current_revocation(capability.object)?;
+        capability
+            .grant
+            .permits(REPLY_USE, reply_request.now, 1, reply_revocation)
+            .map_err(map_grant_use_error)?;
+        let (invocation, binding) = self
+            .replies
+            .binding_for_use(capability.object, reply_request.provider)?;
+        EndpointAuthority::new(self.endpoints, self.waits).validate_reply_authority(
+            binding.authority.endpoint,
+            reply_request.provider,
+            binding.authority.endpoint_epoch,
+        )?;
+        let request = InvocationAuthority::new(self.invocations, self.waits).request(invocation)?;
+
+        let parsed = if reply_request.descriptor == RawHandle::INVALID {
+            if reply_request.attachment_count != 0 {
+                return Err(KernelStatus::InvalidDescriptor);
+            }
+            None
+        } else {
+            if reply_request.attachment_count == 0 {
+                return Err(KernelStatus::InvalidDescriptor);
+            }
+            let objects = IpcObjectRouter {
+                endpoints: self.endpoints,
+                invocations: self.invocations,
+                replies: self.replies,
+                waits: self.waits,
+                external: external_objects,
+            };
+            let parsed = read_invocation_descriptor(
+                provider_table,
+                &objects,
+                reply_request.descriptor,
+                reply_request.attachment_count,
+                reply_request.now,
+            )?;
+            if !parsed.words().is_empty()
+                || parsed.attachments().is_empty()
+                || parsed
+                    .attachments()
+                    .iter()
+                    .any(|attachment| attachment.source == reply_handle)
+            {
+                return Err(KernelStatus::InvalidDescriptor);
+            }
+            Some(parsed)
+        };
+        let result_attachments = parsed.as_ref().map_or(&[][..], |value| value.attachments());
+        if !result_attachments.is_empty() {
+            let mut objects = IpcObjectRouter {
+                endpoints: self.endpoints,
+                invocations: self.invocations,
+                replies: self.replies,
+                waits: self.waits,
+                external: external_objects,
+            };
+            prepare_result_attachments(
+                provider_table,
+                caller_table,
+                result_attachments,
+                invocation,
+                &mut objects,
+                reply_request.now,
+            )?;
+        }
+
+        let completion = InvocationAuthority::new(self.invocations, self.waits).reply(
+            invocation,
+            binding.authority,
+            reply_request.now,
+            reply_request.provider_status,
+            reply_request.inline,
+            result_attachments.len() as u8,
+        );
+        let (invocation_status, wakes, terminal_won, result_published) = match completion {
+            Ok(wakes) => {
+                let result =
+                    InvocationAuthority::new(self.invocations, self.waits).result(invocation)?;
+                let result_published =
+                    result.transport == KernelStatus::Success && !result_attachments.is_empty();
+                if !result_attachments.is_empty() {
+                    if result_published {
+                        publish_result_attachments(provider_table, caller_table, invocation)
+                            .expect("successful Reply must publish every prepared result");
+                    } else {
+                        let mut objects = IpcObjectRouter {
+                            endpoints: self.endpoints,
+                            invocations: self.invocations,
+                            replies: self.replies,
+                            waits: self.waits,
+                            external: external_objects,
+                        };
+                        abort_result_attachments(
+                            provider_table,
+                            caller_table,
+                            invocation,
+                            &mut objects,
+                        )
+                        .expect("deadline-winning Reply must restore unpublished result staging");
+                    }
+                }
+                (result.transport, wakes, true, result_published)
+            }
+            Err(KernelStatus::AlreadyCompleted) => {
+                if !result_attachments.is_empty() {
+                    let mut objects = IpcObjectRouter {
+                        endpoints: self.endpoints,
+                        invocations: self.invocations,
+                        replies: self.replies,
+                        waits: self.waits,
+                        external: external_objects,
+                    };
+                    abort_result_attachments(
+                        provider_table,
+                        caller_table,
+                        invocation,
+                        &mut objects,
+                    )
+                    .expect("losing Reply must restore unpublished result staging");
+                }
+                (
+                    KernelStatus::AlreadyCompleted,
+                    WakeBatch::new(),
+                    false,
+                    false,
+                )
+            }
+            Err(error) => {
+                if !result_attachments.is_empty() {
+                    let mut objects = IpcObjectRouter {
+                        endpoints: self.endpoints,
+                        invocations: self.invocations,
+                        replies: self.replies,
+                        waits: self.waits,
+                        external: external_objects,
+                    };
+                    abort_result_attachments(
+                        provider_table,
+                        caller_table,
+                        invocation,
+                        &mut objects,
+                    )
+                    .expect("failed Reply must restore unpublished result staging");
+                }
+                return Err(error);
+            }
+        };
+        if terminal_won && request.attachment_count != 0 {
+            let mut objects = IpcObjectRouter {
+                endpoints: self.endpoints,
+                invocations: self.invocations,
+                replies: self.replies,
+                waits: self.waits,
+                external: external_objects,
+            };
+            release_request_attachments(provider_table, invocation, &mut objects)
+                .expect("winning Reply must release the request BorrowScope");
+        }
+        if result_published && caller_table.object_handle_count(invocation) == 0 {
+            let mut objects = IpcObjectRouter {
+                endpoints: self.endpoints,
+                invocations: self.invocations,
+                replies: self.replies,
+                waits: self.waits,
+                external: external_objects,
+            };
+            let released = release_result_attachments(caller_table, invocation, &mut objects)
+                .expect("unobserved successful result must release its reservations");
+            debug_assert_eq!(released, result_attachments.len());
+            InvocationAuthority::new(self.invocations, self.waits)
+                .commit_result_taken(invocation)
+                .expect("unobserved terminal result must be abandonable once");
+        }
+
+        let held = self.replies.commit_consumed(capability.object)?;
+        debug_assert_eq!(held, invocation);
+        InvocationAuthority::new(self.invocations, self.waits).release(held);
+        provider_table
+            .close(reply_handle, self)
+            .expect("resolved ReplyHandle must close after one-shot consumption");
+        Ok(ReplyCommit {
+            invocation_status,
+            wakes,
+        })
+    }
+
+    pub fn cancel<O: ObjectAccess, const CALLER_HANDLES: usize, const PROVIDER_HANDLES: usize>(
+        &mut self,
+        caller_table: &HandleTable<CALLER_HANDLES>,
+        provider_table: &mut HandleTable<PROVIDER_HANDLES>,
+        external_objects: &mut O,
+        invocation_handle: RawHandle,
+        now: Deadline,
+    ) -> Result<WakeBatch<THREADS>, KernelStatus> {
+        let capability =
+            *caller_table.resolve(invocation_handle, HandleType::Invocation, INVOCATION_CANCEL)?;
+        let revocation = self.invocations.current_revocation(capability.object)?;
+        capability
+            .grant
+            .permits(INVOCATION_CANCEL, now, 1, revocation)
+            .map_err(map_grant_use_error)?;
+        let request =
+            InvocationAuthority::new(self.invocations, self.waits).request(capability.object)?;
+        let wakes =
+            InvocationAuthority::new(self.invocations, self.waits).cancel(capability.object)?;
+        if request.attachment_count != 0 {
+            let mut objects = IpcObjectRouter {
+                endpoints: self.endpoints,
+                invocations: self.invocations,
+                replies: self.replies,
+                waits: self.waits,
+                external: external_objects,
+            };
+            release_request_attachments(provider_table, capability.object, &mut objects)
+                .expect("winning Cancel must release request attachments");
+        }
+        Ok(wakes)
+    }
+
+    pub fn invocation_result<const HANDLES: usize>(
+        &mut self,
+        caller_table: &HandleTable<HANDLES>,
+        invocation_handle: RawHandle,
+    ) -> Result<InvocationResult, KernelStatus> {
+        let capability = *caller_table.resolve(
+            invocation_handle,
+            HandleType::Invocation,
+            INVOCATION_TAKE_RESULT,
+        )?;
+        let current = self.invocations.current_revocation(capability.object)?;
+        if current != capability.grant.revocation {
+            return Err(KernelStatus::OperationDenied);
+        }
+        // 只读 terminal fact，不消费 result attachments。
+        InvocationAuthority::new(self.invocations, self.waits).result(capability.object)
+    }
+
+    /// 所有 duplicate InvocationHandle 共享的 object-level one-shot TakeResult。
+    /// delivery 失败不能改写已发布 terminal fact，但会释放整组返回
+    /// reservation 并消费取回权，防止永久撤销的头部资源泄漏。
+    pub fn take_result<O: ObjectAccess, const HANDLES: usize>(
+        &mut self,
+        caller_table: &mut HandleTable<HANDLES>,
+        external_objects: &mut O,
+        invocation_handle: RawHandle,
+        now: Deadline,
+    ) -> Result<TakeResultCommit, KernelStatus> {
+        let capability = *caller_table.resolve(
+            invocation_handle,
+            HandleType::Invocation,
+            INVOCATION_TAKE_RESULT,
+        )?;
+        let current = self.invocations.current_revocation(capability.object)?;
+        if current != capability.grant.revocation {
+            return Err(KernelStatus::OperationDenied);
+        }
+        if !InvocationAuthority::new(self.invocations, self.waits)
+            .result_is_available(capability.object)?
+        {
+            return Err(KernelStatus::AlreadyCompleted);
+        }
+        let result =
+            InvocationAuthority::new(self.invocations, self.waits).result(capability.object)?;
+        let mut attachments = [RawHandle::INVALID; MAX_HANDLE_ATTACHMENTS as usize];
+        if result.attachment_count == 0 {
+            InvocationAuthority::new(self.invocations, self.waits)
+                .commit_result_taken(capability.object)
+                .expect("available terminal result must be consumable");
+            return Ok(TakeResultCommit {
+                result,
+                delivery_status: KernelStatus::Success,
+                attachment_count: 0,
+                attachments,
+            });
+        }
+
+        let delivery = {
+            let objects = IpcObjectRouter {
+                endpoints: self.endpoints,
+                invocations: self.invocations,
+                replies: self.replies,
+                waits: self.waits,
+                external: external_objects,
+            };
+            preflight_result_attachment_delivery(caller_table, capability.object, &objects, now)
+        };
+        let count = match delivery {
+            Ok(count) => count,
+            Err(status) => {
+                let mut objects = IpcObjectRouter {
+                    endpoints: self.endpoints,
+                    invocations: self.invocations,
+                    replies: self.replies,
+                    waits: self.waits,
+                    external: external_objects,
+                };
+                let released =
+                    release_result_attachments(caller_table, capability.object, &mut objects)
+                        .expect("failed TakeResult must release its result reservations");
+                debug_assert_eq!(released, result.attachment_count as usize);
+                InvocationAuthority::new(self.invocations, self.waits)
+                    .commit_result_taken(capability.object)
+                    .expect("failed attachment delivery still consumes TakeResult once");
+                return Ok(TakeResultCommit {
+                    result,
+                    delivery_status: status,
+                    attachment_count: 0,
+                    attachments,
+                });
+            }
+        };
+        debug_assert_eq!(count, result.attachment_count as usize);
+        let committed =
+            commit_result_attachment_delivery(caller_table, capability.object, &mut attachments)
+                .expect("preflighted TakeResult delivery must commit without failure");
+        debug_assert_eq!(committed, count);
+        InvocationAuthority::new(self.invocations, self.waits)
+            .commit_result_taken(capability.object)
+            .expect("delivered result must be consumed once");
+        Ok(TakeResultCommit {
+            result,
+            delivery_status: KernelStatus::Success,
+            attachment_count: committed as u8,
+            attachments,
+        })
+    }
+
+    /// Invocation.Close 的 composite 路径。最后一个 caller 观察 handle 在
+    /// TakeResult 之前关闭时，先释放未领取结果，再释放 Invocation
+    /// reference；Close 仍不等于 Cancel。
+    pub fn close_invocation_handle<O: ObjectAccess, const HANDLES: usize>(
+        &mut self,
+        caller_table: &mut HandleTable<HANDLES>,
+        external_objects: &mut O,
+        invocation_handle: RawHandle,
+    ) -> Result<(), KernelStatus> {
+        let capability =
+            *caller_table.resolve(invocation_handle, HandleType::Invocation, Rights::NONE)?;
+        if caller_table.object_handle_count(capability.object) == 1
+            && InvocationAuthority::new(self.invocations, self.waits)
+                .result_is_available(capability.object)
+                .unwrap_or(false)
+        {
+            let result =
+                InvocationAuthority::new(self.invocations, self.waits).result(capability.object)?;
+            if result.attachment_count != 0 {
+                let mut objects = IpcObjectRouter {
+                    endpoints: self.endpoints,
+                    invocations: self.invocations,
+                    replies: self.replies,
+                    waits: self.waits,
+                    external: external_objects,
+                };
+                let released =
+                    release_result_attachments(caller_table, capability.object, &mut objects)?;
+                debug_assert_eq!(released, result.attachment_count as usize);
+            }
+            InvocationAuthority::new(self.invocations, self.waits)
+                .commit_result_taken(capability.object)
+                .expect("last observer must abandon an available terminal result once");
+        }
+        let mut objects = IpcObjectRouter {
+            endpoints: self.endpoints,
+            invocations: self.invocations,
+            replies: self.replies,
+            waits: self.waits,
+            external: external_objects,
+        };
+        caller_table.close(invocation_handle, &mut objects)
+    }
+
+    /// production deadline driver 按 exact provider table 调用；同一 provider 的所有
+    /// due Invocation terminal 与 request attachment cleanup 位于一个 composite gate。
+    pub fn expire_provider_due<O: ObjectAccess, const HANDLES: usize>(
+        &mut self,
+        provider: ObjectRef,
+        provider_table: &mut HandleTable<HANDLES>,
+        external_objects: &mut O,
+        now: Deadline,
+    ) -> Result<(usize, WakeBatch<THREADS>), KernelStatus> {
+        validate_process(provider)?;
+        let (invocations, count) = InvocationAuthority::new(self.invocations, self.waits)
+            .provider_invocations(provider)?;
+        let mut expired = 0;
+        let mut wakes = WakeBatch::new();
+        for invocation in invocations[..count].iter().flatten() {
+            let request =
+                InvocationAuthority::new(self.invocations, self.waits).request(*invocation)?;
+            match InvocationAuthority::new(self.invocations, self.waits)
+                .expire_if_due(*invocation, now)
+            {
+                Ok(found_wakes) => {
+                    wakes.extend(found_wakes);
+                    expired += 1;
+                    if request.attachment_count != 0 {
+                        let mut objects = IpcObjectRouter {
+                            endpoints: self.endpoints,
+                            invocations: self.invocations,
+                            replies: self.replies,
+                            waits: self.waits,
+                            external: external_objects,
+                        };
+                        release_request_attachments(provider_table, *invocation, &mut objects)
+                            .expect("deadline terminal must release request attachments");
+                    }
+                }
+                Err(KernelStatus::WouldBlock | KernelStatus::AlreadyCompleted) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok((expired, wakes))
+    }
+
+    pub fn provider_died<O: ObjectAccess, const HANDLES: usize>(
+        &mut self,
+        provider: ObjectRef,
+        provider_table: &mut HandleTable<HANDLES>,
+        external_objects: &mut O,
+    ) -> Result<IpcProviderDeath<THREADS>, KernelStatus> {
+        validate_process(provider)?;
+        let (provider_invocations, provider_invocation_count) =
+            InvocationAuthority::new(self.invocations, self.waits)
+                .provider_invocations(provider)?;
+        let mut has_attachments = [false; INVOCATIONS];
+        for (index, invocation) in provider_invocations[..provider_invocation_count]
+            .iter()
+            .flatten()
+            .enumerate()
+        {
+            has_attachments[index] = InvocationAuthority::new(self.invocations, self.waits)
+                .request(*invocation)?
+                .attachment_count
+                != 0;
+        }
+        let (endpoints, endpoint_count) =
+            EndpointAuthority::new(self.endpoints, self.waits).provider_endpoints(provider)?;
+        let mut drained = [[None; QUEUE]; ENDPOINTS];
+        let mut drained_counts = [0usize; ENDPOINTS];
+        let mut drained_total = 0;
+        let mut wakes = WakeBatch::new();
+        for (index, endpoint) in endpoints[..endpoint_count].iter().flatten().enumerate() {
+            let death = EndpointAuthority::new(self.endpoints, self.waits)
+                .provider_died(*endpoint, provider)?;
+            drained_counts[index] = death.count();
+            drained[index][..death.count()].copy_from_slice(death.invocations());
+            drained_total += death.count();
+            wakes.extend(death.wakes);
+        }
+        wakes.extend(
+            InvocationAuthority::new(self.invocations, self.waits).provider_died(provider)?,
+        );
+        for (index, invocation) in provider_invocations[..provider_invocation_count]
+            .iter()
+            .flatten()
+            .enumerate()
+        {
+            if !has_attachments[index] {
+                continue;
+            }
+            let mut objects = IpcObjectRouter {
+                endpoints: self.endpoints,
+                invocations: self.invocations,
+                replies: self.replies,
+                waits: self.waits,
+                external: external_objects,
+            };
+            release_request_attachments(provider_table, *invocation, &mut objects)
+                .expect("provider death must release every request attachment scope");
+        }
+        for endpoint in 0..endpoint_count {
+            for invocation in drained[endpoint][..drained_counts[endpoint]]
+                .iter()
+                .flatten()
+            {
+                // release exact queue reference after terminalization; caller/Reply refs remain.
+                InvocationAuthority::new(self.invocations, self.waits).release(*invocation);
+            }
+        }
+        Ok(IpcProviderDeath {
+            invalidated_endpoints: endpoint_count,
+            drained_invocations: drained_total,
+            wakes,
+        })
+    }
+}
+
+/// IPC arenas 与其余 kernel object authority 的临时联合 facet。它只在
+/// `IpcAuthority` gate 已独占时构造；未知 kind 交给 production composite router，
+/// 不把 File/Buffer/device 等对象塞进 IPC arena。
+struct IpcObjectRouter<
+    'a,
+    O,
+    const ENDPOINTS: usize,
+    const QUEUE: usize,
+    const INVOCATIONS: usize,
+    const REPLIES: usize,
+    const THREADS: usize,
+    const SOURCES: usize,
+    const REGISTRATIONS: usize,
+> {
+    endpoints: &'a mut EndpointArena<ENDPOINTS, QUEUE>,
+    invocations: &'a mut InvocationArena<INVOCATIONS>,
+    replies: &'a mut ReplyArena<REPLIES>,
+    waits: &'a mut WaitCore<THREADS, SOURCES, REGISTRATIONS>,
+    external: &'a mut O,
+}
+
+impl<
+        O: ObjectAccess,
+        const ENDPOINTS: usize,
+        const QUEUE: usize,
+        const INVOCATIONS: usize,
+        const REPLIES: usize,
+        const THREADS: usize,
+        const SOURCES: usize,
+        const REGISTRATIONS: usize,
+    > ObjectAccess
+    for IpcObjectRouter<
+        '_,
+        O,
+        ENDPOINTS,
+        QUEUE,
+        INVOCATIONS,
+        REPLIES,
+        THREADS,
+        SOURCES,
+        REGISTRATIONS,
+    >
+{
+    fn current_revocation(&self, object: ObjectRef) -> Result<RevocationStamp, KernelStatus> {
+        match object.kind {
+            HandleType::Endpoint => self.endpoints.current_revocation(object),
+            HandleType::Invocation => self.invocations.current_revocation(object),
+            HandleType::Reply => self.replies.current_revocation(object),
+            _ => self.external.current_revocation(object),
+        }
+    }
+
+    fn buffer_len(&self, object: ObjectRef) -> Result<usize, KernelStatus> {
+        self.external.buffer_len(object)
+    }
+
+    fn read_buffer_exact(&self, object: ObjectRef, output: &mut [u8]) -> Result<(), KernelStatus> {
+        self.external.read_buffer_exact(object, output)
+    }
+
+    fn retain(&mut self, object: ObjectRef) -> Result<(), KernelStatus> {
+        match object.kind {
+            HandleType::Endpoint => {
+                EndpointAuthority::new(self.endpoints, self.waits).retain(object)
+            }
+            HandleType::Invocation => {
+                InvocationAuthority::new(self.invocations, self.waits).retain(object)
+            }
+            HandleType::Reply => self.replies.retain(object),
+            _ => self.external.retain(object),
+        }
+    }
+
+    fn release(&mut self, object: ObjectRef) {
+        match object.kind {
+            HandleType::Endpoint => {
+                EndpointAuthority::new(self.endpoints, self.waits).release(object)
+            }
+            HandleType::Invocation => {
+                InvocationAuthority::new(self.invocations, self.waits).release(object)
+            }
+            HandleType::Reply => match self.replies.release(object) {
+                Ok(Some(invocation)) => {
+                    InvocationAuthority::new(self.invocations, self.waits).release(invocation)
+                }
+                Ok(None) => {}
+                Err(_) => debug_assert!(false, "Reply release requires exact live object"),
+            },
+            _ => self.external.release(object),
+        }
+    }
+}
+
+impl<
+        const ENDPOINTS: usize,
+        const QUEUE: usize,
+        const INVOCATIONS: usize,
+        const REPLIES: usize,
+        const THREADS: usize,
+        const SOURCES: usize,
+        const REGISTRATIONS: usize,
+    > ObjectAccess
+    for IpcAuthority<'_, ENDPOINTS, QUEUE, INVOCATIONS, REPLIES, THREADS, SOURCES, REGISTRATIONS>
+{
+    fn current_revocation(&self, object: ObjectRef) -> Result<RevocationStamp, KernelStatus> {
+        match object.kind {
+            HandleType::Endpoint => self.endpoints.current_revocation(object),
+            HandleType::Invocation => self.invocations.current_revocation(object),
+            HandleType::Reply => self.replies.current_revocation(object),
+            _ => Err(KernelStatus::WrongHandleType),
+        }
+    }
+
+    fn buffer_len(&self, _object: ObjectRef) -> Result<usize, KernelStatus> {
+        Err(KernelStatus::WrongHandleType)
+    }
+
+    fn read_buffer_exact(
+        &self,
+        _object: ObjectRef,
+        _output: &mut [u8],
+    ) -> Result<(), KernelStatus> {
+        Err(KernelStatus::WrongHandleType)
+    }
+
+    fn retain(&mut self, object: ObjectRef) -> Result<(), KernelStatus> {
+        match object.kind {
+            HandleType::Endpoint => {
+                EndpointAuthority::new(self.endpoints, self.waits).retain(object)
+            }
+            HandleType::Invocation => {
+                InvocationAuthority::new(self.invocations, self.waits).retain(object)
+            }
+            HandleType::Reply => self.replies.retain(object),
+            _ => Err(KernelStatus::WrongHandleType),
+        }
+    }
+
+    fn release(&mut self, object: ObjectRef) {
+        match object.kind {
+            HandleType::Endpoint => {
+                EndpointAuthority::new(self.endpoints, self.waits).release(object)
+            }
+            HandleType::Invocation => {
+                InvocationAuthority::new(self.invocations, self.waits).release(object)
+            }
+            HandleType::Reply => match self.replies.release(object) {
+                Ok(Some(invocation)) => {
+                    InvocationAuthority::new(self.invocations, self.waits).release(invocation)
+                }
+                Ok(None) => {}
+                Err(_) => debug_assert!(false, "Reply release requires exact live object"),
+            },
+            _ => debug_assert!(false, "unsupported object kind in IPC release"),
+        }
+    }
+}
+
+fn validate_process(process: ObjectRef) -> Result<(), KernelStatus> {
+    if process.generation == 0 {
+        return Err(KernelStatus::InvalidHandle);
+    }
+    if process.kind != HandleType::Process {
+        return Err(KernelStatus::WrongHandleType);
+    }
+    Ok(())
+}
+
+fn map_grant_use_error(error: GrantUseError) -> KernelStatus {
+    match error {
+        GrantUseError::ClockEpochMismatch => KernelStatus::ClockEpochMismatch,
+        GrantUseError::DeadlineExceeded => KernelStatus::DeadlineExceeded,
+        GrantUseError::RightsDenied | GrantUseError::BudgetExceeded | GrantUseError::Revoked => {
+            KernelStatus::OperationDenied
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::endpoint::{EndpointAuthority, ENDPOINT_WAIT_RECEIVE};
+    use core::cell::Cell;
+    use shared::kernel_abi::{
+        HandleAttachment, InvocationDescriptorHeader, OperationId, TransferMode,
+        KERNEL_ABI_REVISION, MAX_INVOCATION_DESCRIPTOR_BYTES,
+    };
+
+    type Endpoints = EndpointArena<2, 2>;
+    type Invocations = InvocationArena<6>;
+    type Replies = ReplyArena<4>;
+    type Core = WaitCore<2, 10, 8>;
+    type Table = HandleTable<8>;
+
+    struct Policy;
+
+    impl InterfacePolicyAccess for Policy {
+        fn authorize(
+            &self,
+            publication: EndpointPublication,
+            request: InvocationRequest,
+            attachments: &[TransferRequest],
+        ) -> Result<(), KernelStatus> {
+            if publication.operation_set_id == 7
+                && request.operation == OperationId(42)
+                && request.inline_count == 1
+                && attachments.is_empty()
+            {
+                Ok(())
+            } else {
+                Err(KernelStatus::UnsupportedOperation)
+            }
+        }
+    }
+
+    struct NoExternalObjects;
+
+    impl ObjectAccess for NoExternalObjects {
+        fn current_revocation(&self, _object: ObjectRef) -> Result<RevocationStamp, KernelStatus> {
+            Err(KernelStatus::WrongHandleType)
+        }
+
+        fn buffer_len(&self, _object: ObjectRef) -> Result<usize, KernelStatus> {
+            Err(KernelStatus::WrongHandleType)
+        }
+
+        fn read_buffer_exact(
+            &self,
+            _object: ObjectRef,
+            _output: &mut [u8],
+        ) -> Result<(), KernelStatus> {
+            Err(KernelStatus::WrongHandleType)
+        }
+
+        fn retain(&mut self, _object: ObjectRef) -> Result<(), KernelStatus> {
+            Err(KernelStatus::WrongHandleType)
+        }
+
+        fn release(&mut self, _object: ObjectRef) {
+            debug_assert!(
+                false,
+                "zero-attachment test must not release external objects"
+            );
+        }
+    }
+
+    struct AttachmentObjects {
+        revocation: RevocationStamp,
+        buffer: ObjectRef,
+        bytes: [u8; MAX_INVOCATION_DESCRIPTOR_BYTES as usize],
+        len: usize,
+        retains: usize,
+        releases: usize,
+        reads: Cell<usize>,
+    }
+
+    impl AttachmentObjects {
+        fn new(buffer: ObjectRef, words: &[u64], attachments: &[HandleAttachment]) -> Self {
+            let mut bytes = [0; MAX_INVOCATION_DESCRIPTOR_BYTES as usize];
+            let words_offset = if words.is_empty() {
+                0
+            } else {
+                InvocationDescriptorHeader::BYTE_LEN
+            };
+            let after_words = InvocationDescriptorHeader::BYTE_LEN + words.len() * 8;
+            let attachments_offset = if attachments.is_empty() {
+                0
+            } else {
+                after_words
+            };
+            let len = after_words + attachments.len() * HandleAttachment::BYTE_LEN;
+            let header = InvocationDescriptorHeader {
+                abi_revision: KERNEL_ABI_REVISION,
+                header_bytes: InvocationDescriptorHeader::BYTE_LEN as u16,
+                flags: 0,
+                word_count: words.len() as u16,
+                attachment_count: attachments.len() as u16,
+                words_offset: words_offset as u32,
+                attachments_offset: attachments_offset as u32,
+                total_bytes: len as u32,
+                reserved0: 0,
+                reserved1: 0,
+            };
+            bytes[..InvocationDescriptorHeader::BYTE_LEN].copy_from_slice(&header.to_le_bytes());
+            for (index, word) in words.iter().enumerate() {
+                let offset = words_offset + index * 8;
+                bytes[offset..offset + 8].copy_from_slice(&word.to_le_bytes());
+            }
+            for (index, attachment) in attachments.iter().enumerate() {
+                let offset = attachments_offset + index * HandleAttachment::BYTE_LEN;
+                bytes[offset..offset + HandleAttachment::BYTE_LEN]
+                    .copy_from_slice(&attachment.to_le_bytes());
+            }
+            Self {
+                revocation: RevocationStamp::new(50, 1),
+                buffer,
+                bytes,
+                len,
+                retains: 0,
+                releases: 0,
+                reads: Cell::new(0),
+            }
+        }
+    }
+
+    impl ObjectAccess for AttachmentObjects {
+        fn current_revocation(&self, _object: ObjectRef) -> Result<RevocationStamp, KernelStatus> {
+            Ok(self.revocation)
+        }
+
+        fn buffer_len(&self, object: ObjectRef) -> Result<usize, KernelStatus> {
+            if object == self.buffer {
+                Ok(self.len)
+            } else {
+                Err(KernelStatus::WrongHandleType)
+            }
+        }
+
+        fn read_buffer_exact(
+            &self,
+            object: ObjectRef,
+            output: &mut [u8],
+        ) -> Result<(), KernelStatus> {
+            if object != self.buffer || output.len() != self.len {
+                return Err(KernelStatus::InvalidDescriptor);
+            }
+            output.copy_from_slice(&self.bytes[..self.len]);
+            self.reads.set(self.reads.get() + 1);
+            Ok(())
+        }
+
+        fn retain(&mut self, _object: ObjectRef) -> Result<(), KernelStatus> {
+            self.retains += 1;
+            Ok(())
+        }
+
+        fn release(&mut self, _object: ObjectRef) {
+            self.releases += 1;
+        }
+    }
+
+    struct AttachmentPolicy;
+
+    impl InterfacePolicyAccess for AttachmentPolicy {
+        fn authorize(
+            &self,
+            publication: EndpointPublication,
+            request: InvocationRequest,
+            attachments: &[TransferRequest],
+        ) -> Result<(), KernelStatus> {
+            if publication.operation_set_id == 7
+                && request.operation == OperationId(42)
+                && request.descriptor_word_count == 1
+                && request.descriptor_words[0] == 0xBEEF
+                && request.attachment_count as usize == attachments.len()
+                && !attachments.is_empty()
+            {
+                Ok(())
+            } else {
+                Err(KernelStatus::UnsupportedOperation)
+            }
+        }
+    }
+
+    fn object(kind: HandleType, slot: u32) -> ObjectRef {
+        ObjectRef::new(kind, slot, 1).unwrap()
+    }
+
+    fn publication() -> EndpointPublication {
+        EndpointPublication {
+            package_instance_id: [1, 2],
+            workspace_id: [3, 4],
+            interface_id: [5, 6],
+            interface_revision: 3,
+            operation_set_id: 7,
+            invocation_policy_id: 8,
+        }
+    }
+
+    fn grant(rights: Rights, deadline: Deadline, revocation: RevocationStamp) -> GrantCeiling {
+        GrantCeiling::new(GrantBounds::new(rights, deadline, 16, 1), revocation)
+    }
+
+    fn request() -> InvocationRequest {
+        InvocationRequest {
+            expected_interface_revision: 3,
+            operation: OperationId(42),
+            inline_count: 1,
+            inline: [0xCAFE, 0],
+            descriptor_word_count: 0,
+            descriptor_words: [0; shared::kernel_abi::MAX_DESCRIPTOR_WORDS as usize],
+            attachment_count: 0,
+        }
+    }
+
+    fn invoke_request(caller: ObjectRef, endpoint: RawHandle, epoch: u64) -> InvokeStartRequest {
+        InvokeStartRequest {
+            caller,
+            endpoint,
+            request: request(),
+            descriptor: RawHandle::INVALID,
+            deadline: Deadline::new(100, 1),
+            invocation_revocation: RevocationStamp::new(30, epoch),
+        }
+    }
+
+    fn attachment(handle: RawHandle, mode: TransferMode) -> HandleAttachment {
+        HandleAttachment {
+            handle,
+            rights: Rights::from_bits(1).bits(),
+            deadline_ticks: 100,
+            operation_budget_ceiling: 16,
+            deadline_epoch: 1,
+            transfer_mode: mode as u8,
+            delegation_depth: 1,
+            reserved: 0,
+        }
+    }
+
+    fn attached_invoke_request(
+        caller: ObjectRef,
+        endpoint: RawHandle,
+        epoch: u64,
+        descriptor: RawHandle,
+        attachment_count: u8,
+    ) -> InvokeStartRequest {
+        let mut request = invoke_request(caller, endpoint, epoch);
+        request.descriptor = descriptor;
+        request.request.attachment_count = attachment_count;
+        request
+    }
+
+    fn setup_endpoint(
+        endpoints: &mut Endpoints,
+        waits: &mut Core,
+        caller_table: &mut Table,
+        provider_table: &mut Table,
+        provider: ObjectRef,
+    ) -> (ObjectRef, RawHandle, RawHandle) {
+        let endpoint_revocation = RevocationStamp::new(20, 1);
+        let mut authority = EndpointAuthority::new(endpoints, waits);
+        let endpoint = authority
+            .create_unpublished(provider, endpoint_revocation)
+            .unwrap();
+        authority
+            .publish(endpoint, provider, publication())
+            .unwrap();
+        let provider_rights =
+            Rights::from_bits(ENDPOINT_RECEIVE.bits() | ENDPOINT_WAIT_RECEIVE.bits());
+        let provider_handle = provider_table
+            .issue(
+                endpoint,
+                grant(provider_rights, Deadline::new(200, 1), endpoint_revocation),
+            )
+            .unwrap();
+        authority.retain(endpoint).unwrap();
+        let caller_handle = caller_table
+            .issue(
+                endpoint,
+                grant(ENDPOINT_INVOKE, Deadline::new(200, 1), endpoint_revocation),
+            )
+            .unwrap();
+        (endpoint, caller_handle, provider_handle)
+    }
+
+    #[test]
+    fn invoke_receive_and_one_shot_reply_form_one_capability_roundtrip() {
+        let mut endpoints = Endpoints::new();
+        let mut invocations = Invocations::new();
+        let mut replies = Replies::new();
+        let mut waits = Core::new();
+        let mut caller_table = Table::new();
+        let mut provider_table = Table::new();
+        let mut objects = NoExternalObjects;
+        let caller = object(HandleType::Process, 1);
+        let provider = object(HandleType::Process, 2);
+        let (_endpoint, caller_endpoint, provider_endpoint) = setup_endpoint(
+            &mut endpoints,
+            &mut waits,
+            &mut caller_table,
+            &mut provider_table,
+            provider,
+        );
+        let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+
+        let started = ipc
+            .invoke_start(
+                &mut caller_table,
+                &mut provider_table,
+                &mut objects,
+                &Policy,
+                invoke_request(caller, caller_endpoint, 1),
+                Deadline::new(1, 1),
+            )
+            .unwrap();
+        let received = ipc
+            .receive(
+                &mut provider_table,
+                &mut objects,
+                provider_endpoint,
+                provider,
+                Deadline::new(2, 1),
+                RevocationStamp::new(40, 1),
+            )
+            .unwrap();
+        let ReceiveResult::Delivered {
+            reply,
+            call,
+            caller: observed_caller,
+            request: observed_request,
+            ..
+        } = received
+        else {
+            panic!("queued invocation must be delivered")
+        };
+        assert_eq!(call, started.call);
+        assert_eq!(observed_caller, caller);
+        assert_eq!(observed_request, request());
+
+        assert_eq!(
+            ipc.reply(
+                &mut provider_table,
+                &mut caller_table,
+                &mut objects,
+                reply,
+                ReplyRequest {
+                    provider: object(HandleType::Process, 9),
+                    now: Deadline::new(3, 1),
+                    provider_status: 7,
+                    inline: [11, 12],
+                    descriptor: RawHandle::INVALID,
+                    attachment_count: 0,
+                },
+            ),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert!(provider_table
+            .resolve(reply, HandleType::Reply, REPLY_USE)
+            .is_ok());
+        let committed = ipc
+            .reply(
+                &mut provider_table,
+                &mut caller_table,
+                &mut objects,
+                reply,
+                ReplyRequest {
+                    provider,
+                    now: Deadline::new(3, 1),
+                    provider_status: 7,
+                    inline: [11, 12],
+                    descriptor: RawHandle::INVALID,
+                    attachment_count: 0,
+                },
+            )
+            .unwrap();
+        assert_eq!(committed.invocation_status, KernelStatus::Success);
+        assert_eq!(
+            provider_table.resolve(reply, HandleType::Reply, REPLY_USE),
+            Err(KernelStatus::StaleHandle)
+        );
+        assert_eq!(
+            ipc.invocation_result(&caller_table, started.invocation),
+            Ok(InvocationResult::provider(7, [11, 12], 0))
+        );
+        caller_table.close(started.invocation, &mut ipc).unwrap();
+    }
+
+    #[test]
+    fn duplicate_reply_handles_share_one_object_level_consumption() {
+        let mut endpoints = Endpoints::new();
+        let mut invocations = Invocations::new();
+        let mut replies = Replies::new();
+        let mut waits = Core::new();
+        let mut caller_table = Table::new();
+        let mut provider_table = Table::new();
+        let mut objects = NoExternalObjects;
+        let caller = object(HandleType::Process, 1);
+        let provider = object(HandleType::Process, 2);
+        let (_, caller_endpoint, provider_endpoint) = setup_endpoint(
+            &mut endpoints,
+            &mut waits,
+            &mut caller_table,
+            &mut provider_table,
+            provider,
+        );
+        let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+        let started = ipc
+            .invoke_start(
+                &mut caller_table,
+                &mut provider_table,
+                &mut objects,
+                &Policy,
+                invoke_request(caller, caller_endpoint, 2),
+                Deadline::new(1, 1),
+            )
+            .unwrap();
+        let ReceiveResult::Delivered { reply, .. } = ipc
+            .receive(
+                &mut provider_table,
+                &mut objects,
+                provider_endpoint,
+                provider,
+                Deadline::new(2, 1),
+                RevocationStamp::new(40, 2),
+            )
+            .unwrap()
+        else {
+            panic!("queued invocation must be delivered")
+        };
+        let duplicate = provider_table
+            .duplicate(
+                reply,
+                GrantBounds::new(REPLY_USE, Deadline::new(100, 1), 1, 0),
+                &mut ipc,
+            )
+            .unwrap();
+        ipc.reply(
+            &mut provider_table,
+            &mut caller_table,
+            &mut objects,
+            reply,
+            ReplyRequest {
+                provider,
+                now: Deadline::new(3, 1),
+                provider_status: 0,
+                inline: [0; 2],
+                descriptor: RawHandle::INVALID,
+                attachment_count: 0,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            ipc.reply(
+                &mut provider_table,
+                &mut caller_table,
+                &mut objects,
+                duplicate,
+                ReplyRequest {
+                    provider,
+                    now: Deadline::new(4, 1),
+                    provider_status: 0,
+                    inline: [0; 2],
+                    descriptor: RawHandle::INVALID,
+                    attachment_count: 0,
+                },
+            ),
+            Err(KernelStatus::AlreadyCompleted)
+        );
+        provider_table.close(duplicate, &mut ipc).unwrap();
+        caller_table.close(started.invocation, &mut ipc).unwrap();
+    }
+
+    #[test]
+    fn receive_discards_cancelled_queue_entry_and_releases_its_reference() {
+        let mut endpoints = Endpoints::new();
+        let mut invocations = Invocations::new();
+        let mut replies = Replies::new();
+        let mut waits = Core::new();
+        let mut caller_table = Table::new();
+        let mut provider_table = Table::new();
+        let mut objects = NoExternalObjects;
+        let caller = object(HandleType::Process, 1);
+        let provider = object(HandleType::Process, 2);
+        let (_, caller_endpoint, provider_endpoint) = setup_endpoint(
+            &mut endpoints,
+            &mut waits,
+            &mut caller_table,
+            &mut provider_table,
+            provider,
+        );
+        let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+        let started = ipc
+            .invoke_start(
+                &mut caller_table,
+                &mut provider_table,
+                &mut objects,
+                &Policy,
+                invoke_request(caller, caller_endpoint, 3),
+                Deadline::new(1, 1),
+            )
+            .unwrap();
+        ipc.cancel(
+            &caller_table,
+            &mut provider_table,
+            &mut objects,
+            started.invocation,
+            Deadline::new(2, 1),
+        )
+        .unwrap();
+        assert!(matches!(
+            ipc.receive(
+                &mut provider_table,
+                &mut objects,
+                provider_endpoint,
+                provider,
+                Deadline::new(3, 1),
+                RevocationStamp::new(40, 3),
+            ),
+            Ok(ReceiveResult::WouldBlock { .. })
+        ));
+        assert_eq!(
+            ipc.invocation_result(&caller_table, started.invocation)
+                .unwrap()
+                .transport,
+            KernelStatus::Cancelled
+        );
+        caller_table.close(started.invocation, &mut ipc).unwrap();
+    }
+
+    #[test]
+    fn receive_preserves_cleanup_result_when_next_delivery_has_no_handle_slot() {
+        let mut endpoints = Endpoints::new();
+        let mut invocations = Invocations::new();
+        let mut replies = Replies::new();
+        let mut waits = Core::new();
+        let mut caller_table = Table::new();
+        let mut provider_table = Table::new();
+        let mut objects = NoExternalObjects;
+        let caller = object(HandleType::Process, 1);
+        let provider = object(HandleType::Process, 2);
+        let (_endpoint, caller_endpoint, provider_endpoint) = setup_endpoint(
+            &mut endpoints,
+            &mut waits,
+            &mut caller_table,
+            &mut provider_table,
+            provider,
+        );
+        let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+        let cancelled = ipc
+            .invoke_start(
+                &mut caller_table,
+                &mut provider_table,
+                &mut objects,
+                &Policy,
+                invoke_request(caller, caller_endpoint, 31),
+                Deadline::new(1, 1),
+            )
+            .unwrap();
+        let pending = ipc
+            .invoke_start(
+                &mut caller_table,
+                &mut provider_table,
+                &mut objects,
+                &Policy,
+                invoke_request(caller, caller_endpoint, 32),
+                Deadline::new(1, 1),
+            )
+            .unwrap();
+        ipc.cancel(
+            &caller_table,
+            &mut provider_table,
+            &mut objects,
+            cancelled.invocation,
+            Deadline::new(2, 1),
+        )
+        .unwrap();
+        let mut dummy_slot = 20;
+        while provider_table.available() != 0 {
+            provider_table
+                .issue(
+                    object(HandleType::Buffer, dummy_slot),
+                    grant(
+                        Rights::NONE,
+                        Deadline::new(200, 1),
+                        RevocationStamp::new(99, 1),
+                    ),
+                )
+                .unwrap();
+            dummy_slot += 1;
+        }
+        assert!(matches!(
+            ipc.receive(
+                &mut provider_table,
+                &mut objects,
+                provider_endpoint,
+                provider,
+                Deadline::new(3, 1),
+                RevocationStamp::new(40, 31),
+            ),
+            Ok(ReceiveResult::Failed {
+                status: KernelStatus::HandleTableFull,
+                ..
+            })
+        ));
+        assert_eq!(
+            ipc.invocation_result(&caller_table, cancelled.invocation)
+                .unwrap()
+                .transport,
+            KernelStatus::Cancelled
+        );
+        assert_eq!(
+            ipc.provider_died(provider, &mut provider_table, &mut objects)
+                .unwrap()
+                .drained_invocations,
+            1
+        );
+        caller_table.close(cancelled.invocation, &mut ipc).unwrap();
+        caller_table.close(pending.invocation, &mut ipc).unwrap();
+    }
+
+    #[test]
+    fn provider_death_drains_queue_and_terminals_every_invocation() {
+        let mut endpoints = Endpoints::new();
+        let mut invocations = Invocations::new();
+        let mut replies = Replies::new();
+        let mut waits = Core::new();
+        let mut caller_table = Table::new();
+        let mut provider_table = Table::new();
+        let mut objects = NoExternalObjects;
+        let caller = object(HandleType::Process, 1);
+        let provider = object(HandleType::Process, 2);
+        let (_first_endpoint, first_caller_endpoint, _first_provider_endpoint) = setup_endpoint(
+            &mut endpoints,
+            &mut waits,
+            &mut caller_table,
+            &mut provider_table,
+            provider,
+        );
+        let (_second_endpoint, second_caller_endpoint, _second_provider_endpoint) = setup_endpoint(
+            &mut endpoints,
+            &mut waits,
+            &mut caller_table,
+            &mut provider_table,
+            provider,
+        );
+        let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+        let first = ipc
+            .invoke_start(
+                &mut caller_table,
+                &mut provider_table,
+                &mut objects,
+                &Policy,
+                invoke_request(caller, first_caller_endpoint, 4),
+                Deadline::new(1, 1),
+            )
+            .unwrap();
+        let second = ipc
+            .invoke_start(
+                &mut caller_table,
+                &mut provider_table,
+                &mut objects,
+                &Policy,
+                invoke_request(caller, second_caller_endpoint, 5),
+                Deadline::new(1, 1),
+            )
+            .unwrap();
+        let death = ipc
+            .provider_died(provider, &mut provider_table, &mut objects)
+            .unwrap();
+        assert_eq!(death.invalidated_endpoints, 2);
+        assert_eq!(death.drained_invocations, 2);
+        for invocation in [first.invocation, second.invocation] {
+            assert_eq!(
+                ipc.invocation_result(&caller_table, invocation)
+                    .unwrap()
+                    .transport,
+                KernelStatus::ProviderDead
+            );
+            caller_table.close(invocation, &mut ipc).unwrap();
+        }
+    }
+
+    #[test]
+    fn descriptor_attachments_publish_on_receive_and_borrow_ends_on_reply() {
+        let mut endpoints = Endpoints::new();
+        let mut invocations = Invocations::new();
+        let mut replies = Replies::new();
+        let mut waits = Core::new();
+        let mut caller_table = Table::new();
+        let mut provider_table = Table::new();
+        let caller = object(HandleType::Process, 1);
+        let provider = object(HandleType::Process, 2);
+        let (_, caller_endpoint, provider_endpoint) = setup_endpoint(
+            &mut endpoints,
+            &mut waits,
+            &mut caller_table,
+            &mut provider_table,
+            provider,
+        );
+        let revocation = RevocationStamp::new(50, 1);
+        let buffer_object = object(HandleType::Buffer, 70);
+        let descriptor = caller_table
+            .issue(
+                buffer_object,
+                grant(
+                    crate::capability::BUFFER_READ,
+                    Deadline::new(200, 1),
+                    revocation,
+                ),
+            )
+            .unwrap();
+        let moved = caller_table
+            .issue(
+                object(HandleType::File, 71),
+                grant(Rights::from_bits(1), Deadline::new(200, 1), revocation),
+            )
+            .unwrap();
+        let borrowed = caller_table
+            .issue(
+                object(HandleType::Directory, 72),
+                grant(Rights::from_bits(1), Deadline::new(200, 1), revocation),
+            )
+            .unwrap();
+        let records = [
+            attachment(moved, TransferMode::Move),
+            attachment(borrowed, TransferMode::Borrow),
+        ];
+        let mut objects = AttachmentObjects::new(buffer_object, &[0xBEEF], &records);
+        let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+
+        let started = ipc
+            .invoke_start(
+                &mut caller_table,
+                &mut provider_table,
+                &mut objects,
+                &AttachmentPolicy,
+                attached_invoke_request(caller, caller_endpoint, 41, descriptor, 2),
+                Deadline::new(1, 1),
+            )
+            .unwrap();
+        assert_eq!(objects.reads.get(), 1);
+        assert_eq!(objects.retains, 1);
+        assert_eq!(
+            caller_table.resolve(moved, HandleType::File, Rights::from_bits(1)),
+            Err(KernelStatus::StaleHandle)
+        );
+        assert!(caller_table
+            .resolve(borrowed, HandleType::Directory, Rights::from_bits(1))
+            .is_ok());
+        assert_eq!(provider_table.pending(), 2);
+
+        let ReceiveResult::Delivered {
+            reply,
+            request,
+            attachment_count,
+            attachments,
+            ..
+        } = ipc
+            .receive(
+                &mut provider_table,
+                &mut objects,
+                provider_endpoint,
+                provider,
+                Deadline::new(2, 1),
+                RevocationStamp::new(40, 41),
+            )
+            .unwrap()
+        else {
+            panic!("published request must deliver its reserved attachments")
+        };
+        assert_eq!(attachment_count, 2);
+        assert_eq!(request.descriptor_word_count, 1);
+        assert_eq!(request.descriptor_words[0], 0xBEEF);
+        assert!(provider_table
+            .resolve(attachments[0], HandleType::File, Rights::from_bits(1))
+            .is_ok());
+        assert!(provider_table
+            .resolve(attachments[1], HandleType::Directory, Rights::from_bits(1),)
+            .is_ok());
+
+        ipc.reply(
+            &mut provider_table,
+            &mut caller_table,
+            &mut objects,
+            reply,
+            ReplyRequest {
+                provider,
+                now: Deadline::new(3, 1),
+                provider_status: 0,
+                inline: [0; 2],
+                descriptor: RawHandle::INVALID,
+                attachment_count: 0,
+            },
+        )
+        .unwrap();
+        assert!(provider_table
+            .resolve(attachments[0], HandleType::File, Rights::from_bits(1))
+            .is_ok());
+        assert_eq!(
+            provider_table.resolve(attachments[1], HandleType::Directory, Rights::from_bits(1),),
+            Err(KernelStatus::StaleHandle)
+        );
+        assert_eq!(objects.releases, 1);
+        provider_table.close(attachments[0], &mut objects).unwrap();
+        caller_table.close(started.invocation, &mut ipc).unwrap();
+    }
+
+    #[test]
+    fn deadline_before_receive_releases_move_without_reviving_sender() {
+        let mut endpoints = Endpoints::new();
+        let mut invocations = Invocations::new();
+        let mut replies = Replies::new();
+        let mut waits = Core::new();
+        let mut caller_table = Table::new();
+        let mut provider_table = Table::new();
+        let caller = object(HandleType::Process, 1);
+        let provider = object(HandleType::Process, 2);
+        let (_, caller_endpoint, provider_endpoint) = setup_endpoint(
+            &mut endpoints,
+            &mut waits,
+            &mut caller_table,
+            &mut provider_table,
+            provider,
+        );
+        let revocation = RevocationStamp::new(50, 1);
+        let buffer_object = object(HandleType::Buffer, 70);
+        let descriptor = caller_table
+            .issue(
+                buffer_object,
+                grant(
+                    crate::capability::BUFFER_READ,
+                    Deadline::new(200, 1),
+                    revocation,
+                ),
+            )
+            .unwrap();
+        let moved = caller_table
+            .issue(
+                object(HandleType::File, 71),
+                grant(Rights::from_bits(1), Deadline::new(200, 1), revocation),
+            )
+            .unwrap();
+        let records = [attachment(moved, TransferMode::Move)];
+        let mut objects = AttachmentObjects::new(buffer_object, &[0xBEEF], &records);
+        let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+        let started = ipc
+            .invoke_start(
+                &mut caller_table,
+                &mut provider_table,
+                &mut objects,
+                &AttachmentPolicy,
+                attached_invoke_request(caller, caller_endpoint, 42, descriptor, 1),
+                Deadline::new(1, 1),
+            )
+            .unwrap();
+
+        let (expired, _) = ipc
+            .expire_provider_due(
+                provider,
+                &mut provider_table,
+                &mut objects,
+                Deadline::new(100, 1),
+            )
+            .unwrap();
+        assert_eq!(expired, 1);
+        assert_eq!(provider_table.pending(), 0);
+        assert_eq!(objects.releases, 1);
+        assert_eq!(
+            caller_table.resolve(moved, HandleType::File, Rights::from_bits(1)),
+            Err(KernelStatus::StaleHandle)
+        );
+        assert!(matches!(
+            ipc.receive(
+                &mut provider_table,
+                &mut objects,
+                provider_endpoint,
+                provider,
+                Deadline::new(101, 1),
+                RevocationStamp::new(40, 42),
+            ),
+            Ok(ReceiveResult::WouldBlock { .. })
+        ));
+        caller_table.close(started.invocation, &mut ipc).unwrap();
+    }
+
+    #[test]
+    fn revoked_attachment_rejects_queue_head_and_wakes_caller() {
+        let mut endpoints = Endpoints::new();
+        let mut invocations = Invocations::new();
+        let mut replies = Replies::new();
+        let mut waits = Core::new();
+        let mut caller_table = Table::new();
+        let mut provider_table = Table::new();
+        let caller = object(HandleType::Process, 1);
+        let provider = object(HandleType::Process, 2);
+        let (_, caller_endpoint, provider_endpoint) = setup_endpoint(
+            &mut endpoints,
+            &mut waits,
+            &mut caller_table,
+            &mut provider_table,
+            provider,
+        );
+        let revocation = RevocationStamp::new(50, 1);
+        let buffer_object = object(HandleType::Buffer, 70);
+        let descriptor = caller_table
+            .issue(
+                buffer_object,
+                grant(
+                    crate::capability::BUFFER_READ,
+                    Deadline::new(200, 1),
+                    revocation,
+                ),
+            )
+            .unwrap();
+        let moved = caller_table
+            .issue(
+                object(HandleType::File, 71),
+                grant(Rights::from_bits(1), Deadline::new(200, 1), revocation),
+            )
+            .unwrap();
+        let records = [attachment(moved, TransferMode::Move)];
+        let mut objects = AttachmentObjects::new(buffer_object, &[0xBEEF], &records);
+        let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+        let started = ipc
+            .invoke_start(
+                &mut caller_table,
+                &mut provider_table,
+                &mut objects,
+                &AttachmentPolicy,
+                attached_invoke_request(caller, caller_endpoint, 44, descriptor, 1),
+                Deadline::new(1, 1),
+            )
+            .unwrap();
+        objects.revocation = RevocationStamp::new(51, 1);
+
+        assert!(matches!(
+            ipc.receive(
+                &mut provider_table,
+                &mut objects,
+                provider_endpoint,
+                provider,
+                Deadline::new(2, 1),
+                RevocationStamp::new(40, 44),
+            ),
+            Ok(ReceiveResult::WouldBlock { .. })
+        ));
+        assert_eq!(provider_table.pending(), 0);
+        assert_eq!(objects.releases, 1);
+        assert_eq!(
+            ipc.invocation_result(&caller_table, started.invocation)
+                .unwrap()
+                .transport,
+            KernelStatus::OperationDenied
+        );
+        assert_eq!(
+            caller_table.resolve(moved, HandleType::File, Rights::from_bits(1)),
+            Err(KernelStatus::StaleHandle)
+        );
+        caller_table.close(started.invocation, &mut ipc).unwrap();
+    }
+
+    #[test]
+    fn provider_death_releases_undelivered_borrow_once() {
+        let mut endpoints = Endpoints::new();
+        let mut invocations = Invocations::new();
+        let mut replies = Replies::new();
+        let mut waits = Core::new();
+        let mut caller_table = Table::new();
+        let mut provider_table = Table::new();
+        let caller = object(HandleType::Process, 1);
+        let provider = object(HandleType::Process, 2);
+        let (_, caller_endpoint, _) = setup_endpoint(
+            &mut endpoints,
+            &mut waits,
+            &mut caller_table,
+            &mut provider_table,
+            provider,
+        );
+        let revocation = RevocationStamp::new(50, 1);
+        let buffer_object = object(HandleType::Buffer, 70);
+        let descriptor = caller_table
+            .issue(
+                buffer_object,
+                grant(
+                    crate::capability::BUFFER_READ,
+                    Deadline::new(200, 1),
+                    revocation,
+                ),
+            )
+            .unwrap();
+        let borrowed = caller_table
+            .issue(
+                object(HandleType::Directory, 72),
+                grant(Rights::from_bits(1), Deadline::new(200, 1), revocation),
+            )
+            .unwrap();
+        let records = [attachment(borrowed, TransferMode::Borrow)];
+        let mut objects = AttachmentObjects::new(buffer_object, &[0xBEEF], &records);
+        let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+        let started = ipc
+            .invoke_start(
+                &mut caller_table,
+                &mut provider_table,
+                &mut objects,
+                &AttachmentPolicy,
+                attached_invoke_request(caller, caller_endpoint, 43, descriptor, 1),
+                Deadline::new(1, 1),
+            )
+            .unwrap();
+        assert_eq!(objects.retains, 1);
+
+        let death = ipc
+            .provider_died(provider, &mut provider_table, &mut objects)
+            .unwrap();
+        assert_eq!(death.drained_invocations, 1);
+        assert_eq!(provider_table.pending(), 0);
+        assert_eq!(objects.releases, 1);
+        assert!(caller_table
+            .resolve(borrowed, HandleType::Directory, Rights::from_bits(1))
+            .is_ok());
+        assert_eq!(
+            ipc.invocation_result(&caller_table, started.invocation)
+                .unwrap()
+                .transport,
+            KernelStatus::ProviderDead
+        );
+        caller_table.close(started.invocation, &mut ipc).unwrap();
+    }
+
+    #[test]
+    fn result_move_and_delegate_are_delivered_by_one_object_level_take() {
+        let mut endpoints = Endpoints::new();
+        let mut invocations = Invocations::new();
+        let mut replies = Replies::new();
+        let mut waits = Core::new();
+        let mut caller_table = Table::new();
+        let mut provider_table = Table::new();
+        let caller = object(HandleType::Process, 1);
+        let provider = object(HandleType::Process, 2);
+        let (_, caller_endpoint, provider_endpoint) = setup_endpoint(
+            &mut endpoints,
+            &mut waits,
+            &mut caller_table,
+            &mut provider_table,
+            provider,
+        );
+        let revocation = RevocationStamp::new(50, 1);
+        let buffer_object = object(HandleType::Buffer, 80);
+        let descriptor = provider_table
+            .issue(
+                buffer_object,
+                grant(
+                    crate::capability::BUFFER_READ,
+                    Deadline::new(200, 1),
+                    revocation,
+                ),
+            )
+            .unwrap();
+        let moved = provider_table
+            .issue(
+                object(HandleType::File, 81),
+                grant(Rights::from_bits(1), Deadline::new(200, 1), revocation),
+            )
+            .unwrap();
+        let delegated = provider_table
+            .issue(
+                object(HandleType::Directory, 82),
+                grant(Rights::from_bits(1), Deadline::new(200, 1), revocation),
+            )
+            .unwrap();
+        let mut delegated_attachment = attachment(delegated, TransferMode::Delegate);
+        delegated_attachment.delegation_depth = 0;
+        let records = [attachment(moved, TransferMode::Move), delegated_attachment];
+        let mut objects = AttachmentObjects::new(buffer_object, &[], &records);
+        let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+        let started = ipc
+            .invoke_start(
+                &mut caller_table,
+                &mut provider_table,
+                &mut objects,
+                &Policy,
+                invoke_request(caller, caller_endpoint, 51),
+                Deadline::new(1, 1),
+            )
+            .unwrap();
+        let ReceiveResult::Delivered { reply, .. } = ipc
+            .receive(
+                &mut provider_table,
+                &mut objects,
+                provider_endpoint,
+                provider,
+                Deadline::new(2, 1),
+                RevocationStamp::new(40, 51),
+            )
+            .unwrap()
+        else {
+            panic!("inline request must be delivered")
+        };
+        let duplicate = caller_table
+            .duplicate(
+                started.invocation,
+                GrantBounds::new(
+                    Rights::from_bits(INVOCATION_TAKE_RESULT.bits() | INVOCATION_WAIT.bits()),
+                    Deadline::new(100, 1),
+                    3,
+                    0,
+                ),
+                &mut ipc,
+            )
+            .unwrap();
+
+        let committed = ipc
+            .reply(
+                &mut provider_table,
+                &mut caller_table,
+                &mut objects,
+                reply,
+                ReplyRequest {
+                    provider,
+                    now: Deadline::new(3, 1),
+                    provider_status: 9,
+                    inline: [10, 11],
+                    descriptor,
+                    attachment_count: 2,
+                },
+            )
+            .unwrap();
+        assert_eq!(committed.invocation_status, KernelStatus::Success);
+        assert_eq!(objects.reads.get(), 1);
+        assert_eq!(objects.retains, 1);
+        assert_eq!(caller_table.pending(), 2);
+        assert_eq!(
+            provider_table.resolve(moved, HandleType::File, Rights::from_bits(1)),
+            Err(KernelStatus::StaleHandle)
+        );
+        assert!(provider_table
+            .resolve(delegated, HandleType::Directory, Rights::from_bits(1))
+            .is_ok());
+
+        let taken = ipc
+            .take_result(
+                &mut caller_table,
+                &mut objects,
+                started.invocation,
+                Deadline::new(4, 1),
+            )
+            .unwrap();
+        assert_eq!(taken.delivery_status, KernelStatus::Success);
+        assert_eq!(taken.result, InvocationResult::provider(9, [10, 11], 2));
+        assert_eq!(taken.attachment_count, 2);
+        assert_eq!(caller_table.pending(), 0);
+        assert!(caller_table
+            .resolve(taken.attachments[0], HandleType::File, Rights::from_bits(1))
+            .is_ok());
+        assert!(caller_table
+            .resolve(
+                taken.attachments[1],
+                HandleType::Directory,
+                Rights::from_bits(1),
+            )
+            .is_ok());
+        assert_eq!(
+            ipc.take_result(
+                &mut caller_table,
+                &mut objects,
+                duplicate,
+                Deadline::new(5, 1),
+            ),
+            Err(KernelStatus::AlreadyCompleted)
+        );
+
+        caller_table
+            .close(taken.attachments[0], &mut objects)
+            .unwrap();
+        caller_table
+            .close(taken.attachments[1], &mut objects)
+            .unwrap();
+        ipc.close_invocation_handle(&mut caller_table, &mut objects, started.invocation)
+            .unwrap();
+        ipc.close_invocation_handle(&mut caller_table, &mut objects, duplicate)
+            .unwrap();
+    }
+
+    #[test]
+    fn revoked_result_delivery_is_released_and_consumed_once() {
+        let mut endpoints = Endpoints::new();
+        let mut invocations = Invocations::new();
+        let mut replies = Replies::new();
+        let mut waits = Core::new();
+        let mut caller_table = Table::new();
+        let mut provider_table = Table::new();
+        let caller = object(HandleType::Process, 1);
+        let provider = object(HandleType::Process, 2);
+        let (_, caller_endpoint, provider_endpoint) = setup_endpoint(
+            &mut endpoints,
+            &mut waits,
+            &mut caller_table,
+            &mut provider_table,
+            provider,
+        );
+        let revocation = RevocationStamp::new(50, 1);
+        let buffer_object = object(HandleType::Buffer, 83);
+        let descriptor = provider_table
+            .issue(
+                buffer_object,
+                grant(
+                    crate::capability::BUFFER_READ,
+                    Deadline::new(200, 1),
+                    revocation,
+                ),
+            )
+            .unwrap();
+        let moved = provider_table
+            .issue(
+                object(HandleType::File, 84),
+                grant(Rights::from_bits(1), Deadline::new(200, 1), revocation),
+            )
+            .unwrap();
+        let records = [attachment(moved, TransferMode::Move)];
+        let mut objects = AttachmentObjects::new(buffer_object, &[], &records);
+        let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+        let started = ipc
+            .invoke_start(
+                &mut caller_table,
+                &mut provider_table,
+                &mut objects,
+                &Policy,
+                invoke_request(caller, caller_endpoint, 52),
+                Deadline::new(1, 1),
+            )
+            .unwrap();
+        let ReceiveResult::Delivered { reply, .. } = ipc
+            .receive(
+                &mut provider_table,
+                &mut objects,
+                provider_endpoint,
+                provider,
+                Deadline::new(2, 1),
+                RevocationStamp::new(40, 52),
+            )
+            .unwrap()
+        else {
+            panic!("inline request must be delivered")
+        };
+        ipc.reply(
+            &mut provider_table,
+            &mut caller_table,
+            &mut objects,
+            reply,
+            ReplyRequest {
+                provider,
+                now: Deadline::new(3, 1),
+                provider_status: 0,
+                inline: [0; 2],
+                descriptor,
+                attachment_count: 1,
+            },
+        )
+        .unwrap();
+        assert_eq!(caller_table.pending(), 1);
+        objects.revocation = RevocationStamp::new(51, 1);
+
+        let taken = ipc
+            .take_result(
+                &mut caller_table,
+                &mut objects,
+                started.invocation,
+                Deadline::new(4, 1),
+            )
+            .unwrap();
+        assert_eq!(taken.result.attachment_count, 1);
+        assert_eq!(taken.delivery_status, KernelStatus::OperationDenied);
+        assert_eq!(taken.attachment_count, 0);
+        assert_eq!(caller_table.pending(), 0);
+        assert_eq!(objects.releases, 1);
+        assert_eq!(
+            ipc.take_result(
+                &mut caller_table,
+                &mut objects,
+                started.invocation,
+                Deadline::new(5, 1),
+            ),
+            Err(KernelStatus::AlreadyCompleted)
+        );
+        ipc.close_invocation_handle(&mut caller_table, &mut objects, started.invocation)
+            .unwrap();
+    }
+
+    #[test]
+    fn successful_result_is_abandoned_when_caller_closed_its_last_observer() {
+        let mut endpoints = Endpoints::new();
+        let mut invocations = Invocations::new();
+        let mut replies = Replies::new();
+        let mut waits = Core::new();
+        let mut caller_table = Table::new();
+        let mut provider_table = Table::new();
+        let caller = object(HandleType::Process, 1);
+        let provider = object(HandleType::Process, 2);
+        let (_, caller_endpoint, provider_endpoint) = setup_endpoint(
+            &mut endpoints,
+            &mut waits,
+            &mut caller_table,
+            &mut provider_table,
+            provider,
+        );
+        let revocation = RevocationStamp::new(50, 1);
+        let buffer_object = object(HandleType::Buffer, 85);
+        let descriptor = provider_table
+            .issue(
+                buffer_object,
+                grant(
+                    crate::capability::BUFFER_READ,
+                    Deadline::new(200, 1),
+                    revocation,
+                ),
+            )
+            .unwrap();
+        let moved = provider_table
+            .issue(
+                object(HandleType::File, 86),
+                grant(Rights::from_bits(1), Deadline::new(200, 1), revocation),
+            )
+            .unwrap();
+        let records = [attachment(moved, TransferMode::Move)];
+        let mut objects = AttachmentObjects::new(buffer_object, &[], &records);
+        let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+        let started = ipc
+            .invoke_start(
+                &mut caller_table,
+                &mut provider_table,
+                &mut objects,
+                &Policy,
+                invoke_request(caller, caller_endpoint, 53),
+                Deadline::new(1, 1),
+            )
+            .unwrap();
+        let ReceiveResult::Delivered { reply, .. } = ipc
+            .receive(
+                &mut provider_table,
+                &mut objects,
+                provider_endpoint,
+                provider,
+                Deadline::new(2, 1),
+                RevocationStamp::new(40, 53),
+            )
+            .unwrap()
+        else {
+            panic!("inline request must be delivered")
+        };
+        ipc.close_invocation_handle(&mut caller_table, &mut objects, started.invocation)
+            .unwrap();
+        ipc.reply(
+            &mut provider_table,
+            &mut caller_table,
+            &mut objects,
+            reply,
+            ReplyRequest {
+                provider,
+                now: Deadline::new(3, 1),
+                provider_status: 0,
+                inline: [0; 2],
+                descriptor,
+                attachment_count: 1,
+            },
+        )
+        .unwrap();
+        assert_eq!(caller_table.pending(), 0);
+        assert_eq!(objects.releases, 1);
+        assert_eq!(
+            provider_table.resolve(moved, HandleType::File, Rights::from_bits(1)),
+            Err(KernelStatus::StaleHandle)
+        );
+    }
+
+    #[test]
+    fn deadline_winning_reply_restores_unpublished_result_move() {
+        let mut endpoints = Endpoints::new();
+        let mut invocations = Invocations::new();
+        let mut replies = Replies::new();
+        let mut waits = Core::new();
+        let mut caller_table = Table::new();
+        let mut provider_table = Table::new();
+        let caller = object(HandleType::Process, 1);
+        let provider = object(HandleType::Process, 2);
+        let (_, caller_endpoint, provider_endpoint) = setup_endpoint(
+            &mut endpoints,
+            &mut waits,
+            &mut caller_table,
+            &mut provider_table,
+            provider,
+        );
+        let revocation = RevocationStamp::new(50, 1);
+        let buffer_object = object(HandleType::Buffer, 87);
+        let descriptor = provider_table
+            .issue(
+                buffer_object,
+                grant(
+                    crate::capability::BUFFER_READ,
+                    Deadline::new(200, 1),
+                    revocation,
+                ),
+            )
+            .unwrap();
+        let moved = provider_table
+            .issue(
+                object(HandleType::File, 88),
+                grant(Rights::from_bits(1), Deadline::new(200, 1), revocation),
+            )
+            .unwrap();
+        let records = [attachment(moved, TransferMode::Move)];
+        let mut objects = AttachmentObjects::new(buffer_object, &[], &records);
+        let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+        let started = ipc
+            .invoke_start(
+                &mut caller_table,
+                &mut provider_table,
+                &mut objects,
+                &Policy,
+                invoke_request(caller, caller_endpoint, 54),
+                Deadline::new(1, 1),
+            )
+            .unwrap();
+        let ReceiveResult::Delivered { reply, .. } = ipc
+            .receive(
+                &mut provider_table,
+                &mut objects,
+                provider_endpoint,
+                provider,
+                Deadline::new(2, 1),
+                RevocationStamp::new(40, 54),
+            )
+            .unwrap()
+        else {
+            panic!("inline request must be delivered")
+        };
+        let committed = ipc
+            .reply(
+                &mut provider_table,
+                &mut caller_table,
+                &mut objects,
+                reply,
+                ReplyRequest {
+                    provider,
+                    now: Deadline::new(100, 1),
+                    provider_status: 0,
+                    inline: [0; 2],
+                    descriptor,
+                    attachment_count: 1,
+                },
+            )
+            .unwrap();
+        assert_eq!(committed.invocation_status, KernelStatus::DeadlineExceeded);
+        assert_eq!(caller_table.pending(), 0);
+        assert!(provider_table
+            .resolve(moved, HandleType::File, Rights::from_bits(1))
+            .is_ok());
+        assert_eq!(objects.releases, 0);
+        let taken = ipc
+            .take_result(
+                &mut caller_table,
+                &mut objects,
+                started.invocation,
+                Deadline::new(101, 1),
+            )
+            .unwrap();
+        assert_eq!(taken.result.transport, KernelStatus::DeadlineExceeded);
+        assert_eq!(taken.result.attachment_count, 0);
+        ipc.close_invocation_handle(&mut caller_table, &mut objects, started.invocation)
+            .unwrap();
+    }
+
+    #[test]
+    fn denied_policy_does_not_allocate_invocation_or_touch_queue() {
+        struct Deny;
+        impl InterfacePolicyAccess for Deny {
+            fn authorize(
+                &self,
+                _publication: EndpointPublication,
+                _request: InvocationRequest,
+                _attachments: &[TransferRequest],
+            ) -> Result<(), KernelStatus> {
+                Err(KernelStatus::UnsupportedOperation)
+            }
+        }
+
+        let mut endpoints = Endpoints::new();
+        let mut invocations = Invocations::new();
+        let mut replies = Replies::new();
+        let mut waits = Core::new();
+        let mut caller_table = Table::new();
+        let mut provider_table = Table::new();
+        let mut objects = NoExternalObjects;
+        let caller = object(HandleType::Process, 1);
+        let provider = object(HandleType::Process, 2);
+        let (endpoint, caller_endpoint, _) = setup_endpoint(
+            &mut endpoints,
+            &mut waits,
+            &mut caller_table,
+            &mut provider_table,
+            provider,
+        );
+        let occupied = caller_table.occupied();
+        let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+        assert_eq!(
+            ipc.invoke_start(
+                &mut caller_table,
+                &mut provider_table,
+                &mut objects,
+                &Deny,
+                invoke_request(caller, caller_endpoint, 6),
+                Deadline::new(1, 1),
+            ),
+            Err(KernelStatus::UnsupportedOperation)
+        );
+        assert_eq!(caller_table.occupied(), occupied);
+        drop(ipc);
+        assert_eq!(
+            EndpointAuthority::new(&mut endpoints, &mut waits).queue_len(endpoint),
+            Ok(0)
+        );
+    }
+}
