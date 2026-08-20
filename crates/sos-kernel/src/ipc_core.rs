@@ -25,7 +25,8 @@ use crate::invocation::{
 use crate::lifecycle::{CallerIdentityAccess, SealedCaller};
 use crate::reply::{ReplyArena, REPLY_USE};
 use crate::wait::{
-    ThreadKey, WaitCommit, WaitCore, WaitId, WaitObjectAccess, WaitSpec, WaitStart, WakeBatch,
+    CancelCause, ThreadKey, WaitCommit, WaitCore, WaitId, WaitObjectAccess, WaitSpec, WaitStart,
+    WakeBatch,
 };
 use security::{Deadline, GrantBounds, GrantCeiling, GrantUseError, RevocationStamp, Rights};
 use shared::kernel_abi::{
@@ -490,6 +491,14 @@ impl<
         wait: WaitId,
     ) -> Result<crate::wait::WaitResult, KernelStatus> {
         self.waits.take_result(wait)
+    }
+
+    pub fn cancel_wait(&mut self, wait: WaitId, cause: CancelCause) -> Result<bool, KernelStatus> {
+        self.waits.cancel_wait(wait, cause)
+    }
+
+    pub fn expire_waits(&mut self, now: Deadline) -> WakeBatch<THREADS> {
+        self.waits.expire_due(now)
     }
 
     /// host 阻塞 Receive。空队列时把 provider Thread 挂到 Endpoint readiness；
@@ -4848,15 +4857,32 @@ mod tests {
         target: RawHandle,
         interests: u32,
     ) -> RawHandle {
-        let spec = WireWaitSpec {
-            target,
-            interests,
-            flags: 0,
-            expected: 0,
-            user_key: 7,
-        };
+        mint_wait_specs(
+            buffers,
+            table,
+            &[WireWaitSpec {
+                target,
+                interests,
+                flags: 0,
+                expected: 0,
+                user_key: 7,
+            }],
+        )
+    }
+
+    fn mint_wait_specs(
+        buffers: &mut ObjectAuthority<2, 64>,
+        table: &mut Table,
+        specs: &[WireWaitSpec],
+    ) -> RawHandle {
+        let mut bytes = [0u8; 64];
+        let len = specs.len() * WireWaitSpec::BYTE_LEN;
+        for (index, spec) in specs.iter().enumerate() {
+            let offset = index * WireWaitSpec::BYTE_LEN;
+            bytes[offset..offset + WireWaitSpec::BYTE_LEN].copy_from_slice(&spec.to_le_bytes());
+        }
         let object = buffers
-            .mint_buffer(&spec.to_le_bytes(), RevocationStamp::new(50, 1))
+            .mint_buffer(&bytes[..len], RevocationStamp::new(50, 1))
             .unwrap();
         table
             .issue(
@@ -5141,5 +5167,266 @@ mod tests {
             )
             .unwrap();
         assert!(matches!(received, ReceiveResult::Delivered { .. }));
+    }
+
+    #[test]
+    fn wait_many_two_invocations_reports_the_first_ready_spec() {
+        let mut endpoints = Endpoints::new();
+        let mut invocations = Invocations::new();
+        let mut replies = Replies::new();
+        let mut waits = Core::new();
+        let thread = bind_thread(&mut waits);
+        let mut caller_table = Table::new();
+        let mut provider_table = Table::new();
+        let mut buffers = ObjectAuthority::<2, 64>::new();
+        let mut objects = NoExternalObjects;
+        let mut life = Life::new();
+        let caller = start_live(&mut life, 30);
+        let provider = start_live(&mut life, 31);
+        let (_, caller_endpoint, provider_endpoint) = setup_endpoint(
+            &mut endpoints,
+            &mut waits,
+            &mut caller_table,
+            &mut provider_table,
+            provider,
+            &life,
+        );
+        let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+        let first = ipc
+            .invoke_start(
+                &mut caller_table,
+                &mut provider_table,
+                &mut objects,
+                &Policy,
+                &life,
+                invoke_request(caller, caller_endpoint, 1),
+                Deadline::new(1, 1),
+            )
+            .unwrap();
+        let second = ipc
+            .invoke_start(
+                &mut caller_table,
+                &mut provider_table,
+                &mut objects,
+                &Policy,
+                &life,
+                invoke_request(caller, caller_endpoint, 2),
+                Deadline::new(1, 1),
+            )
+            .unwrap();
+        drop(ipc);
+        let spec_buffer = mint_wait_specs(
+            &mut buffers,
+            &mut caller_table,
+            &[
+                WireWaitSpec {
+                    target: first.invocation,
+                    interests: INVOCATION_TERMINAL,
+                    flags: 0,
+                    expected: 0,
+                    user_key: 11,
+                },
+                WireWaitSpec {
+                    target: second.invocation,
+                    interests: INVOCATION_TERMINAL,
+                    flags: 0,
+                    expected: 0,
+                    user_key: 22,
+                },
+            ],
+        );
+        let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+        let WaitStart::Prepared(wait) = ipc
+            .prepare_wait_many(
+                &caller_table,
+                &buffers,
+                thread,
+                wait_many_request(spec_buffer, 2, Deadline::new(100, 1)),
+                Deadline::new(1, 1),
+            )
+            .unwrap()
+        else {
+            panic!("two pending invocations must register")
+        };
+        assert_eq!(
+            ipc.commit_wait(wait, Deadline::new(1, 1)),
+            Ok(WaitCommit::Waiting)
+        );
+        let ReceiveResult::Delivered { reply, .. } = ipc
+            .receive(
+                &mut provider_table,
+                &mut objects,
+                provider_endpoint,
+                provider,
+                Deadline::new(2, 1),
+                RevocationStamp::new(40, 1),
+            )
+            .unwrap()
+        else {
+            panic!("first queued invoke must be delivered")
+        };
+        ipc.reply(
+            &mut provider_table,
+            &mut caller_table,
+            &mut objects,
+            reply,
+            ReplyRequest {
+                provider,
+                now: Deadline::new(3, 1),
+                provider_status: 0,
+                inline: [0; 2],
+                descriptor: RawHandle::INVALID,
+                attachment_count: 0,
+            },
+        )
+        .unwrap();
+        let woken = ipc.take_wait_result(wait).unwrap();
+        assert_eq!(woken.status, KernelStatus::Success);
+        assert_eq!(woken.spec_index, 0);
+        assert_eq!(woken.user_key, 11);
+        assert_eq!(
+            ipc.invocation_result(&caller_table, second.invocation),
+            Err(KernelStatus::WouldBlock)
+        );
+        caller_table.close(first.invocation, &mut ipc).unwrap();
+        caller_table.close(second.invocation, &mut ipc).unwrap();
+    }
+
+    #[test]
+    fn wait_cancel_and_timeout_do_not_cancel_pending_invocations() {
+        let mut endpoints = Endpoints::new();
+        let mut invocations = Invocations::new();
+        let mut replies = Replies::new();
+        let mut waits = Core::new();
+        let thread = bind_thread(&mut waits);
+        let mut caller_table = Table::new();
+        let mut provider_table = Table::new();
+        let mut buffers = ObjectAuthority::<2, 64>::new();
+        let mut objects = NoExternalObjects;
+        let mut life = Life::new();
+        let caller = start_live(&mut life, 30);
+        let provider = start_live(&mut life, 31);
+        let (_, caller_endpoint, provider_endpoint) = setup_endpoint(
+            &mut endpoints,
+            &mut waits,
+            &mut caller_table,
+            &mut provider_table,
+            provider,
+            &life,
+        );
+        let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+        let first = ipc
+            .invoke_start(
+                &mut caller_table,
+                &mut provider_table,
+                &mut objects,
+                &Policy,
+                &life,
+                invoke_request(caller, caller_endpoint, 1),
+                Deadline::new(1, 1),
+            )
+            .unwrap();
+        let second = ipc
+            .invoke_start(
+                &mut caller_table,
+                &mut provider_table,
+                &mut objects,
+                &Policy,
+                &life,
+                invoke_request(caller, caller_endpoint, 2),
+                Deadline::new(1, 1),
+            )
+            .unwrap();
+        drop(ipc);
+        let spec_buffer = mint_wait_specs(
+            &mut buffers,
+            &mut caller_table,
+            &[
+                WireWaitSpec {
+                    target: first.invocation,
+                    interests: INVOCATION_TERMINAL,
+                    flags: 0,
+                    expected: 0,
+                    user_key: 1,
+                },
+                WireWaitSpec {
+                    target: second.invocation,
+                    interests: INVOCATION_TERMINAL,
+                    flags: 0,
+                    expected: 0,
+                    user_key: 2,
+                },
+            ],
+        );
+        let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+        let WaitStart::Prepared(cancelled) = ipc
+            .prepare_wait_many(
+                &caller_table,
+                &buffers,
+                thread,
+                wait_many_request(spec_buffer, 2, Deadline::new(100, 1)),
+                Deadline::new(1, 1),
+            )
+            .unwrap()
+        else {
+            panic!("pending invocations must register")
+        };
+        ipc.commit_wait(cancelled, Deadline::new(1, 1)).unwrap();
+        assert_eq!(ipc.cancel_wait(cancelled, CancelCause::Cancelled), Ok(true));
+        assert_eq!(
+            ipc.take_wait_result(cancelled).unwrap().status,
+            KernelStatus::Cancelled
+        );
+        assert_eq!(
+            ipc.invocation_result(&caller_table, first.invocation),
+            Err(KernelStatus::WouldBlock)
+        );
+        assert_eq!(
+            ipc.invocation_result(&caller_table, second.invocation),
+            Err(KernelStatus::WouldBlock)
+        );
+
+        let WaitStart::Prepared(timed) = ipc
+            .prepare_wait_many(
+                &caller_table,
+                &buffers,
+                thread,
+                wait_many_request(spec_buffer, 2, Deadline::new(50, 1)),
+                Deadline::new(1, 1),
+            )
+            .unwrap()
+        else {
+            panic!("second wait must register after cancel")
+        };
+        ipc.commit_wait(timed, Deadline::new(1, 1)).unwrap();
+        assert_eq!(ipc.expire_waits(Deadline::new(50, 1)).as_slice(), &[timed]);
+        assert_eq!(
+            ipc.take_wait_result(timed).unwrap().status,
+            KernelStatus::DeadlineExceeded
+        );
+        let first_recv = ipc
+            .receive(
+                &mut provider_table,
+                &mut objects,
+                provider_endpoint,
+                provider,
+                Deadline::new(2, 1),
+                RevocationStamp::new(40, 1),
+            )
+            .unwrap();
+        let second_recv = ipc
+            .receive(
+                &mut provider_table,
+                &mut objects,
+                provider_endpoint,
+                provider,
+                Deadline::new(3, 1),
+                RevocationStamp::new(40, 2),
+            )
+            .unwrap();
+        assert!(matches!(first_recv, ReceiveResult::Delivered { .. }));
+        assert!(matches!(second_recv, ReceiveResult::Delivered { .. }));
+        caller_table.close(first.invocation, &mut ipc).unwrap();
+        caller_table.close(second.invocation, &mut ipc).unwrap();
     }
 }

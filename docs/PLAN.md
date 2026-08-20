@@ -405,8 +405,9 @@
     再进入唯一 WaitCore。消费端没有 WaitReceive 的 Endpoint 在 registration 前
     拒绝。阻塞 Receive 融合等于 wait(RequestAvailable) → Receive。
     D90 freeze 经 `declare_exit_with_waits` 终结 bound wait 为 ProcessExiting，
-    不把 Waiting Thread 返回用户态。production composite 与 `wait_control`
-    trap 仍未接入。
+    不把 Waiting Thread 返回用户态。`wait_many` 已覆盖双 Invocation source：
+    先 ready 的 spec 唤醒；wait Cancel/timeout 不等于 Cancel invocation。
+    production composite 与 `wait_control` trap 仍未接入。
   - 尚未完成：把 Process/Thread facet 接入 production composite object
     authority，并把 revoke/death 与 source detach 置于同一 gate；production
     `wait_control`、恢复时
@@ -508,7 +509,7 @@
     Close 不 Cancel、reply/cancel/deadline/provider-death 竞争、伪造 provider/epoch、
     缺失 Wait right/非法 interest、创建过期/跨 epoch 无副作用，以及 Send 的
     continuation-only 引用与禁止 Reply；连同 AUTH/WAIT、
-    6 个 Endpoint lifecycle/queue test 和 31 个 composite IPC test，当前 kernel
+    6 个 Endpoint lifecycle/queue test 和 33 个 composite IPC test，当前 kernel
     library 为 IPC/AUTH/WAIT 测试；LIFE-1 另有 StartCommit/D90 与 SealedCaller 测试。
     shared library 为 14 tests，并通过 library `-D warnings`
     Clippy。

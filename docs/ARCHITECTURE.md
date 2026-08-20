@@ -1179,7 +1179,8 @@ resource charge 账本尚未展开。formal `cap_invoke` 已能把 Endpoint
 Start/Send/Receive 分进同一 IPC gate 并返回 `a0..a3`。host Blocking 融合等于
 InvokeStart → wait(Invocation.Terminal) → TakeResult；阻塞 Receive 等于
 wait(Endpoint.RequestAvailable) → Receive。`prepare_wait_many` 已能解析
-Endpoint/Invocation handle。生产 trap 仍未把这些路径挂到 Thread park。
+Endpoint/Invocation handle，并支持同一 wait 上的多个 Invocation source；
+wait 的 Cancel/timeout 不 Cancel 仍 Pending 的 invocation。生产 trap 仍未把这些路径挂到 Thread park。
 reclaim reserve、production Process-table/object router、
 formal trap 和 direct handoff 都未接入。任何 production 路径在这些边界完成前
 都不得把 low-level `enqueue_bound_invocation` 暴露为普通调用接口。
