@@ -1155,10 +1155,12 @@ kernel-owned immutable Invocation record，Receive/TakeResult 都返回 fixed bo
 array。永久失效的 request delivery head 会 terminal+cleanup 后继续 FIFO，
 Cancel/deadline/provider death 与 Reply 共用同一 request 清理路径；result
 Move/Delegate 则由 object-level one-shot TakeResult 交付或 abandon。publication fact
-尚未由 sealed AssemblyRevision permit 铸造；CallerContext 目前只有 exact caller
-Process ObjectRef，还没有 User/Workspace/Package/GrantSnapshot/delegation/charge/audit
-全量盖章；Blocking 融合、Send、reclaim reserve、production Process-table/object
-router、formal trap 和 direct handoff 都未接入。任何 production 路径在这些边界完成前
+尚未由 sealed AssemblyRevision permit 铸造。InvokeStart 已从 Live StartCommit
+观察 `SealedCaller`（User/Workspace/PackageInstance/GrantSnapshot），Receive 交付
+的 `CallContext` 第一跳 origin 与 current_sender 相同，payload 自报的 Process
+ObjectRef 不能通过 identity lookup。delegation chain、独立 AuditTraceId 与
+resource charge 账本尚未展开；Blocking 融合、Send、reclaim reserve、production
+Process-table/object router、formal trap 和 direct handoff 都未接入。任何 production 路径在这些边界完成前
 都不得把 low-level `enqueue_bound_invocation` 暴露为普通调用接口。
 
 #### 2.16.4 激活、解析与稳态调用路径

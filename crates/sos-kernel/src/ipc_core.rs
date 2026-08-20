@@ -1,9 +1,9 @@
 //! Endpoint、Invocation、Reply 与 WaitCore 的唯一组合提交边界。
 //!
 //! 各 arena 模块分别证明对象内部状态；本模块负责跨 arena/HandleTable 的全成或全不成
-//! 关系。它仍是 host-testable mechanism，不是 production trap dispatcher：完整
-//! ExecutionContext/GrantSnapshot、sealed publication permit 与 production table registry
-//! 尚未接入；request/result descriptor attachment 已在本 gate 内完成事务化。
+//! 关系。它仍是 host-testable mechanism，不是 production trap dispatcher：
+//! InvokeStart 的 CallerContext 已从 Live StartCommit 盖章；sealed publication
+//! permit 与 production table registry 尚未接入。
 
 use crate::capability::{
     abort_request_attachments, abort_result_attachments, commit_request_attachment_delivery,
@@ -20,10 +20,23 @@ use crate::invocation::{
     CallId, InvocationArena, InvocationAuthority, InvocationBinding, InvocationRequest,
     InvocationResult, INVOCATION_CANCEL, INVOCATION_TAKE_RESULT, INVOCATION_WAIT,
 };
+use crate::lifecycle::{CallerIdentityAccess, SealedCaller};
 use crate::reply::{ReplyArena, REPLY_USE};
 use crate::wait::{WaitCore, WakeBatch};
 use security::{Deadline, GrantBounds, GrantCeiling, GrantUseError, RevocationStamp, Rights};
 use shared::kernel_abi::{HandleType, KernelStatus, RawHandle, MAX_HANDLE_ATTACHMENTS};
+
+/// 一次 dispatch 的内核盖章调用上下文。身份来自 StartCommit，不来自 payload。
+/// 第一跳 origin 与 current_sender 相同；delegation/audit 链尚未展开。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CallContext {
+    pub call: CallId,
+    pub origin: SealedCaller,
+    pub current_sender: SealedCaller,
+    pub charge_owner: ObjectRef,
+    pub deadline: Deadline,
+    pub revocation: RevocationStamp,
+}
 
 /// immutable operation-set registry 的内核侧查询 facet。实现只能查询 publication 已
 /// 绑定的 exact fact，不得在稳态调用中重新按名字/最新版求解 provider。
@@ -62,6 +75,7 @@ pub enum ReceiveResult<const THREADS: usize> {
         reply: RawHandle,
         call: CallId,
         caller: ObjectRef,
+        context: CallContext,
         request: InvocationRequest,
         attachment_count: u8,
         attachments: [RawHandle; MAX_HANDLE_ATTACHMENTS as usize],
@@ -157,9 +171,11 @@ impl<
 
     /// slow-path InvokeStart。caller Endpoint grant、immutable operation policy、输出
     /// handle slot、Invocation/source 和 queue readiness 全部在 publish 前验证。
+    #[allow(clippy::too_many_arguments)]
     pub fn invoke_start<
         P: InterfacePolicyAccess,
         O: ObjectAccess,
+        I: CallerIdentityAccess,
         const CALLER_HANDLES: usize,
         const PROVIDER_HANDLES: usize,
     >(
@@ -168,10 +184,12 @@ impl<
         provider_table: &mut HandleTable<PROVIDER_HANDLES>,
         external_objects: &mut O,
         policy: &P,
+        identities: &I,
         request: InvokeStartRequest,
         now: Deadline,
     ) -> Result<InvokeStartResult<THREADS>, KernelStatus> {
         validate_process(request.caller)?;
+        let caller_identity = identities.sealed_caller(request.caller)?;
         if caller_table.available() == 0 {
             return Err(KernelStatus::HandleTableFull);
         }
@@ -228,7 +246,7 @@ impl<
             let mut invocation_authority = InvocationAuthority::new(self.invocations, self.waits);
             let invocation = invocation_authority.create(
                 InvocationBinding {
-                    caller: request.caller,
+                    caller: caller_identity,
                     provider: route.provider,
                     endpoint: endpoint_capability.object,
                     endpoint_epoch: route.endpoint_epoch,
@@ -512,10 +530,24 @@ impl<
             let reply_handle = provider_table
                 .issue(reply, reply_grant)
                 .expect("preflighted provider handle slot must publish");
+            let origin = InvocationAuthority::new(self.invocations, self.waits)
+                .caller_identity(invocation)
+                .expect("delivered invocation must retain sealed caller");
             return Ok(ReceiveResult::Delivered {
                 reply: reply_handle,
                 call: binding.call,
                 caller: binding.caller,
+                context: CallContext {
+                    call: binding.call,
+                    origin,
+                    current_sender: origin,
+                    charge_owner: origin.process,
+                    deadline: binding.deadline,
+                    revocation: self
+                        .invocations
+                        .current_revocation(invocation)
+                        .expect("delivered invocation must retain revocation"),
+                },
                 request,
                 attachment_count,
                 attachments,
@@ -1218,6 +1250,7 @@ mod tests {
     type Replies = ReplyArena<4>;
     type Core = WaitCore<2, 10, 8>;
     type Table = HandleTable<8>;
+    type Life = crate::lifecycle::StartCommitAuthority<2, 2, 2, 4>;
 
     struct Policy;
 
@@ -1269,6 +1302,46 @@ mod tests {
                 "zero-attachment test must not release external objects"
             );
         }
+    }
+
+    fn start_live(life: &mut Life, package: u64) -> ObjectRef {
+        use crate::lifecycle::{
+            AddressSpaceId, AssemblyRevision, ExecutionContext, GrantSnapshotId, LaunchOperationId,
+            LifecycleEpoch, PackageInstanceId, PermitIssuer, UserId, WorkspaceId,
+        };
+        let process = life
+            .allocate_draft(LifecycleEpoch::new(1).unwrap())
+            .unwrap();
+        life.prepare(
+            process,
+            ExecutionContext {
+                user: UserId::new(10).unwrap(),
+                workspace: WorkspaceId::new(20).unwrap(),
+                package_instance: PackageInstanceId::new(package).unwrap(),
+            },
+            GrantSnapshotId::new(40).unwrap(),
+            AddressSpaceId::new(1, process.generation).unwrap(),
+            KERNEL_ABI_REVISION,
+        )
+        .unwrap();
+        let permit = life
+            .seal_permit(
+                PermitIssuer::Assembler {
+                    assembly: AssemblyRevision::new(60).unwrap(),
+                },
+                LaunchOperationId::new(package).unwrap(),
+                process,
+            )
+            .unwrap();
+        let mut source: HandleTable<1> = HandleTable::new();
+        life.start_commit(
+            &mut source,
+            permit,
+            &NoExternalObjects,
+            Deadline::new(50, 3),
+        )
+        .unwrap();
+        process
     }
 
     struct AttachmentObjects {
@@ -1499,8 +1572,9 @@ mod tests {
         let mut caller_table = Table::new();
         let mut provider_table = Table::new();
         let mut objects = NoExternalObjects;
-        let caller = object(HandleType::Process, 1);
-        let provider = object(HandleType::Process, 2);
+        let mut life = Life::new();
+        let caller = start_live(&mut life, 30);
+        let provider = start_live(&mut life, 31);
         let (_endpoint, caller_endpoint, provider_endpoint) = setup_endpoint(
             &mut endpoints,
             &mut waits,
@@ -1516,6 +1590,7 @@ mod tests {
                 &mut provider_table,
                 &mut objects,
                 &Policy,
+                &life,
                 invoke_request(caller, caller_endpoint, 1),
                 Deadline::new(1, 1),
             )
@@ -1534,6 +1609,7 @@ mod tests {
             reply,
             call,
             caller: observed_caller,
+            context,
             request: observed_request,
             ..
         } = received
@@ -1542,6 +1618,13 @@ mod tests {
         };
         assert_eq!(call, started.call);
         assert_eq!(observed_caller, caller);
+        assert_eq!(context.origin.process, caller);
+        assert_eq!(context.current_sender.process, caller);
+        assert_eq!(context.charge_owner, caller);
+        assert_eq!(
+            context.origin.package_instance,
+            crate::lifecycle::PackageInstanceId::new(30).unwrap()
+        );
         assert_eq!(observed_request, request());
 
         assert_eq!(
@@ -1593,6 +1676,40 @@ mod tests {
     }
 
     #[test]
+    fn invoke_start_rejects_a_process_ref_that_was_not_startcommitted() {
+        let mut endpoints = Endpoints::new();
+        let mut invocations = Invocations::new();
+        let mut replies = Replies::new();
+        let mut waits = Core::new();
+        let mut caller_table = Table::new();
+        let mut provider_table = Table::new();
+        let mut objects = NoExternalObjects;
+        let mut life = Life::new();
+        let provider = start_live(&mut life, 31);
+        let (_, caller_endpoint, _) = setup_endpoint(
+            &mut endpoints,
+            &mut waits,
+            &mut caller_table,
+            &mut provider_table,
+            provider,
+        );
+        let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+        let guessed = object(HandleType::Process, 9);
+        assert_eq!(
+            ipc.invoke_start(
+                &mut caller_table,
+                &mut provider_table,
+                &mut objects,
+                &Policy,
+                &life,
+                invoke_request(guessed, caller_endpoint, 1),
+                Deadline::new(1, 1),
+            ),
+            Err(KernelStatus::InvalidHandle)
+        );
+    }
+
+    #[test]
     fn duplicate_reply_handles_share_one_object_level_consumption() {
         let mut endpoints = Endpoints::new();
         let mut invocations = Invocations::new();
@@ -1601,8 +1718,9 @@ mod tests {
         let mut caller_table = Table::new();
         let mut provider_table = Table::new();
         let mut objects = NoExternalObjects;
-        let caller = object(HandleType::Process, 1);
-        let provider = object(HandleType::Process, 2);
+        let mut life = Life::new();
+        let caller = start_live(&mut life, 30);
+        let provider = start_live(&mut life, 31);
         let (_, caller_endpoint, provider_endpoint) = setup_endpoint(
             &mut endpoints,
             &mut waits,
@@ -1617,6 +1735,7 @@ mod tests {
                 &mut provider_table,
                 &mut objects,
                 &Policy,
+                &life,
                 invoke_request(caller, caller_endpoint, 2),
                 Deadline::new(1, 1),
             )
@@ -1686,8 +1805,9 @@ mod tests {
         let mut caller_table = Table::new();
         let mut provider_table = Table::new();
         let mut objects = NoExternalObjects;
-        let caller = object(HandleType::Process, 1);
-        let provider = object(HandleType::Process, 2);
+        let mut life = Life::new();
+        let caller = start_live(&mut life, 30);
+        let provider = start_live(&mut life, 31);
         let (_, caller_endpoint, provider_endpoint) = setup_endpoint(
             &mut endpoints,
             &mut waits,
@@ -1702,6 +1822,7 @@ mod tests {
                 &mut provider_table,
                 &mut objects,
                 &Policy,
+                &life,
                 invoke_request(caller, caller_endpoint, 3),
                 Deadline::new(1, 1),
             )
@@ -1743,8 +1864,9 @@ mod tests {
         let mut caller_table = Table::new();
         let mut provider_table = Table::new();
         let mut objects = NoExternalObjects;
-        let caller = object(HandleType::Process, 1);
-        let provider = object(HandleType::Process, 2);
+        let mut life = Life::new();
+        let caller = start_live(&mut life, 30);
+        let provider = start_live(&mut life, 31);
         let (_endpoint, caller_endpoint, provider_endpoint) = setup_endpoint(
             &mut endpoints,
             &mut waits,
@@ -1759,6 +1881,7 @@ mod tests {
                 &mut provider_table,
                 &mut objects,
                 &Policy,
+                &life,
                 invoke_request(caller, caller_endpoint, 31),
                 Deadline::new(1, 1),
             )
@@ -1769,6 +1892,7 @@ mod tests {
                 &mut provider_table,
                 &mut objects,
                 &Policy,
+                &life,
                 invoke_request(caller, caller_endpoint, 32),
                 Deadline::new(1, 1),
             )
@@ -1834,8 +1958,9 @@ mod tests {
         let mut caller_table = Table::new();
         let mut provider_table = Table::new();
         let mut objects = NoExternalObjects;
-        let caller = object(HandleType::Process, 1);
-        let provider = object(HandleType::Process, 2);
+        let mut life = Life::new();
+        let caller = start_live(&mut life, 30);
+        let provider = start_live(&mut life, 31);
         let (_first_endpoint, first_caller_endpoint, _first_provider_endpoint) = setup_endpoint(
             &mut endpoints,
             &mut waits,
@@ -1857,6 +1982,7 @@ mod tests {
                 &mut provider_table,
                 &mut objects,
                 &Policy,
+                &life,
                 invoke_request(caller, first_caller_endpoint, 4),
                 Deadline::new(1, 1),
             )
@@ -1867,6 +1993,7 @@ mod tests {
                 &mut provider_table,
                 &mut objects,
                 &Policy,
+                &life,
                 invoke_request(caller, second_caller_endpoint, 5),
                 Deadline::new(1, 1),
             )
@@ -1895,8 +2022,9 @@ mod tests {
         let mut waits = Core::new();
         let mut caller_table = Table::new();
         let mut provider_table = Table::new();
-        let caller = object(HandleType::Process, 1);
-        let provider = object(HandleType::Process, 2);
+        let mut life = Life::new();
+        let caller = start_live(&mut life, 30);
+        let provider = start_live(&mut life, 31);
         let (_, caller_endpoint, provider_endpoint) = setup_endpoint(
             &mut endpoints,
             &mut waits,
@@ -1941,6 +2069,7 @@ mod tests {
                 &mut provider_table,
                 &mut objects,
                 &AttachmentPolicy,
+                &life,
                 attached_invoke_request(caller, caller_endpoint, 41, descriptor, 2),
                 Deadline::new(1, 1),
             )
@@ -2020,8 +2149,9 @@ mod tests {
         let mut waits = Core::new();
         let mut caller_table = Table::new();
         let mut provider_table = Table::new();
-        let caller = object(HandleType::Process, 1);
-        let provider = object(HandleType::Process, 2);
+        let mut life = Life::new();
+        let caller = start_live(&mut life, 30);
+        let provider = start_live(&mut life, 31);
         let (_, caller_endpoint, provider_endpoint) = setup_endpoint(
             &mut endpoints,
             &mut waits,
@@ -2056,6 +2186,7 @@ mod tests {
                 &mut provider_table,
                 &mut objects,
                 &AttachmentPolicy,
+                &life,
                 attached_invoke_request(caller, caller_endpoint, 42, descriptor, 1),
                 Deadline::new(1, 1),
             )
@@ -2098,8 +2229,9 @@ mod tests {
         let mut waits = Core::new();
         let mut caller_table = Table::new();
         let mut provider_table = Table::new();
-        let caller = object(HandleType::Process, 1);
-        let provider = object(HandleType::Process, 2);
+        let mut life = Life::new();
+        let caller = start_live(&mut life, 30);
+        let provider = start_live(&mut life, 31);
         let (_, caller_endpoint, provider_endpoint) = setup_endpoint(
             &mut endpoints,
             &mut waits,
@@ -2134,6 +2266,7 @@ mod tests {
                 &mut provider_table,
                 &mut objects,
                 &AttachmentPolicy,
+                &life,
                 attached_invoke_request(caller, caller_endpoint, 44, descriptor, 1),
                 Deadline::new(1, 1),
             )
@@ -2174,8 +2307,9 @@ mod tests {
         let mut waits = Core::new();
         let mut caller_table = Table::new();
         let mut provider_table = Table::new();
-        let caller = object(HandleType::Process, 1);
-        let provider = object(HandleType::Process, 2);
+        let mut life = Life::new();
+        let caller = start_live(&mut life, 30);
+        let provider = start_live(&mut life, 31);
         let (_, caller_endpoint, _) = setup_endpoint(
             &mut endpoints,
             &mut waits,
@@ -2210,6 +2344,7 @@ mod tests {
                 &mut provider_table,
                 &mut objects,
                 &AttachmentPolicy,
+                &life,
                 attached_invoke_request(caller, caller_endpoint, 43, descriptor, 1),
                 Deadline::new(1, 1),
             )
@@ -2242,8 +2377,9 @@ mod tests {
         let mut waits = Core::new();
         let mut caller_table = Table::new();
         let mut provider_table = Table::new();
-        let caller = object(HandleType::Process, 1);
-        let provider = object(HandleType::Process, 2);
+        let mut life = Life::new();
+        let caller = start_live(&mut life, 30);
+        let provider = start_live(&mut life, 31);
         let (_, caller_endpoint, provider_endpoint) = setup_endpoint(
             &mut endpoints,
             &mut waits,
@@ -2286,6 +2422,7 @@ mod tests {
                 &mut provider_table,
                 &mut objects,
                 &Policy,
+                &life,
                 invoke_request(caller, caller_endpoint, 51),
                 Deadline::new(1, 1),
             )
@@ -2396,8 +2533,9 @@ mod tests {
         let mut waits = Core::new();
         let mut caller_table = Table::new();
         let mut provider_table = Table::new();
-        let caller = object(HandleType::Process, 1);
-        let provider = object(HandleType::Process, 2);
+        let mut life = Life::new();
+        let caller = start_live(&mut life, 30);
+        let provider = start_live(&mut life, 31);
         let (_, caller_endpoint, provider_endpoint) = setup_endpoint(
             &mut endpoints,
             &mut waits,
@@ -2432,6 +2570,7 @@ mod tests {
                 &mut provider_table,
                 &mut objects,
                 &Policy,
+                &life,
                 invoke_request(caller, caller_endpoint, 52),
                 Deadline::new(1, 1),
             )
@@ -2501,8 +2640,9 @@ mod tests {
         let mut waits = Core::new();
         let mut caller_table = Table::new();
         let mut provider_table = Table::new();
-        let caller = object(HandleType::Process, 1);
-        let provider = object(HandleType::Process, 2);
+        let mut life = Life::new();
+        let caller = start_live(&mut life, 30);
+        let provider = start_live(&mut life, 31);
         let (_, caller_endpoint, provider_endpoint) = setup_endpoint(
             &mut endpoints,
             &mut waits,
@@ -2537,6 +2677,7 @@ mod tests {
                 &mut provider_table,
                 &mut objects,
                 &Policy,
+                &life,
                 invoke_request(caller, caller_endpoint, 53),
                 Deadline::new(1, 1),
             )
@@ -2587,8 +2728,9 @@ mod tests {
         let mut waits = Core::new();
         let mut caller_table = Table::new();
         let mut provider_table = Table::new();
-        let caller = object(HandleType::Process, 1);
-        let provider = object(HandleType::Process, 2);
+        let mut life = Life::new();
+        let caller = start_live(&mut life, 30);
+        let provider = start_live(&mut life, 31);
         let (_, caller_endpoint, provider_endpoint) = setup_endpoint(
             &mut endpoints,
             &mut waits,
@@ -2623,6 +2765,7 @@ mod tests {
                 &mut provider_table,
                 &mut objects,
                 &Policy,
+                &life,
                 invoke_request(caller, caller_endpoint, 54),
                 Deadline::new(1, 1),
             )
@@ -2697,8 +2840,9 @@ mod tests {
         let mut caller_table = Table::new();
         let mut provider_table = Table::new();
         let mut objects = NoExternalObjects;
-        let caller = object(HandleType::Process, 1);
-        let provider = object(HandleType::Process, 2);
+        let mut life = Life::new();
+        let caller = start_live(&mut life, 30);
+        let provider = start_live(&mut life, 31);
         let (endpoint, caller_endpoint, _) = setup_endpoint(
             &mut endpoints,
             &mut waits,
@@ -2714,6 +2858,7 @@ mod tests {
                 &mut provider_table,
                 &mut objects,
                 &Deny,
+                &life,
                 invoke_request(caller, caller_endpoint, 6),
                 Deadline::new(1, 1),
             ),

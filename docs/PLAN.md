@@ -382,8 +382,8 @@
     ClockEpoch，以及 formal BufferHandle/typed target、错权/interest/reserved bits、
     expired request 不读取 descriptor、target revoke 和 Thread generation 复用。连同
     AUTH-1/descriptor/attachment 的 29 个、IPC-1 的 24 个
-    Invocation/Endpoint/composite test，加上 LIFE-1 的 18 个 StartCommit/D90 测试后
-    当前 kernel library 共 86 个机制测试；shared
+    Invocation/Endpoint/composite test，加上 LIFE-1 StartCommit/D90/SealedCaller
+    后当前 kernel library 共 88 个机制测试；shared
     的 WaitSpec/InvocationDescriptor/HandleAttachment endian roundtrip 也已进入 ABI
     gate。
   - production lifecycle 接入后，RISC-V release/ELF/债务门与完整 QEMU VERIFY
@@ -490,14 +490,17 @@
     Close 不 Cancel、reply/cancel/deadline/provider-death 竞争、伪造 provider/epoch、
     缺失 Wait right/非法 interest，以及创建过期/跨 epoch 无副作用；连同 AUTH/WAIT、
     6 个 Endpoint lifecycle/queue test 和 14 个 composite IPC test，当前 kernel
-    library 为 68 个 IPC/AUTH/WAIT 测试；LIFE-1 另有 18 个 StartCommit/D90 测试。
+    library 为 IPC/AUTH/WAIT 测试；LIFE-1 另有 StartCommit/D90 与 SealedCaller 测试。
     shared library 为 14 tests，并通过 library `-D warnings`
     Clippy。
-  - 尚未完成：sealed publication permit 的实际校验/消费、可信完整
-    CallContext/GrantSnapshot 与 resource charge 绑定、正式 typed `cap_invoke`
-    dispatch、Blocking 融合/Send、production Process-table/object authority 与 trap 接线、
-    资源归因/reclaim reserve、direct
-    handoff 与 T4/T5 竞争。因此当前只表示 IPC-1 已开始，
+  - InvokeStart 已要求 `CallerIdentityAccess`：只有 Live StartCommit 的
+    `SealedCaller` 能进入 Invocation；Receive 交付 `CallContext`（第一跳 origin
+    = current_sender，charge_owner = origin process）。猜 Process 槽在 lookup
+    失败，不进入队列。
+  - 尚未完成：sealed publication permit 的实际校验/消费、delegation/audit/
+    resource-charge 全量 CallContext、正式 typed `cap_invoke` dispatch、Blocking
+    融合/Send、production Process-table/object authority 与 trap 接线、资源归因/
+    reclaim reserve、direct handoff 与 T4/T5 竞争。因此当前只表示 IPC-1 已开始，
     不表示生产 IPC 或 Native ABI runtime 已切换。
 - **Depends on**：AUTH-1、WAIT-1。
 - **Architecture**：§2.16、§2.24.2/6/8 / D82–D89/D110。
@@ -524,7 +527,7 @@
   generation 复用，旧 ProcessId 只命中 tombstone/CompletionRecord。Live 之后的
   动态 handle 必须经 lifecycle gate 安装，freeze 先提交则 `ProcessExiting`，
   安装先提交则进入 attachment snapshot；StartPermit 槽在 abort/finalize 后回收。
-  18 个 lifecycle 测试已进入 kernel library gate。
+  19 个 lifecycle 测试已进入 kernel library gate。
   生产 `create_process`/`exit_process` 故意未切换：§2.15.1/§2.18.3 禁止内核
   从 PID、镜像路径或 well-known 角色补齐 ExecutionContext，也禁止内核在
   freeze 后代替 PM 宣告 reclaim 完成。StartPermit wire、BootServiceSet handoff、

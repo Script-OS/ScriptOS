@@ -6,6 +6,7 @@
 //! 组合；本模块不重复持有 HandleTable，也不实现 production trap dispatcher。
 
 use crate::capability::{ObjectAccess, ObjectRef};
+use crate::lifecycle::SealedCaller;
 use crate::wait::{WaitCore, WaitObjectAccess, WaitSourceId, WakeBatch};
 use security::{Deadline, RevocationStamp, Rights};
 use shared::kernel_abi::{
@@ -81,7 +82,7 @@ impl InvocationRequest {
 /// Endpoint dispatch 在发布 Invocation 前已经固化的不可变身份和期限绑定。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InvocationBinding {
-    pub caller: ObjectRef,
+    pub caller: SealedCaller,
     pub provider: ObjectRef,
     pub endpoint: ObjectRef,
     pub endpoint_epoch: u64,
@@ -137,7 +138,7 @@ enum InvocationState {
 struct LiveInvocation {
     generation: u32,
     call: CallId,
-    caller: ObjectRef,
+    caller: SealedCaller,
     provider: ObjectRef,
     endpoint: ObjectRef,
     endpoint_epoch: u64,
@@ -240,7 +241,7 @@ impl<
         binding: InvocationBinding,
         now: Deadline,
     ) -> Result<ObjectRef, KernelStatus> {
-        validate_typed_ref(binding.caller, HandleType::Process)?;
+        validate_typed_ref(binding.caller.process, HandleType::Process)?;
         validate_typed_ref(binding.provider, HandleType::Process)?;
         validate_typed_ref(binding.endpoint, HandleType::Endpoint)?;
         if binding.endpoint_epoch == 0 {
@@ -294,6 +295,10 @@ impl<
     }
 
     pub fn caller(&self, object: ObjectRef) -> Result<ObjectRef, KernelStatus> {
+        Ok(self.locate(object)?.caller.process)
+    }
+
+    pub fn caller_identity(&self, object: ObjectRef) -> Result<SealedCaller, KernelStatus> {
         Ok(self.locate(object)?.caller)
     }
 
@@ -305,7 +310,7 @@ impl<
         let live = self.locate(object)?;
         Ok(InvocationReplyBinding {
             call: live.call,
-            caller: live.caller,
+            caller: live.caller.process,
             authority: ReplyAuthority {
                 provider: live.provider,
                 endpoint: live.endpoint,
@@ -695,6 +700,17 @@ mod tests {
         RevocationStamp::new(9, 1)
     }
 
+    fn sealed(process: ObjectRef) -> SealedCaller {
+        use crate::lifecycle::{GrantSnapshotId, PackageInstanceId, UserId, WorkspaceId};
+        SealedCaller {
+            process,
+            user: UserId::new(1).unwrap(),
+            workspace: WorkspaceId::new(2).unwrap(),
+            package_instance: PackageInstanceId::new(3).unwrap(),
+            grant_snapshot: GrantSnapshotId::new(4).unwrap(),
+        }
+    }
+
     fn binding(
         caller: ObjectRef,
         provider: ObjectRef,
@@ -703,7 +719,7 @@ mod tests {
         deadline: Deadline,
     ) -> InvocationBinding {
         InvocationBinding {
-            caller,
+            caller: sealed(caller),
             provider,
             endpoint,
             endpoint_epoch,
