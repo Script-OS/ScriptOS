@@ -1655,12 +1655,16 @@ ExecutionContext、AddressSpace 令牌、首 Thread 和已经 staging 的
 InitialHandleTable，并盖章 `StartFact`。失败保持 Prepared 或进入 `StartFailed`，
 不把槽退回 Vacant，也不把 Thread 标 Ready。freeze commit 固定不可变
 `TerminationFact` 和只读 attachment snapshot，关闭 live attachment 门，并把该
-Process 的全部 Thread 置 Frozen；未发布 Prepare 必须先 abort。PM 侧 reclaim 目前
-只记录内核机制域（HandleTable、AddressSpace）的幂等 receipt；receipt 齐全后
-finalize 才 `close_all`、释放 Thread 槽并以新 generation 复用 Process 槽，旧
-ProcessId 只命中 tombstone 上的 `CompletionRecord`。这仍不是生产路径：
-`create_process`/`exit_process` 继续在一个函数里装配或立即销毁 POC 根/queue/
-初始 Thread，StartPermit wire 和真实 MM/IPC reclaim 也尚未实现。
+Process 的全部 Thread 置 Frozen；未发布 Prepare 必须先 abort。Live 之后的动态
+handle 经同一 gate 安装：install 先提交则进入 freeze snapshot，freeze 先提交则
+返回 `ProcessExiting`。PM 侧 reclaim 目前只记录内核机制域（HandleTable、
+AddressSpace）的幂等 receipt；receipt 齐全后 finalize 才 `close_all`、释放
+Thread 槽、回收 StartPermit 槽，并以新 generation 复用 Process 槽，旧 ProcessId
+只命中 tombstone 上的 `CompletionRecord`。这仍不是生产路径：POC
+`create_process`/`exit_process` 继续立即装配或销毁根/queue/初始 Thread。内核
+不得把 well-known PID 或镜像地址编成 BootServiceSet `ExecutionContext`，也不得
+在 freeze 后自行签发 MM/IPC reclaim receipt；那两条路径分别属于 BOOT-1 与 PM
+协调的 D90 reclaim。
 
 入口由 manifest 显式声明行为，不靠包类别或文件名猜测：
 

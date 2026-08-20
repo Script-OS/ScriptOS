@@ -14,7 +14,7 @@ use crate::capability::{
     abort_initial_handles, commit_initial_handles, prepare_initial_handles, HandleTable,
     ObjectAccess, ObjectRef, TransferRequest, MAX_HANDLES_PER_PROCESS,
 };
-use security::Deadline;
+use security::{Deadline, GrantCeiling};
 use shared::kernel_abi::{
     HandleType, KernelStatus, RawHandle, KERNEL_ABI_REVISION, MAX_HANDLE_ATTACHMENTS,
 };
@@ -718,6 +718,7 @@ impl<const PROCESSES: usize, const THREADS: usize, const PERMITS: usize, const H
                         process,
                         launch,
                     };
+                    self.recycle_permit_slot(permit_slot, generation);
                 }
             }
         }
@@ -786,6 +787,18 @@ impl<const PROCESSES: usize, const THREADS: usize, const PERMITS: usize, const H
             ProcessSlot::StartFailed { .. } => Err(KernelStatus::StalePermit),
             ProcessSlot::Vacant { .. } | ProcessSlot::Retired => unreachable!(),
         }
+    }
+
+    /// Live 之后的动态 attachment 安装。StartCommit 只关闭 Draft 初始窗口；
+    /// 此后每次发布仍必须经过当前 lifecycle epoch。freeze 先提交则返回
+    /// `ProcessExiting`，已安装项进入 TerminationFact snapshot。
+    pub fn install_live(
+        &mut self,
+        process: ObjectRef,
+        object: ObjectRef,
+        grant: GrantCeiling,
+    ) -> Result<RawHandle, KernelStatus> {
+        self.live_handles(process)?.issue(object, grant)
     }
 
     pub fn declare_exit(
@@ -1007,6 +1020,7 @@ impl<const PROCESSES: usize, const THREADS: usize, const PERMITS: usize, const H
             generation,
             completion: Some(completion),
         };
+        self.recycle_permits_of(process);
         self.processes[slot] = if generation == u32::MAX {
             ProcessSlot::Retired
         } else {
@@ -1133,6 +1147,34 @@ impl<const PROCESSES: usize, const THREADS: usize, const PERMITS: usize, const H
             }
         }
         released
+    }
+
+    fn recycle_permits_of(&mut self, process: ObjectRef) {
+        for slot in 0..PERMITS {
+            match self.permits[slot] {
+                PermitSlot::Consumed { generation, fact } if fact.process == process => {
+                    self.recycle_permit_slot(slot, generation);
+                }
+                PermitSlot::Aborted {
+                    generation,
+                    process: owner,
+                    ..
+                } if owner == process => {
+                    self.recycle_permit_slot(slot, generation);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn recycle_permit_slot(&mut self, slot: usize, generation: u32) {
+        self.permits[slot] = if generation == u32::MAX {
+            PermitSlot::Retired
+        } else {
+            PermitSlot::Vacant {
+                next_generation: generation + 1,
+            }
+        };
     }
 
     fn launch_of(&self, permit: ObjectRef) -> Option<LaunchOperationId> {
@@ -1462,7 +1504,7 @@ mod tests {
         );
         assert_eq!(
             auth.start_commit(&mut source, permit, &objects, Deadline::new(50, 3),),
-            Err(KernelStatus::StalePermit)
+            Err(KernelStatus::StaleHandle)
         );
     }
 
@@ -1883,5 +1925,70 @@ mod tests {
             auth.seal_permit(assembler(), launch(), process),
             Err(KernelStatus::ProcessExiting)
         );
+        assert_eq!(
+            auth.install_live(process, object(HandleType::File, 1, 1), grant(READ, 0)),
+            Err(KernelStatus::ProcessExiting)
+        );
+    }
+
+    #[test]
+    fn live_install_wins_the_freeze_race_and_enters_the_snapshot() {
+        let mut auth = Auth::new();
+        let (process, _, _) = live_process(&mut auth);
+        let attached = object(HandleType::File, 19, 4);
+        let handle = auth
+            .install_live(process, attached, grant(READ, 0))
+            .unwrap();
+        assert!(auth
+            .handles(process)
+            .unwrap()
+            .resolve(handle, HandleType::File, READ)
+            .is_ok());
+        let fact = auth
+            .declare_exit(
+                process,
+                exit_id(),
+                TerminationCause::ExitDeclared,
+                TerminationActor::ProcessSelf,
+                0,
+            )
+            .unwrap();
+        assert_eq!(fact.attachment_count, 1);
+        assert_eq!(fact.attachments[0], Some(attached));
+    }
+
+    #[test]
+    fn permit_slots_recycle_across_completed_generations() {
+        let mut auth = StartCommitAuthority::<1, 1, 1, 1>::new();
+        let mut source: HandleTable<1> = HandleTable::new();
+        for cycle in 0..3 {
+            let process = auth.allocate_draft(epoch()).unwrap();
+            auth.prepare(process, context(), snapshot(), space(), KERNEL_ABI_REVISION)
+                .unwrap();
+            let permit = auth.seal_permit(assembler(), launch(), process).unwrap();
+            auth.start_commit(
+                &mut source,
+                permit,
+                &FakeObjects::new(),
+                Deadline::new(50, 3),
+            )
+            .unwrap();
+            let exit = ExitOperationId::new(90 + cycle).unwrap();
+            auth.declare_exit(
+                process,
+                exit,
+                TerminationCause::ExitDeclared,
+                TerminationActor::ProcessSelf,
+                0,
+            )
+            .unwrap();
+            auth.begin_reclaim(process, exit).unwrap();
+            auth.record_reclaim_receipt(process, exit, ReclaimDomain::HandleTable)
+                .unwrap();
+            auth.record_reclaim_receipt(process, exit, ReclaimDomain::AddressSpace)
+                .unwrap();
+            auth.finalize(process, exit, &mut FakeObjects::new())
+                .unwrap();
+        }
     }
 }
