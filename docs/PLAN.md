@@ -383,7 +383,7 @@
     expired request 不读取 descriptor、target revoke 和 Thread generation 复用。连同
     AUTH-1/descriptor/attachment 的 29 个、IPC-1 的 24 个
     Invocation/Endpoint/composite test，加上 LIFE-1 StartCommit/D90/SealedCaller
-    后当前 kernel library 共 88 个机制测试；shared
+    后当前 kernel library 共 89 个机制测试；shared
     的 WaitSpec/InvocationDescriptor/HandleAttachment endian roundtrip 也已进入 ABI
     gate。
   - production lifecycle 接入后，RISC-V release/ELF/债务门与完整 QEMU VERIFY
@@ -497,11 +497,14 @@
     `SealedCaller` 能进入 Invocation；Receive 交付 `CallContext`（第一跳 origin
     = current_sender，charge_owner = origin process）。猜 Process 槽在 lookup
     失败，不进入队列。
-  - 尚未完成：sealed publication permit 的实际校验/消费、delegation/audit/
-    resource-charge 全量 CallContext、正式 typed `cap_invoke` dispatch、Blocking
-    融合/Send、production Process-table/object authority 与 trap 接线、资源归因/
-    reclaim reserve、direct handoff 与 T4/T5 竞争。因此当前只表示 IPC-1 已开始，
-    不表示生产 IPC 或 Native ABI runtime 已切换。
+  - Endpoint publish 已消费 Assembler/BootServiceSet 一次性 `PublicationPermit`：
+    package/workspace 必须匹配 provider 的 StartCommit 身份，重复消费返回原
+    epoch。IpcAuthority 组合测试已走该路径；低层 `publish` 不再作为组合层入口。
+  - 尚未完成：delegation/audit/resource-charge 全量 CallContext、正式 typed
+    `cap_invoke` dispatch、Blocking 融合/Send、production Process-table/object
+    authority 与 trap 接线、资源归因/reclaim reserve、direct handoff 与 T4/T5
+    竞争。因此当前只表示 IPC-1 已开始，不表示生产 IPC 或 Native ABI runtime
+    已切换。
 - **Depends on**：AUTH-1、WAIT-1。
 - **Architecture**：§2.16、§2.24.2/6/8 / D82–D89/D110。
 - **Goal**：实现 unpublished/published Endpoint、provider-side Receive right、InvokeStart/Blocking、Send、InvocationHandle、一次性 ReplyHandle、attachment 和有界 queue/pool。

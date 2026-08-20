@@ -14,7 +14,8 @@ use crate::capability::{
     TransferRequest,
 };
 use crate::endpoint::{
-    EndpointArena, EndpointAuthority, EndpointPublication, ENDPOINT_INVOKE, ENDPOINT_RECEIVE,
+    EndpointArena, EndpointAuthority, EndpointPublication, PublicationPermitArena, ENDPOINT_INVOKE,
+    ENDPOINT_RECEIVE,
 };
 use crate::invocation::{
     CallId, InvocationArena, InvocationAuthority, InvocationBinding, InvocationRequest,
@@ -167,6 +168,18 @@ impl<
             replies,
             waits,
         }
+    }
+
+    pub fn publish_endpoint<I: CallerIdentityAccess, const PERMITS: usize>(
+        &mut self,
+        permits: &mut PublicationPermitArena<PERMITS>,
+        identities: &I,
+        permit: ObjectRef,
+        endpoint: ObjectRef,
+        provider: ObjectRef,
+    ) -> Result<u64, KernelStatus> {
+        EndpointAuthority::new(self.endpoints, self.waits)
+            .publish_with_permit(permits, identities, permit, endpoint, provider)
     }
 
     /// slow-path InvokeStart。caller Endpoint grant、immutable operation policy、输出
@@ -1466,10 +1479,10 @@ mod tests {
         ObjectRef::new(kind, slot, 1).unwrap()
     }
 
-    fn publication() -> EndpointPublication {
-        EndpointPublication {
-            package_instance_id: [1, 2],
-            workspace_id: [3, 4],
+    fn publication_for(package: u64) -> crate::endpoint::EndpointPublication {
+        crate::endpoint::EndpointPublication {
+            package_instance_id: [package, 0],
+            workspace_id: [20, 0],
             interface_id: [5, 6],
             interface_revision: 3,
             operation_set_id: 7,
@@ -1536,14 +1549,28 @@ mod tests {
         caller_table: &mut Table,
         provider_table: &mut Table,
         provider: ObjectRef,
+        life: &Life,
     ) -> (ObjectRef, RawHandle, RawHandle) {
+        use crate::endpoint::{PublicationPermitArena, TrampolineId};
         let endpoint_revocation = RevocationStamp::new(20, 1);
         let mut authority = EndpointAuthority::new(endpoints, waits);
         let endpoint = authority
             .create_unpublished(provider, endpoint_revocation)
             .unwrap();
+        let identity = life.sealed_caller(provider).unwrap();
+        let mut permits = PublicationPermitArena::<2>::new();
+        let permit = permits
+            .seal(
+                life,
+                identity.issuer,
+                provider,
+                endpoint,
+                publication_for(identity.package_instance.raw()),
+                TrampolineId::new(1).unwrap(),
+            )
+            .unwrap();
         authority
-            .publish(endpoint, provider, publication())
+            .publish_with_permit(&mut permits, life, permit, endpoint, provider)
             .unwrap();
         let provider_rights =
             Rights::from_bits(ENDPOINT_RECEIVE.bits() | ENDPOINT_WAIT_RECEIVE.bits());
@@ -1581,6 +1608,7 @@ mod tests {
             &mut caller_table,
             &mut provider_table,
             provider,
+            &life,
         );
         let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
 
@@ -1692,6 +1720,7 @@ mod tests {
             &mut caller_table,
             &mut provider_table,
             provider,
+            &life,
         );
         let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
         let guessed = object(HandleType::Process, 9);
@@ -1727,6 +1756,7 @@ mod tests {
             &mut caller_table,
             &mut provider_table,
             provider,
+            &life,
         );
         let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
         let started = ipc
@@ -1814,6 +1844,7 @@ mod tests {
             &mut caller_table,
             &mut provider_table,
             provider,
+            &life,
         );
         let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
         let started = ipc
@@ -1873,6 +1904,7 @@ mod tests {
             &mut caller_table,
             &mut provider_table,
             provider,
+            &life,
         );
         let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
         let cancelled = ipc
@@ -1967,6 +1999,7 @@ mod tests {
             &mut caller_table,
             &mut provider_table,
             provider,
+            &life,
         );
         let (_second_endpoint, second_caller_endpoint, _second_provider_endpoint) = setup_endpoint(
             &mut endpoints,
@@ -1974,6 +2007,7 @@ mod tests {
             &mut caller_table,
             &mut provider_table,
             provider,
+            &life,
         );
         let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
         let first = ipc
@@ -2031,6 +2065,7 @@ mod tests {
             &mut caller_table,
             &mut provider_table,
             provider,
+            &life,
         );
         let revocation = RevocationStamp::new(50, 1);
         let buffer_object = object(HandleType::Buffer, 70);
@@ -2158,6 +2193,7 @@ mod tests {
             &mut caller_table,
             &mut provider_table,
             provider,
+            &life,
         );
         let revocation = RevocationStamp::new(50, 1);
         let buffer_object = object(HandleType::Buffer, 70);
@@ -2238,6 +2274,7 @@ mod tests {
             &mut caller_table,
             &mut provider_table,
             provider,
+            &life,
         );
         let revocation = RevocationStamp::new(50, 1);
         let buffer_object = object(HandleType::Buffer, 70);
@@ -2316,6 +2353,7 @@ mod tests {
             &mut caller_table,
             &mut provider_table,
             provider,
+            &life,
         );
         let revocation = RevocationStamp::new(50, 1);
         let buffer_object = object(HandleType::Buffer, 70);
@@ -2386,6 +2424,7 @@ mod tests {
             &mut caller_table,
             &mut provider_table,
             provider,
+            &life,
         );
         let revocation = RevocationStamp::new(50, 1);
         let buffer_object = object(HandleType::Buffer, 80);
@@ -2542,6 +2581,7 @@ mod tests {
             &mut caller_table,
             &mut provider_table,
             provider,
+            &life,
         );
         let revocation = RevocationStamp::new(50, 1);
         let buffer_object = object(HandleType::Buffer, 83);
@@ -2649,6 +2689,7 @@ mod tests {
             &mut caller_table,
             &mut provider_table,
             provider,
+            &life,
         );
         let revocation = RevocationStamp::new(50, 1);
         let buffer_object = object(HandleType::Buffer, 85);
@@ -2737,6 +2778,7 @@ mod tests {
             &mut caller_table,
             &mut provider_table,
             provider,
+            &life,
         );
         let revocation = RevocationStamp::new(50, 1);
         let buffer_object = object(HandleType::Buffer, 87);
@@ -2849,6 +2891,7 @@ mod tests {
             &mut caller_table,
             &mut provider_table,
             provider,
+            &life,
         );
         let occupied = caller_table.occupied();
         let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);

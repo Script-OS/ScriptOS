@@ -1060,13 +1060,12 @@ operation-set fact 和 invocation-policy fact，并增加一个内核 publicatio
 的服务绑定凭空消失。provider death 才释放 publication reference。最后一个外部引用
 释放后对象 generation 才推进，用尽则 Retired。
 
-这里的 `EndpointPublication` 还只是 trusted mechanism input，不是安全凭证，更不是
-用户 ABI descriptor。正式组合层必须消费 assembler/BootServiceSet sealed、exact
-generational publication permit，并在同一提交点验证 AssemblyRevision、provider
-Process、package/workspace、interface schema、operation set、entry trampoline 和
-InvocationPolicy；在此之前任何 production trap 都不得直接调用 `publish`。本切片
-之所以先保存完整 publication fact，是为了防止后续实现只按“某个 PID 注册了某个
-字符串”退化回运行时注册表。
+`PublicationPermitArena` 已把 publication 收成一次性 KernelPermit：Assembler 或
+BootServiceSet 密封后，`publish_with_permit` 核对 Live StartCommit 的
+package/workspace/issuer，并与 permit 中的 Endpoint/Process 逐字匹配。重复消费
+返回原 EndpointEpoch。`EndpointPublication` 仍是 permit 内的不可变 fact，不是
+用户 ABI descriptor。低层 `publish` 只在 permit 校验之后做机械提交；生产 trap
+仍不得直接调用它。entry trampoline 当前是不透明 `TrampolineId`，不是用户 VA。
 
 Published Endpoint 自带有界 FIFO 和 request readiness。队列项只有 exact
 `Invocation ObjectRef(kind, slot, generation)`；CallerContext、payload sender、PID
@@ -1155,7 +1154,8 @@ kernel-owned immutable Invocation record，Receive/TakeResult 都返回 fixed bo
 array。永久失效的 request delivery head 会 terminal+cleanup 后继续 FIFO，
 Cancel/deadline/provider death 与 Reply 共用同一 request 清理路径；result
 Move/Delegate 则由 object-level one-shot TakeResult 交付或 abandon。publication fact
-尚未由 sealed AssemblyRevision permit 铸造。InvokeStart 已从 Live StartCommit
+已由 `PublicationPermit` 在 publish 提交点铸造，并与 provider StartCommit 身份
+对齐。InvokeStart 已从 Live StartCommit
 观察 `SealedCaller`（User/Workspace/PackageInstance/GrantSnapshot），Receive 交付
 的 `CallContext` 第一跳 origin 与 current_sender 相同，payload 自报的 Process
 ObjectRef 不能通过 identity lookup。delegation chain、独立 AuditTraceId 与
