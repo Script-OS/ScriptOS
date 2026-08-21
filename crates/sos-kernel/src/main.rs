@@ -1,6 +1,6 @@
 //! `sos-kernel` —— SoS 极简微内核（VS 模式 guest，Task C1+C2 + Task D1）。
 //!
-//! 运行形态（`docs/architecture/index.md` D29）：本内核是 hivebase 的 VS 级 guest
+//! 运行形态（`docs/decisions/index.md` D29）：本内核是 hivebase 的 VS 级 guest
 //! （G 阶段恒等映射，区域 0x85000000..0x87000000，镜像由 QEMU `-device loader`
 //! 装配期装入）；用户进程为 VU 模式；内核自建 VS 级 Sv39 页表（内核页 U=0、
 //! 进程页 U=1）。

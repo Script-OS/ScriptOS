@@ -23,7 +23,7 @@
 
 ## 阅读顺序
 
-1. [`docs/architecture/index.md`](docs/architecture/index.md)（架构定稿入口，含章节地图与 ADR 索引）
+1. [`docs/architecture/index.md`](docs/architecture/index.md)（架构定稿入口与章节地图；ADR 见 [`docs/decisions/index.md`](docs/decisions/index.md)）
 2. [`docs/roadmap/plan.md`](docs/roadmap/plan.md)（如果准备开始实现）
 3. [`docs/development/implementation-guidelines.md`](docs/development/implementation-guidelines.md)（动手前必读）
 4. [`docs/archive/`](docs/archive/) 按需回溯设计动机（历史素材，不维护）
@@ -46,5 +46,5 @@
 - 架构债务：运行 `crates/boot/check-architecture-debt.sh`；现有 POC 命中只许减少，最终以 `--expect-zero` 收敛。
 - Formal ABI/CORE 门：运行 `crates/boot/verify-formal-abi.sh`；它从生产服务外部
   执行 host ABI tests、RISC-V kernel build、ELF 常量与债务检查。
-- 代码与架构冲突时：实现正确则同步修正架构文档，实现破坏约束则生成修正任务。
+- 代码与架构冲突时：先把代码视为当前实现事实、把冲突记为迁移债务；如果新证据确实要求改变架构，必须先完成 ADR 与权威正文更新，再修改实现。
 - 文档归档：除本 README 外，架构、计划、契约类文档一律放 `docs/`；本 README 仅保留入口导航。

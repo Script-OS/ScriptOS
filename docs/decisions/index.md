@@ -68,6 +68,15 @@
 > D47–D49 为 2026-08-14 交互闭环（Task J）用户确认决策，同样可推翻。
 > D36–D44 为 2026-08-14 clarify 会话用户确认决策（Cordis 借鉴落地与 Task F 拆分），同样可推翻。
 > D50 为 2026-08-15 用户确认决策（RAM disk 先行；FS 详细设计待用户）。
-> D51–D55 定义于 docs/roadmap/plan.md（FS-1、Task M 系列、Shell-app），本表自 D56 续。
-> D51 方案 C 的实现拆解（2026-08-19 用户协同）= PLAN `FS-ARCH-0` + `docs/archive/fs-arch-2026-08-19.md`；其中与 D66–D108 冲突的过渡实现按新 ADR 迁移。
+> D51–D55 是旧 POC 阶段的文件系统、coreutils 与 Shell-app 决策。它们不再存在于当前 PLAN：D51/D54 的实现记录分别归档在 `docs/archive/fs-arch-2026-08-19.md` 与 `docs/archive/shell-app-2026-08-17.md`，D52/D53/D55 的实现证据由 `crates/apps/` 文档和 Git 保存。凡与 D66–D116 冲突之处均已被取代，不能再作为目标架构来源；本表自 D56 继续记录仍需追踪的取代链。
 
+## 后续决策分卷
+
+| 决策范围 | 主题 | 正文 |
+|---|---|---|
+| D56–D65 | 多 hart 调度演进 | [`D056-scheduling-multihart.md`](D056-scheduling-multihart.md) |
+| D66–D110 | 原始设计核对、IPC、安全、执行、内存与基本系统机制收束 | [`D066-ipc-and-original-design.md`](D066-ipc-and-original-design.md) |
+| D111–D112 | M1 可使用性范围与一次性切换 | [`D111-m1-scope.md`](D111-m1-scope.md) |
+| D113–D116 | StartCommit wire、启动授权、地址布局与 workspace env | [`D113-startcommit-wire.md`](D113-startcommit-wire.md) |
+
+这些文件共同组成 §4 的 ADR 记录；本索引只负责导航与取代链摘要，不能被当成 D56–D116 正文的替代品。

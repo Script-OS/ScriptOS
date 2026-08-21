@@ -1,6 +1,6 @@
 # 实现状态
 
-> 状态：**索引槽位**。实现状态不在这里维护副本（单一权威原则）。
+> 状态：**索引页**。实现状态不在这里维护副本（单一权威原则）。
 
 - 任务状态与证据等级（T0–T4/T5/T6、ACTIVE/VERIFIED）：[`roadmap/plan.md`](../roadmap/plan.md) §2
 - crate 级实现事实：[`crates/README.md`](../../crates/README.md)

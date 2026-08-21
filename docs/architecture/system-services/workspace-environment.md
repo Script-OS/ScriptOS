@@ -34,7 +34,7 @@ BootServiceSet）sealed LaunchOperation/StartCommit permit 绑定；PM 只保存
 或设备权限。`PATH` 在原生 shell 中至多是 `/bin` ActionView lookup 策略，不能把
 任意文件变成 executable authority。
 
-##### Workspace Environment Service：base、session branch 与 process snapshot（D116）
+### Workspace Environment Service：base、session branch 与 process snapshot（D116）
 
 workspace env 的唯一持久权威是 SYSTEM control workspace 中的统一 Workspace
 Environment Service，不是 shell 内存、assembler 临时 map、普通 VFS 文件或内核。
@@ -128,4 +128,3 @@ ExecutionContext、AddressSpace、首 Thread 和目标 HandleTable 都在 Draft/
 原子撤销已经 escrow/reserve 的 handles，提交后不得再偷偷补 stdin、身份或扩权。
 
 Native libOS 可以把三个标准槽在进程内部适配成 `0/1/2`，WASI adapter 可以映射到同一组 host streams；数字 fd 与 WASI resource 都只是局部 ABI，不成为内核公共命名空间。没有输入输出的 headless service 可以缺省相应槽，应用必须看到明确的 `NoStandardStream`，不能自动回落裸 UART。
-

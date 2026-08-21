@@ -1,6 +1,6 @@
 //! ScriptOS `boot` crate —— HiveBase-H 进入点（Task A）。
 //!
-//! 启动链（docs/architecture/index.md D27）：
+//! 启动链（docs/decisions/index.md D27）：
 //! `QEMU BootROM → rustsbi-qemu（M 态 trap + SBI）→ 本 crate（HS，链接 0x80200000）`。
 //!
 //! 本任务只验证「进入 HS」：实测读取 hgatp CSR（仅 H 扩展存在，在 VS/M 模式下

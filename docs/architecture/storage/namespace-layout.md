@@ -3,7 +3,7 @@
 > 迁移说明（2026-08-21 docs 重组）：本文内容自原 `docs/ARCHITECTURE.md`（已拆分）迁入，正文与编号未改写；
 > 原章节编号保留为稳定引用锚点。章节号 → 文件映射见 [`architecture/index.md`](../index.md)。
 
-### 2.13.2 原生 namespace
+## 2.13.2 原生 namespace
 
 原生 PackageInstance 的 root 是 assembler 构造的只读虚拟 mount namespace，不是 persistent raw store 的 lorefs 根：
 
@@ -31,4 +31,3 @@
 原生 root 不提供 `/usr`、`/lib`、`/etc`、`/var`、`/home`、`/dev`、`/proc`、`/sys`、`/boot` 或 `/packages` 作为权威接口。设备、进程、网络、workspace、包和内存使用 typed service/cap handles；只读诊断投影按需提供。Linux/POSIX 兼容环境可由 libOS 在其 sandbox 内合成 FHS、`/dev`、`/proc` 和 overlay，但不能改变原生安全模型。
 
 交互终端同样不通过原生 `/dev/tty` 表达。进程从 `InitialHandleTable` 获得 exact `ByteSourceHandle`、`ByteSinkHandle`、`TerminalControl` 或 `TerminalEvents`；兼容层可以在自身 namespace 中合成 `/dev/tty`，但路径不能扩展 controller、workspace focus 或 physical seat 权限。
-

@@ -3,7 +3,7 @@
 > 迁移说明（2026-08-21 docs 重组）：本文内容自原 `docs/ARCHITECTURE.md`（已拆分）迁入，正文与编号未改写；
 > 原章节编号保留为稳定引用锚点。章节号 → 文件映射见 [`architecture/index.md`](../index.md)。
 
-### 2.13.5 Symlink 与 capability-scoped 路径解析（D108）
+## 2.13.5 Symlink 与 capability-scoped 路径解析（D108）
 
 ScriptOS Native v1 正式支持 symbolic link。用户会在项目目录、配置、资源布局和工具链中使用 symlink，不能为了规避路径安全问题就删掉这个语义；但是 symlink 必须只是名称重定向，绝不能变成一种隐藏 capability。
 
@@ -20,7 +20,7 @@ SymlinkEntry {
 
 `TargetText` 不是 `FileObjectId`、handle、ActionHandle、EndpointHandle 或 sealed-object reference。创建 symlink 只创建一个目录项，不证明目标存在，也不授予目标权限，不 pin 目标 revision，更不能把一个不可见对象“借链接暴露”给调用者。目标 rename/unlink、DataGrant 变化或 namespace 重装配以后，link 可以自然成为 dangling link。
 
-##### ResolutionRoot：解析权来自哪个视图
+### ResolutionRoot：解析权来自哪个视图
 
 每次路径解析都必须从显式 handle 取得不可扩大的 `ResolutionRoot`，不能临时改用调用进程拥有的更宽 ambient namespace：
 
@@ -41,7 +41,7 @@ ResolutionContext
 
 也就是说，把 `/data/alice/project` 的窄 DirectoryHandle 交给应用以后，即使项目中存在 `escape -> /data/alice/private`、`escape -> ../../../private`，它们也只能在 synthetic root 内求值，不会借应用可能拥有的其他 handle 越权。
 
-##### 相对、绝对和跨投影解析
+### 相对、绝对和跨投影解析
 
 相对 symlink 从 link 所在目录开始；绝对 symlink 从当前 ResolutionRoot 开始。路径中的每一个普通分量、`..`、mount crossing 和 symlink expansion 都由 workspace Namespace/VFS provider 在同一个解析 operation 中处理，并在每一步检查：
 
@@ -55,7 +55,7 @@ ResolutionContext
 
 symlink 可以跨 `/app`、`/deps`、`/data`、`/safe`、`/tmp` 或 `/mnt` 投影，但只能跨到当前 ResolutionRoot 已经包含且调用者可见的 binding。一个包在 `/app` 中写 `../deps/render/lib` 不会自动创建依赖；只有 assembler 已经给该 PackageInstance 装配了 exact `/deps/render` export 时才可解析。link 不能让 runtime 搜索未声明 package、其他版本或传递依赖。
 
-##### 对外操作与 final-component 规则
+### 对外操作与 final-component 规则
 
 不为 symlink 增加公共 `SymlinkHandle`。它是目录中的一种 entry，使用父 `DirectoryHandle` 和显式 follow mode 操作：
 
@@ -78,7 +78,7 @@ Rename(parent, old, dst, new)        # 移动 link entry 本身
 
 这些 operation 由 Namespace/VFS provider 实现，微内核只校验 typed handle、CallerContext、transfer 和生命周期。backend `Inode`/path hash 仍是 provider 内部机制，不能暴露为调用者可拼接的 capability。
 
-##### 一致性、TOCTOU 与并发 mutation
+### 一致性、TOCTOU 与并发 mutation
 
 “每个分量都检查权限”仍不够。如果 provider 先逐段查路径、最后再按缓存的 inode/path 签发 handle，另一个线程可以在中间 rename 或替换 symlink。正式 open/metadata 必须具有一个线性化结果：要么返回依据一组一致目录 revisions 解析出的 exact handle/metadata，要么明确失败。
 
@@ -91,7 +91,7 @@ Rename(parent, old, dst, new)        # 移动 link entry 本身
 
 发生并发 mutation 时，provider 可以在调用 budget 内有界重启；超过 attempt/deadline 返回 `NamespaceChanged`。DataGrant revoke 与 handle publish 同样在线性化门竞争：revoke 先提交时本次 follow 不能发布新 target handle，open 先提交时返回的 handle 进入独立 DataGrant handle-revocation 契约，symlink 本身不提供 grandfathering 或额外 pin。已有 handle 在后续 grant revoke 时的完整处理仍由待确认的通用 DataGrant contract 决定，D108 不偷渡该项决策。
 
-##### 循环、长度和资源耗尽
+### 循环、长度和资源耗尽
 
 symlink expansion 必须有公开、可测试的上限：最大 follow 次数、累计展开字节、路径分量数、单 target 长度和一次 operation 的 directory reads 都受 ABI ceiling 与 caller budget 约束。具体数值在 `docs/architecture/index.md` §5 的 VFS ABI 规格中确定，语义固定为：
 
@@ -103,7 +103,7 @@ symlink expansion 必须有公开、可测试的上限：最大 follow 次数、
 
 TargetText 必须是长度编码的合法 UTF-8 路径文本，拒绝 NUL 和非法编码；它不执行环境变量、`~` 展开、shell substitution、URI、`proc/self/fd`、object-id escape 或“magic link”。这些属于调用者 shell/libOS 的字符串预处理，不进入 VFS resolver。
 
-##### 各目录和执行边界
+### 各目录和执行边界
 
 | 位置 | Native v1 symlink 规则 |
 |---|---|
@@ -120,7 +120,7 @@ symlink 不授予 execute/load。即使 `/data/tool -> /app/bin/tool` 能被普�
 
 link entry 的存储、metadata 和 snapshot 计入 link owner；访问目标的 I/O/commit 仍按目标 owner、caller 和 provider 契约计费。snapshot/rollback 只恢复 TargetText 与 entry metadata，不保存“当时解析到了谁”；恢复后重新 follow 可能成功、dangling 或 NotVisible，这是名称引用本来的语义。
 
-##### 对抗性与失败矩阵
+### 对抗性与失败矩阵
 
 | 情况 | 必须发生的结果 |
 |---|---|

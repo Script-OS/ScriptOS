@@ -274,7 +274,7 @@ New|Ready|Running|Blocked -> Frozen -> Terminated
 
 进程可以有多个线程；一个或全部线程处于 `Waiting` 时，进程仍然是 `Live`。历史 POC 的 `ProcState::{Running, Blocked, Exited}` 曾把进程生命周期和线程调度混在一起，而且可能在所有映射尚未完成时先标记 Running。CORE-1 已删除这组混合状态并建立独立 Process/Thread 表。
 
-##### LIFE-1 当前实现切片：旧五对象机制与 D113 迁移债务
+#### LIFE-1 当前实现切片：旧五对象机制与 D113 迁移债务
 
 `sos-kernel::lifecycle` 已把 `Draft -> Prepared -> Live` 和 D90 的
 `Live|StartFailed -> ExitPending -> Reclaiming -> Completed` 收成同一个
@@ -314,4 +314,3 @@ typed StartPermit 与审计 digest 后才可进入正式 ABI。这仍不是生�
 - `Started`：StartCommit 已发生；
 - `Ready`：应用/服务显式完成初始化；
 - `Completed`：D90 已完成资源注销、finalize 和 CompletionRecord 发布。
-

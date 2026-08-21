@@ -1,7 +1,7 @@
 #!/bin/sh
 # ScriptOS 启动链运行脚本（真实 QEMU 验证，Task A + B1 + B2 + C1 + C2 + D1 + D2 + E2b + F1 + F1b + F2 + G + I + J + J4 + H + K + FS-1 + N1 + M1）。
 #
-# 启动链（docs/architecture/index.md D27/D28/D29/D30/D33/D34/D35/D36/D42/D43/D44）：
+# 启动链（docs/decisions/index.md D27/D28/D29/D30/D33/D34/D35/D36/D42/D43/D44）：
 #   QEMU BootROM → RustSBI Prototyper（rustsbi 0.4.1，M 态 trap + SBI）→ boot（HS，链接 0x80200000）
 # boot 实测 hgatp 打印 HS 确认，交接 hivebase（Task B1/B2/C1/F2）：B1 回归
 # （A 非法指令隔离终止、B 完整运行）→ B2 场景（C 越界遏制、destroy/reuse、

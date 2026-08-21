@@ -3,7 +3,7 @@
 > 迁移说明（2026-08-21 docs 重组）：本文内容自原 `docs/ARCHITECTURE.md`（已拆分）迁入，正文与编号未改写；
 > 原章节编号保留为稳定引用锚点。章节号 → 文件映射见 [`architecture/index.md`](../index.md)。
 
-### 2.13.3 data、safe、tmp 与 mnt
+## 2.13.3 data、safe、tmp 与 mnt
 
 `/data` 表达对象所有者，而不是 Unix home：
 
@@ -25,4 +25,3 @@ username 是 workspace 内唯一、可变的显示名；安全判断、快照、
 `/tmp` 属于 PackageInstance activation，退出、withdraw、rollback 或重新激活时清空，永不进入 snapshot/sync。`/mnt` 保留源对象的 owner 与计费归属；grant 只赋予访问，不把外部或其他用户数据变成当前应用所有。
 
 应用生成但希望用户感知、管理和在卸载后保留的图片、视频、项目或文档必须进入用户授权的数据对象，不能依赖 `/safe` 取得用户数据所有权。系统无法仅靠后缀判断语义，但权限 UI、配额、备份和发布策略应把“用户数据”与“应用内部状态”明确分开。
-

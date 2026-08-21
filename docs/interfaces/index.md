@@ -1,6 +1,6 @@
 # 接口规范
 
-> 状态：线级 ABI 的**单一权威来源**。架构语义由 `architecture/` 定义，本目录只承载定量编码；冲突时停止实现并同步修正。
+> 状态：精确 ABI、协议和持久化格式的**规范归属目录**。架构语义由 `architecture/` 定义；本目录中只有明确标记为 versioned normative specification 的文件才固定定量编码。索引槽位和“待建”说明不产生默认值，也不能被实现当作已经完成的规格。
 
 | 子目录 | 内容 |
 |---|---|
@@ -10,5 +10,4 @@
 | `storage-formats/` | 持久化格式（lore 树、raw store 布局等；待建） |
 | `userspace-contracts/` | 用户态契约（StartupData/EnvBlock、InteractiveShellEntryContract 等；待建） |
 
-wire 纪律：单一生成源（`crates/shared/src/kernel_abi.rs`）、固定 endian/size/alignment/reserved-bit、host/cross layout 测试 —— 见 [`development/implementation-guidelines.md`](../development/implementation-guidelines.md) §4。
-
+wire 纪律：单一生成源（`crates/shared/src/kernel_abi.rs`）、固定 endian/size/alignment/reserved-bit、host/cross layout 测试 —— 见 [`development/implementation-guidelines.md`](../development/implementation-guidelines.md) §4。架构正文与接口规格冲突时必须停止实现，并在同一次文档更新中消除冲突。

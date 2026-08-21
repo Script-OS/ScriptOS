@@ -152,7 +152,7 @@ Endpoint receive readiness、Invocation completion、Process/Thread completion�
 
 `WaitSet` 后续只有在真实网络/GUI/runtime 基准证明反复注册或 bounded wait-many 分片成为主要成本时才重新讨论。即使届时增加持久 multiplexer，也必须复用本节的 WaitSource、sequence、revoke 和 terminal CAS，不能再定义第二套唤醒语义。
 
-##### WAIT-1 当前实现切片：先固定 lost-wake 和 terminal 边界
+#### WAIT-1 当前实现切片：先固定 lost-wake 和 terminal 边界
 
 `sos-kernel::wait::WaitCore` 已经实现一个固定容量的机制内核，并已接入 production
 Thread bind/freeze/unbind 生命周期；它还没有接入 production trap/scheduler 的
@@ -240,7 +240,7 @@ timeout/cancel 结束的是等待或调用 continuation，不自动回滚 provid
 - 只取消 `wait_many` 不等于取消 Invocation。调用者必须显式消费 InvocationHandle 的 Cancel right，否则 operation 可以继续并在稍后完成；
 - Process D90 会撤销/转移它拥有的 InvocationHandle 和 ReplyHandle attachment，不能留下指向已销毁 Thread 的 continuation。
 
-##### IPC-1 当前实现切片：Invocation 对象先贯通唯一 wait core
+#### IPC-1 当前实现切片：Invocation 对象先贯通唯一 wait core
 
 当前 `sos-kernel::invocation` 已经把这一语义落为 fixed-capacity、typed generational
 对象，而不是继续复用 PID `Message`。每个 live Invocation 固定保存：
@@ -382,4 +382,3 @@ Thread frame。错误终止的 `halt` 永远不参与这条路径，避免把 pa
 5. 最后扩展多 Thread/process、跨 hart wake、fault/D90 竞态、registration exhaustion 和时钟/freeze fault injection，再基于基准决定是否需要 WaitSet/time fast page。
 
 Native ELF/WASM StartupBlock 可以在第 1 步固定初始 Thread layout，但 thread ABI、wait spec 字节布局、宽度/上限和 clock tick 单位仍应形成独立可测试规格，不能由当前 struct 偏移或 syscall 编号自然长成事实标准。
-

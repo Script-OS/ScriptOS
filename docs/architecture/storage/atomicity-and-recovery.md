@@ -1,6 +1,6 @@
 # 原子性与恢复
 
-> 状态：**索引槽位（内容待建）**。事务与恢复语义分散于：
+> 状态：**专题导航页**。本页不复制系统语义；事务与恢复语义分散于：
 > - AssemblyHead 事务（OperationId journal + CAS 唯一提交点）→ [`system-services/process-manager.md`](../system-services/process-manager.md) §2.15.7
 > - 进程退出两阶段注销事务 → [`execution/startup-and-exit.md`](../execution/startup-and-exit.md) §2.17
 > - Package Store 恢复 → [`system-services/process-manager.md`](../system-services/process-manager.md) §2.15.6

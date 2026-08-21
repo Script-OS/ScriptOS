@@ -1,6 +1,6 @@
 # 生命周期总览
 
-> 状态：**索引槽位（内容待建）**。各对象的生命周期权威分散在：
+> 状态：**专题导航页**。本页不复制系统语义；各对象的生命周期权威分散在：
 > - workspace：创建/切换/快照/destroy-tombstone/purge → [`workspace/lifecycle.md`](../workspace/lifecycle.md) §2.2；停止与 WorkspaceCloseEpoch → [`lifecycle/shutdown-and-reboot.md`](../lifecycle/shutdown-and-reboot.md) §2.20
 > - 进程/线程：启动 → [`execution/startup-and-exit.md`](../execution/startup-and-exit.md) §2.18.3；退出事务 → 同文件 §2.17；Thread 完成 → [`kernel/process-thread-and-scheduling.md`](../kernel/process-thread-and-scheduling.md) §2.21
 > - 装配：AssemblyHead 事务 → [`system-services/process-manager.md`](../system-services/process-manager.md) §2.15.7

@@ -1,20 +1,20 @@
 # ScriptOS (SOS) 文档导航
 
-> 本文件是 `docs/` 的入口与阅读顺序指引，不承载架构事实。架构权威 = [`architecture/index.md`](architecture/index.md)。
+> 本文件是 `docs/` 的入口与阅读顺序指引，不承载架构事实。权威架构手册入口见 [`architecture/index.md`](architecture/index.md)，具体语义由 `architecture/` 各章正文持有。
 
 ## 目录
 
 | 目录 | 定位 |
 |---|---|
-| `architecture/` | **权威系统架构**：语义、边界、不变量、状态机与设计决策（入口 `architecture/index.md`） |
-| `interfaces/` | 精确 ABI、协议与持久化格式（线级定量规格） |
-| `platforms/` | 平台相关实现约束（riscv64 / QEMU / HiveBase） |
-| `development/` | 系统开发者手册（实现纪律、构建、测试、调试、新增服务、变更接口） |
-| `operations/` | 使用、诊断与恢复 |
-| `roadmap/` | 实现顺序与里程碑；不定义架构真相 |
-| `decisions/` | 架构决策记录（ADR，编号 DNNN） |
-| `reference/` | 术语表、不变量/状态机/对象索引、错误码、实现状态 |
-| `archive/` | 历史证据，不具权威性 |
+| [`architecture/`](architecture/index.md) | **权威系统架构**：语义、边界、不变量和状态机 |
+| [`interfaces/`](interfaces/index.md) | 已定量化 ABI、协议与持久化格式的精确规格 |
+| [`platforms/`](platforms/riscv64/index.md) | riscv64、QEMU 与 HiveBase 的平台约束 |
+| [`development/`](development/implementation-guidelines.md) | 实现纪律、构建、测试、调试、新增服务与接口变更 |
+| [`operations/`](operations/installation-and-boot.md) | 使用、诊断与恢复手册 |
+| [`roadmap/`](roadmap/plan.md) | 实现顺序与里程碑；不定义架构真相 |
+| [`decisions/`](decisions/index.md) | ADR：记录决定、理由与取代关系，不复制完整系统语义 |
+| [`reference/`](reference/glossary.md) | 术语、不变量、状态机、对象、错误码与实现状态索引 |
+| [`archive/`](archive/README.md) | 历史证据，不维护、不具权威性 |
 
 ## 阅读顺序
 
@@ -24,10 +24,10 @@
 4. [`interfaces/kernel-abi/native-abi-v1.md`](interfaces/kernel-abi/native-abi-v1.md) —— 线级 ABI 定量规格
 5. `archive/` 按需回溯设计动机（历史素材，不维护）
 
-## 权威关系
+## 文档类型与权威关系
 
-- 架构语义：`architecture/`（继承原 `docs/architecture/index.md` 的单一事实来源地位）
-- 实施任务：`roadmap/plan.md`（原 `docs/roadmap/plan.md`）
-- 历史快照：`archive/`（原 `docs/archive/fs-arch-2026-08-19.md`、`docs/archive/shell-app-2026-08-17.md`、`docs/archive/handoff-2026-08-17.md` 已于 2026-08-21 归档）
-- 同一类事实只有一个权威来源；冲突时以 `architecture/` 为目标语义、以代码为当前事实、以 ADR 为决策依据。
-
+- `architecture/` 继承原 `docs/ARCHITECTURE.md` 的目标语义权威；`index.md` 只是入口，具体语义由章节正文持有。
+- `interfaces/` 是精确编码的归属目录。只有明确标记为 versioned normative specification 的文件才固定数值；“待建”索引页不能被解释为已经作出默认决策。
+- `roadmap/plan.md` 继承原 `docs/PLAN.md` 的实施任务权威；代码和 crate README 记录当前实现事实，但不能反向改写目标架构。
+- `decisions/` 记录决定、理由和取代链。ADR 与架构正文必须原子更新，不接受二者长期冲突后再临时选择优先级。
+- `archive/` 只保存历史证据。归档文件中的“权威”字样描述的是当时状态，不能授予当前权威性。

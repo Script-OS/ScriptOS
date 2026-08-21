@@ -49,7 +49,7 @@
 // ready 行、launch 协议行、blk/net 协议步骤行）包 `if !quiet() { ... }`
 // gate。**不得 gate**：err != Success 路径打印、PANIC/fatal/死亡记录、
 // CAP 拒绝诊断、shell 用户可见输出（提示符/回显/应用输出/命令结果）。
-// 例外（run.sh NORMAL 判定的证据行，见 docs/roadmap/plan.md Task N1 行）：pm 的
+// 例外（run.sh NORMAL 判定的证据行；历史 N1 实现事实见 crates/README.md）：pm 的
 // shell/vfs exit granted 行、FS vfs 创建/授权行、vfs boot/registered 行、
 // vfs tmpfs per-command 结果行、store branch create/switch 行——这些
 // 证据行在 'D' 下保持打印（interactive-debug 判定锚点）、在 'N' 下由

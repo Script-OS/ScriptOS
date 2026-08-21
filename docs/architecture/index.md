@@ -1,7 +1,7 @@
 # ScriptOS (SOS) 权威架构文档
 
-> 状态：**权威来源（单一事实）**。本文档由 2026-08-02 七轮架构问答整理而成，取代所有零碎设计文档的“目标架构”地位。
-> 原设计文档一律视为**历史素材与思路参考**，仅在有明确标注时作为决策依据；本文档与旧文档冲突时，以本文档为准。
+> 状态：**权威系统手册入口**。`architecture/` 全目录共同继承原 `docs/ARCHITECTURE.md` 的目标架构权威；本文件只承载项目定位、章节地图、未决问题和维护规则，不重复各章正文。
+> 原设计文档一律视为**历史素材与思路参考**，仅在有明确标注时作为决策依据；本手册与旧文档冲突时，以本手册为准。
 > 历史素材已于 2026-08-13 归档至 `docs/archive/`（原笔记区副本，不维护）。
 > 2026-08-21 文档重组：原单一 `docs/ARCHITECTURE.md` 已按主题拆分（见下方章节地图），本文件是权威入口；阅读顺序见 `docs/index.md` 与根目录 `README.md`。
 > 人类与 AI 的实现/验证纪律由 `docs/development/implementation-guidelines.md` 规定；它不能修改本文的目标权威，只约束如何安全落地。
@@ -20,45 +20,45 @@
 
 ## 章节地图（2026-08-21 重组）
 
-原单一 `docs/architecture/index.md` 已按主题拆分为本手册各章；原章节编号（§2.x / §3 / §4 / §5 / §6 / §7）保留为稳定引用锚点，不因文件位置改变而失效。
+原单一 `docs/ARCHITECTURE.md` 已按主题拆分为本手册各章；原章节编号（§2.x / §3 / §4 / §5 / §6 / §7）保留为稳定引用锚点，不因文件位置改变而失效。
 
 | 原章节 | 新位置（docs/ 下） |
 |---|---|
 | §1 项目定位、§5 未决问题、§7 文档维护规则 | `architecture/index.md`（本文件） |
-| §2.1 分层结构、§2.5 内核机制、§2.6 网络与分布式 | `architecture/system-model/layer-model.md` |
-| §2.2 核心抽象 Workspace | `architecture/workspace/lifecycle.md` |
-| §2.3 存储与同步底座 lore | `architecture/storage/hivebase-layout.md` |
-| §2.4 安全模型 | `architecture/system-model/capability-model.md` |
-| §2.7 进程模型 | `architecture/system-model/object-and-identity-model.md` |
-| §2.8 历史设计意图吸收清单 | `architecture/foundations/philosophy.md` |
-| §2.9 调度、§2.21 Thread/等待/单调时间 | `architecture/kernel/process-thread-and-scheduling.md` |
-| §2.10 页表与物理内存所有权 | `architecture/kernel/address-space-and-memory.md` |
-| §2.11 运行时权威与服务职责 | `architecture/foundations/authority-and-trust.md` |
-| §2.12 包对象、Package Store 与不可变代际 | `architecture/storage/immutable-package-store.md` |
-| §2.13.1 启动交接 | `architecture/lifecycle/boot-and-initialization.md` |
-| §2.13.2 原生 namespace | `architecture/storage/namespace-layout.md` |
-| §2.13.3 data/safe/tmp/mnt | `architecture/workspace/app-deps-safe-data.md` |
-| §2.13.4 空间可见性与配额 | `architecture/storage/capacity-accounting.md` |
-| §2.13.5 Symlink/路径解析 | `architecture/system-services/filesystem-and-namespace.md` |
-| §2.14 资源接口原则 | `architecture/foundations/system-invariants.md` |
-| §2.15 控制面监督与崩溃恢复 | `architecture/system-services/process-manager.md` |
-| §2.16 IPC/RPC 权威契约 | `architecture/kernel/ipc.md` |
-| §2.17 进程退出、§2.18.3–4 启动事务/状态机 | `architecture/execution/startup-and-exit.md` |
-| §2.18 主干 + Native ELF | `architecture/execution/native-elf.md` |
-| §2.18.5 WASM | `architecture/execution/wasm.md` |
-| §2.19 MemoryObject/pager | `architecture/system-services/memory-service.md` |
-| §2.20 关机/重启事务 | `architecture/lifecycle/shutdown-and-reboot.md` |
-| §2.22.1 StartupData/env | `architecture/system-services/workspace-environment.md` |
-| §2.22.2–3/7–8 stdio/pipeline/输入输出 | `architecture/system-services/terminal-and-io.md` |
-| §2.22 主干 + session/focus | `architecture/workspace/sessions-and-switching.md` |
-| §2.22.9 shell 契约 | `architecture/execution/shell-and-command-execution.md` |
-| §2.23 安全熵 | `architecture/kernel/time-and-entropy.md` |
-| §2.24 Native 最小陷入 ABI | `architecture/kernel/faults-and-interrupts.md` |
-| §3 POC 范围 + M1 范围 | `roadmap/milestones/m1.md` |
-| §4 ADR 摘要 | `decisions/index.md`（子块见 `decisions/DNNN-*.md`） |
-| §6 演进触发条件 | `roadmap/deferred/index.md` |
-| docs/roadmap/milestones/m1.md §1.1 M1 任务映射 | `roadmap/milestones/m1.md` |
-| docs/roadmap/milestones/closed-world-cutover.md §15 当前执行窗口 | `roadmap/milestones/closed-world-cutover.md` |
+| §2.1 分层结构、§2.5 内核机制、§2.6 网络与分布式 | [`system-model/layer-model.md`](system-model/layer-model.md) |
+| §2.2 核心抽象 Workspace | [`workspace/lifecycle.md`](workspace/lifecycle.md) |
+| §2.3 存储与同步底座 lore | [`storage/hivebase-layout.md`](storage/hivebase-layout.md) |
+| §2.4 安全模型 | [`system-model/capability-model.md`](system-model/capability-model.md) |
+| §2.7 进程模型 | [`system-model/object-and-identity-model.md`](system-model/object-and-identity-model.md) |
+| §2.8 历史设计意图吸收清单 | [`foundations/philosophy.md`](foundations/philosophy.md) |
+| §2.9 调度、§2.21 Thread/等待/单调时间 | [`kernel/process-thread-and-scheduling.md`](kernel/process-thread-and-scheduling.md) |
+| §2.10 页表与物理内存所有权 | [`kernel/address-space-and-memory.md`](kernel/address-space-and-memory.md) |
+| §2.11 运行时权威与服务职责 | [`foundations/authority-and-trust.md`](foundations/authority-and-trust.md) |
+| §2.12 包对象、Package Store 与不可变代际 | [`storage/immutable-package-store.md`](storage/immutable-package-store.md) |
+| §2.13.1 启动交接 | [`lifecycle/boot-and-initialization.md`](lifecycle/boot-and-initialization.md) |
+| §2.13.2 原生 namespace | [`storage/namespace-layout.md`](storage/namespace-layout.md) |
+| §2.13.3 data/safe/tmp/mnt | [`workspace/app-deps-safe-data.md`](workspace/app-deps-safe-data.md) |
+| §2.13.4 空间可见性与配额 | [`storage/capacity-accounting.md`](storage/capacity-accounting.md) |
+| §2.13.5 Symlink/路径解析 | [`system-services/filesystem-and-namespace.md`](system-services/filesystem-and-namespace.md) |
+| §2.14 资源接口原则 | [`foundations/system-invariants.md`](foundations/system-invariants.md) |
+| §2.15 控制面监督与崩溃恢复 | [`system-services/process-manager.md`](system-services/process-manager.md) |
+| §2.16 IPC/RPC 权威契约 | [`kernel/ipc.md`](kernel/ipc.md) |
+| §2.17 进程退出、§2.18.3–4 启动事务/状态机 | [`execution/startup-and-exit.md`](execution/startup-and-exit.md) |
+| §2.18 主干 + Native ELF | [`execution/native-elf.md`](execution/native-elf.md) |
+| §2.18.5 WASM | [`execution/wasm.md`](execution/wasm.md) |
+| §2.19 MemoryObject/pager | [`system-services/memory-service.md`](system-services/memory-service.md) |
+| §2.20 关机/重启事务 | [`lifecycle/shutdown-and-reboot.md`](lifecycle/shutdown-and-reboot.md) |
+| §2.22.1 StartupData/env | [`system-services/workspace-environment.md`](system-services/workspace-environment.md) |
+| §2.22.2–3/7–8 stdio/pipeline/输入输出 | [`system-services/terminal-and-io.md`](system-services/terminal-and-io.md) |
+| §2.22 主干 + session/focus | [`workspace/sessions-and-switching.md`](workspace/sessions-and-switching.md) |
+| §2.22.9 shell 契约 | [`execution/shell-and-command-execution.md`](execution/shell-and-command-execution.md) |
+| §2.23 安全熵 | [`kernel/time-and-entropy.md`](kernel/time-and-entropy.md) |
+| §2.24 Native 最小陷入 ABI | [`kernel/faults-and-interrupts.md`](kernel/faults-and-interrupts.md) |
+| §3 POC 范围 + M1 范围 | [`../roadmap/milestones/m1.md`](../roadmap/milestones/m1.md) |
+| §4 ADR 摘要 | [`../decisions/index.md`](../decisions/index.md)（只为有独立论证正文的决策建立 `DNNN-*.md`，不创建空 ADR） |
+| §6 演进触发条件 | [`../roadmap/deferred/index.md`](../roadmap/deferred/index.md) |
+| 原 `docs/PLAN.md` §1.1 M1 任务映射 | [`../roadmap/milestones/m1.md`](../roadmap/milestones/m1.md) |
+| 原 `docs/PLAN.md` §15 当前执行窗口 | [`../roadmap/milestones/closed-world-cutover.md`](../roadmap/milestones/closed-world-cutover.md) |
 
 **约定**：`PLAN` 一词指 `roadmap/plan.md`；线级 ABI 定量规格在 `interfaces/kernel-abi/native-abi-v1.md`（原 `docs/NATIVE-ABI.md`）；实现纪律在 `development/implementation-guidelines.md`；历史快照（FS-ARCH / SHELL-APP / HANDOFF）已归档至 `archive/`。
 ## 5. 未决问题
@@ -83,9 +83,9 @@
 
 ## 7. 文档维护规则
 
-- 本文档同时是目标架构的**单一权威来源与 ScriptOS 权威系统手册**。新架构决策必须先完成讨论、确认并更新本文档，再修改 PLAN、专题文档或实现。
+- `architecture/` 全目录共同构成目标架构的**单一权威系统手册**。新架构决策必须先完成讨论、确认并更新对应正文与 ADR，再修改 PLAN、接口规格或实现。
 - 每项正式决策不能只留 ADR 一句话；正文必须给出术语/实体、唯一权威、成功路径、状态转换、持久提交点、故障与恢复、可见性与安全边界、明确禁止路径，以及它取代的旧决策/过渡实现。尚未确认的推测只能进入“未决问题”，不得混写成目标事实。
-- ADR 记录“决定了什么及为何”，正文记录“系统必须如何工作”；PLAN 只能引用已确认 ADR/正文拆解任务，不能借实现任务自行创造架构。
+- ADR 记录“决定了什么及为何”，正文记录“系统必须如何工作”；PLAN 只能引用已确认 ADR/正文拆解任务，不能借实现任务自行创造架构。ADR、正文与受影响接口必须在同一次文档更新中保持一致。
 - 旧文档仅作为历史素材与设计动机参考，不修改其内容（除非后续明确立项重写）。
 - 实现与本文档冲突时，未经新的明确架构决策，现状一律视为迁移债务；不得以“已经实现”为由反向覆盖手册。若新证据确实要求改架构，先回到讨论与 ADR，再更新正文、PLAN 和实现。
 - 文档更新必须直接重构到自洽状态；Git 保存历史，不为保留旧文字而让权威正文长期并存互斥结论。历史 POC 行若保留，必须明确标注被哪个新 ADR 取代。

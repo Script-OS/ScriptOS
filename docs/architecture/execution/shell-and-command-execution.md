@@ -1,7 +1,7 @@
 # Shell 与命令执行契约（原 §2.22.9）
 
 > 迁移说明（2026-08-21 docs 重组）：本文内容自原 `docs/ARCHITECTURE.md`（已拆分）迁入，正文与编号未改写；
-> 原章节编号保留为稳定引用锚点。章节号 → 文件映射见 [`architecture/index.md`](../architecture/index.md)。
+> 原章节编号保留为稳定引用锚点。章节号 → 文件映射见 [`architecture/index.md`](../index.md)。
 
 > 历史 POC 记录（D54 Shell-app 实现与判定迁移）见 [`archive/shell-app-2026-08-17.md`](../../archive/shell-app-2026-08-17.md)。
 

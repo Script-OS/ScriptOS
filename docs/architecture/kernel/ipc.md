@@ -69,7 +69,7 @@ handle 只能通过内核 attachment 传递：
 
 禁止在 payload 中放 handle 数值模拟传递；禁止 delegate 扩权、延长 deadline、重置 revocation epoch 或清除 provenance。
 
-##### AUTH-1 当前实现切片：编码、授权规则和对象表分离
+#### AUTH-1 当前实现切片：编码、授权规则和对象表分离
 
 第一纵切已经把最容易混成一团的三种职责分开：
 
@@ -686,4 +686,3 @@ IPC 性能分析产生一条可推广但不扩大内核策略面的规则：用�
 - 由 IPC 管理服务、PM 或 gateway 绕过 assembler 选择 provider；
 - 运行时自动融合服务进程、把普通服务塞入 IC0/IC1、或以性能为由绕过 D72 设备数据面不变量；
 - 把 audit、quota、reclaim 或 cancellation 当作可选调试功能而从生产调用契约删除。
-

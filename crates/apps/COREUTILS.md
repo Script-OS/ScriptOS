@@ -3,7 +3,7 @@
 > 本文件是 **ScriptOS 独有 coreutils（默认二进制应用仓库）** 的仓库规范与框架权威来源，随 `crates/apps` crate **独立演进**（维护规则见 §9）。
 > 本文件只描述「规范、约定、预算、流程」；**命令 backlog 与未来演进计划**见同目录 `ROADMAP.md`；**对 OS 侧 ABI 的新需求**只在 ROADMAP 的「OS 依赖清单」标注、不在本 crate 实现（由 OS 侧单独分析立项）。
 > 本文件为 2026-08-17 文档化阶段（Task M4，D53）所立：全部「现状」条目以当时代码为事实，「计划」条目显式标注（未实现）。
-> 全局事实来源：任务拆分与 D# 决策见 `docs/roadmap/plan.md` Task M 系列；D52 ABI 三层（syscall 面 → 服务 IPC 协议 → 进程启动契约）见 PLAN M 系列行。
+> 本文件只对 crate 当前实现规范负责。目标执行、shell、stdio 和 env 契约由 `docs/architecture/execution/` 与 `docs/architecture/system-services/` 定义，实施任务由 `docs/roadmap/plan.md` 管理；D52–D55 属于旧 POC 阶段记录，由 Git 与本目录历史事实保存。
 
 ## 1. 定位与非目标
 
@@ -24,10 +24,10 @@ uutils/coreutils 的工程结构（2026-08 web 核实）：`src/uu/<util>/` 每�
 |---|---|---|
 | 每工具单一入口（薄 main + 主逻辑） | **采纳** | `src/bin/<name>.rs`：entry.S include + `rust_main` + 薄主逻辑（50–150 行/命令） |
 | `uucore` 共享核心库 | **采纳（形态已存在）** | `apps::cmd`（argv/退出协议/纯解析 helper）+ `apps::client`（GO/IPC/vfs/blk/pm 数据面）；稳定 API，不重命名 |
-| 每工具 usage + 结构化错误 | **采纳** | `name ... -> ERR (structured, not silent)` 行约定（docs/architecture/index.md §5）；错误不吞、N1 纪律 |
+| 每工具 usage + 结构化错误 | **采纳** | `name ... -> ERR (structured, not silent)` 行约定（§5）；错误不吞、N1 纪律 |
 | 纯逻辑 host 可测 | **采纳** | 解析/计数类逻辑进 `apps::cmd`，host 以注入接缝（VaMem 先例）真实单测 |
 | 命令级测试 | **采纳** | host 单测（逻辑）+ run.sh 证据行断言（真实入口）双层（§8） |
-| 新增命令清单化流程 | **采纳** | docs/architecture/index.md §7 的触点清单（现状 9–10 处；收敛为机械清单 = ROADMAP 演进项） |
+| 新增命令清单化流程 | **采纳** | §7 的触点清单（现状 9–10 处；收敛为机械清单 = ROADMAP 演进项） |
 | rustfmt/clippy 零警告门禁 | **采纳（已存在）** | 仓库既有门禁：五 crate + apps riscv 构建零警零错 |
 | commit/文档前缀约定 | **采纳（已存在）** | 仓库既有：任务名 + D# 前缀（uutils:/uucore: 同构形态） |
 | clap 参数解析（每工具 uu_app） | **改造（计划）** | no_std + 单镜像 ≤15864B 预算下 clap 不可行 → 自研最小选项解析（ROADMAP 演进项：单破折号短选项，组合/长选项/带值为 Deferred） |
@@ -40,8 +40,8 @@ uutils/coreutils 的工程结构（2026-08 web 核实）：`src/uu/<util>/` 每�
 
 - **A 类——经典 coreutils 子集**：文件/文本操作（现状：echo/ls/cat/mkdir/rm/write；候选见 ROADMAP backlog）。
 - **B 类——ScriptOS 系统命令**：系统能力面（现状：ps/caps/run/snapshot/rollback/blktest/ws；候选见 ROADMAP backlog）。
-- **shell（B 类，第 14 命令；D54）**：OS 启动后的默认交互 shell（替换 NORMAL boot 服务 shell）。**在 coreutils 框架中作为一个 app 独立演进**——v1 = Task Shell-app（架构权威 `docs/archive/shell-app-2026-08-17.md`，只管 v1 实现与判定迁移）；v1 之后的一切特性增量（env/历史/管道/demo 迁移/行编辑/嵌套 shell/VERIFY 单 shell 化）由 `ROADMAP.md` §2.1 驱动立项（Task M 系列批次，与其它命令同治理）。
-- **注册表唯一权威** = `sos_services::bin_protocol::BIN_APPS`（tag ↔ 名，35 项；镜像在 FAT `/disk/bin/<name>`，BIN-LORE 已取消槽 VA / 槽头；tag 编码 = 命令名前 4 字节、不足右侧空格补齐，与 TAG_* / `tag_from_name` 同规则）。本文件与 ROADMAP 的索引表只引用、不重复维护；新增命令必须同步登记（docs/architecture/index.md §7）。
+- **shell（B 类，第 14 命令；D54）**：当前 POC 中的 app shell 实现记录见 `docs/archive/shell-app-2026-08-17.md`；它不再是架构权威。目标 shell 契约由 `docs/architecture/execution/shell-and-command-execution.md` 定义，crate 内功能增量仍由 `ROADMAP.md` §2.1 记录。
+- **当前 POC 注册表权威** = `sos_services::bin_protocol::BIN_APPS`（tag ↔ 名，35 项；tag 编码 = 命令名前 4 字节、不足右侧空格补齐，与 `TAG_*` / `tag_from_name` 同规则）。FAT `/disk/bin/<name>` 是待删除的实现事实；目标 `/bin` 是 assembler 生成的只读 `ActionView`。新增旧 POC 命令仍须同步 §7，正式切换后由 AssemblyRevision 取代该注册表。
 - **shell help 分组**（service_shell `help_grouped`）= 运行时展示分组（文件/系统/内建/ScriptOS 特性），随命令增加同步更新，但展示归展示、注册表归注册表，二者不互相替代。
 
 ## 4. 仓库组织规范
@@ -131,7 +131,7 @@ src/bin/<name>.rs  →  apps::cmd / apps::client  →  sos_services（协议常�
 
 ## 9. 演进规则
 
-- 本文件随 apps crate **独立演进**；改动仓库规范/预算/清单时同步本文件，并遵守仓库文档纪律（同一类事实单一权威：注册表 = BIN_APPS、展示分组 = help_grouped、路线图 = ROADMAP.md、任务与 D# = docs/roadmap/plan.md）。
+- 本文件随 apps crate **独立演进**；改动仓库规范/预算/清单时同步本文件，并遵守仓库文档纪律（同一类当前实现事实单一权威：POC 注册表 = BIN_APPS、展示分组 = help_grouped、crate 路线图 = ROADMAP.md；系统目标与实施计划仍分别归 architecture/ 与 roadmap/）。
 - 涉及公共契约（打包格式/协议常量）的改动必须遵守「互指 + 双层校验」纪律（run.sh 前置校验 + pm 运行时 PANIC），并同步全部互指处与测试。
 - 需要 OS 侧 ABI 新功能的：在 ROADMAP「OS 依赖清单」标注（需要什么/需求命令/当前阻塞/建议方向），**不在本 crate 实现**；OS 侧立项后本 crate 只消费。
-- 实现类任务（新命令/框架演进项）不直接开工：经 docs/roadmap/plan.md Task M 系列立项（Coder Task Spec 九字段 + 架构师 review），保持仓库三阶段纪律。
+- 实现类任务（新命令/框架演进项）不直接开工：先在 `docs/roadmap/plan.md` 对应应用或 shell 任务中立项，并完成架构/接口依赖核对。

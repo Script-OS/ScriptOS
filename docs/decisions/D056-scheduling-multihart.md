@@ -1,4 +1,4 @@
-# 多 hart 调度演进决策（D56–D65，原 `docs/decisions/index.md` §4 子块）
+# 多 hart 调度演进决策（D56–D65，原 `docs/ARCHITECTURE.md` §4 子块）
 
 > 迁移说明（2026-08-21 docs 重组）：本文内容自原 `docs/ARCHITECTURE.md`（已拆分）迁入，正文与编号未改写；
 > 原章节编号保留为稳定引用锚点。章节号 → 文件映射见 [`architecture/index.md`](../architecture/index.md)。
@@ -17,4 +17,3 @@
 | D63 | 验证载体：**VERIFY 保持 -smp 1 逐字零回归 + 新增 verify-mp.sh** 承载多 hart 锚点 | 现有判定集是全部历史证据的回归基线，多 hart 化一次性迁移风险不可控；独立入口可证伪地验证新形态（用户确认 2026-08-17，可推翻） |
 | D64 | per-hart 时间统计（N5，K210 ThreadTrace 思路）= **Deferred** | 不阻塞 S2；trigger = 需要测量 guest 亲和性/决策开销时立任务（用户确认 2026-08-17，可推翻） |
 | D65 | **页表与物理内存所有权（ScriptOS 独有，非 Linux 移植）**：QEMU 只声明 RAM，系统发现后自管；VS satp=GVA→GPA、HS hgatp=GPA→HPA，禁止影子页表；HiveBase/内核/MM 三层职责、连续 workspace GPA 窗口、散布 HPA 帧、TLB fence、G-stage U=1、页表页来自帧池和 loader 区保留等结论继续有效。旧结论“VS 默认 2MiB、4KiB 仅在压力触发后 upgrade”由 D93 取代；PT-1–PT-5 的 2MiB block 只保留为消除写死 HPA 的迁移阶段 | 保留两级硬件翻译和权威分层，同时不让早期 block 粒度覆盖 Native ELF/WASM/stack/CoW 所需的正式 4KiB VM |
-

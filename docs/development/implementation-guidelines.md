@@ -2,7 +2,7 @@
 
 > 迁移说明（2026-08-21 docs 重组）：本文件自原 `docs/IMPLEMENTATION-GUIDELINES.md` 迁入，正文未改写。
 
-> 状态：**开发者权威指南**。`docs/architecture/index.md` 决定系统职责、安全不变量和状态机，
+> 状态：**开发者权威指南**。`docs/architecture/` 的对应正文决定系统职责、安全不变量和状态机，
 > `docs/interfaces/kernel-abi/native-abi-v1.md` 决定线级 ABI，`docs/roadmap/plan.md` 决定依赖、里程碑与证据；本文件规定人类或
 > AI 在实现这些决策时必须遵守的工程边界。冲突时不得自行折中，应停止实现并同步
 > 修正文档。

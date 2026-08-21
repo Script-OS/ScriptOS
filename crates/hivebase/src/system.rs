@@ -1,5 +1,6 @@
-//! SYSTEM 边界占位（docs/architecture/index.md D12：SYSTEM 仅开机/单用户模式入口，
-//! 正常运行无任何路径进入）。
+//! SYSTEM 边界的 POC 占位。当前类型仍只表达“普通用户不能构造 SYSTEM”；
+//! 目标架构已由 docs/decisions/index.md D68/D77 取代 D12，允许 immutable
+//! generation 启动受信任的运行期 SYSTEM 服务，但不允许用户进入或替换该控制域。
 //!
 //! B2 只做**类型级不可构造 + 场景 DENIED 诊断**：
 //! `SystemGate` 的唯一字段是无人居住类型 `Infallible`，任何代码路径

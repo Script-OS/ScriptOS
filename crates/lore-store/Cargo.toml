@@ -6,7 +6,7 @@ description = "lore 语义子集库（D35 修订/E2a）：blake3 内容寻址 + 
 
 # 依赖 = 仅 blake3（D35 修订：分块器自研替代 fastcdc——fastcdc 全部 crates.io 版本
 # （0.1.0–4.0.1）均无 #![no_std]，riscv64gc-unknown-none-elf 无法构建，实测 2026-08-14，
-# 见 docs/roadmap/plan.md Task E「E2a 打回事实」）。
+# 见 docs/decisions/index.md D35）。
 # blake3 1.8.6 = crates.io 最新稳定；default = ["std"]，default-features = false → core-only（no_std）。
 [dependencies]
 blake3 = { version = "1.8.6", default-features = false }

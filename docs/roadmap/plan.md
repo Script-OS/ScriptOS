@@ -1,6 +1,6 @@
 # ScriptOS 实施计划
 
-> 状态：**实施任务的单一权威来源**。目标架构与安全不变量只由 `docs/architecture/index.md` 定义，本文件只回答“按什么依赖顺序把当前 POC 迁到目标架构、每一步怎样证明完成”。
+> 状态：**实施任务的单一权威来源**。目标架构与安全不变量由 `docs/architecture/` 对应正文定义，本文件只回答“按什么依赖顺序把当前 POC 迁到目标架构、每一步怎样证明完成”。
 > 具体实现与验证纪律见 `docs/development/implementation-guidelines.md`；任务不得用局部进度绕过其中的一次 cutover、测试隔离和 capability/wire 约束。
 >
 > 本计划从 2026-08-20 起取代旧的 Task A–PT 累积式 POC 日志。旧任务、逐次 QEMU 锚点和临时地址核算由 Git 保存，不继续混在当前路线中。一个旧功能“已经跑过”只能作为机制证据，不能证明 D66–D116 已实现。
@@ -96,7 +96,7 @@ CORE-1/P0-B/P0-C 只保留 IMPLEMENTED 证据，不构成第二条执行主线�
 | apps/runtime | 多个 Rust 命令、argv/env、flat native app、手写 WASM Core 解释器可运行 | 不是 ScriptOS Native ELF/Component ABI；stdio、PATH、pipeline、completion 仍依赖旧服务协议 |
 | tests | 本轮 host 基线：fs 15、net 17、sos-services lib 22、apps 51、lore-store 16、mem 13 均通过 | 大量测试固定旧 Message/PID/地址/日志文本；生产代码包含 VERIFY 场景；尚无 formal ABI、D90、pager、terminal/power fault matrix |
 
-当前脏工作树中的 raw lore disk 改动属于已有实现候选；在对应任务被吸收前不得覆盖或丢失，也不得仅凭旧 `docs/roadmap/plan.md` 的“实现完成”宣称 `STORE-1` 已完成。
+历史 raw lore disk 实现候选已经进入 Git；它只能作为机制证据。在被当前 STORE-1/BOOT-1 任务吸收并通过对应验证门以前，不得据此宣称目标持久存储已经完成。
 
 ## 4. 模块边界和所有权
 
@@ -349,7 +349,7 @@ CORE-1/P0-B/P0-C 只保留 IMPLEMENTED 证据，不构成第二条执行主线�
     因此本任务仍是 `ACTIVE`，不能把 mechanism dispatcher 或 wire schema 误写成
     Native ABI runtime 已切换。
 - **Depends on**：CORE-1、ABI-1。
-- **Architecture**：`docs/architecture/system-model/capability-model.md` §2.4、§2.16.3/6、§2.23.1 / D69/D70/D82/D83/D109。
+- **Architecture**：`docs/architecture/system-model/capability-model.md` §2.4、`docs/architecture/kernel/ipc.md` §2.16.3/6、`docs/architecture/kernel/time-and-entropy.md` §2.23.1 / D69/D70/D82/D83/D109。
 - **Goal**：每个 Process 建立 typed local handle table；内核绑定可信 `(UserId,WorkspaceId,PackageInstanceId,ProcessId)`，调用时生成不可由 payload 覆盖的 CallerContext。
 - **Mechanics**：slot generation、type/right check、Close/Restrict/Duplicate、Borrow/Move/Delegate 原子 transfer、revoke epoch、deadline/budget ceiling、slot retirement。
 - **Required gates**：T1–T4；跨进程猜 handle、stale/ABA、type confusion、delegate 扩权、move 半失败、reply slot full、close dead provider、freeze race 全部有结构化结果。
@@ -555,7 +555,7 @@ CORE-1/P0-B/P0-C 只保留 IMPLEMENTED 证据，不构成第二条执行主线�
     reserve、direct handoff 与 T4/T5 竞争。因此当前只表示 IPC-1 已开始，不表示
     生产 IPC 或 Native ABI runtime 已切换。
 - **Depends on**：AUTH-1、WAIT-1。
-- **Architecture**：`docs/architecture/kernel/ipc.md` §2.16、§2.24.2/6/8 / D82–D89/D110。
+- **Architecture**：`docs/architecture/kernel/ipc.md` §2.16、`docs/architecture/kernel/faults-and-interrupts.md` §2.24.2/6/8 / D82–D89/D110。
 - **Goal**：实现 unpublished/published Endpoint、provider-side Receive right、InvokeStart/Blocking、Send、InvocationHandle、一次性 ReplyHandle、attachment 和有界 queue/pool。
 - **Fast path order**：先正确 slow path，再 direct handoff，再 register-inline；fast/slow 必须共享同一 CallId、wait、deadline、cancel、accounting 和审计提交点。
 - **Required gates**：T1–T5；伪造 caller/reply、provider death、reentrant cycle、deadline/cancel/reply 竞争、pool/reclaim exhaustion、non-idempotent 不自动重试、fused/slow 等价。
@@ -594,7 +594,7 @@ CORE-1/P0-B/P0-C 只保留 IMPLEMENTED 证据，不构成第二条执行主线�
   Process 内部 identity/HandleTable + StartFact digest。BootServiceSet handoff、PM
   生命周期通路、SYSTEM MM sealed-unbound AddressSpace 和真实 reclaim 仍未实现。
 - **Depends on**：AUTH-1、WAIT-1、IPC-1。
-- **Architecture**：`docs/architecture/execution/startup-and-exit.md` §2.17、`docs/architecture/execution/startup-and-exit.md` §2.18.3–4、§2.21.2、§2.24.4–5 / D90/D92/D100/D110/D113。
+- **Architecture**：`docs/architecture/execution/startup-and-exit.md` §2.17、§2.18.3–4，`docs/architecture/kernel/process-thread-and-scheduling.md` §2.21.2，`docs/architecture/kernel/faults-and-interrupts.md` §2.24.4–5 / D90/D92/D100/D110/D113。
 - **Goal**：实现 Draft/Prepared/Live/ExitPending/Reclaiming/Finalizing/Completed；scoped LaunchAuthority、typed linear StartPermit、InitialLayoutSeal/InitialThreadPlan、InitialHandleTable Move/Delegate staging、Process+AddressSpace+初始 Thread 原子 StartCommit、StartFact digest、lifecycle attachment gate、TerminationFact、reclaim receipt、FinalizePermit、CompletionRecord。
 - **Required invariants**：退出无需 PM 批准；freeze 后不返回用户态；资源 install 与 freeze 线性化；slot finalize 前不复用；正常/fault/kill 共用同一 teardown；reserve 耗尽保持 Frozen 并升级 unhealthy。
 - **Required gates**：T1–T5；重复 start/exit/finalize、start failure、attachment/freeze race、PM/provider crash、receipt 丢失、最后线程并发、waiter 多观察者。
@@ -810,7 +810,7 @@ CORE-1/P0-B/P0-C 只保留 IMPLEMENTED 证据，不构成第二条执行主线�
 - **Status**：`TODO`
 - **Depends on**：DEV-1、LIFE-1、POWER-2。
 - **Goal**：driver publish/revoke/restart、IOMMU domain或bounce contract、hot unplug、DMA teardown receipt、设备审计与治理规范。
-- **Note**：此前用户决定暂缓深入设计；实现前若出现影响安全边界的新选择，先回 `docs/architecture/index.md` 决策，不能由任务私自发明。
+- **Note**：此前用户决定暂缓深入设计；实现前若出现影响安全边界的新选择，必须先更新对应架构正文，并在需要记录取舍时新增 ADR，不能由实现任务私自发明。
 
 ### NET-1 网络渠道与跨边界 transport
 
@@ -833,16 +833,16 @@ CORE-1/P0-B/P0-C 只保留 IMPLEMENTED 证据，不构成第二条执行主线�
   - PM/assembler/VFS/store/shell 中场景编排和固定 PID；
   - raw getchar/print/time、W-block argv/status/capture、`/tmp/.pipe`；
   - guest kernel/PM 直接 SRST；
-  - 与新 `docs/architecture/index.md` 冲突的 `docs/archive/fs-arch-2026-08-19.md`、`docs/archive/shell-app-2026-08-17.md`、crate README 旧权威文字。
+  - 与新 `docs/architecture/` 权威正文冲突的 `docs/archive/fs-arch-2026-08-19.md`、`docs/archive/shell-app-2026-08-17.md`、crate README 旧权威文字。
 - **Required gates**：T0–T6；debt scan 归零；全量 source/manifest/doc audit；所有正式路径都有正向、负向、故障和恢复证据。
 
 ### FINAL-2 权威文档与可复现手册
 
 - **Status**：`TODO`
-- **Goal**：`docs/architecture/index.md` 只保留目标与 ADR；本 PLAN 只保留当前状态；ABI/VFS/WIT/device 等定量规范各有唯一文件；README 只导航；构建/运行/恢复步骤从 clean checkout 可复现。
+- **Goal**：`docs/architecture/` 只承载目标语义，`docs/decisions/` 记录 ADR，本 PLAN 只保留当前状态；ABI/VFS/WIT/device 等定量规范各有唯一文件；README 只导航；构建/运行/恢复步骤从 clean checkout 可复现。
 - **Required gates**：全链接无死链；每项架构不变量能映射到代码 owner、测试和运行证据；旧历史仅由 Git/archive 提供。
 
-> 原 `docs/roadmap/milestones/closed-world-cutover.md` §15「当前执行窗口」已迁至 [`roadmap/milestones/closed-world-cutover.md`](milestones/closed-world-cutover.md)。
+> 原 `docs/PLAN.md` §15「当前执行窗口」已迁至 [`roadmap/milestones/closed-world-cutover.md`](milestones/closed-world-cutover.md)。
 
 ## 16. 每个任务的交付模板
 
@@ -857,4 +857,4 @@ CORE-1/P0-B/P0-C 只保留 IMPLEMENTED 证据，不构成第二条执行主线�
 7. T0–T6 中实际需要的 gates；
 8. 可观察的完成证据。
 
-任务完成时必须回填：实现文件、测试名/命令、QEMU/恢复证据、仍存在的限制和 debt scan 变化。不要继续把数百行逐次调试记录写进本计划；真正影响架构的证据进入 `docs/architecture/index.md`，ABI 数值进入对应规格，普通调试过程留在 Git commit/issue。
+任务完成时必须回填：实现文件、测试名/命令、QEMU/恢复证据、仍存在的限制和 debt scan 变化。不要继续把数百行逐次调试记录写进本计划；真正影响架构的结论进入对应架构正文，取舍进入 ADR，ABI 数值进入对应规格，普通调试过程留在 Git commit/issue。

@@ -3,7 +3,7 @@
 > 迁移说明（2026-08-21 docs 重组）：本文内容自原 `docs/ARCHITECTURE.md`（已拆分）迁入，正文与编号未改写；
 > 原章节编号保留为稳定引用锚点。章节号 → 文件映射见 [`architecture/index.md`](../index.md)。
 
-### 2.22.2 ByteSource、ByteSink 与匿名 ByteChannel
+## 2.22.2 ByteSource、ByteSink 与匿名 ByteChannel
 
 标准流只需要两个最小接口：
 
@@ -27,7 +27,7 @@ ByteSinkHandle:   Write / Flush / PollWritable / Close
 - 所有 reader 关闭后，后续 write 返回 `BrokenStream`；ScriptOS 不用 `SIGPIPE` 隐式杀进程。D90 关闭进程持有的 endpoint attachment，参与 launch 的 shell与 assembler 也必须丢弃自己的多余副本，否则 EOF 会被泄漏的 writer handle 永久推迟。
 - channel 容量、buffer pages、等待 registration 和复制/映射成本计入 origin workspace/process；SYSTEM reserve 不得用来吞掉普通应用的无限输出。
 
-### 2.22.3 重定向、真实 pipeline 与完成事实
+## 2.22.3 重定向、真实 pipeline 与完成事实
 
 文件服务为已授权文件对象提供同一个 ByteSource/ByteSink 契约，因此 `<`、`>`、`>>` 和 stderr 重定向只是在 LaunchOperation 中选择 exact initial handle。shell 可以请求只授予某个目标文件的 sink，而不是把整个目录 DataGrant 交给子进程。create/truncate 在 child `StartCommit` 前完成时已经是用户可见文件 effect；当前不伪称它与进程启动构成一个跨 VFS/PM 事务，失败时 shell 必须报告“重定向已创建/截断但进程未启动”。
 
@@ -45,7 +45,7 @@ ByteSinkHandle:   Write / Flush / PollWritable / Close
 
 LaunchOperation 的进程生存关系使用 `LifetimePolicy = BoundToLauncher | Detached | AssemblyManaged`：前台命令通常 BoundToLauncher，显式后台任务可 Detached，服务由 AssemblyManaged。初期不实现 POSIX session/process group/job-control signal。只有出现“任务必须跨 shell crash/reattach 存活，并要求组级 freeze、原子预算或组级授权”的真实需求时，才允许另立 `ExecutionScope` ADR；不能先复制 Unix process group 再寻找用途。
 
-### 2.22.7 输入、terminal profile 与控制事件
+## 2.22.7 输入、terminal profile 与控制事件
 
 物理输入在可信采集边界被组成有界 `InputBatch` 并盖章：
 
@@ -74,7 +74,7 @@ TerminalSession 至少支持两种输入 profile：
 
 `Ctrl-C` 等组合键先成为 `InterruptRequested` terminal event 交给当前 shell controller；shell 再对自己持有的 exact foreground ProcessHandles 发 `RequestStop`。ScriptOS 当前没有异步 signal 注入，也不能让 terminal provider 按裸 PID 杀进程。用户请求输入结束也必须是显式的 `EndOfInputRequested(ForegroundEpoch)`：在 cooked profile 中，它只结束当前 foreground input view或由 shell解释为空行退出，不能关闭整个 TerminalSession；detach、background和临时无输入永远不冒充 EOF。resize/focus变化同样以带 GeometryRevision/epoch 的 typed event通知，不使用 signal。
 
-### 2.22.8 输出、presentation、scrollback 与 escape 安全
+## 2.22.8 输出、presentation、scrollback 与 escape 安全
 
 TerminalSession 为接受的 presentation output 分配单调 `OutputSequence`，更新 `ScreenRevision`，并维护：
 
@@ -95,4 +95,3 @@ presentation history 是有界的：provider 可以在已经把字节应用到 c
 普通 stdout 是不可信 presentation data。escape parser 必须限制控制序列长度、参数数、嵌套/字符串缓冲和解析 CPU；未知或超限序列按可显示替代/拒绝处理。OSC clipboard、hyperlink、文件打开、通知、字体/窗口控制等危险功能必须有独立 terminal capability 与用户授权，绝不能因为程序打印一段字节就得到 DataGrant 或修改宿主。SYSTEM trusted overlay、鉴权提示、recovery UI 和 audit console 使用与 workspace presentation 可辨识且不可覆盖的通道；普通应用不能用清屏、光标定位或同色文本伪造其来源。
 
 需要完整、可追责、跨 detach/provider crash 保存的输出必须显式写 `LosslessStream` 文件或日志 sink。terminal scrollback 不是 audit log、构建产物仓库或事务记录。D59 的 emergency/raw UART 只服务 kernel/HiveBase panic 与最小诊断，和用户 terminal stdout 完全分离。
-

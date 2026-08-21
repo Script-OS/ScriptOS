@@ -115,7 +115,7 @@ HiveBase 的全机 PreserveCommitted 总量必须小于可靠容量扣除 machin
 
 HiveBase 根据 MM 已授权对象的机械属性选择介质：DropAndReload+Movable 优先进入可迁移/可热拔层；Preserve 在没有认证 secondary backing 时只能位于可靠内存；Pinned 不能落入待 hot-unplug extent。未来若引入 swap，必须另行固定 workspace-scoped encryption/authentication、MemoryObject/page generation、nonce、防重放、写入原子性和故障恢复；“有一个磁盘文件”不构成 Preserve 保证。
 
-##### 每 AddressSpace 随机布局与系统管理的代码/栈（D115）
+#### 每 AddressSpace 随机布局与系统管理的代码/栈（D115）
 
 程序只能声明 ELF 对齐、segment 相对关系、TLS、stack 上限等布局约束，不能选择最终
 用户虚拟地址。SYSTEM MM 为每个 AddressSpace 维护权威 `VirtualLayoutRegistry`：
@@ -397,4 +397,3 @@ SYSTEM MM 属于 TCB，本设计按 fail-stop/buggy 服务防御，不声称容�
 6. 只有基准证明逐 fault IPC 成为主要瓶颈，才实现 FaultPermit/page reserve/oplog 快路径；优化不得改变前五步的安全与失败语义。
 
 在全部迁移完成前，现有 2MiB block 路径可以继续承载 VERIFY，但新增 Native ELF/WASM 正式 loader、stack growth 或 file mapping 不得继续扩展它并宣称符合目标 ABI。
-

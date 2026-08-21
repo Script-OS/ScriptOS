@@ -1,4 +1,4 @@
-# 原始设计核对与 IPC 性能/安全收束（D66–D110，原 `docs/decisions/index.md` §4 子块）
+# 原始设计核对与 IPC 性能/安全收束（D66–D110，原 `docs/ARCHITECTURE.md` §4 子块）
 
 > 迁移说明（2026-08-21 docs 重组）：本文内容自原 `docs/ARCHITECTURE.md`（已拆分）迁入，正文与编号未改写；
 > 原章节编号保留为稳定引用锚点。章节号 → 文件映射见 [`architecture/index.md`](../architecture/index.md)。
@@ -54,4 +54,3 @@
 | D110 | 正式 Native VU→VS ABI 完全取代当前 0–12 POC，不承担旧编号兼容；Native ELF/NativeLoadPlan/StartCommit exact 匹配 KernelABIRevision。逻辑陷入面只保留 `cap_invoke`、`wait_control`、`current_execution`：target handle type/revision 分隔 operation schema，blocking invoke/receive 只融合 D101 wait core；大参数使用 typed BufferHandle，除 AtomicWait 外不把 local VA 当 capability。HandleAttachment 固定 40 bytes；Restrict/Duplicate 使用 exact 32-byte GrantRestriction，Close 无 descriptor/deadline且不依赖 provider/object 存活。进程/线程/映射/workspace等策略先由 assembler/BootServiceSet/MM/HiveBase生成 exact one-shot permit，PM 只能机械协调/提交；文件、terminal、包、设备、随机和 service policy不成为 syscall。ProcessExitDeclare 只做 D90 freeze且无需 PM批准；Native/WASI/SYSTEM复用同一能力语义，Linux personality后置 | 把“极简微内核”落实到真实 trap边界，删除 PID/GPA/raw console/SBI passthrough和内核策略入口；同时关闭 generic invoke类型混淆、attachment半转移、预算丢失、PM自填身份、阻塞双状态机、pageable pointer递归 fault、trap寄存器泄漏、退出半回收和旧 ABI残留，并允许 direct handoff/register inline 等性能优化在同一安全语义内实现 |
 
 > D66–D116 为 2026-08-19 至 2026-08-21 原始设计核对与后续 IPC/进程生命周期/执行载体/内存 pager/关机/线程等待时间/交互终端/namespace/安全熵/Native ABI、可信启动、地址随机化与 workspace env 讨论中确认的目标决策。权威手册、ABI 与 PLAN 必须同步更新，代码现状只作为迁移证据。
-
