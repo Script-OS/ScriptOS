@@ -1,0 +1,689 @@
+# IPC/RPC 权威契约、安全边界与性能路径（原 §2.16）
+
+> 迁移说明（2026-08-21 docs 重组）：本文内容自原 `docs/ARCHITECTURE.md`（已拆分）迁入，正文与编号未改写；
+> 原章节编号保留为稳定引用锚点。章节号 → 文件映射见 [`architecture/index.md`](../index.md)。
+
+## 2.16 IPC/RPC 权威契约、安全边界与性能路径
+
+本节定义 ScriptOS 进程外调用的目标契约。早期 `Message { sender, recver, payload[32] }`、well-known PID、4-byte 注册名和固定队列只是 POC 传输证据，不是目标 ABI，也不具备安全身份语义。目标 IPC 不是“向某 PID 发送一段由调用者自述身份的字节”，而是：assembler 对 exact provider 的确定装配、IPC 管理服务建立受控 endpoint、微内核签发不可伪造 handle 并携带可信调用上下文、provider 在资源访问点执行 typed grant 策略。
+
+性能动机参考 OSDI 2024 [*Microkernel Goes General: Performance and Compatibility in the HongMeng Production Microkernel*](https://www.usenix.org/conference/osdi24/presentation/chen-haibo)。外部论文只提供经验和测量线索；本节经用户确认的 D82–D89 才是 ScriptOS 权威约束，不能用论文中的 IC0/IC1、address token 或具体实现反向覆盖本系统边界。
+
+### 2.16.1 性能目标与优化顺序
+
+IPC 性能不能只用“一次陷入多少周期”衡量。系统必须同时测量并优化：
+
+```text
+total call cost
+  = call frequency
+  * per-call route/auth/switch/copy cost
+  + queue/scheduling delay
+  + nested-call amplification
+  + duplicated mutable-state synchronization
+  + IPC execution-resource allocation/reclaim
+  + paging, audit and gateway side effects
+```
+
+优化顺序固定为：先消除不必要的调用和重复状态，再让稳态绑定与鉴权成为 O(1)，再优化本地请求/回复交接，最后才考虑扩大信任域。不得为了减少一次地址空间切换，先把普通服务放进微内核或让地址本身变成权限。
+
+每个目标实现至少能按 `InterfaceId/InterfaceRevision/OperationId` 统计：调用次数、成功/失败、inline/attachment 字节、排队时间、执行时间、direct-handoff 命中率、调用链深度、慢路径原因、pool 水位/扩容/回收、deadline/cancel、gateway 往返与结构化错误。性能统计不记录原始 payload；完整链路只做受权限控制的有界采样，不能让观测本身成为无界内存或隐私通道。
+
+### 2.16.2 权威分层
+
+| 组件 | IPC/RPC 权威 | 明确禁止 |
+|---|---|---|
+| assembler | 从当前 `AssemblyRevision.ServiceBindings` 决定 consumer 的 `InterfaceId -> exact provider instance`；决定独立或 combined provider 形态 | 不路由每次调用，不铸造内核 handle，不按运行时同名重新求解 |
+| IPC 管理服务 | 根据已批准 binding 建立/撤销 endpoint，执行受控解析、接口 revision 协商和可见性检查，维护可重建注册事实 | 不自行选择“最新版”provider，不成为 payload 数据中转站，不覆盖 assembler binding |
+| SoS 微内核 | endpoint 对象与 epoch、per-process handle table、可信调用上下文、路由/队列/continuation、调度交接、handle transfer、共享映射机制、pool 与结构化死亡转换 | 不理解包版本、文件路径、用户数据或设备业务策略，不相信用户 payload 身份 |
+| provider | 实现 `InterfaceId/OperationId` 的业务语义；在具体资源访问点检查对象/接口 grant；管理其 execution context、栈和服务状态 | 不凭 sender 自报字段扩权，不把自己的广泛权限自动借给 origin |
+| PM | 创建/退出进程、保存 CAP 快照和死亡事实 | 不选择 provider，不代理普通调用，不成为 IPC 授权中心 |
+| HiveBase/gateway | workspace 边界、跨边界来源盖章、资源账本、设备/DMA ownership；跨 workspace/机器重新封装调用 | 不把本地 handle 数值直接转发，不解释 workspace 内接口业务 |
+
+IPC 注册表是 AssemblyRevision 和进程存活事实的可重建投影，不是第三个 provider 选择权威。IPC 管理服务故障时，已经签发且 endpoint epoch 仍有效的本地 handle 可以继续；新的解析、endpoint 发布与更新返回 `ControlPlaneUnavailable`。恢复时从 AssemblyHead、ProcessSnapshot 和 provider liveness 重建，不从残留名字表猜测环境。
+
+### 2.16.3 Endpoint、handle 与稳定标识
+
+`Endpoint` 是微内核持有的可路由 provider 对象。provider 先创建 unpublished endpoint；只有当 IPC 管理服务验证当前 AssemblyRevision 确实把该 `InterfaceId` 绑定到该 `PackageInstanceId/ProcessId`，接口 revision 和 grant policy 均满足时，才能发布。发布至少绑定：
+
+```text
+PackageInstanceId
+ProviderProcessId
+EndpointEpoch
+InterfaceId
+InterfaceRevision
+AllowedOperationSet
+Realm / Workspace boundary
+Provider entry trampoline
+Invocation policy
+```
+
+consumer 不持有 endpoint 内核地址，而持有 `EndpointHandle`。handle 只存在于进程的内核 handle table，逻辑上绑定 endpoint、允许的 operations/rights、有效期、delegation 限制和 revocation epoch；用户可见值只是 `(slot, generation, type)` 的局部索引。handle 数值不能序列化后在另一个进程、workspace 或机器中继续作为权限使用。
+
+公开 IPC API 禁止 receiver PID 寻址。`ProcessId` 只是生命周期事实和审计字段，不是授权对象；PID 复用不能劫持旧 endpoint。provider 死亡时内核原子推进/撤销 endpoint epoch，未完成调用得到 `ProviderDead`，旧 handle 变成 stale；若 assembler 启动新 provider，则发布新 endpoint/epoch，只有重新解析或 reconciliation 后签发的 handle 指向新实例。仍存活的旧 generation/provider 可以继续服务绑定其旧 AssemblyRevision 的既有 handle，不能被“同名新版本”隐式替换。
+
+handle 只能通过内核 attachment 传递：
+
+- `Borrow`：只在一次调用/明确期限内借用，原 owner 保留所有权；
+- `Move`：接收方获得所有权，发送方 handle 在发布调用时原子失效；
+- `Delegate`：创建 rights、deadline、budget 和再委托深度都不超过父 handle 的子 handle。
+
+禁止在 payload 中放 handle 数值模拟传递；禁止 delegate 扩权、延长 deadline、重置 revocation epoch 或清除 provenance。
+
+##### AUTH-1 当前实现切片：编码、授权规则和对象表分离
+
+第一纵切已经把最容易混成一团的三种职责分开：
+
+```text
+shared::kernel_abi
+  RawHandle 位布局、HandleType、TransferMode、KernelStatus
+                 │ 只描述 wire
+                 ▼
+security
+  Rights / finite Deadline / Budget / Delegation / RevocationStamp
+                 │ 只证明使用或派生没有扩权
+                 ▼
+sos-kernel::capability
+  per-Process slots / ObjectRef / generation / transfer commit
+```
+
+`shared` 不能保存 table 或对象实现，否则用户态 wire crate 会反向拥有内核状态；
+`security` 不能铸造 handle 或持有用户数据库，否则纯授权规则会变成第二个授权
+中心；只有微内核解释“当前 CallerContext 应该查哪张表”，并在该表中解析 local
+slot。kernel 为了让这部分在进 QEMU 前可以做状态机测试，增加了同 package 的
+no_std library target；它不是另一个内核或新服务，kernel binary 直接使用同一份
+实现。
+
+当前 table 容量是每 Process 32 项，只是实现参数，不进入 Native ABI。每个
+occupied entry 是：
+
+```text
+local slot generation
+ObjectRef { HandleType, object-arena slot, object generation }
+GrantCeiling {
+  Rights,
+  finite BootMonotonic Deadline + ClockEpoch,
+  interface-scoped OperationBudgetCeiling,
+  remaining DelegationDepth,
+  RevocationStamp { authority, epoch }
+}
+Retention = Owned | Borrowed(BorrowScopeId)
+```
+
+`GrantCeiling` 这个名字是有意的：第一切片还没有可信 subject、resource/grantor
+身份和 delegation provenance，不能拿 bounds + revocation stamp 冒充 D70 的完整
+Grant。完整 Grant 由后续 StartCommit 将 ExecutionContext、ObjectRef、delegation
+provenance 和此 ceiling 一起绑定后形成；权限真值仍是当前 HandleTable entry，不能
+从启动时 snapshot 恢复已经关闭或撤销的权利。
+
+HandleTable 与 Process 也故意不实现 `Copy/Clone`。capability table 是 Process 的
+单所有权安全边界；按值复制整张表会绕过 Duplicate/Move 的 generation 和审计
+提交点。静态 Process arena 使用逐槽 const 构造，而不是靠 `Copy` 重复一个初始
+值。单个 `Capability` 只允许在持有 authority gate 的内部 prepare/commit 临界区
+作为暂存值复制，不能暴露成第二张可独立使用的 table。
+
+entry 不保存内核裸指针、用户 VA、PID 路由或 payload 身份。raw handle 的 type tag
+只做快速拒绝；最终仍要同时匹配 table 中 exact local generation、ObjectRef type，
+以及随后 object arena 中的 generation/epoch。一个相同的 raw 数值放进另一 Process
+只会查另一张 table；如果那里恰好有同值 entry，它代表的是该 Process 自己已有的
+capability，不会跨表指向原对象。这正是“不依赖编号难猜”的含义。
+
+slot 状态已经扩展为 `Vacant(next_generation)`、`Occupied`、
+`Escrowed(operation, exact generation)`、
+`Reserved(operation, transfer mode, source slot/generation)` 和 `Retired`。generation 0
+从不签发；第一次签发为 1，Close 后先摘除 entry 再推进
+generation。达到 24 bit 最大值的最后一个 handle 被关闭后，slot 永久 Retired，
+绝不回绕。尚未使用过的空槽解析为 `InvalidHandle`；用过后空置、generation 不匹配
+或 retired 解析为 `StaleHandle`；exact generation 上伪造 type 返回
+`WrongHandleType`。Escrowed source 的 exact raw 暂时返回 `OperationDenied`，Reserved
+target 即使被猜中也保持 `InvalidHandle`；它们都不算用户可见 occupied，却会阻止
+Process finalization，必须由 exact LaunchOperation commit/abort 收口。
+
+Close 只完成 local 摘除，所以即使 provider/object 已经死亡、撤销或过期也必须
+成功；但它不是“先删 entry，以后有空再清理”。当前机制已经要求调用者同时提供
+`ObjectAccess` gate：Close 在摘除 exact slot/generation 后立即调用不可失败
+`release(ObjectRef)`；Duplicate、Borrow、Delegate 则只在 target slot 全部预留完成
+后调用可失败 `retain`，retain 前缀失败会逐项 release 回滚，table 尚未发生任何
+变化。对象引用计数和析构 receipt 不能依赖 provider RPC，也不能晚于 local commit
+才临时猜测引用归属。
+
+但“local Close 不等待 provider”不等于“删除 entry 后忘掉对象”。Reply、
+Invocation、Borrowed mapping、one-shot permit 等 kernel object 必须有本地、不可
+失败的 release hook；hook 负责减少 exact object generation 的引用、解除临时映射
+或把遗留状态并入 D90 attachment snapshot，随后 provider 业务清理才可以异步。
+第一切片已经固定 hook 契约；随后新增的不可变控制 `BufferArena` 已真实实现 exact
+object generation、引用计数、revocation 和有界读取，但尚未接入 production object
+authority、析构 receipt 或 D90 attachment snapshot。旧 create 又只产生空表，因此
+当前退出路径要求 table 完全 quiescent：Occupied、Escrowed、Reserved 任一存在都
+fail-fast，防止后续开发者把没有 object gate 的旧 finalization 当成完整析构。
+`sos-kernel::objects::ObjectAuthority` 已作为 IPC 外部的 Buffer 半区
+composite：mint 控制 Buffer、Live `install_live` 转移进 HandleTable、D90
+`close_all` 经同一 `ObjectAccess` 释放引用。Endpoint/Invocation/Reply 仍由
+`IpcObjectRouter`/`IpcAuthority` 路由，File/device 在本层 `WrongHandleType`。
+provider 进程的 Endpoint 析构 receipt 是 D90 `ReclaimDomain::Ipc`：由
+`provider_died` 关闭 owned endpoint、终结 in-flight invocation，再由 PM 记录；
+finalize 的 `close_all` 只释放仍在 table 中的 local handle 引用。生产
+`create_process` 仍不铸造这些 handle。
+`close_all` 先拒绝未收口 escrow，再以同一 handle/lifecycle gate 完成“摘
+local entry + release exact object reference”，最后才允许地址空间 finalization。
+
+授权派生不是“取个看起来更小的数”而是逐域证明：requested rights 必须是父集的
+子集；deadline 必须属于同一 ClockEpoch 且不更晚；operation budget 不得增加；
+delegation depth 不得增加；RevocationStamp 必须逐字保留。Restrict 和
+same-process Duplicate 使用同一收窄规则；Delegate 还必须实际消耗至少一层深度。
+Borrowed entry 可以在同一 Process 内 Duplicate，但副本继承 exact BorrowScope；
+它不能再次跨 protection boundary transfer，因此无法通过 Move/Delegate 把一次
+调用的临时借用变成长寿命 capability。
+
+这里的 `OperationBudgetCeiling:u64` 不是全系统通用“资源币”。它只在 exact
+`(HandleType, InterfaceRevision)` 定义的 budget domain 内解释，schema 必须固定
+单位、消耗点和未用额度的处理；不同 interface 的数值不能相加、比较或互换。
+CPU、物理内存、I/O bytes/queue entries 等多维资源继续由可信
+`CallContext/BudgetSet` 记账，并同时受 workspace/resource quota 约束。这样 handle
+可以对自身操作次数/工作量做便宜的单调收窄，又不会让一个标量掩盖真实资源账本。
+
+request attachment 不是普通的“立刻跨表复制”，而是绑定 exact Invocation 的三阶段
+事务。它在内部只有 `Prepared -> PublishedUndelivered -> Delivered`，任一未交付终态
+进入 `Released`；这些不是新的用户对象或 ABI 状态，而是同一 attachment reservation
+的内核阶段：
+
+1. **Prepare**：在 source/target Process authority gate 内一次复制并解析 descriptor，
+   拒绝超过八项、同一 source slot 重复、stale/type 错误、borrowed source 再 transfer
+   和任何 schema/Grant 不匹配。为 target 预留全部不可见 slots；Move 进入可精确恢复
+   原 slot/generation 的 escrow，Borrow/Delegate 为 reservation retain exact object
+   reference。任一失败都 release retain 前缀、恢复 Move 与 target vacancy，两张表对
+   外逐字不变；
+2. **Invoke publish**：caller InvocationHandle、Endpoint FIFO entry、readiness 与全部
+   attachment reservation 在同一线性化点发布。只有此时才推进 Move source
+   generation，原 object reference 转归 reservation；Borrow/Delegate source 保持
+   可用。target reservation 仍不可解析，provider 不能绕过 FIFO 提前看到附件；
+3. **Receive delivery**：exact provider 成功从 FIFO 领取 request 时，全部 target
+   reservations 才一次转为可解析 handle，并与 kernel-observed CallerContext 和不可变
+   request 同时交付。若 cancel/deadline/provider death 在 Receive 前先赢得 terminal，
+   Move reservation 被 release 而不复活 sender slot，Borrow/Delegate retain 被
+   release，未发布 target slot 恢复原 generation。Receive 后 Move/Delegate 服从普通
+   target handle 生命周期；Borrow 在 invocation terminal 时按 BorrowScope 一次撤销并
+   推进 target generation。
+
+这个划分同时保证两件事：publish 成功以后不能把 Move 假装成“从未发生”而交还给
+sender；Receive 以前也不能为了减少一次提交就让 provider 提前解析 handle。descriptor
+只在 Prepare 前由 immutable BufferHandle exact window 读取一次，之后所有阶段只使用
+kernel-owned fixed arrays，不能在排队后重新读取可能变化的调用者内存。
+
+result attachment 是反向绑定同一 exact Invocation 的独立三段事务，不是
+request BorrowScope 的延长：
+
+1. **Reply Prepare**：provider 的 result descriptor 复用同一 canonical envelope，
+   revision 1 要求 scalar words 为空、count 与 control 一致，且只接受
+   `Move | Delegate`。`Borrow` 作为 `InvalidDescriptor` 拒绝，因为 result 离开
+   Reply 后没有可信的 provider-local BorrowScope；当前正被消费的 ReplyHandle 也不能
+   同时作为 result source。全部 provider source Grant、revocation/deadline、重复 slot
+   和 caller table 容量在 effect 前验证；Move 进入可回滚 escrow，Delegate retain
+   exact reference，caller slots 仍不可见；
+2. **Reply terminal publish**：只有 Reply 赢得 `Pending -> Terminal(Success)` 时，
+   terminal fact 才固化 attachment count，全部 caller reservation 才标记为已发布，
+   并永久推进 Move source generation。如果 deadline/cancel/provider death 已先赢得
+   terminal，或 Reply 在线性化点发现 deadline 已到，则撤销未发布结果：Move 的原
+   raw generation 精确恢复，Delegate retain 释放，不留下半个 caller reservation；
+3. **TakeResult delivery / abandon**：带 `Invocation.TakeResult` right 的 exact
+   InvocationHandle 先重查全部 child Grant，再一次将全部 caller reservation 变为
+   可解析 handle。消费位属于 Invocation object，不属于 raw slot；因此 duplicate
+   InvocationHandle 中只有一个能领取，后续返回 `AlreadyCompleted`。如果 child 在
+   terminal 后、TakeResult 前被撤销或过期，terminal status/inline fact 不得改写；
+   TakeResult 返回独立 delivery status，释放全部 reservation 并一次性消费取回权，
+   不允许永久失效的结果反复占用 table slots。
+
+“无人领取”是正式终态，不是泄漏例外。若 caller 在 Reply 之前已关闭所有
+InvocationHandle，成功 Reply 仍会提交 Move，然后立即释放无观察者的 result
+reservation；不能因为接收者离开就复活 provider source。若最后一个观察 handle 在
+terminal 后、TakeResult 前 Close，则先 abandon 结果再释放 Invocation reference；
+Close 仍不等于 Cancel。该规则已收入通用 HandleTable meta Close，因此不存在绕过
+typed IPC method 的泄漏通道。Process finalization 可以无条件释放已 publish 的
+reservation，但遇到未 publish escrow/reservation 仍必须拒绝并要求 D90 先中止 exact
+transaction，不能局部 close 后再报错。
+
+StartCommit 的 InitialHandleTable staging 不是普通 invocation attachment。
+`prepare_initial_handles` 只接受长期 `Move | Delegate`：Move source 从 Occupied 进入
+Escrowed；Delegate source 保持可用，但在任何 table mutation 前为不可见 target
+reservation retain 一个 exact object reference。invocation-local Borrow 在
+StartCommit 返回时就应失效，因此作为 initial handle 一律拒绝，不能借启动事务延长
+BorrowScope。全部 source、Grant 收窄、重复 slot、target 容量和 Delegate retain
+通过后，target 才从 Vacant 进入不可见 Reserved；retain 前缀失败会逐项 release，
+两张 table 仍逐字不变。
+
+commit 在发布前对每个 reserved child Grant 重新核对当前 revocation stamp 与
+BootMonotonic deadline，任何对象死亡、撤销或过期都保持全部 target 不可见。全部
+通过后才一次发布 target raw handles，随后推进 Move source generation；Delegate
+source 不变，prepare 所持 reference 转归 target entry。abort 则把 Move source 的原
+Capability、raw handle、slot 和 generation 逐字恢复，release 每个 Delegate
+reservation 的 reference，并把 target 恢复为未消费 generation 的 Vacant。这里用
+exact generational internal operation object 作为当前机制测试 key；它仍使用历史
+`KernelPermit` type，属于 D113 明确要求在 ABI 激活前删除的实现债务，不能直接暴露
+到 production wire。重复提交/中止的最终幂等结果由 typed StartPermit 状态机保存。
+
+formal meta dispatcher 也已经存在于同一 kernel mechanism library：它只接收经过
+`shared::kernel_abi::decode_request` 的 `CapInvokeRequest`。Restrict/Duplicate 先按
+Buffer interface Read right、当前 ClockEpoch/deadline 和 revocation stamp 解析 exact
+Buffer object，先要求授权窗口恰好 32 bytes，再以明确的小端序读取
+GrantRestriction；失败结果的 `a1..a3` 全为 0。Close 不读取 buffer、deadline、
+revocation 或 provider 状态，直接走 local release hook。非 meta operation 当前明确
+返回 UnsupportedOperation，绝不回落到旧消息入口。不可变控制 Buffer arena 已经由
+真实 dispatcher test 使用，但 production trap 尚未切换 0/1/2，production object
+authority 与第一个 typed provider operation 也尚未接入，因此不能
+宣称 Native ABI 已在 VU runtime 激活。
+
+普通 invocation descriptor 的第一段真实读取边界也已经落下。
+`read_invocation_descriptor` 先从当前 Process HandleTable 解析具有有效 Read grant 的
+exact Buffer object，重查 ClockEpoch/deadline/revocation，再一次读取授权 window；
+读取以后不再保存 Buffer 引用或用户地址。revision 1 固定 `word_count <= 16`、
+`attachment_count <= 8`、最大 480 bytes，并只接受
+`header -> u64 words -> 40-byte attachments` 的无 gap/无尾随紧凑布局；空 section 的
+offset 必须为 0，非空 offset 只能是规范计算结果，Buffer window 必须恰好等于
+`total_bytes`。解析结果进入两个 fixed kernel-owned arrays，同时拒绝 attachment count
+与 control 不一致、保留位、非法 transfer mode 和重复 source slot。
+
+同一 HandleTable mechanism 已经实现三阶段所需的真实状态转换，而不是保留在文档：
+Prepare 共用 InitialHandle staging 的 `Escrowed/Reserved` 状态，允许 request 的
+Borrow/Move/Delegate；Invoke publish 只把 reservation 标为已发布并推进 Move source
+generation，target 仍不可解析；Receive delivery 重查全部 child grant 后才一次发布
+target raw handles；publish 前 abort 恢复 Move exact generation，publish 后 terminal
+release 则绝不复活 Move，并清理未交付 reservation 或已交付 BorrowScope。
+
+这组原语已经接入同一个 `IpcAuthority` slow-path gate。InvokeStart 在 Endpoint/policy
+preflight 后一次读取 descriptor，将额外 words 保存到 immutable Invocation request，
+再以 caller/provider 两张 exact HandleTable 准备 reservation；enqueue 成功才推进 Move
+并发布 request，enqueue 前任何失败都会 abort Invocation 与全部 staging。Receive 在
+弹出 FIFO/创建 Reply 前重查 attachment grants，随后才一次发布 provider handles；若
+撤销或对象死亡使 head 永远不能交付，内核先把 exact Invocation 终结为可信 transport
+failure、释放 reservation并清扫 queue head，而不是让坏 head 永久阻塞 FIFO。
+Reply、Cancel、per-provider deadline expiration 与 provider death 都在赢得 terminal
+后清理同一 BorrowScope/未交付 reservation。`IpcObjectRouter` 只把
+Endpoint/Invocation/Reply 路由回现有 arenas，其余 Buffer/File/device kind 交给外部
+production composite authority，避免 IPC 模块反向拥有所有对象。
+
+这证明 host-testable composite path 已经能够传 request attachment，并以 result
+Move/Delegate + one-shot TakeResult 完成反向所有权交付；它还不是 VU production
+IPC，因为 Process table registry、完整 ExecutionContext/Grant provenance、formal trap
+dispatcher 和 D90 接线仍未完成。
+
+当前内核是单 hart，trap 临界区已经提供上述 gate 的独占性；这不是 SMP 语义的
+替代。T5 必须让 close/invoke/move/revoke/D90 freeze 在同一个 per-Process
+authority/lifecycle gate 上竞争，并证明 publish 线性化，禁止另做一套“多核快
+路径”。同理，现有旧进程创建接口没有 StartCommit、可信 ExecutionContext 或
+InitialHandleTable，因此只创建空表，不按 PID、镜像位置或 well-known 服务角色
+偷偷补 capability。正式可用仍取决于 StartCommit 原子绑定
+`(UserId, WorkspaceId, PackageInstanceId, ProcessId)`、当前 HandleTable provenance 和
+initial handles，以及 formal `cap_invoke` 对 production trap、production composite object
+authority 和首个 typed object operation 的接入。
+
+##### IPC-1 当前 Endpoint 切片：publication 引用、epoch 与 bounded FIFO
+
+当前 `sos-kernel::endpoint` 已经实现 fixed-capacity typed generational Endpoint
+arena。对象状态严格单向：
+
+```text
+Unpublished
+  -- sealed publication commit --> Published(endpoint epoch, publication fact)
+  -- provider death -------------> Dead
+
+Published
+  -- provider death -------------> Dead(next endpoint epoch)
+```
+
+provider 创建 Unpublished 对象时只获得一个 root-handle reference，同时分配唯一
+receive WaitSource。publish 固化 package instance、workspace、interface id/revision、
+operation-set fact 和 invocation-policy fact，并增加一个内核 publication reference；
+所以 provider 关闭本地 root handle 只失去该观察/控制引用，不会让已经签给 consumer
+的服务绑定凭空消失。provider death 才释放 publication reference。最后一个外部引用
+释放后对象 generation 才推进，用尽则 Retired。
+
+`PublicationPermitArena` 已把 publication 收成一次性内部 permit：Assembler 或
+BootServiceSet 密封后，`publish_with_permit` 核对 Live StartCommit 的
+package/workspace/issuer，并与 permit 中的 Endpoint/Process 逐字匹配。重复消费
+返回原 EndpointEpoch。`EndpointPublication` 仍是 permit 内的不可变 fact，不是
+用户 ABI descriptor。低层 `publish` 只在 permit 校验之后做机械提交；生产 trap
+仍不得直接调用它。entry trampoline 当前是不透明 `TrampolineId`，不是用户 VA。
+
+Published Endpoint 自带有界 FIFO 和 request readiness。队列项只有 exact
+`Invocation ObjectRef(kind, slot, generation)`；CallerContext、payload sender、PID
+数值和用户地址都不进入路由身份。enqueue 在 queue-full 或 readiness sequence 已不可
+推进时保持 endpoint/queue 不变；成功则和 WaitSource readiness publish 位于同一个
+EndpointAuthority+WaitCore gate。Receive 必须来自 exact provider Process 和当前
+EndpointEpoch，FIFO 非空才取项；伪造 provider、旧 epoch 和空队列分别得到
+OperationDenied/OperationDenied/WouldBlock，均不改变队列。provider-side wait grant
+必须同时含 `Receive` 与 `WaitReceive` right，interest 当前只能是
+`RequestAvailable`，consumer Invoke handle 不能借普通 Wait right 冒充 receiver。
+
+provider death 先把 endpoint 置为 Dead、非回绕推进 EndpointEpoch，并销毁 receive
+source，使已经 Waiting 的 Thread 以 ProviderDead 唯一醒来；随后按 FIFO 原样 drain
+全部 queued Invocation。drain result 标为 must-use，外层 IPC/lifecycle gate 必须在
+释放 gate 前让每一个 exact Invocation 赢得或观察其 ProviderDead terminal。当前
+`IpcAuthority` 已实现这个 composite death gate；production Process D90 尚未调用它。
+
+##### IPC-1 当前 slow path：HandleTable、queue reference 与一次性 Reply
+
+`sos-kernel::ipc_core::IpcAuthority` 同时持有 caller/provider HandleTable 调用边界、
+EndpointArena、InvocationArena、ReplyArena 和唯一 WaitCore，已经形成第一个不经过
+PID Message 的完整 mechanism slow path：
+
+```text
+caller local EndpointHandle
+  -> fixed-cost grant + exact Endpoint publication/policy check
+  -> Invoke: reserve caller InvocationHandle slot + queue/source capacity
+     Send:  queue/source capacity only; caller table 不必留新 slot
+  -> create immutable Invocation request and wait source
+  -> Invoke: publish caller InvocationHandle + exact endpoint FIFO entry
+     Send:  publish FIFO entry only; 入队成功即对 caller 完成
+
+provider local EndpointHandle(Receive)
+  -> verify trusted current provider + current EndpointEpoch
+  -> Invoke: reserve provider ReplyHandle slot, pop exact Invocation,
+     transfer queue reference to Reply object, deliver one-shot ReplyHandle
+  -> Send: pop exact Invocation, deliver kernel-observed caller + immutable
+     request, Success-terminal the one-way object, reply = INVALID
+
+ReplyHandle.Reply
+  -> verify local slot/right/revocation + trusted provider + live endpoint epoch
+  -> compete for Invocation terminal
+  -> consume object-level Reply once + close current raw ReplyHandle
+  -> release Reply-owned Invocation reference
+```
+
+InvokeStart/Send 的次序有意不把失败留给 commit 后：caller result handle vacancy（仅
+Invoke）、Endpoint
+queue vacancy、下一次 readiness sequence、Invocation/source capacity、Endpoint grant
+的 type/right/deadline/revocation、expected interface revision 和 immutable operation
+policy 都在 publish 前检查。Invocation request 固定 expected revision、非保留
+OperationId、inline count 与 canonical inline words；provider 看到的是这份 kernel
+object fact，不能在 Receive 时从另一块用户内存重新解释。当前
+`InterfacePolicyAccess` 是 immutable operation-set registry 的查询 facet；它不允许
+每次调用重新按接口名字或最新版 provider 求解。
+
+每条 endpoint queue entry 必须拥有独立 Invocation reference。不能拿 Pending
+continuation reference 同时冒充 queue ownership：Cancel/timeout 会释放 continuation；
+若 caller 又 Close，队列将只剩 stale ObjectRef。Invoke 的提交顺序是 create 产生
+caller handle + continuation 两个 refs，enqueue 前再 retain queue ref；Receive 把
+queue ref 无增减转交 Reply object。Send 的 create 只有 continuation，enqueue 前同样
+retain queue ref；caller 不持有 InvocationHandle，因此不能 Cancel/TakeResult。
+Receive 领取 Send 后在同一 gate 内 Success-terminal 并释放 queue ref，不铸造
+ReplyHandle。满队列不得丢弃，背压为 `ResourceExhausted`（v1 `KernelStatus` 尚无独立
+`QueueFull` 值）。terminal queue prefix 被清扫或 provider death drain 时才 release
+queue ref；Reply 成功、AlreadyCompleted consumption 或最后 ReplyHandle Close 时
+release Reply ref。这让每一条结构边都对应一个可审计引用，而不是靠对象“应该还活着”。
+
+Receive 不把已经 Cancel/timeout/provider-terminal 的旧 queue entry 交给 provider。
+它在 bounded FIFO 中清扫 terminal prefix、发布新的 readiness sequence并释放 exact
+queue ref，再尝试第一个 Pending entry。若清扫后才发现 provider handle table 或 reply
+pool 无容量，返回的是 `Failed { status, wakes }`，而不是会丢弃已经生成 WakeBatch 的
+普通无副作用错误。未发生清扫的同类失败仍保持 queue/object/table 逐字不变。
+
+Reply 的 one-shot 属于 Reply object，不仅属于某一个 raw slot。same-process
+Duplicate 可以产生多个收窄 handle，但第一个 exact authorized Reply 赢得 object
+`Available -> Consumed` 后，其他副本只能观察 AlreadyCompleted；伪造 provider、错
+Endpoint generation/epoch 在 terminal/consume/Close 前失败。Reply object 自 Receive
+起持有转入的 Invocation reference，因此 caller Cancel 并 Close InvocationHandle 后，
+provider 的旧 ReplyHandle 仍能确定性观察 AlreadyCompleted，而不是悬空指针或命中新
+generation。
+
+当前 composite provider-death 只接受 exact provider Process，不接受调用者任选一个
+endpoint 代替进程死亡事实。它先枚举该 Process 的全部 Unpublished/Published
+Endpoint，使它们全部进入 Dead、推进各自 epoch并 destroy receive source；随后所有该
+provider 的 Pending Invocation 竞争 ProviderDead terminal，最后逐项释放各 endpoint
+drain 出的 queue refs。in-flight Reply object 保留其 own ref，稍后由 D90
+HandleTable teardown 关闭；即使 Reply 数值泄漏也不能越过 endpoint epoch 或 provider
+ExecutionContext 校验完成调用。
+
+当前 composite Start/Send/Receive/Reply/TakeResult 已贯通 canonical descriptor 与
+request/result attachment 事务；额外 scalar words 与 attachment count 固化进
+kernel-owned immutable Invocation record，Receive/TakeResult 都返回 fixed bounded handle
+array。永久失效的 request delivery head 会 terminal+cleanup 后继续 FIFO，
+Cancel/deadline/provider death 与 Reply 共用同一 request 清理路径；result
+Move/Delegate 则由 object-level one-shot TakeResult 交付或 abandon。publication fact
+已由 `PublicationPermit` 在 publish 提交点铸造，并与 provider StartCommit 身份
+对齐。InvokeStart 已从 Live StartCommit
+观察 `SealedCaller`（User/Workspace/PackageInstance/HandleTableEpoch），Receive 交付
+的 `CallContext` 第一跳 origin 与 current_sender 相同，payload 自报的 Process
+ObjectRef 不能通过 identity lookup。Send 已走同一 sealed caller / policy / FIFO
+路径，但入队成功不等于 provider 完成，Receive 也不签发 ReplyHandle。
+delegation chain、独立 AuditTraceId 与
+resource charge 账本尚未展开。formal `cap_invoke` 已能把 Endpoint
+Start/Send/Receive 分进同一 IPC gate 并返回 `a0..a3`。host Blocking 融合等于
+InvokeStart → wait(Invocation.Terminal) → TakeResult；阻塞 Receive 等于
+wait(Endpoint.RequestAvailable) → Receive。`prepare_wait_many` 已能解析
+Endpoint/Invocation handle，并支持同一 wait 上的多个 Invocation source；
+wait 的 Cancel/timeout 不 Cancel 仍 Pending 的 invocation。生产 trap 仍未把这些路径挂到 Thread park。
+reclaim reserve、production Process-table/object router、
+formal trap 和 direct handoff 都未接入。任何 production 路径在这些边界完成前
+都不得把 low-level `enqueue_bound_invocation` 暴露为普通调用接口。
+
+### 2.16.4 激活、解析与稳态调用路径
+
+正常成功路径为：
+
+```text
+AssemblyRevision commits exact ServiceBinding
+  -> assembler activates provider plan
+  -> PM creates already-authorized provider process
+  -> provider creates unpublished endpoint
+  -> IPC manager validates binding/revision/visibility
+  -> microkernel publishes endpoint + epoch
+  -> consumer receives narrowed EndpointHandle
+  -> steady-state calls use handle directly
+```
+
+完整的名字、包、版本、realm 和 grant 求值只发生在装配、endpoint 发布、首次解析、委托、授权变化或 reconciliation 边界；稳态 dispatch 不扫描字符串服务名、grant 列表、package manifest，也不调用 assembler/Package Store 再决定目标。新的 lookup 服从当前 AssemblyRevision；已经签发的 handle 固定原 endpoint/epoch，直到 provider 死亡、显式撤销、deadline 到期或 generation 失效。
+
+未获可见性授权的 lookup 返回 `NotVisible`，不能通过 `NotFound`、版本差异或时间差泄漏 endpoint 是否存在。调用者曾合法持有的 handle 若随后失效，可以返回精确的 `StaleHandle`、`ProviderDead`、`GrantRevoked` 或 `GrantExpired`，以便可靠恢复。
+
+### 2.16.5 operation 的三种调用语义
+
+一个 versioned interface schema 必须为每个 `OperationId` 声明 request/reply schema、调用模式、允许的 handle attachment 类型与 transfer mode、inline 上限、错误集合、deadline/cancel、幂等/重放要求、stream credits、所需 rights 和审计类别。目标支持三种模式，但共享同一 endpoint、身份和授权模型：
+
+- `Invoke`：有界 request/reply。调用方逻辑任务在得到 reply、error、cancel 或 deadline 前等待；同一微内核内满足条件时可走 direct handoff，否则进入有界请求队列；
+- `Send`：异步单向事件。发布成功只表示进入受限队列，不表示 provider 已完成；必须定义丢弃禁止、背压和确认语义；
+- `Stream`：先用受鉴权的 control call 建立 stream，再以 `BufferHandle`/ring 和 credit 流动数据；控制、关闭、错误和 ownership 仍走 typed IPC。
+
+小参数使用固定上限的 inline payload 或寄存器 ABI；大对象、文件页、块、网络帧和媒体数据使用 typed handle attachment。禁止为绕过 schema 把任意大 payload 塞入内核消息，也禁止让所有调用强制异步或强制同步。libOS 可以把 `Invoke` 包装成 future、阻塞函数或语言 runtime task，但不能改变底层 deadline、取消和错误语义。
+
+调用者提交的最小请求逻辑为：
+
+```text
+EndpointHandle
+ExpectedInterfaceRevision
+OperationId
+Mode / flags
+Deadline
+InlinePayload
+HandleAttachments[]
+```
+
+`CallId`、可信 `CallContext` 和 reply continuation 由内核创建，调用者不能自选。transport error 与 provider 返回的 application error 必须分开编码，不能把 `ProviderDead`、`QueueFull`、`OperationDenied` 吞成业务 `NotFound`。
+
+### 2.16.6 可信调用上下文、防伪与有效权限
+
+任何安全身份都来自微内核或跨边界可信 gateway 的盖章，不来自 payload。一次 dispatch 的不可变 `CallContext` 至少携带：
+
+```text
+CallId
+OriginExecutionContext       // 链的初始主体
+CurrentSenderProcess         // 直接上游
+SourceWorkspace
+SourcePackageInstance
+CallerHandleTableEpoch
+InvocationGrantDigest
+DelegationChain
+ResourceChargeOwner
+AuditTraceId
+Deadline
+RevocationEpoch
+```
+
+provider 当前正在执行的身份仍由它自己的 `(UserId, WorkspaceId, PackageInstanceId, ProcessId)` 决定，不因接收调用而变成 origin。调用链下游的有效权限是以下集合的交集，而不是任一项的并集：
+
+```text
+endpoint-handle operation rights
+INTERSECT current provider's downstream right
+INTERSECT origin explicitly delegated right
+INTERSECT attached resource-handle right
+INTERSECT deadline/revocation/budget
+INTERSECT gateway/workspace boundary policy
+```
+
+面向用户资源的 endpoint 默认使用 `DelegatedCall`：服务只能代表 origin 使用被明确委托的对象和操作。provider 自身维护、恢复、GC 等 `OwnCall` 必须从单独的 SYSTEM/maintenance endpoint 或新的自主调用链发起，并以 provider 自身计费；禁止沿用上一位用户的 origin context，也禁止用 provider 的环境权限替用户访问其未授权数据。这样防止文件选择器、网络代理、包服务或驱动成为 confused deputy。
+
+完整策略在 handle 铸造/刷新时求值；每次 dispatch 仍必须执行固定成本检查：handle slot/generation/type、endpoint epoch、interface revision、operation rights、deadline、grant/revocation epoch、attachment 类型/rights/ownership、调用深度和资源预算。检查完成前不得发布消息、转移 handle、映射 buffer 或让 provider 观察请求；失败必须原子回滚 attachment 状态。
+
+reply 使用内核创建的一次性 continuation/`ReplyHandle`，绑定 `CallId`、caller、provider endpoint epoch 和 deadline。只有当前 invocation 可消费一次；超时、取消、provider 死亡或首次 reply 后即失效。禁止 provider 向 caller PID 另发一条消息冒充回复。
+
+### 2.16.7 本地 `Invoke` direct handoff
+
+direct handoff 是同一 SoS 微内核内 `Invoke` 的可选快路径，不是新的安全模型。满足 operation 允许、provider 可运行、调用链/资源/审计均有余量、没有跨 workspace gateway 且 endpoint 未要求排队串行化时，内核可以绕过一次普通调度选择：
+
+1. 固化 caller continuation 并把 caller Thread 置为 Waiting；用户态 task/future 是否随之挂起由 runtime 决定；
+2. 创建 provider-owned `InvocationContext`，使用 provider 地址空间、注册的 entry trampoline 和 provider 栈；
+3. 把有界 CPU budget、priority ceiling 和更短 deadline 捐赠给 invocation；
+4. 切换到 provider，但保持 provider 的安全身份，只把可信 CallContext 作为调用来源；
+5. reply/error 时销毁或回收 invocation context，通过一次性 continuation 恢复 caller；
+6. provider fault/exit 时内核完成 `ProviderDead`，不得让 caller 永久悬挂。
+
+调度上下文捐赠只能收窄：provider 不能提升 origin 优先级、延长 deadline、突破 caller/workspace CPU budget，调用结束也不能保留捐赠预算。该机制不是“把 caller thread 连同能力搬进服务”，也不把 caller 用户栈映射给 provider。小参数可由 ABI 寄存器/inline 区传递；大数据仍走 handle attachment。
+
+如果 provider 忙、operation 需要串行化、direct 条件不成立或 fastpath 资源不足，语义等价地退到有界队列；调用者不能据此观察 provider 内部敏感状态。同步 `Invoke` 必须支持 deadline 和 cancellation；取消只撤销尚未发布的 effects，已提交的业务 effect 由 operation 的幂等/事务契约处理，不能假设杀死 invocation 自动回滚外部状态。
+
+嵌套调用必须有 generation 配置的最大深度和环检测。`A -> B -> A` 只有目标 operation 显式声明 reentrant-safe、原 invocation 已处于可安全暂停状态且有独立状态保护时才允许；否则排队或返回 `ReentrantCall`。所谓 ABA 栈复用只能作为经证明安全的实现优化，不能让两个活跃 invocation 共用同一可写栈或未隔离临时状态。
+
+### 2.16.8 invocation pool、紧急回收与资源归因
+
+IPC 执行资源包括队列项、continuation、CallContext、provider invocation stack、临时映射、audit record 和 gateway state。它们必须有独立账本与上限，不能隐式占满普通 heap 后再声称“IPC 没有限额”。
+
+普通资源采用弹性池：
+
+- provider/hart 可以有有界 warm cache，但缓存只是性能状态，不是连接权威；
+- 高频 endpoint 可以由 AssemblyRevision/测量结果预热，禁止默认永久“每 caller 一栈”；
+- 低水位触发后台扩容，调用关键路径不做无界同步分配；
+- invocation stack 服从 D78：`Preserve + Movable`、guard page、demand growth，实际物理提交按需；
+- 空闲栈/context 可回收，provider 死亡必须释放其 pool ownership；
+- 队列、pool 和 per-origin outstanding call 都必须有显式 quota 与背压。
+
+普通 provider 的 `InvocationPolicy`（队列上限、outstanding 上限、调用深度、warm target、stack 上限、reclaim budget）属于 AssemblyRevision 的 provider plan；boot root endpoint 的对应策略属于 BootServiceSet。具体数值由基准和目标设备决定，但都必须有界、可审计并在 generation 内固定，provider 不能在压力下自行取消上限。pool 当前水位、per-hart cache 和扩容历史是可丢失性能状态，不进入 AssemblyHead，也不能成为恢复权威。
+
+微内核另保留用户不可见、不可转移、不可通过普通 endpoint 消耗的 reclaim reserve，只允许资源回收、必要死亡完成和解除资源环依赖的固定控制路径使用。普通池耗尽时：
+
+```text
+detect exhaustion and charge origin
+  -> enter reclaim path with reserved context
+  -> perform bounded reclaim under attempt/time/resource budget
+  -> retry original dispatch
+  -> success, or return ResourceExhausted
+  -> repeated abuse feeds quota/lifecycle policy
+```
+
+本决策明确取代 E6/D33/D34 中“重复回收直到用户 IPC 必然成功”的目标语义。无限重试会造成 reclaim livelock 和拒绝服务；紧急池保障的是回收控制面有机会运行，不保证任意用户请求最终成功。reclaim reserve 自身不足或损坏必须升级为 workspace generation unhealthy，而不是借普通用户内存继续递归回收。
+
+调用链同时保留 `OriginExecutionContext`、当前 provider 和 `ResourceChargeOwner`。由某个用户请求引发的下游 CPU、IPC context、临时 buffer、内存和设备队列默认计入 origin；provider 自主维护从新的 `OwnCall` 链计入 provider/SYSTEM 预算。deadline、priority 和 budget 沿链只能收窄，防止通过中间服务洗掉配额或制造优先级放大。
+
+### 2.16.9 共享内存、BufferHandle 与 stream 数据面
+
+ScriptOS 吸收共享内存零拷贝，但拒绝“虚拟地址就是 capability”。地址没有对象类型、generation、delegation、operation rights 和可靠撤销语义；任何裸 VA、GPA、HPA 或用户指针都不能跨进程充当授权令牌。
+
+共享数据必须由 typed `SharedRegionHandle`/`BufferHandle` 建立，至少绑定 owner、长度/页集合、访问模式、generation、reclaim/mobility、deadline/revocation、可用 endpoint/operation 和资源计费主体。映射页只能包含接口声明的数据布局，禁止暴露内核指针、页表、任意 kernel object 或未净化的相邻内存。
+
+Buffer ownership 使用显式状态机：
+
+```text
+CallerOwned
+  -> ReadBorrowed -> CallerOwned / Revoked
+  -> WriteTransferred -> Returned / Revoked
+  -> Revoked
+```
+
+- `ReadBorrowed` 期间 sender 写权限必须被冻结，或系统提供调用时点的只读 snapshot/copy；
+- `WriteTransferred` 是独占 move，发送方映射/handle 在发布时失效；
+- `Returned` 必须经内核完成 ownership 转移后原 owner 才能重新写；
+- 不同信任域默认禁止 `SharedMutable`；确需共享写必须由专门接口定义单写者、原子/锁协议、失败恢复和撤销，不得成为通用模式；
+- provider 不能在 deadline 后继续访问 borrowed buffer；revocation 必须撤销映射或使后续访问 fault/失败；
+- stream ring 必须有 producer/consumer ownership、credit、序号、关闭 epoch 和损坏检测；满队列施加背压，禁止覆盖未消费数据。
+
+控制面 descriptor 使用 Buffer 的不可变 snapshot 形态。当前内核机制中的
+`BufferArena<N, BYTES>` 以固定容量槽保存 exact 授权窗口、object generation、
+revocation stamp 与 kernel reference count；创建时只有一个 owned reference，
+Duplicate/Borrow/Delegate 在发布前 retain，Close/生命周期回收在同一 authority gate
+不可失败 release。最后引用消失时先净化窗口，再推进 object generation；generation
+用尽的槽永久 Retired，不能让旧 ObjectRef 通过回绕复活。revocation epoch 同样禁止
+回绕；epoch 已在最大值时再次撤销，会把对象推进为只可 release 的
+terminal-revoked，读取、retain 和重新签发全部 fail-closed，不能让 max-epoch grant
+永久可用。
+
+长度语义属于调用 schema，不属于“读一下 Buffer”这个动作。对象先报告授权窗口
+长度，随后只允许从窗口起点复制调用方要求的有界前缀：GrantRestriction 要求窗口
+**恰好** 32 bytes，拒绝短缺和尾随数据；WaitMany 只要求窗口**至少**覆盖
+`count * 32`，更大的授权窗口不会被误拒绝，但本次调用也不会读取多余字节。任何
+provider 都不能借“大概够长”扩大解析范围。arena 创建时给出的 revocation authority
+也只能来自可信 StartCommit/provider authority，不能由 VU payload 自报。
+
+这类 control snapshot 不是 bulk data plane 的替代。MM-backed Buffer 仍应是现有
+MemoryObject 的 exact window，并执行上面的 CallerOwned/ReadBorrowed/
+WriteTransferred/Returned 状态机、mapping revoke 和资源计费；不能为了复用当前
+inline storage 而增加第二种公开 Buffer handle 或恢复 SharedMutable 默认语义。当前
+arena 尚未由 production StartCommit/operation 铸造 handle，也不提供 WaitSource；它
+只证明真实对象 generation、引用和 descriptor 读取边界已经不再依赖 fake accessor。
+
+设备与块/网络路径正式采用“IPC 控制面 + 受控共享数据面”：初始化、配置、授权、错误恢复和关闭走 typed IPC；块、包、网络帧等高频数据走 BufferHandle/ring；完成通知走 `Send` 或 stream event。数据面 handle 不授予 MMIO、整个块设备或 DMA ownership。DMA buffer 必须是 `Pinned` 并绑定设备/IOMMU domain；无 IOMMU 时使用 SYSTEM driver-owned bounce buffer，普通 workspace 不直接 DMA。该规则扩充 D72，并取代全 VU U=1 RW 映射。
+
+### 2.16.10 combined provider 与隔离预算
+
+减少 IPC 次数和重复可变状态优先于把单次 IPC 做到极端。assembler 可以在不同 AssemblyRevision 中显式选择：
+
+```text
+separate providers:
+  InterfaceA -> ProviderA process
+  InterfaceB -> ProviderB process
+
+combined provider:
+  InterfaceA -> CombinedProvider process
+  InterfaceB -> CombinedProvider process
+```
+
+combined provider 必须是经 Package Store 校验的 exact sealed PackageRevision/PackageInstance，同时发布多个明确接口；不是运行时把两个任意进程、地址空间或 safe state 自动融合。consumer 仍只依赖稳定 InterfaceId，不能通过部署形态判断权限或改变协议。
+
+同一进程内的接口实现共享地址空间、执行身份、CAP、safe 可见性和故障域，遵循 `docs/architecture/system-model/object-and-identity-model.md` §2.7 的进程内信任闭包。AssemblyRevision 必须显式记录这种扩大后的信任域、grants、StateBindings、restart policy 和资源预算；combined provider 不能假装同时拥有多个互不相干的进程身份，也不能自动挂载被替代 provider 的私有 safe。
+
+一份可变系统状态只能有一个提交权威。分离部署时也禁止 FS、MM、driver 等各自维护可独立提交的同一 page-cache、引用计数或 ownership 副本；必须由一个 provider/object owner 提交，其他组件持受限 handle 或消费事实流。combined provider 可以让这一权威成为进程内共享状态，但不能制造第二个写入权威。
+
+当前明确不引入 HongMeng IC0/IC1 式普通服务入内核或内核地址空间机制隔离：微内核 TCB 仍只含 D7 机制，普通 provider 默认独立 VU 地址空间，可信组合使用 combined VU provider。只有真实 profile 证明在 activation prebinding、direct handoff、共享数据面和 combined provider 后，地址空间切换仍是主要瓶颈，才可重新提出新的特权隔离 ADR；在此之前不得以性能名义映射可写 kernel object、关闭进程隔离或加载服务代码进微内核。
+
+### 2.16.11 跨 workspace、跨机器与重放防护
+
+direct handoff 只适用于同一可信 SoS 微内核内。跨 workspace 调用必须经过可信 gateway：gateway 从内核上下文取得真实来源，重新检查边界 policy，生成新的目标侧 handle/call context，并保留 origin/delegation/audit provenance；本地 handle slot、PID、VA 和 ReplyHandle 数值禁止越界转发。
+
+跨机器 transport 必须使用双向认证、机密性与完整性保护，至少包括 channel epoch、AEAD、单调 sequence/nonce、replay window、peer/workspace/interface binding 和密钥轮换。`CallId` 只解决关联，不单独提供密码学防重放。operation schema 必须声明幂等性/idempotency key 与重试条件；transport 在未知提交结果时不能擅自重放非幂等 mutation。
+
+跨 workspace/机器在内核层一律视为异步 transport，即使 libOS 向调用方呈现等待式 `Invoke`。deadline 沿 gateway 只能缩短；断链、对端重启、channel epoch 变化分别返回结构化 transport error。remote reply 必须关联 authenticated call/channel 和目标 generation，不能仅凭 CallId 或来源地址接受。
+
+本地队列依靠内核完整性、唯一 CallId、endpoint epoch 和一次性 ReplyHandle 防止伪造回复/陈旧回复；跨边界再叠加认证加密、sequence 和 replay window。查找不可见对象仍返回 `NotVisible`，不得利用 gateway 错误泄漏远端 workspace、package 或 provider 存在性。
+
+### 2.16.12 失败、审计与可观测性
+
+目标 transport 至少区分：`NotVisible`、`InvalidHandle`、`StaleHandle`、`InterfaceMismatch`、`OperationDenied`、`GrantExpired`、`GrantRevoked`、`ProviderDead`、`DependencyUnavailable`、`QueueFull`、`ResourceExhausted`、`DeadlineExceeded`、`Cancelled`、`ReentrantCall`、`GatewayUnavailable`、`AuditUnavailable` 与 provider application error。精确数值和 ABI 布局由后续接口规范固定，但实现不得退化为空结果、通用 NotFound、无限等待或静默重试。
+
+每个跨边界调用的安全审计记录至少包含 CallId/AuditTraceId、origin/current provider、workspace/package、InterfaceId/OperationId、grant snapshot/epoch、delegation 摘要、资源归因、结果和时间，不记录默认 payload。fastpath 只生成固定上限记录并进入有界 audit buffer；hash-chain 封装与持久批量写出不在同步调用关键路径逐条完成。必要审计记录不能静默丢弃：buffer 压力先施加有界背压，仍无法记录时按 operation policy fail closed 并返回 `AuditUnavailable`；SYSTEM/recovery 路径使用独立保留额度，不能与普通调用争抢至死锁。
+
+性能 counter 与安全 audit 是两条语义：counter 可聚合且不成为授权事实，audit 必须可归因和防篡改。优化验收必须同时报告吞吐、p50/p95/p99、最大调用链、内存占用、pool/reclaim、失败率和安全路径覆盖；不得只展示无鉴权、无审计、单 provider 空载的最短循环。
+
+### 2.16.13 预授权机制快路径与明确禁止项
+
+IPC 性能分析产生一条可推广但不扩大内核策略面的规则：用户态服务可以提前决定策略并铸造有界 typed grant/handle，内核随后只执行已授权的机械动作并记录事实，复杂或耗尽情形回到用户态慢路径。分页的权威语义已经由 `docs/architecture/system-services/memory-service.md` §2.19 收口：VS fault 基线由内核派发给绑定的 SYSTEM MM；只有 MM 针对 exact MappingId/epoch、对象页、权限、commitment 与有界 reserve 签发 `FaultPermit` 后，内核才可以跳过本次往返并写入预留 oplog。permit 只是 MM 先前决定的批量缓存，不是第二个 pager；reserve 耗尽、file/package cache miss、权限变化和新 commitment 一律回到 pager IPC。本节不授权把 MM/FS/Package Store 策略移入微内核。
+
+以下路径是正式禁止项：
+
+- 相信 payload、caller 填写的 sender/PID/UserId/PackageId 作为安全身份；
+- 以 receiver PID、字符串服务名、文件路径或裸地址作为公开 IPC 授权对象；
+- 每次调用重新扫描装配图、包 manifest 或完整 grant 图；
+- 让 provider 因接到调用而获得 origin 身份，或让 origin 自动继承 provider 的环境权限；
+- 通过普通消息伪造 reply、重复消费 ReplyHandle 或在 endpoint epoch 变化后接受旧回复；
+- 无界队列、无界嵌套、无界重试、无界 stack pool、无 deadline 的跨边界同步等待；
+- 默认跨信任域 shared-mutable memory，或把 kernel object/内核指针映射成所谓 address token；
+- 把本地 handle/PID/VA 原值传到另一 workspace/机器；
+- 由 IPC 管理服务、PM 或 gateway 绕过 assembler 选择 provider；
+- 运行时自动融合服务进程、把普通服务塞入 IC0/IC1、或以性能为由绕过 D72 设备数据面不变量；
+- 把 audit、quota、reclaim 或 cancellation 当作可选调试功能而从生产调用契约删除。
+

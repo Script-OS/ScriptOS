@@ -1,6 +1,6 @@
 # mem — ScriptOS size-class heap
 
-Crate-local architecture for Task MEM. Global status lives in `docs/PLAN.md`.
+Crate-local architecture for Task MEM. Global status lives in `docs/roadmap/plan.md`.
 
 ## Constraint
 

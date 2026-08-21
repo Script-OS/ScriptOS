@@ -1,6 +1,8 @@
 # ScriptOS Native kernel ABI v1
 
-本文是 D110 的定量执行规格。`docs/ARCHITECTURE.md` 决定职责和安全语义，
+> 迁移说明（2026-08-21 docs 重组）：本文件自原 `docs/NATIVE-ABI.md` 迁入，正文未改写。
+
+本文是 D110 的定量执行规格。`docs/architecture/index.md` 决定职责和安全语义，
 本文决定 revision 1 的位布局、寄存器、保留位和失败行为，
 `crates/shared/src/kernel_abi.rs` 是 Rust 侧可执行定义。三者冲突时必须停止实现并
 同时修正，不能让汇编、Rust wrapper 和内核各自保留一份“差不多相同”的常量。
@@ -168,7 +170,7 @@ provider 业务清理只能随后异步发生。
 
 线性 handle 可以保留 meta operation number 但拒绝不适用的操作：StartPermit 的
 Restrict/Duplicate 永远返回 `OperationDenied`，它只能作为 exact-generation Move
-attachment 转交唯一所有权；Close 的事务语义由 §4.3 固定。LaunchAuthority 可以在
+attachment 转交唯一所有权；Close 的事务语义由 `docs/decisions/index.md` §4.3 固定。LaunchAuthority 可以在
 其 type-specific ceiling 内 Restrict/Delegate，但任何派生都只能收窄 workspace、
 issuer class、ABI/execution class、deadline、revocation epoch 与 draft/resource budget。
 

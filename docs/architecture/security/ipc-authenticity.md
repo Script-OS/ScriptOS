@@ -1,0 +1,9 @@
+# IPC 身份真实性
+
+> 状态：**索引槽位（内容待建）**。权威内容在 [`kernel/ipc.md`](../kernel/ipc.md)：
+> - 可信 CallContext 与防伪（origin/current sender、HandleTable epoch、委托链、审计）→ `docs/architecture/kernel/ipc.md` §2.16.6
+> - 跨 workspace/机器重放防护（认证加密、channel epoch、sequence、replay window、幂等 key）→ `docs/architecture/kernel/ipc.md` §2.16.11
+> - 失败/审计/可观测性 → `docs/architecture/kernel/ipc.md` §2.16.12
+> - 明确禁止项（payload 身份、PID 寻址、裸地址 capability…）→ `docs/architecture/kernel/ipc.md` §2.16.13
+> - 决策：D70/D83/D84/D89 见 [`decisions/index.md`](../../decisions/index.md)
+

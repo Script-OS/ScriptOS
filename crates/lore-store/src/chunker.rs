@@ -1,14 +1,14 @@
 //! FastCDC 语义自研分块器（D35 修订：自研替代 fastcdc crate——后者全部 crates.io
 //! 版本（0.1.0–4.0.1）无 `#![no_std]`，riscv64gc-unknown-none-elf 无法构建，实测
-//! 2026-08-14，见 `docs/PLAN.md` Task E）。
+//! 2026-08-14，见 `docs/roadmap/plan.md` Task E）。
 //!
 //! 规格溯源：
 //! - gear 滚动哈希 + min/avg/max 切块语义：Wen Xia et al., "FastCDC: a Fast and
 //!   Efficient Content-Defined Chunking Approach for Data Deduplication"
-//!   (USENIX ATC'16, §3)：哈希更新 `h = (h << 1) + G[byte]`（G = 256 项随机表），
+//!   (USENIX ATC'16, docs/roadmap/milestones/m1.md §3)：哈希更新 `h = (h << 1) + G[byte]`（G = 256 项随机表），
 //!   达到 min 后以 `(h & mask) == 0` 判定切点，达 max 强制切块。
 //! - 掩码位数选取：FastCDC 2020 论文（Xia et al., "The Design of Fast Content-Defined
-//!   Chunking for Data Deduplication Based Storage Systems", IEEE/ACM TOS 2020, §3.2）
+//!   Chunking for Data Deduplication Based Storage Systems", IEEE/ACM TOS 2020, docs/roadmap/milestones/m1.md §3.2）
 //!   的 `mask_bits = log2(avg − min)`：min 16KiB + avg 64KiB → 48KiB → 16 位，
 //!   期望块长 ≈ min + 2^16 = 80KiB（介于 avg 与 max 之间）。
 //!

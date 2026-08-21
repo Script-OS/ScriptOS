@@ -5,7 +5,7 @@
 //! - **medeleg/mideleg 是 M 级 CSR**：特权级规范 H 扩展章节明确「M-mode uses
 //!   medeleg/mideleg to delegate some traps to HS-mode」，HS 无权读写（QEMU 11.0.3
 //!   实测：HS 执行 `csrw medeleg`/`csrr medeleg` 均触发 illegal-instruction trap；
-//!   架构师独立探针复核确认，见 docs/PLAN.md Task B「B1 平台事实」③）。
+//!   架构师独立探针复核确认，见 docs/roadmap/plan.md Task B「B1 平台事实」③）。
 //!   本环境由 M 态固件（RustSBI Prototyper，rustsbi 0.4.1，D57 起）在交接前
 //!   配置 medeleg，HS 侧自主配置 stvec。
 //! - 委派覆盖（bit2 illegal-instruction / bit10 ecall-from-VS 等）由 VS→HS 探针

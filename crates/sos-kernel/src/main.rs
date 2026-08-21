@@ -1,6 +1,6 @@
 //! `sos-kernel` —— SoS 极简微内核（VS 模式 guest，Task C1+C2 + Task D1）。
 //!
-//! 运行形态（`docs/ARCHITECTURE.md` D29）：本内核是 hivebase 的 VS 级 guest
+//! 运行形态（`docs/architecture/index.md` D29）：本内核是 hivebase 的 VS 级 guest
 //! （G 阶段恒等映射，区域 0x85000000..0x87000000，镜像由 QEMU `-device loader`
 //! 装配期装入）；用户进程为 VU 模式；内核自建 VS 级 Sv39 页表（内核页 U=0、
 //! 进程页 U=1）。
@@ -50,7 +50,7 @@ global_asm!(
 );
 global_asm!(include_str!("p1.S"));
 global_asm!(include_str!("p2.S"));
-// S1（PLAN §15.1）：new-ABI 自测程序（'A' 模式装载；ClockEpoch 经
+// S1（docs/roadmap/milestones/closed-world-cutover.md §15.1）：new-ABI 自测程序（'A' 模式装载；ClockEpoch 经
 // proc::PRODUCTION_CLOCK_EPOCH 单一来源注入，不手抄第二份）。
 global_asm!(
     include_str!("abi_probe.S"),
@@ -78,7 +78,7 @@ pub extern "C" fn rust_main(_hartid: usize, _opaque: usize) -> ! {
     // 启用页表后用户页 U=1，内核无 SUM 权限写用户页会 store page fault）。
     // service-pm 与 client-test 镜像已由 QEMU -device loader 装入（run.sh）。
     //
-    // S1（PLAN §15.1）：'A' = ABI 锚点模式--只装载 new-ABI 自测程序（旧
+    // S1（docs/roadmap/milestones/closed-world-cutover.md §15.1）：'A' = ABI 锚点模式--只装载 new-ABI 自测程序（旧
     // 路径哑载体：内核镜像内嵌 -> copy_image -> 旧 create_process 原语），
     // 不启动任何旧世界服务/演示进程；QEMU 由 harness 外部 timeout + pkill
     // 退出（S1-S6 纪律，POWER 完整形态留 S7）。
@@ -121,7 +121,7 @@ pub extern "C" fn rust_main(_hartid: usize, _opaque: usize) -> ! {
     puthex(csr::read_satp());
     putstr(" (Sv39 active: kernel U=0, user U=1)\n");
 
-    // S1（PLAN §15.1）：'A' 模式只创建 new-ABI 自测进程（空 handle table，
+    // S1（docs/roadmap/milestones/closed-world-cutover.md §15.1）：'A' 模式只创建 new-ABI 自测进程（空 handle table，
     // ecall 进 formal dispatcher；D112 双 dispatcher 窗口的 QEMU 锚点）。
     if mmu::mode_abi() {
         proc::create_process_native(

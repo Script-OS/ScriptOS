@@ -23,4 +23,4 @@ src/
 
 **不在本 crate：** `lore-store`（对象存储权威）、`virtio-blk`（块设备，对标 Asterinas 的 block，不是 FS）。
 
-批次：FS-VFS 填 `vfs/`；FS-RAM / FS-LORE / FS-FAT 填对应 `fs_impls/`。机制权威 = `docs/FS-ARCH.md`。
+批次：FS-VFS 填 `vfs/`；FS-RAM / FS-LORE / FS-FAT 填对应 `fs_impls/`。机制权威 = `docs/archive/fs-arch-2026-08-19.md`。

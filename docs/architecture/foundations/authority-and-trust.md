@@ -1,0 +1,62 @@
+# 运行时权威与服务职责（原 §2.11）
+
+> 迁移说明（2026-08-21 docs 重组）：本文内容自原 `docs/ARCHITECTURE.md`（已拆分）迁入，正文与编号未改写；
+> 原章节编号保留为稳定引用锚点。章节号 → 文件映射见 [`architecture/index.md`](../index.md)。
+
+## 2.11 运行时权威与服务职责
+
+### 2.11.1 职责边界
+
+| 组件 | 持有的权威 | 明确不持有 |
+|---|---|---|
+| HiveBase-H | HPA 帧、G 阶段映射、workspace 资源账本、设备/MMIO/DMA ownership、sealed object/map 机制 | 包格式、版本求解、workspace namespace、应用启动策略 |
+| SoS 微内核 | 进程/地址空间/IPC/调度/中断机制，可信执行身份绑定 | 包、文件、装配、设备策略 |
+| SYSTEM Memory Manager | MemoryObject/MappingRecord、虚拟区间、commitment、VS fault 解析、匿名/文件 VM 页驻留与回收协调 | HPA 选择、G-stage PTE、VS PTE 写入、包/文件持久字节、进程生命周期策略 |
+| SYSTEM Package Store | 包 hash/signature 校验、全局不可变对象池与索引、引用/GC、sealed cache | workspace 的版本选择、action alias、应用启动顺序 |
+| SYSTEM Terminal Provider | InteractiveSeat、TerminalSession、seat/controller/foreground binding、输入 profile、presentation/scrollback 与输入输出顺序 | workspace 调度权威、focus 最终提交、shell 选择、应用启动、包解析、物理设备/MMIO 所有权 |
+| workspace assembler | AssemblyRevision、NamespaceRevision、依赖绑定、环境激活、NORMAL boot/exec 编排、reconciliation | HPA 分配、包对象校验、进程槽回收 |
+| IPC 管理服务 | 按 AssemblyRevision 建立/撤销 endpoint、接口 revision 协商、受控解析与可重建注册事实 | provider 选择、每次调用路由、业务 payload 中转、内核 handle 铸造 |
+| PM | boot generation 的首个 VU 生命周期根；按不可变 BootServiceSet 维持 root processes；管理普通进程生命周期、结构化死亡事实、进程身份与 CAP 快照 | `/bin` 内容、版本选择、普通 provider restart policy、依赖撤出策略、NORMAL/VERIFY 场景策略 |
+| 测试 harness | VERIFY 场景、断言、故障注入与回归驱动 | 生产服务分支与生产策略 |
+
+NORMAL 启动与 exec 的唯一目标路径是：
+
+```text
+immutable boot generation
+  -> bootstrap creates PM from BootServiceSet
+  -> PM starts exact bootstrap root processes
+  -> persistent raw store validated
+  -> Package Store ready
+  -> assembler activates AssemblyRevision
+  -> assembler resolves ActionHandle / PackageInstance
+  -> PM creates the already-authorized process
+```
+
+PM 可以拒绝非法的进程创建参数并报告死亡，也可以按 BootServiceSet 对固定 root role 执行有界重启；它不能自行扫描 FAT、VFS 或静态命令表选择镜像。BootServiceSet 的静态启动依赖不属于 workspace 装配图，不能被普通包或用户修改。assembler 也不能绕过 Package Store 把任意 workspace staging 内容变成可执行映射。
+
+### 2.11.2 AssemblyRevision 与检视语义
+
+一个生效装配版本至少包含：
+
+```text
+AssemblyRevision
+├── Actions              alias -> PackageInstance + Entrypoint
+├── PackageInstances     PackageRevision + loader + realm policy
+├── ContentBindings      consumer + alias -> dependency export
+├── ServiceBindings      consumer + InterfaceId -> provider instance
+├── StateBindings        package instance -> safe state branch
+├── CapabilityPolicy     initial grants + resource constraints
+└── InteractiveProfile?  ShellAction + terminal/input/lifetime policy
+```
+
+用户检视“当前 workspace 可用二进制”时，检视的是 assembler 对当前装配版本提供的只读视图，而不是遍历磁盘：
+
+- **可直接执行项**：Actions，即 `/bin` 的有效内容；
+- **已激活环境**：当前 AssemblyRevision 中的 package instances、content/service/state bindings；
+- **保留版本**：workspace 因 rollback、snapshot 或其他 consumer 引用而保留、但未必可直接执行的 PackageRevisions；
+- **已下载未激活对象**：只表示 staging/Package Store ready 状态，不自动成为当前环境。
+
+assembler 的 inspect 操作可以向有 `WorkspaceInspect` 权限的管理工具展示 PackageId、revision hash、签名状态、依赖闭包、provider binding、保留原因和脱敏空间统计；它不能暴露全局 Package Store、其他 workspace 的引用或底层 raw store 路径。普通应用只看自身 `/app`、`/deps` 和获授权接口，不能枚举完整 workspace 装配图。
+
+`/bin/<alias>` 是 action endpoint：lookup 返回绑定某个 AssemblyRevision 的 `ActionHandle`，exec 时 assembler 为目标进程构造其自身 namespace。它既不是二进制文件，也不是调用者 namespace 中指向 `/app` 的 symlink。新的 lookup 读取当前激活版本；已经签发的 handle 与已运行进程继续固定旧版本，避免检查/使用竞态和隐式热替换。
+

@@ -1,6 +1,6 @@
 //! `hivebase` —— HiveBase-H（HS 底座，Task B1 + B2 + F2）。
 //!
-//! B1（`docs/PLAN.md` §3）：HS trap 入口/出口与 VS→HS trap 路径实测、guest
+//! B1（docs/roadmap/milestones/m1.md §3）：HS trap 入口/出口与 VS→HS trap 路径实测、guest
 //! 上下文、hgatp Sv39x4 恒等映射（GPA=HPA，G 阶段真实生效）、SBI console
 //! 虚拟化（VS ecall → HS → M 转发）、崩溃隔离（A 非法指令仅 A 终止）。
 //!

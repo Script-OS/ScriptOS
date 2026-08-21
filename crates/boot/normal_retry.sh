@@ -4,7 +4,7 @@
 # **三模式 debug 分级（2026-08-17）**：本驱动改跑 **interactive-debug
 # （'D'）**——承载现 NORMAL 全判定集（run.sh 判定文案零改动）；纯净
 # NORMAL（'N'）的新判定集由 run.sh interactive 直接执行（人工等价验证
-# 序列另行注入，见 docs/PLAN.md 三模式分级行）。
+# 序列另行注入，见 docs/roadmap/plan.md 三模式分级行）。
 # 注入时序自适应：轮询 boot.log 等双 workspace 提示符——A 的 "[A]sos:/>"
 # 与 B 的 "[B]sos" 都出现后才开始注入（A boot 完成 → B 由 op 6 触发创建 →
 # B 静默 boot ~15s；两者齐备 = 双栈就绪，此后 B 静默空转不污染 A 的

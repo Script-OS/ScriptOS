@@ -1,4 +1,4 @@
-//! SYSTEM 边界占位（ARCHITECTURE.md D12：SYSTEM 仅开机/单用户模式入口，
+//! SYSTEM 边界占位（docs/architecture/index.md D12：SYSTEM 仅开机/单用户模式入口，
 //! 正常运行无任何路径进入）。
 //!
 //! B2 只做**类型级不可构造 + 场景 DENIED 诊断**：

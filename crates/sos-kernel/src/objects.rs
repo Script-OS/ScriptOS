@@ -1,6 +1,6 @@
 //! Buffer 半区的 composite object authority。
 //!
-//! 按 §2.16 AUTH-1：`IpcObjectRouter` 只路由 Endpoint/Invocation/Reply；Buffer 和
+//! 按 docs/architecture/kernel/ipc.md §2.16 AUTH-1：`IpcObjectRouter` 只路由 Endpoint/Invocation/Reply；Buffer 和
 //! 尚未实现的 File/device 必须落在 IPC 模块之外。本类型拥有不可变控制
 //! [`BufferArena`]，对其它 kind 返回 `WrongHandleType`。它仍是 host-testable
 //! mechanism：不铸造生产 StartCommit handle，也不是 MM-backed 数据面。
@@ -78,7 +78,7 @@ impl<const BUFFERS: usize, const BYTES: usize> ObjectAccess for ObjectAuthority<
     }
 }
 
-/// S1 生产接线（PLAN §15.1）：本 authority 只拥有不可变控制 Buffer，而控制
+/// S1 生产接线（docs/roadmap/milestones/closed-world-cutover.md §15.1）：本 authority 只拥有不可变控制 Buffer，而控制
 /// Buffer 不是 WaitSource（AUTH-1 纪律）。S2 第一个 waitable typed arena
 /// （Endpoint/Invocation composite）接入 production 时在此按 exact
 /// interface 解释 Wait right 与 interest mask；此前一律结构化拒绝，不伪造

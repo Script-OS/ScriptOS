@@ -1,7 +1,7 @@
 # ScriptOS 实施计划
 
-> 状态：**实施任务的单一权威来源**。目标架构与安全不变量只由 `docs/ARCHITECTURE.md` 定义，本文件只回答“按什么依赖顺序把当前 POC 迁到目标架构、每一步怎样证明完成”。
-> 具体实现与验证纪律见 `docs/IMPLEMENTATION-GUIDELINES.md`；任务不得用局部进度绕过其中的一次 cutover、测试隔离和 capability/wire 约束。
+> 状态：**实施任务的单一权威来源**。目标架构与安全不变量只由 `docs/architecture/index.md` 定义，本文件只回答“按什么依赖顺序把当前 POC 迁到目标架构、每一步怎样证明完成”。
+> 具体实现与验证纪律见 `docs/development/implementation-guidelines.md`；任务不得用局部进度绕过其中的一次 cutover、测试隔离和 capability/wire 约束。
 >
 > 本计划从 2026-08-20 起取代旧的 Task A–PT 累积式 POC 日志。旧任务、逐次 QEMU 锚点和临时地址核算由 Git 保存，不继续混在当前路线中。一个旧功能“已经跑过”只能作为机制证据，不能证明 D66–D116 已实现。
 
@@ -47,19 +47,10 @@
 14. VERIFY 由生产服务外的 harness 驱动公开契约；生产 PM、assembler、VFS、store、terminal 和 driver 中没有场景分支或硬编码测试 PID。
 15. host、cross、QEMU、故障注入、多 workspace/多 hart 与持久重启验收矩阵全部通过，且仓库中不存在本计划列出的旧旁路残留。
 
-### 1.1 M1 中间里程碑任务映射（D111，2026-08-20 用户确认）
+> 迁移说明（2026-08-21 docs 重组）：本文件自原 `docs/PLAN.md` 迁入（§1.1 与 §15 已拆出，见下方指针）；
+> 正文未改写，章节编号保留。章节号 → 文件映射见 [`architecture/index.md`](../architecture/index.md)。
 
-M1「最小相对完善系统」的验收集与后置清单由 `ARCHITECTURE.md` §3.1 定义；本节只做任务归属映射。上面 15 条仍是目标架构完成的唯一定义，M1 只裁剪验收顺序，不裁剪目标。M1 收敛前不开 M1 外任务；当前已 ACTIVE 的 P1 机制切片不受影响。
-
-| 归属 | 任务 |
-|---|---|
-| M1 必需全量 | ABI-1、CORE-1、AUTH-1、WAIT-1、IPC-1、LIFE-1、MM-1、PAGER-1、STORE-1、BOOT-1、STREAM-1、ENV-1、VFS-1、VFS-3、POWER-1/2/3（单 workspace 形态）、P0-B 完成 |
-| M1 最小切片 | MM-2（commitment 四态 + VirtualLayoutRegistry + code/stack ASLR）、PAGER-2（anonymous zero + sealed Native image + stack guard/growth）、DEV-1（virtio-blk 受控数据面 + UART adapter）、PKG-1（workspace staging/promote/hash + immutable PackageRevision + 引用账本）、ASM-1（`/bin` ActionView + `/app` + `/deps` + 多版本 direct binding + provider drain）、NATIVE-1（custom target/CRT/libOS/package builder + single-member 闭环 + 真实多-member relocation corpus）、VFS-2（完整基本目录映射）、VFS-4（system/others/own 容量视图 + durable/data revision）、TERM-1（单 seat/session）、SHELL-1（单 session shell/export/cwd/redirection/pipeline/coreutils）、RNG-1（接口 + DegradedNoEntropy）、FINAL-1（M1 Deletes） |
-| M1 外 | WASM-1、FOCUS-1、NET-1、AUDIT-1、DEV-2、MM-2/PAGER-2 的 CoW 与通用 file-backed/shared writable 部分、hardlink/动态 mount/完整 quota、多 TerminalSession/ControllerHandoff、PKG-1/ASM-1 的完整供应链与全量增量 reconciliation、FINAL-2 |
-
-两个依赖注记：M1 的 TERM-1/SHELL-1 只要求一个 local seat、一个 TerminalSession 和一个 controller，不依赖 FOCUS-1；workspace A↔B 切换、多 session 与 controller handoff 后置。VFS-3 symlink 和 VFS-4 脱敏容量是用户可用文件系统的一部分，不再以后置项冒充 M1 已闭合。
-
-**M1 收敛门**：上表必需全量与最小切片任务的全部 M1 适用证据门（T0–T4 + T6，`-smp 1`）通过；各任务 Deletes 对应的架构债务类别计数归零；`ARCHITECTURE.md` §3.1 验收集 1–10 逐条有可观察证据。任务的完整 `VERIFIED` 标签仍要求其原有 Required gates（含 T5）全部通过后回填，不以 M1 收敛门替代。
+> M1 任务归属映射（原 §1.1）已迁至 [`roadmap/milestones/m1.md`](milestones/m1.md)。
 
 ## 2. 任务状态和证据等级
 
@@ -105,7 +96,7 @@ CORE-1/P0-B/P0-C 只保留 IMPLEMENTED 证据，不构成第二条执行主线�
 | apps/runtime | 多个 Rust 命令、argv/env、flat native app、手写 WASM Core 解释器可运行 | 不是 ScriptOS Native ELF/Component ABI；stdio、PATH、pipeline、completion 仍依赖旧服务协议 |
 | tests | 本轮 host 基线：fs 15、net 17、sos-services lib 22、apps 51、lore-store 16、mem 13 均通过 | 大量测试固定旧 Message/PID/地址/日志文本；生产代码包含 VERIFY 场景；尚无 formal ABI、D90、pager、terminal/power fault matrix |
 
-当前脏工作树中的 raw lore disk 改动属于已有实现候选；在对应任务被吸收前不得覆盖或丢失，也不得仅凭旧 `PLAN.md` 的“实现完成”宣称 `STORE-1` 已完成。
+当前脏工作树中的 raw lore disk 改动属于已有实现候选；在对应任务被吸收前不得覆盖或丢失，也不得仅凭旧 `docs/roadmap/plan.md` 的“实现完成”宣称 `STORE-1` 已完成。
 
 ## 4. 模块边界和所有权
 
@@ -190,8 +181,8 @@ CORE-1/P0-B/P0-C 只保留 IMPLEMENTED 证据，不构成第二条执行主线�
 ### ABI-1 Native kernel ABI v1
 
 - **Status**：`ACTIVE`
-- **Architecture**：§2.24 / D110。
-- **Progress (2026-08-20)**：已建立 `docs/NATIVE-ABI.md` 与
+- **Architecture**：`docs/architecture/kernel/faults-and-interrupts.md` §2.24 / D110。
+- **Progress (2026-08-20)**：已建立 `docs/interfaces/kernel-abi/native-abi-v1.md` 与
   `shared::kernel_abi`；固定 revision/class、`a7=0/1/2`、寄存器槽、
   `(slot,generation,type)`、status、descriptor/attachment/wait wire layout，
   并实现无副作用寄存器第一阶段 decoder。host debug/release 线级测试 9/9，
@@ -221,7 +212,7 @@ CORE-1/P0-B/P0-C 只保留 IMPLEMENTED 证据，不构成第二条执行主线�
 
 - **Status**：`IMPLEMENTED`
 - **Depends on**：ABI-1、P0-B。
-- **Architecture**：§2.21.1–2、§2.24.7 / D100/D110。
+- **Architecture**：`docs/architecture/kernel/process-thread-and-scheduling.md` §2.21.1–2、`docs/architecture/kernel/faults-and-interrupts.md` §2.24.7 / D100/D110。
 - **Progress (2026-08-20)**：第一轮纵向切换已经完成。
   - `Process` 只保留 `Live/Vacant/Retired`、地址空间 satp、迁移期 IPC queue/watcher、
     initial Thread、live-thread count 和 generation；寄存器、PC、wait 和调度
@@ -358,7 +349,7 @@ CORE-1/P0-B/P0-C 只保留 IMPLEMENTED 证据，不构成第二条执行主线�
     因此本任务仍是 `ACTIVE`，不能把 mechanism dispatcher 或 wire schema 误写成
     Native ABI runtime 已切换。
 - **Depends on**：CORE-1、ABI-1。
-- **Architecture**：§2.4、§2.16.3/6、§2.23.1 / D69/D70/D82/D83/D109。
+- **Architecture**：`docs/architecture/system-model/capability-model.md` §2.4、§2.16.3/6、§2.23.1 / D69/D70/D82/D83/D109。
 - **Goal**：每个 Process 建立 typed local handle table；内核绑定可信 `(UserId,WorkspaceId,PackageInstanceId,ProcessId)`，调用时生成不可由 payload 覆盖的 CallerContext。
 - **Mechanics**：slot generation、type/right check、Close/Restrict/Duplicate、Borrow/Move/Delegate 原子 transfer、revoke epoch、deadline/budget ceiling、slot retirement。
 - **Required gates**：T1–T4；跨进程猜 handle、stale/ABA、type confusion、delegate 扩权、move 半失败、reply slot full、close dead provider、freeze race 全部有结构化结果。
@@ -441,7 +432,7 @@ CORE-1/P0-B/P0-C 只保留 IMPLEMENTED 证据，不构成第二条执行主线�
     Thread lifecycle、formal typed-source prepare 和 lost-wake/terminal 机制成立，
     不能写成系统已经运行 `wait_many`。
 - **Depends on**：CORE-1、AUTH-1。
-- **Architecture**：§2.21.3–8、§2.24.3 / D101/D102/D110。
+- **Architecture**：`docs/architecture/kernel/process-thread-and-scheduling.md` §2.21.3–8、`docs/architecture/kernel/faults-and-interrupts.md` §2.24.3 / D101/D102/D110。
 - **Goal**：实现 bounded `wait_many`、empty-spec sleep、WaitSource/ReadinessSeq、WaitId terminal CAS、absolute deadline、ready-empty WFI 和 AtomicWaitKey。
 - **Required gates**：T1–T5；检查—登记竞态、双 source+timeout+cancel、stale wake、unmap/CoW、registration exhaustion、跨 hart wake、workspace freeze 后 deadline 过期。
 - **Deletes**：各子系统私有 Blocked bool、裸 `rdtime` deadline、全部 blocked 即 halt、跨上下文写 wait 结果。
@@ -564,7 +555,7 @@ CORE-1/P0-B/P0-C 只保留 IMPLEMENTED 证据，不构成第二条执行主线�
     reserve、direct handoff 与 T4/T5 竞争。因此当前只表示 IPC-1 已开始，不表示
     生产 IPC 或 Native ABI runtime 已切换。
 - **Depends on**：AUTH-1、WAIT-1。
-- **Architecture**：§2.16、§2.24.2/6/8 / D82–D89/D110。
+- **Architecture**：`docs/architecture/kernel/ipc.md` §2.16、§2.24.2/6/8 / D82–D89/D110。
 - **Goal**：实现 unpublished/published Endpoint、provider-side Receive right、InvokeStart/Blocking、Send、InvocationHandle、一次性 ReplyHandle、attachment 和有界 queue/pool。
 - **Fast path order**：先正确 slow path，再 direct handoff，再 register-inline；fast/slow 必须共享同一 CallId、wait、deadline、cancel、accounting 和审计提交点。
 - **Required gates**：T1–T5；伪造 caller/reply、provider death、reentrant cycle、deadline/cancel/reply 竞争、pool/reclaim exhaustion、non-idempotent 不自动重试、fused/slow 等价。
@@ -594,16 +585,16 @@ CORE-1/P0-B/P0-C 只保留 IMPLEMENTED 证据，不构成第二条执行主线�
   in-flight Invoke 在 provider death 后变为 ProviderDead。D90 freeze 可在同一
   提交点 `freeze_thread` 终结 WaitCore waiter，且不把 Thread 放回 ready queue；
   调用方进程 freeze 不等于 Cancel 仍在队列中的 Invocation。
-  生产 `create_process`/`exit_process` 故意未切换：§2.15.1/§2.18.3 禁止内核
+  生产 `create_process`/`exit_process` 故意未切换：`docs/architecture/system-services/process-manager.md` §2.15.1/`docs/architecture/execution/startup-and-exit.md` §2.18.3 禁止内核
   从 PID、镜像路径或 well-known 角色补齐 ExecutionContext，也禁止内核在
   freeze 后代替 PM 宣告 reclaim 完成。现有 generic KernelPermit、外部
   GrantSnapshotId 与 AddressSpace image-facts PC/SP 只算原子 gate 证据，均被
-  D113 取代；正式 wire 见 `NATIVE-ABI.md` §4.3：LaunchAuthority + Move-only
+  D113 取代；正式 wire 见 `docs/interfaces/kernel-abi/native-abi-v1.md` §4.3：LaunchAuthority + Move-only
   StartPermit、AddressSpace InitialLayoutSeal + permit-internal InitialThreadPlan、
   Process 内部 identity/HandleTable + StartFact digest。BootServiceSet handoff、PM
   生命周期通路、SYSTEM MM sealed-unbound AddressSpace 和真实 reclaim 仍未实现。
 - **Depends on**：AUTH-1、WAIT-1、IPC-1。
-- **Architecture**：§2.17、§2.18.3–4、§2.21.2、§2.24.4–5 / D90/D92/D100/D110/D113。
+- **Architecture**：`docs/architecture/execution/startup-and-exit.md` §2.17、`docs/architecture/execution/startup-and-exit.md` §2.18.3–4、§2.21.2、§2.24.4–5 / D90/D92/D100/D110/D113。
 - **Goal**：实现 Draft/Prepared/Live/ExitPending/Reclaiming/Finalizing/Completed；scoped LaunchAuthority、typed linear StartPermit、InitialLayoutSeal/InitialThreadPlan、InitialHandleTable Move/Delegate staging、Process+AddressSpace+初始 Thread 原子 StartCommit、StartFact digest、lifecycle attachment gate、TerminationFact、reclaim receipt、FinalizePermit、CompletionRecord。
 - **Required invariants**：退出无需 PM 批准；freeze 后不返回用户态；资源 install 与 freeze 线性化；slot finalize 前不复用；正常/fault/kill 共用同一 teardown；reserve 耗尽保持 Frozen 并升级 unhealthy。
 - **Required gates**：T1–T5；重复 start/exit/finalize、start failure、attachment/freeze race、PM/provider crash、receipt 丢失、最后线程并发、waiter 多观察者。
@@ -739,7 +730,7 @@ CORE-1/P0-B/P0-C 只保留 IMPLEMENTED 证据，不构成第二条执行主线�
 
 - **Status**：`TODO`
 - **Depends on**：AUTH-1、IPC-1、STORE-1、ASM-1。
-- **Architecture**：§2.22.1 / D116。
+- **Architecture**：`docs/architecture/system-services/workspace-environment.md` §2.22.1 / D116。
 - **Goal**：在 SYSTEM control workspace 实现统一 Environment Service；按 WorkspaceGeneration 管 immutable base revision、session branch、scoped EnvViewHandle 和 canonical read-only EnvBlock。`export` 更新 session branch，显式 workspace-env CAS commit 更新 base；服务以 `NoEnvironment` EntryContract 自举。
 - **Required gates**：T1–T6；并发 revision conflict、stale workspace/EnvView、key allowlist、非法编码/重复 key/size ceiling、shell handoff 后 branch 保留、已有进程 snapshot 不变、service crash 后已有 getenv 可读/新 required-env launch fail-closed、snapshot/clone/rollback exact revision。
 - **Deletes**：assembler/shell 自报 env 字符串作为启动权威、ConfigView 占位服务、env 文件绕过服务写入、env 中的 cwd/stdio/identity/secret 授权。
@@ -819,7 +810,7 @@ CORE-1/P0-B/P0-C 只保留 IMPLEMENTED 证据，不构成第二条执行主线�
 - **Status**：`TODO`
 - **Depends on**：DEV-1、LIFE-1、POWER-2。
 - **Goal**：driver publish/revoke/restart、IOMMU domain或bounce contract、hot unplug、DMA teardown receipt、设备审计与治理规范。
-- **Note**：此前用户决定暂缓深入设计；实现前若出现影响安全边界的新选择，先回 `ARCHITECTURE.md` 决策，不能由任务私自发明。
+- **Note**：此前用户决定暂缓深入设计；实现前若出现影响安全边界的新选择，先回 `docs/architecture/index.md` 决策，不能由任务私自发明。
 
 ### NET-1 网络渠道与跨边界 transport
 
@@ -842,59 +833,16 @@ CORE-1/P0-B/P0-C 只保留 IMPLEMENTED 证据，不构成第二条执行主线�
   - PM/assembler/VFS/store/shell 中场景编排和固定 PID；
   - raw getchar/print/time、W-block argv/status/capture、`/tmp/.pipe`；
   - guest kernel/PM 直接 SRST；
-  - 与新 `ARCHITECTURE.md` 冲突的 `FS-ARCH.md`、`SHELL-APP.md`、crate README 旧权威文字。
+  - 与新 `docs/architecture/index.md` 冲突的 `docs/archive/fs-arch-2026-08-19.md`、`docs/archive/shell-app-2026-08-17.md`、crate README 旧权威文字。
 - **Required gates**：T0–T6；debt scan 归零；全量 source/manifest/doc audit；所有正式路径都有正向、负向、故障和恢复证据。
 
 ### FINAL-2 权威文档与可复现手册
 
 - **Status**：`TODO`
-- **Goal**：`ARCHITECTURE.md` 只保留目标与 ADR；本 PLAN 只保留当前状态；ABI/VFS/WIT/device 等定量规范各有唯一文件；README 只导航；构建/运行/恢复步骤从 clean checkout 可复现。
+- **Goal**：`docs/architecture/index.md` 只保留目标与 ADR；本 PLAN 只保留当前状态；ABI/VFS/WIT/device 等定量规范各有唯一文件；README 只导航；构建/运行/恢复步骤从 clean checkout 可复现。
 - **Required gates**：全链接无死链；每项架构不变量能映射到代码 owner、测试和运行证据；旧历史仅由 Git/archive 提供。
 
-## 15. 当前执行窗口
-
-当前只允许推进 `P1-CLOSED-WORLD-BUILD`；表中 P1 五项共同构成一次 cutover 的机制
-闭包，其他阶段不得接入 production runtime：
-
-| 顺序 | Task | 当前动作 |
-|---|---|---|
-| 1 | P0-A | 已完成本计划重写 |
-| 2 | ABI-1 | 固定 formal ABI v1 的代码类型、布局测试与规格 |
-| 3 | P0-B/P0-C | 两者已实现第一条外部 ABI/债务门；继续迁出 production VERIFY 场景 |
-| 4 | CORE-1 | 第一轮纵向切换已实现并通过 T0/T2/T3；补 T4/T5 后才能 VERIFIED |
-| 5 | AUTH-1 | generational handle 与可信 CallerContext |
-| 6 | WAIT-1 | wait/time/AtomicWait |
-| 7 | IPC-1 | EndpointHandle 调用闭环 |
-| 8 | LIFE-1 | StartCommit + D90 + completion |
-
-**生产切换规则（D112）**：production 不允许双 dispatcher、按服务 strangler、旧
-PM/loader bridge、内核临时启动器或“用旧路径装载 new-ABI probe”。旧 POC 继续由
-Git 保存；新闭包只能在 host/cross tests 和独立 test BootGeneration 中运行。下面的
-阶段是构建/证据里程碑，不是七个可部署 runtime 版本：
-
-### 15.1 Closed-world 构建与一次切换里程碑（2026-08-21 用户确认）
-
-| 阶段 | 构建内容 | 出口锚点 |
-|---|---|---|
-| C1 机制闭包 | ABI-1、CORE-1、AUTH-1、WAIT-1、IPC-1、LIFE-1 全部 host/cross 可测；typed LaunchAuthority/StartPermit 取代 generic KernelPermit | 无旧 PID/地址输入的机制测试；Start/D90/IPC/wait 失败原子性闭合 |
-| C2 内存机制闭包 | MM-1、MM-2 minimal、PAGER-1、PAGER-2 anonymous/stack slice、DEV-1；sealed-unbound AddressSpace、per-AS random layout、系统 stack、逐 fault pager；code mapping 先用 typed sealed fixture | 独立地址空间能映射 sealed code fixture，PC/SP/W^X/guard/pager 负向全过；不冒充 Package Store 已接入 |
-| C3 引导与存储闭包 | raw boot slot、PM-first BOOT-1、DEV/STORE/Package Store；root Wired plans 与 PM exact permit DAG | test BootGeneration 只先 PM，QEMU loader 不供 bytes，重挂载/unclean recovery 可验证 |
-| C4 控制面与执行闭包 | ASM-1、ENV-1、NATIVE-1 + PAGER-2 sealed-package integration；custom target/CRT/libOS/package builder、ActionHandle、EnvBlock、StartCommit | hello/coreutils 由真实 PackageRevision/Action 启动，A@1.1/A@1.2 与多-member ELF corpus 通过 |
-| C5 用户闭包 | VFS-1/2/3/4 minimal、STREAM-1、TERM-1/SHELL-1 minimal、POWER-1/2/3、RNG-1 | test generation 中完成登录后 shell、env/cwd/symlink/容量、pipeline、持久重启和 clean shutdown |
-| C6 Cutover rehearsal | 外部 harness 对完整 test BootGeneration 执行 T0–T4/T6；debt scan 生成“切换删除清单” | 不依赖 production mode branch，所有 cutover 输入/输出/rollback 都可重复 |
-| C7 原子 production cutover | 同一变更启用 0/1/2 和新 BootGeneration，删除旧 0–12、Message、固定地址/flat loader、FAT executable、NORMAL/VERIFY/A/V/D/N 分支与旧 harness | 只有一个 runtime 世界；M1 验收从正式启动路径全绿，debt 对应项为 0 |
-
-C1–C6 可以按模块提交和 review；它们不得被宣称为可部署的“半新系统”。C7 可以是
-一个预先排练的合并序列或单个 merge commit，但对可构建 release 的观察必须原子：
-仓库不能长期保留一个同时接受旧 0–12 和 formal 0/1/2 的 release。若 C7 失败，回退
-整个 Git 变更并继续修复 test generation，不在 runtime 中增加 compatibility switch。
-
-root 的 Wired preparation 只绕开普通 pager 依赖，不绕开 MM-1 的 4KiB/PTE/W^X
-机制；所以 BOOT-1 schema/host parser 可提前开发，QEMU root 启动证据必须等 C2。
-QEMU 过程退出在 POWER-1 完成前由外部 harness timeout/terminate，不能因此把 direct
-SRST 或 test exit mode 留进 production kernel。
-
-`ABI-1` 的第一个提交必须是 host 可测试、riscv 可编译的真实公共契约；不能只增加 TODO 名字。C1–C6 的每个模块提交都必须有 closed-world consumer 或 harness，不能把“只定义结构体、没有任何消费者”的长期脚手架标为完成；但不得为了获得早期 QEMU 证据把它桥接到旧 production runtime。旧消费者和旁路集中在 C7 原子删除，计划与 debt scan 必须在此前列出 exact targets。
+> 原 `docs/roadmap/milestones/closed-world-cutover.md` §15「当前执行窗口」已迁至 [`roadmap/milestones/closed-world-cutover.md`](milestones/closed-world-cutover.md)。
 
 ## 16. 每个任务的交付模板
 
@@ -909,4 +857,4 @@ SRST 或 test exit mode 留进 production kernel。
 7. T0–T6 中实际需要的 gates；
 8. 可观察的完成证据。
 
-任务完成时必须回填：实现文件、测试名/命令、QEMU/恢复证据、仍存在的限制和 debt scan 变化。不要继续把数百行逐次调试记录写进本计划；真正影响架构的证据进入 `ARCHITECTURE.md`，ABI 数值进入对应规格，普通调试过程留在 Git commit/issue。
+任务完成时必须回填：实现文件、测试名/命令、QEMU/恢复证据、仍存在的限制和 debt scan 变化。不要继续把数百行逐次调试记录写进本计划；真正影响架构的证据进入 `docs/architecture/index.md`，ABI 数值进入对应规格，普通调试过程留在 Git commit/issue。

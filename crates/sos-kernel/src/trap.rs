@@ -84,7 +84,7 @@ static mut D1_PM_EXITED: bool = false;
 /// process_exit）——D2 场景编排的终局信号（同上，非内核常驻策略）。
 static mut D2_IP_EXITED: bool = false;
 
-/// S1（PLAN §15.1）ABI 锚点编排状态：'A' 模式 QEMU 锚点判定行的驱动标志
+/// S1（docs/roadmap/milestones/closed-world-cutover.md §15.1）ABI 锚点编排状态：'A' 模式 QEMU 锚点判定行的驱动标志
 /// （与 C1/C2/D1/D2 证据标志同属验证编排，非内核常驻策略；S3 双 dispatcher
 /// 窗口收口时随判定集退役）。formal wait 唤醒交付后置位，下一次 formal
 /// ecall 打印 post-wake 锚点行并清零。
@@ -114,7 +114,7 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
             csr::write_sip(csr::read_sip() & !(1 << 6));
             let slice = slice_count() + 1;
             set_slice_count(slice);
-            // S1（§2.21.8）：到期 wait 先于轮转终结（唯一 terminal CAS；
+            // S1（docs/architecture/kernel/process-thread-and-scheduling.md §2.21.8）：到期 wait 先于轮转终结（唯一 terminal CAS；
             // 此前真正 Waiting 的 Thread 各入 Ready 一次，结果写入该
             // Thread 自己的 kernel-owned TrapFrame）。旧世界无 formal wait，
             // 本调用无状态变化（确定性 O(Thread) 扫描）。
@@ -196,7 +196,7 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
             // ecall from U（VU syscall，编号见 shared/）
             let cur_thread = proc::current_thread();
             let cur = proc::current_process();
-            // D112 双 dispatcher 窗口（S1，PLAN §15.1）：ScriptOsNative
+            // D112 双 dispatcher 窗口（S1，docs/roadmap/milestones/closed-world-cutover.md §15.1）：ScriptOsNative
             // 进程的 ecall 一律进入 formal dispatcher（a7=0/1/2；未知值/
             // 未知操作/错型 handle 无副作用结构化失败，不杀进程）。两个
             // 世界按进程 ABI class 分流，不按编号猜测；旧进程行为逐字
@@ -490,7 +490,7 @@ fn death_switch(after_thread: usize) -> usize {
 }
 
 // ---------------------------------------------------------------------------
-// S1（PLAN §15.1）D112 双 dispatcher 窗口：formal Native ABI v1 生产接线。
+// S1（docs/roadmap/milestones/closed-world-cutover.md §15.1）D112 双 dispatcher 窗口：formal Native ABI v1 生产接线。
 // **S3 删除标记**：旧 0-12 dispatcher 退役时，本段成为唯一 trap 分发路径，
 // 与本段互指的窗口期注释（分流点、锚点编排行）随之收口。
 // ---------------------------------------------------------------------------
@@ -631,7 +631,7 @@ fn formal_wait_control(
     match outcome {
         Outcome::Returned(value) => value,
         Outcome::Blocked => {
-            // §2.21.8 到期竞态：编程前先就地 expire--SBI set_timer 转发会清
+            // docs/architecture/kernel/process-thread-and-scheduling.md §2.21.8 到期竞态：编程前先就地 expire--SBI set_timer 转发会清
             // pending VSTIP，已到期未取走的唤醒不能依赖下一次中断。
             expire_due_and_deliver(proc::wait_core());
             match proc::next_ready_thread(cur_thread) {
@@ -641,7 +641,7 @@ fn formal_wait_control(
                     1
                 }
                 None => {
-                    // ready-empty = 事件驱动系统正常状态（§2.21.8）：读最近
+                    // ready-empty = 事件驱动系统正常状态（docs/architecture/kernel/process-thread-and-scheduling.md §2.21.8）：读最近
                     // 合法 wait deadline 编程 timer，进入 kernel-owned idle
                     // context（WFI；不在 trap 临界区内等待）。
                     match proc::wait_core().next_deadline() {
@@ -702,7 +702,7 @@ fn wait_result_words(result: WaitResult) -> [u64; 4] {
     ]
 }
 
-/// S1（§2.21.8）：以当前时刻终结全部到期 wait（唯一 terminal CAS），把
+/// S1（docs/architecture/kernel/process-thread-and-scheduling.md §2.21.8）：以当前时刻终结全部到期 wait（唯一 terminal CAS），把
 /// kernel-owned 结果写回各 Thread 自己的 TrapFrame（a0..a3，不触碰任何
 /// 用户 VA），并使此前真正 Waiting 的 Thread 各入 Ready 一次。
 fn expire_due_and_deliver(waits: &mut proc::ProductionWaitCore) {
@@ -732,7 +732,7 @@ fn expire_due_and_deliver(waits: &mut proc::ProductionWaitCore) {
     }
 }
 
-/// S1（§2.21.8）：timer 编程 = min(下一时间片, 最早 formal wait deadline)。
+/// S1（docs/architecture/kernel/process-thread-and-scheduling.md §2.21.8）：timer 编程 = min(下一时间片, 最早 formal wait deadline)。
 /// 调用前必须已完成本轮 expire_due（到期竞态见 formal_wait_control）。
 /// 旧世界无 formal wait 时与 TIME_SLICE 编程逐字等价。
 fn program_timer_earliest() {
@@ -757,7 +757,7 @@ fn enter_kernel_idle() -> ! {
 }
 
 /// S1（D102 首次落地）：kernel-owned idle context 主循环。ready queue 为空
-/// 是事件驱动系统的正常状态，不是死锁：按 §2.21.8 编程最近 deadline 后
+/// 是事件驱动系统的正常状态，不是死锁：按 docs/architecture/kernel/process-thread-and-scheduling.md §2.21.8 编程最近 deadline 后
 /// WFI（SIE=0，中断只经 WFI 的 pending 语义唤醒，不被取走--kernel domain
 /// sscratch=0 的错误重入确定性 panic，因此禁止在 trap handler 内直接
 /// WFI）；VSTIP 到期唤醒经唯一 terminal CAS（expire_due）把 Waiting

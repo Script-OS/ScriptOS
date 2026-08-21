@@ -1,4 +1,4 @@
-# ScriptOS S1 new-ABI 自测锚点程序（PLAN §15.1 S1 / D112 双 dispatcher 窗口）。
+# ScriptOS S1 new-ABI 自测锚点程序（docs/roadmap/milestones/closed-world-cutover.md §15.1 S1 / D112 双 dispatcher 窗口）。
 #
 # 装载：旧路径哑载体（内核镜像内嵌 .text.abi_probe -> copy_image 到
 # ABI_PROBE_HPA -> 旧 create_process 原语经 create_process_native 创建）；
@@ -9,7 +9,7 @@
 #
 # 断言纪律：每步校验 a0（KernelStatus）与 a1..a3 清零；失败 = 死循环
 # （后续内核锚点行不再出现，harness 外部 timeout -> 判定失败可见）。
-# KernelStatus 数值（shared::kernel_abi / NATIVE-ABI.md §7，互指不复制
+# KernelStatus 数值（shared::kernel_abi / docs/interfaces/kernel-abi/native-abi-v1.md §7，互指不复制
 # 语义）：Success=0、UnknownKernelCall=1、InvalidHandle=2、
 # UnsupportedOperation=5、DeadlineExceeded=8、ClockEpochMismatch=19。
 #

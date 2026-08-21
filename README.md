@@ -6,20 +6,27 @@
 
 ## 文档导航
 
-| 文档 | 说明 |
+入口与阅读顺序见 [`docs/index.md`](docs/index.md)。目录速览：
+
+| 目录 | 说明 |
 |---|---|
-| `docs/ARCHITECTURE.md` | **权威架构文档**（单一事实来源）：分层、契约方向、ADR 决策表、未决问题、演进触发条件 |
-| `docs/PLAN.md` | 当前权威实施计划：架构依赖链、任务状态、证据等级、删除清单与验证门 |
-| `docs/IMPLEMENTATION-GUIDELINES.md` | 人类/AI 实现纪律：一次 runtime cutover、测试隔离、capability/wire/内存与 review 约束 |
-| `docs/NATIVE-ABI.md` | ScriptOS Native kernel ABI v1 的定量寄存器、handle 与 wire 规格 |
-| `crates/` | POC 代码目录（Cargo workspace，成员见 `docs/PLAN.md` §1） |
-| `docs/archive/` | 历史素材归档（2026-08-13）：原笔记区副本（设计动机参考，不维护；详见 `docs/archive/README.md`） |
+| `docs/architecture/` | **权威系统架构**（单一事实来源）：分层、模块边界、不变量、ADR 对应正文（入口 `architecture/index.md`，含章节地图） |
+| `docs/roadmap/` | 实施计划（`roadmap/plan.md`）、里程碑（`roadmap/milestones/`）与演进触发条件（`roadmap/deferred/`） |
+| `docs/development/` | 人类/AI 实现纪律（`implementation-guidelines.md`）、构建/测试/调试手册 |
+| `docs/interfaces/` | 精确 ABI/协议/格式：Native kernel ABI v1 在 `interfaces/kernel-abi/native-abi-v1.md` |
+| `docs/decisions/` | 架构决策记录（ADR，编号 DNNN） |
+| `docs/reference/` | 术语表、不变量/状态机/对象索引、错误码 |
+| `docs/operations/` | 使用、诊断与恢复 |
+| `docs/platforms/` | riscv64 / QEMU / HiveBase 平台约束 |
+| `docs/archive/` | 历史证据（原笔记区 + 已退役专题文档，不维护、不具权威性） |
+| `crates/` | POC 代码目录（Cargo workspace，成员见 `crates/README.md`） |
 
 ## 阅读顺序
 
-1. `docs/ARCHITECTURE.md`（架构定稿，含 ADR）
-2. `docs/PLAN.md`（如果准备开始实现）
-3. `docs/archive/` 按需回溯设计动机（历史素材，不维护）
+1. [`docs/architecture/index.md`](docs/architecture/index.md)（架构定稿入口，含章节地图与 ADR 索引）
+2. [`docs/roadmap/plan.md`](docs/roadmap/plan.md)（如果准备开始实现）
+3. [`docs/development/implementation-guidelines.md`](docs/development/implementation-guidelines.md)（动手前必读）
+4. [`docs/archive/`](docs/archive/) 按需回溯设计动机（历史素材，不维护）
 
 ## 项目速览
 
@@ -34,10 +41,10 @@
 
 ## 维护规则
 
-- 新架构决策：先更新 `docs/ARCHITECTURE.md`（含 ADR 表），再动实现。
-- 任务推进：按 `docs/PLAN.md` 的任务规格执行，禁止越界扩展。
+- 新架构决策：先更新 `docs/architecture/`（正文 + `docs/decisions/` ADR 表），再动实现。
+- 任务推进：按 `docs/roadmap/plan.md` 的任务规格执行，禁止越界扩展。
 - 架构债务：运行 `crates/boot/check-architecture-debt.sh`；现有 POC 命中只许减少，最终以 `--expect-zero` 收敛。
 - Formal ABI/CORE 门：运行 `crates/boot/verify-formal-abi.sh`；它从生产服务外部
   执行 host ABI tests、RISC-V kernel build、ELF 常量与债务检查。
 - 代码与架构冲突时：实现正确则同步修正架构文档，实现破坏约束则生成修正任务。
-- 文档归档：除 README 外，架构、计划、契约类文档一律放 `docs/`；本 README 仅保留入口导航。
+- 文档归档：除本 README 外，架构、计划、契约类文档一律放 `docs/`；本 README 仅保留入口导航。

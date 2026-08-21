@@ -1,4 +1,4 @@
-//! SM S1 调度决策点（ARCHITECTURE §2.9 R2 / D61 / 饥饿 watchdog）。
+//! SM S1 调度决策点（docs/architecture/kernel/process-thread-and-scheduling.md §2.9 R2 / D61 / 饥饿 watchdog）。
 //!
 //! # pick_next 契约（hart 中立）
 //! - 输入 = [`QueueSnapshot`]：本 hart 视角队列的**值语义**副本，不引用

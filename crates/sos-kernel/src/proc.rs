@@ -125,7 +125,7 @@ pub enum ExecutionClass {
     NativeRv64Integer = 1,
 }
 
-/// D112 双 dispatcher 窗口（S1，PLAN §15.1）：进程创建时固定的 trap ABI
+/// D112 双 dispatcher 窗口（S1，docs/roadmap/milestones/closed-world-cutover.md §15.1）：进程创建时固定的 trap ABI
 /// class。旧路径创建的进程恒为 `LegacySyscall`（a7=1..12 旧表，未知编号
 /// 走 F1b 死亡转换）；`ScriptOsNative` 进程的 ecall 一律进入 formal
 /// dispatcher（a7=0/1/2，未知值/未知操作无副作用结构化失败，不杀进程）。
@@ -136,7 +136,7 @@ pub enum ExecutionClass {
 pub enum ProcessAbi {
     /// 历史 0-12 POC syscall 面（迁移期窗口，S3 删除）。
     LegacySyscall = 0,
-    /// Native ABI v1（`shared::kernel_abi` / NATIVE-ABI.md revision 1）。
+    /// Native ABI v1（`shared::kernel_abi` / docs/interfaces/kernel-abi/native-abi-v1.md revision 1）。
     ScriptOsNative = 1,
 }
 
@@ -800,7 +800,7 @@ pub fn switch_to_thread(thread: usize) {
 /// **R|X** 映射（非 RWX）：G 阶段对 cache 区无 W（hivebase 只读共享），
 /// R|X 使执行器对映像区的任何误写转 VU store page fault → F1b 单进程死亡
 /// 转换（诊断可见），而非 G 阶段 guest-page fault 杀死整个内核 guest。
-/// D112 窗口（S1，PLAN §15.1）：旧 trap 入口恒为 `LegacySyscall`；
+/// D112 窗口（S1，docs/roadmap/milestones/closed-world-cutover.md §15.1）：旧 trap 入口恒为 `LegacySyscall`；
 /// new-ABI 测试程序经 [`create_process_native`]（内核 'A' 模式 boot 装载，
 /// 非 syscall 面）。二者共用同一条创建实现面，不复制第二条 Process/Thread
 /// 发布路径。

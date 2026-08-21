@@ -1,0 +1,183 @@
+# 控制面监督与崩溃恢复（原 §2.15）
+
+> 迁移说明（2026-08-21 docs 重组）：本文内容自原 `docs/ARCHITECTURE.md`（已拆分）迁入，正文与编号未改写；
+> 原章节编号保留为稳定引用锚点。章节号 → 文件映射见 [`architecture/index.md`](../index.md)。
+
+## 2.15 控制面监督与崩溃恢复
+
+### 2.15.1 监督根：PM 执行 BootServiceSet
+
+ScriptOS 不另设通用 supervisor 进程。每个 workspace boot generation 的 PM 是该 generation 的首个 VU 进程和生命周期根；SYSTEM Package Store workspace 也使用同一机制。PM 的 root supervision 权威完全来自 immutable `BootServiceSet`，不是 PM 内置的包名、路径或环境策略。
+
+`BootServiceSet` 是 boot generation 签名内容的一部分，至少包含：
+
+```text
+BootServiceSet
+  GenerationId
+  RootProcessSpec[]
+
+RootProcessSpec
+  RootRoleId
+  RootImagePlan: BootObjectRef + digest + wired layout
+  ExecutionIdentity
+  InitialHandleTableDigest
+  StartAfter: RootRoleId[]
+  HealthContract
+  RestartPolicy
+  ExhaustionAction
+```
+
+字段语义：
+
+- `RootRoleId` 是 generation 内稳定角色，不是 `/bin` alias、PackageId 或 IPC 名；
+- `RootImagePlan` 的 BootObjectRef 是 bundle 内部 offset/range，不是尚未存在的运行期 handle；它必须指向 persistent raw store 受保护 boot slot 中被 boot generation 验证的 exact sealed bytes 与 wired 初始布局。QEMU 只挂载磁盘和承载 firmware，不提供 root executable source，PM 也不能换成“同名最新版”；
+- `ExecutionIdentity` 和 `InitialHandleTableDigest` 是 boot handoff 已经 seal 的
+  StartCommit 输入；PM 只能把 exact generation 的 root permit 交给内核消费，不能
+  填写、替换或扩张任一身份/授权字段；
+- `StartAfter` 只表达固定 bootstrap 顺序，不承担普通 package dependency resolution；
+- `HealthContract` 定义启动完成、存活心跳和结构化退出条件；
+- `RestartPolicy` 必须有预算、时间窗和 backoff；
+- `ExhaustionAction` 只能把 generation 标成 unhealthy 并上报，不允许 PM 改装环境自救。
+
+root bundle 的读取不能依赖尚未启动的 block/store root。HiveBase boot 层持有一个仅在
+machine boot handoff 前有效的 boot-only block reader：它只能读取 boot descriptor
+固定的受保护 LBA/range、只能写入 boot-reserved memory、不能访问普通 workspace
+数据或作为通用 VFS/Package Store。HiveBase 校验外层长度/边界并把完整 bundle 与
+device/boot generation facts 交给 SoS verifier；SoS 再校验 descriptor、object digest、
+布局和 grants。PM/正式 block driver Ready 后，该 boot reader 关闭并撤销临时映射，
+运行期所有块 I/O 只走 DEV-1 受控数据面。QEMU 仅提供 virtio 设备和 raw disk bytes，
+不解析或选择 bundle 内容。
+
+bootstrap 只允许首先从 BootServiceSet 提交 PM。boot verifier 可以为清单中的其他 root 机械建立 pager-exempt 的 Wired AddressSpace、受保护 stack 和已经完整 staging 的线性 `StartPermit`，但不能使它们 Ready；这些 permit 作为 PM 的 exact initial handles 交付。PM 只能按 `StartAfter` DAG 消费这些 permit，不能重排违反依赖的启动、替换 image/identity/grants，或把 root authority 转授给普通进程。普通 process create 仍必须由 assembler 的 workspace-scoped `LaunchAuthority` 发起。
+
+这里存在两条启动来源，但只有一套 StartCommit 语义：普通进程的
+`ExecutionContext + InitialHandleTable` 只能由 assembler 根据 committed
+AssemblyRevision/LaunchOperation seal；bootstrap root 只能由 immutable
+BootServiceSet 的 boot handoff seal。PM 负责生命周期槽、死亡事实和 snapshot
+协调，也可以作为 permit 的提交者，但它拿到的是不可改写的 one-shot permit。PM
+不能从 PID、root role、镜像路径、环境变量或自己的数据库补齐 ExecutionContext，
+也不能把普通 assembler permit 改造成 generation-root permit。
+
+root 集合不是内核硬编码的“五进程表”。一个可交互 machine generation 通常至少列出 SYSTEM MM、bootstrap assembler、最小 block/store、Package Store，以及 SYSTEM Terminal Provider；headless generation 可以不列 terminal。Entropy Service 可以作为显式 root 以 `Unseeded` 启动，不能反向要求 PM/handle/StartCommit 先取得 secure random。Workspace Environment Service 不必进入最小 root 集：assembler 可以用声明 `NoEnvironment` 的普通 EntryContract 启动它，待它恢复 EnvRevision 后再激活需要 env 的 shell/应用。MM 的 pager-critical 工作集和替换实例预算由 BootServiceSet 固定，不能等 MM 已经 fault/死亡后再向它自己申请。普通 shell、应用、可选 provider、用户安装的 driver 和 workspace daemon 禁止进入 BootServiceSet。
+
+M1 只实现单 BootGeneration。PM 启动任一 root 失败或 root 死亡时，内核发布可信死亡事实，PM 将 generation 升级为 unhealthy 并进入受控关机/重启；不得由内核根据角色名自行重启，也不允许 PM 临时换 image 自救。预算化原地 restart、BootRoleLease handoff 和多 generation 切换只有在 pager-critical closure、持久恢复与替换状态都能证明后才启用。BootServiceSet 可以保留这些策略字段作为后续 schema，但 M1 不宣称已经执行它们。
+
+### 2.15.2 bootstrap/runtime role handoff
+
+bootstrap assembler 与 bootstrap Package Store 可以向已验证的 runtime 实现 handoff，但不得形成两个并行权威。允许 handoff 的 RootProcessSpec 必须声明对应的 typed handoff interface；handoff 使用 generation-scoped `BootRoleLease`：
+
+- 每个 RootRoleId 同时至多有一个 active lease holder；
+- bootstrap 实现初始持有 lease；
+- candidate 必须先通过 Package Store/boot policy 验证并完成状态恢复检查；
+- role state、candidate sealed handle 与 handoff epoch 先写入持久 handoff record，再原子转移 lease；
+- bootstrap process 可以进入不持权的 passive recovery 状态，但仍由 PM 维持；
+- runtime holder 死亡会撤销 lease并唤醒 bootstrap holder；bootstrap 根据持久 record 决定重试 candidate 或恢复自身实现；
+- bootstrap 自身死亡由 PM 从 BootServiceSet exact image 重启；新实例读取 handoff record，不能盲目夺回仍有效的 lease；
+- handoff 失败保持旧 holder，不允许“新旧都可写”或无 holder 却发布 ready。
+
+未声明 handoff interface 的 root role 只能随新的 boot generation 更新。PM 只执行 lease/liveness 机制，不选择 runtime candidate 或解释包版本。
+
+### 2.15.3 普通进程与 root process 的恢复权分离
+
+普通进程或 provider 的 restart/withdraw policy 属于 AssemblyRevision，由 assembler 执行；PM 只报告 death fact 并执行 assembler 发出的合法生命周期请求。root process 的 restart policy 属于 BootServiceSet，由 PM 机械执行。禁止把任一侧的策略复制到另一侧：
+
+- assembler 不能替换 PM 或绕过 BootServiceSet 创建 generation root；
+- PM 不能因为某个普通 provider “看起来重要”就自行重启；
+- 内核只报告退出、fault 和地址空间事实，不决定 restart；
+- HiveBase 只处理 workspace/generation unhealthy，不理解 package/provider 依赖。
+
+RestartPolicy 至少包含 `max_attempts`、`window`、`backoff_floor`、`backoff_ceiling` 和结构化 exhaustion action。每次失败记录 RootRoleId/PackageInstanceId、cause、attempt、first/last failure time 与调用链初始主体。禁止零 backoff 无限重启；预算耗尽必须使故障向上升级，而不是清零计数继续循环。
+
+### 2.15.4 故障域与对外语义
+
+| 故障对象 | 允许继续的状态 | 暂停/失败的操作 | 恢复与升级 |
+|---|---|---|---|
+| 普通应用 | 其他 package instances 继续 | 指向死亡进程的调用返回 `ProviderDead` | PM 发布 death fact；assembler 按 AssemblyRevision withdraw/restart |
+| 普通 provider | 已固定但未依赖该 provider 的进程继续 | 新调用和受影响依赖返回 `ProviderDead`/`DependencyUnavailable` | assembler 有界重启或撤出受影响子图 |
+| SYSTEM MM | 已 resident 且 PTE 有效的线程可以继续；旧 FaultPermit 默认失效 | 新 mapping/commitment/permission change/page-in 暂停，pending fault 保持 FaultBlocked | PM 用 wired replacement budget 重启 exact root；按 `docs/architecture/system-services/memory-service.md` §2.19.10 对账并推进 PagerEpoch，失败则 workspace generation unhealthy |
+| runtime assembler | 已运行进程、已有 `/app`/`/deps` 和 sealed mappings 继续 | 新 `/bin` lookup、exec、装配、provider reconciliation 返回 `ControlPlaneUnavailable` | bootstrap assembler 经 BootRoleLease 恢复；失败预算耗尽上报 unhealthy |
+| bootstrap assembler | 当前 runtime holder 若健康可继续；既有进程继续 | recovery/handoff 能力退化 | PM 从 BootServiceSet exact image 重启 |
+| Package Store | 已 pinned/sealed 对象和有效 handles 继续 | install、upgrade、GC、cache miss、新 reference/signature 校验返回 `PackageStoreUnavailable` | SYSTEM workspace PM 重启 bootstrap Package Store并重建索引 |
+| SYSTEM Entropy Service | IPC、进程、内存、VFS、签名校验等确定性本地机制继续 | 旧 endpoint generation 失效；新 secure RandomFill、密钥/token 生成和需要新 nonce state 的操作返回 `EntropyUnavailable` | PM 从 BootServiceSet exact image 有界重启；replacement 必须 fresh seed，否则公开保持 DegradedNoEntropy，禁止恢复旧 DRBG state |
+| block/store root service | 纯计算与已驻留只读页可继续 | 新持久读写、commit、snapshot 返回 `PersistentStoreUnavailable` | PM 有界重启；禁止静默 RAM fallback |
+| SYSTEM Terminal Provider | 非交互计算、文件和匿名 pipe 继续；workspace/scheduler focus fact 仍由 HiveBase 保持 | 新 seat attach、输入、presentation 与 controller 操作 fail closed；旧 terminal endpoints 返回 `ProviderDead`/`SessionLost` | PM 按 exact root role 有界重启；assembler 重建受影响 TerminalSession/shell。初期不承诺跨 provider crash 无损恢复交互会话 |
+| PM | 不允许旧进程带着不可验证 CAP snapshot 继续 | 整个 workspace generation 失效 | 内核/HiveBase 触发 workspace restart，不做 PM live reconstruction |
+| SoS kernel | 无可信 guest 运行态 | 全部 guest 操作停止 | HiveBase 重启相同 workspace generation |
+| SYSTEM control workspace | 普通 workspace 已固定运行态继续 | 全机 package mutation/cache miss 暂停 | HiveBase 仅重启 SYSTEM control workspace |
+| HiveBase-H | 无可信 workspace 调度/资源账本 | 全机停止 | machine reboot；按 machine generation 失败预算 rollback/recovery |
+
+失败必须 fail closed。`ControlPlaneUnavailable`、`PackageStoreUnavailable`、`PersistentStoreUnavailable`、`ProviderDead`、`DependencyUnavailable` 和 `GenerationUnhealthy` 是不同结构化错误，不能统一吞成 NotFound、空结果或自动 RAM 降级。
+
+### 2.15.5 assembler 恢复所需运行事实
+
+assembler 不能把当前环境权威仅保存在 RAM。它的可恢复状态分为：
+
+- persistent `AssemblyHead`：当前已提交 AssemblyRevision 的唯一指针；
+- persistent assembly operation journal：未完成事务和 effects；
+- PM `ProcessSnapshot`：当前 ProcessId、ExecutionContext、PackageInstanceId、NamespaceRevision、initial grant digest、当前 HandleTable/lifecycle attachment epoch 与 lifecycle state；这里的 snapshot 是恢复/审计事实，不是服务访问时的授权替身；
+- PM bounded `DeathJournal`：assembler 不可用期间发生但尚未确认消费的结构化 death facts；
+- provider registry snapshot：由进程存活和 AssemblyRevision 可重建，不能成为独立权威。
+
+PM 在 assembler 不可用时不执行依赖策略，只保留运行事实。DeathJournal 每条记录有单调序号；assembler 恢复时先读取 ProcessSnapshot，再从最后确认序号重放 death facts，然后 reconcile 到 AssemblyHead。只有 assembler 持久确认消费后，PM 才能回收对应记录。DeathJournal 达到容量上限时，PM 必须把 generation 标成 unhealthy；禁止覆盖未消费事实后继续假装环境一致。
+
+assembler 故障期间，已有 ActionHandle 仍保留其目标 revision 身份，但新的进程 namespace 需要 assembler 构造，因此不得由 PM 直接执行。恢复完成并重新发布 ready epoch 前，新的 lookup/exec 都返回 `ControlPlaneUnavailable`。
+
+### 2.15.6 Package Store 恢复所需状态
+
+Package Store 的 RAM index、cache replacement state 和进行中的验证任务都不是权威。恢复来源只有：
+
+- persistent raw store 中的 immutable objects；
+- hash/signature 验证结果及其 policy/version provenance；
+- append-only publish/reference journal；
+- workspace/snapshot/boot generation 持有的 live references；
+- HiveBase sealed-object ledger 和仍被 pin 的 handles。
+
+恢复时先停止 GC 和新 promote，校验 journal 完整性，重建 object/reference index，再与 HiveBase sealed ledger 对账，最后发布新的 PackageStore ready epoch。孤立但完整的对象在引用关系确认前只能进入 quarantine/reclaim-candidate，不能自动装配；索引指向缺失/损坏对象时必须报告 corruption 并进入 recovery，不能下载同名对象悄悄替换 hash。
+
+Package Store 不可用期间，assembler 只有在已持有目标 PackageInstance 的全部有效 SealedObjectHandles、NamespaceRevision 和 grants 时才能继续启动它；需要 cache fill、引用续期、签名判断或任何新对象的启动必须失败关闭。
+
+### 2.15.7 AssemblyHead 事务与崩溃一致性
+
+每次装配变更使用全局唯一 `OperationId`，并在 persistent journal 中维护以下单调阶段：
+
+```text
+Prepared
+  -> ReferencesAcquired
+  -> NamespaceBuilt
+  -> Validated
+  -> HeadCommitted
+  -> OldReferencesReleased
+  -> Finalized
+```
+
+提交协议：
+
+1. 读取 `base = AssemblyHead`，解析并写入 candidate graph；
+2. 向 Package Store、safe store 和资源服务取得 candidate 所需 references/leases；
+3. 构造尚不可见的 NamespaceRevision 和 provider plan；
+4. 验证全部 exact bindings、CAP、safe migration 与启动前置条件；
+5. 以 compare-and-swap 执行 `AssemblyHead(base -> candidate)`；这是唯一可见提交点；
+6. 提交成功后才撤出旧 provider、释放旧 references 并完成清理；
+7. 写入 Finalized，并按 retention policy 回收 journal。
+
+崩溃恢复规则：
+
+- `HeadCommitted` 之前崩溃：旧 AssemblyHead 保持权威；candidate effects 必须可逆或幂等回收；
+- `HeadCommitted` 之后崩溃：candidate 已是权威；恢复只补做 provider convergence、旧引用释放和 finalize，禁止退回 base 覆盖用户已观察的新 head；
+- CAS 因 head 已变化而失败：candidate 不得强行覆盖，必须基于新 head 重新求解；
+- safe migration 的新 SafeBranch 与 candidate 一起提交，旧 branch 在 rollback retention 到期前保留；
+- temp 永不参与提交；data/safe 的持久写失败时不得发布 candidate；
+- 每个外部 effect 必须接受 OperationId 做幂等去重，或提供可记录的逆操作；
+- 同一 workspace 同时只允许一个 AssemblyHead writer lease，读者可并发读取不可变 revisions。
+
+### 2.15.8 generation 失败升级
+
+PM 自身不能监督自己。PM 被 bootstrap 标记为 generation critical root；内核只负责识别该 root 的死亡并向 HiveBase 报告 `GenerationRootLost`，不在内核中实现 restart policy。HiveBase 按 workspace generation ledger 执行：
+
+1. 在 generation restart budget 内重启同一 workspace generation；
+2. 同一 generation 重复失败则启动上一个已知可用 boot generation；
+3. 无可用旧代、persistent store corruption 或 SYSTEM control workspace 持续失败时进入显式 recovery workspace；
+4. 所有切换记录 generation、cause、attempt 和选择依据，写入 SYSTEM audit stream。
+
+workspace 级失败不自动升级为整机 reboot；SYSTEM control workspace 可以单独重启，普通 workspace 保持已固定运行态。只有 HiveBase/machine generation 自身失效，或机器资源账本无法恢复时，才进入 machine reboot/rollback。
+

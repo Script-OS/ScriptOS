@@ -1,0 +1,92 @@
+# ScriptOS (SOS) 权威架构文档
+
+> 状态：**权威来源（单一事实）**。本文档由 2026-08-02 七轮架构问答整理而成，取代所有零碎设计文档的“目标架构”地位。
+> 原设计文档一律视为**历史素材与思路参考**，仅在有明确标注时作为决策依据；本文档与旧文档冲突时，以本文档为准。
+> 历史素材已于 2026-08-13 归档至 `docs/archive/`（原笔记区副本，不维护）。
+> 2026-08-21 文档重组：原单一 `docs/ARCHITECTURE.md` 已按主题拆分（见下方章节地图），本文件是权威入口；阅读顺序见 `docs/index.md` 与根目录 `README.md`。
+> 人类与 AI 的实现/验证纪律由 `docs/development/implementation-guidelines.md` 规定；它不能修改本文的目标权威，只约束如何安全落地。
+> 2026-08-19 至 2026-08-21 已完成一轮 `docs/archive/` 原始意图与当前架构的人工核对，并基于微内核 IPC 性能分析继续收束调用安全、进程启动/退出、双轨执行 ABI、用户态 pager、地址空间随机布局、系统托管 workspace env、可信引导和一次性生产切换；本轮确认的取代关系见 D66–D116。实现现状若与这些目标不变量冲突，属于待迁移债务，不构成事实反向覆盖架构的理由。
+
+## 1. 项目定位
+
+| 维度 | 决策 |
+|---|---|
+| 根本目标 | **研究驱动、真实可用的操作系统**：允许在实现早期推倒错误 POC，但每个正式里程碑必须形成可启动、可交互、可持久恢复的端到端系统，而不是只验证孤立机制 |
+| 硬件平台 | **RISC-V，QEMU 起步**（利用 H 扩展 VU/VS/HS/M 四级特权；真机后置） |
+| 技术栈 | **全 Rust**（主线内核/HiveBase/系统服务 + 分布式组网实验线均迁 Rust） |
+| 应用执行格式 | **双轨一等公民、Native 优先**：ScriptOS Native ELF 与 WASM 都是正式执行格式；同一入口存在合规的目标 ISA Native ELF 时，默认装配策略优先 Native ELF，WASM 保留可移植、受控运行时与跨 ISA 路径 |
+| 实现策略 | **复用基础设施，自研核心**：rustsbi / QEMU / lore 等做底座；HiveBase、内核、workspace 模型、安全机制自研 |
+| 后向兼容 | **默认不兼容**（研究型项目无兼容义务） |
+
+## 章节地图（2026-08-21 重组）
+
+原单一 `docs/architecture/index.md` 已按主题拆分为本手册各章；原章节编号（§2.x / §3 / §4 / §5 / §6 / §7）保留为稳定引用锚点，不因文件位置改变而失效。
+
+| 原章节 | 新位置（docs/ 下） |
+|---|---|
+| §1 项目定位、§5 未决问题、§7 文档维护规则 | `architecture/index.md`（本文件） |
+| §2.1 分层结构、§2.5 内核机制、§2.6 网络与分布式 | `architecture/system-model/layer-model.md` |
+| §2.2 核心抽象 Workspace | `architecture/workspace/lifecycle.md` |
+| §2.3 存储与同步底座 lore | `architecture/storage/hivebase-layout.md` |
+| §2.4 安全模型 | `architecture/system-model/capability-model.md` |
+| §2.7 进程模型 | `architecture/system-model/object-and-identity-model.md` |
+| §2.8 历史设计意图吸收清单 | `architecture/foundations/philosophy.md` |
+| §2.9 调度、§2.21 Thread/等待/单调时间 | `architecture/kernel/process-thread-and-scheduling.md` |
+| §2.10 页表与物理内存所有权 | `architecture/kernel/address-space-and-memory.md` |
+| §2.11 运行时权威与服务职责 | `architecture/foundations/authority-and-trust.md` |
+| §2.12 包对象、Package Store 与不可变代际 | `architecture/storage/immutable-package-store.md` |
+| §2.13.1 启动交接 | `architecture/lifecycle/boot-and-initialization.md` |
+| §2.13.2 原生 namespace | `architecture/storage/namespace-layout.md` |
+| §2.13.3 data/safe/tmp/mnt | `architecture/workspace/app-deps-safe-data.md` |
+| §2.13.4 空间可见性与配额 | `architecture/storage/capacity-accounting.md` |
+| §2.13.5 Symlink/路径解析 | `architecture/system-services/filesystem-and-namespace.md` |
+| §2.14 资源接口原则 | `architecture/foundations/system-invariants.md` |
+| §2.15 控制面监督与崩溃恢复 | `architecture/system-services/process-manager.md` |
+| §2.16 IPC/RPC 权威契约 | `architecture/kernel/ipc.md` |
+| §2.17 进程退出、§2.18.3–4 启动事务/状态机 | `architecture/execution/startup-and-exit.md` |
+| §2.18 主干 + Native ELF | `architecture/execution/native-elf.md` |
+| §2.18.5 WASM | `architecture/execution/wasm.md` |
+| §2.19 MemoryObject/pager | `architecture/system-services/memory-service.md` |
+| §2.20 关机/重启事务 | `architecture/lifecycle/shutdown-and-reboot.md` |
+| §2.22.1 StartupData/env | `architecture/system-services/workspace-environment.md` |
+| §2.22.2–3/7–8 stdio/pipeline/输入输出 | `architecture/system-services/terminal-and-io.md` |
+| §2.22 主干 + session/focus | `architecture/workspace/sessions-and-switching.md` |
+| §2.22.9 shell 契约 | `architecture/execution/shell-and-command-execution.md` |
+| §2.23 安全熵 | `architecture/kernel/time-and-entropy.md` |
+| §2.24 Native 最小陷入 ABI | `architecture/kernel/faults-and-interrupts.md` |
+| §3 POC 范围 + M1 范围 | `roadmap/milestones/m1.md` |
+| §4 ADR 摘要 | `decisions/index.md`（子块见 `decisions/DNNN-*.md`） |
+| §6 演进触发条件 | `roadmap/deferred/index.md` |
+| docs/roadmap/milestones/m1.md §1.1 M1 任务映射 | `roadmap/milestones/m1.md` |
+| docs/roadmap/milestones/closed-world-cutover.md §15 当前执行窗口 | `roadmap/milestones/closed-world-cutover.md` |
+
+**约定**：`PLAN` 一词指 `roadmap/plan.md`；线级 ABI 定量规格在 `interfaces/kernel-abi/native-abi-v1.md`（原 `docs/NATIVE-ABI.md`）；实现纪律在 `development/implementation-guidelines.md`；历史快照（FS-ARCH / SHELL-APP / HANDOFF）已归档至 `archive/`。
+## 5. 未决问题
+
+1. **轻量沙盒级 workspace 的安全下限细节**：与虚拟机级共享接口语义已定（D23），具体隔离机制实现细节待任务中确认。
+2. **驱动接口/实现分层的治理机制细节**：规范归属已定（D26），治理流程（注册/进主线标准）待驱动任务细化。
+3. ~~lore 引擎集成的裁剪范围~~ → **已收口（2026-08-14，D35 + E1 评估）**：整 crate no_std 化不可行；系统内自研语义子集（blake3+fastcdc）、lore 本体 host 侧经 CLI/server。
+4. **WASM profile 的实现规格**：D92 已确认“Core bring-up + Component/WIT/`wasm32-wasip2` 正式应用”的分阶段组合；仍需在实现前固定 WIT world/version、WASI 接口覆盖、validator conformance、engine revision、AOT key 和 adapter 生成位置。engine 可以替换，但不得改变一进程一身份、StartCommit 后实例化和 typed host capability 边界。
+5. **同步文件标记 API 语义**：D25 定为设计方向，具体 API 形态待 lore 集成阶段产出。
+6. ~~**SYSTEM 的调度特权**~~ → **已收口（D102）**：SYSTEM 与普通 Thread 共用调度机制，只允许 BootServiceSet 明示有界 recovery CPU reserve/priority ceiling/周期上限；reserve 耗尽升级 unhealthy/forced，不存在无界“自由执行”。
+7. ~~**UART RX 中断路由的 guest 面语义**~~ → **已收口（D105/D106）**：D60 的 raw getchar 轮询只用于 POC；正式输入经 SYSTEM Terminal Provider 的 typed ByteSource/TerminalEvents、WaitSource 与 epoch 路由，UART RX 中断只负责唤醒可信 input adapter，不决定 workspace/session。
+8. **IPC 剩余定量默认值**：D82–D89/D110 与 `docs/interfaces/kernel-abi/native-abi-v1.md` 已固定对象、权限、状态、cap_invoke 边界、handle 位宽、inline/attachment 上限、40-byte attachment、32-byte GrantRestriction 和失败语义；最大调用深度、队列/warm pool/reclaim 预算、各 interface 的 operation budget 单位及 schema 编码仍需基于 QEMU/真机基准形成独立可测试规格。这些数值可以调优，但不得重新引入 PID 寻址、裸地址 capability、跨 interface budget 换算、无界资源或 payload 身份。
+9. **内存/pager 具体 ABI 与定量值**：D93–D98 已固定 MemoryObject/MappingRecord、4KiB VS 页、commitment、PagerBinding/FaultContext/FaultReply、FaultPermit、page-cache 权威、Wired 闭包、失败与恢复语义；实现前仍需用独立可测试规格固定 handle/epoch 位宽、FaultContext 字节布局、每线程 FaultWait 大小、recovery/oplog 编码、PTE software bits、ASID/VMID 分配、最大 mapping/fault 数、commit/reserve 默认值和基准阈值。这些数值可以调优，但不得重新引入裸地址、应用自选 pager、匿名 overcommit、双 page cache 或 G-stage fault 普通补页。
+10. **启动、线程与二进制剩余编码**：D92/D100–D104/D110/D113/D115 已收口 assembler-authoritative exec、scoped LaunchAuthority/typed StartPermit、PM 非身份权威、StartupData/InitialHandleTable、typed stdio、Process/Thread/用户 task 分层、三类逻辑 trap、permit consumption、Thread/process exit、统一 wait/AtomicWait、monotonic deadline、WASM 实例化时机、NativeLoadPlan、ELF requirement/selection、per-AddressSpace random layout 和双轨优先级；`docs/interfaces/kernel-abi/native-abi-v1.md` 固定线级编码。实现前仍需以生成源固定 ELF note 编号、完整 relocation whitelist/corpus、TLS、未来 FPU/vector class、constructor/destructor、panic/unwind、LaunchAuthority restriction 和 EnvBlock 字节上限。它们不得重新打开执行权威、静默换轨、runtime 搜索依赖、CAP 自声明、PM 自填身份、隐式 handle 继承、任意 user pointer、旧 syscall兼容分支或第二套等待状态机。
+11. **stream/terminal 的定量 ABI**：D103–D107 已固定对象、权威、状态、失败和安全语义；实现前仍需以独立规格和基准固定 handle/epoch 位宽、StartupData 与 event schema、channel credit/buffer/AtomicWriteLimit、wait fan-out、terminal ingress/output limits、scrollback quota、escape parser limits、focus/handoff deadline、geometry/profile negotiation 和各类审计字段。数值可以调优，但不得重新引入裸 UART路由、旧输入重标、detach EOF、无界历史、双 controller、固定 shell PID或 `/tmp/.pipe`。
+12. **Native VFS/namespace/DataGrant 完整契约与 symlink 定量 ABI**：D108 已固定 symlink、ResolutionRoot、follow/final-component、TOCTOU 和执行隔离语义；实现前仍需固定 handle/schema 编码、最大 target/path/follow/retry 数、name normalization policy、FileObjectId/DirectoryObjectId、enumeration continuation、DataGrant 对已发布 handle 的 revoke 语义、create/rename/unlink/write/durable 边界与 backend conformance。D108 不能被实现成旧路径 IPC 上的一次字符串递归，也不代表其余 VFS 问题已经默认决策。
+13. **Entropy Service 算法与定量规格**：D109 已固定单一 SYSTEM 权威、显式 RandomInterface、DegradedNoEntropy、non-idempotent RandomFill、snapshot/clone 排除和 VERIFY 隔离；实现前仍需由安全评审与目标平台实验固定 CSPRNG/mixer 算法版本、seed/reseed policy、source health policy、最大请求/并发/caller quota、EntropyEpoch 编码、QEMU/真机 approved source 清单与状态查询 schema。算法和数值可以替换，但不得让本地 capability 依赖“随机编号”、引入 runtime fallback、恢复旧 DRBG state 或在无熵时伪造 CryptoReady。
+14. ~~**Start 授权模型**~~ → **已收口（D113）**：StartPrepare target 是 workspace/root scoped LaunchAuthority，输出线性 Move-only StartPermit；内核无 PID/角色表，PM 只能 Move/消费 exact permit。剩余的字段宽度、rights bit 和 operation id 属于 `docs/interfaces/kernel-abi/native-abi-v1.md` 的定量实现任务，不再是架构分歧。
+
+> 已通过默认决策收口的原问题（GUI 归属 D20、补充模型时机 D21、进程包装范围 D22、隔离语义 D23、server 拓扑 D24、标记 API D25、驱动分层 D26）不再列为未决。
+> 多用户身份、默认不可见性和 `/data/<username>` 已由 D69/D74 收口；更细的共享 UI 与密钥恢复策略仍可后续设计，但不能回退为单用户标签。
+
+## 7. 文档维护规则
+
+- 本文档同时是目标架构的**单一权威来源与 ScriptOS 权威系统手册**。新架构决策必须先完成讨论、确认并更新本文档，再修改 PLAN、专题文档或实现。
+- 每项正式决策不能只留 ADR 一句话；正文必须给出术语/实体、唯一权威、成功路径、状态转换、持久提交点、故障与恢复、可见性与安全边界、明确禁止路径，以及它取代的旧决策/过渡实现。尚未确认的推测只能进入“未决问题”，不得混写成目标事实。
+- ADR 记录“决定了什么及为何”，正文记录“系统必须如何工作”；PLAN 只能引用已确认 ADR/正文拆解任务，不能借实现任务自行创造架构。
+- 旧文档仅作为历史素材与设计动机参考，不修改其内容（除非后续明确立项重写）。
+- 实现与本文档冲突时，未经新的明确架构决策，现状一律视为迁移债务；不得以“已经实现”为由反向覆盖手册。若新证据确实要求改架构，先回到讨论与 ADR，再更新正文、PLAN 和实现。
+- 文档更新必须直接重构到自洽状态；Git 保存历史，不为保留旧文字而让权威正文长期并存互斥结论。历史 POC 行若保留，必须明确标注被哪个新 ADR 取代。
+- 归档规则（2026-08-13 起）：除根 `README.md` 外，架构、计划、契约、测试规范、性能基线等文档一律置于 `docs/` 下对应目录（`architecture/`、`roadmap/`、`interfaces/`、`development/` 等）；根目录 `README.md` 与 `docs/index.md` 仅保留入口导航。

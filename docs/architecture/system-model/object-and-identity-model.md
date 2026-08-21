@@ -1,0 +1,17 @@
+# 进程模型与执行身份（原 §2.7）
+
+> 迁移说明（2026-08-21 docs 重组）：本文内容自原 `docs/ARCHITECTURE.md`（已拆分）迁入，正文与编号未改写；
+> 原章节编号保留为稳定引用锚点。章节号 → 文件映射见 [`architecture/index.md`](../index.md)。
+
+## 2.7 进程模型
+
+- **职责收缩**：PM 只负责进程槽/生命周期协调、结构化死亡事实和用于回收/审计的 capability attachment snapshot；assembler 负责 workspace 环境激活、action/entrypoint 解析、启动顺序、provider binding 与死亡后的编排策略。PM snapshot 不是运行期授权来源。
+- **进程与地址空间绑定（`docs/architecture/foundations/philosophy.md` §2.8 E5）**：进程拥有独立地址空间 + 程序包装记录自己的区块表（内部看连续虚拟内存）；Task C POC 两进程共享内核页表为简化，Task D 演进。
+- **typed action**：任何执行/IPC/RPC/资源操作都以类型化 action 或 interface operation 表达；`/bin/<alias>` lookup 返回绑定具体 AssemblyRevision 的 `ActionHandle`，不是可读写二进制或指向调用者 `/app` 的普通 symlink。
+- **更新一致性**：新的 `/bin` lookup 读取当前 workspace AssemblyRevision；返回的 ActionHandle 固定目标 revision，避免 lookup/exec 竞态。已运行进程的 `/app`、`/deps` 与 CAP 快照保持其启动版本，直到退出或明确重新激活。
+- **进程内信任闭包**：被加载到同一地址空间的动态库/插件共享宿主身份、CAP、safe 与故障域；需要安全隔离的组件必须作为独立 provider 进程运行。
+- **启动输入输出**：assembler 在 `LaunchOperation` 中固定不可变 `StartupData` 与显式 `InitialHandleTable`；标准输入、输出、错误是 typed stream handle，不是环境字符串、公共 PID、裸 UART 或隐式继承的全局 fd。Native libOS 和 WASI adapter 可以在进程内把同一语义适配成各自熟悉的 ABI，不能改变能力边界。完整契约见 `docs/architecture/workspace/sessions-and-switching.md` §2.22。
+- **workspace env 权威（D116）**：持久 env 由 SYSTEM control workspace 中统一的 Workspace Environment Service 按 `WorkspaceGeneration` 托管；workspace base、session branch 和 process snapshot 是同一服务的三层 revision。assembler 只消费 exact `EnvViewHandle` 并把服务签发的不可变 EnvBlock 映射进 Startup Arena，不能自行拼装或相信调用者 payload。env 只承载普通配置；权限/资源经 `InitialHandleTable`，身份经内核 sealed execution context，密钥经专用 capability。完整契约见 `docs/architecture/system-services/workspace-environment.md` §2.22.1。
+- **执行层次（D100）**：Process 持有地址空间、身份、CAP 和 D90 生命周期，Thread 是内核唯一可调度实体并携带 ISA/execution-class tag；语言 runtime 的 task/future/fiber 留在用户态，不建立第三套内核调度身份。完整状态、等待和退出语义见 `docs/architecture/kernel/process-thread-and-scheduling.md` §2.21。
+- libos：进程内服务代理。Linux compatibility 仅是 D92 长期路线，若触发也必须由 sandbox 内 Service adapter/personality/libOS 提供，不能进入微内核核心；当前不把 Linux ELF 标记为可执行入口。
+

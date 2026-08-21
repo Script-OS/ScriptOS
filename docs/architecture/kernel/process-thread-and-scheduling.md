@@ -1,0 +1,385 @@
+# 调度、Thread 与统一等待/单调时间（原 §2.9、§2.21）
+
+> 迁移说明（2026-08-21 docs 重组）：本文内容自原 `docs/ARCHITECTURE.md`（已拆分）迁入，正文与编号未改写；
+> 原章节编号保留为稳定引用锚点。章节号 → 文件映射见 [`architecture/index.md`](../index.md)。
+
+## 2.9 调度机制与多 hart 演进（D56–D64，2026-08-17 用户确认）
+
+**三层调度关系**（职责分离，互不替代）：① HS 层 guest 轮转（`run_rotation`，调度对象 = guest）；② HS 层前台输入路由（`ws switch`，调度对象 = 控制台输入归属，不改执行权）；③ VS 层进程调度（内核 `next_running`，调度对象 = VU 进程）。**共同不变量：切换只发生在 trap 边界**——这是诊断行原子性与验证锚点的根基。
+
+**机制面稳定不变量**（多 hart 演进不可破坏）：
+1. 轮转只在 trap 边界发生（每 hart 自己的 trap 边界）；
+2. ctx 保存/恢复机器 hart 中立（`GuestContext` 为完整执行快照——guest 在 hart 间迁移 = 移交 ctx 指针，切换代码零改动）；
+3. 默认策略恒为现 RR（固定次序轮转），VERIFY 恒选 RR；
+4. VERIFY 判定锚点保持 `-smp 1` 逐字零回归（D63）。
+
+**形态演进**（参考 scx/sched_ext 的机制/策略分离、DSQ、central scheduling；rCore-N SMP 与 K210 多核报告的启动协议、per-hart 锚定与单所有权教训）：
+- **现状（单 hart）**：单个 `run_rotation` 固定次序扫描 ws 表 + 单 mtimecmp = min(全体 deadline)。
+- **S2 central scheduling**：决策 hart（hart 0）独占全部共享状态（guest 表/分配器/调度决策/调度诊断行），执行 hart 只跑自己的 guest 集、在 trap 边界经**请求槽 + IPI** 请示（RPC）；每 hart 编程自己的 mtimecmp（覆盖自己 guest 集的 min deadline）。
+- **S3 分层 DSQ（Deferred，演进触发条件见 `docs/roadmap/deferred/index.md` §6）**：per-hart 本地队列（免锁）+ 全局队列（锁/原子）+ 空闲 hart 工作窃取（scx DSQ 模型）。
+- **guest:hart 1:1 分区、guest 单 vCPU**（D58）——多 hart 改动集中在 hivebase/boot 层，sos-kernel 与服务栈零改动；单 guest 多 vCPU 为 Deferred（触发条件见 `docs/roadmap/deferred/index.md` §6）。
+
+**guest 状态机**（S1 起，D61）：`Ready / Running(hart) / Dead / Done` 四分；**单所有权不变量**：每个 guest 恰在 {某 hart 的 Running, Ready 集, Dead/Done} 之一（预防 K210 报告记载的「正在某核执行 + 仍在就绪队列 → 被另一核抢跑」bug 类）；切换时执行 hart 先放回 Ready 集再取下一个（对应 K210 `run_current_thread_later`）。
+
+**策略面**：调度决策点 = `pick_next`（S1 抽象；**hart 中立契约**：输入 = 本 hart 视角的队列快照（值语义），不引用全局轮转迭代状态——S1 写出的策略代码多 hart 下零改动）。策略 = RR（默认）/ 前台优先（S4，D62：前台 guest 优先获得时间片、后台让路）/ EDF 相对截止期（设计方向，scx_lavd 思路，利用既有 per-guest deadline + VSTIP 机制）。
+
+**多 hart 规则 R1–R11**（自 2026-08-17 起对所有相关任务生效）：
+- R1 状态三分法：新状态只允许 (a) boot 后不可变 / (b) per-hart / (c) hart0 独占（其它 hart 经 trap/IPI 请求）；禁止新增「全局可变 + 单 hart 论证」第四形态。
+- R2 pick_next hart 中立（见上）。
+- R3 跨 hart 唤醒只经 `kick_hart(hart)` 边界（单 hart 下 no-op；多 hart = SBI IPI）；禁止直接写其它 hart 的状态。
+- R4 调度/分配器诊断行由决策 hart 独占打印（central 形态 = hart 0）。
+- R5 每 hart 定时器循环：mtimecmp 重编程以「该 hart 的 guest 集」为单位（现集合 = 全集，未来 = 分区）。
+- R6 per-hart 执行环境自足：HOST_FRAME/CURRENT_GUEST/轮转 static/HS 栈全部 per-hart；boot 契约显式化——`rust_main(hartid)` 按 hartid 分流（hart 0 = 全局初始化 + send_ipi 唤醒；副 hart = per-hart 初始化），停靠协议兼作 .bss 安全屏障（副 hart 在 hart 0 完成初始化前不碰任何全局——K210 教训）。
+- R7 控制台行原子性（D59）：record 级串行化，见下。
+- R8 输入路径串行化：`uart_poke_rx` + getchar 序列只允许前台 guest 的宿主 hart 执行；后台 hart 只查 FOREGROUND 标志返回 NoData，不碰 UART 寄存器。
+- R9 分配器永归决策 hart：REGIONS/PT_POOL/ws 表所有权不随形态演进转移（分配器上锁无限期推迟）。
+- R10 多对象状态变更单线程化：create/destroy/switch/RPC 等一律经决策 hart 的 dispatch 路径串行执行，执行 hart 只做单对象无嵌套操作（按构造消除 WAIT_LOCK 类死锁）。
+- R11 共享设备初始化一次性（hart 0），per-hart 资源各自初始化。
+
+**控制台输出模型（D59，用户方案确认）**：锁的是一条 **record** 而非字符——per-hart 格式化缓冲 → `spin_lock_irqsave`（RISC-V AMO `.aq/.rl`；锁前关本 hart 中断防「持锁被同锁的 interrupt printk 抢占」自死锁）→ 整条 record 持锁输出 → unlock/restore。panic 路径：**panic owner hart 选举**（首个 panic 的 hart 独占输出）+ emergency 无锁 raw UART（liveness 优先于排版）。guest 侧输出经 HS 转发为字符粒度、不承诺 record 级——跨 guest 交错由**归一化锚点**（W2_FLAT 先例）容忍。演进三阶段：Phase 1 = 持锁整条输出（S2 起点，QEMU 模拟串口下持锁成本可忽略）；Phase 2 = 先格式化后持锁（per-hart buffer）；Phase 3 = record ring buffer + console owner（Deferred，触发条件见 `docs/roadmap/deferred/index.md` §6）。
+
+**空闲模型（D60；目标交互语义由 D105/D106 收束）**：建 **UART RX 中断路由**（M 态固件 → HS → 唤醒前台宿主 hart + input-pending 标志）作为 WFI 空闲的硬件机制前提。D60 的 guest getchar 轮询只保留 POC 零回归价值；正式用户输入必须由 SYSTEM Terminal Provider 经 typed ByteSource/TerminalEvents 和 `WorkspaceFocusOperation` 提供，见 `docs/architecture/workspace/sessions-and-switching.md` §2.22。硬件中断可以唤醒可信 input adapter，但不能自行决定 workspace/session 路由。依赖固件升级（D57）。
+
+**安全网**（吸收 scx watchdog/starvation）：per-guest 饥饿计数（连续 N 个轮转点未被选中 → 结构化诊断 + 强制调度一次，不静默不整机 halt）；`pick_next` 返回非法句柄/死 guest → 结构化错误 + 回退 RR（对应 scx「非法返回值即卸载」的静态等价物）；两者必须有可断言锚点（负向测试）。
+
+## 2.21 Thread、统一等待/唤醒与单调时间（D100–D102）
+
+ScriptOS 已经在 IPC、pager、process completion、shutdown 和 CAP 中使用了“等待、deadline、取消、唤醒”，但如果每个子系统各自维护一个 Blocked 标志，最终一定会出现检查以后才睡眠、对象已经复用却收到旧 wake、一个线程被重复入队、timeout 被误当成业务回滚等问题。本节把这些机制收束成一个内核 wait core，同时把 Process、Thread 和用户态 task 的边界固定下来。
+
+### 2.21.1 Process、Thread、Task 不是同一个东西
+
+| 层次 | 权威状态 | 谁调度 | 共享与隔离 |
+|---|---|---|---|
+| Process | ProcessId、AddressSpace、身份、handle/CAP table、资源 attachment、D90 lifecycle | 不直接调度 | 是安全、资源和故障边界 |
+| Thread | ThreadId、寄存器、PC、stack/TLS binding、wait/fault、调度预算和 ISA/execution-class tag | SoS kernel | 同 Process Thread 共享地址空间、身份和 handle/CAP table |
+| task/future/fiber | 语言状态机、用户栈/continuation、runtime cancellation | process 内 runtime | 不产生新的内核身份、CAP 或地址空间 |
+
+内核唯一可调度对象是 Thread。Process 的 `Live` 只表示它仍可拥有线程和资源，不能再被实现成一个同时代表地址空间、线程、IPC recv buffer 和调度状态的 `ProcessContext`。用户 runtime 可以在一个或多个 Thread 上调度任意数量的 task，但内核不理解 task id，也不能让 task 绕过 Process identity 获得独立 capability。
+
+原始设计提出“线程携带指令集 tag”，正式模型保留这个方向：每个 Thread 在创建时固定 `ExecutionClass/IsaTag`，当前 Native RISC-V Thread 只能由匹配的 SoS CPU scheduler 执行，WASM task 仍由其 runtime 的 host Thread 承载。未来异构执行可以增加新的 execution class 和 provider，不能因此把 Thread 状态序列化后交给任意设备运行，或让 ISA tag 自行授予设备/远程执行权限。
+
+### 2.21.2 Thread 创建、调度与完成
+
+Thread 状态机是：
+
+```text
+Created
+  -> Ready
+  -> Running(hart) <-> Ready
+  -> Waiting(WaitId) -> Ready
+  -> ThreadExited
+
+Ready | Running | Waiting
+  -> FrozenForProcessExit       # 只由 D90 freeze commit
+```
+
+**当前实现切片（CORE-1，2026-08-20）**：目标状态机没有缩小，不过代码先完成了
+一条可运行的纵向切换，而不是同时伪造多线程、wait core 和 D90 已经存在。
+
+- Process 表与 Thread 表已经分开。Process 当前只保存 `Vacant/Live/Retired`、Sv39
+  `satp`、generation、initial Thread/live-thread count，以及尚未迁走的 PID IPC
+  queue/watcher；寄存器、PC 和调度状态不在 Process 中。
+- Thread 当前保存 `TrapFrame`、Process 归属、generation、
+  `ExecutionClass::NativeRv64Integer`、WaitResult/FaultWait reserve 和
+  `Created/Ready/Running/WaitingLegacyIpc/ThreadExited/FrozenForProcessExit`。
+  调度器只扫描 Ready Thread。现阶段每个 Process 仍只创建一个 initial Thread，
+  这是保持旧服务可运行的迁移切片，不是“一进程永远只有一线程”的系统契约。
+- 每个 Thread 当前有独立的 16KiB kernel stack。`TrapFrame` 只有
+  `regs[32] + sepc`；当前 Thread frame、当前 Process `satp`、当前 kernel stack
+  分别通过 `CURRENT_CTX`、`CURRENT_ADDRESS_SPACE_SATP`、
+  `CURRENT_KERNEL_STACK_TOP` 发布。AddressSpace 因而不能再伪装成 Thread frame
+  字段。
+- VU trap 入口先保存 `t1` 和完整整数 frame，再清 `sscratch` 进入 kernel
+  domain。kernel domain 的 trap/错误重入直接 panic，不再用 `sepc` 高低地址猜
+  from-U/from-S。返回统一清 `SPP/SIE/VS/FS/SUM/MXR`、置 `SPIE`；FPU/vector
+  在出现 per-Thread save/restore 前保持 Off。定量布局见 `docs/interfaces/kernel-abi/native-abi-v1.md`
+  §2.1。
+- 旧 IPC 仍把 queue 放在 Process 中，但 recv 空队列只把当前 Thread 置为
+  `WaitingLegacyIpc`，wake 只把 exact initial Thread 放回 Ready。它仍会从等待
+  Thread 的 `a0` 取旧用户 buffer，并经目标页表翻译跨上下文写消息，这一段只到
+  WAIT-1/IPC-1 为止，不能扩展成正式接口。
+- Thread 从 Created 发布 Ready 前已经按 exact slot/generation 绑定 production
+  WaitEntry；退出 freeze 在 queue、handle 和地址空间 teardown 前执行
+  `freeze_thread -> detach -> unbind`。当前 production wait authority 的 source 和
+  registration 容量明确为 0，因为旧 PID IPC 和不可变控制 Buffer 都不是合法
+  WaitSource；第一个 waitable typed object arena 接入后才能依据对象/Thread quota
+  核算容量，不能先造占位 source。
+- 当前退出在单 hart、kernel `SIE=0` 的临界段内执行
+  `FrozenForProcessExit -> revoke queue/root -> ThreadExited/finalize -> Process
+  Vacant | Retired`，已经避免“先销毁地址空间、Thread 仍被调度”的所有权倒置；
+  未耗尽 generation 的槽仍会立即复用，且没有 D90
+  fact/receipt/tombstone/completion，所以只属于 CORE-1 机械顺序证明，不能替代
+  LIFE-1。
+- Process/Thread generation 已经禁止 wrapping：generation 达到最大值的槽在退出时
+  进入 `Retired`，本次 kernel lifetime 不再复用，不能从最大值回到 1 制造 ABA。
+- 当前表和 current projections 仍使用单 hart `UnsafeCell` 纪律。T5 以前不能让
+  第二个 hart 同时调度这些 Thread；多 hart 需要 per-hart current projection、
+  ready-queue 锁/原子状态迁移、remote wake 与 TLB/IPI 收口，不能直接把当前
+  单 hart 写序列解释成 SMP 安全。
+
+这一切已经通过完整 QEMU VERIFY 的 preempt/yield、IPC wait/wake、fault/exit 和
+双 workspace 启动回归，但是尚未通过“两 Thread 同进程”“最后 Thread 1→0”与
+多 hart 竞争。因此实现状态是 `IMPLEMENTED`，不是目标状态机已经 `VERIFIED`。
+
+单所有权不变量与 guest 调度一致：一个 Thread 任一时刻恰好位于某 hart 的 Running、一个 ready queue、一个 WaitId、ThreadExited 或 FrozenForProcessExit 之一。preempt/yield 必须先把旧 Thread 从 Running 原子移回 Ready，再选择下一项；wake 只能把 exact Waiting Thread 放回 ready queue 一次。跨 hart wake 只更新目标调度队列并经内核 IPI/kick 边界提示目标 hart，不能直接改写另一个 hart 正在运行的寄存器帧。
+
+LaunchOperation 在 Prepared 阶段建立初始 Thread 的 PC、stack/TLS mapping attachment 和 execution class；StartCommit 才允许它从 Created 进入 Ready。后续 Thread 默认只能由所属 Process 持有的 process-local ThreadCreate right 创建：调用方先经 MM 建立并 commit stack/TLS，内核再校验 entry 位于当前 executable MappingRecord、stack/TLS 属于同一 live lifecycle epoch、权限满足 W^X/guard 要求，并原子安装 thread attachment。外部 ProcessHandle controller 可以请求 stop/freeze，却不能指定一个 PC 向别人的地址空间注入线程。
+
+Thread 数量、kernel stack、FaultWait、wait registration 和调度预算同时受 Process/workspace quota 限制。创建失败不会留下 Ready Thread 或只安装了一半的 stack attachment；create 与 D90 freeze 共用 lifecycle gate，freeze 先提交时返回 `ProcessExiting`，create 先提交时新 Thread 必须进入 D90 snapshot。
+
+`thread_exit(status)` 只终止当前 Thread并发布不可伪造的 `ThreadCompletionRecord`。初始 Thread 返回不自动杀死仍在工作的 sibling；最后一个 live Thread 退出时，内核以 live-thread count 的唯一 `1 -> 0` 转换创建一次 ProcessExitOperation，进入 D90。并发的两个最后退出候选不能发布两个进程退出事实。任一 Thread 显式 `process_exit_declare(status)` 则按 D90 冻结全部 Thread；之后其他 Thread 没有继续跑 destructor/cleanup 的机会。
+
+ThreadId/ThreadHandle 必须 generational。具有 Wait right 的 ThreadHandle 可以观察 completion，completion record 在所有合法观察者释放 handle 或 Process 最终回收前保留；join 不是读取可复用 slot 的瞬时状态，也不因第一个 waiter 读取就让其他授权观察者看到 NotFound。未处理的 MemoryViolation、非法指令和其他同步硬件异常默认终止整个 Process，因为 sibling 与 faulting Thread 共享可能已经损坏的地址空间；语言 panic 可以在 runtime 内 catch 或转换为 thread_exit，但不能伪装内核 fault。
+
+### 2.21.3 一个 wait core，既有 typed handle 直接成为 source
+
+初期不建立持久 `WaitSet`、kernel mutex、semaphore、condvar 或一套新的公共 WaitHandle。每种已经存在的 typed object 只要需要等待，就在内核内部提供统一的 `WaitSource` 契约：stable generational `WaitKey`、当前 readiness predicate、单调 `ReadinessSeq`、有界 waiter registration 和 revoke/death 终态。
+
+用户 ABI 的抽象是：
+
+```text
+wait_many(
+  specs: bounded WaitSpec[],
+  deadline: AbsoluteMonotonicDeadline
+) -> ReadySet | DeadlineExceeded | Cancelled | SourceError
+
+WaitSpec =
+  HandleReady(TypedHandle, InterestMask, ObservedSeq)
+  | AtomicValue(LocalAddress, Width, ExpectedValue)
+```
+
+Endpoint receive readiness、Invocation completion、Process/Thread completion、stream credit 和 typed resource readiness 都通过它们原有 handle 暴露，不再包一层通用文件描述符或公共 WaitHandle。空 specs 加 deadline 就是 sleep-until。一个 Thread 同时至多有一个 active WaitId；spec 数、registration 内存和 source fan-out 都有固定上限并计入调用 Process，避免用巨型 wait array 或反复 attach/detach 消耗内核 reserve。
+
+`WaitSet` 后续只有在真实网络/GUI/runtime 基准证明反复注册或 bounded wait-many 分片成为主要成本时才重新讨论。即使届时增加持久 multiplexer，也必须复用本节的 WaitSource、sequence、revoke 和 terminal CAS，不能再定义第二套唤醒语义。
+
+##### WAIT-1 当前实现切片：先固定 lost-wake 和 terminal 边界
+
+`sos-kernel::wait::WaitCore` 已经实现一个固定容量的机制内核，并已接入 production
+Thread bind/freeze/unbind 生命周期；它还没有接入 production trap/scheduler 的
+阻塞与恢复路径。它内部只保存
+generational `WaitSourceId`、每 Thread 一个 `WaitEntry` 和有界 registration pool；
+`prepare_wait` 先做全量校验、第一次 poll 与 registration 容量预检，再把 entry 置为
+`Registering`，`commit_wait` 二次 poll 后才允许进入 `Waiting`。任何 source ready、
+deadline、cancel、revoke、provider death 或 freeze 都只能赢得一次
+`Registering|Waiting -> Terminal` 转换。source 销毁也必须先完成这个转换和 detach，
+再推进 source generation。
+
+Wait core 同样不能把“调用者是内核代码”当成 Thread 身份证明。Thread table 发布
+exact slot/generation 时必须先 `bind_thread(ThreadKey)`；之后 prepare 只接受这一个
+绑定。finalization 的 `unbind_thread` 会拒绝仍处于 `Registering/Waiting` 的 Thread，
+所以 D90 必须先用 `ProcessFrozen` 赢得 terminal 并 detach。Terminal result 在正常
+返回路径由 `take_result` 消费，在 Process 已冻结时则允许由内核随 Thread 一起丢弃；
+slot 绑定到新 generation 后，旧 ThreadKey/WaitId 只能得到 `StaleHandle`。这条规则
+使 Thread slot ABA 和 WaitId 自身的 generation 成为两层独立校验，而不是依赖调用
+顺序碰巧正确。
+
+这里需要注意当前代码中的“terminal CAS”是语义，不是假装已经解决了 SMP：host
+首切片在同一个可变 gate 内串行化全部状态变化；多 hart 接入时必须给这同一个状态机
+增加锁或原子 transition，并继续保证 source state、registration detach 和 ready-queue
+publish 的线性化顺序，不能另写一个绕过二次检查的 wake fast path。只有状态原来确实是
+`Waiting` 的 WaitId 才进入 `WakeBatch`；`Registering` 时 ready 的 Thread 仍然 Running，
+由 `commit_wait` 直接取得 terminal result。D90 freeze 获胜时则只 detach，不允许把
+Thread 放回用户态 Ready。
+
+当前 result 保存在 kernel-owned entry，wake path 从不保存或写入用户 VA；空 specs
+已经表达 sleep-until，ClockEpoch、registration exhaustion、重复 source、stale source
+generation 都有结构化结果。formal `prepare_wait_many` 也已经把 ABI target 接到这条
+路径上：先用当前 Process 的 BufferHandle Read grant 读取 `count * 32` 的有界前缀，
+按显式 little-endian 解码每条 `WaitSpec`；再对每个 target 重查 local handle 的
+type/generation、grant deadline/revocation，由 exact object interface 解释 Wait right
+和 interest mask。这个解析阶段只允许查询既有 facet，所有条目通过前不得创建 source、
+挂 registration 或发布其他 effect；不同 handle 即使最终落到同一 WaitSource，也由
+core 在 mutation 前按重复 source 拒绝。
+
+deadline 不再要求每个子系统保存自己的 timer。WaitCore 直接扫描同一组 bounded
+per-Thread entry：`next_deadline` 只比较 Registering/Waiting 的绝对 deadline，并在
+发现混合 ClockEpoch 时返回 `ClockEpochMismatch`；调用方先以当前 epoch 执行
+`expire_due`，让旧 epoch wait 进入 terminal，再查询最近期限。到期的 Registering
+Thread 仍在 kernel 调用路径，只保存 DeadlineExceeded/ClockEpochMismatch 供
+`commit_wait` 观察；只有此前真正 Waiting 的 WaitId 才进入 WakeBatch。初期 Thread
+上限固定，确定性 O(ThreadCount) 扫描比新增 timer wheel 更少状态；真实 profile 证明
+扫描成本成为瓶颈后才可在同一 API 后替换数据结构。尚缺的是把最近期限实际编程到
+production timer interrupt，并在 ready-empty 时 WFI，不是再造一套 deadline 语义。
+
+bind/cancel/unbind 已经接入 production Thread create 与旧 exit freeze，但这不表示
+D90 已完成：当前退出仍缺 TerminationFact、attachment snapshot、receipt 和
+CompletionRecord。mechanism library 中第一个真实 `WaitObjectAccess` 已由下节的
+`InvocationAuthority` 实现，但 production composite object authority 仍未接入它，
+mechanism Endpoint source 也已存在，Process/Thread source 仍未建立；per-Thread copyout、deadline
+选择到 production timer 的编程/重编程、ready-empty WFI、
+AtomicWaitKey/unmap/CoW 和跨 hart wake 仍属于 WAIT-1 后续切片。所以这一步证明的是
+typed-source prepare 与等待状态机的机械边界，不是 `wait_control` 已经可以由 VU 调用。
+
+### 2.21.4 防止丢失唤醒和重复唤醒
+
+一次 `wait_many` 至少按下列顺序执行：
+
+1. 校验全部 handle type/right/generation、AtomicValue mapping 和 deadline epoch；对重复 WaitKey 归一化或拒绝，不能重复扣 registration budget；
+2. 读取 readiness predicate/ReadinessSeq；已经 ready 时立即返回，不先睡眠；
+3. 预留当前 Thread 的 WaitId 和全部 registration 槽，再把 waiter 挂到 source；任何中途失败原子拆除已经挂上的项；
+4. registration 完成后重新读取 predicate/sequence。检查和登记之间发生过变化时直接消费该变化，不进入 Waiting；
+5. 与 D90 lifecycle gate 一起把 Thread 从 Running 提交为 `Waiting(WaitId)`；
+6. source ready、deadline、handle revoke、provider death、显式 wait cancel 以同一个 `Pending -> Terminal(cause)` 线性化转换竞争；单 hart 可以由统一 gate 实现，SMP 可以使用锁或 compare-and-swap，但只能有一个胜者把此前确实 Waiting 的 Thread 入 Ready 一次，其余路径只做 detach/观测，不能再次 enqueue；
+7. Thread 真正恢复 syscall 时重新 poll 全部 specs，返回当前 ReadySet、sequence 和 terminal cause。
+
+ready 是可重新检查的状态，不默认预留资源。例如两个 Thread 同时等待同一个 receive endpoint，都可能被告知 endpoint ready，其中一个先取走消息后，另一个 receive 得到 `WouldBlock` 并重新 wait；内核不能为了避免正常竞争把 readiness 偷偷升级成消息所有权。真正需要一次性所有权的对象应由它自己的 operation 返回 reservation/handle。
+
+内核 wake path 只写 Thread 自己的 kernel wait-result slot，不再像当前 POC 一样切到另一个进程的页表或直接把消息写进对方保存的用户 VA。因为等待期间同 Process 的另一个 Thread 可能 unmap/CoW/回收那个 buffer；跨上下文写会把一个普通用户竞态升级成内核任意写或 panic。小结果可以从寄存器返回，大结果在 Thread 恢复 syscall 时按当时 MappingRecord copyout；copyout 不再合法时返回结构化 fault/error，不能使用旧翻译。
+
+D90 freeze 与 wait terminal 竞争时，freeze 一旦提交就不再让该 Thread 返回用户态；它负责撤下所有 registration 并把引用纳入 exit attachment。source 在对象 revoke/reuse 前必须完成 waiter detach，generation 不匹配的 late wake 被丢弃并审计为 stale mechanism event，不能命中新创建的 Thread。
+
+### 2.21.5 Invocation、timeout 和 cancellation 的关系
+
+caller-side 异步 Invoke 返回 generational `InvocationHandle`，其 completion/error/revocation 是普通 WaitSource；阻塞式 Invoke 是 start+wait+take-result 的同语义包装，合格的同内核调用仍可按 D85 direct handoff。provider-side 一次性 ReplyHandle 与 caller-side InvocationHandle 不是同一个 handle，双方都绑定 exact CallId/endpoint epoch/deadline。
+
+timeout/cancel 结束的是等待或调用 continuation，不自动回滚 provider 已提交的业务 effect：
+
+- reply/cancel/deadline 谁先在线性化点获胜，决定 caller 看到的 invocation terminal result；
+- reply 已提交后到来的 cancel 返回 AlreadyCompleted；cancel 先提交后旧 ReplyHandle 失效；
+- provider 是否已经修改文件、safe state 或设备队列，只能由该 OperationId 的幂等/事务契约回答，不能从“caller 没等到 reply”反推；
+- 只取消 `wait_many` 不等于取消 Invocation。调用者必须显式消费 InvocationHandle 的 Cancel right，否则 operation 可以继续并在稍后完成；
+- Process D90 会撤销/转移它拥有的 InvocationHandle 和 ReplyHandle attachment，不能留下指向已销毁 Thread 的 continuation。
+
+##### IPC-1 当前实现切片：Invocation 对象先贯通唯一 wait core
+
+当前 `sos-kernel::invocation` 已经把这一语义落为 fixed-capacity、typed generational
+对象，而不是继续复用 PID `Message`。每个 live Invocation 固定保存：
+
+```text
+CallId = invocation object slot + generation
+CallerProcess ObjectRef
+ProviderProcess ObjectRef
+Endpoint ObjectRef + nonzero EndpointEpoch
+finite BootMonotonic Deadline + ClockEpoch
+RevocationStamp
+ImmutableRequest { ExpectedInterfaceRevision, OperationId, InlineCount, InlineWords }
+WaitSourceId
+Pending continuation reference + handle/queue/Reply references
+Pending | Terminal(transport status, provider status, inline words)
+```
+
+创建原语接收 `now`，在分配对象槽或 WaitSource 前拒绝已到期 deadline 和跨
+ClockEpoch；因此未来 Endpoint dispatch 不能先发布调用、再等 timer sweep 修补一个
+本来就不应开始的 operation。初始两个引用分别属于即将交给 caller 的
+InvocationHandle 和 kernel-owned Pending continuation。关闭最后一个用户 handle
+只减少前者，不会把 Close 偷换成 Cancel；provider 仍可完成 operation。terminal
+transition 释放 continuation 引用，无观察者时立即销毁 WaitSource 并推进对象
+generation；仍有 duplicate handle 时 immutable inline terminal record 保留到最后一个
+引用释放。
+
+底层 `reply` 只能由当前 composite ReplyHandle 消费路径调用，不是接受用户自报字段
+的 ABI。它除 exact Invocation generation 外，还逐字匹配当前
+provider Process ObjectRef、Endpoint ObjectRef 和 EndpointEpoch；任一不符均在 effect
+前返回 `OperationDenied`。Reply、显式 Cancel、deadline/ClockEpoch 和 provider death
+使用同一 `Pending -> Terminal` 提交点，先到者发布 Invocation Terminal readiness，
+后到者只得到 `AlreadyCompleted`，不能覆盖既有结果。Reply 到达时若当前时刻已经达到
+deadline，deadline terminal 获胜，provider status 不再发布。
+
+`InvocationAuthority` 同时持有 Invocation arena 和 WaitCore，是当前单 hart 的联合
+authority gate。terminal readiness 发布、registration detach、Waiting Thread 唤醒、
+continuation release 与零引用 source 销毁都在这个 gate 内完成；SMP 只能给同一边界
+加锁/原子化，不能拆出独立 reply fast path。Invocation 的 wait facet 只接受带
+`Invocation.Wait` right 的 grant，且 interest mask 当前只能是 `Terminal`。因此
+猜中 raw handle、CallId、provider PID 或 WaitSource 数值都不构成调用/回复/等待权限。
+
+这一切仍不是完整 IPC。terminal status/inline 是可重复读取的 immutable
+fact；result handles 则已先为 caller 预留 slots，并把 ReplyHandle 一次消费、
+Invocation terminal 与 Move/Delegate publish 收束在同一 composite gate，只能由
+object-level one-shot `TakeResult` 取得。trusted provider 目前仍只由 exact Process
+ObjectRef 表达，caller/provider HandleTable 也仍由 host composite 调用者传入，
+还没有从完整 ExecutionContext 与 production Process registry 自动导出。完整
+CallContext 的 delegation/audit/charge、resource charging、reclaim
+reserve、D90 snapshot、production object routing/trap 和 direct handoff 仍未实现。
+host Blocking 融合已等于 Start/wait/TakeResult。当前切片已证明
+InvokeStart/Send/Receive/Reply/TakeResult 的对象生命周期、回复防伪、
+单向事件入队背压、双向 attachment 所有权与 WAIT terminal 可以共用一条机制，但不构成
+production ABI cutover。
+
+这一区分也适用于 page fault 和 shutdown：FaultWait 使用同一个内核 wait core 和预留槽，但它是 PagerBinding 内部机制，没有可交给应用的 WaitSpec；shutdown deadline 到期会触发上层 forced state transition，不是简单唤醒一个仍可继续工作的线程。
+
+### 2.21.6 AtomicWait 的稳定身份
+
+Native runtime 需要 futex 类的低成本同步，但用户 VA 只在当前 MappingRecord 中有意义，不能作为跨进程 capability 或全局 wait key。`AtomicValue(LocalAddress, Width, ExpectedValue)` 进入内核后解析为：
+
+```text
+AtomicWaitKey =
+  MemoryObjectId + ObjectGeneration + ByteOffset + SyncEpoch
+
+WaitRegistration additionally binds
+  ProcessId + ThreadId + MappingId + MappingEpoch
+```
+
+内核只允许自然对齐、受支持宽度、当前可读且带 `AtomicWait` 权的 mapping。普通同进程 anonymous MemoryObject 可以承载线程同步；跨进程使用必须来自双方获授权的 shared MemoryObject/SharedRegion，不能因为知道相同 VA 数字就互相 wake。waker 也从自己的 mapping 解析到同一个 object/offset 后才能 `atomic_wake_one`/`atomic_wake_n`。
+
+wait 时先以原子方式读取值：不等于 ExpectedValue 就返回 `ValueChanged`；相等才按 §2.21.4 登记并再次检查 sequence/value。wake 只是性能提示，允许 spurious wake，用户库必须循环读取条件。unmap、permission revoke、object destruction、mapping epoch 变化会取消该 registration；PrivateCow 后的 waker 解析到新 MemoryObject，不再错误唤醒旧共享对象的 waiter。需要跨进程长期同步的区域必须明确使用 non-CoW shared contract。
+
+初期不实现 PI-futex 或让内核解释 mutex owner。AtomicWait 没有可信 owner，恶意/死亡线程也可能永远不 wake，所以 pager、PM、shutdown、reclaim reserve 等 SYSTEM 关键闭包不得依赖普通共享内存锁获得 liveness；跨服务关键链使用 typed IPC、deadline 和 D85 的有界 budget/priority donation。用户库可以在 Process 内构造 mutex/condvar/semaphore，但其业务正确性仍由库负责。
+
+### 2.21.7 BootMonotonic、workspace 时间视图与 deadline
+
+内核安全时间不是 wall clock，而是 machine generation 内的：
+
+```text
+MonotonicInstant {
+  ClockEpoch,
+  Ticks
+}
+```
+
+HiveBase 维护 `BootMonotonic` 权威并向 SoS kernel 提供 timer deadline/now 机制。ClockEpoch 在无法证明连续性的 machine reboot、timer source reset 或恢复边界推进；不同 epoch 的 instant 禁止直接比较。所有 kernel wait、IPC deadline、runtime CAP expiry、shutdown、reclaim 和 restart backoff 使用绝对 monotonic deadline，relative duration 只在 libOS/runtime 读取 now 后转换一次，避免层层转发累积漂移。
+
+普通 VU 看到的是当前 workspace 的 monotonic view：它可以有固定 offset 和受 policy 限制的分辨率，但必须单调、可由内核无歧义转换到 BootMonotonic。该时间在 workspace 被后台化、停止调度或有界 freeze 时继续前进；恢复后已经过期的 timer/CAP/lease 立即按过期处理，不能通过主动冻结自己延长授权。跨 workspace Invoke 不信任 payload 中的绝对 ticks，kernel/gateway 把已经校验的剩余 deadline 重封进 CallContext，并且只能缩短。
+
+高精度 raw `rdtime` 默认不直接开放给普通 VU，避免绕过 workspace time view 和分辨率策略；基线用 syscall/只读受控 time view，只有基准证明读取开销显著时才增加可校验的只读 fast page。wall clock、时区、日期和 NTP 校时属于用户态时间服务，可以跳变或不可用，不能直接决定内核 timeout、D99 clean shutdown、CAP 是否仍有效或资源是否可以复用。需要“某个现实日期到期”的长期授权，未来由持久授权服务重新求值；当前 runtime deadline 在 reboot/ClockEpoch 改变后失效，而不是猜测新旧 wall time 的对应关系。
+
+初期不增加公共 Timer 对象。runtime 自己维护 timer heap，把最早 absolute deadline 交给 wait_many；周期 timer 也由 runtime 依据原始 phase 计算下一次绝对时间，避免每次 `now + period` 累积漂移。内核只从实际 Registering/Waiting Thread 的 bounded entry 导出最近期限；当前固定 Thread 上限下直接扫描，只有 profile 证明有必要时才在同一语义后替换为 queue/timer wheel。deadline 到期始终走统一 terminal CAS。
+
+### 2.21.8 调度预算、唤醒和真正的 idle
+
+wake 只使 Thread 具备 Ready 资格，不凭空增加 CPU budget、提升 priority 或改变 workspace quota。IPC direct handoff 的 donation 仍服从 origin budget、priority ceiling、deadline 和调用深度；调用完成/取消后未用预算归还，不能被 provider 永久保留。AtomicWait 因为没有可信 owner，不进行隐式 priority inheritance。
+
+SYSTEM root 使用与普通 Thread 相同的调度状态机。BootServiceSet 可以为 pager、PM、shutdown/reclaim control path 明确预留有界 recovery CPU budget、priority ceiling 和每周期上限，这解决的是“资源压力时仍能推进恢复”，不是授予 SYSTEM 无界自由执行。reserve 使用和耗尽必须计数/审计；reserve 仍无法推进时按相应 generation unhealthy/forced path 升级，不能无限抢占普通 workspace。
+
+当 ready queue 为空时，内核读取最近的合法 wait deadline，编程 timer，然后进入 WFI/平台 idle；IPC、timer、device interrupt 或跨 hart kick 重新产生 Ready Thread。`所有线程 Waiting` 是事件驱动系统的正常状态，不再等同于内核死锁并 halt。真正的死锁/饥饿由有界 watchdog、等待图诊断和服务 health contract 报告，但诊断不能凭“当前没有 Running”直接关机。没有任何未来 deadline 的系统也可以等待外部 interrupt；机器掉电只能走 D99 显式 operation 或 fatal policy。
+
+idle 不能实现成 trap handler 内调用当前 `halt()->wfi`。trap 临界区仍关闭中断，且
+CORE-1 把 kernel-domain trap 定义为确定性 panic；在这个域里睡眠既没有可恢复的
+Thread ownership，也可能只积累 pending interrupt 而无法经过正确 trap return。
+调度器必须先原子提交“没有 Running 用户 Thread + 当前 hart 进入 kernel-owned idle
+context”，按 `next_deadline` 编程 timer，处理编程前后已经到期/已经产生 Ready 的竞态，
+再从具有明确 trap-entry/return 语义的 idle domain 开中断并 WFI。wake 只把目标 Thread
+入 Ready 并 kick idle hart；idle context 随后经普通 scheduler 选择并恢复 exact
+Thread frame。错误终止的 `halt` 永远不参与这条路径，避免把 panic 停靠误报成系统
+可唤醒 idle。
+
+### 2.21.9 对抗性与失败矩阵
+
+| 情况 | 必须发生的结果 |
+|---|---|
+| source 在检查后、registration 前 ready | 二次 predicate/sequence 检查发现变化，Thread 不睡眠 |
+| 两个 source、timeout 与 cancel 同时到达 | 只有一个 terminal CAS 把 Thread 入队；恢复后重新 poll 得到完整 ReadySet/原因 |
+| handle/Thread slot 已复用后收到旧 wake | generation/WaitId 不匹配，丢弃 stale wake，不能命中新对象 |
+| 同 Process 另一个 Thread unmap wait output buffer | wake 不跨上下文写用户 VA；恢复 copyout 时重新校验 mapping |
+| wait specs/注册资源耗尽 | 原子返回 ResourceExhausted，Thread 保持 Running；不得半挂 waiter |
+| endpoint 被其他 waiter 先消费 | 当前 operation 返回 WouldBlock，调用者按新 sequence 重试 |
+| AtomicWait mapping 被 unmap/CoW/revoke | registration 被取消或 spurious wake；旧 object key 不跟随到新对象 |
+| Thread exit 与最后线程计数竞争 | 只有唯一 1→0 转换创建 ProcessExitOperation；ThreadId 不提前复用 |
+| D90 与 wait/create 并发 | lifecycle gate 决定先后；freeze 后没有 Thread 返回用户态或新建成功 |
+| workspace freeze 后恢复 | BootMonotonic 继续，过期 deadline 立即终止；不能延期 CAP/lease |
+| wall clock 回拨/跳变 | 只影响用户态显示/策略重求值，不改变内核已有 deadline |
+| SYSTEM recovery reserve 耗尽 | 结构化升级 unhealthy/forced，不无限执行、不静默饿死普通线程 |
+
+### 2.21.10 当前 POC 的取代与迁移顺序
+
+历史 `ProcessContext { regs, sepc, satp, state, queue }` 曾把 Process、唯一 Thread、IPC queue 和调度状态揉在一个固定槽里；`Running/Blocked/Exited` 同时承担线程调度和进程槽生命周期。CORE-1 已经拆掉这个结构，当前调度器只消费独立 Thread 的 Ready/Running/Waiting 状态；WAIT-1 也已有独立的 generational WaitId、registration、二次检查和 terminal 机制。不过 production IPC 还没有调用这个 core，仍直接经目标页表向等待 Thread 保存的 recv VA 写消息；全部 Waiting 仍被判为无可运行项并 halt，deadline 仍直接比较裸 `rdtime`，ThreadHandle、join、恢复时 copyout 与统一 lifecycle gate 也尚不存在。所以当前代码证明的是所有权拆分和 wait 机械状态转换，不构成 D100–D102 已经整体实现。
+
+迁移顺序必须保持每一步可验证：
+
+1. **已完成第一切片**：拆出 Process/Thread/TrapFrame、initial Thread 和 per-Thread kernel stack，保留单 Thread/process 行为跑通现有调度；generational Process/ThreadHandle 仍归 AUTH-1；
+2. **已完成机制首切片**：建立固定容量 wait core、kernel-owned wait-result、registration 后二次检查与唯一 terminal transition；下一步把它绑定真实 Thread/lifecycle gate，并把 IPC recv 从跨上下文写用户 buffer 迁到恢复时 copyout；
+3. 接入 Endpoint/Process/Thread/Invocation readiness 和 bounded wait_many，再实现 AtomicWait/AtomicWake；
+4. 引入 ClockEpoch、BootMonotonic/WorkspaceMonotonic 转换、absolute deadline queue 和 ready-empty WFI；
+5. 最后扩展多 Thread/process、跨 hart wake、fault/D90 竞态、registration exhaustion 和时钟/freeze fault injection，再基于基准决定是否需要 WaitSet/time fast page。
+
+Native ELF/WASM StartupBlock 可以在第 1 步固定初始 Thread layout，但 thread ABI、wait spec 字节布局、宽度/上限和 clock tick 单位仍应形成独立可测试规格，不能由当前 struct 偏移或 syscall 编号自然长成事实标准。
+

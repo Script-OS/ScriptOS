@@ -1,0 +1,400 @@
+# MemoryObject、commitment 与用户态 pager（原 §2.19）
+
+> 迁移说明（2026-08-21 docs 重组）：本文内容自原 `docs/ARCHITECTURE.md`（已拆分）迁入，正文与编号未改写；
+> 原章节编号保留为稳定引用锚点。章节号 → 文件映射见 [`architecture/index.md`](../index.md)。
+
+## 2.19 MemoryObject、commitment 与用户态 pager（D93–D98）
+
+这一节解决的不是“把 2MiB block 改成 4KiB block”这么简单。真正需要固定的是：内存的逻辑身份放在哪里、虚拟区间由谁解释、物理页由谁提供、一次 fault 能授权什么，以及 MM 自己死亡或缺页时系统还能不能闭合账本。正常路径和恶意路径必须使用同一组对象与 epoch，不能先实现一个裸地址 pager，再指望后续补权限。
+
+### 2.19.1 最小对象模型：MemoryObject + MappingRecord
+
+目标模型只增加两个长期逻辑对象，不复制 Linux 的 VMA、匿名页对象、inode page cache 和 `mm_struct` 组合体：
+
+```text
+MemoryObject
+├── MemoryObjectId + Generation
+├── Size
+├── Backing
+│   ├── Anonymous
+│   ├── SealedObject(SealedObjectHandle, exact revision/range)
+│   └── FileRevision(FileObjectHandle, RevisionId, exact range)
+├── SecurityScope
+├── ChargeOwner
+├── BackingAuthority
+├── Reclaim              DropAndReload | Preserve
+├── Mobility             Movable | Pinned
+├── Residency            Pageable | Wired
+├── IntegrityPolicy
+└── LifecycleAttachments
+
+MappingRecord
+├── MappingId + Generation
+├── ProcessId + LifecycleEpoch
+├── AddressSpaceId
+├── GvaRange             [start, end)
+├── ObjectRange          object_offset + length
+├── MaxPermissions       R/W/X ceiling
+├── CurrentPermissions
+├── SharingPolicy        Private | ReadShared | ExplicitMutable | PrivateCow
+├── CommitCeiling
+├── Guard/GrowthPolicy
+├── MappingEpoch
+└── State                Reserved | Active | Closing | Closed
+```
+
+`MemoryObject` 表达“这段字节是什么”，`MappingRecord` 表达“这个进程怎样看见其中一段”。一个对象可以有多个 mapping；进程退出只移除自己的 lifecycle attachment，不因为最后一个局部 VA 消失就擅自删除 Package Store 对象、文件 revision 或仍被其他进程引用的共享匿名对象。
+
+D78 的 `Owner=ExecutionContext` 对单进程匿名区足够，但对全局 sealed cache、共享内存和跨进程 transfer 不够。目标语义必须拆开：
+
+- `SecurityScope` 决定哪些身份可以获得引用；
+- `ChargeOwner` 决定 commitment/resident/cache 成本归谁，handle transfer 不自动洗掉计费；
+- `BackingAuthority` 决定谁能提交持久 bytes/revision；
+- `LifecycleAttachments` 决定 D90 freeze/reclaim 必须等待哪些引用解除。
+
+页不是第三种公开长期对象。驻留槽只是某个 backing authority/MM 内部按 `(MemoryObjectId, object_page_index, generation)` 管理的状态，物化时产生短生命周期、不可伪造的 `ResidentPageHandle`。用户、普通 provider 和 IPC payload 不得持有页表项、内核指针、裸 HPA/GPA 或用 VA 冒充 page capability。
+
+MM 可以用 interval tree、排序数组或其他有界索引查 `MappingRecord`，但那只是实现。这里拒绝的是把 Linux VMA 携带的 fork、文件写回、signal、overcommit 等语义整包搬入，不是拒绝高效区间查找。内核保留一个由 MM 安装并带 epoch 的 `KernelMappingView`，只包含 fault dispatch 和机械校验需要的范围、对象类型、最大权限和状态；它是派生执行视图，不是第二份映射策略权威。
+
+### 2.19.2 四层权威不能合并
+
+| 层 | 权威 | 收到什么 | 明确不能做什么 |
+|---|---|---|---|
+| HiveBase | HPA frame、2MiB workspace extent、G-stage、可靠性/hotplug、跨 workspace frame ownership | typed commitment/extent/sealed-map 请求 | 不解释 GVA、文件、ELF、stack 或进程策略 |
+| SoS 微内核 | AddressSpace、VS PTE、trap、TLB/I-cache 同步、FaultWait、typed mapping/page handle 机械校验 | MM 已决定的 mapping/fault reply | 不选 backing、回收对象、求解包或扩张 commitment |
+| SYSTEM MM | MemoryObject/MappingRecord、GVA 分配、commitment、fault 解析、匿名页和 file-backed VM 页驻留/回收 | 内核盖章 FaultContext、exact backing handles | 不写 HPA/G-stage/VS PTE，不把路径或 hash 当 capability |
+| Backing provider | exact revision 的持久 bytes、校验和提交 | 被收窄到具体 revision/page 的 fill/read 请求 | 不决定进程 VA、PTE 权限或 workspace 包版本 |
+
+MM 需要物理资源时，通过 authenticated typed gateway 请求 HiveBase 兑现已经批准的 workspace commitment；内核可以转发和盖章，但不能替 MM 选择对象或替 HiveBase 选择 HPA。HiveBase 返回的是带 workspace/extent/page generation 的 handle，地址数值只存在于受信任的派生表中，不作为公共 ABI 返回给调用者。
+
+assembler/BootServiceSet 决定一个地址空间绑定哪个 pager、初始 executable mappings 和最大权限；PM 只保存进程生命周期/CAP 快照并协调 D90。普通应用不能因为持有文件 read grant 就创建 executable mapping，也不能把自有 pager endpoint 装进地址空间。
+
+### 2.19.3 4KiB VS 页与 2MiB G-stage extent
+
+目标页表采用“不同层解决不同问题”的粒度：
+
+- HiveBase 默认以 2MiB extent 分配、回收、计入 workspace quota 和执行 hotplug；
+- 一个 extent 内包含 512 个 4KiB GPA page slot，由 MM 管理逻辑分配；
+- VS-stage 的标准进程页为 4KiB；ELF `PT_LOAD` 边界、RELRO、WASM linear memory、stack guard、CoW、file page 和不同 R/W/X 权限都按 4KiB 表达；
+- 只有连续 512 页在 backing、security scope、sharing、lifecycle、权限和撤销行为上完全一致时，才允许合并为 2MiB VS huge leaf；任一子页需要 CoW、guard、权限收窄或撤销时，必须先原子拆分再生效。
+
+G-stage 的“默认 2MiB”不等于“任何情况只能建 2MiB leaf”。普通 workspace 私有 extent 可以使用 2MiB G-stage leaf；跨 workspace 共享的 sealed 4KiB page 必须使用 4KiB G-stage leaf，或者整个 2MiB extent 的全部内容都属于完全相同的获授权可见集合。禁止因为 workspace 获得其中一个包页，就把同 extent 内属于别的包、用户或 workspace 的数据一起暴露给它。物理分配单位仍可保持 2MiB，这个例外改变的是映射/隔离粒度，不是让 VU 自己管理 HPA。
+
+对 VM 级 workspace，G-stage 是真实安全边界；对同一 SoS kernel 内的轻量 sandbox workspace，2MiB extent 主要是 HiveBase 计费/放置容器，进程隔离仍由 4KiB VS PTE 和内核对象完成，不能假装它拥有一个独立 guest G-stage。反过来，运行完整外来 guest OS 的 VM workspace 自己处理其 VS page fault，SoS MM 不进入那个 guest 的进程页表；HiveBase 只继续执行 G-stage ownership/quota。D96 的 pager 协议只适用于 SoS 微内核管理的 VU AddressSpace。
+
+一次 workspace grow 先由 HiveBase 把一个或多个 HPA extent 接到连续 GPA 窗口，再向 MM 发布可细分的 extent handle。第一次 4KiB fault 可以促使一个已承诺 extent 被实际物化，但 VS PTE 安装前目标 GPA 必须已经有 G-stage backing；正常执行不能依赖 `scause=20/21/23` 再补 HPA。G-stage fault 默认是 stale grant、错误 extent、隔离越界或 HiveBase 账本损坏，必须冻结相应 workspace generation 并审计。
+
+workspace shrink 只从连续 GPA 窗口高端移除完整 extent。MM 必须先停止新分配，把 DropAndReload 页丢弃、把 Preserve+Movable 页迁到保留 extent，并证明 512 个 slot、页表引用、fault operation 和 device attachment 全部清空；存在 Pinned 页或无法迁移的 Wired 页时返回结构化 `ExtentBusy`，不能强拆。缩小 quota 还不得低于现有 PreserveCommitted、pager/reclaim reserve 和 pinned minima；物理 extent 归还也不自动撤销仍有效 commitment，二者必须分别提交并对账。
+
+撤销/迁移顺序也分层：VS PTE 修改后对相关 ASID/GVA 执行本地和跨 hart `sfence.vma`；G-stage 修改后对 VMID/GPA 执行 `hfence.gvma`。ASID/VMID generation 复用前必须完成对应全局失效。旧页只有在全部 hart 的失效确认、所有 mapping attachment 和 DMA/device attachment 都撤销后才能清零并重新分配。RX 页完成物化或 write→seal 后，还必须在可能执行它的 hart 上完成 `fence.i`/等价 I-cache 同步。
+
+### 2.19.4 reservation、commitment 与 resident 是三笔账
+
+内存可见量必须区分：
+
+| 量 | 含义 | 是否保证保存内容 |
+|---|---|---|
+| VirtualReserved | 占用 GVA 区间和 MappingRecord 元数据 | 否 |
+| PreserveCommitted | 系统已经承诺可以保存不可重建内容 | 是 |
+| Resident | 当前已有 HPA backing 并可安装/已经安装 PTE | 取决于对象属性 |
+| ReloadableResident | 当前驻留但可从 exact backing revision 重建的 cache | 不需要 Preserve 承诺 |
+
+初期不提供通用 swap，也不允许匿名内存无担保 overcommit。MM 在让一段 Preserve 内存首次可写之前，必须用 OperationId 向 HiveBase/workspace resource ledger 取得 commitment receipt，先扣 workspace/user/package 的明确额度，再推进 `CommitCeiling`。MM 更新失败要回滚 receipt；HiveBase 扣账失败则 mapping/grow 不可见。物理 extent 可以延迟到 fault 时物化，但是一旦 commitment 已返回成功，后续合法 fault 就不能再把普通 `NoMemory` 交给应用；无法兑现属于系统承诺破坏，应冻结并恢复 generation。
+
+HiveBase 的全机 PreserveCommitted 总量必须小于可靠容量扣除 machine/workspace/pager/reclaim reserve 后的上限。尚未 resident 的 commitment 可以暂时由 DropAndReload cache 占用物理帧，但压力到来时必须先驱逐 cache 兑现承诺，不能再借给另一个不可回收 consumer。回收只允许丢弃 exact backing 可用的 clean page 或迁移 Movable page；没有 backing 的 Preserve 页不可因“系统紧张”被静默清空。新申请确实无未承诺额度时返回 ResourceExhausted，而不是随机杀死别的已承诺进程来伪装成功。
+
+具体对象按下面处理：
+
+- Native heap/allocator 可以先 reserve GVA，但只有 commit 成功的页才能暴露为可写；扩张失败同步返回 `ResourceExhausted`。
+- WASM `memory.grow` 只有在 MM commitment 成功后才更新可见 linear-memory size；失败保持旧 size，不留下半增长状态。
+- stack 拥有 `ReservedLimit`、`CommittedFrontier` 和永久 guard。触及声明的下一增长带进入 MM 慢路径申请 commitment；失败产生 `StackLimitExceeded`。永久 guard 或越过 ReservedLimit 不是扩容请求，而是 MemoryViolation。
+- 已 commit 但从未触碰的匿名页可以保持逻辑零、尚未 resident；首次物化后，在没有 swap/checkpoint backing 时不能被丢弃。
+- sealed/file clean page 使用 `DropAndReload(exact revision)`，只占 resident/cache 额度，不冒充 Preserve commitment。
+
+`Residency=Pageable` 只表示“在语义允许时可以不驻留”，不允许丢掉不可重建 bytes。无 swap 时，已经写过的 Preserve anonymous page 即使标记 Pageable，也只能迁移，不能 `Resident -> Absent`。`Wired` 表示必须保持驻留，但可以是 Movable；`Pinned` 表示物理位置不可移动，并隐含 Wired。pager-critical code/data 通常 Wired+Movable，DMA buffer 为 Wired+Pinned。
+
+HiveBase 根据 MM 已授权对象的机械属性选择介质：DropAndReload+Movable 优先进入可迁移/可热拔层；Preserve 在没有认证 secondary backing 时只能位于可靠内存；Pinned 不能落入待 hot-unplug extent。未来若引入 swap，必须另行固定 workspace-scoped encryption/authentication、MemoryObject/page generation、nonce、防重放、写入原子性和故障恢复；“有一个磁盘文件”不构成 Preserve 保证。
+
+##### 每 AddressSpace 随机布局与系统管理的代码/栈（D115）
+
+程序只能声明 ELF 对齐、segment 相对关系、TLS、stack 上限等布局约束，不能选择最终
+用户虚拟地址。SYSTEM MM 为每个 AddressSpace 维护权威 `VirtualLayoutRegistry`：
+
+```text
+VirtualLayoutRegistry(AddressSpaceId, Generation)
+├── executable mappings
+├── dependency mappings
+├── private data / GOT / TLS / BSS
+├── heap reservations
+├── ThreadStackReservation[]
+├── shared mappings
+└── guard / reserved gaps
+```
+
+范围唯一性只在同一个 AddressSpace 内成立；系统级索引必须以
+`(AddressSpaceId, VirtualRange, MappingGeneration)` 为键。不同进程使用相同数值
+GVA 没有冲突，禁止为了“全机地址唯一”建立会降低熵、制造碎片并允许地址槽 DoS 的
+全局平面 VA 分配器。
+
+代码内容与代码地址是两张不同的账。Package Store 可以按
+`PackageObjectId + Version + ContentDigest + ABI + SealGeneration` 维护全局不可变
+code object，并让多个进程共享经过 seal 的 RX/RO 物理页；每个 Process 的虚拟基址、
+成员顺序和空洞仍由自己的 VirtualLayoutRegistry 独立随机化。GOT、TLS、BSS、private
+relocation 和其他 RW+NX 数据始终进程私有。装配图决定“映射哪些 exact code
+objects”，SYSTEM MM 决定“在这个 AddressSpace 映射到哪里”。
+
+正式 ScriptOS Native ELF 因而必须是可重定位的 `ET_DYN` PIE/PIC。不同 member
+可以独立随机 placement，调用正确性依赖 NativeLoadPlan 固定的 symbol binding、
+GOT/PLT 与 relocation，而不是要求 `/deps` 相对主程序保持某个写死距离；目标 ABI
+不接受要求固定最终 VA 的 `ET_EXEC`，也不接受 text relocation。loader 只能在 Draft
+阶段取得受限 W+NX relocation window；完成后撤销 W、建立 RX/RO/RELRO、执行
+`fence.i`，StartCommit 机械拒绝任何 W+X 或未 seal executable mapping。
+
+每个 Thread 的用户栈由 SYSTEM MM 独立建立：
+
+```text
+ThreadStackReservation
+├── AddressSpaceId + Generation
+├── StackReservationId + MappingEpoch
+├── ReservedRange + InitialCommittedRange
+├── GuardLow + GuardHigh
+├── InitialSpOffset
+├── MaximumGrowth
+├── provisional LaunchOperationId
+└── bound ProcessId + ThreadId + LifecycleEpoch?
+```
+
+栈始终 RW+NX，上下 guard range 永久不可映射；初始 SP 在 ABI 对齐下增加随机偏移。
+触及合法增长带才派发给 exact SYSTEM MM pager，超出 MaximumGrowth 或命中 guard
+直接成为 MemoryViolation。Thread/Process D90 必须撤销 reservation、等待映射与 fault
+闭合、清零物理页后才允许复用；多个 Thread 不能共享活动栈。
+
+ASLR 只是利用缓解，不是 capability 或内存安全边界。它必须与 W^X、NX、guard、
+mapping generation、页表用户不可写、调试/崩溃地址脱敏共同生效。正式启动从 Entropy
+Service/boot entropy 取得 per-AddressSpace seed；没有 approved source 时必须把
+`EntropyQuality=DegradedNoEntropy` 固定进 InitialLayoutSeal/StartFact，不能假装
+获得了安全随机化。基础本地进程可以按显式降级策略运行，依赖不可预测布局的安全
+操作 fail-closed。测试所需固定 seed 只能来自独立 test BootGeneration/AssemblyRevision，
+不能成为 production runtime mode 分支。
+
+### 2.19.5 backing 与 page cache 只有一个提交权威
+
+“单一 page-cache 权威”不是新增一个全机万能 cache daemon，而是同一 backing page 不能被两个服务各自维护成可独立提交、可独立 dirty 的副本：
+
+| Backing | 持久/内容权威 | resident cache 权威 | MM 的角色 |
+|---|---|---|---|
+| Anonymous | MM 持有的 MemoryObject；初期无外部 backing | MM | commitment、zero/COW、驻留、迁移、回收 |
+| Package/derived sealed object | SYSTEM Package Store + persistent raw store | Package Store sealed cache | 持有 mapping ref、计费引用并请求映射，不复制成第二份 cache |
+| FileRevision | VFS/lore provider 的 exact immutable revision | MM 的 file-backed VM clean-page cache | 分配 resident page、让 provider 定向 fill、安装/驱逐 |
+
+Package Store 继续是 D67/D68 的全局 sealed cache 权威。它导出的 `SealedObjectHandle` 固定对象 hash、range、最大权限和 seal generation；MM 只增加/移除某个 MappingRecord 的引用。纯 PIC/无进程私有 relocation 的 RX/RO 页可以共享；GOT、TLS、匿名 BSS、private relocation 和 writeable data 必须是进程私有对象。WASM AOT/JIT cache 与 Native 预重定位页只有在 source object、runtime/loader、target、policy 和 dependency-closure digest 全部固定且 write 已撤销后，才能成为同类 sealed cache。
+
+任何 cache eviction 都必须先阻止新 mapping/fault ref，再等待已有 MappingRecord、InstallPrepared 和 TLB 可达性全部释放；“对象 bytes 仍在磁盘”不允许绕过引用闭合提前复用 resident frame。多个 workspace/NUMA 域可以为了隔离或局部性保留同一 immutable revision 的多个 clean replica，但它们共享同一个内容/commit 权威，不得各自变成可写分叉。package cache 的物理成本仍按 D75 计入 system pool，workspace 只显示自身 reference/logical size，不能因多 workspace 引用重复宣称拥有同一物理页。
+
+FileRevision mapping 固定 revision，不跟随路径 head 变化。MM 取得空白 page handle 后，只把一个被限制到 exact `(FileObjectHandle, RevisionId, page_index, length)` 的 fill window 交给 provider；provider 不能写邻页、改 PTE 或选择另一个 revision。fill 完成后撤销 provider write、校验长度/摘要并 seal，之后才允许映射。VFS/lore 可以缓存目录、metadata、压缩 chunk 或对象块，但不能再维护一份与 VM page 独立 dirty/writeback 的同页副本。
+
+第一阶段只支持 read-only file mapping。`PrivateCow` 写入会在 MM 中创建带 CopyOrigin 的匿名 Preserve overlay，源 revision 仍只读；文件本身的修改继续走 VFS/lore 事务并产生新 revision。共享可写 file mapping、脏页 writeback、截断竞态和持久 commit 顺序必须另立 ADR，不能先做一个类似 `MAP_SHARED` 的接口再让 MM/VFS 同时声称权威。
+
+内容 hash 相同也不自动授权物理共享。跨 workspace 的 package/public sealed page 可以经 HiveBase 重封 handle 只读共享；`/safe`、DataGrant 文件、密钥、用户私有匿名页和其他秘密数据默认禁止基于内容去重后跨 security scope 合并，避免 page-fault/cache timing 和“是否存在相同内容”的侧信道。存储层去重也不能改变 D75 的逻辑计费和脱敏统计。
+
+### 2.19.6 PagerBinding 与可信 FaultContext
+
+用户提出的“内核把缺页异常派发给负责内存的系统服务进程”是正式权威路径。这里的“内核”是管理该 VU AddressSpace 的 SoS 微内核，不是 HiveBase，也不覆盖自行管理 VS-stage 的完整外来 guest OS。每个普通 SoS AddressSpace 在 StartCommit 前必须安装：
+
+```text
+PagerBinding
+├── AddressSpaceId
+├── PagerEndpointHandle
+├── PagerProcess/Role identity
+├── PagerEpoch
+├── FaultBudgetPolicy
+└── RecoveryBinding
+```
+
+普通进程的 binding 来自 assembler 锁定的 LaunchOperation；bootstrap/root 地址空间来自 immutable BootServiceSet。应用不能通过 syscall、payload、环境变量或文件替换自己的 pager。endpoint 使用既有 typed IPC 机制，但直接保存在内核 AddressSpace 对象中，不经过 PID、字符串服务名或运行期 registry lookup；只有内核 fault origin 可以 Invoke，只有当前 pager holder 可以消费一次性 reply。
+
+启动时不能先依赖尚未运行的 MM。PM、MM、bootstrap assembler 和 pager-critical provider 先以 BootServiceSet 的 `WiredOnly` root 形态启动：所有启动期可能触达的页都已经安装，PagerReady 之前出现任何额外 fault 都是 generation/bootstrap 不变量破坏。MM 发布 ready epoch 后，root 的非关键 mapping 才能激活 PagerBinding；MM 自己的 fault/recovery 路径始终留在 Wired 闭包中。这样不需要增加“给 pager 再配一个 pager”的递归层。
+
+进程产生 VS-stage fault 时，线程先从 `Running` 进入 `FaultBlocked`。每个 Thread 在创建时已经内嵌一个 `FaultWait` 槽，因此 fault 路径不需要临时向 MM 申请内存，且单线程同时至多有一个 pending fault。内核从 trap/PTE/进程对象生成可信上下文：
+
+```text
+FaultContext
+├── FaultId
+├── ProcessId + LifecycleEpoch
+├── ThreadId
+├── AddressSpaceId + PagerEpoch
+├── MappingId + MappingEpoch
+├── FaultPageGva
+├── InstructionPc
+├── AccessKind            Execute | Read | Write
+├── FaultKind             NotPresent | CowWrite | Permission | Tracking
+├── OriginExecutionContext / ChargeOwner
+└── FaultReplyHandle      one-shot, exact page/fault bound
+```
+
+`FaultPageGva`、PC、access kind 和身份来自硬件 trap 与内核当前对象，不读取调用者消息。若地址完全不在任何 active/reserved `KernelMappingView`，或者 access 已超过 MM 预先安装的 MaxPermissions，内核可以直接按既有决定产生 MemoryViolation，不必让攻击者用随机地址淹没 pager。只有“区间存在且可能由 MM 合法解决”的 fault 才派发。
+
+内核态自身的 instruction/load/store fault 永远不能伪装成用户 fault 发给 VU MM，否则 MM 可以借内核 bug 改内核映射。公共 syscall/IPC 也不应长期直接解引用 pageable user pointer；优先使用 inline 参数和 typed BufferHandle。少量启动期 copyin/copyout 必须在显式、可恢复的 user-access 边界内校验，失败返回 `InvalidUserBuffer`，不能把 supervisor fault 的 PC 交给 pager 继续执行。
+
+### 2.19.7 fault 解析、回复能力与唯一安装点
+
+基线状态机为：
+
+```text
+Captured
+  -> Dispatched
+  -> Authorized
+  -> Materializing
+  -> InstallPrepared
+  -> Installed
+  -> Resumed
+
+Captured|Dispatched|Authorized|Materializing|InstallPrepared
+  -> Rejected | Failed | Cancelled
+```
+
+MM 收到 FaultContext 后按 `(AddressSpaceId, MappingId, MappingEpoch, GVA)` 查权威 MappingRecord：
+
+1. 再次校验 mapping 仍为 Active、lifecycle 未 freeze、access 在权限内；
+2. 判断这是 zero materialization、stack growth、CoW、resident sealed page，还是需要 backing provider page-in；
+3. 对需要 I/O 的 fault 保持 FaultReplyHandle pending，只阻塞故障线程；不返回含糊 `Retry` 制造无限 fault loop；
+4. 多线程同时 fault 同一 `(MemoryObjectId, page_index, generation)` 时可以合并一次 materialization，但每个线程仍有自己的 FaultId/reply；
+5. 物化成功后只返回下列 typed 结果之一。
+
+```text
+InstallPage {
+    FaultReplyHandle,          # 已经固定目标进程和 GVA，reply 不再携带任意 pid/va
+    ResidentPageHandle,
+    ObjectPageIndex,
+    FinalPermissions,
+    ExpectedMappingEpoch,
+}
+
+Reject { FaultReplyHandle, MemoryViolationReason }
+Fail   { FaultReplyHandle, BackingUnavailable | IntegrityViolation | ... }
+Cancel { FaultReplyHandle }
+```
+
+fault 不能成为 confused-deputy 通道。MM page-in 使用的是 MemoryObject 内已经固定、被收窄到 exact revision/range 的 backing handle，不根据 faulting process 提供的 path、hash、provider name 或 payload 临时打开文件。faulting origin 也不会继承 MM/Package Store 的 SYSTEM 权限；下游 I/O 只拿完成该对象页所需的 fill capability。
+
+内核对 `InstallPage` 只做机械校验：reply 一次性且未过期；process/lifecycle/pager/mapping epoch 全匹配；page handle 的 workspace、MemoryObject/page index、security scope、share mode 和 generation 与 KernelMappingView 一致；页大小/对齐/范围无溢出；FinalPermissions 不超过 mapping/object ceiling；X 只来自 NativeLoadPlan/WASM code-generation policy 允许的 sealed executable object；永远禁止 W+X；普通 file/data/anonymous page 不能靠 MM 回复升级为 executable；MMIO/DMA 必须走 D72 DeviceHandle 路径，不能借 page fault 安装。
+
+真正的安装线性化点仍在内核：
+
+1. 为 FaultId 占用预留 recovery/oplog 槽并把页引用、计费 token 和 D90 lifecycle attachment gate 置为 `InstallPrepared`；
+2. freeze 与 install 在同一个 `(ProcessId, LifecycleEpoch)` 门竞争。install 先赢则该页成为必须回收的 attachment；freeze 先赢则 reply 返回 `Cancelled/StaleEpoch`；
+3. 在 address-space mutation lock 下写 PTE，执行本地/远端 TLB 同步；RX 页完成 I-cache 同步；
+4. 将 fault record 改为 Installed，消费一次性 reply，再把线程放回 Ready；
+5. 中途崩溃时根据 InstallPrepared、PTE、page ref 和 oplog 选择幂等完成或回滚，不能出现“PTE 已可访问但页没有 owner/charge”的状态。
+
+重复 reply 返回 `AlreadyCompleted`，过期 reply 返回 `StaleEpoch`，不得第二次映射或释放页。所有 range/end/page-index 运算必须 checked，拒绝非 canonical Sv39 地址、零长度绕回、跨用户/内核边界和对齐溢出。
+
+### 2.19.8 预授权快路径只是 MM 的批量回复
+
+第一阶段所有可解决 VS fault 都按 §2.19.6–7 派发给 MM，先验证正确性和基准。后续只有 profile 证明 pager IPC 是主要频率/尾延迟成本时，MM 才可以把一组确定决定编译成 generational `FaultPermit`：
+
+```text
+FaultPermit
+├── MappingId + MappingEpoch
+├── exact GVA/ObjectPage range
+├── allowed Access/FaultKind
+├── exact resident handles or zero/Cow reserve
+├── already-debited commitment/cache budget
+├── max consumptions
+├── one oplog slot per consumable token
+├── deadline
+└── PagerEpoch + PermitGeneration
+```
+
+可预授权的机械情况只有：已 commitment 的匿名零页从 zeroed/pre-backed reserve 物化、exact source+destination 的私有 CoW、已经 resident 且 exact revision 的 RO sealed/file page、以及已 commitment 的 stack materialization。cache miss、首次 file/package fill、新 commitment、权限提升、新 executable materialization、完整性判断、MMIO/device mapping 和跨信任域 SharedMutable 一律不能快化。
+
+命中 permit 时状态可走 `Captured -> PermitMatched -> InstallPrepared -> Installed -> Resumed`；安装、D90 attachment、W^X、TLB/I-cache 和 page-handle 校验完全不变。每个可消费 token 在签发时已经扣账并绑定 oplog 槽，内核不能先映射再赌 MM 以后补账；token 单调消费，不得 reset 重放。permit 失效、耗尽、未知或 oplog 无空间时回到 pager IPC，而不是扩大内核策略。
+
+MM endpoint 死亡会推进 PagerEpoch，因此默认同时撤销旧 FaultPermit；只有已经 resident、PTE 仍有效的页继续运行。将来若确实需要 permit 跨 fail-stop 恢复继续，必须由 BootServiceSet 明确允许一种完全自包含、独立 recovery epoch 的 permit class，并证明其 page/reserve/oplog 不依赖旧 MM；当前不提供该例外。新 MappingRecord、new commitment、cache miss、权限变化和 permit replenishment 全部 fail closed。也就是说，快路径只优化正常路径，不把 MM 变成“平时可以不要”的服务。
+
+### 2.19.9 CoW、共享内存与撤销
+
+`SharedRegionHandle`/`BufferHandle` 是对现有 MemoryObject 的受限引用，不增加 `Shared` backing type。共享语义沿用 D87：ReadBorrowed 可以多方只读；WriteTransferred 同时只有一个写 owner；ExplicitMutable 只允许 AssemblyRevision/Grant 明确声明的同信任域，跨信任域默认拒绝。跨 workspace handle 必须由 HiveBase/gateway 重封并建立目标 workspace 的 G-stage mapping，不能传递原 GPA/HPA/VA 数值。
+
+PrivateCow 写 fault 的顺序是：保持源页 RO → MM 为该 private anonymous overlay 取得 Preserve commitment 和 exclusive zeroed destination → 从 exact source generation 复制 → 绑定目标 `(MemoryObjectId,page_index)` → 安装 W、非 X 的私有页。并发写 fault 由 MM 对对象页串行化或比较 generation；失败的重复物化只释放自己未发布的 destination，不能覆盖赢家或双重扣账。源页在 copy 完成前不能被驱逐/复用。
+
+共享 mapping 的撤销不是“把 handle 表里一项删掉”就完成：先递增 region/mapping epoch 并禁止新 attachment，再把相关 MappingRecord 置 Closing，停止或同步访问线程，清 PTE，完成所有 hart 的 TLB shootdown，等待内核/driver/DMA in-flight attachment receipt，最后才释放 page ref。撤销只能阻止后续访问，无法抹除对方此前已经复制到私有内存或持久化的数据；上层授权 UI 和协议不能承诺不可能的“收回已读内容”。
+
+一个 mutable page 从一个 security scope 转移到另一个 scope 前必须在旧 mapping/TLB/DMA 引用全部结束后清零。跨 workspace extent 由 HiveBase scrub；同 workspace 跨进程的新匿名页由内核在首次安装前从 exclusive fresh handle 机械清零，不能相信普通进程或仅凭 MM payload 声称“已经清过”。共享 RO sealed page 无需清零，但 exact revision/seal 必须仍有效。
+
+### 2.19.10 pager-critical 闭包、启动与 MM 恢复
+
+`Wired` 与 `Pinned` 必须分开。Wired 表示 fault 路径运行期间绝不能缺席，但仍可在受控 quiesce+remap 后迁移；Pinned 表示物理位置不能变，通常用于 DMA。assembler/BootServiceSet 从真实 page-in 调用图计算 pager-critical dependency closure，至少包括：
+
+- 内核页表、FaultWait、fault dispatch、TLB shootdown 和 emergency record；
+- MM 的 handler、MappingRecord/commitment 索引、fault stack 和恢复入口；
+- typed IPC 的 endpoint/continuation/reserved queue 与有界 priority donation；
+- page-in 所需的 Package Store/VFS object provider、block driver、最小 metadata 和受控 fill/bounce buffer；
+- 对这些组件执行恢复和审计所需的最小状态。
+
+闭包中的核心代码、栈、页表、队列和 metadata 在允许普通 pageable process StartCommit 前必须已经验证并 Wired。构图时如果“为了 page-in A 必须先 fault B，而 B 的 page-in 又需要 A 的 pageable state”，assembly/boot validation 直接失败。MM 自己可以有 pageable 的诊断或非关键功能，但所有会在 fault/recovery 调用链触达的状态必须在闭包内；不能用“MM 有另一个线程”掩盖同一地址空间的缺页循环。
+
+pager IPC 不与普通消息争最后一个动态对象：每个 Thread 的 FaultWait 已预留，pager endpoint 有独立有界 reserve，faulting thread 向 MM 进行有界 direct handoff/priority inheritance，CPU/IO/内存成本仍归因 OriginExecutionContext。攻击者最多占用自己已获准创建的 thread/fault slots；队列拥塞时 fault 留在内核 Thread 状态并等待 pager pull，不能丢失、伪装为成功或无限创建新 envelope。普通 workload 不能消费 pager/reclaim reserve。
+
+MM 作为 BootServiceSet root role 必须有一份独立的 wired replacement budget。MM 死亡后不能先“找 MM 给新 MM 分内存”：旧实例先被 freeze，现有 PTE 和 page refs 保留；PM 按 exact RootProcessSpec 启动预留 replacement，assembler/boot recovery 推进 PagerEpoch。故障期间：
+
+1. 已 resident 页继续执行；
+2. 旧 FaultPermit 随 PagerEpoch 默认失效；
+3. 新 mapping/commitment/page-in/permission change 暂停；
+4. pending FaultWait 保留，不改投未经授权的 pager；
+5. pager 自身旧资源在新 MM 完成对账后，才由 recovery-only 固定路径回收。
+
+MM 的 RAM replacement policy 不是权威。低频 MemoryObject/MappingRecord/commitment mutation 只有在受保护、有界的 recovery journal 记录事实后才返回成功；MM 周期性把逻辑 checkpoint 提交到 SYSTEM state store，内核只保留 checkpoint 之后的 bounded mutation/fault oplog。每页是否 resident 可由 KernelMappingView/PTE、page-handle refs、Package Store sealed ledger 和 HiveBase extent ledger 交叉重建，不要求每次普通 fault 同步写磁盘。
+
+新 MM 的 reconciliation 输入只有：BootServiceSet/AssemblyRevision、最近 checkpoint、内核 mapping/fault/oplog snapshot、HiveBase commitment/extent ledger、Package Store sealed refs 和 D90 lifecycle facts。它先冻结新 mutation，按 OperationId/epoch 去重，分类 live/pending/orphan attachments，确认 charge 与引用闭合，再 CAS 发布新的 pager-ready epoch。任一 PTE 找不到 page owner、一个 page generation 同时出现冲突 owner、commitment 小于已发布 Preserve、或 journal 缺口无法解释时，workspace generation 进入 unhealthy/restart，不能猜测归属继续运行。若 SoS kernel 与 MM 状态一起丢失，当前架构不承诺保活恢复，按 D77/D81 重启整个 workspace generation。
+
+SYSTEM MM 属于 TCB，本设计按 fail-stop/buggy 服务防御，不声称容忍 Byzantine MM。typed page/mapping scope、W^X、workspace G-stage 和一次性 reply 可以限制一个被攻陷 MM 跨 workspace、映射设备或重放旧页，但不能保证它在自己被授权管理的同一 security scope 内仍作出正确分配。检测到 MM 自相矛盾、审计违规或完整性失败时必须撤销 pager epoch并进入 recovery，不能让另一个普通服务投票决定哪份映射是真的。
+
+### 2.19.11 failure 语义与对抗性不变量
+
+| 情况 | 结果 |
+|---|---|
+| 地址不在 MappingRecord、永久 guard、权限超过 ceiling | 内核/MM 产生可信 `MemoryViolation`，Native 进入 D90 |
+| WASM linear-memory 越界 | runtime 产生 WASM trap；不得伪造 page fault 扩张 memory |
+| stack 进入合法但未 commit 的增长带 | MM 尝试 commitment；失败为 `StackLimitExceeded` |
+| `memory.grow`/heap 扩张额度不足 | 同步 `ResourceExhausted`，可见大小保持旧值 |
+| 已 commit Preserve 页合法物化却无资源 | 系统 commitment invariant 破坏，freeze/recovery，不返普通 OOM |
+| exact backing 暂时不可用 | 只阻塞 faulting thread至 deadline，之后 `BackingUnavailable` |
+| revision/hash/seal 不匹配 | `IntegrityViolation`；撤销 cache 页，通知 backing authority/assembler，终止依赖进程；pager-critical 对象则 generation unhealthy |
+| MM/pager endpoint death | 保留 pending FaultWait，按 §2.19.10 恢复；禁止 fallback 到名字相同的进程 |
+| G-stage guest-page fault | HiveBase 隔离/账本故障；冻结 workspace，不走普通 pager |
+| kernel-mode fault | kernel/generation 故障路径；绝不交给 VU MM 修改映射后继续 |
+
+当前 Native ABI 没有 Unix signal/自定义 SIGSEGV 语义，MemoryViolation 默认终止进程并复用 D90。未来若增加 versioned exception/personality endpoint，必须另行定义可恢复 fault 的范围；它只能处理语言/兼容层异常，不能替换 SYSTEM PagerBinding 或获得任意 mapping 权。
+
+普通可解决 fault 默认只阻塞故障 Thread，Process 仍为 Live，其他线程继续运行；只有 permission revoke、huge-page split、address-space mutation barrier 或 D90 freeze 才允许扩大到地址空间/进程级 quiesce。RISC-V PTE A/D 位只是回收与观测 hint，不能单独证明 owner、dirty commit 或某页已经无人访问；清除/重采样仍服从 TLB fence。活动页表 frame 始终属于内核 Wired+Pinned 机制内存、U=0，绝不能作为普通 MemoryObject 映射给 VU；只有在地址空间 quiesce、切换根并完成 TLB 失效后，页表页才允许释放或迁移。
+
+实现和评审必须逐项检查下面的攻击面：
+
+- **伪造/重放**：FaultEvent 只由 trap 产生，reply 一次性且绑定 exact page/fault；PID、VA、path 和 sender payload 都不是权威。
+- **stale reply/ABA**：Process、AddressSpace、Pager、Mapping、MemoryObject、page 和 handle 都带 generation；unmap、permission revoke、pager restart、D90 freeze 任一 epoch 变化都会使旧 reply/permit 失效。
+- **跨对象/跨 workspace 映射**：ResidentPageHandle 必须派生自 MappingRecord 固定的对象和 security scope；普通 frame、邻接 GPA 或相同 hash 不能替代授权。
+- **缓存投毒/TOCTOU**：page-in 固定 exact revision，fill window 有界，write 在校验/seal 前后明确撤销；路径 head 更新不改变已映射 revision。
+- **W^X/JIT**：匿名/file/data page 永不直接 X；生成代码只能 `Write -> Seal -> Execute`，切换时撤销旧 alias并完成 I-cache 同步。
+- **use-after-free**：清 PTE 不等于可以立即复用；必须等待跨 hart TLB、mapping/ref、fault op 和 DMA/device receipt 全部闭合。
+- **fault storm**：一线程一 FaultWait、创建线程先扣额度、pager queue/reserve 有界、成本归因 origin；随机地址在 KernelMappingView 外直接拒绝。
+- **低内存递归**：pager-critical closure 和 replacement budget 不得从普通池临时借用；reclaim 有界，耗尽升级 recovery。
+- **隐私侧信道**：秘密页不做跨 security-scope memory dedup；普通 fault audit 不向用户暴露其他 workspace 的 PC/GVA/cache 命中或物理共享事实。
+- **审计耗尽**：mapping/fault 安装使用预留 fixed-size oplog；安全必要记录无槽时 fail closed。正常页访问内容、用户文件 bytes 和完整寄存器不进入审计；高频成功记录可以批量 hash-chain，但不能静默消失。
+- **硬件错误/hot-unplug**：DropAndReload 页从 exact backing 重建；Preserve 页只有在有 replica/swap backing 时可恢复，否则相应 process/workspace unhealthy；Pinned extent 不参与拔出。
+
+### 2.19.12 当前 POC 的保留证据与迁移边界
+
+当前 `service-mm` 的 8×2MiB bitmap、well-known pid 2、调用方 payload 传 VA、返回名为 HPA 的裸 GPA、`map_block(sender, va, gpa, perm)`、固定 owner 表，以及内核把 VU load/store page fault 直接转死亡，只证明“分配策略可以在用户态、PTE 操作可以留在内核、fault 可以转换成单进程死亡”。它没有实现 MemoryObject、4KiB VM、commitment、PagerBinding、typed page handle、page cache 或恢复事务。当前 cache/RAM disk/MMIO 对全部 VU 的共享 U=1 映射还直接违反 D72/D94–D98，必须视为验证期债务。
+
+迁移顺序由依赖关系决定，不要求一次重写全部实现：
+
+1. 先提供 4KiB VS PTE、AddressSpace/ASID generation、跨 hart shootdown 和 typed page/mapping primitive；保留 PT-1–PT-5 的 2MiB G-stage extent。
+2. 建立 MemoryObject/MappingRecord、workspace commitment ledger 与 D90 attachment gate，淘汰公共裸 GPA/HPA ABI。
+3. 把 SYSTEM MM 最小闭包 Wired，安装 BootServiceSet/LaunchOperation PagerBinding；所有可解决 fault 先走逐 fault IPC。
+4. 依次贯通 anonymous zero/stack growth、Package Store sealed page、read-only FileRevision page-in，再做 PrivateCow 与显式共享/撤销。
+5. 完成 MM checkpoint/recovery journal、pager restart 对账和故障注入后，才允许把 page fault 从“实验机制”提升为 NORMAL 依赖。
+6. 只有基准证明逐 fault IPC 成为主要瓶颈，才实现 FaultPermit/page reserve/oplog 快路径；优化不得改变前五步的安全与失败语义。
+
+在全部迁移完成前，现有 2MiB block 路径可以继续承载 VERIFY，但新增 Native ELF/WASM 正式 loader、stack growth 或 file mapping 不得继续扩展它并宣称符合目标 ABI。
+
