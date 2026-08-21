@@ -150,6 +150,13 @@ pub const MM_POOL_REUSE_CS: usize = 0x8640_0000;
 #[allow(dead_code)]
 pub const MM_POOL_REUSE_P3: usize = 0x86E0_0000;
 
+/// S1（PLAN §15.1）new-ABI 自测程序（abi_probe.S）镜像 HPA：复用 P1
+/// 镜像区 0x86800000（内核 guest 区 G 阶段 RW；'A' 模式不创建 P1，块
+/// 空闲）。仅 'A' 模式 boot 装载，旧模式不触碰本块。
+pub const ABI_PROBE_HPA: usize = 0x8680_0000;
+/// S1 new-ABI 自测程序用户虚拟区（旧 create_process 同款 2MiB 块几何）。
+pub const ABI_PROBE_VBASE: usize = 0x4000_0000;
+
 /// 镜像可映射的最低 GPA：内核镜像+栈占用首个 2MiB 区块（0x85000000 起），
 /// 该区块不得以 U=1 暴露给进程（否则用户可读写内核镜像）。
 pub const IMG_HPA_MIN: usize = KERNEL_VBASE + MEGAPAGE;
@@ -263,7 +270,7 @@ const _: () = {
 // - 'N' = 纯净 NORMAL（interactive：K 噪音 gate 保持 + clean gate 打开——
 //   仅用户可见输出；内核只留 boot 行、SRST 行、PANIC/fatal、死亡记录
 //   投递行）。
-// boot 时读一次（satp 启用前的 Bare 直写阶段）；读取失败/值非 V/D/N 一律
+// boot 时读一次（satp 启用前的 Bare 直写阶段）；读取失败/值非 V/D/N/A 一律
 // 按 VERIFY 处理（防御性默认——测试判定不因未知字节消失）。本模块持有
 // 静态：读点 = init() 首行（main.rs 调用序列 copy_image → mmu::init →
 // proc::init → process_create ×5，全部 gated 日志点都在其后）。
@@ -275,6 +282,9 @@ const MODE_BYTE_ADDR: usize = CACHE_VBASE + 0x20;
 const MODE_NORMAL: u8 = b'N';
 /// DEBUG 模式字节值。
 const MODE_DEBUG: u8 = b'D';
+/// ABI 锚点模式字节值（S1，PLAN §15.1：'A' = 只装载 new-ABI 自测程序，
+/// 不启动旧世界服务/演示进程；harness 外部 timeout + pkill 退出）。
+const MODE_ABI: u8 = b'A';
 
 /// 启动模式（0 = 未初始化，b'N' = NORMAL、b'D' = DEBUG，其余 = VERIFY）。
 struct BootMode(UnsafeCell<u8>);
@@ -297,6 +307,22 @@ pub fn mode_normal() -> bool {
 pub fn mode_clean() -> bool {
     // SAFETY：单 hart 顺序执行；init() 启动期写一次，此后只读。
     unsafe { *BOOT_MODE.0.get() == MODE_NORMAL }
+}
+
+/// ABI 锚点模式？（== 'A'，S1）。'A' 下内核只创建 new-ABI 自测进程
+/// （PLAN §15.1 S1：D112 双 dispatcher 窗口的 QEMU 锚点），旧世界
+/// 场景证据行与调度噪音行不打印。
+pub fn mode_abi() -> bool {
+    // SAFETY：单 hart 顺序执行；init() 启动期写一次，此后只读。
+    unsafe { *BOOT_MODE.0.get() == MODE_ABI }
+}
+
+/// Bare 直写阶段读原始模式字节（main.rs 的 'A' 早期分支判定；与 init()
+/// 首行同源同值）。satp 启用后内核（SUM=0）不可再读 cache 区 U=1 页，
+/// 因此早期分支必须经本入口完成。
+pub fn boot_mode_byte() -> u8 {
+    // SAFETY：单 hart 顺序执行；G 阶段 cache 区恒等 R|X，启动期可读。
+    unsafe { core::ptr::read_volatile(MODE_BYTE_ADDR as *const u8) }
 }
 
 /// 内核自身根表（启动期至首个 _enter_user 前使用；此后内核随进程根运行）。
@@ -411,7 +437,7 @@ pub fn init() {
     // SAFETY：单 hart 顺序执行；只读一次，此后静态不变。
     unsafe {
         let byte = core::ptr::read_volatile(MODE_BYTE_ADDR as *const u8);
-        *BOOT_MODE.0.get() = if byte == MODE_NORMAL || byte == MODE_DEBUG {
+        *BOOT_MODE.0.get() = if byte == MODE_NORMAL || byte == MODE_DEBUG || byte == MODE_ABI {
             byte
         } else {
             b'V'

@@ -39,11 +39,18 @@
 //! 内核故障可见（Invariant 5）：本 handler 未处理的 trap → 打印诊断并停机
 //! （QEMU 挂起 → run.sh 兜底超时，失败可观察）。
 
+use security::Deadline;
+use shared::kernel_abi::{
+    decode_request, CapInvokeRequest, CurrentExecutionOperation, CurrentExecutionRequest,
+    DecodedKernelRequest, KernelStatus, TrapRequestWords, WaitControlRequest,
+};
 use shared::{
     SYSCALL_GETCHAR, SYSCALL_IPC_RECV, SYSCALL_IPC_SEND, SYSCALL_MAP_BLOCK, SYSCALL_PRINT,
     SYSCALL_PROCESS_CREATE, SYSCALL_PROCESS_EXIT, SYSCALL_TIME, SYSCALL_UNMAP_BLOCK, SYSCALL_WATCH,
     SYSCALL_WORKSPACE, SYSCALL_YIELD,
 };
+use sos_kernel::capability::dispatch_cap_invoke;
+use sos_kernel::wait::{prepare_wait_many, WaitCommit, WaitResult, WaitStart};
 
 use crate::console::{ecall_set_timer, ecall_shutdown, halt, putchar, putdec, puthex, putstr};
 use crate::csr;
@@ -77,6 +84,12 @@ static mut D1_PM_EXITED: bool = false;
 /// process_exit）——D2 场景编排的终局信号（同上，非内核常驻策略）。
 static mut D2_IP_EXITED: bool = false;
 
+/// S1（PLAN §15.1）ABI 锚点编排状态：'A' 模式 QEMU 锚点判定行的驱动标志
+/// （与 C1/C2/D1/D2 证据标志同属验证编排，非内核常驻策略；S3 双 dispatcher
+/// 窗口收口时随判定集退役）。formal wait 唤醒交付后置位，下一次 formal
+/// ecall 打印 post-wake 锚点行并清零。
+static mut ABI_WAKE_DELIVERED: bool = false;
+
 fn slice_count() -> usize {
     unsafe { SLICE_COUNT }
 }
@@ -101,10 +114,16 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
             csr::write_sip(csr::read_sip() & !(1 << 6));
             let slice = slice_count() + 1;
             set_slice_count(slice);
+            // S1（§2.21.8）：到期 wait 先于轮转终结（唯一 terminal CAS；
+            // 此前真正 Waiting 的 Thread 各入 Ready 一次，结果写入该
+            // Thread 自己的 kernel-owned TrapFrame）。旧世界无 formal wait，
+            // 本调用无状态变化（确定性 O(Thread) 扫描）。
+            expire_due_and_deliver(proc::wait_core());
             // Task K（NORMAL）：C1/C2 证据行与 timer tick/switch 行 = 场景
             // 噪音类（NORMAL 下 P1/P2 静默、无交替输出，证据文案失真），
-            // 源头抑制；PANIC/fatal/死亡记录/SRST 行保持可见。
-            if !crate::mmu::mode_normal() {
+            // 源头抑制；PANIC/fatal/死亡记录/SRST 行保持可见。'A' 模式
+            // （S1）无 P1/P2 演示进程，同样不打印场景证据。
+            if !crate::mmu::mode_normal() && !crate::mmu::mode_abi() {
                 if slice >= TOTAL_SLICES_C1 && !unsafe { C1_DONE_PRINTED } {
                     // C1 证据行（文案与 C1 保持一致；此后继续运行至 D1 收尾）
                     unsafe { C1_DONE_PRINTED = true };
@@ -145,9 +164,12 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
             proc::switch_to_thread(next_thread);
             let next_process = proc::thread_process(next_thread);
             // 编程下一片定时器（ecall → HS 转发 set_timer → M 写 mtimecmp）
-            ecall_set_timer(csr::rdtime() + TIME_SLICE);
+            // S1：timer 编程 = min(下一时间片, 最早 formal wait deadline)
+            //（ecall -> HS 转发 set_timer -> M 写 mtimecmp；旧世界无
+            // formal wait 时与原 TIME_SLICE 编程逐字等价）。
+            program_timer_earliest();
             // Task K（NORMAL）：timer tick/switch 行 = 噪音类，源头抑制。
-            if !crate::mmu::mode_normal() {
+            if !crate::mmu::mode_normal() && !crate::mmu::mode_abi() {
                 putstr("[sos-kernel] timer tick ");
                 putstr(crate::console::putdec_str(slice));
                 putstr(": switch to ");
@@ -174,6 +196,15 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
             // ecall from U（VU syscall，编号见 shared/）
             let cur_thread = proc::current_thread();
             let cur = proc::current_process();
+            // D112 双 dispatcher 窗口（S1，PLAN §15.1）：ScriptOsNative
+            // 进程的 ecall 一律进入 formal dispatcher（a7=0/1/2；未知值/
+            // 未知操作/错型 handle 无副作用结构化失败，不杀进程）。两个
+            // 世界按进程 ABI class 分流，不按编号猜测；旧进程行为逐字
+            // 不变。**S3 删除标记**：旧 dispatcher 退役时本分流移除，
+            // formal dispatcher 成为唯一路径。
+            if proc::process_abi(cur) == proc::ProcessAbi::ScriptOsNative {
+                return formal_dispatch(cur_thread, cur);
+            }
             // 先取参数（借用只覆盖读取；各分支按需重新借用）
             let (a7, a0, a1, a2, a3) = {
                 let ctx = unsafe { proc::thread_frame_mut(cur_thread) };
@@ -458,6 +489,332 @@ fn death_switch(after_thread: usize) -> usize {
     }
 }
 
+// ---------------------------------------------------------------------------
+// S1（PLAN §15.1）D112 双 dispatcher 窗口：formal Native ABI v1 生产接线。
+// **S3 删除标记**：旧 0-12 dispatcher 退役时，本段成为唯一 trap 分发路径，
+// 与本段互指的窗口期注释（分流点、锚点编排行）随之收口。
+// ---------------------------------------------------------------------------
+
+/// S1 生产时间：BootMonotonic 权威（HiveBase D102）接线前，本 boot
+/// generation 的固定 epoch（`proc::PRODUCTION_CLOCK_EPOCH`）+ mtime ticks
+/// （rdtime 转发，10MHz CLINT）。ClockEpoch 语义不变：deadline epoch 必须
+/// 与当前 epoch 精确相等，不匹配即结构化拒绝。
+fn production_now() -> Deadline {
+    Deadline::new(csr::rdtime() as u64, proc::PRODUCTION_CLOCK_EPOCH)
+}
+
+/// formal dispatcher 的统一写回：a0=KernelStatus（+至多三个 inline word），
+/// 失败路径 a1..a3 恒清零（不泄漏上次调用或内核临时值）；sepc 恰推进
+/// 4 字节。返回 trap 分发值 0（恢复原 Thread）。
+fn formal_return(cur_thread: usize, words: [u64; 4]) -> usize {
+    let ctx = unsafe { proc::thread_frame_mut(cur_thread) };
+    ctx.regs[10] = words[0] as usize;
+    ctx.regs[11] = words[1] as usize;
+    ctx.regs[12] = words[2] as usize;
+    ctx.regs[13] = words[3] as usize;
+    ctx.sepc += 4;
+    0
+}
+
+fn formal_failure(cur_thread: usize, status: KernelStatus) -> usize {
+    formal_return(cur_thread, [status as u64, 0, 0, 0])
+}
+
+/// ScriptOsNative 进程 ecall 的唯一分发入口（分流点见 kernel_trap_handle
+/// scause=8 分支）。第一阶段解码失败（未知 a7/保留位/非法形状）无副作用
+/// 结构化失败；三类 logical call 分别进入机制库 formal 路径。
+fn formal_dispatch(cur_thread: usize, cur_process: usize) -> usize {
+    // formal wait 唤醒后的首个 formal ecall = VU 往返完成的可见锚点
+    //（用户态确实恢复执行并观察到内核写回的结果）。
+    if unsafe { ABI_WAKE_DELIVERED } {
+        unsafe { ABI_WAKE_DELIVERED = false };
+        putstr("[sos-kernel] ABI-S1 anchor: post-wake ecall observed - VU roundtrip complete\n");
+    }
+    let (a7, words) = {
+        let ctx = unsafe { proc::thread_frame_mut(cur_thread) };
+        let mut words = [0u64; 7];
+        for (index, word) in words.iter_mut().enumerate() {
+            *word = ctx.regs[10 + index] as u64;
+        }
+        (ctx.regs[17] as u64, words)
+    };
+    match decode_request(a7, TrapRequestWords { words }) {
+        Err(status) => formal_failure(cur_thread, status),
+        Ok(DecodedKernelRequest::CapInvoke(request)) => {
+            formal_cap_invoke(cur_thread, cur_process, request)
+        }
+        Ok(DecodedKernelRequest::WaitControl(request)) => {
+            formal_wait_control(cur_thread, cur_process, request)
+        }
+        Ok(DecodedKernelRequest::CurrentExecution(request)) => {
+            formal_current_execution(cur_thread, request)
+        }
+    }
+}
+
+/// `cap_invoke` -> 机制库 meta dispatcher（`capability::dispatch_cap_invoke`）：
+/// Close/Restrict/Duplicate 走真实 HandleTable/ObjectAccess 边界；非 meta
+/// operation 当前无 typed provider（S2 起逐服务接入），空表上的一切 target
+/// 在 table locate 处结构化失败（InvalidHandle/StaleHandle），不落回旧
+/// PID/Message 路径。
+fn formal_cap_invoke(
+    cur_thread: usize,
+    cur_process: usize,
+    request: CapInvokeRequest,
+) -> usize {
+    let now = production_now();
+    let target_raw = request.target.raw();
+    // SAFETY：单 hart trap 临界区 = Process authority gate。
+    let table = unsafe { &mut proc::process_mut(cur_process).handles };
+    let result = dispatch_cap_invoke(table, proc::object_authority(), request, now);
+    // 锚点证据行（窗口期）：每次 formal cap_invoke 的结构化结果。
+    putstr("[sos-kernel] ABI-S1 anchor: cap_invoke target=0x");
+    puthex(target_raw as usize);
+    putstr(" -> status=");
+    putdec(result.words[0] as usize);
+    putstr(" (structured)\n");
+    formal_return(cur_thread, result.words)
+}
+
+/// `wait_control` -> 唯一 WaitCore（`wait::prepare_wait_many` -> prepare ->
+/// commit）。空 specs + 绝对 deadline = sleep-until（不伪造 waitable
+/// source）；已到期/已 ready 在提交前直接返回；真正 Waiting 的 Thread 由
+/// timer 唤醒路径写回 kernel-owned 结果。
+fn formal_wait_control(
+    cur_thread: usize,
+    cur_process: usize,
+    request: WaitControlRequest,
+) -> usize {
+    // prepare/commit 与 D90 freeze 同属单 hart trap 临界区（lifecycle gate），
+    // 本路径内不存在并发 freeze；SMP 时与 freeze 共用同一锁，不另开路径。
+    enum Outcome {
+        Returned(usize),
+        Blocked,
+    }
+    let thread = match proc::current_thread_key() {
+        Some(key) => key,
+        None => return formal_failure(cur_thread, KernelStatus::InvalidHandle),
+    };
+    let outcome = {
+        let waits = proc::wait_core();
+        // SAFETY：单 hart trap 临界区。
+        let table = unsafe { &proc::process_mut(cur_process).handles };
+        match prepare_wait_many(
+            table,
+            proc::object_authority(),
+            waits,
+            thread,
+            request,
+            production_now(),
+        ) {
+            Err(status) => Outcome::Returned(formal_failure(cur_thread, status)),
+            Ok(WaitStart::Immediate(result)) => {
+                Outcome::Returned(formal_return(cur_thread, wait_result_words(result)))
+            }
+            Ok(WaitStart::Prepared(wait)) => match waits.commit_wait(wait, production_now()) {
+                Err(status) => Outcome::Returned(formal_failure(cur_thread, status)),
+                Ok(WaitCommit::Immediate(result)) => {
+                    Outcome::Returned(formal_return(cur_thread, wait_result_words(result)))
+                }
+                Ok(WaitCommit::Waiting) => {
+                    // 提交 Waiting：sepc 先推进（唤醒后从 ecall 下一条指令
+                    // 恢复，同一 continuation）；结果由唤醒路径写入本
+                    // Thread 自己的 kernel-owned TrapFrame。
+                    let ctx = unsafe { proc::thread_frame_mut(cur_thread) };
+                    ctx.sepc += 4;
+                    proc::wait_core_waiting(cur_thread);
+                    Outcome::Blocked
+                }
+            },
+        }
+    };
+    match outcome {
+        Outcome::Returned(value) => value,
+        Outcome::Blocked => {
+            // §2.21.8 到期竞态：编程前先就地 expire--SBI set_timer 转发会清
+            // pending VSTIP，已到期未取走的唤醒不能依赖下一次中断。
+            expire_due_and_deliver(proc::wait_core());
+            match proc::next_ready_thread(cur_thread) {
+                Some(next) => {
+                    program_timer_earliest();
+                    proc::switch_to_thread(next);
+                    1
+                }
+                None => {
+                    // ready-empty = 事件驱动系统正常状态（§2.21.8）：读最近
+                    // 合法 wait deadline 编程 timer，进入 kernel-owned idle
+                    // context（WFI；不在 trap 临界区内等待）。
+                    match proc::wait_core().next_deadline() {
+                        Ok(Some(deadline)) => ecall_set_timer(deadline.ticks as usize),
+                        _ => {}
+                    }
+                    putstr("[sos-kernel] ABI-S1 anchor: wait_control sleep-until committed, ready-empty -> kernel idle WFI\n");
+                    enter_kernel_idle();
+                }
+            }
+        }
+    }
+}
+
+/// `current_execution`：Yield 完整接线（同 trap 返回语义；无其它 Ready
+/// Thread 时立即返回）。ThreadExit/ProcessExitDeclare 接 D90 生产路径为
+/// S1b 后续切片，窗口内结构化 UnsupportedOperation（不杀进程、不伪造
+/// completion record）。
+fn formal_current_execution(
+    cur_thread: usize,
+    request: CurrentExecutionRequest,
+) -> usize {
+    match request.operation {
+        CurrentExecutionOperation::Yield => {
+            putstr("[sos-kernel] ABI-S1 anchor: current_execution Yield -> Success\n");
+            let ctx = unsafe { proc::thread_frame_mut(cur_thread) };
+            ctx.regs[10] = KernelStatus::Success as usize;
+            ctx.regs[11] = 0;
+            ctx.regs[12] = 0;
+            ctx.regs[13] = 0;
+            ctx.sepc += 4;
+            proc::make_ready(cur_thread);
+            match proc::next_ready_thread(cur_thread) {
+                Some(next) => {
+                    proc::switch_to_thread(next);
+                    1
+                }
+                None => {
+                    // 不可达：本 Thread 刚置 Ready，环形扫描必含自身（防御停机）。
+                    putstr("[sos-kernel] PANIC: formal yield with no ready thread, halting\n");
+                    halt();
+                }
+            }
+        }
+        CurrentExecutionOperation::ThreadExit
+        | CurrentExecutionOperation::ProcessExitDeclare => {
+            formal_failure(cur_thread, KernelStatus::UnsupportedOperation)
+        }
+    }
+}
+
+fn wait_result_words(result: WaitResult) -> [u64; 4] {
+    [
+        result.status as u64,
+        result.user_key,
+        result.readiness_sequence,
+        result.spec_index as u64,
+    ]
+}
+
+/// S1（§2.21.8）：以当前时刻终结全部到期 wait（唯一 terminal CAS），把
+/// kernel-owned 结果写回各 Thread 自己的 TrapFrame（a0..a3，不触碰任何
+/// 用户 VA），并使此前真正 Waiting 的 Thread 各入 Ready 一次。
+fn expire_due_and_deliver(waits: &mut proc::ProductionWaitCore) {
+    let batch = waits.expire_due(production_now());
+    for wait in batch.as_slice() {
+        let wait = *wait;
+        let thread = wait.thread.slot as usize;
+        let result = match waits.take_result(wait) {
+            Ok(result) => result,
+            // 防御：terminal 已被取走（单 gate 内不可达）
+            Err(_) => continue,
+        };
+        let frame = unsafe { proc::thread_frame_mut(thread) };
+        frame.regs[10] = result.status as usize;
+        frame.regs[11] = result.user_key as usize;
+        frame.regs[12] = result.readiness_sequence as usize;
+        frame.regs[13] = result.spec_index as usize;
+        proc::make_ready(thread);
+        // 锚点证据行（窗口期）：当前 production 无 waitable source（容量
+        // 0），唤醒只可能来自 deadline 终态。
+        putstr("[sos-kernel] ABI-S1 anchor: wait wake delivered, status=");
+        putdec(result.status as usize);
+        putstr(", thread ");
+        putdec(thread);
+        putstr(" -> Ready\n");
+        unsafe { ABI_WAKE_DELIVERED = true };
+    }
+}
+
+/// S1（§2.21.8）：timer 编程 = min(下一时间片, 最早 formal wait deadline)。
+/// 调用前必须已完成本轮 expire_due（到期竞态见 formal_wait_control）。
+/// 旧世界无 formal wait 时与 TIME_SLICE 编程逐字等价。
+fn program_timer_earliest() {
+    let next_slice = csr::rdtime() + TIME_SLICE;
+    let target = match proc::wait_core().next_deadline() {
+        Ok(Some(deadline)) if (deadline.ticks as usize) < next_slice => {
+            deadline.ticks as usize
+        }
+        _ => next_slice,
+    };
+    ecall_set_timer(target);
+}
+
+/// 进入 kernel-owned idle context：entry.S `_kernel_idle_enter` 切独立
+/// idle 栈后执行 [`idle_main`]（不返回）。被阻塞 Thread 的 kernel stack
+/// 自此弃用（其 TrapFrame 已完整保存；下次 trap 从
+/// CURRENT_KERNEL_STACK_TOP 重新起栈）。
+fn enter_kernel_idle() -> ! {
+    // SAFETY：单 hart；离开 trap 临界区进入 kernel-owned idle context。
+    unsafe { _kernel_idle_enter() };
+    halt(); // 防御：不可达
+}
+
+/// S1（D102 首次落地）：kernel-owned idle context 主循环。ready queue 为空
+/// 是事件驱动系统的正常状态，不是死锁：按 §2.21.8 编程最近 deadline 后
+/// WFI（SIE=0，中断只经 WFI 的 pending 语义唤醒，不被取走--kernel domain
+/// sscratch=0 的错误重入确定性 panic，因此禁止在 trap handler 内直接
+/// WFI）；VSTIP 到期唤醒经唯一 terminal CAS（expire_due）把 Waiting
+/// Thread 各入 Ready 一次，再经 switch_to_thread + resume 尾段回用户态。
+/// 没有任何未来 deadline 时等待外部中断（当前无源 = 静默挂起，harness
+/// 外部 timeout 兜底）。
+#[no_mangle]
+extern "C" fn idle_main() -> ! {
+    loop {
+        // WFI：vsie.VSTIE=1 的 pending VSTIP 完成本指令（SIE=0 不取走）。
+        unsafe { core::arch::asm!("wfi", options(nomem, nostack, preserves_flags)) };
+        let sip = csr::read_sip();
+        if sip & (1 << 6) == 0 {
+            // 非定时器源（当前无其它已使能源）；防御性继续等待。
+            continue;
+        }
+        // 应答 VSTIP（VS 写 sip bit6 -> 硬件清 hvip.VSTIP）。
+        csr::write_sip(sip & !(1 << 6));
+        expire_due_and_deliver(proc::wait_core());
+        match proc::next_ready_thread(proc::MAX_THREADS - 1) {
+            Some(thread) => {
+                // 回用户态前编程 min(下一时间片, 最早 deadline)。
+                program_timer_earliest();
+                proc::switch_to_thread(thread);
+                // 与 start_scheduler 同款 sstatus 清洗（resume 尾段不含
+                // mask；清 SPP/SIE/VS/FS/SUM/MXR、置 SPIE）。
+                const SSTATUS_SIE: usize = 1 << 1;
+                const SSTATUS_SPIE: usize = 1 << 5;
+                const SSTATUS_SPP: usize = 1 << 8;
+                const SSTATUS_VS: usize = 3 << 9;
+                const SSTATUS_FS: usize = 3 << 13;
+                const SSTATUS_SUM: usize = 1 << 18;
+                const SSTATUS_MXR: usize = 1 << 19;
+                let sstatus = (csr::read_sstatus()
+                    & !(SSTATUS_SIE
+                        | SSTATUS_SPP
+                        | SSTATUS_VS
+                        | SSTATUS_FS
+                        | SSTATUS_SUM
+                        | SSTATUS_MXR))
+                    | SSTATUS_SPIE;
+                csr::write_sstatus(sstatus);
+                // SAFETY：switch_to_thread 已发布三个 current projections。
+                unsafe { _enter_user() };
+                halt(); // 防御：不可达
+            }
+            None => {
+                // 仍无 Ready：重编程最近 deadline 后继续 idle。
+                match proc::wait_core().next_deadline() {
+                    Ok(Some(deadline)) => ecall_set_timer(deadline.ticks as usize),
+                    _ => {}
+                }
+            }
+        }
+    }
+}
+
 /// 内核自身 trap（entry.S 的 sscratch 未初始化路径）：确定性诊断停机。
 #[no_mangle]
 extern "C" fn kernel_panic(scause: usize, sepc: usize) -> ! {
@@ -521,4 +878,5 @@ pub fn start_scheduler() -> ! {
 extern "C" {
     fn _kernel_trap();
     fn _enter_user();
+    fn _kernel_idle_enter();
 }

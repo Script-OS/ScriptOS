@@ -5,13 +5,14 @@
 > 历史素材已于 2026-08-13 归档至 `docs/archive/`（原笔记区副本，不维护）。
 > 旧文档阅读索引与状态标注见根目录 `README.md`。
 > 本文档位于 `docs/`（归档规则见 §7）。
-> 2026-08-19 已完成一轮 `docs/archive/` 原始意图与当前架构的人工核对，并基于微内核 IPC 性能分析收束调用安全、快路径、进程退出事务、双轨执行 ABI、内存对象与用户态 pager、整机关机/重启事务、线程/等待/单调时间、标准流、终端会话、workspace 焦点切换、多 shell、capability-scoped symlink 解析、无安全熵时的最小系统降级边界，以及 Native 最小陷入 ABI；本轮确认的取代关系见 D66–D110。实现现状若与这些目标不变量冲突，属于待迁移债务，不构成事实反向覆盖架构的理由。
+> 人类与 AI 的实现/验证纪律由 `docs/IMPLEMENTATION-GUIDELINES.md` 规定；它不能修改本文的目标权威，只约束如何安全落地。
+> 2026-08-19 至 2026-08-21 已完成一轮 `docs/archive/` 原始意图与当前架构的人工核对，并基于微内核 IPC 性能分析继续收束调用安全、进程启动/退出、双轨执行 ABI、用户态 pager、地址空间随机布局、系统托管 workspace env、可信引导和一次性生产切换；本轮确认的取代关系见 D66–D116。实现现状若与这些目标不变量冲突，属于待迁移债务，不构成事实反向覆盖架构的理由。
 
 ## 1. 项目定位
 
 | 维度 | 决策 |
 |---|---|
-| 根本目标 | **研究/学习型探索**：验证架构想法优先，不追求完整可用，允许推倒重来 |
+| 根本目标 | **研究驱动、真实可用的操作系统**：允许在实现早期推倒错误 POC，但每个正式里程碑必须形成可启动、可交互、可持久恢复的端到端系统，而不是只验证孤立机制 |
 | 硬件平台 | **RISC-V，QEMU 起步**（利用 H 扩展 VU/VS/HS/M 四级特权；真机后置） |
 | 技术栈 | **全 Rust**（主线内核/HiveBase/系统服务 + 分布式组网实验线均迁 Rust） |
 | 应用执行格式 | **双轨一等公民、Native 优先**：ScriptOS Native ELF 与 WASM 都是正式执行格式；同一入口存在合规的目标 ISA Native ELF 时，默认装配策略优先 Native ELF，WASM 保留可移植、受控运行时与跨 ISA 路径 |
@@ -78,7 +79,7 @@
 
 - **主模型：typed Capability**：授权记录为 `Grant(subject, resource_or_interface, rights, deadline, grantor, delegation)`；权限位只是 `rights` 的局部编码，不能再用单个全局 `u32` 表示系统能力。
 - **执行身份由系统绑定**：每个执行上下文至少绑定 `(UserId, WorkspaceId, PackageInstanceId, ProcessId)`；跨 workspace gateway 必须从可信上下文盖章真实来源，禁止相信 payload 自报身份。
-- **启动快照与检查职责**：assembler 给出已批准的身份、namespace 和初始 grants；PM 保存进程局部 CAP 快照和生命周期事实；资源/接口提供方在访问点按 typed grant 检查。临时授权可按 deadline、重启或显式撤销失效。
+- **启动快照与检查职责**：assembler 给出已批准的身份、namespace 和初始 grants；PM 保存进程的 initial grant digest、freeze-time lifecycle attachment snapshot 与死亡事实，这些只用于审计/回收，不替代当前 HandleTable；资源/接口提供方在访问点按 exact typed grant 检查。临时授权可按 deadline、重启或显式撤销失效。
 - **用户数据授权**：应用不能因“由当前用户启动”而获得用户完整数据树；文件选择、媒体库或目录授权产生 `DataGrant`，再由 namespace 投影或 typed handle 提供访问。授权可撤销，不改变对象所有权与计费归属。
 - **路径不携带权限**：symlink 只保存目标文本，路径解析必须从调用者显式提交的 `NamespaceHandle`/`DirectoryHandle` 取得不可扩大的 `ResolutionRoot`，逐分量检查可见性与 grant。服务不得接收一个裸路径后改用自己的 ambient namespace 代调用者解析；窄 DataGrant 中的绝对链接仍以该 grant 的 synthetic root 为 `/`。完整契约见 §2.13.5 / D108。
 - **不可伪造不依赖“随机编号”**：本地 capability、handle、CallId 和 generation 的安全性来自内核/权威服务的 typed table、调用上下文、作用域与不复用纪律，不来自编号难猜。密码学随机性由显式授权的 SYSTEM Entropy Service 提供；无安全熵时基础本地机制继续，但任何依赖不可预测性或未另行证明 nonce 唯一性的操作 fail-closed。完整契约见 §2.23 / D109。
@@ -117,12 +118,13 @@
 
 ### 2.7 进程模型
 
-- **职责收缩**：PM 只负责进程创建/退出等生命周期机制、结构化死亡事实和 CAP 快照；assembler 负责 workspace 环境激活、action/entrypoint 解析、启动顺序、provider binding 与死亡后的编排策略。
+- **职责收缩**：PM 只负责进程槽/生命周期协调、结构化死亡事实和用于回收/审计的 capability attachment snapshot；assembler 负责 workspace 环境激活、action/entrypoint 解析、启动顺序、provider binding 与死亡后的编排策略。PM snapshot 不是运行期授权来源。
 - **进程与地址空间绑定（§2.8 E5）**：进程拥有独立地址空间 + 程序包装记录自己的区块表（内部看连续虚拟内存）；Task C POC 两进程共享内核页表为简化，Task D 演进。
 - **typed action**：任何执行/IPC/RPC/资源操作都以类型化 action 或 interface operation 表达；`/bin/<alias>` lookup 返回绑定具体 AssemblyRevision 的 `ActionHandle`，不是可读写二进制或指向调用者 `/app` 的普通 symlink。
 - **更新一致性**：新的 `/bin` lookup 读取当前 workspace AssemblyRevision；返回的 ActionHandle 固定目标 revision，避免 lookup/exec 竞态。已运行进程的 `/app`、`/deps` 与 CAP 快照保持其启动版本，直到退出或明确重新激活。
 - **进程内信任闭包**：被加载到同一地址空间的动态库/插件共享宿主身份、CAP、safe 与故障域；需要安全隔离的组件必须作为独立 provider 进程运行。
 - **启动输入输出**：assembler 在 `LaunchOperation` 中固定不可变 `StartupData` 与显式 `InitialHandleTable`；标准输入、输出、错误是 typed stream handle，不是环境字符串、公共 PID、裸 UART 或隐式继承的全局 fd。Native libOS 和 WASI adapter 可以在进程内把同一语义适配成各自熟悉的 ABI，不能改变能力边界。完整契约见 §2.22。
+- **workspace env 权威（D116）**：持久 env 由 SYSTEM control workspace 中统一的 Workspace Environment Service 按 `WorkspaceGeneration` 托管；workspace base、session branch 和 process snapshot 是同一服务的三层 revision。assembler 只消费 exact `EnvViewHandle` 并把服务签发的不可变 EnvBlock 映射进 Startup Arena，不能自行拼装或相信调用者 payload。env 只承载普通配置；权限/资源经 `InitialHandleTable`，身份经内核 sealed execution context，密钥经专用 capability。完整契约见 §2.22.1。
 - **执行层次（D100）**：Process 持有地址空间、身份、CAP 和 D90 生命周期，Thread 是内核唯一可调度实体并携带 ISA/execution-class tag；语言 runtime 的 task/future/fiber 留在用户态，不建立第三套内核调度身份。完整状态、等待和退出语义见 §2.21。
 - libos：进程内服务代理。Linux compatibility 仅是 D92 长期路线，若触发也必须由 sandbox 内 Service adapter/personality/libOS 提供，不能进入微内核核心；当前不把 Linux ELF 标记为可执行入口。
 
@@ -582,9 +584,9 @@ BootServiceSet
 
 RootProcessSpec
   RootRoleId
-  Image: SealedObjectHandle
+  RootImagePlan: BootObjectRef + digest + wired layout
   ExecutionIdentity
-  InitialGrantSnapshot
+  InitialHandleTableDigest
   StartAfter: RootRoleId[]
   HealthContract
   RestartPolicy
@@ -594,26 +596,37 @@ RootProcessSpec
 字段语义：
 
 - `RootRoleId` 是 generation 内稳定角色，不是 `/bin` alias、PackageId 或 IPC 名；
-- `Image` 必须是 boot generation 已验证的 exact sealed object，PM 不能换成“同名最新版”；
-- `ExecutionIdentity` 和 `InitialGrantSnapshot` 是 boot handoff 已经 seal 的
+- `RootImagePlan` 的 BootObjectRef 是 bundle 内部 offset/range，不是尚未存在的运行期 handle；它必须指向 persistent raw store 受保护 boot slot 中被 boot generation 验证的 exact sealed bytes 与 wired 初始布局。QEMU 只挂载磁盘和承载 firmware，不提供 root executable source，PM 也不能换成“同名最新版”；
+- `ExecutionIdentity` 和 `InitialHandleTableDigest` 是 boot handoff 已经 seal 的
   StartCommit 输入；PM 只能把 exact generation 的 root permit 交给内核消费，不能
   填写、替换或扩张任一身份/授权字段；
 - `StartAfter` 只表达固定 bootstrap 顺序，不承担普通 package dependency resolution；
 - `HealthContract` 定义启动完成、存活心跳和结构化退出条件；
 - `RestartPolicy` 必须有预算、时间窗和 backoff；
-- `ExhaustionAction` 只能把 generation 标成 unhealthy 并上报，不允许 PM改装环境自救。
+- `ExhaustionAction` 只能把 generation 标成 unhealthy 并上报，不允许 PM 改装环境自救。
 
-bootstrap 只允许从 BootServiceSet 创建 PM。PM 只能对清单列出的 root role 使用 `GenerationRootGrant`，且只能以清单中的 image、identity 和 grants 创建/重启。普通 process create 仍必须由 assembler 提供已批准的 `PackageInstanceId`、NamespaceRevision 和 grant snapshot；PM 无权把 root grant 转授给普通进程。
+root bundle 的读取不能依赖尚未启动的 block/store root。HiveBase boot 层持有一个仅在
+machine boot handoff 前有效的 boot-only block reader：它只能读取 boot descriptor
+固定的受保护 LBA/range、只能写入 boot-reserved memory、不能访问普通 workspace
+数据或作为通用 VFS/Package Store。HiveBase 校验外层长度/边界并把完整 bundle 与
+device/boot generation facts 交给 SoS verifier；SoS 再校验 descriptor、object digest、
+布局和 grants。PM/正式 block driver Ready 后，该 boot reader 关闭并撤销临时映射，
+运行期所有块 I/O 只走 DEV-1 受控数据面。QEMU 仅提供 virtio 设备和 raw disk bytes，
+不解析或选择 bundle 内容。
+
+bootstrap 只允许首先从 BootServiceSet 提交 PM。boot verifier 可以为清单中的其他 root 机械建立 pager-exempt 的 Wired AddressSpace、受保护 stack 和已经完整 staging 的线性 `StartPermit`，但不能使它们 Ready；这些 permit 作为 PM 的 exact initial handles 交付。PM 只能按 `StartAfter` DAG 消费这些 permit，不能重排违反依赖的启动、替换 image/identity/grants，或把 root authority 转授给普通进程。普通 process create 仍必须由 assembler 的 workspace-scoped `LaunchAuthority` 发起。
 
 这里存在两条启动来源，但只有一套 StartCommit 语义：普通进程的
-`ExecutionContext + GrantSnapshot` 只能由 assembler 根据 committed
+`ExecutionContext + InitialHandleTable` 只能由 assembler 根据 committed
 AssemblyRevision/LaunchOperation seal；bootstrap root 只能由 immutable
 BootServiceSet 的 boot handoff seal。PM 负责生命周期槽、死亡事实和 snapshot
 协调，也可以作为 permit 的提交者，但它拿到的是不可改写的 one-shot permit。PM
 不能从 PID、root role、镜像路径、环境变量或自己的数据库补齐 ExecutionContext，
 也不能把普通 assembler permit 改造成 generation-root permit。
 
-典型 root role 包括 SYSTEM MM、bootstrap assembler，以及该 workspace 启动 persistent store 所需的最小 block/store services。Package Store 与 Entropy Service 属于 dedicated SYSTEM control workspace，由那个 workspace 的 BootServiceSet 和 PM 维持；Entropy Service 可以无 source 以 `Unseeded` 启动，不能反向要求 PM/handle/StartCommit 先取得 secure random。配置了本地交互 seat 的 machine generation 必须把 SYSTEM Terminal Provider 作为 exact root role；headless generation 可以完全不列它，不能在运行中由普通 workspace 临时提升一个 terminal provider。MM 的 pager-critical 工作集和替换实例预算由 BootServiceSet 固定，不能等 MM 已经 fault/死亡后再向它自己申请。普通 shell、应用、可选 provider、用户安装的 driver 和 workspace daemon 禁止进入 BootServiceSet。
+root 集合不是内核硬编码的“五进程表”。一个可交互 machine generation 通常至少列出 SYSTEM MM、bootstrap assembler、最小 block/store、Package Store，以及 SYSTEM Terminal Provider；headless generation 可以不列 terminal。Entropy Service 可以作为显式 root 以 `Unseeded` 启动，不能反向要求 PM/handle/StartCommit 先取得 secure random。Workspace Environment Service 不必进入最小 root 集：assembler 可以用声明 `NoEnvironment` 的普通 EntryContract 启动它，待它恢复 EnvRevision 后再激活需要 env 的 shell/应用。MM 的 pager-critical 工作集和替换实例预算由 BootServiceSet 固定，不能等 MM 已经 fault/死亡后再向它自己申请。普通 shell、应用、可选 provider、用户安装的 driver 和 workspace daemon 禁止进入 BootServiceSet。
+
+M1 只实现单 BootGeneration。PM 启动任一 root 失败或 root 死亡时，内核发布可信死亡事实，PM 将 generation 升级为 unhealthy 并进入受控关机/重启；不得由内核根据角色名自行重启，也不允许 PM 临时换 image 自救。预算化原地 restart、BootRoleLease handoff 和多 generation 切换只有在 pager-critical closure、持久恢复与替换状态都能证明后才启用。BootServiceSet 可以保留这些策略字段作为后续 schema，但 M1 不宣称已经执行它们。
 
 #### 2.15.2 bootstrap/runtime role handoff
 
@@ -667,7 +680,7 @@ assembler 不能把当前环境权威仅保存在 RAM。它的可恢复状态分
 
 - persistent `AssemblyHead`：当前已提交 AssemblyRevision 的唯一指针；
 - persistent assembly operation journal：未完成事务和 effects；
-- PM `ProcessSnapshot`：当前 ProcessId、ExecutionContext、PackageInstanceId、NamespaceRevision、GrantSnapshotId 与 lifecycle state；
+- PM `ProcessSnapshot`：当前 ProcessId、ExecutionContext、PackageInstanceId、NamespaceRevision、initial grant digest、当前 HandleTable/lifecycle attachment epoch 与 lifecycle state；这里的 snapshot 是恢复/审计事实，不是服务访问时的授权替身；
 - PM bounded `DeathJournal`：assembler 不可用期间发生但尚未确认消费的结构化 death facts；
 - provider registry snapshot：由进程存活和 AssemblyRevision 可重建，不能成为独立权威。
 
@@ -842,8 +855,9 @@ Retention = Owned | Borrowed(BorrowScopeId)
 
 `GrantCeiling` 这个名字是有意的：第一切片还没有可信 subject、resource/grantor
 身份和 delegation provenance，不能拿 bounds + revocation stamp 冒充 D70 的完整
-Grant。完整 Grant 由后续 StartCommit 将 ExecutionContext、GrantSnapshot、
-ObjectRef 和此 ceiling 一起绑定后形成。
+Grant。完整 Grant 由后续 StartCommit 将 ExecutionContext、ObjectRef、delegation
+provenance 和此 ceiling 一起绑定后形成；权限真值仍是当前 HandleTable entry，不能
+从启动时 snapshot 恢复已经关闭或撤销的权利。
 
 HandleTable 与 Process 也故意不实现 `Copy/Clone`。capability table 是 Process 的
 单所有权安全边界；按值复制整张表会绕过 Duplicate/Move 的 generation 和审计
@@ -986,9 +1000,9 @@ BootMonotonic deadline，任何对象死亡、撤销或过期都保持全部 tar
 source 不变，prepare 所持 reference 转归 target entry。abort 则把 Move source 的原
 Capability、raw handle、slot 和 generation 逐字恢复，release 每个 Delegate
 reservation 的 reference，并把 target 恢复为未消费 generation 的 Vacant。这里用
-exact generational KernelPermit object 作为内部 operation key，不提前决定仍未定稿
-的 StartPermit wire 字段位宽；重复提交/中止的最终幂等结果仍由后续
-LaunchOperation/StartPermit 状态机保存。
+exact generational internal operation object 作为当前机制测试 key；它仍使用历史
+`KernelPermit` type，属于 D113 明确要求在 ABI 激活前删除的实现债务，不能直接暴露
+到 production wire。重复提交/中止的最终幂等结果由 typed StartPermit 状态机保存。
 
 formal meta dispatcher 也已经存在于同一 kernel mechanism library：它只接收经过
 `shared::kernel_abi::decode_request` 的 `CapInvokeRequest`。Restrict/Duplicate 先按
@@ -1032,7 +1046,7 @@ production composite authority，避免 IPC 模块反向拥有所有对象。
 
 这证明 host-testable composite path 已经能够传 request attachment，并以 result
 Move/Delegate + one-shot TakeResult 完成反向所有权交付；它还不是 VU production
-IPC，因为 Process table registry、完整 ExecutionContext/GrantSnapshot、formal trap
+IPC，因为 Process table registry、完整 ExecutionContext/Grant provenance、formal trap
 dispatcher 和 D90 接线仍未完成。
 
 当前内核是单 hart，trap 临界区已经提供上述 gate 的独占性；这不是 SMP 语义的
@@ -1041,8 +1055,8 @@ authority/lifecycle gate 上竞争，并证明 publish 线性化，禁止另做�
 路径”。同理，现有旧进程创建接口没有 StartCommit、可信 ExecutionContext 或
 InitialHandleTable，因此只创建空表，不按 PID、镜像位置或 well-known 服务角色
 偷偷补 capability。正式可用仍取决于 StartCommit 原子绑定
-`(UserId, WorkspaceId, PackageInstanceId, ProcessId)`、GrantSnapshot 和 initial
-handles，以及 formal `cap_invoke` 对 production trap、production composite object
+`(UserId, WorkspaceId, PackageInstanceId, ProcessId)`、当前 HandleTable provenance 和
+initial handles，以及 formal `cap_invoke` 对 production trap、production composite object
 authority 和首个 typed object operation 的接入。
 
 ##### IPC-1 当前 Endpoint 切片：publication 引用、epoch 与 bounded FIFO
@@ -1066,7 +1080,7 @@ operation-set fact 和 invocation-policy fact，并增加一个内核 publicatio
 的服务绑定凭空消失。provider death 才释放 publication reference。最后一个外部引用
 释放后对象 generation 才推进，用尽则 Retired。
 
-`PublicationPermitArena` 已把 publication 收成一次性 KernelPermit：Assembler 或
+`PublicationPermitArena` 已把 publication 收成一次性内部 permit：Assembler 或
 BootServiceSet 密封后，`publish_with_permit` 核对 Live StartCommit 的
 package/workspace/issuer，并与 permit 中的 Endpoint/Process 逐字匹配。重复消费
 返回原 EndpointEpoch。`EndpointPublication` 仍是 permit 内的不可变 fact，不是
@@ -1170,7 +1184,7 @@ Cancel/deadline/provider death 与 Reply 共用同一 request 清理路径；res
 Move/Delegate 则由 object-level one-shot TakeResult 交付或 abandon。publication fact
 已由 `PublicationPermit` 在 publish 提交点铸造，并与 provider StartCommit 身份
 对齐。InvokeStart 已从 Live StartCommit
-观察 `SealedCaller`（User/Workspace/PackageInstance/GrantSnapshot），Receive 交付
+观察 `SealedCaller`（User/Workspace/PackageInstance/HandleTableEpoch），Receive 交付
 的 `CallContext` 第一跳 origin 与 current_sender 相同，payload 自报的 Process
 ObjectRef 不能通过 identity lookup。Send 已走同一 sealed caller / policy / FIFO
 路径，但入队成功不等于 provider 完成，Receive 也不签发 ReplyHandle。
@@ -1238,7 +1252,8 @@ OriginExecutionContext       // 链的初始主体
 CurrentSenderProcess         // 直接上游
 SourceWorkspace
 SourcePackageInstance
-GrantSnapshotId
+CallerHandleTableEpoch
+InvocationGrantDigest
 DelegationChain
 ResourceChargeOwner
 AuditTraceId
@@ -1441,7 +1456,7 @@ Draft
 
 `Draft -> Prepared -> Live` 的启动事务由 §2.18 定义；D90 的退出事务从 `Live -> ExitPending` 开始。`Live` 只表示进程实例已经提交且尚未进入退出事务，不表示某个线程正在 CPU 上运行。`Running`、`Ready` 和 `Blocked` 只属于线程调度状态，不能再作为进程生命周期状态。
 
-一次退出事务由 `(ProcessId, ExitOperationId)` 唯一标识，并绑定当时的 ExecutionContext/GrantSnapshot。`ProcessId` 本身就是包含 workspace/boot generation 和内部进程槽 generation 的不透明实例身份，绝不等于可复用的裸 slot 整数。不允许调用方在 payload 里自填身份作为权威。状态只能单向前进，所有跨服务命令都必须以 ExitOperationId 幂等；重复声明、重复回收或重复最终提交只能返回已有状态/结果，不能再释放一次资源。
+一次退出事务由 `(ProcessId, ExitOperationId)` 唯一标识，并绑定当时的 ExecutionContext、HandleTable epoch 与 lifecycle attachment snapshot。该 snapshot 只用于回收/审计，不能重新授权。`ProcessId` 本身就是包含 workspace/boot generation 和内部进程槽 generation 的不透明实例身份，绝不等于可复用的裸 slot 整数。不允许调用方在 payload 里自填身份作为权威。状态只能单向前进，所有跨服务命令都必须以 ExitOperationId 幂等；重复声明、重复回收或重复最终提交只能返回已有状态/结果，不能再释放一次资源。
 
 1. **freeze commit**：进程调用内核介导的 `process_exit_declare(status)`。内核从当前执行上下文取得真实 ProcessId，原子停止该进程全部线程，固定 status/cause/时间/当时 grant snapshot，然后通过 D86 的内核保留生命周期通路向 PM 投递不可伪造的 `TerminationFact`。在该提交点之前，禁止回收任何会影响进程继续执行的资源。
 2. **reclaim commit**：PM 把进程置为 `Reclaiming`，根据该进程的资源所有者集合执行注销。每个参与者以同一 ExitOperationId 返回结构化 reclaim receipt；PM 在必要 receipt 齐全前不得宣告完成。
@@ -1586,68 +1601,146 @@ ExecutableObject
 
 ScriptOS `exec` 的原生语义不是 POSIX `execve` 的“原地替换当前进程映像”，而是向 assembler 提交一个受权的 `LaunchOperation`。shell 的前台执行、服务激活和应用持有 spawn capability 后的子进程创建都复用这条路径；调用方不能自行把 workspace 可写 bytes 映射成可执行页，也不能绕过 assembler 指定任意 loader。
 
-assembler 持有的启动控制面状态为：
+启动不是 PM 填字段的 create syscall，而是一条由五个权威协作完成的事务链：
+
+| 权威 | 只负责 |
+|---|---|
+| assembler | Action、PackageRevision、依赖闭包、namespace、初始授权和执行格式 |
+| Package Store | 经校验的不可变 code object 与内容身份 |
+| loader | 根据 exact NativeLoadPlan 装载/重定位并关闭写窗口 |
+| SYSTEM MM | 随机虚拟布局、MappingRecord、首栈、commitment 和 PagerBinding |
+| SoS kernel | 校验 capability/映射/PC/SP/W^X/代际并原子发布机制对象 |
+| PM | 提交许可、观察生命周期、记录死亡事实并协调回收；不能改变启动内容 |
+
+这里仅需要两种启动能力，不建立通用 `KernelPermit`：
 
 ```text
-Requested
-  -> Resolved
-  -> DraftAllocated
-  -> Prepared
-  -> StartCommitted
+LaunchAuthority                         # 长期、可撤销、受 scope 约束
+├── AuthorityId + Generation
+├── IssuerClass = WorkspaceAssembler | BootServiceSet
+├── WorkspaceGeneration + UserScope
+├── AllowedExecutionClasses / ABI revisions
+├── RevocationEpoch
+└── bounded draft/resource budget
+
+StartPermit                             # 一次、线性、只能 Move
+├── LaunchOperationId
+├── LaunchAuthorityGeneration
+├── ProcessId + LifecycleEpoch
+├── AssemblyRevision + PackageInstance
+├── InitialLayoutSeal
+├── InitialThreadPlan
+├── InitialHandleStaging
+└── PermitState
 ```
 
-| 状态 | 必须已经成立 | 对外可见性 |
-|---|---|---|
-| Requested | 收到绑定 ActionHandle 的受权请求，分配 LaunchOperationId | 没有 ProcessId，没有进程 |
-| Resolved | exact executable variant、runtime/loader、依赖、namespace 和初始 grants 已确定 | 仍没有 ProcessId，不可寻址 |
-| DraftAllocated | PM/内核分配带 generation 的不透明 ProcessId，打开 lifecycle attachment gate | 不可调度、不可发布 endpoint、不可接收普通 IPC |
-| Prepared | executable/runtime/deps、地址空间、StartupContext、初始 GrantSnapshot、首线程上下文和必要 attachment 全部安装并 seal | 仍不可运行；只允许启动事务参与者持有 draft handle |
-| StartCommitted | 内核完成唯一 StartCommit | 进程变为 Live，首线程进入 Ready，可以发布 ProcessHandle/StartFact |
+普通 assembler 持有 workspace-scoped `LaunchAuthority`；BootServiceSet 使用同一
+类型但 scope 进一步绑定 `BootGeneration + RootRoleOrdinal + RootImagePlanDigest +
+exact initial grants`。内核不保存“哪个 PID 是 assembler”的角色表。`StartPermit`
+不能 Duplicate/Delegate/Borrow，只能在 assembler 与 PM 之间 Move；Commit 前 Close
+等价于 abort，Commit 后 Close 只释放观察权。PublicationPermit、FinalizePermit、
+FaultReply 等其他一次性对象必须使用各自 type/schema，禁止多个 arena 以同一个
+`KernelPermit` raw type 产生碰撞或错型调用。
 
-assembler 决定“启动什么”，PM 只协调 generational Process 槽、生命周期记录、死亡
-事实和 snapshot；内核执行不可绕过的 `StartCommit` 线性化。普通进程只有 assembler
-可以 seal StartCommit permit，bootstrap/root 只有 immutable BootServiceSet 的 boot
-handoff 可以 seal；PM 可以提交/消费 permit，不能创建它，也不能填写或修改
-ExecutionContext。permit 必须同时绑定 exact `LaunchOperationId + AssemblyRevision +
-ProcessId/Generation + LifecycleEpoch + PreparedSeal`，不能把五块独立参数临时拼在
-一次 payload 里。
+assembler 的控制面与 AddressSpace 内部状态分别推进：
 
-`StartCommit` 在同一个 per-Process authority/lifecycle gate 中原子完成：
+```text
+LaunchOperation: Requested -> Resolved -> AddressSpaceBuilt
+                              -> DraftAllocated -> Prepared -> StartCommitted
 
-1. 校验 permit issuer class、PermitGeneration、LaunchOperationId、ProcessId、
-   AssemblyRevision、LifecycleEpoch 和 Prepared seal 仍逐字匹配，并以 CAS 把 permit
-   从 Prepared 变为 Consuming；
-2. 一次绑定 immutable `GrantSnapshot`、可信 `ExecutionContext`、已经预留完成的
-   `InitialHandleTable`、sealed `AddressSpace` 和唯一初始 `Thread`。这五者没有任何
-   一个可以在 Live 后补写；
-3. 关闭 Draft attachment gate，把 initial handles 从 operation escrow/reserved
-   状态发布为目标 Process local handles，同时把首 Thread 从 Created 发布为 Ready、
-   Process 从 Prepared 发布为 Live；
-4. 把 permit 置为 Consumed，生成内核盖章、不可伪造且引用上述 exact revisions 的
-   `StartFact`；
-5. 只有提交点之后，PM/assembler 才能发布 ProcessHandle，并按入口类型等待服务
-   Ready 或 Completion。
+AddressSpace: Building -> InitialLayoutSealed -> DraftBound
+                         -> Live -> Frozen -> Reclaimed
+```
 
-步骤 2–4 对外只有一个线性化点。任何校验、容量、generation、freeze/revoke 或
-mapping seal 失败都发生在这个点之前：Process 不变成 Live，Thread 不进入 Ready，
-initial handles 不可见，ExecutionContext/GrantSnapshot 也没有“只装了一半”的中间
-状态。重复提交同一 permit 返回原有 Consumed 结果；不同 permit 指向同一 lifecycle
-epoch 必须返回 `AlreadyCompleted/StalePermit`，不能启动第二次。
+`PreparedAddressSpace` 不成为新的公共对象类型；它只是 AddressSpace 的
+`InitialLayoutSealed` 内部状态。seal 固定初始 mapping 集合和 pager，不会永久冻结
+Live 进程后通过正式 MM 协议建立的新 heap/shared/file mapping。
 
-StartCommit 关闭的是 Draft 的初始装配窗口，不是把进程一生的资源集合永久冻结。进程进入 Live 后仍可以通过普通 typed resource protocol 获得动态 handle/mapping，但每次发布都必须按 D90 安装到当前 live lifecycle epoch；后续 freeze commit 才关闭这个 live attachment gate。这样初始授权不可在启动后被偷偷补写，正常运行期又不需要把所有资源预先穷举。
+StartPermit 状态只有一条提交边和一条取消边：
 
-`Requested/Resolved` 失败只释放 assembler 持有的 staging。分配 ProcessId 后的取消、
-映射失败、依赖对象失效或 StartCommit 拒绝都不得直接删除槽或绕过资源账本；draft
-资源以同一 ProcessId/LaunchOperationId 进入 D90，cause 记录 `StartFailed`、
-`Cancelled` 等。与此同时，尚未发布的 InitialHandleTable 按 operation staging 独立
-回滚：Move source slot 从 Escrowed 恢复为 Occupied，raw handle、slot 和 generation
-必须逐字不变，而不是关闭后重新签发一个“等价对象”的新 generation；Delegate
-source 从未失效，prepare 增加的 reserved reference 在 abort 时精确 release；目标
-reserved slot 从未对外可见。abort/rollback 以 LaunchOperationId 幂等，重复执行只能
-返回同一结果。
-StartCommit 之后的 runtime/WASM 初始化失败则是已经启动进程的
-`InitializationFailed`，只走 D90，绝不能回滚成“从未启动”或返还已经发布的 initial
-handles。重复 start/cancel/retry 必须返回同一事务状态，不能创建第二个半进程。
+```text
+Prepared -> Consuming -> Consumed(StartFact)     # Consuming 后不再允许失败工作
+Prepared -> Aborting  -> Aborted(StartFailure)   # Close/取消/authority或seal失效
+```
+
+`Consuming/Aborting` 是内核 gate 内的瞬时态，对用户不可观察。错误 target/type、非法
+descriptor 或未知 operation 在定位到有效事务以前无副作用返回；一旦有效 permit 的
+authority/revocation/mapping/seal 重查失败，则必须走唯一 Aborting 路径并缓存同一
+StartFailure，不能留在 Prepared 让调用者用已经失效的布局反复试探。
+
+初始布局与首 Thread 事实必须分开：
+
+```text
+InitialLayoutSeal
+├── AddressSpaceId + Generation
+├── LaunchOperationId + AssemblyRevision
+├── NativeLoadPlanDigest + MappingSetDigest
+├── CodeObjectBindings
+├── PagerBinding + PagerEpoch
+├── StartupData/EnvBlock MappingId
+├── LayoutRandomizationGeneration + EntropyQuality
+└── SealGeneration
+
+InitialThreadPlan                       # StartPermit 内部记录，不是 handle
+├── EntryMappingId + EntryOffset
+├── StackReservationId + InitialSpOffset
+├── TlsMappingId / TlsOffset
+└── ExecutionClass
+```
+
+入口和栈使用 `MappingId + offset`，而不是相信裸 PC/SP。SYSTEM MM 可以在 ProcessId
+尚未分配时先把栈归属到 `(AddressSpaceId, LaunchOperationId,
+StackReservationId)`；`StartPrepare` 成功时再原子绑定到
+`(ProcessId, ThreadId, LifecycleEpoch)`。
+
+正常启动顺序为：
+
+1. assembler 收到绑定 ActionHandle 的受权请求并分配 LaunchOperationId；此时没有 ProcessId；
+2. assembler 固定 executable/runtime/deps、namespace、EnvView 和 initial grants；
+3. SYSTEM MM 建立随机布局与首栈，loader 完成 eager relocation、RELRO、W^X 和
+   I-cache 同步，AddressSpace 进入 `InitialLayoutSealed`；
+4. `StartPrepare(LaunchAuthority, Move(AddressSpace))` 从 authority scope 派生
+   User/Workspace 身份，分配 Draft ProcessId 与初始 ThreadId，返回私有
+   ProcessHandle 和线性 StartPermit；调用者不能在 payload 中自报这些身份；
+5. `StartStageHandles(StartPermit)` 分批 staging InitialHandleTable，只接受 exact
+   generation 的 Move 与受限 Delegate；
+6. `StartCommit(StartPermit)` 完成唯一线性化，Process 进入 Live，初始 Thread 进入
+   Ready，并返回缓存的 StartFact。
+
+StartPrepare 返回的 ProcessHandle 仍是同一种 generational ProcessHandle，不新增
+DraftProcessHandle；但是 Draft 状态下只有私有查询/取消语义，service registry 和普通
+观察者不得在 StartCommit 前获得它。所有可能失败的容量工作必须在 Commit 前完成：
+Process/Thread/handle slots、ready-queue 节点、StartFact 槽和 lifecycle attachment
+全部预留。StartCommit 不能调用用户态服务或临时分配内存。
+
+`StartCommit` 在同一个 per-Process authority/lifecycle gate 中：
+
+1. 重查 LaunchAuthority/permit generation、revocation/deadline、LaunchOperation、
+   AssemblyRevision、ABI、AddressSpace/seal、PagerBinding 和全部 staged grants；
+2. 把 permit 从 `Prepared` 置为内部 `Consuming`，安装尚不可见的目标 HandleTable，
+   绑定 immutable ExecutionContext、AddressSpace 和初始 Thread；
+3. 校验 entry 位于当前 RX executable MappingRecord，SP 位于同代 RW+NX 栈且满足
+   ABI 对齐，guard 未映射，所有 code page 已 seal，整个 AddressSpace 不存在 W+X；
+4. 以 `Process Prepared -> Live` 作为唯一对外线性化点，同时发布初始 handles，
+   令 Thread `New -> Ready` 并进入已经预留的调度节点；
+5. 把 permit 置为 `Consumed`，生成绑定 ExecutionContext digest、InitialGrantDigest、
+   InitialLayoutSeal digest 和提交序号的 StartFact。
+
+当前授权事实始终是 Process 的 live HandleTable。`InitialGrantDigest` 只是 StartFact
+中的启动审计事实，不建立可传递、会随动态 handle 变化而过期的 GrantSnapshot
+授权对象。ExecutionContext 是 Process 的 immutable 内部记录，也不需要独立
+capability。重复提交同一 permit 返回缓存的 StartFact；其他 permit 命中同一
+lifecycle epoch 返回 `AlreadyCompleted/StalePermit`，不能启动第二次。
+
+`Requested/Resolved/AddressSpaceBuilt` 在 StartPrepare 前失败时没有 ProcessId，由
+MM 回收未绑定 AddressSpace/stack。StartPrepare 成功后，专属于本次启动的
+AddressSpace、stack、页表和 code mapping 已不可返还给 assembler；取消、seal 失效
+或 Commit 拒绝都以同一 ProcessId 进入
+`StartFailed -> Reclaiming -> Completed`。InitialHandleTable 的 Move source 则必须
+从 Escrowed 恢复 exact raw handle/slot/generation；Delegate release 新增 reference，
+目标 reserved slot 从未可见。abort 以 LaunchOperationId 幂等。StartCommit 之后的
+runtime/WASM 初始化失败属于 Live 进程的 `InitializationFailed`，只走 D90，不能
+倒退为“从未启动”或返还已经发布的 handles。
 
 #### 2.18.4 进程、线程、入口和服务发布是不同状态机
 
@@ -1669,14 +1762,14 @@ New|Ready|Running|Blocked -> Frozen -> Terminated
 
 进程可以有多个线程；一个或全部线程处于 `Waiting` 时，进程仍然是 `Live`。历史 POC 的 `ProcState::{Running, Blocked, Exited}` 曾把进程生命周期和线程调度混在一起，而且可能在所有映射尚未完成时先标记 Running。CORE-1 已删除这组混合状态并建立独立 Process/Thread 表。
 
-##### LIFE-1 当前实现切片：五对象 StartCommit 机制
+##### LIFE-1 当前实现切片：旧五对象机制与 D113 迁移债务
 
 `sos-kernel::lifecycle` 已把 `Draft -> Prepared -> Live` 和 D90 的
 `Live|StartFailed -> ExitPending -> Reclaiming -> Completed` 收成同一个
 host-testable authority gate。`declare_exit_with_waits` 在 freeze 提交点把该
 Process 的 bound WaitCore waiter 以 ProcessFrozen 终结，Waiting Thread 不会
 进入 ready queue。内核分配 Process 槽并绑定 ProcessId；Assembler 或
-BootServiceSet 才能密封内部 `KernelPermit`；提交点一次发布 GrantSnapshot、
+BootServiceSet 才能密封内部 `KernelPermit`；提交点一次发布旧命名的 GrantSnapshot、
 ExecutionContext、AddressSpace 令牌、首 Thread 和已经 staging 的
 InitialHandleTable，并盖章 `StartFact`。失败保持 Prepared 或进入 `StartFailed`，
 不把槽退回 Vacant，也不把 Thread 标 Ready。freeze commit 固定不可变
@@ -1688,7 +1781,9 @@ handle 经同一 gate 安装：install 先提交则进入 freeze snapshot，free
 `require_ipc_reclaim`，freeze 固定该需求；`IpcAuthority::provider_died` 成功后
 才允许记录 `ReclaimDomain::Ipc`。receipt 齐全后 finalize 才 `close_all`、释放
 Thread 槽、回收 StartPermit 槽，并以新 generation 复用 Process 槽，旧 ProcessId
-只命中 tombstone 上的 `CompletionRecord`。这仍不是生产路径：POC
+只命中 tombstone 上的 `CompletionRecord`。这套五对象/通用 KernelPermit 只证明
+原子 staging 与 D90 gate，必须按 D113 收缩为 Process 内部 identity+HandleTable、
+typed StartPermit 与审计 digest 后才可进入正式 ABI。这仍不是生产路径：POC
 `create_process`/`exit_process` 继续立即装配或销毁根/queue/初始 Thread。内核
 不得把 well-known PID 或镜像地址编成 BootServiceSet `ExecutionContext`，也不得
 在 freeze 后自行签发 MM/IPC reclaim receipt；那两条路径分别属于 BOOT-1 与 PM
@@ -1766,7 +1861,7 @@ NativeLoadPlan
 ├── RootElfObjectHash
 ├── MemberElfObjectHashes
 ├── DependencyEdgeBindings
-├── RelativeLoadBiases
+├── PlacementConstraints
 ├── SegmentMappingsAndFinalPermissions
 ├── EntryRva
 ├── RelocationBindings
@@ -1780,13 +1875,13 @@ NativeLoadPlan
 └── SourceAssemblyRevision
 ```
 
-每个成员内部仍保持 ELF `PT_LOAD.p_vaddr` 的相对关系；不同 ELF 之间的布局不是由各自 header 天然给出的，而是 plan 分配：
+每个成员内部仍保持 ELF `PT_LOAD.p_vaddr` 的相对关系；不同 ELF 之间的布局不是由各自 header 天然给出的。NativeLoadPlan 只固定对齐、重定位范围和必要 placement constraints，SYSTEM MM 在每个 AddressSpace 中生成 `ResolvedNativeLayout`：
 
 ```text
-actual address = process group base + object relative load bias + segment offset
+actual address = per-process randomized object base + segment offset
 ```
 
-调用跳转正确性来自确定的 symbol binding 和 relocation，不是简单把库“放得足够近”。group base 可以按进程变化以支持 ASLR；早期实现即使先使用确定性 base，plan 也必须保留相对表达，不能把固定 VA 变成永久 ABI。纯 PIC RX 页可以跨进程共享，GOT、TLS、可写数据和需要 base relocation 的页保持进程私有。
+调用跳转正确性来自确定的 symbol binding 和 relocation，不是简单把库“放得足够近”。group/member placement 由 SYSTEM MM 按进程独立随机化；无 approved entropy 时只能在 InitialLayoutSeal 中显式记录 DegradedNoEntropy，不能把确定性 base 冒充安全状态或永久 ABI。纯 PIC RX 页可以跨进程共享，GOT、TLS、可写数据和需要 base relocation 的页保持进程私有。
 
 #### 2.18.7 Native 依赖版本、符号绑定和多版本
 
@@ -1856,7 +1951,7 @@ Native ELF v1 采用最小扩展：
 - `NT_SOS_ABI`：note schema、NativeAbiId、KernelABIRevision requirement、TrapAbiClass、StartupAbiId、SDK/host interface set、对象角色、link model 和 dependency contract digest；
 - `NT_SOS_IMPORTS`：§2.18.7 的 dependency slot、版本、ABI、symbol-version 和 revision-pin requirements。
 
-完整 Package Manifest 不复制进单个 ELF：一个包可能包含多个 ELF/WASM、资源、服务接口和 state schema，`PT_SOS_MANIFEST` 会制造两份包权威。也不定义 `SHT_SOS_CAPABILITY`：ELF 最多声明自己需要某个 interface/ABI，实际 capability 只能由 AssemblyRevision/GrantSnapshot 授予。任何 ELF 字段、note、section、symbol 或 path 都不能扩大权限。
+完整 Package Manifest 不复制进单个 ELF：一个包可能包含多个 ELF/WASM、资源、服务接口和 state schema，`PT_SOS_MANIFEST` 会制造两份包权威。也不定义 `SHT_SOS_CAPABILITY`：ELF 最多声明自己需要某个 interface/ABI，实际 capability 只能由 AssemblyRevision/LaunchOperation policy 通过 StartCommit 安装进当前 HandleTable。任何 ELF 字段、note、section、symbol 或 path 都不能扩大权限。
 
 当前不分配 `PT_SOS_*`、`SHT_SOS_*` 或 `DT_SOS_*`。只有未来出现一种标准 `PT_LOAD/PT_TLS/PT_NOTE/PT_DYNAMIC` 和外部 NativeLoadPlan 都无法表达、且忽略后会破坏装载正确性或安全边界的新行为，才允许通过新 ADR 分配 OS-specific 编号。metadata 使用标准 `PT_NOTE/SHT_NOTE/SHT_PROGBITS` 即可，不因为编号范围存在就创造新类型。
 
@@ -1998,6 +2093,68 @@ HiveBase 的全机 PreserveCommitted 总量必须小于可靠容量扣除 machin
 `Residency=Pageable` 只表示“在语义允许时可以不驻留”，不允许丢掉不可重建 bytes。无 swap 时，已经写过的 Preserve anonymous page 即使标记 Pageable，也只能迁移，不能 `Resident -> Absent`。`Wired` 表示必须保持驻留，但可以是 Movable；`Pinned` 表示物理位置不可移动，并隐含 Wired。pager-critical code/data 通常 Wired+Movable，DMA buffer 为 Wired+Pinned。
 
 HiveBase 根据 MM 已授权对象的机械属性选择介质：DropAndReload+Movable 优先进入可迁移/可热拔层；Preserve 在没有认证 secondary backing 时只能位于可靠内存；Pinned 不能落入待 hot-unplug extent。未来若引入 swap，必须另行固定 workspace-scoped encryption/authentication、MemoryObject/page generation、nonce、防重放、写入原子性和故障恢复；“有一个磁盘文件”不构成 Preserve 保证。
+
+##### 每 AddressSpace 随机布局与系统管理的代码/栈（D115）
+
+程序只能声明 ELF 对齐、segment 相对关系、TLS、stack 上限等布局约束，不能选择最终
+用户虚拟地址。SYSTEM MM 为每个 AddressSpace 维护权威 `VirtualLayoutRegistry`：
+
+```text
+VirtualLayoutRegistry(AddressSpaceId, Generation)
+├── executable mappings
+├── dependency mappings
+├── private data / GOT / TLS / BSS
+├── heap reservations
+├── ThreadStackReservation[]
+├── shared mappings
+└── guard / reserved gaps
+```
+
+范围唯一性只在同一个 AddressSpace 内成立；系统级索引必须以
+`(AddressSpaceId, VirtualRange, MappingGeneration)` 为键。不同进程使用相同数值
+GVA 没有冲突，禁止为了“全机地址唯一”建立会降低熵、制造碎片并允许地址槽 DoS 的
+全局平面 VA 分配器。
+
+代码内容与代码地址是两张不同的账。Package Store 可以按
+`PackageObjectId + Version + ContentDigest + ABI + SealGeneration` 维护全局不可变
+code object，并让多个进程共享经过 seal 的 RX/RO 物理页；每个 Process 的虚拟基址、
+成员顺序和空洞仍由自己的 VirtualLayoutRegistry 独立随机化。GOT、TLS、BSS、private
+relocation 和其他 RW+NX 数据始终进程私有。装配图决定“映射哪些 exact code
+objects”，SYSTEM MM 决定“在这个 AddressSpace 映射到哪里”。
+
+正式 ScriptOS Native ELF 因而必须是可重定位的 `ET_DYN` PIE/PIC。不同 member
+可以独立随机 placement，调用正确性依赖 NativeLoadPlan 固定的 symbol binding、
+GOT/PLT 与 relocation，而不是要求 `/deps` 相对主程序保持某个写死距离；目标 ABI
+不接受要求固定最终 VA 的 `ET_EXEC`，也不接受 text relocation。loader 只能在 Draft
+阶段取得受限 W+NX relocation window；完成后撤销 W、建立 RX/RO/RELRO、执行
+`fence.i`，StartCommit 机械拒绝任何 W+X 或未 seal executable mapping。
+
+每个 Thread 的用户栈由 SYSTEM MM 独立建立：
+
+```text
+ThreadStackReservation
+├── AddressSpaceId + Generation
+├── StackReservationId + MappingEpoch
+├── ReservedRange + InitialCommittedRange
+├── GuardLow + GuardHigh
+├── InitialSpOffset
+├── MaximumGrowth
+├── provisional LaunchOperationId
+└── bound ProcessId + ThreadId + LifecycleEpoch?
+```
+
+栈始终 RW+NX，上下 guard range 永久不可映射；初始 SP 在 ABI 对齐下增加随机偏移。
+触及合法增长带才派发给 exact SYSTEM MM pager，超出 MaximumGrowth 或命中 guard
+直接成为 MemoryViolation。Thread/Process D90 必须撤销 reservation、等待映射与 fault
+闭合、清零物理页后才允许复用；多个 Thread 不能共享活动栈。
+
+ASLR 只是利用缓解，不是 capability 或内存安全边界。它必须与 W^X、NX、guard、
+mapping generation、页表用户不可写、调试/崩溃地址脱敏共同生效。正式启动从 Entropy
+Service/boot entropy 取得 per-AddressSpace seed；没有 approved source 时必须把
+`EntropyQuality=DegradedNoEntropy` 固定进 InitialLayoutSeal/StartFact，不能假装
+获得了安全随机化。基础本地进程可以按显式降级策略运行，依赖不可预测布局的安全
+操作 fail-closed。测试所需固定 seed 只能来自独立 test BootGeneration/AssemblyRevision，
+不能成为 production runtime mode 分支。
 
 #### 2.19.5 backing 与 page cache 只有一个提交权威
 
@@ -2724,9 +2881,8 @@ StartupContext
 ├── StartupData                 immutable, bounded, length-coded
 │   ├── EntryContractId
 │   ├── argv[]
-│   ├── env[]
-│   ├── action/display metadata
-│   └── non-authoritative identity summaries
+│   ├── EnvBlock mapping reference     absent only for NoEnvironment EntryContract
+│   └── ABI/action display metadata
 └── InitialHandleTable          typed, generational, rights-bounded
     ├── StandardInput?
     ├── StandardOutput?
@@ -2737,15 +2893,87 @@ StartupContext
     └── entry-contract-specific handles
 ```
 
-真实 `UserId/WorkspaceId/PackageInstanceId/ProcessId`、CAP snapshot、namespace
+真实 `UserId/WorkspaceId/PackageInstanceId/ProcessId`、当前 HandleTable、namespace
 revision 和 charge owner 仍由内核可信执行上下文与 assembler（root 为
 BootServiceSet）sealed LaunchOperation/StartCommit permit 绑定；PM 只保存并转交
 内核已盖章的 ProcessSnapshot，不能补填这些字段。`StartupData` 中即使存在便于
-展示的同名字段，也不构成授权依据。argv/env 是有界、长度编码的数据，禁止依赖
-NUL 扫描、调用者用户地址或无上限字符串。环境变量只能影响应用自己的普通策略：
-它不能选择 `/deps` 绑定、loader、pager、provider、namespace、DataGrant 或设备
-权限。`PATH` 在原生 shell 中至多是 action lookup 策略，不能把任意文件变成
-executable authority。
+展示的同名字段，也不构成授权依据。argv 与 EnvBlock 都是有界、长度编码、只读的
+启动投影，禁止依赖调用者用户地址或无上限字符串。环境变量只能影响应用自己的
+普通策略：它不能选择 `/deps` 绑定、loader、pager、provider、namespace、DataGrant
+或设备权限。`PATH` 在原生 shell 中至多是 `/bin` ActionView lookup 策略，不能把
+任意文件变成 executable authority。
+
+##### Workspace Environment Service：base、session branch 与 process snapshot（D116）
+
+workspace env 的唯一持久权威是 SYSTEM control workspace 中的统一 Workspace
+Environment Service，不是 shell 内存、assembler 临时 map、普通 VFS 文件或内核。
+服务实现用户不可替换，但值可以由持有相应写 capability 的用户工具修改；服务必须
+从 sealed caller context 取得 workspace/user scope，拒绝 payload 自报身份。
+
+同一个服务托管三层 revision：
+
+```text
+Workspace Base Environment             persistent, per WorkspaceGeneration
+        ↓ derive
+Session Environment Branch             per shell/session, persistent across shell handoff
+        ↓ seal for LaunchOperation
+Process Environment Snapshot           immutable EnvBlock mapped read-only
+```
+
+Workspace base 使用不可变 `WorkspaceEnvRevision`：
+
+```text
+WorkspaceEnvRevision
+├── WorkspaceId + WorkspaceGeneration
+├── RevisionId + ParentRevisionId
+├── CanonicalEnvironmentMap + ContentDigest
+├── CommitSequence
+└── AuthorIdentityFact
+```
+
+修改必须提交 `expected_revision + bounded mutations` 并以 CAS 产生新 revision；并发
+写冲突返回 `RevisionConflict`，不能 last-writer-wins 静默覆盖。base revision 属于
+workspace metadata，随 workspace snapshot/clone/rollback 选择 exact revision，不作为
+`/data` 中可绕过服务编辑的普通文件。服务自身通过声明 `NoEnvironment` 的普通
+EntryContract 由 assembler 启动，从而不形成“先有 env 才能启动 env 服务”的循环。
+
+普通 `export KEY=value` 修改当前 session branch；显式的
+`workspace-env set/commit` 才以具有 `WorkspaceEnvWrite` right 的操作更新 workspace
+base。多个 terminal/shell session 可以从同一 base 派生不同 branch；shell 替换、
+controller handoff 或 workspace 切出/切回不自动销毁 branch。进程内 `setenv()` 只改
+libOS 本地 overlay，既不写回 session，也不写回 workspace。持有 spawn/EnvDerive
+rights 的进程若要把 local overlay 传给新进程，必须向 Environment Service 提交有界
+mutation 派生新的 EnvViewHandle，再把 exact handle 交给 assembler；系统不隐式复制
+父进程内存中的字符串表。
+
+裸 RevisionId 不是选择凭证。Environment Service 签发 scoped `EnvViewHandle`：
+
+```text
+EnvViewHandle
+├── WorkspaceGeneration
+├── BaseRevision + SessionBranchRevision
+├── VisibleKeySet
+├── Expiration + RevocationEpoch
+└── ViewDigest
+```
+
+shell/spawner 向 assembler 交付 exact EnvViewHandle，而不是自报 `KEY=value`。assembler
+核对同一 workspace generation、EntryContract/package 声明的 key allowlist 和 view
+有效性；Environment Service 生成 canonical EnvBlock，SYSTEM MM 把它映射到 Startup
+Arena，InitialLayoutSeal/StartPermit 同时绑定 `EnvRevision + ViewDigest + MappingId`。
+运行中的 `getenv()` 由 libOS 直接读取该只读映射，稳态零 IPC；base/branch 后续更新
+只影响新 LaunchOperation。确需 live config 的应用必须另获显式 watch/service handle，
+不能让同一启动页在背后可变。
+
+key 大小写敏感并使用受限 ASCII identifier，value 为无 NUL 的 UTF-8；duplicate key、
+非法编码和超过单 key/value/总 map 上限的输入全部拒绝。canonical encoding 按 key
+排序；服务存字面值，不执行变量、`~`、command substitution 或路径展开。
+
+env 永不成为权限事实：cwd/namespace/stdio/DataGrant/device 走 typed handles，真实
+身份走 sealed ExecutionContext，secret/token 走 credential capability。`HOME`、
+`PWD`、workspace id 等兼容字符串至多是显示提示，任何 provider 都不得据此授权。
+Environment Service 故障不影响已有 EnvBlock；需要 env 的新启动在 Resolve 阶段
+fail-closed，只有 EntryContract 明确声明 `NoEnvironment` 才可在服务不可用时继续。
 
 handle 不做 Unix 式“复制整个父进程 fd table”隐式继承。shell/调用者只能向
 assembler 提交期望的 stream binding 与自己有权提供的 source handles；assembler
@@ -2764,7 +2992,7 @@ StartCommit 返回后必须统一回收；把它放进初始表会把临时调�
 消费 escrow；abort 则把原 source slot 恢复为 `Occupied`，raw handle/slot/generation
 逐字不变。禁止先 Close 推进 generation，再“补发一个差不多的 handle”；那会破坏
 等待者、审计和幂等重试。所有启动数据、初始 handles、stream endpoint attachment、
-ExecutionContext、GrantSnapshot、AddressSpace 和首 Thread 都在 Draft/Prepared
+ExecutionContext、AddressSpace、首 Thread 和目标 HandleTable 都在 Draft/Prepared
 阶段建立，并与 D90 lifecycle gate 一起由 `StartCommit` 一次发布；提交前失败必须
 原子撤销已经 escrow/reserve 的 handles，提交后不得再偷偷补 stdin、身份或扩权。
 
@@ -3259,7 +3487,9 @@ PreparedKernelOperation
 - 普通进程只能由 assembler 在完成 LaunchOperation 后 seal StartCommit permit；
   bootstrap/root 只能使用 BootServiceSet boot handoff seal 的 permit。PM 可以协调
   generational Process slot 并提交 permit，但不能创建、改写或补填其中的
-  ExecutionContext/GrantSnapshot/initial handles；
+  ExecutionContext/InitialHandleTable/initial thread facts；普通启动的 target 是
+  workspace-scoped LaunchAuthority，root permit 则被 BootServiceSet 约束到 exact
+  BootGeneration/role/image plan，内核不维护 PID/角色授权表；
 - MM 维护 MemoryObject/MappingRecord、commitment 和权限策略，内核只消费 exact mapping/thread-stack permit 修改 PTE/调度对象；
 - PM 在 D90 receipts 齐全后持 finalize permit 请求内核销毁进程机制对象；
 - HiveBase gateway 对 workspace、G-stage extent、power/resource operation 重新校验 origin 和 HS authority，不让 VS kernel 成为裸 SBI 代理；
@@ -3432,13 +3662,32 @@ pointer、第二套 wait/exit 状态机或旧 ABI compatibility branch。
 **Native 陷入 ABI 迁移（D110）**：当前 0–12、PID Message、raw console/workspace 转发、process_create/map_block/watch 和“编号永久只追加”只保留 POC 证据。目标以 exact KernelABIRevision 启动 Native ELF，只保留 cap_invoke、wait_control、current_execution 三类逻辑 trap；策略服务先生成 one-shot permit，内核只做 handle/等待/上下文/PTE 等机械提交。Native/WASI/SYSTEM 复用同一 capability 语义，不维护旧 syscall compatibility。
 **明确后置**：异构算子队列调度、统一虚拟内存、自研组网、UB 网络、进程行为审计全量实现、GUI（定位于用户层应用，见 D20）。
 
+### 3.1 M1「最小相对完善系统」里程碑范围（D111，2026-08-20 用户确认）
+
+**定位**：M1 是目标架构的第一个端到端中间里程碑。它的验收集小于 PLAN「完成的定义」十五条，但**不推翻任何目标架构决策**：M1 外特性仍以本文档为目标继续有效，M1 只是不为它们设验收门。取舍原则 = **架构骨架必须完善且正确**（全部适用权威边界符合 D66–D116、无 POC 旁路残留），并且最小用户路径必须真实可用。
+
+**M1 验收集（全部满足才算 M1 完成）**：
+
+1. **微内核主干**：formal ABI v1（`cap_invoke`/`wait_control`/`current_execution`）是 VU→VS 唯一陷入面；旧 syscall 0–12、PID Message、raw console/time/workspace passthrough 全部删除；Process/Thread、generational handle、统一 wait core、EndpointHandle IPC、typed LaunchAuthority/StartPermit、StartCommit/D90 全部生产化。骨架支持多 Thread，但 M1 只运行每进程一个 Thread。
+2. **内存**：VS 4KiB 页、MemoryObject/MappingRecord、commitment 四态、per-AddressSpace VirtualLayoutRegistry、系统管理的随机 code/heap/stack、永久 guard、exact PagerBinding 逐 fault 协议；backing 仅 anonymous zero + sealed initial Native image + stack demand growth。CoW、通用 file-backed/shared writable mapping、FaultPermit、demand package page reload 不在 M1。
+3. **可信启动**：BootGeneration bundle 来自 persistent raw store 的受保护 boot slot；内核验证并只先提交 PM，PM 从 InitialHandleTable 消费 exact root StartPermits。QEMU loader、内核硬编码五角色表和 runtime NORMAL/VERIFY 分支均不属于启动权威。
+4. **包与装配**：Package Store 完成 workspace 本地下载 staging → hash/manifest 校验 → SYSTEM 不可变 PackageRevision promote → ready receipt；assembler 完成 AssemblyRevision、`/bin` 只读 ActionView、`/app`、`/deps`、多版本 direct binding 和激活更新。FAT `/disk/bin` 不再提供 executable bytes。
+5. **Native 工具链**：Rust custom target、linker policy、CRT/`_start`、panic/allocator、StartupData/EnvBlock parser、最小 libOS 和 package builder 能产生并验证真实 `ET_DYN` PIE ScriptOS Native ELF；先闭合 single-member LoadPlan，再以至少一个真实多 member/relocation corpus 证明 `/deps`，不把“只支持 `R_RISCV_RELATIVE`”与多 ELF 同时冒充完成。
+6. **VFS 与容量**：typed Namespace/Directory/File handle、`/bin`·`/app`·`/deps`·`/tmp`·`/data/<username>`·`/safe` 基本语义可用；M1 支持 capability-scoped symlink、工作目录、创建/读写/rename/unlink 和 system/others/own 脱敏容量视图。hardlink、动态 mount 与完整 quota 策略后置。
+7. **env、标准流和交互**：Workspace Environment Service 提供 base revision、session branch 与只读进程 EnvBlock；shell 是普通 Action，至少支持命令解析、`export`、cwd、启动、退出码、重定向与真实并发 pipeline；stdio 为显式 ByteSource/ByteSink，pipeline 为有界 ByteChannel；单 SYSTEM Terminal Provider/单 TerminalSession 完成 UART adapter、输入、输出与有界 backpressure。多 session、ControllerHandoff、workspace focus 切换后置。
+8. **应用闭环**：核心命令集以 Native ELF PackageRevision 安装并经 `/bin` ActionHandle 启动，能够查看/修改 `/data/<username>`、使用 env/cwd、组成 pipeline、观察 CompletionRecord，并在失败时得到结构化结果；不接受由 harness 直接调用旧服务路径代替用户闭环。
+9. **数据与关机**：workspace data/env/assembly revision 的最小 snapshot/rollback/clone 投影闭环；POWER-1/2/3 的单 workspace 形态可用，clean 只由 durable flush + BootSessionClosed 证明，重启后持久对象、引用和 active revisions 一致（T6）。
+10. **熵与验证**：Entropy Service 接口与 DegradedNoEntropy 形态就位；本地 handle 安全不依赖随机，无 approved source 时 secure operation fail-closed；T0–T4 + T6 全过（`-smp 1`），所有 production test-mode 分支和 M1 对应 POC 旁路归零。T5 多 hart 不属 M1 门。
+
+**M1 明确不验收（目标不变、仅后置）**：WASM 执行轨（D92）；轻量沙盒级 workspace（§5 未决问题 1）；多 workspace 并行与 focus 切换事务化（D106）；多用户隔离的完整 enforcement（对象标签仍必须正确）；网络渠道与分布式同步；每进程多 Thread 与完整 TLS；CoW 与通用 file-backed/shared writable mapping；hardlink、普通应用动态 mount 和完整 quota 策略；多 TerminalSession/ControllerHandoff；AUDIT-1 全量审计；DEV-2 完整设备生命周期；Component/WIT；direct handoff/register-inline 等 IPC 快路径；Linux 兼容、GUI、IR checkpoint、异构调度、UB、自研组网。
+
 ## 4. 已确认决策记录（ADR 摘要）
 
 本节按时间保留 ADR 编号和实现证据。**后编号 ADR 可以取代前编号 ADR；被取代的旧行只用于解释历史实现，不再约束目标架构。** 本轮主要取代链为：D12→D68/D77，D19 的执行优先级→D91→D92，D22→D70，D26/D50 的设备数据面→D72/D87，D31/D33/D34 的 PID/平面名/无限回收 POC→D82–D89/D94/D96/D101/D110，D36/D43/D48/D49 的编排归属→D66，D37→D74，D38/D39/D42→D71，D41/D45→D69/D70，D44/D46 的固定 cache→D67/D94，D43 的退出协议→D90，D46 的手写 WASM 子集定位→D91/D92，D65 的“VS 默认 2MiB、4KiB 后置”→D93，D78 的单一 Owner/未定义 commitment→D94/D95，D89 的抽象分页快路径→D96/D97，shell exit/PM 固定 shutdown cascade/guest SRST→D99，单 ProcessContext 调度/Blocked 标志/裸 rdtime→D100–D102，raw getchar/直接 UART/固定 shell PID→D105–D107/D110，W-block capture/status 与 `/tmp/.pipe`→D103/D104，当前 0–12/裸 PID-GPA/workspace passthrough/append-only 编号纪律→D110。
 
 | # | 决策 | 理由 |
 |---|---|---|
-| D1 | 研究型探索，非产品 | 复杂度预算低，验证想法优先 |
+| D1 | **已由 D111 的可用里程碑取代**：仍允许研究性推倒错误 POC，但正式路线必须形成真实可启动、可交互、可持久恢复的 OS | 避免“研究项目”成为长期保留不可用旁路或只完成孤立机制的理由 |
 | D2 | RISC-V + QEMU，H 扩展 | 与文档一致，虚拟化验证需要 |
 | D3 | 全 Rust | 与 rustsbi/lore 一致，统一工具链 |
 | D4 | 复用基础设施，自研核心 | 控制工作量，核心机制自研 |
@@ -3537,7 +3786,7 @@ pointer、第二套 wait/exit 状态机或旧 ABI compatibility branch。
 | D81 | 不新增通用 supervisor；PM 是 boot generation 的首个 VU 生命周期根，只按 immutable BootServiceSet 维持 exact root roles。普通恢复策略仍属 assembler。PM 死亡导致 workspace generation 重启；assembler/Package Store/block root 可局部有界恢复，故障期间已有 sealed 运行态继续、新控制面操作 fail closed。AssemblyHead 使用 OperationId journal + CAS 唯一提交点；预算耗尽逐级升级至 generation rollback/recovery | 避免 PM/assembler 循环依赖，同时不新增第二套进程或授权权威 |
 | D82 | versioned interface 的每个 OperationId 显式声明 `Invoke`（有界请求/回复）、`Send`（异步事件）或 `Stream`（共享数据流）；三者共用 EndpointHandle、可信身份、CAP、deadline、取消、错误和审计语义。小参数 inline，大数据只走 typed attachment | 不把所有 IPC 强制成一种同步模型；按业务依赖选择最低总成本路径 |
 | D83 | assembler 在激活期把 InterfaceId 解析到 exact provider；IPC 管理服务据此建立 endpoint，微内核签发 per-process generational EndpointHandle。稳态调用不重新查名字/包/grant，不允许 receiver PID 公共寻址；provider 死亡推进 endpoint epoch 使旧 handle 精确失效 | 同时消除运行期重解析成本、PID 复用劫持和服务名伪造 |
-| D84 | 调用身份、CallId、origin/current sender、workspace/package、GrantSnapshot、delegation、charge owner、deadline/revocation 与 audit trace 均由内核/可信 gateway 盖章。有效下游权限取 endpoint、provider、origin 委托、resource handle、deadline/budget 和 gateway policy 的交集；reply 使用一次性 continuation，handle 仅可 Borrow/Move/收窄 Delegate。handle 的 operation budget 只在 exact interface domain 内解释，40-byte attachment 显式携带 ceiling；CPU/内存/I/O 等多维资源仍由 CallContext/BudgetSet 计量 | 防止 payload 身份伪造、confused deputy、伪造回复、越权委托、预算跨域洗白与陈旧调用 |
+| D84 | 调用身份、CallId、origin/current sender、workspace/package、当前 HandleTable epoch、invocation grant digest、delegation、charge owner、deadline/revocation 与 audit trace 均由内核/可信 gateway 盖章。有效下游权限取 endpoint、provider、origin 委托、resource handle、deadline/budget 和 gateway policy 的交集；reply 使用一次性 continuation，handle 仅可 Borrow/Move/收窄 Delegate。handle 的 operation budget 只在 exact interface domain 内解释，40-byte attachment 显式携带 ceiling；CPU/内存/I/O 等多维资源仍由 CallContext/BudgetSet 计量 | 防止 payload 身份伪造、confused deputy、伪造回复、越权委托、预算跨域洗白与陈旧调用 |
 | D85 | 同一微内核内合格的 `Invoke` 可走 direct handoff：caller 等待，内核在 provider 地址空间和 provider-owned stack 上建立 InvocationContext，捐赠有界调度预算/优先级/deadline并以一次性 continuation 返回。只迁移调度上下文，不迁移 caller 身份/CAP/用户栈；跨 workspace/机器不得 direct handoff | 获得 RPC-like 低延迟，同时保持地址空间、身份和能力隔离 |
 | D86 | IPC 使用有 quota 的弹性普通 pool、低水位预扩容和内核专有 reclaim reserve；stack 服从 guard+demand growth。下游消耗默认归因 OriginExecutionContext，provider OwnCall 自行计费。E6/D33/D34 的“回收直到成功”被有界 attempt/time/resource budget 取代，耗尽返回 ResourceExhausted，reserve 失效升级 generation unhealthy | 保证回收控制面 liveness，同时关闭无限重试、资源洗白和 reclaim livelock/DoS |
 | D87 | 共享内存零拷贝只能通过 typed SharedRegionHandle/BufferHandle，使用 CallerOwned/ReadBorrowed/WriteTransferred/Returned/Revoked ownership；裸 VA/GPA/HPA 不得作为 capability，默认禁止跨信任域 SharedMutable。驱动/块/网络采用 typed IPC 控制面 + credit ring/buffer 数据面，仍服从 D72 的 MMIO/DMA/IOMMU/bounce-buffer 边界 | 吸收 address-token/数据面性能收益而不牺牲类型、撤销、所有权和设备隔离 |
@@ -3556,7 +3805,7 @@ pointer、第二套 wait/exit 状态机或旧 ABI compatibility branch。
 | D100 | Process 持有地址空间、身份、共享 handle/CAP table 和 D90 生命周期，Thread 是内核唯一可调度实体并拥有寄存器、stack/TLS、wait/fault、预算和 ISA/execution-class tag；语言 task/future/fiber 只存在于用户 runtime。StartCommit 发布初始 Thread，后续创建与 mapping/lifecycle gate 原子关联；thread_exit 只结束自身，唯一 live-thread 1→0 转换触发一次 Process D90，process_exit 冻结全部 Thread；未处理的同步硬件 fault 默认终止共享地址空间的整个 Process | 消除一 ProcessContext 同时承担地址空间、线程、队列和调度状态的混淆，在不增加第三套内核 task 实体的前提下支持 Native/WASM runtime、多线程、join、D90 和未来异构 execution class |
 | D101 | 内核只提供一个 wait core：既有 typed handle 通过 WaitSource/readiness sequence 进入 bounded wait_many，空集合+deadline 表达 sleep；每 Thread 至多一个 generational WaitId，registration 后二次检查关闭 lost wake，ready/timeout/cancel/revoke/death 以 terminal CAS 保证只入队一次，恢复时重新 poll/copyout，禁止 wake 跨上下文写保存的用户 VA。异步 Invoke 以 caller-side InvocationHandle 成为 source；AtomicWait 把 local VA 解析为 MemoryObject+offset+SyncEpoch 并绑定 MappingEpoch，支持 spurious wake，不把 VA 当 capability。初期不提供持久 WaitSet、kernel mutex/condvar/semaphore 或 PI-futex | 让 IPC、pager、completion、shutdown、runtime synchronization 共用可证明的等待/取消边界，关闭检查后睡眠、ABA、重复 enqueue、buffer unmap 任意写、超时伪装业务回滚和共享地址伪造，同时控制内核对象数量 |
 | D102 | HiveBase 持有 machine-generation BootMonotonic，时间值绑定 ClockEpoch；kernel wait、IPC/CAP/shutdown/reclaim 使用 absolute monotonic deadline，workspace time view 在后台/freeze 时继续前进，wall clock 不参与安全判断，reboot/不连续恢复推进 epoch。runtime 自管 timer heap，初期无公共 Timer 对象；ready queue 为空时内核编程最近 deadline 并 WFI，不能把全部 Waiting 当死锁 halt。SYSTEM root 仍走相同调度器，只能从 BootServiceSet 获得有界、可计费的 recovery CPU reserve | 防止 wall-clock 回拨、freeze 延长授权、相对 timeout 漂移和无工作即停机，同时给 pager/PM/shutdown 在资源压力下留下可审计的最小推进预算而不创建无界 SYSTEM 特权 |
-| D103 | StartupContext 分为有界不可变 StartupData 与显式 InitialHandleTable；argv/env 不产生权限，stdio/working-directory/namespace 等按槽传递 generational typed handle，未列出 handle 不隐式继承。普通 ExecutionContext/GrantSnapshot 只能由 assembler sealed StartCommit permit 给出，root 只能来自 BootServiceSet handoff；PM 只协调/提交不能补填。GrantSnapshot、ExecutionContext、InitialHandleTable、AddressSpace 与首 Thread 由 StartCommit 一次发布；initial staging 只允许 exact-generation Move 与受限 Delegate，拒绝 invocation-local Borrow；commit 前重查 revocation/deadline，abort 恢复 Move 原 generation 并 release Delegate reservation | 防止环境字符串、PM/PID、父进程 fd 表、启动后补身份/handle、Borrow 生命周期升级或裸 UART 成为隐藏授权面，并让 Native/WASM 共用同一执行输入输出契约 |
+| D103 | StartupContext 分为有界不可变 StartupData/EnvBlock 与显式 InitialHandleTable；argv/env 不产生权限，stdio/working-directory/namespace 等按槽传递 generational typed handle，未列出 handle 不隐式继承。普通 ExecutionContext 只能由 assembler scoped LaunchAuthority seal，root 只能来自 BootServiceSet handoff；PM 只协调/提交不能补填。Process 内部 identity+HandleTable、AddressSpace 与首 Thread 由 StartCommit 一次发布，StartFact 只保存 initial grant digest；initial staging 只允许 exact-generation Move 与受限 Delegate，拒绝 invocation-local Borrow；commit 前重查 revocation/deadline，abort 恢复 Move 原 generation并 release Delegate reservation | 防止环境字符串、PM/PID、父进程 fd 表、启动后补身份/handle、Borrow 生命周期升级或裸 UART 成为隐藏授权面，并让 Native/WASM 共用同一执行输入输出契约 |
 | D104 | 标准输入输出采用 ByteSource/ByteSink；匿名 ByteChannel 提供 bounded credit、partial I/O、WaitSource、AtomicWriteLimit、last-writer EOF 与 all-reader BrokenStream。文件重定向复用同一接口，pipeline 的 stages 独立准备并并发 StartCommit；CompletionRecord/ProcessHandle 取代 W-block status，当前不引入内核 process group | 取代固定 capture 区和 `/tmp/.pipe` 顺序模拟，在不复制 POSIX 全套对象的前提下获得真实 backpressure、close、失败回收和 shell 可组合性 |
 | D105 | SYSTEM Terminal Provider 持有 InteractiveSeat、workspace-scoped TerminalSession、presentation/profile 与 seat/controller/foreground binding；应用 stdio稳定连接 TerminalSession，workspace 切换只替换外侧 SeatBinding。detach 不 EOF，后台输出留原 session；scrollback有界且截断显式，可靠输出必须使用 lossless file/log sink | 让 A/B workspace 可往返切换且不改写每个进程 stdio，分离物理设备、虚拟终端、调度和持久日志，并阻止后台输出串线 |
 | D106 | WorkspaceFocusOperation 由 HiveBase 以 FocusEpoch 唯一线性化；Terminal Provider 只提供 exact generation/epoch/deadline 的 one-shot SeatBindingPermit。FocusEpoch、SeatBindingEpoch、ForegroundEpoch、ControllerEpoch 分离；旧 InputBatch 不得重标，新旧切换窗口 input fail-closed。pre-commit失败保留旧 focus，post-commit provider失败保持新 focus并对账，不静默回滚 | 关闭旧输入重放、A/B 双投递、provider伪造 focus、slot ABA、准备失败先冻结旧 workspace以及跨 shutdown/restart 错接 generation 等竞态 |
@@ -3565,7 +3814,23 @@ pointer、第二套 wait/exit 状态机或旧 ABI compatibility branch。
 | D109 | 本地 capability/handle/CallId 的不可伪造性来自 authority-local typed table、CallerContext、generation/epoch 与不复用纪律，不依赖随机编号。随机字节由用户不可控的单一 SYSTEM Entropy Service 通过显式 RandomInterface 提供；approved source 经授权 driver/HiveBase sealed input 进入，Native/WASI 不得 ambient fallback。无安全熵时最小本地系统进入 DegradedNoEntropy 继续运行，但密钥、不可预测 token 和无独立 nonce 唯一性证明的安全操作 fail-closed。provider state 不进入 workspace snapshot/clone/rollback，崩溃后必须 fresh reseed；VERIFY deterministic provider 只存在于无生产 signing/enrollment capability 的专用测试装配 | 让本地微内核安全不被硬件 RNG 可用性绑架，同时不把时钟、PID、固定 seed 或恢复后的旧 DRBG 状态伪装成密码学安全随机；统一 Native/WASM random 接口并关闭低熵启动、source 伪造、回滚重复流、reply 自动重放、耗尽攻击和测试熵污染生产边界 |
 | D110 | 正式 Native VU→VS ABI 完全取代当前 0–12 POC，不承担旧编号兼容；Native ELF/NativeLoadPlan/StartCommit exact 匹配 KernelABIRevision。逻辑陷入面只保留 `cap_invoke`、`wait_control`、`current_execution`：target handle type/revision 分隔 operation schema，blocking invoke/receive 只融合 D101 wait core；大参数使用 typed BufferHandle，除 AtomicWait 外不把 local VA 当 capability。HandleAttachment 固定 40 bytes；Restrict/Duplicate 使用 exact 32-byte GrantRestriction，Close 无 descriptor/deadline且不依赖 provider/object 存活。进程/线程/映射/workspace等策略先由 assembler/BootServiceSet/MM/HiveBase生成 exact one-shot permit，PM 只能机械协调/提交；文件、terminal、包、设备、随机和 service policy不成为 syscall。ProcessExitDeclare 只做 D90 freeze且无需 PM批准；Native/WASI/SYSTEM复用同一能力语义，Linux personality后置 | 把“极简微内核”落实到真实 trap边界，删除 PID/GPA/raw console/SBI passthrough和内核策略入口；同时关闭 generic invoke类型混淆、attachment半转移、预算丢失、PM自填身份、阻塞双状态机、pageable pointer递归 fault、trap寄存器泄漏、退出半回收和旧 ABI残留，并允许 direct handoff/register inline 等性能优化在同一安全语义内实现 |
 
-> D66–D110 均为 2026-08-19 至 2026-08-20 原始设计核对与后续 IPC/进程生命周期/执行载体/内存 pager/关机/线程等待时间/交互终端/namespace/安全熵/Native ABI 讨论中确认的目标决策。D82–D110 先更新本手册；在全部架构短板讨论完成前，不单独刷新 PLAN 或专题实现文档。
+> D66–D116 为 2026-08-19 至 2026-08-21 原始设计核对与后续 IPC/进程生命周期/执行载体/内存 pager/关机/线程等待时间/交互终端/namespace/安全熵/Native ABI、可信启动、地址随机化与 workspace env 讨论中确认的目标决策。权威手册、ABI 与 PLAN 必须同步更新，代码现状只作为迁移证据。
+
+### M1 里程碑范围收束（2026-08-20，用户确认）
+
+| # | 决策 | 理由 |
+|---|---|---|
+| D111 | M1「最小相对完善系统」不是机制演示：单 hart/单 UserId/单 normal workspace 下，formal ABI、PM-first boot、4KiB pager、Package Store/assembler/Native 工具链、typed VFS+symlink+容量、Workspace Environment Service、单 TerminalSession、shell/coreutils/pipeline、持久 revision 与关机必须形成真实用户闭环；WASM、多 workspace focus、多用户完整 enforcement、多线程和性能快路径后置。完整验收集见 §3.1 | 关闭“架构骨架存在但系统无法实际使用”的范围漏洞，并让每个 M1 组件都能被公开用户路径验收（2026-08-21 用户确认） |
+| D112 | P1 采用**增量构建、一次 runtime cutover**：formal ABI/handle/wait/IPC/StartCommit/最小服务与外部 harness 可以在独立代码路径逐步完成，但 production 不引入双 dispatcher、per-service strangler、legacy↔new bridge 或跨世界发现。切换里程碑在同一原子变更中启用 0/1/2、切换完整最小服务闭包和 BootGeneration、删除旧 0–12/Message/loader/VERIFY production path；旧 POC 由 Git branch/worktree 保存 | 目标主干的强依赖使按服务切换需要额外兼容 ABI、身份桥和双生命周期，复杂度大于一次切换；独立构建/测试仍能控制风险（2026-08-21 用户确认） |
+
+### StartCommit wire 与启动契约收束（2026-08-20，用户逐项确认）
+
+| # | 决策 | 理由 |
+|---|---|---|
+| D113 | 启动授权使用长期 scoped `LaunchAuthority` 与线性 Move-only `StartPermit`，删除 generic KernelPermit；StartPrepare 从 authority 派生用户/workspace身份并绑定 sealed-unbound AddressSpace，StartPermit 内部保存 InitialThreadPlan（MappingId+offset），StartCommit 原子发布 Process 内部 ExecutionContext/HandleTable、AddressSpace 和初始 Thread。InitialGrantDigest 只进 StartFact 审计，不存在作为当前授权的 GrantSnapshot 对象；Permit 重复提交幂等，commit 前 Close=abort。具体语义见 §2.18.3 和 `NATIVE-ABI.md` §4.3 | 消除 payload 身份、内核角色表、permit type 碰撞、PC/SP 所有权混淆、过期 snapshot 权威和五对象人为拆分（2026-08-21 用户确认） |
+| D114 | M1 BootGeneration bundle 来自 persistent raw store 的受保护 boot slot，包含不定长 exact RootProcessSpec/DAG/Wired RootImagePlan；kernel boot verifier 机械准备 root 并只先 StartCommit PM，PM 从自己的 InitialHandleTable 消费其余 exact StartPermit。QEMU loader 不提供 root bytes，内核不并行启动固定五角色；交互 generation 必须包含 Terminal Provider，正常包闭环必须包含 Package Store。M1 单 generation，root 失败进入 unhealthy→受控重启，不做原地替换 | 恢复 PM 作为生命周期/死亡事实根，同时避免 boot 对 pager/Package Store 的循环依赖和“loader 已降权但仍是 bytes 来源”的矛盾（2026-08-21 用户确认） |
+| D115 | 所有用户 code/deps/private data/heap/thread stack/shared mapping 由 SYSTEM MM 在每个独立 AddressSpace 内随机分配并登记；跨进程 GVA 不要求唯一。不可变 RX/RO 物理页可共享，虚拟 placement 独立；Native ELF 必须 PIE/PIC，栈由系统 reservation+guard+demand growth 管理，StartCommit 校验 PC/SP、mapping generation、seal 与 W^X。熵不足显式记录 DegradedNoEntropy | 以统一 MappingRecord/VirtualLayoutRegistry 提供 ASLR 和利用缓解，同时避免全局 VA 表的碎片、低熵与 DoS；随机化不替代 capability/W^X/NX（2026-08-21 用户确认） |
+| D116 | SYSTEM Workspace Environment Service 按 WorkspaceGeneration 托管 immutable base revision、session branch 和 process snapshot；shell `export` 修改 session branch，显式 workspace-env commit 才更新 base。LaunchOperation 必须提交 exact EnvViewHandle，服务生成只读 EnvBlock 映射到 Startup Arena；env 非权限，身份/资源/secret 分别走 sealed context、typed handle/credential。Environment Service 以 NoEnvironment EntryContract 自举，不增加 ConfigView 服务 | 统一多 shell、持久化、并发 CAS、snapshot/rollback 与零 IPC getenv，同时阻止 env 成为 ambient capability 或由 assembler/shell 任意伪造（2026-08-21 用户确认） |
 
 ## 5. 未决问题
 
@@ -3578,10 +3843,11 @@ pointer、第二套 wait/exit 状态机或旧 ABI compatibility branch。
 7. ~~**UART RX 中断路由的 guest 面语义**~~ → **已收口（D105/D106）**：D60 的 raw getchar 轮询只用于 POC；正式输入经 SYSTEM Terminal Provider 的 typed ByteSource/TerminalEvents、WaitSource 与 epoch 路由，UART RX 中断只负责唤醒可信 input adapter，不决定 workspace/session。
 8. **IPC 剩余定量默认值**：D82–D89/D110 与 `docs/NATIVE-ABI.md` 已固定对象、权限、状态、cap_invoke 边界、handle 位宽、inline/attachment 上限、40-byte attachment、32-byte GrantRestriction 和失败语义；最大调用深度、队列/warm pool/reclaim 预算、各 interface 的 operation budget 单位及 schema 编码仍需基于 QEMU/真机基准形成独立可测试规格。这些数值可以调优，但不得重新引入 PID 寻址、裸地址 capability、跨 interface budget 换算、无界资源或 payload 身份。
 9. **内存/pager 具体 ABI 与定量值**：D93–D98 已固定 MemoryObject/MappingRecord、4KiB VS 页、commitment、PagerBinding/FaultContext/FaultReply、FaultPermit、page-cache 权威、Wired 闭包、失败与恢复语义；实现前仍需用独立可测试规格固定 handle/epoch 位宽、FaultContext 字节布局、每线程 FaultWait 大小、recovery/oplog 编码、PTE software bits、ASID/VMID 分配、最大 mapping/fault 数、commit/reserve 默认值和基准阈值。这些数值可以调优，但不得重新引入裸地址、应用自选 pager、匿名 overcommit、双 page cache 或 G-stage fault 普通补页。
-10. **启动、线程与二进制剩余编码**：D92/D100–D104/D110 已收口 assembler-authoritative exec、LaunchOperation、sealed StartCommit permit、PM 非身份权威、StartupData/InitialHandleTable、typed stdio、Process/Thread/用户 task 分层、三类逻辑 trap、permit consumption、Thread/process exit、统一 wait/AtomicWait、monotonic deadline、WASM 实例化时机、NativeLoadPlan、ELF requirement/selection 和双轨优先级；`docs/NATIVE-ABI.md` 已固定 KernelABIRevision/TrapAbiClass、RISC-V trap number、argument/result/preserved registers、integer execution class、`sstatus` mask、inline/BufferHandle descriptor、slot/type、WaitSpec/result、AtomicWait width和 ClockEpoch/deadline 线级编码。实现前仍需固定 ExecutionContext/GrantSnapshot/StartPermit 的具体字段位宽、argv/env 上限、ProcessHandle/ThreadHandle operation schema、ELF note 编号、relocation 白名单、TLS、未来 FPU/vector class、constructor/destructor 和 panic/unwind，并建立 C/Rust/assembly 单一常量生成源。它们是可测试规格，不得重新打开执行权威、静默换轨、runtime 搜索依赖、CAP 自声明、PM 自填身份、隐式 handle 继承、任意 user pointer、旧 syscall兼容分支或第二套等待状态机。
+10. **启动、线程与二进制剩余编码**：D92/D100–D104/D110/D113/D115 已收口 assembler-authoritative exec、scoped LaunchAuthority/typed StartPermit、PM 非身份权威、StartupData/InitialHandleTable、typed stdio、Process/Thread/用户 task 分层、三类逻辑 trap、permit consumption、Thread/process exit、统一 wait/AtomicWait、monotonic deadline、WASM 实例化时机、NativeLoadPlan、ELF requirement/selection、per-AddressSpace random layout 和双轨优先级；`docs/NATIVE-ABI.md` 固定线级编码。实现前仍需以生成源固定 ELF note 编号、完整 relocation whitelist/corpus、TLS、未来 FPU/vector class、constructor/destructor、panic/unwind、LaunchAuthority restriction 和 EnvBlock 字节上限。它们不得重新打开执行权威、静默换轨、runtime 搜索依赖、CAP 自声明、PM 自填身份、隐式 handle 继承、任意 user pointer、旧 syscall兼容分支或第二套等待状态机。
 11. **stream/terminal 的定量 ABI**：D103–D107 已固定对象、权威、状态、失败和安全语义；实现前仍需以独立规格和基准固定 handle/epoch 位宽、StartupData 与 event schema、channel credit/buffer/AtomicWriteLimit、wait fan-out、terminal ingress/output limits、scrollback quota、escape parser limits、focus/handoff deadline、geometry/profile negotiation 和各类审计字段。数值可以调优，但不得重新引入裸 UART路由、旧输入重标、detach EOF、无界历史、双 controller、固定 shell PID或 `/tmp/.pipe`。
 12. **Native VFS/namespace/DataGrant 完整契约与 symlink 定量 ABI**：D108 已固定 symlink、ResolutionRoot、follow/final-component、TOCTOU 和执行隔离语义；实现前仍需固定 handle/schema 编码、最大 target/path/follow/retry 数、name normalization policy、FileObjectId/DirectoryObjectId、enumeration continuation、DataGrant 对已发布 handle 的 revoke 语义、create/rename/unlink/write/durable 边界与 backend conformance。D108 不能被实现成旧路径 IPC 上的一次字符串递归，也不代表其余 VFS 问题已经默认决策。
 13. **Entropy Service 算法与定量规格**：D109 已固定单一 SYSTEM 权威、显式 RandomInterface、DegradedNoEntropy、non-idempotent RandomFill、snapshot/clone 排除和 VERIFY 隔离；实现前仍需由安全评审与目标平台实验固定 CSPRNG/mixer 算法版本、seed/reseed policy、source health policy、最大请求/并发/caller quota、EntropyEpoch 编码、QEMU/真机 approved source 清单与状态查询 schema。算法和数值可以替换，但不得让本地 capability 依赖“随机编号”、引入 runtime fallback、恢复旧 DRBG state 或在无熵时伪造 CryptoReady。
+14. ~~**Start 授权模型**~~ → **已收口（D113）**：StartPrepare target 是 workspace/root scoped LaunchAuthority，输出线性 Move-only StartPermit；内核无 PID/角色表，PM 只能 Move/消费 exact permit。剩余的字段宽度、rights bit 和 operation id 属于 `NATIVE-ABI.md` 的定量实现任务，不再是架构分歧。
 
 > 已通过默认决策收口的原问题（GUI 归属 D20、补充模型时机 D21、进程包装范围 D22、隔离语义 D23、server 拓扑 D24、标记 API D25、驱动分层 D26）不再列为未决。
 > 多用户身份、默认不可见性和 `/data/<username>` 已由 D69/D74 收口；更细的共享 UI 与密钥恢复策略仍可后续设计，但不能回退为单用户标签。

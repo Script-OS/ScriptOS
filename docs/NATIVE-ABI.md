@@ -5,8 +5,10 @@
 `crates/shared/src/kernel_abi.rs` 是 Rust 侧可执行定义。三者冲突时必须停止实现并
 同时修正，不能让汇编、Rust wrapper 和内核各自保留一份“差不多相同”的常量。
 
-当前状态：**线级契约已固定，runtime 尚未激活**。现有内核仍执行历史 0–12
-POC syscall；它们不属于本 ABI。P1 迁移期间允许源码并存，不允许 runtime
+当前状态：**kernel call/通用 descriptor 与 D113 启动 schema 已固定，runtime 尚未激活**；
+EnvBlock 等 EntryContract 字节布局仍须在对应任务激活前由生成源补齐。现有内核仍
+执行历史 0–12 POC syscall，且机制测试中的 generic KernelPermit/GrantSnapshot 仍与
+D113 不符；它们不属于本 ABI。P1 构建期间允许源码并存，不允许 runtime
 根据编号猜测并同时接受两套 ABI。正式切换以 `StartCommit` exact revision 校验、
 新 trap dispatcher 启用和旧 dispatcher 删除为同一个交付边界。
 
@@ -131,8 +133,9 @@ deadline 都不能被静默修正。
   中碰巧相同的整数永远不被解释为 handle。
 
 v1 类型标签为：Endpoint 1、Reply 2、Invocation 3、Process 4、Thread 5、
-Buffer 6、SharedRegion 7、Clock 8、KernelPermit 9、HiveBaseGateway 10、
-ByteSource 11、ByteSink 12、Namespace 13、Directory 14、File 15。新增 type tag
+Buffer 6、SharedRegion 7、Clock 8、StartPermit 9、HiveBaseGateway 10、
+ByteSource 11、ByteSink 12、Namespace 13、Directory 14、File 15、
+AddressSpace 16、LaunchAuthority 17、EnvView 18（由 MM-1/LIFE-1/ENV-1 定义；v1 激活前保留）。新增 type tag
 需要新的 ABI revision；同一 type 的 provider interface 演进使用独立的
 InterfaceRevision，不消耗 kernel ABI tag。
 
@@ -162,6 +165,12 @@ deadline，内核只校验当前 Process 的 exact local slot/generation，然�
 它不能因为 provider 已死、object/revocation epoch 失效、grant deadline 过期或普通
 IPC 资源耗尽而失败。对象的 kernel-local release hook 在同一提交点记录 release fact，
 provider 业务清理只能随后异步发生。
+
+线性 handle 可以保留 meta operation number 但拒绝不适用的操作：StartPermit 的
+Restrict/Duplicate 永远返回 `OperationDenied`，它只能作为 exact-generation Move
+attachment 转交唯一所有权；Close 的事务语义由 §4.3 固定。LaunchAuthority 可以在
+其 type-specific ceiling 内 Restrict/Delegate，但任何派生都只能收窄 workspace、
+issuer class、ABI/execution class、deadline、revocation epoch 与 draft/resource budget。
 
 `GrantRestriction` 固定 32 bytes：
 
@@ -312,6 +321,103 @@ Blocking 严格等价于 Start、等待 InvocationHandle、TakeResult 的融合�
 Receive 严格等价于等待 Endpoint readiness 后取一个请求。fast path 只减少切换，
 不改变 CallId、deadline、ReplyHandle、cancel、资源归因和错误。
 
+### 4.3 LaunchAuthority / StartPermit：StartCommit schema（v1，D113）
+
+StartCommit 是 assembler 启动普通进程的唯一入口。它原子发布 Process 内部的
+immutable ExecutionContext 与目标 HandleTable、AddressSpace 和初始 Thread；启动
+审计使用 StartFact 中的 InitialGrantDigest，不建立一个会随动态 handle 变化而过期的
+GrantSnapshot 授权对象。
+
+wire 上使用两个不同 target type：长期 scoped `LaunchAuthority` 和一次线性
+`StartPermit`。BootServiceSet root 的 permit 由 boot verifier 预先 seal 并放入 PM 的
+InitialHandleTable，不开放另一套 root create operation。
+
+| target type | OperationId | operation | mode |
+|---|---:|---|---|
+| LaunchAuthority | `0x0000_0001` | StartPrepare | Blocking |
+| StartPermit | `0x0000_0001` | StartStageHandles | Blocking |
+| StartPermit | `0x0000_0002` | StartCommit | Blocking |
+
+同一个 OperationId 在不同 handle type 下属于不同 schema，不能经通用 opcode 路由。
+
+**StartPrepare** 使用 `a6` canonical invocation descriptor，`word_count=11`、
+`attachment_count=1`：
+
+| word | 内容 |
+|---:|---|
+| 0 | `package_instance_id:u64`，非零；由持有 LaunchAuthority 的 assembler 盖章 |
+| 1 | `launch_operation_id:u64`，非零且在 authority scope 内唯一 |
+| 2 | `assembly_revision_id:u64`，非零 |
+| 3 | low 32: `KernelABIRevision`；high 32: `ExecutionClass` |
+| 4 | `entry_mapping_id:u64` |
+| 5 | `entry_offset:u64` |
+| 6 | `stack_reservation_id:u64` |
+| 7 | `initial_sp_offset:u64` |
+| 8 | `tls_mapping_id:u64`；无 TLS 时为 0 |
+| 9 | `tls_offset:u64`；无 TLS 时为 0 |
+| 10 | reserved=0 |
+
+唯一 attachment 必须是 `Move(AddressSpaceHandle)`。AddressSpace 必须处于
+`InitialLayoutSealed`/unbound，内部 seal 已固定同一 LaunchOperationId、
+AssemblyRevision、NativeLoadPlan/MappingSet digest、PagerBinding、StartupData/EnvBlock
+mapping、随机布局 generation 和 entropy quality。UserId、WorkspaceId、issuer class
+与 authority generation 一律从 target LaunchAuthority 派生，wire 不接受调用者自报。
+
+内核机械核对 entry/stack/TLS 引用属于该 AddressSpace 当前 mapping generation，
+authority scope/ABI/execution class 没有扩张，并预留 Process、Thread、结果 handle、
+StartFact、ready node 和生命周期槽；随后才原子完成 AddressSpace `sealed-unbound ->
+DraftBound`、分配 Draft Process/Thread、seal StartPermit，并在 caller table 安装：
+
+```text
+a1 = private ProcessHandle raw
+a2 = StartPermit raw
+a3 = 0
+```
+
+StartPrepare 返回前失败不留下 Process、permit 或半 transfer；成功后 AddressSpace 与
+专属 stack/code mappings 已由 Draft Process 所有，后续 abort 经 D90 回收，不返还给
+assembler。ProcessHandle 在 Live 前只允许状态查询/取消，不能注册服务或发布给普通
+观察者。
+
+**StartStageHandles** 使用 `a6` descriptor：`attachment_count = 1..=8`，
+`word_count = attachment_count`；`words[i]` 是 `attachments[i]` 的目标 local slot
+index，必须在本次和已有 staging 中唯一且小于实现上限。attachment 只允许
+`Move | Delegate`，Borrow 拒绝。Move source `Occupied -> Escrowed`；Delegate retain
+exact reference；target `Vacant -> Reserved`。可多次累积 staging；一次调用内任一
+失败恢复该批全部 mutation，既有成功 staging 不变。成功返回累计 staged 数。
+
+**StartCommit** 要求 `a6=0` 且无 inline word/attachment。所有容量和调度节点已经在
+Prepare/Stage 预留，Commit 不分配内存、不调用 provider。内核在同一 lifecycle gate：
+
+1. 重查 authority/permit/mapping/pager generation、revocation、deadline、ABI 和全部
+   staged grants；
+2. 校验 entry 位于获准 RX executable MappingRecord，SP 位于 exact RW+NX stack
+   reservation 且对齐，guard 未映射，code 已 seal，整个 AddressSpace 无 W+X；
+3. 安装尚不可见的目标 HandleTable，绑定 Process identity、AddressSpace 与 Thread；
+4. 以 Process `Prepared -> Live` 为唯一线性化点发布 handles，Thread `New -> Ready`；
+5. 记录 StartFact 并把 StartPermit `Prepared -> Consumed`。
+
+成功返回 `a1=lifecycle_epoch:u64`、`a2=start_commit_sequence:u64`、`a3=0`。对
+Consumed permit 重复 StartCommit 返回完全相同的结果；Aborted/Vacant/旧 generation
+返回 `StalePermit`。无法定位有效 permit 的 wrong type/unknown operation/非法
+descriptor 无副作用返回；定位成功后发现 authority、权限、撤销、seal 或关联
+generation 已失效则属于 terminal start failure，原子执行
+`Prepared -> Aborting -> Aborted` 与 StartFailed。所有应当可重试的资源压力必须在
+Prepare 之前暴露，不能让 Commit 发布一半后返回 ResourceExhausted。
+
+meta `Close(StartPermit)`：Commit 前执行幂等 abort——InitialHandle Move source 恢复
+exact raw slot/generation，Delegate reservation release，目标 slots 从未发布，Draft
+Process 进入 `StartFailed -> Reclaiming`；Commit 后只释放 permit observation，不影响
+Live Process。StartPermit 的 Restrict/Duplicate 一律拒绝。
+
+**StartupData/EnvBlock（EntryContract ABI，不是内核授权）**：argv 仍使用有界、
+length-coded 的只读 StartupData；workspace env 不由 caller/assembler 拼成字符串表。
+assembler 提交 exact EnvViewHandle，Workspace Environment Service 生成 canonical、
+immutable EnvBlock，SYSTEM MM 映射进 Startup Arena并由 InitialLayoutSeal 绑定
+`EnvRevision + ViewDigest + MappingId`。libOS 的 `getenv()` 直接读该 mapping；env、
+argv、显示字段都不能提供 capability、身份、cwd、namespace、stdio 或 secret。
+EnvBlock 的最终字节布局与上限必须在 ENV-1/NATIVE-1 共同激活前由同一生成源固定。
+
 ## 5. `wait_control`
 
 ### 5.1 寄存器和控制字
@@ -425,9 +531,10 @@ reserved bits 和 wire size。ABI-1 仍保持 `ACTIVE`，直到以下门全部�
    InitialHandleTable staging 已支持长期 Move|Delegate、拒绝 Borrow，并证明 commit
    前撤销/过期不发布、abort 恢复 Move exact generation 且 release Delegate。剩余门是把该
    dispatcher 接入 production 0/1/2 trap、建立 production Process-table/object
-   authority、让至少一个 typed target 走通，并由 assembler/BootServiceSet sealed
-   StartCommit permit 原子绑定可信 ExecutionContext/GrantSnapshot，而不是 PID 或
-   payload 身份。
+   authority、让至少一个 typed target 走通，并用 LaunchAuthority/typed StartPermit
+   原子绑定可信 ExecutionContext、目标 HandleTable、AddressSpace 与初始 Thread，
+   以 StartFact digest 记录初始 grants，而不是依赖 PID、payload 身份或启动时
+   GrantSnapshot 作为运行期授权。
 4. WAIT-1 的独立机制首切片已经证明 registration 后二次检查、固定容量预留、
    generational source/WaitId、唯一 terminal transition、source death 与 freeze 不
    重复 enqueue；formal prepare 也已通过 BufferHandle exact window 读取显式小端

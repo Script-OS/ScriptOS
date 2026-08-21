@@ -14,6 +14,7 @@
 
 use core::cell::UnsafeCell;
 
+use sos_kernel::objects::ObjectAuthority;
 use sos_kernel::{
     capability::{HandleTable, MAX_HANDLES_PER_PROCESS},
     wait::{ThreadKey, WaitCore},
@@ -97,7 +98,8 @@ pub enum ProcessState {
 
 /// Thread 单所有权状态。`WaitingLegacyIpc` 只承载 IPC-1 前的旧 recv 支架，
 /// WAIT-1 会把它替换为 `Waiting(WaitId)`；它仍然是 Thread 状态，不能回填到
-/// Process。
+/// Process。`WaitingWaitCore` 是 formal `wait_control` 经唯一 WaitCore 提交的
+/// 阻塞态（S1 生产接线；唤醒只经 expire_due 的唯一 terminal CAS）。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(u8)]
 pub enum ThreadState {
@@ -110,6 +112,8 @@ pub enum ThreadState {
     FrozenForProcessExit = 6,
     /// generation 已用尽，本次 kernel lifetime 内不再复用。
     Retired = 7,
+    /// formal wait 已 commit Waiting（唯一 WaitCore 持有 WaitId 与结果）。
+    WaitingWaitCore = 8,
 }
 
 /// v1 起步 execution class：只允许 RV64 integer/general registers。
@@ -119,6 +123,21 @@ pub enum ThreadState {
 pub enum ExecutionClass {
     None = 0,
     NativeRv64Integer = 1,
+}
+
+/// D112 双 dispatcher 窗口（S1，PLAN §15.1）：进程创建时固定的 trap ABI
+/// class。旧路径创建的进程恒为 `LegacySyscall`（a7=1..12 旧表，未知编号
+/// 走 F1b 死亡转换）；`ScriptOsNative` 进程的 ecall 一律进入 formal
+/// dispatcher（a7=0/1/2，未知值/未知操作无副作用结构化失败，不杀进程）。
+/// 两个世界按进程分流，不按编号猜测；S3 旧 dispatcher 删除时
+/// `LegacySyscall` 分支整体退役。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
+pub enum ProcessAbi {
+    /// 历史 0-12 POC syscall 面（迁移期窗口，S3 删除）。
+    LegacySyscall = 0,
+    /// Native ABI v1（`shared::kernel_abi` / NATIVE-ABI.md revision 1）。
+    ScriptOsNative = 1,
 }
 
 /// 槽位命名（well-known，D33/D34：pid 1=进程管理、2=Memory Manager、
@@ -468,6 +487,8 @@ impl Thread {
 pub struct Process {
     pub state: ProcessState,
     pub address_space_satp: usize,
+    /// D112 窗口：本进程的 trap ABI class（创建时固定，见 [`ProcessAbi`]）。
+    pub abi: ProcessAbi,
     /// AUTH-1：raw handle 只在此 Process-local table 中解释。当前旧 create
     /// 路径没有 StartCommit/InitialHandleTable，因此保持空表，绝不凭 PID 或
     /// 镜像类型隐式铸造 capability。
@@ -486,6 +507,7 @@ impl Process {
         Self {
             state: ProcessState::Vacant,
             address_space_satp: 0,
+            abi: ProcessAbi::LegacySyscall,
             handles: HandleTable::new(),
             queue: MessageQueue::new(),
             watcher: WATCHER_NONE,
@@ -523,12 +545,51 @@ static KERNEL_STACKS: KernelStacks = KernelStacks(UnsafeCell::new(
 /// 进入同一个 per-Thread WaitEntry authority。第一个 waitable typed object arena
 /// 接入时再由其容量核算替换 0；不可变控制 Buffer 不是 WaitSource，不能为了宣称
 /// 已接入先造假的 source。
-type ProductionWaitCore = WaitCore<MAX_THREADS, 0, 0>;
+/// S1 生产 WaitCore 实例类型（trap.rs formal dispatcher 的参数类型）。
+pub type ProductionWaitCore = WaitCore<MAX_THREADS, 0, 0>;
 struct WaitAuthority(UnsafeCell<ProductionWaitCore>);
 // SAFETY：当前 production kernel 单 hart，trap handler 持续关闭 SIE；所有访问都
 // 位于 Process/Thread lifecycle gate。SMP 前必须改成同一个显式锁，不能复制状态。
 unsafe impl Sync for WaitAuthority {}
 static WAIT_AUTHORITY: WaitAuthority = WaitAuthority(UnsafeCell::new(ProductionWaitCore::new()));
+
+/// S1 生产 ClockEpoch（D102）：HiveBase BootMonotonic 权威接线前，本 boot
+/// generation 的固定 epoch。deadline 的 ClockEpoch 语义完整保留（不匹配即
+/// 结构化拒绝）；BootServiceSet/时间服务接入时替换该值的来源，不改语义。
+pub const PRODUCTION_CLOCK_EPOCH: u32 = 1;
+
+/// S1 生产 object authority：容量 0 的真实 [`ObjectAuthority`]（无 MM-backed
+/// 数据面、无 StartCommit 铸造的 handle）。formal dispatcher 对空 handle
+/// table 的结构化失败不伪造任何对象；S2 第一个 typed arena 接入时按容量
+/// 核算替换泛型参数，不另建平行 authority。
+type ProductionObjects = ObjectAuthority<0, 0>;
+struct ObjectAuthorityCell(UnsafeCell<ProductionObjects>);
+// SAFETY：同 WaitAuthority——单 hart trap 临界区内顺序访问。
+unsafe impl Sync for ObjectAuthorityCell {}
+static OBJECT_AUTHORITY: ObjectAuthorityCell =
+    ObjectAuthorityCell(UnsafeCell::new(ProductionObjects::new()));
+
+/// S1：formal `wait_control` 的唯一生产 wait authority 入口（trap.rs 专用）。
+/// 单 gate 纪律与机制库一致；不得绕过它复制第二份 WaitCore 状态。
+pub fn wait_core() -> &'static mut ProductionWaitCore {
+    // SAFETY：单 hart 顺序执行（见 WaitAuthority 注释）。
+    unsafe { &mut *WAIT_AUTHORITY.0.get() }
+}
+
+/// S1：生产 object authority 入口（cap_invoke meta 路径的 release hook 边界）。
+pub fn object_authority() -> &'static mut ProductionObjects {
+    // SAFETY：单 hart 顺序执行（见 ObjectAuthorityCell 注释）。
+    unsafe { &mut *OBJECT_AUTHORITY.0.get() }
+}
+
+/// 当前 Thread 的 WaitCore 绑定键（exact slot/generation；Create 发布时
+/// `bind_thread` 同源）。formal wait 只接受当前绑定。
+pub fn current_thread_key() -> Option<ThreadKey> {
+    let slot = current_thread();
+    // SAFETY：单 hart 顺序执行；只读。
+    let generation = unsafe { (&*THREADS.0.get())[slot].generation };
+    ThreadKey::new(slot as u32, generation)
+}
 
 /// entry.S 消费的当前投影。三者只由 [`switch_to_thread`] 同时发布。
 #[repr(transparent)]
@@ -611,6 +672,11 @@ pub fn state(i: usize) -> ProcessState {
     unsafe { (&*PROCESSES.0.get())[i].state }
 }
 
+/// 进程的 trap ABI class（D112 窗口分流源；创建时固定）。
+pub fn process_abi(i: usize) -> ProcessAbi {
+    unsafe { (&*PROCESSES.0.get())[i].abi }
+}
+
 pub fn is_alive(i: usize) -> bool {
     i < MAX_PROCS && state(i) == ProcessState::Live
 }
@@ -646,8 +712,25 @@ pub fn watcher(process: usize) -> u32 {
 pub fn make_ready(thread: usize) {
     unsafe {
         let t = &mut (&mut *THREADS.0.get())[thread];
-        debug_assert!(t.state == ThreadState::Running || t.state == ThreadState::Created);
+        // WaitingWaitCore 唤醒也经本提交点（expire_due 唯一 terminal 后）；
+        // WaitingLegacyIpc 有专属 wake_legacy_ipc 路径。
+        debug_assert!(
+            t.state == ThreadState::Running
+                || t.state == ThreadState::Created
+                || t.state == ThreadState::WaitingWaitCore
+        );
         t.state = ThreadState::Ready;
+    }
+}
+
+/// formal wait 已 commit Waiting（调用方在同一 gate 内先经 WaitCore
+/// `commit_wait` 取得 `Waiting`）。结果与 WaitId 只保存在 WaitCore 的
+/// kernel-owned entry；唤醒路径写回该 Thread 自己的 TrapFrame。
+pub fn wait_core_waiting(thread: usize) {
+    unsafe {
+        let t = &mut (&mut *THREADS.0.get())[thread];
+        debug_assert!(t.state == ThreadState::Running);
+        t.state = ThreadState::WaitingWaitCore;
     }
 }
 
@@ -717,7 +800,27 @@ pub fn switch_to_thread(thread: usize) {
 /// **R|X** 映射（非 RWX）：G 阶段对 cache 区无 W（hivebase 只读共享），
 /// R|X 使执行器对映像区的任何误写转 VU store page fault → F1b 单进程死亡
 /// 转换（诊断可见），而非 G 阶段 guest-page fault 杀死整个内核 guest。
+/// D112 窗口（S1，PLAN §15.1）：旧 trap 入口恒为 `LegacySyscall`；
+/// new-ABI 测试程序经 [`create_process_native`]（内核 'A' 模式 boot 装载，
+/// 非 syscall 面）。二者共用同一条创建实现面，不复制第二条 Process/Thread
+/// 发布路径。
 pub fn create_process(gpa: usize, size: usize, va: usize) -> Result<usize, shared::Error> {
+    create_process_with_abi(gpa, size, va, ProcessAbi::LegacySyscall)
+}
+
+/// 'A' 模式 boot 装载 new-ABI 自测程序（旧路径哑载体：内核镜像内嵌
+/// copy_image + 本创建原语；无 StartCommit/InitialHandleTable，空 handle
+/// table）。该进程的 ecall 进入 formal dispatcher（trap.rs）。
+pub fn create_process_native(gpa: usize, size: usize, va: usize) -> Result<usize, shared::Error> {
+    create_process_with_abi(gpa, size, va, ProcessAbi::ScriptOsNative)
+}
+
+fn create_process_with_abi(
+    gpa: usize,
+    size: usize,
+    va: usize,
+    abi: ProcessAbi,
+) -> Result<usize, shared::Error> {
     use shared::Error;
     // 校验（镜像区块分配/所有权表属 MM 服务，D2；此处只校验几何与边界）
     let in_kernel_region = gpa % crate::mmu::MEGAPAGE == 0
@@ -789,6 +892,7 @@ pub fn create_process(gpa: usize, size: usize, va: usize) -> Result<usize, share
         *p = Process::vacant();
         p.state = ProcessState::Live;
         p.address_space_satp = crate::mmu::proc_satp(slot);
+        p.abi = abi;
         p.initial_thread = thread_slot;
         p.live_threads = 1;
         p.generation = process_generation;

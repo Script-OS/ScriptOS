@@ -1,12 +1,17 @@
 # ScriptOS 原生文件系统架构：虚拟 Inode 契约 + lorefs Dual + virtio FAT32
 
+> **历史实现快照，已被取代。** 本文只用于理解旧 well-known PID/FAT32/lorefs POC，
+> 不再定义目标 namespace、VFS ABI、symlink、容量或 M1 范围。当前权威为
+> `docs/ARCHITECTURE.md` §2.13、D108/D111 与 `docs/PLAN.md` VFS-1..4；禁止按本文的
+> `/disk`、路径 IPC 或旧 PLAN task 状态继续扩展生产实现。
+
 | 字段 | 值 |
 |---|---|
 | 文档标题 | ScriptOS Native Filesystem Architecture (v2.2) |
 | 作者 | 与用户协同（2026-08-19 四条决策） |
 | 日期 | 2026-08-19 |
-| 状态 | Approved v2.2（评审 0 open） |
-| 权威关系 | **PLAN 是活权威**（批次九字段）。本文是机制说明，已登记。实现状态以 PLAN §7 为准：FS-ARCH-0..FS-FAT 已落地；FS-FAT-W 仍只登记。下文「PLAN fold」是 2026-08-19 原稿快照，不回写。 |
+| 状态 | Historical / Superseded（仅保留 POC 机制证据） |
+| 权威关系 | `ARCHITECTURE.md` + 当前 `PLAN.md` 是唯一活权威；下文状态和 PLAN fold 不再更新。 |
 | 决策定位 | **D51 方案 C 不改写**：`/` = lorefs，`/tmp` = 易失内存 FS（挂载名 `tmpfs`），`/disk` = FAT。本文是 D51 的实现拆解。**不抢 D66+ 号**（ARCHITECTURE 表现至 D65）。内部编号 = `FS-ARCH-0`。 |
 | 相对 v1 | 主抽象从路径型 `VfsBackend` 改为 Asterinas 形 `FileSystem` + `Inode`。`/disk` 从 RAM disk FAT16 改为宿主可见 **virtio-blk FAT32 ≥64MiB**。 |
 

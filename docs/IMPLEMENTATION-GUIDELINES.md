@@ -1,0 +1,122 @@
+# ScriptOS 实现与验证约束
+
+> 状态：**开发者权威指南**。`ARCHITECTURE.md` 决定系统职责、安全不变量和状态机，
+> `NATIVE-ABI.md` 决定线级 ABI，`PLAN.md` 决定依赖、里程碑与证据；本文件规定人类或
+> AI 在实现这些决策时必须遵守的工程边界。冲突时不得自行折中，应停止实现并同步
+> 修正文档。
+
+## 1. 文档先行与事实分层
+
+每项实现开始前必须明确：
+
+1. 对应架构章节/ADR；
+2. 唯一 authority、输入、输出、状态和线性化点；
+3. 当前代码事实与目标架构的差距；
+4. 允许改动的模块和明确不改的边界；
+5. 正常、对抗、失败、重试和恢复路径；
+6. 要删除的旧对象、分支、协议和测试假设；
+7. 可复现的验收证据。
+
+文档必须显式区分 `Target invariant`、`Current implementation evidence` 和
+`Migration debt`。已经存在的 struct、测试数量、QEMU 日志或旧服务行为只能证明
+当前事实，不能反向定义目标 ABI。实现细节只有成为跨模块契约且经过 ADR/规格固定后
+才能写入权威语义。
+
+遵循“如非必要，勿增实体”：优先扩展既有对象的明确状态/rights，而不是为了每个
+阶段增加一个公共 handle、service 或 manager。只有现有实体无法表达独立的所有权、
+生命周期、授权或 wire schema 时才能新增，并在架构文档说明为什么不能复用。
+
+## 2. 一次 runtime cutover
+
+P1/M1 使用“增量构建、一次 runtime cutover”：
+
+- formal ABI、kernel mechanism、服务、SDK 和测试可以分模块提交；
+- 新闭包只能通过 host/cross tests 或独立 test BootGeneration/AssemblyRevision 运行；
+- production 不得同时接受旧 0–12 与 formal 0/1/2；
+- 不得建立 legacy↔new IPC/identity/handle/loader bridge；
+- 不得用旧 PM/loader 创建一个 new-ABI 服务来冒充 closed-world 启动；
+- cutover 同时切换 boot、trap ABI、最小 root/service closure 和 user closure，并删除
+  旧 Message/PID/fixed mapping/FAT executable/QEMU loader authority；
+- 失败时回退整个 Git 变更继续修复 test generation，不在 runtime 增加 compatibility
+  switch。
+
+Git branch/worktree/commit 保存旧 POC 和可运行锚点，不在 release binary 保存双世界。
+
+## 3. VERIFY 与测试不得进入生产决策面
+
+测试通过外部 harness 和独立 test BootGeneration/AssemblyRevision 装配公开对象：
+
+- probe 是普通 test PackageRevision/Action，不嵌入 production kernel image；
+- deterministic entropy provider/seed 只能由 test assembly 显式绑定；
+- fault injection 必须经 test generation 才持有的 typed handle 或平台 harness 完成；
+- NORMAL 与 test generation 使用相同 kernel/service 状态机、权限校验和提交点；
+- 生产 kernel、PM、assembler、MM、store、VFS、terminal、driver 中禁止
+  `mode == A/V/D/N/VERIFY`、硬编码测试 PID、场景步骤、成功日志触发或 test-only
+  授权旁路；
+- 外部 timeout/terminate 可以在 POWER 完成前结束 QEMU，但不能因此保留 guest direct
+  SRST 或特殊 exit syscall；
+- fixture 可以使用确定数据，production object/handle/generation 安全不能依赖随机
+  fixture 难猜。
+
+测试 build 若确需额外诊断代码，必须使用独立 target/artifact，不能让同一 release
+binary 根据 runtime flag 进入另一条安全语义。
+
+## 4. capability 与 wire 实现纪律
+
+- 裸 PID、路径、VA/GPA/HPA、package name、role name、environment string 和 payload
+  identity 都不是 capability；
+- target RawHandle type/revision 决定 operation schema，禁止 generic permit/opcode
+  接受多种不相干 payload；
+- StartPermit、PublicationPermit、FinalizePermit、FaultReply 等生命周期和消费语义
+  不同的对象必须使用不同 type/schema，不能让独立 arena 生成相同 raw type/slot/
+  generation；
+- 所有 Move/Delegate/escrow/reservation 先完整 preflight，再进入无失败 publish；
+- Commit 内不得进行未预留分配、provider IPC、字符串解析或策略求值；
+- 重复提交、取消、回复、退出和回收必须命中原结果或明确 stale，不能执行第二次；
+- 当前 HandleTable entry 才是运行期授权真值。启动/退出 snapshot 和 digest 只用于
+  审计、恢复和回收，不得复活已关闭/撤销的能力。
+
+wire struct 必须有单一生成源、固定 endian/size/alignment/reserved-bit 规则以及
+host/cross layout tests。Rust/C/assembly 不能各自手写一份“相同”常量。
+
+## 5. 内存、装载与地址随机化
+
+- 所有用户映射由 SYSTEM MM 的 per-AddressSpace VirtualLayoutRegistry 分配和登记；
+- 不建立全机数值 VA 唯一表，不把固定 VA 变成 ABI；
+- Native executable 必须是可重定位 PIE/PIC，依赖调用由 exact relocation/binding
+  修正，不依赖写死的相对距离；
+- loader 的写窗口必须 W+NX、有界且只存在于 Draft；完成后 seal、RELRO、RX/RO、
+  `fence.i`，StartCommit 拒绝任何 W+X；
+- stack 由 SYSTEM MM 按 Thread reservation/guard/growth 管理，不能由应用选择地址或
+  与其他 Thread 共享活动栈；
+- entropy 不足必须记录 DegradedNoEntropy。固定 test seed 只能来自 test
+  BootGeneration，不能形成 production mode；
+- AddressSpace/Mapping/Stack/Pager/Process/Thread 都使用 exact generation，D90 回收
+  和清零完成前不得复用。
+
+## 6. 服务与持久状态
+
+- Package Store、Workspace Environment Service、VFS、assembler 等各自只拥有自己的
+  持久权威，不能因为都使用 raw store 就合并数据库语义；
+- 用户可写 staging/data/env 值与 SYSTEM 服务实现/索引/不可变对象池分离；
+- 持久更新使用 expected revision/CAS、journal/effect receipt 和幂等 operation id；
+- snapshot/clone/rollback 必须固定 data、safe、assembly、env 等实际参与的 exact
+  revisions，不能只回滚文件 bytes 后静默保留不匹配控制面；
+- 新服务不得通过 well-known PID、全局路径或环境变量发现 authority；BootServiceSet、
+  assembler 和 InitialHandleTable 显式装配 exact endpoint/handle。
+
+## 7. 完成与 review
+
+一个任务只有在以下条件同时满足后才能推进状态：
+
+- 目标状态机有至少一个真实 consumer；
+- 正常、非法输入、stale generation、资源耗尽、取消/死亡竞争有结构化测试；
+- 对应旧路径已经删除或仍明确列在 Deletes/debt scan；
+- `cargo fmt --check`、目标测试、cross build、`git diff --check` 等适用门通过；
+- QEMU/持久恢复证据只通过公开接口观察，不依赖日志字符串触发隐藏行为；
+- ARCHITECTURE、ABI、PLAN 与模块内 README/注释一致；
+- review 特别检查新增实体、隐式 authority、commit 后可失败工作、生命周期半状态和
+  production test branch。
+
+实现者发现现有文档无法支持一个安全且可完成的实现时，应先提出架构分歧并修正文档，
+不能以“代码已经这样写了”作为继续扩张错误边界的理由。

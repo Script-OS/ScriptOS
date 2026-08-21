@@ -180,3 +180,26 @@ resume_proc:
 _enter_user:
     j       resume_proc
     .option pop
+
+# ---------------------------------------------------------------------------
+# S1（PLAN §15.1 / ARCHITECTURE §2.21.8，D102 首次落地）：kernel-owned
+# idle context。ready queue 为空是事件驱动系统的正常状态：内核在提交
+# 阻塞/轮转后发现无 Ready Thread 时，离开 trap 临界区（放弃被阻塞
+# Thread 的 kernel stack--其 frame 已完整保存），切到本独立 idle 栈执行
+# idle_main（WFI 等待定时器/外部中断唤醒）。禁止在 trap handler 内直接
+# WFI：kernel domain sscratch=0，错误重入确定性 panic，且 indefinite 等待
+# 不得钉住任一 Thread 的 kernel stack。
+# ---------------------------------------------------------------------------
+    .section .bss
+    .balign 16
+_idle_stack:
+    .space 16384
+    .globl _idle_stack_top
+_idle_stack_top:
+
+    .section .text.entry
+    .globl _kernel_idle_enter
+_kernel_idle_enter:
+    la      sp, _idle_stack_top
+    call    idle_main             # 不返回（有 Ready 时经 _enter_user 回用户态）
+    j       3f                    # 防御：不可达

@@ -1,6 +1,10 @@
 # Shell app（`/bin/shell` 用户态应用）——架构与任务文档（D54）
 
-> 本文件 = **Shell app 任务的单一权威**：背景、架构决策（ADR D54）、ironclad-shell 参考映射、模块边界与数据流、布局与资源账、判定迁移清单、验证标准、roadmap 与任务拆分。任务状态与验证记录在 `docs/PLAN.md` Task Shell-app 行；crate 编写规范见 `crates/apps/COREUTILS.md`（十要素必须逐条对照）；coreutils 命令 backlog 与 OS 侧 ABI 依赖见 `crates/apps/ROADMAP.md`；公共契约（syscall/协议常量）owner = `shared/` 与 `sos-services`（只消费，不复制）。
+> **历史 POC/参考快照，已被取代。** 本文件不再是 Shell app 的单一权威；其中固定
+> PID、getchar syscall、PM exec、W-block、NORMAL/VERIFY 模式、环境变量/管道后置等
+> 结论均不得进入新实现。当前权威为 `docs/ARCHITECTURE.md` §2.22、D103–D107/D116
+> 与 `docs/PLAN.md` ENV-1/STREAM-1/TERM-1/FOCUS-1/SHELL-1。ironclad-shell 的结构
+> 参考仍可阅读，但不能覆盖 typed stream、EnvView、ActionHandle、StartCommit 和 D90。
 > 用户指令（2026-08-17）：shell app 的实现**参考** [leonardo-kazu/ironclad-shell](https://github.com/leonardo-kazu/ironclad-shell/tree/main/src) 的**基本功能与模式**（不照抄），结合 ScriptOS 特殊性自建；需要 OS（pm）与 coreutils（apps）**协同更改**；在 docs/ 下建单独文档；**当前 shell 作为 OS 启动默认 shell**，后续再扩展。
 
 ## 1. 背景与已确认事实

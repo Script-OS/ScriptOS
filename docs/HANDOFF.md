@@ -1,6 +1,9 @@
 # ScriptOS 工作移交记录（HANDOFF）
 
-> 生成：2026-08-17（software-architect）。本文件是**会话移交快照**，供接手 agent 作为第一入口；权威事实以 `docs/PLAN.md` / `docs/ARCHITECTURE.md` 为准，本文只做索引与状态快照。完成后可删除本文件。
+> **历史会话快照，禁止作为当前入口或状态来源。** 生成于 2026-08-17，其中 Git
+> 状态、启动模式、任务结论和下一步均已过期；仅保留追溯价值。当前入口依次为
+> `docs/ARCHITECTURE.md`、`docs/NATIVE-ABI.md`、`docs/PLAN.md` 和
+> `docs/IMPLEMENTATION-GUIDELINES.md`。
 
 ## 1. Git 状态快照
 

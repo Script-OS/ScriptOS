@@ -10,6 +10,7 @@
 |---|---|
 | `docs/ARCHITECTURE.md` | **权威架构文档**（单一事实来源）：分层、契约方向、ADR 决策表、未决问题、演进触发条件 |
 | `docs/PLAN.md` | 当前权威实施计划：架构依赖链、任务状态、证据等级、删除清单与验证门 |
+| `docs/IMPLEMENTATION-GUIDELINES.md` | 人类/AI 实现纪律：一次 runtime cutover、测试隔离、capability/wire/内存与 review 约束 |
 | `docs/NATIVE-ABI.md` | ScriptOS Native kernel ABI v1 的定量寄存器、handle 与 wire 规格 |
 | `crates/` | POC 代码目录（Cargo workspace，成员见 `docs/PLAN.md` §1） |
 | `docs/archive/` | 历史素材归档（2026-08-13）：原笔记区副本（设计动机参考，不维护；详见 `docs/archive/README.md`） |

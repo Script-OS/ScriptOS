@@ -1,8 +1,9 @@
 # ScriptOS 实施计划
 
 > 状态：**实施任务的单一权威来源**。目标架构与安全不变量只由 `docs/ARCHITECTURE.md` 定义，本文件只回答“按什么依赖顺序把当前 POC 迁到目标架构、每一步怎样证明完成”。
+> 具体实现与验证纪律见 `docs/IMPLEMENTATION-GUIDELINES.md`；任务不得用局部进度绕过其中的一次 cutover、测试隔离和 capability/wire 约束。
 >
-> 本计划从 2026-08-20 起取代旧的 Task A–PT 累积式 POC 日志。旧任务、逐次 QEMU 锚点和临时地址核算由 Git 保存，不继续混在当前路线中。一个旧功能“已经跑过”只能作为机制证据，不能证明 D66–D110 已实现。
+> 本计划从 2026-08-20 起取代旧的 Task A–PT 累积式 POC 日志。旧任务、逐次 QEMU 锚点和临时地址核算由 Git 保存，不继续混在当前路线中。一个旧功能“已经跑过”只能作为机制证据，不能证明 D66–D116 已实现。
 
 ## 0. 当前结论
 
@@ -17,13 +18,12 @@
 - 所有 VU 可见的 package cache、RAM disk 和 MMIO 共享映射；
 - `/bin`、stdio、pipeline、workspace focus 仍由旧路径或模拟路径表达。
 
-这些代码可以继续作为迁移期间的可运行支架，但不是目标 ABI，不能再向上追加正式功能。新的实现顺序固定为：
+这些代码可以继续作为 Git 中的回归证据，但不是目标 ABI，不能再向上追加正式功能。新的实现采用“增量构建、一次 runtime cutover”：
 
-1. 先固定 Native formal ABI 与 trap-frame 不变量；
-2. 再建立 `Process/Thread`、generational handle、统一 wait 和 capability IPC；
-3. 再贯通 StartCommit、D90、4KiB VM 与 pager；
-4. 然后建立 persistent boot、Package Store、assembler、Native ELF/WASM 启动闭环；
-5. 最后把 VFS、terminal、workspace focus、shutdown、entropy、device/network 等资源服务接到同一 typed capability 主干，并删除旧 POC 旁路。
+1. 在 production runtime 之外固定 Native formal ABI、trap frame、Process/Thread、handle、wait、IPC、StartCommit/D90 和 4KiB VM；
+2. 用独立 test BootGeneration/AssemblyRevision 贯通 PM-first boot、raw store、Package Store、assembler、Environment Service、Native ELF、VFS、terminal、shell 与关机，不在生产服务里增加场景分支；
+3. 当最小闭包和外部验收同时成立时，在一个原子切换里启用 formal 0/1/2、切换完整服务闭包并删除旧 0–12/PID Message/QEMU loader/VERIFY production path；
+4. 切换后再扩展 WASM、多 workspace focus、多用户、多线程、网络和性能快路径，不维护 legacy↔new 兼容层。
 
 任何任务若要求跳过这个顺序，必须先证明它没有把 PID、裸地址、路径或环境变量重新变成权限和执行权威。
 
@@ -35,17 +35,31 @@
 2. 内核唯一调度对象是 `Thread`；`Process` 只持身份、地址空间、handle table、资源 attachment 和 D90 生命周期。
 3. IPC 只接受当前进程 handle table 中的 typed generational handle；没有公开 PID 路由、payload 自报身份、跨上下文写用户 VA或伪造回复路径。
 4. 所有阻塞统一使用一个 wait core；IPC、completion、stream、terminal、deadline、AtomicWait 复用同一 registration/sequence/terminal-CAS 语义。
-5. 进程启动只有 assembler `LaunchOperation -> StartCommit`，退出只有 D90 freeze/reclaim/finalize；PM 不批准退出、不选择普通 provider，也不包含 VERIFY 场景。
-6. VS 进程页为 4KiB，MM 持有 `MemoryObject/MappingRecord/commitment`，用户 fault 经 exact `PagerBinding` 派发；内核只消费一次性 permit 并机械安装 PTE。
-7. NORMAL 的二进制来自 persistent raw store 中经 Package Store 校验的不可变 `PackageRevision`；`/bin` 是 assembler `ActionView`，FAT `/disk/bin`、flat blob 和 QEMU loader 不再是启动权威。
+5. 进程启动只有 assembler scoped `LaunchAuthority -> StartPermit -> StartCommit`，root 只有 BootServiceSet 预封 permit；退出只有 D90 freeze/reclaim/finalize。PM 不批准退出、不填身份、不选择普通 provider，也不包含 VERIFY 场景。
+6. VS 进程页为 4KiB，SYSTEM MM 持有 `MemoryObject/MappingRecord/commitment/VirtualLayoutRegistry`，系统统一随机分配 code/heap/stack 并管理 guard；用户 fault 经 exact `PagerBinding` 派发，内核只机械安装 PTE并拒绝 W+X。
+7. BootGeneration 与 NORMAL 二进制来自 persistent raw store 中经验证的 boot bundle/不可变 `PackageRevision`；内核只先提交 PM，`/bin` 是 assembler `ActionView`，FAT `/disk/bin`、flat blob 和 QEMU loader 不再是启动权威。
 8. Native ELF 与 WASM 都经过同一 ActionHandle、namespace、initial handles、StartCommit、typed host interface 和 D90；存在合规 Native variant 时 assembler 默认选择 Native。
-9. 原生 namespace 只暴露 `/bin`、`/app`、`/deps`、`/data`、`/safe`、`/tmp`、`/mnt` 的正式语义；VFS 使用 typed object/namespace handle，symlink 受 `ResolutionRoot` 限制。
-10. stdio 是显式 `ByteSource/ByteSink`；pipeline 使用并发有界 `ByteChannel`；workspace 切换经 HiveBase `FocusEpoch` 与 Terminal Provider one-shot permit，不改写进程 stdio。
+9. 原生 namespace 只暴露 `/bin`、`/app`、`/deps`、`/data/<username>`、`/safe`、`/tmp`、`/mnt` 的正式语义；VFS 使用 typed object/namespace handle，symlink 受 `ResolutionRoot` 限制，容量只公开 system/others/own 脱敏统计。
+10. workspace env 由 SYSTEM Environment Service 的 base/session/process revisions 托管；stdio 是显式 `ByteSource/ByteSink`，pipeline 使用并发有界 `ByteChannel`；workspace 切换经 HiveBase `FocusEpoch` 与 Terminal Provider one-shot permit，不改写进程 env/stdio。
 11. 只有被授权的 driver/resource service 可以获得 writable MMIO、块数据面或 DMA ownership；普通 VU 不共享整个设备/磁盘可写映射。
 12. workspace stop 与 machine poweroff/reboot 使用 D99 的单向事务，只有 HiveBase 可以最终 SRST；clean 必须有 durable receipt 证明。
 13. 本地 handle 安全不依赖随机数；随机性只来自显式 SYSTEM Entropy Service。无熵时最小本地系统继续，安全随机请求 fail-closed。
 14. VERIFY 由生产服务外的 harness 驱动公开契约；生产 PM、assembler、VFS、store、terminal 和 driver 中没有场景分支或硬编码测试 PID。
 15. host、cross、QEMU、故障注入、多 workspace/多 hart 与持久重启验收矩阵全部通过，且仓库中不存在本计划列出的旧旁路残留。
+
+### 1.1 M1 中间里程碑任务映射（D111，2026-08-20 用户确认）
+
+M1「最小相对完善系统」的验收集与后置清单由 `ARCHITECTURE.md` §3.1 定义；本节只做任务归属映射。上面 15 条仍是目标架构完成的唯一定义，M1 只裁剪验收顺序，不裁剪目标。M1 收敛前不开 M1 外任务；当前已 ACTIVE 的 P1 机制切片不受影响。
+
+| 归属 | 任务 |
+|---|---|
+| M1 必需全量 | ABI-1、CORE-1、AUTH-1、WAIT-1、IPC-1、LIFE-1、MM-1、PAGER-1、STORE-1、BOOT-1、STREAM-1、ENV-1、VFS-1、VFS-3、POWER-1/2/3（单 workspace 形态）、P0-B 完成 |
+| M1 最小切片 | MM-2（commitment 四态 + VirtualLayoutRegistry + code/stack ASLR）、PAGER-2（anonymous zero + sealed Native image + stack guard/growth）、DEV-1（virtio-blk 受控数据面 + UART adapter）、PKG-1（workspace staging/promote/hash + immutable PackageRevision + 引用账本）、ASM-1（`/bin` ActionView + `/app` + `/deps` + 多版本 direct binding + provider drain）、NATIVE-1（custom target/CRT/libOS/package builder + single-member 闭环 + 真实多-member relocation corpus）、VFS-2（完整基本目录映射）、VFS-4（system/others/own 容量视图 + durable/data revision）、TERM-1（单 seat/session）、SHELL-1（单 session shell/export/cwd/redirection/pipeline/coreutils）、RNG-1（接口 + DegradedNoEntropy）、FINAL-1（M1 Deletes） |
+| M1 外 | WASM-1、FOCUS-1、NET-1、AUDIT-1、DEV-2、MM-2/PAGER-2 的 CoW 与通用 file-backed/shared writable 部分、hardlink/动态 mount/完整 quota、多 TerminalSession/ControllerHandoff、PKG-1/ASM-1 的完整供应链与全量增量 reconciliation、FINAL-2 |
+
+两个依赖注记：M1 的 TERM-1/SHELL-1 只要求一个 local seat、一个 TerminalSession 和一个 controller，不依赖 FOCUS-1；workspace A↔B 切换、多 session 与 controller handoff 后置。VFS-3 symlink 和 VFS-4 脱敏容量是用户可用文件系统的一部分，不再以后置项冒充 M1 已闭合。
+
+**M1 收敛门**：上表必需全量与最小切片任务的全部 M1 适用证据门（T0–T4 + T6，`-smp 1`）通过；各任务 Deletes 对应的架构债务类别计数归零；`ARCHITECTURE.md` §3.1 验收集 1–10 逐条有可观察证据。任务的完整 `VERIFIED` 标签仍要求其原有 Required gates（含 T5）全部通过后回填，不以 M1 收敛门替代。
 
 ## 2. 任务状态和证据等级
 
@@ -54,10 +68,15 @@
 | 状态 | 含义 |
 |---|---|
 | `TODO` | 尚未开始，或只有旧 POC 证据 |
-| `ACTIVE` | 当前唯一主任务；可以有明确列出的独立辅助任务 |
+| `ACTIVE` | 属于当前唯一 ActiveBatch、正在共同形成同一个不可拆 runtime 边界；不允许出现未列入该 batch 的第二条活跃主线 |
 | `IMPLEMENTED` | 代码路径已经实现，但还没有完成该任务要求的全部运行/故障证据 |
 | `VERIFIED` | 所有验收门通过，旧路径已删除，文档和状态表已回填 |
 | `BLOCKED` | 架构输入或外部条件确实缺失；必须写明证据，不能用来代替困难实现 |
+
+当前唯一 `ActiveBatch = P1-CLOSED-WORLD-BUILD`，成员为 ABI-1、AUTH-1、WAIT-1、
+IPC-1、LIFE-1；它们共同准备一次 formal runtime cutover，因此可以同时标 ACTIVE。
+CORE-1/P0-B/P0-C 只保留 IMPLEMENTED 证据，不构成第二条执行主线。任何新增 ACTIVE
+任务必须先完成或重定义这个 batch，并在本节留下唯一边界。
 
 验证按风险分层：
 
@@ -97,7 +116,7 @@
 | `crates/shared` | formal kernel ABI 与跨进程 wire schema；只放 versioned POD/newtype/常量和布局测试 | 进程表、provider 策略、路径解析、分配器实现、旧兼容翻译 |
 | `crates/sos-kernel` | trap、Thread 调度、handle/object、IPC/wait、AddressSpace/PTE、中断、D90 机械提交 | 包/VFS/device/random/terminal/workspace policy、PID 服务字典、场景 harness |
 | `crates/hivebase` | HPA/G-stage/workspace/设备所有权、BootMonotonic、focus 与 machine power operation | 包版本、进程依赖、terminal parser、文件事务 |
-| `crates/sos-services` | PM、MM、assembler、Package Store adapter、VFS、terminal、driver 等 VU provider | 通用 syscall ABI 所有权、隐藏内核旁路、VERIFY 场景 |
+| `crates/sos-services` | PM、MM、assembler、Package Store adapter、Workspace Environment Service、VFS、terminal、driver 等 VU provider | 通用 syscall ABI 所有权、隐藏内核旁路、VERIFY 场景 |
 | `crates/packaging` | PackageRevision/manifest/AssemblyRevision/NativeLoadPlan 的纯 schema、校验和求解算法 | 持久后端、内核对象、进程表 |
 | `crates/security` | typed Grant、rights 交集、deadline/delegation/revocation 的纯规则 | 用户数据库、随机数实现、内核 handle table |
 | `crates/mem` | 可复用 allocator 数据结构 | workspace commitment、页表或 pager policy |
@@ -114,12 +133,12 @@
 
 | 阶段 | 主任务 | 强依赖 |
 |---|---|---|
-| P0 | 权威计划、外部 harness、基线门 | 架构 D66–D110 |
+| P0 | 权威计划、外部 harness、基线门 | 架构 D66–D116 |
 | P1 | Native ABI、Process/Thread、handle/Grant、wait/time、IPC、D90 | P0 |
 | P2 | 4KiB AddressSpace、MemoryObject/commitment、pager、设备受控数据面 | P1 |
-| P3 | BootServiceSet、persistent store、Package Store、assembler、Native ELF/WASM、StartCommit | P1 + P2 |
+| P3 | PM-first BootServiceSet、persistent store、Package Store、assembler、Native ELF/WASM、StartCommit | P1 + P2 |
 | P4 | typed VFS/namespace、data/safe/tmp/mnt、symlink、容量与持久 revision | P1 + P2 + P3 |
-| P5 | stdio/ByteChannel、TerminalSession、workspace focus、多 shell | P1 + P3；文件重定向再依赖 P4 |
+| P5 | Workspace Environment Service、stdio/ByteChannel、TerminalSession、workspace focus、多 shell | P1 + P3；文件重定向与 cwd 再依赖 P4 |
 | P6 | workspace stop、machine power、durable clean/unclean | P1 + P3 + P4；terminal 收口依赖 P5 |
 | P7 | Entropy、审计、完整 device lifecycle、网络与分布式接口收口 | 相应 P1–P6 基础闭环 |
 | P8 | 删除全部 POC 旁路、全矩阵验收、文档收敛 | P0–P7 |
@@ -130,7 +149,7 @@
 
 - **Status**：`VERIFIED`
 - **Output**：本文件。
-- **Done when**：旧任务日志不再作为当前路线；所有 D66–D110 都能映射到后续任务和验收门；Git 保留历史。
+- **Done when**：旧任务日志不再作为当前路线；所有 D66–D116 都能映射到后续任务和验收门；Git 保留历史。
 
 ### P0-B 把 VERIFY 迁出生产服务
 
@@ -142,11 +161,11 @@
   harness 已经形成。完整 QEMU `run.sh` 仍然消费公开启动链，但 PM、assembler、
   store、VFS、shell 内的历史场景编排尚未迁出，所以这里只能标
   `IMPLEMENTED`，不能标 `VERIFIED`。
-- **Goal**：建立 host/QEMU 外部 harness，通过正式启动输入、公开 endpoint、fault injection hook 和日志/状态检查驱动验证。
-- **Change surface**：`crates/boot` 下的运行脚本与独立测试配置；逐步删除 PM/assembler/store/VFS/shell 中的 `mode == VERIFY` 场景分支。
-- **Invariants**：生产 binary 不因 test mode 选择另一条权限、存储、random、退出或 provider 路径；deterministic provider 只能由专用 AssemblyRevision 绑定。
-- **Required gates**：T0–T3；同一 production binary 在 NORMAL 与 VERIFY 使用相同公开接口；搜索确认生产服务无场景 PID/固定步骤编排。
-- **Migration note**：在 P1 尚未提供正式启动/endpoint 前，旧 harness 只作为回归支架；每迁出一段就删除对应生产分支，不长期维护两套测试语义。
+- **Goal**：建立 host/QEMU 外部 harness，通过独立 test BootGeneration/AssemblyRevision、正式启动输入、公开 endpoint、fault injection handle 和日志/状态检查驱动验证。
+- **Change surface**：`crates/boot` 下的运行脚本、测试 boot bundle 与独立 package/assembly 配置；删除 kernel/PM/assembler/store/VFS/shell 中的 `mode == A/V/D/N/VERIFY` 场景分支和内嵌 probe image。
+- **Invariants**：production kernel/service binary 不因 test mode 选择另一条权限、存储、random、退出或 provider 路径；probe 是 test generation 中的普通 PackageRevision/Action，deterministic provider/seed 只能由专用 test AssemblyRevision 显式绑定。
+- **Required gates**：T0–T3；NORMAL 与 test generation 使用同一公开 ABI/状态机；搜索确认生产内核/服务无模式分支、内嵌测试程序、场景 PID或固定步骤编排。
+- **Migration note**：在 P1 尚未提供正式启动/endpoint 前，旧 harness 只作为 Git 回归证据；不得为了提早运行 formal probe 把新测试模式接入 production dispatcher。新的 closed-world test generation 准备完毕后一次替换旧 harness/runtime。
 
 ### P0-C 基线与架构违规扫描
 
@@ -182,7 +201,9 @@
   runtime 切到 kernel-owned `TrapFrame`、per-Thread kernel stack 和独立 satp
   projection，并固定 integer-only `sstatus` 清洗；但是 0/1/2 formal dispatcher
   尚未接管 runtime，历史 0–12 仍在运行，所以保持 `ACTIVE`，不得宣称系统已经
-  激活 v1。当前仓库没有 C SDK，不为不存在的消费者新增一份手写 C 常量副本。
+  激活 v1。D113 已把 type 9 重定为 StartPermit并增加 LaunchAuthority 17；当前代码
+  generic KernelPermit/GrantSnapshot 机制必须在 cutover 前同步，不能用旧 host test
+  反向覆盖新 wire。当前仓库没有 C SDK，不为不存在的消费者新增一份手写 C 常量副本。
 - **Goal**：在 `shared` 中固定 `KernelABIRevision`、`TrapAbiClass`、三类 logical call、`KernelStatus`、typed raw handle、deadline、invoke/wait/current-execution 的有界 wire 类型；同时建立独立 ABI 规格。
 - **Must include**：
   - exact revision 与 fail-closed mismatch；
@@ -237,7 +258,7 @@
 - **Required gates**：T0–T5；单线程行为无回归；两 Thread 交替、preempt/yield、同步 fault、最后线程 `1->0`；寄存器 canary 和 nested interrupt 测试；Atlas/源码扫描确认调度器不再以 Process state 代替 Thread state。
 - **Deletes**：`ProcState::{Running,Blocked,Exited}` 的混合语义和按 `sepc` 地址猜测 trap-frame 所有权的临时路径。
 
-### AUTH-1 generational handle table、ExecutionContext 与 GrantSnapshot
+### AUTH-1 generational handle table、ExecutionContext 与 Grant provenance
 
 - **Status**：`ACTIVE`
 - **Progress（2026-08-20，第一纵切）**：
@@ -292,8 +313,9 @@
     reservation retain exact reference，target 统一 `Vacant -> Reserved`。commit 在
     发布前重查全部 child Grant 的 revocation/deadline，随后一次发布 target、只推进
     Move source generation；abort 恢复 Move 原 raw/slot/generation/capability，release
-    Delegate reservation，target generation 从未消费。内部以 generational
-    KernelPermit object 作 operation key，不提前承诺未定稿的 StartPermit wire 位宽。
+    Delegate reservation，target generation 从未消费。内部当前仍以 generational
+    KernelPermit object 作测试 key；D113 要求在 ABI 激活前改成 typed StartPermit，
+    并分离 Publication/Finalize 等 permit type。
   - host release gate 已覆盖 5 个 GrantCeiling 规则测试和 25 个 AUTH object/capability
     mechanism 测试：跨表猜值、stale/ABA、type confusion、duplicate 扩权、delegate 深度、
     重复 source、target-full/retain-failure Move 半失败、Borrow scope 回收、死亡
@@ -309,10 +331,11 @@
     exact 32-byte `GrantRestriction`，Close 无 descriptor/operation deadline，不能
     因 provider/object 死亡、授权过期或普通 IPC 资源耗尽失败。Rust layout、reserved
     bits、canonical meta shape 和 wire→GrantBounds 转换已有 host test。
-  - StartCommit 权威也已收口：普通进程的 ExecutionContext/GrantSnapshot 只能由
-    assembler sealed permit 给出，bootstrap/root 只能来自 immutable BootServiceSet
-    handoff；PM 只协调/提交，不能补填身份。唯一提交点同时绑定 immutable
-    GrantSnapshot、ExecutionContext、InitialHandleTable、AddressSpace 和首 Thread；
+  - StartCommit 权威目标已由 D113 重置：普通进程只能用 assembler scoped
+    LaunchAuthority 生成 Move-only StartPermit，bootstrap/root 只能来自 immutable
+    BootServiceSet handoff；PM 只协调/提交，不能补填身份。唯一提交点绑定 Process
+    内部 ExecutionContext/HandleTable、AddressSpace 和首 Thread；InitialGrantDigest
+    只进入 StartFact 审计，不成为运行期授权 snapshot。
     InitialHandleTable 使用 operation staging：Move 必须恢复 source exact raw
     handle/slot/generation，Delegate 必须持有独立 reference，Borrow 不得进入初始表。
   - `objects::ObjectAuthority` 已作为 IPC 外的 Buffer composite：mint 后经
@@ -330,7 +353,8 @@
     入队）。多 hart T4/T5 竞争仍未测。
   - 尚未完成：把 `StartCommitAuthority` 接到 production Process 表；production trap
     对 0/1/2 的一次性切换；MM-backed Buffer 数据面；T4/T5 并发故障测试。
-    五对象 StartCommit 状态机本身已由 LIFE-1 的 host 机制切片落地。
+    旧五对象 StartCommit gate 已由 LIFE-1 host 机制证明，但 generic permit、外部
+    snapshot 与 PC/SP facts 仍须按 D113 替换。
     因此本任务仍是 `ACTIVE`，不能把 mechanism dispatcher 或 wire schema 误写成
     Native ABI runtime 已切换。
 - **Depends on**：CORE-1、ABI-1。
@@ -549,7 +573,7 @@
 ### LIFE-1 StartCommit、D90 与 Process/Thread completion
 
 - **Status**：`ACTIVE`
-- **Progress（2026-08-20，启动 handle 纵切 + 五对象提交）**：InitialHandleTable
+- **Progress（2026-08-20，旧五对象机制切片）**：InitialHandleTable
   的长期 `Move | Delegate` staging 已进入 HandleTable 真实状态机；Borrow 被拒绝，
   Delegate retain 前缀失败可回滚，commit 前重查 revocation/deadline，Prepared
   target 始终不可解析，abort 恢复 Move exact generation 并 release Delegate
@@ -572,14 +596,18 @@
   调用方进程 freeze 不等于 Cancel 仍在队列中的 Invocation。
   生产 `create_process`/`exit_process` 故意未切换：§2.15.1/§2.18.3 禁止内核
   从 PID、镜像路径或 well-known 角色补齐 ExecutionContext，也禁止内核在
-  freeze 后代替 PM 宣告 reclaim 完成。StartPermit wire、BootServiceSet handoff、
-  PM 生命周期通路和真实 MM reclaim 仍未实现。
+  freeze 后代替 PM 宣告 reclaim 完成。现有 generic KernelPermit、外部
+  GrantSnapshotId 与 AddressSpace image-facts PC/SP 只算原子 gate 证据，均被
+  D113 取代；正式 wire 见 `NATIVE-ABI.md` §4.3：LaunchAuthority + Move-only
+  StartPermit、AddressSpace InitialLayoutSeal + permit-internal InitialThreadPlan、
+  Process 内部 identity/HandleTable + StartFact digest。BootServiceSet handoff、PM
+  生命周期通路、SYSTEM MM sealed-unbound AddressSpace 和真实 reclaim 仍未实现。
 - **Depends on**：AUTH-1、WAIT-1、IPC-1。
-- **Architecture**：§2.17、§2.18.3–4、§2.21.2、§2.24.4–5 / D90/D92/D100/D110。
-- **Goal**：实现 Draft/Prepared/Live/ExitPending/Reclaiming/Finalizing/Completed；assembler/BootServiceSet sealed StartPermit、InitialHandleTable 的 Move/Delegate 原子 staging、五对象原子 StartCommit、lifecycle attachment gate、TerminationFact、reclaim receipt、FinalizePermit、CompletionRecord。
+- **Architecture**：§2.17、§2.18.3–4、§2.21.2、§2.24.4–5 / D90/D92/D100/D110/D113。
+- **Goal**：实现 Draft/Prepared/Live/ExitPending/Reclaiming/Finalizing/Completed；scoped LaunchAuthority、typed linear StartPermit、InitialLayoutSeal/InitialThreadPlan、InitialHandleTable Move/Delegate staging、Process+AddressSpace+初始 Thread 原子 StartCommit、StartFact digest、lifecycle attachment gate、TerminationFact、reclaim receipt、FinalizePermit、CompletionRecord。
 - **Required invariants**：退出无需 PM 批准；freeze 后不返回用户态；资源 install 与 freeze 线性化；slot finalize 前不复用；正常/fault/kill 共用同一 teardown；reserve 耗尽保持 Frozen 并升级 unhealthy。
 - **Required gates**：T1–T5；重复 start/exit/finalize、start failure、attachment/freeze race、PM/provider crash、receipt 丢失、最后线程并发、waiter 多观察者。
-- **Deletes**：watch syscall、正常退出清 watcher、PM exit grant、exit 即释放进程槽、W-block last status。
+- **Deletes**：generic KernelPermit type/跨 arena raw 碰撞、启动 GrantSnapshot 权威、PC/SP 塞入 AddressSpace image facts、watch syscall、正常退出清 watcher、PM exit grant、exit 即释放进程槽、W-block last status。
 
 ## 8. P2：内存、pager 与受控设备数据面
 
@@ -587,16 +615,16 @@
 
 - **Status**：`TODO`
 - **Depends on**：CORE-1、AUTH-1、LIFE-1。
-- **Goal**：保留 HiveBase 2MiB G-stage extent，但 VS 进程页切到 4KiB；建立 AddressSpace/ASID generation、4KiB map/unmap/protect、跨 hart shootdown、I-cache sync 和页表页 Wired+Pinned 所有权。
-- **Required gates**：T1–T5；canonical/overflow、W^X、guard、stale ASID、shootdown 后复用、2MiB huge leaf 拆分负向。公共 ABI 不返回 GPA/HPA。
+- **Goal**：保留 HiveBase 2MiB G-stage extent，但 VS 进程页切到 4KiB；建立 AddressSpace/ASID generation、`Building -> InitialLayoutSealed -> DraftBound -> Live -> Frozen -> Reclaimed`、4KiB map/unmap/protect、跨 hart shootdown、I-cache sync 和页表页 Wired+Pinned 所有权。
+- **Required gates**：T1–T5；canonical/overflow、W^X、seal 后初始 mapping mutation、guard、stale ASID、shootdown 后复用、2MiB huge leaf 拆分负向。公共 ABI 不返回 GPA/HPA。
 - **Deletes**：`map_block/unmap_block` 和用户中间表 2MiB leaf 作为正式 VM。
 
 ### MM-2 MemoryObject、MappingRecord 与 commitment
 
 - **Status**：`TODO`
 - **Depends on**：MM-1、LIFE-1。
-- **Goal**：SYSTEM MM 成为对象/区间/commitment 权威；区分 VirtualReserved、PreserveCommitted、Resident、ReloadableResident；内核只保留派生 KernelMappingView。
-- **Required gates**：T1–T4；anonymous reserve/commit、stack guard/growth、WASM grow 原子失败、quota/receipt 对账、D90 attachment、无匿名 overcommit、跨 security-scope dedup 拒绝。
+- **Goal**：SYSTEM MM 成为对象/区间/commitment/VirtualLayoutRegistry 权威；区分 VirtualReserved、PreserveCommitted、Resident、ReloadableResident；每 AddressSpace 独立随机分配 code/deps/private data/heap/stack/guard，跨进程不要求 GVA 唯一；内核只保留派生 KernelMappingView。
+- **Required gates**：T1–T4；PIE member placement、同 code object 不同进程不同 VA、允许跨进程数值 VA 重复、anonymous reserve/commit、per-Thread stack random offset/guard/growth、熵降级记录、quota/receipt 对账、D90 清零回收、无匿名 overcommit、跨 security-scope dedup 拒绝。
 
 ### PAGER-1 exact PagerBinding 与逐 fault IPC
 
@@ -628,9 +656,10 @@
 ### BOOT-1 machine/workspace generation 与 BootServiceSet
 
 - **Status**：`TODO`
-- **Depends on**：LIFE-1、MM-2、DEV-1。
-- **Goal**：不可变 generation 固定 PM、MM、block/store client、bootstrap Package Store/assembler 等 exact root；PM 只机械执行 RootProcessSpec/restart budget。
-- **Required gates**：T3–T6；root image/grant 不可替换、restart budget/backoff、role lease handoff、PM death使 generation 失效、persistent store 失败进入显式 recovery。
+- **Progress（2026-08-21，M1 形态重置）**：D114 已恢复 PM-first：BootGeneration bundle/RootImagePlan 来自 raw disk 受保护 boot slot，kernel verifier 准备 pager-exempt Wired roots 但只先提交 PM；PM initial table 持有其余 exact StartPermits 并按 DAG消费。root 数量不硬编码，QEMU loader 不再提供 bytes。M1 root 失败使 generation unhealthy→受控重启；原地 restart/role lease/multi-generation 后置。
+- **Depends on**：LIFE-1、MM-1、HiveBase boot-only block reader。
+- **Goal**：实现受限 boot-only raw-slot 读取、bundle 验证、BootGenerationId、PM genesis commit、任意有界 RootProcessSpec 的 Wired AddressSpace/stack、PM initial StartPermit set 和 exact StartAfter DAG；BOOT-1 只实现角色无关机制，不实现各 root 服务。C3/C5 集成 bundle 再分别加入 Package Store/assembler 和交互 Terminal Provider。正式 block driver Ready 后撤销 boot reader。
+- **Required gates**：T3–T6；boot reader 越界/写普通区域失败、只先 PM、root permit 不可改写/重复、role 数非固定、root image/grant 不可替换、QEMU loader bytes 缺失仍从 raw slot启动、正式 driver 后 boot reader失效、PM/root death使 generation unhealthy、persistent store 失败进入显式 recovery。
 - **Deletes**：PM 扫描镜像/目录、固定 PID 启动表、runtime NORMAL/VERIFY 选择。
 
 ### STORE-1 persistent raw store 与 BootSession
@@ -645,8 +674,8 @@
 
 - **Status**：`TODO`
 - **Depends on**：STORE-1、AUTH-1、BOOT-1。
-- **Goal**：stage/promote/hash/signature/content classification、immutable PackageRevision、global refs/GC、dynamic sealed cache；用户不可登录/挂载/遍历全局池。
-- **Required gates**：T1–T6；hash/signature mismatch、unknown mandatory ELF/WASM feature、cache eviction ref closure、crash index rebuild、orphan quarantine、跨 workspace信息隐藏。
+- **Goal**：workspace 包管理器先把下载内容写入自身 staging（支持进度/代理/取消），再向 SYSTEM Package Store 提交 promote 请求；服务重算 hash、解析 manifest/ELF/WASM、生成 immutable PackageRevision/ready receipt、维护 global refs/GC 与 sealed code cache，用户不可登录/挂载/遍历全局池。
+- **Required gates**：T1–T6；staging 部分下载/取消、hash/signature mismatch、重复 promote 幂等、A@1.1/A@1.2 并存、unknown mandatory ELF/WASM feature、cache eviction ref closure、crash index rebuild、orphan quarantine、跨 workspace信息隐藏。
 - **Deletes**：FAT `/disk/bin`、固定 cache/QEMU loader 作为 executable source。
 
 ### ASM-1 AssemblyRevision、NamespaceRevision 与 ActionHandle
@@ -661,8 +690,8 @@
 
 - **Status**：`TODO`
 - **Depends on**：ABI-1、MM-2、PKG-1、ASM-1、LIFE-1。
-- **Goal**：真实 `ET_DYN` PIE/PIC、`NT_SOS_ABI/IMPORTS`、single-member LoadPlan 起步，再做 `/deps` 多 ELF、edge-bound eager relocation、TLS/RELRO；StartCommit 前 exact ABI 核对。
-- **Required gates**：T1–T5；malformed ELF corpus、segment/relocation overflow、W^X、unknown note、dependency/version/symbol mismatch、两个版本并存、old kernel revision拒绝、无 runtime path/SONAME 搜索。
+- **Goal**：提供 Rust custom target、linker policy、CRT/`_start`、panic/allocator、StartupData/EnvBlock parser、最小 libOS 和 package builder；输出真实 `ET_DYN` PIE/PIC 与 `NT_SOS_ABI/IMPORTS`，先跑通 single-member LoadPlan，再以真实 `/deps` 多 ELF corpus 完成 edge-bound eager relocation、GOT/PLT、TLS/RELRO；StartCommit 前 exact ABI/InitialThreadPlan 核对。
+- **Required gates**：T1–T5；hello/coreutils 由 SDK 从零构建、malformed ELF corpus、segment/relocation overflow、ASLR 多次启动、W^X/text relocation、unknown note、dependency/version/symbol mismatch、两个版本并存、至少一个超出纯 `R_RISCV_RELATIVE` 的真实依赖调用、old kernel revision拒绝、无 runtime path/SONAME 搜索。
 - **Deletes**：`--oformat=binary` flat app、固定 VA image、PM copy image、QEMU loader app source。
 
 ### WASM-1 Core bring-up 与 Component/WIT 正式路径
@@ -704,13 +733,22 @@
 - **Goal**：thin-provisioned quota/reservation、system/others/own 脱敏统计、statfs 可再分配量、file/data/safe revision commit、D99 所需 flush receipt。
 - **Required gates**：T1–T6；quota 并发、共享包逻辑/物理计费、other workspace隐藏、write crash points、rollback、flush unsupported/failed。
 
-## 11. P5：stdio、terminal、focus 与 shell
+## 11. P5：workspace env、stdio、terminal、focus 与 shell
+
+### ENV-1 Workspace Environment Service
+
+- **Status**：`TODO`
+- **Depends on**：AUTH-1、IPC-1、STORE-1、ASM-1。
+- **Architecture**：§2.22.1 / D116。
+- **Goal**：在 SYSTEM control workspace 实现统一 Environment Service；按 WorkspaceGeneration 管 immutable base revision、session branch、scoped EnvViewHandle 和 canonical read-only EnvBlock。`export` 更新 session branch，显式 workspace-env CAS commit 更新 base；服务以 `NoEnvironment` EntryContract 自举。
+- **Required gates**：T1–T6；并发 revision conflict、stale workspace/EnvView、key allowlist、非法编码/重复 key/size ceiling、shell handoff 后 branch 保留、已有进程 snapshot 不变、service crash 后已有 getenv 可读/新 required-env launch fail-closed、snapshot/clone/rollback exact revision。
+- **Deletes**：assembler/shell 自报 env 字符串作为启动权威、ConfigView 占位服务、env 文件绕过服务写入、env 中的 cwd/stdio/identity/secret 授权。
 
 ### STREAM-1 StartupData、InitialHandleTable 与 ByteChannel
 
 - **Status**：`TODO`
-- **Depends on**：LIFE-1、ASM-1、WAIT-1、VFS-1。
-- **Goal**：有界 argv/env 和显式 initial handles；ByteSource/Sink、credit/backpressure、partial I/O、last-writer EOF、all-reader BrokenStream、AtomicWriteLimit；文件与匿名 channel 使用同一 stream contract。
+- **Depends on**：LIFE-1、ASM-1、ENV-1、WAIT-1、VFS-1。
+- **Goal**：有界 StartupData argv + exact EnvBlock mapping 和显式 initial handles；ByteSource/Sink、credit/backpressure、partial I/O、last-writer EOF、all-reader BrokenStream、AtomicWriteLimit；文件与匿名 channel 使用同一 stream contract。
 - **Required gates**：T1–T5；launch escrow/abort、handle table full、writer leak、reader close、partial pipeline launch、shell crash、真实并发 pipeline、CompletionRecord status。
 - **Deletes**：隐式 fd 继承、raw UART stdio、W-block capture/status、`/tmp/.pipe` 顺序模拟。
 
@@ -718,7 +756,7 @@
 
 - **Status**：`TODO`
 - **Depends on**：STREAM-1、BOOT-1、DEV-1。
-- **Goal**：单 local InteractiveSeat、workspace-scoped TerminalSession、cooked/raw profile、presentation state、有界 scrollback、escape parser、trusted overlay 分域。
+- **Goal**：M1 先完成单 local InteractiveSeat/单 workspace-scoped TerminalSession、UART adapter、cooked/raw profile、输入/输出 backpressure、presentation state、有界 scrollback和 escape/trusted-overlay 分域；后续扩展多 session/controller handoff。
 - **Required gates**：T1–T5；detach 不 EOF、后台输出不串线、scrollback truncation marker、output flood backpressure、clipboard/file escape拒绝、provider crash SessionLost。
 
 ### FOCUS-1 HiveBase WorkspaceFocusOperation
@@ -732,9 +770,9 @@
 ### SHELL-1 InteractiveShellEntryContract-v1
 
 - **Status**：`TODO`
-- **Depends on**：ASM-1、STREAM-1、TERM-1、FOCUS-1、VFS-2。
-- **Goal**：shell 是普通 Action；ControllerLease/Handoff、foreground exact ProcessHandle set、controller-loss由 assembler恢复；至少两个不同 shell package 验证接口兼容。
-- **Required gates**：T3–T5；nested handoff、old lease、shell crash+child lifetime policy、多 TerminalSession 并行、Ctrl-C typed stop、无固定 shell PID/process group/signal。
+- **Depends on（M1）**：ASM-1、ENV-1、STREAM-1、TERM-1、VFS-2/3；完整多 workspace 形态再依赖 FOCUS-1。
+- **Goal**：shell 是普通 Action。M1 实现单 session REPL、ActionHandle lookup、argv/quoting、cwd、session env `export`、显式 workspace env commit、退出码、重定向、并发 bounded pipeline、CompletionRecord 与 coreutils；完整形态再实现 ControllerLease/Handoff、foreground exact ProcessHandle set、controller-loss恢复并用至少两个 shell package 验证兼容。
+- **Required gates**：M1 T3–T4：真实用户命令闭环、export/新进程 snapshot、cwd/symlink、stdin/out/err重定向、三段并发 pipeline、部分 stage 启动失败、Ctrl-C typed stop、shell crash 后 channel/child 收口、无固定 PID/process group/signal；完整 T5 再覆盖多 TerminalSession、nested handoff、old lease 和 workspace A↔B。
 
 ## 12. P6：workspace stop 与整机 power
 
@@ -815,7 +853,8 @@
 
 ## 15. 当前执行窗口
 
-当前只允许推进下面的窗口；完成并 review 后再把下一项切为 `ACTIVE`：
+当前只允许推进 `P1-CLOSED-WORLD-BUILD`；表中 P1 五项共同构成一次 cutover 的机制
+闭包，其他阶段不得接入 production runtime：
 
 | 顺序 | Task | 当前动作 |
 |---|---|---|
@@ -828,7 +867,34 @@
 | 7 | IPC-1 | EndpointHandle 调用闭环 |
 | 8 | LIFE-1 | StartCommit + D90 + completion |
 
-`ABI-1` 的第一个提交必须是 host 可测试、riscv 可编译的真实公共契约；不能只增加 TODO 名字。`CORE-1` 起每个任务都必须在同一个原子改动中切换消费者、更新 harness、删除被替代运行路径并回填本表。若一个任务太大，按其状态机提交点拆成更小纵向闭环，但不能把“只定义结构体、没有任何消费者”的长期脚手架标为完成。
+**生产切换规则（D112）**：production 不允许双 dispatcher、按服务 strangler、旧
+PM/loader bridge、内核临时启动器或“用旧路径装载 new-ABI probe”。旧 POC 继续由
+Git 保存；新闭包只能在 host/cross tests 和独立 test BootGeneration 中运行。下面的
+阶段是构建/证据里程碑，不是七个可部署 runtime 版本：
+
+### 15.1 Closed-world 构建与一次切换里程碑（2026-08-21 用户确认）
+
+| 阶段 | 构建内容 | 出口锚点 |
+|---|---|---|
+| C1 机制闭包 | ABI-1、CORE-1、AUTH-1、WAIT-1、IPC-1、LIFE-1 全部 host/cross 可测；typed LaunchAuthority/StartPermit 取代 generic KernelPermit | 无旧 PID/地址输入的机制测试；Start/D90/IPC/wait 失败原子性闭合 |
+| C2 内存机制闭包 | MM-1、MM-2 minimal、PAGER-1、PAGER-2 anonymous/stack slice、DEV-1；sealed-unbound AddressSpace、per-AS random layout、系统 stack、逐 fault pager；code mapping 先用 typed sealed fixture | 独立地址空间能映射 sealed code fixture，PC/SP/W^X/guard/pager 负向全过；不冒充 Package Store 已接入 |
+| C3 引导与存储闭包 | raw boot slot、PM-first BOOT-1、DEV/STORE/Package Store；root Wired plans 与 PM exact permit DAG | test BootGeneration 只先 PM，QEMU loader 不供 bytes，重挂载/unclean recovery 可验证 |
+| C4 控制面与执行闭包 | ASM-1、ENV-1、NATIVE-1 + PAGER-2 sealed-package integration；custom target/CRT/libOS/package builder、ActionHandle、EnvBlock、StartCommit | hello/coreutils 由真实 PackageRevision/Action 启动，A@1.1/A@1.2 与多-member ELF corpus 通过 |
+| C5 用户闭包 | VFS-1/2/3/4 minimal、STREAM-1、TERM-1/SHELL-1 minimal、POWER-1/2/3、RNG-1 | test generation 中完成登录后 shell、env/cwd/symlink/容量、pipeline、持久重启和 clean shutdown |
+| C6 Cutover rehearsal | 外部 harness 对完整 test BootGeneration 执行 T0–T4/T6；debt scan 生成“切换删除清单” | 不依赖 production mode branch，所有 cutover 输入/输出/rollback 都可重复 |
+| C7 原子 production cutover | 同一变更启用 0/1/2 和新 BootGeneration，删除旧 0–12、Message、固定地址/flat loader、FAT executable、NORMAL/VERIFY/A/V/D/N 分支与旧 harness | 只有一个 runtime 世界；M1 验收从正式启动路径全绿，debt 对应项为 0 |
+
+C1–C6 可以按模块提交和 review；它们不得被宣称为可部署的“半新系统”。C7 可以是
+一个预先排练的合并序列或单个 merge commit，但对可构建 release 的观察必须原子：
+仓库不能长期保留一个同时接受旧 0–12 和 formal 0/1/2 的 release。若 C7 失败，回退
+整个 Git 变更并继续修复 test generation，不在 runtime 中增加 compatibility switch。
+
+root 的 Wired preparation 只绕开普通 pager 依赖，不绕开 MM-1 的 4KiB/PTE/W^X
+机制；所以 BOOT-1 schema/host parser 可提前开发，QEMU root 启动证据必须等 C2。
+QEMU 过程退出在 POWER-1 完成前由外部 harness timeout/terminate，不能因此把 direct
+SRST 或 test exit mode 留进 production kernel。
+
+`ABI-1` 的第一个提交必须是 host 可测试、riscv 可编译的真实公共契约；不能只增加 TODO 名字。C1–C6 的每个模块提交都必须有 closed-world consumer 或 harness，不能把“只定义结构体、没有任何消费者”的长期脚手架标为完成；但不得为了获得早期 QEMU 证据把它桥接到旧 production runtime。旧消费者和旁路集中在 C7 原子删除，计划与 debt scan 必须在此前列出 exact targets。
 
 ## 16. 每个任务的交付模板
 
