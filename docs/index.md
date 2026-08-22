@@ -14,7 +14,6 @@
 | [`roadmap/`](roadmap/plan.md) | 实现顺序与里程碑；不定义架构真相 |
 | [`decisions/`](decisions/index.md) | ADR：记录决定、理由与取代关系，不复制完整系统语义 |
 | [`reference/`](reference/glossary.md) | 术语、不变量、状态机、对象、错误码与实现状态索引 |
-| [`archive/`](archive/README.md) | 历史证据，不维护、不具权威性 |
 
 ## 阅读顺序
 
@@ -22,7 +21,6 @@
 2. [`roadmap/plan.md`](roadmap/plan.md) —— 实施计划（任务、状态、依赖、证据等级）
 3. [`development/implementation-guidelines.md`](development/implementation-guidelines.md) —— 人类/AI 实现纪律
 4. [`interfaces/kernel-abi/native-abi-v1.md`](interfaces/kernel-abi/native-abi-v1.md) —— 线级 ABI 定量规格
-5. `archive/` 按需回溯设计动机（历史素材，不维护）
 
 ## 文档类型与权威关系
 
@@ -30,4 +28,3 @@
 - `interfaces/` 是精确编码的归属目录。只有明确标记为 versioned normative specification 的文件才固定数值；“待建”索引页不能被解释为已经作出默认决策。
 - `roadmap/plan.md` 继承原 `docs/PLAN.md` 的实施任务权威；代码和 crate README 记录当前实现事实，但不能反向改写目标架构。
 - `decisions/` 记录决定、理由和取代链。ADR 与架构正文必须原子更新，不接受二者长期冲突后再临时选择优先级。
-- `archive/` 只保存历史证据。归档文件中的“权威”字样描述的是当时状态，不能授予当前权威性。
