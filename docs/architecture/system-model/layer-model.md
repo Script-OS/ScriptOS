@@ -14,7 +14,7 @@
 ├──────────────────────────────────────────────────────────────────┤
 │ SoS system layer                                                 │
 │   normal ws: assembler, PM, MM, IPC, FS, driver, network         │
-│   SYSTEM control ws: trusted VU services incl. Package Store     │
+│   SYSTEM control ws: Package/Identity/Credential/Terminal etc.   │
 │   VS microkernel: IPC, scheduling, paging, interrupts            │
 ├──────────────────────────────────────────────────────────────────┤
 │ HiveBase-H: hypervisor substrate                                 │
@@ -55,4 +55,3 @@
   2. 自研组网（wireguard + PBFT 改进、无服务器、异构设备互联）：**独立实验线**（全 Rust），成熟后并入 HiveBase 网络栈；长期愿景，不阻塞主线。实验线范围（`docs/architecture/foundations/philosophy.md` §2.8 E8）：设备入网双向认证（"好心人网络" + 物理 PIN）、网络能力播报与网关选举、同账号设备注意力机制。
   3. UB 网络（整个网络视为一台大计算机、网络内存≈Cache）：设计方向，后置。
 - 存储一致性设计方向：按延迟分层存储、数据冗余、节点掉线本地可用、数据分叉由修订链解决。
-

@@ -46,6 +46,14 @@ assembler 激活带 `InteractiveProfile` 的 workspace 时，先请求 provider 
 
 SYSTEM Terminal Provider 是高信任 VU 服务：它能观察物理按键与各 session 的 presentation，普通 workspace 不能替换、调试或登录。它从设备服务获得 typed input/display interface，不获得或接管 MMIO ownership；它也不选择 workspace、shell 包或应用，不解析 `/bin`。每个 input/output/control endpoint 在签发时已经绑定 exact TerminalSession/WorkspaceGeneration，provider 依据内核盖章 CallContext 与 endpoint binding 路由，拒绝 payload 自报的 SessionId/UserId/WorkspaceId。HiveBase 持有 workspace focus/scheduler 权威，assembler 持有 session 的 `InteractiveProfile` 与 shell启动/恢复策略，内核只执行 handle/epoch/route/wait 等机械约束。
 
+登录前的 trusted login/enrollment client 使用 Terminal Provider 的 trusted input/presentation
+域采集 `SecretBufferHandle`，并只调用 Identity/Credential typed interface；它不进入普通
+workspace TerminalSession，不把口令写入 scrollback、shell history、env 或 argv，也不因
+能显示 trusted overlay 而获得成员/凭据数据库权威。认证后由 Identity Service 签发 exact
+WorkspaceAdmissionHandle，assembler 才创建用户 session 与 shell。完整边界见
+[`system-services/identity-and-credentials.md`](../system-services/identity-and-credentials.md)
+§2.25.3–4/7。
+
 ### 2.22.5 四类 epoch 必须分开
 
 “同一 epoch”只适用于同一个状态机，不能拿一个全局整数掩盖不同生命周期：
@@ -142,4 +150,3 @@ Terminal Provider crash 是 fail-stop 边界，而不是透明热备承诺：匿
 6. 最后加入 detach/freeze/shutdown/provider-crash、旧输入重放、输出洪泛、escape滥用、partial pipeline launch和nested handoff极限测试，再根据测量确定 buffer/scrollback/atomic-write等定量默认值。
 
 实现过程中不得为了保留当前 syscall号、W-block布局、固定 PID或 `/tmp/.pipe` 行为而扭曲这些契约；项目无后向兼容义务，迁移完成后应删除旧旁路。
-

@@ -103,6 +103,8 @@ key 大小写敏感并使用受限 ASCII identifier，value 为无 NUL 的 UTF-8
 env 永不成为权限事实：cwd/namespace/stdio/DataGrant/device 走 typed handles，真实
 身份走 sealed ExecutionContext，secret/token 走 credential capability。`HOME`、
 `PWD`、workspace id 等兼容字符串至多是显示提示，任何 provider 都不得据此授权。
+认证 secret 不进入 env；Credential Service 只接受 §2.25 定义的 SecretBufferHandle，
+AuthenticatedSession/WorkspaceAdmission 也是 typed handle 而不是可导出的 token 字符串。
 Environment Service 故障不影响已有 EnvBlock；需要 env 的新启动在 Resolve 阶段
 fail-closed，只有 EntryContract 明确声明 `NoEnvironment` 才可在服务不可用时继续。
 

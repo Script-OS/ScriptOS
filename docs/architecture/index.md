@@ -2,10 +2,9 @@
 
 > 状态：**权威系统手册入口**。`architecture/` 全目录共同继承原 `docs/ARCHITECTURE.md` 的目标架构权威；本文件只承载项目定位、章节地图、未决问题和维护规则，不重复各章正文。
 > 原设计文档一律视为**历史素材与思路参考**，仅在有明确标注时作为决策依据；本手册与旧文档冲突时，以本手册为准。
-> 历史素材已于 2026-08-13 归档至 `docs/archive/`（原笔记区副本，不维护）。
 > 2026-08-21 文档重组：原单一 `docs/ARCHITECTURE.md` 已按主题拆分（见下方章节地图），本文件是权威入口；阅读顺序见 `docs/index.md` 与根目录 `README.md`。
 > 人类与 AI 的实现/验证纪律由 `docs/development/implementation-guidelines.md` 规定；它不能修改本文的目标权威，只约束如何安全落地。
-> 2026-08-19 至 2026-08-21 已完成一轮 `docs/archive/` 原始意图与当前架构的人工核对，并基于微内核 IPC 性能分析继续收束调用安全、进程启动/退出、双轨执行 ABI、用户态 pager、地址空间随机布局、系统托管 workspace env、可信引导和一次性生产切换；本轮确认的取代关系见 D66–D116。实现现状若与这些目标不变量冲突，属于待迁移债务，不构成事实反向覆盖架构的理由。
+> 2026-08-19 至 2026-08-22 已完成一轮早期原始意图与当前架构的人工核对，并基于微内核 IPC 性能分析继续收束调用安全、进程启动/退出、双轨执行 ABI、用户态 pager、地址空间随机布局、系统托管 workspace env、可信引导、一次性生产切换，以及身份/凭据/workspace 成员边界；本轮确认的取代关系见 D66–D120。实现现状若与这些目标不变量冲突，属于待迁移债务，不构成事实反向覆盖架构的理由。
 
 ## 1. 项目定位
 
@@ -54,13 +53,14 @@
 | §2.22.9 shell 契约 | [`execution/shell-and-command-execution.md`](execution/shell-and-command-execution.md) |
 | §2.23 安全熵 | [`kernel/time-and-entropy.md`](kernel/time-and-entropy.md) |
 | §2.24 Native 最小陷入 ABI | [`kernel/faults-and-interrupts.md`](kernel/faults-and-interrupts.md) |
+| §2.25 身份、凭据、workspace membership 与 group 路标 | [`system-services/identity-and-credentials.md`](system-services/identity-and-credentials.md) |
 | §3 POC 范围 + M1 范围 | [`../roadmap/milestones/m1.md`](../roadmap/milestones/m1.md) |
 | §4 ADR 摘要 | [`../decisions/index.md`](../decisions/index.md)（只为有独立论证正文的决策建立 `DNNN-*.md`，不创建空 ADR） |
 | §6 演进触发条件 | [`../roadmap/deferred/index.md`](../roadmap/deferred/index.md) |
 | 原 `docs/PLAN.md` §1.1 M1 任务映射 | [`../roadmap/milestones/m1.md`](../roadmap/milestones/m1.md) |
 | 原 `docs/PLAN.md` §15 当前执行窗口 | [`../roadmap/milestones/closed-world-cutover.md`](../roadmap/milestones/closed-world-cutover.md) |
 
-**约定**：`PLAN` 一词指 `roadmap/plan.md`；线级 ABI 定量规格在 `interfaces/kernel-abi/native-abi-v1.md`（原 `docs/NATIVE-ABI.md`）；实现纪律在 `development/implementation-guidelines.md`；历史快照（FS-ARCH / SHELL-APP / HANDOFF）已归档至 `archive/`。
+**约定**：`PLAN` 一词指 `roadmap/plan.md`；线级 ABI 定量规格在 `interfaces/kernel-abi/native-abi-v1.md`（原 `docs/NATIVE-ABI.md`）；实现纪律在 `development/implementation-guidelines.md`。本手册直接写明目标语义、当前实现债务与取代关系，不以外部历史材料补足正文。
 ## 5. 未决问题
 
 1. **轻量沙盒级 workspace 的安全下限细节**：与虚拟机级共享接口语义已定（D23），具体隔离机制实现细节待任务中确认。
@@ -77,9 +77,10 @@
 12. **Native VFS/namespace/DataGrant 完整契约与 symlink 定量 ABI**：D108 已固定 symlink、ResolutionRoot、follow/final-component、TOCTOU 和执行隔离语义；实现前仍需固定 handle/schema 编码、最大 target/path/follow/retry 数、name normalization policy、FileObjectId/DirectoryObjectId、enumeration continuation、DataGrant 对已发布 handle 的 revoke 语义、create/rename/unlink/write/durable 边界与 backend conformance。D108 不能被实现成旧路径 IPC 上的一次字符串递归，也不代表其余 VFS 问题已经默认决策。
 13. **Entropy Service 算法与定量规格**：D109 已固定单一 SYSTEM 权威、显式 RandomInterface、DegradedNoEntropy、non-idempotent RandomFill、snapshot/clone 排除和 VERIFY 隔离；实现前仍需由安全评审与目标平台实验固定 CSPRNG/mixer 算法版本、seed/reseed policy、source health policy、最大请求/并发/caller quota、EntropyEpoch 编码、QEMU/真机 approved source 清单与状态查询 schema。算法和数值可以替换，但不得让本地 capability 依赖“随机编号”、引入 runtime fallback、恢复旧 DRBG state 或在无熵时伪造 CryptoReady。
 14. ~~**Start 授权模型**~~ → **已收口（D113）**：StartPrepare target 是 workspace/root scoped LaunchAuthority，输出线性 Move-only StartPermit；内核无 PID/角色表，PM 只能 Move/消费 exact permit。剩余的字段宽度、rights bit 和 operation id 属于 `docs/interfaces/kernel-abi/native-abi-v1.md` 的定量实现任务，不再是架构分歧。
+15. **凭据算法与恢复定量规格**：D117–D120 已固定 Identity/Credential 权威、typed authentication/admission、首用户 bootstrap、workspace 创建事务和 group 分阶段模型；IDENTITY-1 实现前仍需由独立安全/接口规格固定 memory-hard password KDF 的算法版本与最低参数、密码/secret buffer 上限、失败窗口与退避、认证会话 lifetime/assurance class、持久 journal 编码和 virtio-rng source-health 阈值。账户恢复、离线恢复介质和设备根密钥/at-rest encryption 仍是后续架构问题，不能由“verifier 已隔离”推导为已经解决。
 
 > 已通过默认决策收口的原问题（GUI 归属 D20、补充模型时机 D21、进程包装范围 D22、隔离语义 D23、server 拓扑 D24、标记 API D25、驱动分层 D26）不再列为未决。
-> 多用户身份、默认不可见性和 `/data/<username>` 已由 D69/D74 收口；更细的共享 UI 与密钥恢复策略仍可后续设计，但不能回退为单用户标签。
+> 跨 workspace UserId、认证、成员关系、默认不可见性、`/data/<username>` 与 group 目标模型已由 D69/D74/D117–D120 收口；完整 group enforcement、共享 UI、账户恢复与设备根密钥仍按触发条件后续设计，但不能回退为固定单用户标签、可编辑 passwd/shadow 文件或共享 group 密码。
 
 ## 7. 文档维护规则
 
@@ -89,4 +90,4 @@
 - 旧文档仅作为历史素材与设计动机参考，不修改其内容（除非后续明确立项重写）。
 - 实现与本文档冲突时，未经新的明确架构决策，现状一律视为迁移债务；不得以“已经实现”为由反向覆盖手册。若新证据确实要求改架构，先回到讨论与 ADR，再更新正文、PLAN 和实现。
 - 文档更新必须直接重构到自洽状态；Git 保存历史，不为保留旧文字而让权威正文长期并存互斥结论。历史 POC 行若保留，必须明确标注被哪个新 ADR 取代。
-- 归档规则（2026-08-13 起）：除根 `README.md` 外，架构、计划、契约、测试规范、性能基线等文档一律置于 `docs/` 下对应目录（`architecture/`、`roadmap/`、`interfaces/`、`development/` 等）；根目录 `README.md` 与 `docs/index.md` 仅保留入口导航。
+- 文档位置规则（2026-08-13 起）：除根 `README.md` 外，架构、计划、契约、测试规范、性能基线等文档一律置于 `docs/` 下对应目录（`architecture/`、`roadmap/`、`interfaces/`、`development/` 等）；根目录 `README.md` 与 `docs/index.md` 仅保留入口导航。

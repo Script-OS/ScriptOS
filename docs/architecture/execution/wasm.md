@@ -26,3 +26,11 @@ WASM 实例化可能执行 module start function、调用 import、产生外部�
 WIT resource handle 只是 WASM 世界中的类型表示，不自动成为 capability。adapter 必须把它绑定到当前进程持有的 generational typed handle，并在每次 host call 中保留 D82–D89 的 origin、deadline、delegation、charge、cancellation 和 audit。目录、网络、时钟、随机源、设备、stdio 和 preopen 都不得作为 ambient authority 绕过 assembler 初始授权；WASI `random.get` 必须绑定 `docs/architecture/kernel/time-and-entropy.md` §2.23 的 RandomInterface，无 endpoint 或 DegradedNoEntropy 时返回结构化失败，禁止 runtime 自造 fallback PRNG。
 
 CPU 公平性由微内核时间片抢占保证；runtime fuel/checkpoint 只负责 guest 指令预算、可取消执行和确定性测试，不能替代 kernel scheduling。`HostCallWait` 映射为真实 IPC/wait 阻塞，超时与取消由调用上下文处理，不能指望 fuel 唤醒阻塞 host call。
+
+runtime 若把已验证 WASM 降为内部 SSA/checkpoint IR，checkpoint 与 block 边界必须显式描述
+仍存活值，而不能假设寄存器已经清空。跨 block 的值通过 block parameter 或等价的
+versioned IR 结构传递；嵌套调用前由 caller 保存其 live temporary/continuation，callee
+不能暗中依赖调用者的临时寄存器布局。checkpoint 位于调用前还是调用后、保存哪些寄存器与
+影子空间，属于 exact runtime/IR revision 的内部调用约定，必须接受 validator 和恢复测试；
+它不进入 WIT、Startup ABI 或 Native ABI。无法表达 live-value transfer 的 IR 只能作为实验
+fixture，不能成为正式 runtime binding。

@@ -27,6 +27,7 @@
 - `/app`、`/deps` 可以投影 PackageRevision 中的 immutable symlink，但 link 只在当前 PackageInstance 的 exact namespace 中按 D108 解析，不能补出未声明依赖或另一个版本。
 - `/bin` 只发布 action，不提供二进制字节来源，也不接受 symlink entry。用户检视环境通过 assembler inspect，而不是从 `/app`/`/deps` 反推全局安装状态。
 - `/mnt/<binding>` 只来自明确的 volume/share capability；不存在所有进程默认可见的 `/disk`。
+- `/data/<username>` 中的 username 是稳定 UserId 的可读投影，不是 owner。Identity Service 改名、禁用或 tombstone 用户时，VFS 仍以 UserId/PrincipalRef 判断既有对象；同名新用户不能接管旧对象。credential、members/group 数据库不投影进任何原生目录。
 
 原生 root 不提供 `/usr`、`/lib`、`/etc`、`/var`、`/home`、`/dev`、`/proc`、`/sys`、`/boot` 或 `/packages` 作为权威接口。设备、进程、网络、workspace、包和内存使用 typed service/cap handles；只读诊断投影按需提供。Linux/POSIX 兼容环境可由 libOS 在其 sandbox 内合成 FHS、`/dev`、`/proc` 和 overlay，但不能改变原生安全模型。
 

@@ -11,4 +11,5 @@
 | HiveBase / SoS 内核 / SYSTEM MM 三层 | [`kernel/address-space-and-memory.md`](../kernel/address-space-and-memory.md) §2.10；[`system-services/memory-service.md`](../system-services/memory-service.md) §2.19.2 |
 | boot handoff 与 root 监督 | [`system-services/process-manager.md`](../system-services/process-manager.md) §2.15.1；[`lifecycle/boot-and-initialization.md`](../lifecycle/boot-and-initialization.md) §2.13.1 |
 | 包下载 → promote → 装配 | [`storage/immutable-package-store.md`](../storage/immutable-package-store.md) §2.12.2 |
-
+| Login client ↔ Credential ↔ Identity ↔ assembler | [`system-services/identity-and-credentials.md`](../system-services/identity-and-credentials.md) §2.25.1/3–4 |
+| UserId/成员策略 ↔ HiveBase workspace 资源生命周期 | [`system-services/identity-and-credentials.md`](../system-services/identity-and-credentials.md) §2.25.5–6 |

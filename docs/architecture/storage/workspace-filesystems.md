@@ -4,5 +4,4 @@
 > - 原生 namespace 布局 → [`namespace-layout.md`](namespace-layout.md) §2.13.2
 > - data/safe/tmp/mnt → [`workspace/app-deps-safe-data.md`](../workspace/app-deps-safe-data.md) §2.13.3
 > - bootfs 与启动交接 → [`lifecycle/boot-and-initialization.md`](../lifecycle/boot-and-initialization.md) §2.13.1
-> - 历史 inode 设计（`FileSystem`+`Inode`、lorefs Dual、virtio FAT32）已归档：`../../archive/fs-arch-2026-08-19.md`（仅 POC 机制证据）
-
+> - 当前 POC 后端结构（`FileSystem`+`Inode`、lorefs Dual、ramfs、virtio FAT32）→ [`../../../crates/fs/README.md`](../../../crates/fs/README.md)；它只描述实现事实，目标 namespace 与授权仍由本手册定义。

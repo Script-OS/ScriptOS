@@ -137,6 +137,6 @@ link entry 的存储、metadata 和 snapshot 计入 link owner；访问目标的
 
 Native v1 仍不支持 hardlink 和普通应用动态 mount。hardlink 涉及同一对象的多 NameBinding、owner/charge、unlink 后存活、safe/data 边界和 snapshot identity，需要独立决策；动态 mount 涉及运行中 NamespaceRevision 更新、现有 DirectoryHandle 视图和撤销事务，也不能借 symlink 一并引入。symlink 解决的是用户需要的名称重定向，不改变这两个边界。
 
-当前 `docs/archive/fs-arch-2026-08-19.md` 尚未定义 symlink，并保留了路径 IPC、“权限层未齐时默认可见”和固定 `/disk` mount；这些均属于 POC/旧专题事实，其中与 D69/D70/D76/D80/D108 冲突的部分不再约束目标实现。权威 PLAN 已在 2026-08-20 重写；FS 专题文档仍留到 VFS-1/FINAL-2 按本手册原子重构，不能在此之前反向覆盖本节。
+当前 POC 仍保留路径 IPC、“权限层未齐时默认可见”和固定 `/disk` mount，并且没有正式 symlink 契约；这些实现事实中与 D69/D70/D76/D80/D108 冲突的部分不再约束目标实现。权威 PLAN 已在 2026-08-20 重写；VFS-1/FINAL-2 必须按本手册原子重构相关实现与说明，旧实现不能反向覆盖本节。
 
 > 资源接口原则（原 §2.14）已迁至 [`foundations/system-invariants.md`](../foundations/system-invariants.md)。

@@ -12,6 +12,6 @@
 | terminal/focus 对抗性矩阵 | `architecture/workspace/sessions-and-switching.md` §2.22.11 |
 | 熵对抗性矩阵 | `architecture/kernel/time-and-entropy.md` §2.23.7 |
 | ABI 对抗性矩阵 | `architecture/kernel/faults-and-interrupts.md` §2.24.12 |
+| identity/credential/workspace membership 对抗性矩阵 | `architecture/system-services/identity-and-credentials.md` §2.25.9 |
 | symlink 对抗性矩阵 | `architecture/system-services/filesystem-and-namespace.md` §2.13.5 |
 | 实现纪律不变量（wire/capability/内存/持久） | `development/implementation-guidelines.md` §4–6 |
-

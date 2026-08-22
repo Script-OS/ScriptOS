@@ -9,6 +9,9 @@
 | PackageRevision / PackageInstance | 内容 hash 固定的不可变包版本 / 由 revision+绑定+realm 确定的实例 | `architecture/storage/immutable-package-store.md` §2.12.1 |
 | Endpoint / EndpointHandle | 可路由 provider 对象 / 进程表内不可伪造的 generational handle | `architecture/kernel/ipc.md` §2.16.3 |
 | Grant | `Grant(subject, resource/interface, rights, deadline, grantor, delegation)` 授权记录 | `architecture/system-model/capability-model.md` §2.4 |
+| UserId / PrincipalRef | 跨 workspace 稳定且永不复用的用户身份 / `User(UserId)\|Group(GroupId)` typed 主体引用 | `architecture/system-services/identity-and-credentials.md` §2.25.2/8 |
+| AuthenticatedSessionHandle | Credential Service 签发的 generational 本地认证会话；不是 bearer string | `architecture/system-services/identity-and-credentials.md` §2.25.4 |
+| WorkspaceAdmissionHandle | Identity Service 对 exact UserId + WorkspaceGeneration + membership epoch 的进入/控制许可 | `architecture/system-services/identity-and-credentials.md` §2.25.4 |
 | CallContext | 内核/网关盖章的不可变调用上下文（origin/current sender/委托链/计费） | `architecture/kernel/ipc.md` §2.16.6 |
 | ResolutionRoot | 路径解析权来源（NamespaceRevision `/` 或 synthetic grant root） | `architecture/system-services/filesystem-and-namespace.md` §2.13.5 |
 | MemoryObject / MappingRecord | 内存长期逻辑对象 / 映射描述（四层权威不能合并） | `architecture/system-services/memory-service.md` §2.19.1–2 |
@@ -18,4 +21,3 @@
 | BootMonotonic / ClockEpoch | machine-generation 单调时间 / 绑定时间值的 epoch | `architecture/kernel/process-thread-and-scheduling.md` §2.21.7 |
 | FocusEpoch / SeatBinding | workspace 焦点唯一线性化 / 一次性 seat 绑定许可 | `architecture/workspace/sessions-and-switching.md` §2.22.6 |
 | GVA / GPA / HPA | 进程虚址 / guest 物理址 / 宿主物理址 | `architecture/kernel/address-space-and-memory.md` §2.10 |
-

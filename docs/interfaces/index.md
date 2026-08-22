@@ -5,7 +5,7 @@
 | 子目录 | 内容 |
 |---|---|
 | `kernel-abi/` | VU→VS 陷入 ABI：`native-abi-v1.md`（D110 定量规格，寄存器/handle/wire/失败行为） |
-| `service-protocols/` | 服务间 IPC 协议（vfs/blk 等）；目标以 versioned interface schema 表达，见 `architecture/kernel/ipc.md` §2.16.5 |
+| `service-protocols/` | 服务间 IPC 协议（VFS/block/Identity/Credential 等）；目标以 versioned interface schema 表达，见 `architecture/kernel/ipc.md` §2.16.5 |
 | `executable-formats/` | ScriptOS Native ELF / WASM 执行格式的定量编码（待建；语义见 `architecture/execution/`） |
 | `storage-formats/` | 持久化格式（lore 树、raw store 布局等；待建） |
 | `userspace-contracts/` | 用户态契约（StartupData/EnvBlock、InteractiveShellEntryContract 等；待建） |

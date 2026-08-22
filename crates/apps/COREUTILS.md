@@ -40,7 +40,7 @@ uutils/coreutils 的工程结构（2026-08 web 核实）：`src/uu/<util>/` 每�
 
 - **A 类——经典 coreutils 子集**：文件/文本操作（现状：echo/ls/cat/mkdir/rm/write；候选见 ROADMAP backlog）。
 - **B 类——ScriptOS 系统命令**：系统能力面（现状：ps/caps/run/snapshot/rollback/blktest/ws；候选见 ROADMAP backlog）。
-- **shell（B 类，第 14 命令；D54）**：当前 POC 中的 app shell 实现记录见 `docs/archive/shell-app-2026-08-17.md`；它不再是架构权威。目标 shell 契约由 `docs/architecture/execution/shell-and-command-execution.md` 定义，crate 内功能增量仍由 `ROADMAP.md` §2.1 记录。
+- **shell（B 类，第 14 命令；D54）**：当前 POC 中的 app shell 只作为实现事实保留。目标 shell 契约由 `docs/architecture/execution/shell-and-command-execution.md` 定义，crate 内功能增量仍由 `ROADMAP.md` §2.1 记录。
 - **当前 POC 注册表权威** = `sos_services::bin_protocol::BIN_APPS`（tag ↔ 名，35 项；tag 编码 = 命令名前 4 字节、不足右侧空格补齐，与 `TAG_*` / `tag_from_name` 同规则）。FAT `/disk/bin/<name>` 是待删除的实现事实；目标 `/bin` 是 assembler 生成的只读 `ActionView`。新增旧 POC 命令仍须同步 §7，正式切换后由 AssemblyRevision 取代该注册表。
 - **shell help 分组**（service_shell `help_grouped`）= 运行时展示分组（文件/系统/内建/ScriptOS 特性），随命令增加同步更新，但展示归展示、注册表归注册表，二者不互相替代。
 

@@ -58,7 +58,7 @@ BootServiceSet 的 boot handoff seal。PM 负责生命周期槽、死亡事实�
 不能从 PID、root role、镜像路径、环境变量或自己的数据库补齐 ExecutionContext，
 也不能把普通 assembler permit 改造成 generation-root permit。
 
-root 集合不是内核硬编码的“五进程表”。一个可交互 machine generation 通常至少列出 SYSTEM MM、bootstrap assembler、最小 block/store、Package Store，以及 SYSTEM Terminal Provider；headless generation 可以不列 terminal。Entropy Service 可以作为显式 root 以 `Unseeded` 启动，不能反向要求 PM/handle/StartCommit 先取得 secure random。Workspace Environment Service 不必进入最小 root 集：assembler 可以用声明 `NoEnvironment` 的普通 EntryContract 启动它，待它恢复 EnvRevision 后再激活需要 env 的 shell/应用。MM 的 pager-critical 工作集和替换实例预算由 BootServiceSet 固定，不能等 MM 已经 fault/死亡后再向它自己申请。普通 shell、应用、可选 provider、用户安装的 driver 和 workspace daemon 禁止进入 BootServiceSet。
+root 集合不是内核硬编码的“五进程表”。一个可登录、可交互的 machine generation 通常至少列出 SYSTEM MM、bootstrap assembler、最小 block/store、Package Store、Identity Service、Credential Service、Entropy Service，以及 SYSTEM Terminal Provider；不提供登录的 headless/recovery generation 可以按其 exact policy 省略 terminal 或用户身份入口，但不能用硬编码默认 UserId 冒充已认证 normal session。Identity/Credential roots 在 persistent store ready 后恢复；Credential enrollment/rotation 还要等待 Entropy Service `CryptoReady`，不能反向要求 PM/handle/StartCommit 先取得 secure random。Workspace Environment Service 不必进入最小 root 集：assembler 可以用声明 `NoEnvironment` 的普通 EntryContract 启动它，待它恢复 EnvRevision 后再激活需要 env 的 shell/应用。MM 的 pager-critical 工作集和替换实例预算由 BootServiceSet 固定，不能等 MM 已经 fault/死亡后再向它自己申请。普通 shell、应用、可选 provider、用户安装的 driver 和 workspace daemon 禁止进入 BootServiceSet。
 
 M1 只实现单 BootGeneration。PM 启动任一 root 失败或 root 死亡时，内核发布可信死亡事实，PM 将 generation 升级为 unhealthy 并进入受控关机/重启；不得由内核根据角色名自行重启，也不允许 PM 临时换 image 自救。预算化原地 restart、BootRoleLease handoff 和多 generation 切换只有在 pager-critical closure、持久恢复与替换状态都能证明后才启用。BootServiceSet 可以保留这些策略字段作为后续 schema，但 M1 不宣称已经执行它们。
 
@@ -98,6 +98,8 @@ RestartPolicy 至少包含 `max_attempts`、`window`、`backoff_floor`、`backof
 | runtime assembler | 已运行进程、已有 `/app`/`/deps` 和 sealed mappings 继续 | 新 `/bin` lookup、exec、装配、provider reconciliation 返回 `ControlPlaneUnavailable` | bootstrap assembler 经 BootRoleLease 恢复；失败预算耗尽上报 unhealthy |
 | bootstrap assembler | 当前 runtime holder 若健康可继续；既有进程继续 | recovery/handoff 能力退化 | PM 从 BootServiceSet exact image 重启 |
 | Package Store | 已 pinned/sealed 对象和有效 handles 继续 | install、upgrade、GC、cache miss、新 reference/signature 校验返回 `PackageStoreUnavailable` | SYSTEM workspace PM 重启 bootstrap Package Store并重建索引 |
+| SYSTEM Identity Service | 已 StartCommit 的进程保持 sealed UserId，现有资源 handle 按自身 epoch 运行 | 新登录后的 workspace admission、成员变更、用户/组管理和 workspace create 返回 `IdentityUnavailable` | PM 从 BootServiceSet exact image 有界重启；从 SYSTEM-reserved journal恢复，不能按用户名猜测旧 session/membership |
+| SYSTEM Credential Service | 已 StartCommit 的进程不改身份 | 新 verify/enroll/rotate/revoke 与旧 service-generation authentication session 使用返回 `CredentialUnavailable` | PM 从 BootServiceSet exact image 有界重启；旧 endpoint generation session默认失效，verifier只从专用持久记录恢复 |
 | SYSTEM Entropy Service | IPC、进程、内存、VFS、签名校验等确定性本地机制继续 | 旧 endpoint generation 失效；新 secure RandomFill、密钥/token 生成和需要新 nonce state 的操作返回 `EntropyUnavailable` | PM 从 BootServiceSet exact image 有界重启；replacement 必须 fresh seed，否则公开保持 DegradedNoEntropy，禁止恢复旧 DRBG state |
 | block/store root service | 纯计算与已驻留只读页可继续 | 新持久读写、commit、snapshot 返回 `PersistentStoreUnavailable` | PM 有界重启；禁止静默 RAM fallback |
 | SYSTEM Terminal Provider | 非交互计算、文件和匿名 pipe 继续；workspace/scheduler focus fact 仍由 HiveBase 保持 | 新 seat attach、输入、presentation 与 controller 操作 fail closed；旧 terminal endpoints 返回 `ProviderDead`/`SessionLost` | PM 按 exact root role 有界重启；assembler 重建受影响 TerminalSession/shell。初期不承诺跨 provider crash 无损恢复交互会话 |
@@ -180,4 +182,3 @@ PM 自身不能监督自己。PM 被 bootstrap 标记为 generation critical roo
 4. 所有切换记录 generation、cause、attempt 和选择依据，写入 SYSTEM audit stream。
 
 workspace 级失败不自动升级为整机 reboot；SYSTEM control workspace 可以单独重启，普通 workspace 保持已固定运行态。只有 HiveBase/machine generation 自身失效，或机器资源账本无法恢复时，才进入 machine reboot/rollback。
-

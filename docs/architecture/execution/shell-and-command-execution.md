@@ -3,8 +3,6 @@
 > 迁移说明（2026-08-21 docs 重组）：本文内容自原 `docs/ARCHITECTURE.md`（已拆分）迁入，正文与编号未改写；
 > 原章节编号保留为稳定引用锚点。章节号 → 文件映射见 [`architecture/index.md`](../index.md)。
 
-> 历史 POC 记录（D54 Shell-app 实现与判定迁移）见 [`archive/shell-app-2026-08-17.md`](../../archive/shell-app-2026-08-17.md)。
-
 ## 2.22.9 InteractiveShellEntryContract-v1 与多 shell
 
 assembler 在 AssemblyRevision 的 `InteractiveProfile` 中固定 default `ShellAction`、输入 profile、环境默认值、launcher lifetime policy、detached output policy 和 controller-loss recovery policy。Terminal Provider 不打开 `/bin/shell`，也不根据包名猜 bash/zsh；assembler 按 action/entry contract 选择 exact package revision。
@@ -18,6 +16,33 @@ assembler 在 AssemblyRevision 的 `InteractiveProfile` 中固定 default `Shell
 - 可选的 shell-private config/history safe state、RawKeyEvent source、session inspect 和 background log sink。
 
 contract 规范启动/控制接口，不规范命令语法、提示符、补全、配置文件或 history 格式。bash 风格、zsh 风格或其他 shell 可以共存，只要 adapter/实现满足 contract；不同 shell 的 private safe 数据不会因此互相可读。
+
+shell 内部可以借鉴传统 shell 的 `prompt -> read -> parse -> expand -> resolve -> launch ->
+wait/continue` 分层，但每层都必须服从 ScriptOS 的显式对象边界：
+
+- parser 只产生命令、参数、重定向和 pipeline 的语法结果，不按路径猜测包身份，也不把
+  输入文本当 capability；
+- 环境展开只读取启动时授予的 EnvView 与 shell 自己的 session overlay，`export` 产生新
+  env revision，不修改其他进程或 workspace 的 ambient 全局表；
+- 外部命令解析通过 assembler 的 action lookup 得到 exact ActionHandle；`/bin` 只是当前
+  AssemblyRevision 的只读可检视投影，shell 不能修改它，也不能直接从 `/app`/`/deps`
+  选择可执行 bytes；
+- redirection 与 pipeline 通过显式 ByteSource/ByteSink/ByteChannel handles 进入
+  LaunchOperation。创建或截断文件已经发生时，后续 launch 失败必须报告部分 effect，不能
+  假装整个操作从未发生；
+- 内建命令只处理必须修改 shell 自身状态或 controller 的操作，例如 cwd、env overlay、
+  job/controller handoff 和退出。普通系统功能仍通过 typed service/action 调用，不因做成
+  builtin 获得额外 authority；
+- history、补全缓存和 shell-private 配置进入该 shell package 的 safe state；history 不得
+  记录 trusted login secret、SecretBuffer、不可展示 handle 或被策略标记为 sensitive 的
+  参数；
+- parse、resolve、launch、wait 和 child failure 都返回结构化结果。空输出、`NotFound`、
+  `PermissionDenied`、`DependencyUnavailable` 与 child 非零完成状态不能互相折叠。
+
+这套结构吸收的是 REPL、内建/外部命令分离、环境展开、history、管道与错误处理的通用经验，
+不继承固定 shell PID、getchar 专用 syscall、PM 路径 exec、共享 W-block argv/status、
+`/tmp` 文件模拟 pipe 或生产服务中的 VERIFY 分支。当前 POC 中仍存在这些机制时，它们只构成
+SHELL-1/STREAM-1/TERM-1 的删除清单。
 
 每个 TerminalSession 同时至多一个有效 `ControllerLease`。要在同一 workspace 并行运行多个独立 shell，应创建多个 TerminalSession；每个 session 有自己的 input/output/presentation/controller/foreground 状态。要在同一 session 启动嵌套 shell或替换当前 shell，必须走：
 

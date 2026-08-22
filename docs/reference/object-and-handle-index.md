@@ -15,4 +15,6 @@
 | MachinePowerControl | `architecture/lifecycle/shutdown-and-reboot.md` §2.20.2 |
 | InteractiveSeat / TerminalSession / SeatBindingPermit | `architecture/workspace/sessions-and-switching.md` §2.22.4–6 |
 | ByteSource / ByteSink / ByteChannel | `architecture/system-services/terminal-and-io.md` §2.22.2–3 |
-
+| UserRecord / CredentialRecord / PrincipalRef | `architecture/system-services/identity-and-credentials.md` §2.25.2–3/8 |
+| SecretBufferHandle / AuthenticatedSessionHandle | `architecture/system-services/identity-and-credentials.md` §2.25.3–4 |
+| WorkspaceAdmissionHandle / WorkspaceCreatePermit | `architecture/system-services/identity-and-credentials.md` §2.25.4/6 |

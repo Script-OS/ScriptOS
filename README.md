@@ -18,7 +18,6 @@
 | `docs/reference/` | 术语表、不变量/状态机/对象索引、错误码 |
 | `docs/operations/` | 使用、诊断与恢复 |
 | `docs/platforms/` | riscv64 / QEMU / HiveBase 平台约束 |
-| `docs/archive/` | 历史证据（原笔记区 + 已退役专题文档，不维护、不具权威性） |
 | `crates/` | POC 代码目录（Cargo workspace，成员见 `crates/README.md`） |
 
 ## 阅读顺序
@@ -26,7 +25,6 @@
 1. [`docs/architecture/index.md`](docs/architecture/index.md)（架构定稿入口与章节地图；ADR 见 [`docs/decisions/index.md`](docs/decisions/index.md)）
 2. [`docs/roadmap/plan.md`](docs/roadmap/plan.md)（如果准备开始实现）
 3. [`docs/development/implementation-guidelines.md`](docs/development/implementation-guidelines.md)（动手前必读）
-4. [`docs/archive/`](docs/archive/) 按需回溯设计动机（历史素材，不维护）
 
 ## 项目速览
 
@@ -47,4 +45,4 @@
 - Formal ABI/CORE 门：运行 `crates/boot/verify-formal-abi.sh`；它从生产服务外部
   执行 host ABI tests、RISC-V kernel build、ELF 常量与债务检查。
 - 代码与架构冲突时：先把代码视为当前实现事实、把冲突记为迁移债务；如果新证据确实要求改变架构，必须先完成 ADR 与权威正文更新，再修改实现。
-- 文档归档：除本 README 外，架构、计划、契约类文档一律放 `docs/`；本 README 仅保留入口导航。
+- 文档位置：除本 README 外，架构、计划、契约类文档一律放 `docs/`；本 README 仅保留入口导航。

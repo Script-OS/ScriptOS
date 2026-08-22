@@ -34,4 +34,5 @@
 - 反应式语义全面推广：Task F1 落地撤出顺序 + 存活绑定后，若需推广到全部服务调用时（D40①）。
 - 多 physical seat / view-only mirror：单 local InteractiveSeat 与多 TerminalSession 已由 D105/D106 收口；只有出现多个用户同时交互的硬需求时，才定义 focus domain、scheduler foreground集合、mirror disclosure与独立输入 ownership，不能简单复制当前全机 FocusRecord。
 - Linux ELF compatibility（D92）：只有在版本化 syscall 语义、4KiB VM/page fault、thread/futex/signal、fd/poll/socket、ELF initial stack/TLS/dynamic loader、VFS namespace 和 assembler-authoritative exec 都形成可测试契约后才允许立项；起步范围为用户态 personality/libOS 承载的静态 musl profile，不能以“ScriptOS Native ELF 已能加载”提前触发，也不能把 Linux syscall/VFS/signal policy 搬进微内核。
-
+- group enforcement（D120）：M1 先完成单用户真实认证、direct User grant 和 PrincipalRef schema。只有 IDENTITY-1、workspace membership epoch/revocation、VFS typed owner 与 DataGrant 已经通过故障/恢复验收后，才依次实现扁平 User→Group CRUD、group-derived grant/workspace membership、VFS group owner/DefaultCreateGroup；group nesting 必须有独立 ADR、有界展开与 cycle policy后才允许。POSIX uid/gid 映射等 Linux personality 需要时再建 adapter，不能反向成为核心身份。
+- 账户恢复与凭据 at-rest protection：只有设备根密钥、anti-rollback counter、可信恢复介质/seat、凭据轮换与 crash-atomic recovery journal 形成完整威胁模型后才允许宣称离线磁盘保密或自动账户恢复；在此之前 store corruption 进入显式 recovery，不能创建同名新 UserId 覆盖旧 owner。

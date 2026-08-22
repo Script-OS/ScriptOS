@@ -16,5 +16,4 @@
 
 本节记录当前驱动事实，不定义目标设备安全边界。目标设备映射不变量和数据面由
 `docs/architecture/security/device-isolation.md` 与
-`docs/architecture/system-services/device-and-resource.md` 定义；
-`docs/archive/fs-arch-2026-08-19.md` 只保留旧块层设计证据。
+`docs/architecture/system-services/device-and-resource.md` 定义。

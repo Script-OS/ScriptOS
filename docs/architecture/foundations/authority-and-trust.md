@@ -13,10 +13,12 @@
 | SoS 微内核 | 进程/地址空间/IPC/调度/中断机制，可信执行身份绑定 | 包、文件、装配、设备策略 |
 | SYSTEM Memory Manager | MemoryObject/MappingRecord、虚拟区间、commitment、VS fault 解析、匿名/文件 VM 页驻留与回收协调 | HPA 选择、G-stage PTE、VS PTE 写入、包/文件持久字节、进程生命周期策略 |
 | SYSTEM Package Store | 包 hash/signature 校验、全局不可变对象池与索引、引用/GC、sealed cache | workspace 的版本选择、action alias、应用启动顺序 |
+| SYSTEM Identity Service | 稳定 UserId、账户状态、workspace membership；后续 GroupId/group membership | 密码 verifier、WorkspaceId/资源账本、进程启动与用户数据 |
+| SYSTEM Credential Service | credential verifier、验证 epoch/限速与 typed authentication session | 用户名/成员策略、workspace/进程创建、用户 data/safe |
 | SYSTEM Terminal Provider | InteractiveSeat、TerminalSession、seat/controller/foreground binding、输入 profile、presentation/scrollback 与输入输出顺序 | workspace 调度权威、focus 最终提交、shell 选择、应用启动、包解析、物理设备/MMIO 所有权 |
 | workspace assembler | AssemblyRevision、NamespaceRevision、依赖绑定、环境激活、NORMAL boot/exec 编排、reconciliation | HPA 分配、包对象校验、进程槽回收 |
 | IPC 管理服务 | 按 AssemblyRevision 建立/撤销 endpoint、接口 revision 协商、受控解析与可重建注册事实 | provider 选择、每次调用路由、业务 payload 中转、内核 handle 铸造 |
-| PM | boot generation 的首个 VU 生命周期根；按不可变 BootServiceSet 维持 root processes；管理普通进程生命周期、结构化死亡事实、进程身份与 CAP 快照 | `/bin` 内容、版本选择、普通 provider restart policy、依赖撤出策略、NORMAL/VERIFY 场景策略 |
+| PM | boot generation 的首个 VU 生命周期根；按不可变 BootServiceSet 维持 root processes；管理普通进程生命周期、结构化死亡事实，并保存已密封 ExecutionContext digest 与 CAP/lifecycle attachment 快照 | 用户/凭据/成员权威、`/bin` 内容、版本选择、普通 provider restart policy、依赖撤出策略、NORMAL/VERIFY 场景策略 |
 | 测试 harness | VERIFY 场景、断言、故障注入与回归驱动 | 生产服务分支与生产策略 |
 
 NORMAL 启动与 exec 的唯一目标路径是：
@@ -26,13 +28,19 @@ immutable boot generation
   -> bootstrap creates PM from BootServiceSet
   -> PM starts exact bootstrap root processes
   -> persistent raw store validated
-  -> Package Store ready
+  -> Package Store + Identity/Credential state ready
   -> assembler activates AssemblyRevision
   -> assembler resolves ActionHandle / PackageInstance
   -> PM creates the already-authorized process
 ```
 
 PM 可以拒绝非法的进程创建参数并报告死亡，也可以按 BootServiceSet 对固定 root role 执行有界重启；它不能自行扫描 FAT、VFS 或静态命令表选择镜像。BootServiceSet 的静态启动依赖不属于 workspace 装配图，不能被普通包或用户修改。assembler 也不能绕过 Package Store 把任意 workspace staging 内容变成可执行映射。
+
+登录、workspace admission 与成员关系的唯一链路见
+[`system-services/identity-and-credentials.md`](../system-services/identity-and-credentials.md)
+§2.25。PM 不创建默认用户、不读取 verifier；HiveBase 只机械消费一次性 workspace create
+permit/receipts，不理解 owner 或 group 语义；assembler 只有拿到 exact
+WorkspaceAdmissionHandle 后才能为该 UserId 派生 LaunchAuthority。
 
 ### 2.11.2 AssemblyRevision 与检视语义
 
@@ -59,4 +67,3 @@ AssemblyRevision
 assembler 的 inspect 操作可以向有 `WorkspaceInspect` 权限的管理工具展示 PackageId、revision hash、签名状态、依赖闭包、provider binding、保留原因和脱敏空间统计；它不能暴露全局 Package Store、其他 workspace 的引用或底层 raw store 路径。普通应用只看自身 `/app`、`/deps` 和获授权接口，不能枚举完整 workspace 装配图。
 
 `/bin/<alias>` 是 action endpoint：lookup 返回绑定某个 AssemblyRevision 的 `ActionHandle`，exec 时 assembler 为目标进程构造其自身 namespace。它既不是二进制文件，也不是调用者 namespace 中指向 `/app` 的 symlink。新的 lookup 读取当前激活版本；已经签发的 handle 与已运行进程继续固定旧版本，避免检查/使用竞态和隐式热替换。
-

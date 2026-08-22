@@ -1,14 +1,49 @@
 # 构建与工具链
 
-> 状态：**部分内容**（自 `archive/handoff-2026-08-17.md` §6 提取的环境纪律种子）；工具链权威事实随 crates 演进，正式手册待建。
+> 状态：**当前 POC 构建入口与正式切换纪律**。具体工具链 revision、补丁和 artifact
+> 摘要必须从版本控制内的 manifest/构建脚本读取，正文不复制第二份易漂移数值。
 
-## 环境与操作纪律（原 HANDOFF §6，2026-08-17 快照）
+## 1. 构建入口与事实来源
 
-- **构建咒语**（系统 crate）：`cd crates/<x> && RUSTC="$(rustup which rustc --toolchain stable)" "$(rustup which cargo --toolchain stable)" build --release`；apps 加 `--target riscv64gc-unknown-none-elf`；固件 = `./build-fw.sh`（幂等，sha 校验）。
-- **QEMU 纪律**：每轮后 `pkill -f qemu-system-riscv64` 清理；netdev socket 端口 18001 独占（并发 QEMU 必冲突）；NORMAL 注入 = `sh normal_retry.sh`（自适应等提示符）；interactive 模式本身不注入（stdin 直通）。
-- **flake 纪律**：已入档环境性类（F2 首轮转 scause=0xc 家族已由 FIX-HS 根修；残留 = demo net IPC 队列消息损坏类、宿主高负载时间片边界落入打印中段类）——平静重试 + 如实披露。
-- **判定纪律**：VERIFY 判定 = grep 存在性 + 计数（death 恰 6 等）；B/VU 证据行可被轮转切分 → 归一化流（LOG_FLAT/W2_FLAT）或 HS 侧原子行锚点（W1/W2 review 先例）；判定行纯 ASCII；迁移必须「等价迁移」并逐条入档。
-- **历史关键裁决**：FIX-HS 双根因（trap_priv/vsepc）；W2 demo net 裁决 A；W2-FIX 探针 20ms spin 零 VSTIP 终稿；三模式 'V'/'D'/'N'；内核 entry.S t1 保存次序修复；B-clone/B-ramdisk 布局。迁移后的现行 PLAN 不再复述这些调试过程，细节以 Git 历史和 `docs/archive/` 快照为证据。
+- Rust workspace 的 crate 图和 dependency pin 以根 `Cargo.toml`、`Cargo.lock` 与各 crate
+  manifest 为准；不得靠开发者机器上的全局默认 toolchain 猜测。
+- 当前系统 crate 使用 rustup 的 stable `cargo`/`rustc` 构建；ScriptOS app 的 POC cross
+  build 额外指定 `riscv64gc-unknown-none-elf`。正式 Native ELF 切换后，目标必须改为经
+  ABI-1 验证的 ScriptOS custom target，旧 unknown-none flat 输出不能继续冒充正式格式。
+- 固件只通过 `crates/boot/build-fw.sh` 构建。该脚本负责固定 upstream commit、toolchain、
+  唯一已批准补丁、配置和产物 hash；升级任一项都要重新验证 SRST、timer、delegation、
+  multi-hart 和启动交接，不能只更新摘要让旧证据继续通过。
+- `crates/boot/run.sh` 是当前 POC 的 QEMU 装配/运行入口，不是目标 boot authority。正式
+  cutover 后，boot image、Package Store、AssemblyRevision 和 StartCommit 必须取代其中的
+  QEMU loader、固定地址和模式字节装配。
 
-> 注：以上为历史快照提取；固件版本与 sha 以 `crates/boot/build-fw.sh` 当前实现为准。
-> 执行窗口与切换里程碑见 [`roadmap/milestones/closed-world-cutover.md`](../roadmap/milestones/closed-world-cutover.md)。
+构建脚本必须从自身位置或仓库根解析相对路径，不能写死某个开发者的绝对 workspace 路径。
+依赖网络获取的工具链或源码要固定 revision，并在离线缺失时结构化失败；禁止静默选择系统中
+“差不多”的版本。
+
+## 2. QEMU 与运行资源
+
+当前网络 helper 使用固定 socket 资源，因此同一工作树内的相关 QEMU 验证默认串行。每次
+运行必须记录自己启动的 QEMU/helper pid、镜像、日志、端口与退出码，并只清理自己拥有的
+进程。新脚本不得依靠宽泛 `pkill -f` 终止同机其他任务；并行化前先把端口和 artifact 按
+run id 隔离。
+
+`run.sh interactive` 的 stdin 是真实交互输入；自动注入由独立 harness 在检测到公开 ready
+条件后进行。固定 sleep 只能作为有界超时保护，不能承担“系统应该已经启动”的正确性判断。
+现有以提示符和固定输出文件驱动的脚本属于 POC 债务，TERM-1/TEST-1 应迁到 typed ready
+event、独立 test AssemblyRevision 和每轮独立 artifact。
+
+## 3. 已知 POC 故障类别
+
+以下事实解释旧测试为何需要归一化或重试，但不构成正式系统的免责项：
+
+- VU/B 证据行可能被时间片切分；测试只能重组同一次运行的原始字节流，不能删除或重排事件；
+- demo network 曾出现 IPC 队列消息损坏，属于待修实现故障，不得永久标成“环境 flake”；
+- 宿主高负载会放大打印中段和时间片边界问题；如果它改变协议结果或顺序，就应按真实并发
+  bug 处理；
+- trap privilege/vsepc、timer delegation、entry 保存次序和 workspace clone/RAM-disk 布局
+  曾经产生确定性故障；相关目标不变量现在分别由 trap、scheduler、boot 与 storage 章节
+  直接规定，不能通过保留旧日志锚点继续约束新实现。
+
+重试、判定和证据保全的权威规则见 [`testing.md`](testing.md)。执行窗口与一次切换里程碑见
+[`roadmap/milestones/closed-world-cutover.md`](../roadmap/milestones/closed-world-cutover.md)。

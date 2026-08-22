@@ -13,6 +13,6 @@
 - **快照/热更新语义**：workspace 快照原子包含（AssemblyRevision，data revision，safe state revisions），排除 temp；恢复 = 检出 + 干净重激活，进程从干净状态重启；用户态热更新通过新装配版本完成，不迁移任意进程内存状态。
 - **两级混合隔离**：默认虚拟机级（强隔离、验证 H 扩展），轻量沙盒级用于 trusted/内部场景。
 - **生命周期**：clone 是同一个投影原语，可选择 assembly/data/safe 子集；parent 只表达 lineage，不产生环境继承权。无通用 workspace merge；数据交换必须经显式 transfer/share CAP。destroy 先释放运行态并进入可恢复 tombstone，purge 才删除持久对象与引用。
+- **成员关系不随 workspace revision 回滚**：UserId、凭据、workspace membership 由 SYSTEM Identity/Credential control plane 持有，不进入 assembly/data/safe/env snapshot。clone 默认只把发起 UserId 设为新 workspace owner，不复制原成员/group；parent/lineage 不产生 admission 或管理权。用户创建 workspace 使用 Identity permit + HiveBase Draft + membership/assembly prepared receipts，并只在 HiveBase `WorkspaceCreatedFact` 提交点变得可见，完整事务见 `docs/architecture/system-services/identity-and-credentials.md` §2.25.5–6。
 - **切换语义**：workspace 切换由 HiveBase 的 `WorkspaceFocusOperation` 单点提交，同一个 `FocusEpoch` 同时约束调度前后台事实与交互 seat 绑定；终端输入在提交窗口 fail-closed，旧 epoch 的输入绝不重标为新 workspace。提交后再对旧 workspace 的非 daemon 进程执行有界 freeze，daemon/服务继续在后台配额中运行。终端 detach、workspace background 与 freeze 是三个正交状态，详细契约见 `docs/architecture/workspace/sessions-and-switching.md` §2.22；超时必须是结构化结果，不允许无限等待或把“切换”简化成裸 UART 接收方替换。
 - **权限不是目录层级**：`USER`、`WORKSPACE`、`PACKAGE` 是执行主体、对象和资源请求上的正交安全标签；未授权对象在 lookup/枚举阶段即不可见。SYSTEM 是不可由普通用户进入或构造的控制身份，但系统运行期可以存在经 immutable generation 引导的 SYSTEM 服务。
-

@@ -5,7 +5,7 @@
 
 ## 2.20 Workspace 停止与整机关机/重启事务（D99）
 
-关机不是“最后一个 shell 退出以后顺手发一次 SBI”，而是跨 machine、workspace、process 三层的单向生命周期事务。这里先定义基本系统必须具备的最小闭环；完整设备热拔出、通用跨服务持久化事务、用户身份认证和网络会话迁移仍然后置，不能借关机章节提前塞进 HiveBase 或 PM。
+关机不是“最后一个 shell 退出以后顺手发一次 SBI”，而是跨 machine、workspace、process 三层的单向生命周期事务。这里先定义基本系统必须具备的最小闭环；完整设备热拔出、通用跨服务持久化事务和网络会话迁移仍然后置。用户身份认证已由 §2.25 独立收口，关机只能消费已经签发的 MachinePowerControl/可信 CallerContext，不能借此把密码或成员策略塞进 HiveBase 或 PM。
 
 ### 2.20.1 三种终止必须分开
 
@@ -145,4 +145,3 @@ D99 不定义跨全部服务的通用 transaction manager。关机只要求一�
 当前 NORMAL 的 shell exit、PM 固定 PID shutdown cascade、fabricated provider withdraw、MM/assembler/IPC 固定顺序、PM self-exit 后内核直接 SRST，以及 HiveBase 为 VERIFY 临时 boot/同步收口另一个 guest，只保留 bring-up 和 QEMU 退出码证据。它们没有 `MachinePowerControl`、ShutdownOperation、WorkspaceCloseEpoch、admission close、依赖图 drain、bounded forced path 或 clean/unclean durable boundary。
 
 迁移时先建立 HiveBase machine operation 和显式 power capability，再贯通单 workspace close epoch、assembler/PM/D90 收口、KernelQuiesced 和最终 SRST；随后补多 workspace 并行 drain、SYSTEM-last、最小 flush/BootSession record 与 fault injection。VERIFY 可以继续检查最终 QEMU exit code，但不得再要求生产 PM 内置测试场景的固定 PID 级联。
-

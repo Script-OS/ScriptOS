@@ -40,7 +40,7 @@
 | D29 | SoS 内核运行形态：`sos-kernel` 作为 hivebase 的 **VS 级 guest** 运行（G 阶段恒等映射），其用户进程为 VU 模式；内核自建 VS 级 Sv39 页表（内核页 U=0、进程页 U=1）；内核 guest 区域静态固定（0x85000000..0x87000000，32MiB，链接=装载地址，免 PIC），内核镜像由 QEMU `-device loader` 在装配期装入（POC 装配机制，Task F 包机制取代） | docs/architecture/system-model/layer-model.md §2.1 SoS 系统层=guest OS 内 VS 微内核+用户态服务，与 HiveBase-H 分层自洽（默认决策，可推翻） |
 | D30 | VS 定时器虚拟化路径：HS 转发 SBI TIME set_timer（VS ecall→HS→M，转发时清 hvip.VSTIP）；HS 使能 sstatus.SIE + **sie.STIE** 接收 M 侧委派的 STIP（rustsbi-qemu mideleg=全委派，已源码+实测确认）；HS 收到 S-timer 中断时**先应答**（sbi set_timer(MAX) 清 STIP 防重入）再置 hvip.VSTIP 经 hideleg(bit6) 注入 VS；内核（VS）须自开其虚拟 sie.STIE + SIE 才能接收 VSTIP。hedeleg 委派面（F1b 扩展）：VU 异常委派给 VS 内核自主处理（bit8 VU ecall、bit12/13/15 VS page fault、**bit2 illegal-instruction**——F1b 死亡转换前提，实测无 bit2 则 VU 非法指令直达 HS 杀死整个 guest）。时间片调度在内核，HS 不感知进程 | PLAN 验证"时间片轮转可见"需要真实定时器；这是 H 扩展定时器虚拟化的标准路径（含实测修正：每因使能位 + 重入应答 + VU 异常委派面，默认决策可推翻） |
 | D31 | shared/ 的早期定长 Message + sender/receiver PID 是 POC ABI；当时保留结构化错误与 syscall 追加纪律。目标由 D82–D89/`docs/architecture/kernel/ipc.md` §2.16 取代为 EndpointHandle、可信 CallContext 和 typed operation，追加纪律再由 D110 取代为 exact-revision 新 ABI；禁止 PID 公共寻址或把 payload/sender 字段当安全身份 | 保留最小 IPC 证据，同时关闭身份伪造通道；历史编号不形成兼容债务 |
-| D32 | 历史设计意图吸收：archive 原始笔记 12 项补充（`docs/architecture/foundations/philosophy.md` §2.8 E1–E12）作为设计方向与任务输入并入权威文档；「no kernel / Linux 兼容进内核 / 每 CPU 一内核」三项已被 D7/D15 取代，不再作为目标 | 治理要求单一权威来源；吸收不推翻任何已决决策（默认决策，可推翻） |
+| D32 | 历史设计意图吸收：早期原始设计中的 12 项补充（`docs/architecture/foundations/philosophy.md` §2.8 E1–E12）作为设计方向与任务输入并入权威文档；「no kernel / Linux 兼容进内核 / 每 CPU 一内核」三项已被 D7/D15 取代，不再作为目标 | 治理要求单一权威来源；吸收不推翻任何已决决策（默认决策，可推翻） |
 | D33 | Task D 服务栈运行模型是历史 POC：系统服务 = VU 进程、well-known PID、Blocked-recv、独立 Sv39 地址空间、2MiB map block、初始 4 项弹性队列和 QEMU loader。目标保留 VU 隔离、blocked 调度与弹性资源证据；well-known PID、无限回收语义和 loader 权威分别由 D83、D86、D66/D67 取代 | POC 第 3 条主线的最小服务模型，不再固化目标 ABI/资源策略 |
 | D34 | 2MiB MM block、4-byte 名字表、固定初始队列和阈值预扩容是 Task D2 POC 载体；初始调用者归因保留。平面注册名由 D71/D83 取代，池耗尽目标由 D86 改为紧急 reserve + 有界回收 + `ResourceExhausted` | 保留机制证据，不把测试尺寸或不安全 liveness 假设固化为目标契约 |
 | D35 | lore 集成形态（E1/E2a 实测证据修正 D8 的 POC 路径）：**系统内（E2/F）= 自研 lore 语义子集**——blake3 内容寻址 + **自研 FastCDC 语义分块器**（gear 滚动哈希 + min/avg/max 切块，规格参照 FastCDC 论文；E2a 实测 fastcdc crates.io 全版本无 no_std，2.0.0 仅缺一行 `#![no_std]` 但 fork 违反不 vendor——故自研，约 150 行）+ 不可变修订链 + 轻量分支；依赖集 = **仅 blake3**（crates.io、no_std 已验证）；不 vendor、不提取 lore 代码；**lore 本体定位 host 侧，经 CLI/server 二进制使用**（POC 二阶段 D17 跨机同步路线不变）；「lore 作为库直接复用」放弃——两条硬事实：① Epic 私有 quinn-proto fork（0.11.13 版本号、`max_rtt`/`is_crypto` 无公开源）② MSRV ≥1.89；子集以 E1 四语义验证为规格，对象格式与 lore 的对齐性为演进项 | E1/E2a 实测证据（API diff、最小复现、全版本 grep、riscv 交叉构建）；自研分块器与 D4「自研核心」一致（默认决策，可推翻） |
@@ -48,7 +48,7 @@
 | D37 | **由 D74 扩充**：保持干净重激活与不迁移进程内存；snapshot 从（装配图，data）扩为（AssemblyRevision，data revision，safe revisions），排除 temp | safe 必须随装配原子回滚 |
 | D38 | **已由 D71 取代**：workspace 单 provider 只是早期 POC 限制；同 workspace 多版本现在是基本能力 | consumer-specific binding 才能表达真实依赖闭包 |
 | D39 | **由 D71 收束**：保留“包声明需求、装配图决定实例”的分工；取消平面依赖键，改为 content alias / InterfaceId / OperationId / action alias 分离 | 不同对象需要不同身份与存活语义 |
-| D40 | Cordis 借鉴落地范围（全部为 Task F/G 设计输入，不回改已 review 的 Task D）：① 撤出顺序 + 存活绑定（注册表条目与提供者进程存活绑定，依赖者先撤、提供者后回收——provided-by 语义）；② L-Raise 失败语义（启动/运行失败 = 已装效应全恢复 + 记录在条目 + 不自动重试，重启为编排层决策）；③ interception 元数据承载 safe 授权与 CAP 时限（策略在 context、运行时可调，检查在 SoS 服务层——D11 不变）；**不引入**进程内 fiber 概念（进程 = 组件粒度） | 三者是 Cordis 借鉴中收益/成本比最高的；均无需新特权组件；论文核心机制（可逆效应/响应式 coeffect/收敛定理）以设计动机存于 docs/archive/cordis-分析笔记.md（用户确认 2026-08-14，可推翻） |
+| D40 | Cordis 借鉴落地范围（全部为 Task F/G 设计输入，不回改已 review 的 Task D）：① 撤出顺序 + 存活绑定（注册表条目与提供者进程存活绑定，依赖者先撤、提供者后回收——provided-by 语义）；② L-Raise 失败语义（启动/运行失败 = 已装效应全恢复 + 记录在条目 + 不自动重试，重启为编排层决策）；③ interception 元数据承载 safe 授权与 CAP 时限（策略在 context、运行时可调，检查在 SoS 服务层——D11 不变）；**不引入**进程内 fiber 概念（进程 = 组件粒度） | 采用的核心约束是：每个装配 effect 要么幂等、要么记录逆操作；provider 撤出时先停止提供并撤出 consumer，再回收 provider；依赖变化只重算受影响子图，静止后的运行绑定应与从同一 AssemblyRevision 冷启动收敛到同一结果。进程仍是组件与故障隔离粒度，不引入进程内 fiber（用户确认 2026-08-14，可推翻） |
 | D41 | **已由 D69 取代**：workspace 成员治理资格可对等，但 UserId 数据、safe 与授权必须区分；其他用户对象默认不可见 | 多用户不能退化为单用户标签 |
 | D42 | **已由 D71 取代**：禁止包依赖键、IPC 服务名、operation 和 command alias 共用平面键空间 | 类型化身份避免歧义和错误重绑定 |
 | D43 | 内核拥有权威死亡状态转换并报告结构化 death fact；PM 管进程生命周期和快照；assembler 消费死亡事实执行 provider withdrawal/reconciliation。早期由 PM 编排全服务 teardown 的实现由 D66 取代 | 死亡事实是机制，依赖恢复是装配策略 |
@@ -68,7 +68,7 @@
 > D47–D49 为 2026-08-14 交互闭环（Task J）用户确认决策，同样可推翻。
 > D36–D44 为 2026-08-14 clarify 会话用户确认决策（Cordis 借鉴落地与 Task F 拆分），同样可推翻。
 > D50 为 2026-08-15 用户确认决策（RAM disk 先行；FS 详细设计待用户）。
-> D51–D55 是旧 POC 阶段的文件系统、coreutils 与 Shell-app 决策。它们不再存在于当前 PLAN：D51/D54 的实现记录分别归档在 `docs/archive/fs-arch-2026-08-19.md` 与 `docs/archive/shell-app-2026-08-17.md`，D52/D53/D55 的实现证据由 `crates/apps/` 文档和 Git 保存。凡与 D66–D116 冲突之处均已被取代，不能再作为目标架构来源；本表自 D56 继续记录仍需追踪的取代链。
+> D51–D55 是旧 POC 阶段的文件系统、coreutils 与 Shell-app 决策。它们不再存在于当前 PLAN；仍然存在的机制由对应 crate README 明确标作当前实现事实。凡与 D66–D120 冲突之处均已被取代，不能再作为目标架构来源；本表自 D56 继续记录仍需追踪的取代链。
 
 ## 后续决策分卷
 
@@ -78,5 +78,6 @@
 | D66–D110 | 原始设计核对、IPC、安全、执行、内存与基本系统机制收束 | [`D066-ipc-and-original-design.md`](D066-ipc-and-original-design.md) |
 | D111–D112 | M1 可使用性范围与一次性切换 | [`D111-m1-scope.md`](D111-m1-scope.md) |
 | D113–D116 | StartCommit wire、启动授权、地址布局与 workspace env | [`D113-startcommit-wire.md`](D113-startcommit-wire.md) |
+| D117–D120 | Identity/Credential、workspace membership/create 与 group 路标 | [`D117-identity-and-credentials.md`](D117-identity-and-credentials.md) |
 
-这些文件共同组成 §4 的 ADR 记录；本索引只负责导航与取代链摘要，不能被当成 D56–D116 正文的替代品。
+这些文件共同组成 §4 的 ADR 记录；本索引只负责导航与取代链摘要，不能被当成 D56–D120 正文的替代品。

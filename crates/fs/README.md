@@ -30,4 +30,3 @@ src/
 `docs/architecture/system-services/filesystem-and-namespace.md`、
 `docs/architecture/storage/capacity-accounting.md` 和
 `docs/architecture/lifecycle/boot-and-initialization.md` 定义。
-`docs/archive/fs-arch-2026-08-19.md` 只是旧 POC 机制快照，不具当前权威性。

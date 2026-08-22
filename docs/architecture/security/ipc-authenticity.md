@@ -5,4 +5,5 @@
 > - 跨 workspace/机器重放防护（认证加密、channel epoch、sequence、replay window、幂等 key）→ [`kernel/ipc.md`](../kernel/ipc.md) §2.16.11
 > - 失败/审计/可观测性 → [`kernel/ipc.md`](../kernel/ipc.md) §2.16.12
 > - 明确禁止项（payload 身份、PID 寻址、裸地址 capability…）→ [`kernel/ipc.md`](../kernel/ipc.md) §2.16.13
-> - 决策：D70/D83/D84/D89 见 [`decisions/index.md`](../../decisions/index.md)
+> - UserId 的认证来源、AuthenticatedSession/WorkspaceAdmission typed handle 与匿名登录防枚举 → [`system-services/identity-and-credentials.md`](../system-services/identity-and-credentials.md) §2.25.3–4
+> - 决策：D70/D83/D84/D89/D117–D120 见 [`decisions/index.md`](../../decisions/index.md)

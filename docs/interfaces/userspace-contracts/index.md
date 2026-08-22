@@ -4,4 +4,5 @@
 > - StartupData/EnvBlock 与 InitialHandleTable → [`architecture/system-services/workspace-environment.md`](../../architecture/system-services/workspace-environment.md) §2.22.1
 > - InteractiveShellEntryContract-v1 与多 shell → [`architecture/execution/shell-and-command-execution.md`](../../architecture/execution/shell-and-command-execution.md) §2.22.9
 > - ByteSource/ByteSink/ByteChannel → [`architecture/system-services/terminal-and-io.md`](../../architecture/system-services/terminal-and-io.md) §2.22.2–3
+> - trusted login input、AuthenticatedSession/WorkspaceAdmission 与首用户 enrollment → [`architecture/system-services/identity-and-credentials.md`](../../architecture/system-services/identity-and-credentials.md) §2.25.3–4/7
 > - 剩余定量 ABI 待定 → [`architecture/index.md`](../../architecture/index.md) §5 未决问题 11

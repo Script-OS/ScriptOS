@@ -31,9 +31,9 @@ Git 保存；新闭包只能在 host/cross tests 和独立 test BootGeneration �
 |---|---|---|
 | C1 机制闭包 | ABI-1、CORE-1、AUTH-1、WAIT-1、IPC-1、LIFE-1 全部 host/cross 可测；typed LaunchAuthority/StartPermit 取代 generic KernelPermit | 无旧 PID/地址输入的机制测试；Start/D90/IPC/wait 失败原子性闭合 |
 | C2 内存机制闭包 | MM-1、MM-2 minimal、PAGER-1、PAGER-2 anonymous/stack slice、DEV-1；sealed-unbound AddressSpace、per-AS random layout、系统 stack、逐 fault pager；code mapping 先用 typed sealed fixture | 独立地址空间能映射 sealed code fixture，PC/SP/W^X/guard/pager 负向全过；不冒充 Package Store 已接入 |
-| C3 引导与存储闭包 | raw boot slot、PM-first BOOT-1、DEV/STORE/Package Store；root Wired plans 与 PM exact permit DAG | test BootGeneration 只先 PM，QEMU loader 不供 bytes，重挂载/unclean recovery 可验证 |
+| C3 引导、存储与 SYSTEM 根闭包 | raw boot slot、PM-first BOOT-1、DEV/STORE/Package Store、RNG-1 与 IDENTITY-1 roots；root Wired plans 与 PM exact permit DAG | test BootGeneration 只先 PM，QEMU loader 不供 bytes；SYSTEM stores 重挂载/unclean recovery、virtio-rng→CryptoReady、首用户事务可验证 |
 | C4 控制面与执行闭包 | ASM-1、ENV-1、NATIVE-1 + PAGER-2 sealed-package integration；custom target/CRT/libOS/package builder、ActionHandle、EnvBlock、StartCommit | hello/coreutils 由真实 PackageRevision/Action 启动，A@1.1/A@1.2 与多-member ELF corpus 通过 |
-| C5 用户闭包 | VFS-1/2/3/4 minimal、STREAM-1、TERM-1/SHELL-1 minimal、POWER-1/2/3、RNG-1 | test generation 中完成登录后 shell、env/cwd/symlink/容量、pipeline、持久重启和 clean shutdown |
+| C5 用户闭包 | IDENTITY-1 trusted terminal integration、VFS-1/2/3/4 minimal、STREAM-1、TERM-1/SHELL-1 minimal、POWER-1/2/3 | test generation 中以真实 credential 登录后完成 shell、env/cwd/symlink/容量、pipeline、凭据不随 snapshot 回滚、持久重启和 clean shutdown |
 | C6 Cutover rehearsal | 外部 harness 对完整 test BootGeneration 执行 T0–T4/T6；debt scan 生成“切换删除清单” | 不依赖 production mode branch，所有 cutover 输入/输出/rollback 都可重复 |
 | C7 原子 production cutover | 同一变更启用 0/1/2 和新 BootGeneration，删除旧 0–12、Message、固定地址/flat loader、FAT executable、NORMAL/VERIFY/A/V/D/N 分支与旧 harness | 只有一个 runtime 世界；M1 验收从正式启动路径全绿，debt 对应项为 0 |
 
@@ -48,4 +48,3 @@ QEMU 过程退出在 POWER-1 完成前由外部 harness timeout/terminate，不�
 SRST 或 test exit mode 留进 production kernel。
 
 `ABI-1` 的第一个提交必须是 host 可测试、riscv 可编译的真实公共契约；不能只增加 TODO 名字。C1–C6 的每个模块提交都必须有 closed-world consumer 或 harness，不能把“只定义结构体、没有任何消费者”的长期脚手架标为完成；但不得为了获得早期 QEMU 证据把它桥接到旧 production runtime。旧消费者和旁路集中在 C7 原子删除，计划与 debt scan 必须在此前列出 exact targets。
-

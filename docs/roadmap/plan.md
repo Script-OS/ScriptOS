@@ -3,7 +3,7 @@
 > 状态：**实施任务的单一权威来源**。目标架构与安全不变量由 `docs/architecture/` 对应正文定义，本文件只回答“按什么依赖顺序把当前 POC 迁到目标架构、每一步怎样证明完成”。
 > 具体实现与验证纪律见 `docs/development/implementation-guidelines.md`；任务不得用局部进度绕过其中的一次 cutover、测试隔离和 capability/wire 约束。
 >
-> 本计划从 2026-08-20 起取代旧的 Task A–PT 累积式 POC 日志。旧任务、逐次 QEMU 锚点和临时地址核算由 Git 保存，不继续混在当前路线中。一个旧功能“已经跑过”只能作为机制证据，不能证明 D66–D116 已实现。
+> 本计划从 2026-08-20 起取代旧的 Task A–PT 累积式 POC 日志。旧任务、逐次 QEMU 锚点和临时地址核算由 Git 保存，不继续混在当前路线中。一个旧功能“已经跑过”只能作为机制证据，不能证明 D66–D120 已实现。
 
 ## 0. 当前结论
 
@@ -23,7 +23,7 @@
 1. 在 production runtime 之外固定 Native formal ABI、trap frame、Process/Thread、handle、wait、IPC、StartCommit/D90 和 4KiB VM；
 2. 用独立 test BootGeneration/AssemblyRevision 贯通 PM-first boot、raw store、Package Store、assembler、Environment Service、Native ELF、VFS、terminal、shell 与关机，不在生产服务里增加场景分支；
 3. 当最小闭包和外部验收同时成立时，在一个原子切换里启用 formal 0/1/2、切换完整服务闭包并删除旧 0–12/PID Message/QEMU loader/VERIFY production path；
-4. 切换后再扩展 WASM、多 workspace focus、多用户、多线程、网络和性能快路径，不维护 legacy↔new 兼容层。
+4. 切换后再扩展 WASM、多 workspace focus/创建、完整多用户与 group、多线程、网络和性能快路径，不维护 legacy↔new 兼容层。
 
 任何任务若要求跳过这个顺序，必须先证明它没有把 PID、裸地址、路径或环境变量重新变成权限和执行权威。
 
@@ -44,8 +44,9 @@
 11. 只有被授权的 driver/resource service 可以获得 writable MMIO、块数据面或 DMA ownership；普通 VU 不共享整个设备/磁盘可写映射。
 12. workspace stop 与 machine poweroff/reboot 使用 D99 的单向事务，只有 HiveBase 可以最终 SRST；clean 必须有 durable receipt 证明。
 13. 本地 handle 安全不依赖随机数；随机性只来自显式 SYSTEM Entropy Service。无熵时最小本地系统继续，安全随机请求 fail-closed。
-14. VERIFY 由生产服务外的 harness 驱动公开契约；生产 PM、assembler、VFS、store、terminal 和 driver 中没有场景分支或硬编码测试 PID。
-15. host、cross、QEMU、故障注入、多 workspace/多 hart 与持久重启验收矩阵全部通过，且仓库中不存在本计划列出的旧旁路残留。
+14. UserId、credential verifier、workspace membership 分别由 SYSTEM Identity/Credential Service 的持久记录持有；认证/admission 使用 typed generational handles，assembler 据此密封进程 UserId。首用户无默认密码，凭据不进入 VFS/snapshot/clone；workspace create 只有 HiveBase WorkspaceCreatedFact 一个提交点；group 使用 PrincipalRef 且不以共享密码或数字 gid 冒充身份。
+15. VERIFY 由生产服务外的 harness 驱动公开契约；生产 PM、assembler、VFS、store、terminal 和 driver 中没有场景分支或硬编码测试 PID。
+16. host、cross、QEMU、故障注入、多 workspace/多 hart 与持久重启验收矩阵全部通过，且仓库中不存在本计划列出的旧旁路残留。
 
 > 迁移说明（2026-08-21 docs 重组）：本文件自原 `docs/PLAN.md` 迁入（§1.1 与 §15 已拆出，见下方指针）；
 > 正文未改写，章节编号保留。章节号 → 文件映射见 [`architecture/index.md`](../architecture/index.md)。
@@ -107,7 +108,7 @@ CORE-1/P0-B/P0-C 只保留 IMPLEMENTED 证据，不构成第二条执行主线�
 | `crates/shared` | formal kernel ABI 与跨进程 wire schema；只放 versioned POD/newtype/常量和布局测试 | 进程表、provider 策略、路径解析、分配器实现、旧兼容翻译 |
 | `crates/sos-kernel` | trap、Thread 调度、handle/object、IPC/wait、AddressSpace/PTE、中断、D90 机械提交 | 包/VFS/device/random/terminal/workspace policy、PID 服务字典、场景 harness |
 | `crates/hivebase` | HPA/G-stage/workspace/设备所有权、BootMonotonic、focus 与 machine power operation | 包版本、进程依赖、terminal parser、文件事务 |
-| `crates/sos-services` | PM、MM、assembler、Package Store adapter、Workspace Environment Service、VFS、terminal、driver 等 VU provider | 通用 syscall ABI 所有权、隐藏内核旁路、VERIFY 场景 |
+| `crates/sos-services` | PM、MM、assembler、Package Store adapter、Identity/Credential、Workspace Environment Service、VFS、terminal、driver 等 VU provider | 通用 syscall ABI 所有权、隐藏内核旁路、VERIFY 场景 |
 | `crates/packaging` | PackageRevision/manifest/AssemblyRevision/NativeLoadPlan 的纯 schema、校验和求解算法 | 持久后端、内核对象、进程表 |
 | `crates/security` | typed Grant、rights 交集、deadline/delegation/revocation 的纯规则 | 用户数据库、随机数实现、内核 handle table |
 | `crates/mem` | 可复用 allocator 数据结构 | workspace commitment、页表或 pager policy |
@@ -124,14 +125,14 @@ CORE-1/P0-B/P0-C 只保留 IMPLEMENTED 证据，不构成第二条执行主线�
 
 | 阶段 | 主任务 | 强依赖 |
 |---|---|---|
-| P0 | 权威计划、外部 harness、基线门 | 架构 D66–D116 |
+| P0 | 权威计划、外部 harness、基线门 | 架构 D66–D120 |
 | P1 | Native ABI、Process/Thread、handle/Grant、wait/time、IPC、D90 | P0 |
 | P2 | 4KiB AddressSpace、MemoryObject/commitment、pager、设备受控数据面 | P1 |
-| P3 | PM-first BootServiceSet、persistent store、Package Store、assembler、Native ELF/WASM、StartCommit | P1 + P2 |
+| P3 | PM-first BootServiceSet、persistent store、Entropy、Identity/Credential、Package Store、assembler、Native ELF/WASM、StartCommit | P1 + P2 |
 | P4 | typed VFS/namespace、data/safe/tmp/mnt、symlink、容量与持久 revision | P1 + P2 + P3 |
 | P5 | Workspace Environment Service、stdio/ByteChannel、TerminalSession、workspace focus、多 shell | P1 + P3；文件重定向与 cwd 再依赖 P4 |
 | P6 | workspace stop、machine power、durable clean/unclean | P1 + P3 + P4；terminal 收口依赖 P5 |
-| P7 | Entropy、审计、完整 device lifecycle、网络与分布式接口收口 | 相应 P1–P6 基础闭环 |
+| P7 | 跨 workspace identity/group、审计、完整 device lifecycle、网络与分布式接口收口 | 相应 P1–P6 基础闭环 |
 | P8 | 删除全部 POC 旁路、全矩阵验收、文档收敛 | P0–P7 |
 
 ## 6. P0：权威重置与测试边界
@@ -140,7 +141,7 @@ CORE-1/P0-B/P0-C 只保留 IMPLEMENTED 证据，不构成第二条执行主线�
 
 - **Status**：`VERIFIED`
 - **Output**：本文件。
-- **Done when**：旧任务日志不再作为当前路线；所有 D66–D116 都能映射到后续任务和验收门；Git 保留历史。
+- **Done when**：旧任务日志不再作为当前路线；所有 D66–D120 都能映射到后续任务和验收门；Git 保留历史。
 
 ### P0-B 把 VERIFY 迁出生产服务
 
@@ -638,18 +639,18 @@ CORE-1/P0-B/P0-C 只保留 IMPLEMENTED 证据，不构成第二条执行主线�
 - **Status**：`TODO`
 - **Depends on**：AUTH-1、IPC-1、MM-1。
 - **Architecture**：D72/D87。
-- **Goal**：设备 owner 在 HiveBase，授权 driver 取得 exact DeviceHandle；控制走 IPC，数据走 BufferHandle/ring；无 IOMMU 使用 driver-owned bounce buffer。
-- **Required gates**：T3–T5；普通 VU 映射 MMIO/整盘失败、DMA buffer Pinned、driver death/revoke、stale completion、越界 LBA、queue exhaustion。
+- **Goal**：设备 owner 在 HiveBase，授权 driver 取得 exact DeviceHandle；控制走 IPC，数据走 BufferHandle/ring；无 IOMMU 使用 driver-owned bounce buffer。M1 minimal slice 还要给 UART adapter 和 virtio-rng source adapter 各自建立窄数据面，不能因为输入字节“不是磁盘”就把设备 MMIO 映射给 Credential/Entropy/Terminal Service。
+- **Required gates**：T3–T5；普通 VU 映射 MMIO/整盘失败、DMA buffer Pinned、driver death/revoke、stale completion、越界 LBA、queue exhaustion、virtio-rng source越权注入/陈旧source epoch。
 - **Deletes**：全部 VU U=1 RW MMIO/RAM disk 映射和 caller 自报 DMA/HPA。
 
-## 9. P3：可信启动、包、装配与双轨执行
+## 9. P3：可信启动、熵、身份、包、装配与双轨执行
 
 ### BOOT-1 machine/workspace generation 与 BootServiceSet
 
 - **Status**：`TODO`
 - **Progress（2026-08-21，M1 形态重置）**：D114 已恢复 PM-first：BootGeneration bundle/RootImagePlan 来自 raw disk 受保护 boot slot，kernel verifier 准备 pager-exempt Wired roots 但只先提交 PM；PM initial table 持有其余 exact StartPermits 并按 DAG消费。root 数量不硬编码，QEMU loader 不再提供 bytes。M1 root 失败使 generation unhealthy→受控重启；原地 restart/role lease/multi-generation 后置。
 - **Depends on**：LIFE-1、MM-1、HiveBase boot-only block reader。
-- **Goal**：实现受限 boot-only raw-slot 读取、bundle 验证、BootGenerationId、PM genesis commit、任意有界 RootProcessSpec 的 Wired AddressSpace/stack、PM initial StartPermit set 和 exact StartAfter DAG；BOOT-1 只实现角色无关机制，不实现各 root 服务。C3/C5 集成 bundle 再分别加入 Package Store/assembler 和交互 Terminal Provider。正式 block driver Ready 后撤销 boot reader。
+- **Goal**：实现受限 boot-only raw-slot 读取、bundle 验证、BootGenerationId、PM genesis commit、任意有界 RootProcessSpec 的 Wired AddressSpace/stack、PM initial StartPermit set 和 exact StartAfter DAG；BOOT-1 只实现角色无关机制，不实现各 root 服务。C3/C5 集成 bundle 再分别加入 Package/Identity/Credential/Entropy/assembler roots 和交互 Terminal Provider。正式 block driver Ready 后撤销 boot reader。
 - **Required gates**：T3–T6；boot reader 越界/写普通区域失败、只先 PM、root permit 不可改写/重复、role 数非固定、root image/grant 不可替换、QEMU loader bytes 缺失仍从 raw slot启动、正式 driver 后 boot reader失效、PM/root death使 generation unhealthy、persistent store 失败进入显式 recovery。
 - **Deletes**：PM 扫描镜像/目录、固定 PID 启动表、runtime NORMAL/VERIFY 选择。
 
@@ -660,6 +661,23 @@ CORE-1/P0-B/P0-C 只保留 IMPLEMENTED 证据，不构成第二条执行主线�
 - **Depends on**：DEV-1、BOOT-1。
 - **Goal**：raw store 承载 immutable objects、workspace data、journals、refs 和 BootSession；RAM backend 仅显式 recovery/test，不能静默 NORMAL fallback。
 - **Required gates**：T1–T6；断电点、journal replay、corruption、两 workspace 隔离、flush/barrier、open/closed session、重挂载对象与引用一致。
+
+### RNG-1 SYSTEM Entropy Service 与 QEMU approved source
+
+- **Status**：`TODO`
+- **Depends on**：IPC-1、AUTH-1、BOOT-1、DEV-1。
+- **Goal**：实现 single logical authority、approved source ingest、Unseeded/DegradedNoEntropy/CryptoReady/ReseedRequired、non-idempotent RandomFill 与 Native/WASI adapter；M1 必须把授权 virtio-rng driver 接成首个 approved source并执行有界 source-health policy，使首用户 enrollment/credential rotation 可在 CryptoReady 下完成。无 source 仍允许不需要安全随机的 recovery/base mechanisms 运行，但不得用固定 seed、时钟或 PID 降级 enrollment。
+- **Required gates**：T1–T6；无 source、卡死/常量/重放 source、CryptoReady 前 enrollment 拒绝、reply丢失、provider crash fresh reseed、clone/rollback不复制流、request flood、VERIFY deterministic provider与NORMAL隔离。
+- **M1 boundary**：实现 service state、受控 virtio-rng source、Native consumer 与 Identity/Credential enrollment；WASI adapter 随 WASM-1 验收，不作为 M1 门。
+
+### IDENTITY-1 本机用户、凭据、认证与单 workspace admission
+
+- **Status**：`TODO`
+- **Depends on**：STORE-1、RNG-1、BOOT-1、AUTH-1、IPC-1、LIFE-1。
+- **Architecture**：`docs/architecture/system-services/identity-and-credentials.md` §2.25 / D117–D120。
+- **Goal**：在 SYSTEM control workspace 实现分离的 Identity/Credential roots；固定稳定不复用 UserId、UserRecord/CredentialRecord journal、SecretBufferHandle、memory-hard password verifier 规格、typed AuthenticatedSession/WorkspaceAdmission handles、单 workspace direct User membership、disable/rotate/revoke 和 store-empty + trusted local seat + CryptoReady 的首用户 bootstrap。IDENTITY-1 提供 exact admission→LaunchAuthority 的消费者契约；真实 terminal 登录到普通 shell 的集成证据在 C5 由 ASM/TERM/SHELL 共同给出。
+- **Required gates**：T1–T6；store→Identity→Credential StartAfter 无循环、无默认/空密码、secret 不进入 argv/env/log/scrollback/dump、unknown-user与bad-password等价失败、KDF 并发/限速耗尽、bootstrap并发/ACK丢失、credential/identity root死亡恢复、旧service epoch session、rename/tombstone/同名重建、disable与launch竞争、snapshot/rollback/clone不复活凭据或复制membership、固定UserId/可编辑passwd-shadow debt归零。
+- **M1 boundary**：一个本地 UserId、一个 normal workspace 和 direct User grants 必须真实可用；多用户完整对象 enforcement、跨 workspace 创建事务、group CRUD/派生授权属于 IDENTITY-2。
 
 ### PKG-1 SYSTEM Package Store
 
@@ -672,7 +690,7 @@ CORE-1/P0-B/P0-C 只保留 IMPLEMENTED 证据，不构成第二条执行主线�
 ### ASM-1 AssemblyRevision、NamespaceRevision 与 ActionHandle
 
 - **Status**：`TODO`
-- **Depends on**：PKG-1、LIFE-1、IPC-1。
+- **Depends on**：PKG-1、LIFE-1、IPC-1；normal 用户 launch integration 另依赖 IDENTITY-1。
 - **Goal**：实现 Actions、PackageInstances、ContentBindings、ServiceBindings、StateBindings、CapabilityPolicy、AssemblyHead journal/CAS 和增量 reconciliation。
 - **Required gates**：T1–T6；多版本 direct binding、old ActionHandle pin、provider death/rebind、HeadCommitted 前后 crash、single writer、inspect 脱敏、assembler recovery/death journal replay。
 - **Deletes**：平面四字节注册名、运行期同名 lookup、PM `/bin`/provider 策略、路径选镜像。
@@ -746,7 +764,7 @@ CORE-1/P0-B/P0-C 只保留 IMPLEMENTED 证据，不构成第二条执行主线�
 ### TERM-1 SYSTEM Terminal Provider 与 TerminalSession
 
 - **Status**：`TODO`
-- **Depends on**：STREAM-1、BOOT-1、DEV-1。
+- **Depends on**：STREAM-1、BOOT-1、DEV-1；M1 trusted login integration 另依赖 IDENTITY-1。
 - **Goal**：M1 先完成单 local InteractiveSeat/单 workspace-scoped TerminalSession、UART adapter、cooked/raw profile、输入/输出 backpressure、presentation state、有界 scrollback和 escape/trusted-overlay 分域；后续扩展多 session/controller handoff。
 - **Required gates**：T1–T5；detach 不 EOF、后台输出不串线、scrollback truncation marker、output flood backpressure、clipboard/file escape拒绝、provider crash SessionLost。
 
@@ -761,7 +779,7 @@ CORE-1/P0-B/P0-C 只保留 IMPLEMENTED 证据，不构成第二条执行主线�
 ### SHELL-1 InteractiveShellEntryContract-v1
 
 - **Status**：`TODO`
-- **Depends on（M1）**：ASM-1、ENV-1、STREAM-1、TERM-1、VFS-2/3；完整多 workspace 形态再依赖 FOCUS-1。
+- **Depends on（M1）**：IDENTITY-1、ASM-1、ENV-1、STREAM-1、TERM-1、VFS-2/3；完整多 workspace 形态再依赖 FOCUS-1。
 - **Goal**：shell 是普通 Action。M1 实现单 session REPL、ActionHandle lookup、argv/quoting、cwd、session env `export`、显式 workspace env commit、退出码、重定向、并发 bounded pipeline、CompletionRecord 与 coreutils；完整形态再实现 ControllerLease/Handoff、foreground exact ProcessHandle set、controller-loss恢复并用至少两个 shell package 验证兼容。
 - **Required gates**：M1 T3–T4：真实用户命令闭环、export/新进程 snapshot、cwd/symlink、stdin/out/err重定向、三段并发 pipeline、部分 stage 启动失败、Ctrl-C typed stop、shell crash 后 channel/child 收口、无固定 PID/process group/signal；完整 T5 再覆盖多 TerminalSession、nested handoff、old lease 和 workspace A↔B。
 
@@ -791,12 +809,14 @@ CORE-1/P0-B/P0-C 只保留 IMPLEMENTED 证据，不构成第二条执行主线�
 
 ## 13. P7：剩余安全与资源服务
 
-### RNG-1 SYSTEM Entropy Service
+### IDENTITY-2 跨 workspace membership/create 与 group principals
 
 - **Status**：`TODO`
-- **Depends on**：IPC-1、AUTH-1、BOOT-1、DEV-1。
-- **Goal**：single logical authority、approved source ingest、Unseeded/DegradedNoEntropy/CryptoReady/ReseedRequired、non-idempotent RandomFill、WASI/Native adapter。
-- **Required gates**：T1–T6；无 source、卡死/重放 source、reply丢失、provider crash fresh reseed、clone/rollback不复制流、request flood、VERIFY deterministic provider与NORMAL隔离。
+- **Depends on**：IDENTITY-1、ASM-1、VFS-1/2、STORE-1，以及 HiveBase workspace draft/commit/tombstone lifecycle。
+- **Architecture**：`docs/architecture/system-services/identity-and-credentials.md` §2.25.5–9 / D119–D120。
+- **Goal**：完成 WorkspaceCreatePermit → HiveBase invisible Draft → Membership/Assembly prepared receipts → WorkspaceCreatedFact 的唯一提交事务和幂等恢复；实现多 User direct membership/revocation。其后按独立可验收切片加入稳定 GroupId、扁平 User→Group、group-derived Grant/DataGrant/workspace membership、VFS group owner/DefaultCreateGroup，最后按 Linux personality 的真实需求提供 adapter-local uid/gid mapping。
+- **Required gates**：T1–T6；pre/post-commit每个崩溃点、reply丢失不创建B2、receipt跨generation/digest伪造、clone不复制成员/group、rollback不恢复撤销、parent不继承权限、账户disable与既有进程策略、GroupId同名重建/epoch失效、非成员DefaultCreateGroup、无group password/nesting/core numeric gid。
+- **Deferred**：group nesting、跨设备身份联邦、账户恢复介质、设备根密钥与凭据 at-rest encryption必须先有独立ADR。
 
 ### AUDIT-1 安全审计与资源归因
 
@@ -833,14 +853,14 @@ CORE-1/P0-B/P0-C 只保留 IMPLEMENTED 证据，不构成第二条执行主线�
   - PM/assembler/VFS/store/shell 中场景编排和固定 PID；
   - raw getchar/print/time、W-block argv/status/capture、`/tmp/.pipe`；
   - guest kernel/PM 直接 SRST；
-  - 与新 `docs/architecture/` 权威正文冲突的 `docs/archive/fs-arch-2026-08-19.md`、`docs/archive/shell-app-2026-08-17.md`、crate README 旧权威文字。
+  - crate README、注释和测试说明中与新 `docs/architecture/` 权威正文冲突的旧权威文字。
 - **Required gates**：T0–T6；debt scan 归零；全量 source/manifest/doc audit；所有正式路径都有正向、负向、故障和恢复证据。
 
 ### FINAL-2 权威文档与可复现手册
 
 - **Status**：`TODO`
 - **Goal**：`docs/architecture/` 只承载目标语义，`docs/decisions/` 记录 ADR，本 PLAN 只保留当前状态；ABI/VFS/WIT/device 等定量规范各有唯一文件；README 只导航；构建/运行/恢复步骤从 clean checkout 可复现。
-- **Required gates**：全链接无死链；每项架构不变量能映射到代码 owner、测试和运行证据；旧历史仅由 Git/archive 提供。
+- **Required gates**：全链接无死链；每项架构不变量能映射到代码 owner、测试和运行证据；正式文档直接包含实现所需语义，不依赖外部历史材料补足。
 
 > 原 `docs/PLAN.md` §15「当前执行窗口」已迁至 [`roadmap/milestones/closed-world-cutover.md`](milestones/closed-world-cutover.md)。
 

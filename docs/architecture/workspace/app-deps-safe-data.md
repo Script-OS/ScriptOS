@@ -12,7 +12,7 @@
 /data/@workspace/     WorkspaceId 自身所有的共同数据
 ```
 
-username 是 workspace 内唯一、可变的显示名；安全判断、快照、审计和计费绑定稳定 UserId。`@` 前缀保留给系统命名。用户改名只生成新 NamespaceRevision，不改变对象身份和已签发 handle。未授权用户目录或子树在 lookup/枚举阶段不可见；由某用户启动也不等于应用自动获得该用户完整目录。workspace 成员治理资格对等不等于可以读取彼此数据，跨用户读取仍需所有者 grant。
+username 是 Identity Service 当前 login/display alias 在该 workspace namespace 中的投影；它可变且只能用于查找/展示。安全判断、快照、审计和计费绑定稳定 UserId。`@` 前缀保留给系统命名。用户改名只生成新 NamespaceRevision，不改变对象身份和已签发 handle；删除后新建同名用户也得到新的 UserId，不能继承旧目录。未授权用户目录或子树在 lookup/枚举阶段不可见；由某用户启动也不等于应用自动获得该用户完整目录。workspace 成员治理资格或共同 group 对等不等于可以读取彼此数据，跨用户读取仍需所有者或有效 group/DataGrant。
 
 `/safe` 的隐私所有者是 package：
 

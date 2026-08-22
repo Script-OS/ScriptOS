@@ -62,7 +62,7 @@
 
 ## 2.1 Shell app 特性（Task Shell-app/D54 引用；2026-08-17 用户确认进 roadmap，后续参考 ironclad-shell 实现）
 
-> **治理（2026-08-17 POC 裁定）**：`/bin/shell` 在 coreutils 中作为普通 app 独立演进；历史 v1 实现与判定迁移见 `docs/archive/shell-app-2026-08-17.md`。归档文件不具当前权威性，目标 shell 契约以 `docs/architecture/execution/shell-and-command-execution.md` 为准；本表只维护 crate 内功能状态与候选增量。
+> **治理（2026-08-17 POC 裁定）**：`/bin/shell` 在 coreutils 中作为普通 app 独立演进。目标 shell 契约以 `docs/architecture/execution/shell-and-command-execution.md` 为准；本表只维护 crate 内功能状态与候选增量。
 
 > `/bin/shell`（第 14 命令）v1 = 核心 REPL/解析/分发（历史 Task Shell-app）；以下条目的依赖编号均引用本文件 §4。
 
