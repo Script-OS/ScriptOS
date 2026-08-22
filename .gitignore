@@ -15,3 +15,6 @@ target/
 
 # Atlas MCP 索引缓存（工具生成，不入库）
 .atlas/
+
+# 历史归档文档（不发布到 GitHub，仅本地保留）
+docs/archive/
