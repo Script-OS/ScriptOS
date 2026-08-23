@@ -177,29 +177,23 @@ pub struct VmCore<const POOL_PAGES: usize> {
     /// ASID 单调分配（0 保留；复用只发生在 65535 次分配后的回绕，且任何
     /// 复用前旧 AddressSpace 必然已经 free_root + 全量 sfence）。
     next_asid: u16,
+    /// 本实例执行的 I-cache 同步次数（host 测试观察；实例字段使并行
+    /// 测试互不干扰）。
+    icache_syncs: u32,
+    /// 本实例执行的全量 shootdown 次数（host 测试观察）。
+    full_shootdowns: u32,
 }
 
-#[cfg(test)]
-use core::sync::atomic::{AtomicUsize, Ordering};
-
-#[cfg(test)]
-static FULL_SHOOTDOWNS: AtomicUsize = AtomicUsize::new(0);
-
-#[cfg(test)]
-static ICACHE_SYNCS: AtomicUsize = AtomicUsize::new(0);
-
 /// TLB 失效（单 hart：全量 `sfence.vma`；T5 跨 hart 扩展点）。
+/// 观察计数由 [`VmCore`] 实例字段承载（并行测试互不干扰；本函数只执行 asm）。
 #[cfg(target_arch = "riscv64")]
 pub fn shootdown_all() {
     unsafe { core::arch::asm!("sfence.vma", options(nostack, preserves_flags)) };
 }
 
-/// TLB 失效：host 无副作用路径（无 TLB；cfg(test) 下计数供测试观察）。
+/// TLB 失效：host 无副作用路径（无 TLB）。
 #[cfg(not(target_arch = "riscv64"))]
-pub fn shootdown_all() {
-    #[cfg(test)]
-    FULL_SHOOTDOWNS.fetch_add(1, Ordering::Relaxed);
-}
+pub fn shootdown_all() {}
 
 /// I-cache 同步：可执行页物化/获得 X 权限后调用（单 hart）。
 #[cfg(target_arch = "riscv64")]
@@ -207,24 +201,9 @@ pub fn icache_sync() {
     unsafe { core::arch::asm!("fence.i", options(nostack, preserves_flags)) };
 }
 
-/// I-cache 同步：host 无副作用路径（cfg(test) 下计数供测试观察）。
+/// I-cache 同步：host 无副作用路径。
 #[cfg(not(target_arch = "riscv64"))]
-pub fn icache_sync() {
-    #[cfg(test)]
-    ICACHE_SYNCS.fetch_add(1, Ordering::Relaxed);
-}
-
-/// host 测试观察：全量 shootdown 次数。
-#[cfg(test)]
-pub fn test_full_shootdowns() -> usize {
-    FULL_SHOOTDOWNS.load(Ordering::Relaxed)
-}
-
-/// host 测试观察：I-cache 同步次数。
-#[cfg(test)]
-pub fn test_icache_syncs() -> usize {
-    ICACHE_SYNCS.load(Ordering::Relaxed)
-}
+pub fn icache_sync() {}
 
 /// Sv39 页表根的 satp 编码（C2-B）：MODE=8、ASID、根页物理页号。
 /// `ppn` 必须 4KiB 对齐（`root_hpa` 保证）；高位按规范掩码。
@@ -275,6 +254,32 @@ impl<const POOL_PAGES: usize> VmCore<POOL_PAGES> {
         }
         self.next_frame = 1;
         self.next_asid = 1;
+        self.icache_syncs = 0;
+        self.full_shootdowns = 0;
+    }
+
+    /// 执行全量 shootdown 并递增本实例观察计数。
+    fn shootdown(&mut self) {
+        shootdown_all();
+        self.full_shootdowns = self.full_shootdowns.wrapping_add(1);
+    }
+
+    /// 执行 I-cache 同步并递增本实例观察计数。
+    fn sync_icache(&mut self) {
+        icache_sync();
+        self.icache_syncs = self.icache_syncs.wrapping_add(1);
+    }
+
+    /// host 测试观察：本实例全量 shootdown 次数。
+    #[cfg(test)]
+    pub fn test_full_shootdowns(&self) -> u32 {
+        self.full_shootdowns
+    }
+
+    /// host 测试观察：本实例 I-cache 同步次数。
+    #[cfg(test)]
+    pub fn test_icache_syncs(&self) -> u32 {
+        self.icache_syncs
     }
 
     /// 未分配页池页数（容量观察，测试/诊断）。
@@ -292,7 +297,7 @@ impl<const POOL_PAGES: usize> VmCore<POOL_PAGES> {
     pub fn free_root(&mut self, root: TableRef) -> Result<(), VmError> {
         let root_index = self.page_index(root)?;
         self.free_table(root_index)?;
-        shootdown_all();
+        self.shootdown();
         Ok(())
     }
 
@@ -321,7 +326,7 @@ impl<const POOL_PAGES: usize> VmCore<POOL_PAGES> {
         self.pages[table][slot] = (frame << 10) | PTE_V | perms.pte_bits();
         if perms.execute {
             // RX 页物化后必须在可能执行它的 hart 上同步 I-cache。
-            icache_sync();
+            self.sync_icache();
         }
         Ok(())
     }
@@ -333,7 +338,7 @@ impl<const POOL_PAGES: usize> VmCore<POOL_PAGES> {
             return Err(VmError::NotMapped);
         }
         self.pages[table][slot] = 0;
-        shootdown_all();
+        self.shootdown();
         Ok(())
     }
 
@@ -352,9 +357,9 @@ impl<const POOL_PAGES: usize> VmCore<POOL_PAGES> {
         }
         let gained_execute = perms.execute && entry & PTE_X == 0;
         self.pages[table][slot] = (entry & !PTE_PERM_MASK) | perms.pte_bits();
-        shootdown_all();
+        self.shootdown();
         if gained_execute {
-            icache_sync();
+            self.sync_icache();
         }
         Ok(())
     }
@@ -762,10 +767,10 @@ mod tests {
             core.map_4k(root, base + PAGE_SIZE, RW).unwrap();
         }
         assert!(core.free_pages() < before - 1);
-        let shootdowns = test_full_shootdowns();
+        let shootdowns = core.test_full_shootdowns();
         core.free_root(root).unwrap();
         assert_eq!(core.free_pages(), before);
-        assert!(test_full_shootdowns() > shootdowns);
+        assert!(core.test_full_shootdowns() > shootdowns);
         // 释放后旧句柄失效。
         assert_eq!(
             core.query_perms(root, 0x4000_0000),
@@ -871,15 +876,15 @@ mod tests {
         let mut core = Core::new();
         let root = core.alloc_root().unwrap();
         let va = 0x4000_0000;
-        let icache_before = test_icache_syncs();
-        let shootdowns_before = test_full_shootdowns();
+        let icache_before = core.test_icache_syncs();
+        let shootdowns_before = core.test_full_shootdowns();
         core.map_4k(root, va, RX).unwrap();
-        assert!(test_icache_syncs() > icache_before);
+        assert!(core.test_icache_syncs() > icache_before);
         core.unmap_4k(root, va).unwrap();
-        assert!(test_full_shootdowns() > shootdowns_before);
+        assert!(core.test_full_shootdowns() > shootdowns_before);
         // 非可执行安装不做 I-cache 同步。
-        let icache = test_icache_syncs();
+        let icache = core.test_icache_syncs();
         core.map_4k(root, va, RW).unwrap();
-        assert_eq!(test_icache_syncs(), icache);
+        assert_eq!(core.test_icache_syncs(), icache);
     }
 }

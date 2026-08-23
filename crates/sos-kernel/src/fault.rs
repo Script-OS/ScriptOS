@@ -198,6 +198,9 @@ pub struct KernelMappingView {
 pub enum MemoryViolationReason {
     /// 地址不在任何 active/reserved view 中（含 guard 区与未注册区间）。
     AddressNotInView,
+    /// AS 未注册/代际不匹配：内核配置面契约破坏，不是进程违规（调用者
+    /// 不得据此杀进程；正常派发路径在判定前已完成 AS 检查）。
+    SpaceUnbound,
     /// access 超过 MM 预先安装的 MaxPermissions。
     MaxPermissionsExceeded {
         access: AccessKind,
@@ -813,6 +816,13 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
         if !space_slot.pager_valid {
             return DispatchDecision::Rejected(FaultRejectReason::PagerDead);
         }
+        // view 判定先于 budget：Violation 是既决事实，与资源状态无关--
+        // 随机地址/超权限无论 budget 是否耗尽都得到同一类别（不泄漏
+        // budget 状态，也不让资源耗尽改变进程违规的归因）。
+        let view = match self.classify_fault(binding.address_space, fault_page_gva, access) {
+            Ok(view) => view,
+            Err(reason) => return DispatchDecision::Violation(reason),
+        };
         let budget = space_slot
             .binding
             .expect("registered slot carries a binding")
@@ -823,11 +833,6 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
         {
             return DispatchDecision::Rejected(FaultRejectReason::BudgetExhausted);
         }
-        // view 判定先行：不派发的 fault 是既决 MemoryViolation。
-        let view = match self.classify_fault(binding.address_space, fault_page_gva, access) {
-            Ok(view) => view,
-            Err(reason) => return DispatchDecision::Violation(reason),
-        };
         // —— 提交（同一 gate 内一次完成）——
         let fault = FaultId {
             slot: thread.slot,
@@ -1026,8 +1031,13 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
     }
 
     /// 派发前的机械判定：地址页是否落在某条 view 内且 access 未超
-    /// MaxPermissions。只读判定，不产生任何 mutation/IPC；C3 的派发入口在
-    /// 本判定之上叠加身份/budget/冻结检查。
+    /// MaxPermissions。只读判定，不产生任何 mutation/IPC。
+    ///
+    /// 注意类别归因：AS 未注册/代际不匹配是**内核配置面契约破坏**，
+    /// 与"进程触碰未授权地址"的既决违规不同--返回
+    /// [`MemoryViolationReason::SpaceUnbound`] 供调用者区分（不得据此把
+    /// 内核接线错误当成进程违规处置）。dispatch_fault 内部在调用本判定
+    /// 前已完成 AS 注册检查，正常路径不会触达该分支。
     pub fn classify_fault(
         &self,
         space: AddressSpaceId,
@@ -1036,7 +1046,7 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
     ) -> Result<KernelMappingView, MemoryViolationReason> {
         let slot = match self.address_spaces.get(space.slot as usize) {
             Some(slot) if slot.generation == space.generation && slot.binding.is_some() => slot,
-            _ => return Err(MemoryViolationReason::AddressNotInView),
+            _ => return Err(MemoryViolationReason::SpaceUnbound),
         };
         let page = gva & !(PAGE_SIZE - 1);
         let Some(view) = locate_view(&slot.views, page) else {
@@ -1879,6 +1889,63 @@ mod tests {
                 false,
             ),
             DispatchDecision::Rejected(FaultRejectReason::BudgetExhausted)
+        );
+    }
+
+    /// 对抗性锁定（§2.19.6）：Violation 是既决事实，判定先于 budget--
+    /// budget 耗尽时随机地址仍得到 Violation（不泄漏 budget 状态，也不把
+    /// 进程违规归因成资源耗尽）。
+    #[test]
+    fn violations_precede_budget_regardless_of_exhaustion() {
+        let mut authority = FaultAuthority::new();
+        let mut tight = binding();
+        tight.budget.per_thread = 0; // budget fail-closed
+        authority
+            .install_address_space(space_id(), tight, &[code_view()])
+            .unwrap();
+        bind(&mut authority, thread_key());
+        // 不在 view 的地址：budget 已耗尽仍必须是 Violation。
+        assert_eq!(
+            authority.dispatch_fault(
+                thread_key(),
+                0x7f00_0000_0000, // 远离任何 view
+                0,
+                AccessKind::Read,
+                FaultKind::NotPresent,
+                false,
+            ),
+            DispatchDecision::Violation(MemoryViolationReason::AddressNotInView)
+        );
+        // 超 MaxPermissions 的地址同样先决为 Violation。
+        assert_eq!(
+            authority.dispatch_fault(
+                thread_key(),
+                CODE_BASE,
+                0,
+                AccessKind::Write, // code view 只读执行
+                FaultKind::Permission,
+                false,
+            ),
+            DispatchDecision::Violation(MemoryViolationReason::MaxPermissionsExceeded {
+                access: AccessKind::Write,
+                allowed: code_view().max_perms,
+            })
+        );
+    }
+
+    /// 对抗性锁定：classify_fault 对未注册 AS 返回 SpaceUnbound（内核配置面
+    /// 契约破坏），不得与进程违规（AddressNotInView）混淆归因。
+    #[test]
+    fn classify_fault_distinguishes_unbound_space_from_violation() {
+        let authority = registered();
+        assert_eq!(
+            authority.classify_fault(space_id(), 0x7f00_0000_0000, AccessKind::Read),
+            Err(MemoryViolationReason::AddressNotInView)
+        );
+        let ghost = AddressSpaceId::new(9, 1).unwrap();
+        assert_eq!(
+            authority.classify_fault(ghost, CODE_BASE, AccessKind::Execute),
+            Err(MemoryViolationReason::SpaceUnbound)
         );
     }
 
