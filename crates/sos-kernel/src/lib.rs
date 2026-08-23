@@ -13,4 +13,5 @@ pub mod ipc_core;
 pub mod lifecycle;
 pub mod objects;
 pub mod reply;
+pub mod vm;
 pub mod wait;
