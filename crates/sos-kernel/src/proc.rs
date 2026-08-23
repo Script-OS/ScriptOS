@@ -13,6 +13,7 @@
 //! 取代。
 
 use core::cell::UnsafeCell;
+use core::mem::MaybeUninit;
 
 use shared::kernel_abi::{HandleType, KernelStatus};
 use sos_kernel::capability::ObjectRef;
@@ -644,7 +645,10 @@ pub type ProductionLifeAuthority = StartCommitAuthority<
 >;
 
 /// 生产 lifecycle authority（单 hart；`proc::init()` 在首次 trap 前初始化）。
-static mut LIFE_AUTHORITY: Option<ProductionLifeAuthority> = None;
+/// `MaybeUninit`：初始化经 `StartCommitAuthority::init_into` 逐字段写，
+/// 不在 `init()` 栈帧构造整个 authority 临时（boot 栈保护；C3 恢复
+/// HANDLES 容量后同样安全）。
+static mut LIFE_AUTHORITY: MaybeUninit<ProductionLifeAuthority> = MaybeUninit::uninit();
 
 /// 生产 lifecycle authority 唯一访问点（trap.rs formal 路由专用）。
 pub fn life_authority() -> &'static mut ProductionLifeAuthority {
@@ -653,9 +657,7 @@ pub fn life_authority() -> &'static mut ProductionLifeAuthority {
     // static mut 引用 lint，语义与其它 static 的 UnsafeCell 模式一致。
     unsafe {
         let slot = core::ptr::addr_of_mut!(LIFE_AUTHORITY);
-        (&mut *slot)
-            .as_mut()
-            .expect("life_authority must be initialized by proc::init()")
+        (&mut *slot).assume_init_mut()
     }
 }
 
@@ -886,7 +888,13 @@ pub fn init() {
         *CURRENT_CTX.0.get() = 0;
         *CURRENT_ADDRESS_SPACE_SATP.0.get() = 0;
         *CURRENT_KERNEL_STACK_TOP.0.get() = 0;
-        LIFE_AUTHORITY = Some(ProductionLifeAuthority::new(ProductionProcessPublication));
+        // 原地逐字段构造：不在 init() 栈帧构造整个 authority 临时
+        // （HANDLES=8 时 ~39KB sret 槽曾逼近 boot 栈上限，C3 恢复容量会
+        // 溢出），init_into 直接写 static。
+        ProductionLifeAuthority::init_into(
+            &mut *core::ptr::addr_of_mut!(LIFE_AUTHORITY),
+            ProductionProcessPublication,
+        );
     }
 }
 

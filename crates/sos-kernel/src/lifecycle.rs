@@ -28,6 +28,8 @@
 //! freeze/reclaim/finalize 是同一 authority 的下一提交点，也不接入生产
 //! `exit_process`。freeze 可同时终结该进程的 WaitCore waiter。
 
+use core::mem::MaybeUninit;
+
 use crate::capability::{
     abort_initial_handles, dispatch_cap_invoke, for_each_staged_grant, preflight_initial_handles,
     prepare_initial_handles_at, publish_initial_handles, read_invocation_descriptor,
@@ -937,6 +939,25 @@ impl<
             start_commit_sequence: 0,
             publication,
         }
+    }
+
+    /// 原地初始化：逐字段写 `out`，不经按值返回——调用者栈帧不构造整个
+    /// authority 临时。production `LIFE_AUTHORITY` 位于 boot 栈路径，按值
+    /// 构造（`new()`）会在 `proc::init()` 栈帧留出整个 authority 大小的
+    /// sret 槽，C3 恢复 HANDLES 容量后曾溢出 boot 栈；逐字段写对容量不
+    /// 敏感。字段集与 [`Self::new`] 完全一致；`new()` 保留给 host 测试等
+    /// 非 boot 路径。
+    pub fn init_into(out: &mut MaybeUninit<Self>, publication: PUB) {
+        let this = unsafe { &mut *out.as_mut_ptr() };
+        this.processes = [ProcessSlot::fresh(); PROCESSES];
+        this.threads = [ThreadSlot::fresh(); THREADS];
+        this.permits = [PermitSlot::fresh(); PERMITS];
+        this.tables = core::array::from_fn(|_| HandleTable::new());
+        this.tombstones = [SlotTombstone::empty(); PROCESSES];
+        this.address_spaces = [AddressSpaceSlot::fresh(); ADDRESS_SPACES];
+        this.authorities = [LaunchAuthoritySlot::fresh(); AUTHORITIES];
+        this.start_commit_sequence = 0;
+        this.publication = publication;
     }
 }
 
