@@ -21,12 +21,17 @@
 //! `reserve_launch_slots` 预留唯一真实槽，abort/finalize 经
 //! `release_launch_slots` 释放。
 //!
-//! C1 阶段 AddressSpace 只有 `#[cfg(test)]` sealed fixture（C2 接入真实 4KiB
-//! AddressSpace/MappingRecord/PagerBinding）；production trap 接线与 formal
+//! C1 阶段 AddressSpace 的正式铸造入口仍是 `#[cfg(test)]` fixture（production
+//! 铸造源是 C3 的 MM 服务），但 MM-1 起机制侧已升级为真实 4KiB Sv39 页表：
+//! `Vacant/Reclaimed -> Building -> InitialLayoutSealed -> DraftBound -> Live
+//! -> Frozen -> Reclaimed` 完整状态机、Building 期按 MappingRecord 逐 4KiB
+//! map/unmap/protect、seal 后初始 mapping mutation 结构化拒绝、guard 区永久
+//! 不可映射；页表页池/ASID/抽象帧由 authority 私有 `vm::VmCore` 持有
+//! （AddressSpace 不进 ObjectAuthority）。production trap 接线与 formal
 //! `ProcessExitDeclare` 激活留给 C1-B（reservation 与 infallible commit 已就
-//! 位），legacy create 路径冻结保留到 C7，不新增新旧翻译桥。D90
-//! freeze/reclaim/finalize 是同一 authority 的下一提交点，也不接入生产
-//! `exit_process`。freeze 可同时终结该进程的 WaitCore waiter。
+//! 位），satp 安装/调度接线留 C2-B，legacy create 路径冻结保留到 C7，不新增
+//! 新旧翻译桥。D90 freeze/reclaim/finalize 是同一 authority 的下一提交点，
+//! 也不接入生产 `exit_process`。freeze 可同时终结该进程的 WaitCore waiter。
 
 use core::mem::MaybeUninit;
 
@@ -36,6 +41,7 @@ use crate::capability::{
     read_invocation_descriptor_variable, HandleTable, ObjectAccess, ObjectRef, TransferRequest,
     MAX_HANDLES_PER_PROCESS,
 };
+use crate::vm;
 use crate::wait::{ThreadKey, WaitCore};
 use security::{Deadline, GrantBounds, GrantCeiling, RevocationStamp, Rights};
 use shared::kernel_abi::{
@@ -588,8 +594,9 @@ impl ThreadSlot {
 /// C1 的 sealed AddressSpace 布局固定上限（实现参数，不属于 Native ABI）。
 pub const MAX_LAYOUT_MAPPINGS: usize = 8;
 
-/// 单个布局 mapping record。C1 只承载机制校验所需的几何/权限事实；C2 接入
-/// 真实 MappingRecord/PagerBinding 后由 MM 铸造。
+/// 单个布局 mapping record。MM-1 起记录在 Building 期驱动真实 4KiB PTE
+/// 安装，seal 后与 PTE 一起冻结（记录↔PTE 一致性是 invariant）；完整
+/// MappingRecord 语义（backing/commitment/pager）由 MM-2 接入。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MappingRecord {
     pub id: MappingId,
@@ -840,25 +847,76 @@ impl PermitSlot {
     }
 }
 
-/// AddressSpace arena 槽。sealed 铸造是 `#[cfg(test)]` fixture；C2 接入真实
-/// 4KiB AddressSpace 后由 MM 铸造，机制只拥有状态机。
+/// AddressSpace 状态机的公开观察相位（MM-1；测试与后续 PM 观察用，
+/// 不进入 wire）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AddressSpacePhase {
+    Building,
+    InitialLayoutSealed,
+    DraftBound,
+    Live,
+    Frozen,
+    /// 已归还（页表已释放、全量 shootdown 已完成、generation 已推进）。
+    Reclaimed,
+}
+
+/// AddressSpace arena 槽（MM-1 完整状态机：
+/// `Vacant/Reclaimed -> Building -> InitialLayoutSealed -> DraftBound -> Live
+/// -> Frozen -> Reclaimed`；`Retired` 是 generation 耗尽终态）。页表绑定事实
+/// （ASID + 根页表句柄）自 Building 起随槽流转到 Reclaimed 释放（整树归还
+/// 页池 + 全量 shootdown）。正式铸造源是 C3 的 MM 服务；本 authority 只
+/// 拥有机制。
 #[derive(Clone, Copy)]
 #[allow(dead_code)]
 enum AddressSpaceSlot {
     Vacant {
         next_generation: u32,
     },
-    /// InitialLayoutSealed / unbound。
-    Sealed {
+    /// 布局构建期：按 MappingRecord 逐 4KiB map/unmap/protect。
+    Building {
         generation: u32,
+        asid: u16,
+        root: vm::TableRef,
+        layout_generation: u32,
+        mappings: [Option<MappingRecord>; MAX_LAYOUT_MAPPINGS],
+    },
+    /// InitialLayoutSealed / unbound：初始 mapping 集 + PTE 已冻结，任何
+    /// mapping mutation 结构化拒绝。
+    InitialLayoutSealed {
+        generation: u32,
+        asid: u16,
+        root: vm::TableRef,
         layout: SealedLayout,
     },
     /// StartPrepare 成功后 Draft Process 所有；abort 不返还 assembler，
     /// D90 finalize 归还。
     DraftBound {
         generation: u32,
+        asid: u16,
+        root: vm::TableRef,
         layout: SealedLayout,
         process: ObjectRef,
+    },
+    /// StartCommit 唯一线性化点发布（satp 安装/调度接线留 C2-B）。
+    Live {
+        generation: u32,
+        asid: u16,
+        root: vm::TableRef,
+        layout: SealedLayout,
+        process: ObjectRef,
+    },
+    /// D90 freeze commit：冻结后不可再变更，finalize 统一回收。
+    Frozen {
+        generation: u32,
+        asid: u16,
+        root: vm::TableRef,
+        layout: SealedLayout,
+        process: ObjectRef,
+    },
+    /// finalize/放弃归还：页表已释放、全量 shootdown 已完成；generation 已
+    /// 推进，可再次 Building。
+    Reclaimed {
+        next_generation: u32,
     },
     Retired,
 }
@@ -894,7 +952,9 @@ impl LaunchAuthoritySlot {
 
 /// 固定容量的 StartCommit 权威。`P/T/R/H/AS/A` 是实现参数，不是 ABI；
 /// `PUB` 是 Process/Thread 真值的 production 发布器（host 测试 =
-/// [`NoopPublication`]，C1-B = proc.rs `ProductionProcessPublication`）。
+/// [`NoopPublication`]，C1-B = proc.rs `ProductionProcessPublication`）；
+/// `VM_POOL` 是页表页池容量（MM-1；production 默认
+/// `vm::PRODUCTION_VM_POOL_PAGES`，host 测试按槽位数取小容量）。
 pub struct StartCommitAuthority<
     const PROCESSES: usize,
     const THREADS: usize,
@@ -903,6 +963,7 @@ pub struct StartCommitAuthority<
     const ADDRESS_SPACES: usize,
     const AUTHORITIES: usize,
     PUB: ProcessPublicationAccess,
+    const VM_POOL: usize = { vm::PRODUCTION_VM_POOL_PAGES },
 > {
     processes: [ProcessSlot; PROCESSES],
     threads: [ThreadSlot; THREADS],
@@ -915,6 +976,9 @@ pub struct StartCommitAuthority<
     start_commit_sequence: u64,
     /// 唯一 Process/Thread 真值的 production 发布器（经事务接口提交）。
     publication: PUB,
+    /// MM-1：页表页池 + ASID/抽象帧分配（AddressSpace 私有对象专用；不进
+    /// ObjectAuthority，物理帧身份不出本 authority）。
+    vm: vm::VmCore<VM_POOL>,
 }
 
 impl<
@@ -925,20 +989,25 @@ impl<
         const ADDRESS_SPACES: usize,
         const AUTHORITIES: usize,
         PUB: ProcessPublicationAccess,
-    > StartCommitAuthority<PROCESSES, THREADS, PERMITS, HANDLES, ADDRESS_SPACES, AUTHORITIES, PUB>
+        const VM_POOL: usize,
+    >
+    StartCommitAuthority<
+        PROCESSES,
+        THREADS,
+        PERMITS,
+        HANDLES,
+        ADDRESS_SPACES,
+        AUTHORITIES,
+        PUB,
+        VM_POOL,
+    >
 {
     pub fn new(publication: PUB) -> Self {
-        Self {
-            processes: [ProcessSlot::fresh(); PROCESSES],
-            threads: [ThreadSlot::fresh(); THREADS],
-            permits: [PermitSlot::fresh(); PERMITS],
-            tables: core::array::from_fn(|_| HandleTable::new()),
-            tombstones: [SlotTombstone::empty(); PROCESSES],
-            address_spaces: [AddressSpaceSlot::fresh(); ADDRESS_SPACES],
-            authorities: [LaunchAuthoritySlot::fresh(); AUTHORITIES],
-            start_commit_sequence: 0,
-            publication,
-        }
+        // host 测试路径：经 `init_into` 原地构造，栈上只留一个 authority 槽
+        //（页池字段的按值临时会放大栈占用）。
+        let mut out = MaybeUninit::<Self>::uninit();
+        Self::init_into(&mut out, publication);
+        unsafe { out.assume_init() }
     }
 
     /// 原地初始化：逐字段写 `out`，不经按值返回——调用者栈帧不构造整个
@@ -958,6 +1027,8 @@ impl<
         this.authorities = [LaunchAuthoritySlot::fresh(); AUTHORITIES];
         this.start_commit_sequence = 0;
         this.publication = publication;
+        // 页池是本结构最大的字段：逐页/逐标量原地初始化，不产生按值大临时。
+        vm::VmCore::init_into(&mut this.vm);
     }
 }
 
@@ -969,8 +1040,18 @@ impl<
         const ADDRESS_SPACES: usize,
         const AUTHORITIES: usize,
         PUB: ProcessPublicationAccess + Default,
+        const VM_POOL: usize,
     > Default
-    for StartCommitAuthority<PROCESSES, THREADS, PERMITS, HANDLES, ADDRESS_SPACES, AUTHORITIES, PUB>
+    for StartCommitAuthority<
+        PROCESSES,
+        THREADS,
+        PERMITS,
+        HANDLES,
+        ADDRESS_SPACES,
+        AUTHORITIES,
+        PUB,
+        VM_POOL,
+    >
 {
     fn default() -> Self {
         Self::new(PUB::default())
@@ -985,8 +1066,18 @@ impl<
         const ADDRESS_SPACES: usize,
         const AUTHORITIES: usize,
         PUB: ProcessPublicationAccess,
+        const VM_POOL: usize,
     > CallerIdentityAccess
-    for StartCommitAuthority<PROCESSES, THREADS, PERMITS, HANDLES, ADDRESS_SPACES, AUTHORITIES, PUB>
+    for StartCommitAuthority<
+        PROCESSES,
+        THREADS,
+        PERMITS,
+        HANDLES,
+        ADDRESS_SPACES,
+        AUTHORITIES,
+        PUB,
+        VM_POOL,
+    >
 {
     fn sealed_caller(&self, process: ObjectRef) -> Result<SealedCaller, KernelStatus> {
         StartCommitAuthority::sealed_caller(self, process)
@@ -1004,8 +1095,18 @@ impl<
         const ADDRESS_SPACES: usize,
         const AUTHORITIES: usize,
         PUB: ProcessPublicationAccess,
+        const VM_POOL: usize,
     > ProcessPublicationAccess
-    for StartCommitAuthority<PROCESSES, THREADS, PERMITS, HANDLES, ADDRESS_SPACES, AUTHORITIES, PUB>
+    for StartCommitAuthority<
+        PROCESSES,
+        THREADS,
+        PERMITS,
+        HANDLES,
+        ADDRESS_SPACES,
+        AUTHORITIES,
+        PUB,
+        VM_POOL,
+    >
 {
     fn reserve_launch_slots(
         &mut self,
@@ -1094,7 +1195,18 @@ impl<
         const ADDRESS_SPACES: usize,
         const AUTHORITIES: usize,
         PUB: ProcessPublicationAccess,
-    > StartCommitAuthority<PROCESSES, THREADS, PERMITS, HANDLES, ADDRESS_SPACES, AUTHORITIES, PUB>
+        const VM_POOL: usize,
+    >
+    StartCommitAuthority<
+        PROCESSES,
+        THREADS,
+        PERMITS,
+        HANDLES,
+        ADDRESS_SPACES,
+        AUTHORITIES,
+        PUB,
+        VM_POOL,
+    >
 {
     pub fn allocate_draft(&mut self, epoch: LifecycleEpoch) -> Result<ObjectRef, KernelStatus> {
         let slot = self
@@ -1217,26 +1329,387 @@ impl<
         }
     }
 
-    /// C1 sealed fixture：铸造 InitialLayoutSealed/unbound AddressSpace。
-    /// 真实 4KiB AddressSpace/MappingRecord/PagerBinding 由 C2 接入；
-    /// 生产代码不得伪造实现。
+    /// MM-1：开辟 Building AddressSpace（`Vacant/Reclaimed -> Building`）。
+    /// 从 authority 私有页池分配根页表页并分配 ASID；不暴露物理帧身份。
+    /// production 调用方是 C3 的 MM 服务；本方法只做机制，不铸造
+    /// LaunchAuthority，也不接受调用方自报身份。
+    pub fn address_space_begin(&mut self) -> Result<ObjectRef, KernelStatus> {
+        let slot = self
+            .address_spaces
+            .iter()
+            .position(|item| {
+                matches!(
+                    item,
+                    AddressSpaceSlot::Vacant { .. } | AddressSpaceSlot::Reclaimed { .. }
+                )
+            })
+            .ok_or(KernelStatus::ResourceExhausted)?;
+        let generation = match self.address_spaces[slot] {
+            AddressSpaceSlot::Vacant { next_generation }
+            | AddressSpaceSlot::Reclaimed { next_generation } => next_generation,
+            _ => unreachable!("selected address space slot must be allocatable"),
+        };
+        // 先做全部可失败分配（页池/ASID），再写槽：失败不留半开辟状态。
+        let root = self.vm.alloc_root().map_err(vm_status)?;
+        let asid = self.vm.alloc_asid();
+        self.address_spaces[slot] = AddressSpaceSlot::Building {
+            generation,
+            asid,
+            root,
+            layout_generation: 1,
+            mappings: [None; MAX_LAYOUT_MAPPINGS],
+        };
+        ObjectRef::new(HandleType::AddressSpace, slot as u32, generation)
+            .ok_or(KernelStatus::ResourceExhausted)
+    }
+
+    /// MM-1 Building 期：按 MappingRecord 安装真实 4KiB PTE（逐页 map）。
+    /// 记录良构（generation/对齐/canonical/无溢出）、id 唯一、W+X 拒绝、
+    /// 区间与 guard 互不重叠的全部结构化校验先于任何 PTE 写入；中途页池
+    /// 耗尽则回滚本批已装 leaf（已分配的中间表页保留到该 AS 释放，属其
+    /// 容量，不跨 AS 泄漏）。guard 区间自此永久不可映射。
+    pub fn address_space_map(
+        &mut self,
+        space: ObjectRef,
+        record: MappingRecord,
+    ) -> Result<(), KernelStatus> {
+        let slot = self.locate_address_space_object(space)?;
+        let (root, layout_generation, mappings) = match self.address_spaces[slot] {
+            AddressSpaceSlot::Building {
+                root,
+                layout_generation,
+                mappings,
+                ..
+            } => (root, layout_generation, mappings),
+            AddressSpaceSlot::InitialLayoutSealed { .. }
+            | AddressSpaceSlot::DraftBound { .. }
+            | AddressSpaceSlot::Live { .. }
+            | AddressSpaceSlot::Frozen { .. } => {
+                // seal 后初始 mapping mutation 结构化拒绝。
+                return Err(KernelStatus::OperationDenied);
+            }
+            AddressSpaceSlot::Vacant { .. }
+            | AddressSpaceSlot::Reclaimed { .. }
+            | AddressSpaceSlot::Retired => unreachable!("locate must reject empty slots"),
+        };
+        if record.generation != layout_generation {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        if mappings
+            .iter()
+            .flatten()
+            .any(|existing| existing.id == record.id)
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        if record.write && record.execute {
+            return Err(KernelStatus::OperationDenied);
+        }
+        vm::validate_page_range(record.base, record.size).map_err(vm_status)?;
+        let guard = guard_range(&record)?;
+        let range = (record.base, record.base + record.size);
+        for existing in mappings.iter().flatten() {
+            let existing_guard = guard_range(existing)?;
+            let existing_range = (existing.base, existing.base + existing.size);
+            // 记录区间/guard 两两互斥：guard 之下永久不可映射，映射也不得
+            // 覆盖任何既有 guard。
+            if range_overlaps(range, existing_range)
+                || guard.is_some_and(|g| {
+                    range_overlaps(g, existing_range)
+                        || existing_guard.is_some_and(|e| range_overlaps(g, e))
+                })
+                || existing_guard.is_some_and(|e| range_overlaps(range, e))
+            {
+                return Err(KernelStatus::OperationDenied);
+            }
+        }
+        let Some(index) = mappings.iter().position(|item| item.is_none()) else {
+            return Err(KernelStatus::ResourceExhausted);
+        };
+        // PTE 安装（逐 4KiB）；失败回滚本批 leaf。
+        let perms = vm::PagePerms {
+            read: record.read,
+            write: record.write,
+            execute: record.execute,
+        };
+        let page_count = (record.size / vm::PAGE_SIZE) as u64;
+        for step in 0..page_count {
+            let va = record.base + step * vm::PAGE_SIZE;
+            if let Err(error) = self.vm.map_4k(root, va, perms) {
+                for rollback in 0..step {
+                    let va = record.base + rollback * vm::PAGE_SIZE;
+                    let _ = self.vm.unmap_4k(root, va);
+                }
+                return Err(vm_status(error));
+            }
+        }
+        match &mut self.address_spaces[slot] {
+            AddressSpaceSlot::Building { mappings, .. } => mappings[index] = Some(record),
+            _ => unreachable!("building slot must remain building during map"),
+        }
+        Ok(())
+    }
+
+    /// MM-1 Building 期：拆除一条 MappingRecord 的全部 4KiB PTE 并移除记录。
+    /// 先全量核对 PTE 在位与权限一致（记录↔PTE 一致性是 invariant），再统一
+    /// 拆除；未知 MappingId 结构化拒绝。
+    pub fn address_space_unmap(
+        &mut self,
+        space: ObjectRef,
+        mapping: MappingId,
+    ) -> Result<(), KernelStatus> {
+        let slot = self.locate_address_space_object(space)?;
+        let (root, mappings) = match self.address_spaces[slot] {
+            AddressSpaceSlot::Building { root, mappings, .. } => (root, mappings),
+            AddressSpaceSlot::InitialLayoutSealed { .. }
+            | AddressSpaceSlot::DraftBound { .. }
+            | AddressSpaceSlot::Live { .. }
+            | AddressSpaceSlot::Frozen { .. } => {
+                return Err(KernelStatus::OperationDenied);
+            }
+            AddressSpaceSlot::Vacant { .. }
+            | AddressSpaceSlot::Reclaimed { .. }
+            | AddressSpaceSlot::Retired => unreachable!("locate must reject empty slots"),
+        };
+        let index = mappings
+            .iter()
+            .position(|item| item.is_some_and(|record| record.id == mapping))
+            .ok_or(KernelStatus::InvalidHandle)?;
+        let record = mappings[index].expect("position guarantees a record");
+        self.unmap_record_pages(root, &record)?;
+        match &mut self.address_spaces[slot] {
+            AddressSpaceSlot::Building { mappings, .. } => mappings[index] = None,
+            _ => unreachable!("building slot must remain building during unmap"),
+        }
+        Ok(())
+    }
+
+    /// MM-1 Building 期：改写一条 MappingRecord 的 R/W/X（逐页 protect，帧
+    /// 身份不变）。W+X 一律拒绝；先核对当前 PTE 与记录一致再统一改写。
+    pub fn address_space_protect(
+        &mut self,
+        space: ObjectRef,
+        mapping: MappingId,
+        read: bool,
+        write: bool,
+        execute: bool,
+    ) -> Result<(), KernelStatus> {
+        if write && execute {
+            return Err(KernelStatus::OperationDenied);
+        }
+        if !read && !write && !execute {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let slot = self.locate_address_space_object(space)?;
+        let (root, mappings) = match self.address_spaces[slot] {
+            AddressSpaceSlot::Building { root, mappings, .. } => (root, mappings),
+            AddressSpaceSlot::InitialLayoutSealed { .. }
+            | AddressSpaceSlot::DraftBound { .. }
+            | AddressSpaceSlot::Live { .. }
+            | AddressSpaceSlot::Frozen { .. } => {
+                return Err(KernelStatus::OperationDenied);
+            }
+            AddressSpaceSlot::Vacant { .. }
+            | AddressSpaceSlot::Reclaimed { .. }
+            | AddressSpaceSlot::Retired => unreachable!("locate must reject empty slots"),
+        };
+        let index = mappings
+            .iter()
+            .position(|item| item.is_some_and(|record| record.id == mapping))
+            .ok_or(KernelStatus::InvalidHandle)?;
+        let mut record = mappings[index].expect("position guarantees a record");
+        self.verify_record_pages(root, &record)?;
+        let perms = vm::PagePerms {
+            read,
+            write,
+            execute,
+        };
+        for va in record_pages(&record) {
+            self.vm.protect_4k(root, va, perms).map_err(vm_status)?;
+        }
+        record.read = read;
+        record.write = write;
+        record.execute = execute;
+        match &mut self.address_spaces[slot] {
+            AddressSpaceSlot::Building { mappings, .. } => mappings[index] = Some(record),
+            _ => unreachable!("building slot must remain building during protect"),
+        }
+        Ok(())
+    }
+
+    /// MM-1：`Building -> InitialLayoutSealed`。固定 InitialLayoutSeal
+    /// （layout_generation、mapping_set_digest、pager binding），冻结记录与
+    /// PTE；seal 前做记录↔PTE 全量一致性核对（每条记录逐页权限精确一致、
+    /// 无记录外 leaf、guard 区 PTE 为空）。seal 后任何 mapping mutation
+    /// 结构化拒绝。
+    pub fn address_space_seal(
+        &mut self,
+        space: ObjectRef,
+        seal: InitialLayoutSeal,
+    ) -> Result<ObjectRef, KernelStatus> {
+        let slot = self.locate_address_space_object(space)?;
+        let (generation, asid, root, layout_generation, mappings) = match self.address_spaces[slot]
+        {
+            AddressSpaceSlot::Building {
+                generation,
+                asid,
+                root,
+                layout_generation,
+                mappings,
+            } => (generation, asid, root, layout_generation, mappings),
+            AddressSpaceSlot::InitialLayoutSealed { .. }
+            | AddressSpaceSlot::DraftBound { .. }
+            | AddressSpaceSlot::Live { .. }
+            | AddressSpaceSlot::Frozen { .. } => {
+                return Err(KernelStatus::AlreadyCompleted);
+            }
+            AddressSpaceSlot::Vacant { .. }
+            | AddressSpaceSlot::Reclaimed { .. }
+            | AddressSpaceSlot::Retired => unreachable!("locate must reject empty slots"),
+        };
+        if seal.layout_generation != layout_generation
+            || mappings
+                .iter()
+                .flatten()
+                .any(|record| record.generation != layout_generation)
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        verify_layout_pte_consistency(&self.vm, root, &mappings)?;
+        self.address_spaces[slot] = AddressSpaceSlot::InitialLayoutSealed {
+            generation,
+            asid,
+            root,
+            layout: SealedLayout { seal, mappings },
+        };
+        ObjectRef::new(HandleType::AddressSpace, slot as u32, generation)
+            .ok_or(KernelStatus::ResourceExhausted)
+    }
+
+    /// host 测试观察：页表页池空闲页数（reclaim 归还核对）。
+    #[cfg(test)]
+    pub fn address_space_free_pool_pages(&self) -> usize {
+        self.vm.free_pages()
+    }
+
+    /// AddressSpace 当前相位观察（MM-1 状态机；测试与 PM 观察用）。持有
+    /// exact generation 的句柄在槽归还后报告 `Reclaimed`（页表已释放、
+    /// shootdown 已完成），其余旧 generation 一律 `StaleHandle`。
+    pub fn address_space_phase(&self, space: ObjectRef) -> Result<AddressSpacePhase, KernelStatus> {
+        locate_kind(space, HandleType::AddressSpace, ADDRESS_SPACES)?;
+        let slot = space.slot as usize;
+        match self.address_spaces[slot] {
+            AddressSpaceSlot::Building { generation, .. } if generation == space.generation => {
+                Ok(AddressSpacePhase::Building)
+            }
+            AddressSpaceSlot::InitialLayoutSealed { generation, .. }
+                if generation == space.generation =>
+            {
+                Ok(AddressSpacePhase::InitialLayoutSealed)
+            }
+            AddressSpaceSlot::DraftBound { generation, .. } if generation == space.generation => {
+                Ok(AddressSpacePhase::DraftBound)
+            }
+            AddressSpaceSlot::Live { generation, .. } if generation == space.generation => {
+                Ok(AddressSpacePhase::Live)
+            }
+            AddressSpaceSlot::Frozen { generation, .. } if generation == space.generation => {
+                Ok(AddressSpacePhase::Frozen)
+            }
+            AddressSpaceSlot::Reclaimed { next_generation }
+                if next_generation == space.generation.wrapping_add(1) =>
+            {
+                Ok(AddressSpacePhase::Reclaimed)
+            }
+            _ => Err(KernelStatus::StaleHandle),
+        }
+    }
+
+    /// 测试 fixture：按 SealedLayout 真实化铸造（Building 逐 record 装
+    /// PTE -> seal）。失败整槽回滚（页表释放、槽归还），不留 Building
+    /// 残骸。正式铸造源是 C3 的 MM 服务；production 不得调用。
     #[cfg(test)]
     pub fn mint_sealed_address_space(
         &mut self,
         layout: SealedLayout,
     ) -> Result<ObjectRef, KernelStatus> {
-        let slot = self
-            .address_spaces
-            .iter()
-            .position(|item| matches!(item, AddressSpaceSlot::Vacant { .. }))
-            .ok_or(KernelStatus::ResourceExhausted)?;
-        let generation = match self.address_spaces[slot] {
-            AddressSpaceSlot::Vacant { next_generation } => next_generation,
-            _ => unreachable!("selected address space slot must be vacant"),
+        let space = self.address_space_begin()?;
+        let sealed = self.mint_layout_pages(space, &layout);
+        if sealed.is_err() {
+            let _ = self.discard_building_address_space(space);
+        }
+        sealed
+    }
+
+    /// fixture 内部：逐 record 装 PTE 并 seal（mint 的失败回滚面）。
+    #[cfg(test)]
+    fn mint_layout_pages(
+        &mut self,
+        space: ObjectRef,
+        layout: &SealedLayout,
+    ) -> Result<ObjectRef, KernelStatus> {
+        for record in layout.mappings.iter().flatten() {
+            self.address_space_map(space, *record)?;
+        }
+        self.address_space_seal(space, layout.seal)
+    }
+
+    /// 测试 fixture 回滚：放弃 Building AddressSpace（整树释放 + 槽归还）。
+    /// 正式关闭路径属 C3 MM 服务。
+    #[cfg(test)]
+    fn discard_building_address_space(&mut self, space: ObjectRef) -> Result<(), KernelStatus> {
+        let slot = self.locate_address_space_object(space)?;
+        match self.address_spaces[slot] {
+            AddressSpaceSlot::Building {
+                generation, root, ..
+            } => {
+                self.vm.free_root(root).map_err(vm_status)?;
+                self.address_spaces[slot] = recycle_slot(generation);
+                Ok(())
+            }
+            _ => Err(KernelStatus::StaleHandle),
+        }
+    }
+
+    /// 核对一条记录的每页 PTE 与记录权限完全一致（一致性不变量）。
+    fn verify_record_pages(
+        &self,
+        root: vm::TableRef,
+        record: &MappingRecord,
+    ) -> Result<(), KernelStatus> {
+        let expected = vm::PagePerms {
+            read: record.read,
+            write: record.write,
+            execute: record.execute,
         };
-        self.address_spaces[slot] = AddressSpaceSlot::Sealed { generation, layout };
-        ObjectRef::new(HandleType::AddressSpace, slot as u32, generation)
-            .ok_or(KernelStatus::ResourceExhausted)
+        for va in record_pages(record) {
+            match self.vm.query_perms(root, va).map_err(vm_status)? {
+                Some(perms) if perms == expected => {}
+                _ => return Err(KernelStatus::OperationDenied),
+            }
+        }
+        Ok(())
+    }
+
+    /// 拆除一条记录的全部 leaf（先核对在位，再统一拆除）。
+    fn unmap_record_pages(
+        &mut self,
+        root: vm::TableRef,
+        record: &MappingRecord,
+    ) -> Result<(), KernelStatus> {
+        self.verify_record_pages(root, record)?;
+        for va in record_pages(record) {
+            self.vm.unmap_4k(root, va).map_err(vm_status)?;
+        }
+        Ok(())
+    }
+
+    /// 以 ObjectRef 定位 AddressSpace 槽（kind/容量/generation 校验）。
+    fn locate_address_space_object(&self, space: ObjectRef) -> Result<usize, KernelStatus> {
+        locate_kind(space, HandleType::AddressSpace, ADDRESS_SPACES)?;
+        let id = AddressSpaceId::new(space.slot, space.generation)
+            .expect("located AddressSpace generation must be non-zero");
+        self.locate_address_space(id)
     }
 
     /// StartPrepare（wire §4.3）：11-word descriptor + 唯一 `Move(AddressSpaceHandle)`
@@ -1311,9 +1784,14 @@ impl<
         // 布局；entry/stack/TLS 引用必须属于当前 mapping generation。
         let space_slot = self.locate_address_space(space)?;
         let layout = match self.address_spaces[space_slot] {
-            AddressSpaceSlot::Sealed { layout, .. } => layout,
-            AddressSpaceSlot::DraftBound { .. } => return Err(KernelStatus::AlreadyCompleted),
-            AddressSpaceSlot::Vacant { .. } | AddressSpaceSlot::Retired => unreachable!(),
+            AddressSpaceSlot::InitialLayoutSealed { layout, .. } => layout,
+            AddressSpaceSlot::DraftBound { .. }
+            | AddressSpaceSlot::Live { .. }
+            | AddressSpaceSlot::Frozen { .. } => return Err(KernelStatus::AlreadyCompleted),
+            AddressSpaceSlot::Building { .. } => return Err(KernelStatus::InvalidDescriptor),
+            AddressSpaceSlot::Vacant { .. }
+            | AddressSpaceSlot::Reclaimed { .. }
+            | AddressSpaceSlot::Retired => unreachable!(),
         };
         if layout.seal.launch_operation != descriptor.launch_operation
             || layout.seal.assembly_revision != descriptor.assembly_revision
@@ -1418,8 +1896,14 @@ impl<
         // mutations（不可失败）：AS Move（不 release，所有权转入 DraftBound）、
         // Process/Thread/Permit 发布、caller table 安装 a1/a2、预算扣减。
         source.consume_without_release(address_space)?;
+        let (asid, root) = match self.address_spaces[space_slot] {
+            AddressSpaceSlot::InitialLayoutSealed { asid, root, .. } => (asid, root),
+            _ => unreachable!("sealed slot must remain sealed until this gate"),
+        };
         self.address_spaces[space_slot] = AddressSpaceSlot::DraftBound {
             generation: space.generation,
+            asid,
+            root,
             layout,
             process,
         };
@@ -1844,6 +2328,28 @@ impl<
         self.publication.commit_thread_ready(thread_publication);
         self.publication
             .commit_process_live(ProcessPublication { fact });
+        // 3.5 AddressSpace `DraftBound -> Live`（同一发布 gate；satp 安装与
+        //     调度接线留 C2-B，QEMU 行为零变化）。
+        let space_slot = address_space.slot as usize;
+        debug_assert!(space_slot < ADDRESS_SPACES, "preflight must bound AS slot");
+        match self.address_spaces[space_slot] {
+            AddressSpaceSlot::DraftBound {
+                generation,
+                asid,
+                root,
+                layout,
+                process: owner,
+            } if owner == process => {
+                self.address_spaces[space_slot] = AddressSpaceSlot::Live {
+                    generation,
+                    asid,
+                    root,
+                    layout,
+                    process,
+                };
+            }
+            _ => unreachable!("preflight must validate DraftBound address space"),
+        }
         // 4. 簿记：permit Consumed + resource budget 归还。
         self.permits[permit_slot] = PermitSlot::Consumed {
             generation: permit.generation,
@@ -2211,6 +2717,32 @@ impl<
         // D90 exit 面：真值表的该 Process 全部 Thread 同步为 Frozen
         // （production：不再被调度器选中；host：authority 槽即真值，no-op）。
         self.publication.freeze_process_threads(process);
+        // D90 freeze commit：AddressSpace `Live -> Frozen`（不可再变更；
+        // StartFailed/DraftBound 路径保持原状态，finalize 统一回收）。
+        if let Some(space) = address_space {
+            let space_slot = self
+                .locate_address_space(space)
+                .expect("bound address space must stay located until finalize");
+            match self.address_spaces[space_slot] {
+                AddressSpaceSlot::Live {
+                    generation,
+                    asid,
+                    root,
+                    layout,
+                    process: owner,
+                } if owner == process => {
+                    self.address_spaces[space_slot] = AddressSpaceSlot::Frozen {
+                        generation,
+                        asid,
+                        root,
+                        layout,
+                        process: owner,
+                    };
+                }
+                AddressSpaceSlot::DraftBound { .. } => {}
+                _ => unreachable!("address space must be Live or DraftBound at freeze"),
+            }
+        }
         let termination = TerminationFact {
             process,
             exit,
@@ -2760,20 +3292,24 @@ impl<
         })
     }
 
-    /// D90：AddressSpace arena 槽归还（DraftBound -> Vacant/Retired）。
+    /// D90：AddressSpace arena 槽归还（`DraftBound/Frozen -> Reclaimed`）。
+    /// 页表整树释放回页池（句柄 generation 推进防 ABA）+ 全量 shootdown
+    ///（单 hart；T5 跨 hart 扩展点）--ASID/页池复用前 stale TLB 已失效。
     fn reclaim_address_space(&mut self, space: AddressSpaceId) -> Result<(), KernelStatus> {
         let slot = self.locate_address_space(space)?;
         let generation = match self.address_spaces[slot] {
-            AddressSpaceSlot::DraftBound { generation, .. } => generation,
+            AddressSpaceSlot::DraftBound {
+                generation, root, ..
+            }
+            | AddressSpaceSlot::Frozen {
+                generation, root, ..
+            } => {
+                self.vm.free_root(root).map_err(vm_status)?;
+                generation
+            }
             _ => return Err(KernelStatus::StalePermit),
         };
-        self.address_spaces[slot] = if generation == u32::MAX {
-            AddressSpaceSlot::Retired
-        } else {
-            AddressSpaceSlot::Vacant {
-                next_generation: generation + 1,
-            }
-        };
+        self.address_spaces[slot] = recycle_slot(generation);
         Ok(())
     }
 
@@ -2800,12 +3336,18 @@ impl<
         }
         let slot = space.slot as usize;
         match self.address_spaces[slot] {
-            AddressSpaceSlot::Vacant { next_generation: 1 } => Err(KernelStatus::InvalidHandle),
-            AddressSpaceSlot::Vacant { .. } | AddressSpaceSlot::Retired => {
-                Err(KernelStatus::StaleHandle)
+            AddressSpaceSlot::Vacant { next_generation: 1 }
+            | AddressSpaceSlot::Reclaimed { next_generation: 1 } => {
+                Err(KernelStatus::InvalidHandle)
             }
-            AddressSpaceSlot::Sealed { generation, .. }
+            AddressSpaceSlot::Vacant { .. }
+            | AddressSpaceSlot::Reclaimed { .. }
+            | AddressSpaceSlot::Retired => Err(KernelStatus::StaleHandle),
+            AddressSpaceSlot::Building { generation, .. }
+            | AddressSpaceSlot::InitialLayoutSealed { generation, .. }
             | AddressSpaceSlot::DraftBound { generation, .. }
+            | AddressSpaceSlot::Live { generation, .. }
+            | AddressSpaceSlot::Frozen { generation, .. }
                 if generation == space.generation =>
             {
                 Ok(slot)
@@ -2963,6 +3505,125 @@ fn layout_record<'a>(layout: &'a SealedLayout, id: u64) -> Option<&'a MappingRec
         .find(|record| record.id.raw() == id)
 }
 
+/// vm primitive 结构化错误 -> 机制层 `KernelStatus` 词汇。
+fn vm_status(error: vm::VmError) -> KernelStatus {
+    match error {
+        vm::VmError::PoolExhausted => KernelStatus::ResourceExhausted,
+        vm::VmError::WxForbidden => KernelStatus::OperationDenied,
+        vm::VmError::StaleTable => KernelStatus::StaleHandle,
+        vm::VmError::Overflow
+        | vm::VmError::MalformedRange
+        | vm::VmError::NonCanonical
+        | vm::VmError::InvalidPerms
+        | vm::VmError::AlreadyMapped
+        | vm::VmError::NotMapped
+        | vm::VmError::HugeLeaf
+        | vm::VmError::Corrupt => KernelStatus::InvalidDescriptor,
+    }
+}
+
+/// record 的 guard 区间 `[base - guard_size, base)`（4KiB 对齐、不产生
+/// 下溢、canonical；0 = 无 guard）。guard 一经建立永久不可映射。
+fn guard_range(record: &MappingRecord) -> Result<Option<(u64, u64)>, KernelStatus> {
+    if record.guard_size == 0 {
+        return Ok(None);
+    }
+    if record.guard_size % vm::PAGE_SIZE != 0 {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+    let start = record
+        .base
+        .checked_sub(record.guard_size)
+        .ok_or(KernelStatus::InvalidDescriptor)?;
+    if !vm::is_canonical_va(start) {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+    Ok(Some((start, record.base)))
+}
+
+/// 半开区间相交判定。
+fn range_overlaps(a: (u64, u64), b: (u64, u64)) -> bool {
+    a.0 < b.1 && b.0 < a.1
+}
+
+/// record 覆盖的全部 4KiB 页基址（调用方保证区间已通过
+/// `vm::validate_page_range`）。
+fn record_pages(record: &MappingRecord) -> impl Iterator<Item = u64> + '_ {
+    (record.base..record.base + record.size).step_by(vm::PAGE_SIZE as usize)
+}
+
+/// 槽归还：generation 耗尽进 `Retired`，否则 `Reclaimed`（可再次 Building）。
+fn recycle_slot(generation: u32) -> AddressSpaceSlot {
+    if generation == u32::MAX {
+        AddressSpaceSlot::Retired
+    } else {
+        AddressSpaceSlot::Reclaimed {
+            next_generation: generation + 1,
+        }
+    }
+}
+
+/// 记录↔PTE 全量一致性核对（MM-1 invariant）：页树里每个 4KiB leaf 必须
+/// 落在唯一 MappingRecord 内且 R/W/X 精确一致；每条记录的全部页必须存在；
+/// guard 区间 PTE 必须为空。任何漂移 = 结构化错误，不做 best-effort 容忍。
+fn verify_layout_pte_consistency<const VM_POOL: usize>(
+    core: &vm::VmCore<VM_POOL>,
+    root: vm::TableRef,
+    mappings: &[Option<MappingRecord>; MAX_LAYOUT_MAPPINGS],
+) -> Result<(), KernelStatus> {
+    let mut covered = [0u64; MAX_LAYOUT_MAPPINGS];
+    let mut drift = false;
+    let mut visit = |va: u64, perms: vm::PagePerms| -> Result<(), vm::VmError> {
+        let mut found = false;
+        for (index, item) in mappings.iter().enumerate() {
+            let Some(record) = item else { continue };
+            let Some(end) = record.base.checked_add(record.size) else {
+                drift = true;
+                continue;
+            };
+            if va >= record.base && va < end {
+                found = true;
+                covered[index] += 1;
+                let expected = vm::PagePerms {
+                    read: record.read,
+                    write: record.write,
+                    execute: record.execute,
+                };
+                if perms != expected {
+                    drift = true;
+                }
+            }
+        }
+        if !found {
+            // 记录外 leaf：漂移。
+            drift = true;
+        }
+        Ok(())
+    };
+    core.for_each_4k_leaf(root, &mut visit).map_err(vm_status)?;
+    for (index, item) in mappings.iter().enumerate() {
+        if let Some(record) = item {
+            if covered[index] != record.size / vm::PAGE_SIZE {
+                drift = true;
+            }
+        }
+    }
+    if drift {
+        return Err(KernelStatus::OperationDenied);
+    }
+    // guard 区间必须保持空 PTE（永久不可映射）。
+    for record in mappings.iter().flatten() {
+        if let Some((start, end)) = guard_range(record)? {
+            for va in (start..end).step_by(vm::PAGE_SIZE as usize) {
+                if core.query_perms(root, va).map_err(vm_status)?.is_some() {
+                    return Err(KernelStatus::OperationDenied);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// entry/stack/TLS 引用是否属于该 AddressSpace 当前 mapping generation。
 fn layout_belongs_to_generation(layout: &SealedLayout, id: u64) -> bool {
     layout_record(layout, id)
@@ -3093,6 +3754,7 @@ pub fn dispatch_formal_current_execution<
     const HANDLES: usize,
     const ADDRESS_SPACES: usize,
     const AUTHORITIES: usize,
+    const VM_POOL: usize,
     P: ProcessPublicationAccess,
 >(
     life: &mut StartCommitAuthority<
@@ -3103,6 +3765,7 @@ pub fn dispatch_formal_current_execution<
         ADDRESS_SPACES,
         AUTHORITIES,
         P,
+        VM_POOL,
     >,
     process: ObjectRef,
     request: CurrentExecutionRequest,
@@ -3163,6 +3826,7 @@ pub fn dispatch_formal_cap_invoke<
     const HANDLES: usize,
     const ADDRESS_SPACES: usize,
     const AUTHORITIES: usize,
+    const VM_POOL: usize,
     P: ProcessPublicationAccess,
     O: ObjectAccess,
     const N: usize,
@@ -3175,6 +3839,7 @@ pub fn dispatch_formal_cap_invoke<
         ADDRESS_SPACES,
         AUTHORITIES,
         P,
+        VM_POOL,
     >,
     table: &mut HandleTable<N>,
     objects: &mut O,
@@ -3222,6 +3887,7 @@ fn route_start_prepare<
     const HANDLES: usize,
     const ADDRESS_SPACES: usize,
     const AUTHORITIES: usize,
+    const VM_POOL: usize,
     P: ProcessPublicationAccess,
     O: ObjectAccess,
     const N: usize,
@@ -3234,6 +3900,7 @@ fn route_start_prepare<
         ADDRESS_SPACES,
         AUTHORITIES,
         P,
+        VM_POOL,
     >,
     table: &mut HandleTable<N>,
     objects: &mut O,
@@ -3268,6 +3935,7 @@ fn route_start_stage_handles<
     const HANDLES: usize,
     const ADDRESS_SPACES: usize,
     const AUTHORITIES: usize,
+    const VM_POOL: usize,
     P: ProcessPublicationAccess,
     O: ObjectAccess,
     const N: usize,
@@ -3280,6 +3948,7 @@ fn route_start_stage_handles<
         ADDRESS_SPACES,
         AUTHORITIES,
         P,
+        VM_POOL,
     >,
     table: &mut HandleTable<N>,
     objects: &mut O,
@@ -3325,6 +3994,7 @@ fn route_start_commit<
     const HANDLES: usize,
     const ADDRESS_SPACES: usize,
     const AUTHORITIES: usize,
+    const VM_POOL: usize,
     P: ProcessPublicationAccess,
     O: ObjectAccess,
     const N: usize,
@@ -3337,6 +4007,7 @@ fn route_start_commit<
         ADDRESS_SPACES,
         AUTHORITIES,
         P,
+        VM_POOL,
     >,
     table: &mut HandleTable<N>,
     objects: &mut O,
@@ -3369,6 +4040,7 @@ fn route_close_start_permit<
     const HANDLES: usize,
     const ADDRESS_SPACES: usize,
     const AUTHORITIES: usize,
+    const VM_POOL: usize,
     P: ProcessPublicationAccess,
     O: ObjectAccess,
     const N: usize,
@@ -3381,6 +4053,7 @@ fn route_close_start_permit<
         ADDRESS_SPACES,
         AUTHORITIES,
         P,
+        VM_POOL,
     >,
     table: &mut HandleTable<N>,
     objects: &mut O,
@@ -3586,9 +4259,10 @@ pub(crate) mod testutil {
         const AS: usize,
         const A: usize,
         const S: usize,
+        const V: usize,
         PUB: ProcessPublicationAccess,
     >(
-        auth: &mut StartCommitAuthority<P, T, Q, H, AS, A, PUB>,
+        auth: &mut StartCommitAuthority<P, T, Q, H, AS, A, PUB, V>,
         source: &mut HandleTable<S>,
         authority: ObjectRef,
         space: ObjectRef,
@@ -3628,7 +4302,9 @@ mod tests {
     const READ: Rights = Rights::from_bits(1);
     const WRITE: Rights = Rights::from_bits(2);
 
-    type Auth = StartCommitAuthority<2, 2, 2, 4, 2, 2, NoopPublication>;
+    // host 测试池容量：2 个 AS 槽 x 每 AS 最坏 17 页表页 = 34（见
+    // vm::PRODUCTION_VM_POOL_PAGES 的推导）。
+    type Auth = StartCommitAuthority<2, 2, 2, 4, 2, 2, NoopPublication, 34>;
 
     struct FakeObjects {
         revocation: RevocationStamp,
@@ -3723,9 +4399,10 @@ mod tests {
         const AS: usize,
         const A: usize,
         const S: usize,
+        const V: usize,
         PUB: ProcessPublicationAccess,
     >(
-        auth: &mut StartCommitAuthority<P, T, Q, H, AS, A, PUB>,
+        auth: &mut StartCommitAuthority<P, T, Q, H, AS, A, PUB, V>,
         source: &mut HandleTable<S>,
     ) -> (ObjectRef, ObjectRef, ObjectRef) {
         let authority = auth
@@ -3751,9 +4428,10 @@ mod tests {
         const AS: usize,
         const A: usize,
         const S: usize,
+        const V: usize,
         PUB: ProcessPublicationAccess,
     >(
-        auth: &mut StartCommitAuthority<P, T, Q, H, AS, A, PUB>,
+        auth: &mut StartCommitAuthority<P, T, Q, H, AS, A, PUB, V>,
         source: &mut HandleTable<S>,
         permit: ObjectRef,
         original: RawHandle,
@@ -3783,9 +4461,10 @@ mod tests {
         const AS: usize,
         const A: usize,
         const S: usize,
+        const V: usize,
         PUB: ProcessPublicationAccess,
     >(
-        auth: &mut StartCommitAuthority<P, T, Q, H, AS, A, PUB>,
+        auth: &mut StartCommitAuthority<P, T, Q, H, AS, A, PUB, V>,
         source: &mut HandleTable<S>,
         permit: ObjectRef,
         objects: &mut FakeObjects,
@@ -5306,7 +5985,7 @@ mod tests {
     fn slot_exhaustion_is_resource_exhausted_without_partial_state() {
         // 4 个 AS 槽 + 高预算：让 Process 槽（2 个）成为第一个耗尽点。
         let mut auth =
-            StartCommitAuthority::<2, 2, 2, 4, 4, 2, NoopPublication>::new(NoopPublication);
+            StartCommitAuthority::<2, 2, 2, 4, 4, 2, NoopPublication, 68>::new(NoopPublication);
         let authority = auth
             .mint_launch_authority(LaunchAuthorityScope {
                 draft_budget: 4,
@@ -5404,12 +6083,10 @@ mod tests {
     }
 
     #[test]
-    fn layout_w_x_guard_and_sp_alignment_are_rejected_at_commit() {
-        // W+X：stack record 变为 W+X -> 整个 AddressSpace 拒绝。
+    fn layout_wx_and_guard_are_rejected_at_map_sp_alignment_at_commit() {
+        // W+X：stack record 变为 W+X。mint 真实化后 W+X 在 Building 期装 PTE
+        // 时即被结构化拒绝（map/protect 双路径拒绝 W+X），不可能进入 seal。
         let mut auth = Auth::new(NoopPublication);
-        let authority = auth
-            .mint_launch_authority(testutil::fixture_scope(package()))
-            .unwrap();
         let w_x = testutil::mutate_layout(
             &testutil::fixture_layout(launch(), assembly()),
             |mappings| {
@@ -5418,33 +6095,22 @@ mod tests {
                 }
             },
         );
-        let mut source: HandleTable<4> = HandleTable::new();
-        let space = auth.mint_sealed_address_space(w_x).unwrap();
-        let PreparedLaunch { process, permit } = testutil::prepare_launch(
-            &mut auth,
-            &mut source,
-            authority,
-            space,
-            &testutil::fixture_words(launch(), assembly(), package()),
-            epoch(),
-        )
-        .unwrap();
-        let process = testutil::resolve_ref(&source, process, HandleType::Process).unwrap();
-        let permit = testutil::resolve_ref(&source, permit, HandleType::StartPermit).unwrap();
         assert_eq!(
-            commit(&mut auth, &mut source, permit, &mut FakeObjects::new()),
+            auth.mint_sealed_address_space(w_x),
             Err(KernelStatus::OperationDenied)
         );
+        // 失败回滚：槽已归还（无 Building 残骸），可再次铸造合法布局。
+        let ok = auth
+            .mint_sealed_address_space(testutil::fixture_layout(launch(), assembly()))
+            .unwrap();
         assert_eq!(
-            auth.process_lifecycle(process),
-            Ok(ProcessLifecycle::StartFailed)
+            auth.address_space_phase(ok),
+            Ok(AddressSpacePhase::InitialLayoutSealed)
         );
 
-        // guard 被映射：stack guard 区间被只读 record 覆盖。
+        // guard 被映射：stack guard 区间被只读 record 覆盖 -> guard 永久
+        // 不可映射，Building 期结构化拒绝。
         let mut auth = Auth::new(NoopPublication);
-        let authority = auth
-            .mint_launch_authority(testutil::fixture_scope(package()))
-            .unwrap();
         let guarded = testutil::mutate_layout(
             &testutil::fixture_layout(launch(), assembly()),
             |mappings| {
@@ -5462,26 +6128,9 @@ mod tests {
                 });
             },
         );
-        let mut source: HandleTable<4> = HandleTable::new();
-        let space = auth.mint_sealed_address_space(guarded).unwrap();
-        let PreparedLaunch { process, permit } = testutil::prepare_launch(
-            &mut auth,
-            &mut source,
-            authority,
-            space,
-            &testutil::fixture_words(launch(), assembly(), package()),
-            epoch(),
-        )
-        .unwrap();
-        let process = testutil::resolve_ref(&source, process, HandleType::Process).unwrap();
-        let permit = testutil::resolve_ref(&source, permit, HandleType::StartPermit).unwrap();
         assert_eq!(
-            commit(&mut auth, &mut source, permit, &mut FakeObjects::new()),
+            auth.mint_sealed_address_space(guarded),
             Err(KernelStatus::OperationDenied)
-        );
-        assert_eq!(
-            auth.process_lifecycle(process),
-            Ok(ProcessLifecycle::StartFailed)
         );
 
         // SP 未对齐：descriptor 的 sp offset 破坏 16 字节对齐。
@@ -5511,13 +6160,15 @@ mod tests {
     }
 
     #[test]
-    fn mapping_generation_mismatch_is_rejected_at_prepare() {
+    fn mapping_generation_mismatch_is_rejected_at_map_and_prepare() {
         let mut auth = Auth::new(NoopPublication);
         let mut source: HandleTable<4> = HandleTable::new();
         let authority = auth
             .mint_launch_authority(testutil::fixture_scope(package()))
             .unwrap();
-        // entry record 属于旧 mapping generation：引用不属于当前 generation。
+        // entry record 属于旧 mapping generation：mint 真实化后 Building 期
+        // 装 PTE 前即被结构化拒绝（记录 generation 必须等于 layout
+        // generation；prepare 侧重查保留为防御）。
         let stale = testutil::mutate_layout(
             &testutil::fixture_layout(launch(), assembly()),
             |mappings| {
@@ -5526,26 +6177,333 @@ mod tests {
                 }
             },
         );
-        let space = auth.mint_sealed_address_space(stale).unwrap();
         assert_eq!(
-            testutil::prepare_launch(
-                &mut auth,
-                &mut source,
-                authority,
-                space,
-                &testutil::fixture_words(launch(), assembly(), package()),
-                epoch(),
-            ),
+            auth.mint_sealed_address_space(stale),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        // 合法布局（记录 generation == layout_generation == 1）仍可完整
+        // prepare：prepare 侧 generation 重查在正向上不拦截。
+        let space = auth
+            .mint_sealed_address_space(testutil::fixture_layout(launch(), assembly()))
+            .unwrap();
+        assert!(testutil::prepare_launch(
+            &mut auth,
+            &mut source,
+            authority,
+            space,
+            &testutil::fixture_words(launch(), assembly(), package()),
+            epoch(),
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn address_space_state_machine_walks_full_lifecycle_with_real_page_tables() {
+        // MM-1 完整状态机：Building（真实 PTE）-> InitialLayoutSealed ->
+        // DraftBound -> Live -> Frozen -> Reclaimed，槽复用推进 generation。
+        let mut auth = Auth::new(NoopPublication);
+        let mut source: HandleTable<4> = HandleTable::new();
+        let pool_before = auth.address_space_free_pool_pages();
+        let authority = auth
+            .mint_launch_authority(testutil::fixture_scope(package()))
+            .unwrap();
+
+        // Building：按 fixture 记录逐条装 PTE，再 seal。
+        let layout = testutil::fixture_layout(launch(), assembly());
+        let space = auth.address_space_begin().unwrap();
+        assert_eq!(
+            auth.address_space_phase(space),
+            Ok(AddressSpacePhase::Building)
+        );
+        for record in layout.mappings.iter().flatten() {
+            auth.address_space_map(space, *record).unwrap();
+        }
+        assert!(auth.address_space_free_pool_pages() < pool_before);
+        let sealed = auth.address_space_seal(space, layout.seal).unwrap();
+        assert_eq!(sealed, space);
+        assert_eq!(
+            auth.address_space_phase(space),
+            Ok(AddressSpacePhase::InitialLayoutSealed)
+        );
+
+        // StartPrepare -> DraftBound；StartCommit -> Live。
+        let PreparedLaunch { process, permit } = testutil::prepare_launch(
+            &mut auth,
+            &mut source,
+            authority,
+            space,
+            &testutil::fixture_words(launch(), assembly(), package()),
+            epoch(),
+        )
+        .unwrap();
+        assert_eq!(
+            auth.address_space_phase(space),
+            Ok(AddressSpacePhase::DraftBound)
+        );
+        let process = testutil::resolve_ref(&source, process, HandleType::Process).unwrap();
+        let permit = testutil::resolve_ref(&source, permit, HandleType::StartPermit).unwrap();
+        commit(&mut auth, &mut source, permit, &mut FakeObjects::new()).unwrap();
+        assert_eq!(auth.address_space_phase(space), Ok(AddressSpacePhase::Live));
+
+        // D90：freeze -> Frozen；reclaim receipts -> finalize -> Reclaimed。
+        auth.declare_exit(
+            process,
+            exit_id(),
+            TerminationCause::ExitDeclared,
+            TerminationActor::ProcessSelf,
+            0,
+        )
+        .unwrap();
+        assert_eq!(
+            auth.address_space_phase(space),
+            Ok(AddressSpacePhase::Frozen)
+        );
+        auth.begin_reclaim(process, exit_id()).unwrap();
+        auth.record_reclaim_receipt(process, exit_id(), ReclaimDomain::HandleTable)
+            .unwrap();
+        auth.record_reclaim_receipt(process, exit_id(), ReclaimDomain::AddressSpace)
+            .unwrap();
+        auth.finalize(process, exit_id(), &mut FakeObjects::new())
+            .unwrap();
+        assert_eq!(
+            auth.address_space_phase(space),
+            Ok(AddressSpacePhase::Reclaimed)
+        );
+        // 页池整树归还；旧句柄的全部操作失效（stale ASID/generation）。
+        assert_eq!(auth.address_space_free_pool_pages(), pool_before);
+        let stale_record = MappingRecord {
+            id: MappingId::new(700).unwrap(),
+            generation: 1,
+            read: true,
+            write: false,
+            execute: false,
+            code_sealed: false,
+            base: 0x7000_0000,
+            size: 0x1000,
+            alignment: 0,
+            guard_size: 0,
+        };
+        assert_eq!(
+            auth.address_space_map(space, stale_record),
+            Err(KernelStatus::StaleHandle)
+        );
+        assert_eq!(
+            auth.address_space_unmap(space, MappingId::new(100).unwrap()),
+            Err(KernelStatus::StaleHandle)
+        );
+
+        // 槽复用：新 AddressSpace 取得新 generation。
+        let next = auth.address_space_begin().unwrap();
+        assert_ne!(next, space);
+        assert_eq!(
+            auth.address_space_phase(next),
+            Ok(AddressSpacePhase::Building)
+        );
+    }
+
+    #[test]
+    fn mapping_mutation_is_structurally_denied_after_seal_in_every_bound_phase() {
+        // seal 后初始 mapping mutation 结构化拒绝：Sealed/DraftBound/Live/Frozen
+        // 四个相位全部拒绝 map/unmap/protect。
+        let mut auth = Auth::new(NoopPublication);
+        let mut source: HandleTable<4> = HandleTable::new();
+        let authority = auth
+            .mint_launch_authority(testutil::fixture_scope(package()))
+            .unwrap();
+        let space = auth
+            .mint_sealed_address_space(testutil::fixture_layout(launch(), assembly()))
+            .unwrap();
+        let entry = MappingId::new(testutil::FIXTURE_ENTRY).unwrap();
+        let extra = MappingRecord {
+            id: MappingId::new(600).unwrap(),
+            generation: 1,
+            read: true,
+            write: false,
+            execute: false,
+            code_sealed: false,
+            base: 0x6000_0000,
+            size: 0x1000,
+            alignment: 0,
+            guard_size: 0,
+        };
+        let assert_denied = |auth: &mut Auth| {
+            assert_eq!(
+                auth.address_space_map(space, extra),
+                Err(KernelStatus::OperationDenied)
+            );
+            assert_eq!(
+                auth.address_space_unmap(space, entry),
+                Err(KernelStatus::OperationDenied)
+            );
+            assert_eq!(
+                auth.address_space_protect(space, entry, true, false, false),
+                Err(KernelStatus::OperationDenied)
+            );
+        };
+        assert_denied(&mut auth); // InitialLayoutSealed
+        let PreparedLaunch { process, permit } = testutil::prepare_launch(
+            &mut auth,
+            &mut source,
+            authority,
+            space,
+            &testutil::fixture_words(launch(), assembly(), package()),
+            epoch(),
+        )
+        .unwrap();
+        assert_denied(&mut auth); // DraftBound
+        let process = testutil::resolve_ref(&source, process, HandleType::Process).unwrap();
+        let permit = testutil::resolve_ref(&source, permit, HandleType::StartPermit).unwrap();
+        commit(&mut auth, &mut source, permit, &mut FakeObjects::new()).unwrap();
+        assert_denied(&mut auth); // Live
+        auth.declare_exit(
+            process,
+            exit_id(),
+            TerminationCause::ExitDeclared,
+            TerminationActor::ProcessSelf,
+            0,
+        )
+        .unwrap();
+        assert_denied(&mut auth); // Frozen
+    }
+
+    #[test]
+    fn building_phase_supports_unmap_protect_and_remap_with_exact_records() {
+        let mut auth = Auth::new(NoopPublication);
+        let space = auth.address_space_begin().unwrap();
+        let entry = MappingRecord {
+            id: MappingId::new(100).unwrap(),
+            generation: 1,
+            read: true,
+            write: false,
+            execute: true,
+            code_sealed: true,
+            base: 0x4000_0000,
+            size: 0x2000,
+            alignment: 0,
+            guard_size: 0,
+        };
+        auth.address_space_map(space, entry).unwrap();
+        // protect：RX -> RW -> RX（帧身份不变，逐页改写）。
+        auth.address_space_protect(space, entry.id, true, true, false)
+            .unwrap();
+        auth.address_space_protect(space, entry.id, true, false, true)
+            .unwrap();
+        // W+X protect 一律拒绝。
+        assert_eq!(
+            auth.address_space_protect(space, entry.id, true, true, true),
             Err(KernelStatus::OperationDenied)
         );
-        // 原子失败：无 process/permit。
+        // unmap 后同区间可重映射（记录移除后 slot 可复用）。
+        auth.address_space_unmap(space, entry.id).unwrap();
+        auth.address_space_map(space, entry).unwrap();
+        // 未知 id / 重复 id 结构化拒绝。
         assert_eq!(
-            auth.processes
-                .iter()
-                .filter(|s| matches!(s, ProcessSlot::Prepared { .. }))
-                .count(),
-            0
+            auth.address_space_unmap(space, MappingId::new(999).unwrap()),
+            Err(KernelStatus::InvalidHandle)
         );
+        assert_eq!(
+            auth.address_space_map(space, entry),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+    }
+
+    #[test]
+    fn guard_ranges_are_permanently_unmappable_and_records_must_not_overlap() {
+        let mut auth = Auth::new(NoopPublication);
+        let space = auth.address_space_begin().unwrap();
+        let stack = MappingRecord {
+            id: MappingId::new(200).unwrap(),
+            generation: 1,
+            read: true,
+            write: true,
+            execute: false,
+            code_sealed: false,
+            base: 0x5000_0000,
+            size: 0x4000,
+            alignment: 16,
+            guard_size: 0x2000,
+        };
+        auth.address_space_map(space, stack).unwrap();
+        // guard 区间 [0x4fff_e000, 0x5000_0000) 内的映射请求：结构化拒绝。
+        let into_guard = MappingRecord {
+            id: MappingId::new(300).unwrap(),
+            generation: 1,
+            read: true,
+            write: false,
+            execute: false,
+            code_sealed: false,
+            base: 0x4fff_e000,
+            size: 0x1000,
+            alignment: 0,
+            guard_size: 0,
+        };
+        assert_eq!(
+            auth.address_space_map(space, into_guard),
+            Err(KernelStatus::OperationDenied)
+        );
+        // 与既有记录重叠的映射：拒绝。
+        let overlap = MappingRecord {
+            id: MappingId::new(301).unwrap(),
+            generation: 1,
+            read: true,
+            write: false,
+            execute: false,
+            code_sealed: false,
+            base: 0x5000_2000,
+            size: 0x2000,
+            alignment: 0,
+            guard_size: 0,
+        };
+        assert_eq!(
+            auth.address_space_map(space, overlap),
+            Err(KernelStatus::OperationDenied)
+        );
+        // 新记录自带的 guard 覆盖既有记录区间：拒绝（guard 永久不可映射，
+        // 也不得压在别人身上）。
+        let guard_hits_stack = MappingRecord {
+            id: MappingId::new(302).unwrap(),
+            generation: 1,
+            read: true,
+            write: false,
+            execute: false,
+            code_sealed: false,
+            base: 0x5000_5000,
+            size: 0x1000,
+            alignment: 0,
+            guard_size: 0x3000, // guard [0x5000_2000, 0x5000_5000) 压到 stack
+        };
+        assert_eq!(
+            auth.address_space_map(space, guard_hits_stack),
+            Err(KernelStatus::OperationDenied)
+        );
+        // 与既有记录/guard 都不相交的新 guard：合法。
+        let clean_guard = MappingRecord {
+            id: MappingId::new(303).unwrap(),
+            generation: 1,
+            read: true,
+            write: false,
+            execute: false,
+            code_sealed: false,
+            base: 0x6000_0000,
+            size: 0x1000,
+            alignment: 0,
+            guard_size: 0x1000,
+        };
+        assert_eq!(auth.address_space_map(space, clean_guard), Ok(()));
+    }
+
+    #[test]
+    fn address_space_slots_and_pool_are_bounded() {
+        // 槽耗尽：2 个槽全部占用后 begin 结构化拒绝。
+        let mut auth = Auth::new(NoopPublication);
+        let first = auth.address_space_begin().unwrap();
+        let second = auth.address_space_begin().unwrap();
+        assert_ne!(first, second);
+        assert_eq!(
+            auth.address_space_begin(),
+            Err(KernelStatus::ResourceExhausted)
+        );
+        let _ = (first, second);
     }
 
     #[test]
@@ -6017,7 +6975,7 @@ mod tests {
         }
     }
 
-    type FakeAuth = StartCommitAuthority<2, 2, 2, 4, 2, 2, FakePublication>;
+    type FakeAuth = StartCommitAuthority<2, 2, 2, 4, 2, 2, FakePublication, 34>;
 
     #[test]
     fn production_reservation_is_reserved_preflighted_and_released() {
@@ -6358,9 +7316,10 @@ mod tests {
         const H: usize,
         const AS: usize,
         const A: usize,
+        const V: usize,
         PUB: ProcessPublicationAccess,
     >(
-        auth: &mut StartCommitAuthority<P, T, Q, H, AS, A, PUB>,
+        auth: &mut StartCommitAuthority<P, T, Q, H, AS, A, PUB, V>,
     ) -> ObjectRef {
         // prepared + 完整 StartCommit 后返回 Live process。
         let mut source: HandleTable<4> = HandleTable::new();
