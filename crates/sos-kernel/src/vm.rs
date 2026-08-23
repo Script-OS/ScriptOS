@@ -164,6 +164,11 @@ pub struct TableRef {
 /// 静态数组（host 与 RISC-V 同构），不迁移、不换出；分配/释放有界。
 /// 中间表项（L2->L1、L1->L0 的非 leaf 项）的 PPN 字段编码页池 index；
 /// 页池页到硬件物理地址的绑定在 C2-B satp 安装时建立。
+///
+/// `repr(align(4096))`：`pages` 每个元素恰好 4096 字节，池基址 4KiB 对齐后
+/// 每一页表页天然 4KiB 对齐，`root_hpa` 可直接编码进 Sv39 satp PPN
+///（QEMU 内核区恒等映射下 VA 即硬件物理地址；真实物理帧分配器替换点见 `root_hpa`）。
+#[repr(C, align(4096))]
 pub struct VmCore<const POOL_PAGES: usize> {
     pages: [[u64; PT_ENTRIES]; POOL_PAGES],
     meta: [PoolPageMeta; POOL_PAGES],
@@ -219,6 +224,15 @@ pub fn test_full_shootdowns() -> usize {
 #[cfg(test)]
 pub fn test_icache_syncs() -> usize {
     ICACHE_SYNCS.load(Ordering::Relaxed)
+}
+
+/// Sv39 页表根的 satp 编码（C2-B）：MODE=8、ASID、根页物理页号。
+/// `ppn` 必须 4KiB 对齐（`root_hpa` 保证）；高位按规范掩码。
+pub const fn satp_encode(asid: u16, ppn: usize) -> usize {
+    const SATP_MODE_SV39: usize = 8;
+    const SATP_ASID_SHIFT: usize = 44;
+    const SATP_PPN_MASK: usize = 0x0FFF_FFFF_FFFF;
+    (SATP_MODE_SV39 << 60) | ((asid as usize) << SATP_ASID_SHIFT) | (ppn & SATP_PPN_MASK)
 }
 
 /// 由三级下标重建 leaf VA（bit 38 置位时符号扩展 bits 63..39）。
@@ -395,6 +409,14 @@ impl<const POOL_PAGES: usize> VmCore<POOL_PAGES> {
             }
         }
         Ok(())
+    }
+
+    /// 页池页的硬件物理地址（C2-B satp 绑定）。QEMU 内核区恒等映射下 VA 即
+    /// 硬件物理地址；真实硬件/非恒等环境必须由物理帧分配器给出（C2-B 之后的替换点，
+    /// 此处不引入物理帧抽象）。结果 4KiB 对齐。
+    pub fn root_hpa(&self, root: TableRef) -> Result<usize, VmError> {
+        let index = self.page_index(root)?;
+        Ok(self.pages.as_ptr() as usize + index * PT_ENTRIES * core::mem::size_of::<u64>())
     }
 
     /// 分配一个 ASID（1..=65535，永不 0；回绕复用前旧空间必然已
@@ -817,6 +839,31 @@ mod tests {
         core.set_next_asid_for_test(u16::MAX);
         assert_eq!(core.alloc_asid(), u16::MAX);
         assert_eq!(core.alloc_asid(), 1); // 回绕跳过 0
+    }
+
+    #[test]
+    fn satp_encode_places_mode_asid_and_ppn() {
+        // Sv39：MODE=8 于 bits 63..60、ASID 于 44..59、PPN 于低 44 位。
+        let satp = satp_encode(0x1234, 0x8500_0000 >> 12);
+        assert_eq!(satp >> 60, 8);
+        assert_eq!((satp >> 44) & 0xFFFF, 0x1234);
+        assert_eq!(satp & 0x0FFF_FFFF_FFFF, 0x8500_0000 >> 12);
+        assert_ne!(satp_encode(1, 0x85000), 0);
+    }
+
+    #[test]
+    fn root_hpa_is_4kib_aligned_and_generation_checked() {
+        let mut core = Core::new();
+        let root = core.alloc_root().unwrap();
+        let hpa = core.root_hpa(root).unwrap();
+        assert_eq!(hpa & 0xFFF, 0, "page table pages must be 4KiB aligned");
+        assert_eq!(
+            hpa,
+            core.pages.as_ptr() as usize + root.index as usize * 4096
+        );
+        // 释放后旧 root 的物理地址查询 = 结构化拒绝（generation 失效）。
+        core.free_root(root).unwrap();
+        assert!(matches!(core.root_hpa(root), Err(VmError::StaleTable)));
     }
 
     #[test]

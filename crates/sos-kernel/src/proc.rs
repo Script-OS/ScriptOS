@@ -781,7 +781,9 @@ impl ProcessPublicationAccess for ProductionProcessPublication {
             p.generation = publication.fact.process.generation;
             p.initial_thread = thread_slot;
             p.live_threads = 1;
-            // address_space_satp 与 PTE 由 C2 的真实 AddressSpace 接入；
+            // C2-B：Sv39 satp 由 preflight 捕获并在此写入真值（CURRENT_ADDRESS_
+            // SPACE_SATP 投影在 switch_to_thread 时按本字段装载）。
+            p.address_space_satp = publication.address_space_satp;
             // handles/queue/watcher 由 C1-B 接线从 authority 的 table 安装。
             // 消费 reservation：槽转 Live 后记录不再需要（finalize 的 release
             // 为幂等 no-op）。

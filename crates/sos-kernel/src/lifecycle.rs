@@ -734,10 +734,12 @@ pub struct InitialThreadPublication {
 
 /// [`ProcessPublicationAccess::commit_process_live`] 的载荷：StartFact
 /// （审计/身份/AddressSpace 绑定）。C2 接入真实 AddressSpace 后，生产实现经
-/// fact.address_space 取得 satp/映射事实。
+/// fact.address_space 取得 satp/映射事实。`address_space_satp` 是 preflight
+/// 捕获的 Sv39 编码（C2-B）：生产发布器把它写入 Process 真值，host 占位忽略。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ProcessPublication {
     pub fact: StartFact,
+    pub address_space_satp: usize,
 }
 
 /// host 测试用的 production 发布器占位：host fixture 的 authority 槽即真值
@@ -808,6 +810,8 @@ struct PendingCommit {
     digest: InitialGrantDigest,
     entry_va: u64,
     initial_sp: u64,
+    /// C2-B：preflight 捕获的 Sv39 satp 编码（commit 不可失败，见 preflight）。
+    address_space_satp: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -2223,6 +2227,24 @@ impl<
                 KernelStatus::ResourceExhausted,
             ));
         }
+        // C2-B：satp 编码必须在 preflight 捕获（commit_start 不可失败）。
+        // root_hpa 失败 = 页池与绑定记录不一致（Corrupt），terminal abort。
+        let (space_asid, space_root) = match self.address_spaces[space_slot] {
+            AddressSpaceSlot::DraftBound { asid, root, .. } => (asid, root),
+            _ => unreachable!("preflight must validate DraftBound address space"),
+        };
+        let address_space_satp = match self.vm.root_hpa(space_root) {
+            Ok(hpa) => vm::satp_encode(space_asid, hpa >> 12),
+            Err(error) => {
+                return Err(self.terminal_abort(
+                    source,
+                    process_slot,
+                    permit_slot,
+                    objects,
+                    vm_status(error),
+                ))
+            }
+        };
 
         Ok(CommitPlan {
             inner: CommitPlanInner::Pending(PendingCommit {
@@ -2243,6 +2265,7 @@ impl<
                 digest,
                 entry_va,
                 initial_sp,
+                address_space_satp,
             }),
         })
     }
@@ -2278,6 +2301,7 @@ impl<
             digest,
             entry_va,
             initial_sp,
+            address_space_satp,
         } = match plan.inner {
             CommitPlanInner::AlreadyCommitted(fact) => return fact,
             CommitPlanInner::Pending(pending) => pending,
@@ -2326,10 +2350,18 @@ impl<
             initial_sp,
         };
         ProcessPublicationAccess::commit_thread_ready(self, thread_publication);
-        ProcessPublicationAccess::commit_process_live(self, ProcessPublication { fact });
+        ProcessPublicationAccess::commit_process_live(
+            self,
+            ProcessPublication {
+                fact,
+                address_space_satp,
+            },
+        );
         self.publication.commit_thread_ready(thread_publication);
-        self.publication
-            .commit_process_live(ProcessPublication { fact });
+        self.publication.commit_process_live(ProcessPublication {
+            fact,
+            address_space_satp,
+        });
         // 3.5 AddressSpace `DraftBound -> Live`（同一发布 gate；satp 安装与
         //     调度接线留 C2-B，QEMU 行为零变化）。
         let space_slot = address_space.slot as usize;
@@ -7049,6 +7081,7 @@ mod tests {
         reserve_calls: usize,
         release_calls: usize,
         freeze_calls: usize,
+        last_process_publication: Option<ProcessPublication>,
     }
 
     impl ProcessPublicationAccess for FakePublication {
@@ -7080,7 +7113,9 @@ mod tests {
             self.reserved = false;
         }
 
-        fn commit_process_live(&mut self, _publication: ProcessPublication) {}
+        fn commit_process_live(&mut self, publication: ProcessPublication) {
+            self.last_process_publication = Some(publication);
+        }
 
         fn release_launch_slots(&mut self, _process: ObjectRef, _thread: ObjectRef) {
             self.reserved = false;
@@ -8047,10 +8082,6 @@ mod tests {
                 }
             }
             // preflight 必须被 PTE 实查拒绝（记录本身仍然自洽）。
-            let (plan_copy, launch_copy) = match auth.permits[permit.slot as usize] {
-                PermitSlot::Prepared { plan, launch, .. } => (plan, launch),
-                _ => unreachable!(),
-            };
             let result = auth.start_commit_preflight(
                 &mut source,
                 permit,
@@ -8071,5 +8102,56 @@ mod tests {
                 PermitSlot::Aborted { .. }
             ));
         }
+    }
+
+    /// C2-B：StartCommit 发布的 ProcessPublication 必须携带 preflight 捕获的
+    /// Sv39 satp 编码，且与 Live AddressSpace 槽的 asid/root 逐位一致。
+    #[test]
+    fn commit_carries_satp_encoding_of_the_bound_address_space() {
+        use crate::vm::satp_encode;
+        use security::Deadline;
+        use shared::kernel_abi::HandleType;
+
+        let mut auth = FakeAuth::new(FakePublication::default());
+        let mut source: HandleTable<4> = HandleTable::new();
+        let authority = auth
+            .mint_launch_authority(testutil::fixture_scope(package()))
+            .unwrap();
+        let space = auth
+            .mint_sealed_address_space(testutil::fixture_layout(launch(), assembly()))
+            .unwrap();
+        let words = testutil::fixture_words(launch(), assembly(), package());
+        let PreparedLaunch { process: _, permit } =
+            testutil::prepare_launch(&mut auth, &mut source, authority, space, &words, epoch())
+                .unwrap();
+        let permit = testutil::resolve_ref(&source, permit, HandleType::StartPermit).unwrap();
+        let plan = auth
+            .start_commit_preflight(
+                &mut source,
+                permit,
+                &mut FakeObjects::new(),
+                Deadline::new(50, 3),
+            )
+            .unwrap();
+        let fact = auth.commit_start(&mut source, plan);
+        let publication = auth.publication.last_process_publication.unwrap();
+        let (asid, root) = match auth.address_spaces[fact.address_space.slot as usize] {
+            AddressSpaceSlot::Live { asid, root, .. } => (asid, root),
+            _ => unreachable!("committed address space must be Live"),
+        };
+        let expected = satp_encode(asid, auth.vm.root_hpa(root).unwrap() >> 12);
+        assert_eq!(publication.address_space_satp, expected);
+        assert_ne!(publication.address_space_satp, 0);
+        // 重复提交幂等返回同一 fact，publication 载荷不被再次发布。
+        let again = auth
+            .start_commit_preflight(
+                &mut source,
+                permit,
+                &mut FakeObjects::new(),
+                Deadline::new(50, 3),
+            )
+            .unwrap();
+        let fact_again = auth.commit_start(&mut source, again);
+        assert_eq!(fact_again, fact);
     }
 }
