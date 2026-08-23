@@ -91,6 +91,9 @@ pub fn clean() -> bool {
 }
 
 pub mod wasm;
+/// MM-2 minimal：SYSTEM MM 的 commitment 四态与 VirtualLayoutRegistry
+/// 纯模型（host 可测，不接生产；C3 正式 MM 服务消费，见模块文档）。
+pub mod mm_core;
 
 /// service-pm 请求/回复协议（Task D1 约定；P1 汇编客户端互指）。
 ///
