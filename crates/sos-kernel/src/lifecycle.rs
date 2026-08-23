@@ -3159,6 +3159,21 @@ pub(crate) mod testutil {
         *hasher.finalize().as_bytes()
     }
 
+    /// 布局变体：修改 mappings 后重算 MappingSet digest（保持 seal 一致）。
+    pub fn mutate_layout(
+        layout: &SealedLayout,
+        mutate: impl FnOnce(&mut [Option<MappingRecord>; MAX_LAYOUT_MAPPINGS]),
+    ) -> SealedLayout {
+        let mut mappings = layout.mappings;
+        mutate(&mut mappings);
+        SealedLayout {
+            seal: InitialLayoutSeal {
+                mapping_set_digest: layout_mapping_digest(&mappings),
+                ..layout.seal
+            },
+            mappings,
+        }
+    }
 
     /// fixture assembler scope（draft_budget=2、resource_budget=4）。`package`
     /// 只用于调用点可读性；scope 的用户/workspace 是固定 fixture 身份。
@@ -4793,4 +4808,1027 @@ mod tests {
         );
     }
 
+    #[test]
+    fn wrong_types_are_rejected_without_side_effects() {
+        let mut auth = Auth::new(NoopPublication);
+        let mut source: HandleTable<4> = HandleTable::new();
+        let (authority, process, permit) = prepared(&mut auth, &mut source);
+        let file = object(HandleType::File, 9, 1);
+        let mut objects = FakeObjects::new();
+
+        // commit / stage / close 以非 StartPermit 定位：WrongHandleType，无副作用。
+        assert_eq!(
+            commit(&mut auth, &mut source, file, &mut objects),
+            Err(KernelStatus::WrongHandleType)
+        );
+        assert_eq!(
+            auth.start_stage_handles(&mut source, file, &[], &[], &mut objects),
+            Err(KernelStatus::WrongHandleType)
+        );
+        assert_eq!(
+            auth.close_permit(&mut source, file, &mut objects),
+            Err(KernelStatus::WrongHandleType)
+        );
+        assert_eq!(
+            auth.process_lifecycle(process),
+            Ok(ProcessLifecycle::Prepared)
+        );
+        assert_eq!(auth.handles(process).unwrap().pending(), 0);
+
+        // start_prepare 以非 LaunchAuthority 定位：WrongHandleType。
+        // 后续 attachment 用例需要未被 authority 使用的 launch id（launch 51）。
+        let words51 =
+            testutil::fixture_words(LaunchOperationId::new(51).unwrap(), assembly(), package());
+        let space = auth
+            .mint_sealed_address_space(testutil::fixture_layout(
+                LaunchOperationId::new(51).unwrap(),
+                assembly(),
+            ))
+            .unwrap();
+        let space_handle = install_kernel_handle(&mut source, space).unwrap();
+        assert_eq!(
+            auth.start_prepare(
+                &mut source,
+                file,
+                &words51,
+                space_handle,
+                TransferMode::Move,
+                Deadline::new(50, 3),
+                epoch(),
+            ),
+            Err(KernelStatus::WrongHandleType)
+        );
+
+        // 唯一 attachment 必须是 AddressSpace：File handle -> WrongHandleType。
+        let file_raw = source.issue(file, grant(READ, 0)).unwrap();
+        assert_eq!(
+            auth.start_prepare(
+                &mut source,
+                authority,
+                &words51,
+                file_raw,
+                TransferMode::Move,
+                Deadline::new(50, 3),
+                epoch(),
+            ),
+            Err(KernelStatus::WrongHandleType)
+        );
+        // 非 Move attachment -> InvalidDescriptor（原子，AS 仍 Sealed）。
+        assert_eq!(
+            auth.start_prepare(
+                &mut source,
+                authority,
+                &words51,
+                space_handle,
+                TransferMode::Delegate,
+                Deadline::new(50, 3),
+                epoch(),
+            ),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        assert_eq!(
+            auth.process_lifecycle(process),
+            Ok(ProcessLifecycle::Prepared)
+        );
+        assert_eq!(
+            auth.thread_lifecycle(auth.initial_thread(process).unwrap())
+                .unwrap(),
+            ThreadLifecycle::Created
+        );
+        let _ = permit;
+    }
+
+    #[test]
+    fn stale_permit_generation_is_rejected_after_finalize() {
+        let mut auth = Auth::new(NoopPublication);
+        let mut source: HandleTable<4> = HandleTable::new();
+        let (_, process, permit) = prepared(&mut auth, &mut source);
+        commit(&mut auth, &mut source, permit, &mut FakeObjects::new()).unwrap();
+        let exit = exit_id();
+        auth.declare_exit(
+            process,
+            exit,
+            TerminationCause::ExitDeclared,
+            TerminationActor::ProcessSelf,
+            0,
+        )
+        .unwrap();
+        finish_reclaim(&mut auth, process, exit);
+        auth.finalize(process, exit, &mut FakeObjects::new())
+            .unwrap();
+
+        // permit 槽已回收：旧 generation 一律 StalePermit，不复活。
+        let mut objects = FakeObjects::new();
+        assert_eq!(
+            commit(&mut auth, &mut source, permit, &mut objects),
+            Err(KernelStatus::StalePermit)
+        );
+        assert_eq!(
+            auth.close_permit(&mut source, permit, &mut objects),
+            Err(KernelStatus::StalePermit)
+        );
+        assert_eq!(
+            auth.start_stage_handles(&mut source, permit, &[], &[], &mut objects),
+            Err(KernelStatus::StalePermit)
+        );
+    }
+
+    #[test]
+    fn slot_exhaustion_is_resource_exhausted_without_partial_state() {
+        // 4 个 AS 槽 + 高预算：让 Process 槽（2 个）成为第一个耗尽点。
+        let mut auth =
+            StartCommitAuthority::<2, 2, 2, 4, 4, 2, NoopPublication>::new(NoopPublication);
+        let authority = auth
+            .mint_launch_authority(LaunchAuthorityScope {
+                draft_budget: 4,
+                resource_budget: 16,
+                ..testutil::fixture_scope(package())
+            })
+            .unwrap();
+        for index in 0..2 {
+            let mut source: HandleTable<4> = HandleTable::new();
+            let launch = LaunchOperationId::new(50 + index).unwrap();
+            let space = auth
+                .mint_sealed_address_space(testutil::fixture_layout(launch, assembly()))
+                .unwrap();
+            assert!(testutil::prepare_launch(
+                &mut auth,
+                &mut source,
+                authority,
+                space,
+                &testutil::fixture_words(launch, assembly(), package()),
+                epoch(),
+            )
+            .is_ok());
+        }
+        // 第三个 draft：Process/Thread/Permit 槽耗尽 -> ResourceExhausted。
+        let mut source: HandleTable<4> = HandleTable::new();
+        let third_space = auth
+            .mint_sealed_address_space(testutil::fixture_layout(
+                LaunchOperationId::new(52).unwrap(),
+                assembly(),
+            ))
+            .unwrap();
+        assert_eq!(
+            testutil::prepare_launch(
+                &mut auth,
+                &mut source,
+                authority,
+                third_space,
+                &testutil::fixture_words(
+                    LaunchOperationId::new(52).unwrap(),
+                    assembly(),
+                    package()
+                ),
+                epoch(),
+            ),
+            Err(KernelStatus::ResourceExhausted)
+        );
+        // 无部分状态：Process 槽仍只有 2 个 Prepared。
+        assert_eq!(
+            auth.processes
+                .iter()
+                .filter(|s| matches!(s, ProcessSlot::Prepared { .. }))
+                .count(),
+            2
+        );
+        assert_eq!(auth.authority_usage(authority), Ok((2, 0)));
+    }
+
+    #[test]
+    fn layout_violations_are_terminal_abort_at_commit() {
+        // entry 非 RX：prepare 通过（成员检查），commit 五查失败 -> terminal abort。
+        let mut auth = Auth::new(NoopPublication);
+        let mut source: HandleTable<4> = HandleTable::new();
+        let authority = auth
+            .mint_launch_authority(testutil::fixture_scope(package()))
+            .unwrap();
+        let bad_entry = testutil::mutate_layout(
+            &testutil::fixture_layout(launch(), assembly()),
+            |mappings| {
+                if let Some(entry) = &mut mappings[0] {
+                    entry.execute = false;
+                    entry.code_sealed = false;
+                }
+            },
+        );
+        let space = auth.mint_sealed_address_space(bad_entry).unwrap();
+        let PreparedLaunch { process, permit } = testutil::prepare_launch(
+            &mut auth,
+            &mut source,
+            authority,
+            space,
+            &testutil::fixture_words(launch(), assembly(), package()),
+            epoch(),
+        )
+        .unwrap();
+        let process = testutil::resolve_ref(&source, process, HandleType::Process).unwrap();
+        let permit = testutil::resolve_ref(&source, permit, HandleType::StartPermit).unwrap();
+        assert_eq!(
+            commit(&mut auth, &mut source, permit, &mut FakeObjects::new()),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(
+            auth.process_lifecycle(process),
+            Ok(ProcessLifecycle::StartFailed)
+        );
+    }
+
+    #[test]
+    fn layout_w_x_guard_and_sp_alignment_are_rejected_at_commit() {
+        // W+X：stack record 变为 W+X -> 整个 AddressSpace 拒绝。
+        let mut auth = Auth::new(NoopPublication);
+        let authority = auth
+            .mint_launch_authority(testutil::fixture_scope(package()))
+            .unwrap();
+        let w_x = testutil::mutate_layout(
+            &testutil::fixture_layout(launch(), assembly()),
+            |mappings| {
+                if let Some(stack) = &mut mappings[1] {
+                    stack.execute = true;
+                }
+            },
+        );
+        let mut source: HandleTable<4> = HandleTable::new();
+        let space = auth.mint_sealed_address_space(w_x).unwrap();
+        let PreparedLaunch { process, permit } = testutil::prepare_launch(
+            &mut auth,
+            &mut source,
+            authority,
+            space,
+            &testutil::fixture_words(launch(), assembly(), package()),
+            epoch(),
+        )
+        .unwrap();
+        let process = testutil::resolve_ref(&source, process, HandleType::Process).unwrap();
+        let permit = testutil::resolve_ref(&source, permit, HandleType::StartPermit).unwrap();
+        assert_eq!(
+            commit(&mut auth, &mut source, permit, &mut FakeObjects::new()),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(
+            auth.process_lifecycle(process),
+            Ok(ProcessLifecycle::StartFailed)
+        );
+
+        // guard 被映射：stack guard 区间被只读 record 覆盖。
+        let mut auth = Auth::new(NoopPublication);
+        let authority = auth
+            .mint_launch_authority(testutil::fixture_scope(package()))
+            .unwrap();
+        let guarded = testutil::mutate_layout(
+            &testutil::fixture_layout(launch(), assembly()),
+            |mappings| {
+                mappings[5] = Some(MappingRecord {
+                    id: MappingId::new(500).unwrap(),
+                    generation: 1,
+                    read: true,
+                    write: false,
+                    execute: false,
+                    code_sealed: false,
+                    base: 0x4fff_f000,
+                    size: 0x1000,
+                    alignment: 0,
+                    guard_size: 0,
+                });
+            },
+        );
+        let mut source: HandleTable<4> = HandleTable::new();
+        let space = auth.mint_sealed_address_space(guarded).unwrap();
+        let PreparedLaunch { process, permit } = testutil::prepare_launch(
+            &mut auth,
+            &mut source,
+            authority,
+            space,
+            &testutil::fixture_words(launch(), assembly(), package()),
+            epoch(),
+        )
+        .unwrap();
+        let process = testutil::resolve_ref(&source, process, HandleType::Process).unwrap();
+        let permit = testutil::resolve_ref(&source, permit, HandleType::StartPermit).unwrap();
+        assert_eq!(
+            commit(&mut auth, &mut source, permit, &mut FakeObjects::new()),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(
+            auth.process_lifecycle(process),
+            Ok(ProcessLifecycle::StartFailed)
+        );
+
+        // SP 未对齐：descriptor 的 sp offset 破坏 16 字节对齐。
+        let mut auth = Auth::new(NoopPublication);
+        let authority = auth
+            .mint_launch_authority(testutil::fixture_scope(package()))
+            .unwrap();
+        let mut source: HandleTable<4> = HandleTable::new();
+        let space = auth
+            .mint_sealed_address_space(testutil::fixture_layout(launch(), assembly()))
+            .unwrap();
+        let mut words = testutil::fixture_words(launch(), assembly(), package());
+        words[7] = 0x1001;
+        let PreparedLaunch { process, permit } =
+            testutil::prepare_launch(&mut auth, &mut source, authority, space, &words, epoch())
+                .unwrap();
+        let process = testutil::resolve_ref(&source, process, HandleType::Process).unwrap();
+        let permit = testutil::resolve_ref(&source, permit, HandleType::StartPermit).unwrap();
+        assert_eq!(
+            commit(&mut auth, &mut source, permit, &mut FakeObjects::new()),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(
+            auth.process_lifecycle(process),
+            Ok(ProcessLifecycle::StartFailed)
+        );
+    }
+
+    #[test]
+    fn mapping_generation_mismatch_is_rejected_at_prepare() {
+        let mut auth = Auth::new(NoopPublication);
+        let mut source: HandleTable<4> = HandleTable::new();
+        let authority = auth
+            .mint_launch_authority(testutil::fixture_scope(package()))
+            .unwrap();
+        // entry record 属于旧 mapping generation：引用不属于当前 generation。
+        let stale = testutil::mutate_layout(
+            &testutil::fixture_layout(launch(), assembly()),
+            |mappings| {
+                if let Some(entry) = &mut mappings[0] {
+                    entry.generation = 2;
+                }
+            },
+        );
+        let space = auth.mint_sealed_address_space(stale).unwrap();
+        assert_eq!(
+            testutil::prepare_launch(
+                &mut auth,
+                &mut source,
+                authority,
+                space,
+                &testutil::fixture_words(launch(), assembly(), package()),
+                epoch(),
+            ),
+            Err(KernelStatus::OperationDenied)
+        );
+        // 原子失败：无 process/permit。
+        assert_eq!(
+            auth.processes
+                .iter()
+                .filter(|s| matches!(s, ProcessSlot::Prepared { .. }))
+                .count(),
+            0
+        );
+    }
+
+    #[test]
+    fn digest_is_deterministic_and_domain_separated() {
+        // 独立重算 canonical 编码（native-abi-v1.md §4.3 文档格式），验证
+        // StartFact digest = golden：target slot(u64) + target slot
+        // generation(u32) + object slot(u32) + type(u16) + object
+        // generation(u32) + rights/deadline/budget/delegation/revocation/mode。
+        fn golden(
+            target_slot: u32,
+            target_generation: u32,
+            object_slot: u32,
+            rights: u64,
+            mode: u8,
+        ) -> InitialGrantDigest {
+            let mut hasher = blake3::Hasher::new();
+            hasher.update(b"ScriptOS InitialGrantDigest v1\0");
+            hasher.update(&(target_slot as u64).to_le_bytes());
+            hasher.update(&target_generation.to_le_bytes());
+            hasher.update(&object_slot.to_le_bytes());
+            hasher.update(&(HandleType::File as u16).to_le_bytes());
+            hasher.update(&1u32.to_le_bytes()); // object generation
+            hasher.update(&rights.to_le_bytes());
+            hasher.update(&90u64.to_le_bytes()); // deadline ticks
+            hasher.update(&3u32.to_le_bytes()); // deadline epoch
+            hasher.update(&32u64.to_le_bytes()); // operation budget
+            hasher.update(&[1]); // delegation depth
+            hasher.update(&11u64.to_le_bytes()); // revocation authority
+            hasher.update(&9u64.to_le_bytes()); // revocation epoch
+            hasher.update(&[mode]);
+            InitialGrantDigest::from_bytes(*hasher.finalize().as_bytes())
+        }
+
+        let mut auth = Auth::new(NoopPublication);
+        let mut source: HandleTable<4> = HandleTable::new();
+        let (_, _, permit) = prepared(&mut auth, &mut source);
+        let first = source
+            .issue(object(HandleType::File, 7, 1), grant(READ, 1))
+            .unwrap();
+        let mut objects = FakeObjects::new();
+        stage(
+            &mut auth,
+            &mut source,
+            permit,
+            first,
+            TransferMode::Move,
+            0,
+            &mut objects,
+        )
+        .unwrap();
+        let fact = commit(&mut auth, &mut source, permit, &mut objects).unwrap();
+        assert_eq!(
+            fact.initial_grant_digest,
+            golden(0, 1, 7, 1, TransferMode::Move as u8)
+        );
+
+        // 相同 staging -> 相同 digest；不同 staging -> 不同 digest（域分离）。
+        let mut auth = Auth::new(NoopPublication);
+        let mut source: HandleTable<4> = HandleTable::new();
+        let (_, _, permit) = prepared(&mut auth, &mut source);
+        let same = source
+            .issue(object(HandleType::File, 7, 1), grant(READ, 1))
+            .unwrap();
+        let mut objects = FakeObjects::new();
+        stage(
+            &mut auth,
+            &mut source,
+            permit,
+            same,
+            TransferMode::Move,
+            0,
+            &mut objects,
+        )
+        .unwrap();
+        let fact_same = commit(&mut auth, &mut source, permit, &mut objects).unwrap();
+        assert_eq!(
+            fact_same.initial_grant_digest,
+            golden(0, 1, 7, 1, TransferMode::Move as u8)
+        );
+
+        let mut auth = Auth::new(NoopPublication);
+        let mut source: HandleTable<4> = HandleTable::new();
+        let (_, _, permit) = prepared(&mut auth, &mut source);
+        let other = source
+            .issue(
+                object(HandleType::File, 7, 1),
+                grant(Rights::from_bits(READ.bits() | WRITE.bits()), 1),
+            )
+            .unwrap();
+        let mut objects = FakeObjects::new();
+        // 请求收窄到 READ|WRITE（3），digest 记录收窄后的 rights。
+        auth.start_stage_handles(
+            &mut source,
+            permit,
+            &[TransferRequest {
+                source: other,
+                mode: TransferMode::Move,
+                requested: bounds(Rights::from_bits(READ.bits() | WRITE.bits()), 1),
+            }],
+            &[0],
+            &mut objects,
+        )
+        .unwrap();
+        let fact_other = commit(&mut auth, &mut source, permit, &mut objects).unwrap();
+        assert_eq!(
+            fact_other.initial_grant_digest,
+            golden(0, 1, 7, 3, TransferMode::Move as u8)
+        );
+        assert_ne!(fact.initial_grant_digest, fact_other.initial_grant_digest);
+        // 不同目标 slot 也改变 digest。
+        let mut auth = Auth::new(NoopPublication);
+        let mut source: HandleTable<4> = HandleTable::new();
+        let (_, _, permit) = prepared(&mut auth, &mut source);
+        let other_slot = source
+            .issue(object(HandleType::File, 7, 1), grant(READ, 1))
+            .unwrap();
+        let mut objects = FakeObjects::new();
+        stage(
+            &mut auth,
+            &mut source,
+            permit,
+            other_slot,
+            TransferMode::Move,
+            1,
+            &mut objects,
+        )
+        .unwrap();
+        let fact_slot = commit(&mut auth, &mut source, permit, &mut objects).unwrap();
+        assert_eq!(
+            fact_slot.initial_grant_digest,
+            golden(1, 1, 7, 1, TransferMode::Move as u8)
+        );
+        // 审计-only：digest 只出现在 StartFact；任何授权路径都不消费它。
+        // SealedCaller 不再携带 grant_snapshot/digest（结构化断言：无字段）。
+        let sealed = auth.sealed_caller(fact_slot.process).unwrap();
+        assert_eq!(sealed.issuer, fact_slot.issuer);
+    }
+
+    #[test]
+    fn digest_distinguishes_object_slot_and_generation() {
+        // 不同 object slot、同 type/generation/grant -> digest 不同。
+        let mut auth = Auth::new(NoopPublication);
+        let mut source: HandleTable<4> = HandleTable::new();
+        let (_, _, permit) = prepared(&mut auth, &mut source);
+        let slot7 = source
+            .issue(object(HandleType::File, 7, 1), grant(READ, 1))
+            .unwrap();
+        let mut objects = FakeObjects::new();
+        stage(
+            &mut auth,
+            &mut source,
+            permit,
+            slot7,
+            TransferMode::Move,
+            0,
+            &mut objects,
+        )
+        .unwrap();
+        let fact_a = commit(&mut auth, &mut source, permit, &mut objects).unwrap();
+
+        let mut auth = Auth::new(NoopPublication);
+        let mut source: HandleTable<4> = HandleTable::new();
+        let (_, _, permit) = prepared(&mut auth, &mut source);
+        let slot8 = source
+            .issue(object(HandleType::File, 8, 1), grant(READ, 1))
+            .unwrap();
+        let mut objects = FakeObjects::new();
+        stage(
+            &mut auth,
+            &mut source,
+            permit,
+            slot8,
+            TransferMode::Move,
+            0,
+            &mut objects,
+        )
+        .unwrap();
+        let fact_b = commit(&mut auth, &mut source, permit, &mut objects).unwrap();
+        assert_ne!(
+            fact_a.initial_grant_digest, fact_b.initial_grant_digest,
+            "不同 object slot（同 type/generation/grant）必须产生不同 digest"
+        );
+
+        // 同 slot 不同 object generation -> digest 不同。
+        let mut auth = Auth::new(NoopPublication);
+        let mut source: HandleTable<4> = HandleTable::new();
+        let (_, _, permit) = prepared(&mut auth, &mut source);
+        let gen2 = source
+            .issue(object(HandleType::File, 7, 2), grant(READ, 1))
+            .unwrap();
+        let mut objects = FakeObjects::new();
+        stage(
+            &mut auth,
+            &mut source,
+            permit,
+            gen2,
+            TransferMode::Move,
+            0,
+            &mut objects,
+        )
+        .unwrap();
+        let fact_c = commit(&mut auth, &mut source, permit, &mut objects).unwrap();
+        assert_ne!(
+            fact_a.initial_grant_digest, fact_c.initial_grant_digest,
+            "同 slot 不同 object generation 必须产生不同 digest"
+        );
+    }
+
+    #[test]
+    fn staging_and_commit_on_aborted_permit_are_rejected() {
+        let mut auth = Auth::new(NoopPublication);
+        let mut source: HandleTable<4> = HandleTable::new();
+        let original = source
+            .issue(object(HandleType::File, 7, 1), grant(READ, 1))
+            .unwrap();
+        let (_, process, permit) = prepared(&mut auth, &mut source);
+        let mut objects = FakeObjects::new();
+        assert_eq!(auth.close_permit(&mut source, permit, &mut objects), Ok(0));
+        assert_eq!(
+            auth.start_stage_handles(
+                &mut source,
+                permit,
+                &[TransferRequest {
+                    source: original,
+                    mode: TransferMode::Move,
+                    requested: bounds(READ, 1),
+                }],
+                &[0],
+                &mut objects,
+            ),
+            Err(KernelStatus::StalePermit)
+        );
+        assert_eq!(
+            commit(&mut auth, &mut source, permit, &mut objects),
+            Err(KernelStatus::StalePermit)
+        );
+        assert_eq!(
+            auth.process_lifecycle(process),
+            Ok(ProcessLifecycle::StartFailed)
+        );
+        assert!(source.resolve(original, HandleType::File, READ).is_ok());
+    }
+
+    #[test]
+    fn authority_slot_reuse_after_revoke_does_not_resurrect_old_permits() {
+        let mut auth = Auth::new(NoopPublication);
+        let mut source: HandleTable<4> = HandleTable::new();
+        let (old_authority, process, permit) = prepared(&mut auth, &mut source);
+        let old_generation = old_authority.generation;
+        auth.revoke_launch_authority(old_authority).unwrap();
+
+        // 同槽重铸：新 generation，独立预算。
+        let new_authority = auth
+            .mint_launch_authority(testutil::fixture_scope(package()))
+            .unwrap();
+        assert_eq!(new_authority.slot, old_authority.slot);
+        assert_ne!(new_authority.generation, old_generation);
+        assert_eq!(auth.authority_usage(new_authority), Ok((2, 0)));
+
+        // 旧 permit commit：authority 世代失效 -> terminal abort。
+        let mut objects = FakeObjects::new();
+        assert_eq!(
+            commit(&mut auth, &mut source, permit, &mut objects),
+            Err(KernelStatus::StalePermit)
+        );
+        assert_eq!(
+            auth.process_lifecycle(process),
+            Ok(ProcessLifecycle::StartFailed)
+        );
+
+        // 旧 permit 的 finalize 不污染新 authority 的预算。
+        let exit = exit_id();
+        auth.declare_exit(
+            process,
+            exit,
+            TerminationCause::StartFailed,
+            TerminationActor::Kernel,
+            0,
+        )
+        .unwrap();
+        finish_reclaim(&mut auth, process, exit);
+        auth.finalize(process, exit, &mut objects).unwrap();
+        assert_eq!(auth.authority_usage(new_authority), Ok((2, 0)));
+
+        // 新 authority 独立可用。
+        let mut source2: HandleTable<4> = HandleTable::new();
+        let space = auth
+            .mint_sealed_address_space(testutil::fixture_layout(launch(), assembly()))
+            .unwrap();
+        let PreparedLaunch { process, permit } = testutil::prepare_launch(
+            &mut auth,
+            &mut source2,
+            new_authority,
+            space,
+            &testutil::fixture_words(launch(), assembly(), package()),
+            epoch(),
+        )
+        .unwrap();
+        let process = testutil::resolve_ref(&source2, process, HandleType::Process).unwrap();
+        let permit = testutil::resolve_ref(&source2, permit, HandleType::StartPermit).unwrap();
+        assert_eq!(
+            commit(&mut auth, &mut source2, permit, &mut FakeObjects::new()),
+            Ok(auth.start_fact(process).unwrap())
+        );
+    }
+
+    #[test]
+    fn prepare_after_authority_revoke_is_rejected_and_atomic() {
+        let mut auth = Auth::new(NoopPublication);
+        let mut source: HandleTable<4> = HandleTable::new();
+        let (authority, _, _) = prepared(&mut auth, &mut source);
+        auth.revoke_launch_authority(authority).unwrap();
+        let space = auth
+            .mint_sealed_address_space(testutil::fixture_layout(launch(), assembly()))
+            .unwrap();
+        let space_handle = install_kernel_handle(&mut source, space).unwrap();
+        assert_eq!(
+            auth.start_prepare(
+                &mut source,
+                authority,
+                &testutil::fixture_words(launch(), assembly(), package()),
+                space_handle,
+                TransferMode::Move,
+                Deadline::new(50, 3),
+                epoch(),
+            ),
+            Err(KernelStatus::StaleHandle)
+        );
+        // 原子：AS 仍 Sealed，可被新 authority 使用。
+        let new_authority = auth
+            .mint_launch_authority(testutil::fixture_scope(package()))
+            .unwrap();
+        let mut source2: HandleTable<4> = HandleTable::new();
+        assert!(testutil::prepare_launch(
+            &mut auth,
+            &mut source2,
+            new_authority,
+            space,
+            &testutil::fixture_words(launch(), assembly(), package()),
+            epoch(),
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn revocation_epoch_must_be_strictly_monotonic_and_retire_at_max() {
+        let mut auth = Auth::new(NoopPublication);
+        let authority = auth
+            .mint_launch_authority(testutil::fixture_scope(package()))
+            .unwrap();
+        assert_eq!(auth.set_authority_revocation_epoch(authority, 1), Ok(()));
+        // 倒退与相等一律拒绝，不赋旧值。
+        assert_eq!(
+            auth.set_authority_revocation_epoch(authority, 0),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(
+            auth.set_authority_revocation_epoch(authority, 1),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(auth.set_authority_revocation_epoch(authority, 2), Ok(()));
+
+        // 推进到 u32::MAX：authority generation 退役，不回绕。
+        assert_eq!(
+            auth.set_authority_revocation_epoch(authority, u32::MAX),
+            Ok(())
+        );
+        assert_eq!(
+            auth.authority_usage(authority),
+            Err(KernelStatus::StaleHandle)
+        );
+    }
+
+    #[test]
+    fn execution_class_none_is_rejected_at_mint_and_prepare() {
+        // mint 拒绝 None scope（InvalidDescriptor）。
+        let mut auth = Auth::new(NoopPublication);
+        assert_eq!(
+            auth.mint_launch_authority(LaunchAuthorityScope {
+                execution_class: ExecutionClass::None,
+                ..testutil::fixture_scope(package())
+            }),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        // descriptor 侧防御：合法 scope + None class 的 descriptor 拒绝
+        // （原子，无任何状态变化）。
+        let mut auth = Auth::new(NoopPublication);
+        let mut source: HandleTable<4> = HandleTable::new();
+        let authority = auth
+            .mint_launch_authority(testutil::fixture_scope(package()))
+            .unwrap();
+        let space = auth
+            .mint_sealed_address_space(testutil::fixture_layout(launch(), assembly()))
+            .unwrap();
+        let space_handle = install_kernel_handle(&mut source, space).unwrap();
+        let mut words = testutil::fixture_words(launch(), assembly(), package());
+        words[3] = KERNEL_ABI_REVISION as u64; // class 0 (None)
+        assert_eq!(
+            auth.start_prepare(
+                &mut source,
+                authority,
+                &words,
+                space_handle,
+                TransferMode::Move,
+                Deadline::new(50, 3),
+                epoch(),
+            ),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(auth.authority_usage(authority), Ok((2, 0)));
+        assert_eq!(
+            source
+                .resolve(space_handle, HandleType::AddressSpace, Rights::NONE)
+                .unwrap()
+                .object,
+            space
+        );
+    }
+
+    /// 模拟 production reservation 语义的 fake 发布器：记录 reserve/preflight/
+    /// release 序列，并可按需在 preflight 拒绝（旧 generation reservation）。
+    #[derive(Default)]
+    struct FakePublication {
+        reserved: bool,
+        preflight_reject: bool,
+        reserve_calls: usize,
+        release_calls: usize,
+    }
+
+    impl ProcessPublicationAccess for FakePublication {
+        fn reserve_launch_slots(
+            &mut self,
+            _process: ObjectRef,
+            _thread: ObjectRef,
+        ) -> Result<(), KernelStatus> {
+            if self.reserved {
+                return Err(KernelStatus::ResourceExhausted);
+            }
+            self.reserved = true;
+            self.reserve_calls += 1;
+            Ok(())
+        }
+
+        fn preflight_commit(
+            &mut self,
+            _process: ObjectRef,
+            _thread: ObjectRef,
+        ) -> Result<(), KernelStatus> {
+            if !self.reserved || self.preflight_reject {
+                return Err(KernelStatus::StalePermit);
+            }
+            Ok(())
+        }
+
+        fn commit_thread_ready(&mut self, _publication: InitialThreadPublication) {
+            self.reserved = false;
+        }
+
+        fn commit_process_live(&mut self, _publication: ProcessPublication) {}
+
+        fn release_launch_slots(&mut self, _process: ObjectRef, _thread: ObjectRef) {
+            self.reserved = false;
+            self.release_calls += 1;
+        }
+    }
+
+    type FakeAuth = StartCommitAuthority<2, 2, 2, 4, 2, 2, FakePublication>;
+
+    #[test]
+    fn production_reservation_is_reserved_preflighted_and_released() {
+        let mut auth = FakeAuth::new(FakePublication::default());
+        let mut source: HandleTable<4> = HandleTable::new();
+        let authority = auth
+            .mint_launch_authority(testutil::fixture_scope(package()))
+            .unwrap();
+        let space = auth
+            .mint_sealed_address_space(testutil::fixture_layout(launch(), assembly()))
+            .unwrap();
+        let words = testutil::fixture_words(launch(), assembly(), package());
+        let PreparedLaunch { process, permit } =
+            testutil::prepare_launch(&mut auth, &mut source, authority, space, &words, epoch())
+                .unwrap();
+        let process = testutil::resolve_ref(&source, process, HandleType::Process).unwrap();
+        let permit = testutil::resolve_ref(&source, permit, HandleType::StartPermit).unwrap();
+        assert!(auth.publication.reserved);
+
+        // commit 消费 reservation（发布后槽转正）。
+        let plan = auth
+            .start_commit_preflight(
+                &mut source,
+                permit,
+                &mut FakeObjects::new(),
+                Deadline::new(50, 3),
+            )
+            .unwrap();
+        let fact = auth.commit_start(&mut source, plan);
+        assert!(!auth.publication.reserved);
+        assert_eq!(auth.process_lifecycle(process), Ok(ProcessLifecycle::Live));
+        assert_eq!(fact.thread, auth.start_fact(process).unwrap().thread);
+    }
+
+    #[test]
+    fn production_reservation_reject_is_terminal_abort_at_preflight() {
+        // preflight 阶段 fake 拒绝（旧 generation reservation）-> terminal
+        // abort：StartFailed + staging 回滚，无任何发布。
+        let mut auth = FakeAuth::new(FakePublication::default());
+        let mut source: HandleTable<4> = HandleTable::new();
+        let authority = auth
+            .mint_launch_authority(testutil::fixture_scope(package()))
+            .unwrap();
+        let space = auth
+            .mint_sealed_address_space(testutil::fixture_layout(launch(), assembly()))
+            .unwrap();
+        let words = testutil::fixture_words(launch(), assembly(), package());
+        let PreparedLaunch { process, permit } =
+            testutil::prepare_launch(&mut auth, &mut source, authority, space, &words, epoch())
+                .unwrap();
+        let process = testutil::resolve_ref(&source, process, HandleType::Process).unwrap();
+        let permit = testutil::resolve_ref(&source, permit, HandleType::StartPermit).unwrap();
+        let original = source
+            .issue(object(HandleType::File, 7, 1), grant(READ, 1))
+            .unwrap();
+        let mut objects = FakeObjects::new();
+        stage(
+            &mut auth,
+            &mut source,
+            permit,
+            original,
+            TransferMode::Move,
+            0,
+            &mut objects,
+        )
+        .unwrap();
+
+        auth.publication.preflight_reject = true;
+        assert!(matches!(
+            auth.start_commit_preflight(&mut source, permit, &mut objects, Deadline::new(50, 3)),
+            Err(KernelStatus::StalePermit)
+        ));
+        assert_eq!(
+            auth.process_lifecycle(process),
+            Ok(ProcessLifecycle::StartFailed)
+        );
+        assert!(source.resolve(original, HandleType::File, READ).is_ok());
+        assert_eq!(auth.handles(process).unwrap().pending(), 0);
+        // abort 路径释放 reservation。
+        auth.publication.preflight_reject = false;
+        auth.declare_exit(
+            process,
+            exit_id(),
+            TerminationCause::StartFailed,
+            TerminationActor::Kernel,
+            0,
+        )
+        .unwrap();
+        assert!(!auth.publication.reserved);
+        assert_eq!(auth.publication.release_calls, 1);
+    }
+
+    #[test]
+    fn reserve_failure_makes_start_prepare_atomic() {
+        // fake 的 reserve 失败（槽被占）-> StartPrepare 失败，不留部分预留、
+        // 不留下 Process/permit，AS handle 原样保留。
+        let mut auth = FakeAuth::new(FakePublication::default());
+        auth.publication.reserved = true; // production 槽已被其它路径占用
+        let mut source: HandleTable<4> = HandleTable::new();
+        let authority = auth
+            .mint_launch_authority(testutil::fixture_scope(package()))
+            .unwrap();
+        let space = auth
+            .mint_sealed_address_space(testutil::fixture_layout(launch(), assembly()))
+            .unwrap();
+        let words = testutil::fixture_words(launch(), assembly(), package());
+        let space_handle = install_kernel_handle(&mut source, space).unwrap();
+        assert_eq!(
+            auth.start_prepare(
+                &mut source,
+                authority,
+                &words,
+                space_handle,
+                TransferMode::Move,
+                Deadline::new(50, 3),
+                epoch(),
+            ),
+            Err(KernelStatus::ResourceExhausted)
+        );
+        assert_eq!(
+            source
+                .resolve(space_handle, HandleType::AddressSpace, Rights::NONE)
+                .unwrap()
+                .object,
+            space
+        );
+        assert_eq!(auth.authority_usage(authority), Ok((2, 0)));
+        assert_eq!(
+            auth.processes
+                .iter()
+                .filter(|s| matches!(s, ProcessSlot::Prepared { .. }))
+                .count(),
+            0
+        );
+        assert_eq!(auth.publication.reserve_calls, 0);
+    }
+
+    #[test]
+    fn commit_start_is_infallible_and_half_commit_is_unconstructible() {
+        // commit_start 不返回 Result（编译期）；preflight 失败路径不产生任何
+        // 发布 mutation——唯一 mutation 是 terminal abort 的原子清理。
+        let mut auth = Auth::new(NoopPublication);
+        let mut source: HandleTable<4> = HandleTable::new();
+        let (_, process, permit) = prepared(&mut auth, &mut source);
+        let original = source
+            .issue(object(HandleType::File, 7, 1), grant(READ, 1))
+            .unwrap();
+        let mut objects = FakeObjects::new();
+        stage(
+            &mut auth,
+            &mut source,
+            permit,
+            original,
+            TransferMode::Move,
+            0,
+            &mut objects,
+        )
+        .unwrap();
+
+        // staged grant revocation：preflight 失败（terminal abort），
+        // handles 从未发布、Thread 从未 Ready、permit 从未 Consumed。
+        objects.revocation = RevocationStamp::new(11, 10);
+        assert!(matches!(
+            auth.start_commit_preflight(&mut source, permit, &mut objects, Deadline::new(50, 3),),
+            Err(KernelStatus::OperationDenied)
+        ));
+        assert_eq!(
+            auth.process_lifecycle(process),
+            Ok(ProcessLifecycle::StartFailed)
+        );
+        assert_eq!(auth.handles(process).unwrap().pending(), 0);
+        assert_eq!(auth.handles(process).unwrap().occupied(), 0);
+        assert!(source.resolve(original, HandleType::File, READ).is_ok());
+        // Thread 未发布 Ready：finalize 释放 1 个 thread（Created -> 释放）。
+        let exit = exit_id();
+        auth.declare_exit(
+            process,
+            exit,
+            TerminationCause::StartFailed,
+            TerminationActor::Kernel,
+            0,
+        )
+        .unwrap();
+        finish_reclaim(&mut auth, process, exit);
+        let finalized = auth.finalize(process, exit, &mut objects).unwrap();
+        assert_eq!(finalized.threads_released, 1);
+    }
 }
