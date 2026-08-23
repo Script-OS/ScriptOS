@@ -1973,8 +1973,17 @@ mod tests {
     type Replies = ReplyArena<4>;
     type Core = WaitCore<2, 10, 8>;
     type Table = HandleTable<8>;
-    type Life =
-        crate::lifecycle::StartCommitAuthority<2, 2, 2, 4, 2, 2, crate::lifecycle::NoopPublication>;
+    type Life = crate::lifecycle::StartCommitAuthority<
+        2,
+        2,
+        2,
+        4,
+        2,
+        2,
+        crate::lifecycle::NoopPublication,
+        // host 测试小页池（2 AS × 17 页推导），不得继承 production 默认容量。
+        34,
+    >;
 
     struct Policy;
 

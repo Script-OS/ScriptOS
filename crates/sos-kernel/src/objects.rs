@@ -107,7 +107,7 @@ mod tests {
     };
     use security::{Deadline, GrantBounds, GrantCeiling};
 
-    type Life = StartCommitAuthority<1, 1, 1, 4, 1, 1, NoopPublication>;
+    type Life = StartCommitAuthority<1, 1, 1, 4, 1, 1, NoopPublication, 17>;
     type Objects = ObjectAuthority<2, 64>;
 
     fn grant() -> GrantCeiling {

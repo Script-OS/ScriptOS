@@ -1123,8 +1123,18 @@ mod tests {
         );
     }
 
-    type Life =
-        crate::lifecycle::StartCommitAuthority<2, 2, 2, 4, 2, 2, crate::lifecycle::NoopPublication>;
+    type Life = crate::lifecycle::StartCommitAuthority<
+        2,
+        2,
+        2,
+        4,
+        2,
+        2,
+        crate::lifecycle::NoopPublication,
+        // host 测试按槽位取小页池（2 AS × 17 页推导），不得继承 production
+        // 默认容量——大池内嵌会溢出测试线程栈（C1-B boot 栈同类纪律）。
+        34,
+    >;
     type Permits = PublicationPermitArena<2>;
 
     fn start_live(life: &mut Life, package: u64) -> ObjectRef {
