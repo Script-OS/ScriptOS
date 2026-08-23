@@ -23,8 +23,11 @@
 //! fault 路径零临时分配；低内存 reserve 语义由"有界 arena + 不分配"保证。
 
 use crate::capability::ObjectRef;
-use crate::lifecycle::{AddressSpaceId, MappingId, WorkspaceId};
+use crate::lifecycle::{
+    AddressSpaceId, LifecycleEpoch, MappingId, PackageInstanceId, UserId, WorkspaceId,
+};
 use crate::vm::{self, PAGE_SIZE};
+use crate::wait::ThreadKey;
 use shared::kernel_abi::{HandleType, KernelStatus};
 
 /// MM endpoint 发布的 ready epoch。0 = 未就绪（binding 不合法）。
@@ -204,6 +207,155 @@ pub enum MemoryViolationReason {
     SupervisorFault,
 }
 
+/// 内核派发前的结构化拒绝（不排队、不产生 IPC、不占用 FaultWait 槽）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FaultRejectReason {
+    /// Thread 未注册或键不匹配（无内核铸造的 binding 记录）。
+    ThreadNotBound,
+    /// 注册的 AddressSpace 已不在本 authority（generation 不匹配/未注册）。
+    SpaceNotBound,
+    /// 该 Thread 的 FaultWait 槽已被一个 pending fault 占用（结构性单槽）。
+    ThreadFaultPending,
+    /// FaultBudgetPolicy 超限（每 Thread/每 AS 有界；0 = fail-closed）。
+    BudgetExhausted,
+    /// AS 已 freeze 提交：不再接受新 fault。
+    SpaceFrozen,
+    /// pager 死亡后 binding 失效：fail-closed 拒绝新 fault。
+    PagerDead,
+}
+
+/// fault 派发的决定：派发（thread 进入 FaultBlocked）或内核结构化终局。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DispatchDecision {
+    /// 已派发：FaultWait 槽被占用，可信 FaultContext 交予 MM。
+    Dispatched(FaultContext),
+    /// 内核直接 MemoryViolation（既决事实；C3 决定 D90 处置）。
+    Violation(MemoryViolationReason),
+    /// 结构化拒绝（budget/未注册/冻结/pager 死亡）：不无界排队。
+    Rejected(FaultRejectReason),
+}
+
+/// 内核铸造的一次性 fault 回复句柄（exact fault bound；内核内部句柄，不
+/// 新增 wire HandleType）。字段私有：只有本 authority 能铸造；MM 只能回传
+/// 从 FaultContext 收到的句柄，stale/duplicate/replay 全部结构化拒绝。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FaultReplyHandle {
+    slot: u32,
+    generation: u32,
+}
+
+impl FaultReplyHandle {
+    const fn from_fault(fault: FaultId) -> Self {
+        Self {
+            slot: fault.slot,
+            generation: fault.generation,
+        }
+    }
+}
+
+/// 内核从 thread 槽/generation 产生的 fault 身份（不可猜、不可重放）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FaultId {
+    pub slot: u32,
+    pub generation: u32,
+}
+
+/// fault 发生的执行上下文（内核从注册对象生成，不接受调用方自报）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FaultOrigin {
+    pub user: UserId,
+    pub workspace: WorkspaceId,
+    pub package_instance: PackageInstanceId,
+}
+
+/// 页计费归属（§2.19.6 ChargeOwner；从 origin 派生）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChargeOwner {
+    pub workspace: WorkspaceId,
+    pub package_instance: PackageInstanceId,
+}
+
+/// 内核生成的可信 FaultContext（§2.19.6 字段集）。全部身份/epoch 字段来自
+/// 内核注册对象与视图快照；调用方只提供 trap 事实（地址/PC/access/kind/
+/// supervisor 标记）与 thread 路由键。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FaultContext {
+    pub fault: FaultId,
+    pub process: ObjectRef,
+    pub lifecycle_epoch: LifecycleEpoch,
+    pub thread: ObjectRef,
+    pub address_space: AddressSpaceId,
+    pub pager_epoch: PagerEpoch,
+    pub mapping: MappingId,
+    pub mapping_epoch: u32,
+    pub fault_page_gva: u64,
+    pub instruction_pc: u64,
+    pub access: AccessKind,
+    pub kind: FaultKind,
+    pub origin: FaultOrigin,
+    pub charge_owner: ChargeOwner,
+    pub reply: FaultReplyHandle,
+}
+
+/// MM 的 Fail 结果分类（§2.19.7）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FaultFailReason {
+    BackingUnavailable,
+    IntegrityViolation,
+}
+
+/// InstallPage 的 resident 页引用：内核只做机械一致性校验（对象身份/
+/// workspace/share 与视图精确一致），PTE 安装与页引用生命周期属 C3。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ResidentPageRef {
+    pub object: MemoryObjectId,
+    pub share: PageShareMode,
+    pub workspace: WorkspaceId,
+}
+
+/// §2.19.7 InstallPage：reply 已固定目标进程与 GVA（不携带任意 pid/va）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InstallPage {
+    /// 本 fault 页在视图对象内的页下标（必须精确等于 fault 页偏移）。
+    pub object_page_index: u64,
+    /// 最终权限：不得超过视图/对象天花板；X 只来自 sealed executable。
+    pub final_permissions: MappingViewPerms,
+    /// MM 认为当前有效的 mapping epoch（必须等于内核视图 epoch）。
+    pub expected_mapping_epoch: u32,
+    pub resident: ResidentPageRef,
+}
+
+/// MM 的 typed 回复结果（§2.19.7 Install/Reject/Fail/Cancel）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FaultReplyResult {
+    Install(InstallPage),
+    Reject(MemoryViolationReason),
+    Fail(FaultFailReason),
+    Cancel,
+}
+
+/// 一次性 reply 的终态（内核机械校验通过后的结构化结果）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FaultReplyOutcome {
+    Installed,
+    Rejected(MemoryViolationReason),
+    Failed(FaultFailReason),
+    Cancelled,
+}
+
+/// 每 Thread 内嵌 FaultWait 槽的观察相位。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FaultWaitPhase {
+    /// 槽空闲/代际耗尽（thread 未注册或已释放）。
+    Unbound,
+    /// 已注册、无 pending fault。
+    Bound,
+    /// FaultBlocked：至多一个 pending fault。
+    Pending,
+    /// 上一个 fault 的终态（已被消费的 one-shot 结果，供观察）。
+    Terminal(FaultReplyOutcome),
+}
+
 /// 注册 AS 的 fault 观察相位。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AddressSpaceFaultPhase {
@@ -244,6 +396,57 @@ impl<const VIEWS: usize> AddressSpaceFaultSlot<VIEWS> {
     }
 }
 
+/// 内核铸造的 thread → fault 上下文绑定（bind_thread 注册；C3 在
+/// StartCommit 发布 gate 内、从 lifecycle 权威的 kernel-stamped 事实构造）。
+#[derive(Clone, Copy)]
+struct FaultThreadBinding {
+    thread: ThreadKey,
+    process: ObjectRef,
+    lifecycle_epoch: LifecycleEpoch,
+    address_space: AddressSpaceId,
+    origin: FaultOrigin,
+}
+
+/// 一次 pending fault 的内核记录（dispatch 快照；身份与 epoch 全部来自
+/// 注册对象，不是调用方自报）。fault 事实（PC/access/kind）只进入派发给
+/// MM 的 FaultContext；内核 reply 校验只需要页/映射/epoch 快照。
+#[derive(Clone, Copy)]
+struct FaultRecord {
+    binding: FaultThreadBinding,
+    pager_epoch: PagerEpoch,
+    mapping: MappingId,
+    mapping_epoch: u32,
+    fault_page_gva: u64,
+}
+
+/// 每 Thread 内嵌的 FaultWait 槽（固定数组；fault 路径零临时分配）。
+/// `generation` 是每槽单调 fault 代际：FaultId/FaultReplyHandle 由此产生，
+/// stale/replay 按代际结构化拒绝。
+#[derive(Clone, Copy)]
+enum FaultWaitSlot {
+    /// thread 未注册/已释放；`next_generation` 是下一个 fault 代际。
+    Idle {
+        next_generation: u32,
+    },
+    /// 已注册、无 pending fault；`next_fault_generation` 同代际计数器。
+    Bound {
+        binding: FaultThreadBinding,
+        next_fault_generation: u32,
+    },
+    /// FaultBlocked：至多一个 pending fault。
+    Pending {
+        generation: u32,
+        record: FaultRecord,
+    },
+    /// 已消费的 one-shot 终态（保留供观察；重复 reply = AlreadyCompleted）。
+    Terminal {
+        generation: u32,
+        record: FaultRecord,
+        outcome: FaultReplyOutcome,
+    },
+    Retired,
+}
+
 /// PAGER-1 内核侧 fault 派发权威。`THREADS`/`ADDRESS_SPACES`/`VIEWS` 是实现
 /// 参数（production 容量由 C3 接入时按真实表核算）；每 Thread 内嵌一个
 /// FaultWait 槽，fault 路径零临时分配。
@@ -252,6 +455,7 @@ pub struct FaultDispatchAuthority<
     const ADDRESS_SPACES: usize,
     const VIEWS: usize,
 > {
+    threads: [FaultWaitSlot; THREADS],
     address_spaces: [AddressSpaceFaultSlot<VIEWS>; ADDRESS_SPACES],
 }
 
@@ -260,6 +464,7 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
 {
     pub const fn new() -> Self {
         Self {
+            threads: [FaultWaitSlot::Idle { next_generation: 1 }; THREADS],
             address_spaces: [AddressSpaceFaultSlot::vacant(); ADDRESS_SPACES],
         }
     }
@@ -402,6 +607,424 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
         Ok(slot.pending)
     }
 
+    /// 注册 thread → fault 上下文绑定（内核铸造路径；C3 在 StartCommit 发布
+    /// gate 内、以 lifecycle 权威的 kernel-stamped 事实构造 identity 与
+    /// origin，不接受调用方自报）。要求 AS 已注册且 generation 匹配；同一
+    /// thread 重复注册幂等拒绝，槽占用/代际耗尽结构化拒绝。
+    #[allow(clippy::too_many_arguments)]
+    pub fn bind_thread(
+        &mut self,
+        thread: ThreadKey,
+        process: ObjectRef,
+        lifecycle_epoch: LifecycleEpoch,
+        address_space: AddressSpaceId,
+        origin: FaultOrigin,
+    ) -> Result<(), KernelStatus> {
+        if thread.generation == 0
+            || process.kind != HandleType::Process
+            || process.generation == 0
+            || lifecycle_epoch.raw() == 0
+            || origin.workspace.raw() == 0
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        // binding 在 StartCommit 前随 seal 事实安装；未注册 AS 不可绑定。
+        if locate_registered(&self.address_spaces, address_space).is_err() {
+            return Err(KernelStatus::StaleHandle);
+        }
+        let Some(slot) = self.threads.get_mut(thread.slot as usize) else {
+            return Err(KernelStatus::InvalidHandle);
+        };
+        match *slot {
+            FaultWaitSlot::Idle { next_generation } => {
+                *slot = FaultWaitSlot::Bound {
+                    binding: FaultThreadBinding {
+                        thread,
+                        process,
+                        lifecycle_epoch,
+                        address_space,
+                        origin,
+                    },
+                    next_fault_generation: next_generation,
+                };
+                Ok(())
+            }
+            FaultWaitSlot::Bound { binding, .. } if binding.thread == thread => {
+                Err(KernelStatus::AlreadyCompleted)
+            }
+            FaultWaitSlot::Bound { .. }
+            | FaultWaitSlot::Pending { .. }
+            | FaultWaitSlot::Terminal { .. } => Err(KernelStatus::OperationDenied),
+            FaultWaitSlot::Retired => Err(KernelStatus::ResourceExhausted),
+        }
+    }
+
+    /// 释放 thread 槽（D90 finalize 的 fault 面；C3 在 release gate 内调用，
+    /// 幂等）。pending fault 以 Cancelled 终态回收（FaultWait 不泄漏、不
+    /// 无限等待）；Terminal 保留的终态随释放一并交回。
+    pub fn release_thread(
+        &mut self,
+        thread: ThreadKey,
+    ) -> Result<Option<FaultReplyOutcome>, KernelStatus> {
+        enum Action {
+            Free,
+            FreeBound {
+                next_generation: u32,
+            },
+            CancelPending {
+                generation: u32,
+                record: FaultRecord,
+            },
+            FreeTerminal {
+                generation: u32,
+                outcome: FaultReplyOutcome,
+            },
+            Foreign,
+        }
+        let action = match self.threads.get(thread.slot as usize) {
+            None => return Err(KernelStatus::InvalidHandle),
+            Some(FaultWaitSlot::Idle { .. }) | Some(FaultWaitSlot::Retired) => Action::Free,
+            Some(FaultWaitSlot::Bound {
+                binding,
+                next_fault_generation,
+            }) if binding.thread == thread => Action::FreeBound {
+                next_generation: *next_fault_generation,
+            },
+            Some(FaultWaitSlot::Pending { generation, record })
+                if record.binding.thread == thread =>
+            {
+                Action::CancelPending {
+                    generation: *generation,
+                    record: *record,
+                }
+            }
+            Some(FaultWaitSlot::Terminal {
+                generation,
+                record,
+                outcome,
+            }) if record.binding.thread == thread => Action::FreeTerminal {
+                generation: *generation,
+                outcome: *outcome,
+            },
+            Some(_) => Action::Foreign,
+        };
+        match action {
+            Action::Free => Ok(None),
+            Action::FreeBound { next_generation } => {
+                self.threads[thread.slot as usize] = FaultWaitSlot::Idle { next_generation };
+                Ok(None)
+            }
+            Action::CancelPending { generation, record } => {
+                self.decrement_pending(record.binding.address_space);
+                self.threads[thread.slot as usize] = recycle_fault_slot(generation);
+                Ok(Some(FaultReplyOutcome::Cancelled))
+            }
+            Action::FreeTerminal {
+                generation,
+                outcome,
+            } => {
+                self.threads[thread.slot as usize] = recycle_fault_slot(generation);
+                Ok(Some(outcome))
+            }
+            Action::Foreign => Err(KernelStatus::StaleHandle),
+        }
+    }
+
+    /// fault 派发（C3 在 trap 内、Running → FaultBlocked 的同一 gate 调用）。
+    ///
+    /// 调用方只提供 trap 事实与 thread 路由键；Process/Thread/AddressSpace/
+    /// pager/mapping/epoch/origin/charge owner 全部由内核从注册对象与视图
+    /// 生成。判定顺序：supervisor 永不派发 → thread/AS 注册 → 冻结/pager
+    /// 存活 → budget → view 命中与 MaxPermissions；不派发的 fault 走内核
+    /// MemoryViolation 决策或结构化拒绝，不产生 IPC、不占用 FaultWait 槽。
+    pub fn dispatch_fault(
+        &mut self,
+        thread: ThreadKey,
+        fault_page_gva: u64,
+        instruction_pc: u64,
+        access: AccessKind,
+        kind: FaultKind,
+        supervisor: bool,
+    ) -> DispatchDecision {
+        if supervisor {
+            // 内核态 fault 永远不能伪装成用户 fault 派发给 MM。
+            return DispatchDecision::Violation(MemoryViolationReason::SupervisorFault);
+        }
+        // —— 判定（全只读，无 mutation）——
+        enum Ready {
+            Fresh(FaultThreadBinding, u32),
+            Next(FaultThreadBinding, u32),
+        }
+        let ready = match self.threads.get(thread.slot as usize) {
+            None | Some(FaultWaitSlot::Idle { .. }) | Some(FaultWaitSlot::Retired) => {
+                return DispatchDecision::Rejected(FaultRejectReason::ThreadNotBound);
+            }
+            Some(FaultWaitSlot::Bound {
+                binding,
+                next_fault_generation,
+            }) => {
+                if binding.thread != thread {
+                    return DispatchDecision::Rejected(FaultRejectReason::ThreadNotBound);
+                }
+                Ready::Fresh(*binding, *next_fault_generation)
+            }
+            Some(FaultWaitSlot::Pending { record, .. }) => {
+                if record.binding.thread != thread {
+                    return DispatchDecision::Rejected(FaultRejectReason::ThreadNotBound);
+                }
+                return DispatchDecision::Rejected(FaultRejectReason::ThreadFaultPending);
+            }
+            Some(FaultWaitSlot::Terminal {
+                generation, record, ..
+            }) => {
+                if record.binding.thread != thread {
+                    return DispatchDecision::Rejected(FaultRejectReason::ThreadNotBound);
+                }
+                Ready::Next(record.binding, *generation)
+            }
+        };
+        let (binding, generation) = match ready {
+            Ready::Fresh(binding, generation) => (binding, generation),
+            Ready::Next(binding, generation) => {
+                let Some(next) = generation.checked_add(1) else {
+                    // 代际空间耗尽：不回绕、不重复旧代际（Retired 语义）。
+                    self.threads[thread.slot as usize] = FaultWaitSlot::Retired;
+                    return DispatchDecision::Rejected(FaultRejectReason::BudgetExhausted);
+                };
+                (binding, next)
+            }
+        };
+        if generation == u32::MAX {
+            // 最后一个可用代际留给 slot 生命周期边界，不签发 fault。
+            return DispatchDecision::Rejected(FaultRejectReason::BudgetExhausted);
+        }
+        let space_slot = match self.address_spaces.get(binding.address_space.slot as usize) {
+            Some(slot)
+                if slot.generation == binding.address_space.generation
+                    && slot.binding.is_some() =>
+            {
+                slot
+            }
+            _ => return DispatchDecision::Rejected(FaultRejectReason::SpaceNotBound),
+        };
+        if space_slot.frozen {
+            return DispatchDecision::Rejected(FaultRejectReason::SpaceFrozen);
+        }
+        if !space_slot.pager_valid {
+            return DispatchDecision::Rejected(FaultRejectReason::PagerDead);
+        }
+        let budget = space_slot
+            .binding
+            .expect("registered slot carries a binding")
+            .budget;
+        if budget.per_thread == 0
+            || budget.per_address_space == 0
+            || space_slot.pending >= budget.per_address_space
+        {
+            return DispatchDecision::Rejected(FaultRejectReason::BudgetExhausted);
+        }
+        // view 判定先行：不派发的 fault 是既决 MemoryViolation。
+        let view = match self.classify_fault(binding.address_space, fault_page_gva, access) {
+            Ok(view) => view,
+            Err(reason) => return DispatchDecision::Violation(reason),
+        };
+        // —— 提交（同一 gate 内一次完成）——
+        let fault = FaultId {
+            slot: thread.slot,
+            generation,
+        };
+        let record = FaultRecord {
+            binding,
+            pager_epoch: space_slot
+                .binding
+                .expect("registered slot carries a binding")
+                .epoch,
+            mapping: view.mapping,
+            mapping_epoch: view.epoch,
+            fault_page_gva: fault_page_gva & !(PAGE_SIZE - 1),
+        };
+        let pager_epoch = record.pager_epoch;
+        let thread_slot = &mut self.threads[thread.slot as usize];
+        *thread_slot = FaultWaitSlot::Pending { generation, record };
+        let space_slot = &mut self.address_spaces[binding.address_space.slot as usize];
+        debug_assert!(space_slot.pending < u32::MAX);
+        space_slot.pending += 1;
+        DispatchDecision::Dispatched(FaultContext {
+            fault,
+            process: binding.process,
+            lifecycle_epoch: binding.lifecycle_epoch,
+            thread: ObjectRef::new(HandleType::Thread, thread.slot, thread.generation)
+                .expect("matched binding carries a non-zero thread generation"),
+            address_space: binding.address_space,
+            pager_epoch,
+            mapping: view.mapping,
+            mapping_epoch: view.epoch,
+            fault_page_gva: record.fault_page_gva,
+            instruction_pc,
+            access,
+            kind,
+            origin: binding.origin,
+            charge_owner: ChargeOwner {
+                workspace: binding.origin.workspace,
+                package_instance: binding.origin.package_instance,
+            },
+            reply: FaultReplyHandle::from_fault(fault),
+        })
+    }
+
+    /// 一次性 fault 回复（C3 把 MM 的 typed 结果送回；唯一 terminal 线性化
+    /// 点）。stale/duplicate/replay 结构化拒绝且不改变已消费状态；pager
+    /// 死亡/freeze/撤销竞争后到者失败、既有结果不被覆盖。
+    pub fn reply_fault(
+        &mut self,
+        handle: FaultReplyHandle,
+        result: FaultReplyResult,
+    ) -> Result<FaultReplyOutcome, KernelStatus> {
+        // one-shot 状态检查（先只读，不消费）。
+        let (generation, record) = match self.threads.get(handle.slot as usize) {
+            None => return Err(KernelStatus::InvalidHandle),
+            Some(FaultWaitSlot::Pending { generation, record })
+                if *generation == handle.generation =>
+            {
+                (*generation, *record)
+            }
+            Some(FaultWaitSlot::Pending { .. }) => return Err(KernelStatus::StaleHandle),
+            Some(FaultWaitSlot::Terminal { generation, .. })
+                if *generation == handle.generation =>
+            {
+                return Err(KernelStatus::AlreadyCompleted);
+            }
+            Some(_) => return Err(KernelStatus::StaleHandle),
+        };
+        // binding/AS 当前事实重查（dispatch 快照 vs 内核现状）。
+        let space_slot = match self
+            .address_spaces
+            .get(record.binding.address_space.slot as usize)
+        {
+            Some(slot)
+                if slot.generation == record.binding.address_space.generation
+                    && slot.binding.is_some() =>
+            {
+                slot
+            }
+            _ => return Err(KernelStatus::StaleHandle),
+        };
+        if !space_slot.pager_valid {
+            // pager 死亡后 binding 失效：FaultWait 保留，reply 结构化失败。
+            return Err(KernelStatus::ProviderDead);
+        }
+        let outcome = match result {
+            // MM 的 Cancel 与内核终态合意：冻结与否都消费 one-shot。
+            FaultReplyResult::Cancel => FaultReplyOutcome::Cancelled,
+            other => {
+                if space_slot.frozen {
+                    // freeze 先赢：Install/Reject/Fail 以 Cancelled 结构化
+                    // 失败，FaultWait 保留到 release_thread 回收。
+                    return Err(KernelStatus::Cancelled);
+                }
+                match other {
+                    FaultReplyResult::Install(install) => {
+                        // mapping/revoke 竞争：视图必须仍覆盖该 fault 页且
+                        // 仍是同一 mapping/epoch；后到者失败，不覆盖既有结果。
+                        let Some(view) = locate_view(&space_slot.views, record.fault_page_gva)
+                        else {
+                            return Err(KernelStatus::OperationDenied);
+                        };
+                        if view.mapping != record.mapping {
+                            return Err(KernelStatus::OperationDenied);
+                        }
+                        if view.epoch != record.mapping_epoch {
+                            // 已撤销+重装（epoch 前进）：reply 引用旧 mapping。
+                            return Err(KernelStatus::StaleHandle);
+                        }
+                        if install.expected_mapping_epoch != view.epoch {
+                            return Err(KernelStatus::StaleHandle);
+                        }
+                        validate_install(&view, record.fault_page_gva, &install)?;
+                        FaultReplyOutcome::Installed
+                    }
+                    FaultReplyResult::Reject(reason) => FaultReplyOutcome::Rejected(reason),
+                    FaultReplyResult::Fail(reason) => FaultReplyOutcome::Failed(reason),
+                    FaultReplyResult::Cancel => unreachable!("Cancel handled above"),
+                }
+            }
+        };
+        self.terminalize(handle.slot as usize, generation, record, outcome);
+        Ok(outcome)
+    }
+
+    /// 内核回收一个仍 pending 的 fault（pager 死亡/binding 失效后的恢复面；
+    /// 不无限等待）。只有 pending 可回收；已消费终态 = AlreadyCompleted。
+    pub fn reclaim_fault(
+        &mut self,
+        handle: FaultReplyHandle,
+    ) -> Result<FaultReplyOutcome, KernelStatus> {
+        let (generation, record) = match self.threads.get(handle.slot as usize) {
+            None => return Err(KernelStatus::InvalidHandle),
+            Some(FaultWaitSlot::Pending { generation, record })
+                if *generation == handle.generation =>
+            {
+                (*generation, *record)
+            }
+            Some(FaultWaitSlot::Pending { .. }) => return Err(KernelStatus::StaleHandle),
+            Some(FaultWaitSlot::Terminal { generation, .. })
+                if *generation == handle.generation =>
+            {
+                return Err(KernelStatus::AlreadyCompleted);
+            }
+            Some(_) => return Err(KernelStatus::StaleHandle),
+        };
+        self.terminalize(
+            handle.slot as usize,
+            generation,
+            record,
+            FaultReplyOutcome::Cancelled,
+        );
+        Ok(FaultReplyOutcome::Cancelled)
+    }
+
+    /// 每 Thread FaultWait 槽的观察相位（测试与 PM 观察用，不进 wire）。
+    pub fn fault_state(&self, thread: ThreadKey) -> Result<FaultWaitPhase, KernelStatus> {
+        let Some(slot) = self.threads.get(thread.slot as usize) else {
+            return Err(KernelStatus::InvalidHandle);
+        };
+        match slot {
+            FaultWaitSlot::Idle { .. } | FaultWaitSlot::Retired => Ok(FaultWaitPhase::Unbound),
+            FaultWaitSlot::Bound { binding, .. } if binding.thread == thread => {
+                Ok(FaultWaitPhase::Bound)
+            }
+            FaultWaitSlot::Pending { record, .. } if record.binding.thread == thread => {
+                Ok(FaultWaitPhase::Pending)
+            }
+            FaultWaitSlot::Terminal {
+                outcome, record, ..
+            } if record.binding.thread == thread => Ok(FaultWaitPhase::Terminal(*outcome)),
+            _ => Err(KernelStatus::StaleHandle),
+        }
+    }
+
+    /// pending fault 的唯一 terminal 线性化点：消费 one-shot、AS budget 归还。
+    fn terminalize(
+        &mut self,
+        thread_slot: usize,
+        generation: u32,
+        record: FaultRecord,
+        outcome: FaultReplyOutcome,
+    ) {
+        self.decrement_pending(record.binding.address_space);
+        self.threads[thread_slot] = FaultWaitSlot::Terminal {
+            generation,
+            record,
+            outcome,
+        };
+    }
+
+    fn decrement_pending(&mut self, space: AddressSpaceId) {
+        let slot = &mut self.address_spaces[space.slot as usize];
+        debug_assert!(slot.pending > 0, "pending fault accounting underflow");
+        slot.pending -= 1;
+    }
+
     /// 派发前的机械判定：地址页是否落在某条 view 内且 access 未超
     /// MaxPermissions。只读判定，不产生任何 mutation/IPC；C3 的派发入口在
     /// 本判定之上叠加身份/budget/冻结检查。
@@ -525,6 +1148,59 @@ fn locate_view<const VIEWS: usize>(
     views.iter().flatten().copied().find(|view| {
         page >= view.base && page < view.base + view.size // 安装期已校验无溢出
     })
+}
+
+/// InstallPage 的内核机械校验（§2.19.7）：resident 与视图精确一致、exact
+/// fault page 绑定、FinalPermissions 不超过天花板、W+X 永禁、X 只来自
+/// sealed executable。
+fn validate_install(
+    view: &KernelMappingView,
+    fault_page: u64,
+    install: &InstallPage,
+) -> Result<(), KernelStatus> {
+    if install.resident.object != view.object
+        || install.resident.workspace != view.workspace
+        || install.resident.share != view.share
+    {
+        return Err(KernelStatus::OperationDenied);
+    }
+    // exact fault page 绑定：page index 必须等于本 fault 页在视图内的偏移。
+    let offset = fault_page
+        .checked_sub(view.base)
+        .ok_or(KernelStatus::OperationDenied)?;
+    let page_index = offset / PAGE_SIZE;
+    if page_index != install.object_page_index {
+        return Err(KernelStatus::OperationDenied);
+    }
+    let final_permissions = install.final_permissions;
+    if final_permissions.is_empty() {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+    if final_permissions.is_wx() {
+        return Err(KernelStatus::OperationDenied);
+    }
+    let max = view.max_perms;
+    if (final_permissions.read && !max.read)
+        || (final_permissions.write && !max.write)
+        || (final_permissions.execute && !max.execute)
+    {
+        return Err(KernelStatus::OperationDenied);
+    }
+    if final_permissions.execute && !view.code_sealed {
+        return Err(KernelStatus::OperationDenied);
+    }
+    if view.share == PageShareMode::ReadBorrowed && final_permissions.write {
+        return Err(KernelStatus::OperationDenied);
+    }
+    Ok(())
+}
+
+/// 槽代际推进（与其余 arena 的 recycle 一致）：耗尽即 Retired，不回绕。
+fn recycle_fault_slot(generation: u32) -> FaultWaitSlot {
+    match generation.checked_add(1) {
+        Some(next_generation) => FaultWaitSlot::Idle { next_generation },
+        None => FaultWaitSlot::Retired,
+    }
 }
 
 #[cfg(test)]
@@ -897,6 +1573,749 @@ mod tests {
         assert_eq!(
             authority.classify_fault(space_id(), CODE_BASE + 0x123, AccessKind::Read),
             Ok(code_view_with_epoch(1))
+        );
+    }
+
+    // ---- dispatch / FaultContext / FaultReply one-shot ----
+
+    fn origin() -> FaultOrigin {
+        FaultOrigin {
+            user: UserId::new(10).unwrap(),
+            workspace: WorkspaceId::new(20).unwrap(),
+            package_instance: PackageInstanceId::new(30).unwrap(),
+        }
+    }
+
+    fn process_ref() -> ObjectRef {
+        ObjectRef::new(HandleType::Process, 0, 1).unwrap()
+    }
+
+    fn thread_key() -> ThreadKey {
+        ThreadKey::new(0, 1).unwrap()
+    }
+
+    fn epoch() -> LifecycleEpoch {
+        LifecycleEpoch::new(3).unwrap()
+    }
+
+    fn bind(authority: &mut FaultAuthority, thread: ThreadKey) {
+        authority
+            .bind_thread(thread, process_ref(), epoch(), space_id(), origin())
+            .unwrap();
+    }
+
+    fn resident(object_slot: u32) -> ResidentPageRef {
+        ResidentPageRef {
+            object: MemoryObjectId {
+                slot: object_slot,
+                generation: 1,
+            },
+            share: PageShareMode::Private,
+            workspace: WorkspaceId::new(20).unwrap(),
+        }
+    }
+
+    fn install_code(page_index: u64) -> FaultReplyResult {
+        FaultReplyResult::Install(InstallPage {
+            object_page_index: page_index,
+            final_permissions: code_view().max_perms,
+            expected_mapping_epoch: 1,
+            resident: resident(7),
+        })
+    }
+
+    fn install_stack(page_index: u64) -> FaultReplyResult {
+        FaultReplyResult::Install(InstallPage {
+            object_page_index: page_index,
+            final_permissions: stack_view().max_perms,
+            expected_mapping_epoch: 2,
+            resident: resident(8),
+        })
+    }
+
+    fn dispatched_code(authority: &mut FaultAuthority, thread: ThreadKey) -> FaultContext {
+        match authority.dispatch_fault(
+            thread,
+            CODE_BASE + PAGE,
+            0x1234,
+            AccessKind::Execute,
+            FaultKind::NotPresent,
+            false,
+        ) {
+            DispatchDecision::Dispatched(context) => context,
+            other => panic!("expected dispatch, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn dispatch_builds_trusted_context_from_registered_state() {
+        let mut authority = registered();
+        bind(&mut authority, thread_key());
+        let context = dispatched_code(&mut authority, thread_key());
+        assert_eq!(
+            context.fault,
+            FaultId {
+                slot: 0,
+                generation: 1
+            }
+        );
+        assert_eq!(context.process, process_ref());
+        assert_eq!(context.lifecycle_epoch, epoch());
+        assert_eq!(
+            context.thread,
+            ObjectRef::new(HandleType::Thread, 0, 1).unwrap()
+        );
+        assert_eq!(context.address_space, space_id());
+        assert_eq!(context.pager_epoch, PagerEpoch::new(1).unwrap());
+        assert_eq!(context.mapping, MappingId::new(100).unwrap());
+        assert_eq!(context.mapping_epoch, 1);
+        assert_eq!(context.fault_page_gva, CODE_BASE + PAGE);
+        assert_eq!(context.instruction_pc, 0x1234);
+        assert_eq!(context.access, AccessKind::Execute);
+        assert_eq!(context.kind, FaultKind::NotPresent);
+        assert_eq!(context.origin, origin());
+        assert_eq!(
+            context.charge_owner,
+            ChargeOwner {
+                workspace: WorkspaceId::new(20).unwrap(),
+                package_instance: PackageInstanceId::new(30).unwrap(),
+            }
+        );
+        assert_eq!(context.reply, FaultReplyHandle::from_fault(context.fault));
+        // FaultWait 占用 + AS budget 对账。
+        assert_eq!(
+            authority.fault_state(thread_key()),
+            Ok(FaultWaitPhase::Pending)
+        );
+        assert_eq!(authority.address_space_pending(space_id()), Ok(1));
+    }
+
+    #[test]
+    fn dispatch_rejects_unbound_and_foreign_threads() {
+        let mut authority = registered();
+        // 未注册 thread。
+        assert_eq!(
+            authority.dispatch_fault(
+                thread_key(),
+                CODE_BASE,
+                0,
+                AccessKind::Execute,
+                FaultKind::NotPresent,
+                false,
+            ),
+            DispatchDecision::Rejected(FaultRejectReason::ThreadNotBound)
+        );
+        // 越界槽。
+        assert_eq!(
+            authority.dispatch_fault(
+                ThreadKey::new(9, 1).unwrap(),
+                CODE_BASE,
+                0,
+                AccessKind::Execute,
+                FaultKind::NotPresent,
+                false,
+            ),
+            DispatchDecision::Rejected(FaultRejectReason::ThreadNotBound)
+        );
+        // 键不匹配（同槽不同 generation）。
+        bind(&mut authority, thread_key());
+        assert_eq!(
+            authority.dispatch_fault(
+                ThreadKey::new(0, 2).unwrap(),
+                CODE_BASE,
+                0,
+                AccessKind::Execute,
+                FaultKind::NotPresent,
+                false,
+            ),
+            DispatchDecision::Rejected(FaultRejectReason::ThreadNotBound)
+        );
+    }
+
+    #[test]
+    fn supervisor_fault_never_dispatches() {
+        let mut authority = registered();
+        bind(&mut authority, thread_key());
+        assert_eq!(
+            authority.dispatch_fault(
+                thread_key(),
+                CODE_BASE,
+                0,
+                AccessKind::Execute,
+                FaultKind::NotPresent,
+                true,
+            ),
+            DispatchDecision::Violation(MemoryViolationReason::SupervisorFault)
+        );
+        // 未产生 IPC 状态：槽未占用、预算未扣。
+        assert_eq!(
+            authority.fault_state(thread_key()),
+            Ok(FaultWaitPhase::Bound)
+        );
+        assert_eq!(authority.address_space_pending(space_id()), Ok(0));
+    }
+
+    #[test]
+    fn violation_decisions_do_not_consume_fault_wait() {
+        let mut authority = registered();
+        bind(&mut authority, thread_key());
+        // view 未命中。
+        assert_eq!(
+            authority.dispatch_fault(
+                thread_key(),
+                CODE_BASE + CODE_SIZE,
+                0,
+                AccessKind::Execute,
+                FaultKind::NotPresent,
+                false,
+            ),
+            DispatchDecision::Violation(MemoryViolationReason::AddressNotInView)
+        );
+        // 超过 MaxPermissions。
+        assert_eq!(
+            authority.dispatch_fault(
+                thread_key(),
+                CODE_BASE,
+                0,
+                AccessKind::Write,
+                FaultKind::Permission,
+                false,
+            ),
+            DispatchDecision::Violation(MemoryViolationReason::MaxPermissionsExceeded {
+                access: AccessKind::Write,
+                allowed: code_view().max_perms,
+            })
+        );
+        assert_eq!(
+            authority.fault_state(thread_key()),
+            Ok(FaultWaitPhase::Bound)
+        );
+        assert_eq!(authority.address_space_pending(space_id()), Ok(0));
+    }
+
+    #[test]
+    fn reserved_view_dispatch_allowed() {
+        let mut reserved = stack_view();
+        reserved.state = MappingViewState::Reserved;
+        let mut authority = FaultAuthority::new();
+        authority
+            .install_address_space(space_id(), binding(), &[reserved])
+            .unwrap();
+        bind(&mut authority, thread_key());
+        let decision = authority.dispatch_fault(
+            thread_key(),
+            STACK_BASE + PAGE,
+            0,
+            AccessKind::Write,
+            FaultKind::NotPresent,
+            false,
+        );
+        let DispatchDecision::Dispatched(context) = decision else {
+            panic!("reserved view fault must dispatch, got {decision:?}");
+        };
+        assert_eq!(context.mapping, MappingId::new(200).unwrap());
+        assert_eq!(context.mapping_epoch, 1);
+    }
+
+    #[test]
+    fn budget_rejects_beyond_policy() {
+        let mut authority = registered();
+        let first = thread_key();
+        let second = ThreadKey::new(1, 1).unwrap();
+        let third = ThreadKey::new(2, 1).unwrap();
+        bind(&mut authority, first);
+        bind(&mut authority, second);
+        bind(&mut authority, third);
+        // per_address_space = 2：前两个 pending 合法。
+        let first_handle = dispatched_code(&mut authority, first).reply;
+        let _ = match authority.dispatch_fault(
+            second,
+            STACK_BASE,
+            0,
+            AccessKind::Write,
+            FaultKind::NotPresent,
+            false,
+        ) {
+            DispatchDecision::Dispatched(context) => context,
+            other => panic!("second fault must dispatch, got {other:?}"),
+        };
+        // 第三个超限：结构化拒绝，不排队。
+        assert_eq!(
+            authority.dispatch_fault(
+                third,
+                STACK_BASE,
+                0,
+                AccessKind::Write,
+                FaultKind::NotPresent,
+                false,
+            ),
+            DispatchDecision::Rejected(FaultRejectReason::BudgetExhausted)
+        );
+        assert_eq!(authority.address_space_pending(space_id()), Ok(2));
+        // 终态归还后预算恢复。
+        assert_eq!(
+            authority.reclaim_fault(first_handle),
+            Ok(FaultReplyOutcome::Cancelled)
+        );
+        assert_eq!(authority.address_space_pending(space_id()), Ok(1));
+    }
+
+    #[test]
+    fn per_thread_zero_policy_is_fail_closed() {
+        let mut authority = FaultAuthority::new();
+        let mut closed = binding();
+        closed.budget.per_thread = 0;
+        authority
+            .install_address_space(space_id(), closed, &[code_view()])
+            .unwrap();
+        bind(&mut authority, thread_key());
+        assert_eq!(
+            authority.dispatch_fault(
+                thread_key(),
+                CODE_BASE,
+                0,
+                AccessKind::Execute,
+                FaultKind::NotPresent,
+                false,
+            ),
+            DispatchDecision::Rejected(FaultRejectReason::BudgetExhausted)
+        );
+    }
+
+    #[test]
+    fn second_dispatch_while_pending_rejected() {
+        let mut authority = registered();
+        bind(&mut authority, thread_key());
+        let _ = dispatched_code(&mut authority, thread_key());
+        // 单线程同时至多一个 pending fault（结构性单槽）。
+        assert_eq!(
+            authority.dispatch_fault(
+                thread_key(),
+                CODE_BASE,
+                0,
+                AccessKind::Execute,
+                FaultKind::NotPresent,
+                false,
+            ),
+            DispatchDecision::Rejected(FaultRejectReason::ThreadFaultPending)
+        );
+    }
+
+    #[test]
+    fn fault_ids_advance_and_are_replay_safe() {
+        let mut authority = registered();
+        bind(&mut authority, thread_key());
+        let first = dispatched_code(&mut authority, thread_key());
+        // 终态后再次派发：代际前进，FaultId 不可猜。
+        let first_handle = first.reply;
+        assert_eq!(
+            authority.reply_fault(first_handle, install_code(1)),
+            Ok(FaultReplyOutcome::Installed)
+        );
+        let second = dispatched_code(&mut authority, thread_key());
+        assert_eq!(second.fault.generation, 2);
+        assert_ne!(second.fault, first.fault);
+        // replay 旧句柄（代际已前进）：结构化拒绝。
+        assert_eq!(
+            authority.reply_fault(first_handle, install_code(1)),
+            Err(KernelStatus::StaleHandle)
+        );
+        // 伪造未来代际 / 越界槽：结构化拒绝。
+        assert_eq!(
+            authority.reply_fault(
+                FaultReplyHandle {
+                    slot: 0,
+                    generation: 99
+                },
+                install_code(1)
+            ),
+            Err(KernelStatus::StaleHandle)
+        );
+        assert_eq!(
+            authority.reply_fault(
+                FaultReplyHandle {
+                    slot: 9,
+                    generation: 1
+                },
+                install_code(1)
+            ),
+            Err(KernelStatus::InvalidHandle)
+        );
+    }
+
+    #[test]
+    fn duplicate_reply_returns_already_completed_without_mutation() {
+        let mut authority = registered();
+        bind(&mut authority, thread_key());
+        let handle = dispatched_code(&mut authority, thread_key()).reply;
+        assert_eq!(
+            authority.reply_fault(handle, install_code(1)),
+            Ok(FaultReplyOutcome::Installed)
+        );
+        assert_eq!(
+            authority.fault_state(thread_key()),
+            Ok(FaultWaitPhase::Terminal(FaultReplyOutcome::Installed))
+        );
+        assert_eq!(authority.address_space_pending(space_id()), Ok(0));
+        // 重复 reply：AlreadyCompleted，且不覆盖已消费状态。
+        assert_eq!(
+            authority.reply_fault(handle, install_code(1)),
+            Err(KernelStatus::AlreadyCompleted)
+        );
+        assert_eq!(
+            authority.reply_fault(handle, FaultReplyResult::Cancel),
+            Err(KernelStatus::AlreadyCompleted)
+        );
+        assert_eq!(
+            authority.fault_state(thread_key()),
+            Ok(FaultWaitPhase::Terminal(FaultReplyOutcome::Installed))
+        );
+        assert_eq!(authority.address_space_pending(space_id()), Ok(0));
+    }
+
+    #[test]
+    fn install_reply_enforces_view_and_page_binding() {
+        let mut authority = registered();
+        bind(&mut authority, thread_key());
+        let handle = dispatched_code(&mut authority, thread_key()).reply;
+        // 对象身份不一致。
+        let mut wrong_object = install_code(1);
+        let FaultReplyResult::Install(page) = &mut wrong_object else {
+            unreachable!()
+        };
+        page.resident.object = MemoryObjectId {
+            slot: 9,
+            generation: 1,
+        };
+        assert_eq!(
+            authority.reply_fault(handle, wrong_object),
+            Err(KernelStatus::OperationDenied)
+        );
+        // workspace 不一致。
+        let mut wrong_workspace = install_code(1);
+        let FaultReplyResult::Install(page) = &mut wrong_workspace else {
+            unreachable!()
+        };
+        page.resident.workspace = WorkspaceId::new(99).unwrap();
+        assert_eq!(
+            authority.reply_fault(handle, wrong_workspace),
+            Err(KernelStatus::OperationDenied)
+        );
+        // share 不一致。
+        let mut wrong_share = install_code(1);
+        let FaultReplyResult::Install(page) = &mut wrong_share else {
+            unreachable!()
+        };
+        page.resident.share = PageShareMode::ReadBorrowed;
+        assert_eq!(
+            authority.reply_fault(handle, wrong_share),
+            Err(KernelStatus::OperationDenied)
+        );
+        // page index 不是本 fault 页。
+        assert_eq!(
+            authority.reply_fault(handle, install_code(0)),
+            Err(KernelStatus::OperationDenied)
+        );
+        // 权限超过天花板（code 视图不可写）。
+        let mut escalate = install_code(1);
+        let FaultReplyResult::Install(page) = &mut escalate else {
+            unreachable!()
+        };
+        page.final_permissions.write = true;
+        assert_eq!(
+            authority.reply_fault(handle, escalate),
+            Err(KernelStatus::OperationDenied)
+        );
+        // W+X。
+        let mut wx = install_code(1);
+        let FaultReplyResult::Install(page) = &mut wx else {
+            unreachable!()
+        };
+        page.final_permissions = MappingViewPerms {
+            read: true,
+            write: true,
+            execute: true,
+        };
+        assert_eq!(
+            authority.reply_fault(handle, wx),
+            Err(KernelStatus::OperationDenied)
+        );
+        // 全部失败均不消费 one-shot：记录保留、预算未动。
+        assert_eq!(
+            authority.fault_state(thread_key()),
+            Ok(FaultWaitPhase::Pending)
+        );
+        assert_eq!(authority.address_space_pending(space_id()), Ok(1));
+        // 之后合法 Install 仍可成功（one-shot 未被破坏）。
+        assert_eq!(
+            authority.reply_fault(handle, install_code(1)),
+            Ok(FaultReplyOutcome::Installed)
+        );
+    }
+
+    #[test]
+    fn install_rejects_execute_without_sealed_object() {
+        let mut authority = registered();
+        bind(&mut authority, thread_key());
+        // stack 视图（非 executable 对象）上安装 X。
+        let context = match authority.dispatch_fault(
+            thread_key(),
+            STACK_BASE,
+            0,
+            AccessKind::Write,
+            FaultKind::NotPresent,
+            false,
+        ) {
+            DispatchDecision::Dispatched(context) => context,
+            other => panic!("expected dispatch, got {other:?}"),
+        };
+        let mut executable = install_stack(0);
+        let FaultReplyResult::Install(page) = &mut executable else {
+            unreachable!()
+        };
+        page.final_permissions.execute = true;
+        assert_eq!(
+            authority.reply_fault(context.reply, executable),
+            Err(KernelStatus::OperationDenied)
+        );
+    }
+
+    #[test]
+    fn revoke_and_reinstall_races_are_structured() {
+        let mut authority = registered();
+        bind(&mut authority, thread_key());
+        let handle = dispatched_code(&mut authority, thread_key()).reply;
+        // revoke 竞争：Install 后到者失败，记录不被覆盖。
+        authority
+            .revoke_view(space_id(), MappingId::new(100).unwrap())
+            .unwrap();
+        assert_eq!(
+            authority.reply_fault(handle, install_code(1)),
+            Err(KernelStatus::OperationDenied)
+        );
+        // 撤销+重装同一 mapping/range（epoch 前进）：旧 mapping epoch 的
+        // reply 一律 stale。
+        authority.install_view(space_id(), code_view()).unwrap();
+        assert_eq!(
+            authority.reply_fault(handle, install_code(1)),
+            Err(KernelStatus::StaleHandle)
+        );
+        // 记录始终保留，可由内核回收。
+        assert_eq!(
+            authority.fault_state(thread_key()),
+            Ok(FaultWaitPhase::Pending)
+        );
+        assert_eq!(
+            authority.reclaim_fault(handle),
+            Ok(FaultReplyOutcome::Cancelled)
+        );
+    }
+
+    #[test]
+    fn freeze_wins_over_reply_and_preserves_fault_wait() {
+        let mut authority = registered();
+        bind(&mut authority, thread_key());
+        let handle = dispatched_code(&mut authority, thread_key()).reply;
+        authority.freeze_address_space(space_id()).unwrap();
+        // freeze 先赢：Install/Reject/Fail 以 Cancelled 结构化失败。
+        assert_eq!(
+            authority.reply_fault(handle, install_code(1)),
+            Err(KernelStatus::Cancelled)
+        );
+        assert_eq!(
+            authority.reply_fault(
+                handle,
+                FaultReplyResult::Reject(MemoryViolationReason::AddressNotInView)
+            ),
+            Err(KernelStatus::Cancelled)
+        );
+        // FaultWait 保留（不泄漏、不无限等待）；release_thread 回收。
+        assert_eq!(
+            authority.fault_state(thread_key()),
+            Ok(FaultWaitPhase::Pending)
+        );
+        assert_eq!(
+            authority.release_thread(thread_key()),
+            Ok(Some(FaultReplyOutcome::Cancelled))
+        );
+        assert_eq!(authority.address_space_pending(space_id()), Ok(0));
+        // 冻结 AS 不再接受新 fault（线程重新注册后仍 fail-closed）。
+        bind(&mut authority, thread_key());
+        assert_eq!(
+            authority.dispatch_fault(
+                thread_key(),
+                CODE_BASE,
+                0,
+                AccessKind::Execute,
+                FaultKind::NotPresent,
+                false,
+            ),
+            DispatchDecision::Rejected(FaultRejectReason::SpaceFrozen)
+        );
+    }
+
+    #[test]
+    fn pager_death_preserves_fault_wait() {
+        let mut authority = registered();
+        bind(&mut authority, thread_key());
+        let handle = dispatched_code(&mut authority, thread_key()).reply;
+        // pager 死亡：binding 失效但 FaultWait 全部保留。
+        assert_eq!(authority.pager_died(space_id()), Ok(1));
+        assert_eq!(
+            authority.fault_state(thread_key()),
+            Ok(FaultWaitPhase::Pending)
+        );
+        assert_eq!(authority.address_space_pending(space_id()), Ok(1));
+        // 旧 pager holder 的 reply 结构化失败（ProviderDead），不消费。
+        assert_eq!(
+            authority.reply_fault(handle, install_code(1)),
+            Err(KernelStatus::ProviderDead)
+        );
+        assert_eq!(
+            authority.fault_state(thread_key()),
+            Ok(FaultWaitPhase::Pending)
+        );
+        // 内核回收（恢复面）；之后新 fault fail-closed 拒绝。
+        assert_eq!(
+            authority.reclaim_fault(handle),
+            Ok(FaultReplyOutcome::Cancelled)
+        );
+        assert_eq!(
+            authority.dispatch_fault(
+                thread_key(),
+                CODE_BASE,
+                0,
+                AccessKind::Execute,
+                FaultKind::NotPresent,
+                false,
+            ),
+            DispatchDecision::Rejected(FaultRejectReason::PagerDead)
+        );
+    }
+
+    #[test]
+    fn reject_fail_and_cancel_produce_typed_terminals() {
+        let mut authority = registered();
+        bind(&mut authority, thread_key());
+        let handle = dispatched_code(&mut authority, thread_key()).reply;
+        assert_eq!(
+            authority.reply_fault(
+                handle,
+                FaultReplyResult::Reject(MemoryViolationReason::AddressNotInView)
+            ),
+            Ok(FaultReplyOutcome::Rejected(
+                MemoryViolationReason::AddressNotInView
+            ))
+        );
+        // 第二次 fault：Fail。
+        let handle = dispatched_code(&mut authority, thread_key()).reply;
+        assert_eq!(
+            authority.reply_fault(
+                handle,
+                FaultReplyResult::Fail(FaultFailReason::BackingUnavailable)
+            ),
+            Ok(FaultReplyOutcome::Failed(
+                FaultFailReason::BackingUnavailable
+            ))
+        );
+        // 第三次 fault：Cancel。
+        let handle = dispatched_code(&mut authority, thread_key()).reply;
+        assert_eq!(
+            authority.reply_fault(handle, FaultReplyResult::Cancel),
+            Ok(FaultReplyOutcome::Cancelled)
+        );
+        // 终态保留 + 重复 = AlreadyCompleted。
+        assert_eq!(
+            authority.reply_fault(handle, FaultReplyResult::Cancel),
+            Err(KernelStatus::AlreadyCompleted)
+        );
+        assert_eq!(
+            authority.fault_state(thread_key()),
+            Ok(FaultWaitPhase::Terminal(FaultReplyOutcome::Cancelled))
+        );
+        assert_eq!(authority.address_space_pending(space_id()), Ok(0));
+    }
+
+    #[test]
+    fn release_thread_roundtrips_and_rebinds() {
+        let mut authority = registered();
+        bind(&mut authority, thread_key());
+        let handle = dispatched_code(&mut authority, thread_key()).reply;
+        assert_eq!(
+            authority.release_thread(thread_key()),
+            Ok(Some(FaultReplyOutcome::Cancelled))
+        );
+        assert_eq!(
+            authority.fault_state(thread_key()),
+            Ok(FaultWaitPhase::Unbound)
+        );
+        assert_eq!(authority.address_space_pending(space_id()), Ok(0));
+        // 释放后旧句柄 replay = StaleHandle。
+        assert_eq!(
+            authority.reclaim_fault(handle),
+            Err(KernelStatus::StaleHandle)
+        );
+        // 重新绑定同一 thread：代际继续前进（不重放）。
+        bind(&mut authority, thread_key());
+        let context = dispatched_code(&mut authority, thread_key());
+        assert_eq!(context.fault.generation, 2);
+        // 释放未注册 thread：幂等 Ok(None)。
+        assert_eq!(
+            authority.release_thread(ThreadKey::new(3, 1).unwrap()),
+            Ok(None)
+        );
+    }
+
+    #[test]
+    fn bind_requires_registered_space_and_rejects_slot_misuse() {
+        let mut authority = FaultAuthority::new();
+        // AS 未注册：不可绑定。
+        assert_eq!(
+            authority.bind_thread(thread_key(), process_ref(), epoch(), space_id(), origin()),
+            Err(KernelStatus::StaleHandle)
+        );
+        authority
+            .install_address_space(space_id(), binding(), &[code_view()])
+            .unwrap();
+        // 良构性：generation 0 的 thread 键 / 错误 process 类型。
+        assert_eq!(
+            authority.bind_thread(
+                ThreadKey {
+                    slot: 0,
+                    generation: 0
+                },
+                process_ref(),
+                epoch(),
+                space_id(),
+                origin()
+            ),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        assert_eq!(
+            authority.bind_thread(
+                thread_key(),
+                ObjectRef::new(HandleType::Clock, 0, 1).unwrap(),
+                epoch(),
+                space_id(),
+                origin()
+            ),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        // 正常绑定 + 重复绑定幂等拒绝 + 占用槽拒绝。
+        bind(&mut authority, thread_key());
+        assert_eq!(
+            authority.bind_thread(thread_key(), process_ref(), epoch(), space_id(), origin()),
+            Err(KernelStatus::AlreadyCompleted)
+        );
+        assert_eq!(
+            authority.bind_thread(
+                ThreadKey::new(0, 2).unwrap(),
+                process_ref(),
+                epoch(),
+                space_id(),
+                origin()
+            ),
+            Err(KernelStatus::OperationDenied)
         );
     }
 }
