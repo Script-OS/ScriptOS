@@ -14,6 +14,11 @@
 
 use core::cell::UnsafeCell;
 
+use shared::kernel_abi::{HandleType, KernelStatus};
+use sos_kernel::capability::ObjectRef;
+use sos_kernel::lifecycle::{
+    InitialThreadPublication, ProcessPublication, ProcessPublicationAccess,
+};
 use sos_kernel::objects::ObjectAuthority;
 use sos_kernel::{
     capability::{HandleTable, MAX_HANDLES_PER_PROCESS},
@@ -94,6 +99,9 @@ pub enum ProcessState {
     Live = 1,
     /// generation 已用尽，本次 kernel lifetime 内不再复用。
     Retired = 2,
+    /// StartPrepare 预留的真实槽（D113 production reservation；对 legacy
+    /// create 不可见——非 Vacant）。
+    Reserved = 3,
 }
 
 /// Thread 单所有权状态。`WaitingLegacyIpc` 只承载 IPC-1 前的旧 recv 支架，
@@ -114,6 +122,9 @@ pub enum ThreadState {
     Retired = 7,
     /// formal wait 已 commit Waiting（唯一 WaitCore 持有 WaitId 与结果）。
     WaitingWaitCore = 8,
+    /// StartPrepare 预留的真实槽（D113 production reservation；对 legacy
+    /// create 不可见——非 Vacant）。
+    Reserved = 9,
 }
 
 /// v1 起步 execution class：只允许 RV64 integer/general registers。
@@ -581,6 +592,201 @@ pub fn wait_core() -> &'static mut ProductionWaitCore {
 pub fn object_authority() -> &'static mut ProductionObjects {
     // SAFETY：单 hart 顺序执行（见 ObjectAuthorityCell 注释）。
     unsafe { &mut *OBJECT_AUTHORITY.0.get() }
+}
+
+/// StartCommit 的 Process/Thread 发布到真实生产表（PROCESSES/THREADS statics）
+/// 的生产实现。
+///
+/// 两段式（preflight/commit）事务接口：`reserve_launch_slots` 在 StartPrepare
+/// 预留唯一真实 Process/Thread 槽（槽态置 Reserved——对 legacy create 不可
+/// 见——并记录 kernel 私有 reservation token）；`preflight_commit` 在 commit
+/// 前校验 reservation exact generation（旧 generation 的 reservation 不得
+/// 提交）；`commit_*` 不可失败发布（槽 Reserved -> Ready / Live，消费
+/// reservation）；`release_launch_slots` 在 abort/finalize 释放（幂等）。
+///
+/// C1-A：只实现 trait 契约并随 cross build 编译验证，不接线 trap；C1-B 在
+/// 同一 trap 临界区内调用 authority 的 `start_commit_preflight` +
+/// `commit_start`（authority 的 `publication` 字段即本类型），与 host 簿记
+/// 构成 wire 的唯一线性化点。satp/PTE 由 C2 的真实 AddressSpace 接入；C1
+/// 不伪造 4KiB AddressSpace 实现，也不为“以后可能用到”的字段预填。
+pub struct ProductionProcessPublication;
+
+/// StartPrepare 预留的唯一真实槽记录（kernel 私有 reservation token；不新增
+/// 公共 ABI 对象/HandleType，不进 wire）。
+#[derive(Clone, Copy)]
+struct LaunchReservation {
+    process_slot: usize,
+    process_generation: u32,
+    thread_slot: usize,
+    thread_generation: u32,
+}
+
+struct LaunchReservations(UnsafeCell<[Option<LaunchReservation>; MAX_PROCS]>);
+/// SAFETY：非 pub、单 hart trap 临界区顺序执行（与 PROCESSES/THREADS 同 gate）。
+unsafe impl Sync for LaunchReservations {}
+
+static LAUNCH_RESERVATIONS: LaunchReservations =
+    LaunchReservations(UnsafeCell::new([None; MAX_PROCS]));
+
+impl ProcessPublicationAccess for ProductionProcessPublication {
+    fn reserve_launch_slots(
+        &mut self,
+        process: ObjectRef,
+        thread: ObjectRef,
+    ) -> Result<(), KernelStatus> {
+        let process_slot = process.slot as usize;
+        let thread_slot = thread.slot as usize;
+        if process_slot >= MAX_PROCS || thread_slot >= MAX_THREADS {
+            return Err(KernelStatus::InvalidHandle);
+        }
+        if process.kind != HandleType::Process || thread.kind != HandleType::Thread {
+            return Err(KernelStatus::WrongHandleType);
+        }
+        // SAFETY：单 hart trap 临界区；调用方保证与 authority 同一 gate。
+        unsafe {
+            let processes = &mut *PROCESSES.0.get();
+            let threads = &mut *THREADS.0.get();
+            // Prepare–Commit 之间槽不得被其它路径（如 legacy create）占用：
+            // 槽必须 Vacant 才能预留。
+            if processes[process_slot].state != ProcessState::Vacant
+                || threads[thread_slot].state != ThreadState::Vacant
+            {
+                return Err(KernelStatus::ResourceExhausted);
+            }
+            let reservations = &mut *LAUNCH_RESERVATIONS.0.get();
+            let Some(entry) = reservations.iter_mut().find(|entry| entry.is_none()) else {
+                return Err(KernelStatus::ResourceExhausted);
+            };
+            processes[process_slot].state = ProcessState::Reserved;
+            threads[thread_slot].state = ThreadState::Reserved;
+            *entry = Some(LaunchReservation {
+                process_slot,
+                process_generation: process.generation,
+                thread_slot,
+                thread_generation: thread.generation,
+            });
+        }
+        Ok(())
+    }
+
+    fn preflight_commit(
+        &mut self,
+        process: ObjectRef,
+        thread: ObjectRef,
+    ) -> Result<(), KernelStatus> {
+        // SAFETY：单 hart trap 临界区；只读。
+        unsafe {
+            let reservations = &*LAUNCH_RESERVATIONS.0.get();
+            let found = reservations.iter().flatten().any(|entry| {
+                entry.process_slot == process.slot as usize
+                    && entry.process_generation == process.generation
+                    && entry.thread_slot == thread.slot as usize
+                    && entry.thread_generation == thread.generation
+            });
+            if !found {
+                // 缺失或旧 generation 的 reservation 不得提交。
+                return Err(KernelStatus::StalePermit);
+            }
+            let processes = &*PROCESSES.0.get();
+            let threads = &*THREADS.0.get();
+            if processes[process.slot as usize].state != ProcessState::Reserved
+                || threads[thread.slot as usize].state != ThreadState::Reserved
+            {
+                return Err(KernelStatus::StalePermit);
+            }
+        }
+        Ok(())
+    }
+
+    fn commit_thread_ready(&mut self, publication: InitialThreadPublication) {
+        let process_slot = publication.process.slot as usize;
+        let thread_slot = publication.thread.slot as usize;
+        debug_assert!(process_slot < MAX_PROCS && thread_slot < MAX_THREADS);
+        // SAFETY：单 hart trap 临界区；preflight 已校验 reservation exact
+        // generation（槽必为 Reserved）。
+        unsafe {
+            let threads = &mut *THREADS.0.get();
+            let t = &mut threads[thread_slot];
+            debug_assert!(
+                t.state == ThreadState::Reserved,
+                "preflight must validate reserved thread slot"
+            );
+            *t = Thread::vacant();
+            t.state = ThreadState::Ready;
+            t.process = process_slot;
+            t.generation = publication.thread.generation;
+            t.execution_class = match publication.execution_class {
+                sos_kernel::lifecycle::ExecutionClass::None => ExecutionClass::None,
+                sos_kernel::lifecycle::ExecutionClass::NativeRv64Integer => {
+                    ExecutionClass::NativeRv64Integer
+                }
+            };
+            // 初始执行状态：entry VA 与初始 SP（布局五查后的机械事实）。
+            t.frame.sepc = publication.entry_va as usize;
+            t.frame.regs[2] = publication.initial_sp as usize;
+        }
+    }
+
+    fn commit_process_live(&mut self, publication: ProcessPublication) {
+        let process_slot = publication.fact.process.slot as usize;
+        let thread_slot = publication.fact.thread.slot as usize;
+        debug_assert!(process_slot < MAX_PROCS && thread_slot < MAX_THREADS);
+        // SAFETY：单 hart trap 临界区；preflight 已校验 reservation。
+        unsafe {
+            let processes = &mut *PROCESSES.0.get();
+            let p = &mut processes[process_slot];
+            debug_assert!(
+                p.state == ProcessState::Reserved,
+                "preflight must validate reserved process slot"
+            );
+            *p = Process::vacant();
+            p.state = ProcessState::Live;
+            p.abi = ProcessAbi::ScriptOsNative;
+            p.generation = publication.fact.process.generation;
+            p.initial_thread = thread_slot;
+            p.live_threads = 1;
+            // address_space_satp 与 PTE 由 C2 的真实 AddressSpace 接入；
+            // handles/queue/watcher 由 C1-B 接线从 authority 的 table 安装。
+            // 消费 reservation：槽转 Live 后记录不再需要（finalize 的 release
+            // 为幂等 no-op）。
+            let reservations = &mut *LAUNCH_RESERVATIONS.0.get();
+            for entry in reservations.iter_mut() {
+                if let Some(found) = entry {
+                    if found.process_slot == process_slot {
+                        *entry = None;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    fn release_launch_slots(&mut self, process: ObjectRef, thread: ObjectRef) {
+        // 幂等：找不到 exact reservation = no-op（commit 已消费或 abort 已释放）。
+        // SAFETY：单 hart trap 临界区。
+        unsafe {
+            let reservations = &mut *LAUNCH_RESERVATIONS.0.get();
+            let processes = &mut *PROCESSES.0.get();
+            let threads = &mut *THREADS.0.get();
+            for entry in reservations.iter_mut() {
+                if let Some(found) = entry {
+                    if found.process_slot == process.slot as usize
+                        && found.thread_slot == thread.slot as usize
+                    {
+                        // 只释放 exact generation；旧 generation 残留不触碰。
+                        if found.process_generation == process.generation
+                            && found.thread_generation == thread.generation
+                        {
+                            processes[found.process_slot].state = ProcessState::Vacant;
+                            threads[found.thread_slot].state = ThreadState::Vacant;
+                        }
+                        *entry = None;
+                        break;
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// 当前 Thread 的 WaitCore 绑定键（exact slot/generation；Create 发布时
