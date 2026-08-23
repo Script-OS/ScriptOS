@@ -778,15 +778,18 @@ impl ProcessPublicationAccess for NoopPublication {
 /// revocation/deadline/ABI/seal/布局五查/staged grant 重查/reservation 校验/
 /// digest 计算/序列号溢出）已在 preflight 内、任何 mutation 之前完成。
 /// `AlreadyCommitted` 承载 Consumed/Live permit 的幂等重复提交。
+#[derive(Debug)]
 pub struct CommitPlan {
     inner: CommitPlanInner,
 }
 
+#[derive(Debug)]
 enum CommitPlanInner {
     AlreadyCommitted(StartFact),
     Pending(PendingCommit),
 }
 
+#[derive(Debug)]
 struct PendingCommit {
     permit: ObjectRef,
     permit_slot: usize,
@@ -2151,24 +2154,23 @@ impl<
                 ))
             }
         };
-        let layout = match self.address_spaces[space_slot] {
-            AddressSpaceSlot::DraftBound {
-                layout,
-                process: owner,
-                ..
-            } if owner == process => layout,
-            _ => {
-                return Err(self.terminal_abort(
-                    source,
-                    process_slot,
-                    permit_slot,
-                    objects,
-                    KernelStatus::StalePermit,
-                ))
-            }
-        };
+        let owned = matches!(
+            &self.address_spaces[space_slot],
+            AddressSpaceSlot::DraftBound { process: owner, .. } if *owner == process
+        );
+        if !owned {
+            return Err(self.terminal_abort(
+                source,
+                process_slot,
+                permit_slot,
+                objects,
+                KernelStatus::StalePermit,
+            ));
+        }
         // 布局五查通过后返回初始执行状态（entry VA / 初始 SP），供发布使用。
-        let (entry_va, initial_sp) = match validate_layout_for_commit(&layout, &plan, launch) {
+        let (entry_va, initial_sp) = match self
+            .validate_layout_for_commit(space_slot, &plan, launch)
+        {
             Ok(exec) => exec,
             Err(status) => {
                 return Err(self.terminal_abort(source, process_slot, permit_slot, objects, status))
@@ -3633,78 +3635,193 @@ fn layout_belongs_to_generation(layout: &SealedLayout, id: u64) -> bool {
 /// StartCommit 的 seal/mapping/pager generation 重查与布局五查（wire §4.3）：
 /// entry 位于获准 RX executable MappingRecord、SP 位于 exact RW+NX stack
 /// reservation 且对齐、guard 未映射、code 已 seal、整个 AddressSpace 无 W+X。
-/// 通过时返回初始执行状态（entry VA、初始 SP）。
-fn validate_layout_for_commit(
-    layout: &SealedLayout,
-    plan: &InitialThreadPlan,
-    launch: LaunchOperationId,
-) -> Result<(u64, u64), KernelStatus> {
-    // seal 重查：permit 快照必须与 bound AddressSpace 完全一致。
-    if layout.seal.launch_operation != launch
-        || layout.seal.generation != plan.layout_seal_generation
-        || layout.seal.mapping_set_digest != plan.layout_seal_digest
-        || layout.seal.pager_binding != plan.pager_binding
-        || layout.seal.pager_generation != plan.pager_generation
-    {
-        return Err(KernelStatus::StalePermit);
-    }
-    // mapping generation 重查。
-    if !layout_belongs_to_generation(layout, plan.entry.raw())
-        || !layout_belongs_to_generation(layout, plan.stack.raw())
-        || plan
-            .tls
-            .is_some_and(|id| !layout_belongs_to_generation(layout, id.raw()))
-    {
-        return Err(KernelStatus::StalePermit);
-    }
-    // 整个 AddressSpace 无 W+X。
-    if layout
-        .mappings
-        .iter()
-        .flatten()
-        .any(|record| record.write && record.execute)
-    {
-        return Err(KernelStatus::OperationDenied);
-    }
-    // entry 位于获准 RX executable MappingRecord 且 code 已 seal。
-    let entry = layout_record(layout, plan.entry.raw()).ok_or(KernelStatus::OperationDenied)?;
-    if !entry.read || !entry.execute || !entry.code_sealed {
-        return Err(KernelStatus::OperationDenied);
-    }
-    let Some(entry_va) = entry.base.checked_add(plan.entry_offset) else {
-        return Err(KernelStatus::OperationDenied);
-    };
-    let Some(entry_end) = entry.base.checked_add(entry.size) else {
-        return Err(KernelStatus::OperationDenied);
-    };
-    if entry_va < entry.base || entry_va >= entry_end {
-        return Err(KernelStatus::OperationDenied);
-    }
-    // SP 位于 exact RW+NX stack reservation 且对齐。
-    let stack = layout_record(layout, plan.stack.raw()).ok_or(KernelStatus::OperationDenied)?;
-    if !stack.write || stack.execute || stack.alignment == 0 {
-        return Err(KernelStatus::OperationDenied);
-    }
-    let Some(sp) = stack.base.checked_add(plan.initial_sp_offset) else {
-        return Err(KernelStatus::OperationDenied);
-    };
-    let Some(stack_end) = stack.base.checked_add(stack.size) else {
-        return Err(KernelStatus::OperationDenied);
-    };
-    if sp < stack.base || sp >= stack_end || sp % stack.alignment != 0 {
-        return Err(KernelStatus::OperationDenied);
-    }
-    // guard 未映射：guard 区间（stack base 之下）不被任何 record 覆盖。
-    if stack.guard_size != 0 {
-        let guard_start = stack.base.saturating_sub(stack.guard_size);
-        if layout.mappings.iter().flatten().any(|record| {
-            let record_end = record.base.saturating_add(record.size);
-            record.base < stack.base && record_end > guard_start
-        }) {
+/// C2-A：记录校验通过后再对真实页表做 PTE 实查——记录与 PTE 不一致是结构化
+/// 错误（invariant，不是 best-effort）。通过时返回初始执行状态（entry VA、初始 SP）。
+impl<
+        const PROCESSES: usize,
+        const THREADS: usize,
+        const PERMITS: usize,
+        const HANDLES: usize,
+        const ADDRESS_SPACES: usize,
+        const AUTHORITIES: usize,
+        PUB: ProcessPublicationAccess,
+        const VM_POOL: usize,
+    >
+    StartCommitAuthority<
+        PROCESSES,
+        THREADS,
+        PERMITS,
+        HANDLES,
+        ADDRESS_SPACES,
+        AUTHORITIES,
+        PUB,
+        VM_POOL,
+    >
+{
+    fn validate_layout_for_commit(
+        &self,
+        space_slot: usize,
+        plan: &InitialThreadPlan,
+        launch: LaunchOperationId,
+    ) -> Result<(u64, u64), KernelStatus> {
+        // DraftBound 的 layout 与真实页表根（调用方已校验 owner == process；
+        // 此处任何不一致 = StalePermit，进入 terminal abort）。
+        let (layout, root) = match self.address_spaces[space_slot] {
+            AddressSpaceSlot::DraftBound { layout, root, .. } => (layout, root),
+            _ => return Err(KernelStatus::StalePermit),
+        };
+        // seal 重查：permit 快照必须与 bound AddressSpace 完全一致。
+        if layout.seal.launch_operation != launch
+            || layout.seal.generation != plan.layout_seal_generation
+            || layout.seal.mapping_set_digest != plan.layout_seal_digest
+            || layout.seal.pager_binding != plan.pager_binding
+            || layout.seal.pager_generation != plan.pager_generation
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        // mapping generation 重查。
+        if !layout_belongs_to_generation(&layout, plan.entry.raw())
+            || !layout_belongs_to_generation(&layout, plan.stack.raw())
+            || plan
+                .tls
+                .is_some_and(|id| !layout_belongs_to_generation(&layout, id.raw()))
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        // 整个 AddressSpace 无 W+X。
+        if layout
+            .mappings
+            .iter()
+            .flatten()
+            .any(|record| record.write && record.execute)
+        {
             return Err(KernelStatus::OperationDenied);
         }
+        // entry 位于获准 RX executable MappingRecord 且 code 已 seal。
+        let entry =
+            layout_record(&layout, plan.entry.raw()).ok_or(KernelStatus::OperationDenied)?;
+        if !entry.read || !entry.execute || !entry.code_sealed {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let Some(entry_va) = entry.base.checked_add(plan.entry_offset) else {
+            return Err(KernelStatus::OperationDenied);
+        };
+        let Some(entry_end) = entry.base.checked_add(entry.size) else {
+            return Err(KernelStatus::OperationDenied);
+        };
+        if entry_va < entry.base || entry_va >= entry_end {
+            return Err(KernelStatus::OperationDenied);
+        }
+        // SP 位于 exact RW+NX stack reservation 且对齐。
+        let stack =
+            layout_record(&layout, plan.stack.raw()).ok_or(KernelStatus::OperationDenied)?;
+        if !stack.write || stack.execute || stack.alignment == 0 {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let Some(sp) = stack.base.checked_add(plan.initial_sp_offset) else {
+            return Err(KernelStatus::OperationDenied);
+        };
+        let Some(stack_end) = stack.base.checked_add(stack.size) else {
+            return Err(KernelStatus::OperationDenied);
+        };
+        if sp < stack.base || sp >= stack_end || sp % stack.alignment != 0 {
+            return Err(KernelStatus::OperationDenied);
+        }
+        // guard 未映射：guard 区间（stack base 之下）不被任何 record 覆盖。
+        let guard_start = if stack.guard_size != 0 {
+            let start = stack.base.saturating_sub(stack.guard_size);
+            if layout.mappings.iter().flatten().any(|record| {
+                let record_end = record.base.saturating_add(record.size);
+                record.base < stack.base && record_end > start
+            }) {
+                return Err(KernelStatus::OperationDenied);
+            }
+            start
+        } else {
+            stack.base
+        };
+
+        // ---- C2-A PTE 实查：记录与真实页表必须逐页一致（不一致 = 结构化错误）----
+        // 1) entry 区间逐 4KiB 页必须是 RX 且无 W。
+        self.check_pages(
+            root,
+            entry.base,
+            entry.size,
+            vm::PagePerms {
+                read: true,
+                write: false,
+                execute: true,
+            },
+        )?;
+        // 2) SP 所在页必须是 RW 且无 X。
+        match self.vm.query_perms(root, sp) {
+            Ok(Some(p)) if p.write && !p.execute && p.read => {}
+            _ => return Err(KernelStatus::OperationDenied),
+        }
+        // 3) guard 区间逐页必须未映射。
+        self.check_guard_unmapped(root, guard_start, stack.base)?;
+        // 4) 整个 AddressSpace 无 W+X（真实 leaf 遍历，含 huge leaf 存在即拒绝）。
+        self.check_no_wx_anywhere(root)?;
+        Ok((entry_va, sp))
     }
-    Ok((entry_va, sp))
+
+    /// PTE 实查辅助：区间 [base, base+size) 内每个 4KiB 页必须恰好匹配目标权限。
+    fn check_pages(
+        &self,
+        root: vm::TableRef,
+        base: u64,
+        size: u64,
+        required: vm::PagePerms,
+    ) -> Result<(), KernelStatus> {
+        let mut va = base;
+        let end = base
+            .checked_add(size)
+            .ok_or(KernelStatus::OperationDenied)?;
+        while va < end {
+            match self.vm.query_perms(root, va) {
+                Ok(Some(p)) if p == required => {}
+                _ => return Err(KernelStatus::OperationDenied),
+            }
+            va = va
+                .checked_add(vm::PAGE_SIZE)
+                .ok_or(KernelStatus::OperationDenied)?;
+        }
+        Ok(())
+    }
+
+    /// PTE 实查辅助：guard 区间逐页必须未映射。
+    fn check_guard_unmapped(
+        &self,
+        root: vm::TableRef,
+        start: u64,
+        end: u64,
+    ) -> Result<(), KernelStatus> {
+        let mut va = start;
+        while va < end {
+            match self.vm.query_perms(root, va) {
+                Ok(None) => {}
+                _ => return Err(KernelStatus::OperationDenied),
+            }
+            va = va
+                .checked_add(vm::PAGE_SIZE)
+                .ok_or(KernelStatus::OperationDenied)?;
+        }
+        Ok(())
+    }
+
+    /// PTE 实查辅助：真实 leaf 全遍历，任何 W+X 或 huge leaf 都拒绝。
+    fn check_no_wx_anywhere(&self, root: vm::TableRef) -> Result<(), KernelStatus> {
+        let mut violation = false;
+        match self.vm.for_each_4k_leaf(root, &mut |_va, p| {
+            if p.write && p.execute {
+                violation = true;
+            }
+            Ok(())
+        }) {
+            Ok(()) if !violation => Ok(()),
+            _ => Err(KernelStatus::OperationDenied),
+        }
+    }
 }
 
 /// 内核铸造的观察 handle（ProcessHandle/StartPermit 安装）：无 rights、无
@@ -4777,7 +4894,7 @@ mod tests {
     #[test]
     fn launch_operation_id_must_be_unique_in_authority_scope() {
         let mut auth =
-            StartCommitAuthority::<2, 2, 2, 4, 3, 2, NoopPublication>::new(NoopPublication);
+            StartCommitAuthority::<2, 2, 2, 4, 3, 2, NoopPublication, 68>::new(NoopPublication);
         let mut source: HandleTable<4> = HandleTable::new();
         let (authority, _, _) = prepared(&mut auth, &mut source);
         // 同一 authority 第二次使用同一 launch_operation_id：拒绝（原子失败，
@@ -7831,5 +7948,128 @@ mod tests {
             dispatch_formal_current_execution(&mut auth, ghost, request),
             FormalExecutionResult::Failed(KernelStatus::InvalidHandle)
         ));
+    }
+
+    /// C2-A：记录与真实 PTE 不一致时，StartCommit preflight 的 PTE 实查必须
+    /// 拒绝并 terminal abort（Process StartFailed、permit Aborted），不能把
+    /// 记录当唯一事实发布一个与页表不符的进程。
+    #[test]
+    fn pte_evidence_must_match_layout_records_at_commit() {
+        use crate::vm::PagePerms;
+        use security::Deadline;
+
+        enum Corrupt {
+            EntryNotExecutable,
+            GuardMapped,
+            StackNotWritable,
+        }
+        for corruption in [
+            Corrupt::EntryNotExecutable,
+            Corrupt::GuardMapped,
+            Corrupt::StackNotWritable,
+        ] {
+            let mut auth = Auth::new(NoopPublication);
+            let mut source: HandleTable<4> = HandleTable::new();
+            let (_, process, permit) = prepared(&mut auth, &mut source);
+            let space_slot = auth
+                .address_spaces
+                .iter()
+                .position(|slot| {
+                    matches!(slot, AddressSpaceSlot::DraftBound { process: owner, .. } if *owner == process)
+                })
+                .expect("prepared launch must bind a DraftBound address space");
+            let (root, layout) = match auth.address_spaces[space_slot] {
+                AddressSpaceSlot::DraftBound { root, layout, .. } => (root, layout),
+                _ => unreachable!("located slot must be DraftBound"),
+            };
+            // 以 fixture 记录定位 entry/stack（code_sealed = entry；guard != 0 = stack）。
+            let entry = layout
+                .mappings
+                .iter()
+                .flatten()
+                .find(|r| r.code_sealed)
+                .expect("fixture must carry a sealed code record");
+            let stack = layout
+                .mappings
+                .iter()
+                .flatten()
+                .find(|r| r.guard_size != 0)
+                .expect("fixture must carry a guarded stack record");
+            match corruption {
+                // entry RX -> R（记录仍 RX）
+                Corrupt::EntryNotExecutable => {
+                    auth.vm
+                        .protect_4k(
+                            root,
+                            entry.base,
+                            PagePerms {
+                                read: true,
+                                write: false,
+                                execute: false,
+                            },
+                        )
+                        .expect("protect must succeed on a mapped entry page");
+                }
+                // guard 区间被映射一页（记录仍说未映射）
+                Corrupt::GuardMapped => {
+                    let guard_va = stack.base - stack.guard_size;
+                    auth.vm
+                        .map_4k(
+                            root,
+                            guard_va,
+                            PagePerms {
+                                read: true,
+                                write: true,
+                                execute: false,
+                            },
+                        )
+                        .expect("map must succeed on a guard VA");
+                }
+                // SP 所在页 RW -> R（记录仍 RW）：SP = base + initial_sp_offset，
+                // 破坏必须落在实查点。
+                Corrupt::StackNotWritable => {
+                    let plan_here = match auth.permits[permit.slot as usize] {
+                        PermitSlot::Prepared { plan, .. } => plan,
+                        _ => unreachable!(),
+                    };
+                    let sp = stack.base + plan_here.initial_sp_offset;
+                    auth.vm
+                        .protect_4k(
+                            root,
+                            sp,
+                            PagePerms {
+                                read: true,
+                                write: false,
+                                execute: false,
+                            },
+                        )
+                        .expect("protect must succeed on the SP page");
+                }
+            }
+            // preflight 必须被 PTE 实查拒绝（记录本身仍然自洽）。
+            let (plan_copy, launch_copy) = match auth.permits[permit.slot as usize] {
+                PermitSlot::Prepared { plan, launch, .. } => (plan, launch),
+                _ => unreachable!(),
+            };
+            let result = auth.start_commit_preflight(
+                &mut source,
+                permit,
+                &mut FakeObjects::new(),
+                Deadline::new(50, 3),
+            );
+            assert!(
+                matches!(result, Err(KernelStatus::OperationDenied)),
+                "expected OperationDenied, got {result:?}",
+            );
+            // terminal abort：Process StartFailed、permit Aborted，不留下半提交。
+            assert!(matches!(
+                auth.processes[process.slot as usize],
+                ProcessSlot::StartFailed { .. }
+            ));
+            assert!(matches!(
+                auth.permits[permit.slot as usize],
+                PermitSlot::Aborted { .. }
+            ));
+        }
     }
 }
