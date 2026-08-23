@@ -4226,6 +4226,9 @@ pub(crate) mod testutil {
     pub const FIXTURE_TLS: u64 = 300;
     pub const FIXTURE_ENTRY_OFFSET: u64 = 0x100;
     pub const FIXTURE_SP_OFFSET: u64 = 0x3000;
+    /// fixture 布局生成 seed（确定性：布局由 registry 算法 + 本 seed 唯一
+    /// 决定；测试只依赖记录/PTE 一致性，不依赖具体地址数值）。
+    pub const FIXTURE_LAYOUT_SEED: u64 = 0xF1A7_00D0_2026_0811;
 
     /// fixture 的 11-word descriptor（entry/stack/TLS 与 layout 一致）。
     pub fn fixture_words(
@@ -4249,8 +4252,70 @@ pub(crate) mod testutil {
     }
 
     /// fixture sealed layout：entry RX+sealed、stack RW+NX+align 16+guard、
-    /// tls RW、startup/env RW 记录，全部 generation 1 == layout_generation。
+    /// tls RW、startup/env 记录，全部 generation 1 == layout_generation。
+    ///
+    /// C2-C：区域放置由 SYSTEM MM 的 `VirtualLayoutRegistry`（mm_core）以
+    /// 确定性 seed 生成——布局生成是 MM 服务权威，内核测试 fixture 只消费
+    /// 其结果（与生产 seal 事实同构：sealer 铸造，机制不选位置）。
     pub fn fixture_layout(launch: LaunchOperationId, assembly: AssemblyRevision) -> SealedLayout {
+        use sos_services::mm_core::{LayoutGenerator, RegionKind, VirtualLayoutRegistry};
+
+        const WINDOW_START: u64 = 0x0000_4000_0000;
+        const WINDOW_END: u64 = 0x0000_8000_0000;
+        let generator = LayoutGenerator::deterministic(FIXTURE_LAYOUT_SEED);
+        let mut rng = generator.rng();
+        let mut registry = VirtualLayoutRegistry::<8>::new();
+        let code = registry
+            .place(
+                RegionKind::Code,
+                0x2000,
+                0,
+                WINDOW_START,
+                WINDOW_END,
+                &mut rng,
+            )
+            .expect("fixture code placement");
+        let stack = registry
+            .place(
+                RegionKind::Stack,
+                0x4000,
+                0x1000,
+                WINDOW_START,
+                WINDOW_END,
+                &mut rng,
+            )
+            .expect("fixture stack placement");
+        let tls = registry
+            .place(
+                RegionKind::PrivateData,
+                0x1000,
+                0,
+                WINDOW_START,
+                WINDOW_END,
+                &mut rng,
+            )
+            .expect("fixture tls placement");
+        let startup = registry
+            .place(
+                RegionKind::Heap,
+                0x1000,
+                0,
+                WINDOW_START,
+                WINDOW_END,
+                &mut rng,
+            )
+            .expect("fixture startup placement");
+        let env = registry
+            .place(
+                RegionKind::Heap,
+                0x1000,
+                0,
+                WINDOW_START,
+                WINDOW_END,
+                &mut rng,
+            )
+            .expect("fixture env placement");
+
         let mut mappings = [None; MAX_LAYOUT_MAPPINGS];
         mappings[0] = Some(MappingRecord {
             id: MappingId::new(FIXTURE_ENTRY).unwrap(),
@@ -4259,8 +4324,8 @@ pub(crate) mod testutil {
             write: false,
             execute: true,
             code_sealed: true,
-            base: 0x4000_0000,
-            size: 0x2000,
+            base: code.start,
+            size: code.size,
             alignment: 0,
             guard_size: 0,
         });
@@ -4271,10 +4336,10 @@ pub(crate) mod testutil {
             write: true,
             execute: false,
             code_sealed: false,
-            base: 0x5000_0000,
-            size: 0x4000,
+            base: stack.start,
+            size: stack.size,
             alignment: 16,
-            guard_size: 0x1000,
+            guard_size: stack.guard_size,
         });
         mappings[2] = Some(MappingRecord {
             id: MappingId::new(FIXTURE_TLS).unwrap(),
@@ -4283,8 +4348,8 @@ pub(crate) mod testutil {
             write: true,
             execute: false,
             code_sealed: false,
-            base: 0x5000_8000,
-            size: 0x1000,
+            base: tls.start,
+            size: tls.size,
             alignment: 0,
             guard_size: 0,
         });
@@ -4295,8 +4360,8 @@ pub(crate) mod testutil {
             write: true,
             execute: false,
             code_sealed: false,
-            base: 0x5000_9000,
-            size: 0x1000,
+            base: startup.start,
+            size: startup.size,
             alignment: 0,
             guard_size: 0,
         });
@@ -4307,8 +4372,8 @@ pub(crate) mod testutil {
             write: false,
             execute: false,
             code_sealed: false,
-            base: 0x5000_a000,
-            size: 0x1000,
+            base: env.start,
+            size: env.size,
             alignment: 0,
             guard_size: 0,
         });
@@ -4322,7 +4387,9 @@ pub(crate) mod testutil {
             startup_mapping: Some(MappingId::new(400).unwrap()),
             env_mapping: Some(MappingId::new(401).unwrap()),
             layout_generation: 1,
-            entropy_quality: 2,
+            // 确定性 fixture：熵质量显式记录为 0（Degraded，D115），不伪造
+            // 随机化来源。
+            entropy_quality: generator.entropy_quality,
         };
         SealedLayout { seal, mappings }
     }
@@ -6263,6 +6330,11 @@ mod tests {
         let guarded = testutil::mutate_layout(
             &testutil::fixture_layout(launch(), assembly()),
             |mappings| {
+                let stack = mappings
+                    .iter()
+                    .flatten()
+                    .find(|record| record.guard_size != 0)
+                    .expect("fixture must carry a guarded stack");
                 mappings[5] = Some(MappingRecord {
                     id: MappingId::new(500).unwrap(),
                     generation: 1,
@@ -6270,7 +6342,7 @@ mod tests {
                     write: false,
                     execute: false,
                     code_sealed: false,
-                    base: 0x4fff_f000,
+                    base: stack.base - stack.guard_size,
                     size: 0x1000,
                     alignment: 0,
                     guard_size: 0,

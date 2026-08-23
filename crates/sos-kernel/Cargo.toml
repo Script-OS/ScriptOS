@@ -14,3 +14,8 @@ security = { path = "../security" }
 # no_std 接入（default-features=false）；只用于 StartFact 审计 digest，不做
 # 运行时授权判断。
 blake3 = { version = "1.8", default-features = false }
+
+[dev-dependencies]
+# C2-C：host 测试的 sealed-layout fixture 由 SYSTEM MM 的布局生成器产出
+#（mm_core 是 sos-services 的 VU 服务模型，无 sos-kernel 依赖，方向合法）。
+sos-services = { path = "../sos-services" }
