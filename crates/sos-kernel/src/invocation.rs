@@ -744,14 +744,13 @@ mod tests {
 
     fn sealed(process: ObjectRef) -> SealedCaller {
         use crate::lifecycle::{
-            AssemblyRevision, GrantSnapshotId, PackageInstanceId, PermitIssuer, UserId, WorkspaceId,
+            AssemblyRevision, PackageInstanceId, PermitIssuer, UserId, WorkspaceId,
         };
         SealedCaller {
             process,
             user: UserId::new(1).unwrap(),
             workspace: WorkspaceId::new(2).unwrap(),
             package_instance: PackageInstanceId::new(3).unwrap(),
-            grant_snapshot: GrantSnapshotId::new(4).unwrap(),
             issuer: PermitIssuer::Assembler {
                 assembly: AssemblyRevision::new(5).unwrap(),
             },

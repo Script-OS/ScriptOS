@@ -10,3 +10,7 @@ description = "SoS 极简微内核（VS 模式 guest，Task C1）：IPC/调度/�
 [dependencies]
 shared = { path = "../shared" }
 security = { path = "../security" }
+# D113 InitialGrantDigest：domain-separated BLAKE3-256（用户确认的固定规格）。
+# no_std 接入（default-features=false）；只用于 StartFact 审计 digest，不做
+# 运行时授权判断。
+blake3 = { version = "1.8", default-features = false }

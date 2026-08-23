@@ -102,15 +102,12 @@ mod tests {
     use super::*;
     use crate::capability::{HandleTable, BUFFER_READ};
     use crate::lifecycle::{
-        AddressSpaceId, AssemblyRevision, ExecutionContext, ExitOperationId, GrantSnapshotId,
-        LaunchOperationId, LifecycleEpoch, PackageInstanceId, PermitIssuer, ProcessLifecycle,
-        ReclaimDomain, StartCommitAuthority, TerminationActor, TerminationCause, UserId,
-        WorkspaceId,
+        AssemblyRevision, ExitOperationId, LaunchOperationId, LifecycleEpoch, NoopPublication,
+        ProcessLifecycle, ReclaimDomain, StartCommitAuthority, TerminationActor, TerminationCause,
     };
     use security::{Deadline, GrantBounds, GrantCeiling};
-    use shared::kernel_abi::KERNEL_ABI_REVISION;
 
-    type Life = StartCommitAuthority<1, 1, 1, 4>;
+    type Life = StartCommitAuthority<1, 1, 1, 4, 1, 1, NoopPublication>;
     type Objects = ObjectAuthority<2, 64>;
 
     fn grant() -> GrantCeiling {
@@ -121,34 +118,46 @@ mod tests {
     }
 
     fn start_live(life: &mut Life) -> crate::capability::ObjectRef {
-        let process = life
-            .allocate_draft(LifecycleEpoch::new(1).unwrap())
+        let authority = life
+            .mint_launch_authority(crate::lifecycle::testutil::fixture_scope(30))
             .unwrap();
-        life.prepare(
-            process,
-            ExecutionContext {
-                user: UserId::new(10).unwrap(),
-                workspace: WorkspaceId::new(20).unwrap(),
-                package_instance: PackageInstanceId::new(30).unwrap(),
-            },
-            GrantSnapshotId::new(40).unwrap(),
-            AddressSpaceId::new(1, process.generation).unwrap(),
-            KERNEL_ABI_REVISION,
+        let launch = LaunchOperationId::new(30).unwrap();
+        let assembly = AssemblyRevision::new(60).unwrap();
+        let space = life
+            .mint_sealed_address_space(crate::lifecycle::testutil::fixture_layout(launch, assembly))
+            .unwrap();
+        let words = crate::lifecycle::testutil::fixture_words(launch, assembly, 30);
+        let mut source: HandleTable<4> = HandleTable::new();
+        let prepared = crate::lifecycle::testutil::prepare_launch(
+            life,
+            &mut source,
+            authority,
+            space,
+            &words,
+            LifecycleEpoch::new(1).unwrap(),
         )
         .unwrap();
-        let permit = life
-            .seal_permit(
-                PermitIssuer::Assembler {
-                    assembly: AssemblyRevision::new(60).unwrap(),
-                },
-                LaunchOperationId::new(30).unwrap(),
-                process,
+        let permit = crate::lifecycle::testutil::resolve_ref(
+            &source,
+            prepared.permit,
+            shared::kernel_abi::HandleType::StartPermit,
+        )
+        .unwrap();
+        let plan = life
+            .start_commit_preflight(
+                &mut source,
+                permit,
+                &mut Objects::new(),
+                Deadline::new(50, 3),
             )
             .unwrap();
-        let mut source: HandleTable<1> = HandleTable::new();
-        life.start_commit(&mut source, permit, &Objects::new(), Deadline::new(50, 3))
-            .unwrap();
-        process
+        life.commit_start(&mut source, plan);
+        crate::lifecycle::testutil::resolve_ref(
+            &source,
+            prepared.process,
+            shared::kernel_abi::HandleType::Process,
+        )
+        .unwrap()
     }
 
     #[test]
@@ -185,7 +194,7 @@ mod tests {
 
     #[test]
     fn minted_buffer_survives_live_install_and_is_released_on_finalize() {
-        let mut life = Life::new();
+        let mut life = Life::new(crate::lifecycle::NoopPublication);
         let mut objects = Objects::new();
         let process = start_live(&mut life);
         let buffer = objects

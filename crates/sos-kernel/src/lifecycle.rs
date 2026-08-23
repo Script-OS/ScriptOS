@@ -1,23 +1,43 @@
-//! StartCommit 五对象原子发布。
+//! D113 启动事务：`LaunchAuthority → StartPrepare → StartPermit →
+//! StartStageHandles → StartCommit → Process Live + Thread Ready → D90
+//! freeze/reclaim/finalize` 的 host-testable 提交点。
 //!
-//! LIFE-1 的 host-testable 启动提交点。它消费 AUTH-1 已有的 InitialHandleTable
-//! staging，在同一个 authority gate 里把 GrantSnapshot、ExecutionContext、
-//! AddressSpace、首 Thread 和 initial handles 一次发布为 Live。
+//! wire 唯一权威是 `docs/interfaces/kernel-abi/native-abi-v1.md` §4.3；本模块
+//! 只实现其状态机，不重写 wire。StartPrepare 原子完成 AddressSpace
+//! `sealed-unbound -> DraftBound`、分配 Draft Process/Thread、seal StartPermit
+//! 并安装 a1=ProcessHandle / a2=StartPermit 到 caller table；StartCommit 拆成
+//! `start_commit_preflight`（fallible：所有可失败步骤在任何 mutation 前完成，
+//! 含 production reservation 校验、staged grant 重查、布局五查、digest 计算、
+//! 序列号溢出检查；定位有效 permit 后的失效 = terminal abort）与
+//! `commit_start`（infallible，不返回 `Result`：HandleTable 发布、Process
+//! `Prepared -> Live`、Thread `Created -> Ready`、permit `Consumed`、StartFact
+//! 在唯一线性化点一次完成，无中间可观察态）。UserId/WorkspaceId/issuer
+//! class/authority generation 一律从 target LaunchAuthority 派生。
 //!
-//! 内核绑定 ProcessId，PM 不能补填身份。StartPermit 只能由 Assembler 或
-//! BootServiceSet 密封；permit 是内部 generational StartPermit，不规定尚未定稿
-//! 的外部 wire 位宽。production `create_process` 仍是迁移支架，不得自称走本路径。
-//! D90 freeze/reclaim/finalize 是同一 authority 的下一提交点，也不接入生产
+//! Process/Thread 真值只经 [`ProcessPublicationAccess`] 事务接口提交：host
+//! fixture 实现（authority 自带 slot/tables）与 production 实现
+//! （proc.rs `ProductionProcessPublication`，真实 PROCESSES/THREADS statics +
+//! 私有 reservation 表）共用同一套 preflight/commit 接口；StartPrepare 经
+//! `reserve_launch_slots` 预留唯一真实槽，abort/finalize 经
+//! `release_launch_slots` 释放。
+//!
+//! C1 阶段 AddressSpace 只有 `#[cfg(test)]` sealed fixture（C2 接入真实 4KiB
+//! AddressSpace/MappingRecord/PagerBinding）；production trap 接线与 formal
+//! `ProcessExitDeclare` 激活留给 C1-B（reservation 与 infallible commit 已就
+//! 位），legacy create 路径冻结保留到 C7，不新增新旧翻译桥。D90
+//! freeze/reclaim/finalize 是同一 authority 的下一提交点，也不接入生产
 //! `exit_process`。freeze 可同时终结该进程的 WaitCore waiter。
 
 use crate::capability::{
-    abort_initial_handles, commit_initial_handles, prepare_initial_handles, HandleTable,
-    ObjectAccess, ObjectRef, TransferRequest, MAX_HANDLES_PER_PROCESS,
+    abort_initial_handles, for_each_staged_grant, preflight_initial_handles,
+    prepare_initial_handles_at, publish_initial_handles, HandleTable, ObjectAccess, ObjectRef,
+    TransferRequest, MAX_HANDLES_PER_PROCESS,
 };
 use crate::wait::{ThreadKey, WaitCore};
-use security::{Deadline, GrantCeiling};
+use security::{Deadline, GrantBounds, GrantCeiling, RevocationStamp, Rights};
 use shared::kernel_abi::{
-    HandleType, KernelStatus, RawHandle, KERNEL_ABI_REVISION, MAX_HANDLE_ATTACHMENTS,
+    AbsoluteDeadline, HandleType, KernelStatus, RawHandle, TransferMode, KERNEL_ABI_REVISION,
+    MAX_HANDLE_ATTACHMENTS,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -112,6 +132,10 @@ impl LaunchOperationId {
             Some(Self(raw))
         }
     }
+
+    pub const fn raw(self) -> u64 {
+        self.0
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -127,15 +151,88 @@ impl LifecycleEpoch {
     }
 }
 
+/// LaunchAuthority 的世代。每次 scope 重签/撤销递增；permit 保存快照，
+/// StartCommit 重查世代一致后才允许发布。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct GrantSnapshotId(u64);
+pub struct AuthorityGeneration(u64);
 
-impl GrantSnapshotId {
+impl AuthorityGeneration {
     pub const fn new(raw: u64) -> Option<Self> {
         if raw == 0 {
             None
         } else {
             Some(Self(raw))
+        }
+    }
+
+    pub const fn raw(self) -> u64 {
+        self.0
+    }
+}
+
+/// 用户身份作用域。StartPrepare 的 UserId 一律从此派生。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UserScope {
+    pub user: UserId,
+}
+
+/// workspace 身份与其世代。StartPrepare 的 WorkspaceId 一律从此派生。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WorkspaceGeneration {
+    pub workspace: WorkspaceId,
+    pub generation: u32,
+}
+
+/// entry/TLS mapping 与 stack reservation 的布局记录 id（非 ABI wire 类型）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MappingId(u64);
+
+impl MappingId {
+    pub const fn new(raw: u64) -> Option<Self> {
+        if raw == 0 {
+            None
+        } else {
+            Some(Self(raw))
+        }
+    }
+
+    pub const fn raw(self) -> u64 {
+        self.0
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StackReservationId(u64);
+
+impl StackReservationId {
+    pub const fn new(raw: u64) -> Option<Self> {
+        if raw == 0 {
+            None
+        } else {
+            Some(Self(raw))
+        }
+    }
+
+    pub const fn raw(self) -> u64 {
+        self.0
+    }
+}
+
+/// StartPrepare word3 high32 的 ExecutionClass。值与 proc.rs 的
+/// `ExecutionClass` 一致（None=0、NativeRv64Integer=1）。
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExecutionClass {
+    None = 0,
+    NativeRv64Integer = 1,
+}
+
+impl ExecutionClass {
+    pub const fn from_raw(raw: u32) -> Option<Self> {
+        match raw {
+            0 => Some(Self::None),
+            1 => Some(Self::NativeRv64Integer),
+            _ => None,
         }
     }
 }
@@ -169,6 +266,54 @@ pub struct ExecutionContext {
 pub enum PermitIssuer {
     Assembler { assembly: AssemblyRevision },
     BootServiceSet { generation: BootGenerationId },
+}
+
+/// LaunchAuthority 的 issuer class。StartPermit 的 issuer 一律从此派生：
+/// Assembler 用 StartPrepare word2 的 assembly_revision_id，BootServiceSet 用
+/// boot scope 的 generation。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IssuerClass {
+    Assembler,
+    BootServiceSet,
+}
+
+/// BootServiceSet authority 的 boot scope：boot generation 与 root scope 标记。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BootServiceScope {
+    pub generation: BootGenerationId,
+    /// root scope：可启动系统级进程。C1 只记录并派生 issuer；生产接线在 C1-B。
+    pub root: bool,
+}
+
+/// LaunchAuthority 的不可变授权 scope。全部由 authority 持有者铸造；
+/// wire 不接受调用者自报身份。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LaunchAuthorityScope {
+    pub issuer: IssuerClass,
+    pub user: UserScope,
+    pub workspace: WorkspaceGeneration,
+    /// 允许的 ABI revision；必须与 `KERNEL_ABI_REVISION` 完全一致。
+    pub abi_revision: u32,
+    pub execution_class: ExecutionClass,
+    pub deadline: AbsoluteDeadline,
+    /// 有界 draft budget：并发未 finalize 的 launch 上限（finalize 归还）。
+    pub draft_budget: u32,
+    /// 有界 resource budget：全部 outstanding draft 的累计 staged handle 上限。
+    pub resource_budget: u32,
+    pub boot: Option<BootServiceScope>,
+}
+
+impl LaunchAuthorityScope {
+    pub const fn is_well_formed(&self) -> bool {
+        self.abi_revision == KERNEL_ABI_REVISION
+            && self.deadline.is_well_formed()
+            // 拒绝以 ExecutionClass::None 启动 Ready Thread。
+            && matches!(self.execution_class, ExecutionClass::NativeRv64Integer)
+            && match (self.issuer, &self.boot) {
+                (IssuerClass::BootServiceSet, Some(_)) | (IssuerClass::Assembler, None) => true,
+                _ => false,
+            }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -234,7 +379,6 @@ pub struct TerminationFact {
     pub actor: TerminationActor,
     pub status: u64,
     pub lifecycle_epoch: LifecycleEpoch,
-    pub grant_snapshot: Option<GrantSnapshotId>,
     pub address_space: Option<AddressSpaceId>,
     pub context: Option<BoundExecutionContext>,
     pub attachment_count: u8,
@@ -269,13 +413,14 @@ pub struct BoundExecutionContext {
 }
 
 /// 内核盖章的调用主体。只能从 Live StartCommit 观察，不能由 payload 自报。
+/// InitialGrantDigest 只进 StartFact 审计，不进入调用者身份（不做运行时授权
+/// 判断）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SealedCaller {
     pub process: ObjectRef,
     pub user: UserId,
     pub workspace: WorkspaceId,
     pub package_instance: PackageInstanceId,
-    pub grant_snapshot: GrantSnapshotId,
     pub issuer: PermitIssuer,
 }
 
@@ -285,23 +430,46 @@ pub trait CallerIdentityAccess {
     fn sealed_caller(&self, process: ObjectRef) -> Result<SealedCaller, KernelStatus>;
 }
 
+/// StartFact：StartCommit 线性化点的审计事实。`initial_grant_digest` 是
+/// domain-separated BLAKE3-256 的初始 grant digest（审计 only），
+/// `initial_layout_seal_digest` 是该启动绑定的 InitialLayoutSeal digest
+/// （StartPrepare 从 AS seal 记录取得；AddressSpace 回收复用后审计仍可恢复
+/// 当时的 exact layout seal，对齐 startup-and-exit.md §2.18.3 第 5 步），
+/// `start_commit_sequence` 是成功 commit 的单调序号（wire a2）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StartFact {
     pub process: ObjectRef,
     pub thread: ObjectRef,
     pub launch: LaunchOperationId,
     pub lifecycle_epoch: LifecycleEpoch,
-    pub grant_snapshot: GrantSnapshotId,
+    pub initial_grant_digest: InitialGrantDigest,
+    pub initial_layout_seal_digest: [u8; 32],
     pub address_space: AddressSpaceId,
     pub issuer: PermitIssuer,
     pub context: BoundExecutionContext,
     pub abi_revision: u32,
+    pub start_commit_sequence: u64,
+}
+
+/// StartFact 审计字段：domain-separated BLAKE3-256 的初始 grant digest。
+/// 只进 StartFact，不成为 handle、不做运行时授权判断。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InitialGrantDigest([u8; 32]);
+
+impl InitialGrantDigest {
+    pub const fn from_bytes(bytes: [u8; 32]) -> Self {
+        Self(bytes)
+    }
+
+    pub const fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
 }
 
 #[derive(Clone, Copy)]
 struct PreparedImage {
     context: ExecutionContext,
-    grant_snapshot: GrantSnapshotId,
+    plan: InitialThreadPlan,
     address_space: AddressSpaceId,
     thread: ObjectRef,
     abi_revision: u32,
@@ -358,7 +526,6 @@ enum ProcessSlot {
         generation: u32,
         lifecycle_epoch: LifecycleEpoch,
         launch: Option<LaunchOperationId>,
-        grant_snapshot: Option<GrantSnapshotId>,
         address_space: Option<AddressSpaceId>,
         context: Option<ExecutionContext>,
         thread: Option<ObjectRef>,
@@ -383,10 +550,24 @@ impl ProcessSlot {
 #[derive(Clone, Copy)]
 #[allow(dead_code)]
 enum ThreadSlot {
-    Vacant { next_generation: u32 },
-    Created { generation: u32, process: ObjectRef },
-    Ready { generation: u32, process: ObjectRef },
-    Frozen { generation: u32, process: ObjectRef },
+    Vacant {
+        next_generation: u32,
+    },
+    Created {
+        generation: u32,
+        process: ObjectRef,
+        execution_class: ExecutionClass,
+    },
+    Ready {
+        generation: u32,
+        process: ObjectRef,
+        execution_class: ExecutionClass,
+    },
+    Frozen {
+        generation: u32,
+        process: ObjectRef,
+        execution_class: ExecutionClass,
+    },
     Retired,
 }
 
@@ -394,6 +575,214 @@ impl ThreadSlot {
     const fn fresh() -> Self {
         Self::Vacant { next_generation: 1 }
     }
+}
+
+/// C1 的 sealed AddressSpace 布局固定上限（实现参数，不属于 Native ABI）。
+pub const MAX_LAYOUT_MAPPINGS: usize = 8;
+
+/// 单个布局 mapping record。C1 只承载机制校验所需的几何/权限事实；C2 接入
+/// 真实 MappingRecord/PagerBinding 后由 MM 铸造。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MappingRecord {
+    pub id: MappingId,
+    pub generation: u32,
+    pub read: bool,
+    pub write: bool,
+    pub execute: bool,
+    pub code_sealed: bool,
+    pub base: u64,
+    pub size: u64,
+    /// SP/entry 对齐要求；0 = 无对齐约束。
+    pub alignment: u64,
+    /// stack guard 大小（位于 stack base 之下）；0 = 无 guard。
+    pub guard_size: u64,
+}
+
+/// InitialLayoutSeal：sealed AddressSpace 固定的不可变布局事实。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InitialLayoutSeal {
+    pub generation: u64,
+    pub launch_operation: LaunchOperationId,
+    pub assembly_revision: AssemblyRevision,
+    /// NativeLoadPlan/MappingSet digest（由 sealer 铸造，mechanism 只保存）。
+    pub mapping_set_digest: [u8; 32],
+    pub pager_binding: u64,
+    pub pager_generation: u32,
+    pub startup_mapping: Option<MappingId>,
+    pub env_mapping: Option<MappingId>,
+    /// 当前 mapping generation；所有 record 的 generation 必须等于它。
+    pub layout_generation: u32,
+    pub entropy_quality: u32,
+}
+
+/// sealed-unbound AddressSpace 的 C1 布局快照。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SealedLayout {
+    pub seal: InitialLayoutSeal,
+    pub mappings: [Option<MappingRecord>; MAX_LAYOUT_MAPPINGS],
+}
+
+/// StartPermit 内部保存的初始线程计划（StartPrepare 机械核对后的快照）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InitialThreadPlan {
+    pub entry: MappingId,
+    pub entry_offset: u64,
+    pub stack: StackReservationId,
+    pub initial_sp_offset: u64,
+    pub tls: Option<MappingId>,
+    pub tls_offset: u64,
+    pub execution_class: ExecutionClass,
+    /// InitialLayoutSeal generation/digest 快照；Commit 重查一致。
+    pub layout_seal_generation: u64,
+    pub layout_seal_digest: [u8; 32],
+    pub pager_binding: u64,
+    pub pager_generation: u32,
+}
+
+/// StartPrepare 的 11-word descriptor 解码结果（wire §4.3）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StartPrepareDescriptor {
+    pub package_instance: PackageInstanceId,
+    pub launch_operation: LaunchOperationId,
+    pub assembly_revision: AssemblyRevision,
+    pub abi_revision: u32,
+    pub execution_class: ExecutionClass,
+    pub entry: MappingId,
+    pub entry_offset: u64,
+    pub stack: StackReservationId,
+    pub initial_sp_offset: u64,
+    pub tls: Option<MappingId>,
+    pub tls_offset: u64,
+}
+
+/// StartPrepare 成功后安装到 caller table 的两个 handle（wire a1/a2）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PreparedLaunch {
+    pub process: RawHandle,
+    pub permit: RawHandle,
+}
+
+/// StartCommit 的 Process/Thread 发布边界（内部事务接口，preflight/commit
+/// 两段式）。
+///
+/// host fixture = [`StartCommitAuthority`] 自身（自带 slot/tables——host 上
+/// authority 槽即唯一真值）；production = proc.rs 的真实
+/// PROCESSES/THREADS statics + 私有 reservation 表。两个 impl 使用同一套
+/// 接口：`reserve_launch_slots` 在 StartPrepare 预留唯一真实槽（commit 前
+/// 校验 exact generation，旧 generation 的 reservation 不得提交），
+/// `preflight_commit` 在 commit 前做最后校验，`commit_*` 不可失败发布，
+/// `release_launch_slots` 在 abort/finalize 释放。C1-A 不接线生产 trap。
+pub trait ProcessPublicationAccess {
+    /// StartPrepare 预留唯一真实 Process/Thread 槽（kernel 私有 reservation，
+    /// 不做 handle、不进 wire）。失败 = StartPrepare 原子失败，不留部分预留。
+    fn reserve_launch_slots(
+        &mut self,
+        process: ObjectRef,
+        thread: ObjectRef,
+    ) -> Result<(), KernelStatus>;
+
+    /// StartCommit preflight：校验 reservation exact generation 与槽状态
+    /// （mutation 前，可失败）。
+    fn preflight_commit(
+        &mut self,
+        process: ObjectRef,
+        thread: ObjectRef,
+    ) -> Result<(), KernelStatus>;
+
+    /// 不可失败：Thread `Created -> Ready`，绑定 process 与 execution class，
+    /// 并携带初始执行状态（entry VA / 初始 SP）。调用前必须通过
+    /// [`Self::preflight_commit`]。
+    fn commit_thread_ready(&mut self, publication: InitialThreadPublication);
+
+    /// 不可失败：Process 发布为 Live（绑定 identity/AddressSpace/Thread，
+    /// wire 第 3-4 步）。调用前必须通过 [`Self::preflight_commit`]。
+    fn commit_process_live(&mut self, publication: ProcessPublication);
+
+    /// 不可失败：abort/finalize 释放 exact production reservation（幂等）。
+    fn release_launch_slots(&mut self, process: ObjectRef, thread: ObjectRef);
+}
+
+/// [`ProcessPublicationAccess::commit_thread_ready`] 的载荷。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InitialThreadPublication {
+    pub process: ObjectRef,
+    pub thread: ObjectRef,
+    pub execution_class: ExecutionClass,
+    pub entry_va: u64,
+    pub initial_sp: u64,
+}
+
+/// [`ProcessPublicationAccess::commit_process_live`] 的载荷：StartFact
+/// （审计/身份/AddressSpace 绑定）。C2 接入真实 AddressSpace 后，生产实现经
+/// fact.address_space 取得 satp/映射事实。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProcessPublication {
+    pub fact: StartFact,
+}
+
+/// host 测试用的 production 发布器占位：host fixture 的 authority 槽即真值
+/// （经 authority 自身的 [`ProcessPublicationAccess`] impl 提交），因此这里
+/// 所有方法都是 no-op/成功。C1-B 生产接线传入 [`ProductionProcessPublication`]
+/// （proc.rs），同一个 `commit_start` 内同时提交 host 簿记与生产真值。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NoopPublication;
+
+impl ProcessPublicationAccess for NoopPublication {
+    fn reserve_launch_slots(
+        &mut self,
+        _process: ObjectRef,
+        _thread: ObjectRef,
+    ) -> Result<(), KernelStatus> {
+        Ok(())
+    }
+
+    fn preflight_commit(
+        &mut self,
+        _process: ObjectRef,
+        _thread: ObjectRef,
+    ) -> Result<(), KernelStatus> {
+        Ok(())
+    }
+
+    fn commit_thread_ready(&mut self, _publication: InitialThreadPublication) {}
+
+    fn commit_process_live(&mut self, _publication: ProcessPublication) {}
+
+    fn release_launch_slots(&mut self, _process: ObjectRef, _thread: ObjectRef) {}
+}
+
+/// `start_commit_preflight` 的输出：`commit_start` 的全部输入快照。
+/// `commit_start` 不可失败（不返回 `Result`）——所有可失败校验（authority/
+/// revocation/deadline/ABI/seal/布局五查/staged grant 重查/reservation 校验/
+/// digest 计算/序列号溢出）已在 preflight 内、任何 mutation 之前完成。
+/// `AlreadyCommitted` 承载 Consumed/Live permit 的幂等重复提交。
+pub struct CommitPlan {
+    inner: CommitPlanInner,
+}
+
+enum CommitPlanInner {
+    AlreadyCommitted(StartFact),
+    Pending(PendingCommit),
+}
+
+struct PendingCommit {
+    permit: ObjectRef,
+    permit_slot: usize,
+    process_slot: usize,
+    process: ObjectRef,
+    thread: ObjectRef,
+    issuer: PermitIssuer,
+    launch: LaunchOperationId,
+    epoch: LifecycleEpoch,
+    authority: ObjectRef,
+    plan: InitialThreadPlan,
+    address_space: AddressSpaceId,
+    context: ExecutionContext,
+    abi_revision: u32,
+    staged_count: usize,
+    digest: InitialGrantDigest,
+    entry_va: u64,
+    initial_sp: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -408,15 +797,24 @@ enum PermitSlot {
         launch: LaunchOperationId,
         process: ObjectRef,
         lifecycle_epoch: LifecycleEpoch,
+        authority: ObjectRef,
+        authority_generation: AuthorityGeneration,
+        revocation_epoch: u32,
+        plan: InitialThreadPlan,
+        address_space: AddressSpaceId,
+        context: ExecutionContext,
+        abi_revision: u32,
     },
     Consumed {
         generation: u32,
         fact: StartFact,
+        authority: ObjectRef,
     },
     Aborted {
         generation: u32,
         process: ObjectRef,
         launch: LaunchOperationId,
+        authority: ObjectRef,
     },
     Retired,
 }
@@ -427,52 +825,237 @@ impl PermitSlot {
     }
 }
 
-/// 固定容量的 StartCommit 权威。`P/T/R/H` 是实现参数，不是 ABI。
+/// AddressSpace arena 槽。sealed 铸造是 `#[cfg(test)]` fixture；C2 接入真实
+/// 4KiB AddressSpace 后由 MM 铸造，机制只拥有状态机。
+#[derive(Clone, Copy)]
+#[allow(dead_code)]
+enum AddressSpaceSlot {
+    Vacant {
+        next_generation: u32,
+    },
+    /// InitialLayoutSealed / unbound。
+    Sealed {
+        generation: u32,
+        layout: SealedLayout,
+    },
+    /// StartPrepare 成功后 Draft Process 所有；abort 不返还 assembler，
+    /// D90 finalize 归还。
+    DraftBound {
+        generation: u32,
+        layout: SealedLayout,
+        process: ObjectRef,
+    },
+    Retired,
+}
+
+impl AddressSpaceSlot {
+    const fn fresh() -> Self {
+        Self::Vacant { next_generation: 1 }
+    }
+}
+
+/// LaunchAuthority 槽：scope（不可变）+ revocation epoch 与用量（可变）。
+#[derive(Clone, Copy)]
+#[allow(dead_code)]
+enum LaunchAuthoritySlot {
+    Vacant {
+        next_generation: u32,
+    },
+    Occupied {
+        generation: u32,
+        revocation_epoch: u32,
+        drafts_remaining: u32,
+        staged: u32,
+        scope: LaunchAuthorityScope,
+    },
+    Retired,
+}
+
+impl LaunchAuthoritySlot {
+    const fn fresh() -> Self {
+        Self::Vacant { next_generation: 1 }
+    }
+}
+
+/// 固定容量的 StartCommit 权威。`P/T/R/H/AS/A` 是实现参数，不是 ABI；
+/// `PUB` 是 Process/Thread 真值的 production 发布器（host 测试 =
+/// [`NoopPublication`]，C1-B = proc.rs `ProductionProcessPublication`）。
 pub struct StartCommitAuthority<
     const PROCESSES: usize,
     const THREADS: usize,
     const PERMITS: usize,
     const HANDLES: usize,
+    const ADDRESS_SPACES: usize,
+    const AUTHORITIES: usize,
+    PUB: ProcessPublicationAccess,
 > {
     processes: [ProcessSlot; PROCESSES],
     threads: [ThreadSlot; THREADS],
     permits: [PermitSlot; PERMITS],
     tables: [HandleTable<HANDLES>; PROCESSES],
     tombstones: [SlotTombstone; PROCESSES],
+    address_spaces: [AddressSpaceSlot; ADDRESS_SPACES],
+    authorities: [LaunchAuthoritySlot; AUTHORITIES],
+    /// 成功 StartCommit 的单调序号（wire a2 = start_commit_sequence）。
+    start_commit_sequence: u64,
+    /// 唯一 Process/Thread 真值的 production 发布器（经事务接口提交）。
+    publication: PUB,
 }
 
-impl<const PROCESSES: usize, const THREADS: usize, const PERMITS: usize, const HANDLES: usize>
-    StartCommitAuthority<PROCESSES, THREADS, PERMITS, HANDLES>
+impl<
+        const PROCESSES: usize,
+        const THREADS: usize,
+        const PERMITS: usize,
+        const HANDLES: usize,
+        const ADDRESS_SPACES: usize,
+        const AUTHORITIES: usize,
+        PUB: ProcessPublicationAccess,
+    > StartCommitAuthority<PROCESSES, THREADS, PERMITS, HANDLES, ADDRESS_SPACES, AUTHORITIES, PUB>
 {
-    pub fn new() -> Self {
+    pub fn new(publication: PUB) -> Self {
         Self {
             processes: [ProcessSlot::fresh(); PROCESSES],
             threads: [ThreadSlot::fresh(); THREADS],
             permits: [PermitSlot::fresh(); PERMITS],
             tables: core::array::from_fn(|_| HandleTable::new()),
             tombstones: [SlotTombstone::empty(); PROCESSES],
+            address_spaces: [AddressSpaceSlot::fresh(); ADDRESS_SPACES],
+            authorities: [LaunchAuthoritySlot::fresh(); AUTHORITIES],
+            start_commit_sequence: 0,
+            publication,
         }
     }
 }
 
-impl<const PROCESSES: usize, const THREADS: usize, const PERMITS: usize, const HANDLES: usize>
-    Default for StartCommitAuthority<PROCESSES, THREADS, PERMITS, HANDLES>
+impl<
+        const PROCESSES: usize,
+        const THREADS: usize,
+        const PERMITS: usize,
+        const HANDLES: usize,
+        const ADDRESS_SPACES: usize,
+        const AUTHORITIES: usize,
+        PUB: ProcessPublicationAccess + Default,
+    > Default
+    for StartCommitAuthority<PROCESSES, THREADS, PERMITS, HANDLES, ADDRESS_SPACES, AUTHORITIES, PUB>
 {
     fn default() -> Self {
-        Self::new()
+        Self::new(PUB::default())
     }
 }
 
-impl<const PROCESSES: usize, const THREADS: usize, const PERMITS: usize, const HANDLES: usize>
-    CallerIdentityAccess for StartCommitAuthority<PROCESSES, THREADS, PERMITS, HANDLES>
+impl<
+        const PROCESSES: usize,
+        const THREADS: usize,
+        const PERMITS: usize,
+        const HANDLES: usize,
+        const ADDRESS_SPACES: usize,
+        const AUTHORITIES: usize,
+        PUB: ProcessPublicationAccess,
+    > CallerIdentityAccess
+    for StartCommitAuthority<PROCESSES, THREADS, PERMITS, HANDLES, ADDRESS_SPACES, AUTHORITIES, PUB>
 {
     fn sealed_caller(&self, process: ObjectRef) -> Result<SealedCaller, KernelStatus> {
         StartCommitAuthority::sealed_caller(self, process)
     }
 }
 
-impl<const PROCESSES: usize, const THREADS: usize, const PERMITS: usize, const HANDLES: usize>
-    StartCommitAuthority<PROCESSES, THREADS, PERMITS, HANDLES>
+/// host fixture：authority 自带 slot/tables 的 Process/Thread 发布实现。
+/// `commit_start` 的发布步骤经本 trait 提交（host 上 authority 槽即真值），
+/// 与生产实现（proc.rs `ProductionProcessPublication`）共用同一契约。
+impl<
+        const PROCESSES: usize,
+        const THREADS: usize,
+        const PERMITS: usize,
+        const HANDLES: usize,
+        const ADDRESS_SPACES: usize,
+        const AUTHORITIES: usize,
+        PUB: ProcessPublicationAccess,
+    > ProcessPublicationAccess
+    for StartCommitAuthority<PROCESSES, THREADS, PERMITS, HANDLES, ADDRESS_SPACES, AUTHORITIES, PUB>
+{
+    fn reserve_launch_slots(
+        &mut self,
+        _process: ObjectRef,
+        _thread: ObjectRef,
+    ) -> Result<(), KernelStatus> {
+        // host 上槽已在 start_prepare 预占（Vacant -> Prepared/Created），
+        // 无需额外 reservation。
+        Ok(())
+    }
+
+    fn preflight_commit(
+        &mut self,
+        process: ObjectRef,
+        thread: ObjectRef,
+    ) -> Result<(), KernelStatus> {
+        // 槽状态与 exact generation 校验（commit 前最后一次可失败检查）。
+        match self.processes[self.locate_process(process)?] {
+            ProcessSlot::Prepared { .. } => {}
+            ProcessSlot::Live { .. } => return Err(KernelStatus::AlreadyCompleted),
+            _ => return Err(KernelStatus::StalePermit),
+        }
+        match self.threads[self.locate_thread(thread)?] {
+            ThreadSlot::Created {
+                generation,
+                process: owner,
+                ..
+            } if generation == thread.generation && owner == process => {}
+            ThreadSlot::Ready { .. } => return Err(KernelStatus::AlreadyCompleted),
+            ThreadSlot::Frozen { .. } => return Err(KernelStatus::ProcessExiting),
+            _ => return Err(KernelStatus::StalePermit),
+        }
+        Ok(())
+    }
+
+    fn commit_thread_ready(&mut self, publication: InitialThreadPublication) {
+        let thread_slot = publication.thread.slot as usize;
+        debug_assert!(thread_slot < THREADS, "preflight must bound thread slot");
+        debug_assert!(
+            matches!(
+                self.threads[thread_slot],
+                ThreadSlot::Created {
+                    process: owner,
+                    ..
+                } if owner == publication.process
+            ),
+            "preflight must validate Created thread state"
+        );
+        self.threads[thread_slot] = ThreadSlot::Ready {
+            generation: publication.thread.generation,
+            process: publication.process,
+            execution_class: publication.execution_class,
+        };
+    }
+
+    fn commit_process_live(&mut self, publication: ProcessPublication) {
+        let process = publication.fact.process;
+        let slot = process.slot as usize;
+        debug_assert!(slot < PROCESSES, "preflight must bound process slot");
+        let generation = match self.processes[slot] {
+            ProcessSlot::Prepared { generation, .. } => generation,
+            _ => unreachable!("preflight must validate Prepared process state"),
+        };
+        self.processes[slot] = ProcessSlot::Live {
+            generation,
+            fact: publication.fact,
+            ipc_reclaim_required: false,
+        };
+    }
+
+    fn release_launch_slots(&mut self, _process: ObjectRef, _thread: ObjectRef) {
+        // host 槽回收由 abort/finalize 的既有逻辑完成。
+    }
+}
+
+impl<
+        const PROCESSES: usize,
+        const THREADS: usize,
+        const PERMITS: usize,
+        const HANDLES: usize,
+        const ADDRESS_SPACES: usize,
+        const AUTHORITIES: usize,
+        PUB: ProcessPublicationAccess,
+    > StartCommitAuthority<PROCESSES, THREADS, PERMITS, HANDLES, ADDRESS_SPACES, AUTHORITIES, PUB>
 {
     pub fn allocate_draft(&mut self, epoch: LifecycleEpoch) -> Result<ObjectRef, KernelStatus> {
         let slot = self
@@ -491,70 +1074,241 @@ impl<const PROCESSES: usize, const THREADS: usize, const PERMITS: usize, const H
         Ok(process_ref(slot as u32, generation))
     }
 
-    pub fn prepare(
+    /// 铸造 LaunchAuthority（scope 全部由持有者提供；wire 不接受 caller 自报
+    /// 身份）。scope 不合法（ABI/issuer-boot 组合/deadline）→ InvalidDescriptor。
+    pub fn mint_launch_authority(
         &mut self,
-        process: ObjectRef,
-        context: ExecutionContext,
-        grant_snapshot: GrantSnapshotId,
-        address_space: AddressSpaceId,
-        abi_revision: u32,
+        scope: LaunchAuthorityScope,
     ) -> Result<ObjectRef, KernelStatus> {
-        let slot = self.locate_process(process)?;
-        let (generation, epoch) = match self.processes[slot] {
-            ProcessSlot::Draft {
-                generation,
-                lifecycle_epoch,
-            } => (generation, lifecycle_epoch),
-            ProcessSlot::Prepared { .. } | ProcessSlot::Live { .. } => {
-                return Err(KernelStatus::AlreadyCompleted)
-            }
-            ProcessSlot::ExitPending { .. } | ProcessSlot::Reclaiming { .. } => {
-                return Err(KernelStatus::ProcessExiting)
-            }
-            ProcessSlot::StartFailed { .. } => return Err(KernelStatus::StalePermit),
-            ProcessSlot::Vacant { .. } | ProcessSlot::Retired => unreachable!(),
+        if !scope.is_well_formed() {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let slot = self
+            .authorities
+            .iter()
+            .position(|item| matches!(item, LaunchAuthoritySlot::Vacant { .. }))
+            .ok_or(KernelStatus::ResourceExhausted)?;
+        let generation = match self.authorities[slot] {
+            LaunchAuthoritySlot::Vacant { next_generation } => next_generation,
+            _ => unreachable!("selected authority slot must be vacant"),
         };
-        let thread = self.allocate_thread(process)?;
-        self.processes[slot] = ProcessSlot::Prepared {
+        self.authorities[slot] = LaunchAuthoritySlot::Occupied {
             generation,
-            lifecycle_epoch: epoch,
-            image: PreparedImage {
-                context,
-                grant_snapshot,
-                address_space,
-                thread,
-                abi_revision,
-            },
-            permit: None,
+            revocation_epoch: 0,
+            drafts_remaining: scope.draft_budget,
+            staged: 0,
+            scope,
         };
-        Ok(thread)
+        ObjectRef::new(HandleType::LaunchAuthority, slot as u32, generation)
+            .ok_or(KernelStatus::ResourceExhausted)
     }
 
-    pub fn seal_permit(
-        &mut self,
-        issuer: PermitIssuer,
-        launch: LaunchOperationId,
-        process: ObjectRef,
-    ) -> Result<ObjectRef, KernelStatus> {
-        let slot = self.locate_process(process)?;
-        let (generation, epoch, permit) = match self.processes[slot] {
-            ProcessSlot::Prepared {
-                generation,
-                lifecycle_epoch,
-                permit,
-                ..
-            } => (generation, lifecycle_epoch, permit),
-            ProcessSlot::Live { .. } => return Err(KernelStatus::AlreadyCompleted),
-            ProcessSlot::Draft { .. } => return Err(KernelStatus::InvalidDescriptor),
-            ProcessSlot::ExitPending { .. } | ProcessSlot::Reclaiming { .. } => {
-                return Err(KernelStatus::ProcessExiting)
-            }
-            ProcessSlot::StartFailed { .. } => return Err(KernelStatus::StalePermit),
-            ProcessSlot::Vacant { .. } | ProcessSlot::Retired => unreachable!(),
+    /// 撤销 authority：slot 世代推进，所有 outstanding permit 的世代快照失效
+    /// （commit 时 terminal abort）。
+    pub fn revoke_launch_authority(&mut self, authority: ObjectRef) -> Result<(), KernelStatus> {
+        let slot = self.locate_launch_authority(authority)?;
+        let generation = match self.authorities[slot] {
+            LaunchAuthoritySlot::Occupied { generation, .. } => generation,
+            _ => unreachable!("located authority must be occupied"),
         };
-        if permit.is_some() {
-            return Err(KernelStatus::AlreadyCompleted);
+        self.authorities[slot] = if generation == u32::MAX {
+            LaunchAuthoritySlot::Retired
+        } else {
+            LaunchAuthoritySlot::Vacant {
+                next_generation: generation + 1,
+            }
+        };
+        Ok(())
+    }
+
+    /// 严格单调推进 authority 的 revocation epoch：outstanding permit 的
+    /// epoch 快照失效（commit 时 terminal abort）。倒退或相等一律拒绝
+    /// （`OperationDenied`），不赋旧值；推进到 `u32::MAX` 后该 authority
+    /// generation 退役（Retired），不回绕。
+    pub fn set_authority_revocation_epoch(
+        &mut self,
+        authority: ObjectRef,
+        epoch: u32,
+    ) -> Result<(), KernelStatus> {
+        let slot = self.locate_launch_authority(authority)?;
+        let (generation, current) = match self.authorities[slot] {
+            LaunchAuthoritySlot::Occupied {
+                generation,
+                revocation_epoch,
+                ..
+            } => (generation, revocation_epoch),
+            _ => unreachable!("located authority must be occupied"),
+        };
+        if epoch <= current {
+            // 倒退或相等：epoch 必须严格单调，旧值不得重新匹配旧 permit 快照。
+            return Err(KernelStatus::OperationDenied);
         }
+        if epoch == u32::MAX {
+            // 到达上限：epoch 空间耗尽，该 authority generation 退役，不回绕。
+            self.authorities[slot] = if generation == u32::MAX {
+                LaunchAuthoritySlot::Retired
+            } else {
+                LaunchAuthoritySlot::Vacant {
+                    next_generation: generation + 1,
+                }
+            };
+            return Ok(());
+        }
+        match &mut self.authorities[slot] {
+            LaunchAuthoritySlot::Occupied {
+                revocation_epoch, ..
+            } => {
+                *revocation_epoch = epoch;
+                Ok(())
+            }
+            _ => unreachable!("located authority must remain occupied"),
+        }
+    }
+
+    /// 观察 authority 用量（drafts_remaining, staged handles）。
+    pub fn authority_usage(&self, authority: ObjectRef) -> Result<(u32, u32), KernelStatus> {
+        let slot = self.locate_launch_authority(authority)?;
+        match self.authorities[slot] {
+            LaunchAuthoritySlot::Occupied {
+                drafts_remaining,
+                staged,
+                ..
+            } => Ok((drafts_remaining, staged)),
+            _ => unreachable!("located authority must be occupied"),
+        }
+    }
+
+    /// C1 sealed fixture：铸造 InitialLayoutSealed/unbound AddressSpace。
+    /// 真实 4KiB AddressSpace/MappingRecord/PagerBinding 由 C2 接入；
+    /// 生产代码不得伪造实现。
+    #[cfg(test)]
+    pub fn mint_sealed_address_space(
+        &mut self,
+        layout: SealedLayout,
+    ) -> Result<ObjectRef, KernelStatus> {
+        let slot = self
+            .address_spaces
+            .iter()
+            .position(|item| matches!(item, AddressSpaceSlot::Vacant { .. }))
+            .ok_or(KernelStatus::ResourceExhausted)?;
+        let generation = match self.address_spaces[slot] {
+            AddressSpaceSlot::Vacant { next_generation } => next_generation,
+            _ => unreachable!("selected address space slot must be vacant"),
+        };
+        self.address_spaces[slot] = AddressSpaceSlot::Sealed { generation, layout };
+        ObjectRef::new(HandleType::AddressSpace, slot as u32, generation)
+            .ok_or(KernelStatus::ResourceExhausted)
+    }
+
+    /// StartPrepare（wire §4.3）：11-word descriptor + 唯一 `Move(AddressSpaceHandle)`
+    /// attachment。全部可失败步骤（descriptor/authority/launch 唯一性/AS seal/
+    /// 容量预检）先完成；任一步失败不留下 Process/permit/半 transfer，caller 的
+    /// AddressSpace handle 原样保留。成功后 AddressSpace 归 Draft Process
+    /// （sealed-unbound -> DraftBound），abort 走 D90 不返还 assembler，并在
+    /// caller table 安装 a1=ProcessHandle / a2=StartPermit。
+    pub fn start_prepare<const SOURCE: usize>(
+        &mut self,
+        source: &mut HandleTable<SOURCE>,
+        authority: ObjectRef,
+        words: &[u64],
+        address_space: RawHandle,
+        mode: TransferMode,
+        now: Deadline,
+        epoch: LifecycleEpoch,
+    ) -> Result<PreparedLaunch, KernelStatus> {
+        let descriptor = parse_start_prepare_words(words)?;
+
+        // authority scope：身份/ABI/class/预算全部由此派生。
+        let authority_slot = self.locate_launch_authority(authority)?;
+        let (scope, drafts_remaining, revocation_epoch, generation) =
+            match self.authorities[authority_slot] {
+                LaunchAuthoritySlot::Occupied {
+                    generation,
+                    revocation_epoch,
+                    drafts_remaining,
+                    scope,
+                    ..
+                } => (scope, drafts_remaining, revocation_epoch, generation),
+                _ => unreachable!("located authority must be occupied"),
+            };
+        if descriptor.abi_revision != KERNEL_ABI_REVISION
+            || scope.abi_revision != KERNEL_ABI_REVISION
+        {
+            return Err(KernelStatus::AbiRevisionMismatch);
+        }
+        if descriptor.execution_class != scope.execution_class {
+            return Err(KernelStatus::OperationDenied);
+        }
+        // 拒绝以 ExecutionClass::None 启动 Ready Thread（preflight 校验；
+        // mint 已拒绝 None scope，此处为 descriptor 侧防御）。
+        if descriptor.execution_class == ExecutionClass::None {
+            return Err(KernelStatus::OperationDenied);
+        }
+        if drafts_remaining == 0 {
+            return Err(KernelStatus::ResourceExhausted);
+        }
+        if now.clock_epoch != scope.deadline.clock_epoch {
+            return Err(KernelStatus::ClockEpochMismatch);
+        }
+        if now.ticks > scope.deadline.ticks {
+            return Err(KernelStatus::DeadlineExceeded);
+        }
+        if self.launch_operation_in_use(authority, descriptor.launch_operation) {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+
+        // 唯一 attachment：Move(AddressSpaceHandle)，且 source 未借用。
+        if mode != TransferMode::Move {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let capability = *source.resolve(address_space, HandleType::AddressSpace, Rights::NONE)?;
+        if capability.is_borrowed() {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let space = AddressSpaceId::new(capability.object.slot, capability.object.generation)
+            .expect("located AddressSpace generation must be non-zero");
+
+        // AddressSpace 必须 sealed-unbound，且 seal 固定同一 launch/assembly
+        // 布局；entry/stack/TLS 引用必须属于当前 mapping generation。
+        let space_slot = self.locate_address_space(space)?;
+        let layout = match self.address_spaces[space_slot] {
+            AddressSpaceSlot::Sealed { layout, .. } => layout,
+            AddressSpaceSlot::DraftBound { .. } => return Err(KernelStatus::AlreadyCompleted),
+            AddressSpaceSlot::Vacant { .. } | AddressSpaceSlot::Retired => unreachable!(),
+        };
+        if layout.seal.launch_operation != descriptor.launch_operation
+            || layout.seal.assembly_revision != descriptor.assembly_revision
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        if !layout_belongs_to_generation(&layout, descriptor.entry.raw())
+            || !layout_belongs_to_generation(&layout, descriptor.stack.raw())
+            || descriptor
+                .tls
+                .is_some_and(|id| !layout_belongs_to_generation(&layout, id.raw()))
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+
+        // —— 全部可失败步骤完成；以下只在同一 gate 内改状态 ——
+        let process_slot = self
+            .processes
+            .iter()
+            .position(|item| matches!(item, ProcessSlot::Vacant { .. }))
+            .ok_or(KernelStatus::ResourceExhausted)?;
+        let process_generation = match self.processes[process_slot] {
+            ProcessSlot::Vacant { next_generation } => next_generation,
+            _ => unreachable!("selected process slot must be vacant"),
+        };
+        let thread_slot = self
+            .threads
+            .iter()
+            .position(|item| matches!(item, ThreadSlot::Vacant { .. }))
+            .ok_or(KernelStatus::ResourceExhausted)?;
+        let thread_generation = match self.threads[thread_slot] {
+            ThreadSlot::Vacant { next_generation } => next_generation,
+            _ => unreachable!("selected thread slot must be vacant"),
+        };
         let permit_slot = self
             .permits
             .iter()
@@ -564,71 +1318,283 @@ impl<const PROCESSES: usize, const THREADS: usize, const PERMITS: usize, const H
             PermitSlot::Vacant { next_generation } => next_generation,
             _ => unreachable!("selected permit slot must be vacant"),
         };
+        // AS 消费释放 1 槽后仍需容纳 ProcessHandle + StartPermit 两个安装。
+        if source.available() < 1 {
+            return Err(KernelStatus::HandleTableFull);
+        }
+
+        let process = process_ref(process_slot as u32, process_generation);
+        let thread = ObjectRef::new(HandleType::Thread, thread_slot as u32, thread_generation)
+            .expect("thread generation must be non-zero");
         let permit = ObjectRef::new(
             HandleType::StartPermit,
             permit_slot as u32,
             permit_generation,
         )
         .expect("permit generation must be non-zero");
+        let context = ExecutionContext {
+            user: scope.user.user,
+            workspace: scope.workspace.workspace,
+            package_instance: descriptor.package_instance,
+        };
+        let plan = InitialThreadPlan {
+            entry: descriptor.entry,
+            entry_offset: descriptor.entry_offset,
+            stack: descriptor.stack,
+            initial_sp_offset: descriptor.initial_sp_offset,
+            tls: descriptor.tls,
+            tls_offset: descriptor.tls_offset,
+            execution_class: descriptor.execution_class,
+            layout_seal_generation: layout.seal.generation,
+            layout_seal_digest: layout.seal.mapping_set_digest,
+            pager_binding: layout.seal.pager_binding,
+            pager_generation: layout.seal.pager_generation,
+        };
+        let issuer = match scope.issuer {
+            IssuerClass::Assembler => PermitIssuer::Assembler {
+                assembly: descriptor.assembly_revision,
+            },
+            IssuerClass::BootServiceSet => PermitIssuer::BootServiceSet {
+                generation: scope
+                    .boot
+                    .expect("BootServiceSet scope must carry boot generation")
+                    .generation,
+            },
+        };
+        let image = PreparedImage {
+            context,
+            plan,
+            address_space: space,
+            thread,
+            abi_revision: descriptor.abi_revision,
+        };
+
+        // —— 全部可失败步骤完成；以下只在同一 gate 内改状态 ——
+        // production reservation：预留唯一真实 Process/Thread 槽（kernel 私有
+        // token）。host fixture no-op（槽已预占）；生产实现失败 = StartPrepare
+        // 原子失败，不留部分预留。
+        ProcessPublicationAccess::reserve_launch_slots(self, process, thread)?;
+        self.publication.reserve_launch_slots(process, thread)?;
+
+        // mutations（不可失败）：AS Move（不 release，所有权转入 DraftBound）、
+        // Process/Thread/Permit 发布、caller table 安装 a1/a2、预算扣减。
+        source.consume_without_release(address_space)?;
+        self.address_spaces[space_slot] = AddressSpaceSlot::DraftBound {
+            generation: space.generation,
+            layout,
+            process,
+        };
+        self.processes[process_slot] = ProcessSlot::Prepared {
+            generation: process_generation,
+            lifecycle_epoch: epoch,
+            image,
+            permit: Some(permit),
+        };
+        self.threads[thread_slot] = ThreadSlot::Created {
+            generation: thread_generation,
+            process,
+            execution_class: plan.execution_class,
+        };
         self.permits[permit_slot] = PermitSlot::Prepared {
             generation: permit_generation,
             issuer,
-            launch,
-            process: process_ref(slot as u32, generation),
+            launch: descriptor.launch_operation,
+            process,
             lifecycle_epoch: epoch,
+            authority,
+            authority_generation: AuthorityGeneration::new(generation as u64)
+                .expect("authority generation must be non-zero"),
+            revocation_epoch,
+            plan,
+            address_space: space,
+            context,
+            abi_revision: descriptor.abi_revision,
         };
-        if let ProcessSlot::Prepared { permit: stored, .. } = &mut self.processes[slot] {
-            *stored = Some(permit);
+        let process_raw = install_kernel_handle(source, process)?;
+        let permit_raw = install_kernel_handle(source, permit)?;
+        match &mut self.authorities[authority_slot] {
+            LaunchAuthoritySlot::Occupied {
+                drafts_remaining, ..
+            } => *drafts_remaining -= 1,
+            _ => unreachable!("located authority must remain occupied"),
         }
-        Ok(permit)
+        Ok(PreparedLaunch {
+            process: process_raw,
+            permit: permit_raw,
+        })
     }
 
-    pub fn prepare_handles<O: ObjectAccess, const SOURCE: usize>(
+    /// StartStageHandles（wire §4.3）：`attachment_count = 1..=8`，
+    /// `words[i]` 是 `attachments[i]` 的目标 local slot（本批与既有 staging 中
+    /// 唯一且小于实现上限）。只接受 `Move | Delegate`，Borrow 拒绝；可多次累积
+    /// staging；一次调用内任一失败恢复该批全部 mutation，既有成功 staging 不变。
+    /// 成功返回累计 staged 数。
+    pub fn start_stage_handles<O: ObjectAccess, const SOURCE: usize>(
         &mut self,
         source: &mut HandleTable<SOURCE>,
-        process: ObjectRef,
         permit: ObjectRef,
         requests: &[TransferRequest],
+        target_slots: &[u32],
         objects: &mut O,
     ) -> Result<usize, KernelStatus> {
-        let slot = self.require_prepared_with_permit(process, permit)?;
-        prepare_initial_handles(source, &mut self.tables[slot], requests, permit, objects)
+        let permit_slot = self
+            .locate_permit(permit)
+            .map_err(map_permit_locate_error)?;
+        let (process, authority, authority_generation) = match self.permits[permit_slot] {
+            PermitSlot::Prepared {
+                process,
+                authority,
+                authority_generation,
+                ..
+            } => (process, authority, authority_generation),
+            PermitSlot::Consumed { .. } => return Err(KernelStatus::AlreadyCompleted),
+            PermitSlot::Aborted { .. } => return Err(KernelStatus::StalePermit),
+            PermitSlot::Vacant { .. } | PermitSlot::Retired => unreachable!(),
+        };
+        let process_slot = self.require_prepared_with_permit(process, permit)?;
+        if requests.is_empty() || requests.len() > MAX_HANDLE_ATTACHMENTS as usize {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        if target_slots.len() != requests.len() {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        // authority 仍处于同一 generation（撤销/重铸后不许继续累积 staging），
+        // 且 staged 预算有界。
+        let authority_slot = self.locate_launch_authority(authority)?;
+        let (scope, staged) = match self.authorities[authority_slot] {
+            LaunchAuthoritySlot::Occupied {
+                generation: found,
+                staged,
+                scope,
+                ..
+            } if AuthorityGeneration::new(found as u64) == Some(authority_generation) => {
+                (scope, staged)
+            }
+            LaunchAuthoritySlot::Occupied { .. } => return Err(KernelStatus::StalePermit),
+            _ => unreachable!("located authority must be occupied"),
+        };
+        let required = requests.len() as u32;
+        if staged
+            .checked_add(required)
+            .is_none_or(|total| total > scope.resource_budget)
+        {
+            return Err(KernelStatus::ResourceExhausted);
+        }
+        prepare_initial_handles_at(
+            source,
+            &mut self.tables[process_slot],
+            requests,
+            permit,
+            target_slots,
+            objects,
+        )?;
+        match &mut self.authorities[authority_slot] {
+            LaunchAuthoritySlot::Occupied { staged: used, .. } => *used += required,
+            _ => unreachable!("located authority must remain occupied"),
+        }
+        Ok(self.tables[process_slot].pending())
     }
 
-    pub fn start_commit<O: ObjectAccess, const SOURCE: usize>(
+    /// meta `Close(StartPermit)` 的 authority 侧：Commit 前 = 幂等 abort（Move
+    /// source 恢复 exact raw slot/generation，Delegate reservation release，
+    /// Draft Process -> StartFailed -> Reclaiming）；Commit 后只释放 permit
+    /// observation，不影响 Live Process。permit 观察本身由调用方 table 关闭。
+    pub fn close_permit<O: ObjectAccess, const SOURCE: usize>(
         &mut self,
         source: &mut HandleTable<SOURCE>,
         permit: ObjectRef,
-        objects: &O,
-        now: Deadline,
-    ) -> Result<StartFact, KernelStatus> {
-        let permit_slot = self.locate_permit(permit)?;
+        objects: &mut O,
+    ) -> Result<usize, KernelStatus> {
+        let permit_slot = self
+            .locate_permit(permit)
+            .map_err(map_permit_locate_error)?;
         match self.permits[permit_slot] {
-            PermitSlot::Consumed { fact, .. } => return Ok(fact),
-            PermitSlot::Aborted { .. } => return Err(KernelStatus::StalePermit),
-            PermitSlot::Prepared { .. } => {}
+            PermitSlot::Prepared { process, .. } => self.abort(source, process, objects),
+            PermitSlot::Consumed { .. } => Ok(0),
+            PermitSlot::Aborted { .. } => Ok(0),
             PermitSlot::Vacant { .. } | PermitSlot::Retired => unreachable!(),
         }
-        let (issuer, launch, process, epoch) = match self.permits[permit_slot] {
+    }
+
+    /// StartCommit（wire §4.3）：a6=0 且无 inline word/attachment；Commit 不
+    /// 分配容量、不调用 provider、不访问用户内存。全部重查
+    /// StartCommit 的 fallible preflight（wire §4.3 第 1-3 步的重查面）。
+    ///
+    /// 所有可失败步骤在任何 mutation 前完成：permit/process 定位、authority/
+    /// revocation/deadline/ABI/class 重查、AddressSpace seal/mapping/pager
+    /// generation 与布局五查、host + production 的 reservation preflight、
+    /// 全部 staged grant 重查、InitialGrantDigest 计算、提交序列号溢出检查。
+    /// 定位有效 permit 后任何失效都是 terminal abort（Prepared -> StartFailed、
+    /// permit -> Aborted、staging 回滚、reservation 释放），不返回 Prepared
+    /// 让调用者重试。Consumed/Live permit 返回 `AlreadyCommitted` 幂等 plan。
+    pub fn start_commit_preflight<O: ObjectAccess, const SOURCE: usize>(
+        &mut self,
+        source: &mut HandleTable<SOURCE>,
+        permit: ObjectRef,
+        objects: &mut O,
+        now: Deadline,
+    ) -> Result<CommitPlan, KernelStatus> {
+        let permit_slot = self
+            .locate_permit(permit)
+            .map_err(map_permit_locate_error)?;
+        let (
+            issuer,
+            launch,
+            process,
+            epoch,
+            authority,
+            authority_generation,
+            revocation_epoch,
+            plan,
+            address_space,
+            abi_revision,
+        ) = match self.permits[permit_slot] {
+            PermitSlot::Consumed { fact, .. } => {
+                return Ok(CommitPlan {
+                    inner: CommitPlanInner::AlreadyCommitted(fact),
+                })
+            }
+            PermitSlot::Aborted { .. } => return Err(KernelStatus::StalePermit),
             PermitSlot::Prepared {
                 issuer,
                 launch,
                 process,
                 lifecycle_epoch,
+                authority,
+                authority_generation,
+                revocation_epoch,
+                plan,
+                address_space,
+                abi_revision,
                 ..
-            } => (issuer, launch, process, lifecycle_epoch),
-            _ => unreachable!("prepared permit still prepared"),
+            } => (
+                issuer,
+                launch,
+                process,
+                lifecycle_epoch,
+                authority,
+                authority_generation,
+                revocation_epoch,
+                plan,
+                address_space,
+                abi_revision,
+            ),
+            PermitSlot::Vacant { .. } | PermitSlot::Retired => unreachable!(),
         };
         let process_slot = self.locate_process(process)?;
-        let (generation, image) = match self.processes[process_slot] {
+        let image = match self.processes[process_slot] {
             ProcessSlot::Prepared {
-                generation,
                 lifecycle_epoch,
                 image,
                 permit: Some(found),
-            } if lifecycle_epoch.0 == epoch.0 && found == permit => (generation, image),
+                ..
+            } if lifecycle_epoch.0 == epoch.0 && found == permit => image,
             ProcessSlot::Prepared { .. } => return Err(KernelStatus::StalePermit),
-            ProcessSlot::Live { fact, .. } => return Ok(fact),
+            ProcessSlot::Live { fact, .. } => {
+                return Ok(CommitPlan {
+                    inner: CommitPlanInner::AlreadyCommitted(fact),
+                })
+            }
             ProcessSlot::Draft { .. } => return Err(KernelStatus::InvalidDescriptor),
             ProcessSlot::ExitPending { .. } | ProcessSlot::Reclaiming { .. } => {
                 return Err(KernelStatus::ProcessExiting)
@@ -636,61 +1602,217 @@ impl<const PROCESSES: usize, const THREADS: usize, const PERMITS: usize, const H
             ProcessSlot::StartFailed { .. } => return Err(KernelStatus::StalePermit),
             ProcessSlot::Vacant { .. } | ProcessSlot::Retired => unreachable!(),
         };
-        if image.abi_revision != KERNEL_ABI_REVISION {
-            return Err(KernelStatus::AbiRevisionMismatch);
+
+        // 重查 authority/revocation/deadline/ABI/class：定位有效 permit 后失效
+        // = terminal abort，不能返回 Prepared 让调用者重试。
+        if let Err(status) = self.recheck_authority_scope(
+            authority,
+            authority_generation,
+            revocation_epoch,
+            now,
+            abi_revision,
+            plan.execution_class,
+        ) {
+            return Err(self.terminal_abort(source, process_slot, permit_slot, objects, status));
         }
-        let thread_slot = self.locate_thread(image.thread)?;
-        match self.threads[thread_slot] {
-            ThreadSlot::Created { process: owner, .. } if owner == process => {}
-            ThreadSlot::Ready { .. } => return Err(KernelStatus::AlreadyCompleted),
-            ThreadSlot::Frozen { .. } => return Err(KernelStatus::ProcessExiting),
-            _ => return Err(KernelStatus::StalePermit),
+        // 重查 AddressSpace seal/mapping/pager generation + 布局五查。
+        let space_slot = match self.locate_address_space(address_space) {
+            Ok(slot) => slot,
+            Err(_) => {
+                return Err(self.terminal_abort(
+                    source,
+                    process_slot,
+                    permit_slot,
+                    objects,
+                    KernelStatus::StalePermit,
+                ))
+            }
+        };
+        let layout = match self.address_spaces[space_slot] {
+            AddressSpaceSlot::DraftBound {
+                layout,
+                process: owner,
+                ..
+            } if owner == process => layout,
+            _ => {
+                return Err(self.terminal_abort(
+                    source,
+                    process_slot,
+                    permit_slot,
+                    objects,
+                    KernelStatus::StalePermit,
+                ))
+            }
+        };
+        // 布局五查通过后返回初始执行状态（entry VA / 初始 SP），供发布使用。
+        let (entry_va, initial_sp) = match validate_layout_for_commit(&layout, &plan, launch) {
+            Ok(exec) => exec,
+            Err(status) => {
+                return Err(self.terminal_abort(source, process_slot, permit_slot, objects, status))
+            }
+        };
+        // 发布真值的最后可失败校验（host 槽状态 + production reservation
+        // exact generation）——失效 = terminal abort。
+        if let Err(status) = ProcessPublicationAccess::preflight_commit(self, process, image.thread)
+        {
+            return Err(self.terminal_abort(source, process_slot, permit_slot, objects, status));
+        }
+        if let Err(status) = self.publication.preflight_commit(process, image.thread) {
+            return Err(self.terminal_abort(source, process_slot, permit_slot, objects, status));
         }
 
-        // AUTH-1 的 staging 收集把 count=0 当成“没有这次 operation”，空
-        // InitialHandleTable 是合法 StartCommit，不能误报 StalePermit。
-        if self.tables[process_slot].pending() != 0 {
-            let mut published = [RawHandle::INVALID; MAX_HANDLE_ATTACHMENTS as usize];
-            commit_initial_handles(
+        // 审计 digest（只进 StartFact）与 staging 全量重查。空 InitialHandleTable
+        // 是合法 StartCommit；重查失败 = terminal abort（无任何发布 mutation）。
+        let staged_count = self.tables[process_slot].pending();
+        if staged_count != 0 {
+            if let Err(status) = preflight_initial_handles(
+                &*source,
+                &self.tables[process_slot],
+                permit,
+                &*objects,
+                now,
+            ) {
+                return Err(self.terminal_abort(
+                    source,
+                    process_slot,
+                    permit_slot,
+                    objects,
+                    status,
+                ));
+            }
+        }
+        let digest = match self.compute_initial_grant_digest(process_slot, permit, objects) {
+            Ok(digest) => digest,
+            Err(status) => {
+                return Err(self.terminal_abort(source, process_slot, permit_slot, objects, status))
+            }
+        };
+        // 提交序列号溢出必须在 mutation 前暴露；溢出后该 authority 无法再
+        // 提交，terminal abort（进程不可能启动，重试无意义）。
+        if self.start_commit_sequence == u64::MAX {
+            return Err(self.terminal_abort(
+                source,
+                process_slot,
+                permit_slot,
+                objects,
+                KernelStatus::ResourceExhausted,
+            ));
+        }
+
+        Ok(CommitPlan {
+            inner: CommitPlanInner::Pending(PendingCommit {
+                permit,
+                permit_slot,
+                process_slot,
+                process,
+                thread: image.thread,
+                issuer,
+                launch,
+                epoch,
+                authority,
+                plan: image.plan,
+                address_space: image.address_space,
+                context: image.context,
+                abi_revision: image.abi_revision,
+                staged_count,
+                digest,
+                entry_va,
+                initial_sp,
+            }),
+        })
+    }
+
+    /// StartCommit 的 infallible 提交（wire §4.3 第 4-5 步）。
+    ///
+    /// 不返回 `Result`、函数体内没有 `?` 或可失败分支：全部可失败校验由
+    /// [`Self::start_commit_preflight`] 完成（panic 不可达）。HandleTable
+    /// 发布、Process `Prepared -> Live`、Thread `Created -> Ready`（host 与
+    /// production 真值经 [`ProcessPublicationAccess`] 同一接口提交）、permit
+    /// `Prepared -> Consumed`、StartFact 写入与序列号递增在同一 gate 内一次
+    /// 完成，无中间可观察态。`AlreadyCommitted` plan 原样返回缓存 fact。
+    pub fn commit_start<const SOURCE: usize>(
+        &mut self,
+        source: &mut HandleTable<SOURCE>,
+        plan: CommitPlan,
+    ) -> StartFact {
+        let PendingCommit {
+            permit,
+            permit_slot,
+            process_slot,
+            process,
+            thread,
+            issuer,
+            launch,
+            epoch,
+            authority,
+            plan: thread_plan,
+            address_space,
+            context,
+            abi_revision,
+            staged_count,
+            digest,
+            entry_va,
+            initial_sp,
+        } = match plan.inner {
+            CommitPlanInner::AlreadyCommitted(fact) => return fact,
+            CommitPlanInner::Pending(pending) => pending,
+        };
+
+        // 1. HandleTable 发布（preflight 已重查全部 staged grants）。
+        if staged_count != 0 {
+            let mut published = [RawHandle::INVALID; HANDLES];
+            publish_initial_handles(
                 source,
                 &mut self.tables[process_slot],
                 permit,
                 &mut published,
-                objects,
-                now,
-            )?;
+            );
         }
 
+        // 2. 单调提交序号（preflight 已检查未溢出）。
+        self.start_commit_sequence += 1;
         let fact = StartFact {
             process,
-            thread: image.thread,
+            thread,
             launch,
             lifecycle_epoch: epoch,
-            grant_snapshot: image.grant_snapshot,
-            address_space: image.address_space,
+            initial_grant_digest: digest,
+            // InitialLayoutSeal digest 在 StartPrepare 时从 AS seal 记录取得
+            // （plan 快照）；AddressSpace 回收复用后审计仍可恢复 exact seal。
+            initial_layout_seal_digest: thread_plan.layout_seal_digest,
+            address_space,
             issuer,
             context: BoundExecutionContext {
-                user: image.context.user,
-                workspace: image.context.workspace,
-                package_instance: image.context.package_instance,
+                user: context.user,
+                workspace: context.workspace,
+                package_instance: context.package_instance,
                 process,
             },
-            abi_revision: image.abi_revision,
+            abi_revision,
+            start_commit_sequence: self.start_commit_sequence,
         };
-        self.threads[thread_slot] = ThreadSlot::Ready {
-            generation: image.thread.generation,
+        // 3. 唯一真值发布：host fixture（self 槽）与 production 发布器经同一
+        //    ProcessPublicationAccess 接口提交，同一 gate 内完成。
+        let thread_publication = InitialThreadPublication {
             process,
+            thread,
+            execution_class: thread_plan.execution_class,
+            entry_va,
+            initial_sp,
         };
-        self.processes[process_slot] = ProcessSlot::Live {
-            generation,
-            fact,
-            ipc_reclaim_required: false,
-        };
+        ProcessPublicationAccess::commit_thread_ready(self, thread_publication);
+        ProcessPublicationAccess::commit_process_live(self, ProcessPublication { fact });
+        self.publication.commit_thread_ready(thread_publication);
+        self.publication
+            .commit_process_live(ProcessPublication { fact });
+        // 4. 簿记：permit Consumed + resource budget 归还。
         self.permits[permit_slot] = PermitSlot::Consumed {
             generation: permit.generation,
             fact,
+            authority,
         };
-        Ok(fact)
+        self.release_staged_budget(authority, staged_count as u32);
+        fact
     }
 
     pub fn abort<O: ObjectAccess, const SOURCE: usize>(
@@ -714,7 +1836,6 @@ impl<const PROCESSES: usize, const THREADS: usize, const PERMITS: usize, const H
                     generation,
                     lifecycle_epoch,
                     launch: None,
-                    grant_snapshot: None,
                     address_space: None,
                     context: None,
                     thread: None,
@@ -739,8 +1860,9 @@ impl<const PROCESSES: usize, const THREADS: usize, const PERMITS: usize, const H
             ),
             _ => unreachable!("prepared process still prepared"),
         };
+        let staged_before = self.tables[slot].pending();
         let restored = if let Some(permit) = permit {
-            if self.tables[slot].pending() == 0 {
+            if staged_before == 0 {
                 0
             } else {
                 abort_initial_handles(source, &mut self.tables[slot], permit, objects)?
@@ -748,11 +1870,15 @@ impl<const PROCESSES: usize, const THREADS: usize, const PERMITS: usize, const H
         } else {
             0
         };
+        // 释放 exact production reservation（host no-op；生产实现幂等）。
+        let process_ref = process_ref(slot as u32, generation);
+        ProcessPublicationAccess::release_launch_slots(self, process_ref, image.thread);
+        self.publication
+            .release_launch_slots(process_ref, image.thread);
         self.processes[slot] = ProcessSlot::StartFailed {
             generation,
             lifecycle_epoch: epoch,
             launch,
-            grant_snapshot: Some(image.grant_snapshot),
             address_space: Some(image.address_space),
             context: Some(image.context),
             thread: Some(image.thread),
@@ -763,15 +1889,21 @@ impl<const PROCESSES: usize, const THREADS: usize, const PERMITS: usize, const H
                     generation,
                     launch,
                     process,
+                    authority,
                     ..
                 } = self.permits[permit_slot]
                 {
+                    // staged 预算归还：Move 已恢复、Delegate 已 release。
+                    self.release_staged_budget(authority, staged_before as u32);
+                    // Aborted 保留到 finalize：wire 的 Aborted 是真实状态，
+                    // 重复 StartCommit/Close 均幂等；draft budget 在 finalize
+                    // 归还（与 Process 槽占用同生命周期）。
                     self.permits[permit_slot] = PermitSlot::Aborted {
                         generation,
                         process,
                         launch,
+                        authority,
                     };
-                    self.recycle_permit_slot(permit_slot, generation);
                 }
             }
         }
@@ -809,6 +1941,21 @@ impl<const PROCESSES: usize, const THREADS: usize, const PERMITS: usize, const H
         }
     }
 
+    /// ProcessHandle 的状态查询（wire：Live 前只允许状态查询/取消）：返回该
+    /// 进程的首 Thread。
+    pub fn initial_thread(&self, process: ObjectRef) -> Result<ObjectRef, KernelStatus> {
+        match self.processes[self.locate_process(process)?] {
+            ProcessSlot::Prepared { image, .. } => Ok(image.thread),
+            ProcessSlot::Live { fact, .. } => Ok(fact.thread),
+            ProcessSlot::StartFailed { thread, .. } => thread.ok_or(KernelStatus::InvalidHandle),
+            ProcessSlot::Draft { .. } => Err(KernelStatus::InvalidDescriptor),
+            ProcessSlot::ExitPending { .. } | ProcessSlot::Reclaiming { .. } => {
+                Err(KernelStatus::ProcessExiting)
+            }
+            ProcessSlot::Vacant { .. } | ProcessSlot::Retired => unreachable!(),
+        }
+    }
+
     pub fn sealed_caller(&self, process: ObjectRef) -> Result<SealedCaller, KernelStatus> {
         match self.process_lifecycle(process)? {
             ProcessLifecycle::Live => {
@@ -818,7 +1965,6 @@ impl<const PROCESSES: usize, const THREADS: usize, const PERMITS: usize, const H
                     user: fact.context.user,
                     workspace: fact.context.workspace,
                     package_instance: fact.context.package_instance,
-                    grant_snapshot: fact.grant_snapshot,
                     issuer: fact.issuer,
                 })
             }
@@ -978,52 +2124,48 @@ impl<const PROCESSES: usize, const THREADS: usize, const PERMITS: usize, const H
         if self.tables[slot].has_unpublished_staging() {
             return Err(KernelStatus::StalePermit);
         }
-        let (generation, epoch, grant_snapshot, address_space, context, requires_ipc) =
-            match self.processes[slot] {
-                ProcessSlot::Live {
-                    generation,
-                    fact,
-                    ipc_reclaim_required,
-                } => {
-                    if cause == TerminationCause::StartFailed {
-                        return Err(KernelStatus::InvalidDescriptor);
-                    }
-                    (
-                        generation,
-                        fact.lifecycle_epoch,
-                        Some(fact.grant_snapshot),
-                        Some(fact.address_space),
-                        Some(fact.context),
-                        ipc_reclaim_required,
-                    )
+        let (generation, epoch, address_space, context, requires_ipc) = match self.processes[slot] {
+            ProcessSlot::Live {
+                generation,
+                fact,
+                ipc_reclaim_required,
+            } => {
+                if cause == TerminationCause::StartFailed {
+                    return Err(KernelStatus::InvalidDescriptor);
                 }
-                ProcessSlot::StartFailed {
+                (
+                    generation,
+                    fact.lifecycle_epoch,
+                    Some(fact.address_space),
+                    Some(fact.context),
+                    ipc_reclaim_required,
+                )
+            }
+            ProcessSlot::StartFailed {
+                generation,
+                lifecycle_epoch,
+                address_space,
+                context,
+                ..
+            } => {
+                if cause != TerminationCause::StartFailed {
+                    return Err(KernelStatus::InvalidDescriptor);
+                }
+                (
                     generation,
                     lifecycle_epoch,
-                    grant_snapshot,
                     address_space,
-                    context,
-                    ..
-                } => {
-                    if cause != TerminationCause::StartFailed {
-                        return Err(KernelStatus::InvalidDescriptor);
-                    }
-                    (
-                        generation,
-                        lifecycle_epoch,
-                        grant_snapshot,
-                        address_space,
-                        context.map(|item| BoundExecutionContext {
-                            user: item.user,
-                            workspace: item.workspace,
-                            package_instance: item.package_instance,
-                            process,
-                        }),
-                        false,
-                    )
-                }
-                _ => unreachable!("exit source still live or start-failed"),
-            };
+                    context.map(|item| BoundExecutionContext {
+                        user: item.user,
+                        workspace: item.workspace,
+                        package_instance: item.package_instance,
+                        process,
+                    }),
+                    false,
+                )
+            }
+            _ => unreachable!("exit source still live or start-failed"),
+        };
         let mut attachments = [None; MAX_HANDLES_PER_PROCESS];
         let attachment_count = self.tables[slot].snapshot_attachments(&mut attachments);
         self.freeze_threads(process);
@@ -1034,7 +2176,6 @@ impl<const PROCESSES: usize, const THREADS: usize, const PERMITS: usize, const H
             actor,
             status,
             lifecycle_epoch: epoch,
-            grant_snapshot,
             address_space,
             context,
             attachment_count: attachment_count.min(MAX_HANDLES_PER_PROCESS) as u8,
@@ -1216,6 +2357,11 @@ impl<const PROCESSES: usize, const THREADS: usize, const PERMITS: usize, const H
         {
             return Err(KernelStatus::StalePermit);
         }
+        // D90：AddressSpace arena 槽随 finalize 归还（receipt 已由 AddressSpace
+        // 权威提交；freeze/declare_exit 不伪造 receipt）。
+        if let Some(space) = record.termination.address_space {
+            self.reclaim_address_space(space)?;
+        }
         let handles_closed = self.tables[slot].close_all(objects)?;
         let threads_released = self.release_threads(process);
         let finalized = FinalizedFact {
@@ -1263,24 +2409,6 @@ impl<const PROCESSES: usize, const THREADS: usize, const PERMITS: usize, const H
     pub fn completion_record(&self, process: ObjectRef) -> Result<CompletionRecord, KernelStatus> {
         self.completion_of(process)
             .ok_or(KernelStatus::InvalidHandle)
-    }
-
-    fn allocate_thread(&mut self, process: ObjectRef) -> Result<ObjectRef, KernelStatus> {
-        let slot = self
-            .threads
-            .iter()
-            .position(|item| matches!(item, ThreadSlot::Vacant { .. }))
-            .ok_or(KernelStatus::ResourceExhausted)?;
-        let generation = match self.threads[slot] {
-            ThreadSlot::Vacant { next_generation } => next_generation,
-            _ => unreachable!("selected thread slot must be vacant"),
-        };
-        self.threads[slot] = ThreadSlot::Created {
-            generation,
-            process,
-        };
-        Ok(ObjectRef::new(HandleType::Thread, slot as u32, generation)
-            .expect("thread generation must be non-zero"))
     }
 
     fn require_prepared_with_permit(
@@ -1332,14 +2460,17 @@ impl<const PROCESSES: usize, const THREADS: usize, const PERMITS: usize, const H
                 ThreadSlot::Created {
                     generation,
                     process: owner,
+                    ..
                 }
                 | ThreadSlot::Ready {
                     generation,
                     process: owner,
+                    ..
                 }
                 | ThreadSlot::Frozen {
                     generation,
                     process: owner,
+                    ..
                 } => (generation, owner),
                 ThreadSlot::Vacant { .. } | ThreadSlot::Retired => continue,
             };
@@ -1358,14 +2489,17 @@ impl<const PROCESSES: usize, const THREADS: usize, const PERMITS: usize, const H
                 ThreadSlot::Created {
                     generation,
                     process: owner,
+                    execution_class,
                 }
                 | ThreadSlot::Ready {
                     generation,
                     process: owner,
+                    execution_class,
                 } if owner == process => {
                     *slot = ThreadSlot::Frozen {
                         generation,
                         process,
+                        execution_class,
                     };
                 }
                 _ => {}
@@ -1380,6 +2514,7 @@ impl<const PROCESSES: usize, const THREADS: usize, const PERMITS: usize, const H
                 ThreadSlot::Frozen {
                     generation,
                     process: owner,
+                    ..
                 } if owner == process => {
                     *slot = if generation == u32::MAX {
                         ThreadSlot::Retired
@@ -1399,18 +2534,241 @@ impl<const PROCESSES: usize, const THREADS: usize, const PERMITS: usize, const H
     fn recycle_permits_of(&mut self, process: ObjectRef) {
         for slot in 0..PERMITS {
             match self.permits[slot] {
-                PermitSlot::Consumed { generation, fact } if fact.process == process => {
+                PermitSlot::Consumed {
+                    generation,
+                    fact,
+                    authority,
+                } if fact.process == process => {
+                    // finalize 侧幂等释放 production reservation（commit 已
+                    // 消费槽，生产实现 release 为 no-op；host no-op）。
+                    ProcessPublicationAccess::release_launch_slots(self, process, fact.thread);
+                    self.publication.release_launch_slots(process, fact.thread);
+                    self.restore_authority_draft(authority);
                     self.recycle_permit_slot(slot, generation);
                 }
                 PermitSlot::Aborted {
                     generation,
                     process: owner,
+                    authority,
                     ..
                 } if owner == process => {
+                    // abort 已释放 reservation；这里只归还预算与回收槽。
+                    self.restore_authority_draft(authority);
                     self.recycle_permit_slot(slot, generation);
                 }
                 _ => {}
             }
+        }
+    }
+
+    /// draft budget 归还：只对仍然处于同一 generation 的 authority 生效；
+    /// 已撤销/重铸的 authority 的预算不跨代转移。
+    fn restore_authority_draft(&mut self, authority: ObjectRef) {
+        if let Ok(slot) = self.locate_launch_authority(authority) {
+            match &mut self.authorities[slot] {
+                LaunchAuthoritySlot::Occupied {
+                    drafts_remaining, ..
+                } => *drafts_remaining += 1,
+                _ => unreachable!("located authority must be occupied"),
+            }
+        }
+    }
+
+    /// staged 预算归还：commit 发布或 abort 回滚后调用。authority 已撤销/
+    /// 重铸（世代不匹配）时跳过，不污染新 authority 的记账。
+    fn release_staged_budget(&mut self, authority: ObjectRef, count: u32) {
+        if let Ok(slot) = self.locate_launch_authority(authority) {
+            match &mut self.authorities[slot] {
+                LaunchAuthoritySlot::Occupied { staged, .. } => {
+                    debug_assert!(
+                        *staged >= count,
+                        "staged budget accounting must stay in sync"
+                    );
+                    *staged -= count;
+                }
+                _ => unreachable!("located authority must be occupied"),
+            }
+        }
+    }
+
+    /// Commit-time terminal abort：Prepared -> StartFailed、permit -> Aborted、
+    /// staging 回滚（Move 恢复、Delegate release）、预算归还，返回原失败状态。
+    fn terminal_abort<O: ObjectAccess, const SOURCE: usize>(
+        &mut self,
+        source: &mut HandleTable<SOURCE>,
+        process_slot: usize,
+        _permit_slot: usize,
+        objects: &mut O,
+        status: KernelStatus,
+    ) -> KernelStatus {
+        let process = match self.processes[process_slot] {
+            ProcessSlot::Prepared { generation, .. } => {
+                process_ref(process_slot as u32, generation)
+            }
+            // 状态已变化：不再 abort，调用方按原状态语义返回。
+            _ => return status,
+        };
+        let _ = self.abort(source, process, objects);
+        status
+    }
+
+    /// authority 重查：世代/revocation epoch/deadline/ABI/execution class。
+    /// 定位有效 permit 后任何失效 = terminal start failure。
+    fn recheck_authority_scope(
+        &self,
+        authority: ObjectRef,
+        expected_generation: AuthorityGeneration,
+        expected_revocation_epoch: u32,
+        now: Deadline,
+        abi_revision: u32,
+        execution_class: ExecutionClass,
+    ) -> Result<(), KernelStatus> {
+        let slot = self
+            .locate_launch_authority(authority)
+            .map_err(|_| KernelStatus::StalePermit)?;
+        match self.authorities[slot] {
+            LaunchAuthoritySlot::Occupied {
+                generation,
+                revocation_epoch,
+                scope,
+                ..
+            } if AuthorityGeneration::new(generation as u64) == Some(expected_generation)
+                && revocation_epoch == expected_revocation_epoch =>
+            {
+                if now.clock_epoch != scope.deadline.clock_epoch {
+                    return Err(KernelStatus::ClockEpochMismatch);
+                }
+                if now.ticks > scope.deadline.ticks {
+                    return Err(KernelStatus::DeadlineExceeded);
+                }
+                if abi_revision != KERNEL_ABI_REVISION || scope.abi_revision != KERNEL_ABI_REVISION
+                {
+                    return Err(KernelStatus::AbiRevisionMismatch);
+                }
+                if execution_class != scope.execution_class {
+                    return Err(KernelStatus::OperationDenied);
+                }
+                Ok(())
+            }
+            LaunchAuthoritySlot::Occupied { .. } => Err(KernelStatus::StalePermit),
+            _ => unreachable!("located authority must be occupied"),
+        }
+    }
+
+    /// 计算 InitialGrantDigest（审计 only）：domain-separated BLAKE3-256。
+    /// 按目标 slot 升序遍历 staging；失败与 staged-grant 重查同源。
+    ///
+    /// canonical 字节格式（native-abi-v1.md §4.3，与文档逐字节一致）：
+    /// 域分离串 `"ScriptOS InitialGrantDigest v1\0"`，随后每条 staged grant
+    /// （目标 slot 升序）依次编码：target slot(u64 LE)、target slot
+    /// generation(u32 LE)、object slot(u32 LE)、object type(u16 LE)、object
+    /// generation(u32 LE)、rights(u64 LE)、deadline ticks(u64 LE)、deadline
+    /// clock epoch(u32 LE)、operation budget(u64 LE)、delegation depth(u8)、
+    /// revocation authority(u64 LE)、revocation epoch(u64 LE)、transfer
+    /// mode(u8)。
+    fn compute_initial_grant_digest<O: ObjectAccess>(
+        &self,
+        process_slot: usize,
+        permit: ObjectRef,
+        objects: &mut O,
+    ) -> Result<InitialGrantDigest, KernelStatus> {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(b"ScriptOS InitialGrantDigest v1\0");
+        for_each_staged_grant(&self.tables[process_slot], permit, |view| {
+            let revocation = objects.current_revocation(view.capability.object)?;
+            let grant = view.capability.grant;
+            hasher.update(&(view.target_slot as u64).to_le_bytes());
+            hasher.update(&view.target_generation.to_le_bytes());
+            hasher.update(&view.capability.object.slot.to_le_bytes());
+            hasher.update(&(view.capability.object.kind as u16).to_le_bytes());
+            hasher.update(&view.capability.object.generation.to_le_bytes());
+            hasher.update(&grant.bounds.rights.bits().to_le_bytes());
+            hasher.update(&grant.bounds.deadline.ticks.to_le_bytes());
+            hasher.update(&grant.bounds.deadline.clock_epoch.to_le_bytes());
+            hasher.update(&grant.bounds.operation_budget_ceiling.to_le_bytes());
+            hasher.update(&[grant.bounds.delegation_depth]);
+            hasher.update(&revocation.authority.to_le_bytes());
+            hasher.update(&revocation.epoch.to_le_bytes());
+            hasher.update(&[view.mode as u8]);
+            Ok(())
+        })?;
+        let hash = hasher.finalize();
+        Ok(InitialGrantDigest::from_bytes(*hash.as_bytes()))
+    }
+
+    /// launch_operation_id 在 authority scope 内唯一（扫描全部未 finalize permit）。
+    fn launch_operation_in_use(&self, authority: ObjectRef, launch: LaunchOperationId) -> bool {
+        self.permits.iter().any(|permit| match permit {
+            PermitSlot::Prepared {
+                launch: found,
+                authority: owner,
+                ..
+            }
+            | PermitSlot::Aborted {
+                launch: found,
+                authority: owner,
+                ..
+            } => *owner == authority && *found == launch,
+            PermitSlot::Consumed {
+                fact,
+                authority: owner,
+                ..
+            } => *owner == authority && fact.launch == launch,
+            PermitSlot::Vacant { .. } | PermitSlot::Retired => false,
+        })
+    }
+
+    /// D90：AddressSpace arena 槽归还（DraftBound -> Vacant/Retired）。
+    fn reclaim_address_space(&mut self, space: AddressSpaceId) -> Result<(), KernelStatus> {
+        let slot = self.locate_address_space(space)?;
+        let generation = match self.address_spaces[slot] {
+            AddressSpaceSlot::DraftBound { generation, .. } => generation,
+            _ => return Err(KernelStatus::StalePermit),
+        };
+        self.address_spaces[slot] = if generation == u32::MAX {
+            AddressSpaceSlot::Retired
+        } else {
+            AddressSpaceSlot::Vacant {
+                next_generation: generation + 1,
+            }
+        };
+        Ok(())
+    }
+
+    fn locate_launch_authority(&self, authority: ObjectRef) -> Result<usize, KernelStatus> {
+        locate_kind(authority, HandleType::LaunchAuthority, AUTHORITIES)?;
+        let slot = authority.slot as usize;
+        match self.authorities[slot] {
+            LaunchAuthoritySlot::Vacant { next_generation: 1 } => Err(KernelStatus::InvalidHandle),
+            LaunchAuthoritySlot::Vacant { .. } | LaunchAuthoritySlot::Retired => {
+                Err(KernelStatus::StaleHandle)
+            }
+            LaunchAuthoritySlot::Occupied { generation, .. }
+                if generation == authority.generation =>
+            {
+                Ok(slot)
+            }
+            _ => Err(KernelStatus::StaleHandle),
+        }
+    }
+
+    fn locate_address_space(&self, space: AddressSpaceId) -> Result<usize, KernelStatus> {
+        if space.slot as usize >= ADDRESS_SPACES {
+            return Err(KernelStatus::InvalidHandle);
+        }
+        let slot = space.slot as usize;
+        match self.address_spaces[slot] {
+            AddressSpaceSlot::Vacant { next_generation: 1 } => Err(KernelStatus::InvalidHandle),
+            AddressSpaceSlot::Vacant { .. } | AddressSpaceSlot::Retired => {
+                Err(KernelStatus::StaleHandle)
+            }
+            AddressSpaceSlot::Sealed { generation, .. }
+            | AddressSpaceSlot::DraftBound { generation, .. }
+                if generation == space.generation =>
+            {
+                Ok(slot)
+            }
+            _ => Err(KernelStatus::StaleHandle),
         }
     }
 
@@ -1505,17 +2863,388 @@ fn locate_kind(object: ObjectRef, kind: HandleType, capacity: usize) -> Result<(
     Ok(())
 }
 
+/// StartPrepare 11-word descriptor 解码（wire §4.3）。只做无副作用解释；
+/// authority/ABI/class/布局核对由 `start_prepare` 继续完成。
+pub fn parse_start_prepare_words(words: &[u64]) -> Result<StartPrepareDescriptor, KernelStatus> {
+    if words.len() != 11 {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+    let package_instance =
+        PackageInstanceId::new(words[0]).ok_or(KernelStatus::InvalidDescriptor)?;
+    let launch_operation =
+        LaunchOperationId::new(words[1]).ok_or(KernelStatus::InvalidDescriptor)?;
+    let assembly_revision =
+        AssemblyRevision::new(words[2]).ok_or(KernelStatus::InvalidDescriptor)?;
+    let abi_revision = (words[3] & 0xffff_ffff) as u32;
+    let execution_class =
+        ExecutionClass::from_raw((words[3] >> 32) as u32).ok_or(KernelStatus::InvalidDescriptor)?;
+    let entry = MappingId::new(words[4]).ok_or(KernelStatus::InvalidDescriptor)?;
+    let entry_offset = words[5];
+    let stack = StackReservationId::new(words[6]).ok_or(KernelStatus::InvalidDescriptor)?;
+    let initial_sp_offset = words[7];
+    let (tls, tls_offset) = if words[8] == 0 {
+        // 无 TLS 时 tls_offset 必须为 0。
+        if words[9] != 0 {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        (None, 0)
+    } else {
+        (
+            Some(MappingId::new(words[8]).ok_or(KernelStatus::InvalidDescriptor)?),
+            words[9],
+        )
+    };
+    if words[10] != 0 {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+    Ok(StartPrepareDescriptor {
+        package_instance,
+        launch_operation,
+        assembly_revision,
+        abi_revision,
+        execution_class,
+        entry,
+        entry_offset,
+        stack,
+        initial_sp_offset,
+        tls,
+        tls_offset,
+    })
+}
+
+/// 按 record id（u64 身份空间）查布局 record。
+fn layout_record<'a>(layout: &'a SealedLayout, id: u64) -> Option<&'a MappingRecord> {
+    layout
+        .mappings
+        .iter()
+        .flatten()
+        .find(|record| record.id.raw() == id)
+}
+
+/// entry/stack/TLS 引用是否属于该 AddressSpace 当前 mapping generation。
+fn layout_belongs_to_generation(layout: &SealedLayout, id: u64) -> bool {
+    layout_record(layout, id)
+        .is_some_and(|record| record.generation == layout.seal.layout_generation)
+}
+
+/// StartCommit 的 seal/mapping/pager generation 重查与布局五查（wire §4.3）：
+/// entry 位于获准 RX executable MappingRecord、SP 位于 exact RW+NX stack
+/// reservation 且对齐、guard 未映射、code 已 seal、整个 AddressSpace 无 W+X。
+/// 通过时返回初始执行状态（entry VA、初始 SP）。
+fn validate_layout_for_commit(
+    layout: &SealedLayout,
+    plan: &InitialThreadPlan,
+    launch: LaunchOperationId,
+) -> Result<(u64, u64), KernelStatus> {
+    // seal 重查：permit 快照必须与 bound AddressSpace 完全一致。
+    if layout.seal.launch_operation != launch
+        || layout.seal.generation != plan.layout_seal_generation
+        || layout.seal.mapping_set_digest != plan.layout_seal_digest
+        || layout.seal.pager_binding != plan.pager_binding
+        || layout.seal.pager_generation != plan.pager_generation
+    {
+        return Err(KernelStatus::StalePermit);
+    }
+    // mapping generation 重查。
+    if !layout_belongs_to_generation(layout, plan.entry.raw())
+        || !layout_belongs_to_generation(layout, plan.stack.raw())
+        || plan
+            .tls
+            .is_some_and(|id| !layout_belongs_to_generation(layout, id.raw()))
+    {
+        return Err(KernelStatus::StalePermit);
+    }
+    // 整个 AddressSpace 无 W+X。
+    if layout
+        .mappings
+        .iter()
+        .flatten()
+        .any(|record| record.write && record.execute)
+    {
+        return Err(KernelStatus::OperationDenied);
+    }
+    // entry 位于获准 RX executable MappingRecord 且 code 已 seal。
+    let entry = layout_record(layout, plan.entry.raw()).ok_or(KernelStatus::OperationDenied)?;
+    if !entry.read || !entry.execute || !entry.code_sealed {
+        return Err(KernelStatus::OperationDenied);
+    }
+    let Some(entry_va) = entry.base.checked_add(plan.entry_offset) else {
+        return Err(KernelStatus::OperationDenied);
+    };
+    let Some(entry_end) = entry.base.checked_add(entry.size) else {
+        return Err(KernelStatus::OperationDenied);
+    };
+    if entry_va < entry.base || entry_va >= entry_end {
+        return Err(KernelStatus::OperationDenied);
+    }
+    // SP 位于 exact RW+NX stack reservation 且对齐。
+    let stack = layout_record(layout, plan.stack.raw()).ok_or(KernelStatus::OperationDenied)?;
+    if !stack.write || stack.execute || stack.alignment == 0 {
+        return Err(KernelStatus::OperationDenied);
+    }
+    let Some(sp) = stack.base.checked_add(plan.initial_sp_offset) else {
+        return Err(KernelStatus::OperationDenied);
+    };
+    let Some(stack_end) = stack.base.checked_add(stack.size) else {
+        return Err(KernelStatus::OperationDenied);
+    };
+    if sp < stack.base || sp >= stack_end || sp % stack.alignment != 0 {
+        return Err(KernelStatus::OperationDenied);
+    }
+    // guard 未映射：guard 区间（stack base 之下）不被任何 record 覆盖。
+    if stack.guard_size != 0 {
+        let guard_start = stack.base.saturating_sub(stack.guard_size);
+        if layout.mappings.iter().flatten().any(|record| {
+            let record_end = record.base.saturating_add(record.size);
+            record.base < stack.base && record_end > guard_start
+        }) {
+            return Err(KernelStatus::OperationDenied);
+        }
+    }
+    Ok((entry_va, sp))
+}
+
+/// 内核铸造的观察 handle（ProcessHandle/StartPermit 安装）：无 rights、无
+/// budget。操作授权由类型/meta 层决定，不走 GrantCeiling 语义。
+fn install_kernel_handle<const N: usize>(
+    table: &mut HandleTable<N>,
+    object: ObjectRef,
+) -> Result<RawHandle, KernelStatus> {
+    let grant = GrantCeiling::new(
+        GrantBounds::new(Rights::NONE, Deadline::new(0, 0), 0, 0),
+        RevocationStamp::new(0, 0),
+    );
+    table.issue(object, grant)
+}
+
+/// permit 定位错误的 wire 词汇：Aborted/Vacant/旧 generation 一律 `StalePermit`。
+fn map_permit_locate_error(error: KernelStatus) -> KernelStatus {
+    match error {
+        KernelStatus::StaleHandle => KernelStatus::StalePermit,
+        other => other,
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod testutil {
+    use super::*;
+
+    /// fixture entry/stack/TLS 的 mapping id 与偏移（与 `fixture_layout` 对应）。
+    pub const FIXTURE_ENTRY: u64 = 100;
+    pub const FIXTURE_STACK: u64 = 200;
+    pub const FIXTURE_TLS: u64 = 300;
+    pub const FIXTURE_ENTRY_OFFSET: u64 = 0x100;
+    pub const FIXTURE_SP_OFFSET: u64 = 0x3000;
+
+    /// fixture 的 11-word descriptor（entry/stack/TLS 与 layout 一致）。
+    pub fn fixture_words(
+        launch: LaunchOperationId,
+        assembly: AssemblyRevision,
+        package: u64,
+    ) -> [u64; 11] {
+        [
+            package,
+            launch.raw(),
+            assembly.raw(),
+            KERNEL_ABI_REVISION as u64 | ((ExecutionClass::NativeRv64Integer as u32 as u64) << 32),
+            FIXTURE_ENTRY,
+            FIXTURE_ENTRY_OFFSET,
+            FIXTURE_STACK,
+            FIXTURE_SP_OFFSET,
+            FIXTURE_TLS,
+            0,
+            0,
+        ]
+    }
+
+    /// fixture sealed layout：entry RX+sealed、stack RW+NX+align 16+guard、
+    /// tls RW、startup/env RW 记录，全部 generation 1 == layout_generation。
+    pub fn fixture_layout(launch: LaunchOperationId, assembly: AssemblyRevision) -> SealedLayout {
+        let mut mappings = [None; MAX_LAYOUT_MAPPINGS];
+        mappings[0] = Some(MappingRecord {
+            id: MappingId::new(FIXTURE_ENTRY).unwrap(),
+            generation: 1,
+            read: true,
+            write: false,
+            execute: true,
+            code_sealed: true,
+            base: 0x4000_0000,
+            size: 0x2000,
+            alignment: 0,
+            guard_size: 0,
+        });
+        mappings[1] = Some(MappingRecord {
+            id: MappingId::new(FIXTURE_STACK).unwrap(),
+            generation: 1,
+            read: true,
+            write: true,
+            execute: false,
+            code_sealed: false,
+            base: 0x5000_0000,
+            size: 0x4000,
+            alignment: 16,
+            guard_size: 0x1000,
+        });
+        mappings[2] = Some(MappingRecord {
+            id: MappingId::new(FIXTURE_TLS).unwrap(),
+            generation: 1,
+            read: true,
+            write: true,
+            execute: false,
+            code_sealed: false,
+            base: 0x5000_8000,
+            size: 0x1000,
+            alignment: 0,
+            guard_size: 0,
+        });
+        mappings[3] = Some(MappingRecord {
+            id: MappingId::new(400).unwrap(),
+            generation: 1,
+            read: true,
+            write: true,
+            execute: false,
+            code_sealed: false,
+            base: 0x5000_9000,
+            size: 0x1000,
+            alignment: 0,
+            guard_size: 0,
+        });
+        mappings[4] = Some(MappingRecord {
+            id: MappingId::new(401).unwrap(),
+            generation: 1,
+            read: true,
+            write: false,
+            execute: false,
+            code_sealed: false,
+            base: 0x5000_a000,
+            size: 0x1000,
+            alignment: 0,
+            guard_size: 0,
+        });
+        let seal = InitialLayoutSeal {
+            generation: 7,
+            launch_operation: launch,
+            assembly_revision: assembly,
+            mapping_set_digest: layout_mapping_digest(&mappings),
+            pager_binding: 0x55,
+            pager_generation: 3,
+            startup_mapping: Some(MappingId::new(400).unwrap()),
+            env_mapping: Some(MappingId::new(401).unwrap()),
+            layout_generation: 1,
+            entropy_quality: 2,
+        };
+        SealedLayout { seal, mappings }
+    }
+
+    /// fixture 的 MappingSet digest（sealer 铸造侧；机制只保存）。
+    pub fn layout_mapping_digest(
+        mappings: &[Option<MappingRecord>; MAX_LAYOUT_MAPPINGS],
+    ) -> [u8; 32] {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(b"ScriptOS LayoutMappingSet v1\0");
+        for record in mappings.iter().flatten() {
+            hasher.update(&record.id.raw().to_le_bytes());
+            hasher.update(&record.generation.to_le_bytes());
+            hasher.update(&[
+                record.read as u8,
+                record.write as u8,
+                record.execute as u8,
+                record.code_sealed as u8,
+            ]);
+            hasher.update(&record.base.to_le_bytes());
+            hasher.update(&record.size.to_le_bytes());
+            hasher.update(&record.alignment.to_le_bytes());
+            hasher.update(&record.guard_size.to_le_bytes());
+        }
+        *hasher.finalize().as_bytes()
+    }
+
+
+    /// fixture assembler scope（draft_budget=2、resource_budget=4）。`package`
+    /// 只用于调用点可读性；scope 的用户/workspace 是固定 fixture 身份。
+    pub fn fixture_scope(_package: u64) -> LaunchAuthorityScope {
+        LaunchAuthorityScope {
+            issuer: IssuerClass::Assembler,
+            user: UserScope {
+                user: UserId::new(10).unwrap(),
+            },
+            workspace: WorkspaceGeneration {
+                workspace: WorkspaceId::new(20).unwrap(),
+                generation: 1,
+            },
+            abi_revision: KERNEL_ABI_REVISION,
+            execution_class: ExecutionClass::NativeRv64Integer,
+            deadline: AbsoluteDeadline::new(100, 3),
+            draft_budget: 2,
+            resource_budget: 4,
+            boot: None,
+        }
+    }
+
+    /// fixture boot scope（BootServiceSet，root）。
+    pub fn fixture_boot_scope(package: u64) -> LaunchAuthorityScope {
+        LaunchAuthorityScope {
+            issuer: IssuerClass::BootServiceSet,
+            boot: Some(BootServiceScope {
+                generation: BootGenerationId::new(70).unwrap(),
+                root: true,
+            }),
+            ..fixture_scope(package)
+        }
+    }
+
+    /// 完整 D113 预备：安装 AS handle 并调用 `start_prepare`（now=50/3）。
+    pub fn prepare_launch<
+        const P: usize,
+        const T: usize,
+        const Q: usize,
+        const H: usize,
+        const AS: usize,
+        const A: usize,
+        const S: usize,
+        PUB: ProcessPublicationAccess,
+    >(
+        auth: &mut StartCommitAuthority<P, T, Q, H, AS, A, PUB>,
+        source: &mut HandleTable<S>,
+        authority: ObjectRef,
+        space: ObjectRef,
+        words: &[u64],
+        epoch: LifecycleEpoch,
+    ) -> Result<PreparedLaunch, KernelStatus> {
+        let space_handle = install_kernel_handle(source, space)?;
+        auth.start_prepare(
+            source,
+            authority,
+            words,
+            space_handle,
+            TransferMode::Move,
+            Deadline::new(50, 3),
+            epoch,
+        )
+    }
+
+    /// 从 caller table 解析 a1/a2 安装的 ProcessHandle/StartPermit ObjectRef。
+    pub fn resolve_ref<const N: usize>(
+        table: &HandleTable<N>,
+        handle: RawHandle,
+        kind: HandleType,
+    ) -> Result<ObjectRef, KernelStatus> {
+        table
+            .resolve(handle, kind, Rights::NONE)
+            .map(|cap| cap.object)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::wait::{WaitCommit, WaitCore, WaitStart};
-    use security::{GrantBounds, GrantCeiling, RevocationStamp, Rights};
     use shared::kernel_abi::TransferMode;
 
     const READ: Rights = Rights::from_bits(1);
     const WRITE: Rights = Rights::from_bits(2);
 
-    type Auth = StartCommitAuthority<2, 2, 2, 4>;
+    type Auth = StartCommitAuthority<2, 2, 2, 4, 2, 2, NoopPublication>;
 
     struct FakeObjects {
         revocation: RevocationStamp,
@@ -1569,36 +3298,20 @@ mod tests {
         LifecycleEpoch::new(3).unwrap()
     }
 
-    fn context() -> ExecutionContext {
-        ExecutionContext {
-            user: UserId::new(10).unwrap(),
-            workspace: WorkspaceId::new(20).unwrap(),
-            package_instance: PackageInstanceId::new(30).unwrap(),
-        }
-    }
-
-    fn snapshot() -> GrantSnapshotId {
-        GrantSnapshotId::new(40).unwrap()
-    }
-
-    fn space() -> AddressSpaceId {
-        AddressSpaceId::new(1, 2).unwrap()
-    }
-
     fn launch() -> LaunchOperationId {
         LaunchOperationId::new(50).unwrap()
     }
 
-    fn assembler() -> PermitIssuer {
-        PermitIssuer::Assembler {
-            assembly: AssemblyRevision::new(60).unwrap(),
-        }
+    fn assembly() -> AssemblyRevision {
+        AssemblyRevision::new(60).unwrap()
     }
 
-    fn boot() -> PermitIssuer {
-        PermitIssuer::BootServiceSet {
-            generation: BootGenerationId::new(70).unwrap(),
-        }
+    fn package() -> u64 {
+        30
+    }
+
+    fn exit_id() -> ExitOperationId {
+        ExitOperationId::new(80).unwrap()
     }
 
     fn grant(rights: Rights, depth: u8) -> GrantCeiling {
@@ -1616,338 +3329,92 @@ mod tests {
         ObjectRef::new(kind, slot, generation).unwrap()
     }
 
-    fn prepared(auth: &mut Auth) -> (ObjectRef, ObjectRef, ObjectRef) {
-        let process = auth.allocate_draft(epoch()).unwrap();
-        let thread = auth
-            .prepare(process, context(), snapshot(), space(), KERNEL_ABI_REVISION)
+    /// mint authority + sealed AS + StartPrepare；返回 (authority, process, permit)。
+    #[allow(clippy::type_complexity)]
+    fn prepared<
+        const P: usize,
+        const T: usize,
+        const Q: usize,
+        const H: usize,
+        const AS: usize,
+        const A: usize,
+        const S: usize,
+        PUB: ProcessPublicationAccess,
+    >(
+        auth: &mut StartCommitAuthority<P, T, Q, H, AS, A, PUB>,
+        source: &mut HandleTable<S>,
+    ) -> (ObjectRef, ObjectRef, ObjectRef) {
+        let authority = auth
+            .mint_launch_authority(testutil::fixture_scope(package()))
             .unwrap();
-        let permit = auth.seal_permit(assembler(), launch(), process).unwrap();
-        (process, thread, permit)
+        let space = auth
+            .mint_sealed_address_space(testutil::fixture_layout(launch(), assembly()))
+            .unwrap();
+        let words = testutil::fixture_words(launch(), assembly(), package());
+        let PreparedLaunch { process, permit } =
+            testutil::prepare_launch(auth, source, authority, space, &words, epoch()).unwrap();
+        let process = testutil::resolve_ref(source, process, HandleType::Process).unwrap();
+        let permit = testutil::resolve_ref(source, permit, HandleType::StartPermit).unwrap();
+        (authority, process, permit)
     }
 
-    #[test]
-    fn start_commit_publishes_five_objects_and_initial_handles_together() {
-        let mut auth = Auth::new();
-        let mut source: HandleTable<2> = HandleTable::new();
-        let original = source
-            .issue(
-                object(HandleType::File, 7, 1),
-                grant(Rights::from_bits(READ.bits() | WRITE.bits()), 1),
-            )
-            .unwrap();
-        let (process, thread, permit) = prepared(&mut auth);
-        let mut objects = FakeObjects::new();
-        assert_eq!(
-            auth.process_lifecycle(process),
-            Ok(ProcessLifecycle::Prepared)
-        );
-        assert_eq!(auth.thread_lifecycle(thread), Ok(ThreadLifecycle::Created));
-        assert_eq!(auth.handles(process).unwrap().occupied(), 0);
-
-        auth.prepare_handles(
-            &mut source,
-            process,
+    #[allow(clippy::type_complexity)]
+    fn stage<
+        const P: usize,
+        const T: usize,
+        const Q: usize,
+        const H: usize,
+        const AS: usize,
+        const A: usize,
+        const S: usize,
+        PUB: ProcessPublicationAccess,
+    >(
+        auth: &mut StartCommitAuthority<P, T, Q, H, AS, A, PUB>,
+        source: &mut HandleTable<S>,
+        permit: ObjectRef,
+        original: RawHandle,
+        mode: TransferMode,
+        target_slot: u32,
+        objects: &mut FakeObjects,
+    ) -> Result<usize, KernelStatus> {
+        auth.start_stage_handles(
+            source,
             permit,
             &[TransferRequest {
                 source: original,
-                mode: TransferMode::Move,
+                mode,
                 requested: bounds(READ, 1),
             }],
-            &mut objects,
+            &[target_slot],
+            objects,
         )
-        .unwrap();
-        assert_eq!(auth.handles(process).unwrap().occupied(), 0);
-        assert_eq!(auth.handles(process).unwrap().pending(), 1);
-        assert_eq!(
-            source.resolve(original, HandleType::File, READ),
-            Err(KernelStatus::OperationDenied)
-        );
-
-        let fact = auth
-            .start_commit(&mut source, permit, &objects, Deadline::new(50, 3))
-            .unwrap();
-        assert_eq!(fact.process, process);
-        assert_eq!(fact.thread, thread);
-        assert_eq!(fact.launch, launch());
-        assert_eq!(fact.grant_snapshot, snapshot());
-        assert_eq!(fact.address_space, space());
-        assert_eq!(fact.issuer, assembler());
-        assert_eq!(fact.context.process, process);
-        assert_eq!(fact.abi_revision, KERNEL_ABI_REVISION);
-        assert_eq!(auth.process_lifecycle(process), Ok(ProcessLifecycle::Live));
-        assert_eq!(auth.thread_lifecycle(thread), Ok(ThreadLifecycle::Ready));
-        assert_eq!(auth.handles(process).unwrap().occupied(), 1);
-        assert_eq!(auth.handles(process).unwrap().pending(), 0);
-        assert_eq!(
-            source.resolve(original, HandleType::File, READ),
-            Err(KernelStatus::StaleHandle)
-        );
-        let live = auth.live_handles(process).unwrap();
-        let published = RawHandle::new(0, 1, HandleType::File).unwrap();
-        assert!(live.resolve(published, HandleType::File, READ).is_ok());
-        assert_eq!(
-            live.resolve(published, HandleType::File, WRITE),
-            Err(KernelStatus::OperationDenied)
-        );
     }
 
-    #[test]
-    fn empty_handles_still_go_live() {
-        let mut auth = Auth::new();
-        let mut source: HandleTable<1> = HandleTable::new();
-        let (process, thread, permit) = prepared(&mut auth);
-        let objects = FakeObjects::new();
-        let fact = auth
-            .start_commit(&mut source, permit, &objects, Deadline::new(50, 3))
-            .unwrap();
-        assert_eq!(fact.thread, thread);
-        assert_eq!(auth.process_lifecycle(process), Ok(ProcessLifecycle::Live));
-        assert_eq!(auth.handles(process).unwrap().occupied(), 0);
-        assert!(auth.handles(process).unwrap().is_quiescent());
+    #[allow(clippy::type_complexity)]
+    fn commit<
+        const P: usize,
+        const T: usize,
+        const Q: usize,
+        const H: usize,
+        const AS: usize,
+        const A: usize,
+        const S: usize,
+        PUB: ProcessPublicationAccess,
+    >(
+        auth: &mut StartCommitAuthority<P, T, Q, H, AS, A, PUB>,
+        source: &mut HandleTable<S>,
+        permit: ObjectRef,
+        objects: &mut FakeObjects,
+    ) -> Result<StartFact, KernelStatus> {
+        let plan = auth.start_commit_preflight(source, permit, objects, Deadline::new(50, 3))?;
+        Ok(auth.commit_start(source, plan))
     }
 
-    #[test]
-    fn abort_restores_move_and_does_not_reuse_process_slot() {
-        let mut auth = Auth::new();
-        let mut source: HandleTable<2> = HandleTable::new();
-        let original = source
-            .issue(object(HandleType::Directory, 9, 3), grant(READ, 1))
-            .unwrap();
-        let original_parts = original.decode().unwrap();
-        let (process, thread, permit) = prepared(&mut auth);
-        let mut objects = FakeObjects::new();
-        auth.prepare_handles(
-            &mut source,
-            process,
-            permit,
-            &[TransferRequest {
-                source: original,
-                mode: TransferMode::Move,
-                requested: bounds(READ, 1),
-            }],
-            &mut objects,
-        )
-        .unwrap();
-
-        assert_eq!(auth.abort(&mut source, process, &mut objects), Ok(1));
-        assert_eq!(
-            auth.process_lifecycle(process),
-            Ok(ProcessLifecycle::StartFailed)
-        );
-        assert_eq!(auth.start_failed_launch(process), Ok(Some(launch())));
-        assert_eq!(auth.thread_lifecycle(thread), Ok(ThreadLifecycle::Created));
-        assert!(source
-            .resolve(original, HandleType::Directory, READ)
-            .is_ok());
-        assert_eq!(original.decode().unwrap(), original_parts);
-        assert_eq!(auth.handles(process).unwrap().occupied(), 0);
-        assert_eq!(auth.handles(process).unwrap().pending(), 0);
-        assert_eq!(auth.abort(&mut source, process, &mut objects), Ok(0));
-
-        let second = auth.allocate_draft(epoch()).unwrap();
-        assert_ne!(second.slot, process.slot);
-        assert_eq!(
-            auth.prepare(process, context(), snapshot(), space(), KERNEL_ABI_REVISION),
-            Err(KernelStatus::StalePermit)
-        );
-        assert_eq!(
-            auth.start_commit(&mut source, permit, &objects, Deadline::new(50, 3),),
-            Err(KernelStatus::StaleHandle)
-        );
-    }
-
-    #[test]
-    fn duplicate_commit_returns_original_start_fact() {
-        let mut auth = Auth::new();
-        let mut source: HandleTable<1> = HandleTable::new();
-        let (process, _, permit) = prepared(&mut auth);
-        let objects = FakeObjects::new();
-        let first = auth
-            .start_commit(&mut source, permit, &objects, Deadline::new(50, 3))
-            .unwrap();
-        let second = auth
-            .start_commit(&mut source, permit, &objects, Deadline::new(50, 3))
-            .unwrap();
-        assert_eq!(first, second);
-        assert_eq!(auth.start_fact(process), Ok(first));
-        assert_eq!(
-            auth.abort(&mut source, process, &mut FakeObjects::new()),
-            Err(KernelStatus::AlreadyCompleted)
-        );
-        assert_eq!(auth.process_lifecycle(process), Ok(ProcessLifecycle::Live));
-    }
-
-    #[test]
-    fn second_permit_for_same_epoch_is_rejected() {
-        let mut auth = Auth::new();
-        let (process, _, _) = prepared(&mut auth);
-        assert_eq!(
-            auth.seal_permit(boot(), LaunchOperationId::new(51).unwrap(), process),
-            Err(KernelStatus::AlreadyCompleted)
-        );
-    }
-
-    #[test]
-    fn abi_mismatch_is_rejected_before_live() {
-        let mut auth = Auth::new();
-        let mut source: HandleTable<1> = HandleTable::new();
-        let process = auth.allocate_draft(epoch()).unwrap();
-        let thread = auth
-            .prepare(process, context(), snapshot(), space(), 0)
-            .unwrap();
-        let permit = auth.seal_permit(assembler(), launch(), process).unwrap();
-        let objects = FakeObjects::new();
-        assert_eq!(
-            auth.start_commit(&mut source, permit, &objects, Deadline::new(50, 3),),
-            Err(KernelStatus::AbiRevisionMismatch)
-        );
-        assert_eq!(
-            auth.process_lifecycle(process),
-            Ok(ProcessLifecycle::Prepared)
-        );
-        assert_eq!(auth.thread_lifecycle(thread), Ok(ThreadLifecycle::Created));
-        assert!(auth.handles(process).unwrap().is_quiescent());
-    }
-
-    #[test]
-    fn grant_recheck_failure_leaves_prepared_and_hidden_handles() {
-        let mut auth = Auth::new();
-        let mut source: HandleTable<1> = HandleTable::new();
-        let delegated = source
-            .issue(object(HandleType::Directory, 45, 1), grant(READ, 2))
-            .unwrap();
-        let (process, thread, permit) = prepared(&mut auth);
-        let mut objects = FakeObjects::new();
-        auth.prepare_handles(
-            &mut source,
-            process,
-            permit,
-            &[TransferRequest {
-                source: delegated,
-                mode: TransferMode::Delegate,
-                requested: bounds(READ, 1),
-            }],
-            &mut objects,
-        )
-        .unwrap();
-        objects.revocation = RevocationStamp::new(11, 10);
-        assert_eq!(
-            auth.start_commit(&mut source, permit, &objects, Deadline::new(50, 3),),
-            Err(KernelStatus::OperationDenied)
-        );
-        assert_eq!(
-            auth.process_lifecycle(process),
-            Ok(ProcessLifecycle::Prepared)
-        );
-        assert_eq!(auth.thread_lifecycle(thread), Ok(ThreadLifecycle::Created));
-        assert_eq!(auth.handles(process).unwrap().occupied(), 0);
-        assert_eq!(auth.handles(process).unwrap().pending(), 1);
-        assert!(source
-            .resolve(delegated, HandleType::Directory, READ)
-            .is_ok());
-    }
-
-    #[test]
-    fn live_process_rejects_further_initial_handle_staging() {
-        let mut auth = Auth::new();
-        let mut source: HandleTable<2> = HandleTable::new();
-        let extra = source
-            .issue(object(HandleType::File, 1, 1), grant(READ, 1))
-            .unwrap();
-        let (process, _, permit) = prepared(&mut auth);
-        let mut objects = FakeObjects::new();
-        auth.start_commit(&mut source, permit, &objects, Deadline::new(50, 3))
-            .unwrap();
-        assert_eq!(
-            auth.prepare_handles(
-                &mut source,
-                process,
-                permit,
-                &[TransferRequest {
-                    source: extra,
-                    mode: TransferMode::Move,
-                    requested: bounds(READ, 1),
-                }],
-                &mut objects,
-            ),
-            Err(KernelStatus::AlreadyCompleted)
-        );
-        assert_eq!(source.occupied(), 1);
-        assert_eq!(auth.handles(process).unwrap().occupied(), 0);
-    }
-
-    #[test]
-    fn boot_issuer_is_recorded_and_cannot_be_rewritten_by_commit() {
-        let mut auth = Auth::new();
-        let mut source: HandleTable<1> = HandleTable::new();
-        let process = auth.allocate_draft(epoch()).unwrap();
-        auth.prepare(process, context(), snapshot(), space(), KERNEL_ABI_REVISION)
-            .unwrap();
-        let permit = auth.seal_permit(boot(), launch(), process).unwrap();
-        let fact = auth
-            .start_commit(
-                &mut source,
-                permit,
-                &FakeObjects::new(),
-                Deadline::new(50, 3),
-            )
-            .unwrap();
-        assert_eq!(fact.issuer, boot());
-        assert_eq!(auth.start_fact(process).unwrap().issuer, boot());
-    }
-
-    #[test]
-    fn permit_cannot_commit_a_different_process() {
-        let mut auth = Auth::new();
-        let mut source: HandleTable<1> = HandleTable::new();
-        let (first, _, permit) = prepared(&mut auth);
-        let second = auth
-            .allocate_draft(LifecycleEpoch::new(4).unwrap())
-            .unwrap();
-        auth.prepare(second, context(), snapshot(), space(), KERNEL_ABI_REVISION)
-            .unwrap();
-        let objects = FakeObjects::new();
-        auth.start_commit(&mut source, permit, &objects, Deadline::new(50, 3))
-            .unwrap();
-        assert_eq!(auth.process_lifecycle(first), Ok(ProcessLifecycle::Live));
-        assert_eq!(
-            auth.process_lifecycle(second),
-            Ok(ProcessLifecycle::Prepared)
-        );
-        assert_eq!(
-            auth.thread_lifecycle(auth.start_fact(first).unwrap().thread)
-                .unwrap(),
-            ThreadLifecycle::Ready
-        );
-    }
-
-    #[test]
-    fn identity_and_address_space_tokens_reject_zero() {
-        assert_eq!(UserId::new(0), None);
-        assert_eq!(WorkspaceId::new(0), None);
-        assert_eq!(PackageInstanceId::new(0), None);
-        assert_eq!(GrantSnapshotId::new(0), None);
-        assert_eq!(AddressSpaceId::new(0, 0), None);
-        assert_eq!(LaunchOperationId::new(0), None);
-        assert_eq!(LifecycleEpoch::new(0), None);
-        assert_eq!(ExitOperationId::new(0), None);
-    }
-
-    fn exit_id() -> ExitOperationId {
-        ExitOperationId::new(80).unwrap()
-    }
-
-    fn live_process(auth: &mut Auth) -> (ObjectRef, ObjectRef, HandleTable<2>) {
-        let mut source: HandleTable<2> = HandleTable::new();
-        let (process, thread, permit) = prepared(auth);
-        auth.start_commit(
-            &mut source,
-            permit,
-            &FakeObjects::new(),
-            Deadline::new(50, 3),
-        )
-        .unwrap();
-        (process, thread, source)
+    fn live(auth: &mut Auth) -> (ObjectRef, ObjectRef, ObjectRef, HandleTable<4>) {
+        let mut source: HandleTable<4> = HandleTable::new();
+        let (_, process, permit) = prepared(auth, &mut source);
+        let fact = commit(auth, &mut source, permit, &mut FakeObjects::new()).unwrap();
+        (process, fact.thread, permit, source)
     }
 
     fn finish_reclaim(auth: &mut Auth, process: ObjectRef, exit: ExitOperationId) {
@@ -1959,30 +3426,896 @@ mod tests {
     }
 
     #[test]
-    fn freeze_stops_threads_and_publishes_termination_fact() {
-        let mut auth = Auth::new();
-        let mut source: HandleTable<2> = HandleTable::new();
+    fn start_prepare_installs_process_and_permit_handles_and_binds_address_space() {
+        let mut auth = Auth::new(NoopPublication);
+        let mut source: HandleTable<4> = HandleTable::new();
+        let authority = auth
+            .mint_launch_authority(testutil::fixture_scope(package()))
+            .unwrap();
+        let space = auth
+            .mint_sealed_address_space(testutil::fixture_layout(launch(), assembly()))
+            .unwrap();
+        let words = testutil::fixture_words(launch(), assembly(), package());
+        let PreparedLaunch { process, permit } =
+            testutil::prepare_launch(&mut auth, &mut source, authority, space, &words, epoch())
+                .unwrap();
+        let process = testutil::resolve_ref(&source, process, HandleType::Process).unwrap();
+        let permit = testutil::resolve_ref(&source, permit, HandleType::StartPermit).unwrap();
+
+        assert_eq!(
+            auth.process_lifecycle(process),
+            Ok(ProcessLifecycle::Prepared)
+        );
+        assert_eq!(permit.kind, HandleType::StartPermit);
+        assert_eq!(
+            auth.thread_lifecycle(auth.initial_thread(process).unwrap())
+                .unwrap(),
+            ThreadLifecycle::Created
+        );
+        assert_eq!(auth.authority_usage(authority), Ok((1, 0)));
+        assert_eq!(auth.handles(process).unwrap().occupied(), 0);
+
+        // AddressSpace 已 DraftBound：同一 AS 用不同 launch id 也不能再次
+        // prepare（状态检查先于 seal 核对）。
+        let other_words =
+            testutil::fixture_words(LaunchOperationId::new(51).unwrap(), assembly(), package());
+        assert_eq!(
+            testutil::prepare_launch(
+                &mut auth,
+                &mut source,
+                authority,
+                space,
+                &other_words,
+                epoch()
+            ),
+            Err(KernelStatus::AlreadyCompleted)
+        );
+        // a1/a2 已安装为 caller table 的 ProcessHandle/StartPermit 观察；
+        // 第二次 prepare 安装的 AS 观察在失败后保留（测试表，直接丢弃）。
+        assert_eq!(source.occupied(), 3);
+    }
+
+    #[test]
+    fn start_commit_publishes_initial_handles_and_goes_live() {
+        let mut auth = Auth::new(NoopPublication);
+        let mut source: HandleTable<4> = HandleTable::new();
         let original = source
             .issue(object(HandleType::File, 7, 1), grant(READ, 1))
             .unwrap();
-        let (process, thread, permit) = prepared(&mut auth);
+        let original_parts = original.decode().unwrap();
+        let (authority, process, permit) = prepared(&mut auth, &mut source);
+        let thread = auth.initial_thread(process).unwrap();
         let mut objects = FakeObjects::new();
-        auth.prepare_handles(
+        stage(
+            &mut auth,
             &mut source,
-            process,
             permit,
-            &[TransferRequest {
-                source: original,
-                mode: TransferMode::Move,
-                requested: bounds(READ, 1),
-            }],
+            original,
+            TransferMode::Move,
+            0,
             &mut objects,
         )
         .unwrap();
-        auth.start_commit(&mut source, permit, &objects, Deadline::new(50, 3))
-            .unwrap();
+        assert_eq!(auth.handles(process).unwrap().pending(), 1);
 
-        let fact = auth
+        let fact = commit(&mut auth, &mut source, permit, &mut objects).unwrap();
+        assert_eq!(fact.process, process);
+        assert_eq!(fact.thread, thread);
+        assert_eq!(fact.launch, launch());
+        assert_eq!(fact.address_space, AddressSpaceId::new(0, 1).unwrap());
+        assert_eq!(
+            fact.issuer,
+            PermitIssuer::Assembler {
+                assembly: assembly()
+            }
+        );
+        assert_eq!(fact.context.process, process);
+        assert_eq!(fact.abi_revision, KERNEL_ABI_REVISION);
+        assert_eq!(fact.start_commit_sequence, 1);
+        // StartFact 携带 InitialLayoutSeal digest（StartPrepare 从 AS seal
+        // 记录取得；AddressSpace 回收复用后审计仍可恢复 exact seal）。
+        assert_eq!(
+            fact.initial_layout_seal_digest,
+            testutil::fixture_layout(launch(), assembly())
+                .seal
+                .mapping_set_digest
+        );
+        assert_eq!(auth.process_lifecycle(process), Ok(ProcessLifecycle::Live));
+        assert_eq!(auth.thread_lifecycle(thread), Ok(ThreadLifecycle::Ready));
+        assert_eq!(auth.handles(process).unwrap().occupied(), 1);
+        assert_eq!(auth.handles(process).unwrap().pending(), 0);
+        // Move source 已消费；发布的新 raw 可解析。
+        assert_eq!(
+            source.resolve(original, HandleType::File, READ),
+            Err(KernelStatus::StaleHandle)
+        );
+        let live = auth.handles(process).unwrap();
+        let published = RawHandle::new(0, 1, HandleType::File).unwrap();
+        assert!(live.resolve(published, HandleType::File, READ).is_ok());
+        assert_eq!(
+            live.resolve(published, HandleType::File, WRITE),
+            Err(KernelStatus::OperationDenied)
+        );
+        // staging 预算归还；digest 非空且不等于空集 digest。
+        assert_eq!(auth.authority_usage(authority), Ok((1, 0)));
+        assert_ne!(
+            fact.initial_grant_digest,
+            InitialGrantDigest::from_bytes([0; 32])
+        );
+        let _ = original_parts;
+    }
+
+    #[test]
+    fn empty_handles_still_go_live_with_domain_only_digest() {
+        let mut auth = Auth::new(NoopPublication);
+        let mut source: HandleTable<4> = HandleTable::new();
+        let (_, process, permit) = prepared(&mut auth, &mut source);
+        let fact = commit(&mut auth, &mut source, permit, &mut FakeObjects::new()).unwrap();
+        assert_eq!(fact.thread, auth.initial_thread(process).unwrap());
+        assert_eq!(auth.process_lifecycle(process), Ok(ProcessLifecycle::Live));
+        assert_eq!(auth.handles(process).unwrap().occupied(), 0);
+        assert!(auth.handles(process).unwrap().is_quiescent());
+        // 空 staging 的 digest = 只含域分离串的 BLAKE3。
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(b"ScriptOS InitialGrantDigest v1\0");
+        assert_eq!(
+            fact.initial_grant_digest,
+            InitialGrantDigest::from_bytes(*hasher.finalize().as_bytes())
+        );
+    }
+
+    #[test]
+    fn duplicate_commit_returns_original_start_fact() {
+        let mut auth = Auth::new(NoopPublication);
+        let mut source: HandleTable<4> = HandleTable::new();
+        let (_, process, permit) = prepared(&mut auth, &mut source);
+        let mut objects = FakeObjects::new();
+        let first = commit(&mut auth, &mut source, permit, &mut objects).unwrap();
+        let second = commit(&mut auth, &mut source, permit, &mut objects).unwrap();
+        assert_eq!(first, second);
+        assert_eq!(first.start_commit_sequence, 1);
+        assert_eq!(auth.start_fact(process), Ok(first));
+        assert_eq!(
+            auth.abort(&mut source, process, &mut objects),
+            Err(KernelStatus::AlreadyCompleted)
+        );
+        assert_eq!(auth.process_lifecycle(process), Ok(ProcessLifecycle::Live));
+    }
+
+    #[test]
+    fn start_prepare_failure_is_atomic_and_restores_address_space_handle() {
+        let mut auth = Auth::new(NoopPublication);
+        let mut source: HandleTable<4> = HandleTable::new();
+        let authority = auth
+            .mint_launch_authority(testutil::fixture_scope(package()))
+            .unwrap();
+        let space = auth
+            .mint_sealed_address_space(testutil::fixture_layout(launch(), assembly()))
+            .unwrap();
+        let space_handle = install_kernel_handle(&mut source, space).unwrap();
+        let space_parts = space_handle.decode().unwrap();
+
+        // reserved word10 != 0：descriptor 非法，任何状态都不变。
+        let mut words = testutil::fixture_words(launch(), assembly(), package());
+        words[10] = 1;
+        assert_eq!(
+            auth.start_prepare(
+                &mut source,
+                authority,
+                &words,
+                space_handle,
+                TransferMode::Move,
+                Deadline::new(50, 3),
+                epoch(),
+            ),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        assert_eq!(
+            source
+                .resolve(space_handle, HandleType::AddressSpace, Rights::NONE)
+                .unwrap()
+                .object,
+            space
+        );
+        assert_eq!(space_handle.decode().unwrap(), space_parts);
+        assert_eq!(auth.authority_usage(authority), Ok((2, 0)));
+        assert_eq!(
+            auth.processes
+                .iter()
+                .filter(|s| matches!(s, ProcessSlot::Prepared { .. }))
+                .count(),
+            0
+        );
+        assert_eq!(
+            auth.permits
+                .iter()
+                .filter(|s| matches!(s, PermitSlot::Prepared { .. }))
+                .count(),
+            0
+        );
+
+        // 同一 AS 重试成功：failure 原子性没有消耗任何东西。
+        let PreparedLaunch { process, permit } = testutil::prepare_launch(
+            &mut auth,
+            &mut source,
+            authority,
+            space,
+            &testutil::fixture_words(launch(), assembly(), package()),
+            epoch(),
+        )
+        .unwrap();
+        let _ = (process, permit);
+    }
+
+    #[test]
+    fn abi_mismatch_is_rejected_at_prepare_and_leaves_no_state() {
+        let mut auth = Auth::new(NoopPublication);
+        let mut source: HandleTable<4> = HandleTable::new();
+        let authority = auth
+            .mint_launch_authority(testutil::fixture_scope(package()))
+            .unwrap();
+        let space = auth
+            .mint_sealed_address_space(testutil::fixture_layout(launch(), assembly()))
+            .unwrap();
+        let mut words = testutil::fixture_words(launch(), assembly(), package());
+        words[3] = 0; // abi 0 / class 0
+        let space_handle = install_kernel_handle(&mut source, space).unwrap();
+        assert_eq!(
+            auth.start_prepare(
+                &mut source,
+                authority,
+                &words,
+                space_handle,
+                TransferMode::Move,
+                Deadline::new(50, 3),
+                epoch(),
+            ),
+            Err(KernelStatus::AbiRevisionMismatch)
+        );
+        assert_eq!(auth.authority_usage(authority), Ok((2, 0)));
+        assert_eq!(
+            source
+                .resolve(space_handle, HandleType::AddressSpace, Rights::NONE)
+                .unwrap()
+                .object,
+            space
+        );
+    }
+
+    #[test]
+    fn execution_class_expansion_is_rejected() {
+        let mut auth = Auth::new(NoopPublication);
+        let mut source: HandleTable<4> = HandleTable::new();
+        let authority = auth
+            .mint_launch_authority(testutil::fixture_scope(package()))
+            .unwrap();
+        let space = auth
+            .mint_sealed_address_space(testutil::fixture_layout(launch(), assembly()))
+            .unwrap();
+        // class 0 (None) != scope 的 NativeRv64Integer：scope 扩张拒绝。
+        let mut words = testutil::fixture_words(launch(), assembly(), package());
+        words[3] = KERNEL_ABI_REVISION as u64;
+        let space_handle = install_kernel_handle(&mut source, space).unwrap();
+        assert_eq!(
+            auth.start_prepare(
+                &mut source,
+                authority,
+                &words,
+                space_handle,
+                TransferMode::Move,
+                Deadline::new(50, 3),
+                epoch(),
+            ),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(auth.authority_usage(authority), Ok((2, 0)));
+    }
+
+    #[test]
+    fn launch_operation_id_must_be_unique_in_authority_scope() {
+        let mut auth =
+            StartCommitAuthority::<2, 2, 2, 4, 3, 2, NoopPublication>::new(NoopPublication);
+        let mut source: HandleTable<4> = HandleTable::new();
+        let (authority, _, _) = prepared(&mut auth, &mut source);
+        // 同一 authority 第二次使用同一 launch_operation_id：拒绝（原子失败，
+        // AS 仍 Sealed，可用匹配 seal 的 launch id 重试）。
+        let space = auth
+            .mint_sealed_address_space(testutil::fixture_layout(launch(), assembly()))
+            .unwrap();
+        let mut source2: HandleTable<4> = HandleTable::new();
+        let words = testutil::fixture_words(launch(), assembly(), package());
+        assert_eq!(
+            testutil::prepare_launch(&mut auth, &mut source2, authority, space, &words, epoch()),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        // 新 AS（seal 固定 launch 51）用 launch 51 重试成功。
+        let mut source3: HandleTable<4> = HandleTable::new();
+        let space3 = auth
+            .mint_sealed_address_space(testutil::fixture_layout(
+                LaunchOperationId::new(51).unwrap(),
+                assembly(),
+            ))
+            .unwrap();
+        let other_words =
+            testutil::fixture_words(LaunchOperationId::new(51).unwrap(), assembly(), package());
+        assert!(testutil::prepare_launch(
+            &mut auth,
+            &mut source3,
+            authority,
+            space3,
+            &other_words,
+            epoch()
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn authority_draft_budget_limits_concurrent_drafts_and_restores_at_finalize() {
+        let mut auth = Auth::new(NoopPublication);
+        let mut source: HandleTable<4> = HandleTable::new();
+        let authority = auth
+            .mint_launch_authority(LaunchAuthorityScope {
+                draft_budget: 1,
+                ..testutil::fixture_scope(package())
+            })
+            .unwrap();
+        let space = auth
+            .mint_sealed_address_space(testutil::fixture_layout(launch(), assembly()))
+            .unwrap();
+        let PreparedLaunch { process, permit } = testutil::prepare_launch(
+            &mut auth,
+            &mut source,
+            authority,
+            space,
+            &testutil::fixture_words(launch(), assembly(), package()),
+            epoch(),
+        )
+        .unwrap();
+        let process = testutil::resolve_ref(&source, process, HandleType::Process).unwrap();
+        let permit = testutil::resolve_ref(&source, permit, HandleType::StartPermit).unwrap();
+        assert_eq!(auth.authority_usage(authority), Ok((0, 0)));
+
+        let space2 = auth
+            .mint_sealed_address_space(testutil::fixture_layout(launch(), assembly()))
+            .unwrap();
+        assert_eq!(
+            testutil::prepare_launch(
+                &mut auth,
+                &mut source,
+                authority,
+                space2,
+                &testutil::fixture_words(launch(), assembly(), package()),
+                epoch(),
+            ),
+            Err(KernelStatus::ResourceExhausted)
+        );
+
+        // D90 finalize 归还 draft budget。
+        auth.close_permit(&mut source, permit, &mut FakeObjects::new())
+            .unwrap();
+        let exit = exit_id();
+        auth.declare_exit(
+            process,
+            exit,
+            TerminationCause::StartFailed,
+            TerminationActor::Kernel,
+            0,
+        )
+        .unwrap();
+        finish_reclaim(&mut auth, process, exit);
+        auth.finalize(process, exit, &mut FakeObjects::new())
+            .unwrap();
+        assert_eq!(auth.authority_usage(authority), Ok((1, 0)));
+    }
+
+    #[test]
+    fn permit_issuer_and_identity_derive_from_authority() {
+        let mut auth = Auth::new(NoopPublication);
+        let mut source: HandleTable<4> = HandleTable::new();
+        let authority = auth
+            .mint_launch_authority(testutil::fixture_boot_scope(package()))
+            .unwrap();
+        let space = auth
+            .mint_sealed_address_space(testutil::fixture_layout(launch(), assembly()))
+            .unwrap();
+        let words = testutil::fixture_words(launch(), assembly(), 31);
+        let PreparedLaunch { process, permit } =
+            testutil::prepare_launch(&mut auth, &mut source, authority, space, &words, epoch())
+                .unwrap();
+        let process = testutil::resolve_ref(&source, process, HandleType::Process).unwrap();
+        let permit = testutil::resolve_ref(&source, permit, HandleType::StartPermit).unwrap();
+        let fact = commit(&mut auth, &mut source, permit, &mut FakeObjects::new()).unwrap();
+        assert_eq!(
+            fact.issuer,
+            PermitIssuer::BootServiceSet {
+                generation: BootGenerationId::new(70).unwrap(),
+            }
+        );
+        assert_eq!(fact.context.user, UserId::new(10).unwrap());
+        assert_eq!(fact.context.workspace, WorkspaceId::new(20).unwrap());
+        assert_eq!(
+            fact.context.package_instance,
+            PackageInstanceId::new(31).unwrap()
+        );
+        assert_eq!(auth.start_fact(process).unwrap().issuer, fact.issuer);
+    }
+
+    #[test]
+    fn start_stage_handles_rejects_borrow_duplicates_and_bad_slots() {
+        let mut auth = Auth::new(NoopPublication);
+        let mut source: HandleTable<4> = HandleTable::new();
+        let original = source
+            .issue(object(HandleType::File, 7, 1), grant(READ, 1))
+            .unwrap();
+        let (authority, process, permit) = prepared(&mut auth, &mut source);
+        let mut objects = FakeObjects::new();
+
+        // Borrow 拒绝。
+        assert_eq!(
+            stage(
+                &mut auth,
+                &mut source,
+                permit,
+                original,
+                TransferMode::Borrow,
+                0,
+                &mut objects
+            ),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        // 空 batch 拒绝。
+        assert_eq!(
+            auth.start_stage_handles(&mut source, permit, &[], &[], &mut objects),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        // 目标 slot 越界。
+        assert_eq!(
+            auth.start_stage_handles(
+                &mut source,
+                permit,
+                &[TransferRequest {
+                    source: original,
+                    mode: TransferMode::Move,
+                    requested: bounds(READ, 1),
+                }],
+                &[4],
+                &mut objects,
+            ),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        // 本批重复目标。
+        assert_eq!(
+            auth.start_stage_handles(
+                &mut source,
+                permit,
+                &[
+                    TransferRequest {
+                        source: original,
+                        mode: TransferMode::Move,
+                        requested: bounds(READ, 1),
+                    },
+                    TransferRequest {
+                        source: original,
+                        mode: TransferMode::Move,
+                        requested: bounds(READ, 1),
+                    },
+                ],
+                &[0, 0],
+                &mut objects,
+            ),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        // 全部拒绝无副作用：source 未 escrow、无 staging、预算未消耗。
+        assert!(source.resolve(original, HandleType::File, READ).is_ok());
+        assert_eq!(auth.handles(process).unwrap().pending(), 0);
+        assert_eq!(auth.authority_usage(authority), Ok((1, 0)));
+        assert_eq!(source.occupied(), 3); // original + process + permit 安装
+    }
+
+    #[test]
+    fn start_stage_handles_accumulates_and_failed_batch_is_atomic() {
+        let mut auth = Auth::new(NoopPublication);
+        let mut source: HandleTable<8> = HandleTable::new();
+        let first = source
+            .issue(object(HandleType::File, 7, 1), grant(READ, 1))
+            .unwrap();
+        let second = source
+            .issue(object(HandleType::Directory, 45, 1), grant(READ, 2))
+            .unwrap();
+        let (_, process, permit) = prepared(&mut auth, &mut source);
+        let mut objects = FakeObjects::new();
+        stage(
+            &mut auth,
+            &mut source,
+            permit,
+            first,
+            TransferMode::Move,
+            0,
+            &mut objects,
+        )
+        .unwrap();
+        assert_eq!(auth.handles(process).unwrap().pending(), 1);
+
+        // 第二批 Delegate retain 失败：整批恢复，既有 staging 不变。
+        objects.fail_retain = Some(object(HandleType::Directory, 45, 1));
+        assert_eq!(
+            stage(
+                &mut auth,
+                &mut source,
+                permit,
+                second,
+                TransferMode::Delegate,
+                1,
+                &mut objects
+            ),
+            Err(KernelStatus::ProviderDead)
+        );
+        assert_eq!(auth.handles(process).unwrap().pending(), 1);
+        assert!(source.resolve(second, HandleType::Directory, READ).is_ok());
+
+        // 成功累积第二批。
+        objects.fail_retain = None;
+        assert_eq!(
+            stage(
+                &mut auth,
+                &mut source,
+                permit,
+                second,
+                TransferMode::Delegate,
+                1,
+                &mut objects
+            ),
+            Ok(2)
+        );
+        assert_eq!(auth.handles(process).unwrap().pending(), 2);
+        // 与既有 staging 重叠的目标拒绝。
+        let third = source
+            .issue(object(HandleType::File, 8, 1), grant(READ, 1))
+            .unwrap();
+        assert_eq!(
+            stage(
+                &mut auth,
+                &mut source,
+                permit,
+                third,
+                TransferMode::Move,
+                0,
+                &mut objects
+            ),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        assert_eq!(auth.handles(process).unwrap().pending(), 2);
+    }
+
+    #[test]
+    fn staging_resource_budget_is_enforced_and_released() {
+        let mut auth = Auth::new(NoopPublication);
+        let mut source: HandleTable<8> = HandleTable::new();
+        let authority = auth
+            .mint_launch_authority(LaunchAuthorityScope {
+                resource_budget: 2,
+                ..testutil::fixture_scope(package())
+            })
+            .unwrap();
+        let space = auth
+            .mint_sealed_address_space(testutil::fixture_layout(launch(), assembly()))
+            .unwrap();
+        let PreparedLaunch { process, permit } = testutil::prepare_launch(
+            &mut auth,
+            &mut source,
+            authority,
+            space,
+            &testutil::fixture_words(launch(), assembly(), package()),
+            epoch(),
+        )
+        .unwrap();
+        let process = testutil::resolve_ref(&source, process, HandleType::Process).unwrap();
+        let permit = testutil::resolve_ref(&source, permit, HandleType::StartPermit).unwrap();
+        let mut objects = FakeObjects::new();
+
+        let first = source
+            .issue(object(HandleType::File, 1, 1), grant(READ, 1))
+            .unwrap();
+        let second = source
+            .issue(object(HandleType::File, 2, 1), grant(READ, 1))
+            .unwrap();
+        let third = source
+            .issue(object(HandleType::File, 3, 1), grant(READ, 1))
+            .unwrap();
+        stage(
+            &mut auth,
+            &mut source,
+            permit,
+            first,
+            TransferMode::Move,
+            0,
+            &mut objects,
+        )
+        .unwrap();
+        stage(
+            &mut auth,
+            &mut source,
+            permit,
+            second,
+            TransferMode::Move,
+            1,
+            &mut objects,
+        )
+        .unwrap();
+        assert_eq!(auth.authority_usage(authority), Ok((1, 2)));
+        // 超出资源预算：拒绝且不产生部分 staging。
+        assert_eq!(
+            stage(
+                &mut auth,
+                &mut source,
+                permit,
+                third,
+                TransferMode::Move,
+                2,
+                &mut objects
+            ),
+            Err(KernelStatus::ResourceExhausted)
+        );
+        assert_eq!(auth.handles(process).unwrap().pending(), 2);
+        assert!(source.resolve(third, HandleType::File, READ).is_ok());
+
+        // commit 发布后预算归还。
+        commit(&mut auth, &mut source, permit, &mut objects).unwrap();
+        assert_eq!(auth.authority_usage(authority), Ok((1, 0)));
+    }
+
+    #[test]
+    fn commit_rechecks_staged_grant_revocation_and_terminally_aborts() {
+        let mut auth = Auth::new(NoopPublication);
+        let mut source: HandleTable<4> = HandleTable::new();
+        let original = source
+            .issue(object(HandleType::Directory, 45, 1), grant(READ, 1))
+            .unwrap();
+        let (authority, process, permit) = prepared(&mut auth, &mut source);
+        let thread = auth.initial_thread(process).unwrap();
+        let mut objects = FakeObjects::new();
+        stage(
+            &mut auth,
+            &mut source,
+            permit,
+            original,
+            TransferMode::Move,
+            0,
+            &mut objects,
+        )
+        .unwrap();
+
+        objects.revocation = RevocationStamp::new(11, 10);
+        assert_eq!(
+            commit(&mut auth, &mut source, permit, &mut objects),
+            Err(KernelStatus::OperationDenied)
+        );
+        // terminal abort：StartFailed + permit 消失 + Move 恢复 + 预算归还。
+        assert_eq!(
+            auth.process_lifecycle(process),
+            Ok(ProcessLifecycle::StartFailed)
+        );
+        assert_eq!(auth.thread_lifecycle(thread), Ok(ThreadLifecycle::Created));
+        assert_eq!(auth.start_failed_launch(process), Ok(Some(launch())));
+        assert!(source
+            .resolve(original, HandleType::Directory, READ)
+            .is_ok());
+        assert_eq!(auth.handles(process).unwrap().occupied(), 0);
+        assert_eq!(auth.handles(process).unwrap().pending(), 0);
+        assert_eq!(auth.authority_usage(authority), Ok((1, 0)));
+        assert_eq!(
+            commit(&mut auth, &mut source, permit, &mut objects),
+            Err(KernelStatus::StalePermit)
+        );
+    }
+
+    #[test]
+    fn precommit_close_is_idempotent_abort_and_restores_exactly() {
+        let mut auth = Auth::new(NoopPublication);
+        let mut source: HandleTable<4> = HandleTable::new();
+        let moved = source
+            .issue(object(HandleType::Directory, 9, 3), grant(READ, 1))
+            .unwrap();
+        let moved_parts = moved.decode().unwrap();
+        let delegated = source
+            .issue(object(HandleType::File, 5, 2), grant(READ, 2))
+            .unwrap();
+        let (_, process, permit) = prepared(&mut auth, &mut source);
+        let thread = auth.initial_thread(process).unwrap();
+        let mut objects = FakeObjects::new();
+        let requests = [
+            TransferRequest {
+                source: moved,
+                mode: TransferMode::Move,
+                requested: bounds(READ, 1),
+            },
+            TransferRequest {
+                source: delegated,
+                mode: TransferMode::Delegate,
+                requested: bounds(READ, 1),
+            },
+        ];
+        auth.start_stage_handles(&mut source, permit, &requests, &[0, 1], &mut objects)
+            .unwrap();
+        assert_eq!(objects.retains, 1);
+
+        // pre-commit Close = 幂等 abort。
+        assert_eq!(auth.close_permit(&mut source, permit, &mut objects), Ok(2));
+        assert_eq!(
+            auth.process_lifecycle(process),
+            Ok(ProcessLifecycle::StartFailed)
+        );
+        assert_eq!(auth.thread_lifecycle(thread), Ok(ThreadLifecycle::Created));
+        assert!(source.resolve(moved, HandleType::Directory, READ).is_ok());
+        assert_eq!(moved.decode().unwrap(), moved_parts);
+        assert!(source.resolve(delegated, HandleType::File, READ).is_ok());
+        assert_eq!(objects.releases, 1);
+        assert_eq!(auth.handles(process).unwrap().occupied(), 0);
+        assert_eq!(auth.handles(process).unwrap().pending(), 0);
+
+        // 第二次 Close：幂等（Aborted 保留到 finalize），无副作用。
+        let releases_before = objects.releases;
+        assert_eq!(auth.close_permit(&mut source, permit, &mut objects), Ok(0));
+        assert_eq!(objects.releases, releases_before);
+        assert_eq!(auth.abort(&mut source, process, &mut objects), Ok(0));
+    }
+
+    #[test]
+    fn postcommit_close_releases_observation_only() {
+        let mut auth = Auth::new(NoopPublication);
+        let mut source: HandleTable<4> = HandleTable::new();
+        let (_, process, permit) = prepared(&mut auth, &mut source);
+        let mut objects = FakeObjects::new();
+        let fact = commit(&mut auth, &mut source, permit, &mut objects).unwrap();
+        assert_eq!(auth.close_permit(&mut source, permit, &mut objects), Ok(0));
+        assert_eq!(auth.process_lifecycle(process), Ok(ProcessLifecycle::Live));
+        assert_eq!(auth.start_fact(process), Ok(fact));
+        assert_eq!(auth.handles(process).unwrap().occupied(), 0);
+    }
+
+    #[test]
+    fn permit_commit_after_authority_revoke_is_terminal_abort() {
+        let mut auth = Auth::new(NoopPublication);
+        let mut source: HandleTable<4> = HandleTable::new();
+        let original = source
+            .issue(object(HandleType::File, 7, 1), grant(READ, 1))
+            .unwrap();
+        let (authority, process, permit) = prepared(&mut auth, &mut source);
+        let mut objects = FakeObjects::new();
+        stage(
+            &mut auth,
+            &mut source,
+            permit,
+            original,
+            TransferMode::Move,
+            0,
+            &mut objects,
+        )
+        .unwrap();
+
+        auth.revoke_launch_authority(authority).unwrap();
+        assert_eq!(
+            commit(&mut auth, &mut source, permit, &mut objects),
+            Err(KernelStatus::StalePermit)
+        );
+        assert_eq!(
+            auth.process_lifecycle(process),
+            Ok(ProcessLifecycle::StartFailed)
+        );
+        assert!(source.resolve(original, HandleType::File, READ).is_ok());
+        assert_eq!(auth.handles(process).unwrap().pending(), 0);
+        // staging 在 revoked authority 上也被拒绝（不继续累积）。
+        assert_eq!(
+            stage(
+                &mut auth,
+                &mut source,
+                permit,
+                original,
+                TransferMode::Move,
+                1,
+                &mut objects
+            ),
+            Err(KernelStatus::StalePermit)
+        );
+    }
+
+    #[test]
+    fn permit_commit_after_revocation_epoch_bump_is_terminal_abort() {
+        let mut auth = Auth::new(NoopPublication);
+        let mut source: HandleTable<4> = HandleTable::new();
+        let (authority, process, permit) = prepared(&mut auth, &mut source);
+        auth.set_authority_revocation_epoch(authority, 1).unwrap();
+        let mut objects = FakeObjects::new();
+        assert_eq!(
+            commit(&mut auth, &mut source, permit, &mut objects),
+            Err(KernelStatus::StalePermit)
+        );
+        assert_eq!(
+            auth.process_lifecycle(process),
+            Ok(ProcessLifecycle::StartFailed)
+        );
+    }
+
+    #[test]
+    fn permit_commit_after_deadline_is_terminal_abort() {
+        let mut auth = Auth::new(NoopPublication);
+        let mut source: HandleTable<4> = HandleTable::new();
+        let (_, process, permit) = prepared(&mut auth, &mut source);
+        let mut objects = FakeObjects::new();
+        assert!(matches!(
+            auth.start_commit_preflight(&mut source, permit, &mut objects, Deadline::new(150, 3),),
+            Err(KernelStatus::DeadlineExceeded)
+        ));
+        assert_eq!(
+            auth.process_lifecycle(process),
+            Ok(ProcessLifecycle::StartFailed)
+        );
+    }
+
+    #[test]
+    fn staging_after_commit_is_rejected() {
+        let mut auth = Auth::new(NoopPublication);
+        let mut source: HandleTable<4> = HandleTable::new();
+        let extra = source
+            .issue(object(HandleType::File, 1, 1), grant(READ, 1))
+            .unwrap();
+        let (_, process, permit) = prepared(&mut auth, &mut source);
+        let mut objects = FakeObjects::new();
+        commit(&mut auth, &mut source, permit, &mut objects).unwrap();
+        assert_eq!(
+            stage(
+                &mut auth,
+                &mut source,
+                permit,
+                extra,
+                TransferMode::Move,
+                0,
+                &mut objects
+            ),
+            Err(KernelStatus::AlreadyCompleted)
+        );
+        assert!(source.resolve(extra, HandleType::File, READ).is_ok());
+        assert_eq!(auth.handles(process).unwrap().occupied(), 0);
+    }
+
+    #[test]
+    fn identity_and_address_space_tokens_reject_zero() {
+        assert_eq!(UserId::new(0), None);
+        assert_eq!(WorkspaceId::new(0), None);
+        assert_eq!(PackageInstanceId::new(0), None);
+        assert_eq!(AddressSpaceId::new(0, 0), None);
+        assert_eq!(LaunchOperationId::new(0), None);
+        assert_eq!(LifecycleEpoch::new(0), None);
+        assert_eq!(ExitOperationId::new(0), None);
+        assert_eq!(AuthorityGeneration::new(0), None);
+        assert_eq!(MappingId::new(0), None);
+        assert_eq!(StackReservationId::new(0), None);
+        assert_eq!(ExecutionClass::from_raw(2), None);
+    }
+
+    #[test]
+    fn freeze_stops_threads_and_publishes_termination_fact() {
+        let mut auth = Auth::new(NoopPublication);
+        let mut source: HandleTable<4> = HandleTable::new();
+        let original = source
+            .issue(object(HandleType::File, 7, 1), grant(READ, 1))
+            .unwrap();
+        let (_, process, permit) = prepared(&mut auth, &mut source);
+        let mut objects = FakeObjects::new();
+        stage(
+            &mut auth,
+            &mut source,
+            permit,
+            original,
+            TransferMode::Move,
+            0,
+            &mut objects,
+        )
+        .unwrap();
+        let fact = commit(&mut auth, &mut source, permit, &mut objects).unwrap();
+        let thread = fact.thread;
+
+        let termination = auth
             .declare_exit(
                 process,
                 exit_id(),
@@ -1991,10 +4324,13 @@ mod tests {
                 11,
             )
             .unwrap();
-        assert_eq!(fact.status, 11);
-        assert_eq!(fact.cause, TerminationCause::ExitDeclared);
-        assert_eq!(fact.attachment_count, 1);
-        assert_eq!(fact.attachments[0], Some(object(HandleType::File, 7, 1)));
+        assert_eq!(termination.status, 11);
+        assert_eq!(termination.cause, TerminationCause::ExitDeclared);
+        assert_eq!(termination.attachment_count, 1);
+        assert_eq!(
+            termination.attachments[0],
+            Some(object(HandleType::File, 7, 1))
+        );
         assert_eq!(
             auth.process_lifecycle(process),
             Ok(ProcessLifecycle::ExitPending)
@@ -2012,7 +4348,7 @@ mod tests {
                 TerminationActor::Kernel,
                 99,
             ),
-            Ok(fact)
+            Ok(termination)
         );
         assert_eq!(
             auth.declare_exit(
@@ -2028,22 +4364,20 @@ mod tests {
 
     #[test]
     fn unpublished_staging_blocks_freeze() {
-        let mut auth = Auth::new();
-        let mut source: HandleTable<2> = HandleTable::new();
+        let mut auth = Auth::new(NoopPublication);
+        let mut source: HandleTable<4> = HandleTable::new();
         let original = source
             .issue(object(HandleType::File, 8, 1), grant(READ, 1))
             .unwrap();
-        let (process, _, permit) = prepared(&mut auth);
+        let (_, process, permit) = prepared(&mut auth, &mut source);
         let mut objects = FakeObjects::new();
-        auth.prepare_handles(
+        stage(
+            &mut auth,
             &mut source,
-            process,
             permit,
-            &[TransferRequest {
-                source: original,
-                mode: TransferMode::Move,
-                requested: bounds(READ, 1),
-            }],
+            original,
+            TransferMode::Move,
+            0,
             &mut objects,
         )
         .unwrap();
@@ -2065,8 +4399,8 @@ mod tests {
 
     #[test]
     fn finalize_requires_receipts_then_reuses_slot_with_new_generation() {
-        let mut auth = Auth::new();
-        let (process, thread, source) = live_process(&mut auth);
+        let mut auth = Auth::new(NoopPublication);
+        let (process, thread, _, source) = live(&mut auth);
         let mut objects = FakeObjects::new();
         let termination = auth
             .declare_exit(
@@ -2102,6 +4436,7 @@ mod tests {
         let completion = auth.completion_record(process).unwrap();
         assert_eq!(completion.termination, termination);
         assert_eq!(completion.finalized, finalized);
+        assert!(completion.address_space_reclaimed);
         assert_eq!(
             auth.finalize(process, exit_id(), &mut objects),
             Ok(finalized)
@@ -2119,9 +4454,38 @@ mod tests {
     }
 
     #[test]
+    fn finalize_reclaims_the_address_space_arena_slot() {
+        let mut auth = Auth::new(NoopPublication);
+        let (process, _, _, _) = live(&mut auth);
+        let exit = exit_id();
+        auth.declare_exit(
+            process,
+            exit,
+            TerminationCause::ExitDeclared,
+            TerminationActor::ProcessSelf,
+            0,
+        )
+        .unwrap();
+        finish_reclaim(&mut auth, process, exit);
+        auth.finalize(process, exit, &mut FakeObjects::new())
+            .unwrap();
+
+        // finalize 前 generation 不复用：旧 AS ObjectRef 已 stale，新 mint 用新世代。
+        let old_space = AddressSpaceId::new(0, 1).unwrap();
+        assert_eq!(
+            auth.reclaim_address_space(old_space),
+            Err(KernelStatus::StaleHandle)
+        );
+        let space = auth
+            .mint_sealed_address_space(testutil::fixture_layout(launch(), assembly()))
+            .unwrap();
+        assert_eq!((space.slot, space.generation), (0, 2));
+    }
+
+    #[test]
     fn ipc_reclaim_receipt_is_required_only_after_provider_is_marked() {
-        let mut auth = Auth::new();
-        let (process, _, _) = live_process(&mut auth);
+        let mut auth = Auth::new(NoopPublication);
+        let (process, _, _, _) = live(&mut auth);
         auth.require_ipc_reclaim(process).unwrap();
         auth.require_ipc_reclaim(process).unwrap();
         auth.declare_exit(
@@ -2160,8 +4524,8 @@ mod tests {
 
     #[test]
     fn unmarked_process_rejects_an_ipc_receipt() {
-        let mut auth = Auth::new();
-        let (process, _, _) = live_process(&mut auth);
+        let mut auth = Auth::new(NoopPublication);
+        let (process, _, _, _) = live(&mut auth);
         auth.declare_exit(
             process,
             exit_id(),
@@ -2185,8 +4549,8 @@ mod tests {
 
     #[test]
     fn freeze_detaches_waiting_thread_without_returning_it_to_ready() {
-        let mut auth = Auth::new();
-        let (process, thread, _) = live_process(&mut auth);
+        let mut auth = Auth::new(NoopPublication);
+        let (process, thread, _, _) = live(&mut auth);
         let mut waits = WaitCore::<2, 4, 4>::new();
         let key = ThreadKey::new(thread.slot, thread.generation).unwrap();
         waits.bind_thread(key).unwrap();
@@ -2221,8 +4585,9 @@ mod tests {
 
     #[test]
     fn start_failed_uses_the_same_d90_path() {
-        let mut auth = Auth::new();
-        let mut source: HandleTable<1> = HandleTable::new();
+        // Draft 直接 abort：无 AddressSpace，D90 不需要 AS receipt。
+        let mut auth = Auth::new(NoopPublication);
+        let mut source: HandleTable<4> = HandleTable::new();
         let process = auth.allocate_draft(epoch()).unwrap();
         auth.abort(&mut source, process, &mut FakeObjects::new())
             .unwrap();
@@ -2255,9 +4620,52 @@ mod tests {
     }
 
     #[test]
+    fn prepared_abort_keeps_address_space_until_d90_finalize() {
+        let mut auth = Auth::new(NoopPublication);
+        let mut source: HandleTable<4> = HandleTable::new();
+        let (_, process, permit) = prepared(&mut auth, &mut source);
+        let thread = auth.initial_thread(process).unwrap();
+        auth.close_permit(&mut source, permit, &mut FakeObjects::new())
+            .unwrap();
+        assert_eq!(
+            auth.process_lifecycle(process),
+            Ok(ProcessLifecycle::StartFailed)
+        );
+        assert_eq!(auth.thread_lifecycle(thread), Ok(ThreadLifecycle::Created));
+        let fact = auth
+            .declare_exit(
+                process,
+                exit_id(),
+                TerminationCause::StartFailed,
+                TerminationActor::Kernel,
+                0,
+            )
+            .unwrap();
+        // AddressSpace 仍由 Draft Process 所有，abort 不返还 assembler。
+        assert_eq!(fact.address_space, Some(AddressSpaceId::new(0, 1).unwrap()));
+        auth.begin_reclaim(process, exit_id()).unwrap();
+        auth.record_reclaim_receipt(process, exit_id(), ReclaimDomain::HandleTable)
+            .unwrap();
+        assert_eq!(
+            auth.finalize(process, exit_id(), &mut FakeObjects::new()),
+            Err(KernelStatus::StalePermit)
+        );
+        auth.record_reclaim_receipt(process, exit_id(), ReclaimDomain::AddressSpace)
+            .unwrap();
+        let finalized = auth
+            .finalize(process, exit_id(), &mut FakeObjects::new())
+            .unwrap();
+        assert_eq!(finalized.threads_released, 1);
+        assert_eq!(
+            auth.process_lifecycle(process),
+            Ok(ProcessLifecycle::Completed)
+        );
+    }
+
+    #[test]
     fn freeze_closes_the_live_attachment_gate() {
-        let mut auth = Auth::new();
-        let (process, _, _source) = live_process(&mut auth);
+        let mut auth = Auth::new(NoopPublication);
+        let (process, _, _, _) = live(&mut auth);
         auth.declare_exit(
             process,
             exit_id(),
@@ -2267,14 +4675,6 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            auth.prepare(process, context(), snapshot(), space(), KERNEL_ABI_REVISION),
-            Err(KernelStatus::ProcessExiting)
-        );
-        assert_eq!(
-            auth.seal_permit(assembler(), launch(), process),
-            Err(KernelStatus::ProcessExiting)
-        );
-        assert_eq!(
             auth.install_live(process, object(HandleType::File, 1, 1), grant(READ, 0)),
             Err(KernelStatus::ProcessExiting)
         );
@@ -2282,8 +4682,8 @@ mod tests {
 
     #[test]
     fn live_install_wins_the_freeze_race_and_enters_the_snapshot() {
-        let mut auth = Auth::new();
-        let (process, _, _) = live_process(&mut auth);
+        let mut auth = Auth::new(NoopPublication);
+        let (process, _, _, _) = live(&mut auth);
         let attached = object(HandleType::File, 19, 4);
         let handle = auth
             .install_live(process, attached, grant(READ, 0))
@@ -2308,20 +4708,31 @@ mod tests {
 
     #[test]
     fn permit_slots_recycle_across_completed_generations() {
-        let mut auth = StartCommitAuthority::<1, 1, 1, 1>::new();
-        let mut source: HandleTable<1> = HandleTable::new();
+        let mut auth = Auth::new(NoopPublication);
+        let authority = auth
+            .mint_launch_authority(LaunchAuthorityScope {
+                draft_budget: 4,
+                ..testutil::fixture_scope(package())
+            })
+            .unwrap();
         for cycle in 0..3 {
-            let process = auth.allocate_draft(epoch()).unwrap();
-            auth.prepare(process, context(), snapshot(), space(), KERNEL_ABI_REVISION)
+            // 每轮使用独立 caller table：a1/a2 安装会累积。
+            let mut source: HandleTable<4> = HandleTable::new();
+            let space = auth
+                .mint_sealed_address_space(testutil::fixture_layout(launch(), assembly()))
                 .unwrap();
-            let permit = auth.seal_permit(assembler(), launch(), process).unwrap();
-            auth.start_commit(
+            let PreparedLaunch { process, permit } = testutil::prepare_launch(
+                &mut auth,
                 &mut source,
-                permit,
-                &FakeObjects::new(),
-                Deadline::new(50, 3),
+                authority,
+                space,
+                &testutil::fixture_words(launch(), assembly(), package()),
+                epoch(),
             )
             .unwrap();
+            let process = testutil::resolve_ref(&source, process, HandleType::Process).unwrap();
+            let permit = testutil::resolve_ref(&source, permit, HandleType::StartPermit).unwrap();
+            commit(&mut auth, &mut source, permit, &mut FakeObjects::new()).unwrap();
             let exit = ExitOperationId::new(90 + cycle).unwrap();
             auth.declare_exit(
                 process,
@@ -2331,41 +4742,38 @@ mod tests {
                 0,
             )
             .unwrap();
-            auth.begin_reclaim(process, exit).unwrap();
-            auth.record_reclaim_receipt(process, exit, ReclaimDomain::HandleTable)
-                .unwrap();
-            auth.record_reclaim_receipt(process, exit, ReclaimDomain::AddressSpace)
-                .unwrap();
+            finish_reclaim(&mut auth, process, exit);
             auth.finalize(process, exit, &mut FakeObjects::new())
                 .unwrap();
         }
+        assert_eq!(auth.authority_usage(authority), Ok((4, 0)));
     }
 
     #[test]
     fn sealed_caller_comes_from_startcommit_and_rejects_payload_guesses() {
-        let mut auth = Auth::new();
-        let (process, _, _) = live_process(&mut auth);
+        let mut auth = Auth::new(NoopPublication);
+        let (process, _, _, _) = live(&mut auth);
         let sealed = auth.sealed_caller(process).unwrap();
         assert_eq!(sealed.process, process);
-        assert_eq!(sealed.user, context().user);
-        assert_eq!(sealed.workspace, context().workspace);
-        assert_eq!(sealed.package_instance, context().package_instance);
-        assert_eq!(sealed.grant_snapshot, snapshot());
-        assert_eq!(sealed.issuer, assembler());
+        assert_eq!(sealed.user, UserId::new(10).unwrap());
+        assert_eq!(sealed.workspace, WorkspaceId::new(20).unwrap());
+        assert_eq!(
+            sealed.package_instance,
+            PackageInstanceId::new(package()).unwrap()
+        );
+        assert_eq!(
+            sealed.issuer,
+            PermitIssuer::Assembler {
+                assembly: assembly()
+            }
+        );
         assert_eq!(
             auth.sealed_caller(object(HandleType::Process, 9, 1)),
             Err(KernelStatus::InvalidHandle)
         );
 
-        let prepared_only = auth.allocate_draft(epoch()).unwrap();
-        auth.prepare(
-            prepared_only,
-            context(),
-            snapshot(),
-            space(),
-            KERNEL_ABI_REVISION,
-        )
-        .unwrap();
+        let mut source: HandleTable<4> = HandleTable::new();
+        let (_, prepared_only, _) = prepared(&mut auth, &mut source);
         assert_eq!(
             auth.sealed_caller(prepared_only),
             Err(KernelStatus::OperationDenied)
@@ -2384,4 +4792,5 @@ mod tests {
             Err(KernelStatus::ProcessExiting)
         );
     }
+
 }

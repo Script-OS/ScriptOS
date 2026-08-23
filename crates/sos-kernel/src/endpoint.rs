@@ -1123,48 +1123,44 @@ mod tests {
         );
     }
 
-    type Life = crate::lifecycle::StartCommitAuthority<2, 2, 2, 4>;
+    type Life =
+        crate::lifecycle::StartCommitAuthority<2, 2, 2, 4, 2, 2, crate::lifecycle::NoopPublication>;
     type Permits = PublicationPermitArena<2>;
 
     fn start_live(life: &mut Life, package: u64) -> ObjectRef {
-        use crate::lifecycle::{
-            AddressSpaceId, AssemblyRevision, ExecutionContext, GrantSnapshotId, LaunchOperationId,
-            LifecycleEpoch, PackageInstanceId, PermitIssuer, UserId, WorkspaceId,
-        };
-        use shared::kernel_abi::KERNEL_ABI_REVISION;
-        let process = life
-            .allocate_draft(LifecycleEpoch::new(1).unwrap())
+        use crate::lifecycle::{testutil, AssemblyRevision, LaunchOperationId, LifecycleEpoch};
+        use shared::kernel_abi::HandleType;
+        let launch = LaunchOperationId::new(package).unwrap();
+        let assembly = AssemblyRevision::new(60).unwrap();
+        let authority = life
+            .mint_launch_authority(testutil::fixture_scope(package))
             .unwrap();
-        life.prepare(
-            process,
-            ExecutionContext {
-                user: UserId::new(10).unwrap(),
-                workspace: WorkspaceId::new(20).unwrap(),
-                package_instance: PackageInstanceId::new(package).unwrap(),
-            },
-            GrantSnapshotId::new(40).unwrap(),
-            AddressSpaceId::new(1, process.generation).unwrap(),
-            KERNEL_ABI_REVISION,
+        let space = life
+            .mint_sealed_address_space(testutil::fixture_layout(launch, assembly))
+            .unwrap();
+        let words = testutil::fixture_words(launch, assembly, package);
+        let mut source: crate::capability::HandleTable<4> = crate::capability::HandleTable::new();
+        let prepared = testutil::prepare_launch(
+            life,
+            &mut source,
+            authority,
+            space,
+            &words,
+            LifecycleEpoch::new(1).unwrap(),
         )
         .unwrap();
-        let permit = life
-            .seal_permit(
-                PermitIssuer::Assembler {
-                    assembly: AssemblyRevision::new(60).unwrap(),
-                },
-                LaunchOperationId::new(package).unwrap(),
-                process,
+        let permit =
+            testutil::resolve_ref(&source, prepared.permit, HandleType::StartPermit).unwrap();
+        let plan = life
+            .start_commit_preflight(
+                &mut source,
+                permit,
+                &mut NullObjects,
+                security::Deadline::new(50, 3),
             )
             .unwrap();
-        let mut source: crate::capability::HandleTable<1> = crate::capability::HandleTable::new();
-        life.start_commit(
-            &mut source,
-            permit,
-            &NullObjects,
-            security::Deadline::new(50, 3),
-        )
-        .unwrap();
-        process
+        life.commit_start(&mut source, plan);
+        testutil::resolve_ref(&source, prepared.process, HandleType::Process).unwrap()
     }
 
     struct NullObjects;
@@ -1203,7 +1199,7 @@ mod tests {
     #[test]
     fn publication_permit_binds_startcommit_identity_and_is_one_shot() {
         use crate::lifecycle::PermitIssuer;
-        let mut life = Life::new();
+        let mut life = Life::new(crate::lifecycle::NoopPublication);
         let provider = start_live(&mut life, 31);
         let mut arena = Arena::new();
         let mut waits = Core::new();

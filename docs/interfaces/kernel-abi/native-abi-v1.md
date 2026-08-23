@@ -407,6 +407,33 @@ generation 已失效则属于 terminal start failure，原子执行
 `Prepared -> Aborting -> Aborted` 与 StartFailed。所有应当可重试的资源压力必须在
 Prepare 之前暴露，不能让 Commit 发布一半后返回 ResourceExhausted。
 
+**StartFact 的 InitialGrantDigest canonical 字节格式**（D113，审计 only——不成为
+handle、不做运行时授权判断）：`InitialGrantDigest` = domain-separated
+BLAKE3-256，输入为域分离串后按目标 slot 升序排列的每条 staged grant 记录：
+
+```text
+domain  = "ScriptOS InitialGrantDigest v1\0"                       # 23 bytes
+per record（目标 local slot 升序；无 staging 时只哈希 domain）：
+  target_slot            u64 LE     # 目标 InitialHandleTable 的 local slot
+  target_generation      u32 LE     # 该目标槽在 staging 预留时的 generation
+  object_slot            u32 LE     # 被引用内核对象的 arena slot
+  object_type            u16 LE     # HandleType tag（shared::kernel_abi）
+  object_generation      u32 LE     # 被引用内核对象的 generation
+  rights                 u64 LE
+  deadline_ticks         u64 LE
+  deadline_clock_epoch   u32 LE
+  operation_budget       u64 LE
+  delegation_depth       u8
+  revocation_authority   u64 LE
+  revocation_epoch       u64 LE
+  transfer_mode          u8
+```
+
+`target_generation` 与 `object_slot`/`object_generation` 使 digest 携带 exact 目标
+槽与对象身份：不同对象槽（同 type/generation/grant）或同一槽不同 generation 产生
+不同 digest。实现（`sos-kernel` 的 `InitialGrantDigest` 计算）必须与本节逐字节
+一致。
+
 meta `Close(StartPermit)`：Commit 前执行幂等 abort——InitialHandle Move source 恢复
 exact raw slot/generation，Delegate reservation release，目标 slots 从未发布，Draft
 Process 进入 `StartFailed -> Reclaiming`；Commit 后只释放 permit observation，不影响

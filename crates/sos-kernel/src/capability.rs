@@ -509,6 +509,30 @@ impl<const N: usize> HandleTable<N> {
         self.slots[slot] = vacated_after(generation);
         Some(capability)
     }
+
+    /// 消费一个 Occupied 槽（generation 推进），不调用 object hook。
+    /// StartPrepare 的 AddressSpace Move 使用：所有权转入 arena 的
+    /// DraftBound 状态，不 release；abort 也不返还给 assembler。
+    pub(crate) fn consume_without_release(
+        &mut self,
+        handle: RawHandle,
+    ) -> Result<(), KernelStatus> {
+        let parts = handle.decode().ok_or(KernelStatus::InvalidHandle)?;
+        let slot = parts.slot as usize;
+        if slot >= N {
+            return Err(KernelStatus::InvalidHandle);
+        }
+        match &self.slots[slot] {
+            Slot::Occupied { generation, .. } if *generation == parts.generation => {}
+            Slot::Occupied { .. } | Slot::Escrowed { .. } => return Err(KernelStatus::StaleHandle),
+            Slot::Reserved { .. } | Slot::Vacant { next_generation: 1 } => {
+                return Err(KernelStatus::InvalidHandle)
+            }
+            Slot::Vacant { .. } | Slot::Retired => return Err(KernelStatus::StaleHandle),
+        }
+        self.slots[slot] = vacated_after(parts.generation);
+        Ok(())
+    }
 }
 
 const fn vacated_after(generation: u32) -> Slot {
@@ -709,9 +733,9 @@ pub fn decode_grant_restriction(
 /// 不可用 escrow；Delegate source 保持可用，但在任何 table mutation 前增加一个
 /// exact object reference。两类 target 都先进入不可见 reservation。
 ///
-/// `operation` 是 kernel 内部 exact generational permit object，不规定 StartPermit
-/// 的外部 wire 位宽。全部 source、Grant 收窄、重复 slot、目标容量和 Delegate retain
-/// 先验证；任一步失败时两张 table 逐字不变，已 retain 前缀被精确 release 回滚。
+/// `operation` 是 kernel 内部 exact generational StartPermit object。全部
+/// source、Grant 收窄、重复 slot、目标容量和 Delegate retain 先验证；任一步失败
+/// 时两张 table 逐字不变，已 retain 前缀被精确 release 回滚。
 pub fn prepare_initial_handles<O: ObjectAccess, const S: usize, const T: usize>(
     source: &mut HandleTable<S>,
     target: &mut HandleTable<T>,
@@ -720,30 +744,62 @@ pub fn prepare_initial_handles<O: ObjectAccess, const S: usize, const T: usize>(
     objects: &mut O,
 ) -> Result<usize, KernelStatus> {
     validate_initial_operation(operation)?;
-    prepare_handle_reservations(source, target, requests, operation, None, objects)
+    prepare_handle_reservations(
+        source, target, requests, operation, None, None, false, objects,
+    )
+}
+
+/// StartStageHandles 的 InitialHandle staging：`words[i]` 指定 attachments[i] 的
+/// 目标 local slot。目标必须在本批与既有 staging 中唯一且小于 target 容量；
+/// 可多次累积 staging（`allow_accumulate`），单次失败恢复该批全部 mutation，
+/// 既有成功 staging 不变。
+pub fn prepare_initial_handles_at<O: ObjectAccess, const S: usize, const T: usize>(
+    source: &mut HandleTable<S>,
+    target: &mut HandleTable<T>,
+    requests: &[TransferRequest],
+    operation: ObjectRef,
+    target_slots: &[u32],
+    objects: &mut O,
+) -> Result<usize, KernelStatus> {
+    validate_initial_operation(operation)?;
+    prepare_handle_reservations(
+        source,
+        target,
+        requests,
+        operation,
+        None,
+        Some(target_slots),
+        true,
+        objects,
+    )
 }
 
 /// InitialHandle 与 invocation request 共用的不可见 reservation 机制。
 /// `borrow_scope=None` 表示长期 InitialHandle，因而拒绝 Borrow；Invocation 传入
-/// exact scope。调用前由各自 wrapper 完成 operation kind 与时效校验。
+/// exact scope。`explicit_targets=Some` 时按 StartStageHandles 的 slot 语义
+/// 使用指定目标并允许跨调用累积 staging；`None` 时自动选择首个空闲槽且同一
+/// operation 重复 staging 返回 AlreadyCompleted。调用前由各自 wrapper 完成
+/// operation kind 与时效校验。
+#[allow(clippy::too_many_arguments)]
 fn prepare_handle_reservations<O: ObjectAccess, const S: usize, const T: usize>(
     source: &mut HandleTable<S>,
     target: &mut HandleTable<T>,
     requests: &[TransferRequest],
     operation: ObjectRef,
     borrow_scope: Option<BorrowScopeId>,
+    explicit_targets: Option<&[u32]>,
+    allow_accumulate: bool,
     objects: &mut O,
 ) -> Result<usize, KernelStatus> {
     if requests.len() > MAX_HANDLE_ATTACHMENTS as usize {
         return Err(KernelStatus::InvalidDescriptor);
     }
-    if source
-        .slots
-        .iter()
-        .any(|slot| matches!(slot, Slot::Escrowed { operation: found, .. } if *found == operation))
-        || target.slots.iter().any(
+    if !allow_accumulate
+        && (source.slots.iter().any(
+            |slot| matches!(slot, Slot::Escrowed { operation: found, .. } if *found == operation),
+        ) || target.slots.iter().any(
             |slot| matches!(slot, Slot::Reserved { operation: found, .. } if *found == operation),
-        )
+        ))
     {
         return Err(KernelStatus::AlreadyCompleted);
     }
@@ -792,14 +848,36 @@ fn prepare_handle_reservations<O: ObjectAccess, const S: usize, const T: usize>(
     }
 
     let mut found = 0;
-    for (slot, state) in target.slots.iter().enumerate() {
-        if matches!(state, Slot::Vacant { .. }) && found < requests.len() {
+    if let Some(explicit) = explicit_targets {
+        if explicit.len() != requests.len() {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        for (index, slot) in explicit.iter().enumerate() {
+            let slot = *slot as usize;
+            // 目标必须在实现上限内、本批唯一，且不与本次/已有 staging 重叠
+            // （Reserved/非 Vacant 一律拒绝）。
+            if slot >= T {
+                return Err(KernelStatus::InvalidDescriptor);
+            }
+            if target_slots[..index].contains(&slot) {
+                return Err(KernelStatus::InvalidDescriptor);
+            }
+            if !matches!(target.slots[slot], Slot::Vacant { .. }) {
+                return Err(KernelStatus::InvalidDescriptor);
+            }
             target_slots[found] = slot;
             found += 1;
         }
-    }
-    if found != requests.len() {
-        return Err(KernelStatus::HandleTableFull);
+    } else {
+        for (slot, state) in target.slots.iter().enumerate() {
+            if matches!(state, Slot::Vacant { .. }) && found < requests.len() {
+                target_slots[found] = slot;
+                found += 1;
+            }
+        }
+        if found != requests.len() {
+            return Err(KernelStatus::HandleTableFull);
+        }
     }
 
     // Borrow/Delegate 在不可见 reservation 期间拥有独立 reference；Move 只把
@@ -863,79 +941,6 @@ fn prepare_handle_reservations<O: ObjectAccess, const S: usize, const T: usize>(
     Ok(requests.len())
 }
 
-/// StartCommit 线性化点调用：一次发布全部 reserved target handles，并永久消费
-/// Move source escrow；Delegate source 不变，prepare 时取得的引用从 reservation
-/// 转为 target entry 所有。返回的新 raw handles 此前从未对目标 Process 可见。
-pub fn commit_initial_handles<O: ObjectAccess, const S: usize, const T: usize>(
-    source: &mut HandleTable<S>,
-    target: &mut HandleTable<T>,
-    operation: ObjectRef,
-    output: &mut [RawHandle],
-    objects: &O,
-    now: Deadline,
-) -> Result<usize, KernelStatus> {
-    validate_initial_operation(operation)?;
-    let mut source_slots = [usize::MAX; MAX_HANDLE_ATTACHMENTS as usize];
-    let mut target_slots = [usize::MAX; MAX_HANDLE_ATTACHMENTS as usize];
-    let mut modes = [TransferMode::Move; MAX_HANDLE_ATTACHMENTS as usize];
-    let count = collect_initial_handle_staging(
-        source,
-        target,
-        operation,
-        &mut source_slots,
-        &mut target_slots,
-        &mut modes,
-    )?;
-    if output.len() < count {
-        return Err(KernelStatus::InvalidDescriptor);
-    }
-
-    // prepare 取得 object reference，不会冻结 revocation/deadline。StartCommit
-    // 发布前必须对全部 reserved child grant 重查当前对象权威；全部通过以前不得
-    // 让任何 target entry 可见。
-    for target_slot in &target_slots[..count] {
-        let capability = match target.slots[*target_slot] {
-            Slot::Reserved { capability, .. } => capability,
-            _ => unreachable!("validated target reservation must remain reserved"),
-        };
-        let current_revocation = objects.current_revocation(capability.object)?;
-        capability
-            .grant
-            .permits(Rights::NONE, now, 0, current_revocation)
-            .map_err(map_grant_use_error)?;
-    }
-
-    for index in 0..count {
-        let target_slot = target_slots[index];
-        let (generation, capability) = match target.slots[target_slot] {
-            Slot::Reserved {
-                generation,
-                capability,
-                ..
-            } => (generation, capability),
-            _ => unreachable!("validated target reservation must remain reserved"),
-        };
-        output[index] = RawHandle::new(target_slot as u32, generation, capability.object.kind)
-            .expect("reserved target raw handle must be representable");
-        target.slots[target_slot] = Slot::Occupied {
-            generation,
-            capability,
-        };
-    }
-    for index in 0..count {
-        if modes[index] != TransferMode::Move {
-            continue;
-        }
-        let source_slot = source_slots[index];
-        let generation = match source.slots[source_slot] {
-            Slot::Escrowed { generation, .. } => generation,
-            _ => unreachable!("validated source escrow must remain escrowed"),
-        };
-        source.slots[source_slot] = vacated_after(generation);
-    }
-    Ok(count)
-}
-
 /// StartCommit 前失败/取消使用：撤销全部 target reservation；Move source 恢复为
 /// 原 `Occupied(slot,generation,capability)`，Delegate reservation 持有的引用精确
 /// release。没有 Close/重签发，Move raw handle 与 generation 逐字恢复。
@@ -946,9 +951,9 @@ pub fn abort_initial_handles<O: ObjectAccess, const S: usize, const T: usize>(
     objects: &mut O,
 ) -> Result<usize, KernelStatus> {
     validate_initial_operation(operation)?;
-    let mut source_slots = [usize::MAX; MAX_HANDLE_ATTACHMENTS as usize];
-    let mut target_slots = [usize::MAX; MAX_HANDLE_ATTACHMENTS as usize];
-    let mut modes = [TransferMode::Move; MAX_HANDLE_ATTACHMENTS as usize];
+    let mut source_slots = [usize::MAX; T];
+    let mut target_slots = [usize::MAX; T];
+    let mut modes = [TransferMode::Move; T];
     let count = collect_initial_handle_staging(
         source,
         target,
@@ -1005,13 +1010,162 @@ fn validate_initial_operation(operation: ObjectRef) -> Result<(), KernelStatus> 
     Ok(())
 }
 
+/// StartCommit digest 收集用的只读 staging 视图（不发布任何 mutation）。
+/// `target_generation` 是目标槽在该次 staging 预留时的 generation——digest
+/// 因此携带 exact 目标槽身份（native-abi-v1.md §4.3 canonical 字节格式）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StagedGrantView {
+    pub target_slot: u32,
+    pub target_generation: u32,
+    pub mode: TransferMode,
+    pub capability: Capability,
+}
+
+/// 按目标 slot 升序遍历 operation 的全部 initial staging。`visit` 失败即
+/// 中止并返回该错误，不产生 mutation。StartCommit preflight 用它计算
+/// InitialGrantDigest。
+pub fn for_each_staged_grant<const T: usize>(
+    target: &HandleTable<T>,
+    operation: ObjectRef,
+    mut visit: impl FnMut(StagedGrantView) -> Result<(), KernelStatus>,
+) -> Result<usize, KernelStatus> {
+    validate_initial_operation(operation)?;
+    let mut count = 0;
+    for (target_slot, state) in target.slots.iter().enumerate() {
+        let Slot::Reserved {
+            generation,
+            capability,
+            operation: found,
+            mode,
+            published,
+            ..
+        } = state
+        else {
+            continue;
+        };
+        if *found != operation {
+            continue;
+        }
+        if *published {
+            return Err(KernelStatus::StalePermit);
+        }
+        visit(StagedGrantView {
+            target_slot: target_slot as u32,
+            target_generation: *generation,
+            mode: *mode,
+            capability: *capability,
+        })?;
+        count += 1;
+    }
+    Ok(count)
+}
+
+/// StartCommit 的 staging 全量 preflight：收集 operation 的全部 initial
+/// staging 并重查当前对象权威（revocation/deadline/budget）。只读，不产生
+/// 任何 mutation；StartCommit 必须在任何发布 mutation 前完成本检查。
+/// 失败时既有 staging 逐字不变。
+pub fn preflight_initial_handles<O: ObjectAccess, const S: usize, const T: usize>(
+    source: &HandleTable<S>,
+    target: &HandleTable<T>,
+    operation: ObjectRef,
+    objects: &O,
+    now: Deadline,
+) -> Result<usize, KernelStatus> {
+    validate_initial_operation(operation)?;
+    let mut source_slots = [usize::MAX; T];
+    let mut target_slots = [usize::MAX; T];
+    let mut modes = [TransferMode::Move; T];
+    let count = collect_initial_handle_staging(
+        source,
+        target,
+        operation,
+        &mut source_slots,
+        &mut target_slots,
+        &mut modes,
+    )?;
+    for target_slot in &target_slots[..count] {
+        let capability = match target.slots[*target_slot] {
+            Slot::Reserved { capability, .. } => capability,
+            _ => unreachable!("validated target reservation must remain reserved"),
+        };
+        let current_revocation = objects.current_revocation(capability.object)?;
+        capability
+            .grant
+            .permits(Rights::NONE, now, 0, current_revocation)
+            .map_err(map_grant_use_error)?;
+    }
+    Ok(count)
+}
+
+/// StartCommit 线性化点的 infallible 发布：把全部 reserved target handles 一次
+/// 转 Occupied，并永久消费 Move source escrow；Delegate source 不变，prepare
+/// 时取得的引用从 reservation 转为 target entry 所有。返回的新 raw handles
+/// 此前从未对目标 Process 可见。
+///
+/// 不返回 `Result`：所有可失败校验（收集、revocation/deadline 重查）由
+/// [`preflight_initial_handles`] 在任意 mutation 前完成；本函数只做
+/// preflight 保证的机械提交，内部 `expect` 不可达。
+pub fn publish_initial_handles<const S: usize, const T: usize>(
+    source: &mut HandleTable<S>,
+    target: &mut HandleTable<T>,
+    operation: ObjectRef,
+    output: &mut [RawHandle],
+) -> usize {
+    let mut source_slots = [usize::MAX; T];
+    let mut target_slots = [usize::MAX; T];
+    let mut modes = [TransferMode::Move; T];
+    let count = collect_initial_handle_staging(
+        source,
+        target,
+        operation,
+        &mut source_slots,
+        &mut target_slots,
+        &mut modes,
+    )
+    .expect("preflight must have validated initial handle staging");
+    assert!(
+        output.len() >= count,
+        "publish buffer must be sized by preflight"
+    );
+
+    for index in 0..count {
+        let target_slot = target_slots[index];
+        let (generation, capability) = match target.slots[target_slot] {
+            Slot::Reserved {
+                generation,
+                capability,
+                ..
+            } => (generation, capability),
+            _ => unreachable!("validated target reservation must remain reserved"),
+        };
+        output[index] = RawHandle::new(target_slot as u32, generation, capability.object.kind)
+            .expect("reserved target raw handle must be representable");
+        target.slots[target_slot] = Slot::Occupied {
+            generation,
+            capability,
+        };
+    }
+    for index in 0..count {
+        if modes[index] != TransferMode::Move {
+            continue;
+        }
+        let source_slot = source_slots[index];
+        let generation = match source.slots[source_slot] {
+            Slot::Escrowed { generation, .. } => generation,
+            _ => unreachable!("validated source escrow must remain escrowed"),
+        };
+        source.slots[source_slot] = vacated_after(generation);
+    }
+    count
+}
+
 fn collect_initial_handle_staging<const S: usize, const T: usize>(
     source: &HandleTable<S>,
     target: &HandleTable<T>,
     operation: ObjectRef,
-    source_slots: &mut [usize; MAX_HANDLE_ATTACHMENTS as usize],
-    target_slots: &mut [usize; MAX_HANDLE_ATTACHMENTS as usize],
-    modes: &mut [TransferMode; MAX_HANDLE_ATTACHMENTS as usize],
+    source_slots: &mut [usize; T],
+    target_slots: &mut [usize; T],
+    modes: &mut [TransferMode; T],
 ) -> Result<usize, KernelStatus> {
     let mut count = 0;
     for (target_slot, state) in target.slots.iter().enumerate() {
@@ -1033,7 +1187,7 @@ fn collect_initial_handle_staging<const S: usize, const T: usize>(
         if *published {
             return Err(KernelStatus::StalePermit);
         }
-        if count == MAX_HANDLE_ATTACHMENTS as usize || *source_slot as usize >= S {
+        if count == T || *source_slot as usize >= S {
             return Err(KernelStatus::InvalidDescriptor);
         }
         if source_slots[..count].contains(&(*source_slot as usize)) {
@@ -1106,6 +1260,8 @@ pub fn prepare_request_attachments<O: ObjectAccess, const S: usize, const T: usi
         requests,
         invocation,
         Some(borrow_scope_for(invocation)?),
+        None,
+        false,
         objects,
     )
 }
@@ -1399,7 +1555,9 @@ pub fn prepare_result_attachments<O: ObjectAccess, const S: usize, const T: usiz
             .permits(Rights::NONE, now, 0, current_revocation)
             .map_err(map_grant_use_error)?;
     }
-    prepare_handle_reservations(source, target, requests, invocation, None, objects)
+    prepare_handle_reservations(
+        source, target, requests, invocation, None, None, false, objects,
+    )
 }
 
 /// Reply 成为 Success terminal 后的线性化步骤。Move 在此处永久消耗，caller
@@ -2461,7 +2619,9 @@ mod tests {
             )
             .unwrap();
         assert_eq!(table.restrict(file, bounds(READ, 0)), Ok(()));
-        let dup = table.duplicate(file, bounds(READ, 0), &mut objects).unwrap();
+        let dup = table
+            .duplicate(file, bounds(READ, 0), &mut objects)
+            .unwrap();
         assert!(table.resolve(dup, HandleType::File, READ).is_ok());
     }
 
@@ -2634,15 +2794,12 @@ mod tests {
         );
         let mut output = [RawHandle::INVALID; 1];
         assert_eq!(
-            commit_initial_handles(
-                &mut source,
-                &mut target,
-                operation,
-                &mut output,
-                &objects,
-                Deadline::new(50, 3),
-            ),
+            preflight_initial_handles(&source, &target, operation, &objects, Deadline::new(50, 3),),
             Ok(1)
+        );
+        assert_eq!(
+            publish_initial_handles(&mut source, &mut target, operation, &mut output),
+            1
         );
         assert_eq!(output[0], guessed_target);
         assert!(target
@@ -2742,15 +2899,12 @@ mod tests {
 
         let mut output = [RawHandle::INVALID; 2];
         assert_eq!(
-            commit_initial_handles(
-                &mut source,
-                &mut target,
-                operation,
-                &mut output,
-                &objects,
-                Deadline::new(50, 3),
-            ),
+            preflight_initial_handles(&source, &target, operation, &objects, Deadline::new(50, 3),),
             Ok(2)
+        );
+        assert_eq!(
+            publish_initial_handles(&mut source, &mut target, operation, &mut output),
+            2
         );
         assert_eq!(target.occupied(), 2);
         assert_eq!(target.pending(), 0);
@@ -2835,18 +2989,11 @@ mod tests {
         let mut objects = FakeObjects::new();
         prepare_initial_handles(&mut source, &mut target, &request, operation, &mut objects)
             .unwrap();
-        let mut output = [RawHandle::INVALID; 1];
+        let output = [RawHandle::INVALID; 1];
 
         objects.revocation = RevocationStamp::new(11, 10);
         assert_eq!(
-            commit_initial_handles(
-                &mut source,
-                &mut target,
-                operation,
-                &mut output,
-                &objects,
-                Deadline::new(50, 3),
-            ),
+            preflight_initial_handles(&source, &target, operation, &objects, Deadline::new(50, 3),),
             Err(KernelStatus::OperationDenied)
         );
         assert_eq!(output, [RawHandle::INVALID]);
@@ -2855,14 +3002,7 @@ mod tests {
 
         objects.revocation = RevocationStamp::new(11, 9);
         assert_eq!(
-            commit_initial_handles(
-                &mut source,
-                &mut target,
-                operation,
-                &mut output,
-                &objects,
-                Deadline::new(91, 3),
-            ),
+            preflight_initial_handles(&source, &target, operation, &objects, Deadline::new(91, 3),),
             Err(KernelStatus::DeadlineExceeded)
         );
         assert_eq!(output, [RawHandle::INVALID]);

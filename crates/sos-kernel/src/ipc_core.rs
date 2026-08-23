@@ -1973,7 +1973,8 @@ mod tests {
     type Replies = ReplyArena<4>;
     type Core = WaitCore<2, 10, 8>;
     type Table = HandleTable<8>;
-    type Life = crate::lifecycle::StartCommitAuthority<2, 2, 2, 4>;
+    type Life =
+        crate::lifecycle::StartCommitAuthority<2, 2, 2, 4, 2, 2, crate::lifecycle::NoopPublication>;
 
     struct Policy;
 
@@ -2045,43 +2046,39 @@ mod tests {
     }
 
     fn start_live(life: &mut Life, package: u64) -> ObjectRef {
-        use crate::lifecycle::{
-            AddressSpaceId, AssemblyRevision, ExecutionContext, GrantSnapshotId, LaunchOperationId,
-            LifecycleEpoch, PackageInstanceId, PermitIssuer, UserId, WorkspaceId,
-        };
-        let process = life
-            .allocate_draft(LifecycleEpoch::new(1).unwrap())
+        use crate::lifecycle::{testutil, AssemblyRevision, LaunchOperationId, LifecycleEpoch};
+        use shared::kernel_abi::HandleType;
+        let launch = LaunchOperationId::new(package).unwrap();
+        let assembly = AssemblyRevision::new(60).unwrap();
+        let authority = life
+            .mint_launch_authority(testutil::fixture_scope(package))
             .unwrap();
-        life.prepare(
-            process,
-            ExecutionContext {
-                user: UserId::new(10).unwrap(),
-                workspace: WorkspaceId::new(20).unwrap(),
-                package_instance: PackageInstanceId::new(package).unwrap(),
-            },
-            GrantSnapshotId::new(40).unwrap(),
-            AddressSpaceId::new(1, process.generation).unwrap(),
-            KERNEL_ABI_REVISION,
+        let space = life
+            .mint_sealed_address_space(testutil::fixture_layout(launch, assembly))
+            .unwrap();
+        let words = testutil::fixture_words(launch, assembly, package);
+        let mut source: HandleTable<4> = HandleTable::new();
+        let prepared = testutil::prepare_launch(
+            life,
+            &mut source,
+            authority,
+            space,
+            &words,
+            LifecycleEpoch::new(1).unwrap(),
         )
         .unwrap();
-        let permit = life
-            .seal_permit(
-                PermitIssuer::Assembler {
-                    assembly: AssemblyRevision::new(60).unwrap(),
-                },
-                LaunchOperationId::new(package).unwrap(),
-                process,
+        let permit =
+            testutil::resolve_ref(&source, prepared.permit, HandleType::StartPermit).unwrap();
+        let plan = life
+            .start_commit_preflight(
+                &mut source,
+                permit,
+                &mut NoExternalObjects,
+                Deadline::new(50, 3),
             )
             .unwrap();
-        let mut source: HandleTable<1> = HandleTable::new();
-        life.start_commit(
-            &mut source,
-            permit,
-            &NoExternalObjects,
-            Deadline::new(50, 3),
-        )
-        .unwrap();
-        process
+        life.commit_start(&mut source, plan);
+        testutil::resolve_ref(&source, prepared.process, HandleType::Process).unwrap()
     }
 
     struct AttachmentObjects {
@@ -2348,7 +2345,7 @@ mod tests {
         let mut caller_table = Table::new();
         let mut provider_table = Table::new();
         let mut objects = NoExternalObjects;
-        let mut life = Life::new();
+        let mut life = Life::new(crate::lifecycle::NoopPublication);
         let caller = start_live(&mut life, 30);
         let provider = start_live(&mut life, 31);
         let (_endpoint, caller_endpoint, provider_endpoint) = setup_endpoint(
@@ -2461,7 +2458,7 @@ mod tests {
         let mut caller_table = Table::new();
         let mut provider_table = Table::new();
         let mut objects = NoExternalObjects;
-        let mut life = Life::new();
+        let mut life = Life::new(crate::lifecycle::NoopPublication);
         let provider = start_live(&mut life, 31);
         let (_, caller_endpoint, _) = setup_endpoint(
             &mut endpoints,
@@ -2496,7 +2493,7 @@ mod tests {
         let mut caller_table = Table::new();
         let mut provider_table = Table::new();
         let mut objects = NoExternalObjects;
-        let mut life = Life::new();
+        let mut life = Life::new(crate::lifecycle::NoopPublication);
         let caller = start_live(&mut life, 30);
         let provider = start_live(&mut life, 31);
         let (_, caller_endpoint, provider_endpoint) = setup_endpoint(
@@ -2584,7 +2581,7 @@ mod tests {
         let mut caller_table = Table::new();
         let mut provider_table = Table::new();
         let mut objects = NoExternalObjects;
-        let mut life = Life::new();
+        let mut life = Life::new(crate::lifecycle::NoopPublication);
         let caller = start_live(&mut life, 30);
         let provider = start_live(&mut life, 31);
         let (_, caller_endpoint, provider_endpoint) = setup_endpoint(
@@ -2644,7 +2641,7 @@ mod tests {
         let mut caller_table = Table::new();
         let mut provider_table = Table::new();
         let mut objects = NoExternalObjects;
-        let mut life = Life::new();
+        let mut life = Life::new(crate::lifecycle::NoopPublication);
         let caller = start_live(&mut life, 30);
         let provider = start_live(&mut life, 31);
         let (_endpoint, caller_endpoint, provider_endpoint) = setup_endpoint(
@@ -2739,7 +2736,7 @@ mod tests {
         let mut caller_table = Table::new();
         let mut provider_table = Table::new();
         let mut objects = NoExternalObjects;
-        let mut life = Life::new();
+        let mut life = Life::new(crate::lifecycle::NoopPublication);
         let caller = start_live(&mut life, 30);
         let provider = start_live(&mut life, 31);
         let (_first_endpoint, first_caller_endpoint, _first_provider_endpoint) = setup_endpoint(
@@ -2805,7 +2802,7 @@ mod tests {
         let mut waits = Core::new();
         let mut caller_table = Table::new();
         let mut provider_table = Table::new();
-        let mut life = Life::new();
+        let mut life = Life::new(crate::lifecycle::NoopPublication);
         let caller = start_live(&mut life, 30);
         let provider = start_live(&mut life, 31);
         let (_, caller_endpoint, provider_endpoint) = setup_endpoint(
@@ -2933,7 +2930,7 @@ mod tests {
         let mut waits = Core::new();
         let mut caller_table = Table::new();
         let mut provider_table = Table::new();
-        let mut life = Life::new();
+        let mut life = Life::new(crate::lifecycle::NoopPublication);
         let caller = start_live(&mut life, 30);
         let provider = start_live(&mut life, 31);
         let (_, caller_endpoint, provider_endpoint) = setup_endpoint(
@@ -3014,7 +3011,7 @@ mod tests {
         let mut waits = Core::new();
         let mut caller_table = Table::new();
         let mut provider_table = Table::new();
-        let mut life = Life::new();
+        let mut life = Life::new(crate::lifecycle::NoopPublication);
         let caller = start_live(&mut life, 30);
         let provider = start_live(&mut life, 31);
         let (_, caller_endpoint, provider_endpoint) = setup_endpoint(
@@ -3093,7 +3090,7 @@ mod tests {
         let mut waits = Core::new();
         let mut caller_table = Table::new();
         let mut provider_table = Table::new();
-        let mut life = Life::new();
+        let mut life = Life::new(crate::lifecycle::NoopPublication);
         let caller = start_live(&mut life, 30);
         let provider = start_live(&mut life, 31);
         let (_, caller_endpoint, _) = setup_endpoint(
@@ -3164,7 +3161,7 @@ mod tests {
         let mut waits = Core::new();
         let mut caller_table = Table::new();
         let mut provider_table = Table::new();
-        let mut life = Life::new();
+        let mut life = Life::new(crate::lifecycle::NoopPublication);
         let caller = start_live(&mut life, 30);
         let provider = start_live(&mut life, 31);
         let (_, caller_endpoint, provider_endpoint) = setup_endpoint(
@@ -3321,7 +3318,7 @@ mod tests {
         let mut waits = Core::new();
         let mut caller_table = Table::new();
         let mut provider_table = Table::new();
-        let mut life = Life::new();
+        let mut life = Life::new(crate::lifecycle::NoopPublication);
         let caller = start_live(&mut life, 30);
         let provider = start_live(&mut life, 31);
         let (_, caller_endpoint, provider_endpoint) = setup_endpoint(
@@ -3429,7 +3426,7 @@ mod tests {
         let mut waits = Core::new();
         let mut caller_table = Table::new();
         let mut provider_table = Table::new();
-        let mut life = Life::new();
+        let mut life = Life::new(crate::lifecycle::NoopPublication);
         let caller = start_live(&mut life, 30);
         let provider = start_live(&mut life, 31);
         let (_, caller_endpoint, provider_endpoint) = setup_endpoint(
@@ -3518,7 +3515,7 @@ mod tests {
         let mut waits = Core::new();
         let mut caller_table = Table::new();
         let mut provider_table = Table::new();
-        let mut life = Life::new();
+        let mut life = Life::new(crate::lifecycle::NoopPublication);
         let caller = start_live(&mut life, 30);
         let provider = start_live(&mut life, 31);
         let (_, caller_endpoint, provider_endpoint) = setup_endpoint(
@@ -3632,7 +3629,7 @@ mod tests {
         let mut caller_table = Table::new();
         let mut provider_table = Table::new();
         let mut objects = NoExternalObjects;
-        let mut life = Life::new();
+        let mut life = Life::new(crate::lifecycle::NoopPublication);
         let caller = start_live(&mut life, 30);
         let provider = start_live(&mut life, 31);
         let (endpoint, caller_endpoint, _) = setup_endpoint(
@@ -3674,7 +3671,7 @@ mod tests {
         let mut caller_table = Table::new();
         let mut provider_table = Table::new();
         let mut objects = NoExternalObjects;
-        let mut life = Life::new();
+        let mut life = Life::new(crate::lifecycle::NoopPublication);
         let caller = start_live(&mut life, 30);
         let provider = start_live(&mut life, 31);
         let (endpoint, caller_endpoint, provider_endpoint) = setup_endpoint(
@@ -3788,7 +3785,7 @@ mod tests {
         let mut caller_table = Table::new();
         let mut provider_table = Table::new();
         let mut objects = NoExternalObjects;
-        let mut life = Life::new();
+        let mut life = Life::new(crate::lifecycle::NoopPublication);
         let caller = start_live(&mut life, 30);
         let provider = start_live(&mut life, 31);
         let (endpoint, _, provider_endpoint) = setup_endpoint(
@@ -3896,7 +3893,7 @@ mod tests {
         let mut caller_table = Table::new();
         let mut provider_table = Table::new();
         let mut objects = NoExternalObjects;
-        let mut life = Life::new();
+        let mut life = Life::new(crate::lifecycle::NoopPublication);
         let caller = start_live(&mut life, 30);
         let provider = start_live(&mut life, 31);
         let (endpoint, caller_endpoint, provider_endpoint) = setup_endpoint(
@@ -3981,7 +3978,7 @@ mod tests {
         let mut caller_table = Table::new();
         let mut provider_table = Table::new();
         let mut objects = NoExternalObjects;
-        let mut life = Life::new();
+        let mut life = Life::new(crate::lifecycle::NoopPublication);
         let caller = start_live(&mut life, 30);
         let provider = start_live(&mut life, 31);
         let (endpoint, caller_endpoint, provider_endpoint) = setup_endpoint(
@@ -4079,7 +4076,7 @@ mod tests {
         let mut caller_table = Table::new();
         let mut provider_table = Table::new();
         let mut objects = NoExternalObjects;
-        let mut life = Life::new();
+        let mut life = Life::new(crate::lifecycle::NoopPublication);
         let provider = start_live(&mut life, 31);
         let (endpoint, _, provider_endpoint) = setup_endpoint(
             &mut endpoints,
@@ -4151,7 +4148,7 @@ mod tests {
         let mut replies = Replies::new();
         let mut waits = Core::new();
         let mut objects = NoExternalObjects;
-        let mut life = Life::new();
+        let mut life = Life::new(crate::lifecycle::NoopPublication);
         let caller = start_live(&mut life, 30);
         let provider = start_live(&mut life, 31);
         let endpoint_revocation = RevocationStamp::new(20, 1);
@@ -4270,7 +4267,7 @@ mod tests {
         let mut caller_table = Table::new();
         let mut provider_table = Table::new();
         let mut objects = NoExternalObjects;
-        let mut life = Life::new();
+        let mut life = Life::new(crate::lifecycle::NoopPublication);
         let caller = start_live(&mut life, 30);
         let provider = start_live(&mut life, 31);
         let (endpoint, caller_endpoint, provider_endpoint) = setup_endpoint(
@@ -4435,7 +4432,7 @@ mod tests {
         let mut caller_table = Table::new();
         let mut provider_table = Table::new();
         let mut objects = NoExternalObjects;
-        let mut life = Life::new();
+        let mut life = Life::new(crate::lifecycle::NoopPublication);
         let caller = start_live(&mut life, 30);
         let provider = start_live(&mut life, 31);
         let (endpoint, caller_endpoint, _) = setup_endpoint(
@@ -4485,7 +4482,7 @@ mod tests {
         let mut waits = Core::new();
         let mut caller_table = Table::new();
         let mut provider_table = Table::new();
-        let mut life = Life::new();
+        let mut life = Life::new(crate::lifecycle::NoopPublication);
         let caller = start_live(&mut life, 30);
         let provider = start_live(&mut life, 31);
         let (_, caller_endpoint, provider_endpoint) = setup_endpoint(
@@ -4630,7 +4627,7 @@ mod tests {
         let mut caller_table = Table::new();
         let mut provider_table = Table::new();
         let mut objects = NoExternalObjects;
-        let mut life = Life::new();
+        let mut life = Life::new(crate::lifecycle::NoopPublication);
         let caller = start_live(&mut life, 30);
         let provider = start_live(&mut life, 31);
         let (_, caller_endpoint, provider_endpoint) = setup_endpoint(
@@ -4731,7 +4728,7 @@ mod tests {
         let mut caller_table = Table::new();
         let mut provider_table = Table::new();
         let mut objects = NoExternalObjects;
-        let mut life = Life::new();
+        let mut life = Life::new(crate::lifecycle::NoopPublication);
         let caller = start_live(&mut life, 30);
         let provider = start_live(&mut life, 31);
         let (_, caller_endpoint, _) = setup_endpoint(
@@ -4787,7 +4784,7 @@ mod tests {
         let mut caller_table = Table::new();
         let mut provider_table = Table::new();
         let mut objects = NoExternalObjects;
-        let mut life = Life::new();
+        let mut life = Life::new(crate::lifecycle::NoopPublication);
         let caller = start_live(&mut life, 30);
         let provider = start_live(&mut life, 31);
         let (_, caller_endpoint, _) = setup_endpoint(
@@ -4907,7 +4904,7 @@ mod tests {
         let mut caller_table = Table::new();
         let mut provider_table = Table::new();
         let mut buffers = ObjectAuthority::<2, 64>::new();
-        let mut life = Life::new();
+        let mut life = Life::new(crate::lifecycle::NoopPublication);
         let caller = start_live(&mut life, 30);
         let provider = start_live(&mut life, 31);
         let (_, caller_endpoint, provider_endpoint) = setup_endpoint(
@@ -4978,7 +4975,7 @@ mod tests {
         let mut caller_table = Table::new();
         let mut provider_table = Table::new();
         let mut objects = NoExternalObjects;
-        let mut life = Life::new();
+        let mut life = Life::new(crate::lifecycle::NoopPublication);
         let caller = start_live(&mut life, 30);
         let provider = start_live(&mut life, 31);
         let (_, caller_endpoint, provider_endpoint) = setup_endpoint(
@@ -5061,7 +5058,7 @@ mod tests {
         let mut caller_table = Table::new();
         let mut provider_table = Table::new();
         let mut buffers = ObjectAuthority::<2, 64>::new();
-        let mut life = Life::new();
+        let mut life = Life::new(crate::lifecycle::NoopPublication);
         let provider = start_live(&mut life, 31);
         let (_, caller_endpoint, _) = setup_endpoint(
             &mut endpoints,
@@ -5099,7 +5096,7 @@ mod tests {
         let mut caller_table = Table::new();
         let mut provider_table = Table::new();
         let mut objects = NoExternalObjects;
-        let mut life = Life::new();
+        let mut life = Life::new(crate::lifecycle::NoopPublication);
         let caller = start_live(&mut life, 30);
         let provider = start_live(&mut life, 31);
         let caller_thread = life.start_fact(caller).unwrap().thread;
@@ -5181,7 +5178,7 @@ mod tests {
         let mut provider_table = Table::new();
         let mut buffers = ObjectAuthority::<2, 64>::new();
         let mut objects = NoExternalObjects;
-        let mut life = Life::new();
+        let mut life = Life::new(crate::lifecycle::NoopPublication);
         let caller = start_live(&mut life, 30);
         let provider = start_live(&mut life, 31);
         let (_, caller_endpoint, provider_endpoint) = setup_endpoint(
@@ -5304,7 +5301,7 @@ mod tests {
         let mut provider_table = Table::new();
         let mut buffers = ObjectAuthority::<2, 64>::new();
         let mut objects = NoExternalObjects;
-        let mut life = Life::new();
+        let mut life = Life::new(crate::lifecycle::NoopPublication);
         let caller = start_live(&mut life, 30);
         let provider = start_live(&mut life, 31);
         let (_, caller_endpoint, provider_endpoint) = setup_endpoint(
