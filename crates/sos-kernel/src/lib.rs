@@ -8,6 +8,7 @@
 pub mod buffer;
 pub mod capability;
 pub mod endpoint;
+pub mod fault;
 pub mod invocation;
 pub mod ipc_core;
 pub mod lifecycle;
