@@ -49,7 +49,7 @@ use shared::{
     SYSCALL_PROCESS_CREATE, SYSCALL_PROCESS_EXIT, SYSCALL_TIME, SYSCALL_UNMAP_BLOCK, SYSCALL_WATCH,
     SYSCALL_WORKSPACE, SYSCALL_YIELD,
 };
-use sos_kernel::capability::dispatch_cap_invoke;
+use sos_kernel::lifecycle::dispatch_formal_cap_invoke;
 use sos_kernel::wait::{prepare_wait_many, WaitCommit, WaitResult, WaitStart};
 
 use crate::console::{ecall_set_timer, ecall_shutdown, halt, putchar, putdec, puthex, putstr};
@@ -539,10 +539,12 @@ fn formal_dispatch(cur_thread: usize, cur_process: usize) -> usize {
     }
 }
 
-/// `cap_invoke` -> 机制库 meta dispatcher（`capability::dispatch_cap_invoke`）：
-/// Close/Restrict/Duplicate 走真实 HandleTable/ObjectAccess 边界；非 meta
-/// operation 当前无 typed provider（typed arena 起逐服务接入），空表上的一切 target
-/// 在 table locate 处结构化失败（InvalidHandle/StaleHandle）。
+/// `cap_invoke` -> formal 启动事务路由（`lifecycle::dispatch_formal_cap_invoke`）：
+/// LaunchAuthority/StartPermit 的 StartPrepare/StartStageHandles/StartCommit
+/// 与 meta Close(StartPermit) 转 production lifecycle authority；其余
+/// target/operation 落回机制库 meta dispatcher（Close/Restrict/Duplicate +
+/// typed provider 面）。trap 层只做寄存器薄适配，全部语义在 authority +
+/// capability 层。
 fn formal_cap_invoke(
     cur_thread: usize,
     cur_process: usize,
@@ -551,8 +553,14 @@ fn formal_cap_invoke(
     let now = production_now();
     // SAFETY：单 hart trap 临界区 = Process authority gate。
     let table = unsafe { &mut proc::process_mut(cur_process).handles };
-    let result = dispatch_cap_invoke(table, proc::object_authority(), request, now);
-    formal_return(cur_thread, result.words)
+    let words = dispatch_formal_cap_invoke(
+        proc::life_authority(),
+        table,
+        proc::object_authority(),
+        request,
+        now,
+    );
+    formal_return(cur_thread, words.words)
 }
 
 /// `wait_control` -> 唯一 WaitCore（`wait::prepare_wait_many` -> prepare ->

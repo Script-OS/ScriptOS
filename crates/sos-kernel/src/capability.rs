@@ -617,8 +617,40 @@ pub fn read_invocation_descriptor<O: ObjectAccess, const N: usize>(
     expected_attachment_count: u8,
     now: Deadline,
 ) -> Result<ParsedInvocationDescriptor, KernelStatus> {
-    if expected_attachment_count > MAX_HANDLE_ATTACHMENTS {
-        return Err(KernelStatus::InvalidDescriptor);
+    read_invocation_descriptor_inner(
+        table,
+        objects,
+        descriptor,
+        Some(expected_attachment_count),
+        now,
+    )
+}
+
+/// StartStageHandles 的变长 descriptor 读取：接受 `0..=MAX_HANDLE_ATTACHMENTS`
+/// 的 attachment_count（wire §4.3：`attachment_count = 1..=8`，由路由层校验
+/// 非零与 word_count 匹配）。解码语义与 [`read_invocation_descriptor`] 一致。
+pub fn read_invocation_descriptor_variable<O: ObjectAccess, const N: usize>(
+    table: &HandleTable<N>,
+    objects: &O,
+    descriptor: RawHandle,
+    now: Deadline,
+) -> Result<ParsedInvocationDescriptor, KernelStatus> {
+    read_invocation_descriptor_inner(table, objects, descriptor, None, now)
+}
+
+/// 共用的 canonical descriptor 解码。`expected=None` 时不要求 attachment_count
+/// 与期望值相等，只校验固定字段（含 `<= MAX_HANDLE_ATTACHMENTS`）。
+fn read_invocation_descriptor_inner<O: ObjectAccess, const N: usize>(
+    table: &HandleTable<N>,
+    objects: &O,
+    descriptor: RawHandle,
+    expected_attachment_count: Option<u8>,
+    now: Deadline,
+) -> Result<ParsedInvocationDescriptor, KernelStatus> {
+    if let Some(expected) = expected_attachment_count {
+        if expected > MAX_HANDLE_ATTACHMENTS {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
     }
     let capability = *table.resolve(descriptor, HandleType::Buffer, BUFFER_READ)?;
     let current_revocation = objects.current_revocation(capability.object)?;
@@ -637,11 +669,13 @@ pub fn read_invocation_descriptor<O: ObjectAccess, const N: usize>(
     let mut header_bytes = [0u8; InvocationDescriptorHeader::BYTE_LEN];
     header_bytes.copy_from_slice(&bytes[..InvocationDescriptorHeader::BYTE_LEN]);
     let header = InvocationDescriptorHeader::from_le_bytes(header_bytes);
-    if !header.has_valid_fixed_fields()
-        || header.total_bytes as usize != byte_count
-        || header.attachment_count != expected_attachment_count as u16
-    {
+    if !header.has_valid_fixed_fields() || header.total_bytes as usize != byte_count {
         return Err(KernelStatus::InvalidDescriptor);
+    }
+    if let Some(expected) = expected_attachment_count {
+        if header.attachment_count != expected as u16 {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
     }
 
     let word_bytes = (header.word_count as usize)

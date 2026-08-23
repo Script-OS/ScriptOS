@@ -29,15 +29,17 @@
 //! `exit_process`。freeze 可同时终结该进程的 WaitCore waiter。
 
 use crate::capability::{
-    abort_initial_handles, for_each_staged_grant, preflight_initial_handles,
-    prepare_initial_handles_at, publish_initial_handles, HandleTable, ObjectAccess, ObjectRef,
-    TransferRequest, MAX_HANDLES_PER_PROCESS,
+    abort_initial_handles, dispatch_cap_invoke, for_each_staged_grant, preflight_initial_handles,
+    prepare_initial_handles_at, publish_initial_handles, read_invocation_descriptor,
+    read_invocation_descriptor_variable, HandleTable, ObjectAccess, ObjectRef, TransferRequest,
+    MAX_HANDLES_PER_PROCESS,
 };
 use crate::wait::{ThreadKey, WaitCore};
 use security::{Deadline, GrantBounds, GrantCeiling, RevocationStamp, Rights};
 use shared::kernel_abi::{
-    AbsoluteDeadline, HandleType, KernelStatus, RawHandle, TransferMode, KERNEL_ABI_REVISION,
-    MAX_HANDLE_ATTACHMENTS,
+    AbsoluteDeadline, CapInvokeRequest, HandleType, KernelStatus, OperationId, RawHandle,
+    TransferMode, TrapResultWords, KERNEL_ABI_REVISION, MAX_HANDLE_ATTACHMENTS,
+    META_OPERATION_CLOSE,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -148,6 +150,10 @@ impl LifecycleEpoch {
         } else {
             Some(Self(raw))
         }
+    }
+
+    pub const fn raw(self) -> u64 {
+        self.0
     }
 }
 
@@ -749,6 +755,7 @@ impl ProcessPublicationAccess for NoopPublication {
     fn commit_process_live(&mut self, _publication: ProcessPublication) {}
 
     fn release_launch_slots(&mut self, _process: ObjectRef, _thread: ObjectRef) {}
+
 }
 
 /// `start_commit_preflight` 的输出：`commit_start` 的全部输入快照。
@@ -3023,6 +3030,273 @@ fn map_permit_locate_error(error: KernelStatus) -> KernelStatus {
         KernelStatus::StaleHandle => KernelStatus::StalePermit,
         other => other,
     }
+}
+
+/// wire §4.3：LaunchAuthority 的 StartPrepare operation。
+pub const OP_START_PREPARE: OperationId = OperationId(0x0000_0001);
+/// wire §4.3：StartPermit 的 StartStageHandles operation。
+pub const OP_START_STAGE_HANDLES: OperationId = OperationId(0x0000_0001);
+/// wire §4.3：StartPermit 的 StartCommit operation。
+pub const OP_START_COMMIT: OperationId = OperationId(0x0000_0002);
+
+/// production trap 使用的 lifecycle epoch。当前 boot generation 固定为 1；
+/// C3 接入 BootServiceSet/assembler 铸造源后由 boot 派生。
+pub const PRODUCTION_LIFECYCLE_EPOCH: LifecycleEpoch = LifecycleEpoch(1);
+
+pub const FORMAL_EXIT_OPERATION: ExitOperationId = ExitOperationId(1);
+
+/// formal `cap_invoke` 的启动事务路由（wire §4.3）。trap 层只做寄存器薄
+/// 适配；本函数按 target HandleType/OperationId 识别并转发：
+///
+/// - `LaunchAuthority` + [`OP_START_PREPARE`]：StartPrepare（11-word
+///   descriptor + 唯一 `Move(AddressSpaceHandle)` attachment）
+/// - `StartPermit` + [`OP_START_STAGE_HANDLES`]：StartStageHandles（变长
+///   descriptor，words = 目标 local slots）
+/// - `StartPermit` + [`OP_START_COMMIT`]：StartCommit（a6=0 无 inline
+///   word/attachment；同一 gate 内 preflight 后立即 commit，无交错）
+/// - `StartPermit` + `Close`：meta Close(StartPermit) -> `close_permit`
+///   （pre-commit 幂等 abort / post-commit 只释放观察权），不走 generic close
+/// - 其余 target/operation：落回 [`dispatch_cap_invoke`]（meta + provider 面）
+///
+/// 全部语义留在 lifecycle authority + capability 层；无法定位有效 target
+/// 的 wrong type/unknown operation/非法 descriptor 无副作用返回。
+#[allow(clippy::type_complexity)]
+pub fn dispatch_formal_cap_invoke<
+    const PROCESSES: usize,
+    const THREADS: usize,
+    const PERMITS: usize,
+    const HANDLES: usize,
+    const ADDRESS_SPACES: usize,
+    const AUTHORITIES: usize,
+    P: ProcessPublicationAccess,
+    O: ObjectAccess,
+    const N: usize,
+>(
+    life: &mut StartCommitAuthority<
+        PROCESSES,
+        THREADS,
+        PERMITS,
+        HANDLES,
+        ADDRESS_SPACES,
+        AUTHORITIES,
+        P,
+    >,
+    table: &mut HandleTable<N>,
+    objects: &mut O,
+    request: CapInvokeRequest,
+    now: Deadline,
+) -> TrapResultWords {
+    let Some(parts) = request.target.decode() else {
+        // raw 编码无效：交给 dispatch_cap_invoke 产生 InvalidHandle（无副作用）。
+        return dispatch_cap_invoke(table, objects, request, now);
+    };
+    let operation = request.control.operation();
+    let routed = match (parts.kind, operation) {
+        (HandleType::LaunchAuthority, OP_START_PREPARE) => {
+            route_start_prepare(life, table, objects, request, now)
+        }
+        (HandleType::StartPermit, OP_START_STAGE_HANDLES) => {
+            route_start_stage_handles(life, table, objects, request, now)
+        }
+        (HandleType::StartPermit, OP_START_COMMIT) => {
+            route_start_commit(life, table, objects, request, now)
+        }
+        (HandleType::StartPermit, found) if found == META_OPERATION_CLOSE => {
+            route_close_start_permit(life, table, objects, request)
+        }
+        _ => return dispatch_cap_invoke(table, objects, request, now),
+    };
+    match routed {
+        Ok([a1, a2, a3]) => TrapResultWords {
+            words: [KernelStatus::Success as u64, a1, a2, a3],
+        },
+        Err(status) => TrapResultWords {
+            words: [status as u64, 0, 0, 0],
+        },
+    }
+}
+
+/// StartPrepare 路由：canonical invocation descriptor（word_count=11、
+/// attachment_count=1）+ 唯一 `Move(AddressSpaceHandle)`；成功后返回
+/// [ProcessHandle raw, StartPermit raw, 0]。
+#[allow(clippy::type_complexity)]
+fn route_start_prepare<
+    const PROCESSES: usize,
+    const THREADS: usize,
+    const PERMITS: usize,
+    const HANDLES: usize,
+    const ADDRESS_SPACES: usize,
+    const AUTHORITIES: usize,
+    P: ProcessPublicationAccess,
+    O: ObjectAccess,
+    const N: usize,
+>(
+    life: &mut StartCommitAuthority<
+        PROCESSES,
+        THREADS,
+        PERMITS,
+        HANDLES,
+        ADDRESS_SPACES,
+        AUTHORITIES,
+        P,
+    >,
+    table: &mut HandleTable<N>,
+    objects: &mut O,
+    request: CapInvokeRequest,
+    now: Deadline,
+) -> Result<[u64; 3], KernelStatus> {
+    let parsed = read_invocation_descriptor(table, objects, request.descriptor, 1, now)?;
+    let attachment = parsed.attachments()[0];
+    let authority = table
+        .resolve(request.target, HandleType::LaunchAuthority, Rights::NONE)?
+        .object;
+    let prepared = life.start_prepare(
+        table,
+        authority,
+        parsed.words(),
+        attachment.source,
+        attachment.mode,
+        now,
+        PRODUCTION_LIFECYCLE_EPOCH,
+    )?;
+    Ok([prepared.process.raw(), prepared.permit.raw(), 0])
+}
+
+/// StartStageHandles 路由：变长 descriptor（attachment_count = 1..=8，
+/// word_count = attachment_count；words[i] = 目标 local slot）。返回累计
+/// staged 数。
+#[allow(clippy::type_complexity)]
+fn route_start_stage_handles<
+    const PROCESSES: usize,
+    const THREADS: usize,
+    const PERMITS: usize,
+    const HANDLES: usize,
+    const ADDRESS_SPACES: usize,
+    const AUTHORITIES: usize,
+    P: ProcessPublicationAccess,
+    O: ObjectAccess,
+    const N: usize,
+>(
+    life: &mut StartCommitAuthority<
+        PROCESSES,
+        THREADS,
+        PERMITS,
+        HANDLES,
+        ADDRESS_SPACES,
+        AUTHORITIES,
+        P,
+    >,
+    table: &mut HandleTable<N>,
+    objects: &mut O,
+    request: CapInvokeRequest,
+    now: Deadline,
+) -> Result<[u64; 3], KernelStatus> {
+    let parsed = read_invocation_descriptor_variable(table, objects, request.descriptor, now)?;
+    let count = parsed.attachments().len();
+    if count == 0 || count > MAX_HANDLE_ATTACHMENTS as usize {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+    if parsed.words().len() != count {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+    let mut target_slots = [0u32; MAX_HANDLE_ATTACHMENTS as usize];
+    for (index, word) in parsed.words().iter().enumerate() {
+        if *word > u32::MAX as u64 {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        target_slots[index] = *word as u32;
+    }
+    let permit = table
+        .resolve(request.target, HandleType::StartPermit, Rights::NONE)?
+        .object;
+    let staged = life.start_stage_handles(
+        table,
+        permit,
+        parsed.attachments(),
+        &target_slots[..count],
+        objects,
+    )?;
+    Ok([staged as u64, 0, 0])
+}
+
+/// StartCommit 路由：a6=0 且无 inline word/attachment；同一 gate 内
+/// preflight 后立即 commit。成功返回 [lifecycle_epoch, start_commit_sequence,
+/// 0]；Consumed permit 幂等返回相同结果。
+#[allow(clippy::type_complexity)]
+fn route_start_commit<
+    const PROCESSES: usize,
+    const THREADS: usize,
+    const PERMITS: usize,
+    const HANDLES: usize,
+    const ADDRESS_SPACES: usize,
+    const AUTHORITIES: usize,
+    P: ProcessPublicationAccess,
+    O: ObjectAccess,
+    const N: usize,
+>(
+    life: &mut StartCommitAuthority<
+        PROCESSES,
+        THREADS,
+        PERMITS,
+        HANDLES,
+        ADDRESS_SPACES,
+        AUTHORITIES,
+        P,
+    >,
+    table: &mut HandleTable<N>,
+    objects: &mut O,
+    request: CapInvokeRequest,
+    now: Deadline,
+) -> Result<[u64; 3], KernelStatus> {
+    if request.descriptor != RawHandle::INVALID
+        || request.control.inline_count() != 0
+        || request.control.attachment_count() != 0
+    {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+    let permit = table
+        .resolve(request.target, HandleType::StartPermit, Rights::NONE)?
+        .object;
+    // 同一 trap gate：preflight 后立即 commit，无交错。
+    let plan = life.start_commit_preflight(table, permit, objects, now)?;
+    let fact = life.commit_start(table, plan);
+    Ok([fact.lifecycle_epoch.raw(), fact.start_commit_sequence, 0])
+}
+
+/// meta Close(StartPermit) 路由：authority 侧 `close_permit`（pre-commit
+/// 幂等 abort / post-commit 只释放观察权），随后释放 caller table 的 permit
+/// 观察槽。不得走 generic close 静默丢弃。
+#[allow(clippy::type_complexity)]
+fn route_close_start_permit<
+    const PROCESSES: usize,
+    const THREADS: usize,
+    const PERMITS: usize,
+    const HANDLES: usize,
+    const ADDRESS_SPACES: usize,
+    const AUTHORITIES: usize,
+    P: ProcessPublicationAccess,
+    O: ObjectAccess,
+    const N: usize,
+>(
+    life: &mut StartCommitAuthority<
+        PROCESSES,
+        THREADS,
+        PERMITS,
+        HANDLES,
+        ADDRESS_SPACES,
+        AUTHORITIES,
+        P,
+    >,
+    table: &mut HandleTable<N>,
+    objects: &mut O,
+    request: CapInvokeRequest,
+) -> Result<[u64; 3], KernelStatus> {
+    let permit = table
+        .resolve(request.target, HandleType::StartPermit, Rights::NONE)?
+        .object;
+    life.close_permit(table, permit, objects)?;
+    table.close(request.target, objects)?;
+    Ok([0, 0, 0])
 }
 
 #[cfg(test)]
@@ -5641,6 +5915,7 @@ mod tests {
             self.reserved = false;
             self.release_calls += 1;
         }
+
     }
 
     type FakeAuth = StartCommitAuthority<2, 2, 2, 4, 2, 2, FakePublication>;
@@ -5831,4 +6106,5 @@ mod tests {
         let finalized = auth.finalize(process, exit, &mut objects).unwrap();
         assert_eq!(finalized.threads_released, 1);
     }
+
 }

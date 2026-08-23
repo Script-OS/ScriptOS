@@ -17,7 +17,7 @@ use core::cell::UnsafeCell;
 use shared::kernel_abi::{HandleType, KernelStatus};
 use sos_kernel::capability::ObjectRef;
 use sos_kernel::lifecycle::{
-    InitialThreadPublication, ProcessPublication, ProcessPublicationAccess,
+    InitialThreadPublication, ProcessPublication, ProcessPublicationAccess, StartCommitAuthority,
 };
 use sos_kernel::objects::ObjectAuthority;
 use sos_kernel::{
@@ -628,6 +628,37 @@ unsafe impl Sync for LaunchReservations {}
 static LAUNCH_RESERVATIONS: LaunchReservations =
     LaunchReservations(UnsafeCell::new([None; MAX_PROCS]));
 
+/// 生产 lifecycle authority：容量与生产表一致（PROCESSES = MAX_PROCS、
+/// THREADS = MAX_THREADS、HANDLES = 每进程表容量）；Process/Thread 真值经
+/// [`ProductionProcessPublication`] 提交到 statics。唯一访问点
+/// [`life_authority`]；C1-B 只接线 formal trap 路由，生产输入源（LaunchAuthority
+/// 铸造 = C3、真实 AddressSpace = C2）未接入前无 ScriptOsNative 进程可铸造。
+pub type ProductionLifeAuthority = StartCommitAuthority<
+    MAX_PROCS,
+    MAX_THREADS,
+    MAX_PROCS,
+    8,
+    MAX_PROCS,
+    4,
+    ProductionProcessPublication,
+>;
+
+/// 生产 lifecycle authority（单 hart；`proc::init()` 在首次 trap 前初始化）。
+static mut LIFE_AUTHORITY: Option<ProductionLifeAuthority> = None;
+
+/// 生产 lifecycle authority 唯一访问点（trap.rs formal 路由专用）。
+pub fn life_authority() -> &'static mut ProductionLifeAuthority {
+    // SAFETY：单 hart trap 临界区顺序访问（与 PROCESSES/THREADS 同 gate）；
+    // `proc::init()` 在启动时（任何 trap 前）完成初始化。裸地址运算避免
+    // static mut 引用 lint，语义与其它 static 的 UnsafeCell 模式一致。
+    unsafe {
+        let slot = core::ptr::addr_of_mut!(LIFE_AUTHORITY);
+        (&mut *slot)
+            .as_mut()
+            .expect("life_authority must be initialized by proc::init()")
+    }
+}
+
 impl ProcessPublicationAccess for ProductionProcessPublication {
     fn reserve_launch_slots(
         &mut self,
@@ -712,7 +743,7 @@ impl ProcessPublicationAccess for ProductionProcessPublication {
                 "preflight must validate reserved thread slot"
             );
             *t = Thread::vacant();
-            t.state = ThreadState::Ready;
+            t.state = ThreadState::Created;
             t.process = process_slot;
             t.generation = publication.thread.generation;
             t.execution_class = match publication.execution_class {
@@ -724,6 +755,7 @@ impl ProcessPublicationAccess for ProductionProcessPublication {
             // 初始执行状态：entry VA 与初始 SP（布局五查后的机械事实）。
             t.frame.sepc = publication.entry_va as usize;
             t.frame.regs[2] = publication.initial_sp as usize;
+            t.state = ThreadState::Ready;
         }
     }
 
@@ -787,6 +819,7 @@ impl ProcessPublicationAccess for ProductionProcessPublication {
             }
         }
     }
+
 }
 
 /// 当前 Thread 的 WaitCore 绑定键（exact slot/generation；Create 发布时
@@ -828,6 +861,7 @@ pub fn init() {
         *CURRENT_CTX.0.get() = 0;
         *CURRENT_ADDRESS_SPACE_SATP.0.get() = 0;
         *CURRENT_KERNEL_STACK_TOP.0.get() = 0;
+        LIFE_AUTHORITY = Some(ProductionLifeAuthority::new(ProductionProcessPublication));
     }
 }
 
@@ -920,7 +954,9 @@ pub fn make_ready(thread: usize) {
     unsafe {
         let t = &mut (&mut *THREADS.0.get())[thread];
         // WaitingWaitCore 唤醒也经本提交点（expire_due 唯一 terminal 后）；
-        // WaitingLegacyIpc 有专属 wake_legacy_ipc 路径。
+        // WaitingLegacyIpc 有专属 wake_legacy_ipc 路径。Reserved = D113
+        // StartCommit 的 production reservation 槽（commit_thread_ready
+        // 经本提交点挂入 ready queue）。
         debug_assert!(
             t.state == ThreadState::Running
                 || t.state == ThreadState::Created
