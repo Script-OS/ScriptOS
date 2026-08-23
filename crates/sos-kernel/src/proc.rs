@@ -845,7 +845,6 @@ impl ProcessPublicationAccess for ProductionProcessPublication {
             }
         }
     }
-
 }
 
 /// 当前 Thread 的 WaitCore 绑定键（exact slot/generation；Create 发布时

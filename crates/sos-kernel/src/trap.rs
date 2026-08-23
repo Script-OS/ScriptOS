@@ -41,8 +41,8 @@
 
 use security::Deadline;
 use shared::kernel_abi::{
-    decode_request, CapInvokeRequest, CurrentExecutionRequest, DecodedKernelRequest,
-    HandleType, KernelStatus, TrapRequestWords, WaitControlRequest,
+    decode_request, CapInvokeRequest, CurrentExecutionRequest, DecodedKernelRequest, HandleType,
+    KernelStatus, TrapRequestWords, WaitControlRequest,
 };
 use shared::{
     SYSCALL_GETCHAR, SYSCALL_IPC_RECV, SYSCALL_IPC_SEND, SYSCALL_MAP_BLOCK, SYSCALL_PRINT,
@@ -548,11 +548,7 @@ fn formal_dispatch(cur_thread: usize, cur_process: usize) -> usize {
 /// target/operation 落回机制库 meta dispatcher（Close/Restrict/Duplicate +
 /// typed provider 面）。trap 层只做寄存器薄适配，全部语义在 authority +
 /// capability 层。
-fn formal_cap_invoke(
-    cur_thread: usize,
-    cur_process: usize,
-    request: CapInvokeRequest,
-) -> usize {
+fn formal_cap_invoke(cur_thread: usize, cur_process: usize, request: CapInvokeRequest) -> usize {
     let now = production_now();
     // SAFETY：单 hart trap 临界区 = Process authority gate。
     let table = unsafe { &mut proc::process_mut(cur_process).handles };
@@ -650,10 +646,7 @@ fn formal_wait_control(
 /// `lifecycle::dispatch_formal_current_execution` 走 D90 生产路径：接受后
 /// 不返回用户态——freeze 已停止全部 Thread（authority + 生产真值表），
 /// scheduler 切下一 Ready Thread；ready-empty 进入 kernel-owned idle（WFI）。
-fn formal_current_execution(
-    cur_thread: usize,
-    request: CurrentExecutionRequest,
-) -> usize {
+fn formal_current_execution(cur_thread: usize, request: CurrentExecutionRequest) -> usize {
     let cur_process = proc::current_process();
     // ScriptOsNative 进程的槽 generation 与 authority 同步（StartCommit 发布
     // 时写入 statics），据此构造 authority 的 Process ObjectRef。
@@ -735,9 +728,7 @@ fn expire_due_and_deliver(waits: &mut proc::ProductionWaitCore) {
 fn program_timer_earliest() {
     let next_slice = csr::rdtime() + TIME_SLICE;
     let target = match proc::wait_core().next_deadline() {
-        Ok(Some(deadline)) if (deadline.ticks as usize) < next_slice => {
-            deadline.ticks as usize
-        }
+        Ok(Some(deadline)) if (deadline.ticks as usize) < next_slice => deadline.ticks as usize,
         _ => next_slice,
     };
     ecall_set_timer(target);

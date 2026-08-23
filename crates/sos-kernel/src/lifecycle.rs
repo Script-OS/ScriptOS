@@ -3074,7 +3074,15 @@ pub fn dispatch_formal_current_execution<
     const AUTHORITIES: usize,
     P: ProcessPublicationAccess,
 >(
-    life: &mut StartCommitAuthority<PROCESSES, THREADS, PERMITS, HANDLES, ADDRESS_SPACES, AUTHORITIES, P>,
+    life: &mut StartCommitAuthority<
+        PROCESSES,
+        THREADS,
+        PERMITS,
+        HANDLES,
+        ADDRESS_SPACES,
+        AUTHORITIES,
+        P,
+    >,
     process: ObjectRef,
     request: CurrentExecutionRequest,
 ) -> FormalExecutionResult {
@@ -6177,4 +6185,671 @@ mod tests {
         assert_eq!(finalized.threads_released, 1);
     }
 
+    // ------------------------------------------------------------------
+    // C1-B：formal trap 路由（`dispatch_formal_cap_invoke` /
+    // `dispatch_formal_current_execution`）的 host 测试。trap 层只做寄存器
+    // 薄适配；本组测试直接调用 lib 的纯路由逻辑，走通全部新路由与负向。
+    // ------------------------------------------------------------------
+    use shared::kernel_abi::{
+        CapInvokeControl, HandleAttachment, InvokeMode, MAX_INVOCATION_DESCRIPTOR_BYTES,
+    };
+
+    /// 带 descriptor buffer 支持的测试 ObjectAccess：Buffer 域（canonical
+    /// descriptor 读取）+ 任意对象的 retain/release/revocation（staged grant
+    /// 检查与 InitialHandle staging）。
+    struct FormalObjects {
+        revocation: RevocationStamp,
+        buffer_object: Option<ObjectRef>,
+        buffer_bytes: [u8; MAX_INVOCATION_DESCRIPTOR_BYTES as usize],
+        buffer_len: usize,
+        retains: usize,
+        releases: usize,
+    }
+
+    impl FormalObjects {
+        fn new() -> Self {
+            Self {
+                revocation: RevocationStamp::new(11, 9),
+                buffer_object: None,
+                buffer_bytes: [0; MAX_INVOCATION_DESCRIPTOR_BYTES as usize],
+                buffer_len: 0,
+                retains: 0,
+                releases: 0,
+            }
+        }
+
+        fn set_descriptor(&mut self, object: ObjectRef, bytes: &[u8]) {
+            self.buffer_object = Some(object);
+            self.buffer_bytes[..bytes.len()].copy_from_slice(bytes);
+            self.buffer_len = bytes.len();
+        }
+    }
+
+    impl ObjectAccess for FormalObjects {
+        fn current_revocation(&self, _object: ObjectRef) -> Result<RevocationStamp, KernelStatus> {
+            Ok(self.revocation)
+        }
+
+        fn buffer_len(&self, object: ObjectRef) -> Result<usize, KernelStatus> {
+            if self.buffer_object == Some(object) {
+                Ok(self.buffer_len)
+            } else {
+                Err(KernelStatus::WrongHandleType)
+            }
+        }
+
+        fn read_buffer_exact(
+            &self,
+            object: ObjectRef,
+            output: &mut [u8],
+        ) -> Result<(), KernelStatus> {
+            if self.buffer_object != Some(object) {
+                return Err(KernelStatus::WrongHandleType);
+            }
+            output.copy_from_slice(&self.buffer_bytes[..output.len()]);
+            Ok(())
+        }
+
+        fn retain(&mut self, _object: ObjectRef) -> Result<(), KernelStatus> {
+            self.retains += 1;
+            Ok(())
+        }
+
+        fn release(&mut self, _object: ObjectRef) {
+            self.releases += 1;
+        }
+    }
+
+    fn put_u32(bytes: &mut [u8], offset: usize, value: u32) {
+        bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+    }
+
+    /// canonical invocation descriptor 编码（header + words + attachments）。
+    fn encode_invocation_descriptor(
+        words: &[u64],
+        attachments: &[HandleAttachment],
+    ) -> ([u8; MAX_INVOCATION_DESCRIPTOR_BYTES as usize], usize) {
+        let mut bytes = [0u8; MAX_INVOCATION_DESCRIPTOR_BYTES as usize];
+        let word_count = words.len() as u16;
+        let attachment_count = attachments.len() as u16;
+        let words_offset = if words.is_empty() { 0u32 } else { 32 };
+        let after_words = 32 + words.len() * 8;
+        let attachments_offset = if attachments.is_empty() {
+            0u32
+        } else {
+            after_words as u32
+        };
+        let total = after_words + attachments.len() * HandleAttachment::BYTE_LEN;
+        put_u32(&mut bytes, 0, KERNEL_ABI_REVISION);
+        bytes[4..6].copy_from_slice(&32u16.to_le_bytes());
+        bytes[6..8].copy_from_slice(&0u16.to_le_bytes());
+        bytes[8..10].copy_from_slice(&word_count.to_le_bytes());
+        bytes[10..12].copy_from_slice(&attachment_count.to_le_bytes());
+        put_u32(&mut bytes, 12, words_offset);
+        put_u32(&mut bytes, 16, attachments_offset);
+        put_u32(&mut bytes, 20, total as u32);
+        put_u32(&mut bytes, 24, 0);
+        put_u32(&mut bytes, 28, 0);
+        for (index, word) in words.iter().enumerate() {
+            let offset = words_offset as usize + index * 8;
+            bytes[offset..offset + 8].copy_from_slice(&word.to_le_bytes());
+        }
+        for (index, attachment) in attachments.iter().enumerate() {
+            let offset = attachments_offset as usize + index * HandleAttachment::BYTE_LEN;
+            bytes[offset..offset + HandleAttachment::BYTE_LEN]
+                .copy_from_slice(&attachment.to_le_bytes());
+        }
+        (bytes, total)
+    }
+
+    fn cap_invoke_request(
+        target: RawHandle,
+        operation: OperationId,
+        descriptor: RawHandle,
+    ) -> CapInvokeRequest {
+        CapInvokeRequest {
+            target,
+            control: CapInvokeControl::new(operation, InvokeMode::Blocking, 0, 0).unwrap(),
+            deadline: AbsoluteDeadline::new(50, 3),
+            inline_words: [0; 2],
+            descriptor,
+        }
+    }
+
+    fn move_attachment(handle: RawHandle, rights: u64) -> HandleAttachment {
+        HandleAttachment {
+            handle,
+            rights,
+            deadline_ticks: 90,
+            operation_budget_ceiling: 32,
+            deadline_epoch: 3,
+            transfer_mode: TransferMode::Move as u8,
+            delegation_depth: 1,
+            reserved: 0,
+        }
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn live_process_ref<
+        const P: usize,
+        const T: usize,
+        const Q: usize,
+        const H: usize,
+        const AS: usize,
+        const A: usize,
+        PUB: ProcessPublicationAccess,
+    >(
+        auth: &mut StartCommitAuthority<P, T, Q, H, AS, A, PUB>,
+    ) -> ObjectRef {
+        // prepared + 完整 StartCommit 后返回 Live process。
+        let mut source: HandleTable<4> = HandleTable::new();
+        let (_, process, permit) = prepared(auth, &mut source);
+        commit(auth, &mut source, permit, &mut FakeObjects::new()).unwrap();
+        process
+    }
+
+    #[test]
+    fn formal_route_launch_transaction_end_to_end() {
+        use crate::capability::BUFFER_READ;
+
+        let mut auth = Auth::new(NoopPublication);
+        let mut table: HandleTable<8> = HandleTable::new();
+        let mut objects = FormalObjects::new();
+        let now = Deadline::new(50, 3);
+
+        // 铸造 authority + sealed AS + descriptor buffer（Move(AS)）。
+        let authority_ref = auth
+            .mint_launch_authority(testutil::fixture_scope(package()))
+            .unwrap();
+        let space = auth
+            .mint_sealed_address_space(testutil::fixture_layout(launch(), assembly()))
+            .unwrap();
+        let authority_handle = table.issue(authority_ref, grant(READ, 0)).unwrap();
+        let space_handle = table.issue(space, grant(READ, 0)).unwrap();
+        let buffer_ref = ObjectRef::new(HandleType::Buffer, 9, 1).unwrap();
+        let buffer_handle = table.issue(buffer_ref, grant(BUFFER_READ, 0)).unwrap();
+
+        // StartPrepare：11-word descriptor + 唯一 Move(AddressSpaceHandle)。
+        let words = testutil::fixture_words(launch(), assembly(), package());
+        let (encoded, total) =
+            encode_invocation_descriptor(&words, &[move_attachment(space_handle, READ.bits())]);
+        objects.set_descriptor(buffer_ref, &encoded[..total]);
+        let result = dispatch_formal_cap_invoke(
+            &mut auth,
+            &mut table,
+            &mut objects,
+            cap_invoke_request(authority_handle, OP_START_PREPARE, buffer_handle),
+            now,
+        );
+        assert_eq!(
+            result.words[0],
+            KernelStatus::Success as u64,
+            "StartPrepare 返回 [Success, process_raw, permit_raw, 0]"
+        );
+        assert_ne!(result.words[1], 0, "a1 = ProcessHandle raw");
+        assert_ne!(result.words[2], 0, "a2 = StartPermit raw");
+        assert_eq!(result.words[3], 0);
+        let process_raw = RawHandle::from_raw_unchecked(result.words[1]);
+        let permit_raw = RawHandle::from_raw_unchecked(result.words[2]);
+        assert_eq!(process_raw.decode().unwrap().kind, HandleType::Process);
+        assert_eq!(permit_raw.decode().unwrap().kind, HandleType::StartPermit);
+        let process = table
+            .resolve(process_raw, HandleType::Process, Rights::NONE)
+            .unwrap()
+            .object;
+        let _permit = table
+            .resolve(permit_raw, HandleType::StartPermit, Rights::NONE)
+            .unwrap()
+            .object;
+        assert_eq!(
+            auth.process_lifecycle(process),
+            Ok(ProcessLifecycle::Prepared)
+        );
+
+        // StartStageHandles：1 个 Move attachment，words[0] = 目标 slot 0。
+        let staged = table
+            .issue(object(HandleType::File, 7, 1), grant(READ, 1))
+            .unwrap();
+        let (encoded, total) =
+            encode_invocation_descriptor(&[0], &[move_attachment(staged, READ.bits())]);
+        objects.set_descriptor(buffer_ref, &encoded[..total]);
+        let result = dispatch_formal_cap_invoke(
+            &mut auth,
+            &mut table,
+            &mut objects,
+            cap_invoke_request(permit_raw, OP_START_STAGE_HANDLES, buffer_handle),
+            now,
+        );
+        assert_eq!(result.words, [KernelStatus::Success as u64, 1, 0, 0]);
+        assert_eq!(auth.handles(process).unwrap().pending(), 1);
+
+        // StartCommit：a6=0 无 inline word/attachment。
+        let result = dispatch_formal_cap_invoke(
+            &mut auth,
+            &mut table,
+            &mut objects,
+            cap_invoke_request(permit_raw, OP_START_COMMIT, RawHandle::INVALID),
+            now,
+        );
+        assert_eq!(
+            result.words[0],
+            KernelStatus::Success as u64,
+            "StartCommit 返回 [Success, lifecycle_epoch, start_commit_sequence, 0]"
+        );
+        assert_eq!(result.words[1], PRODUCTION_LIFECYCLE_EPOCH.raw());
+        assert_eq!(result.words[2], 1);
+        assert_eq!(auth.process_lifecycle(process), Ok(ProcessLifecycle::Live));
+        assert_eq!(auth.handles(process).unwrap().occupied(), 1);
+        assert_eq!(auth.handles(process).unwrap().pending(), 0);
+
+        // 重复 StartCommit：完全相同结果（幂等）。
+        let again = dispatch_formal_cap_invoke(
+            &mut auth,
+            &mut table,
+            &mut objects,
+            cap_invoke_request(permit_raw, OP_START_COMMIT, RawHandle::INVALID),
+            now,
+        );
+        assert_eq!(again.words, result.words);
+        // StartCommit 带 descriptor/attachment：InvalidDescriptor 无副作用。
+        let bad = dispatch_formal_cap_invoke(
+            &mut auth,
+            &mut table,
+            &mut objects,
+            cap_invoke_request(permit_raw, OP_START_COMMIT, buffer_handle),
+            now,
+        );
+        assert_eq!(bad.words[0], KernelStatus::InvalidDescriptor as u64);
+        assert_eq!(auth.process_lifecycle(process), Ok(ProcessLifecycle::Live));
+    }
+
+    #[test]
+    fn formal_route_close_start_permit_pre_and_post_commit() {
+        use crate::capability::BUFFER_READ;
+
+        // pre-commit Close：幂等 abort——Move source 恢复 exact raw、
+        // permit 观察槽释放、Process StartFailed。
+        let mut auth = Auth::new(NoopPublication);
+        let mut table: HandleTable<8> = HandleTable::new();
+        let mut objects = FormalObjects::new();
+        let now = Deadline::new(50, 3);
+        let authority_ref = auth
+            .mint_launch_authority(testutil::fixture_scope(package()))
+            .unwrap();
+        let space = auth
+            .mint_sealed_address_space(testutil::fixture_layout(launch(), assembly()))
+            .unwrap();
+        let authority_handle = table.issue(authority_ref, grant(READ, 0)).unwrap();
+        let space_handle = table.issue(space, grant(READ, 0)).unwrap();
+        let buffer_ref = ObjectRef::new(HandleType::Buffer, 9, 1).unwrap();
+        let buffer_handle = table.issue(buffer_ref, grant(BUFFER_READ, 0)).unwrap();
+        let staged = table
+            .issue(object(HandleType::File, 7, 1), grant(READ, 1))
+            .unwrap();
+        let words = testutil::fixture_words(launch(), assembly(), package());
+        let (encoded, total) =
+            encode_invocation_descriptor(&words, &[move_attachment(space_handle, READ.bits())]);
+        objects.set_descriptor(buffer_ref, &encoded[..total]);
+        let prepare = dispatch_formal_cap_invoke(
+            &mut auth,
+            &mut table,
+            &mut objects,
+            cap_invoke_request(authority_handle, OP_START_PREPARE, buffer_handle),
+            now,
+        );
+        assert_eq!(prepare.words[0], KernelStatus::Success as u64);
+        let permit_raw = RawHandle::from_raw_unchecked(prepare.words[2]);
+        let process = table
+            .resolve(
+                RawHandle::from_raw_unchecked(prepare.words[1]),
+                HandleType::Process,
+                Rights::NONE,
+            )
+            .unwrap()
+            .object;
+        let (encoded, total) =
+            encode_invocation_descriptor(&[0], &[move_attachment(staged, READ.bits())]);
+        objects.set_descriptor(buffer_ref, &encoded[..total]);
+        let staged_result = dispatch_formal_cap_invoke(
+            &mut auth,
+            &mut table,
+            &mut objects,
+            cap_invoke_request(permit_raw, OP_START_STAGE_HANDLES, buffer_handle),
+            now,
+        );
+        assert_eq!(staged_result.words[0], KernelStatus::Success as u64);
+        let staged_parts = staged.decode().unwrap();
+
+        // meta Close(StartPermit)：pre-commit 幂等 abort + 观察槽释放。
+        let close = dispatch_formal_cap_invoke(
+            &mut auth,
+            &mut table,
+            &mut objects,
+            cap_invoke_request(permit_raw, META_OPERATION_CLOSE, RawHandle::INVALID),
+            now,
+        );
+        assert_eq!(close.words[0], KernelStatus::Success as u64);
+        assert_eq!(
+            auth.process_lifecycle(process),
+            Ok(ProcessLifecycle::StartFailed)
+        );
+        assert!(table.resolve(staged, HandleType::File, READ).is_ok());
+        assert_eq!(staged.decode().unwrap(), staged_parts);
+        assert_eq!(auth.handles(process).unwrap().pending(), 0);
+        assert_eq!(
+            table.resolve(permit_raw, HandleType::StartPermit, Rights::NONE),
+            Err(KernelStatus::StaleHandle)
+        );
+        // 重复 Close：permit 观察槽已释放，路由在 table resolve 处无副作用
+        // 失败（StaleHandle）；authority 侧 permit 已 Aborted。
+        let again = dispatch_formal_cap_invoke(
+            &mut auth,
+            &mut table,
+            &mut objects,
+            cap_invoke_request(permit_raw, META_OPERATION_CLOSE, RawHandle::INVALID),
+            now,
+        );
+        assert_eq!(again.words[0], KernelStatus::StaleHandle as u64);
+
+        // post-commit Close：只释放观察权，不影响 Live Process。
+        let mut auth = Auth::new(NoopPublication);
+        let mut table: HandleTable<8> = HandleTable::new();
+        let mut objects = FormalObjects::new();
+        let authority_ref = auth
+            .mint_launch_authority(testutil::fixture_scope(package()))
+            .unwrap();
+        let space = auth
+            .mint_sealed_address_space(testutil::fixture_layout(launch(), assembly()))
+            .unwrap();
+        let authority_handle = table.issue(authority_ref, grant(READ, 0)).unwrap();
+        let space_handle = table.issue(space, grant(READ, 0)).unwrap();
+        let buffer_ref = ObjectRef::new(HandleType::Buffer, 9, 1).unwrap();
+        let buffer_handle = table.issue(buffer_ref, grant(BUFFER_READ, 0)).unwrap();
+        let (encoded, total) =
+            encode_invocation_descriptor(&words, &[move_attachment(space_handle, READ.bits())]);
+        objects.set_descriptor(buffer_ref, &encoded[..total]);
+        let prepare = dispatch_formal_cap_invoke(
+            &mut auth,
+            &mut table,
+            &mut objects,
+            cap_invoke_request(authority_handle, OP_START_PREPARE, buffer_handle),
+            now,
+        );
+        let permit_raw = RawHandle::from_raw_unchecked(prepare.words[2]);
+        let process = table
+            .resolve(
+                RawHandle::from_raw_unchecked(prepare.words[1]),
+                HandleType::Process,
+                Rights::NONE,
+            )
+            .unwrap()
+            .object;
+        let commit_result = dispatch_formal_cap_invoke(
+            &mut auth,
+            &mut table,
+            &mut objects,
+            cap_invoke_request(permit_raw, OP_START_COMMIT, RawHandle::INVALID),
+            now,
+        );
+        assert_eq!(commit_result.words[0], KernelStatus::Success as u64);
+        let close = dispatch_formal_cap_invoke(
+            &mut auth,
+            &mut table,
+            &mut objects,
+            cap_invoke_request(permit_raw, META_OPERATION_CLOSE, RawHandle::INVALID),
+            now,
+        );
+        assert_eq!(close.words[0], KernelStatus::Success as u64);
+        assert_eq!(auth.process_lifecycle(process), Ok(ProcessLifecycle::Live));
+        assert_eq!(auth.start_fact(process).unwrap().start_commit_sequence, 1);
+    }
+
+    #[test]
+    fn formal_route_falls_back_and_rejects_without_side_effects() {
+        use crate::capability::BUFFER_READ;
+
+        let mut auth = Auth::new(NoopPublication);
+        let mut table: HandleTable<8> = HandleTable::new();
+        let mut objects = FormalObjects::new();
+        let now = Deadline::new(50, 3);
+
+        // 非 LaunchAuthority/StartPermit target：落回 dispatch_cap_invoke
+        // （meta + provider 面）——File + op1 = UnsupportedOperation。
+        let file = table
+            .issue(object(HandleType::File, 7, 1), grant(READ, 1))
+            .unwrap();
+        let result = dispatch_formal_cap_invoke(
+            &mut auth,
+            &mut table,
+            &mut objects,
+            cap_invoke_request(file, OP_START_PREPARE, RawHandle::INVALID),
+            now,
+        );
+        assert_eq!(result.words[0], KernelStatus::UnsupportedOperation as u64);
+
+        // StartPermit + 未知 operation：无副作用 UnsupportedOperation。
+        let authority_ref = auth
+            .mint_launch_authority(testutil::fixture_scope(package()))
+            .unwrap();
+        let space = auth
+            .mint_sealed_address_space(testutil::fixture_layout(launch(), assembly()))
+            .unwrap();
+        let authority_handle = table.issue(authority_ref, grant(READ, 0)).unwrap();
+        let space_handle = table.issue(space, grant(READ, 0)).unwrap();
+        let buffer_ref = ObjectRef::new(HandleType::Buffer, 9, 1).unwrap();
+        let buffer_handle = table.issue(buffer_ref, grant(BUFFER_READ, 0)).unwrap();
+        let words = testutil::fixture_words(launch(), assembly(), package());
+        let (encoded, total) =
+            encode_invocation_descriptor(&words, &[move_attachment(space_handle, READ.bits())]);
+        objects.set_descriptor(buffer_ref, &encoded[..total]);
+        let prepare = dispatch_formal_cap_invoke(
+            &mut auth,
+            &mut table,
+            &mut objects,
+            cap_invoke_request(authority_handle, OP_START_PREPARE, buffer_handle),
+            now,
+        );
+        assert_eq!(prepare.words[0], KernelStatus::Success as u64);
+        let permit_raw = RawHandle::from_raw_unchecked(prepare.words[2]);
+        let unknown = dispatch_formal_cap_invoke(
+            &mut auth,
+            &mut table,
+            &mut objects,
+            cap_invoke_request(permit_raw, OperationId(0x0000_0007), RawHandle::INVALID),
+            now,
+        );
+        assert_eq!(unknown.words[0], KernelStatus::UnsupportedOperation as u64);
+
+        // 无效 raw target：InvalidHandle 无副作用。
+        let forged = RawHandle::from_raw_unchecked(0xDEAD);
+        let invalid = dispatch_formal_cap_invoke(
+            &mut auth,
+            &mut table,
+            &mut objects,
+            cap_invoke_request(forged, OP_START_PREPARE, RawHandle::INVALID),
+            now,
+        );
+        assert_eq!(invalid.words[0], KernelStatus::InvalidHandle as u64);
+    }
+
+    #[test]
+    fn formal_route_stale_authority_and_exhaustion_are_atomic() {
+        use crate::capability::BUFFER_READ;
+
+        // authority revoke 后 StartPrepare：StaleHandle，原子无状态。
+        let mut auth = Auth::new(NoopPublication);
+        let mut table: HandleTable<8> = HandleTable::new();
+        let mut objects = FormalObjects::new();
+        let now = Deadline::new(50, 3);
+        let authority_ref = auth
+            .mint_launch_authority(testutil::fixture_scope(package()))
+            .unwrap();
+        let space = auth
+            .mint_sealed_address_space(testutil::fixture_layout(launch(), assembly()))
+            .unwrap();
+        let authority_handle = table.issue(authority_ref, grant(READ, 0)).unwrap();
+        let space_handle = table.issue(space, grant(READ, 0)).unwrap();
+        let buffer_ref = ObjectRef::new(HandleType::Buffer, 9, 1).unwrap();
+        let buffer_handle = table.issue(buffer_ref, grant(BUFFER_READ, 0)).unwrap();
+        let words = testutil::fixture_words(launch(), assembly(), package());
+        let (encoded, total) =
+            encode_invocation_descriptor(&words, &[move_attachment(space_handle, READ.bits())]);
+        objects.set_descriptor(buffer_ref, &encoded[..total]);
+        auth.revoke_launch_authority(authority_ref).unwrap();
+        let stale = dispatch_formal_cap_invoke(
+            &mut auth,
+            &mut table,
+            &mut objects,
+            cap_invoke_request(authority_handle, OP_START_PREPARE, buffer_handle),
+            now,
+        );
+        assert_eq!(stale.words[0], KernelStatus::StaleHandle as u64);
+        assert!(table
+            .resolve(space_handle, HandleType::AddressSpace, Rights::NONE)
+            .is_ok());
+
+        // draft budget 耗尽：ResourceExhausted 无副作用。
+        let mut auth = Auth::new(NoopPublication);
+        let mut table: HandleTable<8> = HandleTable::new();
+        let mut objects = FormalObjects::new();
+        let authority = auth
+            .mint_launch_authority(LaunchAuthorityScope {
+                draft_budget: 1,
+                ..testutil::fixture_scope(package())
+            })
+            .unwrap();
+        let space = auth
+            .mint_sealed_address_space(testutil::fixture_layout(launch(), assembly()))
+            .unwrap();
+        let authority_handle = table.issue(authority, grant(READ, 0)).unwrap();
+        let space_handle = table.issue(space, grant(READ, 0)).unwrap();
+        let buffer_ref = ObjectRef::new(HandleType::Buffer, 9, 1).unwrap();
+        let buffer_handle = table.issue(buffer_ref, grant(BUFFER_READ, 0)).unwrap();
+        let (encoded, total) =
+            encode_invocation_descriptor(&words, &[move_attachment(space_handle, READ.bits())]);
+        objects.set_descriptor(buffer_ref, &encoded[..total]);
+        let first = dispatch_formal_cap_invoke(
+            &mut auth,
+            &mut table,
+            &mut objects,
+            cap_invoke_request(authority_handle, OP_START_PREPARE, buffer_handle),
+            now,
+        );
+        assert_eq!(first.words[0], KernelStatus::Success as u64);
+        let exhausted = dispatch_formal_cap_invoke(
+            &mut auth,
+            &mut table,
+            &mut objects,
+            cap_invoke_request(authority_handle, OP_START_PREPARE, buffer_handle),
+            now,
+        );
+        assert_eq!(exhausted.words[0], KernelStatus::ResourceExhausted as u64);
+        assert_eq!(auth.authority_usage(authority), Ok((0, 0)));
+    }
+
+    #[test]
+    fn formal_current_execution_exit_declare_freezes_and_publishes_fact() {
+        use shared::kernel_abi::CurrentExecutionOperation;
+
+        // ProcessExitDeclare：接受后 ProcessExited——authority 全部 Thread
+        // Frozen、可信 TerminationFact 发布、生产真值 freeze 同步。
+        let mut auth = FakeAuth::new(FakePublication::default());
+        let (process, thread) = {
+            let mut source: HandleTable<4> = HandleTable::new();
+            let (_, process, permit) = prepared(&mut auth, &mut source);
+            let plan = auth
+                .start_commit_preflight(
+                    &mut source,
+                    permit,
+                    &mut FakeObjects::new(),
+                    Deadline::new(50, 3),
+                )
+                .unwrap();
+            let fact = auth.commit_start(&mut source, plan);
+            assert_eq!(
+                auth.thread_lifecycle(fact.thread).unwrap(),
+                ThreadLifecycle::Ready
+            );
+            (process, fact.thread)
+        };
+        let request = CurrentExecutionRequest {
+            operation: CurrentExecutionOperation::ProcessExitDeclare,
+            status: 42,
+            requested_reason: 0xdead,
+        };
+        let outcome = dispatch_formal_current_execution(&mut auth, process, request);
+        let FormalExecutionResult::ProcessExited(fact) = outcome else {
+            panic!("ProcessExitDeclare 必须接受并返回 ProcessExited")
+        };
+        assert_eq!(fact.process, process);
+        assert_eq!(fact.status, 42);
+        assert_eq!(fact.cause, TerminationCause::ExitDeclared);
+        assert_eq!(fact.actor, TerminationActor::ProcessSelf);
+        assert_eq!(fact.exit, FORMAL_EXIT_OPERATION);
+        assert_eq!(
+            auth.process_lifecycle(process),
+            Ok(ProcessLifecycle::ExitPending)
+        );
+        assert_eq!(
+            auth.thread_lifecycle(thread).unwrap(),
+            ThreadLifecycle::Frozen
+        );
+        // 生产真值 freeze 同步（D90 exit 面）。
+        assert_eq!(auth.publication.freeze_calls, 1);
+    }
+
+    #[test]
+    fn formal_current_execution_thread_exit_uses_process_termination_path() {
+        use shared::kernel_abi::CurrentExecutionOperation;
+
+        // ThreadExit（单线程 1 -> 0）：同一条 process termination 路径。
+        let mut auth = FakeAuth::new(FakePublication::default());
+        let process = live_process_ref(&mut auth);
+        let request = CurrentExecutionRequest {
+            operation: CurrentExecutionOperation::ThreadExit,
+            status: 7,
+            requested_reason: 0,
+        };
+        let outcome = dispatch_formal_current_execution(&mut auth, process, request);
+        let FormalExecutionResult::ProcessExited(fact) = outcome else {
+            panic!("ThreadExit 必须走 process termination 路径")
+        };
+        assert_eq!(fact.status, 7);
+        assert_eq!(fact.cause, TerminationCause::ExitDeclared);
+        assert_eq!(auth.publication.freeze_calls, 1);
+        assert_eq!(
+            auth.process_lifecycle(process),
+            Ok(ProcessLifecycle::ExitPending)
+        );
+    }
+
+    #[test]
+    fn formal_current_execution_yield_and_failed() {
+        use shared::kernel_abi::CurrentExecutionOperation;
+
+        // Yield：路由返回 Yield（调度副作用由 trap 层执行）。
+        let mut auth = FakeAuth::new(FakePublication::default());
+        let process = live_process_ref(&mut auth);
+        let request = CurrentExecutionRequest {
+            operation: CurrentExecutionOperation::Yield,
+            status: 0,
+            requested_reason: 0,
+        };
+        assert!(matches!(
+            dispatch_formal_current_execution(&mut auth, process, request),
+            FormalExecutionResult::Yield
+        ));
+
+        // 不存在的 Process：Failed（无副作用）。
+        let ghost = object(HandleType::Process, 9, 1);
+        let request = CurrentExecutionRequest {
+            operation: CurrentExecutionOperation::ProcessExitDeclare,
+            status: 0,
+            requested_reason: 0,
+        };
+        assert!(matches!(
+            dispatch_formal_current_execution(&mut auth, ghost, request),
+            FormalExecutionResult::Failed(KernelStatus::InvalidHandle)
+        ));
+    }
 }
