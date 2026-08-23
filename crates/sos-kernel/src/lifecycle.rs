@@ -41,6 +41,7 @@ use crate::capability::{
     read_invocation_descriptor_variable, HandleTable, ObjectAccess, ObjectRef, TransferRequest,
     MAX_HANDLES_PER_PROCESS,
 };
+use crate::fault::PagerBinding;
 use crate::vm;
 use crate::wait::{ThreadKey, WaitCore};
 use security::{Deadline, GrantBounds, GrantCeiling, RevocationStamp, Rights};
@@ -621,8 +622,11 @@ pub struct InitialLayoutSeal {
     pub assembly_revision: AssemblyRevision,
     /// NativeLoadPlan/MappingSet digest（由 sealer 铸造，mechanism 只保存）。
     pub mapping_set_digest: [u8; 32],
-    pub pager_binding: u64,
-    pub pager_generation: u32,
+    /// PAGER-1：assembler/BootServiceSet 铸造的 pager 绑定（exact SYSTEM MM
+    /// endpoint + pager 进程 + ready epoch + fault 预算）。seal 事实安装，
+    /// StartCommit 重查一致；应用不可替换。机制侧校验 binding 良构且
+    /// address_space 与 seal 事实所在的 AS 一致。
+    pub pager: PagerBinding,
     pub startup_mapping: Option<MappingId>,
     pub env_mapping: Option<MappingId>,
     /// 当前 mapping generation；所有 record 的 generation 必须等于它。
@@ -650,8 +654,9 @@ pub struct InitialThreadPlan {
     /// InitialLayoutSeal generation/digest 快照；Commit 重查一致。
     pub layout_seal_generation: u64,
     pub layout_seal_digest: [u8; 32],
-    pub pager_binding: u64,
-    pub pager_generation: u32,
+    /// PAGER-1：pager 绑定快照（StartPrepare 从 seal 复制；Commit 重查与
+    /// bound AddressSpace 的 seal 事实完全一致）。
+    pub pager: PagerBinding,
 }
 
 /// StartPrepare 的 11-word descriptor 解码结果（wire §4.3）。
@@ -1582,6 +1587,15 @@ impl<
         {
             return Err(KernelStatus::InvalidDescriptor);
         }
+        // PAGER-1：pager 绑定随 seal 事实安装（应用不可替换）；binding 良构
+        // 且归属与 seal 事实所在的 AddressSpace 完全一致。
+        if !seal.pager.is_well_formed()
+            || seal.pager.address_space
+                != AddressSpaceId::new(space.slot, space.generation)
+                    .expect("located AddressSpace generation must be non-zero")
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
         verify_layout_pte_consistency(&self.vm, root, &mappings)?;
         self.address_spaces[slot] = AddressSpaceSlot::InitialLayoutSealed {
             generation,
@@ -1635,12 +1649,18 @@ impl<
     /// 测试 fixture：按 SealedLayout 真实化铸造（Building 逐 record 装
     /// PTE -> seal）。失败整槽回滚（页表释放、槽归还），不留 Building
     /// 残骸。正式铸造源是 C3 的 MM 服务；production 不得调用。
+    ///
+    /// 铸造路径同时把 binding 归属修补为实际分配的 AddressSpace：机制侧
+    /// seal 校验要求 `binding.address_space` 与 seal 事实所在的 AS 一致
+    /// （fixture 的确定性绑定不知道 mint 时的槽位/代际）。
     #[cfg(test)]
     pub fn mint_sealed_address_space(
         &mut self,
-        layout: SealedLayout,
+        mut layout: SealedLayout,
     ) -> Result<ObjectRef, KernelStatus> {
         let space = self.address_space_begin()?;
+        layout.seal.pager.address_space = AddressSpaceId::new(space.slot, space.generation)
+            .expect("minted AddressSpace generation must be non-zero");
         let sealed = self.mint_layout_pages(space, &layout);
         if sealed.is_err() {
             let _ = self.discard_building_address_space(space);
@@ -1871,8 +1891,7 @@ impl<
             execution_class: descriptor.execution_class,
             layout_seal_generation: layout.seal.generation,
             layout_seal_digest: layout.seal.mapping_set_digest,
-            pager_binding: layout.seal.pager_binding,
-            pager_generation: layout.seal.pager_generation,
+            pager: layout.seal.pager,
         };
         let issuer = match scope.issuer {
             IssuerClass::Assembler => PermitIssuer::Assembler {
@@ -3706,8 +3725,7 @@ impl<
         if layout.seal.launch_operation != launch
             || layout.seal.generation != plan.layout_seal_generation
             || layout.seal.mapping_set_digest != plan.layout_seal_digest
-            || layout.seal.pager_binding != plan.pager_binding
-            || layout.seal.pager_generation != plan.pager_generation
+            || layout.seal.pager != plan.pager
         {
             return Err(KernelStatus::StalePermit);
         }
@@ -4251,6 +4269,23 @@ pub(crate) mod testutil {
         ]
     }
 
+    /// fixture pager 绑定：exact SYSTEM MM（slot 2 = production 的 well-known
+    /// MM 槽，与 fixture 的 identity 无关）+ ready epoch 1 + 有界 fault
+    /// 预算。确定性 fixture（替代旧占位 0x55/3）；`address_space` 是 fresh
+    /// authority 首槽的占位，mint 路径按实际分配修补。
+    pub fn fixture_pager_binding() -> PagerBinding {
+        PagerBinding {
+            address_space: AddressSpaceId::new(0, 1).expect("fixture address space"),
+            endpoint: ObjectRef::new(HandleType::Endpoint, 2, 1).expect("fixture pager endpoint"),
+            pager: ObjectRef::new(HandleType::Process, 2, 1).expect("fixture pager process"),
+            epoch: crate::fault::PagerEpoch::new(1).expect("fixture pager epoch"),
+            budget: crate::fault::FaultBudgetPolicy {
+                per_thread: 1,
+                per_address_space: 4,
+            },
+        }
+    }
+
     /// fixture sealed layout：entry RX+sealed、stack RW+NX+align 16+guard、
     /// tls RW、startup/env 记录，全部 generation 1 == layout_generation。
     ///
@@ -4382,8 +4417,7 @@ pub(crate) mod testutil {
             launch_operation: launch,
             assembly_revision: assembly,
             mapping_set_digest: layout_mapping_digest(&mappings),
-            pager_binding: 0x55,
-            pager_generation: 3,
+            pager: fixture_pager_binding(),
             startup_mapping: Some(MappingId::new(400).unwrap()),
             env_mapping: Some(MappingId::new(401).unwrap()),
             layout_generation: 1,
@@ -8225,5 +8259,98 @@ mod tests {
             .unwrap();
         let fact_again = auth.commit_start(&mut source, again);
         assert_eq!(fact_again, fact);
+    }
+
+    #[test]
+    fn seal_rejects_malformed_or_mismatched_pager_binding() {
+        let mut auth = Auth::new(NoopPublication);
+        let space = auth.address_space_begin().unwrap();
+        // 先把 fixture 记录装进 Building（seal 的 PTE 一致性前置），再试错误
+        // binding 的 seal。
+        let layout = testutil::fixture_layout(launch(), assembly());
+        for record in layout.mappings.iter().flatten() {
+            auth.address_space_map(space, *record).unwrap();
+        }
+        // binding 归属与 seal 事实所在的 AS 不一致。
+        let mut bad = layout;
+        bad.seal.pager.address_space = AddressSpaceId::new(1, 1).unwrap();
+        assert_eq!(
+            auth.address_space_seal(space, bad.seal),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        // binding 良构性（endpoint 身份类型错误）。
+        let mut bad = layout;
+        bad.seal.pager = PagerBinding {
+            endpoint: ObjectRef::new(HandleType::Clock, 2, 1).unwrap(),
+            ..testutil::fixture_pager_binding()
+        };
+        assert_eq!(
+            auth.address_space_seal(space, bad.seal),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        // 失败不留 seal 残骸：合法 binding 仍可 seal（Building 保留）。
+        assert!(auth.address_space_seal(space, layout.seal).is_ok());
+    }
+
+    #[test]
+    fn start_commit_recheck_rejects_pager_binding_drift() {
+        let mut auth = Auth::new(NoopPublication);
+        let mut source: HandleTable<4> = HandleTable::new();
+        let (_, process, permit) = prepared(&mut auth, &mut source);
+        // 白盒：把 permit 快照的 pager 绑定改成与 bound AS 的 seal 事实不一致
+        // （seal 事实不可变，漂移只可能来自快照复制错误——Commit 必须拒绝）。
+        let mut drifted = testutil::fixture_pager_binding();
+        drifted.address_space = AddressSpaceId::new(1, 1).unwrap();
+        match &mut auth.permits[permit.slot as usize] {
+            PermitSlot::Prepared { plan, .. } => plan.pager = drifted,
+            _ => unreachable!("prepared permit must remain Prepared"),
+        }
+        // 定位有效 permit 后的 seal 失效 = terminal abort，不留 Prepared 重试。
+        let result = auth.start_commit_preflight(
+            &mut source,
+            permit,
+            &mut FakeObjects::new(),
+            Deadline::new(50, 3),
+        );
+        assert!(matches!(result, Err(KernelStatus::StalePermit)));
+        assert_eq!(
+            auth.process_lifecycle(process),
+            Ok(ProcessLifecycle::StartFailed)
+        );
+        assert!(matches!(
+            auth.start_commit_preflight(
+                &mut source,
+                permit,
+                &mut FakeObjects::new(),
+                Deadline::new(50, 3)
+            ),
+            Err(KernelStatus::StalePermit)
+        ));
+    }
+
+    #[test]
+    fn fixture_binding_rides_the_full_mint_and_commit_path() {
+        // fixture 的确定性 pager 绑定随 seal 事实进入 DraftBound/Live 全过程
+        // （mint 路径把 binding 归属修补为实际分配的 AS 槽）。
+        let mut auth = Auth::new(NoopPublication);
+        let mut source: HandleTable<4> = HandleTable::new();
+        let (_, process, permit) = prepared(&mut auth, &mut source);
+        let fact = commit(&mut auth, &mut source, permit, &mut FakeObjects::new()).unwrap();
+        assert_eq!(fact.process, process);
+        // binding 事实在 permit 快照与 AS seal 之间保持一致（Commit 已重查）。
+        let expected = PagerBinding {
+            address_space: AddressSpaceId::new(0, 1).unwrap(),
+            ..testutil::fixture_pager_binding()
+        };
+        match auth.permits[permit.slot as usize] {
+            PermitSlot::Consumed { .. } => {}
+            _ => unreachable!("committed permit must be Consumed"),
+        }
+        match auth.address_spaces[fact.address_space.slot as usize] {
+            AddressSpaceSlot::Live { layout, .. } => {
+                assert_eq!(layout.seal.pager, expected);
+            }
+            _ => unreachable!("committed address space must be Live"),
+        }
     }
 }
