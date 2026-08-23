@@ -820,6 +820,30 @@ impl ProcessPublicationAccess for ProductionProcessPublication {
         }
     }
 
+    fn freeze_process_threads(&mut self, process: ObjectRef) {
+        let process_slot = process.slot as usize;
+        if process_slot >= MAX_PROCS {
+            return;
+        }
+        // SAFETY：单 hart trap 临界区；D90 freeze 与 authority 同一 gate。
+        unsafe {
+            let threads = &mut *THREADS.0.get();
+            for t in threads.iter_mut() {
+                if t.process != process_slot {
+                    continue;
+                }
+                match t.state {
+                    // 已退出/已冻结的槽不动；Reserved/Created 是未发布启动
+                    // 残留（不可达——freeze 只对 Live 进程），防御性跳过。
+                    ThreadState::Ready | ThreadState::Running | ThreadState::WaitingWaitCore => {
+                        t.state = ThreadState::FrozenForProcessExit;
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
 }
 
 /// 当前 Thread 的 WaitCore 绑定键（exact slot/generation；Create 发布时

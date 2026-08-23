@@ -41,15 +41,18 @@
 
 use security::Deadline;
 use shared::kernel_abi::{
-    decode_request, CapInvokeRequest, CurrentExecutionOperation, CurrentExecutionRequest,
-    DecodedKernelRequest, KernelStatus, TrapRequestWords, WaitControlRequest,
+    decode_request, CapInvokeRequest, CurrentExecutionRequest, DecodedKernelRequest,
+    HandleType, KernelStatus, TrapRequestWords, WaitControlRequest,
 };
 use shared::{
     SYSCALL_GETCHAR, SYSCALL_IPC_RECV, SYSCALL_IPC_SEND, SYSCALL_MAP_BLOCK, SYSCALL_PRINT,
     SYSCALL_PROCESS_CREATE, SYSCALL_PROCESS_EXIT, SYSCALL_TIME, SYSCALL_UNMAP_BLOCK, SYSCALL_WATCH,
     SYSCALL_WORKSPACE, SYSCALL_YIELD,
 };
-use sos_kernel::lifecycle::dispatch_formal_cap_invoke;
+use sos_kernel::capability::ObjectRef;
+use sos_kernel::lifecycle::{
+    dispatch_formal_cap_invoke, dispatch_formal_current_execution, FormalExecutionResult,
+};
 use sos_kernel::wait::{prepare_wait_many, WaitCommit, WaitResult, WaitStart};
 
 use crate::console::{ecall_set_timer, ecall_shutdown, halt, putchar, putdec, puthex, putstr};
@@ -643,15 +646,22 @@ fn formal_wait_control(
 }
 
 /// `current_execution`：Yield 完整接线（同 trap 返回语义；无其它 Ready
-/// Thread 时立即返回）。ThreadExit/ProcessExitDeclare 接 D90 生产路径为
-/// 后续切片，窗口内结构化 UnsupportedOperation（不杀进程、不伪造
-/// completion record）。
+/// Thread 时立即返回）。ThreadExit/ProcessExitDeclare 经
+/// `lifecycle::dispatch_formal_current_execution` 走 D90 生产路径：接受后
+/// 不返回用户态——freeze 已停止全部 Thread（authority + 生产真值表），
+/// scheduler 切下一 Ready Thread；ready-empty 进入 kernel-owned idle（WFI）。
 fn formal_current_execution(
     cur_thread: usize,
     request: CurrentExecutionRequest,
 ) -> usize {
-    match request.operation {
-        CurrentExecutionOperation::Yield => {
+    let cur_process = proc::current_process();
+    // ScriptOsNative 进程的槽 generation 与 authority 同步（StartCommit 发布
+    // 时写入 statics），据此构造 authority 的 Process ObjectRef。
+    let generation = unsafe { proc::process_mut(cur_process).generation };
+    let process_ref = ObjectRef::new(HandleType::Process, cur_process as u32, generation)
+        .expect("live production process generation must be non-zero");
+    match dispatch_formal_current_execution(proc::life_authority(), process_ref, request) {
+        FormalExecutionResult::Yield => {
             let ctx = unsafe { proc::thread_frame_mut(cur_thread) };
             ctx.regs[10] = KernelStatus::Success as usize;
             ctx.regs[11] = 0;
@@ -671,10 +681,20 @@ fn formal_current_execution(
                 }
             }
         }
-        CurrentExecutionOperation::ThreadExit
-        | CurrentExecutionOperation::ProcessExitDeclare => {
-            formal_failure(cur_thread, KernelStatus::UnsupportedOperation)
+        FormalExecutionResult::ProcessExited(_fact) => {
+            // 接受后不返回用户态：D90 freeze commit 已停止全部 Thread
+            // （authority + 生产表 Frozen），页表/endpoint/Process slot 不
+            // 在 trap 中释放（finalize 由 PM 协调）。切下一 Ready Thread；
+            // ready-empty = 事件驱动系统正常状态，进入 kernel-owned idle。
+            match proc::next_ready_thread(cur_thread) {
+                Some(next) => {
+                    proc::switch_to_thread(next);
+                    1
+                }
+                None => enter_kernel_idle(),
+            }
         }
+        FormalExecutionResult::Failed(status) => formal_failure(cur_thread, status),
     }
 }
 

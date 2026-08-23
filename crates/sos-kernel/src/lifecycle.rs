@@ -37,9 +37,9 @@ use crate::capability::{
 use crate::wait::{ThreadKey, WaitCore};
 use security::{Deadline, GrantBounds, GrantCeiling, RevocationStamp, Rights};
 use shared::kernel_abi::{
-    AbsoluteDeadline, CapInvokeRequest, HandleType, KernelStatus, OperationId, RawHandle,
-    TransferMode, TrapResultWords, KERNEL_ABI_REVISION, MAX_HANDLE_ATTACHMENTS,
-    META_OPERATION_CLOSE,
+    AbsoluteDeadline, CapInvokeRequest, CurrentExecutionOperation, CurrentExecutionRequest,
+    HandleType, KernelStatus, OperationId, RawHandle, TransferMode, TrapResultWords,
+    KERNEL_ABI_REVISION, MAX_HANDLE_ATTACHMENTS, META_OPERATION_CLOSE,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -706,6 +706,11 @@ pub trait ProcessPublicationAccess {
 
     /// 不可失败：abort/finalize 释放 exact production reservation（幂等）。
     fn release_launch_slots(&mut self, process: ObjectRef, thread: ObjectRef);
+
+    /// D90 exit 面：freeze 时把真值表的该 Process 全部 Thread 同步为
+    /// Frozen（与 authority 槽一致；exit 后不得被调度器选中）。不可失败；
+    /// Process 槽保持占用（finalize 前不复用）。
+    fn freeze_process_threads(&mut self, process: ObjectRef);
 }
 
 /// [`ProcessPublicationAccess::commit_thread_ready`] 的载荷。
@@ -756,6 +761,7 @@ impl ProcessPublicationAccess for NoopPublication {
 
     fn release_launch_slots(&mut self, _process: ObjectRef, _thread: ObjectRef) {}
 
+    fn freeze_process_threads(&mut self, _process: ObjectRef) {}
 }
 
 /// `start_commit_preflight` 的输出：`commit_start` 的全部输入快照。
@@ -1051,6 +1057,11 @@ impl<
 
     fn release_launch_slots(&mut self, _process: ObjectRef, _thread: ObjectRef) {
         // host 槽回收由 abort/finalize 的既有逻辑完成。
+    }
+
+    fn freeze_process_threads(&mut self, _process: ObjectRef) {
+        // host 上真值 = authority 槽，已由 declare_exit 的 freeze_threads
+        // 同步为 Frozen。
     }
 }
 
@@ -2176,6 +2187,9 @@ impl<
         let mut attachments = [None; MAX_HANDLES_PER_PROCESS];
         let attachment_count = self.tables[slot].snapshot_attachments(&mut attachments);
         self.freeze_threads(process);
+        // D90 exit 面：真值表的该 Process 全部 Thread 同步为 Frozen
+        // （production：不再被调度器选中；host：authority 槽即真值，no-op）。
+        self.publication.freeze_process_threads(process);
         let termination = TerminationFact {
             process,
             exit,
@@ -3032,6 +3046,55 @@ fn map_permit_locate_error(error: KernelStatus) -> KernelStatus {
     }
 }
 
+/// `current_execution` 的 formal 纯逻辑路由。trap 层只做寄存器薄适配与
+/// 调度副作用。
+pub enum FormalExecutionResult {
+    /// Yield：调用方执行现有 yield 调度（make_ready + 切换）。
+    Yield,
+    /// 进程终止已接受：D90 freeze commit 完成（authority + 真值表全部
+    /// Thread 已 Frozen、可信 TerminationFact 已发布）。调用方不得返回
+    /// 用户态，必须切换到下一 Ready Thread 或进入 idle。
+    ProcessExited(TerminationFact),
+    /// 结构化失败（无副作用）。
+    Failed(KernelStatus),
+}
+
+/// formal `current_execution` 路由（wire §6）。ThreadExit 对当前单线程
+/// 进程按同一条 process termination 路径处理（1 -> 0，多线程时扩展为仅退
+/// 当前线程）；ProcessExitDeclare 只做 D90 freeze commit、停止全部 Thread
+/// 并发布可信 TerminationFact，不等待 PM 批准，不在 trap 中释放页表/
+/// endpoint/Process slot。cause/actor 由内核盖章（system cause 不可经 a2
+/// 伪造）；调用方 status（a1）只是应用声明，进入 TerminationFact.status。
+pub fn dispatch_formal_current_execution<
+    const PROCESSES: usize,
+    const THREADS: usize,
+    const PERMITS: usize,
+    const HANDLES: usize,
+    const ADDRESS_SPACES: usize,
+    const AUTHORITIES: usize,
+    P: ProcessPublicationAccess,
+>(
+    life: &mut StartCommitAuthority<PROCESSES, THREADS, PERMITS, HANDLES, ADDRESS_SPACES, AUTHORITIES, P>,
+    process: ObjectRef,
+    request: CurrentExecutionRequest,
+) -> FormalExecutionResult {
+    match request.operation {
+        CurrentExecutionOperation::Yield => FormalExecutionResult::Yield,
+        CurrentExecutionOperation::ThreadExit | CurrentExecutionOperation::ProcessExitDeclare => {
+            match life.declare_exit(
+                process,
+                FORMAL_EXIT_OPERATION,
+                TerminationCause::ExitDeclared,
+                TerminationActor::ProcessSelf,
+                request.status as u64,
+            ) {
+                Ok(fact) => FormalExecutionResult::ProcessExited(fact),
+                Err(status) => FormalExecutionResult::Failed(status),
+            }
+        }
+    }
+}
+
 /// wire §4.3：LaunchAuthority 的 StartPrepare operation。
 pub const OP_START_PREPARE: OperationId = OperationId(0x0000_0001);
 /// wire §4.3：StartPermit 的 StartStageHandles operation。
@@ -3043,6 +3106,9 @@ pub const OP_START_COMMIT: OperationId = OperationId(0x0000_0002);
 /// C3 接入 BootServiceSet/assembler 铸造源后由 boot 派生。
 pub const PRODUCTION_LIFECYCLE_EPOCH: LifecycleEpoch = LifecycleEpoch(1);
 
+/// production `current_execution` 退出路径的内核盖章 ExitOperationId。
+/// wire §6 不携带调用方 exit id（a0=operation、a1=status、a2=reason）；
+/// 幂等标识由内核固定提供。
 pub const FORMAL_EXIT_OPERATION: ExitOperationId = ExitOperationId(1);
 
 /// formal `cap_invoke` 的启动事务路由（wire §4.3）。trap 层只做寄存器薄
@@ -5878,6 +5944,7 @@ mod tests {
         preflight_reject: bool,
         reserve_calls: usize,
         release_calls: usize,
+        freeze_calls: usize,
     }
 
     impl ProcessPublicationAccess for FakePublication {
@@ -5916,6 +5983,9 @@ mod tests {
             self.release_calls += 1;
         }
 
+        fn freeze_process_threads(&mut self, _process: ObjectRef) {
+            self.freeze_calls += 1;
+        }
     }
 
     type FakeAuth = StartCommitAuthority<2, 2, 2, 4, 2, 2, FakePublication>;
