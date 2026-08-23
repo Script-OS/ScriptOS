@@ -96,7 +96,27 @@ impl PublicationPermitSlot {
     }
 }
 
-/// 一次性 endpoint publication permit。issuer 只能是 Assembler 或 BootServiceSet。
+/// 一次性 endpoint publication permit 的身份。issuer 只能是 Assembler 或
+/// BootServiceSet。
+///
+/// 私有 generational id，不是公共 handle：不进入 HandleTable、不占用
+/// `shared` 的 HandleType 空间，与 StartPermit 无法错型调用。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PublicationPermitId {
+    slot: u32,
+    generation: u32,
+}
+
+impl PublicationPermitId {
+    const fn new(slot: u32, generation: u32) -> Option<Self> {
+        if generation == 0 {
+            None
+        } else {
+            Some(Self { slot, generation })
+        }
+    }
+}
+
 pub struct PublicationPermitArena<const N: usize> {
     slots: [PublicationPermitSlot; N],
 }
@@ -116,7 +136,7 @@ impl<const N: usize> PublicationPermitArena<N> {
         endpoint: ObjectRef,
         publication: EndpointPublication,
         trampoline: TrampolineId,
-    ) -> Result<ObjectRef, KernelStatus> {
+    ) -> Result<PublicationPermitId, KernelStatus> {
         if !publication.is_well_formed() {
             return Err(KernelStatus::InvalidDescriptor);
         }
@@ -147,19 +167,15 @@ impl<const N: usize> PublicationPermitArena<N> {
             publication,
             trampoline,
         };
-        ObjectRef::new(HandleType::KernelPermit, slot as u32, generation)
-            .ok_or(KernelStatus::ResourceExhausted)
+        PublicationPermitId::new(slot as u32, generation).ok_or(KernelStatus::ResourceExhausted)
     }
 
     fn prepared(
         &self,
-        permit: ObjectRef,
+        permit: PublicationPermitId,
         endpoint: ObjectRef,
         provider: ObjectRef,
     ) -> Result<(EndpointPublication, PermitIssuer, u32), KernelStatus> {
-        if permit.kind != HandleType::KernelPermit {
-            return Err(KernelStatus::WrongHandleType);
-        }
         let slot = permit.slot as usize;
         if slot >= N {
             return Err(KernelStatus::InvalidHandle);
@@ -196,7 +212,7 @@ impl<const N: usize> PublicationPermitArena<N> {
         }
     }
 
-    fn consumed_epoch(&self, permit: ObjectRef) -> Result<u64, KernelStatus> {
+    fn consumed_epoch(&self, permit: PublicationPermitId) -> Result<u64, KernelStatus> {
         let slot = permit.slot as usize;
         match self.slots.get(slot) {
             Some(PublicationPermitSlot::Consumed {
@@ -207,7 +223,7 @@ impl<const N: usize> PublicationPermitArena<N> {
         }
     }
 
-    fn mark_consumed(&mut self, permit: ObjectRef, generation: u32, endpoint_epoch: u64) {
+    fn mark_consumed(&mut self, permit: PublicationPermitId, generation: u32, endpoint_epoch: u64) {
         self.slots[permit.slot as usize] = PublicationPermitSlot::Consumed {
             generation,
             endpoint_epoch,
@@ -457,7 +473,7 @@ impl<
         &mut self,
         permits: &mut PublicationPermitArena<PERMITS>,
         identities: &I,
-        permit: ObjectRef,
+        permit: PublicationPermitId,
         endpoint: ObjectRef,
         provider: ObjectRef,
     ) -> Result<u64, KernelStatus> {

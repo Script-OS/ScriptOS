@@ -292,12 +292,17 @@ impl<const N: usize> HandleTable<N> {
     }
 
     /// 原地收窄。raw handle 不变，因为同一 slot 中的权限只会减少。
+    /// StartPermit 唯一所有权：Restrict 在 HandleTable 最终授权入口拒绝，
+    /// 不依赖外层 dispatcher wrapper。
     pub fn restrict(
         &mut self,
         handle: RawHandle,
         requested: GrantBounds,
     ) -> Result<(), KernelStatus> {
         let (slot, capability) = self.locate(handle)?;
+        if capability.object.kind == HandleType::StartPermit {
+            return Err(KernelStatus::OperationDenied);
+        }
         let narrowed = capability
             .grant
             .restrict(requested)
@@ -310,7 +315,8 @@ impl<const N: usize> HandleTable<N> {
     }
 
     /// same-process Duplicate；borrowed source 的副本保留相同 BorrowScope，不能
-    /// 通过 duplicate 逃出 invocation 生命周期。
+    /// 通过 duplicate 逃出 invocation 生命周期。StartPermit 唯一所有权：
+    /// Duplicate 在 HandleTable 最终授权入口拒绝，不依赖外层 dispatcher wrapper。
     pub fn duplicate<O: ObjectAccess>(
         &mut self,
         handle: RawHandle,
@@ -318,6 +324,9 @@ impl<const N: usize> HandleTable<N> {
         objects: &mut O,
     ) -> Result<RawHandle, KernelStatus> {
         let (_, source) = self.locate(handle)?;
+        if source.object.kind == HandleType::StartPermit {
+            return Err(KernelStatus::OperationDenied);
+        }
         let duplicate = Capability {
             object: source.object,
             grant: source.grant.restrict(requested).map_err(map_narrow_error)?,
@@ -753,6 +762,11 @@ fn prepare_handle_reservations<O: ObjectAccess, const S: usize, const T: usize>(
         if capability.is_borrowed() {
             return Err(KernelStatus::OperationDenied);
         }
+        // StartPermit 只能作为 exact-generation Move attachment 转交唯一
+        // 所有权；Delegate/Borrow 会在任何 transfer 路径上泄漏或复制观察权。
+        if capability.object.kind == HandleType::StartPermit && request.mode != TransferMode::Move {
+            return Err(KernelStatus::OperationDenied);
+        }
         let grant = match request.mode {
             TransferMode::Borrow | TransferMode::Move => capability
                 .grant
@@ -983,7 +997,9 @@ pub fn abort_initial_handles<O: ObjectAccess, const S: usize, const T: usize>(
 }
 
 fn validate_initial_operation(operation: ObjectRef) -> Result<(), KernelStatus> {
-    if operation.kind != HandleType::KernelPermit {
+    // InitialHandle staging 的 operation key 只接受 exact StartPermit；
+    // PublicationPermit 与其它对象一律 WrongHandleType，不能错型调用。
+    if operation.kind != HandleType::StartPermit {
         return Err(KernelStatus::WrongHandleType);
     }
     Ok(())
@@ -1563,14 +1579,24 @@ pub fn dispatch_cap_invoke<O: ObjectAccess, const N: usize>(
         operation if operation == META_OPERATION_CLOSE.0 => table
             .close(request.target, objects)
             .map(|()| RawHandle::INVALID),
-        operation if operation == META_OPERATION_RESTRICT.0 => {
-            read_grant_restriction(table, objects, request.descriptor, now)
-                .and_then(|requested| table.restrict(request.target, requested))
-                .map(|()| RawHandle::INVALID)
-        }
-        operation if operation == META_OPERATION_DUPLICATE.0 => {
-            read_grant_restriction(table, objects, request.descriptor, now)
-                .and_then(|requested| table.duplicate(request.target, requested, objects))
+        operation
+            if operation == META_OPERATION_RESTRICT.0
+                || operation == META_OPERATION_DUPLICATE.0 =>
+        {
+            match reject_start_permit_meta(table, request.target) {
+                Err(status) => Err(status),
+                Ok(()) => {
+                    if operation == META_OPERATION_RESTRICT.0 {
+                        read_grant_restriction(table, objects, request.descriptor, now)
+                            .and_then(|requested| table.restrict(request.target, requested))
+                            .map(|()| RawHandle::INVALID)
+                    } else {
+                        read_grant_restriction(table, objects, request.descriptor, now).and_then(
+                            |requested| table.duplicate(request.target, requested, objects),
+                        )
+                    }
+                }
+            }
         }
         _ => match table.locate(request.target) {
             Ok(_) => Err(KernelStatus::UnsupportedOperation),
@@ -1585,6 +1611,20 @@ pub fn dispatch_cap_invoke<O: ObjectAccess, const N: usize>(
         Err(status) => TrapResultWords {
             words: [status as u64, 0, 0, 0],
         },
+    }
+}
+
+/// StartPermit 唯一所有权：Restrict/Duplicate 一律拒绝，不读取 restriction
+/// buffer（无副作用）。无法定位 target 时交给原路径产生错误。
+fn reject_start_permit_meta<const N: usize>(
+    table: &HandleTable<N>,
+    target: RawHandle,
+) -> Result<(), KernelStatus> {
+    match table.locate(target) {
+        Ok((_, capability)) if capability.object.kind == HandleType::StartPermit => {
+            Err(KernelStatus::OperationDenied)
+        }
+        Ok(_) | Err(_) => Ok(()),
     }
 }
 
@@ -1798,7 +1838,7 @@ mod tests {
     }
 
     fn launch_operation(slot: u32, generation: u32) -> ObjectRef {
-        object(HandleType::KernelPermit, slot, generation)
+        object(HandleType::StartPermit, slot, generation)
     }
 
     #[test]
@@ -2311,6 +2351,118 @@ mod tests {
             table.resolve(duplicate, HandleType::Endpoint, READ),
             Err(KernelStatus::StaleHandle)
         );
+    }
+
+    #[test]
+    fn start_permit_rejects_meta_restrict_duplicate_and_non_move_transfers() {
+        let mut table: HandleTable<3> = HandleTable::new();
+        let permit = table
+            .issue(object(HandleType::StartPermit, 1, 1), grant(READ, 0))
+            .unwrap();
+        let mut objects = FakeObjects::new();
+
+        // Restrict/Duplicate 不读 restriction buffer，直接 OperationDenied。
+        let restricted = dispatch_cap_invoke(
+            &mut table,
+            &mut objects,
+            meta_request(META_OPERATION_RESTRICT, permit, RawHandle::INVALID),
+            Deadline::new(50, 3),
+        );
+        assert_eq!(
+            restricted.words,
+            [KernelStatus::OperationDenied as u64, 0, 0, 0]
+        );
+        let duplicated = dispatch_cap_invoke(
+            &mut table,
+            &mut objects,
+            meta_request(META_OPERATION_DUPLICATE, permit, RawHandle::INVALID),
+            Deadline::new(50, 3),
+        );
+        assert_eq!(duplicated.words[0], KernelStatus::OperationDenied as u64);
+        assert_eq!(table.occupied(), 1);
+        assert_eq!(objects.retains, 0);
+
+        // Delegate/Borrow 在 transfer 准备阶段拒绝；Move 允许 exact 转交。
+        let mut target: HandleTable<2> = HandleTable::new();
+        assert_eq!(
+            prepare_initial_handles(
+                &mut table,
+                &mut target,
+                &[TransferRequest {
+                    source: permit,
+                    mode: TransferMode::Delegate,
+                    requested: bounds(READ, 0),
+                }],
+                launch_operation(3, 1),
+                &mut objects,
+            ),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(
+            prepare_initial_handles(
+                &mut table,
+                &mut target,
+                &[TransferRequest {
+                    source: permit,
+                    mode: TransferMode::Borrow,
+                    requested: bounds(READ, 0),
+                }],
+                launch_operation(3, 1),
+                &mut objects,
+            ),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(table.occupied(), 1);
+        assert_eq!(target.occupied(), 0);
+        assert_eq!(
+            prepare_initial_handles(
+                &mut table,
+                &mut target,
+                &[TransferRequest {
+                    source: permit,
+                    mode: TransferMode::Move,
+                    requested: bounds(READ, 0),
+                }],
+                launch_operation(3, 1),
+                &mut objects,
+            ),
+            Ok(1)
+        );
+        assert_eq!(table.occupied(), 0);
+        assert_eq!(table.pending(), 1);
+        assert_eq!(target.pending(), 1);
+    }
+
+    #[test]
+    fn start_permit_rejects_restrict_and_duplicate_at_handle_table_methods() {
+        // 安全不变量不依赖 dispatcher wrapper：HandleTable 最终授权入口直接
+        // 拒绝 StartPermit 的 Restrict/Duplicate。
+        let mut table: HandleTable<3> = HandleTable::new();
+        let permit = table
+            .issue(object(HandleType::StartPermit, 1, 1), grant(READ, 0))
+            .unwrap();
+        let mut objects = FakeObjects::new();
+        assert_eq!(
+            table.restrict(permit, bounds(READ, 0)),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(
+            table.duplicate(permit, bounds(READ, 0), &mut objects),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(table.occupied(), 1);
+        assert_eq!(objects.retains, 0);
+        assert_eq!(objects.releases, 0);
+        // 非 StartPermit 的 Restrict/Duplicate 不受影响。
+        let file = table
+            .issue(
+                object(HandleType::File, 2, 1),
+                grant(Rights::from_bits(READ.bits() | WRITE.bits()), 0),
+            )
+            .unwrap();
+        assert_eq!(table.restrict(file, bounds(READ, 0)), Ok(()));
+        let dup = table.duplicate(file, bounds(READ, 0), &mut objects).unwrap();
+        assert!(table.resolve(dup, HandleType::File, READ).is_ok());
     }
 
     #[test]

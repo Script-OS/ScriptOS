@@ -5,7 +5,7 @@
 //! AddressSpace、首 Thread 和 initial handles 一次发布为 Live。
 //!
 //! 内核绑定 ProcessId，PM 不能补填身份。StartPermit 只能由 Assembler 或
-//! BootServiceSet 密封；permit 是内部 generational KernelPermit，不规定尚未定稿
+//! BootServiceSet 密封；permit 是内部 generational StartPermit，不规定尚未定稿
 //! 的外部 wire 位宽。production `create_process` 仍是迁移支架，不得自称走本路径。
 //! D90 freeze/reclaim/finalize 是同一 authority 的下一提交点，也不接入生产
 //! `exit_process`。freeze 可同时终结该进程的 WaitCore waiter。
@@ -565,7 +565,7 @@ impl<const PROCESSES: usize, const THREADS: usize, const PERMITS: usize, const H
             _ => unreachable!("selected permit slot must be vacant"),
         };
         let permit = ObjectRef::new(
-            HandleType::KernelPermit,
+            HandleType::StartPermit,
             permit_slot as u32,
             permit_generation,
         )
@@ -1473,7 +1473,7 @@ impl<const PROCESSES: usize, const THREADS: usize, const PERMITS: usize, const H
     }
 
     fn locate_permit(&self, permit: ObjectRef) -> Result<usize, KernelStatus> {
-        locate_kind(permit, HandleType::KernelPermit, PERMITS)?;
+        locate_kind(permit, HandleType::StartPermit, PERMITS)?;
         let slot = permit.slot as usize;
         match self.permits[slot] {
             PermitSlot::Vacant { next_generation: 1 } => Err(KernelStatus::InvalidHandle),

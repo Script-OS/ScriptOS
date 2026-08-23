@@ -119,13 +119,19 @@ pub enum HandleType {
     Buffer = 6,
     SharedRegion = 7,
     Clock = 8,
-    KernelPermit = 9,
+    /// 一次线性启动许可（D113）。只能作为 exact-generation Move attachment
+    /// 转交唯一所有权；Restrict/Duplicate/Delegate/Borrow 一律拒绝。
+    StartPermit = 9,
     HiveBaseGateway = 10,
     ByteSource = 11,
     ByteSink = 12,
     Namespace = 13,
     Directory = 14,
     File = 15,
+    /// 密封/绑定的地址空间（D113 StartPrepare 的唯一 Move attachment）。
+    AddressSpace = 16,
+    /// 长期 scoped 启动权威（D113 StartPrepare 的 target type）。
+    LaunchAuthority = 17,
 }
 
 impl HandleType {
@@ -139,13 +145,15 @@ impl HandleType {
             6 => Some(Self::Buffer),
             7 => Some(Self::SharedRegion),
             8 => Some(Self::Clock),
-            9 => Some(Self::KernelPermit),
+            9 => Some(Self::StartPermit),
             10 => Some(Self::HiveBaseGateway),
             11 => Some(Self::ByteSource),
             12 => Some(Self::ByteSink),
             13 => Some(Self::Namespace),
             14 => Some(Self::Directory),
             15 => Some(Self::File),
+            16 => Some(Self::AddressSpace),
+            17 => Some(Self::LaunchAuthority),
             _ => None,
         }
     }

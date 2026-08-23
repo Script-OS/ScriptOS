@@ -14,8 +14,9 @@ use crate::capability::{
     TransferRequest,
 };
 use crate::endpoint::{
-    EndpointArena, EndpointAuthority, EndpointPublication, PublicationPermitArena, ENDPOINT_INVOKE,
-    ENDPOINT_RECEIVE, ENDPOINT_REQUEST_AVAILABLE, ENDPOINT_SEND,
+    EndpointArena, EndpointAuthority, EndpointPublication, PublicationPermitArena,
+    PublicationPermitId, ENDPOINT_INVOKE, ENDPOINT_RECEIVE, ENDPOINT_REQUEST_AVAILABLE,
+    ENDPOINT_SEND,
 };
 use crate::invocation::{
     CallId, InvocationArena, InvocationAuthority, InvocationBinding, InvocationRequest,
@@ -227,7 +228,7 @@ impl<
         &mut self,
         permits: &mut PublicationPermitArena<PERMITS>,
         identities: &I,
-        permit: ObjectRef,
+        permit: PublicationPermitId,
         endpoint: ObjectRef,
         provider: ObjectRef,
     ) -> Result<u64, KernelStatus> {
