@@ -182,8 +182,7 @@ _enter_user:
     .option pop
 
 # ---------------------------------------------------------------------------
-# S1（docs/roadmap/milestones/closed-world-cutover.md §15.1 / docs/architecture/kernel/process-thread-and-scheduling.md §2.21.8，D102 首次落地）：kernel-owned
-# idle context。ready queue 为空是事件驱动系统的正常状态：内核在提交
+# kernel-owned idle context（docs/architecture/kernel/process-thread-and-scheduling.md §2.21.8，D102 首次落地）。ready queue 为空是事件驱动系统的正常状态：内核在提交
 # 阻塞/轮转后发现无 Ready Thread 时，离开 trap 临界区（放弃被阻塞
 # Thread 的 kernel stack--其 frame 已完整保存），切到本独立 idle 栈执行
 # idle_main（WFI 等待定时器/外部中断唤醒）。禁止在 trap handler 内直接

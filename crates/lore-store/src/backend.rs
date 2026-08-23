@@ -113,8 +113,10 @@ impl MemBackend {
 }
 
 // ---------------------------------------------------------------------------
-// DiskBackend：权威副本在块设备（STORE-DISK）。对象 log 按扇区追加，
-// 工作集 = 堆上的地址索引。不是 FAT。
+// DiskBackend：权威副本在块设备。对象 log 按扇区追加，
+// 工作集 = 堆上的地址索引。不是 FAT。当前仅 host-tested sector
+// backend（MemSectors）；未来由正式 typed block data plane
+// （DEV-1/STORE-1）接入。
 // ---------------------------------------------------------------------------
 
 /// lore.img LBA0 魔数（ASCII "LORE" 小端）。
@@ -138,7 +140,8 @@ const SUPER_OFF_PUTS1: usize = 72;
 const SUPER_OFF_DEDUP0: usize = 80;
 const SUPER_OFF_DEDUP1: usize = 88;
 
-/// 512B 扇区回调（guest = blk disk_id=2；host 测试 = [`MemSectors`]）。
+/// 512B 扇区回调（当前仅 host-tested sector backend（[`MemSectors`]）；
+/// 未来由正式 typed block data plane（DEV-1/STORE-1）接入）。
 pub trait SectorIo {
     fn read(&self, lba: u64, buf: &mut [u8; 512]) -> Result<(), BackendError>;
     fn write(&self, lba: u64, buf: &[u8; 512]) -> Result<(), BackendError>;

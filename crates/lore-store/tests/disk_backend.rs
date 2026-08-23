@@ -1,4 +1,6 @@
-//! STORE-DISK：`DiskBackend` host 语义（去重 / 半区 claim / 重挂载可见）。
+//! `DiskBackend` host 语义（去重 / 半区 claim / 重挂载可见）。
+//! 当前仅 host-tested sector backend（MemSectors）；未来由正式
+//! typed block data plane（DEV-1/STORE-1）接入。
 
 use lore_store::backend::{DiskBackend, MemSectors, StoreBackend};
 use lore_store::Hash;

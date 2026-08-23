@@ -31,8 +31,6 @@ pub const SECTOR_SIZE: usize = 512;
 
 /// W 块内环基址偏移（4KiB 对齐；QueuePFN = `(W_GPA + BLK_VIRTIO_OFF) >> 12`）。
 pub const BLK_VIRTIO_OFF: usize = 0x1_0000;
-/// 第二台 virtio-blk（disk_id=2 lore raw）的环，紧随第一台 4KiB 页。
-pub const BLK_VIRTIO_OFF2: usize = BLK_VIRTIO_OFF + 0x1000;
 
 // ---- 环内布局（相对 BLK_VIRTIO_OFF；legacy 三环连续） ----
 /// 描述符表（16 × 16B = 256B）。

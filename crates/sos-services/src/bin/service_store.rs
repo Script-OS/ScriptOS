@@ -41,13 +41,9 @@ use core::panic::PanicInfo;
 
 global_asm!(include_str!("../../entry.S"));
 
-use lore_store::backend::{BackendError, BackendStats, DiskBackend, SectorIo, StoreBackend};
+use lore_store::backend::{BackendError, BackendStats, StoreBackend};
 use lore_store::{Error as LoreError, Hash, Repo};
 use shared::{Error, Message};
-use sos_services::blk_protocol::{
-    BLK_PID, BLOCK_SIZE as BLK_SEC, CMD_READ as BLK_CMD_READ, CMD_SIZE as BLK_CMD_SIZE,
-    CMD_WRITE as BLK_CMD_WRITE, DISK_ID_OFF_RW, DISK_ID_OFF_SIZE, DISK_LORE, ERR_SUCCESS as BLK_OK,
-};
 use sos_services::bump::BumpAllocator;
 use sos_services::cap_protocol::{CAP_STORE_READ, CMD_CAP_QUERY};
 use sos_services::clean;
@@ -207,192 +203,6 @@ impl StoreBackend for RamBackend {
     }
 }
 
-/// blk disk_id=2 扇区回调。bounce = store 第一块 MM（已映射）。
-struct BlkSectors {
-    bounce_hpa: usize,
-    bounce_va: usize,
-    sectors: u64,
-}
-
-impl BlkSectors {
-    fn probe() -> Option<Self> {
-        let hpa = unsafe { (*BLOCK_HPAS.0.get())[0] };
-        if hpa == 0 {
-            return None;
-        }
-        let mut req = Message::new();
-        req.payload[0] = BLK_CMD_SIZE;
-        req.payload[DISK_ID_OFF_SIZE..DISK_ID_OFF_SIZE + 4]
-            .copy_from_slice(&DISK_LORE.to_le_bytes());
-        if syscall::ipc_send(BLK_PID, &req) != Error::Success {
-            return None;
-        }
-        let reply = wait_blk_reply(BLK_CMD_SIZE)?;
-        let err = u32::from_le_bytes([
-            reply.payload[4],
-            reply.payload[5],
-            reply.payload[6],
-            reply.payload[7],
-        ]);
-        if err != BLK_OK {
-            return None;
-        }
-        let sectors = u64::from_le_bytes([
-            reply.payload[8],
-            reply.payload[9],
-            reply.payload[10],
-            reply.payload[11],
-            reply.payload[12],
-            reply.payload[13],
-            reply.payload[14],
-            reply.payload[15],
-        ]);
-        if sectors == 0 {
-            return None;
-        }
-        Some(BlkSectors {
-            bounce_hpa: hpa,
-            bounce_va: STORE_BLOCK_VAS[0],
-            sectors,
-        })
-    }
-
-    fn xfer(&self, lba: u64, write: bool, buf: &mut [u8; 512]) -> Result<(), BackendError> {
-        if write {
-            // SAFETY：bounce 是本进程已映射的 MM 块起始 512B。
-            unsafe {
-                core::ptr::copy_nonoverlapping(buf.as_ptr(), self.bounce_va as *mut u8, 512);
-            }
-        }
-        let mut req = Message::new();
-        req.payload[0] = if write { BLK_CMD_WRITE } else { BLK_CMD_READ };
-        req.payload[4..12].copy_from_slice(&lba.to_le_bytes());
-        req.payload[12..20].copy_from_slice(&(self.bounce_hpa as u64).to_le_bytes());
-        req.payload[20..24].copy_from_slice(&0u32.to_le_bytes());
-        req.payload[DISK_ID_OFF_RW..DISK_ID_OFF_RW + 4].copy_from_slice(&DISK_LORE.to_le_bytes());
-        if syscall::ipc_send(BLK_PID, &req) != Error::Success {
-            return Err(BackendError::new("blk ipc send failed"));
-        }
-        let reply = wait_blk_reply(req.payload[0]).ok_or(BackendError::new("blk ipc no reply"))?;
-        let err = u32::from_le_bytes([
-            reply.payload[4],
-            reply.payload[5],
-            reply.payload[6],
-            reply.payload[7],
-        ]);
-        if err != BLK_OK {
-            return Err(BackendError::new("blk I/O error"));
-        }
-        if !write {
-            unsafe {
-                core::ptr::copy_nonoverlapping(self.bounce_va as *const u8, buf.as_mut_ptr(), 512);
-            }
-        }
-        let _ = BLK_SEC;
-        Ok(())
-    }
-}
-
-impl SectorIo for BlkSectors {
-    fn read(&self, lba: u64, buf: &mut [u8; 512]) -> Result<(), BackendError> {
-        self.xfer(lba, false, buf)
-    }
-    fn write(&self, lba: u64, buf: &[u8; 512]) -> Result<(), BackendError> {
-        let mut tmp = [0u8; 512];
-        tmp.copy_from_slice(buf);
-        self.xfer(lba, true, &mut tmp)
-    }
-    fn sectors(&self) -> u64 {
-        self.sectors
-    }
-}
-
-fn wait_blk_reply(cmd: u8) -> Option<Message> {
-    loop {
-        let reply = recv_reply();
-        if reply.sender as usize == BLK_PID && reply.payload[0] == cmd {
-            return Some(reply);
-        }
-        if !quiet() {
-            putstr("[sos-services] service-store: unexpected message during blk wait (payload[0]=");
-            putdec(reply.payload[0] as usize);
-            putstr(") — ignored\n");
-        }
-    }
-}
-
-enum Inner {
-    Ram(RamBackend),
-    Disk(DiskBackend<BlkSectors>),
-}
-
-/// E2b 时 blk 还没起来 → RAM；NORMAL 首次 put 时 blk 已在 → raw。
-/// VERIFY 已有对象则不切换，避免丢掉 E2b 证据。
-struct SwitchingBackend {
-    inner: Inner,
-}
-
-impl SwitchingBackend {
-    fn new() -> Self {
-        SwitchingBackend {
-            inner: Inner::Ram(RamBackend::new()),
-        }
-    }
-
-    fn promote(&mut self) {
-        if matches!(self.inner, Inner::Disk(_)) {
-            return;
-        }
-        let empty = match &self.inner {
-            Inner::Ram(r) => r.stats().objects == 0,
-            Inner::Disk(_) => return,
-        };
-        if !empty {
-            return;
-        }
-        let Some(secs) = BlkSectors::probe() else {
-            return;
-        };
-        match DiskBackend::mount(secs) {
-            Ok(disk) => {
-                if !quiet() {
-                    putstr("[sos-services] service-store: disk backend ready disk_id=2 part ");
-                    putdec(disk.part() as usize);
-                    putstr("\n");
-                }
-                self.inner = Inner::Disk(disk);
-            }
-            Err(_) => {
-                if !quiet() {
-                    putstr("[sos-services] service-store: disk backend mount failed — stay RAM\n");
-                }
-            }
-        }
-    }
-}
-
-impl StoreBackend for SwitchingBackend {
-    fn get(&self, address: &Hash) -> Result<Option<alloc::vec::Vec<u8>>, BackendError> {
-        match &self.inner {
-            Inner::Ram(r) => r.get(address),
-            Inner::Disk(d) => d.get(address),
-        }
-    }
-    fn put(&mut self, address: &Hash, data: &[u8]) -> Result<bool, BackendError> {
-        self.promote();
-        match &mut self.inner {
-            Inner::Ram(r) => r.put(address, data),
-            Inner::Disk(d) => d.put(address, data),
-        }
-    }
-    fn stats(&self) -> BackendStats {
-        match &self.inner {
-            Inner::Ram(r) => r.stats(),
-            Inner::Disk(d) => d.stats(),
-        }
-    }
-}
-
 /// recv 缓冲。
 struct RecvBuf(UnsafeCell<Message>);
 /// SAFETY：单 hart 顺序执行（VU 进程无多核、无并发路径）。
@@ -437,8 +247,8 @@ pub extern "C" fn rust_main() -> ! {
         putstr("[sos-services] service-store: go received, booting 3 x 2MiB RAM backend\n");
     }
     boot_blocks();
-    let backend = SwitchingBackend::new();
-    let mut repo: Repo<SwitchingBackend> = Repo::new(backend);
+    let backend = RamBackend::new();
+    let mut repo: Repo<RamBackend> = Repo::new(backend);
     if !quiet() {
         putstr("[sos-services] service-store: RAM backend ready — 3 blocks @ VA 0x50000000/0x50200000/0x50400000, recv loop\n");
     }
@@ -550,7 +360,7 @@ fn register_as_provider() {
 /// 真实操作分支。checkout 为只读、commit 为 G 场景的唯一写路径、branch
 /// create/switch 为 shell 能力操作的元数据路径（对象只增，不影响已打印的
 /// E2b/F1 证据）。其它命令仍忽略（退出流程不扩大服务面）。
-fn wait_exit_approval(repo: &mut Repo<SwitchingBackend>) -> ! {
+fn wait_exit_approval(repo: &mut Repo<RamBackend>) -> ! {
     loop {
         let msg = unsafe { &mut *RECV.0.get() };
         let err = syscall::ipc_recv(msg);
@@ -649,7 +459,7 @@ fn boot_blocks() {
 }
 
 /// 命令 2：commit(hpa, len)——共享读映射 → E2a Repo 真实提交 → revision 写回。
-fn handle_commit(repo: &mut Repo<SwitchingBackend>, msg: &Message) {
+fn handle_commit(repo: &mut Repo<RamBackend>, msg: &Message) {
     let hpa = u64::from_le_bytes([
         msg.payload[4],
         msg.payload[5],
@@ -733,7 +543,7 @@ fn handle_commit(repo: &mut Repo<SwitchingBackend>, msg: &Message) {
 /// PM（context，运行时可调），本服务**不内嵌任何策略表，只 query**。
 /// 无权限 → ERR_CAP_DENIED 结构化拒绝；授权过期 → ERR_CAP_EXPIRED
 /// （与 CapDenied 结构化区分）；通过 → 正常 checkout。
-fn handle_checkout(repo: &Repo<SwitchingBackend>, msg: &Message) {
+fn handle_checkout(repo: &Repo<RamBackend>, msg: &Message) {
     // ---- D40③ interception 检查点（Task G，D45）：访问点 query PM ----
     let requester = msg.sender as usize;
     let cap_err = pm_cap_query(requester, CAP_STORE_READ);
@@ -811,7 +621,7 @@ fn handle_checkout(repo: &Repo<SwitchingBackend>, msg: &Message) {
 }
 
 /// 命令 4：branch(action, name)——create/switch（分支名 4 字节标签去尾随空格）。
-fn handle_branch(repo: &mut Repo<SwitchingBackend>, msg: &Message) {
+fn handle_branch(repo: &mut Repo<RamBackend>, msg: &Message) {
     let action = u32::from_le_bytes([
         msg.payload[4],
         msg.payload[5],
@@ -859,7 +669,7 @@ fn handle_branch(repo: &mut Repo<SwitchingBackend>, msg: &Message) {
 /// tip 用。回复 err + seq u64 + revision 前 8 字节 u64；完整 32B 地址由本
 /// 日志行打印（puthex_bytes）。分支不存在 → BranchNotFound；tip 空 →
 /// BranchTipEmpty（结构化，不吞没）。
-fn handle_branch_tip(repo: &Repo<SwitchingBackend>, msg: &Message) {
+fn handle_branch_tip(repo: &Repo<RamBackend>, msg: &Message) {
     let tag: [u8; 4] = msg.payload[4..8].try_into().unwrap();
     let name = branch_name(tag);
     let chain = match repo.history(&name) {
@@ -901,7 +711,7 @@ fn handle_branch_tip(repo: &Repo<SwitchingBackend>, msg: &Message) {
 
 /// 命令 5：history(branch)——链条目写入客户端区块 offset 0：
 /// `[u32 count][(u64 seq)(32B revision) × count]`（最新在前）。
-fn handle_history(repo: &Repo<SwitchingBackend>, msg: &Message) {
+fn handle_history(repo: &Repo<RamBackend>, msg: &Message) {
     let hpa = u64::from_le_bytes([
         msg.payload[4],
         msg.payload[5],
@@ -959,7 +769,7 @@ fn handle_history(repo: &Repo<SwitchingBackend>, msg: &Message) {
 /// 命令 6：done——回 ack → 打印 final stats（E2b 证据行）→ bye → **F1 起
 /// 保留 3 块存活**（装配器还需要本服务 commit/checkout 图与包对象；区块
 /// 回收与退出改由 F1 末 pm 退出协议执行，D43）。
-fn handle_done(repo: &mut Repo<SwitchingBackend>, _msg: &Message) {
+fn handle_done(repo: &mut Repo<RamBackend>, _msg: &Message) {
     reply(CMD_DONE, ERR_SUCCESS, 0, 0);
     let stats = repo.stats();
     putstr("[sos-services] service-store: E2b final stats — objects ");

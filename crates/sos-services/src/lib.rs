@@ -858,8 +858,6 @@ pub mod blk_protocol {
     pub const DISK_RAM: u32 = 0;
     /// virtio-blk 第二盘（FAT `/disk`）。
     pub const DISK_VIRTIO: u32 = 1;
-    /// virtio-blk 第三盘（lore 对象 raw，STORE-DISK）。
-    pub const DISK_LORE: u32 = 2;
     /// CMD_READ/WRITE 的 disk_id 偏移。
     pub const DISK_ID_OFF_RW: usize = 24;
     /// CMD_SIZE 的 disk_id 偏移。
@@ -919,8 +917,8 @@ pub mod blk_protocol {
 #[cfg(test)]
 mod blk_disk_id_tests {
     use super::blk_protocol::{
-        disk_id, CMD_READ, CMD_SIZE, CMD_WRITE, DISK_ID_OFF_RW, DISK_ID_OFF_SIZE, DISK_LORE,
-        DISK_RAM, DISK_VIRTIO,
+        disk_id, CMD_READ, CMD_SIZE, CMD_WRITE, DISK_ID_OFF_RW, DISK_ID_OFF_SIZE, DISK_RAM,
+        DISK_VIRTIO,
     };
 
     #[test]
@@ -940,8 +938,6 @@ mod blk_disk_id_tests {
         assert_eq!(disk_id(CMD_SIZE, &p), DISK_RAM);
         p[DISK_ID_OFF_SIZE..DISK_ID_OFF_SIZE + 4].copy_from_slice(&DISK_VIRTIO.to_le_bytes());
         assert_eq!(disk_id(CMD_SIZE, &p), DISK_VIRTIO);
-        p[DISK_ID_OFF_RW..DISK_ID_OFF_RW + 4].copy_from_slice(&DISK_LORE.to_le_bytes());
-        assert_eq!(disk_id(CMD_READ, &p), DISK_LORE);
     }
 }
 

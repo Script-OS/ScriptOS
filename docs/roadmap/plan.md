@@ -657,7 +657,8 @@ CORE-1/P0-B/P0-C 只保留 IMPLEMENTED 证据，不构成第二条执行主线�
 ### STORE-1 persistent raw store 与 BootSession
 
 - **Status**：`IMPLEMENTED`
-- **Evidence limit**：当前 `DiskBackend` host 去重/分区/重挂载和 QEMU raw 接入候选存在；尚未证明 typed block data plane、单一权威、boot recovery 与 durable receipt，因此不是 `VERIFIED`。
+- **Evidence limit**：当前 `DiskBackend` 仅存在 host 去重/分区/重挂载机制证据（QEMU 生产接入已于 2026-08-23 撤回）；尚未证明 typed block data plane、单一权威、boot recovery 与 durable receipt，因此不是 `VERIFIED`。
+- **Progress（2026-08-23，生产接入撤回）**：按用户裁决撤回 37e2bb1 的 raw virtio DiskBackend 生产接入（service-store/service-blk 接线与 run.sh 第二台 lore raw 盘），`pid_message_ipc` 债务回落至基线；lore raw disk 仅保留 host 侧机制证据（lore-store host tests），正式路径（EndpointHandle + DeviceHandle/BufferHandle）完成前不再进入生产 QEMU 服务链。
 - **Depends on**：DEV-1、BOOT-1。
 - **Goal**：raw store 承载 immutable objects、workspace data、journals、refs 和 BootSession；RAM backend 仅显式 recovery/test，不能静默 NORMAL fallback。
 - **Required gates**：T1–T6；断电点、journal replay、corruption、两 workspace 隔离、flush/barrier、open/closed session、重挂载对象与引用一致。

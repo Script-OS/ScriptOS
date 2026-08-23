@@ -50,12 +50,6 @@ global_asm!(
 );
 global_asm!(include_str!("p1.S"));
 global_asm!(include_str!("p2.S"));
-// S1（docs/roadmap/milestones/closed-world-cutover.md §15.1）：new-ABI 自测程序（'A' 模式装载；ClockEpoch 经
-// proc::PRODUCTION_CLOCK_EPOCH 单一来源注入，不手抄第二份）。
-global_asm!(
-    include_str!("abi_probe.S"),
-    sos_probe_clock_epoch = const crate::proc::PRODUCTION_CLOCK_EPOCH,
-);
 
 // 进程映像（PIC 汇编嵌入内核镜像，内核复制到用户 HPA；服务二进制由
 // QEMU -device loader 装配期装入，不经此处复制）
@@ -64,9 +58,6 @@ extern "C" {
     static p1_end: u8;
     static p2_start: u8;
     static p2_end: u8;
-    static abi_probe_start: u8;
-    static abi_probe_end: u8;
-    static abi_probe_time: u8;
 }
 
 /// 内核入口（VS 模式，hivebase sret 进入；镜像已由 QEMU loader 装入）。
@@ -77,64 +68,25 @@ pub extern "C" fn rust_main(_hartid: usize, _opaque: usize) -> ! {
     // 先复制进程映像到用户 HPA（此时 satp 尚未启用、内核处于 Bare 直写阶段；
     // 启用页表后用户页 U=1，内核无 SUM 权限写用户页会 store page fault）。
     // service-pm 与 client-test 镜像已由 QEMU -device loader 装入（run.sh）。
-    //
-    // S1（docs/roadmap/milestones/closed-world-cutover.md §15.1）：'A' = ABI 锚点模式--只装载 new-ABI 自测程序（旧
-    // 路径哑载体：内核镜像内嵌 -> copy_image -> 旧 create_process 原语），
-    // 不启动任何旧世界服务/演示进程；QEMU 由 harness 外部 timeout + pkill
-    // 退出（S1-S6 纪律，POWER 完整形态留 S7）。
-    if mmu::boot_mode_byte() == b'A' {
-        unsafe {
-            copy_image(
-                mmu::ABI_PROBE_HPA,
-                &raw const abi_probe_start,
-                &raw const abi_probe_end,
-            );
-            // 探针进程无 time 视图 handle（空 handle table），内核在镜像内
-            // 固定 slot 写入 boot 时刻 mtime 快照，供其构造绝对 deadline。
-            let time_slot = (mmu::ABI_PROBE_HPA
-                + (&raw const abi_probe_time as usize - &raw const abi_probe_start as usize))
-                as *mut u64;
-            core::ptr::write_volatile(time_slot, csr::rdtime() as u64);
-        }
-        putstr("[sos-kernel] ABI probe image copied to ");
-        puthex(mmu::ABI_PROBE_HPA);
-        putstr(" (native ABI v1, 'A' anchor mode)\n");
-    } else {
-        unsafe {
-            copy_image(mmu::P1_HPA, &raw const p1_start, &raw const p1_end);
-            copy_image(mmu::P2_HPA, &raw const p2_start, &raw const p2_end);
-        }
-        putstr("[sos-kernel] process images copied: P1 -> ");
-        puthex(mmu::P1_HPA);
-        putstr(" (VA ");
-        puthex(mmu::P1_VBASE);
-        putstr("), P2 -> ");
-        puthex(mmu::P2_HPA);
-        putstr(" (VA ");
-        puthex(mmu::P2_VBASE);
-        putstr(")\n");
+    unsafe {
+        copy_image(mmu::P1_HPA, &raw const p1_start, &raw const p1_end);
+        copy_image(mmu::P2_HPA, &raw const p2_start, &raw const p2_end);
     }
+    putstr("[sos-kernel] process images copied: P1 -> ");
+    puthex(mmu::P1_HPA);
+    putstr(" (VA ");
+    puthex(mmu::P1_VBASE);
+    putstr("), P2 -> ");
+    puthex(mmu::P2_HPA);
+    putstr(" (VA ");
+    puthex(mmu::P2_VBASE);
+    putstr(")\n");
 
     mmu::init();
     proc::init();
     putstr("[sos-kernel] satp = ");
     puthex(csr::read_satp());
     putstr(" (Sv39 active: kernel U=0, user U=1)\n");
-
-    // S1（docs/roadmap/milestones/closed-world-cutover.md §15.1）：'A' 模式只创建 new-ABI 自测进程（空 handle table，
-    // ecall 进 formal dispatcher；D112 双 dispatcher 窗口的 QEMU 锚点）。
-    if mmu::mode_abi() {
-        proc::create_process_native(
-            mmu::ABI_PROBE_HPA,
-            image_len(&raw const abi_probe_start, &raw const abi_probe_end),
-            mmu::ABI_PROBE_VBASE,
-        )
-        .expect("ABI probe must be created");
-        putstr("[sos-kernel] scheduler: ABI probe (native ABI v1, slot 0) @ ");
-        puthex(mmu::ABI_PROBE_VBASE);
-        putstr(", entering via sret (kernel idle WFI after sleep-until)\n");
-        trap::start_scheduler(); // 不返回
-    }
 
     // 创建 P1（slot 0）、service-pm（slot 1 = well-known pid 1，D33）、
     // service-mm（slot 2 = well-known pid 2，D34）、service-ipc-reg

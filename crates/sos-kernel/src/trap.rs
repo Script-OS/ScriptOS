@@ -84,12 +84,6 @@ static mut D1_PM_EXITED: bool = false;
 /// process_exit）——D2 场景编排的终局信号（同上，非内核常驻策略）。
 static mut D2_IP_EXITED: bool = false;
 
-/// S1（docs/roadmap/milestones/closed-world-cutover.md §15.1）ABI 锚点编排状态：'A' 模式 QEMU 锚点判定行的驱动标志
-/// （与 C1/C2/D1/D2 证据标志同属验证编排，非内核常驻策略；S3 双 dispatcher
-/// 窗口收口时随判定集退役）。formal wait 唤醒交付后置位，下一次 formal
-/// ecall 打印 post-wake 锚点行并清零。
-static mut ABI_WAKE_DELIVERED: bool = false;
-
 fn slice_count() -> usize {
     unsafe { SLICE_COUNT }
 }
@@ -114,16 +108,15 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
             csr::write_sip(csr::read_sip() & !(1 << 6));
             let slice = slice_count() + 1;
             set_slice_count(slice);
-            // S1（docs/architecture/kernel/process-thread-and-scheduling.md §2.21.8）：到期 wait 先于轮转终结（唯一 terminal CAS；
+            // （docs/architecture/kernel/process-thread-and-scheduling.md §2.21.8）：到期 wait 先于轮转终结（唯一 terminal CAS；
             // 此前真正 Waiting 的 Thread 各入 Ready 一次，结果写入该
             // Thread 自己的 kernel-owned TrapFrame）。旧世界无 formal wait，
             // 本调用无状态变化（确定性 O(Thread) 扫描）。
             expire_due_and_deliver(proc::wait_core());
             // Task K（NORMAL）：C1/C2 证据行与 timer tick/switch 行 = 场景
             // 噪音类（NORMAL 下 P1/P2 静默、无交替输出，证据文案失真），
-            // 源头抑制；PANIC/fatal/死亡记录/SRST 行保持可见。'A' 模式
-            // （S1）无 P1/P2 演示进程，同样不打印场景证据。
-            if !crate::mmu::mode_normal() && !crate::mmu::mode_abi() {
+            // 源头抑制；PANIC/fatal/死亡记录/SRST 行保持可见。
+            if !crate::mmu::mode_normal() {
                 if slice >= TOTAL_SLICES_C1 && !unsafe { C1_DONE_PRINTED } {
                     // C1 证据行（文案与 C1 保持一致；此后继续运行至 D1 收尾）
                     unsafe { C1_DONE_PRINTED = true };
@@ -164,12 +157,12 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
             proc::switch_to_thread(next_thread);
             let next_process = proc::thread_process(next_thread);
             // 编程下一片定时器（ecall → HS 转发 set_timer → M 写 mtimecmp）
-            // S1：timer 编程 = min(下一时间片, 最早 formal wait deadline)
+            // timer 编程 = min(下一时间片, 最早 formal wait deadline)
             //（ecall -> HS 转发 set_timer -> M 写 mtimecmp；旧世界无
             // formal wait 时与原 TIME_SLICE 编程逐字等价）。
             program_timer_earliest();
             // Task K（NORMAL）：timer tick/switch 行 = 噪音类，源头抑制。
-            if !crate::mmu::mode_normal() && !crate::mmu::mode_abi() {
+            if !crate::mmu::mode_normal() {
                 putstr("[sos-kernel] timer tick ");
                 putstr(crate::console::putdec_str(slice));
                 putstr(": switch to ");
@@ -196,12 +189,12 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
             // ecall from U（VU syscall，编号见 shared/）
             let cur_thread = proc::current_thread();
             let cur = proc::current_process();
-            // D112 双 dispatcher 窗口（S1，docs/roadmap/milestones/closed-world-cutover.md §15.1）：ScriptOsNative
-            // 进程的 ecall 一律进入 formal dispatcher（a7=0/1/2；未知值/
-            // 未知操作/错型 handle 无副作用结构化失败，不杀进程）。两个
-            // 世界按进程 ABI class 分流，不按编号猜测；旧进程行为逐字
-            // 不变。**S3 删除标记**：旧 dispatcher 退役时本分流移除，
-            // formal dispatcher 成为唯一路径。
+            // 迁移支架（docs/roadmap/milestones/closed-world-cutover.md C7
+            // 原子切换）：ScriptOsNative 进程的 ecall 一律进入 formal
+            // dispatcher（a7=0/1/2；未知值/未知操作/错型 handle 无副作用
+            // 结构化失败，不杀进程）。两个世界按进程 ABI class 分流，不按
+            // 编号猜测；旧进程行为逐字不变。C7 旧 dispatcher 原子切换删除时
+            // 本分流移除，formal dispatcher 成为唯一路径。
             if proc::process_abi(cur) == proc::ProcessAbi::ScriptOsNative {
                 return formal_dispatch(cur_thread, cur);
             }
@@ -490,12 +483,12 @@ fn death_switch(after_thread: usize) -> usize {
 }
 
 // ---------------------------------------------------------------------------
-// S1（docs/roadmap/milestones/closed-world-cutover.md §15.1）D112 双 dispatcher 窗口：formal Native ABI v1 生产接线。
-// **S3 删除标记**：旧 0-12 dispatcher 退役时，本段成为唯一 trap 分发路径，
-// 与本段互指的窗口期注释（分流点、锚点编排行）随之收口。
+// 迁移支架（docs/roadmap/milestones/closed-world-cutover.md C7 原子切换）：
+// formal Native ABI v1 生产接线。C7 旧 0-12 dispatcher 原子切换删除时，
+// 本段成为唯一 trap 分发路径，与本段互指的窗口期注释（分流点）随之收口。
 // ---------------------------------------------------------------------------
 
-/// S1 生产时间：BootMonotonic 权威（HiveBase D102）接线前，本 boot
+/// 生产时间：BootMonotonic 权威（HiveBase D102）接线前，本 boot
 /// generation 的固定 epoch（`proc::PRODUCTION_CLOCK_EPOCH`）+ mtime ticks
 /// （rdtime 转发，10MHz CLINT）。ClockEpoch 语义不变：deadline epoch 必须
 /// 与当前 epoch 精确相等，不匹配即结构化拒绝。
@@ -524,12 +517,6 @@ fn formal_failure(cur_thread: usize, status: KernelStatus) -> usize {
 /// scause=8 分支）。第一阶段解码失败（未知 a7/保留位/非法形状）无副作用
 /// 结构化失败；三类 logical call 分别进入机制库 formal 路径。
 fn formal_dispatch(cur_thread: usize, cur_process: usize) -> usize {
-    // formal wait 唤醒后的首个 formal ecall = VU 往返完成的可见锚点
-    //（用户态确实恢复执行并观察到内核写回的结果）。
-    if unsafe { ABI_WAKE_DELIVERED } {
-        unsafe { ABI_WAKE_DELIVERED = false };
-        putstr("[sos-kernel] ABI-S1 anchor: post-wake ecall observed - VU roundtrip complete\n");
-    }
     let (a7, words) = {
         let ctx = unsafe { proc::thread_frame_mut(cur_thread) };
         let mut words = [0u64; 7];
@@ -554,25 +541,17 @@ fn formal_dispatch(cur_thread: usize, cur_process: usize) -> usize {
 
 /// `cap_invoke` -> 机制库 meta dispatcher（`capability::dispatch_cap_invoke`）：
 /// Close/Restrict/Duplicate 走真实 HandleTable/ObjectAccess 边界；非 meta
-/// operation 当前无 typed provider（S2 起逐服务接入），空表上的一切 target
-/// 在 table locate 处结构化失败（InvalidHandle/StaleHandle），不落回旧
-/// PID/Message 路径。
+/// operation 当前无 typed provider（typed arena 起逐服务接入），空表上的一切 target
+/// 在 table locate 处结构化失败（InvalidHandle/StaleHandle）。
 fn formal_cap_invoke(
     cur_thread: usize,
     cur_process: usize,
     request: CapInvokeRequest,
 ) -> usize {
     let now = production_now();
-    let target_raw = request.target.raw();
     // SAFETY：单 hart trap 临界区 = Process authority gate。
     let table = unsafe { &mut proc::process_mut(cur_process).handles };
     let result = dispatch_cap_invoke(table, proc::object_authority(), request, now);
-    // 锚点证据行（窗口期）：每次 formal cap_invoke 的结构化结果。
-    putstr("[sos-kernel] ABI-S1 anchor: cap_invoke target=0x");
-    puthex(target_raw as usize);
-    putstr(" -> status=");
-    putdec(result.words[0] as usize);
-    putstr(" (structured)\n");
     formal_return(cur_thread, result.words)
 }
 
@@ -648,7 +627,6 @@ fn formal_wait_control(
                         Ok(Some(deadline)) => ecall_set_timer(deadline.ticks as usize),
                         _ => {}
                     }
-                    putstr("[sos-kernel] ABI-S1 anchor: wait_control sleep-until committed, ready-empty -> kernel idle WFI\n");
                     enter_kernel_idle();
                 }
             }
@@ -658,7 +636,7 @@ fn formal_wait_control(
 
 /// `current_execution`：Yield 完整接线（同 trap 返回语义；无其它 Ready
 /// Thread 时立即返回）。ThreadExit/ProcessExitDeclare 接 D90 生产路径为
-/// S1b 后续切片，窗口内结构化 UnsupportedOperation（不杀进程、不伪造
+/// 后续切片，窗口内结构化 UnsupportedOperation（不杀进程、不伪造
 /// completion record）。
 fn formal_current_execution(
     cur_thread: usize,
@@ -666,7 +644,6 @@ fn formal_current_execution(
 ) -> usize {
     match request.operation {
         CurrentExecutionOperation::Yield => {
-            putstr("[sos-kernel] ABI-S1 anchor: current_execution Yield -> Success\n");
             let ctx = unsafe { proc::thread_frame_mut(cur_thread) };
             ctx.regs[10] = KernelStatus::Success as usize;
             ctx.regs[11] = 0;
@@ -702,7 +679,7 @@ fn wait_result_words(result: WaitResult) -> [u64; 4] {
     ]
 }
 
-/// S1（docs/architecture/kernel/process-thread-and-scheduling.md §2.21.8）：以当前时刻终结全部到期 wait（唯一 terminal CAS），把
+/// （docs/architecture/kernel/process-thread-and-scheduling.md §2.21.8）：以当前时刻终结全部到期 wait（唯一 terminal CAS），把
 /// kernel-owned 结果写回各 Thread 自己的 TrapFrame（a0..a3，不触碰任何
 /// 用户 VA），并使此前真正 Waiting 的 Thread 各入 Ready 一次。
 fn expire_due_and_deliver(waits: &mut proc::ProductionWaitCore) {
@@ -721,18 +698,10 @@ fn expire_due_and_deliver(waits: &mut proc::ProductionWaitCore) {
         frame.regs[12] = result.readiness_sequence as usize;
         frame.regs[13] = result.spec_index as usize;
         proc::make_ready(thread);
-        // 锚点证据行（窗口期）：当前 production 无 waitable source（容量
-        // 0），唤醒只可能来自 deadline 终态。
-        putstr("[sos-kernel] ABI-S1 anchor: wait wake delivered, status=");
-        putdec(result.status as usize);
-        putstr(", thread ");
-        putdec(thread);
-        putstr(" -> Ready\n");
-        unsafe { ABI_WAKE_DELIVERED = true };
     }
 }
 
-/// S1（docs/architecture/kernel/process-thread-and-scheduling.md §2.21.8）：timer 编程 = min(下一时间片, 最早 formal wait deadline)。
+/// （docs/architecture/kernel/process-thread-and-scheduling.md §2.21.8）：timer 编程 = min(下一时间片, 最早 formal wait deadline)。
 /// 调用前必须已完成本轮 expire_due（到期竞态见 formal_wait_control）。
 /// 旧世界无 formal wait 时与 TIME_SLICE 编程逐字等价。
 fn program_timer_earliest() {
@@ -756,7 +725,7 @@ fn enter_kernel_idle() -> ! {
     halt(); // 防御：不可达
 }
 
-/// S1（D102 首次落地）：kernel-owned idle context 主循环。ready queue 为空
+/// （D102 首次落地）kernel-owned idle context 主循环。ready queue 为空
 /// 是事件驱动系统的正常状态，不是死锁：按 docs/architecture/kernel/process-thread-and-scheduling.md §2.21.8 编程最近 deadline 后
 /// WFI（SIE=0，中断只经 WFI 的 pending 语义唤醒，不被取走--kernel domain
 /// sscratch=0 的错误重入确定性 panic，因此禁止在 trap handler 内直接

@@ -78,8 +78,8 @@ impl<const BUFFERS: usize, const BYTES: usize> ObjectAccess for ObjectAuthority<
     }
 }
 
-/// S1 生产接线（docs/roadmap/milestones/closed-world-cutover.md §15.1）：本 authority 只拥有不可变控制 Buffer，而控制
-/// Buffer 不是 WaitSource（AUTH-1 纪律）。S2 第一个 waitable typed arena
+/// 生产接线：本 authority 只拥有不可变控制 Buffer，而控制
+/// Buffer 不是 WaitSource（AUTH-1 纪律）。第一个 waitable typed arena
 /// （Endpoint/Invocation composite）接入 production 时在此按 exact
 /// interface 解释 Wait right 与 interest mask；此前一律结构化拒绝，不伪造
 /// source，也不把普通 Buffer 冒充 waitable 对象。
@@ -166,8 +166,8 @@ mod tests {
         );
     }
 
-    /// S1：control Buffer 不是 WaitSource--resolve_wait_source 必须结构化
-    /// 拒绝（S2 waitable arena 接入前的 production 语义），不伪造 source。
+    /// control Buffer 不是 WaitSource--resolve_wait_source 必须结构化
+    /// 拒绝（waitable arena 接入前的 production 语义），不伪造 source。
     #[test]
     fn control_buffer_is_not_a_wait_source() {
         use crate::wait::WaitObjectAccess;
@@ -178,7 +178,7 @@ mod tests {
             .unwrap();
         // 即使 grant 满权、interest 全置，解析仍先于解释被拒绝。
         assert_eq!(
-            objects.resolve_wait_source(buffer, Rights::ALL, u32::MAX),
+            objects.resolve_wait_source(buffer, Rights::from_bits(u64::MAX), u32::MAX),
             Err(KernelStatus::UnsupportedOperation)
         );
     }
