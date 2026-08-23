@@ -755,8 +755,10 @@ impl ProcessPublicationAccess for ProductionProcessPublication {
             // 初始执行状态：entry VA 与初始 SP（布局五查后的机械事实）。
             t.frame.sepc = publication.entry_va as usize;
             t.frame.regs[2] = publication.initial_sp as usize;
-            t.state = ThreadState::Ready;
         }
+        // 挂入真实 ready queue（与生产 scheduler 一致；preflight 已保证
+        // infallible——Reserved -> Created -> Ready 经同一提交点）。
+        make_ready(thread_slot);
     }
 
     fn commit_process_live(&mut self, publication: ProcessPublication) {
@@ -984,6 +986,7 @@ pub fn make_ready(thread: usize) {
         debug_assert!(
             t.state == ThreadState::Running
                 || t.state == ThreadState::Created
+                || t.state == ThreadState::Reserved
                 || t.state == ThreadState::WaitingWaitCore
         );
         t.state = ThreadState::Ready;
