@@ -486,6 +486,91 @@ PTE 安装、AddressSpace seal、StartPrepare 和初始 grant staging 都发生�
 回执完成后才可撤销 source lease 和 boot reader。回执不是 capability，不允许由 VU、PM 或
 磁盘字段构造，也不能用“重新 hash 当前磁盘 bytes”补造。
 
+这里的 capacity 不是一个“我看过 free count，应该够用”的数字回执，而是各 authority 中
+已经被当前 generation 占住的真实槽。最小实现固定为三类线性 reservation：
+
+- lifecycle 在 exact Building AddressSpace 的 canonical mapping slot 中保存
+  `PreparedMappingSlot`；Prepared slot 参与 id、overlap、guard 和容量检查，seal、protect、
+  unmap 必须拒绝它；
+- `ResidentPageAuthority` 把 exact page slot 从 `Vacant/Reclaimed` 推进为 `Reserved`，铸造
+  当前 generation 的 `ResidentPageId`，普通 register 必须跳过该槽；
+- `VmCore` 以 `PreparedLeafReservation` 建立 exact page-table path 并占住 sparse leaf-ledger
+  slot，但不需要 GPA、不写 leaf owner、也不置 PTE `V`。同一 root 后续页自然复用已经存在的
+  reserved path，不同 root 即使 GVA 相同也分别计数。
+
+所以不再增加一个只记 table/page 数的第二 capacity authority，也不让多个 range 各自在旧
+snapshot 上签“足够”。逐页真实 reservation 本身就是全代可累加的容量证明；任何普通 map、
+register 或 AddressSpace mutation 都无法偷走已经占住的槽。reservation token 不得
+`Clone/Copy`，abort/commit 必须消费 exact token，不能在提交时重新 prepare。
+
+这些 token 只保存在现有 `BootRootMaterializer` 的内嵌固定容量 journal 中。journal 是 storage，
+不是 authority，也不向调用方返回整代大数组：materializer 继续通过 `init_into(MaybeUninit)`
+原地初始化，内部以 `phase[] + facts[MaybeUninit<_>] + resident[] + pte[]` 保存每页状态，操作时
+一次只把一个 token `take/ptr::read` 到栈上。journal 容量来自正式 boot profile；在铸造对象或
+backing 前必须证明 `blueprint.resident_pages` 同时不超过 journal、Resident slots、VM leaf 和
+全部 Mapping slots 的真实 ceiling。每页最小状态为：
+
+```text
+Empty
+  -> CapacityReserved { mapping_slot, resident_slot, leaf }
+  -> Materializing { backing_operation, final_content_policy }
+  -> ContentReady { typed content receipt consumed }
+  -> InstallPrepared { resident_install, prepared_page_map }
+  -> LiveFact
+```
+
+resident slot 自身的状态必须与这条 journal 对齐：
+
+```text
+Vacant/Reclaimed
+  -> Reserved
+  -> Materializing
+  -> Live(OwnedInitialized | VerifiedImmutable)
+  -> Live(InstallPrepared)
+  -> Live(Attached)
+```
+
+`Materializing` 是正式状态，不能省略。`ResidentBackingReceipt` 只证明 HiveBase 交付了一块
+fresh-exclusive backing 和 exact backing operation，不证明内容已经清零、复制或 immutable。
+普通调用点不得选择 `ResidentPageSource`。唯一 trusted content gateway 在受限写窗口内执行
+整页 zero、exact source slice copy、tail zero、digest verify 和 write-window revoke，然后产生
+不可伪造、一次性的 `ResidentContentReceipt`。它至少绑定 exact generation/source lease epoch、
+ResidentPage/backing operation、MemoryObject/object page、root/mapping/page ordinal 和内容操作；
+结果只能是 `OwnedInitialized`，或者带 digest/seal epoch 的 `VerifiedImmutable`。
+
+这点对于 `SealedImage` 特别重要：它的最终 share 可以是 `ReadBorrowed`，但是 fresh backing
+只能先停在 `Materializing(final_share=ReadBorrowed)`，直到 copy、tail zero、digest 和关闭写
+窗口全部完成后才进入 `Live(VerifiedImmutable)`。不能为了复用现有入口先谎称 `Private`，也
+不能让调用点直接构造一个 `VerifiedImmutable` backing receipt。`PrivateImage`、
+`ZeroedPrivate` 和 `Stack` 在同一个 gateway 后进入 `Live(OwnedInitialized + Private)`。
+
+完成 content 后，resident authority 消费 exact content receipt，VM 再把
+`PreparedLeafReservation + ResolvedResidentPage` 绑定为 `PreparedPageMap`。随后
+`prepare_initial_install` 只接受非 Fresh 的 Live page，并把 exact attachment plan 与 PTE plan
+一起留在 journal。全代所有 root/page 都到达 `InstallPrepared` 后，发布半段不允许再出现
+allocation、lookup-based prepare、可失败 digest 或依赖 `expect` 的容量判断；canonical commit
+顺序固定为：
+
+1. mapping slot 保持 Prepared，不先对 seal/query 暴露 Live record；
+2. 每页先提交 resident attachment；
+3. 再提交 leaf owner/attachment ledger，最后写 PTE `V`；
+4. 一条 mapping 的全部页发布后，`PreparedMappingSlot -> Live MappingRecord`；
+5. 全部 mapping Live 后才建立 `InitialLayoutSeal` 和 root materialization receipt。
+
+prepare 失败时没有 PTE `V`、没有 resident attachment、没有 Live MappingRecord。materializer
+按 journal 逆序执行 `abort_leaf_reservation -> abort resident slot/content/backing -> abort
+mapping slot`，并撤销 object/lifecycle 其它 reservation。已经到达 `RootsMaterialized`、但尚未
+handoff 的 generation rollback 是另一条 live cleanup：先为全代所有页 effect-free 准备 exact
+`PreparedPageUnmap + PreparedResidentRelease`，全部成功后才统一提交；每页顺序固定为清
+PTE/parent、完成必要 shootdown ACK、释放 leaf ledger，再释放 resident attachment，最后由
+trusted gateway scrub/revoke 并凭 `ScrubbedResidentReceipt` 推进 page generation。任何一步都
+不得按 ResidentPageId 重新猜 attachment，也不得在 commit 中重新 prepare。
+
+handoff 时只移交已经消费完 prepared token 后形成的 compact live facts、namespace high-water、
+layout/resident accounting 和 rollback-closed digest；`MaybeUninit` journal、content write window
+或可继续 commit 的 token 不能越过 `BootMemoryHandoff`。这保证接管的是一个已经闭合的内存
+世界，而不是一袋仍能由 kernel 继续推进的半事务。
+
 最终 placement 使用无权威 `layout-core` 机制，但 layout authority 不因此进入 kernel
 通用路径。`BootRootMaterializer` 是 SYSTEM MM 尚未 Ready 时唯一的 genesis layout sealer，
 并且只能处理当前 blueprint 的 unpublished `BootWired` roots：它为每个 exact

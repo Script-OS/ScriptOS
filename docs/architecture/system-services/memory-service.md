@@ -357,9 +357,15 @@ BootRootMaterializer(BootGenerationId)
 ├── per-root VirtualLayoutRegistry snapshot
 ├── MappingRecord + mapping-generation snapshot
 ├── resident page/backing/attachment accounting
-├── exact capacity reservations
-└── reverse-order rollback journal
+├── exact authority-slot reservations
+└── embedded reverse-order BootPageJournal
 ```
+
+这里的 `exact authority-slot reservations` 指真实占住 lifecycle mapping slot、resident page
+slot、VM page-table path 与 leaf-ledger slot，不是独立的 count ledger。journal 只是
+`BootRootMaterializer` 内部的 fixed-capacity linear-token storage，不拥有这些槽，也不产生第二
+authority。每页的 prepared token 原地保存，commit/abort 时一次只取出一个；普通 mapping、
+resident register 和 VM allocation 必须自动避开已经 reserved 的真实槽。
 
 M1 中每个 `RootImageMapping` 恰好产生一个 MemoryObject；不跨 mapping/root 按 digest
 去重，也不在 bootstrap 中建立共享 page cache。每条对象记录必须绑定 exact
@@ -384,6 +390,21 @@ RootImageMapping 到对象语义的唯一 M1 映射为：
 本章后述的普通 Package Store/page-cache 契约为新 mapping 建立 verified immutable page
 共享，但不能追溯合并 boot object identity、改写 InitialLayoutSeal 或把共享 cache 变成新的
 写入/commit 权威。
+
+boot resident 页不能从 fresh backing 直接跳到最终 source。正式状态是
+`Reserved -> Materializing -> Live`：`Materializing` 保存 exact backing operation 和最终
+content/share policy，但此时不能 attach。HiveBase/content gateway 完成 zero/copy、page tail
+zero、digest verify 和 write-window revoke 后，返回绑定 exact generation/source lease/
+ResidentPage/MemoryObject/object-page/root-page 的一次性 `ResidentContentReceipt`；resident
+authority 消费后才进入 `OwnedInitialized` 或 `VerifiedImmutable`。所以 SealedImage 可以把
+最终目标固定为 `ReadBorrowed`，但不能先伪造 Private，也不能由普通调用点直接声明 backing
+已经 VerifiedImmutable。
+
+全代发布采用 prepared mapping、resident install 与 PTE token 的单一不可失败半段：resident
+attachment 先于 leaf owner，PTE `V` 最后；一条 mapping 的全部页完成后 record 才从 Prepared
+进入 Live，全部 mapping Live 后才 seal AddressSpace。任何 prepare failure 必须保证无 Live
+record、无 attachment、无 PTE `V`，再按 journal 逆序撤销真实槽。详细 token/state/rollback
+契约见 [`execution/startup-and-exit.md`](../execution/startup-and-exit.md) §2.18.5。
 
 `BootMemoryHandoff` 是所有权转移，不是状态副本或审计 receipt。SYSTEM MM 先以
 `BootWired` StartCommit 并进入 `StartedNotReady`，再用仅存在于其 sealed initial handle

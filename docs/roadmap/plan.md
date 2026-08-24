@@ -981,6 +981,22 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   InitialLayoutSeal 或 handoff receipt；下一切片必须先把 HiveBase backing、真实
   `ResidentPageAuthority`、MappingRecord/VS PTE 与 lifecycle reservation 纳入同一 composite，
   不能把 object-domain complete 解释成 `RootsMaterialized`。
+- **Progress（2026-08-25，boot resident/PTE 事务定稿）**：撤回“单 mapping range
+  effect-free preflight 后立即逐页重新 prepare/commit”作为 production boot composite 的方案；
+  duplicate ResidentPage 等对抗输入会使第二页在已发布第一条 attachment 后失效，这种路径
+  不能靠 `expect` 冒充不可失败提交。最终 capacity 不增加 count authority，而是逐页真实占住
+  lifecycle `PreparedMappingSlot`、resident `Reserved` slot、VM page-table path 和
+  `PreparedLeafReservation`；跨 root/mapping 的后续 reservation 直接看见前序槽状态，因此天然
+  累加并阻止普通分配偷走容量。全部 non-Copy token 原地保存在唯一
+  `BootRootMaterializer` 的 fixed-capacity journal。resident 正式加入
+  `Reserved -> Materializing -> Live`，只允许 trusted content gateway 的一次性 typed receipt
+  证明 zero/copy/tail-zero/digest/write-window revoke；SealedImage 不得伪造 Private 或直接构造
+  VerifiedImmutable。全代 commit 固定 resident attachment→leaf owner/ledger→PTE `V` last，
+  全页完成后 MappingRecord 才 Prepared→Live；pre-publication abort 消费 exact reservation
+  token 逆序恢复，RootsMaterialized 后 rollback 则先全量准备 exact unmap/release，再完成
+  shootdown、resident release、scrub/recycle。当前只保留 `ResidentPageAuthority` 内 effect-free
+  install 计划拆分作为机械原语；下一切片依次实现三域真实槽 reservation、typed content gate、
+  materializer journal 与失败注入，不再保留单-range boot helper 或第二套兼容路径。
 - **Progress（2026-08-21，M1 形态重置）**：D114 已恢复 PM-first：BootGeneration bundle/RootImagePlan 来自 raw disk 受保护 boot slot，kernel verifier 准备 pager-exempt Wired roots 但只先提交 PM；PM initial table 持有其余 exact StartPermits 并按 DAG消费。root 数量不硬编码，QEMU loader 不再提供 bytes。M1 root 失败使 generation unhealthy→受控重启；原地 restart/role lease/multi-generation 后置。
 - **Depends on**：LIFE-1、MM-1、HiveBase boot-only block reader。
 - **Goal**：实现受限 boot-only raw-slot 读取、bundle 验证、BootGenerationId、PM genesis commit、任意有界 RootProcessSpec 的 Wired AddressSpace/stack、PM initial StartPermit set 和 exact StartAfter DAG；BOOT-1 只实现角色无关机制，不实现各 root 服务。C3/C5 集成 bundle 再分别加入 Package/Identity/Credential/Entropy/assembler roots 和交互 Terminal Provider。正式 block driver Ready 后撤销 boot reader。

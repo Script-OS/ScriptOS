@@ -96,6 +96,20 @@ host/cross layout tests。Rust/C/assembly 不能各自手写一份“相同”�
 - `BootRootMaterializer` 是唯一启动期对象/layout owner；M1 必须逐 RootImageMapping
   一对一铸造 MemoryObject，不得跨 root/package digest 去重，不得用测试 MappingRecord、
   synthetic resident page 或非零计数冒充 capacity reservation；
+- boot capacity 必须通过真实槽状态锁定：lifecycle `PreparedMappingSlot`、resident
+  `Reserved` slot、VM `PreparedLeafReservation`。禁止用多个独立 range preflight 拼接全代
+  capacity；禁止 commit 时重新 prepare、lookup 或依赖 `expect` 证明 reservation 仍存在；
+- 全代 prepared token 只能原地保存在 `BootRootMaterializer` 的 fixed-capacity journal，token
+  不得 `Clone/Copy`。journal 不是 authority；提交/回滚必须线性 take exact token，不能按
+  GVA/ResidentPageId 重新推导；
+- fresh resident backing 必须先进入 `Materializing`。只有 trusted content gateway 的 typed
+  receipt 可以证明 zero/copy/tail-zero/digest/write-window revoke，并把页推进为
+  `OwnedInitialized` 或 `VerifiedImmutable`；普通调用点不得选择 `ResidentPageSource`，不得用
+  bool、非零 digest 或测试构造器冒充内容证明；
+- 初始映射发布顺序固定为 resident attachment、leaf owner/ledger、PTE `V` 最后；全部页完成
+  后 MappingRecord 才 Prepared→Live。prepare failure 必须保持无 V、无 attachment、无 Live
+  record；live rollback 必须先全量准备 exact unmap/release token，再清 PTE/shootdown、释放
+  resident、scrub/recycle；
 - SYSTEM MM 的 sealed initial table 必须独占 exact `BootMemoryHandoff` permit。import
   preflight 失败时 MM 仍 not Ready、materializer 仍是唯一 owner；commit 必须同时转移
   registry/namespace high-water/resident accounting、消费 permit、退役 materializer 并最后发布

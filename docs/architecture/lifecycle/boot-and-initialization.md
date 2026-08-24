@@ -11,9 +11,12 @@
 
 1. 只读 bootfs/initramfs 只包含启动 SoS kernel、BootServiceSet、PM、block driver、persistent store client、bootstrap Package Store/assembler，以及该 generation 声明的 Identity/Credential/Entropy roots 所需的最小对象；
 2. boot handoff 验证 authenticated generation/BootServiceSet；kernel-private
-   `BootRootMaterializer` 在 source lease 仍存活时全量 reservation，为每个
-   RootImageMapping 铸造一个 MemoryObject，完成 copy/zero/seal、resident attachment、PTE、
-   InitialLayoutSeal 与全部 unpublished StartPermit；
+   `BootRootMaterializer` 在 source lease 仍存活时占住全代真实 authority slots：每条 mapping
+   的 Prepared lifecycle slot、每页 Resident slot、exact page-table path 和 VM leaf-ledger slot。
+   reservation token 原地保存在唯一 materializer 的 fixed-capacity journal 中，不以 free-count
+   回执代替；随后为每个 RootImageMapping 铸造一个 MemoryObject，令 resident page 依次经过
+   `Reserved -> Materializing -> Live`，消费 typed zero/copy/verify/seal receipt，再 prepare
+   resident attachment、PTE、InitialLayoutSeal 与全部 unpublished StartPermit；
 3. 所有 root resident receipt 联合提交后才释放 exact source lease/boot reader；随后只先
    StartCommit PM，PM 按 RootProcessSpec DAG 启动 SYSTEM MM 到 `StartedNotReady`；
 4. SYSTEM MM 以 sealed initial table 中唯一 `BootMemoryHandoff` permit 导入 boot registry/
