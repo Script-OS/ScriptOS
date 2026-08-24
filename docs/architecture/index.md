@@ -65,6 +65,15 @@
 平台提供什么资源以及 HiveBase 如何把它们冻结为唯一启动资源事实，见
 [`platforms/qemu/index.md`](../platforms/qemu/index.md) 与 D121。RAM、hart 和设备章节
 只能消费该事实，不能各自建立固定地址或人工容量配置。
+
+MM 自举期内存所有权的权威入口见
+[`system-services/memory-service.md`](system-services/memory-service.md)、
+[`execution/startup-and-exit.md`](execution/startup-and-exit.md) 与 D115：MM Ready 前只有
+single-generation kernel-private `BootRootMaterializer`，M1 每个 `RootImageMapping` 恰好一个
+MemoryObject；exact SYSTEM MM 通过 sealed `BootMemoryHandoff` 接管 namespace/layout/
+resident accounting，并在同一 kernel 提交点最后发布 Ready。该例外不构成常驻 kernel MM、
+PM 代理或 handoff 后 fallback registry。
+
 ## 5. 未决问题
 
 1. **轻量沙盒级 workspace 的安全下限细节**：与虚拟机级共享接口语义已定（D23），具体隔离机制实现细节待任务中确认。
@@ -75,7 +84,7 @@
 6. ~~**SYSTEM 的调度特权**~~ → **已收口（D102）**：SYSTEM 与普通 Thread 共用调度机制，只允许 BootServiceSet 明示有界 recovery CPU reserve/priority ceiling/周期上限；reserve 耗尽升级 unhealthy/forced，不存在无界“自由执行”。
 7. ~~**UART RX 中断路由的 guest 面语义**~~ → **已收口（D105/D106）**：D60 的 raw getchar 轮询只用于 POC；正式输入经 SYSTEM Terminal Provider 的 typed ByteSource/TerminalEvents、WaitSource 与 epoch 路由，UART RX 中断只负责唤醒可信 input adapter，不决定 workspace/session。
 8. **IPC 剩余定量默认值**：D82–D89/D110 与 `docs/interfaces/kernel-abi/native-abi-v1.md` 已固定对象、权限、状态、cap_invoke 边界、handle 位宽、inline/attachment 上限、40-byte attachment、32-byte GrantRestriction 和失败语义；最大调用深度、队列/warm pool/reclaim 预算、各 interface 的 operation budget 单位及 schema 编码仍需基于 QEMU/真机基准形成独立可测试规格。这些数值可以调优，但不得重新引入 PID 寻址、裸地址 capability、跨 interface budget 换算、无界资源或 payload 身份。
-9. **内存/pager 具体 ABI 与定量值**：D93–D98 已固定 MemoryObject/MappingRecord、4KiB VS 页、commitment、PagerBinding/FaultContext/FaultReply、FaultPermit、page-cache 权威、Wired 闭包、失败与恢复语义；实现前仍需用独立可测试规格固定 handle/epoch 位宽、FaultContext 字节布局、每线程 FaultWait 大小、recovery/oplog 编码、PTE software bits、ASID/VMID 分配、最大 mapping/fault 数、commit/reserve 默认值和基准阈值。这些数值可以调优，但不得重新引入裸地址、应用自选 pager、匿名 overcommit、双 page cache 或 G-stage fault 普通补页。
+9. **内存/pager 具体 ABI 与定量值**：D93–D98/D115 已固定 MemoryObject/MappingRecord、4KiB VS 页、commitment、PagerBinding/FaultContext/FaultReply、FaultPermit、page-cache 权威、Wired 闭包、失败与恢复语义，以及 MM Ready 前唯一 `BootRootMaterializer`、逐 mapping 独立对象和 `BootMemoryHandoff` 的唯一所有权转移。剩余问题只包括 handle/epoch/BootMemoryHandoff type tag 与 operation/receipt 编码、FaultContext 字节布局、每线程 FaultWait 大小、recovery/oplog 编码、PTE software bits、ASID/VMID 分配、最大 mapping/fault/object 数、commit/reserve 默认值和基准阈值。这些编码和数值可以调优，但不得重新打开 bootstrap authority、逐 mapping 对象基数、handoff/Ready 顺序，也不得重新引入裸地址、应用自选 pager、匿名 overcommit、双 page cache、handoff 后 kernel fallback 或 G-stage fault 普通补页。
 10. **启动、线程与二进制剩余编码**：D92/D100–D104/D110/D113/D115 已收口 assembler-authoritative exec、scoped LaunchAuthority/typed StartPermit、PM 非身份权威、StartupData/InitialHandleTable、typed stdio、Process/Thread/用户 task 分层、三类逻辑 trap、permit consumption、Thread/process exit、统一 wait/AtomicWait、monotonic deadline、WASM 实例化时机、NativeLoadPlan、ELF requirement/selection、per-AddressSpace random layout 和双轨优先级；`docs/interfaces/kernel-abi/native-abi-v1.md` 固定线级编码。实现前仍需以生成源固定 ELF note 编号、完整 relocation whitelist/corpus、TLS、未来 FPU/vector class、constructor/destructor、panic/unwind、LaunchAuthority restriction 和 EnvBlock 字节上限。它们不得重新打开执行权威、静默换轨、runtime 搜索依赖、CAP 自声明、PM 自填身份、隐式 handle 继承、任意 user pointer、旧 syscall兼容分支或第二套等待状态机。
 11. **stream/terminal 的定量 ABI**：D103–D107 已固定对象、权威、状态、失败和安全语义；实现前仍需以独立规格和基准固定 handle/epoch 位宽、StartupData 与 event schema、channel credit/buffer/AtomicWriteLimit、wait fan-out、terminal ingress/output limits、scrollback quota、escape parser limits、focus/handoff deadline、geometry/profile negotiation 和各类审计字段。数值可以调优，但不得重新引入裸 UART路由、旧输入重标、detach EOF、无界历史、双 controller、固定 shell PID或 `/tmp/.pipe`。
 12. **Native VFS/namespace/DataGrant 完整契约与 symlink 定量 ABI**：D108 已固定 symlink、ResolutionRoot、follow/final-component、TOCTOU 和执行隔离语义；实现前仍需固定 handle/schema 编码、最大 target/path/follow/retry 数、name normalization policy、FileObjectId/DirectoryObjectId、enumeration continuation、DataGrant 对已发布 handle 的 revoke 语义、create/rename/unlink/write/durable 边界与 backend conformance。D108 不能被实现成旧路径 IPC 上的一次字符串递归，也不代表其余 VFS 问题已经默认决策。

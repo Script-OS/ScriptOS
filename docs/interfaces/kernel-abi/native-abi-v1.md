@@ -487,6 +487,12 @@ generation 已失效则属于 terminal start failure，原子执行
 `Prepared -> Aborting -> Aborted` 与 StartFailed。所有应当可重试的资源压力必须在
 Prepare 之前暴露，不能让 Commit 发布一半后返回 ResourceExhausted。
 
+BootServiceSet 的 SYSTEM MM initial table 可以含 `BootMemoryHandoff` typed handle；该
+handle 仍经本 ABI 的 generational handle + `cap_invoke` 机制消费，但只有 signed boot intent
+和 kernel-private materializer 能铸造，普通进程没有创建/复制/委托入口。其 prepared
+receipt 不能由 PM 或普通 VU 自报。handoff 不修改 InitialLayoutSeal；seal 是启动历史，
+提交只转移 MemoryObject/layout 的后续管理权并原子发布 MM Ready。
+
 **StartFact 的 InitialLayoutSealDigest canonical 字节格式**（当前实现阶段）：
 
 ```text

@@ -74,7 +74,14 @@ identity、root role、package revision digest 和 charge policy，但 SoS 只�
 不得直接变成运行期 generational identity。相应 BootServiceSet LaunchAuthority 的 scope
 必须是 exact role，而不是 `root=true` 这种可启动 generation 内任意 root 的布尔上限。
 
-bootstrap 只允许首先从 BootServiceSet 提交 PM。boot verifier 可以为清单中的其他 root 机械建立 `InitialPagerMode::BootWired` 的 AddressSpace、已经完整驻留且带双侧 guard 的受保护 stack 和已经完整 staging 的线性 `StartPermit`，但不能使它们 Ready；它不能塞入一个尚不存在的 MM endpoint 冒充 PagerBinding。全部 boot-resident pages 先由 boot generation 的 bounded resident ledger 持有，MM Ready 后再以 typed handoff 对账，不得成为无 owner 的永久 kernel allocation。这些 permit 作为 PM 的 exact initial handles 交付。PM 只能按 `StartAfter` DAG 消费这些 permit，不能重排违反依赖的启动、替换 image/identity/grants，或把 root authority 转授给普通进程。普通 process create 仍必须由 assembler 的 workspace-scoped `LaunchAuthority` 发起。
+bootstrap 只允许首先从 BootServiceSet 提交 PM。boot verifier 可以为清单中的其他 root 机械建立 `InitialPagerMode::BootWired` 的 AddressSpace、已经完整驻留且带双侧 guard 的受保护 stack 和已经完整 staging 的线性 `StartPermit`，但不能使它们 Ready；它不能塞入一个尚不存在的 MM endpoint 冒充 PagerBinding。全部 boot-resident pages 先由 boot generation 的 bounded resident ledger 持有，并在 SYSTEM MM Ready 的同一 typed handoff 提交点转移，不得成为无 owner 的永久 kernel allocation。这些 permit 作为 PM 的 exact initial handles 交付。PM 只能按 `StartAfter` DAG 消费这些 permit，不能重排违反依赖的启动、替换 image/identity/grants，或把 root authority 转授给普通进程。普通 process create 仍必须由 assembler 的 workspace-scoped `LaunchAuthority` 发起。
+
+这里的 typed handoff 不是 PM 工作。SYSTEM MM root 的 sealed initial table 独占一个
+`BootMemoryHandoff` permit；PM 只消费其不可改写 StartPermit 使 MM 到达
+`StartedNotReady`。MM 自身完成 staging import 后调用 kernel 联合 commit，原子接管 boot
+MemoryObject/layout/resident accounting 并发布 Ready。PM 不能观察 snapshot bytes、代替 MM
+返回 prepared receipt、先写 Ready bit、要求 kernel 保留 shadow registry，或在 handoff 失败后
+挑选另一进程接管；任何这种失败按 exact root/generation 进入 unhealthy/受控重启。
 
 non-PM root 的 initial grant staging 与 permit→PM pin 由 boot transaction 在同一内部 gate
 完成；PM 不执行、也看不到 staging source。PM InitialHandleTable 发布后才成为这些 permit
@@ -96,6 +103,11 @@ root 集合不是内核硬编码的“五进程表”。一个可登录、可交
 M1 只实现单 BootGeneration。PM 启动任一 root 失败或 root 死亡时，内核发布可信死亡事实，PM 将 generation 升级为 unhealthy 并进入受控关机/重启；不得由内核根据角色名自行重启，也不允许 PM 临时换 image 自救。预算化原地 restart、BootRoleLease handoff 和多 generation 切换只有在 pager-critical closure、持久恢复与替换状态都能证明后才启用。BootServiceSet 可以保留这些策略字段作为后续 schema，但 M1 不宣称已经执行它们。
 
 ### 2.15.2 bootstrap/runtime role handoff
+
+本节 `BootRoleLease` 是同一用户态服务角色在 bootstrap/runtime 实现之间转移“谁提供该
+服务”的 lease；它与 §2.15.1 的 `BootMemoryHandoff` 完全不同。后者只发生一次，只把
+kernel bootstrap materializer 的 MemoryObject/layout 管理权交给 exact SYSTEM MM，不选择
+候选实现、不经过 PM、不能持久恢复，也不能复用 BootRoleLease record/epoch/handle。
 
 bootstrap assembler 与 bootstrap Package Store 可以向已验证的 runtime 实现 handoff，但不得形成两个并行权威。允许 handoff 的 RootProcessSpec 必须声明对应的 typed handoff interface；handoff 使用 generation-scoped `BootRoleLease`：
 

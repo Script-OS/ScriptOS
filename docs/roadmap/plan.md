@@ -901,7 +901,8 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   `BootRoot(local BootGenerationId, RootRoleId)`，不能借保留 UserId；PM/MM 的初始 seal
   必须使用 `BootWired` pager mode，不能引用尚未启动的 MM/endpoint。对应
   LaunchAuthority scope 收窄为 exact role，boot stack/全部可达页完整 Wired 并进入
-  bounded resident ledger，MM Ready 后再 typed handoff。下一代码切片先使 lifecycle/
+  bounded resident ledger；MM StartCommit 后先保持 `StartedNotReady`，typed handoff 与
+  materializer retirement 在 MM Ready 的同一提交点完成。下一代码切片先使 lifecycle/
   MappingSet/StartFact 的 subject 与 pager 联合真实可表达，再固定三种子格式；禁止把
   旧 `root:bool` 或伪 PagerBinding 编进 v1。
 - **Progress（2026-08-24，root-plan semantic gate）**：v1 的 `RootImagePlan`、
@@ -946,13 +947,22 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   固定非零 padding window，最终 16-byte-aligned `InitialSpOffset` 由同一 stream 选择；
   unavailable/retired entropy 不会被隐式转成 degraded。该输出只是 unpublished placement plan，不能构造 capacity/
   materialization receipt。真实 boot entropy producer、MemoryObject/MappingRecord/seal、
-  resident backing/copy-zero/PTE composite 以及 MM Ready 后 resident/layout accounting typed
+  resident backing/copy-zero/PTE composite 以及 MM Ready 联合提交时的 resident/layout accounting typed
   handoff 仍属于 root materializer 缺口，不能因为 placement 已存在就标记 BOOT-1 完成。
   lifecycle 已提供 production `abort_building_address_space`：先全量 preflight MappingRecord/PTE、
   resident attachment 与 ASID，再不可失败释放 leaf、resident 引用、页表根和 ASID并推进
   AddressSpace generation；seal 后状态仍只能走 D90。真实 `ResidentPageAuthority` 与初始
   PTE 发布之间的 prepared attach/copy-zero-seal composite 尚未接线，测试 lifecycle adapter
   不得充当该生产事务。
+  已确认最终 bootstrap ownership：唯一 single-generation kernel-private
+  `BootRootMaterializer` 在 MM Ready 前持有可移交 registry；M1 每个 RootImageMapping 恰好
+  一个 MemoryObject、不跨 root 去重。exact 实施顺序固定为
+  `joint capacity reservation -> per-mapping object/security-scope registry ->
+  backing copy/zero/verify/seal -> resident prepare + MappingRecord/PTE -> rollback journal ->
+  all-root receipt -> PM-first -> MM StartedNotReady -> BootMemoryHandoff import/commit ->
+  materializer retirement + MM Ready`。handoff permit 只进入 exact MM sealed initial table；
+  commit 同时转移 namespace high-water/layout/resident accounting并最后发布 Ready。任何阶段
+  不得增加 kernel fallback registry、PM 代理、先 Ready 后补账或双 dispatcher。
 - **Progress（2026-08-21，M1 形态重置）**：D114 已恢复 PM-first：BootGeneration bundle/RootImagePlan 来自 raw disk 受保护 boot slot，kernel verifier 准备 pager-exempt Wired roots 但只先提交 PM；PM initial table 持有其余 exact StartPermits 并按 DAG消费。root 数量不硬编码，QEMU loader 不再提供 bytes。M1 root 失败使 generation unhealthy→受控重启；原地 restart/role lease/multi-generation 后置。
 - **Depends on**：LIFE-1、MM-1、HiveBase boot-only block reader。
 - **Goal**：实现受限 boot-only raw-slot 读取、bundle 验证、BootGenerationId、PM genesis commit、任意有界 RootProcessSpec 的 Wired AddressSpace/stack、PM initial StartPermit set 和 exact StartAfter DAG；BOOT-1 只实现角色无关机制，不实现各 root 服务。C3/C5 集成 bundle 再分别加入 Package/Identity/Credential/Entropy/assembler roots 和交互 Terminal Provider。正式 block driver Ready 后撤销 boot reader。

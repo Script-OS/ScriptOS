@@ -26,6 +26,14 @@
 └──────────────────────────────────────────────────────────────────┘
 ```
 
+图中的 VS microkernel 不常驻内存策略。唯一 bootstrap 例外是 single-generation、
+kernel-private、无普通 trap/IPC 创建入口的 `BootRootMaterializer`：SYSTEM MM 尚未 Ready 时
+它只为 authenticated BootServiceSet 的 unpublished `BootWired` roots 暂存对象/layout/
+resident accounting。SYSTEM MM 用 sealed `BootMemoryHandoff` permit 原子接管并发布 Ready
+后，该 materializer 永久退役；因此分层图仍只有一个运行期 SYSTEM MM，不存在隐藏内核 MM
+或双 registry。权威状态机见
+[`memory-service.md` §2.19](../system-services/memory-service.md)。
+
 **二进制来源与 `/bin` 权威（D66/D67）**：`crates/apps` 是 ScriptOS 自有应用的源码仓库，不是运行时安装树。NORMAL 环境中的二进制权威来源是 persistent raw store 内经 Package Store 校验的不可变 `PackageRevision`；FAT `/disk/bin`、QEMU `-device loader` 和固定 cache 区只能是迁移期载体，不得成为目标启动或 exec 权威。`/bin` 是 assembler 从当前 `AssemblyRevision` 生成的只读 action 投影，不存放或复制二进制字节。
 
 **shell 与验证边界（D66）**：交互 shell 是由 assembler action 启动的普通用户态包。NORMAL boot 的环境激活、默认 action 选择和 exec 编排全部属于 assembler；PM 不再持有 `/bin`、应用目录或启动策略。VERIFY 场景必须迁出生产服务实现，作为外部/专用测试 harness 驱动同一公开契约，不保留生产服务中的 VERIFY 分支。

@@ -454,7 +454,11 @@ blueprint，但页复制、清零与 seal 必须通过仍借用 exact source 的
 `BootGenerationMaterializationSource` 完成，禁止 source 释放后再按磁盘 offset、包名或
 QEMU loader 重取“同一个”镜像。
 
-随后只有一个 kernel-private `BootGenerationMaterialization` 事务可以消费 blueprint：
+随后只有一个 kernel-private `BootGenerationMaterialization` 事务可以消费 blueprint。这里的
+`BootGenerationMaterialization<'source, 'ledger>` 只是同时借用 source 与 ledger 的短生命周期
+事务视图，用来保证验证输入在 root 物化期间仍然存活；它不拥有 MemoryObject namespace、
+layout registry 或 resident accounting，也不是第二个内存权威。真正跨越全部 root、持有并
+最终移交这些可写状态的唯一 owner 是 single-generation `BootRootMaterializer`：
 
 ```text
 SemanticVerified
@@ -465,7 +469,9 @@ SemanticVerified
   -> PmHandoffSealed           # non-PM staging + permit→exact PM table pin 同一内部提交
   -> Active(PM Started) | Unhealthy(PM StartFailed)
                                # PM StartCommit 与 generation publication 同一线性化点
-  -> Active(root Ready mask) | Unhealthy
+  -> Active(MM StartedNotReady)
+  -> Active(MM HandoffCommitted + Ready) | Unhealthy
+  -> Active(other root Ready mask) | Unhealthy
 ```
 
 `CapacityReserved` 必须按最终随机 placement 预检页表页、resident backing、每页 attachment、
@@ -481,8 +487,8 @@ PTE 安装、AddressSpace seal、StartPrepare 和初始 grant staging 都发生�
 磁盘字段构造，也不能用“重新 hash 当前磁盘 bytes”补造。
 
 最终 placement 使用无权威 `layout-core` 机制，但 layout authority 不因此进入 kernel
-通用路径。BootGeneration transaction 是 SYSTEM MM 尚未 Ready 时唯一的 genesis layout
-sealer，并且只能处理当前 blueprint 的 unpublished `BootWired` roots：它为每个 exact
+通用路径。`BootRootMaterializer` 是 SYSTEM MM 尚未 Ready 时唯一的 genesis layout sealer，
+并且只能处理当前 blueprint 的 unpublished `BootWired` roots：它为每个 exact
 `(generation, role, AddressSpaceId, LayoutGeneration)` 建立独立有界 registry，把 root 的
 RootImagePlan 约束、最终 MappingRecord、双侧 guard、entry/SP/TLS 和 entropy quality 一并
 固定进 materialization/layout receipt。`layout-core` 不能选择 boot entropy、扩大允许窗口、
@@ -502,14 +508,33 @@ RootImagePlan 的 `InitialSpTopOffset` 同样只是上界约束：boot layout po
 最终 `InitialSpOffset`。entropy source unavailable/retired 必须原样失败；只有 authority 明确
 返回 `DegradedNoEntropy` 才能走可复现 stream，不能把 source 故障偷偷转换成降级启动。
 
-MM root Ready 后必须在同一 boot handoff 中接收 BootServiceSet 的 resident/layout accounting
-和 registry snapshot identity；已经发布的 InitialLayoutSeal 不可变，后续 mapping epoch 与
-D90 回收由 SYSTEM MM 单独推进。handoff 一旦提交，genesis sealer 永久失效，不能被 PM、
-assembler、kernel trap 或后续普通 launch 当作绕过 SYSTEM MM 的第二条布局路径。
+MM root 的 StartCommit 只使其进入 `StartedNotReady`，不能自动取得 boot object 状态。
+BootServiceSet 的 InitialHandlePlan 必须恰有一个 `BootMemoryHandoff` intent，且 machine policy
+只允许它出现在 exact SYSTEM MM root；materializer 据此向该 root 的 sealed initial table
+staging 一个绑定 exact `(BootGenerationId, MM Process generation, start sequence,
+registry snapshot digest)` 的线性 handoff permit。PM 只能按 DAG 启动该 permit 已固定的 MM，
+不能接收、代理、复制或重定向 handoff。
+
+SYSTEM MM 先把 immutable handoff snapshot 导入自身尚不可发现的 staging registry，并返回
+绑定 exact snapshot、namespace high-water 与 import operation 的 typed prepared receipt；
+随后由 MM 当前 Thread 消费 handoff permit 调用 kernel commit gate。所有 kernel 可失败检查
+在 mutation 前完成，提交半段不可失败且依次完成：SYSTEM MM 成为唯一 owner、
+`BootRootMaterializer` 永久退役、permit consumed、BootGeneration 记录 handoff digest/sequence，
+最后才把 MM ready bit 与 ready contract 一起发布。用户态 staging 先于 commit 已完整存在，
+因此 syscall commit 后即使结果尚未被用户态观察也不存在“Ready 但无 registry”的窗口；M1
+中 MM 在提交后死亡会直接使 generation unhealthy，不尝试从 kernel shadow registry 恢复。
+
+普通 `record_root_ready` 必须拒绝 SYSTEM MM root；它只能走上述
+`commit_boot_memory_handoff_and_mm_ready` 联合线性化点。其它 root 若依赖 MM，只有 MM 的
+handoff/Ready 联合提交后其 StartAfter 才满足。已经发布的 InitialLayoutSeal 不可变，后续
+mapping epoch、fault 与 D90 回收由 SYSTEM MM 单独推进；kernel 只保留 PTE/resident identity
+等机制真值，不保留可用于重新解释 MemoryObject/layout policy 的第二份可写 registry。
 
 内核的 M1 `BootGenerationLedger` 只维护一个 generation slot，并把 local generation id、
 source lease provenance、blueprint、capacity receipt、逐 root materialization receipt、PM handoff、
-Started/Ready mask 与 unhealthy 原因放在同一 mutation gate。每个 root receipt 至少绑定
+BootMemoryHandoff state、Started/Ready mask 与 unhealthy 原因放在同一 mutation gate。
+handoff state 只允许 `Absent -> Prepared -> Committed`；Prepared 可随 generation rollback
+整体撤销，Committed 不可回退且此后 materializer 必须拒绝任何 operation。每个 root receipt 至少绑定
 exact bundle/source epoch、role/root-input digest、Process/Thread/AddressSpace/
 LaunchAuthority/StartPermit generation、完整 `BoundExecutionContext`、最终 layout digest、
 prepared lifecycle epoch、InitialHandleTable snapshot、resident page/attachment 数和 authority

@@ -59,6 +59,16 @@ install authorization。页必须在 PTE/TLB/attachment 全部闭合并取得 Hi
 scrub receipt 后才能推进 generation 复用，generation 耗尽则永久退休。完整事务、
 share-mode 与回收不变量见 [`memory-service.md` §2.19](../system-services/memory-service.md)。
 
+唯一 bootstrap 例外是 SYSTEM MM 尚未 Ready 时的 kernel-private
+`BootRootMaterializer`：它只为当前 generation 的 unpublished `BootWired` roots 暂存
+MemoryObject/layout policy registry，并仍通过同一个 `ResidentPageAuthority` 与 VS PTE
+primitive 安装机制状态，绝不建立 shadow page authority。SYSTEM MM 的 typed
+`BootMemoryHandoff` 与 Ready 在同一提交点转移 registry/accounting 并永久退役该例外；
+此后 kernel 只保留 PTE/resident attachment 等机制真值，不能据此重新作 object、layout、
+commitment 或 pager 策略决定。完整所有权状态机见
+[`startup-and-exit.md` §2.18.5](../execution/startup-and-exit.md) 与
+[`memory-service.md` §2.19](../system-services/memory-service.md)。
+
 ### 2.10.1 页表页、有效 leaf 与 ASID 必须分别计量
 
 这三种资源没有可以互相替代的容量公式：

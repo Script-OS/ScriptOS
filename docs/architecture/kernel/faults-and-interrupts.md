@@ -124,6 +124,10 @@ PreparedKernelOperation
   workspace-scoped LaunchAuthority，root permit 则被 BootServiceSet 约束到 exact
   BootGeneration/role/image plan，内核不维护 PID/角色授权表；
 - MM 维护 MemoryObject/MappingRecord、commitment 和权限策略，内核只消费 exact mapping/thread-stack permit 修改 PTE/调度对象；
+- MM Ready 前所有 `BootWired` root 都必须完整 resident，任何额外 VU fault 都使 exact
+  root/generation unhealthy，不能派发给尚未 Ready 的 MM。`BootMemoryHandoff` 失败由
+  materializer journal/D90 收口；handoff 提交后只允许当前 MM PagerEpoch 处理普通 fault，
+  已退役 materializer 不得保留 fault resolver、旧 registry 或 fallback route；
 - PM 在 D90 receipts 齐全后持 finalize permit 请求内核销毁进程机制对象；
 - HiveBase gateway 对 workspace、G-stage extent、power/resource operation 重新校验 origin 和 HS authority，不让 VS kernel 成为裸 SBI 代理；
 - Device/driver、Package Store、VFS 等服务如果需要内核机械动作，也只能提交目标、范围、generation 和 rights 已经封死的对应 permit。
@@ -269,4 +273,3 @@ integer frame 经真实调度往返保持，不把它扩大解释为所有 forma
 后续实现可以在新 ABI revision 中改变尚未承诺的容量，但不得回写 revision 1
 既有字段，也不得重新引入 Linux syscall policy、PID 寻址、裸资源地址、任意用户
 pointer、第二套 wait/exit 状态机或旧 ABI compatibility branch。
-

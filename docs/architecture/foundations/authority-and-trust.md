@@ -10,8 +10,8 @@
 | 组件 | 持有的权威 | 明确不持有 |
 |---|---|---|
 | HiveBase-H | HPA 帧、G 阶段映射、workspace 资源账本、设备/MMIO/DMA ownership、sealed object/map 机制 | 包格式、版本求解、workspace namespace、应用启动策略 |
-| SoS 微内核 | 进程/地址空间/IPC/调度/中断机制，可信执行身份绑定 | 包、文件、装配、设备策略 |
-| SYSTEM Memory Manager | MemoryObject/MappingRecord、虚拟区间、commitment、VS fault 解析、匿名/文件 VM 页驻留与回收协调 | HPA 选择、G-stage PTE、VS PTE 写入、包/文件持久字节、进程生命周期策略 |
+| SoS 微内核 | 进程/地址空间/IPC/调度/中断机制，可信执行身份绑定；MM 尚未 Ready 时仅为 unpublished BootServiceSet roots 运行一次性 `BootRootMaterializer` | 包、文件、装配、设备策略；MM Ready 后的 MemoryObject/layout 策略 |
+| SYSTEM Memory Manager | typed boot handoff 提交后的 MemoryObject/MappingRecord、虚拟区间、commitment、VS fault 解析、匿名/文件 VM 页驻留与回收协调 | HPA 选择、G-stage PTE、VS PTE 写入、包/文件持久字节、进程生命周期策略；接管前伪造 Ready |
 | SYSTEM Package Store | 包 hash/signature 校验、全局不可变对象池与索引、引用/GC、sealed cache | workspace 的版本选择、action alias、应用启动顺序 |
 | SYSTEM Identity Service | 稳定 UserId、账户状态、workspace membership；后续 GroupId/group membership | 密码 verifier、WorkspaceId/资源账本、进程启动与用户数据 |
 | SYSTEM Credential Service | credential verifier、验证 epoch/限速与 typed authentication session | 用户名/成员策略、workspace/进程创建、用户 data/safe |
@@ -20,6 +20,15 @@
 | IPC 管理服务 | 按 AssemblyRevision 建立/撤销 endpoint、接口 revision 协商、受控解析与可重建注册事实 | provider 选择、每次调用路由、业务 payload 中转、内核 handle 铸造 |
 | PM | boot generation 的首个 VU 生命周期根；按不可变 BootServiceSet 维持 root processes；管理普通进程生命周期、结构化死亡事实，并保存已密封 ExecutionContext digest 与 CAP/lifecycle attachment 快照 | 用户/凭据/成员权威、`/bin` 内容、版本选择、普通 provider restart policy、依赖撤出策略、NORMAL/VERIFY 场景策略 |
 | 测试 harness | VERIFY 场景、断言、故障注入与回归驱动 | 生产服务分支与生产策略 |
+
+这里的启动例外不是第二个常驻 MM。`BootRootMaterializer` 是 kernel-private、single-
+generation、无 trap/IPC 公共入口的线性事务对象，只能为当前 authenticated
+BootGeneration 中尚未发布的 `BootWired` roots 暂存 MemoryObject registry、layout registry
+与 resident accounting。SYSTEM MM 已 StartCommit 但尚未 Ready 时，必须通过 exact typed
+`BootMemoryHandoff` 一次导入这些状态；同一个不可失败提交点先发布 SYSTEM MM 的唯一所有权、
+再永久退役 materializer，最后才发布 MM Ready。提交前失败由 boot rollback journal 逆序
+撤销；提交后 mapping/fault/D90 全部只认 SYSTEM MM。禁止用“kernel 留一份兜底”、MM
+先 Ready 后补账、共享可写 registry 或双 dispatcher 制造双权威窗口。
 
 NORMAL 启动与 exec 的唯一目标路径是：
 

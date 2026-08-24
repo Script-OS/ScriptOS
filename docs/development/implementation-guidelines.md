@@ -93,6 +93,13 @@ host/cross layout tests。Rust/C/assembly 不能各自手写一份“相同”�
   stream 选择并写入 seal。entropy unavailable/retired 不得隐式变成 DegradedNoEntropy；
 - BootGeneration 只可为当前 BootServiceSet 的 unpublished `BootWired` roots 调用该算法；
   MM Ready typed handoff 后 genesis sealer 必须永久关闭，普通 launch 不得走这条路径；
+- `BootRootMaterializer` 是唯一启动期对象/layout owner；M1 必须逐 RootImageMapping
+  一对一铸造 MemoryObject，不得跨 root/package digest 去重，不得用测试 MappingRecord、
+  synthetic resident page 或非零计数冒充 capacity reservation；
+- SYSTEM MM 的 sealed initial table 必须独占 exact `BootMemoryHandoff` permit。import
+  preflight 失败时 MM 仍 not Ready、materializer 仍是唯一 owner；commit 必须同时转移
+  registry/namespace high-water/resident accounting、消费 permit、退役 materializer 并最后发布
+  Ready。禁止 kernel fallback registry、事后补账、双 dispatcher 或让 PM 代理 handoff；
 - 不建立全机数值 VA 唯一表，不把固定 VA 变成 ABI；
 - Native executable 必须是可重定位 PIE/PIC，依赖调用由 exact relocation/binding
   修正，不依赖写死的相对距离；

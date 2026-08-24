@@ -275,6 +275,7 @@ record：
 | 4 | EndpointClient | 指向 exact provider root/key；interface/revision/queue units 必须一致 |
 | 5 | HiveBaseGateway | 无 source root；nonzero resource key 选择 machine gateway facet，禁止 Delegate |
 | 6 | BootMonotonicClock | 无 source root/resource key；generation-scoped clock profile |
+| 7 | BootMemoryHandoff | 只允许 exact SYSTEM MM root；无 source root/resource/interface/rights/budget/delegation/units。bundle 全局恰有一条，kernel 从该 signed intent 铸造绑定本地 generation/process/start sequence/snapshot digest 的线性 permit |
 
 当前 kernel/machine `BootRootPolicy` 必须审批完整 root role/StartAfter 集与每个完整
 InitialHandlePlan，因而既核对 `grant_policy_revision, root, kind, interface, rights, budget,
@@ -286,12 +287,26 @@ workspace、accounting profile、rights 或 gateway facet。Endpoint provider
 祖先中，避免 consumer 在 provider 可用前被 PM 合法提交。PM 可以预持有尚未 Ready root
 的 client observation，但调用仍由 endpoint publication epoch fail closed。
 
+`BootMemoryHandoff` intent 只声明 MM root 必须接收该 system handle；磁盘不携带
+MemoryObjectId、registry snapshot、prepared receipt 或 permit identity。machine policy 必须
+把它与 exact SYSTEM MM role 对应；semantic verifier 还必须拒绝零条、多条、出现在 PM/
+其它 root 或与另一 intent target slot 重叠的形态。该 handle 进入 MM sealed initial table
+digest，但只在 MM `StartedNotReady` 后可消费；PM 和其它 root 永远不得得到它。
+
 RootStartPermit 不从磁盘携带 runtime ObjectRef：boot transaction 为每个 non-PM root
 铸造一个 exact linear permit，并把它 Move 到 PM 的目标 slot。其它 intents 同样在全量
 capacity/policy preflight 后才生成 runtime object generation、deadline/revocation stamp 与
 GrantCeiling。plan object digest 固定 intent，StartFact 的 `InitialGrantDigest` 固定实际
 target/object generation 和 grant；两者都必须进入 BootGeneration 审计绑定，任一不同都
 不能复用同一个已验证 generation。
+
+RootImagePlan 不序列化 MemoryObject。M1 materializer 必须为每个 mapping record 恰好
+铸造一个本地 MemoryObject，因此 capacity reservation 的 `memory_objects` 必须 exact 等于
+全部 root 的 `mapping_records`，不能只检查 nonzero。对象 slot/generation、
+SecurityScopeId、MappingId、resident page identity 和 namespace high-water 都是本次 boot
+transaction 的本地事实，由 `BootMemoryHandoff` 转交给 SYSTEM MM；不得写回 bundle、从
+mapping index 直接借用或用 object digest 截断生成。InitialLayoutSeal 是不可变启动历史，
+handoff 只转移后续管理权，不得重写 seal 或保留并行可写 registry。
 
 ## 3. Bundle receipt digest
 

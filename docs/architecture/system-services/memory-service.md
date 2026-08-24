@@ -346,11 +346,73 @@ MM Ready 后创建的 root 选址。approved boot entropy 存在时由 boot auth
 quality receipt；不存在时只允许显式 `DegradedNoEntropy` 的确定性 placement，且该降级必须
 进入 InitialLayoutSeal/StartFact，不能由 `layout-core` 自行提升。
 
-SYSTEM MM 发布 Ready 时，boot transaction 将每个 root 的 resident/layout accounting、
-registry snapshot identity 与当前 mapping generations 通过 typed handoff 移交给 MM，使后续
-fault、非关键 mapping 激活和 D90 回收仍只有一个服务权威。已经发布的 immutable
-InitialLayoutSeal 保持为启动历史事实，handoff 不能改写它；handoff 完成后 genesis sealer
-永久关闭，普通进程和后续 generation 之外的布局全部由 SYSTEM MM 产生。
+启动例外由唯一的 kernel-private `BootRootMaterializer` 承担，而不是由
+`BootGenerationLedger`、PM 或一个隐藏的内核 MM 服务承担。它只允许一个 live generation，
+不暴露普通 map/object API，并持有下列有界、可整体移交的状态：
+
+```text
+BootRootMaterializer(BootGenerationId)
+├── BootMemoryObjectRegistry
+│   └── BootMemoryObjectRecord[]
+├── per-root VirtualLayoutRegistry snapshot
+├── MappingRecord + mapping-generation snapshot
+├── resident page/backing/attachment accounting
+├── exact capacity reservations
+└── reverse-order rollback journal
+```
+
+M1 中每个 `RootImageMapping` 恰好产生一个 MemoryObject；不跨 mapping/root 按 digest
+去重，也不在 bootstrap 中建立共享 page cache。每条对象记录必须绑定 exact
+`(BootGenerationId, RootRoleId, root_index, mapping_index, MemoryObjectId)`、本地
+`SecurityScopeId`、SYSTEM workspace、`ChargeOwner`、对象 kind、页数、内容来源与最终
+MappingId/generation。对象 slot/generation 由 materializer 的**可移交命名空间**单调铸造，
+不得使用磁盘整数、数组 index、hash 截断或 GVA 充当对象身份。一个 root 使用一个本地铸造
+的 security scope；M1 即使 package digest 相同也不允许另一 root 复用其 private/immutable
+object 或 resident attachment。后续共享 sealed package pages 必须由 SYSTEM MM 在普通
+Package Store 路径中显式建立，不改变 boot 对象的历史身份。
+
+RootImageMapping 到对象语义的唯一 M1 映射为：
+
+| RootImageMapping | MappingObjectKind | 初始内容与 share |
+|---|---|---|
+| `SealedImage` | `SealedPackage` | 从 exact borrowed RootImageBytes slice 复制、重算内容、关闭写窗口并成为 `VerifiedImmutable`; `ReadBorrowed`，但 M1 不跨 root attach |
+| `PrivateImage` | `Anonymous` | 从 exact source slice 复制后成为 `OwnedInitialized`; `Private` |
+| `ZeroedPrivate` | `Anonymous` | 对 fresh-exclusive backing 整页清零后成为 `OwnedInitialized`; `Private` |
+| `Stack` | `Stack` | 完整 mapping 整页清零、双 guard 永不映射；`OwnedInitialized + Private` |
+
+上述“不跨 root 共享”只约束 MM 接管前的 M1 bootstrap 物化；接管完成后，SYSTEM MM 可按
+本章后述的普通 Package Store/page-cache 契约为新 mapping 建立 verified immutable page
+共享，但不能追溯合并 boot object identity、改写 InitialLayoutSeal 或把共享 cache 变成新的
+写入/commit 权威。
+
+`BootMemoryHandoff` 是所有权转移，不是状态副本或审计 receipt。SYSTEM MM 先以
+`BootWired` StartCommit 并进入 `StartedNotReady`，再用仅存在于其 sealed initial handle
+table、绑定 exact `(generation, MM Process generation, start sequence)` 的 one-shot handoff
+permit 提交导入。SYSTEM MM 先在自身私有、尚未发布的 staging registry 中准备 import 并取得
+typed prepared receipt；kernel 不直接修改该用户态 staging。随后 handoff 与 MM Ready 必须在
+同一个 kernel mutation gate 中以该 receipt 为前置条件提交：
+
+```text
+MM StartedNotReady
+  -> handoff preflight
+       # exact permit/process/generation/start sequence
+       # registry/layout/resident digest and namespace high-water
+       # MM import capacity and no prior imported generation
+  -> MM prepares private import, still not discoverable as Ready
+  -> infallible commit
+       1. MM registry becomes sole owner of exact imported snapshot
+       2. BootRootMaterializer state -> Transferred/Retired
+       3. handoff permit -> Consumed
+       4. BootGeneration records handoff digest/sequence
+       5. publish MM Ready
+```
+
+任何 preflight/import 失败都保持 MM not Ready，并且 materializer 仍是唯一 owner；它可以按
+boot policy 整体 rollback 或使 generation unhealthy，不能部分重试某个已转移 object。提交
+点之后禁止 materializer 查询、分配、释放或重新导出任何对象；SYSTEM MM 接收
+MemoryObject namespace 的 live slots、retired slots/代际 high-water、layout registry、resident
+accounting 与 rollback 已关闭事实，后续 fault、非关键 mapping 激活和 D90 回收只由它推进。
+已经发布的 immutable InitialLayoutSeal 仍是启动历史事实，handoff 不得改写。
 
 范围唯一性只在同一个 AddressSpace 内成立；系统级索引必须以
 `(AddressSpaceId, VirtualRange, MappingGeneration)` 为键。不同进程使用相同数值

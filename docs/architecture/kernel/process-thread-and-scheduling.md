@@ -139,6 +139,12 @@ Ready | Running | Waiting
 
 LaunchOperation 在 Prepared 阶段建立初始 Thread 的 PC、stack/TLS mapping attachment 和 execution class；StartCommit 才允许它从 Created 进入 Ready。后续 Thread 默认只能由所属 Process 持有的 process-local ThreadCreate right 创建：调用方先经 MM 建立并 commit stack/TLS，内核再校验 entry 位于当前 executable MappingRecord、stack/TLS 属于同一 live lifecycle epoch、权限满足 W^X/guard 要求，并原子安装 thread attachment。外部 ProcessHandle controller 可以请求 stop/freeze，却不能指定一个 PC 向别人的地址空间注入线程。
 
+BootServiceSet root 也不绕过这条 Thread 发布边界：每个 root 只有在自己的 StartCommit
+后才可调度。SYSTEM MM 的 initial Thread 可以在完整 `BootWired` 闭包上运行，但其服务状态
+仍是 `StartedNotReady`；只有 `BootMemoryHandoff` 联合提交导入 boot memory registry、永久
+退役 materializer 并发布 Ready 后，依赖 MM 的 root 才可由 PM 提交。handoff 不改写任何
+Thread PC/SP 或 InitialLayoutSeal，不能借“接管内存”重新定位正在运行的 root。
+
 Thread 数量、kernel stack、FaultWait、wait registration 和调度预算同时受 Process/workspace quota 限制。创建失败不会留下 Ready Thread 或只安装了一半的 stack attachment；create 与 D90 freeze 共用 lifecycle gate，freeze 先提交时返回 `ProcessExiting`，create 先提交时新 Thread 必须进入 D90 snapshot。
 
 `thread_exit(status)` 只终止当前 Thread并发布不可伪造的 `ThreadCompletionRecord`。初始 Thread 返回不自动杀死仍在工作的 sibling；最后一个 live Thread 退出时，内核以 live-thread count 的唯一 `1 -> 0` 转换创建一次 ProcessExitOperation，进入 D90。并发的两个最后退出候选不能发布两个进程退出事实。任一 Thread 显式 `process_exit_declare(status)` 则按 D90 冻结全部 Thread；之后其他 Thread 没有继续跑 destructor/cleanup 的机会。
