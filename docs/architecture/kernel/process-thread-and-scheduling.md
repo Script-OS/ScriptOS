@@ -3,21 +3,25 @@
 > 迁移说明（2026-08-21 docs 重组）：本文内容自原 `docs/ARCHITECTURE.md`（已拆分）迁入，正文与编号未改写；
 > 原章节编号保留为稳定引用锚点。章节号 → 文件映射见 [`architecture/index.md`](../index.md)。
 
-## 2.9 调度机制与多 hart 演进（D56–D64，2026-08-17 用户确认）
+## 2.9 调度机制与多 hart 演进（D56–D64/D121）
 
 **三层调度关系**（职责分离，互不替代）：① HS 层 guest 轮转（`run_rotation`，调度对象 = guest）；② HS 层前台输入路由（`ws switch`，调度对象 = 控制台输入归属，不改执行权）；③ VS 层进程调度（内核 `next_running`，调度对象 = VU 进程）。**共同不变量：切换只发生在 trap 边界**——这是诊断行原子性与验证锚点的根基。
 
 **机制面稳定不变量**（多 hart 演进不可破坏）：
 1. 轮转只在 trap 边界发生（每 hart 自己的 trap 边界）；
 2. ctx 保存/恢复机器 hart 中立（`GuestContext` 为完整执行快照——guest 在 hart 间迁移 = 移交 ctx 指针，切换代码零改动）；
-3. 默认策略恒为现 RR（固定次序轮转），VERIFY 恒选 RR；
-4. VERIFY 判定锚点保持 `-smp 1` 逐字零回归（D63）。
+3. 默认策略恒为 RR（固定次序轮转）；测试不能选择另一套 production 调度策略；
+4. BootGeneration 只接受 DTB enabled hart 全部 online；同一外部 harness 使用
+   `-smp 1/2/4`，不能再把 `-smp 1` 逐字日志当正式资源覆盖（D121 取代 D63）。
 
 **形态演进**（参考 scx/sched_ext 的机制/策略分离、DSQ、central scheduling；rCore-N SMP 与 K210 多核报告的启动协议、per-hart 锚定与单所有权教训）：
 - **现状（单 hart）**：单个 `run_rotation` 固定次序扫描 ws 表 + 单 mtimecmp = min(全体 deadline)。
 - **S2 central scheduling**：决策 hart（hart 0）独占全部共享状态（guest 表/分配器/调度决策/调度诊断行），执行 hart 只跑自己的 guest 集、在 trap 边界经**请求槽 + IPI** 请示（RPC）；每 hart 编程自己的 mtimecmp（覆盖自己 guest 集的 min deadline）。
 - **S3 分层 DSQ（Deferred，演进触发条件见 `docs/roadmap/deferred/index.md` §6）**：per-hart 本地队列（免锁）+ 全局队列（锁/原子）+ 空闲 hart 工作窃取（scx DSQ 模型）。
-- **guest:hart 1:1 分区、guest 单 vCPU**（D58）——多 hart 改动集中在 hivebase/boot 层，sos-kernel 与服务栈零改动；单 guest 多 vCPU 为 Deferred（触发条件见 `docs/roadmap/deferred/index.md` §6）。
+- **单 normal workspace、多 vCPU**（D121）——DTB enabled 的全部 hart 都必须成为
+  该 workspace 的可调度 CPU。D58 的 guest:hart 1:1/guest 单 vCPU 只保留为 POC
+  历史；SoS kernel 必须提供 per-hart current/timer/stack、IPI、remote wake 和跨 hart
+  TLB shootdown。多 workspace 公平、每进程多 Thread、工作窃取和亲和策略仍可后置。
 
 **guest 状态机**（S1 起，D61）：`Ready / Running(hart) / Dead / Done` 四分；**单所有权不变量**：每个 guest 恰在 {某 hart 的 Running, Ready 集, Dead/Done} 之一（预防 K210 报告记载的「正在某核执行 + 仍在就绪队列 → 被另一核抢跑」bug 类）；切换时执行 hart 先放回 Ready 集再取下一个（对应 K210 `run_current_thread_later`）。
 
@@ -112,10 +116,11 @@ Ready | Running | Waiting
   LIFE-1。
 - Process/Thread generation 已经禁止 wrapping：generation 达到最大值的槽在退出时
   进入 `Retired`，本次 kernel lifetime 不再复用，不能从最大值回到 1 制造 ABA。
-- 当前表和 current projections 仍使用单 hart `UnsafeCell` 纪律。T5 以前不能让
-  第二个 hart 同时调度这些 Thread；多 hart 需要 per-hart current projection、
-  ready-queue 锁/原子状态迁移、remote wake 与 TLB/IPI 收口，不能直接把当前
-  单 hart 写序列解释成 SMP 安全。
+- 当前表和 current projections 仍使用单 hart `UnsafeCell` 纪律，因此不满足 D121 的
+  M1 资源门。让第二个 hart 调度 Thread 以前必须建立 per-hart current projection、
+  ready-queue 锁/原子状态迁移、remote wake 与 TLB/IPI 收口；不能直接把当前单 hart
+  写序列解释成 SMP 安全。基本 `-smp 1/2/4` online/schedulable 集合属于 D121 资源
+  验收；多 Thread/多 workspace/focus 的完整并发矩阵仍属于 T5。
 
 这一切已经通过完整 QEMU VERIFY 的 preempt/yield、IPC wait/wake、fault/exit 和
 双 workspace 启动回归，但是尚未通过“两 Thread 同进程”“最后 Thread 1→0”与

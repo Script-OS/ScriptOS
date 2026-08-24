@@ -16,13 +16,20 @@
 - persistent WaitSet/time fast page/专用 trap fastpath：先按 D101/D102/D110 跑通 bounded wait_many、恢复时 copyout、AtomicWait、ClockHandle.Now、absolute deadline 与 ready-empty WFI；只有真实 runtime/网络/GUI 基准证明重复 registration、wait-many 分片、clock trap 或 generic cap dispatch 成为主要成本时才增加，并且必须复用 WaitSource/sequence/terminal CAS、workspace time view、typed handle 校验与同一提交点，不能以优化名义新增第二 ABI 语义。
 - IC0/IC1 式特权隔离重估：只有 profile 证明 activation prebinding、O(1) 鉴权、direct handoff、共享数据面和 combined provider 全部落地后，地址空间切换仍是主要瓶颈时才允许重新提 ADR；触发只允许讨论，不自动授权服务入内核。
 - 预授权缺页 fastpath：先按 `docs/architecture/system-services/memory-service.md` §2.19 跑通逐 fault pager、fault injection 与恢复对账；只有 profile 证明 pager IPC 频率/尾延迟成为主要矛盾时才启用 FaultPermit/page reserve/oplog，且只缓存 MM 已作出的有界决定。
-- 单 guest 多 vCPU：当 guest 内并行成为硬需求时（届时 GuestContext 派生多 vCPU 上下文 + guest 内 IPI）。
+- CPU/RAM/device live hotplug：D121 只要求每个 BootGeneration 启动时发现并冻结 DTB
+  资源全集。只有出现不中断 workspace 即改变硬件拓扑的需求时，才另行定义 resource
+  inventory revision、online/offline、迁移、撤销、失败回滚与持久恢复；不得把启动期
+  自适应自然延伸成 live hotplug。
 - per-hart 时间统计（N5）：当需要测量 guest 亲和性/决策开销时（D64）。
 - 恒等 GPA=HPA → 帧池 + 非恒等 G 阶段（D65）：当 QEMU `-m` 成为唯一硬件内存输入、写死 HPA 表成为主要矛盾时（Task PT 系列；本条件已触发，2026-08-18）。
 - 统一虚拟内存升级：当真实异构内存（GPU/DPU）进入验证范围时（内存三层之上的第四层扩展）。
 - 自研组网并入：当分布式组网实验线（Aware/PBFT，全 Rust）验证成熟时（D17）。
 - 系统内存储子集 ↔ lore 对象格式桥接：当 POC 二阶段 lore server 跨机同步接入时评估（D35）。
 - 动态资源申请/冻结（E1）：MEM-1/5/6 已落地相邻 grow/shrink + quota 查询（动态 guest、无鉴权）。完整 sudo 式升级 / 冻结 / 非相邻 / 远程算力调度仍后置。
+- workspace 存储扩容选择：M1 先由 D121/DEV-1 识别完整 block physical capacity，并
+  由 VFS-4 报告当前 grant。只有扩容授权主体、可用余量快照、quota/grant 联合事务、
+  crash recovery、审计和并发 reservation 已形成契约后，才向用户提供扩容选择；不做
+  自动扩容，也不让 block driver 暗改 workspace 账本。
 - 进程独立地址空间（E5）：Task D 实现进程管理服务时（Task C 的共享页表简化随之替换）。
 - 2MiB VS huge-page 合并：4KiB 已由 D93 变成正式 VM 前置条件，不再等待“浪费明显”才升级；只有连续 512 页在 backing/权限/security/lifecycle 上完全一致且基准证明 TLB 收益显著时，才增加可拆分 huge-page promotion。
 - shared writable file mapping：只有 VFS/MM 单一 dirty owner、write lease、truncate/commit/crash recovery 和 revision publication 形成独立 ADR 后才允许；此前 read-only mapping + anonymous PrivateCow 是唯一文件 VM 语义。

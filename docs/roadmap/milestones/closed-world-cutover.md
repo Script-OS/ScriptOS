@@ -30,12 +30,12 @@ Git 保存；新闭包只能在 host/cross tests 和独立 test BootGeneration �
 | 阶段 | 构建内容 | 出口锚点 |
 |---|---|---|
 | C1 机制闭包 | ABI-1、CORE-1、AUTH-1、WAIT-1、IPC-1、LIFE-1 全部 host/cross 可测；typed LaunchAuthority/StartPermit 取代 generic KernelPermit | 无旧 PID/地址输入的机制测试；Start/D90/IPC/wait 失败原子性闭合 |
-| C2 内存机制闭包 | MM-1、MM-2 minimal、PAGER-1、PAGER-2 anonymous/stack slice、DEV-1；sealed-unbound AddressSpace、per-AS random layout、系统 stack、逐 fault pager；code mapping 先用 typed sealed fixture | 独立地址空间能映射 sealed code fixture，PC/SP/W^X/guard/pager 负向全过；不冒充 Package Store 已接入 |
-| C3 引导、存储与 SYSTEM 根闭包 | raw boot slot、PM-first BOOT-1、DEV/STORE/Package Store、RNG-1 与 IDENTITY-1 roots；root Wired plans 与 PM exact permit DAG | test BootGeneration 只先 PM，QEMU loader 不供 bytes；SYSTEM stores 重挂载/unclean recovery、virtio-rng→CryptoReady、首用户事务可验证 |
+| C2 资源与内存机制闭包 | DEV-1 一次形成 DTB resource inventory；MM-1、MM-2 minimal、PAGER-1、PAGER-2 anonymous/stack slice；全 DTB RAM ranges 纳管、`-smp 1/2/4` 全 hart online/schedulable、exact device resource、sealed-unbound AddressSpace、per-AS random layout、系统 stack、逐 fault pager | D121 RAM/hart/device 集合对账；独立地址空间能映射 sealed code fixture，PC/SP/W^X/guard/pager/remote shootdown 负向全过；不冒充 Package Store 已接入 |
+| C3 引导、存储与 SYSTEM 根闭包 | raw boot slot、PM-first BOOT-1、DEV/STORE/Package Store、RNG-1 与 IDENTITY-1 roots；block config capacity 发布与完整合法 LBA 数据面；root Wired plans 与 PM exact permit DAG | test BootGeneration 只先 PM，QEMU loader 不供 bytes；不同 image size 均识别完整容量但不自动扩大 workspace grant；SYSTEM stores 重挂载/unclean recovery、virtio-rng→CryptoReady、首用户事务可验证 |
 | C4 控制面与执行闭包 | ASM-1、ENV-1、NATIVE-1 + PAGER-2 sealed-package integration；custom target/CRT/libOS/package builder、ActionHandle、EnvBlock、StartCommit | hello/coreutils 由真实 PackageRevision/Action 启动，A@1.1/A@1.2 与多-member ELF corpus 通过 |
 | C5 用户闭包 | IDENTITY-1 trusted terminal integration、VFS-1/2/3/4 minimal、STREAM-1、TERM-1/SHELL-1 minimal、POWER-1/2/3 | test generation 中以真实 credential 登录后完成 shell、env/cwd/symlink/容量、pipeline、凭据不随 snapshot 回滚、持久重启和 clean shutdown |
-| C6 Cutover rehearsal | 外部 harness 对完整 test BootGeneration 执行 T0–T4/T6；debt scan 生成“切换删除清单” | 不依赖 production mode branch，所有 cutover 输入/输出/rollback 都可重复 |
-| C7 原子 production cutover | 同一变更启用 0/1/2 和新 BootGeneration，删除旧 0–12、Message、固定地址/flat loader、FAT executable、NORMAL/VERIFY/A/V/D/N 分支与旧 harness | 只有一个 runtime 世界；M1 验收从正式启动路径全绿，debt 对应项为 0 |
+| C6 Cutover rehearsal | 外部 harness 对完整 test BootGeneration 执行 T0–T4/T6 与 D121 `-m/-smp/block-size` 资源矩阵；debt scan 生成“切换删除清单” | 不依赖 production mode branch；DTB/input 与 inventory/authority 集合逐项相等；所有 cutover 输入/输出/rollback 都可重复 |
+| C7 原子 production cutover | 同一变更启用 0/1/2 和新 BootGeneration，删除旧 0–12、Message、分散 DTB 解析、固定 RAM/hart 集猜测/virtio/capacity、固定地址/flat loader、FAT executable、NORMAL/VERIFY/A/V/D/N 分支与旧 harness | 只有一个 runtime 世界；M1 验收从正式启动路径全绿，debt 对应项为 0 |
 
 C1–C6 可以按模块提交和 review；它们不得被宣称为可部署的“半新系统”。C7 可以是
 一个预先排练的合并序列或单个 merge commit，但对可构建 release 的观察必须原子：
@@ -55,12 +55,12 @@ SRST 或 test exit mode 留进 production kernel。
 
 | 阶段 | 入口（构建内容） | 前置门（可进入） | 出口锚点（完成门） | 强依赖 |
 |---|---|---|---|---|
-| C1 机制闭包 | ABI-1、CORE-1、AUTH-1、WAIT-1、IPC-1、LIFE-1 全部 host/cross 可测；typed LaunchAuthority/StartPermit 取代 generic KernelPermit | P0 绿色基线（`c581511`，债务门 exit 0）；ABI-1 wire 与 native-abi-v1 §4.3 schema 固定 | 无旧 PID/地址输入的机制测试；Start/D90/IPC/wait 失败原子性闭合 | P0-A/B/C |
-| C2 内存机制闭包 | MM-1、MM-2 minimal、PAGER-1、PAGER-2 anonymous/stack slice、DEV-1；sealed-unbound AddressSpace、per-AS random layout、系统 stack、逐 fault pager；code mapping 先用 typed sealed fixture | C1 出口 | 独立地址空间能映射 sealed code fixture，PC/SP/W^X/guard/pager 负向全过；不冒充 Package Store 已接入 | C1 |
-| C3 引导、存储与 SYSTEM 根闭包 | raw boot slot、PM-first BOOT-1、DEV/STORE/Package Store、RNG-1 与 IDENTITY-1 roots；root Wired plans 与 PM exact permit DAG | C2 出口（root Wired 依赖 4KiB/PTE/W^X 机制）；BOOT-1 schema/host parser 可提前开发，QEMU root 启动证据必须等 C2 | test BootGeneration 只先 PM，QEMU loader 不供 bytes；SYSTEM stores 重挂载/unclean recovery、virtio-rng→CryptoReady、首用户事务可验证 | C2 + DEV-1（boot-only block reader） |
+| C1 机制闭包 | ABI-1、CORE-1、AUTH-1、WAIT-1、IPC-1、LIFE-1 全部 host/cross 可测；typed LaunchAuthority/StartPermit 取代 generic KernelPermit | P0 绿色基线（`c581511`，债务门 exit 0）；ABI-1 wire 与 native-abi-v1 §4.3 schema 固定 | 无旧 PID/地址输入的机制测试；Start/D90/IPC/wait 失败原子性闭合；StartPermit 首次 staging coordinator pin、D90 闭包 abort 与最后 release hook 有对抗性证据 | P0-A/B/C |
+| C2 资源与内存机制闭包 | DEV-1 一次形成 DTB resource inventory；MM-1、MM-2 minimal、PAGER-1、PAGER-2 anonymous/stack slice；全 DTB RAM ranges、`-smp 1/2/4` hart、exact device resource、sealed-unbound AddressSpace、per-AS random layout、系统 stack、逐 fault pager；code mapping 先用 typed sealed fixture | C1 出口 | D121 集合对账；独立地址空间能映射 sealed code fixture，PC/SP/W^X/guard/pager/remote shootdown 负向全过；不冒充 Package Store 已接入 | C1 |
+| C3 引导、存储与 SYSTEM 根闭包 | raw boot slot、PM-first BOOT-1、DEV/STORE/Package Store、RNG-1 与 IDENTITY-1 roots；block config capacity 发布与完整 LBA 数据面；root Wired plans 与 PM exact permit DAG | C2 出口（root Wired 依赖 4KiB/PTE/W^X 机制）；BOOT-1 schema/host parser 可提前开发，QEMU root 启动证据必须等 C2 | test BootGeneration 只先 PM，QEMU loader 不供 bytes；不同 image size 完整容量可识别、越界拒绝且 workspace grant 不自动变化；SYSTEM stores 重挂载/unclean recovery、virtio-rng→CryptoReady、首用户事务可验证 | C2 + DEV-1（boot-only block reader） |
 | C4 控制面与执行闭包 | ASM-1、ENV-1、NATIVE-1 + PAGER-2 sealed-package integration；custom target/CRT/libOS/package builder、ActionHandle、EnvBlock、StartCommit | C3 出口（PackageRevision 闭环成立） | hello/coreutils 由真实 PackageRevision/Action 启动，A@1.1/A@1.2 与多-member ELF corpus 通过 | C3 |
 | C5 用户闭包 | IDENTITY-1 trusted terminal integration、VFS-1/2/3/4 minimal、STREAM-1、TERM-1/SHELL-1 minimal、POWER-1/2/3 | C3 + C4 出口 | test generation 中以真实 credential 登录后完成 shell、env/cwd/symlink/容量、pipeline、凭据不随 snapshot 回滚、持久重启和 clean shutdown | C3 + C4；POWER 收口依赖 C5 其它项 |
-| C6 Cutover rehearsal | 外部 harness 对完整 test BootGeneration 执行 T0–T4/T6；建立旧断言→新测试覆盖映射表；debt scan 生成“切换删除清单”；回滚演练 | C5 出口 | 不依赖 production mode branch，所有 cutover 输入/输出/rollback 都可重复；覆盖映射无缺口 | C1–C5 |
+| C6 Cutover rehearsal | 外部 harness 对完整 test BootGeneration 执行 T0–T4/T6 与 D121 资源矩阵；建立旧断言→新测试覆盖映射表；debt scan 生成“切换删除清单”；回滚演练 | C5 出口 | 不依赖 production mode branch；QEMU DTB/input 与 resource inventory/authority 集合相等；所有 cutover 输入/输出/rollback 都可重复；覆盖映射无缺口 | C1–C5 |
 
 C7 前置门 = C6 出口全绿 + 覆盖映射无缺口 + 回滚演练通过 + 切换删除清单与待提交内容一致。
 
@@ -89,7 +89,7 @@ C7 前置门 = C6 出口全绿 + 覆盖映射无缺口 + 回滚演练通过 + �
 | D1/D2 服务栈（well-known PID 编排、退出级联、PM/MM/IPC-REG） | BootServiceSet root StartPermit DAG、D90 生命周期、PM 死亡事实（无 PID 路由） | C3（BOOT-1） |
 | E2b/G/F1b/J/J4/H/FS/W1/W2 行为与故障判定 | 正式组件经 typed Endpoint/Buffer/DeviceHandle 的等价行为 + 结构化错误 + fault injection | C3/C4/C5（STORE/PKG/ASM/NATIVE/VFS/TERM/POWER） |
 | SRST 退出码 0（旧关机路径） | POWER-1/2/3 MachineShutdownOperation + durable receipt + BootSessionClosed（外部 harness 观察） | C5 |
-| 双 workspace close-out、T5 多 hart | 正式多 workspace/hart 启动路径 | C5 后（T5 非 M1 门） |
+| 双 workspace close-out、T5 深层 SMP 竞争 | 正式多 workspace/多 Thread/focus 并发路径 | C5 后（T5 非 M1 门；D121 的单 workspace `-smp 1/2/4` 基本资源覆盖已在 C2/C6） |
 
 ## 15.6 C7 符号/模块级删除清单（2026-08-23 固化；稳定标识，行级明细由 debt scan 动态生成）
 
@@ -98,11 +98,11 @@ C7 前置门 = C6 出口全绿 + 覆盖映射无缺口 + 回滚演练通过 + �
 | `legacy_syscall`（84） | `shared::SYSCALL_PRINT..SYSCALL_WORKSPACE` 常量与旧 `Error`；`sos-services` syscall wrapper 模块（print/yield/ipc_send/recv/process_create/map_block/unmap_block/process_exit/watch/time/getchar/workspace）；`sos-kernel` trap.rs 旧 0–12 分支 | formal ABI（`cap_invoke`/`wait_control`/`current_execution`，`shared::kernel_abi`） | C7 原子切换（ABI-1 激活） |
 | `pid_message_ipc`（812） | `shared::Message`（40-byte）；well-known `*_PID` 常量（PM/MM/IP/BLK/ST/VFS…）；pm/ipc_reg/blk/store/exec/net/vfs/shell/assembler 协议；`sos-kernel` 旧 IPC 队列与 `WaitingLegacyIpc` | EndpointHandle/Invocation/Reply（IPC-1）+ 正式 provider 协议 | C7 |
 | `fixed_megapage`（236） | `MEGAPAGE`、`map_block`/`unmap_block`、用户 2MiB leaf、`0x200000` 布局（`sos-kernel/src/mmu.rs`） | MM-1 4KiB/ASID/W^X（仅用户映射 ABI/布局；**HiveBase 内部 2MiB G-stage extent 保留**） | C7（MM-1 于 C2 完成） |
-| `raw_hpa_gpa`（610） | `sos-kernel` 固定 HPA/GPA 常量与地址核算、MM 池、cache 区、`main.rs` 镜像复制地址；`run.sh` loader 地址；服务内 HPA/GPA 契约 | MM-2 每 AS 随机布局 + typed handle + `PagerBinding`（无 HPA/GPA 出 ABI；**内核/HiveBase 私有物理地址管理保留**） | C7 |
+| `raw_hpa_gpa`（610） | `sos-kernel` 固定 HPA/GPA 常量与地址核算、MM 池、cache 区、`main.rs` 镜像复制地址；单 RAM range/fallback/ceiling；`run.sh` loader 地址；服务内 HPA/GPA 契约 | D121 BootGeneration resource inventory + MM-2 每 AS 随机布局 + typed handle + `PagerBinding`（无 HPA/GPA 出 ABI；**内核/HiveBase 私有物理地址管理保留**） | C7 |
 | `raw_console`（19） | `SYSCALL_PRINT`/`SYSCALL_GETCHAR`、`console_getchar` | TERM-1/STREAM-1：`ByteChannel` + UART adapter | C7 |
 | `direct_srst`（88） | `ecall_shutdown`、`SBI_EXT_SRST`、`0x53525354`（guest kernel/PM 直连 SRST） | POWER-1/2/3：HiveBase 唯一 SRST + durable boundary | C7（POWER 于 C5 完成） |
 | `qemu_exec_loader`（23） | `run.sh` 全部 `-device loader,file=…`（kernel/service/app） | BOOT-1 raw boot slot | C7（BOOT-1 于 C3 完成） |
-| `raw_device_mapping`（37） | `MMIO_*`/`RAMDISK_*`/`SHARED_CACHE`/`CACHE_*` 常量与全 VU 共享映射 | DEV-1 DeviceHandle 受控数据面（仅普通 VU 全局共享映射；**授权驱动经 `DeviceHandle` 解析设备物理资源保留**） | C7 |
+| `raw_device_mapping`（37） | `MMIO_*`/`RAMDISK_*`/`SHARED_CACHE`/`CACHE_*` 常量、固定 virtio base/slot/capacity 与全 VU 共享映射 | D121 inventory + DEV-1 DeviceHandle/设备 config capacity 受控数据面（仅普通 VU 全局共享映射；**授权驱动经 `DeviceHandle` 解析设备物理资源保留**） | C7 |
 | `cross_process_uaccess`（2） | `write_user_via`、`pending_recv_ptr` | IPC-1/WAIT-1 kernel-owned 结果（恢复时 copyout） | C7 |
 | `production_verify`（204，冻结） | `service_pm` 等 `mode==VERIFY/NORMAL/quiet()` 分支、`'V'/'D'/'N'` 模式字节、`run.sh` 判定集文案 | 外部 harness + test BootGeneration | C7（C6 覆盖映射完成后） |
 | `embedded_scenario`（16，冻结） | `f1b/g/i/j/fs/ws/h_scenario`、`exit_protocol_steps` 等自驱编排 | test BootGeneration 场景 | C7（同冻结集） |

@@ -3,7 +3,7 @@
 > 状态：**实施任务的单一权威来源**。目标架构与安全不变量由 `docs/architecture/` 对应正文定义，本文件只回答“按什么依赖顺序把当前 POC 迁到目标架构、每一步怎样证明完成”。
 > 具体实现与验证纪律见 `docs/development/implementation-guidelines.md`；任务不得用局部进度绕过其中的一次 cutover、测试隔离和 capability/wire 约束。
 >
-> 本计划从 2026-08-20 起取代旧的 Task A–PT 累积式 POC 日志。旧任务、逐次 QEMU 锚点和临时地址核算由 Git 保存，不继续混在当前路线中。一个旧功能“已经跑过”只能作为机制证据，不能证明 D66–D120 已实现。
+> 本计划从 2026-08-20 起取代旧的 Task A–PT 累积式 POC 日志。旧任务、逐次 QEMU 锚点和临时地址核算由 Git 保存，不继续混在当前路线中。一个旧功能“已经跑过”只能作为机制证据，不能证明 D66–D121 已实现。
 
 ## 0. 当前结论
 
@@ -41,12 +41,18 @@
 8. Native ELF 与 WASM 都经过同一 ActionHandle、namespace、initial handles、StartCommit、typed host interface 和 D90；存在合规 Native variant 时 assembler 默认选择 Native。
 9. 原生 namespace 只暴露 `/bin`、`/app`、`/deps`、`/data/<username>`、`/safe`、`/tmp`、`/mnt` 的正式语义；VFS 使用 typed object/namespace handle，symlink 受 `ResolutionRoot` 限制，容量只公开 system/others/own 脱敏统计。
 10. workspace env 由 SYSTEM Environment Service 的 base/session/process revisions 托管；stdio 是显式 `ByteSource/ByteSink`，pipeline 使用并发有界 `ByteChannel`；workspace 切换经 HiveBase `FocusEpoch` 与 Terminal Provider one-shot permit，不改写进程 env/stdio。
-11. 只有被授权的 driver/resource service 可以获得 writable MMIO、块数据面或 DMA ownership；普通 VU 不共享整个设备/磁盘可写映射。
+11. HiveBase 从一份 BootGeneration DTB resource inventory 发现并分类所有平台资源；
+    enabled memory ranges/harts 和受支持设备全部进入实际消费路径。只有被授权的
+    driver/resource service 可以获得 writable MMIO、块数据面或 DMA ownership；普通 VU
+    不共享整个设备/磁盘可写映射。block capacity 来自设备 config，完整合法 LBA 可达；
+    workspace grant 扩大不是容量识别的隐式副作用。
 12. workspace stop 与 machine poweroff/reboot 使用 D99 的单向事务，只有 HiveBase 可以最终 SRST；clean 必须有 durable receipt 证明。
 13. 本地 handle 安全不依赖随机数；随机性只来自显式 SYSTEM Entropy Service。无熵时最小本地系统继续，安全随机请求 fail-closed。
 14. UserId、credential verifier、workspace membership 分别由 SYSTEM Identity/Credential Service 的持久记录持有；认证/admission 使用 typed generational handles，assembler 据此密封进程 UserId。首用户无默认密码，凭据不进入 VFS/snapshot/clone；workspace create 只有 HiveBase WorkspaceCreatedFact 一个提交点；group 使用 PrincipalRef 且不以共享密码或数字 gid 冒充身份。
 15. VERIFY 由生产服务外的 harness 驱动公开契约；生产 PM、assembler、VFS、store、terminal 和 driver 中没有场景分支或硬编码测试 PID。
-16. host、cross、QEMU、故障注入、多 workspace/多 hart 与持久重启验收矩阵全部通过，且仓库中不存在本计划列出的旧旁路残留。
+16. host、cross、QEMU、故障注入、多 workspace/多 hart 与持久重启验收矩阵全部通过；
+    同一构建在 D121 的 `-m`、`-smp 1/2/4`、block image size 资源矩阵下不需要手改
+    OS 配置，且仓库中不存在本计划列出的旧旁路残留。
 
 > 迁移说明（2026-08-21 docs 重组）：本文件自原 `docs/PLAN.md` 迁入（§1.1 与 §15 已拆出，见下方指针）；
 > 正文未改写，章节编号保留。章节号 → 文件映射见 [`architecture/index.md`](../architecture/index.md)。
@@ -65,10 +71,12 @@
 | `VERIFIED` | 所有验收门通过，旧路径已删除，文档和状态表已回填 |
 | `BLOCKED` | 架构输入或外部条件确实缺失；必须写明证据，不能用来代替困难实现 |
 
-当前唯一 `ActiveBatch = P1-CLOSED-WORLD-BUILD`，成员为 ABI-1、AUTH-1、WAIT-1、
-IPC-1、LIFE-1；它们共同准备一次 formal runtime cutover，因此可以同时标 ACTIVE。
-CORE-1/P0-B/P0-C 只保留 IMPLEMENTED 证据，不构成第二条执行主线。任何新增 ACTIVE
-任务必须先完成或重定义这个 batch，并在本节留下唯一边界。
+当前唯一 `ActiveBatch = C1-C2-CLOSED-WORLD-BUILD`，成员为 ABI-1、AUTH-1、WAIT-1、
+IPC-1、LIFE-1、MM-1、MM-2、PAGER-1、PAGER-2、DEV-1；它们共同准备同一个 formal
+runtime + resource authority 闭包，因此 host/cross mechanism slice 可以同时标 ACTIVE，
+但 production 接线仍严格按 C1 出口 → C2 出口提交。CORE-1/P0-B/P0-C 只保留
+IMPLEMENTED 证据，不构成第二条执行主线。任何新增 ACTIVE 任务必须先完成或重定义
+这个 batch，并在本节留下唯一边界。
 
 验证按风险分层：
 
@@ -77,9 +85,9 @@ CORE-1/P0-B/P0-C 只保留 IMPLEMENTED 证据，不构成第二条执行主线�
 | T0 | `cargo fmt --check`、`git diff --check`、布局/生成物一致性检查 |
 | T1 | host unit/property tests，覆盖边界、错误、ABA、重复消费和原子失败 |
 | T2 | `riscv64gc-unknown-none-elf` release build；检查 ELF/section/relocation/镜像预算 |
-| T3 | QEMU 单 hart、单 workspace 正常路径；只通过公开接口观察结果 |
+| T3 | QEMU 单 normal workspace 正常路径；只通过公开接口观察结果，并按任务覆盖 D121 的 `-m`、`-smp 1/2/4`、block capacity 资源轴 |
 | T4 | QEMU 故障注入：stale generation、资源耗尽、reply/cancel/freeze 竞争、provider crash、非法地址/权限 |
-| T5 | `-smp 2/4`、多 Thread、多 workspace、跨 hart wake/TLB/focus 竞争 |
+| T5 | 多 Thread、多 workspace 与 focus 在 `-smp 2/4` 下的深层并发、跨 hart wake/TLB/teardown 竞争；不代替 T3 的基本 enabled-hart 资源覆盖 |
 | T6 | raw store 重挂载、unclean boot、journal replay、rollback/restart、clean shutdown receipt |
 
 一个任务只有在其 `Required gates` 全部通过后才是 `VERIFIED`。宽泛的“QEMU 能退出 0”不能证明某个具体不变量；测试必须命中对应公开状态或故障结果。
@@ -90,7 +98,7 @@ CORE-1/P0-B/P0-C 只保留 IMPLEMENTED 证据，不构成第二条执行主线�
 
 | 区域 | 可复用证据 | 仍违反的目标边界 |
 |---|---|---|
-| boot/HiveBase | RustSBI → HS → VS 启动、G-stage、workspace frame/rotation、多 hart 机制、virtio 探测已经存在 | raw workspace syscall passthrough、固定映射、QEMU loader、focus 与 terminal 尚未事务化 |
+| boot/HiveBase | RustSBI → HS → VS 启动、G-stage、workspace frame/rotation、多 hart 机制、virtio 探测已经存在 | RAM 与设备各自解析 DTB、单 range/固定 fallback/ceiling、固定启动 hart 集或静默截断、固定 virtio 槽、raw workspace syscall passthrough、固定映射、QEMU loader、focus 与 terminal 尚未事务化 |
 | SoS kernel | VU trap、定时抢占、独立 Sv39 根、Process/Thread/TrapFrame 分层、per-Thread kernel stack、线程级 Ready/Running/Waiting、基本 IPC/PTE 操作已经存在 | 每进程仍只有一个初始 Thread；PID IPC、跨进程写 VA、2MiB map、0–12 分发、exit 仍立即 finalization、raw console/time/workspace syscall |
 | services | PM/MM/IPC/assembler/store/VFS/blk/net/shell 均能作为 VU 运行 | well-known PID、PM 场景编排、payload 身份、裸 HPA/GPA、生产 VERIFY 分支、服务权威交叉 |
 | storage/fs | lore 子集、raw `DiskBackend`、FAT32、ramfs/lorefs、virtio-blk 和文件命令有 host/QEMU 证据 | Package Store、AssemblyHead、boot pivot、typed VFS handles、DataGrant、symlink、单一 durable boundary 尚未形成 |
@@ -107,7 +115,7 @@ CORE-1/P0-B/P0-C 只保留 IMPLEMENTED 证据，不构成第二条执行主线�
 |---|---|---|
 | `crates/shared` | formal kernel ABI 与跨进程 wire schema；只放 versioned POD/newtype/常量和布局测试 | 进程表、provider 策略、路径解析、分配器实现、旧兼容翻译 |
 | `crates/sos-kernel` | trap、Thread 调度、handle/object、IPC/wait、AddressSpace/PTE、中断、D90 机械提交 | 包/VFS/device/random/terminal/workspace policy、PID 服务字典、场景 harness |
-| `crates/hivebase` | HPA/G-stage/workspace/设备所有权、BootMonotonic、focus 与 machine power operation | 包版本、进程依赖、terminal parser、文件事务 |
+| `crates/hivebase` | 单一 BootGeneration DTB resource inventory、HPA/G-stage/workspace/设备所有权、hart bring-up、BootMonotonic、focus 与 machine power operation | 包版本、进程依赖、terminal parser、文件事务、各模块独立硬件配置表 |
 | `crates/sos-services` | PM、MM、assembler、Package Store adapter、Identity/Credential、Workspace Environment Service、VFS、terminal、driver 等 VU provider | 通用 syscall ABI 所有权、隐藏内核旁路、VERIFY 场景 |
 | `crates/packaging` | PackageRevision/manifest/AssemblyRevision/NativeLoadPlan 的纯 schema、校验和求解算法 | 持久后端、内核对象、进程表 |
 | `crates/security` | typed Grant、rights 交集、deadline/delegation/revocation 的纯规则 | 用户数据库、随机数实现、内核 handle table |
@@ -125,7 +133,7 @@ CORE-1/P0-B/P0-C 只保留 IMPLEMENTED 证据，不构成第二条执行主线�
 
 | 阶段 | 主任务 | 强依赖 |
 |---|---|---|
-| P0 | 权威计划、外部 harness、基线门 | 架构 D66–D120 |
+| P0 | 权威计划、外部 harness、基线门 | 架构 D66–D121 |
 | P1 | Native ABI、Process/Thread、handle/Grant、wait/time、IPC、D90 | P0 |
 | P2 | 4KiB AddressSpace、MemoryObject/commitment、pager、设备受控数据面 | P1 |
 | P3 | PM-first BootServiceSet、persistent store、Entropy、Identity/Credential、Package Store、assembler、Native ELF/WASM、StartCommit | P1 + P2 |
@@ -141,7 +149,7 @@ CORE-1/P0-B/P0-C 只保留 IMPLEMENTED 证据，不构成第二条执行主线�
 
 - **Status**：`VERIFIED`
 - **Output**：本文件。
-- **Done when**：旧任务日志不再作为当前路线；所有 D66–D120 都能映射到后续任务和验收门；Git 保留历史。
+- **Done when**：旧任务日志不再作为当前路线；所有 D66–D121 都能映射到后续任务和验收门；Git 保留历史。
 
 ### P0-B 把 VERIFY 迁出生产服务
 
@@ -183,19 +191,20 @@ CORE-1/P0-B/P0-C 只保留 IMPLEMENTED 证据，不构成第二条执行主线�
 
 - **Status**：`ACTIVE`
 - **Architecture**：`docs/architecture/kernel/faults-and-interrupts.md` §2.24 / D110。
-- **Progress (2026-08-20)**：已建立 `docs/interfaces/kernel-abi/native-abi-v1.md` 与
+- **Progress (2026-08-24)**：已建立 `docs/interfaces/kernel-abi/native-abi-v1.md` 与
   `shared::kernel_abi`；固定 revision/class、`a7=0/1/2`、寄存器槽、
   `(slot,generation,type)`、status、descriptor/attachment/wait wire layout，
-  并实现无副作用寄存器第一阶段 decoder。host debug/release 线级测试 9/9，
+  并实现无副作用寄存器第一阶段 decoder。shared host release 线级测试 14/14，
   rustup stable 的 `riscv64gc-unknown-none-elf` release build 通过；kernel
   `entry.S` 的 ABI `.equ` 由 `global_asm const` 直接消费 Rust 常量，ELF `nm`
   实证 revision=1、call=0/1/2、slot/generation=24。CORE-1 已把实际 trap
   runtime 切到 kernel-owned `TrapFrame`、per-Thread kernel stack 和独立 satp
-  projection，并固定 integer-only `sstatus` 清洗；但是 0/1/2 formal dispatcher
-  尚未接管 runtime，历史 0–12 仍在运行，所以保持 `ACTIVE`，不得宣称系统已经
-  激活 v1。D113 已把 type 9 重定为 StartPermit并增加 LaunchAuthority 17；当前代码
-  generic KernelPermit/GrantSnapshot 机制必须在 cutover 前同步，不能用旧 host test
-  反向覆盖新 wire。当前仓库没有 C SDK，不为不存在的消费者新增一份手写 C 常量副本。
+  projection，并固定 integer-only `sstatus` 清洗。0/1/2 formal dispatcher 已接到
+  production trap，并按 ProcessAbi 与冻结的旧 0–12 分流；但尚无 D114/C3 输入可
+  铸造完整 ScriptOsNative 进程，历史 runtime 仍在运行，所以保持 `ACTIVE`，不得
+  宣称系统已经激活 v1。D113 已把 type 9 重定为 StartPermit、增加
+  LaunchAuthority 17，并从目标机制删除 generic KernelPermit/GrantSnapshot。
+  当前仓库没有 C SDK，不为不存在的消费者新增一份手写 C 常量副本。
 - **Goal**：在 `shared` 中固定 `KernelABIRevision`、`TrapAbiClass`、三类 logical call、`KernelStatus`、typed raw handle、deadline、invoke/wait/current-execution 的有界 wire 类型；同时建立独立 ABI 规格。
 - **Must include**：
   - exact revision 与 fail-closed mismatch；
@@ -253,7 +262,7 @@ CORE-1/P0-B/P0-C 只保留 IMPLEMENTED 证据，不构成第二条执行主线�
 ### AUTH-1 generational handle table、ExecutionContext 与 Grant provenance
 
 - **Status**：`ACTIVE`
-- **Progress（2026-08-20，第一纵切）**：
+- **Progress（2026-08-24，D113 formal 纵切）**：
   - 权威边界已经写进代码依赖：`shared::kernel_abi::RawHandle` 只定义
     `type:16/generation:24/slot:24` 线级编码；`security` 只实现 rights 集合、有限
     BootMonotonic deadline、budget、delegation depth 和 revocation stamp 的纯收窄/
@@ -278,11 +287,11 @@ CORE-1/P0-B/P0-C 只保留 IMPLEMENTED 证据，不构成第二条执行主线�
     publish；Move 只在目标全部安装后摘除 source，Borrow 绑定非零
     invocation-local scope 并可统一回收，borrowed entry 禁止再次跨边界 transfer，
     Delegate 必须实际消耗一层深度。
-  - `Process` 已真实持有这张表；旧 create 因尚无 StartCommit/InitialHandleTable 而
-    创建空表，绝不按 PID、镜像地址或服务名隐式铸造 capability。退出 freeze 后
-    先断言 formal table 完全 quiescent；Occupied、Escrowed、Reserved 任一存在都
-    fail-fast，再销毁 IPC queue/地址空间。旧路径没有 object arena gate，禁止伪造
-    空 release hook 静默丢弃引用。
+  - `Process` 已真实持有这张唯一表；StartStageHandles、formal trap、IPC 与 D90
+    都经 exact Process slot 访问，不再维护 authority shadow/copy。formal D90 在
+    receipts 和 staging 全量 preflight 后 `close_all` 并调用真实 release hook；旧
+    create 因没有 StartCommit 只创建空表，legacy exit 对任何非空 formal table
+    fail-fast，绝不按 PID、镜像地址或服务名补造/丢弃 capability。
   - `ObjectAccess` 已成为 HandleTable 唯一的对象引用边界：Close/borrow cleanup/
     `close_all` 在 local slot mutation 同一 gate 调用不可失败 release；Duplicate、
     Borrow、Delegate 在 table publish 前 retain，retain 前缀失败会精确 release 回滚。
@@ -305,9 +314,10 @@ CORE-1/P0-B/P0-C 只保留 IMPLEMENTED 证据，不构成第二条执行主线�
     reservation retain exact reference，target 统一 `Vacant -> Reserved`。commit 在
     发布前重查全部 child Grant 的 revocation/deadline，随后一次发布 target、只推进
     Move source generation；abort 恢复 Move 原 raw/slot/generation/capability，release
-    Delegate reservation，target generation 从未消费。内部当前仍以 generational
-    KernelPermit object 作测试 key；D113 要求在 ABI 激活前改成 typed StartPermit，
-    并分离 Publication/Finalize 等 permit type。
+    Delegate reservation，target generation 从未消费。operation key 已是 exact
+    typed StartPermit；控制本次 launch 的 permit 不得 escrow 进自身未发布目标表，
+    其它 launch permit 仍可 Move 给 PM 的 root DAG。generic KernelPermit 与外部
+    GrantSnapshotId 已删除。
   - host release gate 已覆盖 5 个 GrantCeiling 规则测试和 25 个 AUTH object/capability
     mechanism 测试：跨表猜值、stale/ABA、type confusion、duplicate 扩权、delegate 深度、
     重复 source、target-full/retain-failure Move 半失败、Borrow scope 回收、死亡
@@ -330,6 +340,13 @@ CORE-1/P0-B/P0-C 只保留 IMPLEMENTED 证据，不构成第二条执行主线�
     只进入 StartFact 审计，不成为运行期授权 snapshot。
     InitialHandleTable 使用 operation staging：Move 必须恢复 source exact raw
     handle/slot/generation，Delegate 必须持有独立 reference，Borrow 不得进入初始表。
+  - D113 coordinator 规则已定稿：StartPermit 在第一批 staging 前可线性 Move；第一批
+    成功 staging 后绑定 exact coordinator Process generation 并禁止再次 transfer，
+    Commit/Abort 清空 staging 后解除 pin。协调者 D90 必须对 visible/reserved/escrowed
+    permit 做闭包预检，与 wait freeze 原子提交 child abort；最后 observation release
+    同样进入 lifecycle abort，禁止 Prepared permit 孤儿化。共用 attachment 最终预检已
+    fail-closed 拒绝 IPC request/result 中的 StartPermit；production IPC 只有在
+    composite release gate 接通后才可删除该门。
   - `objects::ObjectAuthority` 已作为 IPC 外的 Buffer composite：mint 后经
     `install_live` 进入 StartCommit 进程表，D90 finalize `close_all` 释放 arena
     引用。File/device 仍非本层对象。
@@ -337,18 +354,17 @@ CORE-1/P0-B/P0-C 只保留 IMPLEMENTED 证据，不构成第二条执行主线�
     后 freeze 固定需求，`provider_died` 成功才能记录 receipt，finalize 的
     `close_all` 经 `IpcAuthority` 释放 remaining Endpoint 引用。内核仍不在
     freeze/`exit_process` 内自行签发该 receipt。
-  - 首个 typed provider operation 已由 IPC-1 的 Endpoint `cap_invoke`
-    Start/Send/Receive 机制分发证明；仍未接入 production 0/1/2 trap。
+  - formal 0/1/2 trap 已路由 LaunchAuthority/StartPermit、meta capability、Endpoint
+    invoke/wait/current-execution；旧 ABI 仍在 production 运行，只有 C7 原子切换才
+    会使 v1 成为唯一 runtime，当前不得称为已完成切换。
   - reply 返回 handle 时 caller table 满会在 terminal 前提交 `HandleTableFull`，
     provider Move source 与 ReplyHandle 保持原样，腾出 slot 后同一 Reply 仍可完成。
   - D90 freeze 与 WaitCore 已能在同一提交点拆掉 waiter（ProcessExiting，无 ready
     入队）。多 hart T4/T5 竞争仍未测。
-  - 尚未完成：把 `StartCommitAuthority` 接到 production Process 表；production trap
-    对 0/1/2 的一次性切换；MM-backed Buffer 数据面；T4/T5 并发故障测试。
-    旧五对象 StartCommit gate 已由 LIFE-1 host 机制证明，但 generic permit、外部
-    snapshot 与 PC/SP facts 仍须按 D113 替换。
-    因此本任务仍是 `ACTIVE`，不能把 mechanism dispatcher 或 wire schema 误写成
-    Native ABI runtime 已切换。
+  - 尚未完成：D114 BootGeneration/assembler 铸造 production LaunchAuthority、
+    SYSTEM MM 的 ResidentPage/大 Buffer 数据面、pager/真实服务输入、T4/T5 并发
+    故障测试，以及 C7 对旧 0–12/runtime 的一次性删除。因此本任务仍是 `ACTIVE`；
+    production publication 和 formal trap 已存在不等于 Native ABI runtime 已切换。
 - **Depends on**：CORE-1、ABI-1。
 - **Architecture**：`docs/architecture/system-model/capability-model.md` §2.4、`docs/architecture/kernel/ipc.md` §2.16.3/6、`docs/architecture/kernel/time-and-entropy.md` §2.23.1 / D69/D70/D82/D83/D109。
 - **Goal**：每个 Process 建立 typed local handle table；内核绑定可信 `(UserId,WorkspaceId,PackageInstanceId,ProcessId)`，调用时生成不可由 payload 覆盖的 CallerContext。
@@ -404,15 +420,13 @@ CORE-1/P0-B/P0-C 只保留 IMPLEMENTED 证据，不构成第二条执行主线�
     都重新查当前 table 的 type/generation，再校验 grant deadline/revocation，最后由
     exact interface 解释 Wait right 和 interest mask。所有 target 解析成功前不会调用
     wait core，因此 dirty record、错权、撤销和 stale object 都不能留下半 registration。
-  - 15 个 wait mechanism test 已覆盖首次 ready、register/commit 夹缝、不重复 wake、
+  - wait mechanism test 已覆盖首次 ready、register/commit 夹缝、不重复 wake、
     cancel/timeout 竞争、freeze、registration exhaustion、source generation 复用和
     ClockEpoch，以及 formal BufferHandle/typed target、错权/interest/reserved bits、
     expired request 不读取 descriptor、target revoke 和 Thread generation 复用。连同
-    AUTH-1/descriptor/attachment 的 29 个、IPC-1 的 24 个
-    Invocation/Endpoint/composite test，加上 LIFE-1 StartCommit/D90/SealedCaller
-    后当前 kernel library 共 91 个机制测试；shared
-    的 WaitSpec/InvocationDescriptor/HandleAttachment endian roundtrip 也已进入 ABI
-    gate。
+    AUTH-1/descriptor/attachment、IPC-1 Invocation/Endpoint/composite 与 LIFE-1
+    StartCommit/D90/SealedCaller 一起进入当前 kernel release test gate；shared 的
+    WaitSpec/InvocationDescriptor/HandleAttachment endian roundtrip 也已进入 ABI gate。
   - production lifecycle 接入后，RISC-V release/ELF/债务门与完整 QEMU VERIFY
     再次通过；超过 2100 次调度、反复 Process/Thread 槽复用、fault/exit、双
     workspace close-out 均未触发 bind/unbind fail-fast。
@@ -423,15 +437,15 @@ CORE-1/P0-B/P0-C 只保留 IMPLEMENTED 证据，不构成第二条执行主线�
     D90 freeze 经 `declare_exit_with_waits` 终结 bound wait 为 ProcessExiting，
     不把 Waiting Thread 返回用户态。`wait_many` 已覆盖双 Invocation source：
     先 ready 的 spec 唤醒；wait Cancel/timeout 不等于 Cancel invocation。
-    production composite 与 `wait_control` trap 仍未接入。
-  - 尚未完成：把 Process/Thread facet 接入 production composite object
-    authority，并把 revoke/death 与 source detach 置于同一 gate；production
-    `wait_control`、恢复时
-    copyout、deadline 选择到 timer interrupt 的编程/重编程、具有独立 trap ownership
-    的 kernel idle context 与 ready-empty WFI（禁止复用错误 `halt`）、
-    AtomicWaitKey/unmap/CoW，以及跨 hart 锁与 wake。当前状态因此只表示 production
-    Thread lifecycle、formal typed-source prepare 和 lost-wake/terminal 机制成立，
-    不能写成系统已经运行 `wait_many`。
+    formal `wait_control` trap 已接入唯一 production WaitCore；阻塞路径在编程 timer
+    前先 expire due，选择 min(time slice, earliest deadline)，ready-empty 进入独立
+    kernel idle context/WFI。旧 runtime 尚未切换，因此普通用户路径仍不能声称已经
+    使用 wait_many。
+  - 尚未完成：把全部 production service object 的 WaitSource/readiness facet 接入
+    composite authority，并把 revoke/death 与 source detach 置于同一 gate；完成
+    AtomicWaitKey 与 unmap/CoW 竞态、真实多 Thread/多 hart 锁和 wake，以及 C7 后的
+    唯一 v1 runtime。当前状态只证明 formal trap、timer/idle、typed-source prepare
+    与 lost-wake/terminal 机制成立。
 - **Depends on**：CORE-1、AUTH-1。
 - **Architecture**：`docs/architecture/kernel/process-thread-and-scheduling.md` §2.21.3–8、`docs/architecture/kernel/faults-and-interrupts.md` §2.24.3 / D101/D102/D110。
 - **Goal**：实现 bounded `wait_many`、empty-spec sleep、WaitSource/ReadinessSeq、WaitId terminal CAS、absolute deadline、ready-empty WFI 和 AtomicWaitKey。
@@ -565,35 +579,24 @@ CORE-1/P0-B/P0-C 只保留 IMPLEMENTED 证据，不构成第二条执行主线�
 ### LIFE-1 StartCommit、D90 与 Process/Thread completion
 
 - **Status**：`ACTIVE`
-- **Progress（2026-08-20，旧五对象机制切片）**：InitialHandleTable
-  的长期 `Move | Delegate` staging 已进入 HandleTable 真实状态机；Borrow 被拒绝，
-  Delegate retain 前缀失败可回滚，commit 前重查 revocation/deadline，Prepared
-  target 始终不可解析，abort 恢复 Move exact generation 并 release Delegate
-  reference，pending staging 会阻止旧 Process finalization。
-  `sos-kernel::lifecycle::StartCommitAuthority` 已实现 host 可测的
-  `Draft -> Prepared -> Live | StartFailed` 提交点，以及同一 gate 上的 D90
-  `Live|StartFailed -> ExitPending -> Reclaiming -> Completed`：Assembler/
-  BootServiceSet 密封内部 KernelPermit，内核绑定 ProcessId，exact ABI revision
-  在提交点核对；freeze 固定 TerminationFact、attachment snapshot 并把全部
-  Thread 置 Frozen，未发布 staging 会拒绝 freeze；reclaim 按 ExitOperationId
-  收集 HandleTable/AddressSpace 以及按需的 IPC receipt，不全不得 finalize；
-  IPC receipt 只在 `require_ipc_reclaim` 之后成为必要项，并且必须先完成
-  `provider_died`，freeze/`exit_process` 不得代写。finalize 后槽以新
-  generation 复用，旧 ProcessId 只命中 tombstone/CompletionRecord。Live 之后的
-  动态 handle 必须经 lifecycle gate 安装，freeze 先提交则 `ProcessExiting`，
-  安装先提交则进入 attachment snapshot；StartPermit 槽在 abort/finalize 后回收。
-  22 个 lifecycle 测试已进入 kernel library gate，并有 composite IPC+D90 证明
-  in-flight Invoke 在 provider death 后变为 ProviderDead。D90 freeze 可在同一
-  提交点 `freeze_thread` 终结 WaitCore waiter，且不把 Thread 放回 ready queue；
-  调用方进程 freeze 不等于 Cancel 仍在队列中的 Invocation。
-  生产 `create_process`/`exit_process` 故意未切换：`docs/architecture/system-services/process-manager.md` §2.15.1/`docs/architecture/execution/startup-and-exit.md` §2.18.3 禁止内核
-  从 PID、镜像路径或 well-known 角色补齐 ExecutionContext，也禁止内核在
-  freeze 后代替 PM 宣告 reclaim 完成。现有 generic KernelPermit、外部
-  GrantSnapshotId 与 AddressSpace image-facts PC/SP 只算原子 gate 证据，均被
-  D113 取代；正式 wire 见 `docs/interfaces/kernel-abi/native-abi-v1.md` §4.3：LaunchAuthority + Move-only
-  StartPermit、AddressSpace InitialLayoutSeal + permit-internal InitialThreadPlan、
-  Process 内部 identity/HandleTable + StartFact digest。BootServiceSet handoff、PM
-  生命周期通路、SYSTEM MM sealed-unbound AddressSpace 和真实 reclaim 仍未实现。
+- **Progress（2026-08-24，D113/VM/D90 formal slice）**：generic
+  `KernelPermit`、启动 `GrantSnapshotId` 与 AddressSpace image-facts PC/SP 已从
+  目标机制删除。`StartCommitAuthority` 现在使用 scoped `LaunchAuthority`、
+  Move-only typed `StartPermit`、permit-internal `InitialThreadPlan` 与 Process
+  内部唯一 `HandleTable`；InitialHandleTable 的 Move/Delegate escrow、terminal
+  abort、幂等 commit 和只审计 `InitialGrantDigest` 已锁定。production publication
+  在 StartPrepare 预留真实 Process/Thread 槽，StartCommit 联合 preflight exact
+  authority/seal/pager/PTE/grant/wait reservation 后，不可失败地发布 Process、首
+  Thread、handles、`satp`、entry/SP/TLS。formal `cap_invoke` 和 current-execution
+  trap 已接线；`ProcessExitDeclare`/单初始线程 `ThreadExit` 进入同一 D90 freeze。
+  D90 联合 WaitCore、resident PTE、ASID、HandleTable 与 production slot 做全量
+  preflight，随后 shootdown、归还驻留引用并 finalize；测试证明中途 preflight
+  失败为零释放、重试可完成。Endpoint provider death receipt 仍不能由 freeze/
+  `exit_process` 代写。
+  BootGeneration/BootServiceSet handoff、assembler 的 production authority 输入、
+  SYSTEM MM 真实 ResidentPage/PageAuthority、pager trap/endpoint 和 PM reclaim
+  orchestration 尚未接入；旧 `create_process`/`exit_process` 仅冻结到 C7，不能
+  作为另一套 formal runtime 或从 PID/镜像补写身份与初始 CAP。
 - **Depends on**：AUTH-1、WAIT-1、IPC-1。
 - **Architecture**：`docs/architecture/execution/startup-and-exit.md` §2.17、§2.18.3–4，`docs/architecture/kernel/process-thread-and-scheduling.md` §2.21.2，`docs/architecture/kernel/faults-and-interrupts.md` §2.24.4–5 / D90/D92/D100/D110/D113。
 - **Goal**：实现 Draft/Prepared/Live/ExitPending/Reclaiming/Finalizing/Completed；scoped LaunchAuthority、typed linear StartPermit、InitialLayoutSeal/InitialThreadPlan、InitialHandleTable Move/Delegate staging、Process+AddressSpace+初始 Thread 原子 StartCommit、StartFact digest、lifecycle attachment gate、TerminationFact、reclaim receipt、FinalizePermit、CompletionRecord。
@@ -601,11 +604,27 @@ CORE-1/P0-B/P0-C 只保留 IMPLEMENTED 证据，不构成第二条执行主线�
 - **Required gates**：T1–T5；重复 start/exit/finalize、start failure、attachment/freeze race、PM/provider crash、receipt 丢失、最后线程并发、waiter 多观察者。
 - **Deletes**：generic KernelPermit type/跨 arena raw 碰撞、启动 GrantSnapshot 权威、PC/SP 塞入 AddressSpace image facts、watch syscall、正常退出清 watcher、PM exit grant、exit 即释放进程槽、W-block last status。
 
-## 8. P2：内存、pager 与受控设备数据面
+## 8. P2：DTB 资源清单、内存、pager 与受控设备数据面
 
 ### MM-1 4KiB AddressSpace/ASID/PTE primitive
 
-- **Status**：`TODO`
+- **Status**：`ACTIVE`
+- **Progress（2026-08-24）**：已实现有界 Wired+Pinned Sv39 页表池、exact
+  Table/AddressSpace generation、4KiB map/unmap/protect、W^X/NX/canonical/overflow、
+  `fence.i` 与单 hart `sfence.vma`。leaf PTE 编码 workspace GPA PPN，PTE 拆除所需的
+  opaque ResidentPage identity 使用仅对有效 leaf 建项的有界稀疏派生索引，不再按
+  `页表页 × 512` 常驻第二张 dense owner 表；唯一 backing/claims authority 仍是
+  `ResidentPageAuthority`。map 使用 reversible unpublished prepare（把 exact
+  attachment slot 转为 Reserved，并可建立空页表路径）+ one-shot infallible commit；
+  外层事务失败时必须 abort 并裁剪空路径，unmap 在 shootdown 后才归还 resident
+  identity。attachment/页表页/ASID 三种预算独立耗尽，且都在 leaf 发布前结构化失败。
+  M1 profile
+  当前为 240 个页表页、1024 个有效 leaf attachment 与 256 个同时 live ASID；ASID
+  数值仍使用完整 16 位命名空间，只稀疏记录 live 集。空表裁剪、ASID 回绕不碰撞、
+  generation 耗尽退休、attachment exhaustion 原子失败与 D90 整树回收均有 host
+  test。C3 必须按正式 BootGeneration ResidentPage/commitment/recovery budget 重算这
+  三项 ceiling；跨 hart shootdown/确认、真实 HiveBase extent/page authority 与可选
+  huge-leaf 合并仍待后续门。
 - **Depends on**：CORE-1、AUTH-1、LIFE-1。
 - **Goal**：保留 HiveBase 2MiB G-stage extent，但 VS 进程页切到 4KiB；建立 AddressSpace/ASID generation、`Building -> InitialLayoutSealed -> DraftBound -> Live -> Frozen -> Reclaimed`、4KiB map/unmap/protect、跨 hart shootdown、I-cache sync 和页表页 Wired+Pinned 所有权。
 - **Required gates**：T1–T5；canonical/overflow、W^X、seal 后初始 mapping mutation、guard、stale ASID、shootdown 后复用、2MiB huge leaf 拆分负向。公共 ABI 不返回 GPA/HPA。
@@ -613,14 +632,56 @@ CORE-1/P0-B/P0-C 只保留 IMPLEMENTED 证据，不构成第二条执行主线�
 
 ### MM-2 MemoryObject、MappingRecord 与 commitment
 
-- **Status**：`TODO`
+- **Status**：`ACTIVE`
+- **Progress（2026-08-24）**：SYSTEM MM host-pure slice 已区分
+  VirtualReserved、PreserveCommitted、Resident 与 ReloadableResident，并把
+  preserve/resident ceiling 分账；Region 绑定 exact ledger generation，跨账本
+  转换拒绝且失败无副作用。`VirtualLayoutRegistry` 已做 4KiB/canonical/guard/
+  overlap 校验，使用 approved boot entropy 经 exact AddressSpace/layout generation
+  域分离的 BLAKE3 keyed stream；确定性 fixture 明确记录 degraded quality。
+  PAGER-2 第一切片进一步把 commitment 细化到匿名 MemoryObject 的 exact 4KiB
+  object page，并实现线性 materialization prepare/commit/abort、same-page 合并、
+  resident binding 与向低地址逐页增长的 per-Thread stack；VirtualLayoutRegistry
+  和 kernel sealed layout 已从单低地址 guard 修正为 `GuardLow+GuardHigh`。kernel
+  初始布局现显式区分 `FullyMapped` 与 `DownwardStack`：后者只为高地址端
+  `InitialCommittedRange` 建 PTE，reserved-but-uncommitted 保持空页表；population、
+  committed size 与双 guard 全部进入 seal digest，StartCommit 要求初始 SP 位于该
+  committed range。MappingSet 以 MappingId 排序做 canonical digest，kernel 在 seal
+  gate 对已安装 records 自行重算，拒绝存储顺序依赖或服务伪报；StartPermit/StartFact
+  另持完整 InitialLayoutSeal digest，覆盖 pager/startup/env/layout generation/entropy，
+  不再把 MappingSetDigest 错称为完整 seal。quota/resident 失败不推进 stack frontier，
+  未发布 growth abort 原子退回原账。kernel C2 host slice 又建立了单一有界
+  `ResidentPageAuthority`：handle 不再内嵌可伪造 claims，而以 keyed MAC 绑定 exact
+  object page/share/security scope/workspace/source、page generation 与 authorization
+  epoch；install prepare 在 authority 内占用 epoch，commit/abort 线性闭合，并记录
+  exact AS/mapping epoch/GVA/ChargeOwner attachment。回收必须零 attachment、无 prepared
+  install 且持有 HiveBase exact scrub receipt；复用推进 page generation，耗尽永久
+  retired，旧 page id/handle 不可 ABA 复活。初始 `MappingRecord` 已补齐 exact
+  MemoryObject/page range/kind/share/security scope/workspace 与 ChargeOwner binding，
+  以 `LayoutMappingSet v4` canonical digest 固定；`KernelMappingView` 只能从同一记录
+  机械投影，sealed backing 永不恢复 W。Building 的 page-authority prepare 已复用
+  fault 同一 claims/source/epoch gate；D90/unmap release 由 PTE walk 提供 exact AS
+  generation/GVA，再由 authority 查回 mapping epoch/charge，退出路径不重报 claims。
+  生产 MemoryObject registry、HiveBase
+  commitment/scrub gateway 与 journal、charge/PTE/D90 组合事务、security-scope dedup
+  policy 与服务 trap/IPC 仍未接入。
 - **Depends on**：MM-1、LIFE-1。
 - **Goal**：SYSTEM MM 成为对象/区间/commitment/VirtualLayoutRegistry 权威；区分 VirtualReserved、PreserveCommitted、Resident、ReloadableResident；每 AddressSpace 独立随机分配 code/deps/private data/heap/stack/guard，跨进程不要求 GVA 唯一；内核只保留派生 KernelMappingView。
 - **Required gates**：T1–T4；PIE member placement、同 code object 不同进程不同 VA、允许跨进程数值 VA 重复、anonymous reserve/commit、per-Thread stack random offset/guard/growth、熵降级记录、quota/receipt 对账、D90 清零回收、无匿名 overcommit、跨 security-scope dedup 拒绝。
 
 ### PAGER-1 exact PagerBinding 与逐 fault IPC
 
-- **Status**：`TODO`
+- **Status**：`ACTIVE`
+- **Progress（2026-08-24）**：内核 host-testable `FaultDispatchAuthority` 已实现
+  seal-bound exact PagerBinding、内核分配 mapping epoch、有界 per-Thread/AS
+  FaultWait、可信 FaultContext 与 keyed one-shot FaultReply capability。随机地址、
+  supervisor fault、超 MaxPermissions 在 IPC 前机械拒绝；Install 必须匹配 exact
+  mapping/object page/share/security scope/workspace/ChargeOwner，并通过 page/PTE
+  prepare 后一次 commit 再 wake。pager death、freeze、revoke/reinstall、duplicate/
+  stale reply 与 generation 回收竞态均 fail-closed；AddressSpace 只有 freeze、
+  pending 清零且所有 FaultWait 解绑后才可释放并安装下一代。production scause
+  trap、真实 Endpoint Invoke、ResidentPage authority/charge reserve 与 scheduler
+  FaultBlocked/Ready 接线仍待 C3。
 - **Depends on**：MM-2、IPC-1、WAIT-1。
 - **Goal**：每 AddressSpace 在 StartCommit 前绑定 exact SYSTEM MM endpoint；fault 生成可信 FaultContext/one-shot reply，线程进入 FaultBlocked，MM 返回 typed Install/Reject/Fail/Cancel。
 - **Required gates**：T3–T5；随机地址不淹 pager、supervisor fault 不派发、stale reply、duplicate reply、mapping/revoke/freeze race、pager death保留 FaultWait、低内存 reserve。
@@ -628,20 +689,78 @@ CORE-1/P0-B/P0-C 只保留 IMPLEMENTED 证据，不构成第二条执行主线�
 
 ### PAGER-2 backing、CoW、recovery 与可选 FaultPermit
 
-- **Status**：`TODO`
-- **Depends on**：PAGER-1、STORE-1、PKG-1。
+- **Status**：`ACTIVE`
+- **Progress（2026-08-24，anonymous-zero/stack host slice）**：MM 纯模型已实现
+  普通 committed anonymous zero 与 stack 下一增长页的 exact operation；M1 stack
+  固定向低地址、以 4KiB 为增长量子，越 guard/跳页/额度不足均保持账本和 frontier
+  不变。kernel `InstallPage` 已区分 `FreshAnonymousZero` 与 `ExistingResident`；
+  resident capability 的认证来源区分 FreshExclusiveUninitialized、
+  OwnedInitialized 与 VerifiedImmutable，fresh anonymous/stack 只有在唯一 install
+  gate 机械清零整页后才允许发布 PTE/唤醒。跨 crate host test 已贯通
+  MM growth plan → trusted FaultContext → fresh page install → MM frontier commit。
+  page identity 层已有 host `ResidentPageAuthority`：opaque MAC handle、独立 page
+  generation/authorization epoch、single prepared reservation、exact lifecycle
+  attachment、scrub receipt 与无 ABA 代际复用均有对抗测试；Building 初始页与
+  fault 页已共享同一 page-authority prepare 规则，不再伪造启动 Thread 或另开宽松
+  claims 路径。它尚未与测试
+  zero/PTE/charge gate 合成 production transaction。真实 HiveBase receipt gateway、
+  MM recovery journal、Endpoint/trap/scheduler 接线以及 sealed/FileRevision/CoW/
+  shared/recovery 尚未完成，不能误报 NORMAL pager 已可用。
+- **Depends on**：anonymous-zero/stack slice 只依赖 MM-2、PAGER-1；sealed package
+  与 FileRevision 后续切片分别依赖 PKG-1、STORE-1。
 - **Goal**：依次接 anonymous zero/stack、sealed package page、read-only FileRevision、PrivateCow、显式共享与撤销；完成 MM checkpoint/journal/reconciliation。
 - **Gate before optimization**：逐 fault 正确性、恢复和 fault injection 全通过并有 profile 证明后，才允许 `FaultPermit`。
 - **Required gates**：T3–T6；cache corruption、fill window 越界、CoW double materialize、pager restart、oplog gap、PTE 无 owner、commitment 破坏必须 unhealthy。
 
 ### DEV-1 DeviceHandle、MMIO/DMA 与 block data plane
 
-- **Status**：`TODO`
+- **Status**：`ACTIVE`
 - **Depends on**：AUTH-1、IPC-1、MM-1。
-- **Architecture**：D72/D87。
-- **Goal**：设备 owner 在 HiveBase，授权 driver 取得 exact DeviceHandle；控制走 IPC，数据走 BufferHandle/ring；无 IOMMU 使用 driver-owned bounce buffer。M1 minimal slice 还要给 UART adapter 和 virtio-rng source adapter 各自建立窄数据面，不能因为输入字节“不是磁盘”就把设备 MMIO 映射给 Credential/Entropy/Terminal Service。
-- **Required gates**：T3–T5；普通 VU 映射 MMIO/整盘失败、DMA buffer Pinned、driver death/revoke、stale completion、越界 LBA、queue exhaustion、virtio-rng source越权注入/陈旧source epoch。
-- **Deletes**：全部 VU U=1 RW MMIO/RAM disk 映射和 caller 自报 DMA/HPA。
+- **Architecture**：`docs/platforms/qemu/index.md`、
+  `docs/architecture/system-services/device-and-resource.md` / D72/D87/D121。
+- **Goal**：HiveBase 在 BootGeneration 起点一次解析 DTB，形成 RAM/hart/device 共用的
+  immutable resource inventory；全部 supported enabled resource 得到唯一分类与实际
+  消费路径。设备 owner 在 HiveBase，授权 driver 取得 exact DeviceHandle；控制走 IPC，
+  数据走 BufferHandle/ring；无 IOMMU 使用 driver-owned bounce buffer。M1 minimal slice
+  还要让全部 DTB RAM ranges 进入 HPA/extent 账本、全部 enabled hart 在同一 normal
+  workspace online/schedulable，并给每个 virtio-blk、UART adapter 和 virtio-rng source
+  adapter 建立窄数据面。block driver 从设备 config 读取完整 capacity/logical block size，
+  不把 workspace 扩容混入本任务。
+- **Progress（2026-08-24，contract freeze）**：权威手册已固定 HiveBase physical
+  owner、post-StartCommit exact driver activation、`Device=19`、driver-local
+  DeviceHandle、MMIO 四权威联合事务、MM-backed `Wired+Pinned` receipt、无 IOMMU
+  SYSTEM bounce、queue/source epoch、Quarantined fail-closed 与 D90 typed Device reclaim
+  receipt。DeviceHandle 禁止经普通 Invocation attachment 跨进程转交；block/LBA、UART
+  与 entropy source policy 留在对应 SYSTEM service，不进入微内核。下一切片先实现
+  host-testable Device object/revoke/attachment authority 与 lifecycle receipt gate；真实
+  HiveBase G-stage/VS PTE/MM pin 联合接线完成前不宣称 NORMAL 设备路径已替换。
+- **Progress（2026-08-24，host authority slice）**：shared ABI 已补齐既定
+  `EnvView=18` 并固定 `Device=19`。kernel `DeviceAuthority` 已实现 exact
+  driver/lifecycle/workspace/AS/lease binding、driver-local handle、MMIO/DMA generational
+  attachment、trusted composite receipt、no-IOMMU 仅 driver-private bounce、revoke/stop、
+  receipt 未消费或 handle 未关闭均禁止 slot 复用；`install_device_live` 与 D90 typed
+  Device receipt gate 已闭环。普通 Invocation attachment 无法转交 DeviceHandle。
+  sos-services 已有 block LBA/Buffer custody/有界 credit/queue+lease epoch/unknown write
+  completion 状态机，以及 UART/entropy source epoch gate。以上均为 host mechanism；
+  HiveBase gateway、真实 PTE/G-stage/MM pin、interrupt 与 Endpoint/Buffer production adapter
+  仍是 DEV-1 剩余项。
+- **Cross-layer correction（2026-08-24）**：HiveBase 不签内核 Process/AddressSpace。
+  DEV-1 把 physical grant 与 local driver binding 分开：HS 从当前 guest 推导 generational
+  `WorkspaceResourceIdentity`，只签 PhysicalDevice/lease/resource/window/isolation；kernel
+  从 live `SealedCaller` 与当前 AddressSpace 取得本地身份，再与 resource-service 的一次性
+  activation permit 联合。私有 VS→HS gateway 不是 Native ABI，VU 不能提交缓存 grant bytes
+  直接 mint Device。跨层 MMIO 提交顺序固定为 HS G-stage 先提交但仍对 VU 不可达、VS
+  device PTE 后发布；crash reconciliation 按 operation id 清除孤儿 aperture，不引入旧 runtime
+  bridge。
+- **Required gates**：T1、T3–T5；外部 harness 对账 QEMU DTB 与 resource inventory；
+  `-m` 最小值/256MiB/512MiB/1GiB 的全部 range 都被保留或纳管；`-smp 1/2/4` 的
+  enabled hart 全部 online/schedulable；多 block image size 与多盘下 config capacity
+  等于发布容量，专用 scratch 盘的首/中/末合法 LBA 可达且末尾后一块拒绝；普通 VU 映射 MMIO/整盘
+  失败、DMA buffer Pinned、driver death/revoke、stale completion、queue exhaustion、
+  virtio-rng source 越权注入/陈旧 source epoch。
+- **Deletes**：RAM/device 分散 DTB 解析、单 range/固定 RAM fallback/ceiling、固定启动 hart 集或静默截断
+  或 virtio base/slot 扫描、固定 block capacity、全部 VU U=1 RW MMIO/RAM disk 映射和
+  caller 自报 DMA/HPA。
 
 ## 9. P3：可信启动、熵、身份、包、装配与双轨执行
 
@@ -660,8 +779,12 @@ CORE-1/P0-B/P0-C 只保留 IMPLEMENTED 证据，不构成第二条执行主线�
 - **Evidence limit**：当前 `DiskBackend` 仅存在 host 去重/分区/重挂载机制证据（QEMU 生产接入已于 2026-08-23 撤回）；尚未证明 typed block data plane、单一权威、boot recovery 与 durable receipt，因此不是 `VERIFIED`。
 - **Progress（2026-08-23，生产接入撤回）**：按用户裁决撤回 37e2bb1 的 raw virtio DiskBackend 生产接入（service-store/service-blk 接线与 run.sh 第二台 lore raw 盘），`pid_message_ipc` 债务回落至基线；lore raw disk 仅保留 host 侧机制证据（lore-store host tests），正式路径（EndpointHandle + DeviceHandle/BufferHandle）完成前不再进入生产 QEMU 服务链。
 - **Depends on**：DEV-1、BOOT-1。
-- **Goal**：raw store 承载 immutable objects、workspace data、journals、refs 和 BootSession；RAM backend 仅显式 recovery/test，不能静默 NORMAL fallback。
-- **Required gates**：T1–T6；断电点、journal replay、corruption、两 workspace 隔离、flush/barrier、open/closed session、重挂载对象与引用一致。
+- **Goal**：raw store 承载 immutable objects、workspace data、journals、refs 和 BootSession；
+  它消费 DEV-1 发布的 exact device/capacity fact，不以分区表、静态常量或 workspace
+  quota 猜物理设备容量。RAM backend 仅显式 recovery/test，不能静默 NORMAL fallback。
+- **Required gates**：T1–T6；不同设备容量下挂载范围不越界且能识别全部物理容量；
+  断电点、journal replay、corruption、两 workspace 隔离、flush/barrier、open/closed
+  session、重挂载对象与引用一致。
 
 ### RNG-1 SYSTEM Entropy Service 与 QEMU approved source
 
@@ -740,7 +863,10 @@ CORE-1/P0-B/P0-C 只保留 IMPLEMENTED 证据，不构成第二条执行主线�
 
 - **Status**：`TODO`
 - **Depends on**：STORE-1、VFS-1/2。
-- **Goal**：thin-provisioned quota/reservation、system/others/own 脱敏统计、statfs 可再分配量、file/data/safe revision commit、D99 所需 flush receipt。
+- **Goal**：消费 DEV-1/STORE-1 的可信 physical capacity fact，实现 thin-provisioned
+  quota/reservation、system/others/own 脱敏统计、statfs 可再分配量、file/data/safe
+  revision commit、D99 所需 flush receipt。M1 只要求识别容量和报告当前 grant；向用户
+  提供 workspace 扩容选择及修改 grant 的事务后置。
 - **Required gates**：T1–T6；quota 并发、共享包逻辑/物理计费、other workspace隐藏、write crash points、rollback、flush unsupported/failed。
 
 ## 11. P5：workspace env、stdio、terminal、focus 与 shell
@@ -851,6 +977,8 @@ CORE-1/P0-B/P0-C 只保留 IMPLEMENTED 证据，不构成第二条执行主线�
   - PID send/recv/watch/process_create/map_block/workspace passthrough；
   - flat app、QEMU loader executable、FAT `/disk/bin` 启动；
   - 全 VU cache/RAM disk/MMIO writable mapping；
+  - RAM/device 分散 DTB 解析、固定 RAM fallback/ceiling、固定启动 hart 集或静默截断、固定 virtio slot 与
+    block capacity；
   - PM/assembler/VFS/store/shell 中场景编排和固定 PID；
   - raw getchar/print/time、W-block argv/status/capture、`/tmp/.pipe`；
   - guest kernel/PM 直接 SRST；

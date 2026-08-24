@@ -4,7 +4,7 @@
 > 原设计文档一律视为**历史素材与思路参考**，仅在有明确标注时作为决策依据；本手册与旧文档冲突时，以本手册为准。
 > 2026-08-21 文档重组：原单一 `docs/ARCHITECTURE.md` 已按主题拆分（见下方章节地图），本文件是权威入口；阅读顺序见 `docs/index.md` 与根目录 `README.md`。
 > 人类与 AI 的实现/验证纪律由 `docs/development/implementation-guidelines.md` 规定；它不能修改本文的目标权威，只约束如何安全落地。
-> 2026-08-19 至 2026-08-22 已完成一轮早期原始意图与当前架构的人工核对，并基于微内核 IPC 性能分析继续收束调用安全、进程启动/退出、双轨执行 ABI、用户态 pager、地址空间随机布局、系统托管 workspace env、可信引导、一次性生产切换，以及身份/凭据/workspace 成员边界；本轮确认的取代关系见 D66–D120。实现现状若与这些目标不变量冲突，属于待迁移债务，不构成事实反向覆盖架构的理由。
+> 2026-08-19 至 2026-08-24 已完成一轮早期原始意图与当前架构的人工核对，并基于微内核 IPC 性能分析继续收束调用安全、进程启动/退出、双轨执行 ABI、用户态 pager、地址空间随机布局、系统托管 workspace env、可信引导、一次性生产切换、身份/凭据/workspace 成员边界，以及 DTB 驱动的平台资源自适应；本轮确认的取代关系见 D66–D121。实现现状若与这些目标不变量冲突，属于待迁移债务，不构成事实反向覆盖架构的理由。
 
 ## 1. 项目定位
 
@@ -61,6 +61,10 @@
 | 原 `docs/PLAN.md` §15 当前执行窗口 | [`../roadmap/milestones/closed-world-cutover.md`](../roadmap/milestones/closed-world-cutover.md) |
 
 **约定**：`PLAN` 一词指 `roadmap/plan.md`；线级 ABI 定量规格在 `interfaces/kernel-abi/native-abi-v1.md`（原 `docs/NATIVE-ABI.md`）；实现纪律在 `development/implementation-guidelines.md`。本手册直接写明目标语义、当前实现债务与取代关系，不以外部历史材料补足正文。
+
+平台提供什么资源以及 HiveBase 如何把它们冻结为唯一启动资源事实，见
+[`platforms/qemu/index.md`](../platforms/qemu/index.md) 与 D121。RAM、hart 和设备章节
+只能消费该事实，不能各自建立固定地址或人工容量配置。
 ## 5. 未决问题
 
 1. **轻量沙盒级 workspace 的安全下限细节**：与虚拟机级共享接口语义已定（D23），具体隔离机制实现细节待任务中确认。
