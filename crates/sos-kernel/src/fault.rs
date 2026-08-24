@@ -594,7 +594,8 @@ pub(crate) struct BootResidentClaims {
 }
 
 /// HiveBase backing gateway 对一个已经 reserved 的 resident identity 交付 fresh backing。
-/// 该 receipt 不实现 Clone/Copy，也不携带最终 source；它只证明 exact GPA/backing operation。
+/// 该 receipt 不实现 Clone/Copy，也不携带最终 source；它只证明 exact
+/// guest-physical backing operation。
 pub(crate) struct BootResidentBackingReceipt {
     identity: BootResidentPageIdentity,
     page: vm::ResidentPageId,
@@ -789,7 +790,7 @@ enum ResidentPageSlot<const ATTACHMENTS: usize> {
     Vacant {
         next_generation: u32,
     },
-    /// BootGeneration joint capacity 已占住 exact identity；尚未接收 backing/GPA。
+    /// BootGeneration joint capacity 已占住 exact identity；尚未接收 guest-physical backing。
     Reserved {
         generation: u32,
         identity: BootResidentPageIdentity,
@@ -1167,7 +1168,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             .preflight_reserved_boot_backing(&reserved, &receipt, claims, policy)
             .is_ok());
         let resolved = vm::ResolvedResidentPage::new(reserved.page, receipt.gpa)
-            .expect("preflight fixed a representable resident GPA");
+            .expect("preflight fixed a representable resident guest-physical address");
         self.pages[reserved.page_slot] = ResidentPageSlot::Materializing {
             generation: reserved.generation,
             identity: reserved.identity,
@@ -1334,8 +1335,9 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         }
     }
 
-    /// content 未提交时只有 exact scrub receipt 才能回收 Materializing backing。由于 GPA/
-    /// write window 已经存在，回收必须推进 page generation，不能退回原 Reserved identity。
+    /// content 未提交时只有 exact scrub receipt 才能回收 Materializing backing。由于
+    /// guest-physical write window 已经存在，回收必须推进 page generation，不能退回原
+    /// Reserved identity。
     pub(crate) fn prepare_abort_materializing(
         &self,
         materializing: &MaterializingResidentPage,

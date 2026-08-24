@@ -137,7 +137,7 @@ pub fn start_with_dtb(dtb: usize) -> ! {
         halt();
     }
     alloc::init();
-    // D121/PT-2：全部 enabled RAM range 进入唯一稀疏 HPA ledger；旧 REGION_*
+    // D121/PT-2：全部 enabled RAM range 进入唯一稀疏 host-frame ledger；旧 REGION_*
     // 分配器只是冻结运行时的适配器，不再定义物理内存边界。
     if frames::init(inventory).is_err() {
         putstr("[hivebase] D121 physical extent ledger admission FAILED\n");

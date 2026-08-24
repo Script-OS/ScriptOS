@@ -305,7 +305,7 @@ const _: () = {
     assert!(RAMDISK_SIZE % (2 * 1024 * 1024) == 0);
     assert!(RAMDISK_START >> 30 == KERNEL_GUEST_START >> 30); // 同一 root 索引（1GiB 段）
                                                               // W2（A2/A1）：B-ramdisk 紧接 A ramdisk、B-clone 紧接 B-ramdisk、B-clone
-                                                              // 终点不越区域分配器终点；全部 2MiB 对齐；GPA 侧（ramdisk 0x8A000000、
+                                                              // 终点不越区域分配器终点；全部 2MiB 对齐；guest-physical 侧（ramdisk 0x8A000000、
                                                               // clone 0x89000000）与内核区同 root 索引 2（共用同一中间表）。
     assert!(B_RAMDISK_START == RAMDISK_START + RAMDISK_SIZE);
     assert!(B_RAMDISK_SIZE % (2 * 1024 * 1024) == 0);

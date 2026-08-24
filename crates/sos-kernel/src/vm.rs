@@ -224,7 +224,7 @@ impl AsidBinding {
     };
 }
 
-/// backing/GPA 存在前对 exact page-table path 与 sparse leaf-ledger slot 的线性预留。
+/// guest-physical backing 存在前对 exact page-table path 与 sparse leaf-ledger slot 的线性预留。
 /// 它不实现 Copy/Clone、不置 PTE `V`，必须在同一 outer mutation transaction 中绑定
 /// exact `ResolvedResidentPage` 或 abort。多个 boot mapping/root 逐页持有这些 token 时，
 /// 后续 reservation 会自然看见前序真实 path/slot，不依赖 free-count snapshot。
@@ -942,8 +942,8 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
     }
 
     /// Boot/fault composite 的 backing-independent capacity 阶段。它真实建立缺失的
-    /// page-table path 并占住 exact resident leaf-ledger slot，但不需要 GPA、不发布 owner，
-    /// 也不置 PTE `V`。返回 token 必须被 bind 或 abort。
+    /// page-table path 并占住 exact resident leaf-ledger slot，但不需要 guest-physical
+    /// backing、不发布 owner，也不置 PTE `V`。返回 token 必须被 bind 或 abort。
     pub(crate) fn reserve_resident_leaf(
         &mut self,
         root: TableRef,

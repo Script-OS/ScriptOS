@@ -1051,8 +1051,8 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
     }
 
     /// Acquire and bind one canonical backing page. The gateway receipt is journaled before page
-    /// authority validation, so even an adversarial GPA alias or stale receipt still has an exact
-    /// unbound-backing abort path instead of being dropped as an unowned external effect.
+    /// authority validation, so even an adversarial guest-physical alias or stale receipt still has
+    /// an exact unbound-backing abort path instead of being dropped as an unowned external effect.
     pub(crate) fn materialize_next_backing<
         G: BootResidentGateway,
         const RESIDENTS: usize,
