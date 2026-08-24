@@ -430,13 +430,20 @@ ExecutionContext、初始 capability 或 BootServiceSet 角色。formal ABI 机�
 
 ### 2.18.5 BootGeneration 物化事务与 PM-first 线性化
 
-`SemanticallyVerifiedBootBundle` 仍借用 boot-reserved buffer，不能在 reader 撤销后充当
-运行期状态，也不能直接铸造任何 authority。SoS 先把其中唯一需要长期保留的事实归一化为
-有界 `BootGenerationBlueprint`：exact bundle/provenance digest、root role、direct
-StartAfter mask、四类 object digest、package digest，以及 mapping/handle/resident page/
-endpoint 的 checked resource requirements。blueprint 不复制 executable bytes、不保存磁盘
-offset、不保存 RawHandle/ObjectRef，也不是第二份策略权威；其所有字段仍由 exact bundle
-digest 统摄。
+`SemanticallyVerifiedBootBundle` 仍借用 boot-reserved source，不能在 source lease 撤销后
+充当运行期状态，也不能直接铸造任何 authority。HiveBase→SoS handoff 必须把 exact bundle
+buffer 作为 boot-only、只读、不可被普通 VU 映射且已停止相关设备 DMA 的 source lease
+保持到全部 root resident materialization 完成；真实性 receipt 只证明“曾经验证过哪些
+bytes”，不能代替这份存活租约或阻止验证后的 TOCTOU。
+
+SoS 同时把唯一需要长期保留的事实归一化为有界 `BootGenerationBlueprint`：exact
+bundle/provenance digest、root role、direct StartAfter mask、四类 object digest、package
+digest，以及 mapping/handle/resident page/endpoint 的 checked resource requirements。
+blueprint 不复制 executable bytes、不保存磁盘 offset、不保存 RawHandle/ObjectRef，也不是
+第二份 loader 或策略权威；其所有字段仍由 exact bundle digest 统摄。容量预检可以只读
+blueprint，但页复制、清零与 seal 必须通过仍借用 exact source 的
+`BootGenerationMaterializationSource` 完成，禁止 source 释放后再按磁盘 offset、包名或
+QEMU loader 重取“同一个”镜像。
 
 随后只有一个 kernel-private `BootGenerationMaterialization` 事务可以消费 blueprint：
 
@@ -445,6 +452,7 @@ SemanticVerified
   -> BlueprintDerived
   -> CapacityReserved          # generation/root/process/thread/AS/permit/page/object/handle 全量
   -> RootsMaterialized         # 全部 Wired，仍不可调度/不可被 VU 观察
+                               # resident receipt 绑定 exact source epoch + bundle/root digest
   -> PmHandoffSealed           # non-PM staging + permit→exact PM table pin 同一内部提交
   -> Active(PM Started)        # PM StartCommit 与 generation publication 同一线性化点
   -> Active(root Ready mask) | Unhealthy
@@ -456,6 +464,11 @@ Process/Thread/AddressSpace/LaunchAuthority/StartPermit 槽、InitialHandleTable
 PTE 安装、AddressSpace seal、StartPrepare 和初始 grant staging 都发生在未发布 transaction
 内。任一步失败必须逆序撤销 attachment/PTE、scrub/recycle 私有页、D90-finalize 已创建 draft、
 归还全部 reservation，再使 generation slot 推进或退役；不能留下可重试的半物化 root。
+只有 `RootsMaterialized` 的联合提交才能产生 boot-resident materialization receipt；receipt
+必须绑定 local generation、boot source lease epoch、bundle digest、逐 root 四类 object digest、
+最终 placement/layout digest、resident page/attachment identity 与已 scrub/zero/seal 的结果。
+回执完成后才可撤销 source lease 和 boot reader。回执不是 capability，不允许由 VU、PM 或
+磁盘字段构造，也不能用“重新 hash 当前磁盘 bytes”补造。
 
 BootServiceSet 初始 grant 不走普通 VU `StartStageHandles`，也不伪造一个 live coordinator。
 各 object authority 根据已批准的完整 InitialHandlePlan 直接产生 opaque grant reservation；

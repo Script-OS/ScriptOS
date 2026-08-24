@@ -15,9 +15,10 @@ consumer 为 `crates/sos-kernel/src/boot_generation.rs`。两者都不是 slot �
 ```text
 raw slot bytes
   -> HiveBase slot bounds + authenticity/rollback verification
-  -> BootBundleAuthenticityReceipt(exact bytes digest + boot attempt/slot/trust facts)
-  -> SoS canonical structure/object/root-plan verification
-  -> local BootGenerationId + inventory Bound/Frozen
+  -> read-only boot source lease + BootBundleAuthenticityReceipt(exact digest/attempt/slot/trust)
+  -> SoS canonical structure/object/root-plan verification + bounded capacity preflight
+  -> resident root materialization receipt; release source lease/boot reader
+  -> PM-first local BootGeneration publication + inventory Bound/Frozen
 ```
 
 - bundle 中不存在可自行声明 authority 的 `BootGenerationId`。header 的
@@ -28,6 +29,14 @@ raw slot bytes
   内的 opaque generational identity，不是 digest 截断值，也不得从磁盘字段直接构造。
 - `BootBundleAuthenticityReceipt` 只能从 HiveBase→SoS 的认证私有 handoff 消费；VU bytes、
   Native ABI、普通 IPC 或一个同值 Rust struct 都不能铸造 receipt。
+- authenticity receipt 不是 immutable-memory lease。HiveBase 必须让 exact bundle source 在
+  SoS root 物化期间保持 boot-only/read-only、普通 VU 不可见且不受设备 DMA 写入；SoS 以
+  借用的 `BootGenerationMaterializationSource` 从这些 exact bytes 复制并 seal。blueprint
+  不含 bytes/offset，绝不能在 source 释放后触发二次 disk/package/QEMU-loader 读取。
+- 全部 Wired root 的 page/PTE/layout/object identity 联合提交并产生绑定 source epoch 与
+  bundle/root digest 的 resident materialization receipt 后，HiveBase 才可撤销 source lease
+  和 boot reader。中途失败先撤销未发布 materialization 并 scrub 私有页，不能以重新 hash
+  当前磁盘内容补造回执。
 - HiveBase 只认证 exact slot/range/bytes 与 machine trust/rollback policy；SoS 才解释
   `RootProcessSpec`、对象类型、DAG、ABI、布局与 initial grants。任一层失败都保持 inventory
   未 `Bound`，普通 driver/lease 继续 fail closed。

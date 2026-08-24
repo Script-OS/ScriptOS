@@ -110,7 +110,7 @@ impl<'a> SemanticallyVerifiedBootBundle<'a> {
     }
 }
 
-/// Runtime-normalized, authority-free facts retained after the boot buffer is revoked.
+/// Runtime-normalized, authority-free facts retained after the boot source is released.
 ///
 /// This value deliberately contains no bundle offsets, executable bytes, runtime object
 /// references, or locally minted BootGenerationId. The exact authenticated bundle digest remains
@@ -126,6 +126,65 @@ pub struct BootGenerationBlueprint {
     pub pm_root_index: u32,
     pub requirements: BootGenerationRequirements,
     roots: [Option<BootRootBlueprint>; MAX_BOOT_ROOTS],
+}
+
+/// Exact, semantically verified source retained for the whole root-materialization transaction.
+///
+/// The blueprint is only the bounded preflight projection; it deliberately contains no image
+/// bytes or disk offsets and therefore can never be used as a second loader.  A materializer must
+/// copy and seal every root through this borrowed value while the HiveBase boot-source lease is
+/// still read-only, DMA-quiesced and live.  Only a later resident-materialization receipt may
+/// replace this borrow and allow the source lease/boot reader to be released.
+#[derive(Clone, Copy, Debug)]
+pub struct BootGenerationMaterializationSource<'a> {
+    semantic: SemanticallyVerifiedBootBundle<'a>,
+    blueprint: BootGenerationBlueprint,
+}
+
+impl<'a> BootGenerationMaterializationSource<'a> {
+    pub const fn blueprint(self) -> BootGenerationBlueprint {
+        self.blueprint
+    }
+
+    /// Obtain the exact authenticated objects for one root without preserving a disk address in
+    /// runtime state.  All returned borrows are covered by the same bundle digest and source
+    /// lifetime as this transaction.
+    pub fn root(
+        self,
+        root_index: usize,
+    ) -> Result<BootRootMaterializationSource<'a>, BootGenerationVerificationError> {
+        let view = self.semantic.authenticated().view();
+        let blueprint = self
+            .blueprint
+            .root(root_index)
+            .ok_or(BootGenerationVerificationError::BlueprintCapacityExceeded)?;
+        let root = view.root(root_index)?;
+        let image_plan = parse_image_plan(view, root_index)?;
+        let execution_context = parse_execution_context(view, root_index)?;
+        let initial_handles = parse_handle_plan(view, root_index)?;
+        let image_bytes =
+            view.object_bytes(image_plan.header().root_image_bytes_object as usize)?;
+        Ok(BootRootMaterializationSource {
+            blueprint,
+            image_plan,
+            execution_context,
+            initial_handles,
+            image_bytes,
+            root_role_id: root.root_role_id,
+        })
+    }
+}
+
+/// Borrowed, exact input for one root materializer.  This value is neither a runtime image object
+/// nor authority: it cannot outlive the protected boot source and contains no local object ids.
+#[derive(Clone, Copy, Debug)]
+pub struct BootRootMaterializationSource<'a> {
+    pub blueprint: BootRootBlueprint,
+    pub image_plan: RootImagePlanView<'a>,
+    pub execution_context: BootExecutionContextPlan,
+    pub initial_handles: InitialHandlePlanView<'a>,
+    pub image_bytes: &'a [u8],
+    pub root_role_id: u64,
 }
 
 impl BootGenerationBlueprint {
@@ -396,13 +455,30 @@ pub fn verify_boot_root_plans<'a, P: BootRootPolicy>(
     Ok(SemanticallyVerifiedBootBundle { authenticated })
 }
 
-/// Normalize the exact signed root graph and its minimum resource demand before revoking the
-/// boot-reserved input buffer.
+/// Bind the bounded preflight projection to the exact borrowed source needed by materialization.
+///
+/// Keeping these values together prevents a caller from discarding the authenticated bytes and
+/// later reloading an equal-looking image through an unauthenticated disk offset. The caller must
+/// additionally keep the HiveBase boot-source lease live until resident materialization commits;
+/// this Rust lifetime prevents ordinary memory reuse but does not itself stop device DMA.
+pub fn prepare_boot_generation_materialization(
+    semantic: SemanticallyVerifiedBootBundle<'_>,
+) -> Result<BootGenerationMaterializationSource<'_>, BootGenerationVerificationError> {
+    let blueprint = derive_boot_generation_blueprint(semantic)?;
+    Ok(BootGenerationMaterializationSource {
+        semantic,
+        blueprint,
+    })
+}
+
+/// Normalize the exact signed root graph and its minimum resource demand. The projection may
+/// outlive the protected boot source only after materialization has produced resident ownership
+/// receipts; by itself it cannot load a root image.
 ///
 /// Semantic verification makes every parse below infallible for unchanged bytes, but this method
 /// still propagates structured failures instead of relying on that assumption across module
 /// boundaries. It does not reserve capacity or mint a generation identity.
-pub fn derive_boot_generation_blueprint(
+fn derive_boot_generation_blueprint(
     semantic: SemanticallyVerifiedBootBundle<'_>,
 ) -> Result<BootGenerationBlueprint, BootGenerationVerificationError> {
     let authenticated = semantic.authenticated();
@@ -1181,7 +1257,8 @@ mod tests {
         let bytes = semantic_bundle(true, true, 0x11, [0xA5; 32]);
         let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
         let semantic = verify_boot_root_plans(authenticated, &ALLOW_ROOTS).unwrap();
-        let blueprint = derive_boot_generation_blueprint(semantic).unwrap();
+        let materialization = prepare_boot_generation_materialization(semantic).unwrap();
+        let blueprint = materialization.blueprint();
         assert_eq!(blueprint.root_count, 2);
         assert_eq!(blueprint.pm_root_index, 0);
         assert_eq!(blueprint.generation_sequence, 9);
@@ -1204,6 +1281,15 @@ mod tests {
         assert_eq!(blueprint.requirements.resident_pages(), 12);
         assert_ne!(blueprint.root(0).unwrap().root_image_plan_digest, [0; 32]);
         assert_ne!(blueprint.root(1).unwrap().root_image_bytes_digest, [0; 32]);
+        let pm_source = materialization.root(0).unwrap();
+        assert_eq!(pm_source.root_role_id, 0x10);
+        assert_eq!(pm_source.blueprint, blueprint.root(0).unwrap());
+        assert_eq!(pm_source.image_bytes, &[0xCC; 0x2000]);
+        assert_eq!(pm_source.image_plan.header().mapping_count, 2);
+        assert_eq!(pm_source.initial_handles.header().entry_count, 3);
+        let child_source = materialization.root(1).unwrap();
+        assert_eq!(child_source.image_bytes, &[0xDD; 0x2000]);
+        assert_eq!(child_source.execution_context.root_role_id, 0x11);
     }
 
     #[test]
