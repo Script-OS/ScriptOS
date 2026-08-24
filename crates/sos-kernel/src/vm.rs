@@ -269,6 +269,16 @@ pub(crate) struct PreparedPageUnmap {
     attachment_index: usize,
 }
 
+impl PreparedPageUnmap {
+    pub(crate) const fn va(&self) -> u64 {
+        self.va
+    }
+
+    pub(crate) const fn resident(&self) -> ResidentPageId {
+        self.resident
+    }
+}
+
 /// Device authority 为一个 device-only PTE attachment 铸造的 owner identity。
 /// 它只在内核 mutation gate 中流动，不是 Handle、wire 或物理地址。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

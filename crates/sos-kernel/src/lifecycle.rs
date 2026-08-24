@@ -1196,12 +1196,20 @@ enum InitialMappingReservation {
         prepared_pages: u32,
         committed_pages: u32,
     },
+    LiveRemovalPrepared {
+        record: MappingRecord,
+        expected_pages: u32,
+        prepared_pages: u32,
+        committed_pages: u32,
+    },
 }
 
 impl InitialMappingReservation {
     const fn record(&self) -> Option<&MappingRecord> {
         match self {
-            Self::Prepared { record, .. } => Some(record),
+            Self::Prepared { record, .. } | Self::LiveRemovalPrepared { record, .. } => {
+                Some(record)
+            }
             Self::Vacant | Self::Reserved { .. } => None,
         }
     }
@@ -1245,6 +1253,37 @@ impl PreparedInitialMapping {
 
     pub(crate) const fn root(&self) -> vm::TableRef {
         self.root
+    }
+
+    pub(crate) const fn record(&self) -> MappingRecord {
+        self.record
+    }
+
+    pub(crate) const fn initial_start(&self) -> u64 {
+        self.initial_start
+    }
+
+    pub(crate) const fn page_count(&self) -> u32 {
+        self.expected_pages
+    }
+}
+
+/// 已发布 MappingRecord 的 exact canonical-slot 撤销 token。prepare 只将
+/// mapping mutation gate 转为 LiveRemovalPrepared；record 和所有 PTE 在整批
+/// resident-release/VM-unmap 预备完成前都仍然 live。它不实现 Copy/Clone。
+#[must_use = "a prepared live initial mapping removal must be committed or aborted"]
+pub(crate) struct PreparedInitialMappingRemoval {
+    address_space: AddressSpaceId,
+    root: vm::TableRef,
+    canonical_slot: usize,
+    record: MappingRecord,
+    initial_start: u64,
+    expected_pages: u32,
+}
+
+impl PreparedInitialMappingRemoval {
+    pub(crate) const fn address_space(&self) -> AddressSpaceId {
+        self.address_space
     }
 
     pub(crate) const fn record(&self) -> MappingRecord {
@@ -1900,6 +1939,14 @@ impl<
         if canonical_slot >= MAX_LAYOUT_MAPPINGS {
             return Err(KernelStatus::InvalidDescriptor);
         }
+        if reservations.iter().any(|reservation| {
+            matches!(
+                reservation,
+                InitialMappingReservation::LiveRemovalPrepared { .. }
+            )
+        }) {
+            return Err(KernelStatus::OperationDenied);
+        }
         if mappings[canonical_slot].is_some()
             || !matches!(
                 reservations[canonical_slot],
@@ -2281,6 +2328,314 @@ impl<
         assert_eq!(prepared_pages, 0);
         assert_eq!(committed_pages, 0);
         assert!(mappings[prepared.canonical_slot].is_none());
+        initial_reservations[prepared.canonical_slot] = InitialMappingReservation::Vacant;
+    }
+
+    /// 为一条已 live 的初始 MappingRecord 占住 exact canonical slot。本步先
+    /// 全页核对 record↔PTE 权限不变量，然后只发布 removal reservation；
+    /// mapping record/PTE 都不变。构建中的 Reserved/Prepared 与撤销事务不得混合。
+    pub(crate) fn prepare_live_initial_mapping_removal(
+        &mut self,
+        address_space: AddressSpaceId,
+        canonical_slot: usize,
+        expected: MappingRecord,
+    ) -> Result<PreparedInitialMappingRemoval, KernelStatus> {
+        let slot = self.locate_address_space(address_space)?;
+        let (root, mappings, reservations) = match &self.address_spaces[slot] {
+            AddressSpaceSlot::Building {
+                root,
+                mappings,
+                initial_reservations,
+                ..
+            } => (*root, mappings, initial_reservations),
+            _ => return Err(KernelStatus::OperationDenied),
+        };
+        if canonical_slot >= MAX_LAYOUT_MAPPINGS {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        if reservations.iter().any(|reservation| {
+            matches!(
+                reservation,
+                InitialMappingReservation::Reserved { .. }
+                    | InitialMappingReservation::Prepared { .. }
+            )
+        }) {
+            return Err(KernelStatus::OperationDenied);
+        }
+        if !matches!(
+            reservations[canonical_slot],
+            InitialMappingReservation::Vacant
+        ) {
+            return Err(KernelStatus::AlreadyCompleted);
+        }
+        if mappings[canonical_slot] != Some(expected) {
+            return Err(KernelStatus::StaleHandle);
+        }
+        self.verify_record_pages(root, &expected)?;
+        let (initial_start, initial_end) = initial_mapped_range(&expected)?;
+        let expected_pages = u32::try_from((initial_end - initial_start) / vm::PAGE_SIZE)
+            .map_err(|_| KernelStatus::InvalidDescriptor)?;
+
+        let AddressSpaceSlot::Building {
+            initial_reservations,
+            ..
+        } = &mut self.address_spaces[slot]
+        else {
+            unreachable!("located initial mapping removal must remain Building")
+        };
+        initial_reservations[canonical_slot] = InitialMappingReservation::LiveRemovalPrepared {
+            record: expected,
+            expected_pages,
+            prepared_pages: 0,
+            committed_pages: 0,
+        };
+        Ok(PreparedInitialMappingRemoval {
+            address_space,
+            root,
+            canonical_slot,
+            record: expected,
+            initial_start,
+            expected_pages,
+        })
+    }
+
+    /// 为撤销事务预备一个 exact resident PTE。成功后 VM attachment
+    /// 进入 Retiring，但 PTE 仍 live；计数只在 token 已由 VM 真实占有后推进。
+    pub(crate) fn prepare_initial_page_unmap(
+        &mut self,
+        prepared: &PreparedInitialMappingRemoval,
+        gva: u64,
+        expected: vm::ResidentPageId,
+    ) -> Result<vm::PreparedPageUnmap, KernelStatus> {
+        let slot = self.locate_address_space(prepared.address_space)?;
+        let Some(AddressSpaceSlot::Building {
+            root,
+            mappings,
+            initial_reservations,
+            ..
+        }) = self.address_spaces.get(slot)
+        else {
+            return Err(KernelStatus::OperationDenied);
+        };
+        let InitialMappingReservation::LiveRemovalPrepared {
+            record,
+            expected_pages,
+            prepared_pages,
+            committed_pages,
+        } = initial_reservations[prepared.canonical_slot]
+        else {
+            return Err(KernelStatus::StaleHandle);
+        };
+        let end = prepared
+            .initial_start
+            .checked_add(prepared.expected_pages as u64 * vm::PAGE_SIZE)
+            .ok_or(KernelStatus::InvalidDescriptor)?;
+        if *root != prepared.root
+            || mappings[prepared.canonical_slot] != Some(prepared.record)
+            || record != prepared.record
+            || expected_pages != prepared.expected_pages
+            || committed_pages != 0
+            || prepared_pages >= expected_pages
+            || gva < prepared.initial_start
+            || gva >= end
+            || (gva - prepared.initial_start) % vm::PAGE_SIZE != 0
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let page_unmap = self
+            .vm
+            .prepare_unmap_resident_4k(prepared.root, gva, expected)
+            .map_err(vm_status)?;
+        let AddressSpaceSlot::Building {
+            initial_reservations,
+            ..
+        } = &mut self.address_spaces[slot]
+        else {
+            unreachable!("prepared page unmap must remain Building")
+        };
+        let InitialMappingReservation::LiveRemovalPrepared { prepared_pages, .. } =
+            &mut initial_reservations[prepared.canonical_slot]
+        else {
+            unreachable!("mapping removal token must retain exact reservation")
+        };
+        *prepared_pages += 1;
+        Ok(page_unmap)
+    }
+
+    pub(crate) fn abort_initial_page_unmap(
+        &mut self,
+        prepared: &PreparedInitialMappingRemoval,
+        page_unmap: vm::PreparedPageUnmap,
+    ) {
+        let gva = page_unmap.va();
+        self.vm.abort_prepared_unmap(page_unmap);
+        let slot = prepared.address_space.slot as usize;
+        let AddressSpaceSlot::Building {
+            generation,
+            root,
+            mappings,
+            initial_reservations,
+            ..
+        } = &mut self.address_spaces[slot]
+        else {
+            unreachable!("aborted page unmap must remain Building")
+        };
+        assert_eq!(*generation, prepared.address_space.generation);
+        assert_eq!(*root, prepared.root);
+        assert_eq!(mappings[prepared.canonical_slot], Some(prepared.record));
+        let InitialMappingReservation::LiveRemovalPrepared {
+            record,
+            prepared_pages,
+            committed_pages,
+            ..
+        } = &mut initial_reservations[prepared.canonical_slot]
+        else {
+            unreachable!("mapping removal token must retain exact reservation")
+        };
+        assert_eq!(*record, prepared.record);
+        assert_eq!(*committed_pages, 0);
+        assert!(*prepared_pages != 0);
+        assert!(gva >= prepared.initial_start);
+        assert!(gva < prepared.initial_start + prepared.expected_pages as u64 * vm::PAGE_SIZE);
+        *prepared_pages -= 1;
+    }
+
+    /// 整条 mapping 的所有 VM token 都已预备后，才允许单页无失败提交。
+    /// 返回的 resident identity 供同一复合事务紧接着提交 page-authority release。
+    pub(crate) fn commit_initial_page_unmap(
+        &mut self,
+        prepared: &PreparedInitialMappingRemoval,
+        page_unmap: vm::PreparedPageUnmap,
+    ) -> vm::ResidentPageId {
+        let gva = page_unmap.va();
+        let expected_resident = page_unmap.resident();
+        let slot = prepared.address_space.slot as usize;
+        let AddressSpaceSlot::Building {
+            generation,
+            root,
+            mappings,
+            initial_reservations,
+            ..
+        } = &self.address_spaces[slot]
+        else {
+            unreachable!("committed page unmap must remain Building")
+        };
+        assert_eq!(*generation, prepared.address_space.generation);
+        assert_eq!(*root, prepared.root);
+        assert_eq!(mappings[prepared.canonical_slot], Some(prepared.record));
+        let InitialMappingReservation::LiveRemovalPrepared {
+            record,
+            expected_pages,
+            prepared_pages,
+            committed_pages,
+        } = initial_reservations[prepared.canonical_slot]
+        else {
+            unreachable!("mapping removal token must retain exact reservation")
+        };
+        assert_eq!(record, prepared.record);
+        assert_eq!(expected_pages, prepared.expected_pages);
+        assert_eq!(prepared_pages, expected_pages);
+        assert!(committed_pages < expected_pages);
+        assert!(gva >= prepared.initial_start);
+        assert!(gva < prepared.initial_start + prepared.expected_pages as u64 * vm::PAGE_SIZE);
+
+        let resident = self.vm.commit_prepared_unmap(page_unmap);
+        assert_eq!(resident, expected_resident);
+        let AddressSpaceSlot::Building {
+            initial_reservations,
+            ..
+        } = &mut self.address_spaces[slot]
+        else {
+            unreachable!("committed page unmap must remain Building")
+        };
+        let InitialMappingReservation::LiveRemovalPrepared {
+            committed_pages, ..
+        } = &mut initial_reservations[prepared.canonical_slot]
+        else {
+            unreachable!("mapping removal token must retain exact reservation")
+        };
+        *committed_pages += 1;
+        resident
+    }
+
+    /// 全页已解映射后的无失败 MappingRecord 移除。此时 canonical slot
+    /// 仍由 token 独占，不会从当前 mapping set 再做一次可漂移查找。
+    pub(crate) fn commit_live_initial_mapping_removal(
+        &mut self,
+        prepared: PreparedInitialMappingRemoval,
+    ) {
+        let slot = prepared.address_space.slot as usize;
+        let AddressSpaceSlot::Building {
+            generation,
+            root,
+            mappings,
+            initial_reservations,
+            ..
+        } = &mut self.address_spaces[slot]
+        else {
+            unreachable!("mapping removal token must own Building state")
+        };
+        assert_eq!(*generation, prepared.address_space.generation);
+        assert_eq!(*root, prepared.root);
+        let InitialMappingReservation::LiveRemovalPrepared {
+            record,
+            expected_pages,
+            prepared_pages,
+            committed_pages,
+        } = initial_reservations[prepared.canonical_slot]
+        else {
+            unreachable!("mapping removal token must retain exact reservation")
+        };
+        assert_eq!(record, prepared.record);
+        assert_eq!(expected_pages, prepared.expected_pages);
+        assert_eq!(prepared_pages, expected_pages);
+        assert_eq!(committed_pages, expected_pages);
+        assert_eq!(mappings[prepared.canonical_slot], Some(prepared.record));
+        for gva in record_pages(&prepared.record) {
+            assert_eq!(
+                self.vm
+                    .query_perms(prepared.root, gva)
+                    .expect("preflighted mapping path must remain well-formed"),
+                None,
+                "MappingRecord cannot be removed while a resident PTE remains"
+            );
+        }
+        mappings[prepared.canonical_slot] = None;
+        initial_reservations[prepared.canonical_slot] = InitialMappingReservation::Vacant;
+    }
+
+    /// 全批 page unmap 尚未提交时放弃 mapping removal。调用方必须先逐项
+    /// abort VM token，使 prepared_pages 归零；record/PTE 因而从未离开 live 状态。
+    pub(crate) fn abort_live_initial_mapping_removal(
+        &mut self,
+        prepared: PreparedInitialMappingRemoval,
+    ) {
+        let slot = prepared.address_space.slot as usize;
+        let AddressSpaceSlot::Building {
+            generation,
+            root,
+            mappings,
+            initial_reservations,
+            ..
+        } = &mut self.address_spaces[slot]
+        else {
+            unreachable!("mapping removal token must own Building state")
+        };
+        assert_eq!(*generation, prepared.address_space.generation);
+        assert_eq!(*root, prepared.root);
+        let InitialMappingReservation::LiveRemovalPrepared {
+            record,
+            prepared_pages,
+            committed_pages,
+            ..
+        } = initial_reservations[prepared.canonical_slot]
+        else {
+            unreachable!("mapping removal token must retain exact reservation")
+        };
+        assert_eq!(record, prepared.record);
+        assert_eq!(prepared_pages, 0);
+        assert_eq!(committed_pages, 0);
+        assert_eq!(mappings[prepared.canonical_slot], Some(prepared.record));
         initial_reservations[prepared.canonical_slot] = InitialMappingReservation::Vacant;
     }
 
@@ -10487,6 +10842,122 @@ mod tests {
             }
             _ => unreachable!(),
         }
+    }
+
+    #[test]
+    fn live_initial_mapping_removal_is_exact_abortable_and_publishes_record_last() {
+        let mut auth = Auth::new(NoopPublication::new());
+        let space = auth.address_space_begin().unwrap();
+        let address_space = AddressSpaceId::new(space.slot, space.generation).unwrap();
+        let entry = testutil::fixture_layout(launch(), assembly()).mappings[0].unwrap();
+        auth.address_space_map(space, entry).unwrap();
+        let root = match auth.address_spaces[space.slot as usize] {
+            AddressSpaceSlot::Building { root, .. } => root,
+            _ => unreachable!(),
+        };
+
+        let mut wrong = entry;
+        wrong.generation += 1;
+        assert_eq!(
+            auth.prepare_live_initial_mapping_removal(address_space, 0, wrong)
+                .err(),
+            Some(KernelStatus::StaleHandle)
+        );
+        assert_eq!(
+            auth.vm.query_perms(root, entry.base).unwrap().is_some(),
+            true
+        );
+
+        let removal = auth
+            .prepare_live_initial_mapping_removal(address_space, 0, entry)
+            .unwrap();
+        assert_eq!(removal.address_space(), address_space);
+        assert_eq!(removal.record(), entry);
+        assert_eq!(
+            auth.reserve_initial_mapping_slot(space, 1).err(),
+            Some(KernelStatus::OperationDenied),
+            "construction and removal reservations cannot coexist"
+        );
+        assert_eq!(
+            auth.address_space_unmap(space, entry.id),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(
+            auth.address_space_protect(space, entry.id, true, false, false),
+            Err(KernelStatus::OperationDenied)
+        );
+
+        assert_eq!(removal.page_count(), 2);
+        let first_gva = removal.initial_start();
+        let second_gva = first_gva + vm::PAGE_SIZE;
+        let first_resident = auth.vm.query_resident(root, first_gva).unwrap().unwrap();
+        let second_resident = auth.vm.query_resident(root, second_gva).unwrap().unwrap();
+        let first = auth
+            .prepare_initial_page_unmap(&removal, first_gva, first_resident)
+            .unwrap();
+        let second = auth
+            .prepare_initial_page_unmap(&removal, second_gva, second_resident)
+            .unwrap();
+        assert!(auth.vm.query_perms(root, first_gva).unwrap().is_some());
+        assert!(auth.vm.query_perms(root, second_gva).unwrap().is_some());
+        auth.abort_initial_page_unmap(&removal, second);
+        auth.abort_initial_page_unmap(&removal, first);
+        auth.abort_live_initial_mapping_removal(removal);
+        assert_eq!(
+            auth.vm.query_perms(root, entry.base).unwrap().is_some(),
+            true
+        );
+
+        // A construction reservation blocks a removal transaction in the opposite direction too.
+        let construction = auth.reserve_initial_mapping_slot(space, 1).unwrap();
+        assert_eq!(
+            auth.prepare_live_initial_mapping_removal(address_space, 0, entry)
+                .err(),
+            Some(KernelStatus::OperationDenied)
+        );
+        auth.abort_initial_mapping_slot(construction);
+
+        let removal = auth
+            .prepare_live_initial_mapping_removal(address_space, 0, entry)
+            .unwrap();
+        let first_resident = auth.vm.query_resident(root, first_gva).unwrap().unwrap();
+        let second_resident = auth.vm.query_resident(root, second_gva).unwrap().unwrap();
+        let first = auth
+            .prepare_initial_page_unmap(&removal, first_gva, first_resident)
+            .unwrap();
+        let second = auth
+            .prepare_initial_page_unmap(&removal, second_gva, second_resident)
+            .unwrap();
+        auth.commit_initial_page_unmap(&removal, second);
+        match auth.address_spaces[space.slot as usize] {
+            AddressSpaceSlot::Building { mappings, .. } => {
+                assert_eq!(mappings[0], Some(entry))
+            }
+            _ => unreachable!(),
+        }
+        auth.commit_initial_page_unmap(&removal, first);
+        match auth.address_spaces[space.slot as usize] {
+            AddressSpaceSlot::Building { mappings, .. } => {
+                assert_eq!(mappings[0], Some(entry))
+            }
+            _ => unreachable!(),
+        }
+        auth.commit_live_initial_mapping_removal(removal);
+        match auth.address_spaces[space.slot as usize] {
+            AddressSpaceSlot::Building {
+                mappings,
+                initial_reservations,
+                ..
+            } => {
+                assert_eq!(mappings[0], None);
+                assert!(matches!(
+                    initial_reservations[0],
+                    InitialMappingReservation::Vacant
+                ));
+            }
+            _ => unreachable!(),
+        }
+        assert_eq!(auth.vm.query_perms(root, entry.base), Ok(None));
     }
 
     #[test]
