@@ -685,7 +685,7 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   install 且持有 HiveBase exact scrub receipt；复用推进 page generation，耗尽永久
   retired，旧 page id/handle 不可 ABA 复活。初始 `MappingRecord` 已补齐 exact
   MemoryObject/page range/kind/share/security scope/workspace 与 ChargeOwner binding，
-  以 `LayoutMappingSet v4` canonical digest 固定；`KernelMappingView` 只能从同一记录
+  以 `LayoutMappingSet v5` canonical digest 固定；`KernelMappingView` 只能从同一记录
   机械投影，sealed backing 永不恢复 W。Building 的 page-authority prepare 已复用
   fault 同一 claims/source/epoch gate；D90/unmap release 由 PTE walk 提供 exact AS
   generation/GVA，再由 authority 查回 mapping epoch/charge，退出路径不重报 claims。
@@ -888,6 +888,14 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   RISC-V/no_std cross build 已通过。仍未实现 raw block reader、machine key roster 注入、
   A/B boot-control journal/selector 或 generation bind；这些缺口不能用测试 key/内存 bytes
   桥接 production runtime。
+- **Progress（2026-08-24，root-plan pre-schema audit）**：持久 root 子格式落盘前发现并
+  收口两个实现阻塞：BootServiceSet root 的执行主体必须是 typed
+  `BootRoot(local BootGenerationId, RootRoleId)`，不能借保留 UserId；PM/MM 的初始 seal
+  必须使用 `BootWired` pager mode，不能引用尚未启动的 MM/endpoint。对应
+  LaunchAuthority scope 收窄为 exact role，boot stack/全部可达页完整 Wired 并进入
+  bounded resident ledger，MM Ready 后再 typed handoff。下一代码切片先使 lifecycle/
+  MappingSet/StartFact 的 subject 与 pager 联合真实可表达，再固定三种子格式；禁止把
+  旧 `root:bool` 或伪 PagerBinding 编进 v1。
 - **Progress（2026-08-21，M1 形态重置）**：D114 已恢复 PM-first：BootGeneration bundle/RootImagePlan 来自 raw disk 受保护 boot slot，kernel verifier 准备 pager-exempt Wired roots 但只先提交 PM；PM initial table 持有其余 exact StartPermits 并按 DAG消费。root 数量不硬编码，QEMU loader 不再提供 bytes。M1 root 失败使 generation unhealthy→受控重启；原地 restart/role lease/multi-generation 后置。
 - **Depends on**：LIFE-1、MM-1、HiveBase boot-only block reader。
 - **Goal**：实现受限 boot-only raw-slot 读取、bundle 验证、BootGenerationId、PM genesis commit、任意有界 RootProcessSpec 的 Wired AddressSpace/stack、PM initial StartPermit set 和 exact StartAfter DAG；BOOT-1 只实现角色无关机制，不实现各 root 服务。C3/C5 集成 bundle 再分别加入 Package/Identity/Credential/Entropy/assembler roots 和交互 Terminal Provider。正式 block driver Ready 后撤销 boot reader。

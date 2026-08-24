@@ -6,7 +6,7 @@
 ## 2.4 安全模型
 
 - **主模型：typed Capability**：授权记录为 `Grant(subject, resource_or_interface, rights, deadline, grantor, delegation)`；权限位只是 `rights` 的局部编码，不能再用单个全局 `u32` 表示系统能力。
-- **执行身份由系统绑定**：每个执行上下文至少绑定 `(UserId, WorkspaceId, PackageInstanceId, ProcessId)`；跨 workspace gateway 必须从可信上下文盖章真实来源，禁止相信 payload 自报身份。
+- **执行身份由系统绑定**：每个执行上下文至少绑定 `(ExecutionSubject, WorkspaceId, PackageInstanceId, ProcessId)`；`ExecutionSubject = User(UserId) | BootRoot(BootGenerationId, RootRoleId)`。前者只来自 admission/assembler，后者只来自已认证 BootServiceSet，二者不能转换或共用用户成员策略；跨 workspace gateway 必须从可信上下文盖章真实来源，禁止相信 payload 自报身份。
 - **主体类型不可混用**：能同时接受用户或组的策略字段使用 `PrincipalRef = User(UserId) | Group(GroupId)`；M1 只激活 direct User grant。group membership 是 Identity Service 的版本化事实，不是共享密码、数字 gid 或 payload claim；普通用户进程的执行身份仍绑定 UserId，不允许“以 group 登录”。BootServiceSet root 使用不可登录的 SYSTEM control identity，不伪造 UserRecord/root 用户。
 - **启动快照与检查职责**：assembler 给出已批准的身份、namespace 和初始 grants；PM 保存进程的 initial grant digest、freeze-time lifecycle attachment snapshot 与死亡事实，这些只用于审计/回收，不替代当前 HandleTable；资源/接口提供方在访问点按 exact typed grant 检查。临时授权可按 deadline、重启或显式撤销失效。
 - **线性启动授权的本地约束**：StartPermit 在首次 InitialHandle staging 前可以线性 Move；首次成功 staging 后，唯一 Process-local handle 与 exact coordinator Process generation 绑定，直到 Commit/Abort 禁止再次 transfer。协调者退出和最后 observation release 必须在 lifecycle gate 内 terminal-abort 未提交 launch；通用 HandleTable/object release 不能绕开该规则。

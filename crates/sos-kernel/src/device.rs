@@ -2708,7 +2708,8 @@ mod tests {
         ScrubbedResidentReceipt,
     };
     use crate::lifecycle::{
-        AssemblyRevision, PackageInstanceId, PageShareMode, PermitIssuer, SealedCaller, UserId,
+        AssemblyRevision, ExecutionSubject, PackageInstanceId, PageShareMode, PermitIssuer,
+        SealedCaller, UserId,
     };
     use security::{Deadline, GrantBounds};
     use shared::device_gateway::{
@@ -2778,7 +2779,7 @@ mod tests {
     fn sealed(driver: ObjectRef) -> SealedCaller {
         SealedCaller {
             process: driver,
-            user: UserId::new(8).unwrap(),
+            subject: ExecutionSubject::User(UserId::new(8).unwrap()),
             workspace: WorkspaceId::new(9).unwrap(),
             package_instance: PackageInstanceId::new(7).unwrap(),
             issuer: PermitIssuer::Assembler {

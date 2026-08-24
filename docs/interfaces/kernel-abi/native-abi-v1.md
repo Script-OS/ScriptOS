@@ -386,20 +386,21 @@ InitialHandleTable，不开放另一套 root create operation。
 
 唯一 attachment 必须是 `Move(AddressSpaceHandle)`。AddressSpace 必须处于
 `InitialLayoutSealed`/unbound，内部 seal 已固定同一 LaunchOperationId、
-AssemblyRevision、NativeLoadPlan/MappingSet digest、PagerBinding、StartupData/EnvBlock
+AssemblyRevision、NativeLoadPlan/MappingSet digest、InitialPagerMode、StartupData/EnvBlock
 mapping、每条记录的初始 PTE population、随机布局 generation 和 entropy quality。
 普通记录是 `FullyMapped`；向下增长栈是 `DownwardStack`，其 reservation、非空
 `InitialCommittedRange` 与双侧永久 guard 都进入 MappingSet digest，但 seal 时只有
 InitialCommittedRange 可以有 PTE。record 按 MappingId 升序 canonical 编码，kernel
-对已安装集合重算 digest；服务提交值不匹配时 seal 原子失败。UserId、WorkspaceId、
-issuer class 与 authority generation 一律从 target LaunchAuthority 派生，wire 不接受
-调用者自报。
+对已安装集合重算 digest；服务提交值不匹配时 seal 原子失败。ExecutionSubject、
+WorkspaceId、issuer class 与 authority generation 一律从 target LaunchAuthority 派生，
+wire 不接受调用者自报；assembler authority 只能产生 User，BootServiceSet authority
+只能产生 exact generation/role 的 BootRoot。
 
 当前 C2 `MappingSetDigest` 的 canonical 字节格式为 BLAKE3-256；bounded 数组槽位不
 参与编码，record 先按 `MappingId` 严格升序：
 
 ```text
-domain                         "ScriptOS LayoutMappingSet v4\0"
+domain                         "ScriptOS LayoutMappingSet v5\0"
 record_count                   u32 LE
 per record:
   mapping_id                   u64 LE
@@ -411,7 +412,9 @@ per record:
   share_mode                   u8
   security_scope_id            u64 LE
   workspace_id                 u64 LE
-  charge_user_id               u64 LE
+  charge_subject_kind          u8       # User=0, BootRoot=1
+  charge_subject_primary       u64 LE   # UserId 或 local BootGenerationId
+  charge_subject_root_role     u64 LE   # User 必须 0；BootRoot 为 nonzero RootRoleId
   charge_workspace_id          u64 LE
   charge_package_instance_id   u64 LE
   read/write/execute/sealed    4 * u8
@@ -426,7 +429,7 @@ per record:
 
 MemoryObject/page range、kind/share、security scope、workspace 与 `ChargeOwner` 因而
 不能在 seal 后由 faulting process、handle transfer 或 D90 路径重报。后续增加新的
-MappingRecord 授权字段时必须推进此 domain 版本；不得在 v4 下静默改变字节解释。
+MappingRecord 授权字段时必须推进此 domain 版本；不得在 v5 下静默改变字节解释。
 计费授权本身仍由 MM/HiveBase typed charge plan 决定，digest 只固定最终选择，不赋予
 assembler 任意选择别人额度的权限。
 
@@ -487,22 +490,27 @@ Prepare 之前暴露，不能让 Commit 发布一半后返回 ResourceExhausted�
 **StartFact 的 InitialLayoutSealDigest canonical 字节格式**（当前实现阶段）：
 
 ```text
-domain                         "ScriptOS InitialLayoutSeal v1\0"
+domain                         "ScriptOS InitialLayoutSeal v2\0"
 seal_generation                u64 LE
 launch_operation_id            u64 LE
 assembly_revision_id           u64 LE
 mapping_set_digest             [u8; 32]
-pager_address_space_slot       u32 LE
-pager_address_space_generation u32 LE
-pager_endpoint_type            u16 LE
-pager_endpoint_slot            u32 LE
-pager_endpoint_generation      u32 LE
-pager_process_type             u16 LE
-pager_process_slot             u32 LE
-pager_process_generation       u32 LE
-pager_epoch                    u32 LE
-fault_budget_per_thread        u32 LE
-fault_budget_per_address_space u32 LE
+initial_pager_mode             u8       # BootWired=0, ServicePager=1
+if BootWired:
+  boot_generation_id           u64 LE
+  root_role_id                 u64 LE
+if ServicePager:
+  pager_address_space_slot       u32 LE
+  pager_address_space_generation u32 LE
+  pager_endpoint_type            u16 LE
+  pager_endpoint_slot            u32 LE
+  pager_endpoint_generation      u32 LE
+  pager_process_type             u16 LE
+  pager_process_slot             u32 LE
+  pager_process_generation       u32 LE
+  pager_epoch                    u32 LE
+  fault_budget_per_thread        u32 LE
+  fault_budget_per_address_space u32 LE
 startup_mapping_id             u64 LE  # None = 0
 env_mapping_id                 u64 LE  # None = 0
 layout_generation              u32 LE
@@ -511,7 +519,7 @@ entropy_quality                u32 LE
 
 它与 `MappingSetDigest` 分层，后者只提交按 MappingId 升序编码的 records。C3 增加
 NativeLoadPlanDigest 时必须推进 InitialLayoutSeal digest 的 domain 版本；项目不保留把
-新增字段误读为 v1 的兼容路径。
+新增字段误读为 v2 的兼容路径。BootWired 分支不编码任何伪 Pager Endpoint/Process。
 
 **StartFact 的 InitialGrantDigest canonical 字节格式**（D113，审计 only——不成为
 handle、不做运行时授权判断）：`InitialGrantDigest` = domain-separated

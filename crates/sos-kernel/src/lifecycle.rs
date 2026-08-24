@@ -11,7 +11,7 @@
 //! 序列号溢出检查；定位有效 permit 后的失效 = terminal abort）与
 //! `commit_start`（infallible，不返回 `Result`：HandleTable 发布、Process
 //! `Prepared -> Live`、Thread `Created -> Ready`、permit `Consumed`、StartFact
-//! 在唯一线性化点一次完成，无中间可观察态）。UserId/WorkspaceId/issuer
+//! 在唯一线性化点一次完成，无中间可观察态）。ExecutionSubject/WorkspaceId/issuer
 //! class/authority generation 一律从 target LaunchAuthority 派生。
 //!
 //! Process/Thread 真值只经 [`ProcessPublicationAccess`] 事务接口提交，进程
@@ -109,15 +109,6 @@ impl PackageInstanceId {
     }
 }
 
-/// 页计费归属。它由 MappingRecord 固定，不从当前 fault origin 临时推导，
-/// 避免 handle transfer/share 把资源账单洗到另一身份。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ChargeOwner {
-    pub user: UserId,
-    pub workspace: WorkspaceId,
-    pub package_instance: PackageInstanceId,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AssemblyRevision(u64);
 
@@ -150,6 +141,44 @@ impl BootGenerationId {
     pub const fn raw(self) -> u64 {
         self.0
     }
+}
+
+/// BootServiceSet 中 generation-local 的稳定角色。它不是 PID、package id 或路径。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RootRoleId(u64);
+
+impl RootRoleId {
+    pub const fn new(raw: u64) -> Option<Self> {
+        if raw == 0 {
+            None
+        } else {
+            Some(Self(raw))
+        }
+    }
+
+    pub const fn raw(self) -> u64 {
+        self.0
+    }
+}
+
+/// 内核密封的执行主体。Boot root 不得借用/保留一个 UserId；它的身份只在
+/// exact BootGeneration + RootRole 内成立。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExecutionSubject {
+    User(UserId),
+    BootRoot {
+        generation: BootGenerationId,
+        role: RootRoleId,
+    },
+}
+
+/// 页计费归属。它由 MappingRecord 固定，不从当前 fault origin 临时推导，
+/// 避免 handle transfer/share 把资源账单洗到另一身份。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChargeOwner {
+    pub subject: ExecutionSubject,
+    pub workspace: WorkspaceId,
+    pub package_instance: PackageInstanceId,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -203,12 +232,6 @@ impl AuthorityGeneration {
     pub const fn raw(self) -> u64 {
         self.0
     }
-}
-
-/// 用户身份作用域。StartPrepare 的 UserId 一律从此派生。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct UserScope {
-    pub user: UserId,
 }
 
 /// workspace 身份与其世代。StartPrepare 的 WorkspaceId 一律从此派生。
@@ -293,7 +316,7 @@ impl AddressSpaceId {
 /// assembler/BootServiceSet 提交的身份。ProcessId 由内核在 Draft 槽上绑定。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ExecutionContext {
-    pub user: UserId,
+    pub subject: ExecutionSubject,
     pub workspace: WorkspaceId,
     pub package_instance: PackageInstanceId,
 }
@@ -313,21 +336,12 @@ pub enum IssuerClass {
     BootServiceSet,
 }
 
-/// BootServiceSet authority 的 boot scope：boot generation 与 root scope 标记。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct BootServiceScope {
-    pub generation: BootGenerationId,
-    /// root scope：可启动系统级进程。机制只记录并派生 issuer；实际 root
-    /// authority 必须来自 D114 BootGeneration handoff。
-    pub root: bool,
-}
-
 /// LaunchAuthority 的不可变授权 scope。全部由 authority 持有者铸造；
 /// wire 不接受调用者自报身份。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LaunchAuthorityScope {
     pub issuer: IssuerClass,
-    pub user: UserScope,
+    pub subject: ExecutionSubject,
     pub workspace: WorkspaceGeneration,
     /// 允许的 ABI revision；必须与 `KERNEL_ABI_REVISION` 完全一致。
     pub abi_revision: u32,
@@ -337,7 +351,6 @@ pub struct LaunchAuthorityScope {
     pub draft_budget: u32,
     /// 有界 resource budget：全部 outstanding draft 的累计 staged handle 上限。
     pub resource_budget: u32,
-    pub boot: Option<BootServiceScope>,
 }
 
 impl LaunchAuthorityScope {
@@ -346,8 +359,9 @@ impl LaunchAuthorityScope {
             && self.deadline.is_well_formed()
             // 拒绝以 ExecutionClass::None 启动 Ready Thread。
             && matches!(self.execution_class, ExecutionClass::NativeRv64Integer)
-            && match (self.issuer, &self.boot) {
-                (IssuerClass::BootServiceSet, Some(_)) | (IssuerClass::Assembler, None) => true,
+            && match (self.issuer, self.subject) {
+                (IssuerClass::Assembler, ExecutionSubject::User(_))
+                | (IssuerClass::BootServiceSet, ExecutionSubject::BootRoot { .. }) => true,
                 _ => false,
             }
     }
@@ -444,7 +458,7 @@ pub struct CompletionRecord {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BoundExecutionContext {
-    pub user: UserId,
+    pub subject: ExecutionSubject,
     pub workspace: WorkspaceId,
     pub package_instance: PackageInstanceId,
     pub process: ObjectRef,
@@ -456,7 +470,7 @@ pub struct BoundExecutionContext {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SealedCaller {
     pub process: ObjectRef,
-    pub user: UserId,
+    pub subject: ExecutionSubject,
     pub workspace: WorkspaceId,
     pub package_instance: PackageInstanceId,
     pub issuer: PermitIssuer,
@@ -816,6 +830,37 @@ impl ObjectAccess for NoReleaseDuringExit {
     }
 }
 
+/// sealed AddressSpace 的初始分页模式。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InitialPagerMode {
+    /// PM/MM 等 BootServiceSet root 的 pager-exempt 初始闭包。该标记不授予
+    /// resident page；boot generation ledger 必须在进入 seal 前已经逐页持有。
+    BootWired {
+        generation: BootGenerationId,
+        role: RootRoleId,
+    },
+    /// 普通进程以及 MM Ready 后激活的动态 paging 绑定。
+    ServicePager(PagerBinding),
+}
+
+impl InitialPagerMode {
+    fn is_well_formed_for(self, address_space: AddressSpaceId) -> bool {
+        match self {
+            Self::BootWired { .. } => true,
+            Self::ServicePager(binding) => {
+                binding.is_well_formed() && binding.address_space == address_space
+            }
+        }
+    }
+
+    #[cfg(test)]
+    fn bind_fixture_address_space(&mut self, address_space: AddressSpaceId) {
+        if let Self::ServicePager(binding) = self {
+            binding.address_space = address_space;
+        }
+    }
+}
+
 /// InitialLayoutSeal：sealed AddressSpace 固定的不可变布局事实。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InitialLayoutSeal {
@@ -825,11 +870,10 @@ pub struct InitialLayoutSeal {
     /// kernel 对已安装 MappingRecord 集合重算的 canonical digest。C3 接入
     /// NativeLoadPlan 后以独立字段进入完整 seal digest，不能混入本字段冒充。
     pub mapping_set_digest: [u8; 32],
-    /// PAGER-1：assembler/BootServiceSet 铸造的 pager 绑定（exact SYSTEM MM
-    /// endpoint + pager 进程 + ready epoch + fault 预算）。seal 事实安装，
-    /// StartCommit 重查一致；应用不可替换。机制侧校验 binding 良构且
-    /// address_space 与 seal 事实所在的 AS 一致。
-    pub pager: PagerBinding,
+    /// assembler 的 ordinary launch 使用 exact SYSTEM MM binding；BootServiceSet
+    /// root 使用 exact generation/role 的 BootWired。seal 事实安装，StartCommit
+    /// 重查一致；应用不可替换。
+    pub pager: InitialPagerMode,
     pub startup_mapping: Option<MappingId>,
     pub env_mapping: Option<MappingId>,
     /// 当前 mapping generation；所有 record 的 generation 必须等于它。
@@ -857,9 +901,9 @@ pub struct InitialThreadPlan {
     /// InitialLayoutSeal generation/digest 快照；Commit 重查一致。
     pub layout_seal_generation: u64,
     pub layout_seal_digest: [u8; 32],
-    /// PAGER-1：pager 绑定快照（StartPrepare 从 seal 复制；Commit 重查与
-    /// bound AddressSpace 的 seal 事实完全一致）。
-    pub pager: PagerBinding,
+    /// pager mode 快照（StartPrepare 从 seal 复制；Commit 重查与 bound
+    /// AddressSpace 的 seal 事实完全一致）。
+    pub pager: InitialPagerMode,
 }
 
 /// StartPrepare 的 11-word descriptor 解码结果（wire §4.3）。
@@ -2100,12 +2144,18 @@ impl<
         {
             return Err(KernelStatus::InvalidDescriptor);
         }
-        // PAGER-1：pager 绑定随 seal 事实安装（应用不可替换）；binding 良构
-        // 且归属与 seal 事实所在的 AddressSpace 完全一致。
-        if !seal.pager.is_well_formed()
-            || seal.pager.address_space
-                != AddressSpaceId::new(space.slot, space.generation)
-                    .expect("located AddressSpace generation must be non-zero")
+        let address_space = AddressSpaceId::new(space.slot, space.generation)
+            .expect("located AddressSpace generation must be non-zero");
+        // PAGER-1/BOOT-1：普通 binding 必须归属 exact AddressSpace；BootWired
+        // 不伪造 pager handle，但要求所有 initial mappings 已完整 population。
+        if !seal.pager.is_well_formed_for(address_space)
+            || matches!(seal.pager, InitialPagerMode::BootWired { .. })
+                && mappings.iter().flatten().any(|record| {
+                    !matches!(
+                        record.initial_population,
+                        InitialMappingPopulation::FullyMapped
+                    )
+                })
         {
             return Err(KernelStatus::InvalidDescriptor);
         }
@@ -2475,8 +2525,10 @@ impl<
         mut layout: SealedLayout,
     ) -> Result<ObjectRef, KernelStatus> {
         let space = self.address_space_begin()?;
-        layout.seal.pager.address_space = AddressSpaceId::new(space.slot, space.generation)
-            .expect("minted AddressSpace generation must be non-zero");
+        layout.seal.pager.bind_fixture_address_space(
+            AddressSpaceId::new(space.slot, space.generation)
+                .expect("minted AddressSpace generation must be non-zero"),
+        );
         let sealed = self.mint_layout_pages(space, &layout);
         if sealed.is_err() {
             let _ = self.discard_building_address_space(space);
@@ -2705,6 +2757,17 @@ impl<
         {
             return Err(KernelStatus::OperationDenied);
         }
+        match (scope.subject, layout.seal.pager) {
+            (ExecutionSubject::User(_), InitialPagerMode::ServicePager(_)) => {}
+            (
+                ExecutionSubject::BootRoot { generation, role },
+                InitialPagerMode::BootWired {
+                    generation: sealed_generation,
+                    role: sealed_role,
+                },
+            ) if generation == sealed_generation && role == sealed_role => {}
+            _ => return Err(KernelStatus::OperationDenied),
+        }
         if !layout_belongs_to_generation(&layout, descriptor.entry.raw())
             || !layout_belongs_to_generation(&layout, descriptor.stack.raw())
             || descriptor
@@ -2757,7 +2820,7 @@ impl<
         )
         .expect("permit generation must be non-zero");
         let context = ExecutionContext {
-            user: scope.user.user,
+            subject: scope.subject,
             workspace: scope.workspace.workspace,
             package_instance: descriptor.package_instance,
         };
@@ -2773,16 +2836,14 @@ impl<
             layout_seal_digest: initial_layout_seal_digest(&layout.seal),
             pager: layout.seal.pager,
         };
-        let issuer = match scope.issuer {
-            IssuerClass::Assembler => PermitIssuer::Assembler {
+        let issuer = match (scope.issuer, scope.subject) {
+            (IssuerClass::Assembler, ExecutionSubject::User(_)) => PermitIssuer::Assembler {
                 assembly: descriptor.assembly_revision,
             },
-            IssuerClass::BootServiceSet => PermitIssuer::BootServiceSet {
-                generation: scope
-                    .boot
-                    .expect("BootServiceSet scope must carry boot generation")
-                    .generation,
-            },
+            (IssuerClass::BootServiceSet, ExecutionSubject::BootRoot { generation, .. }) => {
+                PermitIssuer::BootServiceSet { generation }
+            }
+            _ => unreachable!("well-formed authority scope fixes issuer/subject class"),
         };
         let image = PreparedImage {
             context,
@@ -3282,7 +3343,7 @@ impl<
             address_space,
             issuer,
             context: BoundExecutionContext {
-                user: context.user,
+                subject: context.subject,
                 workspace: context.workspace,
                 package_instance: context.package_instance,
                 process,
@@ -3553,7 +3614,7 @@ impl<
                 let fact = self.start_fact(process)?;
                 Ok(SealedCaller {
                     process,
-                    user: fact.context.user,
+                    subject: fact.context.subject,
                     workspace: fact.context.workspace,
                     package_instance: fact.context.package_instance,
                     issuer: fact.issuer,
@@ -3991,7 +4052,7 @@ impl<
                         lifecycle_epoch,
                         address_space,
                         context.map(|item| BoundExecutionContext {
-                            user: item.user,
+                            subject: item.subject,
                             workspace: item.workspace,
                             package_instance: item.package_instance,
                             process,
@@ -5324,13 +5385,18 @@ fn validate_mapping_object_binding(record: &MappingRecord) -> Result<(), KernelS
     {
         return Err(KernelStatus::OperationDenied);
     }
-    if record.binding.kind == MappingObjectKind::Stack
-        && !matches!(
-            record.initial_population,
-            InitialMappingPopulation::DownwardStack { .. }
-        )
-    {
-        return Err(KernelStatus::InvalidDescriptor);
+    if record.binding.kind == MappingObjectKind::Stack {
+        match record.initial_population {
+            InitialMappingPopulation::DownwardStack { .. } => {}
+            InitialMappingPopulation::FullyMapped
+                if record.read
+                    && record.write
+                    && !record.execute
+                    && !record.code_sealed
+                    && record.guard_low_size >= vm::PAGE_SIZE
+                    && record.guard_high_size >= vm::PAGE_SIZE => {}
+            _ => return Err(KernelStatus::InvalidDescriptor),
+        }
     }
     Ok(())
 }
@@ -5403,9 +5469,9 @@ fn layout_mapping_digest(mappings: &[Option<MappingRecord>; MAX_LAYOUT_MAPPINGS]
     }
 
     let mut hasher = blake3::Hasher::new();
-    // v4 增加 exact object/page/kind/share/security/workspace binding 与
-    // canonical ChargeOwner；旧 schema 不可混用。
-    hasher.update(b"ScriptOS LayoutMappingSet v4\0");
+    // v5 把 ChargeOwner 的 UserId 改为封闭 ExecutionSubject；BootRoot 不得
+    // 冒充用户。旧 schema 不可混用。
+    hasher.update(b"ScriptOS LayoutMappingSet v5\0");
     hasher.update(&(count as u32).to_le_bytes());
     for record in ordered[..count].iter().flatten() {
         hasher.update(&record.id.raw().to_le_bytes());
@@ -5416,7 +5482,18 @@ fn layout_mapping_digest(mappings: &[Option<MappingRecord>; MAX_LAYOUT_MAPPINGS]
         hasher.update(&[record.binding.kind as u8, record.binding.share as u8]);
         hasher.update(&record.binding.security_scope.raw().to_le_bytes());
         hasher.update(&record.binding.workspace.raw().to_le_bytes());
-        hasher.update(&record.charge_owner.user.raw().to_le_bytes());
+        match record.charge_owner.subject {
+            ExecutionSubject::User(user) => {
+                hasher.update(&[0]);
+                hasher.update(&user.raw().to_le_bytes());
+                hasher.update(&0u64.to_le_bytes());
+            }
+            ExecutionSubject::BootRoot { generation, role } => {
+                hasher.update(&[1]);
+                hasher.update(&generation.raw().to_le_bytes());
+                hasher.update(&role.raw().to_le_bytes());
+            }
+        }
         hasher.update(&record.charge_owner.workspace.raw().to_le_bytes());
         hasher.update(&record.charge_owner.package_instance.raw().to_le_bytes());
         hasher.update(&[
@@ -5445,27 +5522,37 @@ fn layout_mapping_digest(mappings: &[Option<MappingRecord>; MAX_LAYOUT_MAPPINGS]
 }
 
 /// StartFact/StartPermit 使用的完整 InitialLayoutSeal digest。它与
-/// MappingSetDigest 分层：前者绑定 launch/assembly/pager/startup/env/entropy 等
-/// seal 事实，后者只绑定 canonical records。C3 增加 NativeLoadPlanDigest 时必须
-/// 推进域版本，不能把新字段悄悄解释成此 v1。
+/// MappingSetDigest 分层：前者绑定 launch/assembly/pager mode/startup/env/entropy 等
+/// seal 事实，后者只绑定 canonical records。v2 把 BootWired 与 ServicePager
+/// 显式分型；后续增加 NativeLoadPlanDigest 时仍须推进域版本。
 fn initial_layout_seal_digest(seal: &InitialLayoutSeal) -> [u8; 32] {
     let mut hasher = blake3::Hasher::new();
-    hasher.update(b"ScriptOS InitialLayoutSeal v1\0");
+    hasher.update(b"ScriptOS InitialLayoutSeal v2\0");
     hasher.update(&seal.generation.to_le_bytes());
     hasher.update(&seal.launch_operation.raw().to_le_bytes());
     hasher.update(&seal.assembly_revision.raw().to_le_bytes());
     hasher.update(&seal.mapping_set_digest);
-    hasher.update(&seal.pager.address_space.slot.to_le_bytes());
-    hasher.update(&seal.pager.address_space.generation.to_le_bytes());
-    hasher.update(&(seal.pager.endpoint.kind as u16).to_le_bytes());
-    hasher.update(&seal.pager.endpoint.slot.to_le_bytes());
-    hasher.update(&seal.pager.endpoint.generation.to_le_bytes());
-    hasher.update(&(seal.pager.pager.kind as u16).to_le_bytes());
-    hasher.update(&seal.pager.pager.slot.to_le_bytes());
-    hasher.update(&seal.pager.pager.generation.to_le_bytes());
-    hasher.update(&seal.pager.epoch.raw().to_le_bytes());
-    hasher.update(&seal.pager.budget.per_thread.to_le_bytes());
-    hasher.update(&seal.pager.budget.per_address_space.to_le_bytes());
+    match seal.pager {
+        InitialPagerMode::BootWired { generation, role } => {
+            hasher.update(&[0]);
+            hasher.update(&generation.raw().to_le_bytes());
+            hasher.update(&role.raw().to_le_bytes());
+        }
+        InitialPagerMode::ServicePager(pager) => {
+            hasher.update(&[1]);
+            hasher.update(&pager.address_space.slot.to_le_bytes());
+            hasher.update(&pager.address_space.generation.to_le_bytes());
+            hasher.update(&(pager.endpoint.kind as u16).to_le_bytes());
+            hasher.update(&pager.endpoint.slot.to_le_bytes());
+            hasher.update(&pager.endpoint.generation.to_le_bytes());
+            hasher.update(&(pager.pager.kind as u16).to_le_bytes());
+            hasher.update(&pager.pager.slot.to_le_bytes());
+            hasher.update(&pager.pager.generation.to_le_bytes());
+            hasher.update(&pager.epoch.raw().to_le_bytes());
+            hasher.update(&pager.budget.per_thread.to_le_bytes());
+            hasher.update(&pager.budget.per_address_space.to_le_bytes());
+        }
+    }
     hasher.update(&seal.startup_mapping.map_or(0, MappingId::raw).to_le_bytes());
     hasher.update(&seal.env_mapping.map_or(0, MappingId::raw).to_le_bytes());
     hasher.update(&seal.layout_generation.to_le_bytes());
@@ -6213,7 +6300,7 @@ pub(crate) mod testutil {
 
     pub fn fixture_charge_owner() -> ChargeOwner {
         ChargeOwner {
-            user: UserId::new(10).expect("fixture user"),
+            subject: ExecutionSubject::User(UserId::new(10).expect("fixture user")),
             workspace: WorkspaceId::new(20).expect("fixture workspace"),
             package_instance: PackageInstanceId::new(30).expect("fixture package"),
         }
@@ -6415,7 +6502,7 @@ pub(crate) mod testutil {
             launch_operation: launch,
             assembly_revision: assembly,
             mapping_set_digest: layout_mapping_digest(&mappings),
-            pager: fixture_pager_binding(),
+            pager: InitialPagerMode::ServicePager(fixture_pager_binding()),
             startup_mapping: Some(MappingId::new(400).unwrap()),
             env_mapping: Some(MappingId::new(401).unwrap()),
             layout_generation: 1,
@@ -6424,6 +6511,28 @@ pub(crate) mod testutil {
             entropy_quality: generator.entropy_quality(),
         };
         SealedLayout { seal, mappings }
+    }
+
+    /// BootServiceSet root fixture：无虚构 pager，完整 stack 与其它 mapping
+    /// 一并 resident；BootWired generation/role 必须与 authority exact match。
+    pub fn fixture_boot_layout(
+        launch: LaunchOperationId,
+        assembly: AssemblyRevision,
+    ) -> SealedLayout {
+        let mut layout = fixture_layout(launch, assembly);
+        let stack = layout
+            .mappings
+            .iter_mut()
+            .flatten()
+            .find(|record| record.id.raw() == FIXTURE_STACK)
+            .expect("fixture stack mapping");
+        stack.initial_population = InitialMappingPopulation::FullyMapped;
+        layout.seal.mapping_set_digest = layout_mapping_digest(&layout.mappings);
+        layout.seal.pager = InitialPagerMode::BootWired {
+            generation: BootGenerationId::new(70).unwrap(),
+            role: RootRoleId::new(1).unwrap(),
+        };
+        layout
     }
 
     /// fixture 使用 production 相同的 canonical MappingSet digest。
@@ -6450,13 +6559,11 @@ pub(crate) mod testutil {
     }
 
     /// fixture assembler scope（draft_budget=2、resource_budget=4）。`package`
-    /// 只用于调用点可读性；scope 的用户/workspace 是固定 fixture 身份。
+    /// 只用于调用点可读性；scope 的执行主体/workspace 是固定 fixture 身份。
     pub fn fixture_scope(_package: u64) -> LaunchAuthorityScope {
         LaunchAuthorityScope {
             issuer: IssuerClass::Assembler,
-            user: UserScope {
-                user: UserId::new(10).unwrap(),
-            },
+            subject: ExecutionSubject::User(UserId::new(10).unwrap()),
             workspace: WorkspaceGeneration {
                 workspace: WorkspaceId::new(20).unwrap(),
                 generation: 1,
@@ -6466,7 +6573,6 @@ pub(crate) mod testutil {
             deadline: AbsoluteDeadline::new(100, 3),
             draft_budget: 2,
             resource_budget: 4,
-            boot: None,
         }
     }
 
@@ -6474,10 +6580,10 @@ pub(crate) mod testutil {
     pub fn fixture_boot_scope(package: u64) -> LaunchAuthorityScope {
         LaunchAuthorityScope {
             issuer: IssuerClass::BootServiceSet,
-            boot: Some(BootServiceScope {
+            subject: ExecutionSubject::BootRoot {
                 generation: BootGenerationId::new(70).unwrap(),
-                root: true,
-            }),
+                role: RootRoleId::new(1).unwrap(),
+            },
             ..fixture_scope(package)
         }
     }
@@ -7219,7 +7325,7 @@ mod tests {
             .mint_launch_authority(testutil::fixture_boot_scope(package()))
             .unwrap();
         let space = auth
-            .mint_sealed_address_space(testutil::fixture_layout(launch(), assembly()))
+            .mint_sealed_address_space(testutil::fixture_boot_layout(launch(), assembly()))
             .unwrap();
         let words = testutil::fixture_words(launch(), assembly(), 31);
         let PreparedLaunch { process, permit } =
@@ -7233,13 +7339,85 @@ mod tests {
                 generation: BootGenerationId::new(70).unwrap(),
             }
         );
-        assert_eq!(fact.context.user, UserId::new(10).unwrap());
+        assert_eq!(
+            fact.context.subject,
+            ExecutionSubject::BootRoot {
+                generation: BootGenerationId::new(70).unwrap(),
+                role: RootRoleId::new(1).unwrap(),
+            }
+        );
         assert_eq!(fact.context.workspace, WorkspaceId::new(20).unwrap());
         assert_eq!(
             fact.context.package_instance,
             PackageInstanceId::new(31).unwrap()
         );
         assert_eq!(auth.start_fact(process).unwrap().issuer, fact.issuer);
+    }
+
+    #[test]
+    fn user_and_boot_subjects_cannot_cross_initial_pager_modes() {
+        let mut auth = Auth::new(NoopPublication::new());
+        let user = auth
+            .mint_launch_authority(testutil::fixture_scope(package()))
+            .unwrap();
+        let boot_space = auth
+            .mint_sealed_address_space(testutil::fixture_boot_layout(launch(), assembly()))
+            .unwrap();
+        let mut user_table: HandleTable<4> = HandleTable::new();
+        assert_eq!(
+            testutil::prepare_launch(
+                &mut auth,
+                &mut user_table,
+                user,
+                boot_space,
+                &testutil::fixture_words(launch(), assembly(), package()),
+            ),
+            Err(KernelStatus::OperationDenied)
+        );
+
+        let boot = auth
+            .mint_launch_authority(testutil::fixture_boot_scope(package()))
+            .unwrap();
+        let other_launch = LaunchOperationId::new(51).unwrap();
+        let service_space = auth
+            .mint_sealed_address_space(testutil::fixture_layout(other_launch, assembly()))
+            .unwrap();
+        let mut boot_table: HandleTable<4> = HandleTable::new();
+        assert_eq!(
+            testutil::prepare_launch(
+                &mut auth,
+                &mut boot_table,
+                boot,
+                service_space,
+                &testutil::fixture_words(other_launch, assembly(), package()),
+            ),
+            Err(KernelStatus::OperationDenied)
+        );
+
+        let mut role_auth = Auth::new(NoopPublication::new());
+        let role_one = role_auth
+            .mint_launch_authority(testutil::fixture_boot_scope(package()))
+            .unwrap();
+        let wrong_role_launch = LaunchOperationId::new(52).unwrap();
+        let mut wrong_role_layout = testutil::fixture_boot_layout(wrong_role_launch, assembly());
+        wrong_role_layout.seal.pager = InitialPagerMode::BootWired {
+            generation: BootGenerationId::new(70).unwrap(),
+            role: RootRoleId::new(2).unwrap(),
+        };
+        let wrong_role_space = role_auth
+            .mint_sealed_address_space(wrong_role_layout)
+            .unwrap();
+        let mut wrong_role_table: HandleTable<4> = HandleTable::new();
+        assert_eq!(
+            testutil::prepare_launch(
+                &mut role_auth,
+                &mut wrong_role_table,
+                role_one,
+                wrong_role_space,
+                &testutil::fixture_words(wrong_role_launch, assembly(), package()),
+            ),
+            Err(KernelStatus::OperationDenied)
+        );
     }
 
     #[test]
@@ -9015,7 +9193,10 @@ mod tests {
         let (process, _, _, _) = live(&mut auth);
         let sealed = auth.sealed_caller(process).unwrap();
         assert_eq!(sealed.process, process);
-        assert_eq!(sealed.user, UserId::new(10).unwrap());
+        assert_eq!(
+            sealed.subject,
+            ExecutionSubject::User(UserId::new(10).unwrap())
+        );
         assert_eq!(sealed.workspace, WorkspaceId::new(20).unwrap());
         assert_eq!(
             sealed.package_instance,
@@ -10026,8 +10207,10 @@ mod tests {
         let mut auth = Auth::new(NoopPublication::new());
         let mut layout = testutil::fixture_layout(launch(), assembly());
         let space = auth.address_space_begin().unwrap();
-        layout.seal.pager.address_space =
-            AddressSpaceId::new(space.slot, space.generation).unwrap();
+        layout
+            .seal
+            .pager
+            .bind_fixture_address_space(AddressSpaceId::new(space.slot, space.generation).unwrap());
         for record in layout.mappings.iter().flatten() {
             auth.address_space_map(space, *record).unwrap();
         }
@@ -10113,7 +10296,12 @@ mod tests {
 
         let base_seal_digest = initial_layout_seal_digest(&base.seal);
         let mut changed_pager = base.seal;
-        changed_pager.pager.epoch = crate::fault::PagerEpoch::new(2).unwrap();
+        match &mut changed_pager.pager {
+            InitialPagerMode::ServicePager(pager) => {
+                pager.epoch = crate::fault::PagerEpoch::new(2).unwrap()
+            }
+            InitialPagerMode::BootWired { .. } => unreachable!(),
+        }
         let mut changed_startup = base.seal;
         changed_startup.startup_mapping = None;
         let mut changed_entropy = base.seal;
@@ -11835,17 +12023,20 @@ mod tests {
         }
         // binding 归属与 seal 事实所在的 AS 不一致。
         let mut bad = layout;
-        bad.seal.pager.address_space = AddressSpaceId::new(1, 1).unwrap();
+        bad.seal.pager = InitialPagerMode::ServicePager(PagerBinding {
+            address_space: AddressSpaceId::new(1, 1).unwrap(),
+            ..testutil::fixture_pager_binding()
+        });
         assert_eq!(
             auth.address_space_seal(space, bad.seal),
             Err(KernelStatus::InvalidDescriptor)
         );
         // binding 良构性（endpoint 身份类型错误）。
         let mut bad = layout;
-        bad.seal.pager = PagerBinding {
+        bad.seal.pager = InitialPagerMode::ServicePager(PagerBinding {
             endpoint: ObjectRef::new(HandleType::Clock, 2, 1).unwrap(),
             ..testutil::fixture_pager_binding()
-        };
+        });
         assert_eq!(
             auth.address_space_seal(space, bad.seal),
             Err(KernelStatus::InvalidDescriptor)
@@ -11872,7 +12063,9 @@ mod tests {
         let mut drifted = testutil::fixture_pager_binding();
         drifted.address_space = AddressSpaceId::new(1, 1).unwrap();
         match &mut auth.permits[permit.slot as usize] {
-            PermitSlot::Prepared { plan, .. } => plan.pager = drifted,
+            PermitSlot::Prepared { plan, .. } => {
+                plan.pager = InitialPagerMode::ServicePager(drifted)
+            }
             _ => unreachable!("prepared permit must remain Prepared"),
         }
         // 定位有效 permit 后的 seal 失效 = terminal abort，不留 Prepared 重试。
@@ -11908,10 +12101,10 @@ mod tests {
         let fact = commit(&mut auth, &mut source, permit, &mut FakeObjects::new()).unwrap();
         assert_eq!(fact.process, process);
         // binding 事实在 permit 快照与 AS seal 之间保持一致（Commit 已重查）。
-        let expected = PagerBinding {
+        let expected = InitialPagerMode::ServicePager(PagerBinding {
             address_space: AddressSpaceId::new(0, 1).unwrap(),
             ..testutil::fixture_pager_binding()
-        };
+        });
         match auth.permits[permit.slot as usize] {
             PermitSlot::Consumed { .. } => {}
             _ => unreachable!("committed permit must be Consumed"),

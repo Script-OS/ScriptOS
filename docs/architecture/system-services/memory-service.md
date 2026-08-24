@@ -236,7 +236,7 @@ NORMAL 已可用。
 
 启动期也不得绕过同一边界。InitialLayout 的 `MappingRecord` 必须固定 exact
 MemoryObject generation/object-page base、kind/share、SecurityScope、WorkspaceId 与
-ChargeOwner；这些字段连同权限、population 和 guard 进入 `LayoutMappingSet v4`
+ChargeOwner；这些字段连同权限、population 和 guard 进入 `LayoutMappingSet v5`
 canonical digest。`KernelMappingView` 只能从该 record 机械投影，不能由 assembler
 另填一份 claims。Building page prepare 根据 authority 的 live source 自行选择
 fresh-zero 或 existing 路径，并复用 fault install 的 MAC/epoch/claims gate；它不伪造
@@ -405,7 +405,13 @@ PagerBinding
 
 普通进程的 binding 来自 assembler 锁定的 LaunchOperation；bootstrap/root 地址空间来自 immutable BootServiceSet。应用不能通过 syscall、payload、环境变量或文件替换自己的 pager。endpoint 使用既有 typed IPC 机制，但直接保存在内核 AddressSpace 对象中，不经过 PID、字符串服务名或运行期 registry lookup；只有内核 fault origin 可以 Invoke，只有当前 pager holder 可以消费一次性 reply。
 
-启动时不能先依赖尚未运行的 MM。PM、MM、bootstrap assembler 和 pager-critical provider 先以 BootServiceSet 的 `WiredOnly` root 形态启动：所有启动期可能触达的页都已经安装，PagerReady 之前出现任何额外 fault 都是 generation/bootstrap 不变量破坏。MM 发布 ready epoch 后，root 的非关键 mapping 才能激活 PagerBinding；MM 自己的 fault/recovery 路径始终留在 Wired 闭包中。这样不需要增加“给 pager 再配一个 pager”的递归层。
+启动时不能先依赖尚未运行的 MM。PM、MM、bootstrap assembler 和 pager-critical provider 先以 BootServiceSet 的 `WiredOnly` root 形态启动：其 `InitialLayoutSeal` 保存的是 typed `InitialPagerMode::BootWired(BootGenerationId, RootRoleId)`，不是指向虚构 MM/endpoint 的普通 PagerBinding。所有启动期可能触达的 code、rodata、private data、TLS、页表、kernel stack 与带双侧 guard 的完整初始用户 stack 都已经安装并计入 boot-reserved resident ledger；PagerReady 之前出现任何额外 VU fault 都是 generation/bootstrap 不变量破坏，必须使该 root/generation unhealthy，不能把 fault 排队等待尚不存在的 MM。
+
+MM 发布 ready epoch 后，root 的非关键 mapping 才能通过正式事务激活
+`InitialPagerMode::ServicePager(PagerBinding)`；这一步产生新的 MappingEpoch/attachment，
+不能回写初始 seal 假装它启动时已经有 pager。MM 自己的 fault/recovery 路径始终留在
+Wired 闭包中。这样不需要增加“给 pager 再配一个 pager”的递归层，也不会给
+BootServiceSet 引入第二套 fault dispatcher。
 
 进程产生 VS-stage fault 时，线程先从 `Running` 进入 `FaultBlocked`。每个 Thread 在创建时已经内嵌一个 `FaultWait` 槽，因此 fault 路径不需要临时向 MM 申请内存，且单线程同时至多有一个 pending fault。内核从 trap/PTE/进程对象生成可信上下文：
 
@@ -596,7 +602,7 @@ SYSTEM MM 属于 TCB，本设计按 fail-stop/buggy 服务防御，不声称容�
 
 1. 先提供 4KiB VS PTE、AddressSpace/ASID generation、跨 hart shootdown 和 typed page/mapping primitive；保留 PT-1–PT-5 的 2MiB G-stage extent。
 2. 建立 MemoryObject/MappingRecord、workspace commitment ledger 与 D90 attachment gate，淘汰公共裸 GPA/HPA ABI。
-3. 把 SYSTEM MM 最小闭包 Wired，安装 BootServiceSet/LaunchOperation PagerBinding；所有可解决 fault 先走逐 fault IPC。
+3. 把 SYSTEM MM 最小闭包以 `BootWired` 启动；MM Ready 后为允许动态分页的 mapping 安装正式 `ServicePager(PagerBinding)`，所有可解决 fault 先走逐 fault IPC。
 4. 依次贯通 anonymous zero/stack growth、Package Store sealed page、read-only FileRevision page-in，再做 PrivateCow 与显式共享/撤销。
 5. 完成 MM checkpoint/recovery journal、pager restart 对账和故障注入后，才允许把 page fault 从“实验机制”提升为 NORMAL 依赖。
 6. 只有基准证明逐 fault IPC 成为主要瓶颈，才实现 FaultPermit/page reserve/oplog 快路径；优化不得改变前五步的安全与失败语义。

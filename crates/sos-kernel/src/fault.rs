@@ -27,8 +27,10 @@
 
 use crate::capability::ObjectRef;
 use crate::device::DmaPinId;
+#[cfg(test)]
+use crate::lifecycle::UserId;
 use crate::lifecycle::{
-    AddressSpaceId, LifecycleEpoch, MappingId, MappingRecord, PackageInstanceId, UserId,
+    AddressSpaceId, ExecutionSubject, LifecycleEpoch, MappingId, MappingRecord, PackageInstanceId,
     WorkspaceId,
 };
 pub use crate::lifecycle::{
@@ -343,7 +345,7 @@ pub struct FaultId {
 /// fault 发生的执行上下文（内核从注册对象生成，不接受调用方自报）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FaultOrigin {
-    pub user: UserId,
+    pub subject: ExecutionSubject,
     pub workspace: WorkspaceId,
     pub package_instance: PackageInstanceId,
 }
@@ -2748,7 +2750,6 @@ fn validate_new_view<const VIEWS: usize>(
         || view.object_page_base.checked_add(object_pages).is_none()
         || view.security_scope.raw() == 0
         || view.workspace.raw() == 0
-        || view.charge_owner.user.raw() == 0
         || view.charge_owner.workspace != view.workspace
         || view.charge_owner.package_instance.raw() == 0
     {
@@ -3354,7 +3355,7 @@ mod tests {
 
     fn origin() -> FaultOrigin {
         FaultOrigin {
-            user: UserId::new(10).unwrap(),
+            subject: ExecutionSubject::User(UserId::new(10).unwrap()),
             workspace: WorkspaceId::new(20).unwrap(),
             package_instance: PackageInstanceId::new(30).unwrap(),
         }
@@ -3362,7 +3363,7 @@ mod tests {
 
     fn charge_owner() -> ChargeOwner {
         ChargeOwner {
-            user: UserId::new(10).unwrap(),
+            subject: ExecutionSubject::User(UserId::new(10).unwrap()),
             workspace: WorkspaceId::new(20).unwrap(),
             package_instance: PackageInstanceId::new(30).unwrap(),
         }

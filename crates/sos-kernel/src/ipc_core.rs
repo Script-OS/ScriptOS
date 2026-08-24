@@ -2857,7 +2857,10 @@ mod tests {
             .unwrap();
         assert_eq!(audit.context.call, started.call);
         assert_eq!(audit.provider.process, provider);
-        assert_eq!(audit.provider.user.raw(), 10);
+        assert_eq!(
+            audit.provider.subject,
+            crate::lifecycle::ExecutionSubject::User(crate::lifecycle::UserId::new(10).unwrap())
+        );
         assert_eq!(audit.provider.workspace.raw(), 20);
         assert_eq!(audit.provider.package_instance.raw(), 31);
         assert_eq!(audit.provider_package_instance_id, [31, 0]);

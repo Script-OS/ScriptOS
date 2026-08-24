@@ -130,7 +130,7 @@ ScriptOS `exec` 的原生语义不是 POSIX `execve` 的“原地替换当前进
 LaunchAuthority                         # 长期、可撤销、受 scope 约束
 ├── AuthorityId + Generation
 ├── IssuerClass = WorkspaceAssembler | BootServiceSet
-├── WorkspaceGeneration + UserScope
+├── WorkspaceGeneration + ExecutionSubjectScope
 ├── AllowedExecutionClasses / ABI revisions
 ├── RevocationEpoch
 └── bounded draft/resource budget
@@ -164,6 +164,22 @@ generation 不能继承协调权。Commit 前 Close 等价于 abort，Commit
 Consumed permit 仍只能线性 Move/Close，不能重新获得启动权。PublicationPermit、FinalizePermit、
 FaultReply 等其他一次性对象必须使用各自 type/schema，禁止多个 arena 以同一个
 `KernelPermit` raw type 产生碰撞或错型调用。
+
+`ExecutionSubjectScope` 是封闭联合，不允许为 bootstrap root 填一个保留 `UserId`：
+
+```text
+ExecutionSubject
+├── User(UserId)                           # 只来自 WorkspaceAdmission/assembler 链
+└── BootRoot(BootGenerationId, RootRoleId) # 只来自已认证 BootServiceSet
+```
+
+`BootRoot` 是不可登录、generation-scoped 的 SYSTEM control identity；它既不是
+`UserRecord`，也不进入 `PrincipalRef = User | Group` 的成员关系数据库。普通 assembler
+authority 只能派生 `User`，BootServiceSet authority 只能派生与自身 exact generation/role
+相同的 `BootRoot`。磁盘中的 role/sequence 只是已签名输入；本地
+`BootGenerationId`、`PackageInstanceId`、ProcessId 和 capability generation 仍由 SoS
+铸造，不能直接采用磁盘整数。`ExecutionContext`、CallContext、ChargeOwner 和审计事实
+都保存这个 typed subject，provider 不得把 `BootRoot` 强转成 UserId 后复用用户策略。
 
 assembler 的控制面与 AddressSpace 内部状态分别推进：
 
@@ -199,7 +215,9 @@ InitialLayoutSeal
 ├── LaunchOperationId + AssemblyRevision
 ├── NativeLoadPlanDigest + MappingSetDigest
 ├── CodeObjectBindings
-├── PagerBinding + PagerEpoch
+├── InitialPagerMode
+│   ├── BootWired(BootGenerationId, RootRoleId)
+│   └── ServicePager(PagerBinding + PagerEpoch)
 ├── StartupData/EnvBlock MappingId
 ├── LayoutRandomizationGeneration + EntropyQuality
 └── SealGeneration
@@ -225,7 +243,10 @@ InitialMappingPopulation
     }
 ```
 
-`FullyMapped` 要求 seal 时 record 的全部 4KiB 页都存在且权限逐页一致；
+`FullyMapped` 要求 seal 时 record 的全部 4KiB 页都存在且权限逐页一致；普通
+`ServicePager` stack 使用下述 `DownwardStack`，而 `BootWired` root 的受保护 stack
+必须是带双侧 guard 的 `FullyMapped` RW+NX Stack record，不能在 MM Ready 前靠一次
+stack-growth fault 才补页。
 `DownwardStack` 只允许 RW+NX、双侧 guard 各至少一页，并且 seal 时只有非空的
 `InitialCommittedRange` 可以存在 PTE。低于 committed frontier 的 reserved 页必须
 保持 unmapped，但仍由该 StackReservation/MappingRecord 占位，其他 mapping 不得
@@ -234,18 +255,21 @@ record 按 `MappingId` 升序 canonical 编码，bounded 存储槽位/装入顺�
 kernel 在 seal gate 对已安装 record 集合自行重算并比较，不接受 MM/assembler 自报一个
 与页表事实不符的 digest。旧单 guard/整栈预映射 digest 不能被新 generation 解释。
 每条 record 的 exact MemoryObject generation/object-page base、kind/share、
-SecurityScope、WorkspaceId 与 `ChargeOwner=(UserId, WorkspaceId, PackageInstanceId)` 也
+SecurityScope、WorkspaceId 与
+`ChargeOwner=(ExecutionSubject, WorkspaceId, PackageInstanceId)` 也
 必须进入 digest；fault、handle transfer、unmap 或 D90 都不得从当前执行者重新推导
 对象/安全域/计费身份。ChargeOwner 必须来自 MM/HiveBase 已批准的 typed charge plan；
 被 digest 固定不等于 assembler 获得任意转嫁额度的权限。
 
 `MappingSetDigest` 不是 `InitialLayoutSealDigest` 的别名。后者再以独立域绑定 seal
-generation、LaunchOperation、AssemblyRevision、MappingSetDigest、exact PagerBinding
-（AddressSpace/Endpoint/PagerProcess/PagerEpoch/budget）、StartupData/Env MappingId、
+generation、LaunchOperation、AssemblyRevision、MappingSetDigest、exact InitialPagerMode
+（`BootWired` 的 generation/role，或 `ServicePager` 的
+AddressSpace/Endpoint/PagerProcess/PagerEpoch/budget）、StartupData/Env MappingId、
 layout generation 和 entropy quality，并由 StartPermit/StartFact 保存。这样只更换 pager
 或 env mapping 也会改变启动审计身份。当前实现的域为
-`ScriptOS InitialLayoutSeal v1\0`；C3 把 NativeLoadPlanDigest 接入 seal 时必须推进域版本，
-不得静默改变 v1 字节解释。
+`ScriptOS InitialLayoutSeal v2\0`；它已显式编码 InitialPagerMode，MappingSet v5 已编码
+typed ChargeOwner。C3 把 NativeLoadPlanDigest 接入 seal 时必须再次推进域版本；不得静默改变 v2 字节解释，
+也不得让 `BootWired` 伪造一个 Endpoint/Process handle 来满足旧布局。
 
 StartCommit 对 stack 做三重机械重查：InitialSp 位于 exact
 InitialCommittedRange 且 ABI 对齐；InitialCommittedRange 的页均为 RW+NX；两侧 guard

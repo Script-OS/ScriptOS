@@ -6,7 +6,7 @@
 //! 组合；本模块不重复持有 HandleTable，也不实现 production trap dispatcher。
 
 use crate::capability::{HandleTableSnapshotId, ObjectAccess, ObjectRef};
-use crate::lifecycle::{ChargeOwner, PermitIssuer, SealedCaller};
+use crate::lifecycle::{ChargeOwner, ExecutionSubject, PermitIssuer, SealedCaller};
 use crate::wait::{WaitCore, WaitObjectAccess, WaitSourceId, WakeBatch};
 use security::{Deadline, RevocationStamp, Rights};
 use shared::kernel_abi::{
@@ -362,7 +362,7 @@ fn first_hop_context(
     binding: InvocationBinding,
 ) -> CallContext {
     let mut hasher = blake3::Hasher::new();
-    hasher.update(b"ScriptOS DelegationChain root v1\0");
+    hasher.update(b"ScriptOS DelegationChain root v2\0");
     hasher.update(&call.slot.to_le_bytes());
     hasher.update(&call.generation.to_le_bytes());
     hasher.update(&audit_trace.clock_epoch.to_le_bytes());
@@ -399,7 +399,7 @@ fn delegated_context(
     delegation_limit: u8,
 ) -> CallContext {
     let mut hasher = blake3::Hasher::new();
-    hasher.update(b"ScriptOS DelegationChain delegated v1\0");
+    hasher.update(b"ScriptOS DelegationChain delegated v2\0");
     hasher.update(&parent.context.delegation.digest);
     hasher.update(&parent.call.slot.to_le_bytes());
     hasher.update(&parent.call.generation.to_le_bytes());
@@ -434,7 +434,18 @@ fn hash_sealed_caller(hasher: &mut blake3::Hasher, caller: SealedCaller) {
     hasher.update(&(caller.process.kind as u16).to_le_bytes());
     hasher.update(&caller.process.slot.to_le_bytes());
     hasher.update(&caller.process.generation.to_le_bytes());
-    hasher.update(&caller.user.raw().to_le_bytes());
+    match caller.subject {
+        ExecutionSubject::User(user) => {
+            hasher.update(&[0]);
+            hasher.update(&user.raw().to_le_bytes());
+            hasher.update(&0u64.to_le_bytes());
+        }
+        ExecutionSubject::BootRoot { generation, role } => {
+            hasher.update(&[1]);
+            hasher.update(&generation.raw().to_le_bytes());
+            hasher.update(&role.raw().to_le_bytes());
+        }
+    }
     hasher.update(&caller.workspace.raw().to_le_bytes());
     hasher.update(&caller.package_instance.raw().to_le_bytes());
     match caller.issuer {
@@ -502,7 +513,7 @@ impl InvocationChargeKey {
     fn new(owner: SealedCaller, domain: InvocationChargeDomain) -> Self {
         Self {
             owner: ChargeOwner {
-                user: owner.user,
+                subject: owner.subject,
                 workspace: owner.workspace,
                 package_instance: owner.package_instance,
             },
@@ -1688,11 +1699,12 @@ mod tests {
 
     fn sealed(process: ObjectRef) -> SealedCaller {
         use crate::lifecycle::{
-            AssemblyRevision, PackageInstanceId, PermitIssuer, UserId, WorkspaceId,
+            AssemblyRevision, ExecutionSubject, PackageInstanceId, PermitIssuer, UserId,
+            WorkspaceId,
         };
         SealedCaller {
             process,
-            user: UserId::new(1).unwrap(),
+            subject: ExecutionSubject::User(UserId::new(1).unwrap()),
             workspace: WorkspaceId::new(2).unwrap(),
             package_instance: PackageInstanceId::new(3).unwrap(),
             issuer: PermitIssuer::Assembler {

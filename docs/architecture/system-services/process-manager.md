@@ -60,7 +60,15 @@ StartAfter DAG 与全部对象验证完毕后才铸造本地 opaque `BootGenerat
 披露边界见
 [`interfaces/storage-formats/boot-slot-v1.md`](../../interfaces/storage-formats/boot-slot-v1.md)。
 
-bootstrap 只允许首先从 BootServiceSet 提交 PM。boot verifier 可以为清单中的其他 root 机械建立 pager-exempt 的 Wired AddressSpace、受保护 stack 和已经完整 staging 的线性 `StartPermit`，但不能使它们 Ready；这些 permit 作为 PM 的 exact initial handles 交付。PM 只能按 `StartAfter` DAG 消费这些 permit，不能重排违反依赖的启动、替换 image/identity/grants，或把 root authority 转授给普通进程。普通 process create 仍必须由 assembler 的 workspace-scoped `LaunchAuthority` 发起。
+root 的 ExecutionContext 使用
+`ExecutionSubject::BootRoot(local BootGenerationId, exact RootRoleId)`，绝不填充保留
+UserId 或创建可登录的 root 用户。bundle 可以声明受信的 persistent SYSTEM workspace
+identity、root role、package revision digest 和 charge policy，但 SoS 只在完整语义通过后
+铸造本地 `BootGenerationId`、`PackageInstanceId`、ProcessId 与对象 generation；磁盘整数
+不得直接变成运行期 generational identity。相应 BootServiceSet LaunchAuthority 的 scope
+必须是 exact role，而不是 `root=true` 这种可启动 generation 内任意 root 的布尔上限。
+
+bootstrap 只允许首先从 BootServiceSet 提交 PM。boot verifier 可以为清单中的其他 root 机械建立 `InitialPagerMode::BootWired` 的 AddressSpace、已经完整驻留且带双侧 guard 的受保护 stack 和已经完整 staging 的线性 `StartPermit`，但不能使它们 Ready；它不能塞入一个尚不存在的 MM endpoint 冒充 PagerBinding。全部 boot-resident pages 先由 boot generation 的 bounded resident ledger 持有，MM Ready 后再以 typed handoff 对账，不得成为无 owner 的永久 kernel allocation。这些 permit 作为 PM 的 exact initial handles 交付。PM 只能按 `StartAfter` DAG 消费这些 permit，不能重排违反依赖的启动、替换 image/identity/grants，或把 root authority 转授给普通进程。普通 process create 仍必须由 assembler 的 workspace-scoped `LaunchAuthority` 发起。
 
 PM 对某个 root permit 开始 staging 后成为该 permit 的 exact coordinator；到
 Commit/Abort 前不能再把它 Move 给其它进程。PM 自身进入 D90 时，内核先原子 abort
