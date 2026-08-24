@@ -892,10 +892,11 @@ mod tests {
             ResidentContentReceipt, ResidentPageAuthority, ScrubbedResidentReceipt,
         },
         lifecycle::{
-            AddressSpaceId, BoundExecutionContext, ExecutionSubject, ExitOperationId,
-            InitialGrantDigest, LaunchOperationId, LifecycleEpoch, MappingObjectKind,
-            NoopPublication, PackageInstanceId, PageShareMode, PermitIssuer, StartCommitAuthority,
-            StartFact, TerminationActor, TerminationCause, TerminationFact, WorkspaceId,
+            AddressSpaceId, AddressSpacePhase, BoundExecutionContext, ExecutionSubject,
+            ExitOperationId, InitialGrantDigest, LaunchOperationId, LifecycleEpoch,
+            MappingObjectKind, NoopPublication, PackageInstanceId, PageShareMode, PermitIssuer,
+            StartCommitAuthority, StartFact, TerminationActor, TerminationCause, TerminationFact,
+            WorkspaceId,
         },
     };
     use shared::boot_bundle::{
@@ -2242,12 +2243,42 @@ mod tests {
         lifecycle
             .address_space_protect(root0_space, root0_code, true, false, true)
             .unwrap();
+        assert_eq!(
+            materializer.seal_published_layouts(&mut lifecycle),
+            Err(BootMaterializerError::AuthorityRejected(
+                KernelStatus::StaleHandle
+            ))
+        );
+        assert_eq!(
+            lifecycle.address_space_phase(root0_space),
+            Ok(AddressSpacePhase::Building)
+        );
+        assert_eq!(
+            lifecycle.address_space_phase(root1_space),
+            Ok(AddressSpacePhase::Building)
+        );
         lifecycle
             .address_space_protect(root1_space, root1_code, true, false, true)
             .unwrap();
 
+        materializer.seal_published_layouts(&mut lifecycle).unwrap();
+        assert_eq!(
+            lifecycle.address_space_phase(root0_space),
+            Ok(AddressSpacePhase::InitialLayoutSealed)
+        );
+        assert_eq!(
+            lifecycle.address_space_phase(root1_space),
+            Ok(AddressSpacePhase::InitialLayoutSealed)
+        );
+        assert_eq!(
+            lifecycle.address_space_protect(root0_space, root0_code, true, false, false),
+            Err(KernelStatus::OperationDenied)
+        );
+
         // The next attempt completes the exact unmap/release commit, then stops at an external
-        // scrub failure. A retry resumes detached cleanup without reconstructing any PTE token.
+        // scrub failure. The materializer first revokes both exact BootWired seals, then reuses
+        // the same live cleanup. A retry resumes detached cleanup without reconstructing any PTE
+        // token.
         assert_eq!(
             materializer.rollback_published_pages(&mut lifecycle, &mut gateway, &mut resident,),
             Err(BootMaterializerError::AuthorityRejected(

@@ -1049,6 +1049,19 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   当前边界只到 `PagesPublished`；下一切片是对每个 AddressSpace 建立 exact
   `InitialLayoutSeal`、联合 root materialization receipt 并关闭 source lease，完成前仍不是
   `RootsMaterialized`。
+- **Progress（2026-08-25，generation-wide InitialLayoutSeal）**：materializer 已加入
+  `PagesPublished -> LayoutsSealed` 整代 barrier。它先用 journal 的 exact MappingRecord 对全部
+  Building AddressSpace 做 record/PTE 核对，再批量取得 lifecycle 的 effect-free
+  `PreparedInitialLayoutSeal`，全批成功后才不可失败提交；MappingSetDigest 只由 lifecycle 重算，
+  boot caller 无法自报。M1 seal 将 local BootGenerationId 绑定为 seal generation 与 root-scoped
+  LaunchOperationId，将 authenticated bundle generation_sequence 绑定为 AssemblyRevision，并固定
+  exact BootWired generation/role、layout generation 与 entropy quality。sealed rollback 先全批
+  核对并撤 seal，再复用既有 mapping/PTE/resident live cleanup；prepare 失败会完整 abort removal
+  prefix 并恢复所有 exact seal，PTE detach 后则保持单向清理。host 证据覆盖后 root MappingRecord
+  漂移时 seal 零提交、修复后两 root 同时 sealed，以及 sealed rollback 遇第 3 次 scrub 失败后续跑
+  到完整 12 页/4 mapping/4 object 回执。当前边界是 `LayoutsSealed`；下一切片必须把 actual
+  Process/Thread/LaunchAuthority/StartPermit/InitialHandleTable draft 纳入同一 materializer journal，
+  生成联合 root receipt 并消费 source lease，完成前仍不是 `RootsMaterialized`。
 - **Progress（2026-08-21，M1 形态重置）**：D114 已恢复 PM-first：BootGeneration bundle/RootImagePlan 来自 raw disk 受保护 boot slot，kernel verifier 准备 pager-exempt Wired roots 但只先提交 PM；PM initial table 持有其余 exact StartPermits 并按 DAG消费。root 数量不硬编码，QEMU loader 不再提供 bytes。M1 root 失败使 generation unhealthy→受控重启；原地 restart/role lease/multi-generation 后置。
 - **Depends on**：LIFE-1、MM-1、HiveBase boot-only block reader。
 - **Goal**：实现受限 boot-only raw-slot 读取、bundle 验证、BootGenerationId、PM genesis commit、任意有界 RootProcessSpec 的 Wired AddressSpace/stack、PM initial StartPermit set 和 exact StartAfter DAG；BOOT-1 只实现角色无关机制，不实现各 root 服务。C3/C5 集成 bundle 再分别加入 Package/Identity/Credential/Entropy/assembler roots 和交互 Terminal Provider。正式 block driver Ready 后撤销 boot reader。

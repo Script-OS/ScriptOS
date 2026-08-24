@@ -1281,6 +1281,40 @@ pub(crate) struct PreparedInitialMappingRemoval {
     expected_pages: u32,
 }
 
+/// AddressSpace 仍处于 Building 时，对 exact InitialLayoutSeal 做完全部只读核对后的
+/// 单次提交计划。它不预留第二份布局 authority；调用方必须在持有同一 lifecycle mutation
+/// gate 时完成全批 prepare，再逐项 commit。
+#[must_use = "a prepared initial layout seal must be committed inside the same mutation gate"]
+pub(crate) struct PreparedInitialLayoutSeal {
+    address_space: AddressSpaceId,
+    root: vm::TableRef,
+    seal: InitialLayoutSeal,
+}
+
+impl PreparedInitialLayoutSeal {
+    pub(crate) const fn address_space(&self) -> AddressSpaceId {
+        self.address_space
+    }
+
+    pub(crate) const fn seal(&self) -> InitialLayoutSeal {
+        self.seal
+    }
+
+    pub(crate) fn seal_digest(&self) -> [u8; 32] {
+        initial_layout_seal_digest(&self.seal)
+    }
+}
+
+/// 尚未交给 Draft Process 的 BootWired seal 的精确撤销计划。prepare 保持 sealed
+/// 状态不变；commit 只把同一 mapping/PTE 集恢复为 Building，使既有 published-page
+/// rollback 原语可以继续消费 exact mapping/PTE/resident authority。
+#[must_use = "a prepared boot layout rollback must be committed inside the same mutation gate"]
+pub(crate) struct PreparedBootLayoutRollback {
+    address_space: AddressSpaceId,
+    root: vm::TableRef,
+    seal_digest: [u8; 32],
+}
+
 impl PreparedInitialMappingRemoval {
     pub(crate) const fn address_space(&self) -> AddressSpaceId {
         self.address_space
@@ -2331,6 +2365,36 @@ impl<
         initial_reservations[prepared.canonical_slot] = InitialMappingReservation::Vacant;
     }
 
+    /// Boot batch seal/rollback 的 effect-free exact record check。它不产生 removal
+    /// reservation，只证明当前 Building canonical slot 与 materializer journal 一致。
+    pub(crate) fn preflight_live_initial_mapping(
+        &self,
+        address_space: AddressSpaceId,
+        canonical_slot: usize,
+        expected: MappingRecord,
+    ) -> Result<(), KernelStatus> {
+        let slot = self.locate_address_space(address_space)?;
+        let (root, mappings, reservations) = match &self.address_spaces[slot] {
+            AddressSpaceSlot::Building {
+                root,
+                mappings,
+                initial_reservations,
+                ..
+            } => (*root, mappings, initial_reservations),
+            _ => return Err(KernelStatus::OperationDenied),
+        };
+        if canonical_slot >= MAX_LAYOUT_MAPPINGS
+            || !matches!(
+                reservations[canonical_slot],
+                InitialMappingReservation::Vacant
+            )
+            || mappings[canonical_slot] != Some(expected)
+        {
+            return Err(KernelStatus::StaleHandle);
+        }
+        self.verify_record_pages(root, &expected)
+    }
+
     /// 为一条已 live 的初始 MappingRecord 占住 exact canonical slot。本步先
     /// 全页核对 record↔PTE 权限不变量，然后只发布 removal reservation；
     /// mapping record/PTE 都不变。构建中的 Reserved/Prepared 与撤销事务不得混合。
@@ -2873,24 +2937,52 @@ impl<
         space: ObjectRef,
         seal: InitialLayoutSeal,
     ) -> Result<ObjectRef, KernelStatus> {
+        let prepared = self.prepare_initial_layout_seal(space, seal)?;
+        Ok(self.commit_initial_layout_seal(prepared))
+    }
+
+    /// BootRootMaterializer 的 batch-preflight 入口。caller 不得自报 MappingSetDigest；
+    /// lifecycle 从当前 exact canonical mapping set 重算后把它写入返回 token。
+    pub(crate) fn prepare_boot_initial_layout_seal(
+        &self,
+        space: ObjectRef,
+        mut seal: InitialLayoutSeal,
+    ) -> Result<PreparedInitialLayoutSeal, KernelStatus> {
+        if seal.mapping_set_digest != [0; 32] {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
         let slot = self.locate_address_space_object(space)?;
-        let (generation, asid, root, layout_generation, mappings, initial_reservations) =
+        let mappings = match self.address_spaces[slot] {
+            AddressSpaceSlot::Building { mappings, .. } => mappings,
+            AddressSpaceSlot::InitialLayoutSealed { .. }
+            | AddressSpaceSlot::DraftBound { .. }
+            | AddressSpaceSlot::Live { .. }
+            | AddressSpaceSlot::Frozen { .. } => {
+                return Err(KernelStatus::AlreadyCompleted);
+            }
+            AddressSpaceSlot::Vacant { .. }
+            | AddressSpaceSlot::Reclaimed { .. }
+            | AddressSpaceSlot::Retired => unreachable!("locate must reject empty slots"),
+        };
+        seal.mapping_set_digest = layout_mapping_digest(&mappings);
+        self.prepare_initial_layout_seal(space, seal)
+    }
+
+    fn prepare_initial_layout_seal(
+        &self,
+        space: ObjectRef,
+        seal: InitialLayoutSeal,
+    ) -> Result<PreparedInitialLayoutSeal, KernelStatus> {
+        let slot = self.locate_address_space_object(space)?;
+        let (root, layout_generation, mappings, initial_reservations) =
             match self.address_spaces[slot] {
                 AddressSpaceSlot::Building {
-                    generation,
-                    asid,
                     root,
                     layout_generation,
                     mappings,
                     initial_reservations,
-                } => (
-                    generation,
-                    asid,
-                    root,
-                    layout_generation,
-                    mappings,
-                    initial_reservations,
-                ),
+                    ..
+                } => (root, layout_generation, mappings, initial_reservations),
                 AddressSpaceSlot::InitialLayoutSealed { .. }
                 | AddressSpaceSlot::DraftBound { .. }
                 | AddressSpaceSlot::Live { .. }
@@ -2932,14 +3024,113 @@ impl<
             return Err(KernelStatus::InvalidDescriptor);
         }
         verify_layout_pte_consistency(&self.vm, root, &mappings)?;
+        Ok(PreparedInitialLayoutSeal {
+            address_space,
+            root,
+            seal,
+        })
+    }
+
+    /// 全批 seal preflight 后的不可失败半段。同一 mutation gate 保证 token 与
+    /// AddressSpace 之间不存在可插入的 mapping mutation。
+    pub(crate) fn commit_initial_layout_seal(
+        &mut self,
+        prepared: PreparedInitialLayoutSeal,
+    ) -> ObjectRef {
+        let slot = prepared.address_space.slot as usize;
+        let AddressSpaceSlot::Building {
+            generation,
+            asid,
+            root,
+            mappings,
+            ..
+        } = self.address_spaces[slot]
+        else {
+            unreachable!("prepared layout seal must retain exact Building state")
+        };
+        assert_eq!(generation, prepared.address_space.generation);
+        assert_eq!(root, prepared.root);
+        assert!(self
+            .prepare_initial_layout_seal(
+                ObjectRef::new(HandleType::AddressSpace, slot as u32, generation)
+                    .expect("prepared AddressSpace generation is non-zero"),
+                prepared.seal,
+            )
+            .is_ok());
         self.address_spaces[slot] = AddressSpaceSlot::InitialLayoutSealed {
             generation,
             asid,
             root,
-            layout: SealedLayout { seal, mappings },
+            layout: SealedLayout {
+                seal: prepared.seal,
+                mappings,
+            },
         };
         ObjectRef::new(HandleType::AddressSpace, slot as u32, generation)
-            .ok_or(KernelStatus::ResourceExhausted)
+            .expect("prepared AddressSpace generation is non-zero")
+    }
+
+    /// 只允许 exact generation/role 的尚未 DraftBound BootWired root 撤销 seal。
+    /// prepare 不改变状态，供 materializer 先对整代 seal/PTE/resident facts 做完核对。
+    pub(crate) fn prepare_boot_layout_rollback(
+        &self,
+        space: ObjectRef,
+        generation: BootGenerationId,
+        role: RootRoleId,
+        expected_seal_digest: [u8; 32],
+    ) -> Result<PreparedBootLayoutRollback, KernelStatus> {
+        let slot = self.locate_address_space_object(space)?;
+        let (address_space_generation, root, layout) = match self.address_spaces[slot] {
+            AddressSpaceSlot::InitialLayoutSealed {
+                generation,
+                root,
+                layout,
+                ..
+            } => (generation, root, layout),
+            _ => return Err(KernelStatus::OperationDenied),
+        };
+        let address_space = AddressSpaceId::new(space.slot, address_space_generation)
+            .expect("located AddressSpace generation is non-zero");
+        if layout.seal.pager != (InitialPagerMode::BootWired { generation, role })
+            || initial_layout_seal_digest(&layout.seal) != expected_seal_digest
+        {
+            return Err(KernelStatus::StaleHandle);
+        }
+        verify_layout_pte_consistency(&self.vm, root, &layout.mappings)?;
+        Ok(PreparedBootLayoutRollback {
+            address_space,
+            root,
+            seal_digest: expected_seal_digest,
+        })
+    }
+
+    /// exact unpublished BootWired seal -> Building。PTE 与 MappingRecord 均不在这里
+    /// 变更；后续必须继续走既有 live mapping/page rollback。
+    pub(crate) fn commit_boot_layout_rollback(&mut self, prepared: PreparedBootLayoutRollback) {
+        let slot = prepared.address_space.slot as usize;
+        let AddressSpaceSlot::InitialLayoutSealed {
+            generation,
+            asid,
+            root,
+            layout,
+        } = self.address_spaces[slot]
+        else {
+            unreachable!("prepared boot layout rollback must retain sealed state")
+        };
+        assert_eq!(generation, prepared.address_space.generation);
+        assert_eq!(root, prepared.root);
+        assert_eq!(
+            initial_layout_seal_digest(&layout.seal),
+            prepared.seal_digest
+        );
+        self.address_spaces[slot] = AddressSpaceSlot::Building {
+            generation,
+            asid,
+            root,
+            layout_generation: layout.seal.layout_generation,
+            mappings: layout.mappings,
+            initial_reservations: [InitialMappingReservation::Vacant; MAX_LAYOUT_MAPPINGS],
+        };
     }
 
     /// host 测试观察：页表页池空闲页数（reclaim 归还核对）。

@@ -5,8 +5,9 @@
 //! every authenticated BootServiceSet root, then mints their MemoryObject/MappingId/SecurityScope
 //! namespace. The journal is storage rather than authority: every slot is still owned by its
 //! originating authority and can only be committed or returned by consuming the exact move-only
-//! token. This module cannot yet create an InitialLayoutSeal, resident materialization receipt or
-//! Ready fact; later phases must extend the same journal rather than add a parallel boot mapper.
+//! token. This module can now seal the complete published root set, but cannot yet create the
+//! joint resident materialization receipt or Ready fact; later phases must extend the same journal
+//! rather than add a parallel boot mapper.
 
 use core::mem::MaybeUninit;
 
@@ -28,11 +29,13 @@ use crate::{
         ResidentContentReceipt, ResidentPageAuthority, ScrubbedResidentReceipt,
     },
     lifecycle::{
-        AddressSpaceId, BootGenerationId, BoundExecutionContext, ChargeOwner, ExecutionSubject,
-        InitialMappingPopulation, MappingId, MappingObjectBinding, MappingObjectKind,
-        MappingRecord, MemoryObjectId, PageShareMode, PreparedInitialMapping,
-        PreparedInitialMappingRemoval, PreparedMappingSlot, ProcessHandleTableAccess,
-        ProcessPublicationAccess, RootRoleId, SecurityScopeId, StartCommitAuthority, WorkspaceId,
+        AddressSpaceId, AssemblyRevision, BootGenerationId, BoundExecutionContext, ChargeOwner,
+        ExecutionSubject, InitialLayoutSeal, InitialMappingPopulation, InitialPagerMode,
+        LaunchOperationId, MappingId, MappingObjectBinding, MappingObjectKind, MappingRecord,
+        MemoryObjectId, PageShareMode, PreparedBootLayoutRollback, PreparedInitialLayoutSeal,
+        PreparedInitialMapping, PreparedInitialMappingRemoval, PreparedMappingSlot,
+        ProcessHandleTableAccess, ProcessPublicationAccess, RootRoleId, SecurityScopeId,
+        StartCommitAuthority, WorkspaceId,
     },
     vm,
 };
@@ -351,6 +354,7 @@ enum BootMaterializerPhase {
     InstallPreparing,
     InstallPrepared,
     PagesPublished,
+    LayoutsSealed,
     PublishedRollbackPrepared,
     PublishedRollbackDetached,
     MaterializationFailed,
@@ -440,6 +444,10 @@ pub(crate) struct BootRootMaterializer<
     rollback_released_pages: u64,
     rollback_digest_state: [u8; 32],
     root_layout_digests: [Option<[u8; 32]>; MAX_BOOT_ROOTS],
+    root_layout_generations: [Option<u32>; MAX_BOOT_ROOTS],
+    root_entropy_quality: [Option<u32>; MAX_BOOT_ROOTS],
+    root_layout_seals: [Option<InitialLayoutSeal>; MAX_BOOT_ROOTS],
+    root_seal_digests: [Option<[u8; 32]>; MAX_BOOT_ROOTS],
     objects: [Option<BootMemoryObjectRecord>; OBJECTS],
     root_scopes: [Option<SecurityScopeId>; MAX_BOOT_ROOTS],
     root_receipts: [Option<BootRootObjectReceipt>; MAX_BOOT_ROOTS],
@@ -527,6 +535,10 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
             core::ptr::addr_of_mut!((*this).rollback_released_pages).write(0);
             core::ptr::addr_of_mut!((*this).rollback_digest_state).write(rollback_digest_state);
             core::ptr::addr_of_mut!((*this).root_layout_digests).write([None; MAX_BOOT_ROOTS]);
+            core::ptr::addr_of_mut!((*this).root_layout_generations).write([None; MAX_BOOT_ROOTS]);
+            core::ptr::addr_of_mut!((*this).root_entropy_quality).write([None; MAX_BOOT_ROOTS]);
+            core::ptr::addr_of_mut!((*this).root_layout_seals).write([None; MAX_BOOT_ROOTS]);
+            core::ptr::addr_of_mut!((*this).root_seal_digests).write([None; MAX_BOOT_ROOTS]);
             core::ptr::addr_of_mut!((*this).objects).write([None; OBJECTS]);
             core::ptr::addr_of_mut!((*this).root_scopes).write([None; MAX_BOOT_ROOTS]);
             core::ptr::addr_of_mut!((*this).root_receipts).write([None; MAX_BOOT_ROOTS]);
@@ -732,6 +744,8 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
         debug_assert_eq!(self.reserved_mapping_count, final_mapping_count);
         debug_assert_eq!(self.reserved_page_count, final_page_count);
         self.root_layout_digests[root_index] = Some(layout.placement_digest());
+        self.root_layout_generations[root_index] = Some(layout.layout_generation());
+        self.root_entropy_quality[root_index] = Some(layout.entropy_quality());
         self.next_capacity_root_index += 1;
         if self.next_capacity_root_index == self.blueprint.root_count {
             debug_assert_eq!(
@@ -1369,7 +1383,123 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
         Ok(())
     }
 
-    /// Roll back a fully published, still-unsealed boot page set. The first call prepares every
+    /// Seal every published BootWired AddressSpace as one generation-wide batch. All exact
+    /// MappingRecord/PTE facts and every lifecycle seal are prepared before the first
+    /// `Building -> InitialLayoutSealed` mutation; the commit half is allocation-free and
+    /// infallible under the same lifecycle mutation gate.
+    pub(crate) fn seal_published_layouts<
+        const PROCESSES: usize,
+        const THREADS: usize,
+        const PERMITS: usize,
+        const HANDLES: usize,
+        const ADDRESS_SPACES: usize,
+        const AUTHORITIES: usize,
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+        const VM_POOL: usize,
+    >(
+        &mut self,
+        lifecycle: &mut StartCommitAuthority<
+            PROCESSES,
+            THREADS,
+            PERMITS,
+            HANDLES,
+            ADDRESS_SPACES,
+            AUTHORITIES,
+            PUB,
+            VM_POOL,
+        >,
+    ) -> Result<(), BootMaterializerError> {
+        if self.phase != BootMaterializerPhase::PagesPublished
+            || self.next_capacity_root_index != self.blueprint.root_count
+        {
+            return Err(BootMaterializerError::WrongPhase);
+        }
+        for index in 0..self.reserved_mapping_count {
+            if self.mapping_phases[index] != BootMappingJournalPhase::Live {
+                return Err(BootMaterializerError::WrongPhase);
+            }
+            let object = self.objects[index].ok_or(BootMaterializerError::WrongPhase)?;
+            let address_space =
+                self.mapping_address_spaces[index].ok_or(BootMaterializerError::WrongPhase)?;
+            let record = self.mapping_records[index].ok_or(BootMaterializerError::WrongPhase)?;
+            lifecycle
+                .preflight_live_initial_mapping(
+                    address_space,
+                    object.mapping_index as usize,
+                    record,
+                )
+                .map_err(BootMaterializerError::AuthorityRejected)?;
+        }
+
+        let mut prepared =
+            [const { MaybeUninit::<PreparedInitialLayoutSeal>::uninit() }; MAX_BOOT_ROOTS];
+        let mut prepared_count = 0usize;
+        for root_index in 0..self.blueprint.root_count as usize {
+            let root = self
+                .blueprint
+                .root(root_index)
+                .ok_or(BootMaterializerError::WrongRoot)?;
+            let address_space = self.root_address_space(root_index as u32)?;
+            let space = ObjectRef::new(
+                HandleType::AddressSpace,
+                address_space.slot,
+                address_space.generation,
+            )
+            .ok_or(BootMaterializerError::InvalidLayout)?;
+            let seal = InitialLayoutSeal {
+                generation: self.generation.raw(),
+                launch_operation: LaunchOperationId::new(self.generation.raw())
+                    .expect("BootGenerationId is non-zero"),
+                assembly_revision: AssemblyRevision::new(self.blueprint.generation_sequence)
+                    .expect("verified boot generation sequence is non-zero"),
+                mapping_set_digest: [0; 32],
+                pager: InitialPagerMode::BootWired {
+                    generation: self.generation,
+                    role: root.role,
+                },
+                startup_mapping: None,
+                env_mapping: None,
+                layout_generation: self.root_layout_generations[root_index]
+                    .ok_or(BootMaterializerError::InvalidLayout)?,
+                entropy_quality: self.root_entropy_quality[root_index]
+                    .ok_or(BootMaterializerError::InvalidLayout)?,
+            };
+            match lifecycle.prepare_boot_initial_layout_seal(space, seal) {
+                Ok(token) => {
+                    prepared[root_index].write(token);
+                    prepared_count += 1;
+                }
+                Err(status) => {
+                    for token in prepared.iter_mut().take(prepared_count).rev() {
+                        // SAFETY: only the canonical prepared prefix is initialized. Seal
+                        // preparation is effect-free, so dropping it needs no authority abort.
+                        unsafe { token.assume_init_drop() };
+                    }
+                    return Err(BootMaterializerError::AuthorityRejected(status));
+                }
+            }
+        }
+
+        for root_index in 0..prepared_count {
+            // SAFETY: the full canonical prefix was prepared above and each token is consumed
+            // exactly once in this infallible commit loop.
+            let token = unsafe { prepared[root_index].assume_init_read() };
+            let address_space = token.address_space();
+            let seal = token.seal();
+            let seal_digest = token.seal_digest();
+            let committed = lifecycle.commit_initial_layout_seal(token);
+            assert_eq!(committed.slot, address_space.slot);
+            assert_eq!(committed.generation, address_space.generation);
+            self.root_layout_seals[root_index] = Some(seal);
+            self.root_seal_digests[root_index] = Some(seal_digest);
+        }
+        self.phase = BootMaterializerPhase::LayoutsSealed;
+        Ok(())
+    }
+
+    /// Roll back a fully published or sealed-but-unbound boot page set. A sealed generation is
+    /// first returned to Building under the same mutation gate; any later prepare failure aborts
+    /// the removal prefix and restores every exact seal before returning. The first call prepares every
     /// exact MappingRecord removal, PTE unmap and resident attachment release before changing one
     /// PTE. A prepare failure aborts all reservations and leaves the complete live set visible.
     /// After detach begins the transaction only moves forward; gateway scrub failure is resumable
@@ -1402,6 +1532,50 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
         gateway: &mut G,
         resident: &mut ResidentPageAuthority<RESIDENTS, ATTACHMENTS>,
     ) -> Result<BootMaterializerRollbackReceipt, BootMaterializerError> {
+        let restore_seals_on_prepare_failure = self.phase == BootMaterializerPhase::LayoutsSealed;
+        if restore_seals_on_prepare_failure {
+            let mut prepared =
+                [const { MaybeUninit::<PreparedBootLayoutRollback>::uninit() }; MAX_BOOT_ROOTS];
+            let mut prepared_count = 0usize;
+            for root_index in 0..self.blueprint.root_count as usize {
+                let root = self
+                    .blueprint
+                    .root(root_index)
+                    .ok_or(BootMaterializerError::WrongRoot)?;
+                let address_space = self.root_address_space(root_index as u32)?;
+                let space = ObjectRef::new(
+                    HandleType::AddressSpace,
+                    address_space.slot,
+                    address_space.generation,
+                )
+                .ok_or(BootMaterializerError::InvalidLayout)?;
+                let seal_digest =
+                    self.root_seal_digests[root_index].ok_or(BootMaterializerError::WrongPhase)?;
+                match lifecycle.prepare_boot_layout_rollback(
+                    space,
+                    self.generation,
+                    root.role,
+                    seal_digest,
+                ) {
+                    Ok(token) => {
+                        prepared[root_index].write(token);
+                        prepared_count += 1;
+                    }
+                    Err(status) => {
+                        for token in prepared.iter_mut().take(prepared_count).rev() {
+                            // SAFETY: prepare is effect-free; only the prefix is initialized.
+                            unsafe { token.assume_init_drop() };
+                        }
+                        return Err(BootMaterializerError::AuthorityRejected(status));
+                    }
+                }
+            }
+            for token in prepared.iter_mut().take(prepared_count) {
+                // SAFETY: the full prefix is initialized and consumed once.
+                lifecycle.commit_boot_layout_rollback(unsafe { token.assume_init_read() });
+            }
+            self.phase = BootMaterializerPhase::PagesPublished;
+        }
         if self.phase == BootMaterializerPhase::PagesPublished {
             // Validate the complete journal before the first lifecycle reservation. This prevents
             // an internal hole from leaving a prefix of live mappings in RemovalPrepared.
@@ -1411,6 +1585,9 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
                     || self.mapping_records[index].is_none()
                     || self.mapping_address_spaces[index].is_none()
                 {
+                    if restore_seals_on_prepare_failure {
+                        self.restore_layout_seals(lifecycle);
+                    }
                     return Err(BootMaterializerError::WrongPhase);
                 }
             }
@@ -1423,6 +1600,9 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
                     || self.object_slot_for_location(location).is_err()
                     || self.live_page_facts[index].is_none()
                 {
+                    if restore_seals_on_prepare_failure {
+                        self.restore_layout_seals(lifecycle);
+                    }
                     return Err(BootMaterializerError::WrongPhase);
                 }
             }
@@ -1430,6 +1610,9 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
             for index in 0..self.reserved_mapping_count {
                 if self.mapping_phases[index] != BootMappingJournalPhase::Live {
                     self.abort_published_rollback_preparation(lifecycle, 0, prepared_mappings);
+                    if restore_seals_on_prepare_failure {
+                        self.restore_layout_seals(lifecycle);
+                    }
                     return Err(BootMaterializerError::WrongPhase);
                 }
                 let object = self.objects[index]
@@ -1446,6 +1629,9 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
                     Ok(removal) => removal,
                     Err(status) => {
                         self.abort_published_rollback_preparation(lifecycle, 0, prepared_mappings);
+                        if restore_seals_on_prepare_failure {
+                            self.restore_layout_seals(lifecycle);
+                        }
                         return Err(BootMaterializerError::AuthorityRejected(status));
                     }
                 };
@@ -1462,6 +1648,9 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
                         prepared_pages,
                         prepared_mappings,
                     );
+                    if restore_seals_on_prepare_failure {
+                        self.restore_layout_seals(lifecycle);
+                    }
                     return Err(BootMaterializerError::WrongPhase);
                 }
                 let location = self.page_locations[index]
@@ -1481,6 +1670,9 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
                                 prepared_pages,
                                 prepared_mappings,
                             );
+                            if restore_seals_on_prepare_failure {
+                                self.restore_layout_seals(lifecycle);
+                            }
                             return Err(BootMaterializerError::AuthorityRejected(status));
                         }
                     };
@@ -1497,6 +1689,9 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
                             prepared_pages,
                             prepared_mappings,
                         );
+                        if restore_seals_on_prepare_failure {
+                            self.restore_layout_seals(lifecycle);
+                        }
                         return Err(BootMaterializerError::AuthorityRejected(status));
                     }
                 };
@@ -1611,6 +1806,10 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
         self.root_scopes = [None; MAX_BOOT_ROOTS];
         self.root_receipts = [None; MAX_BOOT_ROOTS];
         self.root_layout_digests = [None; MAX_BOOT_ROOTS];
+        self.root_layout_generations = [None; MAX_BOOT_ROOTS];
+        self.root_entropy_quality = [None; MAX_BOOT_ROOTS];
+        self.root_layout_seals = [None; MAX_BOOT_ROOTS];
+        self.root_seal_digests = [None; MAX_BOOT_ROOTS];
         self.phase = BootMaterializerPhase::Retired;
         Ok(BootMaterializerRollbackReceipt {
             generation: self.generation,
@@ -1895,6 +2094,10 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
         self.root_scopes = [None; MAX_BOOT_ROOTS];
         self.root_receipts = [None; MAX_BOOT_ROOTS];
         self.root_layout_digests = [None; MAX_BOOT_ROOTS];
+        self.root_layout_generations = [None; MAX_BOOT_ROOTS];
+        self.root_entropy_quality = [None; MAX_BOOT_ROOTS];
+        self.root_layout_seals = [None; MAX_BOOT_ROOTS];
+        self.root_seal_digests = [None; MAX_BOOT_ROOTS];
         self.phase = BootMaterializerPhase::Retired;
         Ok(BootMaterializerRollbackReceipt {
             generation: self.generation,
@@ -1916,6 +2119,76 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
             .flatten()
             .copied()
             .find(|record| record.root_index == root_index && record.mapping_index == mapping_index)
+    }
+
+    fn root_address_space(&self, root_index: u32) -> Result<AddressSpaceId, BootMaterializerError> {
+        let root = self
+            .blueprint
+            .root(root_index as usize)
+            .ok_or(BootMaterializerError::WrongRoot)?;
+        let mut found = None;
+        let mut count = 0u32;
+        for index in 0..self.object_count {
+            let Some(object) = self.objects[index] else {
+                return Err(BootMaterializerError::WrongPhase);
+            };
+            if object.root_index != root_index {
+                continue;
+            }
+            let address_space =
+                self.mapping_address_spaces[index].ok_or(BootMaterializerError::WrongPhase)?;
+            if found.is_some_and(|existing| existing != address_space) {
+                return Err(BootMaterializerError::InvalidLayout);
+            }
+            found = Some(address_space);
+            count += 1;
+        }
+        if count != root.mapping_count {
+            return Err(BootMaterializerError::InvalidLayout);
+        }
+        found.ok_or(BootMaterializerError::InvalidLayout)
+    }
+
+    fn restore_layout_seals<
+        const PROCESSES: usize,
+        const THREADS: usize,
+        const PERMITS: usize,
+        const HANDLES: usize,
+        const ADDRESS_SPACES: usize,
+        const AUTHORITIES: usize,
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+        const VM_POOL: usize,
+    >(
+        &mut self,
+        lifecycle: &mut StartCommitAuthority<
+            PROCESSES,
+            THREADS,
+            PERMITS,
+            HANDLES,
+            ADDRESS_SPACES,
+            AUTHORITIES,
+            PUB,
+            VM_POOL,
+        >,
+    ) {
+        assert_eq!(self.phase, BootMaterializerPhase::PagesPublished);
+        for root_index in 0..self.blueprint.root_count as usize {
+            let address_space = self
+                .root_address_space(root_index as u32)
+                .expect("sealed rollback retained every root AddressSpace");
+            let space = ObjectRef::new(
+                HandleType::AddressSpace,
+                address_space.slot,
+                address_space.generation,
+            )
+            .expect("root AddressSpace generation is non-zero");
+            let seal = self.root_layout_seals[root_index]
+                .expect("sealed rollback retained every InitialLayoutSeal");
+            lifecycle
+                .address_space_seal(space, seal)
+                .expect("rollback abort restored the exact preflighted mapping/PTE set");
+        }
+        self.phase = BootMaterializerPhase::LayoutsSealed;
     }
 
     fn require_transaction(

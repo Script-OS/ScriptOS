@@ -596,11 +596,36 @@ trusted gateway scrub/revoke 并凭 `ScrubbedResidentReceipt` 推进 page genera
    `Detached`，下次从 exact 逆序页继续 scrub/recycle，不重建 PTE/unmap/release token。
 
 回滚回执的 page/mapping/object 计数和 digest 必须在 materializer 中单调累计；已完成
-的 detached page 不能因后续 scrub 失败而从最终回执消失。当前实现已闭合到
-`PagesPublished` 及其 live rollback，但尚未铸造 `InitialLayoutSeal` 和 root materialization
-receipt，因此不得把 `PagesPublished` 宣称为 `RootsMaterialized`。后续真正
-`RootsMaterialized` 的回滚必须复用同一组 live cleanup primitive，并额外撤销 seal/root
-receipt/source-lease 事实，不能增加第二条页表撤销路径。
+的 detached page 不能因后续 scrub 失败而从最终回执消失。
+
+`PagesPublished -> LayoutsSealed` 同样是整代 barrier，不允许逐 root 做“检查一个、立即 seal
+一个”。materializer 先用自己 journal 中的 exact MappingRecord 对全部 Building AddressSpace
+做 record/PTE 核对，再让 lifecycle 为每个 root 产生 effect-free
+`PreparedInitialLayoutSeal`；所有 token 均成功后，才在同一 lifecycle mutation gate 内不可失败地
+提交全部 `Building -> InitialLayoutSealed`。token 只是对当前 authority 状态的单次提交计划，
+不预留第二份 layout authority，也不允许越过该 mutation gate 保存或转交。
+
+Boot seal 的 `MappingSetDigest` 只能由 lifecycle 对 canonical mapping set 重算，materializer
+必须以全零占位请求，不能自报 digest。M1 的 `seal.generation` 与 root-scoped
+`LaunchOperationId` 取当前 local `BootGenerationId`，`AssemblyRevision` 取 authenticated bundle
+的 `generation_sequence`；后续 boot-only StartPrepare 必须复用这些 exact 值。由于每个 root
+持有独立 LaunchAuthority，LaunchOperationId 的去重域是该 authority，不是跨 root 的全局数字。
+`pager` 必须是 exact `(generation, role)` 的 `BootWired`，entropy quality 来自已固定的 placement
+plan；M1 boot root 尚无独立 StartupData/Env mapping 时两字段显式为 `None`，不能用任意 image
+mapping 冒充。
+
+sealed-but-unbound generation 回滚先对全部 exact seal 做只读核对，再一次撤销为相同
+MappingRecord/PTE 集的 Building 状态，并立即复用上述 live cleanup。若 mapping/PTE/resident
+removal 的全量 prepare 随后失败，必须先 abort 全部 removal token，再用 journal 保存的 exact
+seal 恢复所有 root，返回时仍是完整 `LayoutsSealed`；一旦开始撤 PTE，则继续遵守 Detached
+单向清理规则，不再恢复 seal。
+
+当前实现边界已闭合到 `LayoutsSealed` 及其回滚，但尚未把每个 sealed AddressSpace 绑定为
+actual Process/Thread/LaunchAuthority/StartPermit/InitialHandleTable draft，也未铸造联合 root
+materialization receipt 或消费 source lease，因此仍不得宣称 `RootsMaterialized`。后续真正
+`RootsMaterialized` 的回滚必须先经 D90 撤销这些 unpublished lifecycle draft，再复用同一组
+seal/live cleanup primitive，并额外撤销 root receipt/source-lease 事实，不能增加第二条页表
+撤销路径。
 
 handoff 时只移交已经消费完 prepared token 后形成的 compact live facts、namespace high-water、
 layout/resident accounting 和 rollback-closed digest；`MaybeUninit` journal、content write window
