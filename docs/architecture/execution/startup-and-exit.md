@@ -516,8 +516,24 @@ Empty
   -> Materializing { backing_operation, final_content_policy }
   -> ContentReady { typed content receipt consumed }
   -> InstallPrepared { resident_install, prepared_page_map }
-  -> LiveFact
+  -> Published { resident attachment, live PTE }
+  -> RollbackPrepared { prepared_page_unmap, prepared_resident_release }
+  -> Detached { PTE/leaf owner/shootdown closed, resident attachment released }
+  -> ScrubReadyDetached
+  -> Empty
 ```
+
+对应的 mapping journal 不能在页发布前偷换成正式 record：
+
+```text
+CapacityReserved -> RecordPrepared -> Live
+Live -> RemovalPrepared -> Removed -> Empty
+```
+
+`RecordPrepared -> Live` 只发生在该 mapping 的最后一页已按顺序提交之后。反向的
+`Live -> RemovalPrepared` 会占住 exact Building AddressSpace 的 canonical slot，同时拒绝
+新的 construction reservation、seal、protect 和 ambient unmap。同一整代可以持有多个
+removal token，但 construction 与 removal 两种方向绝不混合。
 
 resident slot 自身的状态必须与这条 journal 对齐：
 
@@ -565,6 +581,26 @@ handoff 的 generation rollback 是另一条 live cleanup：先为全代所有�
 PTE/parent、完成必要 shootdown ACK、释放 leaf ledger，再释放 resident attachment，最后由
 trusted gateway scrub/revoke 并凭 `ScrubbedResidentReceipt` 推进 page generation。任何一步都
 不得按 ResidentPageId 重新猜 attachment，也不得在 commit 中重新 prepare。
+
+这个 live cleanup 不是把每条 mapping 各自拆掉的循环，而是一个全代 barrier：
+
+1. 先为全部 Live MappingRecord 占住 exact canonical removal slot；
+2. 再为全部页准备 exact `PreparedPageUnmap + PreparedResidentRelease`，此时 PTE 仍全部
+   live，leaf attachment 只处于 `Retiring`；
+3. 任一 mapping/PTE/resident fact 不匹配，就先退回当前 token，再按 page→mapping 逆序
+   abort 已准备前缀；整代回到原封不动的 Published 状态；
+4. 全部准备成功后，逆序提交 PTE/parent invalidation→shootdown→leaf owner release，
+   紧接着提交 exact resident attachment release；一条 mapping 的全部页均已撤下后才删
+   Live MappingRecord；
+5. 一旦开始第 4 步就不再返回 Published。gateway scrub 暂时失败时保持
+   `Detached`，下次从 exact 逆序页继续 scrub/recycle，不重建 PTE/unmap/release token。
+
+回滚回执的 page/mapping/object 计数和 digest 必须在 materializer 中单调累计；已完成
+的 detached page 不能因后续 scrub 失败而从最终回执消失。当前实现已闭合到
+`PagesPublished` 及其 live rollback，但尚未铸造 `InitialLayoutSeal` 和 root materialization
+receipt，因此不得把 `PagesPublished` 宣称为 `RootsMaterialized`。后续真正
+`RootsMaterialized` 的回滚必须复用同一组 live cleanup primitive，并额外撤销 seal/root
+receipt/source-lease 事实，不能增加第二条页表撤销路径。
 
 handoff 时只移交已经消费完 prepared token 后形成的 compact live facts、namespace high-water、
 layout/resident accounting 和 rollback-closed digest；`MaybeUninit` journal、content write window

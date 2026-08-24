@@ -1033,6 +1033,22 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   仍报告完整 12 页/4 mapping/4 object。下一切片才允许执行 resident attachment→leaf owner/PTE V
   last→MappingRecord Live 的不可失败发布，并必须同时补全 live rollback；当前仍不是
   `RootsMaterialized`。
+- **Progress（2026-08-25，published resident roots + live rollback）**：VM sparse leaf ledger 正式
+  加入 Live→`Retiring`→Live/Removed 状态与 non-`Copy` `PreparedPageUnmap`；prepare 同时
+  固定 root/VA/PTE 原文/ResidentPage generation/leaf slot，普通 unmap 也复用该 primitive，
+  abort 不做 shootdown，commit 先撤 PTE/parent、完成 exact-hart closure，再归还 owner 与
+  空页表路径。lifecycle 同时提供 exact canonical-slot `PreparedInitialMappingRemoval`，
+  construction/removal 两种 reservation 双向互斥，整条 mapping 的全部 page-unmap 准备完
+  才允许提交，最后一页撤下前 Live MappingRecord 不离开正式 set。materializer
+  已以 journal 中的 exact `object_slot` 按 canonical 顺序完成 resident attachment→leaf owner/
+  PTE `V` last→MappingRecord Live 发布，提交半段不再分配、查找或 prepare。live rollback
+  先全代准备 mapping removal + PTE unmap + resident release，任一失败完整退回 Published；
+  开始撤 PTE 后则单向进入 Detached，scrub 失败在 exact 页重入，不重建任何
+  authority token。host 证据覆盖后续 root record 漂移时前缀预留全退、12 页全部
+  detach 后第 3 次 scrub 失败以及重试后完整 12 页/4 mapping/4 object digest。
+  当前边界只到 `PagesPublished`；下一切片是对每个 AddressSpace 建立 exact
+  `InitialLayoutSeal`、联合 root materialization receipt 并关闭 source lease，完成前仍不是
+  `RootsMaterialized`。
 - **Progress（2026-08-21，M1 形态重置）**：D114 已恢复 PM-first：BootGeneration bundle/RootImagePlan 来自 raw disk 受保护 boot slot，kernel verifier 准备 pager-exempt Wired roots 但只先提交 PM；PM initial table 持有其余 exact StartPermits 并按 DAG消费。root 数量不硬编码，QEMU loader 不再提供 bytes。M1 root 失败使 generation unhealthy→受控重启；原地 restart/role lease/multi-generation 后置。
 - **Depends on**：LIFE-1、MM-1、HiveBase boot-only block reader。
 - **Goal**：实现受限 boot-only raw-slot 读取、bundle 验证、BootGenerationId、PM genesis commit、任意有界 RootProcessSpec 的 Wired AddressSpace/stack、PM initial StartPermit set 和 exact StartAfter DAG；BOOT-1 只实现角色无关机制，不实现各 root 服务。C3/C5 集成 bundle 再分别加入 Package/Identity/Credential/Entropy/assembler roots 和交互 Terminal Provider。正式 block driver Ready 后撤销 boot reader。

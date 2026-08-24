@@ -104,6 +104,27 @@ prepare 必须结构化拒绝。commit 将 `Reserved` 转为 live attachment，�
 attachment 的中间路径。plan 不可复制，commit/abort 都消费 plan，保证 exact 槽不会
 被重放或争用。
 
+已发布 leaf 的撤销也必须经过线性 prepare，不能从 `(root, VA)` 开始立即清
+PTE。`prepare_unmap_resident_4k` 同时核对 exact `TableRef` generation、VA、PTE 原文、
+`ResidentPageId` generation 和 sparse-ledger slot，然后只把 attachment 从 Live 转为
+`Retiring`：
+
+```text
+Reserved(no PTE) -> Live(PTE V=1)
+Live -> Retiring(PTE V=1, exact PreparedPageUnmap)
+Retiring -> Live                         # abort，不需 shootdown
+Retiring -> PTE/parent invalid
+         -> exact-hart shootdown ACK
+         -> attachment/table storage free # commit
+```
+
+`Retiring` 期间 query 仍把该页视为 live，因为硬件还能访问它；但 protect、第二次
+unmap、device detach 或任何会改写同一 leaf 的路径必须 fail closed。整批撤销可以同时
+预备同一张 L0 表中的多个 leaf；前面 token 提交时看见其它 `Retiring` attachment，
+因而不会提前释放共享路径，只有最后一个 leaf 提交后才回收空 L0/L1 表。
+ordinary `unmap_4k` 也必须复用这一 prepare/commit primitive，不保留另一条绕过
+`Retiring` 的 immediate path。
+
 ### 2.10.2 Resident leaf 与 Device leaf 是不同所有权域
 
 `LeafAttachment` 的 owner 是带 tag 的 `Resident(ResidentPageId)` 或
