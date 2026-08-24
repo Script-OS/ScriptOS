@@ -187,10 +187,14 @@ extent（1GiB）；这是可结构化拒绝的 profile ceiling，不是静默截
 另证 multi-range。旧 `REGION_*` allocator 尚未退役，只作为 ledger 上的冻结窗口适配器，
 所以非固定 GPA grow 与正式 workspace commitment 仍未成立。
 
-hart consumer 已从 exact enabled set 派生启动、IPI、RPC 与 stop quorum；init hart 不固定为
-0，`-smp 1/2/4` 的 `enabled == online` resource harness 已通过。secondary 目前仍停靠在
-HiveBase 证明路径，尚未成为 normal workspace Thread 的调度执行者，也尚未完成 remote
-G/VS-stage TLB shootdown。因此当前证据不能写成“全部 hart schedulable”。
+hart consumer 已从 exact enabled set 派生启动、IPI、RPC、stop quorum 与同步 remote
+fence request/ACK；init hart 不固定为 0。`-smp 1/2/4` resource harness 已同时证明
+`enabled == online == exact translation ack == exact I-cache ack`。VS kernel 使用标准 SBI
+RFENCE，HiveBase 在选定 hgatp/VMID 下执行 `HFENCE.VVMA`，ACK 前不返回。secondary 目前
+仍停靠在 HiveBase 证明路径，尚未成为 normal workspace Thread 的调度执行者；route 也仍是
+C2 的 DTB enabled identity route，尚未由 BootGeneration 绑定 per-workspace vCPU/VMID。
+因此当前证据只能写成“remote closure transport 已完成”，不能写成“全部 hart 已
+schedulable”。
 
 physical-device authority 已从 exact inventory node 建立 UART/virtio resource identity，
 `device_id == 0` 不生成 PhysicalDevice，且 gateway 在 inventory `Frozen` 前拒绝 lease。

@@ -1,4 +1,5 @@
-//! S2-1/S2-2：副 hart 唤醒链（HSM `hart_start` + SBI IPI）+ per-hart 锚定。
+//! S2-1/S2-2：副 hart 唤醒链（HSM `hart_start` + SBI IPI）+ per-hart 锚定；
+//! C2 remote fence request/ack closure。
 //!
 //! 固件 boot hart 由 QEMU BootROM 竞速决定（PLAN D57 平台事实②），
 //! 不一定是 hart 0。第一个进入 payload 的 hart 做全局 init（R11），
@@ -31,6 +32,52 @@ const HALT_DRILL: usize = 1;
 const HALT_REAL: usize = 2;
 static HALT_REQ: AtomicUsize = AtomicUsize::new(HALT_IDLE);
 static HALT_ACK: AtomicUsize = AtomicUsize::new(0);
+
+/// RFENCE 槽只由全局 `RFENCE_BUSY` owner 发布；目标 hart 以 Acquire 读取完整
+/// 请求，执行 fence 后 Release ACK。超时不清槽/不释放 owner，防止失败请求被
+/// 后续请求覆盖并伪装成成功。
+const RFENCE_IDLE: usize = 0;
+const RFENCE_REQUESTED: usize = 1;
+const RFENCE_ACKED: usize = 2;
+const RFENCE_FENCE_I: usize = 1;
+const RFENCE_VVMA: usize = 2;
+const RFENCE_VVMA_ASID: usize = 3;
+const PAGE_SIZE: usize = 4096;
+const MAX_TARGETED_FENCE_PAGES: usize = 64;
+const RFENCE_ERR_FAILED: usize = (-1isize) as usize;
+const RFENCE_ERR_INVALID_PARAM: usize = (-3isize) as usize;
+const RFENCE_ERR_INVALID_ADDRESS: usize = (-5isize) as usize;
+const MAX_VS_ASID: usize = u16::MAX as usize;
+static RFENCE_BUSY: AtomicUsize = AtomicUsize::new(0);
+
+struct RemoteFenceSlot {
+    state: AtomicUsize,
+    kind: AtomicUsize,
+    hgatp: AtomicUsize,
+    start: AtomicUsize,
+    size: AtomicUsize,
+    asid: AtomicUsize,
+}
+
+impl RemoteFenceSlot {
+    const fn idle() -> Self {
+        Self {
+            state: AtomicUsize::new(RFENCE_IDLE),
+            kind: AtomicUsize::new(0),
+            hgatp: AtomicUsize::new(0),
+            start: AtomicUsize::new(0),
+            size: AtomicUsize::new(0),
+            asid: AtomicUsize::new(0),
+        }
+    }
+}
+
+static RFENCE_SLOTS: [RemoteFenceSlot; MAX_HARTS] = [
+    RemoteFenceSlot::idle(),
+    RemoteFenceSlot::idle(),
+    RemoteFenceSlot::idle(),
+    RemoteFenceSlot::idle(),
+];
 
 extern "C" {
     fn _start_secondary();
@@ -70,6 +117,325 @@ pub fn adopt_inventory(inventory: &PlatformInventory) -> Result<(), ()> {
 
 fn enabled_hart_mask() -> usize {
     ENABLED_HART_MASK.load(Ordering::Acquire)
+}
+
+/// 当前 C2/M1 的 immutable virtual-hart route 是 DTB enabled identity route；
+/// C3 BootGeneration 接线后由 workspace CPU binding 替换此来源，RFENCE 协议
+/// 本身不接受 guest 临时扩大 route。
+fn admitted_rfence_targets(mask: usize, base: usize) -> Option<usize> {
+    let enabled = enabled_hart_mask();
+    let online = ONLINE_HART_MASK.load(Ordering::Acquire);
+    if enabled == 0 || online != enabled {
+        return None;
+    }
+    if base == usize::MAX {
+        return Some(enabled);
+    }
+    if base >= MAX_HARTS {
+        return None;
+    }
+
+    let mut bits = mask;
+    let mut targets = 0usize;
+    while bits != 0 {
+        let offset = bits.trailing_zeros() as usize;
+        let hart = base.checked_add(offset)?;
+        if hart >= MAX_HARTS {
+            return None;
+        }
+        targets |= 1usize << hart;
+        bits &= bits - 1;
+    }
+    if targets & !enabled != 0 {
+        return None;
+    }
+    Some(targets)
+}
+
+fn full_fence_range(start: usize, size: usize) -> bool {
+    (start == 0 && size == 0) || size == usize::MAX
+}
+
+/// Convert an arbitrary byte range from the SBI ABI into the exact set of pages
+/// touched by HFENCE.VVMA. `None` means either the ABI's full-address-space form
+/// or an overflowing invalid range; callers distinguish those with
+/// `full_fence_range`.
+fn targeted_fence_pages(start: usize, size: usize) -> Option<(usize, usize)> {
+    if full_fence_range(start, size) {
+        return None;
+    }
+    if size == 0 {
+        return Some((start & !(PAGE_SIZE - 1), 0));
+    }
+    let end = start.checked_add(size)?;
+    let first = start & !(PAGE_SIZE - 1);
+    let last = (end - 1) & !(PAGE_SIZE - 1);
+    Some((first, (last - first) / PAGE_SIZE + 1))
+}
+
+fn valid_fence_range(start: usize, size: usize) -> bool {
+    full_fence_range(start, size) || targeted_fence_pages(start, size).is_some()
+}
+
+#[inline]
+fn execute_vvma(start: usize, size: usize, asid: Option<usize>) {
+    let targeted = targeted_fence_pages(start, size);
+    if full_fence_range(start, size)
+        || targeted
+            .map(|(_, pages)| pages > MAX_TARGETED_FENCE_PAGES)
+            .unwrap_or(true)
+    {
+        unsafe {
+            match asid {
+                // LLVM's baseline riscv64 target omits +H and rejects the mnemonic. Keep
+                // fixed a0/a1 operands explicit and encode the architected instruction:
+                // HFENCE.VVMA base 0x22000073; rs2=a1 selects one VS ASID.
+                Some(value) => core::arch::asm!(
+                    ".word 0x22b00073",
+                    in("a1") value,
+                    options(nostack)
+                ),
+                None => core::arch::asm!(".word 0x22000073", options(nostack)),
+            }
+        }
+        return;
+    }
+    let (mut address, pages) = targeted.unwrap();
+    for page in 0..pages {
+        unsafe {
+            match asid {
+                Some(value) => core::arch::asm!(
+                    ".word 0x22b50073",
+                    in("a0") address,
+                    in("a1") value,
+                    options(nostack)
+                ),
+                None => core::arch::asm!(
+                    ".word 0x22050073",
+                    in("a0") address,
+                    options(nostack)
+                ),
+            }
+        }
+        if page + 1 != pages {
+            address += PAGE_SIZE;
+        }
+    }
+}
+
+fn execute_remote_fence(kind: usize, hgatp: usize, start: usize, size: usize, asid: usize) {
+    match kind {
+        RFENCE_FENCE_I => unsafe { core::arch::asm!("fence.i", options(nostack)) },
+        RFENCE_VVMA | RFENCE_VVMA_ASID => {
+            let previous = crate::csr::read_hgatp();
+            crate::csr::write_hgatp(hgatp);
+            execute_vvma(
+                start,
+                size,
+                if kind == RFENCE_VVMA_ASID {
+                    Some(asid)
+                } else {
+                    None
+                },
+            );
+            crate::csr::write_hgatp(previous);
+        }
+        _ => crate::console::halt(),
+    }
+}
+
+/// 停靠 hart 的高优先级服务点。ACK 只能在 fence 指令完成以后发布。
+fn service_remote_fence(hartid: usize) {
+    let slot = &RFENCE_SLOTS[hartid];
+    if slot.state.load(Ordering::Acquire) != RFENCE_REQUESTED {
+        return;
+    }
+    execute_remote_fence(
+        slot.kind.load(Ordering::Relaxed),
+        slot.hgatp.load(Ordering::Relaxed),
+        slot.start.load(Ordering::Relaxed),
+        slot.size.load(Ordering::Relaxed),
+        slot.asid.load(Ordering::Relaxed),
+    );
+    slot.state.store(RFENCE_ACKED, Ordering::Release);
+}
+
+/// 在 exact admitted target 上执行一个同步 remote fence。成功返回值是 exact
+/// ack mask；对 SBI 调用者只返回 success/0，ack mask 仅用于平台自证。
+fn remote_fence(
+    mask: usize,
+    base: usize,
+    kind: usize,
+    hgatp: usize,
+    start: usize,
+    size: usize,
+    asid: usize,
+) -> Result<usize, usize> {
+    let targets = admitted_rfence_targets(mask, base).ok_or(RFENCE_ERR_INVALID_PARAM)?;
+    if kind != RFENCE_FENCE_I && !valid_fence_range(start, size) {
+        return Err(RFENCE_ERR_INVALID_ADDRESS);
+    }
+    if kind == RFENCE_VVMA_ASID && asid > MAX_VS_ASID {
+        return Err(RFENCE_ERR_INVALID_PARAM);
+    }
+    if targets == 0 {
+        return Ok(0);
+    }
+    let me = this_hart();
+    if me >= MAX_HARTS || enabled_hart_mask() & (1usize << me) == 0 {
+        return Err(RFENCE_ERR_INVALID_PARAM);
+    }
+    let mut owns_gate = false;
+    for _ in 0..4_000_000 {
+        if RFENCE_BUSY
+            .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+        {
+            owns_gate = true;
+            break;
+        }
+        core::hint::spin_loop();
+    }
+    if !owns_gate {
+        return Err(RFENCE_ERR_FAILED);
+    }
+
+    let remote = targets & !(1usize << me);
+    for hart in 0..MAX_HARTS {
+        if remote & (1usize << hart) == 0 {
+            continue;
+        }
+        let slot = &RFENCE_SLOTS[hart];
+        if slot.state.load(Ordering::Acquire) != RFENCE_IDLE {
+            // Deliberately retain RFENCE_BUSY: ambiguous old work is terminal for this
+            // runtime generation and must never be overwritten.
+            return Err(RFENCE_ERR_FAILED);
+        }
+        slot.kind.store(kind, Ordering::Relaxed);
+        slot.hgatp.store(hgatp, Ordering::Relaxed);
+        slot.start.store(start, Ordering::Relaxed);
+        slot.size.store(size, Ordering::Relaxed);
+        slot.asid.store(asid, Ordering::Relaxed);
+        slot.state.store(RFENCE_REQUESTED, Ordering::Release);
+    }
+
+    if targets & (1usize << me) != 0 {
+        execute_remote_fence(kind, hgatp, start, size, asid);
+    }
+    for hart in 0..MAX_HARTS {
+        if remote & (1usize << hart) != 0 {
+            kick_hart(hart);
+        }
+    }
+
+    for _ in 0..4_000_000 {
+        let mut ack = targets & (1usize << me);
+        for hart in 0..MAX_HARTS {
+            if remote & (1usize << hart) != 0
+                && RFENCE_SLOTS[hart].state.load(Ordering::Acquire) == RFENCE_ACKED
+            {
+                ack |= 1usize << hart;
+            }
+        }
+        if ack == targets {
+            for hart in 0..MAX_HARTS {
+                if remote & (1usize << hart) != 0 {
+                    RFENCE_SLOTS[hart]
+                        .state
+                        .store(RFENCE_IDLE, Ordering::Release);
+                }
+            }
+            RFENCE_BUSY.store(0, Ordering::Release);
+            return Ok(ack);
+        }
+        core::hint::spin_loop();
+    }
+    // No rollback: a missing acknowledgement makes translation state ambiguous.
+    Err(RFENCE_ERR_FAILED)
+}
+
+pub fn remote_fence_i(mask: usize, base: usize) -> Result<usize, usize> {
+    remote_fence(mask, base, RFENCE_FENCE_I, 0, 0, 0, 0)
+}
+
+pub fn remote_sfence_vma(
+    mask: usize,
+    base: usize,
+    hgatp: usize,
+    start: usize,
+    size: usize,
+) -> Result<usize, usize> {
+    remote_fence(mask, base, RFENCE_VVMA, hgatp, start, size, 0)
+}
+
+pub fn remote_sfence_vma_asid(
+    mask: usize,
+    base: usize,
+    hgatp: usize,
+    start: usize,
+    size: usize,
+    asid: usize,
+) -> Result<usize, usize> {
+    remote_fence(mask, base, RFENCE_VVMA_ASID, hgatp, start, size, asid)
+}
+
+/// D121 resource-only QEMU proof: the same exact enabled mask must complete both
+/// VS-stage translation and I-cache acknowledgement before normal boot continues.
+pub fn prove_remote_fence() -> bool {
+    let target = enabled_hart_mask();
+    let hgatp = crate::csr::read_hgatp();
+    let translation = remote_sfence_vma_asid(target, 0, hgatp, 0, 0, 1);
+    let targeted = remote_sfence_vma_asid(target, 0, hgatp, 0x4000_0fff, 2, 1);
+    let all_asids = remote_sfence_vma(target, 0, hgatp, 0x4000_0000, PAGE_SIZE);
+    let all_harts = remote_fence_i(0, usize::MAX);
+    let highest = usize::BITS as usize - 1 - target.leading_zeros() as usize;
+    let based_hart = remote_fence_i(1, highest);
+    let max_size = remote_sfence_vma_asid(target, 0, hgatp, 0x4000_0001, usize::MAX, 1);
+    let invalid_hart = remote_fence_i(1, MAX_HARTS);
+    let invalid_range = remote_sfence_vma(target, 0, hgatp, usize::MAX - PAGE_SIZE + 1, PAGE_SIZE);
+    let invalid_asid = remote_sfence_vma_asid(target, 0, hgatp, 0, 0, MAX_VS_ASID + 1);
+    let instruction = remote_fence_i(target, 0);
+    let (
+        Ok(translation_ack),
+        Ok(targeted_ack),
+        Ok(all_asids_ack),
+        Ok(all_harts_ack),
+        Ok(based_hart_ack),
+        Ok(max_size_ack),
+        Ok(instruction_ack),
+    ) = (
+        translation,
+        targeted,
+        all_asids,
+        all_harts,
+        based_hart,
+        max_size,
+        instruction,
+    )
+    else {
+        return false;
+    };
+    if translation_ack != target
+        || targeted_ack != target
+        || all_asids_ack != target
+        || all_harts_ack != target
+        || based_hart_ack != 1usize << highest
+        || max_size_ack != target
+        || invalid_hart != Err(RFENCE_ERR_INVALID_PARAM)
+        || invalid_range != Err(RFENCE_ERR_INVALID_ADDRESS)
+        || invalid_asid != Err(RFENCE_ERR_INVALID_PARAM)
+        || instruction_ack != target
+    {
+        return false;
+    }
+    putstr("[hivebase] D121 remote fence: target mask ");
+    puthex(target);
+    putstr(", translation ack mask ");
+    puthex(translation_ack);
+    putstr(", icache ack mask ");
+    puthex(instruction_ack);
+    putstr("\n");
+    true
 }
 
 fn expected_secondary_mask() -> usize {
@@ -185,6 +551,7 @@ pub fn start_secondary(hartid: usize) -> ! {
 fn park_secondary(hartid: usize) -> ! {
     let mut acked = false;
     loop {
+        service_remote_fence(hartid);
         let req = HALT_REQ.load(Ordering::Acquire);
         if req == HALT_IDLE {
             acked = false;

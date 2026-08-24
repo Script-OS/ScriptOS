@@ -79,10 +79,18 @@ const ECALL_WS_OPS: usize = 0x5753_3132; // "WS12"
 const SBI_EID_TIME: usize = 0x5449_4D45;
 /// SBI v0.2+ EID：SRST（"SRST"）。
 const SBI_EID_SRST: usize = 0x5352_5354;
+/// SBI v0.2+ RFENCE extension（"RFNC"）。VS `SFENCE.VMA` 请求由 HS 转成
+/// exact workspace route 上的 `HFENCE.VVMA` request/ack closure。
+const SBI_EID_RFENCE: usize = 0x5246_4E43;
 /// SBI TIME FID 0 = set_timer。
 const SBI_FID_SET_TIMER: usize = 0;
 /// SBI SRST FID 0 = system reset（shutdown 用 reason=NoReason）。
 const SBI_FID_SRST_RESET: usize = 0;
+const SBI_RFENCE_REMOTE_FENCE_I: usize = 0;
+const SBI_RFENCE_REMOTE_SFENCE_VMA: usize = 1;
+const SBI_RFENCE_REMOTE_SFENCE_VMA_ASID: usize = 2;
+const SBI_SUCCESS: usize = 0;
+const SBI_ERR_NOT_SUPPORTED: usize = (-2isize) as usize;
 
 /// 中断 cause（scause 最高位 1 时低 63 位）：S-timer = 5。
 const INTR_CAUSE_STIMER: usize = 5;
@@ -373,6 +381,41 @@ extern "C" fn hs_trap_handle(
                         g.regs[10 + i] = out[i] as usize;
                         i += 1;
                     }
+                    g.sepc = sepc + 4;
+                    0
+                }
+                SBI_EID_RFENCE => {
+                    // scause=10 authenticates a VS caller. `a0/a1` are a virtual-hart
+                    // mask/base in the immutable workspace CPU route; HS never interprets
+                    // caller bits as raw host-hart authority. M1 route is the admitted DTB
+                    // identity set; C3 replaces only that route source.
+                    let fid = g.regs[16];
+                    let result = match fid {
+                        SBI_RFENCE_REMOTE_FENCE_I => {
+                            crate::mp::remote_fence_i(g.regs[10], g.regs[11])
+                        }
+                        SBI_RFENCE_REMOTE_SFENCE_VMA => crate::mp::remote_sfence_vma(
+                            g.regs[10],
+                            g.regs[11],
+                            csr::read_hgatp(),
+                            g.regs[12],
+                            g.regs[13],
+                        ),
+                        SBI_RFENCE_REMOTE_SFENCE_VMA_ASID => crate::mp::remote_sfence_vma_asid(
+                            g.regs[10],
+                            g.regs[11],
+                            csr::read_hgatp(),
+                            g.regs[12],
+                            g.regs[13],
+                            g.regs[14],
+                        ),
+                        _ => Err(SBI_ERR_NOT_SUPPORTED),
+                    };
+                    g.regs[10] = match result {
+                        Ok(_) => SBI_SUCCESS,
+                        Err(error) => error,
+                    };
+                    g.regs[11] = 0;
                     g.sepc = sepc + 4;
                     0
                 }

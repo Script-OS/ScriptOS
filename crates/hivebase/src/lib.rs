@@ -163,7 +163,7 @@ pub fn start_with_dtb(dtb: usize) -> ! {
         halt();
     }
     mp::prove_host_frame();
-    if !rpc::serve_boot_ping() || !mp::prove_halt_quorum() {
+    if !rpc::serve_boot_ping() || !mp::prove_halt_quorum() || !mp::prove_remote_fence() {
         putstr("[hivebase] D121 enabled hart online proof FAILED\n");
         halt();
     }

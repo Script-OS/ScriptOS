@@ -14,9 +14,12 @@
 //!   编码 workspace `gpa` 的 PPN，同时以内核私有 attachment 保存驻留页代际；
 //!   `hpa` 只属于 HiveBase，普通 provider/wire 也看不到 `gpa`。
 //!
-//! shootdown：单 hart 下 unmap/protect/整树释放都用全量 `sfence.vma`；
-//! 可执行页物化/获得 X 权限后执行 `fence.i`。跨 hart shootdown 的
-//! 请求/确认协议是 T5 扩展点，本 slice 不实现。
+//! shootdown：AddressSpace 的 ASID authority 同时保存 exact active/resident
+//! hart 集。调度切入先登记 resident，切出只清 active；PTE mutation 经标准
+//! SBI RFENCE 请求 exact resident 集完成 ASID/range 失效，确认后才把 resident
+//! 集收敛为仍 active 的集合并允许页/ASID 复用。可执行页物化/获得 X 权限后，
+//! 同一集合还要完成 `fence.i`。底层失败为完整性失效，M1 fail-stop，不在已经
+//! 清 PTE 后伪造可重试成功。
 //!
 //! host 与 RISC-V 同构：页池是静态数组 backing；`sfence.vma`/`fence.i`
 //! 以 RISC-V asm 就位（`#[cfg(target_arch)]` 门控），host 路径为无副作用
@@ -166,6 +169,12 @@ pub enum VmError {
     AttachmentExhausted,
     /// 所有非零 ASID 都仍由 live AddressSpace 持有。
     AsidExhausted,
+    /// BootGeneration 尚未安装可信 schedulable-hart domain。
+    HartDomainUninitialized,
+    /// hart 不属于该 BootGeneration 的 schedulable set，或同一 hart 被重复绑定。
+    InvalidHart,
+    /// AddressSpace 仍在一个或多个 hart 上 active，不能释放 root/ASID。
+    AddressSpaceActive,
     /// ResidentPageHandle 解析出的 workspace `gpa`/代际不合法或落入页表页池。
     InvalidResidentPage,
     /// 仍有 leaf attachment；调用方必须先按 owner domain 拆除并归还引用。
@@ -193,6 +202,26 @@ struct PoolPageMeta {
 pub struct TableRef {
     index: u16,
     generation: u32,
+}
+
+/// ASID 的完整内核私有绑定。`resident_harts` 表示自上一次成功 shootdown 后
+/// 可能仍缓存该 ASID 翻译的 hart；切出不能清它。只有 exact target 全部确认后，
+/// 才能把它收敛为仍在执行该 AddressSpace 的 `active_harts`。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct AsidBinding {
+    asid: u16,
+    root: Option<TableRef>,
+    active_harts: u64,
+    resident_harts: u64,
+}
+
+impl AsidBinding {
+    const EMPTY: Self = Self {
+        asid: 0,
+        root: None,
+        active_harts: 0,
+        resident_harts: 0,
+    };
 }
 
 /// address-space mutation lock 内的短生命 InstallPrepared plan。它只能由
@@ -468,37 +497,95 @@ pub struct VmCore<
     meta: [PoolPageMeta; POOL_PAGES],
     /// 页表池的 workspace `gpa` 基址；中间表项必须可逆地解析回本池唯一页。
     page_pool_gpa_base: u64,
-    /// ASID 是内核权威资源：sparse live entry 在 AddressSpace 回收并完成全量
-    /// shootdown 前绝不清除，因而数值回绕不会撞上 live AddressSpace。
-    asids_in_use: [u16; ACTIVE_ASIDS],
+    /// ASID 是内核权威资源：sparse binding 同时保存 exact root 与 hart
+    /// residency；AddressSpace 回收并完成全量 shootdown 前绝不清除。
+    asid_bindings: [AsidBinding; ACTIVE_ASIDS],
     next_asid_hint: u16,
+    /// C3 由 BootGeneration 的 CPU profile 一次安装；0 表示尚未接线，不能
+    /// 把任意整数 hart id 登记进 AddressSpace。
+    schedulable_harts: u64,
+    /// 每个 hart 当前 active 的 ASID。一个 hart 同时只能执行一个 AddressSpace；
+    /// 0 表示 kernel/idle domain。
+    hart_active_asids: [u16; 64],
     /// 本实例执行的 I-cache 同步次数（host 测试观察；实例字段使并行
     /// 测试互不干扰）。
     icache_syncs: u32,
-    /// 本实例执行的全量 shootdown 次数（host 测试观察）。
-    full_shootdowns: u32,
+    /// 本实例完成的 translation closure 次数（range 与 full 都计；host 观察）。
+    translation_closures: u32,
+    /// 最近一次 translation/I-cache closure 的 exact target（诊断/host gate）。
+    last_shootdown_harts: u64,
+    last_icache_harts: u64,
 }
 
-/// TLB 失效（单 hart：全量 `sfence.vma`；T5 跨 hart 扩展点）。
-/// 观察计数由 [`VmCore`] 实例字段承载（并行测试互不干扰；本函数只执行 asm）。
 #[cfg(target_arch = "riscv64")]
-pub fn shootdown_all() {
-    unsafe { core::arch::asm!("sfence.vma", options(nostack, preserves_flags)) };
-}
-
-/// TLB 失效：host 无副作用路径（无 TLB）。
-#[cfg(not(target_arch = "riscv64"))]
-pub fn shootdown_all() {}
-
-/// I-cache 同步：可执行页物化/获得 X 权限后调用（单 hart）。
+const SBI_EID_RFNC: usize = 0x5246_4e43;
 #[cfg(target_arch = "riscv64")]
-pub fn icache_sync() {
-    unsafe { core::arch::asm!("fence.i", options(nostack, preserves_flags)) };
+const SBI_RFNC_REMOTE_FENCE_I: usize = 0;
+#[cfg(target_arch = "riscv64")]
+const SBI_RFNC_REMOTE_SFENCE_VMA_ASID: usize = 2;
+
+/// 标准 SBI RFENCE：VS kernel 提交 virtual-hart mask；HiveBase 根据当前
+/// workspace CPU binding 转成 host hart 集，并用 `HFENCE.VVMA` 完成确认。
+/// 返回只表示全部目标已经闭合；任何错误都不能继续释放 PTE backing。
+#[cfg(target_arch = "riscv64")]
+fn remote_sfence_vma_asid(harts: u64, start: u64, size: u64, asid: u16) -> bool {
+    if harts == 0 {
+        return true;
+    }
+    let mut error = harts as usize;
+    let value: usize;
+    unsafe {
+        core::arch::asm!(
+            "ecall",
+            inlateout("a0") error,
+            inlateout("a1") 0usize => value,
+            in("a2") start as usize,
+            in("a3") size as usize,
+            in("a4") asid as usize,
+            in("a6") SBI_RFNC_REMOTE_SFENCE_VMA_ASID,
+            in("a7") SBI_EID_RFNC,
+            options(nostack)
+        );
+    }
+    error == 0 && value == 0
 }
 
-/// I-cache 同步：host 无副作用路径。
 #[cfg(not(target_arch = "riscv64"))]
-pub fn icache_sync() {}
+fn remote_sfence_vma_asid(_harts: u64, _start: u64, _size: u64, _asid: u16) -> bool {
+    true
+}
+
+#[cfg(target_arch = "riscv64")]
+fn remote_fence_i(harts: u64) -> bool {
+    if harts == 0 {
+        return true;
+    }
+    let mut error = harts as usize;
+    let value: usize;
+    unsafe {
+        core::arch::asm!(
+            "ecall",
+            inlateout("a0") error,
+            inlateout("a1") 0usize => value,
+            in("a6") SBI_RFNC_REMOTE_FENCE_I,
+            in("a7") SBI_EID_RFNC,
+            options(nostack)
+        );
+    }
+    error == 0 && value == 0
+}
+
+#[cfg(not(target_arch = "riscv64"))]
+fn remote_fence_i(_harts: u64) -> bool {
+    true
+}
+
+#[cold]
+fn translation_sync_failed() -> ! {
+    // Production binary's panic handler emits the fatal location then halts. Keeping this
+    // mechanism crate independent of the binary console also preserves host-test parity.
+    panic!("exact-hart translation closure failed")
+}
 
 /// Sv39 页表根的 VS `satp` 编码（C2-B）：MODE=8、ASID、
 /// 根页 workspace `gpa` 页号（后续 G-stage 再解析 `hpa`）。
@@ -586,34 +673,118 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
         let page_pool_gpa_base = HOST_TABLE_POOL_GPA_BASE;
         debug_assert_eq!(page_pool_gpa_base & (PAGE_SIZE - 1), 0);
         core::ptr::addr_of_mut!((*out).page_pool_gpa_base).write(page_pool_gpa_base);
-        core::ptr::addr_of_mut!((*out).asids_in_use).write([0; ACTIVE_ASIDS]);
+        core::ptr::addr_of_mut!((*out).asid_bindings).write([AsidBinding::EMPTY; ACTIVE_ASIDS]);
         core::ptr::addr_of_mut!((*out).next_asid_hint).write(1);
+        core::ptr::addr_of_mut!((*out).schedulable_harts).write(0);
+        core::ptr::addr_of_mut!((*out).hart_active_asids).write([0; 64]);
         core::ptr::addr_of_mut!((*out).icache_syncs).write(0);
-        core::ptr::addr_of_mut!((*out).full_shootdowns).write(0);
+        core::ptr::addr_of_mut!((*out).translation_closures).write(0);
+        core::ptr::addr_of_mut!((*out).last_shootdown_harts).write(0);
+        core::ptr::addr_of_mut!((*out).last_icache_harts).write(0);
     }
 
-    /// 执行全量 shootdown 并递增本实例观察计数。
-    fn shootdown(&mut self) {
-        shootdown_all();
-        self.full_shootdowns = self.full_shootdowns.wrapping_add(1);
+    /// 由可信 BootGeneration 一次安装本 kernel instance 可调度的 virtual-hart
+    /// domain。调用方不能以 PTE mutation 参数临时扩大集合。
+    pub fn adopt_schedulable_harts(&mut self, harts: u64) -> Result<(), VmError> {
+        if harts == 0 || self.schedulable_harts != 0 {
+            return Err(VmError::Corrupt);
+        }
+        self.schedulable_harts = harts;
+        Ok(())
     }
 
-    /// 执行 I-cache 同步并递增本实例观察计数。
-    fn sync_icache(&mut self) {
-        icache_sync();
+    /// 调度切入的唯一登记点：必须在发布目标 `satp` 以前调用。一个 hart 只能
+    /// active 于一个 ASID；首次/再次切入先对该 hart 完成 translation 与
+    /// I-cache closure，避免此前 inactive 期间安装的 executable mapping 被旧
+    /// I-cache 内容污染。resident 位在切出时保留，直到 shootdown 确认。
+    pub fn activate_asid(&mut self, asid: u16, hart: u8) -> Result<(), VmError> {
+        if self.schedulable_harts == 0 {
+            return Err(VmError::HartDomainUninitialized);
+        }
+        let bit = 1u64.checked_shl(hart as u32).ok_or(VmError::InvalidHart)?;
+        if self.schedulable_harts & bit == 0 || self.hart_active_asids[hart as usize] != 0 {
+            return Err(VmError::InvalidHart);
+        }
+        let slot = self.asid_live_slot(asid)?.ok_or(VmError::Corrupt)?;
+        if !remote_sfence_vma_asid(bit, 0, 0, asid) || !remote_fence_i(bit) {
+            translation_sync_failed();
+        }
+        self.translation_closures = self.translation_closures.wrapping_add(1);
         self.icache_syncs = self.icache_syncs.wrapping_add(1);
+        self.last_shootdown_harts = bit;
+        self.last_icache_harts = bit;
+        self.hart_active_asids[hart as usize] = asid;
+        self.asid_bindings[slot].active_harts |= bit;
+        self.asid_bindings[slot].resident_harts |= bit;
+        Ok(())
     }
 
-    /// host 测试观察：本实例全量 shootdown 次数。
+    /// 调度切出的唯一登记点：调用前硬件必须已离开目标 `satp`。resident 位故意
+    /// 保留，防止“当前不运行”被错误解释成“该 hart 不再有 stale TLB”。
+    pub fn deactivate_asid(&mut self, asid: u16, hart: u8) -> Result<(), VmError> {
+        let bit = 1u64.checked_shl(hart as u32).ok_or(VmError::InvalidHart)?;
+        let slot = self.asid_live_slot(asid)?.ok_or(VmError::Corrupt)?;
+        if self.hart_active_asids[hart as usize] != asid
+            || self.asid_bindings[slot].active_harts & bit == 0
+        {
+            return Err(VmError::InvalidHart);
+        }
+        self.hart_active_asids[hart as usize] = 0;
+        self.asid_bindings[slot].active_harts &= !bit;
+        Ok(())
+    }
+
+    /// 对 root/ASID 的 exact resident set 执行同步 translation closure。RFENCE
+    /// 返回前不得释放 attachment；确认后 inactive stale holders 被精确清除。
+    fn shootdown(&mut self, root: TableRef, start: u64, size: u64) {
+        let slot = self
+            .asid_slot_for_root(root)
+            .expect("ASID ledger must not be corrupt")
+            .expect("live page-table root must retain its exact ASID binding");
+        let binding = self.asid_bindings[slot];
+        let targets = binding.resident_harts;
+        if !remote_sfence_vma_asid(targets, start, size, binding.asid) {
+            translation_sync_failed();
+        }
+        self.asid_bindings[slot].resident_harts = binding.active_harts;
+        self.translation_closures = self.translation_closures.wrapping_add(1);
+        self.last_shootdown_harts = targets;
+    }
+
+    /// 对当前仍可能执行该 AddressSpace 的 exact set 完成 I-cache closure。
+    fn sync_icache(&mut self, root: TableRef) {
+        let slot = self
+            .asid_slot_for_root(root)
+            .expect("ASID ledger must not be corrupt")
+            .expect("executable mapping must retain its exact ASID binding");
+        let targets = self.asid_bindings[slot].resident_harts;
+        if !remote_fence_i(targets) {
+            translation_sync_failed();
+        }
+        self.icache_syncs = self.icache_syncs.wrapping_add(1);
+        self.last_icache_harts = targets;
+    }
+
+    /// host 测试观察：本实例完成的 translation closure 次数。
     #[cfg(test)]
-    pub fn test_full_shootdowns(&self) -> u32 {
-        self.full_shootdowns
+    pub fn test_translation_closures(&self) -> u32 {
+        self.translation_closures
     }
 
     /// host 测试观察：本实例 I-cache 同步次数。
     #[cfg(test)]
     pub fn test_icache_syncs(&self) -> u32 {
         self.icache_syncs
+    }
+
+    #[cfg(test)]
+    pub fn test_last_shootdown_harts(&self) -> u64 {
+        self.last_shootdown_harts
+    }
+
+    #[cfg(test)]
+    pub fn test_last_icache_harts(&self) -> u64 {
+        self.last_icache_harts
     }
 
     /// 未分配页池页数（容量观察，测试/诊断）。
@@ -638,14 +809,32 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
         self.alloc_page()
     }
 
-    /// 释放整棵页表树（叶子表先释放、根最后），随后全量 shootdown：
-    /// 单 hart 下 stale TLB 项在页池复用前全部失效。仍有 leaf attachment
-    /// 时拒绝释放，防止绕过 ResidentPage 引用/计费归还 gate。
+    /// 释放整棵页表树（叶子表先释放、根最后），随后对 exact resident-hart
+    /// 集执行全量 shootdown；确认前页池根和 ASID 均不可复用。仍有 leaf
+    /// attachment 时拒绝释放，防止绕过 ResidentPage 引用/计费归还 gate。
     pub fn free_root(&mut self, root: TableRef) -> Result<(), VmError> {
         let root_index = self.page_index(root)?;
-        self.verify_tree_has_no_leaves(root_index)?;
-        self.free_table(root_index)?;
-        self.shootdown();
+        let binding_slot = self.asid_slot_for_root(root)?;
+        if let Some(slot) = binding_slot {
+            if self.asid_bindings[slot].active_harts != 0 {
+                return Err(VmError::AddressSpaceActive);
+            }
+        }
+        let mut verify_visited = [false; POOL_PAGES];
+        self.verify_tree_has_no_leaves(root_index, &mut verify_visited)?;
+        let mut detached = [usize::MAX; POOL_PAGES];
+        let mut visited = [false; POOL_PAGES];
+        let mut detached_count = 0;
+        self.detach_tree_links(root_index, &mut visited, &mut detached, &mut detached_count)?;
+        if binding_slot.is_some() {
+            self.shootdown(root, 0, 0);
+        }
+        // Parent PTEs were invalidated before the closure, but every table page remained
+        // allocated and unreusable. Only the successful ACK makes storage release legal.
+        for table in detached.into_iter().take(detached_count) {
+            self.free_page_storage(table)
+                .expect("preflighted detached page-table storage must be releasable");
+        }
         Ok(())
     }
 
@@ -831,9 +1020,11 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
         self.leaf_attachments[prepared.attachment_index] = reserved.publish();
         self.pages[prepared.leaf_table][prepared.leaf_slot] =
             ((prepared.page.gpa >> 12) << 10) | PTE_V | prepared.perms.pte_bits();
+        // Invalid/negative translations may have been cached while this AddressSpace
+        // was active. A newly valid PTE is not usable until the same exact-hart closure.
+        self.shootdown(prepared.root, prepared.va, PAGE_SIZE);
         if prepared.perms.execute {
-            // RX 页物化后必须在可能执行它的 hart 上同步 I-cache。
-            self.sync_icache();
+            self.sync_icache(prepared.root);
         }
     }
 
@@ -878,6 +1069,7 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
         };
         self.pages[prepared.leaf_table][prepared.leaf_slot] =
             ((page.gpa >> 12) << 10) | PTE_V | perms.pte_bits();
+        self.shootdown(prepared.root, prepared.va, PAGE_SIZE);
     }
 
     pub(crate) fn abort_prepared_device_map(&mut self, prepared: PreparedDevicePageMap) {
@@ -953,7 +1145,7 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
         }
         // PTE 与所有可能指向空表的 parent 先失效，再 shootdown；之后才允许
         // 页表页/ResidentPage attachment 被复用。
-        self.shootdown();
+        self.shootdown(root, va, PAGE_SIZE);
         self.leaf_attachments[attachment_index] = LeafAttachment::EMPTY;
         if free_leaf {
             self.free_page_storage(path.leaf_table)
@@ -986,9 +1178,9 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
         }
         let gained_execute = perms.execute && entry & PTE_X == 0;
         self.pages[table][slot] = (entry & !PTE_PERM_MASK) | perms.pte_bits();
-        self.shootdown();
+        self.shootdown(root, va, PAGE_SIZE);
         if gained_execute {
-            self.sync_icache();
+            self.sync_icache(root);
         }
         Ok(())
     }
@@ -1144,16 +1336,29 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
     /// 分配一个当前未被任何 AddressSpace 持有的 ASID（1..=65535）。数值扫描
     /// 可以回绕，但 sparse live ledger 不会被覆盖；并发 live ceiling 或完整命名
     /// 空间任一耗尽时都结构化失败。
-    pub fn alloc_asid(&mut self) -> Result<u16, VmError> {
-        let ledger_slot = self
-            .asids_in_use
+    pub fn alloc_asid(&mut self, root: TableRef) -> Result<u16, VmError> {
+        self.page_index(root)?;
+        if self
+            .asid_bindings
             .iter()
-            .position(|asid| *asid == 0)
+            .any(|binding| binding.root == Some(root))
+        {
+            return Err(VmError::Corrupt);
+        }
+        let ledger_slot = self
+            .asid_bindings
+            .iter()
+            .position(|binding| binding.asid == 0)
             .ok_or(VmError::AsidExhausted)?;
         let mut candidate = self.next_asid_hint.max(1);
         for _ in 0..u16::MAX {
             if self.asid_live_slot(candidate)?.is_none() {
-                self.asids_in_use[ledger_slot] = candidate;
+                self.asid_bindings[ledger_slot] = AsidBinding {
+                    asid: candidate,
+                    root: Some(root),
+                    active_harts: 0,
+                    resident_harts: 0,
+                };
                 self.next_asid_hint = if candidate == u16::MAX {
                     1
                 } else {
@@ -1170,20 +1375,31 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
         Err(VmError::AsidExhausted)
     }
 
-    /// AddressSpace 根已拆除后释放 ASID。全量 shootdown 发生在清 bit 之前，
-    /// 因而下一次分配同一 ASID 时不存在旧地址空间的 TLB 命中。
+    /// AddressSpace 根已拆除后释放 ASID。free_root 已完成 exact-hart 全量
+    /// shootdown；这里仅在 root 确实不可复用、active/resident 都为零时清 binding。
     pub fn release_asid(&mut self, asid: u16) -> Result<(), VmError> {
         let ledger_slot = self.asid_live_slot(asid)?.ok_or(VmError::Corrupt)?;
-        self.shootdown();
-        self.asids_in_use[ledger_slot] = 0;
+        let binding = self.asid_bindings[ledger_slot];
+        let root = binding.root.ok_or(VmError::Corrupt)?;
+        if binding.active_harts != 0 || binding.resident_harts != 0 {
+            return Err(VmError::AddressSpaceActive);
+        }
+        let root_index = root.index as usize;
+        if root_index >= POOL_PAGES || self.meta[root_index].allocated {
+            return Err(VmError::Corrupt);
+        }
+        self.asid_bindings[ledger_slot] = AsidBinding::EMPTY;
         self.next_asid_hint = asid;
         Ok(())
     }
 
     pub fn preflight_release_asid(&self, asid: u16) -> Result<(), VmError> {
-        self.asid_live_slot(asid)?
-            .map(|_| ())
-            .ok_or(VmError::Corrupt)
+        let slot = self.asid_live_slot(asid)?.ok_or(VmError::Corrupt)?;
+        if self.asid_bindings[slot].active_harts != 0 {
+            Err(VmError::AddressSpaceActive)
+        } else {
+            Ok(())
+        }
     }
 
     /// host 测试：强制 ASID 计数位置（验证回绕跳过 0）。
@@ -1350,7 +1566,7 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
         if free_mid {
             self.pages[path.root][path.l2] = 0;
         }
-        self.shootdown();
+        self.shootdown(root, 0, 0);
         self.free_page_storage(path.leaf_table)?;
         if free_mid {
             self.free_page_storage(path.mid)?;
@@ -1402,23 +1618,43 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
         self.live_child(entry).map(|child| (child, false))
     }
 
-    /// 递归释放子表（先子后本）。页树由本模块独占写入：每个非 leaf 表项
-    /// 指向唯一存活子表，无别名。
-    fn free_table(&mut self, table: usize) -> Result<(), VmError> {
+    /// 递归清除 parent links，但保持所有表页 allocated；post-order 结果只在
+    /// remote closure 成功后释放。`visited` 同时拒绝 child alias/cycle。
+    fn detach_tree_links(
+        &mut self,
+        table: usize,
+        visited: &mut [bool; POOL_PAGES],
+        detached: &mut [usize; POOL_PAGES],
+        detached_count: &mut usize,
+    ) -> Result<(), VmError> {
+        if table >= POOL_PAGES || visited[table] || *detached_count >= POOL_PAGES {
+            return Err(VmError::Corrupt);
+        }
+        visited[table] = true;
         for slot in 0..PT_ENTRIES {
             let entry = self.pages[table][slot];
             if entry & PTE_V != 0 && entry & PTE_PERM_MASK == 0 {
                 let child = self.live_child(entry)?;
-                self.free_table(child)?;
+                self.detach_tree_links(child, visited, detached, detached_count)?;
                 self.pages[table][slot] = 0;
             }
         }
-        self.free_page_storage(table)
+        detached[*detached_count] = table;
+        *detached_count += 1;
+        Ok(())
     }
 
     /// 预检整棵树不含 leaf，保证 `free_table` 不会中途发现 page attachment
     /// 后留下半释放状态。
-    fn verify_tree_has_no_leaves(&self, table: usize) -> Result<(), VmError> {
+    fn verify_tree_has_no_leaves(
+        &self,
+        table: usize,
+        visited: &mut [bool; POOL_PAGES],
+    ) -> Result<(), VmError> {
+        if table >= POOL_PAGES || visited[table] {
+            return Err(VmError::Corrupt);
+        }
+        visited[table] = true;
         // 每张表只扫描一次 sparse ledger。这样空树回收是
         // O(table_pages * (512 + attachments))，不会对 512 个空槽逐项重扫 ledger。
         let mut seen_locations = [0u64; PT_ENTRIES / 64];
@@ -1459,7 +1695,7 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
             if entry & PTE_PERM_MASK != 0 {
                 return Err(VmError::Corrupt);
             }
-            self.verify_tree_has_no_leaves(self.live_child(entry)?)?;
+            self.verify_tree_has_no_leaves(self.live_child(entry)?, visited)?;
         }
         Ok(())
     }
@@ -1605,9 +1841,31 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
             return Ok(None);
         }
         let mut found = None;
-        for (index, live) in self.asids_in_use.iter().copied().enumerate() {
-            if live == asid {
+        for (index, binding) in self.asid_bindings.iter().copied().enumerate() {
+            if binding.asid == asid {
                 if found.is_some() {
+                    return Err(VmError::Corrupt);
+                }
+                if binding.root.is_none() {
+                    return Err(VmError::Corrupt);
+                }
+                found = Some(index);
+            } else if binding.asid == 0
+                && (binding.root.is_some()
+                    || binding.active_harts != 0
+                    || binding.resident_harts != 0)
+            {
+                return Err(VmError::Corrupt);
+            }
+        }
+        Ok(found)
+    }
+
+    fn asid_slot_for_root(&self, root: TableRef) -> Result<Option<usize>, VmError> {
+        let mut found = None;
+        for (index, binding) in self.asid_bindings.iter().copied().enumerate() {
+            if binding.root == Some(root) {
+                if binding.asid == 0 || found.is_some() {
                     return Err(VmError::Corrupt);
                 }
                 found = Some(index);
@@ -1634,10 +1892,18 @@ mod tests {
         execute: false,
     };
 
+    fn alloc_space<const POOL: usize, const ATTACHMENTS: usize, const ASIDS: usize>(
+        core: &mut VmCore<POOL, ATTACHMENTS, ASIDS>,
+    ) -> (TableRef, u16) {
+        let root = core.alloc_root().unwrap();
+        let asid = core.alloc_asid(root).unwrap();
+        (root, asid)
+    }
+
     #[test]
     fn map_query_unmap_protect_roundtrip_is_exact() {
         let mut core = Core::new();
-        let root = core.alloc_root().unwrap();
+        let (root, _) = alloc_space(&mut core);
         let va = 0x4000_1000;
         assert_eq!(core.query_perms(root, va), Ok(None));
         core.map_4k(root, va, RW).unwrap();
@@ -1671,7 +1937,7 @@ mod tests {
     #[test]
     fn canonical_and_overflow_are_structured_errors() {
         let mut core = Core::new();
-        let root = core.alloc_root().unwrap();
+        let (root, _) = alloc_space(&mut core);
         // 高半 canonical 与低半 canonical 都合法（低半最高页 = 2^38 - 4KiB）。
         core.map_4k(root, 0x0000_003F_FFFF_F000, RW).unwrap();
         core.map_4k(root, 0xFFFF_FFC0_0000_0000, RW).unwrap();
@@ -1726,7 +1992,7 @@ mod tests {
     #[test]
     fn wx_is_rejected_on_map_and_protect() {
         let mut core = Core::new();
-        let root = core.alloc_root().unwrap();
+        let (root, _) = alloc_space(&mut core);
         let va = 0x4000_0000;
         let wx = PagePerms {
             read: true,
@@ -1750,7 +2016,7 @@ mod tests {
     #[test]
     fn duplicate_map_and_unmapped_access_are_structured_errors() {
         let mut core = Core::new();
-        let root = core.alloc_root().unwrap();
+        let (root, _) = alloc_space(&mut core);
         core.map_4k(root, 0x4000_0000, RW).unwrap();
         assert_eq!(
             core.map_4k(root, 0x4000_0000, RW),
@@ -1767,7 +2033,7 @@ mod tests {
     fn pool_exhaustion_is_structured_and_pages_reuse_after_free() {
         // 容量 3：根 + L1 + L0 恰好一页映射；第二区域需要新 L0 -> 耗尽。
         let mut core = VmCore::<3>::new();
-        let root = core.alloc_root().unwrap();
+        let (root, _) = alloc_space(&mut core);
         assert_eq!(core.free_pages(), 2);
         core.map_4k(root, 0x4000_0000, RW).unwrap();
         assert_eq!(core.free_pages(), 0);
@@ -1784,7 +2050,7 @@ mod tests {
         core.unmap_4k(root, 0x4000_1000).unwrap();
         core.free_root(root).unwrap();
         assert_eq!(core.free_pages(), 3);
-        let second = core.alloc_root().unwrap();
+        let (second, _) = alloc_space(&mut core);
         core.map_4k(root, 0x4000_0000, RW).unwrap_err(); // 旧句柄已失效
         core.map_4k(second, 0x4000_0000, RW).unwrap();
     }
@@ -1792,7 +2058,7 @@ mod tests {
     #[test]
     fn stale_table_handle_is_rejected_after_free() {
         let mut core = Core::new();
-        let root = core.alloc_root().unwrap();
+        let (root, _) = alloc_space(&mut core);
         core.map_4k(root, 0x4000_0000, RW).unwrap();
         core.unmap_4k(root, 0x4000_0000).unwrap();
         core.free_root(root).unwrap();
@@ -1803,7 +2069,7 @@ mod tests {
             Err(VmError::StaleTable)
         );
         // 复用后的新根是不同 generation。
-        let fresh = core.alloc_root().unwrap();
+        let (fresh, _) = alloc_space(&mut core);
         assert_ne!(fresh, root);
     }
 
@@ -1811,21 +2077,21 @@ mod tests {
     fn free_root_releases_whole_tree_and_shoots_down() {
         let mut core = Core::new();
         let before = core.free_pages();
-        let root = core.alloc_root().unwrap();
+        let (root, _) = alloc_space(&mut core);
         // 三个不同 1GiB 区域，各自需要 L1+L0 中间表。
         for base in [0x4000_0000u64, 0x8000_0000, 0xFFFF_FFC0_0000_0000] {
             core.map_4k(root, base, RW).unwrap();
             core.map_4k(root, base + PAGE_SIZE, RW).unwrap();
         }
         assert!(core.free_pages() < before - 1);
-        let shootdowns = core.test_full_shootdowns();
+        let shootdowns = core.test_translation_closures();
         for base in [0x4000_0000u64, 0x8000_0000, 0xFFFF_FFC0_0000_0000] {
             core.unmap_4k(root, base).unwrap();
             core.unmap_4k(root, base + PAGE_SIZE).unwrap();
         }
         core.free_root(root).unwrap();
         assert_eq!(core.free_pages(), before);
-        assert!(core.test_full_shootdowns() > shootdowns);
+        assert!(core.test_translation_closures() > shootdowns);
         // 释放后旧句柄失效。
         assert_eq!(
             core.query_perms(root, 0x4000_0000),
@@ -1838,7 +2104,7 @@ mod tests {
         // MM-1 负向：2MiB 对齐区间按逐 4KiB 页处理；L1 表项必须保持非 leaf，
         // 本 primitive 不提供合并 huge leaf 的入口。
         let mut core = VmCore::<8>::new();
-        let root = core.alloc_root().unwrap();
+        let (root, _) = alloc_space(&mut core);
         let base = 0x4000_0000; // 2MiB 对齐
         for step in 0..512u64 {
             core.map_4k(root, base + step * PAGE_SIZE, RX).unwrap();
@@ -1873,7 +2139,7 @@ mod tests {
     #[test]
     fn walk_visits_both_canonical_halves_with_reconstructed_va() {
         let mut core = Core::new();
-        let root = core.alloc_root().unwrap();
+        let (root, _) = alloc_space(&mut core);
         let lower = 0x0000_003F_FFFF_F000u64;
         let upper = 0xFFFF_FFC0_0000_0000u64;
         core.map_4k(root, lower, RW).unwrap();
@@ -1894,14 +2160,20 @@ mod tests {
     #[test]
     fn asid_allocator_wraps_without_colliding_with_live_spaces() {
         let mut core = Core::new();
-        assert_eq!(core.alloc_asid(), Ok(1));
-        assert_eq!(core.alloc_asid(), Ok(2));
+        let (root1, asid1) = alloc_space(&mut core);
+        let (_, asid2) = alloc_space(&mut core);
+        assert_eq!(asid1, 1);
+        assert_eq!(asid2, 2);
         core.set_next_asid_for_test(u16::MAX);
-        assert_eq!(core.alloc_asid(), Ok(u16::MAX));
-        assert_eq!(core.alloc_asid(), Ok(3)); // 1/2 仍 live，回绕不得碰撞
+        let (_, max) = alloc_space(&mut core);
+        let (_, after_wrap) = alloc_space(&mut core);
+        assert_eq!(max, u16::MAX);
+        assert_eq!(after_wrap, 3); // 1/2 仍 live，回绕不得碰撞
+        core.free_root(root1).unwrap();
         core.release_asid(1).unwrap();
         core.set_next_asid_for_test(1);
-        assert_eq!(core.alloc_asid(), Ok(1));
+        let (_, reused) = alloc_space(&mut core);
+        assert_eq!(reused, 1);
     }
 
     #[test]
@@ -1917,7 +2189,7 @@ mod tests {
     #[test]
     fn root_gpa_is_4kib_aligned_and_generation_checked() {
         let mut core = Core::new();
-        let root = core.alloc_root().unwrap();
+        let (root, _) = alloc_space(&mut core);
         let gpa = core.root_gpa(root).unwrap();
         assert_eq!(gpa & 0xFFF, 0, "page table pages must be 4KiB aligned");
         assert_eq!(gpa as u64, core.page_pool_gpa_base);
@@ -1929,14 +2201,14 @@ mod tests {
     #[test]
     fn executing_pages_sync_icache_and_mutations_shoot_down() {
         let mut core = Core::new();
-        let root = core.alloc_root().unwrap();
+        let (root, _) = alloc_space(&mut core);
         let va = 0x4000_0000;
         let icache_before = core.test_icache_syncs();
-        let shootdowns_before = core.test_full_shootdowns();
+        let shootdowns_before = core.test_translation_closures();
         core.map_4k(root, va, RX).unwrap();
         assert!(core.test_icache_syncs() > icache_before);
         core.unmap_4k(root, va).unwrap();
-        assert!(core.test_full_shootdowns() > shootdowns_before);
+        assert!(core.test_translation_closures() > shootdowns_before);
         // 非可执行安装不做 I-cache 同步。
         let icache = core.test_icache_syncs();
         core.map_4k(root, va, RW).unwrap();
@@ -1946,7 +2218,7 @@ mod tests {
     #[test]
     fn ptes_encode_workspace_gpa_and_keep_exact_resident_attachment() {
         let mut core = Core::new();
-        let root = core.alloc_root().unwrap();
+        let (root, _) = alloc_space(&mut core);
         let va = 0x4000_0000;
         let page = ResolvedResidentPage::for_test(0x1234);
         core.map_resident_4k(root, va, page, RW).unwrap();
@@ -1978,7 +2250,7 @@ mod tests {
     #[test]
     fn sparse_leaf_attachment_exhaustion_is_effect_free_and_reusable() {
         let mut core = VmCore::<4, 1>::new();
-        let root = core.alloc_root().unwrap();
+        let (root, _) = alloc_space(&mut core);
         let first = 0x4000_0000;
         let second = first + PAGE_SIZE;
         core.map_4k(root, first, RW).unwrap();
@@ -2000,7 +2272,7 @@ mod tests {
     #[test]
     fn failed_prepare_is_effect_free_and_last_unmap_reclaims_intermediate_tables() {
         let mut core = VmCore::<2>::new();
-        let root = core.alloc_root().unwrap();
+        let (root, _) = alloc_space(&mut core);
         let free = core.free_pages();
         // 根之外只剩一页；InstallPrepared 需要 L1+L0 两页，
         // 必须在任何页表 mutation 前失败。
@@ -2012,7 +2284,7 @@ mod tests {
         assert_eq!(core.query_perms(root, 0x4000_0000), Ok(None));
 
         let mut core = VmCore::<3>::new();
-        let root = core.alloc_root().unwrap();
+        let (root, _) = alloc_space(&mut core);
         core.map_4k(root, 0x4000_0000, RW).unwrap();
         assert_eq!(core.free_pages(), 0);
         core.unmap_4k(root, 0x4000_0000).unwrap();
@@ -2022,7 +2294,7 @@ mod tests {
     #[test]
     fn prepared_mapping_publishes_nothing_until_its_infallible_commit() {
         let mut core = Core::new();
-        let root = core.alloc_root().unwrap();
+        let (root, _) = alloc_space(&mut core);
         let va = 0x4000_0000;
         let free = core.free_pages();
         let free_attachments = core.free_leaf_attachments();
@@ -2042,7 +2314,7 @@ mod tests {
     #[test]
     fn device_leaf_is_nx_owner_separated_and_exactly_revocable() {
         let mut core = Core::new();
-        let root = core.alloc_root().unwrap();
+        let (root, _) = alloc_space(&mut core);
         let va = 0x5000_0000;
         let owner = DevicePteOwner::new(3, 7, 11).unwrap();
         let prepared = core.prepare_map_device_4k(root, va, owner, true).unwrap();
@@ -2077,7 +2349,7 @@ mod tests {
     #[test]
     fn device_prepare_abort_and_page_pool_alias_are_fail_closed() {
         let mut core = Core::new();
-        let root = core.alloc_root().unwrap();
+        let (root, _) = alloc_space(&mut core);
         let va = 0x5000_0000;
         let owner = DevicePteOwner::new(1, 1, 1).unwrap();
         let free_pages = core.free_pages();
@@ -2099,11 +2371,11 @@ mod tests {
     #[test]
     fn aborting_prepared_mapping_restores_reserved_capacity_and_empty_path() {
         let mut core = Core::new();
-        let root = core.alloc_root().unwrap();
+        let (root, _) = alloc_space(&mut core);
         let va = 0x4000_0000;
         let free = core.free_pages();
         let free_attachments = core.free_leaf_attachments();
-        let shootdowns = core.test_full_shootdowns();
+        let shootdowns = core.test_translation_closures();
         let prepared = core
             .prepare_map_resident_4k(root, va, ResolvedResidentPage::for_test(78), RW)
             .unwrap();
@@ -2116,13 +2388,13 @@ mod tests {
         assert_eq!(core.query_perms(root, va), Ok(None));
         assert_eq!(core.free_pages(), free);
         assert_eq!(core.free_leaf_attachments(), free_attachments);
-        assert_eq!(core.test_full_shootdowns(), shootdowns + 1);
+        assert_eq!(core.test_translation_closures(), shootdowns + 1);
     }
 
     #[test]
     fn distinct_prepared_mappings_reserve_distinct_slots_and_duplicate_target_is_rejected() {
         let mut core = VmCore::<5, 2>::new();
-        let root = core.alloc_root().unwrap();
+        let (root, _) = alloc_space(&mut core);
         let first_va = 0x4000_0000;
         let second_va = first_va + PAGE_SIZE;
         let first = core
@@ -2149,7 +2421,7 @@ mod tests {
     #[test]
     fn attachment_exhaustion_does_not_build_an_unreserved_path() {
         let mut core = VmCore::<5, 1>::new();
-        let root = core.alloc_root().unwrap();
+        let (root, _) = alloc_space(&mut core);
         let first = core
             .prepare_map_resident_4k(root, 0x4000_0000, ResolvedResidentPage::for_test(82), RW)
             .unwrap();
@@ -2176,7 +2448,7 @@ mod tests {
         let mut core = VmCore::<2>::new();
         core.meta[0].generation = u32::MAX;
         assert_eq!(core.free_pages(), 1);
-        let root = core.alloc_root().unwrap();
+        let (root, _) = alloc_space(&mut core);
         assert_eq!(root.index, 1);
         assert_eq!(core.free_pages(), 0);
         assert_eq!(core.alloc_root(), Err(VmError::PoolExhausted));
@@ -2185,7 +2457,7 @@ mod tests {
     #[test]
     fn root_release_cannot_bypass_resident_attachment_gate() {
         let mut core = Core::new();
-        let root = core.alloc_root().unwrap();
+        let (root, _) = alloc_space(&mut core);
         core.map_4k(root, 0x4000_0000, RW).unwrap();
         let free = core.free_pages();
         assert_eq!(core.free_root(root), Err(VmError::LeafAttached));
@@ -2198,9 +2470,71 @@ mod tests {
     }
 
     #[test]
+    fn exact_hart_residency_survives_switch_out_until_acknowledged_shootdown() {
+        let mut core = Core::new();
+        let (root, asid) = alloc_space(&mut core);
+
+        assert_eq!(
+            core.activate_asid(asid, 0),
+            Err(VmError::HartDomainUninitialized)
+        );
+        assert_eq!(core.adopt_schedulable_harts(0b0101), Ok(()));
+        assert_eq!(core.adopt_schedulable_harts(0b0101), Err(VmError::Corrupt));
+        assert_eq!(core.activate_asid(asid, 1), Err(VmError::InvalidHart));
+
+        core.activate_asid(asid, 0).unwrap();
+        core.activate_asid(asid, 2).unwrap();
+        assert_eq!(core.asid_bindings[0].active_harts, 0b0101);
+        assert_eq!(core.asid_bindings[0].resident_harts, 0b0101);
+        assert_eq!(core.free_root(root), Err(VmError::AddressSpaceActive));
+
+        core.deactivate_asid(asid, 2).unwrap();
+        assert_eq!(core.asid_bindings[0].active_harts, 0b0001);
+        assert_eq!(
+            core.asid_bindings[0].resident_harts, 0b0101,
+            "switch-out must not erase possible stale translations"
+        );
+
+        core.map_4k(root, 0x4000_0000, RW).unwrap();
+        assert_eq!(core.test_last_shootdown_harts(), 0b0101);
+        assert_eq!(
+            core.asid_bindings[0].resident_harts, 0b0001,
+            "successful acknowledgement closes inactive residency only"
+        );
+
+        core.deactivate_asid(asid, 0).unwrap();
+        core.unmap_4k(root, 0x4000_0000).unwrap();
+        assert_eq!(core.test_last_shootdown_harts(), 0b0001);
+        assert_eq!(core.asid_bindings[0].resident_harts, 0);
+        core.free_root(root).unwrap();
+        core.release_asid(asid).unwrap();
+    }
+
+    #[test]
+    fn executable_publication_and_first_activation_close_exact_icache_targets() {
+        let mut core = Core::new();
+        let (root, asid) = alloc_space(&mut core);
+        core.adopt_schedulable_harts(0b0101).unwrap();
+
+        // No hart has run this AddressSpace yet, so mapping publication has an empty
+        // target set. First activation must still fence the entering hart.
+        core.map_4k(root, 0x4000_0000, RX).unwrap();
+        assert_eq!(core.test_last_icache_harts(), 0);
+        core.activate_asid(asid, 2).unwrap();
+        assert_eq!(core.test_last_icache_harts(), 0b0100);
+
+        core.deactivate_asid(asid, 2).unwrap();
+        core.protect_4k(root, 0x4000_0000, RW).unwrap();
+        assert_eq!(core.test_last_shootdown_harts(), 0b0100);
+        core.unmap_4k(root, 0x4000_0000).unwrap();
+        core.free_root(root).unwrap();
+        core.release_asid(asid).unwrap();
+    }
+
+    #[test]
     fn resident_gpa_cannot_alias_the_page_table_pool() {
         let mut core = Core::new();
-        let root = core.alloc_root().unwrap();
+        let (root, _) = alloc_space(&mut core);
         let id = ResidentPageId::new(1, 1).unwrap();
         let page = ResolvedResidentPage::new(id, core.page_pool_gpa_base).unwrap();
         assert_eq!(
@@ -2216,31 +2550,81 @@ mod tests {
 
     #[test]
     fn exhausted_active_asid_ledger_never_reuses_a_live_identifier() {
-        let mut core = VmCore::<1, 1, 2>::new();
-        core.asids_in_use = [1, u16::MAX];
+        let mut core = VmCore::<3, 1, 2>::new();
+        let _ = alloc_space(&mut core);
+        core.set_next_asid_for_test(u16::MAX);
+        let _ = alloc_space(&mut core);
+        let root = core.alloc_root().unwrap();
+        let before = core.asid_bindings;
         // 命名空间仍有空值，但 bounded live ledger 已满；不得覆盖任一 live ASID。
-        assert_eq!(core.alloc_asid(), Err(VmError::AsidExhausted));
-        assert_eq!(core.asids_in_use, [1, u16::MAX]);
+        assert_eq!(core.alloc_asid(root), Err(VmError::AsidExhausted));
+        assert_eq!(core.asid_bindings, before);
+        assert_eq!(core.free_root(root), Ok(()));
     }
 
     #[test]
     fn duplicate_active_asid_is_corruption_and_has_no_release_effect() {
-        let mut core = VmCore::<1, 1, 3>::new();
-        core.asids_in_use = [7, 7, 0];
+        let mut core = VmCore::<3, 1, 3>::new();
+        let root0 = core.alloc_root().unwrap();
+        let root1 = core.alloc_root().unwrap();
+        let candidate = core.alloc_root().unwrap();
+        core.asid_bindings = [
+            AsidBinding {
+                asid: 7,
+                root: Some(root0),
+                active_harts: 0,
+                resident_harts: 0,
+            },
+            AsidBinding {
+                asid: 7,
+                root: Some(root1),
+                active_harts: 0,
+                resident_harts: 0,
+            },
+            AsidBinding::EMPTY,
+        ];
         core.next_asid_hint = 7;
-        let shootdowns = core.test_full_shootdowns();
+        let before = core.asid_bindings;
+        let shootdowns = core.test_translation_closures();
 
         assert_eq!(core.preflight_release_asid(7), Err(VmError::Corrupt));
         assert_eq!(core.release_asid(7), Err(VmError::Corrupt));
-        assert_eq!(core.alloc_asid(), Err(VmError::Corrupt));
-        assert_eq!(core.asids_in_use, [7, 7, 0]);
-        assert_eq!(core.test_full_shootdowns(), shootdowns);
+        assert_eq!(core.alloc_asid(candidate), Err(VmError::Corrupt));
+        assert_eq!(core.asid_bindings, before);
+        assert_eq!(core.test_translation_closures(), shootdowns);
+    }
+
+    #[test]
+    fn aliased_or_cyclic_page_table_tree_cannot_partially_release_storage() {
+        let mut aliased = VmCore::<3, 1, 1>::new();
+        let (root, _) = alloc_space(&mut aliased);
+        let child = aliased.alloc_page().unwrap();
+        let child_gpa = aliased.table_gpa(child.index as usize).unwrap();
+        let entry = ((child_gpa >> 12) << 10) | PTE_V;
+        let root_index = aliased.page_index(root).unwrap();
+        aliased.pages[root_index][0] = entry;
+        aliased.pages[root_index][1] = entry;
+        let free = aliased.free_pages();
+        assert_eq!(aliased.free_root(root), Err(VmError::Corrupt));
+        assert_eq!(
+            aliased.free_pages(),
+            free,
+            "preflight failure is effect-free"
+        );
+
+        let mut cyclic = VmCore::<1, 1, 1>::new();
+        let (root, _) = alloc_space(&mut cyclic);
+        let root_index = cyclic.page_index(root).unwrap();
+        let root_gpa = cyclic.table_gpa(root_index).unwrap();
+        cyclic.pages[root_index][0] = ((root_gpa >> 12) << 10) | PTE_V;
+        assert_eq!(cyclic.free_root(root), Err(VmError::Corrupt));
+        assert_eq!(cyclic.free_pages(), 0);
     }
 
     #[test]
     fn duplicate_or_malformed_leaf_attachment_fails_closed() {
         let mut duplicate = VmCore::<4, 2>::new();
-        let root = duplicate.alloc_root().unwrap();
+        let (root, _) = alloc_space(&mut duplicate);
         let va = 0x4000_0000;
         duplicate.map_4k(root, va, RW).unwrap();
         let (table, slot) = duplicate.walk_read(root, va).unwrap().unwrap();
@@ -2254,7 +2638,7 @@ mod tests {
         assert_eq!(duplicate.query_resident(root, va), Err(VmError::Corrupt));
 
         let mut malformed = VmCore::<4, 1>::new();
-        let root = malformed.alloc_root().unwrap();
+        let (root, _) = alloc_space(&mut malformed);
         malformed.map_4k(root, va, RW).unwrap();
         malformed.leaf_attachments[0].location = LeafAttachment::EMPTY_LOCATION;
         assert_eq!(malformed.query_resident(root, va), Err(VmError::Corrupt));
@@ -2263,7 +2647,7 @@ mod tests {
     #[test]
     fn nonzero_invalid_pte_is_not_treated_as_an_empty_slot() {
         let mut core = VmCore::<3, 1>::new();
-        let root = core.alloc_root().unwrap();
+        let (root, _) = alloc_space(&mut core);
         let root_index = core.page_index(root).unwrap();
         let free = core.free_pages();
         core.pages[root_index][0] = PTE_R;

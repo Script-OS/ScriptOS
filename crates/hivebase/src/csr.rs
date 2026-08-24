@@ -35,6 +35,7 @@ macro_rules! define_csr_write {
 
 define_csr_read!(read_stvec, "stvec");
 define_csr_write!(write_stvec, "stvec");
+define_csr_read!(read_hgatp, "hgatp");
 define_csr_write!(write_hgatp, "hgatp");
 // C1（D30 定时器虚拟化）：hedeleg/hideleg/hvip/hcounteren 为 HS 可写 CSR（B1 平台事实③）
 define_csr_write!(write_hedeleg, "hedeleg");

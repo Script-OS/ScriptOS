@@ -40,6 +40,15 @@
 - R10 多对象状态变更单线程化：create/destroy/switch/RPC 等一律经决策 hart 的 dispatch 路径串行执行，执行 hart 只做单对象无嵌套操作（按构造消除 WAIT_LOCK 类死锁）。
 - R11 共享设备初始化一次性（hart 0），per-hart 资源各自初始化。
 
+**AddressSpace 切换顺序**：调度所有权和 translation residency 必须在同一个 trap mutation
+gate 中推进。切入顺序固定为 `选定 Live Thread/AddressSpace -> exact-hart activation
+closure -> 登记 active/resident -> 写 satp -> sret`；切出顺序固定为 `进入 trap -> 切到
+kernel/下一地址空间，使硬件离开旧 satp -> 清旧 active（resident 保留）-> 发布新的
+current`。ProcessExitDeclare 可以先冻结当前 Process，但 trap 返回前必须走切出边；Frozen
+AddressSpace 只开放 deactivation。D90 即使已收齐其它 receipt，只要 `active_harts != 0`
+仍不能释放任何页表/ASID。完整页表 mutation/ACK 顺序见
+[`address-space-and-memory.md` §2.10.3](address-space-and-memory.md)。
+
 **控制台输出模型（D59，用户方案确认）**：锁的是一条 **record** 而非字符——per-hart 格式化缓冲 → `spin_lock_irqsave`（RISC-V AMO `.aq/.rl`；锁前关本 hart 中断防「持锁被同锁的 interrupt printk 抢占」自死锁）→ 整条 record 持锁输出 → unlock/restore。panic 路径：**panic owner hart 选举**（首个 panic 的 hart 独占输出）+ emergency 无锁 raw UART（liveness 优先于排版）。guest 侧输出经 HS 转发为字符粒度、不承诺 record 级——跨 guest 交错由**归一化锚点**（W2_FLAT 先例）容忍。演进三阶段：Phase 1 = 持锁整条输出（S2 起点，QEMU 模拟串口下持锁成本可忽略）；Phase 2 = 先格式化后持锁（per-hart buffer）；Phase 3 = record ring buffer + console owner（Deferred，触发条件见 `docs/roadmap/deferred/index.md` §6）。
 
 **空闲模型（D60；目标交互语义由 D105/D106 收束）**：建 **UART RX 中断路由**（M 态固件 → HS → 唤醒前台宿主 hart + input-pending 标志）作为 WFI 空闲的硬件机制前提。D60 的 guest getchar 轮询只保留 POC 零回归价值；正式用户输入必须由 SYSTEM Terminal Provider 经 typed ByteSource/TerminalEvents 和 `WorkspaceFocusOperation` 提供，见 `docs/architecture/workspace/sessions-and-switching.md` §2.22。硬件中断可以唤醒可信 input adapter，但不能自行决定 workspace/session 路由。依赖固件升级（D57）。

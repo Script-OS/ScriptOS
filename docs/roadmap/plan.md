@@ -611,7 +611,10 @@ IMPLEMENTED 证据，不构成第二条执行主线。任何新增 ACTIVE 任务
 - **Status**：`ACTIVE`
 - **Progress（2026-08-24）**：已实现有界 Wired+Pinned Sv39 页表池、exact
   Table/AddressSpace generation、4KiB map/unmap/protect、W^X/NX/canonical/overflow、
-  `fence.i` 与单 hart `sfence.vma`。leaf PTE 编码 workspace GPA PPN，PTE 拆除所需的
+  exact active/resident virtual-hart ledger、标准 SBI RFENCE 与 HiveBase
+  `HFENCE.VVMA`/`fence.i` request-ACK closure。调度切出保留 resident，mutation 只在 exact
+  ACK 后释放 attachment/页表页/ASID；首次切入也同步 I-cache，Frozen 只允许切出。
+  `-smp 1/2/4` resource-only QEMU 已对账 target/translation-ack/icache-ack。leaf PTE 编码 workspace GPA PPN，PTE 拆除所需的
   opaque ResidentPage identity 使用仅对有效 leaf 建项的有界稀疏派生索引，不再按
   `页表页 × 512` 常驻第二张 dense owner 表；唯一 backing/claims authority 仍是
   `ResidentPageAuthority`。map 使用 reversible unpublished prepare（把 exact
@@ -623,8 +626,9 @@ IMPLEMENTED 证据，不构成第二条执行主线。任何新增 ACTIVE 任务
   数值仍使用完整 16 位命名空间，只稀疏记录 live 集。空表裁剪、ASID 回绕不碰撞、
   generation 耗尽退休、attachment exhaustion 原子失败与 D90 整树回收均有 host
   test。C3 必须按正式 BootGeneration ResidentPage/commitment/recovery budget 重算这
-  三项 ceiling；跨 hart shootdown/确认、真实 HiveBase extent/page authority 与可选
-  huge-leaf 合并仍待后续门。
+  三项 ceiling，并用 per-workspace vCPU route/VMID 接通正式 trap scheduler；当前 DTB
+  identity route + parked secondary 只证明 C2 transport。真实 HiveBase extent/page
+  authority 与可选 huge-leaf 合并仍待后续门。
 - **Depends on**：CORE-1、AUTH-1、LIFE-1。
 - **Goal**：保留 HiveBase 2MiB G-stage extent，但 VS 进程页切到 4KiB；建立 AddressSpace/ASID generation、`Building -> InitialLayoutSealed -> DraftBound -> Live -> Frozen -> Reclaimed`、4KiB map/unmap/protect、跨 hart shootdown、I-cache sync 和页表页 Wired+Pinned 所有权。
 - **Required gates**：T1–T5；canonical/overflow、W^X、seal 后初始 mapping mutation、guard、stale ASID、shootdown 后复用、2MiB huge leaf 拆分负向。公共 ABI 不返回 GPA/HPA。

@@ -562,6 +562,7 @@ SYSTEM MM 属于 TCB，本设计按 fail-stop/buggy 服务防御，不声称容�
 | revision/hash/seal 不匹配 | `IntegrityViolation`；撤销 cache 页，通知 backing authority/assembler，终止依赖进程；pager-critical 对象则 generation unhealthy |
 | MM/pager endpoint death | 保留 pending FaultWait，按 §2.19.10 恢复；禁止 fallback 到名字相同的进程 |
 | G-stage guest-page fault | HiveBase 隔离/账本故障；冻结 workspace，不走普通 pager |
+| remote translation/I-cache ACK 缺失、超时或 route 不匹配 | mutation generation fail-stop；PTE backing、attachment、页表页、ASID 均不得释放或复用 |
 | kernel-mode fault | kernel/generation 故障路径；绝不交给 VU MM 修改映射后继续 |
 
 当前 Native ABI 没有 Unix signal/自定义 SIGSEGV 语义，MemoryViolation 默认终止进程并复用 D90。未来若增加 versioned exception/personality endpoint，必须另行定义可恢复 fault 的范围；它只能处理语言/兼容层异常，不能替换 SYSTEM PagerBinding 或获得任意 mapping 权。
@@ -576,6 +577,11 @@ SYSTEM MM 属于 TCB，本设计按 fail-stop/buggy 服务防御，不声称容�
 - **缓存投毒/TOCTOU**：page-in 固定 exact revision，fill window 有界，write 在校验/seal 前后明确撤销；路径 head 更新不改变已映射 revision。
 - **W^X/JIT**：匿名/file/data page 永不直接 X；生成代码只能 `Write -> Seal -> Execute`，切换时撤销旧 alias并完成 I-cache 同步。
 - **use-after-free**：清 PTE 不等于可以立即复用；必须等待跨 hart TLB、mapping/ref、fault op 和 DMA/device receipt 全部闭合。
+- **伪造 shootdown target**：MM/PM/用户 payload 不能给出 host hart mask；内核从
+  AddressSpace active/resident ledger 形成 virtual target，HiveBase 再按 exact workspace
+  route 执行并 ACK。切出只清 active，不清 resident。
+- **executable stale cache**：安装 X 或从 W 切到 X 后同步当前 resident/active target；
+  inactive hart 首次/再次切入还要 fence.i，不能以 ASID/TLB 已新鲜推导 I-cache 新鲜。
 - **fault storm**：一线程一 FaultWait、创建线程先扣额度、pager queue/reserve 有界、成本归因 origin；随机地址在 KernelMappingView 外直接拒绝。
 - **低内存递归**：pager-critical closure 和 replacement budget 不得从普通池临时借用；reclaim 有界，耗尽升级 recovery。
 - **隐私侧信道**：秘密页不做跨 security-scope memory dedup；普通 fault audit 不向用户暴露其他 workspace 的 PC/GVA/cache 命中或物理共享事实。

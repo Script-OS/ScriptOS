@@ -44,6 +44,7 @@ run_case() {
     expected_secondaries=$((smp - 1))
     inventory_line="[hivebase] D121 hart inventory: $smp enabled, mask $mask"
     online_line="[hivebase] D121 hart online: $smp/$smp, enabled mask $mask, online mask $mask"
+    fence_line="[hivebase] D121 remote fence: target mask $mask, translation ack mask $mask, icache ack mask $mask"
 
     : > "$log"
     qemu-system-riscv64 -M virt -cpu rv64 -m 256M -nographic -smp "$smp" \
@@ -72,6 +73,11 @@ run_case() {
     fi
     if ! grep -qF "$inventory_line" "$log"; then
         echo "错误: -smp $smp inventory mask 不匹配" >&2
+        echo "完整日志: $log" >&2
+        return 1
+    fi
+    if [ "$(grep -cF "$fence_line" "$log" || true)" -ne 1 ]; then
+        echo "错误: -smp $smp 未完成 exact remote translation/I-cache ack" >&2
         echo "完整日志: $log" >&2
         return 1
     fi
@@ -104,7 +110,7 @@ run_case() {
         return 1
     fi
 
-    echo "D121 hart OK: -smp $smp inventory=$mask = online=$mask; log: $log"
+    echo "D121 hart OK: -smp $smp inventory=$mask = online=$mask = remote-fence-ack; log: $log"
 }
 
 run_ram_case() {

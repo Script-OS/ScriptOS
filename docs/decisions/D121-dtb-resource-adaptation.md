@@ -67,7 +67,12 @@ resource；普通 driver/服务启动、workspace resource lease 和对 VU 发�
 - **CPU**：QEMU `-smp 1/2/4` 中 DTB 标记 enabled 的全部 hart 都必须 online，并能
   调度同一个 normal workspace 的 Thread。这里的“使用”是可被调度，不要求每个时刻
   都忙；每 hart current/timer/stack、IPI、remote wake 和 TLB shootdown 是基本资源消费
-  路径。多 workspace 公平性、每进程多 Thread、工作窃取和亲和策略仍可后置。
+  路径。shootdown 必须是 kernel exact active/resident virtual-hart ledger → HiveBase
+  workspace route → 每目标 `HFENCE.VVMA`/`fence.i` ACK 的同步闭包；只发 IPI、本地 fence
+  或把 caller mask 直接当 host-hart authority 都不成立。C2 的 identity route/parked-hart
+  QEMU 证明只验 transport；C3 绑定 BootGeneration route/VMID 并接正式 scheduler 后，才
+  能宣称全部 hart schedulable。多 workspace 公平性、每进程多 Thread、工作窃取和亲和
+  策略仍可后置。
 - **设备**：HiveBase 按 DTB 节点登记 exact MMIO/IRQ resource；driver 只消费该资源的
   lease/handle，不再扫描固定 virtio aperture 或固定槽数。M1 必须覆盖 UART、
   virtio-blk 和 virtio-rng；未知或尚未支持的 compatible 必须显式列为

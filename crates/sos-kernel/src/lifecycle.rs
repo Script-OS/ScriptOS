@@ -1753,7 +1753,7 @@ impl<
         };
         // 先做全部可失败分配（页池/ASID），再写槽：失败不留半开辟状态。
         let root = self.vm.alloc_root().map_err(vm_status)?;
-        let asid = match self.vm.alloc_asid() {
+        let asid = match self.vm.alloc_asid(root) {
             Ok(asid) => asid,
             Err(error) => {
                 self.vm
@@ -2120,6 +2120,42 @@ impl<
     #[cfg(test)]
     pub fn address_space_free_pool_pages(&self) -> usize {
         self.vm.free_pages()
+    }
+
+    /// C2 exact-hart 机制入口：由可信 BootGeneration/调度器一次安装本 kernel
+    /// instance 的 virtual-hart domain。普通进程与服务调用面不得转发任意 mask。
+    pub fn adopt_schedulable_harts(&mut self, harts: u64) -> Result<(), KernelStatus> {
+        self.vm.adopt_schedulable_harts(harts).map_err(vm_status)
+    }
+
+    /// 调度器在发布目标 `satp` 前登记 exact AddressSpace/hart residency。
+    /// 仅 Live AddressSpace 可执行；Building/Draft/Frozen 都不能进入 CPU。
+    pub fn address_space_activate(
+        &mut self,
+        space: ObjectRef,
+        hart: u8,
+    ) -> Result<(), KernelStatus> {
+        let slot = self.locate_address_space_object(space)?;
+        let asid = match self.address_spaces[slot] {
+            AddressSpaceSlot::Live { asid, .. } => asid,
+            _ => return Err(KernelStatus::OperationDenied),
+        };
+        self.vm.activate_asid(asid, hart).map_err(vm_status)
+    }
+
+    /// 调度器已使硬件离开目标 `satp` 后撤销 active 位。resident 位仍保留到
+    /// 下一次成功 shootdown，因此“暂时未运行”不会绕过 stale-TLB closure。
+    pub fn address_space_deactivate(
+        &mut self,
+        space: ObjectRef,
+        hart: u8,
+    ) -> Result<(), KernelStatus> {
+        let slot = self.locate_address_space_object(space)?;
+        let asid = match self.address_spaces[slot] {
+            AddressSpaceSlot::Live { asid, .. } | AddressSpaceSlot::Frozen { asid, .. } => asid,
+            _ => return Err(KernelStatus::OperationDenied),
+        };
+        self.vm.deactivate_asid(asid, hart).map_err(vm_status)
     }
 
     /// AddressSpace 当前相位观察（MM-1 状态机；测试与 PM 观察用）。持有
@@ -4850,8 +4886,8 @@ impl<
     }
 
     /// D90：AddressSpace arena 槽归还（`DraftBound/Frozen -> Reclaimed`）。
-    /// 页表整树释放回页池（句柄 generation 推进防 ABA）+ 全量 shootdown
-    ///（单 hart；T5 跨 hart 扩展点）--ASID/页池复用前 stale TLB 已失效。
+    /// 页表整树释放回页池（句柄 generation 推进防 ABA）+ exact resident-hart
+    /// 全量 shootdown；ASID/页池复用前所有 stale TLB 均已确认失效。
     #[cfg(test)]
     fn reclaim_address_space_with_resident<R: ResidentPageLifecycle>(
         &mut self,
@@ -5201,7 +5237,10 @@ fn vm_status(error: vm::VmError) -> KernelStatus {
         vm::VmError::PoolExhausted
         | vm::VmError::AttachmentExhausted
         | vm::VmError::AsidExhausted => KernelStatus::ResourceExhausted,
-        vm::VmError::WxForbidden | vm::VmError::LeafOwnerMismatch => KernelStatus::OperationDenied,
+        vm::VmError::WxForbidden
+        | vm::VmError::LeafOwnerMismatch
+        | vm::VmError::AddressSpaceActive => KernelStatus::OperationDenied,
+        vm::VmError::HartDomainUninitialized => KernelStatus::ProviderDead,
         vm::VmError::StaleTable => KernelStatus::StaleHandle,
         vm::VmError::Overflow
         | vm::VmError::MalformedRange
@@ -5210,6 +5249,7 @@ fn vm_status(error: vm::VmError) -> KernelStatus {
         | vm::VmError::AlreadyMapped
         | vm::VmError::NotMapped
         | vm::VmError::InvalidResidentPage
+        | vm::VmError::InvalidHart
         | vm::VmError::LeafAttached
         | vm::VmError::HugeLeaf
         | vm::VmError::Corrupt => KernelStatus::InvalidDescriptor,
@@ -9486,6 +9526,12 @@ mod tests {
         let permit = testutil::resolve_ref(&source, permit, HandleType::StartPermit).unwrap();
         commit(&mut auth, &mut source, permit, &mut FakeObjects::new()).unwrap();
         assert_eq!(auth.address_space_phase(space), Ok(AddressSpacePhase::Live));
+        auth.adopt_schedulable_harts(0b0101).unwrap();
+        assert_eq!(
+            auth.address_space_activate(space, 1),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        auth.address_space_activate(space, 0).unwrap();
 
         // D90：freeze -> Frozen；reclaim receipts -> finalize -> Reclaimed。
         auth.declare_exit(
@@ -9500,6 +9546,14 @@ mod tests {
             auth.address_space_phase(space),
             Ok(AddressSpacePhase::Frozen)
         );
+        assert_eq!(
+            auth.address_space_activate(space, 2),
+            Err(KernelStatus::OperationDenied),
+            "Frozen AddressSpace cannot re-enter a CPU"
+        );
+        // Exit declaration may freeze the current process before the trap scheduler writes
+        // the replacement satp. Frozen therefore permits only the exact switch-out edge.
+        auth.address_space_deactivate(space, 0).unwrap();
         auth.begin_reclaim(process, exit_id()).unwrap();
         auth.record_reclaim_receipt(process, exit_id(), ReclaimDomain::HandleTable)
             .unwrap();

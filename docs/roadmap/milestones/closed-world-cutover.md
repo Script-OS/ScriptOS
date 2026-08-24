@@ -64,6 +64,11 @@ SRST 或 test exit mode 留进 production kernel。
 
 C7 前置门 = C6 出口全绿 + 覆盖映射无缺口 + 回滚演练通过 + 切换删除清单与待提交内容一致。
 
+> **2026-08-24 C2 remote-closure 更新**：kernel exact active/resident-hart ledger、标准
+> SBI RFENCE、HiveBase request/ACK transport 与 `-smp 1/2/4` exact target/translation/
+> I-cache 对账已完成。该证据满足 C2 的 remote-shootdown mechanism 项，不满足 C3 的
+> BootGeneration vCPU route/unique VMID/normal workspace scheduler 项；两者不得合并计数。
+
 ## 15.3 D114 PM-first 与 test BootGeneration 设计（2026-08-23 固化）
 
 - **raw boot slot**：受保护 boot 区（persistent raw store 的一部分），承载不可变 boot bundle：`BootGenerationId` + 不定长 `RootProcessSpec` 集 + `RootImagePlan`。QEMU `-device loader` 不提供 root bytes；boot-only block reader 只读该区、越界/写普通区域失败，正式 block driver Ready 后撤销。

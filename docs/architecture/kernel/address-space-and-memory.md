@@ -118,6 +118,60 @@ AddressSpace ledger 只保存 PTE 撤销所需的派生 owner/位置事实，Hiv
 事实。三者只能由 device mapping composite 按
 [`device-and-resource.md` §4](../system-services/device-and-resource.md) 的顺序联合推进。
 
+### 2.10.3 exact-hart translation 与 I-cache closure
+
+跨 hart 页表一致性不是“广播一次 IPI”或“本地执行一次 `sfence.vma`”。内核必须保存
+AddressSpace 的 exact virtual-hart 使用事实，HiveBase 必须把已验证的 virtual-hart route
+转换为 host hart 请求，并且只有在每个目标执行 fence 并发布 ACK 后才允许 mutation 事务
+继续。三层权威固定如下：
+
+| 事实/动作 | 唯一权威 | 禁止替代 |
+|---|---|---|
+| `schedulable_harts`、每 hart 当前 ASID、每 ASID 的 `active_harts/resident_harts` | sos-kernel | MM/PM/调用 payload 临时提供 mask |
+| workspace vCPU → host hart route、当前 VMID/hgatp、目标 hart fence/ACK | HiveBase | 内核把 virtual mask 当 HPA/host hart mask |
+| MappingRecord、page attachment、是否需要改 PTE | SYSTEM MM + kernel typed primitive | HiveBase 猜测进程地址空间 |
+
+`active_harts` 表示此刻可能使用目标 `satp` 的 hart；`resident_harts` 表示从上一次成功
+shootdown 后可能仍缓存该 ASID translation 的 hart。调度切出只能清 `active`，不能清
+`resident`。一次成功 shootdown 后，`resident = active`；未收到全部 ACK 时两者均不得被
+伪装成已闭合。状态顺序是：
+
+1. BootGeneration 一次安装 immutable `schedulable_harts`；零集合、二次安装、domain 外
+   hart 都失败。这个输入不是用户可调用接口。
+2. 调度切入 Live AddressSpace 时，先对进入 hart 完成该 ASID 的全量 translation closure
+   和 `fence.i`，ACK 后登记 `active+resident`，最后才由 trap scheduler 发布目标 `satp`。
+   首次执行也必须 `fence.i`：executable mapping 可能在该 hart inactive 时安装，I-cache
+   不以“从未 active 于此 ASID”自动证明新鲜。
+3. 调度切出先使硬件离开旧 `satp`，再清旧 ASID 的 `active`；`resident` 保留。退出事务
+   可以先把当前 AddressSpace 冻结，再在同一 trap 的调度尾部执行这条 deactivation；
+   Frozen 只允许切出，绝不允许重新切入。
+4. map/unmap/protect 先完成全部可失败 preflight，再以 PTE/parent 的最终写作为发布点，
+   随后对 mutation 前捕获的 exact `resident_harts` 发 ASID+range RFENCE。invalid→valid
+   也必须 fence，因为 RISC-V 允许缓存失败的页表遍历。只有全部 ACK 后才能把 inactive
+   resident 位清掉、归还 leaf attachment/page/table storage；获得 X 权限还要对剩余
+   active set 完成 `fence.i`。
+5. D90/reclaim 在 AddressSpace 仍 active 时结构化拒绝。清完 leaf 后，root/ASID 复用前
+   再做 exact resident 全量 closure；任何 RFENCE 失败都使本 runtime generation
+   fail-stop，不能释放 backing、回滚为“未发 fence”或重试覆盖旧请求。
+
+VS kernel 使用标准 SBI RFENCE extension：remote FENCE.I、remote SFENCE.VMA 与 remote
+SFENCE.VMA_ASID。HiveBase 只接受当前 workspace route 内的 virtual-hart mask/base；为每个
+目标发布不可覆盖的 request slot，目标在选定请求的 hgatp/VMID 下执行 `HFENCE.VVMA`，
+再以 release ACK 完成屏障。source 等齐 exact ACK set 后才返回 SBI success；非法 route/
+hart 使用 `SBI_ERR_INVALID_PARAM`，溢出的 address range 使用
+`SBI_ERR_INVALID_ADDRESS`，busy、槽冲突或 ACK 超时是执行失败。`hart_mask_base` 按 SBI
+编码先生成 virtual-hart 集（包括 `base = ULONG_MAX` 的 all-available 形式），再经过 immutable
+workspace route 翻译，绝不能直接解释成 host hart 权限；`size = ULONG_MAX` 和
+`start = size = 0` 都是全地址空间 closure，其他非页对齐 byte range 必须覆盖其接触的全部
+页面。超时后的槽与全局 owner 保持终态，禁止下一请求覆盖它并制造假成功。
+
+当前 C2 resource harness 使用 DTB enabled identity route，secondary 虽仍停靠但会服务
+RFENCE slot；`-smp 1/2/4` 已对账 exact translation/I-cache ACK。这只证明 transport 与
+closure 机制，不能写成 normal workspace 已可在全部 hart 调度。C3 必须由 exact
+BootGeneration 绑定 per-workspace vCPU route、为可能并发的 workspace 分配不可冲突的
+VMID，并把上述 activate/deactivate 接到正式 trap scheduler；在这之前，VMID=0 与 central
+single-running-guest 只是冻结 POC 边界，不得扩展为多 hart 生产调度。
+
 **地址角色**（以后不再混用「物理」一词）：
 
 ```
