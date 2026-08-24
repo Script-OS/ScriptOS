@@ -30,8 +30,8 @@ use crate::device::DmaPinId;
 #[cfg(test)]
 use crate::lifecycle::UserId;
 use crate::lifecycle::{
-    AddressSpaceId, ExecutionSubject, LifecycleEpoch, MappingId, MappingRecord, PackageInstanceId,
-    WorkspaceId,
+    AddressSpaceId, BootGenerationId, ExecutionSubject, LifecycleEpoch, MappingId, MappingRecord,
+    PackageInstanceId, WorkspaceId,
 };
 pub use crate::lifecycle::{
     ChargeOwner, MappingObjectKind, MemoryObjectId, PageShareMode, SecurityScopeId,
@@ -531,10 +531,203 @@ pub struct ResidentBackingReceipt {
     operation: u64,
 }
 
+/// 当前 boot source 与 root/mapping/page 的 exact 物化身份。它不是 capability；
+/// 只作为 resident backing/content receipt 的不可改写绑定域。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct BootResidentPageIdentity {
+    generation: BootGenerationId,
+    source_lease_epoch: u64,
+    root_index: u32,
+    mapping_index: u32,
+    page_index: u32,
+}
+
+impl BootResidentPageIdentity {
+    pub(crate) const fn new(
+        generation: BootGenerationId,
+        source_lease_epoch: u64,
+        root_index: u32,
+        mapping_index: u32,
+        page_index: u32,
+    ) -> Option<Self> {
+        if generation.raw() == 0 || source_lease_epoch == 0 {
+            None
+        } else {
+            Some(Self {
+                generation,
+                source_lease_epoch,
+                root_index,
+                mapping_index,
+                page_index,
+            })
+        }
+    }
+}
+
+/// materializer 从 exact RootImageMapping 推导出的单页内容操作。它只声明 gateway
+/// 必须完成什么，不证明操作已经发生。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BootResidentContentPolicy {
+    ZeroPrivate,
+    CopyPrivate {
+        root_image_digest: [u8; 32],
+        source_offset: u64,
+        source_bytes: u32,
+    },
+    CopySealed {
+        root_image_digest: [u8; 32],
+        source_offset: u64,
+        source_bytes: u32,
+    },
+}
+
+/// 绑定 reserved resident slot 的最终对象 claims。`source` 不在调用输入中；
+/// 它只能由 content policy + typed gateway receipt 推导。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct BootResidentClaims {
+    pub(crate) object: MemoryObjectId,
+    pub(crate) object_page_index: u64,
+    pub(crate) kind: MappingObjectKind,
+    pub(crate) share: PageShareMode,
+    pub(crate) security_scope: SecurityScopeId,
+    pub(crate) workspace: WorkspaceId,
+}
+
+/// HiveBase backing gateway 对一个已经 reserved 的 resident identity 交付 fresh backing。
+/// 该 receipt 不实现 Clone/Copy，也不携带最终 source；它只证明 exact GPA/backing operation。
+pub(crate) struct BootResidentBackingReceipt {
+    identity: BootResidentPageIdentity,
+    page: vm::ResidentPageId,
+    workspace: WorkspaceId,
+    hivebase_workspace: WorkspaceResourceIdentity,
+    gpa: u64,
+    operation: u64,
+}
+
+impl BootResidentBackingReceipt {
+    #[allow(dead_code)] // C3 HiveBase boot backing gateway 接线后使用。
+    pub(crate) const fn from_hivebase(
+        identity: BootResidentPageIdentity,
+        page: vm::ResidentPageId,
+        workspace: WorkspaceId,
+        hivebase_workspace: WorkspaceResourceIdentity,
+        gpa: u64,
+        operation: u64,
+    ) -> Option<Self> {
+        if workspace.raw() == 0
+            || page.generation_for_authority() == 0
+            || gpa == 0
+            || gpa & (vm::PAGE_SIZE - 1) != 0
+            || operation == 0
+        {
+            None
+        } else {
+            Some(Self {
+                identity,
+                page,
+                workspace,
+                hivebase_workspace,
+                gpa,
+                operation,
+            })
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ResidentContentResult {
+    OwnedInitialized,
+    VerifiedImmutable { seal_epoch: u64 },
+}
+
+/// trusted content gateway 完成 exact zero/copy/tail-zero/digest/write-window revoke 后
+/// 返回的一次性 receipt。普通调用点不能只提交 bool 或自行选择 ResidentPageSource。
+pub(crate) struct ResidentContentReceipt {
+    identity: BootResidentPageIdentity,
+    page: vm::ResidentPageId,
+    backing_operation: u64,
+    object: MemoryObjectId,
+    object_page_index: u64,
+    policy: BootResidentContentPolicy,
+    content_operation: u64,
+    content_digest: [u8; 32],
+    result: ResidentContentResult,
+}
+
+impl ResidentContentReceipt {
+    #[allow(dead_code)] // C3 trusted content gateway 接线后使用。
+    pub(crate) fn owned_initialized(
+        identity: BootResidentPageIdentity,
+        page: vm::ResidentPageId,
+        backing_operation: u64,
+        object: MemoryObjectId,
+        object_page_index: u64,
+        policy: BootResidentContentPolicy,
+        content_operation: u64,
+        content_digest: [u8; 32],
+    ) -> Option<Self> {
+        if backing_operation == 0
+            || object.generation == 0
+            || content_operation == 0
+            || content_digest.iter().all(|byte| *byte == 0)
+            || matches!(policy, BootResidentContentPolicy::CopySealed { .. })
+        {
+            None
+        } else {
+            Some(Self {
+                identity,
+                page,
+                backing_operation,
+                object,
+                object_page_index,
+                policy,
+                content_operation,
+                content_digest,
+                result: ResidentContentResult::OwnedInitialized,
+            })
+        }
+    }
+
+    #[allow(dead_code)] // C3 trusted content gateway 接线后使用。
+    pub(crate) fn verified_immutable(
+        identity: BootResidentPageIdentity,
+        page: vm::ResidentPageId,
+        backing_operation: u64,
+        object: MemoryObjectId,
+        object_page_index: u64,
+        policy: BootResidentContentPolicy,
+        content_operation: u64,
+        content_digest: [u8; 32],
+        seal_epoch: u64,
+    ) -> Option<Self> {
+        if backing_operation == 0
+            || object.generation == 0
+            || content_operation == 0
+            || content_digest.iter().all(|byte| *byte == 0)
+            || seal_epoch == 0
+            || !matches!(policy, BootResidentContentPolicy::CopySealed { .. })
+        {
+            None
+        } else {
+            Some(Self {
+                identity,
+                page,
+                backing_operation,
+                object,
+                object_page_index,
+                policy,
+                content_operation,
+                content_digest,
+                result: ResidentContentResult::VerifiedImmutable { seal_epoch },
+            })
+        }
+    }
+}
+
 /// HiveBase 已完成旧 backing 整页擦除并撤销旧 backing operation 后返回的
 /// typed receipt。它绑定 resident page generation 与原 operation；仅凭“当前无
 /// attachment”不能回收页，因为 bytes 仍可能属于原安全域。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct ScrubbedResidentReceipt {
     page: vm::ResidentPageId,
     backing_operation: u64,
@@ -596,6 +789,22 @@ enum ResidentPageSlot<const ATTACHMENTS: usize> {
     Vacant {
         next_generation: u32,
     },
+    /// BootGeneration joint capacity 已占住 exact identity；尚未接收 backing/GPA。
+    Reserved {
+        generation: u32,
+        identity: BootResidentPageIdentity,
+    },
+    /// Fresh backing 已绑定，但 zero/copy/seal receipt 尚未消费，因此不能铸 install handle。
+    Materializing {
+        generation: u32,
+        identity: BootResidentPageIdentity,
+        claims: BootResidentClaims,
+        policy: BootResidentContentPolicy,
+        resolved: vm::ResolvedResidentPage,
+        backing_operation: u64,
+        hivebase_workspace: WorkspaceResourceIdentity,
+        content_prepared: bool,
+    },
     Live {
         generation: u32,
         authorization_epoch: u32,
@@ -603,6 +812,10 @@ enum ResidentPageSlot<const ATTACHMENTS: usize> {
         resolved: vm::ResolvedResidentPage,
         backing_operation: u64,
         hivebase_workspace: WorkspaceResourceIdentity,
+        boot_identity: Option<BootResidentPageIdentity>,
+        content_operation: u64,
+        content_digest: [u8; 32],
+        seal_epoch: u64,
         install_prepared: bool,
         /// DMA pin 与普通 PTE attachment 正交。prepared 阶段先保留 exact page；
         /// commit 后 `dma_pin` 阻止 recycle/migration，直到 HiveBase unpin receipt
@@ -619,6 +832,81 @@ enum ResidentPageSlot<const ATTACHMENTS: usize> {
 impl<const ATTACHMENTS: usize> ResidentPageSlot<ATTACHMENTS> {
     const fn vacant() -> Self {
         Self::Vacant { next_generation: 1 }
+    }
+}
+
+/// ResidentPage capacity 的 exact linear token。它只证明槽已经 Reserved；必须绑定 backing
+/// 或 abort，不能复制或凭 free count 重建。
+#[must_use = "a boot resident slot must be bound or aborted"]
+pub(crate) struct PreparedResidentSlot {
+    page_slot: usize,
+    generation: u32,
+    identity: BootResidentPageIdentity,
+    page: vm::ResidentPageId,
+}
+
+impl PreparedResidentSlot {
+    pub(crate) const fn page(&self) -> vm::ResidentPageId {
+        self.page
+    }
+}
+
+/// backing 已进入 authority、content 尚未提交的 linear token。
+#[must_use = "a materializing resident page must consume content or be aborted"]
+pub(crate) struct MaterializingResidentPage {
+    page_slot: usize,
+    generation: u32,
+    identity: BootResidentPageIdentity,
+    page: vm::ResidentPageId,
+    resolved: vm::ResolvedResidentPage,
+    backing_operation: u64,
+}
+
+/// content receipt 已验证且独占 Materializing slot 后的不可失败提交计划。
+#[must_use = "prepared resident content must be committed or aborted"]
+pub(crate) struct PreparedResidentContent {
+    page_slot: usize,
+    generation: u32,
+    identity: BootResidentPageIdentity,
+    page: vm::ResidentPageId,
+    backing_operation: u64,
+    content_operation: u64,
+    content_digest: [u8; 32],
+    source: ResidentPageSource,
+    seal_epoch: u64,
+}
+
+/// exact scrub receipt 已消费后的 Materializing backing 回收计划。
+#[must_use = "prepared materializing abort must be committed"]
+pub(crate) struct PreparedMaterializingAbort {
+    page_slot: usize,
+    generation: u32,
+    identity: BootResidentPageIdentity,
+    page: vm::ResidentPageId,
+    backing_operation: u64,
+    next_generation: Option<u32>,
+}
+
+/// content 提交后的 compact live fact；它不拥有 resident slot，只供 materializer journal/
+/// handoff digest 绑定 exact live identity。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct BootResidentPageFact {
+    identity: BootResidentPageIdentity,
+    page: vm::ResolvedResidentPage,
+    backing_operation: u64,
+    content_operation: u64,
+    content_digest: [u8; 32],
+    source: ResidentPageSource,
+    seal_epoch: u64,
+}
+
+impl BootResidentPageFact {
+    pub(crate) const fn page(self) -> vm::ResolvedResidentPage {
+        self.page
+    }
+
+    pub(crate) const fn source(self) -> ResidentPageSource {
+        self.source
     }
 }
 
@@ -725,6 +1013,362 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         }
     }
 
+    /// BootGeneration 全代 capacity 阶段占住一个真实 resident slot。它只铸 exact
+    /// ResidentPageId，不接收 backing、不产生 install handle。
+    pub(crate) fn reserve_boot_page(
+        &mut self,
+        identity: BootResidentPageIdentity,
+    ) -> Result<PreparedResidentSlot, KernelStatus> {
+        if self.pages.iter().any(|slot| match slot {
+            ResidentPageSlot::Reserved {
+                identity: existing, ..
+            }
+            | ResidentPageSlot::Materializing {
+                identity: existing, ..
+            } => *existing == identity,
+            ResidentPageSlot::Live {
+                boot_identity: Some(existing),
+                ..
+            } => *existing == identity,
+            _ => false,
+        }) {
+            return Err(KernelStatus::AlreadyCompleted);
+        }
+        let Some(page_slot) = self
+            .pages
+            .iter()
+            .position(|slot| matches!(slot, ResidentPageSlot::Vacant { .. }))
+        else {
+            return Err(KernelStatus::ResourceExhausted);
+        };
+        let generation = match self.pages[page_slot] {
+            ResidentPageSlot::Vacant { next_generation } => next_generation,
+            _ => unreachable!("selected boot resident slot must be vacant"),
+        };
+        let page = vm::ResidentPageId::new(page_slot as u32, generation)
+            .ok_or(KernelStatus::ResourceExhausted)?;
+        self.pages[page_slot] = ResidentPageSlot::Reserved {
+            generation,
+            identity,
+        };
+        Ok(PreparedResidentSlot {
+            page_slot,
+            generation,
+            identity,
+            page,
+        })
+    }
+
+    /// backing 尚未产生时撤销 exact resident capacity。ResidentPageId 从未离开
+    /// materializer/VM prepared token，因此可以把同一 generation 原样还给 Vacant。
+    pub(crate) fn abort_reserved_boot_page(&mut self, reserved: PreparedResidentSlot) {
+        let ResidentPageSlot::Reserved {
+            generation,
+            identity,
+        } = self.pages[reserved.page_slot]
+        else {
+            unreachable!("boot resident reservation token must own a Reserved slot")
+        };
+        assert_eq!(generation, reserved.generation);
+        assert_eq!(identity, reserved.identity);
+        assert_eq!(reserved.page.generation_for_authority(), generation);
+        self.pages[reserved.page_slot] = ResidentPageSlot::Vacant {
+            next_generation: generation,
+        };
+    }
+
+    /// effect-free 验证 backing receipt 与最终 claims/content policy。调用方必须在同一
+    /// outer mutation gate 中紧接着调用 `commit_reserved_boot_backing`，或保留 token abort。
+    pub(crate) fn preflight_reserved_boot_backing(
+        &self,
+        reserved: &PreparedResidentSlot,
+        receipt: &BootResidentBackingReceipt,
+        claims: BootResidentClaims,
+        policy: BootResidentContentPolicy,
+    ) -> Result<(), KernelStatus> {
+        let Some(ResidentPageSlot::Reserved {
+            generation,
+            identity,
+        }) = self.pages.get(reserved.page_slot)
+        else {
+            return Err(KernelStatus::StaleHandle);
+        };
+        if *generation != reserved.generation
+            || *identity != reserved.identity
+            || receipt.identity != reserved.identity
+            || receipt.page != reserved.page
+            || receipt.workspace != claims.workspace
+            || claims.object.generation == 0
+            || claims.security_scope.raw() == 0
+            || receipt.operation == 0
+            || !boot_content_policy_matches_claims(policy, claims)
+            || vm::ResolvedResidentPage::new(reserved.page, receipt.gpa).is_none()
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        if self.pages.iter().any(|slot| {
+            matches!(
+                slot,
+                ResidentPageSlot::Materializing { resolved, .. }
+                    | ResidentPageSlot::Live { resolved, .. }
+                    if resolved.gpa_for_authority() == receipt.gpa
+            )
+        }) {
+            return Err(KernelStatus::OperationDenied);
+        }
+        Ok(())
+    }
+
+    /// backing prepare 的不可失败半段：Reserved -> Materializing。receipt 被消费，
+    /// 但尚不产生 Live source/authorization handle。
+    pub(crate) fn commit_reserved_boot_backing(
+        &mut self,
+        reserved: PreparedResidentSlot,
+        receipt: BootResidentBackingReceipt,
+        claims: BootResidentClaims,
+        policy: BootResidentContentPolicy,
+    ) -> MaterializingResidentPage {
+        assert!(self
+            .preflight_reserved_boot_backing(&reserved, &receipt, claims, policy)
+            .is_ok());
+        let resolved = vm::ResolvedResidentPage::new(reserved.page, receipt.gpa)
+            .expect("preflight fixed a representable resident GPA");
+        self.pages[reserved.page_slot] = ResidentPageSlot::Materializing {
+            generation: reserved.generation,
+            identity: reserved.identity,
+            claims,
+            policy,
+            resolved,
+            backing_operation: receipt.operation,
+            hivebase_workspace: receipt.hivebase_workspace,
+            content_prepared: false,
+        };
+        MaterializingResidentPage {
+            page_slot: reserved.page_slot,
+            generation: reserved.generation,
+            identity: reserved.identity,
+            page: reserved.page,
+            resolved,
+            backing_operation: receipt.operation,
+        }
+    }
+
+    /// content gateway receipt 的唯一验证/占用点。失败不改变 Materializing slot；成功只把
+    /// content_prepared 置位，最终 Live publication 仍由单独 commit 消费。
+    pub(crate) fn prepare_boot_content(
+        &mut self,
+        materializing: &MaterializingResidentPage,
+        receipt: ResidentContentReceipt,
+    ) -> Result<PreparedResidentContent, KernelStatus> {
+        let Some(ResidentPageSlot::Materializing {
+            generation,
+            identity,
+            claims,
+            policy,
+            resolved,
+            backing_operation,
+            content_prepared,
+            ..
+        }) = self.pages.get_mut(materializing.page_slot)
+        else {
+            return Err(KernelStatus::StaleHandle);
+        };
+        if *generation != materializing.generation
+            || *identity != materializing.identity
+            || *resolved != materializing.resolved
+            || *backing_operation != materializing.backing_operation
+            || receipt.identity != *identity
+            || receipt.page != materializing.page
+            || receipt.backing_operation != *backing_operation
+            || receipt.object != claims.object
+            || receipt.object_page_index != claims.object_page_index
+            || receipt.policy != *policy
+            || *content_prepared
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let (source, seal_epoch) = match (receipt.result, *policy) {
+            (
+                ResidentContentResult::OwnedInitialized,
+                BootResidentContentPolicy::ZeroPrivate
+                | BootResidentContentPolicy::CopyPrivate { .. },
+            ) => (ResidentPageSource::OwnedInitialized, 0),
+            (
+                ResidentContentResult::VerifiedImmutable { seal_epoch },
+                BootResidentContentPolicy::CopySealed { .. },
+            ) if seal_epoch != 0 => (ResidentPageSource::VerifiedImmutable, seal_epoch),
+            _ => return Err(KernelStatus::OperationDenied),
+        };
+        *content_prepared = true;
+        Ok(PreparedResidentContent {
+            page_slot: materializing.page_slot,
+            generation: materializing.generation,
+            identity: materializing.identity,
+            page: materializing.page,
+            backing_operation: materializing.backing_operation,
+            content_operation: receipt.content_operation,
+            content_digest: receipt.content_digest,
+            source,
+            seal_epoch,
+        })
+    }
+
+    pub(crate) fn abort_boot_content(&mut self, prepared: PreparedResidentContent) {
+        let ResidentPageSlot::Materializing {
+            generation,
+            identity,
+            resolved,
+            backing_operation,
+            content_prepared,
+            ..
+        } = &mut self.pages[prepared.page_slot]
+        else {
+            unreachable!("prepared content must own a Materializing resident slot")
+        };
+        assert_eq!(*generation, prepared.generation);
+        assert_eq!(*identity, prepared.identity);
+        assert_eq!(resolved.resident_id(), prepared.page);
+        assert_eq!(*backing_operation, prepared.backing_operation);
+        assert!(*content_prepared);
+        *content_prepared = false;
+    }
+
+    /// Materializing -> Live 的不可失败提交。只有这里可以根据 typed receipt 固定最终
+    /// ResidentPageSource 并铸造后续 install authorization 所需的 live state。
+    pub(crate) fn commit_boot_content(
+        &mut self,
+        materializing: MaterializingResidentPage,
+        prepared: PreparedResidentContent,
+    ) -> BootResidentPageFact {
+        assert_eq!(prepared.page_slot, materializing.page_slot);
+        assert_eq!(prepared.generation, materializing.generation);
+        assert_eq!(prepared.identity, materializing.identity);
+        assert_eq!(prepared.page, materializing.page);
+        assert_eq!(prepared.backing_operation, materializing.backing_operation);
+        let ResidentPageSlot::Materializing {
+            generation,
+            identity,
+            claims,
+            policy: _,
+            resolved,
+            backing_operation,
+            hivebase_workspace,
+            content_prepared,
+        } = self.pages[prepared.page_slot]
+        else {
+            unreachable!("prepared content commit must own Materializing state")
+        };
+        assert_eq!(generation, prepared.generation);
+        assert_eq!(identity, prepared.identity);
+        assert_eq!(resolved, materializing.resolved);
+        assert_eq!(backing_operation, prepared.backing_operation);
+        assert!(content_prepared);
+        let live_claims = ResidentPageClaims {
+            object: claims.object,
+            object_page_index: claims.object_page_index,
+            share: claims.share,
+            security_scope: claims.security_scope,
+            workspace: claims.workspace,
+            source: prepared.source,
+        };
+        self.pages[prepared.page_slot] = ResidentPageSlot::Live {
+            generation,
+            authorization_epoch: 1,
+            claims: live_claims,
+            resolved,
+            backing_operation,
+            hivebase_workspace,
+            boot_identity: Some(identity),
+            content_operation: prepared.content_operation,
+            content_digest: prepared.content_digest,
+            seal_epoch: prepared.seal_epoch,
+            install_prepared: false,
+            dma_pin_prepared: None,
+            dma_pin: None,
+            private_owner: None,
+            attachments: [None; ATTACHMENTS],
+        };
+        BootResidentPageFact {
+            identity,
+            page: resolved,
+            backing_operation,
+            content_operation: prepared.content_operation,
+            content_digest: prepared.content_digest,
+            source: prepared.source,
+            seal_epoch: prepared.seal_epoch,
+        }
+    }
+
+    /// content 未提交时只有 exact scrub receipt 才能回收 Materializing backing。由于 GPA/
+    /// write window 已经存在，回收必须推进 page generation，不能退回原 Reserved identity。
+    pub(crate) fn prepare_abort_materializing(
+        &self,
+        materializing: &MaterializingResidentPage,
+        scrubbed: ScrubbedResidentReceipt,
+    ) -> Result<PreparedMaterializingAbort, KernelStatus> {
+        let Some(ResidentPageSlot::Materializing {
+            generation,
+            identity,
+            resolved,
+            backing_operation,
+            content_prepared,
+            ..
+        }) = self.pages.get(materializing.page_slot)
+        else {
+            return Err(KernelStatus::StaleHandle);
+        };
+        if *generation != materializing.generation
+            || *identity != materializing.identity
+            || *resolved != materializing.resolved
+            || *backing_operation != materializing.backing_operation
+            || *content_prepared
+            || scrubbed.page != materializing.page
+            || scrubbed.backing_operation != *backing_operation
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        Ok(PreparedMaterializingAbort {
+            page_slot: materializing.page_slot,
+            generation: materializing.generation,
+            identity: materializing.identity,
+            page: materializing.page,
+            backing_operation: materializing.backing_operation,
+            next_generation: generation.checked_add(1),
+        })
+    }
+
+    pub(crate) fn commit_abort_materializing(
+        &mut self,
+        materializing: MaterializingResidentPage,
+        prepared: PreparedMaterializingAbort,
+    ) {
+        assert_eq!(prepared.page_slot, materializing.page_slot);
+        assert_eq!(prepared.generation, materializing.generation);
+        assert_eq!(prepared.identity, materializing.identity);
+        assert_eq!(prepared.page, materializing.page);
+        assert_eq!(prepared.backing_operation, materializing.backing_operation);
+        let ResidentPageSlot::Materializing {
+            generation,
+            identity,
+            resolved,
+            backing_operation,
+            content_prepared,
+            ..
+        } = self.pages[materializing.page_slot]
+        else {
+            unreachable!("materializing abort token must own Materializing state")
+        };
+        assert_eq!(generation, materializing.generation);
+        assert_eq!(identity, materializing.identity);
+        assert_eq!(resolved, materializing.resolved);
+        assert_eq!(backing_operation, materializing.backing_operation);
+        assert!(!content_prepared);
+        self.pages[materializing.page_slot] = match prepared.next_generation {
+            Some(next_generation) => ResidentPageSlot::Vacant { next_generation },
+            None => ResidentPageSlot::Retired,
+        };
+    }
+
     /// gateway receipt + MM 已决定的对象绑定全部验证后一次发布 page slot。
     /// 失败不消费槽；同一 live backing address 不能获得第二个 resident identity。
     pub fn register_backing(
@@ -746,7 +1390,8 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         if self.pages.iter().any(|slot| {
             matches!(
                 slot,
-                ResidentPageSlot::Live { resolved, .. }
+                ResidentPageSlot::Materializing { resolved, .. }
+                    | ResidentPageSlot::Live { resolved, .. }
                     if resolved.gpa_for_authority() == receipt.gpa
             )
         }) {
@@ -782,6 +1427,10 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             resolved,
             backing_operation: receipt.operation,
             hivebase_workspace: receipt.hivebase_workspace,
+            boot_identity: None,
+            content_operation: 0,
+            content_digest: [0; 32],
+            seal_epoch: 0,
             install_prepared: false,
             dma_pin_prepared: None,
             dma_pin: None,
@@ -1527,6 +2176,33 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             ResidentPageSlot::Live {
                 backing_operation, ..
             } => Some(backing_operation),
+            _ => None,
+        }
+    }
+
+    /// BootRootMaterializer/handoff 的 compact live snapshot。只有 exact boot-origin Live
+    /// page 才有该事实；普通 fault/register page 不会被误收入 generation handoff。
+    pub(crate) fn boot_fact(&self, page: vm::ResidentPageId) -> Option<BootResidentPageFact> {
+        match self.pages.get(page.slot_for_authority() as usize)? {
+            ResidentPageSlot::Live {
+                generation,
+                claims,
+                resolved,
+                backing_operation,
+                boot_identity: Some(identity),
+                content_operation,
+                content_digest,
+                seal_epoch,
+                ..
+            } if *generation == page.generation_for_authority() => Some(BootResidentPageFact {
+                identity: *identity,
+                page: *resolved,
+                backing_operation: *backing_operation,
+                content_operation: *content_operation,
+                content_digest: *content_digest,
+                source: claims.source,
+                seal_epoch: *seal_epoch,
+            }),
             _ => None,
         }
     }
@@ -2638,6 +3314,44 @@ struct TestFaultInstallCommit {
     required_zero: bool,
 }
 
+fn boot_content_policy_matches_claims(
+    policy: BootResidentContentPolicy,
+    claims: BootResidentClaims,
+) -> bool {
+    match policy {
+        BootResidentContentPolicy::ZeroPrivate => {
+            matches!(
+                claims.kind,
+                MappingObjectKind::Anonymous | MappingObjectKind::Stack
+            ) && claims.share == PageShareMode::Private
+        }
+        BootResidentContentPolicy::CopyPrivate {
+            root_image_digest,
+            source_offset,
+            source_bytes,
+        } => {
+            claims.kind == MappingObjectKind::Anonymous
+                && claims.share == PageShareMode::Private
+                && !root_image_digest.iter().all(|byte| *byte == 0)
+                && source_bytes != 0
+                && source_bytes as u64 <= vm::PAGE_SIZE
+                && source_offset.checked_add(source_bytes as u64).is_some()
+        }
+        BootResidentContentPolicy::CopySealed {
+            root_image_digest,
+            source_offset,
+            source_bytes,
+        } => {
+            claims.kind == MappingObjectKind::SealedPackage
+                && claims.share == PageShareMode::ReadBorrowed
+                && !root_image_digest.iter().all(|byte| *byte == 0)
+                && source_bytes != 0
+                && source_bytes as u64 <= vm::PAGE_SIZE
+                && source_offset.checked_add(source_bytes as u64).is_some()
+        }
+    }
+}
+
 fn required_resident_source(
     materialization: PageMaterialization,
     object_kind: MappingObjectKind,
@@ -3558,6 +4272,244 @@ mod tests {
     }
 
     #[test]
+    fn boot_resident_is_uninstallable_until_typed_seal_receipt_commits() {
+        let mut pages: ResidentPageAuthority<1, 1> =
+            ResidentPageAuthority::new(ResidentCapabilityKey::for_test());
+        let identity =
+            BootResidentPageIdentity::new(BootGenerationId::new(7).unwrap(), 11, 1, 2, 3).unwrap();
+        let reserved = pages.reserve_boot_page(identity).unwrap();
+        let page = reserved.page();
+        assert_eq!(
+            pages.authorize_install(page),
+            Err(KernelStatus::StaleHandle)
+        );
+
+        // A real Reserved slot is capacity: ordinary registration cannot observe the original
+        // Vacant count and steal it while the boot transaction is still unpublished.
+        let ordinary = ResidentBackingReceipt::from_hivebase(
+            WorkspaceId::new(20).unwrap(),
+            WorkspaceResourceIdentity::new(1, 1).unwrap(),
+            0x0000_0003_0000_0000,
+            ResidentPageSource::OwnedInitialized,
+            40,
+        )
+        .unwrap();
+        assert_eq!(
+            pages.register_backing(
+                ordinary,
+                MemoryObjectId::new(8, 1).unwrap(),
+                0,
+                PageShareMode::Private,
+                SecurityScopeId::new(9).unwrap(),
+            ),
+            Err(KernelStatus::ResourceExhausted)
+        );
+
+        let claims = BootResidentClaims {
+            object: MemoryObjectId::new(4, 1).unwrap(),
+            object_page_index: 9,
+            kind: MappingObjectKind::SealedPackage,
+            share: PageShareMode::ReadBorrowed,
+            security_scope: SecurityScopeId::new(5).unwrap(),
+            workspace: WorkspaceId::new(20).unwrap(),
+        };
+        let policy = BootResidentContentPolicy::CopySealed {
+            root_image_digest: [0x41; 32],
+            source_offset: 0x2000,
+            source_bytes: vm::PAGE_SIZE as u32,
+        };
+        let backing = BootResidentBackingReceipt::from_hivebase(
+            identity,
+            page,
+            claims.workspace,
+            WorkspaceResourceIdentity::new(1, 1).unwrap(),
+            0x0000_0003_1000_0000,
+            41,
+        )
+        .unwrap();
+        pages
+            .preflight_reserved_boot_backing(&reserved, &backing, claims, policy)
+            .unwrap();
+        let materializing = pages.commit_reserved_boot_backing(reserved, backing, claims, policy);
+        assert_eq!(
+            pages.authorize_install(page),
+            Err(KernelStatus::StaleHandle)
+        );
+
+        assert!(ResidentContentReceipt::owned_initialized(
+            identity,
+            page,
+            41,
+            claims.object,
+            claims.object_page_index,
+            policy,
+            50,
+            [0x51; 32],
+        )
+        .is_none());
+        let sealed = ResidentContentReceipt::verified_immutable(
+            identity,
+            page,
+            41,
+            claims.object,
+            claims.object_page_index,
+            policy,
+            51,
+            [0x52; 32],
+            61,
+        )
+        .unwrap();
+        let prepared = pages.prepare_boot_content(&materializing, sealed).unwrap();
+        assert_eq!(
+            pages.authorize_install(page),
+            Err(KernelStatus::StaleHandle)
+        );
+        let fact = pages.commit_boot_content(materializing, prepared);
+        assert_eq!(fact.page().resident_id(), page);
+        assert_eq!(fact.source(), ResidentPageSource::VerifiedImmutable);
+        assert_eq!(pages.boot_fact(page), Some(fact));
+        assert_eq!(
+            pages.source(page),
+            Some(ResidentPageSource::VerifiedImmutable)
+        );
+        assert!(pages.authorize_install(page).is_ok());
+
+        // Even a gateway-capable test cannot replay the old receipt after the slot is Live.
+        let replay = ResidentContentReceipt::verified_immutable(
+            identity,
+            page,
+            41,
+            claims.object,
+            claims.object_page_index,
+            policy,
+            51,
+            [0x52; 32],
+            61,
+        )
+        .unwrap();
+        assert!(matches!(
+            pages.prepare_boot_content(
+                &MaterializingResidentPage {
+                    page_slot: page.slot_for_authority() as usize,
+                    generation: page.generation_for_authority(),
+                    identity,
+                    page,
+                    resolved: fact.page(),
+                    backing_operation: 41,
+                },
+                replay,
+            ),
+            Err(KernelStatus::StaleHandle)
+        ));
+    }
+
+    #[test]
+    fn boot_content_policy_cannot_relabel_sealed_or_private_claims() {
+        let workspace = WorkspaceId::new(20).unwrap();
+        let object = MemoryObjectId::new(4, 1).unwrap();
+        let scope = SecurityScopeId::new(5).unwrap();
+        let stack = BootResidentClaims {
+            object,
+            object_page_index: 0,
+            kind: MappingObjectKind::Stack,
+            share: PageShareMode::Private,
+            security_scope: scope,
+            workspace,
+        };
+        let sealed = BootResidentClaims {
+            kind: MappingObjectKind::SealedPackage,
+            share: PageShareMode::ReadBorrowed,
+            ..stack
+        };
+        let zero = BootResidentContentPolicy::ZeroPrivate;
+        let copy_sealed = BootResidentContentPolicy::CopySealed {
+            root_image_digest: [0x70; 32],
+            source_offset: 0,
+            source_bytes: vm::PAGE_SIZE as u32,
+        };
+        assert!(boot_content_policy_matches_claims(zero, stack));
+        assert!(!boot_content_policy_matches_claims(zero, sealed));
+        assert!(boot_content_policy_matches_claims(copy_sealed, sealed));
+        assert!(!boot_content_policy_matches_claims(copy_sealed, stack));
+    }
+
+    #[test]
+    fn boot_materializing_abort_requires_exact_scrub_and_advances_generation() {
+        let mut pages: ResidentPageAuthority<1, 1> =
+            ResidentPageAuthority::new(ResidentCapabilityKey::for_test());
+        let identity =
+            BootResidentPageIdentity::new(BootGenerationId::new(8).unwrap(), 12, 0, 0, 0).unwrap();
+        let reserved = pages.reserve_boot_page(identity).unwrap();
+        let first_page = reserved.page();
+        let claims = BootResidentClaims {
+            object: MemoryObjectId::new(5, 1).unwrap(),
+            object_page_index: 0,
+            kind: MappingObjectKind::Anonymous,
+            share: PageShareMode::Private,
+            security_scope: SecurityScopeId::new(6).unwrap(),
+            workspace: WorkspaceId::new(20).unwrap(),
+        };
+        let policy = BootResidentContentPolicy::CopyPrivate {
+            root_image_digest: [0x61; 32],
+            source_offset: 0x3000,
+            source_bytes: vm::PAGE_SIZE as u32,
+        };
+        let backing = BootResidentBackingReceipt::from_hivebase(
+            identity,
+            first_page,
+            claims.workspace,
+            WorkspaceResourceIdentity::new(1, 1).unwrap(),
+            0x0000_0003_2000_0000,
+            71,
+        )
+        .unwrap();
+        pages
+            .preflight_reserved_boot_backing(&reserved, &backing, claims, policy)
+            .unwrap();
+        let materializing = pages.commit_reserved_boot_backing(reserved, backing, claims, policy);
+        let initialized = ResidentContentReceipt::owned_initialized(
+            identity,
+            first_page,
+            71,
+            claims.object,
+            claims.object_page_index,
+            policy,
+            72,
+            [0x62; 32],
+        )
+        .unwrap();
+        let prepared = pages
+            .prepare_boot_content(&materializing, initialized)
+            .unwrap();
+        pages.abort_boot_content(prepared);
+        let wrong = ScrubbedResidentReceipt::from_hivebase(first_page, 72).unwrap();
+        assert_eq!(
+            pages
+                .prepare_abort_materializing(&materializing, wrong)
+                .err(),
+            Some(KernelStatus::OperationDenied)
+        );
+        let exact = ScrubbedResidentReceipt::from_hivebase(first_page, 71).unwrap();
+        let abort = pages
+            .prepare_abort_materializing(&materializing, exact)
+            .unwrap();
+        pages.commit_abort_materializing(materializing, abort);
+
+        let next_identity =
+            BootResidentPageIdentity::new(BootGenerationId::new(9).unwrap(), 13, 0, 0, 0).unwrap();
+        let next = pages.reserve_boot_page(next_identity).unwrap();
+        assert_eq!(
+            next.page().slot_for_authority(),
+            first_page.slot_for_authority()
+        );
+        assert_ne!(
+            next.page().generation_for_authority(),
+            first_page.generation_for_authority()
+        );
+        pages.abort_reserved_boot_page(next);
+    }
+
+    #[test]
     fn resident_authority_consumes_fresh_handle_and_binds_private_owner() {
         let mut pages: ResidentPageAuthority<2, 2> =
             ResidentPageAuthority::new(ResidentCapabilityKey::for_test());
@@ -3730,6 +4682,7 @@ mod tests {
             pages.prepare_recycle(page, wrong_operation),
             Err(KernelStatus::OperationDenied)
         ));
+        let scrubbed = ScrubbedResidentReceipt::from_hivebase(page, 41).unwrap();
         let recycle = pages.prepare_recycle(page, scrubbed).unwrap();
         pages.commit_recycle(recycle);
         assert!(matches!(
