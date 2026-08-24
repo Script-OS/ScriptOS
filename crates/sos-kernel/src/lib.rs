@@ -5,6 +5,7 @@
 
 #![no_std]
 
+pub mod boot_generation;
 pub mod buffer;
 pub mod capability;
 pub mod device;

@@ -10,4 +10,9 @@
 | `storage-formats/` | 持久化格式；BootService bundle v1 内层已固定，raw store/slot 外层继续按各自规格状态执行 |
 | `userspace-contracts/` | 用户态契约（StartupData/EnvBlock、InteractiveShellEntryContract 等；待建） |
 
-wire 纪律：单一生成源（`crates/shared/src/kernel_abi.rs`）、固定 endian/size/alignment/reserved-bit、host/cross layout 测试 —— 见 [`development/implementation-guidelines.md`](../development/implementation-guidelines.md) §4。架构正文与接口规格冲突时必须停止实现，并在同一次文档更新中消除冲突。
+wire 纪律：每种格式只有一个 Rust wire source（kernel ABI =
+`crates/shared/src/kernel_abi.rs`；BootService bundle =
+`crates/shared/src/boot_bundle.rs`）、固定 endian/size/alignment/reserved-bit、host/cross
+layout 测试 —— 见
+[`development/implementation-guidelines.md`](../development/implementation-guidelines.md) §4。
+架构正文与接口规格冲突时必须停止实现，并在同一次文档更新中消除冲突。

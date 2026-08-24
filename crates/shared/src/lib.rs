@@ -5,14 +5,16 @@
 //! 历史 POC；它们不是正式 ABI，也不再遵循“只可追加”的演进规则。P1 切换
 //! 完成后必须整体删除，禁止为它们建立兼容 personality 或双 ABI 分发。
 //!
-//! 本 crate 只含语义不变量（const/enum/struct + 文档），**不含任何内核实现**
-//! （进程表、调度器、队列均为 sos-kernel 内部实现，不得进入本 crate）。
+//! 本 crate 只含语义不变量（const/enum/struct + 文档）和 authority-free canonical wire
+//! decoder，**不含任何内核实现**（进程表、调度器、队列、真实性判断与状态发布均为
+//! 对应 authority 内部实现，不得进入本 crate）。
 //!
 //! 测试进程（p1.S/p2.S）为 PIC 汇编，按本文件硬编码编号与 Message 布局
 //! （offset 互指，见 `Message` 注释）；未来 Rust 用户进程直接依赖本 crate。
 
 #![no_std]
 
+pub mod boot_bundle;
 pub mod device_gateway;
 pub mod kernel_abi;
 
