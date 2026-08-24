@@ -571,9 +571,15 @@ IMPLEMENTED 证据，不构成第二条执行主线。任何新增 ACTIVE 任务
     sealed origin/provider identity、interface/operation/mode/count/timestamps/outcome，不含 payload；
     `Reserved -> Dispatched -> [Received] -> Terminal -> Drained` 与 Invocation terminal
     位于同一 authority gate，压力在 queue/attachment effect 前返回 `AuditUnavailable`。
+  - 第一跳 `BudgetSet`/resource reservation 已完成：immutable policy 返回 actual
+    operation units、四维 reservation、per-origin outstanding/累计 ceiling；handle 的
+    operation ceiling 用 actual units 校验，grant digest 与 audit 绑定完整 policy decision。
+    ledger 按 sealed `(UserId, WorkspaceId, PackageInstanceId)` 和 kernel-composed provider
+    policy domain 聚合，dispatch 前原子预留，所有 terminal/未发布回滚只归还一次；多
+    Process 无法绕过 quota，ceiling 漂移 fail closed。
     尚未完成：嵌套 `DelegatedCall` 的逐跳记录、AUDIT-1 drain consumer/SYSTEM reserve/
-    hash-chain/持久化、BudgetSet/per-origin resource-charge reservation，生产
-    Process-table/object authority 与 trap 接线、资源归因/reclaim
+    hash-chain/持久化、scheduler/MM/device 实际消费与 workspace 全局 resource authority，
+    生产 Process-table/object authority 与 trap 接线、reclaim
     reserve、direct handoff 与 T4/T5 竞争。因此当前只表示 IPC-1 已开始，不表示
     生产 IPC 或 Native ABI runtime 已切换。
 - **Depends on**：AUTH-1、WAIT-1。

@@ -305,9 +305,10 @@ ObjectRef 表达，caller/provider HandleTable 也仍由 host composite 调用�
 CallContext 已固化第一跳 sealed origin/current sender/charge owner、content-addressed
 caller table snapshot、exact invocation grant、root delegation digest 与独立 audit trace；
 第一跳固定成本 audit capsule 已随 Invocation 原子预留、提交终态并可有界排空。
-嵌套 DelegatedCall 的逐跳记录、AUDIT-1 持久 drain/SYSTEM reserve、多维 resource
-charging、reclaim reserve、D90 snapshot、production object routing/trap 和 direct handoff
-仍未实现。
+第一跳固定维度 BudgetSet 与 per-origin/provider-policy reservation ledger 也已闭合，
+但尚未接入 scheduler/MM/device 的实际消费。嵌套 DelegatedCall 的逐跳记录、AUDIT-1
+持久 drain/SYSTEM reserve、跨子系统 resource charging、reclaim reserve、D90 snapshot、
+production object routing/trap 和 direct handoff 仍未实现。
 host Blocking 融合已等于 Start/wait/TakeResult。当前切片已证明
 InvokeStart/Send/Receive/Reply/TakeResult 的对象生命周期、回复防伪、
 单向事件入队背压、双向 attachment 所有权与 WAIT terminal 可以共用一条机制，但不构成

@@ -20,8 +20,9 @@ use crate::endpoint::{
 };
 use crate::invocation::{
     CallContext, CallId, InvocationArena, InvocationAuditBinding, InvocationAuthority,
-    InvocationBinding, InvocationGrantDigest, InvocationRequest, InvocationResult,
-    INVOCATION_CANCEL, INVOCATION_TAKE_RESULT, INVOCATION_TERMINAL, INVOCATION_WAIT,
+    InvocationBinding, InvocationBudgetSet, InvocationChargeDomain, InvocationGrantDigest,
+    InvocationPolicyDecision, InvocationRequest, InvocationResult, INVOCATION_CANCEL,
+    INVOCATION_TAKE_RESULT, INVOCATION_TERMINAL, INVOCATION_WAIT,
 };
 use crate::lifecycle::CallerIdentityAccess;
 use crate::reply::{ReplyArena, REPLY_USE};
@@ -36,7 +37,8 @@ use shared::kernel_abi::{
 };
 
 /// immutable operation-set registry 的内核侧查询 facet。实现只能查询 publication 已
-/// 绑定的 exact fact，不得在稳态调用中重新按名字/最新版求解 provider。
+/// 绑定的 exact fact，不得在稳态调用中重新按名字/最新版求解 provider；同一 boot
+/// generation 的 exact publication/operation 必须重复返回相同 accounting ceilings。
 pub trait InterfacePolicyAccess {
     fn authorize(
         &self,
@@ -44,7 +46,7 @@ pub trait InterfacePolicyAccess {
         request: InvocationRequest,
         attachments: &[TransferRequest],
         mode: InvokeMode,
-    ) -> Result<(), KernelStatus>;
+    ) -> Result<InvocationPolicyDecision, KernelStatus>;
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -61,6 +63,7 @@ fn invocation_grant_digest<const HANDLES: usize>(
     mode: InvokeMode,
     deadline: Deadline,
     invocation_revocation: RevocationStamp,
+    policy: InvocationPolicyDecision,
 ) -> Result<InvocationGrantDigest, KernelStatus> {
     let mut hasher = blake3::Hasher::new();
     hasher.update(b"ScriptOS InvocationGrant v1\0");
@@ -91,6 +94,10 @@ fn invocation_grant_digest<const HANDLES: usize>(
     hasher.update(&deadline.clock_epoch.to_le_bytes());
     hasher.update(&invocation_revocation.authority.to_le_bytes());
     hasher.update(&invocation_revocation.epoch.to_le_bytes());
+    hasher.update(&policy.operation_units.to_le_bytes());
+    hash_invocation_budget(&mut hasher, policy.reservation);
+    hasher.update(&policy.per_origin_outstanding_limit.to_le_bytes());
+    hash_invocation_budget(&mut hasher, policy.per_origin_budget_limit);
 
     if descriptor == RawHandle::INVALID {
         hasher.update(&[0]);
@@ -114,6 +121,13 @@ fn invocation_grant_digest<const HANDLES: usize>(
     Ok(InvocationGrantDigest::from_authority(
         *hasher.finalize().as_bytes(),
     ))
+}
+
+fn hash_invocation_budget(hasher: &mut blake3::Hasher, budget: InvocationBudgetSet) {
+    hasher.update(&budget.cpu_ticks.to_le_bytes());
+    hasher.update(&budget.resident_pages.to_le_bytes());
+    hasher.update(&budget.io_bytes.to_le_bytes());
+    hasher.update(&budget.io_queue_entries.to_le_bytes());
 }
 
 fn hash_capability_grant(hasher: &mut blake3::Hasher, capability: Capability) {
@@ -902,7 +916,17 @@ impl<
         let attachments = parsed.as_ref().map_or(&[][..], |value| value.attachments());
         let mut immutable_request = request.request;
         immutable_request.set_descriptor_words(descriptor_words)?;
-        policy.authorize(route.publication, immutable_request, attachments, mode)?;
+        let policy_decision =
+            policy.authorize(route.publication, immutable_request, attachments, mode)?;
+        endpoint_capability
+            .grant
+            .permits(
+                required_right,
+                request.deadline,
+                policy_decision.operation_units,
+                endpoint_revocation,
+            )
+            .map_err(map_grant_use_error)?;
         let caller_table_snapshot = caller_table.snapshot_id();
         let invocation_grant = invocation_grant_digest(
             caller_table,
@@ -917,6 +941,7 @@ impl<
             mode,
             request.deadline,
             request.invocation_revocation,
+            policy_decision,
         )?;
 
         let invocation = {
@@ -932,12 +957,20 @@ impl<
                     deadline: request.deadline,
                     revocation: request.invocation_revocation,
                     request: immutable_request,
+                    charge_domain: InvocationChargeDomain {
+                        provider_package_instance_id: route.publication.package_instance_id,
+                        provider_workspace_id: route.publication.workspace_id,
+                        invocation_policy_id: route.publication.invocation_policy_id,
+                    },
+                    policy: policy_decision,
                     audit: InvocationAuditBinding {
                         provider_identity,
                         provider_package_instance_id: route.publication.package_instance_id,
                         provider_workspace_id: route.publication.workspace_id,
                         interface_id: route.publication.interface_id,
                         interface_revision: route.publication.interface_revision,
+                        operation_set_id: route.publication.operation_set_id,
+                        invocation_policy_id: route.publication.invocation_policy_id,
                         mode,
                     },
                     expects_reply,
@@ -2092,6 +2125,15 @@ mod tests {
         34,
     >;
 
+    fn policy_decision() -> InvocationPolicyDecision {
+        InvocationPolicyDecision {
+            operation_units: 2,
+            reservation: InvocationBudgetSet::new(10, 1, 64, 1),
+            per_origin_outstanding_limit: 8,
+            per_origin_budget_limit: InvocationBudgetSet::new(80, 8, 512, 8),
+        }
+    }
+
     struct Policy;
 
     impl InterfacePolicyAccess for Policy {
@@ -2101,14 +2143,14 @@ mod tests {
             request: InvocationRequest,
             attachments: &[TransferRequest],
             mode: InvokeMode,
-        ) -> Result<(), KernelStatus> {
+        ) -> Result<InvocationPolicyDecision, KernelStatus> {
             if publication.operation_set_id == 7
                 && request.operation == OperationId(42)
                 && request.inline_count == 1
                 && attachments.is_empty()
                 && matches!(mode, InvokeMode::Start | InvokeMode::Send)
             {
-                Ok(())
+                Ok(policy_decision())
             } else {
                 Err(KernelStatus::UnsupportedOperation)
             }
@@ -2294,7 +2336,7 @@ mod tests {
             request: InvocationRequest,
             attachments: &[TransferRequest],
             _mode: InvokeMode,
-        ) -> Result<(), KernelStatus> {
+        ) -> Result<InvocationPolicyDecision, KernelStatus> {
             if publication.operation_set_id == 7
                 && request.operation == OperationId(42)
                 && request.descriptor_word_count == 1
@@ -2302,7 +2344,7 @@ mod tests {
                 && request.attachment_count as usize == attachments.len()
                 && !attachments.is_empty()
             {
-                Ok(())
+                Ok(policy_decision())
             } else {
                 Err(KernelStatus::UnsupportedOperation)
             }
@@ -2424,7 +2466,7 @@ mod tests {
             mode: TransferMode::Delegate,
             requested: GrantBounds::new(Rights::from_bits(1), Deadline::new(100, 1), 8, 0),
         };
-        let digest = |endpoint_epoch, required_right, request, transfer| {
+        let digest = |endpoint_epoch, required_right, request, transfer, policy| {
             invocation_grant_digest(
                 &table,
                 endpoint,
@@ -2438,36 +2480,85 @@ mod tests {
                 InvokeMode::Start,
                 Deadline::new(100, 1),
                 RevocationStamp::new(30, 1),
+                policy,
             )
             .unwrap()
         };
-        let baseline = digest(7, ENDPOINT_INVOKE, invocation_request, transfer);
+        let baseline = digest(
+            7,
+            ENDPOINT_INVOKE,
+            invocation_request,
+            transfer,
+            policy_decision(),
+        );
 
         let mut different_payload = invocation_request;
         different_payload.inline[0] ^= u64::MAX;
         different_payload.descriptor_words[0] ^= u64::MAX;
         assert_eq!(
-            digest(7, ENDPOINT_INVOKE, different_payload, transfer),
+            digest(
+                7,
+                ENDPOINT_INVOKE,
+                different_payload,
+                transfer,
+                policy_decision(),
+            ),
             baseline
         );
         assert_ne!(
-            digest(8, ENDPOINT_INVOKE, invocation_request, transfer),
+            digest(
+                8,
+                ENDPOINT_INVOKE,
+                invocation_request,
+                transfer,
+                policy_decision(),
+            ),
             baseline
         );
         assert_ne!(
-            digest(7, ENDPOINT_SEND, invocation_request, transfer),
+            digest(
+                7,
+                ENDPOINT_SEND,
+                invocation_request,
+                transfer,
+                policy_decision(),
+            ),
             baseline
         );
         let mut different_operation = invocation_request;
         different_operation.operation = OperationId(43);
         assert_ne!(
-            digest(7, ENDPOINT_INVOKE, different_operation, transfer),
+            digest(
+                7,
+                ENDPOINT_INVOKE,
+                different_operation,
+                transfer,
+                policy_decision(),
+            ),
             baseline
         );
         let mut narrower_transfer = transfer;
         narrower_transfer.requested.operation_budget_ceiling = 7;
         assert_ne!(
-            digest(7, ENDPOINT_INVOKE, invocation_request, narrower_transfer),
+            digest(
+                7,
+                ENDPOINT_INVOKE,
+                invocation_request,
+                narrower_transfer,
+                policy_decision(),
+            ),
+            baseline
+        );
+        let mut narrower_budget = policy_decision();
+        narrower_budget.reservation.cpu_ticks -= 1;
+        assert_ne!(
+            digest(
+                7,
+                ENDPOINT_INVOKE,
+                invocation_request,
+                transfer,
+                narrower_budget,
+            ),
             baseline
         );
     }
@@ -2670,7 +2761,11 @@ mod tests {
         assert_eq!(audit.provider_package_instance_id, [31, 0]);
         assert_eq!(audit.provider_workspace_id, [20, 0]);
         assert_eq!(audit.interface_id, [5, 6]);
+        assert_eq!(audit.operation_set_id, 7);
+        assert_eq!(audit.invocation_policy_id, 8);
         assert_eq!(audit.operation, OperationId(42));
+        assert_eq!(audit.operation_units, 2);
+        assert_eq!(audit.context.budget, policy_decision().reservation);
         assert_eq!(audit.mode, InvokeMode::Start);
         assert_eq!(audit.dispatched_at, Deadline::new(1, 1));
         assert_eq!(audit.received_at, Some(Deadline::new(2, 1)));
@@ -3855,6 +3950,7 @@ mod tests {
     #[test]
     fn denied_policy_does_not_allocate_invocation_or_touch_queue() {
         struct Deny;
+        struct OverBudget;
         impl InterfacePolicyAccess for Deny {
             fn authorize(
                 &self,
@@ -3862,8 +3958,22 @@ mod tests {
                 _request: InvocationRequest,
                 _attachments: &[TransferRequest],
                 _mode: InvokeMode,
-            ) -> Result<(), KernelStatus> {
+            ) -> Result<InvocationPolicyDecision, KernelStatus> {
                 Err(KernelStatus::UnsupportedOperation)
+            }
+        }
+
+        impl InterfacePolicyAccess for OverBudget {
+            fn authorize(
+                &self,
+                _publication: EndpointPublication,
+                _request: InvocationRequest,
+                _attachments: &[TransferRequest],
+                _mode: InvokeMode,
+            ) -> Result<InvocationPolicyDecision, KernelStatus> {
+                let mut decision = policy_decision();
+                decision.operation_units = 17;
+                Ok(decision)
             }
         }
 
@@ -3898,6 +4008,18 @@ mod tests {
                 Deadline::new(1, 1),
             ),
             Err(KernelStatus::UnsupportedOperation)
+        );
+        assert_eq!(
+            ipc.invoke_start(
+                &mut caller_table,
+                &mut provider_table,
+                &mut objects,
+                &OverBudget,
+                &life,
+                invoke_request(caller, caller_endpoint, 7),
+                Deadline::new(1, 1),
+            ),
+            Err(KernelStatus::OperationDenied)
         );
         assert_eq!(caller_table.occupied(), occupied);
         drop(ipc);

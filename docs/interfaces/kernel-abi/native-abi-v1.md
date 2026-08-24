@@ -696,8 +696,9 @@ reserved bits 和 wire size。ABI-1 仍保持 `ACTIVE`，直到以下门全部�
    invocation grant digest、root delegation digest、完整 sealed charge owner 与不随
    Invocation 槽复用的 audit trace。第一跳固定成本 kernel audit capsule 已在 effect 前
    预留，并在 terminal 后按 trace sequence 排空；尚缺嵌套 DelegatedCall 的逐跳记录、
-   AUDIT-1 drain consumer/SYSTEM reserve/hash-chain/持久化，以及多维
-   BudgetSet/resource-charge 账本。
+   AUDIT-1 drain consumer/SYSTEM reserve/hash-chain/持久化。第一跳固定维度 BudgetSet、
+   actual operation-units handle check 与 per-origin/provider-policy reservation ledger 已
+   完成；尚缺 scheduler/MM/device 实际消费和 workspace 全局 resource authority 接线。
    0/1/2 production trap 已接线，但 Endpoint/Invocation/Reply composite arena 和
    immutable operation-policy registry 仍因 D114/C3 输入未就绪而 fail closed。production Thread
    也已经在 Ready publish 前 bind，并在

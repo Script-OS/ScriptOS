@@ -461,7 +461,8 @@ Send 已走同一 sealed caller / policy / FIFO 路径，但入队成功不等�
 Receive 也不签发 ReplyHandle。第一跳的固定成本 kernel audit capsule 已实现
 `Reserved -> Dispatched -> [Received] -> Terminal -> Drained`，并在任何可观察 effect 前
 fail closed；嵌套 `DelegatedCall` 的逐跳记录、AUDIT-1 drain consumer/SYSTEM reserve/
-hash-chain/持久化，以及多维 resource charge 账本尚未展开。formal `cap_invoke` 已能把 Endpoint
+hash-chain/持久化，以及跨 scheduler/MM/device 的实际 resource consumption 尚未展开。
+第一跳 `BudgetSet` 与 per-origin/provider-policy reservation ledger 已闭合。formal `cap_invoke` 已能把 Endpoint
 Start/Send/Receive 分进同一 IPC gate 并返回 `a0..a3`。host Blocking 融合等于
 InvokeStart → wait(Invocation.Terminal) → TakeResult；阻塞 Receive 等于
 wait(Endpoint.RequestAvailable) → Receive。`prepare_wait_many` 已能解析
@@ -547,7 +548,9 @@ BorrowScope/Move mobility、escrow/reservation operation 与 publish phase 都�
 hash：exact Endpoint ObjectRef/GrantCeiling、EndpointEpoch、InterfaceId/revision、
 OperationSet/InvocationPolicy、InvokeMode/OperationId、调用 deadline/revocation，以及每个
 attachment 的 resolved source ObjectRef、原 GrantCeiling、transfer mode 和收窄后的
-GrantBounds 都进入 canonical digest。inline/descriptor 业务 bytes 默认不进入安全审计摘要，
+GrantBounds 都进入 canonical digest；policy 返回的 actual operation units、四维 reservation、
+per-origin outstanding ceiling 与四维累计 ceiling 也必须进入同一 digest。inline/descriptor
+业务 bytes 默认不进入安全审计摘要，
 避免把 secret payload 变成可观察元数据；需要内容承诺的 interface 必须在自己的 schema 中
 显式提交 typed content digest。digest 是不可变调用事实，不允许 provider 或 payload 回填。
 
@@ -587,12 +590,45 @@ continuation/queue/reply reference 前把 result 与 terminal instant 写入同�
 
 capsule 记录 CallContext、exact sealed provider identity/Endpoint+epoch、publication 中的
 provider workspace/package、
-InterfaceId/revision、OperationId、InvokeMode、attachment count、dispatch/receive/terminal
-instant 和 transport/provider outcome，但不记录 inline words、descriptor words 或 result
+InterfaceId/revision、OperationSetId/InvocationPolicyId、OperationId/actual operation units、
+BudgetSet、InvokeMode、attachment count、dispatch/receive/terminal instant 和
+transport/provider outcome，但不记录 inline words、descriptor words 或 result
 payload。audit capacity 与 Invocation capacity 是两个分别可耗尽的 bounded resource；
 audit capsule 不足必须在任何 queue/attachment effect 前返回 `AuditUnavailable`，不能降级为
 无审计调用。这个 kernel buffer 只负责不可丢的固定成本事实和背压；SYSTEM reserve、
 privacy redaction、hash-chain、批量持久化与审计查询仍属于 AUDIT-1，不在微内核中复制策略。
+
+M1 的 `BudgetSet` 是 kernel-minted、固定维度的资源 reservation fact，当前维度固定为
+`cpu_ticks`、`resident_pages`、`io_bytes` 与 `io_queue_entries`。它与
+`GrantBounds.operation_budget_ceiling` 是两种不同的量：后者只在 exact
+`(HandleType, InterfaceRevision)` domain 内约束一次 operation 的 schema-defined units；
+前者约束该调用未来最多可归因的实际系统资源，任何维度都不能互换、借位或压成一个标量。
+`CallContext` 固化本次 reservation，provider 与未来的 direct handoff/scheduler/MM/device
+路径只能消费或继续收窄，不能在 Receive 后放大。
+
+immutable `InvocationPolicy` 对一次已授权 operation 返回 `operation_units`、本次
+`BudgetSet` reservation、per-origin outstanding ceiling 和每维累计 ceiling。kernel 从
+Endpoint publication 自行组成 charge domain
+`(provider workspace, provider package instance, invocation_policy_id)`，不能接受 payload
+自报 domain。charge owner 从 sealed origin 投影为 `(UserId, WorkspaceId,
+PackageInstanceId)`，故同一 package principal 不能靠生成多个 Process 绕过 outstanding
+上限；不同 provider policy domain 也不会误用彼此单位。同一 active domain/owner 后续看到
+不同 ceiling 是 immutable registry 自相矛盾，ledger 必须 fail closed，不能按较大值刷新
+已有账本；跨 idle 周期的稳定性由 boot generation 中 content-bound
+`invocation_policy_id` 及 immutable registry 保证，不能改成 provider 可变配置。
+`operation_units`、`cpu_ticks` reservation 和 outstanding ceiling 必须非零；四维
+reservation 必须逐维不超过累计 ceiling。即使 operation 最终只返回错误，也会消耗内核与
+provider CPU，不能用零 CPU reservation 制造“不计费调用”。
+
+resource ledger 与 `InvocationArena` 位于同一 authority gate。dispatch 固定先完成 policy
+求值与 handle operation-units 检查，再同时 preflight Invocation/audit/charge capacity；之后
+才允许创建 wait source、prepare attachment 和 enqueue。任何 enqueue 前失败都精确撤销
+reservation；任一 terminal winner 在写入 terminal audit fact 的同一 gate 内只归还一次，
+caller 提前 Close、provider death、Cancel、deadline、Reply 和 Send Receive 不能漏还或
+重复归还。额度不足返回 `ResourceExhausted` 且不消耗 audit trace sequence、不产生 queue/
+handle effect。这个 ledger 只闭合 IPC per-origin/provider-policy reservation；workspace 全局
+CPU/内存/I/O authority、已消费量和跨子系统结算仍由后续 resource control slice 接入，不能
+把“已预留上限”写成“资源已经消费”。
 
 provider 当前正在执行的身份仍由它自己的 `(UserId, WorkspaceId, PackageInstanceId, ProcessId)` 决定，不因接收调用而变成 origin。调用链下游的有效权限是以下集合的交集，而不是任一项的并集：
 

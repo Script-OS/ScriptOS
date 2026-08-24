@@ -6,7 +6,7 @@
 //! 组合；本模块不重复持有 HandleTable，也不实现 production trap dispatcher。
 
 use crate::capability::{HandleTableSnapshotId, ObjectAccess, ObjectRef};
-use crate::lifecycle::{PermitIssuer, SealedCaller};
+use crate::lifecycle::{ChargeOwner, PermitIssuer, SealedCaller};
 use crate::wait::{WaitCore, WaitObjectAccess, WaitSourceId, WakeBatch};
 use security::{Deadline, RevocationStamp, Rights};
 use shared::kernel_abi::{
@@ -51,6 +51,99 @@ pub struct AuditTraceId {
     pub sequence: u64,
 }
 
+/// Fixed-dimension reservation ceiling carried by one invocation. These units
+/// are not interchangeable and do not represent resources already consumed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InvocationBudgetSet {
+    pub cpu_ticks: u64,
+    pub resident_pages: u64,
+    pub io_bytes: u64,
+    pub io_queue_entries: u64,
+}
+
+impl InvocationBudgetSet {
+    pub const fn new(
+        cpu_ticks: u64,
+        resident_pages: u64,
+        io_bytes: u64,
+        io_queue_entries: u64,
+    ) -> Self {
+        Self {
+            cpu_ticks,
+            resident_pages,
+            io_bytes,
+            io_queue_entries,
+        }
+    }
+
+    fn checked_add(self, other: Self) -> Option<Self> {
+        Some(Self {
+            cpu_ticks: self.cpu_ticks.checked_add(other.cpu_ticks)?,
+            resident_pages: self.resident_pages.checked_add(other.resident_pages)?,
+            io_bytes: self.io_bytes.checked_add(other.io_bytes)?,
+            io_queue_entries: self.io_queue_entries.checked_add(other.io_queue_entries)?,
+        })
+    }
+
+    fn checked_sub(self, other: Self) -> Option<Self> {
+        Some(Self {
+            cpu_ticks: self.cpu_ticks.checked_sub(other.cpu_ticks)?,
+            resident_pages: self.resident_pages.checked_sub(other.resident_pages)?,
+            io_bytes: self.io_bytes.checked_sub(other.io_bytes)?,
+            io_queue_entries: self.io_queue_entries.checked_sub(other.io_queue_entries)?,
+        })
+    }
+
+    const fn fits_within(self, limit: Self) -> bool {
+        self.cpu_ticks <= limit.cpu_ticks
+            && self.resident_pages <= limit.resident_pages
+            && self.io_bytes <= limit.io_bytes
+            && self.io_queue_entries <= limit.io_queue_entries
+    }
+
+    const fn is_zero(self) -> bool {
+        self.cpu_ticks == 0
+            && self.resident_pages == 0
+            && self.io_bytes == 0
+            && self.io_queue_entries == 0
+    }
+}
+
+/// Trusted result of immutable operation-policy evaluation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InvocationPolicyDecision {
+    pub operation_units: u64,
+    pub reservation: InvocationBudgetSet,
+    pub per_origin_outstanding_limit: u32,
+    pub per_origin_budget_limit: InvocationBudgetSet,
+}
+
+impl InvocationPolicyDecision {
+    fn is_well_formed(self) -> bool {
+        self.operation_units != 0
+            && self.reservation.cpu_ticks != 0
+            && self.per_origin_outstanding_limit != 0
+            && self.reservation.fits_within(self.per_origin_budget_limit)
+    }
+}
+
+/// Kernel-composed accounting domain. The provider publication, not payload,
+/// supplies every field.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InvocationChargeDomain {
+    pub provider_package_instance_id: [u64; 2],
+    pub provider_workspace_id: [u64; 2],
+    pub invocation_policy_id: u64,
+}
+
+impl InvocationChargeDomain {
+    fn is_well_formed(self) -> bool {
+        self.provider_package_instance_id != [0; 2]
+            && self.provider_workspace_id != [0; 2]
+            && self.invocation_policy_id != 0
+    }
+}
+
 /// Fixed-size delegation provenance. Full hop records belong in the bounded
 /// audit stream; an Invocation never carries an unbounded principal array.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,6 +164,7 @@ pub struct CallContext {
     pub invocation_grant: InvocationGrantDigest,
     pub delegation: DelegationChain,
     pub charge_owner: SealedCaller,
+    pub budget: InvocationBudgetSet,
     pub audit_trace: AuditTraceId,
     pub deadline: Deadline,
     pub revocation: RevocationStamp,
@@ -85,6 +179,8 @@ pub struct InvocationAuditBinding {
     pub provider_workspace_id: [u64; 2],
     pub interface_id: [u64; 2],
     pub interface_revision: u32,
+    pub operation_set_id: u64,
+    pub invocation_policy_id: u64,
     pub mode: InvokeMode,
 }
 
@@ -101,6 +197,8 @@ impl InvocationAuditBinding {
             && self.provider_workspace_id == [self.provider_identity.workspace.raw(), 0]
             && self.interface_id != [0; 2]
             && self.interface_revision == request.expected_interface_revision
+            && self.operation_set_id != 0
+            && self.invocation_policy_id != 0
             && matches!(
                 (self.mode, expects_reply),
                 (InvokeMode::Start, true) | (InvokeMode::Send, false)
@@ -128,7 +226,10 @@ pub struct InvocationAuditRecord {
     pub provider_workspace_id: [u64; 2],
     pub interface_id: [u64; 2],
     pub interface_revision: u32,
+    pub operation_set_id: u64,
+    pub invocation_policy_id: u64,
     pub operation: OperationId,
+    pub operation_units: u64,
     pub mode: InvokeMode,
     pub request_attachment_count: u8,
     pub dispatched_at: Deadline,
@@ -144,6 +245,7 @@ struct InvocationAuditDraft {
     endpoint_epoch: u64,
     binding: InvocationAuditBinding,
     operation: OperationId,
+    operation_units: u64,
     request_attachment_count: u8,
 }
 
@@ -231,6 +333,8 @@ pub struct InvocationBinding {
     pub deadline: Deadline,
     pub revocation: RevocationStamp,
     pub request: InvocationRequest,
+    pub charge_domain: InvocationChargeDomain,
+    pub policy: InvocationPolicyDecision,
     pub audit: InvocationAuditBinding,
     /// `true` 为 Invoke：caller 将持有 InvocationHandle，Receive 铸造 ReplyHandle。
     /// `false` 为 Send：入队成功即对 caller 完成，对象只由 continuation 与 queue 持有。
@@ -264,6 +368,7 @@ fn first_hop_context(
             digest,
         },
         charge_owner: binding.caller,
+        budget: binding.policy.reservation,
         audit_trace,
         deadline: binding.deadline,
         revocation: binding.revocation,
@@ -332,12 +437,58 @@ enum InvocationState {
     Terminal(InvocationResult),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct InvocationChargeKey {
+    owner: ChargeOwner,
+    domain: InvocationChargeDomain,
+}
+
+impl InvocationChargeKey {
+    fn from_binding(binding: InvocationBinding) -> Self {
+        Self {
+            owner: ChargeOwner {
+                user: binding.caller.user,
+                workspace: binding.caller.workspace,
+                package_instance: binding.caller.package_instance,
+            },
+            domain: binding.charge_domain,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum InvocationChargeSlot {
+    Vacant,
+    Active {
+        key: InvocationChargeKey,
+        outstanding_limit: u32,
+        budget_limit: InvocationBudgetSet,
+        outstanding: u32,
+        reserved: InvocationBudgetSet,
+    },
+}
+
+impl InvocationChargeSlot {
+    const fn vacant() -> Self {
+        Self::Vacant
+    }
+}
+
+#[derive(Clone, Copy)]
+struct ChargeReservationPlan {
+    slot: usize,
+    key: InvocationChargeKey,
+    policy: InvocationPolicyDecision,
+}
+
 #[derive(Clone, Copy)]
 struct LiveInvocation {
     generation: u32,
     call: CallId,
     context: CallContext,
     audit_slot: usize,
+    charge_slot: usize,
+    charge_key: InvocationChargeKey,
     provider: ObjectRef,
     endpoint: ObjectRef,
     endpoint_epoch: u64,
@@ -373,6 +524,7 @@ impl InvocationSlot {
 pub struct InvocationArena<const N: usize> {
     slots: [InvocationSlot; N],
     audit_slots: [InvocationAuditSlot; N],
+    charge_slots: [InvocationChargeSlot; N],
     next_audit_trace_sequence: u64,
 }
 
@@ -381,6 +533,7 @@ impl<const N: usize> InvocationArena<N> {
         Self {
             slots: [InvocationSlot::fresh(); N],
             audit_slots: [InvocationAuditSlot::vacant(); N],
+            charge_slots: [InvocationChargeSlot::vacant(); N],
             next_audit_trace_sequence: 1,
         }
     }
@@ -461,6 +614,146 @@ impl<
         Self { arena, waits }
     }
 
+    fn preflight_charge_reservation(
+        &self,
+        key: InvocationChargeKey,
+        policy: InvocationPolicyDecision,
+    ) -> Result<ChargeReservationPlan, KernelStatus> {
+        let mut matched = None;
+        for (slot, state) in self.arena.charge_slots.iter().enumerate() {
+            let InvocationChargeSlot::Active {
+                key: found_key,
+                outstanding_limit,
+                budget_limit,
+                outstanding,
+                reserved,
+            } = *state
+            else {
+                continue;
+            };
+            if found_key != key {
+                continue;
+            }
+            if matched.is_some()
+                || outstanding_limit != policy.per_origin_outstanding_limit
+                || budget_limit != policy.per_origin_budget_limit
+            {
+                return Err(KernelStatus::OperationDenied);
+            }
+            let next_outstanding = outstanding
+                .checked_add(1)
+                .ok_or(KernelStatus::ResourceExhausted)?;
+            let next_reserved = reserved
+                .checked_add(policy.reservation)
+                .ok_or(KernelStatus::ResourceExhausted)?;
+            if next_outstanding > outstanding_limit || !next_reserved.fits_within(budget_limit) {
+                return Err(KernelStatus::ResourceExhausted);
+            }
+            matched = Some(slot);
+        }
+        let slot = match matched {
+            Some(slot) => slot,
+            None => self
+                .arena
+                .charge_slots
+                .iter()
+                .position(|slot| matches!(slot, InvocationChargeSlot::Vacant))
+                .ok_or(KernelStatus::ResourceExhausted)?,
+        };
+        Ok(ChargeReservationPlan { slot, key, policy })
+    }
+
+    fn commit_charge_reservation(&mut self, plan: ChargeReservationPlan) {
+        self.arena.charge_slots[plan.slot] = match self.arena.charge_slots[plan.slot] {
+            InvocationChargeSlot::Vacant => InvocationChargeSlot::Active {
+                key: plan.key,
+                outstanding_limit: plan.policy.per_origin_outstanding_limit,
+                budget_limit: plan.policy.per_origin_budget_limit,
+                outstanding: 1,
+                reserved: plan.policy.reservation,
+            },
+            InvocationChargeSlot::Active {
+                key,
+                outstanding_limit,
+                budget_limit,
+                outstanding,
+                reserved,
+            } => {
+                assert_eq!(key, plan.key, "preflighted charge slot changed under gate");
+                assert_eq!(
+                    outstanding_limit, plan.policy.per_origin_outstanding_limit,
+                    "immutable charge outstanding ceiling changed under gate"
+                );
+                assert_eq!(
+                    budget_limit, plan.policy.per_origin_budget_limit,
+                    "immutable charge budget ceiling changed under gate"
+                );
+                InvocationChargeSlot::Active {
+                    key,
+                    outstanding_limit,
+                    budget_limit,
+                    outstanding: outstanding
+                        .checked_add(1)
+                        .expect("preflighted outstanding reservation must fit"),
+                    reserved: reserved
+                        .checked_add(plan.policy.reservation)
+                        .expect("preflighted resource reservation must fit"),
+                }
+            }
+        };
+    }
+
+    fn preflight_charge_release(&self, live: LiveInvocation) -> Result<(), KernelStatus> {
+        match self.arena.charge_slots.get(live.charge_slot).copied() {
+            Some(InvocationChargeSlot::Active {
+                key,
+                outstanding,
+                reserved,
+                ..
+            }) if key == live.charge_key
+                && outstanding != 0
+                && reserved.checked_sub(live.context.budget).is_some() =>
+            {
+                Ok(())
+            }
+            Some(InvocationChargeSlot::Vacant | InvocationChargeSlot::Active { .. }) | None => {
+                Err(KernelStatus::OperationDenied)
+            }
+        }
+    }
+
+    fn commit_charge_release(&mut self, live: LiveInvocation) {
+        let InvocationChargeSlot::Active {
+            key,
+            outstanding_limit,
+            budget_limit,
+            outstanding,
+            reserved,
+        } = self.arena.charge_slots[live.charge_slot]
+        else {
+            unreachable!("preflighted charge slot must remain active under gate")
+        };
+        let next_outstanding = outstanding - 1;
+        let next_reserved = reserved
+            .checked_sub(live.context.budget)
+            .expect("preflighted charge release must not underflow");
+        self.arena.charge_slots[live.charge_slot] = if next_outstanding == 0 {
+            assert!(
+                next_reserved.is_zero(),
+                "last outstanding invocation must release the complete reservation"
+            );
+            InvocationChargeSlot::Vacant
+        } else {
+            InvocationChargeSlot::Active {
+                key,
+                outstanding_limit,
+                budget_limit,
+                outstanding: next_outstanding,
+                reserved: next_reserved,
+            }
+        };
+    }
+
     /// 创建时同时分配 wait source。Invoke 的两个初始引用属于将要发布给 caller 的
     /// InvocationHandle 与 Pending continuation；Send 只有 continuation，因为 caller
     /// 不会得到 InvocationHandle。source pool 耗尽时 arena 不变。
@@ -476,6 +769,16 @@ impl<
             return Err(KernelStatus::InvalidDescriptor);
         }
         if !binding.request.is_well_formed() {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        if !binding.charge_domain.is_well_formed() || !binding.policy.is_well_formed() {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        if binding.charge_domain.provider_package_instance_id
+            != binding.audit.provider_package_instance_id
+            || binding.charge_domain.provider_workspace_id != binding.audit.provider_workspace_id
+            || binding.charge_domain.invocation_policy_id != binding.audit.invocation_policy_id
+        {
             return Err(KernelStatus::InvalidDescriptor);
         }
         if !binding
@@ -505,11 +808,14 @@ impl<
             .iter()
             .position(|slot| matches!(slot, InvocationAuditSlot::Vacant))
             .ok_or(KernelStatus::AuditUnavailable)?;
+        let charge_key = InvocationChargeKey::from_binding(binding);
+        let charge_plan = self.preflight_charge_reservation(charge_key, binding.policy)?;
         let generation = match self.arena.slots[slot] {
             InvocationSlot::Vacant { next_generation } => next_generation,
             InvocationSlot::Live(_) | InvocationSlot::Retired => unreachable!(),
         };
         let wait_source = self.waits.create_source()?;
+        self.commit_charge_reservation(charge_plan);
         let call = CallId {
             slot: slot as u32,
             generation,
@@ -530,6 +836,7 @@ impl<
             endpoint_epoch: binding.endpoint_epoch,
             binding: binding.audit,
             operation: binding.request.operation,
+            operation_units: binding.policy.operation_units,
             request_attachment_count: binding.request.attachment_count,
         });
         self.arena.slots[slot] = InvocationSlot::Live(LiveInvocation {
@@ -537,6 +844,8 @@ impl<
             call,
             context,
             audit_slot,
+            charge_slot: charge_plan.slot,
+            charge_key,
             provider: binding.provider,
             endpoint: binding.endpoint,
             endpoint_epoch: binding.endpoint_epoch,
@@ -890,6 +1199,7 @@ impl<
             | InvocationAuditSlot::Dispatched(_)
             | InvocationAuditSlot::Terminal(_) => return Err(KernelStatus::OperationDenied),
         };
+        self.preflight_charge_release(live)?;
 
         // 首次 terminal publish 把 source sequence 从 0 推到 1；所有可失败验证均已
         // 在此前完成。联合 gate 使 waiter 不会观察到“ready 但对象仍 Pending”。
@@ -914,7 +1224,10 @@ impl<
                 provider_workspace_id: audit.draft.binding.provider_workspace_id,
                 interface_id: audit.draft.binding.interface_id,
                 interface_revision: audit.draft.binding.interface_revision,
+                operation_set_id: audit.draft.binding.operation_set_id,
+                invocation_policy_id: audit.draft.binding.invocation_policy_id,
                 operation: audit.draft.operation,
+                operation_units: audit.draft.operation_units,
                 mode: audit.draft.binding.mode,
                 request_attachment_count: audit.draft.request_attachment_count,
                 dispatched_at: audit.dispatched_at,
@@ -926,6 +1239,7 @@ impl<
                     result_attachment_count: result.attachment_count,
                 },
             });
+        self.commit_charge_release(live);
 
         if terminal.references == 0 {
             wakes.extend(self.destroy_zero_ref(slot)?);
@@ -952,9 +1266,11 @@ impl<
         ) {
             return Err(KernelStatus::OperationDenied);
         }
+        self.preflight_charge_release(live)?;
         let wakes = self.waits.destroy_source(live.wait_source)?;
         debug_assert!(wakes.as_slice().is_empty());
         self.arena.audit_slots[audit_slot] = InvocationAuditSlot::Vacant;
+        self.commit_charge_release(live);
         self.arena.slots[slot] = if live.generation == u32::MAX {
             InvocationSlot::Retired
         } else {
@@ -1143,12 +1459,25 @@ mod tests {
             endpoint_epoch,
             deadline,
             revocation: revocation(),
+            charge_domain: InvocationChargeDomain {
+                provider_package_instance_id: [3, 0],
+                provider_workspace_id: [2, 0],
+                invocation_policy_id: 11,
+            },
+            policy: InvocationPolicyDecision {
+                operation_units: 1,
+                reservation: InvocationBudgetSet::new(10, 1, 64, 1),
+                per_origin_outstanding_limit: 4,
+                per_origin_budget_limit: InvocationBudgetSet::new(40, 4, 256, 4),
+            },
             audit: InvocationAuditBinding {
                 provider_identity: sealed(provider),
                 provider_package_instance_id: [3, 0],
                 provider_workspace_id: [2, 0],
                 interface_id: [7, 0],
                 interface_revision: 1,
+                operation_set_id: 10,
+                invocation_policy_id: 11,
                 mode: InvokeMode::Start,
             },
             expects_reply: true,
@@ -1210,6 +1539,12 @@ mod tests {
         forged_provider.audit.provider_identity = sealed(caller);
         assert_eq!(
             authority.create(forged_provider, Deadline::new(1, 6)),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        let mut zero_cpu = binding(caller, provider, endpoint, 9, Deadline::new(100, 6));
+        zero_cpu.policy.reservation.cpu_ticks = 0;
+        assert_eq!(
+            authority.create(zero_cpu, Deadline::new(1, 6)),
             Err(KernelStatus::InvalidDescriptor)
         );
         assert_eq!(authority.audit_occupancy(), 0);
@@ -1309,6 +1644,7 @@ mod tests {
         assert_eq!(first_context.origin, expected.caller);
         assert_eq!(first_context.current_sender, expected.caller);
         assert_eq!(first_context.charge_owner, expected.caller);
+        assert_eq!(first_context.budget, expected.policy.reservation);
         assert_eq!(first_context.caller_table, expected.caller_table);
         assert_eq!(first_context.invocation_grant, expected.invocation_grant);
         assert_eq!(first_context.delegation.depth, 0);
@@ -1404,8 +1740,12 @@ mod tests {
         assert_eq!(record.provider_workspace_id, [2, 0]);
         assert_eq!(record.interface_id, [7, 0]);
         assert_eq!(record.interface_revision, 1);
+        assert_eq!(record.operation_set_id, 10);
+        assert_eq!(record.invocation_policy_id, 11);
         assert_eq!(record.operation, OperationId(7));
+        assert_eq!(record.operation_units, 1);
         assert_eq!(record.mode, InvokeMode::Start);
+        assert_eq!(record.context.budget, expected.policy.reservation);
         assert_eq!(record.request_attachment_count, 0);
         assert_eq!(record.dispatched_at, Deadline::new(2, 6));
         assert_eq!(record.received_at, Some(Deadline::new(3, 6)));
@@ -1424,6 +1764,67 @@ mod tests {
             authority.call_context(next).unwrap().audit_trace.sequence,
             2
         );
+    }
+
+    #[test]
+    fn per_origin_resource_reservation_cannot_be_bypassed_by_another_process() {
+        let mut arena = Arena::new();
+        let mut waits = Core::new();
+        let caller = object(HandleType::Process, 1);
+        let sibling_process = object(HandleType::Process, 4);
+        let provider = object(HandleType::Process, 2);
+        let endpoint = object(HandleType::Endpoint, 3);
+        let mut limited = binding(caller, provider, endpoint, 9, Deadline::new(100, 6));
+        limited.policy.per_origin_outstanding_limit = 1;
+        limited.policy.per_origin_budget_limit = InvocationBudgetSet::new(20, 2, 128, 2);
+        let mut sibling = limited;
+        sibling.caller = sealed(sibling_process);
+        let mut authority = InvocationAuthority::new(&mut arena, &mut waits);
+
+        let first = authority.create(limited, Deadline::new(1, 6)).unwrap();
+        assert_eq!(
+            authority.create(sibling, Deadline::new(2, 6)),
+            Err(KernelStatus::ResourceExhausted)
+        );
+        assert_eq!(authority.audit_occupancy(), 1);
+        authority
+            .publish_dispatched(first, Deadline::new(2, 6))
+            .unwrap();
+        authority.cancel(first, Deadline::new(3, 6)).unwrap();
+        authority.release(first);
+
+        let after_terminal = authority.create(sibling, Deadline::new(4, 6)).unwrap();
+        assert_eq!(
+            authority
+                .call_context(after_terminal)
+                .unwrap()
+                .audit_trace
+                .sequence,
+            2
+        );
+        authority.abort_unpublished_create(after_terminal).unwrap();
+
+        let mut dimension_limited = limited;
+        dimension_limited.policy.per_origin_outstanding_limit = 2;
+        dimension_limited.policy.per_origin_budget_limit = limited.policy.reservation;
+        let mut dimension_sibling = dimension_limited;
+        dimension_sibling.caller = sealed(sibling_process);
+        let dimension_first = authority
+            .create(dimension_limited, Deadline::new(5, 6))
+            .unwrap();
+
+        let mut inconsistent = dimension_sibling;
+        inconsistent.policy.per_origin_budget_limit = InvocationBudgetSet::new(20, 2, 128, 2);
+        assert_eq!(
+            authority.create(inconsistent, Deadline::new(6, 6)),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(
+            authority.create(dimension_sibling, Deadline::new(6, 6)),
+            Err(KernelStatus::ResourceExhausted)
+        );
+        authority.abort_unpublished_create(dimension_first).unwrap();
+        assert_eq!(authority.audit_occupancy(), 1);
     }
 
     #[test]
