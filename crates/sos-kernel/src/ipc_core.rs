@@ -10,8 +10,8 @@ use crate::capability::{
     commit_result_attachment_delivery, dispatch_cap_invoke, preflight_request_attachment_delivery,
     preflight_result_attachment_delivery, prepare_request_attachments, prepare_result_attachments,
     publish_request_attachments, publish_result_attachments, read_invocation_descriptor,
-    release_request_attachments, release_result_attachments, HandleTable, ObjectAccess, ObjectRef,
-    TransferRequest,
+    release_request_attachments, release_result_attachments, Capability, HandleTable, ObjectAccess,
+    ObjectRef, TransferRequest,
 };
 use crate::endpoint::{
     EndpointArena, EndpointAuthority, EndpointPublication, PublicationPermitArena,
@@ -19,11 +19,11 @@ use crate::endpoint::{
     ENDPOINT_SEND,
 };
 use crate::invocation::{
-    CallId, InvocationArena, InvocationAuthority, InvocationBinding, InvocationRequest,
-    InvocationResult, INVOCATION_CANCEL, INVOCATION_TAKE_RESULT, INVOCATION_TERMINAL,
-    INVOCATION_WAIT,
+    CallContext, CallId, InvocationArena, InvocationAuthority, InvocationBinding,
+    InvocationGrantDigest, InvocationRequest, InvocationResult, INVOCATION_CANCEL,
+    INVOCATION_TAKE_RESULT, INVOCATION_TERMINAL, INVOCATION_WAIT,
 };
-use crate::lifecycle::{CallerIdentityAccess, SealedCaller};
+use crate::lifecycle::CallerIdentityAccess;
 use crate::reply::{ReplyArena, REPLY_USE};
 use crate::wait::{
     CancelCause, ThreadKey, WaitCommit, WaitCore, WaitId, WaitObjectAccess, WaitSpec, WaitStart,
@@ -35,18 +35,6 @@ use shared::kernel_abi::{
     WaitControlRequest, MAX_DESCRIPTOR_WORDS, MAX_HANDLE_ATTACHMENTS, MAX_INLINE_WORDS,
 };
 
-/// 一次 dispatch 的内核盖章调用上下文。身份来自 StartCommit，不来自 payload。
-/// 第一跳 origin 与 current_sender 相同；delegation/audit 链尚未展开。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct CallContext {
-    pub call: CallId,
-    pub origin: SealedCaller,
-    pub current_sender: SealedCaller,
-    pub charge_owner: ObjectRef,
-    pub deadline: Deadline,
-    pub revocation: RevocationStamp,
-}
-
 /// immutable operation-set registry 的内核侧查询 facet。实现只能查询 publication 已
 /// 绑定的 exact fact，不得在稳态调用中重新按名字/最新版求解 provider。
 pub trait InterfacePolicyAccess {
@@ -57,6 +45,92 @@ pub trait InterfacePolicyAccess {
         attachments: &[TransferRequest],
         mode: InvokeMode,
     ) -> Result<(), KernelStatus>;
+}
+
+#[allow(clippy::too_many_arguments)]
+fn invocation_grant_digest<const HANDLES: usize>(
+    table: &HandleTable<HANDLES>,
+    endpoint: Capability,
+    endpoint_epoch: u64,
+    endpoint_revocation: RevocationStamp,
+    required_right: Rights,
+    descriptor: RawHandle,
+    publication: EndpointPublication,
+    request: InvocationRequest,
+    attachments: &[TransferRequest],
+    mode: InvokeMode,
+    deadline: Deadline,
+    invocation_revocation: RevocationStamp,
+) -> Result<InvocationGrantDigest, KernelStatus> {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"ScriptOS InvocationGrant v1\0");
+    hash_capability_grant(&mut hasher, endpoint);
+    hasher.update(&endpoint_epoch.to_le_bytes());
+    hasher.update(&endpoint_revocation.authority.to_le_bytes());
+    hasher.update(&endpoint_revocation.epoch.to_le_bytes());
+    hasher.update(&required_right.bits().to_le_bytes());
+    for word in publication.package_instance_id {
+        hasher.update(&word.to_le_bytes());
+    }
+    for word in publication.workspace_id {
+        hasher.update(&word.to_le_bytes());
+    }
+    for word in publication.interface_id {
+        hasher.update(&word.to_le_bytes());
+    }
+    hasher.update(&publication.interface_revision.to_le_bytes());
+    hasher.update(&publication.operation_set_id.to_le_bytes());
+    hasher.update(&publication.invocation_policy_id.to_le_bytes());
+    hasher.update(&[mode as u8]);
+    hasher.update(&request.expected_interface_revision.to_le_bytes());
+    hasher.update(&request.operation.0.to_le_bytes());
+    hasher.update(&[request.inline_count]);
+    hasher.update(&request.descriptor_word_count.to_le_bytes());
+    hasher.update(&[request.attachment_count]);
+    hasher.update(&deadline.ticks.to_le_bytes());
+    hasher.update(&deadline.clock_epoch.to_le_bytes());
+    hasher.update(&invocation_revocation.authority.to_le_bytes());
+    hasher.update(&invocation_revocation.epoch.to_le_bytes());
+
+    if descriptor == RawHandle::INVALID {
+        hasher.update(&[0]);
+    } else {
+        let parts = descriptor.decode().ok_or(KernelStatus::InvalidHandle)?;
+        let capability = *table.resolve(descriptor, parts.kind, Rights::NONE)?;
+        hasher.update(&[1]);
+        hash_capability_grant(&mut hasher, capability);
+    }
+    hasher.update(&(attachments.len() as u64).to_le_bytes());
+    for transfer in attachments {
+        let parts = transfer
+            .source
+            .decode()
+            .ok_or(KernelStatus::InvalidHandle)?;
+        let capability = *table.resolve(transfer.source, parts.kind, Rights::NONE)?;
+        hash_capability_grant(&mut hasher, capability);
+        hasher.update(&[transfer.mode as u8]);
+        hash_grant_bounds(&mut hasher, transfer.requested);
+    }
+    Ok(InvocationGrantDigest::from_authority(
+        *hasher.finalize().as_bytes(),
+    ))
+}
+
+fn hash_capability_grant(hasher: &mut blake3::Hasher, capability: Capability) {
+    hasher.update(&(capability.object.kind as u16).to_le_bytes());
+    hasher.update(&capability.object.slot.to_le_bytes());
+    hasher.update(&capability.object.generation.to_le_bytes());
+    hash_grant_bounds(hasher, capability.grant.bounds);
+    hasher.update(&capability.grant.revocation.authority.to_le_bytes());
+    hasher.update(&capability.grant.revocation.epoch.to_le_bytes());
+}
+
+fn hash_grant_bounds(hasher: &mut blake3::Hasher, bounds: GrantBounds) {
+    hasher.update(&bounds.rights.bits().to_le_bytes());
+    hasher.update(&bounds.deadline.ticks.to_le_bytes());
+    hasher.update(&bounds.deadline.clock_epoch.to_le_bytes());
+    hasher.update(&bounds.operation_budget_ceiling.to_le_bytes());
+    hasher.update(&[bounds.delegation_depth]);
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -828,12 +902,29 @@ impl<
         let mut immutable_request = request.request;
         immutable_request.set_descriptor_words(descriptor_words)?;
         policy.authorize(route.publication, immutable_request, attachments, mode)?;
+        let caller_table_snapshot = caller_table.snapshot_id();
+        let invocation_grant = invocation_grant_digest(
+            caller_table,
+            endpoint_capability,
+            route.endpoint_epoch,
+            endpoint_revocation,
+            required_right,
+            request.descriptor,
+            route.publication,
+            immutable_request,
+            attachments,
+            mode,
+            request.deadline,
+            request.invocation_revocation,
+        )?;
 
         let invocation = {
             let mut invocation_authority = InvocationAuthority::new(self.invocations, self.waits);
             let invocation = invocation_authority.create(
                 InvocationBinding {
                     caller: caller_identity,
+                    caller_table: caller_table_snapshot,
+                    invocation_grant,
                     provider: route.provider,
                     endpoint: endpoint_capability.object,
                     endpoint_epoch: route.endpoint_epoch,
@@ -1034,13 +1125,12 @@ impl<
                     };
                 }
             }
-            let (binding, request, origin, revocation) = {
+            let (binding, request, context) = {
                 let invocation_authority = InvocationAuthority::new(self.invocations, self.waits);
                 (
                     invocation_authority.reply_binding(invocation)?,
                     invocation_authority.request(invocation)?,
-                    invocation_authority.caller_identity(invocation)?,
-                    self.invocations.current_revocation(invocation)?,
+                    invocation_authority.call_context(invocation)?,
                 )
             };
             if request.attachment_count != 0 {
@@ -1145,14 +1235,7 @@ impl<
                 reply: reply_handle,
                 call: binding.call,
                 caller: binding.caller,
-                context: CallContext {
-                    call: binding.call,
-                    origin,
-                    current_sender: origin,
-                    charge_owner: origin.process,
-                    deadline: binding.deadline,
-                    revocation,
-                },
+                context,
                 request,
                 attachment_count,
                 attachments,
@@ -2270,6 +2353,101 @@ mod tests {
         request
     }
 
+    #[test]
+    fn invocation_grant_digest_binds_authority_but_not_secret_payload_words() {
+        let mut table = Table::new();
+        let endpoint_object = object(HandleType::Endpoint, 40);
+        let endpoint_revocation = RevocationStamp::new(20, 1);
+        let endpoint_handle = table
+            .issue(
+                endpoint_object,
+                grant(
+                    Rights::from_bits(ENDPOINT_INVOKE.bits() | ENDPOINT_SEND.bits()),
+                    Deadline::new(200, 1),
+                    endpoint_revocation,
+                ),
+            )
+            .unwrap();
+        let descriptor = table
+            .issue(
+                object(HandleType::Buffer, 41),
+                grant(
+                    Rights::from_bits(1),
+                    Deadline::new(200, 1),
+                    RevocationStamp::new(21, 1),
+                ),
+            )
+            .unwrap();
+        let source = table
+            .issue(
+                object(HandleType::File, 42),
+                grant(
+                    Rights::from_bits(1),
+                    Deadline::new(200, 1),
+                    RevocationStamp::new(22, 1),
+                ),
+            )
+            .unwrap();
+        let endpoint = *table
+            .resolve(endpoint_handle, HandleType::Endpoint, ENDPOINT_INVOKE)
+            .unwrap();
+        let mut invocation_request = request();
+        invocation_request.descriptor_word_count = 1;
+        invocation_request.descriptor_words[0] = 0xDEAD_BEEF;
+        invocation_request.attachment_count = 1;
+        let transfer = TransferRequest {
+            source,
+            mode: TransferMode::Delegate,
+            requested: GrantBounds::new(Rights::from_bits(1), Deadline::new(100, 1), 8, 0),
+        };
+        let digest = |endpoint_epoch, required_right, request, transfer| {
+            invocation_grant_digest(
+                &table,
+                endpoint,
+                endpoint_epoch,
+                endpoint_revocation,
+                required_right,
+                descriptor,
+                publication_for(30),
+                request,
+                &[transfer],
+                InvokeMode::Start,
+                Deadline::new(100, 1),
+                RevocationStamp::new(30, 1),
+            )
+            .unwrap()
+        };
+        let baseline = digest(7, ENDPOINT_INVOKE, invocation_request, transfer);
+
+        let mut different_payload = invocation_request;
+        different_payload.inline[0] ^= u64::MAX;
+        different_payload.descriptor_words[0] ^= u64::MAX;
+        assert_eq!(
+            digest(7, ENDPOINT_INVOKE, different_payload, transfer),
+            baseline
+        );
+        assert_ne!(
+            digest(8, ENDPOINT_INVOKE, invocation_request, transfer),
+            baseline
+        );
+        assert_ne!(
+            digest(7, ENDPOINT_SEND, invocation_request, transfer),
+            baseline
+        );
+        let mut different_operation = invocation_request;
+        different_operation.operation = OperationId(43);
+        assert_ne!(
+            digest(7, ENDPOINT_INVOKE, different_operation, transfer),
+            baseline
+        );
+        let mut narrower_transfer = transfer;
+        narrower_transfer.requested.operation_budget_ceiling = 7;
+        assert_ne!(
+            digest(7, ENDPOINT_INVOKE, invocation_request, narrower_transfer),
+            baseline
+        );
+    }
+
     fn setup_endpoint(
         endpoints: &mut Endpoints,
         waits: &mut Core,
@@ -2358,6 +2536,7 @@ mod tests {
             provider,
             &life,
         );
+        let caller_snapshot = caller_table.snapshot_id();
         let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
 
         let started = ipc
@@ -2396,7 +2575,13 @@ mod tests {
         assert_eq!(observed_caller, caller);
         assert_eq!(context.origin.process, caller);
         assert_eq!(context.current_sender.process, caller);
-        assert_eq!(context.charge_owner, caller);
+        assert_eq!(context.charge_owner, context.origin);
+        assert_eq!(context.caller_table, caller_snapshot);
+        assert_ne!(context.caller_table, caller_table.snapshot_id());
+        assert_ne!(context.invocation_grant.bytes(), [0; 32]);
+        assert_eq!(context.delegation.depth, 0);
+        assert_eq!(context.delegation.parent_call, None);
+        assert_eq!(context.audit_trace.sequence, 1);
         assert_eq!(
             context.origin.package_instance,
             crate::lifecycle::PackageInstanceId::new(30).unwrap()
@@ -3758,7 +3943,7 @@ mod tests {
         assert_eq!(observed_caller, caller);
         assert_eq!(context.origin.process, caller);
         assert_eq!(context.current_sender.process, caller);
-        assert_eq!(context.charge_owner, caller);
+        assert_eq!(context.charge_owner, context.origin);
         assert_eq!(observed_request, request());
         assert!(matches!(
             ipc.receive(

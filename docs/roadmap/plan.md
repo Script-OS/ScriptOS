@@ -455,7 +455,7 @@ IMPLEMENTED 证据，不构成第二条执行主线。任何新增 ACTIVE 任务
 ### IPC-1 EndpointHandle capability IPC
 
 - **Status**：`ACTIVE`
-- **Progress（2026-08-20，capability slow-path 纵切）**：
+- **Progress（2026-08-24，capability slow-path 纵切）**：
   - 已建立 fixed-capacity、typed generational `InvocationArena`。`CallId` 由内核对象
     exact slot/generation 产生；对象同时绑定 caller Process、provider Process、
     Endpoint ObjectRef、非零 EndpointEpoch、有限 BootMonotonic deadline 与
@@ -535,18 +535,20 @@ IMPLEMENTED 证据，不构成第二条执行主线。任何新增 ACTIVE 任务
     delivery status、释放整组 reservation 并一次性消费。caller 在 Reply 前关闭全部
     observer 时，成功 Move 仍提交后立即释放；最后一个 InvocationHandle 在领取前 Close
     也释放结果，通用 meta Close 与 Process close_all 均不能绕过该清理规则。
-  - 5 个 Invocation test 覆盖真实 Waiting 唤醒一次、duplicate handle 生命周期、
+  - Invocation 对抗测试覆盖真实 Waiting 唤醒一次、duplicate handle 生命周期、
     Close 不 Cancel、reply/cancel/deadline/provider-death 竞争、伪造 provider/epoch、
     缺失 Wait right/非法 interest、创建过期/跨 epoch 无副作用，以及 Send 的
-    continuation-only 引用与禁止 Reply；连同 AUTH/WAIT、
-    6 个 Endpoint lifecycle/queue test 和 33 个 composite IPC test，当前 kernel
-    library 为 IPC/AUTH/WAIT 测试；LIFE-1 另有 StartCommit/D90 与 SealedCaller 测试。
-    shared library 为 14 tests，并通过 library `-D warnings`
-    Clippy。
+    continuation-only 引用与禁止 Reply；连同 AUTH/WAIT、Endpoint lifecycle/queue、
+    composite IPC 和 LIFE-1 的 StartCommit/D90/SealedCaller 测试，共同进入 kernel
+    library gate，手册不固定容易漂移的测试数目。
   - InvokeStart 已要求 `CallerIdentityAccess`：只有 Live StartCommit 的
-    `SealedCaller` 能进入 Invocation；Receive 交付 `CallContext`（第一跳 origin
-    = current_sender，charge_owner = origin process）。猜 Process 槽在 lookup
-    失败，不进入队列。
+    `SealedCaller` 能进入 Invocation；Receive 交付的不可变 `CallContext` 已绑定第一跳
+    origin/current_sender、完整 sealed charge owner、调用前 content-addressed
+    HandleTable snapshot、exact endpoint/publication/operation/attachment grant digest、
+    root delegation digest 与独立 audit trace。snapshot 覆盖 slot generation、完整
+    grant 与 staging phase；事务精确 rollback 恢复同一 snapshot。Invocation slot
+    recycle 不复用 trace sequence，sequence 耗尽 fail closed。猜 Process 槽在 lookup
+    失败，不进入队列，这些字段也不接受 payload 回填。
   - Endpoint publish 已消费 Assembler/BootServiceSet 一次性 `PublicationPermit`：
     package/workspace 必须匹配 provider 的 StartCommit 身份，重复消费返回原
     epoch。IpcAuthority 组合测试已走该路径；低层 `publish` 不再作为组合层入口。
@@ -565,7 +567,8 @@ IMPLEMENTED 证据，不构成第二条执行主线。任何新增 ACTIVE 任务
     走同一 WaitCore/Invocation terminal。阻塞 Receive 融合等于 wait(Endpoint
     readiness) → Receive。生产 `cap_invoke` Blocking 仍不得把
     挂起的 Thread 伪装成 syscall 已返回。
-  - 尚未完成：delegation/audit/resource-charge 全量 CallContext、生产
+  - 尚未完成：嵌套 `DelegatedCall`、bounded audit sink、BudgetSet/per-origin
+    resource-charge reservation，生产
     Process-table/object authority 与 trap 接线、资源归因/reclaim
     reserve、direct handoff 与 T4/T5 竞争。因此当前只表示 IPC-1 已开始，不表示
     生产 IPC 或 Native ABI runtime 已切换。

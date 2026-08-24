@@ -302,8 +302,10 @@ Invocation terminal 与 Move/Delegate publish 收束在同一 composite gate，�
 object-level one-shot `TakeResult` 取得。trusted provider 目前仍只由 exact Process
 ObjectRef 表达，caller/provider HandleTable 也仍由 host composite 调用者传入，
 还没有从完整 ExecutionContext 与 production Process registry 自动导出。完整
-CallContext 的 delegation/audit/charge、resource charging、reclaim
-reserve、D90 snapshot、production object routing/trap 和 direct handoff 仍未实现。
+CallContext 已固化第一跳 sealed origin/current sender/charge owner、content-addressed
+caller table snapshot、exact invocation grant、root delegation digest 与独立 audit trace；
+嵌套 DelegatedCall、bounded audit sink、多维 resource charging、reclaim reserve、D90
+snapshot、production object routing/trap 和 direct handoff 仍未实现。
 host Blocking 融合已等于 Start/wait/TakeResult。当前切片已证明
 InvokeStart/Send/Receive/Reply/TakeResult 的对象生命周期、回复防伪、
 单向事件入队背压、双向 attachment 所有权与 WAIT terminal 可以共用一条机制，但不构成

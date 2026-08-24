@@ -690,8 +690,11 @@ reserved bits 和 wire size。ABI-1 仍保持 `ACTIVE`，直到以下门全部�
    caller InvocationHandle、queue-owned reference、provider ReplyHandle、object-level
    one-shot Reply，以及 descriptor→request Move/Borrow/Delegate→Receive delivery→
    Reply/Cancel/deadline/provider-death cleanup，以及 result Move/Delegate attachment
-   与一次性 TakeResult。PublicationPermit 已密封 provider/endpoint/publication fact，
-   CallContext 已有 first-hop SealedCaller；尚缺完整 delegation/audit/resource-charge 链。
+   与一次性 TakeResult。PublicationPermit 已密封 provider/endpoint/publication fact。
+   CallContext 已固定第一跳 SealedCaller、content-addressed HandleTable snapshot、exact
+   invocation grant digest、root delegation digest、完整 sealed charge owner 与不随
+   Invocation 槽复用的 audit trace；尚缺嵌套 DelegatedCall、bounded audit sink 和多维
+   BudgetSet/resource-charge 账本。
    0/1/2 production trap 已接线，但 Endpoint/Invocation/Reply composite arena 和
    immutable operation-policy registry 仍因 D114/C3 输入未就绪而 fail closed。production Thread
    也已经在 Ready publish 前 bind，并在

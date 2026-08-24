@@ -26,6 +26,21 @@ pub struct ObjectRef {
     pub generation: u32,
 }
 
+/// Content-addressed identity of one exact process-local HandleTable view.
+///
+/// This is provenance/audit evidence, not a capability and not a second mutable
+/// table epoch. The digest covers every bounded slot including vacant next
+/// generations, staging phases and retired slots, so rollback to the exact same
+/// authority state intentionally reproduces the same identity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HandleTableSnapshotId([u8; 32]);
+
+impl HandleTableSnapshotId {
+    pub const fn bytes(self) -> [u8; 32] {
+        self.0
+    }
+}
+
 impl ObjectRef {
     pub const fn new(kind: HandleType, slot: u32, generation: u32) -> Option<Self> {
         if generation == 0 {
@@ -242,6 +257,63 @@ impl<const N: usize> HandleTable<N> {
         self.slots
             .iter()
             .all(|slot| matches!(slot, Slot::Vacant { .. } | Slot::Retired))
+    }
+
+    /// Fixed-cost provenance snapshot used by IPC dispatch. It never replaces
+    /// live handle resolution or revocation checks.
+    pub fn snapshot_id(&self) -> HandleTableSnapshotId {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(b"ScriptOS HandleTableSnapshot v1\0");
+        hasher.update(&(N as u64).to_le_bytes());
+        for (index, slot) in self.slots.iter().enumerate() {
+            hasher.update(&(index as u64).to_le_bytes());
+            match *slot {
+                Slot::Vacant { next_generation } => {
+                    hasher.update(&[0]);
+                    hasher.update(&next_generation.to_le_bytes());
+                }
+                Slot::Occupied {
+                    generation,
+                    capability,
+                } => {
+                    hasher.update(&[1]);
+                    hasher.update(&generation.to_le_bytes());
+                    hash_capability(&mut hasher, capability);
+                }
+                Slot::Escrowed {
+                    generation,
+                    capability,
+                    operation,
+                } => {
+                    hasher.update(&[2]);
+                    hasher.update(&generation.to_le_bytes());
+                    hash_capability(&mut hasher, capability);
+                    hash_object_ref(&mut hasher, operation);
+                }
+                Slot::Reserved {
+                    generation,
+                    capability,
+                    operation,
+                    mode,
+                    source_slot,
+                    source_generation,
+                    published,
+                } => {
+                    hasher.update(&[3]);
+                    hasher.update(&generation.to_le_bytes());
+                    hash_capability(&mut hasher, capability);
+                    hash_object_ref(&mut hasher, operation);
+                    hasher.update(&[mode as u8]);
+                    hasher.update(&source_slot.to_le_bytes());
+                    hasher.update(&source_generation.to_le_bytes());
+                    hasher.update(&[published as u8]);
+                }
+                Slot::Retired => {
+                    hasher.update(&[4]);
+                }
+            }
+        }
+        HandleTableSnapshotId(*hasher.finalize().as_bytes())
     }
 
     /// 首次 StartStageHandles 的纯预检：控制 permit 必须仍是本表唯一可见的
@@ -707,6 +779,40 @@ impl<const N: usize> HandleTable<N> {
         self.slots[slot] = vacated_after(parts.generation);
         Ok(())
     }
+}
+
+fn hash_object_ref(hasher: &mut blake3::Hasher, object: ObjectRef) {
+    hasher.update(&(object.kind as u16).to_le_bytes());
+    hasher.update(&object.slot.to_le_bytes());
+    hasher.update(&object.generation.to_le_bytes());
+}
+
+fn hash_grant_ceiling(hasher: &mut blake3::Hasher, grant: GrantCeiling) {
+    hasher.update(&grant.bounds.rights.bits().to_le_bytes());
+    hasher.update(&grant.bounds.deadline.ticks.to_le_bytes());
+    hasher.update(&grant.bounds.deadline.clock_epoch.to_le_bytes());
+    hasher.update(&grant.bounds.operation_budget_ceiling.to_le_bytes());
+    hasher.update(&[grant.bounds.delegation_depth]);
+    hasher.update(&grant.revocation.authority.to_le_bytes());
+    hasher.update(&grant.revocation.epoch.to_le_bytes());
+}
+
+fn hash_capability(hasher: &mut blake3::Hasher, capability: Capability) {
+    hash_object_ref(hasher, capability.object);
+    hash_grant_ceiling(hasher, capability.grant);
+    match capability.retention {
+        Retention::Owned => {
+            hasher.update(&[0]);
+        }
+        Retention::Borrowed(scope) => {
+            hasher.update(&[1]);
+            hasher.update(&scope.0.to_le_bytes());
+        }
+    }
+    hasher.update(&[match capability.mobility {
+        Mobility::Movable => 0,
+        Mobility::CoordinatorPinned => 1,
+    }]);
 }
 
 const fn vacated_after(generation: u32) -> Slot {
@@ -2315,6 +2421,46 @@ mod tests {
             table.resolve(old, HandleType::Process, READ),
             Err(KernelStatus::StaleHandle)
         );
+    }
+
+    #[test]
+    fn table_snapshot_tracks_exact_authority_state_and_transaction_rollback() {
+        let mut source: HandleTable<2> = HandleTable::new();
+        let mut target: HandleTable<2> = HandleTable::new();
+        let mut objects = FakeObjects::new();
+        let moved = source
+            .issue(object(HandleType::File, 7, 1), grant(READ, 1))
+            .unwrap();
+        let source_before = source.snapshot_id();
+        let target_before = target.snapshot_id();
+        let invocation = object(HandleType::Invocation, 30, 1);
+        let request = [TransferRequest {
+            source: moved,
+            mode: TransferMode::Move,
+            requested: bounds(READ, 0),
+        }];
+
+        prepare_request_attachments(
+            &mut source,
+            &mut target,
+            &request,
+            invocation,
+            &mut objects,
+            Deadline::new(50, 3),
+        )
+        .unwrap();
+        assert_ne!(source.snapshot_id(), source_before);
+        assert_ne!(target.snapshot_id(), target_before);
+
+        abort_request_attachments(&mut source, &mut target, invocation, &mut objects).unwrap();
+        assert_eq!(source.snapshot_id(), source_before);
+        assert_eq!(target.snapshot_id(), target_before);
+
+        source.restrict(moved, bounds(READ, 0)).unwrap();
+        assert_ne!(source.snapshot_id(), source_before);
+        let restricted = source.snapshot_id();
+        source.close(moved, &mut objects).unwrap();
+        assert_ne!(source.snapshot_id(), restricted);
     }
 
     #[test]

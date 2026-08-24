@@ -146,6 +146,10 @@ impl BootGenerationId {
             Some(Self(raw))
         }
     }
+
+    pub const fn raw(self) -> u64 {
+        self.0
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

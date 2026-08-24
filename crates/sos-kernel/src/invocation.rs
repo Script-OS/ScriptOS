@@ -5,8 +5,8 @@
 //! Endpoint 队列、ReplyHandle 与 attachment transfer 由 `ipc_core` 在本状态机之上
 //! 组合；本模块不重复持有 HandleTable，也不实现 production trap dispatcher。
 
-use crate::capability::{ObjectAccess, ObjectRef};
-use crate::lifecycle::SealedCaller;
+use crate::capability::{HandleTableSnapshotId, ObjectAccess, ObjectRef};
+use crate::lifecycle::{PermitIssuer, SealedCaller};
 use crate::wait::{WaitCore, WaitObjectAccess, WaitSourceId, WakeBatch};
 use security::{Deadline, RevocationStamp, Rights};
 use shared::kernel_abi::{
@@ -26,6 +26,54 @@ pub const INVOCATION_TERMINAL: u32 = 1 << 0;
 pub struct CallId {
     pub slot: u32,
     pub generation: u32,
+}
+
+/// Domain-separated digest of every grant actually consumed by one dispatch.
+/// It is immutable provenance, not a replacement for live revocation checks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InvocationGrantDigest([u8; 32]);
+
+impl InvocationGrantDigest {
+    pub(crate) const fn from_authority(bytes: [u8; 32]) -> Self {
+        Self(bytes)
+    }
+
+    pub const fn bytes(self) -> [u8; 32] {
+        self.0
+    }
+}
+
+/// Kernel-minted root audit identity. CallId is arena-local and generational;
+/// this sequence is independent and never reused by slot recycling.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AuditTraceId {
+    pub clock_epoch: u32,
+    pub sequence: u64,
+}
+
+/// Fixed-size delegation provenance. Full hop records belong in the bounded
+/// audit stream; an Invocation never carries an unbounded principal array.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DelegationChain {
+    pub depth: u8,
+    pub parent_call: Option<CallId>,
+    pub digest: [u8; 32],
+}
+
+/// Immutable context delivered with a request. Every field is minted from
+/// kernel authority state before the request becomes visible to the provider.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CallContext {
+    pub call: CallId,
+    pub origin: SealedCaller,
+    pub current_sender: SealedCaller,
+    pub caller_table: HandleTableSnapshotId,
+    pub invocation_grant: InvocationGrantDigest,
+    pub delegation: DelegationChain,
+    pub charge_owner: SealedCaller,
+    pub audit_trace: AuditTraceId,
+    pub deadline: Deadline,
+    pub revocation: RevocationStamp,
 }
 
 /// 不可变 terminal fact。inline/status 可重复观察；attachment_count 只声明
@@ -83,6 +131,8 @@ impl InvocationRequest {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InvocationBinding {
     pub caller: SealedCaller,
+    pub caller_table: HandleTableSnapshotId,
+    pub invocation_grant: InvocationGrantDigest,
     pub provider: ObjectRef,
     pub endpoint: ObjectRef,
     pub endpoint_epoch: u64,
@@ -92,6 +142,58 @@ pub struct InvocationBinding {
     /// `true` 为 Invoke：caller 将持有 InvocationHandle，Receive 铸造 ReplyHandle。
     /// `false` 为 Send：入队成功即对 caller 完成，对象只由 continuation 与 queue 持有。
     pub expects_reply: bool,
+}
+
+fn first_hop_context(
+    call: CallId,
+    audit_trace: AuditTraceId,
+    binding: InvocationBinding,
+) -> CallContext {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"ScriptOS DelegationChain root v1\0");
+    hasher.update(&call.slot.to_le_bytes());
+    hasher.update(&call.generation.to_le_bytes());
+    hasher.update(&audit_trace.clock_epoch.to_le_bytes());
+    hasher.update(&audit_trace.sequence.to_le_bytes());
+    hash_sealed_caller(&mut hasher, binding.caller);
+    hasher.update(&binding.caller_table.bytes());
+    hasher.update(&binding.invocation_grant.bytes());
+    let digest = *hasher.finalize().as_bytes();
+    CallContext {
+        call,
+        origin: binding.caller,
+        current_sender: binding.caller,
+        caller_table: binding.caller_table,
+        invocation_grant: binding.invocation_grant,
+        delegation: DelegationChain {
+            depth: 0,
+            parent_call: None,
+            digest,
+        },
+        charge_owner: binding.caller,
+        audit_trace,
+        deadline: binding.deadline,
+        revocation: binding.revocation,
+    }
+}
+
+fn hash_sealed_caller(hasher: &mut blake3::Hasher, caller: SealedCaller) {
+    hasher.update(&(caller.process.kind as u16).to_le_bytes());
+    hasher.update(&caller.process.slot.to_le_bytes());
+    hasher.update(&caller.process.generation.to_le_bytes());
+    hasher.update(&caller.user.raw().to_le_bytes());
+    hasher.update(&caller.workspace.raw().to_le_bytes());
+    hasher.update(&caller.package_instance.raw().to_le_bytes());
+    match caller.issuer {
+        PermitIssuer::Assembler { assembly } => {
+            hasher.update(&[0]);
+            hasher.update(&assembly.raw().to_le_bytes());
+        }
+        PermitIssuer::BootServiceSet { generation } => {
+            hasher.update(&[1]);
+            hasher.update(&generation.raw().to_le_bytes());
+        }
+    }
 }
 
 /// ReplyHandle/可信 provider execution path 必须导出的 exact 回复权威。
@@ -141,7 +243,7 @@ enum InvocationState {
 struct LiveInvocation {
     generation: u32,
     call: CallId,
-    caller: SealedCaller,
+    context: CallContext,
     provider: ObjectRef,
     endpoint: ObjectRef,
     endpoint_epoch: u64,
@@ -176,12 +278,14 @@ impl InvocationSlot {
 
 pub struct InvocationArena<const N: usize> {
     slots: [InvocationSlot; N],
+    next_audit_trace_sequence: u64,
 }
 
 impl<const N: usize> InvocationArena<N> {
     pub const fn new() -> Self {
         Self {
             slots: [InvocationSlot::fresh(); N],
+            next_audit_trace_sequence: 1,
         }
     }
 
@@ -284,6 +388,9 @@ impl<
         if now.ticks >= binding.deadline.ticks {
             return Err(KernelStatus::DeadlineExceeded);
         }
+        if self.arena.next_audit_trace_sequence == 0 {
+            return Err(KernelStatus::ResourceExhausted);
+        }
         let slot = self
             .arena
             .slots
@@ -299,10 +406,20 @@ impl<
             slot: slot as u32,
             generation,
         };
+        let audit_trace = AuditTraceId {
+            clock_epoch: now.clock_epoch,
+            sequence: self.arena.next_audit_trace_sequence,
+        };
+        self.arena.next_audit_trace_sequence = self
+            .arena
+            .next_audit_trace_sequence
+            .checked_add(1)
+            .unwrap_or(0);
+        let context = first_hop_context(call, audit_trace, binding);
         self.arena.slots[slot] = InvocationSlot::Live(LiveInvocation {
             generation,
             call,
-            caller: binding.caller,
+            context,
             provider: binding.provider,
             endpoint: binding.endpoint,
             endpoint_epoch: binding.endpoint_epoch,
@@ -323,12 +440,8 @@ impl<
         Ok(self.locate(object)?.call)
     }
 
-    pub fn caller(&self, object: ObjectRef) -> Result<ObjectRef, KernelStatus> {
-        Ok(self.locate(object)?.caller.process)
-    }
-
-    pub fn caller_identity(&self, object: ObjectRef) -> Result<SealedCaller, KernelStatus> {
-        Ok(self.locate(object)?.caller)
+    pub fn call_context(&self, object: ObjectRef) -> Result<CallContext, KernelStatus> {
+        Ok(self.locate(object)?.context)
     }
 
     pub fn request(&self, object: ObjectRef) -> Result<InvocationRequest, KernelStatus> {
@@ -339,7 +452,7 @@ impl<
         let live = self.locate(object)?;
         Ok(InvocationReplyBinding {
             call: live.call,
-            caller: live.caller.process,
+            caller: live.context.current_sender.process,
             authority: ReplyAuthority {
                 provider: live.provider,
                 endpoint: live.endpoint,
@@ -766,6 +879,8 @@ mod tests {
     ) -> InvocationBinding {
         InvocationBinding {
             caller: sealed(caller),
+            caller_table: crate::capability::HandleTable::<1>::new().snapshot_id(),
+            invocation_grant: InvocationGrantDigest::from_authority([0xA5; 32]),
             provider,
             endpoint,
             endpoint_epoch,
@@ -898,6 +1013,66 @@ mod tests {
         assert_eq!(authority.result(invocation), Ok(expected));
         authority.release(invocation);
         assert_eq!(authority.result(invocation), Err(KernelStatus::StaleHandle));
+    }
+
+    #[test]
+    fn root_call_context_is_immutable_and_trace_survives_slot_reuse() {
+        let mut arena = Arena::new();
+        let mut waits = Core::new();
+        let caller = object(HandleType::Process, 1);
+        let provider = object(HandleType::Process, 2);
+        let endpoint = object(HandleType::Endpoint, 3);
+        let expected = binding(caller, provider, endpoint, 9, Deadline::new(100, 6));
+        let mut authority = InvocationAuthority::new(&mut arena, &mut waits);
+
+        let first = authority.create(expected, Deadline::new(1, 6)).unwrap();
+        let first_context = authority.call_context(first).unwrap();
+        assert_eq!(first_context.call, authority.call_id(first).unwrap());
+        assert_eq!(first_context.origin, expected.caller);
+        assert_eq!(first_context.current_sender, expected.caller);
+        assert_eq!(first_context.charge_owner, expected.caller);
+        assert_eq!(first_context.caller_table, expected.caller_table);
+        assert_eq!(first_context.invocation_grant, expected.invocation_grant);
+        assert_eq!(first_context.delegation.depth, 0);
+        assert_eq!(first_context.delegation.parent_call, None);
+        assert_ne!(first_context.delegation.digest, [0; 32]);
+        assert_eq!(first_context.audit_trace.clock_epoch, 6);
+        assert_eq!(first_context.audit_trace.sequence, 1);
+
+        authority.cancel(first).unwrap();
+        authority.release(first);
+        let second = authority.create(expected, Deadline::new(2, 6)).unwrap();
+        let second_context = authority.call_context(second).unwrap();
+        assert_eq!(second.slot, first.slot);
+        assert_ne!(second.generation, first.generation);
+        assert_eq!(second_context.audit_trace.clock_epoch, 6);
+        assert_eq!(second_context.audit_trace.sequence, 2);
+        assert_ne!(
+            second_context.delegation.digest,
+            first_context.delegation.digest
+        );
+    }
+
+    #[test]
+    fn audit_trace_sequence_exhaustion_fails_closed_without_wrap() {
+        let mut arena = Arena::new();
+        arena.next_audit_trace_sequence = u64::MAX;
+        let mut waits = Core::new();
+        let caller = object(HandleType::Process, 1);
+        let provider = object(HandleType::Process, 2);
+        let endpoint = object(HandleType::Endpoint, 3);
+        let expected = binding(caller, provider, endpoint, 9, Deadline::new(100, 6));
+        let mut authority = InvocationAuthority::new(&mut arena, &mut waits);
+
+        let last = authority.create(expected, Deadline::new(1, 6)).unwrap();
+        assert_eq!(
+            authority.call_context(last).unwrap().audit_trace.sequence,
+            u64::MAX
+        );
+        assert_eq!(
+            authority.create(expected, Deadline::new(2, 6)),
+            Err(KernelStatus::ResourceExhausted)
+        );
     }
 
     #[test]

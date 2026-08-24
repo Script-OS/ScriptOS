@@ -28,7 +28,7 @@ Draft
 
 `Draft -> Prepared -> Live` 的启动事务由 `docs/architecture/execution/native-elf.md` §2.18 定义；D90 的退出事务从 `Live -> ExitPending` 开始。`Live` 只表示进程实例已经提交且尚未进入退出事务，不表示某个线程正在 CPU 上运行。`Running`、`Ready` 和 `Blocked` 只属于线程调度状态，不能再作为进程生命周期状态。
 
-一次退出事务由 `(ProcessId, ExitOperationId)` 唯一标识，并绑定当时的 ExecutionContext、HandleTable epoch 与 lifecycle attachment snapshot。该 snapshot 只用于回收/审计，不能重新授权。`ProcessId` 本身就是包含 workspace/boot generation 和内部进程槽 generation 的不透明实例身份，绝不等于可复用的裸 slot 整数。不允许调用方在 payload 里自填身份作为权威。状态只能单向前进，所有跨服务命令都必须以 ExitOperationId 幂等；重复声明、重复回收或重复最终提交只能返回已有状态/结果，不能再释放一次资源。
+一次退出事务由 `(ProcessId, ExitOperationId)` 唯一标识，并绑定当时的 ExecutionContext、content-addressed `HandleTableSnapshotId` 与 lifecycle attachment snapshot。两个 snapshot 只用于回收/审计，不能重新授权；授权仍逐项解析 exact live handle/revocation。`ProcessId` 本身就是包含 workspace/boot generation 和内部进程槽 generation 的不透明实例身份，绝不等于可复用的裸 slot 整数。不允许调用方在 payload 里自填身份作为权威。状态只能单向前进，所有跨服务命令都必须以 ExitOperationId 幂等；重复声明、重复回收或重复最终提交只能返回已有状态/结果，不能再释放一次资源。
 
 1. **freeze commit**：进程调用内核介导的 `process_exit_declare(status)`。内核从当前执行上下文取得真实 ProcessId，原子停止该进程全部线程，固定 status/cause/时间/当时 grant snapshot，然后通过 D86 的内核保留生命周期通路向 PM 投递不可伪造的 `TerminationFact`。在该提交点之前，禁止回收任何会影响进程继续执行的资源。
 2. **reclaim commit**：PM 把进程置为 `Reclaiming`，根据该进程的资源所有者集合执行注销。每个参与者以同一 ExitOperationId 返回结构化 reclaim receipt；PM 在必要 receipt 齐全前不得宣告完成。

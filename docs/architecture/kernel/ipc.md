@@ -452,12 +452,14 @@ Cancel/deadline/provider death 与 Reply 共用同一 request 清理路径；res
 Move/Delegate 则由 object-level one-shot TakeResult 交付或 abandon。publication fact
 已由 `PublicationPermit` 在 publish 提交点铸造，并与 provider StartCommit 身份
 对齐。InvokeStart 已从 Live StartCommit
-观察 `SealedCaller`（User/Workspace/PackageInstance/HandleTableEpoch），Receive 交付
-的 `CallContext` 第一跳 origin 与 current_sender 相同，payload 自报的 Process
-ObjectRef 不能通过 identity lookup。Send 已走同一 sealed caller / policy / FIFO
-路径，但入队成功不等于 provider 完成，Receive 也不签发 ReplyHandle。
-delegation chain、独立 AuditTraceId 与
-resource charge 账本尚未展开。formal `cap_invoke` 已能把 Endpoint
+观察 `SealedCaller`（User/Workspace/PackageInstance）与同一 dispatch gate 内取得的
+`HandleTableSnapshotId`，Receive 交付
+的 `CallContext` 已固化第一跳 origin/current_sender、完整 sealed charge owner、
+`InvocationGrantDigest`、root delegation digest 和独立 `AuditTraceId`；payload 自报的
+Process ObjectRef 不能通过 identity lookup，Invocation 槽复用也不复用 trace sequence。
+Send 已走同一 sealed caller / policy / FIFO 路径，但入队成功不等于 provider 完成，
+Receive 也不签发 ReplyHandle。嵌套 `DelegatedCall`、逐跳 bounded audit sink 和
+多维 resource charge 账本尚未展开。formal `cap_invoke` 已能把 Endpoint
 Start/Send/Receive 分进同一 IPC gate 并返回 `a0..a3`。host Blocking 融合等于
 InvokeStart → wait(Invocation.Terminal) → TakeResult；阻塞 Receive 等于
 wait(Endpoint.RequestAvailable) → Receive。`prepare_wait_many` 已能解析
@@ -522,7 +524,7 @@ OriginExecutionContext       // 链的初始主体
 CurrentSenderProcess         // 直接上游
 SourceWorkspace
 SourcePackageInstance
-CallerHandleTableEpoch
+CallerHandleTableSnapshotId
 InvocationGrantDigest
 DelegationChain
 ResourceChargeOwner
@@ -530,6 +532,45 @@ AuditTraceId
 Deadline
 RevocationEpoch
 ```
+
+这里的 `CallerHandleTableSnapshotId` 不是另一份会与 Move/Delegate/abort 事务漂移的
+可变计数器。M1 的 HandleTable 容量固定，内核在 dispatch 的可失败 preflight 内对 exact
+table state 做域分离摘要：每个 slot 的状态 tag、slot/generation、ObjectRef、GrantCeiling、
+BorrowScope/Move mobility、escrow/reservation operation 与 publish phase 都进入摘要；空槽的
+下一 generation 和 Retired 也进入。snapshot 只用于 provenance/audit 对账，不替代逐 handle
+的 live resolve/revocation 检查，也不能凭摘要恢复 capability。以后若为性能维护缓存摘要，
+缓存更新必须与同一 HandleTable 事务提交，结果逐字等价，不能新增独立 epoch authority。
+
+`InvocationGrantDigest` 使用独立 domain，固定本次调用真正消费的授权，而不是 payload
+hash：exact Endpoint ObjectRef/GrantCeiling、EndpointEpoch、InterfaceId/revision、
+OperationSet/InvocationPolicy、InvokeMode/OperationId、调用 deadline/revocation，以及每个
+attachment 的 resolved source ObjectRef、原 GrantCeiling、transfer mode 和收窄后的
+GrantBounds 都进入 canonical digest。inline/descriptor 业务 bytes 默认不进入安全审计摘要，
+避免把 secret payload 变成可观察元数据；需要内容承诺的 interface 必须在自己的 schema 中
+显式提交 typed content digest。digest 是不可变调用事实，不允许 provider 或 payload 回填。
+
+`DelegationChain` 也不实现成无界 caller 数组。每个 Invocation 固定
+`{depth, parent_call?, chain_digest}`；root `OwnCall` 由内核铸造新的 AuditTraceId，depth=0，
+origin/current_sender/charge owner 都是当前 live `SealedCaller`。`DelegatedCall` 保留 root
+AuditTraceId、OriginExecutionContext 和 ResourceChargeOwner，把 current_sender 更新为直接
+上游，并以 `prior_digest + parent CallId + sender + child CallId + InvocationGrantDigest`
+推进 chain digest/depth。完整逐跳事实写入有界 audit stream；Invocation 内的摘要用于固定
+成本检查与恢复对账。达到 generation 固定的 maximum depth、parent 已 terminal 且 operation
+不允许继续委托、或审计槽无法预留时，child call 在 attachment/queue 发布前失败。
+
+AuditTraceId 与 CallId 是不同命名空间：root call 从 boot/clock epoch 下的内核单调 trace
+sequence 铸造，slot reuse 不复用 trace；下游只继承，不接受 payload 自选。trace sequence
+耗尽会使该 runtime generation fail closed，而不是回绕。`ResourceChargeOwner` 保存完整
+SealedCaller principal，不只保存一个裸 Process slot；DelegatedCall 默认继承 origin charge，
+provider 的 maintenance `OwnCall` 必须另起 trace 并以 provider/SYSTEM 自身计费。
+
+dispatch 的组合事务顺序固定为：解析 live caller/table/endpoint/attachments → 取得 table
+snapshot 和 grant digest → 从 immutable InvocationPolicy 收窄 deadline/depth/BudgetSet 并
+预留 per-origin context 与必需 audit slot → 创建 Invocation/CallId/CallContext → prepare
+attachment → enqueue → publish Move/Delegate 与 `Dispatched` audit fact。任一步在 enqueue
+前失败必须退回所有 reservation；enqueue 后的 terminal、Receive、Reply、deadline、Cancel
+和 provider death 都只更新同一 CallId 的终局事实。Invocation/reclaim 资源释放前，必要
+audit fact 必须已经进入可排空的 bounded sink；不能为避免 `AuditUnavailable` 静默丢记录。
 
 provider 当前正在执行的身份仍由它自己的 `(UserId, WorkspaceId, PackageInstanceId, ProcessId)` 决定，不因接收调用而变成 origin。调用链下游的有效权限是以下集合的交集，而不是任一项的并集：
 
