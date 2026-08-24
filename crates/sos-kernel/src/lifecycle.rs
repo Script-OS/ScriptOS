@@ -2512,7 +2512,7 @@ impl<
         );
         let sealed = self.mint_layout_pages(space, &layout);
         if sealed.is_err() {
-            let _ = self.discard_building_address_space(space);
+            let _ = self.abort_building_address_space(space, &mut TestResidentPageLifecycle);
         }
         sealed
     }
@@ -2530,10 +2530,16 @@ impl<
         self.address_space_seal(space, layout.seal)
     }
 
-    /// 测试 fixture 回滚：放弃 Building AddressSpace（整树释放 + 槽归还）。
-    /// 正式关闭路径属 C3 MM 服务。
-    #[cfg(test)]
-    fn discard_building_address_space(&mut self, space: ObjectRef) -> Result<(), KernelStatus> {
+    /// 放弃尚未 seal 的 Building AddressSpace。全部 MappingRecord/PTE、resident
+    /// attachment、页表根与 ASID 先做只读 preflight，再在同一 lifecycle gate
+    /// 内不可失败地逆序释放并推进 AddressSpace generation。该入口只接受
+    /// Building；seal/DraftBound/Live 必须走正式 D90，不能借启动回滚绕过死亡
+    /// 与审计事实。
+    pub fn abort_building_address_space<R: ResidentPageLifecycle>(
+        &mut self,
+        space: ObjectRef,
+        resident_lifecycle: &mut R,
+    ) -> Result<(), KernelStatus> {
         let slot = self.locate_address_space_object(space)?;
         match self.address_spaces[slot] {
             AddressSpaceSlot::Building {
@@ -2545,16 +2551,25 @@ impl<
             } => {
                 verify_layout_pte_consistency(&self.vm, root, &mappings)?;
                 self.vm.preflight_release_asid(asid).map_err(vm_status)?;
+                let address_space = AddressSpaceId::new(space.slot, generation)
+                    .expect("located AddressSpace generation is non-zero");
                 for record in mappings.iter().flatten() {
-                    self.unmap_record_pages(root, record)
-                        .expect("fixture discard preflight fixed MappingRecord/PTE state");
+                    self.preflight_record_release(root, address_space, record, resident_lifecycle)?;
+                }
+                for record in mappings.iter().rev().flatten() {
+                    self.unmap_record_pages_releasing(
+                        root,
+                        address_space,
+                        record,
+                        resident_lifecycle,
+                    );
                 }
                 self.vm
                     .free_root(root)
-                    .expect("fixture discard detached every resident leaf");
+                    .expect("abort preflight fixed an empty page-table tree");
                 self.vm
                     .release_asid(asid)
-                    .expect("fixture discard preflight fixed exact ASID");
+                    .expect("abort preflight fixed exact live ASID");
                 self.address_spaces[slot] = recycle_slot(generation);
                 Ok(())
             }
@@ -2578,20 +2593,6 @@ impl<
                 Some(perms) if perms == expected => {}
                 _ => return Err(KernelStatus::OperationDenied),
             }
-        }
-        Ok(())
-    }
-
-    /// 拆除一条记录的全部 leaf（先核对在位，再统一拆除）。
-    #[cfg(test)]
-    fn unmap_record_pages(
-        &mut self,
-        root: vm::TableRef,
-        record: &MappingRecord,
-    ) -> Result<(), KernelStatus> {
-        self.verify_record_pages(root, record)?;
-        for va in record_pages(record) {
-            self.vm.unmap_4k(root, va).map_err(vm_status)?;
         }
         Ok(())
     }
@@ -8427,6 +8428,67 @@ mod tests {
             self.released += 1;
             self.last_release = Some(site);
         }
+    }
+
+    #[test]
+    fn building_abort_preflights_all_resident_releases_before_any_mutation() {
+        let mut auth = Auth::new(NoopPublication::new());
+        let pool_before = auth.address_space_free_pool_pages();
+        let layout = testutil::fixture_layout(launch(), assembly());
+        let space = auth.address_space_begin().unwrap();
+        for record in layout.mappings.iter().flatten() {
+            auth.address_space_map(space, *record).unwrap();
+        }
+        let mapped_pages = layout
+            .mappings
+            .iter()
+            .flatten()
+            .map(|record| record_pages(record).count())
+            .sum::<usize>();
+        assert!(mapped_pages > 1);
+        assert!(auth.address_space_free_pool_pages() < pool_before);
+
+        let first_record = layout.mappings.iter().flatten().next().unwrap();
+        let first_gva = record_pages(first_record).next().unwrap();
+        let root = match auth.address_spaces[space.slot as usize] {
+            AddressSpaceSlot::Building { root, .. } => root,
+            _ => unreachable!(),
+        };
+        let first_page = auth.vm.query_resident(root, first_gva).unwrap().unwrap();
+
+        let mut resident = RecordingResidentLifecycle::new(Some(2));
+        assert_eq!(
+            auth.abort_building_address_space(space, &mut resident),
+            Err(KernelStatus::ResourceExhausted)
+        );
+        assert_eq!(resident.preflighted.get(), 2);
+        assert_eq!(resident.released, 0);
+        assert_eq!(
+            auth.address_space_phase(space),
+            Ok(AddressSpacePhase::Building)
+        );
+        assert_eq!(
+            auth.vm.query_resident(root, first_gva),
+            Ok(Some(first_page))
+        );
+
+        resident.fail_at.set(None);
+        resident.preflighted.set(0);
+        assert_eq!(
+            auth.abort_building_address_space(space, &mut resident),
+            Ok(())
+        );
+        assert_eq!(resident.preflighted.get(), mapped_pages);
+        assert_eq!(resident.released, mapped_pages);
+        assert_eq!(auth.address_space_free_pool_pages(), pool_before);
+        assert_eq!(
+            auth.address_space_phase(space),
+            Ok(AddressSpacePhase::Reclaimed)
+        );
+
+        let next = auth.address_space_begin().unwrap();
+        assert_eq!(next.slot, space.slot);
+        assert_ne!(next.generation, space.generation);
     }
 
     #[test]

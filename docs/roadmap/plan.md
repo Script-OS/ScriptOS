@@ -948,6 +948,11 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   materialization receipt。真实 boot entropy producer、MemoryObject/MappingRecord/seal、
   resident backing/copy-zero/PTE composite 以及 MM Ready 后 resident/layout accounting typed
   handoff 仍属于 root materializer 缺口，不能因为 placement 已存在就标记 BOOT-1 完成。
+  lifecycle 已提供 production `abort_building_address_space`：先全量 preflight MappingRecord/PTE、
+  resident attachment 与 ASID，再不可失败释放 leaf、resident 引用、页表根和 ASID并推进
+  AddressSpace generation；seal 后状态仍只能走 D90。真实 `ResidentPageAuthority` 与初始
+  PTE 发布之间的 prepared attach/copy-zero-seal composite 尚未接线，测试 lifecycle adapter
+  不得充当该生产事务。
 - **Progress（2026-08-21，M1 形态重置）**：D114 已恢复 PM-first：BootGeneration bundle/RootImagePlan 来自 raw disk 受保护 boot slot，kernel verifier 准备 pager-exempt Wired roots 但只先提交 PM；PM initial table 持有其余 exact StartPermits 并按 DAG消费。root 数量不硬编码，QEMU loader 不再提供 bytes。M1 root 失败使 generation unhealthy→受控重启；原地 restart/role lease/multi-generation 后置。
 - **Depends on**：LIFE-1、MM-1、HiveBase boot-only block reader。
 - **Goal**：实现受限 boot-only raw-slot 读取、bundle 验证、BootGenerationId、PM genesis commit、任意有界 RootProcessSpec 的 Wired AddressSpace/stack、PM initial StartPermit set 和 exact StartAfter DAG；BOOT-1 只实现角色无关机制，不实现各 root 服务。C3/C5 集成 bundle 再分别加入 Package/Identity/Credential/Entropy/assembler roots 和交互 Terminal Provider。正式 block driver Ready 后撤销 boot reader。
