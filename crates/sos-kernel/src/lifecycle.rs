@@ -1939,6 +1939,48 @@ impl<
         initial_reservations[prepared.canonical_slot] = InitialMappingReservation::Vacant;
     }
 
+    /// 为仍由 exact mapping-slot token 占有的 canonical page 预留 VM path/leaf-ledger。
+    /// 该入口不接受裸 root：调用方必须证明它仍持有同一 Building AddressSpace 的
+    /// `PreparedMappingSlot`，因此 boot journal 不能把另一个 AS 的 leaf 混入事务。
+    pub(crate) fn reserve_initial_mapping_leaf(
+        &mut self,
+        prepared: &PreparedMappingSlot,
+        gva: u64,
+        resident: vm::ResidentPageId,
+        perms: vm::PagePerms,
+    ) -> Result<vm::PreparedLeafReservation, KernelStatus> {
+        let slot = prepared.address_space.slot as usize;
+        let Some(AddressSpaceSlot::Building {
+            generation,
+            root,
+            layout_generation,
+            initial_reservations,
+            ..
+        }) = self.address_spaces.get(slot)
+        else {
+            return Err(KernelStatus::StaleHandle);
+        };
+        if *generation != prepared.address_space.generation
+            || *root != prepared.root
+            || !matches!(
+                initial_reservations[prepared.canonical_slot],
+                InitialMappingReservation::Reserved { layout_generation: found }
+                    if found == prepared.layout_generation && found == *layout_generation
+            )
+        {
+            return Err(KernelStatus::StaleHandle);
+        }
+        self.vm
+            .reserve_resident_leaf(prepared.root, gva, resident, perms)
+            .map_err(vm_status)
+    }
+
+    /// 只消费 exact VM reservation token；调用方随后仍须分别归还 resident 与 mapping
+    /// token。顺序由唯一 BootRootMaterializer journal 固定，VM 不反向猜其它 authority。
+    pub(crate) fn abort_initial_leaf_reservation(&mut self, prepared: vm::PreparedLeafReservation) {
+        self.vm.abort_leaf_reservation(prepared);
+    }
+
     /// effect-free record binding validation。它同时检查 Live mappings 与其它 Prepared
     /// records，因此多 mapping prepare 不会各自在旧 snapshot 上通过 overlap/id 检查。
     pub(crate) fn preflight_initial_mapping_record(

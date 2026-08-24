@@ -442,6 +442,18 @@ impl<'source> BootGenerationMaterialization<'source, '_> {
             .expect("materialization transaction has a blueprint")
     }
 
+    /// Exact protected-source lease that remains borrowed by this transaction. Boot page
+    /// identities bind this epoch before any backing exists; once resident materialization
+    /// consumes the source, the transaction deliberately stops exposing it.
+    pub fn source_lease(
+        &self,
+    ) -> Result<shared::boot_bundle::BootBundleSourceLeaseReceipt, BootGenerationLedgerError> {
+        self.source
+            .as_ref()
+            .map(BootGenerationMaterializationSource::source_lease)
+            .ok_or(BootGenerationLedgerError::WrongSourceLease)
+    }
+
     /// Borrow one exact root from the still-live authenticated source.  Once the resident receipt
     /// has consumed that source, no bundle bytes can be recovered through the ledger.
     pub fn root(

@@ -1,35 +1,42 @@
-//! Kernel-private object domain of the single-generation `BootRootMaterializer`.
+//! Kernel-private owner and linear-token journal of the single-generation
+//! `BootRootMaterializer`.
 //!
-//! This module reserves and mints the exact MemoryObject/MappingId/SecurityScope namespace for
-//! authenticated BootServiceSet roots. It deliberately cannot create a boot capacity receipt,
-//! resident page, PTE, InitialLayoutSeal or Ready fact. The later composite must reserve every
-//! lifecycle/page/PTE/audit domain before calling the commit methods here, and must either consume
-//! the whole object set into resident root materialization or abort the generation in reverse.
+//! It first stores the exact lifecycle mapping-slot, resident-slot and VM leaf reservations for
+//! every authenticated BootServiceSet root, then mints their MemoryObject/MappingId/SecurityScope
+//! namespace. The journal is storage rather than authority: every slot is still owned by its
+//! originating authority and can only be committed or returned by consuming the exact move-only
+//! token. This module cannot yet create an InitialLayoutSeal, resident materialization receipt or
+//! Ready fact; later phases must extend the same journal rather than add a parallel boot mapper.
 
 use core::mem::MaybeUninit;
 
 use shared::{
     boot_bundle::MAX_BOOT_ROOTS,
     boot_root::{RootImageMappingKind, MAX_ROOT_IMAGE_MAPPINGS, ROOT_PAGE_BYTES},
-    kernel_abi::HandleType,
+    kernel_abi::{HandleType, KernelStatus},
 };
 
 use crate::{
     boot_generation::{BootGenerationBlueprint, BootRootMaterializationSource},
     boot_generation_ledger::BootGenerationMaterialization,
-    boot_layout::BootRootLayoutPlan,
+    boot_layout::{BootMappingPlacement, BootRootLayoutPlan},
     capability::ObjectRef,
+    fault::{BootResidentPageIdentity, PreparedResidentSlot, ResidentPageAuthority},
     lifecycle::{
         BootGenerationId, BoundExecutionContext, ChargeOwner, ExecutionSubject, MappingId,
-        MappingObjectKind, MemoryObjectId, PageShareMode, RootRoleId, SecurityScopeId, WorkspaceId,
+        MappingObjectKind, MemoryObjectId, PageShareMode, PreparedMappingSlot,
+        ProcessHandleTableAccess, ProcessPublicationAccess, RootRoleId, SecurityScopeId,
+        StartCommitAuthority, WorkspaceId,
     },
+    vm,
 };
 
 const OBJECT_SET_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootRootObjectSet v1\0";
 const OBJECT_REGISTRY_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootMemoryObjectRegistry v1\0";
-const OBJECT_ROLLBACK_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootMemoryObjectRollback v1\0";
+const MATERIALIZER_ROLLBACK_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootMaterializerRollback v1\0";
 
 pub(crate) const MAX_BOOT_MEMORY_OBJECTS: usize = MAX_BOOT_ROOTS * MAX_ROOT_IMAGE_MAPPINGS;
+pub(crate) const MAX_BOOT_RESIDENT_PAGES: usize = vm::PRODUCTION_VM_LEAF_ATTACHMENTS;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BootMaterializerError {
@@ -41,6 +48,7 @@ pub(crate) enum BootMaterializerError {
     InvalidContext,
     InvalidLayout,
     NamespaceExhausted,
+    AuthorityRejected(KernelStatus),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -184,24 +192,56 @@ impl BootObjectRegistryReceipt {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct BootObjectRollbackReceipt {
+pub(crate) struct BootMaterializerRollbackReceipt {
     generation: BootGenerationId,
     bundle_digest: [u8; 32],
     released_objects: u32,
+    released_mappings: u32,
+    released_pages: u64,
     rollback_digest: [u8; 32],
 }
 
-impl BootObjectRollbackReceipt {
+impl BootMaterializerRollbackReceipt {
     pub(crate) const fn released_objects(self) -> u32 {
         self.released_objects
+    }
+
+    pub(crate) const fn released_mappings(self) -> u32 {
+        self.released_mappings
+    }
+
+    pub(crate) const fn released_pages(self) -> u64 {
+        self.released_pages
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum BootMaterializerObjectPhase {
+enum BootMaterializerPhase {
+    CapacityOpen,
+    CapacityFailed,
     ObjectRegistryOpen,
     ObjectsComplete,
     Retired,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BootMappingJournalPhase {
+    Empty,
+    CapacityReserved,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BootPageJournalPhase {
+    Empty,
+    CapacityReserved,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct BootPageLocation {
+    root_index: u32,
+    mapping_index: u32,
+    page_index: u32,
+    gva: u64,
 }
 
 /// Single-generation owner of the pre-handoff MemoryObject namespace.
@@ -210,10 +250,25 @@ enum BootMaterializerObjectPhase {
 /// allocation is deterministic without deriving an identity from either index. The registry is
 /// not transferable yet; the typed MM handoff is a later state added only after resident/PTE and
 /// lifecycle receipts are part of the same composite.
-pub(crate) struct BootRootMaterializer<const OBJECTS: usize = MAX_BOOT_MEMORY_OBJECTS> {
+#[must_use = "a boot materializer must be transferred or explicitly rolled back"]
+pub(crate) struct BootRootMaterializer<
+    const OBJECTS: usize = MAX_BOOT_MEMORY_OBJECTS,
+    const PAGES: usize = MAX_BOOT_RESIDENT_PAGES,
+> {
     generation: BootGenerationId,
     blueprint: BootGenerationBlueprint,
-    phase: BootMaterializerObjectPhase,
+    source_lease_epoch: u64,
+    phase: BootMaterializerPhase,
+    mapping_phases: [BootMappingJournalPhase; OBJECTS],
+    mapping_tokens: [MaybeUninit<PreparedMappingSlot>; OBJECTS],
+    page_phases: [BootPageJournalPhase; PAGES],
+    page_locations: [Option<BootPageLocation>; PAGES],
+    resident_tokens: [MaybeUninit<PreparedResidentSlot>; PAGES],
+    leaf_tokens: [MaybeUninit<vm::PreparedLeafReservation>; PAGES],
+    reserved_mapping_count: usize,
+    reserved_page_count: usize,
+    next_capacity_root_index: u32,
+    root_layout_digests: [Option<[u8; 32]>; MAX_BOOT_ROOTS],
     objects: [Option<BootMemoryObjectRecord>; OBJECTS],
     root_scopes: [Option<SecurityScopeId>; MAX_BOOT_ROOTS],
     root_receipts: [Option<BootRootObjectReceipt>; MAX_BOOT_ROOTS],
@@ -223,7 +278,17 @@ pub(crate) struct BootRootMaterializer<const OBJECTS: usize = MAX_BOOT_MEMORY_OB
     next_security_scope_id: u64,
 }
 
-impl<const OBJECTS: usize> BootRootMaterializer<OBJECTS> {
+impl<const OBJECTS: usize, const PAGES: usize> Drop for BootRootMaterializer<OBJECTS, PAGES> {
+    fn drop(&mut self) {
+        debug_assert_eq!(
+            self.phase,
+            BootMaterializerPhase::Retired,
+            "dropping a live boot materializer would strand authority reservations"
+        );
+    }
+}
+
+impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAGES> {
     /// Initialize directly into caller-owned storage to avoid a large boot-stack return value.
     pub(crate) fn init_from_transaction(
         out: &mut MaybeUninit<Self>,
@@ -231,7 +296,11 @@ impl<const OBJECTS: usize> BootRootMaterializer<OBJECTS> {
     ) -> Result<(), BootMaterializerError> {
         let generation = transaction.generation();
         let blueprint = transaction.blueprint();
-        validate_blueprint_capacity::<OBJECTS>(generation, blueprint)?;
+        let source_lease_epoch = transaction
+            .source_lease()
+            .map_err(|_| BootMaterializerError::WrongTransaction)?
+            .source_lease_epoch();
+        validate_blueprint_capacity::<OBJECTS, PAGES>(generation, blueprint)?;
 
         let this = out.as_mut_ptr();
         // SAFETY: every field is written exactly once and no reference to `Self` is formed until
@@ -240,8 +309,23 @@ impl<const OBJECTS: usize> BootRootMaterializer<OBJECTS> {
         unsafe {
             core::ptr::addr_of_mut!((*this).generation).write(generation);
             core::ptr::addr_of_mut!((*this).blueprint).write(blueprint);
-            core::ptr::addr_of_mut!((*this).phase)
-                .write(BootMaterializerObjectPhase::ObjectRegistryOpen);
+            core::ptr::addr_of_mut!((*this).source_lease_epoch).write(source_lease_epoch);
+            core::ptr::addr_of_mut!((*this).phase).write(BootMaterializerPhase::CapacityOpen);
+            core::ptr::addr_of_mut!((*this).mapping_phases)
+                .write([BootMappingJournalPhase::Empty; OBJECTS]);
+            core::ptr::addr_of_mut!((*this).mapping_tokens)
+                .write([const { MaybeUninit::uninit() }; OBJECTS]);
+            core::ptr::addr_of_mut!((*this).page_phases)
+                .write([BootPageJournalPhase::Empty; PAGES]);
+            core::ptr::addr_of_mut!((*this).page_locations).write([None; PAGES]);
+            core::ptr::addr_of_mut!((*this).resident_tokens)
+                .write([const { MaybeUninit::uninit() }; PAGES]);
+            core::ptr::addr_of_mut!((*this).leaf_tokens)
+                .write([const { MaybeUninit::uninit() }; PAGES]);
+            core::ptr::addr_of_mut!((*this).reserved_mapping_count).write(0);
+            core::ptr::addr_of_mut!((*this).reserved_page_count).write(0);
+            core::ptr::addr_of_mut!((*this).next_capacity_root_index).write(0);
+            core::ptr::addr_of_mut!((*this).root_layout_digests).write([None; MAX_BOOT_ROOTS]);
             core::ptr::addr_of_mut!((*this).objects).write([None; OBJECTS]);
             core::ptr::addr_of_mut!((*this).root_scopes).write([None; MAX_BOOT_ROOTS]);
             core::ptr::addr_of_mut!((*this).root_receipts).write([None; MAX_BOOT_ROOTS]);
@@ -253,8 +337,216 @@ impl<const OBJECTS: usize> BootRootMaterializer<OBJECTS> {
         Ok(())
     }
 
+    /// Reserve one root's exact lifecycle/resident/VM capacity in canonical order. Every
+    /// successful token is moved directly into this materializer's fixed-capacity journal; no
+    /// aggregate free-count receipt is created. An authority failure terminally closes the
+    /// prepare path, leaving all earlier tokens owned by the journal for whole-generation abort.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn reserve_root_capacity<
+        const PROCESSES: usize,
+        const THREADS: usize,
+        const PERMITS: usize,
+        const HANDLES: usize,
+        const ADDRESS_SPACES: usize,
+        const AUTHORITIES: usize,
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+        const VM_POOL: usize,
+        const RESIDENTS: usize,
+        const ATTACHMENTS: usize,
+    >(
+        &mut self,
+        transaction: &BootGenerationMaterialization<'_, '_>,
+        root_index: usize,
+        layout: &BootRootLayoutPlan,
+        space: ObjectRef,
+        lifecycle: &mut StartCommitAuthority<
+            PROCESSES,
+            THREADS,
+            PERMITS,
+            HANDLES,
+            ADDRESS_SPACES,
+            AUTHORITIES,
+            PUB,
+            VM_POOL,
+        >,
+        resident: &mut ResidentPageAuthority<RESIDENTS, ATTACHMENTS>,
+    ) -> Result<(), BootMaterializerError> {
+        if self.phase != BootMaterializerPhase::CapacityOpen {
+            return Err(BootMaterializerError::WrongPhase);
+        }
+        if transaction.generation() != self.generation
+            || transaction.blueprint() != self.blueprint
+            || transaction
+                .source_lease()
+                .map_err(|_| BootMaterializerError::WrongTransaction)?
+                .source_lease_epoch()
+                != self.source_lease_epoch
+            || root_index as u32 != self.next_capacity_root_index
+        {
+            return Err(BootMaterializerError::WrongTransaction);
+        }
+        let root = transaction
+            .root(root_index)
+            .map_err(|_| BootMaterializerError::WrongTransaction)?;
+        let expected = self
+            .blueprint
+            .root(root_index)
+            .ok_or(BootMaterializerError::WrongRoot)?;
+        let expected_space = crate::lifecycle::AddressSpaceId::new(space.slot, space.generation)
+            .filter(|_| space.kind == HandleType::AddressSpace)
+            .ok_or(BootMaterializerError::InvalidLayout)?;
+        if root.blueprint != expected
+            || root.blueprint.root_index != root_index as u32
+            || root.image_plan.header().mapping_count != root.blueprint.mapping_count
+            || layout.generation() != self.generation
+            || layout.root_index() != root.blueprint.root_index
+            || layout.role() != root.blueprint.role
+            || layout.address_space() != expected_space
+            || layout.layout_generation() == 0
+        {
+            return Err(BootMaterializerError::InvalidLayout);
+        }
+
+        let root_mapping_count = root.blueprint.mapping_count as usize;
+        let root_page_count = usize::try_from(root.blueprint.resident_pages())
+            .map_err(|_| BootMaterializerError::CapacityExceeded)?;
+        let final_mapping_count = self
+            .reserved_mapping_count
+            .checked_add(root_mapping_count)
+            .ok_or(BootMaterializerError::CapacityExceeded)?;
+        let final_page_count = self
+            .reserved_page_count
+            .checked_add(root_page_count)
+            .ok_or(BootMaterializerError::CapacityExceeded)?;
+        if final_mapping_count > OBJECTS
+            || final_mapping_count > self.blueprint.requirements.mapping_records as usize
+            || final_page_count > PAGES
+            || final_page_count > self.blueprint.requirements.resident_pages() as usize
+        {
+            return Err(BootMaterializerError::CapacityExceeded);
+        }
+
+        // Freeze every fallible layout/range conversion before the first authority mutation.
+        // The second loop consumes only this checked local projection and real reservation calls.
+        let mut placements = [None; MAX_ROOT_IMAGE_MAPPINGS];
+        let mut verified_pages = 0usize;
+        for mapping_index in 0..root_mapping_count {
+            let placed = layout
+                .mapping(mapping_index)
+                .ok_or(BootMaterializerError::InvalidLayout)?;
+            let signed = root
+                .image_plan
+                .mapping(mapping_index)
+                .map_err(|_| BootMaterializerError::WrongRoot)?;
+            if placed.mapping_index() != mapping_index as u32 || placed.mapping() != signed {
+                return Err(BootMaterializerError::InvalidLayout);
+            }
+            vm::validate_page_range(placed.base(), signed.memory_bytes)
+                .map_err(|_| BootMaterializerError::InvalidLayout)?;
+            let pages = usize::try_from(signed.memory_bytes / ROOT_PAGE_BYTES)
+                .map_err(|_| BootMaterializerError::CapacityExceeded)?;
+            verified_pages = verified_pages
+                .checked_add(pages)
+                .ok_or(BootMaterializerError::CapacityExceeded)?;
+            placements[mapping_index] = Some(placed);
+        }
+        if verified_pages != root_page_count {
+            return Err(BootMaterializerError::InvalidLayout);
+        }
+
+        for mapping_index in 0..root_mapping_count {
+            let placed: BootMappingPlacement =
+                placements[mapping_index].expect("preflight fixed canonical placement prefix");
+            let signed = placed.mapping();
+
+            let mapping_slot = match lifecycle.reserve_initial_mapping_slot(space, mapping_index) {
+                Ok(token) => token,
+                Err(status) => {
+                    self.phase = BootMaterializerPhase::CapacityFailed;
+                    return Err(BootMaterializerError::AuthorityRejected(status));
+                }
+            };
+            debug_assert_eq!(mapping_slot.address_space(), layout.address_space());
+            let mapping_journal = self.reserved_mapping_count;
+            self.mapping_tokens[mapping_journal].write(mapping_slot);
+            self.mapping_phases[mapping_journal] = BootMappingJournalPhase::CapacityReserved;
+            self.reserved_mapping_count += 1;
+
+            let page_count = (signed.memory_bytes / ROOT_PAGE_BYTES) as usize;
+            let perms = vm::PagePerms {
+                read: signed.permissions.read(),
+                write: signed.permissions.write(),
+                execute: signed.permissions.execute(),
+            };
+            for page_index in 0..page_count {
+                let identity = BootResidentPageIdentity::new(
+                    self.generation,
+                    self.source_lease_epoch,
+                    root_index as u32,
+                    mapping_index as u32,
+                    page_index as u32,
+                )
+                .expect("preflight bounded every page ordinal and fixed non-zero provenance");
+                let resident_slot = match resident.reserve_boot_page(identity) {
+                    Ok(token) => token,
+                    Err(status) => {
+                        self.phase = BootMaterializerPhase::CapacityFailed;
+                        return Err(BootMaterializerError::AuthorityRejected(status));
+                    }
+                };
+                let gva = placed.base() + page_index as u64 * ROOT_PAGE_BYTES;
+                // SAFETY: mapping_journal was initialized above and its phase remains Reserved
+                // until whole-generation commit or reverse abort consumes the token.
+                let mapping_token =
+                    unsafe { self.mapping_tokens[mapping_journal].assume_init_ref() };
+                let leaf = match lifecycle.reserve_initial_mapping_leaf(
+                    mapping_token,
+                    gva,
+                    resident_slot.page(),
+                    perms,
+                ) {
+                    Ok(token) => token,
+                    Err(status) => {
+                        resident.abort_reserved_boot_page(resident_slot);
+                        self.phase = BootMaterializerPhase::CapacityFailed;
+                        return Err(BootMaterializerError::AuthorityRejected(status));
+                    }
+                };
+                let page_journal = self.reserved_page_count;
+                self.resident_tokens[page_journal].write(resident_slot);
+                self.leaf_tokens[page_journal].write(leaf);
+                self.page_locations[page_journal] = Some(BootPageLocation {
+                    root_index: root_index as u32,
+                    mapping_index: mapping_index as u32,
+                    page_index: page_index as u32,
+                    gva,
+                });
+                self.page_phases[page_journal] = BootPageJournalPhase::CapacityReserved;
+                self.reserved_page_count += 1;
+            }
+        }
+
+        debug_assert_eq!(self.reserved_mapping_count, final_mapping_count);
+        debug_assert_eq!(self.reserved_page_count, final_page_count);
+        self.root_layout_digests[root_index] = Some(layout.placement_digest());
+        self.next_capacity_root_index += 1;
+        if self.next_capacity_root_index == self.blueprint.root_count {
+            debug_assert_eq!(
+                self.reserved_mapping_count,
+                self.blueprint.requirements.mapping_records as usize
+            );
+            debug_assert_eq!(
+                self.reserved_page_count,
+                self.blueprint.requirements.resident_pages() as usize
+            );
+            self.phase = BootMaterializerPhase::ObjectRegistryOpen;
+        }
+        Ok(())
+    }
+
     /// Validate one exact root/source/layout/context without allocating an identity or changing
-    /// registry state. This is safe to execute before the cross-domain joint capacity commit.
+    /// registry state. Exact cross-domain capacity and the same placement digest must already be
+    /// fixed in this materializer's journal.
     pub(crate) fn prepare_root(
         &self,
         transaction: &BootGenerationMaterialization<'_, '_>,
@@ -262,7 +554,7 @@ impl<const OBJECTS: usize> BootRootMaterializer<OBJECTS> {
         layout: &BootRootLayoutPlan,
         context: BoundExecutionContext,
     ) -> Result<PreparedBootRootObjects, BootMaterializerError> {
-        if self.phase != BootMaterializerObjectPhase::ObjectRegistryOpen {
+        if self.phase != BootMaterializerPhase::ObjectRegistryOpen {
             return Err(BootMaterializerError::WrongPhase);
         }
         if transaction.generation() != self.generation || transaction.blueprint() != self.blueprint
@@ -288,6 +580,7 @@ impl<const OBJECTS: usize> BootRootMaterializer<OBJECTS> {
             || layout.root_index() != root.blueprint.root_index
             || layout.role() != root.blueprint.role
             || layout.layout_generation() == 0
+            || self.root_layout_digests[root_index] != Some(layout.placement_digest())
         {
             return Err(BootMaterializerError::InvalidLayout);
         }
@@ -423,7 +716,7 @@ impl<const OBJECTS: usize> BootRootMaterializer<OBJECTS> {
                 self.object_count,
                 self.blueprint.requirements.memory_objects as usize
             );
-            self.phase = BootMaterializerObjectPhase::ObjectsComplete;
+            self.phase = BootMaterializerPhase::ObjectsComplete;
         }
         Ok(receipt)
     }
@@ -431,7 +724,7 @@ impl<const OBJECTS: usize> BootRootMaterializer<OBJECTS> {
     pub(crate) fn complete_object_registry(
         &self,
     ) -> Result<BootObjectRegistryReceipt, BootMaterializerError> {
-        if self.phase != BootMaterializerObjectPhase::ObjectsComplete
+        if self.phase != BootMaterializerPhase::ObjectsComplete
             || self.object_count != self.blueprint.requirements.memory_objects as usize
         {
             return Err(BootMaterializerError::WrongPhase);
@@ -462,19 +755,80 @@ impl<const OBJECTS: usize> BootRootMaterializer<OBJECTS> {
         })
     }
 
-    /// Pre-handoff whole-generation rollback. Records are cleared in reverse allocation order;
-    /// partial per-object retry is intentionally absent.
-    pub(crate) fn abort_object_registry(
+    /// Pre-publication whole-generation rollback. Exact VM leaf reservations are returned before
+    /// resident slots, then mapping slots and object identities are cleared in reverse order.
+    /// The method accepts a failed/partial capacity phase, but never permits per-root retry.
+    pub(crate) fn abort_prepublication<
+        const PROCESSES: usize,
+        const THREADS: usize,
+        const PERMITS: usize,
+        const HANDLES: usize,
+        const ADDRESS_SPACES: usize,
+        const AUTHORITIES: usize,
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+        const VM_POOL: usize,
+        const RESIDENTS: usize,
+        const ATTACHMENTS: usize,
+    >(
         &mut self,
-    ) -> Result<BootObjectRollbackReceipt, BootMaterializerError> {
-        if matches!(self.phase, BootMaterializerObjectPhase::Retired) {
+        lifecycle: &mut StartCommitAuthority<
+            PROCESSES,
+            THREADS,
+            PERMITS,
+            HANDLES,
+            ADDRESS_SPACES,
+            AUTHORITIES,
+            PUB,
+            VM_POOL,
+        >,
+        resident: &mut ResidentPageAuthority<RESIDENTS, ATTACHMENTS>,
+    ) -> Result<BootMaterializerRollbackReceipt, BootMaterializerError> {
+        if matches!(self.phase, BootMaterializerPhase::Retired) {
             return Err(BootMaterializerError::WrongPhase);
         }
         let released_objects = self.object_count as u32;
+        let released_mappings = self.reserved_mapping_count as u32;
+        let released_pages = self.reserved_page_count as u64;
         let mut released_digest = blake3::Hasher::new();
-        released_digest.update(OBJECT_ROLLBACK_DIGEST_DOMAIN);
+        released_digest.update(MATERIALIZER_ROLLBACK_DIGEST_DOMAIN);
         released_digest.update(&self.generation.raw().to_le_bytes());
         released_digest.update(&self.blueprint.bundle_digest);
+        while self.reserved_page_count != 0 {
+            self.reserved_page_count -= 1;
+            let index = self.reserved_page_count;
+            assert_eq!(
+                self.page_phases[index],
+                BootPageJournalPhase::CapacityReserved
+            );
+            let location = self.page_locations[index]
+                .take()
+                .expect("reserved page journal must retain its canonical location");
+            released_digest.update(&location.root_index.to_le_bytes());
+            released_digest.update(&location.mapping_index.to_le_bytes());
+            released_digest.update(&location.page_index.to_le_bytes());
+            released_digest.update(&location.gva.to_le_bytes());
+            // SAFETY: CapacityReserved is set only after both token slots are initialized; this
+            // reverse transition clears the phase before either slot may be observed again.
+            let leaf = unsafe { self.leaf_tokens[index].assume_init_read() };
+            lifecycle.abort_initial_leaf_reservation(leaf);
+            // SAFETY: same initialized phase proof as the leaf token above.
+            let page = unsafe { self.resident_tokens[index].assume_init_read() };
+            resident.abort_reserved_boot_page(page);
+            self.page_phases[index] = BootPageJournalPhase::Empty;
+        }
+        while self.reserved_mapping_count != 0 {
+            self.reserved_mapping_count -= 1;
+            let index = self.reserved_mapping_count;
+            assert_eq!(
+                self.mapping_phases[index],
+                BootMappingJournalPhase::CapacityReserved
+            );
+            // SAFETY: CapacityReserved is set only after the mapping token is initialized and
+            // this reverse transition consumes it exactly once.
+            let mapping = unsafe { self.mapping_tokens[index].assume_init_read() };
+            lifecycle.abort_initial_mapping_slot(mapping);
+            self.mapping_phases[index] = BootMappingJournalPhase::Empty;
+        }
         while self.object_count != 0 {
             self.object_count -= 1;
             let record = self.objects[self.object_count]
@@ -484,12 +838,15 @@ impl<const OBJECTS: usize> BootRootMaterializer<OBJECTS> {
         }
         self.root_scopes = [None; MAX_BOOT_ROOTS];
         self.root_receipts = [None; MAX_BOOT_ROOTS];
-        self.phase = BootMaterializerObjectPhase::Retired;
+        self.root_layout_digests = [None; MAX_BOOT_ROOTS];
+        self.phase = BootMaterializerPhase::Retired;
         let rollback_digest = *released_digest.finalize().as_bytes();
-        Ok(BootObjectRollbackReceipt {
+        Ok(BootMaterializerRollbackReceipt {
             generation: self.generation,
             bundle_digest: self.blueprint.bundle_digest,
             released_objects,
+            released_mappings,
+            released_pages,
             rollback_digest,
         })
     }
@@ -510,7 +867,7 @@ impl<const OBJECTS: usize> BootRootMaterializer<OBJECTS> {
         &self,
         prepared: &PreparedBootRootObjects,
     ) -> Result<(), BootMaterializerError> {
-        if self.phase != BootMaterializerObjectPhase::ObjectRegistryOpen {
+        if self.phase != BootMaterializerPhase::ObjectRegistryOpen {
             return Err(BootMaterializerError::WrongPhase);
         }
         let root = self
@@ -569,17 +926,20 @@ impl<const OBJECTS: usize> BootRootMaterializer<OBJECTS> {
     }
 }
 
-fn validate_blueprint_capacity<const OBJECTS: usize>(
+fn validate_blueprint_capacity<const OBJECTS: usize, const PAGES: usize>(
     generation: BootGenerationId,
     blueprint: BootGenerationBlueprint,
 ) -> Result<(), BootMaterializerError> {
     if generation.raw() == 0 || digest_is_zero(&blueprint.bundle_digest) {
         return Err(BootMaterializerError::InvalidGeneration);
     }
+    let resident_pages = usize::try_from(blueprint.requirements.resident_pages())
+        .map_err(|_| BootMaterializerError::CapacityExceeded)?;
     if blueprint.root_count == 0
         || blueprint.root_count as usize > MAX_BOOT_ROOTS
         || blueprint.requirements.memory_objects != blueprint.requirements.mapping_records
         || blueprint.requirements.memory_objects as usize > OBJECTS
+        || resident_pages > PAGES
         || blueprint.pm_root_index >= blueprint.root_count
         || blueprint.mm_root_index >= blueprint.root_count
         || blueprint.pm_root_index == blueprint.mm_root_index

@@ -997,6 +997,18 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   shootdown、resident release、scrub/recycle。当前只保留 `ResidentPageAuthority` 内 effect-free
   install 计划拆分作为机械原语；下一切片依次实现三域真实槽 reservation、typed content gate、
   materializer journal 与失败注入，不再保留单-range boot helper 或第二套兼容路径。
+- **Progress（2026-08-25，真实 capacity journal）**：lifecycle canonical mapping slot、
+  `ResidentPageAuthority::Reserved` 与 VM path/leaf-ledger 已成为三类真实 reservation；production
+  boot 不再保留 slice immediate-map 入口。`BootRootMaterializer` 现以正式 profile 上限原地持有
+  mapping/resident/leaf 三组 non-`Copy` token，并把 exact source-lease epoch、root/mapping/page
+  ordinal、GVA 与 capacity 时使用的 placement digest 固定在同一代 journal。capacity commit 严格
+  root/mapping/page canonical；任一 authority 中途拒绝后 materializer 进入 terminal failed phase，
+  不能换槽重试，只能按 leaf→resident→mapping→object 逆序整代回滚。host 证据覆盖 page profile
+  不足、第二个 root 中途 Resident slot 耗尽、失败后禁止重试、11 个已占页与 4 个 mapping token
+  精确归还，以及 capacity/object 阶段 layout drift 拒绝。当前 journal 只闭合
+  `CapacityReserved`；下一切片必须在同一数组中继续完成 object→MappingRecord 绑定、backing/content
+  receipt、resident install + prepared PTE、全代发布和 live rollback，不能把 object registry complete
+  或 capacity 回滚当作 `RootsMaterialized`。
 - **Progress（2026-08-21，M1 形态重置）**：D114 已恢复 PM-first：BootGeneration bundle/RootImagePlan 来自 raw disk 受保护 boot slot，kernel verifier 准备 pager-exempt Wired roots 但只先提交 PM；PM initial table 持有其余 exact StartPermits 并按 DAG消费。root 数量不硬编码，QEMU loader 不再提供 bytes。M1 root 失败使 generation unhealthy→受控重启；原地 restart/role lease/multi-generation 后置。
 - **Depends on**：LIFE-1、MM-1、HiveBase boot-only block reader。
 - **Goal**：实现受限 boot-only raw-slot 读取、bundle 验证、BootGenerationId、PM genesis commit、任意有界 RootProcessSpec 的 Wired AddressSpace/stack、PM initial StartPermit set 和 exact StartAfter DAG；BOOT-1 只实现角色无关机制，不实现各 root 服务。C3/C5 集成 bundle 再分别加入 Package/Identity/Credential/Entropy/assembler roots 和交互 Terminal Provider。正式 block driver Ready 后撤销 boot reader。
