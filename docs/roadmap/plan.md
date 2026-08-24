@@ -1017,6 +1017,22 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   MappingRecord 仍不进入正式 mapping set。abort 已能在撤销所有 leaf/resident capacity 后消费
   `PreparedInitialMapping`，且要求 prepared/live page count 都为零。下一切片从 backing/content
   gateway 开始，不能绕回调用方自报 ResidentPageSource。
+- **Progress（2026-08-25，backing/content/install prepared）**：加入 kernel-private
+  `BootResidentGateway` 契约；它是未来 authenticated HiveBase/content transport 的 trusted
+  接口，不是已经接通的 production 服务。materializer 逐页派生 identity/workspace/object-page/
+  final policy，请求 fresh backing，并在 resident preflight 前先把 external receipt 收进 journal；
+  因 GPA alias 等拒绝的 receipt 仍能由 exact gateway abort 消费，不会遗失外部 effect。全部
+  backing 进入正式 `Materializing` 后，gateway 才从仍受 source lease 保护的 exact root slice
+  执行 copy/zero/digest/seal；VM leaf 先绑定 resolved page，resident 再消费一次性 content receipt
+  进入 `OwnedInitialized`/`VerifiedImmutable`，随后 resident install 与 prepared PTE 一起入 journal，
+  MappingRecord 只推进 prepared-page count，仍不发布 attachment/PTE `V`/Live record。scrub receipt
+  改为 preflight 借用、commit 线性消费，回滚可按 Capacity/Acquired/Materializing/VM-bound/Live/
+  InstallPrepared 各 phase 恢复；gateway 暂时失败时已清理计数与 digest 在 materializer 内单调累计，
+  重入完成后的 receipt 仍覆盖整代。host 证据覆盖 sealed/private/zero 三类内容、duplicate GPA 的
+  unbound-backing abort、12 页 InstallPrepared 逆序 scrub/recycle，以及第三次 scrub 失败、重试后
+  仍报告完整 12 页/4 mapping/4 object。下一切片才允许执行 resident attachment→leaf owner/PTE V
+  last→MappingRecord Live 的不可失败发布，并必须同时补全 live rollback；当前仍不是
+  `RootsMaterialized`。
 - **Progress（2026-08-21，M1 形态重置）**：D114 已恢复 PM-first：BootGeneration bundle/RootImagePlan 来自 raw disk 受保护 boot slot，kernel verifier 准备 pager-exempt Wired roots 但只先提交 PM；PM initial table 持有其余 exact StartPermits 并按 DAG消费。root 数量不硬编码，QEMU loader 不再提供 bytes。M1 root 失败使 generation unhealthy→受控重启；原地 restart/role lease/multi-generation 后置。
 - **Depends on**：LIFE-1、MM-1、HiveBase boot-only block reader。
 - **Goal**：实现受限 boot-only raw-slot 读取、bundle 验证、BootGenerationId、PM genesis commit、任意有界 RootProcessSpec 的 Wired AddressSpace/stack、PM initial StartPermit set 和 exact StartAfter DAG；BOOT-1 只实现角色无关机制，不实现各 root 服务。C3/C5 集成 bundle 再分别加入 Package/Identity/Credential/Entropy/assembler roots 和交互 Terminal Provider。正式 block driver Ready 后撤销 boot reader。

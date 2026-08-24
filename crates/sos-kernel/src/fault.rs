@@ -862,6 +862,20 @@ pub(crate) struct MaterializingResidentPage {
     backing_operation: u64,
 }
 
+impl MaterializingResidentPage {
+    pub(crate) const fn page(&self) -> vm::ResidentPageId {
+        self.page
+    }
+
+    pub(crate) const fn resolved(&self) -> vm::ResolvedResidentPage {
+        self.resolved
+    }
+
+    pub(crate) const fn backing_operation(&self) -> u64 {
+        self.backing_operation
+    }
+}
+
 /// content receipt 已验证且独占 Materializing slot 后的不可失败提交计划。
 #[must_use = "prepared resident content must be committed or aborted"]
 pub(crate) struct PreparedResidentContent {
@@ -908,6 +922,10 @@ impl BootResidentPageFact {
     pub(crate) const fn source(self) -> ResidentPageSource {
         self.source
     }
+
+    pub(crate) const fn backing_operation(self) -> u64 {
+        self.backing_operation
+    }
 }
 
 /// `prepare_fault_install` 生成的线性 page-authority 计划。字段私有；调用方
@@ -945,6 +963,7 @@ pub struct PreparedResidentRelease {
 pub struct PreparedResidentRecycle {
     page_slot: usize,
     generation: u32,
+    page: vm::ResidentPageId,
     backing_operation: u64,
     next_generation: Option<u32>,
 }
@@ -1304,7 +1323,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
     pub(crate) fn prepare_abort_materializing(
         &self,
         materializing: &MaterializingResidentPage,
-        scrubbed: ScrubbedResidentReceipt,
+        scrubbed: &ScrubbedResidentReceipt,
     ) -> Result<PreparedMaterializingAbort, KernelStatus> {
         let Some(ResidentPageSlot::Materializing {
             generation,
@@ -1341,12 +1360,15 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         &mut self,
         materializing: MaterializingResidentPage,
         prepared: PreparedMaterializingAbort,
+        scrubbed: ScrubbedResidentReceipt,
     ) {
         assert_eq!(prepared.page_slot, materializing.page_slot);
         assert_eq!(prepared.generation, materializing.generation);
         assert_eq!(prepared.identity, materializing.identity);
         assert_eq!(prepared.page, materializing.page);
         assert_eq!(prepared.backing_operation, materializing.backing_operation);
+        assert_eq!(scrubbed.page, prepared.page);
+        assert_eq!(scrubbed.backing_operation, prepared.backing_operation);
         let ResidentPageSlot::Materializing {
             generation,
             identity,
@@ -2093,7 +2115,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
     pub fn prepare_recycle(
         &self,
         page: vm::ResidentPageId,
-        scrubbed: ScrubbedResidentReceipt,
+        scrubbed: &ScrubbedResidentReceipt,
     ) -> Result<PreparedResidentRecycle, KernelStatus> {
         let page_slot = page.slot_for_authority() as usize;
         let Some(ResidentPageSlot::Live {
@@ -2124,6 +2146,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         Ok(PreparedResidentRecycle {
             page_slot,
             generation: *generation,
+            page,
             backing_operation: *backing_operation,
             next_generation: generation.checked_add(1),
         })
@@ -2131,7 +2154,11 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
 
     /// 不可失败回收提交。generation 可推进时回到 Vacant；耗尽时永久 Retired，
     /// 绝不 wrap 为旧 generation。
-    pub fn commit_recycle(&mut self, prepared: PreparedResidentRecycle) {
+    pub fn commit_recycle(
+        &mut self,
+        prepared: PreparedResidentRecycle,
+        scrubbed: ScrubbedResidentReceipt,
+    ) {
         let ResidentPageSlot::Live {
             generation,
             backing_operation,
@@ -2145,6 +2172,8 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         };
         assert_eq!(*generation, prepared.generation);
         assert_eq!(*backing_operation, prepared.backing_operation);
+        assert_eq!(scrubbed.page, prepared.page);
+        assert_eq!(scrubbed.backing_operation, prepared.backing_operation);
         assert!(dma_pin_prepared.is_none());
         assert!(dma_pin.is_none());
         assert!(attachments.iter().all(Option::is_none));
@@ -4485,15 +4514,15 @@ mod tests {
         let wrong = ScrubbedResidentReceipt::from_hivebase(first_page, 72).unwrap();
         assert_eq!(
             pages
-                .prepare_abort_materializing(&materializing, wrong)
+                .prepare_abort_materializing(&materializing, &wrong)
                 .err(),
             Some(KernelStatus::OperationDenied)
         );
         let exact = ScrubbedResidentReceipt::from_hivebase(first_page, 71).unwrap();
         let abort = pages
-            .prepare_abort_materializing(&materializing, exact)
+            .prepare_abort_materializing(&materializing, &exact)
             .unwrap();
-        pages.commit_abort_materializing(materializing, abort);
+        pages.commit_abort_materializing(materializing, abort, exact);
 
         let next_identity =
             BootResidentPageIdentity::new(BootGenerationId::new(9).unwrap(), 13, 0, 0, 0).unwrap();
@@ -4665,7 +4694,7 @@ mod tests {
         pages.commit_fault_install(prepared);
         let scrubbed = ScrubbedResidentReceipt::from_hivebase(page, 41).unwrap();
         assert!(matches!(
-            pages.prepare_recycle(page, scrubbed),
+            pages.prepare_recycle(page, &scrubbed),
             Err(KernelStatus::OperationDenied)
         ));
         let reinstalled_attachment = resident_attachment(&reinstalled);
@@ -4679,12 +4708,12 @@ mod tests {
         pages.commit_release(release);
         let wrong_operation = ScrubbedResidentReceipt::from_hivebase(page, 42).unwrap();
         assert!(matches!(
-            pages.prepare_recycle(page, wrong_operation),
+            pages.prepare_recycle(page, &wrong_operation),
             Err(KernelStatus::OperationDenied)
         ));
         let scrubbed = ScrubbedResidentReceipt::from_hivebase(page, 41).unwrap();
-        let recycle = pages.prepare_recycle(page, scrubbed).unwrap();
-        pages.commit_recycle(recycle);
+        let recycle = pages.prepare_recycle(page, &scrubbed).unwrap();
+        pages.commit_recycle(recycle, scrubbed);
         assert!(matches!(
             pages.authorize_install(page),
             Err(KernelStatus::StaleHandle)

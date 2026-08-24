@@ -1981,6 +1981,24 @@ impl<
         self.vm.abort_leaf_reservation(prepared);
     }
 
+    pub(crate) fn bind_initial_mapping_leaf(
+        &self,
+        prepared: vm::PreparedLeafReservation,
+        page: vm::ResolvedResidentPage,
+    ) -> Result<vm::PreparedPageMap, (KernelStatus, vm::PreparedLeafReservation)> {
+        self.vm
+            .bind_resolved_page(prepared, page)
+            .map_err(|(error, token)| (vm_status(error), token))
+    }
+
+    pub(crate) fn abort_initial_prepared_page_map(&mut self, prepared: vm::PreparedPageMap) {
+        self.vm.abort_prepared_map(prepared);
+    }
+
+    pub(crate) fn commit_initial_prepared_page_map(&mut self, prepared: vm::PreparedPageMap) {
+        self.vm.commit_prepared_map(prepared);
+    }
+
     /// effect-free record binding validation。它同时检查 Live mappings 与其它 Prepared
     /// records，因此多 mapping prepare 不会各自在旧 snapshot 上通过 overlap/id 检查。
     pub(crate) fn preflight_initial_mapping_record(

@@ -882,9 +882,15 @@ mod tests {
             prepare_boot_root_layout, BootLayoutDomain, BootLayoutEntropyDecision,
             BootLayoutEntropyError, BootLayoutEntropySource, BootLayoutPolicy, BootRootLayoutPlan,
         },
-        boot_materializer::{BootMaterializerError, BootMemoryObjectSource, BootRootMaterializer},
+        boot_materializer::{
+            BootBackingRequest, BootContentRequest, BootMaterializerError, BootMemoryObjectSource,
+            BootResidentGateway, BootRootMaterializer, BootScrubRequest,
+        },
         capability::{HandleTable, ObjectRef, MAX_HANDLES_PER_PROCESS},
-        fault::{ResidentCapabilityKey, ResidentPageAuthority},
+        fault::{
+            BootResidentBackingReceipt, BootResidentContentPolicy, ResidentCapabilityKey,
+            ResidentContentReceipt, ResidentPageAuthority, ScrubbedResidentReceipt,
+        },
         lifecycle::{
             AddressSpaceId, BoundExecutionContext, ExecutionSubject, ExitOperationId,
             InitialGrantDigest, LaunchOperationId, LifecycleEpoch, MappingObjectKind,
@@ -905,8 +911,9 @@ mod tests {
         ROOT_IMAGE_MAPPING_BYTES, ROOT_IMAGE_PLAN_HEADER_BYTES, ROOT_IMAGE_PLAN_MAGIC,
         ROOT_IMAGE_PLAN_VERSION, ROOT_PAGE_BYTES,
     };
+    use shared::device_gateway::WorkspaceResourceIdentity;
     use shared::kernel_abi::HandleType;
-    use shared::kernel_abi::{ExecutionClass, TrapAbiClass};
+    use shared::kernel_abi::{ExecutionClass, KernelStatus, TrapAbiClass};
     use std::mem::MaybeUninit;
     use std::vec;
     use std::vec::Vec;
@@ -1547,6 +1554,160 @@ mod tests {
     type MaterializerAuth = StartCommitAuthority<1, 1, 1, 1, 2, 1, NoopPublication<1, 1>, 34>;
     type MaterializerPages = ResidentPageAuthority<12, 1>;
 
+    struct FixtureBootResidentGateway {
+        next_operation: u64,
+        backing_calls: usize,
+        content_calls: usize,
+        scrub_calls: usize,
+        abort_acquired_calls: usize,
+        duplicate_gpa: bool,
+        fail_scrub_on_call: Option<usize>,
+    }
+
+    impl FixtureBootResidentGateway {
+        const fn new() -> Self {
+            Self {
+                next_operation: 1,
+                backing_calls: 0,
+                content_calls: 0,
+                scrub_calls: 0,
+                abort_acquired_calls: 0,
+                duplicate_gpa: false,
+                fail_scrub_on_call: None,
+            }
+        }
+
+        const fn with_duplicate_gpa() -> Self {
+            Self {
+                duplicate_gpa: true,
+                ..Self::new()
+            }
+        }
+
+        const fn with_scrub_failure(call: usize) -> Self {
+            Self {
+                fail_scrub_on_call: Some(call),
+                ..Self::new()
+            }
+        }
+
+        fn take_operation(&mut self) -> u64 {
+            let operation = self.next_operation;
+            self.next_operation += 1;
+            operation
+        }
+    }
+
+    impl BootResidentGateway for FixtureBootResidentGateway {
+        fn acquire_backing(
+            &mut self,
+            request: BootBackingRequest,
+        ) -> Result<BootResidentBackingReceipt, KernelStatus> {
+            self.backing_calls += 1;
+            let operation = self.take_operation();
+            let gpa = 0x0000_0003_0000_0000
+                + if self.duplicate_gpa {
+                    ROOT_PAGE_BYTES
+                } else {
+                    (u64::from(request.page().slot_for_authority()) + 1) * ROOT_PAGE_BYTES
+                };
+            BootResidentBackingReceipt::from_hivebase(
+                request.identity(),
+                request.page(),
+                request.workspace(),
+                WorkspaceResourceIdentity::new(1, 1).unwrap(),
+                gpa,
+                operation,
+            )
+            .ok_or(KernelStatus::InvalidDescriptor)
+        }
+
+        fn abort_acquired_backing(
+            &mut self,
+            _receipt: BootResidentBackingReceipt,
+        ) -> Result<(), (KernelStatus, BootResidentBackingReceipt)> {
+            self.abort_acquired_calls += 1;
+            Ok(())
+        }
+
+        fn initialize_content(
+            &mut self,
+            request: BootContentRequest<'_>,
+        ) -> Result<ResidentContentReceipt, KernelStatus> {
+            self.content_calls += 1;
+            let operation = self.take_operation();
+            let mut hasher = blake3::Hasher::new();
+            hasher.update(b"ScriptOS FixtureBootContent v1\0");
+            hasher.update(request.source_bytes());
+            hasher.update(&operation.to_le_bytes());
+            let digest = *hasher.finalize().as_bytes();
+            match request.policy() {
+                BootResidentContentPolicy::CopySealed { source_bytes, .. } => {
+                    if request.source_bytes().len() != source_bytes as usize {
+                        return Err(KernelStatus::InvalidDescriptor);
+                    }
+                    ResidentContentReceipt::verified_immutable(
+                        request.identity(),
+                        request.page(),
+                        request.backing_operation(),
+                        request.object(),
+                        request.object_page_index(),
+                        request.policy(),
+                        operation,
+                        digest,
+                        operation,
+                    )
+                    .ok_or(KernelStatus::InvalidDescriptor)
+                }
+                BootResidentContentPolicy::CopyPrivate { source_bytes, .. } => {
+                    if request.source_bytes().len() != source_bytes as usize {
+                        return Err(KernelStatus::InvalidDescriptor);
+                    }
+                    ResidentContentReceipt::owned_initialized(
+                        request.identity(),
+                        request.page(),
+                        request.backing_operation(),
+                        request.object(),
+                        request.object_page_index(),
+                        request.policy(),
+                        operation,
+                        digest,
+                    )
+                    .ok_or(KernelStatus::InvalidDescriptor)
+                }
+                BootResidentContentPolicy::ZeroPrivate => {
+                    if !request.source_bytes().is_empty() {
+                        return Err(KernelStatus::InvalidDescriptor);
+                    }
+                    ResidentContentReceipt::owned_initialized(
+                        request.identity(),
+                        request.page(),
+                        request.backing_operation(),
+                        request.object(),
+                        request.object_page_index(),
+                        request.policy(),
+                        operation,
+                        digest,
+                    )
+                    .ok_or(KernelStatus::InvalidDescriptor)
+                }
+            }
+        }
+
+        fn scrub_backing(
+            &mut self,
+            request: BootScrubRequest,
+        ) -> Result<ScrubbedResidentReceipt, KernelStatus> {
+            self.scrub_calls += 1;
+            if self.fail_scrub_on_call == Some(self.scrub_calls) {
+                self.fail_scrub_on_call = None;
+                return Err(KernelStatus::ProviderDead);
+            }
+            ScrubbedResidentReceipt::from_hivebase(request.page(), request.backing_operation())
+                .ok_or(KernelStatus::InvalidDescriptor)
+        }
+    }
+
     fn reserve_fixture_capacity<const OBJECTS: usize, const PAGES: usize>(
         materializer: &mut BootRootMaterializer<OBJECTS, PAGES>,
         transaction: &BootGenerationMaterialization<'_, '_>,
@@ -1626,6 +1787,7 @@ mod tests {
         let mut materializer = materializer::<4, 12>(&transaction).unwrap();
         let mut lifecycle = MaterializerAuth::new(NoopPublication::<1, 1>::new());
         let mut resident = MaterializerPages::new(ResidentCapabilityKey::for_test());
+        let mut gateway = FixtureBootResidentGateway::new();
         let (root0_layout, root1_layout) = reserve_fixture_capacity(
             &mut materializer,
             &transaction,
@@ -1716,16 +1878,27 @@ mod tests {
             materializer.complete_object_registry().unwrap_err(),
             BootMaterializerError::WrongPhase
         );
+        while !materializer
+            .materialize_next_backing(&transaction, &mut gateway, &mut resident)
+            .unwrap()
+        {}
+        while !materializer
+            .prepare_next_page_install(&transaction, &mut lifecycle, &mut gateway, &mut resident)
+            .unwrap()
+        {}
+        assert_eq!(gateway.backing_calls, 12);
+        assert_eq!(gateway.content_calls, 12);
         let rollback = materializer
-            .abort_prepublication(&mut lifecycle, &mut resident)
+            .abort_prepublication(&mut lifecycle, &mut gateway, &mut resident)
             .unwrap();
+        assert_eq!(gateway.scrub_calls, 12);
         assert_eq!(rollback.released_objects(), 4);
         assert_eq!(rollback.released_mappings(), 4);
         assert_eq!(rollback.released_pages(), 12);
         assert_eq!(materializer.record(0, 0), None);
         assert_eq!(
             materializer
-                .abort_prepublication(&mut lifecycle, &mut resident)
+                .abort_prepublication(&mut lifecycle, &mut gateway, &mut resident)
                 .unwrap_err(),
             BootMaterializerError::WrongPhase
         );
@@ -1743,6 +1916,7 @@ mod tests {
         let mut materializer = materializer::<4, 12>(&transaction).unwrap();
         let mut lifecycle = MaterializerAuth::new(NoopPublication::<1, 1>::new());
         let mut resident = MaterializerPages::new(ResidentCapabilityKey::for_test());
+        let mut gateway = FixtureBootResidentGateway::new();
         let (root0_layout, root1_layout) = reserve_fixture_capacity(
             &mut materializer,
             &transaction,
@@ -1796,7 +1970,7 @@ mod tests {
             Err(BootMaterializerError::InvalidLayout)
         ));
         materializer
-            .abort_prepublication(&mut lifecycle, &mut resident)
+            .abort_prepublication(&mut lifecycle, &mut gateway, &mut resident)
             .unwrap();
     }
 
@@ -1814,6 +1988,7 @@ mod tests {
         let mut lifecycle = MaterializerAuth::new(NoopPublication::<1, 1>::new());
         let mut resident: ResidentPageAuthority<11, 1> =
             ResidentPageAuthority::new(ResidentCapabilityKey::for_test());
+        let mut gateway = FixtureBootResidentGateway::new();
 
         let root0_space = lifecycle.address_space_begin().unwrap();
         let root0_layout = root_layout(
@@ -1864,11 +2039,122 @@ mod tests {
         );
 
         let rollback = materializer
-            .abort_prepublication(&mut lifecycle, &mut resident)
+            .abort_prepublication(&mut lifecycle, &mut gateway, &mut resident)
             .unwrap();
         assert_eq!(rollback.released_objects(), 0);
         assert_eq!(rollback.released_mappings(), 4);
         assert_eq!(rollback.released_pages(), 11);
+    }
+
+    #[test]
+    fn rejected_backing_receipt_is_retained_for_exact_gateway_abort() {
+        let bytes = semantic_bundle(true, true, 0x11, [0xA5; 32]);
+        let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
+        let semantic = verify_boot_root_plans(authenticated, &ALLOW_ROOTS).unwrap();
+        let source =
+            prepare_boot_generation_materialization(semantic, source_lease(&bytes)).unwrap();
+        let mut ledger = BootGenerationLedger::new();
+        let transaction = ledger.begin(source).unwrap();
+        let mut materializer = materializer::<4, 12>(&transaction).unwrap();
+        let mut lifecycle = MaterializerAuth::new(NoopPublication::<1, 1>::new());
+        let mut resident = MaterializerPages::new(ResidentCapabilityKey::for_test());
+        let mut gateway = FixtureBootResidentGateway::with_duplicate_gpa();
+        let (root0_layout, root1_layout) = reserve_fixture_capacity(
+            &mut materializer,
+            &transaction,
+            &mut lifecycle,
+            &mut resident,
+        );
+        for (index, layout) in [root0_layout, root1_layout].iter().enumerate() {
+            let prepared = materializer
+                .prepare_root(
+                    &transaction,
+                    index,
+                    layout,
+                    root_context(&transaction, index),
+                )
+                .unwrap();
+            materializer.commit_root(prepared).unwrap();
+        }
+        materializer
+            .prepare_mapping_records(&mut lifecycle)
+            .unwrap();
+
+        assert!(!materializer
+            .materialize_next_backing(&transaction, &mut gateway, &mut resident)
+            .unwrap());
+        assert_eq!(
+            materializer.materialize_next_backing(&transaction, &mut gateway, &mut resident,),
+            Err(BootMaterializerError::AuthorityRejected(
+                KernelStatus::OperationDenied
+            ))
+        );
+        let rollback = materializer
+            .abort_prepublication(&mut lifecycle, &mut gateway, &mut resident)
+            .unwrap();
+        assert_eq!(gateway.abort_acquired_calls, 1);
+        assert_eq!(gateway.scrub_calls, 1);
+        assert_eq!(rollback.released_pages(), 12);
+        assert_eq!(rollback.released_mappings(), 4);
+        assert_eq!(rollback.released_objects(), 4);
+        assert_ne!(rollback.rollback_digest(), [0; 32]);
+    }
+
+    #[test]
+    fn rollback_retry_accumulates_the_complete_generation_digest_domain() {
+        let bytes = semantic_bundle(true, true, 0x11, [0xA5; 32]);
+        let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
+        let semantic = verify_boot_root_plans(authenticated, &ALLOW_ROOTS).unwrap();
+        let source =
+            prepare_boot_generation_materialization(semantic, source_lease(&bytes)).unwrap();
+        let mut ledger = BootGenerationLedger::new();
+        let transaction = ledger.begin(source).unwrap();
+        let mut materializer = materializer::<4, 12>(&transaction).unwrap();
+        let mut lifecycle = MaterializerAuth::new(NoopPublication::<1, 1>::new());
+        let mut resident = MaterializerPages::new(ResidentCapabilityKey::for_test());
+        let mut gateway = FixtureBootResidentGateway::with_scrub_failure(3);
+        let (root0_layout, root1_layout) = reserve_fixture_capacity(
+            &mut materializer,
+            &transaction,
+            &mut lifecycle,
+            &mut resident,
+        );
+        for (index, layout) in [root0_layout, root1_layout].iter().enumerate() {
+            let prepared = materializer
+                .prepare_root(
+                    &transaction,
+                    index,
+                    layout,
+                    root_context(&transaction, index),
+                )
+                .unwrap();
+            materializer.commit_root(prepared).unwrap();
+        }
+        materializer
+            .prepare_mapping_records(&mut lifecycle)
+            .unwrap();
+        while !materializer
+            .materialize_next_backing(&transaction, &mut gateway, &mut resident)
+            .unwrap()
+        {}
+        while !materializer
+            .prepare_next_page_install(&transaction, &mut lifecycle, &mut gateway, &mut resident)
+            .unwrap()
+        {}
+
+        assert_eq!(
+            materializer.abort_prepublication(&mut lifecycle, &mut gateway, &mut resident,),
+            Err(BootMaterializerError::AuthorityRejected(
+                KernelStatus::ProviderDead
+            ))
+        );
+        let rollback = materializer
+            .abort_prepublication(&mut lifecycle, &mut gateway, &mut resident)
+            .unwrap();
+        assert_eq!(gateway.scrub_calls, 13);
+        assert_eq!(rollback.released_pages(), 12);
+        assert_eq!(rollback.released_mappings(), 4);
+        assert_eq!(rollback.released_objects(), 4);
     }
 
     fn capacity_receipt(

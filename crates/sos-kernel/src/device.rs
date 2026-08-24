@@ -3340,7 +3340,7 @@ mod tests {
         // Published pin keeps the exact resident generations non-recyclable.
         let scrub = ScrubbedResidentReceipt::from_hivebase(resolved[0].resident_id(), 100).unwrap();
         assert!(matches!(
-            resident.prepare_recycle(resolved[0].resident_id(), scrub),
+            resident.prepare_recycle(resolved[0].resident_id(), &scrub),
             Err(KernelStatus::OperationDenied)
         ));
         assert!(matches!(
@@ -3519,8 +3519,10 @@ mod tests {
             let scrub =
                 ScrubbedResidentReceipt::from_hivebase(page.resident_id(), 100 + index as u64)
                     .unwrap();
-            let recycle = resident.prepare_recycle(page.resident_id(), scrub).unwrap();
-            resident.commit_recycle(recycle);
+            let recycle = resident
+                .prepare_recycle(page.resident_id(), &scrub)
+                .unwrap();
+            resident.commit_recycle(recycle, scrub);
         }
     }
 
