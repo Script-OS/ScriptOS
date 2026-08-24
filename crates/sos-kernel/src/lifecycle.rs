@@ -737,24 +737,10 @@ pub struct ResidentReleaseSite {
     pub gva: u64,
 }
 
-/// AddressSpace PTE attachment 与 backing/page authority 的联合 gate。所有
-/// preflight 必须 effect-free；对应 commit 在同一内核临界区不可失败。release
-/// 必须携带 exact AS generation/GVA，不能只按 ResidentPageId 修改引用计数。
+/// AddressSpace 拆除与 backing/page authority 的 release gate。初始 attach 只能走
+/// prepared mapping + ResidentPageAuthority + VM leaf 的正式 composite，不通过 trait
+/// adapter 重新引入 slice immediate-commit。release 必须携带 exact AS generation/GVA。
 pub trait ResidentPageLifecycle {
-    fn preflight_attach(
-        &self,
-        address_space: AddressSpaceId,
-        record: &MappingRecord,
-        initial_start: u64,
-        pages: &[vm::ResolvedResidentPage],
-    ) -> Result<(), KernelStatus>;
-    fn commit_attach(
-        &mut self,
-        address_space: AddressSpaceId,
-        record: &MappingRecord,
-        initial_start: u64,
-        pages: &[vm::ResolvedResidentPage],
-    );
     fn preflight_release(&self, site: ResidentReleaseSite) -> Result<(), KernelStatus>;
     fn commit_release(&mut self, site: ResidentReleaseSite);
 }
@@ -765,25 +751,6 @@ struct TestResidentPageLifecycle;
 
 #[cfg(test)]
 impl ResidentPageLifecycle for TestResidentPageLifecycle {
-    fn preflight_attach(
-        &self,
-        _address_space: AddressSpaceId,
-        _record: &MappingRecord,
-        _initial_start: u64,
-        _pages: &[vm::ResolvedResidentPage],
-    ) -> Result<(), KernelStatus> {
-        Ok(())
-    }
-
-    fn commit_attach(
-        &mut self,
-        _address_space: AddressSpaceId,
-        _record: &MappingRecord,
-        _initial_start: u64,
-        _pages: &[vm::ResolvedResidentPage],
-    ) {
-    }
-
     fn preflight_release(&self, _site: ResidentReleaseSite) -> Result<(), KernelStatus> {
         Ok(())
     }
@@ -1217,6 +1184,82 @@ pub enum AddressSpacePhase {
     Reclaimed,
 }
 
+#[derive(Clone, Copy)]
+enum InitialMappingReservation {
+    Vacant,
+    Reserved {
+        layout_generation: u32,
+    },
+    Prepared {
+        record: MappingRecord,
+        expected_pages: u32,
+        prepared_pages: u32,
+        committed_pages: u32,
+    },
+}
+
+impl InitialMappingReservation {
+    const fn record(&self) -> Option<&MappingRecord> {
+        match self {
+            Self::Prepared { record, .. } => Some(record),
+            Self::Vacant | Self::Reserved { .. } => None,
+        }
+    }
+}
+
+/// exact Building AddressSpace/canonical slot 的线性容量 token。它不包含 MappingRecord，
+/// 因而可以在 object namespace/backing 产生前先锁住真实 lifecycle capacity。
+#[must_use = "an initial mapping slot must be bound or aborted"]
+pub(crate) struct PreparedMappingSlot {
+    address_space: AddressSpaceId,
+    root: vm::TableRef,
+    layout_generation: u32,
+    canonical_slot: usize,
+}
+
+impl PreparedMappingSlot {
+    pub(crate) const fn address_space(&self) -> AddressSpaceId {
+        self.address_space
+    }
+
+    pub(crate) const fn root(&self) -> vm::TableRef {
+        self.root
+    }
+}
+
+/// record 已绑定但尚未对 seal/query 暴露为 Live mapping 的线性 token。
+#[must_use = "a prepared initial mapping must be finished or aborted"]
+pub(crate) struct PreparedInitialMapping {
+    address_space: AddressSpaceId,
+    root: vm::TableRef,
+    canonical_slot: usize,
+    record: MappingRecord,
+    initial_start: u64,
+    expected_pages: u32,
+}
+
+impl PreparedInitialMapping {
+    pub(crate) const fn address_space(&self) -> AddressSpaceId {
+        self.address_space
+    }
+
+    pub(crate) const fn root(&self) -> vm::TableRef {
+        self.root
+    }
+
+    pub(crate) const fn record(&self) -> MappingRecord {
+        self.record
+    }
+
+    pub(crate) const fn initial_start(&self) -> u64 {
+        self.initial_start
+    }
+
+    pub(crate) const fn page_count(&self) -> u32 {
+        self.expected_pages
+    }
+}
+
 /// AddressSpace arena 槽（MM-1 完整状态机：
 /// `Vacant/Reclaimed -> Building -> InitialLayoutSealed -> DraftBound -> Live
 /// -> Frozen -> Reclaimed`；`Retired` 是 generation 耗尽终态）。页表绑定事实
@@ -1236,6 +1279,7 @@ enum AddressSpaceSlot {
         root: vm::TableRef,
         layout_generation: u32,
         mappings: [Option<MappingRecord>; MAX_LAYOUT_MAPPINGS],
+        initial_reservations: [InitialMappingReservation; MAX_LAYOUT_MAPPINGS],
     },
     /// InitialLayoutSealed / unbound：初始 mapping 集 + PTE 已冻结，任何
     /// mapping mutation 结构化拒绝。
@@ -1822,46 +1866,345 @@ impl<
             root,
             layout_generation: 1,
             mappings: [None; MAX_LAYOUT_MAPPINGS],
+            initial_reservations: [InitialMappingReservation::Vacant; MAX_LAYOUT_MAPPINGS],
         };
         Ok(object)
     }
 
-    /// MM-1 Building 期：按 MappingRecord 与已由页 authority 解析的 resident
-    /// pages 安装真实 4KiB PTE。页数组与 VA 页逐项对应；`gpa` 不出内核，`hpa`
-    /// 始终只属于 HiveBase。
-    pub fn address_space_map_resident<R: ResidentPageLifecycle>(
+    /// BootRootMaterializer capacity 阶段占住 exact canonical MappingRecord slot。该状态
+    /// 参与 AddressSpace mutation gate，但不发布 record，也不允许 seal。
+    pub(crate) fn reserve_initial_mapping_slot(
         &mut self,
         space: ObjectRef,
-        record: MappingRecord,
-        resident_pages: &[vm::ResolvedResidentPage],
-        resident_lifecycle: &mut R,
-    ) -> Result<(), KernelStatus> {
-        let (initial_start, initial_end) = initial_mapped_range(&record)?;
-        let expected = usize::try_from((initial_end - initial_start) / vm::PAGE_SIZE)
-            .map_err(|_| KernelStatus::InvalidDescriptor)?;
-        if resident_pages.len() != expected {
+        canonical_slot: usize,
+    ) -> Result<PreparedMappingSlot, KernelStatus> {
+        let slot = self.locate_address_space_object(space)?;
+        let (generation, root, layout_generation, mappings, reservations) =
+            match &mut self.address_spaces[slot] {
+                AddressSpaceSlot::Building {
+                    generation,
+                    root,
+                    layout_generation,
+                    mappings,
+                    initial_reservations,
+                    ..
+                } => (
+                    *generation,
+                    *root,
+                    *layout_generation,
+                    mappings,
+                    initial_reservations,
+                ),
+                _ => return Err(KernelStatus::OperationDenied),
+            };
+        if canonical_slot >= MAX_LAYOUT_MAPPINGS {
             return Err(KernelStatus::InvalidDescriptor);
         }
-        let address_space =
-            AddressSpaceId::new(space.slot, space.generation).ok_or(KernelStatus::InvalidHandle)?;
-        resident_lifecycle.preflight_attach(
-            address_space,
+        if mappings[canonical_slot].is_some()
+            || !matches!(
+                reservations[canonical_slot],
+                InitialMappingReservation::Vacant
+            )
+        {
+            return Err(KernelStatus::AlreadyCompleted);
+        }
+        reservations[canonical_slot] = InitialMappingReservation::Reserved { layout_generation };
+        Ok(PreparedMappingSlot {
+            address_space: AddressSpaceId::new(space.slot, generation)
+                .expect("located AddressSpace generation is non-zero"),
+            root,
+            layout_generation,
+            canonical_slot,
+        })
+    }
+
+    pub(crate) fn abort_initial_mapping_slot(&mut self, prepared: PreparedMappingSlot) {
+        let slot = prepared.address_space.slot as usize;
+        let AddressSpaceSlot::Building {
+            generation,
+            root,
+            initial_reservations,
+            ..
+        } = &mut self.address_spaces[slot]
+        else {
+            unreachable!("mapping-slot token must own a Building AddressSpace")
+        };
+        assert_eq!(*generation, prepared.address_space.generation);
+        assert_eq!(*root, prepared.root);
+        assert!(matches!(
+            initial_reservations[prepared.canonical_slot],
+            InitialMappingReservation::Reserved { layout_generation }
+                if layout_generation == prepared.layout_generation
+        ));
+        initial_reservations[prepared.canonical_slot] = InitialMappingReservation::Vacant;
+    }
+
+    /// effect-free record binding validation。它同时检查 Live mappings 与其它 Prepared
+    /// records，因此多 mapping prepare 不会各自在旧 snapshot 上通过 overlap/id 检查。
+    pub(crate) fn preflight_initial_mapping_record(
+        &self,
+        prepared: &PreparedMappingSlot,
+        record: MappingRecord,
+    ) -> Result<(), KernelStatus> {
+        let slot = prepared.address_space.slot as usize;
+        let Some(AddressSpaceSlot::Building {
+            generation,
+            root,
+            layout_generation,
+            mappings,
+            initial_reservations,
+            ..
+        }) = self.address_spaces.get(slot)
+        else {
+            return Err(KernelStatus::StaleHandle);
+        };
+        if *generation != prepared.address_space.generation
+            || *root != prepared.root
+            || *layout_generation != prepared.layout_generation
+            || !matches!(
+                initial_reservations[prepared.canonical_slot],
+                InitialMappingReservation::Reserved { layout_generation }
+                    if layout_generation == prepared.layout_generation
+            )
+        {
+            return Err(KernelStatus::StaleHandle);
+        }
+        validate_new_mapping_record(
             &record,
-            initial_start,
-            resident_pages,
+            *layout_generation,
+            mappings
+                .iter()
+                .flatten()
+                .chain(initial_reservations.iter().filter_map(|item| item.record())),
         )?;
-        self.address_space_map_with(space, record, |step, _| {
-            resident_pages
-                .get(step as usize)
-                .copied()
-                .ok_or(KernelStatus::InvalidDescriptor)
-        })?;
-        resident_lifecycle.commit_attach(address_space, &record, initial_start, resident_pages);
         Ok(())
     }
 
-    /// host fixture 只用于证明布局/PTE 状态机；production 没有“凭 VA 生成
-    /// 物理页”的入口，必须调用 [`Self::address_space_map_resident`]。
+    /// Reserved -> Prepared 的不可失败半段。record 尚未进入 `mappings[]`，普通 query、
+    /// seal 与 layout digest 都看不到它。
+    pub(crate) fn commit_initial_mapping_record(
+        &mut self,
+        prepared: PreparedMappingSlot,
+        record: MappingRecord,
+    ) -> PreparedInitialMapping {
+        assert!(self
+            .preflight_initial_mapping_record(&prepared, record)
+            .is_ok());
+        let (initial_start, initial_end) =
+            initial_mapped_range(&record).expect("record preflight fixed initial population");
+        let expected_pages = u32::try_from((initial_end - initial_start) / vm::PAGE_SIZE)
+            .expect("MappingRecord size is bounded by canonical address-space range");
+        let slot = prepared.address_space.slot as usize;
+        let AddressSpaceSlot::Building {
+            initial_reservations,
+            ..
+        } = &mut self.address_spaces[slot]
+        else {
+            unreachable!("mapping-slot token must own Building state")
+        };
+        initial_reservations[prepared.canonical_slot] = InitialMappingReservation::Prepared {
+            record,
+            expected_pages,
+            prepared_pages: 0,
+            committed_pages: 0,
+        };
+        PreparedInitialMapping {
+            address_space: prepared.address_space,
+            root: prepared.root,
+            canonical_slot: prepared.canonical_slot,
+            record,
+            initial_start,
+            expected_pages,
+        }
+    }
+
+    /// resident/VM 两域 reserve 前的 effect-free canonical page check。
+    pub(crate) fn preflight_initial_mapping_page(
+        &self,
+        prepared: &PreparedInitialMapping,
+        gva: u64,
+    ) -> Result<(), KernelStatus> {
+        let slot = prepared.address_space.slot as usize;
+        let Some(AddressSpaceSlot::Building {
+            generation,
+            root,
+            initial_reservations,
+            ..
+        }) = self.address_spaces.get(slot)
+        else {
+            return Err(KernelStatus::StaleHandle);
+        };
+        let InitialMappingReservation::Prepared {
+            record,
+            expected_pages,
+            prepared_pages,
+            committed_pages,
+        } = initial_reservations[prepared.canonical_slot]
+        else {
+            return Err(KernelStatus::StaleHandle);
+        };
+        let expected_gva = prepared
+            .initial_start
+            .checked_add(prepared_pages as u64 * vm::PAGE_SIZE)
+            .ok_or(KernelStatus::InvalidDescriptor)?;
+        if *generation != prepared.address_space.generation
+            || *root != prepared.root
+            || record != prepared.record
+            || expected_pages != prepared.expected_pages
+            || prepared_pages >= expected_pages
+            || committed_pages != 0
+            || gva != expected_gva
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        Ok(())
+    }
+
+    /// resident slot + leaf reservation 已经同时进入 journal 后，记录一页 prepared。
+    pub(crate) fn commit_initial_mapping_page_prepared(
+        &mut self,
+        prepared: &PreparedInitialMapping,
+        gva: u64,
+    ) {
+        assert!(self.preflight_initial_mapping_page(prepared, gva).is_ok());
+        let slot = prepared.address_space.slot as usize;
+        let AddressSpaceSlot::Building {
+            initial_reservations,
+            ..
+        } = &mut self.address_spaces[slot]
+        else {
+            unreachable!("prepared mapping must remain Building")
+        };
+        let InitialMappingReservation::Prepared { prepared_pages, .. } =
+            &mut initial_reservations[prepared.canonical_slot]
+        else {
+            unreachable!("prepared mapping token must own Prepared state")
+        };
+        *prepared_pages += 1;
+    }
+
+    pub(crate) fn abort_initial_mapping_page_prepared(
+        &mut self,
+        prepared: &PreparedInitialMapping,
+        gva: u64,
+    ) {
+        let slot = prepared.address_space.slot as usize;
+        let AddressSpaceSlot::Building {
+            initial_reservations,
+            ..
+        } = &mut self.address_spaces[slot]
+        else {
+            unreachable!("prepared mapping must remain Building")
+        };
+        let InitialMappingReservation::Prepared {
+            prepared_pages,
+            committed_pages,
+            ..
+        } = &mut initial_reservations[prepared.canonical_slot]
+        else {
+            unreachable!("prepared mapping token must own Prepared state")
+        };
+        assert_eq!(*committed_pages, 0);
+        assert!(*prepared_pages != 0);
+        let expected_last = prepared.initial_start + (*prepared_pages as u64 - 1) * vm::PAGE_SIZE;
+        assert_eq!(
+            gva, expected_last,
+            "prepared pages must abort in reverse order"
+        );
+        *prepared_pages -= 1;
+    }
+
+    /// resident attachment 与 PTE `V` 已按规定顺序提交后，推进不可失败 page progress。
+    pub(crate) fn commit_initial_mapping_page_live(
+        &mut self,
+        prepared: &PreparedInitialMapping,
+        gva: u64,
+    ) {
+        let slot = prepared.address_space.slot as usize;
+        let AddressSpaceSlot::Building {
+            initial_reservations,
+            ..
+        } = &mut self.address_spaces[slot]
+        else {
+            unreachable!("prepared mapping must remain Building")
+        };
+        let InitialMappingReservation::Prepared {
+            record,
+            expected_pages,
+            prepared_pages,
+            committed_pages,
+        } = &mut initial_reservations[prepared.canonical_slot]
+        else {
+            unreachable!("prepared mapping token must own Prepared state")
+        };
+        assert_eq!(*record, prepared.record);
+        assert_eq!(*expected_pages, prepared.expected_pages);
+        assert_eq!(*prepared_pages, prepared.expected_pages);
+        assert!(*committed_pages < *prepared_pages);
+        assert_eq!(
+            gva,
+            prepared.initial_start + *committed_pages as u64 * vm::PAGE_SIZE
+        );
+        *committed_pages += 1;
+    }
+
+    /// 全页 live 后才把 MappingRecord 发布到正式 mapping set。
+    pub(crate) fn finish_initial_mapping(&mut self, prepared: PreparedInitialMapping) {
+        let slot = prepared.address_space.slot as usize;
+        let AddressSpaceSlot::Building {
+            mappings,
+            initial_reservations,
+            ..
+        } = &mut self.address_spaces[slot]
+        else {
+            unreachable!("prepared mapping must remain Building")
+        };
+        let InitialMappingReservation::Prepared {
+            record,
+            expected_pages,
+            prepared_pages,
+            committed_pages,
+        } = initial_reservations[prepared.canonical_slot]
+        else {
+            unreachable!("prepared mapping token must own Prepared state")
+        };
+        assert_eq!(record, prepared.record);
+        assert_eq!(expected_pages, prepared.expected_pages);
+        assert_eq!(prepared_pages, expected_pages);
+        assert_eq!(committed_pages, expected_pages);
+        assert!(mappings[prepared.canonical_slot].is_none());
+        mappings[prepared.canonical_slot] = Some(record);
+        initial_reservations[prepared.canonical_slot] = InitialMappingReservation::Vacant;
+    }
+
+    pub(crate) fn abort_prepared_initial_mapping(&mut self, prepared: PreparedInitialMapping) {
+        let slot = prepared.address_space.slot as usize;
+        let AddressSpaceSlot::Building {
+            mappings,
+            initial_reservations,
+            ..
+        } = &mut self.address_spaces[slot]
+        else {
+            unreachable!("prepared mapping must remain Building")
+        };
+        let InitialMappingReservation::Prepared {
+            record,
+            prepared_pages,
+            committed_pages,
+            ..
+        } = initial_reservations[prepared.canonical_slot]
+        else {
+            unreachable!("prepared mapping token must own Prepared state")
+        };
+        assert_eq!(record, prepared.record);
+        assert_eq!(prepared_pages, 0);
+        assert_eq!(committed_pages, 0);
+        assert!(mappings[prepared.canonical_slot].is_none());
+        initial_reservations[prepared.canonical_slot] = InitialMappingReservation::Vacant;
+    }
+
+    /// host fixture 只用于证明布局/PTE 状态机；production 没有“凭 VA 生成物理页”或
+    /// slice immediate-commit 的入口，必须走上面的 prepared initial-mapping transaction。
     #[cfg(test)]
     pub fn address_space_map(
         &mut self,
@@ -1879,6 +2222,7 @@ impl<
     /// 无溢出）、id 唯一、W+X 拒绝、区间与 guard 互不重叠的全部结构化校验
     /// 先于任何 PTE 写入；中途失败会逐 leaf 回滚，VM primitive 同时裁剪本批
     /// 新建后又变空的中间表。
+    #[cfg(test)]
     fn address_space_map_with(
         &mut self,
         space: ObjectRef,
@@ -1886,69 +2230,34 @@ impl<
         mut resident_at: impl FnMut(u64, u64) -> Result<vm::ResolvedResidentPage, KernelStatus>,
     ) -> Result<(), KernelStatus> {
         let slot = self.locate_address_space_object(space)?;
-        let (root, layout_generation, mappings) = match self.address_spaces[slot] {
-            AddressSpaceSlot::Building {
-                root,
-                layout_generation,
-                mappings,
-                ..
-            } => (root, layout_generation, mappings),
-            AddressSpaceSlot::InitialLayoutSealed { .. }
-            | AddressSpaceSlot::DraftBound { .. }
-            | AddressSpaceSlot::Live { .. }
-            | AddressSpaceSlot::Frozen { .. } => {
-                // seal 后初始 mapping mutation 结构化拒绝。
-                return Err(KernelStatus::OperationDenied);
-            }
-            AddressSpaceSlot::Vacant { .. }
-            | AddressSpaceSlot::Reclaimed { .. }
-            | AddressSpaceSlot::Retired => unreachable!("locate must reject empty slots"),
-        };
-        if record.generation != layout_generation {
-            return Err(KernelStatus::InvalidDescriptor);
-        }
-        if mappings
+        let (root, layout_generation, mappings, initial_reservations) =
+            match self.address_spaces[slot] {
+                AddressSpaceSlot::Building {
+                    root,
+                    layout_generation,
+                    mappings,
+                    initial_reservations,
+                    ..
+                } => (root, layout_generation, mappings, initial_reservations),
+                AddressSpaceSlot::InitialLayoutSealed { .. }
+                | AddressSpaceSlot::DraftBound { .. }
+                | AddressSpaceSlot::Live { .. }
+                | AddressSpaceSlot::Frozen { .. } => {
+                    // seal 后初始 mapping mutation 结构化拒绝。
+                    return Err(KernelStatus::OperationDenied);
+                }
+                AddressSpaceSlot::Vacant { .. }
+                | AddressSpaceSlot::Reclaimed { .. }
+                | AddressSpaceSlot::Retired => unreachable!("locate must reject empty slots"),
+            };
+        if initial_reservations
             .iter()
-            .flatten()
-            .any(|existing| existing.id == record.id)
+            .any(|item| !matches!(item, InitialMappingReservation::Vacant))
         {
-            return Err(KernelStatus::InvalidDescriptor);
-        }
-        if record.write && record.execute {
             return Err(KernelStatus::OperationDenied);
         }
-        if record.execute && !record.code_sealed {
-            // entry 与 /deps 服从同一执行来源不变量：任何 X mapping 都必须
-            // 已由 NativeLoadPlan/WASM code policy seal，不能只保护主 entry。
-            return Err(KernelStatus::OperationDenied);
-        }
-        if record.alignment != 0
-            && (!record.alignment.is_power_of_two() || record.base % record.alignment != 0)
-        {
-            return Err(KernelStatus::InvalidDescriptor);
-        }
-        vm::validate_page_range(record.base, record.size).map_err(vm_status)?;
-        validate_mapping_object_binding(&record)?;
-        let guards = guard_ranges(&record)?;
-        let initial_range = initial_mapped_range(&record)?;
-        let range = (record.base, record.base + record.size);
-        let protected = (
-            guards.0.map_or(range.0, |guard| guard.0),
-            guards.1.map_or(range.1, |guard| guard.1),
-        );
-        for existing in mappings.iter().flatten() {
-            let existing_guards = guard_ranges(existing)?;
-            let existing_range = (existing.base, existing.base + existing.size);
-            let existing_protected = (
-                existing_guards.0.map_or(existing_range.0, |guard| guard.0),
-                existing_guards.1.map_or(existing_range.1, |guard| guard.1),
-            );
-            // 记录区间与两侧 guard 形成连续 protected envelope；任意两个
-            // envelope 相交都意味着 mapping 或永久 guard 被覆盖。
-            if range_overlaps(protected, existing_protected) {
-                return Err(KernelStatus::OperationDenied);
-            }
-        }
+        let initial_range =
+            validate_new_mapping_record(&record, layout_generation, mappings.iter().flatten())?;
         let Some(index) = mappings.iter().position(|item| item.is_none()) else {
             return Err(KernelStatus::ResourceExhausted);
         };
@@ -1996,8 +2305,13 @@ impl<
         resident_lifecycle: &mut R,
     ) -> Result<(), KernelStatus> {
         let slot = self.locate_address_space_object(space)?;
-        let (root, mappings) = match self.address_spaces[slot] {
-            AddressSpaceSlot::Building { root, mappings, .. } => (root, mappings),
+        let (root, mappings, initial_reservations) = match self.address_spaces[slot] {
+            AddressSpaceSlot::Building {
+                root,
+                mappings,
+                initial_reservations,
+                ..
+            } => (root, mappings, initial_reservations),
             AddressSpaceSlot::InitialLayoutSealed { .. }
             | AddressSpaceSlot::DraftBound { .. }
             | AddressSpaceSlot::Live { .. }
@@ -2008,6 +2322,12 @@ impl<
             | AddressSpaceSlot::Reclaimed { .. }
             | AddressSpaceSlot::Retired => unreachable!("locate must reject empty slots"),
         };
+        if initial_reservations
+            .iter()
+            .any(|item| !matches!(item, InitialMappingReservation::Vacant))
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
         let index = mappings
             .iter()
             .position(|item| item.is_some_and(|record| record.id == mapping))
@@ -2050,8 +2370,13 @@ impl<
             return Err(KernelStatus::InvalidDescriptor);
         }
         let slot = self.locate_address_space_object(space)?;
-        let (root, mappings) = match self.address_spaces[slot] {
-            AddressSpaceSlot::Building { root, mappings, .. } => (root, mappings),
+        let (root, mappings, initial_reservations) = match self.address_spaces[slot] {
+            AddressSpaceSlot::Building {
+                root,
+                mappings,
+                initial_reservations,
+                ..
+            } => (root, mappings, initial_reservations),
             AddressSpaceSlot::InitialLayoutSealed { .. }
             | AddressSpaceSlot::DraftBound { .. }
             | AddressSpaceSlot::Live { .. }
@@ -2062,6 +2387,12 @@ impl<
             | AddressSpaceSlot::Reclaimed { .. }
             | AddressSpaceSlot::Retired => unreachable!("locate must reject empty slots"),
         };
+        if initial_reservations
+            .iter()
+            .any(|item| !matches!(item, InitialMappingReservation::Vacant))
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
         let index = mappings
             .iter()
             .position(|item| item.is_some_and(|record| record.id == mapping))
@@ -2107,25 +2438,39 @@ impl<
         seal: InitialLayoutSeal,
     ) -> Result<ObjectRef, KernelStatus> {
         let slot = self.locate_address_space_object(space)?;
-        let (generation, asid, root, layout_generation, mappings) = match self.address_spaces[slot]
+        let (generation, asid, root, layout_generation, mappings, initial_reservations) =
+            match self.address_spaces[slot] {
+                AddressSpaceSlot::Building {
+                    generation,
+                    asid,
+                    root,
+                    layout_generation,
+                    mappings,
+                    initial_reservations,
+                } => (
+                    generation,
+                    asid,
+                    root,
+                    layout_generation,
+                    mappings,
+                    initial_reservations,
+                ),
+                AddressSpaceSlot::InitialLayoutSealed { .. }
+                | AddressSpaceSlot::DraftBound { .. }
+                | AddressSpaceSlot::Live { .. }
+                | AddressSpaceSlot::Frozen { .. } => {
+                    return Err(KernelStatus::AlreadyCompleted);
+                }
+                AddressSpaceSlot::Vacant { .. }
+                | AddressSpaceSlot::Reclaimed { .. }
+                | AddressSpaceSlot::Retired => unreachable!("locate must reject empty slots"),
+            };
+        if initial_reservations
+            .iter()
+            .any(|item| !matches!(item, InitialMappingReservation::Vacant))
         {
-            AddressSpaceSlot::Building {
-                generation,
-                asid,
-                root,
-                layout_generation,
-                mappings,
-            } => (generation, asid, root, layout_generation, mappings),
-            AddressSpaceSlot::InitialLayoutSealed { .. }
-            | AddressSpaceSlot::DraftBound { .. }
-            | AddressSpaceSlot::Live { .. }
-            | AddressSpaceSlot::Frozen { .. } => {
-                return Err(KernelStatus::AlreadyCompleted);
-            }
-            AddressSpaceSlot::Vacant { .. }
-            | AddressSpaceSlot::Reclaimed { .. }
-            | AddressSpaceSlot::Retired => unreachable!("locate must reject empty slots"),
-        };
+            return Err(KernelStatus::OperationDenied);
+        }
         if seal.layout_generation != layout_generation
             || mappings
                 .iter()
@@ -2557,8 +2902,15 @@ impl<
                 asid,
                 root,
                 mappings,
+                initial_reservations,
                 ..
             } => {
+                if initial_reservations
+                    .iter()
+                    .any(|item| !matches!(item, InitialMappingReservation::Vacant))
+                {
+                    return Err(KernelStatus::OperationDenied);
+                }
                 verify_layout_pte_consistency(&self.vm, root, &mappings)?;
                 self.vm.preflight_release_asid(asid).map_err(vm_status)?;
                 let address_space = AddressSpaceId::new(space.slot, generation)
@@ -5316,6 +5668,51 @@ fn vm_status(error: vm::VmError) -> KernelStatus {
 /// record 的低/高地址 guard（4KiB 对齐、checked、与 mapping 位于同一
 /// canonical half；0 = 该侧无 guard）。guard 一经建立永久不可映射。
 type GuardRanges = (Option<(u64, u64)>, Option<(u64, u64)>);
+
+fn validate_new_mapping_record<'a>(
+    record: &MappingRecord,
+    layout_generation: u32,
+    existing: impl Iterator<Item = &'a MappingRecord>,
+) -> Result<(u64, u64), KernelStatus> {
+    if record.generation != layout_generation {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+    if record.write && record.execute {
+        return Err(KernelStatus::OperationDenied);
+    }
+    if record.execute && !record.code_sealed {
+        return Err(KernelStatus::OperationDenied);
+    }
+    if record.alignment != 0
+        && (!record.alignment.is_power_of_two() || record.base % record.alignment != 0)
+    {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+    vm::validate_page_range(record.base, record.size).map_err(vm_status)?;
+    validate_mapping_object_binding(record)?;
+    let guards = guard_ranges(record)?;
+    let initial_range = initial_mapped_range(record)?;
+    let range = (record.base, record.base + record.size);
+    let protected = (
+        guards.0.map_or(range.0, |guard| guard.0),
+        guards.1.map_or(range.1, |guard| guard.1),
+    );
+    for other in existing {
+        if other.id == record.id {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let other_guards = guard_ranges(other)?;
+        let other_range = (other.base, other.base + other.size);
+        let other_protected = (
+            other_guards.0.map_or(other_range.0, |guard| guard.0),
+            other_guards.1.map_or(other_range.1, |guard| guard.1),
+        );
+        if range_overlaps(protected, other_protected) {
+            return Err(KernelStatus::OperationDenied);
+        }
+    }
+    Ok(initial_range)
+}
 
 /// seal 时必须真实存在的页区间。DownwardStack 的 reserved-but-uncommitted
 /// 低地址部分不建立 PTE；helper 同时拒绝能绕过 stack/guard 语义的非法组合。
@@ -8404,25 +8801,6 @@ mod tests {
     }
 
     impl ResidentPageLifecycle for RecordingResidentLifecycle {
-        fn preflight_attach(
-            &self,
-            _address_space: AddressSpaceId,
-            _record: &MappingRecord,
-            _initial_start: u64,
-            _pages: &[vm::ResolvedResidentPage],
-        ) -> Result<(), KernelStatus> {
-            Ok(())
-        }
-
-        fn commit_attach(
-            &mut self,
-            _address_space: AddressSpaceId,
-            _record: &MappingRecord,
-            _initial_start: u64,
-            _pages: &[vm::ResolvedResidentPage],
-        ) {
-        }
-
         fn preflight_release(&self, site: ResidentReleaseSite) -> Result<(), KernelStatus> {
             let next = self.preflighted.get() + 1;
             self.preflighted.set(next);
@@ -9917,6 +10295,117 @@ mod tests {
         )
         .unwrap();
         assert_denied(&mut auth); // Frozen
+    }
+
+    #[test]
+    fn initial_mapping_slots_are_real_capacity_and_block_ambient_mutation() {
+        let mut auth = Auth::new(NoopPublication::new());
+        let space = auth.address_space_begin().unwrap();
+        let layout = testutil::fixture_layout(launch(), assembly());
+        let entry = layout.mappings[0].unwrap();
+
+        let reserved = auth.reserve_initial_mapping_slot(space, 0).unwrap();
+        assert_eq!(
+            reserved.address_space(),
+            AddressSpaceId::new(space.slot, space.generation).unwrap()
+        );
+        let root = reserved.root();
+        assert_eq!(
+            auth.address_space_map(space, entry),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(
+            auth.address_space_seal(space, layout.seal),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(
+            auth.abort_building_address_space(space, &mut TestResidentPageLifecycle),
+            Err(KernelStatus::OperationDenied)
+        );
+
+        auth.preflight_initial_mapping_record(&reserved, entry)
+            .unwrap();
+        let prepared = auth.commit_initial_mapping_record(reserved, entry);
+        assert_eq!(
+            prepared.address_space(),
+            AddressSpaceId::new(space.slot, space.generation).unwrap()
+        );
+        assert_eq!(prepared.root(), root);
+        assert_eq!(prepared.record(), entry);
+
+        // A second canonical slot sees the first Prepared record, so overlap/id checks are
+        // cumulative rather than independent preflights over the old live mapping snapshot.
+        let second = auth.reserve_initial_mapping_slot(space, 1).unwrap();
+        let mut overlap = entry;
+        overlap.id = MappingId::new(entry.id.raw() + 1000).unwrap();
+        assert_eq!(
+            auth.preflight_initial_mapping_record(&second, overlap),
+            Err(KernelStatus::OperationDenied)
+        );
+        auth.abort_initial_mapping_slot(second);
+
+        for step in 0..prepared.page_count() {
+            let gva = prepared.initial_start() + step as u64 * vm::PAGE_SIZE;
+            auth.preflight_initial_mapping_page(&prepared, gva).unwrap();
+            auth.commit_initial_mapping_page_prepared(&prepared, gva);
+        }
+        for step in (0..prepared.page_count()).rev() {
+            let gva = prepared.initial_start() + step as u64 * vm::PAGE_SIZE;
+            auth.abort_initial_mapping_page_prepared(&prepared, gva);
+        }
+        auth.abort_prepared_initial_mapping(prepared);
+
+        // Once every exact token has been returned, ordinary Building mutation and its existing
+        // rollback path become available again.
+        auth.address_space_map(space, entry).unwrap();
+        auth.abort_building_address_space(space, &mut TestResidentPageLifecycle)
+            .unwrap();
+    }
+
+    #[test]
+    fn mapping_record_becomes_live_only_after_every_prepared_page_commits() {
+        let mut auth = Auth::new(NoopPublication::new());
+        let space = auth.address_space_begin().unwrap();
+        let entry = testutil::fixture_layout(launch(), assembly()).mappings[0].unwrap();
+        let reserved = auth.reserve_initial_mapping_slot(space, 0).unwrap();
+        auth.preflight_initial_mapping_record(&reserved, entry)
+            .unwrap();
+        let prepared = auth.commit_initial_mapping_record(reserved, entry);
+
+        for step in 0..prepared.page_count() {
+            let gva = prepared.initial_start() + step as u64 * vm::PAGE_SIZE;
+            auth.preflight_initial_mapping_page(&prepared, gva).unwrap();
+            auth.commit_initial_mapping_page_prepared(&prepared, gva);
+        }
+        match auth.address_spaces[space.slot as usize] {
+            AddressSpaceSlot::Building { mappings, .. } => assert!(mappings[0].is_none()),
+            _ => unreachable!(),
+        }
+        for step in 0..prepared.page_count() {
+            let gva = prepared.initial_start() + step as u64 * vm::PAGE_SIZE;
+            auth.commit_initial_mapping_page_live(&prepared, gva);
+            if step + 1 != prepared.page_count() {
+                match auth.address_spaces[space.slot as usize] {
+                    AddressSpaceSlot::Building { mappings, .. } => assert!(mappings[0].is_none()),
+                    _ => unreachable!(),
+                }
+            }
+        }
+        auth.finish_initial_mapping(prepared);
+        match auth.address_spaces[space.slot as usize] {
+            AddressSpaceSlot::Building {
+                mappings,
+                initial_reservations,
+                ..
+            } => {
+                assert_eq!(mappings[0], Some(entry));
+                assert!(matches!(
+                    initial_reservations[0],
+                    InitialMappingReservation::Vacant
+                ));
+            }
+            _ => unreachable!(),
+        }
     }
 
     #[test]
