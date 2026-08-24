@@ -2157,6 +2157,114 @@ mod tests {
         assert_eq!(rollback.released_objects(), 4);
     }
 
+    #[test]
+    fn published_pages_rollback_aborts_full_preflight_and_resumes_after_scrub_failure() {
+        let bytes = semantic_bundle(true, true, 0x11, [0xA5; 32]);
+        let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
+        let semantic = verify_boot_root_plans(authenticated, &ALLOW_ROOTS).unwrap();
+        let source =
+            prepare_boot_generation_materialization(semantic, source_lease(&bytes)).unwrap();
+        let mut ledger = BootGenerationLedger::new();
+        let transaction = ledger.begin(source).unwrap();
+        let mut materializer = materializer::<4, 12>(&transaction).unwrap();
+        let mut lifecycle = MaterializerAuth::new(NoopPublication::<1, 1>::new());
+        let mut resident = MaterializerPages::new(ResidentCapabilityKey::for_test());
+        let mut gateway = FixtureBootResidentGateway::with_scrub_failure(3);
+        let (root0_layout, root1_layout) = reserve_fixture_capacity(
+            &mut materializer,
+            &transaction,
+            &mut lifecycle,
+            &mut resident,
+        );
+        for (index, layout) in [root0_layout, root1_layout].iter().enumerate() {
+            let prepared = materializer
+                .prepare_root(
+                    &transaction,
+                    index,
+                    layout,
+                    root_context(&transaction, index),
+                )
+                .unwrap();
+            materializer.commit_root(prepared).unwrap();
+        }
+        materializer.complete_object_registry().unwrap();
+        materializer
+            .prepare_mapping_records(&mut lifecycle)
+            .unwrap();
+        while !materializer
+            .materialize_next_backing(&transaction, &mut gateway, &mut resident)
+            .unwrap()
+        {}
+        while !materializer
+            .prepare_next_page_install(&transaction, &mut lifecycle, &mut gateway, &mut resident)
+            .unwrap()
+        {}
+        materializer
+            .publish_prepared_pages(&mut lifecycle, &mut resident)
+            .unwrap();
+        assert_eq!(
+            materializer
+                .abort_prepublication(&mut lifecycle, &mut gateway, &mut resident)
+                .unwrap_err(),
+            BootMaterializerError::WrongPhase
+        );
+
+        let root0_space = ObjectRef::new(
+            HandleType::AddressSpace,
+            root0_layout.address_space().slot,
+            root0_layout.address_space().generation,
+        )
+        .unwrap();
+        let root1_space = ObjectRef::new(
+            HandleType::AddressSpace,
+            root1_layout.address_space().slot,
+            root1_layout.address_space().generation,
+        )
+        .unwrap();
+        let root0_code = materializer.record(0, 0).unwrap().mapping();
+        let root1_code = materializer.record(1, 0).unwrap().mapping();
+
+        // Drift a later mapping. Rollback prepares the earlier root's removals first, then must
+        // return that entire prefix when the exact later record no longer matches.
+        lifecycle
+            .address_space_protect(root1_space, root1_code, true, false, false)
+            .unwrap();
+        assert_eq!(
+            materializer.rollback_published_pages(&mut lifecycle, &mut gateway, &mut resident,),
+            Err(BootMaterializerError::AuthorityRejected(
+                KernelStatus::StaleHandle
+            ))
+        );
+        assert_eq!(gateway.scrub_calls, 0);
+        lifecycle
+            .address_space_protect(root0_space, root0_code, true, false, false)
+            .expect("failed batch preflight must return every earlier removal reservation");
+        lifecycle
+            .address_space_protect(root0_space, root0_code, true, false, true)
+            .unwrap();
+        lifecycle
+            .address_space_protect(root1_space, root1_code, true, false, true)
+            .unwrap();
+
+        // The next attempt completes the exact unmap/release commit, then stops at an external
+        // scrub failure. A retry resumes detached cleanup without reconstructing any PTE token.
+        assert_eq!(
+            materializer.rollback_published_pages(&mut lifecycle, &mut gateway, &mut resident,),
+            Err(BootMaterializerError::AuthorityRejected(
+                KernelStatus::ProviderDead
+            ))
+        );
+        let rollback = materializer
+            .rollback_published_pages(&mut lifecycle, &mut gateway, &mut resident)
+            .unwrap();
+        assert_eq!(gateway.scrub_calls, 13);
+        assert_eq!(rollback.released_pages(), 12);
+        assert_eq!(rollback.released_mappings(), 4);
+        assert_eq!(rollback.released_objects(), 4);
+        assert_ne!(rollback.rollback_digest(), [0; 32]);
+        assert_eq!(materializer.record(0, 0), None);
+    }
+
     fn capacity_receipt(
         generation: crate::lifecycle::BootGenerationId,
         blueprint: BootGenerationBlueprint,

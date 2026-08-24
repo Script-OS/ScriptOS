@@ -952,11 +952,27 @@ impl PreparedResidentInstall {
 }
 
 /// exact attachment release 的不可失败提交计划。
+#[must_use = "a prepared resident release must be committed or discarded before mutation"]
 pub struct PreparedResidentRelease {
     page_slot: usize,
     generation: u32,
     attachment_index: usize,
     attachment: ResidentAttachment,
+}
+
+impl PreparedResidentRelease {
+    pub(crate) fn page(&self) -> vm::ResidentPageId {
+        vm::ResidentPageId::new(self.page_slot as u32, self.generation)
+            .expect("prepared resident release generation is non-zero")
+    }
+
+    pub(crate) const fn address_space(&self) -> AddressSpaceId {
+        self.attachment.address_space
+    }
+
+    pub(crate) const fn gva(&self) -> u64 {
+        self.attachment.gva
+    }
 }
 
 /// exact scrub receipt 已验证后的不可失败回收计划。
