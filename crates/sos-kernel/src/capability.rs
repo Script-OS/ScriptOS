@@ -871,6 +871,7 @@ impl TransferRequest {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ParsedInvocationDescriptor {
+    delegation_parent: Option<RawHandle>,
     words: [u64; MAX_DESCRIPTOR_WORDS as usize],
     word_count: usize,
     attachments: [TransferRequest; MAX_HANDLE_ATTACHMENTS as usize],
@@ -878,6 +879,10 @@ pub struct ParsedInvocationDescriptor {
 }
 
 impl ParsedInvocationDescriptor {
+    pub fn delegation_parent(&self) -> Option<RawHandle> {
+        self.delegation_parent
+    }
+
     pub fn words(&self) -> &[u64] {
         &self.words[..self.word_count]
     }
@@ -988,6 +993,7 @@ fn read_invocation_descriptor_inner<O: ObjectAccess, const N: usize>(
     }
 
     let mut parsed = ParsedInvocationDescriptor {
+        delegation_parent: header.delegation_parent(),
         words: [0; MAX_DESCRIPTOR_WORDS as usize],
         word_count: header.word_count as usize,
         attachments: [TransferRequest::EMPTY; MAX_HANDLE_ATTACHMENTS as usize],
@@ -2283,8 +2289,8 @@ mod tests {
                 words_offset: words_offset as u32,
                 attachments_offset: attachments_offset as u32,
                 total_bytes: total as u32,
-                reserved0: 0,
-                reserved1: 0,
+                context_handle_low: 0,
+                context_handle_high: 0,
             };
             buffer_bytes[..InvocationDescriptorHeader::BYTE_LEN]
                 .copy_from_slice(&header.to_le_bytes());
@@ -2580,6 +2586,7 @@ mod tests {
         .unwrap();
 
         assert_eq!(objects.reads.get(), 1);
+        assert_eq!(parsed.delegation_parent(), None);
         assert_eq!(parsed.words(), &[0x1122, 0x3344]);
         assert_eq!(parsed.attachments().len(), 2);
         assert_eq!(parsed.attachments()[0].source, attachments[0].handle);
@@ -2590,6 +2597,28 @@ mod tests {
             parsed.attachments()[1].requested.operation_budget_ceiling,
             19
         );
+    }
+
+    #[test]
+    fn invocation_descriptor_preserves_typed_delegation_parent_without_transferring_it() {
+        let mut table: HandleTable<1> = HandleTable::new();
+        let descriptor_object = object(HandleType::Buffer, 90, 1);
+        let descriptor = table
+            .issue(descriptor_object, grant(BUFFER_READ, 0))
+            .unwrap();
+        let parent = RawHandle::new(7, 9, HandleType::Reply).unwrap();
+        let mut objects = FakeObjects::with_descriptor(descriptor_object, &[], &[]);
+        objects.buffer_bytes[6..8]
+            .copy_from_slice(&shared::kernel_abi::INVOCATION_DESCRIPTOR_DELEGATED.to_le_bytes());
+        objects.buffer_bytes[24..32].copy_from_slice(&parent.raw().to_le_bytes());
+
+        let parsed =
+            read_invocation_descriptor_variable(&table, &objects, descriptor, Deadline::new(50, 3))
+                .unwrap();
+        assert_eq!(parsed.delegation_parent(), Some(parent));
+        assert!(parsed.words().is_empty());
+        assert!(parsed.attachments().is_empty());
+        assert_eq!(objects.reads.get(), 1);
     }
 
     #[test]

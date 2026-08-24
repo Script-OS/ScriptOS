@@ -244,15 +244,29 @@ inline result word。若其中某一槽是 returned handle，必须由内核先�
 ```text
 u32 abi_revision       = 1
 u16 header_bytes       = 32
-u16 flags              = 0
+u16 flags
 u16 word_count         <= 16
 u16 attachment_count   <= 8
 u32 words_offset
 u32 attachments_offset
 u32 total_bytes
-u32 reserved0          = 0
-u32 reserved1          = 0
+u32 context_handle_low
+u32 context_handle_high
 ```
+
+`flags` revision 1 只定义 bit 0 `DELEGATED`，其余位必须为 0。普通 OwnCall 要求
+`flags=0` 且两个 context words 都为 0；`DELEGATED=1` 时两者按 little-endian 组合成一个
+非零 local `ReplyHandle`，它必须具有 `REPLY_DELEGATE` 并绑定当前 provider 的 live、已
+Receive、未 terminal parent Invocation。这个 handle 只授权派生 CallContext，不计入
+attachment_count、不转移给 child，也不替代 endpoint target；同一 Reply object 的任何
+duplicate alias 也不能同时出现在 attachment 中。revision 1 只允许
+InvokeStart/Blocking 使用 `DELEGATED`；Send/Receive/meta operation 一律拒绝。
+
+Reply interface revision 1 的 rights 固定为 bit 0 `REPLY_USE`、bit 1
+`REPLY_DELEGATE`。Receive 只在当前 CallContext depth 小于继承的 policy ceiling 时签发
+`REPLY_DELEGATE`；`REPLY_USE` 仍是唯一 terminal reply 权。Restrict 可以只保留
+`REPLY_USE`，此后同一个 Reply object 仍可回复但不能派生 child；Duplicate 不重置 object-level
+consumed 状态，也不能扩大被移除的 right。
 
 revision 1 只接受唯一的紧凑布局，不接受等价但不同的 offset：
 
@@ -640,6 +654,7 @@ v1 的稳定值如下：
 | 18 | AlreadyCompleted | permit/reply/invocation 已提交终态 |
 | 19 | ClockEpochMismatch | deadline 属于旧或错误 BootMonotonic epoch |
 | 20 | AuditUnavailable | operation 要求的有界安全审计 capsule 无法在 effect 前预留 |
+| 21 | ReentrantCall | child 目标 provider 已存在于仍 Pending 的 exact-generation ancestry |
 
 provider 的 `NotFound`、文件错误、包解析失败、terminal profile 错误等不加入这个
 表。它们只在 KernelStatus=Success 后按 interface revision 的 reply schema 解释。
@@ -692,11 +707,14 @@ reserved bits 和 wire size。ABI-1 仍保持 `ACTIVE`，直到以下门全部�
    one-shot Reply，以及 descriptor→request Move/Borrow/Delegate→Receive delivery→
    Reply/Cancel/deadline/provider-death cleanup，以及 result Move/Delegate attachment
    与一次性 TakeResult。PublicationPermit 已密封 provider/endpoint/publication fact。
-   CallContext 已固定第一跳 SealedCaller、content-addressed HandleTable snapshot、exact
-   invocation grant digest、root delegation digest、完整 sealed charge owner 与不随
-   Invocation 槽复用的 audit trace。第一跳固定成本 kernel audit capsule 已在 effect 前
-   预留，并在 terminal 后按 trace sequence 排空；尚缺嵌套 DelegatedCall 的逐跳记录、
-   AUDIT-1 drain consumer/SYSTEM reserve/hash-chain/持久化。第一跳固定维度 BudgetSet、
+   CallContext 已固定 root SealedCaller、content-addressed HandleTable snapshot、exact
+   invocation grant digest、delegation chain digest、完整 sealed charge owner 与不随
+   Invocation 槽复用的 audit trace。DelegatedCall 由 local ReplyHandle 的独立
+   `REPLY_DELEGATE` right 证明 parent，继承 origin/trace/charge owner，收窄 deadline、depth
+   和 BudgetSet，并对 siblings 累计预留；Send、过深链和 active provider cycle 在 effect 前
+   拒绝。固定成本 kernel audit capsule 已在 effect 前预留，每一跳取得独立 AuditEventId 并在
+   terminal 后按 event sequence 排空；尚缺 AUDIT-1 drain consumer/SYSTEM
+   reserve/hash-chain/持久化。固定维度 BudgetSet、
    actual operation-units handle check 与 per-origin/provider-policy reservation ledger 已
    完成；尚缺 scheduler/MM/device 实际消费和 workspace 全局 resource authority 接线。
    0/1/2 production trap 已接线，但 Endpoint/Invocation/Reply composite arena 和

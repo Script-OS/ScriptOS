@@ -458,11 +458,12 @@ Move/Delegate 则由 object-level one-shot TakeResult 交付或 abandon。public
 `InvocationGrantDigest`、root delegation digest 和独立 `AuditTraceId`；payload 自报的
 Process ObjectRef 不能通过 identity lookup，Invocation 槽复用也不复用 trace sequence。
 Send 已走同一 sealed caller / policy / FIFO 路径，但入队成功不等于 provider 完成，
-Receive 也不签发 ReplyHandle。第一跳的固定成本 kernel audit capsule 已实现
+Receive 也不签发 ReplyHandle。固定成本 kernel audit capsule 已实现
 `Reserved -> Dispatched -> [Received] -> Terminal -> Drained`，并在任何可观察 effect 前
-fail closed；嵌套 `DelegatedCall` 的逐跳记录、AUDIT-1 drain consumer/SYSTEM reserve/
-hash-chain/持久化，以及跨 scheduler/MM/device 的实际 resource consumption 尚未展开。
-第一跳 `BudgetSet` 与 per-origin/provider-policy reservation ledger 已闭合。formal `cap_invoke` 已能把 Endpoint
+fail closed；root 与嵌套 `DelegatedCall` 都取得独立 `AuditEventId`，同一调用链共享
+`AuditTraceId` 并按 event sequence 排空。尚未展开的是 AUDIT-1 drain consumer/SYSTEM
+reserve/hash-chain/持久化，以及跨 scheduler/MM/device 的实际 resource consumption。
+`BudgetSet` 与 per-origin/provider-policy reservation ledger 已闭合。formal `cap_invoke` 已能把 Endpoint
 Start/Send/Receive 分进同一 IPC gate 并返回 `a0..a3`。host Blocking 融合等于
 InvokeStart → wait(Invocation.Terminal) → TakeResult；阻塞 Receive 等于
 wait(Endpoint.RequestAvailable) → Receive。`prepare_wait_many` 已能解析
@@ -549,7 +550,9 @@ hash：exact Endpoint ObjectRef/GrantCeiling、EndpointEpoch、InterfaceId/revis
 OperationSet/InvocationPolicy、InvokeMode/OperationId、调用 deadline/revocation，以及每个
 attachment 的 resolved source ObjectRef、原 GrantCeiling、transfer mode 和收窄后的
 GrantBounds 都进入 canonical digest；policy 返回的 actual operation units、四维 reservation、
-per-origin outstanding ceiling 与四维累计 ceiling 也必须进入同一 digest。inline/descriptor
+per-origin outstanding ceiling、四维累计 ceiling 与 maximum delegation depth 也必须进入
+同一 digest。DelegatedCall 还必须提交 exact parent Reply capability grant，不能只 hash
+descriptor 中的 raw 数值。inline/descriptor
 业务 bytes 默认不进入安全审计摘要，
 避免把 secret payload 变成可观察元数据；需要内容承诺的 interface 必须在自己的 schema 中
 显式提交 typed content digest。digest 是不可变调用事实，不允许 provider 或 payload 回填。
@@ -560,12 +563,47 @@ origin/current_sender/charge owner 都是当前 live `SealedCaller`。`Delegated
 AuditTraceId、OriginExecutionContext 和 ResourceChargeOwner，把 current_sender 更新为直接
 上游，并以 `prior_digest + parent CallId + sender + child CallId + InvocationGrantDigest`
 推进 chain digest/depth。完整逐跳事实写入有界 audit stream；Invocation 内的摘要用于固定
-成本检查与恢复对账。达到 generation 固定的 maximum depth、parent 已 terminal 且 operation
-不允许继续委托、或审计槽无法预留时，child call 在 attachment/queue 发布前失败。
+成本检查与恢复对账。达到 parent 继承或目标 operation policy 固定的 maximum depth、parent 已
+terminal、或审计槽无法预留时，child call 在 attachment/queue 发布前失败。
 
-AuditTraceId 与 CallId 是不同命名空间：root call 从 boot/clock epoch 下的内核单调 trace
-sequence 铸造，slot reuse 不复用 trace；下游只继承，不接受 payload 自选。trace sequence
-耗尽会使该 runtime generation fail closed，而不是回绕。`ResourceChargeOwner` 保存完整
+revision 1 不新增第二种“call-context 对象”，也不接受 provider 自报 ParentCallId。
+`InvokeStart/Blocking` 的 canonical descriptor 以 `DELEGATED=1` 和一个 local
+`ReplyHandle` 指明父上下文；该 handle 只是当前 provider 对 live parent Invocation 的内核证明，
+不作为 request attachment 交付给 child。kernel 必须同时解析 exact local slot/generation、
+`REPLY_DELEGATE` right/revocation/deadline、Reply object 绑定的 provider/Endpoint epoch，
+并确认 parent 仍 `Pending` 且已被该 provider Receive。`ReplyHandle.Reply` 的一次性终结权与
+`REPLY_DELEGATE` 是不同 rights：Restrict 可以移除委托权，Duplicate 仍共享同一 Reply object
+状态。父调用 terminal 后所有旧 ReplyHandle 都不能再创建 child。
+
+`Send` 在 Receive 时立即 Success-terminal 且没有 ReplyHandle，因此 revision 1 明确禁止从
+Send 派生 `DelegatedCall`。需要异步 fan-out 的调用方必须使用非阻塞 `InvokeStart`，让 provider
+在最终 Reply 前持有可证明的 delegation lifetime；不能为方便而让 payload context 在父调用
+结束后无限续命。若未来确有“父终态后继续委托”的需求，必须以新的有界、可撤销 typed object
+和独立 ABI revision 设计，不能放宽 Send。
+
+child create 在同一 Invocation authority gate 内读取 parent context：保留 root
+AuditTraceId/origin/charge owner，把 current sender 更新为 parent 的 sealed provider，depth
+严格加一并设置 exact parent CallId，child deadline 不得晚于 parent，child BudgetSet 必须逐维
+不超过 parent BudgetSet。parent 为所有尚未 terminal 的 direct children 累计保留
+`delegated_reserved`，siblings 总和也不得超过 parent BudgetSet；child terminal/未发布回滚在
+parent 仍为同一 live generation 时精确退还。parent terminal 可以先发生：已发布 child 仍以
+已经盖章的 origin/charge/budget 完成，但 parent terminal 后不得创建新 child，也不把 parent
+取消伪装成 child 的外部事务回滚。
+
+内核沿仍 Pending 的 parent ObjectRef/generation 链检查 provider 重入；child 目标 provider 若
+已在 active ancestry 中，dispatch 在 effect 前返回 `ReentrantCall`。已 terminal 的祖先不再是
+active cycle，且 generation reuse 不能命中旧链。调用深度同时受 parent 继承 ceiling 与 child
+immutable policy ceiling 限制，两者取更小值；depth 加法溢出直接拒绝。
+
+AuditTraceId 标识整条 root call chain，不能为 child 另起 trace。每个 audit capsule 另有全局
+单调 `AuditEventId`：root 的首 event 同时铸造 trace，child 继承 trace 但取得新的 event，drain
+按 event sequence 确定排序。这样 sibling/多跳记录不会因为共享 trace sequence 而顺序不定；
+Invocation slot reuse、child terminal 先于 parent 或 parent 提前回收都不能覆盖逐跳事实。
+
+AuditTraceId 与 CallId 是不同命名空间：root call 取 boot/clock epoch 下的下一个内核单调
+event sequence 作为 trace sequence，slot reuse 不复用 trace；下游只继承，不接受 payload
+自选。统一 event sequence 耗尽会使该 runtime generation fail closed，而不是回绕。
+`ResourceChargeOwner` 保存完整
 SealedCaller principal，不只保存一个裸 Process slot；DelegatedCall 默认继承 origin charge，
 provider 的 maintenance `OwnCall` 必须另起 trace 并以 provider/SYSTEM 自身计费。
 
@@ -585,7 +623,7 @@ Invocation 发布前同时取得一个 capsule，状态严格为
 provider 真正领取请求时最多写一次 `Received`；任何 terminal winner 必须在释放
 continuation/queue/reply reference 前把 result 与 terminal instant 写入同一 capsule。
 一个 capsule 同时保存 dispatch 与 terminal 两端事实，避免为每次调用再预留两条互相
-关联的记录；Active capsule 不可 drain，Terminal capsule 才能按 AuditTraceId 的确定顺序
+关联的记录；Active capsule 不可 drain，Terminal capsule 才能按 `AuditEventId` 的确定顺序
 取走。slot 只在 drain 后复用，Invocation slot 即使已经回收也不能覆盖未排空事实。
 
 capsule 记录 CallContext、exact sealed provider identity/Endpoint+epoch、publication 中的
@@ -606,8 +644,9 @@ M1 的 `BudgetSet` 是 kernel-minted、固定维度的资源 reservation fact，
 `CallContext` 固化本次 reservation，provider 与未来的 direct handoff/scheduler/MM/device
 路径只能消费或继续收窄，不能在 Receive 后放大。
 
-immutable `InvocationPolicy` 对一次已授权 operation 返回 `operation_units`、本次
-`BudgetSet` reservation、per-origin outstanding ceiling 和每维累计 ceiling。kernel 从
+immutable `InvocationPolicy` 对一次已授权 Own/Delegated operation 返回 `operation_units`、本次
+`BudgetSet` reservation、per-origin outstanding ceiling、每维累计 ceiling 和 absolute
+maximum delegation depth。kernel 从
 Endpoint publication 自行组成 charge domain
 `(provider workspace, provider package instance, invocation_policy_id)`，不能接受 payload
 自报 domain。charge owner 从 sealed origin 投影为 `(UserId, WorkspaceId,

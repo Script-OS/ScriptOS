@@ -51,6 +51,14 @@ pub struct AuditTraceId {
     pub sequence: u64,
 }
 
+/// Kernel-minted identity of one audit event. A delegated chain shares one
+/// AuditTraceId, while every hop owns a distinct, globally ordered event.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AuditEventId {
+    pub clock_epoch: u32,
+    pub sequence: u64,
+}
+
 /// Fixed-dimension reservation ceiling carried by one invocation. These units
 /// are not interchangeable and do not represent resources already consumed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,6 +70,8 @@ pub struct InvocationBudgetSet {
 }
 
 impl InvocationBudgetSet {
+    const ZERO: Self = Self::new(0, 0, 0, 0);
+
     pub const fn new(
         cpu_ticks: u64,
         resident_pages: u64,
@@ -116,6 +126,8 @@ pub struct InvocationPolicyDecision {
     pub reservation: InvocationBudgetSet,
     pub per_origin_outstanding_limit: u32,
     pub per_origin_budget_limit: InvocationBudgetSet,
+    /// Absolute maximum depth accepted by this immutable operation policy.
+    pub maximum_delegation_depth: u8,
 }
 
 impl InvocationPolicyDecision {
@@ -165,6 +177,7 @@ pub struct CallContext {
     pub delegation: DelegationChain,
     pub charge_owner: SealedCaller,
     pub budget: InvocationBudgetSet,
+    pub delegation_limit: u8,
     pub audit_trace: AuditTraceId,
     pub deadline: Deadline,
     pub revocation: RevocationStamp,
@@ -218,6 +231,7 @@ pub struct InvocationAuditOutcome {
 /// payload words are intentionally absent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InvocationAuditRecord {
+    pub event: AuditEventId,
     pub context: CallContext,
     pub provider: SealedCaller,
     pub endpoint: ObjectRef,
@@ -240,6 +254,7 @@ pub struct InvocationAuditRecord {
 
 #[derive(Clone, Copy)]
 struct InvocationAuditDraft {
+    event: AuditEventId,
     context: CallContext,
     endpoint: ObjectRef,
     endpoint_epoch: u64,
@@ -369,7 +384,47 @@ fn first_hop_context(
         },
         charge_owner: binding.caller,
         budget: binding.policy.reservation,
+        delegation_limit: binding.policy.maximum_delegation_depth,
         audit_trace,
+        deadline: binding.deadline,
+        revocation: binding.revocation,
+    }
+}
+
+fn delegated_context(
+    call: CallId,
+    event: AuditEventId,
+    parent: LiveInvocation,
+    binding: InvocationBinding,
+    delegation_limit: u8,
+) -> CallContext {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"ScriptOS DelegationChain delegated v1\0");
+    hasher.update(&parent.context.delegation.digest);
+    hasher.update(&parent.call.slot.to_le_bytes());
+    hasher.update(&parent.call.generation.to_le_bytes());
+    hash_sealed_caller(&mut hasher, binding.caller);
+    hasher.update(&call.slot.to_le_bytes());
+    hasher.update(&call.generation.to_le_bytes());
+    hasher.update(&event.clock_epoch.to_le_bytes());
+    hasher.update(&event.sequence.to_le_bytes());
+    hasher.update(&binding.invocation_grant.bytes());
+    let digest = *hasher.finalize().as_bytes();
+    CallContext {
+        call,
+        origin: parent.context.origin,
+        current_sender: binding.caller,
+        caller_table: binding.caller_table,
+        invocation_grant: binding.invocation_grant,
+        delegation: DelegationChain {
+            depth: parent.context.delegation.depth + 1,
+            parent_call: Some(parent.call),
+            digest,
+        },
+        charge_owner: parent.context.charge_owner,
+        budget: binding.policy.reservation,
+        delegation_limit,
+        audit_trace: parent.context.audit_trace,
         deadline: binding.deadline,
         revocation: binding.revocation,
     }
@@ -444,14 +499,14 @@ struct InvocationChargeKey {
 }
 
 impl InvocationChargeKey {
-    fn from_binding(binding: InvocationBinding) -> Self {
+    fn new(owner: SealedCaller, domain: InvocationChargeDomain) -> Self {
         Self {
             owner: ChargeOwner {
-                user: binding.caller.user,
-                workspace: binding.caller.workspace,
-                package_instance: binding.caller.package_instance,
+                user: owner.user,
+                workspace: owner.workspace,
+                package_instance: owner.package_instance,
             },
-            domain: binding.charge_domain,
+            domain,
         }
     }
 }
@@ -489,6 +544,8 @@ struct LiveInvocation {
     audit_slot: usize,
     charge_slot: usize,
     charge_key: InvocationChargeKey,
+    parent: Option<ObjectRef>,
+    delegated_reserved: InvocationBudgetSet,
     provider: ObjectRef,
     endpoint: ObjectRef,
     endpoint_epoch: u64,
@@ -525,7 +582,7 @@ pub struct InvocationArena<const N: usize> {
     slots: [InvocationSlot; N],
     audit_slots: [InvocationAuditSlot; N],
     charge_slots: [InvocationChargeSlot; N],
-    next_audit_trace_sequence: u64,
+    next_audit_event_sequence: u64,
 }
 
 impl<const N: usize> InvocationArena<N> {
@@ -534,7 +591,7 @@ impl<const N: usize> InvocationArena<N> {
             slots: [InvocationSlot::fresh(); N],
             audit_slots: [InvocationAuditSlot::vacant(); N],
             charge_slots: [InvocationChargeSlot::vacant(); N],
-            next_audit_trace_sequence: 1,
+            next_audit_event_sequence: 1,
         }
     }
 
@@ -754,36 +811,30 @@ impl<
         };
     }
 
-    /// 创建时同时分配 wait source。Invoke 的两个初始引用属于将要发布给 caller 的
-    /// InvocationHandle 与 Pending continuation；Send 只有 continuation，因为 caller
-    /// 不会得到 InvocationHandle。source pool 耗尽时 arena 不变。
-    pub fn create(
-        &mut self,
+    fn validate_create_binding(
+        &self,
         binding: InvocationBinding,
         now: Deadline,
-    ) -> Result<ObjectRef, KernelStatus> {
+    ) -> Result<(), KernelStatus> {
         validate_typed_ref(binding.caller.process, HandleType::Process)?;
         validate_typed_ref(binding.provider, HandleType::Process)?;
         validate_typed_ref(binding.endpoint, HandleType::Endpoint)?;
-        if binding.endpoint_epoch == 0 {
-            return Err(KernelStatus::InvalidDescriptor);
-        }
-        if !binding.request.is_well_formed() {
-            return Err(KernelStatus::InvalidDescriptor);
-        }
-        if !binding.charge_domain.is_well_formed() || !binding.policy.is_well_formed() {
+        if binding.endpoint_epoch == 0
+            || !binding.request.is_well_formed()
+            || !binding.charge_domain.is_well_formed()
+            || !binding.policy.is_well_formed()
+        {
             return Err(KernelStatus::InvalidDescriptor);
         }
         if binding.charge_domain.provider_package_instance_id
             != binding.audit.provider_package_instance_id
             || binding.charge_domain.provider_workspace_id != binding.audit.provider_workspace_id
             || binding.charge_domain.invocation_policy_id != binding.audit.invocation_policy_id
-        {
-            return Err(KernelStatus::InvalidDescriptor);
-        }
-        if !binding
-            .audit
-            .is_well_formed(binding.provider, binding.request, binding.expects_reply)
+            || !binding.audit.is_well_formed(
+                binding.provider,
+                binding.request,
+                binding.expects_reply,
+            )
         {
             return Err(KernelStatus::InvalidDescriptor);
         }
@@ -793,9 +844,194 @@ impl<
         if now.ticks >= binding.deadline.ticks {
             return Err(KernelStatus::DeadlineExceeded);
         }
-        if self.arena.next_audit_trace_sequence == 0 {
+        if self.arena.next_audit_event_sequence == 0 {
             return Err(KernelStatus::ResourceExhausted);
         }
+        Ok(())
+    }
+
+    fn preflight_delegation(
+        &self,
+        parent: ObjectRef,
+        binding: InvocationBinding,
+    ) -> Result<(LiveInvocation, u8), KernelStatus> {
+        if !binding.expects_reply || binding.audit.mode != InvokeMode::Start {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let parent_live = *self.locate(parent)?;
+        if parent_live.state != InvocationState::Pending || !parent_live.expects_reply {
+            return Err(KernelStatus::AlreadyCompleted);
+        }
+        let parent_audit = match self.arena.audit_slots[parent_live.audit_slot] {
+            InvocationAuditSlot::Dispatched(audit)
+                if audit.draft.context.call == parent_live.call
+                    && audit.received_at.is_some()
+                    && audit.draft.binding.provider_identity == binding.caller =>
+            {
+                audit
+            }
+            InvocationAuditSlot::Vacant
+            | InvocationAuditSlot::Reserved(_)
+            | InvocationAuditSlot::Dispatched(_)
+            | InvocationAuditSlot::Terminal(_) => return Err(KernelStatus::OperationDenied),
+        };
+        debug_assert_eq!(
+            parent_audit.draft.binding.provider_identity.process,
+            parent_live.provider
+        );
+        if binding.caller.process != parent_live.provider {
+            return Err(KernelStatus::OperationDenied);
+        }
+        if binding.deadline.clock_epoch != parent_live.deadline.clock_epoch {
+            return Err(KernelStatus::ClockEpochMismatch);
+        }
+        if binding.deadline.ticks > parent_live.deadline.ticks {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let depth = parent_live
+            .context
+            .delegation
+            .depth
+            .checked_add(1)
+            .ok_or(KernelStatus::OperationDenied)?;
+        let delegation_limit = core::cmp::min(
+            parent_live.context.delegation_limit,
+            binding.policy.maximum_delegation_depth,
+        );
+        if depth > delegation_limit {
+            return Err(KernelStatus::OperationDenied);
+        }
+        if !binding
+            .policy
+            .reservation
+            .fits_within(parent_live.context.budget)
+        {
+            return Err(KernelStatus::ResourceExhausted);
+        }
+        let next_reserved = parent_live
+            .delegated_reserved
+            .checked_add(binding.policy.reservation)
+            .ok_or(KernelStatus::ResourceExhausted)?;
+        if !next_reserved.fits_within(parent_live.context.budget) {
+            return Err(KernelStatus::ResourceExhausted);
+        }
+
+        // Only active, exact-generation ancestors participate. A terminal or
+        // reclaimed ancestor cannot authorize new work and ends the active chain.
+        let mut cursor = Some(parent);
+        for _ in 0..INVOCATIONS {
+            let Some(object) = cursor else {
+                break;
+            };
+            let Some(InvocationSlot::Live(ancestor)) =
+                self.arena.slots.get(object.slot as usize).copied()
+            else {
+                cursor = None;
+                break;
+            };
+            if ancestor.generation != object.generation
+                || ancestor.state != InvocationState::Pending
+            {
+                cursor = None;
+                break;
+            }
+            if ancestor.provider == binding.provider {
+                return Err(KernelStatus::ReentrantCall);
+            }
+            cursor = ancestor.parent;
+        }
+        if cursor.is_some() {
+            return Err(KernelStatus::ReentrantCall);
+        }
+        Ok((parent_live, delegation_limit))
+    }
+
+    fn commit_parent_reservation(&mut self, parent: ObjectRef, reservation: InvocationBudgetSet) {
+        let InvocationSlot::Live(mut live) = self.arena.slots[parent.slot as usize] else {
+            unreachable!("preflighted parent must remain live under gate")
+        };
+        assert_eq!(live.generation, parent.generation);
+        assert_eq!(live.state, InvocationState::Pending);
+        live.delegated_reserved = live
+            .delegated_reserved
+            .checked_add(reservation)
+            .expect("preflighted delegated reservation must fit");
+        self.arena.slots[parent.slot as usize] = InvocationSlot::Live(live);
+    }
+
+    fn preflight_parent_release(&self, live: LiveInvocation) -> Result<(), KernelStatus> {
+        let Some(parent) = live.parent else {
+            return Ok(());
+        };
+        let Some(InvocationSlot::Live(parent_live)) =
+            self.arena.slots.get(parent.slot as usize).copied()
+        else {
+            return Ok(());
+        };
+        if parent_live.generation != parent.generation
+            || parent_live.state != InvocationState::Pending
+        {
+            return Ok(());
+        }
+        parent_live
+            .delegated_reserved
+            .checked_sub(live.context.budget)
+            .ok_or(KernelStatus::OperationDenied)?;
+        Ok(())
+    }
+
+    fn commit_parent_release(&mut self, live: LiveInvocation) {
+        let Some(parent) = live.parent else {
+            return;
+        };
+        let Some(InvocationSlot::Live(mut parent_live)) =
+            self.arena.slots.get(parent.slot as usize).copied()
+        else {
+            return;
+        };
+        if parent_live.generation != parent.generation
+            || parent_live.state != InvocationState::Pending
+        {
+            return;
+        }
+        parent_live.delegated_reserved = parent_live
+            .delegated_reserved
+            .checked_sub(live.context.budget)
+            .expect("preflighted delegated release must not underflow");
+        self.arena.slots[parent.slot as usize] = InvocationSlot::Live(parent_live);
+    }
+
+    /// 创建时同时分配 wait source。Invoke 的两个初始引用属于将要发布给 caller 的
+    /// InvocationHandle 与 Pending continuation；Send 只有 continuation，因为 caller
+    /// 不会得到 InvocationHandle。source pool 耗尽时 arena 不变。
+    pub fn create(
+        &mut self,
+        binding: InvocationBinding,
+        now: Deadline,
+    ) -> Result<ObjectRef, KernelStatus> {
+        self.create_inner(binding, None, now)
+    }
+
+    pub fn create_delegated(
+        &mut self,
+        binding: InvocationBinding,
+        parent: ObjectRef,
+        now: Deadline,
+    ) -> Result<ObjectRef, KernelStatus> {
+        self.create_inner(binding, Some(parent), now)
+    }
+
+    fn create_inner(
+        &mut self,
+        binding: InvocationBinding,
+        parent: Option<ObjectRef>,
+        now: Deadline,
+    ) -> Result<ObjectRef, KernelStatus> {
+        self.validate_create_binding(binding, now)?;
+        let delegation = match parent {
+            Some(parent) => Some((parent, self.preflight_delegation(parent, binding)?)),
+            None => None,
+        };
         let slot = self
             .arena
             .slots
@@ -808,7 +1044,10 @@ impl<
             .iter()
             .position(|slot| matches!(slot, InvocationAuditSlot::Vacant))
             .ok_or(KernelStatus::AuditUnavailable)?;
-        let charge_key = InvocationChargeKey::from_binding(binding);
+        let charge_owner = delegation
+            .map(|(_, (parent, _))| parent.context.charge_owner)
+            .unwrap_or(binding.caller);
+        let charge_key = InvocationChargeKey::new(charge_owner, binding.charge_domain);
         let charge_plan = self.preflight_charge_reservation(charge_key, binding.policy)?;
         let generation = match self.arena.slots[slot] {
             InvocationSlot::Vacant { next_generation } => next_generation,
@@ -816,21 +1055,35 @@ impl<
         };
         let wait_source = self.waits.create_source()?;
         self.commit_charge_reservation(charge_plan);
+        if let Some((parent, _)) = delegation {
+            self.commit_parent_reservation(parent, binding.policy.reservation);
+        }
         let call = CallId {
             slot: slot as u32,
             generation,
         };
-        let audit_trace = AuditTraceId {
+        let event = AuditEventId {
             clock_epoch: now.clock_epoch,
-            sequence: self.arena.next_audit_trace_sequence,
+            sequence: self.arena.next_audit_event_sequence,
         };
-        self.arena.next_audit_trace_sequence = self
+        self.arena.next_audit_event_sequence = self
             .arena
-            .next_audit_trace_sequence
+            .next_audit_event_sequence
             .checked_add(1)
             .unwrap_or(0);
-        let context = first_hop_context(call, audit_trace, binding);
+        let context = match delegation {
+            Some((_, (parent, limit))) => delegated_context(call, event, parent, binding, limit),
+            None => first_hop_context(
+                call,
+                AuditTraceId {
+                    clock_epoch: event.clock_epoch,
+                    sequence: event.sequence,
+                },
+                binding,
+            ),
+        };
         self.arena.audit_slots[audit_slot] = InvocationAuditSlot::Reserved(InvocationAuditDraft {
+            event,
             context,
             endpoint: binding.endpoint,
             endpoint_epoch: binding.endpoint_epoch,
@@ -846,6 +1099,8 @@ impl<
             audit_slot,
             charge_slot: charge_plan.slot,
             charge_key,
+            parent,
+            delegated_reserved: InvocationBudgetSet::ZERO,
             provider: binding.provider,
             endpoint: binding.endpoint,
             endpoint_epoch: binding.endpoint_epoch,
@@ -929,9 +1184,7 @@ impl<
             .iter()
             .enumerate()
             .filter_map(|(slot, state)| match state {
-                InvocationAuditSlot::Terminal(record) => {
-                    Some((slot, record.context.audit_trace.sequence))
-                }
+                InvocationAuditSlot::Terminal(record) => Some((slot, record.event.sequence)),
                 InvocationAuditSlot::Vacant
                 | InvocationAuditSlot::Reserved(_)
                 | InvocationAuditSlot::Dispatched(_) => None,
@@ -1200,6 +1453,7 @@ impl<
             | InvocationAuditSlot::Terminal(_) => return Err(KernelStatus::OperationDenied),
         };
         self.preflight_charge_release(live)?;
+        self.preflight_parent_release(live)?;
 
         // 首次 terminal publish 把 source sequence 从 0 推到 1；所有可失败验证均已
         // 在此前完成。联合 gate 使 waiter 不会观察到“ready 但对象仍 Pending”。
@@ -1216,6 +1470,7 @@ impl<
         self.arena.slots[slot] = InvocationSlot::Live(terminal);
         self.arena.audit_slots[live.audit_slot] =
             InvocationAuditSlot::Terminal(InvocationAuditRecord {
+                event: audit.draft.event,
                 context: audit.draft.context,
                 provider: audit.draft.binding.provider_identity,
                 endpoint: audit.draft.endpoint,
@@ -1240,6 +1495,7 @@ impl<
                 },
             });
         self.commit_charge_release(live);
+        self.commit_parent_release(live);
 
         if terminal.references == 0 {
             wakes.extend(self.destroy_zero_ref(slot)?);
@@ -1267,10 +1523,12 @@ impl<
             return Err(KernelStatus::OperationDenied);
         }
         self.preflight_charge_release(live)?;
+        self.preflight_parent_release(live)?;
         let wakes = self.waits.destroy_source(live.wait_source)?;
         debug_assert!(wakes.as_slice().is_empty());
         self.arena.audit_slots[audit_slot] = InvocationAuditSlot::Vacant;
         self.commit_charge_release(live);
+        self.commit_parent_release(live);
         self.arena.slots[slot] = if live.generation == u32::MAX {
             InvocationSlot::Retired
         } else {
@@ -1469,6 +1727,7 @@ mod tests {
                 reservation: InvocationBudgetSet::new(10, 1, 64, 1),
                 per_origin_outstanding_limit: 4,
                 per_origin_budget_limit: InvocationBudgetSet::new(40, 4, 256, 4),
+                maximum_delegation_depth: 4,
             },
             audit: InvocationAuditBinding {
                 provider_identity: sealed(provider),
@@ -1668,9 +1927,116 @@ mod tests {
     }
 
     #[test]
-    fn audit_trace_sequence_exhaustion_fails_closed_without_wrap() {
+    fn delegated_calls_inherit_provenance_bound_siblings_and_reject_active_cycles() {
         let mut arena = Arena::new();
-        arena.next_audit_trace_sequence = u64::MAX;
+        let mut waits = Core::new();
+        let origin = object(HandleType::Process, 1);
+        let provider_a = object(HandleType::Process, 2);
+        let provider_b = object(HandleType::Process, 3);
+        let endpoint_a = object(HandleType::Endpoint, 4);
+        let endpoint_b = object(HandleType::Endpoint, 5);
+        let mut root_binding = binding(origin, provider_a, endpoint_a, 9, Deadline::new(100, 6));
+        root_binding.policy.reservation = InvocationBudgetSet::new(10, 2, 100, 2);
+        let mut child_binding =
+            binding(provider_a, provider_b, endpoint_b, 10, Deadline::new(80, 6));
+        child_binding.policy.reservation = InvocationBudgetSet::new(6, 1, 60, 1);
+        let mut authority = InvocationAuthority::new(&mut arena, &mut waits);
+
+        let root = authority.create(root_binding, Deadline::new(1, 6)).unwrap();
+        authority
+            .publish_dispatched(root, Deadline::new(2, 6))
+            .unwrap();
+        assert_eq!(
+            authority.create_delegated(child_binding, root, Deadline::new(3, 6)),
+            Err(KernelStatus::OperationDenied)
+        );
+        authority.mark_received(root, Deadline::new(3, 6)).unwrap();
+
+        let mut denied_depth = child_binding;
+        denied_depth.policy.maximum_delegation_depth = 0;
+        assert_eq!(
+            authority.create_delegated(denied_depth, root, Deadline::new(4, 6)),
+            Err(KernelStatus::OperationDenied)
+        );
+        let mut late_child = child_binding;
+        late_child.deadline = Deadline::new(101, 6);
+        assert_eq!(
+            authority.create_delegated(late_child, root, Deadline::new(4, 6)),
+            Err(KernelStatus::OperationDenied)
+        );
+
+        let child = authority
+            .create_delegated(child_binding, root, Deadline::new(4, 6))
+            .unwrap();
+        let root_context = authority.call_context(root).unwrap();
+        let child_context = authority.call_context(child).unwrap();
+        assert_eq!(child_context.origin, root_context.origin);
+        assert_eq!(child_context.charge_owner, root_context.charge_owner);
+        assert_eq!(child_context.current_sender, sealed(provider_a));
+        assert_eq!(child_context.audit_trace, root_context.audit_trace);
+        assert_eq!(child_context.delegation.depth, 1);
+        assert_eq!(
+            child_context.delegation.parent_call,
+            Some(root_context.call)
+        );
+        assert_ne!(
+            child_context.delegation.digest,
+            root_context.delegation.digest
+        );
+        assert_eq!(child_context.deadline, Deadline::new(80, 6));
+
+        let mut sibling = child_binding;
+        sibling.policy.reservation = InvocationBudgetSet::new(5, 1, 50, 1);
+        assert_eq!(
+            authority.create_delegated(sibling, root, Deadline::new(5, 6)),
+            Err(KernelStatus::ResourceExhausted)
+        );
+
+        authority
+            .publish_dispatched(child, Deadline::new(5, 6))
+            .unwrap();
+        authority.mark_received(child, Deadline::new(6, 6)).unwrap();
+        let mut cycle = binding(provider_b, provider_a, endpoint_a, 9, Deadline::new(70, 6));
+        cycle.policy.reservation = InvocationBudgetSet::new(2, 1, 20, 1);
+        assert_eq!(
+            authority.create_delegated(cycle, child, Deadline::new(7, 6)),
+            Err(KernelStatus::ReentrantCall)
+        );
+
+        authority.cancel(child, Deadline::new(8, 6)).unwrap();
+        let replacement = authority
+            .create_delegated(sibling, root, Deadline::new(9, 6))
+            .unwrap();
+        authority
+            .publish_dispatched(replacement, Deadline::new(9, 6))
+            .unwrap();
+        authority.cancel(root, Deadline::new(10, 6)).unwrap();
+        authority.cancel(replacement, Deadline::new(11, 6)).unwrap();
+
+        let root_audit = authority.take_terminal_audit().unwrap();
+        let child_audit = authority.take_terminal_audit().unwrap();
+        let replacement_audit = authority.take_terminal_audit().unwrap();
+        assert_eq!(root_audit.event.sequence, 1);
+        assert_eq!(child_audit.event.sequence, 2);
+        assert_eq!(replacement_audit.event.sequence, 3);
+        assert_eq!(
+            child_audit.context.audit_trace,
+            root_audit.context.audit_trace
+        );
+        assert_eq!(
+            replacement_audit.context.audit_trace,
+            root_audit.context.audit_trace
+        );
+
+        authority.release(root);
+        authority.release(child);
+        authority.release(replacement);
+    }
+
+    #[test]
+    fn audit_event_sequence_exhaustion_fails_closed_without_wrap() {
+        let mut arena = Arena::new();
+        arena.next_audit_event_sequence = u64::MAX;
         let mut waits = Core::new();
         let caller = object(HandleType::Process, 1);
         let provider = object(HandleType::Process, 2);

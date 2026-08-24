@@ -75,6 +75,7 @@ pub enum KernelStatus {
     AlreadyCompleted = 18,
     ClockEpochMismatch = 19,
     AuditUnavailable = 20,
+    ReentrantCall = 21,
 }
 
 impl KernelStatus {
@@ -101,6 +102,7 @@ impl KernelStatus {
             18 => Some(Self::AlreadyCompleted),
             19 => Some(Self::ClockEpochMismatch),
             20 => Some(Self::AuditUnavailable),
+            21 => Some(Self::ReentrantCall),
             _ => None,
         }
     }
@@ -322,6 +324,8 @@ pub const MAX_HANDLE_ATTACHMENTS: u8 = 8;
 pub const MAX_DESCRIPTOR_WORDS: u16 = 16;
 /// canonical header + 16 words + 8 attachments 的最大精确窗口。
 pub const MAX_INVOCATION_DESCRIPTOR_BYTES: u32 = 32 + 16 * 8 + 8 * 40;
+/// Invocation descriptor carries a local ReplyHandle as delegation context.
+pub const INVOCATION_DESCRIPTOR_DELEGATED: u16 = 1 << 0;
 /// revision 1 的单次 wait-many 目标上限。
 pub const MAX_WAIT_SPECS: u8 = 16;
 
@@ -674,32 +678,52 @@ impl GrantRestriction {
 pub struct InvocationDescriptorHeader {
     pub abi_revision: u32,
     pub header_bytes: u16,
-    /// revision 1 必须为 0。
+    /// revision 1 只允许 [`INVOCATION_DESCRIPTOR_DELEGATED`]。
     pub flags: u16,
     pub word_count: u16,
     pub attachment_count: u16,
     pub words_offset: u32,
     pub attachments_offset: u32,
     pub total_bytes: u32,
-    /// 必须为 0。
-    pub reserved0: u32,
-    /// 必须为 0。
-    pub reserved1: u32,
+    /// flags=DELEGATED 时组成 little-endian local ReplyHandle；否则必须为 0。
+    pub context_handle_low: u32,
+    pub context_handle_high: u32,
 }
 
 impl InvocationDescriptorHeader {
     pub const BYTE_LEN: usize = 32;
 
     pub const fn has_valid_fixed_fields(self) -> bool {
+        let context = self.context_handle_raw();
+        let context_is_valid = if self.flags == 0 {
+            context == 0
+        } else if self.flags == INVOCATION_DESCRIPTOR_DELEGATED {
+            match RawHandle::from_raw_unchecked(context).decode() {
+                Some(parts) => parts.kind as u16 == HandleType::Reply as u16,
+                None => false,
+            }
+        } else {
+            false
+        };
         self.abi_revision == KERNEL_ABI_REVISION
             && self.header_bytes as usize == size_of::<Self>()
-            && self.flags == 0
+            && context_is_valid
             && self.word_count <= MAX_DESCRIPTOR_WORDS
             && self.attachment_count <= MAX_HANDLE_ATTACHMENTS as u16
             && self.total_bytes >= self.header_bytes as u32
             && self.total_bytes <= MAX_INVOCATION_DESCRIPTOR_BYTES
-            && self.reserved0 == 0
-            && self.reserved1 == 0
+    }
+
+    pub const fn delegation_parent(self) -> Option<RawHandle> {
+        if self.flags == INVOCATION_DESCRIPTOR_DELEGATED {
+            Some(RawHandle::from_raw_unchecked(self.context_handle_raw()))
+        } else {
+            None
+        }
+    }
+
+    const fn context_handle_raw(self) -> u64 {
+        self.context_handle_low as u64 | ((self.context_handle_high as u64) << 32)
     }
 
     pub const fn from_le_bytes(bytes: [u8; Self::BYTE_LEN]) -> Self {
@@ -712,8 +736,8 @@ impl InvocationDescriptorHeader {
             words_offset: u32::from_le_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]),
             attachments_offset: u32::from_le_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]),
             total_bytes: u32::from_le_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]),
-            reserved0: u32::from_le_bytes([bytes[24], bytes[25], bytes[26], bytes[27]]),
-            reserved1: u32::from_le_bytes([bytes[28], bytes[29], bytes[30], bytes[31]]),
+            context_handle_low: u32::from_le_bytes([bytes[24], bytes[25], bytes[26], bytes[27]]),
+            context_handle_high: u32::from_le_bytes([bytes[28], bytes[29], bytes[30], bytes[31]]),
         }
     }
 
@@ -726,8 +750,8 @@ impl InvocationDescriptorHeader {
         let words_offset = self.words_offset.to_le_bytes();
         let attachments_offset = self.attachments_offset.to_le_bytes();
         let total = self.total_bytes.to_le_bytes();
-        let reserved0 = self.reserved0.to_le_bytes();
-        let reserved1 = self.reserved1.to_le_bytes();
+        let context_handle_low = self.context_handle_low.to_le_bytes();
+        let context_handle_high = self.context_handle_high.to_le_bytes();
         [
             revision[0],
             revision[1],
@@ -753,14 +777,14 @@ impl InvocationDescriptorHeader {
             total[1],
             total[2],
             total[3],
-            reserved0[0],
-            reserved0[1],
-            reserved0[2],
-            reserved0[3],
-            reserved1[0],
-            reserved1[1],
-            reserved1[2],
-            reserved1[3],
+            context_handle_low[0],
+            context_handle_low[1],
+            context_handle_low[2],
+            context_handle_low[3],
+            context_handle_high[0],
+            context_handle_high[1],
+            context_handle_high[2],
+            context_handle_high[3],
         ]
     }
 }
@@ -1156,13 +1180,18 @@ mod tests {
     }
 
     #[test]
-    fn audit_unavailable_status_is_an_exact_v1_transport_error() {
+    fn audit_and_reentrancy_statuses_are_exact_v1_transport_errors() {
         assert_eq!(KernelStatus::AuditUnavailable as u64, 20);
         assert_eq!(
             KernelStatus::from_raw(20),
             Some(KernelStatus::AuditUnavailable)
         );
-        assert_eq!(KernelStatus::from_raw(21), None);
+        assert_eq!(KernelStatus::ReentrantCall as u64, 21);
+        assert_eq!(
+            KernelStatus::from_raw(21),
+            Some(KernelStatus::ReentrantCall)
+        );
+        assert_eq!(KernelStatus::from_raw(22), None);
     }
 
     #[test]
@@ -1236,9 +1265,14 @@ mod tests {
             core::mem::offset_of!(InvocationDescriptorHeader, header_bytes),
             4
         );
+        assert_eq!(core::mem::offset_of!(InvocationDescriptorHeader, flags), 6);
         assert_eq!(
             core::mem::offset_of!(InvocationDescriptorHeader, word_count),
             8
+        );
+        assert_eq!(
+            core::mem::offset_of!(InvocationDescriptorHeader, attachment_count),
+            10
         );
         assert_eq!(
             core::mem::offset_of!(InvocationDescriptorHeader, words_offset),
@@ -1251,6 +1285,14 @@ mod tests {
         assert_eq!(
             core::mem::offset_of!(InvocationDescriptorHeader, total_bytes),
             20
+        );
+        assert_eq!(
+            core::mem::offset_of!(InvocationDescriptorHeader, context_handle_low),
+            24
+        );
+        assert_eq!(
+            core::mem::offset_of!(InvocationDescriptorHeader, context_handle_high),
+            28
         );
         assert_eq!(size_of::<WaitSpec>(), 32);
         assert_eq!(core::mem::offset_of!(WaitSpec, target), 0);
@@ -1289,13 +1331,38 @@ mod tests {
             words_offset: 32,
             attachments_offset: 40,
             total_bytes: 80,
-            reserved0: 0,
-            reserved1: 0,
+            context_handle_low: 0,
+            context_handle_high: 0,
         };
         assert_eq!(
             InvocationDescriptorHeader::from_le_bytes(header.to_le_bytes()),
             header
         );
+        assert!(header.has_valid_fixed_fields());
+        assert_eq!(header.delegation_parent(), None);
+        let parent = RawHandle::new(7, 9, HandleType::Reply).unwrap();
+        let delegated = InvocationDescriptorHeader {
+            flags: INVOCATION_DESCRIPTOR_DELEGATED,
+            context_handle_low: parent.raw() as u32,
+            context_handle_high: (parent.raw() >> 32) as u32,
+            ..header
+        };
+        assert!(delegated.has_valid_fixed_fields());
+        assert_eq!(delegated.delegation_parent(), Some(parent));
+        assert!(!InvocationDescriptorHeader { flags: 2, ..header }.has_valid_fixed_fields());
+        assert!(!InvocationDescriptorHeader {
+            context_handle_low: 1,
+            ..header
+        }
+        .has_valid_fixed_fields());
+        let wrong_kind = RawHandle::new(7, 9, HandleType::Endpoint).unwrap();
+        assert!(!InvocationDescriptorHeader {
+            flags: INVOCATION_DESCRIPTOR_DELEGATED,
+            context_handle_low: wrong_kind.raw() as u32,
+            context_handle_high: (wrong_kind.raw() >> 32) as u32,
+            ..header
+        }
+        .has_valid_fixed_fields());
         let attachment = HandleAttachment {
             handle: RawHandle::new(3, 5, HandleType::Buffer).unwrap(),
             rights: 0x0102_0304_0506_0708,

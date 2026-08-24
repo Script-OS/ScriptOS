@@ -302,12 +302,12 @@ Invocation terminal 与 Move/Delegate publish 收束在同一 composite gate，�
 object-level one-shot `TakeResult` 取得。trusted provider 目前仍只由 exact Process
 ObjectRef 表达，caller/provider HandleTable 也仍由 host composite 调用者传入，
 还没有从完整 ExecutionContext 与 production Process registry 自动导出。完整
-CallContext 已固化第一跳 sealed origin/current sender/charge owner、content-addressed
-caller table snapshot、exact invocation grant、root delegation digest 与独立 audit trace；
-第一跳固定成本 audit capsule 已随 Invocation 原子预留、提交终态并可有界排空。
-第一跳固定维度 BudgetSet 与 per-origin/provider-policy reservation ledger 也已闭合，
-但尚未接入 scheduler/MM/device 的实际消费。嵌套 DelegatedCall 的逐跳记录、AUDIT-1
-持久 drain/SYSTEM reserve、跨子系统 resource charging、reclaim reserve、D90 snapshot、
+CallContext 已固化 root sealed origin、逐跳 current sender、继承 charge owner、content-addressed
+caller table snapshot、exact invocation grant、delegation chain digest 与共享 audit trace；
+每个 root/DelegatedCall hop 的固定成本 audit capsule 已随 Invocation 原子预留、提交终态，
+并按独立 AuditEventId 有界排空。固定维度 BudgetSet、parent sibling reservation 与
+per-origin/provider-policy ledger 也已闭合，但尚未接入 scheduler/MM/device 的实际消费。
+AUDIT-1 持久 drain/SYSTEM reserve、跨子系统 resource charging、reclaim reserve、D90 snapshot、
 production object routing/trap 和 direct handoff 仍未实现。
 host Blocking 融合已等于 Start/wait/TakeResult。当前切片已证明
 InvokeStart/Send/Receive/Reply/TakeResult 的对象生命周期、回复防伪、

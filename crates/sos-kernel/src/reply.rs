@@ -11,6 +11,7 @@ use security::{RevocationStamp, Rights};
 use shared::kernel_abi::{HandleType, KernelStatus};
 
 pub const REPLY_USE: Rights = Rights::from_bits(1 << 0);
+pub const REPLY_DELEGATE: Rights = Rights::from_bits(1 << 1);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ReplyState {
@@ -109,6 +110,17 @@ impl<const N: usize> ReplyArena<N> {
             return Err(KernelStatus::AlreadyCompleted);
         }
         Ok((live.invocation, live.binding))
+    }
+
+    /// Resolve the live parent Invocation used as delegation proof. This does
+    /// not consume the one-shot reply authority; the caller's HandleTable must
+    /// independently prove REPLY_DELEGATE before entering this arena.
+    pub fn binding_for_delegation(
+        &self,
+        reply: ObjectRef,
+        provider: ObjectRef,
+    ) -> Result<(ObjectRef, InvocationReplyBinding), KernelStatus> {
+        self.binding_for_use(reply, provider)
     }
 
     /// exact authorized reply attempt 已经令 Invocation terminal 或观察到它先终结后，

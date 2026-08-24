@@ -25,7 +25,7 @@ use crate::invocation::{
     INVOCATION_TAKE_RESULT, INVOCATION_TERMINAL, INVOCATION_WAIT,
 };
 use crate::lifecycle::CallerIdentityAccess;
-use crate::reply::{ReplyArena, REPLY_USE};
+use crate::reply::{ReplyArena, REPLY_DELEGATE, REPLY_USE};
 use crate::wait::{
     CancelCause, ThreadKey, WaitCommit, WaitCore, WaitId, WaitObjectAccess, WaitSpec, WaitStart,
     WakeBatch,
@@ -39,6 +39,12 @@ use shared::kernel_abi::{
 /// immutable operation-set registry 的内核侧查询 facet。实现只能查询 publication 已
 /// 绑定的 exact fact，不得在稳态调用中重新按名字/最新版求解 provider；同一 boot
 /// generation 的 exact publication/operation 必须重复返回相同 accounting ceilings。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InvocationCallKind {
+    Own,
+    Delegated,
+}
+
 pub trait InterfacePolicyAccess {
     fn authorize(
         &self,
@@ -46,6 +52,7 @@ pub trait InterfacePolicyAccess {
         request: InvocationRequest,
         attachments: &[TransferRequest],
         mode: InvokeMode,
+        call_kind: InvocationCallKind,
     ) -> Result<InvocationPolicyDecision, KernelStatus>;
 }
 
@@ -64,6 +71,7 @@ fn invocation_grant_digest<const HANDLES: usize>(
     deadline: Deadline,
     invocation_revocation: RevocationStamp,
     policy: InvocationPolicyDecision,
+    delegation_proof: Option<Capability>,
 ) -> Result<InvocationGrantDigest, KernelStatus> {
     let mut hasher = blake3::Hasher::new();
     hasher.update(b"ScriptOS InvocationGrant v1\0");
@@ -98,6 +106,7 @@ fn invocation_grant_digest<const HANDLES: usize>(
     hash_invocation_budget(&mut hasher, policy.reservation);
     hasher.update(&policy.per_origin_outstanding_limit.to_le_bytes());
     hash_invocation_budget(&mut hasher, policy.per_origin_budget_limit);
+    hasher.update(&[policy.maximum_delegation_depth]);
 
     if descriptor == RawHandle::INVALID {
         hasher.update(&[0]);
@@ -106,6 +115,15 @@ fn invocation_grant_digest<const HANDLES: usize>(
         let capability = *table.resolve(descriptor, parts.kind, Rights::NONE)?;
         hasher.update(&[1]);
         hash_capability_grant(&mut hasher, capability);
+    }
+    match delegation_proof {
+        Some(capability) => {
+            hasher.update(&[1]);
+            hash_capability_grant(&mut hasher, capability);
+        }
+        None => {
+            hasher.update(&[0]);
+        }
     }
     hasher.update(&(attachments.len() as u64).to_le_bytes());
     for transfer in attachments {
@@ -907,17 +925,41 @@ impl<
                 request.request.attachment_count,
                 now,
             )?;
-            if parsed.words().is_empty() && parsed.attachments().is_empty() {
+            if parsed.words().is_empty()
+                && parsed.attachments().is_empty()
+                && parsed.delegation_parent().is_none()
+            {
                 return Err(KernelStatus::InvalidDescriptor);
             }
             Some(parsed)
         };
         let descriptor_words = parsed.as_ref().map_or(&[][..], |value| value.words());
         let attachments = parsed.as_ref().map_or(&[][..], |value| value.attachments());
+        let delegation_parent = parsed.as_ref().and_then(|value| value.delegation_parent());
+        if delegation_parent.is_some_and(|parent| {
+            attachments
+                .iter()
+                .any(|attachment| attachment.source == parent)
+        }) {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        if delegation_parent.is_some() && (!expects_reply || mode != InvokeMode::Start) {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let call_kind = if delegation_parent.is_some() {
+            InvocationCallKind::Delegated
+        } else {
+            InvocationCallKind::Own
+        };
         let mut immutable_request = request.request;
         immutable_request.set_descriptor_words(descriptor_words)?;
-        let policy_decision =
-            policy.authorize(route.publication, immutable_request, attachments, mode)?;
+        let policy_decision = policy.authorize(
+            route.publication,
+            immutable_request,
+            attachments,
+            mode,
+            call_kind,
+        )?;
         endpoint_capability
             .grant
             .permits(
@@ -928,6 +970,37 @@ impl<
             )
             .map_err(map_grant_use_error)?;
         let caller_table_snapshot = caller_table.snapshot_id();
+        let delegation = if let Some(parent_handle) = delegation_parent {
+            let capability =
+                *caller_table.resolve(parent_handle, HandleType::Reply, REPLY_DELEGATE)?;
+            for attachment in attachments {
+                let parts = attachment
+                    .source
+                    .decode()
+                    .ok_or(KernelStatus::InvalidHandle)?;
+                let attached =
+                    *caller_table.resolve(attachment.source, parts.kind, Rights::NONE)?;
+                if attached.object == capability.object {
+                    return Err(KernelStatus::InvalidDescriptor);
+                }
+            }
+            let reply_revocation = self.replies.current_revocation(capability.object)?;
+            capability
+                .grant
+                .permits(REPLY_DELEGATE, request.deadline, 1, reply_revocation)
+                .map_err(map_grant_use_error)?;
+            let (parent, parent_binding) = self
+                .replies
+                .binding_for_delegation(capability.object, request.caller)?;
+            EndpointAuthority::new(self.endpoints, self.waits).validate_reply_authority(
+                parent_binding.authority.endpoint,
+                request.caller,
+                parent_binding.authority.endpoint_epoch,
+            )?;
+            Some((parent, capability))
+        } else {
+            None
+        };
         let invocation_grant = invocation_grant_digest(
             caller_table,
             endpoint_capability,
@@ -942,41 +1015,43 @@ impl<
             request.deadline,
             request.invocation_revocation,
             policy_decision,
+            delegation.map(|(_, capability)| capability),
         )?;
 
         let invocation = {
             let mut invocation_authority = InvocationAuthority::new(self.invocations, self.waits);
-            let invocation = invocation_authority.create(
-                InvocationBinding {
-                    caller: caller_identity,
-                    caller_table: caller_table_snapshot,
-                    invocation_grant,
-                    provider: route.provider,
-                    endpoint: endpoint_capability.object,
-                    endpoint_epoch: route.endpoint_epoch,
-                    deadline: request.deadline,
-                    revocation: request.invocation_revocation,
-                    request: immutable_request,
-                    charge_domain: InvocationChargeDomain {
-                        provider_package_instance_id: route.publication.package_instance_id,
-                        provider_workspace_id: route.publication.workspace_id,
-                        invocation_policy_id: route.publication.invocation_policy_id,
-                    },
-                    policy: policy_decision,
-                    audit: InvocationAuditBinding {
-                        provider_identity,
-                        provider_package_instance_id: route.publication.package_instance_id,
-                        provider_workspace_id: route.publication.workspace_id,
-                        interface_id: route.publication.interface_id,
-                        interface_revision: route.publication.interface_revision,
-                        operation_set_id: route.publication.operation_set_id,
-                        invocation_policy_id: route.publication.invocation_policy_id,
-                        mode,
-                    },
-                    expects_reply,
+            let binding = InvocationBinding {
+                caller: caller_identity,
+                caller_table: caller_table_snapshot,
+                invocation_grant,
+                provider: route.provider,
+                endpoint: endpoint_capability.object,
+                endpoint_epoch: route.endpoint_epoch,
+                deadline: request.deadline,
+                revocation: request.invocation_revocation,
+                request: immutable_request,
+                charge_domain: InvocationChargeDomain {
+                    provider_package_instance_id: route.publication.package_instance_id,
+                    provider_workspace_id: route.publication.workspace_id,
+                    invocation_policy_id: route.publication.invocation_policy_id,
                 },
-                now,
-            )?;
+                policy: policy_decision,
+                audit: InvocationAuditBinding {
+                    provider_identity,
+                    provider_package_instance_id: route.publication.package_instance_id,
+                    provider_workspace_id: route.publication.workspace_id,
+                    interface_id: route.publication.interface_id,
+                    interface_revision: route.publication.interface_revision,
+                    operation_set_id: route.publication.operation_set_id,
+                    invocation_policy_id: route.publication.invocation_policy_id,
+                    mode,
+                },
+                expects_reply,
+            };
+            let invocation = match delegation {
+                Some((parent, _)) => invocation_authority.create_delegated(binding, parent, now)?,
+                None => invocation_authority.create(binding, now)?,
+            };
             // queue 对 exact Invocation 持有独立 reference；不能借 continuation ref。
             invocation_authority.retain(invocation)?;
             invocation
@@ -1260,8 +1335,13 @@ impl<
                 .mark_received(invocation, now)
                 .expect("exact Receive must mark its dispatched audit capsule once");
             let reply_handle = if let Some(reply) = reply {
+                let reply_rights = if context.delegation.depth < context.delegation_limit {
+                    Rights::from_bits(REPLY_USE.bits() | REPLY_DELEGATE.bits())
+                } else {
+                    REPLY_USE
+                };
                 let reply_grant = GrantCeiling::new(
-                    GrantBounds::new(REPLY_USE, binding.deadline, 1, 0),
+                    GrantBounds::new(reply_rights, binding.deadline, 1, 0),
                     reply_revocation,
                 );
                 provider_table
@@ -1353,6 +1433,7 @@ impl<
             )?;
             if !parsed.words().is_empty()
                 || parsed.attachments().is_empty()
+                || parsed.delegation_parent().is_some()
                 || parsed
                     .attachments()
                     .iter()
@@ -2131,6 +2212,7 @@ mod tests {
             reservation: InvocationBudgetSet::new(10, 1, 64, 1),
             per_origin_outstanding_limit: 8,
             per_origin_budget_limit: InvocationBudgetSet::new(80, 8, 512, 8),
+            maximum_delegation_depth: 4,
         }
     }
 
@@ -2143,6 +2225,7 @@ mod tests {
             request: InvocationRequest,
             attachments: &[TransferRequest],
             mode: InvokeMode,
+            _call_kind: InvocationCallKind,
         ) -> Result<InvocationPolicyDecision, KernelStatus> {
             if publication.operation_set_id == 7
                 && request.operation == OperationId(42)
@@ -2244,6 +2327,19 @@ mod tests {
 
     impl AttachmentObjects {
         fn new(buffer: ObjectRef, words: &[u64], attachments: &[HandleAttachment]) -> Self {
+            Self::new_inner(buffer, words, attachments, None)
+        }
+
+        fn new_delegated(buffer: ObjectRef, parent: RawHandle) -> Self {
+            Self::new_inner(buffer, &[], &[], Some(parent))
+        }
+
+        fn new_inner(
+            buffer: ObjectRef,
+            words: &[u64],
+            attachments: &[HandleAttachment],
+            parent: Option<RawHandle>,
+        ) -> Self {
             let mut bytes = [0; MAX_INVOCATION_DESCRIPTOR_BYTES as usize];
             let words_offset = if words.is_empty() {
                 0
@@ -2260,14 +2356,18 @@ mod tests {
             let header = InvocationDescriptorHeader {
                 abi_revision: KERNEL_ABI_REVISION,
                 header_bytes: InvocationDescriptorHeader::BYTE_LEN as u16,
-                flags: 0,
+                flags: if parent.is_some() {
+                    shared::kernel_abi::INVOCATION_DESCRIPTOR_DELEGATED
+                } else {
+                    0
+                },
                 word_count: words.len() as u16,
                 attachment_count: attachments.len() as u16,
                 words_offset: words_offset as u32,
                 attachments_offset: attachments_offset as u32,
                 total_bytes: len as u32,
-                reserved0: 0,
-                reserved1: 0,
+                context_handle_low: parent.map_or(0, |handle| handle.raw() as u32),
+                context_handle_high: parent.map_or(0, |handle| (handle.raw() >> 32) as u32),
             };
             bytes[..InvocationDescriptorHeader::BYTE_LEN].copy_from_slice(&header.to_le_bytes());
             for (index, word) in words.iter().enumerate() {
@@ -2336,6 +2436,7 @@ mod tests {
             request: InvocationRequest,
             attachments: &[TransferRequest],
             _mode: InvokeMode,
+            _call_kind: InvocationCallKind,
         ) -> Result<InvocationPolicyDecision, KernelStatus> {
             if publication.operation_set_id == 7
                 && request.operation == OperationId(42)
@@ -2481,6 +2582,7 @@ mod tests {
                 Deadline::new(100, 1),
                 RevocationStamp::new(30, 1),
                 policy,
+                None,
             )
             .unwrap()
         };
@@ -2772,6 +2874,269 @@ mod tests {
         assert_eq!(audit.terminal_at, Deadline::new(3, 1));
         assert_eq!(audit.outcome.transport, KernelStatus::Success);
         assert_eq!(audit.outcome.provider_status, 7);
+    }
+
+    #[test]
+    fn reply_handle_seals_a_delegated_call_chain_across_two_providers() {
+        let mut endpoints = Endpoints::new();
+        let mut invocations = Invocations::new();
+        let mut replies = Replies::new();
+        let mut waits = Core::new();
+        let mut origin_table = Table::new();
+        let mut provider_table = Table::new();
+        let mut life = Life::new(crate::lifecycle::NoopPublication::new());
+        let origin_and_provider_b = start_live(&mut life, 30);
+        let provider_a = start_live(&mut life, 31);
+        let (_, root_endpoint, provider_a_receive) = setup_endpoint(
+            &mut endpoints,
+            &mut waits,
+            &mut origin_table,
+            &mut provider_table,
+            provider_a,
+            &life,
+        );
+        let (endpoint_b, provider_a_to_b, provider_b_receive) = setup_endpoint(
+            &mut endpoints,
+            &mut waits,
+            &mut provider_table,
+            &mut origin_table,
+            origin_and_provider_b,
+            &life,
+        );
+        let provider_a_send_to_b =
+            issue_send_handle(&mut endpoints, &mut waits, &mut provider_table, endpoint_b);
+        let mut no_objects = NoExternalObjects;
+        let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+
+        let root = ipc
+            .invoke_start(
+                &mut origin_table,
+                &mut provider_table,
+                &mut no_objects,
+                &Policy,
+                &life,
+                invoke_request(origin_and_provider_b, root_endpoint, 1),
+                Deadline::new(1, 1),
+            )
+            .unwrap();
+        let ReceiveResult::Delivered {
+            reply: root_reply,
+            context: root_context,
+            ..
+        } = ipc
+            .receive(
+                &mut provider_table,
+                &mut no_objects,
+                provider_a_receive,
+                provider_a,
+                Deadline::new(2, 1),
+                RevocationStamp::new(40, 1),
+            )
+            .unwrap()
+        else {
+            panic!("root invocation must reach provider A")
+        };
+        assert!(provider_table
+            .resolve(root_reply, HandleType::Reply, REPLY_DELEGATE)
+            .is_ok());
+
+        let restricted_reply = provider_table
+            .duplicate(
+                root_reply,
+                GrantBounds::new(REPLY_USE, Deadline::new(100, 1), 1, 0),
+                &mut ipc,
+            )
+            .unwrap();
+        let restricted_descriptor_object = object(HandleType::Buffer, 69);
+        let mut restricted_objects =
+            AttachmentObjects::new_delegated(restricted_descriptor_object, restricted_reply);
+        let restricted_descriptor = provider_table
+            .issue(
+                restricted_descriptor_object,
+                grant(
+                    crate::capability::BUFFER_READ,
+                    Deadline::new(200, 1),
+                    restricted_objects.revocation,
+                ),
+            )
+            .unwrap();
+        let mut rejected = invoke_request(provider_a, provider_a_to_b, 2);
+        rejected.descriptor = restricted_descriptor;
+        rejected.deadline = Deadline::new(90, 1);
+        assert_eq!(
+            ipc.invoke_start(
+                &mut provider_table,
+                &mut origin_table,
+                &mut restricted_objects,
+                &Policy,
+                &life,
+                rejected,
+                Deadline::new(3, 1),
+            ),
+            Err(KernelStatus::OperationDenied)
+        );
+        provider_table
+            .close(restricted_descriptor, &mut restricted_objects)
+            .unwrap();
+
+        let alias_descriptor_object = object(HandleType::Buffer, 68);
+        let alias_attachment = attachment(restricted_reply, TransferMode::Delegate);
+        let mut alias_objects = AttachmentObjects::new_inner(
+            alias_descriptor_object,
+            &[0xBEEF],
+            &[alias_attachment],
+            Some(root_reply),
+        );
+        let alias_descriptor = provider_table
+            .issue(
+                alias_descriptor_object,
+                grant(
+                    crate::capability::BUFFER_READ,
+                    Deadline::new(200, 1),
+                    alias_objects.revocation,
+                ),
+            )
+            .unwrap();
+        let alias_request =
+            attached_invoke_request(provider_a, provider_a_to_b, 2, alias_descriptor, 1);
+        assert_eq!(
+            ipc.invoke_start(
+                &mut provider_table,
+                &mut origin_table,
+                &mut alias_objects,
+                &AttachmentPolicy,
+                &life,
+                alias_request,
+                Deadline::new(3, 1),
+            ),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        provider_table
+            .close(alias_descriptor, &mut alias_objects)
+            .unwrap();
+        provider_table.close(restricted_reply, &mut ipc).unwrap();
+
+        let descriptor_object = object(HandleType::Buffer, 70);
+        let mut objects = AttachmentObjects::new_delegated(descriptor_object, root_reply);
+        let descriptor = provider_table
+            .issue(
+                descriptor_object,
+                grant(
+                    crate::capability::BUFFER_READ,
+                    Deadline::new(200, 1),
+                    objects.revocation,
+                ),
+            )
+            .unwrap();
+        let mut delegated_request = invoke_request(provider_a, provider_a_to_b, 2);
+        delegated_request.descriptor = descriptor;
+        delegated_request.deadline = Deadline::new(90, 1);
+        let mut delegated_send = delegated_request;
+        delegated_send.endpoint = provider_a_send_to_b;
+        assert_eq!(
+            ipc.send(
+                &mut provider_table,
+                &mut origin_table,
+                &mut objects,
+                &Policy,
+                &life,
+                delegated_send,
+                Deadline::new(3, 1),
+            ),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        let child = ipc
+            .invoke_start(
+                &mut provider_table,
+                &mut origin_table,
+                &mut objects,
+                &Policy,
+                &life,
+                delegated_request,
+                Deadline::new(3, 1),
+            )
+            .unwrap();
+        let ReceiveResult::Delivered {
+            reply: child_reply,
+            context: child_context,
+            ..
+        } = ipc
+            .receive(
+                &mut origin_table,
+                &mut objects,
+                provider_b_receive,
+                origin_and_provider_b,
+                Deadline::new(4, 1),
+                RevocationStamp::new(41, 1),
+            )
+            .unwrap()
+        else {
+            panic!("delegated invocation must reach provider B")
+        };
+        assert_eq!(child_context.origin, root_context.origin);
+        assert_eq!(child_context.charge_owner, root_context.charge_owner);
+        assert_eq!(child_context.current_sender.process, provider_a);
+        assert_eq!(child_context.audit_trace, root_context.audit_trace);
+        assert_eq!(child_context.delegation.depth, 1);
+        assert_eq!(child_context.delegation.parent_call, Some(root.call));
+        assert_ne!(
+            child_context.delegation.digest,
+            root_context.delegation.digest
+        );
+
+        // Parent completion does not roll back an already published child.
+        ipc.reply(
+            &mut provider_table,
+            &mut origin_table,
+            &mut objects,
+            root_reply,
+            ReplyRequest {
+                provider: provider_a,
+                now: Deadline::new(5, 1),
+                provider_status: 10,
+                inline: [1, 0],
+                descriptor: RawHandle::INVALID,
+                attachment_count: 0,
+            },
+        )
+        .unwrap();
+        ipc.reply(
+            &mut origin_table,
+            &mut provider_table,
+            &mut objects,
+            child_reply,
+            ReplyRequest {
+                provider: origin_and_provider_b,
+                now: Deadline::new(6, 1),
+                provider_status: 11,
+                inline: [2, 0],
+                descriptor: RawHandle::INVALID,
+                attachment_count: 0,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            ipc.invocation_result(&origin_table, root.invocation),
+            Ok(InvocationResult::provider(10, [1, 0], 0))
+        );
+        assert_eq!(
+            ipc.invocation_result(&provider_table, child.invocation),
+            Ok(InvocationResult::provider(11, [2, 0], 0))
+        );
+        origin_table.close(root.invocation, &mut ipc).unwrap();
+        provider_table.close(child.invocation, &mut ipc).unwrap();
+        drop(ipc);
+
+        let mut audit = InvocationAuthority::new(&mut invocations, &mut waits);
+        let root_audit = audit.take_terminal_audit().unwrap();
+        let child_audit = audit.take_terminal_audit().unwrap();
+        assert_eq!(root_audit.event.sequence, 1);
+        assert_eq!(child_audit.event.sequence, 2);
+        assert_eq!(
+            root_audit.context.audit_trace,
+            child_audit.context.audit_trace
+        );
+        assert_eq!(child_audit.context.delegation.parent_call, Some(root.call));
     }
 
     #[test]
@@ -3958,6 +4323,7 @@ mod tests {
                 _request: InvocationRequest,
                 _attachments: &[TransferRequest],
                 _mode: InvokeMode,
+                _call_kind: InvocationCallKind,
             ) -> Result<InvocationPolicyDecision, KernelStatus> {
                 Err(KernelStatus::UnsupportedOperation)
             }
@@ -3970,6 +4336,7 @@ mod tests {
                 _request: InvocationRequest,
                 _attachments: &[TransferRequest],
                 _mode: InvokeMode,
+                _call_kind: InvocationCallKind,
             ) -> Result<InvocationPolicyDecision, KernelStatus> {
                 let mut decision = policy_decision();
                 decision.operation_units = 17;

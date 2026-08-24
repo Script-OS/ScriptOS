@@ -542,12 +542,12 @@ IMPLEMENTED 证据，不构成第二条执行主线。任何新增 ACTIVE 任务
     composite IPC 和 LIFE-1 的 StartCommit/D90/SealedCaller 测试，共同进入 kernel
     library gate，手册不固定容易漂移的测试数目。
   - InvokeStart 已要求 `CallerIdentityAccess`：只有 Live StartCommit 的
-    `SealedCaller` 能进入 Invocation；Receive 交付的不可变 `CallContext` 已绑定第一跳
-    origin/current_sender、完整 sealed charge owner、调用前 content-addressed
+    `SealedCaller` 能进入 Invocation；Receive 交付的不可变 `CallContext` 已绑定 root
+    origin、逐跳 current sender、继承的 sealed charge owner、调用前 content-addressed
     HandleTable snapshot、exact endpoint/publication/operation/attachment grant digest、
-    root delegation digest 与独立 audit trace。snapshot 覆盖 slot generation、完整
+    delegation chain digest 与共享 audit trace。snapshot 覆盖 slot generation、完整
     grant 与 staging phase；事务精确 rollback 恢复同一 snapshot。Invocation slot
-    recycle 不复用 trace sequence，sequence 耗尽 fail closed。猜 Process 槽在 lookup
+    recycle 不复用 event/trace sequence，统一 event sequence 耗尽 fail closed。猜 Process 槽在 lookup
     失败，不进入队列，这些字段也不接受 payload 回填。
   - Endpoint publish 已消费 Assembler/BootServiceSet 一次性 `PublicationPermit`：
     package/workspace 必须匹配 provider 的 StartCommit 身份，重复消费返回原
@@ -567,18 +567,26 @@ IMPLEMENTED 证据，不构成第二条执行主线。任何新增 ACTIVE 任务
     走同一 WaitCore/Invocation terminal。阻塞 Receive 融合等于 wait(Endpoint
     readiness) → Receive。生产 `cap_invoke` Blocking 仍不得把
     挂起的 Thread 伪装成 syscall 已返回。
-  - 第一跳固定成本 kernel audit capsule 已完成：dispatch 前独立预留，完整记录
+  - 固定成本 kernel audit capsule 已完成：dispatch 前独立预留，完整记录
     sealed origin/provider identity、interface/operation/mode/count/timestamps/outcome，不含 payload；
     `Reserved -> Dispatched -> [Received] -> Terminal -> Drained` 与 Invocation terminal
     位于同一 authority gate，压力在 queue/attachment effect 前返回 `AuditUnavailable`。
-  - 第一跳 `BudgetSet`/resource reservation 已完成：immutable policy 返回 actual
+    root 调用铸造 AuditTraceId；每个 root/child hop 另取全局单调 AuditEventId，同一 trace 的
+    sibling 或逆序 terminal 仍按 event sequence 确定排空。
+  - `BudgetSet`/resource reservation 已完成：immutable policy 返回 actual
     operation units、四维 reservation、per-origin outstanding/累计 ceiling；handle 的
     operation ceiling 用 actual units 校验，grant digest 与 audit 绑定完整 policy decision。
     ledger 按 sealed `(UserId, WorkspaceId, PackageInstanceId)` 和 kernel-composed provider
     policy domain 聚合，dispatch 前原子预留，所有 terminal/未发布回滚只归还一次；多
     Process 无法绕过 quota，ceiling 漂移 fail closed。
-    尚未完成：嵌套 `DelegatedCall` 的逐跳记录、AUDIT-1 drain consumer/SYSTEM reserve/
-    hash-chain/持久化、scheduler/MM/device 实际消费与 workspace 全局 resource authority，
+  - 嵌套 `DelegatedCall` 已闭合：canonical descriptor 只携带具有独立
+    `REPLY_DELEGATE` right 的 local ReplyHandle，不新增 payload context 对象；kernel 验证
+    parent 已 Receive 且仍 Pending、exact provider/Endpoint epoch、deadline、继承/目标 policy
+    depth ceiling 与逐维 budget。child 继承 root origin/trace/charge owner，siblings 在 parent
+    内累计预留，terminal/未发布回滚精确退还；Send 拒绝委托，active ancestry provider cycle
+    返回 `ReentrantCall`，parent 先 terminal 不回滚已发布 child。
+    尚未完成：AUDIT-1 drain consumer/SYSTEM reserve/hash-chain/持久化、scheduler/MM/device
+    实际消费与 workspace 全局 resource authority，
     生产 Process-table/object authority 与 trap 接线、reclaim
     reserve、direct handoff 与 T4/T5 竞争。因此当前只表示 IPC-1 已开始，不表示
     生产 IPC 或 Native ABI runtime 已切换。
