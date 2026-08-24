@@ -4,5 +4,13 @@ version = "0.1.0"
 edition = "2021"
 description = "ScriptOS cross-layer canonical wire contracts plus migration-only POC contracts"
 
-# 契约 crate：只含 authority-free wire decoder/const/enum/struct 与文档，无依赖。
+# 契约 crate：只含 authority-free wire decoder/const/enum/struct 与文档。boot-auth 只由
+# HiveBase machine trust consumer 启用；普通 Native ABI consumer 不承担签名依赖。
+[features]
+default = []
+boot-auth = ["dep:blake3", "dep:constant_time_eq", "dep:ed25519-dalek"]
+
 [dependencies]
+blake3 = { version = "1.8", default-features = false, optional = true }
+constant_time_eq = { version = "0.4", default-features = false, optional = true }
+ed25519-dalek = { version = "3.0.0", default-features = false, optional = true }

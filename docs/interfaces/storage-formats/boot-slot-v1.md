@@ -4,6 +4,11 @@
 > 外层认证、写入顺序和选择边界；内层 `BootServiceSet` 见
 > [`boot-bundle-v1.md`](boot-bundle-v1.md)。
 
+唯一 Rust wire/strict-verification mechanism source 为 `crates/shared/src/boot_slot.rs`；
+`boot-auth` feature 只由 HiveBase machine-trust consumer 启用。是否信任哪组 key、当前
+boot attempt/slot range/trust-policy epoch 与 boot-control journal 仍属于 HiveBase authority，
+不因 pure verifier 位于 shared crate 而下放。
+
 ## 1. 威胁与能力边界
 
 v1 使用 HiveBase machine generation 内嵌 trust roster 中的 Ed25519 public key 对每个 slot
