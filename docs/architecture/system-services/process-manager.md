@@ -48,6 +48,15 @@ device/boot generation facts 交给 SoS verifier；SoS 再校验 descriptor、ob
 运行期所有块 I/O 只走 DEV-1 受控数据面。QEMU 仅提供 virtio 设备和 raw disk bytes，
 不解析或选择 bundle 内容。
 
+“校验外层”还必须包含 machine boot trust 与 rollback policy，而不只是 hash 相等。
+HiveBase 只可通过认证私有 handoff 交付绑定 exact boot attempt/physical slot/trust epoch/
+sequence/byte range/BLAKE3-256 的 `BootBundleAuthenticityReceipt`；SoS 对收到的同一字节重算
+digest 后再做内层语义验证。磁盘内自报的 digest、sequence 或一个调用方构造的同值 receipt
+都不是 authority。SoS 只有在 `RootImagePlan`、ExecutionContext、InitialHandlePlan、
+StartAfter DAG 与全部对象验证完毕后才铸造本地 opaque `BootGenerationId`，并把它与 receipt
+的完整 digest 永久绑定；不得把 digest 截断值直接当 generation id。v1 内层 exact 编码见
+[`interfaces/storage-formats/boot-bundle-v1.md`](../../interfaces/storage-formats/boot-bundle-v1.md)。
+
 bootstrap 只允许首先从 BootServiceSet 提交 PM。boot verifier 可以为清单中的其他 root 机械建立 pager-exempt 的 Wired AddressSpace、受保护 stack 和已经完整 staging 的线性 `StartPermit`，但不能使它们 Ready；这些 permit 作为 PM 的 exact initial handles 交付。PM 只能按 `StartAfter` DAG 消费这些 permit，不能重排违反依赖的启动、替换 image/identity/grants，或把 root authority 转授给普通进程。普通 process create 仍必须由 assembler 的 workspace-scoped `LaunchAuthority` 发起。
 
 PM 对某个 root permit 开始 staging 后成为该 permit 的 exact coordinator；到

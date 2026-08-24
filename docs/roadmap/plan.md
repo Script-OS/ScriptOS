@@ -859,9 +859,11 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
 
 - **Status**：`ACTIVE`
 - **Progress（2026-08-24，C3 入口）**：C1/C2 phase exit 已闭合；当前第一条实现切片是
-  raw boot-slot bundle schema + host parser/verifier + exact BootGeneration binding。它必须
-  先以普通持久块输入闭合格式、边界、摘要、DAG 与失败原子性，再接 boot-only reader；
-  不得借用 QEMU loader bytes、旧 PM image table 或 runtime mode branch 获取证据。
+  raw boot-slot bundle schema + host parser/verifier + authenticity-receipt seam。它必须先以
+  普通持久块输入闭合 canonical 格式、边界、对象摘要、PM/root DAG 与失败原子性，再接
+  boot-only reader；内层结构通过只产生 `StructurallyVerifiedBootBundle`。外层签名/rollback
+  与三个 root plan 子格式都通过后才允许 exact BootGeneration bind，不得借用 QEMU loader
+  bytes、旧 PM image table 或 runtime mode branch 获取证据。
 - **Progress（2026-08-21，M1 形态重置）**：D114 已恢复 PM-first：BootGeneration bundle/RootImagePlan 来自 raw disk 受保护 boot slot，kernel verifier 准备 pager-exempt Wired roots 但只先提交 PM；PM initial table 持有其余 exact StartPermits 并按 DAG消费。root 数量不硬编码，QEMU loader 不再提供 bytes。M1 root 失败使 generation unhealthy→受控重启；原地 restart/role lease/multi-generation 后置。
 - **Depends on**：LIFE-1、MM-1、HiveBase boot-only block reader。
 - **Goal**：实现受限 boot-only raw-slot 读取、bundle 验证、BootGenerationId、PM genesis commit、任意有界 RootProcessSpec 的 Wired AddressSpace/stack、PM initial StartPermit set 和 exact StartAfter DAG；BOOT-1 只实现角色无关机制，不实现各 root 服务。C3/C5 集成 bundle 再分别加入 Package/Identity/Credential/Entropy/assembler roots 和交互 Terminal Provider。正式 block driver Ready 后撤销 boot reader。
