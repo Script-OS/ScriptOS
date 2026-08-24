@@ -844,6 +844,35 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         &mut self,
         request: ResidentInstallRequest,
     ) -> Result<PreparedResidentInstall, KernelStatus> {
+        let prepared = self.preflight_resident_install(request)?;
+        let ResidentPageSlot::Live {
+            generation,
+            authorization_epoch,
+            claims,
+            install_prepared,
+            attachments,
+            ..
+        } = &mut self.pages[prepared.page_slot]
+        else {
+            unreachable!("install preflight fixed a live resident page")
+        };
+        assert_eq!(*generation, prepared.generation);
+        assert_eq!(*authorization_epoch, prepared.authorization_epoch);
+        assert_eq!(*claims, prepared.claims);
+        assert!(!*install_prepared);
+        assert!(attachments[prepared.attachment_index].is_none());
+        *install_prepared = true;
+        Ok(prepared)
+    }
+
+    /// Effect-free half of the resident install gate. The exact attachment slot and
+    /// authorization epoch are selected here, but become reserved only in
+    /// `prepare_resident_install`; callers may therefore use this only while holding the same
+    /// outer mutation gate through the subsequent prepare/commit sequence.
+    fn preflight_resident_install(
+        &self,
+        request: ResidentInstallRequest,
+    ) -> Result<PreparedResidentInstall, KernelStatus> {
         let handle = request.resident;
         let page_slot = handle.slot as usize;
         let Some(ResidentPageSlot::Live {
@@ -855,7 +884,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             private_owner,
             attachments,
             ..
-        }) = self.pages.get_mut(page_slot)
+        }) = self.pages.get(page_slot)
         else {
             return Err(KernelStatus::StaleHandle);
         };
@@ -929,7 +958,6 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         let Some(attachment_index) = attachments.iter().position(Option::is_none) else {
             return Err(KernelStatus::ResourceExhausted);
         };
-        *install_prepared = true;
         Ok(PreparedResidentInstall {
             page_slot,
             generation: *generation,
@@ -953,6 +981,17 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         record: MappingRecord,
         gva: u64,
     ) -> Result<PreparedResidentInstall, KernelStatus> {
+        let request = self.initial_install_request(resolved, address_space, record, gva)?;
+        self.prepare_resident_install(request)
+    }
+
+    fn initial_install_request(
+        &self,
+        resolved: vm::ResolvedResidentPage,
+        address_space: AddressSpaceId,
+        record: MappingRecord,
+        gva: u64,
+    ) -> Result<ResidentInstallRequest, KernelStatus> {
         if gva & (vm::PAGE_SIZE - 1) != 0 {
             return Err(KernelStatus::InvalidDescriptor);
         }
@@ -997,7 +1036,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             .checked_add((gva - record.base) / vm::PAGE_SIZE)
             .ok_or(KernelStatus::InvalidDescriptor)?;
         let resident = self.authorize_install(page)?;
-        self.prepare_resident_install(ResidentInstallRequest {
+        Ok(ResidentInstallRequest {
             address_space,
             mapping: record.id,
             mapping_epoch: record.generation,
