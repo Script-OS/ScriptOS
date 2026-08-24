@@ -15,7 +15,7 @@
 use core::cell::UnsafeCell;
 use core::mem::MaybeUninit;
 
-use shared::kernel_abi::{HandleType, KernelStatus};
+use shared::kernel_abi::{ExecutionClass, HandleType, KernelStatus};
 use sos_kernel::capability::ObjectRef;
 use sos_kernel::lifecycle::{
     InitialThreadPublication, ProcessHandleTableAccess, ProcessPublication,
@@ -127,15 +127,6 @@ pub enum ThreadState {
     /// StartPrepare 预留的真实槽（D113 production reservation；对 legacy
     /// create 不可见——非 Vacant）。
     Reserved = 9,
-}
-
-/// v1 起步 execution class：只允许 RV64 integer/general registers。
-/// FPU/vector 在 trap return 时保持 Off；在有完整 save/restore 前不得启用。
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-#[repr(u8)]
-pub enum ExecutionClass {
-    None = 0,
-    NativeRv64Integer = 1,
 }
 
 /// 迁移支架（docs/roadmap/milestones/closed-world-cutover.md C7 原子切换）：
@@ -841,12 +832,7 @@ impl ProcessPublicationAccess for ProductionProcessPublication {
             t.state = ThreadState::Created;
             t.process = process_slot;
             t.generation = publication.thread.generation;
-            t.execution_class = match publication.execution_class {
-                sos_kernel::lifecycle::ExecutionClass::None => ExecutionClass::None,
-                sos_kernel::lifecycle::ExecutionClass::NativeRv64Integer => {
-                    ExecutionClass::NativeRv64Integer
-                }
-            };
+            t.execution_class = publication.execution_class;
             // 初始执行状态：entry VA 与初始 SP（布局五查后的机械事实）。
             t.frame.sepc = publication.entry_va as usize;
             t.frame.regs[2] = publication.initial_sp as usize;

@@ -54,8 +54,8 @@ use crate::wait::{ThreadKey, WaitCore};
 use security::{Deadline, GrantBounds, GrantCeiling, RevocationStamp, Rights};
 use shared::kernel_abi::{
     AbsoluteDeadline, CapInvokeRequest, CurrentExecutionOperation, CurrentExecutionRequest,
-    HandleType, KernelStatus, OperationId, RawHandle, TransferMode, TrapResultWords,
-    KERNEL_ABI_REVISION, MAX_HANDLE_ATTACHMENTS, META_OPERATION_CLOSE,
+    ExecutionClass, HandleType, KernelStatus, OperationId, RawHandle, TransferMode,
+    TrapResultWords, KERNEL_ABI_REVISION, MAX_HANDLE_ATTACHMENTS, META_OPERATION_CLOSE,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -273,25 +273,6 @@ impl StackReservationId {
 
     pub const fn raw(self) -> u64 {
         self.0
-    }
-}
-
-/// StartPrepare word3 high32 的 ExecutionClass。值与 proc.rs 的
-/// `ExecutionClass` 一致（None=0、NativeRv64Integer=1）。
-#[repr(u32)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ExecutionClass {
-    None = 0,
-    NativeRv64Integer = 1,
-}
-
-impl ExecutionClass {
-    pub const fn from_raw(raw: u32) -> Option<Self> {
-        match raw {
-            0 => Some(Self::None),
-            1 => Some(Self::NativeRv64Integer),
-            _ => None,
-        }
     }
 }
 

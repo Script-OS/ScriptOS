@@ -117,12 +117,163 @@ BLAKE3-256(
 )
 ```
 
-每个 root 引用的三种 plan object 必须与字段规定的 kind 完全一致。`RootImagePlan`
-内部对 `RootImageBytes`、Wired mappings、entry/SP/guard 和 pager-exempt closure 的定量
-编码在接入 StartCommit 前另行固定；`ExecutionContext` 与 `InitialHandlePlan` 也必须有
-各自 versioned schema。仅通过本文件的结构/object hash 门只产生
-`StructurallyVerifiedBootBundle`，**不能**产生 StartPermit、`BootGenerationId` 或
-inventory binding。
+每个 root 引用的三种 plan object 必须与字段规定的 kind 完全一致。三种对象的唯一
+Rust decoder source 为 `crates/shared/src/boot_root.rs`；下列 schema 与 cross-object
+语义全部通过才产生 `SemanticallyVerifiedBootBundle`。该值仍**不能**自行产生
+StartPermit、`BootGenerationId` 或 inventory binding：resident/handle/object capacity
+必须先由真实 authority 全量 preflight，实际对象 generation 与 InitialGrantDigest 也只能
+在不可失败 commit 中铸造。
+
+### 2.5 RootImagePlan object
+
+v1 root executable 的持久来源可以由 ScriptOS Native ELF 工具链生成，但进入 slot 的
+不是待解析 ELF，而是已完成依赖选择、eager relocation、RELRO 与最终 W^X 决策的
+load-ready page template。HiveBase/SoS 不解析 ELF、symbol、SONAME 或 relocation；bundle
+builder 必须拒绝仍需运行期 text relocation、lazy binding 或依赖搜索的输入。普通应用仍走
+Package Store/assembler 的完整 NativeLoadPlan。
+
+RootImagePlan header 为 128 bytes，随后紧接 `mapping_count` 个 64-byte records；object
+长度必须恰为 `128 + count*64`，无尾部：
+
+| offset | bytes | field | v1 rule |
+|---:|---:|---|---|
+| 0 | 8 | magic | ASCII `SOSRIMG1` |
+| 8 | 2 | version | `1` |
+| 10 | 2 | header_bytes | `128` |
+| 12 | 4 | flags | exact `WIRED_ONLY=bit0`；其它 bit 0 |
+| 16 | 2 | mapping_record_bytes | `64` |
+| 18 | 2 | execution_class | `1=NativeRv64Integer` |
+| 20 | 4 | kernel_abi_revision | exact current revision |
+| 24 | 2 | trap_abi_class | `1=ScriptOsNative` |
+| 26 | 2 | startup_abi_revision | nonzero exact supported revision |
+| 28 | 4 | loader_policy_revision | nonzero；构建器/loader policy identity |
+| 32 | 4 | mapping_count | `2..=8` |
+| 36 | 4 | root_image_bytes_object | 引用 `RootImageBytes` object |
+| 40 | 4 | entry_mapping_index | 本 plan record index |
+| 44 | 4 | stack_mapping_index | 本 plan record index |
+| 48 | 4 | tls_mapping_index | record index；无 TLS 为 `0xffff_ffff` |
+| 52 | 4 | placement_group_count | `1..=mapping_count` |
+| 56 | 8 | entry_offset | 位于 exact RX entry mapping，2-byte aligned |
+| 64 | 8 | initial_sp_offset | 位于完整 RW+NX stack mapping，16-byte aligned |
+| 72 | 8 | tls_offset | 无 TLS 必须 0；否则位于 exact RW+NX TLS mapping |
+| 80 | 32 | package_revision_digest | nonzero；与 ExecutionContext exact match |
+| 112 | 16 | reserved | 全 0 |
+
+mapping record：
+
+| offset | bytes | field | v1 rule |
+|---:|---:|---|---|
+| 0 | 2 | kind | `1=SealedImage`、`2=PrivateImage`、`3=ZeroedPrivate`、`4=Stack` |
+| 2 | 2 | final_permissions | bit0 R、bit1 W、bit2 X；其它 bit 0，W+X 永禁 |
+| 4 | 4 | placement_group | dense `0..group_count-1` |
+| 8 | 8 | relative_offset | page aligned；相对该随机 placement group reservation start |
+| 16 | 8 | memory_bytes | nonzero、4KiB multiple |
+| 24 | 8 | alignment | power-of-two，至少 4KiB；relative_offset 必须同样对齐 |
+| 32 | 8 | source_offset | 在 `RootImageBytes` 内；无 source kind 必须 0 |
+| 40 | 8 | source_bytes | image kind 必须等于 memory_bytes；其它 kind 必须 0 |
+| 48 | 8 | guard_low_bytes | page multiple |
+| 56 | 8 | guard_high_bytes | page multiple |
+
+records 按 `(placement_group, relative_offset)` 严格排序，group id dense；每个 group 的
+第一条 reservation start（`relative_offset-guard_low`）必须为 0，所有 mapping+guard
+reservation 互不重叠。除 Stack 外 guard 必须为 0。`SealedImage` 只允许 R 或 RX，source
+page 经复制/校验后 seal 才能发布 X；`PrivateImage` 只允许 R 或 RW；`ZeroedPrivate` 只允许 R 或 RW 且整段由 boot
+resident authority 清零。`Stack` 必须是所在 group 的唯一 record、exact RW+NX、双侧
+guard 各至少一页、source=0，整个 stack 初始 fully mapped；v1 不允许在 MM Ready 前以
+DownwardStack fault 补页。
+
+所有有 source 的 records 按 record 顺序无 gap/overlap 地覆盖 exact `RootImageBytes`
+对象：首个 source_offset=0，后一个紧接前一个 end，最后 end 等于 object bytes。这样
+不能用未引用 tail、别名 source 或同一页多重解释隐藏输入。`entry/stack/tls` index/kind/
+权限/offset 必须匹配上述规则；每 root 的 mapping/resident 总量还要在物化前与
+BootGeneration resident ledger 联合核算，wire ceiling 不是资源授权。
+
+### 2.6 ExecutionContext object
+
+object 长度 exact 128 bytes：
+
+| offset | bytes | field | v1 rule |
+|---:|---:|---|---|
+| 0 | 8 | magic | ASCII `SOSXCTX1` |
+| 8 | 2 | version | `1` |
+| 10 | 2 | context_bytes | `128` |
+| 12 | 4 | flags | exact `SYSTEM_ROOT=bit0` |
+| 16 | 8 | root_role_id | 必须等于 RootProcessSpec role |
+| 24 | 8 | system_workspace_id | nonzero persistent SYSTEM workspace identity |
+| 32 | 4 | workspace_generation | nonzero |
+| 36 | 4 | identity_policy_revision | nonzero |
+| 40 | 4 | charge_policy_revision | nonzero；只选择可信 policy，不自行授予 quota |
+| 44 | 4 | reserved | 0 |
+| 48 | 32 | package_revision_digest | nonzero，等于 RootImagePlan 字段 |
+| 80 | 48 | reserved | 全 0 |
+
+这里故意没有 UserId、BootGenerationId、PackageInstanceId 或 ProcessId。SoS 在全部语义
+通过后把 local `BootGenerationId + root_role_id` 组合成不可登录
+`ExecutionSubject::BootRoot`，并铸造其余 generational identities；磁盘整数不能直接变成
+运行期 handle/identity。SYSTEM workspace/policy 字段仍必须被 machine boot policy 接受，
+签名本身不等于无限资源授权。
+
+### 2.7 InitialHandlePlan object
+
+该对象描述 signed **grant intents**，不是 RawHandle/ObjectRef 表。header 64 bytes，随后
+`entry_count` 个 64-byte records，object 长度 exact，无尾部：
+
+| offset | bytes | field | v1 rule |
+|---:|---:|---|---|
+| 0 | 8 | magic | ASCII `SOSIHPL1` |
+| 8 | 2 | version | `1` |
+| 10 | 2 | header_bytes | `64` |
+| 12 | 4 | flags | `0` |
+| 16 | 2 | record_bytes | `64` |
+| 18 | 2 | reserved | `0` |
+| 20 | 4 | entry_count | `0..=32` |
+| 24 | 4 | grant_policy_revision | nonzero exact machine/kernel profile |
+| 28 | 36 | reserved | 全 0 |
+
+record：
+
+| offset | bytes | field | v1 rule |
+|---:|---:|---|---|
+| 0 | 4 | target_slot | `<32`，records 严格递增 |
+| 4 | 2 | source_kind | 见下表 |
+| 6 | 2 | flags | `0` |
+| 8 | 8 | resource_key | generation-local symbolic key；按 kind 约束 |
+| 16 | 4 | source_root_index | root table index；不适用时 `0xffff_ffff` |
+| 20 | 4 | interface_revision | interface source nonzero；StartPermit 为 0 |
+| 24 | 8 | rights | 只在 exact kind/interface domain 内解释 |
+| 32 | 8 | operation_budget | finite ceiling；StartPermit 为 0 |
+| 40 | 1 | delegation_depth | `0..=8`；线性/机器 gateway 必须 0 |
+| 41 | 3 | reserved | 全 0 |
+| 44 | 4 | resource_units | Endpoint queue entries `1..=64`；其它 kind 0 |
+| 48 | 16 | interface_id | 两个 u64 LE；interface source nonzero，StartPermit 全 0 |
+
+`source_kind` 是封闭集合：
+
+| value | kind | cross-object rule |
+|---:|---|---|
+| 1 | ProcessSelf | 当前 Process observation；无 source root/resource key，profile 必须批准 exact rights |
+| 2 | RootStartPermit | 只允许 PM plan；source_root 指向一个 non-PM root，且每个 non-PM 恰有一条 |
+| 3 | EndpointProvider | source_root 必须是当前 root；resource key 全 bundle 唯一 provider |
+| 4 | EndpointClient | 指向 exact provider root/key；interface/revision/queue units 必须一致 |
+| 5 | HiveBaseGateway | 无 source root；nonzero resource key 选择 machine gateway facet，禁止 Delegate |
+| 6 | BootMonotonicClock | 无 source root/resource key；generation-scoped clock profile |
+
+当前 kernel/machine `BootRootPolicy` 必须审批完整 root role/StartAfter 集与每个完整
+InitialHandlePlan，因而既核对 `grant_policy_revision, root, kind, interface, rights, budget,
+depth`，也能拒绝缺少必需 root 或必需 grant 的集合；同一 policy 还必须审批 RootImagePlan
+的 loader/startup/trap profile 以及 ExecutionContext 的 SYSTEM workspace、identity/charge
+policy revision。generic parser 不因 bundle 已签名就承认未知、不完整或多余的 loader、
+workspace、accounting profile、rights 或 gateway facet。Endpoint provider
+必须唯一，client 必须找到 exact provider；非 PM client 的 provider 必须位于其 StartAfter
+祖先中，避免 consumer 在 provider 可用前被 PM 合法提交。PM 可以预持有尚未 Ready root
+的 client observation，但调用仍由 endpoint publication epoch fail closed。
+
+RootStartPermit 不从磁盘携带 runtime ObjectRef：boot transaction 为每个 non-PM root
+铸造一个 exact linear permit，并把它 Move 到 PM 的目标 slot。其它 intents 同样在全量
+capacity/policy preflight 后才生成 runtime object generation、deadline/revocation stamp 与
+GrantCeiling。plan object digest 固定 intent，StartFact 的 `InitialGrantDigest` 固定实际
+target/object generation 和 grant；两者都必须进入 BootGeneration 审计绑定，任一不同都
+不能复用同一个已验证 generation。
 
 ## 3. Bundle receipt digest
 

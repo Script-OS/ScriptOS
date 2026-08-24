@@ -30,6 +30,24 @@ impl TrapAbiClass {
 /// Native ELF manifest 中标识 ScriptOS trap ABI 的值。
 pub const SCRIPTOS_NATIVE_TRAP_ABI: u16 = TrapAbiClass::ScriptOsNative as u16;
 
+/// StartPrepare/RootImagePlan 固定的初始 CPU execution class。
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExecutionClass {
+    None = 0,
+    NativeRv64Integer = 1,
+}
+
+impl ExecutionClass {
+    pub const fn from_raw(raw: u32) -> Option<Self> {
+        match raw {
+            0 => Some(Self::None),
+            1 => Some(Self::NativeRv64Integer),
+            _ => None,
+        }
+    }
+}
+
 /// `ecall` 输入寄存器 `a7` 中的唯一合法调用类。
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

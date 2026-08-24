@@ -22,9 +22,7 @@ RootProcessSpec
   ExecutionIdentity
   InitialHandleTableDigest
   StartAfter: RootRoleId[]
-  HealthContract
-  RestartPolicy
-  ExhaustionAction
+  M1FailurePolicy = StrictGenerationUnhealthy   # v1 固定语义，不是磁盘可选字段
 ```
 
 字段语义：
@@ -35,9 +33,11 @@ RootProcessSpec
   StartCommit 输入；PM 只能把 exact generation 的 root permit 交给内核消费，不能
   填写、替换或扩张任一身份/授权字段；
 - `StartAfter` 只表达固定 bootstrap 顺序，不承担普通 package dependency resolution；
-- `HealthContract` 定义启动完成、存活心跳和结构化退出条件；
-- `RestartPolicy` 必须有预算、时间窗和 backoff；
-- `ExhaustionAction` 只能把 generation 标成 unhealthy 并上报，不允许 PM 改装环境自救。
+- v1 不接受 bundle 自选 restart/backoff/health 解释：root StartCommit 只证明已启动，后续
+  service Ready 由 exact typed interface 证明；任一 root 启动失败、死亡或 required Ready
+  失败都执行固定 `StrictGenerationUnhealthy`。预算化原地 restart/HealthContract schema
+  在 replacement/page/store recovery 能闭合后以新 version 定义，不能从 reserved bytes
+  或 PM 本地默认值猜出。
 
 root bundle 的读取不能依赖尚未启动的 block/store root。HiveBase boot 层持有一个仅在
 machine boot handoff 前有效的 boot-only block reader：它只能读取 boot descriptor

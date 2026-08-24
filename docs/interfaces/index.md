@@ -11,8 +11,8 @@
 | `userspace-contracts/` | 用户态契约（StartupData/EnvBlock、InteractiveShellEntryContract 等；待建） |
 
 wire 纪律：每种格式只有一个 Rust wire source（kernel ABI =
-`crates/shared/src/kernel_abi.rs`；BootService bundle =
-`crates/shared/src/boot_bundle.rs`；protected boot slot =
+`crates/shared/src/kernel_abi.rs`；BootService bundle envelope/root objects =
+`crates/shared/src/boot_bundle.rs` + `crates/shared/src/boot_root.rs`；protected boot slot =
 `crates/shared/src/boot_slot.rs`）、固定 endian/size/alignment/reserved-bit、host/cross
 layout 测试 —— 见
 [`development/implementation-guidelines.md`](../development/implementation-guidelines.md) §4。

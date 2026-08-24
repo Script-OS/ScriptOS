@@ -15,6 +15,7 @@
 #![no_std]
 
 pub mod boot_bundle;
+pub mod boot_root;
 pub mod boot_slot;
 pub mod device_gateway;
 pub mod kernel_abi;

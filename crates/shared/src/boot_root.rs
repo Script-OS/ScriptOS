@@ -1,0 +1,931 @@
+//! Canonical BootService root plan v1 object contracts.
+//!
+//! These decoders are authority-free. They reject ambiguous bytes and expose signed intent, but
+//! they do not approve machine policy, mint runtime identities/handles, or reserve resident pages.
+
+use crate::boot_bundle::{MAX_BOOT_BUNDLE_BYTES, MAX_BOOT_OBJECTS};
+use crate::kernel_abi::{ExecutionClass, TrapAbiClass};
+
+pub const ROOT_IMAGE_PLAN_MAGIC: [u8; 8] = *b"SOSRIMG1";
+pub const ROOT_IMAGE_PLAN_VERSION: u16 = 1;
+pub const ROOT_IMAGE_PLAN_HEADER_BYTES: usize = 128;
+pub const ROOT_IMAGE_MAPPING_BYTES: usize = 64;
+pub const ROOT_IMAGE_FLAG_WIRED_ONLY: u32 = 1;
+pub const MAX_ROOT_IMAGE_MAPPINGS: usize = 8;
+pub const ROOT_PAGE_BYTES: u64 = 4096;
+pub const NO_MAPPING_INDEX: u32 = u32::MAX;
+
+pub const BOOT_EXECUTION_CONTEXT_MAGIC: [u8; 8] = *b"SOSXCTX1";
+pub const BOOT_EXECUTION_CONTEXT_VERSION: u16 = 1;
+pub const BOOT_EXECUTION_CONTEXT_BYTES: usize = 128;
+pub const BOOT_EXECUTION_CONTEXT_FLAG_SYSTEM_ROOT: u32 = 1;
+
+pub const INITIAL_HANDLE_PLAN_MAGIC: [u8; 8] = *b"SOSIHPL1";
+pub const INITIAL_HANDLE_PLAN_VERSION: u16 = 1;
+pub const INITIAL_HANDLE_PLAN_HEADER_BYTES: usize = 64;
+pub const INITIAL_HANDLE_RECORD_BYTES: usize = 64;
+pub const MAX_INITIAL_HANDLE_ENTRIES: usize = 32;
+pub const NO_ROOT_INDEX: u32 = u32::MAX;
+pub const MAX_BOOT_ENDPOINT_QUEUE_UNITS: u32 = 64;
+pub const MAX_BOOT_DELEGATION_DEPTH: u8 = 8;
+
+const PERMISSION_READ: u16 = 1 << 0;
+const PERMISSION_WRITE: u16 = 1 << 1;
+const PERMISSION_EXECUTE: u16 = 1 << 2;
+const KNOWN_PERMISSIONS: u16 = PERMISSION_READ | PERMISSION_WRITE | PERMISSION_EXECUTE;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BootRootPlanError {
+    Truncated,
+    InvalidMagic,
+    UnsupportedVersion(u16),
+    InvalidHeader,
+    UnknownFlags,
+    NonZeroReserved,
+    InvalidLength,
+    CapacityExceeded,
+    ZeroDigest,
+    InvalidMappingKind,
+    InvalidPermissions,
+    InvalidMapping,
+    InvalidPlacementOrder,
+    PlacementOverlap,
+    InvalidSourcePacking,
+    InvalidImageObject,
+    InvalidEntry,
+    InvalidStack,
+    InvalidTls,
+    InvalidExecutionContext,
+    InvalidHandleSource,
+    InvalidHandleEntry,
+    InvalidHandleOrder,
+}
+
+#[repr(u16)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RootImageMappingKind {
+    SealedImage = 1,
+    PrivateImage = 2,
+    ZeroedPrivate = 3,
+    Stack = 4,
+}
+
+impl RootImageMappingKind {
+    pub const fn from_raw(raw: u16) -> Option<Self> {
+        match raw {
+            1 => Some(Self::SealedImage),
+            2 => Some(Self::PrivateImage),
+            3 => Some(Self::ZeroedPrivate),
+            4 => Some(Self::Stack),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RootImagePermissions(u16);
+
+impl RootImagePermissions {
+    pub const fn read(self) -> bool {
+        self.0 & PERMISSION_READ != 0
+    }
+
+    pub const fn write(self) -> bool {
+        self.0 & PERMISSION_WRITE != 0
+    }
+
+    pub const fn execute(self) -> bool {
+        self.0 & PERMISSION_EXECUTE != 0
+    }
+
+    pub const fn bits(self) -> u16 {
+        self.0
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RootImagePlanHeader {
+    pub execution_class: ExecutionClass,
+    pub kernel_abi_revision: u32,
+    pub trap_abi_class: TrapAbiClass,
+    pub startup_abi_revision: u16,
+    pub loader_policy_revision: u32,
+    pub mapping_count: u32,
+    pub root_image_bytes_object: u32,
+    pub entry_mapping_index: u32,
+    pub stack_mapping_index: u32,
+    pub tls_mapping_index: u32,
+    pub placement_group_count: u32,
+    pub entry_offset: u64,
+    pub initial_sp_offset: u64,
+    pub tls_offset: u64,
+    pub package_revision_digest: [u8; 32],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RootImageMapping {
+    pub kind: RootImageMappingKind,
+    pub permissions: RootImagePermissions,
+    pub placement_group: u32,
+    pub relative_offset: u64,
+    pub memory_bytes: u64,
+    pub alignment: u64,
+    pub source_offset: u64,
+    pub source_bytes: u64,
+    pub guard_low_bytes: u64,
+    pub guard_high_bytes: u64,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct RootImagePlanView<'a> {
+    bytes: &'a [u8],
+    header: RootImagePlanHeader,
+    expected_image_bytes: u64,
+}
+
+impl<'a> RootImagePlanView<'a> {
+    pub fn parse(bytes: &'a [u8]) -> Result<Self, BootRootPlanError> {
+        if bytes.len() < ROOT_IMAGE_PLAN_HEADER_BYTES {
+            return Err(BootRootPlanError::Truncated);
+        }
+        if bytes[0..8] != ROOT_IMAGE_PLAN_MAGIC {
+            return Err(BootRootPlanError::InvalidMagic);
+        }
+        let version = read_u16(bytes, 8)?;
+        if version != ROOT_IMAGE_PLAN_VERSION {
+            return Err(BootRootPlanError::UnsupportedVersion(version));
+        }
+        if read_u16(bytes, 10)? as usize != ROOT_IMAGE_PLAN_HEADER_BYTES
+            || read_u16(bytes, 16)? as usize != ROOT_IMAGE_MAPPING_BYTES
+        {
+            return Err(BootRootPlanError::InvalidHeader);
+        }
+        if read_u32(bytes, 12)? != ROOT_IMAGE_FLAG_WIRED_ONLY {
+            return Err(BootRootPlanError::UnknownFlags);
+        }
+        if !all_zero(exact_slice(bytes, 112, 16)?) {
+            return Err(BootRootPlanError::NonZeroReserved);
+        }
+
+        let execution_class = ExecutionClass::from_raw(read_u16(bytes, 18)? as u32)
+            .filter(|class| *class == ExecutionClass::NativeRv64Integer)
+            .ok_or(BootRootPlanError::InvalidHeader)?;
+        let trap_abi_class =
+            TrapAbiClass::from_raw(read_u16(bytes, 24)?).ok_or(BootRootPlanError::InvalidHeader)?;
+        let mapping_count = read_u32(bytes, 32)?;
+        if !(2..=MAX_ROOT_IMAGE_MAPPINGS as u32).contains(&mapping_count) {
+            return Err(BootRootPlanError::CapacityExceeded);
+        }
+        let expected_len = ROOT_IMAGE_PLAN_HEADER_BYTES
+            .checked_add(
+                (mapping_count as usize)
+                    .checked_mul(ROOT_IMAGE_MAPPING_BYTES)
+                    .ok_or(BootRootPlanError::InvalidLength)?,
+            )
+            .ok_or(BootRootPlanError::InvalidLength)?;
+        if bytes.len() != expected_len {
+            return Err(BootRootPlanError::InvalidLength);
+        }
+
+        let mut package_revision_digest = [0u8; 32];
+        package_revision_digest.copy_from_slice(exact_slice(bytes, 80, 32)?);
+        if digest_is_zero(&package_revision_digest) {
+            return Err(BootRootPlanError::ZeroDigest);
+        }
+        let header = RootImagePlanHeader {
+            execution_class,
+            kernel_abi_revision: read_u32(bytes, 20)?,
+            trap_abi_class,
+            startup_abi_revision: read_u16(bytes, 26)?,
+            loader_policy_revision: read_u32(bytes, 28)?,
+            mapping_count,
+            root_image_bytes_object: read_u32(bytes, 36)?,
+            entry_mapping_index: read_u32(bytes, 40)?,
+            stack_mapping_index: read_u32(bytes, 44)?,
+            tls_mapping_index: read_u32(bytes, 48)?,
+            placement_group_count: read_u32(bytes, 52)?,
+            entry_offset: read_u64(bytes, 56)?,
+            initial_sp_offset: read_u64(bytes, 64)?,
+            tls_offset: read_u64(bytes, 72)?,
+            package_revision_digest,
+        };
+        if header.kernel_abi_revision == 0
+            || header.startup_abi_revision == 0
+            || header.loader_policy_revision == 0
+            || header.root_image_bytes_object >= MAX_BOOT_OBJECTS as u32
+            || header.placement_group_count == 0
+            || header.placement_group_count > header.mapping_count
+            || header.entry_mapping_index >= header.mapping_count
+            || header.stack_mapping_index >= header.mapping_count
+            || header.entry_mapping_index == header.stack_mapping_index
+            || header.tls_mapping_index != NO_MAPPING_INDEX
+                && header.tls_mapping_index >= header.mapping_count
+        {
+            return Err(BootRootPlanError::InvalidHeader);
+        }
+
+        let mut view = Self {
+            bytes,
+            header,
+            expected_image_bytes: 0,
+        };
+        view.expected_image_bytes = view.validate_mappings()?;
+        Ok(view)
+    }
+
+    pub const fn header(self) -> RootImagePlanHeader {
+        self.header
+    }
+
+    pub const fn expected_image_bytes(self) -> u64 {
+        self.expected_image_bytes
+    }
+
+    pub fn mapping(self, index: usize) -> Result<RootImageMapping, BootRootPlanError> {
+        if index >= self.header.mapping_count as usize {
+            return Err(BootRootPlanError::InvalidMapping);
+        }
+        let offset = ROOT_IMAGE_PLAN_HEADER_BYTES
+            .checked_add(
+                index
+                    .checked_mul(ROOT_IMAGE_MAPPING_BYTES)
+                    .ok_or(BootRootPlanError::InvalidMapping)?,
+            )
+            .ok_or(BootRootPlanError::InvalidMapping)?;
+        let record = exact_slice(self.bytes, offset, ROOT_IMAGE_MAPPING_BYTES)?;
+        let kind = RootImageMappingKind::from_raw(read_u16(record, 0)?)
+            .ok_or(BootRootPlanError::InvalidMappingKind)?;
+        let raw_permissions = read_u16(record, 2)?;
+        if raw_permissions & !KNOWN_PERMISSIONS != 0 {
+            return Err(BootRootPlanError::InvalidPermissions);
+        }
+        Ok(RootImageMapping {
+            kind,
+            permissions: RootImagePermissions(raw_permissions),
+            placement_group: read_u32(record, 4)?,
+            relative_offset: read_u64(record, 8)?,
+            memory_bytes: read_u64(record, 16)?,
+            alignment: read_u64(record, 24)?,
+            source_offset: read_u64(record, 32)?,
+            source_bytes: read_u64(record, 40)?,
+            guard_low_bytes: read_u64(record, 48)?,
+            guard_high_bytes: read_u64(record, 56)?,
+        })
+    }
+
+    pub fn validate_image_object(
+        self,
+        object_index: u32,
+        object_bytes: u64,
+    ) -> Result<(), BootRootPlanError> {
+        if object_index != self.header.root_image_bytes_object
+            || object_bytes != self.expected_image_bytes
+        {
+            return Err(BootRootPlanError::InvalidImageObject);
+        }
+        Ok(())
+    }
+
+    fn validate_mappings(self) -> Result<u64, BootRootPlanError> {
+        let mut previous_group = 0u32;
+        let mut previous_reservation_end = 0u64;
+        let mut expected_source = 0u64;
+        let mut stack_count = 0u32;
+
+        for index in 0..self.header.mapping_count as usize {
+            let mapping = self.mapping(index)?;
+            if mapping.placement_group >= self.header.placement_group_count
+                || mapping.memory_bytes == 0
+                || mapping.memory_bytes > MAX_BOOT_BUNDLE_BYTES as u64
+                || mapping.memory_bytes % ROOT_PAGE_BYTES != 0
+                || mapping.relative_offset % ROOT_PAGE_BYTES != 0
+                || mapping.alignment < ROOT_PAGE_BYTES
+                || !mapping.alignment.is_power_of_two()
+                || mapping.relative_offset % mapping.alignment != 0
+                || mapping.guard_low_bytes % ROOT_PAGE_BYTES != 0
+                || mapping.guard_high_bytes % ROOT_PAGE_BYTES != 0
+                || !mapping.permissions.read()
+                || mapping.permissions.write() && mapping.permissions.execute()
+            {
+                return Err(BootRootPlanError::InvalidMapping);
+            }
+            match mapping.kind {
+                RootImageMappingKind::SealedImage => {
+                    if mapping.permissions.write()
+                        || mapping.guard_low_bytes != 0
+                        || mapping.guard_high_bytes != 0
+                    {
+                        return Err(BootRootPlanError::InvalidPermissions);
+                    }
+                    expected_source = validate_source(mapping, expected_source)?;
+                }
+                RootImageMappingKind::PrivateImage => {
+                    if mapping.permissions.execute()
+                        || mapping.guard_low_bytes != 0
+                        || mapping.guard_high_bytes != 0
+                    {
+                        return Err(BootRootPlanError::InvalidPermissions);
+                    }
+                    expected_source = validate_source(mapping, expected_source)?;
+                }
+                RootImageMappingKind::ZeroedPrivate => {
+                    if mapping.permissions.execute()
+                        || mapping.source_offset != 0
+                        || mapping.source_bytes != 0
+                        || mapping.guard_low_bytes != 0
+                        || mapping.guard_high_bytes != 0
+                    {
+                        return Err(BootRootPlanError::InvalidMapping);
+                    }
+                }
+                RootImageMappingKind::Stack => {
+                    stack_count += 1;
+                    if mapping.permissions.bits() != PERMISSION_READ | PERMISSION_WRITE
+                        || mapping.source_offset != 0
+                        || mapping.source_bytes != 0
+                        || mapping.guard_low_bytes < ROOT_PAGE_BYTES
+                        || mapping.guard_high_bytes < ROOT_PAGE_BYTES
+                    {
+                        return Err(BootRootPlanError::InvalidStack);
+                    }
+                    for other in 0..self.header.mapping_count as usize {
+                        if other != index
+                            && self.mapping(other)?.placement_group == mapping.placement_group
+                        {
+                            return Err(BootRootPlanError::InvalidStack);
+                        }
+                    }
+                }
+            }
+
+            let reservation_start = mapping
+                .relative_offset
+                .checked_sub(mapping.guard_low_bytes)
+                .ok_or(BootRootPlanError::InvalidPlacementOrder)?;
+            let reservation_end = mapping
+                .relative_offset
+                .checked_add(mapping.memory_bytes)
+                .and_then(|end| end.checked_add(mapping.guard_high_bytes))
+                .ok_or(BootRootPlanError::InvalidPlacementOrder)?;
+            if index == 0 {
+                if mapping.placement_group != 0 || reservation_start != 0 {
+                    return Err(BootRootPlanError::InvalidPlacementOrder);
+                }
+            } else if mapping.placement_group == previous_group {
+                if reservation_start < previous_reservation_end {
+                    return Err(BootRootPlanError::PlacementOverlap);
+                }
+            } else if mapping.placement_group != previous_group + 1 || reservation_start != 0 {
+                return Err(BootRootPlanError::InvalidPlacementOrder);
+            }
+            previous_group = mapping.placement_group;
+            previous_reservation_end = reservation_end;
+        }
+        if previous_group + 1 != self.header.placement_group_count || stack_count != 1 {
+            return Err(BootRootPlanError::InvalidMapping);
+        }
+
+        let entry = self.mapping(self.header.entry_mapping_index as usize)?;
+        if entry.kind != RootImageMappingKind::SealedImage
+            || !entry.permissions.execute()
+            || self.header.entry_offset >= entry.memory_bytes
+            || self.header.entry_offset & 1 != 0
+        {
+            return Err(BootRootPlanError::InvalidEntry);
+        }
+        let stack = self.mapping(self.header.stack_mapping_index as usize)?;
+        if stack.kind != RootImageMappingKind::Stack
+            || self.header.initial_sp_offset == 0
+            || self.header.initial_sp_offset >= stack.memory_bytes
+            || self.header.initial_sp_offset % 16 != 0
+        {
+            return Err(BootRootPlanError::InvalidStack);
+        }
+        match self.header.tls_mapping_index {
+            NO_MAPPING_INDEX if self.header.tls_offset == 0 => {}
+            NO_MAPPING_INDEX => return Err(BootRootPlanError::InvalidTls),
+            index => {
+                let tls = self.mapping(index as usize)?;
+                if !matches!(
+                    tls.kind,
+                    RootImageMappingKind::PrivateImage | RootImageMappingKind::ZeroedPrivate
+                ) || !tls.permissions.write()
+                    || tls.permissions.execute()
+                    || self.header.tls_offset >= tls.memory_bytes
+                {
+                    return Err(BootRootPlanError::InvalidTls);
+                }
+            }
+        }
+        Ok(expected_source)
+    }
+}
+
+fn validate_source(
+    mapping: RootImageMapping,
+    expected_source: u64,
+) -> Result<u64, BootRootPlanError> {
+    if mapping.source_offset != expected_source || mapping.source_bytes != mapping.memory_bytes {
+        return Err(BootRootPlanError::InvalidSourcePacking);
+    }
+    expected_source
+        .checked_add(mapping.source_bytes)
+        .ok_or(BootRootPlanError::InvalidSourcePacking)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BootExecutionContextPlan {
+    pub root_role_id: u64,
+    pub system_workspace_id: u64,
+    pub workspace_generation: u32,
+    pub identity_policy_revision: u32,
+    pub charge_policy_revision: u32,
+    pub package_revision_digest: [u8; 32],
+}
+
+impl BootExecutionContextPlan {
+    pub fn parse(bytes: &[u8]) -> Result<Self, BootRootPlanError> {
+        if bytes.len() < BOOT_EXECUTION_CONTEXT_BYTES {
+            return Err(BootRootPlanError::Truncated);
+        }
+        if bytes.len() != BOOT_EXECUTION_CONTEXT_BYTES {
+            return Err(BootRootPlanError::InvalidLength);
+        }
+        if bytes[0..8] != BOOT_EXECUTION_CONTEXT_MAGIC {
+            return Err(BootRootPlanError::InvalidMagic);
+        }
+        let version = read_u16(bytes, 8)?;
+        if version != BOOT_EXECUTION_CONTEXT_VERSION {
+            return Err(BootRootPlanError::UnsupportedVersion(version));
+        }
+        if read_u16(bytes, 10)? as usize != BOOT_EXECUTION_CONTEXT_BYTES {
+            return Err(BootRootPlanError::InvalidHeader);
+        }
+        if read_u32(bytes, 12)? != BOOT_EXECUTION_CONTEXT_FLAG_SYSTEM_ROOT {
+            return Err(BootRootPlanError::UnknownFlags);
+        }
+        if read_u32(bytes, 44)? != 0 || !all_zero(exact_slice(bytes, 80, 48)?) {
+            return Err(BootRootPlanError::NonZeroReserved);
+        }
+        let mut package_revision_digest = [0u8; 32];
+        package_revision_digest.copy_from_slice(exact_slice(bytes, 48, 32)?);
+        let plan = Self {
+            root_role_id: read_u64(bytes, 16)?,
+            system_workspace_id: read_u64(bytes, 24)?,
+            workspace_generation: read_u32(bytes, 32)?,
+            identity_policy_revision: read_u32(bytes, 36)?,
+            charge_policy_revision: read_u32(bytes, 40)?,
+            package_revision_digest,
+        };
+        if plan.root_role_id == 0
+            || plan.system_workspace_id == 0
+            || plan.workspace_generation == 0
+            || plan.identity_policy_revision == 0
+            || plan.charge_policy_revision == 0
+            || digest_is_zero(&plan.package_revision_digest)
+        {
+            return Err(BootRootPlanError::InvalidExecutionContext);
+        }
+        Ok(plan)
+    }
+}
+
+#[repr(u16)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BootHandleSourceKind {
+    ProcessSelf = 1,
+    RootStartPermit = 2,
+    EndpointProvider = 3,
+    EndpointClient = 4,
+    HiveBaseGateway = 5,
+    BootMonotonicClock = 6,
+}
+
+impl BootHandleSourceKind {
+    pub const fn from_raw(raw: u16) -> Option<Self> {
+        match raw {
+            1 => Some(Self::ProcessSelf),
+            2 => Some(Self::RootStartPermit),
+            3 => Some(Self::EndpointProvider),
+            4 => Some(Self::EndpointClient),
+            5 => Some(Self::HiveBaseGateway),
+            6 => Some(Self::BootMonotonicClock),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InitialHandlePlanHeader {
+    pub entry_count: u32,
+    pub grant_policy_revision: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InitialHandleIntent {
+    pub target_slot: u32,
+    pub source_kind: BootHandleSourceKind,
+    pub resource_key: u64,
+    pub source_root_index: u32,
+    pub interface_revision: u32,
+    pub rights: u64,
+    pub operation_budget: u64,
+    pub delegation_depth: u8,
+    pub resource_units: u32,
+    pub interface_id: [u64; 2],
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct InitialHandlePlanView<'a> {
+    bytes: &'a [u8],
+    header: InitialHandlePlanHeader,
+}
+
+impl<'a> InitialHandlePlanView<'a> {
+    pub fn parse(bytes: &'a [u8]) -> Result<Self, BootRootPlanError> {
+        if bytes.len() < INITIAL_HANDLE_PLAN_HEADER_BYTES {
+            return Err(BootRootPlanError::Truncated);
+        }
+        if bytes[0..8] != INITIAL_HANDLE_PLAN_MAGIC {
+            return Err(BootRootPlanError::InvalidMagic);
+        }
+        let version = read_u16(bytes, 8)?;
+        if version != INITIAL_HANDLE_PLAN_VERSION {
+            return Err(BootRootPlanError::UnsupportedVersion(version));
+        }
+        if read_u16(bytes, 10)? as usize != INITIAL_HANDLE_PLAN_HEADER_BYTES
+            || read_u16(bytes, 16)? as usize != INITIAL_HANDLE_RECORD_BYTES
+        {
+            return Err(BootRootPlanError::InvalidHeader);
+        }
+        if read_u32(bytes, 12)? != 0 {
+            return Err(BootRootPlanError::UnknownFlags);
+        }
+        if read_u16(bytes, 18)? != 0 || !all_zero(exact_slice(bytes, 28, 36)?) {
+            return Err(BootRootPlanError::NonZeroReserved);
+        }
+        let entry_count = read_u32(bytes, 20)?;
+        if entry_count > MAX_INITIAL_HANDLE_ENTRIES as u32 {
+            return Err(BootRootPlanError::CapacityExceeded);
+        }
+        let expected_len = INITIAL_HANDLE_PLAN_HEADER_BYTES
+            .checked_add(
+                (entry_count as usize)
+                    .checked_mul(INITIAL_HANDLE_RECORD_BYTES)
+                    .ok_or(BootRootPlanError::InvalidLength)?,
+            )
+            .ok_or(BootRootPlanError::InvalidLength)?;
+        if bytes.len() != expected_len {
+            return Err(BootRootPlanError::InvalidLength);
+        }
+        let header = InitialHandlePlanHeader {
+            entry_count,
+            grant_policy_revision: read_u32(bytes, 24)?,
+        };
+        if header.grant_policy_revision == 0 {
+            return Err(BootRootPlanError::InvalidHeader);
+        }
+        let view = Self { bytes, header };
+        let mut previous_slot = None;
+        for index in 0..entry_count as usize {
+            let intent = view.intent(index)?;
+            if intent.target_slot >= MAX_INITIAL_HANDLE_ENTRIES as u32
+                || previous_slot.is_some_and(|slot| intent.target_slot <= slot)
+            {
+                return Err(BootRootPlanError::InvalidHandleOrder);
+            }
+            previous_slot = Some(intent.target_slot);
+            validate_handle_shape(intent)?;
+        }
+        Ok(view)
+    }
+
+    pub const fn header(self) -> InitialHandlePlanHeader {
+        self.header
+    }
+
+    pub fn intent(self, index: usize) -> Result<InitialHandleIntent, BootRootPlanError> {
+        if index >= self.header.entry_count as usize {
+            return Err(BootRootPlanError::InvalidHandleEntry);
+        }
+        let offset = INITIAL_HANDLE_PLAN_HEADER_BYTES
+            .checked_add(
+                index
+                    .checked_mul(INITIAL_HANDLE_RECORD_BYTES)
+                    .ok_or(BootRootPlanError::InvalidHandleEntry)?,
+            )
+            .ok_or(BootRootPlanError::InvalidHandleEntry)?;
+        let record = exact_slice(self.bytes, offset, INITIAL_HANDLE_RECORD_BYTES)?;
+        if read_u16(record, 6)? != 0 || !all_zero(exact_slice(record, 41, 3)?) {
+            return Err(BootRootPlanError::NonZeroReserved);
+        }
+        let source_kind = BootHandleSourceKind::from_raw(read_u16(record, 4)?)
+            .ok_or(BootRootPlanError::InvalidHandleSource)?;
+        Ok(InitialHandleIntent {
+            target_slot: read_u32(record, 0)?,
+            source_kind,
+            resource_key: read_u64(record, 8)?,
+            source_root_index: read_u32(record, 16)?,
+            interface_revision: read_u32(record, 20)?,
+            rights: read_u64(record, 24)?,
+            operation_budget: read_u64(record, 32)?,
+            delegation_depth: record[40],
+            resource_units: read_u32(record, 44)?,
+            interface_id: [read_u64(record, 48)?, read_u64(record, 56)?],
+        })
+    }
+}
+
+fn validate_handle_shape(intent: InitialHandleIntent) -> Result<(), BootRootPlanError> {
+    let interface_zero = intent.interface_id == [0, 0];
+    if intent.delegation_depth > MAX_BOOT_DELEGATION_DEPTH {
+        return Err(BootRootPlanError::InvalidHandleEntry);
+    }
+    match intent.source_kind {
+        BootHandleSourceKind::ProcessSelf => {
+            if intent.resource_key != 0
+                || intent.source_root_index != NO_ROOT_INDEX
+                || intent.interface_revision == 0
+                || interface_zero
+                || intent.rights == 0
+                || intent.operation_budget == 0
+                || intent.delegation_depth != 0
+                || intent.resource_units != 0
+            {
+                return Err(BootRootPlanError::InvalidHandleEntry);
+            }
+        }
+        BootHandleSourceKind::RootStartPermit => {
+            if intent.resource_key != 0
+                || intent.source_root_index == NO_ROOT_INDEX
+                || intent.interface_revision != 0
+                || !interface_zero
+                || intent.rights != 0
+                || intent.operation_budget != 0
+                || intent.delegation_depth != 0
+                || intent.resource_units != 0
+            {
+                return Err(BootRootPlanError::InvalidHandleEntry);
+            }
+        }
+        BootHandleSourceKind::EndpointProvider | BootHandleSourceKind::EndpointClient => {
+            if intent.resource_key == 0
+                || intent.source_root_index == NO_ROOT_INDEX
+                || intent.interface_revision == 0
+                || interface_zero
+                || intent.rights == 0
+                || intent.operation_budget == 0
+                || !(1..=MAX_BOOT_ENDPOINT_QUEUE_UNITS).contains(&intent.resource_units)
+            {
+                return Err(BootRootPlanError::InvalidHandleEntry);
+            }
+        }
+        BootHandleSourceKind::HiveBaseGateway => {
+            if intent.resource_key == 0
+                || intent.source_root_index != NO_ROOT_INDEX
+                || intent.interface_revision == 0
+                || interface_zero
+                || intent.rights == 0
+                || intent.operation_budget == 0
+                || intent.delegation_depth != 0
+                || intent.resource_units != 0
+            {
+                return Err(BootRootPlanError::InvalidHandleEntry);
+            }
+        }
+        BootHandleSourceKind::BootMonotonicClock => {
+            if intent.resource_key != 0
+                || intent.source_root_index != NO_ROOT_INDEX
+                || intent.interface_revision == 0
+                || interface_zero
+                || intent.rights == 0
+                || intent.operation_budget == 0
+                || intent.delegation_depth != 0
+                || intent.resource_units != 0
+            {
+                return Err(BootRootPlanError::InvalidHandleEntry);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn exact_slice(bytes: &[u8], offset: usize, length: usize) -> Result<&[u8], BootRootPlanError> {
+    let end = offset
+        .checked_add(length)
+        .ok_or(BootRootPlanError::Truncated)?;
+    bytes.get(offset..end).ok_or(BootRootPlanError::Truncated)
+}
+
+fn read_u16(bytes: &[u8], offset: usize) -> Result<u16, BootRootPlanError> {
+    let field = exact_slice(bytes, offset, 2)?;
+    Ok(u16::from_le_bytes([field[0], field[1]]))
+}
+
+fn read_u32(bytes: &[u8], offset: usize) -> Result<u32, BootRootPlanError> {
+    let field = exact_slice(bytes, offset, 4)?;
+    Ok(u32::from_le_bytes([field[0], field[1], field[2], field[3]]))
+}
+
+fn read_u64(bytes: &[u8], offset: usize) -> Result<u64, BootRootPlanError> {
+    let field = exact_slice(bytes, offset, 8)?;
+    Ok(u64::from_le_bytes([
+        field[0], field[1], field[2], field[3], field[4], field[5], field[6], field[7],
+    ]))
+}
+
+fn digest_is_zero(digest: &[u8; 32]) -> bool {
+    digest.iter().all(|byte| *byte == 0)
+}
+
+fn all_zero(bytes: &[u8]) -> bool {
+    bytes.iter().all(|byte| *byte == 0)
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+
+    use super::*;
+    use std::vec;
+    use std::vec::Vec;
+
+    fn put_u16(bytes: &mut [u8], offset: usize, value: u16) {
+        bytes[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
+    }
+
+    fn put_u32(bytes: &mut [u8], offset: usize, value: u32) {
+        bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+    }
+
+    fn put_u64(bytes: &mut [u8], offset: usize, value: u64) {
+        bytes[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
+    }
+
+    fn valid_image_plan() -> Vec<u8> {
+        let mut bytes = vec![0u8; ROOT_IMAGE_PLAN_HEADER_BYTES + 2 * ROOT_IMAGE_MAPPING_BYTES];
+        bytes[0..8].copy_from_slice(&ROOT_IMAGE_PLAN_MAGIC);
+        put_u16(&mut bytes, 8, ROOT_IMAGE_PLAN_VERSION);
+        put_u16(&mut bytes, 10, ROOT_IMAGE_PLAN_HEADER_BYTES as u16);
+        put_u32(&mut bytes, 12, ROOT_IMAGE_FLAG_WIRED_ONLY);
+        put_u16(&mut bytes, 16, ROOT_IMAGE_MAPPING_BYTES as u16);
+        put_u16(&mut bytes, 18, ExecutionClass::NativeRv64Integer as u16);
+        put_u32(&mut bytes, 20, 1);
+        put_u16(&mut bytes, 24, TrapAbiClass::ScriptOsNative as u16);
+        put_u16(&mut bytes, 26, 1);
+        put_u32(&mut bytes, 28, 1);
+        put_u32(&mut bytes, 32, 2);
+        put_u32(&mut bytes, 36, 3);
+        put_u32(&mut bytes, 40, 0);
+        put_u32(&mut bytes, 44, 1);
+        put_u32(&mut bytes, 48, NO_MAPPING_INDEX);
+        put_u32(&mut bytes, 52, 2);
+        put_u64(&mut bytes, 56, 2);
+        put_u64(&mut bytes, 64, 0x3ff0);
+        bytes[80..112].fill(0xA5);
+
+        let code = ROOT_IMAGE_PLAN_HEADER_BYTES;
+        put_u16(&mut bytes, code, RootImageMappingKind::SealedImage as u16);
+        put_u16(&mut bytes, code + 2, PERMISSION_READ | PERMISSION_EXECUTE);
+        put_u64(&mut bytes, code + 16, 0x2000);
+        put_u64(&mut bytes, code + 24, ROOT_PAGE_BYTES);
+        put_u64(&mut bytes, code + 40, 0x2000);
+
+        let stack = code + ROOT_IMAGE_MAPPING_BYTES;
+        put_u16(&mut bytes, stack, RootImageMappingKind::Stack as u16);
+        put_u16(&mut bytes, stack + 2, PERMISSION_READ | PERMISSION_WRITE);
+        put_u32(&mut bytes, stack + 4, 1);
+        put_u64(&mut bytes, stack + 8, ROOT_PAGE_BYTES);
+        put_u64(&mut bytes, stack + 16, 0x4000);
+        put_u64(&mut bytes, stack + 24, ROOT_PAGE_BYTES);
+        put_u64(&mut bytes, stack + 48, ROOT_PAGE_BYTES);
+        put_u64(&mut bytes, stack + 56, ROOT_PAGE_BYTES);
+        bytes
+    }
+
+    fn valid_context() -> Vec<u8> {
+        let mut bytes = vec![0u8; BOOT_EXECUTION_CONTEXT_BYTES];
+        bytes[0..8].copy_from_slice(&BOOT_EXECUTION_CONTEXT_MAGIC);
+        put_u16(&mut bytes, 8, BOOT_EXECUTION_CONTEXT_VERSION);
+        put_u16(&mut bytes, 10, BOOT_EXECUTION_CONTEXT_BYTES as u16);
+        put_u32(&mut bytes, 12, BOOT_EXECUTION_CONTEXT_FLAG_SYSTEM_ROOT);
+        put_u64(&mut bytes, 16, 7);
+        put_u64(&mut bytes, 24, 9);
+        put_u32(&mut bytes, 32, 1);
+        put_u32(&mut bytes, 36, 2);
+        put_u32(&mut bytes, 40, 3);
+        bytes[48..80].fill(0xA5);
+        bytes
+    }
+
+    fn valid_handle_plan() -> Vec<u8> {
+        let mut bytes = vec![0u8; INITIAL_HANDLE_PLAN_HEADER_BYTES + INITIAL_HANDLE_RECORD_BYTES];
+        bytes[0..8].copy_from_slice(&INITIAL_HANDLE_PLAN_MAGIC);
+        put_u16(&mut bytes, 8, INITIAL_HANDLE_PLAN_VERSION);
+        put_u16(&mut bytes, 10, INITIAL_HANDLE_PLAN_HEADER_BYTES as u16);
+        put_u16(&mut bytes, 16, INITIAL_HANDLE_RECORD_BYTES as u16);
+        put_u32(&mut bytes, 20, 1);
+        put_u32(&mut bytes, 24, 1);
+        let record = INITIAL_HANDLE_PLAN_HEADER_BYTES;
+        put_u16(
+            &mut bytes,
+            record + 4,
+            BootHandleSourceKind::ProcessSelf as u16,
+        );
+        put_u32(&mut bytes, record + 16, NO_ROOT_INDEX);
+        put_u32(&mut bytes, record + 20, 1);
+        put_u64(&mut bytes, record + 24, 1);
+        put_u64(&mut bytes, record + 32, 1);
+        put_u64(&mut bytes, record + 48, 1);
+        bytes
+    }
+
+    #[test]
+    fn canonical_root_plans_decode_without_native_layout() {
+        let image_bytes = valid_image_plan();
+        let image = RootImagePlanView::parse(&image_bytes).unwrap();
+        assert_eq!(image.expected_image_bytes(), 0x2000);
+        assert!(image.validate_image_object(3, 0x2000).is_ok());
+        assert_eq!(image.mapping(1).unwrap().kind, RootImageMappingKind::Stack);
+        let context = BootExecutionContextPlan::parse(&valid_context()).unwrap();
+        assert_eq!(context.root_role_id, 7);
+        let handle_bytes = valid_handle_plan();
+        let handles = InitialHandlePlanView::parse(&handle_bytes).unwrap();
+        assert_eq!(handles.header().entry_count, 1);
+    }
+
+    #[test]
+    fn image_plan_rejects_wx_sparse_stack_source_alias_and_hidden_tail() {
+        let valid = valid_image_plan();
+        let mut wx = valid.clone();
+        put_u16(
+            &mut wx,
+            ROOT_IMAGE_PLAN_HEADER_BYTES + 2,
+            PERMISSION_READ | PERMISSION_WRITE | PERMISSION_EXECUTE,
+        );
+        assert!(matches!(
+            RootImagePlanView::parse(&wx),
+            Err(BootRootPlanError::InvalidMapping)
+        ));
+
+        let mut sparse = valid.clone();
+        put_u64(
+            &mut sparse,
+            ROOT_IMAGE_PLAN_HEADER_BYTES + ROOT_IMAGE_MAPPING_BYTES + 40,
+            ROOT_PAGE_BYTES,
+        );
+        assert!(RootImagePlanView::parse(&sparse).is_err());
+
+        let mut misaligned = valid.clone();
+        put_u64(
+            &mut misaligned,
+            ROOT_IMAGE_PLAN_HEADER_BYTES + ROOT_IMAGE_MAPPING_BYTES + 24,
+            2 * ROOT_PAGE_BYTES,
+        );
+        assert_eq!(
+            RootImagePlanView::parse(&misaligned).unwrap_err(),
+            BootRootPlanError::InvalidMapping
+        );
+
+        let mut alias = valid.clone();
+        put_u64(
+            &mut alias,
+            ROOT_IMAGE_PLAN_HEADER_BYTES + 32,
+            ROOT_PAGE_BYTES,
+        );
+        assert_eq!(
+            RootImagePlanView::parse(&alias).unwrap_err(),
+            BootRootPlanError::InvalidSourcePacking
+        );
+
+        let mut tail = valid;
+        tail.push(0);
+        assert_eq!(
+            RootImagePlanView::parse(&tail).unwrap_err(),
+            BootRootPlanError::InvalidLength
+        );
+    }
+
+    #[test]
+    fn contexts_and_handles_reject_reserved_identity_and_authority_shape() {
+        let mut context = valid_context();
+        put_u64(&mut context, 16, 0);
+        assert_eq!(
+            BootExecutionContextPlan::parse(&context).unwrap_err(),
+            BootRootPlanError::InvalidExecutionContext
+        );
+
+        let mut permit = valid_handle_plan();
+        let record = INITIAL_HANDLE_PLAN_HEADER_BYTES;
+        put_u16(
+            &mut permit,
+            record + 4,
+            BootHandleSourceKind::RootStartPermit as u16,
+        );
+        put_u32(&mut permit, record + 16, 1);
+        assert_eq!(
+            InitialHandlePlanView::parse(&permit).unwrap_err(),
+            BootRootPlanError::InvalidHandleEntry
+        );
+    }
+}

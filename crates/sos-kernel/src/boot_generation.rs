@@ -3,12 +3,17 @@
 //! The canonical decoder lives in `shared::boot_bundle` because HiveBase and SoS must agree on
 //! exact bytes.  This module adds the SoS-owned checks: the private-handoff receipt must identify
 //! these exact bytes, every object digest must match, and every root must target the running
-//! kernel ABI.  Success is deliberately *not* a BootGenerationId or StartPermit: the three root
-//! plan schemas and their lifecycle consumers still have to verify before generation binding.
+//! kernel ABI. Success is deliberately *not* a BootGenerationId or StartPermit: root schemas and
+//! their cross-root graph must pass machine policy here, then capacity/materialization and
+//! lifecycle consumers must still complete before generation binding.
 
 use shared::boot_bundle::{
     BootBundleAuthenticityReceipt, BootBundleError, BootBundleView, BootObjectKind,
-    BOOT_BUNDLE_DIGEST_DOMAIN, BOOT_OBJECT_DIGEST_DOMAIN,
+    BOOT_BUNDLE_DIGEST_DOMAIN, BOOT_OBJECT_DIGEST_DOMAIN, MAX_BOOT_ROOTS,
+};
+use shared::boot_root::{
+    BootExecutionContextPlan, BootHandleSourceKind, BootRootPlanError, InitialHandlePlanView,
+    RootImagePlanHeader, RootImagePlanView,
 };
 use shared::kernel_abi::KERNEL_ABI_REVISION;
 
@@ -18,8 +23,57 @@ pub enum BootGenerationVerificationError {
     ReceiptLengthMismatch,
     ReceiptSequenceMismatch,
     ReceiptDigestMismatch,
-    ObjectDigestMismatch { index: u32 },
-    KernelAbiMismatch { root_index: u32, found: u32 },
+    ObjectDigestMismatch {
+        index: u32,
+    },
+    KernelAbiMismatch {
+        root_index: u32,
+        found: u32,
+    },
+    RootPlan {
+        root_index: u32,
+        error: BootRootPlanError,
+    },
+    RootImageObjectMismatch {
+        root_index: u32,
+    },
+    RootImagePolicyDenied {
+        root_index: u32,
+    },
+    RootSetPolicyDenied,
+    RootRoleMismatch {
+        root_index: u32,
+    },
+    PackageRevisionMismatch {
+        root_index: u32,
+    },
+    ExecutionContextPolicyDenied {
+        root_index: u32,
+    },
+    HandlePlanPolicyDenied {
+        root_index: u32,
+    },
+    InvalidRootStartPermit {
+        root_index: u32,
+    },
+    MissingRootStartPermit {
+        root_index: u32,
+    },
+    DuplicateEndpointProvider {
+        resource_key: u64,
+    },
+    MissingEndpointProvider {
+        root_index: u32,
+        resource_key: u64,
+    },
+    EndpointContractMismatch {
+        root_index: u32,
+        resource_key: u64,
+    },
+    EndpointDependencyMissing {
+        root_index: u32,
+        provider_index: u32,
+    },
 }
 
 impl From<BootBundleError> for BootGenerationVerificationError {
@@ -36,6 +90,52 @@ impl From<BootBundleError> for BootGenerationVerificationError {
 pub struct AuthenticatedBootBundle<'a> {
     view: BootBundleView<'a>,
     receipt: BootBundleAuthenticityReceipt,
+}
+
+/// Root plans, grant intents and their cross-root graph have passed SoS semantic policy.
+///
+/// This is still a borrowed proof over exact authenticated bytes, not a BootGenerationId. Runtime
+/// capacity, resident ownership and object-generation allocation must all preflight afterward.
+#[derive(Clone, Copy, Debug)]
+pub struct SemanticallyVerifiedBootBundle<'a> {
+    authenticated: AuthenticatedBootBundle<'a>,
+}
+
+impl<'a> SemanticallyVerifiedBootBundle<'a> {
+    pub const fn authenticated(self) -> AuthenticatedBootBundle<'a> {
+        self.authenticated
+    }
+}
+
+/// Machine/kernel policy for signed root launch requirements.
+///
+/// Authentication proves provenance, not resource authority. The generic parser therefore cannot
+/// approve loader revisions, SYSTEM workspace identities, accounting profiles, interface-local
+/// rights, or HiveBase gateway facets. A production implementation must accept all three signed
+/// requirement classes before semantic verification can succeed.
+pub trait BootRootPolicy {
+    fn allows_root_set(&self, bundle: BootBundleView<'_>) -> bool;
+
+    fn allows_image_plan(
+        &self,
+        root_index: u32,
+        root_role_id: u64,
+        plan: RootImagePlanHeader,
+    ) -> bool;
+
+    fn allows_execution_context(
+        &self,
+        root_index: u32,
+        root_role_id: u64,
+        context: BootExecutionContextPlan,
+    ) -> bool;
+
+    fn allows_handle_plan(
+        &self,
+        root_index: u32,
+        root_role_id: u64,
+        plan: InitialHandlePlanView<'_>,
+    ) -> bool;
 }
 
 impl<'a> AuthenticatedBootBundle<'a> {
@@ -95,6 +195,293 @@ pub fn verify_authenticated_boot_bundle(
     Ok(AuthenticatedBootBundle { view, receipt })
 }
 
+/// Verify every versioned root object plus cross-root StartPermit/Endpoint invariants.
+pub fn verify_boot_root_plans<'a, P: BootRootPolicy>(
+    authenticated: AuthenticatedBootBundle<'a>,
+    policy: &P,
+) -> Result<SemanticallyVerifiedBootBundle<'a>, BootGenerationVerificationError> {
+    let view = authenticated.view();
+    let header = view.header();
+    if !policy.allows_root_set(view) {
+        return Err(BootGenerationVerificationError::RootSetPolicyDenied);
+    }
+    let mut root_permits = [false; MAX_BOOT_ROOTS];
+
+    for root_index in 0..header.root_count as usize {
+        let root = view.root(root_index)?;
+        let image_plan = parse_image_plan(view, root_index)?;
+        if image_plan.header().kernel_abi_revision != root.kernel_abi_revision {
+            return Err(BootGenerationVerificationError::KernelAbiMismatch {
+                root_index: root_index as u32,
+                found: image_plan.header().kernel_abi_revision,
+            });
+        }
+        if !policy.allows_image_plan(root_index as u32, root.root_role_id, image_plan.header()) {
+            return Err(BootGenerationVerificationError::RootImagePolicyDenied {
+                root_index: root_index as u32,
+            });
+        }
+        let image_object_index = image_plan.header().root_image_bytes_object;
+        let image_object = view.object(image_object_index as usize).map_err(|_| {
+            BootGenerationVerificationError::RootImageObjectMismatch {
+                root_index: root_index as u32,
+            }
+        })?;
+        if image_object.kind != BootObjectKind::RootImageBytes
+            || image_plan
+                .validate_image_object(image_object_index, image_object.bytes)
+                .is_err()
+        {
+            return Err(BootGenerationVerificationError::RootImageObjectMismatch {
+                root_index: root_index as u32,
+            });
+        }
+
+        let context = parse_execution_context(view, root_index)?;
+        if context.root_role_id != root.root_role_id {
+            return Err(BootGenerationVerificationError::RootRoleMismatch {
+                root_index: root_index as u32,
+            });
+        }
+        if context.package_revision_digest != image_plan.header().package_revision_digest {
+            return Err(BootGenerationVerificationError::PackageRevisionMismatch {
+                root_index: root_index as u32,
+            });
+        }
+        if !policy.allows_execution_context(root_index as u32, root.root_role_id, context) {
+            return Err(
+                BootGenerationVerificationError::ExecutionContextPolicyDenied {
+                    root_index: root_index as u32,
+                },
+            );
+        }
+
+        let handles = parse_handle_plan(view, root_index)?;
+        if !policy.allows_handle_plan(root_index as u32, root.root_role_id, handles) {
+            return Err(BootGenerationVerificationError::HandlePlanPolicyDenied {
+                root_index: root_index as u32,
+            });
+        }
+        for handle_index in 0..handles.header().entry_count as usize {
+            let intent = handles.intent(handle_index).map_err(|error| {
+                BootGenerationVerificationError::RootPlan {
+                    root_index: root_index as u32,
+                    error,
+                }
+            })?;
+            match intent.source_kind {
+                BootHandleSourceKind::RootStartPermit => {
+                    let target = intent.source_root_index as usize;
+                    if !root.is_pm_genesis()
+                        || target >= header.root_count as usize
+                        || target == root_index
+                        || view.root(target)?.is_pm_genesis()
+                        || root_permits[target]
+                    {
+                        return Err(BootGenerationVerificationError::InvalidRootStartPermit {
+                            root_index: root_index as u32,
+                        });
+                    }
+                    root_permits[target] = true;
+                }
+                BootHandleSourceKind::EndpointProvider => {
+                    if intent.source_root_index as usize != root_index {
+                        return Err(BootGenerationVerificationError::MissingEndpointProvider {
+                            root_index: root_index as u32,
+                            resource_key: intent.resource_key,
+                        });
+                    }
+                }
+                BootHandleSourceKind::EndpointClient => {
+                    if intent.source_root_index as usize >= header.root_count as usize
+                        || intent.source_root_index as usize == root_index
+                    {
+                        return Err(BootGenerationVerificationError::MissingEndpointProvider {
+                            root_index: root_index as u32,
+                            resource_key: intent.resource_key,
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    for root_index in 0..header.root_count as usize {
+        if !view.root(root_index)?.is_pm_genesis() && !root_permits[root_index] {
+            return Err(BootGenerationVerificationError::MissingRootStartPermit {
+                root_index: root_index as u32,
+            });
+        }
+    }
+    validate_endpoint_graph(view)?;
+    Ok(SemanticallyVerifiedBootBundle { authenticated })
+}
+
+fn parse_image_plan<'a>(
+    view: BootBundleView<'a>,
+    root_index: usize,
+) -> Result<RootImagePlanView<'a>, BootGenerationVerificationError> {
+    let root = view.root(root_index)?;
+    RootImagePlanView::parse(view.object_bytes(root.root_image_plan_object as usize)?).map_err(
+        |error| BootGenerationVerificationError::RootPlan {
+            root_index: root_index as u32,
+            error,
+        },
+    )
+}
+
+fn parse_execution_context(
+    view: BootBundleView<'_>,
+    root_index: usize,
+) -> Result<BootExecutionContextPlan, BootGenerationVerificationError> {
+    let root = view.root(root_index)?;
+    BootExecutionContextPlan::parse(view.object_bytes(root.execution_context_object as usize)?)
+        .map_err(|error| BootGenerationVerificationError::RootPlan {
+            root_index: root_index as u32,
+            error,
+        })
+}
+
+fn parse_handle_plan<'a>(
+    view: BootBundleView<'a>,
+    root_index: usize,
+) -> Result<InitialHandlePlanView<'a>, BootGenerationVerificationError> {
+    let root = view.root(root_index)?;
+    InitialHandlePlanView::parse(view.object_bytes(root.initial_handle_plan_object as usize)?)
+        .map_err(|error| BootGenerationVerificationError::RootPlan {
+            root_index: root_index as u32,
+            error,
+        })
+}
+
+fn validate_endpoint_graph(
+    view: BootBundleView<'_>,
+) -> Result<(), BootGenerationVerificationError> {
+    let root_count = view.header().root_count as usize;
+    for provider_root in 0..root_count {
+        let provider_plan = parse_handle_plan(view, provider_root)?;
+        for provider_index in 0..provider_plan.header().entry_count as usize {
+            let provider = provider_plan.intent(provider_index).map_err(|error| {
+                BootGenerationVerificationError::RootPlan {
+                    root_index: provider_root as u32,
+                    error,
+                }
+            })?;
+            if provider.source_kind != BootHandleSourceKind::EndpointProvider {
+                continue;
+            }
+            let mut provider_count = 0usize;
+            for root in 0..root_count {
+                let plan = parse_handle_plan(view, root)?;
+                for index in 0..plan.header().entry_count as usize {
+                    let candidate = plan.intent(index).map_err(|error| {
+                        BootGenerationVerificationError::RootPlan {
+                            root_index: root as u32,
+                            error,
+                        }
+                    })?;
+                    if candidate.source_kind == BootHandleSourceKind::EndpointProvider
+                        && candidate.resource_key == provider.resource_key
+                    {
+                        provider_count += 1;
+                    }
+                }
+            }
+            if provider_count != 1 {
+                return Err(BootGenerationVerificationError::DuplicateEndpointProvider {
+                    resource_key: provider.resource_key,
+                });
+            }
+        }
+    }
+
+    for client_root in 0..root_count {
+        let client_plan = parse_handle_plan(view, client_root)?;
+        for client_index in 0..client_plan.header().entry_count as usize {
+            let client = client_plan.intent(client_index).map_err(|error| {
+                BootGenerationVerificationError::RootPlan {
+                    root_index: client_root as u32,
+                    error,
+                }
+            })?;
+            if client.source_kind != BootHandleSourceKind::EndpointClient {
+                continue;
+            }
+            let provider_root = client.source_root_index as usize;
+            let provider_plan = parse_handle_plan(view, provider_root)?;
+            let mut exact_provider = None;
+            for provider_index in 0..provider_plan.header().entry_count as usize {
+                let candidate = provider_plan.intent(provider_index).map_err(|error| {
+                    BootGenerationVerificationError::RootPlan {
+                        root_index: provider_root as u32,
+                        error,
+                    }
+                })?;
+                if candidate.source_kind == BootHandleSourceKind::EndpointProvider
+                    && candidate.resource_key == client.resource_key
+                {
+                    exact_provider = Some(candidate);
+                    break;
+                }
+            }
+            let Some(provider) = exact_provider else {
+                return Err(BootGenerationVerificationError::MissingEndpointProvider {
+                    root_index: client_root as u32,
+                    resource_key: client.resource_key,
+                });
+            };
+            if provider.interface_id != client.interface_id
+                || provider.interface_revision != client.interface_revision
+                || provider.resource_units != client.resource_units
+            {
+                return Err(BootGenerationVerificationError::EndpointContractMismatch {
+                    root_index: client_root as u32,
+                    resource_key: client.resource_key,
+                });
+            }
+            if !view.root(client_root)?.is_pm_genesis()
+                && !root_depends_on(view, client_root, provider_root)?
+            {
+                return Err(BootGenerationVerificationError::EndpointDependencyMissing {
+                    root_index: client_root as u32,
+                    provider_index: provider_root as u32,
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+fn root_depends_on(
+    view: BootBundleView<'_>,
+    root_index: usize,
+    target: usize,
+) -> Result<bool, BootGenerationVerificationError> {
+    let mut pending = [0usize; MAX_BOOT_ROOTS];
+    let mut pending_count = 1usize;
+    let mut seen = [false; MAX_BOOT_ROOTS];
+    pending[0] = root_index;
+    seen[root_index] = true;
+    while pending_count != 0 {
+        pending_count -= 1;
+        let current = pending[pending_count];
+        let root = view.root(current)?;
+        for local in 0..root.dependency_count as usize {
+            let dependency = view.dependency(root.first_dependency as usize + local)? as usize;
+            if dependency == target {
+                return Ok(true);
+            }
+            if !seen[dependency] {
+                seen[dependency] = true;
+                pending[pending_count] = dependency;
+                pending_count += 1;
+            }
+        }
+    }
+    Ok(false)
+}
+
 pub fn bundle_digest(bytes: &[u8]) -> [u8; 32] {
     let mut hasher = blake3::Hasher::new();
     hasher.update(BOOT_BUNDLE_DIGEST_DOMAIN);
@@ -117,9 +504,18 @@ mod tests {
     use super::*;
     use shared::boot_bundle::{
         BootObjectKind, BOOT_BUNDLE_HEADER_BYTES, BOOT_BUNDLE_MAGIC, BOOT_BUNDLE_VERSION,
-        BOOT_OBJECT_ALIGNMENT, BOOT_OBJECT_RECORD_BYTES, BOOT_PAYLOAD_ALIGNMENT,
-        BOOT_ROOT_RECORD_BYTES, ROOT_FLAG_PM_GENESIS,
+        BOOT_DEPENDENCY_RECORD_BYTES, BOOT_OBJECT_ALIGNMENT, BOOT_OBJECT_RECORD_BYTES,
+        BOOT_PAYLOAD_ALIGNMENT, BOOT_ROOT_RECORD_BYTES, ROOT_FLAG_PM_GENESIS,
     };
+    use shared::boot_root::{
+        BOOT_EXECUTION_CONTEXT_BYTES, BOOT_EXECUTION_CONTEXT_FLAG_SYSTEM_ROOT,
+        BOOT_EXECUTION_CONTEXT_MAGIC, BOOT_EXECUTION_CONTEXT_VERSION,
+        INITIAL_HANDLE_PLAN_HEADER_BYTES, INITIAL_HANDLE_PLAN_MAGIC, INITIAL_HANDLE_PLAN_VERSION,
+        INITIAL_HANDLE_RECORD_BYTES, NO_MAPPING_INDEX, NO_ROOT_INDEX, ROOT_IMAGE_FLAG_WIRED_ONLY,
+        ROOT_IMAGE_MAPPING_BYTES, ROOT_IMAGE_PLAN_HEADER_BYTES, ROOT_IMAGE_PLAN_MAGIC,
+        ROOT_IMAGE_PLAN_VERSION, ROOT_PAGE_BYTES,
+    };
+    use shared::kernel_abi::{ExecutionClass, TrapAbiClass};
     use std::vec;
     use std::vec::Vec;
 
@@ -138,6 +534,276 @@ mod tests {
     fn put_u64(bytes: &mut [u8], offset: usize, value: u64) {
         bytes[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
     }
+
+    #[derive(Clone, Copy)]
+    struct TestIntent {
+        slot: u32,
+        kind: BootHandleSourceKind,
+        key: u64,
+        source_root: u32,
+        units: u32,
+    }
+
+    fn root_image_plan(image_object: u32, package_digest: [u8; 32]) -> Vec<u8> {
+        let mut bytes = vec![0u8; ROOT_IMAGE_PLAN_HEADER_BYTES + 2 * ROOT_IMAGE_MAPPING_BYTES];
+        bytes[0..8].copy_from_slice(&ROOT_IMAGE_PLAN_MAGIC);
+        put_u16(&mut bytes, 8, ROOT_IMAGE_PLAN_VERSION);
+        put_u16(&mut bytes, 10, ROOT_IMAGE_PLAN_HEADER_BYTES as u16);
+        put_u32(&mut bytes, 12, ROOT_IMAGE_FLAG_WIRED_ONLY);
+        put_u16(&mut bytes, 16, ROOT_IMAGE_MAPPING_BYTES as u16);
+        put_u16(&mut bytes, 18, ExecutionClass::NativeRv64Integer as u16);
+        put_u32(&mut bytes, 20, KERNEL_ABI_REVISION);
+        put_u16(&mut bytes, 24, TrapAbiClass::ScriptOsNative as u16);
+        put_u16(&mut bytes, 26, 1);
+        put_u32(&mut bytes, 28, 1);
+        put_u32(&mut bytes, 32, 2);
+        put_u32(&mut bytes, 36, image_object);
+        put_u32(&mut bytes, 40, 0);
+        put_u32(&mut bytes, 44, 1);
+        put_u32(&mut bytes, 48, NO_MAPPING_INDEX);
+        put_u32(&mut bytes, 52, 2);
+        put_u64(&mut bytes, 56, 2);
+        put_u64(&mut bytes, 64, 0x3ff0);
+        bytes[80..112].copy_from_slice(&package_digest);
+
+        let code = ROOT_IMAGE_PLAN_HEADER_BYTES;
+        put_u16(&mut bytes, code, 1);
+        put_u16(&mut bytes, code + 2, 1 | 4);
+        put_u64(&mut bytes, code + 16, 0x2000);
+        put_u64(&mut bytes, code + 24, ROOT_PAGE_BYTES);
+        put_u64(&mut bytes, code + 40, 0x2000);
+
+        let stack = code + ROOT_IMAGE_MAPPING_BYTES;
+        put_u16(&mut bytes, stack, 4);
+        put_u16(&mut bytes, stack + 2, 1 | 2);
+        put_u32(&mut bytes, stack + 4, 1);
+        put_u64(&mut bytes, stack + 8, ROOT_PAGE_BYTES);
+        put_u64(&mut bytes, stack + 16, 0x4000);
+        put_u64(&mut bytes, stack + 24, ROOT_PAGE_BYTES);
+        put_u64(&mut bytes, stack + 48, ROOT_PAGE_BYTES);
+        put_u64(&mut bytes, stack + 56, ROOT_PAGE_BYTES);
+        bytes
+    }
+
+    fn execution_context(root_role_id: u64, package_digest: [u8; 32]) -> Vec<u8> {
+        let mut bytes = vec![0u8; BOOT_EXECUTION_CONTEXT_BYTES];
+        bytes[0..8].copy_from_slice(&BOOT_EXECUTION_CONTEXT_MAGIC);
+        put_u16(&mut bytes, 8, BOOT_EXECUTION_CONTEXT_VERSION);
+        put_u16(&mut bytes, 10, BOOT_EXECUTION_CONTEXT_BYTES as u16);
+        put_u32(&mut bytes, 12, BOOT_EXECUTION_CONTEXT_FLAG_SYSTEM_ROOT);
+        put_u64(&mut bytes, 16, root_role_id);
+        put_u64(&mut bytes, 24, 7);
+        put_u32(&mut bytes, 32, 1);
+        put_u32(&mut bytes, 36, 1);
+        put_u32(&mut bytes, 40, 1);
+        bytes[48..80].copy_from_slice(&package_digest);
+        bytes
+    }
+
+    fn handle_plan(intents: &[TestIntent]) -> Vec<u8> {
+        let mut bytes = vec![
+            0u8;
+            INITIAL_HANDLE_PLAN_HEADER_BYTES
+                + intents.len() * INITIAL_HANDLE_RECORD_BYTES
+        ];
+        bytes[0..8].copy_from_slice(&INITIAL_HANDLE_PLAN_MAGIC);
+        put_u16(&mut bytes, 8, INITIAL_HANDLE_PLAN_VERSION);
+        put_u16(&mut bytes, 10, INITIAL_HANDLE_PLAN_HEADER_BYTES as u16);
+        put_u16(&mut bytes, 16, INITIAL_HANDLE_RECORD_BYTES as u16);
+        put_u32(&mut bytes, 20, intents.len() as u32);
+        put_u32(&mut bytes, 24, 1);
+        for (index, intent) in intents.iter().enumerate() {
+            let record = INITIAL_HANDLE_PLAN_HEADER_BYTES + index * INITIAL_HANDLE_RECORD_BYTES;
+            put_u32(&mut bytes, record, intent.slot);
+            put_u16(&mut bytes, record + 4, intent.kind as u16);
+            put_u64(&mut bytes, record + 8, intent.key);
+            put_u32(&mut bytes, record + 16, intent.source_root);
+            if intent.kind != BootHandleSourceKind::RootStartPermit {
+                put_u32(&mut bytes, record + 20, 1);
+                put_u64(&mut bytes, record + 24, 1);
+                put_u64(&mut bytes, record + 32, 8);
+                put_u64(&mut bytes, record + 48, 1);
+            }
+            put_u32(&mut bytes, record + 44, intent.units);
+        }
+        bytes
+    }
+
+    fn semantic_bundle(
+        dependency: bool,
+        include_permit: bool,
+        child_context_role: u64,
+        child_context_digest: [u8; 32],
+    ) -> Vec<u8> {
+        let package_digest = [0xA5; 32];
+        let mut pm_intents = vec![TestIntent {
+            slot: 0,
+            kind: BootHandleSourceKind::ProcessSelf,
+            key: 0,
+            source_root: NO_ROOT_INDEX,
+            units: 0,
+        }];
+        if include_permit {
+            pm_intents.push(TestIntent {
+                slot: 1,
+                kind: BootHandleSourceKind::RootStartPermit,
+                key: 0,
+                source_root: 1,
+                units: 0,
+            });
+        }
+        pm_intents.push(TestIntent {
+            slot: 2,
+            kind: BootHandleSourceKind::EndpointProvider,
+            key: 99,
+            source_root: 0,
+            units: 4,
+        });
+        let child_intents = [
+            TestIntent {
+                slot: 0,
+                kind: BootHandleSourceKind::ProcessSelf,
+                key: 0,
+                source_root: NO_ROOT_INDEX,
+                units: 0,
+            },
+            TestIntent {
+                slot: 1,
+                kind: BootHandleSourceKind::EndpointClient,
+                key: 99,
+                source_root: 0,
+                units: 4,
+            },
+        ];
+        let objects = [
+            root_image_plan(3, package_digest),
+            execution_context(0x10, package_digest),
+            handle_plan(&pm_intents),
+            vec![0xCC; 0x2000],
+            root_image_plan(7, package_digest),
+            execution_context(child_context_role, child_context_digest),
+            handle_plan(&child_intents),
+            vec![0xDD; 0x2000],
+        ];
+        let kinds = [
+            BootObjectKind::RootImagePlan,
+            BootObjectKind::ExecutionContext,
+            BootObjectKind::InitialHandlePlan,
+            BootObjectKind::RootImageBytes,
+            BootObjectKind::RootImagePlan,
+            BootObjectKind::ExecutionContext,
+            BootObjectKind::InitialHandlePlan,
+            BootObjectKind::RootImageBytes,
+        ];
+        let root_count = 2usize;
+        let dependency_count = usize::from(dependency);
+        let roots_offset = BOOT_BUNDLE_HEADER_BYTES;
+        let dependencies_offset = roots_offset + root_count * BOOT_ROOT_RECORD_BYTES;
+        let objects_offset = dependencies_offset + dependency_count * BOOT_DEPENDENCY_RECORD_BYTES;
+        let payload_offset = align_up(
+            objects_offset + objects.len() * BOOT_OBJECT_RECORD_BYTES,
+            BOOT_PAYLOAD_ALIGNMENT,
+        );
+        let mut bytes = vec![0u8; payload_offset];
+        let mut next_object = payload_offset;
+        for (index, payload) in objects.iter().enumerate() {
+            next_object = align_up(next_object, BOOT_OBJECT_ALIGNMENT);
+            bytes.resize(next_object, 0);
+            let record = objects_offset + index * BOOT_OBJECT_RECORD_BYTES;
+            put_u16(&mut bytes, record, kinds[index].raw());
+            put_u64(&mut bytes, record + 8, next_object as u64);
+            put_u64(&mut bytes, record + 16, payload.len() as u64);
+            bytes[record + 24..record + 56].copy_from_slice(&object_digest(kinds[index], payload));
+            bytes.extend_from_slice(payload);
+            next_object += payload.len();
+        }
+        bytes.resize(align_up(bytes.len(), BOOT_OBJECT_ALIGNMENT), 0);
+
+        bytes[0..8].copy_from_slice(&BOOT_BUNDLE_MAGIC);
+        put_u16(&mut bytes, 8, BOOT_BUNDLE_VERSION);
+        put_u16(&mut bytes, 10, BOOT_BUNDLE_HEADER_BYTES as u16);
+        let bundle_len = bytes.len() as u64;
+        put_u64(&mut bytes, 16, bundle_len);
+        put_u64(&mut bytes, 24, 9);
+        put_u32(&mut bytes, 32, root_count as u32);
+        put_u32(&mut bytes, 36, dependency_count as u32);
+        put_u32(&mut bytes, 40, objects.len() as u32);
+        put_u64(&mut bytes, 48, roots_offset as u64);
+        put_u64(&mut bytes, 56, dependencies_offset as u64);
+        put_u64(&mut bytes, 64, objects_offset as u64);
+        put_u64(&mut bytes, 72, payload_offset as u64);
+        put_u64(&mut bytes, 80, bundle_len - payload_offset as u64);
+
+        put_u64(&mut bytes, roots_offset, 0x10);
+        put_u32(&mut bytes, roots_offset + 8, ROOT_FLAG_PM_GENESIS);
+        put_u32(&mut bytes, roots_offset + 12, KERNEL_ABI_REVISION);
+        put_u32(&mut bytes, roots_offset + 16, 0);
+        put_u32(&mut bytes, roots_offset + 20, 1);
+        put_u32(&mut bytes, roots_offset + 24, 2);
+
+        let child = roots_offset + BOOT_ROOT_RECORD_BYTES;
+        put_u64(&mut bytes, child, 0x11);
+        put_u32(&mut bytes, child + 12, KERNEL_ABI_REVISION);
+        put_u32(&mut bytes, child + 16, 4);
+        put_u32(&mut bytes, child + 20, 5);
+        put_u32(&mut bytes, child + 24, 6);
+        put_u32(&mut bytes, child + 32, dependency_count as u32);
+        if dependency {
+            put_u32(&mut bytes, dependencies_offset, 0);
+        }
+        bytes
+    }
+
+    struct TestBootRootPolicy {
+        root_set: bool,
+        image: bool,
+        context: bool,
+        handle: bool,
+    }
+
+    impl BootRootPolicy for TestBootRootPolicy {
+        fn allows_root_set(&self, bundle: BootBundleView<'_>) -> bool {
+            self.root_set && bundle.header().root_count == 2
+        }
+
+        fn allows_image_plan(
+            &self,
+            _root_index: u32,
+            _root_role_id: u64,
+            plan: RootImagePlanHeader,
+        ) -> bool {
+            self.image && plan.startup_abi_revision == 1 && plan.loader_policy_revision == 1
+        }
+
+        fn allows_execution_context(
+            &self,
+            _root_index: u32,
+            _root_role_id: u64,
+            context: BootExecutionContextPlan,
+        ) -> bool {
+            self.context
+                && context.system_workspace_id == 7
+                && context.workspace_generation == 1
+                && context.identity_policy_revision == 1
+                && context.charge_policy_revision == 1
+        }
+
+        fn allows_handle_plan(
+            &self,
+            _root_index: u32,
+            _root_role_id: u64,
+            plan: InitialHandlePlanView<'_>,
+        ) -> bool {
+            self.handle && plan.header().grant_policy_revision == 1
+        }
+    }
+
+    const ALLOW_ROOTS: TestBootRootPolicy = TestBootRootPolicy {
+        root_set: true,
+        image: true,
+        context: true,
+        handle: true,
+    };
 
     fn valid_bundle() -> Vec<u8> {
         let root_count = 1usize;
@@ -285,6 +951,103 @@ mod tests {
             BootGenerationVerificationError::KernelAbiMismatch {
                 root_index: 0,
                 found: KERNEL_ABI_REVISION + 1,
+            }
+        );
+    }
+
+    #[test]
+    fn authenticated_root_requirements_and_cross_root_graph_verify() {
+        let bytes = semantic_bundle(true, true, 0x11, [0xA5; 32]);
+        let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
+        let semantic = verify_boot_root_plans(authenticated, &ALLOW_ROOTS).unwrap();
+        assert_eq!(semantic.authenticated().view().header().root_count, 2);
+    }
+
+    #[test]
+    fn signed_requirements_still_need_exact_machine_policy() {
+        let bytes = semantic_bundle(true, true, 0x11, [0xA5; 32]);
+        let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
+        let denied_root_set = TestBootRootPolicy {
+            root_set: false,
+            image: true,
+            context: true,
+            handle: true,
+        };
+        assert_eq!(
+            verify_boot_root_plans(authenticated, &denied_root_set).unwrap_err(),
+            BootGenerationVerificationError::RootSetPolicyDenied
+        );
+
+        let denied_image = TestBootRootPolicy {
+            root_set: true,
+            image: false,
+            context: true,
+            handle: true,
+        };
+        assert_eq!(
+            verify_boot_root_plans(authenticated, &denied_image).unwrap_err(),
+            BootGenerationVerificationError::RootImagePolicyDenied { root_index: 0 }
+        );
+
+        let denied_context = TestBootRootPolicy {
+            root_set: true,
+            image: true,
+            context: false,
+            handle: true,
+        };
+        assert_eq!(
+            verify_boot_root_plans(authenticated, &denied_context).unwrap_err(),
+            BootGenerationVerificationError::ExecutionContextPolicyDenied { root_index: 0 }
+        );
+
+        let denied_handle = TestBootRootPolicy {
+            root_set: true,
+            image: true,
+            context: true,
+            handle: false,
+        };
+        assert_eq!(
+            verify_boot_root_plans(authenticated, &denied_handle).unwrap_err(),
+            BootGenerationVerificationError::HandlePlanPolicyDenied { root_index: 0 }
+        );
+    }
+
+    #[test]
+    fn root_role_package_and_exact_pm_permit_fail_closed() {
+        let role_bytes = semantic_bundle(true, true, 0x12, [0xA5; 32]);
+        let authenticated =
+            verify_authenticated_boot_bundle(&role_bytes, receipt(&role_bytes)).unwrap();
+        assert_eq!(
+            verify_boot_root_plans(authenticated, &ALLOW_ROOTS).unwrap_err(),
+            BootGenerationVerificationError::RootRoleMismatch { root_index: 1 }
+        );
+
+        let package_bytes = semantic_bundle(true, true, 0x11, [0xB6; 32]);
+        let authenticated =
+            verify_authenticated_boot_bundle(&package_bytes, receipt(&package_bytes)).unwrap();
+        assert_eq!(
+            verify_boot_root_plans(authenticated, &ALLOW_ROOTS).unwrap_err(),
+            BootGenerationVerificationError::PackageRevisionMismatch { root_index: 1 }
+        );
+
+        let permit_bytes = semantic_bundle(true, false, 0x11, [0xA5; 32]);
+        let authenticated =
+            verify_authenticated_boot_bundle(&permit_bytes, receipt(&permit_bytes)).unwrap();
+        assert_eq!(
+            verify_boot_root_plans(authenticated, &ALLOW_ROOTS).unwrap_err(),
+            BootGenerationVerificationError::MissingRootStartPermit { root_index: 1 }
+        );
+    }
+
+    #[test]
+    fn endpoint_client_requires_provider_in_start_after_ancestry() {
+        let bytes = semantic_bundle(false, true, 0x11, [0xA5; 32]);
+        let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
+        assert_eq!(
+            verify_boot_root_plans(authenticated, &ALLOW_ROOTS).unwrap_err(),
+            BootGenerationVerificationError::EndpointDependencyMissing {
+                root_index: 1,
+                provider_index: 0,
             }
         );
     }
