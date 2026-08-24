@@ -152,6 +152,76 @@ pub struct BootBundleSourceLeaseReceipt {
     bundle_digest: [u8; 32],
 }
 
+/// HiveBase 对 exact boot-source lease 已完成撤销的持久回执。
+///
+/// 这仍只是 private handoff 上的事实，不是 capability。HiveBase 必须以
+/// `(boot_generation, source_lease_epoch, bundle_digest, root_set_digest)` 为幂等键：
+/// 重放同一请求返回同一回执，任一字段不同则拒绝。SoS 只有收到这份回执后才可把
+/// generation 从 `SourceReleasePending` 推进到 `RootsMaterialized`。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BootBundleSourceReleaseReceipt {
+    boot_attempt: u64,
+    physical_slot_generation: u64,
+    source_lease_epoch: u64,
+    boot_generation: u64,
+    bundle_digest: [u8; 32],
+    root_set_digest: [u8; 32],
+}
+
+impl BootBundleSourceReleaseReceipt {
+    pub const fn new(
+        boot_attempt: u64,
+        physical_slot_generation: u64,
+        source_lease_epoch: u64,
+        boot_generation: u64,
+        bundle_digest: [u8; 32],
+        root_set_digest: [u8; 32],
+    ) -> Option<Self> {
+        if boot_attempt == 0
+            || physical_slot_generation == 0
+            || source_lease_epoch == 0
+            || boot_generation == 0
+            || digest_is_zero(&bundle_digest)
+            || digest_is_zero(&root_set_digest)
+        {
+            None
+        } else {
+            Some(Self {
+                boot_attempt,
+                physical_slot_generation,
+                source_lease_epoch,
+                boot_generation,
+                bundle_digest,
+                root_set_digest,
+            })
+        }
+    }
+
+    pub const fn boot_attempt(self) -> u64 {
+        self.boot_attempt
+    }
+
+    pub const fn physical_slot_generation(self) -> u64 {
+        self.physical_slot_generation
+    }
+
+    pub const fn source_lease_epoch(self) -> u64 {
+        self.source_lease_epoch
+    }
+
+    pub const fn boot_generation(self) -> u64 {
+        self.boot_generation
+    }
+
+    pub const fn bundle_digest(self) -> [u8; 32] {
+        self.bundle_digest
+    }
+
+    pub const fn root_set_digest(self) -> [u8; 32] {
+        self.root_set_digest
+    }
+}
+
 impl BootBundleSourceLeaseReceipt {
     pub const fn new(
         boot_attempt: u64,
@@ -975,5 +1045,8 @@ mod tests {
         assert!(BootBundleSourceLeaseReceipt::new(1, 2, 0, 4096, [5; 32]).is_none());
         assert!(BootBundleSourceLeaseReceipt::new(1, 2, 4, 4096, [0; 32]).is_none());
         assert!(BootBundleSourceLeaseReceipt::new(1, 2, 4, 4096, [5; 32]).is_some());
+        assert!(BootBundleSourceReleaseReceipt::new(1, 2, 4, 0, [5; 32], [6; 32]).is_none());
+        assert!(BootBundleSourceReleaseReceipt::new(1, 2, 4, 7, [5; 32], [0; 32]).is_none());
+        assert!(BootBundleSourceReleaseReceipt::new(1, 2, 4, 7, [5; 32], [6; 32]).is_some());
     }
 }

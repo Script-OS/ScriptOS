@@ -900,9 +900,10 @@ mod tests {
         },
     };
     use shared::boot_bundle::{
-        BootObjectKind, BOOT_BUNDLE_HEADER_BYTES, BOOT_BUNDLE_MAGIC, BOOT_BUNDLE_VERSION,
-        BOOT_DEPENDENCY_RECORD_BYTES, BOOT_OBJECT_ALIGNMENT, BOOT_OBJECT_RECORD_BYTES,
-        BOOT_PAYLOAD_ALIGNMENT, BOOT_ROOT_RECORD_BYTES, ROOT_FLAG_PM_GENESIS,
+        BootBundleSourceReleaseReceipt, BootObjectKind, BOOT_BUNDLE_HEADER_BYTES,
+        BOOT_BUNDLE_MAGIC, BOOT_BUNDLE_VERSION, BOOT_DEPENDENCY_RECORD_BYTES,
+        BOOT_OBJECT_ALIGNMENT, BOOT_OBJECT_RECORD_BYTES, BOOT_PAYLOAD_ALIGNMENT,
+        BOOT_ROOT_RECORD_BYTES, ROOT_FLAG_PM_GENESIS,
     };
     use shared::boot_root::{
         BOOT_EXECUTION_CONTEXT_BYTES, BOOT_EXECUTION_CONTEXT_FLAG_SYSTEM_ROOT,
@@ -1324,6 +1325,20 @@ mod tests {
     fn source_lease_at(bytes: &[u8], epoch: u64) -> BootBundleSourceLeaseReceipt {
         BootBundleSourceLeaseReceipt::new(1, 2, epoch, bytes.len() as u64, bundle_digest(bytes))
             .unwrap()
+    }
+
+    fn source_release(
+        resident: crate::boot_generation_ledger::BootResidentMaterializationReceipt,
+    ) -> BootBundleSourceReleaseReceipt {
+        BootBundleSourceReleaseReceipt::new(
+            1,
+            2,
+            resident.source_lease_epoch(),
+            resident.generation().raw(),
+            resident.bundle_digest(),
+            resident.root_set_digest(),
+        )
+        .unwrap()
     }
 
     #[test]
@@ -2455,8 +2470,11 @@ mod tests {
         let child = root_materialization_receipt(generation, blueprint, 1, 4);
         materialization.record_root_materialized(pm).unwrap();
         materialization.record_root_materialized(child).unwrap();
-        materialization.complete_resident_materialization().unwrap();
+        let resident = materialization.complete_resident_materialization().unwrap();
         drop(materialization);
+        ledger
+            .acknowledge_source_release(source_release(resident))
+            .unwrap();
 
         let table_snapshot = HandleTable::<1>::new().snapshot_id();
         let mut roots = [None; MAX_BOOT_ROOTS];
@@ -2523,7 +2541,27 @@ mod tests {
         );
         drop(materialization);
         drop(bytes);
+        assert_eq!(ledger.phase(), BootGenerationPhase::SourceReleasePending);
+        assert_eq!(ledger.pending_source_release(), Some(resident));
+        let wrong_release = BootBundleSourceReleaseReceipt::new(
+            1,
+            2,
+            resident.source_lease_epoch(),
+            resident.generation().raw(),
+            resident.bundle_digest(),
+            [0xE1; 32],
+        )
+        .unwrap();
+        assert_eq!(
+            ledger.acknowledge_source_release(wrong_release),
+            Err(BootGenerationLedgerError::WrongSourceLease)
+        );
+        assert_eq!(ledger.pending_source_release(), Some(resident));
+        let release = source_release(resident);
+        ledger.acknowledge_source_release(release).unwrap();
+        ledger.acknowledge_source_release(release).unwrap();
         assert_eq!(ledger.phase(), BootGenerationPhase::RootsMaterialized);
+        assert_eq!(ledger.pending_source_release(), None);
     }
 
     #[test]
@@ -2758,8 +2796,11 @@ mod tests {
         let child = root_materialization_receipt(generation, blueprint, 1, 4);
         materialization.record_root_materialized(pm).unwrap();
         materialization.record_root_materialized(child).unwrap();
-        materialization.complete_resident_materialization().unwrap();
+        let resident = materialization.complete_resident_materialization().unwrap();
         drop(materialization);
+        ledger
+            .acknowledge_source_release(source_release(resident))
+            .unwrap();
         let table = HandleTable::<1>::new();
         let table_snapshot = table.snapshot_id();
         let mut roots = [None; MAX_BOOT_ROOTS];

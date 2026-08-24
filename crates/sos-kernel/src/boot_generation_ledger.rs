@@ -4,7 +4,10 @@
 //! those kernel-private authorities and makes their ordering/binding mechanically checkable.  No
 //! type here is decoded from Native ABI or IPC, and none of the receipts is a capability.
 
-use shared::{boot_bundle::MAX_BOOT_ROOTS, kernel_abi::HandleType};
+use shared::{
+    boot_bundle::{BootBundleSourceReleaseReceipt, MAX_BOOT_ROOTS},
+    kernel_abi::HandleType,
+};
 
 use crate::{
     boot_generation::{
@@ -28,6 +31,11 @@ pub enum BootGenerationPhase {
     Empty,
     BlueprintDerived,
     CapacityReserved,
+    /// Every per-root receipt is present, but no joint resident receipt exists yet.
+    RootReceiptsComplete,
+    /// The joint receipt is durable and the Rust source borrow is gone; HiveBase has not yet
+    /// acknowledged exact-idempotent revocation of the protected source lease.
+    SourceReleasePending,
     RootsMaterialized,
     PmHandoffSealed,
     Active,
@@ -174,6 +182,7 @@ impl BootRootMaterializationReceipt {
             || digest_is_zero(&bundle_digest)
             || digest_is_zero(&root_input_digest)
             || digest_is_zero(&final_layout_digest)
+            || digest_is_zero(&initial_handle_table.bytes())
             || digest_is_zero(&materialization_digest)
         {
             return None;
@@ -515,6 +524,7 @@ pub struct BootGenerationLedger {
     capacity: Option<BootCapacityReservationReceipt>,
     roots: [Option<BootRootMaterializationReceipt>; MAX_BOOT_ROOTS],
     resident_receipt: Option<BootResidentMaterializationReceipt>,
+    source_release: Option<BootBundleSourceReleaseReceipt>,
     pm_handoff: Option<BootPmHandoffReceipt>,
     started_mask: u16,
     ready_mask: u16,
@@ -540,6 +550,7 @@ impl BootGenerationLedger {
             capacity: None,
             roots: [None; MAX_BOOT_ROOTS],
             resident_receipt: None,
+            source_release: None,
             pm_handoff: None,
             started_mask: 0,
             ready_mask: 0,
@@ -663,7 +674,7 @@ impl BootGenerationLedger {
         }
         self.roots[index] = Some(receipt);
         if self.materialized_mask() == all_roots_mask(blueprint.root_count) {
-            self.phase = BootGenerationPhase::RootsMaterialized;
+            self.phase = BootGenerationPhase::RootReceiptsComplete;
         }
         self.bump_transition();
         Ok(())
@@ -676,12 +687,21 @@ impl BootGenerationLedger {
         generation: BootGenerationId,
         source: &BootGenerationMaterializationSource<'_>,
     ) -> Result<BootResidentMaterializationReceipt, BootGenerationLedgerError> {
-        self.require_phase(BootGenerationPhase::RootsMaterialized)?;
+        if let Some(receipt) = self.resident_receipt {
+            return if matches!(
+                self.phase,
+                BootGenerationPhase::SourceReleasePending
+                    | BootGenerationPhase::RootsMaterialized
+                    | BootGenerationPhase::PmHandoffSealed
+            ) {
+                Ok(receipt)
+            } else {
+                Err(BootGenerationLedgerError::WrongPhase)
+            };
+        }
+        self.require_phase(BootGenerationPhase::RootReceiptsComplete)?;
         if generation != self.generation.expect("phase has generation") {
             return Err(BootGenerationLedgerError::WrongGeneration);
-        }
-        if let Some(receipt) = self.resident_receipt {
-            return Ok(receipt);
         }
         let blueprint = source.blueprint();
         let source_lease_epoch = source.source_lease().source_lease_epoch();
@@ -693,7 +713,7 @@ impl BootGenerationLedger {
         hasher.update(&blueprint.bundle_digest);
         hasher.update(&root_mask.to_le_bytes());
         for root in self.roots.iter().take(blueprint.root_count as usize) {
-            let root = root.expect("RootsMaterialized phase has the complete root set");
+            let root = root.expect("RootReceiptsComplete phase has the complete root set");
             hash_root_materialization_receipt(&mut hasher, root);
         }
         let receipt = BootResidentMaterializationReceipt {
@@ -706,8 +726,54 @@ impl BootGenerationLedger {
             root_set_digest: *hasher.finalize().as_bytes(),
         };
         self.resident_receipt = Some(receipt);
+        self.phase = BootGenerationPhase::SourceReleasePending;
         self.bump_transition();
         Ok(receipt)
+    }
+
+    /// Recover the exact joint receipt while HiveBase source revocation is pending. The receipt
+    /// is an idempotency key, not authority; only the private HiveBase handoff may return the
+    /// matching release acknowledgment.
+    pub const fn pending_source_release(&self) -> Option<BootResidentMaterializationReceipt> {
+        if matches!(self.phase, BootGenerationPhase::SourceReleasePending) {
+            self.resident_receipt
+        } else {
+            None
+        }
+    }
+
+    /// Commit the external source-lease closure. Equal acknowledgments are idempotent; a
+    /// different acknowledgment can never advance or perturb the generation.
+    pub fn acknowledge_source_release(
+        &mut self,
+        receipt: BootBundleSourceReleaseReceipt,
+    ) -> Result<(), BootGenerationLedgerError> {
+        if self.phase == BootGenerationPhase::RootsMaterialized {
+            return if self.source_release == Some(receipt) {
+                Ok(())
+            } else {
+                Err(BootGenerationLedgerError::WrongSourceLease)
+            };
+        }
+        self.require_phase(BootGenerationPhase::SourceReleasePending)?;
+        let generation = self.generation.expect("phase has generation");
+        let source = self.source_lease.expect("phase has source provenance");
+        let resident = self
+            .resident_receipt
+            .expect("SourceReleasePending has a joint resident receipt");
+        if receipt.boot_attempt() != source.boot_attempt()
+            || receipt.physical_slot_generation() != source.physical_slot_generation()
+            || receipt.source_lease_epoch() != source.source_lease_epoch()
+            || receipt.boot_generation() != generation.raw()
+            || receipt.bundle_digest() != source.bundle_digest()
+            || receipt.root_set_digest() != resident.root_set_digest()
+        {
+            return Err(BootGenerationLedgerError::WrongSourceLease);
+        }
+        self.source_release = Some(receipt);
+        self.phase = BootGenerationPhase::RootsMaterialized;
+        self.bump_transition();
+        Ok(())
     }
 
     pub fn seal_pm_handoff(
@@ -989,6 +1055,8 @@ impl BootGenerationLedger {
             self.phase,
             BootGenerationPhase::BlueprintDerived
                 | BootGenerationPhase::CapacityReserved
+                | BootGenerationPhase::RootReceiptsComplete
+                | BootGenerationPhase::SourceReleasePending
                 | BootGenerationPhase::RootsMaterialized
                 | BootGenerationPhase::PmHandoffSealed
         ) {
@@ -1110,6 +1178,7 @@ impl BootGenerationLedger {
         self.capacity = None;
         self.roots = [None; MAX_BOOT_ROOTS];
         self.resident_receipt = None;
+        self.source_release = None;
         self.pm_handoff = None;
         self.started_mask = 0;
         self.ready_mask = 0;

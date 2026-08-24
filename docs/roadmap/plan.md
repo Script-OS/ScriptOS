@@ -1062,6 +1062,15 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   到完整 12 页/4 mapping/4 object 回执。当前边界是 `LayoutsSealed`；下一切片必须把 actual
   Process/Thread/LaunchAuthority/StartPermit/InitialHandleTable draft 纳入同一 materializer journal，
   生成联合 root receipt 并消费 source lease，完成前仍不是 `RootsMaterialized`。
+- **Progress（2026-08-25，source-release 线性化纠正）**：ledger 不再在最后一份逐 root
+  receipt 入账时提前标记 `RootsMaterialized`。正式顺序固定为
+  `CapacityReserved -> RootReceiptsComplete -> SourceReleasePending -> RootsMaterialized`：
+  联合 resident receipt 持久化并消费 Rust source borrow 后只进入 pending；HiveBase 必须按 exact
+  `(generation, source epoch, bundle digest, root-set digest)` 持久幂等撤销 lease，SoS 收到同时
+  绑定 boot attempt/physical slot generation 的 release receipt 后才允许进入
+  `RootsMaterialized` 和 PM handoff。ledger 可在 pending 状态恢复同一联合回执；错误 ack 零修改，
+  exact ack 重放幂等。下一切片的真实 materializer bridge 必须逐页核对 actual live facts、拒绝
+  零 InitialHandleTable snapshot，并产生这些回执；手工 fixture 仍不能冒充生产闭环。
 - **Progress（2026-08-21，M1 形态重置）**：D114 已恢复 PM-first：BootGeneration bundle/RootImagePlan 来自 raw disk 受保护 boot slot，kernel verifier 准备 pager-exempt Wired roots 但只先提交 PM；PM initial table 持有其余 exact StartPermits 并按 DAG消费。root 数量不硬编码，QEMU loader 不再提供 bytes。M1 root 失败使 generation unhealthy→受控重启；原地 restart/role lease/multi-generation 后置。
 - **Depends on**：LIFE-1、MM-1、HiveBase boot-only block reader。
 - **Goal**：实现受限 boot-only raw-slot 读取、bundle 验证、BootGenerationId、PM genesis commit、任意有界 RootProcessSpec 的 Wired AddressSpace/stack、PM initial StartPermit set 和 exact StartAfter DAG；BOOT-1 只实现角色无关机制，不实现各 root 服务。C3/C5 集成 bundle 再分别加入 Package/Identity/Credential/Entropy/assembler roots 和交互 Terminal Provider。正式 block driver Ready 后撤销 boot reader。

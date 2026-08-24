@@ -464,8 +464,9 @@ layout registry 或 resident accounting，也不是第二个内存权威。真�
 SemanticVerified
   -> BlueprintDerived
   -> CapacityReserved          # generation/root/process/thread/AS/permit/page/object/handle 全量
-  -> RootsMaterialized         # 全部 Wired，仍不可调度/不可被 VU 观察
-                               # resident receipt 绑定 exact source epoch + bundle/root digest
+  -> RootReceiptsComplete      # 逐 root 回执齐全；联合 resident 回执尚未提交
+  -> SourceReleasePending      # 联合回执已持久化，source borrow 已消费；等待 HiveBase 撤租约
+  -> RootsMaterialized         # HiveBase exact release ack 已提交；仍不可调度/不可被 VU 观察
   -> PmHandoffSealed           # non-PM staging + permit→exact PM table pin 同一内部提交
   -> Active(PM Started) | Unhealthy(PM StartFailed)
                                # PM StartCommit 与 generation publication 同一线性化点
@@ -480,11 +481,24 @@ Process/Thread/AddressSpace/LaunchAuthority/StartPermit 槽、InitialHandleTable
 PTE 安装、AddressSpace seal、StartPrepare 和初始 grant staging 都发生在未发布 transaction
 内。任一步失败必须逆序撤销 attachment/PTE、scrub/recycle 私有页、D90-finalize 已创建 draft、
 归还全部 reservation，再使 generation slot 推进或退役；不能留下可重试的半物化 root。
-只有 `RootsMaterialized` 的联合提交才能产生 boot-resident materialization receipt；receipt
+最后一份逐 root receipt 只允许把 ledger 推进到 `RootReceiptsComplete`，不能提前使用
+`RootsMaterialized` 这个名字。随后 materializer 对全代 actual resident/page/object/handle
+事实做一次 canonical 重查，生成并持久化 boot-resident materialization receipt，同时消费
+Rust 层的 source borrow，进入 `SourceReleasePending`。receipt
 必须绑定 local generation、boot source lease epoch、bundle digest、逐 root 四类 object digest、
 最终 placement/layout digest、resident page/attachment identity 与已 scrub/zero/seal 的结果。
-回执完成后才可撤销 source lease 和 boot reader。回执不是 capability，不允许由 VU、PM 或
-磁盘字段构造，也不能用“重新 hash 当前磁盘 bytes”补造。
+回执完成后才可请求撤销 source lease 和 boot reader；撤销尚未确认时不得 PM handoff。
+回执不是 capability，不允许由 VU、PM 或磁盘字段构造，也不能用“重新 hash 当前磁盘 bytes”补造。
+
+HiveBase 必须把 source release 作为持久、exact-idempotent 操作：幂等键至少是
+`(BootGenerationId, source_lease_epoch, bundle_digest, root_set_digest)`；相同请求重放返回
+同一 release receipt，任一字段不同都拒绝。SoS ledger 在 `SourceReleasePending` 保存联合回执，
+即使第一次调用方丢失返回值或 transaction view 被释放，也能恢复同一请求继续重试；只有 private
+handoff 返回的 release receipt 与原 lease 的 attempt、physical slot generation、epoch 及联合
+回执四元组完全相等，才原子进入 `RootsMaterialized`。此后 ledger 中保留的 source lease 只是
+provenance，不再拥有 buffer lifetime。不同 release receipt 不能推进状态，同一 receipt 重放
+幂等成功。若 generation 在 pending 阶段回滚，仍必须用 exact rollback/source-release receipt
+关闭 HiveBase 侧租约，不能把丢失 ack 当成 source 仍一定存活或已经一定释放。
 
 这里的 capacity 不是一个“我看过 free count，应该够用”的数字回执，而是各 authority 中
 已经被当前 generation 占住的真实槽。最小实现固定为三类线性 reservation：
@@ -691,8 +705,11 @@ handle/audit 的联合 reservation，而不是 ledger 按计数自行声称资�
 exact source borrow 不进入长期 ledger 类型；`begin` 返回短生命周期
 `BootGenerationMaterialization<'source, 'ledger>`，它独占 non-Clone source 与 ledger mutation
 borrow，capacity/root receipt 只能经该事务登记。resident 联合回执成功后事务消费 source，
-事务结束才归还 lifetime-free ledger，编译期允许回收 boot buffer。事务被提前 drop 不会清空
-ledger 或伪造 source release；HiveBase lease 仍保持，ledger 只能凭 exact rollback receipt
+这只在类型上证明 SoS 不再解引用 source，并不授权 HiveBase 复用 backing；此时 ledger 只进入
+`SourceReleasePending`。必须提交 HiveBase release receipt，外部 lease authority 才可回收
+boot buffer，ledger 才进入 `RootsMaterialized`。pending transaction 结束后，lifetime-free
+ledger 仍可恢复同一联合回执。事务被提前 drop 不会清空 ledger 或伪造 source release；
+HiveBase lease 仍保持，ledger 只能凭 exact rollback receipt
 退出 pre-publication 状态。
 
 PM handoff digest 覆盖 exact generation/bundle、PM Process、PM InitialHandleTable snapshot、
