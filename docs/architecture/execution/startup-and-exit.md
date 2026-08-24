@@ -490,6 +490,18 @@ RootImagePlan 约束、最终 MappingRecord、双侧 guard、entry/SP/TLS 和 en
 lifecycle/MM/page/object reservation composite 决定。无 approved entropy 时只能产生并记录
 `DegradedNoEntropy` placement。
 
+RootImagePlan 的 `placement_group` 是不可拆的相对布局单元。genesis sealer 先计算每组包含
+内部空洞和 guard 的 checked reservation span、组内最大声明 alignment，再把整组交给
+`layout-core` 选址；每个 mapping 的最终 base 只能由 group reservation base + signed
+relative offset 得到。stack 必须独占一组，双侧 guard 参与组间 overlap；禁止逐 mapping
+随机后尝试“修回”相对位置，也禁止把大于 4KiB 的 alignment 静默缩成页对齐。placement
+plan 只是未发布 transaction 内的中间事实，不是 MappingRecord、InitialLayoutSeal 或
+capacity receipt；MemoryObject/page/charge/PTE authority 全部提交后才可形成最终 seal。
+RootImagePlan 的 `InitialSpTopOffset` 同样只是上界约束：boot layout policy 固定非零、
+16-byte-aligned 的最大随机 padding，sealer 从同一 exact domain stream 选择 padding 后才产生
+最终 `InitialSpOffset`。entropy source unavailable/retired 必须原样失败；只有 authority 明确
+返回 `DegradedNoEntropy` 才能走可复现 stream，不能把 source 故障偷偷转换成降级启动。
+
 MM root Ready 后必须在同一 boot handoff 中接收 BootServiceSet 的 resident/layout accounting
 和 registry snapshot identity；已经发布的 InitialLayoutSeal 不可变，后续 mapping epoch 与
 D90 回收由 SYSTEM MM 单独推进。handoff 一旦提交，genesis sealer 永久失效，不能被 PM、

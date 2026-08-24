@@ -93,8 +93,10 @@ expect_absolute_symbol 0000000000000018 SOS_HANDLE_GENERATION_BITS
 
 rustfmt --edition 2021 --check \
     crates/layout-core/src/lib.rs \
+    crates/shared/src/boot_root.rs \
     crates/shared/src/kernel_abi.rs \
     crates/security/src/lib.rs \
+    crates/sos-kernel/src/boot_layout.rs \
     crates/sos-kernel/src/lib.rs \
     crates/sos-kernel/src/capability.rs \
     crates/sos-kernel/src/lifecycle.rs \

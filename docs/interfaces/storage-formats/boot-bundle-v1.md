@@ -172,7 +172,7 @@ RootImagePlan header 为 128 bytes，随后紧接 `mapping_count` 个 64-byte re
 | 48 | 4 | tls_mapping_index | record index；无 TLS 为 `0xffff_ffff` |
 | 52 | 4 | placement_group_count | `1..=mapping_count` |
 | 56 | 8 | entry_offset | 位于 exact RX entry mapping，2-byte aligned |
-| 64 | 8 | initial_sp_offset | 位于完整 RW+NX stack mapping，16-byte aligned |
+| 64 | 8 | initial_sp_top_offset | 位于完整 RW+NX stack mapping、16-byte aligned 的最高允许起始点；不是最终 SP。genesis sealer 必须按 machine policy 从其下方有界 16-byte padding 窗口选择 exact offset，并把结果写入 InitialThreadPlan/InitialLayoutSeal |
 | 72 | 8 | tls_offset | 无 TLS 必须 0；否则位于 exact RW+NX TLS mapping |
 | 80 | 32 | package_revision_digest | nonzero；与 ExecutionContext exact match |
 | 112 | 16 | reserved | 全 0 |

@@ -4586,6 +4586,7 @@ mod tests {
                 STACK_SIZE,
                 PAGE,
                 PAGE,
+                PAGE,
                 STACK_BASE - PAGE,
                 STACK_BASE + STACK_SIZE + PAGE,
                 &mut LayoutGenerator::deterministic(0xface).rng(),

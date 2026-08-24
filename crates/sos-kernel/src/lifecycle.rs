@@ -6322,6 +6322,7 @@ pub(crate) mod testutil {
             .place(
                 RegionKind::Code,
                 0x2000,
+                vm::PAGE_SIZE,
                 0,
                 0,
                 WINDOW_START,
@@ -6333,6 +6334,7 @@ pub(crate) mod testutil {
             .place(
                 RegionKind::Stack,
                 0x4000,
+                vm::PAGE_SIZE,
                 0x1000,
                 0x1000,
                 WINDOW_START,
@@ -6344,6 +6346,7 @@ pub(crate) mod testutil {
             .place(
                 RegionKind::PrivateData,
                 0x1000,
+                vm::PAGE_SIZE,
                 0,
                 0,
                 WINDOW_START,
@@ -6355,6 +6358,7 @@ pub(crate) mod testutil {
             .place(
                 RegionKind::Heap,
                 0x1000,
+                vm::PAGE_SIZE,
                 0,
                 0,
                 WINDOW_START,
@@ -6366,6 +6370,7 @@ pub(crate) mod testutil {
             .place(
                 RegionKind::Heap,
                 0x1000,
+                vm::PAGE_SIZE,
                 0,
                 0,
                 WINDOW_START,

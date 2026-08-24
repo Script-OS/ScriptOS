@@ -101,7 +101,10 @@ impl LayoutRng {
     }
 
     /// Samples `[0, upper)` without modulo bias.
-    fn uniform_below(&mut self, upper: u64) -> Option<u64> {
+    ///
+    /// This only advances the caller-owned placement stream; it grants no
+    /// authority to choose which policy quantity is being sampled.
+    pub fn sample_below(&mut self, upper: u64) -> Option<u64> {
         if upper == 0 {
             return None;
         }
@@ -152,6 +155,7 @@ impl<const N: usize> VirtualLayoutRegistry<N> {
         &mut self,
         kind: RegionKind,
         size: u64,
+        alignment: u64,
         guard_low_size: u64,
         guard_high_size: u64,
         window_start: u64,
@@ -163,6 +167,8 @@ impl<const N: usize> VirtualLayoutRegistry<N> {
         }
         if size == 0
             || size & (PAGE_SIZE - 1) != 0
+            || alignment < PAGE_SIZE
+            || !alignment.is_power_of_two()
             || guard_low_size & (PAGE_SIZE - 1) != 0
             || guard_high_size & (PAGE_SIZE - 1) != 0
             || window_start & (PAGE_SIZE - 1) != 0
@@ -174,18 +180,24 @@ impl<const N: usize> VirtualLayoutRegistry<N> {
         {
             return Err(LayoutError::MalformedRange);
         }
-        let first_start = window_start
+        let unaligned_first_start = window_start
             .checked_add(guard_low_size)
             .ok_or(LayoutError::MalformedRange)?;
-        let last_start = window_end
+        let unaligned_last_start = window_end
             .checked_sub(guard_high_size)
             .ok_or(LayoutError::MalformedRange)?
             .checked_sub(size)
             .ok_or(LayoutError::MalformedRange)?;
+        let alignment_mask = alignment - 1;
+        let first_start = unaligned_first_start
+            .checked_add(alignment_mask)
+            .ok_or(LayoutError::MalformedRange)?
+            & !alignment_mask;
+        let last_start = unaligned_last_start & !alignment_mask;
         if first_start > last_start {
             return Err(LayoutError::MalformedRange);
         }
-        let slots = ((last_start - first_start) / PAGE_SIZE)
+        let slots = ((last_start - first_start) / alignment)
             .checked_add(1)
             .ok_or(LayoutError::MalformedRange)?;
         let mut candidate = PlacedRegion {
@@ -197,9 +209,9 @@ impl<const N: usize> VirtualLayoutRegistry<N> {
         };
         for _ in 0..256 {
             let slot = rng
-                .uniform_below(slots)
+                .sample_below(slots)
                 .ok_or(LayoutError::EntropyStreamExhausted)?;
-            candidate.start = first_start + slot * PAGE_SIZE;
+            candidate.start = first_start + slot * alignment;
             let free = self
                 .regions
                 .iter()
@@ -302,6 +314,7 @@ mod tests {
             .place(
                 RegionKind::Code,
                 0x2000,
+                PAGE_SIZE,
                 0,
                 0,
                 window_start,
@@ -313,6 +326,7 @@ mod tests {
             .place(
                 RegionKind::Stack,
                 0x4000,
+                PAGE_SIZE,
                 0x1000,
                 0x1000,
                 window_start,
@@ -324,6 +338,7 @@ mod tests {
             .place(
                 RegionKind::Heap,
                 0x8000,
+                PAGE_SIZE,
                 0,
                 0,
                 window_start,
@@ -346,6 +361,7 @@ mod tests {
             .place(
                 RegionKind::Stack,
                 0x1000,
+                PAGE_SIZE,
                 0x2000,
                 0x2000,
                 window_start,
@@ -357,6 +373,7 @@ mod tests {
             .place(
                 RegionKind::PrivateData,
                 0x1000,
+                PAGE_SIZE,
                 0,
                 0,
                 window_start,
@@ -381,6 +398,39 @@ mod tests {
         assert_eq!(first_region.start(), second_region.start());
     }
 
+    #[test]
+    fn declared_alignment_is_enforced_without_weakening_page_constraints() {
+        let mut registry = VirtualLayoutRegistry::<1>::new();
+        let placed = registry
+            .place(
+                RegionKind::Code,
+                PAGE_SIZE,
+                2 * 1024 * 1024,
+                0,
+                0,
+                0x0000_4000_1000,
+                0x0000_4080_0000,
+                &mut LayoutGenerator::deterministic(0xa11).rng(),
+            )
+            .unwrap();
+        assert_eq!(placed.start() % (2 * 1024 * 1024), 0);
+
+        let mut malformed = VirtualLayoutRegistry::<1>::new();
+        assert_eq!(
+            malformed.place(
+                RegionKind::Code,
+                PAGE_SIZE,
+                3 * PAGE_SIZE,
+                0,
+                0,
+                0x0000_4000_0000,
+                0x0000_4080_0000,
+                &mut LayoutGenerator::deterministic(0xa12).rng(),
+            ),
+            Err(LayoutError::MalformedRange)
+        );
+    }
+
     fn place_exact_code(
         registry: &mut VirtualLayoutRegistry<1>,
         generator: &LayoutGenerator,
@@ -388,6 +438,7 @@ mod tests {
         registry
             .place(
                 RegionKind::Code,
+                PAGE_SIZE,
                 PAGE_SIZE,
                 0,
                 0,
@@ -407,6 +458,7 @@ mod tests {
             .place(
                 RegionKind::Code,
                 0x2000,
+                PAGE_SIZE,
                 0,
                 0,
                 window_start,
@@ -418,6 +470,7 @@ mod tests {
             .place(
                 RegionKind::Stack,
                 0x4000,
+                PAGE_SIZE,
                 0x1000,
                 0x1000,
                 window_start,
@@ -429,6 +482,7 @@ mod tests {
             .place(
                 RegionKind::Heap,
                 0x8000,
+                PAGE_SIZE,
                 0,
                 0,
                 window_start,
@@ -468,6 +522,7 @@ mod tests {
             registry.place(
                 RegionKind::Stack,
                 PAGE_SIZE,
+                PAGE_SIZE,
                 1,
                 0,
                 0x4000_0000,
@@ -479,6 +534,7 @@ mod tests {
         assert_eq!(
             registry.place(
                 RegionKind::Code,
+                PAGE_SIZE,
                 PAGE_SIZE,
                 0,
                 0,
@@ -494,6 +550,7 @@ mod tests {
             registry.place(
                 RegionKind::Stack,
                 PAGE_SIZE,
+                PAGE_SIZE,
                 0x0000_8000_0000,
                 PAGE_SIZE,
                 0x0000_4000_0000,
@@ -505,6 +562,7 @@ mod tests {
         assert_eq!(
             registry.place(
                 RegionKind::Stack,
+                PAGE_SIZE,
                 PAGE_SIZE,
                 PAGE_SIZE,
                 0x0000_8000_0000,
@@ -523,6 +581,7 @@ mod tests {
             .place(
                 RegionKind::Code,
                 PAGE_SIZE,
+                PAGE_SIZE,
                 0,
                 0,
                 0x0000_2000_0000,
@@ -536,6 +595,7 @@ mod tests {
         assert_eq!(
             crossing.place(
                 RegionKind::Code,
+                PAGE_SIZE,
                 PAGE_SIZE,
                 0,
                 0,

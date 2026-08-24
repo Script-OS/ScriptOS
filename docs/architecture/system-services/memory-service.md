@@ -331,6 +331,13 @@ MappingRecord、MemoryObject、commitment、charge、entropy receipt、页表或
 允许窗口、区域约束和 entropy quality，再把算法结果登记为自己的事实。任何调用方都不得
 因为复用了 `layout-core`，就声称取得 SYSTEM MM 的普通进程布局权威。
 
+这里的 alignment 是每个 placement group 的真实最终 GVA 对齐，不只是“至少 4KiB”。
+NativeLoadPlan 中同组 member 保持各自声明的相对 offset；因为所有 alignment 都是 2 的
+幂且 relative offset 已按 member alignment 校验，sealer 必须以组内最大 alignment 选择
+group base，再从该 base checked-add 每个 member offset。布局器若只按页粒度采样，或者
+事后把某个 member 单独 round-up，都会分别破坏 ELF 对齐或组内调用/relocation 关系，必须
+结构化失败而不是降级。
+
 唯一的启动期例外是尚无 SYSTEM MM 可调用时的 BootServiceSet genesis layout sealer。
 BootGeneration transaction 只能为本 generation 中、尚未发布的 `BootWired` roots 各维护一份
 有界 registry；placement 流必须绑定 exact `(BootGenerationId, RootRoleId,
@@ -379,6 +386,11 @@ ThreadStackReservation
 ```
 
 栈始终 RW+NX，上下 guard range 永久不可映射；初始 SP 在 ABI 对齐下增加随机偏移。
+镜像/RootImagePlan 只能声明 stack mapping 与 `InitialSpTopOffset` 上界，SYSTEM MM 或
+genesis sealer 的 machine policy 声明必须保留的 padding window，再从与该 AddressSpace
+同一域分离 stream 中选择非零 16-byte-aligned padding。最终 exact `InitialSpOffset` 才进入
+InitialThreadPlan/InitialLayoutSeal；镜像不能把 top offset 冒充最终 SP，sealer 也不能因
+窗口放不下而把 padding 静默降为 0。
 触及合法增长带才派发给 exact SYSTEM MM pager，超出 MaximumGrowth 或命中 guard
 直接成为 MemoryViolation。Thread/Process D90 必须撤销 reservation、等待映射与 fault
 闭合、清零物理页后才允许复用；多个 Thread 不能共享活动栈。

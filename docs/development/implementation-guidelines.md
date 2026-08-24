@@ -87,6 +87,10 @@ host/cross layout tests。Rust/C/assembly 不能各自手写一份“相同”�
 - `layout-core` 只放 canonical/alignment/guard/overlap、域分离 RNG 与有界 placement
   算法，不得包含 AddressSpace/MappingRecord/MemoryObject、entropy authority、charge、
   PTE、seal 或服务策略，也不得从服务 crate 向 kernel 反向依赖/兼容重导出；
+- placement API 必须显式接收真实 alignment；同一 placement group 以最大 alignment
+  整组放置，再 checked-add member relative offset，禁止按 4KiB 对齐后冒充满足 ELF；
+- signed image 只给 `InitialSpTopOffset`；最终 SP padding 由 layout authority 从同一域分离
+  stream 选择并写入 seal。entropy unavailable/retired 不得隐式变成 DegradedNoEntropy；
 - BootGeneration 只可为当前 BootServiceSet 的 unpublished `BootWired` roots 调用该算法；
   MM Ready typed handoff 后 genesis sealer 必须永久关闭，普通 launch 不得走这条路径；
 - 不建立全机数值 VA 唯一表，不把固定 VA 变成 ABI；

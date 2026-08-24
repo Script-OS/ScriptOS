@@ -1102,6 +1102,7 @@ mod tests {
                 4 * PAGE_SIZE,
                 PAGE_SIZE,
                 PAGE_SIZE,
+                PAGE_SIZE,
                 0x0000_5000_0000,
                 0x0000_5001_0000,
                 &mut LayoutGenerator::deterministic(0x51ac).rng(),

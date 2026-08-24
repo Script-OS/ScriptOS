@@ -117,7 +117,10 @@ pub struct RootImagePlanHeader {
     pub tls_mapping_index: u32,
     pub placement_group_count: u32,
     pub entry_offset: u64,
-    pub initial_sp_offset: u64,
+    /// Highest permitted initial SP offset within the stack mapping. The boot
+    /// sealer chooses the final lower 16-byte-aligned offset using its approved
+    /// stack-randomization policy; signed intent never selects the final SP.
+    pub initial_sp_top_offset: u64,
     pub tls_offset: u64,
     pub package_revision_digest: [u8; 32],
 }
@@ -205,7 +208,7 @@ impl<'a> RootImagePlanView<'a> {
             tls_mapping_index: read_u32(bytes, 48)?,
             placement_group_count: read_u32(bytes, 52)?,
             entry_offset: read_u64(bytes, 56)?,
-            initial_sp_offset: read_u64(bytes, 64)?,
+            initial_sp_top_offset: read_u64(bytes, 64)?,
             tls_offset: read_u64(bytes, 72)?,
             package_revision_digest,
         };
@@ -395,9 +398,9 @@ impl<'a> RootImagePlanView<'a> {
         }
         let stack = self.mapping(self.header.stack_mapping_index as usize)?;
         if stack.kind != RootImageMappingKind::Stack
-            || self.header.initial_sp_offset == 0
-            || self.header.initial_sp_offset >= stack.memory_bytes
-            || self.header.initial_sp_offset % 16 != 0
+            || self.header.initial_sp_top_offset == 0
+            || self.header.initial_sp_top_offset >= stack.memory_bytes
+            || self.header.initial_sp_top_offset % 16 != 0
         {
             return Err(BootRootPlanError::InvalidStack);
         }
