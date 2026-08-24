@@ -605,7 +605,7 @@ impl BootGenerationLedger {
             || receipt.page_table_pages < requirements.root_address_spaces as u64
             || receipt.resident_backing_pages < resident_pages
             || receipt.resident_attachments != resident_pages
-            || (requirements.mapping_records != 0 && receipt.memory_objects == 0)
+            || receipt.memory_objects != requirements.memory_objects
             || receipt.audit_records < blueprint.root_count.saturating_add(1)
         {
             return Err(BootGenerationLedgerError::InvalidCapacityReceipt);

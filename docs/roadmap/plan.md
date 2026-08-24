@@ -963,6 +963,13 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   materializer retirement + MM Ready`。handoff permit 只进入 exact MM sealed initial table；
   commit 同时转移 namespace high-water/layout/resident accounting并最后发布 Ready。任何阶段
   不得增加 kernel fallback registry、PM 代理、先 Ready 后补账或双 dispatcher。
+- **Progress（2026-08-24，handoff intent 与 object 基数门）**：boot root v1 已加入 canonical
+  `BootMemoryHandoff=7` intent，所有非 slot 字段必须为零；SoS semantic gate 要求 bundle
+  全局恰有一条、拒绝 PM/重复，并强制 machine `BootRootPolicy` 明确批准 exact MM role。
+  blueprint 固定 `mm_root_index`，`memory_objects` 由 `mapping_records` 一对一导出；capacity
+  receipt 从“非零即可”收紧为 exact equality，过量预留也不能冒充一对一对象 registry。
+  该切片仍只声明 signed intent/容量下界，尚未铸造运行期 handoff permit、MemoryObject 或
+  MM import receipt；不得把 schema 通过解释为 materializer/handoff 已完成。
 - **Progress（2026-08-21，M1 形态重置）**：D114 已恢复 PM-first：BootGeneration bundle/RootImagePlan 来自 raw disk 受保护 boot slot，kernel verifier 准备 pager-exempt Wired roots 但只先提交 PM；PM initial table 持有其余 exact StartPermits 并按 DAG消费。root 数量不硬编码，QEMU loader 不再提供 bytes。M1 root 失败使 generation unhealthy→受控重启；原地 restart/role lease/multi-generation 后置。
 - **Depends on**：LIFE-1、MM-1、HiveBase boot-only block reader。
 - **Goal**：实现受限 boot-only raw-slot 读取、bundle 验证、BootGenerationId、PM genesis commit、任意有界 RootProcessSpec 的 Wired AddressSpace/stack、PM initial StartPermit set 和 exact StartAfter DAG；BOOT-1 只实现角色无关机制，不实现各 root 服务。C3/C5 集成 bundle 再分别加入 Package/Identity/Credential/Entropy/assembler roots 和交互 Terminal Provider。正式 block driver Ready 后撤销 boot reader。

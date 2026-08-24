@@ -502,6 +502,7 @@ pub enum BootHandleSourceKind {
     EndpointClient = 4,
     HiveBaseGateway = 5,
     BootMonotonicClock = 6,
+    BootMemoryHandoff = 7,
 }
 
 impl BootHandleSourceKind {
@@ -513,6 +514,7 @@ impl BootHandleSourceKind {
             4 => Some(Self::EndpointClient),
             5 => Some(Self::HiveBaseGateway),
             6 => Some(Self::BootMonotonicClock),
+            7 => Some(Self::BootMemoryHandoff),
             _ => None,
         }
     }
@@ -703,6 +705,19 @@ fn validate_handle_shape(intent: InitialHandleIntent) -> Result<(), BootRootPlan
                 || interface_zero
                 || intent.rights == 0
                 || intent.operation_budget == 0
+                || intent.delegation_depth != 0
+                || intent.resource_units != 0
+            {
+                return Err(BootRootPlanError::InvalidHandleEntry);
+            }
+        }
+        BootHandleSourceKind::BootMemoryHandoff => {
+            if intent.resource_key != 0
+                || intent.source_root_index != NO_ROOT_INDEX
+                || intent.interface_revision != 0
+                || !interface_zero
+                || intent.rights != 0
+                || intent.operation_budget != 0
                 || intent.delegation_depth != 0
                 || intent.resource_units != 0
             {
@@ -928,6 +943,25 @@ mod tests {
         put_u32(&mut permit, record + 16, 1);
         assert_eq!(
             InitialHandlePlanView::parse(&permit).unwrap_err(),
+            BootRootPlanError::InvalidHandleEntry
+        );
+
+        let mut handoff = valid_handle_plan();
+        put_u16(
+            &mut handoff,
+            record + 4,
+            BootHandleSourceKind::BootMemoryHandoff as u16,
+        );
+        put_u32(&mut handoff, record + 16, NO_ROOT_INDEX);
+        put_u32(&mut handoff, record + 20, 0);
+        put_u64(&mut handoff, record + 24, 0);
+        put_u64(&mut handoff, record + 32, 0);
+        put_u64(&mut handoff, record + 48, 0);
+        assert!(InitialHandlePlanView::parse(&handoff).is_ok());
+
+        put_u64(&mut handoff, record + 8, 1);
+        assert_eq!(
+            InitialHandlePlanView::parse(&handoff).unwrap_err(),
             BootRootPlanError::InvalidHandleEntry
         );
     }

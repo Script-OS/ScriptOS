@@ -65,6 +65,13 @@ pub enum BootGenerationVerificationError {
     MissingRootStartPermit {
         root_index: u32,
     },
+    InvalidBootMemoryHandoff {
+        root_index: u32,
+    },
+    MissingBootMemoryHandoff,
+    BootMemoryHandoffPolicyDenied {
+        root_index: u32,
+    },
     DuplicateEndpointProvider {
         resource_key: u64,
     },
@@ -128,6 +135,7 @@ pub struct BootGenerationBlueprint {
     pub generation_sequence: u64,
     pub root_count: u32,
     pub pm_root_index: u32,
+    pub mm_root_index: u32,
     pub requirements: BootGenerationRequirements,
     roots: [Option<BootRootBlueprint>; MAX_BOOT_ROOTS],
 }
@@ -240,6 +248,7 @@ pub struct BootGenerationRequirements {
     pub root_start_permits: u32,
     pub root_launch_authorities: u32,
     pub mapping_records: u32,
+    pub memory_objects: u32,
     pub initial_handle_slots: u32,
     pub endpoint_objects: u32,
     pub immutable_image_pages: u64,
@@ -282,6 +291,11 @@ pub trait BootRootPolicy {
         root_role_id: u64,
         plan: InitialHandlePlanView<'_>,
     ) -> bool;
+
+    /// Approve the one root role that may receive the bootstrap memory authority transfer.
+    /// Generic verification proves global uniqueness and excludes PM; machine policy supplies
+    /// the semantic identity of SYSTEM MM without hard-coding a role number in the kernel.
+    fn allows_memory_handoff_root(&self, root_index: u32, root_role_id: u64) -> bool;
 }
 
 impl<'a> AuthenticatedBootBundle<'a> {
@@ -352,6 +366,7 @@ pub fn verify_boot_root_plans<'a, P: BootRootPolicy>(
         return Err(BootGenerationVerificationError::RootSetPolicyDenied);
     }
     let mut root_permits = [false; MAX_BOOT_ROOTS];
+    let mut memory_handoff_root = None;
 
     for root_index in 0..header.root_count as usize {
         let root = view.root(root_index)?;
@@ -448,9 +463,28 @@ pub fn verify_boot_root_plans<'a, P: BootRootPolicy>(
                         });
                     }
                 }
+                BootHandleSourceKind::BootMemoryHandoff => {
+                    if root.is_pm_genesis() || memory_handoff_root.is_some() {
+                        return Err(BootGenerationVerificationError::InvalidBootMemoryHandoff {
+                            root_index: root_index as u32,
+                        });
+                    }
+                    if !policy.allows_memory_handoff_root(root_index as u32, root.root_role_id) {
+                        return Err(
+                            BootGenerationVerificationError::BootMemoryHandoffPolicyDenied {
+                                root_index: root_index as u32,
+                            },
+                        );
+                    }
+                    memory_handoff_root = Some(root_index as u32);
+                }
                 _ => {}
             }
         }
+    }
+
+    if memory_handoff_root.is_none() {
+        return Err(BootGenerationVerificationError::MissingBootMemoryHandoff);
     }
 
     for root_index in 0..header.root_count as usize {
@@ -522,6 +556,7 @@ fn derive_boot_generation_blueprint(
         ..BootGenerationRequirements::default()
     };
     let mut pm_root_index = None;
+    let mut mm_root_index = None;
 
     for root_index in 0..header.root_count as usize {
         let root = view.root(root_index)?;
@@ -574,6 +609,9 @@ fn derive_boot_generation_blueprint(
                     .checked_add(1)
                     .ok_or(BootGenerationVerificationError::BlueprintCapacityExceeded)?;
             }
+            if intent.source_kind == BootHandleSourceKind::BootMemoryHandoff {
+                mm_root_index = Some(root_index as u32);
+            }
         }
 
         checked_add_u32(
@@ -614,6 +652,10 @@ fn derive_boot_generation_blueprint(
         });
     }
 
+    // D115 M1 deliberately forbids boot-time object deduplication: every mapping owns exactly
+    // one locally minted object identity, even when two immutable mappings have equal bytes.
+    requirements.memory_objects = requirements.mapping_records;
+
     Ok(BootGenerationBlueprint {
         bundle_digest: receipt.bundle_digest(),
         boot_attempt: receipt.boot_attempt(),
@@ -622,6 +664,8 @@ fn derive_boot_generation_blueprint(
         generation_sequence: receipt.generation_sequence(),
         root_count: header.root_count,
         pm_root_index: pm_root_index
+            .ok_or(BootGenerationVerificationError::BlueprintCapacityExceeded)?,
+        mm_root_index: mm_root_index
             .ok_or(BootGenerationVerificationError::BlueprintCapacityExceeded)?,
         requirements,
         roots,
@@ -957,7 +1001,10 @@ mod tests {
             put_u16(&mut bytes, record + 4, intent.kind as u16);
             put_u64(&mut bytes, record + 8, intent.key);
             put_u32(&mut bytes, record + 16, intent.source_root);
-            if intent.kind != BootHandleSourceKind::RootStartPermit {
+            if !matches!(
+                intent.kind,
+                BootHandleSourceKind::RootStartPermit | BootHandleSourceKind::BootMemoryHandoff
+            ) {
                 put_u32(&mut bytes, record + 20, 1);
                 put_u64(&mut bytes, record + 24, 1);
                 put_u64(&mut bytes, record + 32, 8);
@@ -973,6 +1020,24 @@ mod tests {
         include_permit: bool,
         child_context_role: u64,
         child_context_digest: [u8; 32],
+    ) -> Vec<u8> {
+        semantic_bundle_with_handoffs(
+            dependency,
+            include_permit,
+            child_context_role,
+            child_context_digest,
+            false,
+            true,
+        )
+    }
+
+    fn semantic_bundle_with_handoffs(
+        dependency: bool,
+        include_permit: bool,
+        child_context_role: u64,
+        child_context_digest: [u8; 32],
+        pm_handoff: bool,
+        child_handoff: bool,
     ) -> Vec<u8> {
         let package_digest = [0xA5; 32];
         let mut pm_intents = vec![TestIntent {
@@ -998,7 +1063,16 @@ mod tests {
             source_root: 0,
             units: 4,
         });
-        let child_intents = [
+        if pm_handoff {
+            pm_intents.push(TestIntent {
+                slot: 3,
+                kind: BootHandleSourceKind::BootMemoryHandoff,
+                key: 0,
+                source_root: NO_ROOT_INDEX,
+                units: 0,
+            });
+        }
+        let mut child_intents = vec![
             TestIntent {
                 slot: 0,
                 kind: BootHandleSourceKind::ProcessSelf,
@@ -1014,6 +1088,15 @@ mod tests {
                 units: 4,
             },
         ];
+        if child_handoff {
+            child_intents.push(TestIntent {
+                slot: 2,
+                kind: BootHandleSourceKind::BootMemoryHandoff,
+                key: 0,
+                source_root: NO_ROOT_INDEX,
+                units: 0,
+            });
+        }
         let objects = [
             root_image_plan(3, package_digest),
             execution_context(0x10, package_digest),
@@ -1098,6 +1181,7 @@ mod tests {
         image: bool,
         context: bool,
         handle: bool,
+        memory_handoff: bool,
     }
 
     impl BootRootPolicy for TestBootRootPolicy {
@@ -1135,6 +1219,10 @@ mod tests {
         ) -> bool {
             self.handle && plan.header().grant_policy_revision == 1
         }
+
+        fn allows_memory_handoff_root(&self, root_index: u32, root_role_id: u64) -> bool {
+            self.memory_handoff && root_index == 1 && root_role_id == 0x11
+        }
     }
 
     const ALLOW_ROOTS: TestBootRootPolicy = TestBootRootPolicy {
@@ -1142,6 +1230,7 @@ mod tests {
         image: true,
         context: true,
         handle: true,
+        memory_handoff: true,
     };
 
     fn valid_bundle() -> Vec<u8> {
@@ -1314,6 +1403,7 @@ mod tests {
         assert_eq!(materialization.source_lease().source_lease_epoch(), 4);
         assert_eq!(blueprint.root_count, 2);
         assert_eq!(blueprint.pm_root_index, 0);
+        assert_eq!(blueprint.mm_root_index, 1);
         assert_eq!(blueprint.generation_sequence, 9);
         assert_eq!(blueprint.bundle_digest, bundle_digest(&bytes));
         assert_eq!(blueprint.root(0).unwrap().role.raw(), 0x10);
@@ -1326,7 +1416,8 @@ mod tests {
         assert_eq!(blueprint.requirements.root_start_permits, 2);
         assert_eq!(blueprint.requirements.root_launch_authorities, 2);
         assert_eq!(blueprint.requirements.mapping_records, 4);
-        assert_eq!(blueprint.requirements.initial_handle_slots, 5);
+        assert_eq!(blueprint.requirements.memory_objects, 4);
+        assert_eq!(blueprint.requirements.initial_handle_slots, 6);
         assert_eq!(blueprint.requirements.endpoint_objects, 1);
         assert_eq!(blueprint.requirements.immutable_image_pages, 4);
         assert_eq!(blueprint.requirements.private_image_pages, 0);
@@ -1343,6 +1434,38 @@ mod tests {
         let child_source = materialization.root(1).unwrap();
         assert_eq!(child_source.image_bytes, &[0xDD; 0x2000]);
         assert_eq!(child_source.execution_context.root_role_id, 0x11);
+        assert_eq!(child_source.initial_handles.header().entry_count, 3);
+    }
+
+    #[test]
+    fn boot_memory_handoff_is_unique_non_pm_and_machine_approved() {
+        let missing = semantic_bundle_with_handoffs(true, true, 0x11, [0xA5; 32], false, false);
+        let authenticated = verify_authenticated_boot_bundle(&missing, receipt(&missing)).unwrap();
+        assert_eq!(
+            verify_boot_root_plans(authenticated, &ALLOW_ROOTS).unwrap_err(),
+            BootGenerationVerificationError::MissingBootMemoryHandoff
+        );
+
+        let on_pm = semantic_bundle_with_handoffs(true, true, 0x11, [0xA5; 32], true, false);
+        let authenticated = verify_authenticated_boot_bundle(&on_pm, receipt(&on_pm)).unwrap();
+        assert_eq!(
+            verify_boot_root_plans(authenticated, &ALLOW_ROOTS).unwrap_err(),
+            BootGenerationVerificationError::InvalidBootMemoryHandoff { root_index: 0 }
+        );
+
+        let denied = TestBootRootPolicy {
+            root_set: true,
+            image: true,
+            context: true,
+            handle: true,
+            memory_handoff: false,
+        };
+        let valid = semantic_bundle(true, true, 0x11, [0xA5; 32]);
+        let authenticated = verify_authenticated_boot_bundle(&valid, receipt(&valid)).unwrap();
+        assert_eq!(
+            verify_boot_root_plans(authenticated, &denied).unwrap_err(),
+            BootGenerationVerificationError::BootMemoryHandoffPolicyDenied { root_index: 1 }
+        );
     }
 
     #[test]
@@ -1386,7 +1509,7 @@ mod tests {
             blueprint.root_count as u64,
             blueprint.requirements.resident_pages(),
             blueprint.requirements.resident_pages(),
-            blueprint.requirements.mapping_records,
+            blueprint.requirements.memory_objects,
             blueprint.root_count + 1,
             [0x31; 32],
         )
@@ -1601,6 +1724,39 @@ mod tests {
         drop(materialization);
         drop(bytes);
         assert_eq!(ledger.phase(), BootGenerationPhase::RootsMaterialized);
+    }
+
+    #[test]
+    fn capacity_receipt_requires_exact_one_memory_object_per_mapping() {
+        let bytes = semantic_bundle(true, true, 0x11, [0xA5; 32]);
+        let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
+        let semantic = verify_boot_root_plans(authenticated, &ALLOW_ROOTS).unwrap();
+        let source =
+            prepare_boot_generation_materialization(semantic, source_lease(&bytes)).unwrap();
+        let blueprint = source.blueprint();
+        let mut ledger = BootGenerationLedger::new();
+        let mut materialization = ledger.begin(source).unwrap();
+        let generation = materialization.generation();
+        let wrong = BootCapacityReservationReceipt::from_materializer(
+            generation,
+            blueprint.bundle_digest,
+            4,
+            blueprint.requirements,
+            blueprint.root_count as u64,
+            blueprint.requirements.resident_pages(),
+            blueprint.requirements.resident_pages(),
+            blueprint.requirements.memory_objects + 1,
+            blueprint.root_count + 1,
+            [0x31; 32],
+        )
+        .unwrap();
+        assert_eq!(
+            materialization.record_capacity_reserved(wrong),
+            Err(BootGenerationLedgerError::InvalidCapacityReceipt)
+        );
+        materialization
+            .record_capacity_reserved(capacity_receipt(generation, blueprint, 4))
+            .unwrap();
     }
 
     #[test]
@@ -1925,6 +2081,7 @@ mod tests {
             image: true,
             context: true,
             handle: true,
+            memory_handoff: true,
         };
         assert_eq!(
             verify_boot_root_plans(authenticated, &denied_root_set).unwrap_err(),
@@ -1936,6 +2093,7 @@ mod tests {
             image: false,
             context: true,
             handle: true,
+            memory_handoff: true,
         };
         assert_eq!(
             verify_boot_root_plans(authenticated, &denied_image).unwrap_err(),
@@ -1947,6 +2105,7 @@ mod tests {
             image: true,
             context: false,
             handle: true,
+            memory_handoff: true,
         };
         assert_eq!(
             verify_boot_root_plans(authenticated, &denied_context).unwrap_err(),
@@ -1958,6 +2117,7 @@ mod tests {
             image: true,
             context: true,
             handle: false,
+            memory_handoff: true,
         };
         assert_eq!(
             verify_boot_root_plans(authenticated, &denied_handle).unwrap_err(),
