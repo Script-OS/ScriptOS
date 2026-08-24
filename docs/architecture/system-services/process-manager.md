@@ -48,6 +48,12 @@ device/boot generation facts 交给 SoS verifier；SoS 再校验 descriptor、ob
 运行期所有块 I/O 只走 DEV-1 受控数据面。QEMU 仅提供 virtio 设备和 raw disk bytes，
 不解析或选择 bundle 内容。
 
+bundle 验证后的 blueprint、全量资源预留、boot-only grant staging、permit 到 PM 的 exact
+pin 以及 PM-first generation 线性化遵循
+[`startup-and-exit.md` §2.18.5](../execution/startup-and-exit.md#2185-bootgeneration-物化事务与-pm-first-线性化)；
+PM 不能用自身 HandleTable 充当未审计的中转仓，也不能绕过 generation Ready gate 直接
+调用 non-PM StartCommit。
+
 “校验外层”还必须包含 machine boot trust 与 rollback policy，而不只是 hash 相等。
 HiveBase 只可通过认证私有 handoff 交付绑定 exact boot attempt/physical slot/trust epoch/
 sequence/byte range/BLAKE3-256 的 `BootBundleAuthenticityReceipt`；SoS 对收到的同一字节重算
@@ -70,11 +76,12 @@ identity、root role、package revision digest 和 charge policy，但 SoS 只�
 
 bootstrap 只允许首先从 BootServiceSet 提交 PM。boot verifier 可以为清单中的其他 root 机械建立 `InitialPagerMode::BootWired` 的 AddressSpace、已经完整驻留且带双侧 guard 的受保护 stack 和已经完整 staging 的线性 `StartPermit`，但不能使它们 Ready；它不能塞入一个尚不存在的 MM endpoint 冒充 PagerBinding。全部 boot-resident pages 先由 boot generation 的 bounded resident ledger 持有，MM Ready 后再以 typed handoff 对账，不得成为无 owner 的永久 kernel allocation。这些 permit 作为 PM 的 exact initial handles 交付。PM 只能按 `StartAfter` DAG 消费这些 permit，不能重排违反依赖的启动、替换 image/identity/grants，或把 root authority 转授给普通进程。普通 process create 仍必须由 assembler 的 workspace-scoped `LaunchAuthority` 发起。
 
-PM 对某个 root permit 开始 staging 后成为该 permit 的 exact coordinator；到
-Commit/Abort 前不能再把它 Move 给其它进程。PM 自身进入 D90 时，内核先原子 abort
-它仍协调的全部未提交 root launch（包括父 abort 恢复出的 escrowed child permits），
-再发布 PM 的 TerminationFact；这不等于 PM 批准自己的退出。boot generation policy
-随后根据死亡事实进入 unhealthy/recovery，不能让孤儿 permit 继续启动半套 root DAG。
+non-PM root 的 initial grant staging 与 permit→PM pin 由 boot transaction 在同一内部 gate
+完成；PM 不执行、也看不到 staging source。PM InitialHandleTable 发布后才成为这些 permit
+的 exact process coordinator，到 Commit/Abort 前不能再把 permit Move 给其它进程。PM
+自身进入 D90 时，内核先原子 abort 它仍协调的全部未提交 root launch，再发布 PM 的
+TerminationFact；这不等于 PM 批准自己的退出。boot generation policy 随后根据死亡事实
+进入 unhealthy/recovery，不能让孤儿 permit 继续启动半套 root DAG。
 
 这里存在两条启动来源，但只有一套 StartCommit 语义：普通进程的
 `ExecutionContext + InitialHandleTable` 只能由 assembler 根据 committed

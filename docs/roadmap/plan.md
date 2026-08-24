@@ -904,9 +904,12 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   authenticity/object digest 后再执行 exact PM StartPermit 集、endpoint provider/client 与
   StartAfter 祖先校验，并要求 `BootRootPolicy` 独立批准完整 root set/handle plan、loader、
   SYSTEM workspace 与 identity/charge profile，签名不被当作资源授权。成功只产生 borrowed
-  `SemanticallyVerifiedBootBundle`；raw reader/selector、resident/VA/handle 全量 preflight、
-  root materializer、local generation/object mint 与 PM-only atomic publication 尚未完成，
-  因而 BOOT-1 仍为 `ACTIVE`。
+  `SemanticallyVerifiedBootBundle`；随后只把 provenance、root/DAG/object/package digest 与
+  checked mapping/handle/resident/endpoint 最小需求归一化为不含 bytes/offset/handle 的
+  `BootGenerationBlueprint`，供 reader 撤销后的全量 preflight 使用。blueprint 本身不预留
+  page-table/VA 或任何 authority。raw reader/selector、最终随机 placement 后的 resident/
+  PTE/handle 全量 reservation、root materializer、local generation/object mint 与 PM-only
+  atomic publication 尚未完成，因而 BOOT-1 仍为 `ACTIVE`。
 - **Progress（2026-08-21，M1 形态重置）**：D114 已恢复 PM-first：BootGeneration bundle/RootImagePlan 来自 raw disk 受保护 boot slot，kernel verifier 准备 pager-exempt Wired roots 但只先提交 PM；PM initial table 持有其余 exact StartPermits 并按 DAG消费。root 数量不硬编码，QEMU loader 不再提供 bytes。M1 root 失败使 generation unhealthy→受控重启；原地 restart/role lease/multi-generation 后置。
 - **Depends on**：LIFE-1、MM-1、HiveBase boot-only block reader。
 - **Goal**：实现受限 boot-only raw-slot 读取、bundle 验证、BootGenerationId、PM genesis commit、任意有界 RootProcessSpec 的 Wired AddressSpace/stack、PM initial StartPermit set 和 exact StartAfter DAG；BOOT-1 只实现角色无关机制，不实现各 root 服务。C3/C5 集成 bundle 再分别加入 Package/Identity/Credential/Entropy/assembler roots 和交互 Terminal Provider。正式 block driver Ready 后撤销 boot reader。

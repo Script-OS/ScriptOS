@@ -427,3 +427,48 @@ ExecutionContext、初始 capability 或 BootServiceSet 角色。formal ABI 机�
 - `Started`：StartCommit 已发生；
 - `Ready`：应用/服务显式完成初始化；
 - `Completed`：D90 已完成资源注销、finalize 和 CompletionRecord 发布。
+
+### 2.18.5 BootGeneration 物化事务与 PM-first 线性化
+
+`SemanticallyVerifiedBootBundle` 仍借用 boot-reserved buffer，不能在 reader 撤销后充当
+运行期状态，也不能直接铸造任何 authority。SoS 先把其中唯一需要长期保留的事实归一化为
+有界 `BootGenerationBlueprint`：exact bundle/provenance digest、root role、direct
+StartAfter mask、四类 object digest、package digest，以及 mapping/handle/resident page/
+endpoint 的 checked resource requirements。blueprint 不复制 executable bytes、不保存磁盘
+offset、不保存 RawHandle/ObjectRef，也不是第二份策略权威；其所有字段仍由 exact bundle
+digest 统摄。
+
+随后只有一个 kernel-private `BootGenerationMaterialization` 事务可以消费 blueprint：
+
+```text
+SemanticVerified
+  -> BlueprintDerived
+  -> CapacityReserved          # generation/root/process/thread/AS/permit/page/object/handle 全量
+  -> RootsMaterialized         # 全部 Wired，仍不可调度/不可被 VU 观察
+  -> PmHandoffSealed           # non-PM staging + permit→exact PM table pin 同一内部提交
+  -> Active(PM Started)        # PM StartCommit 与 generation publication 同一线性化点
+  -> Active(root Ready mask) | Unhealthy
+```
+
+`CapacityReserved` 必须按最终随机 placement 预检页表页、resident backing、每页 attachment、
+Process/Thread/AddressSpace/LaunchAuthority/StartPermit 槽、InitialHandleTable 槽、Endpoint
+对象和审计记录；只统计 bundle bytes 或 mapping 数不构成容量证明。页复制、清零、seal、
+PTE 安装、AddressSpace seal、StartPrepare 和初始 grant staging 都发生在未发布 transaction
+内。任一步失败必须逆序撤销 attachment/PTE、scrub/recycle 私有页、D90-finalize 已创建 draft、
+归还全部 reservation，再使 generation slot 推进或退役；不能留下可重试的半物化 root。
+
+BootServiceSet 初始 grant 不走普通 VU `StartStageHandles`，也不伪造一个 live coordinator。
+各 object authority 根据已批准的完整 InitialHandlePlan 直接产生 opaque grant reservation；
+kernel 在同一 gate 内把 grant 安装到目标 root 的 unpublished staging、把 non-PM permit 从
+boot transaction 线性移入 exact PM InitialHandleTable，并把 permit 标成 PM-pinned。不存在
+“已经 staging 但仍可普通 Move”的可观察状态；PM 不获得临时超权 source handle，也不能
+更换 target slot/object/right/budget/depth。PM 自身的 commit 由 typed boot transaction
+作为唯一 genesis coordinator 执行，普通进程路径仍严格要求 process-local coordinator。
+
+PM StartCommit 是第一个公开点，并与 generation `Preparing -> Active`、PM root
+`Prepared -> Started` 在同一 kernel gate 提交。其余 BootServiceSet permit 的普通
+`StartCommit` 路由必须 fail closed；只有 generation gate 确认调用者是 exact PM、permit
+属于同一 generation/role、所有 direct StartAfter root 已提交 typed ReadyFact 后才进入
+D113 preflight。`Started` 不能替代 `Ready`。任一 required root 启动失败、死亡、Ready
+失败或 PM 死亡都把 M1 generation 单调推进到 `Unhealthy`，撤销未消费 permits 并进入受控
+重启；不原地重签 role、替换镜像或清零失败预算。

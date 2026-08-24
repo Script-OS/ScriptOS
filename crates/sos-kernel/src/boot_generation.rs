@@ -13,9 +13,11 @@ use shared::boot_bundle::{
 };
 use shared::boot_root::{
     BootExecutionContextPlan, BootHandleSourceKind, BootRootPlanError, InitialHandlePlanView,
-    RootImagePlanHeader, RootImagePlanView,
+    RootImageMappingKind, RootImagePlanHeader, RootImagePlanView, ROOT_PAGE_BYTES,
 };
 use shared::kernel_abi::KERNEL_ABI_REVISION;
+
+use crate::lifecycle::RootRoleId;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BootGenerationVerificationError {
@@ -74,6 +76,7 @@ pub enum BootGenerationVerificationError {
         root_index: u32,
         provider_index: u32,
     },
+    BlueprintCapacityExceeded,
 }
 
 impl From<BootBundleError> for BootGenerationVerificationError {
@@ -104,6 +107,81 @@ pub struct SemanticallyVerifiedBootBundle<'a> {
 impl<'a> SemanticallyVerifiedBootBundle<'a> {
     pub const fn authenticated(self) -> AuthenticatedBootBundle<'a> {
         self.authenticated
+    }
+}
+
+/// Runtime-normalized, authority-free facts retained after the boot buffer is revoked.
+///
+/// This value deliberately contains no bundle offsets, executable bytes, runtime object
+/// references, or locally minted BootGenerationId. The exact authenticated bundle digest remains
+/// the identity of the signed input; this snapshot only makes bounded preflight possible.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BootGenerationBlueprint {
+    pub bundle_digest: [u8; 32],
+    pub boot_attempt: u64,
+    pub physical_slot_generation: u64,
+    pub trust_policy_epoch: u64,
+    pub generation_sequence: u64,
+    pub root_count: u32,
+    pub pm_root_index: u32,
+    pub requirements: BootGenerationRequirements,
+    roots: [Option<BootRootBlueprint>; MAX_BOOT_ROOTS],
+}
+
+impl BootGenerationBlueprint {
+    pub fn root(self, index: usize) -> Option<BootRootBlueprint> {
+        self.roots.get(index).copied().flatten()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BootRootBlueprint {
+    pub root_index: u32,
+    pub role: RootRoleId,
+    /// Direct StartAfter edges. Bit N names root-table index N; transitive readiness is enforced by
+    /// the generation ledger, not expanded into this signed graph snapshot.
+    pub dependency_mask: u16,
+    pub root_image_plan_digest: [u8; 32],
+    pub execution_context_digest: [u8; 32],
+    pub initial_handle_plan_digest: [u8; 32],
+    pub root_image_bytes_digest: [u8; 32],
+    pub package_revision_digest: [u8; 32],
+    pub mapping_count: u32,
+    pub initial_handle_count: u32,
+    pub immutable_image_pages: u64,
+    pub private_image_pages: u64,
+    pub zeroed_private_pages: u64,
+}
+
+impl BootRootBlueprint {
+    pub const fn resident_pages(self) -> u64 {
+        self.immutable_image_pages + self.private_image_pages + self.zeroed_private_pages
+    }
+}
+
+/// Checked minimum demand derived from all canonical root plans.
+///
+/// Page-table pages and final virtual placement are intentionally absent: they depend on the
+/// locally selected randomized bases and must be added by the materializer's exact capacity
+/// reservation. Treating this value alone as a capacity permit is an architecture violation.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BootGenerationRequirements {
+    pub root_processes: u32,
+    pub root_threads: u32,
+    pub root_address_spaces: u32,
+    pub root_start_permits: u32,
+    pub root_launch_authorities: u32,
+    pub mapping_records: u32,
+    pub initial_handle_slots: u32,
+    pub endpoint_objects: u32,
+    pub immutable_image_pages: u64,
+    pub private_image_pages: u64,
+    pub zeroed_private_pages: u64,
+}
+
+impl BootGenerationRequirements {
+    pub const fn resident_pages(self) -> u64 {
+        self.immutable_image_pages + self.private_image_pages + self.zeroed_private_pages
     }
 }
 
@@ -316,6 +394,149 @@ pub fn verify_boot_root_plans<'a, P: BootRootPolicy>(
     }
     validate_endpoint_graph(view)?;
     Ok(SemanticallyVerifiedBootBundle { authenticated })
+}
+
+/// Normalize the exact signed root graph and its minimum resource demand before revoking the
+/// boot-reserved input buffer.
+///
+/// Semantic verification makes every parse below infallible for unchanged bytes, but this method
+/// still propagates structured failures instead of relying on that assumption across module
+/// boundaries. It does not reserve capacity or mint a generation identity.
+pub fn derive_boot_generation_blueprint(
+    semantic: SemanticallyVerifiedBootBundle<'_>,
+) -> Result<BootGenerationBlueprint, BootGenerationVerificationError> {
+    let authenticated = semantic.authenticated();
+    let view = authenticated.view();
+    let header = view.header();
+    let receipt = authenticated.receipt();
+    let mut roots = [None; MAX_BOOT_ROOTS];
+    let mut requirements = BootGenerationRequirements {
+        root_processes: header.root_count,
+        root_threads: header.root_count,
+        root_address_spaces: header.root_count,
+        root_start_permits: header.root_count,
+        root_launch_authorities: header.root_count,
+        ..BootGenerationRequirements::default()
+    };
+    let mut pm_root_index = None;
+
+    for root_index in 0..header.root_count as usize {
+        let root = view.root(root_index)?;
+        if root.is_pm_genesis() {
+            pm_root_index = Some(root_index as u32);
+        }
+        let image_plan = parse_image_plan(view, root_index)?;
+        let handles = parse_handle_plan(view, root_index)?;
+        let mut dependency_mask = 0u16;
+        for local in 0..root.dependency_count as usize {
+            let dependency = view.dependency(root.first_dependency as usize + local)?;
+            dependency_mask |= 1u16
+                .checked_shl(dependency)
+                .ok_or(BootGenerationVerificationError::BlueprintCapacityExceeded)?;
+        }
+
+        let mut immutable_image_pages = 0u64;
+        let mut private_image_pages = 0u64;
+        let mut zeroed_private_pages = 0u64;
+        for mapping_index in 0..image_plan.header().mapping_count as usize {
+            let mapping = image_plan.mapping(mapping_index).map_err(|error| {
+                BootGenerationVerificationError::RootPlan {
+                    root_index: root_index as u32,
+                    error,
+                }
+            })?;
+            let pages = mapping.memory_bytes / ROOT_PAGE_BYTES;
+            let counter = match mapping.kind {
+                RootImageMappingKind::SealedImage => &mut immutable_image_pages,
+                RootImageMappingKind::PrivateImage => &mut private_image_pages,
+                RootImageMappingKind::ZeroedPrivate | RootImageMappingKind::Stack => {
+                    &mut zeroed_private_pages
+                }
+            };
+            *counter = counter
+                .checked_add(pages)
+                .ok_or(BootGenerationVerificationError::BlueprintCapacityExceeded)?;
+        }
+
+        let mut endpoint_objects = 0u32;
+        for handle_index in 0..handles.header().entry_count as usize {
+            let intent = handles.intent(handle_index).map_err(|error| {
+                BootGenerationVerificationError::RootPlan {
+                    root_index: root_index as u32,
+                    error,
+                }
+            })?;
+            if intent.source_kind == BootHandleSourceKind::EndpointProvider {
+                endpoint_objects = endpoint_objects
+                    .checked_add(1)
+                    .ok_or(BootGenerationVerificationError::BlueprintCapacityExceeded)?;
+            }
+        }
+
+        checked_add_u32(
+            &mut requirements.mapping_records,
+            image_plan.header().mapping_count,
+        )?;
+        checked_add_u32(
+            &mut requirements.initial_handle_slots,
+            handles.header().entry_count,
+        )?;
+        checked_add_u32(&mut requirements.endpoint_objects, endpoint_objects)?;
+        checked_add_u64(
+            &mut requirements.immutable_image_pages,
+            immutable_image_pages,
+        )?;
+        checked_add_u64(&mut requirements.private_image_pages, private_image_pages)?;
+        checked_add_u64(&mut requirements.zeroed_private_pages, zeroed_private_pages)?;
+
+        let image_plan_object = view.object(root.root_image_plan_object as usize)?;
+        let context_object = view.object(root.execution_context_object as usize)?;
+        let handle_object = view.object(root.initial_handle_plan_object as usize)?;
+        let image_object = view.object(image_plan.header().root_image_bytes_object as usize)?;
+        roots[root_index] = Some(BootRootBlueprint {
+            root_index: root_index as u32,
+            role: RootRoleId::new(root.root_role_id)
+                .ok_or(BootGenerationVerificationError::BlueprintCapacityExceeded)?,
+            dependency_mask,
+            root_image_plan_digest: image_plan_object.digest,
+            execution_context_digest: context_object.digest,
+            initial_handle_plan_digest: handle_object.digest,
+            root_image_bytes_digest: image_object.digest,
+            package_revision_digest: image_plan.header().package_revision_digest,
+            mapping_count: image_plan.header().mapping_count,
+            initial_handle_count: handles.header().entry_count,
+            immutable_image_pages,
+            private_image_pages,
+            zeroed_private_pages,
+        });
+    }
+
+    Ok(BootGenerationBlueprint {
+        bundle_digest: receipt.bundle_digest(),
+        boot_attempt: receipt.boot_attempt(),
+        physical_slot_generation: receipt.physical_slot_generation(),
+        trust_policy_epoch: receipt.trust_policy_epoch(),
+        generation_sequence: receipt.generation_sequence(),
+        root_count: header.root_count,
+        pm_root_index: pm_root_index
+            .ok_or(BootGenerationVerificationError::BlueprintCapacityExceeded)?,
+        requirements,
+        roots,
+    })
+}
+
+fn checked_add_u32(target: &mut u32, value: u32) -> Result<(), BootGenerationVerificationError> {
+    *target = target
+        .checked_add(value)
+        .ok_or(BootGenerationVerificationError::BlueprintCapacityExceeded)?;
+    Ok(())
+}
+
+fn checked_add_u64(target: &mut u64, value: u64) -> Result<(), BootGenerationVerificationError> {
+    *target = target
+        .checked_add(value)
+        .ok_or(BootGenerationVerificationError::BlueprintCapacityExceeded)?;
+    Ok(())
 }
 
 fn parse_image_plan<'a>(
@@ -960,7 +1181,29 @@ mod tests {
         let bytes = semantic_bundle(true, true, 0x11, [0xA5; 32]);
         let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
         let semantic = verify_boot_root_plans(authenticated, &ALLOW_ROOTS).unwrap();
-        assert_eq!(semantic.authenticated().view().header().root_count, 2);
+        let blueprint = derive_boot_generation_blueprint(semantic).unwrap();
+        assert_eq!(blueprint.root_count, 2);
+        assert_eq!(blueprint.pm_root_index, 0);
+        assert_eq!(blueprint.generation_sequence, 9);
+        assert_eq!(blueprint.bundle_digest, bundle_digest(&bytes));
+        assert_eq!(blueprint.root(0).unwrap().role.raw(), 0x10);
+        assert_eq!(blueprint.root(0).unwrap().dependency_mask, 0);
+        assert_eq!(blueprint.root(1).unwrap().role.raw(), 0x11);
+        assert_eq!(blueprint.root(1).unwrap().dependency_mask, 1);
+        assert_eq!(blueprint.requirements.root_processes, 2);
+        assert_eq!(blueprint.requirements.root_threads, 2);
+        assert_eq!(blueprint.requirements.root_address_spaces, 2);
+        assert_eq!(blueprint.requirements.root_start_permits, 2);
+        assert_eq!(blueprint.requirements.root_launch_authorities, 2);
+        assert_eq!(blueprint.requirements.mapping_records, 4);
+        assert_eq!(blueprint.requirements.initial_handle_slots, 5);
+        assert_eq!(blueprint.requirements.endpoint_objects, 1);
+        assert_eq!(blueprint.requirements.immutable_image_pages, 4);
+        assert_eq!(blueprint.requirements.private_image_pages, 0);
+        assert_eq!(blueprint.requirements.zeroed_private_pages, 8);
+        assert_eq!(blueprint.requirements.resident_pages(), 12);
+        assert_ne!(blueprint.root(0).unwrap().root_image_plan_digest, [0; 32]);
+        assert_ne!(blueprint.root(1).unwrap().root_image_bytes_digest, [0; 32]);
     }
 
     #[test]
