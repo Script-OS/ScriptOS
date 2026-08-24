@@ -255,6 +255,20 @@ pub(crate) struct PreparedPageMap {
     attachment_index: usize,
 }
 
+/// address-space mutation gate 内对一个已发布 resident leaf 的精确撤销计划。
+/// prepare 只把 exact attachment 转为 Retiring，PTE 与 owner 事实仍然可见；
+/// commit 才以 PTE 失效为第一个发布动作，并在 shootdown 确认后归还 ledger/页表页。
+/// token 不实现 Copy/Clone，必须在同一 mutation gate 内 commit 或 abort。
+#[must_use = "a prepared resident unmap must be committed or aborted in the same mutation gate"]
+pub(crate) struct PreparedPageUnmap {
+    root: TableRef,
+    va: u64,
+    path: LeafPath,
+    resident: ResidentPageId,
+    pte: u64,
+    attachment_index: usize,
+}
+
 /// Device authority 为一个 device-only PTE attachment 铸造的 owner identity。
 /// 它只在内核 mutation gate 中流动，不是 Handle、wire 或物理地址。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -317,7 +331,7 @@ impl ResolvedDevicePage {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct LeafPath {
     root: usize,
     l2: usize,
@@ -371,6 +385,9 @@ impl LeafAttachment {
     /// location 的高位标识 prepare 已占用但尚未发布 PTE；实际 table/slot 仍在
     /// 低 25 位，因 table index 最大 u16、slot 只需 9 位。
     const RESERVED_BIT: u32 = 1 << 31;
+    /// PTE 仍 live，但 exact leaf 已被一个线性 unmap token 独占。
+    const RETIRING_BIT: u32 = 1 << 30;
+    const STATE_MASK: u32 = Self::RESERVED_BIT | Self::RETIRING_BIT;
     const EMPTY_LOCATION: u32 = u32::MAX;
     const EMPTY: Self = Self {
         owner: LeafOwner::Empty,
@@ -391,6 +408,10 @@ impl LeafAttachment {
         !self.is_empty() && self.location & Self::RESERVED_BIT != 0
     }
 
+    const fn is_retiring(self) -> bool {
+        !self.is_empty() && self.location & Self::RETIRING_BIT != 0
+    }
+
     const fn reserve(owner: LeafOwner, table: usize, slot: usize) -> Self {
         Self {
             owner,
@@ -399,14 +420,31 @@ impl LeafAttachment {
     }
 
     const fn publish(self) -> Self {
+        debug_assert!(self.is_reserved() && !self.is_retiring());
         Self {
             owner: self.owner,
-            location: self.location & !Self::RESERVED_BIT,
+            location: self.location & !Self::STATE_MASK,
+        }
+    }
+
+    const fn retire(self) -> Self {
+        debug_assert!(!self.is_empty() && !self.is_reserved() && !self.is_retiring());
+        Self {
+            owner: self.owner,
+            location: self.location | Self::RETIRING_BIT,
+        }
+    }
+
+    const fn resume(self) -> Self {
+        debug_assert!(self.is_retiring() && !self.is_reserved());
+        Self {
+            owner: self.owner,
+            location: self.location & !Self::STATE_MASK,
         }
     }
 
     const fn table(self) -> usize {
-        ((self.location & !Self::RESERVED_BIT) >> 9) as usize
+        ((self.location & !Self::STATE_MASK) >> 9) as usize
     }
 
     const fn slot(self) -> usize {
@@ -414,7 +452,7 @@ impl LeafAttachment {
     }
 
     const fn matches(self, table: usize, slot: usize) -> bool {
-        (self.location & !Self::RESERVED_BIT) == Self::location(table, slot)
+        (self.location & !Self::STATE_MASK) == Self::location(table, slot)
     }
 }
 
@@ -1178,12 +1216,131 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
     /// 拆除一个 4KiB leaf，并在 shootdown 完成后归还其驻留页身份。调用方
     /// 只能在成功返回后释放 page ref/charge；未映射 = 结构化错误。
     pub fn unmap_4k(&mut self, root: TableRef, va: u64) -> Result<ResidentPageId, VmError> {
-        let owner =
-            self.unmap_leaf_owned(root, va, |owner| matches!(owner, LeafOwner::Resident(_)))?;
-        match owner {
-            LeafOwner::Resident(resident) => Ok(resident),
-            _ => unreachable!("resident unmap preflight fixed owner domain"),
+        let resident = self.query_resident(root, va)?.ok_or(VmError::NotMapped)?;
+        let prepared = self.prepare_unmap_resident_4k(root, va, resident)?;
+        Ok(self.commit_prepared_unmap(prepared))
+    }
+
+    /// 精确 resident leaf 撤销的唯一可失败阶段。它同时核对 root/VA/PTE/
+    /// ResidentPageId/attachment slot，然后只将 ledger 状态转为 Retiring。
+    /// 用户可见 PTE 仍然 live，因而整批 prepare 失败可以逐项 abort，不会留下
+    /// 部分解映射。`expected` 禁止只凭 VA 撤销已换代的 resident 代际。
+    pub(crate) fn prepare_unmap_resident_4k(
+        &mut self,
+        root: TableRef,
+        va: u64,
+        expected: ResidentPageId,
+    ) -> Result<PreparedPageUnmap, VmError> {
+        if !expected.is_valid() {
+            return Err(VmError::InvalidResidentPage);
         }
+        let path = self.locate_leaf_path(root, va)?;
+        let pte = self.pages[path.leaf_table][path.l0];
+        if !leaf_pte_is_live(pte)? {
+            return Err(VmError::NotMapped);
+        }
+        let (attachment_index, attachment) = self
+            .leaf_attachment(path.leaf_table, path.l0)?
+            .ok_or(VmError::Corrupt)?;
+        if attachment.is_reserved() || attachment.is_retiring() {
+            return Err(VmError::Corrupt);
+        }
+        if attachment.owner != LeafOwner::Resident(expected) {
+            return Err(VmError::LeafOwnerMismatch);
+        }
+        self.leaf_attachments[attachment_index] = attachment.retire();
+        Ok(PreparedPageUnmap {
+            root,
+            va,
+            path,
+            resident: expected,
+            pte,
+            attachment_index,
+        })
+    }
+
+    /// 放弃尚未使 PTE 失效的撤销计划。exact PTE/owner/path 必须仍与
+    /// prepare 时一致；不符合说明突破了 address-space mutation gate。
+    pub(crate) fn abort_prepared_unmap(&mut self, prepared: PreparedPageUnmap) {
+        assert_eq!(
+            self.page_index(prepared.root),
+            Ok(prepared.path.root),
+            "prepared unmap root must remain exact"
+        );
+        assert_eq!(
+            self.locate_leaf_path(prepared.root, prepared.va),
+            Ok(prepared.path),
+            "prepared unmap path must remain exact"
+        );
+        assert_eq!(
+            self.pages[prepared.path.leaf_table][prepared.path.l0], prepared.pte,
+            "aborted resident PTE must remain unchanged"
+        );
+        let retiring = self.leaf_attachments[prepared.attachment_index];
+        assert!(
+            retiring.is_retiring()
+                && !retiring.is_reserved()
+                && retiring.owner == LeafOwner::Resident(prepared.resident)
+                && retiring.matches(prepared.path.leaf_table, prepared.path.l0),
+            "aborted resident unmap must retain its exact attachment"
+        );
+        self.leaf_attachments[prepared.attachment_index] = retiring.resume();
+    }
+
+    /// 已预备 resident leaf 的无失败提交。所有结构化校验都已在
+    /// prepare 完成；此处先撤 PTE/空 parent，完成 exact-hart shootdown，
+    /// 最后才归还 attachment 与页表页。闭包失败按 kernel fail-stop 处理。
+    pub(crate) fn commit_prepared_unmap(&mut self, prepared: PreparedPageUnmap) -> ResidentPageId {
+        assert_eq!(
+            self.page_index(prepared.root),
+            Ok(prepared.path.root),
+            "prepared unmap root must remain exact"
+        );
+        assert_eq!(
+            self.locate_leaf_path(prepared.root, prepared.va),
+            Ok(prepared.path),
+            "prepared unmap path must remain exact"
+        );
+        assert_eq!(
+            self.pages[prepared.path.leaf_table][prepared.path.l0], prepared.pte,
+            "prepared resident PTE must remain exact"
+        );
+        let retiring = self.leaf_attachments[prepared.attachment_index];
+        assert!(
+            retiring.is_retiring()
+                && !retiring.is_reserved()
+                && retiring.owner == LeafOwner::Resident(prepared.resident)
+                && retiring.matches(prepared.path.leaf_table, prepared.path.l0),
+            "committed resident unmap must retain its exact attachment"
+        );
+
+        self.pages[prepared.path.leaf_table][prepared.path.l0] = 0;
+        let free_leaf = self.table_is_empty(prepared.path.leaf_table)
+            && !self
+                .table_has_other_attachment(prepared.path.leaf_table, prepared.attachment_index)
+                .expect("prepared leaf attachment ledger must remain well-formed");
+        if free_leaf {
+            self.pages[prepared.path.mid][prepared.path.l1] = 0;
+        }
+        let free_mid = free_leaf
+            && self.table_is_empty(prepared.path.mid)
+            && !self
+                .table_has_leaf_attachment(prepared.path.mid)
+                .expect("prepared intermediate attachment ledger must remain well-formed");
+        if free_mid {
+            self.pages[prepared.path.root][prepared.path.l2] = 0;
+        }
+        self.shootdown(prepared.root, prepared.va, PAGE_SIZE);
+        self.leaf_attachments[prepared.attachment_index] = LeafAttachment::EMPTY;
+        if free_leaf {
+            self.free_page_storage(prepared.path.leaf_table)
+                .expect("prepared empty leaf table must be releasable after shootdown");
+        }
+        if free_mid {
+            self.free_page_storage(prepared.path.mid)
+                .expect("prepared empty intermediate table must be releasable after shootdown");
+        }
+        prepared.resident
     }
 
     /// 设备撤销路径专用。普通 pager/unmap 无法拆除 device-only PTE；必须同时
@@ -1211,6 +1368,9 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
         let (attachment_index, owner) = self
             .leaf_owner(path.leaf_table, path.l0)?
             .ok_or(VmError::Corrupt)?;
+        if self.leaf_attachments[attachment_index].is_retiring() {
+            return Err(VmError::Corrupt);
+        }
         if !owner_matches(owner) {
             return Err(VmError::LeafOwnerMismatch);
         }
@@ -1255,9 +1415,12 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
             return Err(VmError::NotMapped);
         }
         match self.leaf_owner(table, slot)? {
-            Some((_, LeafOwner::Resident(_))) => {}
+            Some((index, LeafOwner::Resident(_)))
+                if !self.leaf_attachments[index].is_retiring() => {}
             Some((_, LeafOwner::Device(_))) => return Err(VmError::LeafOwnerMismatch),
-            Some((_, LeafOwner::Empty)) | None => return Err(VmError::Corrupt),
+            Some((_, LeafOwner::Resident(_))) | Some((_, LeafOwner::Empty)) | None => {
+                return Err(VmError::Corrupt)
+            }
         }
         let gained_execute = perms.execute && entry & PTE_X == 0;
         self.pages[table][slot] = (entry & !PTE_PERM_MASK) | perms.pte_bits();
@@ -1808,6 +1971,7 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
         }
         if !attachment.owner.is_valid()
             || attachment.location == LeafAttachment::EMPTY_LOCATION
+            || (attachment.is_reserved() && attachment.is_retiring())
             || attachment.table() >= POOL_PAGES
             || attachment.slot() >= PT_ENTRIES
         {
@@ -2392,6 +2556,86 @@ mod tests {
         assert_eq!(core.query_perms(root, va), Ok(Some(RX)));
         assert_eq!(core.free_pages(), free - 2);
         assert_eq!(core.free_leaf_attachments(), free_attachments - 1);
+    }
+
+    #[test]
+    fn prepared_unmap_keeps_the_leaf_live_and_abort_restores_mutability() {
+        let mut core = Core::new();
+        let (root, _) = alloc_space(&mut core);
+        let va = 0x4000_0000;
+        let page = ResolvedResidentPage::for_test(0x510);
+        core.map_resident_4k(root, va, page, RW).unwrap();
+        let free_pages = core.free_pages();
+        let free_attachments = core.free_leaf_attachments();
+        let shootdowns = core.test_translation_closures();
+
+        let prepared = core.prepare_unmap_resident_4k(root, va, page.id).unwrap();
+        assert_eq!(core.query_perms(root, va), Ok(Some(RW)));
+        assert_eq!(core.query_resident(root, va), Ok(Some(page.id)));
+        assert_eq!(core.free_pages(), free_pages);
+        assert_eq!(core.free_leaf_attachments(), free_attachments);
+        assert_eq!(core.protect_4k(root, va, RX), Err(VmError::Corrupt));
+        assert_eq!(core.unmap_4k(root, va), Err(VmError::Corrupt));
+        assert!(matches!(
+            core.prepare_unmap_resident_4k(root, va, page.id),
+            Err(VmError::Corrupt)
+        ));
+
+        core.abort_prepared_unmap(prepared);
+        assert_eq!(core.test_translation_closures(), shootdowns);
+        core.protect_4k(root, va, RX).unwrap();
+        assert_eq!(core.query_perms(root, va), Ok(Some(RX)));
+    }
+
+    #[test]
+    fn prepared_unmap_is_generation_exact_and_commit_reclaims_the_path() {
+        let mut core = Core::new();
+        let (root, _) = alloc_space(&mut core);
+        let va = 0x4000_0000;
+        let page = ResolvedResidentPage::for_test(0x520);
+        core.map_resident_4k(root, va, page, RW).unwrap();
+        let free_pages = core.free_pages();
+        let free_attachments = core.free_leaf_attachments();
+        let wrong = ResolvedResidentPage::for_test(0x521);
+
+        assert!(matches!(
+            core.prepare_unmap_resident_4k(root, va, wrong.id),
+            Err(VmError::LeafOwnerMismatch)
+        ));
+        assert_eq!(core.query_resident(root, va), Ok(Some(page.id)));
+
+        let prepared = core.prepare_unmap_resident_4k(root, va, page.id).unwrap();
+        assert_eq!(core.commit_prepared_unmap(prepared), page.id);
+        assert_eq!(core.query_perms(root, va), Ok(None));
+        assert_eq!(core.free_pages(), free_pages + 2);
+        assert_eq!(core.free_leaf_attachments(), free_attachments + 1);
+    }
+
+    #[test]
+    fn a_batch_of_prepared_unmaps_reclaims_shared_tables_only_after_the_last_leaf() {
+        let mut core = Core::new();
+        let (root, _) = alloc_space(&mut core);
+        let first_va = 0x4000_0000;
+        let second_va = first_va + PAGE_SIZE;
+        let first_page = ResolvedResidentPage::for_test(0x530);
+        let second_page = ResolvedResidentPage::for_test(0x531);
+        core.map_resident_4k(root, first_va, first_page, RW)
+            .unwrap();
+        core.map_resident_4k(root, second_va, second_page, RW)
+            .unwrap();
+        let free_pages = core.free_pages();
+
+        let first = core
+            .prepare_unmap_resident_4k(root, first_va, first_page.id)
+            .unwrap();
+        let second = core
+            .prepare_unmap_resident_4k(root, second_va, second_page.id)
+            .unwrap();
+        assert_eq!(core.commit_prepared_unmap(second), second_page.id);
+        assert_eq!(core.free_pages(), free_pages);
+        assert_eq!(core.query_resident(root, first_va), Ok(Some(first_page.id)));
+        assert_eq!(core.commit_prepared_unmap(first), first_page.id);
+        assert_eq!(core.free_pages(), free_pages + 2);
     }
 
     #[test]
