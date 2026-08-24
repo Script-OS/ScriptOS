@@ -873,15 +873,22 @@ mod tests {
     use crate::{
         boot_generation_ledger::{
             boot_pm_handoff_digest, boot_root_input_digest, BootCapacityReservationReceipt,
-            BootGenerationLedger, BootGenerationLedgerError, BootGenerationPhase,
-            BootGenerationRollbackReceipt, BootGenerationUnhealthyReason, BootPmHandoffReceipt,
-            BootRootMaterializationReceipt, BootRootReadyFailureReceipt, BootRootReadyReceipt,
+            BootGenerationLedger, BootGenerationLedgerError, BootGenerationMaterialization,
+            BootGenerationPhase, BootGenerationRollbackReceipt, BootGenerationUnhealthyReason,
+            BootPmHandoffReceipt, BootRootMaterializationReceipt, BootRootReadyFailureReceipt,
+            BootRootReadyReceipt,
         },
+        boot_layout::{
+            prepare_boot_root_layout, BootLayoutDomain, BootLayoutEntropyDecision,
+            BootLayoutEntropyError, BootLayoutEntropySource, BootLayoutPolicy, BootRootLayoutPlan,
+        },
+        boot_materializer::{BootMaterializerError, BootMemoryObjectSource, BootRootMaterializer},
         capability::{HandleTable, ObjectRef, MAX_HANDLES_PER_PROCESS},
         lifecycle::{
-            AddressSpaceId, BoundExecutionContext, ExitOperationId, InitialGrantDigest,
-            LaunchOperationId, LifecycleEpoch, PackageInstanceId, PermitIssuer, StartFact,
-            TerminationActor, TerminationCause, TerminationFact, WorkspaceId,
+            AddressSpaceId, BoundExecutionContext, ExecutionSubject, ExitOperationId,
+            InitialGrantDigest, LaunchOperationId, LifecycleEpoch, MappingObjectKind,
+            PackageInstanceId, PageShareMode, PermitIssuer, StartFact, TerminationActor,
+            TerminationCause, TerminationFact, WorkspaceId,
         },
     };
     use shared::boot_bundle::{
@@ -899,6 +906,7 @@ mod tests {
     };
     use shared::kernel_abi::HandleType;
     use shared::kernel_abi::{ExecutionClass, TrapAbiClass};
+    use std::mem::MaybeUninit;
     use std::vec;
     use std::vec::Vec;
 
@@ -1494,6 +1502,199 @@ mod tests {
 
     fn object(kind: HandleType, slot: u32) -> ObjectRef {
         ObjectRef::new(kind, slot, 1).unwrap()
+    }
+
+    struct DegradedBootEntropy;
+
+    impl BootLayoutEntropySource for DegradedBootEntropy {
+        fn decide(
+            &mut self,
+            _domain: BootLayoutDomain,
+        ) -> Result<BootLayoutEntropyDecision, BootLayoutEntropyError> {
+            Ok(BootLayoutEntropyDecision::DegradedNoEntropy)
+        }
+    }
+
+    fn materializer<const OBJECTS: usize>(
+        transaction: &BootGenerationMaterialization<'_, '_>,
+    ) -> Result<BootRootMaterializer<OBJECTS>, BootMaterializerError> {
+        let mut out = MaybeUninit::uninit();
+        BootRootMaterializer::init_from_transaction(&mut out, transaction)?;
+        // SAFETY: successful initialization writes every field in place.
+        Ok(unsafe { out.assume_init() })
+    }
+
+    fn root_layout(
+        transaction: &BootGenerationMaterialization<'_, '_>,
+        root_index: usize,
+    ) -> BootRootLayoutPlan {
+        let blueprint = transaction.blueprint();
+        let root = transaction.root(root_index).unwrap();
+        prepare_boot_root_layout(
+            transaction.generation(),
+            blueprint.bundle_digest,
+            AddressSpaceId::new(10 + root_index as u32, 1).unwrap(),
+            1,
+            BootLayoutPolicy::new(0x0000_4000_0000, 0x0000_8000_0000, 0x100).unwrap(),
+            root,
+            &mut DegradedBootEntropy,
+        )
+        .unwrap()
+    }
+
+    fn root_context(
+        transaction: &BootGenerationMaterialization<'_, '_>,
+        root_index: usize,
+    ) -> BoundExecutionContext {
+        let root = transaction.blueprint().root(root_index).unwrap();
+        BoundExecutionContext {
+            subject: ExecutionSubject::BootRoot {
+                generation: transaction.generation(),
+                role: root.role,
+            },
+            workspace: WorkspaceId::new(7).unwrap(),
+            package_instance: PackageInstanceId::new(100 + root_index as u64).unwrap(),
+            process: object(HandleType::Process, 20 + root_index as u32),
+        }
+    }
+
+    #[test]
+    fn boot_materializer_mints_one_object_per_mapping_in_canonical_commit_order() {
+        let bytes = semantic_bundle(true, true, 0x11, [0xA5; 32]);
+        let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
+        let semantic = verify_boot_root_plans(authenticated, &ALLOW_ROOTS).unwrap();
+        let source =
+            prepare_boot_generation_materialization(semantic, source_lease(&bytes)).unwrap();
+        let mut ledger = BootGenerationLedger::new();
+        let transaction = ledger.begin(source).unwrap();
+
+        assert!(matches!(
+            materializer::<3>(&transaction),
+            Err(BootMaterializerError::CapacityExceeded)
+        ));
+        let mut materializer = materializer::<4>(&transaction).unwrap();
+        let root0_layout = root_layout(&transaction, 0);
+        let root1_layout = root_layout(&transaction, 1);
+
+        // Preparation is effect-free and may be scheduled out of order. Identity allocation may
+        // not: an out-of-order commit fails without leaving an allocated record behind.
+        let root1 = materializer
+            .prepare_root(
+                &transaction,
+                1,
+                &root1_layout,
+                root_context(&transaction, 1),
+            )
+            .unwrap();
+        assert_eq!(
+            materializer.commit_root(root1).unwrap_err(),
+            BootMaterializerError::WrongRoot
+        );
+        assert_eq!(materializer.record(1, 0), None);
+
+        let root0 = materializer
+            .prepare_root(
+                &transaction,
+                0,
+                &root0_layout,
+                root_context(&transaction, 0),
+            )
+            .unwrap();
+        let root0_receipt = materializer.commit_root(root0).unwrap();
+        assert_eq!(root0_receipt.first_object_slot(), 0);
+        assert_eq!(root0_receipt.object_count(), 2);
+        assert_eq!(
+            materializer.complete_object_registry().unwrap_err(),
+            BootMaterializerError::WrongPhase
+        );
+
+        let root1 = materializer
+            .prepare_root(
+                &transaction,
+                1,
+                &root1_layout,
+                root_context(&transaction, 1),
+            )
+            .unwrap();
+        let root1_receipt = materializer.commit_root(root1).unwrap();
+        assert_eq!(root1_receipt.first_object_slot(), 2);
+        assert_eq!(root1_receipt.object_count(), 2);
+        assert_ne!(
+            root0_receipt.security_scope(),
+            root1_receipt.security_scope()
+        );
+
+        let root0_code = materializer.record(0, 0).unwrap();
+        let root0_stack = materializer.record(0, 1).unwrap();
+        let root1_code = materializer.record(1, 0).unwrap();
+        assert_eq!(
+            (root0_code.root_index(), root0_code.mapping_index()),
+            (0, 0)
+        );
+        assert_eq!(
+            (root0_stack.root_index(), root0_stack.mapping_index()),
+            (0, 1)
+        );
+        assert_eq!(root0_code.security_scope(), root0_stack.security_scope());
+        assert_ne!(root0_code.object(), root0_stack.object());
+        assert_ne!(root0_code.object(), root1_code.object());
+        assert_ne!(root0_code.mapping(), root0_stack.mapping());
+        assert_eq!(root0_code.kind(), MappingObjectKind::SealedPackage);
+        assert_eq!(root0_code.share(), PageShareMode::ReadBorrowed);
+        assert!(matches!(
+            root0_code.source(),
+            BootMemoryObjectSource::RootImageSlice { .. }
+        ));
+        assert_eq!(root0_stack.kind(), MappingObjectKind::Stack);
+        assert_eq!(root0_stack.share(), PageShareMode::Private);
+        assert_eq!(root0_stack.source(), BootMemoryObjectSource::ZeroFill);
+
+        let registry = materializer.complete_object_registry().unwrap();
+        assert_eq!(registry.object_count(), 4);
+        assert_ne!(registry.registry_digest(), [0; 32]);
+        let rollback = materializer.abort_object_registry().unwrap();
+        assert_eq!(rollback.released_objects(), 4);
+        assert_eq!(materializer.record(0, 0), None);
+        assert_eq!(
+            materializer.abort_object_registry().unwrap_err(),
+            BootMaterializerError::WrongPhase
+        );
+    }
+
+    #[test]
+    fn boot_materializer_rejects_unbound_context_and_cross_root_layout() {
+        let bytes = semantic_bundle(true, true, 0x11, [0xA5; 32]);
+        let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
+        let semantic = verify_boot_root_plans(authenticated, &ALLOW_ROOTS).unwrap();
+        let source =
+            prepare_boot_generation_materialization(semantic, source_lease(&bytes)).unwrap();
+        let mut ledger = BootGenerationLedger::new();
+        let transaction = ledger.begin(source).unwrap();
+        let materializer = materializer::<4>(&transaction).unwrap();
+        let root0_layout = root_layout(&transaction, 0);
+        let root1_layout = root_layout(&transaction, 1);
+
+        assert!(matches!(
+            materializer.prepare_root(
+                &transaction,
+                0,
+                &root0_layout,
+                BoundExecutionContext {
+                    workspace: WorkspaceId::new(8).unwrap(),
+                    ..root_context(&transaction, 0)
+                },
+            ),
+            Err(BootMaterializerError::InvalidContext)
+        ));
+        assert!(matches!(
+            materializer.prepare_root(
+                &transaction,
+                0,
+                &root1_layout,
+                root_context(&transaction, 0),
+            ),
+            Err(BootMaterializerError::InvalidLayout)
+        ));
     }
 
     fn capacity_receipt(

@@ -631,6 +631,16 @@ pub struct MemoryObjectId {
     pub generation: u32,
 }
 
+impl MemoryObjectId {
+    pub const fn new(slot: u32, generation: u32) -> Option<Self> {
+        if generation == 0 {
+            None
+        } else {
+            Some(Self { slot, generation })
+        }
+    }
+}
+
 /// MM 权威铸造的 security-scope identity；它与 workspace identity 分离。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SecurityScopeId(u64);

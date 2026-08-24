@@ -970,6 +970,17 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   receipt 从“非零即可”收紧为 exact equality，过量预留也不能冒充一对一对象 registry。
   该切片仍只声明 signed intent/容量下界，尚未铸造运行期 handoff permit、MemoryObject 或
   MM import receipt；不得把 schema 通过解释为 materializer/handoff 已完成。
+- **Progress（2026-08-24，boot object-domain registry）**：kernel-private
+  `BootRootMaterializer` 已加入单 generation、原地初始化的 object-domain registry。它只从
+  持有 exact source lease 的 `BootGenerationMaterialization` 内部按 root index 取得 source，
+  effect-free prepare 可以乱序，MemoryObject/MappingId/SecurityScope 的 commit 则严格按
+  root index、mapping index 单调铸造。M1 对每条 RootImageMapping 恰好建立一个对象、每个
+  root 一个独立 security scope，并固定 source slice/zero-fill、kind/share、workspace 与
+  ChargeOwner；容量不足、跨 root layout、身份漂移和乱序 commit 均在产生对象前拒绝，
+  pre-handoff abort 只提供整代逆序回滚。该模块刻意不能签发联合 capacity、resident、PTE、
+  InitialLayoutSeal 或 handoff receipt；下一切片必须先把 HiveBase backing、真实
+  `ResidentPageAuthority`、MappingRecord/VS PTE 与 lifecycle reservation 纳入同一 composite，
+  不能把 object-domain complete 解释成 `RootsMaterialized`。
 - **Progress（2026-08-21，M1 形态重置）**：D114 已恢复 PM-first：BootGeneration bundle/RootImagePlan 来自 raw disk 受保护 boot slot，kernel verifier 准备 pager-exempt Wired roots 但只先提交 PM；PM initial table 持有其余 exact StartPermits 并按 DAG消费。root 数量不硬编码，QEMU loader 不再提供 bytes。M1 root 失败使 generation unhealthy→受控重启；原地 restart/role lease/multi-generation 后置。
 - **Depends on**：LIFE-1、MM-1、HiveBase boot-only block reader。
 - **Goal**：实现受限 boot-only raw-slot 读取、bundle 验证、BootGenerationId、PM genesis commit、任意有界 RootProcessSpec 的 Wired AddressSpace/stack、PM initial StartPermit set 和 exact StartAfter DAG；BOOT-1 只实现角色无关机制，不实现各 root 服务。C3/C5 集成 bundle 再分别加入 Package/Identity/Credential/Entropy/assembler roots 和交互 Terminal Provider。正式 block driver Ready 后撤销 boot reader。
