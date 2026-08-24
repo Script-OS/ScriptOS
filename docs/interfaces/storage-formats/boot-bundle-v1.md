@@ -231,6 +231,13 @@ object 长度 exact 128 bytes：
 运行期 handle/identity。SYSTEM workspace/policy 字段仍必须被 machine boot policy 接受，
 签名本身不等于无限资源授权。
 
+同样地，bundle 不保存绝对启动 deadline。machine `BootRootPolicy` 在语义验证时为每个
+exact root 批准一个非零、有限的 `launch_timeout_ticks`，该相对值进入本地
+`BootGenerationBlueprint` 和 root input digest。materializer 随后只从受信
+BootMonotonic gateway 取得一次 exact `(ticks, clock_epoch)`，以 checked-add 生成各 root
+LaunchAuthority 的绝对 deadline；溢出、时钟 epoch 变化或缺少 policy 输出都使整代失败。
+磁盘 timestamp、PM 自报 `now` 或“bootstrap 永不过期”都不能替代这条链。
+
 ### 2.7 InitialHandlePlan object
 
 该对象描述 signed **grant intents**，不是 RawHandle/ObjectRef 表。header 64 bytes，随后

@@ -181,6 +181,14 @@ authority 只能派生 `User`，BootServiceSet authority 只能派生与自身 e
 铸造，不能直接采用磁盘整数。`ExecutionContext`、CallContext、ChargeOwner 和审计事实
 都保存这个 typed subject，provider 不得把 `BootRoot` 强转成 UserId 后复用用户策略。
 
+这里的 `PackageInstanceId` 也不是机器全局裸编号。安全域是
+`(ExecutionSubject, WorkspaceId, PackageInstanceId)`：boot materializer 在已经占住 exact
+Process 槽之后，按 canonical root 顺序从 1 开始做 generation-local 单调分配，并立即把它
+绑定到 exact `BootRoot` subject、SYSTEM workspace、reserved Process 与
+`root_input_digest`。因此它既不能由 root index/role 的磁盘整数冒充，也不需要把一份机器级
+PackageInstance 高水位移交给 runtime assembler。普通 workspace 在自己的 subject/workspace
+域中独立分配；任何只保存裸 `PackageInstanceId` 的授权接口都属于不完整身份。
+
 assembler 的控制面与 AddressSpace 内部状态分别推进：
 
 ```text
@@ -514,6 +522,15 @@ RawHandle 或任何可供 PM/VU 观察的 StartPermit。普通 lifecycle query�
 StartCommit、exit 和 wait 路径必须对它 fail-closed。boot 不得为了复用普通 StartPrepare 而伪造
 caller Process、PM HandleTable 或 GrantSnapshot；唯一目标 InitialHandleTable 已经随真实 Process
 槽被排他占住，后续 boot-only staging 只能在线性消费这些 exact reservation 时填充它。
+
+Boot root 的 LaunchAuthority deadline 也不能从 bundle 或 PM 补造。语义验证时，machine
+`BootRootPolicy` 为每个 exact `(root index, role)` 返回非零的相对
+`launch_timeout_ticks`，并把它固定进 blueprint/root-input digest。全部 layout seal 完成后，
+materializer 从唯一受信 BootMonotonic producer 取得同一份 `(now, clock_epoch)`，再对每个
+root 执行 `now.ticks.checked_add(timeout)`；任一溢出或 producer 失败都发生在第一个
+`BootReserved -> Prepared` mutation 以前。生成的绝对 deadline 进入 root-specific
+LaunchAuthority，后续 StartCommit 继续走普通 authority generation、revocation、ClockEpoch、
+deadline 与 ABI/class 重查，不设置无限期限，也不增加 bootstrap 跳过检查的分支。
 
 这里的 capacity 不是一个“我看过 free count，应该够用”的数字回执，而是各 authority 中
 已经被当前 generation 占住的真实槽。最小实现固定为四类线性 reservation：

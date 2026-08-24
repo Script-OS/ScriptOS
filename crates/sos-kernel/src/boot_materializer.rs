@@ -32,11 +32,11 @@ use crate::{
         AddressSpaceId, AddressSpacePhase, AssemblyRevision, BootGenerationId,
         BoundExecutionContext, ChargeOwner, ExecutionSubject, InitialLayoutSeal,
         InitialMappingPopulation, InitialPagerMode, LaunchOperationId, MappingId,
-        MappingObjectBinding, MappingObjectKind, MappingRecord, MemoryObjectId, PageShareMode,
-        PreparedBootLaunchCapacity, PreparedBootLayoutRollback, PreparedInitialLayoutSeal,
-        PreparedInitialMapping, PreparedInitialMappingRemoval, PreparedMappingSlot,
-        ProcessHandleTableAccess, ProcessPublicationAccess, RootRoleId, SecurityScopeId,
-        StartCommitAuthority, WorkspaceId,
+        MappingObjectBinding, MappingObjectKind, MappingRecord, MemoryObjectId, PackageInstanceId,
+        PageShareMode, PreparedBootLaunchCapacity, PreparedBootLayoutRollback,
+        PreparedInitialLayoutSeal, PreparedInitialMapping, PreparedInitialMappingRemoval,
+        PreparedMappingSlot, ProcessHandleTableAccess, ProcessPublicationAccess, RootRoleId,
+        SecurityScopeId, StartCommitAuthority, WorkspaceId,
     },
     vm,
 };
@@ -427,6 +427,9 @@ pub(crate) struct BootRootMaterializer<
     source_lease_epoch: u64,
     phase: BootMaterializerPhase,
     root_launch_capacity: [MaybeUninit<PreparedBootLaunchCapacity>; MAX_BOOT_ROOTS],
+    /// Locally minted package identity is meaningful only together with this exact
+    /// `(BootRoot subject, SYSTEM workspace)` and never comes from a disk integer.
+    root_contexts: [Option<BoundExecutionContext>; MAX_BOOT_ROOTS],
     root_address_spaces: [Option<AddressSpaceId>; MAX_BOOT_ROOTS],
     owned_address_space_count: usize,
     reserved_launch_count: usize,
@@ -473,6 +476,7 @@ pub(crate) struct BootRootMaterializer<
     next_root_index: u32,
     next_mapping_id: u64,
     next_security_scope_id: u64,
+    next_package_instance_id: u64,
 }
 
 impl<const OBJECTS: usize, const PAGES: usize> Drop for BootRootMaterializer<OBJECTS, PAGES> {
@@ -512,6 +516,7 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
                 .write(BootMaterializerPhase::LifecycleCapacityOpen);
             core::ptr::addr_of_mut!((*this).root_launch_capacity)
                 .write([const { MaybeUninit::uninit() }; MAX_BOOT_ROOTS]);
+            core::ptr::addr_of_mut!((*this).root_contexts).write([None; MAX_BOOT_ROOTS]);
             core::ptr::addr_of_mut!((*this).root_address_spaces).write([None; MAX_BOOT_ROOTS]);
             core::ptr::addr_of_mut!((*this).owned_address_space_count).write(0);
             core::ptr::addr_of_mut!((*this).reserved_launch_count).write(0);
@@ -572,6 +577,7 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
             core::ptr::addr_of_mut!((*this).next_root_index).write(0);
             core::ptr::addr_of_mut!((*this).next_mapping_id).write(1);
             core::ptr::addr_of_mut!((*this).next_security_scope_id).write(1);
+            core::ptr::addr_of_mut!((*this).next_package_instance_id).write(1);
         }
         Ok(())
     }
@@ -638,6 +644,14 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
         {
             return Err(BootMaterializerError::InvalidLayout);
         }
+        let workspace = WorkspaceId::new(root.execution_context.system_workspace_id)
+            .ok_or(BootMaterializerError::InvalidContext)?;
+        let package_instance = PackageInstanceId::new(self.next_package_instance_id)
+            .ok_or(BootMaterializerError::NamespaceExhausted)?;
+        let next_package_instance_id = self
+            .next_package_instance_id
+            .checked_add(1)
+            .ok_or(BootMaterializerError::NamespaceExhausted)?;
 
         // 从这一行起，materializer 已接管 exact Building AS；即使后续 authority
         // reserve 失败，也不把 AS 所有权退回给调用方，而是只允许整代 abort。
@@ -656,6 +670,17 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
             }
         };
         debug_assert_eq!(prepared.address_space(), address_space);
+        let context = BoundExecutionContext {
+            subject: ExecutionSubject::BootRoot {
+                generation: self.generation,
+                role: root.blueprint.role,
+            },
+            workspace,
+            package_instance,
+            process: prepared.process(),
+        };
+        self.next_package_instance_id = next_package_instance_id;
+        self.root_contexts[root_index] = Some(context);
         self.root_launch_capacity[root_index].write(prepared);
         self.reserved_launch_count += 1;
         if self.reserved_launch_count == self.blueprint.root_count as usize {
@@ -886,7 +911,6 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
         transaction: &BootGenerationMaterialization<'_, '_>,
         root_index: usize,
         layout: &BootRootLayoutPlan,
-        context: BoundExecutionContext,
     ) -> Result<PreparedBootRootObjects, BootMaterializerError> {
         if self.phase != BootMaterializerPhase::ObjectRegistryOpen {
             return Err(BootMaterializerError::WrongPhase);
@@ -918,6 +942,8 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
         {
             return Err(BootMaterializerError::InvalidLayout);
         }
+        let context =
+            self.root_contexts[root_index].ok_or(BootMaterializerError::InvalidContext)?;
         validate_context(self.generation, root, context)?;
 
         let mut objects = [None; MAX_ROOT_IMAGE_MAPPINGS];
@@ -1923,6 +1949,7 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
         self.release_root_lifecycle_capacity(lifecycle, resident)?;
         self.root_scopes = [None; MAX_BOOT_ROOTS];
         self.root_receipts = [None; MAX_BOOT_ROOTS];
+        self.root_contexts = [None; MAX_BOOT_ROOTS];
         self.root_layout_digests = [None; MAX_BOOT_ROOTS];
         self.root_layout_generations = [None; MAX_BOOT_ROOTS];
         self.root_entropy_quality = [None; MAX_BOOT_ROOTS];
@@ -2214,6 +2241,7 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
         self.release_root_lifecycle_capacity(lifecycle, resident)?;
         self.root_scopes = [None; MAX_BOOT_ROOTS];
         self.root_receipts = [None; MAX_BOOT_ROOTS];
+        self.root_contexts = [None; MAX_BOOT_ROOTS];
         self.root_layout_digests = [None; MAX_BOOT_ROOTS];
         self.root_layout_generations = [None; MAX_BOOT_ROOTS];
         self.root_entropy_quality = [None; MAX_BOOT_ROOTS];
@@ -2307,6 +2335,17 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
             .flatten()
             .copied()
             .find(|record| record.root_index == root_index && record.mapping_index == mapping_index)
+    }
+
+    pub(crate) fn root_context(
+        &self,
+        root_index: u32,
+    ) -> Result<BoundExecutionContext, BootMaterializerError> {
+        let index = root_index as usize;
+        if index >= self.blueprint.root_count as usize {
+            return Err(BootMaterializerError::WrongRoot);
+        }
+        self.root_contexts[index].ok_or(BootMaterializerError::WrongPhase)
     }
 
     fn root_address_space(&self, root_index: u32) -> Result<AddressSpaceId, BootMaterializerError> {

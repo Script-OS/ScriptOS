@@ -1062,6 +1062,15 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   到完整 12 页/4 mapping/4 object 回执。当前边界是 `LayoutsSealed`；下一切片必须把 actual
   Process/Thread/LaunchAuthority/StartPermit/InitialHandleTable draft 纳入同一 materializer journal，
   生成联合 root receipt 并消费 source lease，完成前仍不是 `RootsMaterialized`。
+- **Progress（2026-08-25，boot identity/deadline policy projection）**：
+  `PackageInstanceId` 已定稿为 `(ExecutionSubject, WorkspaceId)` 域内身份，不再要求机器全局
+  唯一；materializer 在 canonical root lifecycle capacity 成功后，使用 actual reserved
+  Process 与 signed SYSTEM workspace 铸造 generation-local package id，object/charge context
+  不再接受调用方传入的伪 Process/任意 package。`BootRootPolicy` 同时必须为每个 root 返回
+  非零相对 `launch_timeout_ticks`，该值进入 blueprint 与 `BootRootInput v2` digest；后续 sealed
+  draft gate 只能从 trusted BootMonotonic snapshot checked-add 出绝对 deadline。当前代码已闭合
+  semantic projection 与真实 context 铸造，尚未提交 `BootReserved -> Prepared` lifecycle draft，
+  因而仍不能声称 root receipt/StartPermit 已形成。
 - **Progress（2026-08-25，source-release 线性化纠正）**：ledger 不再在最后一份逐 root
   receipt 入账时提前标记 `RootsMaterialized`。正式顺序固定为
   `CapacityReserved -> RootReceiptsComplete -> SourceReleasePending -> RootsMaterialized`：

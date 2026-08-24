@@ -7,7 +7,11 @@
 
 ### 2.12.1 包不是封闭的应用类型
 
-`PackageId` 表示逻辑包身份，`PackageRevision` 表示经内容 hash 固定的不可变版本；`PackageInstanceId` 由 PackageRevision、DependencyBindings 和 realm policy 确定。包不使用“命令/图形应用/服务/资源包”互斥枚举，而由下列可组合内容特征描述：
+`PackageId` 表示逻辑包身份，`PackageRevision` 表示经内容 hash 固定的不可变版本；`PackageInstanceId` 由 PackageRevision、DependencyBindings 和 realm policy 确定。它不是机器全局 principal，只有和 exact `ExecutionSubject + WorkspaceId` 放在一起才有身份含义。普通 assembler 在自己的 workspace/subject 域中分配，BootServiceSet 则由 boot transaction 在 exact `(BootGenerationId, RootRoleId, SYSTEM WorkspaceId)` 域中按 canonical root 顺序本地铸造。两个域出现相同数值不表示同一个包实例，也不能只拿一个裸 `PackageInstanceId` 做授权、配额或审计关联。
+
+Boot root 的 closed-world dependency/realm 事实由它的 `root_input_digest` 固定：其中已经包含 exact package revision、StartAfter、image/context/initial-handle plan。运行期 ID 只是在这些事实全部通过后分配的本地名字，不从磁盘整数产生，也不截断 digest。普通 workspace 仍使用 committed AssemblyRevision 中的 PackageRevision、DependencyBindings 与 realm policy；boot 的局部铸造不能变成绕过 assembler 的通用包注册入口。
+
+包不使用“命令/图形应用/服务/资源包”互斥枚举，而由下列可组合内容特征描述：
 
 | 特征 | 含义 |
 |---|---|
@@ -52,4 +56,3 @@ Package Store 是 dedicated SYSTEM control workspace 中的高信任 VU 服务�
 - **workspace boot generation**：SoS kernel、BootServiceSet、PM、最小 block/store client、bootstrap assembler，以及 SYSTEM control workspace 中的 bootstrap Package Store，签名且不可变；更新产生新 generation，经重启切换，旧 generation 保留用于 rollback。
 
 运行期只允许用户态 package/assembly 重装配，不替换正在运行的 SoS kernel。bootstrap Package Store 可以在验证 persistent store 后把服务移交给受信任的较新 runtime Package Store，但移交双方、对象版本和恢复入口都属于 boot generation 契约。persistent store 不可用或校验失败时，系统进入显式 recovery workspace，不能静默退回 RAM store 并伪装成正常启动。
-

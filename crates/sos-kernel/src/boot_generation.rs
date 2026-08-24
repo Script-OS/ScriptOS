@@ -59,6 +59,9 @@ pub enum BootGenerationVerificationError {
     HandlePlanPolicyDenied {
         root_index: u32,
     },
+    LaunchTimeoutPolicyDenied {
+        root_index: u32,
+    },
     InvalidRootStartPermit {
         root_index: u32,
     },
@@ -113,6 +116,7 @@ pub struct AuthenticatedBootBundle<'a> {
 #[derive(Debug)]
 pub struct SemanticallyVerifiedBootBundle<'a> {
     authenticated: AuthenticatedBootBundle<'a>,
+    launch_timeout_ticks: [u64; MAX_BOOT_ROOTS],
 }
 
 impl<'a> SemanticallyVerifiedBootBundle<'a> {
@@ -222,6 +226,10 @@ pub struct BootRootBlueprint {
     pub initial_handle_plan_digest: [u8; 32],
     pub root_image_bytes_digest: [u8; 32],
     pub package_revision_digest: [u8; 32],
+    /// Machine policy approved relative BootMonotonic ceiling. The materializer snapshots one
+    /// trusted clock epoch and checked-adds this value; it is never interpreted as an absolute
+    /// disk-provided deadline.
+    pub launch_timeout_ticks: u64,
     pub mapping_count: u32,
     pub initial_handle_count: u32,
     pub immutable_image_pages: u64,
@@ -291,6 +299,11 @@ pub trait BootRootPolicy {
         root_role_id: u64,
         plan: InitialHandlePlanView<'_>,
     ) -> bool;
+
+    /// Return the finite relative BootMonotonic launch window approved for this exact root.
+    /// `None` and zero fail semantic verification. Absolute time is deliberately unavailable at
+    /// this boundary: it is supplied later by the trusted materialization gate.
+    fn launch_timeout_ticks(&self, root_index: u32, root_role_id: u64) -> Option<u64>;
 
     /// Approve the one root role that may receive the bootstrap memory authority transfer.
     /// Generic verification proves global uniqueness and excludes PM; machine policy supplies
@@ -367,6 +380,7 @@ pub fn verify_boot_root_plans<'a, P: BootRootPolicy>(
     }
     let mut root_permits = [false; MAX_BOOT_ROOTS];
     let mut memory_handoff_root = None;
+    let mut launch_timeout_ticks = [0u64; MAX_BOOT_ROOTS];
 
     for root_index in 0..header.root_count as usize {
         let root = view.root(root_index)?;
@@ -423,6 +437,13 @@ pub fn verify_boot_root_plans<'a, P: BootRootPolicy>(
                 root_index: root_index as u32,
             });
         }
+        let timeout = policy
+            .launch_timeout_ticks(root_index as u32, root.root_role_id)
+            .filter(|ticks| *ticks != 0)
+            .ok_or(BootGenerationVerificationError::LaunchTimeoutPolicyDenied {
+                root_index: root_index as u32,
+            })?;
+        launch_timeout_ticks[root_index] = timeout;
         for handle_index in 0..handles.header().entry_count as usize {
             let intent = handles.intent(handle_index).map_err(|error| {
                 BootGenerationVerificationError::RootPlan {
@@ -495,7 +516,10 @@ pub fn verify_boot_root_plans<'a, P: BootRootPolicy>(
         }
     }
     validate_endpoint_graph(view)?;
-    Ok(SemanticallyVerifiedBootBundle { authenticated })
+    Ok(SemanticallyVerifiedBootBundle {
+        authenticated,
+        launch_timeout_ticks,
+    })
 }
 
 /// Bind the bounded preflight projection to the exact borrowed source needed by materialization.
@@ -644,6 +668,7 @@ fn derive_boot_generation_blueprint(
             initial_handle_plan_digest: handle_object.digest,
             root_image_bytes_digest: image_object.digest,
             package_revision_digest: image_plan.header().package_revision_digest,
+            launch_timeout_ticks: semantic.launch_timeout_ticks[root_index],
             mapping_count: image_plan.header().mapping_count,
             initial_handle_count: handles.header().entry_count,
             immutable_image_pages,
@@ -892,11 +917,10 @@ mod tests {
             ResidentContentReceipt, ResidentPageAuthority, ScrubbedResidentReceipt,
         },
         lifecycle::{
-            AddressSpaceId, AddressSpacePhase, BoundExecutionContext, ExecutionSubject,
-            ExitOperationId, InitialGrantDigest, LaunchOperationId, LifecycleEpoch,
-            MappingObjectKind, NoopPublication, PackageInstanceId, PageShareMode, PermitIssuer,
-            StartCommitAuthority, StartFact, TerminationActor, TerminationCause, TerminationFact,
-            WorkspaceId,
+            AddressSpaceId, AddressSpacePhase, BoundExecutionContext, ExitOperationId,
+            InitialGrantDigest, LaunchOperationId, LifecycleEpoch, MappingObjectKind,
+            NoopPublication, PackageInstanceId, PageShareMode, PermitIssuer, StartCommitAuthority,
+            StartFact, TerminationActor, TerminationCause, TerminationFact, WorkspaceId,
         },
     };
     use shared::boot_bundle::{
@@ -1200,6 +1224,7 @@ mod tests {
         context: bool,
         handle: bool,
         memory_handoff: bool,
+        launch_timeout_ticks: Option<u64>,
     }
 
     impl BootRootPolicy for TestBootRootPolicy {
@@ -1238,6 +1263,10 @@ mod tests {
             self.handle && plan.header().grant_policy_revision == 1
         }
 
+        fn launch_timeout_ticks(&self, _root_index: u32, _root_role_id: u64) -> Option<u64> {
+            self.launch_timeout_ticks
+        }
+
         fn allows_memory_handoff_root(&self, root_index: u32, root_role_id: u64) -> bool {
             self.memory_handoff && root_index == 1 && root_role_id == 0x11
         }
@@ -1249,6 +1278,7 @@ mod tests {
         context: true,
         handle: true,
         memory_handoff: true,
+        launch_timeout_ticks: Some(100),
     };
 
     fn valid_bundle() -> Vec<u8> {
@@ -1491,6 +1521,7 @@ mod tests {
             context: true,
             handle: true,
             memory_handoff: false,
+            launch_timeout_ticks: Some(100),
         };
         let valid = semantic_bundle(true, true, 0x11, [0xA5; 32]);
         let authenticated = verify_authenticated_boot_bundle(&valid, receipt(&valid)).unwrap();
@@ -1772,22 +1803,6 @@ mod tests {
         (root0_layout, root1_layout)
     }
 
-    fn root_context(
-        transaction: &BootGenerationMaterialization<'_, '_>,
-        root_index: usize,
-    ) -> BoundExecutionContext {
-        let root = transaction.blueprint().root(root_index).unwrap();
-        BoundExecutionContext {
-            subject: ExecutionSubject::BootRoot {
-                generation: transaction.generation(),
-                role: root.role,
-            },
-            workspace: WorkspaceId::new(7).unwrap(),
-            package_instance: PackageInstanceId::new(100 + root_index as u64).unwrap(),
-            process: object(HandleType::Process, 20 + root_index as u32),
-        }
-    }
-
     #[test]
     fn boot_materializer_mints_one_object_per_mapping_in_canonical_commit_order() {
         let bytes = semantic_bundle(true, true, 0x11, [0xA5; 32]);
@@ -1820,12 +1835,7 @@ mod tests {
         // Preparation is effect-free and may be scheduled out of order. Identity allocation may
         // not: an out-of-order commit fails without leaving an allocated record behind.
         let root1 = materializer
-            .prepare_root(
-                &transaction,
-                1,
-                &root1_layout,
-                root_context(&transaction, 1),
-            )
+            .prepare_root(&transaction, 1, &root1_layout)
             .unwrap();
         assert_eq!(
             materializer.commit_root(root1).unwrap_err(),
@@ -1834,12 +1844,7 @@ mod tests {
         assert_eq!(materializer.record(1, 0), None);
 
         let root0 = materializer
-            .prepare_root(
-                &transaction,
-                0,
-                &root0_layout,
-                root_context(&transaction, 0),
-            )
+            .prepare_root(&transaction, 0, &root0_layout)
             .unwrap();
         let root0_receipt = materializer.commit_root(root0).unwrap();
         assert_eq!(root0_receipt.first_object_slot(), 0);
@@ -1850,12 +1855,7 @@ mod tests {
         );
 
         let root1 = materializer
-            .prepare_root(
-                &transaction,
-                1,
-                &root1_layout,
-                root_context(&transaction, 1),
-            )
+            .prepare_root(&transaction, 1, &root1_layout)
             .unwrap();
         let root1_receipt = materializer.commit_root(root1).unwrap();
         assert_eq!(root1_receipt.first_object_slot(), 2);
@@ -1929,7 +1929,7 @@ mod tests {
     }
 
     #[test]
-    fn boot_materializer_rejects_unbound_context_and_cross_root_layout() {
+    fn boot_materializer_binds_reserved_process_context_and_rejects_cross_root_layout() {
         let bytes = semantic_bundle(true, true, 0x11, [0xA5; 32]);
         let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
         let semantic = verify_boot_root_plans(authenticated, &ALLOW_ROOTS).unwrap();
@@ -1948,25 +1948,23 @@ mod tests {
             &mut resident,
         );
 
+        let root0_context = materializer.root_context(0).unwrap();
+        let root1_context = materializer.root_context(1).unwrap();
+        assert_eq!(root0_context.process.slot, 0);
+        assert_eq!(root1_context.process.slot, 1);
+        assert_eq!(root0_context.workspace, WorkspaceId::new(7).unwrap());
+        assert_eq!(root1_context.workspace, WorkspaceId::new(7).unwrap());
+        assert_eq!(
+            root0_context.package_instance,
+            PackageInstanceId::new(1).unwrap()
+        );
+        assert_eq!(
+            root1_context.package_instance,
+            PackageInstanceId::new(2).unwrap()
+        );
+        assert_ne!(root0_context.subject, root1_context.subject);
         assert!(matches!(
-            materializer.prepare_root(
-                &transaction,
-                0,
-                &root0_layout,
-                BoundExecutionContext {
-                    workspace: WorkspaceId::new(8).unwrap(),
-                    ..root_context(&transaction, 0)
-                },
-            ),
-            Err(BootMaterializerError::InvalidContext)
-        ));
-        assert!(matches!(
-            materializer.prepare_root(
-                &transaction,
-                0,
-                &root1_layout,
-                root_context(&transaction, 0),
-            ),
+            materializer.prepare_root(&transaction, 0, &root1_layout),
             Err(BootMaterializerError::InvalidLayout)
         ));
 
@@ -1985,12 +1983,7 @@ mod tests {
             root0_layout.placement_digest()
         );
         assert!(matches!(
-            materializer.prepare_root(
-                &transaction,
-                0,
-                &drifted_root0,
-                root_context(&transaction, 0),
-            ),
+            materializer.prepare_root(&transaction, 0, &drifted_root0),
             Err(BootMaterializerError::InvalidLayout)
         ));
         materializer
@@ -2164,12 +2157,7 @@ mod tests {
         );
         for (index, layout) in [root0_layout, root1_layout].iter().enumerate() {
             let prepared = materializer
-                .prepare_root(
-                    &transaction,
-                    index,
-                    layout,
-                    root_context(&transaction, index),
-                )
+                .prepare_root(&transaction, index, layout)
                 .unwrap();
             materializer.commit_root(prepared).unwrap();
         }
@@ -2218,12 +2206,7 @@ mod tests {
         );
         for (index, layout) in [root0_layout, root1_layout].iter().enumerate() {
             let prepared = materializer
-                .prepare_root(
-                    &transaction,
-                    index,
-                    layout,
-                    root_context(&transaction, index),
-                )
+                .prepare_root(&transaction, index, layout)
                 .unwrap();
             materializer.commit_root(prepared).unwrap();
         }
@@ -2275,12 +2258,7 @@ mod tests {
         );
         for (index, layout) in [root0_layout, root1_layout].iter().enumerate() {
             let prepared = materializer
-                .prepare_root(
-                    &transaction,
-                    index,
-                    layout,
-                    root_context(&transaction, index),
-                )
+                .prepare_root(&transaction, index, layout)
                 .unwrap();
             materializer.commit_root(prepared).unwrap();
         }
@@ -3004,6 +2982,7 @@ mod tests {
             context: true,
             handle: true,
             memory_handoff: true,
+            launch_timeout_ticks: Some(100),
         };
         assert_eq!(
             verify_boot_root_plans(authenticated, &denied_root_set).unwrap_err(),
@@ -3016,6 +2995,7 @@ mod tests {
             context: true,
             handle: true,
             memory_handoff: true,
+            launch_timeout_ticks: Some(100),
         };
         assert_eq!(
             verify_boot_root_plans(authenticated, &denied_image).unwrap_err(),
@@ -3028,6 +3008,7 @@ mod tests {
             context: false,
             handle: true,
             memory_handoff: true,
+            launch_timeout_ticks: Some(100),
         };
         assert_eq!(
             verify_boot_root_plans(authenticated, &denied_context).unwrap_err(),
@@ -3040,10 +3021,32 @@ mod tests {
             context: true,
             handle: false,
             memory_handoff: true,
+            launch_timeout_ticks: Some(100),
         };
         assert_eq!(
             verify_boot_root_plans(authenticated, &denied_handle).unwrap_err(),
             BootGenerationVerificationError::HandlePlanPolicyDenied { root_index: 0 }
+        );
+
+        let missing_timeout = TestBootRootPolicy {
+            root_set: true,
+            image: true,
+            context: true,
+            handle: true,
+            memory_handoff: true,
+            launch_timeout_ticks: None,
+        };
+        assert_eq!(
+            verify_boot_root_plans(authenticated, &missing_timeout).unwrap_err(),
+            BootGenerationVerificationError::LaunchTimeoutPolicyDenied { root_index: 0 }
+        );
+        let zero_timeout = TestBootRootPolicy {
+            launch_timeout_ticks: Some(0),
+            ..missing_timeout
+        };
+        assert_eq!(
+            verify_boot_root_plans(authenticated, &zero_timeout).unwrap_err(),
+            BootGenerationVerificationError::LaunchTimeoutPolicyDenied { root_index: 0 }
         );
     }
 

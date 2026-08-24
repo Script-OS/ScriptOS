@@ -908,6 +908,7 @@ mod tests {
             initial_handle_plan_digest: [0x13; 32],
             root_image_bytes_digest: object_digest(BootObjectKind::RootImageBytes, &IMAGE_BYTES),
             package_revision_digest: PACKAGE_DIGEST,
+            launch_timeout_ticks: 100,
             mapping_count: 3,
             initial_handle_count: 0,
             immutable_image_pages: 2,
