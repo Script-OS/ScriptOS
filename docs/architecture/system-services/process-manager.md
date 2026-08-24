@@ -56,6 +56,9 @@ digest 后再做内层语义验证。磁盘内自报的 digest、sequence 或一
 StartAfter DAG 与全部对象验证完毕后才铸造本地 opaque `BootGenerationId`，并把它与 receipt
 的完整 digest 永久绑定；不得把 digest 截断值直接当 generation id。v1 内层 exact 编码见
 [`interfaces/storage-formats/boot-bundle-v1.md`](../../interfaces/storage-formats/boot-bundle-v1.md)。
+受保护 A/B slot、Ed25519 trust roster、写入/flush 顺序、选择与 QEMU M1 的 anti-rollback
+披露边界见
+[`interfaces/storage-formats/boot-slot-v1.md`](../../interfaces/storage-formats/boot-slot-v1.md)。
 
 bootstrap 只允许首先从 BootServiceSet 提交 PM。boot verifier 可以为清单中的其他 root 机械建立 pager-exempt 的 Wired AddressSpace、受保护 stack 和已经完整 staging 的线性 `StartPermit`，但不能使它们 Ready；这些 permit 作为 PM 的 exact initial handles 交付。PM 只能按 `StartAfter` DAG 消费这些 permit，不能重排违反依赖的启动、替换 image/identity/grants，或把 root authority 转授给普通进程。普通 process create 仍必须由 assembler 的 workspace-scoped `LaunchAuthority` 发起。
 

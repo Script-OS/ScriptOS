@@ -872,6 +872,14 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   不是 `BootGenerationId`/StartPermit。外层 slot 签名/rollback 与 RootImagePlan、
   ExecutionContext、InitialHandlePlan 三个子格式是下一门，未完成前 inventory 保持
   `Discovered`。
+- **Progress（2026-08-24，outer slot contract）**：v1 采用两个等长 SYSTEM-reserved A/B
+  slot；每槽 4096-byte canonical header 由 HiveBase machine-generation trust roster 中的
+  Ed25519 key strict 验签，签名覆盖 exact slot generation/sequence/bounds/key id/bundle
+  digest。更新顺序固定为 inactive bundle→flush→完整 header→flush→boot-control candidate
+  record→flush；选择只在两个独立验证成功的候选间执行。QEMU M1 没有硬件 monotonic
+  counter，因此只宣称 signed integrity + persistent best-effort rollback floor，明确不承诺
+  抵抗离线整盘 replay。下一代码切片实现 header/roster/signature/receipt 门；boot-control
+  journal exact record 随 STORE-1 superblock 固定，之前不接 production selector。
 - **Progress（2026-08-21，M1 形态重置）**：D114 已恢复 PM-first：BootGeneration bundle/RootImagePlan 来自 raw disk 受保护 boot slot，kernel verifier 准备 pager-exempt Wired roots 但只先提交 PM；PM initial table 持有其余 exact StartPermits 并按 DAG消费。root 数量不硬编码，QEMU loader 不再提供 bytes。M1 root 失败使 generation unhealthy→受控重启；原地 restart/role lease/multi-generation 后置。
 - **Depends on**：LIFE-1、MM-1、HiveBase boot-only block reader。
 - **Goal**：实现受限 boot-only raw-slot 读取、bundle 验证、BootGenerationId、PM genesis commit、任意有界 RootProcessSpec 的 Wired AddressSpace/stack、PM initial StartPermit set 和 exact StartAfter DAG；BOOT-1 只实现角色无关机制，不实现各 root 服务。C3/C5 集成 bundle 再分别加入 Package/Identity/Credential/Entropy/assembler roots 和交互 Terminal Provider。正式 block driver Ready 后撤销 boot reader。

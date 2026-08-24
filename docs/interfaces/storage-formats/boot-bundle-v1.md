@@ -2,8 +2,8 @@
 
 > 状态：**versioned normative specification**。本文固定 persistent raw boot slot 中
 > `BootServiceSet` 的 canonical **内层**编码。外层 slot 的签名、key roster、A/B durable
-> commit 与 rollback floor 仍由 C3 后续规格固定；实现不得因为内层 digest 通过就宣称
-> bundle 已认证。
+> commit 与 rollback floor 由 [`boot-slot-v1.md`](boot-slot-v1.md) 固定；实现不得因为
+> 内层 digest 通过就宣称 bundle 已认证。
 
 唯一 Rust wire source 为 `crates/shared/src/boot_bundle.rs`；SoS 的真实性/对象完整性
 consumer 为 `crates/sos-kernel/src/boot_generation.rs`。两者都不是 slot 签名权威。

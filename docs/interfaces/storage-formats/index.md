@@ -6,7 +6,7 @@
 | 格式 | 状态 | 权威规格 |
 |---|---|---|
 | BootService bundle 内层 | v1 已固定 | [`boot-bundle-v1.md`](boot-bundle-v1.md) |
-| 受保护 boot slot 外层签名/A-B 提交 | 待 C3 固定 | 不得把内层 digest 冒充真实性证明 |
+| 受保护 boot slot 外层签名/A-B 提交 | v1 已固定 | [`boot-slot-v1.md`](boot-slot-v1.md) |
 | persistent raw store superblock/journal | 待 STORE-1 固定 | 语义见下方架构正文 |
 
 语义权威：
