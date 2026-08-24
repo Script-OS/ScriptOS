@@ -458,8 +458,10 @@ Move/Delegate 则由 object-level one-shot TakeResult 交付或 abandon。public
 `InvocationGrantDigest`、root delegation digest 和独立 `AuditTraceId`；payload 自报的
 Process ObjectRef 不能通过 identity lookup，Invocation 槽复用也不复用 trace sequence。
 Send 已走同一 sealed caller / policy / FIFO 路径，但入队成功不等于 provider 完成，
-Receive 也不签发 ReplyHandle。嵌套 `DelegatedCall`、逐跳 bounded audit sink 和
-多维 resource charge 账本尚未展开。formal `cap_invoke` 已能把 Endpoint
+Receive 也不签发 ReplyHandle。第一跳的固定成本 kernel audit capsule 已实现
+`Reserved -> Dispatched -> [Received] -> Terminal -> Drained`，并在任何可观察 effect 前
+fail closed；嵌套 `DelegatedCall` 的逐跳记录、AUDIT-1 drain consumer/SYSTEM reserve/
+hash-chain/持久化，以及多维 resource charge 账本尚未展开。formal `cap_invoke` 已能把 Endpoint
 Start/Send/Receive 分进同一 IPC gate 并返回 `a0..a3`。host Blocking 融合等于
 InvokeStart → wait(Invocation.Terminal) → TakeResult；阻塞 Receive 等于
 wait(Endpoint.RequestAvailable) → Receive。`prepare_wait_many` 已能解析
@@ -571,6 +573,26 @@ attachment → enqueue → publish Move/Delegate 与 `Dispatched` audit fact。�
 前失败必须退回所有 reservation；enqueue 后的 terminal、Receive、Reply、deadline、Cancel
 和 provider death 都只更新同一 CallId 的终局事实。Invocation/reclaim 资源释放前，必要
 audit fact 必须已经进入可排空的 bounded sink；不能为避免 `AuditUnavailable` 静默丢记录。
+
+M1 的 IPC audit mechanism 使用与 `InvocationArena` 同一 authority gate 的固定容量
+audit capsule，而不是在 terminal 时临时申请日志内存。每次 create 在 wait source 与
+Invocation 发布前同时取得一个 capsule，状态严格为
+`Reserved -> Dispatched -> [Received] -> Terminal -> Drained`：enqueue 前失败只允许
+`Reserved -> Vacant`；enqueue 和 attachment publish 后 `Dispatched` 不可失败；exact
+provider 真正领取请求时最多写一次 `Received`；任何 terminal winner 必须在释放
+continuation/queue/reply reference 前把 result 与 terminal instant 写入同一 capsule。
+一个 capsule 同时保存 dispatch 与 terminal 两端事实，避免为每次调用再预留两条互相
+关联的记录；Active capsule 不可 drain，Terminal capsule 才能按 AuditTraceId 的确定顺序
+取走。slot 只在 drain 后复用，Invocation slot 即使已经回收也不能覆盖未排空事实。
+
+capsule 记录 CallContext、exact sealed provider identity/Endpoint+epoch、publication 中的
+provider workspace/package、
+InterfaceId/revision、OperationId、InvokeMode、attachment count、dispatch/receive/terminal
+instant 和 transport/provider outcome，但不记录 inline words、descriptor words 或 result
+payload。audit capacity 与 Invocation capacity 是两个分别可耗尽的 bounded resource；
+audit capsule 不足必须在任何 queue/attachment effect 前返回 `AuditUnavailable`，不能降级为
+无审计调用。这个 kernel buffer 只负责不可丢的固定成本事实和背压；SYSTEM reserve、
+privacy redaction、hash-chain、批量持久化与审计查询仍属于 AUDIT-1，不在微内核中复制策略。
 
 provider 当前正在执行的身份仍由它自己的 `(UserId, WorkspaceId, PackageInstanceId, ProcessId)` 决定，不因接收调用而变成 origin。调用链下游的有效权限是以下集合的交集，而不是任一项的并集：
 

@@ -74,6 +74,7 @@ pub enum KernelStatus {
     StalePermit = 17,
     AlreadyCompleted = 18,
     ClockEpochMismatch = 19,
+    AuditUnavailable = 20,
 }
 
 impl KernelStatus {
@@ -99,6 +100,7 @@ impl KernelStatus {
             17 => Some(Self::StalePermit),
             18 => Some(Self::AlreadyCompleted),
             19 => Some(Self::ClockEpochMismatch),
+            20 => Some(Self::AuditUnavailable),
             _ => None,
         }
     }
@@ -1151,6 +1153,16 @@ mod tests {
         assert_eq!(HandleType::from_tag(18), Some(HandleType::EnvView));
         assert_eq!(HandleType::from_tag(19), Some(HandleType::Device));
         assert_eq!(HandleType::from_tag(20), None);
+    }
+
+    #[test]
+    fn audit_unavailable_status_is_an_exact_v1_transport_error() {
+        assert_eq!(KernelStatus::AuditUnavailable as u64, 20);
+        assert_eq!(
+            KernelStatus::from_raw(20),
+            Some(KernelStatus::AuditUnavailable)
+        );
+        assert_eq!(KernelStatus::from_raw(21), None);
     }
 
     #[test]

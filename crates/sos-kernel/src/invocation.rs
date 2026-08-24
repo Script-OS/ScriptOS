@@ -10,8 +10,8 @@ use crate::lifecycle::{PermitIssuer, SealedCaller};
 use crate::wait::{WaitCore, WaitObjectAccess, WaitSourceId, WakeBatch};
 use security::{Deadline, RevocationStamp, Rights};
 use shared::kernel_abi::{
-    HandleType, KernelStatus, OperationId, MAX_DESCRIPTOR_WORDS, MAX_HANDLE_ATTACHMENTS,
-    MAX_INLINE_WORDS,
+    HandleType, InvokeMode, KernelStatus, OperationId, MAX_DESCRIPTOR_WORDS,
+    MAX_HANDLE_ATTACHMENTS, MAX_INLINE_WORDS,
 };
 
 /// Invocation interface revision 1 的 rights。位义只属于该 interface。
@@ -74,6 +74,98 @@ pub struct CallContext {
     pub audit_trace: AuditTraceId,
     pub deadline: Deadline,
     pub revocation: RevocationStamp,
+}
+
+/// Immutable provider/interface facts copied from a sealed Endpoint publication.
+/// No field is accepted from the invocation payload.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InvocationAuditBinding {
+    pub provider_identity: SealedCaller,
+    pub provider_package_instance_id: [u64; 2],
+    pub provider_workspace_id: [u64; 2],
+    pub interface_id: [u64; 2],
+    pub interface_revision: u32,
+    pub mode: InvokeMode,
+}
+
+impl InvocationAuditBinding {
+    fn is_well_formed(
+        self,
+        provider: ObjectRef,
+        request: InvocationRequest,
+        expects_reply: bool,
+    ) -> bool {
+        self.provider_identity.process == provider
+            && self.provider_package_instance_id
+                == [self.provider_identity.package_instance.raw(), 0]
+            && self.provider_workspace_id == [self.provider_identity.workspace.raw(), 0]
+            && self.interface_id != [0; 2]
+            && self.interface_revision == request.expected_interface_revision
+            && matches!(
+                (self.mode, expects_reply),
+                (InvokeMode::Start, true) | (InvokeMode::Send, false)
+            )
+    }
+}
+
+/// Payload-free terminal outcome stored in the bounded kernel audit capsule.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InvocationAuditOutcome {
+    pub transport: KernelStatus,
+    pub provider_status: u32,
+    pub result_attachment_count: u8,
+}
+
+/// Drainable audit fact for one completed invocation. Inline/descriptor/result
+/// payload words are intentionally absent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InvocationAuditRecord {
+    pub context: CallContext,
+    pub provider: SealedCaller,
+    pub endpoint: ObjectRef,
+    pub endpoint_epoch: u64,
+    pub provider_package_instance_id: [u64; 2],
+    pub provider_workspace_id: [u64; 2],
+    pub interface_id: [u64; 2],
+    pub interface_revision: u32,
+    pub operation: OperationId,
+    pub mode: InvokeMode,
+    pub request_attachment_count: u8,
+    pub dispatched_at: Deadline,
+    pub received_at: Option<Deadline>,
+    pub terminal_at: Deadline,
+    pub outcome: InvocationAuditOutcome,
+}
+
+#[derive(Clone, Copy)]
+struct InvocationAuditDraft {
+    context: CallContext,
+    endpoint: ObjectRef,
+    endpoint_epoch: u64,
+    binding: InvocationAuditBinding,
+    operation: OperationId,
+    request_attachment_count: u8,
+}
+
+#[derive(Clone, Copy)]
+struct ActiveInvocationAudit {
+    draft: InvocationAuditDraft,
+    dispatched_at: Deadline,
+    received_at: Option<Deadline>,
+}
+
+#[derive(Clone, Copy)]
+enum InvocationAuditSlot {
+    Vacant,
+    Reserved(InvocationAuditDraft),
+    Dispatched(ActiveInvocationAudit),
+    Terminal(InvocationAuditRecord),
+}
+
+impl InvocationAuditSlot {
+    const fn vacant() -> Self {
+        Self::Vacant
+    }
 }
 
 /// 不可变 terminal fact。inline/status 可重复观察；attachment_count 只声明
@@ -139,6 +231,7 @@ pub struct InvocationBinding {
     pub deadline: Deadline,
     pub revocation: RevocationStamp,
     pub request: InvocationRequest,
+    pub audit: InvocationAuditBinding,
     /// `true` 为 Invoke：caller 将持有 InvocationHandle，Receive 铸造 ReplyHandle。
     /// `false` 为 Send：入队成功即对 caller 完成，对象只由 continuation 与 queue 持有。
     pub expects_reply: bool,
@@ -244,6 +337,7 @@ struct LiveInvocation {
     generation: u32,
     call: CallId,
     context: CallContext,
+    audit_slot: usize,
     provider: ObjectRef,
     endpoint: ObjectRef,
     endpoint_epoch: u64,
@@ -278,6 +372,7 @@ impl InvocationSlot {
 
 pub struct InvocationArena<const N: usize> {
     slots: [InvocationSlot; N],
+    audit_slots: [InvocationAuditSlot; N],
     next_audit_trace_sequence: u64,
 }
 
@@ -285,6 +380,7 @@ impl<const N: usize> InvocationArena<N> {
     pub const fn new() -> Self {
         Self {
             slots: [InvocationSlot::fresh(); N],
+            audit_slots: [InvocationAuditSlot::vacant(); N],
             next_audit_trace_sequence: 1,
         }
     }
@@ -382,6 +478,12 @@ impl<
         if !binding.request.is_well_formed() {
             return Err(KernelStatus::InvalidDescriptor);
         }
+        if !binding
+            .audit
+            .is_well_formed(binding.provider, binding.request, binding.expects_reply)
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
         if binding.deadline.clock_epoch != now.clock_epoch {
             return Err(KernelStatus::ClockEpochMismatch);
         }
@@ -397,6 +499,12 @@ impl<
             .iter()
             .position(|slot| matches!(slot, InvocationSlot::Vacant { .. }))
             .ok_or(KernelStatus::ResourceExhausted)?;
+        let audit_slot = self
+            .arena
+            .audit_slots
+            .iter()
+            .position(|slot| matches!(slot, InvocationAuditSlot::Vacant))
+            .ok_or(KernelStatus::AuditUnavailable)?;
         let generation = match self.arena.slots[slot] {
             InvocationSlot::Vacant { next_generation } => next_generation,
             InvocationSlot::Live(_) | InvocationSlot::Retired => unreachable!(),
@@ -416,10 +524,19 @@ impl<
             .checked_add(1)
             .unwrap_or(0);
         let context = first_hop_context(call, audit_trace, binding);
+        self.arena.audit_slots[audit_slot] = InvocationAuditSlot::Reserved(InvocationAuditDraft {
+            context,
+            endpoint: binding.endpoint,
+            endpoint_epoch: binding.endpoint_epoch,
+            binding: binding.audit,
+            operation: binding.request.operation,
+            request_attachment_count: binding.request.attachment_count,
+        });
         self.arena.slots[slot] = InvocationSlot::Live(LiveInvocation {
             generation,
             call,
             context,
+            audit_slot,
             provider: binding.provider,
             endpoint: binding.endpoint,
             endpoint_epoch: binding.endpoint_epoch,
@@ -432,8 +549,10 @@ impl<
             state: InvocationState::Pending,
             result_taken: false,
         });
-        ObjectRef::new(HandleType::Invocation, slot as u32, generation)
-            .ok_or(KernelStatus::ResourceExhausted)
+        Ok(
+            ObjectRef::new(HandleType::Invocation, slot as u32, generation)
+                .expect("live invocation generation is nonzero"),
+        )
     }
 
     pub fn call_id(&self, object: ObjectRef) -> Result<CallId, KernelStatus> {
@@ -442,6 +561,88 @@ impl<
 
     pub fn call_context(&self, object: ObjectRef) -> Result<CallContext, KernelStatus> {
         Ok(self.locate(object)?.context)
+    }
+
+    /// Endpoint enqueue and attachment publication have committed. This is the
+    /// sole `Reserved -> Dispatched` audit transition.
+    pub(crate) fn publish_dispatched(
+        &mut self,
+        object: ObjectRef,
+        now: Deadline,
+    ) -> Result<(), KernelStatus> {
+        let live = *self.locate(object)?;
+        let audit = match self.arena.audit_slots[live.audit_slot] {
+            InvocationAuditSlot::Reserved(draft) if draft.context.call == live.call => draft,
+            InvocationAuditSlot::Vacant
+            | InvocationAuditSlot::Reserved(_)
+            | InvocationAuditSlot::Dispatched(_)
+            | InvocationAuditSlot::Terminal(_) => return Err(KernelStatus::OperationDenied),
+        };
+        self.arena.audit_slots[live.audit_slot] =
+            InvocationAuditSlot::Dispatched(ActiveInvocationAudit {
+                draft: audit,
+                dispatched_at: now,
+                received_at: None,
+            });
+        Ok(())
+    }
+
+    /// Records the first exact provider delivery. A duplicate Receive cannot
+    /// rewrite audit time or provenance.
+    pub(crate) fn mark_received(
+        &mut self,
+        object: ObjectRef,
+        now: Deadline,
+    ) -> Result<(), KernelStatus> {
+        let live = *self.locate(object)?;
+        let mut audit = match self.arena.audit_slots[live.audit_slot] {
+            InvocationAuditSlot::Dispatched(audit)
+                if audit.draft.context.call == live.call && audit.received_at.is_none() =>
+            {
+                audit
+            }
+            InvocationAuditSlot::Vacant
+            | InvocationAuditSlot::Reserved(_)
+            | InvocationAuditSlot::Dispatched(_)
+            | InvocationAuditSlot::Terminal(_) => return Err(KernelStatus::OperationDenied),
+        };
+        audit.received_at = Some(now);
+        self.arena.audit_slots[live.audit_slot] = InvocationAuditSlot::Dispatched(audit);
+        Ok(())
+    }
+
+    /// Drains the oldest completed trace without exposing or discarding active
+    /// calls. The slot becomes reusable only after the fact has been copied out.
+    pub fn take_terminal_audit(&mut self) -> Result<InvocationAuditRecord, KernelStatus> {
+        let slot = self
+            .arena
+            .audit_slots
+            .iter()
+            .enumerate()
+            .filter_map(|(slot, state)| match state {
+                InvocationAuditSlot::Terminal(record) => {
+                    Some((slot, record.context.audit_trace.sequence))
+                }
+                InvocationAuditSlot::Vacant
+                | InvocationAuditSlot::Reserved(_)
+                | InvocationAuditSlot::Dispatched(_) => None,
+            })
+            .min_by_key(|(_, sequence)| *sequence)
+            .map(|(slot, _)| slot)
+            .ok_or(KernelStatus::WouldBlock)?;
+        let InvocationAuditSlot::Terminal(record) = self.arena.audit_slots[slot] else {
+            unreachable!()
+        };
+        self.arena.audit_slots[slot] = InvocationAuditSlot::Vacant;
+        Ok(record)
+    }
+
+    pub fn audit_occupancy(&self) -> usize {
+        self.arena
+            .audit_slots
+            .iter()
+            .filter(|slot| !matches!(slot, InvocationAuditSlot::Vacant))
+            .count()
     }
 
     pub fn request(&self, object: ObjectRef) -> Result<InvocationRequest, KernelStatus> {
@@ -531,13 +732,21 @@ impl<
         let result = deadline_result(live.deadline, now).unwrap_or_else(|| {
             InvocationResult::provider(provider_status, inline, attachment_count)
         });
-        self.terminal(object, result)
+        self.terminal(object, result, now)
     }
 
     /// 权限检查在 HandleTable dispatcher 完成；这里提交 exact Invocation generation
     /// 的唯一 Cancelled terminal transition。
-    pub(crate) fn cancel(&mut self, object: ObjectRef) -> Result<WakeBatch<THREADS>, KernelStatus> {
-        self.terminal(object, InvocationResult::transport(KernelStatus::Cancelled))
+    pub(crate) fn cancel(
+        &mut self,
+        object: ObjectRef,
+        now: Deadline,
+    ) -> Result<WakeBatch<THREADS>, KernelStatus> {
+        self.terminal(
+            object,
+            InvocationResult::transport(KernelStatus::Cancelled),
+            now,
+        )
     }
 
     /// Send 被 exact provider Receive 领取后，入队对象在同一 gate 内进入 Success
@@ -545,12 +754,17 @@ impl<
     pub(crate) fn complete_one_way(
         &mut self,
         object: ObjectRef,
+        now: Deadline,
     ) -> Result<WakeBatch<THREADS>, KernelStatus> {
         let live = *self.locate(object)?;
         if live.expects_reply {
             return Err(KernelStatus::OperationDenied);
         }
-        self.terminal(object, InvocationResult::transport(KernelStatus::Success))
+        self.terminal(
+            object,
+            InvocationResult::transport(KernelStatus::Success),
+            now,
+        )
     }
 
     /// Composite Receive 在 request attachment 已撤销/死亡、因此永远不能交付时使用。
@@ -559,6 +773,7 @@ impl<
         &mut self,
         object: ObjectRef,
         status: KernelStatus,
+        now: Deadline,
     ) -> Result<WakeBatch<THREADS>, KernelStatus> {
         if matches!(
             status,
@@ -566,7 +781,7 @@ impl<
         ) {
             return Err(KernelStatus::InvalidDescriptor);
         }
-        self.terminal(object, InvocationResult::transport(status))
+        self.terminal(object, InvocationResult::transport(status), now)
     }
 
     /// provider Process 死亡事实由 D90/lifecycle authority 送入。所有匹配的 Pending
@@ -574,6 +789,7 @@ impl<
     pub(crate) fn provider_died(
         &mut self,
         provider: ObjectRef,
+        now: Deadline,
     ) -> Result<WakeBatch<THREADS>, KernelStatus> {
         validate_typed_ref(provider, HandleType::Process)?;
         let mut wakes = WakeBatch::new();
@@ -592,6 +808,7 @@ impl<
             wakes.extend(self.terminal(
                 object,
                 InvocationResult::transport(KernelStatus::ProviderDead),
+                now,
             )?);
         }
         Ok(wakes)
@@ -630,7 +847,7 @@ impl<
             return Err(KernelStatus::AlreadyCompleted);
         }
         let result = deadline_result(live.deadline, now).ok_or(KernelStatus::WouldBlock)?;
-        self.terminal(object, result)
+        self.terminal(object, result, now)
     }
 
     pub fn next_deadline(&self) -> Result<Option<Deadline>, KernelStatus> {
@@ -658,11 +875,21 @@ impl<
         &mut self,
         object: ObjectRef,
         result: InvocationResult,
+        now: Deadline,
     ) -> Result<WakeBatch<THREADS>, KernelStatus> {
         let live = *self.locate(object)?;
         if live.state != InvocationState::Pending {
             return Err(KernelStatus::AlreadyCompleted);
         }
+        let audit = match self.arena.audit_slots[live.audit_slot] {
+            InvocationAuditSlot::Dispatched(audit) if audit.draft.context.call == live.call => {
+                audit
+            }
+            InvocationAuditSlot::Vacant
+            | InvocationAuditSlot::Reserved(_)
+            | InvocationAuditSlot::Dispatched(_)
+            | InvocationAuditSlot::Terminal(_) => return Err(KernelStatus::OperationDenied),
+        };
 
         // 首次 terminal publish 把 source sequence 从 0 推到 1；所有可失败验证均已
         // 在此前完成。联合 gate 使 waiter 不会观察到“ready 但对象仍 Pending”。
@@ -677,6 +904,28 @@ impl<
             .checked_sub(1)
             .expect("Pending invocation owns continuation reference");
         self.arena.slots[slot] = InvocationSlot::Live(terminal);
+        self.arena.audit_slots[live.audit_slot] =
+            InvocationAuditSlot::Terminal(InvocationAuditRecord {
+                context: audit.draft.context,
+                provider: audit.draft.binding.provider_identity,
+                endpoint: audit.draft.endpoint,
+                endpoint_epoch: audit.draft.endpoint_epoch,
+                provider_package_instance_id: audit.draft.binding.provider_package_instance_id,
+                provider_workspace_id: audit.draft.binding.provider_workspace_id,
+                interface_id: audit.draft.binding.interface_id,
+                interface_revision: audit.draft.binding.interface_revision,
+                operation: audit.draft.operation,
+                mode: audit.draft.binding.mode,
+                request_attachment_count: audit.draft.request_attachment_count,
+                dispatched_at: audit.dispatched_at,
+                received_at: audit.received_at,
+                terminal_at: now,
+                outcome: InvocationAuditOutcome {
+                    transport: result.transport,
+                    provider_status: result.provider_status,
+                    result_attachment_count: result.attachment_count,
+                },
+            });
 
         if terminal.references == 0 {
             wakes.extend(self.destroy_zero_ref(slot)?);
@@ -696,8 +945,16 @@ impl<
             return Err(KernelStatus::OperationDenied);
         }
         let slot = object.slot as usize;
+        let audit_slot = live.audit_slot;
+        if !matches!(
+            self.arena.audit_slots[audit_slot],
+            InvocationAuditSlot::Reserved(draft) if draft.context.call == live.call
+        ) {
+            return Err(KernelStatus::OperationDenied);
+        }
         let wakes = self.waits.destroy_source(live.wait_source)?;
         debug_assert!(wakes.as_slice().is_empty());
+        self.arena.audit_slots[audit_slot] = InvocationAuditSlot::Vacant;
         self.arena.slots[slot] = if live.generation == u32::MAX {
             InvocationSlot::Retired
         } else {
@@ -886,6 +1143,14 @@ mod tests {
             endpoint_epoch,
             deadline,
             revocation: revocation(),
+            audit: InvocationAuditBinding {
+                provider_identity: sealed(provider),
+                provider_package_instance_id: [3, 0],
+                provider_workspace_id: [2, 0],
+                interface_id: [7, 0],
+                interface_revision: 1,
+                mode: InvokeMode::Start,
+            },
             expects_reply: true,
             request: InvocationRequest {
                 expected_interface_revision: 1,
@@ -941,11 +1206,21 @@ mod tests {
             authority.create(reserved_operation, Deadline::new(1, 6)),
             Err(KernelStatus::InvalidDescriptor)
         );
+        let mut forged_provider = binding(caller, provider, endpoint, 9, Deadline::new(100, 6));
+        forged_provider.audit.provider_identity = sealed(caller);
+        assert_eq!(
+            authority.create(forged_provider, Deadline::new(1, 6)),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        assert_eq!(authority.audit_occupancy(), 0);
         let invocation = authority
             .create(
                 binding(caller, provider, endpoint, 7, Deadline::new(100, 4)),
                 Deadline::new(1, 4),
             )
+            .unwrap();
+        authority
+            .publish_dispatched(invocation, Deadline::new(1, 4))
             .unwrap();
         assert_eq!(authority.call_id(invocation).unwrap().slot, 0);
         assert_eq!(
@@ -1026,6 +1301,9 @@ mod tests {
         let mut authority = InvocationAuthority::new(&mut arena, &mut waits);
 
         let first = authority.create(expected, Deadline::new(1, 6)).unwrap();
+        authority
+            .publish_dispatched(first, Deadline::new(1, 6))
+            .unwrap();
         let first_context = authority.call_context(first).unwrap();
         assert_eq!(first_context.call, authority.call_id(first).unwrap());
         assert_eq!(first_context.origin, expected.caller);
@@ -1039,7 +1317,7 @@ mod tests {
         assert_eq!(first_context.audit_trace.clock_epoch, 6);
         assert_eq!(first_context.audit_trace.sequence, 1);
 
-        authority.cancel(first).unwrap();
+        authority.cancel(first, Deadline::new(2, 6)).unwrap();
         authority.release(first);
         let second = authority.create(expected, Deadline::new(2, 6)).unwrap();
         let second_context = authority.call_context(second).unwrap();
@@ -1076,6 +1354,79 @@ mod tests {
     }
 
     #[test]
+    fn audit_capsule_is_reserved_before_dispatch_and_survives_invocation_reclaim() {
+        let mut arena = InvocationArena::<1>::new();
+        let mut waits = Core::new();
+        let caller = object(HandleType::Process, 1);
+        let provider = object(HandleType::Process, 2);
+        let endpoint = object(HandleType::Endpoint, 3);
+        let expected = binding(caller, provider, endpoint, 9, Deadline::new(100, 6));
+        let mut authority = InvocationAuthority::new(&mut arena, &mut waits);
+
+        let invocation = authority.create(expected, Deadline::new(1, 6)).unwrap();
+        let call = authority.call_id(invocation).unwrap();
+        assert_eq!(authority.audit_occupancy(), 1);
+        assert_eq!(
+            authority.cancel(invocation, Deadline::new(2, 6)),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert!(authority.is_pending(invocation).unwrap());
+        authority
+            .publish_dispatched(invocation, Deadline::new(2, 6))
+            .unwrap();
+        authority
+            .mark_received(invocation, Deadline::new(3, 6))
+            .unwrap();
+        authority
+            .reply(
+                invocation,
+                reply_authority(provider, endpoint, 9),
+                Deadline::new(4, 6),
+                12,
+                [0xAAAA, 0xBBBB],
+                0,
+            )
+            .unwrap();
+        authority.release(invocation);
+        assert_eq!(authority.result(invocation), Err(KernelStatus::StaleHandle));
+        assert_eq!(authority.audit_occupancy(), 1);
+        assert_eq!(
+            authority.create(expected, Deadline::new(5, 6)),
+            Err(KernelStatus::AuditUnavailable)
+        );
+
+        let record = authority.take_terminal_audit().unwrap();
+        assert_eq!(record.context.call, call);
+        assert_eq!(record.provider, sealed(provider));
+        assert_eq!(record.endpoint, endpoint);
+        assert_eq!(record.endpoint_epoch, 9);
+        assert_eq!(record.provider_package_instance_id, [3, 0]);
+        assert_eq!(record.provider_workspace_id, [2, 0]);
+        assert_eq!(record.interface_id, [7, 0]);
+        assert_eq!(record.interface_revision, 1);
+        assert_eq!(record.operation, OperationId(7));
+        assert_eq!(record.mode, InvokeMode::Start);
+        assert_eq!(record.request_attachment_count, 0);
+        assert_eq!(record.dispatched_at, Deadline::new(2, 6));
+        assert_eq!(record.received_at, Some(Deadline::new(3, 6)));
+        assert_eq!(record.terminal_at, Deadline::new(4, 6));
+        assert_eq!(record.outcome.transport, KernelStatus::Success);
+        assert_eq!(record.outcome.provider_status, 12);
+        assert_eq!(record.outcome.result_attachment_count, 0);
+        assert_eq!(authority.audit_occupancy(), 0);
+        assert_eq!(
+            authority.take_terminal_audit(),
+            Err(KernelStatus::WouldBlock)
+        );
+
+        let next = authority.create(expected, Deadline::new(5, 6)).unwrap();
+        assert_eq!(
+            authority.call_context(next).unwrap().audit_trace.sequence,
+            2
+        );
+    }
+
+    #[test]
     fn closing_last_user_handle_does_not_cancel_pending_work() {
         let mut arena = Arena::new();
         let mut waits = Core::new();
@@ -1088,6 +1439,9 @@ mod tests {
                 binding(caller, provider, endpoint, 1, Deadline::new(50, 2)),
                 Deadline::new(1, 2),
             )
+            .unwrap();
+        authority
+            .publish_dispatched(invocation, Deadline::new(1, 2))
             .unwrap();
 
         authority.release(invocation);
@@ -1134,13 +1488,23 @@ mod tests {
             )
             .unwrap();
 
-        authority.cancel(cancelled).unwrap();
+        authority
+            .publish_dispatched(cancelled, Deadline::new(1, 5))
+            .unwrap();
+        authority
+            .publish_dispatched(expired, Deadline::new(1, 5))
+            .unwrap();
+        authority
+            .publish_dispatched(dead, Deadline::new(1, 5))
+            .unwrap();
+
+        authority.cancel(cancelled, Deadline::new(2, 5)).unwrap();
         assert_eq!(
             authority.result(cancelled).unwrap().transport,
             KernelStatus::Cancelled
         );
         assert_eq!(
-            authority.cancel(cancelled),
+            authority.cancel(cancelled, Deadline::new(3, 5)),
             Err(KernelStatus::AlreadyCompleted)
         );
         authority
@@ -1150,7 +1514,9 @@ mod tests {
             authority.result(expired).unwrap().transport,
             KernelStatus::DeadlineExceeded
         );
-        authority.provider_died(provider).unwrap();
+        authority
+            .provider_died(provider, Deadline::new(21, 5))
+            .unwrap();
         assert_eq!(
             authority.result(dead).unwrap().transport,
             KernelStatus::ProviderDead
@@ -1178,6 +1544,9 @@ mod tests {
                 binding(caller, provider, endpoint, 9, Deadline::new(100, 6)),
                 Deadline::new(1, 6),
             )
+            .unwrap();
+        authority
+            .publish_dispatched(invocation, Deadline::new(1, 6))
             .unwrap();
 
         assert_eq!(
@@ -1213,7 +1582,9 @@ mod tests {
         );
 
         authority.release(invocation);
-        authority.provider_died(provider).unwrap();
+        authority
+            .provider_died(provider, Deadline::new(3, 6))
+            .unwrap();
         assert_eq!(authority.result(invocation), Err(KernelStatus::StaleHandle));
     }
 
@@ -1227,6 +1598,7 @@ mod tests {
         let mut authority = InvocationAuthority::new(&mut arena, &mut waits);
         let mut send = binding(caller, provider, endpoint, 3, Deadline::new(50, 2));
         send.expects_reply = false;
+        send.audit.mode = InvokeMode::Send;
         let invocation = authority.create(send, Deadline::new(1, 2)).unwrap();
         assert_eq!(authority.reference_count(invocation), Ok(1));
         assert!(!authority.expects_reply(invocation).unwrap());
@@ -1249,6 +1621,7 @@ mod tests {
         );
         authority.release(invocation);
         authority.abort_unpublished_create(invocation).unwrap();
+        assert_eq!(authority.audit_occupancy(), 0);
         assert_eq!(
             authority.reference_count(invocation),
             Err(KernelStatus::StaleHandle)
@@ -1256,10 +1629,14 @@ mod tests {
 
         let mut live = binding(caller, provider, endpoint, 4, Deadline::new(50, 2));
         live.expects_reply = false;
+        live.audit.mode = InvokeMode::Send;
         let queued = authority.create(live, Deadline::new(1, 2)).unwrap();
         authority.retain(queued).unwrap();
+        authority
+            .publish_dispatched(queued, Deadline::new(1, 2))
+            .unwrap();
         assert!(authority
-            .complete_one_way(queued)
+            .complete_one_way(queued, Deadline::new(2, 2))
             .unwrap()
             .as_slice()
             .is_empty());

@@ -639,6 +639,7 @@ v1 的稳定值如下：
 | 17 | StalePermit | one-shot permit 的 generation/lifecycle 不再匹配 |
 | 18 | AlreadyCompleted | permit/reply/invocation 已提交终态 |
 | 19 | ClockEpochMismatch | deadline 属于旧或错误 BootMonotonic epoch |
+| 20 | AuditUnavailable | operation 要求的有界安全审计 capsule 无法在 effect 前预留 |
 
 provider 的 `NotFound`、文件错误、包解析失败、terminal profile 错误等不加入这个
 表。它们只在 KernelStatus=Success 后按 interface revision 的 reply schema 解释。
@@ -693,7 +694,9 @@ reserved bits 和 wire size。ABI-1 仍保持 `ACTIVE`，直到以下门全部�
    与一次性 TakeResult。PublicationPermit 已密封 provider/endpoint/publication fact。
    CallContext 已固定第一跳 SealedCaller、content-addressed HandleTable snapshot、exact
    invocation grant digest、root delegation digest、完整 sealed charge owner 与不随
-   Invocation 槽复用的 audit trace；尚缺嵌套 DelegatedCall、bounded audit sink 和多维
+   Invocation 槽复用的 audit trace。第一跳固定成本 kernel audit capsule 已在 effect 前
+   预留，并在 terminal 后按 trace sequence 排空；尚缺嵌套 DelegatedCall 的逐跳记录、
+   AUDIT-1 drain consumer/SYSTEM reserve/hash-chain/持久化，以及多维
    BudgetSet/resource-charge 账本。
    0/1/2 production trap 已接线，但 Endpoint/Invocation/Reply composite arena 和
    immutable operation-policy registry 仍因 D114/C3 输入未就绪而 fail closed。production Thread

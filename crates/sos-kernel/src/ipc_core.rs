@@ -19,9 +19,9 @@ use crate::endpoint::{
     ENDPOINT_SEND,
 };
 use crate::invocation::{
-    CallContext, CallId, InvocationArena, InvocationAuthority, InvocationBinding,
-    InvocationGrantDigest, InvocationRequest, InvocationResult, INVOCATION_CANCEL,
-    INVOCATION_TAKE_RESULT, INVOCATION_TERMINAL, INVOCATION_WAIT,
+    CallContext, CallId, InvocationArena, InvocationAuditBinding, InvocationAuthority,
+    InvocationBinding, InvocationGrantDigest, InvocationRequest, InvocationResult,
+    INVOCATION_CANCEL, INVOCATION_TAKE_RESULT, INVOCATION_TERMINAL, INVOCATION_WAIT,
 };
 use crate::lifecycle::CallerIdentityAccess;
 use crate::reply::{ReplyArena, REPLY_USE};
@@ -868,6 +868,7 @@ impl<
             let endpoint_authority = EndpointAuthority::new(self.endpoints, self.waits);
             endpoint_authority.preflight_invoke(endpoint_capability.object)?
         };
+        let provider_identity = identities.sealed_caller(route.provider)?;
         if route.publication.interface_revision != request.request.expected_interface_revision {
             return Err(KernelStatus::AbiRevisionMismatch);
         }
@@ -931,6 +932,14 @@ impl<
                     deadline: request.deadline,
                     revocation: request.invocation_revocation,
                     request: immutable_request,
+                    audit: InvocationAuditBinding {
+                        provider_identity,
+                        provider_package_instance_id: route.publication.package_instance_id,
+                        provider_workspace_id: route.publication.workspace_id,
+                        interface_id: route.publication.interface_id,
+                        interface_revision: route.publication.interface_revision,
+                        mode,
+                    },
                     expects_reply,
                 },
                 now,
@@ -1006,7 +1015,13 @@ impl<
                 .expect("enqueued invocation must publish all prepared request attachments");
         }
 
-        let call = InvocationAuthority::new(self.invocations, self.waits).call_id(invocation)?;
+        let mut invocation_authority = InvocationAuthority::new(self.invocations, self.waits);
+        let call = invocation_authority
+            .call_id(invocation)
+            .expect("enqueued invocation must remain live under the IPC gate");
+        invocation_authority
+            .publish_dispatched(invocation, now)
+            .expect("enqueued invocation must own its reserved audit capsule");
         Ok((invocation, call, enqueue.wakes))
     }
 
@@ -1054,10 +1069,15 @@ impl<
                 }
                 Err(error) => return Err(error),
             };
-            let pending = match InvocationAuthority::new(self.invocations, self.waits)
-                .is_pending(invocation)
+            let terminal = match InvocationAuthority::new(self.invocations, self.waits)
+                .expire_if_due(invocation, now)
             {
-                Ok(pending) => pending,
+                Ok(expired_wakes) => {
+                    wakes.extend(expired_wakes);
+                    true
+                }
+                Err(KernelStatus::WouldBlock) => false,
+                Err(KernelStatus::AlreadyCompleted) => true,
                 Err(error) if cleaned => {
                     return Ok(ReceiveResult::Failed {
                         status: error,
@@ -1066,7 +1086,7 @@ impl<
                 }
                 Err(error) => return Err(error),
             };
-            if !pending {
+            if terminal {
                 let request =
                     InvocationAuthority::new(self.invocations, self.waits).request(invocation)?;
                 let removed = EndpointAuthority::new(self.endpoints, self.waits).receive(
@@ -1148,7 +1168,7 @@ impl<
                 if let Some(error) = delivery_error {
                     wakes.extend(
                         InvocationAuthority::new(self.invocations, self.waits)
-                            .fail_transport(invocation, error)
+                            .fail_transport(invocation, error, now)
                             .expect("Pending delivery rejection must win one terminal"),
                     );
                     let removed = EndpointAuthority::new(self.endpoints, self.waits)
@@ -1203,6 +1223,9 @@ impl<
                     as u8
             };
             debug_assert_eq!(attachment_count, request.attachment_count);
+            InvocationAuthority::new(self.invocations, self.waits)
+                .mark_received(invocation, now)
+                .expect("exact Receive must mark its dispatched audit capsule once");
             let reply_handle = if let Some(reply) = reply {
                 let reply_grant = GrantCeiling::new(
                     GrantBounds::new(REPLY_USE, binding.deadline, 1, 0),
@@ -1214,7 +1237,7 @@ impl<
             } else {
                 wakes.extend(
                     InvocationAuthority::new(self.invocations, self.waits)
-                        .complete_one_way(invocation)
+                        .complete_one_way(invocation, now)
                         .expect("Pending one-way delivery must win one terminal"),
                 );
                 if request.attachment_count != 0 {
@@ -1462,8 +1485,8 @@ impl<
             .map_err(map_grant_use_error)?;
         let request =
             InvocationAuthority::new(self.invocations, self.waits).request(capability.object)?;
-        let wakes =
-            InvocationAuthority::new(self.invocations, self.waits).cancel(capability.object)?;
+        let wakes = InvocationAuthority::new(self.invocations, self.waits)
+            .cancel(capability.object, now)?;
         if request.attachment_count != 0 {
             let mut objects = IpcObjectRouter {
                 endpoints: self.endpoints,
@@ -1677,6 +1700,7 @@ impl<
         provider: ObjectRef,
         provider_table: &mut HandleTable<HANDLES>,
         external_objects: &mut O,
+        now: Deadline,
     ) -> Result<IpcProviderDeath<THREADS>, KernelStatus> {
         validate_process(provider)?;
         let (provider_invocations, provider_invocation_count) =
@@ -1708,7 +1732,7 @@ impl<
             wakes.extend(death.wakes);
         }
         wakes.extend(
-            InvocationAuthority::new(self.invocations, self.waits).provider_died(provider)?,
+            InvocationAuthority::new(self.invocations, self.waits).provider_died(provider, now)?,
         );
         for (index, invocation) in provider_invocations[..provider_invocation_count]
             .iter()
@@ -2091,18 +2115,18 @@ mod tests {
         }
     }
 
-    struct SnapshotIdentity(crate::lifecycle::SealedCaller);
+    struct SnapshotIdentities([crate::lifecycle::SealedCaller; 2]);
 
-    impl CallerIdentityAccess for SnapshotIdentity {
+    impl CallerIdentityAccess for SnapshotIdentities {
         fn sealed_caller(
             &self,
             process: ObjectRef,
         ) -> Result<crate::lifecycle::SealedCaller, KernelStatus> {
-            if process == self.0.process {
-                Ok(self.0)
-            } else {
-                Err(KernelStatus::InvalidHandle)
-            }
+            self.0
+                .iter()
+                .copied()
+                .find(|identity| process == identity.process)
+                .ok_or(KernelStatus::InvalidHandle)
         }
     }
 
@@ -2634,6 +2658,25 @@ mod tests {
             Ok(InvocationResult::provider(7, [11, 12], 0))
         );
         caller_table.close(started.invocation, &mut ipc).unwrap();
+        drop(ipc);
+        let audit = InvocationAuthority::new(&mut invocations, &mut waits)
+            .take_terminal_audit()
+            .unwrap();
+        assert_eq!(audit.context.call, started.call);
+        assert_eq!(audit.provider.process, provider);
+        assert_eq!(audit.provider.user.raw(), 10);
+        assert_eq!(audit.provider.workspace.raw(), 20);
+        assert_eq!(audit.provider.package_instance.raw(), 31);
+        assert_eq!(audit.provider_package_instance_id, [31, 0]);
+        assert_eq!(audit.provider_workspace_id, [20, 0]);
+        assert_eq!(audit.interface_id, [5, 6]);
+        assert_eq!(audit.operation, OperationId(42));
+        assert_eq!(audit.mode, InvokeMode::Start);
+        assert_eq!(audit.dispatched_at, Deadline::new(1, 1));
+        assert_eq!(audit.received_at, Some(Deadline::new(2, 1)));
+        assert_eq!(audit.terminal_at, Deadline::new(3, 1));
+        assert_eq!(audit.outcome.transport, KernelStatus::Success);
+        assert_eq!(audit.outcome.provider_status, 7);
     }
 
     #[test]
@@ -2905,9 +2948,14 @@ mod tests {
             KernelStatus::Cancelled
         );
         assert_eq!(
-            ipc.provider_died(provider, &mut provider_table, &mut objects)
-                .unwrap()
-                .drained_invocations,
+            ipc.provider_died(
+                provider,
+                &mut provider_table,
+                &mut objects,
+                Deadline::new(4, 1),
+            )
+            .unwrap()
+            .drained_invocations,
             1
         );
         caller_table.close(cancelled.invocation, &mut ipc).unwrap();
@@ -2966,7 +3014,12 @@ mod tests {
             )
             .unwrap();
         let death = ipc
-            .provider_died(provider, &mut provider_table, &mut objects)
+            .provider_died(
+                provider,
+                &mut provider_table,
+                &mut objects,
+                Deadline::new(3, 1),
+            )
             .unwrap();
         assert_eq!(death.invalidated_endpoints, 2);
         assert_eq!(death.drained_invocations, 2);
@@ -3323,7 +3376,12 @@ mod tests {
         assert_eq!(objects.retains, 1);
 
         let death = ipc
-            .provider_died(provider, &mut provider_table, &mut objects)
+            .provider_died(
+                provider,
+                &mut provider_table,
+                &mut objects,
+                Deadline::new(3, 1),
+            )
             .unwrap();
         assert_eq!(death.drained_invocations, 1);
         assert_eq!(provider_table.pending(), 0);
@@ -4157,6 +4215,91 @@ mod tests {
     }
 
     #[test]
+    fn audit_pressure_rejects_send_before_queue_or_handle_effects() {
+        let mut endpoints = Endpoints::new();
+        let mut invocations = Invocations::new();
+        let mut replies = Replies::new();
+        let mut waits = Core::new();
+        let mut caller_table = Table::new();
+        let mut provider_table = Table::new();
+        let mut objects = NoExternalObjects;
+        let mut life = Life::new(crate::lifecycle::NoopPublication::new());
+        let caller = start_live(&mut life, 30);
+        let provider = start_live(&mut life, 31);
+        let (endpoint, _, provider_endpoint) = setup_endpoint(
+            &mut endpoints,
+            &mut waits,
+            &mut caller_table,
+            &mut provider_table,
+            provider,
+            &life,
+        );
+        let send_handle =
+            issue_send_handle(&mut endpoints, &mut waits, &mut caller_table, endpoint);
+        let occupied = caller_table.occupied();
+        let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+
+        for sequence in 1..=6 {
+            ipc.send(
+                &mut caller_table,
+                &mut provider_table,
+                &mut objects,
+                &Policy,
+                &life,
+                invoke_request(caller, send_handle, sequence),
+                Deadline::new(sequence, 1),
+            )
+            .unwrap();
+            assert!(matches!(
+                ipc.receive(
+                    &mut provider_table,
+                    &mut objects,
+                    provider_endpoint,
+                    provider,
+                    Deadline::new(sequence + 10, 1),
+                    RevocationStamp::new(40, sequence),
+                ),
+                Ok(ReceiveResult::Delivered {
+                    reply: RawHandle::INVALID,
+                    ..
+                })
+            ));
+        }
+        assert_eq!(caller_table.occupied(), occupied);
+        assert_eq!(
+            ipc.send(
+                &mut caller_table,
+                &mut provider_table,
+                &mut objects,
+                &Policy,
+                &life,
+                invoke_request(caller, send_handle, 7),
+                Deadline::new(20, 1),
+            ),
+            Err(KernelStatus::AuditUnavailable)
+        );
+        assert_eq!(caller_table.occupied(), occupied);
+        drop(ipc);
+        assert_eq!(
+            EndpointAuthority::new(&mut endpoints, &mut waits).queue_len(endpoint),
+            Ok(0)
+        );
+        let mut audit = InvocationAuthority::new(&mut invocations, &mut waits);
+        for sequence in 1..=6 {
+            assert_eq!(
+                audit
+                    .take_terminal_audit()
+                    .unwrap()
+                    .context
+                    .audit_trace
+                    .sequence,
+                sequence
+            );
+        }
+        assert_eq!(audit.take_terminal_audit(), Err(KernelStatus::WouldBlock));
+    }
+
+    #[test]
     fn receive_delivers_send_then_invoke_from_the_same_queue() {
         let mut endpoints = Endpoints::new();
         let mut invocations = Invocations::new();
@@ -4255,7 +4398,7 @@ mod tests {
     }
 
     #[test]
-    fn send_rejects_unsealed_caller_and_expired_queue_entry_is_swept() {
+    fn receive_atomically_expires_zero_attachment_queue_head() {
         let mut endpoints = Endpoints::new();
         let mut invocations = Invocations::new();
         let mut replies = Replies::new();
@@ -4301,22 +4444,13 @@ mod tests {
             Deadline::new(1, 1),
         )
         .unwrap();
-        let (expired, _) = ipc
-            .expire_provider_due(
-                provider,
-                &mut provider_table,
-                &mut objects,
-                Deadline::new(100, 1),
-            )
-            .unwrap();
-        assert_eq!(expired, 1);
         assert!(matches!(
             ipc.receive(
                 &mut provider_table,
                 &mut objects,
                 provider_endpoint,
                 provider,
-                Deadline::new(101, 1),
+                Deadline::new(100, 1),
                 RevocationStamp::new(40, 2),
             ),
             Ok(ReceiveResult::WouldBlock { .. })
@@ -4326,6 +4460,12 @@ mod tests {
             EndpointAuthority::new(&mut endpoints, &mut waits).queue_len(endpoint),
             Ok(0)
         );
+        let audit = InvocationAuthority::new(&mut invocations, &mut waits)
+            .take_terminal_audit()
+            .unwrap();
+        assert_eq!(audit.received_at, None);
+        assert_eq!(audit.terminal_at, Deadline::new(100, 1));
+        assert_eq!(audit.outcome.transport, KernelStatus::DeadlineExceeded);
     }
 
     #[test]
@@ -4383,7 +4523,10 @@ mod tests {
             .unwrap();
 
         let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
-        let caller_identity = SnapshotIdentity(life.sealed_caller(caller).unwrap());
+        let caller_identity = SnapshotIdentities([
+            life.sealed_caller(caller).unwrap(),
+            life.sealed_caller(provider).unwrap(),
+        ]);
         let started = {
             let (caller_table, provider_table) = life.live_tables_mut(caller, provider).unwrap();
             ipc.invoke_start(
@@ -4417,7 +4560,7 @@ mod tests {
         );
         let death = {
             let provider_table = life.reclaim_table(provider).unwrap();
-            ipc.provider_died(provider, provider_table, &mut objects)
+            ipc.provider_died(provider, provider_table, &mut objects, Deadline::new(4, 1))
                 .unwrap()
         };
         assert_eq!(death.invalidated_endpoints, 1);
@@ -5002,7 +5145,12 @@ mod tests {
             panic!("blocking invoke must wait until provider death")
         };
         let death = ipc
-            .provider_died(provider, &mut provider_table, &mut objects)
+            .provider_died(
+                provider,
+                &mut provider_table,
+                &mut objects,
+                Deadline::new(3, 1),
+            )
             .unwrap();
         assert!(death.wakes.as_slice().contains(&wait));
         let taken = ipc

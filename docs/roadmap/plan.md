@@ -567,8 +567,12 @@ IMPLEMENTED 证据，不构成第二条执行主线。任何新增 ACTIVE 任务
     走同一 WaitCore/Invocation terminal。阻塞 Receive 融合等于 wait(Endpoint
     readiness) → Receive。生产 `cap_invoke` Blocking 仍不得把
     挂起的 Thread 伪装成 syscall 已返回。
-  - 尚未完成：嵌套 `DelegatedCall`、bounded audit sink、BudgetSet/per-origin
-    resource-charge reservation，生产
+  - 第一跳固定成本 kernel audit capsule 已完成：dispatch 前独立预留，完整记录
+    sealed origin/provider identity、interface/operation/mode/count/timestamps/outcome，不含 payload；
+    `Reserved -> Dispatched -> [Received] -> Terminal -> Drained` 与 Invocation terminal
+    位于同一 authority gate，压力在 queue/attachment effect 前返回 `AuditUnavailable`。
+    尚未完成：嵌套 `DelegatedCall` 的逐跳记录、AUDIT-1 drain consumer/SYSTEM reserve/
+    hash-chain/持久化、BudgetSet/per-origin resource-charge reservation，生产
     Process-table/object authority 与 trap 接线、资源归因/reclaim
     reserve、direct handoff 与 T4/T5 竞争。因此当前只表示 IPC-1 已开始，不表示
     生产 IPC 或 Native ABI runtime 已切换。
