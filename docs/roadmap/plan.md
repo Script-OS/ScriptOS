@@ -1009,6 +1009,14 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   `CapacityReserved`；下一切片必须在同一数组中继续完成 object→MappingRecord 绑定、backing/content
   receipt、resident install + prepared PTE、全代发布和 live rollback，不能把 object registry complete
   或 capacity 回滚当作 `RootsMaterialized`。
+- **Progress（2026-08-25，object→MappingRecord 绑定）**：object registry complete 后，
+  materializer 由每个 exact BootMemoryObjectRecord 生成唯一 MappingRecord，固定 object/scope/
+  workspace/charge、最终 R/W/X、alignment、双 guard 与 FullyMapped BootWired population。全批次先在
+  lifecycle 中 effect-free 校验；planned overlap 只在同一 AddressSpace 内比较，不把不同 root 的
+  相同 GVA 错当全局冲突。全部通过后才消费原 mapping-slot token 进入 RecordPrepared；此时
+  MappingRecord 仍不进入正式 mapping set。abort 已能在撤销所有 leaf/resident capacity 后消费
+  `PreparedInitialMapping`，且要求 prepared/live page count 都为零。下一切片从 backing/content
+  gateway 开始，不能绕回调用方自报 ResidentPageSource。
 - **Progress（2026-08-21，M1 形态重置）**：D114 已恢复 PM-first：BootGeneration bundle/RootImagePlan 来自 raw disk 受保护 boot slot，kernel verifier 准备 pager-exempt Wired roots 但只先提交 PM；PM initial table 持有其余 exact StartPermits 并按 DAG消费。root 数量不硬编码，QEMU loader 不再提供 bytes。M1 root 失败使 generation unhealthy→受控重启；原地 restart/role lease/multi-generation 后置。
 - **Depends on**：LIFE-1、MM-1、HiveBase boot-only block reader。
 - **Goal**：实现受限 boot-only raw-slot 读取、bundle 验证、BootGenerationId、PM genesis commit、任意有界 RootProcessSpec 的 Wired AddressSpace/stack、PM initial StartPermit set 和 exact StartAfter DAG；BOOT-1 只实现角色无关机制，不实现各 root 服务。C3/C5 集成 bundle 再分别加入 Package/Identity/Credential/Entropy/assembler roots 和交互 Terminal Provider。正式 block driver Ready 后撤销 boot reader。

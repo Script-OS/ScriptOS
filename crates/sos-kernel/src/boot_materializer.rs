@@ -23,8 +23,9 @@ use crate::{
     capability::ObjectRef,
     fault::{BootResidentPageIdentity, PreparedResidentSlot, ResidentPageAuthority},
     lifecycle::{
-        BootGenerationId, BoundExecutionContext, ChargeOwner, ExecutionSubject, MappingId,
-        MappingObjectKind, MemoryObjectId, PageShareMode, PreparedMappingSlot,
+        BootGenerationId, BoundExecutionContext, ChargeOwner, ExecutionSubject,
+        InitialMappingPopulation, MappingId, MappingObjectBinding, MappingObjectKind,
+        MappingRecord, MemoryObjectId, PageShareMode, PreparedInitialMapping, PreparedMappingSlot,
         ProcessHandleTableAccess, ProcessPublicationAccess, RootRoleId, SecurityScopeId,
         StartCommitAuthority, WorkspaceId,
     },
@@ -82,6 +83,12 @@ pub(crate) struct BootMemoryObjectRecord {
     page_count: u64,
     base: u64,
     size: u64,
+    read: bool,
+    write: bool,
+    execute: bool,
+    alignment: u64,
+    guard_low_size: u64,
+    guard_high_size: u64,
     source: BootMemoryObjectSource,
 }
 
@@ -127,6 +134,12 @@ struct PreparedBootMemoryObject {
     page_count: u64,
     base: u64,
     size: u64,
+    read: bool,
+    write: bool,
+    execute: bool,
+    alignment: u64,
+    guard_low_size: u64,
+    guard_high_size: u64,
     source: BootMemoryObjectSource,
 }
 
@@ -221,6 +234,7 @@ enum BootMaterializerPhase {
     CapacityFailed,
     ObjectRegistryOpen,
     ObjectsComplete,
+    MappingsPrepared,
     Retired,
 }
 
@@ -228,6 +242,7 @@ enum BootMaterializerPhase {
 enum BootMappingJournalPhase {
     Empty,
     CapacityReserved,
+    RecordPrepared,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -261,6 +276,8 @@ pub(crate) struct BootRootMaterializer<
     phase: BootMaterializerPhase,
     mapping_phases: [BootMappingJournalPhase; OBJECTS],
     mapping_tokens: [MaybeUninit<PreparedMappingSlot>; OBJECTS],
+    prepared_mapping_tokens: [MaybeUninit<PreparedInitialMapping>; OBJECTS],
+    mapping_records: [Option<MappingRecord>; OBJECTS],
     page_phases: [BootPageJournalPhase; PAGES],
     page_locations: [Option<BootPageLocation>; PAGES],
     resident_tokens: [MaybeUninit<PreparedResidentSlot>; PAGES],
@@ -315,6 +332,9 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
                 .write([BootMappingJournalPhase::Empty; OBJECTS]);
             core::ptr::addr_of_mut!((*this).mapping_tokens)
                 .write([const { MaybeUninit::uninit() }; OBJECTS]);
+            core::ptr::addr_of_mut!((*this).prepared_mapping_tokens)
+                .write([const { MaybeUninit::uninit() }; OBJECTS]);
+            core::ptr::addr_of_mut!((*this).mapping_records).write([None; OBJECTS]);
             core::ptr::addr_of_mut!((*this).page_phases)
                 .write([BootPageJournalPhase::Empty; PAGES]);
             core::ptr::addr_of_mut!((*this).page_locations).write([None; PAGES]);
@@ -625,6 +645,12 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
                 page_count: signed.memory_bytes / ROOT_PAGE_BYTES,
                 base: placed.base(),
                 size: signed.memory_bytes,
+                read: signed.permissions.read(),
+                write: signed.permissions.write(),
+                execute: signed.permissions.execute(),
+                alignment: signed.alignment,
+                guard_low_size: signed.guard_low_bytes,
+                guard_high_size: signed.guard_high_bytes,
                 source,
             });
         }
@@ -693,6 +719,12 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
                 page_count: object_plan.page_count,
                 base: object_plan.base,
                 size: object_plan.size,
+                read: object_plan.read,
+                write: object_plan.write,
+                execute: object_plan.execute,
+                alignment: object_plan.alignment,
+                guard_low_size: object_plan.guard_low_size,
+                guard_high_size: object_plan.guard_high_size,
                 source: object_plan.source,
             });
             self.object_count += 1;
@@ -753,6 +785,85 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
             next_security_scope_id: self.next_security_scope_id,
             registry_digest,
         })
+    }
+
+    /// Bind the completed object registry to the already-reserved canonical lifecycle slots.
+    /// Every record is built and checked against its same-AS planned predecessors before the
+    /// first slot changes state; the commit loop is therefore allocation-free and infallible.
+    pub(crate) fn prepare_mapping_records<
+        const PROCESSES: usize,
+        const THREADS: usize,
+        const PERMITS: usize,
+        const HANDLES: usize,
+        const ADDRESS_SPACES: usize,
+        const AUTHORITIES: usize,
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+        const VM_POOL: usize,
+    >(
+        &mut self,
+        lifecycle: &mut StartCommitAuthority<
+            PROCESSES,
+            THREADS,
+            PERMITS,
+            HANDLES,
+            ADDRESS_SPACES,
+            AUTHORITIES,
+            PUB,
+            VM_POOL,
+        >,
+    ) -> Result<(), BootMaterializerError> {
+        if self.phase != BootMaterializerPhase::ObjectsComplete
+            || self.object_count != self.reserved_mapping_count
+        {
+            return Err(BootMaterializerError::WrongPhase);
+        }
+
+        let mut records = [None; OBJECTS];
+        for index in 0..self.object_count {
+            if self.mapping_phases[index] != BootMappingJournalPhase::CapacityReserved {
+                self.phase = BootMaterializerPhase::CapacityFailed;
+                return Err(BootMaterializerError::WrongPhase);
+            }
+            let object = self.objects[index].ok_or(BootMaterializerError::WrongPhase)?;
+            records[index] = Some(mapping_record_from_object(object));
+        }
+        for index in 0..self.object_count {
+            let record = records[index].expect("canonical object prefix produced every record");
+            // SAFETY: CapacityReserved proves this exact token slot initialized and no commit has
+            // started during the effect-free batch preflight.
+            let token = unsafe { self.mapping_tokens[index].assume_init_ref() };
+            let address_space = token.address_space();
+            let planned = records[..index]
+                .iter()
+                .enumerate()
+                .filter_map(|(prior, record)| {
+                    // SAFETY: every prior mapping is still CapacityReserved in this preflight
+                    // loop, so its token remains initialized and immovable.
+                    let prior_token = unsafe { self.mapping_tokens[prior].assume_init_ref() };
+                    (prior_token.address_space() == address_space)
+                        .then_some(record.as_ref())
+                        .flatten()
+                });
+            if let Err(status) =
+                lifecycle.preflight_initial_mapping_record_with_planned(token, record, planned)
+            {
+                self.phase = BootMaterializerPhase::CapacityFailed;
+                return Err(BootMaterializerError::AuthorityRejected(status));
+            }
+        }
+
+        for index in 0..self.object_count {
+            let record = records[index].expect("preflight fixed a complete record prefix");
+            // SAFETY: full-batch preflight left every CapacityReserved token initialized; this
+            // loop consumes each one exactly once and changes its phase immediately afterwards.
+            let token = unsafe { self.mapping_tokens[index].assume_init_read() };
+            let prepared = lifecycle.commit_initial_mapping_record(token, record);
+            self.prepared_mapping_tokens[index].write(prepared);
+            self.mapping_records[index] = Some(record);
+            self.mapping_phases[index] = BootMappingJournalPhase::RecordPrepared;
+        }
+        self.phase = BootMaterializerPhase::MappingsPrepared;
+        Ok(())
     }
 
     /// Pre-publication whole-generation rollback. Exact VM leaf reservations are returned before
@@ -819,14 +930,24 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
         while self.reserved_mapping_count != 0 {
             self.reserved_mapping_count -= 1;
             let index = self.reserved_mapping_count;
-            assert_eq!(
-                self.mapping_phases[index],
-                BootMappingJournalPhase::CapacityReserved
-            );
-            // SAFETY: CapacityReserved is set only after the mapping token is initialized and
-            // this reverse transition consumes it exactly once.
-            let mapping = unsafe { self.mapping_tokens[index].assume_init_read() };
-            lifecycle.abort_initial_mapping_slot(mapping);
+            match self.mapping_phases[index] {
+                BootMappingJournalPhase::CapacityReserved => {
+                    // SAFETY: CapacityReserved is set only after the mapping token is initialized
+                    // and this reverse transition consumes it exactly once.
+                    let mapping = unsafe { self.mapping_tokens[index].assume_init_read() };
+                    lifecycle.abort_initial_mapping_slot(mapping);
+                }
+                BootMappingJournalPhase::RecordPrepared => {
+                    // SAFETY: RecordPrepared is set only after commit stored the exact prepared
+                    // token. No page phase exists yet, so its prepared/committed counts are zero.
+                    let mapping = unsafe { self.prepared_mapping_tokens[index].assume_init_read() };
+                    lifecycle.abort_prepared_initial_mapping(mapping);
+                    self.mapping_records[index] = None;
+                }
+                BootMappingJournalPhase::Empty => {
+                    unreachable!("allocated mapping journal prefix cannot contain a hole")
+                }
+            }
             self.mapping_phases[index] = BootMappingJournalPhase::Empty;
         }
         while self.object_count != 0 {
@@ -996,6 +1117,32 @@ const fn object_policy(kind: RootImageMappingKind) -> (MappingObjectKind, PageSh
     }
 }
 
+fn mapping_record_from_object(object: BootMemoryObjectRecord) -> MappingRecord {
+    MappingRecord {
+        id: object.mapping,
+        generation: object.mapping_generation,
+        binding: MappingObjectBinding {
+            object: object.object,
+            object_page_base: 0,
+            kind: object.kind,
+            share: object.share,
+            security_scope: object.security_scope,
+            workspace: object.workspace,
+        },
+        charge_owner: object.charge_owner,
+        read: object.read,
+        write: object.write,
+        execute: object.execute,
+        code_sealed: object.kind == MappingObjectKind::SealedPackage,
+        base: object.base,
+        size: object.size,
+        initial_population: InitialMappingPopulation::FullyMapped,
+        alignment: object.alignment,
+        guard_low_size: object.guard_low_size,
+        guard_high_size: object.guard_high_size,
+    }
+}
+
 fn prepared_object_set_digest(
     generation: BootGenerationId,
     bundle_digest: [u8; 32],
@@ -1019,6 +1166,10 @@ fn prepared_object_set_digest(
         hasher.update(&object.page_count.to_le_bytes());
         hasher.update(&object.base.to_le_bytes());
         hasher.update(&object.size.to_le_bytes());
+        hasher.update(&[object.read as u8, object.write as u8, object.execute as u8]);
+        hasher.update(&object.alignment.to_le_bytes());
+        hasher.update(&object.guard_low_size.to_le_bytes());
+        hasher.update(&object.guard_high_size.to_le_bytes());
         hash_source(&mut hasher, object.source);
     }
     *hasher.finalize().as_bytes()
@@ -1072,6 +1223,10 @@ fn hash_record(hasher: &mut blake3::Hasher, record: BootMemoryObjectRecord) {
     hasher.update(&record.page_count.to_le_bytes());
     hasher.update(&record.base.to_le_bytes());
     hasher.update(&record.size.to_le_bytes());
+    hasher.update(&[record.read as u8, record.write as u8, record.execute as u8]);
+    hasher.update(&record.alignment.to_le_bytes());
+    hasher.update(&record.guard_low_size.to_le_bytes());
+    hasher.update(&record.guard_high_size.to_le_bytes());
     hash_source(hasher, record.source);
 }
 

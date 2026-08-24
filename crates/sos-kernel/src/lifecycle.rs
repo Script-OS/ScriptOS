@@ -1988,6 +1988,18 @@ impl<
         prepared: &PreparedMappingSlot,
         record: MappingRecord,
     ) -> Result<(), KernelStatus> {
+        self.preflight_initial_mapping_record_with_planned(prepared, record, core::iter::empty())
+    }
+
+    /// 全代 batch 的 effect-free variant。`planned` 是同一外层 materializer 已经固定、
+    /// 但尚未写入 lifecycle state 的前序 record；因此所有 overlap/id/guard 检查可以在
+    /// 第一条 `Reserved -> Prepared` mutation 之前完成。
+    pub(crate) fn preflight_initial_mapping_record_with_planned<'a>(
+        &'a self,
+        prepared: &PreparedMappingSlot,
+        record: MappingRecord,
+        planned: impl Iterator<Item = &'a MappingRecord>,
+    ) -> Result<(), KernelStatus> {
         let slot = prepared.address_space.slot as usize;
         let Some(AddressSpaceSlot::Building {
             generation,
@@ -2017,7 +2029,8 @@ impl<
             mappings
                 .iter()
                 .flatten()
-                .chain(initial_reservations.iter().filter_map(|item| item.record())),
+                .chain(initial_reservations.iter().filter_map(|item| item.record()))
+                .chain(planned),
         )?;
         Ok(())
     }
@@ -2029,21 +2042,29 @@ impl<
         prepared: PreparedMappingSlot,
         record: MappingRecord,
     ) -> PreparedInitialMapping {
-        assert!(self
-            .preflight_initial_mapping_record(&prepared, record)
-            .is_ok());
         let (initial_start, initial_end) =
             initial_mapped_range(&record).expect("record preflight fixed initial population");
         let expected_pages = u32::try_from((initial_end - initial_start) / vm::PAGE_SIZE)
             .expect("MappingRecord size is bounded by canonical address-space range");
         let slot = prepared.address_space.slot as usize;
         let AddressSpaceSlot::Building {
+            generation,
+            root,
+            layout_generation,
             initial_reservations,
             ..
         } = &mut self.address_spaces[slot]
         else {
             unreachable!("mapping-slot token must own Building state")
         };
+        assert_eq!(*generation, prepared.address_space.generation);
+        assert_eq!(*root, prepared.root);
+        assert_eq!(*layout_generation, prepared.layout_generation);
+        assert!(matches!(
+            initial_reservations[prepared.canonical_slot],
+            InitialMappingReservation::Reserved { layout_generation: found }
+                if found == prepared.layout_generation
+        ));
         initial_reservations[prepared.canonical_slot] = InitialMappingReservation::Prepared {
             record,
             expected_pages,

@@ -1709,6 +1709,13 @@ mod tests {
         let registry = materializer.complete_object_registry().unwrap();
         assert_eq!(registry.object_count(), 4);
         assert_ne!(registry.registry_digest(), [0; 32]);
+        materializer
+            .prepare_mapping_records(&mut lifecycle)
+            .unwrap();
+        assert_eq!(
+            materializer.complete_object_registry().unwrap_err(),
+            BootMaterializerError::WrongPhase
+        );
         let rollback = materializer
             .abort_prepublication(&mut lifecycle, &mut resident)
             .unwrap();
