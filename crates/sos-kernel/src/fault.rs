@@ -4574,10 +4574,8 @@ mod tests {
 
     #[test]
     fn mm_stack_growth_plan_and_kernel_zero_install_form_one_host_closed_loop() {
-        use sos_services::mm_core::{
-            AnonymousFaultPlan, CommitmentLedger, LayoutGenerator, RegionKind,
-            ThreadStackReservation, VirtualLayoutRegistry,
-        };
+        use layout_core::{LayoutGenerator, RegionKind, VirtualLayoutRegistry};
+        use sos_services::mm_core::{AnonymousFaultPlan, CommitmentLedger, ThreadStackReservation};
 
         // Exact-fit window forces the service-side reservation to match the kernel
         // view while still exercising both permanent guard pages.

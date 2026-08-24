@@ -21,10 +21,8 @@ fs = { path = "../fs", features = ["disk"] }
 net = { path = "../net" }
 # FS-BLK：virtio-blk legacy 驱动（零 .bss；状态在 blk W 块）。
 virtio-blk = { path = "../virtio-blk" }
-# MM-2 per-AddressSpace layout stream：approved boot entropy 经 exact AS/layout
-# generation 域分离后作为 BLAKE3 keyed PRF key；SplitMix 等可逆非密码 PRNG
-# 不得承担 ASLR 不可预测性。
-blake3 = { version = "1.8", default-features = false }
+# 无权威布局机制；SYSTEM MM 在本 crate 中保有 registry/entropy/policy 权威。
+layout-core = { path = "../layout-core" }
 
 [[bin]]
 name = "service-pm"

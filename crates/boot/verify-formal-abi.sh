@@ -55,7 +55,13 @@ cd "$REPO_ROOT"
 # Homebrew cargo + rustup target sysroot 会产生误导性的 missing core；cargo/rustc
 # 必须来自同一 toolchain。
 env RUSTC="$RUSTC_BIN" "$CARGO_BIN" test \
-    -p shared -p security -p sos-kernel --lib --release
+    -p shared -p security -p layout-core -p sos-kernel --lib --release
+
+# `layout-core` 是 boot genesis sealer 与 SYSTEM MM 共用的 no_std 纯机制；
+# 必须连同当前 SYSTEM MM consumer 独立证明可在正式 RV64 目标构建，不能只因
+# kernel host fixture 的 dev-dependency 编过就声称完成迁移。
+env RUSTC="$RUSTC_BIN" "$CARGO_BIN" check \
+    -p layout-core -p sos-services --lib --release --target "$TARGET"
 
 env \
     RUSTC="$RUSTC_BIN" \
@@ -86,6 +92,7 @@ expect_absolute_symbol 0000000000000018 SOS_HANDLE_SLOT_BITS
 expect_absolute_symbol 0000000000000018 SOS_HANDLE_GENERATION_BITS
 
 rustfmt --edition 2021 --check \
+    crates/layout-core/src/lib.rs \
     crates/shared/src/kernel_abi.rs \
     crates/security/src/lib.rs \
     crates/sos-kernel/src/lib.rs \

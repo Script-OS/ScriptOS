@@ -84,6 +84,11 @@ host/cross layout tests。Rust/C/assembly 不能各自手写一份“相同”�
 ## 5. 内存、装载与地址随机化
 
 - 所有用户映射由 SYSTEM MM 的 per-AddressSpace VirtualLayoutRegistry 分配和登记；
+- `layout-core` 只放 canonical/alignment/guard/overlap、域分离 RNG 与有界 placement
+  算法，不得包含 AddressSpace/MappingRecord/MemoryObject、entropy authority、charge、
+  PTE、seal 或服务策略，也不得从服务 crate 向 kernel 反向依赖/兼容重导出；
+- BootGeneration 只可为当前 BootServiceSet 的 unpublished `BootWired` roots 调用该算法；
+  MM Ready typed handoff 后 genesis sealer 必须永久关闭，普通 launch 不得走这条路径；
 - 不建立全机数值 VA 唯一表，不把固定 VA 变成 ABI；
 - Native executable 必须是可重定位 PIE/PIC，依赖调用由 exact relocation/binding
   修正，不依赖写死的相对距离；

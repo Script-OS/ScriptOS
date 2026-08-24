@@ -1,5 +1,5 @@
-//! MM-2/PAGER-2 anonymous slice：SYSTEM MM 的 commitment 四态、
-//! VirtualLayoutRegistry、匿名页与 per-Thread stack 纯模型
+//! MM-2/PAGER-2 anonymous slice：SYSTEM MM 的 commitment 四态、匿名页与
+//! per-Thread stack 纯模型
 //!（`docs/architecture/system-services/memory-service.md` §2.19.1–2.19.4）。
 //!
 //! C2：host 可测机制，**不接生产 trap/IPC**。正式 MM 服务以后以 typed handle
@@ -9,15 +9,16 @@
 //! 1. 承诺无匿名 overcommit：Preserve commitment 与 resident/cache
 //!    分账并分别受 ceiling 约束；
 //! 2. 地址预留（VirtualReserved）不产生字节承诺；
-//! 3. 布局区 4KiB 对齐、canonical、两两互斥且双侧 guard 不可被覆盖；
-//! 4. 同一 seed 的生成器是确定性的；跨地址空间不要求 GVA 唯一；
-//! 5. 熵质量随生成记录（D115：熵不足显式记录，随机化不替代 capability/W^X）；
-//! 6. 匿名页首次物化使用线性 prepare/commit/abort；栈只向低地址逐页增长，
+//! 3. 匿名页首次物化使用线性 prepare/commit/abort；栈只向低地址逐页增长，
 //!    commitment/resident 失败不推进 frontier，same-page fault 只合并 operation。
+//!
+//! canonical/guard/overlap 与域分离 placement 算法在无权威 `layout-core`
+//! crate；本模块消费其结果，但不兼容重导出。SYSTEM MM 仍是普通进程 layout
+//! registry、entropy approval 与 MappingRecord/seal 的唯一权威。
 
 use core::sync::atomic::{AtomicU64, Ordering};
 
-pub const PAGE_SIZE: u64 = 4096;
+use layout_core::{PlacedRegion, RegionKind, PAGE_SIZE};
 
 /// 每个 SYSTEM MM 进程内的 commitment ledger 代际。0 不使用，
 /// 计数器耗尽后不回绕；MM 重启时旧 region 状态也已不可存活。
@@ -705,7 +706,8 @@ pub enum StackFaultError {
 }
 
 /// 向低地址、逐 4KiB 页增长的 per-Thread stack authority。range 与双 guard
-/// 来自 VirtualLayoutRegistry；frontier 只在 fresh page install 成功后推进。
+/// 来自 SYSTEM MM 以 `layout-core` 机制生成的 registry；frontier 只在 fresh
+/// page install 成功后推进。
 pub struct ThreadStackReservation<const N: usize> {
     region: PlacedRegion,
     object: AnonymousMemoryObject<N>,
@@ -719,13 +721,13 @@ impl<const N: usize> ThreadStackReservation<N> {
         initial_committed_pages: usize,
         ledger: &mut CommitmentLedger,
     ) -> Result<Self, StackFaultError> {
-        let page_count = usize::try_from(region.size / PAGE_SIZE)
+        let page_count = usize::try_from(region.size() / PAGE_SIZE)
             .map_err(|_| StackFaultError::MalformedReservation)?;
-        if region.kind != RegionKind::Stack
-            || region.size == 0
-            || region.size & (PAGE_SIZE - 1) != 0
-            || region.guard_low_size < PAGE_SIZE
-            || region.guard_high_size < PAGE_SIZE
+        if region.kind() != RegionKind::Stack
+            || region.size() == 0
+            || region.size() & (PAGE_SIZE - 1) != 0
+            || region.guard_low_size() < PAGE_SIZE
+            || region.guard_high_size() < PAGE_SIZE
             || initial_committed_pages == 0
             || initial_committed_pages > page_count
             || page_count > N
@@ -740,7 +742,7 @@ impl<const N: usize> ThreadStackReservation<N> {
             .commit_range(first, initial_committed_pages, &mut next_ledger)
             .map_err(map_stack_anonymous_error)?;
         let committed_frontier = region
-            .start
+            .start()
             .checked_add(
                 u64::try_from(first)
                     .ok()
@@ -762,11 +764,11 @@ impl<const N: usize> ThreadStackReservation<N> {
     }
 
     pub const fn reserved_range(&self) -> (u64, u64) {
-        (self.region.start, self.region.end())
+        (self.region.start(), self.region.end())
     }
 
     pub const fn guard_low_range(&self) -> (u64, u64) {
-        (self.region.guard_start(), self.region.start)
+        (self.region.guard_start(), self.region.start())
     }
 
     pub const fn guard_high_range(&self) -> (u64, u64) {
@@ -791,19 +793,19 @@ impl<const N: usize> ThreadStackReservation<N> {
                 StackViolationReason::UnalignedFaultPage,
             ));
         }
-        if (fault_page_gva >= self.region.guard_start() && fault_page_gva < self.region.start)
+        if (fault_page_gva >= self.region.guard_start() && fault_page_gva < self.region.start())
             || (fault_page_gva >= self.region.end() && fault_page_gva < self.region.guard_end())
         {
             return Err(StackFaultError::MemoryViolation(
                 StackViolationReason::GuardPage,
             ));
         }
-        if fault_page_gva < self.region.start || fault_page_gva >= self.region.end() {
+        if fault_page_gva < self.region.start() || fault_page_gva >= self.region.end() {
             return Err(StackFaultError::MemoryViolation(
                 StackViolationReason::OutsideReservation,
             ));
         }
-        let page_index = usize::try_from((fault_page_gva - self.region.start) / PAGE_SIZE)
+        let page_index = usize::try_from((fault_page_gva - self.region.start()) / PAGE_SIZE)
             .map_err(|_| StackFaultError::MalformedReservation)?;
         if fault_page_gva < self.committed_frontier {
             let next_growth = self
@@ -903,278 +905,10 @@ fn map_stack_anonymous_error(error: AnonymousFaultError) -> StackFaultError {
     }
 }
 
-/// 布局区域类别（MM-2：code/deps/private data/heap/stack 由 SYSTEM MM 在
-/// 每个 AddressSpace 内独立随机分配；跨进程不要求 GVA 唯一）。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RegionKind {
-    Code,
-    Deps,
-    PrivateData,
-    Heap,
-    Stack,
-}
-
-/// 一个已放置区域：kind + 4KiB 对齐区间 + 两侧永久 guard。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PlacedRegion {
-    kind: RegionKind,
-    start: u64,
-    size: u64,
-    guard_low_size: u64,
-    guard_high_size: u64,
-}
-
-impl PlacedRegion {
-    pub const fn kind(&self) -> RegionKind {
-        self.kind
-    }
-
-    pub const fn start(&self) -> u64 {
-        self.start
-    }
-
-    pub const fn size(&self) -> u64 {
-        self.size
-    }
-
-    pub const fn guard_low_size(&self) -> u64 {
-        self.guard_low_size
-    }
-
-    pub const fn guard_high_size(&self) -> u64 {
-        self.guard_high_size
-    }
-
-    pub const fn end(&self) -> u64 {
-        self.start + self.size
-    }
-
-    pub const fn guard_start(&self) -> u64 {
-        self.start - self.guard_low_size
-    }
-
-    pub const fn guard_end(&self) -> u64 {
-        self.end() + self.guard_high_size
-    }
-
-    /// 区间或 guard 与另一区域重叠（guard 是永久不可映射区，任何覆盖都非法）。
-    pub const fn overlaps_with(&self, other: &Self) -> bool {
-        self.guard_start() < other.guard_end() && other.guard_start() < self.guard_end()
-    }
-}
-
-/// BLAKE3 keyed counter stream。安全性来自 kernel 注入的 256-bit boot entropy
-/// key；确定性 fixture 使用独立 domain 派生 key，并显式标为 degraded。
-pub struct LayoutRng {
-    key: [u8; 32],
-    counter: u64,
-}
-
-impl LayoutRng {
-    const fn new(key: [u8; 32]) -> Self {
-        Self { key, counter: 0 }
-    }
-
-    pub fn next_u64(&mut self) -> Option<u64> {
-        let counter = self.counter;
-        self.counter = self.counter.checked_add(1)?;
-        let mut hasher = blake3::Hasher::new_keyed(&self.key);
-        hasher.update(b"ScriptOS/VirtualLayoutRng/v1\0");
-        hasher.update(&counter.to_le_bytes());
-        let digest = hasher.finalize();
-        Some(u64::from_le_bytes(
-            digest.as_bytes()[..8]
-                .try_into()
-                .expect("BLAKE3 digest has at least eight bytes"),
-        ))
-    }
-
-    /// 无 modulo bias 的 `[0, upper)` 取样；counter 耗尽结构化失败。
-    fn uniform_below(&mut self, upper: u64) -> Option<u64> {
-        if upper == 0 {
-            return None;
-        }
-        let zone = u64::MAX - (u64::MAX % upper);
-        loop {
-            let sample = self.next_u64()?;
-            if sample < zone {
-                return Some(sample % upper);
-            }
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LayoutError {
-    CapacityExhausted,
-    MalformedRange,
-    PlacementExhausted,
-    EntropyStreamExhausted,
-}
-
-/// VirtualLayoutRegistry：一个 AddressSpace 的布局登记（MM-2 minimal）。
-///
-/// 空间范围与生成随机性由构造参数给定；区域放置只在此登记表内互斥。
-pub struct VirtualLayoutRegistry<const N: usize> {
-    regions: [Option<PlacedRegion>; N],
-    cursor: usize,
-}
-
-impl<const N: usize> VirtualLayoutRegistry<N> {
-    pub const fn new() -> Self {
-        Self {
-            regions: [None; N],
-            cursor: 0,
-        }
-    }
-
-    pub fn regions(&self) -> impl Iterator<Item = PlacedRegion> + '_ {
-        self.regions.iter().flatten().copied()
-    }
-
-    /// 放置一个区域：从候选窗口随机选取一个不与其他区域（含 guard）重叠的
-    /// 4KiB 对齐位置。尝试上限耗尽后返回 None（窗口碎片化 = 结构化失败，
-    /// 不降低对齐或破坏互斥）。
-    pub fn place(
-        &mut self,
-        kind: RegionKind,
-        size: u64,
-        guard_low_size: u64,
-        guard_high_size: u64,
-        window_start: u64,
-        window_end: u64,
-        rng: &mut LayoutRng,
-    ) -> Result<PlacedRegion, LayoutError> {
-        if self.cursor >= N {
-            return Err(LayoutError::CapacityExhausted);
-        }
-        if size == 0
-            || size & (PAGE_SIZE - 1) != 0
-            || guard_low_size & (PAGE_SIZE - 1) != 0
-            || guard_high_size & (PAGE_SIZE - 1) != 0
-            || window_start & 0xfff != 0
-            || window_end & 0xfff != 0
-            || window_start >= window_end
-            || !is_sv39_canonical(window_start)
-            || !is_sv39_canonical(window_end - 1)
-            || ((window_start >> 38) & 1) != (((window_end - 1) >> 38) & 1)
-        {
-            return Err(LayoutError::MalformedRange);
-        }
-        let first_start = window_start
-            .checked_add(guard_low_size)
-            .ok_or(LayoutError::MalformedRange)?;
-        let last_start = window_end
-            .checked_sub(guard_high_size)
-            .ok_or(LayoutError::MalformedRange)?
-            .checked_sub(size)
-            .ok_or(LayoutError::MalformedRange)?;
-        if first_start > last_start {
-            return Err(LayoutError::MalformedRange);
-        }
-        let slots = ((last_start - first_start) >> 12)
-            .checked_add(1)
-            .ok_or(LayoutError::MalformedRange)?;
-        let mut candidate = PlacedRegion {
-            kind,
-            start: 0,
-            size,
-            guard_low_size,
-            guard_high_size,
-        };
-        for _ in 0..256 {
-            let page = rng
-                .uniform_below(slots)
-                .ok_or(LayoutError::EntropyStreamExhausted)?;
-            candidate.start = first_start + (page << 12);
-            let free = self
-                .regions
-                .iter()
-                .flatten()
-                .all(|existing| !candidate.overlaps_with(existing));
-            if free {
-                self.regions[self.cursor] = Some(candidate);
-                self.cursor += 1;
-                return Ok(candidate);
-            }
-        }
-        Err(LayoutError::PlacementExhausted)
-    }
-}
-
-/// 布局生成器：seed + 熵质量（D115 显式记录；M1 的 fixture 用确定性 seed
-/// 并把熵质量设为 Degraded 标记，不伪造 CryptoReady）。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct LayoutGenerator {
-    key: [u8; 32],
-    /// 熵质量：0 = 完全确定性（fixture），非 0 = 由显式熵源注入的质量标记。
-    entropy_quality: u32,
-}
-
-impl LayoutGenerator {
-    pub fn deterministic(seed: u64) -> Self {
-        let mut hasher = blake3::Hasher::new();
-        hasher.update(b"ScriptOS/TestLayoutSeed/v1\0");
-        hasher.update(&seed.to_le_bytes());
-        Self {
-            key: *hasher.finalize().as_bytes(),
-            entropy_quality: 0,
-        }
-    }
-
-    /// 由 approved boot entropy 派生某个 exact AddressSpace/layout generation
-    /// 的独立布局流。调用者不能直接复用 boot key 作为多个 AS 的 RNG key；
-    /// domain 字段均非零，generation 复用前必须由上层 D90 推进。
-    pub fn from_entropy(
-        boot_key: [u8; 32],
-        entropy_quality: u32,
-        address_space_id: u64,
-        layout_generation: u32,
-    ) -> Option<Self> {
-        if entropy_quality == 0 {
-            return None;
-        }
-        let mut nonzero = 0u8;
-        let mut index = 0;
-        while index < boot_key.len() {
-            nonzero |= boot_key[index];
-            index += 1;
-        }
-        if nonzero == 0 || address_space_id == 0 || layout_generation == 0 {
-            None
-        } else {
-            let mut hasher = blake3::Hasher::new_keyed(&boot_key);
-            hasher.update(b"ScriptOS/AddressSpaceLayoutKey/v1\0");
-            hasher.update(&address_space_id.to_le_bytes());
-            hasher.update(&layout_generation.to_le_bytes());
-            Some(Self {
-                key: *hasher.finalize().as_bytes(),
-                entropy_quality,
-            })
-        }
-    }
-
-    pub const fn entropy_quality(&self) -> u32 {
-        self.entropy_quality
-    }
-
-    pub const fn rng(&self) -> LayoutRng {
-        LayoutRng::new(self.key)
-    }
-}
-
-const fn is_sv39_canonical(va: u64) -> bool {
-    let top = va >> 39;
-    if (va >> 38) & 1 == 1 {
-        top == (1 << 25) - 1
-    } else {
-        top == 0
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use layout_core::{LayoutGenerator, VirtualLayoutRegistry};
 
     const MIB: u64 = 1024 * 1024;
 
@@ -1486,318 +1220,5 @@ mod tests {
         );
         assert_eq!(ledger.committed_bytes(), PAGE_SIZE);
         assert_eq!(ledger.resident_bytes(), 0);
-    }
-
-    #[test]
-    fn regions_are_4kib_aligned_mutually_exclusive_and_guard_protected() {
-        let mut registry = VirtualLayoutRegistry::<8>::new();
-        let mut rng = LayoutGenerator::deterministic(0xC0FFEE).rng();
-        let window_start = 0x0000_4000_0000;
-        let window_end = 0x0000_8000_0000;
-        let code = registry
-            .place(
-                RegionKind::Code,
-                0x2000,
-                0,
-                0,
-                window_start,
-                window_end,
-                &mut rng,
-            )
-            .unwrap();
-        assert_eq!(code.start() & 0xFFF, 0);
-        let stack = registry
-            .place(
-                RegionKind::Stack,
-                0x4000,
-                0x1000,
-                0x1000,
-                window_start,
-                window_end,
-                &mut rng,
-            )
-            .unwrap();
-        let heap = registry
-            .place(
-                RegionKind::Heap,
-                0x8000,
-                0,
-                0,
-                window_start,
-                window_end,
-                &mut rng,
-            )
-            .unwrap();
-        let regions: [PlacedRegion; 3] = [code, stack, heap];
-        assert_eq!(registry.regions().count(), 3);
-        for (i, a) in regions.iter().enumerate() {
-            for b in regions.iter().skip(i + 1) {
-                assert!(!a.overlaps_with(b), "{a:?} overlaps {b:?}");
-            }
-        }
-        // guard 之下不可被任何区域覆盖：stack 的 guard 区间内不允许放置。
-        assert!(stack.guard_start() >= window_start);
-        assert!(stack.guard_end() <= window_end);
-        let _ = (code, heap);
-        // 尝试把区域放进 stack 的 guard 区间：放置器必须绕开（或失败，但
-        // 不得产生重叠）。
-        let mut tight = VirtualLayoutRegistry::<2>::new();
-        let mut rng2 = LayoutGenerator::deterministic(7).rng();
-        let s = tight
-            .place(
-                RegionKind::Stack,
-                0x1000,
-                0x2000,
-                0x2000,
-                window_start,
-                window_start + 0x8000,
-                &mut rng2,
-            )
-            .unwrap();
-        let placed = tight
-            .place(
-                RegionKind::PrivateData,
-                0x1000,
-                0,
-                0,
-                window_start,
-                window_start + 0x8000,
-                &mut rng2,
-            )
-            .unwrap();
-        assert!(!placed.overlaps_with(&s));
-    }
-
-    #[test]
-    fn same_seed_is_deterministic_and_distinct_registries_may_collide() {
-        // 同一 seed、同一窗口与序列 = 逐字节相同布局（确定性）。
-        let gen = LayoutGenerator::deterministic(42);
-        let layout_a = generate_all(&gen);
-        let layout_b = generate_all(&gen);
-        assert_eq!(layout_a, layout_b);
-        // 不同 seed = 布局不同（概率性但 256 次尝试的窗口足够大）。
-        let other = LayoutGenerator::deterministic(43);
-        assert_ne!(layout_a, generate_all(&other));
-        // 跨地址空间不要求 GVA 唯一：两个 registry 可以产出相同区间。
-        let gen2 = LayoutGenerator::deterministic(42);
-        let mut r1 = VirtualLayoutRegistry::<4>::new();
-        let mut r2 = VirtualLayoutRegistry::<4>::new();
-        let a = r1
-            .place(
-                RegionKind::Code,
-                0x1000,
-                0,
-                0,
-                0x0000_4000_0000,
-                0x0000_4001_0000,
-                &mut gen2.rng(),
-            )
-            .unwrap();
-        let b = r2
-            .place(
-                RegionKind::Code,
-                0x1000,
-                0,
-                0,
-                0x0000_4000_0000,
-                0x0000_4001_0000,
-                &mut gen2.rng(),
-            )
-            .unwrap();
-        assert_eq!(a.start, b.start);
-    }
-
-    fn generate_all(gen: &LayoutGenerator) -> [PlacedRegion; 3] {
-        let mut registry = VirtualLayoutRegistry::<8>::new();
-        let mut rng = gen.rng();
-        let window_start = 0x0000_4000_0000;
-        let window_end = 0x0000_8000_0000;
-        let code = registry
-            .place(
-                RegionKind::Code,
-                0x2000,
-                0,
-                0,
-                window_start,
-                window_end,
-                &mut rng,
-            )
-            .unwrap();
-        let stack = registry
-            .place(
-                RegionKind::Stack,
-                0x4000,
-                0x1000,
-                0x1000,
-                window_start,
-                window_end,
-                &mut rng,
-            )
-            .unwrap();
-        let heap = registry
-            .place(
-                RegionKind::Heap,
-                0x8000,
-                0,
-                0,
-                window_start,
-                window_end,
-                &mut rng,
-            )
-            .unwrap();
-        [code, stack, heap]
-    }
-
-    #[test]
-    fn entropy_quality_is_recorded_explicitly() {
-        let deterministic = LayoutGenerator::deterministic(1);
-        assert_eq!(deterministic.entropy_quality(), 0);
-        let seeded = LayoutGenerator::from_entropy([1; 32], 7, 10, 1).unwrap();
-        assert_eq!(seeded.entropy_quality(), 7);
-        assert!(LayoutGenerator::from_entropy([0; 32], 7, 10, 1).is_none());
-        assert!(LayoutGenerator::from_entropy([1; 32], 0, 10, 1).is_none());
-        assert!(LayoutGenerator::from_entropy([1; 32], 7, 0, 1).is_none());
-        assert!(LayoutGenerator::from_entropy([1; 32], 7, 10, 0).is_none());
-
-        let mut first = seeded.rng();
-        let mut other_space = LayoutGenerator::from_entropy([1; 32], 7, 11, 1)
-            .unwrap()
-            .rng();
-        let mut next_layout = LayoutGenerator::from_entropy([1; 32], 7, 10, 2)
-            .unwrap()
-            .rng();
-        assert_ne!(first.next_u64(), other_space.next_u64());
-        assert_ne!(seeded.rng().next_u64(), next_layout.next_u64());
-    }
-
-    #[test]
-    fn guard_overflowing_the_window_is_rejected_not_wrapped() {
-        // guard_low_size > window_start：place 必须结构化失败，不得让减法回绕。
-        let mut registry = VirtualLayoutRegistry::<2>::new();
-        let mut rng = LayoutGenerator::deterministic(3).rng();
-        assert!(registry
-            .place(
-                RegionKind::Stack,
-                0x1000,
-                0x0000_8000_0000,
-                0x1000,
-                0x0000_4000_0000,
-                0x0000_8000_0000,
-                &mut rng,
-            )
-            .is_err());
-        assert!(registry
-            .place(
-                RegionKind::Stack,
-                0x1000,
-                0x1000,
-                0x0000_8000_0000,
-                0x0000_4000_0000,
-                0x0000_8000_0000,
-                &mut rng,
-            )
-            .is_err());
-    }
-
-    #[test]
-    fn layout_rejects_misaligned_noncanonical_and_overflowing_windows() {
-        let mut registry = VirtualLayoutRegistry::<2>::new();
-        let mut rng = LayoutGenerator::deterministic(9).rng();
-        assert_eq!(
-            registry.place(
-                RegionKind::Stack,
-                0x1000,
-                1,
-                0,
-                0x4000_0000,
-                0x4001_0000,
-                &mut rng,
-            ),
-            Err(LayoutError::MalformedRange)
-        );
-        assert_eq!(
-            registry.place(
-                RegionKind::Code,
-                0x1000,
-                0,
-                0,
-                0x0000_0040_0000_0000,
-                0x0000_0040_0001_0000,
-                &mut rng,
-            ),
-            Err(LayoutError::MalformedRange)
-        );
-        assert_eq!(registry.regions().count(), 0);
-    }
-
-    #[test]
-    fn layout_accepts_exact_fit_but_rejects_a_window_crossing_the_sv39_hole() {
-        let mut registry = VirtualLayoutRegistry::<1>::new();
-        let mut rng = LayoutGenerator::deterministic(11).rng();
-        let exact = registry
-            .place(
-                RegionKind::Code,
-                0x1000,
-                0,
-                0,
-                0x0000_2000_0000,
-                0x0000_2000_1000,
-                &mut rng,
-            )
-            .unwrap();
-        assert_eq!(exact.start(), 0x0000_2000_0000);
-
-        let mut crossing = VirtualLayoutRegistry::<1>::new();
-        assert_eq!(
-            crossing.place(
-                RegionKind::Code,
-                0x1000,
-                0,
-                0,
-                0x0000_003f_ffff_f000,
-                0xffff_ffc0_0000_1000,
-                &mut LayoutGenerator::deterministic(12).rng(),
-            ),
-            Err(LayoutError::MalformedRange)
-        );
-    }
-
-    #[test]
-    fn region_spanning_the_guard_is_caught_by_range_overlap() {
-        // other 完全横跨 guard 与 range（start < guard_start < region.start
-        // < region.end < other.end）必须判为重叠。
-        let guarded = PlacedRegion {
-            kind: RegionKind::Stack,
-            start: 0x5000,
-            size: 0x1000,
-            guard_low_size: 0x1000,
-            guard_high_size: 0x1000,
-        };
-        let spanning = PlacedRegion {
-            kind: RegionKind::Heap,
-            start: 0x3000,
-            size: 0x4000,
-            guard_low_size: 0,
-            guard_high_size: 0,
-        };
-        assert!(guarded.overlaps_with(&spanning));
-        assert!(spanning.overlaps_with(&guarded));
-        // 只落在 guard 区间、不碰 range 的也判为重叠。
-        let inside_guard = PlacedRegion {
-            kind: RegionKind::PrivateData,
-            start: 0x4800,
-            size: 0x1000,
-            guard_low_size: 0,
-            guard_high_size: 0,
-        };
-        assert!(guarded.overlaps_with(&inside_guard));
-        let inside_high_guard = PlacedRegion {
-            kind: RegionKind::PrivateData,
-            start: 0x6000,
-            size: 0x1000,
-            guard_low_size: 0,
-            guard_high_size: 0,
-        };
-        assert!(guarded.overlaps_with(&inside_high_guard));
     }
 }

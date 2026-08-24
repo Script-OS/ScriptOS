@@ -323,6 +323,28 @@ VirtualLayoutRegistry(AddressSpaceId, Generation)
 └── guard / reserved gaps
 ```
 
+`VirtualLayoutRegistry` 的**权威所有者**与它使用的**纯布局算法**必须分开理解。仓库中的
+`layout-core` 是 `no_std`、无权威的机制 crate：它只实现 canonical/alignment/guard/
+overlap 检查、域分离的确定性候选流和有界 placement，不持有 AddressSpace、
+MappingRecord、MemoryObject、commitment、charge、entropy receipt、页表或 seal，也不能判断
+某组 entropy 是否获批。调用方必须先以自身 authority 固定 exact AddressSpace/generation、
+允许窗口、区域约束和 entropy quality，再把算法结果登记为自己的事实。任何调用方都不得
+因为复用了 `layout-core`，就声称取得 SYSTEM MM 的普通进程布局权威。
+
+唯一的启动期例外是尚无 SYSTEM MM 可调用时的 BootServiceSet genesis layout sealer。
+BootGeneration transaction 只能为本 generation 中、尚未发布的 `BootWired` roots 各维护一份
+有界 registry；placement 流必须绑定 exact `(BootGenerationId, RootRoleId,
+AddressSpaceId, LayoutGeneration)`。它不得暴露通用 map/layout API，也不得为普通进程或
+MM Ready 后创建的 root 选址。approved boot entropy 存在时由 boot authority 提供并保存其
+quality receipt；不存在时只允许显式 `DegradedNoEntropy` 的确定性 placement，且该降级必须
+进入 InitialLayoutSeal/StartFact，不能由 `layout-core` 自行提升。
+
+SYSTEM MM 发布 Ready 时，boot transaction 将每个 root 的 resident/layout accounting、
+registry snapshot identity 与当前 mapping generations 通过 typed handoff 移交给 MM，使后续
+fault、非关键 mapping 激活和 D90 回收仍只有一个服务权威。已经发布的 immutable
+InitialLayoutSeal 保持为启动历史事实，handoff 不能改写它；handoff 完成后 genesis sealer
+永久关闭，普通进程和后续 generation 之外的布局全部由 SYSTEM MM 产生。
+
 范围唯一性只在同一个 AddressSpace 内成立；系统级索引必须以
 `(AddressSpaceId, VirtualRange, MappingGeneration)` 为键。不同进程使用相同数值
 GVA 没有冲突，禁止为了“全机地址唯一”建立会降低熵、制造碎片并允许地址槽 DoS 的

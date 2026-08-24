@@ -480,6 +480,21 @@ PTE 安装、AddressSpace seal、StartPrepare 和初始 grant staging 都发生�
 回执完成后才可撤销 source lease 和 boot reader。回执不是 capability，不允许由 VU、PM 或
 磁盘字段构造，也不能用“重新 hash 当前磁盘 bytes”补造。
 
+最终 placement 使用无权威 `layout-core` 机制，但 layout authority 不因此进入 kernel
+通用路径。BootGeneration transaction 是 SYSTEM MM 尚未 Ready 时唯一的 genesis layout
+sealer，并且只能处理当前 blueprint 的 unpublished `BootWired` roots：它为每个 exact
+`(generation, role, AddressSpaceId, LayoutGeneration)` 建立独立有界 registry，把 root 的
+RootImagePlan 约束、最终 MappingRecord、双侧 guard、entry/SP/TLS 和 entropy quality 一并
+固定进 materialization/layout receipt。`layout-core` 不能选择 boot entropy、扩大允许窗口、
+铸造 MemoryObject/MappingRecord 或签发 seal；这些仍由 boot transaction 持有的 typed
+lifecycle/MM/page/object reservation composite 决定。无 approved entropy 时只能产生并记录
+`DegradedNoEntropy` placement。
+
+MM root Ready 后必须在同一 boot handoff 中接收 BootServiceSet 的 resident/layout accounting
+和 registry snapshot identity；已经发布的 InitialLayoutSeal 不可变，后续 mapping epoch 与
+D90 回收由 SYSTEM MM 单独推进。handoff 一旦提交，genesis sealer 永久失效，不能被 PM、
+assembler、kernel trap 或后续普通 launch 当作绕过 SYSTEM MM 的第二条布局路径。
+
 内核的 M1 `BootGenerationLedger` 只维护一个 generation slot，并把 local generation id、
 source lease provenance、blueprint、capacity receipt、逐 root materialization receipt、PM handoff、
 Started/Ready mask 与 unhealthy 原因放在同一 mutation gate。每个 root receipt 至少绑定

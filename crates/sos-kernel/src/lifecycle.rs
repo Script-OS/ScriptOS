@@ -6308,11 +6308,10 @@ pub(crate) mod testutil {
     /// fixture sealed layout：entry RX+sealed、stack RW+NX+align 16+guard、
     /// tls RW、startup/env 记录，全部 generation 1 == layout_generation。
     ///
-    /// C2-C：区域放置由 SYSTEM MM 的 `VirtualLayoutRegistry`（mm_core）以
-    /// 确定性 seed 生成——布局生成是 MM 服务权威，内核测试 fixture 只消费
-    /// 其结果（与生产 seal 事实同构：sealer 铸造，机制不选位置）。
+    /// C2-C：区域放置由无权威 `layout-core` 以确定性 seed 生成；fixture
+    /// 显式充当 test sealer，算法本身不获得 SYSTEM MM/boot layout authority。
     pub fn fixture_layout(launch: LaunchOperationId, assembly: AssemblyRevision) -> SealedLayout {
-        use sos_services::mm_core::{LayoutGenerator, RegionKind, VirtualLayoutRegistry};
+        use layout_core::{LayoutGenerator, RegionKind, VirtualLayoutRegistry};
 
         const WINDOW_START: u64 = 0x0000_4000_0000;
         const WINDOW_END: u64 = 0x0000_8000_0000;

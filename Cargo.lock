@@ -205,6 +205,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "layout-core"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+]
+
+[[package]]
 name = "libc"
 version = "0.2.189"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -329,6 +336,7 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "constant_time_eq",
+ "layout-core",
  "security",
  "shared",
  "sos-services",
@@ -338,8 +346,8 @@ dependencies = [
 name = "sos-services"
 version = "0.1.0"
 dependencies = [
- "blake3",
  "fs",
+ "layout-core",
  "lore-store",
  "mem",
  "net",
