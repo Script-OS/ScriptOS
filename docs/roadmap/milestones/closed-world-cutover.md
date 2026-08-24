@@ -64,10 +64,25 @@ SRST 或 test exit mode 留进 production kernel。
 
 C7 前置门 = C6 出口全绿 + 覆盖映射无缺口 + 回滚演练通过 + 切换删除清单与待提交内容一致。
 
-> **2026-08-24 C2 remote-closure 更新**：kernel exact active/resident-hart ledger、标准
-> SBI RFENCE、HiveBase request/ACK transport 与 `-smp 1/2/4` exact target/translation/
-> I-cache 对账已完成。该证据满足 C2 的 remote-shootdown mechanism 项，不满足 C3 的
-> BootGeneration vCPU route/unique VMID/normal workspace scheduler 项；两者不得合并计数。
+### 15.2.1 当前 phase 游标（2026-08-24）
+
+| 阶段 | 状态事实 | 证据边界 |
+|---|---|---|
+| C1 | **EXIT REACHED** | formal ABI/typed authority/wait/IPC/lifecycle 的 host + RISC-V cross 门闭合；Start/D90、first-hop 与 delegated IPC 的失败原子性、预算、provenance、cycle/ABA 对抗测试通过 |
+| C2 | **EXIT REACHED** | 4KiB AddressSpace/W^X/guard、random layout、anonymous/stack fault、exact resident-page authority 的 host/cross 门闭合；resource-only QEMU 对 `-smp 1/2/4` exact enabled/online/remote translation+I-cache ACK，以及 `-m 512M/1024M` 全 RAM extent ledger/高位帧往返完成对账 |
+| C3 | **ACTIVE** | 从 raw boot-slot schema/host verifier 开始，依次闭合 exact BootGeneration bind/freeze、PM-first root DAG、block/STORE/Package/Entropy/Identity SYSTEM roots；尚无项目可计为 C3 出口 |
+
+这里的 `EXIT REACHED` 是本节定义的 closed-world **phase exit**，不是对应长期 task 的
+`VERIFIED`，更不是可部署 runtime：production trap/driver/pager binding、normal workspace、
+旧路径删除和 T3–T6 仍分别属于 C3–C7。C1/C2 机制 task 因此可以继续标 `ACTIVE`，但后续
+改动只能作为 C3 composite consumer 收口，不得以“补 C1/C2”为名另开第二条 runtime。
+
+> **C2 remote/resource closure**：kernel exact active/resident-hart ledger、标准 SBI
+> RFENCE、HiveBase request/ACK transport 与 `-smp 1/2/4` exact target/translation/
+> I-cache 对账已完成；single-pass inventory 的全 RAM range consumer 又通过
+> `-m 512M/1024M` ledger 与 legacy boundary 以上 frame recovery。该证据满足 C2 的
+> remote-shootdown/resource mechanism 项，不满足 C3 的 BootGeneration vCPU route、
+> unique VMID、Bound/Frozen inventory 或 normal workspace scheduler；两者不得合并计数。
 
 ## 15.3 D114 PM-first 与 test BootGeneration 设计（2026-08-23 固化）
 

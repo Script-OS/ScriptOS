@@ -71,12 +71,14 @@
 | `VERIFIED` | 所有验收门通过，旧路径已删除，文档和状态表已回填 |
 | `BLOCKED` | 架构输入或外部条件确实缺失；必须写明证据，不能用来代替困难实现 |
 
-当前唯一 `ActiveBatch = C1-C2-CLOSED-WORLD-BUILD`，成员为 ABI-1、AUTH-1、WAIT-1、
-IPC-1、LIFE-1、MM-1、MM-2、PAGER-1、PAGER-2、DEV-1；它们共同准备同一个 formal
-runtime + resource authority 闭包，因此 host/cross mechanism slice 可以同时标 ACTIVE，
-但 production 接线仍严格按 C1 出口 → C2 出口提交。CORE-1/P0-B/P0-C 只保留
-IMPLEMENTED 证据，不构成第二条执行主线。任何新增 ACTIVE 任务必须先完成或重定义
-这个 batch，并在本节留下唯一边界。
+当前唯一 `ActiveBatch = C3-BOOT-SYSTEM-ROOT-BUILD`。C1 formal runtime mechanism 与
+C2 resource/MM mechanism 已于 2026-08-24 到达各自的 **phase exit**；当前 batch 只允许
+把这些机制与 BOOT-1、STORE-1、RNG-1、IDENTITY-1、PKG-1 合成为同一个 raw
+BootGeneration / PM-first / SYSTEM roots 闭包。ABI-1、AUTH-1、WAIT-1、IPC-1、LIFE-1、
+MM-1、MM-2、PAGER-1、PAGER-2、DEV-1 保持 `ACTIVE`，仅表示它们尚需完成 C3 production
+binding、后续故障证据和 C7 旧路径删除；**不表示 C1/C2 phase 被重新打开**。CORE-1、
+P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。任何新增 `ACTIVE`
+任务必须进入这个同一 batch，或先在本节原子重定义唯一边界。
 
 验证按风险分层：
 
@@ -796,9 +798,10 @@ IMPLEMENTED 证据，不构成第二条执行主线。任何新增 ACTIVE 任务
   hart 不假定为 0，HSM/IPI/RPC/stop quorum 只对 exact set 执行；resource-only QEMU
   harness 已通过 `-smp 1/2/4`、`-m 512M/1024M`，host fixture 覆盖多 RAM range 与高位
   extent 分配/回收，完整旧 `run.sh` 仍全绿。这里证明的是 C2 resource mechanism：normal
-  workspace schedulable、remote TLB shootdown、device config classification/data plane、
-  Bound/Frozen generation 与 boot-profile minimum 仍未完成，不能把 DEV-1 或 C2 标成
-  `VERIFIED`。
+  workspace schedulable、device config classification/data plane、Bound/Frozen generation
+  与 boot-profile minimum 仍未完成，不能把 DEV-1 标成 `VERIFIED`。这些是 C3/C6 的
+  production/normal-workspace 门，不回溯否定只要求 resource mechanism 的 C2 phase
+  exit；C2 的 remote TLB shootdown 与 exact hart/RAM 对账已经闭合。
 - **Cross-layer correction（2026-08-24）**：HiveBase 不签内核 Process/AddressSpace。
   DEV-1 把 physical grant 与 local driver binding 分开：HS 从当前 guest 推导 generational
   `WorkspaceResourceIdentity`，只签 PhysicalDevice/lease/resource/window/isolation；kernel
@@ -854,7 +857,11 @@ IMPLEMENTED 证据，不构成第二条执行主线。任何新增 ACTIVE 任务
 
 ### BOOT-1 machine/workspace generation 与 BootServiceSet
 
-- **Status**：`TODO`
+- **Status**：`ACTIVE`
+- **Progress（2026-08-24，C3 入口）**：C1/C2 phase exit 已闭合；当前第一条实现切片是
+  raw boot-slot bundle schema + host parser/verifier + exact BootGeneration binding。它必须
+  先以普通持久块输入闭合格式、边界、摘要、DAG 与失败原子性，再接 boot-only reader；
+  不得借用 QEMU loader bytes、旧 PM image table 或 runtime mode branch 获取证据。
 - **Progress（2026-08-21，M1 形态重置）**：D114 已恢复 PM-first：BootGeneration bundle/RootImagePlan 来自 raw disk 受保护 boot slot，kernel verifier 准备 pager-exempt Wired roots 但只先提交 PM；PM initial table 持有其余 exact StartPermits 并按 DAG消费。root 数量不硬编码，QEMU loader 不再提供 bytes。M1 root 失败使 generation unhealthy→受控重启；原地 restart/role lease/multi-generation 后置。
 - **Depends on**：LIFE-1、MM-1、HiveBase boot-only block reader。
 - **Goal**：实现受限 boot-only raw-slot 读取、bundle 验证、BootGenerationId、PM genesis commit、任意有界 RootProcessSpec 的 Wired AddressSpace/stack、PM initial StartPermit set 和 exact StartAfter DAG；BOOT-1 只实现角色无关机制，不实现各 root 服务。C3/C5 集成 bundle 再分别加入 Package/Identity/Credential/Entropy/assembler roots 和交互 Terminal Provider。正式 block driver Ready 后撤销 boot reader。
@@ -863,7 +870,7 @@ IMPLEMENTED 证据，不构成第二条执行主线。任何新增 ACTIVE 任务
 
 ### STORE-1 persistent raw store 与 BootSession
 
-- **Status**：`IMPLEMENTED`
+- **Status**：`ACTIVE`
 - **Evidence limit**：当前 `DiskBackend` 仅存在 host 去重/分区/重挂载机制证据（QEMU 生产接入已于 2026-08-23 撤回）；尚未证明 typed block data plane、单一权威、boot recovery 与 durable receipt，因此不是 `VERIFIED`。
 - **Progress（2026-08-23，生产接入撤回）**：按用户裁决撤回 37e2bb1 的 raw virtio DiskBackend 生产接入（service-store/service-blk 接线与 run.sh 第二台 lore raw 盘），`pid_message_ipc` 债务回落至基线；lore raw disk 仅保留 host 侧机制证据（lore-store host tests），正式路径（EndpointHandle + DeviceHandle/BufferHandle）完成前不再进入生产 QEMU 服务链。
 - **Depends on**：DEV-1、BOOT-1。
@@ -876,7 +883,7 @@ IMPLEMENTED 证据，不构成第二条执行主线。任何新增 ACTIVE 任务
 
 ### RNG-1 SYSTEM Entropy Service 与 QEMU approved source
 
-- **Status**：`TODO`
+- **Status**：`ACTIVE`
 - **Depends on**：IPC-1、AUTH-1、BOOT-1、DEV-1。
 - **Goal**：实现 single logical authority、approved source ingest、Unseeded/DegradedNoEntropy/CryptoReady/ReseedRequired、non-idempotent RandomFill 与 Native/WASI adapter；M1 必须把授权 virtio-rng driver 接成首个 approved source并执行有界 source-health policy，使首用户 enrollment/credential rotation 可在 CryptoReady 下完成。无 source 仍允许不需要安全随机的 recovery/base mechanisms 运行，但不得用固定 seed、时钟或 PID 降级 enrollment。
 - **Required gates**：T1–T6；无 source、卡死/常量/重放 source、CryptoReady 前 enrollment 拒绝、reply丢失、provider crash fresh reseed、clone/rollback不复制流、request flood、VERIFY deterministic provider与NORMAL隔离。
@@ -884,7 +891,7 @@ IMPLEMENTED 证据，不构成第二条执行主线。任何新增 ACTIVE 任务
 
 ### IDENTITY-1 本机用户、凭据、认证与单 workspace admission
 
-- **Status**：`TODO`
+- **Status**：`ACTIVE`
 - **Depends on**：STORE-1、RNG-1、BOOT-1、AUTH-1、IPC-1、LIFE-1。
 - **Architecture**：`docs/architecture/system-services/identity-and-credentials.md` §2.25 / D117–D120。
 - **Goal**：在 SYSTEM control workspace 实现分离的 Identity/Credential roots；固定稳定不复用 UserId、UserRecord/CredentialRecord journal、SecretBufferHandle、memory-hard password verifier 规格、typed AuthenticatedSession/WorkspaceAdmission handles、单 workspace direct User membership、disable/rotate/revoke 和 store-empty + trusted local seat + CryptoReady 的首用户 bootstrap。IDENTITY-1 提供 exact admission→LaunchAuthority 的消费者契约；真实 terminal 登录到普通 shell 的集成证据在 C5 由 ASM/TERM/SHELL 共同给出。
@@ -893,7 +900,7 @@ IMPLEMENTED 证据，不构成第二条执行主线。任何新增 ACTIVE 任务
 
 ### PKG-1 SYSTEM Package Store
 
-- **Status**：`TODO`
+- **Status**：`ACTIVE`
 - **Depends on**：STORE-1、AUTH-1、BOOT-1。
 - **Goal**：workspace 包管理器先把下载内容写入自身 staging（支持进度/代理/取消），再向 SYSTEM Package Store 提交 promote 请求；服务重算 hash、解析 manifest/ELF/WASM、生成 immutable PackageRevision/ready receipt、维护 global refs/GC 与 sealed code cache，用户不可登录/挂载/遍历全局池。
 - **Required gates**：T1–T6；staging 部分下载/取消、hash/signature mismatch、重复 promote 幂等、A@1.1/A@1.2 并存、unknown mandatory ELF/WASM feature、cache eviction ref closure、crash index rebuild、orphan quarantine、跨 workspace信息隐藏。
