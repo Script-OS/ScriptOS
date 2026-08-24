@@ -33,6 +33,15 @@ raw slot bytes
   SoS root 物化期间保持 boot-only/read-only、普通 VU 不可见且不受设备 DMA 写入；SoS 以
   借用的 `BootGenerationMaterializationSource` 从这些 exact bytes 复制并 seal。blueprint
   不含 bytes/offset，绝不能在 source 释放后触发二次 disk/package/QEMU-loader 读取。
+- 私有 handoff 另行铸造 `BootBundleSourceLeaseReceipt(boot_attempt,
+  physical_slot_generation, source_lease_epoch, bundle_bytes, bundle_digest)`；其中 epoch 是
+  HiveBase runtime lease identity，不写入本格式。SoS 要求它与 authenticity receipt 的其它
+  四项全等。Rust materialization source 不实现 Clone/Copy，由短生命周期
+  `BootGenerationMaterialization<'source, 'ledger>` 事务独占；事务成功产生 resident receipt
+  后消费 source 并结束，长期 ledger 不携带 source lifetime，buffer 才能真实回收。这只能
+  防普通内存生命周期错误，DMA/read-only 性仍必须由 HiveBase lease authority 保证。
+  SoS 在 boot attempt 内保留已消费 epoch 的单调高水位；pre-publication rollback 不回退它，
+  后续 begin 拒绝 `epoch <= high_water` 并把未消费 source 返还给 handoff owner。
 - 全部 Wired root 的 page/PTE/layout/object identity 联合提交并产生绑定 source epoch 与
   bundle/root digest 的 resident materialization receipt 后，HiveBase 才可撤销 source lease
   和 boot reader。中途失败先撤销未发布 materialization 并 scrub 私有页，不能以重新 hash

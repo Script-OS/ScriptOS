@@ -46,6 +46,11 @@ M1 QEMU 没有 TPM/secure element/硬件单调计数器。因此 v1 明确提供
   lease 要保持到 SoS 返回绑定 exact source epoch/bundle digest 的 resident materialization
   receipt；随后先撤销 reader/DMA 路径，再回收或 scrub buffer。不能直接把设备共享 ring、
   mutable bounce page 或 workspace Buffer 当作 root 镜像来源。
+- `source_lease_epoch` 不在 slot header 中，也不能由磁盘选择；它由 HiveBase 当前 boot
+  handoff authority 对每次 buffer lease 单调铸造，并随 `BootBundleSourceLeaseReceipt` 私下
+  交给 SoS。相同 slot generation/digest 的重新读取仍必须得到新 epoch，旧 resident/
+  rollback receipt 不能释放新租约；SoS rollback 后也必须保留已消费 epoch 高水位并拒绝
+  相同或更小 epoch 再次进入 generation transaction。
 
 ## 3. Header block
 

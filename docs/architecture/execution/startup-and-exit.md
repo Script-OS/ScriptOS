@@ -435,6 +435,15 @@ ExecutionContext、初始 capability 或 BootServiceSet 角色。formal ABI 机�
 buffer 作为 boot-only、只读、不可被普通 VU 映射且已停止相关设备 DMA 的 source lease
 保持到全部 root resident materialization 完成；真实性 receipt 只证明“曾经验证过哪些
 bytes”，不能代替这份存活租约或阻止验证后的 TOCTOU。
+source lease 的内核可见身份固定为
+`(boot_attempt, physical_slot_generation, source_lease_epoch, bundle_bytes, bundle_digest)`；
+`source_lease_epoch` 由 HiveBase 当前 boot handoff authority 单调铸造，不来自 slot，防止同一
+buffer/range 撤销后复用造成 ABA。真实性 receipt 与 source lease receipt 必须在 attempt、
+slot generation、长度和 digest 上全等，任一不等都不得进入 capacity preflight。
+SoS ledger 还必须持久保留本次 boot attempt 已消费的 source epoch 高水位：rollback 只清除
+当前 generation，不回退高水位；后续 `begin` 必须拒绝小于或等于高水位的 lease，并把尚未
+消费的 source 原样返还给 handoff owner 处理。相同 bundle/slot 的重读也只能以更大的新 epoch
+开始，不能靠 local generation id 递增掩盖旧 lease 重放。
 
 SoS 同时把唯一需要长期保留的事实归一化为有界 `BootGenerationBlueprint`：exact
 bundle/provenance digest、root role、direct StartAfter mask、四类 object digest、package
@@ -454,7 +463,8 @@ SemanticVerified
   -> RootsMaterialized         # 全部 Wired，仍不可调度/不可被 VU 观察
                                # resident receipt 绑定 exact source epoch + bundle/root digest
   -> PmHandoffSealed           # non-PM staging + permit→exact PM table pin 同一内部提交
-  -> Active(PM Started)        # PM StartCommit 与 generation publication 同一线性化点
+  -> Active(PM Started) | Unhealthy(PM StartFailed)
+                               # PM StartCommit 与 generation publication 同一线性化点
   -> Active(root Ready mask) | Unhealthy
 ```
 
@@ -469,6 +479,53 @@ PTE 安装、AddressSpace seal、StartPrepare 和初始 grant staging 都发生�
 最终 placement/layout digest、resident page/attachment identity 与已 scrub/zero/seal 的结果。
 回执完成后才可撤销 source lease 和 boot reader。回执不是 capability，不允许由 VU、PM 或
 磁盘字段构造，也不能用“重新 hash 当前磁盘 bytes”补造。
+
+内核的 M1 `BootGenerationLedger` 只维护一个 generation slot，并把 local generation id、
+source lease provenance、blueprint、capacity receipt、逐 root materialization receipt、PM handoff、
+Started/Ready mask 与 unhealthy 原因放在同一 mutation gate。每个 root receipt 至少绑定
+exact bundle/source epoch、role/root-input digest、Process/Thread/AddressSpace/
+LaunchAuthority/StartPermit generation、完整 `BoundExecutionContext`、最终 layout digest、
+prepared lifecycle epoch、InitialHandleTable snapshot、resident page/attachment 数和 authority
+materialization digest；
+跨 root 任一 lifecycle 对象复用均拒绝。capacity receipt 必须来自 lifecycle/MM/page/object/
+handle/audit 的联合 reservation，而不是 ledger 按计数自行声称资源存在。
+
+exact source borrow 不进入长期 ledger 类型；`begin` 返回短生命周期
+`BootGenerationMaterialization<'source, 'ledger>`，它独占 non-Clone source 与 ledger mutation
+borrow，capacity/root receipt 只能经该事务登记。resident 联合回执成功后事务消费 source，
+事务结束才归还 lifetime-free ledger，编译期允许回收 boot buffer。事务被提前 drop 不会清空
+ledger 或伪造 source release；HiveBase lease 仍保持，ledger 只能凭 exact rollback receipt
+退出 pre-publication 状态。
+
+PM handoff digest 覆盖 exact generation/bundle、PM Process、PM InitialHandleTable snapshot、
+non-PM permit mask 与逐 root exact StartPermit ObjectRef。PM genesis 和后续 root StartCommit
+均采用 `preflight plan -> lifecycle infallible commit -> ledger infallible commit`，三步持有同一
+gate；plan 绑定 ledger transition sequence，期间 Ready/health 或其它账本变化都会成为内核
+不变量破坏，不能用可失败的“事后登记”制造已启动但账本未知的进程。Ready receipt 首次固定
+exact Process/start sequence/contract digest，完全相同的重试即使在 generation 已进入
+Unhealthy 后也只返回当前 health，换 digest 的重放失败。Ready 初始化失败只能由同一 typed
+Ready gate 产生绑定 exact Process/start sequence/failure digest 的 terminal receipt；已经
+Ready 的 root 不得事后改报 ReadyFailed。
+
+PM 或其它 root 的 StartCommit 失败只能消费 D90 的 `TerminationFact(cause=StartFailed)`，并与
+materialization receipt 中的 prepared lifecycle epoch/AS/context 全等绑定；它不要求存在
+`StartFact`，所以 PM 首次 commit 失败也能从 `PmHandoffSealed` 直接单调进入 Unhealthy。
+Active 后 exact root death 同样单调进入 Unhealthy。root death 输入只能是
+D90 生命周期权威产生的 `TerminationFact`；ledger 必须把它与该 root 的 exact Process、
+StartFact lifecycle epoch、AddressSpace 和完整 `BoundExecutionContext` 全等比较，拒绝裸 PID/
+ObjectRef、旧 generation 的死亡重放和仅 role 相同的替代事实。第一次接受的 exact
+`TerminationFact` 成为 unhealthy transition 的幂等键；不同 exit/cause/context 的第二份事实
+不得冒充同一次重试，generation 也不得回到 Active。
+
+pre-publication abort 也不能直接 drop source 或清数组：即使尚未 reserve 资源，也必须消费
+绑定 exact generation/bundle/source epoch 的 rollback/source-release receipt；发生过 reserve/
+materialization 时，该 receipt 还证明 PTE/attachment 已撤、私有页已 scrub、draft 已 D90
+finalize 且全部 reservation 已归还。只有这一步后 ledger 才回到 Empty，下一 local generation
+id 必须递增，不能复用失败 id。rollback digest 必须由持有 lifecycle/MM/page/object authority
+联合 gate 的 cleanup composite 在上述逆序清理全部成功后签发；ledger 只验证其 exact
+generation/bundle/source epoch binding，不能根据若干计数自行重算并声称真实 PTE/page 已清理。
+在该 producer 接入前，crate-private receipt constructor 只是状态机测试缝，不是生产回滚证明。
+成功 rollback receipt 的完全相同重试必须幂等；它不得再次清理或误清随后开始的新 generation。
 
 BootServiceSet 初始 grant 不走普通 VU `StartStageHandles`，也不伪造一个 live coordinator。
 各 object authority 根据已批准的完整 InitialHandlePlan 直接产生 opaque grant reservation；

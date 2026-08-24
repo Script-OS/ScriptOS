@@ -8,8 +8,8 @@
 //! lifecycle consumers must still complete before generation binding.
 
 use shared::boot_bundle::{
-    BootBundleAuthenticityReceipt, BootBundleError, BootBundleView, BootObjectKind,
-    BOOT_BUNDLE_DIGEST_DOMAIN, BOOT_OBJECT_DIGEST_DOMAIN, MAX_BOOT_ROOTS,
+    BootBundleAuthenticityReceipt, BootBundleError, BootBundleSourceLeaseReceipt, BootBundleView,
+    BootObjectKind, BOOT_BUNDLE_DIGEST_DOMAIN, BOOT_OBJECT_DIGEST_DOMAIN, MAX_BOOT_ROOTS,
 };
 use shared::boot_root::{
     BootExecutionContextPlan, BootHandleSourceKind, BootRootPlanError, InitialHandlePlanView,
@@ -25,6 +25,10 @@ pub enum BootGenerationVerificationError {
     ReceiptLengthMismatch,
     ReceiptSequenceMismatch,
     ReceiptDigestMismatch,
+    SourceLeaseAttemptMismatch,
+    SourceLeaseSlotMismatch,
+    SourceLeaseLengthMismatch,
+    SourceLeaseDigestMismatch,
     ObjectDigestMismatch {
         index: u32,
     },
@@ -99,13 +103,13 @@ pub struct AuthenticatedBootBundle<'a> {
 ///
 /// This is still a borrowed proof over exact authenticated bytes, not a BootGenerationId. Runtime
 /// capacity, resident ownership and object-generation allocation must all preflight afterward.
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug)]
 pub struct SemanticallyVerifiedBootBundle<'a> {
     authenticated: AuthenticatedBootBundle<'a>,
 }
 
 impl<'a> SemanticallyVerifiedBootBundle<'a> {
-    pub const fn authenticated(self) -> AuthenticatedBootBundle<'a> {
+    pub const fn authenticated(&self) -> AuthenticatedBootBundle<'a> {
         self.authenticated
     }
 }
@@ -135,22 +139,27 @@ pub struct BootGenerationBlueprint {
 /// copy and seal every root through this borrowed value while the HiveBase boot-source lease is
 /// still read-only, DMA-quiesced and live.  Only a later resident-materialization receipt may
 /// replace this borrow and allow the source lease/boot reader to be released.
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug)]
 pub struct BootGenerationMaterializationSource<'a> {
     semantic: SemanticallyVerifiedBootBundle<'a>,
     blueprint: BootGenerationBlueprint,
+    source_lease: BootBundleSourceLeaseReceipt,
 }
 
 impl<'a> BootGenerationMaterializationSource<'a> {
-    pub const fn blueprint(self) -> BootGenerationBlueprint {
+    pub const fn blueprint(&self) -> BootGenerationBlueprint {
         self.blueprint
+    }
+
+    pub const fn source_lease(&self) -> BootBundleSourceLeaseReceipt {
+        self.source_lease
     }
 
     /// Obtain the exact authenticated objects for one root without preserving a disk address in
     /// runtime state.  All returned borrows are covered by the same bundle digest and source
     /// lifetime as this transaction.
     pub fn root(
-        self,
+        &self,
         root_index: usize,
     ) -> Result<BootRootMaterializationSource<'a>, BootGenerationVerificationError> {
         let view = self.semantic.authenticated().view();
@@ -463,11 +472,29 @@ pub fn verify_boot_root_plans<'a, P: BootRootPolicy>(
 /// this Rust lifetime prevents ordinary memory reuse but does not itself stop device DMA.
 pub fn prepare_boot_generation_materialization(
     semantic: SemanticallyVerifiedBootBundle<'_>,
+    source_lease: BootBundleSourceLeaseReceipt,
 ) -> Result<BootGenerationMaterializationSource<'_>, BootGenerationVerificationError> {
-    let blueprint = derive_boot_generation_blueprint(semantic)?;
+    let receipt = semantic.authenticated().receipt();
+    if source_lease.boot_attempt() != receipt.boot_attempt() {
+        return Err(BootGenerationVerificationError::SourceLeaseAttemptMismatch);
+    }
+    if source_lease.physical_slot_generation() != receipt.physical_slot_generation() {
+        return Err(BootGenerationVerificationError::SourceLeaseSlotMismatch);
+    }
+    if source_lease.bundle_bytes() != receipt.bundle_bytes() {
+        return Err(BootGenerationVerificationError::SourceLeaseLengthMismatch);
+    }
+    if !constant_time_eq::constant_time_eq_32(
+        &source_lease.bundle_digest(),
+        &receipt.bundle_digest(),
+    ) {
+        return Err(BootGenerationVerificationError::SourceLeaseDigestMismatch);
+    }
+    let blueprint = derive_boot_generation_blueprint(&semantic)?;
     Ok(BootGenerationMaterializationSource {
         semantic,
         blueprint,
+        source_lease,
     })
 }
 
@@ -479,7 +506,7 @@ pub fn prepare_boot_generation_materialization(
 /// still propagates structured failures instead of relying on that assumption across module
 /// boundaries. It does not reserve capacity or mint a generation identity.
 fn derive_boot_generation_blueprint(
-    semantic: SemanticallyVerifiedBootBundle<'_>,
+    semantic: &SemanticallyVerifiedBootBundle<'_>,
 ) -> Result<BootGenerationBlueprint, BootGenerationVerificationError> {
     let authenticated = semantic.authenticated();
     let view = authenticated.view();
@@ -799,6 +826,20 @@ mod tests {
     extern crate std;
 
     use super::*;
+    use crate::{
+        boot_generation_ledger::{
+            boot_pm_handoff_digest, boot_root_input_digest, BootCapacityReservationReceipt,
+            BootGenerationLedger, BootGenerationLedgerError, BootGenerationPhase,
+            BootGenerationRollbackReceipt, BootGenerationUnhealthyReason, BootPmHandoffReceipt,
+            BootRootMaterializationReceipt, BootRootReadyFailureReceipt, BootRootReadyReceipt,
+        },
+        capability::{HandleTable, ObjectRef, MAX_HANDLES_PER_PROCESS},
+        lifecycle::{
+            AddressSpaceId, BoundExecutionContext, ExitOperationId, InitialGrantDigest,
+            LaunchOperationId, LifecycleEpoch, PackageInstanceId, PermitIssuer, StartFact,
+            TerminationActor, TerminationCause, TerminationFact, WorkspaceId,
+        },
+    };
     use shared::boot_bundle::{
         BootObjectKind, BOOT_BUNDLE_HEADER_BYTES, BOOT_BUNDLE_MAGIC, BOOT_BUNDLE_VERSION,
         BOOT_DEPENDENCY_RECORD_BYTES, BOOT_OBJECT_ALIGNMENT, BOOT_OBJECT_RECORD_BYTES,
@@ -812,6 +853,7 @@ mod tests {
         ROOT_IMAGE_MAPPING_BYTES, ROOT_IMAGE_PLAN_HEADER_BYTES, ROOT_IMAGE_PLAN_MAGIC,
         ROOT_IMAGE_PLAN_VERSION, ROOT_PAGE_BYTES,
     };
+    use shared::kernel_abi::HandleType;
     use shared::kernel_abi::{ExecutionClass, TrapAbiClass};
     use std::vec;
     use std::vec::Vec;
@@ -1169,6 +1211,15 @@ mod tests {
             .unwrap()
     }
 
+    fn source_lease(bytes: &[u8]) -> BootBundleSourceLeaseReceipt {
+        source_lease_at(bytes, 4)
+    }
+
+    fn source_lease_at(bytes: &[u8], epoch: u64) -> BootBundleSourceLeaseReceipt {
+        BootBundleSourceLeaseReceipt::new(1, 2, epoch, bytes.len() as u64, bundle_digest(bytes))
+            .unwrap()
+    }
+
     #[test]
     fn exact_receipt_and_all_object_digests_verify() {
         let bytes = valid_bundle();
@@ -1257,8 +1308,10 @@ mod tests {
         let bytes = semantic_bundle(true, true, 0x11, [0xA5; 32]);
         let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
         let semantic = verify_boot_root_plans(authenticated, &ALLOW_ROOTS).unwrap();
-        let materialization = prepare_boot_generation_materialization(semantic).unwrap();
+        let materialization =
+            prepare_boot_generation_materialization(semantic, source_lease(&bytes)).unwrap();
         let blueprint = materialization.blueprint();
+        assert_eq!(materialization.source_lease().source_lease_epoch(), 4);
         assert_eq!(blueprint.root_count, 2);
         assert_eq!(blueprint.pm_root_index, 0);
         assert_eq!(blueprint.generation_sequence, 9);
@@ -1290,6 +1343,577 @@ mod tests {
         let child_source = materialization.root(1).unwrap();
         assert_eq!(child_source.image_bytes, &[0xDD; 0x2000]);
         assert_eq!(child_source.execution_context.root_role_id, 0x11);
+    }
+
+    #[test]
+    fn materialization_source_requires_the_exact_live_source_lease() {
+        let bytes = semantic_bundle(true, true, 0x11, [0xA5; 32]);
+        let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
+        let semantic = verify_boot_root_plans(authenticated, &ALLOW_ROOTS).unwrap();
+
+        let wrong_attempt =
+            BootBundleSourceLeaseReceipt::new(9, 2, 4, bytes.len() as u64, bundle_digest(&bytes))
+                .unwrap();
+        assert_eq!(
+            prepare_boot_generation_materialization(semantic, wrong_attempt).unwrap_err(),
+            BootGenerationVerificationError::SourceLeaseAttemptMismatch
+        );
+
+        let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
+        let semantic = verify_boot_root_plans(authenticated, &ALLOW_ROOTS).unwrap();
+        let distinct_exact_source_epoch =
+            BootBundleSourceLeaseReceipt::new(1, 2, 5, bytes.len() as u64, bundle_digest(&bytes))
+                .unwrap();
+        let source =
+            prepare_boot_generation_materialization(semantic, distinct_exact_source_epoch).unwrap();
+        assert_eq!(source.source_lease().source_lease_epoch(), 5);
+    }
+
+    fn object(kind: HandleType, slot: u32) -> ObjectRef {
+        ObjectRef::new(kind, slot, 1).unwrap()
+    }
+
+    fn capacity_receipt(
+        generation: crate::lifecycle::BootGenerationId,
+        blueprint: BootGenerationBlueprint,
+        source_epoch: u64,
+    ) -> BootCapacityReservationReceipt {
+        BootCapacityReservationReceipt::from_materializer(
+            generation,
+            blueprint.bundle_digest,
+            source_epoch,
+            blueprint.requirements,
+            blueprint.root_count as u64,
+            blueprint.requirements.resident_pages(),
+            blueprint.requirements.resident_pages(),
+            blueprint.requirements.mapping_records,
+            blueprint.root_count + 1,
+            [0x31; 32],
+        )
+        .unwrap()
+    }
+
+    fn root_materialization_receipt(
+        generation: crate::lifecycle::BootGenerationId,
+        blueprint: BootGenerationBlueprint,
+        root_index: usize,
+        source_epoch: u64,
+    ) -> BootRootMaterializationReceipt {
+        let process = object(HandleType::Process, root_index as u32);
+        try_root_materialization_receipt(
+            generation,
+            blueprint,
+            root_index,
+            source_epoch,
+            process,
+            object(HandleType::Thread, root_index as u32),
+            AddressSpaceId::new(root_index as u32, 1).unwrap(),
+            object(HandleType::LaunchAuthority, root_index as u32),
+            object(HandleType::StartPermit, root_index as u32),
+        )
+        .unwrap()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn try_root_materialization_receipt(
+        generation: crate::lifecycle::BootGenerationId,
+        blueprint: BootGenerationBlueprint,
+        root_index: usize,
+        source_epoch: u64,
+        process: ObjectRef,
+        thread: ObjectRef,
+        address_space: AddressSpaceId,
+        launch_authority: ObjectRef,
+        start_permit: ObjectRef,
+    ) -> Option<BootRootMaterializationReceipt> {
+        let root = blueprint.root(root_index).unwrap();
+        let table = HandleTable::<1>::new();
+        BootRootMaterializationReceipt::from_materializer(
+            generation,
+            blueprint.bundle_digest,
+            source_epoch,
+            root_index as u32,
+            root.role,
+            boot_root_input_digest(root),
+            process,
+            thread,
+            address_space,
+            launch_authority,
+            start_permit,
+            BoundExecutionContext {
+                subject: crate::lifecycle::ExecutionSubject::BootRoot {
+                    generation,
+                    role: root.role,
+                },
+                workspace: WorkspaceId::new(7).unwrap(),
+                package_instance: PackageInstanceId::new(9).unwrap(),
+                process,
+            },
+            LifecycleEpoch::new(201 + root_index as u64).unwrap(),
+            [0x40 + root_index as u8; 32],
+            table.snapshot_id(),
+            root.resident_pages(),
+            root.resident_pages(),
+            [0x50 + root_index as u8; 32],
+        )
+    }
+
+    fn start_fact(
+        generation: crate::lifecycle::BootGenerationId,
+        receipt: BootRootMaterializationReceipt,
+        role: RootRoleId,
+        sequence: u64,
+    ) -> StartFact {
+        StartFact {
+            process: receipt.process(),
+            thread: receipt.thread(),
+            launch: LaunchOperationId::new(100 + sequence).unwrap(),
+            lifecycle_epoch: LifecycleEpoch::new(200 + sequence).unwrap(),
+            initial_grant_digest: InitialGrantDigest::from_bytes([0x61; 32]),
+            initial_layout_seal_digest: [0x62; 32],
+            address_space: AddressSpaceId::new(receipt.process().slot, 1).unwrap(),
+            issuer: PermitIssuer::BootServiceSet { generation },
+            context: BoundExecutionContext {
+                subject: crate::lifecycle::ExecutionSubject::BootRoot { generation, role },
+                workspace: WorkspaceId::new(7).unwrap(),
+                package_instance: PackageInstanceId::new(9).unwrap(),
+                process: receipt.process(),
+            },
+            abi_revision: KERNEL_ABI_REVISION,
+            start_commit_sequence: sequence,
+        }
+    }
+
+    fn termination_fact(
+        generation: crate::lifecycle::BootGenerationId,
+        receipt: BootRootMaterializationReceipt,
+        role: RootRoleId,
+        sequence: u64,
+    ) -> TerminationFact {
+        TerminationFact {
+            process: receipt.process(),
+            exit: ExitOperationId::new(300 + sequence).unwrap(),
+            cause: TerminationCause::ExitDeclared,
+            actor: TerminationActor::ProcessSelf,
+            status: 0,
+            lifecycle_epoch: LifecycleEpoch::new(200 + sequence).unwrap(),
+            address_space: Some(AddressSpaceId::new(receipt.process().slot, 1).unwrap()),
+            context: Some(BoundExecutionContext {
+                subject: crate::lifecycle::ExecutionSubject::BootRoot { generation, role },
+                workspace: WorkspaceId::new(7).unwrap(),
+                package_instance: PackageInstanceId::new(9).unwrap(),
+                process: receipt.process(),
+            }),
+            attachment_count: 0,
+            attachments: [None; MAX_HANDLES_PER_PROCESS],
+        }
+    }
+
+    fn sealed_two_root_ledger() -> (
+        BootGenerationLedger,
+        BootGenerationBlueprint,
+        crate::lifecycle::BootGenerationId,
+        BootRootMaterializationReceipt,
+        BootRootMaterializationReceipt,
+    ) {
+        let bytes = semantic_bundle(true, true, 0x11, [0xA5; 32]);
+        let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
+        let semantic = verify_boot_root_plans(authenticated, &ALLOW_ROOTS).unwrap();
+        let source =
+            prepare_boot_generation_materialization(semantic, source_lease(&bytes)).unwrap();
+        let blueprint = source.blueprint();
+        let mut ledger = BootGenerationLedger::new();
+        let mut materialization = ledger.begin(source).unwrap();
+        let generation = materialization.generation();
+        materialization
+            .record_capacity_reserved(capacity_receipt(generation, blueprint, 4))
+            .unwrap();
+        let pm = root_materialization_receipt(generation, blueprint, 0, 4);
+        let child = root_materialization_receipt(generation, blueprint, 1, 4);
+        materialization.record_root_materialized(pm).unwrap();
+        materialization.record_root_materialized(child).unwrap();
+        materialization.complete_resident_materialization().unwrap();
+        drop(materialization);
+
+        let table_snapshot = HandleTable::<1>::new().snapshot_id();
+        let mut roots = [None; MAX_BOOT_ROOTS];
+        roots[0] = Some(pm);
+        roots[1] = Some(child);
+        let handoff_digest = boot_pm_handoff_digest(
+            generation,
+            blueprint.bundle_digest,
+            pm.process(),
+            table_snapshot,
+            0b10,
+            &roots,
+            blueprint.root_count,
+            blueprint.pm_root_index,
+        );
+        ledger
+            .seal_pm_handoff(
+                BootPmHandoffReceipt::from_materializer(
+                    generation,
+                    blueprint.bundle_digest,
+                    pm.process(),
+                    table_snapshot,
+                    0b10,
+                    handoff_digest,
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        (ledger, blueprint, generation, pm, child)
+    }
+
+    #[test]
+    fn generation_ledger_holds_source_until_all_roots_are_resident() {
+        let bytes = semantic_bundle(true, true, 0x11, [0xA5; 32]);
+        let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
+        let semantic = verify_boot_root_plans(authenticated, &ALLOW_ROOTS).unwrap();
+        let source =
+            prepare_boot_generation_materialization(semantic, source_lease(&bytes)).unwrap();
+        let blueprint = source.blueprint();
+        let mut ledger = BootGenerationLedger::new();
+        let mut materialization = ledger.begin(source).unwrap();
+        let generation = materialization.generation();
+        let pm_source = materialization.root(0).unwrap();
+        assert_eq!(pm_source.blueprint, blueprint.root(0).unwrap());
+        assert_eq!(pm_source.image_bytes, &[0xCC; 0x2000]);
+        materialization
+            .record_capacity_reserved(capacity_receipt(generation, blueprint, 4))
+            .unwrap();
+        let pm = root_materialization_receipt(generation, blueprint, 0, 4);
+        let child = root_materialization_receipt(generation, blueprint, 1, 4);
+        materialization.record_root_materialized(pm).unwrap();
+        assert_eq!(
+            materialization.complete_resident_materialization(),
+            Err(BootGenerationLedgerError::WrongPhase)
+        );
+        materialization.record_root_materialized(child).unwrap();
+        let resident = materialization.complete_resident_materialization().unwrap();
+        assert_eq!(resident.source_lease_epoch(), 4);
+        assert_eq!(resident.bundle_digest(), blueprint.bundle_digest);
+        assert_ne!(resident.root_set_digest(), [0; 32]);
+        assert_eq!(
+            materialization.complete_resident_materialization().unwrap(),
+            resident
+        );
+        drop(materialization);
+        drop(bytes);
+        assert_eq!(ledger.phase(), BootGenerationPhase::RootsMaterialized);
+    }
+
+    #[test]
+    fn materializer_receipts_reject_zero_generation_object_identities() {
+        let bytes = semantic_bundle(true, true, 0x11, [0xA5; 32]);
+        let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
+        let semantic = verify_boot_root_plans(authenticated, &ALLOW_ROOTS).unwrap();
+        let source =
+            prepare_boot_generation_materialization(semantic, source_lease(&bytes)).unwrap();
+        let blueprint = source.blueprint();
+        let generation = crate::lifecycle::BootGenerationId::new(1).unwrap();
+        let forged_process = ObjectRef {
+            kind: HandleType::Process,
+            slot: 0,
+            generation: 0,
+        };
+        assert!(try_root_materialization_receipt(
+            generation,
+            blueprint,
+            0,
+            4,
+            forged_process,
+            object(HandleType::Thread, 0),
+            AddressSpaceId::new(0, 1).unwrap(),
+            object(HandleType::LaunchAuthority, 0),
+            object(HandleType::StartPermit, 0),
+        )
+        .is_none());
+        assert!(try_root_materialization_receipt(
+            generation,
+            blueprint,
+            0,
+            4,
+            object(HandleType::Process, 0),
+            object(HandleType::Thread, 0),
+            AddressSpaceId {
+                slot: 0,
+                generation: 0,
+            },
+            object(HandleType::LaunchAuthority, 0),
+            object(HandleType::StartPermit, 0),
+        )
+        .is_none());
+        let empty_table = HandleTable::<1>::new().snapshot_id();
+        assert!(BootPmHandoffReceipt::from_materializer(
+            generation,
+            blueprint.bundle_digest,
+            forged_process,
+            empty_table,
+            0,
+            [1; 32],
+        )
+        .is_none());
+        assert!(
+            BootRootReadyReceipt::from_ready_gate(generation, 0, forged_process, 1, [1; 32],)
+                .is_none()
+        );
+        assert!(BootRootReadyFailureReceipt::from_ready_gate(
+            generation,
+            0,
+            forged_process,
+            1,
+            [1; 32],
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn start_and_ready_failures_require_their_exact_authority_facts() {
+        let (mut ledger, blueprint, generation, pm, _) = sealed_two_root_ledger();
+        let mut pm_start_failure =
+            termination_fact(generation, pm, blueprint.root(0).unwrap().role, 1);
+        pm_start_failure.cause = TerminationCause::StartFailed;
+        let failed = ledger.mark_root_start_failed(pm_start_failure).unwrap();
+        assert_eq!(
+            failed.unhealthy,
+            Some((0, BootGenerationUnhealthyReason::RootStartFailed))
+        );
+        assert_eq!(
+            ledger.mark_root_start_failed(pm_start_failure).unwrap(),
+            failed
+        );
+
+        let (mut ledger, blueprint, generation, pm, child) = sealed_two_root_ledger();
+        let pm_plan = ledger.preflight_pm_publication(generation).unwrap();
+        ledger.commit_root_started(
+            pm_plan,
+            start_fact(generation, pm, blueprint.root(0).unwrap().role, 1),
+        );
+        ledger
+            .record_root_ready(
+                BootRootReadyReceipt::from_ready_gate(generation, 0, pm.process(), 1, [0x72; 32])
+                    .unwrap(),
+            )
+            .unwrap();
+        let child_plan = ledger
+            .preflight_root_start(generation, pm.process(), 1)
+            .unwrap();
+        ledger.commit_root_started(
+            child_plan,
+            start_fact(generation, child, blueprint.root(1).unwrap().role, 2),
+        );
+        let stale = BootRootReadyFailureReceipt::from_ready_gate(
+            generation,
+            1,
+            child.process(),
+            3,
+            [0x74; 32],
+        )
+        .unwrap();
+        assert_eq!(
+            ledger.record_root_ready_failed(stale),
+            Err(BootGenerationLedgerError::InvalidFailureFact)
+        );
+        let exact = BootRootReadyFailureReceipt::from_ready_gate(
+            generation,
+            1,
+            child.process(),
+            2,
+            [0x74; 32],
+        )
+        .unwrap();
+        let failed = ledger.record_root_ready_failed(exact).unwrap();
+        assert_eq!(
+            failed.unhealthy,
+            Some((1, BootGenerationUnhealthyReason::RootReadyFailed))
+        );
+        assert_eq!(ledger.record_root_ready_failed(exact).unwrap(), failed);
+    }
+
+    #[test]
+    fn generation_rollback_requires_exact_source_and_advances_the_local_id() {
+        let bytes = semantic_bundle(true, true, 0x11, [0xA5; 32]);
+        let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
+        let semantic = verify_boot_root_plans(authenticated, &ALLOW_ROOTS).unwrap();
+        let source =
+            prepare_boot_generation_materialization(semantic, source_lease(&bytes)).unwrap();
+        let blueprint = source.blueprint();
+        let mut ledger = BootGenerationLedger::new();
+        let materialization = ledger.begin(source).unwrap();
+        let generation = materialization.generation();
+        drop(materialization);
+        let wrong = BootGenerationRollbackReceipt::from_materializer(
+            generation,
+            blueprint.bundle_digest,
+            5,
+            [0x81; 32],
+        )
+        .unwrap();
+        assert_eq!(
+            ledger.abort_materialization(wrong),
+            Err(BootGenerationLedgerError::InvalidRollbackReceipt)
+        );
+        let exact = BootGenerationRollbackReceipt::from_materializer(
+            generation,
+            blueprint.bundle_digest,
+            4,
+            [0x82; 32],
+        )
+        .unwrap();
+        ledger.abort_materialization(exact).unwrap();
+        ledger.abort_materialization(exact).unwrap();
+        assert_eq!(ledger.phase(), BootGenerationPhase::Empty);
+
+        let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
+        let semantic = verify_boot_root_plans(authenticated, &ALLOW_ROOTS).unwrap();
+        let source =
+            prepare_boot_generation_materialization(semantic, source_lease(&bytes)).unwrap();
+        let returned_source = match ledger.begin(source) {
+            Err((BootGenerationLedgerError::StaleSourceLease, returned_source)) => returned_source,
+            _ => panic!("a consumed source lease epoch must be rejected and returned"),
+        };
+        assert_eq!(returned_source.source_lease().source_lease_epoch(), 4);
+        drop(returned_source);
+
+        let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
+        let semantic = verify_boot_root_plans(authenticated, &ALLOW_ROOTS).unwrap();
+        let source =
+            prepare_boot_generation_materialization(semantic, source_lease_at(&bytes, 5)).unwrap();
+        let next = ledger.begin(source).unwrap();
+        assert_eq!(next.generation().raw(), generation.raw() + 1);
+    }
+
+    #[test]
+    fn pm_first_publication_and_ready_dependencies_are_ledger_enforced() {
+        let bytes = semantic_bundle(true, true, 0x11, [0xA5; 32]);
+        let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
+        let semantic = verify_boot_root_plans(authenticated, &ALLOW_ROOTS).unwrap();
+        let source =
+            prepare_boot_generation_materialization(semantic, source_lease(&bytes)).unwrap();
+        let blueprint = source.blueprint();
+        let mut ledger = BootGenerationLedger::new();
+        let mut materialization = ledger.begin(source).unwrap();
+        let generation = materialization.generation();
+        materialization
+            .record_capacity_reserved(capacity_receipt(generation, blueprint, 4))
+            .unwrap();
+        let pm = root_materialization_receipt(generation, blueprint, 0, 4);
+        let child = root_materialization_receipt(generation, blueprint, 1, 4);
+        materialization.record_root_materialized(pm).unwrap();
+        materialization.record_root_materialized(child).unwrap();
+        materialization.complete_resident_materialization().unwrap();
+        drop(materialization);
+        let table = HandleTable::<1>::new();
+        let table_snapshot = table.snapshot_id();
+        let mut roots = [None; MAX_BOOT_ROOTS];
+        roots[0] = Some(pm);
+        roots[1] = Some(child);
+        let handoff_digest = boot_pm_handoff_digest(
+            generation,
+            blueprint.bundle_digest,
+            pm.process(),
+            table_snapshot,
+            0b10,
+            &roots,
+            blueprint.root_count,
+            blueprint.pm_root_index,
+        );
+        assert_eq!(
+            ledger.seal_pm_handoff(
+                BootPmHandoffReceipt::from_materializer(
+                    generation,
+                    blueprint.bundle_digest,
+                    pm.process(),
+                    table_snapshot,
+                    0b10,
+                    [0x7A; 32],
+                )
+                .unwrap(),
+            ),
+            Err(BootGenerationLedgerError::InvalidPmHandoff)
+        );
+        ledger
+            .seal_pm_handoff(
+                BootPmHandoffReceipt::from_materializer(
+                    generation,
+                    blueprint.bundle_digest,
+                    pm.process(),
+                    table_snapshot,
+                    0b10,
+                    handoff_digest,
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        let pm_plan = ledger.preflight_pm_publication(generation).unwrap();
+        assert_eq!(pm_plan.permit(), pm.start_permit());
+        ledger.commit_root_started(
+            pm_plan,
+            start_fact(generation, pm, blueprint.root(0).unwrap().role, 1),
+        );
+        assert_eq!(ledger.phase(), BootGenerationPhase::Active);
+        assert_eq!(
+            ledger
+                .preflight_root_start(generation, pm.process(), 1)
+                .unwrap_err(),
+            BootGenerationLedgerError::DependencyNotReady
+        );
+        let pm_ready =
+            BootRootReadyReceipt::from_ready_gate(generation, 0, pm.process(), 1, [0x72; 32])
+                .unwrap();
+        ledger.record_root_ready(pm_ready).unwrap();
+        assert_eq!(ledger.record_root_ready(pm_ready).unwrap().ready_mask, 0b01);
+        let forged_ready =
+            BootRootReadyReceipt::from_ready_gate(generation, 0, pm.process(), 1, [0x7F; 32])
+                .unwrap();
+        assert_eq!(
+            ledger.record_root_ready(forged_ready),
+            Err(BootGenerationLedgerError::InvalidReadyReceipt)
+        );
+        assert_eq!(
+            ledger
+                .preflight_root_start(generation, object(HandleType::Process, 8), 1)
+                .unwrap_err(),
+            BootGenerationLedgerError::WrongCoordinator
+        );
+        let child_plan = ledger
+            .preflight_root_start(generation, pm.process(), 1)
+            .unwrap();
+        ledger.commit_root_started(
+            child_plan,
+            start_fact(generation, child, blueprint.root(1).unwrap().role, 2),
+        );
+        let health = ledger
+            .record_root_ready(
+                BootRootReadyReceipt::from_ready_gate(
+                    generation,
+                    1,
+                    child.process(),
+                    2,
+                    [0x73; 32],
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        assert_eq!(health.started_mask, 0b11);
+        assert_eq!(health.ready_mask, 0b11);
+        assert_eq!(health.unhealthy, None);
+        let child_termination =
+            termination_fact(generation, child, blueprint.root(1).unwrap().role, 2);
+        let mut stale_termination = child_termination;
+        stale_termination.lifecycle_epoch = LifecycleEpoch::new(999).unwrap();
+        assert_eq!(
+            ledger.mark_root_lost(stale_termination),
+            Err(BootGenerationLedgerError::InvalidFailureFact)
+        );
+        let lost = ledger.mark_root_lost(child_termination).unwrap();
+        assert_eq!(
+            lost.unhealthy,
+            Some((1, BootGenerationUnhealthyReason::RootLost))
+        );
+        assert_eq!(ledger.mark_root_lost(child_termination).unwrap(), lost);
+        assert_eq!(ledger.record_root_ready(pm_ready).unwrap(), lost);
     }
 
     #[test]

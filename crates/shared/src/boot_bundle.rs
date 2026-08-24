@@ -137,6 +137,68 @@ pub struct BootBundleAuthenticityReceipt {
     bundle_digest: [u8; 32],
 }
 
+/// Identity of the protected, immutable source lease carrying authenticated bundle bytes.
+///
+/// This is a private HiveBase→SoS handoff fact, not a disk field or a capability.  The enclosing
+/// handoff authority guarantees that the exact source remains read-only, VU-invisible and
+/// DMA-quiesced until SoS returns the matching resident-materialization receipt.  The epoch only
+/// prevents lease/buffer ABA; equal-shaped values arriving through ordinary IPC have no authority.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BootBundleSourceLeaseReceipt {
+    boot_attempt: u64,
+    physical_slot_generation: u64,
+    source_lease_epoch: u64,
+    bundle_bytes: u64,
+    bundle_digest: [u8; 32],
+}
+
+impl BootBundleSourceLeaseReceipt {
+    pub const fn new(
+        boot_attempt: u64,
+        physical_slot_generation: u64,
+        source_lease_epoch: u64,
+        bundle_bytes: u64,
+        bundle_digest: [u8; 32],
+    ) -> Option<Self> {
+        if boot_attempt == 0
+            || physical_slot_generation == 0
+            || source_lease_epoch == 0
+            || bundle_bytes == 0
+            || digest_is_zero(&bundle_digest)
+        {
+            None
+        } else {
+            Some(Self {
+                boot_attempt,
+                physical_slot_generation,
+                source_lease_epoch,
+                bundle_bytes,
+                bundle_digest,
+            })
+        }
+    }
+
+    pub const fn boot_attempt(self) -> u64 {
+        self.boot_attempt
+    }
+
+    pub const fn physical_slot_generation(self) -> u64 {
+        self.physical_slot_generation
+    }
+
+    pub const fn source_lease_epoch(self) -> u64 {
+        self.source_lease_epoch
+    }
+
+    pub const fn bundle_bytes(self) -> u64 {
+        self.bundle_bytes
+    }
+
+    pub const fn bundle_digest(self) -> [u8; 32] {
+        self.bundle_digest
+    }
+}
+
 impl BootBundleAuthenticityReceipt {
     pub const fn new(
         boot_attempt: u64,
@@ -910,5 +972,8 @@ mod tests {
         assert!(BootBundleAuthenticityReceipt::new(0, 1, 1, 1, 4096, [1; 32]).is_none());
         assert!(BootBundleAuthenticityReceipt::new(1, 1, 1, 1, 4096, [0; 32]).is_none());
         assert!(BootBundleAuthenticityReceipt::new(1, 2, 3, 4, 4096, [5; 32]).is_some());
+        assert!(BootBundleSourceLeaseReceipt::new(1, 2, 0, 4096, [5; 32]).is_none());
+        assert!(BootBundleSourceLeaseReceipt::new(1, 2, 4, 4096, [0; 32]).is_none());
+        assert!(BootBundleSourceLeaseReceipt::new(1, 2, 4, 4096, [5; 32]).is_some());
     }
 }

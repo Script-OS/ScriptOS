@@ -914,6 +914,23 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   page-table/VA 或任何 authority。raw reader/source lease/selector、最终随机 placement 后的 resident/
   PTE/handle 全量 reservation、root materializer、local generation/object mint 与 PM-only
   atomic publication 尚未完成，因而 BOOT-1 仍为 `ACTIVE`。
+- **Progress（2026-08-24，generation ledger mechanism）**：新增 typed
+  `BootBundleSourceLeaseReceipt` 与单 generation `BootGenerationLedger`。materialization source
+  已改为 non-Clone owned borrow，authenticity/source receipt 必须 exact attempt/slot/length/digest
+  全等；短生命周期 `BootGenerationMaterialization<'source, 'ledger>` 独占 source borrow 与
+  ledger mutation，resident receipt 后长期 ledger 不再携带 buffer lifetime。ledger 按
+  `BlueprintDerived -> CapacityReserved -> RootsMaterialized ->
+  PmHandoffSealed -> Active | Unhealthy` 单调推进，逐 root 回执绑定完整 runtime identity/
+  context/layout/resident facts，PM handoff digest 绑定 exact PM table 与 non-PM permit set，
+  StartCommit 预检 plan 绑定 prepared lifecycle epoch 与 ledger transition sequence；Ready 成功/
+  失败分别消费 typed exact receipt，重试 exact 幂等；StartFailed 与 root death 只消费分别绑定
+  prepared/start lifecycle epoch、AS、context 的 exact `TerminationFact` 并单调 unhealthy。
+  ledger 保留已消费 source epoch 高水位，rollback 不允许旧 lease 重放；任何
+  pre-publication abort 都要求 exact rollback/source-release receipt 并推进 local generation
+  id。该切片只闭合账本/receipt/排序机制；capacity/materialization/rollback/Ready receipt
+  producer 仍须由真实 lifecycle/MM/page/object authority composite 接线，特别是当前
+  crate-private rollback constructor 不能证明生产 PTE/page 已清理。未接线前不得把 host
+  fixture 当作启动完成证据。
 - **Progress（2026-08-21，M1 形态重置）**：D114 已恢复 PM-first：BootGeneration bundle/RootImagePlan 来自 raw disk 受保护 boot slot，kernel verifier 准备 pager-exempt Wired roots 但只先提交 PM；PM initial table 持有其余 exact StartPermits 并按 DAG消费。root 数量不硬编码，QEMU loader 不再提供 bytes。M1 root 失败使 generation unhealthy→受控重启；原地 restart/role lease/multi-generation 后置。
 - **Depends on**：LIFE-1、MM-1、HiveBase boot-only block reader。
 - **Goal**：实现受限 boot-only raw-slot 读取、bundle 验证、BootGenerationId、PM genesis commit、任意有界 RootProcessSpec 的 Wired AddressSpace/stack、PM initial StartPermit set 和 exact StartAfter DAG；BOOT-1 只实现角色无关机制，不实现各 root 服务。C3/C5 集成 bundle 再分别加入 Package/Identity/Credential/Entropy/assembler roots 和交互 Terminal Provider。正式 block driver Ready 后撤销 boot reader。
