@@ -121,8 +121,9 @@
 #   （顺序判定在 W2FIX_FLAT 归一化流上做，switch HS 行为原子锚点）。
 # - **D57 固件升级（2026-08-17，S2 preflight 落地）**：rustsbi-qemu
 #   0.2.0-alpha.3（b82151a + 4 补丁）→ **RustSBI Prototyper（rustsbi 0.4.1
-#   系 @ b317b309，jump 模式，零补丁）**；构建链 = build-fw.sh（nightly
-#   2026-05-11 + riscv64gc + -Zbuild-std + 产物 sha256 锁定，幂等）。
+#   系 @ b317b309，jump 模式，D57-A medeleg 单补丁）**；构建链 = build-fw.sh
+#   （nightly 2026-05-11 + riscv64gc + -Zbuild-std + 仓库内 Cargo.lock +
+#   产物 sha256 锁定，幂等）。
 #   平台事实同步：① **em-dash 双编码消失**——新固件 console 输出干净
 #   UTF-8（实测新固件日志 0 处 garble / 13+ 处干净 em-dash；旧固件全日志
 #   百处级 "â€"" 形态）；既有判定均「截断于 dash 前」，
@@ -135,8 +136,8 @@
 #   承担）；④ SRST/getchar 上游原生（零补丁），B1 链实测不回归。
 #
 # 用法：./run.sh（可从任意目录调用；需先分别构建 boot / sos-kernel /
-#   shared / sos-services；固件由 ./build-fw.sh 源码构建（零补丁 + sha256
-#   锁定，幂等）；F2 需 riscv64-elf-objcopy
+#   shared / sos-services；固件由 ./build-fw.sh 源码构建（D57-A 单补丁 +
+#   locked dependency closure + sha256 锁定，幂等）；F2 需 riscv64-elf-objcopy
 #   （Homebrew: riscv64-elf-binutils，用于 B 区内核平铺镜像））
 #   ./run.sh interactive = 纯净 NORMAL（'N'，三模式 debug 分级 2026-08-17）：
 #   构建检查/镜像装配/QEMU 参数/echo helper 生命周期与验证模式完全一致；

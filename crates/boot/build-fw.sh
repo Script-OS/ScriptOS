@@ -2,7 +2,8 @@
 # ScriptOS 固件构建与校验（Task A 定义；D57/S2 preflight 升级，2026-08-17）。
 #
 # 固件来源与治理（2026-08-17 起）：
-# - **源码构建**：git 固定 commit（rustsbi/rustsbi 仓库 main）+ **补丁集 =
+# - **源码构建**：git 固定 commit（rustsbi/rustsbi 仓库 main）+ 仓库内固定
+#   Cargo.lock + **补丁集 =
 #   恰此一项**（fw-patches/rustsbi-prototyper-medeleg-delegation.patch，D57-A
 #   决策）+ 固定 nightly 工具链 + riscv64gc-unknown-none-elf 目标 + 产物 bin
 #   sha256 锁定。
@@ -33,6 +34,9 @@
 # - **config.toml**：构建前把 prototyper/prototyper/config/default.toml 复制到
 #   <源码根>/target/config.toml——cfg.rs 的 include_toml!("../../target/config.toml")
 #   编译期嵌入（jump_address=0x80200000 / num_hart_max=8 等）。
+# - **依赖闭包**：上游 workspace 不提交 Cargo.lock；ScriptOS 将审核后的完整
+#   lock 固定为 `fw-lock/rustsbi-prototyper.Cargo.lock`，构建前逐字节复制并用
+#   `--locked` 拒绝解析漂移。只锁 commit/工具链而不锁依赖不能称为可复现。
 # - **跨机可复现**：--remap-path-prefix 把源码树与 cargo 缓存路径从产物中
 #   固定化（`<src>/=` 空目标 → 相对路径；`$HOME/.cargo=/cargo`）。build-std
 #   的 rust-src 路径保持绝对（评估产物实测同款——与评估候选 sha 逐字节一致
@@ -50,9 +54,11 @@ FW_COMMIT="b317b3092d0d508bd8248f1d06dc8e0d144b4f21"
 FW_TOOLCHAIN="nightly-2026-05-11"
 FW_TARGET="riscv64gc-unknown-none-elf"
 FW_REPO="https://github.com/rustsbi/rustsbi"
-FW_BIN_SHA256="ad5ed6154c6171c54aee5d69bbbba615ae6215ad60f82fe24a7d55c348008f42"
+FW_BIN_SHA256="e176b0bb6e38bf2d8a044737fb106d52bd9a8b3f84bf138e06eeed7426408d6b"
 FW_PATCH="rustsbi-prototyper-medeleg-delegation.patch"
 FW_PATCH_PATH="$SCRIPT_DIR/fw-patches/$FW_PATCH"
+FW_LOCK_PATH="$SCRIPT_DIR/fw-lock/rustsbi-prototyper.Cargo.lock"
+FW_LOCK_SHA256="cbb9097eed47692bd8bd3669c4c321af9a99ebbf76405cb53a183497822d1f60"
 FW_DIR="target/fw"
 FW_SRC="$FW_DIR/rustsbi-upstream"
 FW_BIN="$FW_DIR/rustsbi-prototyper.bin"
@@ -67,7 +73,18 @@ sha256_file() {
     fi
 }
 
-# 幂等：固件已就位且 sha256 校验通过 → 直接退出 0，不重复构建。
+# 即使命中本地 artifact，也先验证仓库内供应链输入；否则损坏的 lock/patch 会被
+# 历史 bin 静默遮蔽，下一台机器才失败。
+if [ ! -f "$FW_PATCH_PATH" ]; then
+    echo "错误: 缺少补丁文件 ${FW_PATCH_PATH}（D57-A 补丁集 = 恰此一项）" >&2
+    exit 1
+fi
+if [ ! -f "$FW_LOCK_PATH" ] || [ "$(sha256_file "$FW_LOCK_PATH")" != "$FW_LOCK_SHA256" ]; then
+    echo "错误: 固件依赖锁缺失或内容漂移: ${FW_LOCK_PATH}" >&2
+    exit 1
+fi
+
+# 幂等：供应链输入与固件 artifact 摘要都通过 → 直接退出 0，不重复构建。
 if [ -f "$FW_BIN" ] && [ "$(sha256_file "$FW_BIN")" = "$FW_BIN_SHA256" ]; then
     echo "固件已存在且校验通过: $FW_BIN"
     exit 0
@@ -105,10 +122,6 @@ if [ "$ACTUAL_COMMIT" != "$FW_COMMIT" ]; then
 fi
 
 # ---- 2. 补丁集断言（D57-A）：源码树改动必须恰为已知补丁一项 ----
-if [ ! -f "$FW_PATCH_PATH" ]; then
-    echo "错误: 缺少补丁文件 ${FW_PATCH_PATH}（D57-A 补丁集 = 恰此一项）" >&2
-    exit 1
-fi
 DIRTY=$(git -C "$FW_SRC" status --porcelain)
 case "$DIRTY" in
     "")
@@ -147,6 +160,9 @@ if [ ! -f "$FW_CONFIG_SRC" ]; then
 fi
 mkdir -p "$FW_SRC/target"
 cp "$FW_CONFIG_SRC" "$FW_CONFIG"
+# 上游刻意忽略 workspace Cargo.lock；这里由 ScriptOS 供应链输入覆盖，并在
+# cargo 侧用 --locked 再次保证不会修改/重解析。
+cp "$FW_LOCK_PATH" "$FW_SRC/Cargo.lock"
 
 # ---- 4. 固定工具链检查（-Zbuild-std 需 rust-src 组件；target 无需预装——
 #        riscv64gc-unknown-none-elf 是 rustc 内建目标，build-std 自源编译）----
@@ -173,7 +189,7 @@ FW_RUSTFLAGS="-C relocation-model=pie -C link-arg=-pie --remap-path-prefix=$FW_S
 ( cd "$FW_SRC" \
     && RUSTC="$RUSTC" RUSTFLAGS="$FW_RUSTFLAGS" "$CARGO" build --release \
         -p rustsbi-prototyper --target "$FW_TARGET" --features jump \
-        -Zbuild-std=core,alloc ) \
+        -Zbuild-std=core,alloc --locked ) \
     || {
         echo "错误: rustsbi-prototyper 构建失败" >&2
         exit 1
@@ -219,5 +235,5 @@ if [ "$ACTUAL" != "$FW_BIN_SHA256" ]; then
     exit 1
 fi
 mv "$FW_BIN_TMP" "$FW_BIN"
-echo "固件就绪: ${FW_BIN}（sha256 校验通过，构建自 commit ${FW_COMMIT} + 补丁 ${FW_PATCH}）"
+echo "固件就绪: ${FW_BIN}（sha256 校验通过，构建自 commit ${FW_COMMIT} + locked dependency closure + 补丁 ${FW_PATCH}）"
 exit 0

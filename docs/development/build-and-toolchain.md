@@ -11,8 +11,10 @@
   build 额外指定 `riscv64gc-unknown-none-elf`。正式 Native ELF 切换后，目标必须改为经
   ABI-1 验证的 ScriptOS custom target，旧 unknown-none flat 输出不能继续冒充正式格式。
 - 固件只通过 `crates/boot/build-fw.sh` 构建。该脚本负责固定 upstream commit、toolchain、
-  唯一已批准补丁、配置和产物 hash；升级任一项都要重新验证 SRST、timer、delegation、
-  multi-hart 和启动交接，不能只更新摘要让旧证据继续通过。
+  仓库内完整 Cargo.lock、唯一已批准补丁、配置和产物 hash，并以 `--locked` 拒绝解析
+  漂移。只锁 commit/toolchain 而让上游未跟踪的 Cargo.lock 每次重解不属于可复现构建。
+  升级任一项都要重新验证 SRST、timer、delegation、multi-hart、remote fence 和启动
+  交接，不能只更新摘要让旧证据继续通过。
 - `crates/boot/run.sh` 是当前 POC 的 QEMU 装配/运行入口，不是目标 boot authority。正式
   cutover 后，boot image、Package Store、AssemblyRevision 和 StartCommit 必须取代其中的
   QEMU loader、固定地址和模式字节装配。
