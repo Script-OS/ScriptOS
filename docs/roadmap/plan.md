@@ -928,8 +928,8 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   已改为 non-Clone owned borrow，authenticity/source receipt 必须 exact attempt/slot/length/digest
   全等；短生命周期 `BootGenerationMaterialization<'source, 'ledger>` 独占 source borrow 与
   ledger mutation，resident receipt 后长期 ledger 不再携带 buffer lifetime。ledger 按
-  `BlueprintDerived -> CapacityReserved -> RootsMaterialized ->
-  PmHandoffSealed -> Active | Unhealthy` 单调推进，逐 root 回执绑定完整 runtime identity/
+  `BlueprintDerived -> CapacityReserved -> RootReceiptsComplete -> SourceReleasePending ->
+  RootsMaterialized -> PmHandoffSealed -> Active | Unhealthy` 单调推进，逐 root 回执绑定完整 runtime identity/
   context/layout/resident facts，PM handoff digest 绑定 exact PM table 与 non-PM permit set，
   StartCommit 预检 plan 绑定 prepared lifecycle epoch 与 ledger transition sequence；Ready 成功/
   失败分别消费 typed exact receipt，重试 exact 幂等；StartFailed 与 root death 只消费分别绑定
@@ -1071,6 +1071,22 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   `RootsMaterialized` 和 PM handoff。ledger 可在 pending 状态恢复同一联合回执；错误 ack 零修改，
   exact ack 重放幂等。下一切片的真实 materializer bridge 必须逐页核对 actual live facts、拒绝
   零 InitialHandleTable snapshot，并产生这些回执；手工 fixture 仍不能冒充生产闭环。
+- **Progress（2026-08-25，boot root lifecycle 容量前置）**：actual root lifecycle capacity
+  已进入唯一 `BootRootMaterializer` journal，且成为 mapping/resident/page reservation 的硬前置。
+  materializer 先按 canonical root index 接管 exact Building AddressSpace，再由 lifecycle 同时
+  占住真实 Process、首 Thread、StartPermit、LaunchAuthority、kernel-minted LifecycleEpoch、
+  quiescent 且足够大的唯一 InitialHandleTable 与 production Process/Thread reservation；全部 root
+  成功后才允许进入原有 mapping/page capacity。新 `BootReserved` 状态不产生 RawHandle、
+  ProcessHandle 或 synthetic caller/PM table，普通 lifecycle query/Stage/Commit/exit 一律
+  fail-closed。任一后续 root 容量不足使整代 terminal-failed，rollback 在页→mapping→object
+  清理后逆序消费 exact root launch token，再释放已清空的 Building AddressSpace；可失败 abort
+  preflight 会把 move-only token 原样退回 journal。rollback receipt 现记录 actual root-launch 与
+  AddressSpace 释放计数，digest 绑定四类对象、LifecycleEpoch 和 AS identity。host 证据覆盖第二
+  root lifecycle 容量不足发生在任何 mapping/resident 发布前、失败后禁止重试、一个 launch
+  reservation 与两个已接管 AddressSpace 精确归还，以及 abort preflight 失败后 exact token
+  可重试。当前仍未把 `BootReserved` 原子推进为 sealed lifecycle draft/InitialHandleTable snapshot；
+  下一切片只能在同一 journal 中完成该转换、失败时按 D90 语义 handback，再构造真实逐 root/
+  联合 materialization receipt，不能增加普通 StartPrepare 旁路或第二张 handle table。
 - **Progress（2026-08-21，M1 形态重置）**：D114 已恢复 PM-first：BootGeneration bundle/RootImagePlan 来自 raw disk 受保护 boot slot，kernel verifier 准备 pager-exempt Wired roots 但只先提交 PM；PM initial table 持有其余 exact StartPermits 并按 DAG消费。root 数量不硬编码，QEMU loader 不再提供 bytes。M1 root 失败使 generation unhealthy→受控重启；原地 restart/role lease/multi-generation 后置。
 - **Depends on**：LIFE-1、MM-1、HiveBase boot-only block reader。
 - **Goal**：实现受限 boot-only raw-slot 读取、bundle 验证、BootGenerationId、PM genesis commit、任意有界 RootProcessSpec 的 Wired AddressSpace/stack、PM initial StartPermit set 和 exact StartAfter DAG；BOOT-1 只实现角色无关机制，不实现各 root 服务。C3/C5 集成 bundle 再分别加入 Package/Identity/Credential/Entropy/assembler roots 和交互 Terminal Provider。正式 block driver Ready 后撤销 boot reader。

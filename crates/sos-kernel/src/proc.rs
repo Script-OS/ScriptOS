@@ -921,6 +921,88 @@ impl ProcessPublicationAccess for ProductionProcessPublication {
         }
     }
 
+    fn preflight_abort_reserved_launch_slots(
+        &mut self,
+        process: ObjectRef,
+        thread: ObjectRef,
+    ) -> Result<(), KernelStatus> {
+        let process_slot = process.slot as usize;
+        let thread_slot = thread.slot as usize;
+        if process.kind != HandleType::Process
+            || thread.kind != HandleType::Thread
+            || process_slot >= MAX_PROCS
+            || thread_slot >= MAX_THREADS
+        {
+            return Err(KernelStatus::InvalidHandle);
+        }
+        // SAFETY：单 hart lifecycle gate；只读核对 exact reservation 与真实槽。
+        unsafe {
+            let reservations = &*LAUNCH_RESERVATIONS.0.get();
+            if !reservations.iter().flatten().any(|found| {
+                found.process_slot == process_slot
+                    && found.process_generation == process.generation
+                    && found.thread_slot == thread_slot
+                    && found.thread_generation == thread.generation
+            }) {
+                return Err(KernelStatus::StalePermit);
+            }
+            let p = &*production_process_ptr(process_slot);
+            let t = &*production_thread_ptr(thread_slot);
+            if p.state != ProcessState::Reserved
+                || p.generation != process.generation
+                || !p.handles.is_quiescent()
+                || t.state != ThreadState::Reserved
+                || t.generation != thread.generation
+                || t.process != process_slot
+            {
+                return Err(KernelStatus::StalePermit);
+            }
+        }
+        Ok(())
+    }
+
+    fn abort_reserved_launch_slots(&mut self, process: ObjectRef, thread: ObjectRef) {
+        // SAFETY：调用方在同一 lifecycle gate 通过专用 abort preflight 固定了 exact
+        // reservation 与 Reserved 槽；boot capacity 尚未产生 ProcessHandle、staging 或
+        // scheduler publication，因此提交只机械撤销 reservation 并保留 generation 高水位。
+        unsafe {
+            let reservations = &mut *LAUNCH_RESERVATIONS.0.get();
+            let entry = reservations
+                .iter_mut()
+                .find(|entry| {
+                    entry.is_some_and(|found| {
+                        found.process_slot == process.slot as usize
+                            && found.process_generation == process.generation
+                            && found.thread_slot == thread.slot as usize
+                            && found.thread_generation == thread.generation
+                    })
+                })
+                .expect("boot capacity abort preflight fixed exact launch reservation");
+            let process_slot = process.slot as usize;
+            let thread_slot = thread.slot as usize;
+            let p = &mut *production_process_ptr(process_slot);
+            let t = &mut *production_thread_ptr(thread_slot);
+            debug_assert_eq!(p.state, ProcessState::Reserved);
+            debug_assert_eq!(p.generation, process.generation);
+            debug_assert!(p.handles.is_quiescent());
+            debug_assert_eq!(t.state, ThreadState::Reserved);
+            debug_assert_eq!(t.generation, thread.generation);
+            *entry = None;
+            let process_generation = p.generation;
+            *p = Process::vacant();
+            p.generation = process_generation;
+            if process_generation == u32::MAX {
+                p.state = ProcessState::Retired;
+            }
+            let thread_generation = t.generation;
+            *t = Thread::vacant();
+            t.generation = thread_generation;
+            if thread_generation == u32::MAX {
+                t.state = ThreadState::Retired;
+            }
+        }
+    }
+
     fn freeze_process_threads(&mut self, process: ObjectRef) {
         let process_slot = process.slot as usize;
         if process_slot >= MAX_PROCS {

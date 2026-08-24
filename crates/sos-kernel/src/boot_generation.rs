@@ -1567,7 +1567,8 @@ mod tests {
         .unwrap()
     }
 
-    type MaterializerAuth = StartCommitAuthority<1, 1, 1, 1, 2, 1, NoopPublication<1, 1>, 34>;
+    type MaterializerAuth = StartCommitAuthority<2, 2, 2, 8, 2, 2, NoopPublication<2, 8>, 34>;
+    type SmallMaterializerAuth = StartCommitAuthority<1, 1, 1, 8, 2, 1, NoopPublication<1, 8>, 34>;
     type MaterializerPages = ResidentPageAuthority<12, 1>;
 
     struct FixtureBootResidentGateway {
@@ -1736,6 +1737,18 @@ mod tests {
             0,
             AddressSpaceId::new(root0_space.slot, root0_space.generation).unwrap(),
         );
+        let root1_space = lifecycle.address_space_begin().unwrap();
+        let root1_layout = root_layout(
+            transaction,
+            1,
+            AddressSpaceId::new(root1_space.slot, root1_space.generation).unwrap(),
+        );
+        materializer
+            .reserve_root_lifecycle_capacity(transaction, 0, root0_space, lifecycle)
+            .unwrap();
+        materializer
+            .reserve_root_lifecycle_capacity(transaction, 1, root1_space, lifecycle)
+            .unwrap();
         materializer
             .reserve_root_capacity(
                 transaction,
@@ -1746,13 +1759,6 @@ mod tests {
                 resident,
             )
             .unwrap();
-
-        let root1_space = lifecycle.address_space_begin().unwrap();
-        let root1_layout = root_layout(
-            transaction,
-            1,
-            AddressSpaceId::new(root1_space.slot, root1_space.generation).unwrap(),
-        );
         materializer
             .reserve_root_capacity(
                 transaction,
@@ -1801,7 +1807,7 @@ mod tests {
             Err(BootMaterializerError::CapacityExceeded)
         ));
         let mut materializer = materializer::<4, 12>(&transaction).unwrap();
-        let mut lifecycle = MaterializerAuth::new(NoopPublication::<1, 1>::new());
+        let mut lifecycle = MaterializerAuth::new(NoopPublication::<2, 8>::new());
         let mut resident = MaterializerPages::new(ResidentCapabilityKey::for_test());
         let mut gateway = FixtureBootResidentGateway::new();
         let (root0_layout, root1_layout) = reserve_fixture_capacity(
@@ -1911,6 +1917,8 @@ mod tests {
         assert_eq!(rollback.released_objects(), 4);
         assert_eq!(rollback.released_mappings(), 4);
         assert_eq!(rollback.released_pages(), 12);
+        assert_eq!(rollback.released_root_launches(), 2);
+        assert_eq!(rollback.released_address_spaces(), 2);
         assert_eq!(materializer.record(0, 0), None);
         assert_eq!(
             materializer
@@ -1930,7 +1938,7 @@ mod tests {
         let mut ledger = BootGenerationLedger::new();
         let transaction = ledger.begin(source).unwrap();
         let mut materializer = materializer::<4, 12>(&transaction).unwrap();
-        let mut lifecycle = MaterializerAuth::new(NoopPublication::<1, 1>::new());
+        let mut lifecycle = MaterializerAuth::new(NoopPublication::<2, 8>::new());
         let mut resident = MaterializerPages::new(ResidentCapabilityKey::for_test());
         let mut gateway = FixtureBootResidentGateway::new();
         let (root0_layout, root1_layout) = reserve_fixture_capacity(
@@ -2001,7 +2009,7 @@ mod tests {
         let transaction = ledger.begin(source).unwrap();
         assert_eq!(transaction.blueprint().requirements.resident_pages(), 12);
         let mut materializer = materializer::<4, 12>(&transaction).unwrap();
-        let mut lifecycle = MaterializerAuth::new(NoopPublication::<1, 1>::new());
+        let mut lifecycle = MaterializerAuth::new(NoopPublication::<2, 8>::new());
         let mut resident: ResidentPageAuthority<11, 1> =
             ResidentPageAuthority::new(ResidentCapabilityKey::for_test());
         let mut gateway = FixtureBootResidentGateway::new();
@@ -2012,6 +2020,18 @@ mod tests {
             0,
             AddressSpaceId::new(root0_space.slot, root0_space.generation).unwrap(),
         );
+        let root1_space = lifecycle.address_space_begin().unwrap();
+        let root1_layout = root_layout(
+            &transaction,
+            1,
+            AddressSpaceId::new(root1_space.slot, root1_space.generation).unwrap(),
+        );
+        materializer
+            .reserve_root_lifecycle_capacity(&transaction, 0, root0_space, &mut lifecycle)
+            .unwrap();
+        materializer
+            .reserve_root_lifecycle_capacity(&transaction, 1, root1_space, &mut lifecycle)
+            .unwrap();
         materializer
             .reserve_root_capacity(
                 &transaction,
@@ -2022,13 +2042,6 @@ mod tests {
                 &mut resident,
             )
             .unwrap();
-
-        let root1_space = lifecycle.address_space_begin().unwrap();
-        let root1_layout = root_layout(
-            &transaction,
-            1,
-            AddressSpaceId::new(root1_space.slot, root1_space.generation).unwrap(),
-        );
         assert_eq!(
             materializer.reserve_root_capacity(
                 &transaction,
@@ -2060,6 +2073,74 @@ mod tests {
         assert_eq!(rollback.released_objects(), 0);
         assert_eq!(rollback.released_mappings(), 4);
         assert_eq!(rollback.released_pages(), 11);
+        assert_eq!(rollback.released_root_launches(), 2);
+        assert_eq!(rollback.released_address_spaces(), 2);
+    }
+
+    #[test]
+    fn lifecycle_capacity_failure_precedes_mapping_and_resident_publication() {
+        let bytes = semantic_bundle(true, true, 0x11, [0xA5; 32]);
+        let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
+        let semantic = verify_boot_root_plans(authenticated, &ALLOW_ROOTS).unwrap();
+        let source =
+            prepare_boot_generation_materialization(semantic, source_lease(&bytes)).unwrap();
+        let mut ledger = BootGenerationLedger::new();
+        let transaction = ledger.begin(source).unwrap();
+        let mut materializer = materializer::<4, 12>(&transaction).unwrap();
+        let mut lifecycle = SmallMaterializerAuth::new(NoopPublication::<1, 8>::new());
+        let mut resident = MaterializerPages::new(ResidentCapabilityKey::for_test());
+        let mut gateway = FixtureBootResidentGateway::new();
+
+        let root0_space = lifecycle.address_space_begin().unwrap();
+        let root1_space = lifecycle.address_space_begin().unwrap();
+        materializer
+            .reserve_root_lifecycle_capacity(&transaction, 0, root0_space, &mut lifecycle)
+            .unwrap();
+        assert_eq!(
+            materializer.reserve_root_lifecycle_capacity(
+                &transaction,
+                1,
+                root1_space,
+                &mut lifecycle,
+            ),
+            Err(BootMaterializerError::AuthorityRejected(
+                KernelStatus::ResourceExhausted
+            ))
+        );
+        assert_eq!(
+            materializer.reserve_root_lifecycle_capacity(
+                &transaction,
+                1,
+                root1_space,
+                &mut lifecycle,
+            ),
+            Err(BootMaterializerError::WrongPhase)
+        );
+        assert_eq!(
+            lifecycle.address_space_phase(root0_space),
+            Ok(AddressSpacePhase::Building)
+        );
+        assert_eq!(
+            lifecycle.address_space_phase(root1_space),
+            Ok(AddressSpacePhase::Building)
+        );
+
+        let rollback = materializer
+            .abort_prepublication(&mut lifecycle, &mut gateway, &mut resident)
+            .unwrap();
+        assert_eq!(rollback.released_objects(), 0);
+        assert_eq!(rollback.released_mappings(), 0);
+        assert_eq!(rollback.released_pages(), 0);
+        assert_eq!(rollback.released_root_launches(), 1);
+        assert_eq!(rollback.released_address_spaces(), 2);
+        assert_eq!(
+            lifecycle.address_space_phase(root0_space),
+            Ok(AddressSpacePhase::Reclaimed)
+        );
+        assert_eq!(
+            lifecycle.address_space_phase(root1_space),
+            Ok(AddressSpacePhase::Reclaimed)
+        );
     }
 
     #[test]
@@ -2072,7 +2153,7 @@ mod tests {
         let mut ledger = BootGenerationLedger::new();
         let transaction = ledger.begin(source).unwrap();
         let mut materializer = materializer::<4, 12>(&transaction).unwrap();
-        let mut lifecycle = MaterializerAuth::new(NoopPublication::<1, 1>::new());
+        let mut lifecycle = MaterializerAuth::new(NoopPublication::<2, 8>::new());
         let mut resident = MaterializerPages::new(ResidentCapabilityKey::for_test());
         let mut gateway = FixtureBootResidentGateway::with_duplicate_gpa();
         let (root0_layout, root1_layout) = reserve_fixture_capacity(
@@ -2126,7 +2207,7 @@ mod tests {
         let mut ledger = BootGenerationLedger::new();
         let transaction = ledger.begin(source).unwrap();
         let mut materializer = materializer::<4, 12>(&transaction).unwrap();
-        let mut lifecycle = MaterializerAuth::new(NoopPublication::<1, 1>::new());
+        let mut lifecycle = MaterializerAuth::new(NoopPublication::<2, 8>::new());
         let mut resident = MaterializerPages::new(ResidentCapabilityKey::for_test());
         let mut gateway = FixtureBootResidentGateway::with_scrub_failure(3);
         let (root0_layout, root1_layout) = reserve_fixture_capacity(
@@ -2183,7 +2264,7 @@ mod tests {
         let mut ledger = BootGenerationLedger::new();
         let transaction = ledger.begin(source).unwrap();
         let mut materializer = materializer::<4, 12>(&transaction).unwrap();
-        let mut lifecycle = MaterializerAuth::new(NoopPublication::<1, 1>::new());
+        let mut lifecycle = MaterializerAuth::new(NoopPublication::<2, 8>::new());
         let mut resident = MaterializerPages::new(ResidentCapabilityKey::for_test());
         let mut gateway = FixtureBootResidentGateway::with_scrub_failure(3);
         let (root0_layout, root1_layout) = reserve_fixture_capacity(

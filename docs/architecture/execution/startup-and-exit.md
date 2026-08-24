@@ -500,9 +500,27 @@ provenance，不再拥有 buffer lifetime。不同 release receipt 不能推进�
 幂等成功。若 generation 在 pending 阶段回滚，仍必须用 exact rollback/source-release receipt
 关闭 HiveBase 侧租约，不能把丢失 ack 当成 source 仍一定存活或已经一定释放。
 
-这里的 capacity 不是一个“我看过 free count，应该够用”的数字回执，而是各 authority 中
-已经被当前 generation 占住的真实槽。最小实现固定为三类线性 reservation：
+root lifecycle 容量是所有 mapping/resident reservation 的前置 barrier。materializer 必须先按
+canonical root index 接管每个 exact Building AddressSpace，再在同一个 lifecycle authority 中
+占住真实 Process、首 Thread、StartPermit、LaunchAuthority 槽，核对目标 Process 的唯一
+InitialHandleTable 为空且容量覆盖 signed `initial_handle_count`，并让 production publication 占住
+同代 Process/Thread 槽。只有全部 root 都完成这一步，materializer 才从
+`LifecycleCapacityOpen` 进入 `CapacityOpen`，开始预留 mapping 和 page。后一个 root 容量不足
+会使整个 generation terminal-failed；已经接管的 AddressSpace 和前序 root reservation 不退给
+调用方零散处理，只能由整代 rollback 逆序归还。
 
+这一阶段的槽状态是 kernel-private `BootReserved`，不是 Draft/Prepared，也没有 ProcessHandle、
+RawHandle 或任何可供 PM/VU 观察的 StartPermit。普通 lifecycle query、Close、StageHandles、
+StartCommit、exit 和 wait 路径必须对它 fail-closed。boot 不得为了复用普通 StartPrepare 而伪造
+caller Process、PM HandleTable 或 GrantSnapshot；唯一目标 InitialHandleTable 已经随真实 Process
+槽被排他占住，后续 boot-only staging 只能在线性消费这些 exact reservation 时填充它。
+
+这里的 capacity 不是一个“我看过 free count，应该够用”的数字回执，而是各 authority 中
+已经被当前 generation 占住的真实槽。最小实现固定为四类线性 reservation：
+
+- lifecycle root reservation 同时固定 exact Building AddressSpace、Process/Thread/
+  StartPermit/LaunchAuthority identity、kernel-minted LifecycleEpoch、唯一 InitialHandleTable
+  容量和 production publication 槽；它不发布对象，也不产生第二张 handle table；
 - lifecycle 在 exact Building AddressSpace 的 canonical mapping slot 中保存
   `PreparedMappingSlot`；Prepared slot 参与 id、overlap、guard 和容量检查，seal、protect、
   unmap 必须拒绝它；
@@ -518,11 +536,13 @@ register 或 AddressSpace mutation 都无法偷走已经占住的槽。reservati
 `Clone/Copy`，abort/commit 必须消费 exact token，不能在提交时重新 prepare。
 
 这些 token 只保存在现有 `BootRootMaterializer` 的内嵌固定容量 journal 中。journal 是 storage，
-不是 authority，也不向调用方返回整代大数组：materializer 继续通过 `init_into(MaybeUninit)`
-原地初始化，内部以 `phase[] + facts[MaybeUninit<_>] + resident[] + pte[]` 保存每页状态，操作时
-一次只把一个 token `take/ptr::read` 到栈上。journal 容量来自正式 boot profile；在铸造对象或
-backing 前必须证明 `blueprint.resident_pages` 同时不超过 journal、Resident slots、VM leaf 和
-全部 Mapping slots 的真实 ceiling。每页最小状态为：
+不是 authority，也不向调用方返回整代大数组：materializer 通过
+`init_from_transaction(MaybeUninit)` 原地初始化；root journal 保存 exact AddressSpace 与
+non-`Copy` launch-capacity token，page journal 以 `phase[] + facts[MaybeUninit<_>] + resident[] +
+pte[]` 保存每页状态，操作时一次只把一个 token `take/ptr::read` 到栈上。journal 容量来自正式
+boot profile；在铸造对象或 backing 前必须证明 root Process/Thread/Permit/Authority/table
+容量已经全批占住，且 `blueprint.resident_pages` 同时不超过 journal、Resident slots、VM leaf
+和全部 Mapping slots 的真实 ceiling。每页最小状态为：
 
 ```text
 Empty
@@ -589,7 +609,10 @@ allocation、lookup-based prepare、可失败 digest 或依赖 `expect` 的容�
 
 prepare 失败时没有 PTE `V`、没有 resident attachment、没有 Live MappingRecord。materializer
 按 journal 逆序执行 `abort_leaf_reservation -> abort resident slot/content/backing -> abort
-mapping slot`，并撤销 object/lifecycle 其它 reservation。已经到达 `RootsMaterialized`、但尚未
+mapping slot -> release objects -> abort BootReserved launch capacity -> abort empty Building
+AddressSpace`。launch abort 的只读 preflight 若失败，必须把 exact move-only token 原样退回
+journal，不能丢失恢复权；launch capacity 全部归还后才能释放 AddressSpace root/ASID。已经到达
+`RootsMaterialized`、但尚未
 handoff 的 generation rollback 是另一条 live cleanup：先为全代所有页 effect-free 准备 exact
 `PreparedPageUnmap + PreparedResidentRelease`，全部成功后才统一提交；每页顺序固定为清
 PTE/parent、完成必要 shootdown ACK、释放 leaf ledger，再释放 resident attachment，最后由
@@ -609,8 +632,10 @@ trusted gateway scrub/revoke 并凭 `ScrubbedResidentReceipt` 推进 page genera
 5. 一旦开始第 4 步就不再返回 Published。gateway scrub 暂时失败时保持
    `Detached`，下次从 exact 逆序页继续 scrub/recycle，不重建 PTE/unmap/release token。
 
-回滚回执的 page/mapping/object 计数和 digest 必须在 materializer 中单调累计；已完成
-的 detached page 不能因后续 scrub 失败而从最终回执消失。
+回滚回执的 page/mapping/object/root-launch/AddressSpace 实际释放计数和 digest 必须在
+materializer 中单调累计；digest 必须绑定每个 root 的 Process/Thread/StartPermit/
+LaunchAuthority、LifecycleEpoch 与 AddressSpace identity。已完成的 detached page 或已归还的
+root lifecycle 槽不能因后续 scrub/AS release 失败而从最终回执消失。
 
 `PagesPublished -> LayoutsSealed` 同样是整代 barrier，不允许逐 root 做“检查一个、立即 seal
 一个”。materializer 先用自己 journal 中的 exact MappingRecord 对全部 Building AddressSpace
@@ -634,9 +659,11 @@ removal 的全量 prepare 随后失败，必须先 abort 全部 removal token，
 seal 恢复所有 root，返回时仍是完整 `LayoutsSealed`；一旦开始撤 PTE，则继续遵守 Detached
 单向清理规则，不再恢复 seal。
 
-当前实现边界已闭合到 `LayoutsSealed` 及其回滚，但尚未把每个 sealed AddressSpace 绑定为
-actual Process/Thread/LaunchAuthority/StartPermit/InitialHandleTable draft，也未铸造联合 root
-materialization receipt 或消费 source lease，因此仍不得宣称 `RootsMaterialized`。后续真正
+当前实现边界已闭合到 `LayoutsSealed` 及其回滚，并已在任何 page/mapping reservation 前为
+全部 root 占住 actual Process/Thread/LaunchAuthority/StartPermit/InitialHandleTable 与 production
+publication 容量；但这些槽仍停在不可见 `BootReserved`，尚未把 sealed AddressSpace 原子绑定为
+lifecycle draft、生成 InitialHandleTable snapshot，也未铸造联合 root materialization receipt
+或消费 source lease，因此仍不得宣称 `RootsMaterialized`。后续真正
 `RootsMaterialized` 的回滚必须先经 D90 撤销这些 unpublished lifecycle draft，再复用同一组
 seal/live cleanup primitive，并额外撤销 root receipt/source-lease 事实，不能增加第二条页表
 撤销路径。

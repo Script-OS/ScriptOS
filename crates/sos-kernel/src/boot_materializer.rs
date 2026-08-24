@@ -29,10 +29,11 @@ use crate::{
         ResidentContentReceipt, ResidentPageAuthority, ScrubbedResidentReceipt,
     },
     lifecycle::{
-        AddressSpaceId, AssemblyRevision, BootGenerationId, BoundExecutionContext, ChargeOwner,
-        ExecutionSubject, InitialLayoutSeal, InitialMappingPopulation, InitialPagerMode,
-        LaunchOperationId, MappingId, MappingObjectBinding, MappingObjectKind, MappingRecord,
-        MemoryObjectId, PageShareMode, PreparedBootLayoutRollback, PreparedInitialLayoutSeal,
+        AddressSpaceId, AddressSpacePhase, AssemblyRevision, BootGenerationId,
+        BoundExecutionContext, ChargeOwner, ExecutionSubject, InitialLayoutSeal,
+        InitialMappingPopulation, InitialPagerMode, LaunchOperationId, MappingId,
+        MappingObjectBinding, MappingObjectKind, MappingRecord, MemoryObjectId, PageShareMode,
+        PreparedBootLaunchCapacity, PreparedBootLayoutRollback, PreparedInitialLayoutSeal,
         PreparedInitialMapping, PreparedInitialMappingRemoval, PreparedMappingSlot,
         ProcessHandleTableAccess, ProcessPublicationAccess, RootRoleId, SecurityScopeId,
         StartCommitAuthority, WorkspaceId,
@@ -321,6 +322,8 @@ pub(crate) struct BootMaterializerRollbackReceipt {
     released_objects: u32,
     released_mappings: u32,
     released_pages: u64,
+    released_root_launches: u32,
+    released_address_spaces: u32,
     rollback_digest: [u8; 32],
 }
 
@@ -337,6 +340,14 @@ impl BootMaterializerRollbackReceipt {
         self.released_pages
     }
 
+    pub(crate) const fn released_root_launches(self) -> u32 {
+        self.released_root_launches
+    }
+
+    pub(crate) const fn released_address_spaces(self) -> u32 {
+        self.released_address_spaces
+    }
+
     pub(crate) const fn rollback_digest(self) -> [u8; 32] {
         self.rollback_digest
     }
@@ -344,6 +355,7 @@ impl BootMaterializerRollbackReceipt {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum BootMaterializerPhase {
+    LifecycleCapacityOpen,
     CapacityOpen,
     CapacityFailed,
     ObjectRegistryOpen,
@@ -414,6 +426,10 @@ pub(crate) struct BootRootMaterializer<
     blueprint: BootGenerationBlueprint,
     source_lease_epoch: u64,
     phase: BootMaterializerPhase,
+    root_launch_capacity: [MaybeUninit<PreparedBootLaunchCapacity>; MAX_BOOT_ROOTS],
+    root_address_spaces: [Option<AddressSpaceId>; MAX_BOOT_ROOTS],
+    owned_address_space_count: usize,
+    reserved_launch_count: usize,
     mapping_phases: [BootMappingJournalPhase; OBJECTS],
     mapping_tokens: [MaybeUninit<PreparedMappingSlot>; OBJECTS],
     prepared_mapping_tokens: [MaybeUninit<PreparedInitialMapping>; OBJECTS],
@@ -442,6 +458,8 @@ pub(crate) struct BootRootMaterializer<
     rollback_released_objects: u32,
     rollback_released_mappings: u32,
     rollback_released_pages: u64,
+    rollback_released_root_launches: u32,
+    rollback_released_address_spaces: u32,
     rollback_digest_state: [u8; 32],
     root_layout_digests: [Option<[u8; 32]>; MAX_BOOT_ROOTS],
     root_layout_generations: [Option<u32>; MAX_BOOT_ROOTS],
@@ -490,7 +508,13 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
             core::ptr::addr_of_mut!((*this).generation).write(generation);
             core::ptr::addr_of_mut!((*this).blueprint).write(blueprint);
             core::ptr::addr_of_mut!((*this).source_lease_epoch).write(source_lease_epoch);
-            core::ptr::addr_of_mut!((*this).phase).write(BootMaterializerPhase::CapacityOpen);
+            core::ptr::addr_of_mut!((*this).phase)
+                .write(BootMaterializerPhase::LifecycleCapacityOpen);
+            core::ptr::addr_of_mut!((*this).root_launch_capacity)
+                .write([const { MaybeUninit::uninit() }; MAX_BOOT_ROOTS]);
+            core::ptr::addr_of_mut!((*this).root_address_spaces).write([None; MAX_BOOT_ROOTS]);
+            core::ptr::addr_of_mut!((*this).owned_address_space_count).write(0);
+            core::ptr::addr_of_mut!((*this).reserved_launch_count).write(0);
             core::ptr::addr_of_mut!((*this).mapping_phases)
                 .write([BootMappingJournalPhase::Empty; OBJECTS]);
             core::ptr::addr_of_mut!((*this).mapping_tokens)
@@ -533,6 +557,8 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
             core::ptr::addr_of_mut!((*this).rollback_released_objects).write(0);
             core::ptr::addr_of_mut!((*this).rollback_released_mappings).write(0);
             core::ptr::addr_of_mut!((*this).rollback_released_pages).write(0);
+            core::ptr::addr_of_mut!((*this).rollback_released_root_launches).write(0);
+            core::ptr::addr_of_mut!((*this).rollback_released_address_spaces).write(0);
             core::ptr::addr_of_mut!((*this).rollback_digest_state).write(rollback_digest_state);
             core::ptr::addr_of_mut!((*this).root_layout_digests).write([None; MAX_BOOT_ROOTS]);
             core::ptr::addr_of_mut!((*this).root_layout_generations).write([None; MAX_BOOT_ROOTS]);
@@ -546,6 +572,95 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
             core::ptr::addr_of_mut!((*this).next_root_index).write(0);
             core::ptr::addr_of_mut!((*this).next_mapping_id).write(1);
             core::ptr::addr_of_mut!((*this).next_security_scope_id).write(1);
+        }
+        Ok(())
+    }
+
+    /// 在任何 mapping/resident/page 预留前，按 canonical root 顺序占住 exact
+    /// Process/Thread/StartPermit/LaunchAuthority、InitialHandleTable 与 production
+    /// publication 容量。AddressSpace 由 materializer 接管，失败后也必须随整代回滚。
+    pub(crate) fn reserve_root_lifecycle_capacity<
+        const PROCESSES: usize,
+        const THREADS: usize,
+        const PERMITS: usize,
+        const HANDLES: usize,
+        const ADDRESS_SPACES: usize,
+        const AUTHORITIES: usize,
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+        const VM_POOL: usize,
+    >(
+        &mut self,
+        transaction: &BootGenerationMaterialization<'_, '_>,
+        root_index: usize,
+        space: ObjectRef,
+        lifecycle: &mut StartCommitAuthority<
+            PROCESSES,
+            THREADS,
+            PERMITS,
+            HANDLES,
+            ADDRESS_SPACES,
+            AUTHORITIES,
+            PUB,
+            VM_POOL,
+        >,
+    ) -> Result<(), BootMaterializerError> {
+        if self.phase != BootMaterializerPhase::LifecycleCapacityOpen {
+            return Err(BootMaterializerError::WrongPhase);
+        }
+        self.require_transaction(transaction)?;
+        if root_index != self.owned_address_space_count
+            || root_index >= self.blueprint.root_count as usize
+        {
+            return Err(BootMaterializerError::WrongTransaction);
+        }
+        let root = transaction
+            .root(root_index)
+            .map_err(|_| BootMaterializerError::WrongTransaction)?;
+        let expected = self
+            .blueprint
+            .root(root_index)
+            .ok_or(BootMaterializerError::WrongRoot)?;
+        if root.blueprint != expected
+            || root.blueprint.root_index != root_index as u32
+            || root.blueprint.role.raw() != root.root_role_id
+            || root.initial_handles.header().entry_count != root.blueprint.initial_handle_count
+        {
+            return Err(BootMaterializerError::WrongRoot);
+        }
+        let address_space = AddressSpaceId::new(space.slot, space.generation)
+            .filter(|_| space.kind == HandleType::AddressSpace)
+            .ok_or(BootMaterializerError::InvalidLayout)?;
+        if self.root_address_spaces[..self.owned_address_space_count].contains(&Some(address_space))
+            || lifecycle
+                .address_space_phase(space)
+                .map_err(BootMaterializerError::AuthorityRejected)?
+                != AddressSpacePhase::Building
+        {
+            return Err(BootMaterializerError::InvalidLayout);
+        }
+
+        // 从这一行起，materializer 已接管 exact Building AS；即使后续 authority
+        // reserve 失败，也不把 AS 所有权退回给调用方，而是只允许整代 abort。
+        self.root_address_spaces[root_index] = Some(address_space);
+        self.owned_address_space_count += 1;
+        let prepared = match lifecycle.reserve_boot_root_launch_capacity(
+            space,
+            self.generation,
+            root.blueprint.role,
+            root.blueprint.initial_handle_count,
+        ) {
+            Ok(prepared) => prepared,
+            Err(status) => {
+                self.phase = BootMaterializerPhase::CapacityFailed;
+                return Err(BootMaterializerError::AuthorityRejected(status));
+            }
+        };
+        debug_assert_eq!(prepared.address_space(), address_space);
+        self.root_launch_capacity[root_index].write(prepared);
+        self.reserved_launch_count += 1;
+        if self.reserved_launch_count == self.blueprint.root_count as usize {
+            debug_assert_eq!(self.owned_address_space_count, self.reserved_launch_count);
+            self.phase = BootMaterializerPhase::CapacityOpen;
         }
         Ok(())
     }
@@ -616,6 +731,8 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
             || layout.role() != root.blueprint.role
             || layout.address_space() != expected_space
             || layout.layout_generation() == 0
+            || self.root_address_spaces[root_index] != Some(expected_space)
+            || self.reserved_launch_count != self.blueprint.root_count as usize
         {
             return Err(BootMaterializerError::InvalidLayout);
         }
@@ -1803,6 +1920,7 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
             fold_rollback_object(&mut self.rollback_digest_state, record);
             self.rollback_released_objects += 1;
         }
+        self.release_root_lifecycle_capacity(lifecycle, resident)?;
         self.root_scopes = [None; MAX_BOOT_ROOTS];
         self.root_receipts = [None; MAX_BOOT_ROOTS];
         self.root_layout_digests = [None; MAX_BOOT_ROOTS];
@@ -1817,6 +1935,8 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
             released_objects: self.rollback_released_objects,
             released_mappings: self.rollback_released_mappings,
             released_pages: self.rollback_released_pages,
+            released_root_launches: self.rollback_released_root_launches,
+            released_address_spaces: self.rollback_released_address_spaces,
             rollback_digest: self.rollback_digest_state,
         })
     }
@@ -2091,6 +2211,7 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
             fold_rollback_object(&mut self.rollback_digest_state, record);
             self.rollback_released_objects += 1;
         }
+        self.release_root_lifecycle_capacity(lifecycle, resident)?;
         self.root_scopes = [None; MAX_BOOT_ROOTS];
         self.root_receipts = [None; MAX_BOOT_ROOTS];
         self.root_layout_digests = [None; MAX_BOOT_ROOTS];
@@ -2105,8 +2226,75 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
             released_objects: self.rollback_released_objects,
             released_mappings: self.rollback_released_mappings,
             released_pages: self.rollback_released_pages,
+            released_root_launches: self.rollback_released_root_launches,
+            released_address_spaces: self.rollback_released_address_spaces,
             rollback_digest: self.rollback_digest_state,
         })
+    }
+
+    fn release_root_lifecycle_capacity<
+        const PROCESSES: usize,
+        const THREADS: usize,
+        const PERMITS: usize,
+        const HANDLES: usize,
+        const ADDRESS_SPACES: usize,
+        const AUTHORITIES: usize,
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+        const VM_POOL: usize,
+        const RESIDENTS: usize,
+        const ATTACHMENTS: usize,
+    >(
+        &mut self,
+        lifecycle: &mut StartCommitAuthority<
+            PROCESSES,
+            THREADS,
+            PERMITS,
+            HANDLES,
+            ADDRESS_SPACES,
+            AUTHORITIES,
+            PUB,
+            VM_POOL,
+        >,
+        resident: &mut ResidentPageAuthority<RESIDENTS, ATTACHMENTS>,
+    ) -> Result<(), BootMaterializerError> {
+        while self.reserved_launch_count != 0 {
+            let root_index = self.reserved_launch_count - 1;
+            // SAFETY：successful lifecycle reserve initializes the exact canonical prefix;
+            // decrement happens only after the move-only token is consumed successfully.
+            let prepared = unsafe { self.root_launch_capacity[root_index].assume_init_read() };
+            let mut next_digest = self.rollback_digest_state;
+            fold_rollback_root_launch(&mut next_digest, root_index as u32, &prepared);
+            if let Err((status, prepared)) = lifecycle.abort_boot_root_launch_capacity(prepared) {
+                self.root_launch_capacity[root_index].write(prepared);
+                return Err(BootMaterializerError::AuthorityRejected(status));
+            }
+            self.rollback_digest_state = next_digest;
+            self.rollback_released_root_launches += 1;
+            self.reserved_launch_count -= 1;
+        }
+        while self.owned_address_space_count != 0 {
+            let root_index = self.owned_address_space_count - 1;
+            let address_space =
+                self.root_address_spaces[root_index].ok_or(BootMaterializerError::WrongPhase)?;
+            let space = ObjectRef::new(
+                HandleType::AddressSpace,
+                address_space.slot,
+                address_space.generation,
+            )
+            .ok_or(BootMaterializerError::InvalidLayout)?;
+            lifecycle
+                .abort_building_address_space(space, resident)
+                .map_err(BootMaterializerError::AuthorityRejected)?;
+            fold_rollback_address_space(
+                &mut self.rollback_digest_state,
+                root_index as u32,
+                address_space,
+            );
+            self.rollback_released_address_spaces += 1;
+            self.root_address_spaces[root_index] = None;
+            self.owned_address_space_count -= 1;
+        }
+        Ok(())
     }
 
     pub(crate) fn record(
@@ -2122,31 +2310,11 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
     }
 
     fn root_address_space(&self, root_index: u32) -> Result<AddressSpaceId, BootMaterializerError> {
-        let root = self
-            .blueprint
-            .root(root_index as usize)
-            .ok_or(BootMaterializerError::WrongRoot)?;
-        let mut found = None;
-        let mut count = 0u32;
-        for index in 0..self.object_count {
-            let Some(object) = self.objects[index] else {
-                return Err(BootMaterializerError::WrongPhase);
-            };
-            if object.root_index != root_index {
-                continue;
-            }
-            let address_space =
-                self.mapping_address_spaces[index].ok_or(BootMaterializerError::WrongPhase)?;
-            if found.is_some_and(|existing| existing != address_space) {
-                return Err(BootMaterializerError::InvalidLayout);
-            }
-            found = Some(address_space);
-            count += 1;
+        let index = root_index as usize;
+        if index >= self.blueprint.root_count as usize || index >= self.owned_address_space_count {
+            return Err(BootMaterializerError::WrongRoot);
         }
-        if count != root.mapping_count {
-            return Err(BootMaterializerError::InvalidLayout);
-        }
-        found.ok_or(BootMaterializerError::InvalidLayout)
+        self.root_address_spaces[index].ok_or(BootMaterializerError::WrongPhase)
     }
 
     fn restore_layout_seals<
@@ -2587,6 +2755,43 @@ fn fold_rollback_object(state: &mut [u8; 32], record: BootMemoryObjectRecord) {
     hasher.update(state);
     hasher.update(&[3]);
     hash_record(&mut hasher, record);
+    *state = *hasher.finalize().as_bytes();
+}
+
+fn fold_rollback_root_launch(
+    state: &mut [u8; 32],
+    root_index: u32,
+    prepared: &PreparedBootLaunchCapacity,
+) {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(MATERIALIZER_ROLLBACK_DIGEST_DOMAIN);
+    hasher.update(state);
+    hasher.update(&[4]);
+    hasher.update(&root_index.to_le_bytes());
+    hasher.update(&prepared.boot_generation().raw().to_le_bytes());
+    hasher.update(&prepared.role().raw().to_le_bytes());
+    hash_object_ref(&mut hasher, prepared.process());
+    hash_object_ref(&mut hasher, prepared.thread());
+    hash_object_ref(&mut hasher, prepared.permit());
+    hash_object_ref(&mut hasher, prepared.authority());
+    hasher.update(&prepared.address_space().slot.to_le_bytes());
+    hasher.update(&prepared.address_space().generation.to_le_bytes());
+    hasher.update(&prepared.lifecycle_epoch().raw().to_le_bytes());
+    *state = *hasher.finalize().as_bytes();
+}
+
+fn fold_rollback_address_space(
+    state: &mut [u8; 32],
+    root_index: u32,
+    address_space: AddressSpaceId,
+) {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(MATERIALIZER_ROLLBACK_DIGEST_DOMAIN);
+    hasher.update(state);
+    hasher.update(&[5]);
+    hasher.update(&root_index.to_le_bytes());
+    hasher.update(&address_space.slot.to_le_bytes());
+    hasher.update(&address_space.generation.to_le_bytes());
     *state = *hasher.finalize().as_bytes();
 }
 

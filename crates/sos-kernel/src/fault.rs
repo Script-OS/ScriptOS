@@ -31,7 +31,7 @@ use crate::device::DmaPinId;
 use crate::lifecycle::UserId;
 use crate::lifecycle::{
     AddressSpaceId, BootGenerationId, ExecutionSubject, LifecycleEpoch, MappingId, MappingRecord,
-    PackageInstanceId, WorkspaceId,
+    PackageInstanceId, ResidentPageLifecycle, ResidentReleaseSite, WorkspaceId,
 };
 pub use crate::lifecycle::{
     ChargeOwner, MappingObjectKind, MemoryObjectId, PageShareMode, SecurityScopeId,
@@ -2337,6 +2337,22 @@ impl ResidentInstallRequest {
             expected_workspace: request.expected_workspace,
             charge_owner: request.charge_owner,
         }
+    }
+}
+
+impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageLifecycle
+    for ResidentPageAuthority<PAGES, ATTACHMENTS>
+{
+    fn preflight_release(&self, site: ResidentReleaseSite) -> Result<(), KernelStatus> {
+        self.prepare_release_at(site.page, site.address_space, site.gva)
+            .map(|_| ())
+    }
+
+    fn commit_release(&mut self, site: ResidentReleaseSite) {
+        let prepared = self
+            .prepare_release_at(site.page, site.address_space, site.gva)
+            .expect("same-gate resident release preflight must remain valid");
+        ResidentPageAuthority::commit_release(self, prepared);
     }
 }
 

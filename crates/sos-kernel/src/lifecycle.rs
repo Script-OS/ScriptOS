@@ -542,6 +542,13 @@ enum ProcessSlot {
     Vacant {
         next_generation: u32,
     },
+    /// BootRootMaterializer 在任何 resident/page 发布前占住的真实槽。该状态没有
+    /// ProcessHandle，也不能被普通 lifecycle 查询或启动路径使用。
+    BootReserved {
+        generation: u32,
+        boot_generation: BootGenerationId,
+        role: RootRoleId,
+    },
     Draft {
         generation: u32,
         lifecycle_epoch: LifecycleEpoch,
@@ -588,6 +595,12 @@ impl ProcessSlot {
 enum ThreadSlot {
     Vacant {
         next_generation: u32,
+    },
+    BootReserved {
+        generation: u32,
+        process: ObjectRef,
+        boot_generation: BootGenerationId,
+        role: RootRoleId,
     },
     Created {
         generation: u32,
@@ -930,6 +943,19 @@ pub trait ProcessPublicationAccess {
     /// Live finalize 时 reservation 已由 commit 消费。
     fn release_launch_slots(&mut self, process: ObjectRef, thread: ObjectRef);
 
+    /// Boot capacity abort 的只读半段。只验证 exact reservation、Reserved 槽与
+    /// quiescent InitialHandleTable；不得要求 StartCommit 才需要的 WaitCore bind 容量。
+    fn preflight_abort_reserved_launch_slots(
+        &mut self,
+        process: ObjectRef,
+        thread: ObjectRef,
+    ) -> Result<(), KernelStatus>;
+
+    /// Boot capacity abort：调用前已对 exact reservation 做完整 preflight，提交时同时
+    /// 撤下 reservation 并把尚未进入 Prepared/StartFailed 的 production 槽恢复为 Vacant。
+    /// 普通 launch abort 不得调用本入口，仍由 D90 finalize 回收 StartFailed 槽。
+    fn abort_reserved_launch_slots(&mut self, process: ObjectRef, thread: ObjectRef);
+
     /// D90 exit 面：freeze 时把真值表的该 Process 全部 Thread 同步为
     /// Frozen（与 authority 槽一致；exit 后不得被调度器选中）。不可失败；
     /// Process 槽保持占用（finalize 前不复用）。
@@ -1053,6 +1079,16 @@ impl<const PROCESSES: usize, const HANDLES: usize> ProcessPublicationAccess
 
     fn release_launch_slots(&mut self, _process: ObjectRef, _thread: ObjectRef) {}
 
+    fn preflight_abort_reserved_launch_slots(
+        &mut self,
+        _process: ObjectRef,
+        _thread: ObjectRef,
+    ) -> Result<(), KernelStatus> {
+        Ok(())
+    }
+
+    fn abort_reserved_launch_slots(&mut self, _process: ObjectRef, _thread: ObjectRef) {}
+
     fn freeze_process_threads(&mut self, _process: ObjectRef) {}
 
     fn finalize_process_slots(&mut self, _process: ObjectRef) {}
@@ -1133,6 +1169,12 @@ struct AbortPlan {
 enum PermitSlot {
     Vacant {
         next_generation: u32,
+    },
+    BootReserved {
+        generation: u32,
+        process: ObjectRef,
+        boot_generation: BootGenerationId,
+        role: RootRoleId,
     },
     Prepared {
         generation: u32,
@@ -1315,6 +1357,61 @@ pub(crate) struct PreparedBootLayoutRollback {
     seal_digest: [u8; 32],
 }
 
+/// Boot generation 对一个 root 的真实 lifecycle 容量预留。
+///
+/// token 只保存 move-only witness；Process/Thread/StartPermit/LaunchAuthority 与 production
+/// publication 槽的唯一真值仍在 [`StartCommitAuthority`]。它不创建 RawHandle，也不向任何
+/// synthetic caller table 安装观察权。
+#[must_use = "boot launch capacity must be committed into a draft or explicitly aborted"]
+pub(crate) struct PreparedBootLaunchCapacity {
+    process_slot: usize,
+    thread_slot: usize,
+    permit_slot: usize,
+    authority_slot: usize,
+    process: ObjectRef,
+    thread: ObjectRef,
+    permit: ObjectRef,
+    authority: ObjectRef,
+    address_space: AddressSpaceId,
+    boot_generation: BootGenerationId,
+    role: RootRoleId,
+    lifecycle_epoch: LifecycleEpoch,
+}
+
+impl PreparedBootLaunchCapacity {
+    pub(crate) const fn process(&self) -> ObjectRef {
+        self.process
+    }
+
+    pub(crate) const fn thread(&self) -> ObjectRef {
+        self.thread
+    }
+
+    pub(crate) const fn permit(&self) -> ObjectRef {
+        self.permit
+    }
+
+    pub(crate) const fn authority(&self) -> ObjectRef {
+        self.authority
+    }
+
+    pub(crate) const fn address_space(&self) -> AddressSpaceId {
+        self.address_space
+    }
+
+    pub(crate) const fn lifecycle_epoch(&self) -> LifecycleEpoch {
+        self.lifecycle_epoch
+    }
+
+    pub(crate) const fn boot_generation(&self) -> BootGenerationId {
+        self.boot_generation
+    }
+
+    pub(crate) const fn role(&self) -> RootRoleId {
+        self.role
+    }
+}
+
 impl PreparedInitialMappingRemoval {
     pub(crate) const fn address_space(&self) -> AddressSpaceId {
         self.address_space
@@ -1472,6 +1569,11 @@ pub(crate) struct VsDetachedAddressSpaceDeviceMap {
 enum LaunchAuthoritySlot {
     Vacant {
         next_generation: u32,
+    },
+    BootReserved {
+        generation: u32,
+        boot_generation: BootGenerationId,
+        role: RootRoleId,
     },
     Occupied {
         generation: u32,
@@ -1734,6 +1836,34 @@ impl<
         // host 槽回收由 abort/finalize 的既有逻辑完成。
     }
 
+    fn preflight_abort_reserved_launch_slots(
+        &mut self,
+        process: ObjectRef,
+        thread: ObjectRef,
+    ) -> Result<(), KernelStatus> {
+        locate_kind(process, HandleType::Process, PROCESSES)?;
+        locate_kind(thread, HandleType::Thread, THREADS)?;
+        if matches!(
+            self.processes[process.slot as usize],
+            ProcessSlot::BootReserved { generation, .. } if generation == process.generation
+        ) && matches!(
+            self.threads[thread.slot as usize],
+            ThreadSlot::BootReserved {
+                generation,
+                process: owner,
+                ..
+            } if generation == thread.generation && owner == process
+        ) {
+            Ok(())
+        } else {
+            Err(KernelStatus::StalePermit)
+        }
+    }
+
+    fn abort_reserved_launch_slots(&mut self, _process: ObjectRef, _thread: ObjectRef) {
+        // host 上 production projection 是空操作；authority 槽由 token commit 回收。
+    }
+
     fn freeze_process_threads(&mut self, _process: ObjectRef) {
         // host 上真值 = authority 槽，已由 declare_exit 的 freeze_threads
         // 同步为 Frozen。
@@ -1942,6 +2072,261 @@ impl<
             initial_reservations: [InitialMappingReservation::Vacant; MAX_LAYOUT_MAPPINGS],
         };
         Ok(object)
+    }
+
+    /// 在任何 boot resident/page 发布前，为一个 exact BootRoot 占住真实
+    /// Process/Thread/StartPermit/LaunchAuthority、目标 InitialHandleTable 与 production
+    /// publication 槽。AddressSpace 保持 Building；该步骤不创建任何 RawHandle 或可见对象。
+    pub(crate) fn reserve_boot_root_launch_capacity(
+        &mut self,
+        space: ObjectRef,
+        boot_generation: BootGenerationId,
+        role: RootRoleId,
+        expected_initial_handles: u32,
+    ) -> Result<PreparedBootLaunchCapacity, KernelStatus> {
+        let address_space = AddressSpaceId::new(space.slot, space.generation)
+            .filter(|_| space.kind == HandleType::AddressSpace)
+            .ok_or(KernelStatus::WrongHandleType)?;
+        let space_slot = self.locate_address_space(address_space)?;
+        if !matches!(
+            self.address_spaces[space_slot],
+            AddressSpaceSlot::Building { .. }
+        ) {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let required_handles = usize::try_from(expected_initial_handles)
+            .map_err(|_| KernelStatus::ResourceExhausted)?;
+        if required_handles > HANDLES {
+            return Err(KernelStatus::HandleTableFull);
+        }
+        let process_slot = self
+            .processes
+            .iter()
+            .position(|slot| matches!(slot, ProcessSlot::Vacant { .. }))
+            .ok_or(KernelStatus::ResourceExhausted)?;
+        if !self.publication.handles(process_slot).is_quiescent()
+            || self.publication.handles(process_slot).available() < required_handles
+        {
+            return Err(KernelStatus::ResourceExhausted);
+        }
+        let thread_slot = self
+            .threads
+            .iter()
+            .position(|slot| matches!(slot, ThreadSlot::Vacant { .. }))
+            .ok_or(KernelStatus::ResourceExhausted)?;
+        let permit_slot = self
+            .permits
+            .iter()
+            .position(|slot| matches!(slot, PermitSlot::Vacant { .. }))
+            .ok_or(KernelStatus::ResourceExhausted)?;
+        let authority_slot = self
+            .authorities
+            .iter()
+            .position(|slot| matches!(slot, LaunchAuthoritySlot::Vacant { .. }))
+            .ok_or(KernelStatus::ResourceExhausted)?;
+        let process_generation = match self.processes[process_slot] {
+            ProcessSlot::Vacant { next_generation } => next_generation,
+            _ => unreachable!("selected boot Process slot is vacant"),
+        };
+        let thread_generation = match self.threads[thread_slot] {
+            ThreadSlot::Vacant { next_generation } => next_generation,
+            _ => unreachable!("selected boot Thread slot is vacant"),
+        };
+        let permit_generation = match self.permits[permit_slot] {
+            PermitSlot::Vacant { next_generation } => next_generation,
+            _ => unreachable!("selected boot StartPermit slot is vacant"),
+        };
+        let authority_generation = match self.authorities[authority_slot] {
+            LaunchAuthoritySlot::Vacant { next_generation } => next_generation,
+            _ => unreachable!("selected boot LaunchAuthority slot is vacant"),
+        };
+        let lifecycle_epoch = LifecycleEpoch::new(self.next_lifecycle_epoch)
+            .ok_or(KernelStatus::ResourceExhausted)?;
+        if self.next_lifecycle_epoch == u64::MAX {
+            return Err(KernelStatus::ResourceExhausted);
+        }
+        let process = process_ref(process_slot as u32, process_generation);
+        let thread = ObjectRef::new(HandleType::Thread, thread_slot as u32, thread_generation)
+            .ok_or(KernelStatus::ResourceExhausted)?;
+        let permit = ObjectRef::new(
+            HandleType::StartPermit,
+            permit_slot as u32,
+            permit_generation,
+        )
+        .ok_or(KernelStatus::ResourceExhausted)?;
+        let authority = ObjectRef::new(
+            HandleType::LaunchAuthority,
+            authority_slot as u32,
+            authority_generation,
+        )
+        .ok_or(KernelStatus::ResourceExhausted)?;
+
+        // 最后一个可失败动作是 production reservation；成功后全部本地状态推进不可失败。
+        self.publication.reserve_launch_slots(process, thread)?;
+        self.processes[process_slot] = ProcessSlot::BootReserved {
+            generation: process_generation,
+            boot_generation,
+            role,
+        };
+        self.threads[thread_slot] = ThreadSlot::BootReserved {
+            generation: thread_generation,
+            process,
+            boot_generation,
+            role,
+        };
+        self.permits[permit_slot] = PermitSlot::BootReserved {
+            generation: permit_generation,
+            process,
+            boot_generation,
+            role,
+        };
+        self.authorities[authority_slot] = LaunchAuthoritySlot::BootReserved {
+            generation: authority_generation,
+            boot_generation,
+            role,
+        };
+        self.next_lifecycle_epoch += 1;
+        Ok(PreparedBootLaunchCapacity {
+            process_slot,
+            thread_slot,
+            permit_slot,
+            authority_slot,
+            process,
+            thread,
+            permit,
+            authority,
+            address_space,
+            boot_generation,
+            role,
+            lifecycle_epoch,
+        })
+    }
+
+    /// 归还尚未形成 boot launch draft 的 exact 容量。全部 local/production 状态先只读
+    /// 核对；commit 后四类对象 generation 同步推进，旧 token 不可重放，Building AS 仍由
+    /// materializer 随后使用唯一地址空间回滚原语释放。
+    pub(crate) fn abort_boot_root_launch_capacity(
+        &mut self,
+        prepared: PreparedBootLaunchCapacity,
+    ) -> Result<(), (KernelStatus, PreparedBootLaunchCapacity)> {
+        if let Err(status) = self.preflight_boot_root_launch_capacity_abort(&prepared) {
+            return Err((status, prepared));
+        }
+        let PreparedBootLaunchCapacity {
+            process_slot,
+            thread_slot,
+            permit_slot,
+            authority_slot,
+            process,
+            thread,
+            permit,
+            authority,
+            ..
+        } = prepared;
+        self.publication
+            .abort_reserved_launch_slots(process, thread);
+        self.processes[process_slot] = if process.generation == u32::MAX {
+            ProcessSlot::Retired
+        } else {
+            ProcessSlot::Vacant {
+                next_generation: process.generation + 1,
+            }
+        };
+        self.threads[thread_slot] = if thread.generation == u32::MAX {
+            ThreadSlot::Retired
+        } else {
+            ThreadSlot::Vacant {
+                next_generation: thread.generation + 1,
+            }
+        };
+        self.recycle_permit_slot(permit_slot, permit.generation);
+        self.authorities[authority_slot] = if authority.generation == u32::MAX {
+            LaunchAuthoritySlot::Retired
+        } else {
+            LaunchAuthoritySlot::Vacant {
+                next_generation: authority.generation + 1,
+            }
+        };
+        Ok(())
+    }
+
+    fn preflight_boot_root_launch_capacity_abort(
+        &mut self,
+        prepared: &PreparedBootLaunchCapacity,
+    ) -> Result<(), KernelStatus> {
+        let PreparedBootLaunchCapacity {
+            process_slot,
+            thread_slot,
+            permit_slot,
+            authority_slot,
+            process,
+            thread,
+            permit,
+            authority,
+            address_space,
+            boot_generation,
+            role,
+            ..
+        } = *prepared;
+        if self.address_space_phase(
+            ObjectRef::new(
+                HandleType::AddressSpace,
+                address_space.slot,
+                address_space.generation,
+            )
+            .expect("reserved boot AddressSpace generation is non-zero"),
+        )? != AddressSpacePhase::Building
+            || !matches!(
+                self.processes[process_slot],
+                ProcessSlot::BootReserved {
+                    generation,
+                    boot_generation: found_generation,
+                    role: found_role,
+                } if generation == process.generation
+                    && found_generation == boot_generation
+                    && found_role == role
+            )
+            || !matches!(
+                self.threads[thread_slot],
+                ThreadSlot::BootReserved {
+                    generation,
+                    process: owner,
+                    boot_generation: found_generation,
+                    role: found_role,
+                } if generation == thread.generation
+                    && owner == process
+                    && found_generation == boot_generation
+                    && found_role == role
+            )
+            || !matches!(
+                self.permits[permit_slot],
+                PermitSlot::BootReserved {
+                    generation,
+                    process: owner,
+                    boot_generation: found_generation,
+                    role: found_role,
+                } if generation == permit.generation
+                    && owner == process
+                    && found_generation == boot_generation
+                    && found_role == role
+            )
+            || !matches!(
+                self.authorities[authority_slot],
+                LaunchAuthoritySlot::BootReserved {
+                    generation,
+                    boot_generation: found_generation,
+                    role: found_role,
+                } if generation == authority.generation
+                    && found_generation == boot_generation
+                    && found_role == role
+            )
+            || !self.publication.handles(process_slot).is_quiescent()
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        self.publication
+            .preflight_abort_reserved_launch_slots(process, thread)?;
+        Ok(())
     }
 
     /// BootRootMaterializer capacity 阶段占住 exact canonical MappingRecord slot。该状态
@@ -3922,6 +4307,7 @@ impl<
                 } => (process, authority, authority_generation, coordinator),
                 PermitSlot::Consumed { .. } => return Err(KernelStatus::AlreadyCompleted),
                 PermitSlot::Aborted { .. } => return Err(KernelStatus::StalePermit),
+                PermitSlot::BootReserved { .. } => return Err(KernelStatus::OperationDenied),
                 PermitSlot::Vacant { .. } | PermitSlot::Retired => unreachable!(),
             };
         if bound_coordinator.is_some_and(|owner| owner != coordinator) {
@@ -4004,6 +4390,7 @@ impl<
             PermitSlot::Prepared { process, .. } => self.abort(source, process, objects),
             PermitSlot::Consumed { .. } => Ok(0),
             PermitSlot::Aborted { .. } => Ok(0),
+            PermitSlot::BootReserved { .. } => Err(KernelStatus::OperationDenied),
             PermitSlot::Vacant { .. } | PermitSlot::Retired => unreachable!(),
         }
     }
@@ -4053,6 +4440,7 @@ impl<
                 })
             }
             PermitSlot::Aborted { .. } => return Err(KernelStatus::StalePermit),
+            PermitSlot::BootReserved { .. } => return Err(KernelStatus::OperationDenied),
             PermitSlot::Prepared {
                 issuer,
                 launch,
@@ -4107,6 +4495,7 @@ impl<
                 return Err(KernelStatus::ProcessExiting)
             }
             ProcessSlot::StartFailed { .. } => return Err(KernelStatus::StalePermit),
+            ProcessSlot::BootReserved { .. } => return Err(KernelStatus::OperationDenied),
             ProcessSlot::Vacant { .. } | ProcessSlot::Retired => unreachable!(),
         };
 
@@ -4387,6 +4776,7 @@ impl<
         match self.processes[slot] {
             ProcessSlot::Live { .. } => return Err(KernelStatus::AlreadyCompleted),
             ProcessSlot::StartFailed { .. } => return Ok(0),
+            ProcessSlot::BootReserved { .. } => return Err(KernelStatus::OperationDenied),
             ProcessSlot::ExitPending { .. } | ProcessSlot::Reclaiming { .. } => {
                 return Err(KernelStatus::ProcessExiting)
             }
@@ -4431,6 +4821,7 @@ impl<
             ProcessSlot::Prepared { permit: None, .. } => return Err(KernelStatus::StalePermit),
             ProcessSlot::Live { .. } => return Err(KernelStatus::AlreadyCompleted),
             ProcessSlot::StartFailed { .. } => return Err(KernelStatus::StalePermit),
+            ProcessSlot::BootReserved { .. } => return Err(KernelStatus::OperationDenied),
             ProcessSlot::ExitPending { .. } | ProcessSlot::Reclaiming { .. } => {
                 return Err(KernelStatus::ProcessExiting)
             }
@@ -4451,6 +4842,7 @@ impl<
             PermitSlot::Prepared { .. } => return Err(KernelStatus::StalePermit),
             PermitSlot::Consumed { .. } => return Err(KernelStatus::AlreadyCompleted),
             PermitSlot::Aborted { .. } => return Err(KernelStatus::StalePermit),
+            PermitSlot::BootReserved { .. } => return Err(KernelStatus::OperationDenied),
             PermitSlot::Vacant { .. } | PermitSlot::Retired => unreachable!(),
         };
         let staged_count = self.publication.handles(process_slot).pending();
@@ -4538,6 +4930,7 @@ impl<
             return Ok(ProcessLifecycle::Completed);
         }
         match self.processes[self.locate_process(process)?] {
+            ProcessSlot::BootReserved { .. } => Err(KernelStatus::OperationDenied),
             ProcessSlot::Draft { .. } => Ok(ProcessLifecycle::Draft),
             ProcessSlot::Prepared { .. } => Ok(ProcessLifecycle::Prepared),
             ProcessSlot::Live { .. } => Ok(ProcessLifecycle::Live),
@@ -4550,6 +4943,7 @@ impl<
 
     pub fn thread_lifecycle(&self, thread: ObjectRef) -> Result<ThreadLifecycle, KernelStatus> {
         match self.threads[self.locate_thread(thread)?] {
+            ThreadSlot::BootReserved { .. } => Err(KernelStatus::OperationDenied),
             ThreadSlot::Created { .. } => Ok(ThreadLifecycle::Created),
             ThreadSlot::Ready { .. } => Ok(ThreadLifecycle::Ready),
             ThreadSlot::Frozen { .. } => Ok(ThreadLifecycle::Frozen),
@@ -4568,6 +4962,7 @@ impl<
     /// 进程的首 Thread。
     pub fn initial_thread(&self, process: ObjectRef) -> Result<ObjectRef, KernelStatus> {
         match self.processes[self.locate_process(process)?] {
+            ProcessSlot::BootReserved { .. } => Err(KernelStatus::OperationDenied),
             ProcessSlot::Prepared { image, .. } => Ok(image.thread),
             ProcessSlot::Live { fact, .. } => Ok(fact.thread),
             ProcessSlot::StartFailed { thread, .. } => thread.ok_or(KernelStatus::InvalidHandle),
@@ -4644,9 +5039,9 @@ impl<
         let slot = self.locate_process(process)?;
         match self.processes[slot] {
             ProcessSlot::Live { .. } => Ok(slot),
-            ProcessSlot::Draft { .. } | ProcessSlot::Prepared { .. } => {
-                Err(KernelStatus::OperationDenied)
-            }
+            ProcessSlot::BootReserved { .. }
+            | ProcessSlot::Draft { .. }
+            | ProcessSlot::Prepared { .. } => Err(KernelStatus::OperationDenied),
             ProcessSlot::ExitPending { .. } | ProcessSlot::Reclaiming { .. } => {
                 Err(KernelStatus::ProcessExiting)
             }
@@ -4672,6 +5067,7 @@ impl<
                 Err(KernelStatus::ProcessExiting)
             }
             ProcessSlot::Draft { .. }
+            | ProcessSlot::BootReserved { .. }
             | ProcessSlot::Prepared { .. }
             | ProcessSlot::StartFailed { .. } => Err(KernelStatus::StalePermit),
             ProcessSlot::Vacant { .. } | ProcessSlot::Retired => unreachable!(),
@@ -4705,6 +5101,7 @@ impl<
             }
             ProcessSlot::Live { .. } => Err(KernelStatus::OperationDenied),
             ProcessSlot::Draft { .. }
+            | ProcessSlot::BootReserved { .. }
             | ProcessSlot::Prepared { .. }
             | ProcessSlot::StartFailed { .. } => Err(KernelStatus::StalePermit),
             ProcessSlot::Vacant { .. } | ProcessSlot::Retired => unreachable!(),
@@ -4865,6 +5262,7 @@ impl<
                     process
                 }
                 PermitSlot::Consumed { .. } | PermitSlot::Aborted { .. } => continue,
+                PermitSlot::BootReserved { .. } => return Err(KernelStatus::OperationDenied),
                 PermitSlot::Vacant { .. } | PermitSlot::Retired => {
                     return Err(KernelStatus::StalePermit)
                 }
@@ -4947,9 +5345,9 @@ impl<
                 Err(KernelStatus::InvalidDescriptor)
             }
             ProcessSlot::Live { .. } | ProcessSlot::StartFailed { .. } => Ok(None),
-            ProcessSlot::Draft { .. } | ProcessSlot::Prepared { .. } => {
-                Err(KernelStatus::StalePermit)
-            }
+            ProcessSlot::BootReserved { .. }
+            | ProcessSlot::Draft { .. }
+            | ProcessSlot::Prepared { .. } => Err(KernelStatus::StalePermit),
             ProcessSlot::Vacant { .. } | ProcessSlot::Retired => unreachable!(),
         }
     }
@@ -4979,9 +5377,9 @@ impl<
                     Err(KernelStatus::AlreadyCompleted)
                 };
             }
-            ProcessSlot::Draft { .. } | ProcessSlot::Prepared { .. } => {
-                return Err(KernelStatus::StalePermit)
-            }
+            ProcessSlot::BootReserved { .. }
+            | ProcessSlot::Draft { .. }
+            | ProcessSlot::Prepared { .. } => return Err(KernelStatus::StalePermit),
             ProcessSlot::Live { .. } | ProcessSlot::StartFailed { .. } => {}
             ProcessSlot::Vacant { .. } | ProcessSlot::Retired => unreachable!(),
         }
@@ -5323,9 +5721,9 @@ impl<
             ProcessSlot::ExitPending { exit, .. } | ProcessSlot::Reclaiming { exit, .. } => {
                 Ok(exit.termination.cause != TerminationCause::StartFailed)
             }
-            ProcessSlot::Draft { .. } | ProcessSlot::Prepared { .. } => {
-                Err(KernelStatus::StalePermit)
-            }
+            ProcessSlot::BootReserved { .. }
+            | ProcessSlot::Draft { .. }
+            | ProcessSlot::Prepared { .. } => Err(KernelStatus::StalePermit),
             ProcessSlot::Vacant { .. } | ProcessSlot::Retired => unreachable!(),
         }
     }
@@ -5398,6 +5796,7 @@ impl<
             ProcessSlot::ExitPending { .. } => Err(KernelStatus::StalePermit),
             ProcessSlot::Live { .. }
             | ProcessSlot::StartFailed { .. }
+            | ProcessSlot::BootReserved { .. }
             | ProcessSlot::Draft { .. }
             | ProcessSlot::Prepared { .. } => Err(KernelStatus::StalePermit),
             ProcessSlot::Vacant { .. } | ProcessSlot::Retired => unreachable!(),
@@ -5439,6 +5838,7 @@ impl<
             ProcessSlot::ExitPending { .. } => Err(KernelStatus::StalePermit),
             ProcessSlot::Live { .. }
             | ProcessSlot::StartFailed { .. }
+            | ProcessSlot::BootReserved { .. }
             | ProcessSlot::Draft { .. }
             | ProcessSlot::Prepared { .. } => Err(KernelStatus::StalePermit),
             ProcessSlot::Vacant { .. } | ProcessSlot::Retired => unreachable!(),
@@ -5621,6 +6021,7 @@ impl<
             ProcessSlot::Prepared { .. } | ProcessSlot::Draft { .. } => {
                 Err(KernelStatus::StalePermit)
             }
+            ProcessSlot::BootReserved { .. } => Err(KernelStatus::OperationDenied),
             ProcessSlot::ExitPending { .. } | ProcessSlot::Reclaiming { .. } => {
                 Err(KernelStatus::ProcessExiting)
             }
@@ -5667,6 +6068,7 @@ impl<
                     process: owner,
                     ..
                 } => (generation, owner),
+                ThreadSlot::BootReserved { .. } => continue,
                 ThreadSlot::Vacant { .. } | ThreadSlot::Retired => continue,
             };
             if owner != process {
@@ -5917,6 +6319,7 @@ impl<
                 authority: owner,
                 ..
             } => *owner == authority && fact.launch == launch,
+            PermitSlot::BootReserved { .. } => false,
             PermitSlot::Vacant { .. } | PermitSlot::Retired => false,
         })
     }
@@ -12106,6 +12509,23 @@ mod tests {
             self.release_calls += 1;
         }
 
+        fn preflight_abort_reserved_launch_slots(
+            &mut self,
+            _process: ObjectRef,
+            _thread: ObjectRef,
+        ) -> Result<(), KernelStatus> {
+            if self.reserved && !self.preflight_reject {
+                Ok(())
+            } else {
+                Err(KernelStatus::StalePermit)
+            }
+        }
+
+        fn abort_reserved_launch_slots(&mut self, _process: ObjectRef, _thread: ObjectRef) {
+            self.reserved = false;
+            self.release_calls += 1;
+        }
+
         fn freeze_process_threads(&mut self, _process: ObjectRef) {
             self.freeze_calls += 1;
         }
@@ -12114,6 +12534,38 @@ mod tests {
     }
 
     type FakeAuth = StartCommitAuthority<2, 2, 2, 4, 2, 2, FakePublication, 34>;
+
+    #[test]
+    fn boot_capacity_abort_returns_the_exact_token_on_preflight_failure() {
+        let mut auth = FakeAuth::new(FakePublication::default());
+        let space = auth.address_space_begin().unwrap();
+        let prepared = auth
+            .reserve_boot_root_launch_capacity(
+                space,
+                BootGenerationId::new(1).unwrap(),
+                RootRoleId::new(7).unwrap(),
+                0,
+            )
+            .unwrap();
+        auth.publication.preflight_reject = true;
+        let (status, prepared) = auth.abort_boot_root_launch_capacity(prepared).unwrap_err();
+        assert_eq!(status, KernelStatus::StalePermit);
+        assert!(auth.publication.reserved);
+        assert_eq!(
+            auth.address_space_phase(space),
+            Ok(AddressSpacePhase::Building)
+        );
+
+        auth.publication.preflight_reject = false;
+        assert!(auth.abort_boot_root_launch_capacity(prepared).is_ok());
+        assert!(!auth.publication.reserved);
+        auth.abort_building_address_space(space, &mut TestResidentPageLifecycle)
+            .unwrap();
+        assert_eq!(
+            auth.address_space_phase(space),
+            Ok(AddressSpacePhase::Reclaimed)
+        );
+    }
 
     #[test]
     fn production_reservation_is_reserved_preflighted_and_released() {
