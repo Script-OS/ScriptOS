@@ -224,8 +224,23 @@ impl AsidBinding {
     };
 }
 
-/// address-space mutation lock 内的短生命 InstallPrepared plan。它只能由
-/// [`VmCore::prepare_map_resident_4k`] 铸造，且不实现 Copy/Clone；
+/// backing/GPA 存在前对 exact page-table path 与 sparse leaf-ledger slot 的线性预留。
+/// 它不实现 Copy/Clone、不置 PTE `V`，必须在同一 outer mutation transaction 中绑定
+/// exact `ResolvedResidentPage` 或 abort。多个 boot mapping/root 逐页持有这些 token 时，
+/// 后续 reservation 会自然看见前序真实 path/slot，不依赖 free-count snapshot。
+#[must_use = "a resident leaf reservation must be bound or aborted"]
+pub(crate) struct PreparedLeafReservation {
+    root: TableRef,
+    va: u64,
+    leaf_table: usize,
+    leaf_slot: usize,
+    resident: ResidentPageId,
+    perms: PagePerms,
+    attachment_index: usize,
+}
+
+/// address-space mutation lock 内的短生命 InstallPrepared plan。它由
+/// `PreparedLeafReservation + ResolvedResidentPage` 绑定形成，且不实现 Copy/Clone；
 /// commit 或 abort 消耗 plan，不可重放。计划不携带裸露给 wire 的 `gpa`。
 #[must_use = "a prepared page mapping must be committed or aborted in the same mutation gate"]
 pub(crate) struct PreparedPageMap {
@@ -865,6 +880,29 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
         page: ResolvedResidentPage,
         perms: PagePerms,
     ) -> Result<PreparedPageMap, VmError> {
+        if !self.resident_page_is_valid(page) {
+            return Err(VmError::InvalidResidentPage);
+        }
+        let reservation = self.reserve_resident_leaf(root, va, page.id, perms)?;
+        match self.bind_resolved_page(reservation, page) {
+            Ok(prepared) => Ok(prepared),
+            Err((error, reservation)) => {
+                self.abort_leaf_reservation(reservation);
+                Err(error)
+            }
+        }
+    }
+
+    /// Boot/fault composite 的 backing-independent capacity 阶段。它真实建立缺失的
+    /// page-table path 并占住 exact resident leaf-ledger slot，但不需要 GPA、不发布 owner，
+    /// 也不置 PTE `V`。返回 token 必须被 bind 或 abort。
+    pub(crate) fn reserve_resident_leaf(
+        &mut self,
+        root: TableRef,
+        va: u64,
+        resident: ResidentPageId,
+        perms: PagePerms,
+    ) -> Result<PreparedLeafReservation, VmError> {
         if perms.write && perms.execute {
             return Err(VmError::WxForbidden);
         }
@@ -874,20 +912,65 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
         if va & (PAGE_SIZE - 1) != 0 || !is_canonical_va(va) {
             return Err(VmError::NonCanonical);
         }
-        if !self.resident_page_is_valid(page) {
+        if !resident.is_valid() {
             return Err(VmError::InvalidResidentPage);
         }
         let (leaf_table, leaf_slot, attachment_index) =
-            self.prepare_leaf_slot(root, va, LeafOwner::Resident(page.id))?;
-        Ok(PreparedPageMap {
+            self.prepare_leaf_slot(root, va, LeafOwner::Resident(resident))?;
+        Ok(PreparedLeafReservation {
             root,
             va,
             leaf_table,
             leaf_slot,
-            page,
+            resident,
             perms,
             attachment_index,
         })
+    }
+
+    /// Backing gateway 已经产生 `ResolvedResidentPage` 后，把 reservation 绑定成最终
+    /// PTE plan。失败时把原 token 一并返回，调用方仍可精确 abort，不能靠 drop 泄漏槽。
+    pub(crate) fn bind_resolved_page(
+        &self,
+        reservation: PreparedLeafReservation,
+        page: ResolvedResidentPage,
+    ) -> Result<PreparedPageMap, (VmError, PreparedLeafReservation)> {
+        if !self.resident_page_is_valid(page) || page.id != reservation.resident {
+            return Err((VmError::InvalidResidentPage, reservation));
+        }
+        let reserved = self.leaf_attachments[reservation.attachment_index];
+        if self.pages[reservation.leaf_table][reservation.leaf_slot] != 0
+            || !reserved.is_reserved()
+            || reserved.owner != LeafOwner::Resident(reservation.resident)
+            || !reserved.matches(reservation.leaf_table, reservation.leaf_slot)
+        {
+            return Err((VmError::Corrupt, reservation));
+        }
+        Ok(PreparedPageMap {
+            root: reservation.root,
+            va: reservation.va,
+            leaf_table: reservation.leaf_table,
+            leaf_slot: reservation.leaf_slot,
+            page,
+            perms: reservation.perms,
+            attachment_index: reservation.attachment_index,
+        })
+    }
+
+    /// 放弃 backing-independent leaf reservation。它只清 Reserved ledger，并裁剪只为
+    /// 该 token 建立、当前仍为空的中间表；没有 resident/PTE live fact 需要撤销。
+    pub(crate) fn abort_leaf_reservation(&mut self, reservation: PreparedLeafReservation) {
+        assert_eq!(self.pages[reservation.leaf_table][reservation.leaf_slot], 0);
+        let reserved = self.leaf_attachments[reservation.attachment_index];
+        assert!(
+            reserved.is_reserved()
+                && reserved.owner == LeafOwner::Resident(reservation.resident)
+                && reserved.matches(reservation.leaf_table, reservation.leaf_slot),
+            "aborted resident leaf reservation must remain exact"
+        );
+        self.leaf_attachments[reservation.attachment_index] = LeafAttachment::EMPTY;
+        self.prune_empty_path(reservation.root, reservation.va)
+            .expect("reserved empty page-table path must remain well-formed");
     }
 
     /// 为 post-start DeviceHandle MMIO mapping 预留一个 device-only leaf。
@@ -2309,6 +2392,77 @@ mod tests {
         assert_eq!(core.query_perms(root, va), Ok(Some(RX)));
         assert_eq!(core.free_pages(), free - 2);
         assert_eq!(core.free_leaf_attachments(), free_attachments - 1);
+    }
+
+    #[test]
+    fn resident_leaf_capacity_is_real_before_backing_and_accumulates() {
+        let mut core = VmCore::<3, 3, 2>::new();
+        let (root, _) = alloc_space(&mut core);
+        let first_va = 0x4000_0000;
+        let first = ResolvedResidentPage::for_test(90);
+        let second = ResolvedResidentPage::for_test(91);
+        let free_pages = core.free_pages();
+        let free_attachments = core.free_leaf_attachments();
+
+        let first_leaf = core
+            .reserve_resident_leaf(root, first_va, first.id, RW)
+            .unwrap();
+        assert_eq!(core.query_perms(root, first_va), Ok(None));
+        assert_eq!(core.free_pages(), free_pages - 2);
+        assert_eq!(core.free_leaf_attachments(), free_attachments - 1);
+
+        // The second page sees and reuses the exact path reserved by the first. No table page is
+        // left, but a same-L0 reservation still succeeds; a different 2MiB region cannot pretend
+        // the original free-count snapshot is still available.
+        let second_leaf = core
+            .reserve_resident_leaf(root, first_va + PAGE_SIZE, second.id, RW)
+            .unwrap();
+        assert_eq!(core.free_pages(), 0);
+        assert_eq!(core.free_leaf_attachments(), free_attachments - 2);
+        assert_eq!(
+            core.reserve_resident_leaf(root, first_va + L1_SPAN, first.id, RW)
+                .err(),
+            Some(VmError::PoolExhausted)
+        );
+
+        core.abort_leaf_reservation(second_leaf);
+        core.abort_leaf_reservation(first_leaf);
+        assert_eq!(core.free_pages(), free_pages);
+        assert_eq!(core.free_leaf_attachments(), free_attachments);
+    }
+
+    #[test]
+    fn wrong_resident_bind_returns_the_linear_reservation_for_abort() {
+        let mut core = Core::new();
+        let (root, _) = alloc_space(&mut core);
+        let va = 0x4000_0000;
+        let expected = ResolvedResidentPage::for_test(92);
+        let wrong = ResolvedResidentPage::for_test(93);
+        let free_pages = core.free_pages();
+        let free_attachments = core.free_leaf_attachments();
+        let reservation = core
+            .reserve_resident_leaf(root, va, expected.id, RX)
+            .unwrap();
+
+        let (error, reservation) = match core.bind_resolved_page(reservation, wrong) {
+            Ok(_) => panic!("wrong ResidentPageId must not consume a reserved leaf"),
+            Err(failure) => failure,
+        };
+        assert_eq!(error, VmError::InvalidResidentPage);
+        assert_eq!(core.query_perms(root, va), Ok(None));
+        core.abort_leaf_reservation(reservation);
+        assert_eq!(core.free_pages(), free_pages);
+        assert_eq!(core.free_leaf_attachments(), free_attachments);
+
+        let reservation = core
+            .reserve_resident_leaf(root, va, expected.id, RX)
+            .unwrap();
+        let prepared = match core.bind_resolved_page(reservation, expected) {
+            Ok(prepared) => prepared,
+            Err(_) => panic!("exact resident identity must bind its reserved leaf"),
+        };
+        core.commit_prepared_map(prepared);
+        assert_eq!(core.query_perms(root, va), Ok(Some(RX)));
     }
 
     #[test]
