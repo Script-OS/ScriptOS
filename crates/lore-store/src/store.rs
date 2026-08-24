@@ -215,8 +215,8 @@ impl<B: StoreBackend> Repo<B> {
             if object::hash_commit_bytes(&bytes) != addr {
                 return Err(Error::HashMismatch { address: addr });
             }
-            let (parents, tree) =
-                object::parse_commit(&bytes).map_err(|_| Error::MalformedObject { address: addr })?;
+            let (parents, tree) = object::parse_commit(&bytes)
+                .map_err(|_| Error::MalformedObject { address: addr })?;
             out.push(Commit {
                 parents: parents.clone(),
                 tree,
@@ -265,12 +265,9 @@ impl<B: StoreBackend> Repo<B> {
     /// （commit → manifest → 每个 chunk；任一失配 → [`Error::HashMismatch`]）。
     pub fn checkout(&self, revision: &Hash) -> Result<Vec<u8>, Error> {
         // commit 对象 + 读回校验。
-        let commit_bytes = self
-            .backend
-            .get(revision)?
-            .ok_or(Error::RevisionNotFound {
-                revision: *revision,
-            })?;
+        let commit_bytes = self.backend.get(revision)?.ok_or(Error::RevisionNotFound {
+            revision: *revision,
+        })?;
         if object::hash_commit_bytes(&commit_bytes) != *revision {
             return Err(Error::HashMismatch { address: *revision });
         }
@@ -285,8 +282,8 @@ impl<B: StoreBackend> Repo<B> {
         if object::hash_manifest(&manifest) != tree {
             return Err(Error::HashMismatch { address: tree });
         }
-        let chunk_addrs =
-            object::parse_manifest(&manifest).map_err(|_| Error::MalformedObject { address: tree })?;
+        let chunk_addrs = object::parse_manifest(&manifest)
+            .map_err(|_| Error::MalformedObject { address: tree })?;
 
         // chunk 对象 + 逐块读回校验，物化内容。
         let mut content = Vec::new();

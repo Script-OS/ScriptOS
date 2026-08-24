@@ -34,11 +34,11 @@ use core::arch::global_asm;
 global_asm!(include_str!("../../entry.S"));
 
 #[cfg(target_arch = "riscv64")]
-use apps::cmd::{arg, argc, exit_protocol};
-#[cfg(target_arch = "riscv64")]
 use apps::client;
 #[cfg(target_arch = "riscv64")]
 use apps::client::{out_dec, out_str};
+#[cfg(target_arch = "riscv64")]
+use apps::cmd::{arg, argc, exit_protocol};
 #[cfg(target_arch = "riscv64")]
 use sos_services::console::putstr;
 #[cfg(target_arch = "riscv64")]

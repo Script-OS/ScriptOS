@@ -1,0 +1,1369 @@
+//! VS kernel 对 HiveBase physical-device gateway 的唯一适配层。
+//!
+//! VU descriptor 不会进入本模块。上层 activation composite 必须先验证 resource-service
+//! policy permit 与 live `SealedCaller`，再调用 [`DeviceLeaseGateway::acquire`]；返回的
+//! physical grant 仍需与本地 Process/AddressSpace 联结，不能直接成为 DeviceHandle。
+
+use crate::capability::ObjectRef;
+use crate::device::{
+    DeviceActivationOutcome, DeviceActivationPermitArena, DeviceActivationPermitId,
+    DeviceAttachmentCommitReceipt, DeviceAttachmentDetachReceipt, DeviceAttachmentId,
+    DeviceAuthority, DeviceDmaRequest, DeviceLeaseReceipt, DeviceMmioRequest, DmaBackingPinReceipt,
+    DmaBackingUnpinReceipt, DmaBackingUnpinRequest, DmaDeviceBindingReceipt, DmaPinAuthority,
+    MmDmaPinPlan, PreparedDmaPinTransaction, PreparedDmaPinUse,
+};
+use crate::fault::{ResidentDmaBackingFact, ResidentPageAuthority, MAX_RESIDENT_DMA_PIN_PAGES};
+use crate::lifecycle::{ProcessHandleTableAccess, ProcessPublicationAccess, StartCommitAuthority};
+use crate::objects::ObjectAuthority;
+use security::Deadline;
+#[cfg(target_arch = "riscv64")]
+use shared::device_gateway::DEVICE_GATEWAY_EXTENSION;
+use shared::device_gateway::{
+    DeviceApertureId, DeviceClass, DeviceGatewayFunction, DeviceGatewayOperationId,
+    DeviceGatewayStatus, DeviceLeaseId, DeviceMmioApertureGrant, DeviceMmioUnmapReceipt,
+    DeviceWindowGrant, DmaBackingPinGrant, DmaBackingPinId, DmaBackingUnpinGrant, DmaIsolation,
+    PhysicalDeviceId, PhysicalDeviceLeaseGrant, WorkspaceResourceIdentity, DEVICE_WINDOW_LIMIT,
+};
+use shared::kernel_abi::KernelStatus;
+
+pub trait DeviceGatewayTransport {
+    fn call(&mut self, function: DeviceGatewayFunction, args: [u64; 6]) -> [u64; 8];
+}
+
+pub struct DeviceLeaseGateway<T> {
+    transport: T,
+    reconciliation_required: bool,
+}
+
+impl<T: DeviceGatewayTransport> DeviceLeaseGateway<T> {
+    pub const fn new(transport: T) -> Self {
+        Self {
+            transport,
+            reconciliation_required: false,
+        }
+    }
+
+    pub fn acquire(
+        &mut self,
+        physical_device: PhysicalDeviceId,
+        interface_revision: u32,
+        operation: DeviceGatewayOperationId,
+    ) -> Result<PhysicalDeviceLeaseGrant, KernelStatus> {
+        if self.reconciliation_required {
+            return Err(KernelStatus::ProviderDead);
+        }
+        if interface_revision == 0 {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let prepared_words = self.transport.call(
+            DeviceGatewayFunction::PrepareLease,
+            [
+                physical_device.packed(),
+                interface_revision as u64,
+                operation.raw(),
+                0,
+                0,
+                0,
+            ],
+        );
+        require_success(prepared_words[0])?;
+        let Some(lease) = DeviceLeaseId::from_packed(prepared_words[1]) else {
+            // HS 声称 prepare 成功却没有返回可寻址的 exact lease；无法安全
+            // cancel，当前 gateway generation 必须停止接受新激活。
+            self.reconciliation_required = true;
+            return Err(KernelStatus::ProviderDead);
+        };
+
+        // prepare 的 a2=0；幂等重试若已经 commit，则 HS 直接返回完整 header。
+        let header = if prepared_words[2] != 0 {
+            prepared_words
+        } else {
+            let committed = self.transport.call(
+                DeviceGatewayFunction::CommitLease,
+                [lease.packed(), operation.raw(), 0, 0, 0, 0],
+            );
+            if require_success(committed[0]).is_ok() {
+                committed
+            } else {
+                // Commit response异常时先查询唯一 lease 事实；若实际上未提交，再
+                // abort prepared reservation。绝不盲目重发另一个 acquire operation。
+                let observed = self.transport.call(
+                    DeviceGatewayFunction::ReadLiveGrant,
+                    [lease.packed(), 0, 0, 0, 0, 0],
+                );
+                if require_success(observed[0]).is_ok() {
+                    observed
+                } else {
+                    let error = self.rollback_failure(lease, operation, map_status(committed[0]));
+                    return Err(error);
+                }
+            }
+        };
+        let header = match decode_header(header) {
+            Ok(header) => header,
+            Err(error) => {
+                return Err(self.rollback_failure(lease, operation, error));
+            }
+        };
+        if header.lease != lease
+            || header.physical_device != physical_device
+            || header.interface_revision != interface_revision
+        {
+            return Err(self.rollback_failure(lease, operation, KernelStatus::StalePermit));
+        }
+
+        let mut windows = [DeviceWindowGrant::unused(); DEVICE_WINDOW_LIMIT];
+        let mut ordinal = 0;
+        while ordinal < windows.len() {
+            let words = self.transport.call(
+                DeviceGatewayFunction::ReadWindow,
+                [lease.packed(), ordinal as u64, 0, 0, 0, 0],
+            );
+            if let Err(error) = require_success(words[0]) {
+                return Err(self.rollback_failure(lease, operation, error));
+            }
+            if words[4] != header.lease_epoch
+                || words[1] > u16::MAX as u64
+                || words[2] > u32::MAX as u64
+                || words[3] > 1
+            {
+                return Err(self.rollback_failure(lease, operation, KernelStatus::StalePermit));
+            }
+            let Some(window) =
+                DeviceWindowGrant::new(words[1] as u16, words[2] as u32, words[3] == 1).or_else(
+                    || {
+                        if words[1] == 0 && words[2] == 0 && words[3] == 0 {
+                            Some(DeviceWindowGrant::unused())
+                        } else {
+                            None
+                        }
+                    },
+                )
+            else {
+                return Err(self.rollback_failure(
+                    lease,
+                    operation,
+                    KernelStatus::InvalidDescriptor,
+                ));
+            };
+            windows[ordinal] = window;
+            ordinal += 1;
+        }
+        match PhysicalDeviceLeaseGrant::new(
+            header.physical_device,
+            header.lease,
+            header.lease_epoch,
+            header.resource_revision,
+            header.class,
+            header.isolation,
+            header.workspace,
+            header.interface_revision,
+            windows,
+        ) {
+            Some(grant) => Ok(grant),
+            None => Err(self.rollback_failure(lease, operation, KernelStatus::InvalidDescriptor)),
+        }
+    }
+
+    /// 只用于 activation 尚未发布任何本地 Device/G-stage/IOMMU attachment 的
+    /// rollback。取消失败把 gateway 永久关进 reconciliation-required；调用方
+    /// 得到 ProviderDead，不能把有孤儿 lease 的 generation 当成普通解析失败。
+    fn rollback_failure(
+        &mut self,
+        lease: DeviceLeaseId,
+        operation: DeviceGatewayOperationId,
+        original: KernelStatus,
+    ) -> KernelStatus {
+        let cancelled = self.transport.call(
+            DeviceGatewayFunction::AbortLease,
+            [lease.packed(), operation.raw(), 0, 0, 0, 0],
+        );
+        if require_success(cancelled[0]).is_ok() {
+            original
+        } else {
+            self.reconciliation_required = true;
+            KernelStatus::ProviderDead
+        }
+    }
+
+    pub const fn reconciliation_required(&self) -> bool {
+        self.reconciliation_required
+    }
+
+    pub fn into_inner(self) -> T {
+        self.transport
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct DmaBackingPinGatewayRequest {
+    workspace: WorkspaceResourceIdentity,
+    page_count: usize,
+    pages: [Option<ResidentDmaBackingFact>; MAX_RESIDENT_DMA_PIN_PAGES],
+    page_set_digest: [u8; 32],
+    operation: DeviceGatewayOperationId,
+}
+
+impl DmaBackingPinGatewayRequest {
+    pub(crate) const fn workspace(&self) -> WorkspaceResourceIdentity {
+        self.workspace
+    }
+
+    pub(crate) const fn page_count(&self) -> usize {
+        self.page_count
+    }
+
+    pub(crate) fn page(&self, index: usize) -> Option<ResidentDmaBackingFact> {
+        self.pages.get(index).copied().flatten()
+    }
+
+    pub(crate) const fn page_set_digest(&self) -> [u8; 32] {
+        self.page_set_digest
+    }
+
+    pub(crate) const fn operation(&self) -> DeviceGatewayOperationId {
+        self.operation
+    }
+}
+
+pub(crate) trait DmaBackingPinGateway {
+    type Prepared: Copy;
+
+    fn prepare(
+        &mut self,
+        request: &DmaBackingPinGatewayRequest,
+    ) -> Result<PreparedDmaBackingOutcome<Self::Prepared>, KernelStatus>;
+    fn commit(&mut self, prepared: Self::Prepared) -> Result<DmaBackingPinGrant, KernelStatus>;
+    fn abort(&mut self, prepared: Self::Prepared) -> Result<(), KernelStatus>;
+    fn quarantine(&mut self, backing: DmaBackingPinId);
+    fn unpin(
+        &mut self,
+        request: DmaBackingUnpinRequest,
+    ) -> Result<DmaBackingUnpinGrant, KernelStatus>;
+    fn release(&mut self, grant: DmaBackingUnpinGrant) -> Result<(), KernelStatus>;
+}
+
+pub(crate) enum PreparedDmaBackingOutcome<P> {
+    Prepared(P),
+    AlreadyCommitted(DmaBackingPinGrant),
+}
+
+fn dma_backing_request(prepared: &PreparedDmaPinTransaction) -> DmaBackingPinGatewayRequest {
+    let mut pages = [None; MAX_RESIDENT_DMA_PIN_PAGES];
+    for (index, page) in pages.iter_mut().enumerate().take(prepared.page_count()) {
+        *page = Some(
+            prepared
+                .backing_fact(index)
+                .expect("local pin prepare returned a dense backing fact set"),
+        );
+    }
+    DmaBackingPinGatewayRequest {
+        workspace: prepared.hivebase_workspace(),
+        page_count: prepared.page_count(),
+        pages,
+        page_set_digest: prepared.page_set_digest(),
+        operation: prepared.operation(),
+    }
+}
+
+/// SYSTEM MM plan、ResidentPage reservations 与 HS physical backing pin 的
+/// recoverable composite。所有 local fallible checks precede HS commit；grant
+/// 必须 exact-match request 才能发布 live kernel pin。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn pin_dma_buffer<
+    G: DmaBackingPinGateway,
+    const PINS: usize,
+    const RESIDENTS: usize,
+    const RESIDENT_ATTACHMENTS: usize,
+>(
+    gateway: &mut G,
+    pins: &mut DmaPinAuthority<PINS>,
+    resident: &mut ResidentPageAuthority<RESIDENTS, RESIDENT_ATTACHMENTS>,
+    plan: MmDmaPinPlan,
+    resolved_pages: &[crate::vm::ResolvedResidentPage],
+    operation: DeviceGatewayOperationId,
+) -> Result<crate::device::PinnedDmaBufferReceipt, KernelStatus> {
+    let prepared = pins.prepare_pin(plan, resolved_pages, resident, operation)?;
+    let request = dma_backing_request(&prepared);
+    let gateway_prepared = match gateway.prepare(&request) {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            pins.abort_pin(prepared, resident)
+                .expect("unpublished local pin must remain abortable");
+            return Err(error);
+        }
+    };
+    let grant = match gateway_prepared {
+        PreparedDmaBackingOutcome::AlreadyCommitted(grant) => grant,
+        PreparedDmaBackingOutcome::Prepared(gateway_prepared) => {
+            match gateway.commit(gateway_prepared) {
+                Ok(grant) => grant,
+                Err(error) => {
+                    let rollback = gateway.abort(gateway_prepared);
+                    pins.abort_pin(prepared, resident)
+                        .expect("unpublished local pin must remain abortable");
+                    return if rollback.is_ok() {
+                        Err(error)
+                    } else {
+                        Err(KernelStatus::ProviderDead)
+                    };
+                }
+            }
+        }
+    };
+    let receipt = DmaBackingPinReceipt::from_hivebase_grant(grant, prepared.pin());
+    let exact = grant.workspace() == request.workspace()
+        && grant.page_count() as usize == request.page_count()
+        && grant.page_set_digest() == request.page_set_digest()
+        && grant.operation() == request.operation();
+    if !exact || receipt.is_none() {
+        gateway.quarantine(grant.backing());
+        pins.abort_pin(prepared, resident)
+            .expect("malformed HS grant cannot publish local pin state");
+        return Err(KernelStatus::ProviderDead);
+    }
+    if pins
+        .bind_prepared_backing(
+            prepared.pin(),
+            receipt.expect("exact authenticated grant must form a backing receipt"),
+        )
+        .is_err()
+    {
+        gateway.quarantine(grant.backing());
+        pins.abort_pin(prepared, resident)
+            .expect("unpublished local pin must remain abortable after bind rejection");
+        return Err(KernelStatus::ProviderDead);
+    }
+    pins.commit_pin(prepared, resident)
+}
+
+/// device attachment 已删除后执行的 backing unpin composite。HS physical unpin
+/// 先完成；kernel resident attachment 随后进入 BackingDetached tombstone；只有
+/// HS terminal release 成功后 kernel pin generation 才允许复用。任一步失败均可
+/// 用同一 unpin operation 幂等重试。
+pub(crate) fn unpin_dma_buffer<
+    G: DmaBackingPinGateway,
+    const PINS: usize,
+    const RESIDENTS: usize,
+    const RESIDENT_ATTACHMENTS: usize,
+>(
+    gateway: &mut G,
+    pins: &mut DmaPinAuthority<PINS>,
+    resident: &mut ResidentPageAuthority<RESIDENTS, RESIDENT_ATTACHMENTS>,
+    pin: crate::device::DmaPinId,
+    operation: DeviceGatewayOperationId,
+) -> Result<(), KernelStatus> {
+    let request = pins.begin_unpin(pin, operation)?;
+    let grant = gateway.unpin(request)?;
+    if grant.backing() != request.backing()
+        || grant.workspace() != request.hivebase_workspace()
+        || grant.page_set_digest() != request.page_set_digest()
+        || grant.pin_operation() != request.pin_operation()
+        || grant.unpin_operation() != request.unpin_operation()
+    {
+        gateway.quarantine(grant.backing());
+        return Err(KernelStatus::ProviderDead);
+    }
+    pins.finish_unpin(DmaBackingUnpinReceipt::from_hivebase(grant), resident)?;
+    gateway.release(grant)?;
+    pins.release_unpin(grant)
+}
+
+/// resource-service policy、Live lifecycle、kernel Device/HandleTable 与 HiveBase
+/// physical lease 的唯一 activation composite。所有本地 fallible preflight 都在
+/// gateway acquire 前完成；acquire 成功后只执行由同一 `&mut` gate 保证的不可失败
+/// commit，不存在“live lease 已返回但本地容量不足”的普通错误路径。
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub(crate) fn activate_device<
+    T: DeviceGatewayTransport,
+    const ACTIVATION_PERMITS: usize,
+    const PROCESSES: usize,
+    const THREADS: usize,
+    const START_PERMITS: usize,
+    const HANDLES: usize,
+    const ADDRESS_SPACES: usize,
+    const AUTHORITIES: usize,
+    PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+    const VM_POOL: usize,
+    const BUFFERS: usize,
+    const BUFFER_BYTES: usize,
+    const DEVICES: usize,
+    const DEVICE_ATTACHMENTS: usize,
+>(
+    gateway: &mut DeviceLeaseGateway<T>,
+    permits: &mut DeviceActivationPermitArena<ACTIVATION_PERMITS>,
+    lifecycle: &mut StartCommitAuthority<
+        PROCESSES,
+        THREADS,
+        START_PERMITS,
+        HANDLES,
+        ADDRESS_SPACES,
+        AUTHORITIES,
+        PUB,
+        VM_POOL,
+    >,
+    objects: &mut ObjectAuthority<BUFFERS, BUFFER_BYTES, DEVICES, DEVICE_ATTACHMENTS>,
+    permit: DeviceActivationPermitId,
+    resource_service: ObjectRef,
+    now: Deadline,
+) -> Result<DeviceActivationOutcome, KernelStatus> {
+    if let Ok(outcome) = permits.consumed(permit) {
+        return Ok(outcome);
+    }
+    let activation = permits.prepared(permit, resource_service)?;
+    let current_resource_service = match lifecycle.device_activation_principal(resource_service) {
+        Ok(principal) => principal,
+        Err(error) => {
+            permits.abort(permit)?;
+            return Err(error);
+        }
+    };
+    if current_resource_service != activation.resource_service {
+        permits.abort(permit)?;
+        return Err(KernelStatus::StalePermit);
+    }
+    let driver = activation.driver.caller.process;
+    let current_driver = match lifecycle.device_activation_principal(driver) {
+        Ok(principal) => principal,
+        Err(error) => {
+            permits.abort(permit)?;
+            return Err(error);
+        }
+    };
+    if current_driver != activation.driver {
+        permits.abort(permit)?;
+        return Err(KernelStatus::StalePermit);
+    }
+
+    // 这些计划不发布状态；同一函数持有 lifecycle/object authority 的独占
+    // mutation gate，因此 gateway 同步往返期间 exact slot/fact 不会漂移。
+    let mint = objects.devices().prepare_mint(activation.physical_device)?;
+    let install = lifecycle.prepare_device_install(driver, activation.grant, now)?;
+
+    let physical_grant = gateway.acquire(
+        activation.physical_device,
+        activation.interface_revision,
+        activation.gateway_operation,
+    )?;
+    let receipt = DeviceLeaseReceipt::from_gateway_grant(
+        physical_grant,
+        driver,
+        activation.driver.lifecycle_epoch,
+        activation.driver.caller.workspace,
+        activation.driver.address_space,
+        activation.interface_revision,
+        activation.grant.revocation,
+    )
+    .expect("authenticated gateway grant must match the preflighted activation permit");
+    let device = objects.devices_mut().commit_prepared_mint(mint, receipt);
+    let handle = lifecycle.commit_prepared_device_install(install, device, objects);
+    let outcome = DeviceActivationOutcome {
+        device,
+        handle,
+        lease: physical_grant.lease(),
+        lease_epoch: physical_grant.lease_epoch(),
+        policy_revision: activation.policy_revision,
+        gateway_operation: activation.gateway_operation,
+    };
+    permits.commit(permit, outcome);
+    Ok(outcome)
+}
+
+/// C2 host/cross gateway seam。正式 SBI transport 在 C3 的新 BootGeneration
+/// G-stage backend 就绪后实现；旧 2MiB 全局 MMIO runtime 不允许实现此 trait。
+/// `commit` 返回 Err 前必须确认 aperture 未发布，或把自身转入 reconciliation；
+/// `quarantine` 记录“HS live、VS unpublished/invalid”的孤儿事实，后续新映射
+/// 一律 fail-closed。
+pub(crate) trait DeviceMmioApertureGateway {
+    type Prepared: Copy;
+
+    #[allow(clippy::too_many_arguments)]
+    fn prepare(
+        &mut self,
+        lease: DeviceLeaseId,
+        workspace: WorkspaceResourceIdentity,
+        window_index: u16,
+        window_offset: u64,
+        length: u64,
+        writable: bool,
+        operation: DeviceGatewayOperationId,
+    ) -> Result<PreparedApertureOutcome<Self::Prepared>, KernelStatus>;
+    fn commit(&mut self, prepared: Self::Prepared)
+        -> Result<DeviceMmioApertureGrant, KernelStatus>;
+    fn abort(&mut self, prepared: Self::Prepared) -> Result<(), KernelStatus>;
+    fn quarantine(&mut self, aperture: DeviceApertureId);
+    fn unmap(
+        &mut self,
+        aperture: DeviceApertureId,
+        operation: DeviceGatewayOperationId,
+    ) -> Result<DeviceMmioUnmapReceipt, KernelStatus>;
+    fn release(&mut self, receipt: DeviceMmioUnmapReceipt) -> Result<(), KernelStatus>;
+}
+
+pub(crate) enum PreparedApertureOutcome<P> {
+    Prepared(P),
+    AlreadyCommitted(DeviceMmioApertureGrant),
+}
+
+/// live pin resolve 与 Device attachment capacity 的联合本地 preflight。它不
+/// 发布 Device/pin-use；上层在取得 HS binding grant 后必须先 bind，再 commit，
+/// 或在 HS 未发布时显式 abort。
+pub(crate) struct PreparedDeviceDmaMap {
+    device: ObjectRef,
+    attachment: DeviceAttachmentId,
+    pin_use: PreparedDmaPinUse,
+}
+
+impl PreparedDeviceDmaMap {
+    pub(crate) const fn attachment(&self) -> DeviceAttachmentId {
+        self.attachment
+    }
+}
+
+pub(crate) fn prepare_device_dma_map<
+    const PINS: usize,
+    const DEVICES: usize,
+    const ATTACHMENTS: usize,
+>(
+    pins: &mut DmaPinAuthority<PINS>,
+    devices: &mut DeviceAuthority<DEVICES, ATTACHMENTS>,
+    caller: crate::lifecycle::SealedCaller,
+    device: ObjectRef,
+    request: DeviceDmaRequest,
+) -> Result<PreparedDeviceDmaMap, KernelStatus> {
+    let pin_use = pins.prepare_device_use(device, request)?;
+    let attachment = match devices.prepare_dma(device, caller, &pin_use) {
+        Ok(attachment) => attachment,
+        Err(error) => {
+            pins.abort_device_use(pin_use)
+                .expect("fresh pin-use reservation must remain abortable");
+            return Err(error);
+        }
+    };
+    Ok(PreparedDeviceDmaMap {
+        device,
+        attachment,
+        pin_use,
+    })
+}
+
+pub(crate) fn bind_prepared_device_dma_map<const DEVICES: usize, const ATTACHMENTS: usize>(
+    devices: &mut DeviceAuthority<DEVICES, ATTACHMENTS>,
+    prepared: &PreparedDeviceDmaMap,
+    receipt: DmaDeviceBindingReceipt,
+) -> Result<(), KernelStatus> {
+    devices.bind_prepared_dma(prepared.attachment, receipt)
+}
+
+/// bind 已完成后的不可失败本地发布：先发布 Device attachment，再把 pin-use
+/// 从 Prepared 推进为 Attached。同一 kernel mutation gate 保证两份事实不漂移；
+/// HS commit 到本提交之间的 crash window 由 gateway operation reconciliation 闭合。
+pub(crate) fn commit_prepared_device_dma_map<
+    const PINS: usize,
+    const DEVICES: usize,
+    const ATTACHMENTS: usize,
+>(
+    pins: &mut DmaPinAuthority<PINS>,
+    devices: &mut DeviceAuthority<DEVICES, ATTACHMENTS>,
+    prepared: PreparedDeviceDmaMap,
+) -> DeviceAttachmentId {
+    let binding = devices
+        .binding(prepared.device)
+        .expect("DMA map preflight fixed a live exact Device");
+    devices
+        .commit_attachment(
+            prepared.attachment,
+            DeviceAttachmentCommitReceipt::from_trusted_composite(
+                prepared.attachment,
+                prepared.device,
+                binding.lease,
+                binding.lease_epoch,
+            ),
+        )
+        .expect("bound DMA attachment commit is infallible in the same gate");
+    pins.commit_device_use(prepared.pin_use, prepared.attachment);
+    prepared.attachment
+}
+
+pub(crate) fn abort_prepared_device_dma_map<
+    const PINS: usize,
+    const DEVICES: usize,
+    const ATTACHMENTS: usize,
+>(
+    pins: &mut DmaPinAuthority<PINS>,
+    devices: &mut DeviceAuthority<DEVICES, ATTACHMENTS>,
+    prepared: PreparedDeviceDmaMap,
+) {
+    devices
+        .abort_attachment(prepared.attachment)
+        .expect("unpublished DMA attachment must remain abortable");
+    pins.abort_device_use(prepared.pin_use)
+        .expect("unpublished pin-use must remain abortable");
+}
+
+/// HS device-DMA unmap/hfence 已完成后的逆序本地终结。Device attachment
+/// 先删除；随后 exact pin-use 释放。第二步若因内部损坏失败，pin 保持 busy，
+/// 不会错误 unpin/recycle backing。
+pub(crate) fn finish_device_dma_unmap<
+    const PINS: usize,
+    const DEVICES: usize,
+    const ATTACHMENTS: usize,
+>(
+    pins: &mut DmaPinAuthority<PINS>,
+    devices: &mut DeviceAuthority<DEVICES, ATTACHMENTS>,
+    attachment: DeviceAttachmentId,
+    receipt: DeviceAttachmentDetachReceipt,
+) -> Result<(), KernelStatus> {
+    let dma = devices.live_dma_attachment(attachment)?;
+    devices.detach_attachment(attachment, receipt)?;
+    pins.detach_device_use(dma.pin, attachment)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct DeviceMmioMapOutcome {
+    pub attachment: DeviceAttachmentId,
+    pub aperture: DeviceApertureId,
+}
+
+/// Device/AddressSpace/HS aperture 四权威的唯一 map composite。所有本地
+/// capacity/identity 检查都在 HS prepare 前完成；HS commit 后只剩 grant
+/// validation、不可失败 VS PTE publish 与 Device attachment publish。
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub(crate) fn map_device_mmio<
+    G: DeviceMmioApertureGateway,
+    const PROCESSES: usize,
+    const THREADS: usize,
+    const START_PERMITS: usize,
+    const HANDLES: usize,
+    const ADDRESS_SPACES: usize,
+    const AUTHORITIES: usize,
+    PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+    const VM_POOL: usize,
+    const BUFFERS: usize,
+    const BUFFER_BYTES: usize,
+    const DEVICES: usize,
+    const DEVICE_ATTACHMENTS: usize,
+>(
+    gateway: &mut G,
+    lifecycle: &mut StartCommitAuthority<
+        PROCESSES,
+        THREADS,
+        START_PERMITS,
+        HANDLES,
+        ADDRESS_SPACES,
+        AUTHORITIES,
+        PUB,
+        VM_POOL,
+    >,
+    objects: &mut ObjectAuthority<BUFFERS, BUFFER_BYTES, DEVICES, DEVICE_ATTACHMENTS>,
+    driver: ObjectRef,
+    device: ObjectRef,
+    request: DeviceMmioRequest,
+    operation: DeviceGatewayOperationId,
+) -> Result<DeviceMmioMapOutcome, KernelStatus> {
+    let caller = lifecycle.sealed_caller(driver)?;
+    let binding = objects.devices().binding(device)?;
+    let attachment = objects
+        .devices_mut()
+        .prepare_mmio(device, caller, request)?;
+    let address_plan = match lifecycle.prepare_device_mapping(
+        request.address_space,
+        attachment,
+        request.mapping,
+        request.gva,
+        request.length,
+        request.writable,
+    ) {
+        Ok(plan) => plan,
+        Err(error) => {
+            objects
+                .devices_mut()
+                .abort_attachment(attachment)
+                .expect("new Prepared attachment must be abortable");
+            return Err(error);
+        }
+    };
+    let prepared = match gateway.prepare(
+        binding.lease,
+        binding.hivebase_workspace,
+        request.window_index,
+        request.window_offset,
+        request.length,
+        request.writable,
+        operation,
+    ) {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            lifecycle.abort_prepared_device_mapping(address_plan);
+            objects
+                .devices_mut()
+                .abort_attachment(attachment)
+                .expect("new Prepared attachment must be abortable");
+            return Err(error);
+        }
+    };
+    let grant = match prepared {
+        PreparedApertureOutcome::AlreadyCommitted(grant) => grant,
+        PreparedApertureOutcome::Prepared(prepared) => match gateway.commit(prepared) {
+            Ok(grant) => grant,
+            Err(error) => {
+                let rollback = gateway.abort(prepared);
+                lifecycle.abort_prepared_device_mapping(address_plan);
+                objects
+                    .devices_mut()
+                    .abort_attachment(attachment)
+                    .expect("new Prepared attachment must be abortable");
+                return if rollback.is_ok() {
+                    Err(error)
+                } else {
+                    Err(KernelStatus::ProviderDead)
+                };
+            }
+        },
+    };
+
+    // HS success is not sufficient: the returned grant must bind the exact local
+    // Device lease/workspace/request; its guest-physical page must not alias the VS page-table pool.
+    let resolved = lifecycle.resolve_committed_device_aperture(&address_plan, grant.gpa_base());
+    let bound = objects
+        .devices_mut()
+        .bind_prepared_mmio_aperture(attachment, grant);
+    if resolved.is_err() || bound.is_err() || grant.operation() != operation {
+        gateway.quarantine(grant.aperture());
+        lifecycle.abort_prepared_device_mapping(address_plan);
+        objects
+            .devices_mut()
+            .abort_attachment(attachment)
+            .expect("unpublished Device attachment must remain abortable");
+        return Err(KernelStatus::ProviderDead);
+    }
+    lifecycle.commit_prepared_device_mapping(
+        address_plan,
+        resolved.expect("checked committed aperture must resolve"),
+    );
+    objects
+        .devices_mut()
+        .commit_attachment(
+            attachment,
+            DeviceAttachmentCommitReceipt::from_trusted_composite(
+                attachment,
+                device,
+                binding.lease,
+                binding.lease_epoch,
+            ),
+        )
+        .expect("exact bound MMIO attachment commit is infallible in the same gate");
+    Ok(DeviceMmioMapOutcome {
+        attachment,
+        aperture: grant.aperture(),
+    })
+}
+
+/// revoke 的固定逆序 composite：VS clear+sfence → HS unmap+hfence receipt →
+/// HS terminal release → 删除 AddressSpace record → 删除 Device attachment。
+/// HS 失败时 AddressSpace 保持 VsDetached，重试同 exact tuple 可继续。
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub(crate) fn unmap_device_mmio<
+    G: DeviceMmioApertureGateway,
+    const PROCESSES: usize,
+    const THREADS: usize,
+    const START_PERMITS: usize,
+    const HANDLES: usize,
+    const ADDRESS_SPACES: usize,
+    const AUTHORITIES: usize,
+    PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+    const VM_POOL: usize,
+    const BUFFERS: usize,
+    const BUFFER_BYTES: usize,
+    const DEVICES: usize,
+    const DEVICE_ATTACHMENTS: usize,
+>(
+    gateway: &mut G,
+    lifecycle: &mut StartCommitAuthority<
+        PROCESSES,
+        THREADS,
+        START_PERMITS,
+        HANDLES,
+        ADDRESS_SPACES,
+        AUTHORITIES,
+        PUB,
+        VM_POOL,
+    >,
+    objects: &mut ObjectAuthority<BUFFERS, BUFFER_BYTES, DEVICES, DEVICE_ATTACHMENTS>,
+    attachment: DeviceAttachmentId,
+    unmap_operation: DeviceGatewayOperationId,
+) -> Result<(), KernelStatus> {
+    let mmio = objects.devices().live_mmio_attachment(attachment)?;
+    let binding = objects.devices().binding(mmio.device)?;
+    let aperture = mmio.aperture.ok_or(KernelStatus::StalePermit)?;
+    let mapping_operation = mmio.gateway_operation.ok_or(KernelStatus::StalePermit)?;
+    let detached =
+        lifecycle.begin_device_mapping_detach(mmio.address_space, attachment, mmio.mapping)?;
+    let receipt = gateway.unmap(aperture, unmap_operation)?;
+    if receipt.aperture() != aperture
+        || receipt.lease() != binding.lease
+        || receipt.lease_epoch() != binding.lease_epoch
+        || receipt.mapping_operation() != mapping_operation
+        || receipt.unmap_operation() != unmap_operation
+    {
+        gateway.quarantine(aperture);
+        return Err(KernelStatus::ProviderDead);
+    }
+    gateway.release(receipt)?;
+    lifecycle
+        .finish_device_mapping_detach(detached)
+        .expect("same-gate detached token must remain exact");
+    objects
+        .devices_mut()
+        .detach_attachment(
+            attachment,
+            DeviceAttachmentDetachReceipt::from_trusted_mmio_composite(
+                attachment,
+                mmio.device,
+                receipt,
+            ),
+        )
+        .expect("exact HS receipt makes Device detach infallible in the same gate");
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+struct GrantHeader {
+    lease: DeviceLeaseId,
+    lease_epoch: u64,
+    resource_revision: u64,
+    physical_device: PhysicalDeviceId,
+    workspace: WorkspaceResourceIdentity,
+    class: DeviceClass,
+    isolation: DmaIsolation,
+    interface_revision: u32,
+}
+
+fn decode_header(words: [u64; 8]) -> Result<GrantHeader, KernelStatus> {
+    require_success(words[0])?;
+    if words[2] == 0
+        || words[3] == 0
+        || words[6] >> 32 != 0
+        || words[7] == 0
+        || words[7] > u32::MAX as u64
+    {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+    Ok(GrantHeader {
+        lease: DeviceLeaseId::from_packed(words[1]).ok_or(KernelStatus::InvalidHandle)?,
+        lease_epoch: words[2],
+        resource_revision: words[3],
+        physical_device: PhysicalDeviceId::from_packed(words[4])
+            .ok_or(KernelStatus::InvalidHandle)?,
+        workspace: WorkspaceResourceIdentity::from_packed(words[5])
+            .ok_or(KernelStatus::InvalidHandle)?,
+        class: DeviceClass::from_raw(words[6] as u16).ok_or(KernelStatus::InvalidDescriptor)?,
+        isolation: DmaIsolation::from_raw((words[6] >> 16) as u16)
+            .ok_or(KernelStatus::InvalidDescriptor)?,
+        interface_revision: words[7] as u32,
+    })
+}
+
+fn require_success(raw: u64) -> Result<(), KernelStatus> {
+    match DeviceGatewayStatus::from_raw(raw) {
+        Some(DeviceGatewayStatus::Success) => Ok(()),
+        Some(_) => Err(map_status(raw)),
+        None => Err(KernelStatus::InvalidDescriptor),
+    }
+}
+
+fn map_status(raw: u64) -> KernelStatus {
+    match DeviceGatewayStatus::from_raw(raw) {
+        Some(DeviceGatewayStatus::Success) => KernelStatus::Success,
+        Some(DeviceGatewayStatus::InvalidRequest) => KernelStatus::InvalidDescriptor,
+        Some(DeviceGatewayStatus::Stale) => KernelStatus::StalePermit,
+        Some(DeviceGatewayStatus::Busy) => KernelStatus::OperationDenied,
+        Some(DeviceGatewayStatus::Exhausted) => KernelStatus::ResourceExhausted,
+        Some(DeviceGatewayStatus::WrongState) => KernelStatus::ProviderDead,
+        None => KernelStatus::InvalidDescriptor,
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ProductionDeviceGatewayTransport;
+
+#[cfg(target_arch = "riscv64")]
+impl DeviceGatewayTransport for ProductionDeviceGatewayTransport {
+    fn call(&mut self, function: DeviceGatewayFunction, args: [u64; 6]) -> [u64; 8] {
+        let mut a0 = args[0] as usize;
+        let mut a1 = args[1] as usize;
+        let mut a2 = args[2] as usize;
+        let mut a3 = args[3] as usize;
+        let mut a4 = args[4] as usize;
+        let mut a5 = args[5] as usize;
+        let mut a6 = function as usize;
+        let mut a7 = DEVICE_GATEWAY_EXTENSION as usize;
+        // SAFETY：这是 kernel-only VS ecall；HiveBase 以 scause=10 和当前
+        // GuestContext认证来源。所有寄存器均为 inlateout，不遗留隐式结果。
+        unsafe {
+            core::arch::asm!(
+                "ecall",
+                inlateout("a0") a0,
+                inlateout("a1") a1,
+                inlateout("a2") a2,
+                inlateout("a3") a3,
+                inlateout("a4") a4,
+                inlateout("a5") a5,
+                inlateout("a6") a6,
+                inlateout("a7") a7,
+                options(nostack)
+            );
+        }
+        [
+            a0 as u64, a1 as u64, a2 as u64, a3 as u64, a4 as u64, a5 as u64, a6 as u64, a7 as u64,
+        ]
+    }
+}
+
+#[cfg(not(target_arch = "riscv64"))]
+impl DeviceGatewayTransport for ProductionDeviceGatewayTransport {
+    fn call(&mut self, _function: DeviceGatewayFunction, _args: [u64; 6]) -> [u64; 8] {
+        let mut out = [0; 8];
+        out[0] = DeviceGatewayStatus::WrongState as u64;
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::capability::HandleTable;
+    use crate::device::DeviceMappingId;
+    use crate::lifecycle::{self, NoopPublication};
+    use security::RevocationStamp;
+
+    #[derive(Clone)]
+    struct FakeTransport {
+        calls: usize,
+        aborts: usize,
+        physical: PhysicalDeviceId,
+        lease: DeviceLeaseId,
+        workspace: WorkspaceResourceIdentity,
+        fail_commit_once: bool,
+        malformed_window: bool,
+        fail_abort: bool,
+    }
+
+    impl FakeTransport {
+        fn header(&self) -> [u64; 8] {
+            [
+                0,
+                self.lease.packed(),
+                7,
+                11,
+                self.physical.packed(),
+                self.workspace.packed(),
+                DeviceClass::Block as u64 | ((DmaIsolation::NoIommuBounce as u64) << 16),
+                1,
+            ]
+        }
+    }
+
+    impl DeviceGatewayTransport for FakeTransport {
+        fn call(&mut self, function: DeviceGatewayFunction, args: [u64; 6]) -> [u64; 8] {
+            self.calls += 1;
+            match function {
+                DeviceGatewayFunction::PrepareLease => {
+                    assert_eq!(args[0], self.physical.packed());
+                    let mut out = [0; 8];
+                    out[1] = self.lease.packed();
+                    out
+                }
+                DeviceGatewayFunction::CommitLease if self.fail_commit_once => {
+                    self.fail_commit_once = false;
+                    let mut out = [0; 8];
+                    out[0] = DeviceGatewayStatus::WrongState as u64;
+                    out
+                }
+                DeviceGatewayFunction::CommitLease | DeviceGatewayFunction::ReadLiveGrant => {
+                    self.header()
+                }
+                DeviceGatewayFunction::ReadWindow => {
+                    let ordinal = args[1] as usize;
+                    let mut out = [0; 8];
+                    out[4] = if self.malformed_window { 99 } else { 7 };
+                    if ordinal == 0 {
+                        out[1] = 3;
+                        out[2] = 2;
+                        out[3] = 1;
+                    }
+                    out
+                }
+                DeviceGatewayFunction::AbortLease => {
+                    self.aborts += 1;
+                    let mut out = [0; 8];
+                    if self.fail_abort {
+                        out[0] = DeviceGatewayStatus::WrongState as u64;
+                    }
+                    out
+                }
+                DeviceGatewayFunction::BeginRevoke => [0; 8],
+            }
+        }
+    }
+
+    fn fake(fail_commit_once: bool) -> (DeviceLeaseGateway<FakeTransport>, PhysicalDeviceId) {
+        let physical = PhysicalDeviceId::new(1, 2).unwrap();
+        (
+            DeviceLeaseGateway::new(FakeTransport {
+                calls: 0,
+                aborts: 0,
+                physical,
+                lease: DeviceLeaseId::new(2, 3).unwrap(),
+                workspace: WorkspaceResourceIdentity::new(4, 5).unwrap(),
+                fail_commit_once,
+                malformed_window: false,
+                fail_abort: false,
+            }),
+            physical,
+        )
+    }
+
+    #[test]
+    fn acquire_reconstructs_exact_grant_without_exposing_platform_address() {
+        let (mut gateway, physical) = fake(false);
+        let grant = gateway
+            .acquire(physical, 1, DeviceGatewayOperationId::new(9).unwrap())
+            .unwrap();
+        assert_eq!(grant.physical_device(), physical);
+        assert_eq!(grant.workspace().generation(), 5);
+        assert_eq!(grant.windows()[0].index(), 3);
+        assert_eq!(grant.windows()[0].page_count(), 2);
+        assert!(grant.windows()[0].writable());
+        assert!(!grant.windows()[1].is_used());
+    }
+
+    #[test]
+    fn ambiguous_commit_is_reconciled_by_reading_live_lease() {
+        let (mut gateway, physical) = fake(true);
+        let grant = gateway
+            .acquire(physical, 1, DeviceGatewayOperationId::new(10).unwrap())
+            .unwrap();
+        assert_eq!(grant.lease_epoch(), 7);
+        assert_eq!(gateway.into_inner().calls, 7);
+    }
+
+    #[test]
+    fn malformed_post_commit_grant_cancels_the_exact_activation_lease() {
+        let (mut gateway, physical) = fake(false);
+        gateway.transport.malformed_window = true;
+        assert_eq!(
+            gateway.acquire(physical, 1, DeviceGatewayOperationId::new(11).unwrap()),
+            Err(KernelStatus::StalePermit)
+        );
+        let transport = gateway.into_inner();
+        assert_eq!(transport.aborts, 1);
+        assert_eq!(transport.calls, 4);
+    }
+
+    #[test]
+    fn failed_activation_rollback_closes_gateway_until_reconciliation() {
+        let (mut gateway, physical) = fake(false);
+        gateway.transport.malformed_window = true;
+        gateway.transport.fail_abort = true;
+        let operation = DeviceGatewayOperationId::new(12).unwrap();
+        assert_eq!(
+            gateway.acquire(physical, 1, operation),
+            Err(KernelStatus::ProviderDead)
+        );
+        assert!(gateway.reconciliation_required());
+        let calls = gateway.transport.calls;
+        assert_eq!(
+            gateway.acquire(physical, 1, operation),
+            Err(KernelStatus::ProviderDead)
+        );
+        assert_eq!(gateway.transport.calls, calls);
+    }
+
+    #[test]
+    fn malformed_header_never_becomes_a_grant() {
+        let words = [0, 0, 1, 1, 0, 0, 0, 1];
+        assert!(matches!(
+            decode_header(words),
+            Err(KernelStatus::InvalidHandle)
+        ));
+    }
+
+    type Life = StartCommitAuthority<2, 2, 2, 4, 2, 2, NoopPublication, 34>;
+    type Objects = ObjectAuthority<0, 0, 2, 4>;
+
+    fn live_device_fixture() -> (Life, Objects, ObjectRef, ObjectRef, DeviceLeaseId) {
+        let launch = lifecycle::LaunchOperationId::new(50).unwrap();
+        let assembly = lifecycle::AssemblyRevision::new(60).unwrap();
+        let mut life = Life::new(NoopPublication::new());
+        let authority = life
+            .mint_launch_authority(lifecycle::testutil::fixture_scope(30))
+            .unwrap();
+        let space = life
+            .mint_sealed_address_space(lifecycle::testutil::fixture_layout(launch, assembly))
+            .unwrap();
+        let mut source: HandleTable<4> = HandleTable::new();
+        let prepared = lifecycle::testutil::prepare_launch(
+            &mut life,
+            &mut source,
+            authority,
+            space,
+            &lifecycle::testutil::fixture_words(launch, assembly, 30),
+        )
+        .unwrap();
+        let driver = lifecycle::testutil::resolve_ref(
+            &source,
+            prepared.process,
+            shared::kernel_abi::HandleType::Process,
+        )
+        .unwrap();
+        let permit = lifecycle::testutil::resolve_ref(
+            &source,
+            prepared.permit,
+            shared::kernel_abi::HandleType::StartPermit,
+        )
+        .unwrap();
+        let mut objects = Objects::new();
+        let plan = life
+            .start_commit_preflight(&mut source, permit, &mut objects, Deadline::new(50, 3))
+            .unwrap();
+        let fact = life.commit_start(&mut source, plan);
+
+        let physical = PhysicalDeviceId::new(1, 1).unwrap();
+        let lease = DeviceLeaseId::new(1, 1).unwrap();
+        let hb_workspace = WorkspaceResourceIdentity::new(2, 1).unwrap();
+        let grant = PhysicalDeviceLeaseGrant::new(
+            physical,
+            lease,
+            7,
+            11,
+            DeviceClass::Block,
+            DmaIsolation::NoIommuBounce,
+            hb_workspace,
+            1,
+            [
+                DeviceWindowGrant::new(0, 2, true).unwrap(),
+                DeviceWindowGrant::unused(),
+                DeviceWindowGrant::unused(),
+                DeviceWindowGrant::unused(),
+            ],
+        )
+        .unwrap();
+        let receipt = DeviceLeaseReceipt::from_gateway_grant(
+            grant,
+            driver,
+            fact.lifecycle_epoch,
+            fact.context.workspace,
+            fact.address_space,
+            1,
+            RevocationStamp::new(9, 1),
+        )
+        .unwrap();
+        let device = objects.mint_device(receipt).unwrap();
+        (life, objects, driver, device, lease)
+    }
+
+    #[derive(Clone, Copy)]
+    struct FakePreparedAperture(DeviceApertureId);
+
+    struct FakeApertureGateway {
+        lease: DeviceLeaseId,
+        workspace: WorkspaceResourceIdentity,
+        aperture: DeviceApertureId,
+        mapping_operation: DeviceGatewayOperationId,
+        gpa: u64,
+        already_committed: bool,
+        fail_unmap_once: bool,
+        quarantined: bool,
+        releases: usize,
+    }
+
+    impl FakeApertureGateway {
+        fn new(lease: DeviceLeaseId) -> Self {
+            Self {
+                lease,
+                workspace: WorkspaceResourceIdentity::new(2, 1).unwrap(),
+                aperture: DeviceApertureId::new(0, 1).unwrap(),
+                mapping_operation: DeviceGatewayOperationId::new(20).unwrap(),
+                gpa: 0x9000_0000,
+                already_committed: false,
+                fail_unmap_once: false,
+                quarantined: false,
+                releases: 0,
+            }
+        }
+
+        fn grant(&self) -> DeviceMmioApertureGrant {
+            DeviceMmioApertureGrant::new(
+                self.aperture,
+                self.lease,
+                7,
+                self.workspace,
+                self.mapping_operation,
+                self.gpa,
+                1,
+                true,
+            )
+            .unwrap()
+        }
+    }
+
+    impl DeviceMmioApertureGateway for FakeApertureGateway {
+        type Prepared = FakePreparedAperture;
+
+        fn prepare(
+            &mut self,
+            lease: DeviceLeaseId,
+            workspace: WorkspaceResourceIdentity,
+            window_index: u16,
+            window_offset: u64,
+            length: u64,
+            writable: bool,
+            operation: DeviceGatewayOperationId,
+        ) -> Result<PreparedApertureOutcome<Self::Prepared>, KernelStatus> {
+            assert_eq!(lease, self.lease);
+            assert_eq!(workspace, self.workspace);
+            assert_eq!((window_index, window_offset), (0, 0));
+            assert_eq!(length, shared::device_gateway::DEVICE_PAGE_BYTES);
+            assert!(writable);
+            assert_eq!(operation, self.mapping_operation);
+            if self.already_committed {
+                Ok(PreparedApertureOutcome::AlreadyCommitted(self.grant()))
+            } else {
+                Ok(PreparedApertureOutcome::Prepared(FakePreparedAperture(
+                    self.aperture,
+                )))
+            }
+        }
+
+        fn commit(
+            &mut self,
+            prepared: Self::Prepared,
+        ) -> Result<DeviceMmioApertureGrant, KernelStatus> {
+            assert_eq!(prepared.0, self.aperture);
+            Ok(self.grant())
+        }
+
+        fn abort(&mut self, _prepared: Self::Prepared) -> Result<(), KernelStatus> {
+            Ok(())
+        }
+
+        fn quarantine(&mut self, aperture: DeviceApertureId) {
+            assert_eq!(aperture, self.aperture);
+            self.quarantined = true;
+        }
+
+        fn unmap(
+            &mut self,
+            aperture: DeviceApertureId,
+            operation: DeviceGatewayOperationId,
+        ) -> Result<DeviceMmioUnmapReceipt, KernelStatus> {
+            assert_eq!(aperture, self.aperture);
+            if self.fail_unmap_once {
+                self.fail_unmap_once = false;
+                return Err(KernelStatus::ProviderDead);
+            }
+            DeviceMmioUnmapReceipt::new(aperture, self.lease, 7, self.mapping_operation, operation)
+                .ok_or(KernelStatus::StalePermit)
+        }
+
+        fn release(&mut self, _receipt: DeviceMmioUnmapReceipt) -> Result<(), KernelStatus> {
+            self.releases += 1;
+            Ok(())
+        }
+    }
+
+    fn mmio_request(life: &Life, driver: ObjectRef) -> DeviceMmioRequest {
+        DeviceMmioRequest {
+            address_space: life.start_fact(driver).unwrap().address_space,
+            mapping: DeviceMappingId::new(40).unwrap(),
+            window_index: 0,
+            window_offset: 0,
+            gva: 0x1000_0000,
+            length: shared::device_gateway::DEVICE_PAGE_BYTES,
+            writable: true,
+        }
+    }
+
+    #[test]
+    fn four_authority_mmio_map_and_retryable_reverse_order_close_exactly() {
+        let (mut life, mut objects, driver, device, lease) = live_device_fixture();
+        let mut gateway = FakeApertureGateway::new(lease);
+        gateway.already_committed = true; // crash-retry reconstruction path
+        let request = mmio_request(&life, driver);
+        let mapping_operation = gateway.mapping_operation;
+        let outcome = map_device_mmio(
+            &mut gateway,
+            &mut life,
+            &mut objects,
+            driver,
+            device,
+            request,
+            mapping_operation,
+        )
+        .unwrap();
+        assert_eq!(outcome.aperture, gateway.aperture);
+        assert_eq!(
+            objects
+                .devices()
+                .live_mmio_attachment(outcome.attachment)
+                .unwrap()
+                .aperture,
+            Some(gateway.aperture)
+        );
+
+        gateway.fail_unmap_once = true;
+        let unmap = DeviceGatewayOperationId::new(21).unwrap();
+        assert_eq!(
+            unmap_device_mmio(
+                &mut gateway,
+                &mut life,
+                &mut objects,
+                outcome.attachment,
+                unmap,
+            ),
+            Err(KernelStatus::ProviderDead)
+        );
+        // VS 已撤后保持 VsDetached；同 tuple 重试不得再次依赖 live PTE。
+        unmap_device_mmio(
+            &mut gateway,
+            &mut life,
+            &mut objects,
+            outcome.attachment,
+            unmap,
+        )
+        .unwrap();
+        assert_eq!(gateway.releases, 1);
+        assert_eq!(
+            objects.devices().live_mmio_attachment(outcome.attachment),
+            Err(KernelStatus::StaleHandle)
+        );
+    }
+
+    #[test]
+    fn malformed_committed_gpa_quarantines_hs_and_rolls_back_unpublished_local_state() {
+        let (mut life, mut objects, driver, device, lease) = live_device_fixture();
+        let mut gateway = FakeApertureGateway::new(lease);
+        gateway.gpa = 0x0000_0080_0000_0000; // host VmCore page-table pool guest address
+        let request = mmio_request(&life, driver);
+        let operation = gateway.mapping_operation;
+        assert_eq!(
+            map_device_mmio(
+                &mut gateway,
+                &mut life,
+                &mut objects,
+                driver,
+                device,
+                request,
+                operation,
+            ),
+            Err(KernelStatus::ProviderDead)
+        );
+        assert!(gateway.quarantined);
+        // Device attachment 和 VS reservation 都未发布；同 Device request 可重新 prepare。
+        assert!(objects
+            .devices_mut()
+            .prepare_mmio(device, life.sealed_caller(driver).unwrap(), request)
+            .is_ok());
+    }
+}

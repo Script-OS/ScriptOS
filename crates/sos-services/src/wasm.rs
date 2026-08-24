@@ -157,18 +157,44 @@ pub struct Module {
 impl Module {
     pub fn new() -> Self {
         Module {
-            types: [FuncType { params: [0; 4], n_params: 0, results: [0; 2], n_results: 0 }; MAX_TYPES],
+            types: [FuncType {
+                params: [0; 4],
+                n_params: 0,
+                results: [0; 2],
+                n_results: 0,
+            }; MAX_TYPES],
             n_types: 0,
-            imports: [Import { module: [0; 16], module_len: 0, field: [0; 16], field_len: 0, kind: 0, type_idx: 0 }; MAX_IMPORTS],
+            imports: [Import {
+                module: [0; 16],
+                module_len: 0,
+                field: [0; 16],
+                field_len: 0,
+                kind: 0,
+                type_idx: 0,
+            }; MAX_IMPORTS],
             n_imports: 0,
             func_types: [0; MAX_FUNCS],
             n_funcs: 0,
-            code: [CodeBody { locals: [0; MAX_LOCALS], n_locals: 0, body_off: 0, body_len: 0 }; MAX_FUNCS],
+            code: [CodeBody {
+                locals: [0; MAX_LOCALS],
+                n_locals: 0,
+                body_off: 0,
+                body_len: 0,
+            }; MAX_FUNCS],
             n_code: 0,
-            exports: [Export { name: [0; 16], name_len: 0, kind: 0, idx: 0 }; MAX_EXPORTS],
+            exports: [Export {
+                name: [0; 16],
+                name_len: 0,
+                kind: 0,
+                idx: 0,
+            }; MAX_EXPORTS],
             n_exports: 0,
             mem_pages_min: 0,
-            data: [DataSeg { addr: 0, off: 0, len: 0 }; MAX_DATA],
+            data: [DataSeg {
+                addr: 0,
+                off: 0,
+                len: 0,
+            }; MAX_DATA],
             n_data: 0,
         }
     }
@@ -308,17 +334,33 @@ pub fn parse(buf: &[u8]) -> Result<Module, Error> {
         // 顶层 reader（段头在 buf 上直接读）
         if buf[pos] == 0 {
             // custom 段（标准允许；MVP 跳过）
-            let mut r = Reader { buf, pos: pos + 1, end: buf.len() };
+            let mut r = Reader {
+                buf,
+                pos: pos + 1,
+                end: buf.len(),
+            };
             let size = r.u32_leb()? as usize;
             r.skip(size)?;
             pos = r.pos;
             continue;
         }
-        let mut head = Reader { buf, pos, end: buf.len() };
+        let mut head = Reader {
+            buf,
+            pos,
+            end: buf.len(),
+        };
         let id = head.u8()?;
         let size = head.u32_leb()? as usize;
-        let sec_end = head.pos.checked_add(size).filter(|e| *e <= buf.len()).ok_or(Error::Malformed)?;
-        let mut sec = Reader { buf, pos: head.pos, end: sec_end };
+        let sec_end = head
+            .pos
+            .checked_add(size)
+            .filter(|e| *e <= buf.len())
+            .ok_or(Error::Malformed)?;
+        let mut sec = Reader {
+            buf,
+            pos: head.pos,
+            end: sec_end,
+        };
         match id {
             1 => {
                 parse_types(&mut m, &mut sec)?;
@@ -390,7 +432,12 @@ fn parse_types(m: &mut Module, r: &mut Reader) -> Result<(), Error> {
         if np > 4 {
             return Err(Error::TooComplex);
         }
-        let mut ft = FuncType { params: [0; 4], n_params: np, results: [0; 2], n_results: 0 };
+        let mut ft = FuncType {
+            params: [0; 4],
+            n_params: np,
+            results: [0; 2],
+            n_results: 0,
+        };
         for i in 0..np {
             let t = r.u8()?;
             if t != 0x7F && t != 0x7E {
@@ -422,7 +469,14 @@ fn parse_imports(m: &mut Module, r: &mut Reader) -> Result<(), Error> {
         return Err(Error::TooComplex);
     }
     for _ in 0..count {
-        let mut imp = Import { module: [0; 16], module_len: 0, field: [0; 16], field_len: 0, kind: 0, type_idx: 0 };
+        let mut imp = Import {
+            module: [0; 16],
+            module_len: 0,
+            field: [0; 16],
+            field_len: 0,
+            kind: 0,
+            type_idx: 0,
+        };
         imp.module_len = r.name(&mut imp.module)?;
         imp.field_len = r.name(&mut imp.field)?;
         imp.kind = r.u8()?;
@@ -477,7 +531,12 @@ fn parse_exports(m: &mut Module, r: &mut Reader) -> Result<(), Error> {
         return Err(Error::TooComplex);
     }
     for _ in 0..count {
-        let mut e = Export { name: [0; 16], name_len: 0, kind: 0, idx: 0 };
+        let mut e = Export {
+            name: [0; 16],
+            name_len: 0,
+            kind: 0,
+            idx: 0,
+        };
         e.name_len = r.name(&mut e.name)?;
         e.kind = r.u8()?;
         e.idx = r.u32_leb()? as usize;
@@ -494,8 +553,16 @@ fn parse_code(m: &mut Module, r: &mut Reader) -> Result<(), Error> {
     }
     for _ in 0..count {
         let body_size = r.u32_leb()? as usize;
-        let body_end = r.pos.checked_add(body_size).filter(|e| *e <= r.end).ok_or(Error::Malformed)?;
-        let mut body = Reader { buf: r.buf, pos: r.pos, end: body_end };
+        let body_end = r
+            .pos
+            .checked_add(body_size)
+            .filter(|e| *e <= r.end)
+            .ok_or(Error::Malformed)?;
+        let mut body = Reader {
+            buf: r.buf,
+            pos: r.pos,
+            end: body_end,
+        };
         let mut locals = [0u8; MAX_LOCALS];
         let mut n_locals = 0usize;
         let groups = body.u32_leb()? as usize;
@@ -791,12 +858,32 @@ where
     }
 
     let mut sp: usize = 0;
-    let mut frames = [Frame { func: 0, pc: 0, base_sp: 0, n_locals: 0, locals: [0; MAX_LOCALS] }; FRAME_DEPTH];
+    let mut frames = [Frame {
+        func: 0,
+        pc: 0,
+        base_sp: 0,
+        n_locals: 0,
+        locals: [0; MAX_LOCALS],
+    }; FRAME_DEPTH];
     let mut nf: usize = 1;
-    frames[0] = Frame { func: entry, pc: 0, base_sp: 0, n_locals: entry_locals, locals: [0; MAX_LOCALS] };
-    let mut ctrls = [Ctrl { kind: 0, height: 0, start: 0 }; CTRL_DEPTH];
+    frames[0] = Frame {
+        func: entry,
+        pc: 0,
+        base_sp: 0,
+        n_locals: entry_locals,
+        locals: [0; MAX_LOCALS],
+    };
+    let mut ctrls = [Ctrl {
+        kind: 0,
+        height: 0,
+        start: 0,
+    }; CTRL_DEPTH];
     let mut nc: usize = 1;
-    ctrls[0] = Ctrl { kind: KIND_FUNC, height: 0, start: 0 };
+    ctrls[0] = Ctrl {
+        kind: KIND_FUNC,
+        height: 0,
+        start: 0,
+    };
 
     let mut pc = entry_body.body_off;
     let mut count: u64 = 0;
@@ -856,13 +943,35 @@ where
                     if cond == 0 {
                         jump = None;
                     } else {
-                        match do_br(module, buf, depth, pc, &mut sp, &mut ctrls, &mut nc, &mut frames, &mut nf, vs)? {
+                        match do_br(
+                            module,
+                            buf,
+                            depth,
+                            pc,
+                            &mut sp,
+                            &mut ctrls,
+                            &mut nc,
+                            &mut frames,
+                            &mut nf,
+                            vs,
+                        )? {
                             Some(t) => jump = Some(t),
                             None => return Ok(count),
                         }
                     }
                 } else {
-                    match do_br(module, buf, depth, pc, &mut sp, &mut ctrls, &mut nc, &mut frames, &mut nf, vs)? {
+                    match do_br(
+                        module,
+                        buf,
+                        depth,
+                        pc,
+                        &mut sp,
+                        &mut ctrls,
+                        &mut nc,
+                        &mut frames,
+                        &mut nf,
+                        vs,
+                    )? {
                         Some(t) => jump = Some(t),
                         None => return Ok(count),
                     }
@@ -927,7 +1036,11 @@ where
                         locals: new_locals,
                     };
                     nf += 1;
-                    ctrls[nc] = Ctrl { kind: KIND_FUNC, height: sp, start: 0 };
+                    ctrls[nc] = Ctrl {
+                        kind: KIND_FUNC,
+                        height: sp,
+                        start: 0,
+                    };
                     nc += 1;
                     jump = Some(body.body_off);
                 }
@@ -966,7 +1079,11 @@ where
                         let ea = pop(vs, &mut sp)? as u32 as usize;
                         let addr = ea.wrapping_add(offset);
                         let b = mem.get(addr..addr + 4).ok_or(Error::MemOob(addr))?;
-                        push(vs, &mut sp, sext32(u32::from_le_bytes([b[0], b[1], b[2], b[3]])))?;
+                        push(
+                            vs,
+                            &mut sp,
+                            sext32(u32::from_le_bytes([b[0], b[1], b[2], b[3]])),
+                        )?;
                     }
                     0x29 => {
                         let ea = pop(vs, &mut sp)? as u32 as usize;
@@ -1302,5 +1419,4 @@ mod tests {
             Error::NoEntryPoint
         );
     }
-
 }

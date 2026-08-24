@@ -31,6 +31,9 @@ mod tests {
         let m = super::vfs::planned_names();
         assert!(m.contains_key("lorefs"));
         assert!(m.contains_key("tmpfs"));
-        assert!(m.get("fatfs").unwrap().contains(super::vfs::FsProperties::NEED_DISK));
+        assert!(m
+            .get("fatfs")
+            .unwrap()
+            .contains(super::vfs::FsProperties::NEED_DISK));
     }
 }

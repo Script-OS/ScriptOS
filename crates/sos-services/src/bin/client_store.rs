@@ -73,7 +73,12 @@ pub extern "C" fn rust_main() -> ! {
         let err = syscall::ipc_recv(msg);
         if err == Error::Success
             && msg.payload[0] == CMD_GO
-            && u32::from_le_bytes([msg.payload[4], msg.payload[5], msg.payload[6], msg.payload[7]]) == MAGIC_GO
+            && u32::from_le_bytes([
+                msg.payload[4],
+                msg.payload[5],
+                msg.payload[6],
+                msg.payload[7],
+            ]) == MAGIC_GO
         {
             break;
         }
@@ -173,7 +178,12 @@ pub extern "C" fn rust_main() -> ! {
         let reply = recv_reply();
         // 批准判别含 sender==pm（防御性加固）。
         if reply.sender as usize == PM_PID && reply.payload[0] == CMD_EXIT_REQUEST {
-            let reply_err = u32::from_le_bytes([reply.payload[4], reply.payload[5], reply.payload[6], reply.payload[7]]);
+            let reply_err = u32::from_le_bytes([
+                reply.payload[4],
+                reply.payload[5],
+                reply.payload[6],
+                reply.payload[7],
+            ]);
             if reply_err != ERR_SUCCESS {
                 putstr("[sos-services] client-store: exit approval FAIL err ");
                 putdec(reply_err as usize);
@@ -198,14 +208,25 @@ fn alloc_block() -> usize {
         loop {}
     }
     let reply = recv_reply();
-    let reply_err = u32::from_le_bytes([reply.payload[4], reply.payload[5], reply.payload[6], reply.payload[7]]);
+    let reply_err = u32::from_le_bytes([
+        reply.payload[4],
+        reply.payload[5],
+        reply.payload[6],
+        reply.payload[7],
+    ]);
     if reply_err != 0 {
         putstr("[sos-services] client-store: alloc FAIL\n");
         loop {}
     }
     u64::from_le_bytes([
-        reply.payload[16], reply.payload[17], reply.payload[18], reply.payload[19],
-        reply.payload[20], reply.payload[21], reply.payload[22], reply.payload[23],
+        reply.payload[16],
+        reply.payload[17],
+        reply.payload[18],
+        reply.payload[19],
+        reply.payload[20],
+        reply.payload[21],
+        reply.payload[22],
+        reply.payload[23],
     ]) as usize
 }
 
@@ -223,7 +244,12 @@ fn store_commit(hpa: usize, len: usize) -> ([u8; 32], u64, u64) {
         loop {}
     }
     let reply = recv_reply();
-    let reply_err = u32::from_le_bytes([reply.payload[4], reply.payload[5], reply.payload[6], reply.payload[7]]);
+    let reply_err = u32::from_le_bytes([
+        reply.payload[4],
+        reply.payload[5],
+        reply.payload[6],
+        reply.payload[7],
+    ]);
     if reply_err != ERR_SUCCESS {
         putstr("[sos-services] client-store: commit FAIL err ");
         putdec(reply_err as usize);
@@ -236,12 +262,24 @@ fn store_commit(hpa: usize, len: usize) -> ([u8; 32], u64, u64) {
         core::ptr::copy_nonoverlapping(BLOCK_VA as *const u8, rev.as_mut_ptr(), 32);
     }
     let chunks = u64::from_le_bytes([
-        reply.payload[8], reply.payload[9], reply.payload[10], reply.payload[11],
-        reply.payload[12], reply.payload[13], reply.payload[14], reply.payload[15],
+        reply.payload[8],
+        reply.payload[9],
+        reply.payload[10],
+        reply.payload[11],
+        reply.payload[12],
+        reply.payload[13],
+        reply.payload[14],
+        reply.payload[15],
     ]);
     let dedup = u64::from_le_bytes([
-        reply.payload[16], reply.payload[17], reply.payload[18], reply.payload[19],
-        reply.payload[20], reply.payload[21], reply.payload[22], reply.payload[23],
+        reply.payload[16],
+        reply.payload[17],
+        reply.payload[18],
+        reply.payload[19],
+        reply.payload[20],
+        reply.payload[21],
+        reply.payload[22],
+        reply.payload[23],
     ]);
     (rev, chunks, dedup)
 }
@@ -259,7 +297,12 @@ fn store_branch(action: u32, tag: u32) {
         loop {}
     }
     let reply = recv_reply();
-    let reply_err = u32::from_le_bytes([reply.payload[4], reply.payload[5], reply.payload[6], reply.payload[7]]);
+    let reply_err = u32::from_le_bytes([
+        reply.payload[4],
+        reply.payload[5],
+        reply.payload[6],
+        reply.payload[7],
+    ]);
     if reply_err != ERR_SUCCESS {
         putstr("[sos-services] client-store: branch FAIL err ");
         putdec(reply_err as usize);
@@ -285,7 +328,12 @@ fn store_checkout(hpa: usize, revision: &[u8; 32]) -> usize {
         loop {}
     }
     let reply = recv_reply();
-    let reply_err = u32::from_le_bytes([reply.payload[4], reply.payload[5], reply.payload[6], reply.payload[7]]);
+    let reply_err = u32::from_le_bytes([
+        reply.payload[4],
+        reply.payload[5],
+        reply.payload[6],
+        reply.payload[7],
+    ]);
     if reply_err != ERR_SUCCESS {
         putstr("[sos-services] client-store: checkout FAIL err ");
         putdec(reply_err as usize);
@@ -293,8 +341,14 @@ fn store_checkout(hpa: usize, revision: &[u8; 32]) -> usize {
         loop {}
     }
     u64::from_le_bytes([
-        reply.payload[8], reply.payload[9], reply.payload[10], reply.payload[11],
-        reply.payload[12], reply.payload[13], reply.payload[14], reply.payload[15],
+        reply.payload[8],
+        reply.payload[9],
+        reply.payload[10],
+        reply.payload[11],
+        reply.payload[12],
+        reply.payload[13],
+        reply.payload[14],
+        reply.payload[15],
     ]) as usize
 }
 
@@ -312,7 +366,12 @@ fn store_history(hpa: usize, tag: u32) -> [u8; 32] {
         loop {}
     }
     let reply = recv_reply();
-    let reply_err = u32::from_le_bytes([reply.payload[4], reply.payload[5], reply.payload[6], reply.payload[7]]);
+    let reply_err = u32::from_le_bytes([
+        reply.payload[4],
+        reply.payload[5],
+        reply.payload[6],
+        reply.payload[7],
+    ]);
     if reply_err != ERR_SUCCESS {
         putstr("[sos-services] client-store: history FAIL err ");
         putdec(reply_err as usize);
@@ -351,7 +410,12 @@ fn store_done() {
         loop {}
     }
     let reply = recv_reply();
-    let reply_err = u32::from_le_bytes([reply.payload[4], reply.payload[5], reply.payload[6], reply.payload[7]]);
+    let reply_err = u32::from_le_bytes([
+        reply.payload[4],
+        reply.payload[5],
+        reply.payload[6],
+        reply.payload[7],
+    ]);
     if reply_err != ERR_SUCCESS {
         putstr("[sos-services] client-store: done ack FAIL\n");
         loop {}

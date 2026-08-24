@@ -21,7 +21,9 @@ pub enum GuestState {
     /// 可运行、未上 hart。
     Ready,
     /// 正在 `hart` 上执行。S1 单 hart 下 hart 恒 0。
-    Running { hart: u8 },
+    Running {
+        hart: u8,
+    },
     Dead,
     Done,
 }
@@ -185,7 +187,10 @@ impl GuestContext {
     /// 内容为合法 UTF-8 且在 guest 生命周期内不变。
     pub fn name_str(&self) -> &'static str {
         unsafe {
-            core::str::from_utf8_unchecked(core::slice::from_raw_parts(self.name_ptr, self.name_len))
+            core::str::from_utf8_unchecked(core::slice::from_raw_parts(
+                self.name_ptr,
+                self.name_len,
+            ))
         }
     }
 }
@@ -284,8 +289,8 @@ const _: () = {
     assert!(PT_SLAB_START == PAGE_TABLE_POOL_START + 0x0020_0000); // 下一 2MiB 帧
     assert!(PT_SLAB_START + 0x0020_0000 <= GUEST_A_START); // 不踩 guest A
     assert!(GUEST_A_START + GUEST_A_SIZE == GUEST_B_START); // 区域紧邻
-    // B 区结束 = 分配器起点（alloc.rs REGION_ALLOC_BASE）；
-    // 分配器首块（B2 的 C/D 区）16MiB，其后才是内核 guest 区。
+                                                            // B 区结束 = 分配器起点（alloc.rs REGION_ALLOC_BASE）；
+                                                            // 分配器首块（B2 的 C/D 区）16MiB，其后才是内核 guest 区。
     assert!(GUEST_B_START + GUEST_B_SIZE == 0x8400_0000);
     assert!(KERNEL_GUEST_START == 0x8400_0000 + 16 * 1024 * 1024);
     // F2（D44）：内核区 → B 区 → 共享 cache 区依次紧邻；偏移量自洽。
@@ -299,9 +304,9 @@ const _: () = {
     assert!(RAMDISK_START + RAMDISK_SIZE == 0x8C00_0000);
     assert!(RAMDISK_SIZE % (2 * 1024 * 1024) == 0);
     assert!(RAMDISK_START >> 30 == KERNEL_GUEST_START >> 30); // 同一 root 索引（1GiB 段）
-    // W2（A2/A1）：B-ramdisk 紧接 A ramdisk、B-clone 紧接 B-ramdisk、B-clone
-    // 终点不越区域分配器终点；全部 2MiB 对齐；GPA 侧（ramdisk 0x8A000000、
-    // clone 0x89000000）与内核区同 root 索引 2（共用同一中间表）。
+                                                              // W2（A2/A1）：B-ramdisk 紧接 A ramdisk、B-clone 紧接 B-ramdisk、B-clone
+                                                              // 终点不越区域分配器终点；全部 2MiB 对齐；GPA 侧（ramdisk 0x8A000000、
+                                                              // clone 0x89000000）与内核区同 root 索引 2（共用同一中间表）。
     assert!(B_RAMDISK_START == RAMDISK_START + RAMDISK_SIZE);
     assert!(B_RAMDISK_SIZE % (2 * 1024 * 1024) == 0);
     assert!(B_RAMDISK_START >> 30 == KERNEL_GUEST_START >> 30);
@@ -309,9 +314,9 @@ const _: () = {
     assert!(B_CLONE_SIZE == 2 * 1024 * 1024);
     assert!(B_CLONE_START % (2 * 1024 * 1024) == 0);
     assert!(B_CLONE_START + B_CLONE_SIZE <= 0x8FE0_0000); // REGION_ALLOC_END
-    // Task H：MMIO 区几何——2MiB 对齐、单叶（2MiB）、root 索引 0（与内核区
-    // root 索引 2 不同根项）、不与任何既有区域重叠、覆盖 QEMU virtio-mmio
-    // 基址 0x10001000。
+                                                          // Task H：MMIO 区几何——2MiB 对齐、单叶（2MiB）、root 索引 0（与内核区
+                                                          // root 索引 2 不同根项）、不与任何既有区域重叠、覆盖 QEMU virtio-mmio
+                                                          // 基址 0x10001000。
     assert!(MMIO_START % (2 * 1024 * 1024) == 0 && MMIO_SIZE % (2 * 1024 * 1024) == 0);
     assert!(MMIO_SIZE / (2 * 1024 * 1024) == 1);
     assert!(MMIO_START >> 30 == 0 && MMIO_START >> 30 != KERNEL_GUEST_START >> 30);

@@ -49,10 +49,12 @@ struct Guests(UnsafeCell<[GuestSlot; MAX_GUESTS]>);
 /// R1 (c) hart0 独占（S2 经决策 hart RPC）。
 unsafe impl Sync for Guests {}
 
-static GUESTS: Guests = Guests(UnsafeCell::new([GuestSlot {
-    in_use: false,
-    ctx: GuestContext::new(),
-}; MAX_GUESTS]));
+static GUESTS: Guests = Guests(UnsafeCell::new(
+    [GuestSlot {
+        in_use: false,
+        ctx: GuestContext::new(),
+    }; MAX_GUESTS],
+));
 
 /// 创建失败（结构化拒绝；诊断已在 create 内部打印）。
 #[derive(Debug, PartialEq, Eq)]
@@ -113,7 +115,16 @@ pub fn create(
         }
     };
     unsafe {
-        init_guest_slot(handle, name, region_start, region_size, root, mid, image_start, image_end);
+        init_guest_slot(
+            handle,
+            name,
+            region_start,
+            region_size,
+            root,
+            mid,
+            image_start,
+            image_end,
+        );
     }
     putstr("[hivebase] create guest '");
     putstr(name);
@@ -453,7 +464,16 @@ pub fn create_fixture(
         }
     };
     unsafe {
-        init_guest_slot(handle, name, region_start, region_size, root, mid, image_start, image_end);
+        init_guest_slot(
+            handle,
+            name,
+            region_start,
+            region_size,
+            root,
+            mid,
+            image_start,
+            image_end,
+        );
     }
     putstr("[hivebase] create guest '");
     putstr(name);

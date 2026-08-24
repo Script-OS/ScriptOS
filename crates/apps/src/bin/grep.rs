@@ -79,9 +79,8 @@ pub extern "C" fn rust_main() -> ! {
                 let mut row = [0u8; 256];
                 let rn = (i - s).min(256);
                 for k in 0..rn {
-                    row[k] = unsafe {
-                        core::ptr::read_volatile((client::DATA_VA + s + k) as *const u8)
-                    };
+                    row[k] =
+                        unsafe { core::ptr::read_volatile((client::DATA_VA + s + k) as *const u8) };
                 }
                 if name_matches(&row[..rn], pb) {
                     hits += 1;

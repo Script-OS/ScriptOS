@@ -15,9 +15,7 @@ mod live {
 
     use fatfs::{IoBase, Read, Seek, SeekFrom, Write};
 
-    use crate::vfs::{
-        FileOps, FileSystem, FsFlags, Inode, InodeRef, NodeKind, VfsError,
-    };
+    use crate::vfs::{FileOps, FileSystem, FsFlags, Inode, InodeRef, NodeKind, VfsError};
 
     /// Sector I/O error.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -337,8 +335,6 @@ mod live {
         }
     }
 
-
-
     impl FileOps for FatInode {
         fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<usize, VfsError> {
             if self.is_dir {
@@ -348,7 +344,10 @@ mod live {
                 return Ok(0);
             }
             let fs = self.fs.borrow();
-            let mut file = fs.root_dir().open_file(fat_path(&self.rel)).map_err(map_fat)?;
+            let mut file = fs
+                .root_dir()
+                .open_file(fat_path(&self.rel))
+                .map_err(map_fat)?;
             Seek::seek(&mut file, SeekFrom::Start(offset)).map_err(map_fat)?;
             let mut n = 0;
             while n < buf.len() {
@@ -408,7 +407,9 @@ mod live {
             let dir = if self.rel == "/" {
                 fs.root_dir()
             } else {
-                fs.root_dir().open_dir(fat_path(&self.rel)).map_err(map_fat)?
+                fs.root_dir()
+                    .open_dir(fat_path(&self.rel))
+                    .map_err(map_fat)?
             };
             let skip = offset as usize;
             let mut out = Vec::new();
@@ -464,7 +465,9 @@ mod live {
             let dir = if self.rel == "/" {
                 fs.root_dir()
             } else {
-                fs.root_dir().open_dir(fat_path(&self.rel)).map_err(map_fat)?
+                fs.root_dir()
+                    .open_dir(fat_path(&self.rel))
+                    .map_err(map_fat)?
             };
             for ent in dir.iter() {
                 let e = ent.map_err(map_fat)?;
@@ -495,7 +498,9 @@ mod live {
             let dir = if self.rel == "/" {
                 fs.root_dir()
             } else {
-                fs.root_dir().open_dir(fat_path(&self.rel)).map_err(map_fat)?
+                fs.root_dir()
+                    .open_dir(fat_path(&self.rel))
+                    .map_err(map_fat)?
             };
             match kind {
                 NodeKind::File => {
@@ -522,7 +527,9 @@ mod live {
             let dir = if self.rel == "/" {
                 fs.root_dir()
             } else {
-                fs.root_dir().open_dir(fat_path(&self.rel)).map_err(map_fat)?
+                fs.root_dir()
+                    .open_dir(fat_path(&self.rel))
+                    .map_err(map_fat)?
             };
             dir.remove(name).map_err(map_fat)
         }

@@ -12,6 +12,16 @@
 
 **现状（要摆脱的写死）**：`run.sh -m 256M` 已给出 RAM，但系统把 `0x80000000..0x90000000` 与一批 HPA（内核 32MiB、B2、cache、ramdisk、MM 池 8×2MiB）写死在常量里。G 阶段几乎恒等（GPA=HPA，D28）；grow 只能吃紧邻空闲。换 `-m` 或非相邻空闲即失效。
 
+**D121 迁移现状（2026-08-24）**：RAM 硬件事实已不再由本模块独立解析或用
+256MiB fallback 生成；single-pass `PlatformInventory` 的全部 enabled range 会进入一个
+bounded 2MiB 稀疏 HPA ledger，firmware/DTB 与旧 boot/image/page-table 区按来源显式
+reservation，runtime allocation 无法把 reserved extent 误释放。host fixture 已覆盖
+multi-range，resource-only QEMU 已证明 512MiB/1GiB 的旧边界以上 frame 往返恢复。
+但旧 `REGION_*` first-fit、固定 loader/image GPA 与恒等/偏移 G-stage 映射仍是该 ledger
+上的冻结适配器，页表 slab 也仍占固定 reservation；因此“账本已能看见全部 RAM”不等于
+“normal workspace 已能使用全部 RAM”。非相邻 grow、workspace commitment、4KiB backing
+和 remote shootdown 仍按 MM-1/MM-2/PAGER-1 推进。
+
 **硬件事实（RISC-V H-ext + Tolaria）**：
 
 | 层 | CSR | 翻译 | 所有者 |
@@ -83,6 +93,30 @@ prepare 必须结构化拒绝。commit 将 `Reserved` 转为 live attachment，�
 位作为最后发布点；abort 释放 reservation，并只裁剪仍为空且没有其它 live/reserved
 attachment 的中间路径。plan 不可复制，commit/abort 都消费 plan，保证 exact 槽不会
 被重放或争用。
+
+### 2.10.2 Resident leaf 与 Device leaf 是不同所有权域
+
+`LeafAttachment` 的 owner 是带 tag 的 `Resident(ResidentPageId)` 或
+`Device(DevicePteOwner)`，不能用同一个 u64 命名空间猜测。`DevicePteOwner` 固定 exact
+Device attachment slot/generation 与 MappingId；它不是 page handle，也不对应可释放 RAM。
+因此：
+
+- `query_resident`、普通 pager `unmap/protect` 遇到 Device owner 必须拒绝，不能把 MMIO
+  GPA 当 ResidentPage 归还、换出或 CoW；
+- device prepare 只预留 leaf path 与 owner slot，不接收 GPA、不置 PTE V；HiveBase
+  aperture commit 后先验证全页 GPA 可编码且不别名页表池，再不可失败地逐页发布；
+- device PTE 恒为 readable、按 Device grant 决定 writable、永远 NX；它不进入
+  MappingRecord、page cache、file/anonymous pager、swap 或 resident charge；
+- device unmap 必须 exact owner 全页 preflight，清 PTE/parent、完成 `sfence.vma` 后才释放
+  leaf owner；错误 attachment generation 或 MappingId 无副作用；
+- AddressSpace 另存 `Prepared/Live/VsDetached` device ledger。D90 在遍历 resident leaf 前
+  必须先证明该 ledger 对当前 AS generation 为空；`VsDetached` 已无 PTE，单靠页表扫描
+  无法发现尚未闭合的 HS aperture。
+
+该分域不是第二份设备策略权威：Device authority 保存 driver/lease/window 与 attachment，
+AddressSpace ledger 只保存 PTE 撤销所需的派生 owner/位置事实，HiveBase 独占 HPA/G-stage
+事实。三者只能由 device mapping composite 按
+[`device-and-resource.md` §4](../system-services/device-and-resource.md) 的顺序联合推进。
 
 **地址角色**（以后不再混用「物理」一词）：
 

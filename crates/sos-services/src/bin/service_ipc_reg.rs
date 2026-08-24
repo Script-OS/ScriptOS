@@ -43,8 +43,9 @@ use shared::{Error, Message};
 use sos_services::console::{putdec, puthex, putstr};
 use sos_services::mm_protocol::CMD_SHUTDOWN;
 use sos_services::pm_protocol::PM_PID;
-use sos_services::reg_protocol::MAGIC_P3_EXIT_GO;
 use sos_services::protocol::CMD_EXIT_REQUEST;
+use sos_services::quiet;
+use sos_services::reg_protocol::MAGIC_P3_EXIT_GO;
 use sos_services::reg_protocol::{
     CMD_BIND_DEP, CMD_DEREG_ASM, CMD_DEREG_PROC, CMD_DONE, CMD_LOOKUP, CMD_REGISTER,
     CMD_REGISTER_ASM, DEP_MAX, KIND_ASM_ENTRY, KIND_PROC,
@@ -54,7 +55,6 @@ use sos_services::store_protocol::{
     MAGIC_STORE_READY, ST_PID,
 };
 use sos_services::syscall;
-use sos_services::quiet;
 
 /// MM 的 well-known pid。
 const MM_PID: usize = 2;
@@ -190,10 +190,10 @@ fn e2b_orchestrate() {
     loop {
         let msg = unsafe { &mut *RECV.0.get() };
         let err = syscall::ipc_recv(msg);
-        if err == Error::Success
-            && msg.payload[0..4] == MAGIC_STORE_READY.to_le_bytes()
-        {
-            putstr("[sos-services] service-ipc-reg: store ready received, releasing client-store\n");
+        if err == Error::Success && msg.payload[0..4] == MAGIC_STORE_READY.to_le_bytes() {
+            putstr(
+                "[sos-services] service-ipc-reg: store ready received, releasing client-store\n",
+            );
             break;
         }
     }
@@ -312,8 +312,18 @@ fn wait_exit_approval() -> ! {
 /// 命令 1：register（payload[4..8]=名字、[8..12]=pid）。进程 provider；
 /// 重名覆盖。D2 语义不变（D42 仅加 kind/owner 字段）。
 fn handle_register(msg: &Message) {
-    let name = u32::from_le_bytes([msg.payload[4], msg.payload[5], msg.payload[6], msg.payload[7]]);
-    let pid = u32::from_le_bytes([msg.payload[8], msg.payload[9], msg.payload[10], msg.payload[11]]);
+    let name = u32::from_le_bytes([
+        msg.payload[4],
+        msg.payload[5],
+        msg.payload[6],
+        msg.payload[7],
+    ]);
+    let pid = u32::from_le_bytes([
+        msg.payload[8],
+        msg.payload[9],
+        msg.payload[10],
+        msg.payload[11],
+    ]);
     // SAFETY：单 hart 顺序执行。
     unsafe {
         let regs = &mut *REGS.0.get();
@@ -359,7 +369,12 @@ fn handle_register(msg: &Message) {
 /// 命令 4：register-asm（payload[4..8]=名字）。装配器条目 provider
 /// （owner=发送方=装配器，库绑定随装配图条目存活）。
 fn handle_register_asm(msg: &Message) {
-    let name = u32::from_le_bytes([msg.payload[4], msg.payload[5], msg.payload[6], msg.payload[7]]);
+    let name = u32::from_le_bytes([
+        msg.payload[4],
+        msg.payload[5],
+        msg.payload[6],
+        msg.payload[7],
+    ]);
     let owner = msg.sender;
     // SAFETY：单 hart 顺序执行。
     unsafe {
@@ -402,7 +417,12 @@ fn handle_register_asm(msg: &Message) {
 /// 命令 5：dereg-asm（payload[4..8]=名字）。装配器撤包/L-Raise 回滚的
 /// 显式注销。
 fn handle_dereg_asm(msg: &Message) {
-    let name = u32::from_le_bytes([msg.payload[4], msg.payload[5], msg.payload[6], msg.payload[7]]);
+    let name = u32::from_le_bytes([
+        msg.payload[4],
+        msg.payload[5],
+        msg.payload[6],
+        msg.payload[7],
+    ]);
     // SAFETY：单 hart 顺序执行。
     unsafe {
         let regs = &mut *REGS.0.get();
@@ -430,7 +450,12 @@ fn handle_dereg_asm(msg: &Message) {
 /// 从其余条目依赖表剔除该 pid；回复注销条目数与依赖者表（pm 退出流程
 /// 步 ①）。依赖者表上限 DEP_MAX（POC 场景 1 个依赖者；超限按协议截断）。
 fn handle_dereg_proc(msg: &Message) {
-    let pid = u32::from_le_bytes([msg.payload[4], msg.payload[5], msg.payload[6], msg.payload[7]]);
+    let pid = u32::from_le_bytes([
+        msg.payload[4],
+        msg.payload[5],
+        msg.payload[6],
+        msg.payload[7],
+    ]);
     let mut entry_count = 0usize;
     let mut deps = [0u32; DEP_MAX];
     let mut dep_count = 0usize;
@@ -499,8 +524,18 @@ fn handle_dereg_proc(msg: &Message) {
 /// 命令 7：bind-dep（payload[4..8]=名字、[8..12]=依赖者 pid）。E12 系统级
 /// 命中时装配器记录的运行时依赖边（committed view）。
 fn handle_bind_dep(msg: &Message) {
-    let name = u32::from_le_bytes([msg.payload[4], msg.payload[5], msg.payload[6], msg.payload[7]]);
-    let dep = u32::from_le_bytes([msg.payload[8], msg.payload[9], msg.payload[10], msg.payload[11]]);
+    let name = u32::from_le_bytes([
+        msg.payload[4],
+        msg.payload[5],
+        msg.payload[6],
+        msg.payload[7],
+    ]);
+    let dep = u32::from_le_bytes([
+        msg.payload[8],
+        msg.payload[9],
+        msg.payload[10],
+        msg.payload[11],
+    ]);
     // SAFETY：单 hart 顺序执行。
     unsafe {
         let regs = &mut *REGS.0.get();
@@ -542,7 +577,12 @@ fn handle_bind_dep(msg: &Message) {
 
 /// 命令 2：lookup（payload[4..8]=名字）。命中回 pid + kind；未注册回 NotFound。
 fn handle_lookup(msg: &Message) {
-    let name = u32::from_le_bytes([msg.payload[4], msg.payload[5], msg.payload[6], msg.payload[7]]);
+    let name = u32::from_le_bytes([
+        msg.payload[4],
+        msg.payload[5],
+        msg.payload[6],
+        msg.payload[7],
+    ]);
     // SAFETY：单 hart 顺序执行。
     unsafe {
         let regs = &*REGS.0.get();
@@ -555,7 +595,12 @@ fn handle_lookup(msg: &Message) {
                 putstr(" (hit, kind ");
                 putdec(e.kind as usize);
                 putstr(")\n");
-                reply(CMD_LOOKUP, Error::Success, e.owner as usize, e.kind as usize);
+                reply(
+                    CMD_LOOKUP,
+                    Error::Success,
+                    e.owner as usize,
+                    e.kind as usize,
+                );
                 return;
             }
         }

@@ -147,7 +147,7 @@ pub fn configure_traps() {
     csr::write_hideleg(HIDELEG_C1); // VS 定时器中断 → VS（时间片）
     csr::write_hvip(0); // 初始无注入
     csr::write_hcounteren(1 << 1); // TM=1：VS guest 可 rdtime（内核时间片用）
-    // sstatus.SIE=1：HS 接收 S-timer 中断（全局使能）
+                                   // sstatus.SIE=1：HS 接收 S-timer 中断（全局使能）
     csr::write_sstatus(csr::read_sstatus() | 0x2);
     // sie.STIE=1（bit5=0x20）：S-timer 的**每因使能位**。架构师探针实测
     // （2026-08-13）：仅 SIE 而缺 STIE 时，set_timer(0) 后 sip.STIP=0x20
@@ -346,14 +346,33 @@ extern "C" fn hs_trap_handle(
                     // 在 HS 执行（D28 职责），(err, data) 写回 guest a0/a1
                     // （TrapReturn 同款 a0/a1 传递）。恢复同一 guest（返回
                     // 0）：ws ops 来自活动 guest A，其执行流不被打断。
-                    let (err, data) = crate::rpc::call(
-                        crate::rpc::OP_WS,
-                        g.regs[10],
-                        g.regs[11],
-                        g.regs[12],
-                    );
+                    let (err, data) =
+                        crate::rpc::call(crate::rpc::OP_WS, g.regs[10], g.regs[11], g.regs[12]);
                     g.regs[10] = err;
                     g.regs[11] = data;
+                    g.sepc = sepc + 4;
+                    0
+                }
+                value if value as u64 == shared::device_gateway::DEVICE_GATEWAY_EXTENSION => {
+                    // DEV-1：只可能由 VS kernel 发出的 private gateway。scause=10 已
+                    // 证明来源为 VS；VU ecall 由 hedeleg bit8 先交给 VS kernel，不能
+                    // 直接到达本分支。workspace 由 gateway 从当前 GuestContext 反查。
+                    let out = crate::device::gateway_dispatch(
+                        g.regs[16] as u64,
+                        [
+                            g.regs[10] as u64,
+                            g.regs[11] as u64,
+                            g.regs[12] as u64,
+                            g.regs[13] as u64,
+                            g.regs[14] as u64,
+                            g.regs[15] as u64,
+                        ],
+                    );
+                    let mut i = 0;
+                    while i < out.len() {
+                        g.regs[10 + i] = out[i] as usize;
+                        i += 1;
+                    }
                     g.sepc = sepc + 4;
                     0
                 }

@@ -26,8 +26,8 @@ use shared::{Error, Message};
 use sos_services::console::{putdec, putstr};
 use sos_services::pm_protocol::PM_PID;
 use sos_services::protocol::CMD_EXIT_REQUEST;
-use sos_services::syscall;
 use sos_services::quiet;
+use sos_services::syscall;
 
 /// recv 缓冲（单 hart 顺序执行；UnsafeCell 承载运行期写入，理由同其它服务）。
 struct RecvBuf(UnsafeCell<Message>);
@@ -63,7 +63,10 @@ pub extern "C" fn rust_main() -> ! {
         let msg = unsafe { &mut *RECV.0.get() };
         let err = syscall::ipc_recv(msg);
         // 批准判别含 sender==pm（防御性加固：编号空间与服务命令正交）。
-        if err == Error::Success && msg.sender as usize == PM_PID && msg.payload[0] == CMD_EXIT_REQUEST {
+        if err == Error::Success
+            && msg.sender as usize == PM_PID
+            && msg.payload[0] == CMD_EXIT_REQUEST
+        {
             break;
         }
     }

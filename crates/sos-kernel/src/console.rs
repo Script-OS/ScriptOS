@@ -134,7 +134,11 @@ pub fn puthex(v: usize) {
     putstr("0x");
     for shift in (0..usize::BITS).step_by(4).rev() {
         let nibble = ((v >> shift) & 0xf) as u8;
-        putchar(if nibble < 10 { b'0' + nibble } else { b'a' + nibble - 10 });
+        putchar(if nibble < 10 {
+            b'0' + nibble
+        } else {
+            b'a' + nibble - 10
+        });
     }
 }
 

@@ -76,20 +76,24 @@ use core::panic::PanicInfo;
 
 global_asm!(include_str!("../../entry.S"));
 
-use shared::{Error, Message, DEATH_CAUSE_OFF, MAGIC_DEATH, WATCH_OP_CLEAR, WATCH_OP_REGISTER,
-    WS_OP_CREATE, WS_OP_DESTROY, WS_OP_LIST, WS_OP_RESTART, WS_OP_STATUS};
-use sos_services::blk_protocol::{
-    BLK_CACHE_HPA, BLK_PID, BLK_W_VA, BLK_W_VA_PM, CMD_SHUTDOWN as CMD_BLK_SHUTDOWN, GO_MAGIC as J4_GO_MAGIC,
+use shared::{
+    Error, Message, DEATH_CAUSE_OFF, MAGIC_DEATH, WATCH_OP_CLEAR, WATCH_OP_REGISTER, WS_OP_CREATE,
+    WS_OP_DESTROY, WS_OP_LIST, WS_OP_RESTART, WS_OP_STATUS,
 };
 use sos_services::bin_protocol::{
     BIN_APPS, CMD_EXEC, EXEC_GO_MAGIC, IMAGE_CAP, TAG_RUN, TAG_SHELL,
 };
+use sos_services::blk_protocol::{
+    BLK_CACHE_HPA, BLK_PID, BLK_W_VA, BLK_W_VA_PM, CMD_SHUTDOWN as CMD_BLK_SHUTDOWN,
+    GO_MAGIC as J4_GO_MAGIC,
+};
 use sos_services::cap_protocol::{
     CAP_FS_READ, CAP_FS_WRITE, CAP_IPC_USE, CAP_STORE_READ, CAP_TARGET_USER, CMD_CAP_GRANT,
-    CMD_CAP_QUERY, CMD_CAP_REVOKE, CMD_SYSTEM_REQUEST, DIE_MAGIC, G_MAGIC, GO_MAGIC, RESULT_MAGIC,
+    CMD_CAP_QUERY, CMD_CAP_REVOKE, CMD_SYSTEM_REQUEST, DIE_MAGIC, GO_MAGIC, G_MAGIC, RESULT_MAGIC,
     USER_ID,
 };
-use sos_services::console::{putdec, puthex, puthex8, puthex32, puthex_bytes, putstr};
+use sos_services::clean;
+use sos_services::console::{putdec, puthex, puthex32, puthex8, puthex_bytes, putstr};
 use sos_services::demo_protocol::CMD_NET_DEMO;
 use sos_services::exec_protocol::{
     EXEC_CACHE_HPA, EXEC_PID, EXEC_W_VA, EXEC_W_VA_PM, EXPECTED_INSTRUCTIONS, EXPECTED_PRINTS,
@@ -100,33 +104,30 @@ use sos_services::net_protocol::{
     APP_CACHE_HPA, APP_GO_MAGIC, APP_RESULT_MAGIC, APP_W_VA, CHANNEL_SIMULATED, CHANNEL_VIRTIO,
     CMD_METRICS as CMD_NET_METRICS, CMD_RECV as CMD_NET_RECV, CMD_SEND as CMD_NET_SEND,
     CMD_SHUTDOWN as CMD_NET_SHUTDOWN, CMD_SWITCH as CMD_NET_SWITCH, ERR_NOT_READY,
-    ERR_SUCCESS as NET_ERR_SUCCESS, ETHERTYPE_POC, FRAME_LEN, FRAMES_PER_ROUND,
+    ERR_SUCCESS as NET_ERR_SUCCESS, ETHERTYPE_POC, FRAMES_PER_ROUND, FRAME_LEN,
     GO_MAGIC as H_GO_MAGIC, NET_CACHE_HPA, NET_DMA_VA, NET_PID, NET_SCRATCH_VA, NET_W_VA,
 };
 use sos_services::pm_protocol::{IP_PID, MAGIC_WITHDRAW, MAGIC_WITHDRAW_ACK, PM_PID};
 use sos_services::protocol::{CMD_CREATE, CMD_DONE, CMD_EXIT_REQUEST};
+use sos_services::quiet;
 use sos_services::reg_protocol::{CMD_DEREG_PROC, CMD_LOOKUP, CMD_REGISTER};
 use sos_services::shell_protocol::{
-    APP_CRASH, APP_ECHO, APP_HELLO, APP_VA_PM, ARGC_MAX, ARGV_MAX, ARGV_OFF, CMD_LAUNCH,
-    CMD_PS, CMD_RUN, CRASH_LEN, ECHO_LEN, HELLO_LEN, J_GO_MAGIC, LAST_STATUS_FAULT,
-    ENV_MAX, ENV_OFF, EXEC_FLAG_CAPTURE, LAST_STATUS_OFF, PIPE_BUF_OFF, SHELL_CACHE_HPA,
-    SHELL_PID, SHELL_W_VA, SHELL_W_VA_PM, STDOUT_MAX, STDOUT_OFF, WHICH_CRASH,
-    WHICH_ECHO, WHICH_HELLO,
+    APP_CRASH, APP_ECHO, APP_HELLO, APP_VA_PM, ARGC_MAX, ARGV_MAX, ARGV_OFF, CMD_LAUNCH, CMD_PS,
+    CMD_RUN, CRASH_LEN, ECHO_LEN, ENV_MAX, ENV_OFF, EXEC_FLAG_CAPTURE, HELLO_LEN, J_GO_MAGIC,
+    LAST_STATUS_FAULT, LAST_STATUS_OFF, PIPE_BUF_OFF, SHELL_CACHE_HPA, SHELL_PID, SHELL_W_VA,
+    SHELL_W_VA_PM, STDOUT_MAX, STDOUT_OFF, WHICH_CRASH, WHICH_ECHO, WHICH_HELLO,
 };
 use sos_services::store_protocol::{
-    ASM_HPA, ASM_PID, CLIENT_HPA, CS_PID, ERR_CAP_DENIED, ERR_CAP_EXPIRED, ERR_SUCCESS,
-    CMD_COMMIT, CMD_GO, CMD_SHUTDOWN as ST_CMD_SHUTDOWN, IMAGE_VA, MAGIC_GO, MAGIC_GO_F1,
-    MAGIC_PREP_READY, MEGAPAGE,
-    STORE_HPA, ST_PID,
+    ASM_HPA, ASM_PID, CLIENT_HPA, CMD_COMMIT, CMD_GO, CMD_SHUTDOWN as ST_CMD_SHUTDOWN, CS_PID,
+    ERR_CAP_DENIED, ERR_CAP_EXPIRED, ERR_SUCCESS, IMAGE_VA, MAGIC_GO, MAGIC_GO_F1,
+    MAGIC_PREP_READY, MEGAPAGE, STORE_HPA, ST_PID,
 };
 use sos_services::syscall;
 use sos_services::vfs_protocol::{
     CMD_LS, CMD_MKDIR, CMD_READ, CMD_RM, CMD_ROLLBACK, CMD_SHUTDOWN as CMD_VFS_SHUTDOWN,
-    CMD_SNAPSHOT, CMD_WRITE, DATA_OFF, ERR_NOENT, ERR_NOSPC,
-    GO_MAGIC as FS_GO_MAGIC, PATH_OFF, VFS_IMAGE_LEN, VFS_PID, VFS_RAMDISK_VA,
+    CMD_SNAPSHOT, CMD_WRITE, DATA_OFF, ERR_NOENT, ERR_NOSPC, GO_MAGIC as FS_GO_MAGIC, PATH_OFF,
+    VFS_IMAGE_LEN, VFS_PID, VFS_RAMDISK_VA,
 };
-use sos_services::quiet;
-use sos_services::clean;
 
 /// MM 的 well-known pid（回收区块请求的目标）。
 const MM_PID: usize = 2;
@@ -209,7 +210,11 @@ struct CapGrant {
     deadline: u64,
 }
 
-const EMPTY_GRANT: CapGrant = CapGrant { target: 0, cap: 0, deadline: 0 };
+const EMPTY_GRANT: CapGrant = CapGrant {
+    target: 0,
+    cap: 0,
+    deadline: 0,
+};
 
 /// 用户 CAP 集（运行期状态；boot = USER_CAPS_BOOT）。
 struct UserCaps(UnsafeCell<u32>);
@@ -443,11 +448,10 @@ const FS_ROGUE_PID_OFF: usize = 200;
 /// （FS_ROGUE_RESULT_MAGIC + vfs 回复 err）→ pm → 等 DIE 循环 → exit。
 /// 首片竞态：blob 与字段在 process_create 前写毕（先分配后创建纪律）。
 const FS_ROGUE_BLOB: [u32; 32] = [
-    0x40000437, 0x00300293, 0x10540423, 0x0c842283, 0x10542223, 0x0c842503, 0x10040593,
-    0x00300893, 0x00000073, 0x12840513, 0x00400893, 0x00000073, 0x13442283, 0x10542623,
-    0x00100313, 0x10642223, 0x5fd002b7, 0x00128293, 0x10542423, 0x00100513, 0x10040593,
-    0x00300893, 0x00000073, 0x12840513, 0x00400893, 0x00000073, 0x13042283, 0x60000337,
-    0x00330313, 0xfe6294e3, 0x00800893, 0x00000073,
+    0x40000437, 0x00300293, 0x10540423, 0x0c842283, 0x10542223, 0x0c842503, 0x10040593, 0x00300893,
+    0x00000073, 0x12840513, 0x00400893, 0x00000073, 0x13442283, 0x10542623, 0x00100313, 0x10642223,
+    0x5fd002b7, 0x00128293, 0x10542423, 0x00100513, 0x10040593, 0x00300893, 0x00000073, 0x12840513,
+    0x00400893, 0x00000073, 0x13042283, 0x60000337, 0x00330313, 0xfe6294e3, 0x00800893, 0x00000073,
 ];
 
 // ---- Task H（D16/R7）：网络渠道场景状态（架构师裁决 2026-08-15） ----
@@ -542,12 +546,11 @@ const G_BLOB_LABEL: u32 = 0x6000_A002;
 /// （RESULT_MAGIC + 回复 err u32 + 回复 val0 u64）→ send 到 pm（pid 1）
 /// → 循环。syscall 编号按 shared/ 契约（a7=3 send / a7=4 recv / a7=8 exit）。
 const BOT_BLOB: [u32; 40] = [
-    0x40000437, 0x12840513, 0x00400893, 0x00000073, 0x13042283, 0x60000337, 0x00130313,
-    0x00628c63, 0x00230313, 0x00628463, 0xfddff06f, 0x00800893, 0x00000073, 0x00300293,
-    0x10540423, 0x0c042283, 0x10542623, 0x0c442283, 0x10542823, 0x00600513, 0x10040593,
-    0x00300893, 0x00000073, 0x12840513, 0x00400893, 0x00000073, 0x13442283, 0x13842303,
-    0x13c42383, 0x60000e37, 0x002e0e13, 0x11c42423, 0x10542623, 0x10642823, 0x10742a23,
-    0x00100513, 0x10040593, 0x00300893, 0x00000073, 0xf69ff06f,
+    0x40000437, 0x12840513, 0x00400893, 0x00000073, 0x13042283, 0x60000337, 0x00130313, 0x00628c63,
+    0x00230313, 0x00628463, 0xfddff06f, 0x00800893, 0x00000073, 0x00300293, 0x10540423, 0x0c042283,
+    0x10542623, 0x0c442283, 0x10542823, 0x00600513, 0x10040593, 0x00300893, 0x00000073, 0x12840513,
+    0x00400893, 0x00000073, 0x13442283, 0x13842303, 0x13c42383, 0x60000e37, 0x002e0e13, 0x11c42423,
+    0x10542623, 0x10642823, 0x10742a23, 0x00100513, 0x10040593, 0x00300893, 0x00000073, 0xf69ff06f,
 ];
 
 /// recv 缓冲（单 hart 顺序执行；UnsafeCell 承载运行期写入，理由同内核静态）。
@@ -810,7 +813,7 @@ fn handle_exit_request(sender: usize, msg: &Message) {
     // 时序自然恢复（assembler F1 terminal → MM → asm → IP → pm 自退）。
     // J4（D50）：先向 blk 发送 shutdown——blk 走 pm 退出协议；其
     // exit_request 在本函数处理 store 退出协议期间到达、经 wait_msg 暂存
-    // pending，store 协议完成后由主循环按序处理（blk 退出 → 区块归还 → 
+    // pending，store 协议完成后由主循环按序处理（blk 退出 → 区块归还 →
     // J4 OK 行），随后退出级联继续。
     if sender == SHELL_PID {
         // SAFETY：单 hart 顺序执行。
@@ -1188,7 +1191,9 @@ fn n_boot_shell(filler_hpa: usize) {
     let entry = match BIN_APPS.iter().find(|a| a.tag == TAG_SHELL) {
         Some(e) => e,
         None => {
-            putstr("[sos-services] service-pm: PANIC: NORMAL boot shell: /bin/shell missing, spin\n");
+            putstr(
+                "[sos-services] service-pm: PANIC: NORMAL boot shell: /bin/shell missing, spin\n",
+            );
             loop {}
         }
     };
@@ -1224,13 +1229,14 @@ fn n_boot_shell(filler_hpa: usize) {
     // ⑥ 同款长授权）。不做 map_block(0x40400000)。
     let now = syscall::time();
     let deadline = now + FS_GRANT_SLICES_LONG * G_TIME_SLICE_TICKS;
-    if !cap_grant_impl(pid, CAP_FS_READ, deadline) || !cap_grant_impl(pid, CAP_FS_WRITE, deadline)
-    {
+    if !cap_grant_impl(pid, CAP_FS_READ, deadline) || !cap_grant_impl(pid, CAP_FS_WRITE, deadline) {
         putstr("[sos-services] service-pm: PANIC: NORMAL boot shell FS grant failed, spin\n");
         loop {}
     }
     if !cap_grant_impl(PM_PID, CAP_FS_READ, deadline) {
-        putstr("[sos-services] service-pm: PANIC: NORMAL boot shell pm FS_READ refresh failed, spin\n");
+        putstr(
+            "[sos-services] service-pm: PANIC: NORMAL boot shell pm FS_READ refresh failed, spin\n",
+        );
         loop {}
     }
     let werr = syscall::watch(pid, WATCH_OP_REGISTER as usize);
@@ -1278,7 +1284,9 @@ fn vfs_materialize(block_va: usize) {
         }
     }
     if !quiet() {
-        putstr("[sos-services] service-pm: FS vfs image materialized from ramdisk stash 0x8A200000 (");
+        putstr(
+            "[sos-services] service-pm: FS vfs image materialized from ramdisk stash 0x8A200000 (",
+        );
         putdec(VFS_IMAGE_LEN);
         putstr(" bytes ceiling, direct VA read — no map_block, D51)\n");
     }
@@ -1314,14 +1322,7 @@ fn bin_fill() {
     for app in BIN_APPS {
         let (dpath, dn) = disk_bin_path(app.name);
         let disk_str = core::str::from_utf8(&dpath[..dn]).unwrap_or("");
-        let (err, rlen, _) = fs_req(
-            vfs_pid,
-            BIN_FILL_VA_PM,
-            client_hpa,
-            CMD_READ,
-            disk_str,
-            0,
-        );
+        let (err, rlen, _) = fs_req(vfs_pid, BIN_FILL_VA_PM, client_hpa, CMD_READ, disk_str, 0);
         if err != 0 || rlen == 0 || rlen as usize > IMAGE_CAP {
             putstr("[sos-services] service-pm: PANIC: /bin fill READ ");
             putstr(disk_str);
@@ -1643,8 +1644,7 @@ fn demo_net_round() -> (bool, u64, u64, u32) {
         *req = Message::new();
         req.payload[0] = CMD_NET_SEND;
         req.payload[4..12].copy_from_slice(&0u64.to_le_bytes()); // HPA（R7 忽略）
-        req.payload[12..16]
-            .copy_from_slice(&((N_NET_TX_OFF + j * FRAME_LEN) as u32).to_le_bytes());
+        req.payload[12..16].copy_from_slice(&((N_NET_TX_OFF + j * FRAME_LEN) as u32).to_le_bytes());
         req.payload[16..20].copy_from_slice(&(FRAME_LEN as u32).to_le_bytes());
         let serr = syscall::ipc_send(NET_PID, req);
         if serr != Error::Success {
@@ -1719,12 +1719,10 @@ fn demo_net_round() -> (bool, u64, u64, u32) {
     // ④ TX vs RX 逐字节校验（8KiB）。
     for i in 0..FRAMES_PER_ROUND * FRAME_LEN {
         // SAFETY：两区均在 shell W 块 pm 侧映射内。
-        let tx = unsafe {
-            core::ptr::read_volatile((SHELL_W_VA_PM + N_NET_TX_OFF + i) as *const u8)
-        };
-        let rx = unsafe {
-            core::ptr::read_volatile((SHELL_W_VA_PM + N_NET_RX_OFF + i) as *const u8)
-        };
+        let tx =
+            unsafe { core::ptr::read_volatile((SHELL_W_VA_PM + N_NET_TX_OFF + i) as *const u8) };
+        let rx =
+            unsafe { core::ptr::read_volatile((SHELL_W_VA_PM + N_NET_RX_OFF + i) as *const u8) };
         if tx != rx {
             putstr("[sos-services] service-pm: demo net: MISMATCH at byte ");
             putdec(i);
@@ -1761,12 +1759,7 @@ fn demo_net_round() -> (bool, u64, u64, u32) {
         putstr(" — spin\n");
         return (false, 0, 0, 0);
     }
-    (
-        true,
-        rx_frames as u64 * FRAME_LEN as u64,
-        tp,
-        rx_frames,
-    )
+    (true, rx_frames as u64 * FRAME_LEN as u64, tp, rx_frames)
 }
 
 /// `/bin/<name>` 路径（≤ 16 字节；BIN_APPS 名均远短于此）。
@@ -2162,7 +2155,9 @@ fn exit_protocol_steps(sender: usize) {
         let w = unsafe { *SHELL_W_HPA.0.get() };
         if w != 0 {
             if !j_mm_free(w) {
-                putstr("[sos-services] service-pm: PANIC: shell writable block free failed, spin\n");
+                putstr(
+                    "[sos-services] service-pm: PANIC: shell writable block free failed, spin\n",
+                );
                 loop {}
             }
             // SAFETY：单 hart 顺序执行。
@@ -2391,7 +2386,11 @@ fn f1b_scenario() {
     // ④ 未知 syscall（a7=0x5AA）
     rogue_round(&BLOB_UNKNOWN_SYSCALL, false, "unknown syscall a7=0x5aa");
     // ⑤ 绕协议 exit（cause=Exit；不经过 exit_request，失效流程纯由死亡记录驱动）
-    rogue_round(&BLOB_EXIT, false, "direct exit syscall (bypass protocol, cause=Exit)");
+    rogue_round(
+        &BLOB_EXIT,
+        false,
+        "direct exit syscall (bypass protocol, cause=Exit)",
+    );
 
     // 负向 ②：未 watch 的流氓进程死亡 → 内核「watcher none」、无投递
     // （exactly-once 计数保证无多余记录；死亡发生在随后的 free 等待期间）。
@@ -2477,7 +2476,11 @@ fn rogue_round(blob: &[u32], register: bool, label: &str) {
         // 清理验证：死亡后 lookup "rog1" → NotFound（条目已随死亡注销）
         let hit = reg_lookup_name(ROG_NAME);
         putstr("[sos-services] service-pm: F1b post-death lookup 'rog1' -> ");
-        putstr(if hit { "HIT (FAIL)" } else { "NotFound (entry cleaned)" });
+        putstr(if hit {
+            "HIT (FAIL)"
+        } else {
+            "NotFound (entry cleaned)"
+        });
         putstr("\n");
         if hit {
             putstr("[sos-services] service-pm: PANIC: rogue entry survived death, spin\n");
@@ -2512,10 +2515,21 @@ fn mm_alloc_scratch() -> usize {
         loop {}
     }
     let reply = wait_msg(is_mm_reply_of(CMD_ALLOC));
-    let reply_err = u32::from_le_bytes([reply.payload[4], reply.payload[5], reply.payload[6], reply.payload[7]]);
+    let reply_err = u32::from_le_bytes([
+        reply.payload[4],
+        reply.payload[5],
+        reply.payload[6],
+        reply.payload[7],
+    ]);
     let hpa = u64::from_le_bytes([
-        reply.payload[16], reply.payload[17], reply.payload[18], reply.payload[19],
-        reply.payload[20], reply.payload[21], reply.payload[22], reply.payload[23],
+        reply.payload[16],
+        reply.payload[17],
+        reply.payload[18],
+        reply.payload[19],
+        reply.payload[20],
+        reply.payload[21],
+        reply.payload[22],
+        reply.payload[23],
     ]) as usize;
     putstr("[sos-services] service-pm: F1b MM alloc -> HPA ");
     puthex(hpa);
@@ -2541,7 +2555,12 @@ fn mm_free_scratch(hpa: usize) -> usize {
         loop {}
     }
     let reply = wait_msg(is_mm_reply_of(CMD_FREE));
-    u32::from_le_bytes([reply.payload[4], reply.payload[5], reply.payload[6], reply.payload[7]]) as usize
+    u32::from_le_bytes([
+        reply.payload[4],
+        reply.payload[5],
+        reply.payload[6],
+        reply.payload[7],
+    ]) as usize
 }
 
 /// IPC-REG 注册进程 provider（name, pid）→ 成功与否（失败 spin——场景
@@ -2561,7 +2580,12 @@ fn reg_register_proc(name: u32, pid: usize) {
         loop {}
     }
     let reply = wait_msg(is_reg_reply);
-    let reply_err = u32::from_le_bytes([reply.payload[4], reply.payload[5], reply.payload[6], reply.payload[7]]);
+    let reply_err = u32::from_le_bytes([
+        reply.payload[4],
+        reply.payload[5],
+        reply.payload[6],
+        reply.payload[7],
+    ]);
     if reply_err != 0 {
         putstr("[sos-services] service-pm: PANIC: F1b register failed, spin\n");
         loop {}
@@ -2579,7 +2603,12 @@ fn reg_lookup_name(name: u32) -> bool {
         return true; // 失败按命中处理（上层 panic 可见）
     }
     let reply = wait_msg(is_lookup_reply);
-    u32::from_le_bytes([reply.payload[4], reply.payload[5], reply.payload[6], reply.payload[7]]) == 0
+    u32::from_le_bytes([
+        reply.payload[4],
+        reply.payload[5],
+        reply.payload[6],
+        reply.payload[7],
+    ]) == 0
 }
 
 /// 死亡记录判别（sender == 期望死亡 pid 且魔数命中）。
@@ -2651,7 +2680,12 @@ fn notify_withdraw(provider: usize, dep: usize) {
         putstr(": dependent ");
         putdec(dep);
         putstr(" withdrawn (ack, magic ");
-        puthex(u32::from_le_bytes([ack.payload[0], ack.payload[1], ack.payload[2], ack.payload[3]]) as usize);
+        puthex(u32::from_le_bytes([
+            ack.payload[0],
+            ack.payload[1],
+            ack.payload[2],
+            ack.payload[3],
+        ]) as usize);
         putstr(")\n");
     }
 }
@@ -2672,16 +2706,25 @@ fn dereg_entries(pid: usize) -> (usize, usize, [usize; 4]) {
     }
     let reply = wait_msg(is_dereg_reply);
     let entry_count = u32::from_le_bytes([
-        reply.payload[8], reply.payload[9], reply.payload[10], reply.payload[11],
+        reply.payload[8],
+        reply.payload[9],
+        reply.payload[10],
+        reply.payload[11],
     ]) as usize;
     let dep_count = u32::from_le_bytes([
-        reply.payload[12], reply.payload[13], reply.payload[14], reply.payload[15],
+        reply.payload[12],
+        reply.payload[13],
+        reply.payload[14],
+        reply.payload[15],
     ]) as usize;
     let mut deps = [0usize; 4];
     for (i, dep) in deps.iter_mut().enumerate() {
         let off = 16 + i * 4;
         *dep = u32::from_le_bytes([
-            reply.payload[off], reply.payload[off + 1], reply.payload[off + 2], reply.payload[off + 3],
+            reply.payload[off],
+            reply.payload[off + 1],
+            reply.payload[off + 2],
+            reply.payload[off + 3],
         ]) as usize;
     }
     (entry_count, dep_count.min(4), deps)
@@ -2702,8 +2745,14 @@ fn reclaim_blocks(pid: usize) -> usize {
     }
     let reply = wait_msg(is_reclaim_reply);
     u64::from_le_bytes([
-        reply.payload[8], reply.payload[9], reply.payload[10], reply.payload[11],
-        reply.payload[12], reply.payload[13], reply.payload[14], reply.payload[15],
+        reply.payload[8],
+        reply.payload[9],
+        reply.payload[10],
+        reply.payload[11],
+        reply.payload[12],
+        reply.payload[13],
+        reply.payload[14],
+        reply.payload[15],
     ]) as usize
 }
 
@@ -2893,10 +2942,21 @@ fn system_request_deny() {
 /// 回复 [4..8]=shared::Error、[8..16]=判定授权 deadline u64 LE。
 fn handle_cap_query(msg: &Message) {
     let target = u64::from_le_bytes([
-        msg.payload[4], msg.payload[5], msg.payload[6], msg.payload[7],
-        msg.payload[8], msg.payload[9], msg.payload[10], msg.payload[11],
+        msg.payload[4],
+        msg.payload[5],
+        msg.payload[6],
+        msg.payload[7],
+        msg.payload[8],
+        msg.payload[9],
+        msg.payload[10],
+        msg.payload[11],
     ]) as usize;
-    let cap = u32::from_le_bytes([msg.payload[12], msg.payload[13], msg.payload[14], msg.payload[15]]);
+    let cap = u32::from_le_bytes([
+        msg.payload[12],
+        msg.payload[13],
+        msg.payload[14],
+        msg.payload[15],
+    ]);
     let (err, deadline) = cap_query_impl(target, cap);
     let reply = unsafe { &mut *REPLY.0.get() };
     *reply = Message::new();
@@ -2915,13 +2975,30 @@ fn handle_cap_query(msg: &Message) {
 /// [12..16]=cap u32 LE、[16..24]=deadline u64 LE）。回复 [4..8]=Error。
 fn handle_cap_grant(msg: &Message) {
     let target = u64::from_le_bytes([
-        msg.payload[4], msg.payload[5], msg.payload[6], msg.payload[7],
-        msg.payload[8], msg.payload[9], msg.payload[10], msg.payload[11],
+        msg.payload[4],
+        msg.payload[5],
+        msg.payload[6],
+        msg.payload[7],
+        msg.payload[8],
+        msg.payload[9],
+        msg.payload[10],
+        msg.payload[11],
     ]) as usize;
-    let cap = u32::from_le_bytes([msg.payload[12], msg.payload[13], msg.payload[14], msg.payload[15]]);
+    let cap = u32::from_le_bytes([
+        msg.payload[12],
+        msg.payload[13],
+        msg.payload[14],
+        msg.payload[15],
+    ]);
     let deadline = u64::from_le_bytes([
-        msg.payload[16], msg.payload[17], msg.payload[18], msg.payload[19],
-        msg.payload[20], msg.payload[21], msg.payload[22], msg.payload[23],
+        msg.payload[16],
+        msg.payload[17],
+        msg.payload[18],
+        msg.payload[19],
+        msg.payload[20],
+        msg.payload[21],
+        msg.payload[22],
+        msg.payload[23],
     ]);
     let ok = cap_grant_impl(target, cap, deadline);
     let reply = unsafe { &mut *REPLY.0.get() };
@@ -2942,10 +3019,21 @@ fn handle_cap_grant(msg: &Message) {
 /// CAP_TARGET_USER 哨兵、[12..16]=cap u32 LE）。回复 [4..8]=Error。
 fn handle_cap_revoke(msg: &Message) {
     let target = u64::from_le_bytes([
-        msg.payload[4], msg.payload[5], msg.payload[6], msg.payload[7],
-        msg.payload[8], msg.payload[9], msg.payload[10], msg.payload[11],
+        msg.payload[4],
+        msg.payload[5],
+        msg.payload[6],
+        msg.payload[7],
+        msg.payload[8],
+        msg.payload[9],
+        msg.payload[10],
+        msg.payload[11],
     ]);
-    let cap = u32::from_le_bytes([msg.payload[12], msg.payload[13], msg.payload[14], msg.payload[15]]);
+    let cap = u32::from_le_bytes([
+        msg.payload[12],
+        msg.payload[13],
+        msg.payload[14],
+        msg.payload[15],
+    ]);
     cap_revoke_impl(target as u32, cap);
     let reply = unsafe { &mut *REPLY.0.get() };
     *reply = Message::new();
@@ -3198,7 +3286,9 @@ fn i_scenario() {
     //    （~200ns 真实时间窗口，见 exec_entry.S 注释）。
     let w_hpa = unsafe { *EXEC_W_HPA.0.get() };
     if w_hpa == 0 {
-        putstr("[sos-services] service-pm: PANIC: exec writable block not allocated (phase 1), spin\n");
+        putstr(
+            "[sos-services] service-pm: PANIC: exec writable block not allocated (phase 1), spin\n",
+        );
         loop {}
     }
     let (err, pid) = syscall::process_create(EXEC_CACHE_HPA, MEGAPAGE, IMAGE_VA);
@@ -3328,11 +3418,21 @@ fn i_mm_alloc() -> usize {
         loop {}
     }
     let reply = wait_msg(is_mm_reply_of(CMD_ALLOC));
-    let reply_err =
-        u32::from_le_bytes([reply.payload[4], reply.payload[5], reply.payload[6], reply.payload[7]]);
+    let reply_err = u32::from_le_bytes([
+        reply.payload[4],
+        reply.payload[5],
+        reply.payload[6],
+        reply.payload[7],
+    ]);
     let hpa = u64::from_le_bytes([
-        reply.payload[16], reply.payload[17], reply.payload[18], reply.payload[19],
-        reply.payload[20], reply.payload[21], reply.payload[22], reply.payload[23],
+        reply.payload[16],
+        reply.payload[17],
+        reply.payload[18],
+        reply.payload[19],
+        reply.payload[20],
+        reply.payload[21],
+        reply.payload[22],
+        reply.payload[23],
     ]) as usize;
     putstr("[sos-services] service-pm: I MM alloc (exec writable state) -> HPA ");
     puthex(hpa);
@@ -3729,13 +3829,27 @@ fn fs_scenario() {
     fs_req_check(vfs_pid, FS_CLIENT_VA_PM, client_hpa, CMD_MKDIR, "/docs", 0);
     let text1 = b"hello from lorefs root";
     fs_write_data(client_hpa, text1);
-    fs_req_check(vfs_pid, FS_CLIENT_VA_PM, client_hpa, CMD_WRITE, "/docs/hello.txt", text1.len() as u32);
+    fs_req_check(
+        vfs_pid,
+        FS_CLIENT_VA_PM,
+        client_hpa,
+        CMD_WRITE,
+        "/docs/hello.txt",
+        text1.len() as u32,
+    );
     let ls1 = fs_req(vfs_pid, FS_CLIENT_VA_PM, client_hpa, CMD_LS, "/", 0);
     if ls1.0 != 0 || !fs_data_contains(client_hpa, ls1.1 as usize, b"docs/") {
         putstr("[sos-services] service-pm: PANIC: FS lorefs ls / mismatch, spin\n");
         loop {}
     }
-    let r1 = fs_req(vfs_pid, FS_CLIENT_VA_PM, client_hpa, CMD_READ, "/docs/hello.txt", 0);
+    let r1 = fs_req(
+        vfs_pid,
+        FS_CLIENT_VA_PM,
+        client_hpa,
+        CMD_READ,
+        "/docs/hello.txt",
+        0,
+    );
     if r1.0 != 0 || !fs_data_eq(client_hpa, r1.1 as usize, text1) {
         putstr("[sos-services] service-pm: PANIC: FS lorefs read roundtrip mismatch, spin\n");
         loop {}
@@ -3743,8 +3857,22 @@ fn fs_scenario() {
     // 覆盖写（CoW：同路径新版本 → 新树提交）。
     let text2 = b"v2 content";
     fs_write_data(client_hpa, text2);
-    fs_req_check(vfs_pid, FS_CLIENT_VA_PM, client_hpa, CMD_WRITE, "/docs/hello.txt", text2.len() as u32);
-    let r2 = fs_req(vfs_pid, FS_CLIENT_VA_PM, client_hpa, CMD_READ, "/docs/hello.txt", 0);
+    fs_req_check(
+        vfs_pid,
+        FS_CLIENT_VA_PM,
+        client_hpa,
+        CMD_WRITE,
+        "/docs/hello.txt",
+        text2.len() as u32,
+    );
+    let r2 = fs_req(
+        vfs_pid,
+        FS_CLIENT_VA_PM,
+        client_hpa,
+        CMD_READ,
+        "/docs/hello.txt",
+        0,
+    );
     if r2.0 != 0 || !fs_data_eq(client_hpa, r2.1 as usize, text2) {
         putstr("[sos-services] service-pm: PANIC: FS lorefs overwrite roundtrip mismatch, spin\n");
         loop {}
@@ -3752,9 +3880,30 @@ fn fs_scenario() {
     // rm 往返（写新文件 → rm → read → ENOENT 结构化）。
     let text3 = b"to-remove";
     fs_write_data(client_hpa, text3);
-    fs_req_check(vfs_pid, FS_CLIENT_VA_PM, client_hpa, CMD_WRITE, "/rm-me.txt", text3.len() as u32);
-    fs_req_check(vfs_pid, FS_CLIENT_VA_PM, client_hpa, CMD_RM, "/rm-me.txt", 0);
-    let r3 = fs_req(vfs_pid, FS_CLIENT_VA_PM, client_hpa, CMD_READ, "/rm-me.txt", 0);
+    fs_req_check(
+        vfs_pid,
+        FS_CLIENT_VA_PM,
+        client_hpa,
+        CMD_WRITE,
+        "/rm-me.txt",
+        text3.len() as u32,
+    );
+    fs_req_check(
+        vfs_pid,
+        FS_CLIENT_VA_PM,
+        client_hpa,
+        CMD_RM,
+        "/rm-me.txt",
+        0,
+    );
+    let r3 = fs_req(
+        vfs_pid,
+        FS_CLIENT_VA_PM,
+        client_hpa,
+        CMD_READ,
+        "/rm-me.txt",
+        0,
+    );
     if r3.0 != ERR_NOENT {
         putstr("[sos-services] service-pm: PANIC: FS lorefs rm roundtrip mismatch (err ");
         putdec(r3.0 as usize);
@@ -3767,8 +3916,22 @@ fn fs_scenario() {
     fs_req_check(vfs_pid, FS_CLIENT_VA_PM, client_hpa, CMD_MKDIR, "/tmp/d", 0);
     let text4 = b"tmpfs-bytes";
     fs_write_data(client_hpa, text4);
-    fs_req_check(vfs_pid, FS_CLIENT_VA_PM, client_hpa, CMD_WRITE, "/tmp/d/f", text4.len() as u32);
-    let r4 = fs_req(vfs_pid, FS_CLIENT_VA_PM, client_hpa, CMD_READ, "/tmp/d/f", 0);
+    fs_req_check(
+        vfs_pid,
+        FS_CLIENT_VA_PM,
+        client_hpa,
+        CMD_WRITE,
+        "/tmp/d/f",
+        text4.len() as u32,
+    );
+    let r4 = fs_req(
+        vfs_pid,
+        FS_CLIENT_VA_PM,
+        client_hpa,
+        CMD_READ,
+        "/tmp/d/f",
+        0,
+    );
     if r4.0 != 0 || !fs_data_eq(client_hpa, r4.1 as usize, text4) {
         putstr("[sos-services] service-pm: PANIC: FS tmpfs read roundtrip mismatch, spin\n");
         loop {}
@@ -3779,7 +3942,14 @@ fn fs_scenario() {
         loop {}
     }
     fs_req_check(vfs_pid, FS_CLIENT_VA_PM, client_hpa, CMD_RM, "/tmp/d/f", 0);
-    let r5 = fs_req(vfs_pid, FS_CLIENT_VA_PM, client_hpa, CMD_READ, "/tmp/d/f", 0);
+    let r5 = fs_req(
+        vfs_pid,
+        FS_CLIENT_VA_PM,
+        client_hpa,
+        CMD_READ,
+        "/tmp/d/f",
+        0,
+    );
     if r5.0 != ERR_NOENT {
         putstr("[sos-services] service-pm: PANIC: FS tmpfs rm roundtrip mismatch, spin\n");
         loop {}
@@ -3788,7 +3958,14 @@ fn fs_scenario() {
     // 15872——超上限会被协议层 InvalidArg 拒绝而非 ENOSPC，实测修正）→
     // 结构化 ENOSPC（vfs 证据行）。
     fs_fill_data(client_hpa, 12000, 0xEE);
-    let r6 = fs_req(vfs_pid, FS_CLIENT_VA_PM, client_hpa, CMD_WRITE, "/tmp/big", 12000);
+    let r6 = fs_req(
+        vfs_pid,
+        FS_CLIENT_VA_PM,
+        client_hpa,
+        CMD_WRITE,
+        "/tmp/big",
+        12000,
+    );
     if r6.0 != ERR_NOSPC {
         putstr("[sos-services] service-pm: PANIC: FS tmpfs ENOSPC mismatch (err ");
         putdec(r6.0 as usize);
@@ -3798,7 +3975,14 @@ fn fs_scenario() {
     putstr("[sos-services] service-pm: FS tmpfs roundtrip ok: mkdir/write/read byte-exact/ls/rm -> ENOENT + ENOSPC structured (arena 8KiB bounded, not silent)\n");
 
     // ④′ FS-FAT：/disk README + LFN + EROFS + ls / 含 disk/
-    let rd = fs_req(vfs_pid, FS_CLIENT_VA_PM, client_hpa, CMD_READ, "/disk/README.TXT", 0);
+    let rd = fs_req(
+        vfs_pid,
+        FS_CLIENT_VA_PM,
+        client_hpa,
+        CMD_READ,
+        "/disk/README.TXT",
+        0,
+    );
     if rd.0 != 0 || !fs_data_contains(client_hpa, rd.1 as usize, b"ScriptOS /disk FAT32 sample") {
         putstr("[sos-services] service-pm: PANIC: FS fatfs README mismatch, spin\n");
         loop {}
@@ -3812,7 +3996,14 @@ fn fs_scenario() {
         loop {}
     }
     fs_write_data(client_hpa, b"x");
-    let wr = fs_req(vfs_pid, FS_CLIENT_VA_PM, client_hpa, CMD_WRITE, "/disk/x", 1);
+    let wr = fs_req(
+        vfs_pid,
+        FS_CLIENT_VA_PM,
+        client_hpa,
+        CMD_WRITE,
+        "/disk/x",
+        1,
+    );
     if wr.0 != 0 {
         putstr("[sos-services] service-pm: PANIC: FS fatfs write /disk/x failed (err ");
         putdec(wr.0 as usize);
@@ -3840,14 +4031,42 @@ fn fs_scenario() {
     }
     let text5 = b"post-snapshot";
     fs_write_data(client_hpa, text5);
-    fs_req_check(vfs_pid, FS_CLIENT_VA_PM, client_hpa, CMD_WRITE, "/after-snap.txt", text5.len() as u32);
-    fs_req_check(vfs_pid, FS_CLIENT_VA_PM, client_hpa, CMD_ROLLBACK, "main", 0);
-    let r7 = fs_req(vfs_pid, FS_CLIENT_VA_PM, client_hpa, CMD_READ, "/after-snap.txt", 0);
+    fs_req_check(
+        vfs_pid,
+        FS_CLIENT_VA_PM,
+        client_hpa,
+        CMD_WRITE,
+        "/after-snap.txt",
+        text5.len() as u32,
+    );
+    fs_req_check(
+        vfs_pid,
+        FS_CLIENT_VA_PM,
+        client_hpa,
+        CMD_ROLLBACK,
+        "main",
+        0,
+    );
+    let r7 = fs_req(
+        vfs_pid,
+        FS_CLIENT_VA_PM,
+        client_hpa,
+        CMD_READ,
+        "/after-snap.txt",
+        0,
+    );
     if r7.0 != ERR_NOENT {
         putstr("[sos-services] service-pm: PANIC: FS rollback vanish mismatch, spin\n");
         loop {}
     }
-    let r8 = fs_req(vfs_pid, FS_CLIENT_VA_PM, client_hpa, CMD_READ, "/docs/hello.txt", 0);
+    let r8 = fs_req(
+        vfs_pid,
+        FS_CLIENT_VA_PM,
+        client_hpa,
+        CMD_READ,
+        "/docs/hello.txt",
+        0,
+    );
     if r8.0 != 0 || !fs_data_eq(client_hpa, r8.1 as usize, text2) {
         putstr("[sos-services] service-pm: PANIC: FS rollback byte-exact restore mismatch, spin\n");
         loop {}
@@ -3904,7 +4123,10 @@ fn fs_scenario() {
         putstr("[sos-services] service-pm: PANIC: FS rogue DIE send failed, spin\n");
         loop {}
     }
-    fs_probe_exit(rogue, "rogue exited (DIE protocol, watch cleared — no death record)");
+    fs_probe_exit(
+        rogue,
+        "rogue exited (DIE protocol, watch cleared — no death record)",
+    );
 
     // ⑦ vfs CMD_SHUTDOWN → 退出协议证据（watch 批准前清除 → exit granted
     //    → death 行 watcher none——协议退出零死亡记录，F1b 路径）→ 区块归还。
@@ -3921,7 +4143,10 @@ fn fs_scenario() {
     putstr(") — pm exit protocol follows\n");
     let _req = fs_wait_msg(is_exit_request_of(vfs_pid));
     exit_protocol_steps(vfs_pid);
-    fs_probe_exit(vfs_pid, "vfs exited (pm protocol exit, watch cleared before grant — no death record)");
+    fs_probe_exit(
+        vfs_pid,
+        "vfs exited (pm protocol exit, watch cleared before grant — no death record)",
+    );
 
     // ⑧ 客户端区块归还 + FS OK。区块账（见头注释）：归还后占用 = P1 +
     //    store 3 + blk W 1 = 5；blk 退出协议（pending 中）释放后 = 4。
@@ -3998,7 +4223,9 @@ fn ws_scenario() {
     let (e0, _) = syscall::workspace(WS_OP_STATUS as usize, 7, 0);
     let (e1, _) = syscall::workspace(WS_OP_DESTROY as usize, 9, 0);
     if e0 != Error::InvalidArg || e1 != Error::InvalidArg {
-        putstr("[sos-services] service-pm: PANIC: W1 out-of-range negatives not InvalidArg, spin\n");
+        putstr(
+            "[sos-services] service-pm: PANIC: W1 out-of-range negatives not InvalidArg, spin\n",
+        );
         loop {}
     }
     putstr("[sos-services] service-pm: W1 ws status id 7 / destroy id 9 -> InvalidArg (out of range / not occupied)\n");
@@ -4164,7 +4391,14 @@ fn ws_rotation_window() {
 /// 内的映射 VA——FS 场景 = FS_CLIENT_VA_PM；M2 /bin 填充 = BIN_FILL_VA_PM、
 /// exec READ = APP_VA_PM 镜像块）、内容已由调用方写 DATA 区 → 请求
 /// （cmd + hpa + 布局参数）→ 等回复。返回 (err, val0, val1)。
-fn fs_req(vfs_pid: usize, client_va: usize, client_hpa: usize, cmd: u8, path: &str, data_len: u32) -> (u32, u64, u64) {
+fn fs_req(
+    vfs_pid: usize,
+    client_va: usize,
+    client_hpa: usize,
+    cmd: u8,
+    path: &str,
+    data_len: u32,
+) -> (u32, u64, u64) {
     // path → PATH_OFF（客户端区块）。
     // SAFETY：客户端区块已映射本进程（R|W），单 hart 顺序执行。
     unsafe {
@@ -4188,11 +4422,22 @@ fn fs_req(vfs_pid: usize, client_va: usize, client_hpa: usize, cmd: u8, path: &s
         loop {}
     }
     let reply = fs_wait_msg(is_vfs_reply_of(vfs_pid, cmd));
-    (payload_u32(&reply, 4), payload_u64(&reply, 8), payload_u64(&reply, 16))
+    (
+        payload_u32(&reply, 4),
+        payload_u64(&reply, 8),
+        payload_u64(&reply, 16),
+    )
 }
 
 /// vfs 请求 + err==0 断言（失败 → PANIC spin，禁止静默）。
-fn fs_req_check(vfs_pid: usize, client_va: usize, client_hpa: usize, cmd: u8, path: &str, data_len: u32) -> (u64, u64) {
+fn fs_req_check(
+    vfs_pid: usize,
+    client_va: usize,
+    client_hpa: usize,
+    cmd: u8,
+    path: &str,
+    data_len: u32,
+) -> (u64, u64) {
     let (err, v0, v1) = fs_req(vfs_pid, client_va, client_hpa, cmd, path, data_len);
     if err != 0 {
         putstr("[sos-services] service-pm: PANIC: FS req failed (cmd ");
@@ -4237,7 +4482,8 @@ fn fs_data_eq(client_hpa: usize, n: usize, expect: &[u8]) -> bool {
     // SAFETY：客户端区块已映射本进程。
     unsafe {
         for i in 0..n {
-            if core::ptr::read_volatile((FS_CLIENT_VA_PM + DATA_OFF + i) as *const u8) != expect[i] {
+            if core::ptr::read_volatile((FS_CLIENT_VA_PM + DATA_OFF + i) as *const u8) != expect[i]
+            {
                 return false;
             }
         }
@@ -4255,7 +4501,9 @@ fn fs_data_contains(client_hpa: usize, n: usize, needle: &[u8]) -> bool {
     unsafe {
         'outer: for i in 0..=(n - needle.len()) {
             for (j, nb) in needle.iter().enumerate() {
-                if core::ptr::read_volatile((FS_CLIENT_VA_PM + DATA_OFF + i + j) as *const u8) != *nb {
+                if core::ptr::read_volatile((FS_CLIENT_VA_PM + DATA_OFF + i + j) as *const u8)
+                    != *nb
+                {
                     continue 'outer;
                 }
             }
@@ -4348,9 +4596,7 @@ fn is_vfs_reply_of(vfs_pid: usize, cmd: u8) -> impl Fn(&Message) -> bool {
 
 /// FS rogue 结果判别（sender == rogue 且 RESULT 魔数）。
 fn is_fs_rogue_result(rogue: usize) -> impl Fn(&Message) -> bool {
-    move |m: &Message| {
-        m.sender as usize == rogue && payload_u32(m, 0) == FS_ROGUE_RESULT_MAGIC
-    }
+    move |m: &Message| m.sender as usize == rogue && payload_u32(m, 0) == FS_ROGUE_RESULT_MAGIC
 }
 
 /// FS 存活探针等进程死亡（j_filler_exit 同款模式，独立日志行）。
@@ -4853,10 +5099,21 @@ fn j_mm_alloc(va: usize) -> usize {
         loop {}
     }
     let reply = j_wait_msg(is_mm_reply_of(CMD_ALLOC));
-    let reply_err = u32::from_le_bytes([reply.payload[4], reply.payload[5], reply.payload[6], reply.payload[7]]);
+    let reply_err = u32::from_le_bytes([
+        reply.payload[4],
+        reply.payload[5],
+        reply.payload[6],
+        reply.payload[7],
+    ]);
     let hpa = u64::from_le_bytes([
-        reply.payload[16], reply.payload[17], reply.payload[18], reply.payload[19],
-        reply.payload[20], reply.payload[21], reply.payload[22], reply.payload[23],
+        reply.payload[16],
+        reply.payload[17],
+        reply.payload[18],
+        reply.payload[19],
+        reply.payload[20],
+        reply.payload[21],
+        reply.payload[22],
+        reply.payload[23],
     ]) as usize;
     if !quiet() {
         putstr("[sos-services] service-pm: J MM alloc -> HPA ");
@@ -4888,7 +5145,12 @@ fn j_mm_free(hpa: usize) -> bool {
         loop {}
     }
     let reply = j_wait_msg(is_mm_reply_of(CMD_FREE));
-    let reply_err = u32::from_le_bytes([reply.payload[4], reply.payload[5], reply.payload[6], reply.payload[7]]);
+    let reply_err = u32::from_le_bytes([
+        reply.payload[4],
+        reply.payload[5],
+        reply.payload[6],
+        reply.payload[7],
+    ]);
     if !quiet() {
         putstr("[sos-services] service-pm: J MM free -> HPA ");
         puthex(hpa);
@@ -5090,7 +5352,9 @@ fn handle_run(sender: usize, msg: &Message) {
         fresh
     };
     if !quiet() && argv_len > 0 {
-        putstr("[sos-services] service-pm: J run: argv block written to app block off 0x1F000 (argc ");
+        putstr(
+            "[sos-services] service-pm: J run: argv block written to app block off 0x1F000 (argc ",
+        );
         putdec(argc);
         putstr(", shared-block data plane ->pm->app, D52");
         if reuse {
@@ -5115,10 +5379,21 @@ fn handle_run(sender: usize, msg: &Message) {
         loop {}
     }
     let reply = j_wait_msg(is_launch_reply);
-    let reply_err = u32::from_le_bytes([reply.payload[4], reply.payload[5], reply.payload[6], reply.payload[7]]);
+    let reply_err = u32::from_le_bytes([
+        reply.payload[4],
+        reply.payload[5],
+        reply.payload[6],
+        reply.payload[7],
+    ]);
     let pid = u64::from_le_bytes([
-        reply.payload[8], reply.payload[9], reply.payload[10], reply.payload[11],
-        reply.payload[12], reply.payload[13], reply.payload[14], reply.payload[15],
+        reply.payload[8],
+        reply.payload[9],
+        reply.payload[10],
+        reply.payload[11],
+        reply.payload[12],
+        reply.payload[13],
+        reply.payload[14],
+        reply.payload[15],
     ]) as usize;
     if reply_err != 0 || pid == 0 {
         putstr("[sos-services] service-pm: PANIC: J launch failed (err ");
@@ -5450,10 +5725,21 @@ fn g_mm_alloc(va: usize, label: &str) -> usize {
         loop {}
     }
     let reply = wait_msg(is_mm_reply_of(CMD_ALLOC));
-    let reply_err = u32::from_le_bytes([reply.payload[4], reply.payload[5], reply.payload[6], reply.payload[7]]);
+    let reply_err = u32::from_le_bytes([
+        reply.payload[4],
+        reply.payload[5],
+        reply.payload[6],
+        reply.payload[7],
+    ]);
     let hpa = u64::from_le_bytes([
-        reply.payload[16], reply.payload[17], reply.payload[18], reply.payload[19],
-        reply.payload[20], reply.payload[21], reply.payload[22], reply.payload[23],
+        reply.payload[16],
+        reply.payload[17],
+        reply.payload[18],
+        reply.payload[19],
+        reply.payload[20],
+        reply.payload[21],
+        reply.payload[22],
+        reply.payload[23],
     ]) as usize;
     if !quiet() {
         putstr("[sos-services] service-pm: G MM alloc (");
@@ -5538,7 +5824,12 @@ fn g_commit_blob(data_hpa: usize) -> [u8; 32] {
         loop {}
     }
     let reply = g_wait_msg(is_store_reply_of(CMD_COMMIT));
-    let reply_err = u32::from_le_bytes([reply.payload[4], reply.payload[5], reply.payload[6], reply.payload[7]]);
+    let reply_err = u32::from_le_bytes([
+        reply.payload[4],
+        reply.payload[5],
+        reply.payload[6],
+        reply.payload[7],
+    ]);
     if reply_err != ERR_SUCCESS {
         putstr("[sos-services] service-pm: PANIC: G commit failed err ");
         putdec(reply_err as usize);
@@ -5604,10 +5895,21 @@ fn g_bot_round(bot: usize, rev: &[u8; 32]) -> (u32, u64) {
         loop {}
     }
     let result = g_wait_msg(is_bot_result(bot));
-    let err = u32::from_le_bytes([result.payload[4], result.payload[5], result.payload[6], result.payload[7]]);
+    let err = u32::from_le_bytes([
+        result.payload[4],
+        result.payload[5],
+        result.payload[6],
+        result.payload[7],
+    ]);
     let val0 = u64::from_le_bytes([
-        result.payload[8], result.payload[9], result.payload[10], result.payload[11],
-        result.payload[12], result.payload[13], result.payload[14], result.payload[15],
+        result.payload[8],
+        result.payload[9],
+        result.payload[10],
+        result.payload[11],
+        result.payload[12],
+        result.payload[13],
+        result.payload[14],
+        result.payload[15],
     ]);
     (err, val0)
 }
@@ -5676,14 +5978,31 @@ fn is_store_reply_of(cmd: u8) -> impl Fn(&Message) -> bool {
 
 /// 命令 1：创建进程（协议布局见 lib.rs protocol 与 p1.S 注释互指）。
 fn handle_create(sender: usize, req: &Message) {
-    let size = u32::from_le_bytes([req.payload[4], req.payload[5], req.payload[6], req.payload[7]]) as usize;
+    let size = u32::from_le_bytes([
+        req.payload[4],
+        req.payload[5],
+        req.payload[6],
+        req.payload[7],
+    ]) as usize;
     let hpa = u64::from_le_bytes([
-        req.payload[8], req.payload[9], req.payload[10], req.payload[11],
-        req.payload[12], req.payload[13], req.payload[14], req.payload[15],
+        req.payload[8],
+        req.payload[9],
+        req.payload[10],
+        req.payload[11],
+        req.payload[12],
+        req.payload[13],
+        req.payload[14],
+        req.payload[15],
     ]) as usize;
     let va = u64::from_le_bytes([
-        req.payload[16], req.payload[17], req.payload[18], req.payload[19],
-        req.payload[20], req.payload[21], req.payload[22], req.payload[23],
+        req.payload[16],
+        req.payload[17],
+        req.payload[18],
+        req.payload[19],
+        req.payload[20],
+        req.payload[21],
+        req.payload[22],
+        req.payload[23],
     ]) as usize;
     putstr("[sos-services] service-pm: create request from pid ");
     putdec(sender);

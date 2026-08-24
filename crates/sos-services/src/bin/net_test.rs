@@ -33,7 +33,7 @@ use shared::{Error, Message};
 use sos_services::console::{putdec, putstr};
 use sos_services::net_protocol::{
     APP_GO_MAGIC, APP_RESULT_MAGIC, APP_RX_OFF, APP_TX_OFF, CMD_METRICS, CMD_RECV, CMD_SEND,
-    ERR_NOT_READY, ERR_SUCCESS, FRAME_LEN, FRAMES_PER_ROUND, NET_PID,
+    ERR_NOT_READY, ERR_SUCCESS, FRAMES_PER_ROUND, FRAME_LEN, NET_PID,
 };
 use sos_services::pm_protocol::PM_PID;
 use sos_services::protocol::CMD_EXIT_REQUEST;
@@ -209,8 +209,7 @@ fn round_recv(i: usize) -> bool {
         let mut req = Message::new();
         req.payload[0] = CMD_RECV;
         req.payload[4..12].copy_from_slice(&0u64.to_le_bytes()); // HPA（R7 忽略）
-        req.payload[12..16]
-            .copy_from_slice(&((APP_RX_OFF + i * FRAME_LEN) as u32).to_le_bytes());
+        req.payload[12..16].copy_from_slice(&((APP_RX_OFF + i * FRAME_LEN) as u32).to_le_bytes());
         req.payload[16..20].copy_from_slice(&(FRAME_LEN as u32).to_le_bytes());
         let err = syscall::ipc_send(NET_PID, &req);
         if err != Error::Success {

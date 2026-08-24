@@ -79,7 +79,10 @@ impl QueueSnapshot {
     /// 从 ws 表拷贝值快照。这是本决策点唯一读全局表的地方。
     pub fn capture() -> Self {
         let raw = workspace::snapshot();
-        let mut entries = [QueueEntry { handle: usize::MAX, runnable: false }; SNAP_CAP];
+        let mut entries = [QueueEntry {
+            handle: usize::MAX,
+            runnable: false,
+        }; SNAP_CAP];
         let mut len = 0;
         for h in raw {
             if h == usize::MAX {
@@ -89,7 +92,10 @@ impl QueueSnapshot {
                 Some(c) => c.state.is_live() && !c.idle,
                 None => false,
             };
-            entries[len] = QueueEntry { handle: h, runnable };
+            entries[len] = QueueEntry {
+                handle: h,
+                runnable,
+            };
             len += 1;
         }
         QueueSnapshot {
@@ -333,12 +339,22 @@ mod tests {
     use super::*;
 
     fn snap(handles: &[usize], run: &[bool]) -> QueueSnapshot {
-        let mut entries = [QueueEntry { handle: usize::MAX, runnable: false }; SNAP_CAP];
+        let mut entries = [QueueEntry {
+            handle: usize::MAX,
+            runnable: false,
+        }; SNAP_CAP];
         let len = handles.len();
         for i in 0..len {
-            entries[i] = QueueEntry { handle: handles[i], runnable: run[i] };
+            entries[i] = QueueEntry {
+                handle: handles[i],
+                runnable: run[i],
+            };
         }
-        QueueSnapshot { entries, len, fg: None }
+        QueueSnapshot {
+            entries,
+            len,
+            fg: None,
+        }
     }
 
     #[test]

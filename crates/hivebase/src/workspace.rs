@@ -69,6 +69,7 @@ use core::cell::UnsafeCell;
 
 use crate::console::{putdec, puthex, putstr};
 use crate::context::{current_guest_ptr, GuestState};
+use shared::device_gateway::WorkspaceResourceIdentity;
 
 // 探针镜像（context.rs global_asm 嵌入的独立 section；create 时 memcpy）。
 extern "C" {
@@ -126,6 +127,8 @@ const WS_FREE: usize = usize::MAX;
 struct WsSlot {
     /// guest 表句柄（WS_FREE = 未用）。
     handle: usize,
+    /// 资源身份代际；0 表示耗尽退役，不能重新注册。
+    generation: u32,
 }
 
 /// 单 hart 固件全局（与 lifecycle/alloc 相同并发论证：非 pub、单 hart
@@ -137,7 +140,12 @@ struct WsTable(UnsafeCell<[WsSlot; WS_MAX]>);
 /// R1 (c) hart0 独占（S2 经决策 hart RPC）。
 unsafe impl Sync for WsTable {}
 
-static WS: WsTable = WsTable(UnsafeCell::new([WsSlot { handle: WS_FREE }; WS_MAX]));
+static WS: WsTable = WsTable(UnsafeCell::new(
+    [WsSlot {
+        handle: WS_FREE,
+        generation: 1,
+    }; WS_MAX],
+));
 
 /// W2-FIX：per-ws-id 交互标志（内核装配域 guest = 交互、动态探针 =
 /// 非交互）。ws_switch 三重校验第 (c) 项；release() 清除。
@@ -255,9 +263,7 @@ pub fn current_ws_id() -> Option<usize> {
             // SAFETY：单 hart trap 上下文顺序执行；仅指针比对，无跨界借用。
             unsafe {
                 if let Some(c) = crate::lifecycle::ctx_mut(h) {
-                    if (c as *mut crate::context::GuestContext as usize)
-                        == current_guest_ptr()
-                    {
+                    if (c as *mut crate::context::GuestContext as usize) == current_guest_ptr() {
                         return Some(id);
                     }
                 }
@@ -267,11 +273,47 @@ pub fn current_ws_id() -> Option<usize> {
     None
 }
 
+/// 当前 guest 的 HiveBase resource identity。主体只能从活动 GuestContext 反查，
+/// gateway 不接受 guest 寄存器自报 workspace/generation。
+#[allow(dead_code)]
+pub fn current_resource_identity() -> Option<WorkspaceResourceIdentity> {
+    resource_identity(current_ws_id()?)
+}
+
+#[allow(dead_code)]
+pub fn resource_identity(ws_id: usize) -> Option<WorkspaceResourceIdentity> {
+    if ws_id >= WS_MAX {
+        return None;
+    }
+    // SAFETY：单 hart trap/decision gate 内只读 workspace 表。
+    unsafe {
+        let slot = (&*WS.0.get())[ws_id];
+        if slot.handle == WS_FREE || slot.generation == 0 {
+            None
+        } else {
+            WorkspaceResourceIdentity::new(ws_id as u32, slot.generation)
+        }
+    }
+}
+
+fn slot_available(ws_id: usize) -> bool {
+    if ws_id >= WS_MAX {
+        return false;
+    }
+    // SAFETY：单 hart顺序模型。
+    unsafe {
+        let slot = (&*WS.0.get())[ws_id];
+        slot.handle == WS_FREE && slot.generation != 0
+    }
+}
+
 /// 固定注册（scenario：kernel guest = ws 0、B2 = ws 1）。
 pub fn register(ws_id: usize, handle: usize) {
     // SAFETY：单 hart 顺序执行（模块头注释）。
     unsafe {
-        (&mut *WS.0.get())[ws_id].handle = handle;
+        let slot = &mut (&mut *WS.0.get())[ws_id];
+        assert!(slot.handle == WS_FREE && slot.generation != 0);
+        slot.handle = handle;
     }
 }
 
@@ -308,7 +350,9 @@ fn handle_of(ws_id: usize) -> Option<usize> {
 fn release(ws_id: usize) {
     // SAFETY：单 hart 顺序执行。
     unsafe {
-        (&mut *WS.0.get())[ws_id].handle = WS_FREE;
+        let slot = &mut (&mut *WS.0.get())[ws_id];
+        slot.handle = WS_FREE;
+        slot.generation = slot.generation.checked_add(1).unwrap_or(0);
         (&mut *INTERACTIVE.0.get())[ws_id] = false;
     }
 }
@@ -395,6 +439,9 @@ fn ws_switch(id: usize) -> (usize, usize) {
 fn ensure_workspace_b(from_boot: bool) -> Option<usize> {
     if let Some(h) = handle_of(1) {
         return Some(h);
+    }
+    if !slot_available(1) {
+        return None;
     }
     match crate::lifecycle::create_workspace_b_fixture("B2") {
         Ok(h) => {
@@ -536,7 +583,7 @@ fn ws_quota(id: usize) -> (usize, usize) {
 /// NoSpace 结构化拒绝。
 fn ws_create() -> (usize, usize) {
     // 第一个空闲 ws id（first-fit；0/1 已固定注册）。
-    let ws_id = match (0..WS_MAX).find(|&i| handle_of(i).is_none()) {
+    let ws_id = match (0..WS_MAX).find(|&i| slot_available(i)) {
         Some(i) => i,
         None => {
             putstr("[hivebase] ws op: create DENIED: ws id space exhausted (NoSpace)\n");
@@ -616,7 +663,9 @@ fn ws_destroy(id: usize) -> (usize, usize) {
 /// destroy 无日志实现（restart 复用；失败时不打印——由调用方打印）。
 fn ws_destroy_impl(id: usize) -> Result<(), usize> {
     if id == 0 {
-        putstr("[hivebase] ws op: destroy id 0 DENIED: kernel guest is not destroyable (InvalidArg)\n");
+        putstr(
+            "[hivebase] ws op: destroy id 0 DENIED: kernel guest is not destroyable (InvalidArg)\n",
+        );
         return Err(ERR_INVALID_ARG);
     }
     let handle = handle_of(id).ok_or(ERR_INVALID_ARG)?;
@@ -646,7 +695,9 @@ fn ws_destroy_impl(id: usize) -> Result<(), usize> {
 /// InvalidArg；创建资源耗尽 → NoSpace。
 fn ws_restart(id: usize) -> (usize, usize) {
     if id == 0 {
-        putstr("[hivebase] ws op: restart id 0 DENIED: kernel guest is not restartable (InvalidArg)\n");
+        putstr(
+            "[hivebase] ws op: restart id 0 DENIED: kernel guest is not restartable (InvalidArg)\n",
+        );
         return (ERR_INVALID_ARG, 0);
     }
     if id >= WS_MAX {
@@ -737,7 +788,9 @@ fn ws_grow(id: usize, units: usize) -> (usize, usize) {
     }
     let units_n = extra / WS_REGION_SIZE;
     let extra_n = unsafe {
-        crate::lifecycle::ctx_mut(handle).map(|c| c.extra_n as usize).unwrap_or(0)
+        crate::lifecycle::ctx_mut(handle)
+            .map(|c| c.extra_n as usize)
+            .unwrap_or(0)
     };
     if extra_n + units_n > 16 {
         putstr("[hivebase] ws op: grow id ");

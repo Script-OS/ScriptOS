@@ -36,13 +36,12 @@ global_asm!(include_str!("../../entry.S"));
 use shared::{Error, Message};
 use sos_services::console::{putdec, puthex, putstr};
 use sos_services::mm_protocol::{
-    BLOCK_VA, CMD_ALLOC, CMD_FREE, CMD_MAP, CMD_PING, CMD_RECLAIM, CMD_SHUTDOWN, PERM_RW,
-    POOL_SIZE,
+    BLOCK_VA, CMD_ALLOC, CMD_FREE, CMD_MAP, CMD_PING, CMD_RECLAIM, CMD_SHUTDOWN, PERM_RW, POOL_SIZE,
 };
 use sos_services::pm_protocol::PM_PID;
 use sos_services::protocol::CMD_EXIT_REQUEST;
-use sos_services::syscall;
 use sos_services::quiet;
+use sos_services::syscall;
 
 /// 区块池（D34：固定 6 块，2MiB 对齐、内核 guest 区域内。F1 D44 + 裁决
 /// 2026-08-14：6→8 块——新增 2 块为「死亡镜像复用」：下标 6 =
@@ -135,7 +134,9 @@ pub extern "C" fn rust_main() -> ! {
                 req.payload[0] = CMD_EXIT_REQUEST;
                 let send_err = syscall::ipc_send(PM_PID, &req);
                 if !quiet() {
-                    putstr("[sos-services] service-mm: exit_request sent to service-pm (pid 1), err ");
+                    putstr(
+                        "[sos-services] service-mm: exit_request sent to service-pm (pid 1), err ",
+                    );
                     putdec(send_err as usize);
                     putstr("\n");
                 }
@@ -199,8 +200,14 @@ fn wait_exit_approval() -> ! {
 /// 可见、不静默。合法 VA 原样透传内核 map_block（内核侧同样校验）。
 fn handle_alloc(sender: usize, msg: &Message) {
     let va_raw = u64::from_le_bytes([
-        msg.payload[8], msg.payload[9], msg.payload[10], msg.payload[11],
-        msg.payload[12], msg.payload[13], msg.payload[14], msg.payload[15],
+        msg.payload[8],
+        msg.payload[9],
+        msg.payload[10],
+        msg.payload[11],
+        msg.payload[12],
+        msg.payload[13],
+        msg.payload[14],
+        msg.payload[15],
     ]) as usize;
     let va = if va_raw >= 0x4000_0000 && va_raw < 0x8000_0000 && va_raw % 0x20_0000 == 0 {
         va_raw
@@ -255,8 +262,14 @@ fn handle_alloc(sender: usize, msg: &Message) {
 /// 置空闲 → 清 owner → 回复。D2 语义不变（P1 的块 VA 恰为默认 0x50000000）。
 fn handle_free(sender: usize, msg: &Message) {
     let hpa = u64::from_le_bytes([
-        msg.payload[4], msg.payload[5], msg.payload[6], msg.payload[7],
-        msg.payload[8], msg.payload[9], msg.payload[10], msg.payload[11],
+        msg.payload[4],
+        msg.payload[5],
+        msg.payload[6],
+        msg.payload[7],
+        msg.payload[8],
+        msg.payload[9],
+        msg.payload[10],
+        msg.payload[11],
     ]) as usize;
     let idx = BLOCK_POOL.iter().position(|b| *b == hpa);
     match idx {
@@ -309,16 +322,34 @@ fn handle_free(sender: usize, msg: &Message) {
 /// 允许池内 HPA 且映射进请求方自己的根，不跨进程写入。
 fn handle_map(sender: usize, msg: &Message) {
     let hpa = u64::from_le_bytes([
-        msg.payload[4], msg.payload[5], msg.payload[6], msg.payload[7],
-        msg.payload[8], msg.payload[9], msg.payload[10], msg.payload[11],
+        msg.payload[4],
+        msg.payload[5],
+        msg.payload[6],
+        msg.payload[7],
+        msg.payload[8],
+        msg.payload[9],
+        msg.payload[10],
+        msg.payload[11],
     ]) as usize;
     let va = u64::from_le_bytes([
-        msg.payload[12], msg.payload[13], msg.payload[14], msg.payload[15],
-        msg.payload[16], msg.payload[17], msg.payload[18], msg.payload[19],
+        msg.payload[12],
+        msg.payload[13],
+        msg.payload[14],
+        msg.payload[15],
+        msg.payload[16],
+        msg.payload[17],
+        msg.payload[18],
+        msg.payload[19],
     ]) as usize;
     let perm = u64::from_le_bytes([
-        msg.payload[20], msg.payload[21], msg.payload[22], msg.payload[23],
-        msg.payload[24], msg.payload[25], msg.payload[26], msg.payload[27],
+        msg.payload[20],
+        msg.payload[21],
+        msg.payload[22],
+        msg.payload[23],
+        msg.payload[24],
+        msg.payload[25],
+        msg.payload[26],
+        msg.payload[27],
     ]) as usize;
     if !BLOCK_POOL.contains(&hpa) {
         putstr("[sos-services] service-mm: map block ");
@@ -349,8 +380,14 @@ fn handle_map(sender: usize, msg: &Message) {
 /// 区块回收步（退出服务的账本修正统一走本命令）。
 fn handle_reclaim(sender: usize, msg: &Message) {
     let pid = u64::from_le_bytes([
-        msg.payload[4], msg.payload[5], msg.payload[6], msg.payload[7],
-        msg.payload[8], msg.payload[9], msg.payload[10], msg.payload[11],
+        msg.payload[4],
+        msg.payload[5],
+        msg.payload[6],
+        msg.payload[7],
+        msg.payload[8],
+        msg.payload[9],
+        msg.payload[10],
+        msg.payload[11],
     ]) as usize;
     let mut freed = 0usize;
     for i in 0..POOL_SIZE {

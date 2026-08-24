@@ -15,7 +15,9 @@ global_asm!(include_str!("../../entry.S"));
 #[cfg(target_arch = "riscv64")]
 use apps::client;
 #[cfg(target_arch = "riscv64")]
-use apps::cmd::{arg, argc, count_lines, exit_protocol, exit_protocol_status, parse_opts, ParseOptsErr};
+use apps::cmd::{
+    arg, argc, count_lines, exit_protocol, exit_protocol_status, parse_opts, ParseOptsErr,
+};
 #[cfg(target_arch = "riscv64")]
 use sos_services::console::{putdec, putstr};
 #[cfg(target_arch = "riscv64")]
@@ -100,9 +102,8 @@ pub extern "C" fn rust_main() -> ! {
         while off < total {
             let chunk = (total - off).min(tmp.len());
             for j in 0..chunk {
-                tmp[j] = unsafe {
-                    core::ptr::read_volatile((client::DATA_VA + off + j) as *const u8)
-                };
+                tmp[j] =
+                    unsafe { core::ptr::read_volatile((client::DATA_VA + off + j) as *const u8) };
             }
             lines += count_lines(&tmp[..chunk]);
             off += chunk;

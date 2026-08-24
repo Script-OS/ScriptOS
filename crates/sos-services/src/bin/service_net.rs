@@ -43,7 +43,8 @@ global_asm!(include_str!("../../net_entry.S"));
 
 use net::channel::{Channel, ChannelError, ChannelMetrics};
 use net::simulated::SimulatedChannel;
-use net::virtio::{VirtioChannel, VIRTIO_MMIO_BASE};use shared::{Error, Message};
+use net::virtio::{VirtioChannel, VIRTIO_MMIO_BASE};
+use shared::{Error, Message};
 use sos_services::console::{putdec, puthex, puthex_bytes, putstr};
 use sos_services::net_protocol::{
     CHANNEL_SIMULATED, CHANNEL_VIRTIO, CMD_METRICS, CMD_RECV, CMD_SEND, CMD_SHUTDOWN, CMD_SWITCH,
@@ -52,9 +53,9 @@ use sos_services::net_protocol::{
 };
 use sos_services::pm_protocol::PM_PID;
 use sos_services::protocol::CMD_EXIT_REQUEST;
+use sos_services::quiet;
 use sos_services::reg_protocol::CMD_REGISTER;
 use sos_services::syscall;
-use sos_services::quiet;
 
 /// IPC-REG 的 well-known pid（注册目标）。
 const IP_PID: usize = 3;
@@ -296,7 +297,9 @@ pub extern "C" fn rust_main() -> ! {
                 req.payload[0] = CMD_EXIT_REQUEST;
                 let send_err = syscall::ipc_send(PM_PID, &req);
                 if !quiet() {
-                    putstr("[sos-services] service-net: exit_request sent to service-pm (pid 1), err ");
+                    putstr(
+                        "[sos-services] service-net: exit_request sent to service-pm (pid 1), err ",
+                    );
                     putdec(send_err as usize);
                     putstr("\n");
                 }
@@ -428,9 +431,13 @@ fn handle_send(msg: &Message) {
                 putstr(" used_idx=");
                 putdec(unsafe { core::ptr::read_volatile((dma + 0x906) as *const u16) } as usize);
                 putstr(" pfn_readback=");
-                putdec(unsafe { core::ptr::read_volatile((VIRTIO_MMIO_BASE + 7 * 0x1000 + 0x40) as *const u32) } as usize);
+                putdec(unsafe {
+                    core::ptr::read_volatile((VIRTIO_MMIO_BASE + 7 * 0x1000 + 0x40) as *const u32)
+                } as usize);
                 putstr(" dev_status=");
-                putdec(unsafe { core::ptr::read_volatile((VIRTIO_MMIO_BASE + 7 * 0x1000 + 0x70) as *const u32) } as usize);
+                putdec(unsafe {
+                    core::ptr::read_volatile((VIRTIO_MMIO_BASE + 7 * 0x1000 + 0x70) as *const u32)
+                } as usize);
                 putstr("\n");
             }
             map_err(e)

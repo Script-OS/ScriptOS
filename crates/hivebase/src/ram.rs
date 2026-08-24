@@ -1,205 +1,73 @@
-//! PT-1：从 FDT 发现硬件 RAM。不改映射、不建帧池。
+//! D121 RAM inventory evidence plus the explicitly transitional contiguous-runtime check.
 //!
-//! rustsbi 把 DTB 指针放在 payload a1（opaque）。本固件实测也会把
-//! patched dtb 放在 0x80070000。解析失败则 fallback 0x80000000+256MiB
-//! 并打标——禁止把 fallback 假装成发现。
+//! This module publishes no second RAM database. `platform::PlatformInventory` remains the sole
+//! fact set, and `frames` consumes every enabled RAM range directly. The coverage check below
+//! exists only to prove that the frozen pre-C7 fixed-address runtime still fits enabled RAM.
 
 use crate::console::{putdec, puthex, putstr};
+use crate::platform::{PlatformInventory, RangeKind};
 
-const FDT_MAGIC: u32 = 0xd00d_feed;
-const FDT_BEGIN_NODE: u32 = 1;
-const FDT_END_NODE: u32 = 2;
-const FDT_PROP: u32 = 3;
-const FDT_NOP: u32 = 4;
-const FDT_END: u32 = 9;
-const FDT_HDR_LEN: usize = 40;
-const FALLBACK_BASE: usize = 0x8000_0000;
-const FALLBACK_SIZE: usize = 256 * 1024 * 1024;
-const RUSTSBI_DTB_HINT: usize = 0x8007_0000;
+pub fn adopt(inventory: &PlatformInventory) -> Result<(), ()> {
+    let range = inventory.first_enabled_ram().ok_or(())?;
+    let base = usize::try_from(range.base).map_err(|_| ())?;
+    let size = usize::try_from(range.bytes).map_err(|_| ())?;
+    base.checked_add(size).ok_or(())?;
 
-/// 发现结果（PT-2 起消费；PT-1 只打印）。
-#[derive(Clone, Copy)]
-pub struct RamMap {
-    pub base: usize,
-    pub size: usize,
-    pub via_dtb: bool,
-}
+    // Keep the frozen pre-C7 QEMU evidence anchor truthful while its harness remains the only
+    // end-to-end regression path.  The source is the D121 inventory; this is not a fallback or a
+    // second discovery path.
+    putstr("[hivebase] PT-1 ram: ");
+    puthex(base);
+    putstr("..");
+    puthex(base + size);
+    putstr(" (");
+    putdec(size >> 20);
+    putstr(" MiB) via D121 inventory\n");
 
-static mut DISCOVERED: RamMap = RamMap {
-    base: FALLBACK_BASE,
-    size: FALLBACK_SIZE,
-    via_dtb: false,
-};
-
-pub fn discovered() -> RamMap {
-    // SAFETY：单 hart 启动期写一次，之后只读。
-    unsafe { DISCOVERED }
-}
-
-/// 在 `alloc::init` 之前调用。
-pub fn discover(opaque: usize) {
-    let mut map = RamMap {
-        base: FALLBACK_BASE,
-        size: FALLBACK_SIZE,
-        via_dtb: false,
-    };
-    if let Some((b, s)) = try_fdt(opaque) {
-        map = RamMap {
-            base: b,
-            size: s,
-            via_dtb: true,
-        };
-    } else if opaque != RUSTSBI_DTB_HINT {
-        if let Some((b, s)) = try_fdt(RUSTSBI_DTB_HINT) {
-            map = RamMap {
-                base: b,
-                size: s,
-                via_dtb: true,
-            };
+    putstr("[hivebase] D121 RAM inventory: ");
+    let mut enabled_ranges = 0usize;
+    let mut enabled_bytes = 0u64;
+    for range in inventory.ranges() {
+        if range.kind == RangeKind::Ram && range.enabled {
+            let range_base = usize::try_from(range.base).map_err(|_| ())?;
+            let range_bytes = usize::try_from(range.bytes).map_err(|_| ())?;
+            range_base.checked_add(range_bytes).ok_or(())?;
+            enabled_ranges += 1;
+            enabled_bytes = enabled_bytes.checked_add(range.bytes).ok_or(())?;
         }
     }
-    unsafe {
-        DISCOVERED = map;
-    }
-    let map = discovered();
-    putstr("[hivebase] PT-1 ram: ");
-    puthex(map.base);
+    putdec(enabled_ranges);
+    putstr(" enabled range(s), ");
+    putdec((enabled_bytes >> 20) as usize);
+    putstr(" MiB total; legacy allocator adapter uses ");
+    puthex(base);
     putstr("..");
-    puthex(map.base.wrapping_add(map.size));
-    putstr(" (");
-    putdec(map.size >> 20);
-    putstr(" MiB) via ");
-    putstr(if map.via_dtb { "dtb" } else { "fallback" });
+    puthex(base + size);
     putstr("\n");
-    let cov = map.base <= crate::alloc::REGION_ALLOC_BASE
-        && map.base.wrapping_add(map.size) >= crate::alloc::REGION_ALLOC_END;
-    putstr("[hivebase] PT-1 vs region: ");
+
+    let covered = inventory.ranges().iter().any(|range| {
+        if range.kind != RangeKind::Ram || !range.enabled {
+            return false;
+        }
+        let Ok(range_base) = usize::try_from(range.base) else {
+            return false;
+        };
+        let Ok(range_bytes) = usize::try_from(range.bytes) else {
+            return false;
+        };
+        range_base <= crate::alloc::REGION_ALLOC_BASE
+            && range_base
+                .checked_add(range_bytes)
+                .is_some_and(|end| end >= crate::alloc::REGION_ALLOC_END)
+    });
+    putstr("[hivebase] PT-1 legacy region: ");
     puthex(crate::alloc::REGION_ALLOC_BASE);
     putstr("..");
     puthex(crate::alloc::REGION_ALLOC_END);
-    putstr(if cov {
-        " covered by discovered RAM\n"
+    putstr(if covered {
+        " covered by inventory RAM\n"
     } else {
-        " NOT covered (allocator still static — PT-2)\n"
+        " NOT covered\n"
     });
-}
-
-fn try_fdt(addr: usize) -> Option<(usize, usize)> {
-    if addr == 0 || addr < 0x8000_0000 || addr >= 0x9000_0000 {
-        return None;
-    }
-    // SAFETY：候选地址在 QEMU RAM 窗口内；magic 不符立即返回。
-    let hdr = unsafe { core::slice::from_raw_parts(addr as *const u8, FDT_HDR_LEN) };
-    if be32(hdr, 0)? != FDT_MAGIC {
-        return None;
-    }
-    let totalsize = be32(hdr, 4)? as usize;
-    if totalsize < FDT_HDR_LEN || totalsize > 2 * 1024 * 1024 {
-        return None;
-    }
-    let off_struct = be32(hdr, 8)? as usize;
-    let off_strings = be32(hdr, 12)? as usize;
-    if off_struct >= totalsize || off_strings >= totalsize {
-        return None;
-    }
-    let blob = unsafe { core::slice::from_raw_parts(addr as *const u8, totalsize) };
-    parse_memory_reg(blob, off_struct, off_strings)
-}
-
-fn parse_memory_reg(blob: &[u8], off_struct: usize, off_strings: usize) -> Option<(usize, usize)> {
-    let mut i = off_struct;
-    let mut addr_cells: u32 = 2;
-    let mut size_cells: u32 = 2;
-    let mut depth: u32 = 0;
-    let mut in_memory = false;
-    let mut mem_base: Option<usize> = None;
-    let mut mem_size: Option<usize> = None;
-    let mut steps = 0u32;
-    while i + 4 <= blob.len() && steps < 4096 {
-        steps += 1;
-        let token = be32(blob, i)?;
-        i += 4;
-        match token {
-            FDT_BEGIN_NODE => {
-                let name = cstr_at(blob, i)?;
-                in_memory = name == "memory" || name.starts_with("memory@");
-                i = align4(i + name.len() + 1);
-                depth = depth.saturating_add(1);
-            }
-            FDT_END_NODE => {
-                in_memory = false;
-                depth = depth.saturating_sub(1);
-            }
-            FDT_NOP => {}
-            FDT_END => break,
-            FDT_PROP => {
-                let plen = be32(blob, i)? as usize;
-                let nameoff = be32(blob, i + 4)? as usize;
-                i += 8;
-                if i.checked_add(plen)? > blob.len() {
-                    return None;
-                }
-                let pname = cstr_at(blob, off_strings.saturating_add(nameoff)).unwrap_or("");
-                let data = &blob[i..i + plen];
-                if depth == 1 && pname == "#address-cells" && plen == 4 {
-                    addr_cells = be32(data, 0).unwrap_or(2);
-                }
-                if depth == 1 && pname == "#size-cells" && plen == 4 {
-                    size_cells = be32(data, 0).unwrap_or(2);
-                }
-                if in_memory && pname == "reg" {
-                    if let Some((b, s)) = parse_reg(data, addr_cells, size_cells) {
-                        mem_base = Some(b);
-                        mem_size = Some(s);
-                    }
-                }
-                i = align4(i + plen);
-            }
-            _ => return None,
-        }
-    }
-    match (mem_base, mem_size) {
-        (Some(b), Some(s)) if s >= 2 * 1024 * 1024 => Some((b, s)),
-        _ => None,
-    }
-}
-
-fn parse_reg(data: &[u8], addr_cells: u32, size_cells: u32) -> Option<(usize, usize)> {
-    let ac = addr_cells as usize;
-    let sc = size_cells as usize;
-    let need = (ac + sc).saturating_mul(4);
-    if need == 0 || data.len() < need {
-        return None;
-    }
-    Some((read_cells(data, 0, ac)?, read_cells(data, ac * 4, sc)?))
-}
-
-fn read_cells(data: &[u8], off: usize, cells: usize) -> Option<usize> {
-    if cells == 0 || cells > 2 {
-        return None;
-    }
-    let mut v = 0usize;
-    for c in 0..cells {
-        v = v.checked_shl(32)?;
-        v |= be32(data, off + c * 4)? as usize;
-    }
-    Some(v)
-}
-
-fn be32(buf: &[u8], off: usize) -> Option<u32> {
-    let b = buf.get(off..off + 4)?;
-    Some(u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
-}
-
-fn cstr_at(buf: &[u8], off: usize) -> Option<&str> {
-    if off >= buf.len() {
-        return None;
-    }
-    let rest = &buf[off..];
-    let n = rest.iter().position(|&c| c == 0)?;
-    core::str::from_utf8(&rest[..n]).ok()
-}
-
-fn align4(x: usize) -> usize {
-    (x + 3) & !3
+    covered.then_some(()).ok_or(())
 }

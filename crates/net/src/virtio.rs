@@ -403,7 +403,7 @@ impl VirtioChannel {
         dma_write32(self.dma_va, off + 4, (buf_hpa >> 32) as u32);
         dma_write32(self.dma_va, off + 8, total as u32);
         dma_write32(self.dma_va, off + 12, 0); // flags = 0（只读描述符）
-        // avail 环：ring[idx % cap] = idx；idx += 1
+                                               // avail 环：ring[idx % cap] = idx；idx += 1
         let avail_idx = dma_read16(self.dma_va, AVAIL_TX_OFF + 2);
         dma_write16(
             self.dma_va,
@@ -546,8 +546,8 @@ mod tests {
         assert_eq!(dma_read16(va, AVAIL_TX_OFF), 0); // flags
         assert_eq!(dma_read16(va, AVAIL_TX_OFF + 2), 1); // idx
         assert_eq!(dma_read16(va, AVAIL_TX_OFF + 4), 0); // ring[0]
-        // virtio_net_hdr 全零（10B）+ 帧字节已拷入 TX 缓冲池
-        // SAFETY：va 为 fake_dma 堆缓冲。
+                                                         // virtio_net_hdr 全零（10B）+ 帧字节已拷入 TX 缓冲池
+                                                         // SAFETY：va 为 fake_dma 堆缓冲。
         let buf_va = va + TX_BUFS_OFF;
         let hdr0 = unsafe { core::ptr::read_volatile(buf_va as *const u8) };
         let byte0 = unsafe { core::ptr::read_volatile((buf_va + NET_HDR_LEN) as *const u8) };

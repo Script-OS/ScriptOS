@@ -41,15 +41,14 @@
 
 use security::Deadline;
 use shared::kernel_abi::{
-    decode_request, CapInvokeRequest, CurrentExecutionRequest, DecodedKernelRequest, HandleType,
-    KernelStatus, TrapRequestWords, WaitControlRequest,
+    decode_request, CapInvokeRequest, CurrentExecutionRequest, DecodedKernelRequest, KernelStatus,
+    TrapRequestWords, WaitControlRequest,
 };
 use shared::{
     SYSCALL_GETCHAR, SYSCALL_IPC_RECV, SYSCALL_IPC_SEND, SYSCALL_MAP_BLOCK, SYSCALL_PRINT,
     SYSCALL_PROCESS_CREATE, SYSCALL_PROCESS_EXIT, SYSCALL_TIME, SYSCALL_UNMAP_BLOCK, SYSCALL_WATCH,
     SYSCALL_WORKSPACE, SYSCALL_YIELD,
 };
-use sos_kernel::capability::ObjectRef;
 use sos_kernel::lifecycle::{
     dispatch_formal_cap_invoke, dispatch_formal_current_execution, FormalExecutionResult,
 };
@@ -115,7 +114,8 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
             // 此前真正 Waiting 的 Thread 各入 Ready 一次，结果写入该
             // Thread 自己的 kernel-owned TrapFrame）。旧世界无 formal wait，
             // 本调用无状态变化（确定性 O(Thread) 扫描）。
-            expire_due_and_deliver(proc::wait_core());
+            // SAFETY：timer trap 持有唯一的单 hart trap/lifecycle gate。
+            expire_due_and_deliver(unsafe { proc::wait_core() });
             // Task K（NORMAL）：C1/C2 证据行与 timer tick/switch 行 = 场景
             // 噪音类（NORMAL 下 P1/P2 静默、无交替输出，证据文案失真），
             // 源头抑制；PANIC/fatal/死亡记录/SRST 行保持可见。
@@ -550,12 +550,19 @@ fn formal_dispatch(cur_thread: usize, cur_process: usize) -> usize {
 /// capability 层。
 fn formal_cap_invoke(cur_thread: usize, cur_process: usize, request: CapInvokeRequest) -> usize {
     let now = production_now();
+    let caller = match proc::process_object_ref(cur_process) {
+        Some(process) => process,
+        None => return formal_failure(cur_thread, KernelStatus::InvalidHandle),
+    };
     // SAFETY：单 hart trap 临界区 = Process authority gate。
     let table = unsafe { &mut proc::process_mut(cur_process).handles };
     let words = dispatch_formal_cap_invoke(
-        proc::life_authority(),
+        // SAFETY：formal trap 分发全程持有唯一单 hart lifecycle gate；三个
+        // authority 是互不重叠的 statics，caller table 是 exact Process 槽。
+        unsafe { proc::life_authority() },
+        caller,
         table,
-        proc::object_authority(),
+        unsafe { proc::object_authority() },
         request,
         now,
     );
@@ -582,12 +589,15 @@ fn formal_wait_control(
         None => return formal_failure(cur_thread, KernelStatus::InvalidHandle),
     };
     let outcome = {
-        let waits = proc::wait_core();
+        // SAFETY：本 wait transaction 持有唯一单 hart trap/lifecycle gate。
+        let waits = unsafe { proc::wait_core() };
         // SAFETY：单 hart trap 临界区。
         let table = unsafe { &proc::process_mut(cur_process).handles };
         match prepare_wait_many(
             table,
-            proc::object_authority(),
+            // SAFETY：OBJECT_AUTHORITY 与 WaitCore/Process table 不重叠，且由
+            // 同一 trap gate 独占。
+            unsafe { proc::object_authority() },
             waits,
             thread,
             request,
@@ -619,7 +629,8 @@ fn formal_wait_control(
         Outcome::Blocked => {
             // docs/architecture/kernel/process-thread-and-scheduling.md §2.21.8 到期竞态：编程前先就地 expire--SBI set_timer 转发会清
             // pending VSTIP，已到期未取走的唤醒不能依赖下一次中断。
-            expire_due_and_deliver(proc::wait_core());
+            // SAFETY：仍处于同一 trap/lifecycle gate，先前 waits 引用已结束。
+            expire_due_and_deliver(unsafe { proc::wait_core() });
             match proc::next_ready_thread(cur_thread) {
                 Some(next) => {
                     program_timer_earliest();
@@ -630,7 +641,8 @@ fn formal_wait_control(
                     // ready-empty = 事件驱动系统正常状态（docs/architecture/kernel/process-thread-and-scheduling.md §2.21.8）：读最近
                     // 合法 wait deadline 编程 timer，进入 kernel-owned idle
                     // context（WFI；不在 trap 临界区内等待）。
-                    match proc::wait_core().next_deadline() {
+                    // SAFETY：同一 trap/lifecycle gate 内的短只读投影。
+                    match unsafe { proc::wait_core() }.next_deadline() {
                         Ok(Some(deadline)) => ecall_set_timer(deadline.ticks as usize),
                         _ => {}
                     }
@@ -648,12 +660,17 @@ fn formal_wait_control(
 /// scheduler 切下一 Ready Thread；ready-empty 进入 kernel-owned idle（WFI）。
 fn formal_current_execution(cur_thread: usize, request: CurrentExecutionRequest) -> usize {
     let cur_process = proc::current_process();
-    // ScriptOsNative 进程的槽 generation 与 authority 同步（StartCommit 发布
-    // 时写入 statics），据此构造 authority 的 Process ObjectRef。
-    let generation = unsafe { proc::process_mut(cur_process).generation };
-    let process_ref = ObjectRef::new(HandleType::Process, cur_process as u32, generation)
+    let process_ref = proc::process_object_ref(cur_process)
         .expect("live production process generation must be non-zero");
-    match dispatch_formal_current_execution(proc::life_authority(), process_ref, request) {
+    match dispatch_formal_current_execution(
+        // SAFETY：current-execution trap 持有唯一 lifecycle gate；两个
+        // authority 是互不重叠的 statics。
+        unsafe { proc::life_authority() },
+        unsafe { proc::object_authority() },
+        unsafe { proc::wait_core() },
+        process_ref,
+        request,
+    ) {
         FormalExecutionResult::Yield => {
             let ctx = unsafe { proc::thread_frame_mut(cur_thread) };
             ctx.regs[10] = KernelStatus::Success as usize;
@@ -727,7 +744,8 @@ fn expire_due_and_deliver(waits: &mut proc::ProductionWaitCore) {
 /// 旧世界无 formal wait 时与 TIME_SLICE 编程逐字等价。
 fn program_timer_earliest() {
     let next_slice = csr::rdtime() + TIME_SLICE;
-    let target = match proc::wait_core().next_deadline() {
+    // SAFETY：timer programming 只在唯一单 hart kernel gate 内调用。
+    let target = match unsafe { proc::wait_core() }.next_deadline() {
         Ok(Some(deadline)) if (deadline.ticks as usize) < next_slice => deadline.ticks as usize,
         _ => next_slice,
     };
@@ -764,7 +782,8 @@ extern "C" fn idle_main() -> ! {
         }
         // 应答 VSTIP（VS 写 sip bit6 -> 硬件清 hvip.VSTIP）。
         csr::write_sip(sip & !(1 << 6));
-        expire_due_and_deliver(proc::wait_core());
+        // SAFETY：idle wake 重新进入唯一单 hart kernel gate 后访问。
+        expire_due_and_deliver(unsafe { proc::wait_core() });
         match proc::next_ready_thread(proc::MAX_THREADS - 1) {
             Some(thread) => {
                 // 回用户态前编程 min(下一时间片, 最早 deadline)。
@@ -794,7 +813,8 @@ extern "C" fn idle_main() -> ! {
             }
             None => {
                 // 仍无 Ready：重编程最近 deadline 后继续 idle。
-                match proc::wait_core().next_deadline() {
+                // SAFETY：scheduler/idle 决策持有唯一单 hart kernel gate。
+                match unsafe { proc::wait_core() }.next_deadline() {
                     Ok(Some(deadline)) => ecall_set_timer(deadline.ticks as usize),
                     _ => {}
                 }

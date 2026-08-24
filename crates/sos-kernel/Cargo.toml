@@ -14,6 +14,9 @@ security = { path = "../security" }
 # no_std 接入（default-features=false）；只用于 StartFact 审计 digest，不做
 # 运行时授权判断。
 blake3 = { version = "1.8", default-features = false }
+# PAGER-1 FaultReply capability authenticator：认证标签比较必须使用明确的
+# no_std constant-time primitive，不能依赖优化器保留手写 XOR 循环的时序。
+constant_time_eq = { version = "0.4", default-features = false }
 
 [dev-dependencies]
 # C2-C：host 测试的 sealed-layout fixture 由 SYSTEM MM 的布局生成器产出

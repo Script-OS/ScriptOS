@@ -111,6 +111,7 @@ name = "hivebase"
 version = "0.1.0"
 dependencies = [
  "sbi-rt",
+ "shared",
 ]
 
 [[package]]
@@ -182,6 +183,7 @@ name = "sos-kernel"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "constant_time_eq",
  "security",
  "shared",
  "sos-services",
@@ -191,6 +193,7 @@ dependencies = [
 name = "sos-services"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "fs",
  "lore-store",
  "mem",

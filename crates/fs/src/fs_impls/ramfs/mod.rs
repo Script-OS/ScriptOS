@@ -125,7 +125,13 @@ impl RamFs {
     }
 
     /// Arena-full vs node-full, for service ENOSPC 文案。
-    pub fn write_bytes(&self, idx: usize, offset: u32, data: &[u8], cap: usize) -> Result<usize, RamWriteErr> {
+    pub fn write_bytes(
+        &self,
+        idx: usize,
+        offset: u32,
+        data: &[u8],
+        cap: usize,
+    ) -> Result<usize, RamWriteErr> {
         let mut g = self.inner.borrow_mut();
         if g.nodes[idx].is_dir {
             return Err(RamWriteErr::IsDir);
@@ -246,7 +252,11 @@ impl FileOps for RamInode {
             if n.used && n.parent as usize == self.idx && n.name_len > 0 {
                 out.push((
                     String::from(n.name_str()),
-                    if n.is_dir { NodeKind::Dir } else { NodeKind::File },
+                    if n.is_dir {
+                        NodeKind::Dir
+                    } else {
+                        NodeKind::File
+                    },
                 ));
             }
         }
@@ -307,7 +317,11 @@ impl Inode for RamInode {
             return Err(VfsError::AlreadyExists);
         }
         let mut g = self.inner.borrow_mut();
-        let i = g.nodes.iter().position(|n| !n.used).ok_or(VfsError::NoSpace)?;
+        let i = g
+            .nodes
+            .iter()
+            .position(|n| !n.used)
+            .ok_or(VfsError::NoSpace)?;
         let mut nm = [0u8; NAME_MAX];
         nm[..name.len()].copy_from_slice(name.as_bytes());
         let clock = g.clock;
@@ -397,7 +411,10 @@ mod tests {
             let name = alloc::format!("n{i}");
             r.create(&name, NodeKind::File).unwrap();
         }
-        assert!(matches!(r.create("overflow", NodeKind::File), Err(VfsError::NoSpace)));
+        assert!(matches!(
+            r.create("overflow", NodeKind::File),
+            Err(VfsError::NoSpace)
+        ));
     }
 
     #[test]
@@ -418,7 +435,10 @@ mod tests {
         let f = r.create("note.txt", NodeKind::File).unwrap();
         f.write_at(0, b"hello").unwrap();
         let mut buf = [0u8; 8];
-        let n = walk(&fs, "/note.txt").unwrap().read_at(0, &mut buf).unwrap();
+        let n = walk(&fs, "/note.txt")
+            .unwrap()
+            .read_at(0, &mut buf)
+            .unwrap();
         assert_eq!(&buf[..n], b"hello");
         assert_eq!(walk(&fs, "/note.txt").unwrap().mtime(), 42);
     }

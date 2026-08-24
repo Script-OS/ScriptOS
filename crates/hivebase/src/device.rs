@@ -1,0 +1,1905 @@
+//! HiveBase physical-device 与 lease 的 bounded authority。
+//!
+//! 本模块不理解 kernel Process/AddressSpace，也不接受 workspace 自报。production gateway
+//! 必须先由 [`crate::workspace::current_resource_identity`] 从活动 guest 推导主体，再调用这里。
+//! 设备实际寄存器区只保存在 private resource spec 中；跨层 grant 只公开 window ceiling。
+
+#![allow(dead_code)]
+
+use crate::platform::{NodeId, PlatformInventory, RangeKind, ResourceKind};
+use core::cell::UnsafeCell;
+use shared::device_gateway::{
+    DeviceApertureId, DeviceClass, DeviceGatewayFunction, DeviceGatewayOperationId,
+    DeviceGatewayStatus, DeviceLeaseId, DeviceMmioApertureGrant, DeviceMmioUnmapReceipt,
+    DeviceWindowGrant, DmaBackingPinGrant, DmaBackingPinId, DmaBackingUnpinGrant, DmaIsolation,
+    PhysicalDeviceId, PhysicalDeviceLeaseGrant, PhysicalDeviceStoppedGrant,
+    WorkspaceResourceIdentity, DEVICE_PAGE_BYTES, DEVICE_WINDOW_LIMIT,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeviceAuthorityError {
+    InvalidSpec,
+    InvalidDevice,
+    InvalidLease,
+    StaleOperation,
+    AlreadyLeased,
+    WrongState,
+    ResourceExhausted,
+    GenerationRetired,
+}
+
+/// 平台发现阶段写入的私有 physical window。`host_page_start` 永不进入 grant。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DeviceResourceWindow {
+    pub index: u16,
+    pub host_page_start: u64,
+    pub page_count: u32,
+    pub writable: bool,
+}
+
+impl DeviceResourceWindow {
+    pub fn new(index: u16, host_page_start: u64, page_count: u32, writable: bool) -> Option<Self> {
+        if page_count == 0
+            || host_page_start % DEVICE_PAGE_BYTES != 0
+            || (page_count as u64)
+                .checked_mul(DEVICE_PAGE_BYTES)
+                .and_then(|bytes| host_page_start.checked_add(bytes))
+                .is_none()
+        {
+            None
+        } else {
+            Some(Self {
+                index,
+                host_page_start,
+                page_count,
+                writable,
+            })
+        }
+    }
+
+    const fn grant(self) -> DeviceWindowGrant {
+        match DeviceWindowGrant::new(self.index, self.page_count, self.writable) {
+            Some(grant) => grant,
+            None => unreachable!(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlatformDeviceSpec {
+    pub platform_node: u32,
+    pub class: DeviceClass,
+    pub isolation: DmaIsolation,
+    pub resource_revision: u64,
+    pub interface_revision: u32,
+    pub interrupt_source: Option<u32>,
+    pub windows: [Option<DeviceResourceWindow>; DEVICE_WINDOW_LIMIT],
+}
+
+impl PlatformDeviceSpec {
+    pub fn validate(self) -> Result<Self, DeviceAuthorityError> {
+        if self.platform_node == 0 || self.resource_revision == 0 || self.interface_revision == 0 {
+            return Err(DeviceAuthorityError::InvalidSpec);
+        }
+        let mut i = 0;
+        while i < self.windows.len() {
+            if let Some(window) = self.windows[i] {
+                let mut j = i + 1;
+                while j < self.windows.len() {
+                    if self.windows[j].is_some_and(|other| other.index == window.index) {
+                        return Err(DeviceAuthorityError::InvalidSpec);
+                    }
+                    j += 1;
+                }
+            }
+            i += 1;
+        }
+        Ok(self)
+    }
+
+    fn grants(self) -> [DeviceWindowGrant; DEVICE_WINDOW_LIMIT] {
+        let mut out = [DeviceWindowGrant::unused(); DEVICE_WINDOW_LIMIT];
+        let mut i = 0;
+        while i < self.windows.len() {
+            if let Some(window) = self.windows[i] {
+                out[i] = window.grant();
+            }
+            i += 1;
+        }
+        out
+    }
+}
+
+#[derive(Clone, Copy)]
+struct PhysicalRecord {
+    spec: PlatformDeviceSpec,
+    active_lease: Option<DeviceLeaseId>,
+    last_operation: u64,
+}
+
+#[derive(Clone, Copy)]
+enum PhysicalSlot {
+    Vacant {
+        next_generation: u32,
+    },
+    Live {
+        generation: u32,
+        record: PhysicalRecord,
+    },
+    Retired,
+}
+
+impl PhysicalSlot {
+    const fn fresh() -> Self {
+        Self::Vacant { next_generation: 1 }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct LeaseBinding {
+    physical_device: PhysicalDeviceId,
+    workspace: WorkspaceResourceIdentity,
+    lease_epoch: u64,
+    interface_revision: u32,
+    /// aperture map/unmap operation 的单调 floor。只在同一 decision-hart gate
+    /// 中、对应 operation 已成功保留后推进；释放 slot 后旧 lease generation
+    /// 不能复活该 floor。
+    last_aperture_operation: u64,
+}
+
+#[derive(Clone, Copy)]
+enum LeaseSlot {
+    Vacant {
+        next_generation: u32,
+    },
+    Prepared {
+        generation: u32,
+        operation: DeviceGatewayOperationId,
+        binding: LeaseBinding,
+    },
+    Live {
+        generation: u32,
+        acquire_operation: DeviceGatewayOperationId,
+        binding: LeaseBinding,
+    },
+    Revoking {
+        generation: u32,
+        binding: LeaseBinding,
+        revoke_operation: DeviceGatewayOperationId,
+    },
+    Revoked {
+        generation: u32,
+        binding: LeaseBinding,
+        revoke_operation: DeviceGatewayOperationId,
+    },
+    Retired,
+}
+
+impl LeaseSlot {
+    const fn fresh() -> Self {
+        Self::Vacant { next_generation: 1 }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PreparedDeviceLease {
+    pub lease: DeviceLeaseId,
+    pub operation: DeviceGatewayOperationId,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PrepareLeaseOutcome {
+    Prepared(PreparedDeviceLease),
+    AlreadyCommitted(PhysicalDeviceLeaseGrant),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DeviceRevokeTicket {
+    pub lease: DeviceLeaseId,
+    pub operation: DeviceGatewayOperationId,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ResolvedMmioSource {
+    lease: DeviceLeaseId,
+    lease_epoch: u64,
+    workspace: WorkspaceResourceIdentity,
+    host_page_start: u64,
+    page_count: u32,
+    writable: bool,
+}
+
+/// G-stage backend 的最小事务接口。prepare 可以预留页表/ledger 资源但不得
+/// 发布有效 PTE；成功后 commit/abort 必须不可失败。unmap 同样先全量
+/// preflight，再在 commit 中清 PTE、执行 hfence.gvma，之后才返回 receipt。
+pub trait GStageMmioBackend {
+    fn prepare_map(
+        &mut self,
+        aperture: DeviceApertureId,
+        workspace: WorkspaceResourceIdentity,
+        gpa_base: u64,
+        host_page_start: u64,
+        page_count: u32,
+        writable: bool,
+    ) -> Result<(), DeviceAuthorityError>;
+    fn commit_map(&mut self, aperture: DeviceApertureId);
+    fn abort_map(&mut self, aperture: DeviceApertureId);
+    fn preflight_unmap(&self, aperture: DeviceApertureId) -> Result<(), DeviceAuthorityError>;
+    fn commit_unmap(&mut self, aperture: DeviceApertureId);
+}
+
+/// 每个 workspace 私有的 guest-physical MMIO aperture profile。它是 BootGeneration
+/// resource profile 的机制输入，不从 VU 请求取得。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DeviceGpaApertureProfile {
+    start: u64,
+    end: u64,
+}
+
+impl DeviceGpaApertureProfile {
+    pub const fn new(start: u64, end: u64) -> Option<Self> {
+        if start == 0
+            || start % DEVICE_PAGE_BYTES != 0
+            || end % DEVICE_PAGE_BYTES != 0
+            || start >= end
+        {
+            None
+        } else {
+            Some(Self { start, end })
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct MmioApertureRecord {
+    aperture: DeviceApertureId,
+    lease: DeviceLeaseId,
+    lease_epoch: u64,
+    workspace: WorkspaceResourceIdentity,
+    operation: DeviceGatewayOperationId,
+    window_index: u16,
+    window_offset: u64,
+    host_page_start: u64,
+    gpa_base: u64,
+    page_count: u32,
+    writable: bool,
+}
+
+impl MmioApertureRecord {
+    fn grant(self) -> DeviceMmioApertureGrant {
+        DeviceMmioApertureGrant::new(
+            self.aperture,
+            self.lease,
+            self.lease_epoch,
+            self.workspace,
+            self.operation,
+            self.gpa_base,
+            self.page_count,
+            self.writable,
+        )
+        .expect("validated aperture record must form a grant")
+    }
+
+    fn bytes(self) -> u64 {
+        self.page_count as u64 * DEVICE_PAGE_BYTES
+    }
+}
+
+#[derive(Clone, Copy)]
+enum MmioApertureSlot {
+    Vacant {
+        next_generation: u32,
+    },
+    Prepared(MmioApertureRecord),
+    Live(MmioApertureRecord),
+    Unmapped {
+        record: MmioApertureRecord,
+        receipt: DeviceMmioUnmapReceipt,
+    },
+    /// 幂等 terminal tombstone；不再占 guest/host physical range，但保留到同一受信 caller
+    /// 已开始更高 operation 时才允许 slot generation 推进。
+    Aborted(MmioApertureRecord),
+    Released {
+        record: MmioApertureRecord,
+        receipt: DeviceMmioUnmapReceipt,
+    },
+    Retired,
+}
+
+impl MmioApertureSlot {
+    const fn fresh() -> Self {
+        Self::Vacant { next_generation: 1 }
+    }
+
+    const fn active_record(self) -> Option<MmioApertureRecord> {
+        match self {
+            Self::Prepared(record) | Self::Live(record) | Self::Unmapped { record, .. } => {
+                Some(record)
+            }
+            Self::Vacant { .. } | Self::Aborted(_) | Self::Released { .. } | Self::Retired => None,
+        }
+    }
+
+    const fn any_record(self) -> Option<MmioApertureRecord> {
+        match self {
+            Self::Prepared(record)
+            | Self::Live(record)
+            | Self::Unmapped { record, .. }
+            | Self::Aborted(record)
+            | Self::Released { record, .. } => Some(record),
+            Self::Vacant { .. } | Self::Retired => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PreparedMmioAperture {
+    pub aperture: DeviceApertureId,
+    pub operation: DeviceGatewayOperationId,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PrepareMmioApertureOutcome {
+    Prepared(PreparedMmioAperture),
+    AlreadyCommitted(DeviceMmioApertureGrant),
+}
+
+/// HiveBase 的 bounded MMIO aperture authority。guest-physical first-fit 只比较同一
+/// WorkspaceResourceIdentity；不同 workspace 的 G-stage 地址空间可以安全复用
+/// 同一 guest-physical 数值。host-physical address 只保存在 private record/backend，
+/// grant 永不携带。
+pub struct MmioApertureAuthority<const APERTURES: usize> {
+    profile: DeviceGpaApertureProfile,
+    slots: [MmioApertureSlot; APERTURES],
+}
+
+impl<const APERTURES: usize> MmioApertureAuthority<APERTURES> {
+    pub const fn new(profile: DeviceGpaApertureProfile) -> Self {
+        assert!(APERTURES <= u32::MAX as usize);
+        Self {
+            profile,
+            slots: [MmioApertureSlot::fresh(); APERTURES],
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn prepare<const DEVICES: usize, const LEASES: usize, B: GStageMmioBackend>(
+        &mut self,
+        devices: &mut PhysicalDeviceAuthority<DEVICES, LEASES>,
+        backend: &mut B,
+        lease: DeviceLeaseId,
+        workspace: WorkspaceResourceIdentity,
+        window_index: u16,
+        window_offset: u64,
+        length: u64,
+        writable: bool,
+        operation: DeviceGatewayOperationId,
+    ) -> Result<PrepareMmioApertureOutcome, DeviceAuthorityError> {
+        if let Some(existing) = self.slots.iter().find_map(|slot| match *slot {
+            MmioApertureSlot::Prepared(record) | MmioApertureSlot::Live(record)
+                if record.lease == lease && record.operation == operation =>
+            {
+                Some((*slot, record))
+            }
+            _ => None,
+        }) {
+            let (slot, record) = existing;
+            let exact = record.workspace == workspace
+                && record.window_index == window_index
+                && record.window_offset == window_offset
+                && record.bytes() == length
+                && record.writable == writable;
+            if !exact {
+                return Err(DeviceAuthorityError::StaleOperation);
+            }
+            return match slot {
+                MmioApertureSlot::Prepared(_) => {
+                    Ok(PrepareMmioApertureOutcome::Prepared(PreparedMmioAperture {
+                        aperture: record.aperture,
+                        operation,
+                    }))
+                }
+                MmioApertureSlot::Live(_) => {
+                    Ok(PrepareMmioApertureOutcome::AlreadyCommitted(record.grant()))
+                }
+                _ => unreachable!(),
+            };
+        }
+        if operation.raw() <= devices.aperture_operation_floor(lease)? {
+            return Err(DeviceAuthorityError::StaleOperation);
+        }
+        let source = devices.resolve_mmio_source(
+            lease,
+            workspace,
+            window_index,
+            window_offset,
+            length,
+            writable,
+        )?;
+        if self
+            .slots
+            .iter()
+            .filter_map(|slot| slot.active_record())
+            .any(|record| {
+                record.lease == lease
+                    && ranges_overlap_u64(
+                        record.host_page_start,
+                        record.bytes(),
+                        source.host_page_start,
+                        length,
+                    )
+            })
+        {
+            return Err(DeviceAuthorityError::AlreadyLeased);
+        }
+        let gpa_base = self.reserve_gpa(workspace, length)?;
+        let (slot, generation) = self.reserve_slot()?;
+        let aperture = DeviceApertureId::new(slot as u32, generation)
+            .ok_or(DeviceAuthorityError::GenerationRetired)?;
+        backend.prepare_map(
+            aperture,
+            workspace,
+            gpa_base,
+            source.host_page_start,
+            source.page_count,
+            writable,
+        )?;
+        let record = MmioApertureRecord {
+            aperture,
+            lease,
+            lease_epoch: source.lease_epoch,
+            workspace,
+            operation,
+            window_index,
+            window_offset,
+            host_page_start: source.host_page_start,
+            gpa_base,
+            page_count: source.page_count,
+            writable,
+        };
+        devices.commit_aperture_operation(lease, operation);
+        self.slots[slot] = MmioApertureSlot::Prepared(record);
+        Ok(PrepareMmioApertureOutcome::Prepared(PreparedMmioAperture {
+            aperture,
+            operation,
+        }))
+    }
+
+    pub fn commit<B: GStageMmioBackend>(
+        &mut self,
+        backend: &mut B,
+        prepared: PreparedMmioAperture,
+    ) -> Result<DeviceMmioApertureGrant, DeviceAuthorityError> {
+        let slot = self.locate(prepared.aperture)?;
+        match self.slots[slot] {
+            MmioApertureSlot::Prepared(record) if record.operation == prepared.operation => {
+                backend.commit_map(prepared.aperture);
+                self.slots[slot] = MmioApertureSlot::Live(record);
+                Ok(record.grant())
+            }
+            MmioApertureSlot::Live(record) if record.operation == prepared.operation => {
+                Ok(record.grant())
+            }
+            _ => Err(DeviceAuthorityError::WrongState),
+        }
+    }
+
+    pub fn abort<B: GStageMmioBackend>(
+        &mut self,
+        backend: &mut B,
+        prepared: PreparedMmioAperture,
+    ) -> Result<(), DeviceAuthorityError> {
+        let slot = self.locate(prepared.aperture)?;
+        match self.slots[slot] {
+            MmioApertureSlot::Prepared(record) if record.operation == prepared.operation => {
+                backend.abort_map(prepared.aperture);
+                self.slots[slot] = MmioApertureSlot::Aborted(record);
+                Ok(())
+            }
+            MmioApertureSlot::Aborted(record) if record.operation == prepared.operation => Ok(()),
+            _ => Err(DeviceAuthorityError::WrongState),
+        }
+    }
+
+    pub fn unmap<const DEVICES: usize, const LEASES: usize, B: GStageMmioBackend>(
+        &mut self,
+        devices: &mut PhysicalDeviceAuthority<DEVICES, LEASES>,
+        backend: &mut B,
+        aperture: DeviceApertureId,
+        operation: DeviceGatewayOperationId,
+    ) -> Result<DeviceMmioUnmapReceipt, DeviceAuthorityError> {
+        let slot = self.locate(aperture)?;
+        match self.slots[slot] {
+            MmioApertureSlot::Unmapped { record, receipt }
+                if record.aperture == aperture && receipt.unmap_operation() == operation =>
+            {
+                return Ok(receipt)
+            }
+            MmioApertureSlot::Released { record, receipt }
+                if record.aperture == aperture && receipt.unmap_operation() == operation =>
+            {
+                return Ok(receipt)
+            }
+            _ => {}
+        }
+        let record = match self.slots[slot] {
+            MmioApertureSlot::Live(record) => record,
+            _ => return Err(DeviceAuthorityError::WrongState),
+        };
+        if operation.raw() <= devices.aperture_operation_floor(record.lease)? {
+            return Err(DeviceAuthorityError::StaleOperation);
+        }
+        backend.preflight_unmap(aperture)?;
+        let receipt = DeviceMmioUnmapReceipt::new(
+            aperture,
+            record.lease,
+            record.lease_epoch,
+            record.operation,
+            operation,
+        )
+        .ok_or(DeviceAuthorityError::StaleOperation)?;
+        backend.commit_unmap(aperture);
+        devices.commit_aperture_operation(record.lease, operation);
+        self.slots[slot] = MmioApertureSlot::Unmapped { record, receipt };
+        Ok(receipt)
+    }
+
+    /// kernel 已持有 VsDetached token 后确认消费 HS receipt。Released tombstone
+    /// 让丢失回复的相同调用可幂等重试；只有更高 operation 开始时才可回收 slot。
+    pub fn release(&mut self, receipt: DeviceMmioUnmapReceipt) -> Result<(), DeviceAuthorityError> {
+        let slot = self.locate(receipt.aperture())?;
+        match self.slots[slot] {
+            MmioApertureSlot::Unmapped {
+                record,
+                receipt: found,
+            } if found == receipt
+                && record.lease == receipt.lease()
+                && record.lease_epoch == receipt.lease_epoch() =>
+            {
+                self.slots[slot] = MmioApertureSlot::Released { record, receipt };
+                Ok(())
+            }
+            MmioApertureSlot::Released { receipt: found, .. } if found == receipt => Ok(()),
+            _ => Err(DeviceAuthorityError::WrongState),
+        }
+    }
+
+    fn reserve_gpa(
+        &self,
+        workspace: WorkspaceResourceIdentity,
+        length: u64,
+    ) -> Result<u64, DeviceAuthorityError> {
+        if length == 0 || length % DEVICE_PAGE_BYTES != 0 {
+            return Err(DeviceAuthorityError::InvalidSpec);
+        }
+        let mut candidate = self.profile.start;
+        // 每轮至少越过一个有界 active record；APERTURES+1 次足以证明
+        // first-fit 或 exhaustion，不扫描整个 guest-physical 页数空间。
+        for _ in 0..=APERTURES {
+            let end = candidate
+                .checked_add(length)
+                .ok_or(DeviceAuthorityError::InvalidSpec)?;
+            if end > self.profile.end {
+                return Err(DeviceAuthorityError::ResourceExhausted);
+            }
+            let mut next = candidate;
+            for record in self.slots.iter().filter_map(|slot| slot.active_record()) {
+                if record.workspace == workspace
+                    && ranges_overlap_u64(candidate, length, record.gpa_base, record.bytes())
+                {
+                    next = next.max(
+                        record
+                            .gpa_base
+                            .checked_add(record.bytes())
+                            .ok_or(DeviceAuthorityError::InvalidSpec)?,
+                    );
+                }
+            }
+            if next == candidate {
+                return Ok(candidate);
+            }
+            candidate = next;
+        }
+        Err(DeviceAuthorityError::ResourceExhausted)
+    }
+
+    fn reserve_slot(&self) -> Result<(usize, u32), DeviceAuthorityError> {
+        if let Some((slot, generation)) =
+            self.slots
+                .iter()
+                .enumerate()
+                .find_map(|(slot, value)| match value {
+                    MmioApertureSlot::Vacant { next_generation } => Some((slot, *next_generation)),
+                    _ => None,
+                })
+        {
+            return Ok((slot, generation));
+        }
+        self.slots
+            .iter()
+            .enumerate()
+            .find_map(|(slot, value)| {
+                let generation = match value {
+                    MmioApertureSlot::Aborted(record)
+                    | MmioApertureSlot::Released { record, .. } => {
+                        record.aperture.generation().checked_add(1)?
+                    }
+                    _ => return None,
+                };
+                Some((slot, generation))
+            })
+            .ok_or(DeviceAuthorityError::ResourceExhausted)
+    }
+
+    fn locate(&self, aperture: DeviceApertureId) -> Result<usize, DeviceAuthorityError> {
+        let slot = aperture.slot() as usize;
+        let found = self
+            .slots
+            .get(slot)
+            .and_then(|slot| slot.any_record())
+            .map(|record| record.aperture);
+        if found == Some(aperture) {
+            Ok(slot)
+        } else {
+            Err(DeviceAuthorityError::InvalidLease)
+        }
+    }
+}
+
+pub const DMA_BACKING_PAGE_LIMIT: usize = 16;
+
+/// VS kernel resident authority 已解析的单页 backing input。guest-physical address 只在
+/// 私有 gateway/backend 内流动；backend 从 workspace+address 解析 host-physical extent
+/// owner，调用者不能直接提供 host-physical address。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DmaBackingPage {
+    gpa: u64,
+    backing_operation: u64,
+}
+
+impl DmaBackingPage {
+    pub const fn new(gpa: u64, backing_operation: u64) -> Option<Self> {
+        if gpa % DEVICE_PAGE_BYTES != 0 || backing_operation == 0 {
+            None
+        } else {
+            Some(Self {
+                gpa,
+                backing_operation,
+            })
+        }
+    }
+
+    pub const fn gpa(self) -> u64 {
+        self.gpa
+    }
+
+    pub const fn backing_operation(self) -> u64 {
+        self.backing_operation
+    }
+}
+
+/// physical immobility backend。prepare 必须从 exact
+/// `(WorkspaceResourceIdentity, guest-physical address, backing_operation)` 重新解析 live
+/// backing，预留 physical page/extent，并拒绝不同 resource workspace 最终解析到同一
+/// host-physical page 的别名；authority 自身只能在一个 G-stage 地址空间内按
+/// guest-physical address 判重。prepare 后不能允许迁移或
+/// hot-unplug 先于 commit；commit/abort 在成功 prepare 后不可失败。unpin 先完整
+/// preflight，再机械清 pin state。host-physical address 永不返回 authority/grant。
+pub trait DmaBackingPinBackend {
+    fn prepare_pin(
+        &mut self,
+        pin: DmaBackingPinId,
+        workspace: WorkspaceResourceIdentity,
+        pages: &[DmaBackingPage],
+    ) -> Result<(), DeviceAuthorityError>;
+    fn commit_pin(&mut self, pin: DmaBackingPinId);
+    fn abort_pin(&mut self, pin: DmaBackingPinId);
+    fn preflight_unpin(&self, pin: DmaBackingPinId) -> Result<(), DeviceAuthorityError>;
+    fn commit_unpin(&mut self, pin: DmaBackingPinId);
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DmaBackingRecord {
+    pin: DmaBackingPinId,
+    workspace: WorkspaceResourceIdentity,
+    pin_operation: DeviceGatewayOperationId,
+    page_count: usize,
+    page_set_digest: [u8; 32],
+    pages: [Option<DmaBackingPage>; DMA_BACKING_PAGE_LIMIT],
+}
+
+impl DmaBackingRecord {
+    fn grant(self) -> DmaBackingPinGrant {
+        DmaBackingPinGrant::new(
+            self.pin,
+            self.workspace,
+            self.page_count as u16,
+            self.page_set_digest,
+            self.pin_operation,
+        )
+        .expect("validated DMA backing record must form a grant")
+    }
+
+    fn exact_pages(self, pages: &[DmaBackingPage]) -> bool {
+        self.page_count == pages.len()
+            && self.pages[..self.page_count]
+                .iter()
+                .copied()
+                .eq(pages.iter().copied().map(Some))
+    }
+}
+
+#[derive(Clone, Copy)]
+enum DmaBackingSlot {
+    Vacant {
+        next_generation: u32,
+    },
+    Prepared(DmaBackingRecord),
+    Live(DmaBackingRecord),
+    Unpinned {
+        record: DmaBackingRecord,
+        grant: DmaBackingUnpinGrant,
+    },
+    Aborted(DmaBackingRecord),
+    Released {
+        record: DmaBackingRecord,
+        grant: DmaBackingUnpinGrant,
+    },
+    Retired,
+}
+
+impl DmaBackingSlot {
+    const fn fresh() -> Self {
+        Self::Vacant { next_generation: 1 }
+    }
+
+    const fn active_record(self) -> Option<DmaBackingRecord> {
+        match self {
+            Self::Prepared(record) | Self::Live(record) => Some(record),
+            Self::Vacant { .. }
+            | Self::Unpinned { .. }
+            | Self::Aborted(_)
+            | Self::Released { .. }
+            | Self::Retired => None,
+        }
+    }
+
+    const fn any_record(self) -> Option<DmaBackingRecord> {
+        match self {
+            Self::Prepared(record)
+            | Self::Live(record)
+            | Self::Unpinned { record, .. }
+            | Self::Aborted(record)
+            | Self::Released { record, .. } => Some(record),
+            Self::Vacant { .. } | Self::Retired => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct WorkspaceDmaOperationFloor {
+    workspace: WorkspaceResourceIdentity,
+    last_operation: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PreparedDmaBackingPin {
+    pub pin: DmaBackingPinId,
+    pub operation: DeviceGatewayOperationId,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PrepareDmaBackingOutcome {
+    Prepared(PreparedDmaBackingPin),
+    AlreadyCommitted(DmaBackingPinGrant),
+}
+
+/// HiveBase bounded physical backing-pin authority。operation floor 按 exact
+/// WorkspaceResourceIdentity 保存，即使 pin slot 已释放也不能重放旧操作。
+pub struct DmaBackingPinAuthority<const PINS: usize, const WORKSPACES: usize> {
+    slots: [DmaBackingSlot; PINS],
+    floors: [Option<WorkspaceDmaOperationFloor>; WORKSPACES],
+}
+
+impl<const PINS: usize, const WORKSPACES: usize> DmaBackingPinAuthority<PINS, WORKSPACES> {
+    pub const fn new() -> Self {
+        assert!(PINS <= u32::MAX as usize);
+        Self {
+            slots: [DmaBackingSlot::fresh(); PINS],
+            floors: [None; WORKSPACES],
+        }
+    }
+
+    pub fn prepare<B: DmaBackingPinBackend>(
+        &mut self,
+        backend: &mut B,
+        workspace: WorkspaceResourceIdentity,
+        pages: &[DmaBackingPage],
+        page_set_digest: [u8; 32],
+        operation: DeviceGatewayOperationId,
+    ) -> Result<PrepareDmaBackingOutcome, DeviceAuthorityError> {
+        if pages.is_empty() || pages.len() > DMA_BACKING_PAGE_LIMIT {
+            return Err(DeviceAuthorityError::InvalidSpec);
+        }
+        for (index, page) in pages.iter().copied().enumerate() {
+            if pages[..index]
+                .iter()
+                .any(|previous| previous.gpa == page.gpa)
+            {
+                return Err(DeviceAuthorityError::InvalidSpec);
+            }
+        }
+        if let Some(existing) = self.slots.iter().find_map(|slot| match *slot {
+            DmaBackingSlot::Prepared(record) | DmaBackingSlot::Live(record)
+                if record.workspace == workspace && record.pin_operation == operation =>
+            {
+                Some((*slot, record))
+            }
+            _ => None,
+        }) {
+            let (slot, record) = existing;
+            if record.page_set_digest != page_set_digest || !record.exact_pages(pages) {
+                return Err(DeviceAuthorityError::StaleOperation);
+            }
+            return match slot {
+                DmaBackingSlot::Prepared(_) => {
+                    Ok(PrepareDmaBackingOutcome::Prepared(PreparedDmaBackingPin {
+                        pin: record.pin,
+                        operation,
+                    }))
+                }
+                DmaBackingSlot::Live(_) => {
+                    Ok(PrepareDmaBackingOutcome::AlreadyCommitted(record.grant()))
+                }
+                _ => unreachable!(),
+            };
+        }
+        let floor_slot = self.preflight_floor(workspace, operation)?;
+        if self
+            .slots
+            .iter()
+            .filter_map(|slot| slot.active_record())
+            .any(|record| {
+                record.workspace == workspace
+                    && record.pages[..record.page_count]
+                        .iter()
+                        .flatten()
+                        .any(|page| pages.iter().any(|candidate| candidate.gpa == page.gpa))
+            })
+        {
+            return Err(DeviceAuthorityError::AlreadyLeased);
+        }
+        let (slot, generation) = self.reserve_dma_pin_slot()?;
+        let pin = DmaBackingPinId::new(slot as u32, generation)
+            .ok_or(DeviceAuthorityError::GenerationRetired)?;
+        backend.prepare_pin(pin, workspace, pages)?;
+        let mut stored = [None; DMA_BACKING_PAGE_LIMIT];
+        for (index, page) in pages.iter().copied().enumerate() {
+            stored[index] = Some(page);
+        }
+        let record = DmaBackingRecord {
+            pin,
+            workspace,
+            pin_operation: operation,
+            page_count: pages.len(),
+            page_set_digest,
+            pages: stored,
+        };
+        self.commit_floor(floor_slot, workspace, operation);
+        self.slots[slot] = DmaBackingSlot::Prepared(record);
+        Ok(PrepareDmaBackingOutcome::Prepared(PreparedDmaBackingPin {
+            pin,
+            operation,
+        }))
+    }
+
+    pub fn commit<B: DmaBackingPinBackend>(
+        &mut self,
+        backend: &mut B,
+        prepared: PreparedDmaBackingPin,
+    ) -> Result<DmaBackingPinGrant, DeviceAuthorityError> {
+        let slot = self.locate_dma_pin(prepared.pin)?;
+        match self.slots[slot] {
+            DmaBackingSlot::Prepared(record) if record.pin_operation == prepared.operation => {
+                backend.commit_pin(prepared.pin);
+                self.slots[slot] = DmaBackingSlot::Live(record);
+                Ok(record.grant())
+            }
+            DmaBackingSlot::Live(record) if record.pin_operation == prepared.operation => {
+                Ok(record.grant())
+            }
+            _ => Err(DeviceAuthorityError::WrongState),
+        }
+    }
+
+    pub fn abort<B: DmaBackingPinBackend>(
+        &mut self,
+        backend: &mut B,
+        prepared: PreparedDmaBackingPin,
+    ) -> Result<(), DeviceAuthorityError> {
+        let slot = self.locate_dma_pin(prepared.pin)?;
+        match self.slots[slot] {
+            DmaBackingSlot::Prepared(record) if record.pin_operation == prepared.operation => {
+                backend.abort_pin(prepared.pin);
+                self.slots[slot] = DmaBackingSlot::Aborted(record);
+                Ok(())
+            }
+            DmaBackingSlot::Aborted(record) if record.pin_operation == prepared.operation => Ok(()),
+            _ => Err(DeviceAuthorityError::WrongState),
+        }
+    }
+
+    pub fn unpin<B: DmaBackingPinBackend>(
+        &mut self,
+        backend: &mut B,
+        pin: DmaBackingPinId,
+        operation: DeviceGatewayOperationId,
+    ) -> Result<DmaBackingUnpinGrant, DeviceAuthorityError> {
+        let slot = self.locate_dma_pin(pin)?;
+        match self.slots[slot] {
+            DmaBackingSlot::Unpinned { grant, .. } | DmaBackingSlot::Released { grant, .. }
+                if grant.unpin_operation() == operation =>
+            {
+                return Ok(grant)
+            }
+            _ => {}
+        }
+        let record = match self.slots[slot] {
+            DmaBackingSlot::Live(record) => record,
+            _ => return Err(DeviceAuthorityError::WrongState),
+        };
+        let floor_slot = self.preflight_floor(record.workspace, operation)?;
+        let grant = DmaBackingUnpinGrant::new(
+            pin,
+            record.workspace,
+            record.page_set_digest,
+            record.pin_operation,
+            operation,
+        )
+        .ok_or(DeviceAuthorityError::StaleOperation)?;
+        backend.preflight_unpin(pin)?;
+        backend.commit_unpin(pin);
+        self.commit_floor(floor_slot, record.workspace, operation);
+        self.slots[slot] = DmaBackingSlot::Unpinned { record, grant };
+        Ok(grant)
+    }
+
+    /// kernel 已消费 exact unpin grant 并释放 resident pin attachment 后，才允许
+    /// terminal slot reuse。Released tombstone 保留幂等观察；更高 operation 可复用。
+    pub fn release_unpinned(
+        &mut self,
+        grant: DmaBackingUnpinGrant,
+    ) -> Result<(), DeviceAuthorityError> {
+        let slot = self.locate_dma_pin(grant.backing())?;
+        match self.slots[slot] {
+            DmaBackingSlot::Unpinned {
+                record,
+                grant: found,
+            } if found == grant && record.workspace == grant.workspace() => {
+                self.slots[slot] = DmaBackingSlot::Released { record, grant };
+                Ok(())
+            }
+            DmaBackingSlot::Released { grant: found, .. } if found == grant => Ok(()),
+            _ => Err(DeviceAuthorityError::WrongState),
+        }
+    }
+
+    fn preflight_floor(
+        &self,
+        workspace: WorkspaceResourceIdentity,
+        operation: DeviceGatewayOperationId,
+    ) -> Result<usize, DeviceAuthorityError> {
+        if let Some((slot, floor)) =
+            self.floors
+                .iter()
+                .enumerate()
+                .find_map(|(slot, floor)| match floor {
+                    Some(floor) if floor.workspace == workspace => Some((slot, *floor)),
+                    _ => None,
+                })
+        {
+            return if operation.raw() > floor.last_operation {
+                Ok(slot)
+            } else {
+                Err(DeviceAuthorityError::StaleOperation)
+            };
+        }
+        self.floors
+            .iter()
+            .position(Option::is_none)
+            .ok_or(DeviceAuthorityError::ResourceExhausted)
+    }
+
+    fn commit_floor(
+        &mut self,
+        slot: usize,
+        workspace: WorkspaceResourceIdentity,
+        operation: DeviceGatewayOperationId,
+    ) {
+        debug_assert!(self.floors[slot].is_none_or(|floor| {
+            floor.workspace == workspace && operation.raw() > floor.last_operation
+        }));
+        self.floors[slot] = Some(WorkspaceDmaOperationFloor {
+            workspace,
+            last_operation: operation.raw(),
+        });
+    }
+
+    fn reserve_dma_pin_slot(&self) -> Result<(usize, u32), DeviceAuthorityError> {
+        if let Some(result) = self
+            .slots
+            .iter()
+            .enumerate()
+            .find_map(|(slot, value)| match value {
+                DmaBackingSlot::Vacant { next_generation } => Some((slot, *next_generation)),
+                _ => None,
+            })
+        {
+            return Ok(result);
+        }
+        self.slots
+            .iter()
+            .enumerate()
+            .find_map(|(slot, value)| {
+                let generation = match value {
+                    DmaBackingSlot::Aborted(record) | DmaBackingSlot::Released { record, .. } => {
+                        record.pin.generation().checked_add(1)?
+                    }
+                    _ => return None,
+                };
+                Some((slot, generation))
+            })
+            .ok_or(DeviceAuthorityError::ResourceExhausted)
+    }
+
+    fn locate_dma_pin(&self, pin: DmaBackingPinId) -> Result<usize, DeviceAuthorityError> {
+        let slot = pin.slot() as usize;
+        if self
+            .slots
+            .get(slot)
+            .and_then(|slot| slot.any_record())
+            .is_some_and(|record| record.pin == pin)
+        {
+            Ok(slot)
+        } else {
+            Err(DeviceAuthorityError::InvalidLease)
+        }
+    }
+}
+
+impl<const PINS: usize, const WORKSPACES: usize> Default
+    for DmaBackingPinAuthority<PINS, WORKSPACES>
+{
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn ranges_overlap_u64(a_start: u64, a_len: u64, b_start: u64, b_len: u64) -> bool {
+    let Some(a_end) = a_start.checked_add(a_len) else {
+        return true;
+    };
+    let Some(b_end) = b_start.checked_add(b_len) else {
+        return true;
+    };
+    a_start < b_end && b_start < a_end
+}
+
+pub struct PhysicalDeviceAuthority<const DEVICES: usize, const LEASES: usize> {
+    devices: [PhysicalSlot; DEVICES],
+    leases: [LeaseSlot; LEASES],
+    next_lease_epoch: u64,
+}
+
+impl<const DEVICES: usize, const LEASES: usize> PhysicalDeviceAuthority<DEVICES, LEASES> {
+    pub const fn new() -> Self {
+        assert!(DEVICES <= u32::MAX as usize);
+        assert!(LEASES <= u32::MAX as usize);
+        Self {
+            devices: [PhysicalSlot::fresh(); DEVICES],
+            leases: [LeaseSlot::fresh(); LEASES],
+            next_lease_epoch: 1,
+        }
+    }
+
+    pub fn register(
+        &mut self,
+        spec: PlatformDeviceSpec,
+    ) -> Result<PhysicalDeviceId, DeviceAuthorityError> {
+        let spec = spec.validate()?;
+        let slot = self
+            .devices
+            .iter()
+            .position(|slot| matches!(slot, PhysicalSlot::Vacant { .. }))
+            .ok_or(DeviceAuthorityError::ResourceExhausted)?;
+        let generation = match self.devices[slot] {
+            PhysicalSlot::Vacant { next_generation } => next_generation,
+            _ => unreachable!(),
+        };
+        self.devices[slot] = PhysicalSlot::Live {
+            generation,
+            record: PhysicalRecord {
+                spec,
+                active_lease: None,
+                last_operation: 0,
+            },
+        };
+        PhysicalDeviceId::new(slot as u32, generation)
+            .ok_or(DeviceAuthorityError::GenerationRetired)
+    }
+
+    pub fn remove(&mut self, device: PhysicalDeviceId) -> Result<(), DeviceAuthorityError> {
+        let slot = self.locate_device(device)?;
+        let record = self.device_record(slot)?;
+        if record.active_lease.is_some() {
+            return Err(DeviceAuthorityError::AlreadyLeased);
+        }
+        self.devices[slot] = match device.generation().checked_add(1) {
+            Some(next_generation) => PhysicalSlot::Vacant { next_generation },
+            None => PhysicalSlot::Retired,
+        };
+        Ok(())
+    }
+
+    pub fn prepare_lease(
+        &mut self,
+        device: PhysicalDeviceId,
+        workspace: WorkspaceResourceIdentity,
+        interface_revision: u32,
+        operation: DeviceGatewayOperationId,
+    ) -> Result<PrepareLeaseOutcome, DeviceAuthorityError> {
+        let device_slot = self.locate_device(device)?;
+        let record = self.device_record(device_slot)?;
+        if interface_revision == 0 || interface_revision != record.spec.interface_revision {
+            return Err(DeviceAuthorityError::InvalidSpec);
+        }
+        if let Some(active) = record.active_lease {
+            let lease_slot = self.locate_lease(active)?;
+            return match self.leases[lease_slot] {
+                LeaseSlot::Prepared {
+                    operation: found,
+                    binding,
+                    ..
+                } if found == operation
+                    && binding.physical_device == device
+                    && binding.workspace == workspace
+                    && binding.interface_revision == interface_revision =>
+                {
+                    Ok(PrepareLeaseOutcome::Prepared(PreparedDeviceLease {
+                        lease: active,
+                        operation,
+                    }))
+                }
+                LeaseSlot::Live {
+                    acquire_operation,
+                    binding,
+                    ..
+                } if acquire_operation == operation
+                    && binding.physical_device == device
+                    && binding.workspace == workspace
+                    && binding.interface_revision == interface_revision =>
+                {
+                    Ok(PrepareLeaseOutcome::AlreadyCommitted(
+                        self.grant(active, binding)?,
+                    ))
+                }
+                _ => Err(DeviceAuthorityError::AlreadyLeased),
+            };
+        }
+        if operation.raw() <= record.last_operation {
+            return Err(DeviceAuthorityError::StaleOperation);
+        }
+        let lease_slot = self
+            .leases
+            .iter()
+            .position(|slot| matches!(slot, LeaseSlot::Vacant { .. }))
+            .ok_or(DeviceAuthorityError::ResourceExhausted)?;
+        let generation = match self.leases[lease_slot] {
+            LeaseSlot::Vacant { next_generation } => next_generation,
+            _ => unreachable!(),
+        };
+        let lease_epoch = self.take_lease_epoch()?;
+        let lease = DeviceLeaseId::new(lease_slot as u32, generation)
+            .ok_or(DeviceAuthorityError::GenerationRetired)?;
+        let binding = LeaseBinding {
+            physical_device: device,
+            workspace,
+            lease_epoch,
+            interface_revision,
+            last_aperture_operation: 0,
+        };
+        self.leases[lease_slot] = LeaseSlot::Prepared {
+            generation,
+            operation,
+            binding,
+        };
+        let record = self.device_record_mut(device_slot)?;
+        record.active_lease = Some(lease);
+        record.last_operation = operation.raw();
+        Ok(PrepareLeaseOutcome::Prepared(PreparedDeviceLease {
+            lease,
+            operation,
+        }))
+    }
+
+    pub fn commit_lease(
+        &mut self,
+        prepared: PreparedDeviceLease,
+    ) -> Result<PhysicalDeviceLeaseGrant, DeviceAuthorityError> {
+        let slot = self.locate_lease(prepared.lease)?;
+        match self.leases[slot] {
+            LeaseSlot::Prepared {
+                generation,
+                operation,
+                binding,
+            } if operation == prepared.operation => {
+                let grant = self.grant(prepared.lease, binding)?;
+                self.leases[slot] = LeaseSlot::Live {
+                    generation,
+                    acquire_operation: operation,
+                    binding,
+                };
+                Ok(grant)
+            }
+            LeaseSlot::Live {
+                acquire_operation,
+                binding,
+                ..
+            } if acquire_operation == prepared.operation => self.grant(prepared.lease, binding),
+            _ => Err(DeviceAuthorityError::WrongState),
+        }
+    }
+
+    pub fn abort_lease(
+        &mut self,
+        prepared: PreparedDeviceLease,
+    ) -> Result<(), DeviceAuthorityError> {
+        let slot = self.locate_lease(prepared.lease)?;
+        let binding = match self.leases[slot] {
+            LeaseSlot::Prepared {
+                operation, binding, ..
+            } if operation == prepared.operation => binding,
+            // activation rollback：VS 已提交 lease、但尚未发布任何 G-stage/IOMMU
+            // attachment 时，允许用同一 acquire operation 精确取消。未来接入
+            // aperture 后，本分支还必须验证 attachment count == 0。
+            LeaseSlot::Live {
+                acquire_operation,
+                binding,
+                ..
+            } if acquire_operation == prepared.operation => binding,
+            _ => return Err(DeviceAuthorityError::WrongState),
+        };
+        self.clear_active(binding.physical_device, prepared.lease)?;
+        self.vacate_lease(slot, prepared.lease.generation());
+        Ok(())
+    }
+
+    pub fn begin_revoke(
+        &mut self,
+        lease: DeviceLeaseId,
+        operation: DeviceGatewayOperationId,
+    ) -> Result<DeviceRevokeTicket, DeviceAuthorityError> {
+        let slot = self.locate_lease(lease)?;
+        let (generation, binding) = match self.leases[slot] {
+            LeaseSlot::Live {
+                generation,
+                binding,
+                ..
+            } => (generation, binding),
+            LeaseSlot::Revoking {
+                revoke_operation, ..
+            } if revoke_operation == operation => {
+                return Ok(DeviceRevokeTicket { lease, operation });
+            }
+            _ => return Err(DeviceAuthorityError::WrongState),
+        };
+        let device_slot = self.locate_device(binding.physical_device)?;
+        let record = self.device_record(device_slot)?;
+        if operation.raw() <= record.last_operation {
+            return Err(DeviceAuthorityError::StaleOperation);
+        }
+        self.device_record_mut(device_slot)?.last_operation = operation.raw();
+        self.leases[slot] = LeaseSlot::Revoking {
+            generation,
+            binding,
+            revoke_operation: operation,
+        };
+        Ok(DeviceRevokeTicket { lease, operation })
+    }
+
+    pub fn live_grant(
+        &self,
+        lease: DeviceLeaseId,
+    ) -> Result<PhysicalDeviceLeaseGrant, DeviceAuthorityError> {
+        let slot = self.locate_lease(lease)?;
+        match self.leases[slot] {
+            LeaseSlot::Live { binding, .. } => self.grant(lease, binding),
+            _ => Err(DeviceAuthorityError::WrongState),
+        }
+    }
+
+    /// 只能由已经完成 interrupt detach、DMA quiesce 与平台 reset 的 composite 调用。
+    pub fn record_hardware_stopped(
+        &mut self,
+        ticket: DeviceRevokeTicket,
+    ) -> Result<PhysicalDeviceStoppedGrant, DeviceAuthorityError> {
+        let slot = self.locate_lease(ticket.lease)?;
+        match self.leases[slot] {
+            LeaseSlot::Revoking {
+                generation,
+                binding,
+                revoke_operation,
+            } if revoke_operation == ticket.operation => {
+                let spec = self.spec(binding.physical_device)?;
+                let stopped = PhysicalDeviceStoppedGrant::new(
+                    binding.physical_device,
+                    ticket.lease,
+                    binding.lease_epoch,
+                    spec.resource_revision,
+                    revoke_operation,
+                )
+                .ok_or(DeviceAuthorityError::InvalidSpec)?;
+                self.leases[slot] = LeaseSlot::Revoked {
+                    generation,
+                    binding,
+                    revoke_operation,
+                };
+                Ok(stopped)
+            }
+            LeaseSlot::Revoked {
+                binding,
+                revoke_operation,
+                ..
+            } if revoke_operation == ticket.operation => {
+                let spec = self.spec(binding.physical_device)?;
+                PhysicalDeviceStoppedGrant::new(
+                    binding.physical_device,
+                    ticket.lease,
+                    binding.lease_epoch,
+                    spec.resource_revision,
+                    revoke_operation,
+                )
+                .ok_or(DeviceAuthorityError::InvalidSpec)
+            }
+            _ => Err(DeviceAuthorityError::WrongState),
+        }
+    }
+
+    pub fn release_stopped(
+        &mut self,
+        stopped: PhysicalDeviceStoppedGrant,
+    ) -> Result<(), DeviceAuthorityError> {
+        let slot = self.locate_lease(stopped.lease())?;
+        let binding = match self.leases[slot] {
+            LeaseSlot::Revoked {
+                binding,
+                revoke_operation,
+                ..
+            } if revoke_operation == stopped.revoke_operation()
+                && binding.physical_device == stopped.physical_device()
+                && binding.lease_epoch == stopped.lease_epoch() =>
+            {
+                binding
+            }
+            _ => return Err(DeviceAuthorityError::WrongState),
+        };
+        let spec = self.spec(binding.physical_device)?;
+        if spec.resource_revision != stopped.resource_revision() {
+            return Err(DeviceAuthorityError::InvalidSpec);
+        }
+        self.clear_active(binding.physical_device, stopped.lease())?;
+        self.vacate_lease(slot, stopped.lease().generation());
+        Ok(())
+    }
+
+    fn grant(
+        &self,
+        lease: DeviceLeaseId,
+        binding: LeaseBinding,
+    ) -> Result<PhysicalDeviceLeaseGrant, DeviceAuthorityError> {
+        let spec = self.spec(binding.physical_device)?;
+        PhysicalDeviceLeaseGrant::new(
+            binding.physical_device,
+            lease,
+            binding.lease_epoch,
+            spec.resource_revision,
+            spec.class,
+            spec.isolation,
+            binding.workspace,
+            binding.interface_revision,
+            spec.grants(),
+        )
+        .ok_or(DeviceAuthorityError::InvalidSpec)
+    }
+
+    fn spec(&self, device: PhysicalDeviceId) -> Result<PlatformDeviceSpec, DeviceAuthorityError> {
+        let slot = self.locate_device(device)?;
+        Ok(self.device_record(slot)?.spec)
+    }
+
+    /// 把公开 window ceiling 解析回 HiveBase 私有 host-physical source。调用者必须来自
+    /// 当前 guest 的 exact workspace identity；physical address 只返回给同模块 aperture
+    /// authority，绝不进入 gateway grant。
+    fn resolve_mmio_source(
+        &self,
+        lease: DeviceLeaseId,
+        workspace: WorkspaceResourceIdentity,
+        window_index: u16,
+        window_offset: u64,
+        length: u64,
+        writable: bool,
+    ) -> Result<ResolvedMmioSource, DeviceAuthorityError> {
+        let lease_slot = self.locate_lease(lease)?;
+        let binding = match self.leases[lease_slot] {
+            LeaseSlot::Live { binding, .. } => binding,
+            _ => return Err(DeviceAuthorityError::WrongState),
+        };
+        if binding.workspace != workspace
+            || length == 0
+            || window_offset % DEVICE_PAGE_BYTES != 0
+            || length % DEVICE_PAGE_BYTES != 0
+        {
+            return Err(DeviceAuthorityError::InvalidSpec);
+        }
+        let spec = self.spec(binding.physical_device)?;
+        let window = spec
+            .windows
+            .iter()
+            .flatten()
+            .find(|window| window.index == window_index)
+            .copied()
+            .ok_or(DeviceAuthorityError::InvalidSpec)?;
+        if writable && !window.writable {
+            return Err(DeviceAuthorityError::InvalidSpec);
+        }
+        let window_bytes = (window.page_count as u64)
+            .checked_mul(DEVICE_PAGE_BYTES)
+            .ok_or(DeviceAuthorityError::InvalidSpec)?;
+        let end = window_offset
+            .checked_add(length)
+            .ok_or(DeviceAuthorityError::InvalidSpec)?;
+        if end > window_bytes {
+            return Err(DeviceAuthorityError::InvalidSpec);
+        }
+        let host_page_start = window
+            .host_page_start
+            .checked_add(window_offset)
+            .ok_or(DeviceAuthorityError::InvalidSpec)?;
+        Ok(ResolvedMmioSource {
+            lease,
+            lease_epoch: binding.lease_epoch,
+            workspace,
+            host_page_start,
+            page_count: u32::try_from(length / DEVICE_PAGE_BYTES)
+                .map_err(|_| DeviceAuthorityError::InvalidSpec)?,
+            writable,
+        })
+    }
+
+    fn aperture_operation_floor(&self, lease: DeviceLeaseId) -> Result<u64, DeviceAuthorityError> {
+        let slot = self.locate_lease(lease)?;
+        match self.leases[slot] {
+            LeaseSlot::Live { binding, .. } | LeaseSlot::Revoking { binding, .. } => {
+                Ok(binding.last_aperture_operation)
+            }
+            _ => Err(DeviceAuthorityError::WrongState),
+        }
+    }
+
+    fn commit_aperture_operation(
+        &mut self,
+        lease: DeviceLeaseId,
+        operation: DeviceGatewayOperationId,
+    ) {
+        let slot = self
+            .locate_lease(lease)
+            .expect("aperture preflight fixed exact lease generation");
+        let binding = match &mut self.leases[slot] {
+            LeaseSlot::Live { binding, .. } | LeaseSlot::Revoking { binding, .. } => binding,
+            _ => unreachable!("aperture operation only commits against active lease"),
+        };
+        assert!(operation.raw() > binding.last_aperture_operation);
+        binding.last_aperture_operation = operation.raw();
+    }
+
+    fn clear_active(
+        &mut self,
+        device: PhysicalDeviceId,
+        lease: DeviceLeaseId,
+    ) -> Result<(), DeviceAuthorityError> {
+        let slot = self.locate_device(device)?;
+        let record = self.device_record_mut(slot)?;
+        if record.active_lease != Some(lease) {
+            return Err(DeviceAuthorityError::InvalidLease);
+        }
+        record.active_lease = None;
+        Ok(())
+    }
+
+    fn take_lease_epoch(&mut self) -> Result<u64, DeviceAuthorityError> {
+        let current = self.next_lease_epoch;
+        self.next_lease_epoch = current
+            .checked_add(1)
+            .ok_or(DeviceAuthorityError::GenerationRetired)?;
+        Ok(current)
+    }
+
+    fn vacate_lease(&mut self, slot: usize, generation: u32) {
+        self.leases[slot] = match generation.checked_add(1) {
+            Some(next_generation) => LeaseSlot::Vacant { next_generation },
+            None => LeaseSlot::Retired,
+        };
+    }
+
+    fn locate_device(&self, device: PhysicalDeviceId) -> Result<usize, DeviceAuthorityError> {
+        let slot = device.slot() as usize;
+        match self.devices.get(slot) {
+            Some(PhysicalSlot::Live { generation, .. }) if *generation == device.generation() => {
+                Ok(slot)
+            }
+            _ => Err(DeviceAuthorityError::InvalidDevice),
+        }
+    }
+
+    fn locate_lease(&self, lease: DeviceLeaseId) -> Result<usize, DeviceAuthorityError> {
+        let slot = lease.slot() as usize;
+        let generation = match self.leases.get(slot) {
+            Some(LeaseSlot::Prepared { generation, .. })
+            | Some(LeaseSlot::Live { generation, .. })
+            | Some(LeaseSlot::Revoking { generation, .. })
+            | Some(LeaseSlot::Revoked { generation, .. }) => *generation,
+            _ => return Err(DeviceAuthorityError::InvalidLease),
+        };
+        if generation == lease.generation() {
+            Ok(slot)
+        } else {
+            Err(DeviceAuthorityError::InvalidLease)
+        }
+    }
+
+    fn device_record(&self, slot: usize) -> Result<PhysicalRecord, DeviceAuthorityError> {
+        match self.devices[slot] {
+            PhysicalSlot::Live { record, .. } => Ok(record),
+            _ => Err(DeviceAuthorityError::InvalidDevice),
+        }
+    }
+
+    fn device_record_mut(
+        &mut self,
+        slot: usize,
+    ) -> Result<&mut PhysicalRecord, DeviceAuthorityError> {
+        match &mut self.devices[slot] {
+            PhysicalSlot::Live { record, .. } => Ok(record),
+            _ => Err(DeviceAuthorityError::InvalidDevice),
+        }
+    }
+}
+
+const PLATFORM_DEVICE_LIMIT: usize = 16;
+const PLATFORM_LEASE_LIMIT: usize = 16;
+type PlatformAuthority = PhysicalDeviceAuthority<PLATFORM_DEVICE_LIMIT, PLATFORM_LEASE_LIMIT>;
+
+struct PlatformAuthorityCell(UnsafeCell<PlatformAuthority>);
+
+/// SAFETY：设备 authority 只允许 init/decision hart 访问。secondary hart 的 gateway
+/// 调用在取得可变引用前即结构化拒绝；当前 guest 运行模型也只在 decision hart。
+unsafe impl Sync for PlatformAuthorityCell {}
+
+static PLATFORM_AUTHORITY: PlatformAuthorityCell =
+    PlatformAuthorityCell(UnsafeCell::new(PlatformAuthority::new()));
+
+struct DiscoveryState(UnsafeCell<bool>);
+
+/// SAFETY：与 PlatformAuthorityCell 相同，仅 decision hart 启动路径访问。
+unsafe impl Sync for DiscoveryState {}
+
+static DISCOVERY_COMPLETE: DiscoveryState = DiscoveryState(UnsafeCell::new(false));
+
+fn authority_mut() -> Result<&'static mut PlatformAuthority, DeviceAuthorityError> {
+    if crate::context::this_hart() != crate::mp::init_hart_id() {
+        return Err(DeviceAuthorityError::WrongState);
+    }
+    // SAFETY：上方 decision-hart gate + HiveBase trap/startup 顺序执行模型。
+    Ok(unsafe { &mut *PLATFORM_AUTHORITY.0.get() })
+}
+
+pub fn register_platform_device(
+    spec: PlatformDeviceSpec,
+) -> Result<PhysicalDeviceId, DeviceAuthorityError> {
+    authority_mut()?.register(spec)
+}
+
+/// Registers physical devices only from the already validated D121 inventory. The parser and
+/// authority are deliberately separate: a malformed DTB can never leave a partially populated
+/// physical-device arena.
+pub fn adopt_inventory(inventory: &PlatformInventory) -> Result<(), DeviceAuthorityError> {
+    if crate::context::this_hart() != crate::mp::init_hart_id() {
+        return Err(DeviceAuthorityError::WrongState);
+    }
+    // SAFETY: decision-hart startup path calls this once after inventory publication.
+    unsafe {
+        if *DISCOVERY_COMPLETE.0.get() {
+            return Err(DeviceAuthorityError::WrongState);
+        }
+    }
+    let mut built = PlatformAuthority::new();
+    for node in inventory.nodes() {
+        if !node.enabled {
+            continue;
+        }
+        let spec = match node.kind {
+            ResourceKind::VirtioMmioTransport => describe_virtio_transport(inventory, node.id)?,
+            ResourceKind::Uart => Some(describe_uart(inventory, node.id)?),
+            _ => None,
+        };
+        if let Some(spec) = spec {
+            built.register(spec)?;
+        }
+    }
+    *authority_mut()? = built;
+    unsafe { *DISCOVERY_COMPLETE.0.get() = true };
+    Ok(())
+}
+
+fn describe_virtio_transport(
+    inventory: &PlatformInventory,
+    node: NodeId,
+) -> Result<Option<PlatformDeviceSpec>, DeviceAuthorityError> {
+    let (window, register_base) = single_mapping_window(inventory, node)?;
+    // SAFETY：DTB 声明的 virtio-mmio resource 由 HiveBase 拥有；只读 identity
+    // registers，不修改 device status/queue。
+    let (magic, device_id) = unsafe {
+        let base = register_base as usize as *const u32;
+        (
+            core::ptr::read_volatile(base),
+            core::ptr::read_volatile(base.add(2)),
+        )
+    };
+    // device_id=0 is an explicitly inventoried unpopulated transport. It is intentionally not a
+    // PhysicalDevice and remains HiveBase-owned in the inventory.
+    if magic == 0x7472_6976 && device_id == 0 {
+        return Ok(None);
+    }
+    if magic != 0x7472_6976 || device_id == 0 {
+        return Err(DeviceAuthorityError::InvalidSpec);
+    }
+    let class = match device_id {
+        1 => DeviceClass::Network,
+        2 => DeviceClass::Block,
+        4 => DeviceClass::Entropy,
+        _ => return Ok(None),
+    };
+    Ok(Some(PlatformDeviceSpec {
+        platform_node: node.raw(),
+        class,
+        isolation: DmaIsolation::NoIommuBounce,
+        resource_revision: 1,
+        interface_revision: 1,
+        interrupt_source: interrupt_source(inventory, node)?,
+        windows: [Some(window), None, None, None],
+    }))
+}
+
+fn describe_uart(
+    inventory: &PlatformInventory,
+    node: NodeId,
+) -> Result<PlatformDeviceSpec, DeviceAuthorityError> {
+    let (window, _) = single_mapping_window(inventory, node)?;
+    Ok(PlatformDeviceSpec {
+        platform_node: node.raw(),
+        class: DeviceClass::Uart,
+        isolation: DmaIsolation::NoIommuBounce,
+        resource_revision: 1,
+        interface_revision: 1,
+        interrupt_source: interrupt_source(inventory, node)?,
+        windows: [Some(window), None, None, None],
+    })
+}
+
+fn single_mapping_window(
+    inventory: &PlatformInventory,
+    node: NodeId,
+) -> Result<(DeviceResourceWindow, u64), DeviceAuthorityError> {
+    let mut ranges = inventory
+        .ranges()
+        .iter()
+        .filter(|range| range.node == node && range.kind == RangeKind::Mmio && range.enabled);
+    let range = ranges.next().ok_or(DeviceAuthorityError::InvalidSpec)?;
+    if ranges.next().is_some() {
+        return Err(DeviceAuthorityError::InvalidSpec);
+    }
+    let end = range
+        .base
+        .checked_add(range.bytes)
+        .ok_or(DeviceAuthorityError::InvalidSpec)?;
+    let page_start = range.base & !(DEVICE_PAGE_BYTES - 1);
+    let page_end = end
+        .checked_add(DEVICE_PAGE_BYTES - 1)
+        .map(|value| value & !(DEVICE_PAGE_BYTES - 1))
+        .ok_or(DeviceAuthorityError::InvalidSpec)?;
+    let pages = page_end
+        .checked_sub(page_start)
+        .map(|bytes| bytes / DEVICE_PAGE_BYTES)
+        .and_then(|pages| u32::try_from(pages).ok())
+        .ok_or(DeviceAuthorityError::InvalidSpec)?;
+    DeviceResourceWindow::new(0, page_start, pages, true)
+        .map(|window| (window, range.base))
+        .ok_or(DeviceAuthorityError::InvalidSpec)
+}
+
+fn interrupt_source(
+    inventory: &PlatformInventory,
+    node: NodeId,
+) -> Result<Option<u32>, DeviceAuthorityError> {
+    let mut properties = inventory
+        .interrupts()
+        .iter()
+        .filter(|interrupt| interrupt.node == node);
+    let Some(interrupt) = properties.next() else {
+        return Ok(None);
+    };
+    if properties.next().is_some() || interrupt.extended || interrupt.cell_count != 1 {
+        return Err(DeviceAuthorityError::InvalidSpec);
+    }
+    Ok(Some(interrupt.cells[0]))
+}
+
+fn status(error: DeviceAuthorityError) -> DeviceGatewayStatus {
+    match error {
+        DeviceAuthorityError::InvalidSpec | DeviceAuthorityError::InvalidDevice => {
+            DeviceGatewayStatus::InvalidRequest
+        }
+        DeviceAuthorityError::InvalidLease
+        | DeviceAuthorityError::StaleOperation
+        | DeviceAuthorityError::GenerationRetired => DeviceGatewayStatus::Stale,
+        DeviceAuthorityError::AlreadyLeased => DeviceGatewayStatus::Busy,
+        DeviceAuthorityError::ResourceExhausted => DeviceGatewayStatus::Exhausted,
+        DeviceAuthorityError::WrongState => DeviceGatewayStatus::WrongState,
+    }
+}
+
+fn failure(error: DeviceAuthorityError) -> [u64; 8] {
+    let mut out = [0; 8];
+    out[0] = status(error) as u64;
+    out
+}
+
+fn grant_words(grant: PhysicalDeviceLeaseGrant) -> [u64; 8] {
+    [
+        DeviceGatewayStatus::Success as u64,
+        grant.lease().packed(),
+        grant.lease_epoch(),
+        grant.resource_revision(),
+        grant.physical_device().packed(),
+        grant.workspace().packed(),
+        grant.class() as u64 | ((grant.isolation() as u64) << 16),
+        grant.interface_revision() as u64,
+    ]
+}
+
+/// VS-kernel→HS 私有 gateway 的唯一分发面。`args` 对应 guest a0..a5；workspace
+/// 永远从当前 guest 反查，args 中不存在 workspace 字段。
+pub fn gateway_dispatch(function: u64, args: [u64; 6]) -> [u64; 8] {
+    if !crate::platform::leases_allowed() {
+        return failure(DeviceAuthorityError::WrongState);
+    }
+    let function = match DeviceGatewayFunction::from_raw(function) {
+        Some(function) => function,
+        None => return failure(DeviceAuthorityError::InvalidSpec),
+    };
+    let authority = match authority_mut() {
+        Ok(authority) => authority,
+        Err(error) => return failure(error),
+    };
+    match function {
+        DeviceGatewayFunction::PrepareLease => {
+            let device = match PhysicalDeviceId::from_packed(args[0]) {
+                Some(device) => device,
+                None => return failure(DeviceAuthorityError::InvalidDevice),
+            };
+            let operation = match DeviceGatewayOperationId::new(args[2]) {
+                Some(operation) => operation,
+                None => return failure(DeviceAuthorityError::StaleOperation),
+            };
+            let workspace = match crate::workspace::current_resource_identity() {
+                Some(workspace) => workspace,
+                None => return failure(DeviceAuthorityError::InvalidSpec),
+            };
+            match authority.prepare_lease(device, workspace, args[1] as u32, operation) {
+                Ok(PrepareLeaseOutcome::Prepared(prepared)) => {
+                    let mut out = [0; 8];
+                    out[0] = DeviceGatewayStatus::Success as u64;
+                    out[1] = prepared.lease.packed();
+                    out
+                }
+                Ok(PrepareLeaseOutcome::AlreadyCommitted(grant)) => grant_words(grant),
+                Err(error) => failure(error),
+            }
+        }
+        DeviceGatewayFunction::CommitLease => {
+            let lease = match DeviceLeaseId::from_packed(args[0]) {
+                Some(lease) => lease,
+                None => return failure(DeviceAuthorityError::InvalidLease),
+            };
+            let operation = match DeviceGatewayOperationId::new(args[1]) {
+                Some(operation) => operation,
+                None => return failure(DeviceAuthorityError::StaleOperation),
+            };
+            match authority.commit_lease(PreparedDeviceLease { lease, operation }) {
+                Ok(grant) => grant_words(grant),
+                Err(error) => failure(error),
+            }
+        }
+        DeviceGatewayFunction::AbortLease => {
+            let lease = match DeviceLeaseId::from_packed(args[0]) {
+                Some(lease) => lease,
+                None => return failure(DeviceAuthorityError::InvalidLease),
+            };
+            let operation = match DeviceGatewayOperationId::new(args[1]) {
+                Some(operation) => operation,
+                None => return failure(DeviceAuthorityError::StaleOperation),
+            };
+            match authority.abort_lease(PreparedDeviceLease { lease, operation }) {
+                Ok(()) => [0; 8],
+                Err(error) => failure(error),
+            }
+        }
+        DeviceGatewayFunction::ReadLiveGrant => {
+            let lease = match DeviceLeaseId::from_packed(args[0]) {
+                Some(lease) => lease,
+                None => return failure(DeviceAuthorityError::InvalidLease),
+            };
+            match authority.live_grant(lease) {
+                Ok(grant) => grant_words(grant),
+                Err(error) => failure(error),
+            }
+        }
+        DeviceGatewayFunction::ReadWindow => {
+            let lease = match DeviceLeaseId::from_packed(args[0]) {
+                Some(lease) => lease,
+                None => return failure(DeviceAuthorityError::InvalidLease),
+            };
+            let ordinal = args[1] as usize;
+            let grant = match authority.live_grant(lease) {
+                Ok(grant) => grant,
+                Err(error) => return failure(error),
+            };
+            let Some(window) = grant.windows().get(ordinal).copied() else {
+                return failure(DeviceAuthorityError::InvalidSpec);
+            };
+            [
+                DeviceGatewayStatus::Success as u64,
+                window.index() as u64,
+                window.page_count() as u64,
+                window.writable() as u64,
+                grant.lease_epoch(),
+                0,
+                0,
+                0,
+            ]
+        }
+        DeviceGatewayFunction::BeginRevoke => {
+            let lease = match DeviceLeaseId::from_packed(args[0]) {
+                Some(lease) => lease,
+                None => return failure(DeviceAuthorityError::InvalidLease),
+            };
+            let operation = match DeviceGatewayOperationId::new(args[1]) {
+                Some(operation) => operation,
+                None => return failure(DeviceAuthorityError::StaleOperation),
+            };
+            match authority.begin_revoke(lease, operation) {
+                Ok(ticket) => [
+                    DeviceGatewayStatus::Success as u64,
+                    ticket.lease.packed(),
+                    ticket.operation.raw(),
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                ],
+                Err(error) => failure(error),
+            }
+        }
+    }
+}

@@ -2,7 +2,7 @@
 
 use apps::line_edit::{
     backspace, common_prefix_len, decode, filter_prefix, insert, is_command_token, kill_to_start,
-    kill_word, replace_token, split_path_token, token_span, COMMANDS, Esc, Key,
+    kill_word, replace_token, split_path_token, token_span, Esc, Key, COMMANDS,
 };
 
 #[test]
@@ -114,7 +114,10 @@ fn token_and_command_vs_path() {
     assert_eq!(token_span(line, 7, 7), (4, 7));
     assert!(!is_command_token(line, 4));
     assert!(is_command_token(b"ca", 0));
-    assert_eq!(split_path_token(b"/tmp/f"), (b"/tmp/".as_ref(), b"f".as_ref()));
+    assert_eq!(
+        split_path_token(b"/tmp/f"),
+        (b"/tmp/".as_ref(), b"f".as_ref())
+    );
     assert_eq!(split_path_token(b"rel"), (b"".as_ref(), b"rel".as_ref()));
 }
 

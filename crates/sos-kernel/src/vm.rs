@@ -10,9 +10,9 @@
 //! - 本 primitive 不提供合并 2MiB huge leaf 的入口（一致性合并属 MM-2），
 //!   L1/L2 出现 leaf 一律按结构化错误处理；对 2MiB 对齐区间的映射按逐
 //!   4KiB 页处理（见 `map_4k`）。
-//! - 数据帧在本 slice 是池内单调分配的抽象帧身份（PTE PPN 字段），不是
-//!   可解引用的物理帧；真实物理帧由 C3 MM 服务经 typed handle 注入。
-//!   物理帧地址不进入任何公开接口或 wire（公共 ABI 只见 VA/权限位）。
+//! - leaf 只接受内核已经解析并校验过的 [`ResolvedResidentPage`]。VS PTE
+//!   编码 workspace `gpa` 的 PPN，同时以内核私有 attachment 保存驻留页代际；
+//!   `hpa` 只属于 HiveBase，普通 provider/wire 也看不到 `gpa`。
 //!
 //! shootdown：单 hart 下 unmap/protect/整树释放都用全量 `sfence.vma`；
 //! 可执行页物化/获得 X 权限后执行 `fence.i`。跨 hart shootdown 的
@@ -48,17 +48,37 @@ const PTE_D: u64 = 1 << 7;
 /// R/W/X 位集合：非零即 leaf（L1/L2 出现 leaf = huge leaf，本 primitive 拒绝）。
 const PTE_PERM_MASK: u64 = PTE_R | PTE_W | PTE_X;
 
-/// PTE PPN 字段可容纳的最大抽象帧编号（Sv39 PPN 为 44 位）。
-const MAX_ABSTRACT_FRAME: u64 = (1 << 44) - 1;
+/// Sv39 PTE PPN 字段宽度（44 位）。
+const MAX_PPN: u64 = (1 << 44) - 1;
+
+/// M1 同时 live 的 ASID ledger 上限。ASID 数值仍使用完整 16 位硬件命名空间；
+/// 这里只稀疏记录当前 live 集，而不是为 65536 个可能值常驻一张位图。
+pub const PRODUCTION_VM_ACTIVE_ASIDS: usize = 256;
+
+/// host 没有可发布给硬件的 `gpa`。测试仍使用对齐且可逆的确定性地址来验证
+/// PTE 编码；RISC-V production 初始化时改为页池 backing 的真实恒等映射地址。
+#[cfg(not(target_arch = "riscv64"))]
+const HOST_TABLE_POOL_GPA_BASE: u64 = 0x0000_0080_0000_0000;
 
 /// production 页表页池容量（`StartCommitAuthority` 的 const 泛型默认值）。
 ///
-/// 推导：单个 AddressSpace 的最坏页表页数 = 1 个 L2 根 + 至多
-/// `MAX_LAYOUT_MAPPINGS`(8) 个 L1（每条映射落在不同 1GiB 区域）+ 至多 8 个
-/// L0（不同 2MiB 区域）= 17 页；production 并发 AddressSpace = 14
-/// （`proc::MAX_PROCS`，`ADDRESS_SPACES`）；14 x 17 = 238，取整 240（余 2）。
-/// 数据帧不占页池（抽象帧身份，见模块文档）。
+/// M1 profile 预算：每个 AddressSpace 预留 1 个 L2 根与 16 个常用中间表页，
+/// production 并发 AddressSpace = 14，因此 14 x 17 = 238，取整 240（余 2）。
+/// 这不是任意 MappingRecord 尺寸的数学最坏界；跨越更多 2MiB/1GiB 区域会
+/// 得到结构化 `PoolExhausted`，C3 必须根据正式 layout ceiling 重新核算容量。
+/// 数据页不占本页表池；它们由 page authority 以
+/// ResidentPageId + workspace `gpa` 解析后挂接。
 pub const PRODUCTION_VM_POOL_PAGES: usize = 240;
+
+/// M1 production 同时有效的 4KiB leaf attachment 上限。
+///
+/// 这是 resident PTE 数量上限，不是页表覆盖范围上限。页表页与 leaf 数量没有
+/// `POOL_PAGES * 512` 的对应关系：只有带 R/W/X 的有效 PTE 才需要保存 exact
+/// [`ResidentPageId`]。当前 1024 项对应 4MiB resident working set；耗尽时在任何
+/// leaf/PTE 发布前返回结构化错误。prepare 可以建立可逆的空页表路径，但必须由
+/// commit/abort 消耗。C3 接入正式 ResidentPage/commitment budget 时，必须由
+/// BootGeneration profile 联合核算并替换这一 M1 静态 ceiling。
+pub const PRODUCTION_VM_LEAF_ATTACHMENTS: usize = 1024;
 
 /// Sv39 canonical VA 判定：bits 63..39 必须全部等于 bit 38。
 pub const fn is_canonical_va(va: u64) -> bool {
@@ -68,6 +88,13 @@ pub const fn is_canonical_va(va: u64) -> bool {
     } else {
         top == 0
     }
+}
+
+/// 两个 canonical VA 是否位于 Sv39 的同一连续半区。只看首尾
+/// canonical 不足以证明中间区间可表示：下半区到上半区之间
+/// 存在巨大的 non-canonical hole。
+pub const fn same_canonical_half(first: u64, last: u64) -> bool {
+    is_canonical_va(first) && is_canonical_va(last) && ((first >> 38) & 1) == ((last >> 38) & 1)
 }
 
 /// 页区间良构校验：非零、4KiB 对齐、无 u64 溢出、两端 canonical。
@@ -80,7 +107,7 @@ pub fn validate_page_range(base: u64, size: u64) -> Result<(), VmError> {
         return Err(VmError::NonCanonical);
     }
     let end = base.checked_add(size).ok_or(VmError::Overflow)?;
-    if !is_canonical_va(end - PAGE_SIZE) {
+    if !same_canonical_half(base, end - PAGE_SIZE) {
         return Err(VmError::NonCanonical);
     }
     Ok(())
@@ -102,12 +129,12 @@ impl PagePerms {
     /// PTE 权限位（含 U/A/D：用户页、已访问/已写脏位在安装时置位，
     /// 避免依赖硬件 A/D fault 的策略差异）。
     const fn pte_bits(self) -> u64 {
-        let mut bits = PTE_U | PTE_A | PTE_D;
+        let mut bits = PTE_U | PTE_A;
         if self.read {
             bits |= PTE_R;
         }
         if self.write {
-            bits |= PTE_W;
+            bits |= PTE_W | PTE_D;
         }
         if self.execute {
             bits |= PTE_X;
@@ -135,6 +162,16 @@ pub enum VmError {
     NotMapped,
     /// 页表页池耗尽。
     PoolExhausted,
+    /// 有效 leaf 的 resident attachment ledger 耗尽。
+    AttachmentExhausted,
+    /// 所有非零 ASID 都仍由 live AddressSpace 持有。
+    AsidExhausted,
+    /// ResidentPageHandle 解析出的 workspace `gpa`/代际不合法或落入页表页池。
+    InvalidResidentPage,
+    /// 仍有 leaf attachment；调用方必须先按 owner domain 拆除并归还引用。
+    LeafAttached,
+    /// 调用路径与 leaf owner domain 不一致（例如 pager 尝试接管 MMIO leaf）。
+    LeafOwnerMismatch,
     /// 页表句柄 generation 失效（页池复用防 ABA）。
     StaleTable,
     /// L1/L2 出现 leaf（2MiB/1GiB huge leaf，本 primitive 不创建不解释）。
@@ -158,25 +195,283 @@ pub struct TableRef {
     generation: u32,
 }
 
-/// MM-1 页表页池 + ASID/抽象帧分配器。
+/// address-space mutation lock 内的短生命 InstallPrepared plan。它只能由
+/// [`VmCore::prepare_map_resident_4k`] 铸造，且不实现 Copy/Clone；
+/// commit 或 abort 消耗 plan，不可重放。计划不携带裸露给 wire 的 `gpa`。
+#[must_use = "a prepared page mapping must be committed or aborted in the same mutation gate"]
+pub(crate) struct PreparedPageMap {
+    root: TableRef,
+    va: u64,
+    leaf_table: usize,
+    leaf_slot: usize,
+    page: ResolvedResidentPage,
+    perms: PagePerms,
+    /// prepare 时已转换为 Reserved 的 exact sparse-ledger slot。调用方必须在同一
+    /// mutation gate 中二选一调用 commit/abort；plan 不可 Copy/Clone，不能重放。
+    attachment_index: usize,
+}
+
+/// Device authority 为一个 device-only PTE attachment 铸造的 owner identity。
+/// 它只在内核 mutation gate 中流动，不是 Handle、wire 或物理地址。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct DevicePteOwner {
+    attachment_slot: u32,
+    attachment_generation: u32,
+    mapping: u64,
+}
+
+impl DevicePteOwner {
+    pub(crate) const fn new(
+        attachment_slot: u32,
+        attachment_generation: u32,
+        mapping: u64,
+    ) -> Option<Self> {
+        if attachment_generation == 0 || mapping == 0 {
+            None
+        } else {
+            Some(Self {
+                attachment_slot,
+                attachment_generation,
+                mapping,
+            })
+        }
+    }
+
+    const fn is_valid(self) -> bool {
+        self.attachment_generation != 0 && self.mapping != 0
+    }
+}
+
+/// AddressSpace prepare 后、HiveBase aperture commit 前的 device PTE plan。
+/// 它预留页表路径和 exact leaf-ledger slot，但不发布 V 位，也不含 guest-physical address。
+#[must_use = "a prepared device mapping must be committed or aborted in the same mutation gate"]
+pub(crate) struct PreparedDevicePageMap {
+    root: TableRef,
+    va: u64,
+    leaf_table: usize,
+    leaf_slot: usize,
+    owner: DevicePteOwner,
+    writable: bool,
+    attachment_index: usize,
+}
+
+/// HiveBase 已提交的 workspace aperture 中一个页的内核私有解析结果。
+/// 构造时完成全部可失败 guest-physical address 校验，PTE commit 因而只剩不可失败发布。
+#[derive(Clone, Copy)]
+pub(crate) struct ResolvedDevicePage {
+    owner: DevicePteOwner,
+    gpa: u64,
+}
+
+impl ResolvedDevicePage {
+    pub(crate) const fn new(owner: DevicePteOwner, gpa: u64) -> Option<Self> {
+        if !owner.is_valid() || gpa == 0 || gpa & (PAGE_SIZE - 1) != 0 || (gpa >> 12) > MAX_PPN {
+            None
+        } else {
+            Some(Self { owner, gpa })
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct LeafPath {
+    root: usize,
+    l2: usize,
+    mid: usize,
+    l1: usize,
+    leaf_table: usize,
+    l0: usize,
+}
+
+/// 内核页 authority 分配的驻留页身份。generation=0 永远无效；字段私有，
+/// 普通代码不能从 slot 数字自行构造页能力。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(C)]
+pub struct ResidentPageId {
+    slot: u32,
+    generation: u32,
+}
+
+/// 有效 leaf 的派生执行索引。`location` 把页表池 index 与 L0 slot 压成一个
+/// u32；ResidentPage 的唯一所有权/claims 仍在 page authority，这里只保存 PTE
+/// 拆除与一致性核对所需的 exact identity。
+///
+/// 采用稀疏 ledger，而不是给每个页表页的 512 个槽都预留 owner。后者会把
+/// “可能成为 leaf table”错误放大成 `POOL_PAGES * 512` 个常驻 owner，既不对应
+/// resident budget，也会无谓扩大 kernel wired image。
+#[derive(Clone, Copy)]
+#[repr(C)]
+struct LeafAttachment {
+    owner: LeafOwner,
+    location: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LeafOwner {
+    Empty,
+    Resident(ResidentPageId),
+    Device(DevicePteOwner),
+}
+
+impl LeafOwner {
+    const fn is_valid(self) -> bool {
+        match self {
+            Self::Empty => false,
+            Self::Resident(owner) => owner.is_valid(),
+            Self::Device(owner) => owner.is_valid(),
+        }
+    }
+}
+
+impl LeafAttachment {
+    /// location 的高位标识 prepare 已占用但尚未发布 PTE；实际 table/slot 仍在
+    /// 低 25 位，因 table index 最大 u16、slot 只需 9 位。
+    const RESERVED_BIT: u32 = 1 << 31;
+    const EMPTY_LOCATION: u32 = u32::MAX;
+    const EMPTY: Self = Self {
+        owner: LeafOwner::Empty,
+        location: Self::EMPTY_LOCATION,
+    };
+
+    const fn location(table: usize, slot: usize) -> u32 {
+        debug_assert!(table <= u16::MAX as usize);
+        debug_assert!(slot < PT_ENTRIES);
+        ((table as u32) << 9) | slot as u32
+    }
+
+    const fn is_empty(self) -> bool {
+        self.location == Self::EMPTY_LOCATION && matches!(self.owner, LeafOwner::Empty)
+    }
+
+    const fn is_reserved(self) -> bool {
+        !self.is_empty() && self.location & Self::RESERVED_BIT != 0
+    }
+
+    const fn reserve(owner: LeafOwner, table: usize, slot: usize) -> Self {
+        Self {
+            owner,
+            location: Self::location(table, slot) | Self::RESERVED_BIT,
+        }
+    }
+
+    const fn publish(self) -> Self {
+        Self {
+            owner: self.owner,
+            location: self.location & !Self::RESERVED_BIT,
+        }
+    }
+
+    const fn table(self) -> usize {
+        ((self.location & !Self::RESERVED_BIT) >> 9) as usize
+    }
+
+    const fn slot(self) -> usize {
+        (self.location & 0x1ff) as usize
+    }
+
+    const fn matches(self, table: usize, slot: usize) -> bool {
+        (self.location & !Self::RESERVED_BIT) == Self::location(table, slot)
+    }
+}
+
+impl ResidentPageId {
+    #[allow(dead_code)] // C3 page authority 是 production 铸造方，当前 C2 只有 host fixture。
+    pub(crate) const fn new(slot: u32, generation: u32) -> Option<Self> {
+        if generation == 0 {
+            None
+        } else {
+            Some(Self { slot, generation })
+        }
+    }
+
+    const fn is_valid(self) -> bool {
+        self.generation != 0
+    }
+
+    pub(crate) const fn slot_for_authority(self) -> u32 {
+        self.slot
+    }
+
+    pub(crate) const fn generation_for_authority(self) -> u32 {
+        self.generation
+    }
+}
+
+/// ResidentPageHandle 经内核 authority 解析后的短生命周期视图。`gpa` 字段
+/// 私有且不进入 wire；`hpa` 从不进入 SoS 微内核。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct ResolvedResidentPage {
+    id: ResidentPageId,
+    gpa: u64,
+}
+
+impl core::fmt::Debug for ResolvedResidentPage {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        formatter
+            .debug_struct("ResolvedResidentPage")
+            .field("id", &self.id)
+            .field("gpa", &"<redacted>")
+            .finish()
+    }
+}
+
+impl ResolvedResidentPage {
+    #[allow(dead_code)] // C3 ResidentPageHandle 解析 gate 将调用此构造器。
+    pub(crate) const fn new(id: ResidentPageId, gpa: u64) -> Option<Self> {
+        if !id.is_valid() || gpa == 0 || gpa & (PAGE_SIZE - 1) != 0 || (gpa >> 12) > MAX_PPN {
+            None
+        } else {
+            Some(Self { id, gpa })
+        }
+    }
+
+    pub const fn resident_id(self) -> ResidentPageId {
+        self.id
+    }
+
+    pub(crate) const fn gpa_for_authority(self) -> u64 {
+        self.gpa
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_test(sequence: u64) -> Self {
+        let slot = sequence as u32;
+        let generation = ((sequence >> 32) as u32)
+            .checked_add(1)
+            .expect("Sv39 test sequence generation must remain non-zero");
+        let id = ResidentPageId::new(slot, generation).expect("test generation is non-zero");
+        let gpa = 0x0000_0001_0000_0000u64
+            .checked_add((slot as u64) * PAGE_SIZE)
+            .expect("test resident guest-physical address must not overflow");
+        Self::new(id, gpa).expect("test resident page must be representable")
+    }
+}
+
+/// MM-1 页表页池 + ASID authority。
 ///
 /// Wired+Pinned 语义在 M1 表达为静态保留页池：页池 backing 是结构体内的
 /// 静态数组（host 与 RISC-V 同构），不迁移、不换出；分配/释放有界。
-/// 中间表项（L2->L1、L1->L0 的非 leaf 项）的 PPN 字段编码页池 index；
-/// 页池页到硬件物理地址的绑定在 C2-B satp 安装时建立。
+/// 中间表项和 leaf 的 PPN 都编码 workspace `gpa`。`leaf_attachments` 是仅对有效
+/// leaf 建项的稀疏派生索引；PTE 在位而 attachment 为空属于损坏。
 ///
 /// `repr(align(4096))`：`pages` 每个元素恰好 4096 字节，池基址 4KiB 对齐后
-/// 每一页表页天然 4KiB 对齐，`root_hpa` 可直接编码进 Sv39 satp PPN
-///（QEMU 内核区恒等映射下 VA 即硬件物理地址；真实物理帧分配器替换点见 `root_hpa`）。
+/// 每一页表页天然 4KiB 对齐，`root_gpa` 可直接编码进 VS Sv39 satp PPN。
+/// G-stage 是否恒等映射不改变此值，`hpa` 由 HiveBase 单独解释。
 #[repr(C, align(4096))]
-pub struct VmCore<const POOL_PAGES: usize> {
+pub struct VmCore<
+    const POOL_PAGES: usize,
+    const LEAF_ATTACHMENTS: usize = PRODUCTION_VM_LEAF_ATTACHMENTS,
+    const ACTIVE_ASIDS: usize = PRODUCTION_VM_ACTIVE_ASIDS,
+> {
     pages: [[u64; PT_ENTRIES]; POOL_PAGES],
+    leaf_attachments: [LeafAttachment; LEAF_ATTACHMENTS],
     meta: [PoolPageMeta; POOL_PAGES],
-    /// 抽象数据帧单调计数（0 保留为无效）。
-    next_frame: u64,
-    /// ASID 单调分配（0 保留；复用只发生在 65535 次分配后的回绕，且任何
-    /// 复用前旧 AddressSpace 必然已经 free_root + 全量 sfence）。
-    next_asid: u16,
+    /// 页表池的 workspace `gpa` 基址；中间表项必须可逆地解析回本池唯一页。
+    page_pool_gpa_base: u64,
+    /// ASID 是内核权威资源：sparse live entry 在 AddressSpace 回收并完成全量
+    /// shootdown 前绝不清除，因而数值回绕不会撞上 live AddressSpace。
+    asids_in_use: [u16; ACTIVE_ASIDS],
+    next_asid_hint: u16,
     /// 本实例执行的 I-cache 同步次数（host 测试观察；实例字段使并行
     /// 测试互不干扰）。
     icache_syncs: u32,
@@ -205,8 +500,9 @@ pub fn icache_sync() {
 #[cfg(not(target_arch = "riscv64"))]
 pub fn icache_sync() {}
 
-/// Sv39 页表根的 satp 编码（C2-B）：MODE=8、ASID、根页物理页号。
-/// `ppn` 必须 4KiB 对齐（`root_hpa` 保证）；高位按规范掩码。
+/// Sv39 页表根的 VS `satp` 编码（C2-B）：MODE=8、ASID、
+/// 根页 workspace `gpa` 页号（后续 G-stage 再解析 `hpa`）。
+/// `ppn` 由 4KiB 对齐的 `root_gpa` 导出；高位按规范掩码。
 pub const fn satp_encode(asid: u16, ppn: usize) -> usize {
     const SATP_MODE_SV39: usize = 8;
     const SATP_ASID_SHIFT: usize = 44;
@@ -232,30 +528,68 @@ const fn perms_of(entry: u64) -> PagePerms {
     }
 }
 
-impl<const POOL_PAGES: usize> VmCore<POOL_PAGES> {
+/// L0 entry 的唯一合法空值是全零；live leaf 必须 V=1、至少一个 R/X，且
+/// 不能出现 Sv39 保留的 W=1/R=0 编码。正常 API 只会生成这些状态，任何其它
+/// 编码都说明内核页表状态已损坏，不能被解释成“未映射”。
+fn leaf_pte_is_live(entry: u64) -> Result<bool, VmError> {
+    if entry == 0 {
+        return Ok(false);
+    }
+    if entry & PTE_V == 0
+        || entry & PTE_PERM_MASK == 0
+        || (entry & PTE_W != 0 && entry & PTE_R == 0)
+    {
+        return Err(VmError::Corrupt);
+    }
+    Ok(true)
+}
+
+impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS: usize>
+    VmCore<POOL_PAGES, LEAF_ATTACHMENTS, ACTIVE_ASIDS>
+{
     /// host 测试构造；production 大容量实例必须经 [`Self::init_into`] 原地
     /// 初始化（避免按值大临时，见 `StartCommitAuthority::init_into` 纪律）。
     pub fn new() -> Self {
         let mut out = core::mem::MaybeUninit::<Self>::uninit();
-        Self::init_into(unsafe { &mut *out.as_mut_ptr() });
+        Self::init_into(&mut out);
         unsafe { out.assume_init() }
     }
 
     /// 原地初始化：逐页/逐字段写，不构造按值大临时。
-    pub fn init_into(&mut self) {
-        for page in self.pages.iter_mut() {
-            *page = [0; PT_ENTRIES];
+    pub fn init_into(out: &mut core::mem::MaybeUninit<Self>) {
+        // SAFETY：`out` 尚未初始化且由调用方独占；init_at 恰写全部字段。
+        unsafe { Self::init_at(out.as_mut_ptr()) }
+    }
+
+    /// 为外层聚合对象提供不产生大临时的 raw-place 初始化。
+    ///
+    /// # Safety
+    /// `out` 必须指向一块对齐、可写、尚未初始化的 `Self` 存储；调用者在本
+    /// 函数返回前不得把它作为 `Self` 引用或读取。
+    pub(crate) unsafe fn init_at(out: *mut Self) {
+        let pages = core::ptr::addr_of_mut!((*out).pages).cast::<[u64; PT_ENTRIES]>();
+        for index in 0..POOL_PAGES {
+            pages.add(index).write([0; PT_ENTRIES]);
         }
-        for meta in self.meta.iter_mut() {
-            *meta = PoolPageMeta {
+        core::ptr::addr_of_mut!((*out).leaf_attachments)
+            .write([LeafAttachment::EMPTY; LEAF_ATTACHMENTS]);
+        let meta = core::ptr::addr_of_mut!((*out).meta).cast::<PoolPageMeta>();
+        for index in 0..POOL_PAGES {
+            meta.add(index).write(PoolPageMeta {
                 generation: 0,
                 allocated: false,
-            };
+            });
         }
-        self.next_frame = 1;
-        self.next_asid = 1;
-        self.icache_syncs = 0;
-        self.full_shootdowns = 0;
+        #[cfg(target_arch = "riscv64")]
+        let page_pool_gpa_base = pages as u64;
+        #[cfg(not(target_arch = "riscv64"))]
+        let page_pool_gpa_base = HOST_TABLE_POOL_GPA_BASE;
+        debug_assert_eq!(page_pool_gpa_base & (PAGE_SIZE - 1), 0);
+        core::ptr::addr_of_mut!((*out).page_pool_gpa_base).write(page_pool_gpa_base);
+        core::ptr::addr_of_mut!((*out).asids_in_use).write([0; ACTIVE_ASIDS]);
+        core::ptr::addr_of_mut!((*out).next_asid_hint).write(1);
+        core::ptr::addr_of_mut!((*out).icache_syncs).write(0);
+        core::ptr::addr_of_mut!((*out).full_shootdowns).write(0);
     }
 
     /// 执行全量 shootdown 并递增本实例观察计数。
@@ -284,7 +618,19 @@ impl<const POOL_PAGES: usize> VmCore<POOL_PAGES> {
 
     /// 未分配页池页数（容量观察，测试/诊断）。
     pub fn free_pages(&self) -> usize {
-        self.meta.iter().filter(|meta| !meta.allocated).count()
+        (0..POOL_PAGES)
+            .filter(|index| self.page_is_allocatable(*index))
+            .count()
+    }
+
+    /// 稀疏 leaf ledger 的剩余容量（测试/诊断）。它与页表页池容量是两个
+    /// 独立预算，任一耗尽都必须在 leaf/PTE 发布前失败。
+    pub fn free_leaf_attachments(&self) -> usize {
+        self.leaf_attachments
+            .iter()
+            .copied()
+            .filter(|entry| entry.is_empty())
+            .count()
     }
 
     /// 分配根（L2）页表页。返回句柄携带分配时 generation。
@@ -293,9 +639,11 @@ impl<const POOL_PAGES: usize> VmCore<POOL_PAGES> {
     }
 
     /// 释放整棵页表树（叶子表先释放、根最后），随后全量 shootdown：
-    /// 单 hart 下 stale TLB 项在页池/ASID 复用前全部失效。
+    /// 单 hart 下 stale TLB 项在页池复用前全部失效。仍有 leaf attachment
+    /// 时拒绝释放，防止绕过 ResidentPage 引用/计费归还 gate。
     pub fn free_root(&mut self, root: TableRef) -> Result<(), VmError> {
         let root_index = self.page_index(root)?;
+        self.verify_tree_has_no_leaves(root_index)?;
         self.free_table(root_index)?;
         self.shootdown();
         Ok(())
@@ -304,42 +652,318 @@ impl<const POOL_PAGES: usize> VmCore<POOL_PAGES> {
     /// 安装一个 4KiB leaf。W+X / 空权限 / 非 canonical / 重复映射一律
     /// 结构化拒绝；目标为 2MiB 对齐区间时按逐 4KiB 页处理（调用方逐页
     /// 调用，本 primitive 不提供 huge leaf 入口）。
-    pub fn map_4k(&mut self, root: TableRef, va: u64, perms: PagePerms) -> Result<(), VmError> {
+    pub fn map_resident_4k(
+        &mut self,
+        root: TableRef,
+        va: u64,
+        page: ResolvedResidentPage,
+        perms: PagePerms,
+    ) -> Result<(), VmError> {
+        let prepared = self.prepare_map_resident_4k(root, va, page, perms)?;
+        self.commit_prepared_map(prepared);
+        Ok(())
+    }
+
+    /// fault install 的唯一可失败 VM 阶段：核对请求、PTE 空位、页表树一致性，
+    /// 为缺失的中间表建立可回滚路径，并把 exact leaf-ledger 槽转换为 Reserved。
+    /// 这些 mutation 尚未发布用户 leaf，失败或外层 authority prepare 失败时必须
+    /// 调用 [`Self::abort_prepared_map`] 回滚；成功则在同一 address-space mutation
+    /// gate 中调用 [`Self::commit_prepared_map`]。
+    pub(crate) fn prepare_map_resident_4k(
+        &mut self,
+        root: TableRef,
+        va: u64,
+        page: ResolvedResidentPage,
+        perms: PagePerms,
+    ) -> Result<PreparedPageMap, VmError> {
         if perms.write && perms.execute {
             return Err(VmError::WxForbidden);
         }
-        if perms.is_empty() {
+        if perms.is_empty() || (perms.write && !perms.read) {
             return Err(VmError::InvalidPerms);
         }
         if va & (PAGE_SIZE - 1) != 0 || !is_canonical_va(va) {
             return Err(VmError::NonCanonical);
         }
-        let (table, slot) = self.walk_or_create(root, va)?;
-        if self.pages[table][slot] & PTE_V != 0 {
-            return Err(VmError::AlreadyMapped);
+        if !self.resident_page_is_valid(page) {
+            return Err(VmError::InvalidResidentPage);
         }
-        let frame = self.next_frame;
-        if frame > MAX_ABSTRACT_FRAME {
-            return Err(VmError::Overflow);
+        let (leaf_table, leaf_slot, attachment_index) =
+            self.prepare_leaf_slot(root, va, LeafOwner::Resident(page.id))?;
+        Ok(PreparedPageMap {
+            root,
+            va,
+            leaf_table,
+            leaf_slot,
+            page,
+            perms,
+            attachment_index,
+        })
+    }
+
+    /// 为 post-start DeviceHandle MMIO mapping 预留一个 device-only leaf。
+    /// guest-physical address 只能在 HiveBase aperture commit 后由受信 composite 提供；prepare
+    /// 阶段不会发布用户可达 PTE。设备页固定 R、按 grant 可选 W、永远 NX。
+    pub(crate) fn prepare_map_device_4k(
+        &mut self,
+        root: TableRef,
+        va: u64,
+        owner: DevicePteOwner,
+        writable: bool,
+    ) -> Result<PreparedDevicePageMap, VmError> {
+        if !owner.is_valid() {
+            return Err(VmError::LeafOwnerMismatch);
         }
-        self.next_frame = frame + 1;
-        self.pages[table][slot] = (frame << 10) | PTE_V | perms.pte_bits();
-        if perms.execute {
+        if va & (PAGE_SIZE - 1) != 0 || !is_canonical_va(va) {
+            return Err(VmError::NonCanonical);
+        }
+        let (leaf_table, leaf_slot, attachment_index) =
+            self.prepare_leaf_slot(root, va, LeafOwner::Device(owner))?;
+        Ok(PreparedDevicePageMap {
+            root,
+            va,
+            leaf_table,
+            leaf_slot,
+            owner,
+            writable,
+            attachment_index,
+        })
+    }
+
+    /// Resident/device 两个 domain 共用的无发布 leaf reservation。调用方已
+    /// 分别校验 owner 语义；本函数只处理页表路径、location 唯一性与容量。
+    fn prepare_leaf_slot(
+        &mut self,
+        root: TableRef,
+        va: u64,
+        owner: LeafOwner,
+    ) -> Result<(usize, usize, usize), VmError> {
+        if !owner.is_valid() || va & (PAGE_SIZE - 1) != 0 || !is_canonical_va(va) {
+            return Err(VmError::Corrupt);
+        }
+        let root_index = self.page_index(root)?;
+        let l2 = ((va >> 30) & 0x1ff) as usize;
+        let mut required_tables = 0usize;
+        let mid = match self.child_index(self.pages[root_index][l2])? {
+            Some(mid) => {
+                if self.leaf_attachment(root_index, l2)?.is_some() {
+                    return Err(VmError::Corrupt);
+                }
+                Some(mid)
+            }
+            None => {
+                if self.leaf_attachment(root_index, l2)?.is_some() {
+                    return Err(VmError::Corrupt);
+                }
+                required_tables = 2;
+                None
+            }
+        };
+        if let Some(mid) = mid {
+            let l1 = ((va >> 21) & 0x1ff) as usize;
+            match self.child_index(self.pages[mid][l1])? {
+                Some(leaf_table) => {
+                    if self.leaf_attachment(mid, l1)?.is_some() {
+                        return Err(VmError::Corrupt);
+                    }
+                    let l0 = ((va >> 12) & 0x1ff) as usize;
+                    let leaf_entry = self.pages[leaf_table][l0];
+                    if leaf_pte_is_live(leaf_entry)? {
+                        if self.leaf_owner(leaf_table, l0)?.is_none() {
+                            return Err(VmError::Corrupt);
+                        }
+                        return Err(VmError::AlreadyMapped);
+                    }
+                    if let Some((_, attachment)) = self.leaf_attachment(leaf_table, l0)? {
+                        return if attachment.is_reserved() {
+                            Err(VmError::AlreadyMapped)
+                        } else {
+                            Err(VmError::Corrupt)
+                        };
+                    }
+                }
+                None => {
+                    if self.leaf_attachment(mid, l1)?.is_some() {
+                        return Err(VmError::Corrupt);
+                    }
+                    required_tables = 1;
+                }
+            }
+        }
+        if self.free_pages() < required_tables {
+            return Err(VmError::PoolExhausted);
+        }
+        let attachment_index = self
+            .leaf_attachments
+            .iter()
+            .position(|entry| entry.is_empty())
+            .ok_or(VmError::AttachmentExhausted)?;
+        // 所有普通失败已在 mutation 前完成。exclusive mutation gate 保证上面的
+        // capacity proof 到这里不漂移；新建的空中间表由 abort 精确裁剪。
+        let (leaf_table, leaf_slot) = self
+            .walk_or_create(root, va)
+            .expect("preflighted page-table capacity and path must remain stable");
+        assert_eq!(self.pages[leaf_table][leaf_slot], 0);
+        assert!(self
+            .leaf_attachment(leaf_table, leaf_slot)
+            .expect("preflighted leaf ledger must remain well-formed")
+            .is_none());
+        self.leaf_attachments[attachment_index] =
+            LeafAttachment::reserve(owner, leaf_table, leaf_slot);
+        Ok((leaf_table, leaf_slot, attachment_index))
+    }
+
+    /// InstallPrepared 提交：Prepared plan 已独占 exact path + ledger slot；提交
+    /// 只把 Reserved 转 Live，并以 V 位作为最后的硬件发布点，不再分配资源。
+    pub(crate) fn commit_prepared_map(&mut self, prepared: PreparedPageMap) {
+        assert_eq!(
+            self.pages[prepared.leaf_table][prepared.leaf_slot], 0,
+            "prepared leaf must remain vacant"
+        );
+        let reserved = self.leaf_attachments[prepared.attachment_index];
+        assert!(
+            reserved.is_reserved()
+                && reserved.owner == LeafOwner::Resident(prepared.page.id)
+                && reserved.matches(prepared.leaf_table, prepared.leaf_slot),
+            "prepared leaf attachment reservation must remain exact"
+        );
+        // attachment 先写、V 位最后发布：硬件永远不会观察到缺少 owner 的 leaf。
+        self.leaf_attachments[prepared.attachment_index] = reserved.publish();
+        self.pages[prepared.leaf_table][prepared.leaf_slot] =
+            ((prepared.page.gpa >> 12) << 10) | PTE_V | prepared.perms.pte_bits();
+        if prepared.perms.execute {
             // RX 页物化后必须在可能执行它的 hart 上同步 I-cache。
             self.sync_icache();
         }
+    }
+
+    /// 放弃尚未发布的 VM plan。先释放 Reserved ledger，再裁剪只为该 plan
+    /// 建立且仍为空的中间表；若清除了 parent PTE，shootdown 先于页表页复用。
+    pub(crate) fn abort_prepared_map(&mut self, prepared: PreparedPageMap) {
+        assert_eq!(self.pages[prepared.leaf_table][prepared.leaf_slot], 0);
+        let reserved = self.leaf_attachments[prepared.attachment_index];
+        assert!(
+            reserved.is_reserved()
+                && reserved.owner == LeafOwner::Resident(prepared.page.id)
+                && reserved.matches(prepared.leaf_table, prepared.leaf_slot),
+            "aborted leaf attachment reservation must remain exact"
+        );
+        self.leaf_attachments[prepared.attachment_index] = LeafAttachment::EMPTY;
+        self.prune_empty_path(prepared.root, prepared.va)
+            .expect("prepared empty page-table path must remain well-formed");
+    }
+
+    /// HiveBase aperture 已提交且 [`ResolvedDevicePage`] 已完成 guest-address 校验后的
+    /// 不可失败 VS 发布。owner ledger 先 Live，PTE V 位最后可见。
+    pub(crate) fn commit_prepared_device_map(
+        &mut self,
+        prepared: PreparedDevicePageMap,
+        page: ResolvedDevicePage,
+    ) {
+        assert_eq!(page.owner, prepared.owner);
+        assert!(!self.gpa_is_in_page_pool(page.gpa));
+        assert_eq!(self.pages[prepared.leaf_table][prepared.leaf_slot], 0);
+        let reserved = self.leaf_attachments[prepared.attachment_index];
+        assert!(
+            reserved.is_reserved()
+                && reserved.owner == LeafOwner::Device(prepared.owner)
+                && reserved.matches(prepared.leaf_table, prepared.leaf_slot),
+            "prepared device leaf reservation must remain exact"
+        );
+        self.leaf_attachments[prepared.attachment_index] = reserved.publish();
+        let perms = PagePerms {
+            read: true,
+            write: prepared.writable,
+            execute: false,
+        };
+        self.pages[prepared.leaf_table][prepared.leaf_slot] =
+            ((page.gpa >> 12) << 10) | PTE_V | perms.pte_bits();
+    }
+
+    pub(crate) fn abort_prepared_device_map(&mut self, prepared: PreparedDevicePageMap) {
+        assert_eq!(self.pages[prepared.leaf_table][prepared.leaf_slot], 0);
+        let reserved = self.leaf_attachments[prepared.attachment_index];
+        assert!(
+            reserved.is_reserved()
+                && reserved.owner == LeafOwner::Device(prepared.owner)
+                && reserved.matches(prepared.leaf_table, prepared.leaf_slot),
+            "aborted device leaf reservation must remain exact"
+        );
+        self.leaf_attachments[prepared.attachment_index] = LeafAttachment::EMPTY;
+        self.prune_empty_path(prepared.root, prepared.va)
+            .expect("prepared device page-table path must remain well-formed");
+    }
+
+    /// host fixture convenience；production 不得凭 VA 合成 resident page。
+    #[cfg(test)]
+    pub fn map_4k(&mut self, root: TableRef, va: u64, perms: PagePerms) -> Result<(), VmError> {
+        self.map_resident_4k(root, va, ResolvedResidentPage::for_test(va >> 12), perms)
+    }
+
+    /// 拆除一个 4KiB leaf，并在 shootdown 完成后归还其驻留页身份。调用方
+    /// 只能在成功返回后释放 page ref/charge；未映射 = 结构化错误。
+    pub fn unmap_4k(&mut self, root: TableRef, va: u64) -> Result<ResidentPageId, VmError> {
+        let owner =
+            self.unmap_leaf_owned(root, va, |owner| matches!(owner, LeafOwner::Resident(_)))?;
+        match owner {
+            LeafOwner::Resident(resident) => Ok(resident),
+            _ => unreachable!("resident unmap preflight fixed owner domain"),
+        }
+    }
+
+    /// 设备撤销路径专用。普通 pager/unmap 无法拆除 device-only PTE；必须同时
+    /// 匹配 exact Device attachment/mapping owner。
+    pub(crate) fn unmap_device_4k(
+        &mut self,
+        root: TableRef,
+        va: u64,
+        expected: DevicePteOwner,
+    ) -> Result<(), VmError> {
+        self.unmap_leaf_owned(root, va, |owner| owner == LeafOwner::Device(expected))?;
         Ok(())
     }
 
-    /// 拆除一个 4KiB leaf（帧身份随之作废；未映射 = 结构化错误）。
-    pub fn unmap_4k(&mut self, root: TableRef, va: u64) -> Result<(), VmError> {
-        let (table, slot) = self.locate_leaf(root, va)?;
-        if self.pages[table][slot] & PTE_V == 0 {
+    fn unmap_leaf_owned(
+        &mut self,
+        root: TableRef,
+        va: u64,
+        owner_matches: impl FnOnce(LeafOwner) -> bool,
+    ) -> Result<LeafOwner, VmError> {
+        let path = self.locate_leaf_path(root, va)?;
+        if !leaf_pte_is_live(self.pages[path.leaf_table][path.l0])? {
             return Err(VmError::NotMapped);
         }
-        self.pages[table][slot] = 0;
+        let (attachment_index, owner) = self
+            .leaf_owner(path.leaf_table, path.l0)?
+            .ok_or(VmError::Corrupt)?;
+        if !owner_matches(owner) {
+            return Err(VmError::LeafOwnerMismatch);
+        }
+        self.pages[path.leaf_table][path.l0] = 0;
+        let free_leaf = self.table_is_empty(path.leaf_table)
+            && !self.table_has_other_attachment(path.leaf_table, attachment_index)?;
+        if free_leaf {
+            self.pages[path.mid][path.l1] = 0;
+        }
+        let free_mid = free_leaf
+            && self.table_is_empty(path.mid)
+            && !self.table_has_leaf_attachment(path.mid)?;
+        if free_mid {
+            self.pages[path.root][path.l2] = 0;
+        }
+        // PTE 与所有可能指向空表的 parent 先失效，再 shootdown；之后才允许
+        // 页表页/ResidentPage attachment 被复用。
         self.shootdown();
-        Ok(())
+        self.leaf_attachments[attachment_index] = LeafAttachment::EMPTY;
+        if free_leaf {
+            self.free_page_storage(path.leaf_table)
+                .expect("located empty leaf table must be releasable after shootdown");
+        }
+        if free_mid {
+            self.free_page_storage(path.mid)
+                .expect("located empty intermediate table must be releasable after shootdown");
+        }
+        Ok(owner)
     }
 
     /// 改写一个 4KiB leaf 的 R/W/X（帧身份不变）。W+X 一律拒绝。
@@ -347,13 +971,18 @@ impl<const POOL_PAGES: usize> VmCore<POOL_PAGES> {
         if perms.write && perms.execute {
             return Err(VmError::WxForbidden);
         }
-        if perms.is_empty() {
+        if perms.is_empty() || (perms.write && !perms.read) {
             return Err(VmError::InvalidPerms);
         }
         let (table, slot) = self.locate_leaf(root, va)?;
         let entry = self.pages[table][slot];
-        if entry & PTE_V == 0 {
+        if !leaf_pte_is_live(entry)? {
             return Err(VmError::NotMapped);
+        }
+        match self.leaf_owner(table, slot)? {
+            Some((_, LeafOwner::Resident(_))) => {}
+            Some((_, LeafOwner::Device(_))) => return Err(VmError::LeafOwnerMismatch),
+            Some((_, LeafOwner::Empty)) | None => return Err(VmError::Corrupt),
         }
         let gained_execute = perms.execute && entry & PTE_X == 0;
         self.pages[table][slot] = (entry & !PTE_PERM_MASK) | perms.pte_bits();
@@ -365,16 +994,59 @@ impl<const POOL_PAGES: usize> VmCore<POOL_PAGES> {
     }
 
     /// 查询单页权限。返回 `Ok(None)` = 未映射（含未建立中间表）；
-    /// 物理帧身份不外泄。
+    /// ResidentPage/`gpa` 身份不外泄。
     pub fn query_perms(&self, root: TableRef, va: u64) -> Result<Option<PagePerms>, VmError> {
         let Some((table, slot)) = self.walk_read(root, va)? else {
             return Ok(None);
         };
         let entry = self.pages[table][slot];
-        if entry & PTE_V == 0 {
+        if !leaf_pte_is_live(entry)? {
             Ok(None)
+        } else if self.leaf_owner(table, slot)?.is_none() {
+            Err(VmError::Corrupt)
         } else {
             Ok(Some(perms_of(entry)))
+        }
+    }
+
+    /// 查询 leaf 的内核驻留页 attachment；`gpa`/`hpa` 都不返回。
+    pub fn query_resident(
+        &self,
+        root: TableRef,
+        va: u64,
+    ) -> Result<Option<ResidentPageId>, VmError> {
+        let Some((table, slot)) = self.walk_read(root, va)? else {
+            return Ok(None);
+        };
+        let entry = self.pages[table][slot];
+        if !leaf_pte_is_live(entry)? {
+            return Ok(None);
+        }
+        match self.leaf_owner(table, slot)? {
+            Some((_, LeafOwner::Resident(owner))) => Ok(Some(owner)),
+            Some((_, LeafOwner::Device(_))) => Err(VmError::LeafOwnerMismatch),
+            Some((_, LeafOwner::Empty)) | None => Err(VmError::Corrupt),
+        }
+    }
+
+    /// 查询 device-only leaf 的 exact owner。普通 pager 查询不能把设备页
+    /// 解释成 ResidentPage；设备撤销 preflight 也不能只凭 VA 猜测归属。
+    pub(crate) fn query_device_owner(
+        &self,
+        root: TableRef,
+        va: u64,
+    ) -> Result<Option<DevicePteOwner>, VmError> {
+        let Some((table, slot)) = self.walk_read(root, va)? else {
+            return Ok(None);
+        };
+        let entry = self.pages[table][slot];
+        if !leaf_pte_is_live(entry)? {
+            return Ok(None);
+        }
+        match self.leaf_owner(table, slot)? {
+            Some((_, LeafOwner::Device(owner))) => Ok(Some(owner)),
+            Some((_, LeafOwner::Resident(_))) => Err(VmError::LeafOwnerMismatch),
+            Some((_, LeafOwner::Empty)) | None => Err(VmError::Corrupt),
         }
     }
 
@@ -385,10 +1057,34 @@ impl<const POOL_PAGES: usize> VmCore<POOL_PAGES> {
         root: TableRef,
         visit: &mut dyn FnMut(u64, PagePerms) -> Result<(), VmError>,
     ) -> Result<(), VmError> {
+        self.for_each_4k_leaf_owned(root, &mut |va, perms, _| visit(va, perms))
+    }
+
+    /// 遍历 leaf 与 exact ResidentPage attachment（仍不暴露 `gpa`/`hpa`）。
+    pub fn for_each_4k_leaf_resident(
+        &self,
+        root: TableRef,
+        visit: &mut dyn FnMut(u64, PagePerms, ResidentPageId) -> Result<(), VmError>,
+    ) -> Result<(), VmError> {
+        self.for_each_4k_leaf_owned(root, &mut |va, perms, owner| match owner {
+            LeafOwner::Resident(resident) => visit(va, perms, resident),
+            LeafOwner::Device(_) => Err(VmError::LeafOwnerMismatch),
+            LeafOwner::Empty => Err(VmError::Corrupt),
+        })
+    }
+
+    fn for_each_4k_leaf_owned(
+        &self,
+        root: TableRef,
+        visit: &mut dyn FnMut(u64, PagePerms, LeafOwner) -> Result<(), VmError>,
+    ) -> Result<(), VmError> {
         let root_index = self.page_index(root)?;
         for l2 in 0..PT_ENTRIES {
             let entry2 = self.pages[root_index][l2];
             if entry2 & PTE_V == 0 {
+                if entry2 != 0 {
+                    return Err(VmError::Corrupt);
+                }
                 continue;
             }
             if entry2 & PTE_PERM_MASK != 0 {
@@ -398,6 +1094,9 @@ impl<const POOL_PAGES: usize> VmCore<POOL_PAGES> {
             for l1 in 0..PT_ENTRIES {
                 let entry1 = self.pages[mid][l1];
                 if entry1 & PTE_V == 0 {
+                    if entry1 != 0 {
+                        return Err(VmError::Corrupt);
+                    }
                     continue;
                 }
                 if entry1 & PTE_PERM_MASK != 0 {
@@ -406,40 +1105,91 @@ impl<const POOL_PAGES: usize> VmCore<POOL_PAGES> {
                 let leaf_table = self.live_child(entry1)?;
                 for l0 in 0..PT_ENTRIES {
                     let entry0 = self.pages[leaf_table][l0];
-                    if entry0 & PTE_V == 0 {
+                    if !leaf_pte_is_live(entry0)? {
                         continue;
                     }
-                    visit(leaf_va(l2, l1, l0), perms_of(entry0))?;
+                    let owner = self
+                        .leaf_owner(leaf_table, l0)?
+                        .map(|(_, owner)| owner)
+                        .ok_or(VmError::Corrupt)?;
+                    visit(leaf_va(l2, l1, l0), perms_of(entry0), owner)?;
                 }
             }
         }
         Ok(())
     }
 
-    /// 页池页的硬件物理地址（C2-B satp 绑定）。QEMU 内核区恒等映射下 VA 即
-    /// 硬件物理地址；真实硬件/非恒等环境必须由物理帧分配器给出（C2-B 之后的替换点，
-    /// 此处不引入物理帧抽象）。结果 4KiB 对齐。
-    pub fn root_hpa(&self, root: TableRef) -> Result<usize, VmError> {
-        let index = self.page_index(root)?;
-        Ok(self.pages.as_ptr() as usize + index * PT_ENTRIES * core::mem::size_of::<u64>())
+    /// D90 bounded drain helper：返回地址序最前的 leaf。调用方先全树 preflight，
+    /// 再反复 unmap；每次 unmap 的 shootdown 完成后才归还 ResidentPageId。
+    pub fn first_4k_leaf(&self, root: TableRef) -> Result<Option<(u64, ResidentPageId)>, VmError> {
+        let mut found = None;
+        self.for_each_4k_leaf_resident(root, &mut |va, _, resident| {
+            if found.is_none() {
+                found = Some((va, resident));
+            }
+            Ok(())
+        })?;
+        Ok(found)
     }
 
-    /// 分配一个 ASID（1..=65535，永不 0；回绕复用前旧空间必然已
-    /// free_root + 全量 shootdown，见模块文档）。
-    pub fn alloc_asid(&mut self) -> u16 {
-        let asid = self.next_asid;
-        self.next_asid = if self.next_asid == u16::MAX {
-            1
-        } else {
-            self.next_asid + 1
-        };
-        asid
+    /// 页池根的 workspace `gpa`（C2-B VS `satp` 绑定）。当前 SoS
+    /// kernel `gva`→`gpa` 是恒等的，因而结构内页池地址的数值就是 `gpa`；
+    /// workspace B 的 G-stage 可再把它平移到另一 `hpa`。这里绝不把
+    /// kernel pointer 当作 `hpa`，结果只用于 VS PTE/`satp`。
+    pub fn root_gpa(&self, root: TableRef) -> Result<usize, VmError> {
+        let index = self.page_index(root)?;
+        usize::try_from(self.table_gpa(index)?).map_err(|_| VmError::Overflow)
+    }
+
+    /// 分配一个当前未被任何 AddressSpace 持有的 ASID（1..=65535）。数值扫描
+    /// 可以回绕，但 sparse live ledger 不会被覆盖；并发 live ceiling 或完整命名
+    /// 空间任一耗尽时都结构化失败。
+    pub fn alloc_asid(&mut self) -> Result<u16, VmError> {
+        let ledger_slot = self
+            .asids_in_use
+            .iter()
+            .position(|asid| *asid == 0)
+            .ok_or(VmError::AsidExhausted)?;
+        let mut candidate = self.next_asid_hint.max(1);
+        for _ in 0..u16::MAX {
+            if self.asid_live_slot(candidate)?.is_none() {
+                self.asids_in_use[ledger_slot] = candidate;
+                self.next_asid_hint = if candidate == u16::MAX {
+                    1
+                } else {
+                    candidate + 1
+                };
+                return Ok(candidate);
+            }
+            candidate = if candidate == u16::MAX {
+                1
+            } else {
+                candidate + 1
+            };
+        }
+        Err(VmError::AsidExhausted)
+    }
+
+    /// AddressSpace 根已拆除后释放 ASID。全量 shootdown 发生在清 bit 之前，
+    /// 因而下一次分配同一 ASID 时不存在旧地址空间的 TLB 命中。
+    pub fn release_asid(&mut self, asid: u16) -> Result<(), VmError> {
+        let ledger_slot = self.asid_live_slot(asid)?.ok_or(VmError::Corrupt)?;
+        self.shootdown();
+        self.asids_in_use[ledger_slot] = 0;
+        self.next_asid_hint = asid;
+        Ok(())
+    }
+
+    pub fn preflight_release_asid(&self, asid: u16) -> Result<(), VmError> {
+        self.asid_live_slot(asid)?
+            .map(|_| ())
+            .ok_or(VmError::Corrupt)
     }
 
     /// host 测试：强制 ASID 计数位置（验证回绕跳过 0）。
     #[cfg(test)]
     pub fn set_next_asid_for_test(&mut self, next: u16) {
-        self.next_asid = next;
+        self.next_asid_hint = next.max(1);
     }
 
     /// host 测试：读取 L2/L1 表项原文（huge leaf 负向断言用）。
@@ -455,14 +1205,20 @@ impl<const POOL_PAGES: usize> VmCore<POOL_PAGES> {
 
     fn alloc_page(&mut self) -> Result<TableRef, VmError> {
         for index in 0..POOL_PAGES {
-            if !self.meta[index].allocated {
-                let generation = self.meta[index].generation.wrapping_add(1);
+            if self.page_is_allocatable(index) {
+                let generation = self.meta[index].generation + 1;
                 self.meta[index] = PoolPageMeta {
                     generation,
                     allocated: true,
                 };
                 // 分配即清零：释放页可能残留旧表项。
                 self.pages[index] = [0; PT_ENTRIES];
+                assert!(
+                    !self
+                        .table_has_leaf_attachment(index)
+                        .expect("vacant page-table attachment ledger must be well-formed"),
+                    "vacant page-table page must not retain a leaf attachment"
+                );
                 return Ok(TableRef {
                     index: index as u16,
                     generation,
@@ -470,6 +1226,14 @@ impl<const POOL_PAGES: usize> VmCore<POOL_PAGES> {
             }
         }
         Err(VmError::PoolExhausted)
+    }
+
+    fn page_is_allocatable(&self, index: usize) -> bool {
+        index < POOL_PAGES
+            && !self.meta[index].allocated
+            && self.meta[index].generation != u32::MAX
+            && index <= u16::MAX as usize
+            && self.table_gpa(index).is_ok()
     }
 
     /// 校验句柄并返回页池 index（generation 失配 = StaleTable，防 ABA）。
@@ -490,7 +1254,11 @@ impl<const POOL_PAGES: usize> VmCore<POOL_PAGES> {
     /// 非 leaf 中间表项指向的子表页池 index；V=0 返回 None。
     fn child_index(&self, entry: u64) -> Result<Option<usize>, VmError> {
         if entry & PTE_V == 0 {
-            return Ok(None);
+            return if entry == 0 {
+                Ok(None)
+            } else {
+                Err(VmError::Corrupt)
+            };
         }
         if entry & PTE_PERM_MASK != 0 {
             return Err(VmError::HugeLeaf);
@@ -500,8 +1268,17 @@ impl<const POOL_PAGES: usize> VmCore<POOL_PAGES> {
 
     /// 非 leaf 表项指向且当前存活的子表 index（越界/未分配 = Corrupt）。
     fn live_child(&self, entry: u64) -> Result<usize, VmError> {
-        let child = (entry >> 10) as usize;
-        if child >= POOL_PAGES || !self.meta[child].allocated {
+        let gpa = (entry >> 10)
+            .checked_mul(PAGE_SIZE)
+            .ok_or(VmError::Corrupt)?;
+        let offset = gpa
+            .checked_sub(self.page_pool_gpa_base)
+            .ok_or(VmError::Corrupt)?;
+        if offset & (PAGE_SIZE - 1) != 0 {
+            return Err(VmError::Corrupt);
+        }
+        let child = usize::try_from(offset / PAGE_SIZE).map_err(|_| VmError::Corrupt)?;
+        if child >= POOL_PAGES || !self.meta[child].allocated || self.table_gpa(child)? != gpa {
             return Err(VmError::Corrupt);
         }
         Ok(child)
@@ -530,6 +1307,57 @@ impl<const POOL_PAGES: usize> VmCore<POOL_PAGES> {
         self.walk_read(root, va)?.ok_or(VmError::NotMapped)
     }
 
+    fn locate_leaf_path(&self, root: TableRef, va: u64) -> Result<LeafPath, VmError> {
+        if va & (PAGE_SIZE - 1) != 0 || !is_canonical_va(va) {
+            return Err(VmError::NonCanonical);
+        }
+        let root = self.page_index(root)?;
+        let l2 = ((va >> 30) & 0x1FF) as usize;
+        let mid = self
+            .child_index(self.pages[root][l2])?
+            .ok_or(VmError::NotMapped)?;
+        let l1 = ((va >> 21) & 0x1FF) as usize;
+        let leaf_table = self
+            .child_index(self.pages[mid][l1])?
+            .ok_or(VmError::NotMapped)?;
+        let l0 = ((va >> 12) & 0x1FF) as usize;
+        Ok(LeafPath {
+            root,
+            l2,
+            mid,
+            l1,
+            leaf_table,
+            l0,
+        })
+    }
+
+    /// prepare-abort 后裁剪 exact 空路径。若同一表中还有其它 live/reserved
+    /// attachment 或 PTE，保持路径不动；只有真正清除了 parent PTE 才执行
+    /// shootdown，并在其后复用页表页。
+    fn prune_empty_path(&mut self, root: TableRef, va: u64) -> Result<(), VmError> {
+        let path = self.locate_leaf_path(root, va)?;
+        if self.pages[path.leaf_table][path.l0] != 0 {
+            return Err(VmError::Corrupt);
+        }
+        let free_leaf = self.table_is_empty(path.leaf_table)
+            && !self.table_has_leaf_attachment(path.leaf_table)?;
+        if !free_leaf {
+            return Ok(());
+        }
+        self.pages[path.mid][path.l1] = 0;
+        let free_mid =
+            self.table_is_empty(path.mid) && !self.table_has_leaf_attachment(path.mid)?;
+        if free_mid {
+            self.pages[path.root][path.l2] = 0;
+        }
+        self.shootdown();
+        self.free_page_storage(path.leaf_table)?;
+        if free_mid {
+            self.free_page_storage(path.mid)?;
+        }
+        Ok(())
+    }
+
     /// 下降到 L0 表，缺表则从页池分配中间表并挂接（非 leaf 编码见模块文档）。
     fn walk_or_create(&mut self, root: TableRef, va: u64) -> Result<(usize, usize), VmError> {
         if va & (PAGE_SIZE - 1) != 0 || !is_canonical_va(va) {
@@ -537,26 +1365,41 @@ impl<const POOL_PAGES: usize> VmCore<POOL_PAGES> {
         }
         let root_index = self.page_index(root)?;
         let l2 = ((va >> 30) & 0x1FF) as usize;
-        let mid = self.child_or_create(root_index, l2)?;
+        let (mid, created_mid) = self.child_or_create(root_index, l2)?;
         let l1 = ((va >> 21) & 0x1FF) as usize;
-        let leaf_table = self.child_or_create(mid, l1)?;
+        let leaf_table = match self.child_or_create(mid, l1) {
+            Ok((table, _)) => table,
+            Err(error) => {
+                if created_mid {
+                    self.pages[root_index][l2] = 0;
+                    self.free_page_storage(mid)
+                        .expect("fresh unattached page table must be releasable");
+                }
+                return Err(error);
+            }
+        };
         let l0 = ((va >> 12) & 0x1FF) as usize;
         Ok((leaf_table, l0))
     }
 
     /// 表项为空时分配子表；表项为 leaf 时返回 HugeLeaf（本 primitive 在
     /// L1/L2 永不安装 leaf）。
-    fn child_or_create(&mut self, table: usize, slot: usize) -> Result<usize, VmError> {
+    fn child_or_create(&mut self, table: usize, slot: usize) -> Result<(usize, bool), VmError> {
         let entry = self.pages[table][slot];
-        if entry & PTE_V == 0 {
+        if entry == 0 {
             let fresh = self.alloc_page()?;
-            self.pages[table][slot] = ((fresh.index as u64) << 10) | PTE_V;
-            return Ok(fresh.index as usize);
+            let child = fresh.index as usize;
+            let gpa = self.table_gpa(child)?;
+            self.pages[table][slot] = ((gpa >> 12) << 10) | PTE_V;
+            return Ok((child, true));
+        }
+        if entry & PTE_V == 0 {
+            return Err(VmError::Corrupt);
         }
         if entry & PTE_PERM_MASK != 0 {
             return Err(VmError::HugeLeaf);
         }
-        self.live_child(entry)
+        self.live_child(entry).map(|child| (child, false))
     }
 
     /// 递归释放子表（先子后本）。页树由本模块独占写入：每个非 leaf 表项
@@ -567,14 +1410,210 @@ impl<const POOL_PAGES: usize> VmCore<POOL_PAGES> {
             if entry & PTE_V != 0 && entry & PTE_PERM_MASK == 0 {
                 let child = self.live_child(entry)?;
                 self.free_table(child)?;
+                self.pages[table][slot] = 0;
             }
         }
-        let generation = self.meta[table].generation.wrapping_add(1);
+        self.free_page_storage(table)
+    }
+
+    /// 预检整棵树不含 leaf，保证 `free_table` 不会中途发现 page attachment
+    /// 后留下半释放状态。
+    fn verify_tree_has_no_leaves(&self, table: usize) -> Result<(), VmError> {
+        // 每张表只扫描一次 sparse ledger。这样空树回收是
+        // O(table_pages * (512 + attachments))，不会对 512 个空槽逐项重扫 ledger。
+        let mut seen_locations = [0u64; PT_ENTRIES / 64];
+        let mut has_live_attachment = false;
+        for attachment in self.leaf_attachments.iter().copied() {
+            self.validate_leaf_attachment(attachment)?;
+            if attachment.is_empty() || attachment.table() != table {
+                continue;
+            }
+            let slot = attachment.slot();
+            let bit = 1u64 << (slot % 64);
+            if seen_locations[slot / 64] & bit != 0 {
+                return Err(VmError::Corrupt);
+            }
+            seen_locations[slot / 64] |= bit;
+            if attachment.is_reserved() {
+                // free_root 与 outstanding prepare 不能并发；泄漏 reservation
+                // 必须 fail closed，不能把其路径当空树释放。
+                return Err(VmError::Corrupt);
+            }
+            let entry = self.pages[table][slot];
+            if !leaf_pte_is_live(entry)? {
+                return Err(VmError::Corrupt);
+            }
+            has_live_attachment = true;
+        }
+        if has_live_attachment {
+            return Err(VmError::LeafAttached);
+        }
+        for slot in 0..PT_ENTRIES {
+            let entry = self.pages[table][slot];
+            if entry & PTE_V == 0 {
+                if entry != 0 {
+                    return Err(VmError::Corrupt);
+                }
+                continue;
+            }
+            if entry & PTE_PERM_MASK != 0 {
+                return Err(VmError::Corrupt);
+            }
+            self.verify_tree_has_no_leaves(self.live_child(entry)?)?;
+        }
+        Ok(())
+    }
+
+    fn free_page_storage(&mut self, table: usize) -> Result<(), VmError> {
+        if table >= POOL_PAGES || !self.meta[table].allocated {
+            return Err(VmError::Corrupt);
+        }
+        if !self.table_is_empty(table) || self.table_has_leaf_attachment(table)? {
+            return Err(VmError::Corrupt);
+        }
+        let generation = self.meta[table].generation;
         self.meta[table] = PoolPageMeta {
             generation,
             allocated: false,
         };
         Ok(())
+    }
+
+    fn table_is_empty(&self, table: usize) -> bool {
+        self.pages[table].iter().all(|entry| *entry == 0)
+    }
+
+    fn validate_leaf_attachment(&self, attachment: LeafAttachment) -> Result<(), VmError> {
+        if attachment.is_empty() {
+            return Ok(());
+        }
+        if !attachment.owner.is_valid()
+            || attachment.location == LeafAttachment::EMPTY_LOCATION
+            || attachment.table() >= POOL_PAGES
+            || attachment.slot() >= PT_ENTRIES
+        {
+            Err(VmError::Corrupt)
+        } else {
+            Ok(())
+        }
+    }
+
+    /// 返回 exact location 的 live/reserved record。重复 location、半空 record 或
+    /// 越界 location 都是内核状态损坏，不能挑一个继续运行。
+    fn leaf_attachment(
+        &self,
+        table: usize,
+        slot: usize,
+    ) -> Result<Option<(usize, LeafAttachment)>, VmError> {
+        let mut found = None;
+        for (index, attachment) in self.leaf_attachments.iter().copied().enumerate() {
+            self.validate_leaf_attachment(attachment)?;
+            if attachment.matches(table, slot) {
+                if attachment.is_empty() {
+                    continue;
+                }
+                if found.is_some() {
+                    return Err(VmError::Corrupt);
+                }
+                found = Some((index, attachment));
+            }
+        }
+        Ok(found)
+    }
+
+    fn leaf_owner(&self, table: usize, slot: usize) -> Result<Option<(usize, LeafOwner)>, VmError> {
+        match self.leaf_attachment(table, slot)? {
+            Some((_, attachment)) if attachment.is_reserved() => Err(VmError::Corrupt),
+            Some((index, attachment)) => Ok(Some((index, attachment.owner))),
+            None => Ok(None),
+        }
+    }
+
+    fn table_has_leaf_attachment(&self, table: usize) -> Result<bool, VmError> {
+        for attachment in self.leaf_attachments.iter().copied() {
+            self.validate_leaf_attachment(attachment)?;
+            if !attachment.is_empty() && attachment.table() == table {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn table_has_other_attachment(&self, table: usize, excluded: usize) -> Result<bool, VmError> {
+        for (index, attachment) in self.leaf_attachments.iter().copied().enumerate() {
+            self.validate_leaf_attachment(attachment)?;
+            if index != excluded && !attachment.is_empty() && attachment.table() == table {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn table_gpa(&self, index: usize) -> Result<u64, VmError> {
+        if index >= POOL_PAGES {
+            return Err(VmError::Corrupt);
+        }
+        let offset = (index as u64)
+            .checked_mul(PAGE_SIZE)
+            .ok_or(VmError::Overflow)?;
+        let gpa = self
+            .page_pool_gpa_base
+            .checked_add(offset)
+            .ok_or(VmError::Overflow)?;
+        if gpa & (PAGE_SIZE - 1) != 0 || (gpa >> 12) > MAX_PPN {
+            return Err(VmError::Overflow);
+        }
+        Ok(gpa)
+    }
+
+    fn resident_page_is_valid(&self, page: ResolvedResidentPage) -> bool {
+        if !page.id.is_valid()
+            || page.gpa == 0
+            || page.gpa & (PAGE_SIZE - 1) != 0
+            || (page.gpa >> 12) > MAX_PPN
+        {
+            return false;
+        }
+        !self.gpa_is_in_page_pool(page.gpa)
+    }
+
+    fn gpa_is_in_page_pool(&self, gpa: u64) -> bool {
+        let Some(pool_size) = (POOL_PAGES as u64).checked_mul(PAGE_SIZE) else {
+            return true;
+        };
+        let Some(pool_end) = self.page_pool_gpa_base.checked_add(pool_size) else {
+            return true;
+        };
+        self.page_pool_gpa_base <= gpa && gpa < pool_end
+    }
+
+    pub(crate) fn resolve_device_page(
+        &self,
+        owner: DevicePteOwner,
+        gpa: u64,
+    ) -> Result<ResolvedDevicePage, VmError> {
+        let page = ResolvedDevicePage::new(owner, gpa).ok_or(VmError::InvalidResidentPage)?;
+        if self.gpa_is_in_page_pool(gpa) {
+            Err(VmError::InvalidResidentPage)
+        } else {
+            Ok(page)
+        }
+    }
+
+    fn asid_live_slot(&self, asid: u16) -> Result<Option<usize>, VmError> {
+        if asid == 0 {
+            return Ok(None);
+        }
+        let mut found = None;
+        for (index, live) in self.asids_in_use.iter().copied().enumerate() {
+            if live == asid {
+                if found.is_some() {
+                    return Err(VmError::Corrupt);
+                }
+                found = Some(index);
+            }
+        }
+        Ok(found)
     }
 }
 
@@ -661,6 +1700,15 @@ mod tests {
             validate_page_range(0x0000_003F_FFFF_F000, PAGE_SIZE * 2),
             Err(VmError::NonCanonical)
         );
+        // 首尾各自 canonical 也不足够：跨越中间空洞的巨大区间
+        // 必须同样拒绝。
+        let crossing_size = 0xffff_ffc0_0000_1000u64
+            .checked_sub(0x0000_003f_ffff_f000)
+            .unwrap();
+        assert_eq!(
+            validate_page_range(0x0000_003f_ffff_f000, crossing_size),
+            Err(VmError::NonCanonical)
+        );
         // 良构区间通过。
         assert_eq!(validate_page_range(0x4000_0000, PAGE_SIZE * 3), Ok(()));
         assert_eq!(validate_page_range(0, PAGE_SIZE), Ok(()));
@@ -732,6 +1780,8 @@ mod tests {
             Err(VmError::PoolExhausted)
         );
         // 释放整树后页池页全部归还，可重新分配。
+        core.unmap_4k(root, 0x4000_0000).unwrap();
+        core.unmap_4k(root, 0x4000_1000).unwrap();
         core.free_root(root).unwrap();
         assert_eq!(core.free_pages(), 3);
         let second = core.alloc_root().unwrap();
@@ -744,6 +1794,7 @@ mod tests {
         let mut core = Core::new();
         let root = core.alloc_root().unwrap();
         core.map_4k(root, 0x4000_0000, RW).unwrap();
+        core.unmap_4k(root, 0x4000_0000).unwrap();
         core.free_root(root).unwrap();
         // 旧句柄（generation 失配）不得再命中任何操作。
         assert_eq!(core.map_4k(root, 0x4000_1000, RW), Err(VmError::StaleTable));
@@ -768,6 +1819,10 @@ mod tests {
         }
         assert!(core.free_pages() < before - 1);
         let shootdowns = core.test_full_shootdowns();
+        for base in [0x4000_0000u64, 0x8000_0000, 0xFFFF_FFC0_0000_0000] {
+            core.unmap_4k(root, base).unwrap();
+            core.unmap_4k(root, base + PAGE_SIZE).unwrap();
+        }
         core.free_root(root).unwrap();
         assert_eq!(core.free_pages(), before);
         assert!(core.test_full_shootdowns() > shootdowns);
@@ -837,13 +1892,16 @@ mod tests {
     }
 
     #[test]
-    fn asid_allocator_never_returns_zero_and_wraps() {
+    fn asid_allocator_wraps_without_colliding_with_live_spaces() {
         let mut core = Core::new();
-        assert_eq!(core.alloc_asid(), 1);
-        assert_eq!(core.alloc_asid(), 2);
+        assert_eq!(core.alloc_asid(), Ok(1));
+        assert_eq!(core.alloc_asid(), Ok(2));
         core.set_next_asid_for_test(u16::MAX);
-        assert_eq!(core.alloc_asid(), u16::MAX);
-        assert_eq!(core.alloc_asid(), 1); // 回绕跳过 0
+        assert_eq!(core.alloc_asid(), Ok(u16::MAX));
+        assert_eq!(core.alloc_asid(), Ok(3)); // 1/2 仍 live，回绕不得碰撞
+        core.release_asid(1).unwrap();
+        core.set_next_asid_for_test(1);
+        assert_eq!(core.alloc_asid(), Ok(1));
     }
 
     #[test]
@@ -857,18 +1915,15 @@ mod tests {
     }
 
     #[test]
-    fn root_hpa_is_4kib_aligned_and_generation_checked() {
+    fn root_gpa_is_4kib_aligned_and_generation_checked() {
         let mut core = Core::new();
         let root = core.alloc_root().unwrap();
-        let hpa = core.root_hpa(root).unwrap();
-        assert_eq!(hpa & 0xFFF, 0, "page table pages must be 4KiB aligned");
-        assert_eq!(
-            hpa,
-            core.pages.as_ptr() as usize + root.index as usize * 4096
-        );
-        // 释放后旧 root 的物理地址查询 = 结构化拒绝（generation 失效）。
+        let gpa = core.root_gpa(root).unwrap();
+        assert_eq!(gpa & 0xFFF, 0, "page table pages must be 4KiB aligned");
+        assert_eq!(gpa as u64, core.page_pool_gpa_base);
+        // 释放后旧 root 的 `gpa` 查询 = 结构化拒绝（generation 失效）。
         core.free_root(root).unwrap();
-        assert!(matches!(core.root_hpa(root), Err(VmError::StaleTable)));
+        assert!(matches!(core.root_gpa(root), Err(VmError::StaleTable)));
     }
 
     #[test]
@@ -886,5 +1941,336 @@ mod tests {
         let icache = core.test_icache_syncs();
         core.map_4k(root, va, RW).unwrap();
         assert_eq!(core.test_icache_syncs(), icache);
+    }
+
+    #[test]
+    fn ptes_encode_workspace_gpa_and_keep_exact_resident_attachment() {
+        let mut core = Core::new();
+        let root = core.alloc_root().unwrap();
+        let va = 0x4000_0000;
+        let page = ResolvedResidentPage::for_test(0x1234);
+        core.map_resident_4k(root, va, page, RW).unwrap();
+
+        let root_index = core.page_index(root).unwrap();
+        let l2 = ((va >> 30) & 0x1ff) as usize;
+        let mid = core.live_child(core.pages[root_index][l2]).unwrap();
+        assert_eq!(
+            (core.pages[root_index][l2] >> 10) << 12,
+            core.table_gpa(mid).unwrap()
+        );
+        let l1 = ((va >> 21) & 0x1ff) as usize;
+        let leaf_table = core.live_child(core.pages[mid][l1]).unwrap();
+        assert_eq!(
+            (core.pages[mid][l1] >> 10) << 12,
+            core.table_gpa(leaf_table).unwrap()
+        );
+        let l0 = ((va >> 12) & 0x1ff) as usize;
+        assert_eq!((core.pages[leaf_table][l0] >> 10) << 12, page.gpa);
+        assert_eq!(
+            core.leaf_owner(leaf_table, l0)
+                .unwrap()
+                .map(|(_, owner)| owner),
+            Some(LeafOwner::Resident(page.id))
+        );
+        assert_eq!(core.unmap_4k(root, va), Ok(page.id));
+    }
+
+    #[test]
+    fn sparse_leaf_attachment_exhaustion_is_effect_free_and_reusable() {
+        let mut core = VmCore::<4, 1>::new();
+        let root = core.alloc_root().unwrap();
+        let first = 0x4000_0000;
+        let second = first + PAGE_SIZE;
+        core.map_4k(root, first, RW).unwrap();
+        let free_tables = core.free_pages();
+        assert_eq!(core.free_leaf_attachments(), 0);
+        assert_eq!(
+            core.map_4k(root, second, RW),
+            Err(VmError::AttachmentExhausted)
+        );
+        assert_eq!(core.query_perms(root, second), Ok(None));
+        assert_eq!(core.free_pages(), free_tables);
+
+        core.unmap_4k(root, first).unwrap();
+        assert_eq!(core.free_leaf_attachments(), 1);
+        core.map_4k(root, second, RW).unwrap();
+        assert_eq!(core.query_perms(root, second), Ok(Some(RW)));
+    }
+
+    #[test]
+    fn failed_prepare_is_effect_free_and_last_unmap_reclaims_intermediate_tables() {
+        let mut core = VmCore::<2>::new();
+        let root = core.alloc_root().unwrap();
+        let free = core.free_pages();
+        // 根之外只剩一页；InstallPrepared 需要 L1+L0 两页，
+        // 必须在任何页表 mutation 前失败。
+        assert_eq!(
+            core.map_4k(root, 0x4000_0000, RW),
+            Err(VmError::PoolExhausted)
+        );
+        assert_eq!(core.free_pages(), free);
+        assert_eq!(core.query_perms(root, 0x4000_0000), Ok(None));
+
+        let mut core = VmCore::<3>::new();
+        let root = core.alloc_root().unwrap();
+        core.map_4k(root, 0x4000_0000, RW).unwrap();
+        assert_eq!(core.free_pages(), 0);
+        core.unmap_4k(root, 0x4000_0000).unwrap();
+        assert_eq!(core.free_pages(), 2, "last leaf must prune L0 and L1");
+    }
+
+    #[test]
+    fn prepared_mapping_publishes_nothing_until_its_infallible_commit() {
+        let mut core = Core::new();
+        let root = core.alloc_root().unwrap();
+        let va = 0x4000_0000;
+        let free = core.free_pages();
+        let free_attachments = core.free_leaf_attachments();
+        let prepared = core
+            .prepare_map_resident_4k(root, va, ResolvedResidentPage::for_test(77), RX)
+            .unwrap();
+        assert_eq!(core.query_perms(root, va), Ok(None));
+        assert_eq!(core.free_pages(), free - 2);
+        assert_eq!(core.free_leaf_attachments(), free_attachments - 1);
+
+        core.commit_prepared_map(prepared);
+        assert_eq!(core.query_perms(root, va), Ok(Some(RX)));
+        assert_eq!(core.free_pages(), free - 2);
+        assert_eq!(core.free_leaf_attachments(), free_attachments - 1);
+    }
+
+    #[test]
+    fn device_leaf_is_nx_owner_separated_and_exactly_revocable() {
+        let mut core = Core::new();
+        let root = core.alloc_root().unwrap();
+        let va = 0x5000_0000;
+        let owner = DevicePteOwner::new(3, 7, 11).unwrap();
+        let prepared = core.prepare_map_device_4k(root, va, owner, true).unwrap();
+        assert_eq!(core.query_perms(root, va), Ok(None));
+        let page = core.resolve_device_page(owner, 0x2000_0000).unwrap();
+        core.commit_prepared_device_map(prepared, page);
+        assert_eq!(
+            core.query_perms(root, va),
+            Ok(Some(PagePerms {
+                read: true,
+                write: true,
+                execute: false,
+            }))
+        );
+        assert_eq!(
+            core.query_resident(root, va),
+            Err(VmError::LeafOwnerMismatch)
+        );
+        assert_eq!(
+            core.protect_4k(root, va, RX),
+            Err(VmError::LeafOwnerMismatch)
+        );
+        assert_eq!(core.unmap_4k(root, va), Err(VmError::LeafOwnerMismatch));
+        assert_eq!(
+            core.unmap_device_4k(root, va, DevicePteOwner::new(3, 8, 11).unwrap()),
+            Err(VmError::LeafOwnerMismatch)
+        );
+        assert_eq!(core.unmap_device_4k(root, va, owner), Ok(()));
+        assert_eq!(core.query_perms(root, va), Ok(None));
+    }
+
+    #[test]
+    fn device_prepare_abort_and_page_pool_alias_are_fail_closed() {
+        let mut core = Core::new();
+        let root = core.alloc_root().unwrap();
+        let va = 0x5000_0000;
+        let owner = DevicePteOwner::new(1, 1, 1).unwrap();
+        let free_pages = core.free_pages();
+        let free_attachments = core.free_leaf_attachments();
+        let prepared = core.prepare_map_device_4k(root, va, owner, false).unwrap();
+        assert_eq!(core.query_perms(root, va), Ok(None));
+        core.abort_prepared_device_map(prepared);
+        assert_eq!(core.free_pages(), free_pages);
+        assert_eq!(core.free_leaf_attachments(), free_attachments);
+        assert_eq!(core.query_perms(root, va), Ok(None));
+
+        assert_eq!(
+            core.resolve_device_page(owner, core.page_pool_gpa_base)
+                .err(),
+            Some(VmError::InvalidResidentPage)
+        );
+    }
+
+    #[test]
+    fn aborting_prepared_mapping_restores_reserved_capacity_and_empty_path() {
+        let mut core = Core::new();
+        let root = core.alloc_root().unwrap();
+        let va = 0x4000_0000;
+        let free = core.free_pages();
+        let free_attachments = core.free_leaf_attachments();
+        let shootdowns = core.test_full_shootdowns();
+        let prepared = core
+            .prepare_map_resident_4k(root, va, ResolvedResidentPage::for_test(78), RW)
+            .unwrap();
+
+        assert_eq!(core.query_perms(root, va), Ok(None));
+        assert_eq!(core.free_pages(), free - 2);
+        assert_eq!(core.free_leaf_attachments(), free_attachments - 1);
+
+        core.abort_prepared_map(prepared);
+        assert_eq!(core.query_perms(root, va), Ok(None));
+        assert_eq!(core.free_pages(), free);
+        assert_eq!(core.free_leaf_attachments(), free_attachments);
+        assert_eq!(core.test_full_shootdowns(), shootdowns + 1);
+    }
+
+    #[test]
+    fn distinct_prepared_mappings_reserve_distinct_slots_and_duplicate_target_is_rejected() {
+        let mut core = VmCore::<5, 2>::new();
+        let root = core.alloc_root().unwrap();
+        let first_va = 0x4000_0000;
+        let second_va = first_va + PAGE_SIZE;
+        let first = core
+            .prepare_map_resident_4k(root, first_va, ResolvedResidentPage::for_test(79), RW)
+            .unwrap();
+        let second = core
+            .prepare_map_resident_4k(root, second_va, ResolvedResidentPage::for_test(80), RW)
+            .unwrap();
+
+        assert_eq!(core.free_leaf_attachments(), 0);
+        assert!(matches!(
+            core.prepare_map_resident_4k(root, first_va, ResolvedResidentPage::for_test(81), RW,),
+            Err(VmError::AlreadyMapped)
+        ));
+        assert_eq!(core.query_perms(root, first_va), Ok(None));
+        assert_eq!(core.query_perms(root, second_va), Ok(None));
+
+        core.commit_prepared_map(second);
+        core.commit_prepared_map(first);
+        assert_eq!(core.query_perms(root, first_va), Ok(Some(RW)));
+        assert_eq!(core.query_perms(root, second_va), Ok(Some(RW)));
+    }
+
+    #[test]
+    fn attachment_exhaustion_does_not_build_an_unreserved_path() {
+        let mut core = VmCore::<5, 1>::new();
+        let root = core.alloc_root().unwrap();
+        let first = core
+            .prepare_map_resident_4k(root, 0x4000_0000, ResolvedResidentPage::for_test(82), RW)
+            .unwrap();
+        let free = core.free_pages();
+        let unrelated_va = 0x8000_0000;
+
+        assert!(matches!(
+            core.prepare_map_resident_4k(
+                root,
+                unrelated_va,
+                ResolvedResidentPage::for_test(83),
+                RW,
+            ),
+            Err(VmError::AttachmentExhausted)
+        ));
+        assert_eq!(core.free_pages(), free);
+        assert_eq!(core.query_perms(root, unrelated_va), Ok(None));
+
+        core.abort_prepared_map(first);
+    }
+
+    #[test]
+    fn retired_table_slots_are_not_reported_as_free_capacity() {
+        let mut core = VmCore::<2>::new();
+        core.meta[0].generation = u32::MAX;
+        assert_eq!(core.free_pages(), 1);
+        let root = core.alloc_root().unwrap();
+        assert_eq!(root.index, 1);
+        assert_eq!(core.free_pages(), 0);
+        assert_eq!(core.alloc_root(), Err(VmError::PoolExhausted));
+    }
+
+    #[test]
+    fn root_release_cannot_bypass_resident_attachment_gate() {
+        let mut core = Core::new();
+        let root = core.alloc_root().unwrap();
+        core.map_4k(root, 0x4000_0000, RW).unwrap();
+        let free = core.free_pages();
+        assert_eq!(core.free_root(root), Err(VmError::LeafAttached));
+        assert_eq!(
+            core.free_pages(),
+            free,
+            "failed release must be effect-free"
+        );
+        assert_eq!(core.query_perms(root, 0x4000_0000), Ok(Some(RW)));
+    }
+
+    #[test]
+    fn resident_gpa_cannot_alias_the_page_table_pool() {
+        let mut core = Core::new();
+        let root = core.alloc_root().unwrap();
+        let id = ResidentPageId::new(1, 1).unwrap();
+        let page = ResolvedResidentPage::new(id, core.page_pool_gpa_base).unwrap();
+        assert_eq!(
+            core.map_resident_4k(root, 0x4000_0000, page, RW),
+            Err(VmError::InvalidResidentPage)
+        );
+        assert_eq!(
+            core.free_pages(),
+            31,
+            "invalid page must not allocate tables"
+        );
+    }
+
+    #[test]
+    fn exhausted_active_asid_ledger_never_reuses_a_live_identifier() {
+        let mut core = VmCore::<1, 1, 2>::new();
+        core.asids_in_use = [1, u16::MAX];
+        // 命名空间仍有空值，但 bounded live ledger 已满；不得覆盖任一 live ASID。
+        assert_eq!(core.alloc_asid(), Err(VmError::AsidExhausted));
+        assert_eq!(core.asids_in_use, [1, u16::MAX]);
+    }
+
+    #[test]
+    fn duplicate_active_asid_is_corruption_and_has_no_release_effect() {
+        let mut core = VmCore::<1, 1, 3>::new();
+        core.asids_in_use = [7, 7, 0];
+        core.next_asid_hint = 7;
+        let shootdowns = core.test_full_shootdowns();
+
+        assert_eq!(core.preflight_release_asid(7), Err(VmError::Corrupt));
+        assert_eq!(core.release_asid(7), Err(VmError::Corrupt));
+        assert_eq!(core.alloc_asid(), Err(VmError::Corrupt));
+        assert_eq!(core.asids_in_use, [7, 7, 0]);
+        assert_eq!(core.test_full_shootdowns(), shootdowns);
+    }
+
+    #[test]
+    fn duplicate_or_malformed_leaf_attachment_fails_closed() {
+        let mut duplicate = VmCore::<4, 2>::new();
+        let root = duplicate.alloc_root().unwrap();
+        let va = 0x4000_0000;
+        duplicate.map_4k(root, va, RW).unwrap();
+        let (table, slot) = duplicate.walk_read(root, va).unwrap().unwrap();
+        let (_, attachment) = duplicate.leaf_attachment(table, slot).unwrap().unwrap();
+        let spare = duplicate
+            .leaf_attachments
+            .iter()
+            .position(|candidate| candidate.is_empty())
+            .unwrap();
+        duplicate.leaf_attachments[spare] = attachment;
+        assert_eq!(duplicate.query_resident(root, va), Err(VmError::Corrupt));
+
+        let mut malformed = VmCore::<4, 1>::new();
+        let root = malformed.alloc_root().unwrap();
+        malformed.map_4k(root, va, RW).unwrap();
+        malformed.leaf_attachments[0].location = LeafAttachment::EMPTY_LOCATION;
+        assert_eq!(malformed.query_resident(root, va), Err(VmError::Corrupt));
+    }
+
+    #[test]
+    fn nonzero_invalid_pte_is_not_treated_as_an_empty_slot() {
+        let mut core = VmCore::<3, 1>::new();
+        let root = core.alloc_root().unwrap();
+        let root_index = core.page_index(root).unwrap();
+        let free = core.free_pages();
+        core.pages[root_index][0] = PTE_R;
+
+        assert_eq!(core.query_perms(root, 0), Err(VmError::Corrupt));
+        assert_eq!(core.free_root(root), Err(VmError::Corrupt));
+        assert_eq!(core.free_pages(), free);
+        assert_eq!(core.page_index(root), Ok(root_index));
     }
 }

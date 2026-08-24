@@ -52,7 +52,6 @@ use core::arch::global_asm;
 use core::cell::{Cell, UnsafeCell};
 use core::panic::PanicInfo;
 
-
 global_asm!(include_str!("../../entry.S"));
 
 use alloc::string::String;
@@ -67,29 +66,29 @@ use fs::vfs::{
     format_dirent, match_mount, parent_and_name, register, walk, FileOps, FileSystem, FsFlags,
     FsProperties, FsType, Inode, InodeRef, NodeKind, VfsError,
 };
-use lore_store::virtual_ino;
 use lore_store::fs::EntryKind;
+use lore_store::virtual_ino;
 use lore_store::{FsBackend, FsError, FsStore, Hash};
 use shared::{Error, Message};
+use sos_services::blk_protocol::{
+    BLK_PID, BLOCK_SIZE, CMD_READ as BLK_CMD_READ, CMD_SIZE as BLK_CMD_SIZE,
+    CMD_WRITE as BLK_CMD_WRITE, DISK_ID_OFF_RW, DISK_ID_OFF_SIZE, DISK_VIRTIO,
+    ERR_SUCCESS as BLK_OK,
+};
 use sos_services::bump::BumpAllocator;
 use sos_services::cap_protocol::{CAP_FS_READ, CAP_FS_WRITE, CMD_CAP_QUERY};
+use sos_services::clean;
 use sos_services::console::{putdec, puthex, putstr};
 use sos_services::mm_protocol::{CMD_MAP, PERM_RW};
 use sos_services::pm_protocol::PM_PID;
 use sos_services::protocol::CMD_EXIT_REQUEST;
+use sos_services::quiet;
 use sos_services::reg_protocol::CMD_REGISTER;
 use sos_services::store_protocol::{
     BRANCH_CREATE, BRANCH_SWITCH, CMD_BRANCH, CMD_BRANCH_TIP, CMD_CHECKOUT, CMD_COMMIT,
     CMD_HISTORY, ERR_SUCCESS as STORE_ERR_SUCCESS,
 };
 use sos_services::syscall;
-use sos_services::clean;
-use sos_services::quiet;
-use sos_services::blk_protocol::{
-    BLK_PID, BLOCK_SIZE, CMD_READ as BLK_CMD_READ, CMD_SIZE as BLK_CMD_SIZE,
-    CMD_WRITE as BLK_CMD_WRITE, DISK_ID_OFF_RW, DISK_ID_OFF_SIZE, DISK_VIRTIO,
-    ERR_SUCCESS as BLK_OK,
-};
 use sos_services::vfs_protocol::{
     read_slice, write_apply, CMD_LS, CMD_MKDIR, CMD_MOUNTS, CMD_READ, CMD_RM, CMD_ROLLBACK,
     CMD_SHUTDOWN, CMD_SNAPSHOT, CMD_STAT, CMD_WRITE, DATA_OFF, ERR_BADPATH, ERR_CAP_DENIED,
@@ -204,29 +203,29 @@ impl FsStore for StoreIpc {
             )));
         }
         with_store_io(|| {
-        block_write(STORE_IO_OFF, content);
-        let msg = send_msg_mut();
-        *msg = Message::new();
-        msg.payload[0] = CMD_COMMIT;
-        msg.payload[4..12].copy_from_slice(&(client_hpa() as u64).to_le_bytes());
-        msg.payload[12..16].copy_from_slice(&(content.len() as u32).to_le_bytes());
-        let err = syscall::ipc_send(ST_PID, msg);
-        if err != Error::Success {
-            return Err(ipc_err("commit send", err));
-        }
-        let reply = wait_store_reply(CMD_COMMIT);
-        let reply_err = payload_u32(&reply, 4);
-        if reply_err != STORE_ERR_SUCCESS {
-            return Err(store_reply_err("commit", reply_err));
-        }
-        let mut raw = [0u8; 32];
-        block_read(STORE_IO_OFF, &mut raw);
-        let rev = Hash::from(raw);
-        // 记录本进程写出的修订（历史回溯的 checkout 判别，见 StoreIpc 注释）。
-        if !self.known_revs.contains(&rev) {
-            self.known_revs.push(rev);
-        }
-        Ok(rev)
+            block_write(STORE_IO_OFF, content);
+            let msg = send_msg_mut();
+            *msg = Message::new();
+            msg.payload[0] = CMD_COMMIT;
+            msg.payload[4..12].copy_from_slice(&(client_hpa() as u64).to_le_bytes());
+            msg.payload[12..16].copy_from_slice(&(content.len() as u32).to_le_bytes());
+            let err = syscall::ipc_send(ST_PID, msg);
+            if err != Error::Success {
+                return Err(ipc_err("commit send", err));
+            }
+            let reply = wait_store_reply(CMD_COMMIT);
+            let reply_err = payload_u32(&reply, 4);
+            if reply_err != STORE_ERR_SUCCESS {
+                return Err(store_reply_err("commit", reply_err));
+            }
+            let mut raw = [0u8; 32];
+            block_read(STORE_IO_OFF, &mut raw);
+            let rev = Hash::from(raw);
+            // 记录本进程写出的修订（历史回溯的 checkout 判别，见 StoreIpc 注释）。
+            if !self.known_revs.contains(&rev) {
+                self.known_revs.push(rev);
+            }
+            Ok(rev)
         })
     }
 
@@ -238,35 +237,39 @@ impl FsStore for StoreIpc {
             return Ok(Vec::new());
         }
         with_store_io(|| {
-        block_write(STORE_IO_OFF, revision.as_bytes());
-        let msg = send_msg_mut();
-        *msg = Message::new();
-        msg.payload[0] = CMD_CHECKOUT;
-        msg.payload[4..12].copy_from_slice(&(client_hpa() as u64).to_le_bytes());
-        let err = syscall::ipc_send(ST_PID, msg);
-        if err != Error::Success {
-            return Err(ipc_err("checkout send", err));
-        }
-        let reply = wait_store_reply(CMD_CHECKOUT);
-        let reply_err = payload_u32(&reply, 4);
-        if reply_err != STORE_ERR_SUCCESS {
-            return Err(store_reply_err("checkout", reply_err));
-        }
-        let len = payload_u64(&reply, 8) as usize;
-        // 内容超 store-IO 区（16KiB）→ 截断读：树 ≤ 16KiB 完整恢复；
-        // 更大内容 parse_tree 的长度自洽检查失败 = 非树（POC 树 <1KiB，
-        // 文件 ≤ FS_CONTENT_MAX < 区大小——正常路径不受影响）。
-        let cap = if len > STORE_IO_SIZE { STORE_IO_SIZE } else { len };
-        let mut out = Vec::with_capacity(cap);
-        let mut chunk = [0u8; 64];
-        let mut pos = 0usize;
-        while pos < cap {
-            let n = core::cmp::min(64, cap - pos);
-            block_read(STORE_IO_OFF + pos, &mut chunk[..n]);
-            out.extend_from_slice(&chunk[..n]);
-            pos += n;
-        }
-        Ok(out)
+            block_write(STORE_IO_OFF, revision.as_bytes());
+            let msg = send_msg_mut();
+            *msg = Message::new();
+            msg.payload[0] = CMD_CHECKOUT;
+            msg.payload[4..12].copy_from_slice(&(client_hpa() as u64).to_le_bytes());
+            let err = syscall::ipc_send(ST_PID, msg);
+            if err != Error::Success {
+                return Err(ipc_err("checkout send", err));
+            }
+            let reply = wait_store_reply(CMD_CHECKOUT);
+            let reply_err = payload_u32(&reply, 4);
+            if reply_err != STORE_ERR_SUCCESS {
+                return Err(store_reply_err("checkout", reply_err));
+            }
+            let len = payload_u64(&reply, 8) as usize;
+            // 内容超 store-IO 区（16KiB）→ 截断读：树 ≤ 16KiB 完整恢复；
+            // 更大内容 parse_tree 的长度自洽检查失败 = 非树（POC 树 <1KiB，
+            // 文件 ≤ FS_CONTENT_MAX < 区大小——正常路径不受影响）。
+            let cap = if len > STORE_IO_SIZE {
+                STORE_IO_SIZE
+            } else {
+                len
+            };
+            let mut out = Vec::with_capacity(cap);
+            let mut chunk = [0u8; 64];
+            let mut pos = 0usize;
+            while pos < cap {
+                let n = core::cmp::min(64, cap - pos);
+                block_read(STORE_IO_OFF + pos, &mut chunk[..n]);
+                out.extend_from_slice(&chunk[..n]);
+                pos += n;
+            }
+            Ok(out)
         })
     }
 
@@ -280,34 +283,34 @@ impl FsStore for StoreIpc {
 
     fn branch_revisions(&self, name: &str) -> Result<Vec<Hash>, lore_store::Error> {
         with_store_io(|| {
-        let tag = branch_tag(name);
-        let msg = send_msg_mut();
-        *msg = Message::new();
-        msg.payload[0] = CMD_HISTORY;
-        msg.payload[4..12].copy_from_slice(&(client_hpa() as u64).to_le_bytes());
-        msg.payload[12..16].copy_from_slice(&tag.to_le_bytes());
-        let err = syscall::ipc_send(ST_PID, msg);
-        if err != Error::Success {
-            return Err(ipc_err("history send", err));
-        }
-        let reply = wait_store_reply(CMD_HISTORY);
-        let reply_err = payload_u32(&reply, 4);
-        if reply_err != STORE_ERR_SUCCESS {
-            return Err(store_reply_err("history", reply_err));
-        }
-        let count = payload_u64(&reply, 8) as usize;
-        if 4 + count * 40 > STORE_IO_SIZE {
-            return Err(lore_store::Error::Backend(lore_store::BackendError::new(
-                "vfs: branch history over store I/O zone",
-            )));
-        }
-        let mut out = Vec::with_capacity(count);
-        let mut raw = [0u8; 32];
-        for i in 0..count {
-            block_read(STORE_IO_OFF + 4 + i * 40 + 8, &mut raw);
-            out.push(Hash::from(raw));
-        }
-        Ok(out)
+            let tag = branch_tag(name);
+            let msg = send_msg_mut();
+            *msg = Message::new();
+            msg.payload[0] = CMD_HISTORY;
+            msg.payload[4..12].copy_from_slice(&(client_hpa() as u64).to_le_bytes());
+            msg.payload[12..16].copy_from_slice(&tag.to_le_bytes());
+            let err = syscall::ipc_send(ST_PID, msg);
+            if err != Error::Success {
+                return Err(ipc_err("history send", err));
+            }
+            let reply = wait_store_reply(CMD_HISTORY);
+            let reply_err = payload_u32(&reply, 4);
+            if reply_err != STORE_ERR_SUCCESS {
+                return Err(store_reply_err("history", reply_err));
+            }
+            let count = payload_u64(&reply, 8) as usize;
+            if 4 + count * 40 > STORE_IO_SIZE {
+                return Err(lore_store::Error::Backend(lore_store::BackendError::new(
+                    "vfs: branch history over store I/O zone",
+                )));
+            }
+            let mut out = Vec::with_capacity(count);
+            let mut raw = [0u8; 32];
+            for i in 0..count {
+                block_read(STORE_IO_OFF + 4 + i * 40 + 8, &mut raw);
+                out.push(Hash::from(raw));
+            }
+            Ok(out)
         })
     }
 }
@@ -522,9 +525,9 @@ fn reply(cmd: u8, code: u32, value0: u64, value1: u64) {
 
 fn reply_mtime(cmd: u8, code: u32, value0: u64, value1: u64, mtime: u64) {
     // sender 由内核在 recv 期间写入——volatile。
-    let sender =
-        unsafe { core::ptr::read_volatile(&(*(RECV.0.get() as *const Message)).sender as *const u32) }
-            as usize;
+    let sender = unsafe {
+        core::ptr::read_volatile(&(*(RECV.0.get() as *const Message)).sender as *const u32)
+    } as usize;
     let msg = send_msg_mut();
     *msg = Message::new();
     msg.payload[0] = cmd;
@@ -850,7 +853,12 @@ impl FileSystem for FatMount {
     }
     fn root_inode(&self) -> InodeRef {
         // SAFETY：fat_ensure 之后才 walk。
-        unsafe { (*FAT.0.get()).as_ref().expect("fatfs not mounted").root_inode() }
+        unsafe {
+            (*FAT.0.get())
+                .as_ref()
+                .expect("fatfs not mounted")
+                .root_inode()
+        }
     }
 }
 
@@ -1167,13 +1175,21 @@ fn handle_fs(cmd: u8, msg: &Message) {
     };
     let cap_err = pm_cap_query(requester, needed);
     if cap_err != Error::Success as u32 {
-        let op = if needed == CAP_FS_READ { "read" } else { "write" };
+        let op = if needed == CAP_FS_READ {
+            "read"
+        } else {
+            "write"
+        };
         putstr("[sos-services] service-vfs: ");
         putstr(op);
         putstr(" CapDenied: pid ");
         putdec(requester);
         putstr(" lacks CAP_FS_");
-        putstr(if needed == CAP_FS_READ { "READ" } else { "WRITE" });
+        putstr(if needed == CAP_FS_READ {
+            "READ"
+        } else {
+            "WRITE"
+        });
         putstr(" (pm cap_query, D40-3 interception at vfs)\n");
         reply(cmd, ERR_CAP_DENIED, 0, 0);
         return;
@@ -1226,8 +1242,7 @@ fn handle_fs(cmd: u8, msg: &Message) {
 /// 本进程自身 pid；VERIFY 下 vfs 落首个空闲槽、NORMAL 下落 slot 13）。
 fn own_pid() -> usize {
     unsafe {
-        core::ptr::read_volatile(&(*(RECV.0.get() as *const Message)).recver as *const u32)
-            as usize
+        core::ptr::read_volatile(&(*(RECV.0.get() as *const Message)).recver as *const u32) as usize
     }
 }
 
@@ -1330,11 +1345,7 @@ fn dispatch_ls(path: &str, fs: &dyn FileSystem, rel: &str, is_tmp: bool) {
         Ok(n) => n,
         Err(e) => {
             // tmpfs LS 文件/中途非目录：旧实现 want_dir → ENOENT，无日志。
-            let code = if is_tmp {
-                ERR_NOENT
-            } else {
-                vfs_err_code(&e)
-            };
+            let code = if is_tmp { ERR_NOENT } else { vfs_err_code(&e) };
             if !is_tmp {
                 put_path_err(CMD_LS, path, code);
             }
@@ -1357,7 +1368,12 @@ fn dispatch_ls(path: &str, fs: &dyn FileSystem, rel: &str, is_tmp: bool) {
             if !is_tmp {
                 put_path_err(CMD_LS, path, vfs_err_code(&e));
             }
-            reply(CMD_LS, if is_tmp { ERR_NOENT } else { vfs_err_code(&e) }, 0, 0);
+            reply(
+                CMD_LS,
+                if is_tmp { ERR_NOENT } else { vfs_err_code(&e) },
+                0,
+                0,
+            );
             return;
         }
     };
@@ -1390,7 +1406,12 @@ fn dispatch_ls(path: &str, fs: &dyn FileSystem, rel: &str, is_tmp: bool) {
         putdec(entries.len());
         putstr(" entries (lorefs)\n");
     }
-    reply(CMD_LS, ERR_SUCCESS, bytes.len() as u64, entries.len() as u64);
+    reply(
+        CMD_LS,
+        ERR_SUCCESS,
+        bytes.len() as u64,
+        entries.len() as u64,
+    );
 }
 
 fn dispatch_stat(path: &str, fs: &dyn FileSystem, rel: &str, is_tmp: bool) {
@@ -1411,7 +1432,11 @@ fn dispatch_stat(path: &str, fs: &dyn FileSystem, rel: &str, is_tmp: bool) {
             } else {
                 EntryKind::File as u64
             };
-            let size = if meta.kind == NodeKind::Dir { 0 } else { meta.size };
+            let size = if meta.kind == NodeKind::Dir {
+                0
+            } else {
+                meta.size
+            };
             reply_mtime(CMD_STAT, ERR_SUCCESS, kind, size, meta.mtime);
         }
         Err(e) => {
@@ -1631,10 +1656,8 @@ fn fs_rollback(name: &str) {
 fn fs_ls(path: &str) {
     match lorefs().ls(path) {
         Ok(entries) => {
-            let mut names: Vec<(String, EntryKind)> = entries
-                .into_iter()
-                .map(|(n, k)| (n, k))
-                .collect();
+            let mut names: Vec<(String, EntryKind)> =
+                entries.into_iter().map(|(n, k)| (n, k)).collect();
             if path == "/" {
                 // 挂载点合成：tmp（tmpfs 挂载；lorefs 树不含该名字）。
                 if !names.iter().any(|(n, _)| n == "tmp") {
@@ -1821,9 +1844,13 @@ fn put_fs_err(cmd: u8, path: &str, e: &FsError) {
 }
 
 fn put_path_err(cmd: u8, path: &str, code: u32) {
-    put_fs_err(cmd, path, &FsError::BadPath {
-        path: String::new(),
-    });
+    put_fs_err(
+        cmd,
+        path,
+        &FsError::BadPath {
+            path: String::new(),
+        },
+    );
     let _ = code;
 }
 
@@ -1940,7 +1967,12 @@ fn tmp_write(comps: &[&str], data_off: usize, data_len: usize, write_off: u32) {
     };
     let mut incoming = vec![0u8; data_len];
     block_read(data_off, &mut incoming);
-    match ramfs::global().write_bytes(file.ino() as usize - 1, write_off, &incoming, FS_CONTENT_MAX) {
+    match ramfs::global().write_bytes(
+        file.ino() as usize - 1,
+        write_off,
+        &incoming,
+        FS_CONTENT_MAX,
+    ) {
         Ok(_) => {}
         Err(RamWriteErr::ArenaFull) => {
             putstr("[sos-services] service-vfs: tmpfs write ENOSPC: arena (");

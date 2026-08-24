@@ -58,7 +58,11 @@ struct RegionRecord {
     in_use: bool,
 }
 
-const EMPTY_RECORD: RegionRecord = RegionRecord { start: 0, size: 0, in_use: false };
+const EMPTY_RECORD: RegionRecord = RegionRecord {
+    start: 0,
+    size: 0,
+    in_use: false,
+};
 
 /// 单 hart 固件全局：B2 无多线程、无中断路由（mideleg 未配置），
 /// 所有访问都在同一顺序执行流中，不存在并发访问路径；
@@ -159,7 +163,11 @@ pub fn region_alloc(size: usize) -> Result<(usize, usize), AllocError> {
     }
     // 第一步：只读扫描找 first-fit 记录（借用在块内结束）。
     // SAFETY：单 hart 顺序执行。
-    let idx = unsafe { (&*REGIONS.0.get()).iter().position(|r| !r.in_use && r.size >= req) };
+    let idx = unsafe {
+        (&*REGIONS.0.get())
+            .iter()
+            .position(|r| !r.in_use && r.size >= req)
+    };
     let idx = match idx {
         Some(i) => i,
         None => return Err(AllocError::OutOfRegion),
@@ -483,5 +491,7 @@ pub fn pt_free(root: usize) -> bool {
 }
 
 fn align_up(v: usize, align: usize) -> usize {
-    v.checked_add(align - 1).map(|x| x & !(align - 1)).unwrap_or(0)
+    v.checked_add(align - 1)
+        .map(|x| x & !(align - 1))
+        .unwrap_or(0)
 }

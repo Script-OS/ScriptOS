@@ -30,9 +30,7 @@ const CLASS_LARGE: u8 = 0xFF;
 /// Small-object size classes (user payload, not including the header).
 /// Subset of mimalloc's small bins — enough to replace hardcoded buffers
 /// without a 64 KiB page heap.
-pub const SIZE_CLASSES: [u16; 13] = [
-    16, 32, 48, 64, 80, 96, 128, 192, 256, 384, 512, 768, 1024,
-];
+pub const SIZE_CLASSES: [u16; 13] = [16, 32, 48, 64, 80, 96, 128, 192, 256, 384, 512, 768, 1024];
 
 const N_CLASSES: usize = SIZE_CLASSES.len();
 
@@ -243,8 +241,7 @@ impl Heap {
                         let other_size = unsafe { (*header_ptr(other)).size as usize };
                         self.unlink_large(other);
                         unsafe {
-                            (*header_ptr(cur)).size =
-                                (cur_size + HEADER_SIZE + other_size) as u32;
+                            (*header_ptr(cur)).size = (cur_size + HEADER_SIZE + other_size) as u32;
                         }
                         merged = true;
                         break;
@@ -337,7 +334,11 @@ impl Heap {
         if next > self.n_pages {
             return None;
         }
-        if next.saturating_mul(self.page_sz).saturating_add(self.large_used) > self.cap {
+        if next
+            .saturating_mul(self.page_sz)
+            .saturating_add(self.large_used)
+            > self.cap
+        {
             return None;
         }
         let i = self.virgin;
@@ -418,7 +419,9 @@ fn class_for(size: usize) -> Option<usize> {
 }
 
 fn align_up(v: usize, align: usize) -> usize {
-    v.checked_add(align - 1).map(|x| x & !(align - 1)).unwrap_or(usize::MAX)
+    v.checked_add(align - 1)
+        .map(|x| x & !(align - 1))
+        .unwrap_or(usize::MAX)
 }
 
 fn header_ptr(block: *mut u8) -> *mut Header {

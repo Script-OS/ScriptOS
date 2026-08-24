@@ -1,0 +1,3739 @@
+//! DeviceHandle、MMIO/DMA attachment 与 driver revoke 的内核机械权威。
+//!
+//! 物理设备和 resource mapping 的最终权威仍在 HiveBase。本模块只接受受信 gateway
+//! 已盖章的 [`DeviceLeaseReceipt`]，从不从 VU payload 解码 lease、物理/客户地址或 IOVA，也
+//! pin receipt。当前切片已把 device-only VS PTE/HiveBase aperture 与
+//! SYSTEM MM plan/ResidentPage/HiveBase backing pin/Device attachment 分别接成
+//! host-testable composite；正式 4KiB G-stage、IOMMU-or-bounce backend、私有 SBI
+//! transport 和 production CapInvoke adapter 仍待后续闭合。
+
+use crate::capability::{ObjectAccess, ObjectRef};
+use crate::fault::{
+    PreparedResidentDmaPin, ResidentDmaBackingFact, ResidentPageAuthority,
+    MAX_RESIDENT_DMA_PIN_PAGES,
+};
+use crate::lifecycle::{
+    AddressSpaceId, ExitOperationId, LifecycleEpoch, MemoryObjectId, SealedCaller, SecurityScopeId,
+    WorkspaceId,
+};
+use security::{GrantCeiling, RevocationStamp, Rights};
+pub use shared::device_gateway::{
+    DeviceApertureId, DeviceClass, DeviceGatewayOperationId, DeviceLeaseId,
+    DeviceMmioApertureGrant, DeviceMmioUnmapReceipt, DmaBackingPinGrant, DmaBackingPinId,
+    DmaBackingUnpinGrant, DmaDeviceBindingId, DmaIsolation, PhysicalDeviceId,
+    PhysicalDeviceLeaseGrant, PhysicalDeviceStoppedGrant, WorkspaceResourceIdentity,
+};
+use shared::device_gateway::{DEVICE_PAGE_BYTES, DEVICE_WINDOW_LIMIT};
+use shared::kernel_abi::{HandleType, KernelStatus, RawHandle};
+
+pub const DEVICE_PAGE_SIZE: u64 = DEVICE_PAGE_BYTES;
+pub const MAX_DEVICE_WINDOWS: usize = DEVICE_WINDOW_LIMIT;
+
+/// DeviceHandle interface revision 1 rights；只在 Device domain 解释。
+pub const DEVICE_MAP_MMIO: Rights = Rights::from_bits(1 << 0);
+pub const DEVICE_BIND_DMA: Rights = Rights::from_bits(1 << 1);
+pub const DEVICE_CONTROL: Rights = Rights::from_bits(1 << 2);
+const DEVICE_KNOWN_RIGHTS: u64 =
+    DEVICE_MAP_MMIO.bits() | DEVICE_BIND_DMA.bits() | DEVICE_CONTROL.bits();
+
+/// Device activation 需要同时固定的 Live StartCommit 主体。`SealedCaller` 负责
+/// user/workspace/package/issuer，额外两项防止 Process slot 或 AddressSpace 复用后
+/// 重放旧 policy permit。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DeviceActivationPrincipal {
+    pub caller: SealedCaller,
+    pub lifecycle_epoch: LifecycleEpoch,
+    pub address_space: AddressSpaceId,
+}
+
+/// SYSTEM resource-service policy adapter 盖章的短生命授权事实。它没有公开 wire
+/// decoder；普通 VU 即使能构造相同字段，也不能进入 permit seal 路径。
+#[derive(Debug, PartialEq, Eq)]
+pub struct DeviceActivationPolicyReceipt {
+    resource_service: DeviceActivationPrincipal,
+    policy_revision: u64,
+}
+
+impl DeviceActivationPolicyReceipt {
+    #[allow(dead_code)] // production resource-service Endpoint adapter 在 DEV-1 后续切片接线。
+    pub(crate) const fn from_trusted_policy(
+        resource_service: DeviceActivationPrincipal,
+        policy_revision: u64,
+    ) -> Option<Self> {
+        if policy_revision == 0 {
+            None
+        } else {
+            Some(Self {
+                resource_service,
+                policy_revision,
+            })
+        }
+    }
+}
+
+/// 一次性 activation permit 的私有 generational identity。它不占 HandleType，
+/// 不能放进 HandleTable，也不能经 Invocation attachment 传递。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DeviceActivationPermitId {
+    slot: u32,
+    generation: u32,
+}
+
+impl DeviceActivationPermitId {
+    const fn new(slot: u32, generation: u32) -> Option<Self> {
+        if generation == 0 {
+            None
+        } else {
+            Some(Self { slot, generation })
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DeviceActivationOutcome {
+    pub device: ObjectRef,
+    pub handle: RawHandle,
+    pub lease: DeviceLeaseId,
+    pub lease_epoch: u64,
+    pub policy_revision: u64,
+    pub gateway_operation: DeviceGatewayOperationId,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct PreparedDeviceActivation {
+    pub(crate) resource_service: DeviceActivationPrincipal,
+    pub(crate) driver: DeviceActivationPrincipal,
+    pub(crate) physical_device: PhysicalDeviceId,
+    pub(crate) interface_revision: u32,
+    pub(crate) grant: GrantCeiling,
+    pub(crate) policy_revision: u64,
+    pub(crate) gateway_operation: DeviceGatewayOperationId,
+}
+
+#[derive(Clone, Copy)]
+enum DeviceActivationPermitSlot {
+    Vacant {
+        next_generation: u32,
+    },
+    Prepared {
+        generation: u32,
+        activation: PreparedDeviceActivation,
+    },
+    Consumed {
+        generation: u32,
+        outcome: DeviceActivationOutcome,
+    },
+    Aborted {
+        generation: u32,
+    },
+    Retired,
+}
+
+impl DeviceActivationPermitSlot {
+    const fn fresh() -> Self {
+        Self::Vacant { next_generation: 1 }
+    }
+}
+
+/// resource-service policy permit 的 bounded authority。gateway operation id 由本
+/// arena 单调铸造，VU/policy payload 都不能指定；0 表示命名空间已经耗尽。
+pub struct DeviceActivationPermitArena<const N: usize> {
+    slots: [DeviceActivationPermitSlot; N],
+    next_gateway_operation: u64,
+}
+
+impl<const N: usize> DeviceActivationPermitArena<N> {
+    /// production BootGeneration 必须提供一个严格高于该 workspace/resource
+    /// generation 历史 operation 的持久化 floor；不能在 VS kernel restart 后
+    /// 静默从 1 重新开始。
+    #[allow(dead_code)] // D114 BootGeneration device-operation floor 尚未接线。
+    pub(crate) const fn from_gateway_operation_floor(first: u64) -> Option<Self> {
+        assert!(N <= u32::MAX as usize);
+        if first == 0 {
+            return None;
+        }
+        Some(Self {
+            slots: [DeviceActivationPermitSlot::fresh(); N],
+            next_gateway_operation: first,
+        })
+    }
+
+    #[cfg(test)]
+    pub const fn new() -> Self {
+        assert!(N <= u32::MAX as usize);
+        match Self::from_gateway_operation_floor(1) {
+            Some(arena) => arena,
+            None => unreachable!(),
+        }
+    }
+
+    pub(crate) fn seal(
+        &mut self,
+        policy: DeviceActivationPolicyReceipt,
+        driver: DeviceActivationPrincipal,
+        physical_device: PhysicalDeviceId,
+        interface_revision: u32,
+        grant: GrantCeiling,
+    ) -> Result<DeviceActivationPermitId, KernelStatus> {
+        let rights = grant.bounds.rights.bits();
+        if policy.resource_service.caller.process.kind != HandleType::Process
+            || policy.resource_service.caller.process.generation == 0
+            || policy.resource_service.address_space.generation == 0
+            || driver.caller.process.kind != HandleType::Process
+            || driver.caller.process.generation == 0
+            || driver.address_space.generation == 0
+            || interface_revision == 0
+            || rights == 0
+            || rights & !DEVICE_KNOWN_RIGHTS != 0
+            || grant.bounds.delegation_depth != 0
+            || grant.revocation.authority == 0
+            || grant.revocation.epoch == 0
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let slot = self
+            .slots
+            .iter()
+            .position(|slot| matches!(slot, DeviceActivationPermitSlot::Vacant { .. }))
+            .ok_or(KernelStatus::ResourceExhausted)?;
+        let generation = match self.slots[slot] {
+            DeviceActivationPermitSlot::Vacant { next_generation } => next_generation,
+            _ => unreachable!("selected activation permit slot must be vacant"),
+        };
+        let operation = DeviceGatewayOperationId::new(self.next_gateway_operation)
+            .ok_or(KernelStatus::ResourceExhausted)?;
+        self.next_gateway_operation = self.next_gateway_operation.checked_add(1).unwrap_or(0);
+        self.slots[slot] = DeviceActivationPermitSlot::Prepared {
+            generation,
+            activation: PreparedDeviceActivation {
+                resource_service: policy.resource_service,
+                driver,
+                physical_device,
+                interface_revision,
+                grant,
+                policy_revision: policy.policy_revision,
+                gateway_operation: operation,
+            },
+        };
+        DeviceActivationPermitId::new(slot as u32, generation)
+            .ok_or(KernelStatus::ResourceExhausted)
+    }
+
+    pub(crate) fn prepared(
+        &self,
+        permit: DeviceActivationPermitId,
+        resource_service: ObjectRef,
+    ) -> Result<PreparedDeviceActivation, KernelStatus> {
+        let Some(slot) = self.slots.get(permit.slot as usize) else {
+            return Err(KernelStatus::InvalidHandle);
+        };
+        match *slot {
+            DeviceActivationPermitSlot::Vacant { next_generation: 1 } => {
+                Err(KernelStatus::InvalidHandle)
+            }
+            DeviceActivationPermitSlot::Prepared {
+                generation,
+                activation,
+            } if generation == permit.generation => {
+                if activation.resource_service.caller.process != resource_service {
+                    Err(KernelStatus::OperationDenied)
+                } else {
+                    Ok(activation)
+                }
+            }
+            DeviceActivationPermitSlot::Consumed { generation, .. }
+                if generation == permit.generation =>
+            {
+                Err(KernelStatus::AlreadyCompleted)
+            }
+            DeviceActivationPermitSlot::Aborted { generation }
+                if generation == permit.generation =>
+            {
+                Err(KernelStatus::StalePermit)
+            }
+            _ => Err(KernelStatus::StaleHandle),
+        }
+    }
+
+    pub(crate) fn consumed(
+        &self,
+        permit: DeviceActivationPermitId,
+    ) -> Result<DeviceActivationOutcome, KernelStatus> {
+        match self.slots.get(permit.slot as usize) {
+            Some(DeviceActivationPermitSlot::Consumed {
+                generation,
+                outcome,
+            }) if *generation == permit.generation => Ok(*outcome),
+            _ => Err(KernelStatus::StaleHandle),
+        }
+    }
+
+    pub(crate) fn commit(
+        &mut self,
+        permit: DeviceActivationPermitId,
+        outcome: DeviceActivationOutcome,
+    ) {
+        match self.slots[permit.slot as usize] {
+            DeviceActivationPermitSlot::Prepared { generation, .. }
+                if generation == permit.generation =>
+            {
+                self.slots[permit.slot as usize] = DeviceActivationPermitSlot::Consumed {
+                    generation,
+                    outcome,
+                };
+            }
+            _ => unreachable!("activation commit requires the exact prepared permit"),
+        }
+    }
+
+    pub(crate) fn abort(&mut self, permit: DeviceActivationPermitId) -> Result<(), KernelStatus> {
+        let slot = permit.slot as usize;
+        match self.slots.get(slot).copied() {
+            Some(DeviceActivationPermitSlot::Prepared { generation, .. })
+                if generation == permit.generation =>
+            {
+                self.slots[slot] = DeviceActivationPermitSlot::Aborted { generation };
+                Ok(())
+            }
+            Some(DeviceActivationPermitSlot::Aborted { generation })
+                if generation == permit.generation =>
+            {
+                Ok(())
+            }
+            Some(DeviceActivationPermitSlot::Consumed { generation, .. })
+                if generation == permit.generation =>
+            {
+                Err(KernelStatus::AlreadyCompleted)
+            }
+            Some(_) => Err(KernelStatus::StaleHandle),
+            None => Err(KernelStatus::InvalidHandle),
+        }
+    }
+
+    /// 释放 terminal permit 的观察记录。Prepared 必须先显式 abort，避免静默丢弃
+    /// 可能已经进入 gateway 的 operation identity。
+    pub(crate) fn close(&mut self, permit: DeviceActivationPermitId) -> Result<(), KernelStatus> {
+        let slot = permit.slot as usize;
+        let generation = match self.slots.get(slot).copied() {
+            Some(DeviceActivationPermitSlot::Consumed { generation, .. })
+            | Some(DeviceActivationPermitSlot::Aborted { generation })
+                if generation == permit.generation =>
+            {
+                generation
+            }
+            Some(DeviceActivationPermitSlot::Prepared { generation, .. })
+                if generation == permit.generation =>
+            {
+                return Err(KernelStatus::OperationDenied)
+            }
+            Some(_) => return Err(KernelStatus::StaleHandle),
+            None => return Err(KernelStatus::InvalidHandle),
+        };
+        self.slots[slot] = if generation == u32::MAX {
+            DeviceActivationPermitSlot::Retired
+        } else {
+            DeviceActivationPermitSlot::Vacant {
+                next_generation: generation + 1,
+            }
+        };
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+impl<const N: usize> Default for DeviceActivationPermitArena<N> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DeviceWindowClaim {
+    pub index: u16,
+    pub bytes: u64,
+    pub writable: bool,
+}
+
+impl DeviceWindowClaim {
+    pub const fn new(index: u16, bytes: u64, writable: bool) -> Option<Self> {
+        if bytes == 0 || bytes % DEVICE_PAGE_SIZE != 0 {
+            None
+        } else {
+            Some(Self {
+                index,
+                bytes,
+                writable,
+            })
+        }
+    }
+}
+
+/// 受信 HiveBase/resource gateway 提交给内核的 lease 事实。
+///
+/// 构造入口是 `pub(crate)`：Native trap/CapInvoke 不存在把调用方字节解码为本类型的
+/// 路径。未来跨特权层 wire 必须由 HiveBase authenticated gateway 先验证，再在内核
+/// 内构造；公开字段或 serde decoder 都会破坏 D72。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DeviceLeaseReceipt {
+    physical_device: PhysicalDeviceId,
+    lease: DeviceLeaseId,
+    lease_epoch: u64,
+    resource_revision: u64,
+    class: DeviceClass,
+    isolation: DmaIsolation,
+    hivebase_workspace: WorkspaceResourceIdentity,
+    driver: ObjectRef,
+    driver_lifecycle_epoch: LifecycleEpoch,
+    workspace: WorkspaceId,
+    address_space: AddressSpaceId,
+    interface_revision: u32,
+    revocation: RevocationStamp,
+    windows: [Option<DeviceWindowClaim>; MAX_DEVICE_WINDOWS],
+}
+
+impl DeviceLeaseReceipt {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn from_gateway_grant(
+        grant: PhysicalDeviceLeaseGrant,
+        driver: ObjectRef,
+        driver_lifecycle_epoch: LifecycleEpoch,
+        workspace: WorkspaceId,
+        address_space: AddressSpaceId,
+        interface_revision: u32,
+        revocation: RevocationStamp,
+    ) -> Option<Self> {
+        if driver.kind as u16 != HandleType::Process as u16
+            || driver.generation == 0
+            || address_space.generation == 0
+            || interface_revision == 0
+            || interface_revision != grant.interface_revision()
+            || revocation.authority == 0
+            || revocation.epoch == 0
+        {
+            return None;
+        }
+        let grant_windows = grant.windows();
+        let mut windows = [None; MAX_DEVICE_WINDOWS];
+        let mut i = 0;
+        while i < grant_windows.len() {
+            let window = grant_windows[i];
+            if window.is_used() {
+                windows[i] =
+                    DeviceWindowClaim::new(window.index(), window.bytes()?, window.writable());
+            }
+            i += 1;
+        }
+        Some(Self {
+            physical_device: grant.physical_device(),
+            lease: grant.lease(),
+            lease_epoch: grant.lease_epoch(),
+            resource_revision: grant.resource_revision(),
+            class: grant.class(),
+            isolation: grant.isolation(),
+            hivebase_workspace: grant.workspace(),
+            driver,
+            driver_lifecycle_epoch,
+            workspace,
+            address_space,
+            interface_revision,
+            revocation,
+            windows,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DeviceBinding {
+    pub physical_device: PhysicalDeviceId,
+    pub lease: DeviceLeaseId,
+    pub lease_epoch: u64,
+    pub resource_revision: u64,
+    pub class: DeviceClass,
+    pub isolation: DmaIsolation,
+    pub hivebase_workspace: WorkspaceResourceIdentity,
+    pub driver: ObjectRef,
+    pub driver_lifecycle_epoch: LifecycleEpoch,
+    pub workspace: WorkspaceId,
+    pub address_space: AddressSpaceId,
+    pub interface_revision: u32,
+}
+
+impl DeviceBinding {
+    const fn from_receipt(receipt: DeviceLeaseReceipt) -> Self {
+        Self {
+            physical_device: receipt.physical_device,
+            lease: receipt.lease,
+            lease_epoch: receipt.lease_epoch,
+            resource_revision: receipt.resource_revision,
+            class: receipt.class,
+            isolation: receipt.isolation,
+            hivebase_workspace: receipt.hivebase_workspace,
+            driver: receipt.driver,
+            driver_lifecycle_epoch: receipt.driver_lifecycle_epoch,
+            workspace: receipt.workspace,
+            address_space: receipt.address_space,
+            interface_revision: receipt.interface_revision,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DeviceMappingId(u64);
+
+impl DeviceMappingId {
+    pub const fn new(raw: u64) -> Option<Self> {
+        if raw == 0 {
+            None
+        } else {
+            Some(Self(raw))
+        }
+    }
+
+    pub const fn raw(self) -> u64 {
+        self.0
+    }
+}
+
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeviceAttachmentKind {
+    Mmio = 1,
+    Dma = 2,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DeviceAttachmentId {
+    pub slot: u32,
+    pub generation: u32,
+    pub kind: DeviceAttachmentKind,
+}
+
+impl DeviceAttachmentId {
+    const fn new(slot: u32, generation: u32, kind: DeviceAttachmentKind) -> Option<Self> {
+        if generation == 0 {
+            None
+        } else {
+            Some(Self {
+                slot,
+                generation,
+                kind,
+            })
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DeviceMmioRequest {
+    pub address_space: AddressSpaceId,
+    pub mapping: DeviceMappingId,
+    pub window_index: u16,
+    pub window_offset: u64,
+    pub gva: u64,
+    pub length: u64,
+    pub writable: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DeviceMmioAttachment {
+    pub id: DeviceAttachmentId,
+    pub device: ObjectRef,
+    pub lease_epoch: u64,
+    pub address_space: AddressSpaceId,
+    pub mapping: DeviceMappingId,
+    pub window_index: u16,
+    pub window_offset: u64,
+    pub gva: u64,
+    pub length: u64,
+    pub writable: bool,
+    /// HS aperture 只在受信四权威 composite 成功后绑定；Prepared 初始为 None。
+    /// Live MMIO attachment 必须为 Some，撤销 receipt 与之 exact 匹配。
+    pub aperture: Option<DeviceApertureId>,
+    pub gateway_operation: Option<DeviceGatewayOperationId>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DmaPinId {
+    pub slot: u32,
+    pub generation: u32,
+}
+
+impl DmaPinId {
+    pub const fn new(slot: u32, generation: u32) -> Option<Self> {
+        if generation == 0 {
+            None
+        } else {
+            Some(Self { slot, generation })
+        }
+    }
+}
+
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PinnedDmaKind {
+    /// SYSTEM driver 私有 ring/bounce；no-IOMMU 唯一允许的直接 DMA backing。
+    DriverPrivateBounce = 1,
+    /// 已经显式转移给 driver custody 的 bulk Buffer；只允许在 IOMMU domain 使用。
+    TransferredBuffer = 2,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PinnedDmaBufferReceipt {
+    pin: DmaPinId,
+    object: MemoryObjectId,
+    custodian: ObjectRef,
+    workspace: WorkspaceId,
+    security_scope: SecurityScopeId,
+    object_offset: u64,
+    length: u64,
+    kind: PinnedDmaKind,
+    allowed_direction: DmaDirection,
+}
+
+impl PinnedDmaBufferReceipt {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) const fn from_mm_pin_authority(
+        pin: DmaPinId,
+        object: MemoryObjectId,
+        custodian: ObjectRef,
+        workspace: WorkspaceId,
+        security_scope: SecurityScopeId,
+        object_offset: u64,
+        length: u64,
+        kind: PinnedDmaKind,
+        allowed_direction: DmaDirection,
+    ) -> Option<Self> {
+        if custodian.kind as u16 != HandleType::Process as u16
+            || custodian.generation == 0
+            || length == 0
+            || object_offset % DEVICE_PAGE_SIZE != 0
+            || length % DEVICE_PAGE_SIZE != 0
+            || object_offset.checked_add(length).is_none()
+        {
+            return None;
+        }
+        Some(Self {
+            pin,
+            object,
+            custodian,
+            workspace,
+            security_scope,
+            object_offset,
+            length,
+            kind,
+            allowed_direction,
+        })
+    }
+}
+
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DmaDirection {
+    DeviceReads = 1,
+    DeviceWrites = 2,
+    Bidirectional = 3,
+}
+
+impl DmaDirection {
+    const fn allows(self, requested: Self) -> bool {
+        matches!(
+            (self, requested),
+            (Self::Bidirectional, _)
+                | (Self::DeviceReads, Self::DeviceReads)
+                | (Self::DeviceWrites, Self::DeviceWrites)
+        )
+    }
+}
+
+/// SYSTEM MM 的一次性 pin policy fact。字段私有且无 Native decoder；它固定
+/// MemoryObject window 与策略，resident page identity 仍必须由 page authority
+/// 自己解析，调用方不能在这里自报 page/guest-physical address。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MmDmaPinPlan {
+    object: MemoryObjectId,
+    custodian: ObjectRef,
+    workspace: WorkspaceId,
+    security_scope: SecurityScopeId,
+    object_offset: u64,
+    length: u64,
+    kind: PinnedDmaKind,
+    allowed_direction: DmaDirection,
+}
+
+impl MmDmaPinPlan {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) const fn from_system_mm(
+        object: MemoryObjectId,
+        custodian: ObjectRef,
+        workspace: WorkspaceId,
+        security_scope: SecurityScopeId,
+        object_offset: u64,
+        length: u64,
+        kind: PinnedDmaKind,
+        allowed_direction: DmaDirection,
+    ) -> Option<Self> {
+        if object.generation == 0
+            || custodian.kind as u16 != HandleType::Process as u16
+            || custodian.generation == 0
+            || security_scope.raw() == 0
+            || length == 0
+            || object_offset % DEVICE_PAGE_SIZE != 0
+            || length % DEVICE_PAGE_SIZE != 0
+            || object_offset.checked_add(length).is_none()
+            || length / DEVICE_PAGE_SIZE > MAX_RESIDENT_DMA_PIN_PAGES as u64
+        {
+            None
+        } else {
+            Some(Self {
+                object,
+                custodian,
+                workspace,
+                security_scope,
+                object_offset,
+                length,
+                kind,
+                allowed_direction,
+            })
+        }
+    }
+}
+
+/// authenticated HS gateway 对 exact resident backing set 的提交事实。digest
+/// 是跨层集合对账键，不是 capability authenticator；权威性来自私有 gateway
+/// call context 与 kernel live pin transaction。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DmaBackingPinReceipt {
+    backing: DmaBackingPinId,
+    pin: DmaPinId,
+    hivebase_workspace: WorkspaceResourceIdentity,
+    page_count: u16,
+    page_set_digest: [u8; 32],
+    operation: DeviceGatewayOperationId,
+}
+
+impl DmaBackingPinReceipt {
+    pub(crate) const fn from_hivebase_grant(
+        grant: DmaBackingPinGrant,
+        pin: DmaPinId,
+    ) -> Option<Self> {
+        if pin.generation == 0 {
+            None
+        } else {
+            Some(Self {
+                backing: grant.backing(),
+                pin,
+                hivebase_workspace: grant.workspace(),
+                page_count: grant.page_count(),
+                page_set_digest: grant.page_set_digest(),
+                operation: grant.operation(),
+            })
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DeviceDmaRequest {
+    pub pin: PinnedDmaBufferReceipt,
+    pub buffer_offset: u64,
+    pub length: u64,
+    pub direction: DmaDirection,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DeviceDmaAttachment {
+    pub id: DeviceAttachmentId,
+    pub device: ObjectRef,
+    pub lease_epoch: u64,
+    pub pin: DmaPinId,
+    pub object: MemoryObjectId,
+    pub security_scope: SecurityScopeId,
+    pub object_offset: u64,
+    pub length: u64,
+    pub direction: DmaDirection,
+    pub kind: PinnedDmaKind,
+    pub backing: DmaBackingPinId,
+    pub dma_binding: Option<DmaDeviceBindingId>,
+    pub gateway_operation: Option<DeviceGatewayOperationId>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DmaPinUse {
+    device: ObjectRef,
+    object_offset: u64,
+    length: u64,
+    direction: DmaDirection,
+}
+
+#[derive(Clone, Copy)]
+struct DmaPinRecord {
+    receipt: PinnedDmaBufferReceipt,
+    hivebase_workspace: WorkspaceResourceIdentity,
+    backing: Option<DmaBackingPinId>,
+    pin_operation: DeviceGatewayOperationId,
+    page_set_digest: [u8; 32],
+    page_count: usize,
+    pages: [Option<crate::vm::ResidentPageId>; MAX_RESIDENT_DMA_PIN_PAGES],
+    prepared_use: Option<DmaPinUse>,
+    attached_use: Option<(DmaPinUse, DeviceAttachmentId)>,
+}
+
+#[derive(Clone, Copy)]
+enum DmaPinSlot {
+    Vacant {
+        next_generation: u32,
+    },
+    Prepared {
+        generation: u32,
+        record: DmaPinRecord,
+    },
+    Live {
+        generation: u32,
+        record: DmaPinRecord,
+    },
+    Revoking {
+        generation: u32,
+        record: DmaPinRecord,
+        unpin_operation: DeviceGatewayOperationId,
+    },
+    BackingDetached {
+        generation: u32,
+        record: DmaPinRecord,
+        grant: DmaBackingUnpinGrant,
+    },
+    Retired,
+}
+
+impl DmaPinSlot {
+    const fn fresh() -> Self {
+        Self::Vacant { next_generation: 1 }
+    }
+}
+
+/// kernel logical pin prepare token：同时持有 resident authority 的 exact page
+/// reservations。它不实现 Copy/Clone，必须显式 commit 或 abort。
+pub(crate) struct PreparedDmaPinTransaction {
+    pin: DmaPinId,
+    resident: PreparedResidentDmaPin,
+    hivebase_workspace: WorkspaceResourceIdentity,
+    page_set_digest: [u8; 32],
+    operation: DeviceGatewayOperationId,
+}
+
+impl PreparedDmaPinTransaction {
+    pub(crate) const fn pin(&self) -> DmaPinId {
+        self.pin
+    }
+
+    pub(crate) const fn hivebase_workspace(&self) -> WorkspaceResourceIdentity {
+        self.hivebase_workspace
+    }
+
+    pub(crate) const fn page_set_digest(&self) -> [u8; 32] {
+        self.page_set_digest
+    }
+
+    pub(crate) const fn operation(&self) -> DeviceGatewayOperationId {
+        self.operation
+    }
+
+    pub(crate) const fn page_count(&self) -> usize {
+        self.resident.page_count()
+    }
+
+    pub(crate) fn backing_fact(&self, index: usize) -> Option<ResidentDmaBackingFact> {
+        self.resident.backing_fact(index)
+    }
+}
+
+/// Device authority 唯一接受的 pin-use 计划。receipt 字段已经由 live pin
+/// authority 重解并核对，Device 不能直接从调用方 receipt 构造本类型。
+pub(crate) struct PreparedDmaPinUse {
+    pin: DmaPinId,
+    receipt: PinnedDmaBufferReceipt,
+    backing: DmaBackingPinId,
+    use_claim: DmaPinUse,
+}
+
+/// authenticated HS device-DMA bind grant 的 kernel-private projection。它只
+/// 能由受信 composite 构造；caller 不能自报 device/guest-physical address 来生成本 receipt。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DmaDeviceBindingReceipt {
+    binding: DmaDeviceBindingId,
+    device: ObjectRef,
+    lease: DeviceLeaseId,
+    lease_epoch: u64,
+    pin: DmaPinId,
+    backing: DmaBackingPinId,
+    object_offset: u64,
+    length: u64,
+    direction: DmaDirection,
+    operation: DeviceGatewayOperationId,
+}
+
+impl DmaDeviceBindingReceipt {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) const fn from_hivebase(
+        binding: DmaDeviceBindingId,
+        device: ObjectRef,
+        lease: DeviceLeaseId,
+        lease_epoch: u64,
+        pin: DmaPinId,
+        backing: DmaBackingPinId,
+        object_offset: u64,
+        length: u64,
+        direction: DmaDirection,
+        operation: DeviceGatewayOperationId,
+    ) -> Option<Self> {
+        if device.kind as u16 != HandleType::Device as u16
+            || device.generation == 0
+            || lease_epoch == 0
+            || pin.generation == 0
+            || length == 0
+            || object_offset % DEVICE_PAGE_SIZE != 0
+            || length % DEVICE_PAGE_SIZE != 0
+            || object_offset.checked_add(length).is_none()
+        {
+            None
+        } else {
+            Some(Self {
+                binding,
+                device,
+                lease,
+                lease_epoch,
+                pin,
+                backing,
+                object_offset,
+                length,
+                direction,
+                operation,
+            })
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct DmaBackingUnpinRequest {
+    backing: DmaBackingPinId,
+    pin: DmaPinId,
+    hivebase_workspace: WorkspaceResourceIdentity,
+    page_set_digest: [u8; 32],
+    pin_operation: DeviceGatewayOperationId,
+    unpin_operation: DeviceGatewayOperationId,
+}
+
+impl DmaBackingUnpinRequest {
+    pub(crate) const fn backing(&self) -> DmaBackingPinId {
+        self.backing
+    }
+
+    pub(crate) const fn hivebase_workspace(&self) -> WorkspaceResourceIdentity {
+        self.hivebase_workspace
+    }
+
+    pub(crate) const fn page_set_digest(&self) -> [u8; 32] {
+        self.page_set_digest
+    }
+
+    pub(crate) const fn pin_operation(&self) -> DeviceGatewayOperationId {
+        self.pin_operation
+    }
+
+    pub(crate) const fn unpin_operation(&self) -> DeviceGatewayOperationId {
+        self.unpin_operation
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DmaBackingUnpinReceipt {
+    grant: DmaBackingUnpinGrant,
+}
+
+impl DmaBackingUnpinReceipt {
+    pub(crate) const fn from_hivebase(grant: DmaBackingUnpinGrant) -> Self {
+        Self { grant }
+    }
+}
+
+/// SYSTEM MM policy、ResidentPage identity 与 HiveBase backing pin 的 bounded
+/// kernel projection。它不决定 quota/Buffer ownership，也不持有 host-physical address；Device
+/// authority 必须通过本 ledger live-resolve，receipt 副本不能自证。
+pub struct DmaPinAuthority<const PINS: usize> {
+    slots: [DmaPinSlot; PINS],
+}
+
+impl<const PINS: usize> DmaPinAuthority<PINS> {
+    pub const fn new() -> Self {
+        assert!(PINS <= u32::MAX as usize);
+        Self {
+            slots: [DmaPinSlot::fresh(); PINS],
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn prepare_pin<const RESIDENTS: usize, const RESIDENT_ATTACHMENTS: usize>(
+        &mut self,
+        plan: MmDmaPinPlan,
+        resolved_pages: &[crate::vm::ResolvedResidentPage],
+        resident: &mut ResidentPageAuthority<RESIDENTS, RESIDENT_ATTACHMENTS>,
+        operation: DeviceGatewayOperationId,
+    ) -> Result<PreparedDmaPinTransaction, KernelStatus> {
+        let expected_pages = usize::try_from(plan.length / DEVICE_PAGE_SIZE)
+            .map_err(|_| KernelStatus::InvalidDescriptor)?;
+        if expected_pages == 0
+            || expected_pages != resolved_pages.len()
+            || expected_pages > MAX_RESIDENT_DMA_PIN_PAGES
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let slot = self
+            .slots
+            .iter()
+            .position(|slot| matches!(slot, DmaPinSlot::Vacant { .. }))
+            .ok_or(KernelStatus::ResourceExhausted)?;
+        let generation = match self.slots[slot] {
+            DmaPinSlot::Vacant { next_generation } => next_generation,
+            _ => unreachable!("selected DMA pin slot must be vacant"),
+        };
+        let pin = DmaPinId::new(slot as u32, generation).ok_or(KernelStatus::ResourceExhausted)?;
+        let first_object_page = plan.object_offset / DEVICE_PAGE_SIZE;
+        let expected_share = match plan.kind {
+            PinnedDmaKind::DriverPrivateBounce => crate::lifecycle::PageShareMode::Private,
+            PinnedDmaKind::TransferredBuffer => crate::lifecycle::PageShareMode::WriteTransferred,
+        };
+        let prepared = resident.prepare_dma_pin(
+            pin,
+            plan.object,
+            first_object_page,
+            plan.workspace,
+            plan.security_scope,
+            expected_share,
+            resolved_pages,
+        )?;
+        let mut pages = [None; MAX_RESIDENT_DMA_PIN_PAGES];
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(b"ScriptOS DMA resident page set v1\0");
+        hasher.update(&pin.slot.to_le_bytes());
+        hasher.update(&pin.generation.to_le_bytes());
+        hasher.update(&plan.object.slot.to_le_bytes());
+        hasher.update(&plan.object.generation.to_le_bytes());
+        hasher.update(&plan.object_offset.to_le_bytes());
+        hasher.update(&plan.length.to_le_bytes());
+        let first_fact = prepared
+            .backing_fact(0)
+            .expect("non-empty resident pin has a first backing fact");
+        let hivebase_workspace = first_fact.hivebase_workspace;
+        hasher.update(&hivebase_workspace.packed().to_le_bytes());
+        for index in 0..prepared.page_count() {
+            let fact = prepared
+                .backing_fact(index)
+                .expect("resident prepare returned a dense exact page set");
+            debug_assert_eq!(fact.hivebase_workspace, hivebase_workspace);
+            let page = fact.page.resident_id();
+            pages[index] = Some(page);
+            hasher.update(&page.slot_for_authority().to_le_bytes());
+            hasher.update(&page.generation_for_authority().to_le_bytes());
+            hasher.update(&fact.backing_operation.to_le_bytes());
+        }
+        let page_set_digest = *hasher.finalize().as_bytes();
+        let receipt = PinnedDmaBufferReceipt::from_mm_pin_authority(
+            pin,
+            plan.object,
+            plan.custodian,
+            plan.workspace,
+            plan.security_scope,
+            plan.object_offset,
+            plan.length,
+            plan.kind,
+            plan.allowed_direction,
+        )
+        .expect("SYSTEM MM pin plan was validated before resident reservation");
+        self.slots[slot] = DmaPinSlot::Prepared {
+            generation,
+            record: DmaPinRecord {
+                receipt,
+                hivebase_workspace,
+                backing: None,
+                pin_operation: operation,
+                page_set_digest,
+                page_count: expected_pages,
+                pages,
+                prepared_use: None,
+                attached_use: None,
+            },
+        };
+        Ok(PreparedDmaPinTransaction {
+            pin,
+            resident: prepared,
+            hivebase_workspace,
+            page_set_digest,
+            operation,
+        })
+    }
+
+    pub(crate) fn bind_prepared_backing(
+        &mut self,
+        pin: DmaPinId,
+        backing: DmaBackingPinReceipt,
+    ) -> Result<(), KernelStatus> {
+        let slot = self.locate(pin)?;
+        let DmaPinSlot::Prepared { record, .. } = &mut self.slots[slot] else {
+            return Err(KernelStatus::AlreadyCompleted);
+        };
+        if backing.pin != pin
+            || backing.hivebase_workspace != record.hivebase_workspace
+            || backing.page_count as usize != record.page_count
+            || backing.page_set_digest != record.page_set_digest
+            || backing.operation != record.pin_operation
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        match record.backing {
+            None => {
+                record.backing = Some(backing.backing);
+                Ok(())
+            }
+            Some(found) if found == backing.backing => Ok(()),
+            Some(_) => Err(KernelStatus::StalePermit),
+        }
+    }
+
+    pub(crate) fn commit_pin<const RESIDENTS: usize, const RESIDENT_ATTACHMENTS: usize>(
+        &mut self,
+        prepared: PreparedDmaPinTransaction,
+        resident: &mut ResidentPageAuthority<RESIDENTS, RESIDENT_ATTACHMENTS>,
+    ) -> Result<PinnedDmaBufferReceipt, KernelStatus> {
+        let slot = self.locate(prepared.pin)?;
+        let (generation, record) = match self.slots[slot] {
+            DmaPinSlot::Prepared { generation, record } => (generation, record),
+            DmaPinSlot::Live { .. } => return Err(KernelStatus::AlreadyCompleted),
+            DmaPinSlot::Revoking { .. } | DmaPinSlot::BackingDetached { .. } => {
+                return Err(KernelStatus::StalePermit)
+            }
+            DmaPinSlot::Vacant { .. } | DmaPinSlot::Retired => unreachable!(),
+        };
+        let _backing = record.backing.ok_or(KernelStatus::StalePermit)?;
+        resident.commit_dma_pin(prepared.resident);
+        self.slots[slot] = DmaPinSlot::Live { generation, record };
+        Ok(record.receipt)
+    }
+
+    pub(crate) fn abort_pin<const RESIDENTS: usize, const RESIDENT_ATTACHMENTS: usize>(
+        &mut self,
+        prepared: PreparedDmaPinTransaction,
+        resident: &mut ResidentPageAuthority<RESIDENTS, RESIDENT_ATTACHMENTS>,
+    ) -> Result<(), KernelStatus> {
+        let slot = self.locate(prepared.pin)?;
+        let generation = match self.slots[slot] {
+            DmaPinSlot::Prepared { generation, .. } => generation,
+            DmaPinSlot::Live { .. }
+            | DmaPinSlot::Revoking { .. }
+            | DmaPinSlot::BackingDetached { .. } => return Err(KernelStatus::AlreadyCompleted),
+            DmaPinSlot::Vacant { .. } | DmaPinSlot::Retired => unreachable!(),
+        };
+        resident.abort_dma_pin(prepared.resident);
+        self.vacate(slot, generation);
+        Ok(())
+    }
+
+    pub fn live_receipt(&self, pin: DmaPinId) -> Result<PinnedDmaBufferReceipt, KernelStatus> {
+        let slot = self.locate(pin)?;
+        match self.slots[slot] {
+            DmaPinSlot::Live { record, .. } => Ok(record.receipt),
+            DmaPinSlot::Prepared { .. }
+            | DmaPinSlot::Revoking { .. }
+            | DmaPinSlot::BackingDetached { .. } => Err(KernelStatus::StalePermit),
+            DmaPinSlot::Vacant { .. } | DmaPinSlot::Retired => unreachable!(),
+        }
+    }
+
+    pub(crate) fn prepare_device_use(
+        &mut self,
+        device: ObjectRef,
+        request: DeviceDmaRequest,
+    ) -> Result<PreparedDmaPinUse, KernelStatus> {
+        let slot = self.locate(request.pin.pin)?;
+        let DmaPinSlot::Live { record, .. } = &mut self.slots[slot] else {
+            return Err(KernelStatus::StalePermit);
+        };
+        if request.pin != record.receipt
+            || record.backing.is_none()
+            || record.prepared_use.is_some()
+            || record.attached_use.is_some()
+            || request.length == 0
+            || request.buffer_offset % DEVICE_PAGE_SIZE != 0
+            || request.length % DEVICE_PAGE_SIZE != 0
+            || !record.receipt.allowed_direction.allows(request.direction)
+            || request
+                .buffer_offset
+                .checked_add(request.length)
+                .is_none_or(|end| end > record.receipt.length)
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let object_offset = record
+            .receipt
+            .object_offset
+            .checked_add(request.buffer_offset)
+            .ok_or(KernelStatus::InvalidDescriptor)?;
+        let use_claim = DmaPinUse {
+            device,
+            object_offset,
+            length: request.length,
+            direction: request.direction,
+        };
+        record.prepared_use = Some(use_claim);
+        Ok(PreparedDmaPinUse {
+            pin: request.pin.pin,
+            receipt: record.receipt,
+            backing: record.backing.expect("Live pin must have a backing pin"),
+            use_claim,
+        })
+    }
+
+    pub(crate) fn abort_device_use(
+        &mut self,
+        prepared: PreparedDmaPinUse,
+    ) -> Result<(), KernelStatus> {
+        let slot = self.locate(prepared.pin)?;
+        let DmaPinSlot::Live { record, .. } = &mut self.slots[slot] else {
+            return Err(KernelStatus::StalePermit);
+        };
+        if record.prepared_use != Some(prepared.use_claim) || record.attached_use.is_some() {
+            return Err(KernelStatus::StalePermit);
+        }
+        record.prepared_use = None;
+        Ok(())
+    }
+
+    pub(crate) fn commit_device_use(
+        &mut self,
+        prepared: PreparedDmaPinUse,
+        attachment: DeviceAttachmentId,
+    ) {
+        let slot = self
+            .locate(prepared.pin)
+            .expect("pin-use commit fixed a live pin generation");
+        let DmaPinSlot::Live { record, .. } = &mut self.slots[slot] else {
+            unreachable!("pin-use commit requires live pin")
+        };
+        assert_eq!(record.receipt, prepared.receipt);
+        assert_eq!(record.prepared_use, Some(prepared.use_claim));
+        assert!(record.attached_use.is_none());
+        record.prepared_use = None;
+        record.attached_use = Some((prepared.use_claim, attachment));
+    }
+
+    pub(crate) fn detach_device_use(
+        &mut self,
+        pin: DmaPinId,
+        attachment: DeviceAttachmentId,
+    ) -> Result<(), KernelStatus> {
+        let slot = self.locate(pin)?;
+        let DmaPinSlot::Live { record, .. } = &mut self.slots[slot] else {
+            return Err(KernelStatus::StalePermit);
+        };
+        match record.attached_use {
+            Some((_, found)) if found == attachment => {
+                record.attached_use = None;
+                Ok(())
+            }
+            _ => Err(KernelStatus::StalePermit),
+        }
+    }
+
+    pub(crate) fn begin_unpin(
+        &mut self,
+        pin: DmaPinId,
+        unpin_operation: DeviceGatewayOperationId,
+    ) -> Result<DmaBackingUnpinRequest, KernelStatus> {
+        let slot = self.locate(pin)?;
+        let (generation, record) = match self.slots[slot] {
+            DmaPinSlot::Live { generation, record } => {
+                if record.prepared_use.is_some()
+                    || record.attached_use.is_some()
+                    || unpin_operation.raw() <= record.pin_operation.raw()
+                {
+                    return Err(KernelStatus::OperationDenied);
+                }
+                self.slots[slot] = DmaPinSlot::Revoking {
+                    generation,
+                    record,
+                    unpin_operation,
+                };
+                (generation, record)
+            }
+            DmaPinSlot::Revoking {
+                generation,
+                record,
+                unpin_operation: found,
+            } if found == unpin_operation => (generation, record),
+            DmaPinSlot::BackingDetached {
+                generation,
+                record,
+                grant,
+            } if grant.unpin_operation() == unpin_operation => (generation, record),
+            DmaPinSlot::Prepared { .. } | DmaPinSlot::Revoking { .. } => {
+                return Err(KernelStatus::StalePermit)
+            }
+            DmaPinSlot::BackingDetached { .. } => return Err(KernelStatus::StalePermit),
+            DmaPinSlot::Vacant { .. } | DmaPinSlot::Retired => unreachable!(),
+        };
+        debug_assert_eq!(generation, pin.generation);
+        Ok(DmaBackingUnpinRequest {
+            backing: record.backing.expect("Live pin must have a backing pin"),
+            pin,
+            hivebase_workspace: record.hivebase_workspace,
+            page_set_digest: record.page_set_digest,
+            pin_operation: record.pin_operation,
+            unpin_operation,
+        })
+    }
+
+    pub(crate) fn finish_unpin<const RESIDENTS: usize, const RESIDENT_ATTACHMENTS: usize>(
+        &mut self,
+        receipt: DmaBackingUnpinReceipt,
+        resident: &mut ResidentPageAuthority<RESIDENTS, RESIDENT_ATTACHMENTS>,
+    ) -> Result<(), KernelStatus> {
+        let grant = receipt.grant;
+        let (slot, pin) = self
+            .slots
+            .iter()
+            .enumerate()
+            .find_map(|(slot, state)| match state {
+                DmaPinSlot::Revoking { record, .. }
+                | DmaPinSlot::BackingDetached { record, .. }
+                    if record.backing == Some(grant.backing()) =>
+                {
+                    Some((slot, record.receipt.pin))
+                }
+                _ => None,
+            })
+            .ok_or(KernelStatus::StalePermit)?;
+        let (generation, record, unpin_operation, already_detached) = match self.slots[slot] {
+            DmaPinSlot::Revoking {
+                generation,
+                record,
+                unpin_operation,
+            } => (generation, record, unpin_operation, false),
+            DmaPinSlot::BackingDetached {
+                generation,
+                record,
+                grant: found,
+            } => (generation, record, found.unpin_operation(), true),
+            DmaPinSlot::Prepared { .. } | DmaPinSlot::Live { .. } => {
+                return Err(KernelStatus::StalePermit)
+            }
+            DmaPinSlot::Vacant { .. } | DmaPinSlot::Retired => unreachable!(),
+        };
+        if grant.backing()
+            != record
+                .backing
+                .expect("Revoking pin must have a backing pin")
+            || grant.workspace() != record.hivebase_workspace
+            || grant.page_set_digest() != record.page_set_digest
+            || grant.pin_operation() != record.pin_operation
+            || grant.unpin_operation() != unpin_operation
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        if already_detached {
+            return Ok(());
+        }
+        let mut page_ids = [None; MAX_RESIDENT_DMA_PIN_PAGES];
+        page_ids[..record.page_count].copy_from_slice(&record.pages[..record.page_count]);
+        let mut dense = [crate::vm::ResidentPageId::new(0, 1).unwrap(); MAX_RESIDENT_DMA_PIN_PAGES];
+        for (index, page) in page_ids[..record.page_count].iter().enumerate() {
+            dense[index] = page.expect("Live pin stores a dense resident page set");
+        }
+        let prepared = resident.prepare_dma_unpin(pin, &dense[..record.page_count])?;
+        resident.commit_dma_unpin(prepared);
+        self.slots[slot] = DmaPinSlot::BackingDetached {
+            generation,
+            record,
+            grant,
+        };
+        Ok(())
+    }
+
+    pub(crate) fn release_unpin(
+        &mut self,
+        grant: DmaBackingUnpinGrant,
+    ) -> Result<(), KernelStatus> {
+        let (slot, generation) = self
+            .slots
+            .iter()
+            .enumerate()
+            .find_map(|(slot, state)| match state {
+                DmaPinSlot::BackingDetached {
+                    generation,
+                    grant: found,
+                    ..
+                } if *found == grant => Some((slot, *generation)),
+                _ => None,
+            })
+            .ok_or(KernelStatus::StalePermit)?;
+        self.vacate(slot, generation);
+        Ok(())
+    }
+
+    fn locate(&self, pin: DmaPinId) -> Result<usize, KernelStatus> {
+        let slot = pin.slot as usize;
+        let generation = match self.slots.get(slot) {
+            Some(DmaPinSlot::Prepared { generation, .. })
+            | Some(DmaPinSlot::Live { generation, .. })
+            | Some(DmaPinSlot::Revoking { generation, .. })
+            | Some(DmaPinSlot::BackingDetached { generation, .. }) => *generation,
+            Some(DmaPinSlot::Vacant { next_generation: 1 }) => {
+                return Err(KernelStatus::InvalidHandle)
+            }
+            Some(DmaPinSlot::Vacant { .. } | DmaPinSlot::Retired) => {
+                return Err(KernelStatus::StaleHandle)
+            }
+            None => return Err(KernelStatus::InvalidHandle),
+        };
+        if generation == pin.generation {
+            Ok(slot)
+        } else {
+            Err(KernelStatus::StaleHandle)
+        }
+    }
+
+    fn vacate(&mut self, slot: usize, generation: u32) {
+        self.slots[slot] = match generation.checked_add(1) {
+            Some(next_generation) => DmaPinSlot::Vacant { next_generation },
+            None => DmaPinSlot::Retired,
+        };
+    }
+}
+
+impl<const PINS: usize> Default for DmaPinAuthority<PINS> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// 真实 mapping/pin composite 成功后的 sealed commit receipt。字段私有，不能由 VU
+/// descriptor 构造。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DeviceAttachmentCommitReceipt {
+    attachment: DeviceAttachmentId,
+    device: ObjectRef,
+    lease: DeviceLeaseId,
+    lease_epoch: u64,
+}
+
+impl DeviceAttachmentCommitReceipt {
+    pub(crate) const fn from_trusted_composite(
+        attachment: DeviceAttachmentId,
+        device: ObjectRef,
+        lease: DeviceLeaseId,
+        lease_epoch: u64,
+    ) -> Self {
+        Self {
+            attachment,
+            device,
+            lease,
+            lease_epoch,
+        }
+    }
+}
+
+/// 真实 unmap/quiesce composite 完成后的 sealed detach receipt。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DeviceAttachmentDetachReceipt {
+    attachment: DeviceAttachmentId,
+    device: ObjectRef,
+    lease: DeviceLeaseId,
+    lease_epoch: u64,
+    aperture: Option<DeviceApertureId>,
+    dma_binding: Option<DmaDeviceBindingId>,
+    mapping_operation: Option<DeviceGatewayOperationId>,
+    unmap_operation: Option<DeviceGatewayOperationId>,
+}
+
+impl DeviceAttachmentDetachReceipt {
+    pub(crate) const fn from_trusted_composite(
+        attachment: DeviceAttachmentId,
+        device: ObjectRef,
+        lease: DeviceLeaseId,
+        lease_epoch: u64,
+    ) -> Self {
+        Self {
+            attachment,
+            device,
+            lease,
+            lease_epoch,
+            aperture: None,
+            dma_binding: None,
+            mapping_operation: None,
+            unmap_operation: None,
+        }
+    }
+
+    pub(crate) const fn from_trusted_mmio_composite(
+        attachment: DeviceAttachmentId,
+        device: ObjectRef,
+        receipt: DeviceMmioUnmapReceipt,
+    ) -> Self {
+        Self {
+            attachment,
+            device,
+            lease: receipt.lease(),
+            lease_epoch: receipt.lease_epoch(),
+            aperture: Some(receipt.aperture()),
+            dma_binding: None,
+            mapping_operation: Some(receipt.mapping_operation()),
+            unmap_operation: Some(receipt.unmap_operation()),
+        }
+    }
+
+    pub(crate) const fn from_trusted_dma_composite(
+        attachment: DeviceAttachmentId,
+        device: ObjectRef,
+        lease: DeviceLeaseId,
+        lease_epoch: u64,
+        dma_binding: DmaDeviceBindingId,
+        mapping_operation: DeviceGatewayOperationId,
+        unmap_operation: DeviceGatewayOperationId,
+    ) -> Self {
+        Self {
+            attachment,
+            device,
+            lease,
+            lease_epoch,
+            aperture: None,
+            dma_binding: Some(dma_binding),
+            mapping_operation: Some(mapping_operation),
+            unmap_operation: Some(unmap_operation),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DeviceStoppedReceipt {
+    device: ObjectRef,
+    physical_device: PhysicalDeviceId,
+    lease: DeviceLeaseId,
+    lease_epoch: u64,
+    resource_revision: u64,
+    revoke_sequence: u64,
+}
+
+impl DeviceStoppedReceipt {
+    pub(crate) const fn from_hivebase_grant(
+        grant: PhysicalDeviceStoppedGrant,
+        device: ObjectRef,
+        revoke_sequence: u64,
+    ) -> Option<Self> {
+        if revoke_sequence == 0 || grant.revoke_operation().raw() != revoke_sequence {
+            return None;
+        }
+        Some(Self {
+            device,
+            physical_device: grant.physical_device(),
+            lease: grant.lease(),
+            lease_epoch: grant.lease_epoch(),
+            resource_revision: grant.resource_revision(),
+            revoke_sequence,
+        })
+    }
+}
+
+/// Device authority 唯一能铸造的 D90 receipt；PM 不能构造或代签。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DriverDeviceReclaimReceipt {
+    driver: ObjectRef,
+    exit: ExitOperationId,
+    revoke_sequence: u64,
+    device_count: u32,
+}
+
+impl DriverDeviceReclaimReceipt {
+    pub(crate) const fn driver(self) -> ObjectRef {
+        self.driver
+    }
+
+    pub(crate) const fn exit(self) -> ExitOperationId {
+        self.exit
+    }
+
+    pub const fn device_count(self) -> u32 {
+        self.device_count
+    }
+
+    pub const fn revoke_sequence(self) -> u64 {
+        self.revoke_sequence
+    }
+}
+
+#[derive(Clone, Copy)]
+struct DeviceRecord {
+    binding: DeviceBinding,
+    windows: [Option<DeviceWindowClaim>; MAX_DEVICE_WINDOWS],
+    references: u32,
+    revocation: RevocationStamp,
+}
+
+#[derive(Clone, Copy)]
+enum DeviceSlot {
+    Vacant {
+        next_generation: u32,
+    },
+    Live {
+        generation: u32,
+        record: DeviceRecord,
+    },
+    Revoking {
+        generation: u32,
+        record: DeviceRecord,
+        exit: ExitOperationId,
+        revoke_sequence: u64,
+        hardware_stopped: bool,
+    },
+    Revoked {
+        generation: u32,
+        record: DeviceRecord,
+        exit: ExitOperationId,
+        revoke_sequence: u64,
+        receipt_consumed: bool,
+    },
+    Retired,
+}
+
+impl DeviceSlot {
+    const fn fresh() -> Self {
+        Self::Vacant { next_generation: 1 }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum AttachmentSlot {
+    Vacant { next_generation: u32 },
+    PreparedMmio(DeviceMmioAttachment),
+    LiveMmio(DeviceMmioAttachment),
+    PreparedDma(DeviceDmaAttachment),
+    LiveDma(DeviceDmaAttachment),
+    Retired,
+}
+
+impl AttachmentSlot {
+    const fn fresh() -> Self {
+        Self::Vacant { next_generation: 1 }
+    }
+}
+
+pub trait DeviceObjectAccess: ObjectAccess {
+    fn device_binding(&self, device: ObjectRef) -> Result<DeviceBinding, KernelStatus>;
+}
+
+/// D90 与 Device authority 的联合 receipt 消费门。preflight 只读且必须先完成；
+/// commit 不可失败，把“lifecycle 已记录 receipt”和“Device object 允许最终复用”放在
+/// 同一外层 authority gate。
+pub trait DeviceReclaimAccess {
+    fn preflight_driver_reclaim(
+        &self,
+        receipt: DriverDeviceReclaimReceipt,
+    ) -> Result<(), KernelStatus>;
+
+    fn commit_driver_reclaim(&mut self, receipt: DriverDeviceReclaimReceipt);
+}
+
+/// 独占 activation gate 内的无副作用 Device-slot plan。它不把 slot 变成
+/// reservation；调用方必须在持有同一 `DeviceAuthority` mutation gate 时完成
+/// HiveBase 往返并立刻 commit，不能跨调度点保存。
+#[must_use = "a device mint plan must be committed inside the same activation gate"]
+pub(crate) struct DeviceMintPlan {
+    slot: usize,
+    generation: u32,
+    physical_device: PhysicalDeviceId,
+}
+
+pub struct DeviceAuthority<const DEVICES: usize, const ATTACHMENTS: usize> {
+    devices: [DeviceSlot; DEVICES],
+    attachments: [AttachmentSlot; ATTACHMENTS],
+    next_revoke_sequence: u64,
+}
+
+impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, ATTACHMENTS> {
+    pub const fn new() -> Self {
+        assert!(DEVICES <= u32::MAX as usize);
+        assert!(ATTACHMENTS <= u32::MAX as usize);
+        Self {
+            devices: [DeviceSlot::fresh(); DEVICES],
+            attachments: [AttachmentSlot::fresh(); ATTACHMENTS],
+            next_revoke_sequence: 1,
+        }
+    }
+
+    pub fn mint(&mut self, receipt: DeviceLeaseReceipt) -> Result<ObjectRef, KernelStatus> {
+        validate_window_claims(&receipt.windows)?;
+        let plan = self.prepare_mint(receipt.physical_device)?;
+        if self.devices.iter().any(|slot| {
+            matches!(slot,
+                DeviceSlot::Live { record, .. }
+                | DeviceSlot::Revoking { record, .. }
+                | DeviceSlot::Revoked { record, .. }
+                    if record.binding.lease == receipt.lease)
+        }) {
+            return Err(KernelStatus::AlreadyCompleted);
+        }
+        Ok(self.commit_prepared_mint(plan, receipt))
+    }
+
+    /// 在任何 HiveBase lease mutation 前固定一个可用本地 object slot，并拒绝
+    /// 已有同 physical resource 的 Live/Revoking/Revoked binding。
+    pub(crate) fn prepare_mint(
+        &self,
+        physical_device: PhysicalDeviceId,
+    ) -> Result<DeviceMintPlan, KernelStatus> {
+        if self.devices.iter().any(|slot| {
+            matches!(slot,
+                DeviceSlot::Live { record, .. }
+                | DeviceSlot::Revoking { record, .. }
+                | DeviceSlot::Revoked { record, .. }
+                    if record.binding.physical_device == physical_device)
+        }) {
+            return Err(KernelStatus::AlreadyCompleted);
+        }
+        let slot = self
+            .devices
+            .iter()
+            .position(|slot| matches!(slot, DeviceSlot::Vacant { .. }))
+            .ok_or(KernelStatus::ResourceExhausted)?;
+        let generation = match self.devices[slot] {
+            DeviceSlot::Vacant { next_generation } => next_generation,
+            _ => unreachable!(),
+        };
+        Ok(DeviceMintPlan {
+            slot,
+            generation,
+            physical_device,
+        })
+    }
+
+    /// [`Self::prepare_mint`] 后的不可失败本地发布半段。受信 gateway 已经保证
+    /// grant/receipt 良构；exact slot、generation 与 physical id 在同一 gate 内
+    /// 不得漂移。
+    pub(crate) fn commit_prepared_mint(
+        &mut self,
+        plan: DeviceMintPlan,
+        receipt: DeviceLeaseReceipt,
+    ) -> ObjectRef {
+        assert_eq!(receipt.physical_device, plan.physical_device);
+        assert!(validate_window_claims(&receipt.windows).is_ok());
+        assert!(matches!(
+            self.devices[plan.slot],
+            DeviceSlot::Vacant { next_generation } if next_generation == plan.generation
+        ));
+        assert!(!self.devices.iter().any(|slot| {
+            matches!(slot,
+                DeviceSlot::Live { record, .. }
+                | DeviceSlot::Revoking { record, .. }
+                | DeviceSlot::Revoked { record, .. }
+                    if record.binding.lease == receipt.lease
+                        || record.binding.physical_device == receipt.physical_device)
+        }));
+        self.devices[plan.slot] = DeviceSlot::Live {
+            generation: plan.generation,
+            record: DeviceRecord {
+                binding: DeviceBinding::from_receipt(receipt),
+                windows: receipt.windows,
+                references: 1,
+                revocation: receipt.revocation,
+            },
+        };
+        ObjectRef::new(HandleType::Device, plan.slot as u32, plan.generation)
+            .expect("preflighted Device generation must be representable")
+    }
+
+    pub fn binding(&self, device: ObjectRef) -> Result<DeviceBinding, KernelStatus> {
+        Ok(self.record(self.locate(device)?)?.binding)
+    }
+
+    pub fn reference_count(&self, device: ObjectRef) -> Result<u32, KernelStatus> {
+        Ok(self.record(self.locate(device)?)?.references)
+    }
+
+    pub fn prepare_mmio(
+        &mut self,
+        device: ObjectRef,
+        caller: SealedCaller,
+        request: DeviceMmioRequest,
+    ) -> Result<DeviceAttachmentId, KernelStatus> {
+        let device_slot = self.locate_live(device)?;
+        let record = self.record(device_slot)?;
+        if caller.process != record.binding.driver
+            || caller.workspace != record.binding.workspace
+            || request.address_space != record.binding.address_space
+            || request.length == 0
+            || request.gva % DEVICE_PAGE_SIZE != 0
+            || request.window_offset % DEVICE_PAGE_SIZE != 0
+            || request.length % DEVICE_PAGE_SIZE != 0
+            || request.gva.checked_add(request.length).is_none()
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let claim = record
+            .windows
+            .iter()
+            .flatten()
+            .find(|claim| claim.index == request.window_index)
+            .copied()
+            .ok_or(KernelStatus::OperationDenied)?;
+        if request.writable && !claim.writable
+            || request
+                .window_offset
+                .checked_add(request.length)
+                .is_none_or(|end| end > claim.bytes)
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        if self.attachments.iter().any(|slot| match slot {
+            AttachmentSlot::PreparedMmio(found) | AttachmentSlot::LiveMmio(found) => {
+                found.device == device
+                    && (found.window_index == request.window_index
+                        || (found.address_space == request.address_space
+                            && ranges_overlap(
+                                found.gva,
+                                found.length,
+                                request.gva,
+                                request.length,
+                            )))
+            }
+            _ => false,
+        }) {
+            return Err(KernelStatus::AlreadyCompleted);
+        }
+        let (slot, generation) = self.reserve_attachment()?;
+        let id = DeviceAttachmentId::new(slot as u32, generation, DeviceAttachmentKind::Mmio)
+            .expect("prepared attachment generation must be non-zero");
+        self.attachments[slot] = AttachmentSlot::PreparedMmio(DeviceMmioAttachment {
+            id,
+            device,
+            lease_epoch: record.binding.lease_epoch,
+            address_space: request.address_space,
+            mapping: request.mapping,
+            window_index: request.window_index,
+            window_offset: request.window_offset,
+            gva: request.gva,
+            length: request.length,
+            writable: request.writable,
+            aperture: None,
+            gateway_operation: None,
+        });
+        Ok(id)
+    }
+
+    /// HS G-stage commit 后、VS PTE 发布前，把 exact aperture fact 绑定到仍为
+    /// Prepared 的 MMIO attachment。grant 的 workspace/lease/epoch/长度/属性
+    /// 必须与 DeviceHandle 和原请求完全一致；host-physical address 从不进入本记录。
+    pub(crate) fn bind_prepared_mmio_aperture(
+        &mut self,
+        id: DeviceAttachmentId,
+        grant: DeviceMmioApertureGrant,
+    ) -> Result<(), KernelStatus> {
+        let slot = self.locate_attachment(id)?;
+        let mut attachment = match self.attachments[slot] {
+            AttachmentSlot::PreparedMmio(value) => value,
+            AttachmentSlot::LiveMmio(_) => return Err(KernelStatus::AlreadyCompleted),
+            AttachmentSlot::PreparedDma(_) | AttachmentSlot::LiveDma(_) => {
+                return Err(KernelStatus::WrongHandleType)
+            }
+            AttachmentSlot::Vacant { .. } | AttachmentSlot::Retired => unreachable!(),
+        };
+        let binding = self.record(self.locate_live(attachment.device)?)?.binding;
+        let bytes = (grant.page_count() as u64)
+            .checked_mul(DEVICE_PAGE_SIZE)
+            .ok_or(KernelStatus::InvalidDescriptor)?;
+        if grant.lease() != binding.lease
+            || grant.lease_epoch() != binding.lease_epoch
+            || grant.workspace() != binding.hivebase_workspace
+            || bytes != attachment.length
+            || grant.writable() != attachment.writable
+            || self.attachments.iter().any(|found| match found {
+                AttachmentSlot::PreparedMmio(found) | AttachmentSlot::LiveMmio(found) => {
+                    found.id != id && found.aperture == Some(grant.aperture())
+                }
+                _ => false,
+            })
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        match (attachment.aperture, attachment.gateway_operation) {
+            (None, None) => {
+                attachment.aperture = Some(grant.aperture());
+                attachment.gateway_operation = Some(grant.operation());
+                self.attachments[slot] = AttachmentSlot::PreparedMmio(attachment);
+                Ok(())
+            }
+            (Some(aperture), Some(operation))
+                if aperture == grant.aperture() && operation == grant.operation() =>
+            {
+                Ok(())
+            }
+            _ => Err(KernelStatus::StalePermit),
+        }
+    }
+
+    pub(crate) fn bind_prepared_dma(
+        &mut self,
+        id: DeviceAttachmentId,
+        receipt: DmaDeviceBindingReceipt,
+    ) -> Result<(), KernelStatus> {
+        let slot = self.locate_attachment(id)?;
+        let mut attachment = match self.attachments[slot] {
+            AttachmentSlot::PreparedDma(value) => value,
+            AttachmentSlot::LiveDma(_) => return Err(KernelStatus::AlreadyCompleted),
+            AttachmentSlot::PreparedMmio(_) | AttachmentSlot::LiveMmio(_) => {
+                return Err(KernelStatus::WrongHandleType)
+            }
+            AttachmentSlot::Vacant { .. } | AttachmentSlot::Retired => unreachable!(),
+        };
+        let binding = self.record(self.locate_live(attachment.device)?)?.binding;
+        if receipt.device != attachment.device
+            || receipt.lease != binding.lease
+            || receipt.lease_epoch != binding.lease_epoch
+            || receipt.pin != attachment.pin
+            || receipt.backing != attachment.backing
+            || receipt.object_offset != attachment.object_offset
+            || receipt.length != attachment.length
+            || receipt.direction != attachment.direction
+            || self.attachments.iter().any(|found| match found {
+                AttachmentSlot::PreparedDma(found) | AttachmentSlot::LiveDma(found) => {
+                    found.id != id && found.dma_binding == Some(receipt.binding)
+                }
+                _ => false,
+            })
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        match (attachment.dma_binding, attachment.gateway_operation) {
+            (None, None) => {
+                attachment.dma_binding = Some(receipt.binding);
+                attachment.gateway_operation = Some(receipt.operation);
+                self.attachments[slot] = AttachmentSlot::PreparedDma(attachment);
+                Ok(())
+            }
+            (Some(found), Some(operation))
+                if found == receipt.binding && operation == receipt.operation =>
+            {
+                Ok(())
+            }
+            _ => Err(KernelStatus::StalePermit),
+        }
+    }
+
+    pub(crate) fn prepare_dma(
+        &mut self,
+        device: ObjectRef,
+        caller: SealedCaller,
+        prepared: &PreparedDmaPinUse,
+    ) -> Result<DeviceAttachmentId, KernelStatus> {
+        let device_slot = self.locate_live(device)?;
+        let record = self.record(device_slot)?;
+        let receipt = prepared.receipt;
+        let use_claim = prepared.use_claim;
+        if caller.process != record.binding.driver
+            || caller.workspace != record.binding.workspace
+            || use_claim.device != device
+            || receipt.custodian != record.binding.driver
+            || receipt.workspace != record.binding.workspace
+            || use_claim.length == 0
+            || use_claim.object_offset % DEVICE_PAGE_SIZE != 0
+            || use_claim.length % DEVICE_PAGE_SIZE != 0
+            || !receipt.allowed_direction.allows(use_claim.direction)
+            || use_claim
+                .object_offset
+                .checked_add(use_claim.length)
+                .is_none_or(|end| {
+                    receipt
+                        .object_offset
+                        .checked_add(receipt.length)
+                        .is_none_or(|receipt_end| end > receipt_end)
+                })
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        if record.binding.isolation == DmaIsolation::NoIommuBounce
+            && receipt.kind != PinnedDmaKind::DriverPrivateBounce
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        if self.attachments.iter().any(|slot| match slot {
+            AttachmentSlot::PreparedDma(found) | AttachmentSlot::LiveDma(found) => {
+                found.pin == prepared.pin
+            }
+            _ => false,
+        }) {
+            return Err(KernelStatus::AlreadyCompleted);
+        }
+        let (slot, generation) = self.reserve_attachment()?;
+        let id = DeviceAttachmentId::new(slot as u32, generation, DeviceAttachmentKind::Dma)
+            .expect("prepared attachment generation must be non-zero");
+        self.attachments[slot] = AttachmentSlot::PreparedDma(DeviceDmaAttachment {
+            id,
+            device,
+            lease_epoch: record.binding.lease_epoch,
+            pin: prepared.pin,
+            object: receipt.object,
+            security_scope: receipt.security_scope,
+            object_offset: use_claim.object_offset,
+            length: use_claim.length,
+            direction: use_claim.direction,
+            kind: receipt.kind,
+            backing: prepared.backing,
+            dma_binding: None,
+            gateway_operation: None,
+        });
+        Ok(id)
+    }
+
+    pub fn commit_attachment(
+        &mut self,
+        id: DeviceAttachmentId,
+        receipt: DeviceAttachmentCommitReceipt,
+    ) -> Result<(), KernelStatus> {
+        let slot = self.locate_attachment(id)?;
+        let attachment = match self.attachments[slot] {
+            AttachmentSlot::PreparedMmio(value)
+                if value.aperture.is_some() && value.gateway_operation.is_some() =>
+            {
+                EitherAttachment::Mmio(value)
+            }
+            AttachmentSlot::PreparedMmio(_) => return Err(KernelStatus::StalePermit),
+            AttachmentSlot::PreparedDma(value)
+                if value.dma_binding.is_some() && value.gateway_operation.is_some() =>
+            {
+                EitherAttachment::Dma(value)
+            }
+            AttachmentSlot::PreparedDma(_) => return Err(KernelStatus::StalePermit),
+            AttachmentSlot::LiveMmio(_) | AttachmentSlot::LiveDma(_) => {
+                return Err(KernelStatus::AlreadyCompleted)
+            }
+            AttachmentSlot::Vacant { .. } | AttachmentSlot::Retired => unreachable!(),
+        };
+        let device = attachment.device();
+        let record = self.record(self.locate_live(device)?)?;
+        if receipt.attachment != id
+            || receipt.device != device
+            || receipt.lease != record.binding.lease
+            || receipt.lease_epoch != record.binding.lease_epoch
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        self.attachments[slot] = match attachment {
+            EitherAttachment::Mmio(value) => AttachmentSlot::LiveMmio(value),
+            EitherAttachment::Dma(value) => AttachmentSlot::LiveDma(value),
+        };
+        Ok(())
+    }
+
+    pub fn abort_attachment(&mut self, id: DeviceAttachmentId) -> Result<(), KernelStatus> {
+        let slot = self.locate_attachment(id)?;
+        match self.attachments[slot] {
+            AttachmentSlot::PreparedMmio(_) | AttachmentSlot::PreparedDma(_) => {
+                self.vacate_attachment(slot, id.generation);
+                Ok(())
+            }
+            AttachmentSlot::LiveMmio(_) | AttachmentSlot::LiveDma(_) => {
+                Err(KernelStatus::AlreadyCompleted)
+            }
+            AttachmentSlot::Vacant { .. } | AttachmentSlot::Retired => unreachable!(),
+        }
+    }
+
+    pub(crate) fn live_mmio_attachment(
+        &self,
+        id: DeviceAttachmentId,
+    ) -> Result<DeviceMmioAttachment, KernelStatus> {
+        let slot = self.locate_attachment(id)?;
+        match self.attachments[slot] {
+            AttachmentSlot::LiveMmio(value) => Ok(value),
+            AttachmentSlot::PreparedMmio(_) => Err(KernelStatus::StalePermit),
+            AttachmentSlot::PreparedDma(_) | AttachmentSlot::LiveDma(_) => {
+                Err(KernelStatus::WrongHandleType)
+            }
+            AttachmentSlot::Vacant { .. } | AttachmentSlot::Retired => unreachable!(),
+        }
+    }
+
+    pub(crate) fn live_dma_attachment(
+        &self,
+        id: DeviceAttachmentId,
+    ) -> Result<DeviceDmaAttachment, KernelStatus> {
+        let slot = self.locate_attachment(id)?;
+        match self.attachments[slot] {
+            AttachmentSlot::LiveDma(value) => Ok(value),
+            AttachmentSlot::PreparedDma(_) => Err(KernelStatus::StalePermit),
+            AttachmentSlot::PreparedMmio(_) | AttachmentSlot::LiveMmio(_) => {
+                Err(KernelStatus::WrongHandleType)
+            }
+            AttachmentSlot::Vacant { .. } | AttachmentSlot::Retired => unreachable!(),
+        }
+    }
+
+    pub fn detach_attachment(
+        &mut self,
+        id: DeviceAttachmentId,
+        receipt: DeviceAttachmentDetachReceipt,
+    ) -> Result<(), KernelStatus> {
+        let slot = self.locate_attachment(id)?;
+        let attachment = match self.attachments[slot] {
+            AttachmentSlot::LiveMmio(value) => EitherAttachment::Mmio(value),
+            AttachmentSlot::LiveDma(value) => EitherAttachment::Dma(value),
+            AttachmentSlot::PreparedMmio(_) | AttachmentSlot::PreparedDma(_) => {
+                return Err(KernelStatus::StalePermit)
+            }
+            AttachmentSlot::Vacant { .. } | AttachmentSlot::Retired => unreachable!(),
+        };
+        let device = attachment.device();
+        let record = self.record(self.locate(device)?)?;
+        if receipt.attachment != id
+            || receipt.device != device
+            || receipt.lease != record.binding.lease
+            || receipt.lease_epoch != record.binding.lease_epoch
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        match attachment {
+            EitherAttachment::Mmio(value)
+                if receipt.aperture != value.aperture
+                    || receipt.dma_binding.is_some()
+                    || receipt.mapping_operation != value.gateway_operation
+                    || receipt.unmap_operation.is_none()
+                    || receipt
+                        .unmap_operation
+                        .zip(value.gateway_operation)
+                        .is_none_or(|(unmap, mapping)| unmap.raw() <= mapping.raw()) =>
+            {
+                return Err(KernelStatus::StalePermit)
+            }
+            EitherAttachment::Dma(value)
+                if receipt.aperture.is_some()
+                    || receipt.dma_binding != value.dma_binding
+                    || receipt.mapping_operation != value.gateway_operation
+                    || receipt.unmap_operation.is_none()
+                    || receipt
+                        .unmap_operation
+                        .zip(value.gateway_operation)
+                        .is_none_or(|(unmap, mapping)| unmap.raw() <= mapping.raw()) =>
+            {
+                return Err(KernelStatus::StalePermit)
+            }
+            _ => {}
+        }
+        self.vacate_attachment(slot, id.generation);
+        Ok(())
+    }
+
+    pub fn begin_driver_revoke(
+        &mut self,
+        driver: ObjectRef,
+        exit: ExitOperationId,
+    ) -> Result<(u64, u32), KernelStatus> {
+        if driver.kind != HandleType::Process {
+            return Err(KernelStatus::WrongHandleType);
+        }
+        let mut live_count = 0u32;
+        let mut existing = None;
+        for slot in &self.devices {
+            match slot {
+                DeviceSlot::Live { record, .. } if record.binding.driver == driver => {
+                    live_count = live_count
+                        .checked_add(1)
+                        .ok_or(KernelStatus::ResourceExhausted)?;
+                }
+                DeviceSlot::Revoking {
+                    record,
+                    exit: found,
+                    revoke_sequence,
+                    ..
+                } if record.binding.driver == driver => {
+                    if *found != exit {
+                        return Err(KernelStatus::AlreadyCompleted);
+                    }
+                    existing = match existing {
+                        None => Some(*revoke_sequence),
+                        Some(sequence) if sequence == *revoke_sequence => Some(sequence),
+                        Some(_) => return Err(KernelStatus::StalePermit),
+                    };
+                }
+                DeviceSlot::Revoked {
+                    record,
+                    exit: found,
+                    revoke_sequence,
+                    ..
+                } if record.binding.driver == driver => {
+                    if *found != exit {
+                        return Err(KernelStatus::AlreadyCompleted);
+                    }
+                    existing = match existing {
+                        None => Some(*revoke_sequence),
+                        Some(sequence) if sequence == *revoke_sequence => Some(sequence),
+                        Some(_) => return Err(KernelStatus::StalePermit),
+                    };
+                }
+                _ => {}
+            }
+        }
+        if live_count == 0 {
+            let sequence = existing.ok_or(KernelStatus::InvalidHandle)?;
+            return Ok((sequence, self.driver_device_count(driver)?));
+        }
+        if existing.is_some() {
+            return Err(KernelStatus::StalePermit);
+        }
+        let sequence = self.next_revoke_sequence;
+        self.next_revoke_sequence = self
+            .next_revoke_sequence
+            .checked_add(1)
+            .ok_or(KernelStatus::ResourceExhausted)?;
+
+        for attachment_slot in 0..ATTACHMENTS {
+            let abort = match self.attachments[attachment_slot] {
+                AttachmentSlot::PreparedMmio(value) => value.device,
+                AttachmentSlot::PreparedDma(value) => value.device,
+                _ => continue,
+            };
+            if self
+                .binding(abort)
+                .is_ok_and(|binding| binding.driver == driver)
+            {
+                let generation = match self.attachments[attachment_slot] {
+                    AttachmentSlot::PreparedMmio(value) => value.id.generation,
+                    AttachmentSlot::PreparedDma(value) => value.id.generation,
+                    _ => unreachable!(),
+                };
+                self.vacate_attachment(attachment_slot, generation);
+            }
+        }
+        for slot in 0..DEVICES {
+            let DeviceSlot::Live {
+                generation,
+                mut record,
+            } = self.devices[slot]
+            else {
+                continue;
+            };
+            if record.binding.driver != driver {
+                continue;
+            }
+            record.revocation.epoch = record.revocation.epoch.saturating_add(1);
+            self.devices[slot] = DeviceSlot::Revoking {
+                generation,
+                record,
+                exit,
+                revoke_sequence: sequence,
+                hardware_stopped: false,
+            };
+        }
+        Ok((sequence, live_count))
+    }
+
+    pub fn record_device_stopped(
+        &mut self,
+        device: ObjectRef,
+        receipt: DeviceStoppedReceipt,
+    ) -> Result<(), KernelStatus> {
+        let slot = self.locate(device)?;
+        match &mut self.devices[slot] {
+            DeviceSlot::Revoking {
+                record,
+                revoke_sequence,
+                hardware_stopped,
+                ..
+            } => {
+                if receipt.device != device
+                    || receipt.physical_device != record.binding.physical_device
+                    || receipt.lease != record.binding.lease
+                    || receipt.lease_epoch != record.binding.lease_epoch
+                    || receipt.resource_revision != record.binding.resource_revision
+                    || receipt.revoke_sequence != *revoke_sequence
+                {
+                    return Err(KernelStatus::StalePermit);
+                }
+                *hardware_stopped = true;
+                Ok(())
+            }
+            DeviceSlot::Revoked {
+                record,
+                revoke_sequence,
+                ..
+            } => {
+                if receipt.device != device
+                    || receipt.physical_device != record.binding.physical_device
+                    || receipt.lease != record.binding.lease
+                    || receipt.lease_epoch != record.binding.lease_epoch
+                    || receipt.resource_revision != record.binding.resource_revision
+                    || receipt.revoke_sequence != *revoke_sequence
+                {
+                    Err(KernelStatus::StalePermit)
+                } else {
+                    Ok(())
+                }
+            }
+            DeviceSlot::Live { .. } => Err(KernelStatus::StalePermit),
+            DeviceSlot::Vacant { .. } | DeviceSlot::Retired => unreachable!(),
+        }
+    }
+
+    pub fn finish_driver_revoke(
+        &mut self,
+        driver: ObjectRef,
+        exit: ExitOperationId,
+    ) -> Result<DriverDeviceReclaimReceipt, KernelStatus> {
+        let mut count = 0u32;
+        let mut sequence = None;
+        for slot in &self.devices {
+            match slot {
+                DeviceSlot::Revoking {
+                    record,
+                    exit: found_exit,
+                    revoke_sequence,
+                    hardware_stopped,
+                    ..
+                } if record.binding.driver == driver => {
+                    if *found_exit != exit || !*hardware_stopped {
+                        return Err(KernelStatus::StalePermit);
+                    }
+                    if self.device_has_attachments(record.binding.lease) {
+                        return Err(KernelStatus::StalePermit);
+                    }
+                    sequence = same_sequence(sequence, *revoke_sequence)?;
+                    count += 1;
+                }
+                DeviceSlot::Revoked {
+                    record,
+                    exit: found_exit,
+                    revoke_sequence,
+                    ..
+                } if record.binding.driver == driver => {
+                    if *found_exit != exit {
+                        return Err(KernelStatus::AlreadyCompleted);
+                    }
+                    sequence = same_sequence(sequence, *revoke_sequence)?;
+                    count += 1;
+                }
+                DeviceSlot::Live { record, .. } if record.binding.driver == driver => {
+                    return Err(KernelStatus::StalePermit)
+                }
+                _ => {}
+            }
+        }
+        let sequence = sequence.ok_or(KernelStatus::InvalidHandle)?;
+        for slot in 0..DEVICES {
+            let DeviceSlot::Revoking {
+                generation,
+                record,
+                exit: found_exit,
+                revoke_sequence,
+                ..
+            } = self.devices[slot]
+            else {
+                continue;
+            };
+            if record.binding.driver == driver {
+                debug_assert_eq!(found_exit, exit);
+                debug_assert_eq!(revoke_sequence, sequence);
+                self.devices[slot] = DeviceSlot::Revoked {
+                    generation,
+                    record,
+                    exit,
+                    revoke_sequence,
+                    receipt_consumed: false,
+                };
+            }
+        }
+        Ok(DriverDeviceReclaimReceipt {
+            driver,
+            exit,
+            revoke_sequence: sequence,
+            device_count: count,
+        })
+    }
+
+    fn driver_device_count(&self, driver: ObjectRef) -> Result<u32, KernelStatus> {
+        self.devices
+            .iter()
+            .filter(|slot| match slot {
+                DeviceSlot::Live { record, .. }
+                | DeviceSlot::Revoking { record, .. }
+                | DeviceSlot::Revoked { record, .. } => record.binding.driver == driver,
+                _ => false,
+            })
+            .try_fold(0u32, |count, _| {
+                count.checked_add(1).ok_or(KernelStatus::ResourceExhausted)
+            })
+    }
+
+    fn device_has_attachments(&self, lease: DeviceLeaseId) -> bool {
+        self.attachments.iter().any(|slot| {
+            let device = match slot {
+                AttachmentSlot::PreparedMmio(value) | AttachmentSlot::LiveMmio(value) => {
+                    value.device
+                }
+                AttachmentSlot::PreparedDma(value) | AttachmentSlot::LiveDma(value) => value.device,
+                AttachmentSlot::Vacant { .. } | AttachmentSlot::Retired => return false,
+            };
+            self.binding(device)
+                .is_ok_and(|binding| binding.lease == lease)
+        })
+    }
+
+    fn reserve_attachment(&self) -> Result<(usize, u32), KernelStatus> {
+        let slot = self
+            .attachments
+            .iter()
+            .position(|slot| matches!(slot, AttachmentSlot::Vacant { .. }))
+            .ok_or(KernelStatus::ResourceExhausted)?;
+        let generation = match self.attachments[slot] {
+            AttachmentSlot::Vacant { next_generation } => next_generation,
+            _ => unreachable!(),
+        };
+        Ok((slot, generation))
+    }
+
+    fn locate(&self, device: ObjectRef) -> Result<usize, KernelStatus> {
+        if device.kind != HandleType::Device {
+            return Err(KernelStatus::WrongHandleType);
+        }
+        let slot = device.slot as usize;
+        if slot >= DEVICES {
+            return Err(KernelStatus::InvalidHandle);
+        }
+        match self.devices[slot] {
+            DeviceSlot::Live { generation, .. }
+            | DeviceSlot::Revoking { generation, .. }
+            | DeviceSlot::Revoked { generation, .. }
+                if generation == device.generation =>
+            {
+                Ok(slot)
+            }
+            DeviceSlot::Vacant { next_generation: 1 } => Err(KernelStatus::InvalidHandle),
+            DeviceSlot::Live { .. }
+            | DeviceSlot::Revoking { .. }
+            | DeviceSlot::Revoked { .. }
+            | DeviceSlot::Vacant { .. }
+            | DeviceSlot::Retired => Err(KernelStatus::StaleHandle),
+        }
+    }
+
+    fn locate_live(&self, device: ObjectRef) -> Result<usize, KernelStatus> {
+        let slot = self.locate(device)?;
+        match self.devices[slot] {
+            DeviceSlot::Live { .. } => Ok(slot),
+            DeviceSlot::Revoking { .. } | DeviceSlot::Revoked { .. } => {
+                Err(KernelStatus::ProviderDead)
+            }
+            DeviceSlot::Vacant { .. } | DeviceSlot::Retired => unreachable!(),
+        }
+    }
+
+    fn record(&self, slot: usize) -> Result<DeviceRecord, KernelStatus> {
+        match self.devices[slot] {
+            DeviceSlot::Live { record, .. }
+            | DeviceSlot::Revoking { record, .. }
+            | DeviceSlot::Revoked { record, .. } => Ok(record),
+            DeviceSlot::Vacant { .. } | DeviceSlot::Retired => Err(KernelStatus::StaleHandle),
+        }
+    }
+
+    fn locate_attachment(&self, id: DeviceAttachmentId) -> Result<usize, KernelStatus> {
+        let slot = id.slot as usize;
+        if slot >= ATTACHMENTS {
+            return Err(KernelStatus::InvalidHandle);
+        }
+        let found = match self.attachments[slot] {
+            AttachmentSlot::PreparedMmio(value) | AttachmentSlot::LiveMmio(value) => value.id,
+            AttachmentSlot::PreparedDma(value) | AttachmentSlot::LiveDma(value) => value.id,
+            AttachmentSlot::Vacant { next_generation: 1 } => {
+                return Err(KernelStatus::InvalidHandle)
+            }
+            AttachmentSlot::Vacant { .. } | AttachmentSlot::Retired => {
+                return Err(KernelStatus::StaleHandle)
+            }
+        };
+        if found != id {
+            return Err(KernelStatus::StaleHandle);
+        }
+        Ok(slot)
+    }
+
+    fn vacate_attachment(&mut self, slot: usize, generation: u32) {
+        self.attachments[slot] = if generation == u32::MAX {
+            AttachmentSlot::Retired
+        } else {
+            AttachmentSlot::Vacant {
+                next_generation: generation + 1,
+            }
+        };
+    }
+
+    fn release_reference(&mut self, device: ObjectRef) -> Result<(), KernelStatus> {
+        let slot = self.locate(device)?;
+        let (generation, references, revoked) = match &mut self.devices[slot] {
+            DeviceSlot::Live {
+                generation, record, ..
+            } => {
+                assert!(record.references != 0);
+                record.references -= 1;
+                (*generation, record.references, false)
+            }
+            DeviceSlot::Revoking {
+                generation, record, ..
+            } => {
+                assert!(record.references != 0);
+                record.references -= 1;
+                (*generation, record.references, false)
+            }
+            DeviceSlot::Revoked {
+                generation,
+                record,
+                receipt_consumed,
+                ..
+            } => {
+                assert!(record.references != 0);
+                record.references -= 1;
+                (*generation, record.references, *receipt_consumed)
+            }
+            DeviceSlot::Vacant { .. } | DeviceSlot::Retired => unreachable!(),
+        };
+        if references == 0 && revoked {
+            self.devices[slot] = if generation == u32::MAX {
+                DeviceSlot::Retired
+            } else {
+                DeviceSlot::Vacant {
+                    next_generation: generation + 1,
+                }
+            };
+        }
+        Ok(())
+    }
+}
+
+impl<const DEVICES: usize, const ATTACHMENTS: usize> Default
+    for DeviceAuthority<DEVICES, ATTACHMENTS>
+{
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<const DEVICES: usize, const ATTACHMENTS: usize> ObjectAccess
+    for DeviceAuthority<DEVICES, ATTACHMENTS>
+{
+    fn current_revocation(&self, object: ObjectRef) -> Result<RevocationStamp, KernelStatus> {
+        let slot = self.locate_live(object)?;
+        Ok(self.record(slot)?.revocation)
+    }
+
+    fn buffer_len(&self, _object: ObjectRef) -> Result<usize, KernelStatus> {
+        Err(KernelStatus::WrongHandleType)
+    }
+
+    fn read_buffer_exact(
+        &self,
+        _object: ObjectRef,
+        _output: &mut [u8],
+    ) -> Result<(), KernelStatus> {
+        Err(KernelStatus::WrongHandleType)
+    }
+
+    fn retain(&mut self, object: ObjectRef) -> Result<(), KernelStatus> {
+        let slot = self.locate_live(object)?;
+        match &mut self.devices[slot] {
+            DeviceSlot::Live { record, .. } => {
+                record.references = record
+                    .references
+                    .checked_add(1)
+                    .ok_or(KernelStatus::ResourceExhausted)?;
+                Ok(())
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    fn release(&mut self, object: ObjectRef) {
+        self.release_reference(object)
+            .expect("ObjectAccess::release requires one exact live Device reference");
+    }
+}
+
+impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceObjectAccess
+    for DeviceAuthority<DEVICES, ATTACHMENTS>
+{
+    fn device_binding(&self, device: ObjectRef) -> Result<DeviceBinding, KernelStatus> {
+        self.binding(device)
+    }
+}
+
+impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceReclaimAccess
+    for DeviceAuthority<DEVICES, ATTACHMENTS>
+{
+    fn preflight_driver_reclaim(
+        &self,
+        receipt: DriverDeviceReclaimReceipt,
+    ) -> Result<(), KernelStatus> {
+        let mut count = 0u32;
+        for slot in &self.devices {
+            match slot {
+                DeviceSlot::Revoked {
+                    record,
+                    exit,
+                    revoke_sequence,
+                    receipt_consumed,
+                    ..
+                } if record.binding.driver == receipt.driver => {
+                    if *exit != receipt.exit
+                        || *revoke_sequence != receipt.revoke_sequence
+                        || *receipt_consumed
+                    {
+                        return Err(KernelStatus::StalePermit);
+                    }
+                    count = count
+                        .checked_add(1)
+                        .ok_or(KernelStatus::ResourceExhausted)?;
+                }
+                DeviceSlot::Live { record, .. } | DeviceSlot::Revoking { record, .. }
+                    if record.binding.driver == receipt.driver =>
+                {
+                    return Err(KernelStatus::StalePermit)
+                }
+                _ => {}
+            }
+        }
+        if count == 0 || count != receipt.device_count {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok(())
+    }
+
+    fn commit_driver_reclaim(&mut self, receipt: DriverDeviceReclaimReceipt) {
+        for slot in 0..DEVICES {
+            let (generation, references, matches) = match self.devices[slot] {
+                DeviceSlot::Revoked {
+                    generation,
+                    record,
+                    exit,
+                    revoke_sequence,
+                    receipt_consumed: false,
+                } => (
+                    generation,
+                    record.references,
+                    record.binding.driver == receipt.driver
+                        && exit == receipt.exit
+                        && revoke_sequence == receipt.revoke_sequence,
+                ),
+                _ => continue,
+            };
+            if !matches {
+                continue;
+            }
+            if references == 0 {
+                self.devices[slot] = if generation == u32::MAX {
+                    DeviceSlot::Retired
+                } else {
+                    DeviceSlot::Vacant {
+                        next_generation: generation + 1,
+                    }
+                };
+            } else {
+                match &mut self.devices[slot] {
+                    DeviceSlot::Revoked {
+                        receipt_consumed, ..
+                    } => *receipt_consumed = true,
+                    _ => unreachable!(),
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum EitherAttachment {
+    Mmio(DeviceMmioAttachment),
+    Dma(DeviceDmaAttachment),
+}
+
+impl EitherAttachment {
+    const fn device(self) -> ObjectRef {
+        match self {
+            Self::Mmio(value) => value.device,
+            Self::Dma(value) => value.device,
+        }
+    }
+}
+
+fn validate_window_claims(
+    windows: &[Option<DeviceWindowClaim>; MAX_DEVICE_WINDOWS],
+) -> Result<(), KernelStatus> {
+    for (index, claim) in windows.iter().enumerate() {
+        let Some(claim) = claim else { continue };
+        if claim.bytes == 0 || claim.bytes % DEVICE_PAGE_SIZE != 0 {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        if windows[..index]
+            .iter()
+            .flatten()
+            .any(|seen| seen.index == claim.index)
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+    }
+    Ok(())
+}
+
+fn ranges_overlap(first: u64, first_len: u64, second: u64, second_len: u64) -> bool {
+    let Some(first_end) = first.checked_add(first_len) else {
+        return true;
+    };
+    let Some(second_end) = second.checked_add(second_len) else {
+        return true;
+    };
+    first < second_end && second < first_end
+}
+
+fn same_sequence(found: Option<u64>, next: u64) -> Result<Option<u64>, KernelStatus> {
+    match found {
+        None => Ok(Some(next)),
+        Some(value) if value == next => Ok(Some(value)),
+        Some(_) => Err(KernelStatus::StalePermit),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fault::{
+        ResidentBackingReceipt, ResidentCapabilityKey, ResidentPageAuthority, ResidentPageSource,
+        ScrubbedResidentReceipt,
+    };
+    use crate::lifecycle::{
+        AssemblyRevision, PackageInstanceId, PageShareMode, PermitIssuer, SealedCaller, UserId,
+    };
+    use security::{Deadline, GrantBounds};
+    use shared::device_gateway::{
+        DeviceGatewayOperationId, DeviceWindowGrant, WorkspaceResourceIdentity,
+    };
+
+    type Devices = DeviceAuthority<3, 6>;
+
+    fn process(slot: u32) -> ObjectRef {
+        ObjectRef::new(HandleType::Process, slot, 1).unwrap()
+    }
+
+    fn receipt(driver: ObjectRef, isolation: DmaIsolation, lease_slot: u32) -> DeviceLeaseReceipt {
+        let grant = PhysicalDeviceLeaseGrant::new(
+            PhysicalDeviceId::new(lease_slot, 1).unwrap(),
+            DeviceLeaseId::new(lease_slot, 1).unwrap(),
+            7,
+            11,
+            DeviceClass::Block,
+            isolation,
+            WorkspaceResourceIdentity::new(9, 1).unwrap(),
+            1,
+            [
+                DeviceWindowGrant::new(0, 2, true).unwrap(),
+                DeviceWindowGrant::unused(),
+                DeviceWindowGrant::unused(),
+                DeviceWindowGrant::unused(),
+            ],
+        )
+        .unwrap();
+        DeviceLeaseReceipt::from_gateway_grant(
+            grant,
+            driver,
+            LifecycleEpoch::new(5).unwrap(),
+            WorkspaceId::new(9).unwrap(),
+            AddressSpaceId::new(driver.slot, 3).unwrap(),
+            1,
+            RevocationStamp::new(80 + lease_slot as u64, 1),
+        )
+        .unwrap()
+    }
+
+    fn mmio_request(driver: ObjectRef) -> DeviceMmioRequest {
+        DeviceMmioRequest {
+            address_space: AddressSpaceId::new(driver.slot, 3).unwrap(),
+            mapping: DeviceMappingId::new(40).unwrap(),
+            window_index: 0,
+            window_offset: 0,
+            gva: 0x5000_0000,
+            length: DEVICE_PAGE_SIZE,
+            writable: true,
+        }
+    }
+
+    fn stopped(binding: DeviceBinding, device: ObjectRef, sequence: u64) -> DeviceStoppedReceipt {
+        let grant = PhysicalDeviceStoppedGrant::new(
+            binding.physical_device,
+            binding.lease,
+            binding.lease_epoch,
+            binding.resource_revision,
+            DeviceGatewayOperationId::new(sequence).unwrap(),
+        )
+        .unwrap();
+        DeviceStoppedReceipt::from_hivebase_grant(grant, device, sequence).unwrap()
+    }
+
+    fn sealed(driver: ObjectRef) -> SealedCaller {
+        SealedCaller {
+            process: driver,
+            user: UserId::new(8).unwrap(),
+            workspace: WorkspaceId::new(9).unwrap(),
+            package_instance: PackageInstanceId::new(7).unwrap(),
+            issuer: PermitIssuer::Assembler {
+                assembly: AssemblyRevision::new(6).unwrap(),
+            },
+        }
+    }
+
+    fn activation_principal(process: ObjectRef) -> DeviceActivationPrincipal {
+        DeviceActivationPrincipal {
+            caller: sealed(process),
+            lifecycle_epoch: LifecycleEpoch::new(3).unwrap(),
+            address_space: AddressSpaceId::new(4, 2).unwrap(),
+        }
+    }
+
+    fn activation_grant(rights: Rights, depth: u8) -> GrantCeiling {
+        GrantCeiling::new(
+            GrantBounds::new(rights, Deadline::new(100, 1), 8, depth),
+            RevocationStamp::new(12, 3),
+        )
+    }
+
+    #[test]
+    fn activation_permit_is_exact_one_shot_and_recycles_by_generation() {
+        let service = process(1);
+        let driver = process(2);
+        let policy =
+            DeviceActivationPolicyReceipt::from_trusted_policy(activation_principal(service), 7)
+                .unwrap();
+        let physical = PhysicalDeviceId::new(3, 4).unwrap();
+        let mut permits = DeviceActivationPermitArena::<1>::new();
+        let permit = permits
+            .seal(
+                policy,
+                activation_principal(driver),
+                physical,
+                1,
+                activation_grant(DEVICE_CONTROL, 0),
+            )
+            .unwrap();
+        let prepared = permits.prepared(permit, service).unwrap();
+        assert_eq!(prepared.driver.caller.process, driver);
+        assert_eq!(prepared.physical_device, physical);
+        assert_eq!(prepared.gateway_operation.raw(), 1);
+        assert!(matches!(
+            permits.prepared(permit, process(9)),
+            Err(KernelStatus::OperationDenied)
+        ));
+
+        let outcome = DeviceActivationOutcome {
+            device: ObjectRef::new(HandleType::Device, 0, 1).unwrap(),
+            handle: RawHandle::new(0, 1, HandleType::Device).unwrap(),
+            lease: DeviceLeaseId::new(5, 6).unwrap(),
+            lease_epoch: 9,
+            policy_revision: 7,
+            gateway_operation: prepared.gateway_operation,
+        };
+        permits.commit(permit, outcome);
+        assert_eq!(permits.consumed(permit), Ok(outcome));
+        assert!(matches!(
+            permits.prepared(permit, service),
+            Err(KernelStatus::AlreadyCompleted)
+        ));
+        permits.close(permit).unwrap();
+        assert_eq!(permits.consumed(permit), Err(KernelStatus::StaleHandle));
+
+        let next_policy =
+            DeviceActivationPolicyReceipt::from_trusted_policy(activation_principal(service), 7)
+                .unwrap();
+        let next = permits
+            .seal(
+                next_policy,
+                activation_principal(driver),
+                physical,
+                1,
+                activation_grant(DEVICE_CONTROL, 0),
+            )
+            .unwrap();
+        assert_ne!(next, permit);
+        assert_eq!(
+            permits
+                .prepared(next, service)
+                .unwrap()
+                .gateway_operation
+                .raw(),
+            2
+        );
+        permits.abort(next).unwrap();
+        permits.abort(next).unwrap();
+        permits.close(next).unwrap();
+    }
+
+    #[test]
+    fn activation_permit_rejects_unknown_rights_and_transferable_device_grants() {
+        let service = process(1);
+        let driver = process(2);
+        let unknown_rights_policy =
+            DeviceActivationPolicyReceipt::from_trusted_policy(activation_principal(service), 7)
+                .unwrap();
+        let physical = PhysicalDeviceId::new(3, 4).unwrap();
+        let mut permits = DeviceActivationPermitArena::<2>::new();
+        assert!(matches!(
+            permits.seal(
+                unknown_rights_policy,
+                activation_principal(driver),
+                physical,
+                1,
+                activation_grant(Rights::from_bits(1 << 63), 0),
+            ),
+            Err(KernelStatus::InvalidDescriptor)
+        ));
+        let transferable_policy =
+            DeviceActivationPolicyReceipt::from_trusted_policy(activation_principal(service), 7)
+                .unwrap();
+        assert!(matches!(
+            permits.seal(
+                transferable_policy,
+                activation_principal(driver),
+                physical,
+                1,
+                activation_grant(DEVICE_MAP_MMIO, 1),
+            ),
+            Err(KernelStatus::InvalidDescriptor)
+        ));
+    }
+
+    fn pin(driver: ObjectRef, kind: PinnedDmaKind) -> PinnedDmaBufferReceipt {
+        PinnedDmaBufferReceipt::from_mm_pin_authority(
+            DmaPinId::new(2, 4).unwrap(),
+            MemoryObjectId {
+                slot: 8,
+                generation: 2,
+            },
+            driver,
+            WorkspaceId::new(9).unwrap(),
+            SecurityScopeId::new(10).unwrap(),
+            0,
+            DEVICE_PAGE_SIZE * 2,
+            kind,
+            DmaDirection::Bidirectional,
+        )
+        .unwrap()
+    }
+
+    fn pin_use(device: ObjectRef, request: DeviceDmaRequest) -> PreparedDmaPinUse {
+        PreparedDmaPinUse {
+            pin: request.pin.pin,
+            receipt: request.pin,
+            backing: DmaBackingPinId::new(request.pin.pin.slot, request.pin.pin.generation)
+                .unwrap(),
+            use_claim: DmaPinUse {
+                device,
+                object_offset: request
+                    .pin
+                    .object_offset
+                    .checked_add(request.buffer_offset)
+                    .unwrap(),
+                length: request.length,
+                direction: request.direction,
+            },
+        }
+    }
+
+    fn resident_dma_pages(
+        share: PageShareMode,
+    ) -> (
+        ResidentPageAuthority<4, 2>,
+        MemoryObjectId,
+        [crate::vm::ResolvedResidentPage; 2],
+    ) {
+        let object = MemoryObjectId {
+            slot: 20,
+            generation: 3,
+        };
+        let workspace = WorkspaceId::new(9).unwrap();
+        let scope = SecurityScopeId::new(10).unwrap();
+        let mut authority = ResidentPageAuthority::new(ResidentCapabilityKey::for_test());
+        let mut resolved = [crate::vm::ResolvedResidentPage::for_test(1); 2];
+        for (index, output) in resolved.iter_mut().enumerate() {
+            let receipt = ResidentBackingReceipt::from_hivebase(
+                workspace,
+                WorkspaceResourceIdentity::new(9, 1).unwrap(),
+                0x2000_0000 + index as u64 * DEVICE_PAGE_SIZE,
+                ResidentPageSource::OwnedInitialized,
+                100 + index as u64,
+            )
+            .unwrap();
+            *output = authority
+                .register_backing(receipt, object, index as u64, share, scope)
+                .unwrap()
+                .0;
+        }
+        (authority, object, resolved)
+    }
+
+    fn pin_plan(
+        driver: ObjectRef,
+        object: MemoryObjectId,
+        kind: PinnedDmaKind,
+        direction: DmaDirection,
+    ) -> MmDmaPinPlan {
+        MmDmaPinPlan::from_system_mm(
+            object,
+            driver,
+            WorkspaceId::new(9).unwrap(),
+            SecurityScopeId::new(10).unwrap(),
+            0,
+            2 * DEVICE_PAGE_SIZE,
+            kind,
+            direction,
+        )
+        .unwrap()
+    }
+
+    #[derive(Default)]
+    struct FakeDmaBackingGateway {
+        prepared: Option<DmaBackingPinGrant>,
+        live: Option<DmaBackingPinGrant>,
+        unpinned: Option<DmaBackingUnpinGrant>,
+        malformed_page_count: bool,
+        fail_release_once: bool,
+        quarantined: Option<DmaBackingPinId>,
+    }
+
+    impl crate::device_gateway::DmaBackingPinGateway for FakeDmaBackingGateway {
+        type Prepared = DmaBackingPinId;
+
+        fn prepare(
+            &mut self,
+            request: &crate::device_gateway::DmaBackingPinGatewayRequest,
+        ) -> Result<crate::device_gateway::PreparedDmaBackingOutcome<Self::Prepared>, KernelStatus>
+        {
+            for index in 0..request.page_count() {
+                assert!(request.page(index).is_some());
+            }
+            if let Some(grant) = self.live {
+                if grant.workspace() == request.workspace()
+                    && grant.operation() == request.operation()
+                    && grant.page_count() as usize == request.page_count()
+                    && grant.page_set_digest() == request.page_set_digest()
+                {
+                    return Ok(
+                        crate::device_gateway::PreparedDmaBackingOutcome::AlreadyCommitted(grant),
+                    );
+                }
+            }
+            let backing = DmaBackingPinId::new(4, 1).unwrap();
+            let grant = DmaBackingPinGrant::new(
+                backing,
+                request.workspace(),
+                request.page_count() as u16,
+                request.page_set_digest(),
+                request.operation(),
+            )
+            .unwrap();
+            self.prepared = Some(grant);
+            Ok(crate::device_gateway::PreparedDmaBackingOutcome::Prepared(
+                backing,
+            ))
+        }
+
+        fn commit(&mut self, prepared: Self::Prepared) -> Result<DmaBackingPinGrant, KernelStatus> {
+            let grant = self.prepared.take().ok_or(KernelStatus::StalePermit)?;
+            if grant.backing() != prepared {
+                return Err(KernelStatus::StalePermit);
+            }
+            let grant = if self.malformed_page_count {
+                DmaBackingPinGrant::new(
+                    grant.backing(),
+                    grant.workspace(),
+                    1,
+                    grant.page_set_digest(),
+                    grant.operation(),
+                )
+                .unwrap()
+            } else {
+                grant
+            };
+            self.live = Some(grant);
+            Ok(grant)
+        }
+
+        fn abort(&mut self, prepared: Self::Prepared) -> Result<(), KernelStatus> {
+            if self
+                .prepared
+                .is_some_and(|grant| grant.backing() == prepared)
+            {
+                self.prepared = None;
+                Ok(())
+            } else {
+                Err(KernelStatus::StalePermit)
+            }
+        }
+
+        fn quarantine(&mut self, backing: DmaBackingPinId) {
+            self.quarantined = Some(backing);
+        }
+
+        fn unpin(
+            &mut self,
+            request: DmaBackingUnpinRequest,
+        ) -> Result<DmaBackingUnpinGrant, KernelStatus> {
+            if let Some(grant) = self.unpinned {
+                if grant.backing() == request.backing()
+                    && grant.unpin_operation() == request.unpin_operation()
+                {
+                    return Ok(grant);
+                }
+            }
+            let live = self.live.ok_or(KernelStatus::StalePermit)?;
+            if live.backing() != request.backing()
+                || live.workspace() != request.hivebase_workspace()
+                || live.page_set_digest() != request.page_set_digest()
+                || live.operation() != request.pin_operation()
+            {
+                return Err(KernelStatus::StalePermit);
+            }
+            let grant = DmaBackingUnpinGrant::new(
+                live.backing(),
+                live.workspace(),
+                live.page_set_digest(),
+                live.operation(),
+                request.unpin_operation(),
+            )
+            .unwrap();
+            self.unpinned = Some(grant);
+            Ok(grant)
+        }
+
+        fn release(&mut self, grant: DmaBackingUnpinGrant) -> Result<(), KernelStatus> {
+            if self.fail_release_once {
+                self.fail_release_once = false;
+                return Err(KernelStatus::ProviderDead);
+            }
+            if self.unpinned == Some(grant) {
+                self.unpinned = None;
+                self.live = None;
+                Ok(())
+            } else {
+                Err(KernelStatus::StalePermit)
+            }
+        }
+    }
+
+    fn commit(devices: &mut Devices, device: ObjectRef, id: DeviceAttachmentId) {
+        let binding = devices.binding(device).unwrap();
+        if id.kind == DeviceAttachmentKind::Mmio {
+            let operation = DeviceGatewayOperationId::new(50).unwrap();
+            let grant = DeviceMmioApertureGrant::new(
+                DeviceApertureId::new(id.slot, id.generation).unwrap(),
+                binding.lease,
+                binding.lease_epoch,
+                binding.hivebase_workspace,
+                operation,
+                0x3000_0000,
+                1,
+                true,
+            )
+            .unwrap();
+            devices.bind_prepared_mmio_aperture(id, grant).unwrap();
+        }
+        devices
+            .commit_attachment(
+                id,
+                DeviceAttachmentCommitReceipt::from_trusted_composite(
+                    id,
+                    device,
+                    binding.lease,
+                    binding.lease_epoch,
+                ),
+            )
+            .unwrap();
+    }
+
+    fn detach(devices: &mut Devices, device: ObjectRef, id: DeviceAttachmentId) {
+        let binding = devices.binding(device).unwrap();
+        let receipt = if id.kind == DeviceAttachmentKind::Mmio {
+            let attachment = devices.live_mmio_attachment(id).unwrap();
+            let mapping = attachment.gateway_operation.unwrap();
+            let unmap = DeviceGatewayOperationId::new(mapping.raw() + 1).unwrap();
+            let hs_receipt = DeviceMmioUnmapReceipt::new(
+                attachment.aperture.unwrap(),
+                binding.lease,
+                binding.lease_epoch,
+                mapping,
+                unmap,
+            )
+            .unwrap();
+            DeviceAttachmentDetachReceipt::from_trusted_mmio_composite(id, device, hs_receipt)
+        } else {
+            DeviceAttachmentDetachReceipt::from_trusted_composite(
+                id,
+                device,
+                binding.lease,
+                binding.lease_epoch,
+            )
+        };
+        devices.detach_attachment(id, receipt).unwrap();
+    }
+
+    #[test]
+    fn mmio_requires_exact_driver_as_window_and_commit_receipt() {
+        let driver = process(1);
+        let mut devices = Devices::new();
+        let device = devices
+            .mint(receipt(driver, DmaIsolation::NoIommuBounce, 1))
+            .unwrap();
+        let id = devices
+            .prepare_mmio(device, sealed(driver), mmio_request(driver))
+            .unwrap();
+
+        let mut duplicate = mmio_request(driver);
+        duplicate.gva += DEVICE_PAGE_SIZE;
+        assert_eq!(
+            devices.prepare_mmio(device, sealed(driver), duplicate),
+            Err(KernelStatus::AlreadyCompleted)
+        );
+        let binding = devices.binding(device).unwrap();
+        let wrong = DeviceAttachmentCommitReceipt::from_trusted_composite(
+            id,
+            device,
+            DeviceLeaseId::new(99, 1).unwrap(),
+            binding.lease_epoch,
+        );
+        assert_eq!(
+            devices.commit_attachment(id, wrong),
+            Err(KernelStatus::StalePermit)
+        );
+        commit(&mut devices, device, id);
+        assert_eq!(
+            devices.commit_attachment(
+                id,
+                DeviceAttachmentCommitReceipt::from_trusted_composite(
+                    id,
+                    device,
+                    binding.lease,
+                    binding.lease_epoch,
+                )
+            ),
+            Err(KernelStatus::AlreadyCompleted)
+        );
+    }
+
+    #[test]
+    fn cross_driver_and_window_escape_are_denied_without_reservation() {
+        let driver = process(1);
+        let mut devices = Devices::new();
+        let device = devices
+            .mint(receipt(driver, DmaIsolation::NoIommuBounce, 1))
+            .unwrap();
+        let mut request = mmio_request(process(2));
+        request.address_space = AddressSpaceId::new(driver.slot, 3).unwrap();
+        assert_eq!(
+            devices.prepare_mmio(device, sealed(process(2)), request),
+            Err(KernelStatus::OperationDenied)
+        );
+        let mut escape = mmio_request(driver);
+        escape.window_offset = DEVICE_PAGE_SIZE * 2;
+        assert_eq!(
+            devices.prepare_mmio(device, sealed(driver), escape),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert!(devices
+            .prepare_mmio(device, sealed(driver), mmio_request(driver))
+            .is_ok());
+    }
+
+    #[test]
+    fn no_iommu_accepts_only_driver_private_bounce() {
+        let driver = process(1);
+        let mut devices = Devices::new();
+        let device = devices
+            .mint(receipt(driver, DmaIsolation::NoIommuBounce, 1))
+            .unwrap();
+        let transferred = DeviceDmaRequest {
+            pin: pin(driver, PinnedDmaKind::TransferredBuffer),
+            buffer_offset: 0,
+            length: DEVICE_PAGE_SIZE,
+            direction: DmaDirection::DeviceWrites,
+        };
+        assert_eq!(
+            devices.prepare_dma(device, sealed(driver), &pin_use(device, transferred)),
+            Err(KernelStatus::OperationDenied)
+        );
+        let bounce = DeviceDmaRequest {
+            pin: pin(driver, PinnedDmaKind::DriverPrivateBounce),
+            ..transferred
+        };
+        assert!(devices
+            .prepare_dma(device, sealed(driver), &pin_use(device, bounce))
+            .is_ok());
+    }
+
+    #[test]
+    fn iommu_still_requires_exact_custodian_and_range() {
+        let driver = process(1);
+        let mut devices = Devices::new();
+        let device = devices
+            .mint(receipt(driver, DmaIsolation::IommuDomain, 1))
+            .unwrap();
+        let mut request = DeviceDmaRequest {
+            pin: pin(driver, PinnedDmaKind::TransferredBuffer),
+            buffer_offset: 0,
+            length: DEVICE_PAGE_SIZE,
+            direction: DmaDirection::Bidirectional,
+        };
+        request.pin.custodian = process(2);
+        assert_eq!(
+            devices.prepare_dma(device, sealed(driver), &pin_use(device, request)),
+            Err(KernelStatus::OperationDenied)
+        );
+        request.pin = pin(driver, PinnedDmaKind::TransferredBuffer);
+        request.length = DEVICE_PAGE_SIZE * 3;
+        assert_eq!(
+            devices.prepare_dma(device, sealed(driver), &pin_use(device, request)),
+            Err(KernelStatus::OperationDenied)
+        );
+    }
+
+    #[test]
+    fn dma_pin_is_live_resolved_single_device_and_reverse_ordered() {
+        let driver = process(1);
+        let (mut resident, object, resolved) = resident_dma_pages(PageShareMode::WriteTransferred);
+        let mut pins = DmaPinAuthority::<2>::new();
+        let reversed = [resolved[1], resolved[0]];
+        assert!(matches!(
+            pins.prepare_pin(
+                pin_plan(
+                    driver,
+                    object,
+                    PinnedDmaKind::TransferredBuffer,
+                    DmaDirection::DeviceWrites,
+                ),
+                &reversed,
+                &mut resident,
+                DeviceGatewayOperationId::new(199).unwrap(),
+            ),
+            Err(KernelStatus::OperationDenied)
+        ));
+        let mut backing_gateway = FakeDmaBackingGateway::default();
+        let live = crate::device_gateway::pin_dma_buffer(
+            &mut backing_gateway,
+            &mut pins,
+            &mut resident,
+            pin_plan(
+                driver,
+                object,
+                PinnedDmaKind::TransferredBuffer,
+                DmaDirection::DeviceWrites,
+            ),
+            &resolved,
+            DeviceGatewayOperationId::new(200).unwrap(),
+        )
+        .unwrap();
+        let pin = live.pin;
+
+        // Published pin keeps the exact resident generations non-recyclable.
+        let scrub = ScrubbedResidentReceipt::from_hivebase(resolved[0].resident_id(), 100).unwrap();
+        assert!(matches!(
+            resident.prepare_recycle(resolved[0].resident_id(), scrub),
+            Err(KernelStatus::OperationDenied)
+        ));
+        assert!(matches!(
+            pins.prepare_pin(
+                pin_plan(
+                    driver,
+                    object,
+                    PinnedDmaKind::TransferredBuffer,
+                    DmaDirection::DeviceWrites,
+                ),
+                &resolved,
+                &mut resident,
+                DeviceGatewayOperationId::new(201).unwrap(),
+            ),
+            Err(KernelStatus::OperationDenied)
+        ));
+
+        let mut devices = Devices::new();
+        let device = devices
+            .mint(receipt(driver, DmaIsolation::IommuDomain, 1))
+            .unwrap();
+        let denied_direction = DeviceDmaRequest {
+            pin: live,
+            buffer_offset: 0,
+            length: DEVICE_PAGE_SIZE,
+            direction: DmaDirection::DeviceReads,
+        };
+        assert!(matches!(
+            pins.prepare_device_use(device, denied_direction),
+            Err(KernelStatus::OperationDenied)
+        ));
+        let request = DeviceDmaRequest {
+            direction: DmaDirection::DeviceWrites,
+            ..denied_direction
+        };
+        let cancelled = crate::device_gateway::prepare_device_dma_map(
+            &mut pins,
+            &mut devices,
+            sealed(driver),
+            device,
+            request,
+        )
+        .unwrap();
+        crate::device_gateway::abort_prepared_device_dma_map(&mut pins, &mut devices, cancelled);
+        let prepared_map = crate::device_gateway::prepare_device_dma_map(
+            &mut pins,
+            &mut devices,
+            sealed(driver),
+            device,
+            request,
+        )
+        .unwrap();
+        let attachment = prepared_map.attachment();
+        let binding = devices.binding(device).unwrap();
+        let pin_record = match pins.slots[pin.slot as usize] {
+            DmaPinSlot::Live { record, .. } => record,
+            _ => panic!("fixture pin must remain live"),
+        };
+        let use_claim = pin_record.prepared_use.unwrap();
+        let bound_backing = pin_record.backing.unwrap();
+
+        // Generic attachment receipt is insufficient until the exact HS DMA binding is bound.
+        assert_eq!(
+            devices.commit_attachment(
+                attachment,
+                DeviceAttachmentCommitReceipt::from_trusted_composite(
+                    attachment,
+                    device,
+                    binding.lease,
+                    binding.lease_epoch,
+                )
+            ),
+            Err(KernelStatus::StalePermit)
+        );
+        let map_operation = DeviceGatewayOperationId::new(300).unwrap();
+        let dma_binding = DmaDeviceBindingId::new(7, 1).unwrap();
+        let hs_binding = DmaDeviceBindingReceipt::from_hivebase(
+            dma_binding,
+            device,
+            binding.lease,
+            binding.lease_epoch,
+            pin,
+            bound_backing,
+            use_claim.object_offset,
+            use_claim.length,
+            use_claim.direction,
+            map_operation,
+        )
+        .unwrap();
+        crate::device_gateway::bind_prepared_device_dma_map(
+            &mut devices,
+            &prepared_map,
+            hs_binding,
+        )
+        .unwrap();
+        assert_eq!(
+            crate::device_gateway::commit_prepared_device_dma_map(
+                &mut pins,
+                &mut devices,
+                prepared_map,
+            ),
+            attachment
+        );
+        assert_eq!(
+            devices.live_dma_attachment(attachment).unwrap().dma_binding,
+            Some(dma_binding)
+        );
+        assert_eq!(
+            pins.begin_unpin(pin, DeviceGatewayOperationId::new(400).unwrap()),
+            Err(KernelStatus::OperationDenied)
+        );
+
+        // Device teardown needs the exact DMA binding/unmap operation; generic detach is denied.
+        assert_eq!(
+            devices.detach_attachment(
+                attachment,
+                DeviceAttachmentDetachReceipt::from_trusted_composite(
+                    attachment,
+                    device,
+                    binding.lease,
+                    binding.lease_epoch,
+                )
+            ),
+            Err(KernelStatus::StalePermit)
+        );
+        let unmap_operation = DeviceGatewayOperationId::new(301).unwrap();
+        crate::device_gateway::finish_device_dma_unmap(
+            &mut pins,
+            &mut devices,
+            attachment,
+            DeviceAttachmentDetachReceipt::from_trusted_dma_composite(
+                attachment,
+                device,
+                binding.lease,
+                binding.lease_epoch,
+                dma_binding,
+                map_operation,
+                unmap_operation,
+            ),
+        )
+        .unwrap();
+
+        // HS terminal-release failure leaves a retryable BackingDetached tombstone and
+        // cannot advance the kernel pin generation.
+        backing_gateway.fail_release_once = true;
+        assert_eq!(
+            crate::device_gateway::unpin_dma_buffer(
+                &mut backing_gateway,
+                &mut pins,
+                &mut resident,
+                pin,
+                DeviceGatewayOperationId::new(400).unwrap(),
+            ),
+            Err(KernelStatus::ProviderDead)
+        );
+        assert_eq!(pins.live_receipt(pin), Err(KernelStatus::StalePermit));
+        crate::device_gateway::unpin_dma_buffer(
+            &mut backing_gateway,
+            &mut pins,
+            &mut resident,
+            pin,
+            DeviceGatewayOperationId::new(400).unwrap(),
+        )
+        .unwrap();
+        assert!(matches!(
+            pins.live_receipt(pin),
+            Err(KernelStatus::StaleHandle)
+        ));
+        assert!(matches!(
+            pins.prepare_device_use(device, request),
+            Err(KernelStatus::StaleHandle)
+        ));
+
+        // Exact pages become recyclable only after HS unpin and resident pin release.
+        for (index, page) in resolved.iter().copied().enumerate() {
+            let scrub =
+                ScrubbedResidentReceipt::from_hivebase(page.resident_id(), 100 + index as u64)
+                    .unwrap();
+            let recycle = resident.prepare_recycle(page.resident_id(), scrub).unwrap();
+            resident.commit_recycle(recycle);
+        }
+    }
+
+    #[test]
+    fn malformed_dma_backing_grant_is_quarantined_and_local_pin_is_aborted() {
+        let driver = process(1);
+        let (mut resident, object, resolved) = resident_dma_pages(PageShareMode::WriteTransferred);
+        let mut pins = DmaPinAuthority::<1>::new();
+        let mut gateway = FakeDmaBackingGateway {
+            malformed_page_count: true,
+            ..FakeDmaBackingGateway::default()
+        };
+
+        assert_eq!(
+            crate::device_gateway::pin_dma_buffer(
+                &mut gateway,
+                &mut pins,
+                &mut resident,
+                pin_plan(
+                    driver,
+                    object,
+                    PinnedDmaKind::TransferredBuffer,
+                    DmaDirection::DeviceWrites,
+                ),
+                &resolved,
+                DeviceGatewayOperationId::new(500).unwrap(),
+            ),
+            Err(KernelStatus::ProviderDead)
+        );
+        assert_eq!(
+            gateway.quarantined,
+            Some(DmaBackingPinId::new(4, 1).unwrap())
+        );
+
+        // The malformed HS fact never publishes a local pin and cannot strand the
+        // exact resident-page reservations.
+        let retry = pins
+            .prepare_pin(
+                pin_plan(
+                    driver,
+                    object,
+                    PinnedDmaKind::TransferredBuffer,
+                    DmaDirection::DeviceWrites,
+                ),
+                &resolved,
+                &mut resident,
+                DeviceGatewayOperationId::new(501).unwrap(),
+            )
+            .unwrap();
+        pins.abort_pin(retry, &mut resident).unwrap();
+    }
+
+    #[test]
+    fn aborted_dma_pin_releases_all_resident_reservations_and_advances_generation() {
+        let driver = process(1);
+        let (mut resident, object, resolved) = resident_dma_pages(PageShareMode::Private);
+        let mut pins = DmaPinAuthority::<1>::new();
+        let first = pins
+            .prepare_pin(
+                pin_plan(
+                    driver,
+                    object,
+                    PinnedDmaKind::DriverPrivateBounce,
+                    DmaDirection::Bidirectional,
+                ),
+                &resolved,
+                &mut resident,
+                DeviceGatewayOperationId::new(10).unwrap(),
+            )
+            .unwrap();
+        let stale = first.pin;
+        pins.abort_pin(first, &mut resident).unwrap();
+        let second = pins
+            .prepare_pin(
+                pin_plan(
+                    driver,
+                    object,
+                    PinnedDmaKind::DriverPrivateBounce,
+                    DmaDirection::Bidirectional,
+                ),
+                &resolved,
+                &mut resident,
+                DeviceGatewayOperationId::new(11).unwrap(),
+            )
+            .unwrap();
+        assert_ne!(second.pin, stale);
+        assert!(matches!(
+            pins.live_receipt(stale),
+            Err(KernelStatus::StaleHandle)
+        ));
+        pins.abort_pin(second, &mut resident).unwrap();
+    }
+
+    #[test]
+    fn revoke_blocks_new_work_and_requires_stop_plus_all_detaches() {
+        let driver = process(1);
+        let exit = ExitOperationId::new(90).unwrap();
+        let mut devices = Devices::new();
+        let device = devices
+            .mint(receipt(driver, DmaIsolation::NoIommuBounce, 1))
+            .unwrap();
+        let mmio = devices
+            .prepare_mmio(device, sealed(driver), mmio_request(driver))
+            .unwrap();
+        commit(&mut devices, device, mmio);
+        let (sequence, count) = devices.begin_driver_revoke(driver, exit).unwrap();
+        assert_eq!(count, 1);
+        assert_eq!(
+            devices.prepare_mmio(device, sealed(driver), mmio_request(driver)),
+            Err(KernelStatus::ProviderDead)
+        );
+        assert_eq!(
+            devices.finish_driver_revoke(driver, exit),
+            Err(KernelStatus::StalePermit)
+        );
+        let binding = devices.binding(device).unwrap();
+        devices
+            .record_device_stopped(device, stopped(binding, device, sequence))
+            .unwrap();
+        assert_eq!(
+            devices.finish_driver_revoke(driver, exit),
+            Err(KernelStatus::StalePermit)
+        );
+        detach(&mut devices, device, mmio);
+        let reclaim = devices.finish_driver_revoke(driver, exit).unwrap();
+        assert_eq!(reclaim.driver(), driver);
+        assert_eq!(reclaim.exit(), exit);
+        assert_eq!(reclaim.device_count(), 1);
+    }
+
+    #[test]
+    fn aborted_attachment_generation_cannot_be_replayed() {
+        let driver = process(1);
+        let mut devices = Devices::new();
+        let device = devices
+            .mint(receipt(driver, DmaIsolation::NoIommuBounce, 1))
+            .unwrap();
+        let old = devices
+            .prepare_mmio(device, sealed(driver), mmio_request(driver))
+            .unwrap();
+        devices.abort_attachment(old).unwrap();
+        let new = devices
+            .prepare_mmio(device, sealed(driver), mmio_request(driver))
+            .unwrap();
+        assert_eq!(old.slot, new.slot);
+        assert_ne!(old.generation, new.generation);
+        let binding = devices.binding(device).unwrap();
+        assert_eq!(
+            devices.commit_attachment(
+                old,
+                DeviceAttachmentCommitReceipt::from_trusted_composite(
+                    old,
+                    device,
+                    binding.lease,
+                    binding.lease_epoch,
+                )
+            ),
+            Err(KernelStatus::StaleHandle)
+        );
+    }
+
+    #[test]
+    fn revoked_object_recycles_only_after_last_handle_reference() {
+        let driver = process(1);
+        let exit = ExitOperationId::new(90).unwrap();
+        let mut devices = Devices::new();
+        let device = devices
+            .mint(receipt(driver, DmaIsolation::NoIommuBounce, 1))
+            .unwrap();
+        devices.retain(device).unwrap();
+        let (sequence, _) = devices.begin_driver_revoke(driver, exit).unwrap();
+        let binding = devices.binding(device).unwrap();
+        devices
+            .record_device_stopped(device, stopped(binding, device, sequence))
+            .unwrap();
+        let reclaim = devices.finish_driver_revoke(driver, exit).unwrap();
+        devices.preflight_driver_reclaim(reclaim).unwrap();
+        devices.commit_driver_reclaim(reclaim);
+        devices.release(device);
+        assert_eq!(devices.reference_count(device), Ok(1));
+        devices.release(device);
+        assert_eq!(
+            devices.reference_count(device),
+            Err(KernelStatus::StaleHandle)
+        );
+        let replacement = devices
+            .mint(receipt(driver, DmaIsolation::NoIommuBounce, 2))
+            .unwrap();
+        assert_eq!(replacement.slot, device.slot);
+        assert_ne!(replacement.generation, device.generation);
+    }
+
+    #[test]
+    fn early_last_close_cannot_recycle_before_reclaim_receipt_is_consumed() {
+        let driver = process(1);
+        let exit = ExitOperationId::new(90).unwrap();
+        let mut devices = Devices::new();
+        let device = devices
+            .mint(receipt(driver, DmaIsolation::NoIommuBounce, 1))
+            .unwrap();
+        let (sequence, _) = devices.begin_driver_revoke(driver, exit).unwrap();
+        devices.release(device);
+        assert_eq!(devices.reference_count(device), Ok(0));
+        let binding = devices.binding(device).unwrap();
+        devices
+            .record_device_stopped(device, stopped(binding, device, sequence))
+            .unwrap();
+        let reclaim = devices.finish_driver_revoke(driver, exit).unwrap();
+        assert_eq!(devices.reference_count(device), Ok(0));
+        devices.preflight_driver_reclaim(reclaim).unwrap();
+        devices.commit_driver_reclaim(reclaim);
+        assert_eq!(
+            devices.reference_count(device),
+            Err(KernelStatus::StaleHandle)
+        );
+    }
+}

@@ -1,24 +1,50 @@
-//! Buffer 半区的 composite object authority。
+//! 非 IPC typed object 的 composite authority。
 //!
 //! 按 docs/architecture/kernel/ipc.md §2.16 AUTH-1：`IpcObjectRouter` 只路由 Endpoint/Invocation/Reply；Buffer 和
-//! 尚未实现的 File/device 必须落在 IPC 模块之外。本类型拥有不可变控制
-//! [`BufferArena`]，对其它 kind 返回 `WrongHandleType`。它仍是 host-testable
-//! mechanism：不铸造生产 StartCommit handle，也不是 MM-backed 数据面。
+//! File/device 必须落在 IPC 模块之外。本类型拥有不可变控制 [`BufferArena`] 与
+//! driver-local [`DeviceAuthority`]，对其它 kind 返回 `WrongHandleType`。它仍是
+//! host-testable mechanism：控制 Buffer 不是 MM-backed 数据面；Device MMIO 与 DMA pin
+//! 已有各自的 VS/HS authority composite seam，但正式 G-stage/IOMMU-or-bounce backend、
+//! 私有 SBI transport 和 production adapter 尚未接线。
 
 use crate::buffer::BufferArena;
 use crate::capability::{ObjectAccess, ObjectRef};
+use crate::device::{
+    DeviceAuthority, DeviceBinding, DeviceLeaseReceipt, DeviceObjectAccess, DeviceReclaimAccess,
+    DmaPinAuthority, DriverDeviceReclaimReceipt,
+};
 use crate::wait::{WaitObjectAccess, WaitSourceId};
 use security::{RevocationStamp, Rights};
 use shared::kernel_abi::{HandleType, KernelStatus};
 
-pub struct ObjectAuthority<const BUFFERS: usize, const BYTES: usize> {
+/// C2 BootGeneration profile：kernel 同时维护的 logical DMA pins。它是 bounded
+/// mechanism ceiling，不进入 Native ABI；扩大时必须与 resident/HiveBase/device
+/// attachment ledger 联合核算。
+pub const PRODUCTION_DMA_PINS: usize = 16;
+
+pub struct ObjectAuthority<
+    const BUFFERS: usize,
+    const BYTES: usize,
+    const DEVICES: usize = 4,
+    const DEVICE_ATTACHMENTS: usize = 16,
+> {
     buffers: BufferArena<BUFFERS, BYTES>,
+    devices: DeviceAuthority<DEVICES, DEVICE_ATTACHMENTS>,
+    dma_pins: DmaPinAuthority<PRODUCTION_DMA_PINS>,
 }
 
-impl<const BUFFERS: usize, const BYTES: usize> ObjectAuthority<BUFFERS, BYTES> {
+impl<
+        const BUFFERS: usize,
+        const BYTES: usize,
+        const DEVICES: usize,
+        const DEVICE_ATTACHMENTS: usize,
+    > ObjectAuthority<BUFFERS, BYTES, DEVICES, DEVICE_ATTACHMENTS>
+{
     pub const fn new() -> Self {
         Self {
             buffers: BufferArena::new(),
+            devices: DeviceAuthority::new(),
+            dma_pins: DmaPinAuthority::new(),
         }
     }
 
@@ -34,20 +60,58 @@ impl<const BUFFERS: usize, const BYTES: usize> ObjectAuthority<BUFFERS, BYTES> {
     pub fn buffer_references(&self, object: ObjectRef) -> Result<u32, KernelStatus> {
         self.buffers.reference_count(object)
     }
+
+    /// 只接受受信 gateway 已盖章的 receipt；没有 Native wire decoder。
+    pub fn mint_device(&mut self, receipt: DeviceLeaseReceipt) -> Result<ObjectRef, KernelStatus> {
+        self.devices.mint(receipt)
+    }
+
+    pub fn device_references(&self, object: ObjectRef) -> Result<u32, KernelStatus> {
+        self.devices.reference_count(object)
+    }
+
+    pub fn devices(&self) -> &DeviceAuthority<DEVICES, DEVICE_ATTACHMENTS> {
+        &self.devices
+    }
+
+    pub fn devices_mut(&mut self) -> &mut DeviceAuthority<DEVICES, DEVICE_ATTACHMENTS> {
+        &mut self.devices
+    }
+
+    pub fn dma_pins(&self) -> &DmaPinAuthority<PRODUCTION_DMA_PINS> {
+        &self.dma_pins
+    }
+
+    pub fn dma_pins_mut(&mut self) -> &mut DmaPinAuthority<PRODUCTION_DMA_PINS> {
+        &mut self.dma_pins
+    }
 }
 
-impl<const BUFFERS: usize, const BYTES: usize> Default for ObjectAuthority<BUFFERS, BYTES> {
+impl<
+        const BUFFERS: usize,
+        const BYTES: usize,
+        const DEVICES: usize,
+        const DEVICE_ATTACHMENTS: usize,
+    > Default for ObjectAuthority<BUFFERS, BYTES, DEVICES, DEVICE_ATTACHMENTS>
+{
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl<const BUFFERS: usize, const BYTES: usize> ObjectAccess for ObjectAuthority<BUFFERS, BYTES> {
+impl<
+        const BUFFERS: usize,
+        const BYTES: usize,
+        const DEVICES: usize,
+        const DEVICE_ATTACHMENTS: usize,
+    > ObjectAccess for ObjectAuthority<BUFFERS, BYTES, DEVICES, DEVICE_ATTACHMENTS>
+{
     fn current_revocation(&self, object: ObjectRef) -> Result<RevocationStamp, KernelStatus> {
-        if object.kind != HandleType::Buffer {
-            return Err(KernelStatus::WrongHandleType);
+        match object.kind {
+            HandleType::Buffer => self.buffers.current_revocation(object),
+            HandleType::Device => self.devices.current_revocation(object),
+            _ => Err(KernelStatus::WrongHandleType),
         }
-        self.buffers.current_revocation(object)
     }
 
     fn buffer_len(&self, object: ObjectRef) -> Result<usize, KernelStatus> {
@@ -65,16 +129,50 @@ impl<const BUFFERS: usize, const BYTES: usize> ObjectAccess for ObjectAuthority<
     }
 
     fn retain(&mut self, object: ObjectRef) -> Result<(), KernelStatus> {
-        if object.kind != HandleType::Buffer {
-            return Err(KernelStatus::WrongHandleType);
+        match object.kind {
+            HandleType::Buffer => self.buffers.retain(object),
+            HandleType::Device => self.devices.retain(object),
+            _ => Err(KernelStatus::WrongHandleType),
         }
-        self.buffers.retain(object)
     }
 
     fn release(&mut self, object: ObjectRef) {
-        if object.kind == HandleType::Buffer {
-            self.buffers.release(object);
+        match object.kind {
+            HandleType::Buffer => self.buffers.release(object),
+            HandleType::Device => self.devices.release(object),
+            _ => {}
         }
+    }
+}
+
+impl<
+        const BUFFERS: usize,
+        const BYTES: usize,
+        const DEVICES: usize,
+        const DEVICE_ATTACHMENTS: usize,
+    > DeviceObjectAccess for ObjectAuthority<BUFFERS, BYTES, DEVICES, DEVICE_ATTACHMENTS>
+{
+    fn device_binding(&self, device: ObjectRef) -> Result<DeviceBinding, KernelStatus> {
+        self.devices.binding(device)
+    }
+}
+
+impl<
+        const BUFFERS: usize,
+        const BYTES: usize,
+        const DEVICES: usize,
+        const DEVICE_ATTACHMENTS: usize,
+    > DeviceReclaimAccess for ObjectAuthority<BUFFERS, BYTES, DEVICES, DEVICE_ATTACHMENTS>
+{
+    fn preflight_driver_reclaim(
+        &self,
+        receipt: DriverDeviceReclaimReceipt,
+    ) -> Result<(), KernelStatus> {
+        self.devices.preflight_driver_reclaim(receipt)
+    }
+
+    fn commit_driver_reclaim(&mut self, receipt: DriverDeviceReclaimReceipt) {
+        self.devices.commit_driver_reclaim(receipt);
     }
 }
 
@@ -83,8 +181,12 @@ impl<const BUFFERS: usize, const BYTES: usize> ObjectAccess for ObjectAuthority<
 /// （Endpoint/Invocation composite）接入 production 时在此按 exact
 /// interface 解释 Wait right 与 interest mask；此前一律结构化拒绝，不伪造
 /// source，也不把普通 Buffer 冒充 waitable 对象。
-impl<const BUFFERS: usize, const BYTES: usize> WaitObjectAccess
-    for ObjectAuthority<BUFFERS, BYTES>
+impl<
+        const BUFFERS: usize,
+        const BYTES: usize,
+        const DEVICES: usize,
+        const DEVICE_ATTACHMENTS: usize,
+    > WaitObjectAccess for ObjectAuthority<BUFFERS, BYTES, DEVICES, DEVICE_ATTACHMENTS>
 {
     fn resolve_wait_source(
         &self,
@@ -102,8 +204,8 @@ mod tests {
     use super::*;
     use crate::capability::{HandleTable, BUFFER_READ};
     use crate::lifecycle::{
-        AssemblyRevision, ExitOperationId, LaunchOperationId, LifecycleEpoch, NoopPublication,
-        ProcessLifecycle, ReclaimDomain, StartCommitAuthority, TerminationActor, TerminationCause,
+        AssemblyRevision, ExitOperationId, LaunchOperationId, NoopPublication, ProcessLifecycle,
+        ReclaimDomain, StartCommitAuthority, TerminationActor, TerminationCause,
     };
     use security::{Deadline, GrantBounds, GrantCeiling};
 
@@ -128,15 +230,9 @@ mod tests {
             .unwrap();
         let words = crate::lifecycle::testutil::fixture_words(launch, assembly, 30);
         let mut source: HandleTable<4> = HandleTable::new();
-        let prepared = crate::lifecycle::testutil::prepare_launch(
-            life,
-            &mut source,
-            authority,
-            space,
-            &words,
-            LifecycleEpoch::new(1).unwrap(),
-        )
-        .unwrap();
+        let prepared =
+            crate::lifecycle::testutil::prepare_launch(life, &mut source, authority, space, &words)
+                .unwrap();
         let permit = crate::lifecycle::testutil::resolve_ref(
             &source,
             prepared.permit,
@@ -194,7 +290,7 @@ mod tests {
 
     #[test]
     fn minted_buffer_survives_live_install_and_is_released_on_finalize() {
-        let mut life = Life::new(crate::lifecycle::NoopPublication);
+        let mut life = Life::new(crate::lifecycle::NoopPublication::new());
         let mut objects = Objects::new();
         let process = start_live(&mut life);
         let buffer = objects

@@ -18,7 +18,8 @@ use core::mem::MaybeUninit;
 use shared::kernel_abi::{HandleType, KernelStatus};
 use sos_kernel::capability::ObjectRef;
 use sos_kernel::lifecycle::{
-    InitialThreadPublication, ProcessPublication, ProcessPublicationAccess, StartCommitAuthority,
+    InitialThreadPublication, ProcessHandleTableAccess, ProcessPublication,
+    ProcessPublicationAccess, StartCommitAuthority,
 };
 use sos_kernel::objects::ObjectAuthority;
 use sos_kernel::{
@@ -584,13 +585,19 @@ static OBJECT_AUTHORITY: ObjectAuthorityCell =
 
 /// formal `wait_control` 的唯一生产 wait authority 入口（trap.rs 专用）。
 /// 单 gate 纪律与机制库一致；不得绕过它复制第二份 WaitCore 状态。
-pub fn wait_core() -> &'static mut ProductionWaitCore {
+/// # Safety
+/// 调用方必须持有唯一的单 hart trap/lifecycle gate，且返回引用存活期间不得
+/// 再取得同一 authority 的任何共享或可变引用。SMP 接入时由同一显式锁取代。
+pub unsafe fn wait_core() -> &'static mut ProductionWaitCore {
     // SAFETY：单 hart 顺序执行（见 WaitAuthority 注释）。
     unsafe { &mut *WAIT_AUTHORITY.0.get() }
 }
 
 /// 生产 object authority 入口（cap_invoke meta 路径的 release hook 边界）。
-pub fn object_authority() -> &'static mut ProductionObjects {
+/// # Safety
+/// 调用方必须持有唯一的单 hart trap/lifecycle gate，且返回引用存活期间不得
+/// 再取得同一 object authority 的引用。
+pub unsafe fn object_authority() -> &'static mut ProductionObjects {
     // SAFETY：单 hart 顺序执行（见 ObjectAuthorityCell 注释）。
     unsafe { &mut *OBJECT_AUTHORITY.0.get() }
 }
@@ -603,14 +610,19 @@ pub fn object_authority() -> &'static mut ProductionObjects {
 /// 见——并记录 kernel 私有 reservation token）；`preflight_commit` 在 commit
 /// 前校验 reservation exact generation（旧 generation 的 reservation 不得
 /// 提交）；`commit_*` 不可失败发布（槽 Reserved -> Ready / Live，消费
-/// reservation）；`release_launch_slots` 在 abort/finalize 释放（幂等）。
+/// reservation）；`release_launch_slots` 在 abort 撤下 token，但 StartFailed
+/// 槽保持 Reserved，直到 D90 `finalize_process_slots` 统一回收（幂等）。
 ///
-/// C1-A：只实现 trait 契约并随 cross build 编译验证，不接线 trap；C1-B 在
-/// 同一 trap 临界区内调用 authority 的 `start_commit_preflight` +
-/// `commit_start`（authority 的 `publication` 字段即本类型），与 host 簿记
-/// 构成 wire 的唯一线性化点。satp/PTE 由 C2 的真实 AddressSpace 接入；C1
-/// 不伪造 4KiB AddressSpace 实现，也不为“以后可能用到”的字段预填。
-pub struct ProductionProcessPublication;
+/// formal trap 已在同一临界区内调用 authority 的 `start_commit_preflight` +
+/// `commit_start`（authority 的 `publication` 字段即本类型），与机制簿记构成
+/// wire 的唯一线性化点；satp/entry/SP/TLS/ready queue 均从 preflighted
+/// AddressSpace/InitialThreadPlan 发布。尚缺的是 D114 BootGeneration、assembler
+/// authority 与 SYSTEM MM page/pager 输入，不得从 legacy PID/镜像补填。
+pub struct ProductionProcessPublication {
+    // 只有本模块能构造 production publication token；否则两个安全构造出的
+    // ZST 可以同时经 trait 返回同一 Process HandleTable 的 `&mut`。
+    _exclusive: (),
+}
 
 /// StartPrepare 预留的唯一真实槽记录（kernel 私有 reservation token；不新增
 /// 公共 ABI 对象/HandleType，不进 wire）。
@@ -629,16 +641,31 @@ unsafe impl Sync for LaunchReservations {}
 static LAUNCH_RESERVATIONS: LaunchReservations =
     LaunchReservations(UnsafeCell::new([None; MAX_PROCS]));
 
+/// production table 的 exact-slot raw projection。formal trap 可能同时持有
+/// 当前 caller 的 HandleTable 引用；因此 publication 访问另一个 reserved/live
+/// slot 时绝不能先构造覆盖整张数组的 `&mut [Process]`，否则即使索引不同也会
+/// 违反 Rust aliasing 规则。
+unsafe fn production_process_ptr(slot: usize) -> *mut Process {
+    debug_assert!(slot < MAX_PROCS);
+    PROCESSES.0.get().cast::<Process>().add(slot)
+}
+
+unsafe fn production_thread_ptr(slot: usize) -> *mut Thread {
+    debug_assert!(slot < MAX_THREADS);
+    THREADS.0.get().cast::<Thread>().add(slot)
+}
+
 /// 生产 lifecycle authority：容量与生产表一致（PROCESSES = MAX_PROCS、
 /// THREADS = MAX_THREADS、HANDLES = 每进程表容量）；Process/Thread 真值经
 /// [`ProductionProcessPublication`] 提交到 statics。唯一访问点
-/// [`life_authority`]；C1-B 只接线 formal trap 路由，生产输入源（LaunchAuthority
-/// 铸造 = C3、真实 AddressSpace = C2）未接入前无 ScriptOsNative 进程可铸造。
+/// [`life_authority`]；formal trap 路由已接线，但 production 输入源
+///（LaunchAuthority/BootGeneration、SYSTEM MM ResidentPage/pager）未接入前无
+/// ScriptOsNative 进程可凭旧世界事实铸造。
 pub type ProductionLifeAuthority = StartCommitAuthority<
     MAX_PROCS,
     MAX_THREADS,
     MAX_PROCS,
-    8,
+    MAX_HANDLES_PER_PROCESS,
     MAX_PROCS,
     4,
     ProductionProcessPublication,
@@ -651,13 +678,60 @@ pub type ProductionLifeAuthority = StartCommitAuthority<
 static mut LIFE_AUTHORITY: MaybeUninit<ProductionLifeAuthority> = MaybeUninit::uninit();
 
 /// 生产 lifecycle authority 唯一访问点（trap.rs formal 路由专用）。
-pub fn life_authority() -> &'static mut ProductionLifeAuthority {
+/// # Safety
+/// 调用方必须持有唯一的单 hart trap/lifecycle gate，且返回引用存活期间不得
+/// 再取得 LIFE_AUTHORITY 的任何引用。
+pub unsafe fn life_authority() -> &'static mut ProductionLifeAuthority {
     // SAFETY：单 hart trap 临界区顺序访问（与 PROCESSES/THREADS 同 gate）；
     // `proc::init()` 在启动时（任何 trap 前）完成初始化。裸地址运算避免
     // static mut 引用 lint，语义与其它 static 的 UnsafeCell 模式一致。
     unsafe {
         let slot = core::ptr::addr_of_mut!(LIFE_AUTHORITY);
         (&mut *slot).assume_init_mut()
+    }
+}
+
+impl ProcessHandleTableAccess<MAX_HANDLES_PER_PROCESS> for ProductionProcessPublication {
+    fn handles(&self, process_slot: usize) -> &HandleTable<MAX_HANDLES_PER_PROCESS> {
+        assert!(
+            process_slot < MAX_PROCS,
+            "validated Process slot must be bounded"
+        );
+        // SAFETY：Process lifecycle gate 内只读；只投影 exact slot，不创建
+        // 可能覆盖 caller HandleTable 的整张 Process 表引用。
+        unsafe { &*core::ptr::addr_of!((*production_process_ptr(process_slot)).handles) }
+    }
+
+    fn handles_mut(&mut self, process_slot: usize) -> &mut HandleTable<MAX_HANDLES_PER_PROCESS> {
+        assert!(
+            process_slot < MAX_PROCS,
+            "validated Process slot must be bounded"
+        );
+        // SAFETY：单 hart lifecycle gate；调用方已验证 slot/generation；只投影
+        // exact slot，和另一个 caller table 的引用不重叠。
+        unsafe { &mut *core::ptr::addr_of_mut!((*production_process_ptr(process_slot)).handles) }
+    }
+
+    fn handle_pair_mut(
+        &mut self,
+        first_slot: usize,
+        second_slot: usize,
+    ) -> (
+        &mut HandleTable<MAX_HANDLES_PER_PROCESS>,
+        &mut HandleTable<MAX_HANDLES_PER_PROCESS>,
+    ) {
+        assert!(first_slot < MAX_PROCS && second_slot < MAX_PROCS);
+        assert_ne!(
+            first_slot, second_slot,
+            "one Process cannot be two table owners"
+        );
+        // SAFETY：单 hart lifecycle gate；slot 已证明不同，两个 raw projection
+        // 只覆盖各自 HandleTable，不为其父数组制造竞争引用。
+        unsafe {
+            let first = core::ptr::addr_of_mut!((*production_process_ptr(first_slot)).handles);
+            let second = core::ptr::addr_of_mut!((*production_process_ptr(second_slot)).handles);
+            (&mut *first, &mut *second)
+        }
     }
 }
 
@@ -677,21 +751,40 @@ impl ProcessPublicationAccess for ProductionProcessPublication {
         }
         // SAFETY：单 hart trap 临界区；调用方保证与 authority 同一 gate。
         unsafe {
-            let processes = &mut *PROCESSES.0.get();
-            let threads = &mut *THREADS.0.get();
+            let target_process = production_process_ptr(process_slot);
+            let target_thread = production_thread_ptr(thread_slot);
             // Prepare–Commit 之间槽不得被其它路径（如 legacy create）占用：
             // 槽必须 Vacant 才能预留。
-            if processes[process_slot].state != ProcessState::Vacant
-                || threads[thread_slot].state != ThreadState::Vacant
+            if (*target_process).state != ProcessState::Vacant
+                || (*target_thread).state != ThreadState::Vacant
+                || !(*target_process).handles.is_quiescent()
             {
                 return Err(KernelStatus::ResourceExhausted);
+            }
+            let expected_process_generation = (*target_process)
+                .generation
+                .checked_add(1)
+                .ok_or(KernelStatus::ResourceExhausted)?;
+            let expected_thread_generation = (*target_thread)
+                .generation
+                .checked_add(1)
+                .ok_or(KernelStatus::ResourceExhausted)?;
+            if process.generation != expected_process_generation
+                || thread.generation != expected_thread_generation
+            {
+                // lifecycle authority 的 shadow phase 与唯一 production slot
+                // generation 漂移时 fail closed；绝不能重写真实代际来“对齐”。
+                return Err(KernelStatus::StalePermit);
             }
             let reservations = &mut *LAUNCH_RESERVATIONS.0.get();
             let Some(entry) = reservations.iter_mut().find(|entry| entry.is_none()) else {
                 return Err(KernelStatus::ResourceExhausted);
             };
-            processes[process_slot].state = ProcessState::Reserved;
-            threads[thread_slot].state = ThreadState::Reserved;
+            (*target_process).state = ProcessState::Reserved;
+            (*target_process).generation = process.generation;
+            (*target_thread).state = ThreadState::Reserved;
+            (*target_thread).process = process_slot;
+            (*target_thread).generation = thread.generation;
             *entry = Some(LaunchReservation {
                 process_slot,
                 process_generation: process.generation,
@@ -720,13 +813,14 @@ impl ProcessPublicationAccess for ProductionProcessPublication {
                 // 缺失或旧 generation 的 reservation 不得提交。
                 return Err(KernelStatus::StalePermit);
             }
-            let processes = &*PROCESSES.0.get();
-            let threads = &*THREADS.0.get();
-            if processes[process.slot as usize].state != ProcessState::Reserved
-                || threads[thread.slot as usize].state != ThreadState::Reserved
+            if (*production_process_ptr(process.slot as usize)).state != ProcessState::Reserved
+                || (*production_thread_ptr(thread.slot as usize)).state != ThreadState::Reserved
             {
                 return Err(KernelStatus::StalePermit);
             }
+            let key = ThreadKey::new(thread.slot, thread.generation)
+                .ok_or(KernelStatus::InvalidHandle)?;
+            (&*WAIT_AUTHORITY.0.get()).preflight_bind_thread(key)?;
         }
         Ok(())
     }
@@ -738,8 +832,7 @@ impl ProcessPublicationAccess for ProductionProcessPublication {
         // SAFETY：单 hart trap 临界区；preflight 已校验 reservation exact
         // generation（槽必为 Reserved）。
         unsafe {
-            let threads = &mut *THREADS.0.get();
-            let t = &mut threads[thread_slot];
+            let t = &mut *production_thread_ptr(thread_slot);
             debug_assert!(
                 t.state == ThreadState::Reserved,
                 "preflight must validate reserved thread slot"
@@ -757,6 +850,14 @@ impl ProcessPublicationAccess for ProductionProcessPublication {
             // 初始执行状态：entry VA 与初始 SP（布局五查后的机械事实）。
             t.frame.sepc = publication.entry_va as usize;
             t.frame.regs[2] = publication.initial_sp as usize;
+            // RISC-V psABI thread pointer：PT_TLS 计划已在 StartCommit
+            // preflight 核对 exact mapping/range；具体 TLS variant 的对齐由
+            // Native ABI profile 固定，不能借 mapping placement alignment 推导。
+            // 无 TLS 时明确置 0。
+            t.frame.regs[4] = publication.tls_tp.unwrap_or(0) as usize;
+            let key = ThreadKey::new(publication.thread.slot, publication.thread.generation)
+                .expect("preflighted Thread identity must be valid");
+            (&mut *WAIT_AUTHORITY.0.get()).commit_bind_thread(key);
         }
         // 挂入真实 ready queue（与生产 scheduler 一致；preflight 已保证
         // infallible——Reserved -> Created -> Ready 经同一提交点）。
@@ -769,13 +870,14 @@ impl ProcessPublicationAccess for ProductionProcessPublication {
         debug_assert!(process_slot < MAX_PROCS && thread_slot < MAX_THREADS);
         // SAFETY：单 hart trap 临界区；preflight 已校验 reservation。
         unsafe {
-            let processes = &mut *PROCESSES.0.get();
-            let p = &mut processes[process_slot];
+            let p = &mut *production_process_ptr(process_slot);
             debug_assert!(
                 p.state == ProcessState::Reserved,
                 "preflight must validate reserved process slot"
             );
-            *p = Process::vacant();
+            // StartStageHandles 已经把 InitialHandleTable 发布到该 Reserved
+            // Process 的唯一表；不得用 Process::vacant() 清空或复制它。
+            debug_assert!(p.queue.is_empty());
             p.state = ProcessState::Live;
             p.abi = ProcessAbi::ScriptOsNative;
             p.generation = publication.fact.process.generation;
@@ -784,13 +886,16 @@ impl ProcessPublicationAccess for ProductionProcessPublication {
             // C2-B：Sv39 satp 由 preflight 捕获并在此写入真值（CURRENT_ADDRESS_
             // SPACE_SATP 投影在 switch_to_thread 时按本字段装载）。
             p.address_space_satp = publication.address_space_satp;
-            // handles/queue/watcher 由 C1-B 接线从 authority 的 table 安装。
             // 消费 reservation：槽转 Live 后记录不再需要（finalize 的 release
             // 为幂等 no-op）。
             let reservations = &mut *LAUNCH_RESERVATIONS.0.get();
             for entry in reservations.iter_mut() {
                 if let Some(found) = entry {
-                    if found.process_slot == process_slot {
+                    if found.process_slot == process_slot
+                        && found.process_generation == publication.fact.process.generation
+                        && found.thread_slot == thread_slot
+                        && found.thread_generation == publication.fact.thread.generation
+                    {
                         *entry = None;
                         break;
                     }
@@ -804,20 +909,24 @@ impl ProcessPublicationAccess for ProductionProcessPublication {
         // SAFETY：单 hart trap 临界区。
         unsafe {
             let reservations = &mut *LAUNCH_RESERVATIONS.0.get();
-            let processes = &mut *PROCESSES.0.get();
-            let threads = &mut *THREADS.0.get();
             for entry in reservations.iter_mut() {
                 if let Some(found) = entry {
                     if found.process_slot == process.slot as usize
                         && found.thread_slot == thread.slot as usize
+                        && found.process_generation == process.generation
+                        && found.thread_generation == thread.generation
                     {
-                        // 只释放 exact generation；旧 generation 残留不触碰。
-                        if found.process_generation == process.generation
-                            && found.thread_generation == thread.generation
-                        {
-                            processes[found.process_slot].state = ProcessState::Vacant;
-                            threads[found.thread_slot].state = ThreadState::Vacant;
-                        }
+                        // terminal abort 只撤下 launch reservation token；Process/
+                        // Thread 槽继续由 StartFailed lifecycle 占用到 D90 finalize，
+                        // 防止 legacy/formal 任一路径提前复用并造成 generation 漂移。
+                        debug_assert_eq!(
+                            (*production_process_ptr(found.process_slot)).generation,
+                            process.generation
+                        );
+                        debug_assert_eq!(
+                            (*production_thread_ptr(found.thread_slot)).generation,
+                            thread.generation
+                        );
                         *entry = None;
                         break;
                     }
@@ -839,13 +948,51 @@ impl ProcessPublicationAccess for ProductionProcessPublication {
                     continue;
                 }
                 match t.state {
-                    // 已退出/已冻结的槽不动；Reserved/Created 是未发布启动
-                    // 残留（不可达——freeze 只对 Live 进程），防御性跳过。
+                    // 已退出/已冻结的槽不动；StartFailed 的 Reserved Thread
+                    // 从未发布到 scheduler，保持占用到 finalize 即可。
                     ThreadState::Ready | ThreadState::Running | ThreadState::WaitingWaitCore => {
                         t.state = ThreadState::FrozenForProcessExit;
                     }
                     _ => {}
                 }
+            }
+        }
+    }
+
+    fn finalize_process_slots(&mut self, process: ObjectRef) {
+        let process_slot = process.slot as usize;
+        debug_assert!(process_slot < MAX_PROCS);
+        // SAFETY：D90 finalize 与 HandleTable close、WaitCore unbind、AddressSpace
+        // reclaim 位于同一 lifecycle gate；这里只机械回收 exact 真值槽。
+        unsafe {
+            let threads = &mut *THREADS.0.get();
+            let p = &mut *production_process_ptr(process_slot);
+            debug_assert_eq!(p.generation, process.generation);
+            debug_assert!(p.handles.is_quiescent());
+            let start_failed = p.state == ProcessState::Reserved;
+            for t in threads.iter_mut() {
+                if t.process != process_slot {
+                    continue;
+                }
+                debug_assert!(matches!(
+                    (start_failed, t.state),
+                    (
+                        false,
+                        ThreadState::FrozenForProcessExit | ThreadState::ThreadExited
+                    ) | (true, ThreadState::Reserved)
+                ));
+                let generation = t.generation;
+                *t = Thread::vacant();
+                t.generation = generation;
+                if generation == u32::MAX {
+                    t.state = ThreadState::Retired;
+                }
+            }
+            let generation = p.generation;
+            *p = Process::vacant();
+            p.generation = generation;
+            if generation == u32::MAX {
+                p.state = ProcessState::Retired;
             }
         }
     }
@@ -858,6 +1005,20 @@ pub fn current_thread_key() -> Option<ThreadKey> {
     // SAFETY：单 hart 顺序执行；只读。
     let generation = unsafe { (&*THREADS.0.get())[slot].generation };
     ThreadKey::new(slot as u32, generation)
+}
+
+/// production formal trap 的可信 Process identity 投影。只从 exact 真实槽和
+/// generation 构造，不接受 payload PID；Vacant/Retired 不产生 identity。
+pub fn process_object_ref(slot: usize) -> Option<ObjectRef> {
+    if slot >= MAX_PROCS {
+        return None;
+    }
+    // SAFETY：单 hart trap/lifecycle gate 内只读 exact slot。
+    let process = unsafe { &*production_process_ptr(slot) };
+    if matches!(process.state, ProcessState::Vacant | ProcessState::Retired) {
+        return None;
+    }
+    ObjectRef::new(HandleType::Process, slot as u32, process.generation)
 }
 
 /// entry.S 消费的当前投影。三者只由 [`switch_to_thread`] 同时发布。
@@ -895,7 +1056,7 @@ pub fn init() {
         // 溢出），init_into 直接写 static。
         ProductionLifeAuthority::init_into(
             &mut *core::ptr::addr_of_mut!(LIFE_AUTHORITY),
-            ProductionProcessPublication,
+            ProductionProcessPublication { _exclusive: () },
         );
     }
 }

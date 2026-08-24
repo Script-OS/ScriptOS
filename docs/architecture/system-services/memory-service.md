@@ -111,7 +111,199 @@ HiveBase 的全机 PreserveCommitted 总量必须小于可靠容量扣除 machin
 - 已 commit 但从未触碰的匿名页可以保持逻辑零、尚未 resident；首次物化后，在没有 swap/checkpoint backing 时不能被丢弃。
 - sealed/file clean page 使用 `DropAndReload(exact revision)`，只占 resident/cache 额度，不冒充 Preserve commitment。
 
+#### anonymous-zero 与向低地址增长的栈事务（PAGER-2 第一切片）
+
+匿名页的“逻辑零”不是一张可被所有进程映射的全局零页，也不是 MM 在 reply
+payload 中声称“已经清零”。每个首次物化的匿名对象页必须取得一个绑定 exact
+`(MemoryObjectId, object_page_index, generation, SecurityScope)` 的 fresh、exclusive
+resident page capability。该 capability 的 live page-authority 状态必须仍为
+`FreshExclusiveUninitialized`；内核在唯一 install gate 内对完整 4KiB 页机械清零，
+再把 page ref、charge 与 lifecycle attachment 提交，最后以 PTE `V` 位发布可见性。
+零化失败、page capability 已被消费或 page 状态不再 fresh 时，PTE 不得发布。
+
+已经保存过内容的匿名 resident page 重新安装时使用新的、绑定同一对象页的
+`OwnedInitialized` capability，绝不能再次清零。fresh capability 在一次成功安装后
+必须被 page authority 消费并推进 authorization epoch；把 `FreshAnonymousZero` 换成普通
+`ExistingResident`、重放旧 fresh handle 或给 sealed/file page 请求匿名零化都必须
+fail closed。这样“首次清零”和“保存既有 bytes”是 page authority 可机械区分的
+两条路径，而不是信任 pager 自报。page generation 只在 backing 完成 scrub、旧
+identity 销毁并复用 authority slot 时推进；authorization epoch 与 page generation
+是两条独立单调轴，不能混为一个“版本号”。
+
+ScriptOS M1 的用户栈固定向低地址增长，增长/commitment 量子为一页（4KiB）：
+
+```text
+GuardLow | Reserved-but-uncommitted | CommittedRange | GuardHigh
+           ^ next growth page          ... initial SP ...
+           CommittedFrontier
+```
+
+- `ReservedRange=[low, high)`；`GuardLow` 位于 low 以下，`GuardHigh` 位于 high
+  以上，二者至少各一页、永久不建立 PTE，也不得被其他 MappingRecord 覆盖；
+- `InitialCommittedRange=[frontier, high)` 非空，initial SP 必须位于该范围内并满足
+  ABI 对齐；不同 Thread 的 reservation、两侧 guard 和活动 committed range 均不得
+  重叠；
+- fault 位于 committed range 的逻辑零页时只做 zero materialization，不改变
+  frontier；只有 `frontier-4KiB` 这一页是合法的下一增长带，成功后 frontier 原子
+  下移一页；命中 guard、低于下一增长页、越过 ReservedRange 或从非所属 Thread
+  使用该 reservation 都是 `MemoryViolation`，不会用一次远距离 fault 隐式承诺
+  中间所有页；
+- Native toolchain/CRT 必须为可能跨页的大栈帧执行逐页 stack probing；不支持该
+  契约的二进制由 NativeLoadPlan 拒绝，不能在 fault handler 中猜测它想跳过多少页；
+- 下一增长页 commitment 额度不足返回 `StackLimitExceeded`，frontier、页状态、
+  receipt 和 resident ref 全部保持原值。已经 PreserveCommitted 的合法逻辑零页
+  无法物化则是 commitment invariant 破坏，进入 workspace freeze/recovery，不能
+  降格为应用 OOM 或 `StackLimitExceeded`。
+
+一次 anonymous/stack fault 使用单调 `MaterializationOperationId`，其事务顺序为：
+
+1. MM 在 exact MappingRecord/MappingEpoch 下判定对象页、frontier、权限和
+   lifecycle，合并同一对象页的并发 fault；
+2. 若为栈增长，先从 HiveBase/workspace ledger prepare exact 4KiB Preserve
+   commitment receipt；随后从 page authority prepare fresh exclusive page。任一步
+   失败都取消已经取得的 prepare，尚不推进 frontier；
+3. MM 在 recovery journal 写入 `MaterializationPrepared`，固定 operation、fault、
+   mapping/object page、旧/新 frontier、receipt 与 resident handle，再回复
+   `FreshAnonymousZero`；
+4. kernel install prepare 重查 reply、mapping/object/page/security scope、fresh
+   page generation、charge reserve、PTE 空位和 D90 gate。全部通过后，不可失败地
+   清零整页、提交 attachment/charge、写 PTE（`V` 最后发布）、执行所需 fence，
+   terminalize FaultWait 并唤醒 exact Thread；
+5. MM 收到提交事实后把页记为 Resident；栈增长同时发布新 frontier，并将 journal
+   记为 committed。ACK 丢失或任一方崩溃时按 operation id、kernel install oplog、
+   PTE/page ref 和 commitment receipt 对账，禁止凭超时猜测回滚已经可见的页。
+
+在 kernel install 线性化以前取消操作，可以释放 fresh page 并取消尚未发布的
+commitment prepare；在线性化以后只能走正常 unmap/D90 + TLB closure + scrub，不能
+把账本直接改回 VirtualReserved。`MaterializationPrepared` 是恢复事务相位，不是
+第五种 commitment 状态；对外四笔账仍只有 VirtualReserved、PreserveCommitted、
+Resident 与 ReloadableResident。
+
+#### ResidentPage authority、attachment 与安全回收
+
+`ResidentPageHandle` 是短生命周期 install authorization，不是 page 状态的副本，也
+不是能自行证明 claims 的序列化结构。公开/服务边界上的 handle 只携带 opaque slot、
+page generation、authorization epoch 和 page-authority MAC；以下事实只存在于内核
+唯一的 live `ResidentPageAuthority` 中：
+
+- exact `(MemoryObjectId, object_page_index, ShareMode, SecurityScope, WorkspaceId)`；
+- `FreshExclusiveUninitialized | OwnedInitialized | VerifiedImmutable` source；
+- 由 HiveBase typed backing receipt 解析得到的受信任 GPA 与 backing operation；
+- private owner，以及每个 PTE 的 exact lifecycle attachment。
+
+MAC 以 authority 私钥绑定全部 claims、slot、page generation 与 authorization epoch。
+MM 不能修改 handle 中的对象页、workspace、share/source 或安全域来获得另一张有效
+capability；普通进程、provider 与公共 wire 永远看不到 GPA/HPA。注册 backing 时，同一
+live GPA 只能对应一个 resident identity，防止两个 authority slot 同时声称拥有同一
+物理页。
+
+page generation 表示 backing identity 的 ABA 边界；authorization epoch 表示同一
+identity 上一次 install 授权的消费边界。每次 install 必须在 authority 内先原子占用
+当前 authorization epoch：成功 commit 发布 attachment 并推进 epoch；PTE 可见性前
+abort 只在确认 charge/page-ref/PTE 均未发布后释放占位，不推进 epoch。prepared token
+不能被静默丢弃，也不能同时产生两个消费同一 epoch 的计划。generation 或 epoch 不
+匹配、MAC 错误、旧 handle 重放、prepared 期间再次 authorize/prepare 均 fail closed。
+
+每个 resident attachment 固定：
+
+```text
+(AddressSpaceId generation, MappingId, MappingEpoch, exact GVA, ChargeOwner)
+```
+
+unmap、mapping revoke 与 D90 只能用完全相同的 attachment prepare release，不能按
+“页号引用计数减一”或“这个进程大概退出了”释放。`Private` 在首次成功发布时永久绑定
+exact AddressSpace generation，普通 unmap 后也不解除；`ReadBorrowed` 只允许 RO 且
+可有多个有界 attachment；`WriteTransferred` 同时只能有一个 attachment。跨地址空间
+复用 private bytes 必须销毁旧 page identity，不能重新 mint 一个 handle 绕过 owner。
+
+页回收顺序固定为：阻止新 install → 清 PTE → 完成所有 hart 的 TLB closure → 释放
+全部 exact attachment → HiveBase 撤销旧 backing operation 并整页 scrub → 返回绑定
+exact ResidentPageId generation 与旧 operation 的 `ScrubbedResidentReceipt` → kernel
+authority 销毁 live claims/private owner 并推进 slot generation。缺少 scrub receipt、
+operation/page generation 不匹配、仍有 attachment 或 install prepared 时均不得回收。
+generation 耗尽的 slot 永久 `Retired`，禁止回绕后让旧 page id 重新有效。scrub 后同一
+GPA 可以由新的 backing receipt 重新授权，但得到的是新 generation 的 identity。
+
+职责仍然分离：page authority 只证明 backing identity/source 与 lifecycle 引用，不
+拥有 workspace commitment/charge policy，也不自行验证 sealed/file bytes；前者必须
+来自 SYSTEM MM + HiveBase ledger 的 typed commitment/charge plan，后者来自 exact
+provider/seal receipt。最终 fault 安装必须把 page prepare、charge commit、整页清零或
+verified fill、PTE 写入与 FaultWait terminalization 放在一个组合事务中，PTE `V` 是最
+后的可见性发布点。当前 C2 host slice 已实现 opaque MAC authority、prepared/abort/
+commit、exact attachment、scrub receipt 与代际回收；真实 HiveBase gateway、charge
+receipt 和 production PTE/D90 组合接线仍是后续切片，不能把 host 机制证据描述为
+NORMAL 已可用。
+
+启动期也不得绕过同一边界。InitialLayout 的 `MappingRecord` 必须固定 exact
+MemoryObject generation/object-page base、kind/share、SecurityScope、WorkspaceId 与
+ChargeOwner；这些字段连同权限、population 和 guard 进入 `LayoutMappingSet v4`
+canonical digest。`KernelMappingView` 只能从该 record 机械投影，不能由 assembler
+另填一份 claims。Building page prepare 根据 authority 的 live source 自行选择
+fresh-zero 或 existing 路径，并复用 fault install 的 MAC/epoch/claims gate；它不伪造
+一个不存在的 fault Thread。真正发布初始 PTE 前仍必须由后续 production composite
+把 zero/verified-fill、charge、attachment 与 PTE `V` 合并为不可失败提交。
+
 `Residency=Pageable` 只表示“在语义允许时可以不驻留”，不允许丢掉不可重建 bytes。无 swap 时，已经写过的 Preserve anonymous page 即使标记 Pageable，也只能迁移，不能 `Resident -> Absent`。`Wired` 表示必须保持驻留，但可以是 Movable；`Pinned` 表示物理位置不可移动，并隐含 Wired。pager-critical code/data 通常 Wired+Movable，DMA buffer 为 Wired+Pinned。
+
+#### DMA pin 的联合权威与线性化
+
+DMA pin 不是把 `Residency` 字段从 `Pageable` 改成 `Wired`，也不是由 driver
+提交一段 VA/GPA 后让内核追认。一次 live pin 必须联合四份互不替代的真值：
+
+1. SYSTEM MM 的一次性 `PinPlan` 固定 exact `MemoryObjectId + generation`、整页
+   object window、custodian Process、OS Workspace、SecurityScope、buffer kind、允许的
+   device read/write 方向以及 charge/quota 责任；
+2. kernel `ResidentPageAuthority` 从自己的 live ledger 解析该 window 的每一个 exact
+   `ResidentPageId + generation`，核对 object page index/workspace/security scope/source，
+   并保留一份 pin attachment；`PinPlan` 自报的 page id 列表不可信；
+3. HiveBase 从这些 resident backing 的 exact `WorkspaceResourceIdentity + GPA +
+   backing operation` 解析私有 HPA backing，提交 generational backing-pin fact。同一
+   resource workspace 内按 GPA 排斥重叠，跨 workspace 最终解析到同一 HPA 的别名由
+   physical backend 拒绝。该 fact 使 backing 不参加迁移、回收、hot-unplug 或 scrub；
+   grant 不向 VU 或 SYSTEM MM 返回 HPA；
+4. kernel pin ledger 只有在前两项 prepare 和 HiveBase backing pin 都成功后才发布 live
+   `DmaPinId`。Device authority 每次 prepare/commit 都重新解析这条 live record，而不是
+   信任调用者保存的 receipt 副本。
+
+`PinnedDmaBufferReceipt` 是 kernel-internal 的 opaque observation，不是 capability wire，
+不提供“从 Buffer bytes 导入 receipt”的入口。它即使被可信内核代码复制，也必须通过
+live `DmaPinId` 重查；unpin、pin generation 变化、custodian/Workspace/SecurityScope 漂移、
+方向或 window 越界都会使旧 observation 失效。authority 内部保存 exact resident page
+集合，因此无需把 page list、GPA 或 HPA 复制进 receipt。
+
+pin 状态单向推进：
+
+```text
+Vacant(next generation)
+  -> Prepared(MM plan + exact resident reservations)
+  -> Live(HiveBase backing-pin id/epoch)
+  -> Revoking(no new device attachment)
+  -> BackingDetached(HiveBase unpin receipt consumed)
+  -> Vacant(next generation) | Retired
+Prepared -> Aborted -> Vacant(next generation) | Retired
+```
+
+当前 C2 closed-world slice 已实现上述 bounded kernel pin ledger、ResidentPage exact
+reservation/recycle gate、HiveBase backing-pin authority、opaque shared grant 与可重试的
+pin/unpin composite；host 测试覆盖 malformed HS grant quarantine、单 device-use、方向/
+window 约束及 terminal release 失败后的 tombstone 重试，RISC-V kernel/HiveBase cross
+build 已通过。尚缺的是把 private gateway 接到 Frozen inventory 下的正式
+G-stage/IOMMU-or-bounce backend、SYSTEM MM/Buffer Endpoint 与 production runtime；因此
+这里只是 C2 机制闭包证据，不是 NORMAL DMA 已可用。
+
+prepare 的任一步失败必须撤销全部尚未发布的 resident reservation；Live 以后不能用普通
+abort。一个 M1 pin 同时只允许一个 live device attachment；需要把同一 bytes 交给另一
+设备时必须建立新的、无重叠 pin，避免跨 device domain 共享不可追踪的 DMA ownership。
+device detach 只把 pin 从 Attached 恢复为 Live，不等于 unpin。unpin 固定逆序为：设备
+quiesce/reset receipt → device/IOMMU attachment 删除 → pin 阻止新 attachment → HiveBase
+backing unpin/hfence receipt → resident pin attachment 删除 → SYSTEM MM 释放 quota/改变
+mobility。任一 receipt 缺失时保持 Revoking/Quarantined，绝不释放页面。
+
+resident page 的普通 PTE attachment 可以在 DMA pin 存续期被移除，但 page identity、
+backing 与 bytes 仍不可回收；`prepare_recycle`、workspace shrink、extent migration 和
+hardware hot-unplug 都必须把 live/prepared pin 视为 busy。反过来，仍有 CPU PTE 不妨碍
+在硬件已经停止访问后解除 pin；是否继续 Wired/Pageable 由 SYSTEM MM 策略决定。pin
+本身不授予 CPU read/write/execute，也不能扩大 MappingRecord 权限。
 
 HiveBase 根据 MM 已授权对象的机械属性选择介质：DropAndReload+Movable 优先进入可迁移/可热拔层；Preserve 在没有认证 secondary backing 时只能位于可靠内存；Pinned 不能落入待 hot-unplug extent。未来若引入 swap，必须另行固定 workspace-scoped encryption/authentication、MemoryObject/page generation、nonce、防重放、写入原子性和故障恢复；“有一个磁盘文件”不构成 Preserve 保证。
 
@@ -274,6 +466,13 @@ Reject { FaultReplyHandle, MemoryViolationReason }
 Fail   { FaultReplyHandle, BackingUnavailable | IntegrityViolation | ... }
 Cancel { FaultReplyHandle }
 ```
+
+`Reject` 中的 reason 仍受来源约束：`SupervisorFault` 与 `SpaceUnbound` 是内核
+陷入/配置面盖章的事实，前者永不派发，后者也不得归罪于进程；SYSTEM MM 即使
+持有合法 one-shot reply 也不能声明这两类 reason，内核必须以
+`OperationDenied` 拒绝且保持 FaultWait pending。pager 只能返回进程侧可归因的
+`MemoryViolationReason`；reply capability 证明“谁可回复”，不赋予伪造内核事实
+的权限。
 
 fault 不能成为 confused-deputy 通道。MM page-in 使用的是 MemoryObject 内已经固定、被收窄到 exact revision/range 的 backing handle，不根据 faulting process 提供的 path、hash、provider name 或 payload 临时打开文件。faulting origin 也不会继承 MM/Package Store 的 SYSTEM 权限；下游 I/O 只拿完成该对象页所需的 fill capability。
 

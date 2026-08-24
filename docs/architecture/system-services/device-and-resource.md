@@ -50,18 +50,31 @@ UART 或 RNG 的业务 descriptor；这些属于各 driver/resource service。
 
 ### 2.1 DTB resource inventory 与设备自描述
 
-HiveBase 在 BootGeneration 开始时只解析一次 DTB，形成与 RAM/hart 共用的不可变平台
-资源清单；完整平台契约见 [`platforms/qemu/index.md`](../../platforms/qemu/index.md)。
+HiveBase 在 machine boot attempt 中只解析一次 DTB，形成与 RAM/hart 共用的平台资源
+清单；boot-only block reader 可消费 `Discovered` resource 读取 raw boot bundle，随后清单
+绑定 exact `BootGenerationId` 并在 authority 对账后 `Frozen`。硬件事实从发现起不可变，
+绑定不重解析 DTB；普通 driver、lease 和对 VU 发布 handle 只能消费 Frozen inventory。
+完整平台契约见 [`platforms/qemu/index.md`](../../platforms/qemu/index.md)。
 设备 authority 不再扫描固定 virtio aperture 或把扫描顺序当 PhysicalDeviceId。每个
 enabled 节点先完成 bus address translation，再以 exact DTB node、compatible、MMIO
 window、IRQ/interrupt parent 和 BootGeneration/resource revision 登记；随后 driver 才从
 设备 config space 读取 device id/features/queue ceiling 等内部事实。
+
+`reg` 的 exact byte window 是资源所有权边界，4KiB PTE 只是映射粒度。若窗口所在页与
+另一 resource/security owner 相交，HiveBase 不得把该页直接 grant 给 driver；节点保持
+HiveBaseOwned 并经窄 adapter 服务，或结构化返回 `MmioIsolationConflict`。禁止以页向外
+取整暗中扩张 DeviceLease。
 
 节点必须归为 `FirmwareOwned | HiveBaseOwned | DriverAvailable | Unsupported(reason) |
 Failed(reason) | Disabled` 之一。M1 支持集中的 UART、全部 virtio-blk 和 virtio-rng 节点
 若没有实际 driver/lease/data-plane 消费路径，启动或验收失败；未知 compatible 可以
 结构化 Unsupported，但不能静默跳过。多个同类节点各有独立 generational resource
 identity；不能用“找到了第一个 block device”代表全部资源已经纳管。
+
+`virtio-mmio` transport 的 config `device_id == 0` 是“窗口已声明但未装设备”，不是解析
+失败：节点/MMIO/IRQ 归为 `HiveBaseOwned(UnpopulatedTransport)`，不铸造 PhysicalDeviceId
+也不启动 driver。device id 非零后才把 device class/config revision 绑定到该 exact node；
+禁止因为 QEMU 常见有 8 个 transport 就恢复固定 8-slot 扫描。
 
 ## 3. DeviceHandle 对象与激活事务
 
@@ -228,7 +241,9 @@ HiveBase receipt ceiling 的子窗口。
 3. HiveBase 以 lease/window 和内部 aperture reservation 预留 exact G-stage/MMIO
    resource mapping；返回的是 opaque aperture/page-span fact，不向 VU 暴露物理地址；
 4. 成功提交 VS PTE、G-stage mapping、TLB shootdown 所需事实和
-   `DeviceMmioAttachment(device, lease_epoch, window, AS generation, GVA, length)`。
+   `DeviceMmioAttachment(device, lease_epoch, window, AS generation, GVA, length,
+   DeviceApertureId, mapping_operation)`。Live MMIO attachment 若缺 aperture 或 operation
+   即为不完整状态；只携带 lease 的 generic commit receipt 不能发布它。
 
 跨 VS/HS 无法靠一条 CPU 指令原子提交，因此线性化顺序固定为：内核 Device/AddressSpace
 均 prepare 成功 → HiveBase prepare → HiveBase commit G-stage（对 VU 仍不可达）→ 内核
@@ -240,12 +255,60 @@ reconciliation 按 operation id 撤销“G-stage live、VS unpublished”的孤�
 mapping 并完成 `hfence.gvma`，最后消费 HiveBase unmap receipt、删除 attachment。设备
 属性页永远不可 executable，也不进入 page cache、CoW、swap 或 file-backed pager。
 
+四个 authority 的可观察状态和线性化点固定如下：
+
+| authority | prepare 后 | map commit 后 | VS-first revoke 后 | terminal receipt 后 |
+|---|---|---|---|---|
+| Device | `PreparedMmio(aperture=None)` | `LiveMmio(aperture, mapping_operation)` | 仍为 Live，防止 handle/lease 提前复用 | attachment generation 推进 |
+| AddressSpace | `Prepared(device-only leaf owner)`，PTE V=0 | `Live(device-only PTE)`，R、按授权 W、恒 NX | `VsDetached`，PTE 已清且 `sfence.vma` 已完成 | record 删除，D90 才可回收 AS |
+| HiveBase aperture | `Prepared`，私有 HPA/GPA 与 G-stage 资源已预留但未发布 | `Live`，G-stage 已发布并 `hfence.gvma` | `Unmapped`，G-stage 已清且保留 exact receipt | `Released` 幂等 tombstone，后续更高 operation 才可复用 slot |
+| G-stage backend | unpublished reservation | valid PTE | PTE clear + `hfence.gvma` | 无硬件引用 |
+
+AddressSpace 的 device ledger 与 `MappingRecord<MemoryObject>`/ResidentPage ledger 是两个
+所有权域。普通 `unmap/protect/query_resident` 遇到 device owner 必须
+`OperationDenied`；device revoke 必须同时匹配 attachment slot+generation 和 MappingId。
+设备 record 只允许在 `Live` AddressSpace 新增，在 `Live/Frozen` 都可撤销。D90 必须先查
+device ledger，而不是只遍历页表：`VsDetached` 已经没有 PTE，却仍代表尚未消费的 HS
+receipt；遗漏这一检查会让旧 GPA/AS generation 在 HS 未闭合时被复用。
+
+当前 C2 profile 在 kernel 内有 32 个同时跟踪的 device PTE mapping record，单次事务最多
+16 个 4KiB 页；它们是 BootGeneration 联合核算的实现 ceiling，不是 ABI。扩大时必须同时
+核算 VS leaf ledger、HiveBase aperture 数、G-stage 页表 reservation 和 trap 栈预算。
+HiveBase GPA first-fit 只在同一 `WorkspaceResourceIdentity` 内判重，不同 workspace 的
+G-stage 地址空间可复用同一 GPA 数值；HPA 始终只存在于 HiveBase private record/backend。
+map/unmap operation 具有 per-lease 单调 floor，重复当前 operation 只能返回原事实，低于
+floor 的旧操作失败。HS 返回别名 VS 页表池、错 workspace/lease/epoch、错长度/属性或错
+operation 的“成功”grant 时，kernel 不尝试把它当普通解析错误回滚，而是保持 HS orphan
+可 reconciliation、隔离该 gateway generation，并确保 VS PTE/Device attachment 未发布。
+
 ## 5. DMA、Buffer 与 no-IOMMU bounce
 
 MM-backed Buffer 是 MemoryObject 的 exact window；当前内核 inline `BufferArena` 仅供
 不可变控制 descriptor，绝不能被当作 DMA page。MM 为 bulk Buffer 产生的 pin receipt
 必须固定 object/page generation、window、owner/security scope、`Wired+Pinned`、
 读写方向和 pin epoch。Device authority 只接受该 receipt，不接受 caller 自报物理页。
+这里的“接受”不是检查 receipt 字段后直接建立 attachment：Device composite 必须通过
+`DmaPinId` 向 live pin authority 重新解析 exact claims，原子保留该 pin 的单一 device-use
+槽，并在最终发布前再次确认 pin 仍为 Live。receipt 是缓存观察，不是离线授权；旧 receipt
+不能在 unpin/slot reuse 后重放。完整 pin authority、resident backing 与逆序 unpin 契约见
+[`memory-service.md`](memory-service.md)“DMA pin 的联合权威与线性化”。
+
+DMA attach 的可恢复提交顺序固定为：
+
+1. pin authority 解析 live pin，核对 Device request 的子 window/方向/kind，并预留唯一
+   device-use；
+2. Device authority 预留 exact attachment，核对 live driver、lease/revocation/isolation；
+3. HiveBase 对 exact lease + backing pin 建立 no-IOMMU bounce 或 IOMMU domain binding，
+   返回 generational binding/operation fact；物理地址不进入 caller request；
+4. kernel 验证 grant 与 pin/device/lease/window/direction 全等后，先不可失败地发布
+   Device attachment，再把 pin-use 提交为 Attached。任何本地 fallible capacity 检查必须
+   在 HiveBase commit 前结束；HS 已提交而本地未发布的 crash window 由 operation id
+   reconciliation 清理。
+
+普通 `DeviceAttachmentCommitReceipt` 不能让 Prepared DMA 变 Live；DMA 必须先绑定 exact
+HiveBase DMA grant。detach 严格逆序：停止新 queue submit → quiesce/reset → HiveBase
+device binding teardown/hfence receipt → Device attachment 删除 → pin-use detach。只有 pin
+已无 device-use 后，SYSTEM MM 才能启动 memory-service 中的 backing unpin 事务。
 
 有 IOMMU 时，HiveBase 把 exact pinned pages 附着到该 DeviceLease 的 domain，返回
 `DmaBindingId + device-visible IOVA`；IOVA 只是 binding 存续期内的执行数据。无 IOMMU
@@ -364,7 +427,29 @@ DMA GPA/HPA、独立 DTB 解析、固定 virtio aperture/slot 扫描与固定 RA
 driver/lease/AS binding、MMIO/DMA generational attachment prepare/commit/abort/detach、
 no-IOMMU bounce 限制、driver revoke/stop/reclaim receipt、提前 Close 不复用、D90 联合
 receipt gate，以及 service 层 block LBA/buffer/credit/completion epoch 和 UART/RNG source
-epoch。下一切片按 §3.1 把物理 grant 与内核 driver binding 拆成不同权威事实，并实现
-HiveBase bounded lease authority；真实 gateway transport、device-only PTE/G-stage mapping、MM-backed
-Buffer pin、interrupt route 与 production CapInvoke adapter 仍未接线；这些缺口存在时
-DEV-1 只能是 `ACTIVE`，不能标为 VERIFIED。
+epoch。physical grant 与 kernel driver binding 已拆为不同权威事实：HiveBase bounded
+lease authority、authenticated VS→HS gateway transport、kernel one-shot activation permit、
+live `SealedCaller`/AddressSpace 联结、失败回滚与幂等 consumed result 已有 host/cross
+mechanism；gateway rollback 不能确认时整条 gateway generation fail-closed，禁止继续发放
+lease。device-only VS PTE owner、AddressSpace `Prepared/Live/VsDetached` ledger、HiveBase
+bounded GPA aperture authority 和四权威 map/reverse composite 也已形成 host/cross
+机制，包含 HS 已提交重建、VS-first 后 HS 失败重试、恶意 GPA alias 隔离测试。DMA pin
+正式契约已经收束为 SYSTEM MM policy、ResidentPage exact page set、HiveBase physical
+backing pin 与 Device attachment 四份真值；receipt 必须 live-resolve，不能自证。bounded
+kernel pin/resident recycle ledger、HiveBase backing-pin authority、opaque shared grant 和
+可重试 pin/unpin composite 已有 host/cross 证据；malformed HS grant 会 quarantine，HS
+terminal release 失败保留 kernel tombstone 且不发生 pin ABA。它们尚未
+获得 D121 Frozen inventory、BootGeneration-scoped operation-id floor、正式 4KiB G-stage
+backend/IOMMU-or-bounce implementation、private SBI transport 与 production SYSTEM
+resource-service/Memory/Buffer Endpoint adapter；interrupt route 与 production
+CapInvoke adapter 也仍未接线。这些缺口
+存在时 DEV-1 只能是 `ACTIVE`，不能标为 VERIFIED。
+
+D121 inventory/consumer 切片随后已把 RAM/hart/device 的平台输入收束为同一个
+`PlatformInventory`，并以局部构建、完整验证、一次发布的方式进入 `Discovered`。device
+authority 只按 inventory exact node 建立 UART/virtio physical records，空 virtio transport
+保留事实但不生成 PhysicalDevice；gateway 在 `Frozen` 前统一返回 WrongState。这个切片
+没有改变上一段的完成判定：BootGeneration bind/freeze、unknown nonzero device 的显式
+最终分类、config/resource revision、正式 G-stage/backend pin transport、interrupt route 和
+SYSTEM Endpoint/Buffer adapter 仍缺失；新 MMIO authority 不接旧 2MiB runtime，旧 VU
+全局 MMIO 映射仍只由冻结回归路径持有并等待 C7 删除。

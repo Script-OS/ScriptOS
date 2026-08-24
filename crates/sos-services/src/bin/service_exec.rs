@@ -31,7 +31,7 @@ global_asm!(include_str!("../../exec_entry.S"));
 use shared::{Error, Message};
 use sos_services::console::{putdec, puthex, putstr};
 use sos_services::exec_protocol::{
-    EXPECTED_INSTRUCTIONS, EXPECTED_PRINTS, EXEC_LINEAR_MEM_VA, EXEC_VALUE_STACK_VA, GO_MAGIC,
+    EXEC_LINEAR_MEM_VA, EXEC_VALUE_STACK_VA, EXPECTED_INSTRUCTIONS, EXPECTED_PRINTS, GO_MAGIC,
     MODULE_CACHE_VA, MODULE_LEN, RESULT_MAGIC,
 };
 use sos_services::pm_protocol::PM_PID;
@@ -131,8 +131,9 @@ fn execute_module(module_buf: &[u8]) -> (Result<(), wasm::Error>, u64, u32) {
     putstr(") — runtime load from shared read-only package cache\n");
 
     // 执行环境：值栈 + 线性内存位于可写区块（见模块头布局）。
-    let value_stack =
-        unsafe { core::slice::from_raw_parts_mut(EXEC_VALUE_STACK_VA as *mut u64, VALUE_STACK_LEN) };
+    let value_stack = unsafe {
+        core::slice::from_raw_parts_mut(EXEC_VALUE_STACK_VA as *mut u64, VALUE_STACK_LEN)
+    };
     let linear_mem =
         unsafe { core::slice::from_raw_parts_mut(EXEC_LINEAR_MEM_VA as *mut u8, LINEAR_MEM_LEN) };
     // 线性内存清零（区块为池复用，残留内容不参与执行；清零保证确定性）。

@@ -21,8 +21,8 @@ pub const ENDPOINT_REQUEST_AVAILABLE: u32 = 1 << 0;
 
 /// IPC manager 在验证 AssemblyRevision 后交给内核的不可变 publication fact。
 ///
-/// 当前 mechanism 还没有 sealed publication permit，所以该结构只能在可信内核组合
-/// 路径中构造；它不是 ABI descriptor。`operation_set_id` 和 `invocation_policy_id`
+/// 该结构只能由 [`PublicationPermitArena`] 密封后交给可信内核组合
+/// 路径消费；它不是 ABI descriptor。`operation_set_id` 和 `invocation_policy_id`
 /// 指向同一 boot generation 内已验证、不可变的控制面事实，零值拒绝。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EndpointPublication {
@@ -1138,7 +1138,7 @@ mod tests {
     type Permits = PublicationPermitArena<2>;
 
     fn start_live(life: &mut Life, package: u64) -> ObjectRef {
-        use crate::lifecycle::{testutil, AssemblyRevision, LaunchOperationId, LifecycleEpoch};
+        use crate::lifecycle::{testutil, AssemblyRevision, LaunchOperationId};
         use shared::kernel_abi::HandleType;
         let launch = LaunchOperationId::new(package).unwrap();
         let assembly = AssemblyRevision::new(60).unwrap();
@@ -1150,15 +1150,8 @@ mod tests {
             .unwrap();
         let words = testutil::fixture_words(launch, assembly, package);
         let mut source: crate::capability::HandleTable<4> = crate::capability::HandleTable::new();
-        let prepared = testutil::prepare_launch(
-            life,
-            &mut source,
-            authority,
-            space,
-            &words,
-            LifecycleEpoch::new(1).unwrap(),
-        )
-        .unwrap();
+        let prepared =
+            testutil::prepare_launch(life, &mut source, authority, space, &words).unwrap();
         let permit =
             testutil::resolve_ref(&source, prepared.permit, HandleType::StartPermit).unwrap();
         let plan = life
@@ -1209,7 +1202,7 @@ mod tests {
     #[test]
     fn publication_permit_binds_startcommit_identity_and_is_one_shot() {
         use crate::lifecycle::PermitIssuer;
-        let mut life = Life::new(crate::lifecycle::NoopPublication);
+        let mut life = Life::new(crate::lifecycle::NoopPublication::new());
         let provider = start_live(&mut life, 31);
         let mut arena = Arena::new();
         let mut waits = Core::new();

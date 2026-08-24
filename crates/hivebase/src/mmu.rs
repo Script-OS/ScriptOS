@@ -158,7 +158,14 @@ pub unsafe fn build_offset_map(
 /// （与内核区共享同一 root/mid——0x85000000 与 0x89000000 同属 root 索引 2）。
 /// 因此**不得零化表**（会抹掉已建的内核区映射）；只写入 cache 区条目。
 pub unsafe fn build_shared_map(root: usize, mid: usize, region: usize, region_size: usize) {
-    map_range(root, mid, region, region, region_size, PTE_SHARED_LEAF_FLAGS);
+    map_range(
+        root,
+        mid,
+        region,
+        region,
+        region_size,
+        PTE_SHARED_LEAF_FLAGS,
+    );
 }
 
 /// J4（D50）RAM disk 块设备区映射：恒等 + RW（无 X），**追加**到既有中间表
@@ -166,7 +173,14 @@ pub unsafe fn build_shared_map(root: usize, mid: usize, region: usize, region_si
 /// 0x80000000..0xC0000000 段全部 2MiB 索引）。同样**不得零化表**。
 /// 仅 A guest（kernel guest）的 hgatp 使用（create_kernel_fixture 追加）。
 pub unsafe fn build_ramdisk_map(root: usize, mid: usize, region: usize, region_size: usize) {
-    map_range(root, mid, region, region, region_size, PTE_RAMDISK_LEAF_FLAGS);
+    map_range(
+        root,
+        mid,
+        region,
+        region,
+        region_size,
+        PTE_RAMDISK_LEAF_FLAGS,
+    );
 }
 
 /// W2（A1）B-clone 映射：GPA 0x89000000..0x89200000 → HPA `B_CLONE_START`

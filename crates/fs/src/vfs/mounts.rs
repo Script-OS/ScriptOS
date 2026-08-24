@@ -3,7 +3,8 @@
 use super::walk::strip_mount;
 
 /// (prefix, backend name). Longest prefix wins: `/tmp` before `/`.
-pub const STATIC_MOUNTS: &[(&str, &str)] = &[("/tmp", "tmpfs"), ("/disk", "fatfs"), ("/", "lorefs")];
+pub const STATIC_MOUNTS: &[(&str, &str)] =
+    &[("/tmp", "tmpfs"), ("/disk", "fatfs"), ("/", "lorefs")];
 
 /// Resolve `abs` to `(backend_name, mount_prefix, rel)`.
 /// `rel` is mount-absolute (`"/"` or `"/a/b"`).

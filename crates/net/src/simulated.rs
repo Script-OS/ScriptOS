@@ -135,9 +135,8 @@ impl Channel for SimulatedChannel {
         let enq = self.enqueued[self.head];
         self.head = (self.head + 1) % SIM_QUEUE_CAP;
         self.count -= 1;
-        self.next_ready = ready.saturating_add(
-            (len as u64).saturating_mul(TICKS_PER_SEC) / self.rate_bps.max(1),
-        );
+        self.next_ready =
+            ready.saturating_add((len as u64).saturating_mul(TICKS_PER_SEC) / self.rate_bps.max(1));
         self.metrics.rx_frames += 1;
         self.metrics.rx_bytes += len as u64;
         self.metrics.latency_ticks += now.saturating_sub(enq);

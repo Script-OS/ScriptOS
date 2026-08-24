@@ -7,6 +7,8 @@
 
 pub mod buffer;
 pub mod capability;
+pub mod device;
+pub mod device_gateway;
 pub mod endpoint;
 pub mod fault;
 pub mod invocation;

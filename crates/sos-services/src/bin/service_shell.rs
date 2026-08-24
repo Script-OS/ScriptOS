@@ -72,17 +72,17 @@ use sos_services::cap_protocol::{
     CAP_FS_READ, CAP_FS_WRITE, CAP_IPC_USE, CAP_STORE_READ, CMD_CAP_GRANT, CMD_CAP_QUERY,
     CMD_CAP_REVOKE,
 };
+use sos_services::clean;
 use sos_services::console::{putdec, puthex, putstr};
 use sos_services::demo_protocol::{BANNER, CMD_NET_DEMO, DEMO_FS_REGRANT_TICKS};
 use sos_services::pm_protocol::PM_PID;
 use sos_services::protocol::CMD_EXIT_REQUEST;
+use sos_services::quiet;
 use sos_services::shell_protocol::{
-    APP_CRASH, APP_ECHO, APP_HELLO, CMD_PS, CMD_RUN, J_GO_MAGIC, SHELL_ARGV_MAX,
-    SHELL_ARGV_OFF, SHELL_PID,
+    APP_CRASH, APP_ECHO, APP_HELLO, CMD_PS, CMD_RUN, J_GO_MAGIC, SHELL_ARGV_MAX, SHELL_ARGV_OFF,
+    SHELL_PID,
 };
 use sos_services::syscall;
-use sos_services::quiet;
-use sos_services::clean;
 use sos_services::vfs_protocol::{
     CMD_LS, CMD_MKDIR, CMD_READ as VFS_CMD_READ, CMD_RM, CMD_ROLLBACK, CMD_SNAPSHOT, CMD_STAT,
     CMD_WRITE as VFS_CMD_WRITE, DATA_OFF, ERR_CAP_DENIED, ERR_EXISTS, ERR_ISDIR, ERR_NAMETOOLONG,
@@ -786,7 +786,9 @@ fn demo_cmd(arg: &[u8]) {
         b"net" => demo_net(),
         b"ws" => demo_ws(),
         b"" => {
-            putstr("[sos-services] service-shell: usage: demo <snapshot|caps|crash|blk|wasm|net|ws>\n");
+            putstr(
+                "[sos-services] service-shell: usage: demo <snapshot|caps|crash|blk|wasm|net|ws>\n",
+            );
         }
         _ => {
             putstr("[sos-services] service-shell: unknown demo: ");
@@ -940,12 +942,21 @@ fn demo_caps() {
         return;
     }
     // ⑥ 访问恢复证据（逐字节比对）。
-    if !demo_expect(b"/tmp/caps-demo.txt", b"secret", "caps: read-back after re-grant") {
+    if !demo_expect(
+        b"/tmp/caps-demo.txt",
+        b"secret",
+        "caps: read-back after re-grant",
+    ) {
         return;
     }
     putstr("[sos-services] service-shell: demo caps: access restored: read /tmp/caps-demo.txt -> 'secret' (re-granted FS_READ, timeboxed rdtime deadline)\n");
     // ⑦ 清理。
-    let (err, _, _) = fs_io(CMD_RM, b"/tmp/caps-demo.txt", b"/tmp/caps-demo.txt".len(), 0);
+    let (err, _, _) = fs_io(
+        CMD_RM,
+        b"/tmp/caps-demo.txt",
+        b"/tmp/caps-demo.txt".len(),
+        0,
+    );
     if err != 0 {
         demo_fail("caps: cleanup rm", err);
     }
@@ -1652,7 +1663,9 @@ fn blktest_cmd() {
     if !verify_pattern() {
         // buf 内容由先前 blk ecall 写入：按跨 ecall 纪律 volatile 读。
         let m = unsafe { core::ptr::read_volatile(buf as *const u32) };
-        putstr("[sos-services] service-shell: blktest -> MISMATCH (roundtrip corrupted, buf first4=0x");
+        putstr(
+            "[sos-services] service-shell: blktest -> MISMATCH (roundtrip corrupted, buf first4=0x",
+        );
         puthex(m as usize);
         putstr("), spin\n");
         loop {}
@@ -1684,7 +1697,8 @@ fn blktest_cmd() {
         return;
     }
     let reply = wait_reply(BLK_PID, CMD_SIZE);
-    if vu32(&reply, 4) != ERR_SUCCESS || vu64(&reply, 8) != BLOCK_COUNT as u64
+    if vu32(&reply, 4) != ERR_SUCCESS
+        || vu64(&reply, 8) != BLOCK_COUNT as u64
         || vu64(&reply, 16) != BLOCK_SIZE as u64
     {
         putstr("[sos-services] service-shell: blktest size -> mismatch, spin\n");
@@ -1831,9 +1845,7 @@ fn wait_reply(sender: usize, cmd: u8) -> Message {
             out.sender = s;
             out.recver = unsafe { core::ptr::read_volatile(&rmsg.recver as *const u32) };
             for i in 0..32 {
-                out.payload[i] = unsafe {
-                    core::ptr::read_volatile(rmsg.payload.as_ptr().add(i))
-                };
+                out.payload[i] = unsafe { core::ptr::read_volatile(rmsg.payload.as_ptr().add(i)) };
             }
             return out;
         }

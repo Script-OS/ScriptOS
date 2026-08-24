@@ -77,7 +77,13 @@ pub fn register(ty: &'static dyn DynFsType) -> Result<(), VfsError> {
 pub fn look_up(name: &str) -> Option<&'static dyn DynFsType> {
     let n = LEN.load(Ordering::Relaxed);
     // SAFETY: slots [0, n) are initialized by register.
-    unsafe { TABLE[..n].iter().copied().flatten().find(|t| t.name() == name) }
+    unsafe {
+        TABLE[..n]
+            .iter()
+            .copied()
+            .flatten()
+            .find(|t| t.name() == name)
+    }
 }
 
 pub fn planned_names() -> BTreeMap<&'static str, FsProperties> {

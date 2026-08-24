@@ -69,7 +69,14 @@ mod fake_fs_tests {
                         alloc::format!("{}/{n}", self.path)
                     };
                     let is_dir = self.tree.get(child.as_str()).map(|x| x.0).unwrap_or(false);
-                    ((*n).to_string(), if is_dir { NodeKind::Dir } else { NodeKind::File })
+                    (
+                        (*n).to_string(),
+                        if is_dir {
+                            NodeKind::Dir
+                        } else {
+                            NodeKind::File
+                        },
+                    )
                 })
                 .collect())
         }
@@ -155,7 +162,10 @@ mod fake_fs_tests {
         let fs = sample();
         let f = walk(&fs, "/note.txt").unwrap();
         assert!(matches!(f.lookup("x"), Err(VfsError::NotADirectory)));
-        assert!(matches!(f.create("x", NodeKind::File), Err(VfsError::NotADirectory)));
+        assert!(matches!(
+            f.create("x", NodeKind::File),
+            Err(VfsError::NotADirectory)
+        ));
         assert!(matches!(f.readdir_at(0), Err(VfsError::NotADirectory)));
     }
 
@@ -166,5 +176,4 @@ mod fake_fs_tests {
         format_dirent("note.txt", NodeKind::File, &mut s);
         assert_eq!(s, "tmp/\nnote.txt\n");
     }
-
 }

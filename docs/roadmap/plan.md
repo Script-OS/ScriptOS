@@ -135,7 +135,7 @@ IMPLEMENTED 证据，不构成第二条执行主线。任何新增 ACTIVE 任务
 |---|---|---|
 | P0 | 权威计划、外部 harness、基线门 | 架构 D66–D121 |
 | P1 | Native ABI、Process/Thread、handle/Grant、wait/time、IPC、D90 | P0 |
-| P2 | 4KiB AddressSpace、MemoryObject/commitment、pager、设备受控数据面 | P1 |
+| P2 | 单一 DTB resource inventory、4KiB AddressSpace、MemoryObject/commitment、pager、设备受控数据面 | P1；inventory substrate 先于同阶段 MM/device consumers |
 | P3 | PM-first BootServiceSet、persistent store、Entropy、Identity/Credential、Package Store、assembler、Native ELF/WASM、StartCommit | P1 + P2 |
 | P4 | typed VFS/namespace、data/safe/tmp/mnt、symlink、容量与持久 revision | P1 + P2 + P3 |
 | P5 | Workspace Environment Service、stdio/ByteChannel、TerminalSession、workspace focus、多 shell | P1 + P3；文件重定向与 cwd 再依赖 P4 |
@@ -715,17 +715,28 @@ IMPLEMENTED 证据，不构成第二条执行主线。任何新增 ACTIVE 任务
 ### DEV-1 DeviceHandle、MMIO/DMA 与 block data plane
 
 - **Status**：`ACTIVE`
-- **Depends on**：AUTH-1、IPC-1、MM-1。
+- **Depends on**：C1 mechanism closure。DEV-1 内部顺序固定为：先建立不依赖 MM-1 的
+  single-pass inventory substrate；MM-1、hart/scheduler 与 PhysicalDevice authority 再
+  消费同一 resource identity；DeviceHandle activation、MMIO/DMA attachment 和数据面
+  adapter 最后依赖 AUTH-1、IPC-1、MM-1。不得把“DEV-1 整体依赖 MM-1”写成 inventory
+  又反过来等待 MM-1 的环。
 - **Architecture**：`docs/platforms/qemu/index.md`、
   `docs/architecture/system-services/device-and-resource.md` / D72/D87/D121。
-- **Goal**：HiveBase 在 BootGeneration 起点一次解析 DTB，形成 RAM/hart/device 共用的
-  immutable resource inventory；全部 supported enabled resource 得到唯一分类与实际
+- **Goal**：HiveBase 在 machine boot attempt 起点一次解析 DTB，形成 RAM/hart/device
+  共用的 immutable hardware fact set，并在读取/验证 raw boot bundle 后把同一 inventory
+  绑定到 exact BootGeneration；全部 supported enabled resource 得到唯一分类与实际
   消费路径。设备 owner 在 HiveBase，授权 driver 取得 exact DeviceHandle；控制走 IPC，
   数据走 BufferHandle/ring；无 IOMMU 使用 driver-owned bounce buffer。M1 minimal slice
   还要让全部 DTB RAM ranges 进入 HPA/extent 账本、全部 enabled hart 在同一 normal
   workspace online/schedulable，并给每个 virtio-blk、UART adapter 和 virtio-rng source
   adapter 建立窄数据面。block driver 从设备 config 读取完整 capacity/logical block size，
   不把 workspace 扩容混入本任务。
+- **Boot ordering correction（D121）**：DTB 在 machine boot attempt 中只解析一次，
+  inventory 先 `Discovered`，供 exact boot-only block reader 读取 raw boot bundle；取得并
+  验证 `BootGenerationId` 后只做 identity/operation-floor bind 和 authority reconciliation，
+  随后 `Frozen`。普通 driver/lease 必须等待 Frozen。C2 证明 parser/inventory/consumer
+  mechanism 与资源集合对账；C3 才把它绑定到来自 raw slot 的正式 generation 并贯通
+  block/RNG root data plane；C6 对完整 normal workspace 执行 D121 资源矩阵。
 - **Progress（2026-08-24，contract freeze）**：权威手册已固定 HiveBase physical
   owner、post-StartCommit exact driver activation、`Device=19`、driver-local
   DeviceHandle、MMIO 四权威联合事务、MM-backed `Wired+Pinned` receipt、无 IOMMU
@@ -742,8 +753,27 @@ IMPLEMENTED 证据，不构成第二条执行主线。任何新增 ACTIVE 任务
   Device receipt gate 已闭环。普通 Invocation attachment 无法转交 DeviceHandle。
   sos-services 已有 block LBA/Buffer custody/有界 credit/queue+lease epoch/unknown write
   completion 状态机，以及 UART/entropy source epoch gate。以上均为 host mechanism；
-  HiveBase gateway、真实 PTE/G-stage/MM pin、interrupt 与 Endpoint/Buffer production adapter
-  仍是 DEV-1 剩余项。
+  后续 activation slice 已加入 HiveBase bounded lease authority、authenticated VS→HS
+  gateway transport、kernel one-shot activation permit、live `SealedCaller`/AddressSpace
+  联结、失败回滚和幂等 consumed result；rollback 无法确认会使 gateway generation
+  fail-closed。D121 Frozen inventory、BootGeneration-scoped operation-id floor、正式
+  G-stage backend/SBI gateway、MM pin production transport、interrupt 与 SYSTEM Endpoint/Buffer production
+  adapter仍是 DEV-1 剩余项；device-only VS PTE 与 host aperture composite 见下方后续切片。
+- **Progress（2026-08-24，D121 inventory/consumer slice）**：HiveBase 已形成唯一的
+  bounded single-pass FDT parser；它在局部 builder 中完成 header/structure/string、
+  memreserve、multi-node/multi-range、nested bus translation、hart、interrupt/phandle、
+  duplicate/overlap/overflow/MMIO page-isolation 与 capacity admission，全部验证成功后才
+  一次发布 `Discovered`。RAM consumer 不再维护独立 `RamMap`，而是把全部 enabled RAM
+  range 投影到唯一 2MiB 稀疏 HPA ledger，显式叠加 firmware/DTB 与冻结 POC reservation，
+  静默截断和误释放 reserved extent 均失败闭合；当前 bounded C2 profile 的 512 extent
+  ceiling 覆盖 1GiB，超限结构化拒绝。现有 region allocator 已成为该 ledger 上的冻结
+  适配器，仍只使用旧固定窗口。hart consumer 从 inventory 精确派生 enabled mask，init
+  hart 不假定为 0，HSM/IPI/RPC/stop quorum 只对 exact set 执行；resource-only QEMU
+  harness 已通过 `-smp 1/2/4`、`-m 512M/1024M`，host fixture 覆盖多 RAM range 与高位
+  extent 分配/回收，完整旧 `run.sh` 仍全绿。这里证明的是 C2 resource mechanism：normal
+  workspace schedulable、remote TLB shootdown、device config classification/data plane、
+  Bound/Frozen generation 与 boot-profile minimum 仍未完成，不能把 DEV-1 或 C2 标成
+  `VERIFIED`。
 - **Cross-layer correction（2026-08-24）**：HiveBase 不签内核 Process/AddressSpace。
   DEV-1 把 physical grant 与 local driver binding 分开：HS 从当前 guest 推导 generational
   `WorkspaceResourceIdentity`，只签 PhysicalDevice/lease/resource/window/isolation；kernel
@@ -752,6 +782,39 @@ IMPLEMENTED 证据，不构成第二条执行主线。任何新增 ACTIVE 任务
   直接 mint Device。跨层 MMIO 提交顺序固定为 HS G-stage 先提交但仍对 VU 不可达、VS
   device PTE 后发布；crash reconciliation 按 operation id 清除孤儿 aperture，不引入旧 runtime
   bridge。
+- **Progress（2026-08-24，MMIO authority/composite slice）**：VS `VmCore` 的 leaf owner
+  已正式拆为 Resident 与 Device 两域；device prepare 只预留路径/稀疏 owner slot，不发布
+  PTE，commit 后固定 R、按 grant W、恒 NX，普通 pager/unmap/protect 无法操作。AddressSpace
+  另有 32 项 bounded device ledger 和 `Prepared -> Live -> VsDetached -> Vacant` 状态，单
+  operation 当前最多 16 个 4KiB 页；`VsDetached` 即使已无 PTE 仍阻止 D90，直到 exact HS
+  unmap/hfence receipt 被消费。HiveBase 已有 per-workspace GPA first-fit aperture authority、
+  private HPA source resolution、per-lease operation floor 与 backend prepare/commit/unmap
+  契约；shared grant 只返回 aperture/GPA span，不含 HPA。kernel 四权威 composite 固定
+  HS-first map、VS-first unmap 顺序，host 测试覆盖 HS committed 重建、VS clear 后 HS 失败
+  重试、错 aperture/operation 与恶意 GPA 别名页表池时 gateway quarantine。本切片没有给
+  旧 2MiB 全局 MMIO runtime 增加 adapter：正式 4KiB G-stage backend/SBI function 要在新
+  BootGeneration resource closure 接入，之前仍不宣称 production MMIO 已替换。
+- **Architecture correction（2026-08-24，DMA pin）**：MM pin 不归 Device authority
+  自行追认。SYSTEM MM 的一次性 policy plan、kernel ResidentPage authority 保存的 exact
+  page generations、HiveBase physical backing pin 与 kernel Device attachment 是四份不同
+  真值。`PinnedDmaBufferReceipt` 只是 kernel-internal observation；Device prepare/commit
+  必须 live-resolve `DmaPinId`，旧副本不能在 unpin/ABA 后重放。M1 每个 pin 只容纳一个
+  device attachment；detach 后才能按 HS backing unpin → resident pin release → MM quota
+  release 的逆序结束。实现顺序固定为 host/cross bounded pin ledger、resident recycle gate
+  与 live-resolve composite先闭合，再接正式 HiveBase IOMMU-or-bounce gateway；production
+  gateway 完成前不得把普通 Device attachment receipt 当作 DMA commit 证据。
+- **Progress（2026-08-24，DMA backing-pin/composite slice）**：kernel 已拥有 bounded
+  `DmaPinAuthority`，以 SYSTEM MM plan 联合 `ResidentPageAuthority` 的 exact page
+  generation、`WorkspaceResourceIdentity` 与 backing operation；prepared/live pin 均阻止
+  recycle，Device 每次 live-resolve 且 M1 只允许一个 device-use。HiveBase 已有 bounded
+  physical backing-pin authority、per-resource-workspace operation floor、同一 G-stage GPA
+  overlap gate 与 private backend HPA-alias contract；shared grant 不含 GPA/HPA。pin composite
+  在全部本地 preflight 后提交 HS，malformed grant quarantine 并撤销本地 reservation；unpin
+  固定 HS physical unpin → resident detach → HS terminal release → kernel generation reuse，
+  release 失败保留可重试 tombstone。shared 19 项与 kernel 264 项 host test 全绿，kernel/
+  HiveBase RISC-V cross build 通过。正式 Frozen-inventory gateway、IOMMU-or-bounce backend、
+  HS device-domain binding、SYSTEM MM/Buffer Endpoint 和 production runtime 接线仍未完成，
+  DEV-1/C2 不得据此标 `VERIFIED`。
 - **Required gates**：T1、T3–T5；外部 harness 对账 QEMU DTB 与 resource inventory；
   `-m` 最小值/256MiB/512MiB/1GiB 的全部 range 都被保留或纳管；`-smp 1/2/4` 的
   enabled hart 全部 online/schedulable；多 block image size 与多盘下 config capacity

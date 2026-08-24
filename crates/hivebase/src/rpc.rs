@@ -43,12 +43,7 @@ impl Slot {
     }
 }
 
-static SLOTS: [Slot; MAX_HARTS] = [
-    Slot::idle(),
-    Slot::idle(),
-    Slot::idle(),
-    Slot::idle(),
-];
+static SLOTS: [Slot; MAX_HARTS] = [Slot::idle(), Slot::idle(), Slot::idle(), Slot::idle()];
 
 static PING_SEEN: AtomicUsize = AtomicUsize::new(0);
 
@@ -112,18 +107,19 @@ pub fn poll() {
 /// init hart 在进 `run_rotation` 前给**全部**副 hart ping 一个窗口。
 /// `-smp 2` 只需 1 发；`-smp 4` 三副 hart 齐 ping 才返回——过早返回
 /// 会让未完成的 `call` 永久卡在 DONE（决策 hart 已离开 poll）。
-pub fn serve_boot_ping() {
+pub fn serve_boot_ping() -> bool {
     let need = secondary_started();
     if need == 0 {
-        return;
+        return crate::mp::online_complete();
     }
     for _ in 0..16_000_000 {
         poll();
         if PING_SEEN.load(Ordering::Acquire) >= need {
-            return;
+            return crate::mp::online_complete();
         }
         core::hint::spin_loop();
     }
+    false
 }
 
 /// 副 hart：对本决策 hart 发 ping，打印往返行。

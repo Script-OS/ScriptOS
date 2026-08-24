@@ -8,27 +8,41 @@
 //!    （range + 对象身份/类型 + max perms + active/reserved）。fault 派发前的
 //!    机械判定源；内核自己分配 epoch，撤销+重装必然推进 epoch。
 //! 2. 可信 [`FaultContext`]：全部身份/epoch 字段由内核从注册对象与视图生成，
-//!    任何构造入口不接受调用方自报身份；FaultId 由 thread 槽/generation 产生，
-//!    不可猜、不可重放。
+//!    任何构造入口不接受调用方自报身份；FaultReply capability 由 kernel-only
+//!    key 认证，并绑定 exact pager/process/AS/fault，不能靠猜 slot 伪造。
 //! 3. [`FaultReplyHandle`] one-shot 状态机：Install/Reject/Fail/Cancel typed
 //!    结果；stale/duplicate/replay、mapping/revoke/freeze 竞争、pager 死亡后
 //!    FaultWait 保留等语义全部有结构化结果。
 //! 4. [`PagerBinding`]：binding 由 assembler/BootServiceSet 随 seal 事实铸造，
 //!    本 authority 无任何替换入口（机制层不可变字段）；fault 预算按
 //!    [`FaultBudgetPolicy`] 每 Thread/每 AS 有界。
+//! 5. PAGER-2 anonymous/stack 第一切片：[`PageMaterialization`] 把 fresh
+//!    anonymous zero 与 existing resident 分开；page authority 必须认证来源，
+//!    fresh 页由 install commit 在 PTE `V` 发布前机械清零。
 //!
-//! production trap 接线（scause 12/13/15 → 本机制）、真实 Endpoint Invoke 与
-//! MM 服务端的 PTE 安装决策属 C3 输入源；本任务不新增 wire 字段/HandleType，
-//! 也不触碰 trap.rs。每 Thread 内嵌一个 FaultWait 槽（本 arena 的固定数组），
-//! fault 路径零临时分配；低内存 reserve 语义由"有界 arena + 不分配"保证。
+//! production trap 接线（scause 12/13/15 → 本机制）与真实 Endpoint Invoke
+//! 属 C3 输入源。Install 绝不能只改变本状态机：production 回复必须同时提供
+//! [`FaultInstallCommit`]，把 resident handle 校验/引用/计费、PTE、TLB/I-cache
+//! 和 scheduler wake 收束在同一个不可失败 commit gate。
 
 use crate::capability::ObjectRef;
+use crate::device::DmaPinId;
 use crate::lifecycle::{
-    AddressSpaceId, LifecycleEpoch, MappingId, PackageInstanceId, UserId, WorkspaceId,
+    AddressSpaceId, LifecycleEpoch, MappingId, MappingRecord, PackageInstanceId, UserId,
+    WorkspaceId,
+};
+pub use crate::lifecycle::{
+    ChargeOwner, MappingObjectKind, MemoryObjectId, PageShareMode, SecurityScopeId,
 };
 use crate::vm::{self, PAGE_SIZE};
 use crate::wait::ThreadKey;
+use shared::device_gateway::WorkspaceResourceIdentity;
 use shared::kernel_abi::{HandleType, KernelStatus};
+
+/// C2 resource profile：单个 DMA pin 可固定的 resident page 数。该值是
+/// BootGeneration admission ceiling，不属于 Native ABI；扩大时必须同时核算
+/// pin ledger、HiveBase backing-pin request 与 driver trap 栈预算。
+pub const MAX_RESIDENT_DMA_PIN_PAGES: usize = 16;
 
 /// MM endpoint 发布的 ready epoch。0 = 未就绪（binding 不合法）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,6 +92,33 @@ pub struct PagerBinding {
     pub budget: FaultBudgetPolicy,
 }
 
+/// FaultReply MAC 的 kernel-only key。production 必须由 boot entropy 铸造；
+/// 全零 key 被拒绝，key 不进入 wire、日志或普通服务地址空间。
+#[derive(Clone, Copy)]
+pub struct FaultCapabilityKey([u8; 32]);
+
+impl FaultCapabilityKey {
+    #[allow(dead_code)] // C3 boot entropy 接线后由 kernel boot state 调用。
+    pub(crate) const fn from_boot_entropy(bytes: [u8; 32]) -> Option<Self> {
+        let mut nonzero = 0u8;
+        let mut index = 0;
+        while index < bytes.len() {
+            nonzero |= bytes[index];
+            index += 1;
+        }
+        if nonzero == 0 {
+            None
+        } else {
+            Some(Self(bytes))
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn for_test() -> Self {
+        Self([0x5a; 32])
+    }
+}
+
 impl PagerBinding {
     pub const fn is_well_formed(&self) -> bool {
         self.address_space.generation != 0
@@ -117,24 +158,15 @@ pub enum MappingViewState {
     Reserved = 1,
 }
 
-/// 视图对象类型（§2.19.4-5 的 backing 分类；只影响机械校验，不含账本）。
+/// page authority 认证的 resident 来源相位。它不是 MM 自报字段；成功安装会
+/// 消费 exact authorization epoch，fresh 页经内核清零后才能重新签发
+/// OwnedInitialized。page generation 只在 scrub 后复用 slot 时推进。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
-pub enum MappingObjectKind {
-    Anonymous = 0,
-    Stack = 1,
-    SealedPackage = 2,
-    FileRevision = 3,
-}
-
-/// 页共享模式（§2.19.9）：ReadBorrowed 多方只读；WriteTransferred 唯一写
-/// owner（共享区权威在 C3 强化）；Private 进程私有。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u8)]
-pub enum PageShareMode {
-    Private = 0,
-    ReadBorrowed = 1,
-    WriteTransferred = 2,
+pub(crate) enum ResidentPageSource {
+    FreshExclusiveUninitialized,
+    OwnedInitialized,
+    VerifiedImmutable,
 }
 
 /// MM 安装的权限天花板（不是 PTE 事实；PTE 实查在 lifecycle/vm 层）。
@@ -163,14 +195,6 @@ impl MappingViewPerms {
     }
 }
 
-/// 视图 backing 对象的身份（exact object + generation；InstallPage 的
-/// resident 引用必须精确匹配）。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct MemoryObjectId {
-    pub slot: u32,
-    pub generation: u32,
-}
-
 /// MM 安装、内核分配 epoch 的派生视图（MM-2 VirtualLayoutRegistry 的派生
 /// 简化；不含 commitment 账本）。range 唯一性只在本 AS 内成立。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -181,15 +205,49 @@ pub struct KernelMappingView {
     pub base: u64,
     pub size: u64,
     pub object: MemoryObjectId,
+    /// 该 view 从 MemoryObject 的第几页开始；GVA 页偏移不能
+    /// 直接冒充 object 页下标。
+    pub object_page_base: u64,
     pub kind: MappingObjectKind,
     /// MM 预先安装的权限天花板；access 超过它 → 内核直接 MemoryViolation。
     pub max_perms: MappingViewPerms,
     /// X 只来自 NativeLoadPlan 允许的 sealed executable object。
     pub code_sealed: bool,
     pub share: PageShareMode,
+    pub security_scope: SecurityScopeId,
     /// 页面归属的 workspace（InstallPage 的 resident 必须一致）。
     pub workspace: WorkspaceId,
+    /// 计费归属随 mapping 固定，handle transfer/共享不会自动把
+    /// 成本洗到 faulting process 当前身份。
+    pub charge_owner: ChargeOwner,
     pub state: MappingViewState,
+}
+
+impl KernelMappingView {
+    /// InitialLayoutSealed record → pager 派生视图的唯一机械投影。AS-local epoch
+    /// 必须仍由 FaultAuthority 在安装时分配，所以输入 epoch 固定为 0。
+    pub const fn from_initial_record(record: MappingRecord, state: MappingViewState) -> Self {
+        Self {
+            mapping: record.id,
+            epoch: 0,
+            base: record.base,
+            size: record.size,
+            object: record.binding.object,
+            object_page_base: record.binding.object_page_base,
+            kind: record.binding.kind,
+            max_perms: MappingViewPerms {
+                read: record.read,
+                write: record.write,
+                execute: record.execute,
+            },
+            code_sealed: record.code_sealed,
+            share: record.binding.share,
+            security_scope: record.binding.security_scope,
+            workspace: record.binding.workspace,
+            charge_owner: record.charge_owner,
+            state,
+        }
+    }
 }
 
 /// 内核直接决定的 MemoryViolation 事实（不派发、不产生 IPC、不占用
@@ -241,22 +299,41 @@ pub enum DispatchDecision {
 /// 内核铸造的一次性 fault 回复句柄（exact fault bound；内核内部句柄，不
 /// 新增 wire HandleType）。字段私有：只有本 authority 能铸造；MM 只能回传
 /// 从 FaultContext 收到的句柄，stale/duplicate/replay 全部结构化拒绝。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct FaultReplyHandle {
     slot: u32,
     generation: u32,
+    authenticator: [u8; 16],
+}
+
+impl core::fmt::Debug for FaultReplyHandle {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        formatter
+            .debug_struct("FaultReplyHandle")
+            .field("slot", &self.slot)
+            .field("generation", &self.generation)
+            .field("authenticator", &"<redacted>")
+            .finish()
+    }
 }
 
 impl FaultReplyHandle {
-    const fn from_fault(fault: FaultId) -> Self {
+    fn from_fault(
+        key: FaultCapabilityKey,
+        fault: FaultId,
+        pager: ObjectRef,
+        address_space: AddressSpaceId,
+    ) -> Self {
         Self {
             slot: fault.slot,
             generation: fault.generation,
+            authenticator: fault_reply_authenticator(key, fault, pager, address_space),
         }
     }
 }
 
-/// 内核从 thread 槽/generation 产生的 fault 身份（不可猜、不可重放）。
+/// 内核从 thread 槽/generation 产生的 fault 审计身份。它可以被观察和预测；
+/// 授权性只来自带 MAC 且 exact-pager bound 的 [`FaultReplyHandle`]。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FaultId {
     pub slot: u32,
@@ -267,13 +344,6 @@ pub struct FaultId {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FaultOrigin {
     pub user: UserId,
-    pub workspace: WorkspaceId,
-    pub package_instance: PackageInstanceId,
-}
-
-/// 页计费归属（§2.19.6 ChargeOwner；从 origin 派生）。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ChargeOwner {
     pub workspace: WorkspaceId,
     pub package_instance: PackageInstanceId,
 }
@@ -307,13 +377,1128 @@ pub enum FaultFailReason {
     IntegrityViolation,
 }
 
-/// InstallPage 的 resident 页引用：内核只做机械一致性校验（对象身份/
-/// workspace/share 与视图精确一致），PTE 安装与页引用生命周期属 C3。
+/// page authority 保存并认证的 resident claims。它不进入
+/// [`ResidentPageHandle`]；Install gate 必须按 opaque slot/generation 解析 live
+/// state，不能读取调用者随句柄带回的 claims 副本。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ResidentPageRef {
-    pub object: MemoryObjectId,
-    pub share: PageShareMode,
-    pub workspace: WorkspaceId,
+pub(crate) struct ResidentPageClaims {
+    pub(crate) object: MemoryObjectId,
+    /// exact MemoryObject 页；同一对象的相邻 resident capability 不能替换。
+    pub(crate) object_page_index: u64,
+    pub(crate) share: PageShareMode,
+    pub(crate) security_scope: SecurityScopeId,
+    pub(crate) workspace: WorkspaceId,
+    pub(crate) source: ResidentPageSource,
+}
+
+/// ResidentPage capability 的 kernel-only MAC key。production 只允许 boot
+/// entropy 铸造；全零 key 拒绝，key 不进入 wire、日志或 VU 地址空间。
+#[derive(Clone, Copy)]
+pub struct ResidentCapabilityKey([u8; 32]);
+
+impl ResidentCapabilityKey {
+    #[allow(dead_code)] // C3 boot entropy/page gateway 接线后使用。
+    pub(crate) const fn from_boot_entropy(bytes: [u8; 32]) -> Option<Self> {
+        let mut nonzero = 0u8;
+        let mut index = 0;
+        while index < bytes.len() {
+            nonzero |= bytes[index];
+            index += 1;
+        }
+        if nonzero == 0 {
+            None
+        } else {
+            Some(Self(bytes))
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn for_test() -> Self {
+        Self([0x6d; 32])
+    }
+}
+
+fn resident_page_authenticator(
+    key: ResidentCapabilityKey,
+    slot: u32,
+    generation: u32,
+    authorization_epoch: u32,
+    claims: ResidentPageClaims,
+) -> [u8; 16] {
+    let mut hasher = blake3::Hasher::new_keyed(&key.0);
+    hasher.update(b"ScriptOS ResidentPageHandle v1\0");
+    hasher.update(&slot.to_le_bytes());
+    hasher.update(&generation.to_le_bytes());
+    hasher.update(&authorization_epoch.to_le_bytes());
+    hasher.update(&claims.object.slot.to_le_bytes());
+    hasher.update(&claims.object.generation.to_le_bytes());
+    hasher.update(&claims.object_page_index.to_le_bytes());
+    hasher.update(&[claims.share as u8]);
+    hasher.update(&claims.security_scope.raw().to_le_bytes());
+    hasher.update(&claims.workspace.raw().to_le_bytes());
+    hasher.update(&[claims.source as u8]);
+    let digest = hasher.finalize();
+    let mut authenticator = [0u8; 16];
+    authenticator.copy_from_slice(&digest.as_bytes()[..16]);
+    authenticator
+}
+
+/// 短生命周期、不可伪造的 resident page capability。它只带 opaque
+/// page slot/generation、单调 authorization epoch 与 MAC；不是 `gpa`/`hpa`，也不
+/// 回显 claims 或可供用户选择的 VA。prepare 只在内核 authority 内解析 workspace
+/// `gpa`，`hpa` 留在 HiveBase。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct ResidentPageHandle {
+    pub(crate) slot: u32,
+    pub(crate) generation: u32,
+    pub(crate) authorization_epoch: u32,
+    pub(crate) authenticator: [u8; 16],
+}
+
+impl core::fmt::Debug for ResidentPageHandle {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        formatter
+            .debug_struct("ResidentPageHandle")
+            .field("slot", &self.slot)
+            .field("generation", &self.generation)
+            .field("authorization_epoch", &self.authorization_epoch)
+            .field("authenticator", &"<redacted>")
+            .finish_non_exhaustive()
+    }
+}
+
+impl ResidentPageHandle {
+    /// kernel page authority 的唯一构造面；authenticator 必须由该
+    /// authority 用自有 key 绑定全部 claims 与 generation。
+    #[allow(dead_code)] // C3 page authority 尚未接入本 C2 机制 slice。
+    pub(crate) const fn from_authority(
+        slot: u32,
+        generation: u32,
+        authorization_epoch: u32,
+        authenticator: [u8; 16],
+    ) -> Option<Self> {
+        if generation == 0 || authorization_epoch == 0 {
+            None
+        } else {
+            Some(Self {
+                slot,
+                generation,
+                authorization_epoch,
+                authenticator,
+            })
+        }
+    }
+
+    #[cfg(test)]
+    fn for_test(
+        slot: u32,
+        object: MemoryObjectId,
+        object_page_index: u64,
+        share: PageShareMode,
+        security_scope: SecurityScopeId,
+        workspace: WorkspaceId,
+        source: ResidentPageSource,
+    ) -> Self {
+        let claims = ResidentPageClaims {
+            object,
+            object_page_index,
+            share,
+            security_scope,
+            workspace,
+            source,
+        };
+        Self::from_authority(
+            slot,
+            1,
+            1,
+            resident_page_authenticator(ResidentCapabilityKey::for_test(), slot, 1, 1, claims),
+        )
+        .expect("test resident generation is non-zero")
+    }
+}
+
+/// HiveBase typed gateway 已验证过的单页 backing receipt。字段不公开，尤其
+/// `gpa` 不进入 MM/VU wire；当前只有 host fixture 构造，C3 接入真实 gateway
+/// 后由 authenticated extent/page receipt 生成。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ResidentBackingReceipt {
+    workspace: WorkspaceId,
+    hivebase_workspace: WorkspaceResourceIdentity,
+    gpa: u64,
+    source: ResidentPageSource,
+    operation: u64,
+}
+
+/// HiveBase 已完成旧 backing 整页擦除并撤销旧 backing operation 后返回的
+/// typed receipt。它绑定 resident page generation 与原 operation；仅凭“当前无
+/// attachment”不能回收页，因为 bytes 仍可能属于原安全域。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScrubbedResidentReceipt {
+    page: vm::ResidentPageId,
+    backing_operation: u64,
+}
+
+impl ScrubbedResidentReceipt {
+    #[allow(dead_code)] // C3 HiveBase scrub gateway 接线后使用。
+    pub(crate) const fn from_hivebase(
+        page: vm::ResidentPageId,
+        backing_operation: u64,
+    ) -> Option<Self> {
+        if backing_operation == 0 {
+            None
+        } else {
+            Some(Self {
+                page,
+                backing_operation,
+            })
+        }
+    }
+}
+
+impl ResidentBackingReceipt {
+    #[allow(dead_code)] // C3 HiveBase gateway 接线后使用。
+    pub(crate) const fn from_hivebase(
+        workspace: WorkspaceId,
+        hivebase_workspace: WorkspaceResourceIdentity,
+        gpa: u64,
+        source: ResidentPageSource,
+        operation: u64,
+    ) -> Option<Self> {
+        if workspace.raw() == 0 || operation == 0 {
+            None
+        } else {
+            Some(Self {
+                workspace,
+                hivebase_workspace,
+                gpa,
+                source,
+                operation,
+            })
+        }
+    }
+}
+
+/// 一个 PTE 对 resident page 的 exact 生命周期引用。D90/unmap 必须以同一
+/// `(AS generation, MappingId/epoch, GVA)` 释放，不能只凭页号减引用计数。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ResidentAttachment {
+    pub(crate) address_space: AddressSpaceId,
+    pub(crate) mapping: MappingId,
+    pub(crate) mapping_epoch: u32,
+    pub(crate) gva: u64,
+    pub(crate) charge_owner: ChargeOwner,
+}
+
+#[derive(Clone, Copy)]
+enum ResidentPageSlot<const ATTACHMENTS: usize> {
+    Vacant {
+        next_generation: u32,
+    },
+    Live {
+        generation: u32,
+        authorization_epoch: u32,
+        claims: ResidentPageClaims,
+        resolved: vm::ResolvedResidentPage,
+        backing_operation: u64,
+        hivebase_workspace: WorkspaceResourceIdentity,
+        install_prepared: bool,
+        /// DMA pin 与普通 PTE attachment 正交。prepared 阶段先保留 exact page；
+        /// commit 后 `dma_pin` 阻止 recycle/migration，直到 HiveBase unpin receipt
+        /// 已由上层 composite 消费。
+        dma_pin_prepared: Option<DmaPinId>,
+        dma_pin: Option<DmaPinId>,
+        private_owner: Option<AddressSpaceId>,
+        attachments: [Option<ResidentAttachment>; ATTACHMENTS],
+    },
+    /// generation 已耗尽的槽永不复用，避免回绕后旧 identity 重新变为有效。
+    Retired,
+}
+
+impl<const ATTACHMENTS: usize> ResidentPageSlot<ATTACHMENTS> {
+    const fn vacant() -> Self {
+        Self::Vacant { next_generation: 1 }
+    }
+}
+
+/// `prepare_fault_install` 生成的线性 page-authority 计划。字段私有；调用方
+/// 只能把它与同一 fault gate 的 charge/PTE plan 一起提交或丢弃。
+pub struct PreparedResidentInstall {
+    page_slot: usize,
+    generation: u32,
+    authorization_epoch: u32,
+    claims: ResidentPageClaims,
+    attachment_index: usize,
+    attachment: ResidentAttachment,
+    resolved: vm::ResolvedResidentPage,
+    requires_zero: bool,
+}
+
+impl PreparedResidentInstall {
+    pub const fn resolved(&self) -> vm::ResolvedResidentPage {
+        self.resolved
+    }
+
+    pub const fn requires_zero(&self) -> bool {
+        self.requires_zero
+    }
+}
+
+/// exact attachment release 的不可失败提交计划。
+pub struct PreparedResidentRelease {
+    page_slot: usize,
+    generation: u32,
+    attachment_index: usize,
+    attachment: ResidentAttachment,
+}
+
+/// exact scrub receipt 已验证后的不可失败回收计划。
+pub struct PreparedResidentRecycle {
+    page_slot: usize,
+    generation: u32,
+    backing_operation: u64,
+    next_generation: Option<u32>,
+}
+
+#[derive(Clone, Copy)]
+struct PreparedResidentDmaPage {
+    page_slot: usize,
+    generation: u32,
+    resolved: vm::ResolvedResidentPage,
+    backing_operation: u64,
+    hivebase_workspace: WorkspaceResourceIdentity,
+}
+
+/// ResidentPage authority 对一个 exact page set 的线性 pin reservation。
+/// token 不可 Copy/Clone；上层只能在 HiveBase backing pin 发布前 abort，或在
+/// exact grant 验证后 commit。
+pub(crate) struct PreparedResidentDmaPin {
+    pin: DmaPinId,
+    page_count: usize,
+    pages: [Option<PreparedResidentDmaPage>; MAX_RESIDENT_DMA_PIN_PAGES],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ResidentDmaBackingFact {
+    pub(crate) page: vm::ResolvedResidentPage,
+    pub(crate) backing_operation: u64,
+    pub(crate) hivebase_workspace: WorkspaceResourceIdentity,
+}
+
+impl PreparedResidentDmaPin {
+    pub(crate) const fn page_count(&self) -> usize {
+        self.page_count
+    }
+
+    pub(crate) fn backing_fact(&self, index: usize) -> Option<ResidentDmaBackingFact> {
+        self.pages.get(index).and_then(|page| {
+            page.map(|page| ResidentDmaBackingFact {
+                page: page.resolved,
+                backing_operation: page.backing_operation,
+                hivebase_workspace: page.hivebase_workspace,
+            })
+        })
+    }
+}
+
+pub(crate) struct PreparedResidentDmaUnpin {
+    pin: DmaPinId,
+    page_count: usize,
+    pages: [Option<PreparedResidentDmaPage>; MAX_RESIDENT_DMA_PIN_PAGES],
+}
+
+/// kernel 内唯一 resident page authority。它把 HiveBase backing receipt 转成
+/// generational page identity，MAC-seal 每次 install authorization，并保存 exact
+/// lifecycle attachments。它不决定 MemoryObject、GVA、权限或 commitment；这些
+/// 仍由 SYSTEM MM/KernelMappingView/charge gate 决定。
+pub struct ResidentPageAuthority<const PAGES: usize, const ATTACHMENTS: usize> {
+    key: ResidentCapabilityKey,
+    pages: [ResidentPageSlot<ATTACHMENTS>; PAGES],
+}
+
+impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, ATTACHMENTS> {
+    pub const fn new(key: ResidentCapabilityKey) -> Self {
+        Self {
+            key,
+            pages: [ResidentPageSlot::vacant(); PAGES],
+        }
+    }
+
+    /// gateway receipt + MM 已决定的对象绑定全部验证后一次发布 page slot。
+    /// 失败不消费槽；同一 live backing address 不能获得第二个 resident identity。
+    pub fn register_backing(
+        &mut self,
+        receipt: ResidentBackingReceipt,
+        object: MemoryObjectId,
+        object_page_index: u64,
+        share: PageShareMode,
+        security_scope: SecurityScopeId,
+    ) -> Result<(vm::ResolvedResidentPage, ResidentPageHandle), KernelStatus> {
+        if object.generation == 0 || security_scope.raw() == 0 {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        if receipt.source == ResidentPageSource::FreshExclusiveUninitialized
+            && share != PageShareMode::Private
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        if self.pages.iter().any(|slot| {
+            matches!(
+                slot,
+                ResidentPageSlot::Live { resolved, .. }
+                    if resolved.gpa_for_authority() == receipt.gpa
+            )
+        }) {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let Some(page_slot) = self
+            .pages
+            .iter()
+            .position(|slot| matches!(slot, ResidentPageSlot::Vacant { .. }))
+        else {
+            return Err(KernelStatus::ResourceExhausted);
+        };
+        let generation = match self.pages[page_slot] {
+            ResidentPageSlot::Vacant { next_generation } => next_generation,
+            _ => unreachable!("selected resident page slot must be vacant"),
+        };
+        let page = vm::ResidentPageId::new(page_slot as u32, generation)
+            .ok_or(KernelStatus::ResourceExhausted)?;
+        let resolved = vm::ResolvedResidentPage::new(page, receipt.gpa)
+            .ok_or(KernelStatus::InvalidDescriptor)?;
+        let claims = ResidentPageClaims {
+            object,
+            object_page_index,
+            share,
+            security_scope,
+            workspace: receipt.workspace,
+            source: receipt.source,
+        };
+        self.pages[page_slot] = ResidentPageSlot::Live {
+            generation,
+            authorization_epoch: 1,
+            claims,
+            resolved,
+            backing_operation: receipt.operation,
+            hivebase_workspace: receipt.hivebase_workspace,
+            install_prepared: false,
+            dma_pin_prepared: None,
+            dma_pin: None,
+            private_owner: None,
+            attachments: [None; ATTACHMENTS],
+        };
+        let handle = self.authorize_install(page)?;
+        Ok((resolved, handle))
+    }
+
+    /// 为 live page 的当前 claims 铸造一次 install authorization。成功 install
+    /// 推进 authorization epoch，因此旧 handle 不能跨 fault 重放。
+    pub fn authorize_install(
+        &self,
+        page: vm::ResidentPageId,
+    ) -> Result<ResidentPageHandle, KernelStatus> {
+        let slot = page.slot_for_authority() as usize;
+        let Some(ResidentPageSlot::Live {
+            generation,
+            authorization_epoch,
+            claims,
+            install_prepared,
+            ..
+        }) = self.pages.get(slot)
+        else {
+            return Err(KernelStatus::StaleHandle);
+        };
+        if *generation != page.generation_for_authority()
+            || *authorization_epoch == u32::MAX
+            || *install_prepared
+        {
+            return Err(KernelStatus::StaleHandle);
+        }
+        ResidentPageHandle::from_authority(
+            slot as u32,
+            *generation,
+            *authorization_epoch,
+            resident_page_authenticator(
+                self.key,
+                slot as u32,
+                *generation,
+                *authorization_epoch,
+                *claims,
+            ),
+        )
+        .ok_or(KernelStatus::ResourceExhausted)
+    }
+
+    /// install preflight 在 page authority 内原子占用当前 authorization epoch。
+    /// 调用方应先完成所有其他可失败 preflight，再调用此方法；之后只能执行
+    /// `commit_fault_install` 或 `abort_fault_install`，不能丢弃 token。
+    pub fn prepare_fault_install(
+        &mut self,
+        request: &FaultInstallRequest,
+    ) -> Result<PreparedResidentInstall, KernelStatus> {
+        self.prepare_resident_install(ResidentInstallRequest::from_fault(*request))
+    }
+
+    fn prepare_resident_install(
+        &mut self,
+        request: ResidentInstallRequest,
+    ) -> Result<PreparedResidentInstall, KernelStatus> {
+        let handle = request.resident;
+        let page_slot = handle.slot as usize;
+        let Some(ResidentPageSlot::Live {
+            generation,
+            authorization_epoch,
+            claims,
+            resolved,
+            install_prepared,
+            private_owner,
+            attachments,
+            ..
+        }) = self.pages.get_mut(page_slot)
+        else {
+            return Err(KernelStatus::StaleHandle);
+        };
+        let expected_authenticator = resident_page_authenticator(
+            self.key,
+            handle.slot,
+            *generation,
+            *authorization_epoch,
+            *claims,
+        );
+        if handle.generation != *generation
+            || handle.authorization_epoch != *authorization_epoch
+            || !constant_time_eq::constant_time_eq_16(
+                &expected_authenticator,
+                &handle.authenticator,
+            )
+            || claims.object != request.expected_object
+            || claims.object_page_index != request.object_page_index
+            || claims.share != request.expected_share
+            || claims.security_scope != request.expected_security_scope
+            || claims.workspace != request.expected_workspace
+            || !resident_source_matches(&request, claims.source)
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        if *install_prepared {
+            return Err(KernelStatus::AlreadyCompleted);
+        }
+        if request.charge_owner.workspace != request.expected_workspace {
+            return Err(KernelStatus::OperationDenied);
+        }
+        if claims.source == ResidentPageSource::VerifiedImmutable && request.final_permissions.write
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        if claims.share == PageShareMode::ReadBorrowed && request.final_permissions.write {
+            return Err(KernelStatus::OperationDenied);
+        }
+        if claims.share == PageShareMode::WriteTransferred
+            && attachments.iter().any(Option::is_some)
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        if claims.share == PageShareMode::Private
+            && private_owner.is_some_and(|owner| owner != request.address_space)
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        if claims.source == ResidentPageSource::FreshExclusiveUninitialized
+            && attachments.iter().any(Option::is_some)
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let attachment = ResidentAttachment {
+            address_space: request.address_space,
+            mapping: request.mapping,
+            mapping_epoch: request.mapping_epoch,
+            gva: request.fault_page_gva,
+            charge_owner: request.charge_owner,
+        };
+        if attachments.iter().flatten().any(|item| *item == attachment) {
+            return Err(KernelStatus::AlreadyCompleted);
+        }
+        if attachments.iter().flatten().any(|item| {
+            item.address_space == attachment.address_space && item.gva == attachment.gva
+        }) {
+            // 一个 AS generation/GVA 只能有一个 resident PTE owner；不能靠换
+            // MappingId/ChargeOwner 在 authority 中制造第二份 attachment。
+            return Err(KernelStatus::OperationDenied);
+        }
+        let Some(attachment_index) = attachments.iter().position(Option::is_none) else {
+            return Err(KernelStatus::ResourceExhausted);
+        };
+        *install_prepared = true;
+        Ok(PreparedResidentInstall {
+            page_slot,
+            generation: *generation,
+            authorization_epoch: *authorization_epoch,
+            claims: *claims,
+            attachment_index,
+            attachment,
+            resolved: *resolved,
+            requires_zero: request.materialization == PageMaterialization::FreshAnonymousZero,
+        })
+    }
+
+    /// Building/boot composite gate 的 kernel-internal 入口。调用方给出已由
+    /// authority 解析的 resident identity 与 sealed MappingRecord；本方法自行
+    /// 选择 fresh-zero/existing materialization 并复用与 fault 完全相同的 claims/
+    /// MAC/authorization-epoch gate，不能为启动路径另开宽松规则。
+    pub fn prepare_initial_install(
+        &mut self,
+        resolved: vm::ResolvedResidentPage,
+        address_space: AddressSpaceId,
+        record: MappingRecord,
+        gva: u64,
+    ) -> Result<PreparedResidentInstall, KernelStatus> {
+        if gva & (vm::PAGE_SIZE - 1) != 0 {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let end = record
+            .base
+            .checked_add(record.size)
+            .ok_or(KernelStatus::InvalidDescriptor)?;
+        if gva < record.base || gva >= end {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let page = resolved.resident_id();
+        let page_slot = page.slot_for_authority() as usize;
+        let source = match self.pages.get(page_slot) {
+            Some(ResidentPageSlot::Live {
+                generation,
+                claims,
+                resolved: found,
+                ..
+            }) if *generation == page.generation_for_authority() && *found == resolved => {
+                claims.source
+            }
+            _ => return Err(KernelStatus::StaleHandle),
+        };
+        let materialization = match (record.binding.kind, source) {
+            (
+                MappingObjectKind::Anonymous | MappingObjectKind::Stack,
+                ResidentPageSource::FreshExclusiveUninitialized,
+            ) => PageMaterialization::FreshAnonymousZero,
+            (
+                MappingObjectKind::Anonymous | MappingObjectKind::Stack,
+                ResidentPageSource::OwnedInitialized,
+            )
+            | (
+                MappingObjectKind::SealedPackage | MappingObjectKind::FileRevision,
+                ResidentPageSource::VerifiedImmutable,
+            ) => PageMaterialization::ExistingResident,
+            _ => return Err(KernelStatus::OperationDenied),
+        };
+        let object_page_index = record
+            .binding
+            .object_page_base
+            .checked_add((gva - record.base) / vm::PAGE_SIZE)
+            .ok_or(KernelStatus::InvalidDescriptor)?;
+        let resident = self.authorize_install(page)?;
+        self.prepare_resident_install(ResidentInstallRequest {
+            address_space,
+            mapping: record.id,
+            mapping_epoch: record.generation,
+            fault_page_gva: gva,
+            object_page_index,
+            final_permissions: MappingViewPerms {
+                read: record.read,
+                write: record.write,
+                execute: record.execute,
+            },
+            materialization,
+            resident,
+            expected_object: record.binding.object,
+            expected_object_kind: record.binding.kind,
+            expected_share: record.binding.share,
+            expected_security_scope: record.binding.security_scope,
+            expected_workspace: record.binding.workspace,
+            charge_owner: record.charge_owner,
+        })
+    }
+
+    /// 不可失败提交。Fresh 页的调用方必须已经在 PTE `V` 发布前完成整页清零；
+    /// authority 随后把 source 推进到 OwnedInitialized、发布 attachment 并消费
+    /// authorization epoch。
+    pub fn commit_fault_install(
+        &mut self,
+        prepared: PreparedResidentInstall,
+    ) -> vm::ResolvedResidentPage {
+        let ResidentPageSlot::Live {
+            generation,
+            authorization_epoch,
+            claims,
+            install_prepared,
+            private_owner,
+            attachments,
+            ..
+        } = &mut self.pages[prepared.page_slot]
+        else {
+            unreachable!("install preflight fixed a live resident page")
+        };
+        assert_eq!(*generation, prepared.generation);
+        assert_eq!(*authorization_epoch, prepared.authorization_epoch);
+        assert_eq!(*claims, prepared.claims);
+        assert!(*install_prepared);
+        assert!(attachments[prepared.attachment_index].is_none());
+        if prepared.requires_zero {
+            assert_eq!(
+                claims.source,
+                ResidentPageSource::FreshExclusiveUninitialized
+            );
+            claims.source = ResidentPageSource::OwnedInitialized;
+        } else {
+            assert_ne!(
+                claims.source,
+                ResidentPageSource::FreshExclusiveUninitialized
+            );
+        }
+        if claims.share == PageShareMode::Private && private_owner.is_none() {
+            *private_owner = Some(prepared.attachment.address_space);
+        }
+        attachments[prepared.attachment_index] = Some(prepared.attachment);
+        *install_prepared = false;
+        *authorization_epoch = authorization_epoch
+            .checked_add(1)
+            .expect("preflight rejected terminal authorization epoch");
+        prepared.resolved
+    }
+
+    /// 在 PTE 可见性发布前取消 install reservation。它不消费 authorization
+    /// epoch，允许 recovery 在确认没有 PTE/page-ref/charge 事实后重试同一请求。
+    pub fn abort_fault_install(&mut self, prepared: PreparedResidentInstall) {
+        let ResidentPageSlot::Live {
+            generation,
+            authorization_epoch,
+            claims,
+            install_prepared,
+            attachments,
+            ..
+        } = &mut self.pages[prepared.page_slot]
+        else {
+            unreachable!("install preflight fixed a live resident page")
+        };
+        assert_eq!(*generation, prepared.generation);
+        assert_eq!(*authorization_epoch, prepared.authorization_epoch);
+        assert_eq!(*claims, prepared.claims);
+        assert!(*install_prepared);
+        assert!(attachments[prepared.attachment_index].is_none());
+        *install_prepared = false;
+    }
+
+    pub fn prepare_release(
+        &self,
+        page: vm::ResidentPageId,
+        attachment: ResidentAttachment,
+    ) -> Result<PreparedResidentRelease, KernelStatus> {
+        let page_slot = page.slot_for_authority() as usize;
+        let Some(ResidentPageSlot::Live {
+            generation,
+            install_prepared,
+            attachments,
+            ..
+        }) = self.pages.get(page_slot)
+        else {
+            return Err(KernelStatus::StaleHandle);
+        };
+        if *generation != page.generation_for_authority() {
+            return Err(KernelStatus::StaleHandle);
+        }
+        if *install_prepared {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let Some(attachment_index) = attachments
+            .iter()
+            .position(|item| item.is_some_and(|existing| existing == attachment))
+        else {
+            return Err(KernelStatus::OperationDenied);
+        };
+        Ok(PreparedResidentRelease {
+            page_slot,
+            generation: *generation,
+            attachment_index,
+            attachment,
+        })
+    }
+
+    /// D90/unmap 从 PTE walk 得到的可信最小定位键。完整 mapping epoch 与
+    /// ChargeOwner 仍以 authority 保存的 attachment 为准，不接受退出路径重报。
+    pub fn prepare_release_at(
+        &self,
+        page: vm::ResidentPageId,
+        address_space: AddressSpaceId,
+        gva: u64,
+    ) -> Result<PreparedResidentRelease, KernelStatus> {
+        if gva & (vm::PAGE_SIZE - 1) != 0 {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let page_slot = page.slot_for_authority() as usize;
+        let Some(ResidentPageSlot::Live {
+            generation,
+            install_prepared,
+            attachments,
+            ..
+        }) = self.pages.get(page_slot)
+        else {
+            return Err(KernelStatus::StaleHandle);
+        };
+        if *generation != page.generation_for_authority() {
+            return Err(KernelStatus::StaleHandle);
+        }
+        if *install_prepared {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let mut matches = attachments.iter().enumerate().filter(|(_, item)| {
+            item.is_some_and(|existing| {
+                existing.address_space == address_space && existing.gva == gva
+            })
+        });
+        let Some((attachment_index, Some(attachment))) = matches.next() else {
+            return Err(KernelStatus::OperationDenied);
+        };
+        if matches.next().is_some() {
+            return Err(KernelStatus::OperationDenied);
+        }
+        Ok(PreparedResidentRelease {
+            page_slot,
+            generation: *generation,
+            attachment_index,
+            attachment: *attachment,
+        })
+    }
+
+    pub fn commit_release(&mut self, prepared: PreparedResidentRelease) {
+        let ResidentPageSlot::Live {
+            generation,
+            attachments,
+            ..
+        } = &mut self.pages[prepared.page_slot]
+        else {
+            unreachable!("release preflight fixed a live resident page")
+        };
+        assert_eq!(*generation, prepared.generation);
+        assert_eq!(
+            attachments[prepared.attachment_index],
+            Some(prepared.attachment)
+        );
+        attachments[prepared.attachment_index] = None;
+    }
+
+    /// SYSTEM MM 已固定 object window 后，resident authority 只按自己的 live
+    /// claims 解析 exact page set。调用者提供的 `resolved_pages` 必须来自受信
+    /// kernel path；即便如此，本方法仍逐页核对 identity/object index/scope/source，
+    /// 并在完整 preflight 后一次保留，失败不留下部分 pin。
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn prepare_dma_pin(
+        &mut self,
+        pin: DmaPinId,
+        object: MemoryObjectId,
+        first_object_page: u64,
+        workspace: WorkspaceId,
+        security_scope: SecurityScopeId,
+        expected_share: PageShareMode,
+        resolved_pages: &[vm::ResolvedResidentPage],
+    ) -> Result<PreparedResidentDmaPin, KernelStatus> {
+        if pin.generation == 0
+            || object.generation == 0
+            || security_scope.raw() == 0
+            || resolved_pages.is_empty()
+            || resolved_pages.len() > MAX_RESIDENT_DMA_PIN_PAGES
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let mut pages = [None; MAX_RESIDENT_DMA_PIN_PAGES];
+        let mut pin_hivebase_workspace = None;
+        for (index, resolved) in resolved_pages.iter().copied().enumerate() {
+            let page_id = resolved.resident_id();
+            if pages[..index].iter().flatten().any(|page| {
+                let page: &PreparedResidentDmaPage = page;
+                page.resolved.resident_id() == page_id
+            }) {
+                return Err(KernelStatus::OperationDenied);
+            }
+            let page_slot = page_id.slot_for_authority() as usize;
+            let Some(ResidentPageSlot::Live {
+                generation,
+                claims,
+                resolved: found,
+                backing_operation,
+                hivebase_workspace,
+                install_prepared,
+                dma_pin_prepared,
+                dma_pin,
+                ..
+            }) = self.pages.get(page_slot)
+            else {
+                return Err(KernelStatus::StaleHandle);
+            };
+            let expected_object_page = first_object_page
+                .checked_add(index as u64)
+                .ok_or(KernelStatus::InvalidDescriptor)?;
+            if *generation != page_id.generation_for_authority()
+                || *found != resolved
+                || claims.object != object
+                || claims.object_page_index != expected_object_page
+                || claims.workspace != workspace
+                || claims.security_scope != security_scope
+                || claims.share != expected_share
+                || claims.source != ResidentPageSource::OwnedInitialized
+                || *backing_operation == 0
+                || *install_prepared
+                || dma_pin_prepared.is_some()
+                || dma_pin.is_some()
+            {
+                return Err(KernelStatus::OperationDenied);
+            }
+            match pin_hivebase_workspace {
+                None => pin_hivebase_workspace = Some(*hivebase_workspace),
+                Some(expected) if expected == *hivebase_workspace => {}
+                Some(_) => return Err(KernelStatus::OperationDenied),
+            }
+            pages[index] = Some(PreparedResidentDmaPage {
+                page_slot,
+                generation: *generation,
+                resolved,
+                backing_operation: *backing_operation,
+                hivebase_workspace: *hivebase_workspace,
+            });
+        }
+        for page in pages.iter().flatten() {
+            let ResidentPageSlot::Live {
+                dma_pin_prepared, ..
+            } = &mut self.pages[page.page_slot]
+            else {
+                unreachable!("pin preflight fixed exact live resident pages")
+            };
+            debug_assert!(dma_pin_prepared.is_none());
+            *dma_pin_prepared = Some(pin);
+        }
+        Ok(PreparedResidentDmaPin {
+            pin,
+            page_count: resolved_pages.len(),
+            pages,
+        })
+    }
+
+    pub(crate) fn commit_dma_pin(&mut self, prepared: PreparedResidentDmaPin) {
+        for page in prepared.pages[..prepared.page_count].iter().flatten() {
+            let ResidentPageSlot::Live {
+                generation,
+                resolved,
+                backing_operation,
+                dma_pin_prepared,
+                dma_pin,
+                ..
+            } = &mut self.pages[page.page_slot]
+            else {
+                unreachable!("pin commit requires exact live resident page")
+            };
+            assert_eq!(*generation, page.generation);
+            assert_eq!(*resolved, page.resolved);
+            assert_eq!(*backing_operation, page.backing_operation);
+            assert_eq!(*dma_pin_prepared, Some(prepared.pin));
+            assert!(dma_pin.is_none());
+            *dma_pin_prepared = None;
+            *dma_pin = Some(prepared.pin);
+        }
+    }
+
+    pub(crate) fn abort_dma_pin(&mut self, prepared: PreparedResidentDmaPin) {
+        for page in prepared.pages[..prepared.page_count].iter().flatten() {
+            let ResidentPageSlot::Live {
+                generation,
+                resolved,
+                dma_pin_prepared,
+                dma_pin,
+                ..
+            } = &mut self.pages[page.page_slot]
+            else {
+                unreachable!("pin abort requires exact live resident page")
+            };
+            assert_eq!(*generation, page.generation);
+            assert_eq!(*resolved, page.resolved);
+            assert_eq!(*dma_pin_prepared, Some(prepared.pin));
+            assert!(dma_pin.is_none());
+            *dma_pin_prepared = None;
+        }
+    }
+
+    pub(crate) fn prepare_dma_unpin(
+        &self,
+        pin: DmaPinId,
+        resident_pages: &[vm::ResidentPageId],
+    ) -> Result<PreparedResidentDmaUnpin, KernelStatus> {
+        if pin.generation == 0
+            || resident_pages.is_empty()
+            || resident_pages.len() > MAX_RESIDENT_DMA_PIN_PAGES
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let mut pages = [None; MAX_RESIDENT_DMA_PIN_PAGES];
+        for (index, page_id) in resident_pages.iter().copied().enumerate() {
+            if resident_pages[..index].contains(&page_id) {
+                return Err(KernelStatus::OperationDenied);
+            }
+            let page_slot = page_id.slot_for_authority() as usize;
+            let Some(ResidentPageSlot::Live {
+                generation,
+                resolved,
+                backing_operation,
+                hivebase_workspace,
+                install_prepared,
+                dma_pin_prepared,
+                dma_pin,
+                ..
+            }) = self.pages.get(page_slot)
+            else {
+                return Err(KernelStatus::StaleHandle);
+            };
+            if *generation != page_id.generation_for_authority()
+                || *install_prepared
+                || dma_pin_prepared.is_some()
+                || *dma_pin != Some(pin)
+            {
+                return Err(KernelStatus::OperationDenied);
+            }
+            pages[index] = Some(PreparedResidentDmaPage {
+                page_slot,
+                generation: *generation,
+                resolved: *resolved,
+                backing_operation: *backing_operation,
+                hivebase_workspace: *hivebase_workspace,
+            });
+        }
+        Ok(PreparedResidentDmaUnpin {
+            pin,
+            page_count: resident_pages.len(),
+            pages,
+        })
+    }
+
+    pub(crate) fn commit_dma_unpin(&mut self, prepared: PreparedResidentDmaUnpin) {
+        for page in prepared.pages[..prepared.page_count].iter().flatten() {
+            let ResidentPageSlot::Live {
+                generation,
+                resolved,
+                backing_operation,
+                dma_pin_prepared,
+                dma_pin,
+                ..
+            } = &mut self.pages[page.page_slot]
+            else {
+                unreachable!("unpin commit requires exact live resident page")
+            };
+            assert_eq!(*generation, page.generation);
+            assert_eq!(*resolved, page.resolved);
+            assert_eq!(*backing_operation, page.backing_operation);
+            assert!(dma_pin_prepared.is_none());
+            assert_eq!(*dma_pin, Some(prepared.pin));
+            *dma_pin = None;
+        }
+    }
+
+    /// 回收 preflight 同时要求 exact page generation、exact backing operation、
+    /// 零 attachment 与 HiveBase scrub receipt。private-owner 绑定不能靠 unmap
+    /// 清除；只能随已擦除的整个 page identity 一起销毁。
+    pub fn prepare_recycle(
+        &self,
+        page: vm::ResidentPageId,
+        scrubbed: ScrubbedResidentReceipt,
+    ) -> Result<PreparedResidentRecycle, KernelStatus> {
+        let page_slot = page.slot_for_authority() as usize;
+        let Some(ResidentPageSlot::Live {
+            generation,
+            backing_operation,
+            install_prepared,
+            dma_pin_prepared,
+            dma_pin,
+            attachments,
+            ..
+        }) = self.pages.get(page_slot)
+        else {
+            return Err(KernelStatus::StaleHandle);
+        };
+        if *generation != page.generation_for_authority() {
+            return Err(KernelStatus::StaleHandle);
+        }
+        if scrubbed.page != page || scrubbed.backing_operation != *backing_operation {
+            return Err(KernelStatus::OperationDenied);
+        }
+        if *install_prepared
+            || dma_pin_prepared.is_some()
+            || dma_pin.is_some()
+            || attachments.iter().any(Option::is_some)
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        Ok(PreparedResidentRecycle {
+            page_slot,
+            generation: *generation,
+            backing_operation: *backing_operation,
+            next_generation: generation.checked_add(1),
+        })
+    }
+
+    /// 不可失败回收提交。generation 可推进时回到 Vacant；耗尽时永久 Retired，
+    /// 绝不 wrap 为旧 generation。
+    pub fn commit_recycle(&mut self, prepared: PreparedResidentRecycle) {
+        let ResidentPageSlot::Live {
+            generation,
+            backing_operation,
+            dma_pin_prepared,
+            dma_pin,
+            attachments,
+            ..
+        } = &self.pages[prepared.page_slot]
+        else {
+            unreachable!("recycle preflight fixed a live resident page")
+        };
+        assert_eq!(*generation, prepared.generation);
+        assert_eq!(*backing_operation, prepared.backing_operation);
+        assert!(dma_pin_prepared.is_none());
+        assert!(dma_pin.is_none());
+        assert!(attachments.iter().all(Option::is_none));
+        self.pages[prepared.page_slot] = match prepared.next_generation {
+            Some(next_generation) => ResidentPageSlot::Vacant { next_generation },
+            None => ResidentPageSlot::Retired,
+        };
+    }
+
+    #[cfg(test)]
+    fn attachment_count(&self, page: vm::ResidentPageId) -> usize {
+        match self.pages[page.slot_for_authority() as usize] {
+            ResidentPageSlot::Live { attachments, .. } => attachments.iter().flatten().count(),
+            _ => 0,
+        }
+    }
+
+    #[cfg(test)]
+    fn source(&self, page: vm::ResidentPageId) -> Option<ResidentPageSource> {
+        match self.pages[page.slot_for_authority() as usize] {
+            ResidentPageSlot::Live { claims, .. } => Some(claims.source),
+            _ => None,
+        }
+    }
+
+    /// recovery snapshot 使用的 HiveBase backing operation identity；不暴露地址。
+    pub fn backing_operation(&self, page: vm::ResidentPageId) -> Option<u64> {
+        match self.pages[page.slot_for_authority() as usize] {
+            ResidentPageSlot::Live {
+                backing_operation, ..
+            } => Some(backing_operation),
+            _ => None,
+        }
+    }
+}
+
+/// MM 请求的安装形态。它只表达需求；page authority 的 live source 与
+/// KernelMappingView 共同决定能否机械执行，不能靠 MM 选择此枚举绕过清零。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PageMaterialization {
+    /// 首次匿名/stack 页：必须是 fresh exclusive，kernel commit 清零整页。
+    FreshAnonymousZero,
+    /// 已保存 bytes 的 resident 页或 exact verified immutable backing。
+    ExistingResident,
 }
 
 /// §2.19.7 InstallPage：reply 已固定目标进程与 GVA（不携带任意 pid/va）。
@@ -325,7 +1510,91 @@ pub struct InstallPage {
     pub final_permissions: MappingViewPerms,
     /// MM 认为当前有效的 mapping epoch（必须等于内核视图 epoch）。
     pub expected_mapping_epoch: u32,
-    pub resident: ResidentPageRef,
+    pub materialization: PageMaterialization,
+    pub resident: ResidentPageHandle,
+}
+
+/// 安装 gate 收到的全部 kernel-stamped 事实。reply 固定 AS/GVA/thread；
+/// `resident` 只是一项待 page authority 解析的 capability，不携带裸 `gpa`/`hpa`。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FaultInstallRequest {
+    pub thread: ObjectRef,
+    pub address_space: AddressSpaceId,
+    pub mapping: MappingId,
+    pub mapping_epoch: u32,
+    pub fault_page_gva: u64,
+    pub object_page_index: u64,
+    pub final_permissions: MappingViewPerms,
+    pub materialization: PageMaterialization,
+    pub resident: ResidentPageHandle,
+    pub(crate) expected_object: MemoryObjectId,
+    pub(crate) expected_object_kind: MappingObjectKind,
+    pub(crate) expected_share: PageShareMode,
+    pub(crate) expected_security_scope: SecurityScopeId,
+    pub(crate) expected_workspace: WorkspaceId,
+    pub charge_owner: ChargeOwner,
+}
+
+/// page authority 实际消费的机械字段子集。Fault path 的 Thread/FaultWait 绑定
+/// 由外层 `FaultInstallCommit` 校验；Building path 不伪造一个不存在的 Thread。
+#[derive(Clone, Copy)]
+struct ResidentInstallRequest {
+    address_space: AddressSpaceId,
+    mapping: MappingId,
+    mapping_epoch: u32,
+    fault_page_gva: u64,
+    object_page_index: u64,
+    final_permissions: MappingViewPerms,
+    materialization: PageMaterialization,
+    resident: ResidentPageHandle,
+    expected_object: MemoryObjectId,
+    expected_object_kind: MappingObjectKind,
+    expected_share: PageShareMode,
+    expected_security_scope: SecurityScopeId,
+    expected_workspace: WorkspaceId,
+    charge_owner: ChargeOwner,
+}
+
+impl ResidentInstallRequest {
+    const fn from_fault(request: FaultInstallRequest) -> Self {
+        Self {
+            address_space: request.address_space,
+            mapping: request.mapping,
+            mapping_epoch: request.mapping_epoch,
+            fault_page_gva: request.fault_page_gva,
+            object_page_index: request.object_page_index,
+            final_permissions: request.final_permissions,
+            materialization: request.materialization,
+            resident: request.resident,
+            expected_object: request.expected_object,
+            expected_object_kind: request.expected_object_kind,
+            expected_share: request.expected_share,
+            expected_security_scope: request.expected_security_scope,
+            expected_workspace: request.expected_workspace,
+            charge_owner: request.charge_owner,
+        }
+    }
+}
+
+/// production fault 回复的唯一副作用 gate。prepare 必须完成 capability、页代际、
+/// PTE 空位、page-ref/charge reserve 与线程 FaultBlocked 的全部可失败预检；成功
+/// 返回后，commit_install 与 publish_terminal 都必须不可失败并在同一内核临界区
+/// 执行。commit_install 对 FreshAnonymousZero 先机械清零完整页，再负责 resident
+/// attachment + PTE(V 最后发布) + TLB/I-cache；
+/// publish_terminal 最后把 exact thread 从 FaultBlocked 放回 Ready/终止路径。
+pub trait FaultInstallCommit {
+    /// one-shot InstallPrepared token。不要求 Copy；正式 VM plan 必须被
+    /// commit 消耗，防止同一 page ref/charge/PTE 计划重放。
+    type Prepared;
+
+    fn prepare_install(
+        &mut self,
+        request: FaultInstallRequest,
+    ) -> Result<Self::Prepared, KernelStatus>;
+
+    fn commit_install(&mut self, prepared: Self::Prepared);
+
+    fn publish_terminal(&mut self, thread: ObjectRef, outcome: FaultReplyOutcome);
 }
 
 /// MM 的 typed 回复结果（§2.19.7 Install/Reject/Fail/Cancel）。
@@ -420,6 +1689,8 @@ struct FaultRecord {
     mapping: MappingId,
     mapping_epoch: u32,
     fault_page_gva: u64,
+    access: AccessKind,
+    kind: FaultKind,
 }
 
 /// 每 Thread 内嵌的 FaultWait 槽（固定数组；fault 路径零临时分配）。
@@ -427,9 +1698,11 @@ struct FaultRecord {
 /// stale/replay 按代际结构化拒绝。
 #[derive(Clone, Copy)]
 enum FaultWaitSlot {
-    /// thread 未注册/已释放；`next_generation` 是下一个 fault 代际。
+    /// thread 未注册/已释放。两条代际独立单调：Thread generation 防 D90
+    /// 后旧 ThreadKey 重绑，fault generation 防同一槽的一次性 reply 重放。
     Idle {
-        next_generation: u32,
+        next_thread_generation: u32,
+        next_fault_generation: u32,
     },
     /// 已注册、无 pending fault；`next_fault_generation` 同代际计数器。
     Bound {
@@ -447,7 +1720,9 @@ enum FaultWaitSlot {
         record: FaultRecord,
         outcome: FaultReplyOutcome,
     },
-    Retired,
+    Retired {
+        last_thread_generation: u32,
+    },
 }
 
 /// PAGER-1 内核侧 fault 派发权威。`THREADS`/`ADDRESS_SPACES`/`VIEWS` 是实现
@@ -458,6 +1733,7 @@ pub struct FaultDispatchAuthority<
     const ADDRESS_SPACES: usize,
     const VIEWS: usize,
 > {
+    capability_key: FaultCapabilityKey,
     threads: [FaultWaitSlot; THREADS],
     address_spaces: [AddressSpaceFaultSlot<VIEWS>; ADDRESS_SPACES],
 }
@@ -465,9 +1741,13 @@ pub struct FaultDispatchAuthority<
 impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
     FaultDispatchAuthority<THREADS, ADDRESS_SPACES, VIEWS>
 {
-    pub const fn new() -> Self {
+    pub const fn new(capability_key: FaultCapabilityKey) -> Self {
         Self {
-            threads: [FaultWaitSlot::Idle { next_generation: 1 }; THREADS],
+            capability_key,
+            threads: [FaultWaitSlot::Idle {
+                next_thread_generation: 1,
+                next_fault_generation: 1,
+            }; THREADS],
             address_spaces: [AddressSpaceFaultSlot::vacant(); ADDRESS_SPACES],
         }
     }
@@ -491,11 +1771,30 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
         let Some(slot) = self.address_spaces.get_mut(space.slot as usize) else {
             return Err(KernelStatus::InvalidHandle);
         };
-        if slot.generation == space.generation && slot.binding.is_some() {
-            return Err(KernelStatus::AlreadyCompleted);
+        if slot.binding.is_some() {
+            return if slot.generation == space.generation {
+                Err(KernelStatus::AlreadyCompleted)
+            } else if slot.generation > space.generation {
+                Err(KernelStatus::StaleHandle)
+            } else {
+                // “当前没有 pending fault”不等于旧 AS 已完成 D90；只能由
+                // release_address_space 把已冻结且解绑的 generation 变成可复用槽。
+                Err(KernelStatus::OperationDenied)
+            };
         }
-        if slot.generation > space.generation {
-            return Err(KernelStatus::StaleHandle);
+        let expected_generation = if slot.generation == 0 {
+            1
+        } else {
+            slot.generation
+                .checked_add(1)
+                .ok_or(KernelStatus::ResourceExhausted)?
+        };
+        if space.generation != expected_generation {
+            return if space.generation < expected_generation {
+                Err(KernelStatus::StaleHandle)
+            } else {
+                Err(KernelStatus::InvalidDescriptor)
+            };
         }
         if slot.pending != 0 {
             return Err(KernelStatus::OperationDenied);
@@ -533,7 +1832,7 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
         mut view: KernelMappingView,
     ) -> Result<KernelMappingView, KernelStatus> {
         let slot = locate_registered_mut(&mut self.address_spaces, space)?;
-        if slot.frozen {
+        if slot.frozen || !slot.pager_valid {
             return Err(KernelStatus::OperationDenied);
         }
         if slot.next_epoch == u32::MAX {
@@ -591,6 +1890,43 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
         Ok(slot.pending as usize)
     }
 
+    /// D90 的 fault-domain generation 回收门。只有 exact AddressSpace 已冻结、
+    /// pending fault 已结清，且所有 Thread FaultWait 都先解绑后，才允许撤下
+    /// PagerBinding/视图并开放下一 generation。`pending == 0` 本身绝不构成
+    /// 地址空间死亡事实。
+    pub fn release_address_space(&mut self, space: AddressSpaceId) -> Result<(), KernelStatus> {
+        let slot = locate_registered(&self.address_spaces, space)?;
+        if !slot.frozen || slot.pending != 0 {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let thread_still_bound = self.threads.iter().any(|thread| match thread {
+            FaultWaitSlot::Bound { binding, .. }
+            | FaultWaitSlot::Pending {
+                record: FaultRecord { binding, .. },
+                ..
+            }
+            | FaultWaitSlot::Terminal {
+                record: FaultRecord { binding, .. },
+                ..
+            } => binding.address_space == space,
+            FaultWaitSlot::Idle { .. } | FaultWaitSlot::Retired { .. } => false,
+        });
+        if thread_still_bound {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let slot = &mut self.address_spaces[space.slot as usize];
+        *slot = AddressSpaceFaultSlot {
+            generation: space.generation,
+            binding: None,
+            pager_valid: false,
+            frozen: false,
+            pending: 0,
+            next_epoch: 1,
+            views: [None; VIEWS],
+        };
+        Ok(())
+    }
+
     /// 注册 AS 的 fault 观察相位（测试与 PM 观察用，不进 wire）。
     pub fn address_space_fault_phase(
         &self,
@@ -639,7 +1975,13 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
             return Err(KernelStatus::InvalidHandle);
         };
         match *slot {
-            FaultWaitSlot::Idle { next_generation } => {
+            FaultWaitSlot::Idle {
+                next_thread_generation,
+                next_fault_generation,
+            } => {
+                if thread.generation != next_thread_generation {
+                    return Err(KernelStatus::StaleHandle);
+                }
                 *slot = FaultWaitSlot::Bound {
                     binding: FaultThreadBinding {
                         thread,
@@ -648,7 +1990,7 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
                         address_space,
                         origin,
                     },
-                    next_fault_generation: next_generation,
+                    next_fault_generation,
                 };
                 Ok(())
             }
@@ -658,7 +2000,7 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
             FaultWaitSlot::Bound { .. }
             | FaultWaitSlot::Pending { .. }
             | FaultWaitSlot::Terminal { .. } => Err(KernelStatus::OperationDenied),
-            FaultWaitSlot::Retired => Err(KernelStatus::ResourceExhausted),
+            FaultWaitSlot::Retired { .. } => Err(KernelStatus::ResourceExhausted),
         }
     }
 
@@ -670,9 +2012,9 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
         thread: ThreadKey,
     ) -> Result<Option<FaultReplyOutcome>, KernelStatus> {
         enum Action {
-            Free,
+            AlreadyFree,
             FreeBound {
-                next_generation: u32,
+                next_fault_generation: u32,
             },
             CancelPending {
                 generation: u32,
@@ -686,12 +2028,18 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
         }
         let action = match self.threads.get(thread.slot as usize) {
             None => return Err(KernelStatus::InvalidHandle),
-            Some(FaultWaitSlot::Idle { .. }) | Some(FaultWaitSlot::Retired) => Action::Free,
+            Some(FaultWaitSlot::Idle {
+                next_thread_generation,
+                ..
+            }) if thread.generation < *next_thread_generation => Action::AlreadyFree,
+            Some(FaultWaitSlot::Retired {
+                last_thread_generation,
+            }) if thread.generation == *last_thread_generation => Action::AlreadyFree,
             Some(FaultWaitSlot::Bound {
                 binding,
                 next_fault_generation,
             }) if binding.thread == thread => Action::FreeBound {
-                next_generation: *next_fault_generation,
+                next_fault_generation: *next_fault_generation,
             },
             Some(FaultWaitSlot::Pending { generation, record })
                 if record.binding.thread == thread =>
@@ -712,21 +2060,26 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
             Some(_) => Action::Foreign,
         };
         match action {
-            Action::Free => Ok(None),
-            Action::FreeBound { next_generation } => {
-                self.threads[thread.slot as usize] = FaultWaitSlot::Idle { next_generation };
+            Action::AlreadyFree => Ok(None),
+            Action::FreeBound {
+                next_fault_generation,
+            } => {
+                self.threads[thread.slot as usize] =
+                    released_fault_slot(thread.generation, next_fault_generation);
                 Ok(None)
             }
             Action::CancelPending { generation, record } => {
                 self.decrement_pending(record.binding.address_space);
-                self.threads[thread.slot as usize] = recycle_fault_slot(generation);
+                self.threads[thread.slot as usize] =
+                    released_fault_slot_after_fault(record.binding.thread.generation, generation);
                 Ok(Some(FaultReplyOutcome::Cancelled))
             }
             Action::FreeTerminal {
                 generation,
                 outcome,
             } => {
-                self.threads[thread.slot as usize] = recycle_fault_slot(generation);
+                self.threads[thread.slot as usize] =
+                    released_fault_slot_after_fault(thread.generation, generation);
                 Ok(Some(outcome))
             }
             Action::Foreign => Err(KernelStatus::StaleHandle),
@@ -759,7 +2112,7 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
             Next(FaultThreadBinding, u32),
         }
         let ready = match self.threads.get(thread.slot as usize) {
-            None | Some(FaultWaitSlot::Idle { .. }) | Some(FaultWaitSlot::Retired) => {
+            None | Some(FaultWaitSlot::Idle { .. }) | Some(FaultWaitSlot::Retired { .. }) => {
                 return DispatchDecision::Rejected(FaultRejectReason::ThreadNotBound);
             }
             Some(FaultWaitSlot::Bound {
@@ -790,8 +2143,8 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
             Ready::Fresh(binding, generation) => (binding, generation),
             Ready::Next(binding, generation) => {
                 let Some(next) = generation.checked_add(1) else {
-                    // 代际空间耗尽：不回绕、不重复旧代际（Retired 语义）。
-                    self.threads[thread.slot as usize] = FaultWaitSlot::Retired;
+                    // 代际空间耗尽：保持 exact Terminal 供 D90 释放，不能在
+                    // live Thread 尚未 finalize 时把 binding 静默改成 Retired。
                     return DispatchDecision::Rejected(FaultRejectReason::BudgetExhausted);
                 };
                 (binding, next)
@@ -847,6 +2200,8 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
             mapping: view.mapping,
             mapping_epoch: view.epoch,
             fault_page_gva: fault_page_gva & !(PAGE_SIZE - 1),
+            access,
+            kind,
         };
         let pager_epoch = record.pager_epoch;
         let thread_slot = &mut self.threads[thread.slot as usize];
@@ -866,41 +2221,63 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
             mapping_epoch: view.epoch,
             fault_page_gva: record.fault_page_gva,
             instruction_pc,
-            access,
-            kind,
+            access: record.access,
+            kind: record.kind,
             origin: binding.origin,
-            charge_owner: ChargeOwner {
-                workspace: binding.origin.workspace,
-                package_instance: binding.origin.package_instance,
-            },
-            reply: FaultReplyHandle::from_fault(fault),
+            charge_owner: view.charge_owner,
+            reply: FaultReplyHandle::from_fault(
+                self.capability_key,
+                fault,
+                space_slot
+                    .binding
+                    .expect("registered slot carries a binding")
+                    .pager,
+                binding.address_space,
+            ),
         })
     }
 
     /// 一次性 fault 回复（C3 把 MM 的 typed 结果送回；唯一 terminal 线性化
     /// 点）。stale/duplicate/replay 结构化拒绝且不改变已消费状态；pager
     /// 死亡/freeze/撤销竞争后到者失败、既有结果不被覆盖。
-    pub fn reply_fault(
+    pub fn reply_fault_authorized<C: FaultInstallCommit>(
         &mut self,
+        caller: ObjectRef,
         handle: FaultReplyHandle,
         result: FaultReplyResult,
+        commit: &mut C,
     ) -> Result<FaultReplyOutcome, KernelStatus> {
-        // one-shot 状态检查（先只读，不消费）。
-        let (generation, record) = match self.threads.get(handle.slot as usize) {
+        // one-shot 状态检查（先只读，不消费）。即使 generation 猜中，也必须
+        // 先通过 exact pager + MAC 校验，不能用错误类别充当 capability oracle。
+        let (generation, record, already_terminal) = match self.threads.get(handle.slot as usize) {
             None => return Err(KernelStatus::InvalidHandle),
             Some(FaultWaitSlot::Pending { generation, record })
                 if *generation == handle.generation =>
             {
-                (*generation, *record)
+                (*generation, *record, false)
             }
             Some(FaultWaitSlot::Pending { .. }) => return Err(KernelStatus::StaleHandle),
-            Some(FaultWaitSlot::Terminal { generation, .. })
-                if *generation == handle.generation =>
-            {
-                return Err(KernelStatus::AlreadyCompleted);
-            }
+            Some(FaultWaitSlot::Terminal {
+                generation, record, ..
+            }) if *generation == handle.generation => (*generation, *record, true),
             Some(_) => return Err(KernelStatus::StaleHandle),
         };
+        let binding = self.address_spaces[record.binding.address_space.slot as usize]
+            .binding
+            .ok_or(KernelStatus::StaleHandle)?;
+        if caller != binding.pager
+            || !fault_reply_authenticator_matches(
+                self.capability_key,
+                handle,
+                binding.pager,
+                record.binding.address_space,
+            )
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        if already_terminal {
+            return Err(KernelStatus::AlreadyCompleted);
+        }
         // binding/AS 当前事实重查（dispatch 快照 vs 内核现状）。
         let space_slot = match self
             .address_spaces
@@ -918,9 +2295,9 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
             // pager 死亡后 binding 失效：FaultWait 保留，reply 结构化失败。
             return Err(KernelStatus::ProviderDead);
         }
-        let outcome = match result {
+        let (outcome, prepared_install) = match result {
             // MM 的 Cancel 与内核终态合意：冻结与否都消费 one-shot。
-            FaultReplyResult::Cancel => FaultReplyOutcome::Cancelled,
+            FaultReplyResult::Cancel => (FaultReplyOutcome::Cancelled, None),
             other => {
                 if space_slot.frozen {
                     // freeze 先赢：Install/Reject/Fail 以 Cancelled 结构化
@@ -945,24 +2322,100 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
                         if install.expected_mapping_epoch != view.epoch {
                             return Err(KernelStatus::StaleHandle);
                         }
-                        validate_install(&view, record.fault_page_gva, &install)?;
-                        FaultReplyOutcome::Installed
+                        validate_install(&view, record.fault_page_gva, record.access, &install)?;
+                        let thread = ObjectRef::new(
+                            HandleType::Thread,
+                            record.binding.thread.slot,
+                            record.binding.thread.generation,
+                        )
+                        .expect("bound thread generation is non-zero");
+                        let prepared = commit.prepare_install(FaultInstallRequest {
+                            thread,
+                            address_space: record.binding.address_space,
+                            mapping: record.mapping,
+                            mapping_epoch: record.mapping_epoch,
+                            fault_page_gva: record.fault_page_gva,
+                            object_page_index: install.object_page_index,
+                            final_permissions: install.final_permissions,
+                            materialization: install.materialization,
+                            resident: install.resident,
+                            expected_object: view.object,
+                            expected_object_kind: view.kind,
+                            expected_share: view.share,
+                            expected_security_scope: view.security_scope,
+                            expected_workspace: view.workspace,
+                            charge_owner: view.charge_owner,
+                        })?;
+                        (FaultReplyOutcome::Installed, Some(prepared))
                     }
-                    FaultReplyResult::Reject(reason) => FaultReplyOutcome::Rejected(reason),
-                    FaultReplyResult::Fail(reason) => FaultReplyOutcome::Failed(reason),
+                    FaultReplyResult::Reject(reason) => {
+                        // SupervisorFault 与 SpaceUnbound 是内核配置/陷入面事实：
+                        // 前者从不派发，后者也不形成进程违规。即使 exact pager
+                        // 持有合法 reply，也不能伪造这两类 kernel-stamped reason。
+                        if matches!(
+                            reason,
+                            MemoryViolationReason::SupervisorFault
+                                | MemoryViolationReason::SpaceUnbound
+                        ) {
+                            return Err(KernelStatus::OperationDenied);
+                        }
+                        (FaultReplyOutcome::Rejected(reason), None)
+                    }
+                    FaultReplyResult::Fail(reason) => (FaultReplyOutcome::Failed(reason), None),
                     FaultReplyResult::Cancel => unreachable!("Cancel handled above"),
                 }
             }
         };
+        if let Some(prepared) = prepared_install {
+            // prepare 成功后不再执行任何可失败步骤。PTE/page ref/charge/TLB/
+            // I-cache 在 FaultWait terminal 与 wake 发布前一次提交。
+            commit.commit_install(prepared);
+        }
         self.terminalize(handle.slot as usize, generation, record, outcome);
+        let thread = ObjectRef::new(
+            HandleType::Thread,
+            record.binding.thread.slot,
+            record.binding.thread.generation,
+        )
+        .expect("bound thread generation is non-zero");
+        commit.publish_terminal(thread, outcome);
         Ok(outcome)
+    }
+
+    /// host fixture compatibility：用严格检查 claims 的内存 gate 证明 fault
+    /// 状态机；production 不编译此入口，因而不可能绕过真实 PTE commit。
+    #[cfg(test)]
+    pub fn reply_fault(
+        &mut self,
+        handle: FaultReplyHandle,
+        result: FaultReplyResult,
+    ) -> Result<FaultReplyOutcome, KernelStatus> {
+        if handle.slot as usize >= THREADS {
+            return Err(KernelStatus::InvalidHandle);
+        }
+        let caller = self
+            .threads
+            .get(handle.slot as usize)
+            .and_then(|slot| match slot {
+                FaultWaitSlot::Pending { record, .. } | FaultWaitSlot::Terminal { record, .. } => {
+                    self.address_spaces[record.binding.address_space.slot as usize]
+                        .binding
+                        .map(|binding| binding.pager)
+                }
+                _ => None,
+            })
+            .ok_or(KernelStatus::StaleHandle)?;
+        let mut gate = TestFaultInstallCommit::default();
+        self.reply_fault_authorized(caller, handle, result, &mut gate)
     }
 
     /// 内核回收一个仍 pending 的 fault（pager 死亡/binding 失效后的恢复面；
     /// 不无限等待）。只有 pending 可回收；已消费终态 = AlreadyCompleted。
-    pub fn reclaim_fault(
+    #[allow(dead_code)] // C3 D90/pager-death 路由接入后的唯一回收点。
+    pub(crate) fn reclaim_fault_with<C: FaultInstallCommit>(
         &mut self,
         handle: FaultReplyHandle,
+        commit: &mut C,
     ) -> Result<FaultReplyOutcome, KernelStatus> {
         let (generation, record) = match self.threads.get(handle.slot as usize) {
             None => return Err(KernelStatus::InvalidHandle),
@@ -985,7 +2438,23 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
             record,
             FaultReplyOutcome::Cancelled,
         );
+        let thread = ObjectRef::new(
+            HandleType::Thread,
+            record.binding.thread.slot,
+            record.binding.thread.generation,
+        )
+        .expect("bound thread generation is non-zero");
+        commit.publish_terminal(thread, FaultReplyOutcome::Cancelled);
         Ok(FaultReplyOutcome::Cancelled)
+    }
+
+    #[cfg(test)]
+    pub fn reclaim_fault(
+        &mut self,
+        handle: FaultReplyHandle,
+    ) -> Result<FaultReplyOutcome, KernelStatus> {
+        let mut gate = TestFaultInstallCommit::default();
+        self.reclaim_fault_with(handle, &mut gate)
     }
 
     /// 每 Thread FaultWait 槽的观察相位（测试与 PM 观察用，不进 wire）。
@@ -994,7 +2463,13 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
             return Err(KernelStatus::InvalidHandle);
         };
         match slot {
-            FaultWaitSlot::Idle { .. } | FaultWaitSlot::Retired => Ok(FaultWaitPhase::Unbound),
+            FaultWaitSlot::Idle {
+                next_thread_generation,
+                ..
+            } if thread.generation <= *next_thread_generation => Ok(FaultWaitPhase::Unbound),
+            FaultWaitSlot::Retired {
+                last_thread_generation,
+            } if thread.generation <= *last_thread_generation => Ok(FaultWaitPhase::Unbound),
             FaultWaitSlot::Bound { binding, .. } if binding.thread == thread => {
                 Ok(FaultWaitPhase::Bound)
             }
@@ -1025,9 +2500,22 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
     }
 
     fn decrement_pending(&mut self, space: AddressSpaceId) {
-        let slot = &mut self.address_spaces[space.slot as usize];
-        debug_assert!(slot.pending > 0, "pending fault accounting underflow");
-        slot.pending -= 1;
+        let slot = self
+            .address_spaces
+            .get_mut(space.slot as usize)
+            .expect("pending fault must reference an in-range AddressSpace");
+        assert_eq!(
+            slot.generation, space.generation,
+            "stale fault must not debit a reused AddressSpace generation"
+        );
+        assert!(
+            slot.binding.is_some(),
+            "pending fault cannot outlive its AddressSpace registration"
+        );
+        slot.pending = slot
+            .pending
+            .checked_sub(1)
+            .expect("pending fault accounting underflow");
     }
 
     /// 派发前的机械判定：地址页是否落在某条 view 内且 access 未超
@@ -1062,11 +2550,136 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
     }
 }
 
-impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize> Default
-    for FaultDispatchAuthority<THREADS, ADDRESS_SPACES, VIEWS>
-{
-    fn default() -> Self {
-        Self::new()
+fn fault_reply_authenticator(
+    key: FaultCapabilityKey,
+    fault: FaultId,
+    pager: ObjectRef,
+    address_space: AddressSpaceId,
+) -> [u8; 16] {
+    let mut hasher = blake3::Hasher::new_keyed(&key.0);
+    hasher.update(b"ScriptOS/FaultReplyCapability/v1\0");
+    hasher.update(&fault.slot.to_le_bytes());
+    hasher.update(&fault.generation.to_le_bytes());
+    hasher.update(&(pager.kind as u16).to_le_bytes());
+    hasher.update(&pager.slot.to_le_bytes());
+    hasher.update(&pager.generation.to_le_bytes());
+    hasher.update(&address_space.slot.to_le_bytes());
+    hasher.update(&address_space.generation.to_le_bytes());
+    let digest = hasher.finalize();
+    let mut authenticator = [0u8; 16];
+    authenticator.copy_from_slice(&digest.as_bytes()[..16]);
+    authenticator
+}
+
+fn fault_reply_authenticator_matches(
+    key: FaultCapabilityKey,
+    handle: FaultReplyHandle,
+    pager: ObjectRef,
+    address_space: AddressSpaceId,
+) -> bool {
+    let expected = fault_reply_authenticator(
+        key,
+        FaultId {
+            slot: handle.slot,
+            generation: handle.generation,
+        },
+        pager,
+        address_space,
+    );
+    constant_time_eq::constant_time_eq_16(&expected, &handle.authenticator)
+}
+
+#[cfg(test)]
+#[derive(Default)]
+struct TestFaultInstallCommit {
+    committed: bool,
+    zeroed: bool,
+    required_zero: bool,
+}
+
+fn required_resident_source(
+    materialization: PageMaterialization,
+    object_kind: MappingObjectKind,
+) -> Option<ResidentPageSource> {
+    match (materialization, object_kind) {
+        (
+            PageMaterialization::FreshAnonymousZero,
+            MappingObjectKind::Anonymous | MappingObjectKind::Stack,
+        ) => Some(ResidentPageSource::FreshExclusiveUninitialized),
+        (
+            PageMaterialization::ExistingResident,
+            MappingObjectKind::Anonymous | MappingObjectKind::Stack,
+        ) => Some(ResidentPageSource::OwnedInitialized),
+        (
+            PageMaterialization::ExistingResident,
+            MappingObjectKind::SealedPackage | MappingObjectKind::FileRevision,
+        ) => Some(ResidentPageSource::VerifiedImmutable),
+        (PageMaterialization::FreshAnonymousZero, _) => None,
+    }
+}
+
+fn resident_source_matches(request: &ResidentInstallRequest, source: ResidentPageSource) -> bool {
+    required_resident_source(request.materialization, request.expected_object_kind) == Some(source)
+}
+
+#[cfg(test)]
+fn test_resident_handle_matches(request: &FaultInstallRequest) -> bool {
+    let Some(source) =
+        required_resident_source(request.materialization, request.expected_object_kind)
+    else {
+        return false;
+    };
+    let resident = request.resident;
+    let claims = ResidentPageClaims {
+        object: request.expected_object,
+        object_page_index: request.object_page_index,
+        share: request.expected_share,
+        security_scope: request.expected_security_scope,
+        workspace: request.expected_workspace,
+        source,
+    };
+    let expected = resident_page_authenticator(
+        ResidentCapabilityKey::for_test(),
+        resident.slot,
+        resident.generation,
+        resident.authorization_epoch,
+        claims,
+    );
+    resident.generation != 0
+        && resident.authorization_epoch != 0
+        && constant_time_eq::constant_time_eq_16(&expected, &resident.authenticator)
+}
+
+#[cfg(test)]
+impl FaultInstallCommit for TestFaultInstallCommit {
+    type Prepared = FaultInstallRequest;
+
+    fn prepare_install(
+        &mut self,
+        request: FaultInstallRequest,
+    ) -> Result<Self::Prepared, KernelStatus> {
+        if !test_resident_handle_matches(&request) {
+            return Err(KernelStatus::OperationDenied);
+        }
+        self.required_zero = request.materialization == PageMaterialization::FreshAnonymousZero;
+        Ok(request)
+    }
+
+    fn commit_install(&mut self, prepared: Self::Prepared) {
+        if prepared.materialization == PageMaterialization::FreshAnonymousZero {
+            self.zeroed = true;
+        }
+        self.committed = true;
+    }
+
+    fn publish_terminal(&mut self, _thread: ObjectRef, outcome: FaultReplyOutcome) {
+        if outcome == FaultReplyOutcome::Installed {
+            assert!(self.committed, "wake must follow resident/PTE commit");
+            assert!(
+                !self.required_zero || self.zeroed,
+                "fresh anonymous zeroing must precede PTE/wake publication"
+            );
+        }
     }
 }
 
@@ -1108,7 +2721,7 @@ fn validate_new_view<const VIEWS: usize>(
         // epoch 是内核分配的 AS-local 事实，安装输入必须为 0（不可自选）。
         return Err(KernelStatus::InvalidDescriptor);
     }
-    if view.max_perms.is_empty() {
+    if view.max_perms.is_empty() || (view.max_perms.write && !view.max_perms.read) {
         return Err(KernelStatus::InvalidDescriptor);
     }
     if view.max_perms.is_wx() {
@@ -1117,7 +2730,7 @@ fn validate_new_view<const VIEWS: usize>(
     if view.max_perms.execute && !view.code_sealed {
         return Err(KernelStatus::OperationDenied);
     }
-    if view.code_sealed && view.kind != MappingObjectKind::SealedPackage {
+    if view.code_sealed && (view.kind != MappingObjectKind::SealedPackage || view.max_perms.write) {
         return Err(KernelStatus::InvalidDescriptor);
     }
     if view.share == PageShareMode::ReadBorrowed && view.max_perms.write {
@@ -1130,7 +2743,15 @@ fn validate_new_view<const VIEWS: usize>(
     {
         return Err(KernelStatus::InvalidDescriptor);
     }
-    if view.object.generation == 0 || view.workspace.raw() == 0 {
+    let object_pages = view.size / PAGE_SIZE;
+    if view.object.generation == 0
+        || view.object_page_base.checked_add(object_pages).is_none()
+        || view.security_scope.raw() == 0
+        || view.workspace.raw() == 0
+        || view.charge_owner.user.raw() == 0
+        || view.charge_owner.workspace != view.workspace
+        || view.charge_owner.package_instance.raw() == 0
+    {
         return Err(KernelStatus::InvalidDescriptor);
     }
     let end = view.base + view.size; // validate_page_range 已证明无溢出
@@ -1160,33 +2781,36 @@ fn locate_view<const VIEWS: usize>(
     })
 }
 
-/// InstallPage 的内核机械校验（§2.19.7）：resident 与视图精确一致、exact
-/// fault page 绑定、FinalPermissions 不超过天花板、W+X 永禁、X 只来自
-/// sealed executable。
+/// InstallPage 的纯描述校验（§2.19.7）：exact fault page 绑定、
+/// FinalPermissions 不超过天花板、W+X 永禁、X 只来自 sealed executable。
+/// ResidentPageHandle 的 MAC/live generation/claims/`gpa` 校验只允许发生在
+/// [`FaultInstallCommit::prepare_install`]，这里绝不把句柄内字段当权威。
 fn validate_install(
     view: &KernelMappingView,
     fault_page: u64,
+    fault_access: AccessKind,
     install: &InstallPage,
 ) -> Result<(), KernelStatus> {
-    if install.resident.object != view.object
-        || install.resident.workspace != view.workspace
-        || install.resident.share != view.share
-    {
-        return Err(KernelStatus::OperationDenied);
-    }
     // exact fault page 绑定：page index 必须等于本 fault 页在视图内的偏移。
     let offset = fault_page
         .checked_sub(view.base)
         .ok_or(KernelStatus::OperationDenied)?;
-    let page_index = offset / PAGE_SIZE;
+    let page_index = view
+        .object_page_base
+        .checked_add(offset / PAGE_SIZE)
+        .ok_or(KernelStatus::InvalidDescriptor)?;
     if page_index != install.object_page_index {
         return Err(KernelStatus::OperationDenied);
     }
     let final_permissions = install.final_permissions;
-    if final_permissions.is_empty() {
+    if final_permissions.is_empty() || (final_permissions.write && !final_permissions.read) {
         return Err(KernelStatus::InvalidDescriptor);
     }
     if final_permissions.is_wx() {
+        return Err(KernelStatus::OperationDenied);
+    }
+    if !final_permissions.allows(fault_access) {
+        // 不解决本次 access 的“安装”会制造无界重复 fault loop。
         return Err(KernelStatus::OperationDenied);
     }
     let max = view.max_perms;
@@ -1202,14 +2826,42 @@ fn validate_install(
     if view.share == PageShareMode::ReadBorrowed && final_permissions.write {
         return Err(KernelStatus::OperationDenied);
     }
+    // Opaque handle 不回显 source。这里只固定 materialization 与 view kind 的
+    // 组合；live source/claims/MAC 必须由 FaultInstallCommit 内的 page
+    // authority 解析后重查。
+    if install.materialization == PageMaterialization::FreshAnonymousZero
+        && !matches!(
+            view.kind,
+            MappingObjectKind::Anonymous | MappingObjectKind::Stack
+        )
+    {
+        return Err(KernelStatus::OperationDenied);
+    }
     Ok(())
 }
 
-/// 槽代际推进（与其余 arena 的 recycle 一致）：耗尽即 Retired，不回绕。
-fn recycle_fault_slot(generation: u32) -> FaultWaitSlot {
-    match generation.checked_add(1) {
-        Some(next_generation) => FaultWaitSlot::Idle { next_generation },
-        None => FaultWaitSlot::Retired,
+/// D90 释放后的双代际推进：Thread slot 与 fault one-shot 任一代际无法继续，
+/// 整个 FaultWait 槽即退休，不回绕复用旧 reply authenticator。
+fn released_fault_slot(thread_generation: u32, next_fault_generation: u32) -> FaultWaitSlot {
+    match thread_generation.checked_add(1) {
+        Some(next_thread_generation) if next_fault_generation != u32::MAX => FaultWaitSlot::Idle {
+            next_thread_generation,
+            next_fault_generation,
+        },
+        _ => FaultWaitSlot::Retired {
+            last_thread_generation: thread_generation,
+        },
+    }
+}
+
+fn released_fault_slot_after_fault(thread_generation: u32, fault_generation: u32) -> FaultWaitSlot {
+    match fault_generation.checked_add(1) {
+        Some(next_fault_generation) => {
+            released_fault_slot(thread_generation, next_fault_generation)
+        }
+        None => FaultWaitSlot::Retired {
+            last_thread_generation: thread_generation,
+        },
     }
 }
 
@@ -1253,6 +2905,7 @@ mod tests {
                 slot: 7,
                 generation: 1,
             },
+            object_page_base: 0,
             kind: MappingObjectKind::SealedPackage,
             max_perms: MappingViewPerms {
                 read: true,
@@ -1261,7 +2914,9 @@ mod tests {
             },
             code_sealed: true,
             share: PageShareMode::Private,
+            security_scope: SecurityScopeId::new(70).unwrap(),
             workspace: WorkspaceId::new(20).unwrap(),
+            charge_owner: charge_owner(),
             state: MappingViewState::Active,
         }
     }
@@ -1276,6 +2931,7 @@ mod tests {
                 slot: 8,
                 generation: 1,
             },
+            object_page_base: 0,
             kind: MappingObjectKind::Stack,
             max_perms: MappingViewPerms {
                 read: true,
@@ -1284,13 +2940,15 @@ mod tests {
             },
             code_sealed: false,
             share: PageShareMode::Private,
+            security_scope: SecurityScopeId::new(70).unwrap(),
             workspace: WorkspaceId::new(20).unwrap(),
+            charge_owner: charge_owner(),
             state: MappingViewState::Active,
         }
     }
 
     fn registered() -> FaultAuthority {
-        let mut authority = FaultAuthority::new();
+        let mut authority = FaultAuthority::new(FaultCapabilityKey::for_test());
         authority
             .install_address_space(space_id(), binding(), &[code_view(), stack_view()])
             .unwrap();
@@ -1315,7 +2973,7 @@ mod tests {
 
     #[test]
     fn install_rejects_malformed_binding() {
-        let mut authority = FaultAuthority::new();
+        let mut authority = FaultAuthority::new(FaultCapabilityKey::for_test());
         // 归属 AS 与 seal 事实不一致。
         let mut wrong = binding();
         wrong.address_space = AddressSpaceId::new(1, 1).unwrap();
@@ -1364,10 +3022,18 @@ mod tests {
             ),
             Err(KernelStatus::AlreadyCompleted)
         );
-        // 新 generation 复用：旧 AS 已结清，重置成功。
+        // 没有 pending fault 也不能把仍注册的旧 AS 当成已结清。
         let next = AddressSpaceId::new(0, 2).unwrap();
         let mut next_binding = binding();
         next_binding.address_space = next;
+        assert_eq!(
+            authority.install_address_space(next, next_binding, &[code_view()]),
+            Err(KernelStatus::OperationDenied)
+        );
+        // exact D90 顺序：freeze -> FaultWait 全解绑（本例没有 thread）-> release，
+        // 随后才允许 exact 下一 generation 安装。
+        authority.freeze_address_space(space_id()).unwrap();
+        authority.release_address_space(space_id()).unwrap();
         assert!(authority
             .install_address_space(next, next_binding, &[code_view()])
             .is_ok());
@@ -1378,8 +3044,46 @@ mod tests {
     }
 
     #[test]
+    fn address_space_release_requires_freeze_and_all_fault_waits_unbound() {
+        let mut authority = registered();
+        let thread = thread_key();
+        authority
+            .bind_thread(thread, process_ref(), epoch(), space_id(), origin())
+            .unwrap();
+
+        assert_eq!(
+            authority.release_address_space(space_id()),
+            Err(KernelStatus::OperationDenied)
+        );
+        authority.freeze_address_space(space_id()).unwrap();
+        assert_eq!(
+            authority.release_address_space(space_id()),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(authority.release_thread(thread), Ok(None));
+        assert_eq!(authority.release_address_space(space_id()), Ok(()));
+        assert_eq!(
+            authority.address_space_fault_phase(space_id()),
+            Err(KernelStatus::StaleHandle)
+        );
+    }
+
+    #[test]
+    fn pager_death_blocks_new_mapping_views() {
+        let mut authority = registered();
+        authority.pager_died(space_id()).unwrap();
+        let mut extra = stack_view();
+        extra.mapping = MappingId::new(300).unwrap();
+        extra.base = 0x0000_4200_0000;
+        assert_eq!(
+            authority.install_view(space_id(), extra),
+            Err(KernelStatus::OperationDenied)
+        );
+    }
+
+    #[test]
     fn install_rejects_malformed_views() {
-        let mut authority = FaultAuthority::new();
+        let mut authority = FaultAuthority::new(FaultCapabilityKey::for_test());
         // 零长度。
         let mut view = code_view();
         view.size = 0;
@@ -1401,6 +3105,14 @@ mod tests {
             authority.install_address_space(space_id(), binding(), &[view]),
             Err(KernelStatus::OperationDenied)
         );
+        // seal 是不可写状态，不是只要撤掉 X 就能恢复 W 的标签。
+        let mut view = code_view();
+        view.max_perms.execute = false;
+        view.max_perms.write = true;
+        assert_eq!(
+            authority.install_address_space(space_id(), binding(), &[view]),
+            Err(KernelStatus::InvalidDescriptor)
+        );
         // 空权限。
         let mut view = code_view();
         view.max_perms = MappingViewPerms {
@@ -1408,6 +3120,13 @@ mod tests {
             write: false,
             execute: false,
         };
+        assert_eq!(
+            authority.install_address_space(space_id(), binding(), &[view]),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        // Sv39 W=1,R=0 是保留 leaf 编码，不能进入 pager 视图。
+        let mut view = stack_view();
+        view.max_perms.read = false;
         assert_eq!(
             authority.install_address_space(space_id(), binding(), &[view]),
             Err(KernelStatus::InvalidDescriptor)
@@ -1462,10 +3181,55 @@ mod tests {
             authority.install_address_space(space_id(), binding(), &[view]),
             Err(KernelStatus::InvalidDescriptor)
         );
+        // object page range 也必须 checked，不能在 GVA range 合法时绕回。
+        let mut view = code_view();
+        view.object_page_base = u64::MAX;
+        assert_eq!(
+            authority.install_address_space(space_id(), binding(), &[view]),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        // charge identity 必须属于同一 workspace；否则 fault reply 可把页费
+        // 转嫁到另一个 workspace。
+        let mut view = code_view();
+        view.charge_owner.workspace = WorkspaceId::new(21).unwrap();
+        assert_eq!(
+            authority.install_address_space(space_id(), binding(), &[view]),
+            Err(KernelStatus::InvalidDescriptor)
+        );
         // 失败不留半安装。
         assert_eq!(
             authority.address_space_fault_phase(space_id()),
             Err(KernelStatus::StaleHandle)
+        );
+    }
+
+    #[test]
+    fn initial_mapping_record_projects_one_exact_fault_view() {
+        let layout = crate::lifecycle::testutil::fixture_layout(
+            crate::lifecycle::LaunchOperationId::new(50).unwrap(),
+            crate::lifecycle::AssemblyRevision::new(60).unwrap(),
+        );
+        let record = layout.mappings[0].expect("fixture entry record");
+        let view = KernelMappingView::from_initial_record(record, MappingViewState::Active);
+        assert_eq!(view.mapping, record.id);
+        assert_eq!(view.epoch, 0);
+        assert_eq!(view.object, record.binding.object);
+        assert_eq!(view.object_page_base, record.binding.object_page_base);
+        assert_eq!(view.kind, record.binding.kind);
+        assert_eq!(view.share, record.binding.share);
+        assert_eq!(view.security_scope, record.binding.security_scope);
+        assert_eq!(view.workspace, record.binding.workspace);
+        assert_eq!(view.charge_owner, record.charge_owner);
+
+        let mut authority = FaultAuthority::new(FaultCapabilityKey::for_test());
+        authority
+            .install_address_space(space_id(), binding(), &[view])
+            .unwrap();
+        let mut expected = view;
+        expected.epoch = 1;
+        assert_eq!(
+            authority.classify_fault(space_id(), record.base, AccessKind::Execute),
+            Ok(expected)
         );
     }
 
@@ -1553,7 +3317,7 @@ mod tests {
         // Reserved 视图同样可命中（stack 增长带由 MM 决定 commit）。
         let mut reserved = stack_view();
         reserved.state = MappingViewState::Reserved;
-        let mut authority = FaultAuthority::new();
+        let mut authority = FaultAuthority::new(FaultCapabilityKey::for_test());
         authority
             .install_address_space(space_id(), binding(), &[reserved])
             .unwrap();
@@ -1596,6 +3360,14 @@ mod tests {
         }
     }
 
+    fn charge_owner() -> ChargeOwner {
+        ChargeOwner {
+            user: UserId::new(10).unwrap(),
+            workspace: WorkspaceId::new(20).unwrap(),
+            package_instance: PackageInstanceId::new(30).unwrap(),
+        }
+    }
+
     fn process_ref() -> ObjectRef {
         ObjectRef::new(HandleType::Process, 0, 1).unwrap()
     }
@@ -1614,15 +3386,78 @@ mod tests {
             .unwrap();
     }
 
-    fn resident(object_slot: u32) -> ResidentPageRef {
-        ResidentPageRef {
-            object: MemoryObjectId {
+    fn resident_with(
+        object_slot: u32,
+        object_page_index: u64,
+        share: PageShareMode,
+        workspace: WorkspaceId,
+    ) -> ResidentPageHandle {
+        resident_with_scope(
+            object_slot,
+            object_page_index,
+            share,
+            SecurityScopeId::new(70).unwrap(),
+            workspace,
+        )
+    }
+
+    fn resident_with_scope(
+        object_slot: u32,
+        object_page_index: u64,
+        share: PageShareMode,
+        security_scope: SecurityScopeId,
+        workspace: WorkspaceId,
+    ) -> ResidentPageHandle {
+        resident_from_source(
+            object_slot,
+            object_page_index,
+            share,
+            security_scope,
+            workspace,
+            ResidentPageSource::VerifiedImmutable,
+        )
+    }
+
+    fn resident_from_source(
+        object_slot: u32,
+        object_page_index: u64,
+        share: PageShareMode,
+        security_scope: SecurityScopeId,
+        workspace: WorkspaceId,
+        source: ResidentPageSource,
+    ) -> ResidentPageHandle {
+        ResidentPageHandle::for_test(
+            object_slot,
+            MemoryObjectId {
                 slot: object_slot,
                 generation: 1,
             },
-            share: PageShareMode::Private,
-            workspace: WorkspaceId::new(20).unwrap(),
-        }
+            object_page_index,
+            share,
+            security_scope,
+            workspace,
+            source,
+        )
+    }
+
+    fn resident(object_slot: u32, object_page_index: u64) -> ResidentPageHandle {
+        resident_with(
+            object_slot,
+            object_page_index,
+            PageShareMode::Private,
+            WorkspaceId::new(20).unwrap(),
+        )
+    }
+
+    fn fresh_anonymous_resident(object_slot: u32, object_page_index: u64) -> ResidentPageHandle {
+        resident_from_source(
+            object_slot,
+            object_page_index,
+            PageShareMode::Private,
+            SecurityScopeId::new(70).unwrap(),
+            WorkspaceId::new(20).unwrap(),
+            ResidentPageSource::FreshExclusiveUninitialized,
+        )
     }
 
     fn install_code(page_index: u64) -> FaultReplyResult {
@@ -1630,7 +3465,8 @@ mod tests {
             object_page_index: page_index,
             final_permissions: code_view().max_perms,
             expected_mapping_epoch: 1,
-            resident: resident(7),
+            materialization: PageMaterialization::ExistingResident,
+            resident: resident(7, page_index),
         })
     }
 
@@ -1639,8 +3475,359 @@ mod tests {
             object_page_index: page_index,
             final_permissions: stack_view().max_perms,
             expected_mapping_epoch: 2,
-            resident: resident(8),
+            materialization: PageMaterialization::FreshAnonymousZero,
+            resident: fresh_anonymous_resident(8, page_index),
         })
+    }
+
+    fn resident_request(
+        resident: ResidentPageHandle,
+        view: KernelMappingView,
+        mapping_epoch: u32,
+        fault_page_gva: u64,
+        object_page_index: u64,
+        materialization: PageMaterialization,
+    ) -> FaultInstallRequest {
+        FaultInstallRequest {
+            thread: ObjectRef::new(HandleType::Thread, 0, 1).unwrap(),
+            address_space: space_id(),
+            mapping: view.mapping,
+            mapping_epoch,
+            fault_page_gva,
+            object_page_index,
+            final_permissions: view.max_perms,
+            materialization,
+            resident,
+            expected_object: view.object,
+            expected_object_kind: view.kind,
+            expected_share: view.share,
+            expected_security_scope: view.security_scope,
+            expected_workspace: view.workspace,
+            charge_owner: view.charge_owner,
+        }
+    }
+
+    fn resident_attachment(request: &FaultInstallRequest) -> ResidentAttachment {
+        ResidentAttachment {
+            address_space: request.address_space,
+            mapping: request.mapping,
+            mapping_epoch: request.mapping_epoch,
+            gva: request.fault_page_gva,
+            charge_owner: request.charge_owner,
+        }
+    }
+
+    #[test]
+    fn resident_authority_consumes_fresh_handle_and_binds_private_owner() {
+        let mut pages: ResidentPageAuthority<2, 2> =
+            ResidentPageAuthority::new(ResidentCapabilityKey::for_test());
+        let view = stack_view();
+        let receipt = ResidentBackingReceipt::from_hivebase(
+            view.workspace,
+            WorkspaceResourceIdentity::new(1, 1).unwrap(),
+            0x0000_0002_0000_0000,
+            ResidentPageSource::FreshExclusiveUninitialized,
+            41,
+        )
+        .unwrap();
+        let (resolved, fresh) = pages
+            .register_backing(
+                receipt,
+                view.object,
+                view.object_page_base,
+                view.share,
+                view.security_scope,
+            )
+            .unwrap();
+        let page = resolved.resident_id();
+        assert_eq!(pages.backing_operation(page), Some(41));
+        let request = resident_request(
+            fresh,
+            view,
+            2,
+            STACK_BASE,
+            0,
+            PageMaterialization::FreshAnonymousZero,
+        );
+        let record = MappingRecord {
+            id: view.mapping,
+            generation: 2,
+            binding: crate::lifecycle::MappingObjectBinding {
+                object: view.object,
+                object_page_base: view.object_page_base,
+                kind: view.kind,
+                share: view.share,
+                security_scope: view.security_scope,
+                workspace: view.workspace,
+            },
+            charge_owner: view.charge_owner,
+            read: true,
+            write: true,
+            execute: false,
+            code_sealed: false,
+            base: STACK_BASE,
+            size: PAGE,
+            initial_population: crate::lifecycle::InitialMappingPopulation::DownwardStack {
+                committed_size: PAGE,
+            },
+            alignment: 16,
+            guard_low_size: PAGE,
+            guard_high_size: PAGE,
+        };
+        let attachment = resident_attachment(&request);
+        let prepared = pages
+            .prepare_initial_install(resolved, space_id(), record, STACK_BASE)
+            .unwrap();
+        assert!(prepared.requires_zero());
+        assert_eq!(prepared.resolved().resident_id(), page);
+        assert!(matches!(
+            pages.prepare_fault_install(&request),
+            Err(KernelStatus::AlreadyCompleted)
+        ));
+        assert!(matches!(
+            pages.authorize_install(page),
+            Err(KernelStatus::StaleHandle)
+        ));
+        pages.abort_fault_install(prepared);
+        let mut cross_object = record;
+        cross_object.binding.object.slot += 1;
+        assert!(matches!(
+            pages.prepare_initial_install(resolved, space_id(), cross_object, STACK_BASE),
+            Err(KernelStatus::OperationDenied)
+        ));
+        let prepared = pages
+            .prepare_initial_install(resolved, space_id(), record, STACK_BASE)
+            .unwrap();
+        assert_eq!(pages.commit_fault_install(prepared).resident_id(), page);
+        assert_eq!(
+            pages.source(page),
+            Some(ResidentPageSource::OwnedInitialized)
+        );
+        assert_eq!(pages.attachment_count(page), 1);
+
+        // 成功 install 同时改变 source 并推进 authorization epoch：旧 fresh
+        // handle 无法作为 fresh 或 existing 重放。
+        assert!(matches!(
+            pages.prepare_fault_install(&request),
+            Err(KernelStatus::OperationDenied)
+        ));
+        assert!(matches!(
+            pages.prepare_release_at(page, AddressSpaceId::new(1, 1).unwrap(), attachment.gva),
+            Err(KernelStatus::OperationDenied)
+        ));
+        assert!(matches!(
+            pages.prepare_release_at(page, attachment.address_space, attachment.gva + PAGE),
+            Err(KernelStatus::OperationDenied)
+        ));
+        let release = pages
+            .prepare_release_at(page, attachment.address_space, attachment.gva)
+            .unwrap();
+        pages.commit_release(release);
+        assert_eq!(pages.attachment_count(page), 0);
+
+        // 同一 private owner 可以用新 authorization 重装既有 bytes。
+        let initialized = pages.authorize_install(page).unwrap();
+        let existing = resident_request(
+            initialized,
+            view,
+            2,
+            STACK_BASE,
+            0,
+            PageMaterialization::ExistingResident,
+        );
+        let prepared = pages.prepare_fault_install(&existing).unwrap();
+        assert!(!prepared.requires_zero());
+        pages.commit_fault_install(prepared);
+        let existing_attachment = resident_attachment(&existing);
+        let release = pages
+            .prepare_release_at(
+                page,
+                existing_attachment.address_space,
+                existing_attachment.gva,
+            )
+            .unwrap();
+        pages.commit_release(release);
+
+        // Private owner 在首次发布时绑定 exact AddressSpace generation；即使
+        // attachment 已释放，也不能把同一未 scrub 页交给另一个 AS。
+        let mut foreign = existing;
+        foreign.resident = pages.authorize_install(page).unwrap();
+        foreign.address_space = AddressSpaceId::new(1, 1).unwrap();
+        assert!(matches!(
+            pages.prepare_fault_install(&foreign),
+            Err(KernelStatus::OperationDenied)
+        ));
+
+        // 尚有 attachment 时不能回收；全部释放后也必须出示绑定 exact page
+        // generation/旧 backing operation 的 scrub receipt。
+        let reinstalled = pages.authorize_install(page).unwrap();
+        let reinstalled = resident_request(
+            reinstalled,
+            view,
+            2,
+            STACK_BASE,
+            0,
+            PageMaterialization::ExistingResident,
+        );
+        let prepared = pages.prepare_fault_install(&reinstalled).unwrap();
+        pages.commit_fault_install(prepared);
+        let scrubbed = ScrubbedResidentReceipt::from_hivebase(page, 41).unwrap();
+        assert!(matches!(
+            pages.prepare_recycle(page, scrubbed),
+            Err(KernelStatus::OperationDenied)
+        ));
+        let reinstalled_attachment = resident_attachment(&reinstalled);
+        let release = pages
+            .prepare_release_at(
+                page,
+                reinstalled_attachment.address_space,
+                reinstalled_attachment.gva,
+            )
+            .unwrap();
+        pages.commit_release(release);
+        let wrong_operation = ScrubbedResidentReceipt::from_hivebase(page, 42).unwrap();
+        assert!(matches!(
+            pages.prepare_recycle(page, wrong_operation),
+            Err(KernelStatus::OperationDenied)
+        ));
+        let recycle = pages.prepare_recycle(page, scrubbed).unwrap();
+        pages.commit_recycle(recycle);
+        assert!(matches!(
+            pages.authorize_install(page),
+            Err(KernelStatus::StaleHandle)
+        ));
+
+        // 同一物理 backing 可在 HiveBase 重新授权后复用，但 resident identity
+        // generation 必须推进；旧 page id 与旧 handle 都不能 ABA 复活。
+        let replacement = ResidentBackingReceipt::from_hivebase(
+            view.workspace,
+            WorkspaceResourceIdentity::new(1, 1).unwrap(),
+            0x0000_0002_0000_0000,
+            ResidentPageSource::FreshExclusiveUninitialized,
+            43,
+        )
+        .unwrap();
+        let (replacement, _) = pages
+            .register_backing(
+                replacement,
+                view.object,
+                view.object_page_base,
+                view.share,
+                view.security_scope,
+            )
+            .unwrap();
+        let replacement_page = replacement.resident_id();
+        assert_ne!(replacement_page, page);
+        assert!(matches!(
+            pages.prepare_fault_install(&foreign),
+            Err(KernelStatus::OperationDenied | KernelStatus::StaleHandle)
+        ));
+    }
+
+    #[test]
+    fn resident_authority_rejects_forgery_cross_claims_and_attachment_exhaustion() {
+        let mut pages: ResidentPageAuthority<2, 2> =
+            ResidentPageAuthority::new(ResidentCapabilityKey::for_test());
+        let mut view = code_view();
+        view.share = PageShareMode::ReadBorrowed;
+        let receipt = ResidentBackingReceipt::from_hivebase(
+            view.workspace,
+            WorkspaceResourceIdentity::new(1, 1).unwrap(),
+            0x0000_0002_0000_1000,
+            ResidentPageSource::VerifiedImmutable,
+            42,
+        )
+        .unwrap();
+        let (resolved, handle) = pages
+            .register_backing(receipt, view.object, 0, view.share, view.security_scope)
+            .unwrap();
+        let page = resolved.resident_id();
+        let request = resident_request(
+            handle,
+            view,
+            1,
+            CODE_BASE,
+            0,
+            PageMaterialization::ExistingResident,
+        );
+
+        let mut forged = request;
+        forged.resident.authenticator[0] ^= 1;
+        assert!(matches!(
+            pages.prepare_fault_install(&forged),
+            Err(KernelStatus::OperationDenied)
+        ));
+        let mut cross_object = request;
+        cross_object.expected_object.slot += 1;
+        assert!(matches!(
+            pages.prepare_fault_install(&cross_object),
+            Err(KernelStatus::OperationDenied)
+        ));
+        let mut cross_charge = request;
+        cross_charge.charge_owner.workspace = WorkspaceId::new(21).unwrap();
+        assert!(matches!(
+            pages.prepare_fault_install(&cross_charge),
+            Err(KernelStatus::OperationDenied)
+        ));
+        let mut writable = request;
+        writable.final_permissions.write = true;
+        writable.final_permissions.execute = false;
+        assert!(matches!(
+            pages.prepare_fault_install(&writable),
+            Err(KernelStatus::OperationDenied)
+        ));
+
+        let first = pages.prepare_fault_install(&request).unwrap();
+        pages.commit_fault_install(first);
+        assert_eq!(pages.attachment_count(page), 1);
+        let mut duplicate_pte = request;
+        duplicate_pte.resident = pages.authorize_install(page).unwrap();
+        duplicate_pte.mapping = MappingId::new(103).unwrap();
+        assert!(matches!(
+            pages.prepare_fault_install(&duplicate_pte),
+            Err(KernelStatus::OperationDenied)
+        ));
+        let second_handle = pages.authorize_install(page).unwrap();
+        let mut second = request;
+        second.resident = second_handle;
+        second.address_space = AddressSpaceId::new(1, 1).unwrap();
+        second.mapping = MappingId::new(101).unwrap();
+        second.fault_page_gva += PAGE;
+        let second = pages.prepare_fault_install(&second).unwrap();
+        pages.commit_fault_install(second);
+        assert_eq!(pages.attachment_count(page), 2);
+        let mut third = request;
+        third.resident = pages.authorize_install(page).unwrap();
+        third.address_space = AddressSpaceId::new(1, 2).unwrap();
+        third.mapping = MappingId::new(102).unwrap();
+        third.fault_page_gva += 2 * PAGE;
+        assert!(matches!(
+            pages.prepare_fault_install(&third),
+            Err(KernelStatus::ResourceExhausted)
+        ));
+
+        // 同一 live backing 不能经第二张 gateway receipt 获得另一个 page identity。
+        let duplicate = ResidentBackingReceipt::from_hivebase(
+            view.workspace,
+            WorkspaceResourceIdentity::new(1, 1).unwrap(),
+            0x0000_0002_0000_1000,
+            ResidentPageSource::VerifiedImmutable,
+            43,
+        )
+        .unwrap();
+        assert!(matches!(
+            pages.register_backing(
+                duplicate,
+                MemoryObjectId {
+                    slot: 9,
+                    generation: 1,
+                },
+                0,
+                PageShareMode::ReadBorrowed,
+                view.security_scope,
+            ),
+            Err(KernelStatus::OperationDenied)
+        ));
     }
 
     fn dispatched_code(authority: &mut FaultAuthority, thread: ThreadKey) -> FaultContext {
@@ -1654,6 +3841,20 @@ mod tests {
         ) {
             DispatchDecision::Dispatched(context) => context,
             other => panic!("expected dispatch, got {other:?}"),
+        }
+    }
+
+    fn dispatched_stack(authority: &mut FaultAuthority, thread: ThreadKey) -> FaultContext {
+        match authority.dispatch_fault(
+            thread,
+            STACK_BASE + PAGE,
+            0x5678,
+            AccessKind::Write,
+            FaultKind::NotPresent,
+            false,
+        ) {
+            DispatchDecision::Dispatched(context) => context,
+            other => panic!("expected dispatched stack fault, got {other:?}"),
         }
     }
 
@@ -1684,14 +3885,16 @@ mod tests {
         assert_eq!(context.access, AccessKind::Execute);
         assert_eq!(context.kind, FaultKind::NotPresent);
         assert_eq!(context.origin, origin());
+        assert_eq!(context.charge_owner, charge_owner());
         assert_eq!(
-            context.charge_owner,
-            ChargeOwner {
-                workspace: WorkspaceId::new(20).unwrap(),
-                package_instance: PackageInstanceId::new(30).unwrap(),
-            }
+            context.reply,
+            FaultReplyHandle::from_fault(
+                FaultCapabilityKey::for_test(),
+                context.fault,
+                binding().pager,
+                space_id(),
+            )
         );
-        assert_eq!(context.reply, FaultReplyHandle::from_fault(context.fault));
         // FaultWait 占用 + AS budget 对账。
         assert_eq!(
             authority.fault_state(thread_key()),
@@ -1807,7 +4010,7 @@ mod tests {
     fn reserved_view_dispatch_allowed() {
         let mut reserved = stack_view();
         reserved.state = MappingViewState::Reserved;
-        let mut authority = FaultAuthority::new();
+        let mut authority = FaultAuthority::new(FaultCapabilityKey::for_test());
         authority
             .install_address_space(space_id(), binding(), &[reserved])
             .unwrap();
@@ -1872,7 +4075,7 @@ mod tests {
 
     #[test]
     fn per_thread_zero_policy_is_fail_closed() {
-        let mut authority = FaultAuthority::new();
+        let mut authority = FaultAuthority::new(FaultCapabilityKey::for_test());
         let mut closed = binding();
         closed.budget.per_thread = 0;
         authority
@@ -1897,7 +4100,7 @@ mod tests {
     /// 进程违规归因成资源耗尽）。
     #[test]
     fn violations_precede_budget_regardless_of_exhaustion() {
-        let mut authority = FaultAuthority::new();
+        let mut authority = FaultAuthority::new(FaultCapabilityKey::for_test());
         let mut tight = binding();
         tight.budget.per_thread = 0; // budget fail-closed
         authority
@@ -1992,7 +4195,8 @@ mod tests {
             authority.reply_fault(
                 FaultReplyHandle {
                     slot: 0,
-                    generation: 99
+                    generation: 99,
+                    authenticator: [0; 16],
                 },
                 install_code(1)
             ),
@@ -2002,7 +4206,8 @@ mod tests {
             authority.reply_fault(
                 FaultReplyHandle {
                     slot: 9,
-                    generation: 1
+                    generation: 1,
+                    authenticator: [0; 16],
                 },
                 install_code(1)
             ),
@@ -2040,6 +4245,115 @@ mod tests {
         assert_eq!(authority.address_space_pending(space_id()), Ok(0));
     }
 
+    #[derive(Default)]
+    struct RecordingInstallGate {
+        fail_prepare: bool,
+        phase: u8,
+        request: Option<FaultInstallRequest>,
+    }
+
+    impl FaultInstallCommit for RecordingInstallGate {
+        type Prepared = FaultInstallRequest;
+
+        fn prepare_install(
+            &mut self,
+            request: FaultInstallRequest,
+        ) -> Result<Self::Prepared, KernelStatus> {
+            assert_eq!(self.phase, 0);
+            if self.fail_prepare {
+                return Err(KernelStatus::ResourceExhausted);
+            }
+            if !test_resident_handle_matches(&request) {
+                return Err(KernelStatus::OperationDenied);
+            }
+            self.request = Some(request);
+            self.phase = 1;
+            Ok(request)
+        }
+
+        fn commit_install(&mut self, prepared: Self::Prepared) {
+            assert_eq!(self.phase, 1);
+            assert_eq!(self.request, Some(prepared));
+            self.phase = 2;
+        }
+
+        fn publish_terminal(&mut self, thread: ObjectRef, outcome: FaultReplyOutcome) {
+            assert_eq!(self.phase, 2, "wake must be published after PTE commit");
+            assert_eq!(thread.kind, HandleType::Thread);
+            assert_eq!(outcome, FaultReplyOutcome::Installed);
+            self.phase = 3;
+        }
+    }
+
+    #[test]
+    fn reply_capability_and_install_commit_are_one_atomic_authorized_gate() {
+        let mut authority = registered();
+        bind(&mut authority, thread_key());
+        let context = dispatched_code(&mut authority, thread_key());
+
+        // exact pager identity is part of authority; possession of copied bits alone
+        // does not authorize another process.
+        let foreign = ObjectRef::new(HandleType::Process, 3, 1).unwrap();
+        let mut gate = RecordingInstallGate::default();
+        assert_eq!(
+            authority.reply_fault_authorized(foreign, context.reply, install_code(1), &mut gate,),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(gate.phase, 0);
+        assert_eq!(
+            authority.fault_state(thread_key()),
+            Ok(FaultWaitPhase::Pending)
+        );
+
+        // Guessing slot/generation but changing the MAC is equally effect-free.
+        let mut forged = context.reply;
+        forged.authenticator[0] ^= 1;
+        assert_eq!(
+            authority.reply_fault_authorized(binding().pager, forged, install_code(1), &mut gate,),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(authority.address_space_pending(space_id()), Ok(1));
+
+        // Any fallible page/PTE/charge preflight occurs before FaultWait terminalization.
+        gate.fail_prepare = true;
+        assert_eq!(
+            authority.reply_fault_authorized(
+                binding().pager,
+                context.reply,
+                install_code(1),
+                &mut gate,
+            ),
+            Err(KernelStatus::ResourceExhausted)
+        );
+        assert_eq!(
+            authority.fault_state(thread_key()),
+            Ok(FaultWaitPhase::Pending)
+        );
+        assert_eq!(authority.address_space_pending(space_id()), Ok(1));
+
+        gate.fail_prepare = false;
+        assert_eq!(
+            authority.reply_fault_authorized(
+                binding().pager,
+                context.reply,
+                install_code(1),
+                &mut gate,
+            ),
+            Ok(FaultReplyOutcome::Installed)
+        );
+        assert_eq!(gate.phase, 3);
+        let request = gate.request.unwrap();
+        assert_eq!(request.address_space, space_id());
+        assert_eq!(request.mapping, MappingId::new(100).unwrap());
+        assert_eq!(request.fault_page_gva, CODE_BASE + PAGE);
+        assert_eq!(
+            request.materialization,
+            PageMaterialization::ExistingResident
+        );
+        assert_eq!(request.charge_owner, charge_owner());
+        assert_eq!(authority.address_space_pending(space_id()), Ok(0));
+    }
+
     #[test]
     fn install_reply_enforces_view_and_page_binding() {
         let mut authority = registered();
@@ -2050,10 +4364,7 @@ mod tests {
         let FaultReplyResult::Install(page) = &mut wrong_object else {
             unreachable!()
         };
-        page.resident.object = MemoryObjectId {
-            slot: 9,
-            generation: 1,
-        };
+        page.resident = resident(9, 1);
         assert_eq!(
             authority.reply_fault(handle, wrong_object),
             Err(KernelStatus::OperationDenied)
@@ -2063,7 +4374,7 @@ mod tests {
         let FaultReplyResult::Install(page) = &mut wrong_workspace else {
             unreachable!()
         };
-        page.resident.workspace = WorkspaceId::new(99).unwrap();
+        page.resident = resident_with(7, 1, PageShareMode::Private, WorkspaceId::new(99).unwrap());
         assert_eq!(
             authority.reply_fault(handle, wrong_workspace),
             Err(KernelStatus::OperationDenied)
@@ -2073,9 +4384,40 @@ mod tests {
         let FaultReplyResult::Install(page) = &mut wrong_share else {
             unreachable!()
         };
-        page.resident.share = PageShareMode::ReadBorrowed;
+        page.resident = resident_with(
+            7,
+            1,
+            PageShareMode::ReadBorrowed,
+            WorkspaceId::new(20).unwrap(),
+        );
         assert_eq!(
             authority.reply_fault(handle, wrong_share),
+            Err(KernelStatus::OperationDenied)
+        );
+        // security scope 不一致；workspace 相同也不得代替 exact scope。
+        let mut wrong_scope = install_code(1);
+        let FaultReplyResult::Install(page) = &mut wrong_scope else {
+            unreachable!()
+        };
+        page.resident = resident_with_scope(
+            7,
+            1,
+            PageShareMode::Private,
+            SecurityScopeId::new(71).unwrap(),
+            WorkspaceId::new(20).unwrap(),
+        );
+        assert_eq!(
+            authority.reply_fault(handle, wrong_scope),
+            Err(KernelStatus::OperationDenied)
+        );
+        // 同一 MemoryObject 的另一页 capability 也不能替换当前 object page。
+        let mut wrong_resident_page = install_code(1);
+        let FaultReplyResult::Install(page) = &mut wrong_resident_page else {
+            unreachable!()
+        };
+        page.resident = resident(7, 2);
+        assert_eq!(
+            authority.reply_fault(handle, wrong_resident_page),
             Err(KernelStatus::OperationDenied)
         );
         // page index 不是本 fault 页。
@@ -2107,6 +4449,31 @@ mod tests {
             authority.reply_fault(handle, wx),
             Err(KernelStatus::OperationDenied)
         );
+        // 最终 PTE 权限同样不能表达 Sv39 保留的 W-only leaf。
+        let mut write_only = install_code(1);
+        let FaultReplyResult::Install(page) = &mut write_only else {
+            unreachable!()
+        };
+        page.final_permissions = MappingViewPerms {
+            read: false,
+            write: true,
+            execute: false,
+        };
+        assert_eq!(
+            authority.reply_fault(handle, write_only),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        // Execute fault 必须安装能解决本次 access 的权限，不得用
+        // R-only 制造无界重复 fault loop。
+        let mut unresolved = install_code(1);
+        let FaultReplyResult::Install(page) = &mut unresolved else {
+            unreachable!()
+        };
+        page.final_permissions.execute = false;
+        assert_eq!(
+            authority.reply_fault(handle, unresolved),
+            Err(KernelStatus::OperationDenied)
+        );
         // 全部失败均不消费 one-shot：记录保留、预算未动。
         assert_eq!(
             authority.fault_state(thread_key()),
@@ -2116,6 +4483,186 @@ mod tests {
         // 之后合法 Install 仍可成功（one-shot 未被破坏）。
         assert_eq!(
             authority.reply_fault(handle, install_code(1)),
+            Ok(FaultReplyOutcome::Installed)
+        );
+    }
+
+    #[test]
+    fn anonymous_zero_requires_fresh_source_and_zeroes_before_publication() {
+        let mut authority = registered();
+        bind(&mut authority, thread_key());
+        let context = dispatched_stack(&mut authority, thread_key());
+        let mut gate = TestFaultInstallCommit::default();
+        assert_eq!(
+            authority.reply_fault_authorized(
+                binding().pager,
+                context.reply,
+                install_stack(1),
+                &mut gate,
+            ),
+            Ok(FaultReplyOutcome::Installed)
+        );
+        assert!(gate.zeroed);
+        assert!(gate.committed);
+
+        // MM 不能把 fresh/uninitialized handle 改称 ExistingResident 以跳过清零。
+        let mut authority = registered();
+        bind(&mut authority, thread_key());
+        let context = dispatched_stack(&mut authority, thread_key());
+        let mut forged_existing = install_stack(1);
+        let FaultReplyResult::Install(page) = &mut forged_existing else {
+            unreachable!()
+        };
+        page.materialization = PageMaterialization::ExistingResident;
+        assert_eq!(
+            authority.reply_fault(context.reply, forged_existing),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(
+            authority.fault_state(thread_key()),
+            Ok(FaultWaitPhase::Pending)
+        );
+
+        // 真正的已有匿名页必须由 page authority 以 OwnedInitialized 新代际签发。
+        let mut existing = install_stack(1);
+        let FaultReplyResult::Install(page) = &mut existing else {
+            unreachable!()
+        };
+        page.materialization = PageMaterialization::ExistingResident;
+        page.resident = resident_from_source(
+            8,
+            1,
+            PageShareMode::Private,
+            SecurityScopeId::new(70).unwrap(),
+            WorkspaceId::new(20).unwrap(),
+            ResidentPageSource::OwnedInitialized,
+        );
+        assert_eq!(
+            authority.reply_fault(context.reply, existing),
+            Ok(FaultReplyOutcome::Installed)
+        );
+    }
+
+    #[test]
+    fn sealed_or_file_views_cannot_request_anonymous_zeroing() {
+        let mut authority = registered();
+        bind(&mut authority, thread_key());
+        let context = dispatched_code(&mut authority, thread_key());
+        let mut zero_code = install_code(1);
+        let FaultReplyResult::Install(page) = &mut zero_code else {
+            unreachable!()
+        };
+        page.materialization = PageMaterialization::FreshAnonymousZero;
+        page.resident = resident_from_source(
+            7,
+            1,
+            PageShareMode::Private,
+            SecurityScopeId::new(70).unwrap(),
+            WorkspaceId::new(20).unwrap(),
+            ResidentPageSource::FreshExclusiveUninitialized,
+        );
+        assert_eq!(
+            authority.reply_fault(context.reply, zero_code),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(
+            authority.fault_state(thread_key()),
+            Ok(FaultWaitPhase::Pending)
+        );
+    }
+
+    #[test]
+    fn mm_stack_growth_plan_and_kernel_zero_install_form_one_host_closed_loop() {
+        use sos_services::mm_core::{
+            AnonymousFaultPlan, CommitmentLedger, LayoutGenerator, RegionKind,
+            ThreadStackReservation, VirtualLayoutRegistry,
+        };
+
+        // Exact-fit window forces the service-side reservation to match the kernel
+        // view while still exercising both permanent guard pages.
+        let mut registry = VirtualLayoutRegistry::<1>::new();
+        let region = registry
+            .place(
+                RegionKind::Stack,
+                STACK_SIZE,
+                PAGE,
+                PAGE,
+                STACK_BASE - PAGE,
+                STACK_BASE + STACK_SIZE + PAGE,
+                &mut LayoutGenerator::deterministic(0xface).rng(),
+            )
+            .unwrap();
+        let mut ledger = CommitmentLedger::new(STACK_SIZE, STACK_SIZE).unwrap();
+        let mut stack = ThreadStackReservation::<3>::new(region, 1, &mut ledger).unwrap();
+        let old_frontier = stack.committed_frontier();
+        let fault_page = old_frontier - PAGE;
+        assert_eq!(fault_page, STACK_BASE + PAGE);
+        let prepared = match stack.prepare_fault(fault_page, &mut ledger).unwrap() {
+            AnonymousFaultPlan::Prepared(prepared) => prepared,
+            other => panic!("expected fresh stack growth, got {other:?}"),
+        };
+        assert_eq!(stack.committed_frontier(), old_frontier);
+
+        let object_slot = u32::try_from(stack.object_id()).unwrap();
+        let mut view = stack_view();
+        view.object = MemoryObjectId {
+            slot: object_slot,
+            generation: prepared.object_generation(),
+        };
+        let mut authority = FaultAuthority::new(FaultCapabilityKey::for_test());
+        authority
+            .install_address_space(space_id(), binding(), &[view])
+            .unwrap();
+        bind(&mut authority, thread_key());
+        let context = match authority.dispatch_fault(
+            thread_key(),
+            fault_page,
+            0x7778,
+            AccessKind::Write,
+            FaultKind::NotPresent,
+            false,
+        ) {
+            DispatchDecision::Dispatched(context) => context,
+            other => panic!("expected dispatched growth fault, got {other:?}"),
+        };
+        let install = FaultReplyResult::Install(InstallPage {
+            object_page_index: prepared.page_index() as u64,
+            final_permissions: stack_view().max_perms,
+            expected_mapping_epoch: 1,
+            materialization: PageMaterialization::FreshAnonymousZero,
+            resident: fresh_anonymous_resident(object_slot, prepared.page_index() as u64),
+        });
+        let mut gate = TestFaultInstallCommit::default();
+        assert_eq!(
+            authority.reply_fault_authorized(binding().pager, context.reply, install, &mut gate),
+            Ok(FaultReplyOutcome::Installed)
+        );
+        assert!(gate.zeroed);
+
+        // MM publishes the new frontier only after observing the kernel install fact.
+        stack.commit_materialization(prepared, 0x5151).unwrap();
+        assert_eq!(stack.committed_frontier(), fault_page);
+        assert_eq!(ledger.committed_bytes(), 2 * PAGE);
+        assert_eq!(ledger.resident_bytes(), PAGE);
+    }
+
+    #[test]
+    fn install_page_index_includes_the_mapping_object_offset() {
+        let mut authority = FaultAuthority::new(FaultCapabilityKey::for_test());
+        let mut view = code_view();
+        view.object_page_base = 40;
+        authority
+            .install_address_space(space_id(), binding(), &[view])
+            .unwrap();
+        bind(&mut authority, thread_key());
+        let context = dispatched_code(&mut authority, thread_key());
+
+        assert_eq!(
+            authority.reply_fault(context.reply, install_code(1)),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(
+            authority.reply_fault(context.reply, install_code(41)),
             Ok(FaultReplyOutcome::Installed)
         );
     }
@@ -2206,11 +4753,13 @@ mod tests {
             Ok(Some(FaultReplyOutcome::Cancelled))
         );
         assert_eq!(authority.address_space_pending(space_id()), Ok(0));
-        // 冻结 AS 不再接受新 fault（线程重新注册后仍 fail-closed）。
-        bind(&mut authority, thread_key());
+        // 冻结 AS 不再接受新 fault（production Thread slot 已推进 generation，
+        // 重新注册后仍 fail-closed）。
+        let next_thread = ThreadKey::new(thread_key().slot, 2).unwrap();
+        bind(&mut authority, next_thread);
         assert_eq!(
             authority.dispatch_fault(
-                thread_key(),
+                next_thread,
                 CODE_BASE,
                 0,
                 AccessKind::Execute,
@@ -2265,6 +4814,26 @@ mod tests {
         let mut authority = registered();
         bind(&mut authority, thread_key());
         let handle = dispatched_code(&mut authority, thread_key()).reply;
+        // Pager 不能把只由内核盖章的 supervisor/configuration reason 伪装成
+        // process-facing MemoryViolation；拒绝后 one-shot 仍为 Pending。
+        assert_eq!(
+            authority.reply_fault(
+                handle,
+                FaultReplyResult::Reject(MemoryViolationReason::SupervisorFault)
+            ),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(
+            authority.reply_fault(
+                handle,
+                FaultReplyResult::Reject(MemoryViolationReason::SpaceUnbound)
+            ),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(
+            authority.fault_state(thread_key()),
+            Ok(FaultWaitPhase::Pending)
+        );
         assert_eq!(
             authority.reply_fault(
                 handle,
@@ -2322,20 +4891,33 @@ mod tests {
             authority.reclaim_fault(handle),
             Err(KernelStatus::StaleHandle)
         );
-        // 重新绑定同一 thread：代际继续前进（不重放）。
-        bind(&mut authority, thread_key());
-        let context = dispatched_code(&mut authority, thread_key());
+        // D90 后旧 Thread generation 不能重绑；production Thread slot 推进
+        // generation 后才可绑定，fault generation 继续前进而不重放。
+        assert_eq!(
+            authority.bind_thread(thread_key(), process_ref(), epoch(), space_id(), origin()),
+            Err(KernelStatus::StaleHandle)
+        );
+        let next_thread = ThreadKey::new(thread_key().slot, 2).unwrap();
+        bind(&mut authority, next_thread);
+        let context = dispatched_code(&mut authority, next_thread);
         assert_eq!(context.fault.generation, 2);
-        // 释放未注册 thread：幂等 Ok(None)。
+        // 从未绑定过的当前 generation 不是“已经释放”，不得用幂等成功
+        // 掩盖 D90 传错 Thread identity。
         assert_eq!(
             authority.release_thread(ThreadKey::new(3, 1).unwrap()),
-            Ok(None)
+            Err(KernelStatus::StaleHandle)
         );
+        assert_eq!(
+            authority.release_thread(next_thread),
+            Ok(Some(FaultReplyOutcome::Cancelled))
+        );
+        // exact 已释放 Thread generation 重复提交仍幂等。
+        assert_eq!(authority.release_thread(next_thread), Ok(None));
     }
 
     #[test]
     fn bind_requires_registered_space_and_rejects_slot_misuse() {
-        let mut authority = FaultAuthority::new();
+        let mut authority = FaultAuthority::new(FaultCapabilityKey::for_test());
         // AS 未注册：不可绑定。
         assert_eq!(
             authority.bind_thread(thread_key(), process_ref(), epoch(), space_id(), origin()),

@@ -38,9 +38,9 @@
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
+use crate::backend::StoreBackend;
 use crate::hash::Hash;
 use crate::store::{Error, Repo};
-use crate::backend::StoreBackend;
 
 /// 树序列化魔数（"LFST"）——区分树提交与其它 blob 提交（bootstrap 判别）。
 pub const TREE_MAGIC: u32 = 0x5453_464C;
@@ -584,9 +584,8 @@ impl<S: FsStore> FsBackend<S> {
             self.tree = if tip.is_zero() {
                 Vec::new()
             } else {
-                parse_tree(&self.store.checkout_content(&tip)?).ok_or(Error::MalformedObject {
-                    address: tip,
-                })?
+                parse_tree(&self.store.checkout_content(&tip)?)
+                    .ok_or(Error::MalformedObject { address: tip })?
             };
             return Ok(());
         }

@@ -257,8 +257,17 @@ source 不变，prepare 所持 reference 转归 target entry。abort 则把 Move
 Capability、raw handle、slot 和 generation 逐字恢复，release 每个 Delegate
 reservation 的 reference，并把 target 恢复为未消费 generation 的 Vacant。这里用
 exact generational internal operation object 作为当前机制测试 key；它仍使用历史
-`KernelPermit` type，属于 D113 明确要求在 ABI 激活前删除的实现债务，不能直接暴露
-到 production wire。重复提交/中止的最终幂等结果由 typed StartPermit 状态机保存。
+typed `StartPermit`，重复提交/中止的最终幂等结果由同一状态机保存。第一批成功
+InitialHandle staging 会把 permit 固定到 exact coordinator Process generation；此后
+普通 IPC attachment 也必须拒绝再次 Move，不能借另一条 transfer 入口绕过启动事务。
+通用 meta Close 不持 lifecycle authority，对 StartPermit 也必须 fail closed；只有
+lifecycle-aware Close route 可先 terminal-abort，再释放本地 observation。
+协调者 D90 在 freeze 前闭包中止其未提交 child permits；未来 production IPC 对
+未交付 StartPermit Move 的 terminal cleanup 必须进入同一个 lifecycle release hook，
+不能仅调用不理解 permit 状态的外部对象 release。当前机制因此在共用
+attachment 最终预检层同时拒绝 request/result 中的 StartPermit，只开放
+lifecycle-owned InitialHandle Move；只能在 composite release 与 D90 同权威接通并
+具备 terminal-cleanup 对抗证据后删除该 fail-closed gate。
 
 formal meta dispatcher 也已经存在于同一 kernel mechanism library：它只接收经过
 `shared::kernel_abi::decode_request` 的 `CapInvokeRequest`。Restrict/Duplicate 先按
@@ -267,8 +276,9 @@ Buffer object，先要求授权窗口恰好 32 bytes，再以明确的小端序�
 GrantRestriction；失败结果的 `a1..a3` 全为 0。Close 不读取 buffer、deadline、
 revocation 或 provider 状态，直接走 local release hook。非 meta operation 当前明确
 返回 UnsupportedOperation，绝不回落到旧消息入口。不可变控制 Buffer arena 已经由
-真实 dispatcher test 使用，但 production trap 尚未切换 0/1/2，production object
-authority 与第一个 typed provider operation 也尚未接入，因此不能
+真实 dispatcher test 使用；0/1/2 formal dispatcher 也已按 ProcessAbi 接入
+production trap。但 D114/C3 尚不能铸造完整 ScriptOsNative 进程，production
+object authority 也没有实体对象输入，因此不能
 宣称 Native ABI 已在 VU runtime 激活。
 
 普通 invocation descriptor 的第一段真实读取边界也已经落下。
@@ -302,8 +312,10 @@ production composite authority，避免 IPC 模块反向拥有所有对象。
 
 这证明 host-testable composite path 已经能够传 request attachment，并以 result
 Move/Delegate + one-shot TakeResult 完成反向所有权交付；它还不是 VU production
-IPC，因为 Process table registry、完整 ExecutionContext/Grant provenance、formal trap
-dispatcher 和 D90 接线仍未完成。
+IPC。Process-local table、Live SealedCaller、formal trap 和 D90 lifecycle 已经存在；
+未闭合的是 Endpoint/Invocation/Reply 的 production composite arena、由
+BootGeneration/assembler 提供的 immutable operation-policy registry、provider-death
+IPC receipt 与完整 delegation/audit/resource-charge provenance。
 
 当前内核是单 hart，trap 临界区已经提供上述 gate 的独占性；这不是 SMP 语义的
 替代。T5 必须让 close/invoke/move/revoke/D90 freeze 在同一个 per-Process
@@ -450,9 +462,11 @@ Start/Send/Receive 分进同一 IPC gate 并返回 `a0..a3`。host Blocking 融�
 InvokeStart → wait(Invocation.Terminal) → TakeResult；阻塞 Receive 等于
 wait(Endpoint.RequestAvailable) → Receive。`prepare_wait_many` 已能解析
 Endpoint/Invocation handle，并支持同一 wait 上的多个 Invocation source；
-wait 的 Cancel/timeout 不 Cancel 仍 Pending 的 invocation。生产 trap 仍未把这些路径挂到 Thread park。
-reclaim reserve、production Process-table/object router、
-formal trap 和 direct handoff 都未接入。任何 production 路径在这些边界完成前
+wait 的 Cancel/timeout 不 Cancel 仍 Pending 的 invocation。production `wait_control`
+已能把普通 formal wait park 到 Thread，但 Endpoint/Invocation arena 尚未进入该
+production WaitCore，所以 typed IPC Blocking 仍 fail closed。reclaim reserve、production
+IPC object router/policy registry、provider-death D90 receipt 和 direct handoff 都未接入。
+任何 production 路径在这些边界完成前
 都不得把 low-level `enqueue_bound_invocation` 暴露为普通调用接口。
 
 ### 2.16.4 激活、解析与稳态调用路径
@@ -628,6 +642,12 @@ arena 尚未由 production StartCommit/operation 铸造 handle，也不提供 Wa
 只证明真实对象 generation、引用和 descriptor 读取边界已经不再依赖 fake accessor。
 
 设备与块/网络路径正式采用“IPC 控制面 + 受控共享数据面”：初始化、配置、授权、错误恢复和关闭走 typed IPC；块、包、网络帧等高频数据走 BufferHandle/ring；完成通知走 `Send` 或 stream event。数据面 handle 不授予 MMIO、整个块设备或 DMA ownership。DMA buffer 必须是 `Pinned` 并绑定设备/IOMMU domain；无 IOMMU 时使用 SYSTEM driver-owned bounce buffer，普通 workspace 不直接 DMA。该规则扩充 D72，并取代全 VU U=1 RW 映射。
+
+DeviceHandle 本身不是通用 IPC attachment：它绑定 exact driver Process 与 HiveBase lease，
+普通 Invocation 的 Borrow/Move/Delegate 在 handle reservation gate 拒绝。client 只接收
+driver 发布的 Endpoint/Buffer/ByteSource/ByteSink。设备激活、MMIO/DMA 联合提交、
+queue/source epoch 与 D90 teardown receipt 的完整状态机以
+[`system-services/device-and-resource.md`](../system-services/device-and-resource.md) 为准。
 
 ### 2.16.10 combined provider 与隔离预算
 

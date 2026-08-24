@@ -26,10 +26,10 @@ global_asm!(include_str!("../../entry.S"));
 use apps::client;
 #[cfg(target_arch = "riscv64")]
 use apps::cmd::{
-    classify, encode_exec_argv, env_get, env_pack, env_set, env_unset, expand_vars, join_tokens,
-    path_next, resolve_path, split_pipes, strip_redir, exit_protocol, IoRedir, ShellCmd, ENV_MAX,
-    ENV_OFF, EXEC_FLAG_CAPTURE, PIPE_BUF_OFF, SHELL_PATH_MAX, ABOUT_BODY, ABOUT_TAIL, FEAT_LINES,
-    HELP_BUILTIN_LINE, HELP_FEAT_LINE, HELP_FILE_LINE, HELP_SYS_LINE, NORMAL_BANNER,
+    classify, encode_exec_argv, env_get, env_pack, env_set, env_unset, exit_protocol, expand_vars,
+    join_tokens, path_next, resolve_path, split_pipes, strip_redir, IoRedir, ShellCmd, ABOUT_BODY,
+    ABOUT_TAIL, ENV_MAX, ENV_OFF, EXEC_FLAG_CAPTURE, FEAT_LINES, HELP_BUILTIN_LINE, HELP_FEAT_LINE,
+    HELP_FILE_LINE, HELP_SYS_LINE, NORMAL_BANNER, PIPE_BUF_OFF, SHELL_PATH_MAX,
 };
 #[cfg(target_arch = "riscv64")]
 use apps::line_edit::{self, decode, Esc, Key, COMMANDS, HIST_CAP};
@@ -50,9 +50,7 @@ use sos_services::pm_protocol::PM_PID;
 #[cfg(target_arch = "riscv64")]
 use sos_services::quiet;
 #[cfg(target_arch = "riscv64")]
-use sos_services::shell_protocol::{
-    LAST_STATUS_OFF, SHELL_ARGV_MAX, SHELL_ARGV_OFF, SHELL_PID,
-};
+use sos_services::shell_protocol::{LAST_STATUS_OFF, SHELL_ARGV_MAX, SHELL_ARGV_OFF, SHELL_PID};
 #[cfg(target_arch = "riscv64")]
 use sos_services::syscall;
 #[cfg(target_arch = "riscv64")]
@@ -487,9 +485,8 @@ fn hist_save_file() {
     let count = hist_count();
     let head = unsafe { core::ptr::read_volatile(HIST_HEAD.0.get()) as usize };
     let mut tmp = [0u8; 4096];
-    let n = unsafe {
-        line_edit::hist_dump(&*HIST.0.get(), &*HIST_LENS.0.get(), count, head, &mut tmp)
-    };
+    let n =
+        unsafe { line_edit::hist_dump(&*HIST.0.get(), &*HIST_LENS.0.get(), count, head, &mut tmp) };
     for i in 0..n {
         unsafe { core::ptr::write_volatile((DATA_VA + i) as *mut u8, tmp[i]) };
     }
@@ -558,7 +555,13 @@ fn do_tab(buf: &mut [u8; LINE_CAP], len: &mut usize, cur: &mut usize, tab_again:
         line_edit::filter_prefix(COMMANDS, tok, &mut names)
     } else {
         let (dir_part, name) = line_edit::split_path_token(tok);
-        let k = ls_prefix(dir_part, name, &mut scratch, &mut scratch_len, &mut unique_dir);
+        let k = ls_prefix(
+            dir_part,
+            name,
+            &mut scratch,
+            &mut scratch_len,
+            &mut unique_dir,
+        );
         for i in 0..k {
             names[i] = &scratch[i][..scratch_len[i]];
         }
@@ -817,7 +820,9 @@ fn cd_cmd(arg: &[u8]) {
         putstr(PREFIX);
         putstr("cd -> ok (cwd = ");
         for i in 0..n {
-            syscall::putchar(unsafe { core::ptr::read_volatile((CWD.0.get() as *const u8).add(i)) });
+            syscall::putchar(unsafe {
+                core::ptr::read_volatile((CWD.0.get() as *const u8).add(i))
+            });
         }
         putstr(")\n");
     }
@@ -906,14 +911,15 @@ fn exec_cmd(cmd: &[u8], arg: &[u8], extra: Option<&[u8]>, capture: bool) {
         arg_use[au..au + n].copy_from_slice(&ex[..n]);
         au += n;
     }
-    let argv_len = match encode_exec_argv(cmd, &arg_use[..au], &scratch.cwd[..cn], &mut scratch.argv) {
-        Some(l) => l,
-        None => {
-            putstr(PREFIX);
-            putstr("exec failed (argv too long)\n");
-            return;
-        }
-    };
+    let argv_len =
+        match encode_exec_argv(cmd, &arg_use[..au], &scratch.cwd[..cn], &mut scratch.argv) {
+            Some(l) => l,
+            None => {
+                putstr(PREFIX);
+                putstr("exec failed (argv too long)\n");
+                return;
+            }
+        };
     for i in 0..argv_len {
         unsafe { core::ptr::write_volatile((FWD_ARGV_VA + i) as *mut u8, scratch.argv[i]) };
     }
@@ -979,7 +985,9 @@ fn shell_fs_regrant() -> bool {
             putstr(PREFIX);
             putstr("W2 FS re-grant FAILED (");
             putdec(failed);
-            putstr(" caps) — subsequent PATH lookups will report CapDenied (structured, not silent)\n");
+            putstr(
+                " caps) — subsequent PATH lookups will report CapDenied (structured, not silent)\n",
+            );
         }
         return false;
     }
@@ -1050,7 +1058,11 @@ fn vfs_io(cmd: u8, path: &[u8], data_len: u32) -> (u32, u64, u64) {
         return (0xFFFF_FFFF, 0, 0);
     }
     let reply = client::wait_reply(VFS_PID, cmd);
-    (client::vu32(&reply, 4), client::vu64(&reply, 8), client::vu64(&reply, 16))
+    (
+        client::vu32(&reply, 4),
+        client::vu64(&reply, 8),
+        client::vu64(&reply, 16),
+    )
 }
 
 #[cfg(target_arch = "riscv64")]
@@ -1128,10 +1140,12 @@ fn lookup_on_path(cmd: &[u8], out: &mut [u8; SHELL_PATH_MAX]) -> bool {
 
 #[cfg(target_arch = "riscv64")]
 fn dump_pipe_to(path: &[u8], append: bool) {
-    let len = unsafe { core::ptr::read_volatile((SELF_BASE + PIPE_BUF_OFF) as *const u32) } as usize;
+    let len =
+        unsafe { core::ptr::read_volatile((SELF_BASE + PIPE_BUF_OFF) as *const u32) } as usize;
     let n = len.min(2048);
     for i in 0..n {
-        let b = unsafe { core::ptr::read_volatile((SELF_BASE + PIPE_BUF_OFF + 4 + i) as *const u8) };
+        let b =
+            unsafe { core::ptr::read_volatile((SELF_BASE + PIPE_BUF_OFF + 4 + i) as *const u8) };
         unsafe { core::ptr::write_volatile((DATA_VA + i) as *mut u8, b) };
     }
     let off = if append { WRITE_APPEND } else { 0 };

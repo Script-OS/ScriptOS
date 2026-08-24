@@ -10,11 +10,29 @@
 ## D121：启动期 DTB 资源全集是唯一平台拓扑输入
 
 ScriptOS 在 QEMU `virt` 上采用**启动期静态发现并冻结**的资源模型：QEMU 只分配
-硬件资源并提供与实际配置一致的 DTB；HiveBase 在每个 BootGeneration 开始时只解析
-一次 DTB，形成不可变的平台资源清单。之后内存、调度和设备权威都消费同一清单，
+硬件资源并提供与实际配置一致的 DTB；HiveBase 在每次 machine boot attempt 中只解析
+一次 DTB，形成一份平台资源清单。之后内存、调度和设备权威都消费同一清单，
 不得各自扫描固定地址、猜测槽位或维护互相矛盾的容量表。
 QEMU allocation 与导出 DTB 的一致性由外部 harness 验证；不一致时失败，不在 OS 内
 启用 fallback。
+
+资源清单的形成顺序固定为：
+
+```text
+Building(machine boot attempt)
+  -- one DTB parse + topology validation --> Discovered(immutable hardware facts)
+  -- boot-only block read + boot bundle verification --> Bound(exact BootGenerationId)
+  -- authority admission/accounting reconciliation --> Frozen
+  -- any failure --> Failed(reason)
+```
+
+`BootGenerationId` 位于受保护 raw boot bundle 中，而读取该 bundle 先要发现 block
+resource，因此不得让“取得 BootGenerationId”成为解析 DTB 的前置条件。`Bound` 只把已经
+不可变的硬件事实、资源 identity 和 operation-id floor 绑定到 exact generation，不重新
+解析 DTB、不改变资源集合。boot-only reader 只能消费 `Discovered` 中已验证的 exact block
+resource；普通 driver/服务启动、workspace resource lease 和对 VU 发布 handle 必须等待
+`Frozen`。这是一份清单的单向状态，不是 bootstrap inventory 与 production inventory
+两份数据库。
 
 “使用 DTB 定义的所有资源”固定为下面的不变量：
 
@@ -34,6 +52,10 @@ QEMU allocation 与导出 DTB 的一致性由外部 harness 验证；不一致�
    hotplug、运行中磁盘 resize 和跨 generation 在线重配置不属于本决策。
 4. **一份清单而非新服务**：清单是 HiveBase 现有启动/资源权威的内部事实，不新增
    crate、SYSTEM service 或第二个资源数据库。各模块独立重解析 DTB 是迁移债务。
+5. **有界但不静默截断**：HiveBase 可以使用由已验证平台/boot profile 给出的有界表，
+   但必须在写入任何 authority 前预检 node/range/hart/device/IRQ 容量。预算不足使本次
+   inventory 进入 `Failed(ResourceBudgetExceeded { class, required, ceiling })`；不能忽略
+   尾部节点、以“只支持前 N 个”继续启动，或让多个资源别名到同一 slot。
 
 ## 资源类的 M1 消费语义
 
@@ -50,13 +72,25 @@ QEMU allocation 与导出 DTB 的一致性由外部 harness 验证；不一致�
   lease/handle，不再扫描固定 virtio aperture 或固定槽数。M1 必须覆盖 UART、
   virtio-blk 和 virtio-rng；未知或尚未支持的 compatible 必须显式列为
   `Unsupported`，不能消失。M1 装配不配置没有消费路径的可选设备。
+  QEMU `virt` 可声明 device id 为 0 的空 `virtio-mmio` transport window；该 DTB 节点及
+  MMIO/IRQ 仍登记为 `HiveBaseOwned(UnpopulatedTransport)`，但不生成 PhysicalDeviceId、
+  不要求 driver，也不算 supported device。之后读取到非零 device id 才按 exact
+  transport node 形成 device self-description；不得把 device id 0 当作“节点不存在”。
 - **中断、timer 与 IPI**：若由固件/SBI 持有，清单仍登记为 `FirmwareOwned` 并记录
   对上层提供的机制；“固件代管”不是未发现。
 
-每个节点必须得到 `FirmwareOwned | HiveBaseOwned | DriverAvailable |
+每个 enabled **resource-bearing 节点**必须得到 `FirmwareOwned | HiveBaseOwned | DriverAvailable |
 Unsupported(reason) | Failed(reason) | Disabled` 中的一个分类。对 M1 支持集出现
 `Unsupported`/`Failed` 是验收失败；未知扩展节点可以结构化拒绝，但不得让系统基于
-猜测继续运行。
+猜测继续运行。纯拓扑/描述节点（例如根、bus container、`aliases`、`chosen`、CPU map）
+保留其 node identity 与解析关系，用于地址翻译和引用校验，但不为满足分类表而伪造资源
+对象；一旦节点声明 `reg`、interrupt、hart、memory、reserved-memory 或支持集
+compatible，就进入上述 resource-bearing 规则。
+
+MMIO 的资源事实保留 DTB 的 exact byte window；VS/G-stage 映射仍以 4KiB 页为粒度。
+不足一页的窗口只有在其向外取整后的全部页不与另一 resource/security owner 相交时才可
+直接授予 driver；否则该节点保持 HiveBaseOwned 并只能通过更窄 adapter 暴露，或以
+`MmioIsolationConflict` 拒绝启动，不能借页粒度把相邻设备寄存器一起授权。
 
 ## 磁盘容量与 workspace 容量严格分开
 
@@ -74,7 +108,11 @@ M1 的“使用全部磁盘容量”只指：发现全部受支持 block 设备�
 同一构建和 boot image 至少覆盖：
 
 - `-m` 的最小支持值、256MiB、512MiB、1GiB；逐 range 对账并能从超过旧固定边界的
-  frame 完成分配/回收；
+  frame 完成分配/回收。最小支持值不是源码 fallback：它由已验证 boot profile 对
+  firmware/HiveBase/bootstrap、root Wired plans、最小 workspace commitment 与对齐尾部
+  做 checked sum 后发布；实际 DTB RAM 低于该值时结构化拒绝该 generation；
+- host/cross fixture 另外覆盖多 memory node、多 `reg` tuple、reserved-memory、bus
+  `ranges` translation、重叠/溢出/表容量耗尽；QEMU 单 range 不能替代这些输入形态；
 - `-smp 1/2/4`；enabled hart 集与 online/schedulable hart 集相等；
 - 多个 block image size；driver 报告的 capacity 与 virtio config 一致，专用 scratch
   盘的首个、中间和最后一个合法 LBA 可达，末尾后一块结构化拒绝；

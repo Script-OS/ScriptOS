@@ -1,0 +1,2011 @@
+//! D121 single-pass FDT parser and bounded platform resource inventory.
+//!
+//! This module is deliberately host-pure: it performs no MMIO and mutates no authority.  A
+//! successful parse returns one complete `Discovered` fact set; any malformed input or profile
+//! exhaustion returns an error before RAM, hart, or device consumers publish state.
+
+#![allow(dead_code)]
+
+const FDT_MAGIC: u32 = 0xd00d_feed;
+const FDT_BEGIN_NODE: u32 = 1;
+const FDT_END_NODE: u32 = 2;
+const FDT_PROP: u32 = 3;
+const FDT_NOP: u32 = 4;
+const FDT_END: u32 = 9;
+const FDT_HEADER_BYTES: usize = 40;
+
+pub const MAX_RESOURCE_NODES: usize = 96;
+pub const MAX_RESOURCE_RANGES: usize = 96;
+pub const MAX_HARTS: usize = 16;
+pub const MAX_INTERRUPT_PROPERTIES: usize = 64;
+const MAX_DEPTH: usize = 16;
+const MAX_REGS_PER_NODE: usize = 8;
+const MAX_RANGES_PER_BUS: usize = 8;
+const MAX_RANGE_CELLS: usize = 64;
+const MAX_INTERRUPT_CELLS: usize = 32;
+#[cfg(target_arch = "riscv64")]
+const MAX_DTB_BYTES: usize = 2 * 1024 * 1024;
+
+const COMPAT_VIRTIO_MMIO: u32 = 1 << 0;
+const COMPAT_UART: u32 = 1 << 1;
+const COMPAT_PLIC: u32 = 1 << 2;
+const COMPAT_CLINT: u32 = 1 << 3;
+const COMPAT_CPU_INTC: u32 = 1 << 4;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CapacityClass {
+    BlobBytes,
+    Node,
+    Range,
+    Hart,
+    Interrupt,
+    Depth,
+    NodeReg,
+    BusRange,
+    RangeCells,
+    InterruptCells,
+    HartExecutionSlot,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InventoryError {
+    InvalidHeader,
+    Truncated,
+    InvalidStructure,
+    InvalidCells,
+    InvalidRange,
+    AddressOverflow,
+    MissingBusTranslation,
+    RangeOutsideBusWindow,
+    DuplicateHart,
+    DuplicatePhandle,
+    UnknownInterruptParent,
+    InvalidInterruptSpecifier,
+    OverlappingRam,
+    MmioIsolationConflict,
+    ReservationOutsideRam,
+    MissingEnabledRam,
+    MissingEnabledHart,
+    InitHartNotEnabled,
+    ResourceBudgetExceeded {
+        class: CapacityClass,
+        required: usize,
+        ceiling: usize,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InventoryLimits {
+    pub nodes: usize,
+    pub ranges: usize,
+    pub harts: usize,
+    pub interrupts: usize,
+}
+
+impl InventoryLimits {
+    pub const M1: Self = Self {
+        nodes: MAX_RESOURCE_NODES,
+        ranges: MAX_RESOURCE_RANGES,
+        harts: MAX_HARTS,
+        interrupts: MAX_INTERRUPT_PROPERTIES,
+    };
+
+    fn validate(self) -> Result<Self, InventoryError> {
+        for (class, requested, ceiling) in [
+            (CapacityClass::Node, self.nodes, MAX_RESOURCE_NODES),
+            (CapacityClass::Range, self.ranges, MAX_RESOURCE_RANGES),
+            (CapacityClass::Hart, self.harts, MAX_HARTS),
+            (
+                CapacityClass::Interrupt,
+                self.interrupts,
+                MAX_INTERRUPT_PROPERTIES,
+            ),
+        ] {
+            if requested > ceiling {
+                return Err(InventoryError::ResourceBudgetExceeded {
+                    class,
+                    required: requested,
+                    ceiling,
+                });
+            }
+        }
+        Ok(self)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NodeId(u32);
+
+impl NodeId {
+    const NONE: Self = Self(0);
+    const HEADER_RESERVATION: Self = Self(u32::MAX);
+
+    fn from_structure_offset(offset: usize) -> Result<Self, InventoryError> {
+        let raw = u32::try_from(offset)
+            .ok()
+            .and_then(|value| value.checked_add(1))
+            .ok_or(InventoryError::InvalidStructure)?;
+        Ok(Self(raw))
+    }
+
+    pub const fn raw(self) -> u32 {
+        self.0
+    }
+
+    pub const fn is_present(self) -> bool {
+        self.0 != 0
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResourceKind {
+    Empty,
+    Ram,
+    ReservedRam,
+    Hart,
+    Uart,
+    VirtioMmioTransport,
+    InterruptController,
+    TimerIpi,
+    MmioOther,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RangeKind {
+    Empty,
+    Ram,
+    ReservedRam,
+    FirmwareReservation,
+    Mmio,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ResourceNode {
+    pub id: NodeId,
+    pub parent: NodeId,
+    pub kind: ResourceKind,
+    pub enabled: bool,
+    pub compatible_hash: u64,
+    pub phandle: u32,
+    pub interrupt_cells: u8,
+}
+
+impl ResourceNode {
+    const EMPTY: Self = Self {
+        id: NodeId::NONE,
+        parent: NodeId::NONE,
+        kind: ResourceKind::Empty,
+        enabled: false,
+        compatible_hash: 0,
+        phandle: 0,
+        interrupt_cells: 0,
+    };
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ResourceRange {
+    pub node: NodeId,
+    pub kind: RangeKind,
+    pub enabled: bool,
+    pub base: u64,
+    pub bytes: u64,
+}
+
+impl ResourceRange {
+    const EMPTY: Self = Self {
+        node: NodeId::NONE,
+        kind: RangeKind::Empty,
+        enabled: false,
+        base: 0,
+        bytes: 0,
+    };
+
+    pub fn end(self) -> Result<u64, InventoryError> {
+        self.base
+            .checked_add(self.bytes)
+            .ok_or(InventoryError::AddressOverflow)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HartResource {
+    pub node: NodeId,
+    pub hart_id: u64,
+    pub enabled: bool,
+}
+
+impl HartResource {
+    const EMPTY: Self = Self {
+        node: NodeId::NONE,
+        hart_id: 0,
+        enabled: false,
+    };
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InterruptProperty {
+    pub node: NodeId,
+    pub parent_phandle: u32,
+    pub extended: bool,
+    pub cell_count: u8,
+    pub cells: [u32; MAX_INTERRUPT_CELLS],
+}
+
+impl InterruptProperty {
+    const EMPTY: Self = Self {
+        node: NodeId::NONE,
+        parent_phandle: 0,
+        extended: false,
+        cell_count: 0,
+        cells: [0; MAX_INTERRUPT_CELLS],
+    };
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlatformInventory {
+    nodes: [ResourceNode; MAX_RESOURCE_NODES],
+    node_count: usize,
+    ranges: [ResourceRange; MAX_RESOURCE_RANGES],
+    range_count: usize,
+    harts: [HartResource; MAX_HARTS],
+    hart_count: usize,
+    interrupts: [InterruptProperty; MAX_INTERRUPT_PROPERTIES],
+    interrupt_count: usize,
+}
+
+impl PlatformInventory {
+    const fn empty() -> Self {
+        Self {
+            nodes: [ResourceNode::EMPTY; MAX_RESOURCE_NODES],
+            node_count: 0,
+            ranges: [ResourceRange::EMPTY; MAX_RESOURCE_RANGES],
+            range_count: 0,
+            harts: [HartResource::EMPTY; MAX_HARTS],
+            hart_count: 0,
+            interrupts: [InterruptProperty::EMPTY; MAX_INTERRUPT_PROPERTIES],
+            interrupt_count: 0,
+        }
+    }
+
+    pub fn nodes(&self) -> &[ResourceNode] {
+        &self.nodes[..self.node_count]
+    }
+
+    pub fn ranges(&self) -> &[ResourceRange] {
+        &self.ranges[..self.range_count]
+    }
+
+    pub fn harts(&self) -> &[HartResource] {
+        &self.harts[..self.hart_count]
+    }
+
+    pub fn interrupts(&self) -> &[InterruptProperty] {
+        &self.interrupts[..self.interrupt_count]
+    }
+
+    pub fn first_enabled_ram(&self) -> Option<ResourceRange> {
+        self.ranges()
+            .iter()
+            .copied()
+            .find(|range| range.kind == RangeKind::Ram && range.enabled)
+    }
+
+    pub fn enabled_hart_mask(
+        &self,
+        execution_slots: usize,
+        init_hart: usize,
+    ) -> Result<usize, InventoryError> {
+        if execution_slots == 0 || execution_slots > usize::BITS as usize {
+            return Err(capacity(
+                CapacityClass::HartExecutionSlot,
+                execution_slots,
+                usize::BITS as usize,
+            ));
+        }
+        let mut mask = 0usize;
+        for hart in self.harts().iter().filter(|hart| hart.enabled) {
+            let hart_id = usize::try_from(hart.hart_id).map_err(|_| {
+                capacity(
+                    CapacityClass::HartExecutionSlot,
+                    usize::MAX,
+                    execution_slots,
+                )
+            })?;
+            if hart_id >= execution_slots {
+                return Err(capacity(
+                    CapacityClass::HartExecutionSlot,
+                    hart_id.saturating_add(1),
+                    execution_slots,
+                ));
+            }
+            mask |= 1usize << hart_id;
+        }
+        if init_hart >= execution_slots || mask & (1usize << init_hart) == 0 {
+            return Err(InventoryError::InitHartNotEnabled);
+        }
+        Ok(mask)
+    }
+
+    fn push_node(
+        &mut self,
+        limits: InventoryLimits,
+        node: ResourceNode,
+    ) -> Result<(), InventoryError> {
+        if self.node_count >= limits.nodes {
+            return Err(capacity(
+                CapacityClass::Node,
+                self.node_count + 1,
+                limits.nodes,
+            ));
+        }
+        self.nodes[self.node_count] = node;
+        self.node_count += 1;
+        Ok(())
+    }
+
+    fn push_range(
+        &mut self,
+        limits: InventoryLimits,
+        range: ResourceRange,
+    ) -> Result<(), InventoryError> {
+        if self.range_count >= limits.ranges {
+            return Err(capacity(
+                CapacityClass::Range,
+                self.range_count + 1,
+                limits.ranges,
+            ));
+        }
+        self.ranges[self.range_count] = range;
+        self.range_count += 1;
+        Ok(())
+    }
+
+    fn push_hart(
+        &mut self,
+        limits: InventoryLimits,
+        hart: HartResource,
+    ) -> Result<(), InventoryError> {
+        if self.hart_count >= limits.harts {
+            return Err(capacity(
+                CapacityClass::Hart,
+                self.hart_count + 1,
+                limits.harts,
+            ));
+        }
+        self.harts[self.hart_count] = hart;
+        self.hart_count += 1;
+        Ok(())
+    }
+
+    fn push_interrupt(
+        &mut self,
+        limits: InventoryLimits,
+        interrupt: InterruptProperty,
+    ) -> Result<(), InventoryError> {
+        if self.interrupt_count >= limits.interrupts {
+            return Err(capacity(
+                CapacityClass::Interrupt,
+                self.interrupt_count + 1,
+                limits.interrupts,
+            ));
+        }
+        self.interrupts[self.interrupt_count] = interrupt;
+        self.interrupt_count += 1;
+        Ok(())
+    }
+
+    fn validate(&self) -> Result<(), InventoryError> {
+        if !self
+            .ranges()
+            .iter()
+            .any(|range| range.kind == RangeKind::Ram && range.enabled)
+        {
+            return Err(InventoryError::MissingEnabledRam);
+        }
+        if !self.harts().iter().any(|hart| hart.enabled) {
+            return Err(InventoryError::MissingEnabledHart);
+        }
+
+        for (index, hart) in self.harts().iter().enumerate() {
+            if self.harts()[index + 1..]
+                .iter()
+                .any(|other| other.hart_id == hart.hart_id)
+            {
+                return Err(InventoryError::DuplicateHart);
+            }
+        }
+
+        for (index, node) in self.nodes().iter().enumerate() {
+            if node.phandle != 0
+                && self.nodes()[index + 1..]
+                    .iter()
+                    .any(|other| other.phandle == node.phandle)
+            {
+                return Err(InventoryError::DuplicatePhandle);
+            }
+        }
+
+        let ram = self.ranges();
+        for (index, left) in ram.iter().enumerate() {
+            if left.kind != RangeKind::Ram || !left.enabled {
+                continue;
+            }
+            for right in &ram[index + 1..] {
+                if right.kind == RangeKind::Ram && right.enabled && overlaps(*left, *right)? {
+                    return Err(InventoryError::OverlappingRam);
+                }
+            }
+        }
+        for reservation in ram.iter().filter(|range| {
+            range.enabled
+                && matches!(
+                    range.kind,
+                    RangeKind::ReservedRam | RangeKind::FirmwareReservation
+                )
+        }) {
+            let reservation_end = reservation.end()?;
+            if !ram.iter().any(|candidate| {
+                candidate.kind == RangeKind::Ram
+                    && candidate.enabled
+                    && candidate.base <= reservation.base
+                    && candidate.end().is_ok_and(|end| reservation_end <= end)
+            }) {
+                return Err(InventoryError::ReservationOutsideRam);
+            }
+        }
+
+        // Device mappings are page-granular.  A narrow DTB window may be rounded out only when
+        // the containing page is exclusively owned by the same resource node; otherwise a grant
+        // would silently expose another device's registers.
+        for device in self.nodes().iter().filter(|node| {
+            node.enabled
+                && matches!(
+                    node.kind,
+                    ResourceKind::Uart | ResourceKind::VirtioMmioTransport
+                )
+        }) {
+            for owned in ram.iter().filter(|range| {
+                range.enabled && range.kind == RangeKind::Mmio && range.node == device.id
+            }) {
+                let page_start = owned.base & !0xfff;
+                let page_end = owned
+                    .end()?
+                    .checked_add(0xfff)
+                    .ok_or(InventoryError::AddressOverflow)?
+                    & !0xfff;
+                for other in ram.iter().filter(|range| {
+                    range.enabled && range.kind == RangeKind::Mmio && range.node != device.id
+                }) {
+                    if page_start < other.end()? && other.base < page_end {
+                        return Err(InventoryError::MmioIsolationConflict);
+                    }
+                }
+            }
+        }
+
+        for interrupt in self.interrupts() {
+            if interrupt.extended {
+                let mut cursor = 0usize;
+                while cursor < interrupt.cell_count as usize {
+                    let phandle = interrupt.cells[cursor];
+                    let parent = self
+                        .nodes()
+                        .iter()
+                        .find(|node| node.phandle == phandle)
+                        .ok_or(InventoryError::UnknownInterruptParent)?;
+                    if parent.interrupt_cells == 0 {
+                        return Err(InventoryError::InvalidInterruptSpecifier);
+                    }
+                    cursor = cursor
+                        .checked_add(1 + parent.interrupt_cells as usize)
+                        .ok_or(InventoryError::AddressOverflow)?;
+                }
+                if cursor != interrupt.cell_count as usize {
+                    return Err(InventoryError::InvalidInterruptSpecifier);
+                }
+            } else {
+                let parent = self
+                    .nodes()
+                    .iter()
+                    .find(|node| node.phandle == interrupt.parent_phandle)
+                    .ok_or(InventoryError::UnknownInterruptParent)?;
+                if parent.interrupt_cells == 0
+                    || interrupt.cell_count as usize % parent.interrupt_cells as usize != 0
+                {
+                    return Err(InventoryError::InvalidInterruptSpecifier);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy)]
+struct RawRange {
+    base: u64,
+    bytes: u64,
+}
+
+impl RawRange {
+    const EMPTY: Self = Self { base: 0, bytes: 0 };
+}
+
+#[derive(Clone, Copy)]
+struct BusTranslation {
+    child: u64,
+    parent: u64,
+    bytes: u64,
+}
+
+impl BusTranslation {
+    const EMPTY: Self = Self {
+        child: 0,
+        parent: 0,
+        bytes: 0,
+    };
+}
+
+#[derive(Clone, Copy)]
+struct Frame {
+    id: NodeId,
+    parent: NodeId,
+    parent_address_cells: u8,
+    parent_size_cells: u8,
+    child_address_cells: u8,
+    child_size_cells: u8,
+    effective_interrupt_parent: u32,
+    address_cells_seen: bool,
+    size_cells_seen: bool,
+    interrupt_cells_seen: bool,
+    interrupt_parent_seen: bool,
+    status_seen: bool,
+    device_type_seen: bool,
+    compatible_seen: bool,
+    phandle_seen: bool,
+    interrupt_controller_seen: bool,
+    reg_seen: bool,
+    interrupt_property_seen: bool,
+    enabled: bool,
+    is_memory_name: bool,
+    is_cpu_name: bool,
+    reserved_container: bool,
+    under_reserved: bool,
+    device_type_memory: bool,
+    device_type_cpu: bool,
+    interrupt_controller: bool,
+    interrupt_cells: u8,
+    phandle: u32,
+    compatible_bits: u32,
+    compatible_hash: u64,
+    regs: [RawRange; MAX_REGS_PER_NODE],
+    reg_count: usize,
+    range_cells: [u32; MAX_RANGE_CELLS],
+    range_cell_count: usize,
+    ranges_present: bool,
+    translations: [BusTranslation; MAX_RANGES_PER_BUS],
+    translation_count: usize,
+    bus_ready: bool,
+    interrupt_cells_raw: [u32; MAX_INTERRUPT_CELLS],
+    interrupt_cell_count: usize,
+    interrupt_extended: bool,
+}
+
+impl Frame {
+    const EMPTY: Self = Self {
+        id: NodeId::NONE,
+        parent: NodeId::NONE,
+        parent_address_cells: 2,
+        parent_size_cells: 1,
+        child_address_cells: 2,
+        child_size_cells: 1,
+        effective_interrupt_parent: 0,
+        address_cells_seen: false,
+        size_cells_seen: false,
+        interrupt_cells_seen: false,
+        interrupt_parent_seen: false,
+        status_seen: false,
+        device_type_seen: false,
+        compatible_seen: false,
+        phandle_seen: false,
+        interrupt_controller_seen: false,
+        reg_seen: false,
+        interrupt_property_seen: false,
+        enabled: true,
+        is_memory_name: false,
+        is_cpu_name: false,
+        reserved_container: false,
+        under_reserved: false,
+        device_type_memory: false,
+        device_type_cpu: false,
+        interrupt_controller: false,
+        interrupt_cells: 0,
+        phandle: 0,
+        compatible_bits: 0,
+        compatible_hash: 0,
+        regs: [RawRange::EMPTY; MAX_REGS_PER_NODE],
+        reg_count: 0,
+        range_cells: [0; MAX_RANGE_CELLS],
+        range_cell_count: 0,
+        ranges_present: false,
+        translations: [BusTranslation::EMPTY; MAX_RANGES_PER_BUS],
+        translation_count: 0,
+        bus_ready: false,
+        interrupt_cells_raw: [0; MAX_INTERRUPT_CELLS],
+        interrupt_cell_count: 0,
+        interrupt_extended: false,
+    };
+}
+
+pub fn parse_dtb(blob: &[u8]) -> Result<PlatformInventory, InventoryError> {
+    parse_dtb_with_limits(blob, InventoryLimits::M1)
+}
+
+pub fn parse_dtb_with_limits(
+    blob: &[u8],
+    limits: InventoryLimits,
+) -> Result<PlatformInventory, InventoryError> {
+    let limits = limits.validate()?;
+    let header = Header::parse(blob)?;
+    let structure = blob
+        .get(header.structure_start..header.structure_end)
+        .ok_or(InventoryError::Truncated)?;
+    let strings = blob
+        .get(header.strings_start..header.strings_end)
+        .ok_or(InventoryError::Truncated)?;
+
+    let mut inventory = PlatformInventory::empty();
+    parse_reservations(
+        blob,
+        header.reservation_start,
+        header.reservation_limit,
+        limits,
+        &mut inventory,
+    )?;
+
+    let mut frames = [Frame::EMPTY; MAX_DEPTH];
+    let mut depth = 0usize;
+    let mut cursor = 0usize;
+    let mut saw_end = false;
+
+    while cursor < structure.len() {
+        let token_offset = cursor;
+        let token = read_be32(structure, cursor)?;
+        cursor += 4;
+        match token {
+            FDT_BEGIN_NODE => {
+                if depth > 0 {
+                    prepare_bus(&mut frames[depth - 1])?;
+                }
+                if depth >= MAX_DEPTH {
+                    return Err(capacity(CapacityClass::Depth, depth + 1, MAX_DEPTH));
+                }
+                let name = read_cstr(structure, cursor)?;
+                cursor = align4(
+                    cursor
+                        .checked_add(name.len() + 1)
+                        .ok_or(InventoryError::AddressOverflow)?,
+                )?;
+                if cursor > structure.len() {
+                    return Err(InventoryError::Truncated);
+                }
+                let parent = if depth == 0 {
+                    Frame::EMPTY
+                } else {
+                    frames[depth - 1]
+                };
+                let mut frame = Frame::EMPTY;
+                // Node identity is the offset inside the structure block.  It must not change
+                // merely because a producer legally reorders the FDT blocks in the outer blob.
+                frame.id = NodeId::from_structure_offset(token_offset)?;
+                frame.parent = if depth == 0 { NodeId::NONE } else { parent.id };
+                frame.parent_address_cells = if depth == 0 {
+                    2
+                } else {
+                    parent.child_address_cells
+                };
+                frame.parent_size_cells = if depth == 0 {
+                    1
+                } else {
+                    parent.child_size_cells
+                };
+                frame.effective_interrupt_parent = parent.effective_interrupt_parent;
+                frame.under_reserved = parent.under_reserved || parent.reserved_container;
+                frame.is_memory_name = name == "memory" || name.starts_with("memory@");
+                frame.is_cpu_name = name == "cpu" || name.starts_with("cpu@");
+                frame.reserved_container = name == "reserved-memory";
+                frames[depth] = frame;
+                depth += 1;
+            }
+            FDT_END_NODE => {
+                if depth == 0 {
+                    return Err(InventoryError::InvalidStructure);
+                }
+                finalize_node(&frames, depth, limits, &mut inventory)?;
+                depth -= 1;
+            }
+            FDT_PROP => {
+                if depth == 0 {
+                    return Err(InventoryError::InvalidStructure);
+                }
+                let length = read_be32(structure, cursor)? as usize;
+                let name_offset = read_be32(structure, cursor + 4)? as usize;
+                cursor += 8;
+                let end = cursor
+                    .checked_add(length)
+                    .ok_or(InventoryError::AddressOverflow)?;
+                let value = structure
+                    .get(cursor..end)
+                    .ok_or(InventoryError::Truncated)?;
+                let name = read_cstr(strings, name_offset)?;
+                apply_property(&mut frames[depth - 1], name, value)?;
+                cursor = align4(end)?;
+                if cursor > structure.len() {
+                    return Err(InventoryError::Truncated);
+                }
+            }
+            FDT_NOP => {}
+            FDT_END => {
+                if depth != 0 {
+                    return Err(InventoryError::InvalidStructure);
+                }
+                saw_end = true;
+                break;
+            }
+            _ => return Err(InventoryError::InvalidStructure),
+        }
+    }
+    if !saw_end {
+        return Err(InventoryError::InvalidStructure);
+    }
+    inventory.validate()?;
+    Ok(inventory)
+}
+
+#[derive(Clone, Copy)]
+struct Header {
+    reservation_start: usize,
+    reservation_limit: usize,
+    structure_start: usize,
+    structure_end: usize,
+    strings_start: usize,
+    strings_end: usize,
+}
+
+impl Header {
+    fn parse(blob: &[u8]) -> Result<Self, InventoryError> {
+        if blob.len() < FDT_HEADER_BYTES || read_be32(blob, 0)? != FDT_MAGIC {
+            return Err(InventoryError::InvalidHeader);
+        }
+        let total = read_be32(blob, 4)? as usize;
+        let structure_start = read_be32(blob, 8)? as usize;
+        let strings_start = read_be32(blob, 12)? as usize;
+        let reservation_start = read_be32(blob, 16)? as usize;
+        let version = read_be32(blob, 20)?;
+        let last_compatible_version = read_be32(blob, 24)?;
+        let structure_bytes = read_be32(blob, 36)? as usize;
+        let strings_bytes = read_be32(blob, 32)? as usize;
+        if version < 17
+            || last_compatible_version > 17
+            || last_compatible_version > version
+            || total < FDT_HEADER_BYTES
+            || total > blob.len()
+        {
+            return Err(InventoryError::InvalidHeader);
+        }
+        let structure_end = structure_start
+            .checked_add(structure_bytes)
+            .ok_or(InventoryError::AddressOverflow)?;
+        let strings_end = strings_start
+            .checked_add(strings_bytes)
+            .ok_or(InventoryError::AddressOverflow)?;
+        if reservation_start < FDT_HEADER_BYTES
+            || reservation_start % 8 != 0
+            || structure_start < FDT_HEADER_BYTES
+            || structure_start % 4 != 0
+            || strings_start < FDT_HEADER_BYTES
+            || reservation_start >= total
+            || structure_start >= total
+            || strings_start >= total
+            || structure_bytes == 0
+            || structure_end > total
+            || strings_end > total
+            || intervals_overlap(structure_start, structure_end, strings_start, strings_end)
+            || (structure_start <= reservation_start && reservation_start < structure_end)
+            || (strings_start <= reservation_start && reservation_start < strings_end)
+        {
+            return Err(InventoryError::InvalidHeader);
+        }
+        let reservation_limit = [structure_start, strings_start, total]
+            .into_iter()
+            .filter(|start| *start > reservation_start)
+            .min()
+            .ok_or(InventoryError::InvalidHeader)?;
+        Ok(Self {
+            reservation_start,
+            reservation_limit,
+            structure_start,
+            structure_end,
+            strings_start,
+            strings_end,
+        })
+    }
+}
+
+fn parse_reservations(
+    blob: &[u8],
+    mut cursor: usize,
+    end: usize,
+    limits: InventoryLimits,
+    inventory: &mut PlatformInventory,
+) -> Result<(), InventoryError> {
+    loop {
+        if cursor.checked_add(16).is_none_or(|next| next > end) {
+            return Err(InventoryError::InvalidHeader);
+        }
+        let base = read_be64(blob, cursor)?;
+        let bytes = read_be64(blob, cursor + 8)?;
+        cursor = cursor
+            .checked_add(16)
+            .ok_or(InventoryError::AddressOverflow)?;
+        if base == 0 && bytes == 0 {
+            return Ok(());
+        }
+        if bytes == 0 || base.checked_add(bytes).is_none() {
+            return Err(InventoryError::InvalidRange);
+        }
+        inventory.push_range(
+            limits,
+            ResourceRange {
+                node: NodeId::HEADER_RESERVATION,
+                kind: RangeKind::FirmwareReservation,
+                enabled: true,
+                base,
+                bytes,
+            },
+        )?;
+    }
+}
+
+fn apply_property(frame: &mut Frame, name: &str, value: &[u8]) -> Result<(), InventoryError> {
+    if frame.bus_ready {
+        return Err(InventoryError::InvalidStructure);
+    }
+    match name {
+        "#address-cells" => {
+            if value.len() != 4 || frame.address_cells_seen {
+                return Err(InventoryError::InvalidCells);
+            }
+            frame.child_address_cells = checked_cells(read_be32(value, 0)?)?;
+            frame.address_cells_seen = true;
+        }
+        "#size-cells" => {
+            if value.len() != 4 || frame.size_cells_seen {
+                return Err(InventoryError::InvalidCells);
+            }
+            frame.child_size_cells = checked_cells(read_be32(value, 0)?)?;
+            frame.size_cells_seen = true;
+        }
+        "#interrupt-cells" => {
+            if value.len() != 4 || frame.interrupt_cells_seen {
+                return Err(InventoryError::InvalidCells);
+            }
+            let cells = read_be32(value, 0)?;
+            if cells == 0 || cells > MAX_INTERRUPT_CELLS as u32 {
+                return Err(InventoryError::InvalidCells);
+            }
+            frame.interrupt_cells = cells as u8;
+            frame.interrupt_cells_seen = true;
+        }
+        "status" => {
+            if frame.status_seen || value.last() != Some(&0) {
+                return Err(InventoryError::InvalidStructure);
+            }
+            let status = read_cstr(value, 0)?;
+            if status.len() + 1 != value.len() {
+                return Err(InventoryError::InvalidStructure);
+            }
+            frame.enabled = status == "okay" || status == "ok";
+            frame.status_seen = true;
+        }
+        "device_type" => {
+            if frame.device_type_seen || value.last() != Some(&0) {
+                return Err(InventoryError::InvalidStructure);
+            }
+            let device_type = read_cstr(value, 0)?;
+            if device_type.len() + 1 != value.len() {
+                return Err(InventoryError::InvalidStructure);
+            }
+            frame.device_type_memory = device_type == "memory";
+            frame.device_type_cpu = device_type == "cpu";
+            frame.device_type_seen = true;
+        }
+        "compatible" => {
+            if frame.compatible_seen || value.is_empty() || value.last() != Some(&0) {
+                return Err(InventoryError::InvalidStructure);
+            }
+            frame.compatible_hash = fnv1a64(value);
+            for candidate in value[..value.len() - 1].split(|byte| *byte == 0) {
+                if candidate.is_empty() {
+                    return Err(InventoryError::InvalidStructure);
+                }
+                frame.compatible_bits |= match candidate {
+                    b"virtio,mmio" => COMPAT_VIRTIO_MMIO,
+                    b"ns16550a" => COMPAT_UART,
+                    b"sifive,plic-1.0.0" | b"riscv,plic0" => COMPAT_PLIC,
+                    b"sifive,clint0" | b"riscv,clint0" => COMPAT_CLINT,
+                    b"riscv,cpu-intc" => COMPAT_CPU_INTC,
+                    _ => 0,
+                };
+            }
+            frame.compatible_seen = true;
+        }
+        "phandle" | "linux,phandle" => {
+            if value.len() != 4 || frame.phandle_seen {
+                return Err(InventoryError::InvalidStructure);
+            }
+            let phandle = read_be32(value, 0)?;
+            if phandle == 0 {
+                return Err(InventoryError::InvalidStructure);
+            }
+            frame.phandle = phandle;
+            frame.phandle_seen = true;
+        }
+        "interrupt-parent" => {
+            if value.len() != 4 || frame.interrupt_parent_seen {
+                return Err(InventoryError::InvalidInterruptSpecifier);
+            }
+            let parent = read_be32(value, 0)?;
+            if parent == 0 {
+                return Err(InventoryError::InvalidInterruptSpecifier);
+            }
+            frame.effective_interrupt_parent = parent;
+            frame.interrupt_parent_seen = true;
+        }
+        "interrupt-controller" => {
+            if !value.is_empty() || frame.interrupt_controller_seen {
+                return Err(InventoryError::InvalidInterruptSpecifier);
+            }
+            frame.interrupt_controller = true;
+            frame.interrupt_controller_seen = true;
+        }
+        "reg" => {
+            if frame.reg_seen {
+                return Err(InventoryError::InvalidRange);
+            }
+            parse_reg_property(frame, value)?;
+            frame.reg_seen = true;
+        }
+        "ranges" => {
+            if frame.ranges_present {
+                return Err(InventoryError::InvalidRange);
+            }
+            frame.ranges_present = true;
+            if value.len() % 4 != 0 {
+                return Err(InventoryError::InvalidRange);
+            }
+            let count = value.len() / 4;
+            if count > MAX_RANGE_CELLS {
+                return Err(capacity(CapacityClass::RangeCells, count, MAX_RANGE_CELLS));
+            }
+            for index in 0..count {
+                frame.range_cells[index] = read_be32(value, index * 4)?;
+            }
+            frame.range_cell_count = count;
+        }
+        "interrupts" => {
+            parse_interrupt_property(frame, value, false)?;
+            frame.interrupt_property_seen = true;
+        }
+        "interrupts-extended" => {
+            parse_interrupt_property(frame, value, true)?;
+            frame.interrupt_property_seen = true;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn checked_cells(raw: u32) -> Result<u8, InventoryError> {
+    if raw > 4 {
+        return Err(InventoryError::InvalidCells);
+    }
+    Ok(raw as u8)
+}
+
+fn parse_reg_property(frame: &mut Frame, value: &[u8]) -> Result<(), InventoryError> {
+    let address_cells = frame.parent_address_cells as usize;
+    let size_cells = frame.parent_size_cells as usize;
+    let tuple_cells = address_cells
+        .checked_add(size_cells)
+        .ok_or(InventoryError::AddressOverflow)?;
+    if tuple_cells == 0
+        || value.is_empty()
+        || value.len() % 4 != 0
+        || value.len() / 4 % tuple_cells != 0
+    {
+        return Err(InventoryError::InvalidRange);
+    }
+    let tuple_count = value.len() / 4 / tuple_cells;
+    if tuple_count > MAX_REGS_PER_NODE {
+        return Err(capacity(
+            CapacityClass::NodeReg,
+            tuple_count,
+            MAX_REGS_PER_NODE,
+        ));
+    }
+    for tuple in 0..tuple_count {
+        let cell = tuple * tuple_cells;
+        frame.regs[tuple] = RawRange {
+            base: read_cells_from_bytes(value, cell, address_cells)?,
+            bytes: read_cells_from_bytes(value, cell + address_cells, size_cells)?,
+        };
+    }
+    frame.reg_count = tuple_count;
+    Ok(())
+}
+
+fn parse_interrupt_property(
+    frame: &mut Frame,
+    value: &[u8],
+    extended: bool,
+) -> Result<(), InventoryError> {
+    if frame.interrupt_property_seen || value.len() % 4 != 0 {
+        return Err(InventoryError::InvalidInterruptSpecifier);
+    }
+    let count = value.len() / 4;
+    if count == 0 {
+        return Err(InventoryError::InvalidInterruptSpecifier);
+    }
+    if count > MAX_INTERRUPT_CELLS {
+        return Err(capacity(
+            CapacityClass::InterruptCells,
+            count,
+            MAX_INTERRUPT_CELLS,
+        ));
+    }
+    for index in 0..count {
+        frame.interrupt_cells_raw[index] = read_be32(value, index * 4)?;
+    }
+    frame.interrupt_cell_count = count;
+    frame.interrupt_extended = extended;
+    Ok(())
+}
+
+fn prepare_bus(frame: &mut Frame) -> Result<(), InventoryError> {
+    if frame.bus_ready {
+        return Ok(());
+    }
+    frame.bus_ready = true;
+    if !frame.ranges_present || frame.range_cell_count == 0 {
+        return Ok(());
+    }
+    let child_cells = frame.child_address_cells as usize;
+    let parent_cells = frame.parent_address_cells as usize;
+    let size_cells = frame.child_size_cells as usize;
+    let tuple_cells = child_cells
+        .checked_add(parent_cells)
+        .and_then(|value| value.checked_add(size_cells))
+        .ok_or(InventoryError::AddressOverflow)?;
+    if tuple_cells == 0 || frame.range_cell_count % tuple_cells != 0 {
+        return Err(InventoryError::InvalidRange);
+    }
+    let tuples = frame.range_cell_count / tuple_cells;
+    if tuples > MAX_RANGES_PER_BUS {
+        return Err(capacity(
+            CapacityClass::BusRange,
+            tuples,
+            MAX_RANGES_PER_BUS,
+        ));
+    }
+    for tuple in 0..tuples {
+        let cell = tuple * tuple_cells;
+        let child = read_cells(&frame.range_cells, cell, child_cells)?;
+        let parent = read_cells(&frame.range_cells, cell + child_cells, parent_cells)?;
+        let bytes = read_cells(
+            &frame.range_cells,
+            cell + child_cells + parent_cells,
+            size_cells,
+        )?;
+        if bytes == 0 || child.checked_add(bytes).is_none() || parent.checked_add(bytes).is_none() {
+            return Err(InventoryError::InvalidRange);
+        }
+        frame.translations[tuple] = BusTranslation {
+            child,
+            parent,
+            bytes,
+        };
+    }
+    frame.translation_count = tuples;
+    for index in 0..tuples {
+        let left = frame.translations[index];
+        let left_end = left
+            .child
+            .checked_add(left.bytes)
+            .ok_or(InventoryError::AddressOverflow)?;
+        for right in &frame.translations[index + 1..tuples] {
+            let right_end = right
+                .child
+                .checked_add(right.bytes)
+                .ok_or(InventoryError::AddressOverflow)?;
+            if left.child < right_end && right.child < left_end {
+                return Err(InventoryError::InvalidRange);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn finalize_node(
+    frames: &[Frame; MAX_DEPTH],
+    depth: usize,
+    limits: InventoryLimits,
+    inventory: &mut PlatformInventory,
+) -> Result<(), InventoryError> {
+    let frame = frames[depth - 1];
+    let kind = classify(frame);
+    if kind == ResourceKind::Empty {
+        return Ok(());
+    }
+    inventory.push_node(
+        limits,
+        ResourceNode {
+            id: frame.id,
+            parent: frame.parent,
+            kind,
+            enabled: frame.enabled,
+            compatible_hash: frame.compatible_hash,
+            phandle: frame.phandle,
+            interrupt_cells: frame.interrupt_cells,
+        },
+    )?;
+
+    if kind == ResourceKind::Hart {
+        if frame.reg_count == 0 {
+            return Err(InventoryError::InvalidRange);
+        }
+        inventory.push_hart(
+            limits,
+            HartResource {
+                node: frame.id,
+                hart_id: frame.regs[0].base,
+                enabled: frame.enabled,
+            },
+        )?;
+    } else {
+        let range_kind = match kind {
+            ResourceKind::Ram => RangeKind::Ram,
+            ResourceKind::ReservedRam => RangeKind::ReservedRam,
+            _ => RangeKind::Mmio,
+        };
+        for raw in &frame.regs[..frame.reg_count] {
+            if raw.bytes == 0 {
+                return Err(InventoryError::InvalidRange);
+            }
+            let base = translate(frames, depth.saturating_sub(2), raw.base, raw.bytes)?;
+            inventory.push_range(
+                limits,
+                ResourceRange {
+                    node: frame.id,
+                    kind: range_kind,
+                    enabled: frame.enabled,
+                    base,
+                    bytes: raw.bytes,
+                },
+            )?;
+        }
+    }
+
+    if frame.interrupt_cell_count != 0 {
+        if !frame.interrupt_extended && frame.effective_interrupt_parent == 0 {
+            return Err(InventoryError::UnknownInterruptParent);
+        }
+        let mut cells = [0u32; MAX_INTERRUPT_CELLS];
+        cells[..frame.interrupt_cell_count]
+            .copy_from_slice(&frame.interrupt_cells_raw[..frame.interrupt_cell_count]);
+        inventory.push_interrupt(
+            limits,
+            InterruptProperty {
+                node: frame.id,
+                parent_phandle: frame.effective_interrupt_parent,
+                extended: frame.interrupt_extended,
+                cell_count: frame.interrupt_cell_count as u8,
+                cells,
+            },
+        )?;
+    }
+    Ok(())
+}
+
+fn classify(frame: Frame) -> ResourceKind {
+    if frame.device_type_memory || frame.is_memory_name {
+        ResourceKind::Ram
+    } else if frame.device_type_cpu || frame.is_cpu_name {
+        ResourceKind::Hart
+    } else if frame.under_reserved && frame.reg_count != 0 {
+        ResourceKind::ReservedRam
+    } else if frame.compatible_bits & COMPAT_VIRTIO_MMIO != 0 {
+        ResourceKind::VirtioMmioTransport
+    } else if frame.compatible_bits & COMPAT_UART != 0 {
+        ResourceKind::Uart
+    } else if frame.interrupt_controller
+        || frame.compatible_bits & (COMPAT_PLIC | COMPAT_CPU_INTC) != 0
+    {
+        ResourceKind::InterruptController
+    } else if frame.compatible_bits & COMPAT_CLINT != 0 {
+        ResourceKind::TimerIpi
+    } else if frame.reg_count != 0 {
+        ResourceKind::MmioOther
+    } else {
+        ResourceKind::Empty
+    }
+}
+
+fn translate(
+    frames: &[Frame; MAX_DEPTH],
+    mut parent_index: usize,
+    mut base: u64,
+    bytes: u64,
+) -> Result<u64, InventoryError> {
+    if !frames[parent_index].id.is_present() {
+        return Ok(base);
+    }
+    loop {
+        let bus = frames[parent_index];
+        if parent_index == 0 {
+            return Ok(base);
+        }
+        if !bus.ranges_present {
+            return Err(InventoryError::MissingBusTranslation);
+        }
+        if bus.translation_count != 0 {
+            let end = base
+                .checked_add(bytes)
+                .ok_or(InventoryError::AddressOverflow)?;
+            let mapping = bus.translations[..bus.translation_count]
+                .iter()
+                .find(|mapping| {
+                    mapping.child <= base
+                        && mapping
+                            .child
+                            .checked_add(mapping.bytes)
+                            .is_some_and(|limit| end <= limit)
+                })
+                .ok_or(InventoryError::RangeOutsideBusWindow)?;
+            base = mapping
+                .parent
+                .checked_add(base - mapping.child)
+                .ok_or(InventoryError::AddressOverflow)?;
+        }
+        parent_index -= 1;
+    }
+}
+
+fn overlaps(left: ResourceRange, right: ResourceRange) -> Result<bool, InventoryError> {
+    Ok(left.base < right.end()? && right.base < left.end()?)
+}
+
+fn intervals_overlap(
+    left_start: usize,
+    left_end: usize,
+    right_start: usize,
+    right_end: usize,
+) -> bool {
+    left_start < right_end && right_start < left_end
+}
+
+fn capacity(class: CapacityClass, required: usize, ceiling: usize) -> InventoryError {
+    InventoryError::ResourceBudgetExceeded {
+        class,
+        required,
+        ceiling,
+    }
+}
+
+fn read_cells_from_bytes(
+    bytes: &[u8],
+    start_cell: usize,
+    count: usize,
+) -> Result<u64, InventoryError> {
+    if count > 2 {
+        for cell in 0..count - 2 {
+            if read_be32(bytes, (start_cell + cell) * 4)? != 0 {
+                return Err(InventoryError::InvalidCells);
+            }
+        }
+    }
+    let first = start_cell + count.saturating_sub(2);
+    let mut value = 0u64;
+    for cell in first..start_cell + count {
+        value = (value << 32) | read_be32(bytes, cell * 4)? as u64;
+    }
+    Ok(value)
+}
+
+fn read_cells(cells: &[u32], start: usize, count: usize) -> Result<u64, InventoryError> {
+    if count > 2 {
+        for cell in 0..count - 2 {
+            if *cells.get(start + cell).ok_or(InventoryError::Truncated)? != 0 {
+                return Err(InventoryError::InvalidCells);
+            }
+        }
+    }
+    let first = start + count.saturating_sub(2);
+    let mut value = 0u64;
+    for cell in first..start + count {
+        value = (value << 32) | *cells.get(cell).ok_or(InventoryError::Truncated)? as u64;
+    }
+    Ok(value)
+}
+
+fn read_be32(bytes: &[u8], offset: usize) -> Result<u32, InventoryError> {
+    let value = bytes
+        .get(offset..offset + 4)
+        .ok_or(InventoryError::Truncated)?;
+    Ok(u32::from_be_bytes([value[0], value[1], value[2], value[3]]))
+}
+
+fn read_be64(bytes: &[u8], offset: usize) -> Result<u64, InventoryError> {
+    let high = read_be32(bytes, offset)? as u64;
+    let low = read_be32(bytes, offset + 4)? as u64;
+    Ok((high << 32) | low)
+}
+
+fn read_cstr(bytes: &[u8], offset: usize) -> Result<&str, InventoryError> {
+    let tail = bytes.get(offset..).ok_or(InventoryError::Truncated)?;
+    let length = tail
+        .iter()
+        .position(|byte| *byte == 0)
+        .ok_or(InventoryError::Truncated)?;
+    core::str::from_utf8(&tail[..length]).map_err(|_| InventoryError::InvalidStructure)
+}
+
+fn align4(value: usize) -> Result<usize, InventoryError> {
+    value
+        .checked_add(3)
+        .map(|aligned| aligned & !3)
+        .ok_or(InventoryError::AddressOverflow)
+}
+
+fn fnv1a64(bytes: &[u8]) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for byte in bytes {
+        hash ^= *byte as u64;
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
+#[cfg(target_arch = "riscv64")]
+mod runtime {
+    use super::*;
+    use core::cell::UnsafeCell;
+
+    #[derive(Clone, Copy)]
+    enum SlotState {
+        Empty,
+        Discovered,
+        Bound,
+        Frozen,
+        Failed(InventoryError),
+    }
+
+    struct InventorySlot {
+        state: SlotState,
+        inventory: PlatformInventory,
+    }
+
+    impl InventorySlot {
+        const fn empty() -> Self {
+            Self {
+                state: SlotState::Empty,
+                inventory: PlatformInventory::empty(),
+            }
+        }
+    }
+
+    struct InventoryCell(UnsafeCell<InventorySlot>);
+
+    // SAFETY: the init hart is the sole writer before secondary bring-up.  `Discovered` is
+    // terminal for this machine boot attempt and the contained facts are never mutated again.
+    unsafe impl Sync for InventoryCell {}
+
+    static INVENTORY: InventoryCell = InventoryCell(UnsafeCell::new(InventorySlot::empty()));
+
+    pub fn discover_from_ptr(addr: usize) -> Result<&'static PlatformInventory, InventoryError> {
+        // SAFETY: caller is the init hart before secondary bring-up.
+        let slot = unsafe { &mut *INVENTORY.0.get() };
+        match slot.state {
+            SlotState::Discovered | SlotState::Bound | SlotState::Frozen => {
+                return Ok(&slot.inventory)
+            }
+            SlotState::Failed(error) => return Err(error),
+            SlotState::Empty => {}
+        }
+        let result = read_blob(addr).and_then(parse_dtb);
+        match result {
+            Ok(inventory) => {
+                slot.inventory = inventory;
+                slot.state = SlotState::Discovered;
+                Ok(&slot.inventory)
+            }
+            Err(error) => {
+                slot.state = SlotState::Failed(error);
+                Err(error)
+            }
+        }
+    }
+
+    pub fn discovered() -> Option<&'static PlatformInventory> {
+        // SAFETY: after publication, the init hart never mutates the inventory again.
+        let slot = unsafe { &*INVENTORY.0.get() };
+        matches!(
+            slot.state,
+            SlotState::Discovered | SlotState::Bound | SlotState::Frozen
+        )
+        .then_some(&slot.inventory)
+    }
+
+    pub fn leases_allowed() -> bool {
+        // C3 will make Bound -> Frozen consume the verified BootGeneration binding and authority
+        // reconciliation receipt. Until then the closed-world gateway must stay fail-closed.
+        let slot = unsafe { &*INVENTORY.0.get() };
+        matches!(slot.state, SlotState::Frozen)
+    }
+
+    fn read_blob(addr: usize) -> Result<&'static [u8], InventoryError> {
+        if addr == 0 {
+            return Err(InventoryError::InvalidHeader);
+        }
+        // SAFETY: firmware supplies the DTB pointer.  We first read the fixed header, then bound
+        // the full slice by the profile ceiling before the pure parser validates every offset.
+        let header = unsafe { core::slice::from_raw_parts(addr as *const u8, FDT_HEADER_BYTES) };
+        if read_be32(header, 0)? != FDT_MAGIC {
+            return Err(InventoryError::InvalidHeader);
+        }
+        let bytes = read_be32(header, 4)? as usize;
+        if !(FDT_HEADER_BYTES..=MAX_DTB_BYTES).contains(&bytes) {
+            return Err(capacity(CapacityClass::BlobBytes, bytes, MAX_DTB_BYTES));
+        }
+        Ok(unsafe { core::slice::from_raw_parts(addr as *const u8, bytes) })
+    }
+}
+
+#[cfg(target_arch = "riscv64")]
+pub use runtime::{discover_from_ptr, leases_allowed};
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+
+    use super::*;
+    use std::string::{String, ToString};
+    use std::vec::Vec;
+
+    struct DtbBuilder {
+        structure: Vec<u8>,
+        strings: Vec<u8>,
+        names: Vec<(String, u32)>,
+        reservations: Vec<(u64, u64)>,
+    }
+
+    impl DtbBuilder {
+        fn new() -> Self {
+            Self {
+                structure: Vec::new(),
+                strings: Vec::new(),
+                names: Vec::new(),
+                reservations: Vec::new(),
+            }
+        }
+
+        fn reserve(&mut self, base: u64, bytes: u64) {
+            self.reservations.push((base, bytes));
+        }
+
+        fn begin(&mut self, name: &str) {
+            push_u32(&mut self.structure, FDT_BEGIN_NODE);
+            self.structure.extend_from_slice(name.as_bytes());
+            self.structure.push(0);
+            pad4(&mut self.structure);
+        }
+
+        fn end(&mut self) {
+            push_u32(&mut self.structure, FDT_END_NODE);
+        }
+
+        fn prop(&mut self, name: &str, value: &[u8]) {
+            let name_offset = self.name_offset(name);
+            push_u32(&mut self.structure, FDT_PROP);
+            push_u32(&mut self.structure, value.len() as u32);
+            push_u32(&mut self.structure, name_offset);
+            self.structure.extend_from_slice(value);
+            pad4(&mut self.structure);
+        }
+
+        fn prop_cells(&mut self, name: &str, cells: &[u32]) {
+            let mut bytes = Vec::with_capacity(cells.len() * 4);
+            for cell in cells {
+                push_u32(&mut bytes, *cell);
+            }
+            self.prop(name, &bytes);
+        }
+
+        fn prop_str(&mut self, name: &str, value: &str) {
+            let mut bytes = value.as_bytes().to_vec();
+            bytes.push(0);
+            self.prop(name, &bytes);
+        }
+
+        fn prop_compat(&mut self, values: &[&str]) {
+            let mut bytes = Vec::new();
+            for value in values {
+                bytes.extend_from_slice(value.as_bytes());
+                bytes.push(0);
+            }
+            self.prop("compatible", &bytes);
+        }
+
+        fn name_offset(&mut self, name: &str) -> u32 {
+            if let Some((_, offset)) = self.names.iter().find(|(known, _)| known == name) {
+                return *offset;
+            }
+            let offset = self.strings.len() as u32;
+            self.strings.extend_from_slice(name.as_bytes());
+            self.strings.push(0);
+            self.names.push((name.to_string(), offset));
+            offset
+        }
+
+        fn finish(mut self) -> Vec<u8> {
+            push_u32(&mut self.structure, FDT_END);
+            let reservation_start = FDT_HEADER_BYTES;
+            let reservation_bytes = (self.reservations.len() + 1) * 16;
+            let structure_start = reservation_start + reservation_bytes;
+            let strings_start = structure_start + self.structure.len();
+            let total = strings_start + self.strings.len();
+            let mut blob = vec![0u8; FDT_HEADER_BYTES];
+            set_u32(&mut blob, 0, FDT_MAGIC);
+            set_u32(&mut blob, 4, total as u32);
+            set_u32(&mut blob, 8, structure_start as u32);
+            set_u32(&mut blob, 12, strings_start as u32);
+            set_u32(&mut blob, 16, reservation_start as u32);
+            set_u32(&mut blob, 20, 17);
+            set_u32(&mut blob, 24, 16);
+            set_u32(&mut blob, 28, 0);
+            set_u32(&mut blob, 32, self.strings.len() as u32);
+            set_u32(&mut blob, 36, self.structure.len() as u32);
+            for (base, bytes) in self.reservations {
+                push_u64(&mut blob, base);
+                push_u64(&mut blob, bytes);
+            }
+            push_u64(&mut blob, 0);
+            push_u64(&mut blob, 0);
+            blob.extend_from_slice(&self.structure);
+            blob.extend_from_slice(&self.strings);
+            blob
+        }
+    }
+
+    fn begin_root(builder: &mut DtbBuilder) {
+        builder.begin("");
+        builder.prop_cells("#address-cells", &[2]);
+        builder.prop_cells("#size-cells", &[2]);
+    }
+
+    fn add_memory(builder: &mut DtbBuilder, regs: &[u32]) {
+        builder.begin("memory@80000000");
+        builder.prop_str("device_type", "memory");
+        builder.prop_cells("reg", regs);
+        builder.end();
+    }
+
+    fn add_cpus(builder: &mut DtbBuilder, harts: &[(u32, Option<&str>, u32)]) {
+        builder.begin("cpus");
+        builder.prop_cells("#address-cells", &[1]);
+        builder.prop_cells("#size-cells", &[0]);
+        for (hart, status, phandle) in harts {
+            builder.begin(&std::format!("cpu@{hart}"));
+            builder.prop_str("device_type", "cpu");
+            builder.prop_cells("reg", &[*hart]);
+            if let Some(status) = status {
+                builder.prop_str("status", status);
+            }
+            builder.begin("interrupt-controller");
+            builder.prop("interrupt-controller", &[]);
+            builder.prop_cells("#interrupt-cells", &[1]);
+            builder.prop_cells("phandle", &[*phandle]);
+            builder.prop_compat(&["riscv,cpu-intc"]);
+            builder.end();
+            builder.end();
+        }
+        builder.end();
+    }
+
+    fn qemu_like_fixture() -> Vec<u8> {
+        let mut builder = DtbBuilder::new();
+        builder.reserve(0x8000_1000, 0x1000);
+        begin_root(&mut builder);
+        add_memory(
+            &mut builder,
+            &[
+                0,
+                0x8000_0000,
+                0,
+                0x1000_0000,
+                0,
+                0xa000_0000,
+                0,
+                0x0800_0000,
+            ],
+        );
+
+        builder.begin("reserved-memory");
+        builder.prop_cells("#address-cells", &[2]);
+        builder.prop_cells("#size-cells", &[2]);
+        builder.prop("ranges", &[]);
+        builder.begin("firmware@80002000");
+        builder.prop_cells("reg", &[0, 0x8000_2000, 0, 0x2000]);
+        builder.end();
+        builder.end();
+
+        add_cpus(
+            &mut builder,
+            &[
+                (0, Some("okay"), 10),
+                (1, Some("disabled"), 11),
+                (2, None, 12),
+            ],
+        );
+
+        builder.begin("soc");
+        builder.prop_cells("#address-cells", &[2]);
+        builder.prop_cells("#size-cells", &[2]);
+        builder.prop("ranges", &[]);
+
+        builder.begin("plic@c000000");
+        builder.prop_compat(&["sifive,plic-1.0.0", "riscv,plic0"]);
+        builder.prop("interrupt-controller", &[]);
+        builder.prop_cells("#interrupt-cells", &[1]);
+        builder.prop_cells("phandle", &[9]);
+        builder.prop_cells("reg", &[0, 0x0c00_0000, 0, 0x0060_0000]);
+        builder.end();
+
+        builder.begin("clint@2000000");
+        builder.prop_compat(&["riscv,clint0"]);
+        builder.prop_cells("reg", &[0, 0x0200_0000, 0, 0x0001_0000]);
+        builder.prop_cells(
+            "interrupts-extended",
+            &[10, 3, 10, 7, 11, 3, 11, 7, 12, 3, 12, 7],
+        );
+        builder.end();
+
+        builder.begin("serial@10000000");
+        builder.prop_compat(&["ns16550a"]);
+        builder.prop_cells("interrupt-parent", &[9]);
+        builder.prop_cells("interrupts", &[10]);
+        builder.prop_cells("reg", &[0, 0x1000_0000, 0, 0x100]);
+        builder.end();
+
+        builder.begin("virtio_mmio@10001000");
+        builder.prop_compat(&["virtio,mmio"]);
+        builder.prop_cells("interrupt-parent", &[9]);
+        builder.prop_cells("interrupts", &[1]);
+        builder.prop_cells("reg", &[0, 0x1000_1000, 0, 0x1000]);
+        builder.end();
+
+        builder.begin("future@10100000");
+        builder.prop_compat(&["vendor,future-device"]);
+        builder.prop_str("status", "disabled");
+        builder.prop_cells("reg", &[0, 0x1010_0000, 0, 0x1000]);
+        builder.end();
+        builder.end();
+        builder.end();
+        builder.finish()
+    }
+
+    fn minimal_fixture() -> Vec<u8> {
+        let mut builder = DtbBuilder::new();
+        begin_root(&mut builder);
+        add_memory(&mut builder, &[0, 0x8000_0000, 0, 0x1000_0000]);
+        add_cpus(&mut builder, &[(0, None, 1)]);
+        builder.end();
+        builder.finish()
+    }
+
+    #[test]
+    fn qemu_like_tree_preserves_all_ranges_harts_devices_and_interrupts() {
+        let inventory = parse_dtb(&qemu_like_fixture()).unwrap();
+        let ram: Vec<_> = inventory
+            .ranges()
+            .iter()
+            .filter(|range| range.kind == RangeKind::Ram)
+            .collect();
+        assert_eq!(ram.len(), 2);
+        assert_eq!((ram[0].base, ram[0].bytes), (0x8000_0000, 0x1000_0000));
+        assert_eq!((ram[1].base, ram[1].bytes), (0xa000_0000, 0x0800_0000));
+        assert!(inventory
+            .ranges()
+            .iter()
+            .any(|range| range.kind == RangeKind::FirmwareReservation));
+        assert!(inventory
+            .ranges()
+            .iter()
+            .any(|range| range.kind == RangeKind::ReservedRam));
+
+        assert_eq!(inventory.harts().len(), 3);
+        assert_eq!(
+            inventory
+                .harts()
+                .iter()
+                .filter(|hart| hart.enabled)
+                .map(|hart| hart.hart_id)
+                .collect::<Vec<_>>(),
+            vec![0, 2]
+        );
+        for kind in [
+            ResourceKind::Uart,
+            ResourceKind::VirtioMmioTransport,
+            ResourceKind::InterruptController,
+            ResourceKind::TimerIpi,
+            ResourceKind::MmioOther,
+        ] {
+            assert!(inventory.nodes().iter().any(|node| node.kind == kind));
+        }
+        assert_eq!(inventory.interrupts().len(), 3);
+    }
+
+    #[test]
+    fn nested_bus_translation_and_empty_ranges_are_exact() {
+        let mut builder = DtbBuilder::new();
+        begin_root(&mut builder);
+        add_memory(&mut builder, &[0, 0x8000_0000, 0, 0x1000_0000]);
+        add_cpus(&mut builder, &[(0, None, 1)]);
+        builder.begin("bus@4000000");
+        builder.prop_cells("#address-cells", &[1]);
+        builder.prop_cells("#size-cells", &[1]);
+        builder.prop_cells("ranges", &[0, 0, 0x0400_0000, 0x0001_0000]);
+        builder.begin("serial@800");
+        builder.prop_compat(&["ns16550a"]);
+        builder.prop_cells("reg", &[0x800, 0x100]);
+        builder.end();
+        builder.end();
+        builder.end();
+        let inventory = parse_dtb(&builder.finish()).unwrap();
+        assert!(inventory.ranges().iter().any(|range| {
+            range.kind == RangeKind::Mmio && range.base == 0x0400_0800 && range.bytes == 0x100
+        }));
+    }
+
+    #[test]
+    fn missing_ranges_is_not_identity() {
+        let mut builder = DtbBuilder::new();
+        begin_root(&mut builder);
+        add_memory(&mut builder, &[0, 0x8000_0000, 0, 0x1000_0000]);
+        add_cpus(&mut builder, &[(0, None, 1)]);
+        builder.begin("bus");
+        builder.prop_cells("#address-cells", &[1]);
+        builder.prop_cells("#size-cells", &[1]);
+        builder.begin("serial@800");
+        builder.prop_compat(&["ns16550a"]);
+        builder.prop_cells("reg", &[0x800, 0x100]);
+        builder.end();
+        builder.end();
+        builder.end();
+        assert_eq!(
+            parse_dtb(&builder.finish()),
+            Err(InventoryError::MissingBusTranslation)
+        );
+    }
+
+    #[test]
+    fn capacity_exhaustion_is_structured_and_never_truncates() {
+        let limits = InventoryLimits {
+            nodes: 1,
+            ..InventoryLimits::M1
+        };
+        assert_eq!(
+            parse_dtb_with_limits(&minimal_fixture(), limits),
+            Err(InventoryError::ResourceBudgetExceeded {
+                class: CapacityClass::Node,
+                required: 2,
+                ceiling: 1,
+            })
+        );
+    }
+
+    #[test]
+    fn execution_hart_projection_is_exact_and_bounded() {
+        let mut sparse = DtbBuilder::new();
+        begin_root(&mut sparse);
+        add_memory(&mut sparse, &[0, 0x8000_0000, 0, 0x1000_0000]);
+        add_cpus(&mut sparse, &[(0, None, 1), (2, None, 2)]);
+        sparse.end();
+        let inventory = parse_dtb(&sparse.finish()).unwrap();
+        assert_eq!(inventory.enabled_hart_mask(4, 0).unwrap(), 0b0101);
+        assert_eq!(
+            inventory.enabled_hart_mask(4, 1),
+            Err(InventoryError::InitHartNotEnabled)
+        );
+
+        let mut outside_profile = DtbBuilder::new();
+        begin_root(&mut outside_profile);
+        add_memory(&mut outside_profile, &[0, 0x8000_0000, 0, 0x1000_0000]);
+        add_cpus(&mut outside_profile, &[(0, None, 1), (4, None, 2)]);
+        outside_profile.end();
+        let inventory = parse_dtb(&outside_profile.finish()).unwrap();
+        assert_eq!(
+            inventory.enabled_hart_mask(4, 0),
+            Err(InventoryError::ResourceBudgetExceeded {
+                class: CapacityClass::HartExecutionSlot,
+                required: 5,
+                ceiling: 4,
+            })
+        );
+    }
+
+    #[test]
+    fn duplicate_hart_and_overlapping_ram_fail_closed() {
+        let mut duplicate_hart = DtbBuilder::new();
+        begin_root(&mut duplicate_hart);
+        add_memory(&mut duplicate_hart, &[0, 0x8000_0000, 0, 0x1000_0000]);
+        add_cpus(&mut duplicate_hart, &[(0, None, 1), (0, None, 2)]);
+        duplicate_hart.end();
+        assert_eq!(
+            parse_dtb(&duplicate_hart.finish()),
+            Err(InventoryError::DuplicateHart)
+        );
+
+        let mut overlap = DtbBuilder::new();
+        begin_root(&mut overlap);
+        add_memory(
+            &mut overlap,
+            &[
+                0,
+                0x8000_0000,
+                0,
+                0x1000_0000,
+                0,
+                0x8800_0000,
+                0,
+                0x1000_0000,
+            ],
+        );
+        add_cpus(&mut overlap, &[(0, None, 1)]);
+        overlap.end();
+        assert_eq!(
+            parse_dtb(&overlap.finish()),
+            Err(InventoryError::OverlappingRam)
+        );
+    }
+
+    #[test]
+    fn malformed_header_interrupt_parent_and_property_after_child_are_rejected() {
+        let mut bad_header = minimal_fixture();
+        bad_header[0] = 0;
+        assert_eq!(parse_dtb(&bad_header), Err(InventoryError::InvalidHeader));
+
+        let mut missing_parent = DtbBuilder::new();
+        begin_root(&mut missing_parent);
+        add_memory(&mut missing_parent, &[0, 0x8000_0000, 0, 0x1000_0000]);
+        add_cpus(&mut missing_parent, &[(0, None, 1)]);
+        missing_parent.begin("serial@10000000");
+        missing_parent.prop_compat(&["ns16550a"]);
+        missing_parent.prop_cells("reg", &[0, 0x1000_0000, 0, 0x100]);
+        missing_parent.prop_cells("interrupt-parent", &[99]);
+        missing_parent.prop_cells("interrupts", &[1]);
+        missing_parent.end();
+        missing_parent.end();
+        assert_eq!(
+            parse_dtb(&missing_parent.finish()),
+            Err(InventoryError::UnknownInterruptParent)
+        );
+
+        let mut late_property = DtbBuilder::new();
+        begin_root(&mut late_property);
+        add_memory(&mut late_property, &[0, 0x8000_0000, 0, 0x1000_0000]);
+        late_property.prop_cells("#address-cells", &[2]);
+        late_property.end();
+        assert_eq!(
+            parse_dtb(&late_property.finish()),
+            Err(InventoryError::InvalidStructure)
+        );
+    }
+
+    #[test]
+    fn duplicate_known_property_and_shared_mmio_page_fail_closed() {
+        let mut duplicate_cells = DtbBuilder::new();
+        begin_root(&mut duplicate_cells);
+        duplicate_cells.prop_cells("#address-cells", &[2]);
+        duplicate_cells.end();
+        assert_eq!(
+            parse_dtb(&duplicate_cells.finish()),
+            Err(InventoryError::InvalidCells)
+        );
+
+        let mut shared_page = DtbBuilder::new();
+        begin_root(&mut shared_page);
+        add_memory(&mut shared_page, &[0, 0x8000_0000, 0, 0x1000_0000]);
+        add_cpus(&mut shared_page, &[(0, None, 1)]);
+        shared_page.begin("soc");
+        shared_page.prop_cells("#address-cells", &[2]);
+        shared_page.prop_cells("#size-cells", &[2]);
+        shared_page.prop("ranges", &[]);
+        shared_page.begin("serial@10000000");
+        shared_page.prop_compat(&["ns16550a"]);
+        shared_page.prop_cells("reg", &[0, 0x1000_0000, 0, 0x100]);
+        shared_page.end();
+        shared_page.begin("other@10000200");
+        shared_page.prop_compat(&["vendor,other"]);
+        shared_page.prop_cells("reg", &[0, 0x1000_0200, 0, 0x100]);
+        shared_page.end();
+        shared_page.end();
+        shared_page.end();
+        assert_eq!(
+            parse_dtb(&shared_page.finish()),
+            Err(InventoryError::MmioIsolationConflict)
+        );
+    }
+
+    #[test]
+    fn reservation_block_order_is_not_assumed() {
+        let original = minimal_fixture();
+        let original_inventory = parse_dtb(&original).unwrap();
+        let old_structure_start = read_be32(&original, 8).unwrap() as usize;
+        let old_strings_start = read_be32(&original, 12).unwrap() as usize;
+        let structure_bytes = read_be32(&original, 36).unwrap() as usize;
+        let strings_bytes = read_be32(&original, 32).unwrap() as usize;
+        let reservation = &original[FDT_HEADER_BYTES..old_structure_start];
+        let structure = &original[old_structure_start..old_structure_start + structure_bytes];
+        let strings = &original[old_strings_start..old_strings_start + strings_bytes];
+
+        let structure_start = FDT_HEADER_BYTES;
+        let strings_start = structure_start + structure.len();
+        let reservation_start = (strings_start + strings.len() + 7) & !7;
+        let total = reservation_start + reservation.len();
+        let mut reordered = vec![0u8; FDT_HEADER_BYTES];
+        reordered.extend_from_slice(structure);
+        reordered.extend_from_slice(strings);
+        reordered.resize(reservation_start, 0);
+        reordered.extend_from_slice(reservation);
+        set_u32(&mut reordered, 0, FDT_MAGIC);
+        set_u32(&mut reordered, 4, total as u32);
+        set_u32(&mut reordered, 8, structure_start as u32);
+        set_u32(&mut reordered, 12, strings_start as u32);
+        set_u32(&mut reordered, 16, reservation_start as u32);
+        set_u32(&mut reordered, 20, 17);
+        set_u32(&mut reordered, 24, 16);
+        set_u32(&mut reordered, 32, strings.len() as u32);
+        set_u32(&mut reordered, 36, structure.len() as u32);
+
+        assert_eq!(parse_dtb(&reordered).unwrap(), original_inventory);
+    }
+
+    #[test]
+    fn externally_exported_dtb_uses_the_same_parser_when_requested() {
+        let Ok(path) = std::env::var("SCRIPTOS_QEMU_DTB") else {
+            return;
+        };
+        let blob = std::fs::read(path).unwrap();
+        let inventory = parse_dtb(&blob).unwrap();
+        assert!(inventory.first_enabled_ram().is_some());
+        assert!(inventory.harts().iter().any(|hart| hart.enabled));
+    }
+
+    fn push_u32(bytes: &mut Vec<u8>, value: u32) {
+        bytes.extend_from_slice(&value.to_be_bytes());
+    }
+
+    fn push_u64(bytes: &mut Vec<u8>, value: u64) {
+        bytes.extend_from_slice(&value.to_be_bytes());
+    }
+
+    fn set_u32(bytes: &mut [u8], offset: usize, value: u32) {
+        bytes[offset..offset + 4].copy_from_slice(&value.to_be_bytes());
+    }
+
+    fn pad4(bytes: &mut Vec<u8>) {
+        while bytes.len() % 4 != 0 {
+            bytes.push(0);
+        }
+    }
+}

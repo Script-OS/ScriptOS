@@ -143,14 +143,25 @@ StartPermit                             # 一次、线性、只能 Move
 ├── InitialLayoutSeal
 ├── InitialThreadPlan
 ├── InitialHandleStaging
+├── Coordinator = None | exact ProcessId + generation
 └── PermitState
 ```
 
 普通 assembler 持有 workspace-scoped `LaunchAuthority`；BootServiceSet 使用同一
 类型但 scope 进一步绑定 `BootGeneration + RootRoleOrdinal + RootImagePlanDigest +
 exact initial grants`。内核不保存“哪个 PID 是 assembler”的角色表。`StartPermit`
-不能 Duplicate/Delegate/Borrow，只能在 assembler 与 PM 之间 Move；Commit 前 Close
-等价于 abort，Commit 后 Close 只释放观察权。PublicationPermit、FinalizePermit、
+不能 Duplicate/Delegate/Borrow，只能在 assembler 与 PM 之间 Move。首次成功
+`StartStageHandles` 以前 permit 处于 `Movable`，可以完成一次或多次线性交接；首次
+staging 把它绑定到发起调用的 exact ProcessId + generation，并把该进程的本地
+handle 标成 `CoordinatorPinned`。从此直到 Commit/Abort，任何 IPC、InitialHandle
+或其它 attachment Move 都必须返回 `OperationDenied`，后续 Stage/Commit/Close 也
+只能从同一个 Process-local HandleTable 发起。绑定不使用 PID-only、表地址或服务名，
+每个 Stage/Commit/Close 的最终 authority 入口都必须自行重查该 exact
+observation 仍存在于当前表，不能依赖 trap wrapper 的早期解析；只凭猜中的
+authority-side ObjectRef 必须 `OperationDenied` 且零修改。Process 槽复用后旧
+generation 不能继承协调权。Commit 前 Close 等价于 abort，Commit
+后 Close 只释放观察权。终态已经清空全部 staging，因而解除 coordinator pin；
+Consumed permit 仍只能线性 Move/Close，不能重新获得启动权。PublicationPermit、FinalizePermit、
 FaultReply 等其他一次性对象必须使用各自 type/schema，禁止多个 arena 以同一个
 `KernelPermit` raw type 产生碰撞或错型调用。
 
@@ -200,6 +211,51 @@ InitialThreadPlan                       # StartPermit 内部记录，不是 hand
 └── ExecutionClass
 ```
 
+`InitialLayoutSeal` 中每条派生 mapping record 还必须固定初始 PTE population，不能
+把“保留了一段 GVA”误写成“整段已经 commitment/resident”：
+
+```text
+InitialMappingPopulation
+├── FullyMapped
+└── DownwardStack {
+      ReservedRange,
+      InitialCommittedRange = [ReservedEnd-committed_size, ReservedEnd),
+      GuardLow,
+      GuardHigh,
+    }
+```
+
+`FullyMapped` 要求 seal 时 record 的全部 4KiB 页都存在且权限逐页一致；
+`DownwardStack` 只允许 RW+NX、双侧 guard 各至少一页，并且 seal 时只有非空的
+`InitialCommittedRange` 可以存在 PTE。低于 committed frontier 的 reserved 页必须
+保持 unmapped，但仍由该 StackReservation/MappingRecord 占位，其他 mapping 不得
+覆盖。`MappingSetDigest` 必须覆盖 population discriminant、committed size 与双 guard；
+record 按 `MappingId` 升序 canonical 编码，bounded 存储槽位/装入顺序不进入身份。
+kernel 在 seal gate 对已安装 record 集合自行重算并比较，不接受 MM/assembler 自报一个
+与页表事实不符的 digest。旧单 guard/整栈预映射 digest 不能被新 generation 解释。
+每条 record 的 exact MemoryObject generation/object-page base、kind/share、
+SecurityScope、WorkspaceId 与 `ChargeOwner=(UserId, WorkspaceId, PackageInstanceId)` 也
+必须进入 digest；fault、handle transfer、unmap 或 D90 都不得从当前执行者重新推导
+对象/安全域/计费身份。ChargeOwner 必须来自 MM/HiveBase 已批准的 typed charge plan；
+被 digest 固定不等于 assembler 获得任意转嫁额度的权限。
+
+`MappingSetDigest` 不是 `InitialLayoutSealDigest` 的别名。后者再以独立域绑定 seal
+generation、LaunchOperation、AssemblyRevision、MappingSetDigest、exact PagerBinding
+（AddressSpace/Endpoint/PagerProcess/PagerEpoch/budget）、StartupData/Env MappingId、
+layout generation 和 entropy quality，并由 StartPermit/StartFact 保存。这样只更换 pager
+或 env mapping 也会改变启动审计身份。当前实现的域为
+`ScriptOS InitialLayoutSeal v1\0`；C3 把 NativeLoadPlanDigest 接入 seal 时必须推进域版本，
+不得静默改变 v1 字节解释。
+
+StartCommit 对 stack 做三重机械重查：InitialSp 位于 exact
+InitialCommittedRange 且 ABI 对齐；InitialCommittedRange 的页均为 RW+NX；两侧 guard
+和 reserved-but-uncommitted 页均无 PTE。进入 Live 后，只有 exact PagerBinding 的
+PAGER-2 stack-growth operation 可以从 frontier 向低地址逐页增加 PTE；它不修改
+InitialLayoutSeal，而是作为带 MappingEpoch 的动态 resident attachment 进入 D90。
+因此后续一致性检查要求初始 committed 页仍在、guard 仍为空，并允许已经由正式
+fault install gate 发布的增长页存在；绝不允许 StartCommit 前预映射整个 reservation
+来绕开 commitment。
+
 入口和栈使用 `MappingId + offset`，而不是相信裸 PC/SP。SYSTEM MM 可以在 ProcessId
 尚未分配时先把栈归属到 `(AddressSpaceId, LaunchOperationId,
 StackReservationId)`；`StartPrepare` 成功时再原子绑定到
@@ -215,9 +271,29 @@ StackReservationId)`；`StartPrepare` 成功时再原子绑定到
    User/Workspace 身份，分配 Draft ProcessId 与初始 ThreadId，返回私有
    ProcessHandle 和线性 StartPermit；调用者不能在 payload 中自报这些身份；
 5. `StartStageHandles(StartPermit)` 分批 staging InitialHandleTable，只接受 exact
-   generation 的 Move 与受限 Delegate；
+   generation 的 Move 与受限 Delegate；控制本次 launch 的 exact StartPermit
+   不得被 escrow 到自身尚不可见的目标表，但其它 launch 的 StartPermit 可以
+   Move 给 PM/assembler 继续编排；第一批成功 staging 同时固定 exact coordinator，
+   失败批次既不固定 coordinator，也不改变 permit 的可转移性；
 6. `StartCommit(StartPermit)` 完成唯一线性化，Process 进入 Live，初始 Thread 进入
    Ready，并返回缓存的 StartFact。
+
+协调者死亡属于 D90 的内核事务，不等待 PM 批准，也不能让未提交的 child launch
+阻塞退出。freeze 以前，内核对协调者 HandleTable 中 `Occupied`、已发布 reservation
+以及 Move escrow 内的全部 StartPermit 做有界闭包快照：Prepared permit 必须未绑定或
+绑定到该 exact Process generation；每个 pinned permit 的 InitialHandle source 必须
+就是这张表。随后内核在任何 mutation 前同时预检全部 child abort、Delegate release、
+当前进程 wait freeze 与自身退出转换；全部通过后，先不可失败地 abort 每个 child
+launch、恢复 Move 的 exact source slot/generation、释放 Delegate reservation，再
+freeze wait/Thread 并发布 TerminationFact。父 launch abort 恢复出的其它 StartPermit
+已经包含在闭包快照中，不能成为漏扫的孤儿。恢复出的普通 handle 进入同一
+TerminationFact attachment snapshot，之后仍经 receipt/finalize 回收。
+
+最后一个未终态 StartPermit observation 因显式 Close、未交付 Move、接收者死亡或
+HandleTable teardown 消失时，同样必须进入上述 terminal abort；通用 object release
+不得把 Prepared permit 当成无状态整数静默丢弃。生产 IPC 接入时必须由 composite
+object/lifecycle gate 提供该 release hook；在该 gate 就绪以前，不得把 StartPermit
+接进可发布后丢弃的生产 IPC attachment 路径。
 
 StartPrepare 返回的 ProcessHandle 仍是同一种 generational ProcessHandle，不新增
 DraftProcessHandle；但是 Draft 状态下只有私有查询/取消语义，service registry 和普通
@@ -231,8 +307,9 @@ Process/Thread/handle slots、ready-queue 节点、StartFact 槽和 lifecycle at
    AssemblyRevision、ABI、AddressSpace/seal、PagerBinding 和全部 staged grants；
 2. 把 permit 从 `Prepared` 置为内部 `Consuming`，安装尚不可见的目标 HandleTable，
    绑定 immutable ExecutionContext、AddressSpace 和初始 Thread；
-3. 校验 entry 位于当前 RX executable MappingRecord，SP 位于同代 RW+NX 栈且满足
-   ABI 对齐，guard 未映射，所有 code page 已 seal，整个 AddressSpace 不存在 W+X；
+3. 校验 entry 位于当前 RX executable MappingRecord，SP 位于同代 RW+NX 栈的
+   `InitialCommittedRange` 且满足 ABI 对齐，reserved-but-uncommitted 与双 guard
+   未映射，所有 code page 已 seal，整个 AddressSpace 不存在 W+X；
 4. 以 `Process Prepared -> Live` 作为唯一对外线性化点，同时发布初始 handles，
    令 Thread `New -> Ready` 并进入已经预留的调度节点；
 5. 把 permit 置为 `Consumed`，生成绑定 ExecutionContext digest、InitialGrantDigest、
@@ -274,32 +351,44 @@ New|Ready|Running|Blocked -> Frozen -> Terminated
 
 进程可以有多个线程；一个或全部线程处于 `Waiting` 时，进程仍然是 `Live`。历史 POC 的 `ProcState::{Running, Blocked, Exited}` 曾把进程生命周期和线程调度混在一起，而且可能在所有映射尚未完成时先标记 Running。CORE-1 已删除这组混合状态并建立独立 Process/Thread 表。
 
-#### LIFE-1 当前实现切片：旧五对象机制与 D113 迁移债务
+#### LIFE-1 当前实现切片：D113 机制已收口，生产输入仍待 C3/C7
 
-`sos-kernel::lifecycle` 已把 `Draft -> Prepared -> Live` 和 D90 的
-`Live|StartFailed -> ExitPending -> Reclaiming -> Completed` 收成同一个
-host-testable authority gate。`declare_exit_with_waits` 在 freeze 提交点把该
-Process 的 bound WaitCore waiter 以 ProcessFrozen 终结，Waiting Thread 不会
-进入 ready queue。内核分配 Process 槽并绑定 ProcessId；Assembler 或
-BootServiceSet 才能密封内部 `KernelPermit`；提交点一次发布旧命名的 GrantSnapshot、
-ExecutionContext、AddressSpace 令牌、首 Thread 和已经 staging 的
-InitialHandleTable，并盖章 `StartFact`。失败保持 Prepared 或进入 `StartFailed`，
-不把槽退回 Vacant，也不把 Thread 标 Ready。freeze commit 固定不可变
-`TerminationFact` 和只读 attachment snapshot，关闭 live attachment 门，并把该
-Process 的全部 Thread 置 Frozen；未发布 Prepare 必须先 abort。Live 之后的动态
-handle 经同一 gate 安装：install 先提交则进入 freeze snapshot，freeze 先提交则
-返回 `ProcessExiting`。PM 侧 reclaim 目前记录内核机制域（HandleTable、AddressSpace）以及按需的 IPC
-域幂等 receipt：Live provider 在第一次 Endpoint 发布后调用
-`require_ipc_reclaim`，freeze 固定该需求；`IpcAuthority::provider_died` 成功后
-才允许记录 `ReclaimDomain::Ipc`。receipt 齐全后 finalize 才 `close_all`、释放
-Thread 槽、回收 StartPermit 槽，并以新 generation 复用 Process 槽，旧 ProcessId
-只命中 tombstone 上的 `CompletionRecord`。这套五对象/通用 KernelPermit 只证明
-原子 staging 与 D90 gate，必须按 D113 收缩为 Process 内部 identity+HandleTable、
-typed StartPermit 与审计 digest 后才可进入正式 ABI。这仍不是生产路径：POC
-`create_process`/`exit_process` 继续立即装配或销毁根/queue/初始 Thread。内核
-不得把 well-known PID 或镜像地址编成 BootServiceSet `ExecutionContext`，也不得
-在 freeze 后自行签发 MM/IPC reclaim receipt；那两条路径分别属于 BOOT-1 与 PM
-协调的 D90 reclaim。
+`sos-kernel::lifecycle` 已按 D113 删除 generic `KernelPermit`、外部
+`GrantSnapshotId` 和 AddressSpace image-facts PC/SP：启动授权是 scoped
+`LaunchAuthority -> Move-only StartPermit`，`InitialThreadPlan` 只保存
+MappingId+offset，当前授权真值只有 Process 内部唯一 `HandleTable`，
+`InitialGrantDigest` 仅进入 `StartFact` 审计。`StartPrepare` 原子预留真实
+Process/Thread 槽并绑定 sealed-unbound AddressSpace；`StartStageHandles` 对
+Move/Delegate 做长期 escrow；`StartCommit` 先完成 authority、seal、pager、PTE、
+grant、ready-node 与 production publication 全部 preflight，再以不可失败 commit
+发布 Process、初始 Thread、handles、`satp`、entry/SP/TLS。重复 commit 返回缓存的
+同一 `StartFact`；有效 permit 的重查失败进入 terminal `StartFailed`，不会留在
+Prepared 反复试探。
+
+D90 的 `Live|StartFailed -> ExitPending -> Reclaiming -> Completed` 与同一
+lifecycle gate 共用 Process 真值。`ProcessExitDeclare`/单初始线程 `ThreadExit`
+已经从 formal current-execution trap 进入 `declare_exit_with_waits`；freeze 先
+preflight 全部 bound WaitCore，再以 `ProcessFrozen` detach waiter、冻结生产
+Thread 和 AddressSpace，并固定不可变 `TerminationFact`/attachment snapshot。
+finalize 先联合 preflight receipts、唯一 HandleTable、全部 resident PTE、ASID、
+Thread wait binding 和 production reservation，再按 shootdown -> resident release
+-> page-table/ASID/handles/slots 的顺序提交；任一前置失败不留下半回收状态。
+Live 动态 handle install 与 freeze 继续线性化；Endpoint provider 仍要求先完成
+`provider_died` 才能记录 IPC receipt，内核不代替 PM 伪造回收事实。
+DEV-1 的 post-start DeviceHandle install 还会在同一 gate 标记
+`device_reclaim_required`；driver 退出后，只有 Device authority 在 exact
+Process/ExitOperation 下完成 lease revoke、hardware stop 和全部 MMIO/DMA detach 才能
+铸造 `DriverDeviceReclaimReceipt`。lifecycle 记录与 Device authority 消费该 receipt
+必须联合提交；receipt 未消费时即使最后一个 handle 已 Close 也不能复用 Device slot，
+receipt 缺失时 D90 finalize 必须保持 Reclaiming。完整顺序见
+[`system-services/device-and-resource.md`](../system-services/device-and-resource.md) §7。
+
+这仍不是完整生产启动闭环。BootGeneration/RootProcessSpec、assembler 普通进程
+LaunchAuthority 铸造、SYSTEM MM 的真实 ResidentPage/PageAuthority、pager trap 与
+MM endpoint，以及旧 POC runtime 的 C7 原子删除尚未接入；因此当前 legacy
+`create_process`/`exit_process` 只作为冻结回归路径存在，不能补写
+ExecutionContext、初始 capability 或 BootServiceSet 角色。formal ABI 机制已经是
+唯一目标语义，后续不得为早期 QEMU 证据再增加第二 dispatcher 或兼容桥。
 
 入口由 manifest 显式声明行为，不靠包类别或文件名猜测：
 

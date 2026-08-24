@@ -1,0 +1,910 @@
+//! HiveBase physical-device authority 与 VS kernel 之间的唯一语义契约。
+//!
+//! 本模块只定义跨层事实，不实现设备策略、handle table 或页表。这里的 grant 只有在
+//! VS→HS 私有 gateway 的已认证调用上下文中才是权威事实；能够构造同值 Rust 结构并不
+//! 等价于持有 lease，kernel 不得开放从 VU bytes 直接导入本结构的路径。
+
+pub const DEVICE_PAGE_BYTES: u64 = 4096;
+pub const DEVICE_WINDOW_LIMIT: usize = 4;
+/// ScriptOS 私有 VS-kernel→HiveBase extension；它不属于 Native ABI/SBI 公共接口。
+pub const DEVICE_GATEWAY_EXTENSION: u64 = 0x5344_5631; // "SDV1"
+
+#[repr(u64)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeviceGatewayFunction {
+    PrepareLease = 0,
+    CommitLease = 1,
+    AbortLease = 2,
+    ReadLiveGrant = 3,
+    ReadWindow = 4,
+    BeginRevoke = 5,
+}
+
+impl DeviceGatewayFunction {
+    pub const fn from_raw(raw: u64) -> Option<Self> {
+        match raw {
+            0 => Some(Self::PrepareLease),
+            1 => Some(Self::CommitLease),
+            2 => Some(Self::AbortLease),
+            3 => Some(Self::ReadLiveGrant),
+            4 => Some(Self::ReadWindow),
+            5 => Some(Self::BeginRevoke),
+            _ => None,
+        }
+    }
+}
+
+#[repr(u64)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeviceGatewayStatus {
+    Success = 0,
+    InvalidRequest = 1,
+    Stale = 2,
+    Busy = 3,
+    Exhausted = 4,
+    WrongState = 5,
+}
+
+impl DeviceGatewayStatus {
+    pub const fn from_raw(raw: u64) -> Option<Self> {
+        match raw {
+            0 => Some(Self::Success),
+            1 => Some(Self::InvalidRequest),
+            2 => Some(Self::Stale),
+            3 => Some(Self::Busy),
+            4 => Some(Self::Exhausted),
+            5 => Some(Self::WrongState),
+            _ => None,
+        }
+    }
+}
+
+#[repr(u16)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeviceClass {
+    Block = 1,
+    Network = 2,
+    Entropy = 3,
+    Uart = 4,
+}
+
+impl DeviceClass {
+    pub const fn from_raw(raw: u16) -> Option<Self> {
+        match raw {
+            1 => Some(Self::Block),
+            2 => Some(Self::Network),
+            3 => Some(Self::Entropy),
+            4 => Some(Self::Uart),
+            _ => None,
+        }
+    }
+}
+
+#[repr(u16)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DmaIsolation {
+    IommuDomain = 1,
+    NoIommuBounce = 2,
+}
+
+impl DmaIsolation {
+    pub const fn from_raw(raw: u16) -> Option<Self> {
+        match raw {
+            1 => Some(Self::IommuDomain),
+            2 => Some(Self::NoIommuBounce),
+            _ => None,
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PhysicalDeviceId {
+    slot: u32,
+    generation: u32,
+}
+
+impl PhysicalDeviceId {
+    pub const fn new(slot: u32, generation: u32) -> Option<Self> {
+        if generation == 0 {
+            None
+        } else {
+            Some(Self { slot, generation })
+        }
+    }
+
+    pub const fn slot(self) -> u32 {
+        self.slot
+    }
+
+    pub const fn generation(self) -> u32 {
+        self.generation
+    }
+
+    pub const fn packed(self) -> u64 {
+        ((self.generation as u64) << 32) | self.slot as u64
+    }
+
+    pub const fn from_packed(raw: u64) -> Option<Self> {
+        Self::new(raw as u32, (raw >> 32) as u32)
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DeviceLeaseId {
+    slot: u32,
+    generation: u32,
+}
+
+/// HiveBase 私有 G-stage MMIO aperture 的 generational identity。它只经
+/// VS-kernel→HS gateway 流动，不是 Native ABI handle，VU 不能构造或观察。
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DeviceApertureId {
+    slot: u32,
+    generation: u32,
+}
+
+/// HiveBase physical backing pin 与 device-domain DMA binding 的 opaque
+/// generational identities。它们只在 authenticated VS-kernel→HS gateway 中
+/// 流动，不占 Native HandleType，也不向 VU 暴露 host-physical address。
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DmaBackingPinId {
+    slot: u32,
+    generation: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DmaDeviceBindingId {
+    slot: u32,
+    generation: u32,
+}
+
+macro_rules! impl_dma_gateway_identity {
+    ($identity:ident) => {
+        impl $identity {
+            pub const fn new(slot: u32, generation: u32) -> Option<Self> {
+                if generation == 0 {
+                    None
+                } else {
+                    Some(Self { slot, generation })
+                }
+            }
+
+            pub const fn slot(self) -> u32 {
+                self.slot
+            }
+
+            pub const fn generation(self) -> u32 {
+                self.generation
+            }
+
+            pub const fn packed(self) -> u64 {
+                ((self.generation as u64) << 32) | self.slot as u64
+            }
+
+            pub const fn from_packed(raw: u64) -> Option<Self> {
+                Self::new(raw as u32, (raw >> 32) as u32)
+            }
+        }
+    };
+}
+
+impl_dma_gateway_identity!(DmaBackingPinId);
+impl_dma_gateway_identity!(DmaDeviceBindingId);
+
+/// HiveBase 已固定 exact resident backing set 的跨层事实。grant 只公开
+/// workspace resource generation、页数、集合 digest 与 operation；guest/host physical page
+/// list 均留在受信 gateway/authority 内部。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DmaBackingPinGrant {
+    backing: DmaBackingPinId,
+    workspace: WorkspaceResourceIdentity,
+    page_count: u16,
+    page_set_digest: [u8; 32],
+    operation: DeviceGatewayOperationId,
+}
+
+impl DmaBackingPinGrant {
+    pub const fn new(
+        backing: DmaBackingPinId,
+        workspace: WorkspaceResourceIdentity,
+        page_count: u16,
+        page_set_digest: [u8; 32],
+        operation: DeviceGatewayOperationId,
+    ) -> Option<Self> {
+        if page_count == 0 {
+            None
+        } else {
+            Some(Self {
+                backing,
+                workspace,
+                page_count,
+                page_set_digest,
+                operation,
+            })
+        }
+    }
+
+    pub const fn backing(self) -> DmaBackingPinId {
+        self.backing
+    }
+
+    pub const fn workspace(self) -> WorkspaceResourceIdentity {
+        self.workspace
+    }
+
+    pub const fn page_count(self) -> u16 {
+        self.page_count
+    }
+
+    pub const fn page_set_digest(self) -> [u8; 32] {
+        self.page_set_digest
+    }
+
+    pub const fn operation(self) -> DeviceGatewayOperationId {
+        self.operation
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DmaBackingUnpinGrant {
+    backing: DmaBackingPinId,
+    workspace: WorkspaceResourceIdentity,
+    page_set_digest: [u8; 32],
+    pin_operation: DeviceGatewayOperationId,
+    unpin_operation: DeviceGatewayOperationId,
+}
+
+impl DmaBackingUnpinGrant {
+    pub const fn new(
+        backing: DmaBackingPinId,
+        workspace: WorkspaceResourceIdentity,
+        page_set_digest: [u8; 32],
+        pin_operation: DeviceGatewayOperationId,
+        unpin_operation: DeviceGatewayOperationId,
+    ) -> Option<Self> {
+        if unpin_operation.raw() <= pin_operation.raw() {
+            None
+        } else {
+            Some(Self {
+                backing,
+                workspace,
+                page_set_digest,
+                pin_operation,
+                unpin_operation,
+            })
+        }
+    }
+
+    pub const fn backing(self) -> DmaBackingPinId {
+        self.backing
+    }
+
+    pub const fn workspace(self) -> WorkspaceResourceIdentity {
+        self.workspace
+    }
+
+    pub const fn page_set_digest(self) -> [u8; 32] {
+        self.page_set_digest
+    }
+
+    pub const fn pin_operation(self) -> DeviceGatewayOperationId {
+        self.pin_operation
+    }
+
+    pub const fn unpin_operation(self) -> DeviceGatewayOperationId {
+        self.unpin_operation
+    }
+}
+
+impl DeviceApertureId {
+    pub const fn new(slot: u32, generation: u32) -> Option<Self> {
+        if generation == 0 {
+            None
+        } else {
+            Some(Self { slot, generation })
+        }
+    }
+
+    pub const fn slot(self) -> u32 {
+        self.slot
+    }
+
+    pub const fn generation(self) -> u32 {
+        self.generation
+    }
+
+    pub const fn packed(self) -> u64 {
+        ((self.generation as u64) << 32) | self.slot as u64
+    }
+
+    pub const fn from_packed(raw: u64) -> Option<Self> {
+        Self::new(raw as u32, (raw >> 32) as u32)
+    }
+}
+
+impl DeviceLeaseId {
+    pub const fn new(slot: u32, generation: u32) -> Option<Self> {
+        if generation == 0 {
+            None
+        } else {
+            Some(Self { slot, generation })
+        }
+    }
+
+    pub const fn slot(self) -> u32 {
+        self.slot
+    }
+
+    pub const fn generation(self) -> u32 {
+        self.generation
+    }
+
+    pub const fn packed(self) -> u64 {
+        ((self.generation as u64) << 32) | self.slot as u64
+    }
+
+    pub const fn from_packed(raw: u64) -> Option<Self> {
+        Self::new(raw as u32, (raw >> 32) as u32)
+    }
+}
+
+/// HiveBase 资源账本中的 workspace 身份；它不是 OS `WorkspaceId`。
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WorkspaceResourceIdentity {
+    slot: u32,
+    generation: u32,
+}
+
+impl WorkspaceResourceIdentity {
+    pub const fn new(slot: u32, generation: u32) -> Option<Self> {
+        if generation == 0 {
+            None
+        } else {
+            Some(Self { slot, generation })
+        }
+    }
+
+    pub const fn slot(self) -> u32 {
+        self.slot
+    }
+
+    pub const fn generation(self) -> u32 {
+        self.generation
+    }
+
+    pub const fn packed(self) -> u64 {
+        ((self.generation as u64) << 32) | self.slot as u64
+    }
+
+    pub const fn from_packed(raw: u64) -> Option<Self> {
+        Self::new(raw as u32, (raw >> 32) as u32)
+    }
+}
+
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DeviceGatewayOperationId(u64);
+
+impl DeviceGatewayOperationId {
+    pub const fn new(raw: u64) -> Option<Self> {
+        if raw == 0 {
+            None
+        } else {
+            Some(Self(raw))
+        }
+    }
+
+    pub const fn raw(self) -> u64 {
+        self.0
+    }
+}
+
+/// HiveBase 已提交的 G-stage MMIO aperture 事实。`gpa_base` 只供内核建立
+/// device-only VS PTE；不会进入 VU descriptor、DeviceHandle 或持久化 grant。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DeviceMmioApertureGrant {
+    aperture: DeviceApertureId,
+    lease: DeviceLeaseId,
+    lease_epoch: u64,
+    workspace: WorkspaceResourceIdentity,
+    operation: DeviceGatewayOperationId,
+    gpa_base: u64,
+    page_count: u32,
+    writable: bool,
+}
+
+impl DeviceMmioApertureGrant {
+    #[allow(clippy::too_many_arguments)]
+    pub const fn new(
+        aperture: DeviceApertureId,
+        lease: DeviceLeaseId,
+        lease_epoch: u64,
+        workspace: WorkspaceResourceIdentity,
+        operation: DeviceGatewayOperationId,
+        gpa_base: u64,
+        page_count: u32,
+        writable: bool,
+    ) -> Option<Self> {
+        let Some(bytes) = (page_count as u64).checked_mul(DEVICE_PAGE_BYTES) else {
+            return None;
+        };
+        if lease_epoch == 0
+            || page_count == 0
+            || gpa_base == 0
+            || gpa_base % DEVICE_PAGE_BYTES != 0
+            || gpa_base.checked_add(bytes).is_none()
+        {
+            None
+        } else {
+            Some(Self {
+                aperture,
+                lease,
+                lease_epoch,
+                workspace,
+                operation,
+                gpa_base,
+                page_count,
+                writable,
+            })
+        }
+    }
+
+    pub const fn aperture(self) -> DeviceApertureId {
+        self.aperture
+    }
+    pub const fn lease(self) -> DeviceLeaseId {
+        self.lease
+    }
+    pub const fn lease_epoch(self) -> u64 {
+        self.lease_epoch
+    }
+    pub const fn workspace(self) -> WorkspaceResourceIdentity {
+        self.workspace
+    }
+    pub const fn operation(self) -> DeviceGatewayOperationId {
+        self.operation
+    }
+    pub const fn gpa_base(self) -> u64 {
+        self.gpa_base
+    }
+    pub const fn page_count(self) -> u32 {
+        self.page_count
+    }
+    pub const fn writable(self) -> bool {
+        self.writable
+    }
+}
+
+/// `G-stage PTE clear + hfence.gvma` 的 exact receipt。内核只有消费该事实后
+/// 才能删除 VsDetached record；receipt 不携带 host-physical address。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DeviceMmioUnmapReceipt {
+    aperture: DeviceApertureId,
+    lease: DeviceLeaseId,
+    lease_epoch: u64,
+    mapping_operation: DeviceGatewayOperationId,
+    unmap_operation: DeviceGatewayOperationId,
+}
+
+impl DeviceMmioUnmapReceipt {
+    pub const fn new(
+        aperture: DeviceApertureId,
+        lease: DeviceLeaseId,
+        lease_epoch: u64,
+        mapping_operation: DeviceGatewayOperationId,
+        unmap_operation: DeviceGatewayOperationId,
+    ) -> Option<Self> {
+        if lease_epoch == 0 || unmap_operation.raw() <= mapping_operation.raw() {
+            None
+        } else {
+            Some(Self {
+                aperture,
+                lease,
+                lease_epoch,
+                mapping_operation,
+                unmap_operation,
+            })
+        }
+    }
+
+    pub const fn aperture(self) -> DeviceApertureId {
+        self.aperture
+    }
+    pub const fn lease(self) -> DeviceLeaseId {
+        self.lease
+    }
+    pub const fn lease_epoch(self) -> u64 {
+        self.lease_epoch
+    }
+    pub const fn mapping_operation(self) -> DeviceGatewayOperationId {
+        self.mapping_operation
+    }
+    pub const fn unmap_operation(self) -> DeviceGatewayOperationId {
+        self.unmap_operation
+    }
+}
+
+/// 一个 physical resource window 的公开 ceiling。`page_count == 0` 表示固定数组中的
+/// 未使用项；有效 window 的 index 在同一 resource 内必须唯一。
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DeviceWindowGrant {
+    index: u16,
+    flags: u16,
+    page_count: u32,
+}
+
+impl DeviceWindowGrant {
+    const WRITABLE: u16 = 1 << 0;
+    const KNOWN_FLAGS: u16 = Self::WRITABLE;
+
+    pub const fn unused() -> Self {
+        Self {
+            index: 0,
+            flags: 0,
+            page_count: 0,
+        }
+    }
+
+    pub const fn new(index: u16, page_count: u32, writable: bool) -> Option<Self> {
+        if page_count == 0 {
+            return None;
+        }
+        Some(Self {
+            index,
+            flags: if writable { Self::WRITABLE } else { 0 },
+            page_count,
+        })
+    }
+
+    pub const fn from_raw(index: u16, flags: u16, page_count: u32) -> Option<Self> {
+        if page_count == 0 {
+            if index == 0 && flags == 0 {
+                return Some(Self::unused());
+            }
+            return None;
+        }
+        if flags & !Self::KNOWN_FLAGS != 0 {
+            return None;
+        }
+        Some(Self {
+            index,
+            flags,
+            page_count,
+        })
+    }
+
+    pub const fn is_used(self) -> bool {
+        self.page_count != 0
+    }
+
+    pub const fn index(self) -> u16 {
+        self.index
+    }
+
+    pub const fn page_count(self) -> u32 {
+        self.page_count
+    }
+
+    pub const fn writable(self) -> bool {
+        self.flags & Self::WRITABLE != 0
+    }
+
+    pub const fn bytes(self) -> Option<u64> {
+        (self.page_count as u64).checked_mul(DEVICE_PAGE_BYTES)
+    }
+}
+
+/// HiveBase 已提交的 physical lease 事实。它刻意不含 Process、User、package、OS
+/// WorkspaceId 或 AddressSpace；这些身份由 kernel 从 live lifecycle authority 取得。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PhysicalDeviceLeaseGrant {
+    physical_device: PhysicalDeviceId,
+    lease: DeviceLeaseId,
+    lease_epoch: u64,
+    resource_revision: u64,
+    class: DeviceClass,
+    isolation: DmaIsolation,
+    workspace: WorkspaceResourceIdentity,
+    interface_revision: u32,
+    windows: [DeviceWindowGrant; DEVICE_WINDOW_LIMIT],
+}
+
+impl PhysicalDeviceLeaseGrant {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        physical_device: PhysicalDeviceId,
+        lease: DeviceLeaseId,
+        lease_epoch: u64,
+        resource_revision: u64,
+        class: DeviceClass,
+        isolation: DmaIsolation,
+        workspace: WorkspaceResourceIdentity,
+        interface_revision: u32,
+        windows: [DeviceWindowGrant; DEVICE_WINDOW_LIMIT],
+    ) -> Option<Self> {
+        if lease_epoch == 0 || resource_revision == 0 || interface_revision == 0 {
+            return None;
+        }
+        let mut i = 0;
+        while i < windows.len() {
+            let window = windows[i];
+            if window.is_used() && window.bytes().is_none() {
+                return None;
+            }
+            let mut j = i + 1;
+            while window.is_used() && j < windows.len() {
+                if windows[j].is_used() && window.index() == windows[j].index() {
+                    return None;
+                }
+                j += 1;
+            }
+            i += 1;
+        }
+        Some(Self {
+            physical_device,
+            lease,
+            lease_epoch,
+            resource_revision,
+            class,
+            isolation,
+            workspace,
+            interface_revision,
+            windows,
+        })
+    }
+
+    pub const fn physical_device(self) -> PhysicalDeviceId {
+        self.physical_device
+    }
+
+    pub const fn lease(self) -> DeviceLeaseId {
+        self.lease
+    }
+
+    pub const fn lease_epoch(self) -> u64 {
+        self.lease_epoch
+    }
+
+    pub const fn resource_revision(self) -> u64 {
+        self.resource_revision
+    }
+
+    pub const fn class(self) -> DeviceClass {
+        self.class
+    }
+
+    pub const fn isolation(self) -> DmaIsolation {
+        self.isolation
+    }
+
+    pub const fn workspace(self) -> WorkspaceResourceIdentity {
+        self.workspace
+    }
+
+    pub const fn interface_revision(self) -> u32 {
+        self.interface_revision
+    }
+
+    pub const fn windows(self) -> [DeviceWindowGrant; DEVICE_WINDOW_LIMIT] {
+        self.windows
+    }
+}
+
+/// HiveBase 已完成 quiesce/reset 且撤销 physical lease 后产生的事实。它不含 kernel
+/// Device ObjectRef；kernel 必须把它与本地 binding/revoke sequence 联结后才能生成 D90
+/// 所消费的收据。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PhysicalDeviceStoppedGrant {
+    physical_device: PhysicalDeviceId,
+    lease: DeviceLeaseId,
+    lease_epoch: u64,
+    resource_revision: u64,
+    revoke_operation: DeviceGatewayOperationId,
+}
+
+impl PhysicalDeviceStoppedGrant {
+    pub const fn new(
+        physical_device: PhysicalDeviceId,
+        lease: DeviceLeaseId,
+        lease_epoch: u64,
+        resource_revision: u64,
+        revoke_operation: DeviceGatewayOperationId,
+    ) -> Option<Self> {
+        if lease_epoch == 0 || resource_revision == 0 {
+            None
+        } else {
+            Some(Self {
+                physical_device,
+                lease,
+                lease_epoch,
+                resource_revision,
+                revoke_operation,
+            })
+        }
+    }
+
+    pub const fn physical_device(self) -> PhysicalDeviceId {
+        self.physical_device
+    }
+
+    pub const fn lease(self) -> DeviceLeaseId {
+        self.lease
+    }
+
+    pub const fn lease_epoch(self) -> u64 {
+        self.lease_epoch
+    }
+
+    pub const fn resource_revision(self) -> u64 {
+        self.resource_revision
+    }
+
+    pub const fn revoke_operation(self) -> DeviceGatewayOperationId {
+        self.revoke_operation
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ids() -> (PhysicalDeviceId, DeviceLeaseId, WorkspaceResourceIdentity) {
+        (
+            PhysicalDeviceId::new(1, 2).unwrap(),
+            DeviceLeaseId::new(3, 4).unwrap(),
+            WorkspaceResourceIdentity::new(5, 6).unwrap(),
+        )
+    }
+
+    #[test]
+    fn grant_rejects_zero_epochs_and_duplicate_windows() {
+        let (device, lease, workspace) = ids();
+        let window = DeviceWindowGrant::new(7, 2, true).unwrap();
+        assert!(PhysicalDeviceLeaseGrant::new(
+            device,
+            lease,
+            0,
+            1,
+            DeviceClass::Block,
+            DmaIsolation::NoIommuBounce,
+            workspace,
+            1,
+            [
+                window,
+                DeviceWindowGrant::unused(),
+                DeviceWindowGrant::unused(),
+                DeviceWindowGrant::unused(),
+            ],
+        )
+        .is_none());
+        assert!(PhysicalDeviceLeaseGrant::new(
+            device,
+            lease,
+            1,
+            1,
+            DeviceClass::Block,
+            DmaIsolation::NoIommuBounce,
+            workspace,
+            1,
+            [
+                window,
+                window,
+                DeviceWindowGrant::unused(),
+                DeviceWindowGrant::unused()
+            ],
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn grant_contains_only_physical_and_workspace_resource_facts() {
+        let (device, lease, workspace) = ids();
+        let grant = PhysicalDeviceLeaseGrant::new(
+            device,
+            lease,
+            9,
+            10,
+            DeviceClass::Entropy,
+            DmaIsolation::IommuDomain,
+            workspace,
+            2,
+            [
+                DeviceWindowGrant::new(0, 1, false).unwrap(),
+                DeviceWindowGrant::unused(),
+                DeviceWindowGrant::unused(),
+                DeviceWindowGrant::unused(),
+            ],
+        )
+        .unwrap();
+        assert_eq!(grant.physical_device(), device);
+        assert_eq!(grant.lease(), lease);
+        assert_eq!(grant.workspace(), workspace);
+        assert_eq!(grant.windows()[0].bytes(), Some(DEVICE_PAGE_BYTES));
+    }
+
+    #[test]
+    fn aperture_grant_is_private_gpa_fact_and_unmap_is_strictly_newer() {
+        let (_, lease, workspace) = ids();
+        let aperture = DeviceApertureId::new(7, 8).unwrap();
+        let mapping = DeviceGatewayOperationId::new(20).unwrap();
+        let grant = DeviceMmioApertureGrant::new(
+            aperture,
+            lease,
+            9,
+            workspace,
+            mapping,
+            0x3000_0000,
+            2,
+            true,
+        )
+        .unwrap();
+        assert_eq!(grant.aperture(), aperture);
+        assert_eq!(grant.gpa_base(), 0x3000_0000);
+        assert_eq!(grant.page_count(), 2);
+        assert!(grant.writable());
+        assert!(
+            DeviceMmioApertureGrant::new(aperture, lease, 9, workspace, mapping, 1, 2, true)
+                .is_none()
+        );
+
+        assert!(DeviceMmioUnmapReceipt::new(aperture, lease, 9, mapping, mapping).is_none());
+        let receipt = DeviceMmioUnmapReceipt::new(
+            aperture,
+            lease,
+            9,
+            mapping,
+            DeviceGatewayOperationId::new(21).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(receipt.aperture(), aperture);
+        assert_eq!(receipt.mapping_operation(), mapping);
+    }
+
+    #[test]
+    fn dma_grants_bind_resource_generation_and_strict_unpin_operation() {
+        let (_, _, workspace) = ids();
+        let backing = DmaBackingPinId::new(9, 10).unwrap();
+        let binding = DmaDeviceBindingId::new(11, 12).unwrap();
+        assert_eq!(
+            DmaBackingPinId::from_packed(backing.packed()),
+            Some(backing)
+        );
+        assert_eq!(
+            DmaDeviceBindingId::from_packed(binding.packed()),
+            Some(binding)
+        );
+
+        let pin_operation = DeviceGatewayOperationId::new(30).unwrap();
+        let digest = [0xa5; 32];
+        let pin = DmaBackingPinGrant::new(backing, workspace, 2, digest, pin_operation).unwrap();
+        assert_eq!(pin.backing(), backing);
+        assert_eq!(pin.workspace(), workspace);
+        assert_eq!(pin.page_count(), 2);
+        assert_eq!(pin.page_set_digest(), digest);
+        assert!(DmaBackingPinGrant::new(backing, workspace, 0, digest, pin_operation).is_none());
+
+        assert!(DmaBackingUnpinGrant::new(
+            backing,
+            workspace,
+            digest,
+            pin_operation,
+            pin_operation,
+        )
+        .is_none());
+        let unpin_operation = DeviceGatewayOperationId::new(31).unwrap();
+        let unpin =
+            DmaBackingUnpinGrant::new(backing, workspace, digest, pin_operation, unpin_operation)
+                .unwrap();
+        assert_eq!(unpin.backing(), backing);
+        assert_eq!(unpin.workspace(), workspace);
+        assert_eq!(unpin.pin_operation(), pin_operation);
+        assert_eq!(unpin.unpin_operation(), unpin_operation);
+    }
+}

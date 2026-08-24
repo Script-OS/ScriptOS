@@ -179,8 +179,16 @@ impl<I: SectorIo> DiskBackend<I> {
         }
         let mut super_sec = [0u8; 512];
         io.read(0, &mut super_sec)?;
-        let magic = u32::from_le_bytes(super_sec[SUPER_OFF_MAGIC..SUPER_OFF_MAGIC + 4].try_into().unwrap());
-        let version = u32::from_le_bytes(super_sec[SUPER_OFF_VERSION..SUPER_OFF_VERSION + 4].try_into().unwrap());
+        let magic = u32::from_le_bytes(
+            super_sec[SUPER_OFF_MAGIC..SUPER_OFF_MAGIC + 4]
+                .try_into()
+                .unwrap(),
+        );
+        let version = u32::from_le_bytes(
+            super_sec[SUPER_OFF_VERSION..SUPER_OFF_VERSION + 4]
+                .try_into()
+                .unwrap(),
+        );
         if magic != LORE_DISK_MAGIC || version != LORE_DISK_VERSION {
             super_sec = [0u8; 512];
             super_sec[SUPER_OFF_MAGIC..SUPER_OFF_MAGIC + 4]
@@ -189,8 +197,16 @@ impl<I: SectorIo> DiskBackend<I> {
                 .copy_from_slice(&LORE_DISK_VERSION.to_le_bytes());
             io.write(0, &super_sec)?;
         }
-        let claim0 = u32::from_le_bytes(super_sec[SUPER_OFF_CLAIM0..SUPER_OFF_CLAIM0 + 4].try_into().unwrap());
-        let claim1 = u32::from_le_bytes(super_sec[SUPER_OFF_CLAIM1..SUPER_OFF_CLAIM1 + 4].try_into().unwrap());
+        let claim0 = u32::from_le_bytes(
+            super_sec[SUPER_OFF_CLAIM0..SUPER_OFF_CLAIM0 + 4]
+                .try_into()
+                .unwrap(),
+        );
+        let claim1 = u32::from_le_bytes(
+            super_sec[SUPER_OFF_CLAIM1..SUPER_OFF_CLAIM1 + 4]
+                .try_into()
+                .unwrap(),
+        );
         let part: u8 = if claim0 == 0 {
             0
         } else if claim1 == 0 {
@@ -198,7 +214,11 @@ impl<I: SectorIo> DiskBackend<I> {
         } else {
             return Err(BackendError::new("lore disk both halves claimed"));
         };
-        let claim_off = if part == 0 { SUPER_OFF_CLAIM0 } else { SUPER_OFF_CLAIM1 };
+        let claim_off = if part == 0 {
+            SUPER_OFF_CLAIM0
+        } else {
+            SUPER_OFF_CLAIM1
+        };
         super_sec[claim_off..claim_off + 4].copy_from_slice(&1u32.to_le_bytes());
         io.write(0, &super_sec)?;
 
@@ -207,19 +227,29 @@ impl<I: SectorIo> DiskBackend<I> {
         let start_lba = 1 + u64::from(part) * half;
         let part_bytes = half * 512;
         let used = u64::from_le_bytes(
-            super_sec[used_off(part)..used_off(part) + 8].try_into().unwrap(),
+            super_sec[used_off(part)..used_off(part) + 8]
+                .try_into()
+                .unwrap(),
         );
         let objects = u64::from_le_bytes(
-            super_sec[obj_off(part)..obj_off(part) + 8].try_into().unwrap(),
+            super_sec[obj_off(part)..obj_off(part) + 8]
+                .try_into()
+                .unwrap(),
         );
         let bytes = u64::from_le_bytes(
-            super_sec[bytes_off(part)..bytes_off(part) + 8].try_into().unwrap(),
+            super_sec[bytes_off(part)..bytes_off(part) + 8]
+                .try_into()
+                .unwrap(),
         );
         let puts = u64::from_le_bytes(
-            super_sec[puts_off(part)..puts_off(part) + 8].try_into().unwrap(),
+            super_sec[puts_off(part)..puts_off(part) + 8]
+                .try_into()
+                .unwrap(),
         );
         let put_deduplicated = u64::from_le_bytes(
-            super_sec[dedup_off(part)..dedup_off(part) + 8].try_into().unwrap(),
+            super_sec[dedup_off(part)..dedup_off(part) + 8]
+                .try_into()
+                .unwrap(),
         );
 
         let mut backend = DiskBackend {
@@ -249,7 +279,11 @@ impl<I: SectorIo> DiskBackend<I> {
         }
         let mut super_sec = [0u8; 512];
         io.read(0, &mut super_sec)?;
-        let magic = u32::from_le_bytes(super_sec[SUPER_OFF_MAGIC..SUPER_OFF_MAGIC + 4].try_into().unwrap());
+        let magic = u32::from_le_bytes(
+            super_sec[SUPER_OFF_MAGIC..SUPER_OFF_MAGIC + 4]
+                .try_into()
+                .unwrap(),
+        );
         if magic != LORE_DISK_MAGIC {
             return Err(BackendError::new("lore disk magic mismatch"));
         }
@@ -258,7 +292,9 @@ impl<I: SectorIo> DiskBackend<I> {
         let start_lba = 1 + u64::from(part) * half;
         let part_bytes = half * 512;
         let used = u64::from_le_bytes(
-            super_sec[used_off(part)..used_off(part) + 8].try_into().unwrap(),
+            super_sec[used_off(part)..used_off(part) + 8]
+                .try_into()
+                .unwrap(),
         );
         let mut backend = DiskBackend {
             io,
@@ -268,16 +304,24 @@ impl<I: SectorIo> DiskBackend<I> {
             used: core::cmp::min(used, part_bytes),
             index: Vec::new(),
             objects: u64::from_le_bytes(
-                super_sec[obj_off(part)..obj_off(part) + 8].try_into().unwrap(),
+                super_sec[obj_off(part)..obj_off(part) + 8]
+                    .try_into()
+                    .unwrap(),
             ),
             bytes: u64::from_le_bytes(
-                super_sec[bytes_off(part)..bytes_off(part) + 8].try_into().unwrap(),
+                super_sec[bytes_off(part)..bytes_off(part) + 8]
+                    .try_into()
+                    .unwrap(),
             ),
             puts: u64::from_le_bytes(
-                super_sec[puts_off(part)..puts_off(part) + 8].try_into().unwrap(),
+                super_sec[puts_off(part)..puts_off(part) + 8]
+                    .try_into()
+                    .unwrap(),
             ),
             put_deduplicated: u64::from_le_bytes(
-                super_sec[dedup_off(part)..dedup_off(part) + 8].try_into().unwrap(),
+                super_sec[dedup_off(part)..dedup_off(part) + 8]
+                    .try_into()
+                    .unwrap(),
             ),
             gets: Cell::new(0),
         };
@@ -356,25 +400,46 @@ impl<I: SectorIo> DiskBackend<I> {
         super_sec[obj_off(p)..obj_off(p) + 8].copy_from_slice(&self.objects.to_le_bytes());
         super_sec[bytes_off(p)..bytes_off(p) + 8].copy_from_slice(&self.bytes.to_le_bytes());
         super_sec[puts_off(p)..puts_off(p) + 8].copy_from_slice(&self.puts.to_le_bytes());
-        super_sec[dedup_off(p)..dedup_off(p) + 8].copy_from_slice(&self.put_deduplicated.to_le_bytes());
+        super_sec[dedup_off(p)..dedup_off(p) + 8]
+            .copy_from_slice(&self.put_deduplicated.to_le_bytes());
         self.io.write(0, &super_sec)
     }
 }
 
 fn used_off(part: u8) -> usize {
-    if part == 0 { SUPER_OFF_USED0 } else { SUPER_OFF_USED1 }
+    if part == 0 {
+        SUPER_OFF_USED0
+    } else {
+        SUPER_OFF_USED1
+    }
 }
 fn obj_off(part: u8) -> usize {
-    if part == 0 { SUPER_OFF_OBJ0 } else { SUPER_OFF_OBJ1 }
+    if part == 0 {
+        SUPER_OFF_OBJ0
+    } else {
+        SUPER_OFF_OBJ1
+    }
 }
 fn bytes_off(part: u8) -> usize {
-    if part == 0 { SUPER_OFF_BYTES0 } else { SUPER_OFF_BYTES1 }
+    if part == 0 {
+        SUPER_OFF_BYTES0
+    } else {
+        SUPER_OFF_BYTES1
+    }
 }
 fn puts_off(part: u8) -> usize {
-    if part == 0 { SUPER_OFF_PUTS0 } else { SUPER_OFF_PUTS1 }
+    if part == 0 {
+        SUPER_OFF_PUTS0
+    } else {
+        SUPER_OFF_PUTS1
+    }
 }
 fn dedup_off(part: u8) -> usize {
-    if part == 0 { SUPER_OFF_DEDUP0 } else { SUPER_OFF_DEDUP1 }
+    if part == 0 {
+        SUPER_OFF_DEDUP0
+    } else {
+        SUPER_OFF_DEDUP1
+    }
 }
 
 impl<I: SectorIo> StoreBackend for DiskBackend<I> {

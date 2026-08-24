@@ -86,16 +86,30 @@ enum Retention {
     Borrowed(BorrowScopeId),
 }
 
+/// Handle-local Move 约束；不进入 wire。首次 InitialHandle staging 后，
+/// lifecycle 把控制 StartPermit 标成 coordinator-pinned，所有 attachment
+/// 入口据此拒绝再次 Move；Commit/Abort 清空 staging 后解除。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mobility {
+    Movable,
+    CoordinatorPinned,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Capability {
     pub object: ObjectRef,
     pub grant: GrantCeiling,
     retention: Retention,
+    mobility: Mobility,
 }
 
 impl Capability {
     pub const fn is_borrowed(self) -> bool {
         matches!(self.retention, Retention::Borrowed(_))
+    }
+
+    const fn is_coordinator_pinned(self) -> bool {
+        matches!(self.mobility, Mobility::CoordinatorPinned)
     }
 }
 
@@ -230,6 +244,139 @@ impl<const N: usize> HandleTable<N> {
             .all(|slot| matches!(slot, Slot::Vacant { .. } | Slot::Retired))
     }
 
+    /// 首次 StartStageHandles 的纯预检：控制 permit 必须仍是本表唯一可见的
+    /// exact-generation handle。Escrowed/Reserved 状态不能冒充当前控制权。
+    pub(crate) fn preflight_pin_start_permit(&self, permit: ObjectRef) -> Result<(), KernelStatus> {
+        if permit.kind != HandleType::StartPermit {
+            return Err(KernelStatus::WrongHandleType);
+        }
+        let found = self
+            .slots
+            .iter()
+            .filter(|slot| {
+                matches!(
+                    slot,
+                    Slot::Occupied { capability, .. } if capability.object == permit
+                )
+            })
+            .count();
+        if found == 1 {
+            Ok(())
+        } else {
+            Err(KernelStatus::StalePermit)
+        }
+    }
+
+    /// [`Self::preflight_pin_start_permit`] 后的不可失败提交。
+    pub(crate) fn commit_pin_start_permit(&mut self, permit: ObjectRef) {
+        let capability = self
+            .slots
+            .iter_mut()
+            .find_map(|slot| match slot {
+                Slot::Occupied { capability, .. } if capability.object == permit => {
+                    Some(capability)
+                }
+                _ => None,
+            })
+            .expect("pin preflight fixed the exact StartPermit handle");
+        capability.mobility = Mobility::CoordinatorPinned;
+    }
+
+    /// Commit/Abort 的不可失败终态步骤。observation 可以继续线性 Move/Close，
+    /// 但 terminal permit 不会因此重新获得启动权。
+    pub(crate) fn commit_unpin_start_permit(&mut self, permit: ObjectRef) {
+        for slot in &mut self.slots {
+            let capability = match slot {
+                Slot::Occupied { capability, .. }
+                | Slot::Escrowed { capability, .. }
+                | Slot::Reserved { capability, .. }
+                    if capability.object == permit =>
+                {
+                    capability
+                }
+                _ => continue,
+            };
+            capability.mobility = Mobility::Movable;
+        }
+    }
+
+    /// D90 的有界 StartPermit 所有权闭包。Occupied 是当前 observation；
+    /// Escrowed 会在父 launch abort 后恢复；Reserved 是 transfer 已持有但尚未
+    /// delivery 的 observation。三者都必须在退出提交前纳入。
+    pub(crate) fn snapshot_owned_start_permits(
+        &self,
+        out: &mut [Option<ObjectRef>],
+    ) -> Result<usize, KernelStatus> {
+        let mut count = 0usize;
+        for slot in &self.slots {
+            let capability = match slot {
+                Slot::Occupied { capability, .. }
+                | Slot::Escrowed { capability, .. }
+                | Slot::Reserved { capability, .. } => capability,
+                Slot::Vacant { .. } | Slot::Retired => continue,
+            };
+            if capability.object.kind != HandleType::StartPermit {
+                continue;
+            }
+            if out[..count].contains(&Some(capability.object)) {
+                return Err(KernelStatus::StalePermit);
+            }
+            let Some(target) = out.get_mut(count) else {
+                return Err(KernelStatus::ResourceExhausted);
+            };
+            *target = Some(capability.object);
+            count += 1;
+        }
+        Ok(count)
+    }
+
+    /// D90 preflight：当前表里每个未发布 escrow/reservation 都必须属于本次
+    /// 将被 terminal-abort 的 exact StartPermit。普通 Invocation prepare 或
+    /// 未纳入闭包的 launch 一律拒绝，不能在退出中被局部清理。
+    pub(crate) fn preflight_unpublished_staging_covered_by(
+        &self,
+        permits: &[Option<ObjectRef>],
+    ) -> Result<(), KernelStatus> {
+        for slot in &self.slots {
+            let operation = match slot {
+                Slot::Escrowed { operation, .. }
+                | Slot::Reserved {
+                    operation,
+                    published: false,
+                    ..
+                } => *operation,
+                _ => continue,
+            };
+            if operation.kind != HandleType::StartPermit || !permits.contains(&Some(operation)) {
+                return Err(KernelStatus::StalePermit);
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn start_permit_is_coordinator_pinned(
+        &self,
+        permit: ObjectRef,
+    ) -> Result<bool, KernelStatus> {
+        let mut found = None;
+        for slot in &self.slots {
+            let capability = match slot {
+                Slot::Occupied { capability, .. }
+                | Slot::Escrowed { capability, .. }
+                | Slot::Reserved { capability, .. }
+                    if capability.object == permit =>
+                {
+                    *capability
+                }
+                _ => continue,
+            };
+            if found.replace(capability.is_coordinator_pinned()).is_some() {
+                return Err(KernelStatus::StalePermit);
+            }
+        }
+        found.ok_or(KernelStatus::StalePermit)
+    }
+
     pub fn issue(
         &mut self,
         object: ObjectRef,
@@ -246,6 +393,7 @@ impl<const N: usize> HandleTable<N> {
                 object,
                 grant,
                 retention: Retention::Owned,
+                mobility: Mobility::Movable,
             },
         )
     }
@@ -278,6 +426,13 @@ impl<const N: usize> HandleTable<N> {
     ) -> Result<(), KernelStatus> {
         let (slot, capability) = self.locate(handle)?;
         let object = capability.object;
+        // Prepared StartPermit 的最后 observation 消失必须先与 launch
+        // terminal-abort 同一线性化。通用 Close 不持 lifecycle authority，
+        // 因而 fail closed；formal route 先提交 lifecycle 再调用下面的
+        // `close_terminal_start_permit_observation`。
+        if object.kind == HandleType::StartPermit {
+            return Err(KernelStatus::OperationDenied);
+        }
         // Result reservations 与 exact Invocation 观察权绑定。最后一个
         // InvocationHandle 即使经过通用 meta Close，也必须先放弃未领取
         // result；Close 不会 Cancel Pending invocation。
@@ -287,6 +442,24 @@ impl<const N: usize> HandleTable<N> {
         let released = self
             .take_slot(slot)
             .expect("located slot must remain occupied");
+        objects.release(released.object);
+        Ok(())
+    }
+
+    /// lifecycle 已把 exact StartPermit 推进到 Consumed/Aborted 后的机械
+    /// observation release。本入口不可供通用 meta dispatcher 调用。
+    pub(crate) fn close_terminal_start_permit_observation<O: ObjectAccess>(
+        &mut self,
+        handle: RawHandle,
+        objects: &mut O,
+    ) -> Result<(), KernelStatus> {
+        let (slot, capability) = self.locate(handle)?;
+        if capability.object.kind != HandleType::StartPermit {
+            return Err(KernelStatus::WrongHandleType);
+        }
+        let released = self
+            .take_slot(slot)
+            .expect("located terminal StartPermit observation must remain occupied");
         objects.release(released.object);
         Ok(())
     }
@@ -331,6 +504,7 @@ impl<const N: usize> HandleTable<N> {
             object: source.object,
             grant: source.grant.restrict(requested).map_err(map_narrow_error)?,
             retention: source.retention,
+            mobility: source.mobility,
         };
         let slot = self
             .slots
@@ -852,9 +1026,36 @@ fn prepare_handle_reservations<O: ObjectAccess, const S: usize, const T: usize>(
         if capability.is_borrowed() {
             return Err(KernelStatus::OperationDenied);
         }
+        if operation.kind == HandleType::StartPermit && capability.object == operation {
+            // 正在控制本次 StartCommit 的 exact StartPermit 不能被 escrow 到
+            // 尚不可见的目标 InitialHandleTable，否则唯一提交/取消权会被锁进
+            // 只有提交后才能访问的进程。其它 StartPermit 仍可 Move（D114：PM
+            // 的 initial table 携带其余 root 的 exact permits）。
+            return Err(KernelStatus::OperationDenied);
+        }
         // StartPermit 只能作为 exact-generation Move attachment 转交唯一
         // 所有权；Delegate/Borrow 会在任何 transfer 路径上泄漏或复制观察权。
         if capability.object.kind == HandleType::StartPermit && request.mode != TransferMode::Move {
+            return Err(KernelStatus::OperationDenied);
+        }
+        // production IPC 的 terminal cleanup 尚未与 lifecycle abort 组成同一
+        // composite release gate。在该 gate 接通前，StartPermit 只能经
+        // lifecycle-owned InitialHandle transaction 线性 Move，不得发布到
+        // Invocation request/result reservation 后由通用 object release 静默丢弃。
+        if capability.object.kind == HandleType::StartPermit
+            && operation.kind != HandleType::StartPermit
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        // DeviceHandle 绑定 exact driver Process。它可以在同一 table 内
+        // Close/Restrict/Duplicate，但不能借普通 Invocation attachment
+        // Borrow/Move/Delegate 到另一进程。DEV-1 post-start activation 由受信
+        // resource gateway 直接安装进 exact live driver table，不经过这条路径。
+        if capability.object.kind == HandleType::Device && operation.kind == HandleType::Invocation
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        if capability.object.kind == HandleType::StartPermit && capability.is_coordinator_pinned() {
             return Err(KernelStatus::OperationDenied);
         }
         let grant = match request.mode {
@@ -877,6 +1078,7 @@ fn prepare_handle_reservations<O: ObjectAccess, const S: usize, const T: usize>(
             object: capability.object,
             grant,
             retention,
+            mobility: capability.mobility,
         });
         source_slots[index] = source_slot;
     }
@@ -984,7 +1186,42 @@ pub fn abort_initial_handles<O: ObjectAccess, const S: usize, const T: usize>(
     operation: ObjectRef,
     objects: &mut O,
 ) -> Result<usize, KernelStatus> {
+    let count = preflight_abort_initial_handles(source, target, operation)?;
+    Ok(commit_abort_initial_handles(
+        source, target, operation, count, objects,
+    ))
+}
+
+/// InitialHandle abort 的纯只读半段。D90 用它先验证同一 coordinator
+/// HandleTable 上的全部 child launch，再与 wait freeze 一次提交。
+pub(crate) fn preflight_abort_initial_handles<const S: usize, const T: usize>(
+    source: &HandleTable<S>,
+    target: &HandleTable<T>,
+    operation: ObjectRef,
+) -> Result<usize, KernelStatus> {
     validate_initial_operation(operation)?;
+    let mut source_slots = [usize::MAX; T];
+    let mut target_slots = [usize::MAX; T];
+    let mut modes = [TransferMode::Move; T];
+    collect_initial_handle_staging(
+        source,
+        target,
+        operation,
+        &mut source_slots,
+        &mut target_slots,
+        &mut modes,
+    )
+}
+
+/// [`preflight_abort_initial_handles`] 后的不可失败半段。Move exact slot /
+/// generation 恢复与 Delegate release 同属一个 lifecycle gate。
+pub(crate) fn commit_abort_initial_handles<O: ObjectAccess, const S: usize, const T: usize>(
+    source: &mut HandleTable<S>,
+    target: &mut HandleTable<T>,
+    operation: ObjectRef,
+    expected_count: usize,
+    objects: &mut O,
+) -> usize {
     let mut source_slots = [usize::MAX; T];
     let mut target_slots = [usize::MAX; T];
     let mut modes = [TransferMode::Move; T];
@@ -995,7 +1232,12 @@ pub fn abort_initial_handles<O: ObjectAccess, const S: usize, const T: usize>(
         &mut source_slots,
         &mut target_slots,
         &mut modes,
-    )?;
+    )
+    .expect("abort preflight fixed the exact InitialHandle staging");
+    assert_eq!(
+        count, expected_count,
+        "abort staging count cannot change inside the lifecycle gate"
+    );
 
     for index in 0..count {
         if modes[index] != TransferMode::Move {
@@ -1032,7 +1274,7 @@ pub fn abort_initial_handles<O: ObjectAccess, const S: usize, const T: usize>(
             objects.release(capability.object);
         }
     }
-    Ok(count)
+    count
 }
 
 fn validate_initial_operation(operation: ObjectRef) -> Result<(), KernelStatus> {
@@ -1852,7 +2094,7 @@ fn map_narrow_error(error: NarrowError) -> KernelStatus {
     }
 }
 
-fn map_grant_use_error(error: GrantUseError) -> KernelStatus {
+pub(crate) fn map_grant_use_error(error: GrantUseError) -> KernelStatus {
     match error {
         GrantUseError::ClockEpochMismatch => KernelStatus::ClockEpochMismatch,
         GrantUseError::DeadlineExceeded => KernelStatus::DeadlineExceeded,
@@ -2553,7 +2795,8 @@ mod tests {
             .unwrap();
         let mut objects = FakeObjects::new();
 
-        // Restrict/Duplicate 不读 restriction buffer，直接 OperationDenied。
+        // Restrict/Duplicate 不读 restriction buffer；通用 Close 不持 lifecycle
+        // authority。三者都必须直接 OperationDenied。
         let restricted = dispatch_cap_invoke(
             &mut table,
             &mut objects,
@@ -2571,6 +2814,16 @@ mod tests {
             Deadline::new(50, 3),
         );
         assert_eq!(duplicated.words[0], KernelStatus::OperationDenied as u64);
+        let closed = dispatch_cap_invoke(
+            &mut table,
+            &mut objects,
+            meta_request(META_OPERATION_CLOSE, permit, RawHandle::INVALID),
+            Deadline::new(50, 3),
+        );
+        assert_eq!(
+            closed.words,
+            [KernelStatus::OperationDenied as u64, 0, 0, 0]
+        );
         assert_eq!(table.occupied(), 1);
         assert_eq!(objects.retains, 0);
 
@@ -2606,6 +2859,24 @@ mod tests {
         );
         assert_eq!(table.occupied(), 1);
         assert_eq!(target.occupied(), 0);
+        // exact operation permit 不能被锁进它自己尚不可见的目标表。
+        assert_eq!(
+            prepare_initial_handles(
+                &mut table,
+                &mut target,
+                &[TransferRequest {
+                    source: permit,
+                    mode: TransferMode::Move,
+                    requested: bounds(READ, 0),
+                }],
+                launch_operation(1, 1),
+                &mut objects,
+            ),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(table.occupied(), 1);
+        assert_eq!(target.pending(), 0);
+        // 其它 launch 的 StartPermit 可以 Move，供 PM/assembler 转交编排权。
         assert_eq!(
             prepare_initial_handles(
                 &mut table,
@@ -2642,6 +2913,10 @@ mod tests {
             table.duplicate(permit, bounds(READ, 0), &mut objects),
             Err(KernelStatus::OperationDenied)
         );
+        assert_eq!(
+            table.close(permit, &mut objects),
+            Err(KernelStatus::OperationDenied)
+        );
         assert_eq!(table.occupied(), 1);
         assert_eq!(objects.retains, 0);
         assert_eq!(objects.releases, 0);
@@ -2657,6 +2932,98 @@ mod tests {
             .duplicate(file, bounds(READ, 0), &mut objects)
             .unwrap();
         assert!(table.resolve(dup, HandleType::File, READ).is_ok());
+    }
+
+    #[test]
+    fn start_permit_ipc_transfer_is_closed_until_composite_release_exists() {
+        let mut source: HandleTable<2> = HandleTable::new();
+        let permit = source
+            .issue(object(HandleType::StartPermit, 1, 1), grant(READ, 0))
+            .unwrap();
+        let request = [TransferRequest {
+            source: permit,
+            mode: TransferMode::Move,
+            requested: bounds(READ, 0),
+        }];
+        let invocation = object(HandleType::Invocation, 30, 1);
+        let mut request_target: HandleTable<2> = HandleTable::new();
+        let mut result_target: HandleTable<2> = HandleTable::new();
+        let mut objects = FakeObjects::new();
+
+        assert_eq!(
+            prepare_request_attachments(
+                &mut source,
+                &mut request_target,
+                &request,
+                invocation,
+                &mut objects,
+                Deadline::new(50, 3),
+            ),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(
+            prepare_result_attachments(
+                &mut source,
+                &mut result_target,
+                &request,
+                invocation,
+                &mut objects,
+                Deadline::new(50, 3),
+            ),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert!(source
+            .resolve(permit, HandleType::StartPermit, Rights::NONE)
+            .is_ok());
+        assert_eq!(source.pending(), 0);
+        assert_eq!(request_target.pending(), 0);
+        assert_eq!(result_target.pending(), 0);
+        assert_eq!(objects.retains, 0);
+        assert_eq!(objects.releases, 0);
+    }
+
+    #[test]
+    fn device_handle_cannot_cross_process_through_invocation_attachments() {
+        let mut source: HandleTable<3> = HandleTable::new();
+        let device = source
+            .issue(object(HandleType::Device, 1, 1), grant(READ, 1))
+            .unwrap();
+        let invocation = object(HandleType::Invocation, 30, 1);
+        let mut target: HandleTable<3> = HandleTable::new();
+        let mut objects = FakeObjects::new();
+
+        for mode in [
+            TransferMode::Borrow,
+            TransferMode::Move,
+            TransferMode::Delegate,
+        ] {
+            assert_eq!(
+                prepare_request_attachments(
+                    &mut source,
+                    &mut target,
+                    &[TransferRequest {
+                        source: device,
+                        mode,
+                        requested: bounds(READ, 0),
+                    }],
+                    invocation,
+                    &mut objects,
+                    Deadline::new(50, 3),
+                ),
+                Err(KernelStatus::OperationDenied)
+            );
+            assert!(source
+                .resolve(device, HandleType::Device, Rights::NONE)
+                .is_ok());
+            assert_eq!(source.pending(), 0);
+            assert_eq!(target.pending(), 0);
+        }
+        // same-process meta Duplicate remains a local reference to the same exact
+        // driver-bound object and is therefore allowed.
+        let duplicate = source
+            .duplicate(device, bounds(READ, 0), &mut objects)
+            .unwrap();
+        assert!(source.resolve(duplicate, HandleType::Device, READ).is_ok());
     }
 
     #[test]

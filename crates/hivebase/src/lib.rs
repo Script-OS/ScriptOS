@@ -26,14 +26,17 @@
 #![no_std]
 
 mod alloc;
-mod frames;
-mod ram;
 mod console;
 mod context;
 mod csr;
+mod device;
+mod frame_ledger;
+mod frames;
 mod lifecycle;
 mod mmu;
 mod mp;
+mod platform;
+mod ram;
 mod rpc;
 mod sched;
 mod system;
@@ -119,22 +122,52 @@ pub fn start_with_dtb(dtb: usize) -> ! {
     // 按 1 字节流控停滞（动态 guest 轮转改变 guest 轮询时序后输入路径
     // 确定性卡死，W1 实测；机制见 console.rs uart_enable_fifo 注释）。
     console::uart_enable_fifo();
-    ram::discover(dtb);
+    let inventory = match platform::discover_from_ptr(dtb) {
+        Ok(inventory) => inventory,
+        Err(_) => {
+            putstr("[hivebase] D121 platform inventory FAILED\n");
+            halt();
+        }
+    };
+    if ram::adopt(inventory).is_err()
+        || mp::adopt_inventory(inventory).is_err()
+        || device::adopt_inventory(inventory).is_err()
+    {
+        putstr("[hivebase] D121 platform consumer admission FAILED\n");
+        halt();
+    }
     alloc::init();
-    // PT-2：库存 2MiB 帧。不改 REGION_*、不改 hgatp。
-    frames::init();
+    // D121/PT-2：全部 enabled RAM range 进入唯一稀疏 HPA ledger；旧 REGION_*
+    // 分配器只是冻结运行时的适配器，不再定义物理内存边界。
+    if frames::init(inventory).is_err() {
+        putstr("[hivebase] D121 physical extent ledger admission FAILED\n");
+        halt();
+    }
+    // 当 DTB 提供旧 256MiB 边界以上的 RAM 时，必须证明该空间可分配、可回收。
+    // 256MiB profile 没有该范围，因而不输出此证据。
+    if let Some(hpa) = frames::prove_roundtrip_at_or_above(0x9000_0000) {
+        putstr("[hivebase] D121 extended RAM roundtrip: ");
+        puthex(hpa);
+        putstr(" allocated/freed above legacy boundary\n");
+    }
     // PT-4：页表组改走 reserved 空隙帧 slab。不抢 0x84000000。
     alloc::pt_slab_init();
     pt3_smoke();
     putstr("[hivebase] PT-5: map_block a2 is GPA (workspace window)\n");
     // S2-2：idle ctx 在拉副 hart 之前填 host_hart（R11）。
     context::init_idle_ctxs();
-    // S2-1：共享设备已由 hart 0 初始化（R11）后再拉副 hart。
-    // `-smp 1` 下 hart_start 失败并继续——VERIFY 零变化。
-    mp::bringup_secondary();
+    // S2-1：共享设备由 DTB 指定的 init hart 初始化（R11）后，再只拉起 inventory
+    // 中其余 enabled hart；单 hart profile 不发出 HSM 启动请求。
+    if !mp::bringup_secondary() {
+        putstr("[hivebase] D121 hart bring-up FAILED\n");
+        halt();
+    }
     mp::prove_host_frame();
-    rpc::serve_boot_ping();
-    mp::prove_halt_quorum();
+    if !rpc::serve_boot_ping() || !mp::prove_halt_quorum() {
+        putstr("[hivebase] D121 enabled hart online proof FAILED\n");
+        halt();
+    }
+    mp::report_online();
     // W2：启动模式读点（B 侧 guest 装配判定源——VERIFY = F2 探针、
     // NORMAL 面（'N'/'D'）= B workspace 真实内核；见 mode_normal 注释）。
     unsafe { read_boot_mode() };
@@ -240,15 +273,25 @@ unsafe fn scenario() {
     run_by_handle(hb); // B：打印 B12345 → yield-done → Done
 
     // ---- 2. C 越界遏制 ----
-    let hc = lifecycle::create("C", GUEST_16M, &raw const guest_c_start, &raw const guest_c_end)
-        .expect("guest C must be created");
+    let hc = lifecycle::create(
+        "C",
+        GUEST_16M,
+        &raw const guest_c_start,
+        &raw const guest_c_end,
+    )
+    .expect("guest C must be created");
     let c_region = lifecycle::ctx(hc).expect("ctx C").region_start;
     run_by_handle(hc); // C：打印 C123 → load 未映射 GPA → scause=21 → Dead
 
     // ---- 3. destroy(C) → create(D) 回收复用 ----
     lifecycle::destroy(hc).expect("destroy C");
-    let hd = lifecycle::create("D", GUEST_16M, &raw const guest_b_start, &raw const guest_b_end)
-        .expect("guest D must be created");
+    let hd = lifecycle::create(
+        "D",
+        GUEST_16M,
+        &raw const guest_b_start,
+        &raw const guest_b_end,
+    )
+    .expect("guest D must be created");
     let d_region = lifecycle::ctx(hd).expect("ctx D").region_start;
     putstr("[hivebase] lifecycle: destroy(C)->create(D) region reuse: D @ ");
     puthex(d_region);
@@ -269,7 +312,12 @@ unsafe fn scenario() {
     run_by_handle(hd); // D：完整打印 → Done
 
     // ---- 5. 配额拒绝：请求超过全部自由区域 ----
-    let quota = lifecycle::create("Q", QUOTA_REQ, &raw const guest_a_start, &raw const guest_a_end);
+    let quota = lifecycle::create(
+        "Q",
+        QUOTA_REQ,
+        &raw const guest_a_start,
+        &raw const guest_a_end,
+    );
     if quota.is_err() {
         putstr("[hivebase] quota: 200 MiB create DENIED (structured reject), system continues\n");
     } else {
@@ -445,8 +493,7 @@ unsafe fn run_rotation() {
     // 同维度）。destroy→create 复用同一槽下标时该 guest 的首入行早已打印，
     // NORMAL 存在性锚点（rotate: entering guest W2/B2）不受影响。
     // R1 (c) hart0 独占。
-    static mut ROTATE_ENTRY_PRINTED: [bool; lifecycle::MAX_GUESTS] =
-        [false; lifecycle::MAX_GUESTS];
+    static mut ROTATE_ENTRY_PRINTED: [bool; lifecycle::MAX_GUESTS] = [false; lifecycle::MAX_GUESTS];
 
     // ws 表固定条目：ws 0 = kernel guest A、ws 1 = B2（VERIFY：探针；
     // NORMAL：B workspace——A boot 后由 op 6 触发创建，见 workspace.rs）。
@@ -615,7 +662,9 @@ unsafe fn run_rotation() {
                             // 收口相位 A 已 Done：把前台交给 B，否则 AD-3
                             // apps-shell 后台不印提示符，VERIFY `[B]sos:` 判定失配。
                             workspace::set_foreground(2);
-                            putstr("[hivebase] W2: B workspace ws id 2 created (guest 'WB', handle ");
+                            putstr(
+                                "[hivebase] W2: B workspace ws id 2 created (guest 'WB', handle ",
+                            );
                             putdec(h);
                             putstr(") — entry GPA 0x85000000 -> HPA 0x87000000, B-clone (mode byte 'D') + shared cache + B-ramdisk\n");
                             sched::mark_running(h, sched::this_hart_id());

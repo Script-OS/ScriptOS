@@ -90,10 +90,12 @@ pub fn clean() -> bool {
     false
 }
 
-pub mod wasm;
-/// MM-2 minimal：SYSTEM MM 的 commitment 四态与 VirtualLayoutRegistry
-/// 纯模型（host 可测，不接生产；C3 正式 MM 服务消费，见模块文档）。
+/// DEV-1 block queue 与 UART/RNG source epoch 的纯用户态服务模型。
+pub mod device_data;
+/// MM-2/PAGER-2 anonymous slice：commitment、VirtualLayoutRegistry、匿名零页
+/// 与双 guard/逐页增长 stack 纯模型（host 可测，不接生产 trap/IPC）。
 pub mod mm_core;
+pub mod wasm;
 
 /// service-pm 请求/回复协议（Task D1 约定；P1 汇编客户端互指）。
 ///
@@ -781,41 +783,146 @@ pub mod bin_protocol {
 
     /// 35 命令（顺序与 run.sh `name:path` 列表互指；投递 = `/disk/bin`）。
     pub const BIN_APPS: &[BinApp] = &[
-        BinApp { tag: TAG_ECHO, name: "echo" },
-        BinApp { tag: TAG_LS, name: "ls" },
-        BinApp { tag: TAG_CAT, name: "cat" },
-        BinApp { tag: TAG_MKDIR, name: "mkdir" },
-        BinApp { tag: TAG_RM, name: "rm" },
-        BinApp { tag: TAG_WRITE, name: "write" },
-        BinApp { tag: TAG_PS, name: "ps" },
-        BinApp { tag: TAG_SNAPSHOT, name: "snapshot" },
-        BinApp { tag: TAG_ROLLBACK, name: "rollback" },
-        BinApp { tag: TAG_CAPS, name: "caps" },
-        BinApp { tag: TAG_BLKTEST, name: "blktest" },
-        BinApp { tag: TAG_RUN, name: "run" },
-        BinApp { tag: TAG_WS, name: "ws" },
-        BinApp { tag: TAG_SHELL, name: "shell" },
-        BinApp { tag: TAG_WC, name: "wc" },
-        BinApp { tag: TAG_TOUCH, name: "touch" },
-        BinApp { tag: TAG_PWD, name: "pwd" },
-        BinApp { tag: TAG_CLEAR, name: "clear" },
-        BinApp { tag: TAG_SLEEP, name: "sleep" },
-        BinApp { tag: TAG_CMP, name: "cmp" },
-        BinApp { tag: TAG_BLAKE3SUM, name: "blake3sum" },
-        BinApp { tag: TAG_FIND, name: "find" },
-        BinApp { tag: TAG_CP, name: "cp" },
-        BinApp { tag: TAG_MV, name: "mv" },
-        BinApp { tag: TAG_HEAD, name: "head" },
-        BinApp { tag: TAG_TAIL, name: "tail" },
-        BinApp { tag: TAG_GREP, name: "grep" },
-        BinApp { tag: TAG_TEST, name: "test" },
-        BinApp { tag: TAG_LORE, name: "lore" },
-        BinApp { tag: TAG_NETSTAT, name: "netstat" },
-        BinApp { tag: TAG_SORT, name: "sort" },
-        BinApp { tag: TAG_UNIQ, name: "uniq" },
-        BinApp { tag: TAG_DD, name: "dd" },
-        BinApp { tag: TAG_TR, name: "tr" },
-        BinApp { tag: TAG_CUT, name: "cut" },
+        BinApp {
+            tag: TAG_ECHO,
+            name: "echo",
+        },
+        BinApp {
+            tag: TAG_LS,
+            name: "ls",
+        },
+        BinApp {
+            tag: TAG_CAT,
+            name: "cat",
+        },
+        BinApp {
+            tag: TAG_MKDIR,
+            name: "mkdir",
+        },
+        BinApp {
+            tag: TAG_RM,
+            name: "rm",
+        },
+        BinApp {
+            tag: TAG_WRITE,
+            name: "write",
+        },
+        BinApp {
+            tag: TAG_PS,
+            name: "ps",
+        },
+        BinApp {
+            tag: TAG_SNAPSHOT,
+            name: "snapshot",
+        },
+        BinApp {
+            tag: TAG_ROLLBACK,
+            name: "rollback",
+        },
+        BinApp {
+            tag: TAG_CAPS,
+            name: "caps",
+        },
+        BinApp {
+            tag: TAG_BLKTEST,
+            name: "blktest",
+        },
+        BinApp {
+            tag: TAG_RUN,
+            name: "run",
+        },
+        BinApp {
+            tag: TAG_WS,
+            name: "ws",
+        },
+        BinApp {
+            tag: TAG_SHELL,
+            name: "shell",
+        },
+        BinApp {
+            tag: TAG_WC,
+            name: "wc",
+        },
+        BinApp {
+            tag: TAG_TOUCH,
+            name: "touch",
+        },
+        BinApp {
+            tag: TAG_PWD,
+            name: "pwd",
+        },
+        BinApp {
+            tag: TAG_CLEAR,
+            name: "clear",
+        },
+        BinApp {
+            tag: TAG_SLEEP,
+            name: "sleep",
+        },
+        BinApp {
+            tag: TAG_CMP,
+            name: "cmp",
+        },
+        BinApp {
+            tag: TAG_BLAKE3SUM,
+            name: "blake3sum",
+        },
+        BinApp {
+            tag: TAG_FIND,
+            name: "find",
+        },
+        BinApp {
+            tag: TAG_CP,
+            name: "cp",
+        },
+        BinApp {
+            tag: TAG_MV,
+            name: "mv",
+        },
+        BinApp {
+            tag: TAG_HEAD,
+            name: "head",
+        },
+        BinApp {
+            tag: TAG_TAIL,
+            name: "tail",
+        },
+        BinApp {
+            tag: TAG_GREP,
+            name: "grep",
+        },
+        BinApp {
+            tag: TAG_TEST,
+            name: "test",
+        },
+        BinApp {
+            tag: TAG_LORE,
+            name: "lore",
+        },
+        BinApp {
+            tag: TAG_NETSTAT,
+            name: "netstat",
+        },
+        BinApp {
+            tag: TAG_SORT,
+            name: "sort",
+        },
+        BinApp {
+            tag: TAG_UNIQ,
+            name: "uniq",
+        },
+        BinApp {
+            tag: TAG_DD,
+            name: "dd",
+        },
+        BinApp {
+            tag: TAG_TR,
+            name: "tr",
+        },
+        BinApp {
+            tag: TAG_CUT,
+            name: "cut",
+        },
     ];
 }
 
@@ -913,7 +1020,12 @@ pub mod blk_protocol {
         } else {
             DISK_ID_OFF_RW
         };
-        u32::from_le_bytes([payload[off], payload[off + 1], payload[off + 2], payload[off + 3]])
+        u32::from_le_bytes([
+            payload[off],
+            payload[off + 1],
+            payload[off + 2],
+            payload[off + 3],
+        ])
     }
 }
 
@@ -1288,6 +1400,8 @@ pub mod vfs_protocol {
 #[cfg(target_arch = "riscv64")]
 pub mod syscall {
     use core::arch::asm;
+    // 债务门按“命中行”追踪旧 ABI；在 C7 整体删除前保持这个冻结集合为单行。
+    #[rustfmt::skip]
     use shared::{Error, Message, SYSCALL_GETCHAR, SYSCALL_IPC_RECV, SYSCALL_IPC_SEND, SYSCALL_PROCESS_CREATE, SYSCALL_PROCESS_EXIT, SYSCALL_PRINT, SYSCALL_TIME, SYSCALL_WATCH, SYSCALL_WORKSPACE, SYSCALL_YIELD};
 
     /// 从内核返回的 usize 重建 Error（Error 为 repr(u32)，内核写入 a0 即其值；
@@ -1551,7 +1665,11 @@ pub mod console {
         putstr("0x");
         for shift in (0..usize::BITS).step_by(4).rev() {
             let nibble = ((v >> shift) & 0xf) as u8;
-            putchar(if nibble < 10 { b'0' + nibble } else { b'a' + nibble - 10 });
+            putchar(if nibble < 10 {
+                b'0' + nibble
+            } else {
+                b'a' + nibble - 10
+            });
         }
     }
 
@@ -1561,7 +1679,11 @@ pub mod console {
         putstr("0x");
         for shift in (0..8).step_by(4).rev() {
             let nibble = ((v >> shift) & 0xf) as u8;
-            putchar(if nibble < 10 { b'0' + nibble } else { b'a' + nibble - 10 });
+            putchar(if nibble < 10 {
+                b'0' + nibble
+            } else {
+                b'a' + nibble - 10
+            });
         }
     }
 
@@ -1571,7 +1693,11 @@ pub mod console {
         putstr("0x");
         for shift in (0..32).step_by(4).rev() {
             let nibble = ((v >> shift) & 0xf) as u8;
-            putchar(if nibble < 10 { b'0' + nibble } else { b'a' + nibble - 10 });
+            putchar(if nibble < 10 {
+                b'0' + nibble
+            } else {
+                b'a' + nibble - 10
+            });
         }
     }
 
@@ -1722,7 +1848,12 @@ mod bin_table_tests {
         assert_eq!(BIN_APPS[34].name, "cut");
         assert_eq!(BIN_APPS[34].tag, TAG_CUT);
         for (i, a) in BIN_APPS.iter().enumerate() {
-            assert_eq!(a.tag, tag_from_name(a.name), "{}: tag ≠ tag_from_name", a.name);
+            assert_eq!(
+                a.tag,
+                tag_from_name(a.name),
+                "{}: tag ≠ tag_from_name",
+                a.name
+            );
             for (j, b) in BIN_APPS.iter().enumerate() {
                 if i != j {
                     assert_ne!(a.tag, b.tag, "tag collision at {} vs {}", a.name, b.name);
@@ -1797,12 +1928,7 @@ mod vfs_read_slice_tests {
 mod vfs_write_apply_tests {
     use super::vfs_protocol::{write_apply, FS_CONTENT_MAX, WRITE_APPEND};
 
-    fn apply<'a>(
-        existing: &[u8],
-        offset: u32,
-        data: &[u8],
-        buf: &'a mut [u8],
-    ) -> Option<&'a [u8]> {
+    fn apply<'a>(existing: &[u8], offset: u32, data: &[u8], buf: &'a mut [u8]) -> Option<&'a [u8]> {
         write_apply(existing, offset, data, buf).map(|n| &buf[..n])
     }
 
@@ -1821,7 +1947,10 @@ mod vfs_write_apply_tests {
             apply(b"hello", WRITE_APPEND, b" world", &mut buf),
             Some(b"hello world".as_ref())
         );
-        assert_eq!(apply(b"", WRITE_APPEND, b"ab", &mut buf), Some(b"ab".as_ref()));
+        assert_eq!(
+            apply(b"", WRITE_APPEND, b"ab", &mut buf),
+            Some(b"ab".as_ref())
+        );
     }
 
     #[test]

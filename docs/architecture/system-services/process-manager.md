@@ -50,6 +50,12 @@ device/boot generation facts 交给 SoS verifier；SoS 再校验 descriptor、ob
 
 bootstrap 只允许首先从 BootServiceSet 提交 PM。boot verifier 可以为清单中的其他 root 机械建立 pager-exempt 的 Wired AddressSpace、受保护 stack 和已经完整 staging 的线性 `StartPermit`，但不能使它们 Ready；这些 permit 作为 PM 的 exact initial handles 交付。PM 只能按 `StartAfter` DAG 消费这些 permit，不能重排违反依赖的启动、替换 image/identity/grants，或把 root authority 转授给普通进程。普通 process create 仍必须由 assembler 的 workspace-scoped `LaunchAuthority` 发起。
 
+PM 对某个 root permit 开始 staging 后成为该 permit 的 exact coordinator；到
+Commit/Abort 前不能再把它 Move 给其它进程。PM 自身进入 D90 时，内核先原子 abort
+它仍协调的全部未提交 root launch（包括父 abort 恢复出的 escrowed child permits），
+再发布 PM 的 TerminationFact；这不等于 PM 批准自己的退出。boot generation policy
+随后根据死亡事实进入 unhealthy/recovery，不能让孤儿 permit 继续启动半套 root DAG。
+
 这里存在两条启动来源，但只有一套 StartCommit 语义：普通进程的
 `ExecutionContext + InitialHandleTable` 只能由 assembler 根据 committed
 AssemblyRevision/LaunchOperation seal；bootstrap root 只能由 immutable

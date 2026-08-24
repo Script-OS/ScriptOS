@@ -46,15 +46,16 @@ global_asm!(include_str!("../../entry.S"));
 
 use shared::{Error, Message};
 use sos_services::asm_protocol::{
-    CODE_MAGIC, GRAPH_ENTRY_SIZE, GRAPH_MAGIC, GRAPH_OFF_COUNT, GRAPH_OFF_ENTRIES,
-    GRAPH_OFF_MAGIC, GRAPH_TOTAL, KEY_APP, KEY_BADK, KEY_CLI, KEY_LIB, KEY_MISS, MAX_ENTRIES,
-    MAX_KEYS, PKG_MAGIC, PKG_OFF_CODE_LEN, PKG_OFF_CODE_REV, PKG_OFF_D_COUNT, PKG_OFF_D_KEYS,
-    PKG_OFF_MAGIC, PKG_OFF_P_COUNT, PKG_OFF_P_KEYS, PKG_TOTAL, REALM_DEFAULT,
+    CODE_MAGIC, GRAPH_ENTRY_SIZE, GRAPH_MAGIC, GRAPH_OFF_COUNT, GRAPH_OFF_ENTRIES, GRAPH_OFF_MAGIC,
+    GRAPH_TOTAL, KEY_APP, KEY_BADK, KEY_CLI, KEY_LIB, KEY_MISS, MAX_ENTRIES, MAX_KEYS, PKG_MAGIC,
+    PKG_OFF_CODE_LEN, PKG_OFF_CODE_REV, PKG_OFF_D_COUNT, PKG_OFF_D_KEYS, PKG_OFF_MAGIC,
+    PKG_OFF_P_COUNT, PKG_OFF_P_KEYS, PKG_TOTAL, REALM_DEFAULT,
 };
 use sos_services::console::{putdec, puthex, putstr};
 use sos_services::mm_protocol::{CMD_ALLOC, CMD_FREE, PERM_RW};
 use sos_services::pm_protocol::{IP_PID, MAGIC_WITHDRAW, MAGIC_WITHDRAW_ACK, PM_PID};
 use sos_services::protocol::CMD_EXIT_REQUEST;
+use sos_services::quiet;
 use sos_services::reg_protocol::{
     CMD_BIND_DEP, CMD_DEREG_ASM, CMD_LOOKUP, CMD_REGISTER_ASM, KIND_ASM_ENTRY, KIND_PROC,
 };
@@ -67,7 +68,6 @@ use sos_services::store_protocol::{
     MAGIC_PREP_READY, NAME_STOR, ST_PID,
 };
 use sos_services::syscall;
-use sos_services::quiet;
 
 /// MM 的 well-known pid。
 const MM_PID: usize = 2;
@@ -89,7 +89,13 @@ struct Binding {
     used: bool,
 }
 
-const EMPTY_BINDING: Binding = Binding { d_key: 0, kind: 0, pid: 0, provider: 0, used: false };
+const EMPTY_BINDING: Binding = Binding {
+    d_key: 0,
+    kind: 0,
+    pid: 0,
+    provider: 0,
+    used: false,
+};
 
 /// 装配图条目（实例化状态）。
 #[derive(Clone, Copy)]
@@ -183,7 +189,9 @@ pub extern "C" fn rust_main() -> ! {
         }
     }
     if !quiet() {
-        putstr("[sos-services] service-assembler: go received, starting F1 scenario (D39/D42/D43)\n");
+        putstr(
+            "[sos-services] service-assembler: go received, starting F1 scenario (D39/D42/D43)\n",
+        );
     }
 
     // 内容区块（装配器唯一的 MM 区块：图/包/代码对象的数据面）。
@@ -247,12 +255,13 @@ fn f1_scenario() {
     reconcile(&g4);
 
     // ---- G5：cli（依赖 stor）→ E12 系统级优先 ----
-    let g5 = commit_graph(hpa, &[
-        (KEY_APP, pkg_app2),
-        (KEY_BADK, pkg_bad),
-        (KEY_CLI, pkg_cli),
-    ]);
-    putstr("[sos-services] service-assembler: assembly graph G5 committed (cli added, d key stor)\n");
+    let g5 = commit_graph(
+        hpa,
+        &[(KEY_APP, pkg_app2), (KEY_BADK, pkg_bad), (KEY_CLI, pkg_cli)],
+    );
+    putstr(
+        "[sos-services] service-assembler: assembly graph G5 committed (cli added, d key stor)\n",
+    );
     reconcile(&g5);
 
     // ---- 收敛：静止状态 ≡ 从零装配 ----
@@ -307,7 +316,9 @@ fn normal_service_loop() -> ! {
         putstr(" — pool room for run-hello app block\n");
     }
     if err != Error::Success {
-        putstr("[sos-services] service-assembler: PANIC: NORMAL data block free send failed, spin\n");
+        putstr(
+            "[sos-services] service-assembler: PANIC: NORMAL data block free send failed, spin\n",
+        );
         loop {}
     }
     // 等 free 回复（loop-until-match：只认 sender==MM 且 payload[0]==
@@ -315,10 +326,16 @@ fn normal_service_loop() -> ! {
     loop {
         let reply = recv_reply();
         if reply.sender as usize == MM_PID && reply.payload[0] == CMD_FREE {
-            let reply_err =
-                u32::from_le_bytes([reply.payload[4], reply.payload[5], reply.payload[6], reply.payload[7]]);
+            let reply_err = u32::from_le_bytes([
+                reply.payload[4],
+                reply.payload[5],
+                reply.payload[6],
+                reply.payload[7],
+            ]);
             if reply_err != 0 {
-                putstr("[sos-services] service-assembler: PANIC: NORMAL data block free failed err ");
+                putstr(
+                    "[sos-services] service-assembler: PANIC: NORMAL data block free failed err ",
+                );
                 putdec(reply_err as usize);
                 putstr(", spin\n");
                 loop {}
@@ -360,7 +377,12 @@ fn cascade_service_loop() -> ! {
             continue;
         }
         if msg.payload[0..4] == MAGIC_WITHDRAW.to_le_bytes() {
-            let provider = u32::from_le_bytes([msg.payload[4], msg.payload[5], msg.payload[6], msg.payload[7]]) as usize;
+            let provider = u32::from_le_bytes([
+                msg.payload[4],
+                msg.payload[5],
+                msg.payload[6],
+                msg.payload[7],
+            ]) as usize;
             if provider == ST_PID {
                 // 撤出：解绑指向该提供者的全部绑定（committed view 运行时依赖边）。
                 withdraw_bindings(provider);
@@ -370,7 +392,9 @@ fn cascade_service_loop() -> ! {
                 ack.payload[4..8].copy_from_slice(&(provider as u32).to_le_bytes());
                 let ack_err = syscall::ipc_send(PM_PID, ack);
                 if !quiet() {
-                    putstr("[sos-services] service-assembler: withdraw ack sent to service-pm, err ");
+                    putstr(
+                        "[sos-services] service-assembler: withdraw ack sent to service-pm, err ",
+                    );
                     putdec(ack_err as usize);
                     putstr("\n");
                 }
@@ -409,7 +433,10 @@ fn cascade_service_loop() -> ! {
         let msg = unsafe { &mut *RECV.0.get() };
         let err = syscall::ipc_recv(msg);
         // 批准判别含 sender==pm（防御性加固）。
-        if err == Error::Success && msg.sender as usize == PM_PID && msg.payload[0] == CMD_EXIT_REQUEST {
+        if err == Error::Success
+            && msg.sender as usize == PM_PID
+            && msg.payload[0] == CMD_EXIT_REQUEST
+        {
             break;
         }
     }
@@ -438,11 +465,7 @@ fn j_prep() {
     // SAFETY：cache 区经内核共享中间表 U=1 R 映射（全部 VU 进程可读）；
     // 内容区块由 MM 映射进本进程根（R|W）。
     unsafe {
-        core::ptr::copy_nonoverlapping(
-            HELLO_CACHE_VA as *const u8,
-            BLOCK_VA as *mut u8,
-            HELLO_LEN,
-        );
+        core::ptr::copy_nonoverlapping(HELLO_CACHE_VA as *const u8, BLOCK_VA as *mut u8, HELLO_LEN);
     }
     let hello_rev = match store_commit(hpa, HELLO_LEN) {
         Some(rev) => rev,
@@ -522,11 +545,20 @@ fn handle_launch(msg: &Message) {
     let sender = msg.sender as usize;
     let which = msg.payload[1];
     let hpa = u64::from_le_bytes([
-        msg.payload[4], msg.payload[5], msg.payload[6], msg.payload[7],
-        msg.payload[8], msg.payload[9], msg.payload[10], msg.payload[11],
+        msg.payload[4],
+        msg.payload[5],
+        msg.payload[6],
+        msg.payload[7],
+        msg.payload[8],
+        msg.payload[9],
+        msg.payload[10],
+        msg.payload[11],
     ]) as usize;
     let size = u32::from_le_bytes([
-        msg.payload[12], msg.payload[13], msg.payload[14], msg.payload[15],
+        msg.payload[12],
+        msg.payload[13],
+        msg.payload[14],
+        msg.payload[15],
     ]) as usize;
     let (rev, expect_len) = if which == WHICH_HELLO {
         // SAFETY：单 hart 顺序执行。
@@ -591,10 +623,21 @@ fn handle_launch(msg: &Message) {
         return;
     }
     let reply = recv_reply();
-    let reply_err = u32::from_le_bytes([reply.payload[4], reply.payload[5], reply.payload[6], reply.payload[7]]);
+    let reply_err = u32::from_le_bytes([
+        reply.payload[4],
+        reply.payload[5],
+        reply.payload[6],
+        reply.payload[7],
+    ]);
     let len = u64::from_le_bytes([
-        reply.payload[8], reply.payload[9], reply.payload[10], reply.payload[11],
-        reply.payload[12], reply.payload[13], reply.payload[14], reply.payload[15],
+        reply.payload[8],
+        reply.payload[9],
+        reply.payload[10],
+        reply.payload[11],
+        reply.payload[12],
+        reply.payload[13],
+        reply.payload[14],
+        reply.payload[15],
     ]) as usize;
     if reply_err != ERR_SUCCESS || len != expect_len {
         putstr("[sos-services] service-assembler: J launch checkout FAIL (err ");
@@ -739,9 +782,14 @@ fn reconcile(graph_rev: &[u8; 32]) {
                 }
                 None => {
                     // 新增：装载 + 注册 + 解析（L-Raise）
-                    let idx = entries.iter().position(|e| !e.present).unwrap_or(MAX_ENTRIES);
+                    let idx = entries
+                        .iter()
+                        .position(|e| !e.present)
+                        .unwrap_or(MAX_ENTRIES);
                     if idx >= MAX_ENTRIES {
-                        putstr("[sos-services] service-assembler: reconcile FAIL (entry table full)\n");
+                        putstr(
+                            "[sos-services] service-assembler: reconcile FAIL (entry table full)\n",
+                        );
                         loop {}
                     }
                     entries[idx] = EMPTY_ENTRY;
@@ -808,7 +856,13 @@ fn re_attach(entries: &mut [Entry; MAX_ENTRIES], idx: usize) -> usize {
         if kind == KIND_PROC {
             // 系统级优先（E12）：命中进程 provider——先查注册表 provider
             // （系统级），未命中才走图内绑定（asm 条目）；命中时记依赖边。
-            entries[idx].bind[i] = Binding { d_key: key, kind: KIND_PROC, pid, provider: 0, used: true };
+            entries[idx].bind[i] = Binding {
+                d_key: key,
+                kind: KIND_PROC,
+                pid,
+                provider: 0,
+                used: true,
+            };
             let _ = reg_bind_dep(key, ASM_PID);
             putstr("[sos-services] service-assembler: resolve: key ");
             puthex(key as usize);
@@ -816,7 +870,13 @@ fn re_attach(entries: &mut [Entry; MAX_ENTRIES], idx: usize) -> usize {
         } else {
             // 图内绑定（装配器条目 provider）
             let provider = provider_name_of(entries, key);
-            entries[idx].bind[i] = Binding { d_key: key, kind: KIND_ASM_ENTRY, pid, provider, used: true };
+            entries[idx].bind[i] = Binding {
+                d_key: key,
+                kind: KIND_ASM_ENTRY,
+                pid,
+                provider,
+                used: true,
+            };
             putstr("[sos-services] service-assembler: bind ");
             put_tag(entries[idx].name);
             putstr(".d[");
@@ -1103,14 +1163,25 @@ fn mm_alloc() -> usize {
         loop {}
     }
     let reply = recv_reply();
-    let reply_err = u32::from_le_bytes([reply.payload[4], reply.payload[5], reply.payload[6], reply.payload[7]]);
+    let reply_err = u32::from_le_bytes([
+        reply.payload[4],
+        reply.payload[5],
+        reply.payload[6],
+        reply.payload[7],
+    ]);
     if reply_err != 0 {
         putstr("[sos-services] service-assembler: alloc FAIL\n");
         loop {}
     }
     u64::from_le_bytes([
-        reply.payload[16], reply.payload[17], reply.payload[18], reply.payload[19],
-        reply.payload[20], reply.payload[21], reply.payload[22], reply.payload[23],
+        reply.payload[16],
+        reply.payload[17],
+        reply.payload[18],
+        reply.payload[19],
+        reply.payload[20],
+        reply.payload[21],
+        reply.payload[22],
+        reply.payload[23],
     ]) as usize
 }
 
@@ -1127,7 +1198,12 @@ fn store_commit(hpa: usize, len: usize) -> Option<[u8; 32]> {
         loop {}
     }
     let reply = recv_reply();
-    let reply_err = u32::from_le_bytes([reply.payload[4], reply.payload[5], reply.payload[6], reply.payload[7]]);
+    let reply_err = u32::from_le_bytes([
+        reply.payload[4],
+        reply.payload[5],
+        reply.payload[6],
+        reply.payload[7],
+    ]);
     if reply_err != ERR_SUCCESS {
         putstr("[sos-services] service-assembler: commit FAIL err ");
         putdec(reply_err as usize);
@@ -1158,7 +1234,12 @@ fn store_checkout(hpa: usize, revision: &[u8; 32]) -> usize {
         loop {}
     }
     let reply = recv_reply();
-    let reply_err = u32::from_le_bytes([reply.payload[4], reply.payload[5], reply.payload[6], reply.payload[7]]);
+    let reply_err = u32::from_le_bytes([
+        reply.payload[4],
+        reply.payload[5],
+        reply.payload[6],
+        reply.payload[7],
+    ]);
     if reply_err != ERR_SUCCESS {
         putstr("[sos-services] service-assembler: checkout FAIL err ");
         putdec(reply_err as usize);
@@ -1166,8 +1247,14 @@ fn store_checkout(hpa: usize, revision: &[u8; 32]) -> usize {
         return 0;
     }
     u64::from_le_bytes([
-        reply.payload[8], reply.payload[9], reply.payload[10], reply.payload[11],
-        reply.payload[12], reply.payload[13], reply.payload[14], reply.payload[15],
+        reply.payload[8],
+        reply.payload[9],
+        reply.payload[10],
+        reply.payload[11],
+        reply.payload[12],
+        reply.payload[13],
+        reply.payload[14],
+        reply.payload[15],
     ]) as usize
 }
 
@@ -1210,16 +1297,30 @@ fn reg_lookup(name: u32) -> (bool, usize, u32) {
         return (false, 0, 0);
     }
     let reply = recv_reply();
-    let reply_err = u32::from_le_bytes([reply.payload[4], reply.payload[5], reply.payload[6], reply.payload[7]]);
+    let reply_err = u32::from_le_bytes([
+        reply.payload[4],
+        reply.payload[5],
+        reply.payload[6],
+        reply.payload[7],
+    ]);
     if reply_err != 0 {
         return (false, 0, 0);
     }
     let pid = u64::from_le_bytes([
-        reply.payload[8], reply.payload[9], reply.payload[10], reply.payload[11],
-        reply.payload[12], reply.payload[13], reply.payload[14], reply.payload[15],
+        reply.payload[8],
+        reply.payload[9],
+        reply.payload[10],
+        reply.payload[11],
+        reply.payload[12],
+        reply.payload[13],
+        reply.payload[14],
+        reply.payload[15],
     ]) as usize;
     let kind = u32::from_le_bytes([
-        reply.payload[16], reply.payload[17], reply.payload[18], reply.payload[19],
+        reply.payload[16],
+        reply.payload[17],
+        reply.payload[18],
+        reply.payload[19],
     ]);
     (true, pid, kind)
 }
@@ -1237,7 +1338,12 @@ fn send_and_check_err(pid: usize, cmd: u8) -> bool {
         return false;
     }
     let reply = recv_reply();
-    let reply_err = u32::from_le_bytes([reply.payload[4], reply.payload[5], reply.payload[6], reply.payload[7]]);
+    let reply_err = u32::from_le_bytes([
+        reply.payload[4],
+        reply.payload[5],
+        reply.payload[6],
+        reply.payload[7],
+    ]);
     if reply_err != 0 {
         putstr("[sos-services] service-assembler: cmd ");
         putdec(cmd as usize);
@@ -1298,7 +1404,11 @@ fn commit_pkg(hpa: usize, p_keys: &[u32], d_keys: &[u32], code_rev: &[u8; 32]) -
             wr_u32(PKG_OFF_P_KEYS + i * 4, *k);
         }
         wr_u32(PKG_OFF_CODE_LEN, CODE_LEN as u32);
-        core::ptr::copy_nonoverlapping(code_rev.as_ptr(), (BLOCK_VA + PKG_OFF_CODE_REV) as *mut u8, 32);
+        core::ptr::copy_nonoverlapping(
+            code_rev.as_ptr(),
+            (BLOCK_VA + PKG_OFF_CODE_REV) as *mut u8,
+            32,
+        );
     }
     match store_commit(hpa, PKG_TOTAL) {
         Some(rev) => rev,

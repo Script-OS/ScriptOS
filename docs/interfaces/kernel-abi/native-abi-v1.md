@@ -1,6 +1,6 @@
 # ScriptOS Native kernel ABI v1
 
-> 迁移说明（2026-08-21 docs 重组）：本文件自原 `docs/NATIVE-ABI.md` 迁入，正文未改写。
+> 维护说明（2026-08-24）：本文件是当前 v1 定量规格；历史迁移文本不构成兼容承诺。
 
 本文是 D110 的定量执行规格。`docs/architecture/kernel/faults-and-interrupts.md` 决定职责和安全语义，
 本文决定 revision 1 的位布局、寄存器、保留位和失败行为，
@@ -9,10 +9,12 @@
 
 当前状态：**kernel call/通用 descriptor 与 D113 启动 schema 已固定，runtime 尚未激活**；
 EnvBlock 等 EntryContract 字节布局仍须在对应任务激活前由生成源补齐。现有内核仍
-执行历史 0–12 POC syscall，且机制测试中的 generic KernelPermit/GrantSnapshot 仍与
-D113 不符；它们不属于本 ABI。P1 构建期间允许源码并存，不允许 runtime
-根据编号猜测并同时接受两套 ABI。正式切换以 `StartCommit` exact revision 校验、
-新 trap dispatcher 启用和旧 dispatcher 删除为同一个交付边界。
+执行历史 0–12 POC syscall；formal 0/1/2 dispatcher、typed LaunchAuthority/
+StartPermit 与 D90 route 已编译接线，但 D114/C3 尚未提供可启动的完整 Native
+进程输入。generic KernelPermit/GrantSnapshot 已从目标机制删除。P1 构建期间允许
+新源码与冻结旧 runtime 并存，不允许按编号猜测 ABI 或增加跨世界桥。正式切换以
+BootGeneration、`StartCommit` exact revision、新最小服务闭包启用和旧 dispatcher
+删除为同一个 C7 交付边界。
 
 ## 1. 版本和适用范围
 
@@ -137,9 +139,18 @@ deadline 都不能被静默修正。
 v1 类型标签为：Endpoint 1、Reply 2、Invocation 3、Process 4、Thread 5、
 Buffer 6、SharedRegion 7、Clock 8、StartPermit 9、HiveBaseGateway 10、
 ByteSource 11、ByteSink 12、Namespace 13、Directory 14、File 15、
-AddressSpace 16、LaunchAuthority 17、EnvView 18（由 MM-1/LIFE-1/ENV-1 定义；v1 激活前保留）。新增 type tag
+AddressSpace 16、LaunchAuthority 17、EnvView 18、Device 19。EnvView 由
+MM-1/LIFE-1/ENV-1 定义；Device 由 DEV-1 定义。两者均在 v1 激活前固定。新增 type tag
 需要新的 ABI revision；同一 type 的 provider interface 演进使用独立的
 InterfaceRevision，不消耗 kernel ABI tag。
+
+DeviceHandle 只允许在绑定的 driver Process 内使用。Close/Restrict/same-process
+Duplicate 仍使用通用 meta operation；普通 Invocation request/result attachment 中的
+Borrow/Move/Delegate 一律在内核 handle reservation gate 拒绝。M1 由受信
+HiveBase/resource gateway 在 driver StartCommit 之后完成 exact live-process activation，
+不从 VU payload 解码 Device lease、MMIO physical address 或 DMA page receipt。MMIO 与
+DMA 的具体联合事务及 driver death receipt 见
+[`device-and-resource.md`](../../architecture/system-services/device-and-resource.md)。
 
 所有 handle type 保留三个内核 meta operation：
 
@@ -362,8 +373,48 @@ InitialHandleTable，不开放另一套 root create operation。
 唯一 attachment 必须是 `Move(AddressSpaceHandle)`。AddressSpace 必须处于
 `InitialLayoutSealed`/unbound，内部 seal 已固定同一 LaunchOperationId、
 AssemblyRevision、NativeLoadPlan/MappingSet digest、PagerBinding、StartupData/EnvBlock
-mapping、随机布局 generation 和 entropy quality。UserId、WorkspaceId、issuer class
-与 authority generation 一律从 target LaunchAuthority 派生，wire 不接受调用者自报。
+mapping、每条记录的初始 PTE population、随机布局 generation 和 entropy quality。
+普通记录是 `FullyMapped`；向下增长栈是 `DownwardStack`，其 reservation、非空
+`InitialCommittedRange` 与双侧永久 guard 都进入 MappingSet digest，但 seal 时只有
+InitialCommittedRange 可以有 PTE。record 按 MappingId 升序 canonical 编码，kernel
+对已安装集合重算 digest；服务提交值不匹配时 seal 原子失败。UserId、WorkspaceId、
+issuer class 与 authority generation 一律从 target LaunchAuthority 派生，wire 不接受
+调用者自报。
+
+当前 C2 `MappingSetDigest` 的 canonical 字节格式为 BLAKE3-256；bounded 数组槽位不
+参与编码，record 先按 `MappingId` 严格升序：
+
+```text
+domain                         "ScriptOS LayoutMappingSet v4\0"
+record_count                   u32 LE
+per record:
+  mapping_id                   u64 LE
+  mapping_generation           u32 LE
+  memory_object_slot           u32 LE
+  memory_object_generation     u32 LE
+  object_page_base             u64 LE
+  object_kind                  u8
+  share_mode                   u8
+  security_scope_id            u64 LE
+  workspace_id                 u64 LE
+  charge_user_id               u64 LE
+  charge_workspace_id          u64 LE
+  charge_package_instance_id   u64 LE
+  read/write/execute/sealed    4 * u8
+  base                         u64 LE
+  size                         u64 LE
+  population_kind              u8       # FullyMapped=0, DownwardStack=1
+  initial_committed_size       u64 LE   # FullyMapped 必须编码 0
+  alignment                    u64 LE
+  guard_low_size               u64 LE
+  guard_high_size              u64 LE
+```
+
+MemoryObject/page range、kind/share、security scope、workspace 与 `ChargeOwner` 因而
+不能在 seal 后由 faulting process、handle transfer 或 D90 路径重报。后续增加新的
+MappingRecord 授权字段时必须推进此 domain 版本；不得在 v4 下静默改变字节解释。
+计费授权本身仍由 MM/HiveBase typed charge plan 决定，digest 只固定最终选择，不赋予
+assembler 任意选择别人额度的权限。
 
 内核机械核对 entry/stack/TLS 引用属于该 AddressSpace 当前 mapping generation，
 authority scope/ABI/execution class 没有扩张，并预留 Process、Thread、结果 handle、
@@ -386,7 +437,18 @@ assembler。ProcessHandle 在 Live 前只允许状态查询/取消，不能注�
 index，必须在本次和已有 staging 中唯一且小于实现上限。attachment 只允许
 `Move | Delegate`，Borrow 拒绝。Move source `Occupied -> Escrowed`；Delegate retain
 exact reference；target `Vacant -> Reserved`。可多次累积 staging；一次调用内任一
-失败恢复该批全部 mutation，既有成功 staging 不变。成功返回累计 staged 数。
+失败恢复该批全部 mutation，既有成功 staging 不变。控制本次 launch 的 exact
+StartPermit 不得作为本次 InitialHandle attachment，否则唯一提交权会被锁进只有
+StartCommit 后才可见的目标表；其它 launch 的 StartPermit 仍可 exact-generation
+Move（例如 PM 的 root DAG permits）。第一批成功调用把控制 permit 绑定到调用方的
+exact ProcessId + generation，并把 caller table 中该 permit 标成
+`CoordinatorPinned`；失败调用不产生绑定。已绑定 permit 在 Commit/Abort 前经任意
+attachment 再 Move 返回 `OperationDenied`，后续 Stage/Commit/Close 必须仍从同一
+Process-local HandleTable 发起。Process generation 不匹配返回 `StalePermit`，不能按
+local PID、表地址或角色名重绑定。Stage/Commit/Close 的最终 authority 入口
+必须自行重查 exact local observation；只提供 authority-side ObjectRef 而当前表
+不持有该 handle 时返回 `OperationDenied`，不得推进或中止 launch。成功返回累计
+staged 数。
 
 **StartCommit** 要求 `a6=0` 且无 inline word/attachment。所有容量和调度节点已经在
 Prepare/Stage 预留，Commit 不分配内存、不调用 provider。内核在同一 lifecycle gate：
@@ -394,7 +456,8 @@ Prepare/Stage 预留，Commit 不分配内存、不调用 provider。内核在�
 1. 重查 authority/permit/mapping/pager generation、revocation、deadline、ABI 和全部
    staged grants；
 2. 校验 entry 位于获准 RX executable MappingRecord，SP 位于 exact RW+NX stack
-   reservation 且对齐，guard 未映射，code 已 seal，整个 AddressSpace 无 W+X；
+   `InitialCommittedRange` 且对齐，reserved-but-uncommitted 与双 guard 未映射，code
+   已 seal，整个 AddressSpace 无 W+X；
 3. 安装尚不可见的目标 HandleTable，绑定 Process identity、AddressSpace 与 Thread；
 4. 以 Process `Prepared -> Live` 为唯一线性化点发布 handles，Thread `New -> Ready`；
 5. 记录 StartFact 并把 StartPermit `Prepared -> Consumed`。
@@ -407,12 +470,41 @@ generation 已失效则属于 terminal start failure，原子执行
 `Prepared -> Aborting -> Aborted` 与 StartFailed。所有应当可重试的资源压力必须在
 Prepare 之前暴露，不能让 Commit 发布一半后返回 ResourceExhausted。
 
+**StartFact 的 InitialLayoutSealDigest canonical 字节格式**（当前实现阶段）：
+
+```text
+domain                         "ScriptOS InitialLayoutSeal v1\0"
+seal_generation                u64 LE
+launch_operation_id            u64 LE
+assembly_revision_id           u64 LE
+mapping_set_digest             [u8; 32]
+pager_address_space_slot       u32 LE
+pager_address_space_generation u32 LE
+pager_endpoint_type            u16 LE
+pager_endpoint_slot            u32 LE
+pager_endpoint_generation      u32 LE
+pager_process_type             u16 LE
+pager_process_slot             u32 LE
+pager_process_generation       u32 LE
+pager_epoch                    u32 LE
+fault_budget_per_thread        u32 LE
+fault_budget_per_address_space u32 LE
+startup_mapping_id             u64 LE  # None = 0
+env_mapping_id                 u64 LE  # None = 0
+layout_generation              u32 LE
+entropy_quality                u32 LE
+```
+
+它与 `MappingSetDigest` 分层，后者只提交按 MappingId 升序编码的 records。C3 增加
+NativeLoadPlanDigest 时必须推进 InitialLayoutSeal digest 的 domain 版本；项目不保留把
+新增字段误读为 v1 的兼容路径。
+
 **StartFact 的 InitialGrantDigest canonical 字节格式**（D113，审计 only——不成为
 handle、不做运行时授权判断）：`InitialGrantDigest` = domain-separated
 BLAKE3-256，输入为域分离串后按目标 slot 升序排列的每条 staged grant 记录：
 
 ```text
-domain  = "ScriptOS InitialGrantDigest v1\0"                       # 23 bytes
+domain  = "ScriptOS InitialGrantDigest v1\0"                       # 31 bytes
 per record（目标 local slot 升序；无 staging 时只哈希 domain）：
   target_slot            u64 LE     # 目标 InitialHandleTable 的 local slot
   target_generation      u32 LE     # 该目标槽在 staging 预留时的 generation
@@ -437,7 +529,21 @@ per record（目标 local slot 升序；无 staging 时只哈希 domain）：
 meta `Close(StartPermit)`：Commit 前执行幂等 abort——InitialHandle Move source 恢复
 exact raw slot/generation，Delegate reservation release，目标 slots 从未发布，Draft
 Process 进入 `StartFailed -> Reclaiming`；Commit 后只释放 permit observation，不影响
-Live Process。StartPermit 的 Restrict/Duplicate 一律拒绝。
+Live Process。Commit/Abort 已清空 staging，解除 `CoordinatorPinned`，但不复活启动权。
+StartPermit 的 Restrict/Duplicate 一律拒绝。通用 HandleTable/meta Close 同样必须
+`OperationDenied`；只有 lifecycle-aware route 可先提交 abort/terminal 状态，再机械
+释放 observation。
+
+协调者进入 D90 时，内核必须在 freeze 前对其 HandleTable 内可见、已发布 reservation
+和 Move escrow 中的 StartPermit 做有界闭包预检，并与 wait freeze/退出转换一次提交。
+Prepared child permits 在 mutation 前全部证明属于该 exact coordinator 且可完整回滚；
+提交时先 terminal abort，再把恢复出的 handle 纳入 TerminationFact snapshot。任一预检
+失败时协调者仍为 Live、wait 与全部 child launch 逐字不变。最后一个 Prepared permit
+observation 因 Close、未交付 Move 或 table teardown 消失也等价于 terminal abort；
+object release hook 必须进入 lifecycle gate，不能静默丢弃。
+在 production IPC composite 尚未提供该 release hook 的当前阶段，Invoke request/
+result attachment 必须以 `OperationDenied` 拒绝 StartPermit；仅 lifecycle-owned
+InitialHandle transaction 可以执行终态前的线性 Move。
 
 **StartupData/EnvBlock（EntryContract ABI，不是内核授权）**：argv 仍使用有界、
 length-coded 的只读 StartupData；workspace env 不由 caller/assembler 拼成字符串表。
@@ -572,10 +678,10 @@ reserved bits 和 wire size。ABI-1 仍保持 `ACTIVE`，直到以下门全部�
    Thread generation 先 bind，Registering/Waiting 只能在 freeze terminal 后 unbind，
    槽复用后的旧 key 返回 StaleHandle。WaitCore 也已从同一 entry 汇总最早 absolute
    deadline，并区分 Registering 到期（只存结果）与 Waiting 到期（唯一 WakeBatch），
-   混合 ClockEpoch 先终止旧 wait 再重编程。当前 15 个 wait test、29 个
-   AUTH/descriptor/attachment test、
-   4 个真实 Invocation/WAIT 纵切 test、6 个 Endpoint lifecycle/queue test 和 14 个
-   composite Invoke/Receive/Reply/TakeResult test 合计 68 个 kernel mechanism test。
+   混合 ClockEpoch 先终止旧 wait 再重编程。对应的 AUTH/descriptor/attachment、
+   Invocation/WAIT、Endpoint lifecycle/queue 与 composite
+   Invoke/Receive/Reply/TakeResult 机制均已进入 kernel release test gate；手册不固化
+   易过时的测试数目。
    Invocation 已绑定 exact caller/provider/Endpoint generation+epoch/deadline，以唯一
    terminal transition 处理 reply/cancel/timeout/provider death，并证明 Close 最后一个
    用户 handle 不暗中 Cancel。Endpoint 也已有 Unpublished/Published/Dead、epoch、
@@ -584,15 +690,17 @@ reserved bits 和 wire size。ABI-1 仍保持 `ACTIVE`，直到以下门全部�
    caller InvocationHandle、queue-owned reference、provider ReplyHandle、object-level
    one-shot Reply，以及 descriptor→request Move/Borrow/Delegate→Receive delivery→
    Reply/Cancel/deadline/provider-death cleanup，以及 result Move/Delegate attachment
-   与一次性 TakeResult；但 sealed publication permit、完整 CallContext 和
-   production trap/composite authority 尚未实现。production Thread
+   与一次性 TakeResult。PublicationPermit 已密封 provider/endpoint/publication fact，
+   CallContext 已有 first-hop SealedCaller；尚缺完整 delegation/audit/resource-charge 链。
+   0/1/2 production trap 已接线，但 Endpoint/Invocation/Reply composite arena 和
+   immutable operation-policy registry 仍因 D114/C3 输入未就绪而 fail closed。production Thread
    也已经在 Ready publish 前 bind，并在
    queue/handle/address-space teardown 前 freeze/detach/unbind；当前 source/
    registration 容量保持 0，不把旧 PID IPC 或不可变控制 Buffer 伪装为 typed
    source。真实 Buffer arena 已证明 exact window、对象 generation、引用计数与
    revocation，并走通 meta dispatcher，但尚未由 production authority 铸造 handle。
-   剩余门是把 waitable Endpoint/Invocation arenas 接入 production composite
-   authority 与 `wait_control`，并证明恢复时 copyout、
+   剩余门是把 waitable Endpoint/Invocation arenas 与真实 policy registry 接入
+   production composite authority/`wait_control`，并证明恢复时 copyout、
    AtomicWait mapping epoch、production timer 编程/ready-empty WFI 与跨 hart
    deadline/freeze 竞争。
 5. 目标 RISC-V no_std check、QEMU trap roundtrip、恶意 descriptor fuzz、寄存器

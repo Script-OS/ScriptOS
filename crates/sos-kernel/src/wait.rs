@@ -284,11 +284,20 @@ impl<const THREADS: usize, const SOURCES: usize, const REGISTRATIONS: usize>
     /// Thread table 发布 exact slot/generation 时绑定其唯一 wait entry。一个旧
     /// generation 没有先解绑就复用 slot 属于 lifecycle bug，不能静默覆盖。
     pub fn bind_thread(&mut self, thread: ThreadKey) -> Result<(), KernelStatus> {
+        self.preflight_bind_thread(thread)?;
+        // SAFETY：同一个 `&mut self` 覆盖 preflight/commit，期间无 mutation。
+        unsafe { self.commit_bind_thread(thread) };
+        Ok(())
+    }
+
+    /// StartCommit 的 fallible 阶段：确认 exact Thread 槽可以绑定且不覆盖旧
+    /// generation。通过后在同一 lifecycle gate 内调用 `commit_bind_thread`。
+    pub fn preflight_bind_thread(&self, thread: ThreadKey) -> Result<(), KernelStatus> {
         let slot = thread.slot as usize;
         if thread.generation == 0 || slot >= THREADS {
             return Err(KernelStatus::InvalidHandle);
         }
-        let entry = &mut self.waits[slot];
+        let entry = &self.waits[slot];
         if entry.owner != ThreadKey::INVALID {
             return if entry.owner == thread {
                 Err(KernelStatus::AlreadyCompleted)
@@ -296,15 +305,26 @@ impl<const THREADS: usize, const SOURCES: usize, const REGISTRATIONS: usize>
                 Err(KernelStatus::OperationDenied)
             };
         }
+        Ok(())
+    }
+
+    /// StartCommit 的不可失败发布阶段。调用前必须在同一 gate 通过
+    /// `preflight_bind_thread`，期间不得插入其它 wait/lifecycle mutation。
+    /// # Safety
+    /// 调用方必须在同一排他 wait/lifecycle gate 内刚通过
+    /// [`Self::preflight_bind_thread`]，期间不得发生 WaitCore mutation。
+    pub unsafe fn commit_bind_thread(&mut self, thread: ThreadKey) {
+        debug_assert!(self.preflight_bind_thread(thread).is_ok());
+        let slot = thread.slot as usize;
+        let entry = &mut self.waits[slot];
         *entry = WaitEntry::fresh();
         entry.owner = thread;
-        Ok(())
     }
 
     /// Thread finalization 解除 exact generation。Registering/Waiting 必须先由
     /// cancel/freeze 赢得 terminal 并 detach；Terminal result 可以在进程死亡时
     /// 由内核丢弃，不要求已经返回用户态。
-    pub fn unbind_thread(&mut self, thread: ThreadKey) -> Result<(), KernelStatus> {
+    pub(crate) fn preflight_unbind_thread(&self, thread: ThreadKey) -> Result<(), KernelStatus> {
         let slot = self.locate_bound_thread(thread)?;
         match self.waits[slot].state {
             WaitState::Registering | WaitState::Waiting => {
@@ -312,8 +332,22 @@ impl<const THREADS: usize, const SOURCES: usize, const REGISTRATIONS: usize>
             }
             WaitState::Idle | WaitState::Terminal => {}
         }
+        Ok(())
+    }
+
+    /// D90 commit half；调用前在同一 lifecycle gate 通过 preflight，期间不得
+    /// 插入 wait mutation。
+    pub(crate) unsafe fn commit_unbind_thread(&mut self, thread: ThreadKey) {
+        debug_assert!(self.preflight_unbind_thread(thread).is_ok());
+        let slot = thread.slot as usize;
         self.detach(self.waits[slot].active);
         self.waits[slot] = WaitEntry::fresh();
+    }
+
+    pub fn unbind_thread(&mut self, thread: ThreadKey) -> Result<(), KernelStatus> {
+        self.preflight_unbind_thread(thread)?;
+        // SAFETY：同一个 `&mut self` 覆盖 preflight/commit，期间无 mutation。
+        unsafe { self.commit_unbind_thread(thread) };
         Ok(())
     }
 
@@ -521,7 +555,12 @@ impl<const THREADS: usize, const SOURCES: usize, const REGISTRATIONS: usize>
     /// D90 通过 exact Thread generation 撤下 wait，而不是要求 PM 或调用者持有
     /// WaitId。已经 Terminal 表示其他原因先赢，但 freeze 仍然可以继续阻止 Thread
     /// 返回用户态；Registering/Waiting 则在这里提交 ProcessFrozen 并 detach。
+    pub(crate) fn preflight_freeze_thread(&self, thread: ThreadKey) -> Result<(), KernelStatus> {
+        self.locate_bound_thread(thread).map(|_| ())
+    }
+
     pub fn freeze_thread(&mut self, thread: ThreadKey) -> Result<(), KernelStatus> {
+        self.preflight_freeze_thread(thread)?;
         let slot = self.locate_bound_thread(thread)?;
         match self.waits[slot].state {
             WaitState::Idle | WaitState::Terminal => Ok(()),

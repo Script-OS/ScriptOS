@@ -83,9 +83,18 @@ fn content_addressing_deduplicates_objects() {
 
     let first = repo.commit(&content).expect("first commit");
     assert_eq!(first.commit.seq, 1);
-    assert!(first.commit.parents.is_empty(), "root commit has no parents");
-    assert!(first.chunk_count >= 1, "non-empty content chunks at least once");
-    assert_eq!(first.chunks_deduplicated, 0, "fresh store: no dedup on first commit");
+    assert!(
+        first.commit.parents.is_empty(),
+        "root commit has no parents"
+    );
+    assert!(
+        first.chunk_count >= 1,
+        "non-empty content chunks at least once"
+    );
+    assert_eq!(
+        first.chunks_deduplicated, 0,
+        "fresh store: no dedup on first commit"
+    );
     assert!(first.manifest_new, "first manifest is a new object");
 
     let stats_after_first = repo.stats();
@@ -116,7 +125,10 @@ fn content_addressing_deduplicates_objects() {
         second.chunks_deduplicated, second.chunk_count,
         "identical content: every chunk write is deduplicated"
     );
-    assert!(!second.manifest_new, "identical content: manifest deduplicated");
+    assert!(
+        !second.manifest_new,
+        "identical content: manifest deduplicated"
+    );
 
     let stats_after_second = repo.stats();
     assert_eq!(
@@ -159,7 +171,10 @@ fn revision_chain_traverses_to_root() {
     assert_eq!(chain[0].parents.as_slice(), &[chain[1].address()]);
     assert_eq!(chain[1].parents.as_slice(), &[chain[2].address()]);
     assert!(chain[2].parents.is_empty(), "root has no parents");
-    assert_eq!(chain[2].tree, c1.commit.tree, "tree matches commit content address");
+    assert_eq!(
+        chain[2].tree, c1.commit.tree,
+        "tree matches commit content address"
+    );
 
     // 提交不可变 + 内容寻址：地址只取决于 parents + tree（seq 不参与）。
     let recomputed = Commit {
@@ -201,7 +216,10 @@ fn branches_commit_independently() {
     repo.switch_branch("main").expect("switch back to main");
     let main_content = b"main content\n".to_vec();
     let main_commit = repo.commit(&main_content).expect("commit on main");
-    assert_eq!(main_commit.commit.seq, 2, "main continues its own seq from base");
+    assert_eq!(
+        main_commit.commit.seq, 2,
+        "main continues its own seq from base"
+    );
     assert_eq!(main_commit.commit.parents.as_slice(), &[base_addr]);
 
     assert_ne!(
@@ -222,12 +240,14 @@ fn branches_commit_independently() {
 
     // 检出与当前分支无关：任意 revision 均可物化。
     assert_eq!(
-        repo.checkout(&exp_commit.commit.address()).expect("checkout exp"),
+        repo.checkout(&exp_commit.commit.address())
+            .expect("checkout exp"),
         exp_content,
         "exp tip content intact after main-side commit"
     );
     assert_eq!(
-        repo.checkout(&main_commit.commit.address()).expect("checkout main"),
+        repo.checkout(&main_commit.commit.address())
+            .expect("checkout main"),
         main_content
     );
 
@@ -289,9 +309,7 @@ fn checkout_materializes_and_verifies() {
     let mut corrupting = Repo::new(CorruptingBackend::new(MemBackend::new()));
     let cc1 = corrupting.commit(&v1).expect("commit on corrupting repo");
     let first_chunk = chunker::chunks(&v1).next().expect("at least one chunk");
-    corrupting
-        .backend()
-        .corrupt(chunk_address(first_chunk));
+    corrupting.backend().corrupt(chunk_address(first_chunk));
     assert_eq!(
         corrupting.checkout(&cc1.commit.address()).unwrap_err(),
         Error::HashMismatch {
@@ -339,7 +357,10 @@ fn chunking_crosses_boundaries_and_dedupes() {
         .iter()
         .zip(chunks_half[..n - 1].iter())
     {
-        assert_eq!(front, back, "content-defined boundaries repeat on identical bytes");
+        assert_eq!(
+            front, back,
+            "content-defined boundaries repeat on identical bytes"
+        );
         assert_eq!(
             chunk_address(front),
             chunk_address(back),
@@ -360,7 +381,8 @@ fn chunking_crosses_boundaries_and_dedupes() {
     let second = repo.commit(&doubled).expect("commit doubled content");
     assert_eq!(second.chunk_count, 2 * n - 1);
     assert_eq!(
-        second.chunks_deduplicated, 2 * n - 2,
+        second.chunks_deduplicated,
+        2 * n - 2,
         "every chunk except the seam chunk is deduplicated (same bytes → same addresses)"
     );
 
@@ -391,7 +413,10 @@ fn chunker_is_deterministic_and_bounded() {
     let second: Vec<(usize, usize)> = chunker::chunks(&content)
         .map(|c| (c.as_ptr() as usize - content.as_ptr() as usize, c.len()))
         .collect();
-    assert_eq!(first, second, "chunking is deterministic for identical input");
+    assert_eq!(
+        first, second,
+        "chunking is deterministic for identical input"
+    );
     assert!(first.len() >= 2, "content spans multiple chunks");
 
     // min/max 边界：大重复内容（mask 在重复字节流上仍按 min 门控 + max 强制切）。

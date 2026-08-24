@@ -7,7 +7,11 @@ use super::inode::{InodeRef, VfsError};
 /// `"/tmpfoo"` + `"/tmp"` → `None`. Root mount `"/"` keeps the abs path.
 pub fn strip_mount<'a>(abs: &'a str, mount: &str) -> Option<&'a str> {
     if mount == "/" {
-        return if abs.starts_with('/') { Some(abs) } else { None };
+        return if abs.starts_with('/') {
+            Some(abs)
+        } else {
+            None
+        };
     }
     if abs == mount {
         return Some("/");

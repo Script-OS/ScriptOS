@@ -125,7 +125,10 @@ fn argc_above_max_is_clamped() {
 fn pointer_outside_region_returns_none() {
     // 指针指向 argv 区之外（区末端 + 大偏移）→ None。
     let mut f = FakeBlock::new();
-    f.write_header(1, &[((FakeBlock::REGION_VA + ARGV_MAX + 8) & 0xFFFF_FFFF) as u32]);
+    f.write_header(
+        1,
+        &[((FakeBlock::REGION_VA + ARGV_MAX + 8) & 0xFFFF_FFFF) as u32],
+    );
     assert_eq!(arg_at_with(0, 0, &f), None);
 
     // 指针落在头内（伪造指针 < header_end）→ None。
@@ -316,10 +319,7 @@ fn exit_status_payload_roundtrip() {
     assert_eq!(exit_status_from_payload(&[3, 0, 0, 0, 1, 0, 0, 0]), 1);
     assert_eq!(exit_status_from_payload(&[3]), 0);
     assert_eq!(exit_status_from_payload(&[]), 0);
-    assert_eq!(
-        sos_services::shell_protocol::LAST_STATUS_OFF,
-        0x13FF8
-    );
+    assert_eq!(sos_services::shell_protocol::LAST_STATUS_OFF, 0x13FF8);
     assert!(sos_services::shell_protocol::LAST_STATUS_OFF < 0x14000);
 }
 
@@ -330,9 +330,10 @@ fn exit_status_payload_roundtrip() {
 // ---------------------------------------------------------------------------
 
 use apps::cmd::{ws_state_name, ws_sub_op};
-use shared::{WS_OP_CREATE, WS_OP_DESTROY, WS_OP_GROW, WS_OP_LIST, WS_OP_QUOTA, WS_OP_RESTART,
-             WS_OP_SHRINK,
-             WS_OP_STATUS, WS_OP_SWITCH, WS_STATE_DEAD, WS_STATE_DONE, WS_STATE_RUNNING};
+use shared::{
+    WS_OP_CREATE, WS_OP_DESTROY, WS_OP_GROW, WS_OP_LIST, WS_OP_QUOTA, WS_OP_RESTART, WS_OP_SHRINK,
+    WS_OP_STATUS, WS_OP_SWITCH, WS_STATE_DEAD, WS_STATE_DONE, WS_STATE_RUNNING,
+};
 
 #[test]
 fn ws_sub_op_maps_all_commands_and_rejects_unknown() {
@@ -407,7 +408,10 @@ fn split_cmd_strips_leading_and_keeps_remainder() {
     assert_eq!(split_cmd(b""), (&b""[..], &b""[..]));
     assert_eq!(split_cmd(b"   "), (&b""[..], &b""[..]));
     assert_eq!(split_cmd(b"cd /tmp"), (&b"cd"[..], &b"/tmp"[..]));
-    assert_eq!(split_cmd(b"  echo   hi  there"), (&b"echo"[..], &b"hi  there"[..]));
+    assert_eq!(
+        split_cmd(b"  echo   hi  there"),
+        (&b"echo"[..], &b"hi  there"[..])
+    );
     assert_eq!(split_cmd(b"exit"), (&b"exit"[..], &b""[..]));
 }
 
@@ -590,9 +594,15 @@ fn parse_head_tail_default_valued_and_errors() {
     let p = parse_head_tail(&["-n", "1", "/tmp/a"]).unwrap();
     assert_eq!(p.kind, CountKind::Lines);
     assert_eq!(p.n, 1);
-    assert_eq!(parse_head_tail(&["-x", "f"]), Err(HeadTailErr::Unknown(b'x')));
+    assert_eq!(
+        parse_head_tail(&["-x", "f"]),
+        Err(HeadTailErr::Unknown(b'x'))
+    );
     assert_eq!(parse_head_tail(&["-n"]), Err(HeadTailErr::NeedValue));
-    assert_eq!(parse_head_tail(&["-c", "0", "f"]), Err(HeadTailErr::BadValue));
+    assert_eq!(
+        parse_head_tail(&["-c", "0", "f"]),
+        Err(HeadTailErr::BadValue)
+    );
     assert_eq!(parse_head_tail(&[]), Err(HeadTailErr::Usage));
 }
 
@@ -710,8 +720,8 @@ fn normal_shell_copy_matches_current_surface() {
 // ---------------------------------------------------------------------------
 
 use apps::cmd::{
-    cmp_first_diff, cut_field, hex_lower, mtime_is_newer, name_matches, parse_ls_entry,
-    parse_secs, tr_apply,
+    cmp_first_diff, cut_field, hex_lower, mtime_is_newer, name_matches, parse_ls_entry, parse_secs,
+    tr_apply,
 };
 
 #[test]

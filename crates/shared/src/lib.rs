@@ -13,6 +13,7 @@
 
 #![no_std]
 
+pub mod device_gateway;
 pub mod kernel_abi;
 
 /// 历史 POC syscall 编号表；只允许迁移期调用方使用。

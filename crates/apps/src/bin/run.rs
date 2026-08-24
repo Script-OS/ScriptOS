@@ -34,7 +34,7 @@ use sos_services::pm_protocol::PM_PID;
 #[cfg(target_arch = "riscv64")]
 use sos_services::quiet;
 #[cfg(target_arch = "riscv64")]
-use sos_services::shell_protocol::{CMD_RUN, SHELL_ARGV_OFF, SHELL_ARGV_MAX};
+use sos_services::shell_protocol::{CMD_RUN, SHELL_ARGV_MAX, SHELL_ARGV_OFF};
 #[cfg(target_arch = "riscv64")]
 use sos_services::syscall;
 
@@ -87,7 +87,9 @@ pub extern "C" fn rust_main() -> ! {
         }
         for (k, b) in s.bytes().enumerate() {
             // SAFETY：FWD_ARGV_VA + argv_len + k 在 W 块内（区 ≤ 1KiB）。
-            unsafe { core::ptr::write_volatile((client::FWD_ARGV_VA + argv_len + k) as *mut u8, b) };
+            unsafe {
+                core::ptr::write_volatile((client::FWD_ARGV_VA + argv_len + k) as *mut u8, b)
+            };
         }
         argv_len += s.len();
         unsafe { core::ptr::write_volatile((client::FWD_ARGV_VA + argv_len) as *mut u8, 0) };

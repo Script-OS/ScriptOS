@@ -28,14 +28,23 @@ autoscaling。
 
 ## 2. 唯一启动资源清单
 
-HiveBase 在 BootGeneration 开始时解析一次 DTB，完成 parent bus address translation，
-形成不可变的平台资源清单。它是 HiveBase 现有资源 authority 的内部事实，不新增服务、
-crate 或对 VU 开放的裸硬件数据库。内存、hart 调度、interrupt route 与设备 lease 必须
-引用清单中的 generational resource identity；各模块独立重解析 DTB、固定扫描 aperture
-或另存一份容量表都属于迁移债务。
+HiveBase 在 machine boot attempt 开始时解析一次 DTB，完成 parent bus address
+translation，形成平台资源清单。清单先处于 `Discovered`，使 boot-only reader 能以 exact
+block resource 读取受保护 raw boot slot；bundle 验证成功后再绑定 exact
+`BootGenerationId`，完成 authority 对账并 `Frozen`。硬件事实从发现起不可变，绑定过程
+不得重解析 DTB 或改变集合。这一顺序避免“先知道 BootGenerationId 才能发现磁盘、又要先
+发现磁盘才能读取 BootGenerationId”的循环；它仍是一份清单，而不是 bootstrap 与
+production 两份资源数据库。
 
-每个 DTB 节点至少保留 node identity、compatible、status、translated ranges、interrupt
-specifier/parent 和 BootGeneration/resource revision，并得到以下一种分类：
+清单是 HiveBase 现有 resource authority 的内部事实，不新增服务、crate 或对 VU 开放的
+裸硬件数据库。内存、hart 调度、interrupt route 与设备 lease 必须引用清单中的
+generational resource identity；各模块独立重解析 DTB、固定扫描 aperture 或另存一份
+容量表都属于迁移债务。普通 driver/服务和 workspace lease 只能消费 `Frozen` inventory；
+boot-only reader 是唯一允许消费 `Discovered` block resource 的窄权限路径。
+
+每个 enabled resource-bearing DTB 节点至少保留 node identity、compatible、status、
+translated ranges、interrupt specifier/parent 和 BootGeneration/resource revision，并得到
+以下一种分类：
 
 ```text
 Disabled
@@ -49,6 +58,14 @@ Failed(reason)
 `status` 明确存在且不为 `"okay"` 的节点可归为 Disabled。未知 compatible 必须显式 Unsupported；对
 M1 支持集出现 Unsupported/Failed 直接使该启动或验收用例失败。固件/SBI 持有 timer、
 IPI 或部分 interrupt 机制时仍登记为 FirmwareOwned，而不是从清单消失。
+根、bus container、`aliases`、`chosen`、CPU map 等纯拓扑/描述节点仍参与 translation 与
+引用校验，但不伪造 resource object；声明 `reg`、interrupt、hart、memory、
+reserved-memory 或支持集 compatible 的节点不能用“纯拓扑”名义跳过分类。
+
+实现可以为 M1 平台 profile 使用有界 inventory storage，但容量是启动 admission budget，
+不是“只看前 N 个”的设备模型。解析前或发布前必须证明全部 node/range/hart/device/IRQ
+都可表示；不足时整个 boot attempt 以 `ResourceBudgetExceeded` 失败，不能部分发布、静默
+截断或用遍历顺序覆盖旧记录。
 
 ## 3. DTB 与设备自描述的权威边界
 
@@ -102,6 +119,17 @@ virtio-rng。每个设备按 DTB exact MMIO/IRQ resource 登记，driver 通过
 PhysicalDeviceId/lease/DeviceHandle 获得窗口；禁止固定 virtio base + 固定 slot count
 探测。多个 block 节点必须分别登记并读取各自 capacity。
 
+inventory 保留 exact MMIO byte window；映射层按 4KiB 页授权。窗口向页边界取整后若与
+另一 resource/security owner 相交，禁止直接映射给 driver：必须继续由 HiveBase 通过窄
+adapter 暴露，或以 `MmioIsolationConflict` 失败。页粒度不能扩大调用方的设备所有权。
+
+QEMU `virt` 会在 DTB 中声明若干 `virtio-mmio` transport window，即使其中没有实例化
+device；config `device_id == 0` 表示 unpopulated transport，不表示 DTB 节点可消失。
+inventory 必须把该 exact node/MMIO/IRQ 分类为
+`HiveBaseOwned(UnpopulatedTransport)`，但不生成 PhysicalDeviceId、不启动 driver，也不把
+它计入“全部受支持 device 已消费”。device id 非零时才把 transport fact 与设备
+self-description 绑定。固定读取 8 个槽仍被禁止；节点数量和地址只来自 DTB。
+
 virtio-net 等 M1 外设备不进入最小 production 装配；若测试 DTB 中存在，仍必须显式
 列为 Unsupported 或由相应后续 driver 纳管，不能静默跳过。
 
@@ -127,7 +155,7 @@ M1 的磁盘目标是**识别并提供完整物理容量的数据面**：
 
 | 轴 | 最小用例 | 必须观察 |
 |---|---|---|
-| RAM | 最小支持值、256MiB、512MiB、1GiB | DTB range 与分类集合相等；能分配/回收旧固定边界之外的 frame |
+| RAM | verified boot profile 发布的最小支持值、256MiB、512MiB、1GiB | DTB range 与分类集合相等；能分配/回收旧固定边界之外的 frame；低于 profile minimum 结构化拒绝 |
 | hart | `-smp 1/2/4` | DTB enabled = online = schedulable；remote wake/shootdown 可完成 |
 | block | 至少三种 image size；另加多盘用例 | config capacity = published capacity；专用 scratch 盘的首/中/末合法 LBA 可达，越界拒绝 |
 | 组合 | 一个最大支持组合 | 三类资源同时对账，无 hidden fallback |
@@ -136,7 +164,43 @@ M1 的磁盘目标是**识别并提供完整物理容量的数据面**：
 authority 的 `reserved/managed/rejected` 集合。测试按各轴边界加一个组合上界即可，
 不要求完整笛卡尔积；任何 supported enabled resource 未分类或未消费都失败。
 
-## 7. 迁移删除项
+QEMU `virt` 的常见 DTB 可能只给出一个 memory node/range，因此 T1/T2 还必须使用 parser
+fixture 覆盖多 node、多 `reg` tuple、reserved-memory、嵌套 bus `ranges` translation、
+重叠、整数溢出和 inventory capacity exhaustion。单 range QEMU 绿灯不能把 parser 的
+输入集合重新收窄为单 range。
+
+## 7. 当前实现边界与迁移删除项
+
+### 7.1 当前实现边界（2026-08-24）
+
+当前 C2 切片已经实现 single-pass、bounded、publish-after-validation 的 FDT parser 与
+`Discovered` runtime slot；RAM、hart 与 physical-device authority 都消费同一个
+`PlatformInventory`，不再各自解析 DTB。parser fixture 覆盖多 memory node/range、
+memreserve、嵌套 bus translation、稀疏 hart、interrupt/phandle、重复/重叠/溢出、
+budget exhaustion、共享 MMIO 页冲突和空 virtio transport。
+
+RAM consumer 已把所有 enabled RAM range 投影到 2MiB 稀疏 HPA ledger。冻结 POC 的
+boot/image/page-table/high-guard 区域作为显式 reservation 叠加；reservation 与 runtime
+allocation 分离，普通 free 不能释放系统保留 extent。当前 C2 profile 的表上限是 512 个
+extent（1GiB）；这是可结构化拒绝的 profile ceiling，不是静默截断。resource-only QEMU
+已证明 512MiB/1GiB 下旧 `0x90000000` 边界以上的 frame 可分配并完整恢复，host fixture
+另证 multi-range。旧 `REGION_*` allocator 尚未退役，只作为 ledger 上的冻结窗口适配器，
+所以非固定 GPA grow 与正式 workspace commitment 仍未成立。
+
+hart consumer 已从 exact enabled set 派生启动、IPI、RPC 与 stop quorum；init hart 不固定为
+0，`-smp 1/2/4` 的 `enabled == online` resource harness 已通过。secondary 目前仍停靠在
+HiveBase 证明路径，尚未成为 normal workspace Thread 的调度执行者，也尚未完成 remote
+G/VS-stage TLB shootdown。因此当前证据不能写成“全部 hart schedulable”。
+
+physical-device authority 已从 exact inventory node 建立 UART/virtio resource identity，
+`device_id == 0` 不生成 PhysicalDevice，且 gateway 在 inventory `Frozen` 前拒绝 lease。
+device-only VS PTE、bounded GPA aperture 与四权威 MMIO composite 已有 host/cross 机制，
+但刻意不桥接当前 2MiB 全局 MMIO runtime。C3 的 BootGeneration bind/freeze、unknown
+nonzero device 的最终分类、block/rng config self-description、正式 4KiB G-stage
+backend/SBI gateway、MM pin、interrupt route 与 SYSTEM data plane 尚未接通。
+完整 D121 集合对账和 normal workspace matrix 仍分别属于 C3/C6。
+
+### 7.2 C7 迁移删除项
 
 - `ram::discover` 与 `device::discover` 各自解析/解释平台事实；
 - 单 memory base/size、固定 256MiB fallback、固定 region 或容量 ceiling；

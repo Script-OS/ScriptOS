@@ -138,7 +138,9 @@ fn blkstorage_cache_lists_readme() {
     let root = fs.root_inode();
     let names = root.readdir_at(0).unwrap();
     assert!(
-        names.iter().any(|(n, k)| n == "README.TXT" && *k == NodeKind::File),
+        names
+            .iter()
+            .any(|(n, k)| n == "README.TXT" && *k == NodeKind::File),
         "{:?}",
         names
     );

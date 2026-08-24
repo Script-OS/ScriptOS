@@ -395,8 +395,17 @@ pub mod cmd {
     pub fn is_path_cmd(cmd: &[u8]) -> bool {
         matches!(
             cmd,
-            b"ls" | b"cat" | b"mkdir" | b"rm" | b"write" | b"touch" | b"cp" | b"mv" | b"find"
-                | b"sort" | b"uniq"
+            b"ls"
+                | b"cat"
+                | b"mkdir"
+                | b"rm"
+                | b"write"
+                | b"touch"
+                | b"cp"
+                | b"mv"
+                | b"find"
+                | b"sort"
+                | b"uniq"
         )
     }
 
@@ -410,7 +419,8 @@ pub mod cmd {
     /// help 系统命令组。
     pub const HELP_SYS_LINE: &str = "  system commands:  ps / caps [pid] / blktest / run <app> [args...] / ws <op> [id] / echo <text> / pwd / clear / sleep <secs> / test -f|-d|-z|-n <x> | <a> =|!= <b> / lore status|log|checkout / netstat\n";
     /// help 内建组。
-    pub const HELP_BUILTIN_LINE: &str = "  builtins:         cd <path> / exit / help / export / unset / printenv\n";
+    pub const HELP_BUILTIN_LINE: &str =
+        "  builtins:         cd <path> / exit / help / export / unset / printenv\n";
     /// help 特性组（无 demo）。
     pub const HELP_FEAT_LINE: &str = "  ScriptOS features: feat (list) / about (system intro)\n";
     /// about 正文。
@@ -542,11 +552,7 @@ pub mod cmd {
         if i >= args.len() || i + 1 != args.len() {
             return Err(HeadTailErr::Usage);
         }
-        Ok(HeadTailSpec {
-            kind,
-            n,
-            path_i: i,
-        })
+        Ok(HeadTailSpec { kind, n, path_i: i })
     }
 
     /// `dd if=<src> of=<dst>`（M8-5；无 bs/count/skip/seek）。
@@ -1416,8 +1422,7 @@ pub mod client {
     use sos_services::syscall;
     use sos_services::vfs_protocol::{
         DATA_OFF, ERR_CAP_DENIED, ERR_ISDIR, ERR_NAMETOOLONG, ERR_NOENT, ERR_NOSPC, ERR_ROFS,
-        ERR_STORE,
-        PATH_OFF, VFS_PID,
+        ERR_STORE, PATH_OFF, VFS_PID,
     };
 
     /// W 块 VA 基址（pm 经 map_block 映射；GO 到达前不可访问）。
@@ -1580,9 +1585,8 @@ pub mod client {
                 out.sender = s;
                 out.recver = unsafe { core::ptr::read_volatile(&rmsg.recver as *const u32) };
                 for i in 0..32 {
-                    out.payload[i] = unsafe {
-                        core::ptr::read_volatile(rmsg.payload.as_ptr().add(i))
-                    };
+                    out.payload[i] =
+                        unsafe { core::ptr::read_volatile(rmsg.payload.as_ptr().add(i)) };
                 }
                 return out;
             }

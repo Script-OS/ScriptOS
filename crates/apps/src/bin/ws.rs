@@ -29,11 +29,10 @@ use apps::cmd::{arg, exit_protocol, parse_pid, ws_state_name};
 #[cfg(target_arch = "riscv64")]
 use shared::{
     Error, WS_OP_CREATE, WS_OP_DESTROY, WS_OP_GROW, WS_OP_LIST, WS_OP_QUOTA, WS_OP_RESTART,
-    WS_OP_SHRINK,
-    WS_OP_STATUS, WS_OP_SWITCH,
+    WS_OP_SHRINK, WS_OP_STATUS, WS_OP_SWITCH,
 };
 #[cfg(target_arch = "riscv64")]
-use sos_services::console::{putdec, puthex8, puthex32, putstr};
+use sos_services::console::{putdec, puthex32, puthex8, putstr};
 #[cfg(target_arch = "riscv64")]
 use sos_services::quiet;
 #[cfg(target_arch = "riscv64")]

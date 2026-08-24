@@ -132,6 +132,10 @@ pub enum HandleType {
     AddressSpace = 16,
     /// 长期 scoped 启动权威（D113 StartPrepare 的 target type）。
     LaunchAuthority = 17,
+    /// Workspace Environment Service 签发的 immutable environment view（D116）。
+    EnvView = 18,
+    /// exact driver-local device lease projection（D72/DEV-1）。
+    Device = 19,
 }
 
 impl HandleType {
@@ -154,6 +158,8 @@ impl HandleType {
             15 => Some(Self::File),
             16 => Some(Self::AddressSpace),
             17 => Some(Self::LaunchAuthority),
+            18 => Some(Self::EnvView),
+            19 => Some(Self::Device),
             _ => None,
         }
     }
@@ -1136,6 +1142,15 @@ mod tests {
             None
         );
         assert_eq!(RawHandle::new(0x0100_0000, 1, HandleType::Process), None);
+    }
+
+    #[test]
+    fn v1_reserved_and_device_type_tags_are_exact() {
+        assert_eq!(HandleType::EnvView as u16, 18);
+        assert_eq!(HandleType::Device as u16, 19);
+        assert_eq!(HandleType::from_tag(18), Some(HandleType::EnvView));
+        assert_eq!(HandleType::from_tag(19), Some(HandleType::Device));
+        assert_eq!(HandleType::from_tag(20), None);
     }
 
     #[test]
