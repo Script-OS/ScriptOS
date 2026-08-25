@@ -791,3 +791,23 @@ resource-operation floor已提交时才扫描唯一resource digest，零/缺失/
 持久kernel-minted operation acquire lease，并在StartCommit不可失败半段把同一Device slot原地变为Live，
 同时提交D90 obligation/ledger/Process/Thread。ObjectRef、grant和sealed table identity全程不变。若gateway
 结果模糊，reservation与operation必须留待reconciliation，不能恢复Vacant；该操作/恢复owner是下一实现项。
+
+## 41. Device reconciliation按exact operation恢复，不永久关闭整个gateway
+
+直接定稿：boot与post-boot设备激活共享一个由本代持久resource-operation floor初始化的单调operation
+allocator，不增加boot专用编号域。boot composite先read-only `ResolveResource`，并必须在第一次
+PrepareLease之前把kernel-minted operation与exact `PhysicalDeviceResolution`一起绑定到
+`BootReserved`；同值重入幂等，不同operation或resolution不能覆盖。attempt建立后恢复使用保存的
+physical id/revision/class/isolation/interface，不重新解析后篡改旧operation语义。
+
+回滚失败或grant读取不完整时，gateway与reservation都保留同一operation+resolution。此时不同operation零调用返回
+`ProviderDead`，恢复owner只能用原operation重试幂等prepare/read/abort。完整grant继续原StartCommit；
+exact abort成功按原错误退出；HiveBase仅在能证明同operation的abort已terminal且不存在live lease时返回
+`StalePermit`，内核才清除旧attempt并允许铸造新operation。任何`ProviderDead`或无lease identity的歧义
+结果都禁止清除reservation、释放Device slot或推进object generation。
+
+operation只作为跨VS/HS的恢复关联键，不是capability，也不替代Device ObjectRef、grant/revocation或D90
+义务。该恢复是driver StartCommit内部子事务，不新增长期BootGeneration phase；但scheduler必须保留其
+owner并阻止依赖root继续启动。当前mechanism与host对抗测试已经完成，下一项是将其接入materializer、
+object router、Frozen后driver StartCommit和失败清理；全链闭合前仍由
+`BootDeviceAuthorityUnavailable`失败关闭。

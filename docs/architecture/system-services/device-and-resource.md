@@ -189,6 +189,29 @@ boot-critical physical device时必须拆成多个driver root，避免一个root
 未发布reservation回滚时由typed producer release推进Device object generation；已经取得HS lease但尚未
 完成本地原地激活的模糊结果必须保留operation/reservation进入reconciliation，不能把slot恢复成Vacant。
 
+boot与post-boot activation必须共享同一个由本代持久resource-operation floor初始化的单调operation
+命名空间，不能各自从1开始，也不能让root、driver或resource service提供operation id。boot composite
+在第一次会改变HiveBase lease状态的调用之前，先把新铸造的operation与本次exact
+`PhysicalDeviceResolution`一起绑定到`BootReserved` reservation；同值重试幂等，不同值或不同resolution
+不能覆盖尚未闭合的尝试。read-only `ResolveResource`不形成lease，但只在新attempt尚未建立时用于选择
+resolution；attempt一旦绑定，恢复必须使用保存的physical id/resource revision/class/isolation/interface，
+不能用后来重新解析的结果改写旧operation的含义。
+
+gateway reconciliation不是一个永久关闭所有设备激活的全局bool，而是exact operation owner。若prepare/
+commit后的完整grant读取或exact abort结果不确定，gateway与reservation同时保留同一operation；其他
+operation零副作用拒绝，恢复任务只可用该operation重发幂等prepare/read/abort。恢复结果只有三类：
+
+1. 同一operation与保存的resolution返回已经提交的完整grant：继续原StartCommit，不创建第二个lease
+   或Device；
+2. 同一operation仍处prepared：继续commit/read，或用exact lease+operation完成abort；
+3. HiveBase返回`StalePermit`，且其协议语义证明该operation的exact abort已terminal、也不存在由新owner
+   占有的live lease：两侧才可清除旧operation，之后从共同单调命名空间铸造新值重试。
+
+普通shape/policy/resolution错误或已确认成功的abort都证明没有live lease，允许清除该attempt；
+`ProviderDead`、无法解码lease identity、abort失败或任何歧义结果都不允许清除、回收reservation或推进
+Device object generation。operation只是恢复关联键，不是capability；它既不授权设备使用，也不能代替
+ObjectRef、grant、revocation或D90 reclaim obligation。
+
 普通resource-service activation步骤为：
 
 1. driver 由正常 StartCommit 启动，尚不能触碰设备并等待 activation；

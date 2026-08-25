@@ -1442,6 +1442,16 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   exact digest并核对class/isolation/interface。当前host机制tests已覆盖reservation、snapshot bind、错配
   resolution、原地激活与未发布rollback的generation推进；下一步接入统一gateway operation/recovery owner
   和BootMaterializer/BootObjectRouter，届时才移除capacity前的fail-closed门。
+- **Progress（2026-08-27，boot Device exact-operation recovery）**：boot与post-boot activation现复用
+  同一个可由本代持久resource-operation floor初始化的单调allocator；boot composite在首个有副作用的
+  gateway调用前把operation与exact `PhysicalDeviceResolution`一起exact-idempotently绑定到
+  `BootReserved`，恢复不能用新resolution改写旧attempt。gateway的reconciliation从永久全局
+  bool收窄为exact pending operation：不同operation零调用拒绝，同一operation可重放幂等prepare/read/abort；
+  `ProviderDead`保留reservation/operation并阻止Device slot回收，只有已确认无live lease或HiveBase对同一
+  operation证明exact abort terminal时才能清除。host tests覆盖稳定ObjectRef跨歧义重试、不同operation
+  拒绝、同operation+resolution恢复和resolution fact drift的exact abort。下一步仍是把reservation producer、table
+  snapshot bind、Frozen后activation及D90 publication接入唯一BootMaterializer/BootObjectRouter；在这一
+  全链闭合前继续保留`BootDeviceAuthorityUnavailable`，不宣称production Device root可启动。
 - **Progress（2026-08-27，typed Native trap client）**：`runtime-native`新增唯一无权威trap
   client；CapInvoke/WaitControl/CurrentExecution只接受`shared::kernel_abi` typed request，并在形成
   `a0..a7`前重新经同一decoder回读。返回值区分canonical KernelStatus、未知status和“失败但a1..a3

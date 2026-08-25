@@ -852,6 +852,20 @@ preflight失败不得调用HiveBase。该联合owner尚未接线时，materializ
 `BootDeviceAuthorityUnavailable`明确拒绝，
 不能给driver一个ambient HiveBaseGateway、固定MMIO映射或先启动后伪报Ready的兼容桥。
 
+boot device operation由本代唯一、持久floor初始化的device-operation allocator铸造；它与普通
+post-boot activation使用同一单调命名空间。`ResolveResource`是无副作用查询；查询结果通过本地
+shape/policy核对后，composite必须先把operation与exact `PhysicalDeviceResolution`一起写入
+`BootReserved`，再发出第一个PrepareLease。这个写入是恢复owner的线性化点：失败重入读取reservation
+中的原operation与原resolution，不得重新解析后改写旧attempt、新铸造编号或让调用方覆盖。
+
+如果HiveBase按保存的resolution交付完整grant，则本地余下步骤必须已经被preflight证明不可失败；如果grant读取/abort结果
+模糊，generation保留同一reservation、operation及gateway reconciliation owner，禁止普通producer
+rollback释放Device slot。其他operation在恢复完成前全部零副作用拒绝。只有HiveBase对同一operation
+返回“exact abort已经terminal”的`StalePermit`，或本次调用已确认abort成功，才能清除reservation中的
+operation；前者允许随后铸造新operation，后者按原启动错误处理。这个边界不增加新的长期BootGeneration
+phase：它是driver StartCommit内部可恢复子事务，但启动scheduler必须保存并重试该owner，不能把
+`ProviderDead`转换成普通StartFailed或继续启动依赖root。
+
 producer composite 的正式相位为
 `LaunchDraftsPrepared -> InitialHandleProducersPrepared -> InitialHandlesStaged`。第一步先创建
 全体 provider Endpoint/publication permits，再按 canonical `(root_index, handle_index)` 产生

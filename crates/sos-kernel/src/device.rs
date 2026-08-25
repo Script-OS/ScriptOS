@@ -104,11 +104,20 @@ impl ReservedBootDevice {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct BootDeviceReservation {
     spec: BootDeviceReservationSpec,
     initial_handle_table: Option<HandleTableSnapshotId>,
+    activation_attempt: Option<BootDeviceActivationAttempt>,
     revocation: RevocationStamp,
+}
+
+/// Exact cross-layer facts retained from before the first mutating lease call until that attempt
+/// either becomes Live or is proven terminally aborted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct BootDeviceActivationAttempt {
+    operation: DeviceGatewayOperationId,
+    resolution: PhysicalDeviceResolution,
 }
 
 /// Effect-free proof that one exact reserved Device may consume the resolved physical resource.
@@ -284,9 +293,7 @@ impl<const N: usize> DeviceActivationPermitArena<N> {
             DeviceActivationPermitSlot::Vacant { next_generation } => next_generation,
             _ => unreachable!("selected activation permit slot must be vacant"),
         };
-        let operation = DeviceGatewayOperationId::new(self.next_gateway_operation)
-            .ok_or(KernelStatus::ResourceExhausted)?;
-        self.next_gateway_operation = self.next_gateway_operation.checked_add(1).unwrap_or(0);
+        let operation = self.take_gateway_operation()?;
         self.slots[slot] = DeviceActivationPermitSlot::Prepared {
             generation,
             activation: PreparedDeviceActivation {
@@ -301,6 +308,22 @@ impl<const N: usize> DeviceActivationPermitArena<N> {
         };
         DeviceActivationPermitId::new(slot as u32, generation)
             .ok_or(KernelStatus::ResourceExhausted)
+    }
+
+    /// Boot and post-start activation share one persistent operation namespace. The boot
+    /// composite immediately binds the returned id into its exact Device reservation; merely
+    /// minting this id grants no device or lease authority.
+    pub(crate) fn mint_boot_gateway_operation(
+        &mut self,
+    ) -> Result<DeviceGatewayOperationId, KernelStatus> {
+        self.take_gateway_operation()
+    }
+
+    fn take_gateway_operation(&mut self) -> Result<DeviceGatewayOperationId, KernelStatus> {
+        let operation = DeviceGatewayOperationId::new(self.next_gateway_operation)
+            .ok_or(KernelStatus::ResourceExhausted)?;
+        self.next_gateway_operation = self.next_gateway_operation.checked_add(1).unwrap_or(0);
+        Ok(operation)
     }
 
     pub(crate) fn prepared(
@@ -1791,6 +1814,7 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
             reservation: BootDeviceReservation {
                 spec,
                 initial_handle_table: None,
+                activation_attempt: None,
                 revocation,
             },
         };
@@ -1798,6 +1822,71 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
             device,
             grant: GrantCeiling::new(spec.grant_bounds, revocation),
         })
+    }
+
+    /// Persist the kernel-minted operation before the first mutating gateway call. Same-value
+    /// retry is idempotent; a different operation cannot replace an unresolved attempt.
+    pub(crate) fn bind_boot_activation_attempt(
+        &mut self,
+        device: ObjectRef,
+        operation: DeviceGatewayOperationId,
+        resolution: PhysicalDeviceResolution,
+    ) -> Result<(), KernelStatus> {
+        let slot = self.locate(device)?;
+        match &mut self.devices[slot] {
+            DeviceSlot::BootReserved { reservation, .. } => {
+                let spec = reservation.spec;
+                if reservation.initial_handle_table.is_none()
+                    || resolution.resource_digest() != spec.platform_resource_digest
+                    || resolution.class() != spec.device_class
+                    || resolution.isolation() != spec.isolation
+                    || resolution.interface_revision() != spec.interface_revision
+                {
+                    return Err(KernelStatus::StalePermit);
+                }
+                let attempt = BootDeviceActivationAttempt {
+                    operation,
+                    resolution,
+                };
+                match reservation.activation_attempt {
+                    None => reservation.activation_attempt = Some(attempt),
+                    Some(found) if found == attempt => {}
+                    Some(_) => return Err(KernelStatus::StalePermit),
+                }
+                Ok(())
+            }
+            DeviceSlot::Live { .. } => Err(KernelStatus::AlreadyCompleted),
+            DeviceSlot::Revoking { .. } | DeviceSlot::Revoked { .. } => {
+                Err(KernelStatus::ProviderDead)
+            }
+            DeviceSlot::Vacant { .. } | DeviceSlot::Retired => unreachable!(),
+        }
+    }
+
+    /// Clear an attempt only after the gateway composite proved that no live lease remains for
+    /// this exact operation. Ambiguous/ProviderDead outcomes must never call this method.
+    pub(crate) fn clear_aborted_boot_activation_operation(
+        &mut self,
+        device: ObjectRef,
+        operation: DeviceGatewayOperationId,
+    ) -> Result<(), KernelStatus> {
+        let slot = self.locate(device)?;
+        match &mut self.devices[slot] {
+            DeviceSlot::BootReserved { reservation, .. }
+                if reservation
+                    .activation_attempt
+                    .is_some_and(|attempt| attempt.operation == operation) =>
+            {
+                reservation.activation_attempt = None;
+                Ok(())
+            }
+            DeviceSlot::BootReserved { .. } => Err(KernelStatus::StalePermit),
+            DeviceSlot::Live { .. } => Err(KernelStatus::AlreadyCompleted),
+            DeviceSlot::Revoking { .. } | DeviceSlot::Revoked { .. } => {
+                Err(KernelStatus::ProviderDead)
+            }
+            DeviceSlot::Vacant { .. } | DeviceSlot::Retired => unreachable!(),
+        }
     }
 
     /// Bind the exact post-staging table identity before it enters a root materialization receipt.
@@ -1828,12 +1917,43 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
         }
     }
 
+    pub(crate) fn boot_reservation_spec(
+        &self,
+        device: ObjectRef,
+    ) -> Result<BootDeviceReservationSpec, KernelStatus> {
+        let slot = self.locate(device)?;
+        match self.devices[slot] {
+            DeviceSlot::BootReserved { reservation, .. } => Ok(reservation.spec),
+            DeviceSlot::Live { .. } => Err(KernelStatus::AlreadyCompleted),
+            DeviceSlot::Revoking { .. } | DeviceSlot::Revoked { .. } => {
+                Err(KernelStatus::ProviderDead)
+            }
+            DeviceSlot::Vacant { .. } | DeviceSlot::Retired => unreachable!(),
+        }
+    }
+
+    pub(crate) fn boot_activation_attempt(
+        &self,
+        device: ObjectRef,
+    ) -> Result<Option<(DeviceGatewayOperationId, PhysicalDeviceResolution)>, KernelStatus> {
+        let slot = self.locate(device)?;
+        match self.devices[slot] {
+            DeviceSlot::BootReserved { reservation, .. } => Ok(reservation
+                .activation_attempt
+                .map(|attempt| (attempt.operation, attempt.resolution))),
+            DeviceSlot::Live { .. } => Err(KernelStatus::AlreadyCompleted),
+            DeviceSlot::Revoking { .. } | DeviceSlot::Revoked { .. } => {
+                Err(KernelStatus::ProviderDead)
+            }
+            DeviceSlot::Vacant { .. } | DeviceSlot::Retired => unreachable!(),
+        }
+    }
+
     /// Preflight the read-only Frozen-inventory resolution against every fact retained by the
     /// reservation. The physical id remains HiveBase-selected and cannot be supplied by disk.
     pub(crate) fn preflight_boot_activation(
         &self,
         device: ObjectRef,
-        resolution: PhysicalDeviceResolution,
     ) -> Result<PreparedBootDeviceActivation, KernelStatus> {
         let slot = self.locate(device)?;
         let (generation, reservation) = match self.devices[slot] {
@@ -1847,12 +1967,11 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
             }
             DeviceSlot::Vacant { .. } | DeviceSlot::Retired => unreachable!(),
         };
-        let spec = reservation.spec;
+        let Some(attempt) = reservation.activation_attempt else {
+            return Err(KernelStatus::StalePermit);
+        };
+        let resolution = attempt.resolution;
         if reservation.initial_handle_table.is_none()
-            || resolution.resource_digest() != spec.platform_resource_digest
-            || resolution.class() != spec.device_class
-            || resolution.isolation() != spec.isolation
-            || resolution.interface_revision() != spec.interface_revision
             || self.devices.iter().any(|slot| {
                 matches!(slot,
                     DeviceSlot::Live { record, .. }
@@ -1882,7 +2001,7 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
         assert!(matches!(
             self.devices[prepared.slot],
             DeviceSlot::BootReserved { generation, reservation }
-                if generation == prepared.generation && reservation.spec == spec
+                if generation == prepared.generation && reservation == prepared.reservation
         ));
         assert_eq!(
             receipt.physical_device,
@@ -2731,6 +2850,13 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
     fn release_reference(&mut self, device: ObjectRef) -> Result<(), KernelStatus> {
         let slot = self.locate(device)?;
         if let DeviceSlot::BootReserved { generation, .. } = self.devices[slot] {
+            if matches!(
+                self.devices[slot],
+                DeviceSlot::BootReserved { reservation, .. }
+                    if reservation.activation_attempt.is_some()
+            ) {
+                return Err(KernelStatus::StalePermit);
+            }
             self.devices[slot] = if generation == u32::MAX {
                 DeviceSlot::Retired
             } else {
@@ -3138,7 +3264,7 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(
-            devices.preflight_boot_activation(device, resolution),
+            devices.preflight_boot_activation(device),
             Err(KernelStatus::StalePermit)
         ));
         let table = HandleTable::<2>::new().snapshot_id();
@@ -3148,7 +3274,8 @@ mod tests {
         devices
             .bind_boot_initial_handle_table(device, table)
             .unwrap();
-
+        let mut operations = DeviceActivationPermitArena::<1>::new();
+        let operation = operations.mint_boot_gateway_operation().unwrap();
         let wrong_class = PhysicalDeviceResolution::new(
             spec.platform_resource_digest,
             resolution.physical_device(),
@@ -3158,13 +3285,38 @@ mod tests {
             spec.interface_revision,
         )
         .unwrap();
-        assert!(matches!(
-            devices.preflight_boot_activation(device, wrong_class),
+        assert_eq!(
+            devices.bind_boot_activation_attempt(device, operation, wrong_class),
             Err(KernelStatus::StalePermit)
-        ));
-        let prepared = devices
-            .preflight_boot_activation(device, resolution)
+        );
+        devices
+            .bind_boot_activation_attempt(device, operation, resolution)
             .unwrap();
+        devices
+            .bind_boot_activation_attempt(device, operation, resolution)
+            .unwrap();
+        assert_eq!(
+            devices.release_reference(device),
+            Err(KernelStatus::StalePermit)
+        );
+        assert_eq!(
+            devices.clear_aborted_boot_activation_operation(
+                device,
+                DeviceGatewayOperationId::new(operation.raw() + 1).unwrap(),
+            ),
+            Err(KernelStatus::StalePermit)
+        );
+
+        let prepared = devices.preflight_boot_activation(device).unwrap();
+        assert_eq!(
+            prepared.reservation.activation_attempt,
+            Some(BootDeviceActivationAttempt {
+                operation,
+                resolution,
+            })
+        );
+        assert_eq!(prepared.slot as u32, device.slot);
+        assert_eq!(prepared.generation, device.generation);
         let grant = PhysicalDeviceLeaseGrant::new(
             resolution.physical_device(),
             DeviceLeaseId::new(4, 1).unwrap(),
@@ -3208,6 +3360,30 @@ mod tests {
         let spec = boot_device_spec(driver);
         let mut devices = Devices::new();
         let first = devices.reserve_boot_device(spec).unwrap().device();
+        let table = HandleTable::<1>::new().snapshot_id();
+        devices
+            .bind_boot_initial_handle_table(first, table)
+            .unwrap();
+        let mut operations = DeviceActivationPermitArena::<1>::new();
+        let operation = operations.mint_boot_gateway_operation().unwrap();
+        devices
+            .bind_boot_activation_attempt(
+                first,
+                operation,
+                PhysicalDeviceResolution::new(
+                    spec.platform_resource_digest,
+                    PhysicalDeviceId::new(1, 3).unwrap(),
+                    11,
+                    spec.device_class,
+                    spec.isolation,
+                    spec.interface_revision,
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        devices
+            .clear_aborted_boot_activation_operation(first, operation)
+            .unwrap();
         devices.release(first);
         let second = devices.reserve_boot_device(spec).unwrap().device();
         assert_eq!(second.slot, first.slot);

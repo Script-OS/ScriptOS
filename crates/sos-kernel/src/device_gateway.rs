@@ -4,7 +4,7 @@
 //! policy permit 与 live `SealedCaller`，再调用 [`DeviceLeaseGateway::acquire`]；返回的
 //! physical grant 仍需与本地 Process/AddressSpace 联结，不能直接成为 DeviceHandle。
 
-use crate::capability::ObjectRef;
+use crate::capability::{ObjectAccess, ObjectRef};
 use crate::device::{
     DeviceActivationOutcome, DeviceActivationPermitArena, DeviceActivationPermitId,
     DeviceAttachmentCommitReceipt, DeviceAttachmentDetachReceipt, DeviceAttachmentId,
@@ -33,14 +33,14 @@ pub trait DeviceGatewayTransport {
 
 pub struct DeviceLeaseGateway<T> {
     transport: T,
-    reconciliation_required: bool,
+    reconciliation_operation: Option<DeviceGatewayOperationId>,
 }
 
 impl<T: DeviceGatewayTransport> DeviceLeaseGateway<T> {
     pub const fn new(transport: T) -> Self {
         Self {
             transport,
-            reconciliation_required: false,
+            reconciliation_operation: None,
         }
     }
 
@@ -52,9 +52,6 @@ impl<T: DeviceGatewayTransport> DeviceLeaseGateway<T> {
     ) -> Result<PhysicalDeviceResolution, KernelStatus> {
         if resource_digest == [0; 32] {
             return Err(KernelStatus::InvalidDescriptor);
-        }
-        if self.reconciliation_required {
-            return Err(KernelStatus::ProviderDead);
         }
         let mut args = [0u64; 6];
         for (index, word) in resource_digest.chunks_exact(8).enumerate() {
@@ -96,7 +93,10 @@ impl<T: DeviceGatewayTransport> DeviceLeaseGateway<T> {
         interface_revision: u32,
         operation: DeviceGatewayOperationId,
     ) -> Result<PhysicalDeviceLeaseGrant, KernelStatus> {
-        if self.reconciliation_required {
+        if self
+            .reconciliation_operation
+            .is_some_and(|pending| pending != operation)
+        {
             return Err(KernelStatus::ProviderDead);
         }
         if interface_revision == 0 {
@@ -113,11 +113,24 @@ impl<T: DeviceGatewayTransport> DeviceLeaseGateway<T> {
                 0,
             ],
         );
-        require_success(prepared_words[0])?;
+        if let Err(error) = require_success(prepared_words[0]) {
+            if self.reconciliation_operation == Some(operation) {
+                if error == KernelStatus::StalePermit {
+                    // The same physical resource no longer owns this operation. HiveBase only
+                    // emits Stale here after an exact abort became terminal; a newer/different
+                    // live owner would report Busy. The caller may clear its bound attempt.
+                    self.reconciliation_operation = None;
+                    return Err(error);
+                }
+                // Any other answer fails to prove that the ambiguous attempt has no live lease.
+                return Err(KernelStatus::ProviderDead);
+            }
+            return Err(error);
+        }
         let Some(lease) = DeviceLeaseId::from_packed(prepared_words[1]) else {
             // HS 声称 prepare 成功却没有返回可寻址的 exact lease；无法安全
             // cancel，当前 gateway generation 必须停止接受新激活。
-            self.reconciliation_required = true;
+            self.reconciliation_operation = Some(operation);
             return Err(KernelStatus::ProviderDead);
         };
 
@@ -207,14 +220,43 @@ impl<T: DeviceGatewayTransport> DeviceLeaseGateway<T> {
             header.interface_revision,
             windows,
         ) {
-            Some(grant) => Ok(grant),
+            Some(grant) => {
+                if self.reconciliation_operation == Some(operation) {
+                    self.reconciliation_operation = None;
+                }
+                Ok(grant)
+            }
             None => Err(self.rollback_failure(lease, operation, KernelStatus::InvalidDescriptor)),
         }
     }
 
+    /// Acquire the lease for one exact prior Frozen-inventory resolution. A changed physical
+    /// revision/class/isolation/interface is rolled back with the same operation before the error
+    /// is returned; rollback ambiguity closes this gateway as ProviderDead.
+    pub fn acquire_resolved(
+        &mut self,
+        resolution: PhysicalDeviceResolution,
+        operation: DeviceGatewayOperationId,
+    ) -> Result<PhysicalDeviceLeaseGrant, KernelStatus> {
+        let grant = self.acquire(
+            resolution.physical_device(),
+            resolution.interface_revision(),
+            operation,
+        )?;
+        if grant.physical_device() != resolution.physical_device()
+            || grant.resource_revision() != resolution.resource_revision()
+            || grant.class() != resolution.class()
+            || grant.isolation() != resolution.isolation()
+            || grant.interface_revision() != resolution.interface_revision()
+        {
+            return Err(self.rollback_failure(grant.lease(), operation, KernelStatus::StalePermit));
+        }
+        Ok(grant)
+    }
+
     /// 只用于 activation 尚未发布任何本地 Device/G-stage/IOMMU attachment 的
-    /// rollback。取消失败把 gateway 永久关进 reconciliation-required；调用方
-    /// 得到 ProviderDead，不能把有孤儿 lease 的 generation 当成普通解析失败。
+    /// rollback。取消失败把 gateway 绑定到该 exact operation 进入 reconciliation；调用方
+    /// 得到 ProviderDead，不能换 operation。后续只允许用同一 operation 重试。
     fn rollback_failure(
         &mut self,
         lease: DeviceLeaseId,
@@ -226,15 +268,18 @@ impl<T: DeviceGatewayTransport> DeviceLeaseGateway<T> {
             [lease.packed(), operation.raw(), 0, 0, 0, 0],
         );
         if require_success(cancelled[0]).is_ok() {
+            if self.reconciliation_operation == Some(operation) {
+                self.reconciliation_operation = None;
+            }
             original
         } else {
-            self.reconciliation_required = true;
+            self.reconciliation_operation = Some(operation);
             KernelStatus::ProviderDead
         }
     }
 
     pub const fn reconciliation_required(&self) -> bool {
-        self.reconciliation_required
+        self.reconciliation_operation.is_some()
     }
 
     pub fn into_inner(self) -> T {
@@ -514,6 +559,67 @@ pub(crate) fn activate_device<
     };
     permits.commit(permit, outcome);
     Ok(outcome)
+}
+
+/// Source-closed boot activation of one stable Device ObjectRef. Resolution is read-only; before
+/// the first lease mutation, the kernel-minted operation is persisted in the reservation. A
+/// non-ambiguous failure clears that attempt, while ProviderDead retains it so the same operation
+/// can be retried. Success changes only DeviceAuthority `BootReserved -> Live`; the BootStaged
+/// table remains byte-for-byte unchanged for the outer StartCommit.
+pub(crate) fn activate_boot_reserved_device<
+    T: DeviceGatewayTransport,
+    const ACTIVATION_PERMITS: usize,
+    const DEVICES: usize,
+    const DEVICE_ATTACHMENTS: usize,
+>(
+    gateway: &mut DeviceLeaseGateway<T>,
+    operations: &mut DeviceActivationPermitArena<ACTIVATION_PERMITS>,
+    devices: &mut DeviceAuthority<DEVICES, DEVICE_ATTACHMENTS>,
+    device: ObjectRef,
+) -> Result<ObjectRef, KernelStatus> {
+    let spec = devices.boot_reservation_spec(device)?;
+    let (operation, resolution, fresh_attempt) = match devices.boot_activation_attempt(device)? {
+        Some((operation, resolution)) => (operation, resolution, false),
+        None => {
+            let resolution = gateway.resolve_resource(spec.platform_resource_digest)?;
+            let operation = operations.mint_boot_gateway_operation()?;
+            devices.bind_boot_activation_attempt(device, operation, resolution)?;
+            (operation, resolution, true)
+        }
+    };
+    let prepared = match devices.preflight_boot_activation(device) {
+        Ok(prepared) => prepared,
+        Err(error) => {
+            if fresh_attempt {
+                devices.clear_aborted_boot_activation_operation(device, operation)?;
+                return Err(error);
+            }
+            return Err(KernelStatus::ProviderDead);
+        }
+    };
+    let physical_grant = match gateway.acquire_resolved(resolution, operation) {
+        Ok(grant) => grant,
+        Err(error) => {
+            if error != KernelStatus::ProviderDead {
+                devices.clear_aborted_boot_activation_operation(device, operation)?;
+            }
+            return Err(error);
+        }
+    };
+    let revocation = devices
+        .current_revocation(device)
+        .expect("preflighted boot Device reservation retains its revocation domain");
+    let receipt = DeviceLeaseReceipt::from_gateway_grant(
+        physical_grant,
+        spec.driver,
+        spec.driver_lifecycle_epoch,
+        spec.workspace,
+        spec.address_space,
+        spec.interface_revision,
+        revocation,
+    )
+    .expect("exact resolution and a well-formed reservation must form a Device lease receipt");
+    Ok(devices.commit_boot_activation(prepared, receipt))
 }
 
 /// C2 host/cross gateway seam。正式 SBI transport 在 C3 的新 BootGeneration
@@ -980,9 +1086,12 @@ impl DeviceGatewayTransport for ProductionDeviceGatewayTransport {
 mod tests {
     use super::*;
     use crate::capability::HandleTable;
-    use crate::device::DeviceMappingId;
-    use crate::lifecycle::{self, NoopPublication};
-    use security::RevocationStamp;
+    use crate::device::{BootDeviceReservationSpec, DeviceMappingId};
+    use crate::lifecycle::{
+        self, AddressSpaceId, BootGenerationId, LifecycleEpoch, NoopPublication, RootRoleId,
+        WorkspaceId,
+    };
+    use security::{Deadline, GrantBounds, RevocationStamp, Rights};
 
     #[derive(Clone)]
     struct FakeTransport {
@@ -1086,6 +1195,45 @@ mod tests {
         )
     }
 
+    fn reserve_boot_device(devices: &mut DeviceAuthority<2, 2>) -> ObjectRef {
+        let driver = ObjectRef::new(shared::kernel_abi::HandleType::Process, 1, 1).unwrap();
+        let reserved = devices
+            .reserve_boot_device(BootDeviceReservationSpec {
+                boot_generation: BootGenerationId::new(7).unwrap(),
+                bundle_digest: [0xB0; 32],
+                source_lease_epoch: 9,
+                root_index: 2,
+                root_role: RootRoleId::new(3).unwrap(),
+                initial_handle_plan_digest: [0x31; 32],
+                handle_index: 0,
+                symbolic_resource_key: 0xD3,
+                platform_resource_digest: [0xD3; 32],
+                device_class: DeviceClass::Block,
+                isolation: DmaIsolation::NoIommuBounce,
+                interface_revision: 1,
+                activation_policy_revision: 4,
+                driver,
+                driver_lifecycle_epoch: LifecycleEpoch::new(5).unwrap(),
+                workspace: WorkspaceId::new(9).unwrap(),
+                address_space: AddressSpaceId::new(1, 3).unwrap(),
+                grant_bounds: GrantBounds::new(
+                    Rights::from_bits(
+                        shared::device_gateway::DEVICE_RIGHT_MAP_MMIO
+                            | shared::device_gateway::DEVICE_RIGHT_BIND_DMA,
+                    ),
+                    Deadline::new(100, 1),
+                    8,
+                    0,
+                ),
+            })
+            .unwrap();
+        let device = reserved.device();
+        devices
+            .bind_boot_initial_handle_table(device, HandleTable::<2>::new().snapshot_id())
+            .unwrap();
+        device
+    }
+
     #[test]
     fn resource_resolution_echoes_the_exact_machine_digest() {
         let (mut gateway, physical) = fake(false);
@@ -1105,6 +1253,75 @@ mod tests {
         assert_eq!(
             gateway.resolve_resource([0; 32]),
             Err(KernelStatus::InvalidDescriptor)
+        );
+    }
+
+    #[test]
+    fn resolved_acquire_rejects_and_aborts_resource_fact_drift() {
+        let (mut gateway, physical) = fake(false);
+        let resolution = PhysicalDeviceResolution::new(
+            [0xD3; 32],
+            physical,
+            11,
+            DeviceClass::Block,
+            DmaIsolation::NoIommuBounce,
+            1,
+        )
+        .unwrap();
+        let operation = DeviceGatewayOperationId::new(9).unwrap();
+        let grant = gateway.acquire_resolved(resolution, operation).unwrap();
+        assert_eq!(grant.physical_device(), physical);
+        assert_eq!(gateway.transport.aborts, 0);
+
+        let wrong_revision = PhysicalDeviceResolution::new(
+            [0xD3; 32],
+            physical,
+            12,
+            DeviceClass::Block,
+            DmaIsolation::NoIommuBounce,
+            1,
+        )
+        .unwrap();
+        assert_eq!(
+            gateway.acquire_resolved(wrong_revision, DeviceGatewayOperationId::new(10).unwrap()),
+            Err(KernelStatus::StalePermit)
+        );
+        assert_eq!(gateway.transport.aborts, 1);
+    }
+
+    #[test]
+    fn boot_activation_reuses_the_stable_device_and_reconciles_the_same_operation() {
+        let (mut gateway, _) = fake(false);
+        let mut operations = DeviceActivationPermitArena::<1>::new();
+        let mut devices = DeviceAuthority::<2, 2>::new();
+        let device = reserve_boot_device(&mut devices);
+        gateway.transport.malformed_window = true;
+        gateway.transport.fail_abort = true;
+        assert_eq!(
+            activate_boot_reserved_device(&mut gateway, &mut operations, &mut devices, device,),
+            Err(KernelStatus::ProviderDead)
+        );
+        assert!(gateway.reconciliation_required());
+        let (operation, resolution) = devices.boot_activation_attempt(device).unwrap().unwrap();
+        assert_eq!(operation.raw(), 1);
+        assert_eq!(resolution.physical_device(), gateway.transport.physical);
+        assert_eq!(devices.binding(device), Err(KernelStatus::StalePermit));
+
+        let calls = gateway.transport.calls;
+        gateway.transport.wrong_resolution_digest = true;
+        gateway.transport.malformed_window = false;
+        gateway.transport.fail_abort = false;
+        assert_eq!(
+            activate_boot_reserved_device(&mut gateway, &mut operations, &mut devices, device,),
+            Ok(device)
+        );
+        // Recovery consumes the resolution retained with the exact operation and must not ask a
+        // potentially drifted resolver to reinterpret the old attempt.
+        assert_eq!(gateway.transport.calls - calls, 6);
+        assert!(!gateway.reconciliation_required());
+        assert_eq!(
+            devices.binding(device).unwrap().physical_device,
+            gateway.transport.physical
         );
     }
 
@@ -1146,7 +1363,7 @@ mod tests {
     }
 
     #[test]
-    fn failed_activation_rollback_closes_gateway_until_reconciliation() {
+    fn failed_activation_rollback_allows_only_same_operation_reconciliation() {
         let (mut gateway, physical) = fake(false);
         gateway.transport.malformed_window = true;
         gateway.transport.fail_abort = true;
@@ -1158,10 +1375,20 @@ mod tests {
         assert!(gateway.reconciliation_required());
         let calls = gateway.transport.calls;
         assert_eq!(
-            gateway.acquire(physical, 1, operation),
+            gateway.acquire(
+                physical,
+                1,
+                DeviceGatewayOperationId::new(operation.raw() + 1).unwrap(),
+            ),
             Err(KernelStatus::ProviderDead)
         );
         assert_eq!(gateway.transport.calls, calls);
+        assert_eq!(
+            gateway.acquire(physical, 1, operation),
+            Err(KernelStatus::ProviderDead)
+        );
+        assert!(gateway.transport.calls > calls);
+        assert!(gateway.reconciliation_required());
     }
 
     #[test]
