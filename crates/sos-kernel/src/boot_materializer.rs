@@ -9,9 +9,10 @@
 //! unpublished lifecycle draft. It also owns the canonical typed InitialHandle producer journal:
 //! lifecycle observations, one shared Endpoint per resource key, publication permits and the
 //! generation-local MM handoff and root-bound machine facet views are preflighted for the whole
-//! generation before any BootStaged table mutation, with exact reverse rollback. The joint
-//! resident materialization receipt and Ready facts remain later phases of this same journal
-//! rather than a parallel boot mapper or lifecycle path.
+//! generation before any BootStaged table mutation, with exact reverse rollback. It is also the
+//! only producer of capacity/root resident receipts: the bridge revalidates the complete live
+//! journal before atomically moving the D114 ledger to SourceReleasePending. Ready facts remain a
+//! later phase of this same journal rather than a parallel boot mapper or lifecycle path.
 
 use core::mem::MaybeUninit;
 
@@ -31,7 +32,11 @@ use crate::{
         BootEndpointPolicyProfile, BootGenerationBlueprint, BootMachineFacetPolicyProfile,
         BootRootMaterializationSource,
     },
-    boot_generation_ledger::BootGenerationMaterialization,
+    boot_generation_ledger::{
+        boot_root_input_digest, BootCapacityReservationReceipt, BootGenerationLedgerError,
+        BootGenerationMaterialization, BootGenerationRollbackReceipt,
+        BootResidentMaterializationReceipt, BootRootMaterializationReceipt,
+    },
     boot_layout::{BootMappingPlacement, BootRootLayoutPlan},
     boot_machine_facets::{BootMachineFacetAuthority, BootMachineFacetBinding},
     boot_memory_handoff::{BootMemoryHandoffAuthority, BootObjectRouter},
@@ -44,7 +49,7 @@ use crate::{
         BootResidentBackingReceipt, BootResidentClaims, BootResidentContentPolicy,
         BootResidentPageFact, BootResidentPageIdentity, MaterializingResidentPage,
         PreparedResidentInstall, PreparedResidentRelease, PreparedResidentSlot,
-        ResidentContentReceipt, ResidentPageAuthority, ScrubbedResidentReceipt,
+        ResidentContentReceipt, ResidentPageAuthority, ResidentPageSource, ScrubbedResidentReceipt,
     },
     lifecycle::{
         AddressSpaceId, AddressSpacePhase, AssemblyRevision, BootGenerationId, BootRootLaunchDraft,
@@ -63,6 +68,8 @@ use crate::{
 
 const OBJECT_SET_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootRootObjectSet v1\0";
 const OBJECT_REGISTRY_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootMemoryObjectRegistry v1\0";
+const CAPACITY_RECEIPT_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootCapacityJournal v2\0";
+const ROOT_MATERIALIZATION_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootRootMaterialization v2\0";
 const MATERIALIZER_ROLLBACK_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootMaterializerRollback v1\0";
 
 pub(crate) const MAX_BOOT_MEMORY_OBJECTS: usize = MAX_BOOT_ROOTS * MAX_ROOT_IMAGE_MAPPINGS;
@@ -82,6 +89,7 @@ pub(crate) enum BootMaterializerError {
     ClockUnavailable,
     DeadlineOverflow,
     AuthorityRejected(KernelStatus),
+    LedgerRejected(BootGenerationLedgerError),
 }
 
 /// Boot root deadline 只能从这个受信 gateway 取得一次 generation-local snapshot。
@@ -384,6 +392,26 @@ impl BootMaterializerRollbackReceipt {
 
     pub(crate) const fn rollback_digest(self) -> [u8; 32] {
         self.rollback_digest
+    }
+
+    /// Bridge an already-retired materializer journal into the only ledger rollback receipt.
+    /// This consumes the cleanup receipt so callers cannot detach an arbitrary digest from the
+    /// exact release counts that produced it.
+    pub(crate) fn into_generation_rollback(
+        self,
+        source_lease_epoch: u64,
+    ) -> Option<BootGenerationRollbackReceipt> {
+        BootGenerationRollbackReceipt::from_materializer_cleanup(
+            self.generation,
+            self.bundle_digest,
+            source_lease_epoch,
+            self.released_objects,
+            self.released_mappings,
+            self.released_pages,
+            self.released_root_launches,
+            self.released_address_spaces,
+            self.rollback_digest,
+        )
     }
 }
 
@@ -2626,6 +2654,323 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
             .flatten()
     }
 
+    /// Close the actual published journal into the D114 ledger. This is the sole production
+    /// producer of capacity/root materialization receipts: it recomputes every root from live
+    /// object, mapping, resident, layout, lifecycle and InitialHandleTable facts before asking the
+    /// short-lived transaction to perform its all-or-nothing ledger commit.
+    pub(crate) fn commit_resident_receipts(
+        &self,
+        transaction: &mut BootGenerationMaterialization<'_, '_>,
+    ) -> Result<BootResidentMaterializationReceipt, BootMaterializerError> {
+        if self.phase != BootMaterializerPhase::InitialHandlesStaged
+            || transaction.generation() != self.generation
+            || transaction.blueprint() != self.blueprint
+            || self.drafted_launch_count != self.blueprint.root_count as usize
+            || self.reserved_launch_count != self.blueprint.root_count as usize
+            || self.owned_address_space_count != self.blueprint.root_count as usize
+            || self.reserved_mapping_count != self.blueprint.requirements.mapping_records as usize
+            || self.object_count != self.blueprint.requirements.memory_objects as usize
+            || self.reserved_page_count != self.blueprint.requirements.resident_pages() as usize
+            || self.prepared_initial_handle_count
+                != self.blueprint.requirements.initial_handle_slots as usize
+            || self.endpoint_count != self.blueprint.requirements.endpoint_objects as usize
+        {
+            return Err(BootMaterializerError::WrongPhase);
+        }
+        let registry = self
+            .object_registry_receipt
+            .ok_or(BootMaterializerError::WrongPhase)?;
+        if registry.generation != self.generation
+            || registry.bundle_digest != self.blueprint.bundle_digest
+            || registry.object_count as usize != self.object_count
+            || registry.root_count != self.blueprint.root_count
+            || digest_is_zero(&registry.registry_digest)
+        {
+            return Err(BootMaterializerError::WrongPhase);
+        }
+
+        let capacity_digest = self.capacity_journal_digest(registry)?;
+        let capacity = BootCapacityReservationReceipt::from_materializer(
+            self.generation,
+            self.blueprint.bundle_digest,
+            self.source_lease_epoch,
+            self.blueprint.requirements,
+            capacity_digest,
+        )
+        .ok_or(BootMaterializerError::WrongTransaction)?;
+
+        let mut receipts = [None; MAX_BOOT_ROOTS];
+        for root_index in 0..self.blueprint.root_count as usize {
+            receipts[root_index] = Some(self.root_materialization_receipt(root_index, registry)?);
+        }
+        transaction
+            .commit_verified_resident_set(capacity, receipts)
+            .map_err(BootMaterializerError::LedgerRejected)
+    }
+
+    fn capacity_journal_digest(
+        &self,
+        registry: BootObjectRegistryReceipt,
+    ) -> Result<[u8; 32], BootMaterializerError> {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(CAPACITY_RECEIPT_DIGEST_DOMAIN);
+        hash_materializer_provenance(&mut hasher, self);
+        hash_requirements(&mut hasher, self.blueprint.requirements);
+        hasher.update(&registry.registry_digest);
+
+        for root_index in 0..self.blueprint.root_count as usize {
+            let root = self
+                .blueprint
+                .root(root_index)
+                .ok_or(BootMaterializerError::WrongRoot)?;
+            let draft = self.root_launch_draft(root_index)?;
+            let address_space =
+                self.root_address_spaces[root_index].ok_or(BootMaterializerError::WrongPhase)?;
+            let object_set =
+                self.root_receipts[root_index].ok_or(BootMaterializerError::WrongPhase)?;
+            let placement =
+                self.root_layout_digests[root_index].ok_or(BootMaterializerError::WrongPhase)?;
+            let seal =
+                self.root_layout_seals[root_index].ok_or(BootMaterializerError::WrongPhase)?;
+            let seal_digest =
+                self.root_seal_digests[root_index].ok_or(BootMaterializerError::WrongPhase)?;
+            let table = self.root_initial_handle_snapshots[root_index]
+                .filter(|snapshot| !digest_is_zero(&snapshot.bytes()))
+                .ok_or(BootMaterializerError::WrongPhase)?;
+            if draft.boot_generation() != self.generation
+                || draft.role() != root.role
+                || draft.address_space() != address_space
+                || draft.context().process != draft.process()
+                || object_set.generation != self.generation
+                || object_set.root_index != root_index as u32
+                || object_set.role != root.role
+                || seal.generation != self.generation.raw()
+                || seal.layout_generation
+                    != self.root_layout_generations[root_index]
+                        .ok_or(BootMaterializerError::WrongPhase)?
+                || seal_digest != crate::lifecycle::initial_layout_seal_digest_for_authority(&seal)
+            {
+                return Err(BootMaterializerError::WrongPhase);
+            }
+            hasher.update(&(root_index as u32).to_le_bytes());
+            hasher.update(&root.role.raw().to_le_bytes());
+            hash_boot_root_draft(&mut hasher, draft);
+            hasher.update(&address_space.slot.to_le_bytes());
+            hasher.update(&address_space.generation.to_le_bytes());
+            hasher.update(&placement);
+            hasher.update(&seal_digest);
+            hasher.update(&table.bytes());
+            hash_root_object_receipt(&mut hasher, object_set);
+        }
+        for index in 0..self.reserved_mapping_count {
+            if self.mapping_phases[index] != BootMappingJournalPhase::Live {
+                return Err(BootMaterializerError::WrongPhase);
+            }
+            hash_record(
+                &mut hasher,
+                self.objects[index].ok_or(BootMaterializerError::WrongPhase)?,
+            );
+            hash_mapping_record(
+                &mut hasher,
+                self.mapping_records[index].ok_or(BootMaterializerError::WrongPhase)?,
+            );
+        }
+        for index in 0..self.reserved_page_count {
+            if self.page_phases[index] != BootPageJournalPhase::Published {
+                return Err(BootMaterializerError::WrongPhase);
+            }
+            let location = self.page_locations[index].ok_or(BootMaterializerError::WrongPhase)?;
+            let fact = self.live_page_facts[index].ok_or(BootMaterializerError::WrongPhase)?;
+            self.validate_live_page(index, location, fact)?;
+            hash_page_capacity(&mut hasher, location, fact);
+        }
+        for root_index in 0..self.blueprint.root_count as usize {
+            let root = self
+                .blueprint
+                .root(root_index)
+                .ok_or(BootMaterializerError::WrongRoot)?;
+            for handle_index in 0..root.initial_handle_count as usize {
+                hash_object_ref(
+                    &mut hasher,
+                    self.initial_handle_objects
+                        [initial_handle_journal_index(root_index, handle_index)]
+                    .ok_or(BootMaterializerError::WrongPhase)?,
+                );
+            }
+        }
+        let digest = *hasher.finalize().as_bytes();
+        if digest_is_zero(&digest) {
+            Err(BootMaterializerError::NamespaceExhausted)
+        } else {
+            Ok(digest)
+        }
+    }
+
+    fn root_materialization_receipt(
+        &self,
+        root_index: usize,
+        registry: BootObjectRegistryReceipt,
+    ) -> Result<BootRootMaterializationReceipt, BootMaterializerError> {
+        let root = self
+            .blueprint
+            .root(root_index)
+            .ok_or(BootMaterializerError::WrongRoot)?;
+        let draft = self.root_launch_draft(root_index)?;
+        let object_set = self.root_receipts[root_index].ok_or(BootMaterializerError::WrongPhase)?;
+        let final_layout_digest =
+            self.root_seal_digests[root_index].ok_or(BootMaterializerError::WrongPhase)?;
+        let placement_digest =
+            self.root_layout_digests[root_index].ok_or(BootMaterializerError::WrongPhase)?;
+        let layout_generation =
+            self.root_layout_generations[root_index].ok_or(BootMaterializerError::WrongPhase)?;
+        let table = self.root_initial_handle_snapshots[root_index]
+            .filter(|snapshot| !digest_is_zero(&snapshot.bytes()))
+            .ok_or(BootMaterializerError::WrongPhase)?;
+        let mut resident_pages = 0u64;
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(ROOT_MATERIALIZATION_DIGEST_DOMAIN);
+        hash_materializer_provenance(&mut hasher, self);
+        hasher.update(&(root_index as u32).to_le_bytes());
+        hasher.update(&root.role.raw().to_le_bytes());
+        hasher.update(&boot_root_input_digest(root));
+        hash_boot_root_draft(&mut hasher, draft);
+        hasher.update(&placement_digest);
+        hasher.update(&layout_generation.to_le_bytes());
+        hasher.update(&final_layout_digest);
+        hasher.update(&table.bytes());
+        hasher.update(&registry.registry_digest);
+        hash_root_object_receipt(&mut hasher, object_set);
+
+        let object_start = object_set.first_object_slot as usize;
+        let object_end = object_start
+            .checked_add(object_set.object_count as usize)
+            .ok_or(BootMaterializerError::WrongPhase)?;
+        if object_end > self.object_count {
+            return Err(BootMaterializerError::WrongPhase);
+        }
+        for index in object_start..object_end {
+            let object = self.objects[index].ok_or(BootMaterializerError::WrongPhase)?;
+            let mapping = self.mapping_records[index].ok_or(BootMaterializerError::WrongPhase)?;
+            if object.root_index != root_index as u32
+                || object.role != root.role
+                || self.mapping_address_spaces[index] != Some(draft.address_space())
+            {
+                return Err(BootMaterializerError::WrongPhase);
+            }
+            hash_record(&mut hasher, object);
+            hash_mapping_record(&mut hasher, mapping);
+        }
+        for index in 0..self.reserved_page_count {
+            let location = self.page_locations[index].ok_or(BootMaterializerError::WrongPhase)?;
+            if location.root_index != root_index as u32 {
+                continue;
+            }
+            let fact = self.live_page_facts[index].ok_or(BootMaterializerError::WrongPhase)?;
+            self.validate_live_page(index, location, fact)?;
+            hash_live_page(
+                &mut hasher,
+                location,
+                fact,
+                self.content_policies[index].ok_or(BootMaterializerError::WrongPhase)?,
+            );
+            resident_pages += 1;
+        }
+        if resident_pages != root.resident_pages() {
+            return Err(BootMaterializerError::WrongPhase);
+        }
+        for handle_index in 0..root.initial_handle_count as usize {
+            hash_object_ref(
+                &mut hasher,
+                self.initial_handle_objects[initial_handle_journal_index(root_index, handle_index)]
+                    .ok_or(BootMaterializerError::WrongPhase)?,
+            );
+        }
+        let materialization_digest = *hasher.finalize().as_bytes();
+        BootRootMaterializationReceipt::from_materializer(
+            self.generation,
+            self.blueprint.bundle_digest,
+            self.source_lease_epoch,
+            root_index as u32,
+            root.role,
+            boot_root_input_digest(root),
+            draft.process(),
+            draft.thread(),
+            draft.address_space(),
+            draft.authority(),
+            draft.permit(),
+            draft.context(),
+            draft.lifecycle_epoch(),
+            final_layout_digest,
+            table,
+            resident_pages,
+            resident_pages,
+            materialization_digest,
+        )
+        .ok_or(BootMaterializerError::WrongPhase)
+    }
+
+    fn validate_live_page(
+        &self,
+        index: usize,
+        location: BootPageLocation,
+        fact: BootResidentPageFact,
+    ) -> Result<(), BootMaterializerError> {
+        if self.page_phases[index] != BootPageJournalPhase::Published
+            || fact.identity()
+                != BootResidentPageIdentity::new(
+                    self.generation,
+                    self.source_lease_epoch,
+                    location.root_index,
+                    location.mapping_index,
+                    location.page_index,
+                )
+                .ok_or(BootMaterializerError::WrongPhase)?
+            || fact.backing_operation() == 0
+            || fact.content_operation() == 0
+            || digest_is_zero(&fact.content_digest())
+            || fact.page().gpa_for_authority() == 0
+        {
+            return Err(BootMaterializerError::WrongPhase);
+        }
+        let object_slot = self.object_slot_for_location(location)?;
+        let object = self.objects[object_slot].ok_or(BootMaterializerError::WrongPhase)?;
+        let mapping = self.mapping_records[object_slot].ok_or(BootMaterializerError::WrongPhase)?;
+        let expected_gva = mapping
+            .base
+            .checked_add(u64::from(location.page_index) * ROOT_PAGE_BYTES)
+            .ok_or(BootMaterializerError::InvalidLayout)?;
+        if expected_gva != location.gva
+            || mapping.binding.object != object.object
+            || mapping.binding.security_scope != object.security_scope
+            || mapping.binding.workspace != object.workspace
+        {
+            return Err(BootMaterializerError::InvalidLayout);
+        }
+        let policy = self.content_policies[index].ok_or(BootMaterializerError::WrongPhase)?;
+        match (policy, fact.source(), fact.seal_epoch()) {
+            (
+                BootResidentContentPolicy::ZeroPrivate
+                | BootResidentContentPolicy::CopyPrivate { .. },
+                ResidentPageSource::OwnedInitialized,
+                0,
+            )
+            | (
+                BootResidentContentPolicy::CopySealed { .. },
+                ResidentPageSource::VerifiedImmutable,
+                1..,
+            ) => {}
+            _ => return Err(BootMaterializerError::WrongPhase),
+        }
+        for previous in self.live_page_facts[..index].iter().flatten() {
+            if previous.page().resident_id() == fact.page().resident_id()
+                || previous.page().gpa_for_authority() == fact.page().gpa_for_authority()
+            {
+                return Err(BootMaterializerError::WrongPhase);
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn endpoint_publication_permit(
         &self,
         resource_key: u64,
@@ -4032,6 +4377,143 @@ fn object_registry_digest<const OBJECTS: usize>(
         hasher.update(&receipt.object_set_digest);
     }
     *hasher.finalize().as_bytes()
+}
+
+fn hash_materializer_provenance<const OBJECTS: usize, const PAGES: usize>(
+    hasher: &mut blake3::Hasher,
+    materializer: &BootRootMaterializer<OBJECTS, PAGES>,
+) {
+    hasher.update(&materializer.generation.raw().to_le_bytes());
+    hasher.update(&materializer.blueprint.bundle_digest);
+    hasher.update(&materializer.source_boot_attempt.to_le_bytes());
+    hasher.update(&materializer.source_physical_slot_generation.to_le_bytes());
+    hasher.update(&materializer.source_lease_epoch.to_le_bytes());
+}
+
+fn hash_requirements(
+    hasher: &mut blake3::Hasher,
+    requirements: crate::boot_generation::BootGenerationRequirements,
+) {
+    hasher.update(&requirements.root_processes.to_le_bytes());
+    hasher.update(&requirements.root_threads.to_le_bytes());
+    hasher.update(&requirements.root_address_spaces.to_le_bytes());
+    hasher.update(&requirements.root_start_permits.to_le_bytes());
+    hasher.update(&requirements.root_launch_authorities.to_le_bytes());
+    hasher.update(&requirements.mapping_records.to_le_bytes());
+    hasher.update(&requirements.memory_objects.to_le_bytes());
+    hasher.update(&requirements.initial_handle_slots.to_le_bytes());
+    hasher.update(&requirements.endpoint_objects.to_le_bytes());
+    hasher.update(&requirements.immutable_image_pages.to_le_bytes());
+    hasher.update(&requirements.private_image_pages.to_le_bytes());
+    hasher.update(&requirements.zeroed_private_pages.to_le_bytes());
+}
+
+fn hash_boot_root_draft(hasher: &mut blake3::Hasher, draft: &BootRootLaunchDraft) {
+    hash_object_ref(hasher, draft.process());
+    hash_object_ref(hasher, draft.thread());
+    hash_object_ref(hasher, draft.authority());
+    hash_object_ref(hasher, draft.permit());
+    hasher.update(&draft.address_space().slot.to_le_bytes());
+    hasher.update(&draft.address_space().generation.to_le_bytes());
+    hasher.update(&draft.lifecycle_epoch().raw().to_le_bytes());
+    hash_context(hasher, draft.context());
+}
+
+fn hash_root_object_receipt(hasher: &mut blake3::Hasher, receipt: BootRootObjectReceipt) {
+    hasher.update(&receipt.generation.raw().to_le_bytes());
+    hasher.update(&receipt.root_index.to_le_bytes());
+    hasher.update(&receipt.role.raw().to_le_bytes());
+    hasher.update(&receipt.security_scope.raw().to_le_bytes());
+    hasher.update(&receipt.first_object_slot.to_le_bytes());
+    hasher.update(&receipt.object_count.to_le_bytes());
+    hasher.update(&receipt.object_set_digest);
+}
+
+fn hash_mapping_record(hasher: &mut blake3::Hasher, record: MappingRecord) {
+    hasher.update(&record.id.raw().to_le_bytes());
+    hasher.update(&record.generation.to_le_bytes());
+    hasher.update(&record.binding.object.slot.to_le_bytes());
+    hasher.update(&record.binding.object.generation.to_le_bytes());
+    hasher.update(&record.binding.object_page_base.to_le_bytes());
+    hasher.update(&[record.binding.kind as u8, record.binding.share as u8]);
+    hasher.update(&record.binding.security_scope.raw().to_le_bytes());
+    hasher.update(&record.binding.workspace.raw().to_le_bytes());
+    hash_charge_owner(hasher, record.charge_owner);
+    hasher.update(&[
+        record.read as u8,
+        record.write as u8,
+        record.execute as u8,
+        record.code_sealed as u8,
+    ]);
+    hasher.update(&record.base.to_le_bytes());
+    hasher.update(&record.size.to_le_bytes());
+    match record.initial_population {
+        InitialMappingPopulation::FullyMapped => {
+            hasher.update(&[0]);
+        }
+        InitialMappingPopulation::DownwardStack { committed_size } => {
+            hasher.update(&[1]);
+            hasher.update(&committed_size.to_le_bytes());
+        }
+    }
+    hasher.update(&record.alignment.to_le_bytes());
+    hasher.update(&record.guard_low_size.to_le_bytes());
+    hasher.update(&record.guard_high_size.to_le_bytes());
+}
+
+fn hash_page_capacity(
+    hasher: &mut blake3::Hasher,
+    location: BootPageLocation,
+    fact: BootResidentPageFact,
+) {
+    hasher.update(&location.object_slot.to_le_bytes());
+    hasher.update(&location.root_index.to_le_bytes());
+    hasher.update(&location.mapping_index.to_le_bytes());
+    hasher.update(&location.page_index.to_le_bytes());
+    hasher.update(&location.gva.to_le_bytes());
+    let page = fact.page();
+    hasher.update(&page.resident_id().slot_for_authority().to_le_bytes());
+    hasher.update(&page.resident_id().generation_for_authority().to_le_bytes());
+    hasher.update(&page.gpa_for_authority().to_le_bytes());
+}
+
+fn hash_live_page(
+    hasher: &mut blake3::Hasher,
+    location: BootPageLocation,
+    fact: BootResidentPageFact,
+    policy: BootResidentContentPolicy,
+) {
+    hash_page_capacity(hasher, location, fact);
+    hasher.update(&fact.backing_operation().to_le_bytes());
+    hasher.update(&fact.content_operation().to_le_bytes());
+    hasher.update(&fact.content_digest());
+    hasher.update(&[fact.source() as u8]);
+    hasher.update(&fact.seal_epoch().to_le_bytes());
+    match policy {
+        BootResidentContentPolicy::ZeroPrivate => {
+            hasher.update(&[0]);
+        }
+        BootResidentContentPolicy::CopyPrivate {
+            root_image_digest,
+            source_offset,
+            source_bytes,
+        } => {
+            hasher.update(&[1]);
+            hasher.update(&root_image_digest);
+            hasher.update(&source_offset.to_le_bytes());
+            hasher.update(&source_bytes.to_le_bytes());
+        }
+        BootResidentContentPolicy::CopySealed {
+            root_image_digest,
+            source_offset,
+            source_bytes,
+        } => {
+            hasher.update(&[2]);
+            hasher.update(&root_image_digest);
+            hasher.update(&source_offset.to_le_bytes());
+            hasher.update(&source_bytes.to_le_bytes());
+        }
+    }
 }
 
 fn rollback_digest_seed(generation: BootGenerationId, bundle_digest: [u8; 32]) -> [u8; 32] {

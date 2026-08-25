@@ -141,8 +141,9 @@ pub struct BootBundleAuthenticityReceipt {
 ///
 /// This is a private HiveBase→SoS handoff fact, not a disk field or a capability.  The enclosing
 /// handoff authority guarantees that the exact source remains read-only, VU-invisible and
-/// DMA-quiesced until SoS returns the matching resident-materialization receipt.  The epoch only
-/// prevents lease/buffer ABA; equal-shaped values arriving through ordinary IPC have no authority.
+/// DMA-quiesced until SoS returns either the matching resident-materialization closure or an exact
+/// post-cleanup rollback closure. The epoch only prevents lease/buffer ABA; equal-shaped values
+/// arriving through ordinary IPC have no authority.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BootBundleSourceLeaseReceipt {
     boot_attempt: u64,
@@ -166,6 +167,19 @@ pub struct BootBundleSourceReleaseReceipt {
     boot_generation: u64,
     bundle_digest: [u8; 32],
     root_set_digest: [u8; 32],
+}
+
+/// HiveBase 对一个已完成本地清理的失败 boot generation 撤销 exact source lease 的
+/// 持久回执。它与成功 resident-set release 分型，幂等键中的最后一项是本地 authority
+/// cleanup 产生的 `rollback_digest`，不能拿成功路径的 root-set digest 替代。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BootBundleSourceRollbackReceipt {
+    boot_attempt: u64,
+    physical_slot_generation: u64,
+    source_lease_epoch: u64,
+    boot_generation: u64,
+    bundle_digest: [u8; 32],
+    rollback_digest: [u8; 32],
 }
 
 impl BootBundleSourceReleaseReceipt {
@@ -219,6 +233,60 @@ impl BootBundleSourceReleaseReceipt {
 
     pub const fn root_set_digest(self) -> [u8; 32] {
         self.root_set_digest
+    }
+}
+
+impl BootBundleSourceRollbackReceipt {
+    pub const fn new(
+        boot_attempt: u64,
+        physical_slot_generation: u64,
+        source_lease_epoch: u64,
+        boot_generation: u64,
+        bundle_digest: [u8; 32],
+        rollback_digest: [u8; 32],
+    ) -> Option<Self> {
+        if boot_attempt == 0
+            || physical_slot_generation == 0
+            || source_lease_epoch == 0
+            || boot_generation == 0
+            || digest_is_zero(&bundle_digest)
+            || digest_is_zero(&rollback_digest)
+        {
+            None
+        } else {
+            Some(Self {
+                boot_attempt,
+                physical_slot_generation,
+                source_lease_epoch,
+                boot_generation,
+                bundle_digest,
+                rollback_digest,
+            })
+        }
+    }
+
+    pub const fn boot_attempt(self) -> u64 {
+        self.boot_attempt
+    }
+
+    pub const fn physical_slot_generation(self) -> u64 {
+        self.physical_slot_generation
+    }
+
+    pub const fn source_lease_epoch(self) -> u64 {
+        self.source_lease_epoch
+    }
+
+    pub const fn boot_generation(self) -> u64 {
+        self.boot_generation
+    }
+
+    pub const fn bundle_digest(self) -> [u8; 32] {
+        self.bundle_digest
+    }
+
+    pub const fn rollback_digest(self) -> [u8; 32] {
+        self.rollback_digest
     }
 }
 
@@ -1048,5 +1116,7 @@ mod tests {
         assert!(BootBundleSourceReleaseReceipt::new(1, 2, 4, 0, [5; 32], [6; 32]).is_none());
         assert!(BootBundleSourceReleaseReceipt::new(1, 2, 4, 7, [5; 32], [0; 32]).is_none());
         assert!(BootBundleSourceReleaseReceipt::new(1, 2, 4, 7, [5; 32], [6; 32]).is_some());
+        assert!(BootBundleSourceRollbackReceipt::new(1, 2, 4, 7, [5; 32], [0; 32]).is_none());
+        assert!(BootBundleSourceRollbackReceipt::new(1, 2, 4, 7, [5; 32], [7; 32]).is_some());
     }
 }

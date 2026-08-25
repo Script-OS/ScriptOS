@@ -5,8 +5,10 @@
 //! type here is decoded from Native ABI or IPC, and none of the receipts is a capability.
 
 use shared::{
-    boot_bundle::{BootBundleSourceReleaseReceipt, MAX_BOOT_ROOTS},
-    kernel_abi::HandleType,
+    boot_bundle::{
+        BootBundleSourceReleaseReceipt, BootBundleSourceRollbackReceipt, MAX_BOOT_ROOTS,
+    },
+    kernel_abi::{HandleType, KernelStatus},
 };
 
 use crate::{
@@ -55,6 +57,7 @@ pub enum BootGenerationLedgerError {
     InvalidRootReceipt,
     DuplicateRootReceipt,
     ResidentReceiptMissing,
+    SourceReleaseRejected(KernelStatus),
     InvalidPmHandoff,
     WrongCoordinator,
     RootAlreadyStarted,
@@ -66,38 +69,28 @@ pub enum BootGenerationLedgerError {
     InvalidRollbackReceipt,
 }
 
-/// Opaque evidence that every capacity domain needed by one exact blueprint is reserved.
+/// Opaque evidence that the one boot materializer journal held every authority reservation needed
+/// by one exact blueprint before publication.
 ///
-/// The constructor is crate-private because only the future composite lifecycle/MM/object
-/// materializer may attest these facts.  Counts are retained for audit and conservative sanity
-/// checks; the non-zero reservation digest binds the authority-specific slot/page identities that
-/// are intentionally not copied into this ledger.
+/// The ledger deliberately does not invent page-table-page or audit-slot counts. A prepared VM
+/// leaf is the authority fact for its exact page-table path; durable audit capacity belongs to the
+/// later AUDIT authority. `reservation_digest` binds the materializer's canonical lifecycle,
+/// AddressSpace, mapping-slot, resident-slot, VM-leaf, object and initial-handle facts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BootCapacityReservationReceipt {
     generation: BootGenerationId,
     bundle_digest: [u8; 32],
     source_lease_epoch: u64,
     requirements: BootGenerationRequirements,
-    page_table_pages: u64,
-    resident_backing_pages: u64,
-    resident_attachments: u64,
-    memory_objects: u32,
-    audit_records: u32,
     reservation_digest: [u8; 32],
 }
 
 impl BootCapacityReservationReceipt {
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn from_materializer(
         generation: BootGenerationId,
         bundle_digest: [u8; 32],
         source_lease_epoch: u64,
         requirements: BootGenerationRequirements,
-        page_table_pages: u64,
-        resident_backing_pages: u64,
-        resident_attachments: u64,
-        memory_objects: u32,
-        audit_records: u32,
         reservation_digest: [u8; 32],
     ) -> Option<Self> {
         if source_lease_epoch == 0
@@ -111,14 +104,25 @@ impl BootCapacityReservationReceipt {
             bundle_digest,
             source_lease_epoch,
             requirements,
-            page_table_pages,
-            resident_backing_pages,
-            resident_attachments,
-            memory_objects,
-            audit_records,
             reservation_digest,
         })
     }
+}
+
+/// Private HiveBase boundary for closing the exact protected boot source. Implementations must
+/// durably consume either `(generation, source epoch, bundle, root-set digest)` on success or the
+/// corresponding tuple with `rollback digest` after local cleanup, return the same receipt for an
+/// equal retry, and reject a conflicting retry without changing the lease.
+pub(crate) trait BootSourceReleaseGateway {
+    fn consume_materialized_boot_source(
+        &mut self,
+        resident: BootResidentMaterializationReceipt,
+    ) -> Result<BootBundleSourceReleaseReceipt, KernelStatus>;
+
+    fn consume_rolled_back_boot_source(
+        &mut self,
+        rollback: BootGenerationRollbackReceipt,
+    ) -> Result<BootBundleSourceRollbackReceipt, KernelStatus>;
 }
 
 /// Opaque evidence for one fully Wired, still-unpublished root.
@@ -296,14 +300,25 @@ pub struct BootGenerationRollbackReceipt {
     generation: BootGenerationId,
     bundle_digest: [u8; 32],
     source_lease_epoch: u64,
+    released_objects: u32,
+    released_mappings: u32,
+    released_pages: u64,
+    released_root_launches: u32,
+    released_address_spaces: u32,
     rollback_digest: [u8; 32],
 }
 
 impl BootGenerationRollbackReceipt {
-    pub(crate) const fn from_materializer(
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) const fn from_materializer_cleanup(
         generation: BootGenerationId,
         bundle_digest: [u8; 32],
         source_lease_epoch: u64,
+        released_objects: u32,
+        released_mappings: u32,
+        released_pages: u64,
+        released_root_launches: u32,
+        released_address_spaces: u32,
         rollback_digest: [u8; 32],
     ) -> Option<Self> {
         if source_lease_epoch == 0
@@ -316,8 +331,49 @@ impl BootGenerationRollbackReceipt {
             generation,
             bundle_digest,
             source_lease_epoch,
+            released_objects,
+            released_mappings,
+            released_pages,
+            released_root_launches,
+            released_address_spaces,
             rollback_digest,
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn from_test(
+        generation: BootGenerationId,
+        bundle_digest: [u8; 32],
+        source_lease_epoch: u64,
+        rollback_digest: [u8; 32],
+    ) -> Option<Self> {
+        Self::from_materializer_cleanup(
+            generation,
+            bundle_digest,
+            source_lease_epoch,
+            0,
+            0,
+            0,
+            0,
+            0,
+            rollback_digest,
+        )
+    }
+
+    pub const fn generation(self) -> BootGenerationId {
+        self.generation
+    }
+
+    pub const fn source_lease_epoch(self) -> u64 {
+        self.source_lease_epoch
+    }
+
+    pub const fn bundle_digest(self) -> [u8; 32] {
+        self.bundle_digest
+    }
+
+    pub const fn rollback_digest(self) -> [u8; 32] {
+        self.rollback_digest
     }
 }
 
@@ -490,6 +546,7 @@ impl<'source> BootGenerationMaterialization<'source, '_> {
             .map_err(|_| BootGenerationLedgerError::InvalidRootReceipt)
     }
 
+    #[cfg(test)]
     pub fn record_capacity_reserved(
         &mut self,
         receipt: BootCapacityReservationReceipt,
@@ -497,6 +554,7 @@ impl<'source> BootGenerationMaterialization<'source, '_> {
         self.ledger.record_capacity_reserved(receipt)
     }
 
+    #[cfg(test)]
     pub fn record_root_materialized(
         &mut self,
         receipt: BootRootMaterializationReceipt,
@@ -504,9 +562,36 @@ impl<'source> BootGenerationMaterialization<'source, '_> {
         self.ledger.record_root_materialized(receipt)
     }
 
+    /// Atomically publish one already-verified materializer journal into the generation ledger.
+    /// Every check is effect-free; only after the whole capacity/root set and source binding pass
+    /// does the ledger cross the three internal milestones and consume the Rust source borrow.
+    pub(crate) fn commit_verified_resident_set(
+        &mut self,
+        capacity: BootCapacityReservationReceipt,
+        roots: [Option<BootRootMaterializationReceipt>; MAX_BOOT_ROOTS],
+    ) -> Result<BootResidentMaterializationReceipt, BootGenerationLedgerError> {
+        if let Some(receipt) = self.ledger.resident_receipt {
+            return if self.ledger.capacity == Some(capacity) && self.ledger.roots == roots {
+                Ok(receipt)
+            } else {
+                Err(BootGenerationLedgerError::InvalidRootReceipt)
+            };
+        }
+        let source = self
+            .source
+            .as_ref()
+            .ok_or(BootGenerationLedgerError::WrongSourceLease)?;
+        let receipt =
+            self.ledger
+                .commit_verified_resident_set(self.generation, source, capacity, roots)?;
+        self.source = None;
+        Ok(receipt)
+    }
+
     /// Close the complete resident root set. On success the source borrow is consumed; dropping
     /// this transaction then returns access to the lifetime-free ledger and permits the caller to
     /// present the receipt to HiveBase. On failure the source remains owned here.
+    #[cfg(test)]
     pub fn complete_resident_materialization(
         &mut self,
     ) -> Result<BootResidentMaterializationReceipt, BootGenerationLedgerError> {
@@ -539,6 +624,7 @@ pub struct BootGenerationLedger {
     roots: [Option<BootRootMaterializationReceipt>; MAX_BOOT_ROOTS],
     resident_receipt: Option<BootResidentMaterializationReceipt>,
     source_release: Option<BootBundleSourceReleaseReceipt>,
+    last_source_rollback_receipt: Option<BootBundleSourceRollbackReceipt>,
     pm_handoff: Option<BootPmHandoffReceipt>,
     started_mask: u16,
     ready_mask: u16,
@@ -565,6 +651,7 @@ impl BootGenerationLedger {
             roots: [None; MAX_BOOT_ROOTS],
             resident_receipt: None,
             source_release: None,
+            last_source_rollback_receipt: None,
             pm_handoff: None,
             started_mask: 0,
             ready_mask: 0,
@@ -630,27 +717,28 @@ impl BootGenerationLedger {
         receipt: BootCapacityReservationReceipt,
     ) -> Result<(), BootGenerationLedgerError> {
         self.require_phase(BootGenerationPhase::BlueprintDerived)?;
+        self.validate_capacity_receipt(receipt)?;
+        self.capacity = Some(receipt);
+        self.phase = BootGenerationPhase::CapacityReserved;
+        self.bump_transition();
+        Ok(())
+    }
+
+    fn validate_capacity_receipt(
+        &self,
+        receipt: BootCapacityReservationReceipt,
+    ) -> Result<BootGenerationBlueprint, BootGenerationLedgerError> {
         let blueprint = self.require_binding(
             receipt.generation,
             receipt.bundle_digest,
             receipt.source_lease_epoch,
         )?;
-        let requirements = blueprint.requirements;
-        let resident_pages = requirements.resident_pages();
-        if receipt.requirements != requirements
-            || (requirements.mapping_records != 0 && receipt.page_table_pages == 0)
-            || receipt.page_table_pages < requirements.root_address_spaces as u64
-            || receipt.resident_backing_pages < resident_pages
-            || receipt.resident_attachments != resident_pages
-            || receipt.memory_objects != requirements.memory_objects
-            || receipt.audit_records < blueprint.root_count.saturating_add(1)
+        if receipt.requirements != blueprint.requirements
+            || digest_is_zero(&receipt.reservation_digest)
         {
             return Err(BootGenerationLedgerError::InvalidCapacityReceipt);
         }
-        self.capacity = Some(receipt);
-        self.phase = BootGenerationPhase::CapacityReserved;
-        self.bump_transition();
-        Ok(())
+        Ok(blueprint)
     }
 
     fn record_root_materialized(
@@ -694,6 +782,86 @@ impl BootGenerationLedger {
         Ok(())
     }
 
+    /// Whole-generation production path. Validation observes no mutable authority state and the
+    /// ledger is not changed until capacity, every canonical root and the protected source are
+    /// proven to be one exact set.
+    fn commit_verified_resident_set(
+        &mut self,
+        generation: BootGenerationId,
+        source: &BootGenerationMaterializationSource<'_>,
+        capacity: BootCapacityReservationReceipt,
+        roots: [Option<BootRootMaterializationReceipt>; MAX_BOOT_ROOTS],
+    ) -> Result<BootResidentMaterializationReceipt, BootGenerationLedgerError> {
+        self.require_phase(BootGenerationPhase::BlueprintDerived)?;
+        if generation != self.generation.expect("phase has generation")
+            || source.blueprint() != self.blueprint.expect("phase has blueprint")
+            || Some(source.source_lease()) != self.source_lease
+        {
+            return Err(BootGenerationLedgerError::WrongSourceLease);
+        }
+        let blueprint = self.validate_capacity_receipt(capacity)?;
+        if roots
+            .iter()
+            .skip(blueprint.root_count as usize)
+            .any(Option::is_some)
+        {
+            return Err(BootGenerationLedgerError::InvalidRootReceipt);
+        }
+        let mut accepted: [Option<BootRootMaterializationReceipt>; MAX_BOOT_ROOTS] =
+            [None; MAX_BOOT_ROOTS];
+        for (index, receipt) in roots
+            .iter()
+            .take(blueprint.root_count as usize)
+            .copied()
+            .enumerate()
+        {
+            let receipt = receipt.ok_or(BootGenerationLedgerError::InvalidRootReceipt)?;
+            let root = blueprint
+                .root(index)
+                .ok_or(BootGenerationLedgerError::InvalidRootReceipt)?;
+            if receipt.root_index != index as u32
+                || receipt.role != root.role
+                || receipt.root_input_digest != boot_root_input_digest(root)
+                || receipt.resident_pages != root.resident_pages()
+                || receipt.resident_attachments != root.resident_pages()
+                || accepted.iter().flatten().any(|existing| {
+                    existing.process == receipt.process
+                        || existing.thread == receipt.thread
+                        || existing.address_space == receipt.address_space
+                        || existing.launch_authority == receipt.launch_authority
+                        || existing.start_permit == receipt.start_permit
+                })
+            {
+                return Err(BootGenerationLedgerError::InvalidRootReceipt);
+            }
+            self.require_binding(
+                receipt.generation,
+                receipt.bundle_digest,
+                receipt.source_lease_epoch,
+            )?;
+            accepted[index] = Some(receipt);
+        }
+        let resident = resident_set_receipt(
+            generation,
+            source.source_lease().source_lease_epoch(),
+            blueprint,
+            &accepted,
+        );
+
+        // These milestones are internally ordered but externally atomic under the transaction's
+        // exclusive ledger borrow. No caller can observe or resume a prefix of this commit.
+        self.capacity = Some(capacity);
+        self.phase = BootGenerationPhase::CapacityReserved;
+        self.bump_transition();
+        self.roots = accepted;
+        self.phase = BootGenerationPhase::RootReceiptsComplete;
+        self.bump_transition();
+        self.resident_receipt = Some(resident);
+        self.phase = BootGenerationPhase::SourceReleasePending;
+        self.bump_transition();
+        Ok(resident)
+    }
+
     /// Jointly close the root set and consume the Rust-level source borrow.  The returned receipt
     /// is the only value that may authorize HiveBase to revoke the matching source lease.
     fn complete_resident_materialization(
@@ -718,27 +886,12 @@ impl BootGenerationLedger {
             return Err(BootGenerationLedgerError::WrongGeneration);
         }
         let blueprint = source.blueprint();
-        let source_lease_epoch = source.source_lease().source_lease_epoch();
-        let root_mask = all_roots_mask(blueprint.root_count);
-        let mut hasher = blake3::Hasher::new();
-        hasher.update(RESIDENT_SET_DIGEST_DOMAIN);
-        hasher.update(&generation.raw().to_le_bytes());
-        hasher.update(&source_lease_epoch.to_le_bytes());
-        hasher.update(&blueprint.bundle_digest);
-        hasher.update(&root_mask.to_le_bytes());
-        for root in self.roots.iter().take(blueprint.root_count as usize) {
-            let root = root.expect("RootReceiptsComplete phase has the complete root set");
-            hash_root_materialization_receipt(&mut hasher, root);
-        }
-        let receipt = BootResidentMaterializationReceipt {
+        let receipt = resident_set_receipt(
             generation,
-            source_lease_epoch,
-            bundle_digest: blueprint.bundle_digest,
-            root_mask,
-            resident_pages: blueprint.requirements.resident_pages(),
-            resident_attachments: blueprint.requirements.resident_pages(),
-            root_set_digest: *hasher.finalize().as_bytes(),
-        };
+            source.source_lease().source_lease_epoch(),
+            blueprint,
+            &self.roots,
+        );
         self.resident_receipt = Some(receipt);
         self.phase = BootGenerationPhase::SourceReleasePending;
         self.bump_transition();
@@ -756,9 +909,35 @@ impl BootGenerationLedger {
         }
     }
 
+    /// Deliver or redeliver the durable joint receipt through the only trusted HiveBase release
+    /// boundary. Gateway failure leaves `SourceReleasePending` and the recovery key untouched.
+    pub(crate) fn release_pending_source<G: BootSourceReleaseGateway>(
+        &mut self,
+        gateway: &mut G,
+    ) -> Result<(), BootGenerationLedgerError> {
+        if self.source_release.is_some()
+            && matches!(
+                self.phase,
+                BootGenerationPhase::RootsMaterialized
+                    | BootGenerationPhase::PmHandoffSealed
+                    | BootGenerationPhase::Active
+                    | BootGenerationPhase::Unhealthy
+            )
+        {
+            return Ok(());
+        }
+        let resident = self
+            .pending_source_release()
+            .ok_or(BootGenerationLedgerError::WrongPhase)?;
+        let release = gateway
+            .consume_materialized_boot_source(resident)
+            .map_err(BootGenerationLedgerError::SourceReleaseRejected)?;
+        self.acknowledge_source_release(release)
+    }
+
     /// Commit the external source-lease closure. Equal acknowledgments are idempotent; a
     /// different acknowledgment can never advance or perturb the generation.
-    pub fn acknowledge_source_release(
+    fn acknowledge_source_release(
         &mut self,
         receipt: BootBundleSourceReleaseReceipt,
     ) -> Result<(), BootGenerationLedgerError> {
@@ -1058,6 +1237,45 @@ impl BootGenerationLedger {
         Ok(self.enter_unhealthy(index as u32, reason))
     }
 
+    /// Close a failed generation and its external source lease as one recovery operation. Local
+    /// cleanup must already be complete. Before a successful source release, HiveBase must
+    /// durably consume the exact rollback digest; after release, the existing source ack suffices.
+    pub(crate) fn abort_materialization_with_source<G: BootSourceReleaseGateway>(
+        &mut self,
+        receipt: BootGenerationRollbackReceipt,
+        gateway: &mut G,
+    ) -> Result<(), BootGenerationLedgerError> {
+        if self.last_rollback_receipt == Some(receipt) {
+            return Ok(());
+        }
+        self.validate_rollback_receipt(receipt)?;
+        let source_rollback = if self.source_release.is_some() {
+            None
+        } else {
+            let source = self
+                .source_lease
+                .expect("prepublication phase has source provenance");
+            let acknowledgment = gateway
+                .consume_rolled_back_boot_source(receipt)
+                .map_err(BootGenerationLedgerError::SourceReleaseRejected)?;
+            if acknowledgment.boot_attempt() != source.boot_attempt()
+                || acknowledgment.physical_slot_generation() != source.physical_slot_generation()
+                || acknowledgment.source_lease_epoch() != receipt.source_lease_epoch
+                || acknowledgment.boot_generation() != receipt.generation.raw()
+                || acknowledgment.bundle_digest() != receipt.bundle_digest
+                || acknowledgment.rollback_digest() != receipt.rollback_digest
+            {
+                return Err(BootGenerationLedgerError::WrongSourceLease);
+            }
+            Some(acknowledgment)
+        };
+        self.clear_prepublication();
+        self.last_rollback_receipt = Some(receipt);
+        self.last_source_rollback_receipt = source_rollback;
+        Ok(())
+    }
+
+    #[cfg(test)]
     pub fn abort_materialization(
         &mut self,
         receipt: BootGenerationRollbackReceipt,
@@ -1065,6 +1283,16 @@ impl BootGenerationLedger {
         if self.last_rollback_receipt == Some(receipt) {
             return Ok(());
         }
+        self.validate_rollback_receipt(receipt)?;
+        self.clear_prepublication();
+        self.last_rollback_receipt = Some(receipt);
+        Ok(())
+    }
+
+    fn validate_rollback_receipt(
+        &self,
+        receipt: BootGenerationRollbackReceipt,
+    ) -> Result<(), BootGenerationLedgerError> {
         if !matches!(
             self.phase,
             BootGenerationPhase::BlueprintDerived
@@ -1087,8 +1315,6 @@ impl BootGenerationLedger {
         {
             return Err(BootGenerationLedgerError::InvalidRollbackReceipt);
         }
-        self.clear_prepublication();
-        self.last_rollback_receipt = Some(receipt);
         Ok(())
     }
 
@@ -1239,6 +1465,34 @@ pub(crate) fn boot_root_input_digest(root: BootRootBlueprint) -> [u8; 32] {
     hasher.update(&root.package_revision_digest);
     hasher.update(&root.launch_timeout_ticks.to_le_bytes());
     *hasher.finalize().as_bytes()
+}
+
+fn resident_set_receipt(
+    generation: BootGenerationId,
+    source_lease_epoch: u64,
+    blueprint: BootGenerationBlueprint,
+    roots: &[Option<BootRootMaterializationReceipt>; MAX_BOOT_ROOTS],
+) -> BootResidentMaterializationReceipt {
+    let root_mask = all_roots_mask(blueprint.root_count);
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(RESIDENT_SET_DIGEST_DOMAIN);
+    hasher.update(&generation.raw().to_le_bytes());
+    hasher.update(&source_lease_epoch.to_le_bytes());
+    hasher.update(&blueprint.bundle_digest);
+    hasher.update(&root_mask.to_le_bytes());
+    for root in roots.iter().take(blueprint.root_count as usize) {
+        let root = root.expect("resident-set construction requires the complete root set");
+        hash_root_materialization_receipt(&mut hasher, root);
+    }
+    BootResidentMaterializationReceipt {
+        generation,
+        source_lease_epoch,
+        bundle_digest: blueprint.bundle_digest,
+        root_mask,
+        resident_pages: blueprint.requirements.resident_pages(),
+        resident_attachments: blueprint.requirements.resident_pages(),
+        root_set_digest: *hasher.finalize().as_bytes(),
+    }
 }
 
 pub(crate) fn boot_pm_handoff_digest(

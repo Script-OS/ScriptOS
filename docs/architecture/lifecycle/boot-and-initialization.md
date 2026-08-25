@@ -17,8 +17,11 @@
    回执代替；随后为每个 RootImageMapping 铸造一个 MemoryObject，令 resident page 依次经过
    `Reserved -> Materializing -> Live`，消费 typed zero/copy/verify/seal receipt，再 prepare
    resident attachment、PTE、InitialLayoutSeal 与全部 unpublished StartPermit；
-3. 所有 root resident receipt 联合提交后才释放 exact source lease/boot reader；随后只先
-   StartCommit PM，PM 按 RootProcessSpec DAG 启动 SYSTEM MM 到 `StartedNotReady`；
+3. 所有 root resident receipt 联合提交后，ledger 只进入 `SourceReleasePending`；HiveBase 按
+   exact root-set digest 持久幂等撤销 source lease/boot reader并返回 release receipt 后，才进入
+   `RootsMaterialized`。失败回滚则必须改用 materializer cleanup digest 对应的 source rollback
+   receipt，不能无回执清账；随后只先 StartCommit PM，PM 按 RootProcessSpec DAG 启动 SYSTEM MM
+   到 `StartedNotReady`；
 4. SYSTEM MM 以 sealed initial table 中唯一 `BootMemoryHandoff` permit 导入 boot registry/
    namespace high-water/layout/resident accounting；kernel 联合提交 ownership transfer、
    materializer retirement 与 MM Ready。失败时保持 MM not Ready并使 generation rollback/

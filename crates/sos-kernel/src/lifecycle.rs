@@ -8177,6 +8177,13 @@ fn initial_layout_seal_digest(seal: &InitialLayoutSeal) -> [u8; 32] {
     *hasher.finalize().as_bytes()
 }
 
+/// Kernel-private recomputation used by the boot materialization receipt bridge. This exposes no
+/// sealing authority; it only lets the composite reject drift between its journaled seal and the
+/// lifecycle digest algorithm that originally accepted it.
+pub(crate) fn initial_layout_seal_digest_for_authority(seal: &InitialLayoutSeal) -> [u8; 32] {
+    initial_layout_seal_digest(seal)
+}
+
 /// 槽归还：generation 耗尽进 `Retired`，否则 `Reclaimed`（可再次 Building）。
 fn recycle_slot(generation: u32) -> AddressSpaceSlot {
     if generation == u32::MAX {

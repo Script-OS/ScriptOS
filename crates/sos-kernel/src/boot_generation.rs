@@ -1181,7 +1181,7 @@ mod tests {
             BootGenerationLedger, BootGenerationLedgerError, BootGenerationMaterialization,
             BootGenerationPhase, BootGenerationRollbackReceipt, BootGenerationUnhealthyReason,
             BootPmHandoffReceipt, BootRootMaterializationReceipt, BootRootReadyFailureReceipt,
-            BootRootReadyReceipt,
+            BootRootReadyReceipt, BootSourceReleaseGateway,
         },
         boot_layout::{
             prepare_boot_root_layout, BootLayoutDomain, BootLayoutEntropyDecision,
@@ -1211,10 +1211,10 @@ mod tests {
     };
     use security::Deadline;
     use shared::boot_bundle::{
-        BootBundleSourceReleaseReceipt, BootObjectKind, BOOT_BUNDLE_HEADER_BYTES,
-        BOOT_BUNDLE_MAGIC, BOOT_BUNDLE_VERSION, BOOT_DEPENDENCY_RECORD_BYTES,
-        BOOT_OBJECT_ALIGNMENT, BOOT_OBJECT_RECORD_BYTES, BOOT_PAYLOAD_ALIGNMENT,
-        BOOT_ROOT_RECORD_BYTES, ROOT_FLAG_PM_GENESIS,
+        BootBundleSourceReleaseReceipt, BootBundleSourceRollbackReceipt, BootObjectKind,
+        BOOT_BUNDLE_HEADER_BYTES, BOOT_BUNDLE_MAGIC, BOOT_BUNDLE_VERSION,
+        BOOT_DEPENDENCY_RECORD_BYTES, BOOT_OBJECT_ALIGNMENT, BOOT_OBJECT_RECORD_BYTES,
+        BOOT_PAYLOAD_ALIGNMENT, BOOT_ROOT_RECORD_BYTES, ROOT_FLAG_PM_GENESIS,
     };
     use shared::boot_root::{
         BOOT_EXECUTION_CONTEXT_BYTES, BOOT_EXECUTION_CONTEXT_FLAG_SYSTEM_ROOT,
@@ -1720,6 +1720,96 @@ mod tests {
             resident.root_set_digest(),
         )
         .unwrap()
+    }
+
+    struct ExactSourceRelease;
+
+    impl BootSourceReleaseGateway for ExactSourceRelease {
+        fn consume_materialized_boot_source(
+            &mut self,
+            resident: crate::boot_generation_ledger::BootResidentMaterializationReceipt,
+        ) -> Result<BootBundleSourceReleaseReceipt, KernelStatus> {
+            Ok(source_release(resident))
+        }
+
+        fn consume_rolled_back_boot_source(
+            &mut self,
+            rollback: BootGenerationRollbackReceipt,
+        ) -> Result<BootBundleSourceRollbackReceipt, KernelStatus> {
+            Ok(BootBundleSourceRollbackReceipt::new(
+                1,
+                2,
+                rollback.source_lease_epoch(),
+                rollback.generation().raw(),
+                rollback.bundle_digest(),
+                rollback.rollback_digest(),
+            )
+            .unwrap())
+        }
+    }
+
+    struct FixedSourceRelease(BootBundleSourceReleaseReceipt);
+
+    impl BootSourceReleaseGateway for FixedSourceRelease {
+        fn consume_materialized_boot_source(
+            &mut self,
+            _resident: crate::boot_generation_ledger::BootResidentMaterializationReceipt,
+        ) -> Result<BootBundleSourceReleaseReceipt, KernelStatus> {
+            Ok(self.0)
+        }
+
+        fn consume_rolled_back_boot_source(
+            &mut self,
+            _rollback: BootGenerationRollbackReceipt,
+        ) -> Result<BootBundleSourceRollbackReceipt, KernelStatus> {
+            Err(KernelStatus::OperationDenied)
+        }
+    }
+
+    struct FailingSourceRelease;
+
+    impl BootSourceReleaseGateway for FailingSourceRelease {
+        fn consume_materialized_boot_source(
+            &mut self,
+            _resident: crate::boot_generation_ledger::BootResidentMaterializationReceipt,
+        ) -> Result<BootBundleSourceReleaseReceipt, KernelStatus> {
+            Err(KernelStatus::ProviderDead)
+        }
+
+        fn consume_rolled_back_boot_source(
+            &mut self,
+            _rollback: BootGenerationRollbackReceipt,
+        ) -> Result<BootBundleSourceRollbackReceipt, KernelStatus> {
+            Err(KernelStatus::ProviderDead)
+        }
+    }
+
+    struct WrongRollbackSourceRelease;
+
+    impl BootSourceReleaseGateway for WrongRollbackSourceRelease {
+        fn consume_materialized_boot_source(
+            &mut self,
+            _resident: crate::boot_generation_ledger::BootResidentMaterializationReceipt,
+        ) -> Result<BootBundleSourceReleaseReceipt, KernelStatus> {
+            Err(KernelStatus::OperationDenied)
+        }
+
+        fn consume_rolled_back_boot_source(
+            &mut self,
+            rollback: BootGenerationRollbackReceipt,
+        ) -> Result<BootBundleSourceRollbackReceipt, KernelStatus> {
+            let mut digest = rollback.rollback_digest();
+            digest[0] ^= 1;
+            Ok(BootBundleSourceRollbackReceipt::new(
+                1,
+                2,
+                rollback.source_lease_epoch(),
+                rollback.generation().raw(),
+                rollback.bundle_digest(),
+                digest,
+            )
+            .unwrap())
+        }
     }
 
     #[test]
@@ -2775,7 +2865,7 @@ mod tests {
         let source =
             prepare_boot_generation_materialization(semantic, source_lease(&bytes)).unwrap();
         let mut ledger = BootGenerationLedger::new();
-        let transaction = ledger.begin(source).unwrap();
+        let mut transaction = ledger.begin(source).unwrap();
         let mut materializer = materializer::<4, 12>(&transaction).unwrap();
         let mut lifecycle = MaterializerAuth::new(NoopPublication::<2, 8>::new());
         let mut resident = MaterializerPages::new(ResidentCapabilityKey::for_test());
@@ -3022,6 +3112,17 @@ mod tests {
                 [0; 32]
             );
             assert_eq!(handoff.phase(), BootMemoryHandoffPhase::Prepared);
+            let resident_receipt = materializer
+                .commit_resident_receipts(&mut transaction)
+                .unwrap();
+            assert_eq!(resident_receipt.source_lease_epoch(), 4);
+            assert_ne!(resident_receipt.root_set_digest(), [0; 32]);
+            assert_eq!(
+                materializer
+                    .commit_resident_receipts(&mut transaction)
+                    .unwrap(),
+                resident_receipt
+            );
             assert_eq!(
                 materializer.rollback_published_pages(
                     &mut lifecycle,
@@ -3098,6 +3199,29 @@ mod tests {
         assert_eq!(rollback.released_address_spaces(), 2);
         assert_ne!(rollback.rollback_digest(), [0; 32]);
         assert_eq!(materializer.record(0, 0), None);
+        let generation_rollback = rollback.into_generation_rollback(4).unwrap();
+        drop(transaction);
+        assert_eq!(ledger.phase(), BootGenerationPhase::SourceReleasePending);
+        assert_eq!(
+            ledger
+                .abort_materialization_with_source(generation_rollback, &mut FailingSourceRelease,),
+            Err(BootGenerationLedgerError::SourceReleaseRejected(
+                KernelStatus::ProviderDead
+            ))
+        );
+        assert_eq!(ledger.phase(), BootGenerationPhase::SourceReleasePending);
+        assert_eq!(
+            ledger.abort_materialization_with_source(
+                generation_rollback,
+                &mut WrongRollbackSourceRelease,
+            ),
+            Err(BootGenerationLedgerError::WrongSourceLease)
+        );
+        assert_eq!(ledger.phase(), BootGenerationPhase::SourceReleasePending);
+        ledger
+            .abort_materialization_with_source(generation_rollback, &mut ExactSourceRelease)
+            .unwrap();
+        assert_eq!(ledger.phase(), BootGenerationPhase::Empty);
     }
 
     fn capacity_receipt(
@@ -3110,11 +3234,6 @@ mod tests {
             blueprint.bundle_digest,
             source_epoch,
             blueprint.requirements,
-            blueprint.root_count as u64,
-            blueprint.requirements.resident_pages(),
-            blueprint.requirements.resident_pages(),
-            blueprint.requirements.memory_objects,
-            blueprint.root_count + 1,
             [0x31; 32],
         )
         .unwrap()
@@ -3259,10 +3378,10 @@ mod tests {
         let child = root_materialization_receipt(generation, blueprint, 1, 4);
         materialization.record_root_materialized(pm).unwrap();
         materialization.record_root_materialized(child).unwrap();
-        let resident = materialization.complete_resident_materialization().unwrap();
+        materialization.complete_resident_materialization().unwrap();
         drop(materialization);
         ledger
-            .acknowledge_source_release(source_release(resident))
+            .release_pending_source(&mut ExactSourceRelease)
             .unwrap();
 
         let table_snapshot = HandleTable::<1>::new().snapshot_id();
@@ -3332,6 +3451,13 @@ mod tests {
         drop(bytes);
         assert_eq!(ledger.phase(), BootGenerationPhase::SourceReleasePending);
         assert_eq!(ledger.pending_source_release(), Some(resident));
+        assert_eq!(
+            ledger.release_pending_source(&mut FailingSourceRelease),
+            Err(BootGenerationLedgerError::SourceReleaseRejected(
+                KernelStatus::ProviderDead
+            ))
+        );
+        assert_eq!(ledger.pending_source_release(), Some(resident));
         let wrong_release = BootBundleSourceReleaseReceipt::new(
             1,
             2,
@@ -3342,13 +3468,16 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            ledger.acknowledge_source_release(wrong_release),
+            ledger.release_pending_source(&mut FixedSourceRelease(wrong_release)),
             Err(BootGenerationLedgerError::WrongSourceLease)
         );
         assert_eq!(ledger.pending_source_release(), Some(resident));
-        let release = source_release(resident);
-        ledger.acknowledge_source_release(release).unwrap();
-        ledger.acknowledge_source_release(release).unwrap();
+        ledger
+            .release_pending_source(&mut ExactSourceRelease)
+            .unwrap();
+        ledger
+            .release_pending_source(&mut ExactSourceRelease)
+            .unwrap();
         assert_eq!(ledger.phase(), BootGenerationPhase::RootsMaterialized);
         assert_eq!(ledger.pending_source_release(), None);
     }
@@ -3364,16 +3493,13 @@ mod tests {
         let mut ledger = BootGenerationLedger::new();
         let mut materialization = ledger.begin(source).unwrap();
         let generation = materialization.generation();
+        let mut wrong_requirements = blueprint.requirements;
+        wrong_requirements.memory_objects += 1;
         let wrong = BootCapacityReservationReceipt::from_materializer(
             generation,
             blueprint.bundle_digest,
             4,
-            blueprint.requirements,
-            blueprint.root_count as u64,
-            blueprint.requirements.resident_pages(),
-            blueprint.requirements.resident_pages(),
-            blueprint.requirements.memory_objects + 1,
-            blueprint.root_count + 1,
+            wrong_requirements,
             [0x31; 32],
         )
         .unwrap();
@@ -3526,7 +3652,7 @@ mod tests {
         let materialization = ledger.begin(source).unwrap();
         let generation = materialization.generation();
         drop(materialization);
-        let wrong = BootGenerationRollbackReceipt::from_materializer(
+        let wrong = BootGenerationRollbackReceipt::from_test(
             generation,
             blueprint.bundle_digest,
             5,
@@ -3537,7 +3663,7 @@ mod tests {
             ledger.abort_materialization(wrong),
             Err(BootGenerationLedgerError::InvalidRollbackReceipt)
         );
-        let exact = BootGenerationRollbackReceipt::from_materializer(
+        let exact = BootGenerationRollbackReceipt::from_test(
             generation,
             blueprint.bundle_digest,
             4,
@@ -3585,10 +3711,10 @@ mod tests {
         let child = root_materialization_receipt(generation, blueprint, 1, 4);
         materialization.record_root_materialized(pm).unwrap();
         materialization.record_root_materialized(child).unwrap();
-        let resident = materialization.complete_resident_materialization().unwrap();
+        materialization.complete_resident_materialization().unwrap();
         drop(materialization);
         ledger
-            .acknowledge_source_release(source_release(resident))
+            .release_pending_source(&mut ExactSourceRelease)
             .unwrap();
         let table = HandleTable::<1>::new();
         let table_snapshot = table.snapshot_id();

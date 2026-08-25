@@ -483,9 +483,12 @@ SemanticVerified
   -> Active(other root Ready mask) | Unhealthy
 ```
 
-`CapacityReserved` 必须按最终随机 placement 预检页表页、resident backing、每页 attachment、
-Process/Thread/AddressSpace/LaunchAuthority/StartPermit 槽、InitialHandleTable 槽、Endpoint
-对象和审计记录；只统计 bundle bytes 或 mapping 数不构成容量证明。页复制、清零、seal、
+`CapacityReserved` 必须按最终随机 placement 真实持有 Process/Thread/AddressSpace/
+LaunchAuthority/StartPermit、InitialHandleTable、Endpoint、MappingRecord、ResidentPage 与
+VM leaf reservation；`PreparedLeafReservation` 本身就是 exact page-table path/leaf-ledger 的
+线性事实，禁止再补一个无法由 authority 证明的 `page_table_pages` 计数。持久 audit capacity
+属于 AUDIT-1 自己的 authority gate，在其正式接入前不得向 boot capacity receipt 填常量冒充
+已预留。只统计 bundle bytes、mapping 数或 free-count snapshot 均不构成容量证明。页复制、清零、seal、
 PTE 安装、AddressSpace seal、StartPrepare 和初始 grant staging 都发生在未发布 transaction
 内。任一步失败必须逆序撤销 attachment/PTE、scrub/recycle 私有页、D90-finalize 已创建 draft、
 归还全部 reservation，再使 generation slot 推进或退役；不能留下可重试的半物化 root。
@@ -505,8 +508,11 @@ HiveBase 必须把 source release 作为持久、exact-idempotent 操作：幂�
 handoff 返回的 release receipt 与原 lease 的 attempt、physical slot generation、epoch 及联合
 回执四元组完全相等，才原子进入 `RootsMaterialized`。此后 ledger 中保留的 source lease 只是
 provenance，不再拥有 buffer lifetime。不同 release receipt 不能推进状态，同一 receipt 重放
-幂等成功。若 generation 在 pending 阶段回滚，仍必须用 exact rollback/source-release receipt
-关闭 HiveBase 侧租约，不能把丢失 ack 当成 source 仍一定存活或已经一定释放。
+幂等成功。失败回滚与成功 release 必须分型：本地 materializer 完成 journal scrub/D90/
+authority reclaim 后产生绑定 actual cleanup counts 的 `BootGenerationRollbackReceipt`；HiveBase
+再以 `(BootGenerationId, source_lease_epoch, bundle_digest, rollback_digest)` 持久幂等消费
+source，返回独立 `BootBundleSourceRollbackReceipt`。两份回执全等核对后 ledger 才能原子
+清空。不得拿 `root_set_digest` 冒充 rollback digest，也不能在 HiveBase 回执失败时先清 ledger。
 
 root lifecycle 容量是所有 mapping/resident reservation 的前置 barrier。materializer 必须先按
 canonical root index 接管每个 exact Building AddressSpace，再在同一个 lifecycle authority 中
@@ -869,11 +875,17 @@ AddressSpace 原子推进为上述不可见 lifecycle draft；clock unavailable�
 `StartFailed` D90 和 authority close，全部成功后才允许 seal/live page cleanup；D90 completion
 重放是 exact-idempotent，不能重复释放 Process/Thread/Permit。
 
-这些 draft 尚未 staging signed InitialHandlePlan，也没有生成非零 InitialHandleTable snapshot，
-更未铸造逐 root/联合 materialization receipt 或消费 source lease，因此仍不得宣称
-`RootsMaterialized`。后续真正 `RootsMaterialized` 的回滚必须继续先经 D90 撤销 unpublished
-lifecycle draft，再复用同一组 seal/live cleanup primitive，并额外撤销 root receipt/
-source-lease 事实，不能增加第二条页表撤销路径。
+当前 materializer 已把 signed InitialHandlePlan 通过 typed producer graph staging 到每个 exact
+unpublished Process table，并由唯一 trusted receipt bridge 对 object registry、每条 live
+MappingRecord、每页 resident identity/GPA authority fact、backing/content operation、content
+digest/policy/seal、最终 placement/InitialLayoutSeal、完整 lifecycle identity/context 与非零
+InitialHandleTable snapshot 做 canonical 重查。bridge 的所有检查先完成，随后才在
+`BootGenerationMaterialization` 的独占 ledger borrow 内原子记录
+`CapacityReserved -> RootReceiptsComplete -> SourceReleasePending` 并消费 Rust source borrow；
+因此失败不会留下可观察的 ledger 前缀。它仍必须等待 HiveBase release ack 才能宣称
+`RootsMaterialized`。回滚继续先经 D90 撤销 unpublished lifecycle draft，再复用同一组
+seal/live cleanup primitive，最后以 materializer cleanup receipt + HiveBase source rollback
+receipt 联合清账，不能增加第二条页表撤销路径。
 
 handoff 时只移交已经消费完 prepared token 后形成的 compact live facts、namespace high-water、
 layout/resident accounting 和 rollback-closed digest；`MaybeUninit` journal、content write window
@@ -957,8 +969,9 @@ exact bundle/source epoch、role/root-input digest、Process/Thread/AddressSpace
 LaunchAuthority/StartPermit generation、完整 `BoundExecutionContext`、最终 layout digest、
 prepared lifecycle epoch、InitialHandleTable snapshot、resident page/attachment 数和 authority
 materialization digest；
-跨 root 任一 lifecycle 对象复用均拒绝。capacity receipt 必须来自 lifecycle/MM/page/object/
-handle/audit 的联合 reservation，而不是 ledger 按计数自行声称资源存在。
+跨 root 任一 lifecycle 对象复用均拒绝。capacity receipt 必须来自唯一 materializer 已真实
+持有并最终重查的 lifecycle/MM/page/object/handle journal，而不是 ledger 按计数自行声称资源
+存在；AUDIT-1 未接入前不把不存在的 audit reservation 写进该 receipt。
 
 exact source borrow 不进入长期 ledger 类型；`begin` 返回短生命周期
 `BootGenerationMaterialization<'source, 'ledger>`，它独占 non-Clone source 与 ledger mutation

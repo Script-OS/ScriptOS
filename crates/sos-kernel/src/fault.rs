@@ -916,6 +916,10 @@ pub(crate) struct BootResidentPageFact {
 }
 
 impl BootResidentPageFact {
+    pub(crate) const fn identity(self) -> BootResidentPageIdentity {
+        self.identity
+    }
+
     pub(crate) const fn page(self) -> vm::ResolvedResidentPage {
         self.page
     }
@@ -926,6 +930,18 @@ impl BootResidentPageFact {
 
     pub(crate) const fn backing_operation(self) -> u64 {
         self.backing_operation
+    }
+
+    pub(crate) const fn content_operation(self) -> u64 {
+        self.content_operation
+    }
+
+    pub(crate) const fn content_digest(self) -> [u8; 32] {
+        self.content_digest
+    }
+
+    pub(crate) const fn seal_epoch(self) -> u64 {
+        self.seal_epoch
     }
 }
 

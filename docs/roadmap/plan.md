@@ -1194,6 +1194,20 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   `RootsMaterialized` 和 PM handoff。ledger 可在 pending 状态恢复同一联合回执；错误 ack 零修改，
   exact ack 重放幂等。下一切片的真实 materializer bridge 必须逐页核对 actual live facts、拒绝
   零 InitialHandleTable snapshot，并产生这些回执；手工 fixture 仍不能冒充生产闭环。
+- **Progress（2026-08-25，actual resident receipt/source closure bridge）**：唯一
+  `BootRootMaterializer` 现在会在 `InitialHandlesStaged` 后重查完整 object registry、每条 live
+  MappingRecord、每页 canonical identity/ResidentPage/GPA authority fact、backing/content operation、
+  content digest/policy/seal epoch、最终 placement/InitialLayoutSeal、actual Process/Thread/AS/
+  LaunchAuthority/StartPermit/BoundExecutionContext/LifecycleEpoch 与非零 InitialHandleTable snapshot；
+  全部通过后才在 `BootGenerationMaterialization` 的独占 borrow 内原子登记 capacity/root/joint
+  receipts 并消费 source borrow，失败不留下 ledger 前缀。capacity receipt 已删除无法由现有
+  authority 证明的 page-table-page/audit 常量：VM path 由 exact leaf reservation 证明，持久 audit
+  capacity 留给 AUDIT-1。HiveBase 正常 release 只能经 private gateway，失败保持可恢复 pending；
+  generation rollback 则必须先完成 materializer scrub/D90/reclaim，以 actual cleanup receipt
+  铸造 `BootGenerationRollbackReceipt`，再取得独立、绑定 rollback digest 的持久 source rollback
+  receipt，二者核对后才清 ledger。host 证据覆盖 bridge 幂等、source-release 失败/错误 ack、
+  rollback gateway 失败后 pending 不丢失及 exact 重试。下一切片进入 PM-first StartCommit/
+  publication；不得再保留手工 production receipt producer 或 raw ack 路径。
 - **Progress（2026-08-25，boot root lifecycle 容量前置）**：actual root lifecycle capacity
   已进入唯一 `BootRootMaterializer` journal，且成为 mapping/resident/page reservation 的硬前置。
   materializer 先按 canonical root index 接管 exact Building AddressSpace，再由 lifecycle 同时
