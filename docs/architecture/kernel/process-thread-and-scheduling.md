@@ -172,6 +172,14 @@ Endpoint receive readiness、Invocation completion、Process/Thread completion�
 
 `WaitSet` 后续只有在真实网络/GUI/runtime 基准证明反复注册或 bounded wait-many 分片成为主要成本时才重新讨论。即使届时增加持久 multiplexer，也必须复用本节的 WaitSource、sequence、revoke 和 terminal CAS，不能再定义第二套唤醒语义。
 
+单 source 是 SYSTEM service 和普通 runtime 的高频路径，因此 Native ABI v3 在同一
+`wait_control` 中提供 `WaitOne`：target、interest 和 observed sequence 直接使用已保留的
+`a3..a5`，不要求调用方先制造一个只容纳 32 bytes 的 Buffer。它只是单项
+`WaitSpec` 的 canonical inline 编码；进入内核后必须与 `WaitMany` 走同一个
+`WaitCore` prepare/commit 路径，并有 fast/slow 等价测试。2–16 项仍使用不可变
+`BufferHandle`，空集合仍表示 sleep-until；不增加 WaitSet、BufferFactory 或 boot-only
+descriptor object。
+
 #### WAIT-1 当前实现切片：先固定 lost-wake 和 terminal 边界
 
 `sos-kernel::wait::WaitCore` 已经实现一个固定容量的机制内核，并已接入 production
@@ -203,7 +211,7 @@ Thread 放回用户态 Ready。
 
 当前 result 保存在 kernel-owned entry，wake path 从不保存或写入用户 VA；空 specs
 已经表达 sleep-until，ClockEpoch、registration exhaustion、重复 source、stale source
-generation 都有结构化结果。formal `prepare_wait_many` 也已经把 ABI target 接到这条
+generation 都有结构化结果。formal `prepare_wait_control` 也已经把 ABI target 接到这条
 路径上：先用当前 Process 的 BufferHandle Read grant 读取 `count * 32` 的有界前缀，
 按显式 little-endian 解码每条 `WaitSpec`；再对每个 target 重查 local handle 的
 type/generation、grant deadline/revocation，由 exact object interface 解释 Wait right

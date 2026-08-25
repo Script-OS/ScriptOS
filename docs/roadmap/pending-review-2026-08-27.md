@@ -218,3 +218,18 @@ MM例外。Active/Unhealthy generation在M1直到reboot都是terminal，所以so
 宣称ABI已运行而提前扩容或把test ledger接入旧runtime。C3必须按最终MachineGeneration root/endpoint/
 invocation数量一次核算source与registration容量，安装唯一production ledger和StartPermit/lifecycle/
 外部object联合router，随后才能把ABI v3 `BootRootReady`从`UnsupportedOperation`切到真实提交。
+
+## 15. 单 handle wait 使用 ABI v3 inline fast path
+
+直接定稿：C3 PM 必须非轮询等待它已持有的 exact child `StartPermit`，但不为
+一个 32-byte `WaitSpec` 增加 `BootHandleSourceKind`、boot-only Buffer authority 或静态 descriptor
+对象。Native ABI v3 尚未激活，因此直接使用 `wait_control` 中保留的 operation
+4 定义 `WaitOne`：`a3=target RawHandle`、`a4.low32=interests`、`a5=expected sequence`、
+`a4.high32/a6/spec_count=0`。成功结果固定 `user_key=0`、`spec_index=0`。
+
+这是 `WaitMany` 的 canonical 单项 fast path，不是另一套状态机或专用 StartPermit syscall。
+shared decoder、runtime wrapper 和 kernel dispatcher 只负责将 inline 输入投影为一条
+`WaitSpec`，随后必须复用同一 `WaitObjectAccess`/`WaitCore` 的两次 poll、容量预留、
+deadline、freeze 和 terminal-CAS。测试必须证明 WaitOne 与等价的单项 WaitMany
+在 ready、registration、wake 和拒绝路径上一致。多路等待仍使用 BufferHandle；后续普通
+descriptor Buffer 的创建/转移语义仍归 MM/IPC 数据面，不由 boot PM 特例反推。

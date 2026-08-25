@@ -436,6 +436,7 @@ pub enum WaitOperation {
     AtomicWait = 1,
     AtomicWakeOne = 2,
     AtomicWakeN = 3,
+    WaitOne = 4,
 }
 
 impl WaitOperation {
@@ -445,6 +446,7 @@ impl WaitOperation {
             1 => Some(Self::AtomicWait),
             2 => Some(Self::AtomicWakeOne),
             3 => Some(Self::AtomicWakeN),
+            4 => Some(Self::WaitOne),
             _ => None,
         }
     }
@@ -958,6 +960,12 @@ pub enum WaitArguments {
         spec_count: u8,
         spec_buffer: RawHandle,
     },
+    /// Canonical one-handle fast path. `user_key` and `spec_index` are both implicitly zero.
+    One {
+        target: RawHandle,
+        interests: u32,
+        expected: u64,
+    },
     AtomicWait {
         local_va: u64,
         expected: u64,
@@ -1147,6 +1155,18 @@ fn decode_wait_control(words: [u64; 7]) -> Result<DecodedKernelRequest, KernelSt
                 local_va: words[3],
                 maximum_count,
                 width: AtomicWidth::from_raw(words[5]).ok_or(KernelStatus::InvalidDescriptor)?,
+            }
+        }
+        WaitOperation::WaitOne => {
+            if control.spec_count() != 0 || words[4] == 0 || words[4] >> 32 != 0 || words[6] != 0 {
+                return Err(KernelStatus::InvalidDescriptor);
+            }
+            let target = RawHandle::from_raw_unchecked(words[3]);
+            target.decode().ok_or(KernelStatus::InvalidHandle)?;
+            WaitArguments::One {
+                target,
+                interests: words[4] as u32,
+                expected: words[5],
             }
         }
     };
@@ -1625,6 +1645,66 @@ mod tests {
             ),
             Ok(DecodedKernelRequest::WaitControl(_))
         ));
+    }
+
+    #[test]
+    fn request_decoder_accepts_only_the_canonical_inline_wait_one_shape() {
+        let control = WaitControlWord::new(WaitOperation::WaitOne, 0).unwrap();
+        let target = RawHandle::new(7, 3, HandleType::StartPermit).unwrap();
+        let words = TrapRequestWords {
+            words: [control.raw(), 100, 4, target.raw(), 3, 9, 0],
+        };
+        assert_eq!(
+            decode_request(KernelCall::WaitControl as u64, words),
+            Ok(DecodedKernelRequest::WaitControl(WaitControlRequest {
+                control,
+                deadline: AbsoluteDeadline::new(100, 4),
+                arguments: WaitArguments::One {
+                    target,
+                    interests: 3,
+                    expected: 9,
+                },
+            }))
+        );
+
+        for invalid in [
+            TrapRequestWords {
+                words: [
+                    WaitControlWord::new(WaitOperation::WaitOne, 1)
+                        .unwrap()
+                        .raw(),
+                    100,
+                    4,
+                    target.raw(),
+                    3,
+                    9,
+                    0,
+                ],
+            },
+            TrapRequestWords {
+                words: [control.raw(), 100, 4, target.raw(), 0, 9, 0],
+            },
+            TrapRequestWords {
+                words: [control.raw(), 100, 4, target.raw(), 1 << 32, 9, 0],
+            },
+            TrapRequestWords {
+                words: [control.raw(), 100, 4, target.raw(), 3, 9, 1],
+            },
+        ] {
+            assert_eq!(
+                decode_request(KernelCall::WaitControl as u64, invalid),
+                Err(KernelStatus::InvalidDescriptor)
+            );
+        }
+        assert_eq!(
+            decode_request(
+                KernelCall::WaitControl as u64,
+                TrapRequestWords {
+                    words: [control.raw(), 100, 4, 0, 3, 9, 0],
+                }
+            ),
+            Err(KernelStatus::InvalidHandle)
+        );
     }
 
     #[test]

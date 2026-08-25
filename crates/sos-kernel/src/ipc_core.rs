@@ -573,7 +573,7 @@ impl<
 
     /// Endpoint/Invocation wait facet 经同一 IPC gate 解析，再进入唯一 WaitCore。
     /// spec Buffer 仍由 IPC 外的 ObjectAccess 提供。
-    pub fn prepare_wait_many<O: ObjectAccess, const HANDLES: usize>(
+    pub fn prepare_wait_control<O: ObjectAccess, const HANDLES: usize>(
         &mut self,
         table: &HandleTable<HANDLES>,
         external_objects: &O,
@@ -586,7 +586,7 @@ impl<
             invocations: self.invocations,
             external: external_objects,
         };
-        crate::wait::prepare_wait_many(table, &router, self.waits, thread, request, now)
+        crate::wait::prepare_wait_control(table, &router, self.waits, thread, request, now)
     }
 
     pub fn commit_wait(&mut self, wait: WaitId, now: Deadline) -> Result<WaitCommit, KernelStatus> {
@@ -5744,7 +5744,7 @@ mod tests {
         );
         let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
         let WaitStart::Prepared(wait) = ipc
-            .prepare_wait_many(
+            .prepare_wait_control(
                 &provider_table,
                 &buffers,
                 thread,
@@ -5897,7 +5897,7 @@ mod tests {
         );
         let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
         assert_eq!(
-            ipc.prepare_wait_many(
+            ipc.prepare_wait_control(
                 &caller_table,
                 &buffers,
                 thread,
@@ -6057,7 +6057,7 @@ mod tests {
         );
         let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
         let WaitStart::Prepared(wait) = ipc
-            .prepare_wait_many(
+            .prepare_wait_control(
                 &caller_table,
                 &buffers,
                 thread,
@@ -6180,7 +6180,7 @@ mod tests {
         );
         let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
         let WaitStart::Prepared(cancelled) = ipc
-            .prepare_wait_many(
+            .prepare_wait_control(
                 &caller_table,
                 &buffers,
                 thread,
@@ -6207,7 +6207,7 @@ mod tests {
         );
 
         let WaitStart::Prepared(timed) = ipc
-            .prepare_wait_many(
+            .prepare_wait_control(
                 &caller_table,
                 &buffers,
                 thread,

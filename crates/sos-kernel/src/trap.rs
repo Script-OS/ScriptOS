@@ -52,7 +52,7 @@ use shared::{
 use sos_kernel::lifecycle::{
     dispatch_formal_cap_invoke, dispatch_formal_current_execution, FormalExecutionResult,
 };
-use sos_kernel::wait::{prepare_wait_many, WaitCommit, WaitResult, WaitStart};
+use sos_kernel::wait::{prepare_wait_control, WaitCommit, WaitResult, WaitStart};
 
 use crate::console::{ecall_set_timer, ecall_shutdown, halt, putchar, putdec, puthex, putstr};
 use crate::csr;
@@ -569,7 +569,7 @@ fn formal_cap_invoke(cur_thread: usize, cur_process: usize, request: CapInvokeRe
     formal_return(cur_thread, words.words)
 }
 
-/// `wait_control` -> 唯一 WaitCore（`wait::prepare_wait_many` -> prepare ->
+/// `wait_control` -> 唯一 WaitCore（`wait::prepare_wait_control` -> prepare ->
 /// commit）。空 specs + 绝对 deadline = sleep-until（不伪造 waitable
 /// source）；已到期/已 ready 在提交前直接返回；真正 Waiting 的 Thread 由
 /// timer 唤醒路径写回 kernel-owned 结果。
@@ -593,7 +593,7 @@ fn formal_wait_control(
         let waits = unsafe { proc::wait_core() };
         // SAFETY：单 hart trap 临界区。
         let table = unsafe { &proc::process_mut(cur_process).handles };
-        match prepare_wait_many(
+        match prepare_wait_control(
             table,
             // SAFETY：OBJECT_AUTHORITY 与 WaitCore/Process table 不重叠，且由
             // 同一 trap gate 独占。

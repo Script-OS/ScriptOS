@@ -699,7 +699,7 @@ close/reuse 仍按正常 generation 规则。任何初始 handle 只在同一 St
 
 `WaitControlWord`：bits 0..7 是 operation，8..15 是 spec count，16..31 flags=0，
 32..63 reserved=0。operation 为 WaitMany=0、AtomicWait=1、AtomicWakeOne=2、
-AtomicWakeN=3。最大 spec count 是 16。
+AtomicWakeN=3、WaitOne=4。最大 spec count 是 16。
 
 | operation | spec count | `a3` | `a4` | `a5` | `a6` |
 |---|---:|---|---|---|---|
@@ -707,6 +707,13 @@ AtomicWakeN=3。最大 spec count 是 16。
 | AtomicWait | 0 | current local VA | expected value | width=4 或 8 | raw 0 |
 | AtomicWakeOne | 0 | current local VA | 0 | width=4 或 8 | raw 0 |
 | AtomicWakeN | 0 | current local VA | maximum wake count | width=4 或 8 | raw 0 |
+| WaitOne | 0 | target `RawHandle` | low 32 = interests，high 32 = 0 | expected readiness sequence | raw 0 |
+
+`WaitOne` 是单个 typed handle 的 canonical inline fast path；它不是第二套 wait
+状态机。内核将其投影为 `user_key=0`、`spec_index=0` 的单项 `WaitSpec`，然后与
+`WaitMany` 共用完全相同的 source resolve、第一次 poll、registration 预留、第二次
+poll、deadline 与 terminal-CAS。`interests=0`、非法 target、非零 spec count、
+`a4` 高 32 位或非零 `a6` 都必须在任何 registration 之前拒绝。
 
 AtomicWait/Wake 是 ABI 唯一允许提交普通 local VA 的位置。内核立即在当前
 AddressSpace 中解析为 `MemoryObjectId + ObjectGeneration + ByteOffset +
@@ -727,6 +734,7 @@ Wait right。`WaitSourceId` 始终是内核机制身份，不出现在 HandleTab
 PM 通过普通 WaitMany 等待它，不存在 BootGeneration 专用 wait call。
 
 WaitMany 成功时 `a1=user_key`、`a2=observed readiness sequence`、`a3=spec index`。
+WaitOne 成功时 `a1=0`、`a2=observed readiness sequence`、`a3=0`。
 AtomicWait 被唤醒时 `a1..a3=0`；允许 spurious wake，调用方必须重读值。deadline、
 cancel、revoke、provider death 和 readiness 以同一 WaitId terminal CAS 竞争，
 失败状态的 `a1..a3` 仍全部为零。

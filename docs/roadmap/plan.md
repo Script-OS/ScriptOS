@@ -215,6 +215,14 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   production BootGenerationLedger+WaitCore 接线前 formal trap 无副作用拒绝，不伪造
   receipt。同一 revision 预留 StartPermit `CommitEligible|Terminal` wait interests，由
   BOOT-1 的联合 ledger/wait gate 落地。
+- **Progress（2026-08-27，WaitOne inline fast path）**：v3 尚未激活，因此直接把保留的
+  `wait_control operation=4` 固定为 canonical `WaitOne`，不保留此前不存在的旧解释。
+  target/interests/observed sequence 使用 `a3..a5`，spec count、`a4.high32` 与 `a6`
+  必须为零；成功固定返回 user-key/spec-index 0。shared decoder、typed Native client 与
+  production formal dispatcher 只把它投影为单条 WaitSpec，随后复用同一 WaitCore；host
+  证据证明它与单项 Buffer-backed WaitMany 的 ready/register/wake/terminal 语义等价，并在
+  非法 shape、错权和错 interest 时零 registration。C3 PM 因此无需为等待 child
+  StartPermit 增加 boot-only Buffer source 或专用 wait syscall。
 - **Goal**：在 `shared` 中固定 `KernelABIRevision`、`TrapAbiClass`、三类 logical call、`KernelStatus`、typed raw handle、deadline、invoke/wait/current-execution 的有界 wire 类型；同时建立独立 ABI 规格。
 - **Must include**：
   - exact revision 与 fail-closed mismatch；
@@ -425,7 +433,7 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
     到期只保存结果，Waiting 到期才进入 WakeBatch；不同 ClockEpoch 拒绝比较，必须先
     用当前 epoch 终止旧 wait 再重新编程 timer。当前采用对 bounded Thread 表的确定性
     扫描，不提前增加 timer wheel；production timer interrupt/WFI 接线仍未完成。
-  - formal `prepare_wait_many` 已接通 HandleTable/object facet 边界：descriptor 必须是
+  - formal `prepare_wait_control` 已接通 HandleTable/object facet 边界：多项 descriptor 必须是
     当前 Process 中具有有效 Read grant 的 BufferHandle，kernel 只读取
     `count * 32` 的有界前缀并按显式 little-endian `WaitSpec` 解码；每个 target
     都重新查当前 table 的 type/generation，再校验 grant deadline/revocation，最后由
@@ -442,7 +450,7 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
     再次通过；超过 2100 次调度、反复 Process/Thread 槽复用、fault/exit、双
     workspace close-out 均未触发 bind/unbind fail-fast。
   - IpcAuthority 已把 Endpoint/Invocation wait facet 接到同一 host composite：
-    `prepare_wait_many` 从 caller table 解析 typed target 与 spec Buffer，
+    `prepare_wait_control` 从 caller table 解析 inline target 或 typed target/spec Buffer，
     再进入唯一 WaitCore。消费端没有 WaitReceive 的 Endpoint 在 registration 前
     拒绝。阻塞 Receive 融合等于 wait(RequestAvailable) → Receive。
     D90 freeze 经 `declare_exit_with_waits` 终结 bound wait 为 ProcessExiting，

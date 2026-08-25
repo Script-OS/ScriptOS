@@ -788,7 +788,7 @@ impl<const THREADS: usize, const SOURCES: usize, const REGISTRATIONS: usize> Def
     }
 }
 
-/// 把已经通过寄存器级解码的 WaitMany request 解析成内部 source，并完成第一次
+/// 把已经通过寄存器级解码的 WaitOne/WaitMany request 解析成内部 source，并完成第一次
 /// poll/registration prepare。它不会提交 Thread::Waiting；调用者必须在同一个
 /// lifecycle gate 内检查 D90 后再调用 [`WaitCore::commit_wait`]。
 ///
@@ -797,7 +797,7 @@ impl<const THREADS: usize, const SOURCES: usize, const REGISTRATIONS: usize> Def
 /// 不允许在该路径里退化成裸 VA source。
 /// 调用方必须共同持有当前 Process handle gate、object arena gate、wait gate 和
 /// Thread lifecycle gate；SMP 实现不得在这些验证和 registration publish 之间放锁。
-pub fn prepare_wait_many<
+pub fn prepare_wait_control<
     O: WaitObjectAccess,
     const HANDLES: usize,
     const THREADS: usize,
@@ -811,15 +811,43 @@ pub fn prepare_wait_many<
     request: WaitControlRequest,
     now: Deadline,
 ) -> Result<WaitStart, KernelStatus> {
-    if request.control.operation() != WaitOperation::WaitMany {
-        return Err(KernelStatus::UnsupportedOperation);
+    enum Input {
+        Many {
+            spec_count: usize,
+            buffer: RawHandle,
+        },
+        One(WireWaitSpec),
     }
-    let (spec_count, spec_buffer) = match request.arguments {
+
+    let input = match request.arguments {
         WaitArguments::Many {
             spec_count,
             spec_buffer,
-        } if request.control.spec_count() == spec_count => (spec_count as usize, spec_buffer),
+        } if request.control.operation() == WaitOperation::WaitMany
+            && request.control.spec_count() == spec_count =>
+        {
+            Input::Many {
+                spec_count: spec_count as usize,
+                buffer: spec_buffer,
+            }
+        }
+        WaitArguments::One {
+            target,
+            interests,
+            expected,
+        } if request.control.operation() == WaitOperation::WaitOne
+            && request.control.spec_count() == 0 =>
+        {
+            Input::One(WireWaitSpec {
+                target,
+                interests,
+                flags: 0,
+                expected,
+                user_key: 0,
+            })
+        }
         WaitArguments::Many { .. }
+        | WaitArguments::One { .. }
         | WaitArguments::AtomicWait { .. }
         | WaitArguments::AtomicWake { .. } => return Err(KernelStatus::InvalidDescriptor),
     };
@@ -835,6 +863,13 @@ pub fn prepare_wait_many<
             KernelStatus::DeadlineExceeded,
         )));
     }
+    let (spec_count, spec_buffer) = match input {
+        Input::One(wire) => {
+            let spec = resolve_wire_wait_spec(table, objects, wire, deadline)?;
+            return waits.prepare_wait(thread, core::slice::from_ref(&spec), deadline, now);
+        }
+        Input::Many { spec_count, buffer } => (spec_count, buffer),
+    };
     if spec_count == 0 {
         if spec_buffer != RawHandle::INVALID {
             return Err(KernelStatus::InvalidDescriptor);
@@ -869,27 +904,39 @@ pub fn prepare_wait_many<
             return Err(KernelStatus::InvalidDescriptor);
         }
 
-        let parts = wire.target.decode().ok_or(KernelStatus::InvalidHandle)?;
-        let capability = *table.resolve(wire.target, parts.kind, Rights::NONE)?;
-        let target_revocation = objects.current_revocation(capability.object)?;
-        capability
-            .grant
-            .permits(Rights::NONE, deadline, 0, target_revocation)
-            .map_err(map_grant_use_error)?;
-        let source = objects.resolve_wait_source(
-            capability.object,
-            capability.grant.bounds.rights,
-            wire.interests,
-        )?;
-        *resolved = WaitSpec {
-            source,
-            interests: wire.interests,
-            observed_sequence: wire.expected,
-            user_key: wire.user_key,
-        };
+        *resolved = resolve_wire_wait_spec(table, objects, wire, deadline)?;
     }
 
     waits.prepare_wait(thread, &specs[..spec_count], deadline, now)
+}
+
+fn resolve_wire_wait_spec<O: WaitObjectAccess, const HANDLES: usize>(
+    table: &HandleTable<HANDLES>,
+    objects: &O,
+    wire: WireWaitSpec,
+    deadline: Deadline,
+) -> Result<WaitSpec, KernelStatus> {
+    if !wire.is_well_formed() || wire.interests == 0 {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+    let parts = wire.target.decode().ok_or(KernelStatus::InvalidHandle)?;
+    let capability = *table.resolve(wire.target, parts.kind, Rights::NONE)?;
+    let target_revocation = objects.current_revocation(capability.object)?;
+    capability
+        .grant
+        .permits(Rights::NONE, deadline, 0, target_revocation)
+        .map_err(map_grant_use_error)?;
+    let source = objects.resolve_wait_source(
+        capability.object,
+        capability.grant.bounds.rights,
+        wire.interests,
+    )?;
+    Ok(WaitSpec {
+        source,
+        interests: wire.interests,
+        observed_sequence: wire.expected,
+        user_key: wire.user_key,
+    })
 }
 
 fn map_grant_use_error(error: GrantUseError) -> KernelStatus {
@@ -1005,12 +1052,29 @@ mod tests {
         }
     }
 
+    fn wait_one_request(
+        target: RawHandle,
+        interests: u32,
+        expected: u64,
+        deadline: Deadline,
+    ) -> WaitControlRequest {
+        WaitControlRequest {
+            control: WaitControlWord::new(WaitOperation::WaitOne, 0).unwrap(),
+            deadline: AbsoluteDeadline::new(deadline.ticks, deadline.clock_epoch),
+            arguments: WaitArguments::One {
+                target,
+                interests,
+                expected,
+            },
+        }
+    }
+
     fn formal_fixture(
         target_rights: Rights,
         target_revocation: RevocationStamp,
         interests: u32,
         flags: u32,
-    ) -> (HandleTable<4>, FormalObjects, Core, RawHandle) {
+    ) -> (HandleTable<4>, FormalObjects, Core, RawHandle, RawHandle) {
         let mut waits = core();
         let source = waits.create_source().unwrap();
         let buffer_object = object(HandleType::Buffer, 1);
@@ -1052,6 +1116,7 @@ mod tests {
             },
             waits,
             buffer,
+            target,
         )
     }
 
@@ -1086,11 +1151,11 @@ mod tests {
     #[test]
     fn formal_wait_many_resolves_buffer_and_typed_target_before_registration() {
         let stamp = RevocationStamp::new(9, 4);
-        let (table, mut objects, mut core, buffer) = formal_fixture(WAIT_RIGHT, stamp, 1, 0);
+        let (table, mut objects, mut core, buffer, _) = formal_fixture(WAIT_RIGHT, stamp, 1, 0);
         // WaitMany 只读取 count 对应的有界前缀；授权窗口可以比本次数组更大。
         objects.byte_count = 2 * WireWaitSpec::BYTE_LEN;
         let wait = prepared(
-            prepare_wait_many(
+            prepare_wait_control(
                 &table,
                 &objects,
                 &mut core,
@@ -1118,6 +1183,77 @@ mod tests {
     }
 
     #[test]
+    fn inline_wait_one_and_single_spec_wait_many_share_the_same_wait_core_semantics() {
+        let stamp = RevocationStamp::new(9, 4);
+        let (many_table, many_objects, mut many_core, buffer, _) =
+            formal_fixture(WAIT_RIGHT, stamp, 1, 0);
+        let many_wait = prepared(
+            prepare_wait_control(
+                &many_table,
+                &many_objects,
+                &mut many_core,
+                thread(0, 1),
+                wait_request(buffer, 1, Deadline::new(90, 7)),
+                Deadline::new(10, 7),
+            )
+            .unwrap(),
+        );
+        assert_eq!(many_objects.reads.get(), 1);
+        assert_eq!(
+            many_core
+                .commit_wait(many_wait, Deadline::new(11, 7))
+                .unwrap(),
+            WaitCommit::Waiting
+        );
+
+        let (one_table, one_objects, mut one_core, _, target) =
+            formal_fixture(WAIT_RIGHT, stamp, 1, 0);
+        let one_wait = prepared(
+            prepare_wait_control(
+                &one_table,
+                &one_objects,
+                &mut one_core,
+                thread(0, 1),
+                wait_one_request(target, 1, 0, Deadline::new(90, 7)),
+                Deadline::new(10, 7),
+            )
+            .unwrap(),
+        );
+        assert_eq!(one_objects.reads.get(), 0);
+        assert_eq!(
+            one_core
+                .commit_wait(one_wait, Deadline::new(11, 7))
+                .unwrap(),
+            WaitCommit::Waiting
+        );
+
+        assert_eq!(
+            many_core
+                .publish_readiness(many_objects.source, 1)
+                .unwrap()
+                .as_slice(),
+            &[many_wait]
+        );
+        assert_eq!(
+            one_core
+                .publish_readiness(one_objects.source, 1)
+                .unwrap()
+                .as_slice(),
+            &[one_wait]
+        );
+        let many_result = many_core.take_result(many_wait).unwrap();
+        let one_result = one_core.take_result(one_wait).unwrap();
+        assert_eq!(many_result.status, one_result.status);
+        assert_eq!(
+            many_result.readiness_sequence,
+            one_result.readiness_sequence
+        );
+        assert_eq!(many_result.spec_index, one_result.spec_index);
+        assert_eq!(many_result.user_key, 0x55);
+        assert_eq!(one_result.user_key, 0);
+    }
+
+    #[test]
     fn formal_wait_many_rejects_bad_interest_right_or_record_without_partial_attach() {
         let stamp = RevocationStamp::new(9, 4);
         for (rights, interests, flags, expected) in [
@@ -1125,10 +1261,10 @@ mod tests {
             (WAIT_RIGHT, 2, 0, KernelStatus::InvalidDescriptor),
             (WAIT_RIGHT, 1, 1, KernelStatus::InvalidDescriptor),
         ] {
-            let (table, objects, mut core, buffer) =
+            let (table, objects, mut core, buffer, _) =
                 formal_fixture(rights, stamp, interests, flags);
             assert_eq!(
-                prepare_wait_many(
+                prepare_wait_control(
                     &table,
                     &objects,
                     &mut core,
@@ -1143,11 +1279,35 @@ mod tests {
     }
 
     #[test]
+    fn inline_wait_one_rejects_target_policy_before_registration() {
+        let stamp = RevocationStamp::new(9, 4);
+        for (rights, interests, expected) in [
+            (Rights::NONE, 1, KernelStatus::OperationDenied),
+            (WAIT_RIGHT, 2, KernelStatus::InvalidDescriptor),
+        ] {
+            let (table, objects, mut core, _, target) = formal_fixture(rights, stamp, 1, 0);
+            assert_eq!(
+                prepare_wait_control(
+                    &table,
+                    &objects,
+                    &mut core,
+                    thread(0, 1),
+                    wait_one_request(target, interests, 0, Deadline::new(90, 7)),
+                    Deadline::new(10, 7),
+                ),
+                Err(expected)
+            );
+            assert_eq!(objects.reads.get(), 0);
+            assert_eq!(core.registration_count(), 0);
+        }
+    }
+
+    #[test]
     fn expired_wait_is_immediate_and_does_not_read_descriptor() {
         let stamp = RevocationStamp::new(9, 4);
-        let (table, objects, mut core, buffer) = formal_fixture(WAIT_RIGHT, stamp, 1, 0);
+        let (table, objects, mut core, buffer, _) = formal_fixture(WAIT_RIGHT, stamp, 1, 0);
         assert_eq!(
-            prepare_wait_many(
+            prepare_wait_control(
                 &table,
                 &objects,
                 &mut core,
@@ -1166,10 +1326,10 @@ mod tests {
     #[test]
     fn revoked_wait_target_is_denied_before_registration() {
         let issued = RevocationStamp::new(9, 4);
-        let (table, mut objects, mut core, buffer) = formal_fixture(WAIT_RIGHT, issued, 1, 0);
+        let (table, mut objects, mut core, buffer, _) = formal_fixture(WAIT_RIGHT, issued, 1, 0);
         objects.target_revocation = RevocationStamp::new(9, 5);
         assert_eq!(
-            prepare_wait_many(
+            prepare_wait_control(
                 &table,
                 &objects,
                 &mut core,

@@ -469,7 +469,7 @@ reserve/hash-chain/持久化，以及跨 scheduler/MM/device 的实际 resource 
 `BudgetSet` 与 per-origin/provider-policy reservation ledger 已闭合。formal `cap_invoke` 已能把 Endpoint
 Start/Send/Receive 分进同一 IPC gate 并返回 `a0..a3`。host Blocking 融合等于
 InvokeStart → wait(Invocation.Terminal) → TakeResult；阻塞 Receive 等于
-wait(Endpoint.RequestAvailable) → Receive。`prepare_wait_many` 已能解析
+wait(Endpoint.RequestAvailable) → Receive。`prepare_wait_control` 已能解析
 Endpoint/Invocation handle，并支持同一 wait 上的多个 Invocation source；
 wait 的 Cancel/timeout 不 Cancel 仍 Pending 的 invocation。production `wait_control`
 已能把普通 formal wait park 到 Thread，但 Endpoint/Invocation arena 尚未进入该

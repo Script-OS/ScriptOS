@@ -6,8 +6,9 @@
 //! operations must first acquire a shared decoder schema and a typed wrapper here.
 
 use shared::kernel_abi::{
-    decode_request, CapInvokeRequest, CurrentExecutionRequest, DecodedKernelRequest, KernelCall,
-    KernelStatus, TrapRequestWords, WaitArguments, WaitControlRequest,
+    decode_request, AbsoluteDeadline, CapInvokeRequest, CurrentExecutionRequest,
+    DecodedKernelRequest, KernelCall, KernelStatus, RawHandle, TrapRequestWords, WaitArguments,
+    WaitControlRequest, WaitControlWord, WaitOperation,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,6 +48,15 @@ impl TrapCall {
                 spec_buffer,
             } => {
                 words[6] = spec_buffer.raw();
+            }
+            WaitArguments::One {
+                target,
+                interests,
+                expected,
+            } => {
+                words[3] = target.raw();
+                words[4] = u64::from(interests);
+                words[5] = expected;
             }
             WaitArguments::AtomicWait {
                 local_va,
@@ -112,6 +122,25 @@ impl TrapCall {
     pub fn yield_now() -> Self {
         Self::current_execution(CurrentExecutionRequest::Yield)
             .expect("the fixed Yield request is canonical")
+    }
+
+    /// Construct the canonical inline fast path for one typed wait source.
+    pub fn wait_one(
+        target: RawHandle,
+        interests: u32,
+        expected: u64,
+        deadline: AbsoluteDeadline,
+    ) -> Result<Self, KernelStatus> {
+        Self::wait_control(WaitControlRequest {
+            control: WaitControlWord::new(WaitOperation::WaitOne, 0)
+                .expect("WaitOne has the canonical zero spec count"),
+            deadline,
+            arguments: WaitArguments::One {
+                target,
+                interests,
+                expected,
+            },
+        })
     }
 
     pub fn thread_exit(status: u32) -> Self {
@@ -223,10 +252,7 @@ mod tests {
     extern crate std;
 
     use super::*;
-    use shared::kernel_abi::{
-        AbsoluteDeadline, AtomicWidth, CapInvokeControl, HandleType, InvokeMode, OperationId,
-        RawHandle, WaitControlWord, WaitOperation,
-    };
+    use shared::kernel_abi::{AtomicWidth, CapInvokeControl, HandleType, InvokeMode, OperationId};
 
     #[test]
     fn typed_calls_round_trip_through_the_shared_decoder() {
@@ -261,6 +287,21 @@ mod tests {
             ),
             Ok(DecodedKernelRequest::WaitControl(found)) if found == wait
         ));
+        let wait_one_target = RawHandle::new(9, 2, HandleType::StartPermit).unwrap();
+        let wait_one =
+            TrapCall::wait_one(wait_one_target, 3, 7, AbsoluteDeadline::new(250, 5)).unwrap();
+        assert_eq!(
+            decode_request(wait_one.call() as u64, wait_one.words()),
+            Ok(DecodedKernelRequest::WaitControl(WaitControlRequest {
+                control: WaitControlWord::new(WaitOperation::WaitOne, 0).unwrap(),
+                deadline: AbsoluteDeadline::new(250, 5),
+                arguments: WaitArguments::One {
+                    target: wait_one_target,
+                    interests: 3,
+                    expected: 7,
+                },
+            }))
+        );
         assert_eq!(
             decode_request(
                 TrapCall::yield_now().call() as u64,
