@@ -15,7 +15,8 @@ use crate::boot_store::{
     AuthorizedBootControlFlush, AuthorizedBootControlWrite, AuthorizedBootRead,
 };
 use crate::platform::{
-    InterruptProperty, NodeId, PlatformInventory, RangeKind, ResourceKind, ResourceRange,
+    InterruptProperty, InventoryFrozenReceipt, NodeId, PlatformInventory, RangeKind, ResourceKind,
+    ResourceRange,
 };
 use core::cell::UnsafeCell;
 use shared::device_gateway::{
@@ -1436,6 +1437,10 @@ impl<const DEVICES: usize, const LEASES: usize> PhysicalDeviceAuthority<DEVICES,
             .ok_or(DeviceAuthorityError::GenerationRetired)
     }
 
+    fn admits_frozen_inventory(&self, receipt: InventoryFrozenReceipt) -> bool {
+        self.generation_operation_floor == Some(receipt.resource_operation_floor())
+    }
+
     fn preflight_generation_operation_floor(
         &self,
         floor: u64,
@@ -2664,9 +2669,10 @@ fn grant_words(grant: PhysicalDeviceLeaseGrant) -> [u64; 8] {
 /// VS-kernel→HS 私有 gateway 的唯一分发面。`args` 对应 guest a0..a5；workspace
 /// 永远从当前 guest 反查，args 中不存在 workspace 字段。
 pub fn gateway_dispatch(function: u64, args: [u64; 6]) -> [u64; 8] {
-    if !crate::platform::leases_allowed() {
-        return failure(DeviceAuthorityError::WrongState);
-    }
+    let frozen = match crate::platform::frozen_receipt() {
+        Some(receipt) => receipt,
+        None => return failure(DeviceAuthorityError::WrongState),
+    };
     let function = match DeviceGatewayFunction::from_raw(function) {
         Some(function) => function,
         None => return failure(DeviceAuthorityError::InvalidSpec),
@@ -2675,6 +2681,9 @@ pub fn gateway_dispatch(function: u64, args: [u64; 6]) -> [u64; 8] {
         Ok(authority) => authority,
         Err(error) => return failure(error),
     };
+    if !authority.admits_frozen_inventory(frozen) {
+        return failure(DeviceAuthorityError::WrongState);
+    }
     match function {
         DeviceGatewayFunction::PrepareLease => {
             let device = match PhysicalDeviceId::from_packed(args[0]) {

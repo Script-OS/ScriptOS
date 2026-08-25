@@ -6,7 +6,14 @@
 
 #![allow(dead_code)]
 
-use shared::boot_private_handoff::BootInventoryBindingFacts;
+use shared::{
+    boot_bundle::{BootBundleSourceReleaseReceipt, BootBundleSourceRollbackReceipt},
+    boot_private_handoff::{
+        boot_private_handoff_success_receipt_digest, BootInventoryBindingFacts,
+        BootPrivateHandoffParts, BootPrivateHandoffReceiptDigest, HandoffOperation, HandoffOwner,
+        HandoffStatus,
+    },
+};
 
 const FDT_MAGIC: u32 = 0xd00d_feed;
 const FDT_BEGIN_NODE: u32 = 1;
@@ -54,6 +61,7 @@ pub enum InventoryError {
     InvalidHeader,
     Truncated,
     InvalidStructure,
+    GenerationFailed,
     InvalidCells,
     InvalidRange,
     AddressOverflow,
@@ -434,6 +442,10 @@ impl InventoryBoundReceipt {
         self.binding_digest
     }
 
+    pub(crate) const fn facts(self) -> BootInventoryBindingFacts {
+        self.facts
+    }
+
     fn matches_request(self, request: BootGenerationBindingRequest) -> bool {
         self.boot_generation() == request.boot_generation
             && self.boot_attempt() == request.boot_attempt
@@ -445,6 +457,90 @@ impl InventoryBoundReceipt {
             && self.discovered_inventory_digest() == request.discovered_inventory_digest
             && self.resource_operation_floor() == request.resource_operation_floor
     }
+}
+
+/// Exact typed terminal fact consumed by both the formal driver gate and the boot-private
+/// response owner. It is copyable evidence, not mutation authority.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct InventoryFrozenReceipt {
+    bound: InventoryBoundReceipt,
+    source_release: BootBundleSourceReleaseReceipt,
+    source_window_id: u64,
+    source_window_bytes: u64,
+    transition_sequence: u64,
+    response_receipt_digest: BootPrivateHandoffReceiptDigest,
+}
+
+impl InventoryFrozenReceipt {
+    pub(crate) const fn bound(self) -> InventoryBoundReceipt {
+        self.bound
+    }
+
+    pub(crate) const fn source_release(self) -> BootBundleSourceReleaseReceipt {
+        self.source_release
+    }
+
+    pub(crate) const fn source_window_id(self) -> u64 {
+        self.source_window_id
+    }
+
+    pub(crate) const fn source_window_bytes(self) -> u64 {
+        self.source_window_bytes
+    }
+
+    pub(crate) const fn transition_sequence(self) -> u64 {
+        self.transition_sequence
+    }
+
+    pub(crate) const fn resource_operation_floor(self) -> u64 {
+        self.bound.resource_operation_floor()
+    }
+
+    pub(crate) const fn response_receipt_digest(self) -> [u8; 32] {
+        self.response_receipt_digest.bytes()
+    }
+}
+
+/// Exact rollback terminal. It intentionally has no conversion into `InventoryFrozenReceipt` and
+/// can never authorize a normal driver lease.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct InventoryFailedReceipt {
+    bound: InventoryBoundReceipt,
+    source_rollback: BootBundleSourceRollbackReceipt,
+    source_window_id: u64,
+    source_window_bytes: u64,
+    transition_sequence: u64,
+    response_receipt_digest: BootPrivateHandoffReceiptDigest,
+}
+
+impl InventoryFailedReceipt {
+    pub(crate) const fn bound(self) -> InventoryBoundReceipt {
+        self.bound
+    }
+
+    pub(crate) const fn source_rollback(self) -> BootBundleSourceRollbackReceipt {
+        self.source_rollback
+    }
+
+    pub(crate) const fn transition_sequence(self) -> u64 {
+        self.transition_sequence
+    }
+
+    pub(crate) const fn response_receipt_digest(self) -> [u8; 32] {
+        self.response_receipt_digest.bytes()
+    }
+}
+
+#[must_use = "a frozen inventory preflight must commit in the same composite transaction"]
+pub(crate) struct PreparedInventoryFrozen {
+    previous_transition_sequence: u64,
+    receipt: InventoryFrozenReceipt,
+}
+
+#[must_use = "a failed inventory preflight must commit in the same composite transaction"]
+pub(crate) struct PreparedInventoryFailed {
+    previous_transition_sequence: u64,
+    receipt: InventoryFailedReceipt,
 }
 
 impl PlatformInventory {
@@ -830,8 +926,9 @@ enum SlotState {
     Empty,
     Discovered,
     Bound(InventoryBoundReceipt),
-    Frozen,
-    Failed(InventoryError),
+    Frozen(InventoryFrozenReceipt),
+    DiscoveryFailed(InventoryError),
+    GenerationFailed(InventoryFailedReceipt),
 }
 
 #[derive(Clone, Copy)]
@@ -861,18 +958,43 @@ impl InventoryAuthorityState {
     }
 
     fn fail(&mut self, error: InventoryError) {
-        self.state = SlotState::Failed(error);
+        self.state = SlotState::DiscoveryFailed(error);
     }
 
     fn is_visible(&self) -> bool {
         matches!(
             self.state,
-            SlotState::Discovered | SlotState::Bound(_) | SlotState::Frozen
+            SlotState::Discovered | SlotState::Bound(_) | SlotState::Frozen(_)
         )
     }
 
-    fn leases_allowed(&self) -> bool {
-        matches!(self.state, SlotState::Frozen)
+    fn frozen_receipt(&self) -> Option<InventoryFrozenReceipt> {
+        match self.state {
+            SlotState::Frozen(receipt) => Some(receipt),
+            _ => None,
+        }
+    }
+
+    fn terminal_sequence(
+        &self,
+        bound: InventoryBoundReceipt,
+        caller_hart: usize,
+    ) -> Result<u64, InventoryTransitionError> {
+        if caller_hart != self.writer_hart {
+            return Err(InventoryTransitionError::WrongHart);
+        }
+        match self.state {
+            SlotState::Bound(current) if current == bound => self
+                .transition_sequence
+                .checked_add(1)
+                .ok_or(InventoryTransitionError::SequenceExhausted),
+            SlotState::Bound(_) => Err(InventoryTransitionError::Conflict),
+            SlotState::Empty
+            | SlotState::Discovered
+            | SlotState::Frozen(_)
+            | SlotState::DiscoveryFailed(_)
+            | SlotState::GenerationFailed(_) => Err(InventoryTransitionError::WrongState),
+        }
     }
 
     fn bind_boot_generation(
@@ -907,11 +1029,153 @@ impl InventoryAuthorityState {
                 }
                 Ok(receipt)
             }
-            SlotState::Empty | SlotState::Frozen | SlotState::Failed(_) => {
-                Err(InventoryTransitionError::WrongState)
-            }
+            SlotState::Empty
+            | SlotState::Frozen(_)
+            | SlotState::DiscoveryFailed(_)
+            | SlotState::GenerationFailed(_) => Err(InventoryTransitionError::WrongState),
         }
     }
+
+    fn preflight_frozen(
+        &self,
+        bound: InventoryBoundReceipt,
+        source_release: BootBundleSourceReleaseReceipt,
+        response: BootPrivateHandoffParts,
+        caller_hart: usize,
+    ) -> Result<PreparedInventoryFrozen, InventoryTransitionError> {
+        let terminal_sequence = self.terminal_sequence(bound, caller_hart)?;
+        let receipt_digest = validate_terminal_response(
+            bound,
+            response,
+            HandoffOperation::CommitMaterialized,
+            terminal_sequence,
+            source_release.root_set_digest(),
+        )?;
+        if source_release.boot_attempt() != bound.boot_attempt()
+            || source_release.physical_slot_generation() != bound.physical_slot_generation()
+            || source_release.source_lease_epoch() != bound.source_lease_epoch()
+            || source_release.boot_generation() != bound.boot_generation()
+            || source_release.bundle_digest() != bound.bundle_digest()
+        {
+            return Err(InventoryTransitionError::Conflict);
+        }
+        Ok(PreparedInventoryFrozen {
+            previous_transition_sequence: self.transition_sequence,
+            receipt: InventoryFrozenReceipt {
+                bound,
+                source_release,
+                source_window_id: response.source_window_id,
+                source_window_bytes: response.source_window_bytes,
+                transition_sequence: terminal_sequence,
+                response_receipt_digest: receipt_digest,
+            },
+        })
+    }
+
+    fn commit_frozen(&mut self, prepared: PreparedInventoryFrozen) -> InventoryFrozenReceipt {
+        assert_eq!(
+            self.transition_sequence,
+            prepared.previous_transition_sequence
+        );
+        assert_eq!(
+            self.state,
+            SlotState::Bound(prepared.receipt.bound),
+            "inventory terminal preflight fixed the exact bound generation"
+        );
+        assert_eq!(
+            self.transition_sequence.checked_add(1),
+            Some(prepared.receipt.transition_sequence)
+        );
+        self.transition_sequence = prepared.receipt.transition_sequence;
+        self.state = SlotState::Frozen(prepared.receipt);
+        prepared.receipt
+    }
+
+    fn preflight_failed(
+        &self,
+        bound: InventoryBoundReceipt,
+        source_rollback: BootBundleSourceRollbackReceipt,
+        response: BootPrivateHandoffParts,
+        caller_hart: usize,
+    ) -> Result<PreparedInventoryFailed, InventoryTransitionError> {
+        let terminal_sequence = self.terminal_sequence(bound, caller_hart)?;
+        let receipt_digest = validate_terminal_response(
+            bound,
+            response,
+            HandoffOperation::CommitRolledBack,
+            terminal_sequence,
+            source_rollback.rollback_digest(),
+        )?;
+        if source_rollback.boot_attempt() != bound.boot_attempt()
+            || source_rollback.physical_slot_generation() != bound.physical_slot_generation()
+            || source_rollback.source_lease_epoch() != bound.source_lease_epoch()
+            || source_rollback.boot_generation() != bound.boot_generation()
+            || source_rollback.bundle_digest() != bound.bundle_digest()
+        {
+            return Err(InventoryTransitionError::Conflict);
+        }
+        Ok(PreparedInventoryFailed {
+            previous_transition_sequence: self.transition_sequence,
+            receipt: InventoryFailedReceipt {
+                bound,
+                source_rollback,
+                source_window_id: response.source_window_id,
+                source_window_bytes: response.source_window_bytes,
+                transition_sequence: terminal_sequence,
+                response_receipt_digest: receipt_digest,
+            },
+        })
+    }
+
+    fn commit_failed(&mut self, prepared: PreparedInventoryFailed) -> InventoryFailedReceipt {
+        assert_eq!(
+            self.transition_sequence,
+            prepared.previous_transition_sequence
+        );
+        assert_eq!(
+            self.state,
+            SlotState::Bound(prepared.receipt.bound),
+            "inventory rollback preflight fixed the exact bound generation"
+        );
+        assert_eq!(
+            self.transition_sequence.checked_add(1),
+            Some(prepared.receipt.transition_sequence)
+        );
+        self.transition_sequence = prepared.receipt.transition_sequence;
+        self.state = SlotState::GenerationFailed(prepared.receipt);
+        prepared.receipt
+    }
+}
+
+fn validate_terminal_response(
+    bound: InventoryBoundReceipt,
+    response: BootPrivateHandoffParts,
+    operation: HandoffOperation,
+    terminal_sequence: u64,
+    operation_digest: [u8; 32],
+) -> Result<BootPrivateHandoffReceiptDigest, InventoryTransitionError> {
+    let receipt_digest = boot_private_handoff_success_receipt_digest(response)
+        .ok_or(InventoryTransitionError::InvalidRequest)?;
+    if response.owner != HandoffOwner::HiveBase
+        || response.operation != operation
+        || response.status != HandoffStatus::Success
+        || response.boot_generation != bound.boot_generation()
+        || response.boot_attempt != bound.boot_attempt()
+        || response.physical_slot_generation != bound.physical_slot_generation()
+        || response.source_lease_epoch != bound.source_lease_epoch()
+        || response.resource_operation_floor != bound.resource_operation_floor()
+        || response.inventory_transition_sequence != terminal_sequence
+        || response.bundle_digest != bound.bundle_digest()
+        || response.machine_policy_digest != bound.machine_policy_digest()
+        || response.block_resource_digest != bound.block_resource_digest()
+        || response.inventory_digest != bound.discovered_inventory_digest()
+        || response.binding_digest != bound.binding_digest()
+        || response.operation_digest != operation_digest
+        || response.receipt_digest != receipt_digest.bytes()
+    {
+        return Err(InventoryTransitionError::Conflict);
+    }
+    Ok(receipt_digest)
 }
 
 #[derive(Clone, Copy)]
@@ -1810,8 +2074,11 @@ mod runtime {
         if authority.is_visible() {
             return Ok(unsafe { &(*slot).inventory });
         }
-        if let SlotState::Failed(error) = authority.state {
+        if let SlotState::DiscoveryFailed(error) = authority.state {
             return Err(error);
+        }
+        if matches!(authority.state, SlotState::GenerationFailed(_)) {
+            return Err(InventoryError::GenerationFailed);
         }
         let result = read_blob(addr).and_then(parse_dtb);
         match result {
@@ -1836,11 +2103,9 @@ mod runtime {
         slot.authority.is_visible().then_some(&slot.inventory)
     }
 
-    pub fn leases_allowed() -> bool {
-        // C3 will make Bound -> Frozen consume the verified BootGeneration binding and authority
-        // reconciliation receipt. Until then the closed-world gateway must stay fail-closed.
+    pub(crate) fn frozen_receipt() -> Option<InventoryFrozenReceipt> {
         let slot = unsafe { &*INVENTORY.0.get() };
-        slot.authority.leases_allowed()
+        slot.authority.frozen_receipt()
     }
 
     pub(crate) fn bind_boot_generation(
@@ -1857,6 +2122,51 @@ mod runtime {
             actual_inventory_digest,
             crate::context::this_hart(),
         )
+    }
+
+    pub(crate) fn terminal_sequence(
+        bound: InventoryBoundReceipt,
+    ) -> Result<u64, InventoryTransitionError> {
+        let slot = INVENTORY.0.get();
+        let authority = unsafe { &mut (*slot).authority };
+        authority.terminal_sequence(bound, crate::context::this_hart())
+    }
+
+    pub(crate) fn preflight_frozen(
+        bound: InventoryBoundReceipt,
+        source_release: BootBundleSourceReleaseReceipt,
+        response: BootPrivateHandoffParts,
+    ) -> Result<PreparedInventoryFrozen, InventoryTransitionError> {
+        let slot = INVENTORY.0.get();
+        let authority = unsafe { &mut (*slot).authority };
+        authority.preflight_frozen(bound, source_release, response, crate::context::this_hart())
+    }
+
+    pub(crate) fn commit_frozen(prepared: PreparedInventoryFrozen) -> InventoryFrozenReceipt {
+        let slot = INVENTORY.0.get();
+        let authority = unsafe { &mut (*slot).authority };
+        authority.commit_frozen(prepared)
+    }
+
+    pub(crate) fn preflight_failed(
+        bound: InventoryBoundReceipt,
+        source_rollback: BootBundleSourceRollbackReceipt,
+        response: BootPrivateHandoffParts,
+    ) -> Result<PreparedInventoryFailed, InventoryTransitionError> {
+        let slot = INVENTORY.0.get();
+        let authority = unsafe { &mut (*slot).authority };
+        authority.preflight_failed(
+            bound,
+            source_rollback,
+            response,
+            crate::context::this_hart(),
+        )
+    }
+
+    pub(crate) fn commit_failed(prepared: PreparedInventoryFailed) -> InventoryFailedReceipt {
+        let slot = INVENTORY.0.get();
+        let authority = unsafe { &mut (*slot).authority };
+        authority.commit_failed(prepared)
     }
 
     fn read_blob(addr: usize) -> Result<&'static [u8], InventoryError> {
@@ -1878,10 +2188,13 @@ mod runtime {
 }
 
 #[cfg(target_arch = "riscv64")]
-pub use runtime::{discover_from_ptr, leases_allowed};
+pub use runtime::discover_from_ptr;
 
 #[cfg(target_arch = "riscv64")]
-pub(crate) use runtime::bind_boot_generation;
+pub(crate) use runtime::{
+    bind_boot_generation, commit_failed, commit_frozen, frozen_receipt, preflight_failed,
+    preflight_frozen, terminal_sequence,
+};
 
 #[cfg(test)]
 mod tests {
@@ -2482,6 +2795,74 @@ mod tests {
         .unwrap()
     }
 
+    fn terminal_response(
+        bound: InventoryBoundReceipt,
+        operation: HandoffOperation,
+        operation_digest: [u8; 32],
+        terminal_sequence: u64,
+    ) -> BootPrivateHandoffParts {
+        let mut response = BootPrivateHandoffParts {
+            owner: HandoffOwner::HiveBase,
+            operation,
+            status: HandoffStatus::Success,
+            sequence: 23,
+            correlation_digest: [24; 32],
+            boot_attempt: bound.boot_attempt(),
+            physical_slot_generation: bound.physical_slot_generation(),
+            source_lease_epoch: bound.source_lease_epoch(),
+            bundle_bytes: 4096,
+            generation_sequence: 25,
+            trust_policy_epoch: 26,
+            source_window_id: 27,
+            source_window_bytes: 2 * 1024 * 1024,
+            boot_generation: bound.boot_generation(),
+            resource_operation_floor: bound.resource_operation_floor(),
+            inventory_transition_sequence: terminal_sequence,
+            bundle_digest: bound.bundle_digest(),
+            machine_policy_digest: bound.machine_policy_digest(),
+            block_resource_digest: bound.block_resource_digest(),
+            inventory_digest: bound.discovered_inventory_digest(),
+            binding_digest: bound.binding_digest(),
+            operation_digest,
+            receipt_digest: [0; 32],
+            failure_reason: 0,
+        };
+        response.receipt_digest = boot_private_handoff_success_receipt_digest(response)
+            .unwrap()
+            .bytes();
+        response
+    }
+
+    fn source_release(
+        bound: InventoryBoundReceipt,
+        root_set_digest: [u8; 32],
+    ) -> BootBundleSourceReleaseReceipt {
+        BootBundleSourceReleaseReceipt::new(
+            bound.boot_attempt(),
+            bound.physical_slot_generation(),
+            bound.source_lease_epoch(),
+            bound.boot_generation(),
+            bound.bundle_digest(),
+            root_set_digest,
+        )
+        .unwrap()
+    }
+
+    fn source_rollback(
+        bound: InventoryBoundReceipt,
+        rollback_digest: [u8; 32],
+    ) -> BootBundleSourceRollbackReceipt {
+        BootBundleSourceRollbackReceipt::new(
+            bound.boot_attempt(),
+            bound.physical_slot_generation(),
+            bound.source_lease_epoch(),
+            bound.boot_generation(),
+            bound.bundle_digest(),
+            rollback_digest,
+        )
+        .unwrap()
+    }
+
     #[test]
     fn inventory_binding_transition_is_single_authority_and_exactly_idempotent() {
         let inventory = parse_dtb(&qemu_like_fixture()).unwrap();
@@ -2569,14 +2950,32 @@ mod tests {
         let inventory_digest = inventory.canonical_digest();
 
         let mut frozen = InventoryAuthorityState::empty();
-        frozen.state = SlotState::Frozen;
+        frozen.record_discovered(4).unwrap();
+        let bound = frozen
+            .bind_boot_generation(request, inventory_digest, 4)
+            .unwrap();
+        let root_set_digest = [31; 32];
+        let prepared = frozen
+            .preflight_frozen(
+                bound,
+                source_release(bound, root_set_digest),
+                terminal_response(
+                    bound,
+                    HandoffOperation::CommitMaterialized,
+                    root_set_digest,
+                    3,
+                ),
+                4,
+            )
+            .unwrap();
+        frozen.commit_frozen(prepared);
         assert_eq!(
             frozen.bind_boot_generation(request, inventory_digest, 4),
             Err(InventoryTransitionError::WrongState)
         );
 
         let mut failed = InventoryAuthorityState::empty();
-        failed.state = SlotState::Failed(InventoryError::InvalidStructure);
+        failed.state = SlotState::DiscoveryFailed(InventoryError::InvalidStructure);
         assert_eq!(
             failed.bind_boot_generation(request, inventory_digest, 4),
             Err(InventoryTransitionError::WrongState)
@@ -2589,6 +2988,101 @@ mod tests {
             exhausted.bind_boot_generation(request, inventory_digest, 4),
             Err(InventoryTransitionError::SequenceExhausted)
         );
+    }
+
+    #[test]
+    fn inventory_terminal_receipts_are_typed_exact_and_mutually_exclusive() {
+        let inventory = parse_dtb(&qemu_like_fixture()).unwrap();
+        let request = binding_request(&inventory);
+        let inventory_digest = inventory.canonical_digest();
+        let mut frozen = InventoryAuthorityState::empty();
+        frozen.record_discovered(4).unwrap();
+        let bound = frozen
+            .bind_boot_generation(request, inventory_digest, 4)
+            .unwrap();
+        let root_set_digest = [32; 32];
+        let response = terminal_response(
+            bound,
+            HandoffOperation::CommitMaterialized,
+            root_set_digest,
+            3,
+        );
+        let prepared = frozen
+            .preflight_frozen(bound, source_release(bound, root_set_digest), response, 4)
+            .unwrap();
+        let receipt = frozen.commit_frozen(prepared);
+        assert_eq!(frozen.frozen_receipt(), Some(receipt));
+        assert_eq!(receipt.transition_sequence(), 3);
+        assert_eq!(receipt.source_window_id(), 27);
+        assert_ne!(receipt.response_receipt_digest(), [0; 32]);
+        assert_eq!(receipt.source_release().root_set_digest(), root_set_digest);
+
+        let mut failed = InventoryAuthorityState::empty();
+        failed.record_discovered(4).unwrap();
+        let bound = failed
+            .bind_boot_generation(request, inventory_digest, 4)
+            .unwrap();
+        let rollback_digest = [33; 32];
+        let response = terminal_response(
+            bound,
+            HandoffOperation::CommitRolledBack,
+            rollback_digest,
+            3,
+        );
+        let prepared = failed
+            .preflight_failed(bound, source_rollback(bound, rollback_digest), response, 4)
+            .unwrap();
+        let receipt = failed.commit_failed(prepared);
+        assert_eq!(receipt.transition_sequence(), 3);
+        assert_eq!(receipt.source_rollback().rollback_digest(), rollback_digest);
+        assert_eq!(failed.frozen_receipt(), None);
+        assert!(matches!(failed.state, SlotState::GenerationFailed(_)));
+    }
+
+    #[test]
+    fn terminal_preflight_rejects_wrong_hart_stale_sequence_and_response_substitution() {
+        let inventory = parse_dtb(&qemu_like_fixture()).unwrap();
+        let request = binding_request(&inventory);
+        let inventory_digest = inventory.canonical_digest();
+        let mut authority = InventoryAuthorityState::empty();
+        authority.record_discovered(4).unwrap();
+        let bound = authority
+            .bind_boot_generation(request, inventory_digest, 4)
+            .unwrap();
+        let root_set_digest = [34; 32];
+        let release = source_release(bound, root_set_digest);
+        let response = terminal_response(
+            bound,
+            HandoffOperation::CommitMaterialized,
+            root_set_digest,
+            3,
+        );
+        assert!(matches!(
+            authority.preflight_frozen(bound, release, response, 5),
+            Err(InventoryTransitionError::WrongHart)
+        ));
+
+        let stale = terminal_response(
+            bound,
+            HandoffOperation::CommitMaterialized,
+            root_set_digest,
+            2,
+        );
+        assert!(matches!(
+            authority.preflight_frozen(bound, release, stale, 4),
+            Err(InventoryTransitionError::Conflict)
+        ));
+
+        let mut substituted = response;
+        substituted.binding_digest[0] ^= 1;
+        substituted.receipt_digest = boot_private_handoff_success_receipt_digest(substituted)
+            .unwrap()
+            .bytes();
+        assert!(matches!(
+            authority.preflight_frozen(bound, release, substituted, 4),
+            Err(InventoryTransitionError::Conflict)
+        ));
+        assert!(matches!(authority.state, SlotState::Bound(_)));
     }
 
     #[test]

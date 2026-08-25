@@ -1181,7 +1181,7 @@ mod tests {
             BootGenerationLedger, BootGenerationLedgerError, BootGenerationMaterialization,
             BootGenerationPhase, BootGenerationRollbackReceipt, BootGenerationUnhealthyReason,
             BootPmHandoffReceipt, BootRootMaterializationReceipt, BootRootReadyFailureReceipt,
-            BootRootReadyReceipt, BootSourceReleaseGateway,
+            BootRootReadyReceipt,
         },
         boot_layout::{
             prepare_boot_root_layout, BootLayoutDomain, BootLayoutEntropyDecision,
@@ -1194,7 +1194,9 @@ mod tests {
             BootMonotonicSource, BootResidentGateway, BootRootMaterializer, BootScrubRequest,
         },
         boot_memory_handoff::{BootMemoryHandoffAuthority, BootMemoryHandoffPhase},
-        boot_private_handoff::BootInventoryBoundReceipt,
+        boot_private_handoff::{
+            BootInventoryBoundReceipt, BootInventoryFailedReceipt, BootInventoryFrozenReceipt,
+        },
         capability::{HandleTable, ObjectAccess, ObjectRef, MAX_HANDLES_PER_PROCESS},
         endpoint::{EndpointArena, EndpointAuthority, PublicationPermitArena},
         fault::{
@@ -1757,94 +1759,34 @@ mod tests {
         .unwrap()
     }
 
-    struct ExactSourceRelease;
-
-    impl BootSourceReleaseGateway for ExactSourceRelease {
-        fn consume_materialized_boot_source(
-            &mut self,
-            resident: crate::boot_generation_ledger::BootResidentMaterializationReceipt,
-        ) -> Result<BootBundleSourceReleaseReceipt, KernelStatus> {
-            Ok(source_release(resident))
-        }
-
-        fn consume_rolled_back_boot_source(
-            &mut self,
-            rollback: BootGenerationRollbackReceipt,
-        ) -> Result<BootBundleSourceRollbackReceipt, KernelStatus> {
-            Ok(BootBundleSourceRollbackReceipt::new(
-                1,
-                2,
-                rollback.source_lease_epoch(),
-                rollback.generation().raw(),
-                rollback.bundle_digest(),
-                rollback.rollback_digest(),
-            )
-            .unwrap())
-        }
+    fn exact_inventory_frozen(ledger: &BootGenerationLedger) -> BootInventoryFrozenReceipt {
+        let resident = ledger.pending_source_release().unwrap();
+        let bound = ledger.inventory_bound_receipt().unwrap();
+        BootInventoryFrozenReceipt::from_test(bound, source_release(resident)).unwrap()
     }
 
-    struct FixedSourceRelease(BootBundleSourceReleaseReceipt);
-
-    impl BootSourceReleaseGateway for FixedSourceRelease {
-        fn consume_materialized_boot_source(
-            &mut self,
-            _resident: crate::boot_generation_ledger::BootResidentMaterializationReceipt,
-        ) -> Result<BootBundleSourceReleaseReceipt, KernelStatus> {
-            Ok(self.0)
-        }
-
-        fn consume_rolled_back_boot_source(
-            &mut self,
-            _rollback: BootGenerationRollbackReceipt,
-        ) -> Result<BootBundleSourceRollbackReceipt, KernelStatus> {
-            Err(KernelStatus::OperationDenied)
-        }
+    fn acknowledge_exact_source(
+        ledger: &mut BootGenerationLedger,
+    ) -> Result<(), BootGenerationLedgerError> {
+        let receipt = exact_inventory_frozen(ledger);
+        ledger.acknowledge_inventory_frozen(receipt)
     }
 
-    struct FailingSourceRelease;
-
-    impl BootSourceReleaseGateway for FailingSourceRelease {
-        fn consume_materialized_boot_source(
-            &mut self,
-            _resident: crate::boot_generation_ledger::BootResidentMaterializationReceipt,
-        ) -> Result<BootBundleSourceReleaseReceipt, KernelStatus> {
-            Err(KernelStatus::ProviderDead)
-        }
-
-        fn consume_rolled_back_boot_source(
-            &mut self,
-            _rollback: BootGenerationRollbackReceipt,
-        ) -> Result<BootBundleSourceRollbackReceipt, KernelStatus> {
-            Err(KernelStatus::ProviderDead)
-        }
-    }
-
-    struct WrongRollbackSourceRelease;
-
-    impl BootSourceReleaseGateway for WrongRollbackSourceRelease {
-        fn consume_materialized_boot_source(
-            &mut self,
-            _resident: crate::boot_generation_ledger::BootResidentMaterializationReceipt,
-        ) -> Result<BootBundleSourceReleaseReceipt, KernelStatus> {
-            Err(KernelStatus::OperationDenied)
-        }
-
-        fn consume_rolled_back_boot_source(
-            &mut self,
-            rollback: BootGenerationRollbackReceipt,
-        ) -> Result<BootBundleSourceRollbackReceipt, KernelStatus> {
-            let mut digest = rollback.rollback_digest();
-            digest[0] ^= 1;
-            Ok(BootBundleSourceRollbackReceipt::new(
-                1,
-                2,
-                rollback.source_lease_epoch(),
-                rollback.generation().raw(),
-                rollback.bundle_digest(),
-                digest,
-            )
-            .unwrap())
-        }
+    fn inventory_failed(
+        ledger: &BootGenerationLedger,
+        rollback: BootGenerationRollbackReceipt,
+    ) -> BootInventoryFailedReceipt {
+        let bound = ledger.inventory_bound_receipt().unwrap();
+        let source = BootBundleSourceRollbackReceipt::new(
+            1,
+            2,
+            rollback.source_lease_epoch(),
+            rollback.generation().raw(),
+            rollback.bundle_digest(),
+            rollback.rollback_digest(),
+        )
+        .unwrap();
+        BootInventoryFailedReceipt::from_test(bound, source).unwrap()
     }
 
     #[test]
@@ -2588,9 +2530,7 @@ mod tests {
             .unwrap();
         drop(transaction);
         assert_eq!(ledger.phase(), BootGenerationPhase::SourceReleasePending);
-        ledger
-            .release_pending_source(&mut ExactSourceRelease)
-            .unwrap();
+        acknowledge_exact_source(&mut ledger).unwrap();
         assert_eq!(ledger.phase(), BootGenerationPhase::RootsMaterialized);
         assert_eq!(
             endpoint_authority.publication(endpoint),
@@ -2687,9 +2627,7 @@ mod tests {
             .commit_resident_receipts(&mut transaction)
             .unwrap();
         drop(transaction);
-        ledger
-            .release_pending_source(&mut ExactSourceRelease)
-            .unwrap();
+        acknowledge_exact_source(&mut ledger).unwrap();
 
         let pm_fact = materializer
             .start_pm(
@@ -2893,9 +2831,7 @@ mod tests {
             .commit_resident_receipts(&mut transaction)
             .unwrap();
         drop(transaction);
-        ledger
-            .release_pending_source(&mut ExactSourceRelease)
-            .unwrap();
+        acknowledge_exact_source(&mut ledger).unwrap();
         materializer
             .start_pm(
                 &mut ledger,
@@ -3006,9 +2942,7 @@ mod tests {
             .commit_resident_receipts(&mut transaction)
             .unwrap();
         drop(transaction);
-        ledger
-            .release_pending_source(&mut ExactSourceRelease)
-            .unwrap();
+        acknowledge_exact_source(&mut ledger).unwrap();
 
         assert_eq!(
             materializer.start_pm(
@@ -3902,24 +3836,30 @@ mod tests {
         let generation_rollback = rollback.into_generation_rollback(4).unwrap();
         drop(transaction);
         assert_eq!(ledger.phase(), BootGenerationPhase::SourceReleasePending);
-        assert_eq!(
-            ledger
-                .abort_materialization_with_source(generation_rollback, &mut FailingSourceRelease,),
-            Err(BootGenerationLedgerError::SourceReleaseRejected(
-                KernelStatus::ProviderDead
-            ))
-        );
+        // No terminal response means no ledger mutation; transport failure is outside this
+        // authority and the exact pending key remains recoverable.
         assert_eq!(ledger.phase(), BootGenerationPhase::SourceReleasePending);
+        let bound = ledger.inventory_bound_receipt().unwrap();
+        let mut wrong_digest = generation_rollback.rollback_digest();
+        wrong_digest[0] ^= 1;
+        let wrong_source = BootBundleSourceRollbackReceipt::new(
+            1,
+            2,
+            generation_rollback.source_lease_epoch(),
+            generation_rollback.generation().raw(),
+            generation_rollback.bundle_digest(),
+            wrong_digest,
+        )
+        .unwrap();
+        let wrong = BootInventoryFailedReceipt::from_test(bound, wrong_source).unwrap();
         assert_eq!(
-            ledger.abort_materialization_with_source(
-                generation_rollback,
-                &mut WrongRollbackSourceRelease,
-            ),
+            ledger.acknowledge_inventory_failed(generation_rollback, wrong),
             Err(BootGenerationLedgerError::WrongSourceLease)
         );
         assert_eq!(ledger.phase(), BootGenerationPhase::SourceReleasePending);
+        let failed = inventory_failed(&ledger, generation_rollback);
         ledger
-            .abort_materialization_with_source(generation_rollback, &mut ExactSourceRelease)
+            .acknowledge_inventory_failed(generation_rollback, failed)
             .unwrap();
         assert_eq!(ledger.phase(), BootGenerationPhase::Empty);
     }
@@ -4135,9 +4075,7 @@ mod tests {
         materialization.record_root_materialized(child).unwrap();
         materialization.complete_resident_materialization().unwrap();
         drop(materialization);
-        ledger
-            .release_pending_source(&mut ExactSourceRelease)
-            .unwrap();
+        acknowledge_exact_source(&mut ledger).unwrap();
 
         let table_snapshot = HandleTable::<1>::new().snapshot_id();
         let mut roots = [None; MAX_BOOT_ROOTS];
@@ -4207,12 +4145,7 @@ mod tests {
         drop(bytes);
         assert_eq!(ledger.phase(), BootGenerationPhase::SourceReleasePending);
         assert_eq!(ledger.pending_source_release(), Some(resident));
-        assert_eq!(
-            ledger.release_pending_source(&mut FailingSourceRelease),
-            Err(BootGenerationLedgerError::SourceReleaseRejected(
-                KernelStatus::ProviderDead
-            ))
-        );
+        // A failed ecall supplies no typed terminal receipt, so the ledger simply remains pending.
         assert_eq!(ledger.pending_source_release(), Some(resident));
         let wrong_release = BootBundleSourceReleaseReceipt::new(
             1,
@@ -4223,17 +4156,19 @@ mod tests {
             [0xE1; 32],
         )
         .unwrap();
+        let wrong_frozen = BootInventoryFrozenReceipt::from_test(
+            ledger.inventory_bound_receipt().unwrap(),
+            wrong_release,
+        )
+        .unwrap();
         assert_eq!(
-            ledger.release_pending_source(&mut FixedSourceRelease(wrong_release)),
+            ledger.acknowledge_inventory_frozen(wrong_frozen),
             Err(BootGenerationLedgerError::WrongSourceLease)
         );
         assert_eq!(ledger.pending_source_release(), Some(resident));
-        ledger
-            .release_pending_source(&mut ExactSourceRelease)
-            .unwrap();
-        ledger
-            .release_pending_source(&mut ExactSourceRelease)
-            .unwrap();
+        let frozen = exact_inventory_frozen(&ledger);
+        ledger.acknowledge_inventory_frozen(frozen).unwrap();
+        ledger.acknowledge_inventory_frozen(frozen).unwrap();
         assert_eq!(ledger.phase(), BootGenerationPhase::RootsMaterialized);
         assert_eq!(ledger.pending_source_release(), None);
     }
@@ -4406,7 +4341,8 @@ mod tests {
             prepare_boot_generation_materialization(semantic, source_lease(&bytes)).unwrap();
         let blueprint = source.blueprint();
         let mut ledger = BootGenerationLedger::new();
-        let materialization = ledger.begin(source).unwrap();
+        let mut materialization = ledger.begin(source).unwrap();
+        bind_test_inventory(&mut materialization);
         let generation = materialization.generation();
         drop(materialization);
         let wrong = BootGenerationRollbackReceipt::from_test(
@@ -4416,10 +4352,6 @@ mod tests {
             [0x81; 32],
         )
         .unwrap();
-        assert_eq!(
-            ledger.abort_materialization(wrong),
-            Err(BootGenerationLedgerError::InvalidRollbackReceipt)
-        );
         let exact = BootGenerationRollbackReceipt::from_test(
             generation,
             blueprint.bundle_digest,
@@ -4427,8 +4359,13 @@ mod tests {
             [0x82; 32],
         )
         .unwrap();
-        ledger.abort_materialization(exact).unwrap();
-        ledger.abort_materialization(exact).unwrap();
+        let failed = inventory_failed(&ledger, exact);
+        assert_eq!(
+            ledger.acknowledge_inventory_failed(wrong, failed),
+            Err(BootGenerationLedgerError::InvalidRollbackReceipt)
+        );
+        ledger.acknowledge_inventory_failed(exact, failed).unwrap();
+        ledger.acknowledge_inventory_failed(exact, failed).unwrap();
         assert_eq!(ledger.phase(), BootGenerationPhase::Empty);
 
         let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
@@ -4471,9 +4408,7 @@ mod tests {
         materialization.record_root_materialized(child).unwrap();
         materialization.complete_resident_materialization().unwrap();
         drop(materialization);
-        ledger
-            .release_pending_source(&mut ExactSourceRelease)
-            .unwrap();
+        acknowledge_exact_source(&mut ledger).unwrap();
         let table = HandleTable::<1>::new();
         let table_snapshot = table.snapshot_id();
         let mut roots = [None; MAX_BOOT_ROOTS];

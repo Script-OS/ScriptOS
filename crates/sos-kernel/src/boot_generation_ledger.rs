@@ -5,10 +5,8 @@
 //! type here is decoded from Native ABI or IPC, and none of the receipts is a capability.
 
 use shared::{
-    boot_bundle::{
-        BootBundleSourceReleaseReceipt, BootBundleSourceRollbackReceipt, MAX_BOOT_ROOTS,
-    },
-    kernel_abi::{HandleType, KernelStatus},
+    boot_bundle::{BootBundleSourceRollbackReceipt, MAX_BOOT_ROOTS},
+    kernel_abi::HandleType,
 };
 
 use crate::{
@@ -17,7 +15,9 @@ use crate::{
         BootInitialHandleGrantApproval, BootRootBlueprint, BootRootMaterializationSource,
     },
     boot_memory_handoff::{BootMemoryHandoffCommitFact, PreparedBootMemoryHandoffCommit},
-    boot_private_handoff::BootInventoryBoundReceipt,
+    boot_private_handoff::{
+        BootInventoryBoundReceipt, BootInventoryFailedReceipt, BootInventoryFrozenReceipt,
+    },
     capability::{HandleTableSnapshotId, ObjectRef},
     lifecycle::{
         AddressSpaceId, BootGenerationId, BoundExecutionContext, ExecutionSubject, LifecycleEpoch,
@@ -62,7 +62,6 @@ pub enum BootGenerationLedgerError {
     InvalidRootReceipt,
     DuplicateRootReceipt,
     ResidentReceiptMissing,
-    SourceReleaseRejected(KernelStatus),
     InvalidPmHandoff,
     WrongCoordinator,
     RootAlreadyStarted,
@@ -112,22 +111,6 @@ impl BootCapacityReservationReceipt {
             reservation_digest,
         })
     }
-}
-
-/// Private HiveBase boundary for closing the exact protected boot source. Implementations must
-/// durably consume either `(generation, source epoch, bundle, root-set digest)` on success or the
-/// corresponding tuple with `rollback digest` after local cleanup, return the same receipt for an
-/// equal retry, and reject a conflicting retry without changing the lease.
-pub(crate) trait BootSourceReleaseGateway {
-    fn consume_materialized_boot_source(
-        &mut self,
-        resident: BootResidentMaterializationReceipt,
-    ) -> Result<BootBundleSourceReleaseReceipt, KernelStatus>;
-
-    fn consume_rolled_back_boot_source(
-        &mut self,
-        rollback: BootGenerationRollbackReceipt,
-    ) -> Result<BootBundleSourceRollbackReceipt, KernelStatus>;
 }
 
 /// Opaque evidence for one fully Wired, still-unpublished root.
@@ -665,8 +648,9 @@ pub struct BootGenerationLedger {
     capacity: Option<BootCapacityReservationReceipt>,
     roots: [Option<BootRootMaterializationReceipt>; MAX_BOOT_ROOTS],
     resident_receipt: Option<BootResidentMaterializationReceipt>,
-    source_release: Option<BootBundleSourceReleaseReceipt>,
+    inventory_frozen: Option<BootInventoryFrozenReceipt>,
     last_source_rollback_receipt: Option<BootBundleSourceRollbackReceipt>,
+    last_inventory_failed_receipt: Option<BootInventoryFailedReceipt>,
     pm_handoff: Option<BootPmHandoffReceipt>,
     mm_handoff_fact: Option<BootMemoryHandoffCommitFact>,
     mm_handoff_digest: [u8; 32],
@@ -695,8 +679,9 @@ impl BootGenerationLedger {
             capacity: None,
             roots: [None; MAX_BOOT_ROOTS],
             resident_receipt: None,
-            source_release: None,
+            inventory_frozen: None,
             last_source_rollback_receipt: None,
+            last_inventory_failed_receipt: None,
             pm_handoff: None,
             mm_handoff_fact: None,
             mm_handoff_digest: [0; 32],
@@ -997,40 +982,25 @@ impl BootGenerationLedger {
         }
     }
 
-    /// Deliver or redeliver the durable joint receipt through the only trusted HiveBase release
-    /// boundary. Gateway failure leaves `SourceReleasePending` and the recovery key untouched.
-    pub(crate) fn release_pending_source<G: BootSourceReleaseGateway>(
-        &mut self,
-        gateway: &mut G,
-    ) -> Result<(), BootGenerationLedgerError> {
-        if self.source_release.is_some()
-            && matches!(
-                self.phase,
-                BootGenerationPhase::RootsMaterialized
-                    | BootGenerationPhase::PmHandoffSealed
-                    | BootGenerationPhase::Active
-                    | BootGenerationPhase::Unhealthy
-            )
-        {
-            return Ok(());
-        }
-        let resident = self
-            .pending_source_release()
-            .ok_or(BootGenerationLedgerError::WrongPhase)?;
-        let release = gateway
-            .consume_materialized_boot_source(resident)
-            .map_err(BootGenerationLedgerError::SourceReleaseRejected)?;
-        self.acknowledge_source_release(release)
+    pub(crate) const fn inventory_bound_receipt(&self) -> Option<BootInventoryBoundReceipt> {
+        self.inventory_bound
     }
 
-    /// Commit the external source-lease closure. Equal acknowledgments are idempotent; a
-    /// different acknowledgment can never advance or perturb the generation.
-    fn acknowledge_source_release(
+    /// Commit the one typed HiveBase `Bound -> Frozen` response. A bare source-release receipt is
+    /// deliberately insufficient: PM and later driver activation must consume the same inventory
+    /// terminal fact.
+    pub(crate) fn acknowledge_inventory_frozen(
         &mut self,
-        receipt: BootBundleSourceReleaseReceipt,
+        receipt: BootInventoryFrozenReceipt,
     ) -> Result<(), BootGenerationLedgerError> {
-        if self.phase == BootGenerationPhase::RootsMaterialized {
-            return if self.source_release == Some(receipt) {
+        if matches!(
+            self.phase,
+            BootGenerationPhase::RootsMaterialized
+                | BootGenerationPhase::PmHandoffSealed
+                | BootGenerationPhase::Active
+                | BootGenerationPhase::Unhealthy
+        ) {
+            return if self.inventory_frozen == Some(receipt) {
                 Ok(())
             } else {
                 Err(BootGenerationLedgerError::WrongSourceLease)
@@ -1042,16 +1012,25 @@ impl BootGenerationLedger {
         let resident = self
             .resident_receipt
             .expect("SourceReleasePending has a joint resident receipt");
-        if receipt.boot_attempt() != source.boot_attempt()
-            || receipt.physical_slot_generation() != source.physical_slot_generation()
-            || receipt.source_lease_epoch() != source.source_lease_epoch()
-            || receipt.boot_generation() != generation.raw()
-            || receipt.bundle_digest() != source.bundle_digest()
-            || receipt.root_set_digest() != resident.root_set_digest()
+        let release = receipt.source_release();
+        if Some(receipt.bound()) != self.inventory_bound
+            || release.boot_attempt() != source.boot_attempt()
+            || release.physical_slot_generation() != source.physical_slot_generation()
+            || release.source_lease_epoch() != source.source_lease_epoch()
+            || release.boot_generation() != generation.raw()
+            || release.bundle_digest() != source.bundle_digest()
+            || release.root_set_digest() != resident.root_set_digest()
+            || receipt.terminal_transition_sequence()
+                != receipt
+                    .bound()
+                    .facts()
+                    .inventory_transition_sequence()
+                    .checked_add(1)
+                    .ok_or(BootGenerationLedgerError::InvalidInventoryBinding)?
         {
             return Err(BootGenerationLedgerError::WrongSourceLease);
         }
-        self.source_release = Some(receipt);
+        self.inventory_frozen = Some(receipt);
         self.phase = BootGenerationPhase::RootsMaterialized;
         self.bump_transition();
         Ok(())
@@ -1071,7 +1050,11 @@ impl BootGenerationLedger {
         }
         self.require_phase(BootGenerationPhase::RootsMaterialized)?;
         let blueprint = self.blueprint.expect("phase has blueprint");
-        if self.resident_receipt.is_none() {
+        if self.resident_receipt.is_none()
+            || self
+                .inventory_frozen
+                .is_none_or(|frozen| Some(frozen.bound()) != self.inventory_bound)
+        {
             return Err(BootGenerationLedgerError::ResidentReceiptMissing);
         }
         if receipt.generation != self.generation.expect("phase has generation") {
@@ -1122,7 +1105,12 @@ impl BootGenerationLedger {
         pinned_permit_mask: u16,
     ) -> Result<PreparedBootPmStart, BootGenerationLedgerError> {
         self.require_phase(BootGenerationPhase::RootsMaterialized)?;
-        if self.resident_receipt.is_none() || pm_initial_table.bytes() == [0; 32] {
+        if self.resident_receipt.is_none()
+            || self
+                .inventory_frozen
+                .is_none_or(|frozen| Some(frozen.bound()) != self.inventory_bound)
+            || pm_initial_table.bytes() == [0; 32]
+        {
             return Err(BootGenerationLedgerError::ResidentReceiptMissing);
         }
         if generation != self.generation.expect("phase has generation") {
@@ -1648,55 +1636,45 @@ impl BootGenerationLedger {
         Ok(self.enter_unhealthy(index as u32, reason))
     }
 
-    /// Close a failed generation and its external source lease as one recovery operation. Local
-    /// cleanup must already be complete. Before a successful source release, HiveBase must
-    /// durably consume the exact rollback digest; after release, the existing source ack suffices.
-    pub(crate) fn abort_materialization_with_source<G: BootSourceReleaseGateway>(
+    /// Close a failed generation only after the exact HiveBase rollback terminal response has
+    /// acknowledged aperture/source closure and `Bound -> Failed`. Local cleanup must already be
+    /// complete; a bare source rollback receipt or generic callback can no longer clear the ledger.
+    pub(crate) fn acknowledge_inventory_failed(
         &mut self,
         receipt: BootGenerationRollbackReceipt,
-        gateway: &mut G,
+        acknowledgment: BootInventoryFailedReceipt,
     ) -> Result<(), BootGenerationLedgerError> {
-        if self.last_rollback_receipt == Some(receipt) {
+        if self.last_rollback_receipt == Some(receipt)
+            && self.last_inventory_failed_receipt == Some(acknowledgment)
+        {
             return Ok(());
         }
         self.validate_rollback_receipt(receipt)?;
-        let source_rollback = if self.source_release.is_some() {
-            None
-        } else {
-            let source = self
-                .source_lease
-                .expect("prepublication phase has source provenance");
-            let acknowledgment = gateway
-                .consume_rolled_back_boot_source(receipt)
-                .map_err(BootGenerationLedgerError::SourceReleaseRejected)?;
-            if acknowledgment.boot_attempt() != source.boot_attempt()
-                || acknowledgment.physical_slot_generation() != source.physical_slot_generation()
-                || acknowledgment.source_lease_epoch() != receipt.source_lease_epoch
-                || acknowledgment.boot_generation() != receipt.generation.raw()
-                || acknowledgment.bundle_digest() != receipt.bundle_digest
-                || acknowledgment.rollback_digest() != receipt.rollback_digest
-            {
-                return Err(BootGenerationLedgerError::WrongSourceLease);
-            }
-            Some(acknowledgment)
-        };
-        self.clear_prepublication();
-        self.last_rollback_receipt = Some(receipt);
-        self.last_source_rollback_receipt = source_rollback;
-        Ok(())
-    }
-
-    #[cfg(test)]
-    pub fn abort_materialization(
-        &mut self,
-        receipt: BootGenerationRollbackReceipt,
-    ) -> Result<(), BootGenerationLedgerError> {
-        if self.last_rollback_receipt == Some(receipt) {
-            return Ok(());
+        let source = self
+            .source_lease
+            .expect("prepublication phase has source provenance");
+        let source_rollback = acknowledgment.source_rollback();
+        if Some(acknowledgment.bound()) != self.inventory_bound
+            || source_rollback.boot_attempt() != source.boot_attempt()
+            || source_rollback.physical_slot_generation() != source.physical_slot_generation()
+            || source_rollback.source_lease_epoch() != receipt.source_lease_epoch
+            || source_rollback.boot_generation() != receipt.generation.raw()
+            || source_rollback.bundle_digest() != receipt.bundle_digest
+            || source_rollback.rollback_digest() != receipt.rollback_digest
+            || acknowledgment.terminal_transition_sequence()
+                != acknowledgment
+                    .bound()
+                    .facts()
+                    .inventory_transition_sequence()
+                    .checked_add(1)
+                    .ok_or(BootGenerationLedgerError::InvalidInventoryBinding)?
+        {
+            return Err(BootGenerationLedgerError::WrongSourceLease);
         }
-        self.validate_rollback_receipt(receipt)?;
         self.clear_prepublication();
         self.last_rollback_receipt = Some(receipt);
+        self.last_source_rollback_receipt = Some(source_rollback);
+        self.last_inventory_failed_receipt = Some(acknowledgment);
         Ok(())
     }
 
@@ -1706,13 +1684,10 @@ impl BootGenerationLedger {
     ) -> Result<(), BootGenerationLedgerError> {
         if !matches!(
             self.phase,
-            BootGenerationPhase::BlueprintDerived
-                | BootGenerationPhase::InventoryBound
+            BootGenerationPhase::InventoryBound
                 | BootGenerationPhase::CapacityReserved
                 | BootGenerationPhase::RootReceiptsComplete
                 | BootGenerationPhase::SourceReleasePending
-                | BootGenerationPhase::RootsMaterialized
-                | BootGenerationPhase::PmHandoffSealed
         ) {
             return Err(BootGenerationLedgerError::WrongPhase);
         }
@@ -1832,7 +1807,7 @@ impl BootGenerationLedger {
         self.capacity = None;
         self.roots = [None; MAX_BOOT_ROOTS];
         self.resident_receipt = None;
-        self.source_release = None;
+        self.inventory_frozen = None;
         self.pm_handoff = None;
         self.mm_handoff_fact = None;
         self.mm_handoff_digest = [0; 32];

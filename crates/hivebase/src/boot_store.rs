@@ -1566,6 +1566,34 @@ enum BootSourceLeaseState {
     RolledBack(BootBundleSourceRollbackReceipt),
 }
 
+#[must_use = "a materialized source preflight must commit after aperture revocation"]
+#[derive(Debug)]
+pub(crate) struct PreparedBootSourceMaterialized {
+    lease: BootBundleSourceLeaseReceipt,
+    receipt: BootBundleSourceReleaseReceipt,
+    closure: PreparedBootSourceClosure,
+}
+
+impl PreparedBootSourceMaterialized {
+    pub(crate) const fn receipt(&self) -> BootBundleSourceReleaseReceipt {
+        self.receipt
+    }
+}
+
+#[must_use = "a rolled-back source preflight must commit after aperture revocation"]
+#[derive(Debug)]
+pub(crate) struct PreparedBootSourceRolledBack {
+    lease: BootBundleSourceLeaseReceipt,
+    receipt: BootBundleSourceRollbackReceipt,
+    closure: PreparedBootSourceClosure,
+}
+
+impl PreparedBootSourceRolledBack {
+    pub(crate) const fn receipt(&self) -> BootBundleSourceRollbackReceipt {
+        self.receipt
+    }
+}
+
 /// Single-generation HiveBase source authority. v1 permits exactly one source lease per durably
 /// committed boot attempt and uses that attempt as the source epoch. A closure failure keeps the
 /// exact seal live and retryable.
@@ -1642,29 +1670,26 @@ impl BootSourceLeaseAuthority {
         }
     }
 
-    fn release_materialized(
-        &mut self,
+    pub(crate) fn preflight_materialized(
+        &self,
         boot_generation: u64,
         root_set_digest: [u8; 32],
-    ) -> Result<BootBundleSourceReleaseReceipt, BootStoreError> {
-        if let BootSourceLeaseState::Materialized(receipt) = &self.state {
-            return if receipt.boot_generation() == boot_generation
-                && receipt.root_set_digest() == root_set_digest
-            {
-                Ok(*receipt)
-            } else {
-                Err(BootStoreError::ConflictingSourceClosure)
-            };
-        }
-        if matches!(&self.state, BootSourceLeaseState::RolledBack(_)) {
-            return Err(BootStoreError::ConflictingSourceClosure);
-        }
+    ) -> Result<PreparedBootSourceMaterialized, BootStoreError> {
         let BootSourceLeaseState::Leased {
-            ref mut source,
+            source,
             receipt: lease,
-        } = &mut self.state
+        } = &self.state
         else {
-            return Err(BootStoreError::InvalidSourceSeal);
+            return Err(
+                if matches!(
+                    &self.state,
+                    BootSourceLeaseState::Materialized(_) | BootSourceLeaseState::RolledBack(_)
+                ) {
+                    BootStoreError::ConflictingSourceClosure
+                } else {
+                    BootStoreError::InvalidSourceSeal
+                },
+            );
         };
         let receipt = BootBundleSourceReleaseReceipt::new(
             lease.boot_attempt(),
@@ -1676,34 +1701,50 @@ impl BootSourceLeaseAuthority {
         )
         .ok_or(BootStoreError::InvalidSourceSeal)?;
         let closure = source.preflight_closure()?;
-        source.commit_closure(closure);
-        self.state = BootSourceLeaseState::Materialized(receipt);
-        Ok(receipt)
+        Ok(PreparedBootSourceMaterialized {
+            lease: *lease,
+            receipt,
+            closure,
+        })
     }
 
-    fn release_rolled_back(
+    pub(crate) fn commit_materialized(
         &mut self,
-        boot_generation: u64,
-        rollback_digest: [u8; 32],
-    ) -> Result<BootBundleSourceRollbackReceipt, BootStoreError> {
-        if let BootSourceLeaseState::RolledBack(receipt) = &self.state {
-            return if receipt.boot_generation() == boot_generation
-                && receipt.rollback_digest() == rollback_digest
-            {
-                Ok(*receipt)
-            } else {
-                Err(BootStoreError::ConflictingSourceClosure)
-            };
-        }
-        if matches!(&self.state, BootSourceLeaseState::Materialized(_)) {
-            return Err(BootStoreError::ConflictingSourceClosure);
-        }
+        prepared: PreparedBootSourceMaterialized,
+    ) -> BootBundleSourceReleaseReceipt {
         let BootSourceLeaseState::Leased {
-            ref mut source,
+            source,
             receipt: lease,
         } = &mut self.state
         else {
-            return Err(BootStoreError::InvalidSourceSeal);
+            panic!("source materialized preflight fixed a live exact lease");
+        };
+        assert_eq!(*lease, prepared.lease);
+        source.commit_closure(prepared.closure);
+        self.state = BootSourceLeaseState::Materialized(prepared.receipt);
+        prepared.receipt
+    }
+
+    pub(crate) fn preflight_rolled_back(
+        &self,
+        boot_generation: u64,
+        rollback_digest: [u8; 32],
+    ) -> Result<PreparedBootSourceRolledBack, BootStoreError> {
+        let BootSourceLeaseState::Leased {
+            source,
+            receipt: lease,
+        } = &self.state
+        else {
+            return Err(
+                if matches!(
+                    &self.state,
+                    BootSourceLeaseState::Materialized(_) | BootSourceLeaseState::RolledBack(_)
+                ) {
+                    BootStoreError::ConflictingSourceClosure
+                } else {
+                    BootStoreError::InvalidSourceSeal
+                },
+            );
         };
         let receipt = BootBundleSourceRollbackReceipt::new(
             lease.boot_attempt(),
@@ -1715,9 +1756,28 @@ impl BootSourceLeaseAuthority {
         )
         .ok_or(BootStoreError::InvalidSourceSeal)?;
         let closure = source.preflight_closure()?;
-        source.commit_closure(closure);
-        self.state = BootSourceLeaseState::RolledBack(receipt);
-        Ok(receipt)
+        Ok(PreparedBootSourceRolledBack {
+            lease: *lease,
+            receipt,
+            closure,
+        })
+    }
+
+    pub(crate) fn commit_rolled_back(
+        &mut self,
+        prepared: PreparedBootSourceRolledBack,
+    ) -> BootBundleSourceRollbackReceipt {
+        let BootSourceLeaseState::Leased {
+            source,
+            receipt: lease,
+        } = &mut self.state
+        else {
+            panic!("source rollback preflight fixed a live exact lease");
+        };
+        assert_eq!(*lease, prepared.lease);
+        source.commit_closure(prepared.closure);
+        self.state = BootSourceLeaseState::RolledBack(prepared.receipt);
+        prepared.receipt
     }
 }
 
@@ -2258,7 +2318,7 @@ mod tests {
     }
 
     #[test]
-    fn source_closure_is_retryable_exact_and_success_rollback_are_disjoint() {
+    fn source_closure_preflight_is_effect_free_and_terminal_outcomes_are_disjoint() {
         let keys = keys();
         let mut control = authority(&keys, 0);
         let candidate = authenticated(&control, control.state().candidate.unwrap(), 13);
@@ -2284,15 +2344,18 @@ mod tests {
         let lease = source.mint(committed, seal).unwrap();
         assert_eq!(lease.source_lease_epoch(), 13);
 
-        let released = source.release_materialized(70, [8; 32]).unwrap();
+        let prepared_release = source.preflight_materialized(70, [8; 32]).unwrap();
+        let expected_release = prepared_release.receipt();
+        assert_eq!(source.current_lease(), Some(lease));
+        let released = source.commit_materialized(prepared_release);
+        assert_eq!(released, expected_release);
         assert_eq!(released.source_lease_epoch(), 13);
-        assert_eq!(source.release_materialized(70, [8; 32]).unwrap(), released);
         assert_eq!(
-            source.release_materialized(70, [9; 32]).unwrap_err(),
+            source.preflight_materialized(70, [9; 32]).unwrap_err(),
             BootStoreError::ConflictingSourceClosure
         );
         assert_eq!(
-            source.release_rolled_back(70, [7; 32]).unwrap_err(),
+            source.preflight_rolled_back(70, [7; 32]).unwrap_err(),
             BootStoreError::ConflictingSourceClosure
         );
 
@@ -2300,20 +2363,19 @@ mod tests {
             BootSourceBufferSeal::from_test_quiesced_reader([3; 32], verified).unwrap();
         let mut rollback_source = BootSourceLeaseAuthority::new([3; 32]).unwrap();
         rollback_source.mint(committed, rollback_seal).unwrap();
-        let rolled_back = rollback_source.release_rolled_back(70, [7; 32]).unwrap();
-        assert_eq!(
-            rollback_source.release_rolled_back(70, [7; 32]).unwrap(),
-            rolled_back
-        );
+        let prepared_rollback = rollback_source.preflight_rolled_back(70, [7; 32]).unwrap();
+        let expected_rollback = prepared_rollback.receipt();
+        let rolled_back = rollback_source.commit_rolled_back(prepared_rollback);
+        assert_eq!(rolled_back, expected_rollback);
         assert_eq!(
             rollback_source
-                .release_rolled_back(70, [6; 32])
+                .preflight_rolled_back(70, [6; 32])
                 .unwrap_err(),
             BootStoreError::ConflictingSourceClosure
         );
         assert_eq!(
             rollback_source
-                .release_materialized(70, [8; 32])
+                .preflight_materialized(70, [8; 32])
                 .unwrap_err(),
             BootStoreError::ConflictingSourceClosure
         );

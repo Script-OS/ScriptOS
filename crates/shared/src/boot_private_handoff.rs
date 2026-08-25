@@ -16,6 +16,8 @@ pub const BOOT_PRIVATE_HANDOFF_HEADER_BYTES: usize = 128;
 pub const BOOT_PRIVATE_HANDOFF_BODY_BYTES: usize = 328;
 pub const BOOT_PRIVATE_HANDOFF_PAGE_BYTES: usize = 4096;
 pub const BOOT_PRIVATE_HANDOFF_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootPrivateHandoffPage v1\0";
+pub const BOOT_PRIVATE_HANDOFF_RECEIPT_DIGEST_DOMAIN: &[u8] =
+    b"ScriptOS BootPrivateHandoffReceipt v1\0";
 pub const INVENTORY_BOUND_DIGEST_DOMAIN: &[u8] = b"ScriptOS InventoryBound v1\0";
 /// QEMU `virt` C3 private bootstrap mapping profile. These addresses never appear in the page or
 /// Native ABI and carry no authority; HiveBase and the SoS bootstrap kernel use them only as one
@@ -324,6 +326,20 @@ pub struct BootPrivateHandoffPage {
     message_digest: [u8; 32],
 }
 
+/// Authority-free proof that a success-response receipt digest was derived from the complete
+/// canonical response shape. It grants no inventory authority; its private field only prevents
+/// HiveBase modules from accepting an arbitrary nonzero byte array as a prepared terminal receipt.
+#[cfg(feature = "boot-handoff")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BootPrivateHandoffReceiptDigest([u8; 32]);
+
+#[cfg(feature = "boot-handoff")]
+impl BootPrivateHandoffReceiptDigest {
+    pub const fn bytes(self) -> [u8; 32] {
+        self.0
+    }
+}
+
 impl BootPrivateHandoffPage {
     pub fn new(parts: BootPrivateHandoffParts) -> Result<Self, BootPrivateHandoffError> {
         validate_parts(&parts)?;
@@ -461,6 +477,27 @@ impl BootPrivateHandoffPage {
     }
 }
 
+/// Recompute the only valid receipt digest for a canonical HiveBase success response. The
+/// message and receipt fields are both zero in the hashed page; the final encoder subsequently
+/// covers the installed receipt with the ordinary whole-page integrity digest.
+#[cfg(feature = "boot-handoff")]
+pub fn boot_private_handoff_success_receipt_digest(
+    parts: BootPrivateHandoffParts,
+) -> Option<BootPrivateHandoffReceiptDigest> {
+    let mut shaped = parts;
+    shaped.receipt_digest = [1; 32];
+    validate_parts_shape(&shaped).ok()?;
+    if shaped.owner != HandoffOwner::HiveBase
+        || shaped.status != HandoffStatus::Success
+        || shaped.operation == HandoffOperation::SourcePresented
+    {
+        return None;
+    }
+    Some(BootPrivateHandoffReceiptDigest(
+        success_receipt_digest_unchecked(parts),
+    ))
+}
+
 #[cfg(feature = "boot-handoff")]
 #[derive(Clone, Copy, Debug)]
 pub struct BootPrivateHandoffDigestVerifiedView<'a> {
@@ -479,6 +516,19 @@ impl<'a> BootPrivateHandoffDigestVerifiedView<'a> {
 }
 
 fn validate_parts(parts: &BootPrivateHandoffParts) -> Result<(), BootPrivateHandoffError> {
+    validate_parts_shape(parts)?;
+    #[cfg(feature = "boot-handoff")]
+    if parts.owner == HandoffOwner::HiveBase
+        && parts.status == HandoffStatus::Success
+        && parts.operation != HandoffOperation::SourcePresented
+        && parts.receipt_digest != success_receipt_digest_unchecked(*parts)
+    {
+        return Err(BootPrivateHandoffError::InvalidCombination);
+    }
+    Ok(())
+}
+
+fn validate_parts_shape(parts: &BootPrivateHandoffParts) -> Result<(), BootPrivateHandoffError> {
     if parts.sequence == 0 {
         return Err(BootPrivateHandoffError::ZeroSequence);
     }
@@ -724,6 +774,17 @@ fn message_digest(bytes: &[u8]) -> [u8; 32] {
     *hasher.finalize().as_bytes()
 }
 
+#[cfg(feature = "boot-handoff")]
+fn success_receipt_digest_unchecked(mut parts: BootPrivateHandoffParts) -> [u8; 32] {
+    parts.receipt_digest = [0; 32];
+    let mut bytes = [0u8; BOOT_PRIVATE_HANDOFF_PAGE_BYTES];
+    encode_fields(&mut bytes, &parts);
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(BOOT_PRIVATE_HANDOFF_RECEIPT_DIGEST_DOMAIN);
+    hasher.update(&bytes);
+    *hasher.finalize().as_bytes()
+}
+
 const fn digest_is_zero(digest: &[u8; 32]) -> bool {
     let mut index = 0;
     while index < digest.len() {
@@ -948,6 +1009,9 @@ mod tests {
             if operation == HandoffOperation::BindGeneration {
                 response.operation_digest = [0; 32];
             }
+            response.receipt_digest = boot_private_handoff_success_receipt_digest(response)
+                .unwrap()
+                .bytes();
             let out = BootPrivateHandoffPage::new(response)
                 .unwrap()
                 .encode()
@@ -959,6 +1023,50 @@ mod tests {
                 response
             );
         }
+    }
+
+    #[cfg(feature = "boot-handoff")]
+    #[test]
+    fn success_receipt_is_canonical_and_binds_the_exact_response() {
+        let mut response = base(
+            HandoffOwner::HiveBase,
+            HandoffOperation::CommitMaterialized,
+            HandoffStatus::Success,
+        );
+        assert_eq!(
+            BootPrivateHandoffPage::new(response),
+            Err(BootPrivateHandoffError::InvalidCombination)
+        );
+        response.receipt_digest = boot_private_handoff_success_receipt_digest(response)
+            .unwrap()
+            .bytes();
+        assert!(BootPrivateHandoffPage::new(response).is_ok());
+
+        let baseline = response.receipt_digest;
+        let mut changed = response;
+        changed.inventory_transition_sequence += 1;
+        assert_ne!(
+            boot_private_handoff_success_receipt_digest(changed)
+                .unwrap()
+                .bytes(),
+            baseline
+        );
+        changed = response;
+        changed.correlation_digest[0] ^= 1;
+        assert_ne!(
+            boot_private_handoff_success_receipt_digest(changed)
+                .unwrap()
+                .bytes(),
+            baseline
+        );
+        changed = response;
+        changed.operation_digest[0] ^= 1;
+        assert_ne!(
+            boot_private_handoff_success_receipt_digest(changed)
+                .unwrap()
+                .bytes(),
+            baseline
+        );
     }
 
     #[test]
