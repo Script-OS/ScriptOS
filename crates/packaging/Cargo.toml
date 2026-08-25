@@ -16,3 +16,7 @@ path = "src/bin/build-c3-raw-image.rs"
 [[bin]]
 name = "build-kernel-artifact"
 path = "src/bin/build-kernel-artifact.rs"
+
+[[bin]]
+name = "build-root-artifact"
+path = "src/bin/build-root-artifact.rs"

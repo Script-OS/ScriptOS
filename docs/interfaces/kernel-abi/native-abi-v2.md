@@ -32,6 +32,13 @@ revision 不是 capability negotiation。应用不能靠探测未知 syscall 选
 NativeLoadPlan，内核在 StartCommit 再核对 exact revision；不匹配时进程没有任何
 用户态执行机会。
 
+ABI 可以为未来演进预留数值空间和结构位置，但预留本身不携带语义。当前 revision 中，
+reserved bit/field 必须为零，reserved/unknown enum tag、call、operation、descriptor tail
+必须失败关闭，producer 也不能构造“暂不使用”的占位对象。将来启用任一预留位置时，必须先
+提升受影响的 ABI/Interface revision，固定唯一 schema、owner、rights、授权与撤销路径，将新
+字段纳入 canonical digest/审计事实并补齐正反向测试；不能只在旧 decoder 中把某个保留值改成
+可接受。预留区间不承诺未来一定使用，也不形成对当前二进制的后向兼容义务。
+
 v2 只定义三种 `KernelCall`：
 
 | `a7` | 名称 | 所有者 |

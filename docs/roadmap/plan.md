@@ -1311,6 +1311,14 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   仍fail closed，不产生占位对象。该producer不选择root roster/workspace/grants、不签名，也尚未提供
   ScriptOS root custom target/真实SYSTEM service ELF；C3 `BootRootPolicy`、完整root artifacts与signed
   `BootBundleSpec`仍是后续闭环。
+- **Progress（2026-08-26，root artifact host entry）**：`packaging`已为上述producer补齐独立
+  `build-root-artifact` CLI，显式消费ELF、bundle-local image object index、page-multiple stack与
+  nonzero package revision digest，生成no-clobber且逐文件durable的plan/image pair；重复/未知参数、
+  非exact 32-byte hex digest和零digest全部在产生输出前拒绝，第二个输出失败会回滚本次新建的第一个。
+  两个独立路径不冒充跨文件原子publication，最终generation仍须由bundle producer联合摘要对账后
+  发布。ABI预留纪律同时固化为“当前zero/unknown/fail-closed；启用必须提升revision并定义schema、
+  owner、rights、digest与测试”，不形成隐式兼容route。仓库仍无production root ELF，故本切片不
+  声称真实SYSTEM service artifact或signed bundle已完成。
 - **Progress（2026-08-24，root-plan pre-schema audit）**：持久 root 子格式落盘前发现并
   收口两个实现阻塞：BootServiceSet root 的执行主体必须是 typed
   `BootRoot(local BootGenerationId, RootRoleId)`，不能借保留 UserId；PM/MM 的初始 seal
