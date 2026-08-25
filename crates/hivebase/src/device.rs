@@ -7,8 +7,9 @@
 #![allow(dead_code)]
 
 use crate::boot_block::{
-    activate_modern_virtio_block, boot_reservation_transport_error, BootBlockResourceFact,
-    BootBlockTransportError, BootVirtqueueMemory, ReadyModernVirtioBlock, VolatileVirtioMmio,
+    activate_modern_virtio_block, boot_reservation_transport_error, BootBlockCompletion,
+    BootBlockPoll, BootBlockQuiesceFact, BootBlockResourceFact, BootBlockTransportError,
+    BootVirtqueueMemory, ReadyModernVirtioBlock, VolatileVirtioMmio,
 };
 use crate::platform::{
     InterruptProperty, NodeId, PlatformInventory, RangeKind, ResourceKind, ResourceRange,
@@ -150,11 +151,19 @@ struct BootstrapOwnerBinding {
     resource_digest: [u8; 32],
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct BootstrapQuiescedBinding {
+    owner: BootstrapOwnerBinding,
+    transport: BootBlockQuiesceFact,
+}
+
 #[derive(Clone, Copy)]
 enum PhysicalOwner {
     Unleased,
     BootstrapPrepared(BootstrapOwnerBinding),
     BootstrapOwned(BootstrapOwnerBinding),
+    BootstrapQuiescing(BootstrapOwnerBinding),
+    Quiesced(BootstrapQuiescedBinding),
     BootstrapQuarantined(BootstrapOwnerBinding),
     DriverLeased(DeviceLeaseId),
 }
@@ -248,6 +257,40 @@ struct PreparedBootstrapOwnership {
     binding: BootstrapOwnerBinding,
 }
 
+#[derive(Debug)]
+#[must_use = "a bootstrap quiesce transition must be committed or quarantined"]
+struct BootstrapQuiesceTransition {
+    binding: BootstrapOwnerBinding,
+}
+
+#[derive(Debug)]
+#[must_use = "a preflighted quiesce commit must close queue backing or quarantine"]
+struct PreparedBootstrapQuiesced {
+    binding: BootstrapQuiescedBinding,
+}
+
+/// Exact physical-owner receipt minted only after the request journal, reset, QueueReady,
+/// interrupt and DMA closure facts have all matched the BootstrapQuiescing owner.
+#[derive(Debug)]
+#[must_use = "a quiesced bootstrap device must feed source seal or formal driver handoff"]
+pub(crate) struct BootstrapQuiescedReceipt {
+    binding: BootstrapQuiescedBinding,
+}
+
+impl BootstrapQuiescedReceipt {
+    pub(crate) const fn resource_digest(&self) -> [u8; 32] {
+        self.binding.owner.resource_digest
+    }
+
+    pub(crate) const fn queue_reservation_epoch(&self) -> u64 {
+        self.binding.transport.queue_reservation_epoch()
+    }
+
+    pub(crate) const fn last_retired_request_id(&self) -> u64 {
+        self.binding.transport.last_retired_request_id()
+    }
+}
+
 /// Live D124 bootstrap owner. Dropping this value resets the transport best-effort through the
 /// inner adapter but intentionally leaves `PhysicalOwner::BootstrapOwned`; only an explicit,
 /// successful closure may release the device for a formal driver lease.
@@ -255,6 +298,7 @@ struct PreparedBootstrapOwnership {
 pub(crate) struct ProtectedBootBlockAdapter {
     binding: BootstrapOwnerBinding,
     adapter: Option<ReadyModernVirtioBlock<VolatileVirtioMmio>>,
+    quiesce: Option<BootstrapQuiesceTransition>,
 }
 
 impl ProtectedBootBlockAdapter {
@@ -269,19 +313,97 @@ impl ProtectedBootBlockAdapter {
         self.binding.bootstrap_epoch
     }
 
-    /// The policy-bounded production request seam is not connected yet, so this wrapper still
-    /// proves its inner journal is Idle. Once that seam exists, this method is deleted and replaced
-    /// by the formal BootstrapQuiescing receipt transition rather than widened.
-    pub(crate) fn abort_unissued(&mut self) -> Result<(), BootBlockTransportError> {
+    /// Publish BootstrapQuiescing before preventing new transport submissions. Existing work is
+    /// retained in the journal and can only be polled/copied/retired through the methods below.
+    pub(crate) fn begin_quiesce(&mut self) -> Result<(), BootBlockTransportError> {
+        if self.quiesce.is_some() {
+            return Ok(());
+        }
+        let transition = authority_mut()
+            .and_then(|authority| authority.begin_bootstrap_quiesce(self.binding))
+            .map_err(device_boot_error)?;
         let adapter = self
             .adapter
             .as_mut()
             .ok_or(BootBlockTransportError::ResourceBusy)?;
-        adapter.reset_idle_in_place()?;
-        adapter.close_queue_after_reset()?;
-        abort_live_bootstrap_owner(self.binding)?;
-        self.adapter = None;
+        if let Err(error) = adapter.begin_quiesce() {
+            let _ = quarantine_live_bootstrap_owner(self.binding);
+            return Err(error);
+        }
+        self.quiesce = Some(transition);
         Ok(())
+    }
+
+    pub(crate) fn poll_quiescing_completion(
+        &mut self,
+        request_id: u64,
+    ) -> Result<BootBlockPoll, BootBlockTransportError> {
+        if self.quiesce.is_none() {
+            return Err(BootBlockTransportError::QuiesceIncomplete);
+        }
+        self.adapter
+            .as_mut()
+            .ok_or(BootBlockTransportError::ResourceBusy)?
+            .poll_completion(request_id)
+    }
+
+    pub(crate) fn copy_quiescing_read(
+        &self,
+        request_id: u64,
+        destination: &mut [u8],
+    ) -> Result<(), BootBlockTransportError> {
+        if self.quiesce.is_none() {
+            return Err(BootBlockTransportError::QuiesceIncomplete);
+        }
+        self.adapter
+            .as_ref()
+            .ok_or(BootBlockTransportError::ResourceBusy)?
+            .copy_completed_read(request_id, destination)
+    }
+
+    pub(crate) fn retire_quiescing_completion(
+        &mut self,
+        request_id: u64,
+    ) -> Result<BootBlockCompletion, BootBlockTransportError> {
+        if self.quiesce.is_none() {
+            return Err(BootBlockTransportError::QuiesceIncomplete);
+        }
+        self.adapter
+            .as_mut()
+            .ok_or(BootBlockTransportError::ResourceBusy)?
+            .retire_completion(request_id)
+    }
+
+    pub(crate) fn finish_quiesce(
+        &mut self,
+    ) -> Result<BootstrapQuiescedReceipt, BootBlockTransportError> {
+        let transition = self
+            .quiesce
+            .as_ref()
+            .ok_or(BootBlockTransportError::QuiesceIncomplete)?;
+        let transport = self
+            .adapter
+            .as_mut()
+            .ok_or(BootBlockTransportError::ResourceBusy)?
+            .prepare_quiesce_close()?;
+        let prepared = authority_mut()
+            .and_then(|authority| authority.preflight_bootstrap_quiesced(transition, transport))
+            .map_err(device_boot_error)?;
+        if let Err(error) = self
+            .adapter
+            .as_mut()
+            .expect("quiesce preflight retained the exact adapter")
+            .close_queue_after_quiesce()
+        {
+            let _ = quarantine_live_bootstrap_owner(self.binding);
+            return Err(error);
+        }
+        let receipt = authority_mut()
+            .expect("decision-hart quiesce preflight fixed authority access")
+            .commit_bootstrap_quiesced(prepared);
+        self.adapter = None;
+        self.quiesce = None;
+        Ok(receipt)
     }
 }
 
@@ -1357,19 +1479,62 @@ impl<const DEVICES: usize, const LEASES: usize> PhysicalDeviceAuthority<DEVICES,
         }
     }
 
-    fn abort_unissued_bootstrap(
+    fn begin_bootstrap_quiesce(
         &mut self,
         binding: BootstrapOwnerBinding,
-    ) -> Result<(), DeviceAuthorityError> {
+    ) -> Result<BootstrapQuiesceTransition, DeviceAuthorityError> {
         let slot = self.locate_device(binding.physical_device)?;
         let record = self.device_record_mut(slot)?;
         match record.owner {
             PhysicalOwner::BootstrapOwned(found) if found == binding => {
-                record.owner = PhysicalOwner::Unleased;
-                Ok(())
+                record.owner = PhysicalOwner::BootstrapQuiescing(binding);
+                Ok(BootstrapQuiesceTransition { binding })
             }
             _ => Err(DeviceAuthorityError::WrongState),
         }
+    }
+
+    fn preflight_bootstrap_quiesced(
+        &self,
+        transition: &BootstrapQuiesceTransition,
+        transport: BootBlockQuiesceFact,
+    ) -> Result<PreparedBootstrapQuiesced, DeviceAuthorityError> {
+        let binding = transition.binding;
+        let slot = self.locate_device(binding.physical_device)?;
+        let record = self.device_record(slot)?;
+        let resource = transport.resource();
+        if !matches!(record.owner, PhysicalOwner::BootstrapQuiescing(found) if found == binding)
+            || resource.physical_device() != binding.physical_device
+            || resource.resource_revision() != binding.resource_revision
+            || resource.resource_digest() != binding.resource_digest
+            || transport.queue_reservation_epoch() != binding.queue_reservation_epoch
+        {
+            return Err(DeviceAuthorityError::WrongState);
+        }
+        let quiesced = BootstrapQuiescedBinding {
+            owner: binding,
+            transport,
+        };
+        Ok(PreparedBootstrapQuiesced { binding: quiesced })
+    }
+
+    fn commit_bootstrap_quiesced(
+        &mut self,
+        prepared: PreparedBootstrapQuiesced,
+    ) -> BootstrapQuiescedReceipt {
+        let binding = prepared.binding;
+        let slot = self
+            .locate_device(binding.owner.physical_device)
+            .expect("quiesce preflight fixed the exact physical-device generation");
+        let record = self
+            .device_record_mut(slot)
+            .expect("quiesce preflight fixed the live physical-device slot");
+        assert!(
+            matches!(record.owner, PhysicalOwner::BootstrapQuiescing(found) if found == binding.owner),
+            "no authority mutation may interleave the local quiesce preflight/commit"
+        );
+        record.owner = PhysicalOwner::Quiesced(binding);
+        BootstrapQuiescedReceipt { binding }
     }
 
     fn quarantine_live_bootstrap(
@@ -1380,6 +1545,10 @@ impl<const DEVICES: usize, const LEASES: usize> PhysicalDeviceAuthority<DEVICES,
         let record = self.device_record_mut(slot)?;
         match record.owner {
             PhysicalOwner::BootstrapOwned(found) if found == binding => {
+                record.owner = PhysicalOwner::BootstrapQuarantined(binding);
+                Ok(())
+            }
+            PhysicalOwner::BootstrapQuiescing(found) if found == binding => {
                 record.owner = PhysicalOwner::BootstrapQuarantined(binding);
                 Ok(())
             }
@@ -1975,7 +2144,7 @@ pub(crate) fn activate_protected_boot_block(
             }) {
                 Ok(binding) => binding,
                 Err(_) => {
-                    let reset = adapter.reset_idle_in_place();
+                    let reset = adapter.reset_before_owner_commit();
                     let queue_close = if reset.is_ok() {
                         adapter.close_queue_after_reset()
                     } else {
@@ -2001,6 +2170,7 @@ pub(crate) fn activate_protected_boot_block(
             Ok(ProtectedBootBlockAdapter {
                 binding,
                 adapter: Some(adapter),
+                quiesce: None,
             })
         }
         Err(error) => {
@@ -2022,14 +2192,6 @@ pub(crate) fn activate_protected_boot_block(
             }
         }
     }
-}
-
-fn abort_live_bootstrap_owner(
-    binding: BootstrapOwnerBinding,
-) -> Result<(), BootBlockTransportError> {
-    authority_mut()
-        .and_then(|authority| authority.abort_unissued_bootstrap(binding))
-        .map_err(device_boot_error)
 }
 
 fn quarantine_live_bootstrap_owner(
@@ -2423,7 +2585,7 @@ mod tests {
     }
 
     #[test]
-    fn bootstrap_owner_blocks_driver_and_remove_until_explicit_unissued_abort() {
+    fn bootstrap_owner_and_quiesced_source_block_generic_driver_handoff() {
         let mut authority = PhysicalDeviceAuthority::<2, 2>::new();
         let device = authority.register(block_spec([3; 32], 0x1000)).unwrap();
         let prepared = authority.prepare_bootstrap_by_digest([3; 32], 9).unwrap();
@@ -2450,22 +2612,31 @@ mod tests {
                 .unwrap_err(),
             DeviceAuthorityError::AlreadyLeased
         );
-        authority.abort_unissued_bootstrap(binding).unwrap();
-        let driver = match authority
-            .prepare_lease(device, workspace(), 1, operation(1))
-            .unwrap()
-        {
-            PrepareLeaseOutcome::Prepared(driver) => driver,
-            PrepareLeaseOutcome::AlreadyCommitted(_) => panic!("unexpected committed lease"),
-        };
-        authority.abort_lease(driver).unwrap();
+        let quiescing = authority.begin_bootstrap_quiesce(binding).unwrap();
+        assert_eq!(
+            authority
+                .prepare_lease(device, workspace(), 1, operation(1))
+                .unwrap_err(),
+            DeviceAuthorityError::AlreadyLeased
+        );
+        let quiesced = authority
+            .preflight_bootstrap_quiesced(&quiescing, BootBlockQuiesceFact::for_test(fact, 9, 0))
+            .unwrap();
+        let receipt = authority.commit_bootstrap_quiesced(quiesced);
+        assert_eq!(receipt.resource_digest(), [3; 32]);
+        assert_eq!(receipt.queue_reservation_epoch(), 9);
+        assert_eq!(receipt.last_retired_request_id(), 0);
+        assert_eq!(
+            authority
+                .prepare_lease(device, workspace(), 1, operation(1))
+                .unwrap_err(),
+            DeviceAuthorityError::AlreadyLeased
+        );
         assert_eq!(
             authority
                 .prepare_bootstrap_by_digest([3; 32], 10)
-                .unwrap()
-                .binding
-                .bootstrap_epoch,
-            2
+                .unwrap_err(),
+            DeviceAuthorityError::AlreadyLeased
         );
     }
 
@@ -2528,8 +2699,36 @@ mod tests {
             DeviceAuthorityError::AlreadyLeased
         );
         assert_eq!(
-            authority.abort_unissued_bootstrap(binding).unwrap_err(),
+            authority.begin_bootstrap_quiesce(binding).unwrap_err(),
             DeviceAuthorityError::WrongState
+        );
+    }
+
+    #[test]
+    fn quiesce_fact_must_match_exact_device_resource_and_queue_epoch() {
+        let mut authority = PhysicalDeviceAuthority::<1, 1>::new();
+        let device = authority.register(block_spec([9; 32], 0x1000)).unwrap();
+        let prepared = authority.prepare_bootstrap_by_digest([9; 32], 12).unwrap();
+        let fact = BootBlockResourceFact::for_test([9; 32], 512, 20_000);
+        let binding = authority
+            .commit_bootstrap_owned(&prepared, fact, 12)
+            .unwrap();
+        let transition = authority.begin_bootstrap_quiesce(binding).unwrap();
+        assert_eq!(
+            authority
+                .preflight_bootstrap_quiesced(
+                    &transition,
+                    BootBlockQuiesceFact::for_test(fact, 13, 0),
+                )
+                .unwrap_err(),
+            DeviceAuthorityError::WrongState
+        );
+        authority.quarantine_live_bootstrap(binding).unwrap();
+        assert_eq!(
+            authority
+                .prepare_lease(device, workspace(), 1, operation(1))
+                .unwrap_err(),
+            DeviceAuthorityError::AlreadyLeased
         );
     }
 }

@@ -990,16 +990,16 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   BootstrapQuarantined | DriverLeased`。exact digest唯一选择与 pinned queue epoch先提交
   `BootstrapPrepared`，随后才允许触碰 MMIO；激活成功绑定 config fact后进入 Owned，任一正式
   driver lease/remove在 bootstrap态都拒绝。激活失败仅在 reset成功后回到 Unleased，reset不确定
-  则 Quarantined；Owned对象意外 drop不清 authority，避免双 owner。当前只允许成功 reset后的
-  `abort_unissued`，不伪造 Quiesced。host owner/config/store/platform fixture 23/23与HiveBase
-  RISC-V/no_std check通过。
+  则 Quarantined；Owned对象意外 drop不清 authority，避免双 owner。旧`abort_unissued`已由下述
+  request-aware quiesce transaction删除。host owner/config/store/platform fixture 23/23与HiveBase
+  RISC-V/no_std check通过（该计数是当时切片证据，不覆盖后续quiesce新增用例）。
 - **Progress（2026-08-25，D124 transport-local request journal）**：modern adapter已直接替换旧三散地址layout，
   持有一个exact 8KiB、CPU/device address分离的move-only queue reservation；按VirtIO 1.4
   修正 available/used allocation为 `6+2q`/`6+8q`。单 in-flight非阻塞 journal已实现 READ/WRITE
   三descriptor、无data FLUSH两descriptor、QueueNotify、16-bit idx wrap、release/acquire DMA barrier、
   exact head/status/used.len/request/queue epoch核对、4096-byte private bounce与 mismatch poison。
-  `abort_unissued`现仅接受Idle journal；unexpected Drop始终保留并推进exact physical owner到
-  `BootstrapQuarantined`，best-effort reset不再被解释成closure receipt。
+  unexpected Drop始终保留并推进exact physical owner到`BootstrapQuarantined`，best-effort reset
+  不再被解释成closure receipt。
   polling/IRQ仍是同一`poll_completion`之上的策略，不形成双状态机。isolated host对抗fixture
   10/10与HiveBase RISC-V/no_std check通过。queue producer现已由下述reservation authority接线；仍缺
   D123 policy-bounded LBA adapter、request-aware `BootstrapQuiescing -> Quiesced` exact receipt、
@@ -1035,8 +1035,18 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   该payload-verified事实，不能由仅含header identity的对象伪造；authenticated header另绑定exact
   machine policy digest与本次`BootBlockResourceFact`，不能跨policy/device authority重放。shared
   boot-auth 39/39、boot-store authority 9/9与HiveBase cross check通过。真实policy-bound reader、
-  source token move、request-aware
-  quiesce与seal仍是下一切片；本机制本身不宣称raw I/O已接线。
+  source token move与seal仍未接线；本机制本身不宣称raw I/O已接线。
+- **Progress（2026-08-25，D124 request-aware quiesce）**：已删除Idle-only
+  `abort_unissued`路径并实现唯一`BootstrapOwned -> BootstrapQuiescing -> Quiesced`事务。physical
+  owner先进入Quiescing，transport随后禁止新submit；Pending/Completed工作仍只能按原request id
+  poll/copy/retire，journal非Idle或Faulted不能生成回执。正式finish执行modern reset、确认
+  `QueueReady == 0`、清空并复查polling interrupt status、DMA closure barrier与exact queue backing
+  close，回执联合核对physical device、resource revision/digest、queue reservation epoch与last
+  retired request id。具体线性化点为“仍持有backing的transport proposal -> physical owner exact
+  preflight/frozen commit token -> queue scrub/release -> 不可失败owner commit”，避免先释放backing后
+  owner核对失败而无法联合quarantine；错配与未知interrupt bit均fail-closed。`Quiesced`仍阻断通用driver
+  `prepare_lease`，下一切片必须以D123 source-closure事实建立专用handoff，不能用transport回执绕过
+  source borrow。isolated transport 12/12、device owner 4/4与HiveBase RISC-V/no_std check通过。
 - **Progress（2026-08-24，root-plan pre-schema audit）**：持久 root 子格式落盘前发现并
   收口两个实现阻塞：BootServiceSet root 的执行主体必须是 typed
   `BootRoot(local BootGenerationId, RootRoleId)`，不能借保留 UserId；PM/MM 的初始 seal

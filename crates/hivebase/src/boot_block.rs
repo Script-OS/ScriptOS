@@ -33,6 +33,8 @@ const REG_QUEUE_NUM_MAX: u32 = 0x034;
 const REG_QUEUE_NUM: u32 = 0x038;
 const REG_QUEUE_READY: u32 = 0x044;
 const REG_QUEUE_NOTIFY: u32 = 0x050;
+const REG_INTERRUPT_STATUS: u32 = 0x060;
+const REG_INTERRUPT_ACK: u32 = 0x064;
 const REG_STATUS: u32 = 0x070;
 const REG_QUEUE_DESC_LOW: u32 = 0x080;
 const REG_QUEUE_DESC_HIGH: u32 = 0x084;
@@ -124,6 +126,8 @@ pub(crate) enum BootBlockTransportError {
     CompletionMismatch,
     DeviceIoError,
     UnsupportedRequest,
+    QuiesceIncomplete,
+    InterruptClosureFailed,
 }
 
 pub(crate) trait VirtioMmioRegisters {
@@ -523,6 +527,44 @@ pub(crate) enum BootBlockPoll {
     Completed(BootBlockCompletion),
 }
 
+/// Exact transport-local closure proposal produced after the request journal is empty, reset has
+/// been observed, QueueReady is zero and the polling-only interrupt path is clear. Queue backing
+/// remains owned until physical-device authority preflights this proposal; only the later
+/// infallible joint commit may turn it into a handoff receipt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct BootBlockQuiesceFact {
+    resource: BootBlockResourceFact,
+    queue_reservation_epoch: u64,
+    last_retired_request_id: u64,
+}
+
+impl BootBlockQuiesceFact {
+    pub(crate) const fn resource(self) -> BootBlockResourceFact {
+        self.resource
+    }
+
+    pub(crate) const fn queue_reservation_epoch(self) -> u64 {
+        self.queue_reservation_epoch
+    }
+
+    pub(crate) const fn last_retired_request_id(self) -> u64 {
+        self.last_retired_request_id
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn for_test(
+        resource: BootBlockResourceFact,
+        queue_reservation_epoch: u64,
+        last_retired_request_id: u64,
+    ) -> Self {
+        Self {
+            resource,
+            queue_reservation_epoch,
+            last_retired_request_id,
+        }
+    }
+}
+
 /// Live queue ownership. Dropping only attempts a transport reset; the enclosing physical-device
 /// owner must remain owned/quarantined. Callers needing a quiesce receipt must use the
 /// request-aware closure path rather than treating Drop as proof.
@@ -535,6 +577,7 @@ pub(crate) struct ReadyModernVirtioBlock<R: VirtioMmioRegisters> {
     available_index: u16,
     last_used_index: u16,
     request_state: BootBlockRequestState,
+    accepting_requests: bool,
     reset_complete: bool,
 }
 
@@ -710,6 +753,9 @@ impl<R: VirtioMmioRegisters> ReadyModernVirtioBlock<R> {
         if self.reset_complete {
             return Err(BootBlockTransportError::RequestJournalFaulted);
         }
+        if !self.accepting_requests {
+            return Err(BootBlockTransportError::QuiesceIncomplete);
+        }
         match self.request_state {
             BootBlockRequestState::Idle => {}
             BootBlockRequestState::Faulted => {
@@ -884,9 +930,9 @@ impl<R: VirtioMmioRegisters> ReadyModernVirtioBlock<R> {
         Err(error)
     }
 
-    /// Reset an adapter which has never submitted a request. Once the journal leaves Idle, only
-    /// the formal quiesce transaction (or a fail-closed quarantine attempt) may reset it.
-    pub(crate) fn reset_idle_in_place(&mut self) -> Result<(), BootBlockTransportError> {
+    /// Reset before BootstrapOwned publication when activation commit fails. This is not a
+    /// post-publication closure path and cannot be used once any request entered the journal.
+    pub(crate) fn reset_before_owner_commit(&mut self) -> Result<(), BootBlockTransportError> {
         if self.reset_complete {
             return Ok(());
         }
@@ -894,6 +940,55 @@ impl<R: VirtioMmioRegisters> ReadyModernVirtioBlock<R> {
             return Err(BootBlockTransportError::ResourceBusy);
         }
         self.reset_for_quarantine()
+    }
+
+    /// Stop admission without discarding an in-flight journal entry. Completion polling, READ
+    /// copy and exact retirement remain available while quiescing; all new submits fail closed.
+    pub(crate) fn begin_quiesce(&mut self) -> Result<(), BootBlockTransportError> {
+        if self.reset_complete {
+            return Err(BootBlockTransportError::QuiesceIncomplete);
+        }
+        self.accepting_requests = false;
+        Ok(())
+    }
+
+    /// Finish the formal transport closure. The caller may retry after Pending/Completed work has
+    /// been polled, copied where required, and retired. A faulted journal cannot produce a receipt.
+    pub(crate) fn prepare_quiesce_close(
+        &mut self,
+    ) -> Result<BootBlockQuiesceFact, BootBlockTransportError> {
+        if self.accepting_requests
+            || self.reset_complete
+            || self.request_state != BootBlockRequestState::Idle
+        {
+            return Err(BootBlockTransportError::QuiesceIncomplete);
+        }
+        let registers = self
+            .registers
+            .as_mut()
+            .expect("live adapter must own its register bank");
+        reset_modern_device(registers)?;
+        close_polling_interrupt_path(registers)?;
+        dma_acquire_fence();
+        self.reset_complete = true;
+        self.request_state = BootBlockRequestState::Faulted;
+        Ok(BootBlockQuiesceFact {
+            resource: self.resource,
+            queue_reservation_epoch: self.queue.reservation_epoch(),
+            last_retired_request_id: self.next_request_id - 1,
+        })
+    }
+
+    /// Close the queue only after physical-device authority has preflighted the exact proposal.
+    /// Once this succeeds, the enclosing authority commit must be locally infallible.
+    pub(crate) fn close_queue_after_quiesce(&mut self) -> Result<(), BootBlockTransportError> {
+        if self.accepting_requests
+            || !self.reset_complete
+            || self.request_state != BootBlockRequestState::Faulted
+        {
+            return Err(BootBlockTransportError::QuiesceIncomplete);
+        }
+        self.queue.close_after_reset()
     }
 
     /// Best-effort transport stop used only while retaining/quarantining the physical owner. It is
@@ -907,6 +1002,7 @@ impl<R: VirtioMmioRegisters> ReadyModernVirtioBlock<R> {
             .as_mut()
             .expect("live adapter must own its register bank");
         reset_modern_device(registers)?;
+        self.accepting_requests = false;
         self.request_state = BootBlockRequestState::Faulted;
         self.reset_complete = true;
         Ok(())
@@ -923,7 +1019,7 @@ impl<R: VirtioMmioRegisters> ReadyModernVirtioBlock<R> {
 
     #[cfg(test)]
     fn into_reset_registers(mut self) -> Result<R, BootBlockTransportError> {
-        self.reset_idle_in_place()?;
+        self.reset_before_owner_commit()?;
         Ok(self
             .registers
             .take()
@@ -993,6 +1089,7 @@ pub(crate) fn activate_modern_virtio_block<R: VirtioMmioRegisters>(
                 available_index: 0,
                 last_used_index: 0,
                 request_state: BootBlockRequestState::Idle,
+                accepting_requests: true,
                 reset_complete: false,
             })
         }
@@ -1142,6 +1239,22 @@ fn reset_modern_device<R: VirtioMmioRegisters>(
     } else {
         Err(BootBlockTransportError::DeviceResetFailed)
     }
+}
+
+fn close_polling_interrupt_path<R: VirtioMmioRegisters>(
+    registers: &mut R,
+) -> Result<(), BootBlockTransportError> {
+    let pending = registers.read32(REG_INTERRUPT_STATUS);
+    if pending & !0b11 != 0 {
+        return Err(BootBlockTransportError::InterruptClosureFailed);
+    }
+    if pending != 0 {
+        registers.write32(REG_INTERRUPT_ACK, pending);
+    }
+    if registers.read32(REG_INTERRUPT_STATUS) != 0 {
+        return Err(BootBlockTransportError::InterruptClosureFailed);
+    }
+    Ok(())
 }
 
 fn write_status<R: VirtioMmioRegisters>(
@@ -1367,6 +1480,9 @@ mod tests {
                 REG_QUEUE_NOTIFY => {
                     assert_eq!(value, 0);
                     self.notifications += 1;
+                }
+                REG_INTERRUPT_ACK => {
+                    self.words[REG_INTERRUPT_STATUS as usize / 4] &= !value;
                 }
                 _ => self.words[offset as usize / 4] = value,
             }
@@ -1789,7 +1905,7 @@ mod tests {
         let mut ready = activate(MockRegisters::modern(REQUIRED_FEATURES), &mut memory).unwrap();
         let request = ready.submit_read(0, 1).unwrap();
         assert_eq!(
-            ready.reset_idle_in_place(),
+            ready.reset_before_owner_commit(),
             Err(BootBlockTransportError::ResourceBusy)
         );
         ready.registers.as_mut().expect("live adapter").words[REG_STATUS as usize / 4] |=
@@ -1802,6 +1918,56 @@ mod tests {
         assert_eq!(
             ready.submit_flush(),
             Err(BootBlockTransportError::RequestJournalFaulted)
+        );
+    }
+
+    #[test]
+    fn quiesce_stops_admission_drains_exact_request_and_closes_interrupt_path() {
+        let mut memory = TestDma::new();
+        let mut ready = activate(MockRegisters::modern(REQUIRED_FEATURES), &mut memory).unwrap();
+        let request = ready.submit_read(4, 1).unwrap();
+        ready.begin_quiesce().unwrap();
+        assert_eq!(
+            ready.submit_flush(),
+            Err(BootBlockTransportError::QuiesceIncomplete)
+        );
+        assert_eq!(
+            ready.prepare_quiesce_close(),
+            Err(BootBlockTransportError::QuiesceIncomplete)
+        );
+
+        complete_request(&mut ready, 1, 0, 4097, VIRTIO_BLK_S_OK);
+        assert!(matches!(
+            ready.poll_completion(request).unwrap(),
+            BootBlockPoll::Completed(_)
+        ));
+        let mut destination = [0; 4096];
+        ready
+            .copy_completed_read(request, &mut destination)
+            .unwrap();
+        ready.retire_completion(request).unwrap();
+        ready.registers.as_mut().unwrap().words[REG_INTERRUPT_STATUS as usize / 4] = 0b01;
+
+        let fact = ready.prepare_quiesce_close().unwrap();
+        assert_eq!(fact.queue_reservation_epoch(), 9);
+        assert_eq!(fact.last_retired_request_id(), request);
+        assert_eq!(fact.resource().resource_digest(), [7; 32]);
+        assert_eq!(
+            ready.registers.as_ref().unwrap().words[REG_INTERRUPT_STATUS as usize / 4],
+            0
+        );
+        ready.close_queue_after_quiesce().unwrap();
+    }
+
+    #[test]
+    fn unknown_interrupt_status_cannot_mint_quiesce_fact() {
+        let mut memory = TestDma::new();
+        let mut ready = activate(MockRegisters::modern(REQUIRED_FEATURES), &mut memory).unwrap();
+        ready.begin_quiesce().unwrap();
+        ready.registers.as_mut().unwrap().words[REG_INTERRUPT_STATUS as usize / 4] = 0b100;
+        assert_eq!(
+            ready.prepare_quiesce_close(),
+            Err(BootBlockTransportError::InterruptClosureFailed)
         );
     }
 }

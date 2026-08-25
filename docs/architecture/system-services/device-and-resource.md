@@ -94,11 +94,18 @@ PhysicalDevice authority 必须在第一次 status write前把 owner从 `Unlease
 `BootstrapPrepared`；成功 negotiation/queue activation才进入 `BootstrapOwned`。这两个状态及
 任何 reset不确定形成的 `BootstrapQuarantined` 都必须使普通 driver lease/remove返回 busy。
 adapter对象被 drop或 inventory Frozen都不能隐式清 owner；只有 exact reset/request/DMA closure
-回执才能进入 `Quiesced`并放行 driver handoff。
+回执才能进入 `Quiesced`。`Quiesced`本身仍不放行通用`prepare_lease`：还必须消费D123 exact
+source-closure事实，经专用handoff推进正式driver，防止绕过仍被SoS借用的启动源。
 transport-local adapter意外Drop必须把 exact owner推进为`BootstrapQuarantined`；其中的
 best-effort reset只能减少继续DMA的风险，不能释放queue/source reservation或充当closure receipt。
-尚未接入policy-bounded request seam时保留的`abort_unissued`只接受Idle journal，接线后由正式
-`BootstrapQuiescing` transaction整体取代。
+旧`abort_unissued`已删除，不作为Idle快捷路径保留。正式`BootstrapQuiescing` transaction先在唯一
+physical owner记录中禁止新请求；Pending/Completed请求仍只能按原journal完成、复制和retire，随后
+reset并确认`QueueReady == 0`，清空polling interrupt status，执行DMA closure barrier，关闭exact
+queue reservation，最后才以resource/device revision/queue epoch/request high-water联合事实推进
+`Quiesced`。线性化顺序固定为：transport在仍持有queue backing时生成closure proposal，physical
+authority预检并冻结exact commit token，随后scrub/release queue，最后执行不可失败的owner commit；
+禁止先释放backing再运行可能失败的owner核对。任一字段不符或未知interrupt status都只能留在
+Quiescing/Quarantined。
 
 bootstrap request engine固定为单 in-flight、非阻塞 journal，而不是第二套 scheduler：READ/WRITE
 为 header+data+status三段，FLUSH为无data的 header+status两段。现代 split-ring即使不协商

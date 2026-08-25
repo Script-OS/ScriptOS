@@ -167,13 +167,22 @@ Unleased
 任一时刻只能存在一个 owner。进入 `BootstrapPrepared` 必须先写 device authority record，再触碰
 MMIO；activation失败只有在 reset成功且 queue reservation可安全归还后才能回到 `Unleased`。
 reset/DMA closure不确定时进入 fail-closed quarantine，不能清 owner字段后让正式 driver重用。
-`DriverLeased` 只能从 exact `Quiesced` receipt推进，不能因为 inventory 已 Frozen或启动函数返回
-就推断 bootstrap owner消失。
+`DriverLeased` 只能从 exact `Quiesced` receipt与D123 source-closure事实联合推进，通用
+`prepare_lease`在`Quiesced`仍返回busy；不能因为 inventory 已 Frozen、启动函数返回或仅完成
+transport reset就推断 bootstrap owner与source borrow都已消失。
 
-transport-local journal存在后，旧的 `abort_unissued`只允许 journal仍为`Idle`的尚未接线阶段；
-pending/completed/faulted request不得借该路径直接reset并释放owner。意外Drop可以best-effort reset，
-但必须把 exact physical owner推进为`BootstrapQuarantined`；无论reset是否成功，Drop都不是quiesce
-receipt，不能释放queue/source reservation或放行正式driver。
+旧`abort_unissued`不保留。正式路径先原子推进physical owner到`BootstrapQuiescing`并永久停止新
+submit；若journal为Pending/Completed，仍可通过同一个request id执行poll、READ copy与retire，
+但不能提交第二个request。journal回到Idle后才允许reset并确认`QueueReady == 0`；bootstrap采用
+未发布IRQ route的polling profile，仍须读取`InterruptStatus`、拒绝未知bit、ACK已知pending bit并
+复查为零，再执行DMA acquire closure barrier与queue backing close。随后生成的receipt联合绑定
+physical device/resource revision/resource digest、queue reservation epoch与last retired request id。
+它先作为仍持有queue backing的closure proposal交physical authority预检；预检冻结exact commit
+token后才允许scrub/release queue，之后的owner commit不可失败。不得先释放backing再执行可能失败的
+owner核对，否则核对失败时已无法把device与backing一起quarantine。任一核对失败都不能推进
+`Quiesced`。意外Drop可以best-effort reset，但必须把 exact physical owner
+推进为`BootstrapQuarantined`；无论reset是否成功，Drop都不是quiesce receipt，不能释放
+queue/source reservation或放行正式driver。
 
 selected source 封存前，adapter 必须停止新提交、等待 exact in-flight request 结束、reset
 device/queue、确认 `QueueReady == 0`，撤销 interrupt/DMA 写路径，然后才铸造
