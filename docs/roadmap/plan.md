@@ -1110,6 +1110,24 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   receipt。rollback只产生source rollback + InventoryFailed，不得Frozen。`BootSourceLeaseAuthority`
   由该gateway owner独占，production删除泛型`BootSourceReclaimer`/callback注入和任何raw release
   入口；不保留旧gateway分支、alias或双轨兼容。
+- **Progress（2026-08-25，D123 private source/control aperture）**：QEMU `virt` 的私有
+  bootstrap mapping profile 已固定成一份 authority-free 编译契约：source window 为
+  `0xC000_0000..0xC400_0000`，独立 control backing 从 `0xC400_0000` 起占一个 2MiB extent，数值
+  不进入 handoff page、Native ABI 或 bundle。D121 `FrameLedger` 新增分型 `Handoff` lease，mailbox
+  reservation 与 queue/source 的 backing、epoch、owner 全部分离；只允许整张 4096-byte page 的
+  volatile snapshot/writeback，不向 Rust 调用方暴露可能被 guest mapping 并发修改的 slice。
+  HiveBase 新的 move-only G-stage table owner 只接受 exact boot workspace、16KiB Sv39x4 root 与一张
+  独占 L1 table；prepare 先证明 root branch/L1 全空且 table/source/control backing 不重叠，commit
+  先写 source `R+NX` 与 control `RW+NX` leaf，最后发布 root branch 并执行 `hfence.gvma`。source
+  close 再逐项重验整条 branch，先清全部 source leaf并 fence，control leaf继续存活；trap provenance
+  同时核对 workspace、root 和当前完整 PTE 事实，不能只相信调用方给出的 root 数字。live map
+  异常 Drop 会撤销整个专用 branch但不生成 closure receipt，因此 source 仍只能由后续 composite
+  owner正式关闭或隔离。M1 同时把该 boot workspace 固定在 decision hart；把同一 root 调度到其它
+  hart 前必须先实现 residency 集与 remote fence 回执，不能把本地 fence 冒充全机撤销。shared
+  45/45、HiveBase bare-metal cross check 与 RISC-V test-module typecheck、
+  architecture-debt gate均通过，`raw_hpa_gpa`保持610/610。这里尚未接 SoS `U=0` VS-stage branch、
+  private ecall trap、交替 mailbox owner、`Discovered -> Bound -> Frozen | Failed` 或
+  `SourceReleasePending`恢复闭环，所以不能据此宣称 raw boot 已经可以启动。
 - **Progress（2026-08-24，root-plan pre-schema audit）**：持久 root 子格式落盘前发现并
   收口两个实现阻塞：BootServiceSet root 的执行主体必须是 typed
   `BootRoot(local BootGenerationId, RootRoleId)`，不能借保留 UserId；PM/MM 的初始 seal

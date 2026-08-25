@@ -165,6 +165,11 @@ closure 先撤销全部 source leaf并完成 `hfence.gvma`，control page 保留
 映射选择器。换平台或替换 boot workspace page-table owner 时可以整体替换该 profile，不能保留
 legacy `GuestContext/run_rotation` bridge 或第二套地址兼容入口。
 
+M1 在 aperture 存活期间把这个 boot workspace 固定在唯一 decision hart，且不得把同一 `hgatp`
+root 安装到其它 hart，所以本地 `hfence.gvma` 就是完整的 G-stage residency fence。以后若启动编排要
+并行使用多个 hart，必须先引入 exact hart-residency 集与 remote fence 回执，再整体替换这条 profile；
+不能在仍有远端 TLB 可达性时继续沿用本地 fence 并生成 source-closure receipt。
+
 doorbell 的 exact transport 编码固定为 `a7 = 0x5342_4831`（`"SBH1"`）、`a6 = 0`
 （`Exchange`）。调用与返回时 `a0..a5` 必须全零；成功返回只表示 HiveBase 已把同一页替换为一份
 canonical、digest-valid、owner=HiveBase 的 response，语义成功/失败只读 page `status`。无法证明
