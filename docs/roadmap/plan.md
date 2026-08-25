@@ -1484,6 +1484,15 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   `OperationDenied`，关闭“最后一个 child 终态后直接退出”的旁路。host closed loop 覆盖 Active 下
   child cleanup/Terminal wake/PmLost，以及 root failure 后 PM exit 不覆盖首因。production formal
   trap 仍缺真实 boot authority statics/router，接线前 BootRoot exit继续 fail closed。
+- **Progress（2026-08-27，generation-aware started-root D90）**：补齐 generic BootRoot拒绝后的
+  non-PM合法路径。ledger由 exact Process派生已启动 root-loss plan；lifecycle重查 consumed
+  StartPermit/LaunchAuthority/LaunchOperation/StartFact，预检 ordinary coordinator child closure、
+  WaitCore freeze与退出转换，并继续拒绝 BootServiceSet Prepared child。commit顺序为 ordinary child
+  abort -> root D90 -> ledger RootLost/Terminal。ledger termination audit从单 first-root fact + PM fact
+  收敛为 canonical per-root数组；Active首死决定 immutable unhealthy cause，already-Unhealthy后续死亡
+  只追加 exact fact。相同 ExitOperation/cause/actor/status精确幂等，字段漂移拒绝；D90 freeze不冒充
+  Endpoint/machine/mapping typed reclaim已完成。三-root closed loop覆盖 service首次 fault、MM随后退出
+  不覆盖首因和 exact retry。production router/statics仍待 C3 接线。
 - **Progress（2026-08-27，post-materializer launch identity correction）**：root resident receipt
   新增显式 LaunchOperationId，并与原有 exact LaunchAuthority 一起进入 root-set digest；ledger
   root-start plan携带二者，lifecycle要求当前 permit slot authority/operation全等，StartFact launch

@@ -419,3 +419,27 @@ BootRoot subject都无副作用 `OperationDenied`。Native ABI仍共用 `Process
 BootControl handle、兼容 fallback或调用方自报 generation/root set。host closed loop已覆盖 Active
 PM-loss 的 child cleanup/Endpoint+facet撤销/Terminal wake/PmLost，以及先发生 root Close 后 PM退出
 不覆盖原 first-failure。
+
+## 25. 已启动 non-PM BootRoot 退出也必须是 generation transaction
+
+直接定稿并完成 host机制。§24为关闭旁路让 generic lifecycle D90拒绝所有 BootRoot；这个拒绝不能
+变成“root永远不能退出”。外部仍使用同一 ProcessExitDeclare，kernel router从 sealed caller选择
+路径。ledger只凭 exact Process反查 resident root，要求已经 StartCommit、不是 PM、当前 root尚无
+termination fact；Active时同时预检未启动 permit Terminal publication，already-Unhealthy时不重复
+readiness。lifecycle再重查 consumed StartPermit、LaunchAuthority/LaunchOperation、StartFact、
+Process/Thread/AddressSpace/context/layout/lifecycle identity，并预检 ordinary coordinator child
+closure和全部 WaitCore binding。若 non-PM root异常持有 Prepared BootServiceSet child，整体拒绝；
+它没有资格代替 PM-loss清理。
+
+commit固定为 ordinary child terminal abort -> root wait/Thread/AddressSpace freeze + TerminationFact ->
+ledger。Active首次死亡写 `RootLost`并 terminalize所有未启动 permit；后续 root在已 Unhealthy代中
+退出只追加审计事实。为此 ledger从“一个 root_termination_fact加一个pm_termination_fact”收敛成
+canonical per-root TerminationFact数组；`unhealthy(root, reason)`仍只保存不可变首因，两者职责不再
+混淆。PM-loss同时把其批量 StartFailed child和PM自身事实写入对应root slot。相同
+ExitOperation/cause/actor/status重试必须返回同一 lifecycle+ledger fact且无重复wake，任一字段不同
+返回AlreadyCompleted。
+
+root的Endpoint publication、machine facet、mapping和其它live attachment在freeze时只进入D90
+snapshot，不由generation-health事务释放；仍需IPC/MM/device等typed reclaim receipt才能finalize。
+三-root closed loop已覆盖service fault成为RootLost、随后MM退出不覆盖首因、exact retry，以及generic
+D90继续fail closed。production boot statics/formal router尚未接线，不增加fallback或新handle。

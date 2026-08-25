@@ -1537,7 +1537,9 @@ mod tests {
         boot_private_handoff::{
             BootInventoryBoundReceipt, BootInventoryFailedReceipt, BootInventoryFrozenReceipt,
         },
-        boot_start::{abandon_post_mm_root, start_post_mm_root, terminate_boot_pm},
+        boot_start::{
+            abandon_post_mm_root, start_post_mm_root, terminate_boot_pm, terminate_boot_root,
+        },
         capability::{HandleTable, ObjectAccess, ObjectRef, MAX_HANDLES_PER_PROCESS},
         endpoint::{EndpointArena, EndpointAuthority, PublicationPermitArena},
         fault::{
@@ -4028,6 +4030,118 @@ mod tests {
             )
         );
         assert!(repeated.wakes().as_slice().is_empty());
+
+        let service_thread = ThreadKey::new(
+            started.value().thread.slot,
+            started.value().thread.generation,
+        )
+        .unwrap();
+        let mm_thread = ThreadKey::new(
+            mm_started.value().thread.slot,
+            mm_started.value().thread.generation,
+        )
+        .unwrap();
+        endpoint_authority
+            .wait_core_mut()
+            .bind_thread(service_thread)
+            .unwrap();
+        endpoint_authority
+            .wait_core_mut()
+            .bind_thread(mm_thread)
+            .unwrap();
+        let mut no_child_objects = ObjectAuthority::<0, 0>::new();
+        assert_eq!(
+            lifecycle.declare_exit_with_objects(
+                service_process,
+                ExitOperationId::new(0xA1).unwrap(),
+                TerminationCause::Fault,
+                TerminationActor::Kernel,
+                0xDEAD,
+                &mut no_child_objects,
+            ),
+            Err(KernelStatus::OperationDenied)
+        );
+        let service_lost = terminate_boot_root(
+            &mut ledger,
+            &mut lifecycle,
+            &mut no_child_objects,
+            endpoint_authority.wait_core_mut(),
+            service_process,
+            ExitOperationId::new(0xA2).unwrap(),
+            TerminationCause::Fault,
+            TerminationActor::Kernel,
+            0xDEAD,
+        )
+        .unwrap();
+        assert!(service_lost.wakes().as_slice().is_empty());
+        assert_eq!(service_lost.value().process, service_process);
+        assert_eq!(
+            lifecycle.process_lifecycle(service_process),
+            Ok(ProcessLifecycle::ExitPending)
+        );
+        assert_eq!(
+            ledger.health().unwrap().unhealthy,
+            Some((2, BootGenerationUnhealthyReason::RootLost))
+        );
+        let repeated_service_loss = terminate_boot_root(
+            &mut ledger,
+            &mut lifecycle,
+            &mut no_child_objects,
+            endpoint_authority.wait_core_mut(),
+            service_process,
+            ExitOperationId::new(0xA2).unwrap(),
+            TerminationCause::Fault,
+            TerminationActor::Kernel,
+            0xDEAD,
+        )
+        .unwrap();
+        assert_eq!(repeated_service_loss.value(), service_lost.value());
+        assert!(repeated_service_loss.wakes().as_slice().is_empty());
+        assert_eq!(
+            terminate_boot_root(
+                &mut ledger,
+                &mut lifecycle,
+                &mut no_child_objects,
+                endpoint_authority.wait_core_mut(),
+                service_process,
+                ExitOperationId::new(0xA4).unwrap(),
+                TerminationCause::Fault,
+                TerminationActor::Kernel,
+                0xDEAD,
+            )
+            .unwrap_err(),
+            crate::boot_start::BootRootExitError::AuthorityRejected(KernelStatus::AlreadyCompleted)
+        );
+        // D90 freeze records attachments; typed IPC/machine-facet reclaim remains later and must
+        // not be forged as part of the generation-health transition.
+        assert!(endpoint_authority.publication(service_endpoint).is_ok());
+        assert_eq!(
+            machine_facets.active_start_sequence(service_clock),
+            Some(started.value().start_commit_sequence)
+        );
+
+        let mm_lost = terminate_boot_root(
+            &mut ledger,
+            &mut lifecycle,
+            &mut no_child_objects,
+            endpoint_authority.wait_core_mut(),
+            mm_process,
+            ExitOperationId::new(0xA3).unwrap(),
+            TerminationCause::Killed,
+            TerminationActor::AuthorizedController,
+            0,
+        )
+        .unwrap();
+        assert!(mm_lost.wakes().as_slice().is_empty());
+        assert_eq!(mm_lost.value().process, mm_process);
+        assert_eq!(
+            lifecycle.process_lifecycle(mm_process),
+            Ok(ProcessLifecycle::ExitPending)
+        );
+        assert_eq!(
+            ledger.health().unwrap().unhealthy,
+            Some((2, BootGenerationUnhealthyReason::RootLost))
+        );
     }
 
     #[test]
@@ -4251,6 +4365,22 @@ mod tests {
             ledger.health().unwrap().unhealthy,
             Some((2, BootGenerationUnhealthyReason::RootStartFailed))
         );
+        let repeated_pm_exit = terminate_boot_pm(
+            &mut ledger,
+            &mut lifecycle,
+            &mut endpoint_authority,
+            &mut publication_permits,
+            &mut handoff,
+            &mut machine_facets,
+            pm_process,
+            ExitOperationId::new(0x92).unwrap(),
+            TerminationCause::ExitDeclared,
+            TerminationActor::ProcessSelf,
+            0x55,
+        )
+        .unwrap();
+        assert_eq!(repeated_pm_exit.value(), pm_exit.value());
+        assert!(repeated_pm_exit.wakes().as_slice().is_empty());
     }
 
     #[test]

@@ -17,7 +17,7 @@ use crate::{
     },
     boot_machine_facets::{BootMachineFacetAuthority, PreparedBootMachineFacetActivation},
     boot_memory_handoff::{BootMemoryHandoffAuthority, BootObjectRouter},
-    capability::ObjectRef,
+    capability::{ObjectAccess, ObjectRef},
     endpoint::{
         BootPublicationPermitRecord, EndpointAuthority, PreparedBootEndpointPublication,
         PublicationPermitArena,
@@ -27,7 +27,7 @@ use crate::{
         PreparedBootStartFailure, ProcessHandleTableAccess, ProcessPublicationAccess,
         StartCommitAuthority, StartFact, TerminationActor, TerminationCause, TerminationFact,
     },
-    wait::WakeBatch,
+    wait::{WaitCore, WakeBatch},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,6 +38,12 @@ pub(crate) enum BootRootStartError {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BootPmLossError {
+    LedgerRejected(BootGenerationLedgerError),
+    AuthorityRejected(KernelStatus),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BootRootExitError {
     LedgerRejected(BootGenerationLedgerError),
     AuthorityRejected(KernelStatus),
 }
@@ -228,6 +234,34 @@ pub(crate) fn terminate_boot_pm<
     actor: TerminationActor,
     status: u64,
 ) -> Result<BootGenerationWaitCommit<TerminationFact, WAIT_THREADS>, BootPmLossError> {
+    if cause == TerminationCause::StartFailed {
+        return Err(BootPmLossError::AuthorityRejected(
+            KernelStatus::InvalidDescriptor,
+        ));
+    }
+    if let Some(recorded) = ledger
+        .root_termination_fact(pm_process)
+        .map_err(BootPmLossError::LedgerRejected)?
+    {
+        if recorded.exit != exit
+            || recorded.cause != cause
+            || recorded.actor != actor
+            || recorded.status != status
+        {
+            return Err(BootPmLossError::AuthorityRejected(
+                KernelStatus::AlreadyCompleted,
+            ));
+        }
+        let lifecycle_fact = lifecycle
+            .termination_fact(pm_process)
+            .map_err(BootPmLossError::AuthorityRejected)?;
+        if lifecycle_fact != recorded {
+            return Err(BootPmLossError::AuthorityRejected(
+                KernelStatus::StalePermit,
+            ));
+        }
+        return Ok(BootGenerationWaitCommit::new(recorded, WakeBatch::new()));
+    }
     let ledger_plan = ledger
         .preflight_pm_loss_with_wait(pm_process, endpoints.wait_core_mut())
         .map_err(BootPmLossError::LedgerRejected)?;
@@ -329,7 +363,11 @@ pub(crate) fn terminate_boot_pm<
         )
         .map_err(BootPmLossError::AuthorityRejected)?;
 
-    for cleanup in child_cleanups.iter_mut().filter_map(Option::take) {
+    let mut child_terminations = [None; MAX_BOOT_ROOTS];
+    for (root_index, cleanup) in child_cleanups.iter_mut().enumerate() {
+        let Some(cleanup) = cleanup.take() else {
+            continue;
+        };
         for record in cleanup.publication_records[..cleanup.publication_record_count]
             .iter()
             .flatten()
@@ -339,12 +377,98 @@ pub(crate) fn terminate_boot_pm<
         }
         let mut router = BootObjectRouter::new(endpoints, handoff, machine_facets);
         lifecycle.commit_boot_root_handle_abort(cleanup.table_abort, &mut router);
-        lifecycle
-            .commit_boot_start_failure(cleanup.start_failure, KernelStatus::ProcessExiting as u64);
+        child_terminations[root_index] =
+            Some(lifecycle.commit_boot_start_failure(
+                cleanup.start_failure,
+                KernelStatus::ProcessExiting as u64,
+            ));
     }
     let termination = lifecycle.commit_boot_pm_exit_with_waits(pm_exit, endpoints.wait_core_mut());
     let (_, wakes) = ledger
-        .commit_pm_loss_with_wait(ledger_plan, termination, endpoints.wait_core_mut())
+        .commit_pm_loss_with_wait(
+            ledger_plan,
+            termination,
+            child_terminations,
+            endpoints.wait_core_mut(),
+        )
+        .into_parts();
+    Ok(BootGenerationWaitCommit::new(termination, wakes))
+}
+
+/// Generation-aware D90 for one already-started non-PM BootRoot. The caller provides no role,
+/// root index or generation: the ledger derives the root from the exact Process object, lifecycle
+/// rechecks the consumed start identity, and both commits remain under one outer mutation gate.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub(crate) fn terminate_boot_root<
+    const PROCESSES: usize,
+    const THREADS: usize,
+    const PERMITS: usize,
+    const HANDLES: usize,
+    const ADDRESS_SPACES: usize,
+    const AUTHORITIES: usize,
+    PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+    const VM_POOL: usize,
+    O: ObjectAccess,
+    const WAIT_THREADS: usize,
+    const WAIT_SOURCES: usize,
+    const WAIT_REGISTRATIONS: usize,
+>(
+    ledger: &mut BootGenerationLedger,
+    lifecycle: &mut StartCommitAuthority<
+        PROCESSES,
+        THREADS,
+        PERMITS,
+        HANDLES,
+        ADDRESS_SPACES,
+        AUTHORITIES,
+        PUB,
+        VM_POOL,
+    >,
+    objects: &mut O,
+    waits: &mut WaitCore<WAIT_THREADS, WAIT_SOURCES, WAIT_REGISTRATIONS>,
+    process: ObjectRef,
+    exit: ExitOperationId,
+    cause: TerminationCause,
+    actor: TerminationActor,
+    status: u64,
+) -> Result<BootGenerationWaitCommit<TerminationFact, WAIT_THREADS>, BootRootExitError> {
+    if cause == TerminationCause::StartFailed {
+        return Err(BootRootExitError::AuthorityRejected(
+            KernelStatus::InvalidDescriptor,
+        ));
+    }
+    if let Some(recorded) = ledger
+        .root_termination_fact(process)
+        .map_err(BootRootExitError::LedgerRejected)?
+    {
+        if recorded.exit != exit
+            || recorded.cause != cause
+            || recorded.actor != actor
+            || recorded.status != status
+        {
+            return Err(BootRootExitError::AuthorityRejected(
+                KernelStatus::AlreadyCompleted,
+            ));
+        }
+        let lifecycle_fact = lifecycle
+            .termination_fact(process)
+            .map_err(BootRootExitError::AuthorityRejected)?;
+        if lifecycle_fact != recorded {
+            return Err(BootRootExitError::AuthorityRejected(
+                KernelStatus::StalePermit,
+            ));
+        }
+        return Ok(BootGenerationWaitCommit::new(recorded, WakeBatch::new()));
+    }
+    let ledger_plan = ledger
+        .preflight_root_loss_with_wait(process, waits)
+        .map_err(BootRootExitError::LedgerRejected)?;
+    let lifecycle_plan = lifecycle
+        .preflight_boot_root_exit_with_waits(ledger_plan.root(), exit, cause, actor, status, waits)
+        .map_err(BootRootExitError::AuthorityRejected)?;
+    let termination = lifecycle.commit_boot_root_exit_with_waits(lifecycle_plan, objects, waits);
+    let (_, wakes) = ledger
+        .commit_root_loss_with_wait(ledger_plan, termination, waits)
         .into_parts();
     Ok(BootGenerationWaitCommit::new(termination, wakes))
 }

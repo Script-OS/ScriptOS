@@ -382,6 +382,23 @@ ledger 写入 `PmLost`、转为 Unhealthy 并向所有未启动 permit 发布 Te
 这些步骤必须处于同一个 kernel mutation gate，commit 半段不得再分配、调用 provider 或返回普通
 错误。
 
+已启动的 non-PM BootRoot 退出使用同一原则但不执行 PM child sweep。ledger 只凭 exact Process
+反查 resident root，证明其已经 StartCommit、不是 PM 且尚无 termination fact；Active 时同时
+预检所有未启动 permit 的 Terminal publication，already-Unhealthy 时不重复 readiness。lifecycle
+重查 consumed StartPermit、LaunchAuthority/LaunchOperation、StartFact 与完整 root identity，并将
+该 root 作为 ordinary launch coordinator 做 source-backed child closure；若其表中出现
+BootServiceSet Prepared permit则拒绝，不能偷用 PM-loss 语义。WaitCore freeze和 D90 transition也在
+mutation 前一次预检。
+
+commit 先中止该 root 协调的 ordinary child launch，再 freeze自身 wait/Thread/AddressSpace并发布
+TerminationFact，最后由 ledger写入该 root 的 termination slot。若这是 Active 的首次失败，原因是
+`RootLost`并 terminalize所有未启动 permit；若 generation 已 Unhealthy，只追加审计事实。ledger
+使用 canonical per-root termination fact数组，而不是“一个 first-root fact加一个 PM fact”：
+`unhealthy(root, reason)`仍是不可变首因，数组记录受控 recovery期间随后发生的每个真实 D90。exact
+ExitOperation/cause/actor/status重试返回同一 lifecycle+ledger fact且不重复 wake；任一字段不同返回
+AlreadyCompleted。root自己的 Endpoint、machine facet、mapping等 live attachments只进入 D90
+snapshot，仍等待各 typed reclaim receipt，generation-health commit不得冒充资源已经注销。
+
 最后一个未终态 StartPermit observation 因显式 Close、未交付 Move、接收者死亡或
 HandleTable teardown 消失时，同样必须进入上述 terminal abort；通用 object release
 不得把 Prepared permit 当成无状态整数静默丢弃。生产 IPC 接入时必须由 composite

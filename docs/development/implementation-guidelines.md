@@ -128,6 +128,11 @@ fail-closed 测试。同一 revision 内不能把旧保留值重新解释成新�
   table pinned permit closure、PM consumed start identity 与 WaitCore freeze；commit 顺序只能是 child
   cleanup/StartFailed -> PM D90 -> ledger PmLost/Terminal。已 Unhealthy generation 的原 first-failure
   不得被后到的 PM death 覆盖；
+- 已启动 non-PM BootRoot D90同样必须由 ledger-derived plan进入 lifecycle，不能解除 generic
+  BootRoot拒绝。它只允许 source-backed ordinary child closure，随后 root freeze和 ledger
+  RootLost/Terminal；BootServiceSet child仍只能由 PM-loss处理。ledger以 canonical root index保存每个
+  exact TerminationFact，first-failure与后续审计不得复用一个可覆盖字段。D90 health commit不释放
+  root live attachments，Endpoint/device/mapping仍需各自 typed reclaim receipt；
 - fresh resident backing 必须先进入 `Materializing`。只有 trusted content gateway 的 typed
   receipt 可以证明 zero/copy/tail-zero/digest/write-window revoke，并把页推进为
   `OwnedInitialized` 或 `VerifiedImmutable`；普通调用点不得选择 `ResidentPageSource`，不得用

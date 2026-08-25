@@ -1599,6 +1599,21 @@ pub(crate) struct PreparedBootPmExit {
     status: u64,
 }
 
+/// D90 plan for an exact ledger-selected, already-started BootRoot. Ordinary assembler-issued
+/// child launches remain part of the normal coordinator closure; BootServiceSet child permits are
+/// rejected and belong exclusively to the PM-loss transaction.
+#[must_use = "a prepared boot root exit must commit with its generation ledger plan"]
+pub(crate) struct PreparedBootRootExit<const HANDLES: usize> {
+    root: BootRootStartPlan,
+    start: StartFact,
+    abort_plans: [Option<AbortPlan>; HANDLES],
+    abort_count: usize,
+    exit: ExitOperationId,
+    cause: TerminationCause,
+    actor: TerminationActor,
+    status: u64,
+}
+
 impl PreparedBootRootHandleAbort {
     pub(crate) fn initial_objects(&self) -> &[Option<ObjectRef>] {
         &self.initial_objects[..self.expected_count]
@@ -6631,6 +6646,83 @@ impl<
             plan.status,
         )
         .expect("PM-loss preflight and child cleanup fixed the exact D90 transition")
+    }
+
+    /// Preflight a non-PM BootRoot D90 selected by the resident generation ledger. The lifecycle
+    /// authority proves the same consumed start identity, captures any ordinary child-launch
+    /// closure and validates every WaitCore binding before the outer composite mutates either
+    /// lifecycle or ledger state.
+    pub(crate) fn preflight_boot_root_exit_with_waits<
+        const WT: usize,
+        const WS: usize,
+        const WR: usize,
+    >(
+        &self,
+        root: BootRootStartPlan,
+        exit: ExitOperationId,
+        cause: TerminationCause,
+        actor: TerminationActor,
+        status: u64,
+        waits: &WaitCore<WT, WS, WR>,
+    ) -> Result<PreparedBootRootExit<HANDLES>, KernelStatus> {
+        if cause == TerminationCause::StartFailed {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let start = self.boot_root_live_start_from_ledger(root)?;
+        if self
+            .preflight_declare_exit_transition(root.process(), exit, cause)?
+            .is_some()
+        {
+            return Err(KernelStatus::AlreadyCompleted);
+        }
+        let (abort_plans, abort_count) =
+            self.preflight_coordinator_abort_closure(root.process())?;
+        self.preflight_freeze_waiters(root.process(), waits)?;
+        Ok(PreparedBootRootExit {
+            root,
+            start,
+            abort_plans,
+            abort_count,
+            exit,
+            cause,
+            actor,
+            status,
+        })
+    }
+
+    /// Infallible half of [`Self::preflight_boot_root_exit_with_waits`]. Resource-object releases
+    /// are limited to the already-preflighted ordinary child-launch closure; the exiting root's
+    /// live attachments remain in its D90 snapshot for typed reclaim receipts.
+    pub(crate) fn commit_boot_root_exit_with_waits<
+        O: ObjectAccess,
+        const WT: usize,
+        const WS: usize,
+        const WR: usize,
+    >(
+        &mut self,
+        plan: PreparedBootRootExit<HANDLES>,
+        objects: &mut O,
+        waits: &mut WaitCore<WT, WS, WR>,
+    ) -> TerminationFact {
+        assert_eq!(
+            self.boot_root_live_start_from_ledger(plan.root),
+            Ok(plan.start)
+        );
+        self.commit_coordinator_abort_closure(
+            plan.root.process(),
+            &plan.abort_plans,
+            plan.abort_count,
+            objects,
+        );
+        self.commit_freeze_waiters(plan.root.process(), waits);
+        self.declare_exit_core(
+            plan.root.process(),
+            plan.exit,
+            plan.cause,
+            plan.actor,
+            plan.status,
+        )
+        .expect("boot-root exit preflight fixed the exact D90 transition")
     }
 
     fn boot_root_live_start_from_ledger(

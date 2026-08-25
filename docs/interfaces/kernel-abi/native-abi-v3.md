@@ -687,6 +687,13 @@ permit/machine-facet producer set 与 PM table pinned observation 必须全等�
 PM termination audit fact。该 composite 不增加新的 wire operation、BootControl handle 或 PM
 自报 generation/root 列表。
 
+已启动 non-PM BootRoot 的同一 operation由 ledger按 exact Process反查 root，并在 lifecycle D90
+前重查 consumed start identity、ordinary child closure与 WaitCore。commit后首次死亡写
+`RootLost`并发布未启动 permit Terminal；generation 已 Unhealthy时只追加 canonical per-root
+TerminationFact，不覆盖 first-failure，也不重复 readiness。相同 ExitOperation/cause/actor/status
+重试返回同一事实，任一字段漂移为 AlreadyCompleted。root live attachment的 typed reclaim仍归
+D90后续阶段，不能因 generation已记 RootLost就报告资源回收成功。
+
 在 production IPC composite 尚未提供该 release hook 的当前阶段，Invoke request/
 result attachment 必须以 `OperationDenied` 拒绝 StartPermit；仅 lifecycle-owned
 InitialHandle transaction 可以执行终态前的线性 Move。

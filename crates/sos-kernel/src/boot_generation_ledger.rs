@@ -586,6 +586,16 @@ pub(crate) struct PreparedBootPmLoss {
     terminal_readiness: Option<BootPermitReadinessPlan>,
 }
 
+/// Generation-aware D90 admission for one already-started non-PM root. Terminal readiness is
+/// present only when this death is the Active generation's first failure; later root deaths keep
+/// the original unhealthy cause while still appending their exact per-root termination fact.
+#[must_use = "a prepared boot root loss must commit with the exact D90 termination fact"]
+pub(crate) struct PreparedBootRootLoss {
+    transition_sequence: u64,
+    root: BootRootStartPlan,
+    terminal_readiness: Option<BootPermitReadinessPlan>,
+}
+
 /// Armed handoff、MM private import 与 generation Ready 的短生命 joint plan。
 /// 它不拥有 registry；只把 handoff authority 的 exact fact 固定到当前 ledger transition。
 #[must_use = "MM handoff readiness must commit after registry ownership transfer"]
@@ -672,6 +682,12 @@ impl PreparedBootPmLoss {
 
     pub(crate) const fn unstarted_roots(&self) -> &[Option<BootRootStartPlan>; MAX_BOOT_ROOTS] {
         &self.unstarted_roots
+    }
+}
+
+impl PreparedBootRootLoss {
+    pub(crate) const fn root(&self) -> BootRootStartPlan {
+        self.root
     }
 }
 
@@ -839,8 +855,7 @@ pub struct BootGenerationLedger {
     /// enters a HandleTable or receipt; the exact StartPermit remains the only user-visible key.
     start_permit_wait_sources: [Option<WaitSourceId>; MAX_BOOT_ROOTS],
     unhealthy: Option<(u32, BootGenerationUnhealthyReason)>,
-    root_termination_fact: Option<TerminationFact>,
-    pm_termination_fact: Option<TerminationFact>,
+    root_termination_facts: [Option<TerminationFact>; MAX_BOOT_ROOTS],
     ready_failure_fact: Option<BootRootReadyFailureReceipt>,
     last_rollback_receipt: Option<BootGenerationRollbackReceipt>,
 }
@@ -872,8 +887,7 @@ impl BootGenerationLedger {
             ready_contract_digests: [[0; 32]; MAX_BOOT_ROOTS],
             start_permit_wait_sources: [None; MAX_BOOT_ROOTS],
             unhealthy: None,
-            root_termination_fact: None,
-            pm_termination_fact: None,
+            root_termination_facts: [None; MAX_BOOT_ROOTS],
             ready_failure_fact: None,
             last_rollback_receipt: None,
         }
@@ -1591,7 +1605,7 @@ impl BootGenerationLedger {
             plan.failure_readiness.transition_sequence,
             self.transition_sequence
         );
-        self.root_termination_fact = Some(termination);
+        self.root_termination_facts[pm_root_index as usize] = Some(termination);
         self.unhealthy = Some((
             pm_root_index,
             BootGenerationUnhealthyReason::RootStartFailed,
@@ -1789,7 +1803,7 @@ impl BootGenerationLedger {
         if pm.process != pm_process || self.started_mask & (1u16 << pm_index) == 0 {
             return Err(BootGenerationLedgerError::WrongCoordinator);
         }
-        if self.pm_termination_fact.is_some() {
+        if self.root_termination_facts[pm_index].is_some() {
             return Err(BootGenerationLedgerError::InvalidFailureFact);
         }
         let pm_root = self.preflight_root(generation, blueprint.pm_root_index)?;
@@ -1809,6 +1823,55 @@ impl BootGenerationLedger {
             transition_sequence: self.transition_sequence,
             pm_root,
             unstarted_roots,
+            terminal_readiness,
+        })
+    }
+
+    /// Prepare one already-started non-PM root D90 against the resident generation identity.
+    /// Active roots carry the one terminal-readiness plan that will make this death the first
+    /// unhealthy cause. Once Unhealthy, later root deaths remain auditable but cannot rewrite the
+    /// original cause or republish readiness.
+    pub(crate) fn preflight_root_loss_with_wait<
+        const THREADS: usize,
+        const SOURCES: usize,
+        const REGISTRATIONS: usize,
+    >(
+        &self,
+        process: ObjectRef,
+        waits: &WaitCore<THREADS, SOURCES, REGISTRATIONS>,
+    ) -> Result<PreparedBootRootLoss, BootGenerationLedgerError> {
+        if !matches!(
+            self.phase,
+            BootGenerationPhase::Active | BootGenerationPhase::Unhealthy
+        ) {
+            return Err(BootGenerationLedgerError::WrongPhase);
+        }
+        let blueprint = self.blueprint.expect("published phase has blueprint");
+        let root_index = self
+            .roots
+            .iter()
+            .take(blueprint.root_count as usize)
+            .position(|root| root.is_some_and(|root| root.process == process))
+            .ok_or(BootGenerationLedgerError::UnknownRootProcess)?;
+        if root_index == blueprint.pm_root_index as usize
+            || self.started_mask & (1u16 << root_index) == 0
+        {
+            return Err(BootGenerationLedgerError::InvalidFailureFact);
+        }
+        if self.root_termination_facts[root_index].is_some() {
+            return Err(BootGenerationLedgerError::InvalidFailureFact);
+        }
+        let terminal_readiness = if self.phase == BootGenerationPhase::Active {
+            Some(self.preflight_terminal_unstarted_permits(waits)?)
+        } else {
+            None
+        };
+        Ok(PreparedBootRootLoss {
+            transition_sequence: self.transition_sequence,
+            root: self.preflight_root(
+                self.generation.expect("published phase has generation"),
+                root_index as u32,
+            )?,
             terminal_readiness,
         })
     }
@@ -1920,7 +1983,7 @@ impl BootGenerationLedger {
             crate::lifecycle::TerminationCause::StartFailed
         );
         assert_eq!(self.started_mask & (1u16 << root_plan.root_index), 0);
-        self.root_termination_fact = Some(termination);
+        self.root_termination_facts[root_plan.root_index as usize] = Some(termination);
         self.unhealthy = Some((
             root_plan.root_index,
             BootGenerationUnhealthyReason::RootStartFailed,
@@ -1978,7 +2041,7 @@ impl BootGenerationLedger {
             crate::lifecycle::TerminationCause::StartFailed
         );
         assert_eq!(self.started_mask & (1u16 << root_plan.root_index), 0);
-        self.root_termination_fact = Some(termination);
+        self.root_termination_facts[root_plan.root_index as usize] = Some(termination);
         self.unhealthy = Some((
             root_plan.root_index,
             BootGenerationUnhealthyReason::RootStartFailed,
@@ -2005,6 +2068,7 @@ impl BootGenerationLedger {
         &mut self,
         plan: PreparedBootPmLoss,
         termination: TerminationFact,
+        child_terminations: [Option<TerminationFact>; MAX_BOOT_ROOTS],
         waits: &mut WaitCore<THREADS, SOURCES, REGISTRATIONS>,
     ) -> BootGenerationWaitCommit<BootGenerationHealth, THREADS> {
         assert!(matches!(
@@ -2030,15 +2094,56 @@ impl BootGenerationLedger {
             self.blueprint.expect("published blueprint").pm_root_index
         );
         assert_ne!(self.started_mask & (1u16 << root.root_index), 0);
-        assert!(self.pm_termination_fact.is_none());
-        self.pm_termination_fact = Some(termination);
+        assert!(self.root_termination_facts[root.root_index as usize].is_none());
+
+        for root_index in 0..MAX_BOOT_ROOTS {
+            let Some(child) = plan.unstarted_roots[root_index] else {
+                assert!(child_terminations[root_index].is_none());
+                continue;
+            };
+            match (
+                self.root_termination_facts[root_index],
+                child_terminations[root_index],
+            ) {
+                (Some(existing), None) => {
+                    assert_eq!(existing.process, child.expected_process);
+                    assert_eq!(existing.lifecycle_epoch, child.expected_lifecycle_epoch);
+                    assert_eq!(existing.address_space, Some(child.expected_address_space));
+                    assert_eq!(existing.context, Some(child.expected_context));
+                    assert_eq!(
+                        existing.cause,
+                        crate::lifecycle::TerminationCause::StartFailed
+                    );
+                }
+                (None, Some(child_termination)) => {
+                    assert_eq!(child_termination.process, child.expected_process);
+                    assert_eq!(
+                        child_termination.lifecycle_epoch,
+                        child.expected_lifecycle_epoch
+                    );
+                    assert_eq!(
+                        child_termination.address_space,
+                        Some(child.expected_address_space)
+                    );
+                    assert_eq!(child_termination.context, Some(child.expected_context));
+                    assert_eq!(
+                        child_termination.cause,
+                        crate::lifecycle::TerminationCause::StartFailed
+                    );
+                    self.root_termination_facts[root_index] = Some(child_termination);
+                }
+                (Some(_), Some(_)) | (None, None) => {
+                    panic!("PM-loss child terminal facts must match the exact cleanup plan")
+                }
+            }
+        }
+        self.root_termination_facts[root.root_index as usize] = Some(termination);
 
         let wakes = if self.phase == BootGenerationPhase::Active {
             let readiness = plan
                 .terminal_readiness
                 .expect("Active PM-loss preflight includes terminal readiness");
             assert_eq!(readiness.transition_sequence, self.transition_sequence);
-            self.root_termination_fact = Some(termination);
             self.unhealthy = Some((root.root_index, BootGenerationUnhealthyReason::PmLost));
             self.phase = BootGenerationPhase::Unhealthy;
             commit_permit_readiness(waits, readiness)
@@ -2050,6 +2155,65 @@ impl BootGenerationLedger {
         BootGenerationWaitCommit::new(
             self.health()
                 .expect("PM loss keeps a published unhealthy generation"),
+            wakes,
+        )
+    }
+
+    /// Commit the exact non-PM BootRoot D90 after lifecycle freeze has published its trusted
+    /// TerminationFact in the same outer gate. The first death poisons Active; subsequent deaths
+    /// append only their per-root audit fact and preserve the original failure cause.
+    pub(crate) fn commit_root_loss_with_wait<
+        const THREADS: usize,
+        const SOURCES: usize,
+        const REGISTRATIONS: usize,
+    >(
+        &mut self,
+        plan: PreparedBootRootLoss,
+        termination: TerminationFact,
+        waits: &mut WaitCore<THREADS, SOURCES, REGISTRATIONS>,
+    ) -> BootGenerationWaitCommit<BootGenerationHealth, THREADS> {
+        assert!(matches!(
+            self.phase,
+            BootGenerationPhase::Active | BootGenerationPhase::Unhealthy
+        ));
+        assert_eq!(plan.transition_sequence, self.transition_sequence);
+        let root = plan.root;
+        assert_eq!(
+            root.generation,
+            self.generation.expect("published generation")
+        );
+        assert_ne!(
+            root.root_index,
+            self.blueprint.expect("published blueprint").pm_root_index
+        );
+        assert_ne!(self.started_mask & (1u16 << root.root_index), 0);
+        assert_eq!(termination.process, root.expected_process);
+        assert_eq!(termination.lifecycle_epoch, root.expected_lifecycle_epoch);
+        assert_eq!(termination.address_space, Some(root.expected_address_space));
+        assert_eq!(termination.context, Some(root.expected_context));
+        assert_ne!(
+            termination.cause,
+            crate::lifecycle::TerminationCause::StartFailed
+        );
+        assert!(self.root_termination_facts[root.root_index as usize].is_none());
+        self.root_termination_facts[root.root_index as usize] = Some(termination);
+
+        let wakes = if self.phase == BootGenerationPhase::Active {
+            let readiness = plan
+                .terminal_readiness
+                .expect("Active root-loss preflight includes terminal readiness");
+            assert_eq!(readiness.transition_sequence, self.transition_sequence);
+            self.unhealthy = Some((root.root_index, BootGenerationUnhealthyReason::RootLost));
+            self.phase = BootGenerationPhase::Unhealthy;
+            commit_permit_readiness(waits, readiness)
+        } else {
+            assert!(plan.terminal_readiness.is_none());
+            WakeBatch::new()
+        };
+        self.bump_transition();
+        BootGenerationWaitCommit::new(
+            self.health()
+                .expect("root loss keeps a published unhealthy generation"),
             wakes,
         )
     }
@@ -2473,11 +2637,19 @@ impl BootGenerationLedger {
                 WakeBatch::new(),
             ));
         }
-        let readiness = self.preflight_terminal_unstarted_permits(waits)?;
-        self.root_termination_fact = Some(termination);
-        self.unhealthy = Some((index as u32, reason));
-        self.phase = BootGenerationPhase::Unhealthy;
-        let wakes = commit_permit_readiness(waits, readiness);
+        let readiness = if self.phase == BootGenerationPhase::Active {
+            Some(self.preflight_terminal_unstarted_permits(waits)?)
+        } else {
+            None
+        };
+        self.root_termination_facts[index] = Some(termination);
+        let wakes = if let Some(readiness) = readiness {
+            self.unhealthy = Some((index as u32, reason));
+            self.phase = BootGenerationPhase::Unhealthy;
+            commit_permit_readiness(waits, readiness)
+        } else {
+            WakeBatch::new()
+        };
         self.bump_transition();
         Ok(BootGenerationWaitCommit::new(
             self.health().expect("unhealthy generation has health"),
@@ -2495,8 +2667,13 @@ impl BootGenerationLedger {
         if already_committed {
             return Ok(self.health().expect("unhealthy generation has health"));
         }
-        self.root_termination_fact = Some(termination);
-        Ok(self.enter_unhealthy(index as u32, reason))
+        self.root_termination_facts[index] = Some(termination);
+        if self.phase == BootGenerationPhase::Unhealthy {
+            self.bump_transition();
+            Ok(self.health().expect("unhealthy generation has health"))
+        } else {
+            Ok(self.enter_unhealthy(index as u32, reason))
+        }
     }
 
     fn validate_root_termination(
@@ -2542,12 +2719,10 @@ impl BootGenerationLedger {
             BootGenerationUnhealthyReason::RootLost
         };
         if self.phase == BootGenerationPhase::Unhealthy {
-            return if self.unhealthy == Some((index as u32, reason))
-                && self.root_termination_fact == Some(termination)
-            {
-                Ok((index, reason, true))
-            } else {
-                Err(BootGenerationLedgerError::InvalidFailureFact)
+            return match self.root_termination_facts[index] {
+                Some(found) if found == termination => Ok((index, reason, true)),
+                Some(_) => Err(BootGenerationLedgerError::InvalidFailureFact),
+                None => Ok((index, reason, false)),
             };
         }
         if !start_failed {
@@ -2637,6 +2812,25 @@ impl BootGenerationLedger {
             }
             _ => None,
         }
+    }
+
+    /// Internal idempotence observation for a resident BootRoot D90. This is audit state, not a
+    /// capability: callers must still compare the exact ExitOperation/cause/actor/status with the
+    /// lifecycle fact before treating a retry as success.
+    pub(crate) fn root_termination_fact(
+        &self,
+        process: ObjectRef,
+    ) -> Result<Option<TerminationFact>, BootGenerationLedgerError> {
+        let blueprint = self
+            .blueprint
+            .ok_or(BootGenerationLedgerError::WrongPhase)?;
+        let root_index = self
+            .roots
+            .iter()
+            .take(blueprint.root_count as usize)
+            .position(|root| root.is_some_and(|root| root.process == process))
+            .ok_or(BootGenerationLedgerError::UnknownRootProcess)?;
+        Ok(self.root_termination_facts[root_index])
     }
 
     fn preflight_root(
@@ -2758,8 +2952,7 @@ impl BootGenerationLedger {
         self.ready_contract_digests = [[0; 32]; MAX_BOOT_ROOTS];
         self.start_permit_wait_sources = [None; MAX_BOOT_ROOTS];
         self.unhealthy = None;
-        self.root_termination_fact = None;
-        self.pm_termination_fact = None;
+        self.root_termination_facts = [None; MAX_BOOT_ROOTS];
         self.ready_failure_fact = None;
     }
 
