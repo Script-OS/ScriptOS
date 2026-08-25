@@ -74,7 +74,7 @@
 当前唯一 `ActiveBatch = C3-BOOT-SYSTEM-ROOT-BUILD`。C1 formal runtime mechanism 与
 C2 resource/MM mechanism 已于 2026-08-24 到达各自的 **phase exit**；当前 batch 只允许
 把这些机制与 BOOT-1、STORE-1、RNG-1、IDENTITY-1、PKG-1 合成为同一个 raw
-BootGeneration / PM-first / SYSTEM roots 闭包。ABI-1、AUTH-1、WAIT-1、IPC-1、LIFE-1、
+BootGeneration / PM-first / SYSTEM roots 闭包。ABI-2、AUTH-1、WAIT-1、IPC-1、LIFE-1、
 MM-1、MM-2、PAGER-1、PAGER-2、DEV-1 保持 `ACTIVE`，仅表示它们尚需完成 C3 production
 binding、后续故障证据和 C7 旧路径删除；**不表示 C1/C2 phase 被重新打开**。CORE-1、
 P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。任何新增 `ACTIVE`
@@ -189,17 +189,17 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
 
 ## 7. P1：formal ABI 与微内核主干
 
-### ABI-1 Native kernel ABI v1
+### ABI-2 Native kernel ABI v2
 
 - **Status**：`ACTIVE`
 - **Architecture**：`docs/architecture/kernel/faults-and-interrupts.md` §2.24 / D110。
-- **Progress (2026-08-24)**：已建立 `docs/interfaces/kernel-abi/native-abi-v1.md` 与
+- **Progress (2026-08-24)**：已建立 `docs/interfaces/kernel-abi/native-abi-v2.md` 与
   `shared::kernel_abi`；固定 revision/class、`a7=0/1/2`、寄存器槽、
   `(slot,generation,type)`、status、descriptor/attachment/wait wire layout，
   并实现无副作用寄存器第一阶段 decoder。shared host release 线级测试 14/14，
   rustup stable 的 `riscv64gc-unknown-none-elf` release build 通过；kernel
   `entry.S` 的 ABI `.equ` 由 `global_asm const` 直接消费 Rust 常量，ELF `nm`
-  实证 revision=1、call=0/1/2、slot/generation=24。CORE-1 已把实际 trap
+  实证 revision=2、call=0/1/2、slot/generation=24。CORE-1 已把实际 trap
   runtime 切到 kernel-owned `TrapFrame`、per-Thread kernel stack 和独立 satp
   projection，并固定 integer-only `sstatus` 清洗。0/1/2 formal dispatcher 已接到
   production trap，并按 ProcessAbi 与冻结的旧 0–12 分流；但尚无 D114/C3 输入可
@@ -223,7 +223,7 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
 ### CORE-1 Process、Thread 与 trap frame
 
 - **Status**：`IMPLEMENTED`
-- **Depends on**：ABI-1、P0-B。
+- **Depends on**：ABI-2、P0-B。
 - **Architecture**：`docs/architecture/kernel/process-thread-and-scheduling.md` §2.21.1–2、`docs/architecture/kernel/faults-and-interrupts.md` §2.24.7 / D100/D110。
 - **Progress (2026-08-20)**：第一轮纵向切换已经完成。
   - `Process` 只保留 `Live/Vacant/Retired`、地址空间 satp、迁移期 IPC queue/watcher、
@@ -328,7 +328,8 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
     capacity prepare failure。RISC-V release build、ELF/债务门和完整 QEMU VERIFY（约
     2100 次切片及双 workspace close-out）通过。旧 syscall 文本债务同时从 87
     收紧到 84。
-  - 2026-08-20 已收口此前 ABI 阻塞项：revision 1 的 `HandleAttachment` 直接修正为
+  - 2026-08-20 已收口此前 ABI 阻塞项：当时按 revision 1 修正 `HandleAttachment` 为
+    40 bytes；该历史 revision 现已由 Native ABI v2 取代，当前规格仍为
     40 bytes，新增 `u64 operation_budget_ceiling`；该标量只在 exact
     `(HandleType, InterfaceRevision)` domain 内解释，CPU/内存/I/O 等多维配额仍由
     CallContext/BudgetSet 记账。Restrict/Duplicate 使用 `a6:BufferHandle` 指向
@@ -367,7 +368,7 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
     SYSTEM MM 的 ResidentPage/大 Buffer 数据面、pager/真实服务输入、T4/T5 并发
     故障测试，以及 C7 对旧 0–12/runtime 的一次性删除。因此本任务仍是 `ACTIVE`；
     production publication 和 formal trap 已存在不等于 Native ABI runtime 已切换。
-- **Depends on**：CORE-1、ABI-1。
+- **Depends on**：CORE-1、ABI-2。
 - **Architecture**：`docs/architecture/system-model/capability-model.md` §2.4、`docs/architecture/kernel/ipc.md` §2.16.3/6、`docs/architecture/kernel/time-and-entropy.md` §2.23.1 / D69/D70/D82/D83/D109。
 - **Goal**：每个 Process 建立 typed local handle table；内核绑定可信 `(UserId,WorkspaceId,PackageInstanceId,ProcessId)`，调用时生成不可由 payload 覆盖的 CallerContext。
 - **Mechanics**：slot generation、type/right check、Close/Restrict/Duplicate、Borrow/Move/Delegate 原子 transfer、revoke epoch、deadline/budget ceiling、slot retirement。
@@ -517,7 +518,7 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
     source、terminal 所有该 provider 的 Invocation，并在最后释放 drained queue references；
     queue 或 in-flight Reply 都不能让 caller 永久等待。
   - canonical invocation descriptor parser 已接入真实 HandleTable/Buffer object 读取
-    边界：revision 1 最多 16 个额外 `u64` words、8 个 attachment、480 bytes，只接受
+    边界：revision 2 最多 16 个额外 `u64` words、8 个 attachment、480 bytes，只接受
     exact `header -> words -> attachments` 紧凑布局和 exact Buffer window。kernel 在
     grant/deadline/revocation 校验后只读取一次，再把结果保存到 fixed kernel-owned
     arrays；count 不一致、gap/尾随、脏保留位、非法 transfer mode 与重复 source slot
@@ -531,7 +532,7 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
     head 会先 terminal+cleanup 再继续 FIFO；Reply、Cancel、per-provider deadline 与
     provider death 都清理同一 reservation/BorrowScope。
   - result attachment 已实现反向 Reply Prepare → Success terminal publish → TakeResult
-    delivery/abandon。revision 1 result descriptor 不接收 scalar words，只允许
+    delivery/abandon。revision 2 result descriptor 不接收 scalar words，只允许
     Move/Delegate；Borrow 与“把当前 ReplyHandle 当 result source”在 effect 前拒绝。
     child grant 若在 terminal 后失效，TakeResult 保留 immutable terminal fact、返回独立
     delivery status、释放整组 reservation 并一次性消费。caller 在 Reply 前关闭全部
@@ -964,7 +965,8 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   commit 同时转移 namespace high-water/layout/resident accounting并最后发布 Ready。任何阶段
   不得增加 kernel fallback registry、PM 代理、先 Ready 后补账或双 dispatcher。
 - **Progress（2026-08-24，handoff intent 与 object 基数门）**：boot root v1 已加入 canonical
-  `BootMemoryHandoff=7` intent，所有非 slot 字段必须为零；SoS semantic gate 要求 bundle
+  `BootHandleSourceKind::BootMemoryHandoff=7` intent，所有非 slot 字段必须为零；SoS semantic
+  gate 要求 bundle
   全局恰有一条、拒绝 PM/重复，并强制 machine `BootRootPolicy` 明确批准 exact MM role。
   blueprint 固定 `mm_root_index`，`memory_objects` 由 `mapping_records` 一对一导出；capacity
   receipt 从“非零即可”收紧为 exact equality，过量预留也不能冒充一对一对象 registry。
@@ -1183,7 +1185,7 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
 ### NATIVE-1 ScriptOS Native ELF、NativeLoadPlan 与 Rust custom target
 
 - **Status**：`TODO`
-- **Depends on**：ABI-1、MM-2、PKG-1、ASM-1、LIFE-1。
+- **Depends on**：ABI-2、MM-2、PKG-1、ASM-1、LIFE-1。
 - **Goal**：提供 Rust custom target、linker policy、CRT/`_start`、panic/allocator、StartupData/EnvBlock parser、最小 libOS 和 package builder；输出真实 `ET_DYN` PIE/PIC 与 `NT_SOS_ABI/IMPORTS`，先跑通 single-member LoadPlan，再以真实 `/deps` 多 ELF corpus 完成 edge-bound eager relocation、GOT/PLT、TLS/RELRO；StartCommit 前 exact ABI/InitialThreadPlan 核对。
 - **Required gates**：T1–T5；hello/coreutils 由 SDK 从零构建、malformed ELF corpus、segment/relocation overflow、ASLR 多次启动、W^X/text relocation、unknown note、dependency/version/symbol mismatch、两个版本并存、至少一个超出纯 `R_RISCV_RELATIVE` 的真实依赖调用、old kernel revision拒绝、无 runtime path/SONAME 搜索。
 - **Deletes**：`--oformat=binary` flat app、固定 VA image、PM copy image、QEMU loader app source。

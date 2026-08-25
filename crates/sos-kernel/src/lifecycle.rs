@@ -2,7 +2,7 @@
 //! StartStageHandles → StartCommit → Process Live + Thread Ready → D90
 //! freeze/reclaim/finalize` 的 host-testable 提交点。
 //!
-//! wire 唯一权威是 `docs/interfaces/kernel-abi/native-abi-v1.md` §4.3；本模块
+//! wire 唯一权威是 `docs/interfaces/kernel-abi/native-abi-v2.md` §4.3；本模块
 //! 只实现其状态机，不重写 wire。StartPrepare 原子完成 AddressSpace
 //! `sealed-unbound -> DraftBound`、分配 Draft Process/Thread、seal StartPermit
 //! 并安装 a1=ProcessHandle / a2=StartPermit 到 caller table；StartCommit 拆成
@@ -7105,7 +7105,7 @@ impl<
     /// 计算 InitialGrantDigest（审计 only）：domain-separated BLAKE3-256。
     /// 按目标 slot 升序遍历 staging；失败与 staged-grant 重查同源。
     ///
-    /// canonical 字节格式（native-abi-v1.md §4.3，与文档逐字节一致）：
+    /// canonical 字节格式（native-abi-v2.md §4.3，与文档逐字节一致）：
     /// 域分离串 `"ScriptOS InitialGrantDigest v1\0"`，随后每条 staged grant
     /// （目标 slot 升序）依次编码：target slot(u64 LE)、target slot
     /// generation(u32 LE)、object slot(u32 LE)、object type(u16 LE)、object
@@ -12880,7 +12880,7 @@ mod tests {
 
     #[test]
     fn digest_is_deterministic_and_domain_separated() {
-        // 独立重算 canonical 编码（native-abi-v1.md §4.3 文档格式），验证
+        // 独立重算 canonical 编码（native-abi-v2.md §4.3 文档格式），验证
         // StartFact digest = golden：target slot(u64) + target slot
         // generation(u32) + object slot(u32) + type(u16) + object
         // generation(u32) + rights/deadline/budget/delegation/revocation/mode。

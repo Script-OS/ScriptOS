@@ -1,15 +1,15 @@
-//! ScriptOS Native kernel ABI revision 1 的线级契约。
+//! ScriptOS Native kernel ABI revision 2 的线级契约。
 //!
 //! 本模块只描述“位如何解释”，不放进程、调度、授权或 provider 策略。所有
 //! 来自非可信调用方的整数都必须先经过本模块定义的解码和保留位校验，不能
-//! 直接转成 Rust `enum`。完整寄存器语义见 `docs/interfaces/kernel-abi/native-abi-v1.md`。
+//! 直接转成 Rust `enum`。完整寄存器语义见 `docs/interfaces/kernel-abi/native-abi-v2.md`。
 
 use core::mem::{align_of, size_of};
 
 /// ScriptOS Native kernel ABI 的精确修订号。
 ///
 /// `StartCommit` 必须要求调用方和系统支持完全相同的值；不存在向后兼容范围。
-pub const KERNEL_ABI_REVISION: u32 = 1;
+pub const KERNEL_ABI_REVISION: u32 = 2;
 
 /// Native ELF manifest 中声明的 trap ABI class。
 #[repr(u16)]
@@ -158,6 +158,13 @@ pub enum HandleType {
     EnvView = 18,
     /// exact driver-local device lease projection（D72/DEV-1）。
     Device = 19,
+    /// MM Ready 联合提交前，把 boot materializer 的唯一 registry/accounting
+    /// 所有权线性移交给 exact SYSTEM MM。只允许 kernel-private boot producer
+    /// 铸造，不存在普通创建、复制、委托或 Borrow 路径。
+    ///
+    /// 20..=31 为后续通用核心对象保留；33..=63 为后续启动期/系统线性
+    /// authority 保留。保留 tag 必须继续 decode 为 unknown，不能产生占位对象。
+    BootMemoryHandoff = 32,
 }
 
 impl HandleType {
@@ -182,6 +189,7 @@ impl HandleType {
             17 => Some(Self::LaunchAuthority),
             18 => Some(Self::EnvView),
             19 => Some(Self::Device),
+            32 => Some(Self::BootMemoryHandoff),
             _ => None,
         }
     }
@@ -336,21 +344,21 @@ impl AbsoluteDeadline {
 
 /// 每次调用允许直接放在 `a4..a5` 的小参数数量。
 pub const MAX_INLINE_WORDS: u8 = 2;
-/// revision 1 的每次调用 attachment 上限。
+/// revision 2 的每次调用 attachment 上限。
 pub const MAX_HANDLE_ATTACHMENTS: u8 = 8;
-/// revision 1 invocation descriptor 中的额外 `u64` 参数上限。
+/// revision 2 invocation descriptor 中的额外 `u64` 参数上限。
 pub const MAX_DESCRIPTOR_WORDS: u16 = 16;
 /// canonical header + 16 words + 8 attachments 的最大精确窗口。
 pub const MAX_INVOCATION_DESCRIPTOR_BYTES: u32 = 32 + 16 * 8 + 8 * 40;
 /// Invocation descriptor carries a local ReplyHandle as delegation context.
 pub const INVOCATION_DESCRIPTOR_DELEGATED: u16 = 1 << 0;
-/// revision 1 的单次 wait-many 目标上限。
+/// revision 2 的单次 wait-many 目标上限。
 pub const MAX_WAIT_SPECS: u8 = 16;
 
 /// `cap_invoke.a1` 的位级控制字。
 ///
 /// 低到高依次为 operation:32、mode:8、inline_count:8、attachment_count:8、
-/// flags:8。revision 1 的 flags 必须为 0。
+/// flags:8。revision 2 的 flags 必须为 0。
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CapInvokeControl(u64);
@@ -436,7 +444,7 @@ impl WaitOperation {
 
 /// `wait_control.a0` 的位级控制字。
 ///
-/// operation:8、spec_count:8、flags:16、reserved:32；revision 1 中 flags 与
+/// operation:8、spec_count:8、flags:16、reserved:32；revision 2 中 flags 与
 /// reserved 都必须为 0。
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -614,7 +622,7 @@ pub struct GrantRestriction {
     pub operation_budget_ceiling: u64,
     pub deadline_epoch: u32,
     pub delegation_depth: u8,
-    /// revision 1 必须全部为 0。
+    /// revision 2 必须全部为 0。
     pub reserved: [u8; 3],
 }
 
@@ -696,7 +704,7 @@ impl GrantRestriction {
 pub struct InvocationDescriptorHeader {
     pub abi_revision: u32,
     pub header_bytes: u16,
-    /// revision 1 只允许 [`INVOCATION_DESCRIPTOR_DELEGATED`]。
+    /// revision 2 只允许 [`INVOCATION_DESCRIPTOR_DELEGATED`]。
     pub flags: u16,
     pub word_count: u16,
     pub attachment_count: u16,
@@ -813,7 +821,7 @@ impl InvocationDescriptorHeader {
 pub struct WaitSpec {
     pub target: RawHandle,
     pub interests: u32,
-    /// revision 1 必须为 0。
+    /// revision 2 必须为 0。
     pub flags: u32,
     pub expected: u64,
     pub user_key: u64,
@@ -1189,16 +1197,25 @@ mod tests {
     }
 
     #[test]
-    fn v1_reserved_and_device_type_tags_are_exact() {
+    fn v2_handle_type_partitions_are_exact_and_reserved_tags_fail_closed() {
         assert_eq!(HandleType::EnvView as u16, 18);
         assert_eq!(HandleType::Device as u16, 19);
+        assert_eq!(HandleType::BootMemoryHandoff as u16, 32);
         assert_eq!(HandleType::from_tag(18), Some(HandleType::EnvView));
         assert_eq!(HandleType::from_tag(19), Some(HandleType::Device));
+        assert_eq!(
+            HandleType::from_tag(32),
+            Some(HandleType::BootMemoryHandoff)
+        );
         assert_eq!(HandleType::from_tag(20), None);
+        assert_eq!(HandleType::from_tag(31), None);
+        assert_eq!(HandleType::from_tag(33), None);
+        assert_eq!(HandleType::from_tag(63), None);
+        assert_eq!(HandleType::from_tag(64), None);
     }
 
     #[test]
-    fn audit_and_reentrancy_statuses_are_exact_v1_transport_errors() {
+    fn audit_and_reentrancy_statuses_remain_exact_v2_transport_errors() {
         assert_eq!(KernelStatus::AuditUnavailable as u64, 20);
         assert_eq!(
             KernelStatus::from_raw(20),

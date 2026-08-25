@@ -78,7 +78,7 @@ identity；不能用“找到了第一个 block device”代表全部资源已�
 
 ## 3. DeviceHandle 对象与激活事务
 
-Native ABI v1 固定 `Device` type tag 19；18 已保留给 `EnvView`。一个 DeviceHandle
+Native ABI v2 固定 `Device` type tag 19；18 已保留给 `EnvView`。一个 DeviceHandle
 解析到内核 Device authority 中的 `(slot, object_generation)`，live record 至少固定：
 
 ```text

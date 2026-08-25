@@ -128,6 +128,15 @@ impl Capability {
     }
 }
 
+/// 这两类 handle 的最后 observation 都必须和各自的 authority 状态机共同终结，
+/// 不能由通用 HandleTable meta operation 独立释放或复制。
+const fn requires_typed_terminal(kind: HandleType) -> bool {
+    matches!(
+        kind,
+        HandleType::StartPermit | HandleType::BootMemoryHandoff
+    )
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Slot {
     /// `next_generation` 是下一次签发值；1 表示该槽从未签发。
@@ -526,11 +535,9 @@ impl<const N: usize> HandleTable<N> {
     ) -> Result<(), KernelStatus> {
         let (slot, capability) = self.locate(handle)?;
         let object = capability.object;
-        // Prepared StartPermit 的最后 observation 消失必须先与 launch
-        // terminal-abort 同一线性化。通用 Close 不持 lifecycle authority，
-        // 因而 fail closed；formal route 先提交 lifecycle 再调用下面的
-        // `close_terminal_start_permit_observation`。
-        if object.kind == HandleType::StartPermit {
+        // Prepared StartPermit 与 BootMemoryHandoff 的最后 observation 都必须先和
+        // 各自 terminal state 同一线性化。通用 Close 不持这些 authority。
+        if requires_typed_terminal(object.kind) {
             return Err(KernelStatus::OperationDenied);
         }
         // Result reservations 与 exact Invocation 观察权绑定。最后一个
@@ -565,7 +572,7 @@ impl<const N: usize> HandleTable<N> {
     }
 
     /// 原地收窄。raw handle 不变，因为同一 slot 中的权限只会减少。
-    /// StartPermit 唯一所有权：Restrict 在 HandleTable 最终授权入口拒绝，
+    /// 线性系统 authority 唯一所有权：Restrict 在 HandleTable 最终授权入口拒绝，
     /// 不依赖外层 dispatcher wrapper。
     pub fn restrict(
         &mut self,
@@ -573,7 +580,7 @@ impl<const N: usize> HandleTable<N> {
         requested: GrantBounds,
     ) -> Result<(), KernelStatus> {
         let (slot, capability) = self.locate(handle)?;
-        if capability.object.kind == HandleType::StartPermit {
+        if requires_typed_terminal(capability.object.kind) {
             return Err(KernelStatus::OperationDenied);
         }
         let narrowed = capability
@@ -588,7 +595,7 @@ impl<const N: usize> HandleTable<N> {
     }
 
     /// same-process Duplicate；borrowed source 的副本保留相同 BorrowScope，不能
-    /// 通过 duplicate 逃出 invocation 生命周期。StartPermit 唯一所有权：
+    /// 通过 duplicate 逃出 invocation 生命周期。线性系统 authority 唯一所有权：
     /// Duplicate 在 HandleTable 最终授权入口拒绝，不依赖外层 dispatcher wrapper。
     pub fn duplicate<O: ObjectAccess>(
         &mut self,
@@ -597,7 +604,7 @@ impl<const N: usize> HandleTable<N> {
         objects: &mut O,
     ) -> Result<RawHandle, KernelStatus> {
         let (_, source) = self.locate(handle)?;
-        if source.object.kind == HandleType::StartPermit {
+        if requires_typed_terminal(source.object.kind) {
             return Err(KernelStatus::OperationDenied);
         }
         let duplicate = Capability {
@@ -1169,6 +1176,11 @@ fn prepare_handle_reservations<O: ObjectAccess, const S: usize, const T: usize>(
         if capability.is_borrowed() {
             return Err(KernelStatus::OperationDenied);
         }
+        // BootMemoryHandoff 没有普通 table-to-table transfer 语义。它只能由
+        // generation-local typed producer 直接 BootStage 到 exact SYSTEM MM table。
+        if capability.object.kind == HandleType::BootMemoryHandoff {
+            return Err(KernelStatus::OperationDenied);
+        }
         if operation.kind == HandleType::StartPermit && capability.object == operation {
             // 正在控制本次 StartCommit 的 exact StartPermit 不能被 escrow 到
             // 尚不可见的目标 InitialHandleTable，否则唯一提交/取消权会被锁进
@@ -1644,7 +1656,7 @@ pub(crate) fn publish_boot_initial_handles<const T: usize>(
 
 /// StartCommit digest 收集用的只读 staging 视图（不发布任何 mutation）。
 /// `target_generation` 是目标槽在该次 staging 预留时的 generation——digest
-/// 因此携带 exact 目标槽身份（native-abi-v1.md §4.3 canonical 字节格式）。
+/// 因此携带 exact 目标槽身份（native-abi-v2.md §4.3 canonical 字节格式）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StagedGrantView {
     pub target_slot: u32,
@@ -2380,7 +2392,7 @@ pub fn dispatch_cap_invoke<O: ObjectAccess, const N: usize>(
             if operation == META_OPERATION_RESTRICT.0
                 || operation == META_OPERATION_DUPLICATE.0 =>
         {
-            match reject_start_permit_meta(table, request.target) {
+            match reject_linear_authority_meta(table, request.target) {
                 Err(status) => Err(status),
                 Ok(()) => {
                     if operation == META_OPERATION_RESTRICT.0 {
@@ -2411,14 +2423,14 @@ pub fn dispatch_cap_invoke<O: ObjectAccess, const N: usize>(
     }
 }
 
-/// StartPermit 唯一所有权：Restrict/Duplicate 一律拒绝，不读取 restriction
+/// 线性系统 authority 唯一所有权：Restrict/Duplicate 一律拒绝，不读取 restriction
 /// buffer（无副作用）。无法定位 target 时交给原路径产生错误。
-fn reject_start_permit_meta<const N: usize>(
+fn reject_linear_authority_meta<const N: usize>(
     table: &HandleTable<N>,
     target: RawHandle,
 ) -> Result<(), KernelStatus> {
     match table.locate(target) {
-        Ok((_, capability)) if capability.object.kind == HandleType::StartPermit => {
+        Ok((_, capability)) if requires_typed_terminal(capability.object.kind) => {
             Err(KernelStatus::OperationDenied)
         }
         Ok(_) | Err(_) => Ok(()),
@@ -3358,6 +3370,77 @@ mod tests {
             .duplicate(file, bounds(READ, 0), &mut objects)
             .unwrap();
         assert!(table.resolve(dup, HandleType::File, READ).is_ok());
+    }
+
+    #[test]
+    fn boot_memory_handoff_is_only_reachable_through_typed_boot_staging() {
+        let mut source: HandleTable<3> = HandleTable::new();
+        let handoff = source
+            .issue(
+                object(HandleType::BootMemoryHandoff, 7, 1),
+                grant(Rights::NONE, 0),
+            )
+            .unwrap();
+        let mut objects = FakeObjects::new();
+
+        assert_eq!(
+            source.restrict(handoff, bounds(Rights::NONE, 0)),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(
+            source.duplicate(handoff, bounds(Rights::NONE, 0), &mut objects),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(
+            source.close(handoff, &mut objects),
+            Err(KernelStatus::OperationDenied)
+        );
+
+        for mode in [
+            TransferMode::Borrow,
+            TransferMode::Move,
+            TransferMode::Delegate,
+        ] {
+            let mut target: HandleTable<1> = HandleTable::new();
+            assert_eq!(
+                prepare_initial_handles(
+                    &mut source,
+                    &mut target,
+                    &[TransferRequest {
+                        source: handoff,
+                        mode,
+                        requested: bounds(Rights::NONE, 0),
+                    }],
+                    launch_operation(9, 1),
+                    &mut objects,
+                ),
+                Err(KernelStatus::OperationDenied)
+            );
+            assert_eq!(target.pending(), 0);
+        }
+        assert_eq!(source.occupied(), 1);
+        assert_eq!(objects.retains, 0);
+        assert_eq!(objects.releases, 0);
+
+        // 唯一合法的 prepublication 路径没有 source table：typed producer 直接
+        // 形成 boot reservation，再由 exact root StartPermit 控制目标 slot。
+        let operation = object(HandleType::StartPermit, 9, 1);
+        let mut target: HandleTable<1> = HandleTable::new();
+        let mut prepared = [Some(
+            PreparedBootInitialHandle::from_typed_producer(
+                0,
+                object(HandleType::BootMemoryHandoff, 7, 1),
+                grant(Rights::NONE, 0),
+            )
+            .unwrap(),
+        )];
+        preflight_boot_initial_handles(&target, operation, &prepared).unwrap();
+        assert_eq!(
+            commit_boot_initial_handles(&mut target, operation, &mut prepared),
+            1
+        );
+        assert_eq!(target.pending(), 1);
+        assert_eq!(target.occupied(), 0);
     }
 
     #[test]

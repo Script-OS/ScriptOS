@@ -105,7 +105,7 @@ Ready | Running | Waiting
 - VU trap 入口先保存 `t1` 和完整整数 frame，再清 `sscratch` 进入 kernel
   domain。kernel domain 的 trap/错误重入直接 panic，不再用 `sepc` 高低地址猜
   from-U/from-S。返回统一清 `SPP/SIE/VS/FS/SUM/MXR`、置 `SPIE`；FPU/vector
-  在出现 per-Thread save/restore 前保持 Off。定量布局见 `docs/interfaces/kernel-abi/native-abi-v1.md`
+  在出现 per-Thread save/restore 前保持 Off。定量布局见 `docs/interfaces/kernel-abi/native-abi-v2.md`
   §2.1。
 - 旧 IPC 仍把 queue 放在 Process 中，但 recv 空队列只把当前 Thread 置为
   `WaitingLegacyIpc`，wake 只把 exact initial Thread 放回 Ready。它仍会从等待

@@ -83,13 +83,14 @@ expect_absolute_symbol() {
     fi
 }
 
-expect_absolute_symbol 0000000000000001 SOS_KERNEL_ABI_REVISION
+expect_absolute_symbol 0000000000000002 SOS_KERNEL_ABI_REVISION
 expect_absolute_symbol 0000000000000001 SOS_NATIVE_TRAP_ABI
 expect_absolute_symbol 0000000000000000 SOS_CALL_CAP_INVOKE
 expect_absolute_symbol 0000000000000001 SOS_CALL_WAIT_CONTROL
 expect_absolute_symbol 0000000000000002 SOS_CALL_CURRENT_EXECUTION
 expect_absolute_symbol 0000000000000018 SOS_HANDLE_SLOT_BITS
 expect_absolute_symbol 0000000000000018 SOS_HANDLE_GENERATION_BITS
+expect_absolute_symbol 0000000000000020 SOS_HANDLE_BOOT_MEMORY_HANDOFF
 
 rustfmt --edition 2021 --check \
     crates/layout-core/src/lib.rs \

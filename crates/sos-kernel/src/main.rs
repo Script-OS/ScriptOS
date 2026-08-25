@@ -47,6 +47,7 @@ global_asm!(
     sos_call_current_execution = const shared::kernel_abi::KernelCall::CurrentExecution as u32,
     sos_handle_slot_bits = const shared::kernel_abi::RawHandle::SLOT_BITS,
     sos_handle_generation_bits = const shared::kernel_abi::RawHandle::GENERATION_BITS,
+    sos_handle_boot_memory_handoff = const shared::kernel_abi::HandleType::BootMemoryHandoff as u16,
 );
 global_asm!(include_str!("p1.S"));
 global_asm!(include_str!("p2.S"));

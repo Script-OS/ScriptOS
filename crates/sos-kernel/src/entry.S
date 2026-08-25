@@ -21,6 +21,7 @@
     .equ SOS_CALL_CURRENT_EXECUTION,       {sos_call_current_execution}
     .equ SOS_HANDLE_SLOT_BITS,             {sos_handle_slot_bits}
     .equ SOS_HANDLE_GENERATION_BITS,       {sos_handle_generation_bits}
+    .equ SOS_HANDLE_BOOT_MEMORY_HANDOFF,   {sos_handle_boot_memory_handoff}
 
     .section .text.entry
     .globl _start

@@ -487,7 +487,7 @@ fn death_switch(after_thread: usize) -> usize {
 
 // ---------------------------------------------------------------------------
 // 迁移支架（docs/roadmap/milestones/closed-world-cutover.md C7 原子切换）：
-// formal Native ABI v1 生产接线。C7 旧 0-12 dispatcher 原子切换删除时，
+// formal Native ABI v2 生产接线。C7 旧 0-12 dispatcher 原子切换删除时，
 // 本段成为唯一 trap 分发路径，与本段互指的窗口期注释（分流点）随之收口。
 // ---------------------------------------------------------------------------
 
