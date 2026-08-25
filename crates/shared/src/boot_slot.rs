@@ -4,11 +4,9 @@
 //! Ed25519/BLAKE3 mechanism used by HiveBase; the trusted roster and current boot-attempt facts
 //! must still come from HiveBase machine-generation authority, never from disk bytes.
 
-#[cfg(feature = "boot-auth")]
-use crate::boot_bundle::{
-    BootBundleAuthenticityReceipt, BootBundleView, BOOT_BUNDLE_DIGEST_DOMAIN,
-};
 use crate::boot_bundle::{BootBundleError, MAX_BOOT_BUNDLE_BYTES};
+#[cfg(feature = "boot-auth")]
+use crate::boot_bundle::{BootBundleView, BOOT_BUNDLE_DIGEST_DOMAIN};
 
 pub const BOOT_SLOT_MAGIC: [u8; 8] = *b"SOSSLOT1";
 pub const BOOT_SLOT_VERSION: u16 = 1;
@@ -39,7 +37,6 @@ pub enum BootSlotError {
     BundleLengthMismatch,
     BundleSequenceMismatch,
     InnerBundle(BootBundleError),
-    InvalidAuthorityFacts,
 }
 
 impl From<BootBundleError> for BootSlotError {
@@ -208,19 +205,17 @@ impl<'a> TrustedBootRoster<'a> {
     }
 }
 
+/// Strictly authenticate only the canonical slot header. The returned header is a data fact, not
+/// an authority: HiveBase must immediately wrap it in its private attempt-bound candidate type.
+/// Payload bytes are deliberately absent so selection cannot allocate from an unsigned length.
 #[cfg(feature = "boot-auth")]
-pub fn verify_boot_slot(
+pub fn authenticate_boot_slot_header(
     header_block: &[u8],
     physical_slot_bytes: u64,
-    bundle: &[u8],
     roster: TrustedBootRoster<'_>,
-    boot_attempt: u64,
-) -> Result<BootBundleAuthenticityReceipt, BootSlotError> {
+) -> Result<BootSlotHeader, BootSlotError> {
     use ed25519_dalek::{Signature, VerifyingKey};
 
-    if boot_attempt == 0 {
-        return Err(BootSlotError::InvalidAuthorityFacts);
-    }
     let view = BootSlotHeaderView::parse(header_block, physical_slot_bytes)?;
     let header = view.header();
     let trusted_key = roster
@@ -232,7 +227,17 @@ pub fn verify_boot_slot(
     verifying_key
         .verify_strict(view.signed_prefix(), &signature)
         .map_err(|_| BootSlotError::SignatureMismatch)?;
+    Ok(header)
+}
 
+/// Verify the selected payload against an already authenticated header. This pure mechanism does
+/// not mint an authenticity receipt; only HiveBase's attempt-bound authority may do that after the
+/// durable InFlight transition.
+#[cfg(feature = "boot-auth")]
+pub fn verify_boot_slot_payload(
+    header: BootSlotHeader,
+    bundle: &[u8],
+) -> Result<(), BootSlotError> {
     if bundle.len() as u64 != header.bundle_bytes {
         return Err(BootSlotError::BundleLengthMismatch);
     }
@@ -244,15 +249,7 @@ pub fn verify_boot_slot(
     if inner.header().generation_sequence != header.generation_sequence {
         return Err(BootSlotError::BundleSequenceMismatch);
     }
-    BootBundleAuthenticityReceipt::new(
-        boot_attempt,
-        header.physical_slot_generation,
-        roster.trust_policy_epoch,
-        header.generation_sequence,
-        header.bundle_bytes,
-        header.bundle_digest,
-    )
-    .ok_or(BootSlotError::InvalidAuthorityFacts)
+    Ok(())
 }
 
 #[cfg(feature = "boot-auth")]
@@ -446,17 +443,17 @@ mod tests {
         }
 
         #[test]
-        fn strict_signature_bundle_digest_and_inner_sequence_mint_one_receipt() {
+        fn strict_header_authentication_precedes_payload_verification() {
             let bundle = valid_inner_bundle();
             let (header, key) = signed_fixture(&bundle);
             let keys = [key];
             let roster = TrustedBootRoster::new(3, &keys).unwrap();
-            let receipt =
-                verify_boot_slot(&header, PHYSICAL_SLOT_BYTES, &bundle, roster, 9).unwrap();
-            assert_eq!(receipt.boot_attempt(), 9);
-            assert_eq!(receipt.physical_slot_generation(), 7);
-            assert_eq!(receipt.generation_sequence(), 11);
-            assert_eq!(receipt.trust_policy_epoch(), 3);
+            let authenticated =
+                authenticate_boot_slot_header(&header, PHYSICAL_SLOT_BYTES, roster).unwrap();
+            assert_eq!(authenticated.physical_slot_generation, 7);
+            assert_eq!(authenticated.generation_sequence, 11);
+            assert_eq!(authenticated.bundle_bytes, bundle.len() as u64);
+            assert_eq!(verify_boot_slot_payload(authenticated, &bundle), Ok(()));
         }
 
         #[test]
@@ -466,7 +463,7 @@ mod tests {
             let unknown_keys = [TrustedBootKey::new([0xB6; 32], key.public_key()).unwrap()];
             let unknown = TrustedBootRoster::new(3, &unknown_keys).unwrap();
             assert_eq!(
-                verify_boot_slot(&header, PHYSICAL_SLOT_BYTES, &bundle, unknown, 9).unwrap_err(),
+                authenticate_boot_slot_header(&header, PHYSICAL_SLOT_BYTES, unknown).unwrap_err(),
                 BootSlotError::UnknownSigningKey
             );
 
@@ -475,7 +472,7 @@ mod tests {
             let mut bad_signature = header.clone();
             bad_signature[128] ^= 1;
             assert_eq!(
-                verify_boot_slot(&bad_signature, PHYSICAL_SLOT_BYTES, &bundle, roster, 9,)
+                authenticate_boot_slot_header(&bad_signature, PHYSICAL_SLOT_BYTES, roster)
                     .unwrap_err(),
                 BootSlotError::SignatureMismatch
             );
@@ -484,7 +481,11 @@ mod tests {
             let last = tampered.len() - 1;
             tampered[last] ^= 1;
             assert_eq!(
-                verify_boot_slot(&header, PHYSICAL_SLOT_BYTES, &tampered, roster, 9).unwrap_err(),
+                verify_boot_slot_payload(
+                    authenticate_boot_slot_header(&header, PHYSICAL_SLOT_BYTES, roster).unwrap(),
+                    &tampered,
+                )
+                .unwrap_err(),
                 BootSlotError::BundleDigestMismatch
             );
         }
@@ -497,7 +498,11 @@ mod tests {
             let keys = [key];
             let roster = TrustedBootRoster::new(3, &keys).unwrap();
             assert_eq!(
-                verify_boot_slot(&header, PHYSICAL_SLOT_BYTES, &bundle, roster, 9).unwrap_err(),
+                verify_boot_slot_payload(
+                    authenticate_boot_slot_header(&header, PHYSICAL_SLOT_BYTES, roster).unwrap(),
+                    &bundle,
+                )
+                .unwrap_err(),
                 BootSlotError::BundleSequenceMismatch
             );
         }

@@ -16,8 +16,8 @@ use shared::boot_control::{
     BOOT_CONTROL_RECORD_BYTES,
 };
 use shared::boot_slot::{
-    verify_boot_slot, BootSlotHeaderView, TrustedBootKey, TrustedBootRoster,
-    BOOT_SLOT_BUNDLE_OFFSET, BOOT_SLOT_HEADER_BLOCK_BYTES,
+    authenticate_boot_slot_header, verify_boot_slot_payload, BootSlotHeader, TrustedBootKey,
+    TrustedBootRoster, BOOT_SLOT_BUNDLE_OFFSET, BOOT_SLOT_HEADER_BLOCK_BYTES,
 };
 
 const BOOT_MACHINE_POLICY_DIGEST_DOMAIN: &[u8] = b"SOS.boot-machine-policy.v1\0";
@@ -263,8 +263,35 @@ impl<'keys> AdmittedBootMachinePolicy<'keys> {
     }
 }
 
-/// A slot that was authenticated against this authority's exact machine roster and next durable
-/// boot-attempt number.  It carries no source-buffer ownership.
+/// A canonical header authenticated against the machine roster and bound to the exact next
+/// boot-attempt. It authorizes selection and bounded source reservation, but does not claim that
+/// payload bytes match the signed digest.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AuthenticatedBootSlot {
+    identity: BootSlotIdentity,
+    header: BootSlotHeader,
+    boot_attempt: u64,
+    trust_policy_epoch: u64,
+    machine_policy_digest: [u8; 32],
+    resource: BootBlockResourceFact,
+}
+
+impl AuthenticatedBootSlot {
+    pub const fn identity(self) -> BootSlotIdentity {
+        self.identity
+    }
+
+    pub const fn boot_attempt(self) -> u64 {
+        self.boot_attempt
+    }
+
+    pub const fn bundle_bytes(self) -> u64 {
+        self.header.bundle_bytes
+    }
+}
+
+/// The selected payload has been read after durable InFlight, matched to the authenticated header
+/// and parsed as one canonical inner bundle. This is the first stage allowed to mint authenticity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct VerifiedBootSlot {
     identity: BootSlotIdentity,
@@ -291,7 +318,7 @@ pub struct PreparedBootAttempt {
     target_page: u8,
     next_state: BootControlState,
     page: [u8; BOOT_CONTROL_RECORD_BYTES],
-    selected: VerifiedBootSlot,
+    selected: AuthenticatedBootSlot,
 }
 
 impl PreparedBootAttempt {
@@ -309,7 +336,7 @@ impl PreparedBootAttempt {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CommittedBootAttempt {
     state: BootControlState,
-    selected: VerifiedBootSlot,
+    selected: AuthenticatedBootSlot,
 }
 
 impl CommittedBootAttempt {
@@ -317,7 +344,7 @@ impl CommittedBootAttempt {
         self.state
     }
 
-    pub const fn selected(self) -> VerifiedBootSlot {
+    pub const fn selected(self) -> AuthenticatedBootSlot {
         self.selected
     }
 }
@@ -386,14 +413,13 @@ impl<'keys> BootControlAuthority<'keys> {
             .ok_or(BootStoreError::CounterOverflow)
     }
 
-    /// Authenticate one exact slot for the next attempt.  Receipt construction happens before the
-    /// control write only inside this authority and is not returned to handoff code until commit.
-    pub fn authenticate_slot(
+    /// Authenticate one exact 4KiB header for the next attempt. No payload buffer exists here and
+    /// no bundle authenticity receipt can be minted before selection is durably InFlight.
+    pub fn authenticate_slot_header(
         &self,
         physical_slot: u8,
         header_block: &[u8],
-        bundle: &[u8],
-    ) -> Result<VerifiedBootSlot, BootStoreError> {
+    ) -> Result<AuthenticatedBootSlot, BootStoreError> {
         let slot_range = self
             .admitted
             .policy
@@ -403,17 +429,12 @@ impl<'keys> BootControlAuthority<'keys> {
             .bytes(self.admitted.policy.logical_block_bytes)
             .ok_or(BootStoreError::InvalidPolicy)?;
         let boot_attempt = self.next_boot_attempt()?;
-        let authenticity = verify_boot_slot(
+        let header = authenticate_boot_slot_header(
             header_block,
             slot_bytes,
-            bundle,
             self.admitted.policy.trusted_roster(),
-            boot_attempt,
         )
         .map_err(|_| BootStoreError::SlotAuthenticationFailed)?;
-        let header = BootSlotHeaderView::parse(header_block, slot_bytes)
-            .map_err(|_| BootStoreError::SlotAuthenticationFailed)?
-            .header();
         let identity = BootSlotIdentity::new(
             physical_slot,
             header.physical_slot_generation,
@@ -422,9 +443,13 @@ impl<'keys> BootControlAuthority<'keys> {
             header.bundle_digest,
         )
         .ok_or(BootStoreError::SlotAuthenticationFailed)?;
-        Ok(VerifiedBootSlot {
+        Ok(AuthenticatedBootSlot {
             identity,
-            authenticity,
+            header,
+            boot_attempt,
+            trust_policy_epoch: self.admitted.policy.machine_policy_epoch,
+            machine_policy_digest: self.admitted.policy.policy_digest,
+            resource: self.admitted.resource,
         })
     }
 
@@ -432,26 +457,28 @@ impl<'keys> BootControlAuthority<'keys> {
     /// next canonical full-state page.  No receipt leaves the authority at this stage.
     pub fn prepare_boot_attempt(
         &self,
-        verified: [Option<VerifiedBootSlot>; 2],
+        authenticated: [Option<AuthenticatedBootSlot>; 2],
     ) -> Result<PreparedBootAttempt, BootStoreError> {
         let boot_attempt = self.next_boot_attempt()?;
-        validate_verified_slots(
-            verified,
+        validate_authenticated_slots(
+            authenticated,
             boot_attempt,
             self.admitted.policy.machine_policy_epoch,
+            self.admitted.policy.policy_digest,
+            self.admitted.resource,
         )?;
-        if verified_payloads_alias(verified) {
+        if authenticated_payloads_alias(authenticated) {
             return Err(BootStoreError::SlotIdentityAlias);
         }
 
         let candidate = self
             .state
             .candidate
-            .and_then(|identity| resolve_identity(verified, identity));
+            .and_then(|identity| resolve_identity(authenticated, identity));
         let last_good = self
             .state
             .last_good
-            .and_then(|identity| resolve_identity(verified, identity));
+            .and_then(|identity| resolve_identity(authenticated, identity));
         let (selected, source) = if self.state.candidate_attempts_started
             < self.admitted.policy.candidate_attempt_ceiling
         {
@@ -538,6 +565,39 @@ impl<'keys> BootControlAuthority<'keys> {
             selected: prepared.selected,
         })
     }
+
+    /// Verify only the durably selected payload. The authenticated header fixes the exact source
+    /// length/digest before allocation; this stage checks bytes and inner sequence, then mints the
+    /// authenticity receipt bound to the committed attempt.
+    pub fn verify_committed_payload(
+        &self,
+        committed: CommittedBootAttempt,
+        bundle: &[u8],
+    ) -> Result<VerifiedBootSlot, BootStoreError> {
+        if self.state != committed.state
+            || self.state.in_flight.is_none_or(|in_flight| {
+                in_flight.boot_attempt != committed.selected.boot_attempt
+                    || in_flight.identity != committed.selected.identity
+            })
+        {
+            return Err(BootStoreError::StaleTransition);
+        }
+        verify_boot_slot_payload(committed.selected.header, bundle)
+            .map_err(|_| BootStoreError::SlotAuthenticationFailed)?;
+        let authenticity = BootBundleAuthenticityReceipt::new(
+            committed.selected.boot_attempt,
+            committed.selected.identity.physical_slot_generation(),
+            committed.selected.trust_policy_epoch,
+            committed.selected.identity.generation_sequence(),
+            committed.selected.identity.bundle_bytes(),
+            committed.selected.identity.bundle_digest(),
+        )
+        .ok_or(BootStoreError::SlotAuthenticationFailed)?;
+        Ok(VerifiedBootSlot {
+            identity: committed.selected.identity,
+            authenticity,
+        })
+    }
 }
 
 fn control_state_matches_policy(state: BootControlState, policy: BootMachinePolicy<'_>) -> bool {
@@ -546,21 +606,24 @@ fn control_state_matches_policy(state: BootControlState, policy: BootMachinePoli
         && state.candidate_attempts_started <= policy.candidate_attempt_ceiling
 }
 
-fn validate_verified_slots(
-    verified: [Option<VerifiedBootSlot>; 2],
+fn validate_authenticated_slots(
+    authenticated: [Option<AuthenticatedBootSlot>; 2],
     boot_attempt: u64,
     trust_policy_epoch: u64,
+    machine_policy_digest: [u8; 32],
+    resource: BootBlockResourceFact,
 ) -> Result<(), BootStoreError> {
-    for (index, slot) in verified.into_iter().enumerate() {
+    for (index, slot) in authenticated.into_iter().enumerate() {
         let Some(slot) = slot else { continue };
-        let receipt = slot.authenticity;
         if slot.identity.physical_slot() as usize != index
-            || receipt.boot_attempt() != boot_attempt
-            || receipt.physical_slot_generation() != slot.identity.physical_slot_generation()
-            || receipt.trust_policy_epoch() != trust_policy_epoch
-            || receipt.generation_sequence() != slot.identity.generation_sequence()
-            || receipt.bundle_bytes() != slot.identity.bundle_bytes()
-            || receipt.bundle_digest() != slot.identity.bundle_digest()
+            || slot.boot_attempt != boot_attempt
+            || slot.trust_policy_epoch != trust_policy_epoch
+            || slot.machine_policy_digest != machine_policy_digest
+            || slot.resource != resource
+            || slot.header.physical_slot_generation != slot.identity.physical_slot_generation()
+            || slot.header.generation_sequence != slot.identity.generation_sequence()
+            || slot.header.bundle_bytes != slot.identity.bundle_bytes()
+            || slot.header.bundle_digest != slot.identity.bundle_digest()
         {
             return Err(BootStoreError::SlotIdentityMismatch);
         }
@@ -569,18 +632,18 @@ fn validate_verified_slots(
 }
 
 fn resolve_identity(
-    verified: [Option<VerifiedBootSlot>; 2],
+    authenticated: [Option<AuthenticatedBootSlot>; 2],
     identity: BootSlotIdentity,
-) -> Option<VerifiedBootSlot> {
-    verified
+) -> Option<AuthenticatedBootSlot> {
+    authenticated
         .get(identity.physical_slot() as usize)
         .copied()
         .flatten()
         .filter(|slot| slot.identity == identity)
 }
 
-fn verified_payloads_alias(verified: [Option<VerifiedBootSlot>; 2]) -> bool {
-    let (Some(left), Some(right)) = (verified[0], verified[1]) else {
+fn authenticated_payloads_alias(authenticated: [Option<AuthenticatedBootSlot>; 2]) -> bool {
+    let (Some(left), Some(right)) = (authenticated[0], authenticated[1]) else {
         return false;
     };
     left.identity.generation_sequence() == right.identity.generation_sequence()
@@ -594,23 +657,20 @@ fn verified_payloads_alias(verified: [Option<VerifiedBootSlot>; 2]) -> bool {
 #[must_use = "a sealed boot source must be leased or explicitly reclaimed"]
 pub struct BootSourceBufferSeal {
     resource_digest: [u8; 32],
-    boot_attempt: u64,
-    identity: BootSlotIdentity,
+    verified: VerifiedBootSlot,
 }
 
 impl BootSourceBufferSeal {
     pub(crate) const fn from_quiesced_reader(
         resource_digest: [u8; 32],
-        boot_attempt: u64,
-        identity: BootSlotIdentity,
+        verified: VerifiedBootSlot,
     ) -> Option<Self> {
-        if digest_is_zero(&resource_digest) || boot_attempt == 0 {
+        if digest_is_zero(&resource_digest) || verified.authenticity.boot_attempt() == 0 {
             None
         } else {
             Some(Self {
                 resource_digest,
-                boot_attempt,
-                identity,
+                verified,
             })
         }
     }
@@ -671,19 +731,27 @@ impl BootSourceLeaseAuthority {
             return Err((BootStoreError::SourceBusy, source));
         }
         let selected = committed.selected;
+        let verified = source.verified;
         if source.resource_digest != self.resource_digest
-            || source.boot_attempt != committed.state.last_boot_attempt
-            || source.identity != selected.identity
+            || verified.authenticity.boot_attempt() != committed.state.last_boot_attempt
+            || verified.identity != selected.identity
+            || verified.authenticity.physical_slot_generation()
+                != selected.identity.physical_slot_generation()
+            || verified.authenticity.trust_policy_epoch() != selected.trust_policy_epoch
+            || verified.authenticity.generation_sequence()
+                != selected.identity.generation_sequence()
+            || verified.authenticity.bundle_bytes() != selected.identity.bundle_bytes()
+            || verified.authenticity.bundle_digest() != selected.identity.bundle_digest()
         {
             return Err((BootStoreError::InvalidSourceSeal, source));
         }
         let epoch = committed.state.last_boot_attempt;
         let receipt = BootBundleSourceLeaseReceipt::new(
-            source.boot_attempt,
-            source.identity.physical_slot_generation(),
+            verified.authenticity.boot_attempt(),
+            verified.identity.physical_slot_generation(),
             epoch,
-            source.identity.bundle_bytes(),
-            source.identity.bundle_digest(),
+            verified.identity.bundle_bytes(),
+            verified.identity.bundle_digest(),
         )
         .expect("committed slot and sealed source were validated");
         self.state = BootSourceLeaseState::Leased { source, receipt };
@@ -859,6 +927,30 @@ mod tests {
 
     fn slot_identity(slot: u8, sequence: u64, digest: [u8; 32]) -> BootSlotIdentity {
         BootSlotIdentity::new(slot, u64::from(slot) + 10, sequence, 4096, digest).unwrap()
+    }
+
+    fn authenticated(
+        authority: &BootControlAuthority<'_>,
+        identity: BootSlotIdentity,
+        boot_attempt: u64,
+    ) -> AuthenticatedBootSlot {
+        AuthenticatedBootSlot {
+            identity,
+            header: BootSlotHeader {
+                slot_bytes: 2 * 1024 * 1024,
+                physical_slot_generation: identity.physical_slot_generation(),
+                generation_sequence: identity.generation_sequence(),
+                bundle_offset: BOOT_SLOT_BUNDLE_OFFSET,
+                bundle_bytes: identity.bundle_bytes(),
+                signing_key_id: [1; 32],
+                bundle_digest: identity.bundle_digest(),
+                signature: [2; 64],
+            },
+            boot_attempt,
+            trust_policy_epoch: 7,
+            machine_policy_digest: authority.admitted.policy.policy_digest,
+            resource: authority.admitted.resource,
+        }
     }
 
     fn verified(identity: BootSlotIdentity, boot_attempt: u64) -> VerifiedBootSlot {
@@ -1071,8 +1163,8 @@ mod tests {
     fn candidate_attempt_commits_only_after_flush_and_retry_is_exact() {
         let keys = keys();
         let mut authority = authority(&keys, 0);
-        let last_good = verified(authority.state().last_good.unwrap(), 13);
-        let candidate = verified(authority.state().candidate.unwrap(), 13);
+        let last_good = authenticated(&authority, authority.state().last_good.unwrap(), 13);
+        let candidate = authenticated(&authority, authority.state().candidate.unwrap(), 13);
         let prepared = authority
             .prepare_boot_attempt([Some(last_good), Some(candidate)])
             .unwrap();
@@ -1108,8 +1200,8 @@ mod tests {
     fn exhausted_candidate_falls_back_and_payload_alias_fails_closed() {
         let keys = keys();
         let authority = authority(&keys, 3);
-        let last_good = verified(authority.state().last_good.unwrap(), 13);
-        let candidate = verified(authority.state().candidate.unwrap(), 13);
+        let last_good = authenticated(&authority, authority.state().last_good.unwrap(), 13);
+        let candidate = authenticated(&authority, authority.state().candidate.unwrap(), 13);
         let prepared = authority
             .prepare_boot_attempt([Some(last_good), Some(candidate)])
             .unwrap();
@@ -1124,7 +1216,7 @@ mod tests {
             last_good.identity().generation_sequence(),
             last_good.identity().bundle_digest(),
         );
-        let alias = verified(alias_identity, 13);
+        let alias = authenticated(&authority, alias_identity, 13);
         assert_eq!(
             authority
                 .prepare_boot_attempt([Some(last_good), Some(alias)])
@@ -1134,25 +1226,86 @@ mod tests {
     }
 
     #[test]
+    fn payload_cannot_be_verified_before_durable_inflight_or_against_bad_bytes() {
+        let keys = keys();
+        let mut control = authority(&keys, 0);
+        let candidate = authenticated(&control, control.state().candidate.unwrap(), 13);
+        let prepared = control
+            .prepare_boot_attempt([
+                Some(authenticated(
+                    &control,
+                    control.state().last_good.unwrap(),
+                    13,
+                )),
+                Some(candidate),
+            ])
+            .unwrap();
+        let not_committed = CommittedBootAttempt {
+            state: prepared.next_state(),
+            selected: candidate,
+        };
+        assert_eq!(
+            control
+                .verify_committed_payload(not_committed, &[0; 64])
+                .unwrap_err(),
+            BootStoreError::StaleTransition
+        );
+
+        let committed = control
+            .commit_boot_attempt(&prepared, &mut MemoryControlIo::new())
+            .unwrap();
+        assert_eq!(
+            control
+                .verify_committed_payload(committed, &[0; 64])
+                .unwrap_err(),
+            BootStoreError::SlotAuthenticationFailed
+        );
+    }
+
+    #[test]
+    fn authenticated_header_cannot_cross_machine_policy_authority() {
+        let keys = keys();
+        let left = authority(&keys, 0);
+        let candidate = authenticated(&left, left.state().candidate.unwrap(), 13);
+        let last_good = authenticated(&left, left.state().last_good.unwrap(), 13);
+
+        let reordered = [keys[1], keys[0]];
+        let right = authority(&reordered, 0);
+        assert_ne!(
+            left.admitted.policy.policy_digest(),
+            right.admitted.policy.policy_digest()
+        );
+        assert_eq!(
+            right
+                .prepare_boot_attempt([Some(last_good), Some(candidate)])
+                .unwrap_err(),
+            BootStoreError::SlotIdentityMismatch
+        );
+    }
+
+    #[test]
     fn source_closure_is_retryable_exact_and_success_rollback_are_disjoint() {
         let keys = keys();
         let mut control = authority(&keys, 0);
-        let candidate = verified(control.state().candidate.unwrap(), 13);
+        let candidate = authenticated(&control, control.state().candidate.unwrap(), 13);
         let prepared = control
             .prepare_boot_attempt([
-                Some(verified(control.state().last_good.unwrap(), 13)),
+                Some(authenticated(
+                    &control,
+                    control.state().last_good.unwrap(),
+                    13,
+                )),
                 Some(candidate),
             ])
             .unwrap();
         let committed = control
             .commit_boot_attempt(&prepared, &mut MemoryControlIo::new())
             .unwrap();
-        let seal = BootSourceBufferSeal::from_quiesced_reader(
-            [3; 32],
-            committed.state().last_boot_attempt,
+        let verified = verified(
             committed.selected().identity(),
-        )
-        .unwrap();
+            committed.state().last_boot_attempt,
+        );
+        let seal = BootSourceBufferSeal::from_quiesced_reader([3; 32], verified).unwrap();
         let mut source = BootSourceLeaseAuthority::new([3; 32]).unwrap();
         let lease = source.mint(committed, seal).unwrap();
         assert_eq!(lease.source_lease_epoch(), 13);

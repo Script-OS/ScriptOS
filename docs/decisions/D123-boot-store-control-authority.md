@@ -90,8 +90,12 @@ anti-rollback。slot Ed25519 签名仍只证明 bundle 完整性；没有 platfo
 3. 从 D121 exact resource 和唯一 HPA ledger 分别建立 boot-only modern VirtIO adapter 与
    queue/source reservation authority；queue 的 8KiB transport view 和 source view 不共享
    backing、owner 或 epoch；
-4. 先认证 A/B canonical slot header，再选择唯一 identity、保留 exact selected source、提交
-   InFlight，最后读取并验证 payload；未认证 disk length 不得直接驱动 HPA allocation；
+4. 先认证A/B canonical slot header：第一阶段API只能接收exact 4KiB header、physical slot
+   capacity与machine roster，并产生attempt-bound `AuthenticatedBootSlot`；不得同时接收bundle slice，
+   也不得提前生成`BootBundleAuthenticityReceipt`。再选择唯一identity、保留exact selected source、
+   提交InFlight，最后读取并验证payload的exact length、digest与inner sequence，生成
+   `VerifiedBootSlot`；source seal/lease必须消费该payload-verified事实，未认证disk length不得直接
+   驱动HPA allocation；
 5. 接 SoS source-release/rollback private gateway与 inventory `Discovered -> Bound -> Frozen`；
 6. C3 test BootGeneration 从 raw slot 启动，随后删除 QEMU loader/root bytes 权威。
 

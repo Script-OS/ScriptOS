@@ -1025,6 +1025,18 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   backing与scrub/release机制，但尚未接入authenticated slot header、D123 lease/seal或真实reader，
   因而不能计作source production closure。ledger 9/9、transport 10/10、HiveBase RISC-V/no_std、formal
   ABI/ELF与architecture-debt gates均通过，`raw_hpa_gpa`保持610/610。
+- **Progress（2026-08-25，D123 staged slot authentication）**：已删除选择前同时接收header+整包的
+  `authenticate_slot`路径。shared机制现在分为`authenticate_boot_slot_header`与
+  `verify_boot_slot_payload`：第一阶段只接受exact 4KiB canonical header、physical slot capacity与
+  machine roster，严格验证Ed25519后由HiveBase包成attempt-bound `AuthenticatedBootSlot`；control
+  reconciliation、Candidate/LastGood选择和durable InFlight只接受该类型。第二阶段只有在authority
+  已提交同一InFlight后才接受selected source bytes，核对exact length、BLAKE3 digest与inner sequence，
+  随后才生成`VerifiedBootSlot`/authenticity receipt。`BootSourceBufferSeal`与source lease mint现在要求
+  该payload-verified事实，不能由仅含header identity的对象伪造；authenticated header另绑定exact
+  machine policy digest与本次`BootBlockResourceFact`，不能跨policy/device authority重放。shared
+  boot-auth 39/39、boot-store authority 9/9与HiveBase cross check通过。真实policy-bound reader、
+  source token move、request-aware
+  quiesce与seal仍是下一切片；本机制本身不宣称raw I/O已接线。
 - **Progress（2026-08-24，root-plan pre-schema audit）**：持久 root 子格式落盘前发现并
   收口两个实现阻塞：BootServiceSet root 的执行主体必须是 typed
   `BootRoot(local BootGenerationId, RootRoleId)`，不能借保留 UserId；PM/MM 的初始 seal
