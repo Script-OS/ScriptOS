@@ -8,7 +8,7 @@ description = "SoS 极简微内核（VS 模式 guest，Task C1）：IPC/调度/�
 # 由 hivebase（HS）转发到 M 态 rustsbi；0 行自研 SBI。
 # C2 唯一新增依赖：shared/ 公共契约（path，D31）。
 [dependencies]
-shared = { path = "../shared" }
+shared = { path = "../shared", features = ["boot-handoff"] }
 security = { path = "../security" }
 # D113 InitialGrantDigest：domain-separated BLAKE3-256（用户确认的固定规格）。
 # no_std 接入（default-features=false）；只用于 StartFact 审计 digest，不做

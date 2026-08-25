@@ -1194,6 +1194,7 @@ mod tests {
             BootMonotonicSource, BootResidentGateway, BootRootMaterializer, BootScrubRequest,
         },
         boot_memory_handoff::{BootMemoryHandoffAuthority, BootMemoryHandoffPhase},
+        boot_private_handoff::BootInventoryBoundReceipt,
         capability::{HandleTable, ObjectAccess, ObjectRef, MAX_HANDLES_PER_PROCESS},
         endpoint::{EndpointArena, EndpointAuthority, PublicationPermitArena},
         fault::{
@@ -1217,6 +1218,7 @@ mod tests {
         BOOT_DEPENDENCY_RECORD_BYTES, BOOT_OBJECT_ALIGNMENT, BOOT_OBJECT_RECORD_BYTES,
         BOOT_PAYLOAD_ALIGNMENT, BOOT_ROOT_RECORD_BYTES, ROOT_FLAG_PM_GENESIS,
     };
+    use shared::boot_private_handoff::BootInventoryBindingFacts;
     use shared::boot_root::{
         BOOT_EXECUTION_CONTEXT_BYTES, BOOT_EXECUTION_CONTEXT_FLAG_SYSTEM_ROOT,
         BOOT_EXECUTION_CONTEXT_MAGIC, BOOT_EXECUTION_CONTEXT_VERSION,
@@ -1707,6 +1709,38 @@ mod tests {
     fn source_lease_at(bytes: &[u8], epoch: u64) -> BootBundleSourceLeaseReceipt {
         BootBundleSourceLeaseReceipt::new(1, 2, epoch, bytes.len() as u64, bundle_digest(bytes))
             .unwrap()
+    }
+
+    fn test_inventory_receipt(
+        transaction: &BootGenerationMaterialization<'_, '_>,
+        machine_policy_digest: [u8; 32],
+    ) -> BootInventoryBoundReceipt {
+        let blueprint = transaction.blueprint();
+        let source = transaction.source_lease().unwrap();
+        let facts = BootInventoryBindingFacts::new(
+            transaction.generation().raw(),
+            source.boot_attempt(),
+            source.physical_slot_generation(),
+            source.source_lease_epoch(),
+            source.bundle_digest(),
+            machine_policy_digest,
+            [0x42; 32],
+            [0x43; 32],
+            1,
+            2,
+        )
+        .unwrap();
+        BootInventoryBoundReceipt::from_test(
+            facts,
+            source.bundle_bytes(),
+            blueprint.generation_sequence,
+            blueprint.trust_policy_epoch,
+        )
+    }
+
+    fn bind_test_inventory(transaction: &mut BootGenerationMaterialization<'_, '_>) {
+        let receipt = test_inventory_receipt(transaction, [0x41; 32]);
+        transaction.record_inventory_bound(receipt).unwrap();
     }
 
     fn source_release(
@@ -2502,6 +2536,7 @@ mod tests {
             prepare_boot_generation_materialization(semantic, source_lease(&bytes)).unwrap();
         let mut ledger = BootGenerationLedger::new();
         let mut transaction = ledger.begin(source).unwrap();
+        bind_test_inventory(&mut transaction);
         // The next slice transfers this still-live owner to SYSTEM MM. Keep it deliberately alive
         // after PM StartCommit so this test does not pretend that PM publication retires it.
         let mut materializer = ManuallyDrop::new(materializer::<4, 12>(&transaction).unwrap());
@@ -2605,6 +2640,7 @@ mod tests {
             prepare_boot_generation_materialization(semantic, source_lease(&bytes)).unwrap();
         let mut ledger = BootGenerationLedger::new();
         let mut transaction = ledger.begin(source).unwrap();
+        bind_test_inventory(&mut transaction);
         let mut materializer = materializer::<4, 12>(&transaction).unwrap();
         let mut lifecycle = MaterializerAuth::new(NoopPublication::<2, 8>::new());
         let mut resident = MaterializerPages::new(ResidentCapabilityKey::for_test());
@@ -2811,6 +2847,7 @@ mod tests {
             prepare_boot_generation_materialization(semantic, source_lease(&bytes)).unwrap();
         let mut ledger = BootGenerationLedger::new();
         let mut transaction = ledger.begin(source).unwrap();
+        bind_test_inventory(&mut transaction);
         let mut materializer = ManuallyDrop::new(materializer::<4, 12>(&transaction).unwrap());
         let mut lifecycle = MaterializerAuth::new(NoopPublication::<2, 8>::new());
         let mut resident = MaterializerPages::new(ResidentCapabilityKey::for_test());
@@ -2922,6 +2959,7 @@ mod tests {
             prepare_boot_generation_materialization(semantic, source_lease(&bytes)).unwrap();
         let mut ledger = BootGenerationLedger::new();
         let mut transaction = ledger.begin(source).unwrap();
+        bind_test_inventory(&mut transaction);
         let mut materializer = ManuallyDrop::new(materializer::<4, 12>(&transaction).unwrap());
         let mut lifecycle = MaterializerAuth::new(NoopPublication::<2, 8>::new());
         let mut resident = MaterializerPages::new(ResidentCapabilityKey::for_test());
@@ -3019,7 +3057,8 @@ mod tests {
         let source =
             prepare_boot_generation_materialization(semantic, source_lease(&bytes)).unwrap();
         let mut ledger = BootGenerationLedger::new();
-        let transaction = ledger.begin(source).unwrap();
+        let mut transaction = ledger.begin(source).unwrap();
+        bind_test_inventory(&mut transaction);
         let mut materializer = materializer::<4, 12>(&transaction).unwrap();
         let mut lifecycle = MaterializerAuth::new(NoopPublication::<2, 8>::new());
         let mut resident = MaterializerPages::new(ResidentCapabilityKey::for_test());
@@ -3085,7 +3124,8 @@ mod tests {
         let source =
             prepare_boot_generation_materialization(semantic, source_lease(&bytes)).unwrap();
         let mut ledger = BootGenerationLedger::new();
-        let transaction = ledger.begin(source).unwrap();
+        let mut transaction = ledger.begin(source).unwrap();
+        bind_test_inventory(&mut transaction);
 
         assert!(matches!(
             materializer::<3, 12>(&transaction),
@@ -3210,7 +3250,8 @@ mod tests {
         let source =
             prepare_boot_generation_materialization(semantic, source_lease(&bytes)).unwrap();
         let mut ledger = BootGenerationLedger::new();
-        let transaction = ledger.begin(source).unwrap();
+        let mut transaction = ledger.begin(source).unwrap();
+        bind_test_inventory(&mut transaction);
         let mut materializer = materializer::<4, 12>(&transaction).unwrap();
         let mut lifecycle = MaterializerAuth::new(NoopPublication::<2, 8>::new());
         let mut resident = MaterializerPages::new(ResidentCapabilityKey::for_test());
@@ -3273,7 +3314,8 @@ mod tests {
         let source =
             prepare_boot_generation_materialization(semantic, source_lease(&bytes)).unwrap();
         let mut ledger = BootGenerationLedger::new();
-        let transaction = ledger.begin(source).unwrap();
+        let mut transaction = ledger.begin(source).unwrap();
+        bind_test_inventory(&mut transaction);
         assert_eq!(transaction.blueprint().requirements.resident_pages(), 12);
         let mut materializer = materializer::<4, 12>(&transaction).unwrap();
         let mut lifecycle = MaterializerAuth::new(NoopPublication::<2, 8>::new());
@@ -3352,7 +3394,8 @@ mod tests {
         let source =
             prepare_boot_generation_materialization(semantic, source_lease(&bytes)).unwrap();
         let mut ledger = BootGenerationLedger::new();
-        let transaction = ledger.begin(source).unwrap();
+        let mut transaction = ledger.begin(source).unwrap();
+        bind_test_inventory(&mut transaction);
         let mut materializer = materializer::<4, 12>(&transaction).unwrap();
         let mut lifecycle = SmallMaterializerAuth::new(NoopPublication::<1, 8>::new());
         let mut resident = MaterializerPages::new(ResidentCapabilityKey::for_test());
@@ -3418,7 +3461,8 @@ mod tests {
         let source =
             prepare_boot_generation_materialization(semantic, source_lease(&bytes)).unwrap();
         let mut ledger = BootGenerationLedger::new();
-        let transaction = ledger.begin(source).unwrap();
+        let mut transaction = ledger.begin(source).unwrap();
+        bind_test_inventory(&mut transaction);
         let mut materializer = materializer::<4, 12>(&transaction).unwrap();
         let mut lifecycle = MaterializerAuth::new(NoopPublication::<2, 8>::new());
         let mut resident = MaterializerPages::new(ResidentCapabilityKey::for_test());
@@ -3467,7 +3511,8 @@ mod tests {
         let source =
             prepare_boot_generation_materialization(semantic, source_lease(&bytes)).unwrap();
         let mut ledger = BootGenerationLedger::new();
-        let transaction = ledger.begin(source).unwrap();
+        let mut transaction = ledger.begin(source).unwrap();
+        bind_test_inventory(&mut transaction);
         let mut materializer = materializer::<4, 12>(&transaction).unwrap();
         let mut lifecycle = MaterializerAuth::new(NoopPublication::<2, 8>::new());
         let mut resident = MaterializerPages::new(ResidentCapabilityKey::for_test());
@@ -3520,6 +3565,7 @@ mod tests {
             prepare_boot_generation_materialization(semantic, source_lease(&bytes)).unwrap();
         let mut ledger = BootGenerationLedger::new();
         let mut transaction = ledger.begin(source).unwrap();
+        bind_test_inventory(&mut transaction);
         let mut materializer = materializer::<4, 12>(&transaction).unwrap();
         let mut lifecycle = MaterializerAuth::new(NoopPublication::<2, 8>::new());
         let mut resident = MaterializerPages::new(ResidentCapabilityKey::for_test());
@@ -4009,6 +4055,60 @@ mod tests {
         }
     }
 
+    #[test]
+    fn inventory_binding_is_a_mandatory_exact_gate_before_capacity() {
+        let bytes = semantic_bundle(true, true, 0x11, [0xA5; 32]);
+        let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
+        let semantic = verify_boot_root_plans(authenticated, &ALLOW_ROOTS).unwrap();
+        let source =
+            prepare_boot_generation_materialization(semantic, source_lease(&bytes)).unwrap();
+        let blueprint = source.blueprint();
+        let mut ledger = BootGenerationLedger::new();
+        let mut materialization = ledger.begin(source).unwrap();
+        let generation = materialization.generation();
+        assert_eq!(
+            materialization.record_capacity_reserved(capacity_receipt(generation, blueprint, 4)),
+            Err(BootGenerationLedgerError::WrongPhase)
+        );
+
+        let source = materialization.source_lease().unwrap();
+        let wrong_facts = BootInventoryBindingFacts::new(
+            generation.raw() + 1,
+            source.boot_attempt(),
+            source.physical_slot_generation(),
+            source.source_lease_epoch(),
+            source.bundle_digest(),
+            [0x41; 32],
+            [0x42; 32],
+            [0x43; 32],
+            1,
+            2,
+        )
+        .unwrap();
+        let wrong = BootInventoryBoundReceipt::from_test(
+            wrong_facts,
+            source.bundle_bytes(),
+            blueprint.generation_sequence,
+            blueprint.trust_policy_epoch,
+        );
+        assert_eq!(
+            materialization.record_inventory_bound(wrong),
+            Err(BootGenerationLedgerError::InvalidInventoryBinding)
+        );
+
+        let exact = test_inventory_receipt(&materialization, [0x41; 32]);
+        materialization.record_inventory_bound(exact).unwrap();
+        materialization.record_inventory_bound(exact).unwrap();
+        let conflicting = test_inventory_receipt(&materialization, [0x44; 32]);
+        assert_eq!(
+            materialization.record_inventory_bound(conflicting),
+            Err(BootGenerationLedgerError::InvalidInventoryBinding)
+        );
+        materialization
+            .record_capacity_reserved(capacity_receipt(generation, blueprint, 4))
+            .unwrap();
+    }
+
     fn sealed_two_root_ledger() -> (
         BootGenerationLedger,
         BootGenerationBlueprint,
@@ -4024,6 +4124,7 @@ mod tests {
         let blueprint = source.blueprint();
         let mut ledger = BootGenerationLedger::new();
         let mut materialization = ledger.begin(source).unwrap();
+        bind_test_inventory(&mut materialization);
         let generation = materialization.generation();
         materialization
             .record_capacity_reserved(capacity_receipt(generation, blueprint, 4))
@@ -4078,6 +4179,7 @@ mod tests {
         let blueprint = source.blueprint();
         let mut ledger = BootGenerationLedger::new();
         let mut materialization = ledger.begin(source).unwrap();
+        bind_test_inventory(&mut materialization);
         let generation = materialization.generation();
         let pm_source = materialization.root(0).unwrap();
         assert_eq!(pm_source.blueprint, blueprint.root(0).unwrap());
@@ -4146,6 +4248,7 @@ mod tests {
         let blueprint = source.blueprint();
         let mut ledger = BootGenerationLedger::new();
         let mut materialization = ledger.begin(source).unwrap();
+        bind_test_inventory(&mut materialization);
         let generation = materialization.generation();
         let mut wrong_requirements = blueprint.requirements;
         wrong_requirements.memory_objects += 1;
@@ -4357,6 +4460,7 @@ mod tests {
         let blueprint = source.blueprint();
         let mut ledger = BootGenerationLedger::new();
         let mut materialization = ledger.begin(source).unwrap();
+        bind_test_inventory(&mut materialization);
         let generation = materialization.generation();
         materialization
             .record_capacity_reserved(capacity_receipt(generation, blueprint, 4))

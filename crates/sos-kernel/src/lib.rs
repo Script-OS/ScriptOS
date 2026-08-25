@@ -7,6 +7,7 @@
 
 pub mod boot_generation;
 pub mod boot_generation_ledger;
+mod boot_private_handoff;
 mod boot_layout;
 mod boot_machine_facets;
 mod boot_materializer;

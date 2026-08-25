@@ -17,6 +17,7 @@ use crate::{
         BootInitialHandleGrantApproval, BootRootBlueprint, BootRootMaterializationSource,
     },
     boot_memory_handoff::{BootMemoryHandoffCommitFact, PreparedBootMemoryHandoffCommit},
+    boot_private_handoff::BootInventoryBoundReceipt,
     capability::{HandleTableSnapshotId, ObjectRef},
     lifecycle::{
         AddressSpaceId, BootGenerationId, BoundExecutionContext, ExecutionSubject, LifecycleEpoch,
@@ -34,6 +35,7 @@ const MM_HANDOFF_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootMmHandoffCommit v1\0";
 pub enum BootGenerationPhase {
     Empty,
     BlueprintDerived,
+    InventoryBound,
     CapacityReserved,
     /// Every per-root receipt is present, but no joint resident receipt exists yet.
     RootReceiptsComplete,
@@ -55,6 +57,7 @@ pub enum BootGenerationLedgerError {
     WrongBundle,
     WrongSourceLease,
     StaleSourceLease,
+    InvalidInventoryBinding,
     InvalidCapacityReceipt,
     InvalidRootReceipt,
     DuplicateRootReceipt,
@@ -574,6 +577,16 @@ impl<'source> BootGenerationMaterialization<'source, '_> {
             .map_err(|_| BootGenerationLedgerError::InvalidRootReceipt)
     }
 
+    /// Record the exact HiveBase `Discovered -> Bound` response before any capacity authority is
+    /// mutated. The response itself is not authority; its producer must be the authenticated
+    /// boot-private handoff session.
+    pub(crate) fn record_inventory_bound(
+        &mut self,
+        receipt: BootInventoryBoundReceipt,
+    ) -> Result<(), BootGenerationLedgerError> {
+        self.ledger.record_inventory_bound(receipt)
+    }
+
     #[cfg(test)]
     pub fn record_capacity_reserved(
         &mut self,
@@ -648,6 +661,7 @@ pub struct BootGenerationLedger {
     generation: Option<BootGenerationId>,
     source_lease: Option<shared::boot_bundle::BootBundleSourceLeaseReceipt>,
     blueprint: Option<BootGenerationBlueprint>,
+    inventory_bound: Option<BootInventoryBoundReceipt>,
     capacity: Option<BootCapacityReservationReceipt>,
     roots: [Option<BootRootMaterializationReceipt>; MAX_BOOT_ROOTS],
     resident_receipt: Option<BootResidentMaterializationReceipt>,
@@ -677,6 +691,7 @@ impl BootGenerationLedger {
             generation: None,
             source_lease: None,
             blueprint: None,
+            inventory_bound: None,
             capacity: None,
             roots: [None; MAX_BOOT_ROOTS],
             resident_receipt: None,
@@ -744,11 +759,52 @@ impl BootGenerationLedger {
         })
     }
 
+    fn record_inventory_bound(
+        &mut self,
+        receipt: BootInventoryBoundReceipt,
+    ) -> Result<(), BootGenerationLedgerError> {
+        if self.phase == BootGenerationPhase::InventoryBound {
+            return if self.inventory_bound == Some(receipt) {
+                Ok(())
+            } else {
+                Err(BootGenerationLedgerError::InvalidInventoryBinding)
+            };
+        }
+        self.require_phase(BootGenerationPhase::BlueprintDerived)?;
+        let generation = self.generation.expect("phase has generation");
+        let blueprint = self.blueprint.expect("phase has blueprint");
+        let source = self.source_lease.expect("phase has source provenance");
+        let facts = receipt.facts();
+        if facts.boot_generation() != generation.raw()
+            || facts.boot_attempt() != source.boot_attempt()
+            || facts.boot_attempt() != blueprint.boot_attempt
+            || facts.physical_slot_generation() != source.physical_slot_generation()
+            || facts.physical_slot_generation() != blueprint.physical_slot_generation
+            || facts.source_lease_epoch() != source.source_lease_epoch()
+            || facts.bundle_digest() != source.bundle_digest()
+            || facts.bundle_digest() != blueprint.bundle_digest
+            || receipt.bundle_bytes() != source.bundle_bytes()
+            || receipt.generation_sequence() != blueprint.generation_sequence
+            || receipt.trust_policy_epoch() != blueprint.trust_policy_epoch
+            || receipt.binding_digest() != facts.binding_digest()
+            || receipt.source_window_bytes() < receipt.bundle_bytes()
+            || receipt.source_window_bytes() % 4096 != 0
+            || digest_is_zero(&receipt.response_receipt_digest())
+            || digest_is_zero(&receipt.response_message_digest())
+        {
+            return Err(BootGenerationLedgerError::InvalidInventoryBinding);
+        }
+        self.inventory_bound = Some(receipt);
+        self.phase = BootGenerationPhase::InventoryBound;
+        self.bump_transition();
+        Ok(())
+    }
+
     fn record_capacity_reserved(
         &mut self,
         receipt: BootCapacityReservationReceipt,
     ) -> Result<(), BootGenerationLedgerError> {
-        self.require_phase(BootGenerationPhase::BlueprintDerived)?;
+        self.require_phase(BootGenerationPhase::InventoryBound)?;
         self.validate_capacity_receipt(receipt)?;
         self.capacity = Some(receipt);
         self.phase = BootGenerationPhase::CapacityReserved;
@@ -824,7 +880,7 @@ impl BootGenerationLedger {
         capacity: BootCapacityReservationReceipt,
         roots: [Option<BootRootMaterializationReceipt>; MAX_BOOT_ROOTS],
     ) -> Result<BootResidentMaterializationReceipt, BootGenerationLedgerError> {
-        self.require_phase(BootGenerationPhase::BlueprintDerived)?;
+        self.require_phase(BootGenerationPhase::InventoryBound)?;
         if generation != self.generation.expect("phase has generation")
             || source.blueprint() != self.blueprint.expect("phase has blueprint")
             || Some(source.source_lease()) != self.source_lease
@@ -1651,6 +1707,7 @@ impl BootGenerationLedger {
         if !matches!(
             self.phase,
             BootGenerationPhase::BlueprintDerived
+                | BootGenerationPhase::InventoryBound
                 | BootGenerationPhase::CapacityReserved
                 | BootGenerationPhase::RootReceiptsComplete
                 | BootGenerationPhase::SourceReleasePending
@@ -1771,6 +1828,7 @@ impl BootGenerationLedger {
         self.generation = None;
         self.source_lease = None;
         self.blueprint = None;
+        self.inventory_bound = None;
         self.capacity = None;
         self.roots = [None; MAX_BOOT_ROOTS];
         self.resident_receipt = None;
