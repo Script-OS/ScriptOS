@@ -70,7 +70,10 @@ raw-image tooling只布置 protected control/slot bytes；它不包含 workspace
    handoff/ledger preflight，MM staging prepare 是最后一个可失败点。成功后严格按
    `MM registry commit -> materializer shadow journal 原地清除并 Retired -> handoff Committed ->
    ledger committed fact -> MM Ready` 不可失败提交；失败时保持 MM not Ready、materializer 仍为
-   owner，不能先 Ready 后补账。正式 current-execution trap/adapter 随 C3 接线，但不得增加新的
+   owner，不能先 Ready 后补账。MM 自身在首次 Ready 前报告初始化失败时，必须把 exact Live MM D90、
+   Armed handoff的`Failed`持有态、ledger `RootReadyFailed`与全部未启动permit Terminal联合提交，并令
+   materializer进入唯一cleanup-owner状态；已Ready PM只保留受控清理/新代/重启能力，不能继续旧代
+   DAG。M1不做同一BootGeneration内MM替换。正式 current-execution trap/adapter 随 C3 接线，但不得增加新的
    ABI `HandleType`；33–63 继续作为 boot/system 保留区；
 5. PM 在 MM Ready 后继续按 DAG 启动其余 bootstrap roots；block 服务建立唯一受控的数据面，挂载并验证 persistent raw store；
 6. SYSTEM Package Store 恢复对象索引、引用账本与 sealed cache；Identity/Credential Service 恢复各自 SYSTEM-reserved store并发布 ready epoch；Entropy Service 恢复时不得重放旧 DRBG state，只有 approved source 通过 health policy 后才发布 CryptoReady；

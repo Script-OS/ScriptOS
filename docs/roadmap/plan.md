@@ -1513,6 +1513,19 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   exit/status/digest。当前完成的是逻辑失败线性化和唯一物理cleanup owner，尚未冒充完成PM live
   attachment、AddressSpace/resident/backing scrub或LaunchAuthority回收；这些必须从pending journal
   单调续跑到Retired后，production PM ReadyFailed router才可接线。
+- **Decision（2026-08-27，SYSTEM MM first-Ready failure）**：首次MM ReadyFailed使当前boot
+  generation终止启动，但不在caller临界区连带杀死已Ready PM。专用事务必须联合exact MM D90、
+  Armed handoff失败持有态、materializer `MmReadyFailurePending`、ledger MM `RootReadyFailed`和全部
+  未启动permit Terminal；PM此后只可推动旧代cleanup/new generation/受控重启，不能继续旧代DAG。
+  M1不支持同一BootGeneration替换MM。post-Ready MM death继续走checkpoint/oplog/PagerEpoch recovery，
+  不得与仍由materializer持有registry的首次启动失败混用。gateway prepare失败必须自行撤销private
+  staging；ABI不接受MM自签rollback receipt。该composite尚未实现，production分支继续fail closed。
+- **Progress（2026-08-27，failed handoff ownership）**：`BootMemoryHandoff`已增加显式
+  `Armed -> Failed`及authority-derived failure fact，绑定exact generation/role/StartFact、初始表
+  snapshot、registry/failure digest。Failed对象对普通验证与import立即失效，但继续占用slot，只有MM
+  D90关闭exact BootStaged table observation时的typed release才能推进object generation；它不表示
+  registry transfer。SYSTEM MM跨lifecycle/materializer/ledger的联合事务仍是下一切片，不能据此开放
+  production ReadyFailed入口。
 - **Progress（2026-08-27，post-materializer launch identity correction）**：root resident receipt
   新增显式 LaunchOperationId，并与原有 exact LaunchAuthority 一起进入 root-set digest；ledger
   root-start plan携带二者，lifecycle要求当前 permit slot authority/operation全等，StartFact launch

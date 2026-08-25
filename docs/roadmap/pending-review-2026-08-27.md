@@ -529,3 +529,31 @@ source lease此前已经exact consume，所以不得误用prepublication Invento
 外部ABI仍只有`BootRootReadyFailed=4`；未来production router按sealed PM身份选择专用composite。当前
 host机制已覆盖child producer/handoff归还、PM D90、RootReadyFailed、Terminal和exact retry，但完整
 physical cleanup尚未闭合，故production PM分支继续fail closed。
+
+## 30. SYSTEM MM 首次 ReadyFailed 终止旧代启动，但保留 PM 作为有界恢复协调者
+
+直接定稿：MM StartCommit要求PM已经Ready；MM首次Ready前，handoff仍为Armed且materializer仍是
+registry唯一owner。因此MM ReadyFailed不能走普通root D90，也不能按post-Ready pager恢复假装registry
+已经属于MM。它使当前BootGeneration停止继续启动，但不应在MM syscall同一临界区顺手杀掉已Ready PM。
+
+专用逻辑事务联合：exact Live MM StartFact；`ProcessSelf + InitializationFailed`；MM D90；Armed
+handoff；materializer generation/registry；ledger transition；全部未启动permit Terminal。提交结果为
+MM `RootReadyFailed`首因、handoff不可使用且不可重铸的失败持有态、materializer
+`MmReadyFailurePending`唯一cleanup owner。PM继续依靠既有wired resident页运行，但只允许旧代清理、
+new-generation或受控重启；不得继续DAG、移交失败handoff、重新消费旧permit或把generation改回Active。
+
+M1不支持同一BootGeneration内替换首次启动失败的MM。旧代最终在PM进入终止后由materializer journal
+闭合D90、resident/backing scrub和Retired，再建立新代；当前交付可选择workspace/system reboot。未来
+同代替换若需要，必须引入新Process/StartPermit/PagerEpoch的版本化协议，不能偷用旧root identity。
+已经Ready后的MM死亡仍按memory-service §2.19.10 checkpoint/oplog/PagerEpoch恢复，因为那时
+materializer已经Retired；两个状态机禁止合并。
+
+gateway prepare失败必须保证private staging不存在或已自行完整撤销，ABI不接收MM自签rollback
+receipt。gateway commit后到MM Ready是不可失败联合提交，因此不存在“registry已转移、仍合法声明
+ReadyFailed”的中间态。
+
+已实现底层`BootMemoryHandoff`的`Armed -> Failed`线性对象语义：失败事实绑定exact generation、role、
+StartFact、InitialHandleTable snapshot、registry digest和failure digest；普通验证/import/revocation均立即
+失效，slot在D90的`close_all -> typed release`前不可重铸，release后才推进object generation。该动作
+不转移registry ownership。SYSTEM MM专用跨lifecycle/materializer/ledger composite仍未实现，production
+继续fail closed。

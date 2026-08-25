@@ -1276,6 +1276,34 @@ materializer 的 `PmReadyFailurePending` 是仍存活的物理清理 owner，职
 `BootRootReadyFailed` operation；production router 必须按 sealed PM identity 选择上述专用入口，不能
 让 PM 进入 ordinary service helper。
 
+SYSTEM MM 的首次 ReadyFailed 与 PM 失败也不相同。MM StartCommit 的前置条件包含 PM Ready，所以
+该时刻 PM 已经是可运行的 wired 恢复协调者；但 handoff 仍为 `Armed`、materializer仍是唯一 registry
+owner，普通 bootstrap roots 也尚未获准继续启动。M1 固定以下语义：
+
+- MM current-execution 失败声明只接受 exact Live MM `StartFact`、`ProcessSelf +
+  InitializationFailed`、status 和非零 failure digest。同一 gate 必须预检 MM D90、Armed handoff、
+  materializer generation/registry identity、ledger transition 与全部未启动 permit Terminal；
+- 提交时先 freeze MM 并固定 termination fact，把 Armed handoff 推进到只允许清理的 `Failed` 态，再把
+  ledger 首因提交为 `(mm_root_index, RootReadyFailed)`。materializer进入
+  `MmReadyFailurePending` 并继续独占 registry/rollback journal；`Failed` handoff 对普通验证/import
+  立即 stale，但在 MM D90 关闭 exact 初始表观察前占住 slot generation；未启动 root 的 permit 全部 Terminal，
+  PM 不得继续旧代 DAG；
+- 不在 MM 的失败 syscall 临界区连带杀死已 Ready PM。PM 保留其 wired resident 执行面，只能调用受控
+  generation cleanup/new-generation/reboot 操作；它不能把失败 handoff交给另一个进程、重新消费旧
+  StartPermit或把旧 generation恢复为Active；
+- M1 不支持同一 BootGeneration 内替换首次启动失败的 MM。恢复建立新 generation（当前最小交付可
+  选择受控 workspace/system reboot），旧代 materializer在PM进入终止后按exact journal闭合全部D90、
+  scrub/recycle并Retired。未来若实现同代 replacement，必须另立带新 Process/StartPermit/PagerEpoch的
+  版本化协议，不复用本状态；
+- 这与已经 Ready 后的 MM death/replacement 不同。后者materializer已经Retired、registry属于MM，按
+  memory service §2.19.10 的checkpoint/oplog/PagerEpoch恢复；前者绝不能假装已有checkpoint或把
+  materializer shadow当作MM committed registry。
+
+`BootMemoryImportGateway::prepare_import`仍是Ready成功事务的最后一个可失败点：返回错误必须保证其
+私有staging不存在或已完整撤销，所以ReadyFailed不接受MM自报的“rollback完成”receipt。若gateway
+commit已经发生，则随后materializer retirement、handoff commit和MM Ready同属不可失败提交；系统
+不存在“registry已交给MM但ledger仍允许ReadyFailed”的合法状态，此类调用必须拒绝。
+
 普通 BootRoot 的 Ready 声明必须从当前 Live Process 的 kernel-owned `StartFact` 派生：gate
 自行定位 generation/root index，并全等核对 Process/Thread、BootRoot subject/role、issuer、
 AddressSpace、lifecycle epoch、InitialLayoutSeal digest 与已经登记的 start sequence。调用方只能

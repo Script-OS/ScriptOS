@@ -860,7 +860,9 @@ registry import、materializer retirement 与 `BootMemoryHandoff` consume 的联
 production router 必须先按 sealed BootRoot identity 分流。PM 只能进入仍持有 pre-MM registry 的
 materializer-aware composite：原子 sweep 未启动 child（包括退回 Prepared BootMemoryHandoff）、
 提交 PM D90/RootReadyFailed，并把 materializer 留在可恢复的物理清理状态。SYSTEM MM 则需要关闭
-registry/import/materializer/handoff 的另一组所有权。各专用 composite 未完整接线时必须返回
+registry/import/materializer/handoff 的另一组所有权：freeze exact MM、令 Armed handoff进入`Failed`
+持有态、materializer成为唯一cleanup owner，并terminalize旧代未启动permit；已Ready PM只保留受控
+清理/新代/重启能力，M1不在同一BootGeneration替换MM。各专用 composite 未完整接线时必须返回
 `OperationDenied`，不能降级进入 ordinary service helper。production boot router
 尚未接线时，该 operation 与 BootRootReady 一样无副作用返回 `UnsupportedOperation`。
 
