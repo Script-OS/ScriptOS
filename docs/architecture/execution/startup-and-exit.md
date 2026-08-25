@@ -562,6 +562,15 @@ checked-add，随后由对应 object authority 绑定 exact ObjectRef 与 curren
 rights/budget/depth 为零，也必须有非零且有限的 deadline。任何 epoch 错误、overflow 或
 authority 绑定不全都要求整代零修改失败，不能运行时降级协商。
 
+同一 snapshot 还必须产生本代所有 root 的 LaunchAuthority deadline；launch 与 initial
+handle 不允许各自采样、使用不同 ClockEpoch。materializer 在任何
+`BootReserved -> Prepared` mutation 前遍历完整 canonical root/handle 集并完成全部
+checked-add，只把每槽 absolute deadline 保存在自己的短期 journal 中。journal 同时保存并重查
+source lease 的 `boot_attempt`、physical slot generation、`source_lease_epoch`；只比较 bundle
+digest 或 lease epoch 都不足以把两个独立 boot transaction 区分开。deadline journal 既不是
+grant，也不能越过 source release；后续 producer 只能取回对应槽的 exact deadline，不能再次
+读取时钟或改写 window。
+
 `LayoutsSealed -> LaunchDraftsPrepared` 是一个 **整代事务**，不是逐 root 可观察状态。
 materializer 必须先用同一份 BootMonotonic snapshot 对全部 canonical roots 做无副作用
 preflight；任一 root 失败时，所有 lifecycle 槽仍保持 `BootReserved`，全部

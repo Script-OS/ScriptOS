@@ -15,7 +15,10 @@ use core::mem::MaybeUninit;
 
 use shared::{
     boot_bundle::MAX_BOOT_ROOTS,
-    boot_root::{RootImageMappingKind, MAX_ROOT_IMAGE_MAPPINGS, NO_MAPPING_INDEX, ROOT_PAGE_BYTES},
+    boot_root::{
+        RootImageMappingKind, MAX_INITIAL_HANDLE_ENTRIES, MAX_ROOT_IMAGE_MAPPINGS,
+        NO_MAPPING_INDEX, ROOT_PAGE_BYTES,
+    },
     kernel_abi::{AbsoluteDeadline, HandleType, KernelStatus},
 };
 
@@ -445,6 +448,8 @@ pub(crate) struct BootRootMaterializer<
 > {
     generation: BootGenerationId,
     blueprint: BootGenerationBlueprint,
+    source_boot_attempt: u64,
+    source_physical_slot_generation: u64,
     source_lease_epoch: u64,
     phase: BootMaterializerPhase,
     root_launch_capacity: [MaybeUninit<PreparedBootLaunchCapacity>; MAX_BOOT_ROOTS],
@@ -495,6 +500,7 @@ pub(crate) struct BootRootMaterializer<
     root_entropy_quality: [Option<u32>; MAX_BOOT_ROOTS],
     root_layout_seals: [Option<InitialLayoutSeal>; MAX_BOOT_ROOTS],
     root_seal_digests: [Option<[u8; 32]>; MAX_BOOT_ROOTS],
+    root_initial_handle_deadlines: [[Option<Deadline>; MAX_INITIAL_HANDLE_ENTRIES]; MAX_BOOT_ROOTS],
     objects: [Option<BootMemoryObjectRecord>; OBJECTS],
     root_scopes: [Option<SecurityScopeId>; MAX_BOOT_ROOTS],
     root_receipts: [Option<BootRootObjectReceipt>; MAX_BOOT_ROOTS],
@@ -523,10 +529,10 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
     ) -> Result<(), BootMaterializerError> {
         let generation = transaction.generation();
         let blueprint = transaction.blueprint();
-        let source_lease_epoch = transaction
+        let source_lease = transaction
             .source_lease()
-            .map_err(|_| BootMaterializerError::WrongTransaction)?
-            .source_lease_epoch();
+            .map_err(|_| BootMaterializerError::WrongTransaction)?;
+        let source_lease_epoch = source_lease.source_lease_epoch();
         validate_blueprint_capacity::<OBJECTS, PAGES>(generation, blueprint)?;
         let rollback_digest_state = rollback_digest_seed(generation, blueprint.bundle_digest);
 
@@ -537,6 +543,9 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
         unsafe {
             core::ptr::addr_of_mut!((*this).generation).write(generation);
             core::ptr::addr_of_mut!((*this).blueprint).write(blueprint);
+            core::ptr::addr_of_mut!((*this).source_boot_attempt).write(source_lease.boot_attempt());
+            core::ptr::addr_of_mut!((*this).source_physical_slot_generation)
+                .write(source_lease.physical_slot_generation());
             core::ptr::addr_of_mut!((*this).source_lease_epoch).write(source_lease_epoch);
             core::ptr::addr_of_mut!((*this).phase)
                 .write(BootMaterializerPhase::LifecycleCapacityOpen);
@@ -603,6 +612,8 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
             core::ptr::addr_of_mut!((*this).root_entropy_quality).write([None; MAX_BOOT_ROOTS]);
             core::ptr::addr_of_mut!((*this).root_layout_seals).write([None; MAX_BOOT_ROOTS]);
             core::ptr::addr_of_mut!((*this).root_seal_digests).write([None; MAX_BOOT_ROOTS]);
+            core::ptr::addr_of_mut!((*this).root_initial_handle_deadlines)
+                .write([[None; MAX_INITIAL_HANDLE_ENTRIES]; MAX_BOOT_ROOTS]);
             core::ptr::addr_of_mut!((*this).objects).write([None; OBJECTS]);
             core::ptr::addr_of_mut!((*this).root_scopes).write([None; MAX_BOOT_ROOTS]);
             core::ptr::addr_of_mut!((*this).root_receipts).write([None; MAX_BOOT_ROOTS]);
@@ -760,13 +771,7 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
         if self.phase != BootMaterializerPhase::CapacityOpen {
             return Err(BootMaterializerError::WrongPhase);
         }
-        if transaction.generation() != self.generation
-            || transaction.blueprint() != self.blueprint
-            || transaction
-                .source_lease()
-                .map_err(|_| BootMaterializerError::WrongTransaction)?
-                .source_lease_epoch()
-                != self.source_lease_epoch
+        if self.require_transaction(transaction).is_err()
             || root_index as u32 != self.next_capacity_root_index
         {
             return Err(BootMaterializerError::WrongTransaction);
@@ -1715,6 +1720,7 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
             .map_err(|_| BootMaterializerError::ClockUnavailable)?;
         let mut plans =
             [const { MaybeUninit::<PreparedBootRootLaunchPlan>::uninit() }; MAX_BOOT_ROOTS];
+        let mut initial_handle_deadlines = [[None; MAX_INITIAL_HANDLE_ENTRIES]; MAX_BOOT_ROOTS];
         let mut prepared_count = 0usize;
 
         for root_index in 0..self.blueprint.root_count as usize {
@@ -1754,6 +1760,29 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
                 .ticks
                 .checked_add(root.launch_timeout_ticks)
                 .ok_or(BootMaterializerError::DeadlineOverflow)?;
+            for handle_index in 0..root.initial_handle_count as usize {
+                let approval = transaction
+                    .initial_handle_approval(root_index, handle_index)
+                    .map_err(|_| BootMaterializerError::WrongTransaction)?;
+                if approval.bundle_digest() != self.blueprint.bundle_digest
+                    || approval.trust_policy_epoch() != self.blueprint.trust_policy_epoch
+                    || approval.root_index() != root.root_index
+                    || approval.root_role() != root.role
+                    || approval.initial_handle_plan_digest() != root.initial_handle_plan_digest
+                    || approval.handle_index() != handle_index as u32
+                    || approval.boot_attempt() != self.source_boot_attempt
+                    || approval.physical_slot_generation() != self.source_physical_slot_generation
+                    || approval.source_lease_epoch() != self.source_lease_epoch
+                {
+                    return Err(BootMaterializerError::WrongTransaction);
+                }
+                let ticks = now
+                    .ticks
+                    .checked_add(approval.deadline_window_ticks())
+                    .ok_or(BootMaterializerError::DeadlineOverflow)?;
+                initial_handle_deadlines[root_index][handle_index] =
+                    Some(Deadline::new(ticks, now.clock_epoch));
+            }
             let spec = BootRootLaunchSpec {
                 context: self.root_contexts[root_index].ok_or(BootMaterializerError::WrongPhase)?,
                 workspace_generation: source.execution_context.workspace_generation,
@@ -1797,9 +1826,29 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
             let draft = lifecycle.commit_boot_root_launch_draft(capacity, plan);
             self.root_launch_drafts[root_index].write(draft);
         }
+        self.root_initial_handle_deadlines = initial_handle_deadlines;
         self.drafted_launch_count = prepared_count;
         self.phase = BootMaterializerPhase::LaunchDraftsPrepared;
         Ok(())
+    }
+
+    /// Exact absolute deadline precomputed from the generation-local trusted clock snapshot and
+    /// one semantic approval. Object producers may consume it only while the launch drafts and
+    /// protected source transaction remain live; they must not sample time again.
+    pub(crate) fn initial_handle_deadline(
+        &self,
+        root_index: usize,
+        handle_index: usize,
+    ) -> Result<Deadline, BootMaterializerError> {
+        if self.phase != BootMaterializerPhase::LaunchDraftsPrepared {
+            return Err(BootMaterializerError::WrongPhase);
+        }
+        self.root_initial_handle_deadlines
+            .get(root_index)
+            .and_then(|root| root.get(handle_index))
+            .copied()
+            .flatten()
+            .ok_or(BootMaterializerError::WrongRoot)
     }
 
     /// Roll back a fully published or sealed-but-unbound boot page set. A sealed generation is
@@ -2654,13 +2703,14 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
         &self,
         transaction: &BootGenerationMaterialization<'_, '_>,
     ) -> Result<(), BootMaterializerError> {
+        let source_lease = transaction
+            .source_lease()
+            .map_err(|_| BootMaterializerError::WrongTransaction)?;
         if transaction.generation() != self.generation
             || transaction.blueprint() != self.blueprint
-            || transaction
-                .source_lease()
-                .map_err(|_| BootMaterializerError::WrongTransaction)?
-                .source_lease_epoch()
-                != self.source_lease_epoch
+            || source_lease.boot_attempt() != self.source_boot_attempt
+            || source_lease.physical_slot_generation() != self.source_physical_slot_generation
+            || source_lease.source_lease_epoch() != self.source_lease_epoch
         {
             Err(BootMaterializerError::WrongTransaction)
         } else {

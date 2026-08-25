@@ -2622,6 +2622,27 @@ mod tests {
             lifecycle.address_space_phase(root1_space),
             Ok(AddressSpacePhase::InitialLayoutSealed)
         );
+        let mut handle_overflow_clock = FixtureBootMonotonic {
+            calls: 0,
+            result: Ok(Deadline::new(u64::MAX - 200, 9)),
+        };
+        assert_eq!(
+            materializer.seal_root_launch_drafts(
+                &transaction,
+                &mut handle_overflow_clock,
+                &mut lifecycle,
+            ),
+            Err(BootMaterializerError::DeadlineOverflow)
+        );
+        assert_eq!(handle_overflow_clock.calls, 1);
+        assert_eq!(
+            lifecycle.address_space_phase(root0_space),
+            Ok(AddressSpacePhase::InitialLayoutSealed)
+        );
+        assert_eq!(
+            lifecycle.address_space_phase(root1_space),
+            Ok(AddressSpacePhase::InitialLayoutSealed)
+        );
         let mut clock = FixtureBootMonotonic {
             calls: 0,
             result: Ok(Deadline::new(1_000, 9)),
@@ -2630,6 +2651,14 @@ mod tests {
             .seal_root_launch_drafts(&transaction, &mut clock, &mut lifecycle)
             .unwrap();
         assert_eq!(clock.calls, 1);
+        assert_eq!(
+            materializer.initial_handle_deadline(0, 0),
+            Ok(Deadline::new(1_250, 9))
+        );
+        assert_eq!(
+            materializer.initial_handle_deadline(1, 2),
+            Ok(Deadline::new(1_250, 9))
+        );
         assert_eq!(
             lifecycle.address_space_phase(root0_space),
             Ok(AddressSpacePhase::DraftBound)

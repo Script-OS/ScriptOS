@@ -1128,6 +1128,13 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   漂移、overflow、intent/template 不等均导致整代零修改失败并要求 assembler 重生成；
   RootStartPermit/BootMemoryHandoff 即使 wire rights/budget/depth 为零仍须有限 deadline。
   下一步是把 semantic proof 接入唯一 typed producer composite，再接 StartCommit/receipt。
+- **Progress（2026-08-25，generation-local deadline projection）**：materializer 现在保存并
+  exact 重查 source lease 的 boot attempt、physical slot generation 与 epoch，不再只按相同
+  bundle/epoch 接受 transaction。`LayoutsSealed -> LaunchDraftsPrepared` 的同一次 trusted
+  BootMonotonic snapshot 会在首个 lifecycle mutation 前预计算全 root LaunchAuthority 与全部
+  initial-handle absolute deadline；任一 handle checked-add overflow 保持所有 AddressSpace 为
+  `InitialLayoutSealed`。每槽 deadline 只存在 materializer 短期 journal，后续 producer 不得重采
+  时钟。该进展尚未绑定 ObjectRef/current RevocationStamp，也未创建 `GrantCeiling`。
 - **Next slice（typed producer composite）**：materializer 先按完整 signed graph 预留 endpoint
   provider，再按 canonical `(root_index,target_slot)` 解析每条 intent；ProcessSelf/RootStartPermit
   只能来自 exact lifecycle draft，Endpoint 必须来自唯一 endpoint authority，HiveBase/clock 只能
