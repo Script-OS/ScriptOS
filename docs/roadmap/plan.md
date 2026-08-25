@@ -1136,6 +1136,16 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   bool；driver核对Frozen中的operation floor，SoS只有提交同一terminal response解析出的Frozen receipt
   才能进入`RootsMaterialized`，PM preflight再次硬门该receipt。不保留旧generic source-release
   callback、任意nonzero receipt digest或`leases_allowed` bool旁路。
+- **Progress（2026-08-25，typed inventory terminal receipts）**：shared handoff 现已按上述
+  domain 对完整 canonical response 重算 success receipt；SoS 与 HiveBase 分别只从摘要验证后的
+  terminal response 构造 `BootInventoryFrozenReceipt | BootInventoryFailedReceipt` 与
+  `InventoryFrozenReceipt | InventoryFailedReceipt`。BootGeneration ledger 删除 generic
+  source-release gateway 与 bare acknowledgment，`SourceReleasePending` 只有提交 exact Frozen
+  terminal 才能进入 `RootsMaterialized`，rollback 也必须同时提交 exact cleanup receipt 与 Failed
+  terminal；PM preflight 和正式 device gateway 再次核对同一 Frozen/floor。HiveBase source closure
+  已拆成无副作用 preflight 与不可失败 commit，为后续唯一 composite owner 固定提交顺序；这里没有
+  保留旧 callback、bool、alias 或 terminal outcome 转换。当前仍缺交替 mailbox/session owner、
+  private ecall trap 与 SoS `U=0` 映射，因而仍不得宣称 raw production boot 已闭合。
 - **Progress（2026-08-24，root-plan pre-schema audit）**：持久 root 子格式落盘前发现并
   收口两个实现阻塞：BootServiceSet root 的执行主体必须是 typed
   `BootRoot(local BootGenerationId, RootRoleId)`，不能借保留 UserId；PM/MM 的初始 seal
