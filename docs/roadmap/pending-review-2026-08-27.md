@@ -443,3 +443,43 @@ root的Endpoint publication、machine facet、mapping和其它live attachment在
 snapshot，不由generation-health事务释放；仍需IPC/MM/device等typed reclaim receipt才能finalize。
 三-root closed loop已覆盖service fault成为RootLost、随后MM退出不覆盖首因、exact retry，以及generic
 D90继续fail closed。production boot statics/formal router尚未接线，不增加fallback或新handle。
+
+## 26. ReadyFailed 必须按 PM、SYSTEM MM 与普通服务分成三个联合事务
+
+直接定稿：`Ready` 不是进程生命周期状态，而是 BootGeneration 对一个已经 `Live` 的 root 所发布接口
+契约的观察事实；初始化失败因此必须先走 D90，把 Process/Thread 冻结并形成可信
+`TerminationFact(cause=InitializationFailed)`，再由同一 generation gate 记录 `RootReadyFailed` 并
+terminalize 尚未启动的 permits。ledger 中现有的 raw `BootRootReadyFailureReceipt` 只表达终点事实，
+不能被公开、序列化或由调用方构造，也不能在没有 D90 的情况下单独把 generation 改成 Unhealthy。
+
+三类 root 的资源闭包不同，禁止伪装成一个通用 helper：
+
+1. 普通 post-MM service 的 Ready 失败复用 generation-aware non-PM root D90，但首因是
+   `RootReadyFailed` 而不是 `RootLost`；同一 gate 必须绑定 exact Live `StartFact`、failure digest、
+   `ExitOperationId` 与 D90 fact。已 Ready 的 root 不得改报失败，相同失败重试返回同一事实，字段漂移
+   返回 `AlreadyCompleted`。
+2. PM 的 Ready 失败必须像 PM-loss 一样原子 sweep 全部尚未启动 root 的 BootStaged producer、child
+   StartPermit 与 D90 StartFailed；整代首因记为 PM 的 `RootReadyFailed`，不能误记 `PmLost`，也不能
+   先循环 Close child 让某个 StartFailed 抢占首因。
+3. SYSTEM MM 的 Ready 只存在于 registry import、materializer retirement 与
+   `BootMemoryHandoff` consume 的联合提交点。该点之前失败必须回滚或关闭 handoff/import/materializer
+   所有权，再按 MM 的 `RootReadyFailed` 进入 D90；普通 Ready/D90 helper 不具备这组 authority，必须
+   硬拒绝 MM。
+
+在三个 typed composite 分别闭合以前，production ReadyFailed 保持不可达；不把 test constructor
+转正，不增加 caller-reported root index、generation、Process 或 start sequence。当前
+`record_root_ready_failed_with_wait` 只能保留为 ledger 机械原语，不能作为生产入口或完成证据。
+
+## 27. StartCommit 已原子绑定 WaitCore，不新增第二个等待登记阶段
+
+对抗审计定稿：production `ProcessPublicationAccess::preflight_commit` 已在任何 mutation 前验证 exact
+Thread 的 WaitCore 槽可绑定；不可失败发布顺序为 `Process Live -> WaitCore bind -> Thread Ready ->
+ready queue enqueue`，全程位于同一 lifecycle/scheduler gate。线程在可调度以前已经拥有唯一 exact
+slot/generation wait entry，因此 Live D90 可以无条件要求该 binding；不存在合法的“先 Live、稍后注册
+wait”窗口。
+
+不引入 `PreparedStartWaitBinding`、第二张 thread/wait 表或持久 wait-registration authority。
+production publication 本身就是这段短事务的唯一 owner。host `NoopPublication` fixture 没有生产
+WaitCore，退出测试需要显式 bind 只说明 fixture 的边界，不能据此改变系统状态机，也不能把手工 bind
+写成运行时步骤。后续 production boot router 必须继续复用同一个 `ProductionProcessPublication`，
+不得为 BootRoot 建立另一条 Thread Ready 路径。
