@@ -379,6 +379,14 @@ boot bytes 不编码 runtime `EndpointPublication` 的 Process/package/workspace
 provider/client profile 交叉绑定不一致或 publication preflight 失败都不能降级为一个“默认
 operation set”。
 
+实现必须先完成整张 provider graph，再按 canonical root/record 顺序产生 handles；不能在看到
+client record 时临时另建 Endpoint。provider intent 的创建 reference 直接转移给 provider target
+slot，client intent 各自 retain；因此成功 staging 后没有 materializer 额外持有的“隐藏 provider
+reference”。失败回滚先撤 publication permits，再按 target 的逆序释放 handle references，尚未
+转移给 handle 的 provider reference 最后释放。任一失败都会终止该 generation 的 producer
+尝试，assembler 必须提交新 generation；尤其不能因 BootMemoryHandoff 具有 generation high-water
+而在同代重铸替代对象。
+
 RootImagePlan 不序列化 MemoryObject。M1 materializer 必须为每个 mapping record 恰好
 铸造一个本地 MemoryObject，因此 capacity reservation 的 `memory_objects` 必须 exact 等于
 全部 root 的 `mapping_records`，不能只检查 nonzero。对象 slot/generation、

@@ -2816,22 +2816,30 @@ impl<
     /// Whole-generation producer preflight 在 table staging 前失败时，把 lifecycle-owned
     /// observation 原样退回。非 lifecycle object 必须由其自己的 authority 处理，错误时
     /// token 原样返回，避免调用方误丢 owned reference。
-    pub(crate) fn return_unstaged_boot_lifecycle_handle(
+    pub(crate) fn preflight_return_unstaged_boot_lifecycle_handle(
+        &self,
+        owner: &BootRootLaunchDraft,
+        prepared: &PreparedBootInitialHandle,
+    ) -> Result<(), KernelStatus> {
+        let object = prepared.object();
+        self.validate_boot_initial_handle_owner(owner.process, object)?;
+        match object.kind {
+            HandleType::Process | HandleType::StartPermit => Ok(()),
+            _ => Err(KernelStatus::WrongHandleType),
+        }
+    }
+
+    pub(crate) fn commit_return_unstaged_boot_lifecycle_handle(
         &mut self,
         owner: &BootRootLaunchDraft,
         prepared: PreparedBootInitialHandle,
-    ) -> Result<(), (KernelStatus, PreparedBootInitialHandle)> {
-        let object = prepared.object();
-        if let Err(status) = self.validate_boot_initial_handle_owner(owner.process, object) {
-            return Err((status, prepared));
-        }
-        match object.kind {
-            HandleType::Process => Ok(()),
+    ) {
+        match prepared.object().kind {
+            HandleType::Process => {}
             HandleType::StartPermit => {
-                self.return_boot_permit_observation(owner.process, object);
-                Ok(())
+                self.return_boot_permit_observation(owner.process, prepared.object())
             }
-            _ => Err((KernelStatus::WrongHandleType, prepared)),
+            _ => unreachable!("return preflight fixed lifecycle handle kind"),
         }
     }
 
@@ -3107,7 +3115,13 @@ impl<
             }
             _ => unreachable!("boot handle staging preflight fixed exact authority"),
         }
-        self.publication.handles(plan.process_slot).snapshot_id()
+        let snapshot = self.publication.handles(plan.process_slot).snapshot_id();
+        assert_ne!(
+            snapshot.bytes(),
+            [0; 32],
+            "a committed BootStaged table must have a non-zero content identity"
+        );
+        snapshot
     }
 
     /// 返回 exact BootStaged table 的 content-addressed identity。零值不能进入 root receipt；

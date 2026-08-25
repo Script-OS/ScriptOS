@@ -1127,27 +1127,33 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   对每条 relative window checked-add 生成 absolute deadline。zero/infinite window、epoch
   漂移、overflow、intent/template 不等均导致整代零修改失败并要求 assembler 重生成；
   RootStartPermit/BootMemoryHandoff 即使 wire rights/budget/depth 为零仍须有限 deadline。
-  下一步是把 semantic proof 接入唯一 typed producer composite，再接 StartCommit/receipt。
+  semantic proof 已由下述 typed producer composite 消费；剩余工作是 machine facets、
+  StartCommit composite 与 receipts。
 - **Progress（2026-08-25，generation-local deadline projection）**：materializer 现在保存并
   exact 重查 source lease 的 boot attempt、physical slot generation 与 epoch，不再只按相同
   bundle/epoch 接受 transaction。`LayoutsSealed -> LaunchDraftsPrepared` 的同一次 trusted
   BootMonotonic snapshot 会在首个 lifecycle mutation 前预计算全 root LaunchAuthority 与全部
   initial-handle absolute deadline；任一 handle checked-add overflow 保持所有 AddressSpace 为
   `InitialLayoutSealed`。每槽 deadline 只存在 materializer 短期 journal，后续 producer 不得重采
-  时钟。该进展尚未绑定 ObjectRef/current RevocationStamp，也未创建 `GrantCeiling`。
-- **Next slice（typed producer composite）**：materializer 先按完整 signed graph 预留 endpoint
-  provider，再按 canonical `(root_index,target_slot)` 解析每条 intent；ProcessSelf/RootStartPermit
-  只能来自 exact lifecycle draft，Endpoint 必须来自唯一 endpoint authority，HiveBase/clock 只能
-  来自 machine facet authority，BootMemoryHandoff 只能来自 generation-local handoff authority。
-  任一 producer 失败先逆序 release 全部未 staging reservation，所有 production tables 保持原样；
-  全代 producer 与 lifecycle preflight 均成功后才提交 BootStaged slots。
+  时钟。下述 typed producer composite 已把这些 deadline 与 actual ObjectRef/current
+  RevocationStamp 合成为 `GrantCeiling`。
+- **Progress（2026-08-25，typed producer composite）**：唯一 materializer journal 现在先创建完整
+  provider Endpoint/publication-permit graph，再按 canonical `(root_index,handle_index)` 产生
+  ProcessSelf、RootStartPermit、共享 provider/client Endpoint 与 generation-local BootMemoryHandoff。
+  target tables 在全 root effect-free preflight 前保持为空；成功后一次提交 BootStaged sets、记录
+  actual 非零 `HandleTableSnapshotId` 并把 MM handoff 绑定到其 exact snapshot。失败路径先预检所有
+  table/permit/lifecycle observation，再按 permit 与 handles 的严格逆序回收；同代不可重试，随后才
+  放行既有 page/layout/launch handback。host 证据覆盖同一 Endpoint ObjectRef、unpublished 状态、
+  publication permit、两张非零 snapshot、handoff Prepared，以及 staging 后整代逆序回滚；另覆盖
+  publication-permit capacity failure 不遗留 Endpoint/WaitSource/handle。HiveBaseGateway 与
+  BootMonotonicClock machine-facet producers 仍未实现，当前遇到它们必须整代 fail closed。
 - **Progress（2026-08-25，首个 typed producer）**：materializer 已把 exact semantic approval、
   预计算 deadline、signed rights/budget/depth、actual registry receipt 与 MM root draft 交给专属
   `BootMemoryHandoffAuthority`，由其唯一 mint/current-revocation 路径形成
   `GrantCeiling -> PreparedBootInitialHandle`。未 staging token 现在可以线性交回原 authority；
-  handoff 归还后推进 object generation，且同一 BootGeneration 不可重铸。该切片没有为其它
-  source kind 增加 generic fallback；Process/StartPermit lifecycle object observation、Endpoint
-  graph 和 HiveBase/clock facet authority 仍是完整 composite 的剩余生产者。
+  handoff 归还后推进 object generation，且同一 BootGeneration 不可重铸。后续 composite 已接入
+  Process/StartPermit 与 Endpoint graph；HiveBase/clock facet authority 仍是剩余生产者，且仍无
+  generic fallback。
 - **Decision（2026-08-25，lifecycle observation authority）**：`ProcessSelf` 固定为目标 root
   自己的 exact Process observation，stamp 绑定 Process generation/LifecycleEpoch，释放不控制
   Process 寿命。`RootStartPermit` 在 lifecycle 内采用
@@ -1155,8 +1161,8 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   状态；其 stamp 绑定 source permit 的 LaunchAuthority generation/current revocation epoch。
   producer/prepublication rollback 只把 Reserved 退回 Unissued，随后整代 handback 才终止 draft；
   PM table 发布后最后 observation 丢失才必须 terminal-abort 未提交 root。实现不得用一个普通
-  no-op `ObjectAccess::release` 同时解释这两个阶段。下一实现切片先接 ProcessSelf/RootStartPermit
-  typed producer 与 exact reverse rollback，再把 Published 转换并入 PM-first StartCommit composite。
+  no-op `ObjectAccess::release` 同时解释这两个阶段。typed producer 与 exact reverse rollback 已
+  接入；`BootPublished` 转换仍须并入 PM-first StartCommit composite。
 - **Decision（2026-08-25，boot Endpoint graph）**：每个 generation-local `resource_key` 只创建
   一个 unpublished Endpoint；provider intent 消费首 reference，client intents 对同一 ObjectRef
   逐项 retain，失败时严格逆序 release。signed `resource_units` 是 per-object runtime FIFO ceiling，
@@ -1169,8 +1175,8 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   BootServiceSet 密封路径：它直接从 move-only unpublished lifecycle draft 派生 exact Process、
   package、workspace 与 BootGeneration issuer，不构造 synthetic Live caller；machine profile、actual
   Endpoint 与 provider 被一次性 permit 持有。prepublication abort 必须按 exact permit generation/
-  Endpoint/provider 回收并推进 generation。下一步由 materializer 的 canonical Endpoint graph
-  producer 创建这些 permit，并在 graph 失败时与 Endpoint references 一起严格逆序撤销。
+  Endpoint/provider 回收并推进 generation。canonical Endpoint graph producer 已创建并持有这些
+  permit，graph/staging 失败时与 Endpoint references 一起严格逆序撤销。
 - **Progress（2026-08-25，source-release 线性化纠正）**：ledger 不再在最后一份逐 root
   receipt 入账时提前标记 `RootsMaterialized`。正式顺序固定为
   `CapacityReserved -> RootReceiptsComplete -> SourceReleasePending -> RootsMaterialized`：

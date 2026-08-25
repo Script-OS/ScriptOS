@@ -6,10 +6,12 @@
 //! namespace. The journal is storage rather than authority: every slot is still owned by its
 //! originating authority and can only be committed or returned by consuming the exact move-only
 //! token. This module can now seal the complete published root set and bind every root to its
-//! unpublished lifecycle draft, including D90-complete prepublication rollback. It cannot yet
-//! stage/seal the signed initial-handle plans, create the joint resident materialization receipt or
-//! produce a Ready fact; later phases must extend the same journal rather than add a parallel boot
-//! mapper or lifecycle path.
+//! unpublished lifecycle draft. It also owns the canonical typed InitialHandle producer journal:
+//! lifecycle observations, one shared Endpoint per resource key, publication permits and the
+//! generation-local MM handoff are preflighted for the whole generation before any BootStaged
+//! table mutation, with exact reverse rollback. HiveBase/clock facet producers, the joint resident
+//! materialization receipt and Ready facts remain later phases of this same journal rather than a
+//! parallel boot mapper or lifecycle path.
 
 use core::mem::MaybeUninit;
 
@@ -25,11 +27,17 @@ use shared::{
 use security::{Deadline, GrantBounds, GrantCeiling, Rights};
 
 use crate::{
-    boot_generation::{BootGenerationBlueprint, BootRootMaterializationSource},
+    boot_generation::{
+        BootEndpointPolicyProfile, BootGenerationBlueprint, BootRootMaterializationSource,
+    },
     boot_generation_ledger::BootGenerationMaterialization,
     boot_layout::{BootMappingPlacement, BootRootLayoutPlan},
-    boot_memory_handoff::BootMemoryHandoffAuthority,
-    capability::{ObjectAccess, ObjectRef, PreparedBootInitialHandle},
+    boot_memory_handoff::{BootMemoryHandoffAuthority, BootObjectRouter},
+    capability::{HandleTableSnapshotId, ObjectAccess, ObjectRef, PreparedBootInitialHandle},
+    endpoint::{
+        EndpointAuthority, EndpointPublication, PublicationPermitArena, PublicationPermitId,
+        TrampolineId,
+    },
     fault::{
         BootResidentBackingReceipt, BootResidentClaims, BootResidentContentPolicy,
         BootResidentPageFact, BootResidentPageIdentity, MaterializingResidentPage,
@@ -57,6 +65,7 @@ const MATERIALIZER_ROLLBACK_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootMaterializerRo
 
 pub(crate) const MAX_BOOT_MEMORY_OBJECTS: usize = MAX_BOOT_ROOTS * MAX_ROOT_IMAGE_MAPPINGS;
 pub(crate) const MAX_BOOT_RESIDENT_PAGES: usize = vm::PRODUCTION_VM_LEAF_ATTACHMENTS;
+pub(crate) const MAX_BOOT_INITIAL_HANDLES: usize = MAX_BOOT_ROOTS * MAX_INITIAL_HANDLE_ENTRIES;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BootMaterializerError {
@@ -391,11 +400,27 @@ enum BootMaterializerPhase {
     PagesPublished,
     LayoutsSealed,
     LaunchDraftsPrepared,
+    InitialHandleProducersPrepared,
+    InitialHandlesStaged,
+    LaunchDraftsFailed,
     LaunchHandbackD90,
     PublishedRollbackPrepared,
     PublishedRollbackDetached,
     MaterializationFailed,
     Retired,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct BootEndpointJournal {
+    resource_key: u64,
+    provider_root_index: u32,
+    provider_handle_index: u32,
+    interface_id: [u64; 2],
+    interface_revision: u32,
+    queue_capacity: u32,
+    endpoint: ObjectRef,
+    publication_permit: PublicationPermitId,
+    provider_reference_in_handle: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -502,6 +527,12 @@ pub(crate) struct BootRootMaterializer<
     root_layout_seals: [Option<InitialLayoutSeal>; MAX_BOOT_ROOTS],
     root_seal_digests: [Option<[u8; 32]>; MAX_BOOT_ROOTS],
     root_initial_handle_deadlines: [[Option<Deadline>; MAX_INITIAL_HANDLE_ENTRIES]; MAX_BOOT_ROOTS],
+    initial_handles: [Option<PreparedBootInitialHandle>; MAX_BOOT_INITIAL_HANDLES],
+    initial_handle_objects: [Option<ObjectRef>; MAX_BOOT_INITIAL_HANDLES],
+    root_initial_handle_snapshots: [Option<HandleTableSnapshotId>; MAX_BOOT_ROOTS],
+    prepared_initial_handle_count: usize,
+    endpoint_journal: [Option<BootEndpointJournal>; MAX_BOOT_INITIAL_HANDLES],
+    endpoint_count: usize,
     object_registry_receipt: Option<BootObjectRegistryReceipt>,
     objects: [Option<BootMemoryObjectRecord>; OBJECTS],
     root_scopes: [Option<SecurityScopeId>; MAX_BOOT_ROOTS],
@@ -616,6 +647,16 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
             core::ptr::addr_of_mut!((*this).root_seal_digests).write([None; MAX_BOOT_ROOTS]);
             core::ptr::addr_of_mut!((*this).root_initial_handle_deadlines)
                 .write([[None; MAX_INITIAL_HANDLE_ENTRIES]; MAX_BOOT_ROOTS]);
+            core::ptr::addr_of_mut!((*this).initial_handles)
+                .write([const { None }; MAX_BOOT_INITIAL_HANDLES]);
+            core::ptr::addr_of_mut!((*this).initial_handle_objects)
+                .write([None; MAX_BOOT_INITIAL_HANDLES]);
+            core::ptr::addr_of_mut!((*this).root_initial_handle_snapshots)
+                .write([None; MAX_BOOT_ROOTS]);
+            core::ptr::addr_of_mut!((*this).prepared_initial_handle_count).write(0);
+            core::ptr::addr_of_mut!((*this).endpoint_journal)
+                .write([None; MAX_BOOT_INITIAL_HANDLES]);
+            core::ptr::addr_of_mut!((*this).endpoint_count).write(0);
             core::ptr::addr_of_mut!((*this).object_registry_receipt).write(None);
             core::ptr::addr_of_mut!((*this).objects).write([None; OBJECTS]);
             core::ptr::addr_of_mut!((*this).root_scopes).write([None; MAX_BOOT_ROOTS]);
@@ -1861,7 +1902,14 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
         transaction: &BootGenerationMaterialization<'_, '_>,
         root_index: usize,
         handle_index: usize,
-    ) -> Result<(InitialHandleIntent, GrantBounds), BootMaterializerError> {
+    ) -> Result<
+        (
+            InitialHandleIntent,
+            GrantBounds,
+            Option<BootEndpointPolicyProfile>,
+        ),
+        BootMaterializerError,
+    > {
         self.require_transaction(transaction)?;
         let root = self
             .blueprint
@@ -1892,7 +1940,7 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
             intent.operation_budget,
             intent.delegation_depth,
         );
-        Ok((intent, bounds))
+        Ok((intent, bounds, approval.endpoint_profile()))
     }
 
     /// Resolve ProcessSelf only to the target root's exact lifecycle Process observation.
@@ -1921,7 +1969,7 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
             VM_POOL,
         >,
     ) -> Result<PreparedBootInitialHandle, BootMaterializerError> {
-        let (intent, bounds) =
+        let (intent, bounds, _) =
             self.initial_handle_grant_bounds(transaction, root_index, handle_index)?;
         if intent.source_kind != BootHandleSourceKind::ProcessSelf {
             return Err(BootMaterializerError::WrongRoot);
@@ -1958,7 +2006,7 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
             VM_POOL,
         >,
     ) -> Result<PreparedBootInitialHandle, BootMaterializerError> {
-        let (intent, bounds) =
+        let (intent, bounds, _) =
             self.initial_handle_grant_bounds(transaction, root_index, handle_index)?;
         let source_root_index = usize::try_from(intent.source_root_index)
             .map_err(|_| BootMaterializerError::WrongRoot)?;
@@ -1976,47 +2024,17 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
             .map_err(BootMaterializerError::AuthorityRejected)
     }
 
-    pub(crate) fn return_unstaged_lifecycle_handle<
-        const PROCESSES: usize,
-        const THREADS: usize,
-        const PERMITS: usize,
-        const HANDLES: usize,
-        const ADDRESS_SPACES: usize,
-        const AUTHORITIES: usize,
-        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
-        const VM_POOL: usize,
-    >(
-        &self,
-        root_index: usize,
-        lifecycle: &mut StartCommitAuthority<
-            PROCESSES,
-            THREADS,
-            PERMITS,
-            HANDLES,
-            ADDRESS_SPACES,
-            AUTHORITIES,
-            PUB,
-            VM_POOL,
-        >,
-        prepared: PreparedBootInitialHandle,
-    ) -> Result<(), (BootMaterializerError, PreparedBootInitialHandle)> {
-        let owner = match self.root_launch_draft(root_index) {
-            Ok(owner) => owner,
-            Err(error) => return Err((error, prepared)),
-        };
-        lifecycle
-            .return_unstaged_boot_lifecycle_handle(owner, prepared)
-            .map_err(|(status, prepared)| {
-                (BootMaterializerError::AuthorityRejected(status), prepared)
-            })
-    }
-
     fn root_launch_draft(
         &self,
         root_index: usize,
     ) -> Result<&BootRootLaunchDraft, BootMaterializerError> {
-        if self.phase != BootMaterializerPhase::LaunchDraftsPrepared
-            || root_index >= self.drafted_launch_count
+        if !matches!(
+            self.phase,
+            BootMaterializerPhase::LaunchDraftsPrepared
+                | BootMaterializerPhase::InitialHandleProducersPrepared
+                | BootMaterializerPhase::InitialHandlesStaged
+                | BootMaterializerPhase::LaunchDraftsFailed
+        ) || root_index >= self.drafted_launch_count
         {
             return Err(BootMaterializerError::WrongPhase);
         }
@@ -2034,7 +2052,7 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
         handle_index: usize,
         handoff: &mut BootMemoryHandoffAuthority,
     ) -> Result<PreparedBootInitialHandle, BootMaterializerError> {
-        let (intent, bounds) =
+        let (intent, bounds, _) =
             self.initial_handle_grant_bounds(transaction, root_index, handle_index)?;
         if intent.source_kind != BootHandleSourceKind::BootMemoryHandoff {
             return Err(BootMaterializerError::WrongRoot);
@@ -2063,6 +2081,644 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
                 Err(BootMaterializerError::AuthorityRejected(status))
             }
         }
+    }
+
+    /// Resolve the complete signed InitialHandle graph while the authenticated source and all
+    /// unpublished launch drafts are still jointly owned. Provider Endpoints are created first;
+    /// the second pass then produces every root capability in canonical root/record order.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn prepare_initial_handle_producers<
+        const PROCESSES: usize,
+        const THREADS: usize,
+        const PERMITS: usize,
+        const HANDLES: usize,
+        const ADDRESS_SPACES: usize,
+        const AUTHORITIES: usize,
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+        const VM_POOL: usize,
+        const ENDPOINTS: usize,
+        const QUEUE: usize,
+        const WAIT_THREADS: usize,
+        const WAIT_SOURCES: usize,
+        const WAIT_REGISTRATIONS: usize,
+        const PUBLICATION_PERMITS: usize,
+    >(
+        &mut self,
+        transaction: &BootGenerationMaterialization<'_, '_>,
+        lifecycle: &mut StartCommitAuthority<
+            PROCESSES,
+            THREADS,
+            PERMITS,
+            HANDLES,
+            ADDRESS_SPACES,
+            AUTHORITIES,
+            PUB,
+            VM_POOL,
+        >,
+        endpoints: &mut EndpointAuthority<
+            '_,
+            ENDPOINTS,
+            QUEUE,
+            WAIT_THREADS,
+            WAIT_SOURCES,
+            WAIT_REGISTRATIONS,
+        >,
+        publication_permits: &mut PublicationPermitArena<PUBLICATION_PERMITS>,
+        handoff: &mut BootMemoryHandoffAuthority,
+    ) -> Result<(), BootMaterializerError> {
+        if self.phase != BootMaterializerPhase::LaunchDraftsPrepared
+            || self.endpoint_count != 0
+            || self.prepared_initial_handle_count != 0
+        {
+            return Err(BootMaterializerError::WrongPhase);
+        }
+        self.require_transaction(transaction)?;
+
+        let result = (|| {
+            for root_index in 0..self.blueprint.root_count as usize {
+                let root = self
+                    .blueprint
+                    .root(root_index)
+                    .ok_or(BootMaterializerError::WrongRoot)?;
+                for handle_index in 0..root.initial_handle_count as usize {
+                    let (intent, _, profile) =
+                        self.initial_handle_grant_bounds(transaction, root_index, handle_index)?;
+                    if intent.source_kind != BootHandleSourceKind::EndpointProvider {
+                        continue;
+                    }
+                    let profile = profile.ok_or(BootMaterializerError::WrongTransaction)?;
+                    let trampoline = TrampolineId::new(profile.trampoline_id)
+                        .ok_or(BootMaterializerError::WrongTransaction)?;
+                    let draft = self.root_launch_draft(root_index)?;
+                    let endpoint = endpoints
+                        .create_unpublished(draft.process(), intent.resource_units)
+                        .map_err(BootMaterializerError::AuthorityRejected)?;
+                    let context = draft.context();
+                    let publication = EndpointPublication {
+                        package_instance_id: [context.package_instance.raw(), 0],
+                        workspace_id: [context.workspace.raw(), 0],
+                        interface_id: intent.interface_id,
+                        interface_revision: intent.interface_revision,
+                        operation_set_id: profile.operation_set_id,
+                        invocation_policy_id: profile.invocation_policy_id,
+                    };
+                    let publication_permit = match publication_permits.seal_boot(
+                        draft,
+                        endpoint,
+                        publication,
+                        trampoline,
+                    ) {
+                        Ok(permit) => permit,
+                        Err(status) => {
+                            endpoints.release(endpoint);
+                            return Err(BootMaterializerError::AuthorityRejected(status));
+                        }
+                    };
+                    if self.endpoint_count >= MAX_BOOT_INITIAL_HANDLES {
+                        publication_permits
+                            .abort_prepared(publication_permit, endpoint, draft.process())
+                            .expect("fresh boot publication permit must be abortable");
+                        endpoints.release(endpoint);
+                        return Err(BootMaterializerError::CapacityExceeded);
+                    }
+                    self.endpoint_journal[self.endpoint_count] = Some(BootEndpointJournal {
+                        resource_key: intent.resource_key,
+                        provider_root_index: root_index as u32,
+                        provider_handle_index: handle_index as u32,
+                        interface_id: intent.interface_id,
+                        interface_revision: intent.interface_revision,
+                        queue_capacity: intent.resource_units,
+                        endpoint,
+                        publication_permit,
+                        provider_reference_in_handle: false,
+                    });
+                    self.endpoint_count += 1;
+                }
+            }
+            if self.endpoint_count != self.blueprint.requirements.endpoint_objects as usize {
+                return Err(BootMaterializerError::WrongTransaction);
+            }
+
+            for root_index in 0..self.blueprint.root_count as usize {
+                let root = self
+                    .blueprint
+                    .root(root_index)
+                    .ok_or(BootMaterializerError::WrongRoot)?;
+                for handle_index in 0..root.initial_handle_count as usize {
+                    let (intent, bounds, profile) =
+                        self.initial_handle_grant_bounds(transaction, root_index, handle_index)?;
+                    let journal_index = initial_handle_journal_index(root_index, handle_index);
+                    if self.initial_handles[journal_index].is_some() {
+                        return Err(BootMaterializerError::WrongPhase);
+                    }
+                    let prepared = match intent.source_kind {
+                        BootHandleSourceKind::ProcessSelf => self.prepare_process_self_handle(
+                            transaction,
+                            root_index,
+                            handle_index,
+                            lifecycle,
+                        )?,
+                        BootHandleSourceKind::RootStartPermit => self
+                            .prepare_root_start_permit_handle(
+                                transaction,
+                                root_index,
+                                handle_index,
+                                lifecycle,
+                            )?,
+                        BootHandleSourceKind::EndpointProvider
+                        | BootHandleSourceKind::EndpointClient => {
+                            if intent.source_kind == BootHandleSourceKind::EndpointClient
+                                && profile.is_some()
+                            {
+                                return Err(BootMaterializerError::WrongTransaction);
+                            }
+                            let endpoint_index = self
+                                .find_endpoint_for_intent(root_index, handle_index, intent)
+                                .ok_or(BootMaterializerError::WrongTransaction)?;
+                            let endpoint = self.endpoint_journal[endpoint_index]
+                                .expect("endpoint lookup returned an occupied journal entry")
+                                .endpoint;
+                            if intent.source_kind == BootHandleSourceKind::EndpointClient {
+                                endpoints
+                                    .retain(endpoint)
+                                    .map_err(BootMaterializerError::AuthorityRejected)?;
+                            }
+                            let revocation = match endpoints.current_revocation(endpoint) {
+                                Ok(revocation) => revocation,
+                                Err(status) => {
+                                    if intent.source_kind == BootHandleSourceKind::EndpointClient {
+                                        endpoints.release(endpoint);
+                                    }
+                                    return Err(BootMaterializerError::AuthorityRejected(status));
+                                }
+                            };
+                            match PreparedBootInitialHandle::from_typed_producer(
+                                intent.target_slot,
+                                endpoint,
+                                GrantCeiling::new(bounds, revocation),
+                            ) {
+                                Ok(prepared) => {
+                                    if intent.source_kind == BootHandleSourceKind::EndpointProvider
+                                    {
+                                        self.endpoint_journal[endpoint_index]
+                                            .as_mut()
+                                            .expect("endpoint journal entry remains live")
+                                            .provider_reference_in_handle = true;
+                                    }
+                                    prepared
+                                }
+                                Err(status) => {
+                                    if intent.source_kind == BootHandleSourceKind::EndpointClient {
+                                        endpoints.release(endpoint);
+                                    }
+                                    return Err(BootMaterializerError::AuthorityRejected(status));
+                                }
+                            }
+                        }
+                        BootHandleSourceKind::BootMemoryHandoff => self
+                            .prepare_boot_memory_handoff_handle(
+                                transaction,
+                                root_index,
+                                handle_index,
+                                handoff,
+                            )?,
+                        BootHandleSourceKind::HiveBaseGateway
+                        | BootHandleSourceKind::BootMonotonicClock => {
+                            return Err(BootMaterializerError::WrongTransaction)
+                        }
+                    };
+                    self.initial_handle_objects[journal_index] = Some(prepared.object());
+                    self.initial_handles[journal_index] = Some(prepared);
+                    self.prepared_initial_handle_count += 1;
+                }
+            }
+            if self.prepared_initial_handle_count
+                != self.blueprint.requirements.initial_handle_slots as usize
+            {
+                return Err(BootMaterializerError::WrongTransaction);
+            }
+            Ok(())
+        })();
+
+        match result {
+            Ok(()) => {
+                self.phase = BootMaterializerPhase::InitialHandleProducersPrepared;
+                Ok(())
+            }
+            Err(error) => {
+                self.discard_prepared_initial_handle_producers(
+                    lifecycle,
+                    endpoints,
+                    publication_permits,
+                    handoff,
+                )?;
+                Err(error)
+            }
+        }
+    }
+
+    /// Preflight all root tables before the first BootStaged mutation, then commit the exact
+    /// canonical handle sets and bind the MM handoff to its actual table snapshot.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn stage_prepared_initial_handles<
+        const PROCESSES: usize,
+        const THREADS: usize,
+        const PERMITS: usize,
+        const HANDLES: usize,
+        const ADDRESS_SPACES: usize,
+        const AUTHORITIES: usize,
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+        const VM_POOL: usize,
+        const ENDPOINTS: usize,
+        const QUEUE: usize,
+        const WAIT_THREADS: usize,
+        const WAIT_SOURCES: usize,
+        const WAIT_REGISTRATIONS: usize,
+        const PUBLICATION_PERMITS: usize,
+    >(
+        &mut self,
+        lifecycle: &mut StartCommitAuthority<
+            PROCESSES,
+            THREADS,
+            PERMITS,
+            HANDLES,
+            ADDRESS_SPACES,
+            AUTHORITIES,
+            PUB,
+            VM_POOL,
+        >,
+        endpoints: &mut EndpointAuthority<
+            '_,
+            ENDPOINTS,
+            QUEUE,
+            WAIT_THREADS,
+            WAIT_SOURCES,
+            WAIT_REGISTRATIONS,
+        >,
+        publication_permits: &mut PublicationPermitArena<PUBLICATION_PERMITS>,
+        handoff: &mut BootMemoryHandoffAuthority,
+    ) -> Result<(), BootMaterializerError> {
+        if self.phase != BootMaterializerPhase::InitialHandleProducersPrepared {
+            return Err(BootMaterializerError::WrongPhase);
+        }
+        let mut plans =
+            [const { MaybeUninit::<crate::lifecycle::PreparedBootRootHandleStaging>::uninit() };
+                MAX_BOOT_ROOTS];
+        let mut prepared_roots = 0usize;
+        for root_index in 0..self.blueprint.root_count as usize {
+            let root = self
+                .blueprint
+                .root(root_index)
+                .ok_or(BootMaterializerError::WrongRoot)?;
+            let start = initial_handle_journal_index(root_index, 0);
+            let end = start + root.initial_handle_count as usize;
+            let draft = self.root_launch_draft(root_index)?;
+            match lifecycle
+                .prepare_boot_root_handle_staging(draft, &self.initial_handles[start..end])
+            {
+                Ok(plan) => {
+                    plans[root_index].write(plan);
+                    prepared_roots += 1;
+                }
+                Err(status) => {
+                    for plan in plans.iter_mut().take(prepared_roots).rev() {
+                        // SAFETY: staging preflight is effect-free and initialized this prefix.
+                        unsafe { plan.assume_init_drop() };
+                    }
+                    self.discard_prepared_initial_handle_producers(
+                        lifecycle,
+                        endpoints,
+                        publication_permits,
+                        handoff,
+                    )?;
+                    return Err(BootMaterializerError::AuthorityRejected(status));
+                }
+            }
+        }
+
+        for root_index in 0..prepared_roots {
+            let root = self
+                .blueprint
+                .root(root_index)
+                .expect("whole-generation preflight fixed every root");
+            let start = initial_handle_journal_index(root_index, 0);
+            let end = start + root.initial_handle_count as usize;
+            let draft = unsafe { self.root_launch_drafts[root_index].assume_init_ref() };
+            let plan = unsafe { plans[root_index].assume_init_read() };
+            let snapshot = lifecycle.commit_boot_root_handle_staging(
+                draft,
+                plan,
+                &mut self.initial_handles[start..end],
+            );
+            self.root_initial_handle_snapshots[root_index] = Some(snapshot);
+        }
+        for root_index in 0..self.blueprint.root_count as usize {
+            let root = self
+                .blueprint
+                .root(root_index)
+                .expect("staging preflight fixed every root");
+            let snapshot = self.root_initial_handle_snapshots[root_index]
+                .expect("staging commit produced a non-zero table snapshot");
+            for handle_index in 0..root.initial_handle_count as usize {
+                let object = self.initial_handle_objects
+                    [initial_handle_journal_index(root_index, handle_index)]
+                .expect("producer journal retains every committed object identity");
+                if object.kind == HandleType::BootMemoryHandoff {
+                    handoff.commit_initial_table_binding(object, snapshot);
+                }
+            }
+        }
+        self.phase = BootMaterializerPhase::InitialHandlesStaged;
+        Ok(())
+    }
+
+    /// Abort either the complete producer set or the complete BootStaged table set. All table and
+    /// publication-permit preflights finish before the first mutation; callers may then continue
+    /// through the existing launch-draft/page rollback path.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn abort_initial_handle_staging<
+        const PROCESSES: usize,
+        const THREADS: usize,
+        const PERMITS: usize,
+        const HANDLES: usize,
+        const ADDRESS_SPACES: usize,
+        const AUTHORITIES: usize,
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+        const VM_POOL: usize,
+        const ENDPOINTS: usize,
+        const QUEUE: usize,
+        const WAIT_THREADS: usize,
+        const WAIT_SOURCES: usize,
+        const WAIT_REGISTRATIONS: usize,
+        const PUBLICATION_PERMITS: usize,
+    >(
+        &mut self,
+        lifecycle: &mut StartCommitAuthority<
+            PROCESSES,
+            THREADS,
+            PERMITS,
+            HANDLES,
+            ADDRESS_SPACES,
+            AUTHORITIES,
+            PUB,
+            VM_POOL,
+        >,
+        endpoints: &mut EndpointAuthority<
+            '_,
+            ENDPOINTS,
+            QUEUE,
+            WAIT_THREADS,
+            WAIT_SOURCES,
+            WAIT_REGISTRATIONS,
+        >,
+        publication_permits: &mut PublicationPermitArena<PUBLICATION_PERMITS>,
+        handoff: &mut BootMemoryHandoffAuthority,
+    ) -> Result<(), BootMaterializerError> {
+        if self.phase == BootMaterializerPhase::InitialHandleProducersPrepared {
+            return self.discard_prepared_initial_handle_producers(
+                lifecycle,
+                endpoints,
+                publication_permits,
+                handoff,
+            );
+        }
+        if self.phase != BootMaterializerPhase::InitialHandlesStaged {
+            return Err(BootMaterializerError::WrongPhase);
+        }
+
+        let mut plans = [const { MaybeUninit::<crate::lifecycle::PreparedBootRootHandleAbort>::uninit() };
+            MAX_BOOT_ROOTS];
+        let mut prepared_roots = 0usize;
+        for root_index in 0..self.blueprint.root_count as usize {
+            let draft = self.root_launch_draft(root_index)?;
+            match lifecycle.prepare_boot_root_handle_abort(draft) {
+                Ok(plan) => {
+                    plans[root_index].write(plan);
+                    prepared_roots += 1;
+                }
+                Err(status) => {
+                    for plan in plans.iter_mut().take(prepared_roots).rev() {
+                        // SAFETY: abort preflight is effect-free and initialized this prefix.
+                        unsafe { plan.assume_init_drop() };
+                    }
+                    return Err(BootMaterializerError::AuthorityRejected(status));
+                }
+            }
+        }
+        let permit_generations = self.preflight_endpoint_permit_abort(publication_permits)?;
+        self.commit_endpoint_permit_abort(publication_permits, &permit_generations);
+        let mut router = BootObjectRouter::new(endpoints, handoff);
+        for root_index in (0..prepared_roots).rev() {
+            let plan = unsafe { plans[root_index].assume_init_read() };
+            lifecycle.commit_boot_root_handle_abort(plan, &mut router);
+        }
+        self.clear_initial_handle_journal();
+        self.phase = BootMaterializerPhase::LaunchDraftsFailed;
+        Ok(())
+    }
+
+    pub(crate) fn initial_handle_object(
+        &self,
+        root_index: usize,
+        handle_index: usize,
+    ) -> Option<ObjectRef> {
+        if root_index >= MAX_BOOT_ROOTS || handle_index >= MAX_INITIAL_HANDLE_ENTRIES {
+            return None;
+        }
+        self.initial_handle_objects
+            .get(initial_handle_journal_index(root_index, handle_index))
+            .copied()
+            .flatten()
+    }
+
+    pub(crate) fn initial_handle_snapshot(
+        &self,
+        root_index: usize,
+    ) -> Option<HandleTableSnapshotId> {
+        self.root_initial_handle_snapshots
+            .get(root_index)
+            .copied()
+            .flatten()
+    }
+
+    pub(crate) fn endpoint_publication_permit(
+        &self,
+        resource_key: u64,
+    ) -> Option<(u32, ObjectRef, PublicationPermitId)> {
+        self.endpoint_journal[..self.endpoint_count]
+            .iter()
+            .flatten()
+            .find(|record| record.resource_key == resource_key)
+            .map(|record| {
+                (
+                    record.provider_root_index,
+                    record.endpoint,
+                    record.publication_permit,
+                )
+            })
+    }
+
+    fn find_endpoint_for_intent(
+        &self,
+        root_index: usize,
+        handle_index: usize,
+        intent: InitialHandleIntent,
+    ) -> Option<usize> {
+        self.endpoint_journal[..self.endpoint_count]
+            .iter()
+            .position(|entry| {
+                entry.is_some_and(|record| {
+                    record.resource_key == intent.resource_key
+                        && record.provider_root_index == intent.source_root_index
+                        && record.interface_id == intent.interface_id
+                        && record.interface_revision == intent.interface_revision
+                        && record.queue_capacity == intent.resource_units
+                        && (intent.source_kind == BootHandleSourceKind::EndpointClient
+                            || (record.provider_root_index == root_index as u32
+                                && record.provider_handle_index == handle_index as u32))
+                })
+            })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn discard_prepared_initial_handle_producers<
+        const PROCESSES: usize,
+        const THREADS: usize,
+        const PERMITS: usize,
+        const HANDLES: usize,
+        const ADDRESS_SPACES: usize,
+        const AUTHORITIES: usize,
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+        const VM_POOL: usize,
+        const ENDPOINTS: usize,
+        const QUEUE: usize,
+        const WAIT_THREADS: usize,
+        const WAIT_SOURCES: usize,
+        const WAIT_REGISTRATIONS: usize,
+        const PUBLICATION_PERMITS: usize,
+    >(
+        &mut self,
+        lifecycle: &mut StartCommitAuthority<
+            PROCESSES,
+            THREADS,
+            PERMITS,
+            HANDLES,
+            ADDRESS_SPACES,
+            AUTHORITIES,
+            PUB,
+            VM_POOL,
+        >,
+        endpoints: &mut EndpointAuthority<
+            '_,
+            ENDPOINTS,
+            QUEUE,
+            WAIT_THREADS,
+            WAIT_SOURCES,
+            WAIT_REGISTRATIONS,
+        >,
+        publication_permits: &mut PublicationPermitArena<PUBLICATION_PERMITS>,
+        handoff: &mut BootMemoryHandoffAuthority,
+    ) -> Result<(), BootMaterializerError> {
+        let permit_generations = self.preflight_endpoint_permit_abort(publication_permits)?;
+        for root_index in (0..self.blueprint.root_count as usize).rev() {
+            let root = self
+                .blueprint
+                .root(root_index)
+                .ok_or(BootMaterializerError::WrongRoot)?;
+            let draft = self.root_launch_draft(root_index)?;
+            for handle_index in (0..root.initial_handle_count as usize).rev() {
+                if let Some(prepared) = self.initial_handles
+                    [initial_handle_journal_index(root_index, handle_index)]
+                .as_ref()
+                {
+                    if matches!(
+                        prepared.object().kind,
+                        HandleType::Process | HandleType::StartPermit
+                    ) {
+                        lifecycle
+                            .preflight_return_unstaged_boot_lifecycle_handle(draft, prepared)
+                            .map_err(BootMaterializerError::AuthorityRejected)?;
+                    }
+                }
+            }
+        }
+
+        self.commit_endpoint_permit_abort(publication_permits, &permit_generations);
+        for root_index in (0..self.blueprint.root_count as usize).rev() {
+            let root = self
+                .blueprint
+                .root(root_index)
+                .expect("producer cleanup preflight fixed every root");
+            for handle_index in (0..root.initial_handle_count as usize).rev() {
+                let index = initial_handle_journal_index(root_index, handle_index);
+                let Some(prepared) = self.initial_handles[index].take() else {
+                    continue;
+                };
+                match prepared.object().kind {
+                    HandleType::Process | HandleType::StartPermit => {
+                        let draft =
+                            unsafe { self.root_launch_drafts[root_index].assume_init_ref() };
+                        lifecycle.commit_return_unstaged_boot_lifecycle_handle(draft, prepared);
+                    }
+                    HandleType::Endpoint => prepared.return_to_producer(endpoints),
+                    HandleType::BootMemoryHandoff => prepared.return_to_producer(handoff),
+                    _ => unreachable!("only implemented typed boot producers enter the journal"),
+                }
+                self.initial_handle_objects[index] = None;
+                self.prepared_initial_handle_count -= 1;
+            }
+        }
+        for index in (0..self.endpoint_count).rev() {
+            let record = self.endpoint_journal[index]
+                .take()
+                .expect("endpoint journal is a dense canonical prefix");
+            if !record.provider_reference_in_handle {
+                endpoints.release(record.endpoint);
+            }
+        }
+        self.endpoint_count = 0;
+        self.root_initial_handle_snapshots = [None; MAX_BOOT_ROOTS];
+        self.phase = BootMaterializerPhase::LaunchDraftsFailed;
+        Ok(())
+    }
+
+    fn preflight_endpoint_permit_abort<const PUBLICATION_PERMITS: usize>(
+        &self,
+        publication_permits: &PublicationPermitArena<PUBLICATION_PERMITS>,
+    ) -> Result<[u32; MAX_BOOT_INITIAL_HANDLES], BootMaterializerError> {
+        let mut generations = [0u32; MAX_BOOT_INITIAL_HANDLES];
+        for index in 0..self.endpoint_count {
+            let record = self.endpoint_journal[index].ok_or(BootMaterializerError::WrongPhase)?;
+            let provider = self
+                .root_launch_draft(record.provider_root_index as usize)?
+                .process();
+            generations[index] = publication_permits
+                .preflight_abort_prepared(record.publication_permit, record.endpoint, provider)
+                .map_err(BootMaterializerError::AuthorityRejected)?;
+        }
+        Ok(generations)
+    }
+
+    fn commit_endpoint_permit_abort<const PUBLICATION_PERMITS: usize>(
+        &mut self,
+        publication_permits: &mut PublicationPermitArena<PUBLICATION_PERMITS>,
+        generations: &[u32; MAX_BOOT_INITIAL_HANDLES],
+    ) {
+        for index in (0..self.endpoint_count).rev() {
+            let record = self.endpoint_journal[index]
+                .expect("permit abort preflight fixed every endpoint journal entry");
+            publication_permits
+                .commit_abort_prepared(record.publication_permit, generations[index]);
+        }
+    }
+
+    fn clear_initial_handle_journal(&mut self) {
+        self.initial_handles = [const { None }; MAX_BOOT_INITIAL_HANDLES];
+        self.initial_handle_objects = [None; MAX_BOOT_INITIAL_HANDLES];
+        self.root_initial_handle_snapshots = [None; MAX_BOOT_ROOTS];
+        self.prepared_initial_handle_count = 0;
+        self.endpoint_journal = [None; MAX_BOOT_INITIAL_HANDLES];
+        self.endpoint_count = 0;
     }
 
     /// Roll back a fully published or sealed-but-unbound boot page set. A sealed generation is
@@ -2106,7 +2762,17 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
         waits: &mut WaitCore<WAIT_THREADS, WAIT_SOURCES, WAIT_REGISTRATIONS>,
         resident: &mut ResidentPageAuthority<RESIDENTS, ATTACHMENTS>,
     ) -> Result<BootMaterializerRollbackReceipt, BootMaterializerError> {
-        if self.phase == BootMaterializerPhase::LaunchDraftsPrepared {
+        if matches!(
+            self.phase,
+            BootMaterializerPhase::InitialHandleProducersPrepared
+                | BootMaterializerPhase::InitialHandlesStaged
+        ) {
+            return Err(BootMaterializerError::WrongPhase);
+        }
+        if matches!(
+            self.phase,
+            BootMaterializerPhase::LaunchDraftsPrepared | BootMaterializerPhase::LaunchDraftsFailed
+        ) {
             let mut prepared =
                 [const { MaybeUninit::<PreparedBootRootLaunchHandback>::uninit() }; MAX_BOOT_ROOTS];
             let mut prepared_count = 0usize;
@@ -3070,6 +3736,10 @@ fn validate_blueprint_capacity<const OBJECTS: usize, const PAGES: usize>(
         return Err(BootMaterializerError::CapacityExceeded);
     }
     Ok(())
+}
+
+const fn initial_handle_journal_index(root_index: usize, handle_index: usize) -> usize {
+    root_index * MAX_INITIAL_HANDLE_ENTRIES + handle_index
 }
 
 fn validate_context(

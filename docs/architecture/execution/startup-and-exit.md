@@ -637,6 +637,20 @@ materialization 阶段仍为 Unpublished；只有 provider StartCommit composite
 发布并取得 internal publication reference。这样 PM 可以预持 client observation，但 provider
 正式发布以前 Invoke 仍 fail closed。
 
+producer composite 的正式相位为
+`LaunchDraftsPrepared -> InitialHandleProducersPrepared -> InitialHandlesStaged`。第一步先创建
+全体 provider Endpoint/publication permits，再按 canonical `(root_index, handle_index)` 产生
+ProcessSelf、RootStartPermit、provider/client Endpoint 与 BootMemoryHandoff reservations；所有
+target table 此时仍为空。随后必须先对每个 root 的完整 table 做无副作用 preflight，全部成功后
+才按 root 顺序执行不可失败 BootStaged commit，并从 actual table 取得非零
+`HandleTableSnapshotId`；MM handoff 只能在这一提交之后绑定该 snapshot。任何 producer 或 table
+preflight 失败都把本代标成不可重试的 launch-draft failure：先预检全部 publication permit 与
+lifecycle observation 回收，再撤 permit，最后按 root/target 的严格逆序归还 client/provider
+Endpoint reference、RootStartPermit observation、ProcessSelf observation 和 handoff。只有这张
+表重新为空，page/layout/launch handback rollback 才能继续。当前 HiveBaseGateway 与
+BootMonotonicClock 的 machine-facet authority 尚未接入；遇到这两种 intent 必须整代失败，不能
+用 generic object 或 well-known handle 填补。
+
 `LayoutsSealed -> LaunchDraftsPrepared` 是一个 **整代事务**，不是逐 root 可观察状态。
 materializer 必须先用同一份 BootMonotonic snapshot 对全部 canonical roots 做无副作用
 preflight；任一 root 失败时，所有 lifecycle 槽仍保持 `BootReserved`，全部

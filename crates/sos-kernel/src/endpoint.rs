@@ -227,13 +227,34 @@ impl<const N: usize> PublicationPermitArena<N> {
         endpoint: ObjectRef,
         provider: ObjectRef,
     ) -> Result<(), KernelStatus> {
-        let (_, _, generation) = self.prepared(permit, endpoint, provider)?;
+        let generation = self.preflight_abort_prepared(permit, endpoint, provider)?;
+        self.commit_abort_prepared(permit, generation);
+        Ok(())
+    }
+
+    pub(crate) fn preflight_abort_prepared(
+        &self,
+        permit: PublicationPermitId,
+        endpoint: ObjectRef,
+        provider: ObjectRef,
+    ) -> Result<u32, KernelStatus> {
+        self.prepared(permit, endpoint, provider)
+            .map(|(_, _, generation)| generation)
+    }
+
+    pub(crate) fn commit_abort_prepared(&mut self, permit: PublicationPermitId, generation: u32) {
         let slot = permit.slot as usize;
+        assert!(matches!(
+            self.slots[slot],
+            PublicationPermitSlot::Prepared {
+                generation: found,
+                ..
+            } if found == generation && generation == permit.generation
+        ));
         self.slots[slot] = match generation.checked_add(1) {
             Some(next_generation) => PublicationPermitSlot::Vacant { next_generation },
             None => PublicationPermitSlot::Retired,
         };
-        Ok(())
     }
 
     fn prepared(

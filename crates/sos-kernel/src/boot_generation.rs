@@ -1139,7 +1139,8 @@ mod tests {
             BootScrubRequest,
         },
         boot_memory_handoff::{BootMemoryHandoffAuthority, BootMemoryHandoffPhase},
-        capability::{HandleTable, ObjectRef, MAX_HANDLES_PER_PROCESS},
+        capability::{HandleTable, ObjectAccess, ObjectRef, MAX_HANDLES_PER_PROCESS},
+        endpoint::{EndpointArena, EndpointAuthority, PublicationPermitArena},
         fault::{
             BootResidentBackingReceipt, BootResidentContentPolicy, ResidentCapabilityKey,
             ResidentContentReceipt, ResidentPageAuthority, ScrubbedResidentReceipt,
@@ -2120,6 +2121,111 @@ mod tests {
         (root0_layout, root1_layout)
     }
 
+    fn advance_fixture_to_launch_drafts(
+        materializer: &mut BootRootMaterializer<4, 12>,
+        transaction: &BootGenerationMaterialization<'_, '_>,
+        lifecycle: &mut MaterializerAuth,
+        resident: &mut MaterializerPages,
+        gateway: &mut FixtureBootResidentGateway,
+    ) {
+        let (root0_layout, root1_layout) =
+            reserve_fixture_capacity(materializer, transaction, lifecycle, resident);
+        for (index, layout) in [root0_layout, root1_layout].iter().enumerate() {
+            let prepared = materializer
+                .prepare_root(transaction, index, layout)
+                .unwrap();
+            materializer.commit_root(prepared).unwrap();
+        }
+        materializer.complete_object_registry().unwrap();
+        materializer.prepare_mapping_records(lifecycle).unwrap();
+        while !materializer
+            .materialize_next_backing(transaction, gateway, resident)
+            .unwrap()
+        {}
+        while !materializer
+            .prepare_next_page_install(transaction, lifecycle, gateway, resident)
+            .unwrap()
+        {}
+        materializer
+            .publish_prepared_pages(lifecycle, resident)
+            .unwrap();
+        materializer.seal_published_layouts(lifecycle).unwrap();
+        materializer
+            .seal_root_launch_drafts(
+                transaction,
+                &mut FixtureBootMonotonic {
+                    calls: 0,
+                    result: Ok(Deadline::new(1_000, 9)),
+                },
+                lifecycle,
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn typed_producer_failure_reclaims_the_unpublished_endpoint_graph() {
+        let bytes = semantic_bundle(true, true, 0x11, [0xA5; 32]);
+        let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
+        let semantic = verify_boot_root_plans(authenticated, &ALLOW_ROOTS).unwrap();
+        let source =
+            prepare_boot_generation_materialization(semantic, source_lease(&bytes)).unwrap();
+        let mut ledger = BootGenerationLedger::new();
+        let transaction = ledger.begin(source).unwrap();
+        let mut materializer = materializer::<4, 12>(&transaction).unwrap();
+        let mut lifecycle = MaterializerAuth::new(NoopPublication::<2, 8>::new());
+        let mut resident = MaterializerPages::new(ResidentCapabilityKey::for_test());
+        let mut gateway = FixtureBootResidentGateway::new();
+        advance_fixture_to_launch_drafts(
+            &mut materializer,
+            &transaction,
+            &mut lifecycle,
+            &mut resident,
+            &mut gateway,
+        );
+
+        let mut endpoint_arena = EndpointArena::<1, 4>::new();
+        let mut endpoint_waits = WaitCore::<2, 1, 0>::new();
+        let mut no_publication_capacity = PublicationPermitArena::<0>::new();
+        let mut handoff = BootMemoryHandoffAuthority::new();
+        let endpoint = ObjectRef::new(HandleType::Endpoint, 0, 1).unwrap();
+        {
+            let mut endpoint_authority =
+                EndpointAuthority::new(&mut endpoint_arena, &mut endpoint_waits);
+            assert_eq!(
+                materializer.prepare_initial_handle_producers(
+                    &transaction,
+                    &mut lifecycle,
+                    &mut endpoint_authority,
+                    &mut no_publication_capacity,
+                    &mut handoff,
+                ),
+                Err(BootMaterializerError::AuthorityRejected(
+                    KernelStatus::ResourceExhausted
+                ))
+            );
+            assert_eq!(
+                endpoint_authority.current_revocation(endpoint),
+                Err(KernelStatus::StaleHandle)
+            );
+        }
+        assert_eq!(handoff.phase(), BootMemoryHandoffPhase::Vacant);
+        assert_eq!(materializer.initial_handle_object(0, 0), None);
+
+        let mut objects = ObjectAuthority::<0, 0>::new();
+        let mut waits = WaitCore::<2, 0, 0>::new();
+        let rollback = materializer
+            .rollback_published_pages(
+                &mut lifecycle,
+                &mut gateway,
+                &mut objects,
+                &mut waits,
+                &mut resident,
+            )
+            .unwrap();
+        assert_eq!(rollback.released_root_launches(), 2);
+        assert_eq!(rollback.released_address_spaces(), 2);
+    }
+
     #[test]
     fn boot_materializer_mints_one_object_per_mapping_in_canonical_commit_order() {
         let bytes = semantic_bundle(true, true, 0x11, [0xA5; 32]);
@@ -2741,47 +2847,85 @@ mod tests {
             materializer.initial_handle_deadline(1, 2),
             Ok(Deadline::new(1_250, 9))
         );
-        let pm_self = materializer
-            .prepare_process_self_handle(&transaction, 0, 0, &lifecycle)
-            .unwrap();
-        assert_eq!(pm_self.object().kind, HandleType::Process);
-        let child_permit = materializer
-            .prepare_root_start_permit_handle(&transaction, 0, 1, &mut lifecycle)
-            .unwrap();
-        assert_eq!(child_permit.object().kind, HandleType::StartPermit);
-        let child_self = materializer
-            .prepare_process_self_handle(&transaction, 1, 0, &lifecycle)
-            .unwrap();
-        assert_eq!(child_self.object().kind, HandleType::Process);
-        assert!(materializer
-            .return_unstaged_lifecycle_handle(1, &mut lifecycle, child_self)
-            .is_ok());
-        assert!(materializer
-            .return_unstaged_lifecycle_handle(0, &mut lifecycle, child_permit)
-            .is_ok());
-        assert!(materializer
-            .return_unstaged_lifecycle_handle(0, &mut lifecycle, pm_self)
-            .is_ok());
+        let mut endpoint_arena = EndpointArena::<1, 4>::new();
+        let mut endpoint_waits = WaitCore::<2, 1, 0>::new();
+        let mut publication_permits = PublicationPermitArena::<1>::new();
         let mut handoff = BootMemoryHandoffAuthority::new();
-        let prepared_handoff = materializer
-            .prepare_boot_memory_handoff_handle(&transaction, 1, 2, &mut handoff)
-            .unwrap();
-        assert_eq!(
-            prepared_handoff.object().kind,
-            HandleType::BootMemoryHandoff
-        );
-        prepared_handoff.return_to_producer(&mut handoff);
+        let endpoint;
+        {
+            let mut endpoint_authority =
+                EndpointAuthority::new(&mut endpoint_arena, &mut endpoint_waits);
+            materializer
+                .prepare_initial_handle_producers(
+                    &transaction,
+                    &mut lifecycle,
+                    &mut endpoint_authority,
+                    &mut publication_permits,
+                    &mut handoff,
+                )
+                .unwrap();
+            endpoint = materializer.initial_handle_object(0, 2).unwrap();
+            assert_eq!(endpoint.kind, HandleType::Endpoint);
+            assert_eq!(materializer.initial_handle_object(1, 1), Some(endpoint));
+            assert_eq!(
+                materializer.initial_handle_object(0, 0).unwrap().kind,
+                HandleType::Process
+            );
+            assert_eq!(
+                materializer.initial_handle_object(0, 1).unwrap().kind,
+                HandleType::StartPermit
+            );
+            assert_eq!(
+                materializer.initial_handle_object(1, 2).unwrap().kind,
+                HandleType::BootMemoryHandoff
+            );
+            assert!(materializer.endpoint_publication_permit(99).is_some());
+            assert_eq!(
+                endpoint_authority.publication(endpoint),
+                Err(KernelStatus::OperationDenied)
+            );
+            materializer
+                .stage_prepared_initial_handles(
+                    &mut lifecycle,
+                    &mut endpoint_authority,
+                    &mut publication_permits,
+                    &mut handoff,
+                )
+                .unwrap();
+            assert_ne!(
+                materializer.initial_handle_snapshot(0).unwrap().bytes(),
+                [0; 32]
+            );
+            assert_ne!(
+                materializer.initial_handle_snapshot(1).unwrap().bytes(),
+                [0; 32]
+            );
+            assert_eq!(handoff.phase(), BootMemoryHandoffPhase::Prepared);
+            assert_eq!(
+                materializer.rollback_published_pages(
+                    &mut lifecycle,
+                    &mut gateway,
+                    &mut objects,
+                    &mut waits,
+                    &mut resident,
+                ),
+                Err(BootMaterializerError::WrongPhase)
+            );
+            materializer
+                .abort_initial_handle_staging(
+                    &mut lifecycle,
+                    &mut endpoint_authority,
+                    &mut publication_permits,
+                    &mut handoff,
+                )
+                .unwrap();
+            assert_eq!(
+                endpoint_authority.current_revocation(endpoint),
+                Err(KernelStatus::StaleHandle)
+            );
+        }
+        assert_eq!(materializer.initial_handle_snapshot(0), None);
         assert_eq!(handoff.phase(), BootMemoryHandoffPhase::Vacant);
-        let remint_error =
-            match materializer.prepare_boot_memory_handoff_handle(&transaction, 1, 2, &mut handoff)
-            {
-                Ok(_) => panic!("one boot generation must not remint its handoff object"),
-                Err(error) => error,
-            };
-        assert_eq!(
-            remint_error,
-            BootMaterializerError::AuthorityRejected(KernelStatus::StalePermit)
-        );
         assert_eq!(
             lifecycle.address_space_phase(root0_space),
             Ok(AddressSpacePhase::DraftBound)
