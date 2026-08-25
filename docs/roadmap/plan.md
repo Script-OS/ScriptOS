@@ -1165,6 +1165,12 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   operation-set/invocation-policy/trampoline 由 machine policy 对完整 request 返回并冻结在 semantic
   proof。root materialization 只构造 Unpublished graph；provider StartCommit composite 才执行
   effect-free publication preflight 和不可失败 publish。
+- **Progress（2026-08-25，boot publication authority）**：现有 `PublicationPermitArena` 已增加
+  BootServiceSet 密封路径：它直接从 move-only unpublished lifecycle draft 派生 exact Process、
+  package、workspace 与 BootGeneration issuer，不构造 synthetic Live caller；machine profile、actual
+  Endpoint 与 provider 被一次性 permit 持有。prepublication abort 必须按 exact permit generation/
+  Endpoint/provider 回收并推进 generation。下一步由 materializer 的 canonical Endpoint graph
+  producer 创建这些 permit，并在 graph 失败时与 Endpoint references 一起严格逆序撤销。
 - **Progress（2026-08-25，source-release 线性化纠正）**：ledger 不再在最后一份逐 root
   receipt 入账时提前标记 `RootsMaterialized`。正式顺序固定为
   `CapacityReserved -> RootReceiptsComplete -> SourceReleasePending -> RootsMaterialized`：

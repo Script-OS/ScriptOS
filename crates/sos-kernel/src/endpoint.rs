@@ -6,7 +6,9 @@
 //! 机械提交，不是用户可调用的凭证。
 
 use crate::capability::{ObjectAccess, ObjectRef};
-use crate::lifecycle::{CallerIdentityAccess, PermitIssuer, SealedCaller};
+use crate::lifecycle::{
+    BootRootLaunchDraft, BoundExecutionContext, CallerIdentityAccess, PermitIssuer, SealedCaller,
+};
 use crate::wait::{WaitCore, WaitObjectAccess, WaitSourceId, WakeBatch};
 use security::{RevocationStamp, Rights};
 use shared::kernel_abi::{HandleType, KernelStatus, RawHandle};
@@ -47,6 +49,12 @@ impl EndpointPublication {
     fn matches_caller(self, caller: SealedCaller) -> bool {
         wide_id_matches(self.workspace_id, caller.workspace.raw())
             && wide_id_matches(self.package_instance_id, caller.package_instance.raw())
+    }
+
+    fn matches_boot_context(self, context: BoundExecutionContext) -> bool {
+        context.process.kind == HandleType::Process
+            && wide_id_matches(self.workspace_id, context.workspace.raw())
+            && wide_id_matches(self.package_instance_id, context.package_instance.raw())
     }
 }
 
@@ -150,6 +158,46 @@ impl<const N: usize> PublicationPermitArena<N> {
         if caller.issuer != issuer {
             return Err(KernelStatus::StalePermit);
         }
+        self.insert_prepared(issuer, provider, endpoint, publication, trampoline)
+    }
+
+    /// Seal one boot provider publication while its exact lifecycle draft is still unpublished.
+    /// The move-only draft, rather than a caller-supplied context or a synthetic Live identity,
+    /// supplies Process/package/workspace and BootGeneration issuer facts.
+    pub(crate) fn seal_boot(
+        &mut self,
+        draft: &BootRootLaunchDraft,
+        endpoint: ObjectRef,
+        publication: EndpointPublication,
+        trampoline: TrampolineId,
+    ) -> Result<PublicationPermitId, KernelStatus> {
+        if !publication.is_well_formed() {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        validate_ref(endpoint, HandleType::Endpoint)?;
+        let context = draft.context();
+        if context.process != draft.process() || !publication.matches_boot_context(context) {
+            return Err(KernelStatus::OperationDenied);
+        }
+        self.insert_prepared(
+            PermitIssuer::BootServiceSet {
+                generation: draft.boot_generation(),
+            },
+            draft.process(),
+            endpoint,
+            publication,
+            trampoline,
+        )
+    }
+
+    fn insert_prepared(
+        &mut self,
+        issuer: PermitIssuer,
+        provider: ObjectRef,
+        endpoint: ObjectRef,
+        publication: EndpointPublication,
+        trampoline: TrampolineId,
+    ) -> Result<PublicationPermitId, KernelStatus> {
         let slot = self
             .slots
             .iter()
@@ -168,6 +216,24 @@ impl<const N: usize> PublicationPermitArena<N> {
             trampoline,
         };
         PublicationPermitId::new(slot as u32, generation).ok_or(KernelStatus::ResourceExhausted)
+    }
+
+    /// Return an unpublished boot permit to the arena. The exact provider/Endpoint binding is
+    /// rechecked before the permit generation advances, so rollback cannot cancel a sibling
+    /// provider's publication authority.
+    pub(crate) fn abort_prepared(
+        &mut self,
+        permit: PublicationPermitId,
+        endpoint: ObjectRef,
+        provider: ObjectRef,
+    ) -> Result<(), KernelStatus> {
+        let (_, _, generation) = self.prepared(permit, endpoint, provider)?;
+        let slot = permit.slot as usize;
+        self.slots[slot] = match generation.checked_add(1) {
+            Some(next_generation) => PublicationPermitSlot::Vacant { next_generation },
+            None => PublicationPermitSlot::Retired,
+        };
+        Ok(())
     }
 
     fn prepared(
@@ -1227,6 +1293,104 @@ mod tests {
             operation_set_id: 7,
             invocation_policy_id: 8,
         }
+    }
+
+    fn boot_draft(life: &mut Life) -> BootRootLaunchDraft {
+        use crate::lifecycle::{
+            testutil, BootGenerationId, BootRootLaunchSpec, BoundExecutionContext,
+            ExecutionSubject, InitialPagerMode, MappingId, PackageInstanceId, RootRoleId,
+            WorkspaceId,
+        };
+        use shared::kernel_abi::{AbsoluteDeadline, ExecutionClass, KERNEL_ABI_REVISION};
+
+        let generation = BootGenerationId::new(91).unwrap();
+        let role = RootRoleId::new(41).unwrap();
+        let launch = crate::lifecycle::LaunchOperationId::new(501).unwrap();
+        let assembly = crate::lifecycle::AssemblyRevision::new(60).unwrap();
+        let mut layout = testutil::fixture_boot_layout(launch, assembly);
+        layout.seal.pager = InitialPagerMode::BootWired { generation, role };
+        let space = life.address_space_begin().unwrap();
+        let capacity = life
+            .reserve_boot_root_launch_capacity(space, generation, role, 1)
+            .unwrap();
+        for record in layout.mappings.iter().flatten().copied() {
+            life.address_space_map(space, record).unwrap();
+        }
+        life.address_space_seal(space, layout.seal).unwrap();
+        let plan = life
+            .prepare_boot_root_launch_draft(
+                &capacity,
+                BootRootLaunchSpec {
+                    context: BoundExecutionContext {
+                        subject: ExecutionSubject::BootRoot { generation, role },
+                        workspace: WorkspaceId::new(20).unwrap(),
+                        package_instance: PackageInstanceId::new(41).unwrap(),
+                        process: capacity.process(),
+                    },
+                    workspace_generation: 1,
+                    launch,
+                    assembly,
+                    abi_revision: KERNEL_ABI_REVISION,
+                    execution_class: ExecutionClass::NativeRv64Integer,
+                    deadline: AbsoluteDeadline::new(150, 3),
+                    entry: MappingId::new(testutil::FIXTURE_ENTRY).unwrap(),
+                    entry_offset: testutil::FIXTURE_ENTRY_OFFSET,
+                    stack: MappingId::new(testutil::FIXTURE_STACK).unwrap(),
+                    initial_sp_offset: testutil::FIXTURE_SP_OFFSET,
+                    tls: Some(MappingId::new(testutil::FIXTURE_TLS).unwrap()),
+                    tls_offset: 0,
+                    initial_handle_count: 1,
+                },
+            )
+            .unwrap();
+        life.commit_boot_root_launch_draft(capacity, plan)
+    }
+
+    #[test]
+    fn boot_publication_permit_is_sealed_from_exact_unpublished_draft_and_abortable() {
+        let mut life = Life::new(crate::lifecycle::NoopPublication::new());
+        let draft = boot_draft(&mut life);
+        let provider = draft.process();
+        let mut arena = Arena::new();
+        let mut waits = Core::new();
+        let mut authority = EndpointAuthority::new(&mut arena, &mut waits);
+        let endpoint = authority.create_unpublished(provider, 2).unwrap();
+        let mut permits = Permits::new();
+        assert_eq!(
+            permits.seal_boot(
+                &draft,
+                endpoint,
+                bound_publication(99),
+                TrampolineId::new(1).unwrap(),
+            ),
+            Err(KernelStatus::OperationDenied)
+        );
+        let permit = permits
+            .seal_boot(
+                &draft,
+                endpoint,
+                bound_publication(41),
+                TrampolineId::new(1).unwrap(),
+            )
+            .unwrap();
+        assert_eq!(
+            permits.abort_prepared(permit, endpoint, object(HandleType::Process, 9)),
+            Err(KernelStatus::StalePermit)
+        );
+        permits.abort_prepared(permit, endpoint, provider).unwrap();
+        assert_eq!(
+            permits.abort_prepared(permit, endpoint, provider),
+            Err(KernelStatus::StaleHandle)
+        );
+        let replacement = permits
+            .seal_boot(
+                &draft,
+                endpoint,
+                bound_publication(41),
+                TrampolineId::new(1).unwrap(),
+            )
+            .unwrap();
+        assert_ne!(replacement, permit);
     }
 
     #[test]

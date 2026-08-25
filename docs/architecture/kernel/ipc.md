@@ -348,12 +348,15 @@ operation-set fact 和 invocation-policy fact，并增加一个内核 publicatio
 的服务绑定凭空消失。provider death 才释放 publication reference。最后一个外部引用
 释放后对象 generation 才推进，用尽则 Retired。
 
-`PublicationPermitArena` 已把 publication 收成一次性内部 permit：Assembler 或
-BootServiceSet 密封后，`publish_with_permit` 核对 Live StartCommit 的
-package/workspace/issuer，并与 permit 中的 Endpoint/Process 逐字匹配。重复消费
-返回原 EndpointEpoch。`EndpointPublication` 仍是 permit 内的不可变 fact，不是
-用户 ABI descriptor。低层 `publish` 只在 permit 校验之后做机械提交；生产 trap
-仍不得直接调用它。entry trampoline 当前是不透明 `TrampolineId`，不是用户 VA。
+`PublicationPermitArena` 已把 publication 收成一次性内部 permit。普通 Assembler 路径从
+Live `SealedCaller` 核对 package/workspace/issuer；BootServiceSet 路径不能伪造一个尚不存在的
+Live caller，而是在受保护 boot source 仍存活时直接借用 move-only `BootRootLaunchDraft`，从中
+取得 exact Process/package/workspace/BootGeneration issuer，再把 machine-approved profile、
+Endpoint 和 provider 一次密封。prepublication rollback 只能按 exact permit generation、Endpoint
+与 provider 撤销并推进 permit generation，不能取消另一个 provider 的授权。启动 composite
+消费时仍须逐字复核这些事实；重复成功消费返回原 EndpointEpoch。`EndpointPublication` 仍是
+permit 内的不可变 fact，不是用户 ABI descriptor。低层 `publish` 只在 permit 校验之后做机械
+提交；生产 trap 仍不得直接调用它。entry trampoline 当前是不透明 `TrampolineId`，不是用户 VA。
 
 Published Endpoint 自带有界 FIFO 和 request readiness。队列项只有 exact
 `Invocation ObjectRef(kind, slot, generation)`；CallerContext、payload sender、PID

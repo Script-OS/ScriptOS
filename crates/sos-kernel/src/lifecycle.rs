@@ -1467,6 +1467,7 @@ pub(crate) struct BootRootLaunchDraft {
     role: RootRoleId,
     lifecycle_epoch: LifecycleEpoch,
     launch: LaunchOperationId,
+    context: BoundExecutionContext,
 }
 
 /// 一个 root 的完整 typed producer set 与 exact unpublished Process table 已完成只读核对。
@@ -1523,6 +1524,10 @@ impl BootRootLaunchDraft {
 
     pub(crate) const fn role(&self) -> RootRoleId {
         self.role
+    }
+
+    pub(crate) const fn context(&self) -> BoundExecutionContext {
+        self.context
     }
 }
 
@@ -2733,6 +2738,12 @@ impl<
             role: prepared.role,
             lifecycle_epoch: plan.lifecycle_epoch,
             launch: plan.launch,
+            context: BoundExecutionContext {
+                subject: plan.image.context.subject,
+                workspace: plan.image.context.workspace,
+                package_instance: plan.image.context.package_instance,
+                process: plan.process,
+            },
         }
     }
 
@@ -2862,6 +2873,10 @@ impl<
                 && lifecycle_epoch == draft.lifecycle_epoch
                 && image.thread == draft.thread
                 && image.address_space == draft.address_space
+                && image.context.subject == draft.context.subject
+                && image.context.workspace == draft.context.workspace
+                && image.context.package_instance == draft.context.package_instance
+                && draft.context.process == draft.process
                 && permit == draft.permit
         ) || !matches!(
             self.permits[draft.permit_slot],
