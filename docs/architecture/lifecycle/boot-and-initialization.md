@@ -76,7 +76,11 @@ raw-image tooling只布置 protected control/slot bytes；它不包含 workspace
    DAG。首次Ready前PM也是唯一boot coordinator，MM的普通child-launch closure必须为空；该事务只完成
    逻辑D90。后续第一子阶段用完整IPC authority清退exact MM provider surface并消费typed receipt，
    从`MmReadyFailurePending`推进到`MmReadyFailureIpcReclaimed`；它不得顺手关闭初始表或回收
-   AddressSpace/resident backing。live attachment与resident资源由后续typed cleanup继续闭合。M1不做
+   AddressSpace/resident backing。PM完成恢复决策后复用generation-aware PM termination冻结自身并
+   终结全部未启动root；materializer必须证明started set仅为PM+MM、Ready set仅为PM，且整代每个root的
+   ledger/lifecycle终止事实全等，再清退PM provider并进入`MmReadyFailureAllIpcReclaimed`。只有该状态
+   可以启动dense全代mapping/resident rollback；禁止为MM单独打洞。live attachment与resident资源由
+   后续typed cleanup继续闭合。M1不做
    同一BootGeneration内MM替换。正式 current-execution trap/adapter 随 C3 接线，但不得增加新的
    ABI `HandleType`；33–63 继续作为 boot/system 保留区；
 5. PM 在 MM Ready 后继续按 DAG 启动其余 bootstrap roots；block 服务建立唯一受控的数据面，挂载并验证 persistent raw store；

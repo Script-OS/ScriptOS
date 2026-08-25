@@ -502,6 +502,7 @@ enum BootMaterializerPhase {
     MmStarted,
     MmReadyFailurePending,
     MmReadyFailureIpcReclaimed,
+    MmReadyFailureAllIpcReclaimed,
     MmStartFailed,
     LaunchDraftsFailed,
     LaunchHandbackD90,
@@ -3600,6 +3601,7 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
             self.phase,
             BootMaterializerPhase::MmReadyFailurePending
                 | BootMaterializerPhase::MmReadyFailureIpcReclaimed
+                | BootMaterializerPhase::MmReadyFailureAllIpcReclaimed
         )
     }
 
@@ -3708,6 +3710,143 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
                 .map_err(BootMaterializerError::AuthorityRejected)?;
         }
         self.phase = BootMaterializerPhase::MmReadyFailureIpcReclaimed;
+        Ok(death)
+    }
+
+    /// Close the second and last possibly-published provider surface only after the existing PM
+    /// termination composite has frozen PM and terminalized every still-unstarted root. Before MM
+    /// Ready, policy permits only PM and MM to have reached StartCommit; proving every root's
+    /// ledger/lifecycle termination pair keeps the later whole-generation page rollback dense and
+    /// avoids inventing a per-root sparse registry.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn reclaim_pm_after_mm_ready_failure_ipc<
+        const PROCESSES: usize,
+        const THREADS: usize,
+        const PERMITS: usize,
+        const HANDLES: usize,
+        const ADDRESS_SPACES: usize,
+        const AUTHORITIES: usize,
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+        const VM_POOL: usize,
+        const ENDPOINTS: usize,
+        const QUEUE: usize,
+        const INVOCATIONS: usize,
+        const REPLIES: usize,
+        const IPC_THREADS: usize,
+        const IPC_SOURCES: usize,
+        const IPC_REGISTRATIONS: usize,
+        O: ObjectAccess,
+    >(
+        &mut self,
+        ledger: &BootGenerationLedger,
+        lifecycle: &mut StartCommitAuthority<
+            PROCESSES,
+            THREADS,
+            PERMITS,
+            HANDLES,
+            ADDRESS_SPACES,
+            AUTHORITIES,
+            PUB,
+            VM_POOL,
+        >,
+        ipc: &mut IpcAuthority<
+            '_,
+            ENDPOINTS,
+            QUEUE,
+            INVOCATIONS,
+            REPLIES,
+            IPC_THREADS,
+            IPC_SOURCES,
+            IPC_REGISTRATIONS,
+        >,
+        handoff: &BootMemoryHandoffAuthority,
+        external_objects: &mut O,
+        pm_process: ObjectRef,
+        exit: ExitOperationId,
+        now: Deadline,
+    ) -> Result<IpcProviderDeath<IPC_THREADS>, BootMaterializerError> {
+        if !matches!(
+            self.phase,
+            BootMaterializerPhase::MmReadyFailureIpcReclaimed
+                | BootMaterializerPhase::MmReadyFailureAllIpcReclaimed
+        ) {
+            return Err(BootMaterializerError::WrongPhase);
+        }
+        let handoff_object = self.mm_handoff_object()?;
+        let handoff_fact = handoff
+            .failed_fact(handoff_object)
+            .map_err(BootMaterializerError::AuthorityRejected)?;
+        let (verified_object, registry) =
+            self.preflight_mm_started_context(handoff_fact.start())?;
+        if verified_object != handoff_object
+            || handoff_fact.registry_snapshot_digest() != registry.registry_digest()
+        {
+            return Err(BootMaterializerError::WrongTransaction);
+        }
+
+        let pm_root_index = self.blueprint.pm_root_index as usize;
+        let mm_root_index = self.blueprint.mm_root_index as usize;
+        let expected_started = (1u16 << pm_root_index) | (1u16 << mm_root_index);
+        let health = ledger
+            .health()
+            .ok_or(BootMaterializerError::WrongTransaction)?;
+        if health.started_mask != expected_started
+            || health.ready_mask != 1u16 << pm_root_index
+            || self.drafted_launch_count != self.blueprint.root_count as usize
+        {
+            return Err(BootMaterializerError::WrongTransaction);
+        }
+
+        let mut pm_termination = None;
+        for root_index in 0..self.blueprint.root_count as usize {
+            // SAFETY: both accepted phases retain the complete launch-draft prefix as the exact
+            // identity journal for this failed generation.
+            let process =
+                unsafe { self.root_launch_drafts[root_index].assume_init_ref() }.process();
+            let recorded = ledger
+                .root_termination_fact(process)
+                .map_err(BootMaterializerError::LedgerRejected)?
+                .ok_or(BootMaterializerError::WrongTransaction)?;
+            let lifecycle_fact = lifecycle
+                .termination_fact(process)
+                .map_err(BootMaterializerError::AuthorityRejected)?;
+            if recorded != lifecycle_fact {
+                return Err(BootMaterializerError::WrongTransaction);
+            }
+            if root_index == pm_root_index {
+                pm_termination = Some(recorded);
+            }
+        }
+        let pm_termination = pm_termination.ok_or(BootMaterializerError::WrongTransaction)?;
+        if pm_termination.process != pm_process
+            || pm_termination.exit != exit
+            || matches!(
+                pm_termination.cause,
+                TerminationCause::StartFailed | TerminationCause::InitializationFailed
+            )
+        {
+            return Err(BootMaterializerError::WrongTransaction);
+        }
+
+        let requires_ipc = lifecycle
+            .reclaim_requires_ipc(pm_process, exit)
+            .map_err(BootMaterializerError::AuthorityRejected)?;
+        lifecycle
+            .begin_reclaim(pm_process, exit)
+            .map_err(BootMaterializerError::AuthorityRejected)?;
+        let death = {
+            let table = lifecycle
+                .reclaim_table(pm_process)
+                .map_err(BootMaterializerError::AuthorityRejected)?;
+            ipc.provider_died(pm_process, table, external_objects, now)
+                .map_err(BootMaterializerError::AuthorityRejected)?
+        };
+        if requires_ipc {
+            lifecycle
+                .record_ipc_reclaim_receipt(pm_process, exit, death.receipt())
+                .map_err(BootMaterializerError::AuthorityRejected)?;
+        }
+        self.phase = BootMaterializerPhase::MmReadyFailureAllIpcReclaimed;
         Ok(death)
     }
 
@@ -3911,6 +4050,7 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
             BootMaterializerPhase::MmStarted
                 | BootMaterializerPhase::MmReadyFailurePending
                 | BootMaterializerPhase::MmReadyFailureIpcReclaimed
+                | BootMaterializerPhase::MmReadyFailureAllIpcReclaimed
         ) || self.drafted_launch_count != self.blueprint.root_count as usize
             || self.reserved_launch_count != self.blueprint.root_count as usize
             || self.owned_address_space_count != self.blueprint.root_count as usize

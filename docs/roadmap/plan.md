@@ -1542,6 +1542,12 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   计数可为零而receipt identity不漂移；WakeBatch必须由调用者交scheduler。下一步仍需initial HandleTable、
   AddressSpace/PTE/ASID、resident/backing scrub与Failed handoff释放；在全部物理cleanup完成前production
   ReadyFailed router继续fail closed。
+- **Progress（2026-08-27，failed generation provider closure）**：MM IPC子阶段后不按root拆除
+  materializer的dense registry。现复用既有Unhealthy-compatible PM termination事务冻结PM并终结全部
+  unstarted roots；materializer后续入口要求started mask严格为PM+MM、Ready mask严格为PM，且每个root的
+  ledger/lifecycle TerminationFact全等，再对PM执行同一typed provider-death并进入
+  `MmReadyFailureAllIpcReclaimed`。PM exit/IPC exact retry均闭合，原MM ReadyFailed首因不被重写。
+  下一步从该唯一状态准备全代layout rollback、PTE/resident detach与scrub，不建立per-root稀疏账本。
 - **Progress（2026-08-27，post-materializer launch identity correction）**：root resident receipt
   新增显式 LaunchOperationId，并与原有 exact LaunchAuthority 一起进入 root-set digest；ledger
   root-start plan携带二者，lifecycle要求当前 permit slot authority/operation全等，StartFact launch

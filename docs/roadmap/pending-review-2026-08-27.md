@@ -610,3 +610,28 @@ SYSTEM MM首次ReadyFailed后的物理恢复采用单调子阶段，不制造一
 
 本切片不接production ReadyFailed router。直到全部D90、scrub/recycle、handoff release和materializer
 Retired闭合，router仍fail closed。
+
+## 33. PM 结束协调后先闭合整代 provider，再使用 dense journal 做全代回滚
+
+直接定稿：MM首次Ready失败时保留PM，是为了让它观测失败、完成必要持久化/重启决策并发起受控退出，
+不是为了让materializer在PM仍执行时拆除其wired页。也不接受“先只回收MM页”的实现：当前materializer
+与root-set receipt以canonical dense数组和总数为事实，按root把页/对象打洞会引入第二套稀疏状态、改变
+digest解释并扩大崩溃恢复面。
+
+采用以下唯一顺序：
+
+1. MM provider-death完成并交付全部wakes后，PM通过现有generation-aware termination composite退出。
+   ledger已经Unhealthy时不改写MM `RootReadyFailed`首因；该事务只记录PM exact TerminationFact，并把所有
+   未启动root的BootStaged producer逆序归还、提交StartFailed。PM可因`ExitDeclared`、`Fault`或授权
+   `Killed`终止，materializer不把某个原因伪装成新的初始化失败。
+2. materializer接受后续物理阶段前，必须证明started mask严格等于PM+MM、Ready mask严格等于PM，且
+   canonical root集合中每个Process的ledger TerminationFact与lifecycle TerminationFact全等。任何遗漏、
+   多启动root、exit/cause/actor/status/context漂移均失败关闭。
+3. 通过后对PM复用完整`IpcAuthority::provider_died`，按freeze snapshot消费opaque receipt并推进到
+   `MmReadyFailureAllIpcReclaimed`。exact retry允许首次invalidated计数从1变0，但provider identity不变。
+4. 只有`MmReadyFailureAllIpcReclaimed`可进入全代layout/mapping/resident回滚。此时PM/MM均已freeze且
+   provider面关闭，unstarted root从未发布执行面；materializer可继续使用原dense journal进行一次全量
+   prepare、反向detach、scrub/recycle，而无需新建per-root owner或索引。
+
+此阶段仍未表示HandleTable、AddressSpace、Failed handoff或LaunchAuthority已释放；这些完成事实留给
+后续typed receipt/finalize子阶段。

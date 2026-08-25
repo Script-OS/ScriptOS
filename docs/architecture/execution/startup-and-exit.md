@@ -1303,6 +1303,17 @@ owner，普通 bootstrap roots 也尚未获准继续启动。M1 固定以下语�
   provider-death gate 已闭合。它不表示 initial HandleTable、AddressSpace/PTE/ASID、resident backing、
   Failed handoff或 Process finalization 已完成；这些必须继续使用各自 typed receipt 按单调子阶段推进，
   不能把一次 provider-death 调用扩大成不可恢复的巨型清理临界区；
+- materializer不能在仍存活的 PM 下拆除全代 mappings，也不为 MM 单独制造带空洞的第二份 resident
+  账本。PM完成必要的失败观测/受控重启请求后，复用既有 generation-aware PM termination composite：
+  原 `RootReadyFailed` 首因保持不变，PM 被 freeze，全部尚未启动 root提交 StartFailed。其 WakeBatch
+  必须先交 scheduler；materializer随后重查 boot policy 所允许的 started set 恰为 PM+MM、Ready set
+  恰为 PM，并逐 root 全等比较 ledger/lifecycle TerminationFact。只有整代逻辑终止闭合后才清退 PM
+  provider并进入`MmReadyFailureAllIpcReclaimed`；
+- `MmReadyFailureAllIpcReclaimed` 表示启动前可能发布 provider 的两个 root 都已经通过同一个IPC
+  authority闭合，未启动root的unpublished producer也已由PM termination事务逆序归还。此时才允许
+  materializer按原有dense canonical journal一次性准备全代layout/mapping/resident回滚；不允许提前
+  按root删除数组项或降低计数来“腾出”MM资源，因为那会让receipt digest、canonical索引和失败重试
+  出现双重解释；
 - 不在 MM 的失败 syscall 临界区连带杀死已 Ready PM。PM 保留其 wired resident 执行面，只能调用受控
   generation cleanup/new-generation/reboot 操作；它不能把失败 handoff交给另一个进程、重新消费旧
   StartPermit或把旧 generation恢复为Active；

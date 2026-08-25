@@ -473,6 +473,12 @@ TerminationFact 后先进入 Reclaiming，再关闭 provider surface；若 freez
 lifecycle 填写一个不存在的 obligation。返回的 WakeBatch 是必须交给 scheduler 的提交结果；该阶段
 不关闭 HandleTable、不回收 AddressSpace/驻留页，也不释放 Failed handoff。
 
+MM 子阶段完成后，仍存活 PM 先通过 generation-aware termination 完成失败协调并终结全部未启动
+root；materializer证明整代 TerminationFact 闭合后，再对PM复用相同provider-death gate。到
+`MmReadyFailureAllIpcReclaimed`为止，启动前唯一可能发布provider的PM/MM均有authority-derived
+后置条件，未启动root的Endpoint仍走unpublished producer abort。该状态只是允许随后开始dense全代
+内存回滚，不替代HandleTable、AddressSpace或resident receipt。
+
 当前 composite Start/Send/Receive/Reply/TakeResult 已贯通 canonical descriptor 与
 request/result attachment 事务；额外 scalar words 与 attachment count 固化进
 kernel-owned immutable Invocation record，Receive/TakeResult 都返回 fixed bounded handle

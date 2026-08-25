@@ -3968,7 +3968,7 @@ mod tests {
         drop(transaction);
         acknowledge_exact_source(&mut ledger).unwrap();
 
-        materializer
+        let pm_start = materializer
             .start_pm(
                 &mut ledger,
                 &mut lifecycle,
@@ -3978,6 +3978,10 @@ mod tests {
                 &mut machine_facets,
                 Deadline::new(1_001, 9),
             )
+            .unwrap();
+        endpoint_authority
+            .wait_core_mut()
+            .bind_thread(ThreadKey::new(pm_start.thread.slot, pm_start.thread.generation).unwrap())
             .unwrap();
         let pm_ready = ledger
             .record_root_ready_from_lifecycle_with_wait(
@@ -4288,6 +4292,79 @@ mod tests {
         assert_eq!(repeated_cleanup.receipt().provider(), mm_process);
         assert_eq!(repeated_cleanup.invalidated_endpoints, 0);
         assert_eq!(repeated_cleanup.drained_invocations, 0);
+
+        drop(ipc);
+        let mut endpoint_authority =
+            EndpointAuthority::new(&mut endpoint_arena, &mut endpoint_waits);
+        let pm_exit = terminate_boot_pm(
+            &mut ledger,
+            &mut lifecycle,
+            &mut endpoint_authority,
+            &mut publication_permits,
+            &mut handoff,
+            &mut machine_facets,
+            pm_process,
+            ExitOperationId::new(0xB5).unwrap(),
+            TerminationCause::ExitDeclared,
+            TerminationActor::ProcessSelf,
+            11,
+        )
+        .unwrap();
+        assert!(pm_exit.wakes().as_slice().is_empty());
+        assert_eq!(pm_exit.value().process, pm_process);
+        assert_eq!(
+            lifecycle.process_lifecycle(pm_process),
+            Ok(ProcessLifecycle::ExitPending)
+        );
+        assert_eq!(
+            lifecycle.process_lifecycle(service_process),
+            Ok(ProcessLifecycle::ExitPending)
+        );
+
+        drop(endpoint_authority);
+        let mut ipc = IpcAuthority::new(
+            &mut endpoint_arena,
+            &mut invocations,
+            &mut replies,
+            &mut endpoint_waits,
+        );
+        let pm_ipc_cleanup = materializer
+            .reclaim_pm_after_mm_ready_failure_ipc(
+                &ledger,
+                &mut lifecycle,
+                &mut ipc,
+                &handoff,
+                &mut external_objects,
+                pm_process,
+                ExitOperationId::new(0xB5).unwrap(),
+                Deadline::new(1_006, 9),
+            )
+            .unwrap();
+        assert_eq!(pm_ipc_cleanup.receipt().provider(), pm_process);
+        assert_eq!(pm_ipc_cleanup.invalidated_endpoints, 1);
+        assert_eq!(pm_ipc_cleanup.drained_invocations, 0);
+        assert!(pm_ipc_cleanup.wakes.as_slice().is_empty());
+        assert_eq!(
+            lifecycle.process_lifecycle(pm_process),
+            Ok(ProcessLifecycle::Reclaiming)
+        );
+        assert!(materializer.mm_ready_failure_cleanup_pending());
+
+        let repeated_pm_cleanup = materializer
+            .reclaim_pm_after_mm_ready_failure_ipc(
+                &ledger,
+                &mut lifecycle,
+                &mut ipc,
+                &handoff,
+                &mut external_objects,
+                pm_process,
+                ExitOperationId::new(0xB5).unwrap(),
+                Deadline::new(1_007, 9),
+            )
+            .unwrap();
+        assert_eq!(repeated_pm_cleanup.receipt().provider(), pm_process);
+        assert_eq!(repeated_pm_cleanup.invalidated_endpoints, 0);
+        assert_eq!(repeated_pm_cleanup.drained_invocations, 0);
     }
 
     #[test]
