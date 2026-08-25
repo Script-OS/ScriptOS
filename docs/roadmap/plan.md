@@ -968,6 +968,13 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   RISC-V/no_std cross check 已通过。真实 DTB resource digest producer、boot-reserved virtqueue/
   bounce/source、flush feature negotiation、queue/DMA quiesce、SoS private gateway 与 inventory
   Bound/Frozen 仍未接线，因此这里仍只是 production-shaped mechanism，不是 raw production boot。
+- **Decision（2026-08-25，D124 modern boot transport）**：production boot block adapter只接受
+  VirtIO MMIO `Version == 2`，不实现 Version=1/fallback/双 dispatcher。设备必须提供
+  `VERSION_1 | BLK_SIZE | FLUSH`且非 RO；M1 固定 queue 0、8-entry split ring与 direct
+  descriptors，不协商 MQ/packed/indirect/event-index。resource selector digest只绑定稳定
+  D121 topology/MMIO/interrupt事实，capacity/logical block/features/queue ceiling作为本次
+  config fact另行准入。新的 C3 QEMU harness强制 `virtio-mmio.force-legacy=false`；旧
+  `crates/virtio-blk`/`run.sh` legacy路径冻结到 C7删除，不能桥接新 authority或充当 D124证据。
 - **Progress（2026-08-24，root-plan pre-schema audit）**：持久 root 子格式落盘前发现并
   收口两个实现阻塞：BootServiceSet root 的执行主体必须是 typed
   `BootRoot(local BootGenerationId, RootRoleId)`，不能借保留 UserId；PM/MM 的初始 seal

@@ -1,6 +1,6 @@
 # QEMU `virt` 平台资源契约
 
-> 状态：**权威平台契约**（D121）。本文定义 QEMU 侧必须提供什么、ScriptOS 如何把
+> 状态：**权威平台契约**（D121/D124）。本文定义 QEMU 侧必须提供什么、ScriptOS 如何把
 > DTB 与设备自描述转换为启动资源事实，以及 M1 必须覆盖的资源矩阵。地址空间所有权见
 > [`architecture/kernel/address-space-and-memory.md`](../../architecture/kernel/address-space-and-memory.md)，
 > 设备 lease/data plane 见
@@ -16,6 +16,11 @@ QEMU 只负责按命令行创建硬件资源，并提供与实际 machine 配置
 外部 harness 必须验证 QEMU allocation 与导出 DTB 一致；不一致是平台装配失败，
 ScriptOS 不得用固定 fallback 猜出另一套资源。OS 内部以收到的 DTB 拓扑和设备自身
 config 为权威事实。
+
+production boot block path 还必须显式配置
+`-global virtio-mmio.force-legacy=false`。ScriptOS 只接受 MMIO `Version == 2`，具体 feature、
+queue与 flush 契约见 D124。旧 `run.sh` 的 Version=1 设备/断言在 C7 前仅作为冻结回归证据，
+不接入新的 D121/D123 authority；新的 C3 test BootGeneration独立建立现代设备证据。
 
 ScriptOS 的“自适应”只指**启动期发现、完整消费、BootGeneration 内冻结**：
 
@@ -202,6 +207,8 @@ device-only VS PTE、bounded GPA aperture 与四权威 MMIO composite 已有 hos
 但刻意不桥接当前 2MiB 全局 MMIO runtime。C3 的 BootGeneration bind/freeze、unknown
 nonzero device 的最终分类、block/rng config self-description、正式 4KiB G-stage
 backend/SBI gateway、MM pin、interrupt route 与 SYSTEM data plane 尚未接通。
+boot block 还未接 D124 的 Version=2 feature negotiation、8-entry queue、stable config snapshot、
+FLUSH与 quiesce；旧 legacy harness不计入该进度。
 完整 D121 集合对账和 normal workspace matrix 仍分别属于 C3/C6。
 
 ### 7.2 C7 迁移删除项

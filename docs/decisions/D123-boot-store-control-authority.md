@@ -3,6 +3,7 @@
 > 状态：**已确认**（2026-08-25）。线级格式见
 > [`boot-slot-v1.md`](../interfaces/storage-formats/boot-slot-v1.md)，启动事务见
 > [`startup-and-exit.md` §2.18.5](../architecture/execution/startup-and-exit.md#2185-bootgeneration-物化事务与-pm-first-线性化)，
+> production boot block transport 见 [`D124`](D124-modern-virtio-boot-block.md)，
 > 实施状态见 [`plan.md` 的 BOOT-1](../roadmap/plan.md)。
 
 ## D123：boot store 不是普通 block namespace
@@ -86,8 +87,8 @@ anti-rollback。slot Ed25519 签名仍只证明 bundle 完整性；没有 platfo
 
 1. 固定 authority-free control page decoder/encoder 与 host corruption/power-cut tests；
 2. 实现 HiveBase policy validation、A/B selector、attempt transition 与 source-lease authority；
-3. 从 D121 exact resource 建立 boot-only virtio block adapter，取得真实 capacity/features并
-   验证 flush；
+3. 从 D121 exact resource 建立 boot-only virtio block adapter，按 D124 只接受现代 MMIO
+   Version=2、取得真实 capacity/features并验证 flush；
 4. 接 SoS source-release/rollback private gateway与 inventory `Discovered -> Bound -> Frozen`；
 5. C3 test BootGeneration 从 raw slot 启动，随后删除 QEMU loader/root bytes 权威。
 

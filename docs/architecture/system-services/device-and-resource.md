@@ -83,6 +83,12 @@ capacity/range mismatch 都使 boot attempt 失败；不得退回“第一个 bl
 在 `Discovered` 阶段拥有该设备的排他 bootstrap lease，停止 queue/DMA并关闭 source 后才可
 完成 generation bind/freeze并向正式 driver授予 lease。
 
+D124 进一步固定 production bootstrap transport 只接受 VirtIO MMIO `Version == 2`：必须提供
+`VERSION_1 | BLK_SIZE | FLUSH`、不得是 RO，使用 queue 0 的 8-entry split ring，不协商 MQ、
+packed ring、indirect descriptor或 event index。resource digest只绑定稳定的 DTB topology/MMIO/
+interrupt事实；capacity、logical block size、offered features和 queue ceiling作为本次 config fact
+另行核对。旧 Version=1 `GuestPageSize/QueuePFN` 实现不进入该 authority，也不存在运行时 fallback。
+
 普通 block grant 的合法 LBA namespace 必须从设备 capacity 中排除 D123 的两个 control page
 和 A/B slot；不能把完整 capacity 直接交给 VU 后只依赖 driver 自律。运行期 protected boot
 mutation 是同一 physical-device state machine 上的罕见独占操作：停止新提交、quiesce/reset、
@@ -367,6 +373,13 @@ buffer_offset + block_count * logical_block_size 不溢出且位于授权 window
 不能来自 DTB 重复字段、RAM disk 常量、partition table、workspace quota 或服务配置。
 设备报告的完整合法 LBA 区间都必须进入 block 数据面；QEMU backing image size 改变时，
 重启后的新 BootGeneration 应得到新的 capacity fact，不需要同步修改 OS 常量。
+
+VirtIO block 的 config `capacity` 恒以 512-byte sector计数；ScriptOS 发布的
+`capacity_blocks` 按已协商 `blk_size` 换算，并要求总 bytes 可整除。boot adapter 与正式
+driver都必须在 `ConfigGeneration` 不变的一次快照内读取 capacity/`blk_size`，不得把一半旧
+config和一半新 config组合成 resource fact。D124 boot adapter必须执行成功的
+`VIRTIO_BLK_T_FLUSH` 才能提交 boot-control；正式 driver的持久语义也不能把普通 write
+completion冒充 durable flush。
 
 这项 M1 要求只闭合**物理容量识别与完整 LBA 范围消费**。把新增物理余量授予某个
 workspace、展示扩容选择并事务化修改 quota/grant 是独立的容量策略，后置于 M1；运行中

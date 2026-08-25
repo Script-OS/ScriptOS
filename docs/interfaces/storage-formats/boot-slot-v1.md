@@ -9,6 +9,9 @@
 boot attempt/slot range/trust-policy epoch 与 boot-control state 仍属于 HiveBase authority，
 不因 pure verifier 位于 shared crate 而下放。完整 authority 裁决见
 [`D123`](../../decisions/D123-boot-store-control-authority.md)。
+QEMU M1 的 production transport 固定为现代 VirtIO MMIO Version=2，见
+[`D124`](../../decisions/D124-modern-virtio-boot-block.md)；本文名称中的 v1 不授权 VirtIO
+Version=1 或任何 legacy fallback。
 
 ## 1. 威胁与能力边界
 
@@ -186,6 +189,10 @@ Package Store/assembler 可以提交已经 sealed、签名且受 policy 批准�
 operation id，但不能提交 LBA、key、slot choice 或 control record bytes。HiveBase 只写 policy
 选择的 inactive slot，按 bundle→flush→header→flush→control state→flush 完成。普通 VU、VFS、
 workspace proxy 与通用 block client 永远无法构造该 operation。
+
+对 D124 adapter，本文所有“flush/barrier”均指协商后的 `VIRTIO_BLK_T_FLUSH` 成功完成；
+host cache、write used-ring completion或设备未报错都不能替代它。设备未提供 FLUSH、为 RO、
+transport Version 非 2 或 FEATURES_OK 被清除时，本文事务不可在该设备上开始。
 
 ## 7. 失败门
 
