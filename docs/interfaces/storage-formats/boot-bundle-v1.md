@@ -274,6 +274,21 @@ load-ready page template。HiveBase/SoS 不解析 ELF、symbol、SONAME 或 relo
 builder 必须拒绝仍需运行期 text relocation、lazy binding 或依赖搜索的输入。普通应用仍走
 Package Store/assembler 的完整 NativeLoadPlan。
 
+当前 closed-world root offline producer 固定输出
+`KernelABIRevision=2 + TrapAbiClass=ScriptOsNative + StartupAbiRevision=1 +
+RootLoaderPolicyRevision=1`。它与 kernel producer 共用同一 RV64 `ET_DYN`、zero-based、page-complete、
+无 import/relocation、W^X/page-alias 校验器；root 另外要求唯一 non-executable `PT_GNU_STACK`，并把
+stack 与双 guard 作为独立 placement group 加入 plan。loader policy v1 只接受 `PT_LOAD`、规范
+`PT_PHDR`、非 loader-authority 的只读 `PT_NOTE`、上述 `PT_GNU_STACK`，以及只含唯一
+`HASH/STRTAB/SYMTAB/STRSZ/SYMENT/GNU_HASH/FLAGS_1(PIE)/NULL` 的只读 metadata-only
+`PT_DYNAMIC`；后者不会被任何 boot consumer 解析。`DT_NEEDED`、relocation/init/fini/search
+等运行期 dynamic tag、`PT_INTERP/PT_TLS`、其它 GNU/OS-specific/unknown program header 一律
+失败关闭。未来需要 TLS、动态成员或新的
+loader-critical header 时必须提升 loader policy/relevant ABI revision并定义对应 mapping、owner 与
+验证规则，不能在 v1 中把未知 header 当作可忽略预留。离线 ELF 容器、符号表和 note 语义不进入
+slot；若 note bytes 同时落在已接受的 `PT_LOAD`，它们只作为 sealed page content 被复制，boot 路径
+仍不解析。最终签名与启动权威只来自 canonical plan/image objects及其 object/package digest。
+
 RootImagePlan header 为 128 bytes，随后紧接 `mapping_count` 个 64-byte records；object
 长度必须恰为 `128 + count*64`，无尾部：
 

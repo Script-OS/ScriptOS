@@ -5,25 +5,19 @@
 //! pages, and emits the canonical `KernelBootstrapPlan + KernelImageBytes` pair. HiveBase and SoS
 //! never parse ELF at boot.
 
-use object::{
-    Architecture, BinaryFormat, FileFlags, Object, ObjectKind, ObjectSection, ObjectSegment,
-    ObjectSymbol, SegmentFlags, SymbolSection,
-};
 use shared::boot_kernel::{
     KernelBootstrapMappingKind, KernelBootstrapPlanView, KERNEL_BOOTSTRAP_MAX_MAPPINGS,
     KERNEL_PAGE_BYTES,
 };
 
-use crate::kernel_bootstrap::{
-    encode_kernel_bootstrap_plan, KernelBootstrapMappingSpec, KernelBootstrapPlanEncodeError,
-    KernelBootstrapPlanSpec,
+use crate::{
+    elf_page_template::{build_rv64_pic_page_template, ElfPageTemplateError},
+    kernel_bootstrap::{
+        encode_kernel_bootstrap_plan, KernelBootstrapMappingSpec, KernelBootstrapPlanEncodeError,
+        KernelBootstrapPlanSpec,
+    },
 };
 
-const PF_X: u32 = 1;
-const PF_W: u32 = 2;
-const PF_R: u32 = 4;
-const KNOWN_P_FLAGS: u32 = PF_R | PF_W | PF_X;
-const EXPECTED_RISCV_FLAGS: u32 = 1; // EF_RISCV_RVC with the integer lp64 ABI.
 const KERNEL_REVISION_DOMAIN: &[u8] = b"ScriptOS KernelElfPageTemplate v1\0";
 const MIN_STACK_SYMBOL: &[u8] = b"SOS_BOOTSTRAP_MIN_STACK_BYTES";
 
@@ -49,6 +43,7 @@ pub enum KernelElfBuildError {
     UnsupportedElfFlags,
     RuntimeRelocation,
     DynamicImport,
+    UnsupportedProgramHeader,
     InvalidStackRequirement,
     InvalidPolicy,
     InvalidSegment,
@@ -61,6 +56,25 @@ pub enum KernelElfBuildError {
 impl From<KernelBootstrapPlanEncodeError> for KernelElfBuildError {
     fn from(error: KernelBootstrapPlanEncodeError) -> Self {
         Self::Plan(error)
+    }
+}
+
+impl From<ElfPageTemplateError> for KernelElfBuildError {
+    fn from(error: ElfPageTemplateError) -> Self {
+        match error {
+            ElfPageTemplateError::MalformedElf => Self::MalformedElf,
+            ElfPageTemplateError::WrongFormat => Self::WrongFormat,
+            ElfPageTemplateError::FixedAddressImage => Self::FixedAddressImage,
+            ElfPageTemplateError::UnsupportedArchitecture => Self::UnsupportedArchitecture,
+            ElfPageTemplateError::UnsupportedElfFlags => Self::UnsupportedElfFlags,
+            ElfPageTemplateError::RuntimeRelocation => Self::RuntimeRelocation,
+            ElfPageTemplateError::DynamicImport => Self::DynamicImport,
+            ElfPageTemplateError::UnsupportedProgramHeader => Self::UnsupportedProgramHeader,
+            ElfPageTemplateError::InvalidSegment => Self::InvalidSegment,
+            ElfPageTemplateError::SegmentOverlap => Self::SegmentOverlap,
+            ElfPageTemplateError::InvalidEntry => Self::InvalidEntry,
+            ElfPageTemplateError::SizeOverflow => Self::SizeOverflow,
+        }
     }
 }
 
@@ -77,41 +91,9 @@ pub fn build_kernel_elf_artifact(
         return Err(KernelElfBuildError::InvalidPolicy);
     }
 
-    let file = object::File::parse(elf).map_err(|_| KernelElfBuildError::MalformedElf)?;
-    if file.format() != BinaryFormat::Elf || !file.is_little_endian() || !file.is_64() {
-        return Err(KernelElfBuildError::WrongFormat);
-    }
-    if file.kind() != ObjectKind::Dynamic {
-        return Err(KernelElfBuildError::FixedAddressImage);
-    }
-    if file.architecture() != Architecture::Riscv64 {
-        return Err(KernelElfBuildError::UnsupportedArchitecture);
-    }
-    match file.flags() {
-        FileFlags::Elf {
-            os_abi,
-            abi_version,
-            e_flags,
-        } if os_abi == 0 && abi_version == 0 && e_flags == EXPECTED_RISCV_FLAGS => {}
-        _ => return Err(KernelElfBuildError::UnsupportedElfFlags),
-    }
-    if file
-        .dynamic_relocations()
-        .is_some_and(|mut relocations| relocations.next().is_some())
-        || file
-            .sections()
-            .any(|section| section.relocations().next().is_some())
-    {
-        return Err(KernelElfBuildError::RuntimeRelocation);
-    }
-    if !file
-        .imports()
-        .map_err(|_| KernelElfBuildError::MalformedElf)?
-        .is_empty()
-    {
-        return Err(KernelElfBuildError::DynamicImport);
-    }
-    let required_stack_bytes = unique_absolute_symbol(&file, MIN_STACK_SYMBOL)
+    let template = build_rv64_pic_page_template(elf, Some(MIN_STACK_SYMBOL))?;
+    let required_stack_bytes = template
+        .required_absolute_symbol
         .ok_or(KernelElfBuildError::InvalidStackRequirement)?;
     if required_stack_bytes < KERNEL_PAGE_BYTES
         || required_stack_bytes % KERNEL_PAGE_BYTES != 0
@@ -120,123 +102,30 @@ pub fn build_kernel_elf_artifact(
         return Err(KernelElfBuildError::InvalidStackRequirement);
     }
 
-    let mut image = Vec::new();
-    let mut mappings = Vec::new();
-    let mut previous_end = 0u64;
-    let mut saw_first = false;
-    let mut entry_mapping_index = None;
-    let entry = file.entry();
-
-    for segment in file.segments() {
-        let SegmentFlags::Elf { p_flags } = segment.flags() else {
-            return Err(KernelElfBuildError::InvalidSegment);
-        };
-        if p_flags & !KNOWN_P_FLAGS != 0
-            || p_flags & PF_R == 0
-            || p_flags & (PF_W | PF_X) == PF_W | PF_X
-            || segment.size() == 0
-            || segment.align() < KERNEL_PAGE_BYTES
-            || !segment.align().is_power_of_two()
-        {
-            return Err(KernelElfBuildError::InvalidSegment);
-        }
-        let (file_offset, file_bytes) = segment.file_range();
-        if file_offset % segment.align() != segment.address() % segment.align()
-            || file_bytes > segment.size()
-        {
-            return Err(KernelElfBuildError::InvalidSegment);
-        }
-        let mapping_start = align_down(segment.address(), KERNEL_PAGE_BYTES);
-        let segment_end = segment
-            .address()
-            .checked_add(segment.size())
-            .ok_or(KernelElfBuildError::SizeOverflow)?;
-        let mapping_end =
-            align_up(segment_end, KERNEL_PAGE_BYTES).ok_or(KernelElfBuildError::SizeOverflow)?;
-        if !saw_first {
-            if mapping_start != 0 {
-                return Err(KernelElfBuildError::FixedAddressImage);
-            }
-            saw_first = true;
-        } else if mapping_start < previous_end {
-            return Err(KernelElfBuildError::SegmentOverlap);
-        }
-        previous_end = mapping_end;
-        if mapping_start % segment.align() != 0 {
-            return Err(KernelElfBuildError::InvalidSegment);
-        }
-        let memory_bytes = mapping_end
-            .checked_sub(mapping_start)
-            .ok_or(KernelElfBuildError::SizeOverflow)?;
-        let write = p_flags & PF_W != 0;
-        let execute = p_flags & PF_X != 0;
-        let data = segment
-            .data()
-            .map_err(|_| KernelElfBuildError::MalformedElf)?;
-        if data.len() as u64 != file_bytes {
-            return Err(KernelElfBuildError::MalformedElf);
-        }
-
-        let (kind, source_offset, source_bytes) = if data.is_empty() {
-            if !write {
-                return Err(KernelElfBuildError::InvalidSegment);
-            }
-            (KernelBootstrapMappingKind::ZeroedPrivate, 0, 0)
-        } else {
-            let source_offset =
-                u64::try_from(image.len()).map_err(|_| KernelElfBuildError::SizeOverflow)?;
-            let memory_len =
-                usize::try_from(memory_bytes).map_err(|_| KernelElfBuildError::SizeOverflow)?;
-            let mut page_template = vec![0u8; memory_len];
-            let in_page = usize::try_from(segment.address() - mapping_start)
-                .map_err(|_| KernelElfBuildError::SizeOverflow)?;
-            let copy_end = in_page
-                .checked_add(data.len())
-                .ok_or(KernelElfBuildError::SizeOverflow)?;
-            if copy_end > page_template.len() {
-                return Err(KernelElfBuildError::InvalidSegment);
-            }
-            page_template[in_page..copy_end].copy_from_slice(data);
-            image.extend_from_slice(&page_template);
-            (
-                if write {
-                    KernelBootstrapMappingKind::PrivateImage
-                } else {
-                    KernelBootstrapMappingKind::SealedImage
-                },
-                source_offset,
-                memory_bytes,
-            )
-        };
-
-        let mapping_index = mappings.len();
-        if entry >= segment.address()
-            && entry < segment_end
-            && execute
-            && entry_mapping_index.replace(mapping_index).is_some()
-        {
-            return Err(KernelElfBuildError::InvalidEntry);
-        }
-        mappings.push(KernelBootstrapMappingSpec {
-            kind,
-            read: true,
-            write,
-            execute,
+    let mut mappings: Vec<_> = template
+        .mappings
+        .iter()
+        .map(|mapping| KernelBootstrapMappingSpec {
+            kind: if mapping.source_bytes == 0 {
+                KernelBootstrapMappingKind::ZeroedPrivate
+            } else if mapping.write {
+                KernelBootstrapMappingKind::PrivateImage
+            } else {
+                KernelBootstrapMappingKind::SealedImage
+            },
+            read: mapping.read,
+            write: mapping.write,
+            execute: mapping.execute,
             placement_group: 0,
-            relative_offset: mapping_start,
-            memory_bytes,
-            alignment: segment.align(),
-            source_offset,
-            source_bytes,
+            relative_offset: mapping.relative_offset,
+            memory_bytes: mapping.memory_bytes,
+            alignment: mapping.alignment,
+            source_offset: mapping.source_offset,
+            source_bytes: mapping.source_bytes,
             guard_low_bytes: 0,
             guard_high_bytes: 0,
-        });
-    }
-
-    let entry_mapping_index = entry_mapping_index.ok_or(KernelElfBuildError::InvalidEntry)?;
-    let entry_offset = entry
-        .checked_sub(mappings[entry_mapping_index].relative_offset)
-        .ok_or(KernelElfBuildError::InvalidEntry)?;
+        })
+        .collect();
     let stack_mapping_index = mappings.len();
     mappings.push(KernelBootstrapMappingSpec {
         kind: KernelBootstrapMappingKind::BootstrapStack,
@@ -268,8 +157,8 @@ pub fn build_kernel_elf_artifact(
         guard_high_bytes: 0,
     });
     if mappings.len() > KERNEL_BOOTSTRAP_MAX_MAPPINGS as usize
-        || image.is_empty()
-        || image.len() as u64 % KERNEL_PAGE_BYTES != 0
+        || template.image.is_empty()
+        || template.image.len() as u64 % KERNEL_PAGE_BYTES != 0
     {
         return Err(KernelElfBuildError::InvalidPolicy);
     }
@@ -277,10 +166,10 @@ pub fn build_kernel_elf_artifact(
     let kernel_revision_digest = kernel_revision_digest(elf, policy);
     let plan = encode_kernel_bootstrap_plan(&KernelBootstrapPlanSpec {
         kernel_image_bytes_object: policy.kernel_image_bytes_object,
-        entry_mapping_index: entry_mapping_index as u32,
+        entry_mapping_index: template.entry_mapping_index as u32,
         stack_mapping_index: stack_mapping_index as u32,
         page_table_mapping_index: page_table_mapping_index as u32,
-        entry_offset,
+        entry_offset: template.entry_offset,
         initial_sp_top_offset: policy.stack_bytes,
         kernel_revision_digest,
         mappings,
@@ -288,11 +177,15 @@ pub fn build_kernel_elf_artifact(
     let view = KernelBootstrapPlanView::parse(&plan).map_err(|error| {
         KernelElfBuildError::Plan(KernelBootstrapPlanEncodeError::Decode(error))
     })?;
-    view.validate_image_object(policy.kernel_image_bytes_object, image.len() as u64)
-        .map_err(|error| {
-            KernelElfBuildError::Plan(KernelBootstrapPlanEncodeError::Decode(error))
-        })?;
-    Ok(KernelElfArtifact { plan, image })
+    view.validate_image_object(
+        policy.kernel_image_bytes_object,
+        template.image.len() as u64,
+    )
+    .map_err(|error| KernelElfBuildError::Plan(KernelBootstrapPlanEncodeError::Decode(error)))?;
+    Ok(KernelElfArtifact {
+        plan,
+        image: template.image,
+    })
 }
 
 fn kernel_revision_digest(elf: &[u8], policy: KernelElfBuildPolicy) -> [u8; 32] {
@@ -304,38 +197,10 @@ fn kernel_revision_digest(elf: &[u8], policy: KernelElfBuildPolicy) -> [u8; 32] 
     *hasher.finalize().as_bytes()
 }
 
-fn unique_absolute_symbol(file: &object::File<'_>, name: &[u8]) -> Option<u64> {
-    let mut value = None;
-    for symbol in file.symbols() {
-        if symbol.name_bytes().ok()? != name {
-            continue;
-        }
-        if value.is_some()
-            || symbol.section() != SymbolSection::Absolute
-            || !symbol.is_global()
-            || symbol.address() == 0
-        {
-            return None;
-        }
-        value = Some(symbol.address());
-    }
-    value
-}
-
-const fn align_down(value: u64, alignment: u64) -> u64 {
-    value & !(alignment - 1)
-}
-
-const fn align_up(value: u64, alignment: u64) -> Option<u64> {
-    match value.checked_add(alignment - 1) {
-        Some(end) => Some(align_down(end, alignment)),
-        None => None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::elf_page_template::{EXPECTED_RISCV_FLAGS, PF_R, PF_W, PF_X};
 
     const ELF_HEADER_BYTES: usize = 64;
     const PROGRAM_HEADER_BYTES: usize = 56;
@@ -447,6 +312,13 @@ mod tests {
         assert_eq!(
             build_kernel_elf_artifact(&alias, policy()).unwrap_err(),
             KernelElfBuildError::SegmentOverlap
+        );
+
+        let mut dynamic = fixture_elf();
+        put_u32(&mut dynamic, ELF_HEADER_BYTES + 2 * PROGRAM_HEADER_BYTES, 2);
+        assert_eq!(
+            build_kernel_elf_artifact(&dynamic, policy()).unwrap_err(),
+            KernelElfBuildError::UnsupportedProgramHeader
         );
 
         let mut undersized = policy();

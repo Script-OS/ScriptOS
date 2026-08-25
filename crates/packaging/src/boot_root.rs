@@ -208,7 +208,10 @@ fn put_u64(bytes: &mut [u8], offset: usize, value: u64) {
 mod tests {
     use super::*;
     use shared::{
-        boot_root::{BootHandleSourceKind, NO_MAPPING_INDEX, NO_ROOT_INDEX, ROOT_PAGE_BYTES},
+        boot_root::{
+            BootHandleSourceKind, NO_MAPPING_INDEX, NO_ROOT_INDEX, ROOT_LOADER_POLICY_REVISION,
+            ROOT_PAGE_BYTES, ROOT_STARTUP_ABI_REVISION,
+        },
         kernel_abi::KERNEL_ABI_REVISION,
     };
 
@@ -216,8 +219,8 @@ mod tests {
         RootImagePlanSpec {
             kernel_abi_revision: KERNEL_ABI_REVISION,
             trap_abi_class: TrapAbiClass::ScriptOsNative,
-            startup_abi_revision: 1,
-            loader_policy_revision: 1,
+            startup_abi_revision: ROOT_STARTUP_ABI_REVISION,
+            loader_policy_revision: ROOT_LOADER_POLICY_REVISION,
             root_image_bytes_object: 3,
             entry_mapping_index: 0,
             stack_mapping_index: 1,

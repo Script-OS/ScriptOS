@@ -1300,6 +1300,17 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   绕过。writer只序列化调用方已决定的role/workspace/package/grant事实，不选择BootServiceSet、不签名、
   不把测试fixture铸成authority。真实Native root ELF-to-page-template producer、C3 SYSTEM service artifacts、
   exact `BootRootPolicy`与最终signed bundle仍未完成。
+- **Progress（2026-08-26，closed-world Native root ELF producer）**：`packaging`已把formal kernel
+  与BootServiceSet root共同的RV64 `ET_DYN` admission/page-template算法收敛为单一无authority
+  host模块，统一拒绝fixed-address、runtime relocation/import、W+X、page alias及当前loader policy
+  未定义的program header；LLD为无import PIE生成的只读metadata-only `PT_DYNAMIC`只接受exact
+  无运行期行为tag集合。新增root producer从已选择的package digest、image object index与有界
+  stack policy生成`RootImagePlan + RootImageBytes`，固定当前Kernel/Trap/Startup/Loader revisions、
+  canonical source packing、独立双guard stack group与无TLS形态，并经shared decoder回读；root还要求
+  exact non-executable `PT_GNU_STACK`。ABI预留只保留数值域/zero语义/revision入口，当前未知tag/header
+  仍fail closed，不产生占位对象。该producer不选择root roster/workspace/grants、不签名，也尚未提供
+  ScriptOS root custom target/真实SYSTEM service ELF；C3 `BootRootPolicy`、完整root artifacts与signed
+  `BootBundleSpec`仍是后续闭环。
 - **Progress（2026-08-24，root-plan pre-schema audit）**：持久 root 子格式落盘前发现并
   收口两个实现阻塞：BootServiceSet root 的执行主体必须是 typed
   `BootRoot(local BootGenerationId, RootRoleId)`，不能借保留 UserId；PM/MM 的初始 seal

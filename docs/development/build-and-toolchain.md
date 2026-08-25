@@ -19,6 +19,12 @@
   kernel ELF用于链接/审计，再由bundle builder消除runtime relocation并输出canonical、page-complete
   `KernelImageBytes + KernelBootstrapPlan`。HiveBase不解析ELF。该工件不能复用旧固定
   `0x85000000` linker/flat binary，也不能与legacy QEMU binary合成一个runtime-selectable image。
+- BootServiceSet root 同样先由正式 ScriptOS Native RV64 target 生成PIE，再由host-only root
+  producer变成canonical `RootImagePlan + RootImageBytes`。kernel与root共用ELF load-segment安全校验，
+  但root另受当前Startup/Loader revision、non-executable stack与root mapping ceiling约束；这个步骤
+  只物化调用方已经选定的package/image/stack事实，不选择SYSTEM root roster、workspace、grant或
+  签名。当前仓库尚未提供可作为production BootServiceSet的root custom target和服务ELF，旧
+  `sos-services` fixed-address/legacy ABI工件不得冒充该输入。
 - `crates/boot/run.sh` 是当前 POC 的 QEMU 装配/运行入口，不是目标 boot authority。正式
   cutover 后，boot image、Package Store、AssemblyRevision 和 StartCommit 必须取代其中的
   QEMU loader、固定地址和模式字节装配。

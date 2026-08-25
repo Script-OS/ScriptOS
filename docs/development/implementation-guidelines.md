@@ -81,6 +81,13 @@ binary 根据 runtime flag 进入另一条安全语义。
 wire struct 必须有单一生成源、固定 endian/size/alignment/reserved-bit 规则以及
 host/cross layout tests。Rust/C/assembly 不能各自手写一份“相同”常量。
 
+ABI 可以为可预见的类别扩展预留数值区间、must-be-zero 字段和 revision 入口，但“预留”在
+当前 revision 中始终表示 **无语义且必须拒绝/为零**。不得为了看起来可扩展而提前创建空
+HandleType、占位 capability、无 owner descriptor 或 generic extension map；未来启用任一预留位
+必须先固定新 revision、唯一 schema/owner、映射与 digest 规则，并补齐 unknown/reserved
+fail-closed 测试。同一 revision 内不能把旧保留值重新解释成新行为，也不为旧 revision 增加
+兼容协商或 fallback。
+
 ## 5. 内存、装载与地址随机化
 
 - 所有用户映射由 SYSTEM MM 的 per-AddressSpace VirtualLayoutRegistry 分配和登记；

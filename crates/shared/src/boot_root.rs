@@ -14,6 +14,10 @@ pub const ROOT_IMAGE_FLAG_WIRED_ONLY: u32 = 1;
 pub const MAX_ROOT_IMAGE_MAPPINGS: usize = 8;
 pub const ROOT_PAGE_BYTES: u64 = 4096;
 pub const NO_MAPPING_INDEX: u32 = u32::MAX;
+/// Exact StartupBlock contract accepted by BootServiceSet root plan v1.
+pub const ROOT_STARTUP_ABI_REVISION: u16 = 1;
+/// Exact offline ELF-to-page-template policy accepted by BootServiceSet root plan v1.
+pub const ROOT_LOADER_POLICY_REVISION: u32 = 1;
 
 pub const BOOT_EXECUTION_CONTEXT_MAGIC: [u8; 8] = *b"SOSXCTX1";
 pub const BOOT_EXECUTION_CONTEXT_VERSION: u16 = 1;
@@ -790,8 +794,8 @@ mod tests {
         put_u16(&mut bytes, 18, ExecutionClass::NativeRv64Integer as u16);
         put_u32(&mut bytes, 20, 1);
         put_u16(&mut bytes, 24, TrapAbiClass::ScriptOsNative as u16);
-        put_u16(&mut bytes, 26, 1);
-        put_u32(&mut bytes, 28, 1);
+        put_u16(&mut bytes, 26, ROOT_STARTUP_ABI_REVISION);
+        put_u32(&mut bytes, 28, ROOT_LOADER_POLICY_REVISION);
         put_u32(&mut bytes, 32, 2);
         put_u32(&mut bytes, 36, 3);
         put_u32(&mut bytes, 40, 0);

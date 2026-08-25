@@ -5,11 +5,13 @@
 
 pub mod boot_bundle;
 pub mod boot_root;
+mod elf_page_template;
 pub mod kernel_bootstrap;
 pub mod kernel_elf;
 #[path = "../../../machines/qemu-virt-m1-c3.rs"]
 pub mod qemu_virt_m1_c3;
 pub mod raw_image;
+pub mod root_elf;
 
 #[cfg(test)]
 mod tests {

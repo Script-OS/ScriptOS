@@ -633,7 +633,7 @@ mod tests {
             INITIAL_HANDLE_PLAN_HEADER_BYTES, INITIAL_HANDLE_PLAN_MAGIC,
             INITIAL_HANDLE_PLAN_VERSION, INITIAL_HANDLE_RECORD_BYTES, ROOT_IMAGE_FLAG_WIRED_ONLY,
             ROOT_IMAGE_MAPPING_BYTES, ROOT_IMAGE_PLAN_HEADER_BYTES, ROOT_IMAGE_PLAN_MAGIC,
-            ROOT_IMAGE_PLAN_VERSION,
+            ROOT_IMAGE_PLAN_VERSION, ROOT_LOADER_POLICY_REVISION, ROOT_STARTUP_ABI_REVISION,
         },
         kernel_abi::{ExecutionClass, TrapAbiClass, KERNEL_ABI_REVISION},
     };
@@ -949,8 +949,8 @@ mod tests {
         put_u16(&mut bytes, 18, ExecutionClass::NativeRv64Integer as u16);
         put_u32(&mut bytes, 20, KERNEL_ABI_REVISION);
         put_u16(&mut bytes, 24, TrapAbiClass::ScriptOsNative as u16);
-        put_u16(&mut bytes, 26, 1);
-        put_u32(&mut bytes, 28, 1);
+        put_u16(&mut bytes, 26, ROOT_STARTUP_ABI_REVISION);
+        put_u32(&mut bytes, 28, ROOT_LOADER_POLICY_REVISION);
         put_u32(&mut bytes, 32, 3);
         put_u32(&mut bytes, 36, 0);
         put_u32(&mut bytes, 40, 0);
