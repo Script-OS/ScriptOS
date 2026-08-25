@@ -217,6 +217,14 @@ HiveBase 不从 `generation_sequence`、bundle digest 或自己的 boot attempt 
 digest、machine policy/resource digest 与 immutable inventory digest。成功只推进
 `Discovered -> Bound`，不关闭 source、不开放 driver，也不允许第二 generation 重绑。
 
+`InventoryBoundReceipt.binding_digest` 的 canonical 算法固定为
+`BLAKE3-256("ScriptOS InventoryBound v1\0" || fields)`，其中 `fields` 按下列顺序无 padding
+连接：local generation、boot attempt、physical slot generation、source lease epoch 四个
+little-endian `u64`，随后 bundle/machine-policy/block-resource/inventory 四个 32-byte digest，
+最后 resource operation floor 与 inventory transition sequence 两个 little-endian `u64`。
+该算法位于 shared authority-free handoff contract，HiveBase 与 SoS 必须各自从已持有的事实重算；
+digest 相等只证明编码一致，不授予 inventory 或 source authority。
+
 `CommitMaterialized` 只接受 SoS ledger 在 `SourceReleasePending` 恢复出的 exact resident request。
 HiveBase 必须在任何 mutation 前联合预检 source lease、`Bound` receipt、root-set digest、protected
 ranges、FrameLedger owner/accounting、resource classifications 与 operation-id floor；随后在同一
