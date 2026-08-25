@@ -511,6 +511,7 @@ pub(crate) struct BootRootStartPlan {
     expected_context: BoundExecutionContext,
     expected_lifecycle_epoch: LifecycleEpoch,
     expected_initial_layout_seal_digest: [u8; 32],
+    expected_initial_handle_table: HandleTableSnapshotId,
     permit_wait_source: Option<WaitSourceId>,
 }
 
@@ -567,8 +568,56 @@ pub(crate) struct PreparedBootMmReady {
 }
 
 impl BootRootStartPlan {
+    pub(crate) const fn generation(self) -> BootGenerationId {
+        self.generation
+    }
+
+    pub(crate) const fn process(self) -> ObjectRef {
+        self.expected_process
+    }
+
+    pub(crate) const fn thread(self) -> ObjectRef {
+        self.expected_thread
+    }
+
     pub(crate) const fn permit(self) -> ObjectRef {
         self.expected_permit
+    }
+
+    pub(crate) const fn role(self) -> RootRoleId {
+        self.expected_role
+    }
+
+    pub(crate) const fn address_space(self) -> AddressSpaceId {
+        self.expected_address_space
+    }
+
+    pub(crate) const fn context(self) -> BoundExecutionContext {
+        self.expected_context
+    }
+
+    pub(crate) const fn lifecycle_epoch(self) -> LifecycleEpoch {
+        self.expected_lifecycle_epoch
+    }
+
+    pub(crate) const fn initial_layout_seal_digest(self) -> [u8; 32] {
+        self.expected_initial_layout_seal_digest
+    }
+
+    pub(crate) const fn initial_handle_table(self) -> HandleTableSnapshotId {
+        self.expected_initial_handle_table
+    }
+}
+
+impl PreparedBootPmStart {
+    pub(crate) const fn root_start(&self) -> BootRootStartPlan {
+        self.root_start
+    }
+}
+
+impl PreparedBootRootStart {
+    pub(crate) const fn root_start(&self) -> BootRootStartPlan {
+        self.root_start
     }
 }
 
@@ -2317,6 +2366,7 @@ impl BootGenerationLedger {
             expected_context: root.expected_context,
             expected_lifecycle_epoch: root.prepared_lifecycle_epoch,
             expected_initial_layout_seal_digest: root.final_layout_digest,
+            expected_initial_handle_table: root.initial_handle_table,
             permit_wait_source,
         })
     }

@@ -3019,7 +3019,12 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
             let lifecycle_plan = {
                 let router = BootObjectRouter::new(endpoints, handoff, machine_facets);
                 lifecycle
-                    .preflight_boot_start_commit(pm_draft, None, pm_table, &router, now)
+                    .preflight_boot_start_commit_from_ledger(
+                        ledger_plan.root_start(),
+                        None,
+                        &router,
+                        now,
+                    )
                     .map_err(BootMaterializerError::AuthorityRejected)?
             };
 
@@ -3215,10 +3220,9 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
             let lifecycle_plan = {
                 let router = BootObjectRouter::new(endpoints, handoff, machine_facets);
                 lifecycle
-                    .preflight_boot_start_commit(
-                        mm_draft,
+                    .preflight_boot_start_commit_from_ledger(
+                        ledger_plan.root_start(),
                         Some(pm_draft.process()),
-                        mm_table,
                         &router,
                         now,
                     )

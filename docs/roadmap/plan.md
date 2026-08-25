@@ -1444,6 +1444,15 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   `OperationDenied`，只允许 crate-private boot preflight/commit 进入后续唯一 production composite；
   不以 generic dispatcher 作为 C3 之前的桥。host test 固定拒绝后 caller handle、目标 draft/table
   逐字不变。Consumed 幂等观察与 post-commit observation close 不重演 generation mutation。
+- **Progress（2026-08-27，post-MM root start identity）**：审计发现 PM/MM StartCommit composite
+  仍从 `BootRootMaterializer` 的 move-only draft 取身份，而 MM Ready 联合提交按 D115 必须永久
+  retire 并清空该 journal；若照此延伸，其余 root 将没有合法启动见证。当前先完成第一段收口：
+  `BootRootStartPlan` 增加 resident receipt 已固定的 exact InitialHandleTable snapshot，PM/MM lifecycle
+  preflight 改由 ledger plan 驱动，并逐字段重查 Process/Thread/StartPermit/LaunchAuthority/
+  AddressSpace/context/role/lifecycle/layout seal/table；materializer 不再是 StartCommit identity authority。
+  下一原子切片必须让 post-MM composite 从 exact BootStaged table 与 Endpoint/publication-permit/
+  machine-facet authorities 自描述地形成 auxiliary plans，随后才接 production trap；不得延寿
+  materializer journal或新增用户可见 BootControl handle。
 - **Progress（2026-08-24，generation ledger mechanism）**：新增 typed
   `BootBundleSourceLeaseReceipt` 与单 generation `BootGenerationLedger`。materialization source
   已改为 non-Clone owned borrow，authenticity/source receipt 必须 exact attempt/slot/length/digest

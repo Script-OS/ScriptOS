@@ -38,6 +38,7 @@
 
 use core::mem::MaybeUninit;
 
+use crate::boot_generation_ledger::BootRootStartPlan;
 use crate::capability::{
     commit_abort_initial_handles, commit_boot_initial_handles, dispatch_cap_invoke,
     for_each_staged_grant, map_grant_use_error, pin_boot_staged_start_permits,
@@ -2992,6 +2993,111 @@ impl<
         Ok(())
     }
 
+    fn boot_launch_draft_from_ledger(
+        &self,
+        root: BootRootStartPlan,
+    ) -> Result<BootRootLaunchDraft, KernelStatus> {
+        let process = root.process();
+        let thread = root.thread();
+        let permit = root.permit();
+        if process.kind != HandleType::Process
+            || thread.kind != HandleType::Thread
+            || permit.kind != HandleType::StartPermit
+            || process.generation == 0
+            || thread.generation == 0
+            || permit.generation == 0
+            || root.context().process != process
+            || root.initial_handle_table().bytes() == [0; 32]
+            || root.initial_layout_seal_digest() == [0; 32]
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let process_slot = self.locate_process(process)?;
+        let permit_slot = self
+            .locate_permit(permit)
+            .map_err(map_permit_locate_error)?;
+        let (found_thread, found_address_space, found_context) = match self.processes[process_slot]
+        {
+            ProcessSlot::Prepared {
+                generation,
+                lifecycle_epoch,
+                image,
+                permit: Some(found_permit),
+            } if generation == process.generation
+                && lifecycle_epoch == root.lifecycle_epoch()
+                && found_permit == permit =>
+            {
+                (image.thread, image.address_space, image.context)
+            }
+            _ => return Err(KernelStatus::StalePermit),
+        };
+        if found_thread != thread
+            || found_address_space != root.address_space()
+            || found_context.subject != root.context().subject
+            || found_context.workspace != root.context().workspace
+            || found_context.package_instance != root.context().package_instance
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let (authority, launch, thread_plan) = match self.permits[permit_slot] {
+            PermitSlot::Prepared {
+                generation,
+                issuer: PermitIssuer::BootServiceSet { generation: boot },
+                launch,
+                process: found_process,
+                lifecycle_epoch,
+                authority,
+                plan,
+                address_space,
+                ..
+            } if generation == permit.generation
+                && boot == root.generation()
+                && found_process == process
+                && lifecycle_epoch == root.lifecycle_epoch()
+                && address_space == root.address_space() =>
+            {
+                (authority, launch, plan)
+            }
+            _ => return Err(KernelStatus::StalePermit),
+        };
+        if thread_plan.layout_seal_digest != root.initial_layout_seal_digest() {
+            return Err(KernelStatus::StalePermit);
+        }
+        let authority_slot = self.locate_launch_authority(authority)?;
+        if !matches!(
+            self.authorities[authority_slot],
+            LaunchAuthoritySlot::Occupied {
+                generation,
+                scope: LaunchAuthorityScope {
+                    issuer: IssuerClass::BootServiceSet,
+                    subject: ExecutionSubject::BootRoot { generation: boot, role },
+                    ..
+                },
+                ..
+            } if generation == authority.generation
+                && boot == root.generation()
+                && role == root.role()
+        ) {
+            return Err(KernelStatus::StalePermit);
+        }
+        let draft = BootRootLaunchDraft {
+            process_slot,
+            permit_slot,
+            process,
+            thread,
+            permit,
+            authority,
+            address_space: root.address_space(),
+            boot_generation: root.generation(),
+            role: root.role(),
+            lifecycle_epoch: root.lifecycle_epoch(),
+            launch,
+            context: root.context(),
+        };
+        self.validate_boot_launch_draft(&draft)?;
+        Ok(draft)
+    }
+
     fn boot_process_revocation(
         &self,
         process: ObjectRef,
@@ -5918,6 +6024,27 @@ impl<
             initial_handle_table: expected_initial_table,
             published_permit_count,
         })
+    }
+
+    /// Rehydrate the short-lived lifecycle witness from the exact resident root identity already
+    /// sealed in the BootGeneration ledger. The ledger plan is admission evidence, not launch
+    /// authority: every field is rechecked against the current Process/Permit/AddressSpace slots
+    /// before the ordinary boot preflight is allowed to inspect or publish the target table.
+    pub(crate) fn preflight_boot_start_commit_from_ledger<O: ObjectAccess>(
+        &mut self,
+        root: BootRootStartPlan,
+        coordinator: Option<ObjectRef>,
+        objects: &O,
+        now: Deadline,
+    ) -> Result<PreparedBootStartCommit, KernelStatus> {
+        let draft = self.boot_launch_draft_from_ledger(root)?;
+        self.preflight_boot_start_commit(
+            &draft,
+            coordinator,
+            root.initial_handle_table(),
+            objects,
+            now,
+        )
     }
 
     /// [`Self::preflight_boot_start_commit`] 后的唯一不可失败提交。auxiliary closure

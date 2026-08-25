@@ -483,6 +483,13 @@ typed shadow view及其 initialized-prefix 计数，再把 phase 置为 Retired�
 PTE、resident attachment、Live Process/Thread 或已发布 Endpoint；这些机制真值继续由各自 kernel
 authority 管理。其目的只是保证 MM registry 不会和 kernel 中另一份可解释策略的副本并存。
 
+`Retired` 清除 lifecycle-draft shadow 不会转移或取消尚未启动 root 的启动权：resident closure 时
+已经由 BootGeneration ledger 持久固定 exact root lifecycle identity 与 InitialHandleTable snapshot，
+后续只派生一次调用期 plan，lifecycle 仍以自身 slot 真值复核。Endpoint publication permit 与
+machine-facet Prepared state 也仍由各自 producer authority 持有；materializer journal 只服务
+构造/rollback，不能为了后续 root 启动而越过 MM handoff 继续存活。由此 MM 接管内存 registry 与
+BootServiceSet 后续启动编排彼此正交，不形成第二个内存 owner。
+
 任何 preflight/import 失败都保持 MM not Ready，并且 materializer 仍是唯一 owner；它可以按
 boot policy 整体 rollback 或使 generation unhealthy，不能部分重试某个已转移 object。提交
 点之后禁止 materializer 查询、分配、释放或重新导出任何对象；SYSTEM MM 接收

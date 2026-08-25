@@ -1065,6 +1065,23 @@ SYSTEM MM 先把 immutable handoff snapshot 导入自身尚不可发现的 stagi
 因此 syscall commit 后即使结果尚未被用户态观察也不存在“Ready 但无 registry”的窗口；M1
 中 MM 在提交后死亡会直接使 generation unhealthy，不尝试从 kernel shadow registry 恢复。
 
+materializer 退役不得同时销毁其余尚未启动 root 的唯一启动身份。这里不新增常驻
+`BootControl` authority，也不把 lifecycle draft 复制进 SYSTEM MM：source 仍受保护时形成的
+`BootRootMaterializationReceipt` 已经把 exact Process/Thread/AddressSpace/LaunchAuthority/
+StartPermit、prepared LifecycleEpoch、BoundExecutionContext、InitialLayoutSeal digest 与非零
+InitialHandleTable snapshot 固定在 `BootGenerationLedger`。每次 StartCommit admission 由 ledger
+从该 receipt 派生短生命 root-start plan；lifecycle 随后必须把 plan 的每个身份重新绑定到当前
+slot、BootServiceSet issuer/role、permit plan 与 table snapshot，任何漂移都在 mutation 前
+`StalePermit`。该 plan 只证明“本代允许尝试启动哪个既存 draft”，不创建对象、不授予映射或
+进程发布权。
+
+同理，materializer 的 endpoint/machine-facet journal 只是全代构造与逆序 rollback storage，不能
+成为 MM Ready 后 StartCommit 的 lookup authority。长期 Prepared producer 状态分别留在
+`PublicationPermitArena`、EndpointAuthority 与 BootMachineFacetAuthority；运行期 composite 必须
+从 exact target `BootStaged` table 枚举对象，再与这些 producer authority 做唯一匹配并联合
+preflight/commit。完成该接线前，非 PM/MM boot permit 保持 fail closed；禁止为可达性保留
+materializer shadow journal、恢复 raw root index 参数或增加用户可见 BootControl handle。
+
 M1 的 production primitive 必须把这条边界表达成 kernel-private
 `BootMemoryImportGateway`，而不是增加一个可由 VU 构造或序列化的 ABI receipt/handle。
 gateway 的 prepared receipt 是实现关联的 move-only 类型：普通调用方既不知道其布局，也不能

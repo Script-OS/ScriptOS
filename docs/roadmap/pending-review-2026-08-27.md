@@ -324,3 +324,23 @@ lifecycle、BootGeneration ledger、wait 与 endpoint/machine/handoff producer �
 先完成所有 fallible preflight，再不可失败联合提交。router 未完成时保持拒绝，不增加 bridge、fallback
 或 issuer 可由调用方选择的 wire 字段。Consumed boot permit 的重复 commit 只是返回既有事实，
 post-commit Close 只释放 observation，不重演 generation mutation。
+
+## 20. materializer 退休后由 ledger receipt 续接启动身份
+
+直接定稿：MM Ready 的原子事务要求 `BootRootMaterializer` 永久退役并原地清空 object/mapping/
+resident/layout/initial-handle/lifecycle-draft shadow journal；但现有 PM/MM StartCommit composite 又从
+materializer 的 move-only `BootRootLaunchDraft` 取得身份。如果后续 root 照抄该路径，要么启动不可达，
+要么被迫让 materializer 在 MM 接管后继续存活，后者会破坏“MM 是唯一 registry owner”的安全不变量。
+
+不新增常驻 BootControl authority/HandleType。resident closure 已经把每个 root 的 exact Process、
+Thread、AddressSpace、LaunchAuthority、StartPermit、context、prepared LifecycleEpoch、layout seal 与
+InitialHandleTable snapshot 固定进 BootGeneration ledger receipt；ledger 由此派生短生命 root-start
+plan，lifecycle 再对自己的实时 slot/issuer/role/permit plan/table snapshot 全量复核。plan 只是 admission
+witness，不创建对象，也不拥有 lifecycle 或内存。
+
+producer 同样不能依赖 materializer journal 做长期 lookup。Endpoint publication permit、unpublished
+Endpoint 和 Prepared machine facet 本来就在各自 authority 中；下一切片从 lifecycle 已密封的 exact
+BootStaged table 枚举对象，与这些 authority 做唯一匹配后形成联合 auxiliary plan。materializer journal
+只负责 source-live 构造与逆序 rollback，MM handoff 后可以彻底销毁。PM/MM 已先切换到 ledger-driven
+lifecycle preflight；其余 root 在 self-describing producer composite 与 production router 完成以前继续
+fail closed，不加临时桥。
