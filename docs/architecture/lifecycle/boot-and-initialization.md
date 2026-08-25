@@ -12,7 +12,13 @@ formal boot 工件先在构建期消费 D125 唯一 canonical `MachineGeneration
 DTB、环境变量和测试 fixture 都不能提供或替换 trust roster/LBA/resource selector。启动期 DTB 与
 device config只用于独立复核该 exact policy。M1 production 默认只建立一个 normal workspace；
 SYSTEM boot workspace不计作第二个用户 workspace，旧 A/B workspace 仅是测试生成，不能进入下述
-启动状态机或默认 root 集。
+启动状态机或默认 root 集。SYSTEM workspace/vHart/VMID 由版本化 machine profile 固定派生，
+raw-slot orchestrator 不接收可替换的 workspace identity；测试需要多个 workspace 时只能由独立
+test generation 显式装配。
+
+QEMU M1 在 machine-local `WorkspaceResourceIdentity` 空间保留 slot 0/generation 1 给 SYSTEM boot
+workspace；该空间随 reboot 重建，slot 0 永不授予 normal workspace。assembler 后续创建的默认 normal
+workspace 是另一项显式事务，而不是 boot slot、SYSTEM identity 或测试 A/B 拓扑的派生结果。
 
 启动文件系统采用分阶段交接：
 

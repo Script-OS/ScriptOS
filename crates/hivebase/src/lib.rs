@@ -35,6 +35,8 @@ mod console;
 mod context;
 mod csr;
 mod device;
+#[cfg(target_arch = "riscv64")]
+mod formal_start;
 mod frame_ledger;
 mod frames;
 mod lifecycle;
@@ -42,11 +44,16 @@ mod mmu;
 mod mp;
 mod platform;
 mod ram;
+#[cfg(target_arch = "riscv64")]
+mod raw_boot;
 mod rpc;
 mod sched;
 mod system;
 mod trap;
 mod workspace;
+
+#[cfg(target_arch = "riscv64")]
+pub use formal_start::start_formal_with_dtb;
 
 use console::{halt, putdec, puthex, putstr};
 use context::{
@@ -127,20 +134,7 @@ pub fn start_with_dtb(dtb: usize) -> ! {
     // 按 1 字节流控停滞（动态 guest 轮转改变 guest 轮询时序后输入路径
     // 确定性卡死，W1 实测；机制见 console.rs uart_enable_fifo 注释）。
     console::uart_enable_fifo();
-    let inventory = match platform::discover_from_ptr(dtb) {
-        Ok(inventory) => inventory,
-        Err(_) => {
-            putstr("[hivebase] D121 platform inventory FAILED\n");
-            halt();
-        }
-    };
-    if ram::adopt(inventory).is_err()
-        || mp::adopt_inventory(inventory).is_err()
-        || device::adopt_inventory(inventory).is_err()
-    {
-        putstr("[hivebase] D121 platform consumer admission FAILED\n");
-        halt();
-    }
+    let inventory = discover_and_adopt_platform(dtb);
     alloc::init();
     // D121/PT-2：全部 enabled RAM range 进入唯一稀疏 host-frame ledger；旧 REGION_*
     // 分配器只是冻结运行时的适配器，不再定义物理内存边界。
@@ -198,6 +192,24 @@ pub fn start_with_dtb(dtb: usize) -> ! {
     }
     // scenario 内已 SBI shutdown；到达此处仅当 shutdown 意外返回。
     halt();
+}
+
+pub(crate) fn discover_and_adopt_platform(dtb: usize) -> &'static platform::PlatformInventory {
+    let inventory = match platform::discover_from_ptr(dtb) {
+        Ok(inventory) => inventory,
+        Err(_) => {
+            putstr("[hivebase] D121 platform inventory FAILED\n");
+            halt();
+        }
+    };
+    if ram::adopt(inventory).is_err()
+        || mp::adopt_inventory(inventory).is_err()
+        || device::adopt_inventory(inventory).is_err()
+    {
+        putstr("[hivebase] D121 platform consumer admission FAILED\n");
+        halt();
+    }
+    inventory
 }
 
 /// PT-3 冒烟：帧池取还复原 + scatter 叶回读。不占用 scenario 资源。

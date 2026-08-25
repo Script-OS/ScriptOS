@@ -61,7 +61,15 @@ env RUSTC="$RUSTC_BIN" "$CARGO_BIN" test \
 # 必须连同当前 SYSTEM MM consumer 独立证明可在正式 RV64 目标构建，不能只因
 # kernel host fixture 的 dev-dependency 编过就声称完成迁移。
 env RUSTC="$RUSTC_BIN" "$CARGO_BIN" check \
-    -p layout-core -p sos-services --lib --release --target "$TARGET"
+    -p hivebase -p layout-core -p sos-services --lib --release --target "$TARGET"
+
+if rg -n \
+    '\b(scenario|run_rotation|read_boot_mode|mode_normal|mode_clean)[[:space:]]*\(' \
+    crates/hivebase/src/formal_start.rs crates/hivebase/src/raw_boot.rs
+then
+    echo "formal raw boot path references the frozen legacy runtime" >&2
+    exit 1
+fi
 
 env \
     RUSTC="$RUSTC_BIN" \
@@ -93,6 +101,9 @@ expect_absolute_symbol 0000000000000018 SOS_HANDLE_GENERATION_BITS
 expect_absolute_symbol 0000000000000020 SOS_HANDLE_BOOT_MEMORY_HANDOFF
 
 rustfmt --edition 2021 --check \
+    crates/hivebase/src/formal_start.rs \
+    crates/hivebase/src/raw_boot.rs \
+    crates/hivebase/src/csr.rs \
     crates/layout-core/src/lib.rs \
     crates/shared/src/boot_root.rs \
     crates/shared/src/kernel_abi.rs \

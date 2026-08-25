@@ -44,6 +44,7 @@ define_csr_write!(write_hideleg, "hideleg");
 define_csr_read!(read_hvip, "hvip");
 define_csr_write!(write_hvip, "hvip");
 define_csr_write!(write_hcounteren, "hcounteren");
+define_csr_read!(read_time, "time");
 define_csr_read!(read_sstatus, "sstatus");
 define_csr_write!(write_sstatus, "sstatus");
 // D57（S2 preflight，2026-08-17）：stimecmp（Sstc 定时器比较寄存器）。

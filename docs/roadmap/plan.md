@@ -1220,9 +1220,20 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   frame；entry exact 设置 pc/sp/a0、零化其余寄存器与 VS CSR，写入带 VMID 的 Sv39x4 `hgatp` 后
   执行 `hfence.gvma`，并在首条指令前单向标记 Entered。新 trap entry 不使用 `GuestContext`、
   `CURRENT_GUESTS`、`HOST_FRAMES` 或 rotation code，只接受来自 exact workspace/root/decision hart
-  的 `scause=10 + SBH1 Exchange`，其他 trap 全部 fail closed。当前 production startup 尚未调用
-  raw-slot reader→materializer→composite owner→formal entry 这条链，formal SoS image 也尚未由
-  test BootGeneration 生成；因此本切片只是 C3 切换缝，不是运行时双 dispatcher 或可启动声明。
+  的 `scause=10 + SBH1 Exchange`，其他 trap 全部 fail closed。该切片提交时 production startup 尚未
+  调用 raw-slot reader→materializer→composite owner→formal entry；后述 decision-hart orchestration
+  已接通这条代码链，但 formal SoS image 仍未由 test BootGeneration 生成，因此仍不是运行时双
+  dispatcher 或可启动证据。
+- **Progress（2026-08-25，decision-hart raw boot orchestration）**：HiveBase 新增独立 formal
+  build入口与唯一 typed orchestrator；整次QEMU attempt共用deadline，严格执行双control恢复与header
+  认证、source预留、durable InFlight、selected payload分块读取/验证、request-aware quiesce、source
+  seal/lease、kernel materialization、private composite owner和record-derived entry。错误只触发现有
+  move-only backing/device/kernel owner的scrub/reclaim或quarantine，不伪造rollback receipt，也不进入
+  `GuestContext/scenario/run_rotation/read_boot_mode`。静态 formal gate与RISC-V/no_std cross build覆盖该
+  边界。SYSTEM boot workspace使用machine-local保留slot 0且不计作normal workspace；production默认
+  仍只由assembler建立一个normal workspace，A/B workspace只属测试。当前仍缺canonical manifest
+  compiler、同源raw image builder、signed formal SoS bundle与C3 QEMU generation，因此不能把“代码链
+  已串接”表述成raw production boot已验证。
 - **Progress（2026-08-24，root-plan pre-schema audit）**：持久 root 子格式落盘前发现并
   收口两个实现阻塞：BootServiceSet root 的执行主体必须是 typed
   `BootRoot(local BootGenerationId, RootRoleId)`，不能借保留 UserId；PM/MM 的初始 seal

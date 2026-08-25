@@ -62,6 +62,10 @@ const STACK_WINDOW_START: u64 = 0x6000_0000;
 const STACK_WINDOW_END: u64 = 0x7000_0000;
 const VS_TABLE_WINDOW_START: u64 = 0x7000_0000;
 const VS_TABLE_WINDOW_END: u64 = 0x7800_0000;
+const SYSTEM_BOOT_WORKSPACE_SLOT: u32 = 0;
+const SYSTEM_BOOT_WORKSPACE_GENERATION: u32 = 1;
+const SYSTEM_BOOT_VHART: u64 = 1;
+const SYSTEM_BOOT_VMID: u16 = 1;
 
 const PTE_V: usize = 1 << 0;
 const PTE_R: usize = 1 << 1;
@@ -134,27 +138,26 @@ pub(crate) struct KernelBootstrapMachineProfile {
 }
 
 impl KernelBootstrapMachineProfile {
-    pub(crate) fn qemu_virt_degraded(
+    /// Construct the one QEMU M1 SYSTEM boot profile. Workspace/vHart/VMID are profile facts,
+    /// never caller-selected aliases for a normal workspace.
+    pub(crate) fn qemu_virt_m1_system_boot(
         machine_policy_digest: [u8; 32],
-        workspace: WorkspaceResourceIdentity,
         decision_hart: u64,
-        decision_vhart: u64,
-        vmid: u16,
     ) -> Result<Self, KernelBootstrapMaterializationError> {
-        if digest_is_zero(&machine_policy_digest)
-            || workspace.generation() == 0
-            || decision_vhart == 0
-            || vmid == 0
-            || vmid > MAX_VMID
-        {
+        let workspace = WorkspaceResourceIdentity::new(
+            SYSTEM_BOOT_WORKSPACE_SLOT,
+            SYSTEM_BOOT_WORKSPACE_GENERATION,
+        )
+        .expect("the QEMU M1 SYSTEM boot identity has a nonzero generation");
+        if digest_is_zero(&machine_policy_digest) || SYSTEM_BOOT_VMID > MAX_VMID {
             return Err(KernelBootstrapMaterializationError::InvalidMachineProfile);
         }
         Ok(Self {
             machine_policy_digest,
             workspace,
             decision_hart,
-            decision_vhart,
-            vmid,
+            decision_vhart: SYSTEM_BOOT_VHART,
+            vmid: SYSTEM_BOOT_VMID,
             windows: [
                 PlacementWindow {
                     start: IMAGE_WINDOW_START,

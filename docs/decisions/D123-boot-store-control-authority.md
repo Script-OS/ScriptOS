@@ -196,6 +196,16 @@ owner 后独立释放 backing。inventory/source/control/receipt 全量预检成
 两者转成 `BootPrivateHandoffOwner + KernelBootstrapExecutionRecord`。record 发布后同一 backing
 改为 fail-closed quarantine 语义，不再回到 prepublication release 路径。
 
+QEMU M1 的 SYSTEM boot workspace 使用 machine-local resource identity 的保留 slot 0、generation 1；
+该 in-memory identity universe 每次 machine reboot 都重建，跨重启防重放由 machine policy、boot
+attempt、source epoch、inventory/kernel receipts 完成，不能靠持久复用一个 workspace handle。
+slot 0 永不分配给 normal workspace；默认唯一 normal workspace 由后续 assembler/workspace
+authority 另行创建。这个内部 SYSTEM identity 既不计入用户可见 workspace 数量，也不表示 A/B 或
+固定两个 normal workspace。SYSTEM workspace/vHart/VMID 是版本化 machine profile 的封闭事实；
+raw-slot orchestrator 只提交 exact machine-policy digest 与 decision hart，不能由调用者传入另一
+workspace identity。测试可以在 test generation 中建立 A/B workspace，但 production manifest、
+bootstrap 状态机和 scheduler 均不得以两个 normal workspace 为前提。
+
 SoS kernel 先以 VS Bare 进入；新的 formal entry 不重新使用 legacy 固定链接地址、内嵌 P1/P2
 或 `copy_image`。HiveBase 只安装完整 G-stage execution root，SoS 随后从 plan 内独占、已清零的
 `BootstrapPageTables` mapping 建立 bootstrap `satp`：kernel code/rodata/data/stack按 plan 权限映射，
@@ -419,3 +429,13 @@ release方法。
 7. C3 test BootGeneration 从 raw slot 启动，随后删除 QEMU loader/kernel/root bytes 权威。
 
 任一较早机制测试都不能冒充第 7 步的 production boot 证据。
+
+当前 decision-hart implementation 已把“消费一份已生成 manifest”到第 6 步串成唯一 typed
+orchestration：整次 attempt 共用一个 QEMU profile deadline，依次读取/恢复双 control page、认证 A/B
+slot header、预留 exact source、
+提交 durable InFlight、分块读取并验证 payload、quiesce queue/DMA、seal/mint source lease、物化
+kernel、发布 private handoff owner 并进入 record-derived formal entry。错误只沿各 move-only owner
+既有的 scrub/reclaim 或 quarantine 路径收束，不生成伪 rollback receipt。formal entry 位于独立
+构建入口，静态门禁止其调用旧 `scenario/run_rotation/read_boot_mode`；但 canonical manifest compiler、
+raw image builder、signed formal SoS image 与 C3 QEMU generation 尚未接入，所以仍未达到第 7 步，
+也不能宣称 raw production boot 已验证。
