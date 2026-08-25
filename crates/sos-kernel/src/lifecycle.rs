@@ -1439,6 +1439,18 @@ pub(crate) struct PreparedBootLayoutRollback {
     seal_digest: [u8; 32],
 }
 
+/// Exact D90-owned BootWired layout transition. Unlike unpublished rollback, this token binds the
+/// frozen/StartFailed Process and ExitOperation and commits into a teardown-only AddressSpace
+/// state; ordinary mapping construction can never use that state.
+#[must_use = "a prepared terminal boot layout rollback must commit in the materializer gate"]
+pub(crate) struct PreparedBootTerminalLayoutRollback {
+    address_space: AddressSpaceId,
+    root: vm::TableRef,
+    process: ObjectRef,
+    exit: ExitOperationId,
+    seal_digest: [u8; 32],
+}
+
 /// Boot generation 对一个 root 的真实 lifecycle 容量预留。
 ///
 /// token 只保存 move-only witness；Process/Thread/StartPermit/LaunchAuthority 与 production
@@ -1772,6 +1784,18 @@ enum AddressSpaceSlot {
         root: vm::TableRef,
         layout: SealedLayout,
         process: ObjectRef,
+    },
+    /// Failed BootGeneration teardown only. The exact Process is already in D90 and the original
+    /// BootWired seal has been authority-checked. Only initial mapping removal and final D90
+    /// reclaim accept this state; ordinary map/protect/seal/start paths reject it.
+    TerminalRollback {
+        generation: u32,
+        asid: u16,
+        root: vm::TableRef,
+        layout: SealedLayout,
+        process: ObjectRef,
+        exit: ExitOperationId,
+        initial_reservations: [InitialMappingReservation; MAX_LAYOUT_MAPPINGS],
     },
     /// finalize/放弃归还：页表已释放、全量 shootdown 已完成；generation 已
     /// 推进，可再次 Building。
@@ -2723,7 +2747,10 @@ impl<
             AddressSpaceSlot::InitialLayoutSealed { root, layout, .. } => (root, layout),
             AddressSpaceSlot::DraftBound { .. }
             | AddressSpaceSlot::Live { .. }
-            | AddressSpaceSlot::Frozen { .. } => return Err(KernelStatus::AlreadyCompleted),
+            | AddressSpaceSlot::Frozen { .. }
+            | AddressSpaceSlot::TerminalRollback { .. } => {
+                return Err(KernelStatus::AlreadyCompleted)
+            }
             AddressSpaceSlot::Building { .. } => return Err(KernelStatus::InvalidDescriptor),
             AddressSpaceSlot::Vacant { .. }
             | AddressSpaceSlot::Reclaimed { .. }
@@ -4237,6 +4264,12 @@ impl<
                 initial_reservations,
                 ..
             } => (*root, mappings, initial_reservations),
+            AddressSpaceSlot::TerminalRollback {
+                root,
+                layout,
+                initial_reservations,
+                ..
+            } => (*root, &layout.mappings, initial_reservations),
             _ => return Err(KernelStatus::OperationDenied),
         };
         if canonical_slot >= MAX_LAYOUT_MAPPINGS
@@ -4268,6 +4301,12 @@ impl<
                 initial_reservations,
                 ..
             } => (*root, mappings, initial_reservations),
+            AddressSpaceSlot::TerminalRollback {
+                root,
+                layout,
+                initial_reservations,
+                ..
+            } => (*root, &layout.mappings, initial_reservations),
             _ => return Err(KernelStatus::OperationDenied),
         };
         if canonical_slot >= MAX_LAYOUT_MAPPINGS {
@@ -4296,12 +4335,16 @@ impl<
         let expected_pages = u32::try_from((initial_end - initial_start) / vm::PAGE_SIZE)
             .map_err(|_| KernelStatus::InvalidDescriptor)?;
 
-        let AddressSpaceSlot::Building {
-            initial_reservations,
-            ..
-        } = &mut self.address_spaces[slot]
-        else {
-            unreachable!("located initial mapping removal must remain Building")
+        let initial_reservations = match &mut self.address_spaces[slot] {
+            AddressSpaceSlot::Building {
+                initial_reservations,
+                ..
+            }
+            | AddressSpaceSlot::TerminalRollback {
+                initial_reservations,
+                ..
+            } => initial_reservations,
+            _ => unreachable!("initial mapping removal must retain its rollback state"),
         };
         initial_reservations[canonical_slot] = InitialMappingReservation::LiveRemovalPrepared {
             record: expected,
@@ -4328,14 +4371,20 @@ impl<
         expected: vm::ResidentPageId,
     ) -> Result<vm::PreparedPageUnmap, KernelStatus> {
         let slot = self.locate_address_space(prepared.address_space)?;
-        let Some(AddressSpaceSlot::Building {
-            root,
-            mappings,
-            initial_reservations,
-            ..
-        }) = self.address_spaces.get(slot)
-        else {
-            return Err(KernelStatus::OperationDenied);
+        let (root, mappings, initial_reservations) = match self.address_spaces.get(slot) {
+            Some(AddressSpaceSlot::Building {
+                root,
+                mappings,
+                initial_reservations,
+                ..
+            }) => (*root, mappings, initial_reservations),
+            Some(AddressSpaceSlot::TerminalRollback {
+                root,
+                layout,
+                initial_reservations,
+                ..
+            }) => (*root, &layout.mappings, initial_reservations),
+            _ => return Err(KernelStatus::OperationDenied),
         };
         let InitialMappingReservation::LiveRemovalPrepared {
             record,
@@ -4350,7 +4399,7 @@ impl<
             .initial_start
             .checked_add(prepared.expected_pages as u64 * vm::PAGE_SIZE)
             .ok_or(KernelStatus::InvalidDescriptor)?;
-        if *root != prepared.root
+        if root != prepared.root
             || mappings[prepared.canonical_slot] != Some(prepared.record)
             || record != prepared.record
             || expected_pages != prepared.expected_pages
@@ -4366,12 +4415,16 @@ impl<
             .vm
             .prepare_unmap_resident_4k(prepared.root, gva, expected)
             .map_err(vm_status)?;
-        let AddressSpaceSlot::Building {
-            initial_reservations,
-            ..
-        } = &mut self.address_spaces[slot]
-        else {
-            unreachable!("prepared page unmap must remain Building")
+        let initial_reservations = match &mut self.address_spaces[slot] {
+            AddressSpaceSlot::Building {
+                initial_reservations,
+                ..
+            }
+            | AddressSpaceSlot::TerminalRollback {
+                initial_reservations,
+                ..
+            } => initial_reservations,
+            _ => unreachable!("prepared page unmap must retain its rollback state"),
         };
         let InitialMappingReservation::LiveRemovalPrepared { prepared_pages, .. } =
             &mut initial_reservations[prepared.canonical_slot]
@@ -4390,16 +4443,24 @@ impl<
         let gva = page_unmap.va();
         self.vm.abort_prepared_unmap(page_unmap);
         let slot = prepared.address_space.slot as usize;
-        let AddressSpaceSlot::Building {
-            generation,
-            root,
-            mappings,
-            initial_reservations,
-            ..
-        } = &mut self.address_spaces[slot]
-        else {
-            unreachable!("aborted page unmap must remain Building")
-        };
+        let (generation, root, mappings, initial_reservations) =
+            match &mut self.address_spaces[slot] {
+                AddressSpaceSlot::Building {
+                    generation,
+                    root,
+                    mappings,
+                    initial_reservations,
+                    ..
+                } => (generation, root, mappings, initial_reservations),
+                AddressSpaceSlot::TerminalRollback {
+                    generation,
+                    root,
+                    layout,
+                    initial_reservations,
+                    ..
+                } => (generation, root, &mut layout.mappings, initial_reservations),
+                _ => unreachable!("aborted page unmap must retain its rollback state"),
+            };
         assert_eq!(*generation, prepared.address_space.generation);
         assert_eq!(*root, prepared.root);
         assert_eq!(mappings[prepared.canonical_slot], Some(prepared.record));
@@ -4430,15 +4491,22 @@ impl<
         let gva = page_unmap.va();
         let expected_resident = page_unmap.resident();
         let slot = prepared.address_space.slot as usize;
-        let AddressSpaceSlot::Building {
-            generation,
-            root,
-            mappings,
-            initial_reservations,
-            ..
-        } = &self.address_spaces[slot]
-        else {
-            unreachable!("committed page unmap must remain Building")
+        let (generation, root, mappings, initial_reservations) = match &self.address_spaces[slot] {
+            AddressSpaceSlot::Building {
+                generation,
+                root,
+                mappings,
+                initial_reservations,
+                ..
+            } => (generation, root, mappings, initial_reservations),
+            AddressSpaceSlot::TerminalRollback {
+                generation,
+                root,
+                layout,
+                initial_reservations,
+                ..
+            } => (generation, root, &layout.mappings, initial_reservations),
+            _ => unreachable!("committed page unmap must retain its rollback state"),
         };
         assert_eq!(*generation, prepared.address_space.generation);
         assert_eq!(*root, prepared.root);
@@ -4461,12 +4529,16 @@ impl<
 
         let resident = self.vm.commit_prepared_unmap(page_unmap);
         assert_eq!(resident, expected_resident);
-        let AddressSpaceSlot::Building {
-            initial_reservations,
-            ..
-        } = &mut self.address_spaces[slot]
-        else {
-            unreachable!("committed page unmap must remain Building")
+        let initial_reservations = match &mut self.address_spaces[slot] {
+            AddressSpaceSlot::Building {
+                initial_reservations,
+                ..
+            }
+            | AddressSpaceSlot::TerminalRollback {
+                initial_reservations,
+                ..
+            } => initial_reservations,
+            _ => unreachable!("committed page unmap must retain its rollback state"),
         };
         let InitialMappingReservation::LiveRemovalPrepared {
             committed_pages, ..
@@ -4485,16 +4557,24 @@ impl<
         prepared: PreparedInitialMappingRemoval,
     ) {
         let slot = prepared.address_space.slot as usize;
-        let AddressSpaceSlot::Building {
-            generation,
-            root,
-            mappings,
-            initial_reservations,
-            ..
-        } = &mut self.address_spaces[slot]
-        else {
-            unreachable!("mapping removal token must own Building state")
-        };
+        let (generation, root, mappings, initial_reservations) =
+            match &mut self.address_spaces[slot] {
+                AddressSpaceSlot::Building {
+                    generation,
+                    root,
+                    mappings,
+                    initial_reservations,
+                    ..
+                } => (generation, root, mappings, initial_reservations),
+                AddressSpaceSlot::TerminalRollback {
+                    generation,
+                    root,
+                    layout,
+                    initial_reservations,
+                    ..
+                } => (generation, root, &mut layout.mappings, initial_reservations),
+                _ => unreachable!("mapping removal token must own a rollback state"),
+            };
         assert_eq!(*generation, prepared.address_space.generation);
         assert_eq!(*root, prepared.root);
         let InitialMappingReservation::LiveRemovalPrepared {
@@ -4531,16 +4611,24 @@ impl<
         prepared: PreparedInitialMappingRemoval,
     ) {
         let slot = prepared.address_space.slot as usize;
-        let AddressSpaceSlot::Building {
-            generation,
-            root,
-            mappings,
-            initial_reservations,
-            ..
-        } = &mut self.address_spaces[slot]
-        else {
-            unreachable!("mapping removal token must own Building state")
-        };
+        let (generation, root, mappings, initial_reservations) =
+            match &mut self.address_spaces[slot] {
+                AddressSpaceSlot::Building {
+                    generation,
+                    root,
+                    mappings,
+                    initial_reservations,
+                    ..
+                } => (generation, root, mappings, initial_reservations),
+                AddressSpaceSlot::TerminalRollback {
+                    generation,
+                    root,
+                    layout,
+                    initial_reservations,
+                    ..
+                } => (generation, root, &mut layout.mappings, initial_reservations),
+                _ => unreachable!("mapping removal token must own a rollback state"),
+            };
         assert_eq!(*generation, prepared.address_space.generation);
         assert_eq!(*root, prepared.root);
         let InitialMappingReservation::LiveRemovalPrepared {
@@ -4598,7 +4686,8 @@ impl<
                 AddressSpaceSlot::InitialLayoutSealed { .. }
                 | AddressSpaceSlot::DraftBound { .. }
                 | AddressSpaceSlot::Live { .. }
-                | AddressSpaceSlot::Frozen { .. } => {
+                | AddressSpaceSlot::Frozen { .. }
+                | AddressSpaceSlot::TerminalRollback { .. } => {
                     // seal 后初始 mapping mutation 结构化拒绝。
                     return Err(KernelStatus::OperationDenied);
                 }
@@ -4671,7 +4760,8 @@ impl<
             AddressSpaceSlot::InitialLayoutSealed { .. }
             | AddressSpaceSlot::DraftBound { .. }
             | AddressSpaceSlot::Live { .. }
-            | AddressSpaceSlot::Frozen { .. } => {
+            | AddressSpaceSlot::Frozen { .. }
+            | AddressSpaceSlot::TerminalRollback { .. } => {
                 return Err(KernelStatus::OperationDenied);
             }
             AddressSpaceSlot::Vacant { .. }
@@ -4736,7 +4826,8 @@ impl<
             AddressSpaceSlot::InitialLayoutSealed { .. }
             | AddressSpaceSlot::DraftBound { .. }
             | AddressSpaceSlot::Live { .. }
-            | AddressSpaceSlot::Frozen { .. } => {
+            | AddressSpaceSlot::Frozen { .. }
+            | AddressSpaceSlot::TerminalRollback { .. } => {
                 return Err(KernelStatus::OperationDenied);
             }
             AddressSpaceSlot::Vacant { .. }
@@ -4813,7 +4904,8 @@ impl<
             AddressSpaceSlot::InitialLayoutSealed { .. }
             | AddressSpaceSlot::DraftBound { .. }
             | AddressSpaceSlot::Live { .. }
-            | AddressSpaceSlot::Frozen { .. } => {
+            | AddressSpaceSlot::Frozen { .. }
+            | AddressSpaceSlot::TerminalRollback { .. } => {
                 return Err(KernelStatus::AlreadyCompleted);
             }
             AddressSpaceSlot::Vacant { .. }
@@ -4842,7 +4934,8 @@ impl<
                 AddressSpaceSlot::InitialLayoutSealed { .. }
                 | AddressSpaceSlot::DraftBound { .. }
                 | AddressSpaceSlot::Live { .. }
-                | AddressSpaceSlot::Frozen { .. } => {
+                | AddressSpaceSlot::Frozen { .. }
+                | AddressSpaceSlot::TerminalRollback { .. } => {
                     return Err(KernelStatus::AlreadyCompleted);
                 }
                 AddressSpaceSlot::Vacant { .. }
@@ -4990,6 +5083,146 @@ impl<
         };
     }
 
+    /// Prepare a failed BootRoot's exact frozen or never-started DraftBound AddressSpace for
+    /// materializer-owned teardown. A generation/role/seal tuple alone is insufficient: the
+    /// lifecycle authority also requires the current Process/ExitOperation termination fact.
+    pub(crate) fn prepare_boot_terminal_layout_rollback(
+        &self,
+        process: ObjectRef,
+        exit: ExitOperationId,
+        generation: BootGenerationId,
+        role: RootRoleId,
+        expected_seal_digest: [u8; 32],
+    ) -> Result<PreparedBootTerminalLayoutRollback, KernelStatus> {
+        let termination = self.termination_fact(process)?;
+        let address_space = termination
+            .address_space
+            .filter(|_| termination.exit == exit)
+            .ok_or(KernelStatus::StalePermit)?;
+        if self
+            .device_mappings
+            .iter()
+            .filter_map(|entry| entry.record())
+            .any(|record| record.space == address_space)
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let slot = self.locate_address_space(address_space)?;
+        let (address_space_generation, root, layout, owner) = match self.address_spaces[slot] {
+            AddressSpaceSlot::DraftBound {
+                generation: address_generation,
+                root,
+                layout,
+                process,
+                ..
+            }
+            | AddressSpaceSlot::Frozen {
+                generation: address_generation,
+                root,
+                layout,
+                process,
+                ..
+            } => (address_generation, root, layout, process),
+            _ => return Err(KernelStatus::OperationDenied),
+        };
+        if owner != process
+            || layout.seal.pager != (InitialPagerMode::BootWired { generation, role })
+            || initial_layout_seal_digest(&layout.seal) != expected_seal_digest
+        {
+            return Err(KernelStatus::StaleHandle);
+        }
+        verify_layout_pte_consistency(&self.vm, root, &layout.mappings)?;
+        Ok(PreparedBootTerminalLayoutRollback {
+            address_space: AddressSpaceId::new(address_space.slot, address_space_generation)
+                .expect("located AddressSpace generation is non-zero"),
+            root,
+            process,
+            exit,
+            seal_digest: expected_seal_digest,
+        })
+    }
+
+    /// Infallible half of terminal BootWired layout rollback. It preserves the sealed layout
+    /// facts but opens only the dedicated removal reservations, never ordinary Building mutation.
+    pub(crate) fn commit_boot_terminal_layout_rollback(
+        &mut self,
+        prepared: PreparedBootTerminalLayoutRollback,
+    ) {
+        let slot = prepared.address_space.slot as usize;
+        let (generation, asid, root, layout, process) = match self.address_spaces[slot] {
+            AddressSpaceSlot::DraftBound {
+                generation,
+                asid,
+                root,
+                layout,
+                process,
+            }
+            | AddressSpaceSlot::Frozen {
+                generation,
+                asid,
+                root,
+                layout,
+                process,
+            } => (generation, asid, root, layout, process),
+            _ => unreachable!("terminal layout rollback preflight fixed the AddressSpace state"),
+        };
+        assert_eq!(generation, prepared.address_space.generation);
+        assert_eq!(root, prepared.root);
+        assert_eq!(process, prepared.process);
+        assert_eq!(
+            initial_layout_seal_digest(&layout.seal),
+            prepared.seal_digest
+        );
+        self.address_spaces[slot] = AddressSpaceSlot::TerminalRollback {
+            generation,
+            asid,
+            root,
+            layout,
+            process,
+            exit: prepared.exit,
+            initial_reservations: [InitialMappingReservation::Vacant; MAX_LAYOUT_MAPPINGS],
+        };
+    }
+
+    /// Exact-retry observation for a committed terminal layout transition.
+    pub(crate) fn validate_boot_terminal_layout_rollback(
+        &self,
+        process: ObjectRef,
+        exit: ExitOperationId,
+        generation: BootGenerationId,
+        role: RootRoleId,
+        expected_seal_digest: [u8; 32],
+    ) -> Result<(), KernelStatus> {
+        let termination = self.termination_fact(process)?;
+        let address_space = termination
+            .address_space
+            .filter(|_| termination.exit == exit)
+            .ok_or(KernelStatus::StalePermit)?;
+        let slot = self.locate_address_space(address_space)?;
+        match self.address_spaces[slot] {
+            AddressSpaceSlot::TerminalRollback {
+                generation: address_space_generation,
+                root,
+                layout,
+                process: owner,
+                exit: bound_exit,
+                initial_reservations,
+                ..
+            } if address_space_generation == address_space.generation
+                && owner == process
+                && bound_exit == exit
+                && layout.seal.pager == (InitialPagerMode::BootWired { generation, role })
+                && initial_layout_seal_digest(&layout.seal) == expected_seal_digest
+                && initial_reservations.iter().all(|reservation| {
+                    matches!(reservation, InitialMappingReservation::Vacant)
+                }) =>
+            {
+                verify_layout_pte_consistency(&self.vm, root, &layout.mappings)
+            }
+            _ => Err(KernelStatus::StalePermit),
+        }
+    }
+
     /// host 测试观察：页表页池空闲页数（reclaim 归还核对）。
     #[cfg(test)]
     pub fn address_space_free_pool_pages(&self) -> usize {
@@ -5094,7 +5327,10 @@ impl<
             AddressSpaceSlot::Frozen { .. } => return Err(KernelStatus::ProcessExiting),
             AddressSpaceSlot::Building { .. }
             | AddressSpaceSlot::InitialLayoutSealed { .. }
-            | AddressSpaceSlot::DraftBound { .. } => return Err(KernelStatus::OperationDenied),
+            | AddressSpaceSlot::DraftBound { .. }
+            | AddressSpaceSlot::TerminalRollback { .. } => {
+                return Err(KernelStatus::OperationDenied)
+            }
             AddressSpaceSlot::Vacant { .. }
             | AddressSpaceSlot::Reclaimed { .. }
             | AddressSpaceSlot::Retired => unreachable!("located AddressSpace must be occupied"),
@@ -5269,7 +5505,10 @@ impl<
             AddressSpaceSlot::Live { root, .. } | AddressSpaceSlot::Frozen { root, .. } => root,
             AddressSpaceSlot::Building { .. }
             | AddressSpaceSlot::InitialLayoutSealed { .. }
-            | AddressSpaceSlot::DraftBound { .. } => return Err(KernelStatus::OperationDenied),
+            | AddressSpaceSlot::DraftBound { .. }
+            | AddressSpaceSlot::TerminalRollback { .. } => {
+                return Err(KernelStatus::OperationDenied)
+            }
             AddressSpaceSlot::Vacant { .. }
             | AddressSpaceSlot::Reclaimed { .. }
             | AddressSpaceSlot::Retired => unreachable!("located AddressSpace must be occupied"),
@@ -5581,7 +5820,10 @@ impl<
             AddressSpaceSlot::InitialLayoutSealed { layout, .. } => layout,
             AddressSpaceSlot::DraftBound { .. }
             | AddressSpaceSlot::Live { .. }
-            | AddressSpaceSlot::Frozen { .. } => return Err(KernelStatus::AlreadyCompleted),
+            | AddressSpaceSlot::Frozen { .. }
+            | AddressSpaceSlot::TerminalRollback { .. } => {
+                return Err(KernelStatus::AlreadyCompleted)
+            }
             AddressSpaceSlot::Building { .. } => return Err(KernelStatus::InvalidDescriptor),
             AddressSpaceSlot::Vacant { .. }
             | AddressSpaceSlot::Reclaimed { .. }
@@ -9156,6 +9398,7 @@ impl<
             | AddressSpaceSlot::DraftBound { generation, .. }
             | AddressSpaceSlot::Live { generation, .. }
             | AddressSpaceSlot::Frozen { generation, .. }
+            | AddressSpaceSlot::TerminalRollback { generation, .. }
                 if generation == space.generation =>
             {
                 Ok(slot)

@@ -244,4 +244,31 @@ guest 以为的物理地址      ──►  GPA（workspace 窗口）
 
 PT-1–PT-5 只负责先消除写死 HPA 和恒等 G-stage，不再决定目标进程页粒度。随后 4KiB VM/pager 迁移必须显式淘汰调用方传裸地址的 `map_block/unmap_block` ABI，不能把 2MiB block 包一层新名字后继续使用。
 
+### 2.10.4 终止后的 sealed layout 只能进入 teardown-only 状态
+
+BootWired root已经StartCommit且随后进入D90时，InitialLayoutSeal既不能继续充当可执行布局，也不能
+为了方便回滚而降级成普通`Building`。后者会重新开放map/protect/reseal等构造能力，使一个已固定
+TerminationFact的Process在物理清理期间获得第二套合法布局历史。内核因此保留显式
+`TerminalRollback`状态；它不是新的策略owner，而是同一AddressSpace线性生命周期中不可逆的回收门。
+
+进入该状态的唯一authority是持有整代dense journal的BootRootMaterializer。事务必须在首个mutation前
+对canonical root-set全部完成以下effect-free检查：exact Process与ExitOperation已经进入D90；
+TerminationFact指向同一AddressSpace；AddressSpace仍是该root的`DraftBound`或`Frozen`；BootGeneration、
+RootRole和InitialLayoutSeal digest全等；全部MappingRecord与resident PTE一致；device mapping ledger
+为空。全部token准备完成后才可不可失败地整批提交；中途准备失败只销毁未消费token，地址空间零修改。
+
+`TerminalRollback`固定以下操作矩阵：
+
+| 操作 | 结果 |
+|---|---|
+| 普通map/protect/unmap、reseal、StartCommit、activate | 结构化拒绝 |
+| canonical initial mapping只读核对与exact removal reservation | 允许 |
+| resident leaf `Live -> Retiring -> detached`及shootdown closure | 允许，必须复用§2.10.1/§2.10.3原语 |
+| 状态重试 | 只读核对exact generation/process/exit/role/seal与空reservation |
+| 最终D90 AddressSpace reclaim | 仅在全部mapping、reservation、PTE、resident/device attachment均为空后允许 |
+
+leaf detach、RFENCE或scrub失败不回退到`Frozen`/`DraftBound`，因为IPC/provider和进程freeze已经提交，
+恢复执行会复活已撤销的安全边界。materializer保留原dense journal和当前回收子阶段向前重试。这个状态
+也不能被普通SYSTEM MM pager观察或驱动；它只为kernel-private generation cleanup提供最小的删除能力。
+
 **明确拒绝**：影子页表；把 MM 策略搬进内核；把 G 阶段建表搬进 guest；Linux buddy/slab/VMA；把 G-stage fault 当普通进程 page-in；因一个获授权的 4KiB sealed page 就给 workspace 暴露包含其他安全域数据的整块 2MiB leaf；PT-1 就改 `-device loader` 地址。

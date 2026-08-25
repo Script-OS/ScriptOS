@@ -4365,6 +4365,14 @@ mod tests {
         assert_eq!(repeated_pm_cleanup.receipt().provider(), pm_process);
         assert_eq!(repeated_pm_cleanup.invalidated_endpoints, 0);
         assert_eq!(repeated_pm_cleanup.drained_invocations, 0);
+
+        materializer
+            .begin_mm_ready_failure_layout_rollback(&ledger, &mut lifecycle, &handoff)
+            .unwrap();
+        materializer
+            .begin_mm_ready_failure_layout_rollback(&ledger, &mut lifecycle, &handoff)
+            .unwrap();
+        assert!(materializer.mm_ready_failure_cleanup_pending());
     }
 
     #[test]

@@ -64,11 +64,11 @@ use crate::{
         InitialPagerMode, LaunchOperationId, MappingId, MappingObjectBinding, MappingObjectKind,
         MappingRecord, MemoryObjectId, PackageInstanceId, PageShareMode,
         PreparedBootLaunchCapacity, PreparedBootLayoutRollback, PreparedBootRootLaunchHandback,
-        PreparedBootRootLaunchPlan, PreparedBootRootReady, PreparedInitialLayoutSeal,
-        PreparedInitialMapping, PreparedInitialMappingRemoval, PreparedMappingSlot,
-        ProcessHandleTableAccess, ProcessPublicationAccess, RootRoleId, SecurityScopeId,
-        StartCommitAuthority, StartFact, TerminationActor, TerminationCause, TerminationFact,
-        WorkspaceId,
+        PreparedBootRootLaunchPlan, PreparedBootRootReady, PreparedBootTerminalLayoutRollback,
+        PreparedInitialLayoutSeal, PreparedInitialMapping, PreparedInitialMappingRemoval,
+        PreparedMappingSlot, ProcessHandleTableAccess, ProcessPublicationAccess, RootRoleId,
+        SecurityScopeId, StartCommitAuthority, StartFact, TerminationActor, TerminationCause,
+        TerminationFact, WorkspaceId,
     },
     vm,
     wait::{WaitCore, WakeBatch},
@@ -503,6 +503,7 @@ enum BootMaterializerPhase {
     MmReadyFailurePending,
     MmReadyFailureIpcReclaimed,
     MmReadyFailureAllIpcReclaimed,
+    MmReadyFailureLayoutsRollback,
     MmStartFailed,
     LaunchDraftsFailed,
     LaunchHandbackD90,
@@ -3602,6 +3603,7 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
             BootMaterializerPhase::MmReadyFailurePending
                 | BootMaterializerPhase::MmReadyFailureIpcReclaimed
                 | BootMaterializerPhase::MmReadyFailureAllIpcReclaimed
+                | BootMaterializerPhase::MmReadyFailureLayoutsRollback
         )
     }
 
@@ -3850,6 +3852,140 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
         Ok(death)
     }
 
+    /// Move every exact failed-generation AddressSpace into lifecycle's teardown-only rollback
+    /// state. All roots are prepared before the first transition; after commit, ordinary mapping
+    /// construction remains structurally unavailable and later page-detach failure can only retry
+    /// forward against the same dense materializer journal.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn begin_mm_ready_failure_layout_rollback<
+        const PROCESSES: usize,
+        const THREADS: usize,
+        const PERMITS: usize,
+        const HANDLES: usize,
+        const ADDRESS_SPACES: usize,
+        const AUTHORITIES: usize,
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+        const VM_POOL: usize,
+    >(
+        &mut self,
+        ledger: &BootGenerationLedger,
+        lifecycle: &mut StartCommitAuthority<
+            PROCESSES,
+            THREADS,
+            PERMITS,
+            HANDLES,
+            ADDRESS_SPACES,
+            AUTHORITIES,
+            PUB,
+            VM_POOL,
+        >,
+        handoff: &BootMemoryHandoffAuthority,
+    ) -> Result<(), BootMaterializerError> {
+        if self.phase == BootMaterializerPhase::MmReadyFailureLayoutsRollback {
+            for root_index in 0..self.blueprint.root_count as usize {
+                let root = self
+                    .blueprint
+                    .root(root_index)
+                    .ok_or(BootMaterializerError::WrongRoot)?;
+                // SAFETY: the committed rollback phase retains the complete draft identity
+                // prefix; no launch token is consumed by the layout transition.
+                let process =
+                    unsafe { self.root_launch_drafts[root_index].assume_init_ref() }.process();
+                let termination = ledger
+                    .root_termination_fact(process)
+                    .map_err(BootMaterializerError::LedgerRejected)?
+                    .ok_or(BootMaterializerError::WrongTransaction)?;
+                lifecycle
+                    .validate_boot_terminal_layout_rollback(
+                        process,
+                        termination.exit,
+                        self.generation,
+                        root.role,
+                        self.root_seal_digests[root_index]
+                            .ok_or(BootMaterializerError::WrongPhase)?,
+                    )
+                    .map_err(BootMaterializerError::AuthorityRejected)?;
+            }
+            return Ok(());
+        }
+        if self.phase != BootMaterializerPhase::MmReadyFailureAllIpcReclaimed {
+            return Err(BootMaterializerError::WrongPhase);
+        }
+        let handoff_object = self.mm_handoff_object()?;
+        let handoff_fact = handoff
+            .failed_fact(handoff_object)
+            .map_err(BootMaterializerError::AuthorityRejected)?;
+        let (verified_object, registry) =
+            self.preflight_mm_started_context(handoff_fact.start())?;
+        if verified_object != handoff_object
+            || handoff_fact.registry_snapshot_digest() != registry.registry_digest()
+        {
+            return Err(BootMaterializerError::WrongTransaction);
+        }
+
+        for root_index in 0..self.blueprint.root_count as usize {
+            self.blueprint
+                .root(root_index)
+                .ok_or(BootMaterializerError::WrongRoot)?;
+            self.root_seal_digests[root_index].ok_or(BootMaterializerError::WrongPhase)?;
+            // SAFETY: AllIpcReclaimed retains the complete canonical draft prefix.
+            let process =
+                unsafe { self.root_launch_drafts[root_index].assume_init_ref() }.process();
+            let termination = ledger
+                .root_termination_fact(process)
+                .map_err(BootMaterializerError::LedgerRejected)?
+                .ok_or(BootMaterializerError::WrongTransaction)?;
+            let lifecycle_fact = lifecycle
+                .termination_fact(process)
+                .map_err(BootMaterializerError::AuthorityRejected)?;
+            if termination != lifecycle_fact {
+                return Err(BootMaterializerError::WrongTransaction);
+            }
+        }
+
+        let mut prepared =
+            [const { MaybeUninit::<PreparedBootTerminalLayoutRollback>::uninit() }; MAX_BOOT_ROOTS];
+        let mut prepared_count = 0usize;
+        for root_index in 0..self.blueprint.root_count as usize {
+            let root = self
+                .blueprint
+                .root(root_index)
+                .expect("failed-generation preflight fixed every canonical root");
+            // SAFETY: AllIpcReclaimed retains the complete canonical draft prefix.
+            let process =
+                unsafe { self.root_launch_drafts[root_index].assume_init_ref() }.process();
+            let termination = ledger
+                .root_termination_fact(process)
+                .expect("failed-generation preflight fixed the ledger root")
+                .expect("failed-generation preflight fixed its termination fact");
+            let token = match lifecycle.prepare_boot_terminal_layout_rollback(
+                process,
+                termination.exit,
+                self.generation,
+                root.role,
+                self.root_seal_digests[root_index]
+                    .expect("failed-generation preflight fixed the seal digest"),
+            ) {
+                Ok(token) => token,
+                Err(status) => {
+                    for token in prepared.iter_mut().take(prepared_count).rev() {
+                        // SAFETY: prepare is effect-free and initialized only this prefix.
+                        unsafe { token.assume_init_drop() };
+                    }
+                    return Err(BootMaterializerError::AuthorityRejected(status));
+                }
+            };
+            prepared[root_index].write(token);
+            prepared_count += 1;
+        }
+        for token in prepared.iter_mut().take(prepared_count) {
+            // SAFETY: full-batch preflight initialized the prefix; every token commits once.
+            lifecycle.commit_boot_terminal_layout_rollback(unsafe { token.assume_init_read() });
+        }
+        self.phase = BootMaterializerPhase::MmReadyFailureLayoutsRollback;
+        Ok(())
+    }
+
     /// SYSTEM MM 的第二线性化点。caller 只能来自当前 Live MM Process；presented handoff
     /// 必须是其 sealed initial table 中的唯一 object。所有 fallible kernel checks 先完成，
     /// gateway prepare 是最后一个可失败点，之后的 ownership/retirement/Ready commit 不可失败。
@@ -4051,6 +4187,7 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
                 | BootMaterializerPhase::MmReadyFailurePending
                 | BootMaterializerPhase::MmReadyFailureIpcReclaimed
                 | BootMaterializerPhase::MmReadyFailureAllIpcReclaimed
+                | BootMaterializerPhase::MmReadyFailureLayoutsRollback
         ) || self.drafted_launch_count != self.blueprint.root_count as usize
             || self.reserved_launch_count != self.blueprint.root_count as usize
             || self.owned_address_space_count != self.blueprint.root_count as usize

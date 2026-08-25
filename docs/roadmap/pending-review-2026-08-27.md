@@ -635,3 +635,20 @@ digest解释并扩大崩溃恢复面。
 
 此阶段仍未表示HandleTable、AddressSpace、Failed handoff或LaunchAuthority已释放；这些完成事实留给
 后续typed receipt/finalize子阶段。
+
+## 34. 已终止 BootRoot 的 AddressSpace 不退回 Building，只进入 TerminalRollback
+
+直接定稿：逻辑D90和整代provider closure已经提交后，把sealed layout“解封”回普通`Building`会重新
+开放map/protect/reseal/start等构造能力，并让已终止Process拥有第二条布局历史。采用同一AddressSpace
+生命周期中的teardown-only `TerminalRollback`，而不是新建回收authority或复制一份layout。
+
+materializer只从`MmReadyFailureAllIpcReclaimed`进入该门：先对全部canonical root effect-free预检
+exact Process/ExitOperation、BootGeneration/role、InitialLayoutSeal digest、PTE一致性和空device mapping
+ledger；全部token就绪后才整批不可失败提交，并记录`MmReadyFailureLayoutsRollback`。任一root失败时
+整个批次零状态变更。提交后仅existing canonical initial mapping removal和最终D90 reclaim可访问该
+AddressSpace；普通map/protect/reseal/start/activate和SYSTEM MM pager路径全部拒绝。
+
+完全相同的调用只读验证后置条件，不重复建reservation。后续PTE detach、shootdown或scrub失败时保留
+`TerminalRollback`和dense materializer journal向前重试，绝不恢复`Frozen`/`DraftBound`或执行能力。
+最终AddressSpace receipt仍必须等全部mapping、reservation、PTE、resident/device attachment为空后
+才可签发；本阶段不能冒充完整materializer rollback或Process finalize。

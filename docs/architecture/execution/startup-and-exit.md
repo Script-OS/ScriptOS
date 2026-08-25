@@ -1313,7 +1313,15 @@ owner，普通 bootstrap roots 也尚未获准继续启动。M1 固定以下语�
   authority闭合，未启动root的unpublished producer也已由PM termination事务逆序归还。此时才允许
   materializer按原有dense canonical journal一次性准备全代layout/mapping/resident回滚；不允许提前
   按root删除数组项或降低计数来“腾出”MM资源，因为那会让receipt digest、canonical索引和失败重试
-  出现双重解释；
+  出现双重解释。回滚的首个物理提交点不是把已终止进程的AddressSpace降回普通`Building`，而是先对
+  canonical root-set全部effect-free预检exact Process/ExitOperation/AddressSpace、BootGeneration、
+  RootRole、InitialLayoutSeal digest、PTE一致性和空device mapping ledger，再不可失败地整批进入
+  teardown-only `TerminalRollback`。该状态保留sealed layout作为回滚事实，只开放既有initial mapping
+  removal reservation；map/protect/reseal/start、重新激活和普通pager mutation全部结构化拒绝；
+- materializer进入`MmReadyFailureLayoutsRollback`后，完全相同的重试只能只读验证整代
+  `TerminalRollback`后置条件。任何root尚未逻辑终止、seal/owner/generation漂移、仍有device mapping、
+  reservation非空或PTE不一致，都必须在首个状态变更前失败。后续leaf detach、shootdown或scrub失败时，
+  AddressSpace不得退回`Frozen`/`DraftBound`，也不得恢复进程执行；保留该状态和dense journal向前重试；
 - 不在 MM 的失败 syscall 临界区连带杀死已 Ready PM。PM 保留其 wired resident 执行面，只能调用受控
   generation cleanup/new-generation/reboot 操作；它不能把失败 handoff交给另一个进程、重新消费旧
   StartPermit或把旧 generation恢复为Active；

@@ -1548,6 +1548,13 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   ledger/lifecycle TerminationFact全等，再对PM执行同一typed provider-death并进入
   `MmReadyFailureAllIpcReclaimed`。PM exit/IPC exact retry均闭合，原MM ReadyFailed首因不被重写。
   下一步从该唯一状态准备全代layout rollback、PTE/resident detach与scrub，不建立per-root稀疏账本。
+- **Progress（2026-08-27，failed generation terminal layout gate）**：整代provider闭合后新增唯一
+  teardown-only AddressSpace提交点。materializer先对canonical root-set全量预检exact termination、
+  BootGeneration/role/seal、PTE一致性和空device ledger，再整批不可失败地从`DraftBound|Frozen`推进到
+  `TerminalRollback`并进入`MmReadyFailureLayoutsRollback`。该状态不降回`Building`，普通map/protect/
+  reseal/start/activate全部拒绝，只开放既有canonical initial mapping removal与最终D90回收原语；exact
+  retry只读验证后置条件。下一切片复用已有dense mapping/page rollback核心完成PTE detach、shootdown、
+  resident backing scrub，并保留独立的failed-generation进度而不提前铸造完整rollback receipt。
 - **Progress（2026-08-27，post-materializer launch identity correction）**：root resident receipt
   新增显式 LaunchOperationId，并与原有 exact LaunchAuthority 一起进入 root-set digest；ledger
   root-start plan携带二者，lifecycle要求当前 permit slot authority/operation全等，StartFact launch
