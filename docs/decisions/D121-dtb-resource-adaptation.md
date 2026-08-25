@@ -40,6 +40,14 @@ bundle digest、machine policy/resource digest 与当前 immutable inventory dig
 绑定不重新解析 DTB、不改变资源集合，也不授权普通 driver。任一字段错配使本次 inventory
 进入 `Failed(reason)`，不得以同值普通 IPC/Rust struct 或另一 source 重试拼接。
 
+`resource_operation_floor` 是该 BootGeneration 第一个合法的 device/resource operation id
+（inclusive floor），不是 boot request id、bundle 字段或调用方选择值。HiveBase 在仍为
+`Discovered`、普通 lease 全关闭时，从唯一 physical-resource authority 保存的全部 terminal/live
+operation 高水位取 checked `max + 1`；`Bound` 固定该值，`Frozen` 联合提交时再次证明高水位没有
+越过它并将其激活。SoS 的 resource operation allocator 必须从 exact floor 开始，HiveBase 对小于
+floor 的请求统一按 stale 拒绝。floor 或高水位耗尽使本次 inventory terminal Failed，禁止回绕、
+重置为1或另建序号服务。
+
 `Frozen` 是该 machine boot attempt 的资源发布线性化点，只能在以下事实全部成立后提交：同一
 generation 的全部 root 已形成联合 resident materialization receipt；HiveBase 已 exact-idempotent
 关闭并回收同一 source lease/boot reader；`BootMachinePolicy`、唯一 block resource与动态 geometry、
