@@ -1578,6 +1578,27 @@ pub(crate) struct PreparedBootRootHandleAbort {
     initial_objects: [Option<ObjectRef>; MAX_INITIAL_HANDLE_ENTRIES],
 }
 
+pub(crate) enum PreparedBootRootTerminalCleanup {
+    Pending {
+        table: PreparedBootRootHandleAbort,
+        failure: PreparedBootStartFailure,
+    },
+    AlreadyTerminal,
+}
+
+/// PM D90 after its complete BootServiceSet child set and WaitCore binding were preflighted under
+/// one generation-aware gate. Child cleanup is committed by the outer boot composite before this
+/// token freezes PM; this token never invokes the ordinary source-table closure.
+#[must_use = "a prepared boot PM exit must commit after every child cleanup plan"]
+pub(crate) struct PreparedBootPmExit {
+    root: BootRootStartPlan,
+    start: StartFact,
+    exit: ExitOperationId,
+    cause: TerminationCause,
+    actor: TerminationActor,
+    status: u64,
+}
+
 impl PreparedBootRootHandleAbort {
     pub(crate) fn initial_objects(&self) -> &[Option<ObjectRef>] {
         &self.initial_objects[..self.expected_count]
@@ -6424,6 +6445,264 @@ impl<
         self.prepare_boot_start_failure(&draft, coordinator)
     }
 
+    /// Rehydrate one ledger-listed unstarted root for PM-loss cleanup. An exact earlier
+    /// StartFailed is accepted as already terminal; every other lifecycle mismatch fails before
+    /// the batch mutates any sibling.
+    pub(crate) fn prepare_boot_root_terminal_cleanup_from_ledger(
+        &mut self,
+        root: BootRootStartPlan,
+        coordinator: ObjectRef,
+    ) -> Result<PreparedBootRootTerminalCleanup, KernelStatus> {
+        let permit_slot = self
+            .locate_permit(root.permit())
+            .map_err(map_permit_locate_error)?;
+        match self.permits[permit_slot] {
+            PermitSlot::Prepared { .. } => {
+                let draft = self.boot_launch_draft_from_ledger(root)?;
+                let table = self.prepare_boot_root_handle_abort(&draft)?;
+                let failure = self.prepare_boot_start_failure(&draft, Some(coordinator))?;
+                Ok(PreparedBootRootTerminalCleanup::Pending { table, failure })
+            }
+            PermitSlot::Aborted {
+                generation,
+                process,
+                launch,
+                authority,
+            } if generation == root.permit().generation
+                && process == root.process()
+                && launch == root.launch_operation()
+                && authority == root.launch_authority() =>
+            {
+                let termination = self.termination_fact(process)?;
+                if termination.cause != TerminationCause::StartFailed
+                    || termination.lifecycle_epoch != root.lifecycle_epoch()
+                    || termination.address_space != Some(root.address_space())
+                    || termination.context != Some(root.context())
+                {
+                    return Err(KernelStatus::StalePermit);
+                }
+                Ok(PreparedBootRootTerminalCleanup::AlreadyTerminal)
+            }
+            PermitSlot::Consumed { .. } => Err(KernelStatus::AlreadyCompleted),
+            PermitSlot::Aborted { .. } => Err(KernelStatus::StalePermit),
+            PermitSlot::BootReserved { .. } => Err(KernelStatus::OperationDenied),
+            PermitSlot::Vacant { .. } | PermitSlot::Retired => Err(KernelStatus::StalePermit),
+        }
+    }
+
+    /// Preflight the PM half of a generation-wide PM-loss transaction. `prepared_children`
+    /// contains exactly the still-Prepared BootServiceSet permits whose target tables and
+    /// producer sets were already preflighted by the outer boot composite. Terminal child
+    /// observations may remain in the PM table, but no ordinary Prepared launch may be folded
+    /// into this transaction.
+    pub(crate) fn preflight_boot_pm_exit_with_waits<
+        const WT: usize,
+        const WS: usize,
+        const WR: usize,
+    >(
+        &self,
+        root: BootRootStartPlan,
+        prepared_children: &[Option<ObjectRef>],
+        exit: ExitOperationId,
+        cause: TerminationCause,
+        actor: TerminationActor,
+        status: u64,
+        waits: &WaitCore<WT, WS, WR>,
+    ) -> Result<PreparedBootPmExit, KernelStatus> {
+        if cause == TerminationCause::StartFailed {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let start = self.boot_root_live_start_from_ledger(root)?;
+        if self
+            .preflight_declare_exit_transition(root.process(), exit, cause)?
+            .is_some()
+        {
+            return Err(KernelStatus::AlreadyCompleted);
+        }
+
+        for (index, permit) in prepared_children.iter().enumerate() {
+            let Some(permit) = permit else { continue };
+            if permit.kind != HandleType::StartPermit
+                || permit.generation == 0
+                || prepared_children[..index].contains(&Some(*permit))
+            {
+                return Err(KernelStatus::StalePermit);
+            }
+        }
+
+        let pm_slot = self.locate_process(root.process())?;
+        let source = self.publication.handles(pm_slot);
+        let mut owned = [None; HANDLES];
+        let owned_count = source.snapshot_owned_start_permits(&mut owned)?;
+        source.preflight_unpublished_staging_covered_by(&owned[..owned_count])?;
+        let mut observed_prepared = [None; HANDLES];
+        let mut observed_count = 0usize;
+        for permit in owned[..owned_count].iter().flatten().copied() {
+            let permit_slot = self
+                .locate_permit(permit)
+                .map_err(map_permit_locate_error)?;
+            match self.permits[permit_slot] {
+                PermitSlot::Prepared {
+                    issuer: PermitIssuer::BootServiceSet { generation },
+                    coordinator: Some(owner),
+                    boot_observation: BootPermitObservation::Published { owner: published },
+                    ..
+                } if generation == root.generation()
+                    && owner == root.process()
+                    && published == root.process()
+                    && prepared_children.contains(&Some(permit))
+                    && source.start_permit_is_coordinator_pinned(permit)? =>
+                {
+                    observed_prepared[observed_count] = Some(permit);
+                    observed_count += 1;
+                }
+                PermitSlot::Prepared {
+                    issuer: PermitIssuer::BootServiceSet { .. },
+                    ..
+                } => return Err(KernelStatus::StalePermit),
+                PermitSlot::Prepared { .. } | PermitSlot::BootReserved { .. } => {
+                    return Err(KernelStatus::OperationDenied)
+                }
+                PermitSlot::Consumed { .. } | PermitSlot::Aborted { .. } => {}
+                PermitSlot::Vacant { .. } | PermitSlot::Retired => {
+                    return Err(KernelStatus::StalePermit)
+                }
+            }
+        }
+        if prepared_children
+            .iter()
+            .flatten()
+            .any(|permit| !observed_prepared[..observed_count].contains(&Some(*permit)))
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        self.preflight_freeze_waiters(root.process(), waits)?;
+        Ok(PreparedBootPmExit {
+            root,
+            start,
+            exit,
+            cause,
+            actor,
+            status,
+        })
+    }
+
+    /// Infallible PM D90 half after the outer composite has committed every child cleanup. The
+    /// PM table may retain movable terminal observations for later D90 attachment reclamation,
+    /// but no Prepared permit or unpublished transfer may remain.
+    pub(crate) fn commit_boot_pm_exit_with_waits<
+        const WT: usize,
+        const WS: usize,
+        const WR: usize,
+    >(
+        &mut self,
+        plan: PreparedBootPmExit,
+        waits: &mut WaitCore<WT, WS, WR>,
+    ) -> TerminationFact {
+        assert_eq!(
+            self.boot_root_live_start_from_ledger(plan.root),
+            Ok(plan.start)
+        );
+        let pm_slot = plan.root.process().slot as usize;
+        let mut owned = [None; HANDLES];
+        let owned_count = self
+            .publication
+            .handles(pm_slot)
+            .snapshot_owned_start_permits(&mut owned)
+            .expect("PM-loss preflight fixed the exact PM permit closure");
+        for permit in owned[..owned_count].iter().flatten().copied() {
+            let slot = permit.slot as usize;
+            assert!(matches!(
+                self.permits[slot],
+                PermitSlot::Consumed { .. } | PermitSlot::Aborted { .. }
+            ));
+        }
+        assert!(self
+            .publication
+            .handles(pm_slot)
+            .preflight_unpublished_staging_covered_by(&owned[..owned_count])
+            .is_ok());
+        self.commit_freeze_waiters(plan.root.process(), waits);
+        self.declare_exit_core(
+            plan.root.process(),
+            plan.exit,
+            plan.cause,
+            plan.actor,
+            plan.status,
+        )
+        .expect("PM-loss preflight and child cleanup fixed the exact D90 transition")
+    }
+
+    fn boot_root_live_start_from_ledger(
+        &self,
+        root: BootRootStartPlan,
+    ) -> Result<StartFact, KernelStatus> {
+        let process_slot = self.locate_process(root.process())?;
+        let fact = match self.processes[process_slot] {
+            ProcessSlot::Live {
+                generation, fact, ..
+            } if generation == root.process().generation => fact,
+            _ => return Err(KernelStatus::StalePermit),
+        };
+        if fact.process != root.process()
+            || fact.thread != root.thread()
+            || fact.launch != root.launch_operation()
+            || fact.lifecycle_epoch != root.lifecycle_epoch()
+            || fact.initial_layout_seal_digest != root.initial_layout_seal_digest()
+            || fact.address_space != root.address_space()
+            || fact.issuer
+                != (PermitIssuer::BootServiceSet {
+                    generation: root.generation(),
+                })
+            || fact.context != root.context()
+            || fact.context.subject
+                != (ExecutionSubject::BootRoot {
+                    generation: root.generation(),
+                    role: root.role(),
+                })
+            || fact.abi_revision != KERNEL_ABI_REVISION
+            || fact.start_commit_sequence == 0
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let permit_slot = self
+            .locate_permit(root.permit())
+            .map_err(map_permit_locate_error)?;
+        if !matches!(
+            self.permits[permit_slot],
+            PermitSlot::Consumed {
+                generation,
+                fact: found,
+                authority,
+            } if generation == root.permit().generation
+                && found == fact
+                && authority == root.launch_authority()
+        ) {
+            return Err(KernelStatus::StalePermit);
+        }
+        let authority_slot = self.locate_launch_authority(root.launch_authority())?;
+        if !matches!(
+            self.authorities[authority_slot],
+            LaunchAuthoritySlot::Occupied {
+                generation,
+                scope: LaunchAuthorityScope {
+                    issuer: IssuerClass::BootServiceSet,
+                    subject: ExecutionSubject::BootRoot {
+                        generation: boot,
+                        role,
+                    },
+                    ..
+                },
+                ..
+            } if generation == root.launch_authority().generation
+                && boot == root.generation()
+                && role == root.role()
+        ) {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok(fact)
+    }
+
     /// [`Self::prepare_boot_start_failure`] after the typed table-abort commit. No fallible D90
     /// operation remains: the never-started Thread has no WaitCore binding or IPC/device state.
     pub(crate) fn commit_boot_start_failure(
@@ -7464,6 +7743,22 @@ impl<
         }
     }
 
+    /// Generic D90 cannot publish the death of a BootServiceSet root because that transition must
+    /// also update the exact BootGeneration ledger and root-readiness facts. The external ABI may
+    /// remain common; its kernel router must select a generation-aware composite from the sealed
+    /// caller identity before entering lifecycle mutation.
+    fn reject_generation_bound_generic_exit(&self, process: ObjectRef) -> Result<(), KernelStatus> {
+        let slot = self.locate_process(process)?;
+        if let ProcessSlot::Live { fact, .. } = self.processes[slot] {
+            if matches!(fact.issuer, PermitIssuer::BootServiceSet { .. })
+                || matches!(fact.context.subject, ExecutionSubject::BootRoot { .. })
+            {
+                return Err(KernelStatus::OperationDenied);
+            }
+        }
+        Ok(())
+    }
+
     fn declare_exit_core(
         &mut self,
         process: ObjectRef,
@@ -7625,6 +7920,7 @@ impl<
         objects: &mut O,
         waits: &mut WaitCore<WT, WS, WR>,
     ) -> Result<TerminationFact, KernelStatus> {
+        self.reject_generation_bound_generic_exit(process)?;
         if let Some(fact) = self.preflight_declare_exit_transition(process, exit, cause)? {
             return Ok(fact);
         }
@@ -7649,6 +7945,7 @@ impl<
         status: u64,
         objects: &mut O,
     ) -> Result<TerminationFact, KernelStatus> {
+        self.reject_generation_bound_generic_exit(process)?;
         if let Some(fact) = self.preflight_declare_exit_transition(process, exit, cause)? {
             return Ok(fact);
         }

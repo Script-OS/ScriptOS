@@ -391,3 +391,31 @@ LaunchAuthority，但 ledger 派生的 `BootRootStartPlan` 没带出它，lifecy
 携带二者，lifecycle要求 permit slot中的 authority/operation全等，StartFact也必须返回同一
 LaunchOperation。LaunchOperationId仍按各 root独立 LaunchAuthority 作为去重域，数值相同不构成
 跨 root复用；不可省略 authority后把它误当全局 id。无旧 receipt兼容或 fallback。
+
+## 24. PM 退出是全代 transaction，generic D90 不接收 BootRoot
+
+直接定稿并完成 host 机制。PM 退出不能循环调用单-root Close：第一项 child StartFailed 会抢先
+成为 generation first-failure，使真正导致整代失效的 PM death 被错误降级成后续事件。唯一合法
+路径是无持久状态的 generation-wide composite。ledger 从 resident receipt 派生 exact started PM
+和 canonical unstarted non-PM roots；每个 Prepared root 都必须先得到 lifecycle BootStaged abort/
+StartFailed plan，并证明 target table 中的 provider Endpoint、Clock/HiveBaseGateway 与 Endpoint
+publication-permit、machine-facet authority 的 Prepared set分别全等。已经 Aborted 的 root只有 exact
+StartFailed TerminationFact 与 receipt identity全等时才跳过物理 cleanup。
+
+PM 自身 preflight 必须重查 Live StartFact、consumed StartPermit、LaunchAuthority、
+LaunchOperation、Process/Thread/AddressSpace/context/layout/lifecycle identity；PM table 中本次 Pending
+child 必须逐一为同 generation 的 `Published(owner=PM) + CoordinatorPinned` observation。额外 boot
+Prepared permit、任何 ordinary Prepared permit、重复/缺失 observation、未覆盖 staging或 WaitCore
+freeze失败都在 mutation 前整体拒绝。commit 后不再允许普通错误：逐 child撤 publication permit、
+逆序释放 BootStaged producers、提交 D90 StartFailed；然后冻结 PM waits/Thread并发布 PM
+TerminationFact；最后 ledger提交。Active generation 写入 `(pm_root, PmLost)`并向所有 unstarted
+permit发布 Terminal；already-Unhealthy generation保留原 `(root, reason)`，只另存 PM termination
+audit fact。
+
+对抗补盲同时关闭了无 child 时的旁路：generic lifecycle D90 对任何 BootServiceSet issuer或
+BootRoot subject都无副作用 `OperationDenied`。Native ABI仍共用 `ProcessExitDeclare` operation；
+生产 router必须先从 sealed caller选择 generation-aware composite，而不是让 VU选择内部 route。
+真实 boot statics/formal trap尚未接线，所以现阶段 BootRoot exit保持 fail closed，不新增临时
+BootControl handle、兼容 fallback或调用方自报 generation/root set。host closed loop已覆盖 Active
+PM-loss 的 child cleanup/Endpoint+facet撤销/Terminal wake/PmLost，以及先发生 root Close 后 PM退出
+不覆盖原 first-failure。

@@ -1537,7 +1537,7 @@ mod tests {
         boot_private_handoff::{
             BootInventoryBoundReceipt, BootInventoryFailedReceipt, BootInventoryFrozenReceipt,
         },
-        boot_start::{abandon_post_mm_root, start_post_mm_root},
+        boot_start::{abandon_post_mm_root, start_post_mm_root, terminate_boot_pm},
         capability::{HandleTable, ObjectAccess, ObjectRef, MAX_HANDLES_PER_PROCESS},
         endpoint::{EndpointArena, EndpointAuthority, PublicationPermitArena},
         fault::{
@@ -4216,6 +4216,268 @@ mod tests {
         let WaitStart::Immediate(observed) = observed else {
             panic!("abandoned StartPermit must remain terminally observable")
         };
+        assert_eq!(observed.status, KernelStatus::Success);
+        assert_eq!(observed.readiness, START_PERMIT_READY_TERMINAL);
+
+        // A later PM exit must still use the generation-aware route. It records the PM's exact
+        // D90 fact without overwriting the earlier root failure that made the generation
+        // Unhealthy.
+        let pm_thread = lifecycle.start_fact(pm_process).unwrap().thread;
+        endpoint_authority
+            .wait_core_mut()
+            .bind_thread(ThreadKey::new(pm_thread.slot, pm_thread.generation).unwrap())
+            .unwrap();
+        let pm_exit = terminate_boot_pm(
+            &mut ledger,
+            &mut lifecycle,
+            &mut endpoint_authority,
+            &mut publication_permits,
+            &mut handoff,
+            &mut machine_facets,
+            pm_process,
+            ExitOperationId::new(0x92).unwrap(),
+            TerminationCause::ExitDeclared,
+            TerminationActor::ProcessSelf,
+            0x55,
+        )
+        .unwrap();
+        assert!(pm_exit.wakes().as_slice().is_empty());
+        assert_eq!(pm_exit.value().process, pm_process);
+        assert_eq!(
+            lifecycle.process_lifecycle(pm_process),
+            Ok(ProcessLifecycle::ExitPending)
+        );
+        assert_eq!(
+            ledger.health().unwrap().unhealthy,
+            Some((2, BootGenerationUnhealthyReason::RootStartFailed))
+        );
+    }
+
+    #[test]
+    fn pm_loss_atomically_cleans_unstarted_roots_and_publishes_terminal_readiness() {
+        let bytes = semantic_three_root_bundle();
+        let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
+        let semantic = verify_boot_root_plans(authenticated, &ThreeRootPolicy).unwrap();
+        let source =
+            prepare_boot_generation_materialization(semantic, source_lease(&bytes)).unwrap();
+        let mut ledger = BootGenerationLedger::new();
+        let mut transaction = ledger.begin(source).unwrap();
+        bind_test_inventory(&mut transaction);
+        let mut materializer = materializer::<9, 21>(&transaction).unwrap();
+        let mut lifecycle = ThreeRootMaterializerAuth::new(NoopPublication::<3, 8>::new());
+        let mut resident = ThreeRootMaterializerPages::new(ResidentCapabilityKey::for_test());
+        let mut resident_gateway = FixtureBootResidentGateway::new();
+        advance_three_root_fixture_to_launch_drafts(
+            &mut materializer,
+            &transaction,
+            &mut lifecycle,
+            &mut resident,
+            &mut resident_gateway,
+        );
+
+        let mut endpoint_arena = EndpointArena::<2, 4>::new();
+        let mut endpoint_waits = WaitCore::<3, 6, 2>::new();
+        let mut publication_permits = PublicationPermitArena::<2>::new();
+        let mut handoff = BootMemoryHandoffAuthority::new();
+        let mut machine_facets = BootMachineFacetAuthority::new();
+        let mut endpoint_authority =
+            EndpointAuthority::new(&mut endpoint_arena, &mut endpoint_waits);
+        materializer
+            .prepare_initial_handle_producers(
+                &transaction,
+                &mut lifecycle,
+                &mut endpoint_authority,
+                &mut publication_permits,
+                &mut handoff,
+                &mut machine_facets,
+            )
+            .unwrap();
+        let pm_process = materializer.initial_handle_object(0, 0).unwrap();
+        let service_permit = materializer.initial_handle_object(0, 2).unwrap();
+        let mm_process = materializer.initial_handle_object(1, 0).unwrap();
+        let handoff_object = materializer.initial_handle_object(1, 2).unwrap();
+        let service_process = materializer.initial_handle_object(2, 0).unwrap();
+        let service_endpoint = materializer.initial_handle_object(2, 1).unwrap();
+        let service_clock = materializer.initial_handle_object(2, 2).unwrap();
+        materializer
+            .stage_prepared_initial_handles(
+                &mut lifecycle,
+                &mut endpoint_authority,
+                &mut publication_permits,
+                &mut handoff,
+                &mut machine_facets,
+            )
+            .unwrap();
+        materializer
+            .commit_resident_receipts(&mut transaction)
+            .unwrap();
+        drop(transaction);
+        acknowledge_exact_source(&mut ledger).unwrap();
+
+        let pm_fact = materializer
+            .start_pm(
+                &mut ledger,
+                &mut lifecycle,
+                &mut endpoint_authority,
+                &mut publication_permits,
+                &mut handoff,
+                &mut machine_facets,
+                Deadline::new(1_001, 9),
+            )
+            .unwrap();
+        let pm_ready = ledger
+            .record_root_ready_from_lifecycle_with_wait(
+                lifecycle.preflight_boot_root_ready(pm_process).unwrap(),
+                [0x72; 32],
+                endpoint_authority.wait_core_mut(),
+            )
+            .unwrap();
+        assert!(pm_ready.wakes().as_slice().is_empty());
+        let mm_fact = materializer
+            .start_mm(
+                &mut ledger,
+                &mut lifecycle,
+                &mut endpoint_authority,
+                &mut publication_permits,
+                &mut handoff,
+                &mut machine_facets,
+                Deadline::new(1_001, 9),
+            )
+            .unwrap()
+            .into_parts()
+            .0;
+        let mut import_gateway = FixtureBootMemoryImportGateway::new();
+        let mm_ready = materializer
+            .commit_boot_memory_handoff_and_mm_ready(
+                &mut ledger,
+                &mut handoff,
+                &mut import_gateway,
+                endpoint_authority.wait_core_mut(),
+                lifecycle.preflight_boot_root_ready(mm_process).unwrap(),
+                handoff_object,
+                [0x73; 32],
+            )
+            .unwrap();
+        assert!(mm_ready.wakes().as_slice().is_empty());
+
+        let pm_thread = ThreadKey::new(pm_fact.thread.slot, pm_fact.thread.generation).unwrap();
+        endpoint_authority
+            .wait_core_mut()
+            .bind_thread(pm_thread)
+            .unwrap();
+        let observer = ThreadKey::new(mm_fact.thread.slot, mm_fact.thread.generation).unwrap();
+        endpoint_authority
+            .wait_core_mut()
+            .bind_thread(observer)
+            .unwrap();
+        let source = ledger
+            .resolve_start_permit_wait_source(service_permit, START_PERMIT_READY_TERMINAL)
+            .unwrap();
+        let first_observation = endpoint_authority
+            .wait_core_mut()
+            .prepare_wait(
+                observer,
+                &[WaitSpec {
+                    source,
+                    interests: START_PERMIT_READY_TERMINAL,
+                    observed_sequence: 0,
+                    user_key: 0x92,
+                }],
+                Deadline::new(1_100, 9),
+                Deadline::new(1_002, 9),
+            )
+            .unwrap();
+        let WaitStart::Immediate(observed) = first_observation else {
+            panic!("the first poll must expose the already-published readiness sequence")
+        };
+        assert_eq!(observed.status, KernelStatus::Success);
+        assert_eq!(observed.readiness, START_PERMIT_READY_COMMIT_ELIGIBLE);
+        let observed_sequence = observed.readiness_sequence;
+        let WaitStart::Prepared(wait) = endpoint_authority
+            .wait_core_mut()
+            .prepare_wait(
+                observer,
+                &[WaitSpec {
+                    source,
+                    interests: START_PERMIT_READY_TERMINAL,
+                    observed_sequence,
+                    user_key: 0x92,
+                }],
+                Deadline::new(1_100, 9),
+                Deadline::new(1_002, 9),
+            )
+            .unwrap()
+        else {
+            panic!("the second poll must register against the current readiness sequence")
+        };
+        assert_eq!(
+            endpoint_authority
+                .wait_core_mut()
+                .commit_wait(wait, Deadline::new(1_003, 9)),
+            Ok(WaitCommit::Waiting)
+        );
+
+        // The generic lifecycle route is forbidden even if a future table shape happens to have
+        // no Prepared child. BootRoot death always needs the generation ledger.
+        assert_eq!(
+            lifecycle.declare_exit_with_objects(
+                pm_process,
+                ExitOperationId::new(0x93).unwrap(),
+                TerminationCause::ExitDeclared,
+                TerminationActor::ProcessSelf,
+                0,
+                &mut endpoint_authority,
+            ),
+            Err(KernelStatus::OperationDenied)
+        );
+
+        let pm_exit = terminate_boot_pm(
+            &mut ledger,
+            &mut lifecycle,
+            &mut endpoint_authority,
+            &mut publication_permits,
+            &mut handoff,
+            &mut machine_facets,
+            pm_process,
+            ExitOperationId::new(0x94).unwrap(),
+            TerminationCause::ExitDeclared,
+            TerminationActor::ProcessSelf,
+            0,
+        )
+        .unwrap();
+        assert_eq!(pm_exit.wakes().as_slice(), &[wait]);
+        assert_eq!(pm_exit.value().process, pm_process);
+        assert_eq!(pm_exit.value().cause, TerminationCause::ExitDeclared);
+        assert_eq!(
+            lifecycle.process_lifecycle(pm_process),
+            Ok(ProcessLifecycle::ExitPending)
+        );
+        assert_eq!(
+            lifecycle.process_lifecycle(service_process),
+            Ok(ProcessLifecycle::ExitPending)
+        );
+        assert_eq!(
+            lifecycle.termination_fact(service_process).unwrap().cause,
+            TerminationCause::StartFailed
+        );
+        assert_eq!(
+            endpoint_authority.current_revocation(service_endpoint),
+            Err(KernelStatus::StaleHandle)
+        );
+        assert_eq!(
+            machine_facets.current_revocation(service_clock),
+            Err(KernelStatus::StaleHandle)
+        );
+        assert_eq!(ledger.phase(), BootGenerationPhase::Unhealthy);
+        assert_eq!(ledger.health().unwrap().started_mask, 0b011);
+        assert_eq!(
+            ledger.health().unwrap().unhealthy,
+            Some((0, BootGenerationUnhealthyReason::PmLost))
+        );
+        let observed = endpoint_authority
+            .wait_core_mut()
+            .take_result(wait)
+            .unwrap();
         assert_eq!(observed.status, KernelStatus::Success);
         assert_eq!(observed.readiness, START_PERMIT_READY_TERMINAL);
     }

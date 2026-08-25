@@ -676,6 +676,17 @@ Prepared child permits 在 mutation 前全部证明属于该 exact coordinator �
 失败时协调者仍为 Live、wait 与全部 child launch 逐字不变。最后一个 Prepared permit
 observation 因 Close、未交付 Move 或 table teardown 消失也等价于 terminal abort；
 object release hook 必须进入 lifecycle gate，不能静默丢弃。
+
+这条 generic closure 只接受 assembler issuer。若 current sealed caller 是 BootRoot，ABI operation
+number 不变，但 kernel router 必须改走 BootGeneration composite；generic D90 即使当前表里已经
+没有 Prepared child 也必须 `OperationDenied`，不能以“现在碰巧无需清理”为由漏记 root death。
+PM route 一次派生并预检全代未启动 root：Prepared child 的 BootStaged/Endpoint publication-
+permit/machine-facet producer set 与 PM table pinned observation 必须全等，ordinary Prepared permit
+不得混入。commit 先 terminal-abort 全部 child，再冻结 PM，最后由 ledger 以 PM TerminationFact
+提交 `PmLost` 与 Terminal readiness。generation 已 Unhealthy 时不得覆盖原 first-failure，只追加
+PM termination audit fact。该 composite 不增加新的 wire operation、BootControl handle 或 PM
+自报 generation/root 列表。
+
 在 production IPC composite 尚未提供该 release hook 的当前阶段，Invoke request/
 result attachment 必须以 `OperationDenied` 拒绝 StartPermit；仅 lifecycle-owned
 InitialHandle transaction 可以执行终态前的线性 Move。

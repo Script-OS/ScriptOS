@@ -357,6 +357,31 @@ freeze wait/Thread 并发布 TerminationFact。父 launch abort 恢复出的其�
 已经包含在闭包快照中，不能成为漏扫的孤儿。恢复出的普通 handle 进入同一
 TerminationFact attachment snapshot，之后仍经 receipt/finalize 回收。
 
+上一段只描述 assembler issuer 的普通 child launch。BootServiceSet root 的外部退出 ABI 仍是
+同一个 `ProcessExitDeclare`，但 sealed caller identity 命中 `BootRoot` 后必须进入
+generation-aware router；generic lifecycle D90 对任何 BootServiceSet issuer 或 BootRoot subject
+一律在 mutation 前 `OperationDenied`。否则 PM 在最后一个 child 已启动/终态后可绕过 ledger
+直接退出，或者普通 root 死亡不产生 generation unhealthy 事实。这个拒绝是内部权威分流，不是
+要求 PM 审批退出；production router 尚未接线时 BootRoot 退出保持 fail closed。
+
+PM 退出使用一个全代 PM-loss transaction，不循环调用单-root `Close(StartPermit)`。ledger 先从
+resident receipt 证明 exact started PM，并按 canonical root index 列出所有从未 StartCommit 的
+non-PM root。每个仍为 Prepared 的 root 必须同时预检 exact BootStaged table、Endpoint
+publication-permit set、machine-facet set、PM table 中 `Published + CoordinatorPinned` 的 exact
+permit，以及 D90 StartFailed；已经 Aborted 的 root 只有在 exact Process/context/layout/
+lifecycle 与 StartFailed TerminationFact 全等时才可视为已终态。PM table 中出现当前集合之外的
+Prepared boot permit、任何 Prepared ordinary permit、未覆盖 staging 或重复 observation 都整体
+拒绝。随后还要预检 PM 的 consumed StartPermit/LaunchAuthority/LaunchOperation/StartFact、全部
+WaitCore binding 和自身退出转换。
+
+全部 preflight 成功后，commit 顺序固定为：撤销各 child publication permit；逆序释放其
+BootStaged producer references；提交各 child D90 StartFailed 并解除 PM pin；冻结 PM waits/Thread
+并发布 PM TerminationFact；最后提交 ledger PM-loss。若 generation 原为 Active，PM 是唯一首因，
+ledger 写入 `PmLost`、转为 Unhealthy 并向所有未启动 permit 发布 Terminal；若此前已由另一个 root
+失败进入 Unhealthy，则保留原始 `(root_index, reason)` 不变，只另存 exact PM termination audit fact。
+这些步骤必须处于同一个 kernel mutation gate，commit 半段不得再分配、调用 provider 或返回普通
+错误。
+
 最后一个未终态 StartPermit observation 因显式 Close、未交付 Move、接收者死亡或
 HandleTable teardown 消失时，同样必须进入上述 terminal abort；通用 object release
 不得把 Prepared permit 当成无状态整数静默丢弃。生产 IPC 接入时必须由 composite

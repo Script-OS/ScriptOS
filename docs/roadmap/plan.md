@@ -1471,8 +1471,19 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   仍拒绝 Prepared BootServiceSet permit；普通 D90 coordinator closure 也显式拒绝 boot child，
   不再依赖 source-table rollback 偶然失败。三-root host closed loop 已覆盖 MM handoff/materializer
   Retired 后 Close、Endpoint/facet 释放、StartFailed、Unhealthy 与 Terminal observation。formal
-  trap 的 raw observation removal 和 generation-wide PM-loss batch 仍待接线；PM-loss 不得循环调用
-  单-root Close，以免错误首因覆盖 PM TerminationFact。
+  trap 的 raw observation removal 仍待接线；PM-loss 不得循环调用单-root Close，以免错误首因覆盖
+  PM TerminationFact。
+- **Progress（2026-08-27，generation-wide PM-loss transaction）**：新增无持久 authority 的 PM
+  退出 composite。ledger 从 exact started PM 派生 canonical unstarted-root set；lifecycle 对每个
+  Prepared child 的 BootStaged cleanup、PM table `Published + CoordinatorPinned` observation、PM
+  consumed StartPermit/LaunchAuthority/LaunchOperation/StartFact 与 WaitCore freeze 做全量 preflight，
+  并拒绝混入 ordinary Prepared permit。producer set 仍要求 Endpoint publication permits、machine
+  facets 与 target table 全等。commit 先撤 child producers并形成各自 D90 StartFailed，再提交 PM
+  D90，最后由 ledger 原子发布 `PmLost`/Terminal；若 generation 已 Unhealthy则保留原 first-failure，
+  只记录 PM exact termination。generic D90 现在对所有 BootServiceSet/BootRoot Live process无副作用
+  `OperationDenied`，关闭“最后一个 child 终态后直接退出”的旁路。host closed loop 覆盖 Active 下
+  child cleanup/Terminal wake/PmLost，以及 root failure 后 PM exit 不覆盖首因。production formal
+  trap 仍缺真实 boot authority statics/router，接线前 BootRoot exit继续 fail closed。
 - **Progress（2026-08-27，post-materializer launch identity correction）**：root resident receipt
   新增显式 LaunchOperationId，并与原有 exact LaunchAuthority 一起进入 root-set digest；ledger
   root-start plan携带二者，lifecycle要求当前 permit slot authority/operation全等，StartFact launch

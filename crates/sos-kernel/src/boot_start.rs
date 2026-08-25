@@ -6,7 +6,9 @@
 //! producer-set index after SYSTEM MM retires the materializer journal.
 
 use security::Deadline;
-use shared::{boot_root::MAX_INITIAL_HANDLE_ENTRIES, kernel_abi::KernelStatus};
+use shared::{
+    boot_bundle::MAX_BOOT_ROOTS, boot_root::MAX_INITIAL_HANDLE_ENTRIES, kernel_abi::KernelStatus,
+};
 
 use crate::{
     boot_generation_ledger::{
@@ -21,8 +23,9 @@ use crate::{
         PublicationPermitArena,
     },
     lifecycle::{
-        PreparedBootRootHandleAbort, PreparedBootStartFailure, ProcessHandleTableAccess,
-        ProcessPublicationAccess, StartCommitAuthority, StartFact, TerminationFact,
+        ExitOperationId, PreparedBootRootHandleAbort, PreparedBootRootTerminalCleanup,
+        PreparedBootStartFailure, ProcessHandleTableAccess, ProcessPublicationAccess,
+        StartCommitAuthority, StartFact, TerminationActor, TerminationCause, TerminationFact,
     },
     wait::WakeBatch,
 };
@@ -31,6 +34,19 @@ use crate::{
 pub(crate) enum BootRootStartError {
     LedgerRejected(BootGenerationLedgerError),
     AuthorityRejected(KernelStatus),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BootPmLossError {
+    LedgerRejected(BootGenerationLedgerError),
+    AuthorityRejected(KernelStatus),
+}
+
+struct PreparedPmChildCleanup<const PUBLICATION_PERMITS: usize> {
+    table_abort: PreparedBootRootHandleAbort,
+    start_failure: PreparedBootStartFailure,
+    publication_records: [Option<BootPublicationPermitRecord>; PUBLICATION_PERMITS],
+    publication_record_count: usize,
 }
 
 /// Explicit PM abandonment of one still-unstarted post-MM root. This is the typed implementation
@@ -161,6 +177,176 @@ pub(crate) fn abandon_post_mm_root<
         start_failure,
         &publication_records[..publication_record_count],
     )
+}
+
+/// Generation-aware D90 for the exact BootServiceSet PM. This is one outer transaction: every
+/// still-Prepared child table/provider set, the PM permit closure, WaitCore freeze and ledger
+/// transition are preflighted before the first mutation. A generation that is already Unhealthy
+/// keeps its original first cause while still recording the PM's exact termination fact.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub(crate) fn terminate_boot_pm<
+    const PROCESSES: usize,
+    const THREADS: usize,
+    const PERMITS: usize,
+    const HANDLES: usize,
+    const ADDRESS_SPACES: usize,
+    const AUTHORITIES: usize,
+    PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+    const VM_POOL: usize,
+    const ENDPOINTS: usize,
+    const QUEUE: usize,
+    const WAIT_THREADS: usize,
+    const WAIT_SOURCES: usize,
+    const WAIT_REGISTRATIONS: usize,
+    const PUBLICATION_PERMITS: usize,
+>(
+    ledger: &mut BootGenerationLedger,
+    lifecycle: &mut StartCommitAuthority<
+        PROCESSES,
+        THREADS,
+        PERMITS,
+        HANDLES,
+        ADDRESS_SPACES,
+        AUTHORITIES,
+        PUB,
+        VM_POOL,
+    >,
+    endpoints: &mut EndpointAuthority<
+        '_,
+        ENDPOINTS,
+        QUEUE,
+        WAIT_THREADS,
+        WAIT_SOURCES,
+        WAIT_REGISTRATIONS,
+    >,
+    publication_permits: &mut PublicationPermitArena<PUBLICATION_PERMITS>,
+    handoff: &mut BootMemoryHandoffAuthority,
+    machine_facets: &mut BootMachineFacetAuthority,
+    pm_process: ObjectRef,
+    exit: ExitOperationId,
+    cause: TerminationCause,
+    actor: TerminationActor,
+    status: u64,
+) -> Result<BootGenerationWaitCommit<TerminationFact, WAIT_THREADS>, BootPmLossError> {
+    let ledger_plan = ledger
+        .preflight_pm_loss_with_wait(pm_process, endpoints.wait_core_mut())
+        .map_err(BootPmLossError::LedgerRejected)?;
+    let pm_root = ledger_plan.pm_root();
+    let mut child_cleanups: [Option<PreparedPmChildCleanup<PUBLICATION_PERMITS>>; MAX_BOOT_ROOTS] =
+        [const { None }; MAX_BOOT_ROOTS];
+    let mut prepared_child_permits = [None; MAX_BOOT_ROOTS];
+
+    for (root_index, root) in ledger_plan.unstarted_roots().iter().copied().enumerate() {
+        let Some(root) = root else { continue };
+        let prepared = lifecycle
+            .prepare_boot_root_terminal_cleanup_from_ledger(root, pm_process)
+            .map_err(BootPmLossError::AuthorityRejected)?;
+        let PreparedBootRootTerminalCleanup::Pending {
+            table: table_abort,
+            failure: start_failure,
+        } = prepared
+        else {
+            continue;
+        };
+        let (publication_records, publication_record_count) = publication_permits
+            .prepared_boot_provider_records(root.process(), root.context())
+            .map_err(BootPmLossError::AuthorityRejected)?;
+
+        let mut table_provider_endpoints = [None; MAX_INITIAL_HANDLE_ENTRIES];
+        let mut table_provider_endpoint_count = 0usize;
+        let mut table_machine_facets = [None; MAX_INITIAL_HANDLE_ENTRIES];
+        let mut table_machine_facet_count = 0usize;
+        for object in table_abort.initial_objects().iter().flatten().copied() {
+            match object.kind {
+                shared::kernel_abi::HandleType::Endpoint => {
+                    if endpoints
+                        .is_boot_provider(object, root.process())
+                        .map_err(BootPmLossError::AuthorityRejected)?
+                    {
+                        table_provider_endpoints[table_provider_endpoint_count] = Some(object);
+                        table_provider_endpoint_count += 1;
+                    }
+                }
+                shared::kernel_abi::HandleType::HiveBaseGateway
+                | shared::kernel_abi::HandleType::Clock => {
+                    table_machine_facets[table_machine_facet_count] = Some(object);
+                    table_machine_facet_count += 1;
+                }
+                shared::kernel_abi::HandleType::BootMemoryHandoff => {
+                    return Err(BootPmLossError::AuthorityRejected(
+                        KernelStatus::OperationDenied,
+                    ));
+                }
+                _ => {}
+            }
+        }
+        let publication_set_matches = publication_record_count == table_provider_endpoint_count
+            && publication_records[..publication_record_count]
+                .iter()
+                .flatten()
+                .all(|record| {
+                    table_provider_endpoints[..table_provider_endpoint_count]
+                        .contains(&Some(record.endpoint))
+                });
+        let (machine_objects, machine_object_count) = machine_facets
+            .prepared_root_objects(
+                root.generation(),
+                root.role(),
+                root.process(),
+                root.lifecycle_epoch(),
+            )
+            .map_err(BootPmLossError::AuthorityRejected)?;
+        let machine_set_matches = machine_object_count == table_machine_facet_count
+            && machine_objects[..machine_object_count]
+                .iter()
+                .flatten()
+                .all(|object| {
+                    table_machine_facets[..table_machine_facet_count].contains(&Some(*object))
+                });
+        if !publication_set_matches || !machine_set_matches {
+            return Err(BootPmLossError::AuthorityRejected(
+                KernelStatus::OperationDenied,
+            ));
+        }
+        prepared_child_permits[root_index] = Some(root.permit());
+        child_cleanups[root_index] = Some(PreparedPmChildCleanup {
+            table_abort,
+            start_failure,
+            publication_records,
+            publication_record_count,
+        });
+    }
+
+    let pm_exit = lifecycle
+        .preflight_boot_pm_exit_with_waits(
+            pm_root,
+            &prepared_child_permits,
+            exit,
+            cause,
+            actor,
+            status,
+            endpoints.wait_core_mut(),
+        )
+        .map_err(BootPmLossError::AuthorityRejected)?;
+
+    for cleanup in child_cleanups.iter_mut().filter_map(Option::take) {
+        for record in cleanup.publication_records[..cleanup.publication_record_count]
+            .iter()
+            .flatten()
+            .copied()
+        {
+            publication_permits.commit_abort_prepared(record.permit, record.generation);
+        }
+        let mut router = BootObjectRouter::new(endpoints, handoff, machine_facets);
+        lifecycle.commit_boot_root_handle_abort(cleanup.table_abort, &mut router);
+        lifecycle
+            .commit_boot_start_failure(cleanup.start_failure, KernelStatus::ProcessExiting as u64);
+    }
+    let termination = lifecycle.commit_boot_pm_exit_with_waits(pm_exit, endpoints.wait_core_mut());
+    let (_, wakes) = ledger
+        .commit_pm_loss_with_wait(ledger_plan, termination, endpoints.wait_core_mut())
+        .into_parts();
+    Ok(BootGenerationWaitCommit::new(termination, wakes))
 }
 
 #[must_use = "terminal boot-root failure wakes must be delivered before releasing scheduler gate"]

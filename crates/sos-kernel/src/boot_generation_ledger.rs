@@ -575,6 +575,17 @@ pub(crate) struct PreparedBootRootAbandon {
     failure_readiness: BootPermitReadinessPlan,
 }
 
+/// Generation-wide PM-loss admission. The canonical root array contains exactly the non-PM roots
+/// that have never crossed StartCommit; lifecycle decides which of those still require physical
+/// BootStaged cleanup and which already hold an exact terminal D90 fact.
+#[must_use = "a prepared PM loss must commit with the exact PM D90 termination fact"]
+pub(crate) struct PreparedBootPmLoss {
+    transition_sequence: u64,
+    pm_root: BootRootStartPlan,
+    unstarted_roots: [Option<BootRootStartPlan>; MAX_BOOT_ROOTS],
+    terminal_readiness: Option<BootPermitReadinessPlan>,
+}
+
 /// Armed handoff、MM private import 与 generation Ready 的短生命 joint plan。
 /// 它不拥有 registry；只把 handoff authority 的 exact fact 固定到当前 ledger transition。
 #[must_use = "MM handoff readiness must commit after registry ownership transfer"]
@@ -651,6 +662,16 @@ impl PreparedBootRootStart {
 impl PreparedBootRootAbandon {
     pub(crate) const fn root_start(&self) -> BootRootStartPlan {
         self.root_start
+    }
+}
+
+impl PreparedBootPmLoss {
+    pub(crate) const fn pm_root(&self) -> BootRootStartPlan {
+        self.pm_root
+    }
+
+    pub(crate) const fn unstarted_roots(&self) -> &[Option<BootRootStartPlan>; MAX_BOOT_ROOTS] {
+        &self.unstarted_roots
     }
 }
 
@@ -819,6 +840,7 @@ pub struct BootGenerationLedger {
     start_permit_wait_sources: [Option<WaitSourceId>; MAX_BOOT_ROOTS],
     unhealthy: Option<(u32, BootGenerationUnhealthyReason)>,
     root_termination_fact: Option<TerminationFact>,
+    pm_termination_fact: Option<TerminationFact>,
     ready_failure_fact: Option<BootRootReadyFailureReceipt>,
     last_rollback_receipt: Option<BootGenerationRollbackReceipt>,
 }
@@ -851,6 +873,7 @@ impl BootGenerationLedger {
             start_permit_wait_sources: [None; MAX_BOOT_ROOTS],
             unhealthy: None,
             root_termination_fact: None,
+            pm_termination_fact: None,
             ready_failure_fact: None,
             last_rollback_receipt: None,
         }
@@ -1741,6 +1764,55 @@ impl BootGenerationLedger {
         })
     }
 
+    /// Prepare the whole-generation consequence of the exact PM process exiting. This accepts
+    /// both Active and already-Unhealthy M1 generations: in the latter case another root remains
+    /// the immutable first failure, while PM D90 still needs an exact cleanup/audit closure.
+    pub(crate) fn preflight_pm_loss_with_wait<
+        const THREADS: usize,
+        const SOURCES: usize,
+        const REGISTRATIONS: usize,
+    >(
+        &self,
+        pm_process: ObjectRef,
+        waits: &WaitCore<THREADS, SOURCES, REGISTRATIONS>,
+    ) -> Result<PreparedBootPmLoss, BootGenerationLedgerError> {
+        if !matches!(
+            self.phase,
+            BootGenerationPhase::Active | BootGenerationPhase::Unhealthy
+        ) {
+            return Err(BootGenerationLedgerError::WrongPhase);
+        }
+        let generation = self.generation.expect("published phase has generation");
+        let blueprint = self.blueprint.expect("published phase has blueprint");
+        let pm_index = blueprint.pm_root_index as usize;
+        let pm = self.roots[pm_index].expect("published phase has PM root");
+        if pm.process != pm_process || self.started_mask & (1u16 << pm_index) == 0 {
+            return Err(BootGenerationLedgerError::WrongCoordinator);
+        }
+        if self.pm_termination_fact.is_some() {
+            return Err(BootGenerationLedgerError::InvalidFailureFact);
+        }
+        let pm_root = self.preflight_root(generation, blueprint.pm_root_index)?;
+        let mut unstarted_roots = [None; MAX_BOOT_ROOTS];
+        for root_index in 0..blueprint.root_count as usize {
+            if root_index != pm_index && self.started_mask & (1u16 << root_index) == 0 {
+                unstarted_roots[root_index] =
+                    Some(self.preflight_root(generation, root_index as u32)?);
+            }
+        }
+        let terminal_readiness = if self.phase == BootGenerationPhase::Active {
+            Some(self.preflight_terminal_unstarted_permits(waits)?)
+        } else {
+            None
+        };
+        Ok(PreparedBootPmLoss {
+            transition_sequence: self.transition_sequence,
+            pm_root,
+            unstarted_roots,
+            terminal_readiness,
+        })
+    }
+
     /// Infallible half of the PM/root StartCommit + generation-ledger joint linearization gate.
     /// A mismatch is a kernel invariant violation: the caller must hold the same mutation gate
     /// across lifecycle preflight, lifecycle commit and this method.
@@ -1917,6 +1989,67 @@ impl BootGenerationLedger {
         BootGenerationWaitCommit::new(
             self.health()
                 .expect("abandoned root generation is unhealthy"),
+            wakes,
+        )
+    }
+
+    /// Commit PM D90 after every still-Prepared child has been cleaned in the same outer gate.
+    /// Active -> Unhealthy records `PmLost` as first cause and terminalizes unstarted permits.
+    /// If the generation was already Unhealthy, the original first cause is immutable; this call
+    /// only records the exact PM death and advances the audit transition.
+    pub(crate) fn commit_pm_loss_with_wait<
+        const THREADS: usize,
+        const SOURCES: usize,
+        const REGISTRATIONS: usize,
+    >(
+        &mut self,
+        plan: PreparedBootPmLoss,
+        termination: TerminationFact,
+        waits: &mut WaitCore<THREADS, SOURCES, REGISTRATIONS>,
+    ) -> BootGenerationWaitCommit<BootGenerationHealth, THREADS> {
+        assert!(matches!(
+            self.phase,
+            BootGenerationPhase::Active | BootGenerationPhase::Unhealthy
+        ));
+        assert_eq!(plan.transition_sequence, self.transition_sequence);
+        let root = plan.pm_root;
+        assert_eq!(
+            root.generation,
+            self.generation.expect("published generation")
+        );
+        assert_eq!(termination.process, root.expected_process);
+        assert_eq!(termination.lifecycle_epoch, root.expected_lifecycle_epoch);
+        assert_eq!(termination.address_space, Some(root.expected_address_space));
+        assert_eq!(termination.context, Some(root.expected_context));
+        assert_ne!(
+            termination.cause,
+            crate::lifecycle::TerminationCause::StartFailed
+        );
+        assert_eq!(
+            root.root_index,
+            self.blueprint.expect("published blueprint").pm_root_index
+        );
+        assert_ne!(self.started_mask & (1u16 << root.root_index), 0);
+        assert!(self.pm_termination_fact.is_none());
+        self.pm_termination_fact = Some(termination);
+
+        let wakes = if self.phase == BootGenerationPhase::Active {
+            let readiness = plan
+                .terminal_readiness
+                .expect("Active PM-loss preflight includes terminal readiness");
+            assert_eq!(readiness.transition_sequence, self.transition_sequence);
+            self.root_termination_fact = Some(termination);
+            self.unhealthy = Some((root.root_index, BootGenerationUnhealthyReason::PmLost));
+            self.phase = BootGenerationPhase::Unhealthy;
+            commit_permit_readiness(waits, readiness)
+        } else {
+            assert!(plan.terminal_readiness.is_none());
+            WakeBatch::new()
+        };
+        self.bump_transition();
+        BootGenerationWaitCommit::new(
+            self.health()
+                .expect("PM loss keeps a published unhealthy generation"),
             wakes,
         )
     }
@@ -2626,6 +2759,7 @@ impl BootGenerationLedger {
         self.start_permit_wait_sources = [None; MAX_BOOT_ROOTS];
         self.unhealthy = None;
         self.root_termination_fact = None;
+        self.pm_termination_fact = None;
         self.ready_failure_fact = None;
     }
 

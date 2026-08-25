@@ -122,6 +122,12 @@ fail-closed 测试。同一 revision 内不能把旧保留值重新解释成新�
   执行 BootStaged cleanup、D90 StartFailed、generation Unhealthy、Terminal wake；普通 D90/Close
   只认识 source-backed staging，必须显式拒绝 boot permit。PM 自身 D90 使用整代 PM-loss batch，
   不得逐 child 调 Close 让错误首因抢先于 PM TerminationFact；
+- 外部 `ProcessExitDeclare` 可以共用 ABI，但 generic lifecycle D90 必须拒绝所有 BootServiceSet issuer
+  或 BootRoot subject，即使其表中暂时没有 Prepared child。generation-aware PM-loss 必须在任何
+  mutation 前同时固定 canonical unstarted-root set、每个 Pending child 的 exact producer set、PM
+  table pinned permit closure、PM consumed start identity 与 WaitCore freeze；commit 顺序只能是 child
+  cleanup/StartFailed -> PM D90 -> ledger PmLost/Terminal。已 Unhealthy generation 的原 first-failure
+  不得被后到的 PM death 覆盖；
 - fresh resident backing 必须先进入 `Materializing`。只有 trusted content gateway 的 typed
   receipt 可以证明 zero/copy/tail-zero/digest/write-window revoke，并把页推进为
   `OwnedInitialized` 或 `VerifiedImmutable`；普通调用点不得选择 `ResidentPageSource`，不得用
