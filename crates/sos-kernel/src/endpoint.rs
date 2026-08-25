@@ -9,7 +9,7 @@ use crate::capability::{ObjectAccess, ObjectRef};
 use crate::lifecycle::{CallerIdentityAccess, PermitIssuer, SealedCaller};
 use crate::wait::{WaitCore, WaitObjectAccess, WaitSourceId, WakeBatch};
 use security::{RevocationStamp, Rights};
-use shared::kernel_abi::{HandleType, KernelStatus};
+use shared::kernel_abi::{HandleType, KernelStatus, RawHandle};
 
 /// Endpoint interface revision 1 rights。位义不跨 interface 复用。
 pub const ENDPOINT_INVOKE: Rights = Rights::from_bits(1 << 0);
@@ -253,6 +253,7 @@ struct LiveEndpoint<const QUEUE: usize> {
     wait_source: WaitSourceId,
     source_live: bool,
     references: u32,
+    queue_capacity: usize,
     state: EndpointState,
     queue: [Option<ObjectRef>; QUEUE],
     queue_head: usize,
@@ -409,9 +410,13 @@ impl<
     pub fn create_unpublished(
         &mut self,
         provider: ObjectRef,
-        revocation: RevocationStamp,
+        queue_capacity: u32,
     ) -> Result<ObjectRef, KernelStatus> {
         validate_ref(provider, HandleType::Process)?;
+        let queue_capacity = usize::try_from(queue_capacity)
+            .ok()
+            .filter(|capacity| (1..=QUEUE).contains(capacity))
+            .ok_or(KernelStatus::InvalidDescriptor)?;
         let slot = self
             .arena
             .slots
@@ -422,22 +427,28 @@ impl<
             EndpointSlot::Vacant { next_generation } => next_generation,
             EndpointSlot::Live(_) | EndpointSlot::Retired => unreachable!(),
         };
+        let endpoint = ObjectRef::new(HandleType::Endpoint, slot as u32, generation)
+            .ok_or(KernelStatus::ResourceExhausted)?;
+        let revocation_authority =
+            RawHandle::new(endpoint.slot, endpoint.generation, endpoint.kind)
+                .map(RawHandle::raw)
+                .ok_or(KernelStatus::ResourceExhausted)?;
         let wait_source = self.waits.create_source()?;
         self.arena.slots[slot] = EndpointSlot::Live(LiveEndpoint {
             generation,
             provider,
             endpoint_epoch: 1,
-            revocation,
+            revocation: RevocationStamp::new(revocation_authority, 1),
             wait_source,
             source_live: true,
             references: 1,
+            queue_capacity,
             state: EndpointState::Unpublished,
             queue: [None; QUEUE],
             queue_head: 0,
             queue_len: 0,
         });
-        ObjectRef::new(HandleType::Endpoint, slot as u32, generation)
-            .ok_or(KernelStatus::ResourceExhausted)
+        Ok(endpoint)
     }
 
     /// 机械提交。组合层必须先消费 [`PublicationPermitArena::seal`] 的 permit，
@@ -540,7 +551,7 @@ impl<
 
     pub fn preflight_invoke(&self, endpoint: ObjectRef) -> Result<EndpointRoute, KernelStatus> {
         let live = self.locate_published(endpoint)?;
-        if live.queue_len == QUEUE {
+        if live.queue_len == live.queue_capacity {
             return Err(KernelStatus::ResourceExhausted);
         }
         self.waits.preflight_publish_readiness(live.wait_source)?;
@@ -826,10 +837,6 @@ mod tests {
         }
     }
 
-    fn revocation() -> RevocationStamp {
-        RevocationStamp::new(11, 1)
-    }
-
     #[test]
     fn publish_enqueue_wait_and_receive_share_one_readiness_source() {
         let mut arena = Arena::new();
@@ -838,9 +845,7 @@ mod tests {
         waits.bind_thread(thread).unwrap();
         let provider = object(HandleType::Process, 1);
         let mut authority = EndpointAuthority::new(&mut arena, &mut waits);
-        let endpoint = authority
-            .create_unpublished(provider, revocation())
-            .unwrap();
+        let endpoint = authority.create_unpublished(provider, 2).unwrap();
         assert_eq!(
             authority.resolve_wait_source(
                 endpoint,
@@ -902,9 +907,7 @@ mod tests {
         let provider = object(HandleType::Process, 1);
         let attacker = object(HandleType::Process, 2);
         let mut authority = EndpointAuthority::new(&mut arena, &mut waits);
-        let endpoint = authority
-            .create_unpublished(provider, revocation())
-            .unwrap();
+        let endpoint = authority.create_unpublished(provider, 2).unwrap();
         assert_eq!(
             authority.publish(endpoint, attacker, publication()),
             Err(KernelStatus::OperationDenied)
@@ -935,9 +938,7 @@ mod tests {
         let mut waits = Core::new();
         let provider = object(HandleType::Process, 1);
         let mut authority = EndpointAuthority::new(&mut arena, &mut waits);
-        let endpoint = authority
-            .create_unpublished(provider, revocation())
-            .unwrap();
+        let endpoint = authority.create_unpublished(provider, 2).unwrap();
         authority
             .publish(endpoint, provider, publication())
             .unwrap();
@@ -963,6 +964,43 @@ mod tests {
     }
 
     #[test]
+    fn endpoint_capacity_and_revocation_are_authority_minted_per_object() {
+        let mut arena = Arena::new();
+        let mut waits = Core::new();
+        let provider = object(HandleType::Process, 1);
+        let mut authority = EndpointAuthority::new(&mut arena, &mut waits);
+        assert_eq!(
+            authority.create_unpublished(provider, 0),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        assert_eq!(
+            authority.create_unpublished(provider, 3),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        let endpoint = authority.create_unpublished(provider, 1).unwrap();
+        assert_eq!(
+            authority.current_revocation(endpoint),
+            Ok(RevocationStamp::new(
+                RawHandle::new(endpoint.slot, endpoint.generation, HandleType::Endpoint)
+                    .unwrap()
+                    .raw(),
+                1,
+            ))
+        );
+        authority
+            .publish(endpoint, provider, publication())
+            .unwrap();
+        authority
+            .enqueue_bound_invocation(endpoint, object(HandleType::Invocation, 1))
+            .unwrap();
+        assert_eq!(
+            authority.enqueue_bound_invocation(endpoint, object(HandleType::Invocation, 2)),
+            Err(KernelStatus::ResourceExhausted)
+        );
+        assert_eq!(authority.queue_len(endpoint), Ok(1));
+    }
+
+    #[test]
     fn provider_death_invalidates_epoch_drains_and_wakes_receive_waiter() {
         let mut arena = Arena::new();
         let mut waits = Core::new();
@@ -970,9 +1008,7 @@ mod tests {
         waits.bind_thread(thread).unwrap();
         let provider = object(HandleType::Process, 1);
         let mut authority = EndpointAuthority::new(&mut arena, &mut waits);
-        let endpoint = authority
-            .create_unpublished(provider, revocation())
-            .unwrap();
+        let endpoint = authority.create_unpublished(provider, 2).unwrap();
         authority
             .publish(endpoint, provider, publication())
             .unwrap();
@@ -1025,9 +1061,7 @@ mod tests {
             Err(KernelStatus::AlreadyCompleted)
         );
 
-        let waiting_endpoint = authority
-            .create_unpublished(provider, revocation())
-            .unwrap();
+        let waiting_endpoint = authority.create_unpublished(provider, 2).unwrap();
         authority
             .publish(waiting_endpoint, provider, publication())
             .unwrap();
@@ -1081,9 +1115,7 @@ mod tests {
         let mut waits = Core::new();
         let provider = object(HandleType::Process, 1);
         let mut authority = EndpointAuthority::new(&mut arena, &mut waits);
-        let endpoint = authority
-            .create_unpublished(provider, revocation())
-            .unwrap();
+        let endpoint = authority.create_unpublished(provider, 2).unwrap();
         authority
             .publish(endpoint, provider, publication())
             .unwrap();
@@ -1103,9 +1135,7 @@ mod tests {
         let mut waits = Core::new();
         let provider = object(HandleType::Process, 1);
         let mut authority = EndpointAuthority::new(&mut arena, &mut waits);
-        let endpoint = authority
-            .create_unpublished(provider, revocation())
-            .unwrap();
+        let endpoint = authority.create_unpublished(provider, 2).unwrap();
         authority
             .publish(endpoint, provider, publication())
             .unwrap();
@@ -1208,9 +1238,7 @@ mod tests {
         let mut waits = Core::new();
         let mut permits = Permits::new();
         let mut authority = EndpointAuthority::new(&mut arena, &mut waits);
-        let endpoint = authority
-            .create_unpublished(provider, revocation())
-            .unwrap();
+        let endpoint = authority.create_unpublished(provider, 2).unwrap();
         let publication = bound_publication(31);
         let issuer = PermitIssuer::Assembler {
             assembly: crate::lifecycle::AssemblyRevision::new(60).unwrap(),

@@ -2674,11 +2674,9 @@ mod tests {
         life: &Life,
     ) -> (ObjectRef, RawHandle, RawHandle) {
         use crate::endpoint::{PublicationPermitArena, TrampolineId};
-        let endpoint_revocation = RevocationStamp::new(20, 1);
         let mut authority = EndpointAuthority::new(endpoints, waits);
-        let endpoint = authority
-            .create_unpublished(provider, endpoint_revocation)
-            .unwrap();
+        let endpoint = authority.create_unpublished(provider, 2).unwrap();
+        let endpoint_revocation = authority.current_revocation(endpoint).unwrap();
         let identity = life.sealed_caller(provider).unwrap();
         let mut permits = PublicationPermitArena::<2>::new();
         let permit = permits
@@ -2718,17 +2716,13 @@ mod tests {
         caller_table: &mut Table,
         endpoint: ObjectRef,
     ) -> RawHandle {
-        EndpointAuthority::new(endpoints, waits)
-            .retain(endpoint)
-            .unwrap();
+        let mut authority = EndpointAuthority::new(endpoints, waits);
+        authority.retain(endpoint).unwrap();
+        let revocation = authority.current_revocation(endpoint).unwrap();
         caller_table
             .issue(
                 endpoint,
-                grant(
-                    ENDPOINT_SEND,
-                    Deadline::new(200, 1),
-                    RevocationStamp::new(20, 1),
-                ),
+                grant(ENDPOINT_SEND, Deadline::new(200, 1), revocation),
             )
             .unwrap()
     }
@@ -4970,13 +4964,13 @@ mod tests {
         let mut life = Life::new(crate::lifecycle::NoopPublication::new());
         let caller = start_live(&mut life, 30);
         let provider = start_live(&mut life, 31);
-        let endpoint_revocation = RevocationStamp::new(20, 1);
         let endpoint = {
             let mut authority = EndpointAuthority::new(&mut endpoints, &mut waits);
-            authority
-                .create_unpublished(provider, endpoint_revocation)
-                .unwrap()
+            authority.create_unpublished(provider, 2).unwrap()
         };
+        let endpoint_revocation = EndpointAuthority::new(&mut endpoints, &mut waits)
+            .current_revocation(endpoint)
+            .unwrap();
         let identity = life.sealed_caller(provider).unwrap();
         let mut permits = crate::endpoint::PublicationPermitArena::<2>::new();
         let permit = permits

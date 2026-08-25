@@ -363,6 +363,22 @@ source permit 保存的 exact LaunchAuthority generation/current epoch，而不�
 Process 寿命的 observation，释放它不会触发退出；它也不能借 `source_root_index` 指向另一个
 Process。
 
+Endpoint `resource_key` 只命名本 BootGeneration 内的一个连接对象，不是 provider/client 各自的
+对象 id。provider record 产生唯一 unpublished Endpoint 与首个 reference，所有 client records
+必须解析到该 exact ObjectRef 并分别 retain；不同 target handle 可以拥有不同 grant bounds，
+但不能改变 endpoint identity、interface/revision、source root、queue units 或 revocation stamp。
+`resource_units` 直接成为该对象的实际有界 FIFO capacity（`1..=64`，同时不得超过 kernel arena
+上限），不能退化成“预留时看过、运行时仍使用全局最大值”的计数。
+
+boot bytes 不编码 runtime `EndpointPublication` 的 Process/package/workspace，也不编码
+`RevocationStamp`。前者的身份部分由 provider root draft 派生；operation-set、invocation-policy
+与 trampoline 由 machine policy 对完整 provider `BootInitialHandleGrantRequest` 返回非零 profile，
+并与 semantic approval 一起冻结；后者由 EndpointAuthority 从实际 Endpoint generation 铸造。
+这些 profile 值不是 capability，也不能脱离 source transaction复用。Endpoint 在 source release
+前可以保持 Unpublished；provider StartCommit 时才由 boot composite 原子发布。缺少 profile、
+provider/client profile 交叉绑定不一致或 publication preflight 失败都不能降级为一个“默认
+operation set”。
+
 RootImagePlan 不序列化 MemoryObject。M1 materializer 必须为每个 mapping record 恰好
 铸造一个本地 MemoryObject，因此 capacity reservation 的 `memory_objects` 必须 exact 等于
 全部 root 的 `mapping_records`，不能只检查 nonzero。对象 slot/generation、

@@ -66,6 +66,10 @@ pub enum BootGenerationVerificationError {
         root_index: u32,
         handle_index: u32,
     },
+    EndpointProfilePolicyDenied {
+        root_index: u32,
+        handle_index: u32,
+    },
     LaunchTimeoutPolicyDenied {
         root_index: u32,
     },
@@ -125,6 +129,8 @@ pub struct SemanticallyVerifiedBootBundle<'a> {
     authenticated: AuthenticatedBootBundle<'a>,
     launch_timeout_ticks: [u64; MAX_BOOT_ROOTS],
     initial_handle_deadline_windows: [[u64; MAX_INITIAL_HANDLE_ENTRIES]; MAX_BOOT_ROOTS],
+    endpoint_profiles:
+        [[Option<BootEndpointPolicyProfile>; MAX_INITIAL_HANDLE_ENTRIES]; MAX_BOOT_ROOTS],
 }
 
 impl<'a> SemanticallyVerifiedBootBundle<'a> {
@@ -251,6 +257,7 @@ impl<'a> BootGenerationMaterializationSource<'a> {
             physical_slot_generation: self.source_lease.physical_slot_generation(),
             source_lease_epoch: self.source_lease.source_lease_epoch(),
             deadline_window_ticks,
+            endpoint_profile: self.semantic.endpoint_profiles[root_index][handle_index],
             _source: PhantomData,
         })
     }
@@ -282,6 +289,22 @@ pub struct BootInitialHandleGrantRequest {
     pub intent: InitialHandleIntent,
 }
 
+/// Machine-approved immutable publication behavior for one provider intent. Identity fields,
+/// interface and queue capacity remain in the exact grant request; this value supplies only the
+/// non-disk operation/policy/trampoline facts needed by Endpoint publication.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BootEndpointPolicyProfile {
+    pub operation_set_id: u64,
+    pub invocation_policy_id: u64,
+    pub trampoline_id: u64,
+}
+
+impl BootEndpointPolicyProfile {
+    const fn is_well_formed(self) -> bool {
+        self.operation_set_id != 0 && self.invocation_policy_id != 0 && self.trampoline_id != 0
+    }
+}
+
 /// Machine-policy approval for one exact signed InitialHandleIntent.
 ///
 /// This is neither a capability nor a lifetime-free receipt. Its lifetime is tied to the still
@@ -295,6 +318,7 @@ pub(crate) struct BootInitialHandleGrantApproval<'source> {
     physical_slot_generation: u64,
     source_lease_epoch: u64,
     deadline_window_ticks: u64,
+    endpoint_profile: Option<BootEndpointPolicyProfile>,
     _source: PhantomData<&'source ()>,
 }
 
@@ -345,6 +369,10 @@ impl BootInitialHandleGrantApproval<'_> {
 
     pub(crate) const fn deadline_window_ticks(&self) -> u64 {
         self.deadline_window_ticks
+    }
+
+    pub(crate) const fn endpoint_profile(&self) -> Option<BootEndpointPolicyProfile> {
+        self.endpoint_profile
     }
 }
 
@@ -451,6 +479,14 @@ pub trait BootRootPolicy {
         request: BootInitialHandleGrantRequest,
     ) -> Option<u64>;
 
+    /// Resolve the non-disk publication behavior for one exact EndpointProvider request.
+    /// `None` or any zero field rejects the whole generation. This result is frozen beside the
+    /// grant window and may not be recomputed by the materializer.
+    fn endpoint_profile(
+        &self,
+        request: BootInitialHandleGrantRequest,
+    ) -> Option<BootEndpointPolicyProfile>;
+
     /// Return the finite relative BootMonotonic launch window approved for this exact root.
     /// `None` and zero fail semantic verification. Absolute time is deliberately unavailable at
     /// this boundary: it is supplied later by the trusted materialization gate.
@@ -533,6 +569,7 @@ pub fn verify_boot_root_plans<'a, P: BootRootPolicy>(
     let mut memory_handoff_root = None;
     let mut launch_timeout_ticks = [0u64; MAX_BOOT_ROOTS];
     let mut initial_handle_deadline_windows = [[0u64; MAX_INITIAL_HANDLE_ENTRIES]; MAX_BOOT_ROOTS];
+    let mut endpoint_profiles = [[None; MAX_INITIAL_HANDLE_ENTRIES]; MAX_BOOT_ROOTS];
 
     for root_index in 0..header.root_count as usize {
         let root = view.root(root_index)?;
@@ -606,6 +643,17 @@ pub fn verify_boot_root_plans<'a, P: BootRootPolicy>(
                     error,
                 }
             })?;
+            let grant_request = BootInitialHandleGrantRequest {
+                bundle_digest: authenticated.receipt().bundle_digest(),
+                trust_policy_epoch: authenticated.receipt().trust_policy_epoch(),
+                root_index: root_index as u32,
+                root_role: RootRoleId::new(root.root_role_id)
+                    .ok_or(BootGenerationVerificationError::BlueprintCapacityExceeded)?,
+                initial_handle_plan_digest: handle_plan_digest,
+                grant_policy_revision: handles.header().grant_policy_revision,
+                handle_index: handle_index as u32,
+                intent,
+            };
             match intent.source_kind {
                 BootHandleSourceKind::RootStartPermit => {
                     let target = intent.source_root_index as usize;
@@ -628,6 +676,17 @@ pub fn verify_boot_root_plans<'a, P: BootRootPolicy>(
                             resource_key: intent.resource_key,
                         });
                     }
+                    endpoint_profiles[root_index][handle_index] = Some(
+                        policy
+                            .endpoint_profile(grant_request)
+                            .filter(|profile| profile.is_well_formed())
+                            .ok_or(
+                                BootGenerationVerificationError::EndpointProfilePolicyDenied {
+                                    root_index: root_index as u32,
+                                    handle_index: handle_index as u32,
+                                },
+                            )?,
+                    );
                 }
                 BootHandleSourceKind::EndpointClient => {
                     if intent.source_root_index as usize >= header.root_count as usize
@@ -657,17 +716,7 @@ pub fn verify_boot_root_plans<'a, P: BootRootPolicy>(
                 _ => {}
             }
             let deadline_window_ticks = policy
-                .initial_handle_deadline_window_ticks(BootInitialHandleGrantRequest {
-                    bundle_digest: authenticated.receipt().bundle_digest(),
-                    trust_policy_epoch: authenticated.receipt().trust_policy_epoch(),
-                    root_index: root_index as u32,
-                    root_role: RootRoleId::new(root.root_role_id)
-                        .ok_or(BootGenerationVerificationError::BlueprintCapacityExceeded)?,
-                    initial_handle_plan_digest: handle_plan_digest,
-                    grant_policy_revision: handles.header().grant_policy_revision,
-                    handle_index: handle_index as u32,
-                    intent,
-                })
+                .initial_handle_deadline_window_ticks(grant_request)
                 .filter(|ticks| *ticks != 0)
                 .ok_or(
                     BootGenerationVerificationError::InitialHandleGrantPolicyDenied {
@@ -695,6 +744,7 @@ pub fn verify_boot_root_plans<'a, P: BootRootPolicy>(
         authenticated,
         launch_timeout_ticks,
         initial_handle_deadline_windows,
+        endpoint_profiles,
     })
 }
 
@@ -1404,6 +1454,7 @@ mod tests {
         image: bool,
         context: bool,
         handle: bool,
+        endpoint_profile: Option<BootEndpointPolicyProfile>,
         memory_handoff: bool,
         launch_timeout_ticks: Option<u64>,
         initial_handle_deadline_window_ticks: Option<u64>,
@@ -1456,6 +1507,15 @@ mod tests {
                 .flatten()
         }
 
+        fn endpoint_profile(
+            &self,
+            request: BootInitialHandleGrantRequest,
+        ) -> Option<BootEndpointPolicyProfile> {
+            (request.intent.source_kind == BootHandleSourceKind::EndpointProvider)
+                .then_some(self.endpoint_profile)
+                .flatten()
+        }
+
         fn launch_timeout_ticks(&self, _root_index: u32, _root_role_id: u64) -> Option<u64> {
             self.launch_timeout_ticks
         }
@@ -1465,11 +1525,18 @@ mod tests {
         }
     }
 
+    const TEST_ENDPOINT_PROFILE: BootEndpointPolicyProfile = BootEndpointPolicyProfile {
+        operation_set_id: 7,
+        invocation_policy_id: 8,
+        trampoline_id: 9,
+    };
+
     const ALLOW_ROOTS: TestBootRootPolicy = TestBootRootPolicy {
         root_set: true,
         image: true,
         context: true,
         handle: true,
+        endpoint_profile: Some(TEST_ENDPOINT_PROFILE),
         memory_handoff: true,
         launch_timeout_ticks: Some(100),
         initial_handle_deadline_window_ticks: Some(250),
@@ -1714,6 +1781,7 @@ mod tests {
             image: true,
             context: true,
             handle: true,
+            endpoint_profile: Some(TEST_ENDPOINT_PROFILE),
             memory_handoff: false,
             launch_timeout_ticks: Some(100),
             initial_handle_deadline_window_ticks: Some(250),
@@ -1766,6 +1834,18 @@ mod tests {
         assert_eq!(approval.physical_slot_generation(), 2);
         assert_eq!(approval.source_lease_epoch(), 5);
         assert_eq!(approval.deadline_window_ticks(), 250);
+        assert_eq!(approval.endpoint_profile(), None);
+        assert_eq!(
+            source
+                .initial_handle_approval(0, 2)
+                .unwrap()
+                .endpoint_profile(),
+            Some(BootEndpointPolicyProfile {
+                operation_set_id: 7,
+                invocation_policy_id: 8,
+                trampoline_id: 9,
+            })
+        );
 
         let mut ledger = BootGenerationLedger::new();
         let materialization = ledger.begin(source).unwrap();
@@ -1777,6 +1857,7 @@ mod tests {
             BootHandleSourceKind::BootMemoryHandoff
         );
         assert_eq!(transaction_approval.deadline_window_ticks(), 250);
+        assert_eq!(transaction_approval.endpoint_profile(), None);
     }
 
     fn object(kind: HandleType, slot: u32) -> ObjectRef {
@@ -3356,6 +3437,7 @@ mod tests {
             image: true,
             context: true,
             handle: true,
+            endpoint_profile: Some(TEST_ENDPOINT_PROFILE),
             memory_handoff: true,
             launch_timeout_ticks: Some(100),
             initial_handle_deadline_window_ticks: Some(250),
@@ -3370,6 +3452,7 @@ mod tests {
             image: false,
             context: true,
             handle: true,
+            endpoint_profile: Some(TEST_ENDPOINT_PROFILE),
             memory_handoff: true,
             launch_timeout_ticks: Some(100),
             initial_handle_deadline_window_ticks: Some(250),
@@ -3384,6 +3467,7 @@ mod tests {
             image: true,
             context: false,
             handle: true,
+            endpoint_profile: Some(TEST_ENDPOINT_PROFILE),
             memory_handoff: true,
             launch_timeout_ticks: Some(100),
             initial_handle_deadline_window_ticks: Some(250),
@@ -3398,6 +3482,7 @@ mod tests {
             image: true,
             context: true,
             handle: false,
+            endpoint_profile: Some(TEST_ENDPOINT_PROFILE),
             memory_handoff: true,
             launch_timeout_ticks: Some(100),
             initial_handle_deadline_window_ticks: Some(250),
@@ -3412,6 +3497,7 @@ mod tests {
             image: true,
             context: true,
             handle: true,
+            endpoint_profile: Some(TEST_ENDPOINT_PROFILE),
             memory_handoff: true,
             launch_timeout_ticks: None,
             initial_handle_deadline_window_ticks: Some(250),
@@ -3440,6 +3526,38 @@ mod tests {
             BootGenerationVerificationError::InitialHandleGrantPolicyDenied {
                 root_index: 0,
                 handle_index: 0,
+            }
+        );
+
+        let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
+        let missing_endpoint_profile = TestBootRootPolicy {
+            endpoint_profile: None,
+            launch_timeout_ticks: Some(100),
+            initial_handle_deadline_window_ticks: Some(250),
+            ..missing_handle_window
+        };
+        assert_eq!(
+            verify_boot_root_plans(authenticated, &missing_endpoint_profile).unwrap_err(),
+            BootGenerationVerificationError::EndpointProfilePolicyDenied {
+                root_index: 0,
+                handle_index: 2,
+            }
+        );
+
+        let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
+        let zero_endpoint_profile = TestBootRootPolicy {
+            endpoint_profile: Some(BootEndpointPolicyProfile {
+                operation_set_id: 7,
+                invocation_policy_id: 0,
+                trampoline_id: 9,
+            }),
+            ..missing_endpoint_profile
+        };
+        assert_eq!(
+            verify_boot_root_plans(authenticated, &zero_endpoint_profile).unwrap_err(),
+            BootGenerationVerificationError::EndpointProfilePolicyDenied {
+                root_index: 0,
+                handle_index: 2,
             }
         );
     }

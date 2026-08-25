@@ -613,6 +613,27 @@ preflight 失败。全代 producer 或 prepublication staging 失败时，只能
 再补记 owner。此后 Close、PM D90/table teardown 或最后 Move observation 丢失必须进入
 lifecycle-aware terminal abort；普通 object router 不得把它降级成 no-op release。
 
+Endpoint initial handles 必须按完整 signed graph 物化成“每个 `resource_key` 一个对象”，而不是
+provider/client 各建一个 Endpoint。materializer 先按 canonical provider intent 预留 exact
+Endpoint slot 和 signed `resource_units` 队列上限；该对象的首个外部 reference 交给 provider，
+每条 client intent 再通过同一 EndpointAuthority `retain` 取得一个独立 reference。provider/client
+的 interface id/revision、resource key、source root 和 queue units 必须逐字匹配；client grant
+可以有自己的 rights/budget/depth/deadline，但 ObjectRef/current revocation stamp 必须与 provider
+对象相同。任一 client 解析或 retain 失败时，按 canonical producer 顺序的逆序 release 回收全部
+已取得 references；最后一份释放同时销毁 unpublished Endpoint 与 WaitSource。
+
+signed `resource_units` 是该 Endpoint 的实际 queue capacity，不是只用于容量统计的提示；运行时
+queue-full 必须按这个 per-object ceiling，而不是编译期 arena 最大值判断。Endpoint 的 boot root
+grant revocation domain 由 EndpointAuthority 从 actual Endpoint ObjectRef/generation 铸造，磁盘、
+assembler 和调用方不得自报 `RevocationStamp`。Endpoint publication fact 则分层固定：provider
+Process/package/workspace 来自 exact boot draft；interface id/revision 来自 provider intent；
+operation-set、invocation-policy 与 trampoline profile 由 machine policy 对完整 provider grant
+request 返回，并随 semantic proof 冻结，materializer 不得在启动时重查可变 profile。Endpoint
+在 root materialization 阶段仍为 Unpublished；只有 provider StartCommit composite 对 publication
+做完整无副作用 preflight 后，才与 Process Live/StartFact/ledger root-start 在同一不可失败 gate
+发布并取得 internal publication reference。这样 PM 可以预持 client observation，但 provider
+正式发布以前 Invoke 仍 fail closed。
+
 `LayoutsSealed -> LaunchDraftsPrepared` 是一个 **整代事务**，不是逐 root 可观察状态。
 materializer 必须先用同一份 BootMonotonic snapshot 对全部 canonical roots 做无副作用
 preflight；任一 root 失败时，所有 lifecycle 槽仍保持 `BootReserved`，全部

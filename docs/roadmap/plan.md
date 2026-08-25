@@ -1157,6 +1157,14 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   PM table 发布后最后 observation 丢失才必须 terminal-abort 未提交 root。实现不得用一个普通
   no-op `ObjectAccess::release` 同时解释这两个阶段。下一实现切片先接 ProcessSelf/RootStartPermit
   typed producer 与 exact reverse rollback，再把 Published 转换并入 PM-first StartCommit composite。
+- **Decision（2026-08-25，boot Endpoint graph）**：每个 generation-local `resource_key` 只创建
+  一个 unpublished Endpoint；provider intent 消费首 reference，client intents 对同一 ObjectRef
+  逐项 retain，失败时严格逆序 release。signed `resource_units` 是 per-object runtime FIFO ceiling，
+  不得只做 capacity hint。Endpoint revocation stamp 由 authority 从 actual generation 铸造；
+  publication 的 provider/package/workspace 从 exact draft 派生，interface 来自 provider intent，
+  operation-set/invocation-policy/trampoline 由 machine policy 对完整 request 返回并冻结在 semantic
+  proof。root materialization 只构造 Unpublished graph；provider StartCommit composite 才执行
+  effect-free publication preflight 和不可失败 publish。
 - **Progress（2026-08-25，source-release 线性化纠正）**：ledger 不再在最后一份逐 root
   receipt 入账时提前标记 `RootsMaterialized`。正式顺序固定为
   `CapacityReserved -> RootReceiptsComplete -> SourceReleasePending -> RootsMaterialized`：
