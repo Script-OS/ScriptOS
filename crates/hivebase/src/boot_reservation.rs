@@ -237,6 +237,34 @@ impl BootPlatformMemoryProfile {
     }
 }
 
+/// Resolve one exact typed kernel-workspace extent into the admitted HS-Bare CPU mapping.
+///
+/// This does not allocate, release or subdivide the lease. The kernel materializer may derive
+/// only plan-indexed 4KiB views while the opaque whole-extent owner remains live in FrameLedger.
+pub(crate) fn map_kernel_extent(
+    lease: &BootFrameLease,
+    expected: BootFrameLeasePurpose,
+) -> Result<NonNull<u8>, BootReservationError> {
+    if lease.purpose() != expected
+        || !matches!(
+            expected,
+            BootFrameLeasePurpose::KernelResident
+                | BootFrameLeasePurpose::KernelStack
+                | BootFrameLeasePurpose::KernelVsPageTables
+                | BootFrameLeasePurpose::KernelGStageTables
+        )
+        || !crate::frames::owns_boot_extent(lease)
+    {
+        return Err(BootReservationError::BackingAuthorityMismatch);
+    }
+    let authority = authority_mut()?;
+    authority
+        .profile
+        .ok_or(BootReservationError::NotInitialized)?
+        .map_cpu(lease)
+        .map(|mapping| mapping.base)
+}
+
 /// Admit the QEMU `virt` M1 mapping profile after `frames::init`. The explicit target entry point,
 /// HS-Bare check, coherent VirtIO inventory and decision-hart gate are the authority for equal
 /// numeric CPU/device bases; no generic physical-address constructor exists.
@@ -411,7 +439,7 @@ pub(crate) fn prepare_queue() -> Result<BootQueueReservation, BootReservationErr
         return Err(BootReservationError::Busy);
     }
     let epoch = authority.candidate_epoch()?;
-    let lease = crate::frames::claim_boot_extent(1, BootFrameLeasePurpose::Queue, epoch)
+    let lease = crate::frames::claim_boot_extent(1, BootFrameLeasePurpose::Queue, epoch, 0)
         .ok_or(BootReservationError::Exhausted)?;
     let backing = lease.extent();
     let mapping = match authority.profile.unwrap().map_queue(&lease) {
@@ -697,8 +725,9 @@ pub(crate) fn prepare_source(
         return Err(BootReservationError::Busy);
     }
     let epoch = authority.candidate_epoch()?;
-    let lease = crate::frames::claim_boot_extent(frame_count, BootFrameLeasePurpose::Source, epoch)
-        .ok_or(BootReservationError::Exhausted)?;
+    let lease =
+        crate::frames::claim_boot_extent(frame_count, BootFrameLeasePurpose::Source, epoch, 0)
+            .ok_or(BootReservationError::Exhausted)?;
     let backing = lease.extent();
     let mapping = match authority.profile.unwrap().map_cpu(&lease) {
         Ok(mapping) => mapping,
@@ -835,7 +864,7 @@ pub(crate) fn prepare_handoff_page() -> Result<BootHandoffPageReservation, BootR
         return Err(BootReservationError::Busy);
     }
     let epoch = authority.candidate_epoch()?;
-    let lease = crate::frames::claim_boot_extent(1, BootFrameLeasePurpose::Handoff, epoch)
+    let lease = crate::frames::claim_boot_extent(1, BootFrameLeasePurpose::Handoff, epoch, 0)
         .ok_or(BootReservationError::Exhausted)?;
     let backing = lease.extent();
     let mapping = match authority.profile.unwrap().map_cpu(&lease) {

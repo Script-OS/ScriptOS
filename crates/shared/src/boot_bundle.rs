@@ -24,6 +24,23 @@ pub const ROOT_FLAG_PM_GENESIS: u32 = 1;
 pub const BOOT_BUNDLE_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootBundle v1\0";
 pub const BOOT_OBJECT_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootObject v1\0";
 
+#[cfg(feature = "boot-handoff")]
+pub fn boot_bundle_digest(bytes: &[u8]) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(BOOT_BUNDLE_DIGEST_DOMAIN);
+    hasher.update(&(bytes.len() as u64).to_le_bytes());
+    *hasher.update(bytes).finalize().as_bytes()
+}
+
+#[cfg(feature = "boot-handoff")]
+pub fn boot_object_digest(kind: BootObjectKind, bytes: &[u8]) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(BOOT_OBJECT_DIGEST_DOMAIN);
+    hasher.update(&kind.raw().to_le_bytes());
+    hasher.update(&(bytes.len() as u64).to_le_bytes());
+    *hasher.update(bytes).finalize().as_bytes()
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BootBundleCapacity {
     Bytes,

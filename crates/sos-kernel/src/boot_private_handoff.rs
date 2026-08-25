@@ -350,6 +350,7 @@ fn matches_terminal_response(
         && response.inventory_digest() == request.inventory_digest()
         && response.binding_digest() == request.binding_digest()
         && response.operation_digest() == request.operation_digest()
+        && response.root_set_digest() == request.root_set_digest()
         && boot_private_handoff_success_receipt_digest(response.parts())
             .map(|digest| digest.bytes())
             == Some(response.receipt_digest())
@@ -393,6 +394,7 @@ mod tests {
             operation_digest: [0; 32],
             receipt_digest: [0; 32],
             failure_reason: 0,
+            root_set_digest: [0; 32],
         }
     }
 
@@ -453,6 +455,11 @@ mod tests {
         request.operation_digest = match operation {
             HandoffOperation::CommitMaterialized => [0x41; 32],
             HandoffOperation::CommitRolledBack => [0x42; 32],
+            _ => unreachable!(),
+        };
+        request.root_set_digest = match operation {
+            HandoffOperation::CommitMaterialized => [0x43; 32],
+            HandoffOperation::CommitRolledBack => [0; 32],
             _ => unreachable!(),
         };
         request.receipt_digest = [0; 32];

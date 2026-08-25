@@ -169,6 +169,31 @@ G-stage tables、SoS bootstrap stack/VS page-table arena 必须分型记账，�
 extent 分散，不要求物理连续。旧 `alloc::pt_alloc`、固定 `KERNEL_GUEST_START`、legacy
 `GuestContext`、`run_rotation` 和 QEMU loader 均不能成为 producer。
 
+QEMU M1 loader policy v1把三组 machine-approved guest-physical window 固定为
+`image=[0x4000_0000,0x6000_0000)`、`stack=[0x6000_0000,0x7000_0000)`、
+`VS tables=[0x7000_0000,0x7800_0000)`；它们与 private source/control window 和普通 workspace
+窗口分离。group base只能由HiveBase placement stream在对应window内按plan最大alignment选择，
+调用方与bundle都不能提供最终base。没有approved entropy时固定记录`DegradedNoEntropy`并采用
+可复算的domain-separated stream，stack padding固定16；不能把bundle digest伪装成随机源。
+
+M1 profile 的实现 ceiling 是 kernel resident 64个2MiB extent、stack 1个、VS bootstrap tables
+2个、G-stage tables 1个；每个extent lease identity还包含class内`ordinal`，所以同一boot attempt
+可以取得物理不相邻的多个exact extent而不放宽release匹配。ceiling是预发布capacity gate，不是
+持久ABI；超过时在复制或页表发布前结构化失败。每个2MiB extent只暴露由plan/class/page-index
+决定的4KiB view，未使用tail保持清零且仍由同一lease计费，禁止加入通用free-list。
+
+materialization线性顺序固定为：完整source/kernel pair复核与placement/count preflight；一次性取得
+全部四类extent；整extent清零；逐mapping copy/zero并回读形成content fact；先写完整4KiB leaf与
+中间表、最后发布Sv39x4 root entry；复核entry/SP/guard/private branch为空；最后才发布唯一
+`KernelBootstrapReceipt/ExecutionRecord`。任一步在record发布前失败必须清零并归还全部exact lease；
+record发布后的异常析构不能把仍可能被执行或翻译缓存引用的backing归还，只能隔离到整代失败回收。
+private branch 的发布不能把上述失败规则拆开：`PreparedKernelExecution` 先保持可清零回收，只有
+`PreparedKernelHandoff` 可以同时持有它和 live private aperture。该 composite owner 的失败析构
+顺序固定为先撤销 aperture、再清零并归还 G-stage 与其他 extent；禁止把裸 table pointer 交给另一
+owner 后独立释放 backing。inventory/source/control/receipt 全量预检成功后，才以不可失败提交把
+两者转成 `BootPrivateHandoffOwner + KernelBootstrapExecutionRecord`。record 发布后同一 backing
+改为 fail-closed quarantine 语义，不再回到 prepublication release 路径。
+
 SoS kernel 先以 VS Bare 进入；新的 formal entry 不重新使用 legacy 固定链接地址、内嵌 P1/P2
 或 `copy_image`。HiveBase 只安装完整 G-stage execution root，SoS 随后从 plan 内独占、已清零的
 `BootstrapPageTables` mapping 建立 bootstrap `satp`：kernel code/rodata/data/stack按 plan 权限映射，
@@ -239,7 +264,7 @@ release-fence。SoS acquire 后必须复核 sequence、operation、request diges
 任一 side 不得在对方拥有 page 时修改或观察半写字段；request/response mismatch 使 handoff
 fail closed，不能退回寄存器参数或第二 mailbox。
 
-v1 handoff page 使用下列 exact little-endian 布局；`body_bytes = 328`，其余空间必须为零：
+v1 handoff page 使用下列 exact little-endian 布局；`body_bytes = 360`，其余空间必须为零：
 
 | offset | bytes | field |
 |---:|---:|---|
@@ -252,7 +277,7 @@ v1 handoff page 使用下列 exact little-endian 布局；`body_bytes = 328`，�
 | 20 | 2 | status：Request/Success/InvalidRequest/Stale/WrongState/Conflict/Failed |
 | 22 | 2 | flags = 0 |
 | 24 | 8 | nonzero request sequence |
-| 32 | 4 | body_bytes = 328 |
+| 32 | 4 | body_bytes = 360 |
 | 36 | 12 | reserved = 0 |
 | 48 | 32 | correlation digest；request绑定前一响应，response绑定本次request |
 | 80 | 32 | message integrity digest |
@@ -261,7 +286,8 @@ v1 handoff page 使用下列 exact little-endian 布局；`body_bytes = 328`，�
 | 216 | 8 | reserved = 0 |
 | 224 | 32×7 | bundle、machine-policy、block-resource、inventory、binding、operation(root-set/rollback)、receipt digests |
 | 448 | 8 | structured failure reason；成功/request时为0 |
-| 456 | 3640 | reserved = 0 |
+| 456 | 32 | root-set digest；只在 CommitMaterialized request/response 中 nonzero |
+| 488 | 3608 | reserved = 0 |
 
 message digest 固定为
 `BLAKE3-256("ScriptOS BootPrivateHandoffPage v1\0" || exact_page_with_80..112_zero)`；它是
@@ -281,7 +307,7 @@ BLAKE3-256(
 ```
 
 也就是说，receipt 绑定 owner/operation/status、handoff sequence、request correlation、完整 source/
-policy/inventory identity、operation digest、transition sequence 与全部 canonical zero padding；然后最终
+policy/inventory identity、root-set/operation digest、transition sequence 与全部 canonical zero padding；然后最终
 page 的 message digest 再把这个 receipt 一并覆盖。HiveBase 不能填任意 nonzero digest，SoS 也不能只
 检查“非零”或重新拼一份字段相似的 source receipt。`BindGeneration` response 的
 `inventory_transition_sequence` 是 `Bound` sequence；`CommitMaterialized`/`CommitRolledBack`
@@ -292,7 +318,7 @@ fail，不能 wrap、复用旧 sequence 或另开兼容计数器。
 SoS 构造 terminal inventory receipt 时必须同时消费敲门前保留的 digest-verified terminal request
 snapshot 与敲门后取得的 digest-verified response：request 必须以原 Bound response message digest
 作 correlation，response 再以该 request message digest 作 correlation，且两者 sequence、operation、
-operation digest、binding/source/policy/inventory facts 全等。只给 parser 一份 Bound receipt 加 final
+root-set digest、operation digest、binding/source/policy/inventory facts 全等。只给 parser 一份 Bound receipt 加 final
 response 无法证明 response 确实回答了本次 request，禁止把这种缺口包装成兼容重试或“上层已验证”。
 
 v1 只有三种语义操作：
@@ -324,9 +350,12 @@ little-endian `u64`，随后 bundle/machine-policy/block-resource/inventory 四�
 digest 相等只证明编码一致，不授予 inventory 或 source authority。
 
 `CommitMaterialized` 只接受 SoS ledger 在 `SourceReleasePending` 恢复出的 exact resident request。
-wire 中的 `operation_digest` 固定为对 kernel plan/image object digest 与 canonical SYSTEM root-set
-digest 的域分离组合，不再把 root-set digest 原样透传；HiveBase 再用这两个 kernel digest核对
-自己持有的唯一 live kernel-bootstrap receipt。
+wire 同时携带 canonical `root_set_digest` 与最终 `operation_digest`；后者固定为
+`BLAKE3(domain || local generation || kernel_binding_digest || root_set_digest)`。HiveBase 从自己仍
+live 的 kernel execution record重建 `kernel_binding_digest`，以 Bound generation 与请求中的
+`root_set_digest` 独立重算最终值，只接受 exact equality。只传最终摘要会让 HiveBase 无法证明
+kernel binding 确实参与计算，禁止保留这种 opaque-trust 旁路。rollback 的 `root_set_digest` 必须为零，
+其 `operation_digest` 仍只表示 actual cleanup/rollback digest。
 HiveBase 必须在任何 mutation 前联合预检 source lease、`Bound` receipt、operation digest、仍 live
 且全等的 kernel execution record、protected ranges、FrameLedger owner/accounting、resource
 classifications 与 operation-id floor；随后在同一

@@ -541,7 +541,9 @@ Rust 层的 source borrow，进入 `SourceReleasePending`。receipt
 HiveBase 必须把 source release 作为持久、exact-idempotent 操作：幂等键至少是
 `(BootGenerationId, source_lease_epoch, bundle_digest, operation_digest)`；其中
 `operation_digest` 必须同时绑定 kernel plan/image object digest 与 canonical SYSTEM root receipt
-set；HiveBase 另以这些 kernel digest核对自己持有的唯一 live bootstrap receipt。相同请求重放返回
+set。terminal request 必须另外携带 canonical `root_set_digest`，使 HiveBase 能从仍 live 的 exact
+bootstrap receipt重建kernel binding并独立重算operation；只收到最终摘要而没有root-set输入时不得
+关闭source。rollback的root-set字段必须为零。相同请求重放返回
 同一 release receipt，任一字段不同都拒绝。SoS ledger 在 `SourceReleasePending` 保存联合回执，
 即使第一次调用方丢失返回值或 transaction view 被释放，也能恢复同一请求继续重试；只有 private
 handoff 返回的 release receipt 与原 lease 的 attempt、physical slot generation、epoch 及联合

@@ -1625,6 +1625,33 @@ impl BootSourcePresentation {
     }
 }
 
+/// Exact sealed bytes and provenance borrowed by the sole HiveBase kernel materializer.
+///
+/// The borrow cannot outlive the source lease authority and carries no closure operation. It is
+/// deliberately distinct from the copyable presentation used to populate the private mailbox.
+pub(crate) struct BootKernelMaterializationSource<'a> {
+    presentation: BootSourcePresentation,
+    bytes: &'a [u8],
+}
+
+impl<'a> BootKernelMaterializationSource<'a> {
+    pub(crate) const fn presentation(&self) -> BootSourcePresentation {
+        self.presentation
+    }
+
+    pub(crate) const fn bytes(&self) -> &'a [u8] {
+        self.bytes
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn from_test(presentation: BootSourcePresentation, bytes: &'a [u8]) -> Self {
+        Self {
+            presentation,
+            bytes,
+        }
+    }
+}
+
 #[must_use = "a materialized source preflight must commit after aperture revocation"]
 #[derive(Debug)]
 pub(crate) struct PreparedBootSourceMaterialized {
@@ -1732,6 +1759,23 @@ impl BootSourceLeaseAuthority {
         match &self.state {
             BootSourceLeaseState::Leased { presentation, .. } => Some(*presentation),
             _ => None,
+        }
+    }
+
+    pub(crate) fn kernel_materialization_source(
+        &self,
+    ) -> Option<BootKernelMaterializationSource<'_>> {
+        match &self.state {
+            BootSourceLeaseState::Leased {
+                source,
+                presentation,
+            } => Some(BootKernelMaterializationSource {
+                presentation: *presentation,
+                bytes: source.bytes(),
+            }),
+            BootSourceLeaseState::Available
+            | BootSourceLeaseState::Materialized(_)
+            | BootSourceLeaseState::RolledBack(_) => None,
         }
     }
 

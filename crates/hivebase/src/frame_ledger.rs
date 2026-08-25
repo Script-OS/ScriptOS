@@ -68,11 +68,16 @@ pub enum LedgerError {
     },
 }
 
+#[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BootFrameLeasePurpose {
-    Queue,
-    Source,
-    Handoff,
+    Queue = 1,
+    Source = 2,
+    Handoff = 3,
+    KernelResident = 4,
+    KernelStack = 5,
+    KernelVsPageTables = 6,
+    KernelGStageTables = 7,
 }
 
 /// A non-zero, typed authority-local owner identity for a boot extent.
@@ -83,19 +88,32 @@ pub(crate) enum BootFrameLeasePurpose {
 struct BootFrameLeaseId {
     purpose: BootFrameLeasePurpose,
     epoch: u64,
+    ordinal: u16,
 }
 
 impl BootFrameLeaseId {
-    const fn new(purpose: BootFrameLeasePurpose, epoch: u64) -> Option<Self> {
+    const fn new(purpose: BootFrameLeasePurpose, epoch: u64, ordinal: u16) -> Option<Self> {
         if epoch == 0 {
             None
         } else {
-            Some(Self { purpose, epoch })
+            Some(Self {
+                purpose,
+                epoch,
+                ordinal,
+            })
         }
     }
 
     const fn epoch(self) -> u64 {
         self.epoch
+    }
+
+    const fn purpose(self) -> BootFrameLeasePurpose {
+        self.purpose
+    }
+
+    const fn ordinal(self) -> u16 {
+        self.ordinal
     }
 }
 
@@ -114,6 +132,14 @@ impl BootFrameLease {
 
     pub(crate) const fn extent(&self) -> Interval {
         self.extent
+    }
+
+    pub(crate) const fn purpose(&self) -> BootFrameLeasePurpose {
+        self.id.purpose()
+    }
+
+    pub(crate) const fn ordinal(&self) -> u16 {
+        self.id.ordinal()
     }
 }
 
@@ -395,8 +421,9 @@ impl FrameLedger {
         frame_count: usize,
         purpose: BootFrameLeasePurpose,
         epoch: u64,
+        ordinal: u16,
     ) -> Option<BootFrameLease> {
-        let id = BootFrameLeaseId::new(purpose, epoch)?;
+        let id = BootFrameLeaseId::new(purpose, epoch, ordinal)?;
         if frame_count == 0
             || frame_count > self.frame_count
             || self.frames[..self.frame_count].iter().any(|frame| {
@@ -673,13 +700,13 @@ mod tests {
         let ram = [interval(0x8000_0000, 8 * FRAME_BYTES)];
         let mut ledger = FrameLedger::build(&ram, &[]).unwrap();
         let lease = ledger
-            .claim_boot_extent(3, BootFrameLeasePurpose::Queue, 11)
+            .claim_boot_extent(3, BootFrameLeasePurpose::Queue, 11, 0)
             .unwrap();
         let range = lease.extent();
         assert_eq!(range, interval(0x8000_0000, 3 * FRAME_BYTES));
         assert_eq!(ledger.stats().allocated, 3);
         assert!(ledger
-            .claim_boot_extent(1, BootFrameLeasePurpose::Queue, 11)
+            .claim_boot_extent(1, BootFrameLeasePurpose::Queue, 11, 0)
             .is_none());
         assert_eq!(ledger.stats().allocated, 3);
         assert!(ledger.owns_boot_extent(&lease));
@@ -698,15 +725,15 @@ mod tests {
         let mut ledger = FrameLedger::build(&ram, &[]).unwrap();
         let before = ledger.stats();
         assert!(ledger
-            .claim_boot_extent(3, BootFrameLeasePurpose::Source, 1)
+            .claim_boot_extent(3, BootFrameLeasePurpose::Source, 1, 0)
             .is_none());
         assert_eq!(ledger.stats().allocated, before.allocated);
         let first = ledger
-            .claim_boot_extent(2, BootFrameLeasePurpose::Source, 1)
+            .claim_boot_extent(2, BootFrameLeasePurpose::Source, 1, 0)
             .unwrap();
         assert_eq!(first.extent(), interval(0x8000_0000, 2 * FRAME_BYTES));
         let second = ledger
-            .claim_boot_extent(2, BootFrameLeasePurpose::Source, 2)
+            .claim_boot_extent(2, BootFrameLeasePurpose::Source, 2, 0)
             .unwrap();
         assert_eq!(second.extent(), interval(0x8060_0000, 2 * FRAME_BYTES));
     }
@@ -723,7 +750,7 @@ mod tests {
         assert_eq!(legacy0, 0x8000_0000);
         assert_eq!(legacy1, 0x8020_0000);
         let lease = ledger
-            .claim_boot_extent(3, BootFrameLeasePurpose::Source, 2)
+            .claim_boot_extent(3, BootFrameLeasePurpose::Source, 2, 0)
             .unwrap();
         assert_eq!(lease.extent(), interval(0x8060_0000, 3 * FRAME_BYTES));
     }
@@ -733,7 +760,7 @@ mod tests {
         let ram = [interval(0x8000_0000, 2 * FRAME_BYTES)];
         let mut ledger = FrameLedger::build(&ram, &[]).unwrap();
         let lease = ledger
-            .claim_boot_extent(1, BootFrameLeasePurpose::Source, 9)
+            .claim_boot_extent(1, BootFrameLeasePurpose::Source, 9, 0)
             .unwrap();
         let range = lease.extent();
         assert!(ledger.quarantine_boot_extent(&lease));
@@ -741,9 +768,36 @@ mod tests {
         assert!(!ledger.release_boot_extent(&lease));
         assert!(!ledger.free(range.start));
         assert!(ledger
-            .claim_boot_extent(2, BootFrameLeasePurpose::Source, 10)
+            .claim_boot_extent(2, BootFrameLeasePurpose::Source, 10, 0)
             .is_none());
         assert_eq!(ledger.stats().allocated, 1);
+    }
+
+    #[test]
+    fn kernel_extent_ordinals_allow_scatter_without_weakening_exact_release() {
+        let ram = [interval(0x8000_0000, 5 * FRAME_BYTES)];
+        let mut ledger = FrameLedger::build(&ram, &[]).unwrap();
+        let separator = ledger.allocate_at_or_above(0x8020_0000).unwrap();
+        assert_eq!(separator, 0x8020_0000);
+
+        let first = ledger
+            .claim_boot_extent(1, BootFrameLeasePurpose::KernelResident, 17, 0)
+            .unwrap();
+        let second = ledger
+            .claim_boot_extent(1, BootFrameLeasePurpose::KernelResident, 17, 1)
+            .unwrap();
+        assert_eq!(first.purpose(), BootFrameLeasePurpose::KernelResident);
+        assert_eq!(first.ordinal(), 0);
+        assert_eq!(second.ordinal(), 1);
+        assert_ne!(first.extent().end, second.extent().start);
+        assert!(ledger
+            .claim_boot_extent(1, BootFrameLeasePurpose::KernelResident, 17, 1)
+            .is_none());
+        assert!(ledger.release_boot_extent(&first));
+        assert!(ledger.owns_boot_extent(&second));
+        assert!(ledger.release_boot_extent(&second));
+        assert!(ledger.free(separator));
+        assert_eq!(ledger.stats().allocated, 0);
     }
 
     #[test]
@@ -752,11 +806,11 @@ mod tests {
         let mut ledger = FrameLedger::build(&ram, &[]).unwrap();
         let before = ledger;
         assert!(ledger
-            .claim_boot_extent(0, BootFrameLeasePurpose::Queue, 2)
+            .claim_boot_extent(0, BootFrameLeasePurpose::Queue, 2, 0)
             .is_none());
         assert_eq!(ledger.stats().allocated, before.stats().allocated);
         assert!(ledger
-            .claim_boot_extent(1, BootFrameLeasePurpose::Queue, 0)
+            .claim_boot_extent(1, BootFrameLeasePurpose::Queue, 0, 0)
             .is_none());
         assert_eq!(ledger.stats().allocated, before.stats().allocated);
     }

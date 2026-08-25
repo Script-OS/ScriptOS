@@ -9,8 +9,8 @@
 
 use core::marker::PhantomData;
 use shared::boot_bundle::{
-    BootBundleAuthenticityReceipt, BootBundleError, BootBundleSourceLeaseReceipt, BootBundleView,
-    BootObjectKind, BOOT_BUNDLE_DIGEST_DOMAIN, BOOT_OBJECT_DIGEST_DOMAIN, MAX_BOOT_ROOTS,
+    boot_bundle_digest, boot_object_digest, BootBundleAuthenticityReceipt, BootBundleError,
+    BootBundleSourceLeaseReceipt, BootBundleView, BootObjectKind, MAX_BOOT_ROOTS,
 };
 use shared::boot_kernel::{
     kernel_bootstrap_binding_digest, KernelBootstrapPlanError, KernelBootstrapPlanView,
@@ -1208,18 +1208,11 @@ fn root_depends_on(
 }
 
 pub fn bundle_digest(bytes: &[u8]) -> [u8; 32] {
-    let mut hasher = blake3::Hasher::new();
-    hasher.update(BOOT_BUNDLE_DIGEST_DOMAIN);
-    hasher.update(&(bytes.len() as u64).to_le_bytes());
-    *hasher.update(bytes).finalize().as_bytes()
+    boot_bundle_digest(bytes)
 }
 
 pub fn object_digest(kind: BootObjectKind, bytes: &[u8]) -> [u8; 32] {
-    let mut hasher = blake3::Hasher::new();
-    hasher.update(BOOT_OBJECT_DIGEST_DOMAIN);
-    hasher.update(&kind.raw().to_le_bytes());
-    hasher.update(&(bytes.len() as u64).to_le_bytes());
-    *hasher.update(bytes).finalize().as_bytes()
+    boot_object_digest(kind, bytes)
 }
 
 #[cfg(test)]

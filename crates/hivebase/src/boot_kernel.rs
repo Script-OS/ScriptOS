@@ -1,0 +1,1686 @@
+//! D123 raw-slot SoS kernel materialization authority.
+//!
+//! The shared decoder proves canonical signed intent. This module adds the HiveBase-only facts:
+//! machine-policy placement, exact D121 backing, copy/zero content, Sv39x4 publication and the
+//! sole execution record. It has no legacy loader, `GuestContext` or runtime dispatcher adapter.
+
+#![allow(dead_code)]
+
+use core::ptr::NonNull;
+#[cfg(not(target_arch = "riscv64"))]
+use core::sync::atomic::{compiler_fence, Ordering};
+
+use shared::boot_bundle::{
+    boot_bundle_digest, boot_object_digest, BootBundleError, BootBundleView, BootObjectKind,
+};
+use shared::boot_kernel::{
+    boot_generation_materialized_digest, kernel_bootstrap_binding_digest, KernelBootstrapMapping,
+    KernelBootstrapMappingKind, KernelBootstrapPlanError, KernelBootstrapPlanHeader,
+    KernelBootstrapPlanView, KERNEL_BOOTSTRAP_MAX_MAPPINGS, KERNEL_BOOTSTRAP_PLACEMENT_GROUPS,
+    KERNEL_PAGE_BYTES,
+};
+use shared::device_gateway::WorkspaceResourceIdentity;
+
+use crate::boot_private_handoff::{
+    commit_aperture, prepare_aperture, BootPrivateApertureError, BootPrivateApertureMap,
+    BootWorkspaceGStageTables,
+};
+use crate::boot_reservation::{
+    map_kernel_extent, BootHandoffControlBacking, BootSourceApertureBacking,
+};
+use crate::boot_store::{
+    BootKernelMaterializationSource, BootSourceLeaseAuthority, BootSourcePresentation,
+};
+use crate::frame_ledger::{BootFrameLease, BootFrameLeasePurpose, FRAME_BYTES};
+
+const PAGES_PER_EXTENT: usize = FRAME_BYTES / KERNEL_PAGE_BYTES as usize;
+const MAX_RESIDENT_EXTENTS: usize = 64;
+const MAX_STACK_EXTENTS: usize = 1;
+const MAX_VS_TABLE_EXTENTS: usize = 2;
+const MAX_GSTAGE_EXTENTS: usize = 1;
+const MAX_GSTAGE_L1_TABLES: usize = 8;
+const MAX_GSTAGE_L0_TABLES: usize = 128;
+const GSTAGE_ROOT_PAGES: usize = 4;
+const PRIVATE_APERTURE_L1_PAGES: usize = 1;
+const ROOT_ENTRIES: usize = 2048;
+const TABLE_ENTRIES: usize = 512;
+const ROOT_BYTES: usize = 16 * 1024;
+const TABLE_BYTES: usize = 4096;
+const MAX_VMID: u16 = (1 << 14) - 1;
+const MAX_PHYSICAL_EXCLUSIVE: usize = 1usize << 56;
+
+const IMAGE_WINDOW_START: u64 = 0x4000_0000;
+const IMAGE_WINDOW_END: u64 = 0x6000_0000;
+const STACK_WINDOW_START: u64 = 0x6000_0000;
+const STACK_WINDOW_END: u64 = 0x7000_0000;
+const VS_TABLE_WINDOW_START: u64 = 0x7000_0000;
+const VS_TABLE_WINDOW_END: u64 = 0x7800_0000;
+
+const PTE_V: usize = 1 << 0;
+const PTE_R: usize = 1 << 1;
+const PTE_W: usize = 1 << 2;
+const PTE_X: usize = 1 << 3;
+const PTE_U: usize = 1 << 4;
+const PTE_A: usize = 1 << 6;
+const PTE_D: usize = 1 << 7;
+
+const PLACEMENT_DOMAIN: &[u8] = b"ScriptOS HiveBaseKernelPlacement v1\0";
+const MAPPING_CONTENT_DOMAIN: &[u8] = b"ScriptOS HiveBaseKernelMappingContent v1\0";
+const RECEIPT_DOMAIN: &[u8] = b"ScriptOS HiveBaseKernelBootstrapReceipt v1\0";
+
+const _: () = {
+    assert!(PAGES_PER_EXTENT == 512);
+    assert!(ROOT_BYTES == GSTAGE_ROOT_PAGES * TABLE_BYTES);
+    assert!(KERNEL_BOOTSTRAP_PLACEMENT_GROUPS == 3);
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum KernelBootstrapMaterializationError {
+    InvalidMachineProfile,
+    SourceIdentityMismatch,
+    Bundle(BootBundleError),
+    KernelPlan(KernelBootstrapPlanError),
+    KernelObjectDigestMismatch,
+    PlacementExhausted,
+    ResourceProfileExceeded,
+    BackingExhausted,
+    BackingAuthorityMismatch,
+    PageTableCapacityExceeded,
+    PageTableConflict,
+    AddressOverflow,
+    ExecutionRecordConflict,
+}
+
+impl From<BootBundleError> for KernelBootstrapMaterializationError {
+    fn from(error: BootBundleError) -> Self {
+        Self::Bundle(error)
+    }
+}
+
+impl From<KernelBootstrapPlanError> for KernelBootstrapMaterializationError {
+    fn from(error: KernelBootstrapPlanError) -> Self {
+        Self::KernelPlan(error)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub(crate) enum KernelPlacementQuality {
+    DegradedNoEntropy = 1,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PlacementWindow {
+    start: u64,
+    end: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct KernelBootstrapMachineProfile {
+    machine_policy_digest: [u8; 32],
+    workspace: WorkspaceResourceIdentity,
+    decision_hart: u64,
+    decision_vhart: u64,
+    vmid: u16,
+    windows: [PlacementWindow; KERNEL_BOOTSTRAP_PLACEMENT_GROUPS as usize],
+    placement_quality: KernelPlacementQuality,
+}
+
+impl KernelBootstrapMachineProfile {
+    pub(crate) fn qemu_virt_degraded(
+        machine_policy_digest: [u8; 32],
+        workspace: WorkspaceResourceIdentity,
+        decision_hart: u64,
+        decision_vhart: u64,
+        vmid: u16,
+    ) -> Result<Self, KernelBootstrapMaterializationError> {
+        if digest_is_zero(&machine_policy_digest)
+            || workspace.generation() == 0
+            || decision_vhart == 0
+            || vmid == 0
+            || vmid > MAX_VMID
+        {
+            return Err(KernelBootstrapMaterializationError::InvalidMachineProfile);
+        }
+        Ok(Self {
+            machine_policy_digest,
+            workspace,
+            decision_hart,
+            decision_vhart,
+            vmid,
+            windows: [
+                PlacementWindow {
+                    start: IMAGE_WINDOW_START,
+                    end: IMAGE_WINDOW_END,
+                },
+                PlacementWindow {
+                    start: STACK_WINDOW_START,
+                    end: STACK_WINDOW_END,
+                },
+                PlacementWindow {
+                    start: VS_TABLE_WINDOW_START,
+                    end: VS_TABLE_WINDOW_END,
+                },
+            ],
+            placement_quality: KernelPlacementQuality::DegradedNoEntropy,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+enum KernelBackingClass {
+    Resident = 1,
+    Stack = 2,
+    VsPageTables = 3,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PreparedKernelMapping {
+    mapping: KernelBootstrapMapping,
+    final_address: u64,
+    backing_class: KernelBackingClass,
+    first_backing_page: u32,
+    page_count: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct GStageL1Plan {
+    root_index: u16,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct GStageL0Plan {
+    root_index: u16,
+    middle_index: u16,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct GStageTablePlan {
+    l1: [Option<GStageL1Plan>; MAX_GSTAGE_L1_TABLES],
+    l1_count: usize,
+    l0: [Option<GStageL0Plan>; MAX_GSTAGE_L0_TABLES],
+    l0_count: usize,
+    total_pages: usize,
+}
+
+pub(crate) struct PreparedKernelBootstrap<'a> {
+    presentation: BootSourcePresentation,
+    header: KernelBootstrapPlanHeader,
+    image_bytes: &'a [u8],
+    kernel_plan_object_index: u32,
+    kernel_plan_object_digest: [u8; 32],
+    kernel_image_object_index: u32,
+    kernel_image_object_digest: [u8; 32],
+    kernel_binding_digest: [u8; 32],
+    profile: KernelBootstrapMachineProfile,
+    group_bases: [u64; KERNEL_BOOTSTRAP_PLACEMENT_GROUPS as usize],
+    mappings: [Option<PreparedKernelMapping>; KERNEL_BOOTSTRAP_MAX_MAPPINGS as usize],
+    mapping_count: usize,
+    resident_pages: usize,
+    stack_pages: usize,
+    vs_table_pages: usize,
+    gstage: GStageTablePlan,
+    entry: u64,
+    stack_pointer: u64,
+    stack_padding: u16,
+}
+
+pub(crate) fn prepare_kernel_bootstrap<'a>(
+    source: &BootKernelMaterializationSource<'a>,
+    profile: KernelBootstrapMachineProfile,
+) -> Result<PreparedKernelBootstrap<'a>, KernelBootstrapMaterializationError> {
+    let presentation = source.presentation();
+    let lease = presentation.lease();
+    let bytes = source.bytes();
+    if profile.machine_policy_digest != presentation.machine_policy_digest()
+        || bytes.len() as u64 != lease.bundle_bytes()
+        || boot_bundle_digest(bytes) != lease.bundle_digest()
+    {
+        return Err(KernelBootstrapMaterializationError::SourceIdentityMismatch);
+    }
+
+    let bundle = BootBundleView::parse(bytes)?;
+    if bundle.header().generation_sequence != presentation.generation_sequence() {
+        return Err(KernelBootstrapMaterializationError::SourceIdentityMismatch);
+    }
+    let plan_index = bundle.kernel_bootstrap_plan_object_index()?;
+    let image_index = bundle.kernel_image_bytes_object_index()?;
+    let plan_object = bundle.object(plan_index)?;
+    let image_object = bundle.object(image_index)?;
+    let plan_bytes = bundle.object_bytes(plan_index)?;
+    let image_bytes = bundle.object_bytes(image_index)?;
+    if boot_object_digest(BootObjectKind::KernelBootstrapPlan, plan_bytes) != plan_object.digest
+        || boot_object_digest(BootObjectKind::KernelImageBytes, image_bytes) != image_object.digest
+    {
+        return Err(KernelBootstrapMaterializationError::KernelObjectDigestMismatch);
+    }
+    let plan = KernelBootstrapPlanView::parse(plan_bytes)?;
+    plan.validate_image_object(image_index as u32, image_object.bytes)?;
+    let header = plan.header();
+
+    let mut group_spans = [0u64; KERNEL_BOOTSTRAP_PLACEMENT_GROUPS as usize];
+    let mut group_alignments = [KERNEL_PAGE_BYTES; KERNEL_BOOTSTRAP_PLACEMENT_GROUPS as usize];
+    for index in 0..header.mapping_count as usize {
+        let mapping = plan.mapping(index)?;
+        let group = mapping.placement_group as usize;
+        let end = mapping
+            .relative_offset
+            .checked_add(mapping.memory_bytes)
+            .and_then(|value| value.checked_add(mapping.guard_high_bytes))
+            .ok_or(KernelBootstrapMaterializationError::AddressOverflow)?;
+        group_spans[group] = group_spans[group].max(end);
+        group_alignments[group] = group_alignments[group].max(mapping.alignment);
+    }
+
+    let mut group_bases = [0u64; KERNEL_BOOTSTRAP_PLACEMENT_GROUPS as usize];
+    for group in 0..group_bases.len() {
+        group_bases[group] = choose_group_base(
+            profile.windows[group],
+            group_spans[group],
+            group_alignments[group],
+            group as u32,
+            presentation,
+        )?;
+    }
+
+    let mut mappings = [None; KERNEL_BOOTSTRAP_MAX_MAPPINGS as usize];
+    let mut resident_pages = 0usize;
+    let mut stack_pages = 0usize;
+    let mut vs_table_pages = 0usize;
+    for index in 0..header.mapping_count as usize {
+        let mapping = plan.mapping(index)?;
+        let page_count = usize::try_from(mapping.memory_bytes / KERNEL_PAGE_BYTES)
+            .map_err(|_| KernelBootstrapMaterializationError::ResourceProfileExceeded)?;
+        let (backing_class, first_page) = match mapping.kind {
+            KernelBootstrapMappingKind::SealedImage
+            | KernelBootstrapMappingKind::PrivateImage
+            | KernelBootstrapMappingKind::ZeroedPrivate => {
+                let first = resident_pages;
+                resident_pages = resident_pages
+                    .checked_add(page_count)
+                    .ok_or(KernelBootstrapMaterializationError::ResourceProfileExceeded)?;
+                (KernelBackingClass::Resident, first)
+            }
+            KernelBootstrapMappingKind::BootstrapStack => {
+                let first = stack_pages;
+                stack_pages = stack_pages
+                    .checked_add(page_count)
+                    .ok_or(KernelBootstrapMaterializationError::ResourceProfileExceeded)?;
+                (KernelBackingClass::Stack, first)
+            }
+            KernelBootstrapMappingKind::BootstrapPageTables => {
+                let first = vs_table_pages;
+                vs_table_pages = vs_table_pages
+                    .checked_add(page_count)
+                    .ok_or(KernelBootstrapMaterializationError::ResourceProfileExceeded)?;
+                (KernelBackingClass::VsPageTables, first)
+            }
+        };
+        let final_address = group_bases[mapping.placement_group as usize]
+            .checked_add(mapping.relative_offset)
+            .ok_or(KernelBootstrapMaterializationError::AddressOverflow)?;
+        mappings[index] = Some(PreparedKernelMapping {
+            mapping,
+            final_address,
+            backing_class,
+            first_backing_page: u32::try_from(first_page)
+                .map_err(|_| KernelBootstrapMaterializationError::ResourceProfileExceeded)?,
+            page_count: u32::try_from(page_count)
+                .map_err(|_| KernelBootstrapMaterializationError::ResourceProfileExceeded)?,
+        });
+    }
+
+    enforce_extent_ceiling(resident_pages, MAX_RESIDENT_EXTENTS)?;
+    enforce_extent_ceiling(stack_pages, MAX_STACK_EXTENTS)?;
+    enforce_extent_ceiling(vs_table_pages, MAX_VS_TABLE_EXTENTS)?;
+    let gstage = derive_gstage_table_plan(&mappings[..header.mapping_count as usize])?;
+    enforce_extent_ceiling(gstage.total_pages, MAX_GSTAGE_EXTENTS)?;
+
+    let entry_mapping = mappings[header.entry_mapping_index as usize].ok_or(
+        KernelBootstrapMaterializationError::KernelPlan(KernelBootstrapPlanError::InvalidEntry),
+    )?;
+    let entry = entry_mapping
+        .final_address
+        .checked_add(header.entry_offset)
+        .ok_or(KernelBootstrapMaterializationError::AddressOverflow)?;
+    let stack_mapping = mappings[header.stack_mapping_index as usize].ok_or(
+        KernelBootstrapMaterializationError::KernelPlan(KernelBootstrapPlanError::InvalidStack),
+    )?;
+    let stack_padding = 16u16;
+    let stack_pointer = stack_mapping
+        .final_address
+        .checked_add(header.initial_sp_top_offset)
+        .and_then(|value| value.checked_sub(stack_padding as u64))
+        .ok_or(KernelBootstrapMaterializationError::AddressOverflow)?;
+
+    let kernel_binding_digest = kernel_bootstrap_binding_digest(
+        lease.bundle_digest(),
+        plan_index as u32,
+        plan_object.digest,
+        image_index as u32,
+        image_object.digest,
+        header,
+    );
+    Ok(PreparedKernelBootstrap {
+        presentation,
+        header,
+        image_bytes,
+        kernel_plan_object_index: plan_index as u32,
+        kernel_plan_object_digest: plan_object.digest,
+        kernel_image_object_index: image_index as u32,
+        kernel_image_object_digest: image_object.digest,
+        kernel_binding_digest,
+        profile,
+        group_bases,
+        mappings,
+        mapping_count: header.mapping_count as usize,
+        resident_pages,
+        stack_pages,
+        vs_table_pages,
+        gstage,
+        entry,
+        stack_pointer,
+        stack_padding,
+    })
+}
+
+fn choose_group_base(
+    window: PlacementWindow,
+    span: u64,
+    alignment: u64,
+    group: u32,
+    presentation: BootSourcePresentation,
+) -> Result<u64, KernelBootstrapMaterializationError> {
+    if span == 0
+        || alignment < KERNEL_PAGE_BYTES
+        || !alignment.is_power_of_two()
+        || window.start >= window.end
+    {
+        return Err(KernelBootstrapMaterializationError::PlacementExhausted);
+    }
+    let first = align_up_u64(window.start, alignment)
+        .ok_or(KernelBootstrapMaterializationError::AddressOverflow)?;
+    let last_unaligned = window
+        .end
+        .checked_sub(span)
+        .ok_or(KernelBootstrapMaterializationError::PlacementExhausted)?;
+    let last = align_down_u64(last_unaligned, alignment);
+    if first > last {
+        return Err(KernelBootstrapMaterializationError::PlacementExhausted);
+    }
+    let slot_count = last
+        .checked_sub(first)
+        .and_then(|bytes| bytes.checked_div(alignment))
+        .and_then(|slots| slots.checked_add(1))
+        .ok_or(KernelBootstrapMaterializationError::AddressOverflow)?;
+    let lease = presentation.lease();
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(PLACEMENT_DOMAIN);
+    hasher.update(&presentation.machine_policy_digest());
+    hasher.update(&lease.boot_attempt().to_le_bytes());
+    hasher.update(&lease.source_lease_epoch().to_le_bytes());
+    hasher.update(&presentation.generation_sequence().to_le_bytes());
+    hasher.update(&group.to_le_bytes());
+    hasher.update(&window.start.to_le_bytes());
+    hasher.update(&window.end.to_le_bytes());
+    hasher.update(&span.to_le_bytes());
+    hasher.update(&alignment.to_le_bytes());
+    let digest = hasher.finalize();
+    let mut sample = [0u8; 8];
+    sample.copy_from_slice(&digest.as_bytes()[..8]);
+    let selected_slot = u64::from_le_bytes(sample) % slot_count;
+    first
+        .checked_add(
+            selected_slot
+                .checked_mul(alignment)
+                .ok_or(KernelBootstrapMaterializationError::AddressOverflow)?,
+        )
+        .ok_or(KernelBootstrapMaterializationError::AddressOverflow)
+}
+
+fn enforce_extent_ceiling(
+    pages: usize,
+    ceiling: usize,
+) -> Result<(), KernelBootstrapMaterializationError> {
+    let extents = pages
+        .checked_add(PAGES_PER_EXTENT - 1)
+        .ok_or(KernelBootstrapMaterializationError::ResourceProfileExceeded)?
+        / PAGES_PER_EXTENT;
+    if pages == 0 || extents == 0 || extents > ceiling {
+        return Err(KernelBootstrapMaterializationError::ResourceProfileExceeded);
+    }
+    Ok(())
+}
+
+fn derive_gstage_table_plan(
+    mappings: &[Option<PreparedKernelMapping>],
+) -> Result<GStageTablePlan, KernelBootstrapMaterializationError> {
+    let mut plan = GStageTablePlan {
+        l1: [None; MAX_GSTAGE_L1_TABLES],
+        l1_count: 0,
+        l0: [None; MAX_GSTAGE_L0_TABLES],
+        l0_count: 0,
+        total_pages: 0,
+    };
+    for prepared in mappings {
+        let Some(prepared) = prepared else {
+            return Err(KernelBootstrapMaterializationError::KernelPlan(
+                KernelBootstrapPlanError::InvalidMapping,
+            ));
+        };
+        let end = prepared
+            .final_address
+            .checked_add(prepared.mapping.memory_bytes)
+            .ok_or(KernelBootstrapMaterializationError::AddressOverflow)?;
+        let mut address = align_down_u64(prepared.final_address, FRAME_BYTES as u64);
+        while address < end {
+            let root_index = ((address >> 30) & (ROOT_ENTRIES as u64 - 1)) as u16;
+            let middle_index = ((address >> 21) & (TABLE_ENTRIES as u64 - 1)) as u16;
+            if !plan.l1[..plan.l1_count]
+                .iter()
+                .flatten()
+                .any(|entry| entry.root_index == root_index)
+            {
+                if plan.l1_count == plan.l1.len() {
+                    return Err(KernelBootstrapMaterializationError::PageTableCapacityExceeded);
+                }
+                plan.l1[plan.l1_count] = Some(GStageL1Plan { root_index });
+                plan.l1_count += 1;
+            }
+            if !plan.l0[..plan.l0_count]
+                .iter()
+                .flatten()
+                .any(|entry| entry.root_index == root_index && entry.middle_index == middle_index)
+            {
+                if plan.l0_count == plan.l0.len() {
+                    return Err(KernelBootstrapMaterializationError::PageTableCapacityExceeded);
+                }
+                plan.l0[plan.l0_count] = Some(GStageL0Plan {
+                    root_index,
+                    middle_index,
+                });
+                plan.l0_count += 1;
+            }
+            address = address
+                .checked_add(FRAME_BYTES as u64)
+                .ok_or(KernelBootstrapMaterializationError::AddressOverflow)?;
+        }
+    }
+    let private_root_index = ((shared::boot_private_handoff::BOOT_PRIVATE_SOURCE_WINDOW_BASE >> 30)
+        & (ROOT_ENTRIES as u64 - 1)) as u16;
+    if plan.l1[..plan.l1_count]
+        .iter()
+        .flatten()
+        .any(|entry| entry.root_index == private_root_index)
+    {
+        return Err(KernelBootstrapMaterializationError::PageTableConflict);
+    }
+    plan.total_pages = GSTAGE_ROOT_PAGES
+        .checked_add(plan.l1_count)
+        .and_then(|pages| pages.checked_add(plan.l0_count))
+        .and_then(|pages| pages.checked_add(PRIVATE_APERTURE_L1_PAGES))
+        .ok_or(KernelBootstrapMaterializationError::PageTableCapacityExceeded)?;
+    Ok(plan)
+}
+
+fn align_up_u64(value: u64, alignment: u64) -> Option<u64> {
+    value
+        .checked_add(alignment.checked_sub(1)?)
+        .map(|sum| sum & !(alignment - 1))
+}
+
+const fn align_down_u64(value: u64, alignment: u64) -> u64 {
+    value & !(alignment - 1)
+}
+
+const fn digest_is_zero(digest: &[u8; 32]) -> bool {
+    let mut index = 0usize;
+    let mut any = 0u8;
+    while index < digest.len() {
+        any |= digest[index];
+        index += 1;
+    }
+    any == 0
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum KernelBackingDisposition {
+    Prepublication,
+    Published,
+}
+
+struct KernelOwnedExtent {
+    lease: BootFrameLease,
+    base: NonNull<u8>,
+}
+
+struct KernelExtentSet<const N: usize> {
+    purpose: BootFrameLeasePurpose,
+    extents: [Option<KernelOwnedExtent>; N],
+    count: usize,
+}
+
+impl<const N: usize> KernelExtentSet<N> {
+    fn claim(
+        pages: usize,
+        purpose: BootFrameLeasePurpose,
+        epoch: u64,
+    ) -> Result<Self, KernelBootstrapMaterializationError> {
+        let count = pages
+            .checked_add(PAGES_PER_EXTENT - 1)
+            .ok_or(KernelBootstrapMaterializationError::ResourceProfileExceeded)?
+            / PAGES_PER_EXTENT;
+        if pages == 0 || count == 0 || count > N {
+            return Err(KernelBootstrapMaterializationError::ResourceProfileExceeded);
+        }
+        let mut leases: [Option<BootFrameLease>; N] = core::array::from_fn(|_| None);
+        for index in 0..count {
+            let ordinal = u16::try_from(index)
+                .map_err(|_| KernelBootstrapMaterializationError::ResourceProfileExceeded)?;
+            let Some(lease) = crate::frames::claim_boot_extent(1, purpose, epoch, ordinal) else {
+                release_unwritten_leases(&mut leases);
+                return Err(KernelBootstrapMaterializationError::BackingExhausted);
+            };
+            leases[index] = Some(lease);
+        }
+
+        let mut extents: [Option<KernelOwnedExtent>; N] = core::array::from_fn(|_| None);
+        for index in 0..count {
+            let lease = leases[index]
+                .take()
+                .expect("claim loop populated every requested extent");
+            let base = match map_kernel_extent(&lease, purpose) {
+                Ok(base) => base,
+                Err(_) => {
+                    let _ = crate::frames::release_boot_extent(&lease);
+                    release_unwritten_leases(&mut leases);
+                    release_unwritten_extents(&mut extents);
+                    return Err(KernelBootstrapMaterializationError::BackingAuthorityMismatch);
+                }
+            };
+            extents[index] = Some(KernelOwnedExtent { lease, base });
+        }
+        Ok(Self {
+            purpose,
+            extents,
+            count,
+        })
+    }
+
+    fn page_ptr(&self, page: usize) -> Result<NonNull<u8>, KernelBootstrapMaterializationError> {
+        let extent_index = page / PAGES_PER_EXTENT;
+        let page_in_extent = page % PAGES_PER_EXTENT;
+        let extent = self
+            .extents
+            .get(extent_index)
+            .and_then(Option::as_ref)
+            .ok_or(KernelBootstrapMaterializationError::BackingAuthorityMismatch)?;
+        let byte_offset = page_in_extent
+            .checked_mul(KERNEL_PAGE_BYTES as usize)
+            .ok_or(KernelBootstrapMaterializationError::AddressOverflow)?;
+        // SAFETY: the page index is bounded by the exact 2MiB lease above.
+        Ok(unsafe { NonNull::new_unchecked(extent.base.as_ptr().add(byte_offset)) })
+    }
+
+    fn scrub_all(&mut self) {
+        for extent in self.extents[..self.count].iter_mut().flatten() {
+            // SAFETY: each base is the exact exclusive CPU mapping for one live 2MiB lease.
+            unsafe { core::ptr::write_bytes(extent.base.as_ptr(), 0, FRAME_BYTES) };
+        }
+        mapping_release_fence();
+    }
+
+    fn update_identity_digest(&self, hasher: &mut blake3::Hasher) {
+        hasher.update(&(self.purpose as u8).to_le_bytes());
+        hasher.update(&(self.count as u32).to_le_bytes());
+        for extent in self.extents[..self.count].iter().flatten() {
+            hasher.update(&extent.lease.epoch().to_le_bytes());
+            hasher.update(&extent.lease.ordinal().to_le_bytes());
+            hasher.update(&(extent.lease.extent().start as u64).to_le_bytes());
+            hasher.update(&(extent.lease.extent().end as u64).to_le_bytes());
+        }
+    }
+
+    fn all_owned(&self) -> bool {
+        self.extents[..self.count]
+            .iter()
+            .flatten()
+            .all(|extent| crate::frames::owns_boot_extent(&extent.lease))
+    }
+
+    fn release_all(&mut self) {
+        for extent in &mut self.extents[..self.count] {
+            if let Some(extent) = extent.take() {
+                if !crate::frames::release_boot_extent(&extent.lease) {
+                    let _ = crate::frames::quarantine_boot_extent(&extent.lease);
+                }
+            }
+        }
+    }
+
+    fn quarantine_all(&mut self) {
+        for extent in &mut self.extents[..self.count] {
+            if let Some(extent) = extent.take() {
+                let _ = crate::frames::quarantine_boot_extent(&extent.lease);
+            }
+        }
+    }
+}
+
+fn release_unwritten_leases<const N: usize>(leases: &mut [Option<BootFrameLease>; N]) {
+    for lease in leases.iter_mut().filter_map(Option::take) {
+        let _ = crate::frames::release_boot_extent(&lease);
+    }
+}
+
+fn release_unwritten_extents<const N: usize>(extents: &mut [Option<KernelOwnedExtent>; N]) {
+    for extent in extents.iter_mut().filter_map(Option::take) {
+        let _ = crate::frames::release_boot_extent(&extent.lease);
+    }
+}
+
+struct KernelBootstrapBacking {
+    resident: KernelExtentSet<MAX_RESIDENT_EXTENTS>,
+    stack: KernelExtentSet<MAX_STACK_EXTENTS>,
+    vs_tables: KernelExtentSet<MAX_VS_TABLE_EXTENTS>,
+    gstage: KernelExtentSet<MAX_GSTAGE_EXTENTS>,
+    disposition: KernelBackingDisposition,
+}
+
+impl KernelBootstrapBacking {
+    fn claim(
+        prepared: &PreparedKernelBootstrap<'_>,
+    ) -> Result<Self, KernelBootstrapMaterializationError> {
+        let epoch = prepared.presentation.lease().source_lease_epoch();
+        let resident = KernelExtentSet::claim(
+            prepared.resident_pages,
+            BootFrameLeasePurpose::KernelResident,
+            epoch,
+        )?;
+        let stack = match KernelExtentSet::claim(
+            prepared.stack_pages,
+            BootFrameLeasePurpose::KernelStack,
+            epoch,
+        ) {
+            Ok(value) => value,
+            Err(error) => {
+                let mut resident = resident;
+                resident.release_all();
+                return Err(error);
+            }
+        };
+        let vs_tables = match KernelExtentSet::claim(
+            prepared.vs_table_pages,
+            BootFrameLeasePurpose::KernelVsPageTables,
+            epoch,
+        ) {
+            Ok(value) => value,
+            Err(error) => {
+                let mut resident = resident;
+                let mut stack = stack;
+                resident.release_all();
+                stack.release_all();
+                return Err(error);
+            }
+        };
+        let gstage = match KernelExtentSet::claim(
+            prepared.gstage.total_pages,
+            BootFrameLeasePurpose::KernelGStageTables,
+            epoch,
+        ) {
+            Ok(value) => value,
+            Err(error) => {
+                let mut resident = resident;
+                let mut stack = stack;
+                let mut vs_tables = vs_tables;
+                resident.release_all();
+                stack.release_all();
+                vs_tables.release_all();
+                return Err(error);
+            }
+        };
+        Ok(Self {
+            resident,
+            stack,
+            vs_tables,
+            gstage,
+            disposition: KernelBackingDisposition::Prepublication,
+        })
+    }
+
+    fn page_ptr(
+        &self,
+        class: KernelBackingClass,
+        page: usize,
+    ) -> Result<NonNull<u8>, KernelBootstrapMaterializationError> {
+        match class {
+            KernelBackingClass::Resident => self.resident.page_ptr(page),
+            KernelBackingClass::Stack => self.stack.page_ptr(page),
+            KernelBackingClass::VsPageTables => self.vs_tables.page_ptr(page),
+        }
+    }
+
+    fn gstage_page_ptr(
+        &self,
+        page: usize,
+    ) -> Result<NonNull<u8>, KernelBootstrapMaterializationError> {
+        self.gstage.page_ptr(page)
+    }
+
+    fn scrub_all(&mut self) {
+        self.resident.scrub_all();
+        self.stack.scrub_all();
+        self.vs_tables.scrub_all();
+        self.gstage.scrub_all();
+    }
+
+    fn update_identity_digest(&self, hasher: &mut blake3::Hasher) {
+        self.resident.update_identity_digest(hasher);
+        self.stack.update_identity_digest(hasher);
+        self.vs_tables.update_identity_digest(hasher);
+        self.gstage.update_identity_digest(hasher);
+    }
+
+    fn all_owned(&self) -> bool {
+        self.resident.all_owned()
+            && self.stack.all_owned()
+            && self.vs_tables.all_owned()
+            && self.gstage.all_owned()
+    }
+
+    fn mark_published(&mut self) {
+        self.disposition = KernelBackingDisposition::Published;
+    }
+}
+
+impl Drop for KernelBootstrapBacking {
+    fn drop(&mut self) {
+        match self.disposition {
+            KernelBackingDisposition::Prepublication => {
+                self.scrub_all();
+                self.resident.release_all();
+                self.stack.release_all();
+                self.vs_tables.release_all();
+                self.gstage.release_all();
+            }
+            KernelBackingDisposition::Published => {
+                self.resident.quarantine_all();
+                self.stack.quarantine_all();
+                self.vs_tables.quarantine_all();
+                self.gstage.quarantine_all();
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct KernelMappingFact {
+    kind: KernelBootstrapMappingKind,
+    permissions: u16,
+    placement_group: u32,
+    final_address: u64,
+    memory_bytes: u64,
+    alignment: u64,
+    source_offset: u64,
+    source_bytes: u64,
+    guard_low_bytes: u64,
+    guard_high_bytes: u64,
+    backing_class: KernelBackingClass,
+    first_backing_page: u32,
+    page_count: u32,
+    content_digest: [u8; 32],
+}
+
+/// Fully copied kernel workspace which is still unpublished and therefore safely reclaimable.
+/// The private G-stage branch must be moved into the composite handoff owner before finalization.
+#[must_use = "an unpublished kernel workspace must be finalized or reclaimed"]
+pub(crate) struct PreparedKernelExecution {
+    presentation: BootSourcePresentation,
+    header: KernelBootstrapPlanHeader,
+    kernel_plan_object_index: u32,
+    kernel_plan_object_digest: [u8; 32],
+    kernel_image_object_index: u32,
+    kernel_image_object_digest: [u8; 32],
+    kernel_binding_digest: [u8; 32],
+    profile: KernelBootstrapMachineProfile,
+    group_bases: [u64; KERNEL_BOOTSTRAP_PLACEMENT_GROUPS as usize],
+    mappings: [Option<KernelMappingFact>; KERNEL_BOOTSTRAP_MAX_MAPPINGS as usize],
+    mapping_count: usize,
+    backing: KernelBootstrapBacking,
+    gstage_root: NonNull<usize>,
+    private_mid: NonNull<usize>,
+    gstage_table_digest: [u8; 32],
+    entry: u64,
+    stack_pointer: u64,
+    stack_padding: u16,
+    private_tables_moved: bool,
+}
+
+/// Unique bridge between unpublished kernel backing and the live private aperture. Its custom
+/// destruction order always revokes the aperture before reclaiming the G-stage extent.
+#[must_use = "a prepared kernel handoff must be published or reclaimed in aperture-first order"]
+pub(crate) struct PreparedKernelHandoff {
+    aperture: Option<BootPrivateApertureMap>,
+    kernel: Option<PreparedKernelExecution>,
+}
+
+pub(crate) fn prepare_kernel_handoff(
+    mut kernel: PreparedKernelExecution,
+    source: BootSourceApertureBacking,
+    control: BootHandoffControlBacking,
+) -> Result<PreparedKernelHandoff, KernelBootstrapMaterializationError> {
+    let tables = kernel.take_private_gstage_tables()?;
+    let prepared = prepare_aperture(tables, source, control).map_err(map_aperture_error)?;
+    let aperture = commit_aperture(prepared);
+    Ok(PreparedKernelHandoff {
+        aperture: Some(aperture),
+        kernel: Some(kernel),
+    })
+}
+
+impl PreparedKernelHandoff {
+    pub(crate) fn aperture(&self) -> &BootPrivateApertureMap {
+        self.aperture
+            .as_ref()
+            .expect("prepared handoff retains its private aperture")
+    }
+
+    pub(crate) fn finalize(
+        self,
+        source: &BootSourceLeaseAuthority,
+        inventory_digest: [u8; 32],
+        resource_operation_floor: u64,
+        inventory_transition_sequence: u64,
+    ) -> Result<
+        (BootPrivateApertureMap, KernelBootstrapExecutionRecord),
+        KernelBootstrapMaterializationError,
+    > {
+        let receipt = self
+            .kernel
+            .as_ref()
+            .expect("prepared handoff retains its kernel backing")
+            .preflight_finalize(
+                self.aperture(),
+                source,
+                inventory_digest,
+                resource_operation_floor,
+                inventory_transition_sequence,
+            )?;
+        Ok(self.commit(receipt))
+    }
+
+    fn commit(
+        mut self,
+        receipt: KernelBootstrapReceipt,
+    ) -> (BootPrivateApertureMap, KernelBootstrapExecutionRecord) {
+        let aperture = self
+            .aperture
+            .take()
+            .expect("preflight retained the aperture");
+        let kernel = self
+            .kernel
+            .take()
+            .expect("preflight retained the kernel")
+            .commit_finalize(receipt);
+        (aperture, kernel)
+    }
+}
+
+impl Drop for PreparedKernelHandoff {
+    fn drop(&mut self) {
+        // Revocation must happen while the exact G-stage backing is still live. Kernel backing
+        // then scrubs and returns through its ordinary prepublication drop path.
+        drop(self.aperture.take());
+        drop(self.kernel.take());
+    }
+}
+
+pub(crate) fn materialize_kernel_bootstrap(
+    prepared: PreparedKernelBootstrap<'_>,
+) -> Result<PreparedKernelExecution, KernelBootstrapMaterializationError> {
+    let mut backing = KernelBootstrapBacking::claim(&prepared)?;
+    backing.scrub_all();
+
+    let mut facts = [None; KERNEL_BOOTSTRAP_MAX_MAPPINGS as usize];
+    for index in 0..prepared.mapping_count {
+        let mapping =
+            prepared.mappings[index].ok_or(KernelBootstrapMaterializationError::KernelPlan(
+                KernelBootstrapPlanError::InvalidMapping,
+            ))?;
+        materialize_mapping(&backing, prepared.image_bytes, mapping)?;
+        let content_digest = mapping_content_digest(&backing, index as u32, mapping)?;
+        facts[index] = Some(KernelMappingFact {
+            kind: mapping.mapping.kind,
+            permissions: mapping.mapping.permissions.bits(),
+            placement_group: mapping.mapping.placement_group,
+            final_address: mapping.final_address,
+            memory_bytes: mapping.mapping.memory_bytes,
+            alignment: mapping.mapping.alignment,
+            source_offset: mapping.mapping.source_offset,
+            source_bytes: mapping.mapping.source_bytes,
+            guard_low_bytes: mapping.mapping.guard_low_bytes,
+            guard_high_bytes: mapping.mapping.guard_high_bytes,
+            backing_class: mapping.backing_class,
+            first_backing_page: mapping.first_backing_page,
+            page_count: mapping.page_count,
+            content_digest,
+        });
+    }
+
+    let (gstage_root, private_mid) = build_gstage_tables(&backing, &prepared)?;
+    verify_gstage_tables(&backing, &prepared, gstage_root, private_mid)?;
+    let gstage_table_digest = gstage_table_digest(&backing, prepared.gstage.total_pages)?;
+    Ok(PreparedKernelExecution {
+        presentation: prepared.presentation,
+        header: prepared.header,
+        kernel_plan_object_index: prepared.kernel_plan_object_index,
+        kernel_plan_object_digest: prepared.kernel_plan_object_digest,
+        kernel_image_object_index: prepared.kernel_image_object_index,
+        kernel_image_object_digest: prepared.kernel_image_object_digest,
+        kernel_binding_digest: prepared.kernel_binding_digest,
+        profile: prepared.profile,
+        group_bases: prepared.group_bases,
+        mappings: facts,
+        mapping_count: prepared.mapping_count,
+        backing,
+        gstage_root,
+        private_mid,
+        gstage_table_digest,
+        entry: prepared.entry,
+        stack_pointer: prepared.stack_pointer,
+        stack_padding: prepared.stack_padding,
+        private_tables_moved: false,
+    })
+}
+
+fn materialize_mapping(
+    backing: &KernelBootstrapBacking,
+    image: &[u8],
+    prepared: PreparedKernelMapping,
+) -> Result<(), KernelBootstrapMaterializationError> {
+    let source = if prepared.mapping.source_bytes == 0 {
+        None
+    } else {
+        let start = usize::try_from(prepared.mapping.source_offset)
+            .map_err(|_| KernelBootstrapMaterializationError::AddressOverflow)?;
+        let bytes = usize::try_from(prepared.mapping.source_bytes)
+            .map_err(|_| KernelBootstrapMaterializationError::AddressOverflow)?;
+        let end = start
+            .checked_add(bytes)
+            .ok_or(KernelBootstrapMaterializationError::AddressOverflow)?;
+        Some(
+            image
+                .get(start..end)
+                .ok_or(KernelBootstrapMaterializationError::KernelPlan(
+                    KernelBootstrapPlanError::InvalidSourcePacking,
+                ))?,
+        )
+    };
+    for page in 0..prepared.page_count as usize {
+        let backing_page = prepared.first_backing_page as usize + page;
+        let destination = backing.page_ptr(prepared.backing_class, backing_page)?;
+        let page_offset = page
+            .checked_mul(KERNEL_PAGE_BYTES as usize)
+            .ok_or(KernelBootstrapMaterializationError::AddressOverflow)?;
+        if let Some(source) = source {
+            let source_page = source
+                .get(page_offset..page_offset + KERNEL_PAGE_BYTES as usize)
+                .ok_or(KernelBootstrapMaterializationError::KernelPlan(
+                    KernelBootstrapPlanError::InvalidSourcePacking,
+                ))?;
+            // SAFETY: source and the exact unpublished destination page are disjoint and 4KiB.
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    source_page.as_ptr(),
+                    destination.as_ptr(),
+                    KERNEL_PAGE_BYTES as usize,
+                );
+            }
+            mapping_release_fence();
+            // SAFETY: the destination remains exclusively owned by this materialization.
+            let actual = unsafe {
+                core::slice::from_raw_parts(destination.as_ptr(), KERNEL_PAGE_BYTES as usize)
+            };
+            if actual != source_page {
+                return Err(KernelBootstrapMaterializationError::BackingAuthorityMismatch);
+            }
+        } else {
+            // SAFETY: the whole extent was scrubbed immediately before mapping materialization.
+            let actual = unsafe {
+                core::slice::from_raw_parts(destination.as_ptr(), KERNEL_PAGE_BYTES as usize)
+            };
+            if actual.iter().any(|byte| *byte != 0) {
+                return Err(KernelBootstrapMaterializationError::BackingAuthorityMismatch);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn mapping_content_digest(
+    backing: &KernelBootstrapBacking,
+    index: u32,
+    prepared: PreparedKernelMapping,
+) -> Result<[u8; 32], KernelBootstrapMaterializationError> {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(MAPPING_CONTENT_DOMAIN);
+    hasher.update(&index.to_le_bytes());
+    hasher.update(&(prepared.mapping.kind as u16).to_le_bytes());
+    hasher.update(&prepared.mapping.permissions.bits().to_le_bytes());
+    hasher.update(&prepared.final_address.to_le_bytes());
+    hasher.update(&prepared.mapping.memory_bytes.to_le_bytes());
+    for page in 0..prepared.page_count as usize {
+        let pointer = backing.page_ptr(
+            prepared.backing_class,
+            prepared.first_backing_page as usize + page,
+        )?;
+        // SAFETY: the exact materialized page remains owned and mapped for this readback.
+        let bytes =
+            unsafe { core::slice::from_raw_parts(pointer.as_ptr(), KERNEL_PAGE_BYTES as usize) };
+        hasher.update(bytes);
+    }
+    Ok(*hasher.finalize().as_bytes())
+}
+
+fn build_gstage_tables(
+    backing: &KernelBootstrapBacking,
+    prepared: &PreparedKernelBootstrap<'_>,
+) -> Result<(NonNull<usize>, NonNull<usize>), KernelBootstrapMaterializationError> {
+    let root = backing.gstage_page_ptr(0)?.cast::<usize>();
+    if root.as_ptr() as usize % ROOT_BYTES != 0 {
+        return Err(KernelBootstrapMaterializationError::BackingAuthorityMismatch);
+    }
+    for page in 0..prepared.gstage.total_pages {
+        if !physical_page_valid(backing.gstage_page_ptr(page)?.as_ptr() as usize) {
+            return Err(KernelBootstrapMaterializationError::BackingAuthorityMismatch);
+        }
+    }
+    let private_page = GSTAGE_ROOT_PAGES
+        .checked_add(prepared.gstage.l1_count)
+        .and_then(|page| page.checked_add(prepared.gstage.l0_count))
+        .ok_or(KernelBootstrapMaterializationError::PageTableCapacityExceeded)?;
+    let private_mid = backing.gstage_page_ptr(private_page)?.cast::<usize>();
+
+    for mapping in prepared.mappings[..prepared.mapping_count].iter().flatten() {
+        for page in 0..mapping.page_count as usize {
+            let address = mapping
+                .final_address
+                .checked_add((page as u64) * KERNEL_PAGE_BYTES)
+                .ok_or(KernelBootstrapMaterializationError::AddressOverflow)?;
+            let host_page = backing.page_ptr(
+                mapping.backing_class,
+                mapping.first_backing_page as usize + page,
+            )?;
+            if !physical_page_valid(host_page.as_ptr() as usize) {
+                return Err(KernelBootstrapMaterializationError::BackingAuthorityMismatch);
+            }
+            let root_index = ((address >> 30) & (ROOT_ENTRIES as u64 - 1)) as u16;
+            let middle_index = ((address >> 21) & (TABLE_ENTRIES as u64 - 1)) as u16;
+            let leaf_index = ((address >> 12) & (TABLE_ENTRIES as u64 - 1)) as usize;
+            let l0_index = find_l0_index(&prepared.gstage, root_index, middle_index)?;
+            let l0_page = GSTAGE_ROOT_PAGES
+                .checked_add(prepared.gstage.l1_count)
+                .and_then(|base| base.checked_add(l0_index))
+                .ok_or(KernelBootstrapMaterializationError::PageTableCapacityExceeded)?;
+            let l0 = backing.gstage_page_ptr(l0_page)?.cast::<usize>();
+            // SAFETY: every plan mapping is disjoint and the G-stage extent is unpublished.
+            unsafe {
+                let slot = l0.as_ptr().add(leaf_index);
+                if slot.read() != 0 {
+                    return Err(KernelBootstrapMaterializationError::PageTableConflict);
+                }
+                slot.write(leaf_pte(
+                    host_page.as_ptr() as usize,
+                    mapping_leaf_flags(mapping.mapping),
+                ));
+            }
+        }
+    }
+    mapping_release_fence();
+
+    for l0_index in 0..prepared.gstage.l0_count {
+        let l0_plan = prepared.gstage.l0[l0_index]
+            .ok_or(KernelBootstrapMaterializationError::PageTableCapacityExceeded)?;
+        let l1_index = find_l1_index(&prepared.gstage, l0_plan.root_index)?;
+        let l1 = backing
+            .gstage_page_ptr(GSTAGE_ROOT_PAGES + l1_index)?
+            .cast::<usize>();
+        let l0 = backing
+            .gstage_page_ptr(GSTAGE_ROOT_PAGES + prepared.gstage.l1_count + l0_index)?
+            .cast::<usize>();
+        // SAFETY: duplicate middle keys were rejected while deriving the table plan.
+        unsafe {
+            let slot = l1.as_ptr().add(l0_plan.middle_index as usize);
+            if slot.read() != 0 {
+                return Err(KernelBootstrapMaterializationError::PageTableConflict);
+            }
+            slot.write(table_pte(l0.as_ptr() as usize));
+        }
+    }
+    mapping_release_fence();
+
+    for l1_index in 0..prepared.gstage.l1_count {
+        let l1_plan = prepared.gstage.l1[l1_index]
+            .ok_or(KernelBootstrapMaterializationError::PageTableCapacityExceeded)?;
+        let l1 = backing
+            .gstage_page_ptr(GSTAGE_ROOT_PAGES + l1_index)?
+            .cast::<usize>();
+        // SAFETY: root publication is last and each root key is unique.
+        unsafe {
+            let slot = root.as_ptr().add(l1_plan.root_index as usize);
+            if slot.read() != 0 {
+                return Err(KernelBootstrapMaterializationError::PageTableConflict);
+            }
+            slot.write(table_pte(l1.as_ptr() as usize));
+        }
+    }
+    mapping_release_fence();
+    Ok((root, private_mid))
+}
+
+fn verify_gstage_tables(
+    backing: &KernelBootstrapBacking,
+    prepared: &PreparedKernelBootstrap<'_>,
+    root: NonNull<usize>,
+    private_mid: NonNull<usize>,
+) -> Result<(), KernelBootstrapMaterializationError> {
+    let private_root_index = ((shared::boot_private_handoff::BOOT_PRIVATE_SOURCE_WINDOW_BASE >> 30)
+        & (ROOT_ENTRIES as u64 - 1)) as usize;
+    // SAFETY: both pointers refer to exclusive, mapped G-stage table pages.
+    unsafe {
+        if root.as_ptr().add(private_root_index).read() != 0 {
+            return Err(KernelBootstrapMaterializationError::PageTableConflict);
+        }
+        for index in 0..TABLE_ENTRIES {
+            if private_mid.as_ptr().add(index).read() != 0 {
+                return Err(KernelBootstrapMaterializationError::PageTableConflict);
+            }
+        }
+    }
+    for mapping in prepared.mappings[..prepared.mapping_count].iter().flatten() {
+        for page in 0..mapping.page_count as usize {
+            let address = mapping
+                .final_address
+                .checked_add((page as u64) * KERNEL_PAGE_BYTES)
+                .ok_or(KernelBootstrapMaterializationError::AddressOverflow)?;
+            let host_page = backing.page_ptr(
+                mapping.backing_class,
+                mapping.first_backing_page as usize + page,
+            )?;
+            let root_index = ((address >> 30) & (ROOT_ENTRIES as u64 - 1)) as u16;
+            let middle_index = ((address >> 21) & (TABLE_ENTRIES as u64 - 1)) as u16;
+            let leaf_index = ((address >> 12) & (TABLE_ENTRIES as u64 - 1)) as usize;
+            let l1_index = find_l1_index(&prepared.gstage, root_index)?;
+            let l0_index = find_l0_index(&prepared.gstage, root_index, middle_index)?;
+            let l1 = backing
+                .gstage_page_ptr(GSTAGE_ROOT_PAGES + l1_index)?
+                .cast::<usize>();
+            let l0 = backing
+                .gstage_page_ptr(GSTAGE_ROOT_PAGES + prepared.gstage.l1_count + l0_index)?
+                .cast::<usize>();
+            // SAFETY: the plan indexes select exact entries in exclusive table pages.
+            unsafe {
+                if root.as_ptr().add(root_index as usize).read() != table_pte(l1.as_ptr() as usize)
+                    || l1.as_ptr().add(middle_index as usize).read()
+                        != table_pte(l0.as_ptr() as usize)
+                    || l0.as_ptr().add(leaf_index).read()
+                        != leaf_pte(
+                            host_page.as_ptr() as usize,
+                            mapping_leaf_flags(mapping.mapping),
+                        )
+                {
+                    return Err(KernelBootstrapMaterializationError::PageTableConflict);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn gstage_table_digest(
+    backing: &KernelBootstrapBacking,
+    pages: usize,
+) -> Result<[u8; 32], KernelBootstrapMaterializationError> {
+    let bytes = pages
+        .checked_mul(TABLE_BYTES)
+        .ok_or(KernelBootstrapMaterializationError::AddressOverflow)?;
+    let base = backing.gstage_page_ptr(0)?;
+    // SAFETY: the M1 ceiling keeps all used G-stage pages inside one exact contiguous extent.
+    let tables = unsafe { core::slice::from_raw_parts(base.as_ptr(), bytes) };
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"ScriptOS HiveBaseKernelGStage v1\0");
+    hasher.update(&(pages as u32).to_le_bytes());
+    hasher.update(tables);
+    Ok(*hasher.finalize().as_bytes())
+}
+
+fn find_l1_index(
+    plan: &GStageTablePlan,
+    root_index: u16,
+) -> Result<usize, KernelBootstrapMaterializationError> {
+    plan.l1[..plan.l1_count]
+        .iter()
+        .position(|entry| entry.is_some_and(|entry| entry.root_index == root_index))
+        .ok_or(KernelBootstrapMaterializationError::PageTableCapacityExceeded)
+}
+
+fn find_l0_index(
+    plan: &GStageTablePlan,
+    root_index: u16,
+    middle_index: u16,
+) -> Result<usize, KernelBootstrapMaterializationError> {
+    plan.l0[..plan.l0_count]
+        .iter()
+        .position(|entry| {
+            entry.is_some_and(|entry| {
+                entry.root_index == root_index && entry.middle_index == middle_index
+            })
+        })
+        .ok_or(KernelBootstrapMaterializationError::PageTableCapacityExceeded)
+}
+
+fn mapping_leaf_flags(mapping: KernelBootstrapMapping) -> usize {
+    let mut flags = PTE_V | PTE_U | PTE_A;
+    if mapping.permissions.read() {
+        flags |= PTE_R;
+    }
+    if mapping.permissions.write() {
+        flags |= PTE_W | PTE_D;
+    }
+    if mapping.permissions.execute() {
+        flags |= PTE_X;
+    }
+    flags
+}
+
+fn leaf_pte(address: usize, flags: usize) -> usize {
+    ((address >> 12) << 10) | flags
+}
+
+fn table_pte(address: usize) -> usize {
+    ((address >> 12) << 10) | PTE_V
+}
+
+fn physical_page_valid(address: usize) -> bool {
+    address != 0
+        && address % KERNEL_PAGE_BYTES as usize == 0
+        && address
+            .checked_add(KERNEL_PAGE_BYTES as usize)
+            .is_some_and(|end| end <= MAX_PHYSICAL_EXCLUSIVE)
+}
+
+#[cfg(target_arch = "riscv64")]
+fn mapping_release_fence() {
+    // SAFETY: orders table/content stores before a later root publication or execution handoff.
+    unsafe { core::arch::asm!("fence rw, rw", options(nostack, preserves_flags)) }
+}
+
+#[cfg(not(target_arch = "riscv64"))]
+fn mapping_release_fence() {
+    compiler_fence(Ordering::SeqCst);
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct KernelBootstrapReceipt {
+    boot_attempt: u64,
+    physical_slot_generation: u64,
+    source_lease_epoch: u64,
+    bundle_digest: [u8; 32],
+    machine_policy_digest: [u8; 32],
+    block_resource_digest: [u8; 32],
+    inventory_digest: [u8; 32],
+    kernel_binding_digest: [u8; 32],
+    receipt_digest: [u8; 32],
+    workspace: WorkspaceResourceIdentity,
+    hgatp_root: usize,
+    gstage_root_generation: u64,
+    vmid: u16,
+    decision_hart: u64,
+    decision_vhart: u64,
+    entry: u64,
+    stack_pointer: u64,
+    source_window_id: u64,
+    source_window_bytes: u64,
+    control_reservation_epoch: u64,
+    resource_operation_floor: u64,
+    inventory_transition_sequence: u64,
+}
+
+impl KernelBootstrapReceipt {
+    pub(crate) const fn kernel_binding_digest(self) -> [u8; 32] {
+        self.kernel_binding_digest
+    }
+
+    pub(crate) const fn receipt_digest(self) -> [u8; 32] {
+        self.receipt_digest
+    }
+
+    pub(crate) const fn workspace(self) -> WorkspaceResourceIdentity {
+        self.workspace
+    }
+
+    pub(crate) const fn hgatp_root(self) -> usize {
+        self.hgatp_root
+    }
+
+    pub(crate) const fn entry(self) -> u64 {
+        self.entry
+    }
+
+    pub(crate) const fn stack_pointer(self) -> u64 {
+        self.stack_pointer
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum KernelExecutionState {
+    Published,
+    Entered,
+}
+
+/// Register state derived from the sole live execution record. It is not a serializable launch
+/// capability and can only be consumed by HiveBase's future formal VS-entry assembly.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct KernelBootstrapEntryState {
+    workspace: WorkspaceResourceIdentity,
+    hgatp_root: usize,
+    vmid: u16,
+    decision_hart: u64,
+    decision_vhart: u64,
+    entry: u64,
+    stack_pointer: u64,
+}
+
+impl KernelBootstrapEntryState {
+    pub(crate) const fn workspace(self) -> WorkspaceResourceIdentity {
+        self.workspace
+    }
+
+    pub(crate) const fn hgatp_root(self) -> usize {
+        self.hgatp_root
+    }
+
+    pub(crate) const fn vmid(self) -> u16 {
+        self.vmid
+    }
+
+    pub(crate) const fn decision_hart(self) -> u64 {
+        self.decision_hart
+    }
+
+    pub(crate) const fn decision_vhart(self) -> u64 {
+        self.decision_vhart
+    }
+
+    pub(crate) const fn entry(self) -> u64 {
+        self.entry
+    }
+
+    pub(crate) const fn stack_pointer(self) -> u64 {
+        self.stack_pointer
+    }
+}
+
+/// Sole live owner of the materialized SoS kernel workspace. Dropping it cannot release backing:
+/// published extents are quarantined because stale execution or translation references may exist.
+pub(crate) struct KernelBootstrapExecutionRecord {
+    receipt: KernelBootstrapReceipt,
+    backing: KernelBootstrapBacking,
+    state: KernelExecutionState,
+}
+
+impl PreparedKernelExecution {
+    fn take_private_gstage_tables(
+        &mut self,
+    ) -> Result<BootWorkspaceGStageTables, KernelBootstrapMaterializationError> {
+        if self.private_tables_moved {
+            return Err(KernelBootstrapMaterializationError::ExecutionRecordConflict);
+        }
+        // SAFETY: this unpublished transaction owns the whole G-stage extent. The returned table
+        // target moves only publication authority; backing ownership remains in the transaction.
+        let tables = unsafe {
+            BootWorkspaceGStageTables::from_owned_tables(
+                self.profile.workspace,
+                self.gstage_root,
+                self.private_mid,
+            )
+        }
+        .map_err(map_aperture_error)?;
+        self.private_tables_moved = true;
+        Ok(tables)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn preflight_finalize(
+        &self,
+        aperture: &BootPrivateApertureMap,
+        source: &BootSourceLeaseAuthority,
+        inventory_digest: [u8; 32],
+        resource_operation_floor: u64,
+        inventory_transition_sequence: u64,
+    ) -> Result<KernelBootstrapReceipt, KernelBootstrapMaterializationError> {
+        let current = source
+            .current_presentation()
+            .ok_or(KernelBootstrapMaterializationError::SourceIdentityMismatch)?;
+        if !self.private_tables_moved
+            || current != self.presentation
+            || digest_is_zero(&inventory_digest)
+            || resource_operation_floor == 0
+            || inventory_transition_sequence == 0
+            || !self.backing.all_owned()
+            || aperture.workspace() != self.profile.workspace
+            || aperture.hgatp_root() != self.gstage_root.as_ptr() as usize
+            || aperture.visible_source_bytes() != self.presentation.lease().bundle_bytes()
+            || !aperture
+                .matches_trap_provenance(self.profile.workspace, self.gstage_root.as_ptr() as usize)
+        {
+            return Err(KernelBootstrapMaterializationError::ExecutionRecordConflict);
+        }
+        let receipt_digest = self.receipt_digest(
+            aperture,
+            inventory_digest,
+            resource_operation_floor,
+            inventory_transition_sequence,
+        );
+        let lease = self.presentation.lease();
+        Ok(KernelBootstrapReceipt {
+            boot_attempt: lease.boot_attempt(),
+            physical_slot_generation: lease.physical_slot_generation(),
+            source_lease_epoch: lease.source_lease_epoch(),
+            bundle_digest: lease.bundle_digest(),
+            machine_policy_digest: self.presentation.machine_policy_digest(),
+            block_resource_digest: self.presentation.block_resource_digest(),
+            inventory_digest,
+            kernel_binding_digest: self.kernel_binding_digest,
+            receipt_digest,
+            workspace: self.profile.workspace,
+            hgatp_root: self.gstage_root.as_ptr() as usize,
+            gstage_root_generation: lease.source_lease_epoch(),
+            vmid: self.profile.vmid,
+            decision_hart: self.profile.decision_hart,
+            decision_vhart: self.profile.decision_vhart,
+            entry: self.entry,
+            stack_pointer: self.stack_pointer,
+            source_window_id: aperture.source_window_id(),
+            source_window_bytes: aperture.source_window_bytes(),
+            control_reservation_epoch: aperture.control_reservation_epoch(),
+            resource_operation_floor,
+            inventory_transition_sequence,
+        })
+    }
+
+    fn commit_finalize(
+        mut self,
+        receipt: KernelBootstrapReceipt,
+    ) -> KernelBootstrapExecutionRecord {
+        assert!(self.private_tables_moved);
+        assert_eq!(receipt.kernel_binding_digest, self.kernel_binding_digest);
+        assert_eq!(receipt.hgatp_root, self.gstage_root.as_ptr() as usize);
+        self.backing.mark_published();
+        KernelBootstrapExecutionRecord {
+            receipt,
+            backing: self.backing,
+            state: KernelExecutionState::Published,
+        }
+    }
+
+    fn receipt_digest(
+        &self,
+        aperture: &BootPrivateApertureMap,
+        inventory_digest: [u8; 32],
+        resource_operation_floor: u64,
+        inventory_transition_sequence: u64,
+    ) -> [u8; 32] {
+        let lease = self.presentation.lease();
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(RECEIPT_DOMAIN);
+        hasher.update(&lease.boot_attempt().to_le_bytes());
+        hasher.update(&lease.physical_slot_generation().to_le_bytes());
+        hasher.update(&lease.source_lease_epoch().to_le_bytes());
+        hasher.update(&lease.bundle_bytes().to_le_bytes());
+        hasher.update(&lease.bundle_digest());
+        hasher.update(&self.presentation.machine_policy_digest());
+        hasher.update(&self.presentation.block_resource_digest());
+        hasher.update(&inventory_digest);
+        hasher.update(&resource_operation_floor.to_le_bytes());
+        hasher.update(&inventory_transition_sequence.to_le_bytes());
+        hasher.update(&self.kernel_plan_object_index.to_le_bytes());
+        hasher.update(&self.kernel_plan_object_digest);
+        hasher.update(&self.kernel_image_object_index.to_le_bytes());
+        hasher.update(&self.kernel_image_object_digest);
+        hasher.update(&self.header.kernel_revision_digest);
+        hasher.update(&self.header.kernel_abi_revision.to_le_bytes());
+        hasher.update(&self.header.bootstrap_abi_revision.to_le_bytes());
+        hasher.update(&self.header.loader_policy_revision.to_le_bytes());
+        hasher.update(&self.kernel_binding_digest);
+        hasher.update(&self.profile.workspace.packed().to_le_bytes());
+        hasher.update(&self.profile.decision_hart.to_le_bytes());
+        hasher.update(&self.profile.decision_vhart.to_le_bytes());
+        hasher.update(&self.profile.vmid.to_le_bytes());
+        hasher.update(&(self.profile.placement_quality as u8).to_le_bytes());
+        for base in self.group_bases {
+            hasher.update(&base.to_le_bytes());
+        }
+        hasher.update(&self.entry.to_le_bytes());
+        hasher.update(&self.stack_pointer.to_le_bytes());
+        hasher.update(&self.stack_padding.to_le_bytes());
+        hasher.update(&(self.mapping_count as u32).to_le_bytes());
+        for (index, fact) in self.mappings[..self.mapping_count].iter().enumerate() {
+            let fact = fact.expect("materialization populated every canonical mapping fact");
+            hasher.update(&(index as u32).to_le_bytes());
+            hasher.update(&(fact.kind as u16).to_le_bytes());
+            hasher.update(&fact.permissions.to_le_bytes());
+            hasher.update(&fact.placement_group.to_le_bytes());
+            hasher.update(&fact.final_address.to_le_bytes());
+            hasher.update(&fact.memory_bytes.to_le_bytes());
+            hasher.update(&fact.alignment.to_le_bytes());
+            hasher.update(&fact.source_offset.to_le_bytes());
+            hasher.update(&fact.source_bytes.to_le_bytes());
+            hasher.update(&fact.guard_low_bytes.to_le_bytes());
+            hasher.update(&fact.guard_high_bytes.to_le_bytes());
+            hasher.update(&(fact.backing_class as u8).to_le_bytes());
+            hasher.update(&fact.first_backing_page.to_le_bytes());
+            hasher.update(&fact.page_count.to_le_bytes());
+            hasher.update(&fact.content_digest);
+        }
+        self.backing.update_identity_digest(&mut hasher);
+        hasher.update(&(self.gstage_root.as_ptr() as u64).to_le_bytes());
+        hasher.update(&lease.source_lease_epoch().to_le_bytes());
+        hasher.update(&self.gstage_table_digest);
+        hasher.update(&aperture.source_window_id().to_le_bytes());
+        hasher.update(&aperture.source_window_bytes().to_le_bytes());
+        hasher.update(&aperture.control_reservation_epoch().to_le_bytes());
+        *hasher.finalize().as_bytes()
+    }
+}
+
+impl KernelBootstrapExecutionRecord {
+    pub(crate) const fn receipt(&self) -> KernelBootstrapReceipt {
+        self.receipt
+    }
+
+    pub(crate) fn commit_formal_entry(
+        &mut self,
+        workspace: WorkspaceResourceIdentity,
+        hgatp_root: usize,
+        decision_hart: u64,
+    ) -> Result<KernelBootstrapEntryState, KernelBootstrapMaterializationError> {
+        if self.state != KernelExecutionState::Published
+            || workspace != self.receipt.workspace
+            || hgatp_root != self.receipt.hgatp_root
+            || decision_hart != self.receipt.decision_hart
+        {
+            return Err(KernelBootstrapMaterializationError::ExecutionRecordConflict);
+        }
+        self.state = KernelExecutionState::Entered;
+        Ok(KernelBootstrapEntryState {
+            workspace,
+            hgatp_root,
+            vmid: self.receipt.vmid,
+            decision_hart,
+            decision_vhart: self.receipt.decision_vhart,
+            entry: self.receipt.entry,
+            stack_pointer: self.receipt.stack_pointer,
+        })
+    }
+
+    pub(crate) fn matches_trap_provenance(
+        &self,
+        workspace: WorkspaceResourceIdentity,
+        hgatp_root: usize,
+    ) -> bool {
+        self.state == KernelExecutionState::Entered
+            && workspace == self.receipt.workspace
+            && hgatp_root == self.receipt.hgatp_root
+            && self.backing.all_owned()
+    }
+
+    pub(crate) fn matches_bound(&self, bound: crate::platform::InventoryBoundReceipt) -> bool {
+        bound.boot_attempt() == self.receipt.boot_attempt
+            && bound.physical_slot_generation() == self.receipt.physical_slot_generation
+            && bound.source_lease_epoch() == self.receipt.source_lease_epoch
+            && bound.bundle_digest() == self.receipt.bundle_digest
+            && bound.machine_policy_digest() == self.receipt.machine_policy_digest
+            && bound.block_resource_digest() == self.receipt.block_resource_digest
+            && bound.discovered_inventory_digest() == self.receipt.inventory_digest
+            && bound.resource_operation_floor() == self.receipt.resource_operation_floor
+            && self.receipt.inventory_transition_sequence.checked_add(1)
+                == Some(bound.transition_sequence())
+    }
+
+    pub(crate) fn validate_materialized_operation(
+        &self,
+        boot_generation: u64,
+        root_set_digest: [u8; 32],
+        operation_digest: [u8; 32],
+    ) -> Result<(), KernelBootstrapMaterializationError> {
+        if self.state != KernelExecutionState::Entered
+            || digest_is_zero(&root_set_digest)
+            || boot_generation_materialized_digest(
+                boot_generation,
+                self.receipt.kernel_binding_digest,
+                root_set_digest,
+            ) != Some(operation_digest)
+        {
+            return Err(KernelBootstrapMaterializationError::ExecutionRecordConflict);
+        }
+        Ok(())
+    }
+}
+
+fn map_aperture_error(error: BootPrivateApertureError) -> KernelBootstrapMaterializationError {
+    match error {
+        BootPrivateApertureError::InvalidWorkspace
+        | BootPrivateApertureError::InvalidTableOwnership
+        | BootPrivateApertureError::InvalidBacking
+        | BootPrivateApertureError::AddressOverflow => {
+            KernelBootstrapMaterializationError::BackingAuthorityMismatch
+        }
+        BootPrivateApertureError::MappingConflict
+        | BootPrivateApertureError::MappingCorrupt
+        | BootPrivateApertureError::WrongState => {
+            KernelBootstrapMaterializationError::PageTableConflict
+        }
+    }
+}

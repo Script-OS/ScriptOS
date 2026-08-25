@@ -13,7 +13,7 @@ use constant_time_eq::constant_time_eq_32;
 pub const BOOT_PRIVATE_HANDOFF_MAGIC: [u8; 8] = *b"SOSBHP01";
 pub const BOOT_PRIVATE_HANDOFF_VERSION: u16 = 1;
 pub const BOOT_PRIVATE_HANDOFF_HEADER_BYTES: usize = 128;
-pub const BOOT_PRIVATE_HANDOFF_BODY_BYTES: usize = 328;
+pub const BOOT_PRIVATE_HANDOFF_BODY_BYTES: usize = 360;
 pub const BOOT_PRIVATE_HANDOFF_PAGE_BYTES: usize = 4096;
 pub const BOOT_PRIVATE_HANDOFF_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootPrivateHandoffPage v1\0";
 pub const BOOT_PRIVATE_HANDOFF_RECEIPT_DIGEST_DOMAIN: &[u8] =
@@ -318,6 +318,7 @@ pub struct BootPrivateHandoffParts {
     pub operation_digest: [u8; 32],
     pub receipt_digest: [u8; 32],
     pub failure_reason: u64,
+    pub root_set_digest: [u8; 32],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -424,6 +425,9 @@ impl BootPrivateHandoffPage {
     }
     pub const fn failure_reason(self) -> u64 {
         self.parts.failure_reason
+    }
+    pub const fn root_set_digest(self) -> [u8; 32] {
+        self.parts.root_set_digest
     }
     pub const fn message_digest(self) -> [u8; 32] {
         self.message_digest
@@ -569,6 +573,13 @@ fn validate_parts_shape(parts: &BootPrivateHandoffParts) -> Result<(), BootPriva
             return Err(BootPrivateHandoffError::InvalidCombination);
         }
     }
+    if (parts.operation == HandoffOperation::CommitMaterialized
+        && digest_is_zero(&parts.root_set_digest))
+        || (parts.operation != HandoffOperation::CommitMaterialized
+            && !digest_is_zero(&parts.root_set_digest))
+    {
+        return Err(BootPrivateHandoffError::InvalidCombination);
+    }
     if parts.operation == HandoffOperation::SourcePresented {
         if parts.owner != HandoffOwner::HiveBase
             || parts.status != HandoffStatus::Success
@@ -672,7 +683,7 @@ fn decode_fields(bytes: &[u8]) -> Result<BootPrivateHandoffParts, BootPrivateHan
         || bytes[40..48].iter().any(|x| *x != 0)
         || bytes[112..128].iter().any(|x| *x != 0)
         || bytes[216..224].iter().any(|x| *x != 0)
-        || bytes[456..].iter().any(|x| *x != 0)
+        || bytes[488..].iter().any(|x| *x != 0)
     {
         return Err(if read_u16(bytes, 22) != 0 {
             BootPrivateHandoffError::NonZeroFlags
@@ -699,6 +710,8 @@ fn decode_fields(bytes: &[u8]) -> Result<BootPrivateHandoffParts, BootPrivateHan
     operation_digest.copy_from_slice(&bytes[384..416]);
     let mut receipt_digest = [0; 32];
     receipt_digest.copy_from_slice(&bytes[416..448]);
+    let mut root_set_digest = [0; 32];
+    root_set_digest.copy_from_slice(&bytes[456..488]);
     let parts = BootPrivateHandoffParts {
         owner,
         operation,
@@ -724,6 +737,7 @@ fn decode_fields(bytes: &[u8]) -> Result<BootPrivateHandoffParts, BootPrivateHan
         operation_digest,
         receipt_digest,
         failure_reason: read_u64(bytes, 448),
+        root_set_digest,
     };
     validate_parts(&parts)?;
     Ok(parts)
@@ -762,6 +776,7 @@ fn encode_fields(
     bytes[384..416].copy_from_slice(&parts.operation_digest);
     bytes[416..448].copy_from_slice(&parts.receipt_digest);
     put_u64(bytes, 448, parts.failure_reason);
+    bytes[456..488].copy_from_slice(&parts.root_set_digest);
 }
 
 #[cfg(feature = "boot-handoff")]
@@ -872,6 +887,11 @@ mod tests {
             operation_digest: digest(16),
             receipt_digest: digest(17),
             failure_reason: 0,
+            root_set_digest: if operation == HandoffOperation::CommitMaterialized {
+                digest(18)
+            } else {
+                [0; 32]
+            },
         }
     }
 
@@ -1067,6 +1087,14 @@ mod tests {
                 .bytes(),
             baseline
         );
+        changed = response;
+        changed.root_set_digest[0] ^= 1;
+        assert_ne!(
+            boot_private_handoff_success_receipt_digest(changed)
+                .unwrap()
+                .bytes(),
+            baseline
+        );
     }
 
     #[test]
@@ -1094,7 +1122,7 @@ mod tests {
             BootPrivateHandoffError::NonZeroFlags
         );
         let mut bad = good;
-        bad[456] = 1;
+        bad[488] = 1;
         assert_eq!(
             BootPrivateHandoffPage::parse_canonical(&bad).unwrap_err(),
             BootPrivateHandoffError::NonZeroReserved
@@ -1218,7 +1246,7 @@ mod tests {
             BootPrivateHandoffPage::parse_canonical(&bad),
             Err(BootPrivateHandoffError::UnknownStatus(_))
         ));
-        for offset in [36usize, 40, 112, 216, 4095] {
+        for offset in [36usize, 40, 112, 216, 488, 4095] {
             let mut bad = good;
             bad[offset] = 1;
             assert_eq!(

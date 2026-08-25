@@ -1189,9 +1189,23 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   entry、stack/guard 与 bootstrap page-table arena。SoS semantic gate 从同一 authenticated source
   独立验证 kernel pair，把 exact object identity 归一化进 `BootGenerationBlueprint`，并将
   `local generation + kernel binding + root-set` 组合为 terminal operation digest；source-release
-  receipt 已直接采用该 operation identity，不保留旧 root-set getter/alias。当前仍未实现 HiveBase
+  receipt 已直接采用该 operation identity，不保留旧 root-set getter/alias。该切片提交点仍未实现 HiveBase
   typed kernel backing/G-stage 物化、`KernelBootstrapExecutionRecord`、formal entry 或 terminal 时对
   live execution record 的独立核对，因此本切片不能被解释为 raw-slot kernel 已可执行。
+- **Progress（2026-08-25，HiveBase kernel workspace/materializer slice）**：D121
+  `FrameLedger` 已增加四类不兼容的 kernel boot lease 与 class-local ordinal，同代多 extent 可以
+  物理分散但 exact release identity 不放宽；HiveBase kernel materializer 已从 live sealed source
+  重算 bundle/object digest，完成 machine-policy placement、全量 capacity preflight、整 extent
+  清零、逐 4KiB copy/zero 回读、mapping content fact 与 Sv39x4 4KiB leaf。G-stage lower tables
+  完整写入后才发布 root，guard/private branch 保持 absent；所有 backing 仍由唯一 FrameLedger
+  计费，没有第二 allocator。`PreparedKernelHandoff` 把 kernel backing 与 private aperture 合成
+  唯一提交边界，失败严格先撤 aperture 再 scrub/release，成功才生成 HiveBase-private
+  `KernelBootstrapReceipt/ExecutionRecord`；发布后的异常析构只 quarantine。boot-private terminal
+  现在要求 live/entered record 与 Bound source/inventory/operation floor 全等，并从请求中独立取得
+  canonical root-set，以 `local generation + record kernel binding + root-set` 重算 operation digest；
+  rollback root-set 固定为零。尚未完成的是 production raw-slot orchestration、formal VS-Bare
+  assembly entry、execution-record-only SBH1 trap 与 modern QEMU test generation，因此仍不得声称
+  raw-slot kernel 已经可启动。
 - **Progress（2026-08-24，root-plan pre-schema audit）**：持久 root 子格式落盘前发现并
   收口两个实现阻塞：BootServiceSet root 的执行主体必须是 typed
   `BootRoot(local BootGenerationId, RootRoleId)`，不能借保留 UserId；PM/MM 的初始 seal

@@ -19,6 +19,9 @@ use shared::boot_private_handoff::{
 };
 use shared::device_gateway::WorkspaceResourceIdentity;
 
+use crate::boot_kernel::{
+    KernelBootstrapEntryState, KernelBootstrapExecutionRecord, PreparedKernelHandoff,
+};
 use crate::boot_reservation::{
     BootHandoffControlBacking, BootHandoffPageReservation, BootSourceApertureBacking,
 };
@@ -87,6 +90,7 @@ pub(crate) enum BootPrivateHandoffOwnerError {
     SourceClosure,
     InventoryTransition,
     ResourceAccounting,
+    KernelExecution,
 }
 
 /// Move-only ownership of one new boot workspace's root and dedicated private L1 table.
@@ -413,6 +417,7 @@ impl BootPrivatePresentation {
             operation_digest: [0; 32],
             receipt_digest: [0; 32],
             failure_reason: 0,
+            root_set_digest: [0; 32],
         }
     }
 
@@ -658,14 +663,15 @@ pub(crate) struct BootPrivateHandoffOwner {
     aperture: BootPrivateApertureMap,
     source: BootSourceLeaseAuthority,
     session: BootPrivateSession,
+    kernel: KernelBootstrapExecutionRecord,
 }
 
 #[cfg(target_arch = "riscv64")]
 impl BootPrivateHandoffOwner {
     pub(crate) fn publish(
         mut page: BootHandoffPageReservation,
-        aperture: BootPrivateApertureMap,
         source: BootSourceLeaseAuthority,
+        kernel_handoff: PreparedKernelHandoff,
     ) -> Result<Self, BootPrivateHandoffOwnerError> {
         if crate::context::this_hart() != crate::mp::init_hart_id() {
             return Err(BootPrivateHandoffOwnerError::WrongHart);
@@ -676,6 +682,7 @@ impl BootPrivateHandoffOwner {
         let control_backing = page
             .mapping_backing()
             .map_err(|_| BootPrivateHandoffOwnerError::InvalidBacking)?;
+        let aperture = kernel_handoff.aperture();
         if !aperture.matches_live_backings(source_backing, control_backing) {
             return Err(BootPrivateHandoffOwnerError::InvalidBacking);
         }
@@ -695,13 +702,38 @@ impl BootPrivateHandoffOwner {
             inventory_transition_sequence,
         )?;
         let (session, response) = BootPrivateSession::publish(presentation)?;
+        let (aperture, kernel) = kernel_handoff
+            .finalize(
+                &source,
+                inventory_digest,
+                resource_operation_floor,
+                inventory_transition_sequence,
+            )
+            .map_err(|_| BootPrivateHandoffOwnerError::KernelExecution)?;
         page.write_page_from(&response);
         Ok(Self {
             page,
             aperture,
             source,
             session,
+            kernel,
         })
+    }
+
+    /// Linearize the one formal VS-Bare entry immediately before the assembly path installs the
+    /// record-derived machine state. A failed or returning entry leaves the record terminally
+    /// entered and therefore cannot be retried through a legacy context.
+    pub(crate) fn commit_formal_kernel_entry(
+        &mut self,
+        workspace: WorkspaceResourceIdentity,
+        hgatp_root: usize,
+    ) -> Result<KernelBootstrapEntryState, BootPrivateHandoffOwnerError> {
+        if crate::context::this_hart() != crate::mp::init_hart_id() {
+            return Err(BootPrivateHandoffOwnerError::WrongHart);
+        }
+        self.kernel
+            .commit_formal_entry(workspace, hgatp_root, crate::context::this_hart() as u64)
+            .map_err(|_| BootPrivateHandoffOwnerError::KernelExecution)
     }
 
     /// Process the exact private Exchange doorbell after the trap path has stopped the sole boot
@@ -744,6 +776,9 @@ impl BootPrivateHandoffOwner {
         if !self.aperture.matches_trap_provenance(workspace, hgatp_root) {
             return Err(BootPrivateHandoffOwnerError::InvalidProvenance);
         }
+        if !self.kernel.matches_trap_provenance(workspace, hgatp_root) {
+            return Err(BootPrivateHandoffOwnerError::KernelExecution);
+        }
         let control = self
             .page
             .mapping_backing()
@@ -782,6 +817,18 @@ impl BootPrivateHandoffOwner {
         request: BootPrivateHandoffPage,
     ) -> Result<(), BootPrivateHandoffOwnerError> {
         let (bound, operation) = self.session.validate_terminal_request(request)?;
+        if !self.kernel.matches_bound(bound) {
+            return Err(BootPrivateHandoffOwnerError::KernelExecution);
+        }
+        if operation == HandoffOperation::CommitMaterialized {
+            self.kernel
+                .validate_materialized_operation(
+                    request.boot_generation(),
+                    request.root_set_digest(),
+                    request.operation_digest(),
+                )
+                .map_err(|_| BootPrivateHandoffOwnerError::KernelExecution)?;
+        }
         let aperture = self
             .aperture
             .preflight_close_source()
@@ -879,6 +926,23 @@ pub(crate) fn install_owner(
     }
     *slot = Some(owner);
     Ok(())
+}
+
+/// Consume the one formal-entry transition from the installed composite owner. The returned state
+/// is derived from the execution record; callers cannot provide pc, sp, VMID or virtual-hart data.
+#[cfg(target_arch = "riscv64")]
+pub(crate) fn commit_formal_kernel_entry(
+    workspace: WorkspaceResourceIdentity,
+    hgatp_root: usize,
+) -> Result<KernelBootstrapEntryState, BootPrivateHandoffOwnerError> {
+    if crate::context::this_hart() != crate::mp::init_hart_id() {
+        return Err(BootPrivateHandoffOwnerError::WrongHart);
+    }
+    // SAFETY: the decision hart is the sole owner and formal entry is a one-shot record state.
+    let owner = unsafe { &mut *BOOT_PRIVATE_HANDOFF_OWNER.0.get() }
+        .as_mut()
+        .ok_or(BootPrivateHandoffOwnerError::Conflict)?;
+    owner.commit_formal_kernel_entry(workspace, hgatp_root)
 }
 
 /// Formal private doorbell endpoint for the future C3 boot-workspace trap. The legacy

@@ -2832,6 +2832,7 @@ mod tests {
     fn terminal_response(
         bound: InventoryBoundReceipt,
         operation: HandoffOperation,
+        root_set_digest: [u8; 32],
         operation_digest: [u8; 32],
         terminal_sequence: u64,
     ) -> BootPrivateHandoffParts {
@@ -2860,6 +2861,7 @@ mod tests {
             operation_digest,
             receipt_digest: [0; 32],
             failure_reason: 0,
+            root_set_digest,
         };
         response.receipt_digest = boot_private_handoff_success_receipt_digest(response)
             .unwrap()
@@ -2989,6 +2991,7 @@ mod tests {
             .bind_boot_generation(request, inventory_digest, 4)
             .unwrap();
         let operation_digest = [31; 32];
+        let root_set_digest = [30; 32];
         let prepared = frozen
             .preflight_frozen(
                 bound,
@@ -2996,6 +2999,7 @@ mod tests {
                 terminal_response(
                     bound,
                     HandoffOperation::CommitMaterialized,
+                    root_set_digest,
                     operation_digest,
                     3,
                 ),
@@ -3035,9 +3039,11 @@ mod tests {
             .bind_boot_generation(request, inventory_digest, 4)
             .unwrap();
         let operation_digest = [32; 32];
+        let root_set_digest = [31; 32];
         let response = terminal_response(
             bound,
             HandoffOperation::CommitMaterialized,
+            root_set_digest,
             operation_digest,
             3,
         );
@@ -3063,6 +3069,7 @@ mod tests {
         let response = terminal_response(
             bound,
             HandoffOperation::CommitRolledBack,
+            [0; 32],
             rollback_digest,
             3,
         );
@@ -3087,10 +3094,12 @@ mod tests {
             .bind_boot_generation(request, inventory_digest, 4)
             .unwrap();
         let operation_digest = [34; 32];
+        let root_set_digest = [35; 32];
         let release = source_release(bound, operation_digest);
         let response = terminal_response(
             bound,
             HandoffOperation::CommitMaterialized,
+            root_set_digest,
             operation_digest,
             3,
         );
@@ -3102,6 +3111,7 @@ mod tests {
         let stale = terminal_response(
             bound,
             HandoffOperation::CommitMaterialized,
+            root_set_digest,
             operation_digest,
             2,
         );

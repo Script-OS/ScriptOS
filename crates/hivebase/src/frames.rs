@@ -180,9 +180,10 @@ pub(crate) fn claim_boot_extent(
     frame_count: usize,
     purpose: BootFrameLeasePurpose,
     epoch: u64,
+    ordinal: u16,
 ) -> Option<BootFrameLease> {
     // SAFETY: boot reservation and legacy allocation decisions are serialized on the init hart.
-    unsafe { &mut *POOL.0.get() }.claim_boot_extent(frame_count, purpose, epoch)
+    unsafe { &mut *POOL.0.get() }.claim_boot_extent(frame_count, purpose, epoch, ordinal)
 }
 
 /// Release an exact boot backing after its typed owner has proved safe closure and scrubbed it.
