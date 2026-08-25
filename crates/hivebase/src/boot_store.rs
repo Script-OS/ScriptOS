@@ -6,11 +6,13 @@
 
 #![allow(dead_code)]
 
-use crate::boot_block::BootBlockResourceFact;
-use crate::boot_reservation::{BootSourceReservation, PreparedBootSourceClose};
+use crate::boot_block::{
+    BootBlockCompletion, BootBlockPoll, BootBlockRequestKind, BootBlockResourceFact,
+};
+use crate::boot_reservation::{prepare_source, BootSourceReservation, PreparedBootSourceClose};
 use crate::device::{
     commit_bootstrap_source_closed, preflight_bootstrap_source_closed, BootstrapQuiescedReceipt,
-    PreparedBootstrapSourceClosed,
+    PreparedBootstrapSourceClosed, ProtectedBootBlockAdapter,
 };
 use shared::boot_bundle::{
     BootBundleAuthenticityReceipt, BootBundleSourceLeaseReceipt, BootBundleSourceReleaseReceipt,
@@ -53,6 +55,7 @@ pub enum BootStoreError {
     SourceBusy,
     ConflictingSourceClosure,
     SourceReclaimFailed,
+    BootIoFailed,
 }
 
 /// Exact logical-block interval owned by the protected boot policy.
@@ -301,6 +304,7 @@ impl AuthenticatedBootSlot {
 pub struct VerifiedBootSlot {
     identity: BootSlotIdentity,
     authenticity: BootBundleAuthenticityReceipt,
+    source_reservation_epoch: u64,
 }
 
 impl VerifiedBootSlot {
@@ -326,6 +330,18 @@ pub struct PreparedBootAttempt {
     selected: AuthenticatedBootSlot,
 }
 
+#[derive(Debug)]
+#[must_use = "an authorized source allocation must be consumed by boot reservation authority"]
+pub(crate) struct AuthorizedBootSourceAllocation {
+    visible_bytes: usize,
+}
+
+impl AuthorizedBootSourceAllocation {
+    pub(crate) const fn visible_bytes(&self) -> usize {
+        self.visible_bytes
+    }
+}
+
 impl PreparedBootAttempt {
     pub const fn target_page(&self) -> u8 {
         self.target_page
@@ -333,6 +349,17 @@ impl PreparedBootAttempt {
 
     pub const fn next_state(&self) -> BootControlState {
         self.next_state
+    }
+
+    fn authorize_source_allocation(
+        &self,
+    ) -> Result<AuthorizedBootSourceAllocation, BootStoreError> {
+        let visible_bytes = usize::try_from(self.selected.identity.bundle_bytes())
+            .map_err(|_| BootStoreError::InvalidSourceSeal)?;
+        if visible_bytes == 0 || visible_bytes > MAX_BOOT_BUNDLE_BYTES {
+            return Err(BootStoreError::InvalidSourceSeal);
+        }
+        Ok(AuthorizedBootSourceAllocation { visible_bytes })
     }
 }
 
@@ -351,6 +378,327 @@ impl CommittedBootAttempt {
 
     pub const fn selected(self) -> AuthenticatedBootSlot {
         self.selected
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BootReadTarget {
+    ControlPage(u8),
+    SlotHeader(u8),
+    SelectedPayload {
+        identity: BootSlotIdentity,
+        boot_attempt: u64,
+        source_offset: u64,
+        payload_bytes: u32,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct AuthorizedBootRead {
+    logical_lba: u64,
+    logical_blocks: u32,
+    transfer_bytes: u32,
+    target: BootReadTarget,
+}
+
+impl AuthorizedBootRead {
+    pub(crate) const fn logical_lba(&self) -> u64 {
+        self.logical_lba
+    }
+
+    pub(crate) const fn logical_blocks(&self) -> u32 {
+        self.logical_blocks
+    }
+}
+
+#[derive(Debug)]
+#[must_use = "a policy-bound read ticket must be polled and retired before quiesce"]
+pub(crate) struct BootReadTicket {
+    request_id: u64,
+    queue_reservation_epoch: u64,
+    plan: AuthorizedBootRead,
+}
+
+/// D123 policy projection over the sole D124 request journal. It can name only the two control
+/// pages, two canonical slot headers, or chunks of the durably selected payload. No arbitrary LBA
+/// method is exposed from this type.
+#[must_use = "the protected reader must be quiesced before source sealing or driver handoff"]
+pub(crate) struct PolicyBoundBootReader<'keys> {
+    admitted: AdmittedBootMachinePolicy<'keys>,
+    adapter: ProtectedBootBlockAdapter,
+}
+
+impl<'keys> PolicyBoundBootReader<'keys> {
+    pub(crate) fn new(
+        admitted: AdmittedBootMachinePolicy<'keys>,
+        adapter: ProtectedBootBlockAdapter,
+    ) -> Result<Self, (BootStoreError, ProtectedBootBlockAdapter)> {
+        if adapter.resource_fact() != admitted.resource {
+            return Err((BootStoreError::WrongResource, adapter));
+        }
+        Ok(Self { admitted, adapter })
+    }
+
+    pub(crate) fn begin_control_page_read(
+        &mut self,
+        page: u8,
+    ) -> Result<BootReadTicket, BootStoreError> {
+        let range = self
+            .admitted
+            .policy
+            .control_page(page as usize)
+            .ok_or(BootStoreError::InvalidControlState)?;
+        let plan = fixed_read_plan(
+            range,
+            self.admitted.policy.logical_block_bytes,
+            BootReadTarget::ControlPage(page),
+        )?;
+        self.begin_read(plan)
+    }
+
+    pub(crate) fn reserve_selected_source(
+        &self,
+        prepared: &PreparedBootAttempt,
+    ) -> Result<BootSourceReservation, BootStoreError> {
+        if prepared.selected.resource != self.admitted.resource
+            || prepared.selected.machine_policy_digest != self.admitted.policy.policy_digest
+        {
+            return Err(BootStoreError::InvalidSourceSeal);
+        }
+        prepare_source(prepared.authorize_source_allocation()?)
+            .map_err(|_| BootStoreError::SourceReclaimFailed)
+    }
+
+    pub(crate) fn begin_slot_header_read(
+        &mut self,
+        physical_slot: u8,
+    ) -> Result<BootReadTicket, BootStoreError> {
+        let slot = self
+            .admitted
+            .policy
+            .slot(physical_slot as usize)
+            .ok_or(BootStoreError::InvalidPhysicalSlot)?;
+        let header_blocks = u64::try_from(BOOT_SLOT_HEADER_BLOCK_BYTES)
+            .ok()
+            .and_then(|bytes| {
+                bytes.checked_div(u64::from(self.admitted.policy.logical_block_bytes))
+            })
+            .filter(|blocks| *blocks != 0)
+            .and_then(|blocks| u32::try_from(blocks).ok())
+            .ok_or(BootStoreError::InvalidPolicy)?;
+        let plan = AuthorizedBootRead {
+            logical_lba: slot.start_lba(),
+            logical_blocks: header_blocks,
+            transfer_bytes: BOOT_SLOT_HEADER_BLOCK_BYTES as u32,
+            target: BootReadTarget::SlotHeader(physical_slot),
+        };
+        self.begin_read(plan)
+    }
+
+    pub(crate) fn begin_selected_payload_read(
+        &mut self,
+        committed: CommittedBootAttempt,
+        source: &BootSourceReservation,
+        source_offset: u64,
+    ) -> Result<BootReadTicket, BootStoreError> {
+        if committed.selected.resource != self.admitted.resource
+            || u64::try_from(source.visible_bytes()).ok()
+                != Some(committed.selected.identity.bundle_bytes())
+        {
+            return Err(BootStoreError::InvalidSourceSeal);
+        }
+        let plan = payload_read_plan(self.admitted.policy, committed.selected, source_offset)?;
+        self.begin_read(plan)
+    }
+
+    fn begin_read(&mut self, plan: AuthorizedBootRead) -> Result<BootReadTicket, BootStoreError> {
+        let request_id = self
+            .adapter
+            .submit_boot_read(&plan)
+            .map_err(|_| BootStoreError::BootIoFailed)?;
+        Ok(BootReadTicket {
+            request_id,
+            queue_reservation_epoch: self.adapter.queue_reservation_epoch(),
+            plan,
+        })
+    }
+
+    /// Return false while the sole transport request remains pending. Completion is revalidated
+    /// against the policy ticket even though the transport already checked its private journal.
+    pub(crate) fn poll_read(&mut self, ticket: &BootReadTicket) -> Result<bool, BootStoreError> {
+        match self
+            .adapter
+            .poll_boot_completion(ticket.request_id)
+            .map_err(|_| BootStoreError::BootIoFailed)?
+        {
+            BootBlockPoll::Pending => Ok(false),
+            BootBlockPoll::Completed(completion) => {
+                validate_read_completion(ticket, completion)?;
+                Ok(true)
+            }
+        }
+    }
+
+    pub(crate) fn finish_fixed_read(
+        &mut self,
+        ticket: BootReadTicket,
+        destination: &mut [u8; BOOT_CONTROL_RECORD_BYTES],
+    ) -> Result<(), BootStoreError> {
+        if !matches!(
+            ticket.plan.target,
+            BootReadTarget::ControlPage(_) | BootReadTarget::SlotHeader(_)
+        ) || ticket.plan.transfer_bytes as usize != destination.len()
+            || !self.poll_read(&ticket)?
+        {
+            return Err(BootStoreError::BootIoFailed);
+        }
+        self.adapter
+            .copy_boot_read(ticket.request_id, destination)
+            .map_err(|_| BootStoreError::BootIoFailed)?;
+        let completion = self
+            .adapter
+            .retire_boot_completion(ticket.request_id)
+            .map_err(|_| BootStoreError::BootIoFailed)?;
+        validate_read_completion(&ticket, completion)
+    }
+
+    /// Copy one complete device transfer through caller-owned 4KiB scratch, then publish only the
+    /// signed payload prefix into the exact selected-source reservation. The final disk block may
+    /// contain untrusted tail bytes; they never enter the source view.
+    pub(crate) fn finish_selected_payload_read(
+        &mut self,
+        ticket: BootReadTicket,
+        committed: CommittedBootAttempt,
+        source: &mut BootSourceReservation,
+        scratch: &mut [u8; BOOT_CONTROL_RECORD_BYTES],
+    ) -> Result<u32, BootStoreError> {
+        let BootReadTarget::SelectedPayload {
+            identity,
+            boot_attempt,
+            source_offset,
+            payload_bytes,
+        } = ticket.plan.target
+        else {
+            return Err(BootStoreError::BootIoFailed);
+        };
+        if identity != committed.selected.identity
+            || boot_attempt != committed.selected.boot_attempt
+            || u64::try_from(source.visible_bytes()).ok() != Some(identity.bundle_bytes())
+            || ticket.plan.transfer_bytes as usize > scratch.len()
+            || !self.poll_read(&ticket)?
+        {
+            return Err(BootStoreError::BootIoFailed);
+        }
+        let transfer = ticket.plan.transfer_bytes as usize;
+        self.adapter
+            .copy_boot_read(ticket.request_id, &mut scratch[..transfer])
+            .map_err(|_| BootStoreError::BootIoFailed)?;
+        let completion = self
+            .adapter
+            .retire_boot_completion(ticket.request_id)
+            .map_err(|_| BootStoreError::BootIoFailed)?;
+        validate_read_completion(&ticket, completion)?;
+        let start = usize::try_from(source_offset).map_err(|_| BootStoreError::BootIoFailed)?;
+        let end = start
+            .checked_add(payload_bytes as usize)
+            .filter(|end| *end <= source.visible_bytes())
+            .ok_or(BootStoreError::BootIoFailed)?;
+        source.bytes_mut()[start..end].copy_from_slice(&scratch[..payload_bytes as usize]);
+        Ok(payload_bytes)
+    }
+
+    pub(crate) fn begin_quiesce(&mut self) -> Result<(), BootStoreError> {
+        self.adapter
+            .begin_quiesce()
+            .map_err(|_| BootStoreError::BootIoFailed)
+    }
+
+    pub(crate) fn finish_quiesce(&mut self) -> Result<BootstrapQuiescedReceipt, BootStoreError> {
+        self.adapter
+            .finish_quiesce()
+            .map_err(|_| BootStoreError::BootIoFailed)
+    }
+}
+
+fn fixed_read_plan(
+    range: BootBlockRange,
+    logical_block_bytes: u32,
+    target: BootReadTarget,
+) -> Result<AuthorizedBootRead, BootStoreError> {
+    let transfer_bytes = range
+        .bytes(logical_block_bytes)
+        .filter(|bytes| *bytes == CONTROL_PAGE_BYTES)
+        .ok_or(BootStoreError::InvalidPolicy)?;
+    Ok(AuthorizedBootRead {
+        logical_lba: range.start_lba(),
+        logical_blocks: u32::try_from(range.block_count())
+            .map_err(|_| BootStoreError::InvalidPolicy)?,
+        transfer_bytes: transfer_bytes as u32,
+        target,
+    })
+}
+
+fn payload_read_plan(
+    policy: BootMachinePolicy<'_>,
+    selected: AuthenticatedBootSlot,
+    source_offset: u64,
+) -> Result<AuthorizedBootRead, BootStoreError> {
+    let block_bytes = u64::from(policy.logical_block_bytes);
+    let bundle_bytes = selected.identity.bundle_bytes();
+    if source_offset >= bundle_bytes || source_offset % block_bytes != 0 {
+        return Err(BootStoreError::InvalidSourceSeal);
+    }
+    let payload_bytes = core::cmp::min(
+        bundle_bytes - source_offset,
+        BOOT_CONTROL_RECORD_BYTES as u64,
+    );
+    let transfer_bytes = payload_bytes
+        .checked_add(block_bytes - 1)
+        .map(|bytes| bytes / block_bytes * block_bytes)
+        .filter(|bytes| *bytes <= BOOT_CONTROL_RECORD_BYTES as u64)
+        .ok_or(BootStoreError::InvalidSourceSeal)?;
+    let slot = policy
+        .slot(selected.identity.physical_slot() as usize)
+        .ok_or(BootStoreError::InvalidPhysicalSlot)?;
+    let slot_byte_offset = BOOT_SLOT_BUNDLE_OFFSET
+        .checked_add(source_offset)
+        .ok_or(BootStoreError::InvalidSourceSeal)?;
+    let _transfer_end = slot_byte_offset
+        .checked_add(transfer_bytes)
+        .filter(|end| *end <= policy.slot_bytes())
+        .ok_or(BootStoreError::InvalidSourceSeal)?;
+    let logical_lba = slot
+        .start_lba()
+        .checked_add(slot_byte_offset / block_bytes)
+        .ok_or(BootStoreError::InvalidSourceSeal)?;
+    Ok(AuthorizedBootRead {
+        logical_lba,
+        logical_blocks: u32::try_from(transfer_bytes / block_bytes)
+            .map_err(|_| BootStoreError::InvalidSourceSeal)?,
+        transfer_bytes: transfer_bytes as u32,
+        target: BootReadTarget::SelectedPayload {
+            identity: selected.identity,
+            boot_attempt: selected.boot_attempt,
+            source_offset,
+            payload_bytes: payload_bytes as u32,
+        },
+    })
+}
+
+fn validate_read_completion(
+    ticket: &BootReadTicket,
+    completion: BootBlockCompletion,
+) -> Result<(), BootStoreError> {
+    if completion.request_id() != ticket.request_id
+        || completion.queue_reservation_epoch() != ticket.queue_reservation_epoch
+        || completion.kind() != BootBlockRequestKind::Read
+        || completion.logical_lba() != ticket.plan.logical_lba
+        || completion.logical_blocks() != ticket.plan.logical_blocks
+        || completion.transferred_bytes() != ticket.plan.transfer_bytes
+    {
+        Err(BootStoreError::BootIoFailed)
+    } else {
+        Ok(())
     }
 }
 
@@ -577,8 +925,27 @@ impl<'keys> BootControlAuthority<'keys> {
     pub fn verify_committed_payload(
         &self,
         committed: CommittedBootAttempt,
-        bundle: &[u8],
+        source: &BootSourceReservation,
     ) -> Result<VerifiedBootSlot, BootStoreError> {
+        if u64::try_from(source.visible_bytes()).ok()
+            != Some(committed.selected.identity.bundle_bytes())
+        {
+            return Err(BootStoreError::InvalidSourceSeal);
+        }
+        let authenticity =
+            self.verify_committed_payload_bytes(committed, source.prepared_bytes())?;
+        Ok(VerifiedBootSlot {
+            identity: committed.selected.identity,
+            authenticity,
+            source_reservation_epoch: source.epoch(),
+        })
+    }
+
+    fn verify_committed_payload_bytes(
+        &self,
+        committed: CommittedBootAttempt,
+        bundle: &[u8],
+    ) -> Result<BootBundleAuthenticityReceipt, BootStoreError> {
         if self.state != committed.state
             || self.state.in_flight.is_none_or(|in_flight| {
                 in_flight.boot_attempt != committed.selected.boot_attempt
@@ -589,7 +956,7 @@ impl<'keys> BootControlAuthority<'keys> {
         }
         verify_boot_slot_payload(committed.selected.header, bundle)
             .map_err(|_| BootStoreError::SlotAuthenticationFailed)?;
-        let authenticity = BootBundleAuthenticityReceipt::new(
+        BootBundleAuthenticityReceipt::new(
             committed.selected.boot_attempt,
             committed.selected.identity.physical_slot_generation(),
             committed.selected.trust_policy_epoch,
@@ -597,11 +964,7 @@ impl<'keys> BootControlAuthority<'keys> {
             committed.selected.identity.bundle_bytes(),
             committed.selected.identity.bundle_digest(),
         )
-        .ok_or(BootStoreError::SlotAuthenticationFailed)?;
-        Ok(VerifiedBootSlot {
-            identity: committed.selected.identity,
-            authenticity,
-        })
+        .ok_or(BootStoreError::SlotAuthenticationFailed)
     }
 }
 
@@ -719,6 +1082,7 @@ impl BootSourceBufferSeal {
         if digest_is_zero(&resource_digest)
             || verified.authenticity.boot_attempt() == 0
             || u64::try_from(source.visible_bytes()).ok() != Some(verified.identity.bundle_bytes())
+            || source.epoch() != verified.source_reservation_epoch
         {
             return Err((BootStoreError::InvalidSourceSeal, quiesced, source));
         }
@@ -1094,6 +1458,7 @@ mod tests {
                 identity.bundle_digest(),
             )
             .unwrap(),
+            source_reservation_epoch: 1,
         }
     }
 
@@ -1222,6 +1587,64 @@ mod tests {
         let reordered =
             BootMachinePolicy::new(7, [3; 32], 512, control, slots, 3, &reordered).unwrap();
         assert_ne!(machine_policy.policy_digest(), reordered.policy_digest());
+    }
+
+    #[test]
+    fn policy_read_plans_cover_only_exact_fixed_regions_and_selected_payload_prefix() {
+        let keys = keys();
+        let machine_policy = policy(&keys);
+        let control = fixed_read_plan(
+            machine_policy.control_page(0).unwrap(),
+            machine_policy.logical_block_bytes(),
+            BootReadTarget::ControlPage(0),
+        )
+        .unwrap();
+        assert_eq!(control.logical_lba, 8);
+        assert_eq!(control.logical_blocks, 8);
+        assert_eq!(control.transfer_bytes, 4096);
+
+        let identity = BootSlotIdentity::new(1, 11, 21, 5000, [5; 32]).unwrap();
+        let selected = AuthenticatedBootSlot {
+            identity,
+            header: BootSlotHeader {
+                slot_bytes: machine_policy.slot_bytes(),
+                physical_slot_generation: 11,
+                generation_sequence: 21,
+                bundle_offset: BOOT_SLOT_BUNDLE_OFFSET,
+                bundle_bytes: 5000,
+                signing_key_id: [1; 32],
+                bundle_digest: [5; 32],
+                signature: [2; 64],
+            },
+            boot_attempt: 13,
+            trust_policy_epoch: 7,
+            machine_policy_digest: machine_policy.policy_digest(),
+            resource: BootBlockResourceFact::for_test([3; 32], 512, 20_000),
+        };
+        let first = payload_read_plan(machine_policy, selected, 0).unwrap();
+        assert_eq!(first.logical_lba, 6144 + 8);
+        assert_eq!(first.logical_blocks, 8);
+        assert_eq!(first.transfer_bytes, 4096);
+        let last = payload_read_plan(machine_policy, selected, 4096).unwrap();
+        assert_eq!(last.logical_lba, 6144 + 16);
+        assert_eq!(last.logical_blocks, 2);
+        assert_eq!(last.transfer_bytes, 1024);
+        assert!(matches!(
+            last.target,
+            BootReadTarget::SelectedPayload {
+                source_offset: 4096,
+                payload_bytes: 904,
+                ..
+            }
+        ));
+        assert_eq!(
+            payload_read_plan(machine_policy, selected, 1).unwrap_err(),
+            BootStoreError::InvalidSourceSeal
+        );
+        assert_eq!(
+            payload_read_plan(machine_policy, selected, 5000).unwrap_err(),
+            BootStoreError::InvalidSourceSeal
+        );
     }
 
     #[test]
@@ -1375,7 +1798,7 @@ mod tests {
         };
         assert_eq!(
             control
-                .verify_committed_payload(not_committed, &[0; 64])
+                .verify_committed_payload_bytes(not_committed, &[0; 64])
                 .unwrap_err(),
             BootStoreError::StaleTransition
         );
@@ -1385,7 +1808,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             control
-                .verify_committed_payload(committed, &[0; 64])
+                .verify_committed_payload_bytes(committed, &[0; 64])
                 .unwrap_err(),
             BootStoreError::SlotAuthenticationFailed
         );

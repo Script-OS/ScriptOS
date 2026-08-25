@@ -11,6 +11,7 @@ use crate::boot_block::{
     BootBlockPoll, BootBlockQuiesceFact, BootBlockResourceFact, BootBlockTransportError,
     BootVirtqueueMemory, ReadyModernVirtioBlock, VolatileVirtioMmio,
 };
+use crate::boot_store::AuthorizedBootRead;
 use crate::platform::{
     InterruptProperty, NodeId, PlatformInventory, RangeKind, ResourceKind, ResourceRange,
 };
@@ -320,6 +321,54 @@ impl ProtectedBootBlockAdapter {
         self.binding.bootstrap_epoch
     }
 
+    pub(crate) const fn queue_reservation_epoch(&self) -> u64 {
+        self.binding.queue_reservation_epoch
+    }
+
+    pub(crate) fn submit_boot_read(
+        &mut self,
+        authorized: &AuthorizedBootRead,
+    ) -> Result<u64, BootBlockTransportError> {
+        if self.quiesce.is_some() {
+            return Err(BootBlockTransportError::QuiesceIncomplete);
+        }
+        self.adapter
+            .as_mut()
+            .ok_or(BootBlockTransportError::ResourceBusy)?
+            .submit_authorized_read(authorized)
+    }
+
+    pub(crate) fn poll_boot_completion(
+        &mut self,
+        request_id: u64,
+    ) -> Result<BootBlockPoll, BootBlockTransportError> {
+        self.adapter
+            .as_mut()
+            .ok_or(BootBlockTransportError::ResourceBusy)?
+            .poll_completion(request_id)
+    }
+
+    pub(crate) fn copy_boot_read(
+        &self,
+        request_id: u64,
+        destination: &mut [u8],
+    ) -> Result<(), BootBlockTransportError> {
+        self.adapter
+            .as_ref()
+            .ok_or(BootBlockTransportError::ResourceBusy)?
+            .copy_completed_read(request_id, destination)
+    }
+
+    pub(crate) fn retire_boot_completion(
+        &mut self,
+        request_id: u64,
+    ) -> Result<BootBlockCompletion, BootBlockTransportError> {
+        self.adapter
+            .as_mut()
+            .ok_or(BootBlockTransportError::ResourceBusy)?
+            .retire_completion(request_id)
+    }
+
     /// Publish BootstrapQuiescing before preventing new transport submissions. Existing work is
     /// retained in the journal and can only be polled/copied/retired through the methods below.
     pub(crate) fn begin_quiesce(&mut self) -> Result<(), BootBlockTransportError> {
@@ -339,46 +388,6 @@ impl ProtectedBootBlockAdapter {
         }
         self.quiesce = Some(transition);
         Ok(())
-    }
-
-    pub(crate) fn poll_quiescing_completion(
-        &mut self,
-        request_id: u64,
-    ) -> Result<BootBlockPoll, BootBlockTransportError> {
-        if self.quiesce.is_none() {
-            return Err(BootBlockTransportError::QuiesceIncomplete);
-        }
-        self.adapter
-            .as_mut()
-            .ok_or(BootBlockTransportError::ResourceBusy)?
-            .poll_completion(request_id)
-    }
-
-    pub(crate) fn copy_quiescing_read(
-        &self,
-        request_id: u64,
-        destination: &mut [u8],
-    ) -> Result<(), BootBlockTransportError> {
-        if self.quiesce.is_none() {
-            return Err(BootBlockTransportError::QuiesceIncomplete);
-        }
-        self.adapter
-            .as_ref()
-            .ok_or(BootBlockTransportError::ResourceBusy)?
-            .copy_completed_read(request_id, destination)
-    }
-
-    pub(crate) fn retire_quiescing_completion(
-        &mut self,
-        request_id: u64,
-    ) -> Result<BootBlockCompletion, BootBlockTransportError> {
-        if self.quiesce.is_none() {
-            return Err(BootBlockTransportError::QuiesceIncomplete);
-        }
-        self.adapter
-            .as_mut()
-            .ok_or(BootBlockTransportError::ResourceBusy)?
-            .retire_completion(request_id)
     }
 
     pub(crate) fn finish_quiesce(

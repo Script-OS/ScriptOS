@@ -116,6 +116,15 @@ event-index也必须按 `6+2q`/`6+8q`保留完整 available/used allocation。jo
 exact descriptor head、status、`used.len`和 queue reservation epoch对账。polling或 IRQ只决定何时
 再次调用同一个 `poll_completion`，不得产生两套 completion authority。
 
+D123 policy reader 是该 journal 之上的唯一 protected READ producer。transport 的 production
+入口不接受裸 LBA/block count，只接受由 exact machine policy生成的 typed plan；plan只能表示双
+control page、双 canonical slot header，或 durable InFlight 已选择的 payload chunk。source
+reservation同样只能消费已认证 header 所铸造的 move-only exact-length permit，不能由调用方传入
+`usize`。payload末块的逻辑块对齐 tail只存在于private bounce/scratch，不能复制进source。真实性
+事实必须绑定实际 reservation epoch，seal时与被move的reservation复核，避免“验证A、封存同长度B”。
+这些都是 HiveBase 内部收窄，不新增ABI对象，也不向普通driver、VU或Package Store暴露protected
+namespace。
+
 普通 block grant 的合法 LBA namespace 必须从设备 capacity 中排除 D123 的两个 control page
 和 A/B slot；不能把完整 capacity 直接交给 VU 后只依赖 driver 自律。运行期 protected boot
 mutation 是同一 physical-device state machine 上的罕见独占操作：停止新提交、quiesce/reset、

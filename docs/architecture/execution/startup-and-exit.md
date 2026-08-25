@@ -448,6 +448,12 @@ source lease 的内核可见身份固定为
 `source_lease_epoch` 由 HiveBase 当前 boot handoff authority 单调铸造，不来自 slot，防止同一
 buffer/range 撤销后复用造成 ABA。真实性 receipt 与 source lease receipt 必须在 attempt、
 slot generation、长度和 digest 上全等，任一不等都不得进入 capacity preflight。
+在 HiveBase 内部，从 mutable selected source 到 sealed source 之间还存在更短的 backing
+substitution 边界：payload verifier只能接收实际 `BootSourceReservation`，生成的
+`VerifiedBootSlot` 必须携带该 reservation 的单调内存 epoch；seal必须move并复核同一 epoch。
+因此“相同长度、相同声明 identity”不能把已验证的 source A 替换成未验证的 source B。这个
+reservation epoch只约束本次运行的物理 backing，不写入持久格式，也不能替代下述
+`source_lease_epoch = boot_attempt`。
 v1 不另设一份无法从掉电状态恢复的 source-epoch ledger：每个已 durable commit 的 attempt
 最多铸造一份 lease，并固定 `source_lease_epoch = boot_attempt`。同一 attempt 不能因重读
 buffer 而重铸；需要重读时先提交新的 attempt。若未来一个 attempt 确实需要多个并存 source，

@@ -15,6 +15,7 @@ use shared::device_gateway::PhysicalDeviceId;
 use crate::boot_reservation::{
     BootQueueReservation, BootReservationError, BOOT_QUEUE_VISIBLE_BYTES,
 };
+use crate::boot_store::AuthorizedBootRead;
 
 const VIRTIO_MMIO_MAGIC: u32 = 0x7472_6976;
 const VIRTIO_MMIO_VERSION_MODERN: u32 = 2;
@@ -590,7 +591,14 @@ impl<R: VirtioMmioRegisters> ReadyModernVirtioBlock<R> {
         self.queue.reservation_epoch()
     }
 
-    pub(crate) fn submit_read(
+    pub(crate) fn submit_authorized_read(
+        &mut self,
+        authorized: &AuthorizedBootRead,
+    ) -> Result<u64, BootBlockTransportError> {
+        self.submit_read(authorized.logical_lba(), authorized.logical_blocks())
+    }
+
+    fn submit_read(
         &mut self,
         logical_lba: u64,
         logical_blocks: u32,
@@ -603,7 +611,7 @@ impl<R: VirtioMmioRegisters> ReadyModernVirtioBlock<R> {
         )
     }
 
-    pub(crate) fn submit_write(
+    fn submit_write(
         &mut self,
         logical_lba: u64,
         data: &[u8],
@@ -622,7 +630,7 @@ impl<R: VirtioMmioRegisters> ReadyModernVirtioBlock<R> {
         )
     }
 
-    pub(crate) fn submit_flush(&mut self) -> Result<u64, BootBlockTransportError> {
+    fn submit_flush(&mut self) -> Result<u64, BootBlockTransportError> {
         self.submit_request(BootBlockRequestKind::Flush, 0, 0, None)
     }
 

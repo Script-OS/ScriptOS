@@ -12,6 +12,7 @@ use core::sync::atomic::{compiler_fence, Ordering};
 
 use shared::boot_bundle::MAX_BOOT_BUNDLE_BYTES;
 
+use crate::boot_store::AuthorizedBootSourceAllocation;
 use crate::frame_ledger::{BootFrameLease, BootFrameLeasePurpose, Interval, FRAME_BYTES};
 use crate::platform::{PlatformInventory, RangeKind, ResourceKind};
 
@@ -402,6 +403,17 @@ impl BootSourceReservation {
         unsafe { core::slice::from_raw_parts_mut(self.cpu_base.as_ptr(), self.visible_bytes) }
     }
 
+    pub(crate) fn prepared_bytes(&self) -> &[u8] {
+        assert_eq!(
+            self.state,
+            SourceTokenState::Prepared,
+            "only the selected-source reader may inspect mutable-stage bytes"
+        );
+        // SAFETY: identical exact-backing proof to bytes_mut; the shared borrow prevents mutation
+        // for the duration of payload verification.
+        unsafe { core::slice::from_raw_parts(self.cpu_base.as_ptr(), self.visible_bytes) }
+    }
+
     /// Permanently remove mutable access before the source enters D123 lease authority. The token
     /// remains move-only and continues to own its exact backing until source closure.
     pub(crate) fn seal(&mut self) -> Result<(), BootReservationError> {
@@ -553,8 +565,9 @@ impl Drop for BootSourceReservation {
 /// Reserve the selected source's exact byte view. The current QEMU HS-Bare profile requires a
 /// physically contiguous run so the authority can publish one contiguous CPU-private slice.
 pub(crate) fn prepare_source(
-    visible_bytes: usize,
+    authorization: AuthorizedBootSourceAllocation,
 ) -> Result<BootSourceReservation, BootReservationError> {
+    let visible_bytes = authorization.visible_bytes();
     if visible_bytes == 0 || visible_bytes > MAX_BOOT_BUNDLE_BYTES {
         return Err(BootReservationError::InvalidSize);
     }

@@ -71,10 +71,24 @@ anti-rollback。slot Ed25519 签名仍只证明 bundle 完整性；没有 platfo
   越界/重叠都在任何 I/O 前失败。
 - boot reader 使用独立、预留且有界的 queue/bounce/source storage。它不使用 D122 Native
   runtime heap，也不把 DMA/shared buffer 伪装成普通 anonymous heap page。
+- protected reader 不接收裸 LBA、block count 或 caller 自报的 source 长度。它只消费
+  `BootMachinePolicy` 与已认证/已提交的 attempt，因而只能生成两张 control page、两个 slot
+  canonical header 和 durable InFlight 所选 payload 的 exact read plan。固定读取必须是完整
+  4096 bytes；payload 按不超过 4096 bytes 的逻辑块对齐 transfer 读取，末块超出 signed
+  `bundle_bytes` 的 tail 只能留在 private bounce/scratch，不能进入 source view。
+- selected-source allocation 只能消费 `PreparedBootAttempt` 从已认证 header 长度铸造的一次性
+  move-only permit；reservation authority 不提供 `prepare_source(usize)` 或其它裸长度入口。
+  payload I/O 还必须持有 durable flush 后产生的 `CommittedBootAttempt`，故“认证 header 后预留
+  容量”不等于“可以在 InFlight 前读取 payload”。
 - authenticity receipt 只证明某次验证；source lease 继续绑定
   `(boot_attempt, physical_slot_generation, source_lease_epoch, bytes, digest)`。SoS 完成全部
   root 物化后，HiveBase 对 exact success/rollback key 幂等消费、停止 reader/DMA、scrub 或
   回收 source，再返回分型回执。
+- `VerifiedBootSlot` 还必须绑定产生这次真实性事实的 exact boot-reservation epoch。seal 除了
+  对账 length/digest/attempt，还要核对被 move 的 `BootSourceReservation` 正是该 epoch；禁止
+  用 reservation A 验证后，把同长度但未验证的 reservation B 与真实性回执拼接。这里的内存
+  reservation epoch 只防本次运行期 backing substitution，不替代持久的
+  `source_lease_epoch = boot_attempt`。
 - v1 每个已经 durable commit 的 `boot_attempt` 最多铸造一份 source lease，故固定
   `source_lease_epoch = boot_attempt`。它来自 HiveBase 双页 control authority而非 slot/disk
   payload，并随 attempt 跨掉电严格递增；同一 attempt 的 buffer 重读不得重铸 lease，确需
@@ -92,10 +106,14 @@ anti-rollback。slot Ed25519 签名仍只证明 bundle 完整性；没有 platfo
    backing、owner 或 epoch；
 4. 先认证A/B canonical slot header：第一阶段API只能接收exact 4KiB header、physical slot
    capacity与machine roster，并产生attempt-bound `AuthenticatedBootSlot`；不得同时接收bundle slice，
-   也不得提前生成`BootBundleAuthenticityReceipt`。再选择唯一identity、保留exact selected source、
-   提交InFlight，最后读取并验证payload的exact length、digest与inner sequence，生成
-   `VerifiedBootSlot`；source seal/lease必须消费该payload-verified事实，未认证disk length不得直接
-   驱动HPA allocation。seal同时move exact D124 source reservation与physical quiesce receipt，
+   也不得提前生成`BootBundleAuthenticityReceipt`。再选择唯一identity，由 `PreparedBootAttempt`
+   铸造一次性 exact-length allocation permit并保留 selected source，提交InFlight；只有
+   `CommittedBootAttempt` 才能授权读取该 slot 的 payload。reader 的设备边界只接收由 policy
+   生成的 typed read plan，不暴露裸 LBA。最后从同一 reservation 验证payload的exact length、
+   digest与inner sequence，生成绑定 exact reservation epoch 的 `VerifiedBootSlot`；source
+   seal/lease必须消费该payload-verified事实，未认证disk length不得直接驱动HPA allocation，
+   已验证事实也不得与同长度的另一个 reservation 拼接。seal同时move exact D124 source
+   reservation与physical quiesce receipt，
    从类型上永久删除mutable source view；source closure在调用SoS前联合预检backing owner与device
    `Quiesced(source-open)`，exact-idempotent回执成功后才以不可失败本地提交释放scrubbed backing并
    推进`Quiesced(source-closed)`；

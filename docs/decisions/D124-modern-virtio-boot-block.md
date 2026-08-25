@@ -110,6 +110,21 @@ canonical header、roster签名、policy bounds，得到尚未证明 payload byt
 payload并重算 digest/inner sequence，最终铸造 authenticity/source receipt。未认证 header 只能导致
 有界拒绝，不能决定任意 allocation；payload校验失败必须 scrub/abort source并按同一 attempt记录失败。
 
+该顺序由类型边界而非调用约定保证：source reservation authority 只接受
+`PreparedBootAttempt` 铸造的 move-only exact-length permit，不存在裸 `usize` allocation API；
+transport 只接受 D123 `PolicyBoundBootReader` 生成的 `AuthorizedBootRead`，不暴露
+`submit_read(lba, blocks)` 给其它 HiveBase 模块。reader 只能命名 control page、slot header 或
+durable `CommittedBootAttempt` 所选 payload。每张 ticket 绑定 request id、queue reservation epoch、
+kind、LBA、block count 与 transfer bytes，poll、copy、retire 后再次逐字段对账；错配保持 fail-closed，
+不能发布 control/source bytes。
+
+payload 每次最多把 4096-byte logical-block-aligned transfer 读入 queue private bounce，再经
+caller-owned 4096-byte scratch 复制到 exact source offset。最后一个 transfer 可以覆盖签名长度后的
+磁盘 tail，但只有 `min(remaining_bundle_bytes, 4096)` 的 signed prefix 能进入 source；tail 不得进入
+source view、digest input或后续 seal。真实性验证的 production API 只接受实际
+`BootSourceReservation`，并把其 reservation epoch写入 `VerifiedBootSlot`；seal 必须与被 move 的
+reservation epoch全等，不能把对 A 的验证用于同长度 reservation B。
+
 现代 MMIO queue 只写 `QueueDescLow/High`、`QueueDriverLow/High`、`QueueDeviceLow/High`、
 `QueueNum` 与 `QueueReady`；传入设备的是 HiveBase 已登记的 exact host-physical DMA 地址。
 在无 IOMMU 的 QEMU M1，bootstrap adapter 是这些页的唯一 owner，地址不得来自 disk、VU 或
