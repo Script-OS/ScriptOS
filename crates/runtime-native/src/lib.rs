@@ -7,6 +7,8 @@
 
 #![no_std]
 
+pub mod trap;
+
 use shared::startup_abi::{
     StartupDataError, StartupDataView, STARTUP_ABI_REVISION, STARTUP_DATA_HEADER_BYTES,
     STARTUP_DATA_MAX_BYTES,

@@ -313,6 +313,7 @@ rustfmt --edition 2021 --check \
     crates/sos-kernel/src/objects.rs \
     crates/sos-kernel/src/wait.rs \
     crates/runtime-native/src/lib.rs \
+    crates/runtime-native/src/trap.rs \
     crates/runtime-native/src/bin/contract-probe.rs
 ./crates/boot/check-architecture-debt.sh
 git diff --check

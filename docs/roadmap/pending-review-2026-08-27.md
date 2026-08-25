@@ -144,3 +144,13 @@ publication policy。
 并拒绝publication shape错配。独立profile digest现在可测，但在真实root artifacts出现前不并入当前
 machine-policy digest；否则同一D125 manifest会同时声称存在并不存在的root事实。最终并入必须与
 machine manifest、formal kernel、bundle producer和raw image一起原子完成，不保留无root/有root双轨。
+
+## 12. Native trap client 只有 typed canonical 入口
+
+在真实SYSTEM service开始实现前，`runtime-native`必须成为唯一Native ABI客户端编码层。它接受
+`shared::kernel_abi`已经定义的typed request，重新经共享decoder回读后才形成`a0..a7`，并把返回的
+KernelStatus与未知状态值分开；未知值表示ABI漂移/边界破坏，不能压成普通provider错误。
+
+不公开“任意a7 + 任意寄存器”的raw syscall helper。应用即使能自行发`ecall`也不会因此获得authority，
+但官方runtime若提供绕过typed schema的捷径，会让每个SYSTEM service形成一份不受formal gate约束的
+ABI解释。新增调用必须先在shared decoder与权威接口文档中取得schema，再增加runtime wrapper。

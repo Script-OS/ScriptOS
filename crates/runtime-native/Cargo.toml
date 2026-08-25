@@ -4,6 +4,9 @@ version = "0.1.0"
 edition = "2021"
 description = "ScriptOS Native RV64 entry contract and minimal libOS startup boundary"
 
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("scriptos"))'] }
+
 [dependencies]
 shared = { path = "../shared" }
 

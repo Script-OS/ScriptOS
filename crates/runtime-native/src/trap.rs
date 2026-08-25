@@ -1,0 +1,294 @@
+//! Typed client-side encoding for the ScriptOS Native kernel ABI.
+//!
+//! This module owns no kernel object, capability or execution authority. It converts the shared
+//! canonical request types into the exact `a0..a7` register contract and decodes only the four
+//! result registers. There is deliberately no public arbitrary-call escape hatch: new ABI
+//! operations must first acquire a shared decoder schema and a typed wrapper here.
+
+use shared::kernel_abi::{
+    decode_request, CapInvokeRequest, CurrentExecutionOperation, CurrentExecutionRequest,
+    DecodedKernelRequest, KernelCall, KernelStatus, TrapRequestWords, WaitArguments,
+    WaitControlRequest,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TrapCall {
+    call: KernelCall,
+    words: TrapRequestWords,
+}
+
+impl TrapCall {
+    pub fn cap_invoke(request: CapInvokeRequest) -> Result<Self, KernelStatus> {
+        let words = TrapRequestWords {
+            words: [
+                request.target.raw(),
+                request.control.raw(),
+                request.deadline.ticks,
+                u64::from(request.deadline.clock_epoch),
+                request.inline_words[0],
+                request.inline_words[1],
+                request.descriptor.raw(),
+            ],
+        };
+        validate_round_trip(
+            KernelCall::CapInvoke,
+            words,
+            DecodedKernelRequest::CapInvoke(request),
+        )
+    }
+
+    pub fn wait_control(request: WaitControlRequest) -> Result<Self, KernelStatus> {
+        let mut words = [0u64; 7];
+        words[0] = request.control.raw();
+        words[1] = request.deadline.ticks;
+        words[2] = u64::from(request.deadline.clock_epoch);
+        match request.arguments {
+            WaitArguments::Many {
+                spec_count: _,
+                spec_buffer,
+            } => {
+                words[6] = spec_buffer.raw();
+            }
+            WaitArguments::AtomicWait {
+                local_va,
+                expected,
+                width,
+            } => {
+                words[3] = local_va;
+                words[4] = expected;
+                words[5] = width as u64;
+            }
+            WaitArguments::AtomicWake {
+                local_va,
+                maximum_count,
+                width,
+            } => {
+                words[3] = local_va;
+                words[4] = maximum_count;
+                words[5] = width as u64;
+            }
+        }
+        validate_round_trip(
+            KernelCall::WaitControl,
+            TrapRequestWords { words },
+            DecodedKernelRequest::WaitControl(request),
+        )
+    }
+
+    pub fn current_execution(request: CurrentExecutionRequest) -> Result<Self, KernelStatus> {
+        let words = TrapRequestWords {
+            words: [
+                request.operation as u64,
+                u64::from(request.status),
+                u64::from(request.requested_reason),
+                0,
+                0,
+                0,
+                0,
+            ],
+        };
+        validate_round_trip(
+            KernelCall::CurrentExecution,
+            words,
+            DecodedKernelRequest::CurrentExecution(request),
+        )
+    }
+
+    pub fn yield_now() -> Self {
+        Self::current_execution(CurrentExecutionRequest {
+            operation: CurrentExecutionOperation::Yield,
+            status: 0,
+            requested_reason: 0,
+        })
+        .expect("the fixed Yield request is canonical")
+    }
+
+    pub fn thread_exit(status: u32) -> Self {
+        Self::current_execution(CurrentExecutionRequest {
+            operation: CurrentExecutionOperation::ThreadExit,
+            status,
+            requested_reason: 0,
+        })
+        .expect("the fixed ThreadExit request is canonical")
+    }
+
+    pub fn process_exit_declare(status: u32, requested_reason: u32) -> Self {
+        Self::current_execution(CurrentExecutionRequest {
+            operation: CurrentExecutionOperation::ProcessExitDeclare,
+            status,
+            requested_reason,
+        })
+        .expect("the fixed ProcessExitDeclare request is canonical")
+    }
+
+    pub const fn call(self) -> KernelCall {
+        self.call
+    }
+
+    pub const fn words(self) -> TrapRequestWords {
+        self.words
+    }
+}
+
+fn validate_round_trip(
+    call: KernelCall,
+    words: TrapRequestWords,
+    expected: DecodedKernelRequest,
+) -> Result<TrapCall, KernelStatus> {
+    let decoded = decode_request(call as u64, words)?;
+    if decoded != expected {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+    Ok(TrapCall { call, words })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KernelCallError {
+    Kernel(KernelStatus),
+    UnknownKernelStatus(u64),
+    NonCanonicalFailure(KernelStatus),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KernelCallSuccess {
+    pub words: [u64; 3],
+}
+
+impl KernelCallSuccess {
+    pub fn from_result_words(words: [u64; 4]) -> Result<Self, KernelCallError> {
+        let status = KernelStatus::from_raw(words[0])
+            .ok_or(KernelCallError::UnknownKernelStatus(words[0]))?;
+        if status == KernelStatus::Success {
+            Ok(Self {
+                words: [words[1], words[2], words[3]],
+            })
+        } else if words[1..] != [0, 0, 0] {
+            Err(KernelCallError::NonCanonicalFailure(status))
+        } else {
+            Err(KernelCallError::Kernel(status))
+        }
+    }
+}
+
+/// Execute one already-canonical Native ABI request.
+///
+/// Only ScriptOS target builds expose the hardware entry. Host code can construct and inspect
+/// [`TrapCall`] for deterministic tests, but cannot accidentally execute an architecture-specific
+/// trap. Kernel failures remain distinct from an unknown result status, which indicates ABI drift
+/// or a corrupted boundary rather than a provider error.
+#[cfg(target_os = "scriptos")]
+pub fn invoke(call: TrapCall) -> Result<KernelCallSuccess, KernelCallError> {
+    let request = call.words.words;
+    let mut a0 = request[0];
+    let mut a1 = request[1];
+    let mut a2 = request[2];
+    let mut a3 = request[3];
+    // SAFETY: TrapCall can only be constructed after the shared canonical decoder accepts the
+    // exact register image. The kernel owns validation and all authority effects; this assembly
+    // merely performs the documented VU ecall and captures its four result registers.
+    unsafe {
+        core::arch::asm!(
+            "ecall",
+            inlateout("a0") a0,
+            inlateout("a1") a1,
+            inlateout("a2") a2,
+            inlateout("a3") a3,
+            in("a4") request[4],
+            in("a5") request[5],
+            in("a6") request[6],
+            in("a7") call.call as u64,
+            options(nostack)
+        );
+    }
+    KernelCallSuccess::from_result_words([a0, a1, a2, a3])
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+
+    use super::*;
+    use shared::kernel_abi::{
+        AbsoluteDeadline, AtomicWidth, CapInvokeControl, HandleType, InvokeMode, OperationId,
+        RawHandle, WaitControlWord, WaitOperation,
+    };
+
+    #[test]
+    fn typed_calls_round_trip_through_the_shared_decoder() {
+        let target = RawHandle::new(7, 3, HandleType::Endpoint).unwrap();
+        let request = CapInvokeRequest {
+            target,
+            control: CapInvokeControl::new(OperationId(9), InvokeMode::Blocking, 2, 0).unwrap(),
+            deadline: AbsoluteDeadline::new(100, 4),
+            inline_words: [11, 12],
+            descriptor: RawHandle::INVALID,
+        };
+        let call = TrapCall::cap_invoke(request).unwrap();
+        assert_eq!(call.call(), KernelCall::CapInvoke);
+        assert_eq!(
+            decode_request(call.call() as u64, call.words()),
+            Ok(DecodedKernelRequest::CapInvoke(request))
+        );
+
+        let wait = WaitControlRequest {
+            control: WaitControlWord::new(WaitOperation::AtomicWait, 0).unwrap(),
+            deadline: AbsoluteDeadline::new(200, 5),
+            arguments: WaitArguments::AtomicWait {
+                local_va: 0x4000,
+                expected: 17,
+                width: AtomicWidth::U64,
+            },
+        };
+        assert!(matches!(
+            decode_request(
+                TrapCall::wait_control(wait).unwrap().call() as u64,
+                TrapCall::wait_control(wait).unwrap().words()
+            ),
+            Ok(DecodedKernelRequest::WaitControl(found)) if found == wait
+        ));
+        assert_eq!(
+            decode_request(
+                TrapCall::yield_now().call() as u64,
+                TrapCall::yield_now().words()
+            ),
+            Ok(DecodedKernelRequest::CurrentExecution(
+                CurrentExecutionRequest {
+                    operation: CurrentExecutionOperation::Yield,
+                    status: 0,
+                    requested_reason: 0,
+                }
+            ))
+        );
+    }
+
+    #[test]
+    fn client_rejects_noncanonical_typed_structs_and_unknown_results() {
+        let bad = CurrentExecutionRequest {
+            operation: CurrentExecutionOperation::Yield,
+            status: 1,
+            requested_reason: 0,
+        };
+        assert_eq!(
+            TrapCall::current_execution(bad),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        assert_eq!(
+            KernelCallSuccess::from_result_words([u64::MAX, 1, 2, 3]),
+            Err(KernelCallError::UnknownKernelStatus(u64::MAX))
+        );
+        assert_eq!(
+            KernelCallSuccess::from_result_words([KernelStatus::ProviderDead as u64, 1, 2, 3]),
+            Err(KernelCallError::NonCanonicalFailure(
+                KernelStatus::ProviderDead
+            ))
+        );
+        assert_eq!(
+            KernelCallSuccess::from_result_words([KernelStatus::ProviderDead as u64, 0, 0, 0]),
+            Err(KernelCallError::Kernel(KernelStatus::ProviderDead))
+        );
+        assert_eq!(
+            KernelCallSuccess::from_result_words([KernelStatus::Success as u64, 1, 2, 3]),
+            Ok(KernelCallSuccess { words: [1, 2, 3] })
+        );
+    }
+}

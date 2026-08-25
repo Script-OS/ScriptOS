@@ -1388,6 +1388,12 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   `MachineGenerationManifest`：十个真实SYSTEM service artifacts未形成前，拒绝用Native probe或虚构
   digest填充machine source。剩余闭包是`real root artifacts -> exact profile -> machine-policy digest/
   formal kernel -> signed bundle/raw image`的原子组合。
+- **Progress（2026-08-27，typed Native trap client）**：`runtime-native`新增唯一无权威trap
+  client；CapInvoke/WaitControl/CurrentExecution只接受`shared::kernel_abi` typed request，并在形成
+  `a0..a7`前重新经同一decoder回读。返回值区分canonical KernelStatus、未知status和“失败但a1..a3
+  非零”的边界破坏；不提供任意call number/register的raw helper。普通Native contract probe已实际
+  链入Yield ecall，formal custom-target/ELF gate因而同时证明客户端寄存器桥可构建。该切片不新增
+  BootRoot Ready或PM协议；这些必须先固定正式schema，不能从服务内联汇编旁路。
 - **Progress（2026-08-24，generation ledger mechanism）**：新增 typed
   `BootBundleSourceLeaseReceipt` 与单 generation `BootGenerationLedger`。materialization source
   已改为 non-Clone owned borrow，authenticity/source receipt 必须 exact attempt/slot/length/digest
