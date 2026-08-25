@@ -216,6 +216,25 @@ message digest 固定为
 boot workspace/phase 与 decision-hart gate。decoder 必须区分 canonical parse 和 digest-verified
 parse，不能使用 `authenticated` 命名把无密钥 hash 冒充身份认证。
 
+除 `SourcePresented` 外，每个 HiveBase `Success` response 的 `receipt_digest` 也固定为唯一算法：
+
+```text
+BLAKE3-256(
+  "ScriptOS BootPrivateHandoffReceipt v1\0" ||
+  exact canonical 4096-byte response page，
+  其中 message_digest[80..112] 与 receipt_digest[416..448] 同时置零
+)
+```
+
+也就是说，receipt 绑定 owner/operation/status、handoff sequence、request correlation、完整 source/
+policy/inventory identity、operation digest、transition sequence 与全部 canonical zero padding；然后最终
+page 的 message digest 再把这个 receipt 一并覆盖。HiveBase 不能填任意 nonzero digest，SoS 也不能只
+检查“非零”或重新拼一份字段相似的 source receipt。`BindGeneration` response 的
+`inventory_transition_sequence` 是 `Bound` sequence；`CommitMaterialized`/`CommitRolledBack`
+response 则必须是同一 Bound sequence 的严格 `checked_add(1)`。terminal response 继续携带原
+`binding_digest`，因此同时绑定原 Bound sequence 与新的 terminal sequence；溢出直接 terminal
+fail，不能 wrap、复用旧 sequence 或另开兼容计数器。
+
 v1 只有三种语义操作：
 
 ```text
@@ -257,6 +276,15 @@ digest；成功关闭 source/aperture并使 inventory 进入 `Failed(reason)`，
 相同 operation sequence但不同 digest、相同 generation但不同 source/root/rollback identity以及
 success/rollback交叉重放全部拒绝。control-page sequence只防 mailbox ABA，不替代 authority 的
 exact-idempotent tombstone。
+
+HiveBase inventory 的终态本身必须保存分型回执，而不是只保存 `Frozen` bool 或通用错误码：成功态
+保存 exact `InventoryFrozenReceipt(bound receipt + source release + aperture closure + operation floor +
+terminal sequence + response receipt digest)`；回滚态保存 exact
+`InventoryFailedReceipt(bound receipt + source rollback + aperture closure + terminal sequence + response
+receipt digest)`。普通 driver gateway 必须取得并核对前者的 operation floor 后才可工作；SoS ledger
+必须提交从同一 terminal response 解析出的 Frozen receipt 才能从 `SourceReleasePending` 进入
+`RootsMaterialized`，PM StartCommit preflight 再次要求该 exact receipt仍在 ledger中。`bool
+leases_allowed`、裸 source-release receipt或“phase 已经走到了”都不能替代这份联合事实。
 
 `BootSourceLeaseAuthority` 只由这个 handoff owner 持有。production 删除可由任意调用者实现的
 `BootSourceReclaimer`/泛型 callback 注入；gateway 从 canonical SoS request 派生 typed closure

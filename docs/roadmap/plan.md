@@ -1128,6 +1128,14 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   architecture-debt gate均通过，`raw_hpa_gpa`保持610/610。这里尚未接 SoS `U=0` VS-stage branch、
   private ecall trap、交替 mailbox owner、`Discovered -> Bound -> Frozen | Failed` 或
   `SourceReleasePending`恢复闭环，所以不能据此宣称 raw boot 已经可以启动。
+- **Decision（2026-08-25，D123 terminal receipt）**：除 `SourcePresented` 外，HiveBase success
+  response 的 `receipt_digest` 固定为对 canonical 4096-byte response 做域分离 BLAKE3-256，其中
+  message/receipt两个摘要字段同时清零；最终 message digest 再覆盖已填入的receipt。Bind response
+  使用 Bound transition sequence，materialized/rollback terminal response严格使用`Bound+1`并继续携带
+  原binding digest。inventory终态保存分型`InventoryFrozenReceipt | InventoryFailedReceipt`而不是
+  bool；driver核对Frozen中的operation floor，SoS只有提交同一terminal response解析出的Frozen receipt
+  才能进入`RootsMaterialized`，PM preflight再次硬门该receipt。不保留旧generic source-release
+  callback、任意nonzero receipt digest或`leases_allowed` bool旁路。
 - **Progress（2026-08-24，root-plan pre-schema audit）**：持久 root 子格式落盘前发现并
   收口两个实现阻塞：BootServiceSet root 的执行主体必须是 typed
   `BootRoot(local BootGenerationId, RootRoleId)`，不能借保留 UserId；PM/MM 的初始 seal
