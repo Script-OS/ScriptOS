@@ -211,6 +211,13 @@ boot block transport-local层已具备 D124 的 Version=2 mandatory-feature nego
 snapshot、8-entry modern split-ring activation与单 in-flight READ/WRITE/FLUSH journal；但 boot-reserved
 reservation producer、policy-bounded raw reader、quiesce/source seal和新的 modern QEMU
 BootGeneration harness仍未接线。旧 legacy harness不计入该进度。
+
+QEMU M1 的 boot reservation profile由唯一 HPA ledger在旧 workspace allocation之前扣账：8KiB
+queue view内部独占一个2MiB extent，selected source另用独立owner/epoch并按 exact bundle bytes向上
+取整。HS当前为Bare，所以reservation authority可分别发布数值相同的CPU-private base与device DMA
+base；这是platform adapter明确给出的两个字段，不是transport对VA=HPA的推断。正式代码不得从
+`REGION_*`、裸`alloc_frame`或固定HPA常量构造queue/source。资源不足结构化进入recovery；不得退回
+legacy transport、缩短source或覆盖仍被旧owner占用的extent。
 完整 D121 集合对账和 normal workspace matrix 仍分别属于 C3/C6。
 
 ### 7.2 C7 迁移删除项

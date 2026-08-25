@@ -63,6 +63,47 @@ D122 Native runtime heap，也不借用普通 workspace Buffer。8KiB queue rese
 source；source必须是另一份 authority-issued reservation，持有独立 epoch/owner，不能隐含进 queue
 layout token。
 
+这两份 reservation 的容量根只能是 D121 的唯一 `FrameLedger`。M1 不为 boot I/O 新建第二套
+HPA allocator，也不从旧 `REGION_*`、裸 `alloc_frame` 返回值、D122 Native heap、普通
+workspace DMA pin 或 `BootMemoryHandoff` 拼接内存。由于当前 HPA 账本的 backing 粒度为 2MiB，
+queue authority 内部独占一个 2MiB extent，但只向 adapter 暴露其中 exact 8KiB；其余尾部没有
+CPU/VU/device 访问权，不进入 queue layout，也不能被另一分配者利用。安全关闭时 authority 先
+scrub backing 再按 exact owner/epoch 归还整 extent；reset/DMA closure 不确定时整 extent 随 queue
+一起 `Quarantined`，旧 `free_frame` 路径不得释放它。内部 2MiB charge 不能被误报为 queue 只消耗
+8KiB，二者分别是物理 backing 账与 transport 可见 bytes。
+
+selected source 使用独立 reservation slot、owner 与 epoch。它按 authenticated slot header 中的
+exact `bundle_bytes` 建立 source-visible range，内部可向上取整为若干 2MiB extent；QEMU M1 在 HS
+Bare profile 下要求形成连续 CPU-private range，未来平台可由 reservation authority 提供连续 CPU
+mapping而使用非连续 HPA，但 parser/adapter不能自行推断。source 从 queue 的 private bounce 由 CPU
+复制，设备从不直接获得 source range 的 descriptor；seal 前仍必须关闭 queue/DMA，是为了排除
+晚到 completion 改写 bounce、reader重入或 owner交叉，而不是把 source伪装成 device DMA buffer。
+
+queue reservation 的正式状态为：
+
+```text
+Vacant(next epoch)
+  -> Prepared     # exact FrameLedger backing + CPU/DMA mapping 已保留，尚未触碰设备
+  -> Live         # BootstrapPrepared owner 下 modern queue 已 Ready
+  -> Quiescing
+  -> Closed       # exact reset/DMA closure 后 scrub + backing release
+Prepared -> Aborted   # 仅限未触碰设备，或 reset 已被正式确认
+Prepared/Live/Quiescing -> Quarantined
+```
+
+token 是 move-only owner，不是可复制 mapping fact。`BootVirtqueueMemory` 必须持有该 token；raw
+pointer、HPA、caller-supplied epoch 或仅含地址的结构都不能构造 production queue。device owner 与
+queue owner 的组合接缝固定为：先 `Prepared` queue，再发布 `BootstrapPrepared` device owner，最后
+触碰 MMIO；成功同时推进 queue `Live` 与 device `BootstrapOwned`。失败只有在 reset/QueueReady=0
+确认后才可同时 abort/release，否则两者一起 quarantine，不能只清一侧。
+
+slot I/O 采用两阶段认证而不把磁盘长度升级为内存权威：先用 4096-byte bounce strict parse并验证
+canonical header、roster签名、policy bounds，得到尚未证明 payload bytes 的
+`AuthenticatedBootSlotHeader`；control reconciliation只在这类已认证 identity之间选择。随后才为
+唯一 selected identity 的 exact `bundle_bytes` 保留 source、durable commit InFlight attempt，读取
+payload并重算 digest/inner sequence，最终铸造 authenticity/source receipt。未认证 header 只能导致
+有界拒绝，不能决定任意 allocation；payload校验失败必须 scrub/abort source并按同一 attempt记录失败。
+
 现代 MMIO queue 只写 `QueueDescLow/High`、`QueueDriverLow/High`、`QueueDeviceLow/High`、
 `QueueNum` 与 `QueueReady`；传入设备的是 HiveBase 已登记的 exact host-physical DMA 地址。
 在无 IOMMU 的 QEMU M1，bootstrap adapter 是这些页的唯一 owner，地址不得来自 disk、VU 或

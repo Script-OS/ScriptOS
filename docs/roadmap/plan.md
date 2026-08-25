@@ -1004,6 +1004,16 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   policy-bounded LBA adapter、
   `BootstrapQuiescing -> Quiesced` exact receipt、source seal、driver handoff与 private gateway；这些
   闭合前不得触发 raw boot I/O。
+- **Decision（2026-08-25，D124 boot-reserved memory authority）**：D121 `FrameLedger`保持唯一
+  HPA容量真值；其上新增的boot reservation层只管理typed lifecycle，不形成第二allocator。
+  exact 8KiB queue view内部独占一个2MiB backing extent，未暴露尾部保持HiveBase-private；selected
+  source使用独立slot/owner/epoch并按authenticated identity的exact bundle length建立view、内部extent
+  向上取整。旧`REGION_*`、裸`alloc_frame`、D122 heap、普通workspace DMA pin与
+  `BootMemoryHandoff`均禁止作为producer。production `BootVirtqueueMemory`只消费move-only reservation
+  token；reset安全关闭后scrub+exact release，任何不确定性同时quarantine device与backing。
+  raw slot顺序固定为authenticated header selection -> source reserve -> durable InFlight -> payload
+  read/hash/inner verify，磁盘自报长度不能直接成为无界allocation authority。不做raw构造器、legacy
+  fallback或双轨兼容。
 - **Progress（2026-08-24，root-plan pre-schema audit）**：持久 root 子格式落盘前发现并
   收口两个实现阻塞：BootServiceSet root 的执行主体必须是 typed
   `BootRoot(local BootGenerationId, RootRoleId)`，不能借保留 UserId；PM/MM 的初始 seal

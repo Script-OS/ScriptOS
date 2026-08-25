@@ -87,9 +87,12 @@ anti-rollback。slot Ed25519 签名仍只证明 bundle 完整性；没有 platfo
 
 1. 固定 authority-free control page decoder/encoder 与 host corruption/power-cut tests；
 2. 实现 HiveBase policy validation、A/B selector、attempt transition 与 source-lease authority；
-3. 从 D121 exact resource 建立 boot-only virtio block adapter，按 D124 只接受现代 MMIO
-   Version=2、取得真实 capacity/features并验证 flush；
-4. 接 SoS source-release/rollback private gateway与 inventory `Discovered -> Bound -> Frozen`；
-5. C3 test BootGeneration 从 raw slot 启动，随后删除 QEMU loader/root bytes 权威。
+3. 从 D121 exact resource 和唯一 HPA ledger 分别建立 boot-only modern VirtIO adapter 与
+   queue/source reservation authority；queue 的 8KiB transport view 和 source view 不共享
+   backing、owner 或 epoch；
+4. 先认证 A/B canonical slot header，再选择唯一 identity、保留 exact selected source、提交
+   InFlight，最后读取并验证 payload；未认证 disk length 不得直接驱动 HPA allocation；
+5. 接 SoS source-release/rollback private gateway与 inventory `Discovered -> Bound -> Frozen`；
+6. C3 test BootGeneration 从 raw slot 启动，随后删除 QEMU loader/root bytes 权威。
 
-任一较早机制测试都不能冒充第 5 步的 production boot 证据。
+任一较早机制测试都不能冒充第 6 步的 production boot 证据。
