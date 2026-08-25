@@ -72,6 +72,7 @@ pub enum LedgerError {
 pub(crate) enum BootFrameLeasePurpose {
     Queue,
     Source,
+    Handoff,
 }
 
 /// A non-zero, typed authority-local owner identity for a boot extent.

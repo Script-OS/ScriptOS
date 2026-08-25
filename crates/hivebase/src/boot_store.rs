@@ -9,7 +9,9 @@
 use crate::boot_block::{
     BootBlockCompletion, BootBlockPoll, BootBlockRequestKind, BootBlockResourceFact,
 };
-use crate::boot_reservation::{prepare_source, BootSourceReservation, PreparedBootSourceClose};
+use crate::boot_reservation::{
+    prepare_source, BootSourceApertureBacking, BootSourceReservation, PreparedBootSourceClose,
+};
 use crate::device::{
     commit_bootstrap_source_closed, preflight_bootstrap_source_closed, BootstrapQuiescedReceipt,
     PreparedBootstrapSourceClosed, ProtectedBootBlockAdapter,
@@ -1487,6 +1489,16 @@ impl BootSourceBufferSeal {
         }
     }
 
+    fn aperture_backing(&self) -> Result<BootSourceApertureBacking, BootStoreError> {
+        match &self.backing {
+            BootSourceBacking::Reserved(source) => source
+                .aperture_backing()
+                .map_err(|_| BootStoreError::InvalidSourceSeal),
+            #[cfg(test)]
+            BootSourceBacking::Synthetic => Err(BootStoreError::InvalidSourceSeal),
+        }
+    }
+
     fn preflight_closure(&self) -> Result<PreparedBootSourceClosure, BootStoreError> {
         let backing = match &self.backing {
             BootSourceBacking::Reserved(source) => source
@@ -1616,6 +1628,17 @@ impl BootSourceLeaseAuthority {
         match &self.state {
             BootSourceLeaseState::Leased { receipt, .. } => Some(*receipt),
             _ => None,
+        }
+    }
+
+    pub(crate) fn current_aperture_backing(
+        &self,
+    ) -> Result<BootSourceApertureBacking, BootStoreError> {
+        match &self.state {
+            BootSourceLeaseState::Leased { source, .. } => source.aperture_backing(),
+            BootSourceLeaseState::Available
+            | BootSourceLeaseState::Materialized(_)
+            | BootSourceLeaseState::RolledBack(_) => Err(BootStoreError::InvalidSourceSeal),
         }
     }
 

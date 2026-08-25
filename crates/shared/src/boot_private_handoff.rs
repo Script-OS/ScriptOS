@@ -17,9 +17,30 @@ pub const BOOT_PRIVATE_HANDOFF_BODY_BYTES: usize = 328;
 pub const BOOT_PRIVATE_HANDOFF_PAGE_BYTES: usize = 4096;
 pub const BOOT_PRIVATE_HANDOFF_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootPrivateHandoffPage v1\0";
 pub const INVENTORY_BOUND_DIGEST_DOMAIN: &[u8] = b"ScriptOS InventoryBound v1\0";
+/// QEMU `virt` C3 private bootstrap mapping profile. These addresses never appear in the page or
+/// Native ABI and carry no authority; HiveBase and the SoS bootstrap kernel use them only as one
+/// compile-time placement contract for the kernel-only G-stage/VS-stage aperture.
+pub const BOOT_PRIVATE_SOURCE_WINDOW_BASE: u64 = 0xC000_0000;
+pub const BOOT_PRIVATE_SOURCE_WINDOW_CEILING_BYTES: u64 = 64 * 1024 * 1024;
+pub const BOOT_PRIVATE_CONTROL_WINDOW_BASE: u64 = 0xC400_0000;
+pub const BOOT_PRIVATE_CONTROL_BACKING_BYTES: u64 = 2 * 1024 * 1024;
 /// ScriptOS-private VS-kernel→HiveBase extension. It is disjoint from the device gateway and is
 /// never a Native ABI or ordinary SBI interface.
 pub const BOOT_PRIVATE_HANDOFF_EXTENSION: u64 = 0x5342_4831; // "SBH1"
+
+const _: () = {
+    assert!(
+        BOOT_PRIVATE_SOURCE_WINDOW_CEILING_BYTES
+            == crate::boot_bundle::MAX_BOOT_BUNDLE_BYTES as u64
+    );
+    assert!(BOOT_PRIVATE_SOURCE_WINDOW_BASE % BOOT_PRIVATE_CONTROL_BACKING_BYTES == 0);
+    assert!(BOOT_PRIVATE_SOURCE_WINDOW_CEILING_BYTES % BOOT_PRIVATE_CONTROL_BACKING_BYTES == 0);
+    assert!(BOOT_PRIVATE_CONTROL_WINDOW_BASE % BOOT_PRIVATE_CONTROL_BACKING_BYTES == 0);
+    assert!(
+        BOOT_PRIVATE_SOURCE_WINDOW_BASE + BOOT_PRIVATE_SOURCE_WINDOW_CEILING_BYTES
+            == BOOT_PRIVATE_CONTROL_WINDOW_BASE
+    );
+};
 
 #[repr(u64)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

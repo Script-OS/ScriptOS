@@ -17,6 +17,8 @@ use crate::frame_ledger::{BootFrameLease, BootFrameLeasePurpose, Interval, FRAME
 use crate::platform::{PlatformInventory, RangeKind, ResourceKind};
 
 pub(crate) const BOOT_QUEUE_VISIBLE_BYTES: usize = 8 * 1024;
+const BOOT_HANDOFF_PAGE_BYTES: usize =
+    shared::boot_private_handoff::BOOT_PRIVATE_HANDOFF_PAGE_BYTES;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BootReservationError {
@@ -75,6 +77,7 @@ struct BootReservationAuthority {
     next_epoch: u64,
     queue: ReservationRecord,
     source: ReservationRecord,
+    handoff: ReservationRecord,
 }
 
 impl BootReservationAuthority {
@@ -85,6 +88,7 @@ impl BootReservationAuthority {
             next_epoch: 1,
             queue: ReservationRecord::VACANT,
             source: ReservationRecord::VACANT,
+            handoff: ReservationRecord::VACANT,
         }
     }
 
@@ -130,6 +134,86 @@ struct BootCpuMapping {
 struct BootCpuDmaMapping {
     cpu: BootCpuMapping,
     device_base: u64,
+}
+
+/// Exact sealed-source backing admitted to the boot-private G-stage mapper. The host-physical
+/// address never leaves HiveBase and cannot be reconstructed from the public source-window
+/// identity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct BootSourceApertureBacking {
+    reservation_epoch: u64,
+    hpa_start: usize,
+    window_bytes: usize,
+    visible_bytes: usize,
+}
+
+impl BootSourceApertureBacking {
+    #[cfg(test)]
+    pub(crate) const fn for_test(
+        reservation_epoch: u64,
+        hpa_start: usize,
+        window_bytes: usize,
+        visible_bytes: usize,
+    ) -> Self {
+        Self {
+            reservation_epoch,
+            hpa_start,
+            window_bytes,
+            visible_bytes,
+        }
+    }
+
+    pub(crate) const fn source_window_id(self) -> u64 {
+        self.reservation_epoch
+    }
+
+    pub(crate) const fn hpa_start(self) -> usize {
+        self.hpa_start
+    }
+
+    pub(crate) const fn window_bytes(self) -> usize {
+        self.window_bytes
+    }
+
+    pub(crate) const fn visible_bytes(self) -> usize {
+        self.visible_bytes
+    }
+}
+
+/// Dedicated zeroed backing for the alternating handoff mailbox. It is deliberately distinct
+/// from the source extent: the source can be revoked while the final response remains readable.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct BootHandoffControlBacking {
+    reservation_epoch: u64,
+    hpa_start: usize,
+    backing_bytes: usize,
+}
+
+impl BootHandoffControlBacking {
+    #[cfg(test)]
+    pub(crate) const fn for_test(
+        reservation_epoch: u64,
+        hpa_start: usize,
+        backing_bytes: usize,
+    ) -> Self {
+        Self {
+            reservation_epoch,
+            hpa_start,
+            backing_bytes,
+        }
+    }
+
+    pub(crate) const fn reservation_epoch(self) -> u64 {
+        self.reservation_epoch
+    }
+
+    pub(crate) const fn hpa_start(self) -> usize {
+        self.hpa_start
+    }
+
+    pub(crate) const fn backing_bytes(self) -> usize {
+        self.backing_bytes
+    }
 }
 
 impl BootPlatformMemoryProfile {
@@ -446,6 +530,39 @@ impl BootSourceReservation {
         unsafe { core::slice::from_raw_parts(self.cpu_base.as_ptr(), self.visible_bytes) }
     }
 
+    /// Produce the only mapping input accepted by the boot-private source aperture. This is a
+    /// copyable fact inside HiveBase, not a release token; the move-only reservation retains the
+    /// frame authority until the handoff owner closes it.
+    pub(crate) fn aperture_backing(
+        &self,
+    ) -> Result<BootSourceApertureBacking, BootReservationError> {
+        if self.state != SourceTokenState::Sealed {
+            return Err(BootReservationError::BackingAuthorityMismatch);
+        }
+        let authority = authority_mut()?;
+        if !authority.source.matches(
+            ReservationState::Sealed,
+            self.lease.epoch(),
+            self.backing,
+            self.visible_bytes,
+        ) || !crate::frames::owns_boot_extent(&self.lease)
+        {
+            return Err(BootReservationError::BackingAuthorityMismatch);
+        }
+        let window_bytes = self
+            .backing
+            .end
+            .checked_sub(self.backing.start)
+            .filter(|bytes| *bytes != 0)
+            .ok_or(BootReservationError::BackingAuthorityMismatch)?;
+        Ok(BootSourceApertureBacking {
+            reservation_epoch: self.lease.epoch(),
+            hpa_start: self.backing.start,
+            window_bytes,
+            visible_bytes: self.visible_bytes,
+        })
+    }
+
     pub(crate) fn close_unleased(&mut self) -> Result<(), BootReservationError> {
         if self.state != SourceTokenState::Prepared {
             return Err(BootReservationError::BackingAuthorityMismatch);
@@ -607,6 +724,143 @@ pub(crate) fn prepare_source(
     })
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HandoffTokenState {
+    Live,
+    Quarantined,
+}
+
+/// Move-only owner of the dedicated handoff mailbox backing. The full 2MiB extent stays typed and
+/// accounted for the boot session, while only the first canonical 4096 bytes carry protocol data.
+#[must_use = "a live handoff page must remain owned or be quarantined"]
+pub(crate) struct BootHandoffPageReservation {
+    lease: BootFrameLease,
+    backing: Interval,
+    cpu_base: NonNull<u8>,
+    state: HandoffTokenState,
+}
+
+impl BootHandoffPageReservation {
+    /// Take one coherent protocol snapshot without creating a Rust reference to memory that the
+    /// guest mapping can modify. The handoff owner must already have proved that HiveBase owns the
+    /// mailbox phase and that the calling trap stopped the sole boot-workspace execution hart.
+    pub(crate) fn read_page_into(&self, destination: &mut [u8; BOOT_HANDOFF_PAGE_BYTES]) {
+        assert_eq!(self.state, HandoffTokenState::Live);
+        handoff_full_fence();
+        for (offset, byte) in destination.iter_mut().enumerate() {
+            // SAFETY: this reservation owns the exact live backing and `offset` is bounded by the
+            // canonical page prefix. Volatile access prevents the compiler from treating guest
+            // writes through the private mapping as impossible Rust aliasing.
+            *byte = unsafe { self.cpu_base.as_ptr().add(offset).read_volatile() };
+        }
+    }
+
+    /// Replace the complete canonical page, then publish it before returning to the boot kernel.
+    /// Partial response writes and borrowed mutable slices are deliberately unavailable.
+    pub(crate) fn write_page_from(&mut self, source: &[u8; BOOT_HANDOFF_PAGE_BYTES]) {
+        assert_eq!(self.state, HandoffTokenState::Live);
+        for (offset, byte) in source.iter().copied().enumerate() {
+            // SAFETY: identical exact-prefix proof to `read_page_into`. The handoff phase makes
+            // HiveBase the sole semantic writer; volatile stores model the externally visible
+            // guest mapping without constructing an aliased `&mut`.
+            unsafe { self.cpu_base.as_ptr().add(offset).write_volatile(byte) };
+        }
+        handoff_full_fence();
+    }
+
+    pub(crate) fn mapping_backing(
+        &self,
+    ) -> Result<BootHandoffControlBacking, BootReservationError> {
+        if self.state != HandoffTokenState::Live {
+            return Err(BootReservationError::BackingAuthorityMismatch);
+        }
+        let authority = authority_mut()?;
+        if !authority.handoff.matches(
+            ReservationState::Live,
+            self.lease.epoch(),
+            self.backing,
+            BOOT_HANDOFF_PAGE_BYTES,
+        ) || !crate::frames::owns_boot_extent(&self.lease)
+        {
+            return Err(BootReservationError::BackingAuthorityMismatch);
+        }
+        let backing_bytes = self
+            .backing
+            .end
+            .checked_sub(self.backing.start)
+            .filter(|bytes| *bytes != 0)
+            .ok_or(BootReservationError::BackingAuthorityMismatch)?;
+        Ok(BootHandoffControlBacking {
+            reservation_epoch: self.lease.epoch(),
+            hpa_start: self.backing.start,
+            backing_bytes,
+        })
+    }
+
+    pub(crate) fn quarantine(&mut self) -> Result<(), BootReservationError> {
+        if self.state == HandoffTokenState::Quarantined {
+            return Ok(());
+        }
+        let authority = authority_mut()?;
+        if !authority.handoff.matches(
+            ReservationState::Live,
+            self.lease.epoch(),
+            self.backing,
+            BOOT_HANDOFF_PAGE_BYTES,
+        ) || !crate::frames::quarantine_boot_extent(&self.lease)
+        {
+            return Err(BootReservationError::BackingAuthorityMismatch);
+        }
+        authority.handoff.state = ReservationState::Quarantined;
+        self.state = HandoffTokenState::Quarantined;
+        Ok(())
+    }
+}
+
+impl Drop for BootHandoffPageReservation {
+    fn drop(&mut self) {
+        if self.state == HandoffTokenState::Live {
+            // A published mailbox may still be reachable from the boot workspace. Object
+            // destruction is never evidence that both G-stage and VS-stage mappings disappeared.
+            let _ = self.quarantine();
+        }
+    }
+}
+
+/// Reserve and zero the page backing before it is admitted to the private G-stage mapper. There
+/// is exactly one mailbox backing in a machine boot attempt; it is not recycled as source memory.
+pub(crate) fn prepare_handoff_page() -> Result<BootHandoffPageReservation, BootReservationError> {
+    let authority = authority_mut()?;
+    if authority.handoff.state != ReservationState::Vacant {
+        return Err(BootReservationError::Busy);
+    }
+    let epoch = authority.candidate_epoch()?;
+    let lease = crate::frames::claim_boot_extent(1, BootFrameLeasePurpose::Handoff, epoch)
+        .ok_or(BootReservationError::Exhausted)?;
+    let backing = lease.extent();
+    let mapping = match authority.profile.unwrap().map_cpu(&lease) {
+        Ok(mapping) => mapping,
+        Err(error) => {
+            let _ = crate::frames::release_boot_extent(&lease);
+            return Err(error);
+        }
+    };
+    scrub_backing(mapping.base, backing);
+    authority.handoff = ReservationRecord {
+        state: ReservationState::Live,
+        epoch,
+        backing,
+        visible_bytes: BOOT_HANDOFF_PAGE_BYTES,
+    };
+    authority.consume_epoch();
+    Ok(BootHandoffPageReservation {
+        lease,
+        backing,
+        cpu_base: mapping.base,
+        state: HandoffTokenState::Live,
+    })
+}
+
 fn authority_mut() -> Result<&'static mut BootReservationAuthority, BootReservationError> {
     let init_hart = crate::mp::init_hart_id();
     if init_hart == usize::MAX || crate::context::this_hart() != init_hart {
@@ -635,4 +889,16 @@ fn backing_release_fence() {
     }
     #[cfg(not(target_arch = "riscv64"))]
     compiler_fence(Ordering::Release);
+}
+
+#[inline]
+fn handoff_full_fence() {
+    #[cfg(target_arch = "riscv64")]
+    // SAFETY: the fence has no memory operand. It brackets a complete volatile mailbox snapshot or
+    // response so neither compiler nor hardware can move page accesses across handoff ownership.
+    unsafe {
+        core::arch::asm!("fence rw, rw", options(nostack, preserves_flags));
+    }
+    #[cfg(not(target_arch = "riscv64"))]
+    core::sync::atomic::compiler_fence(Ordering::SeqCst);
 }
