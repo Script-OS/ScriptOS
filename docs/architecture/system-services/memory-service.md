@@ -526,6 +526,225 @@ Service/boot entropy 取得 per-AddressSpace seed；没有 approved source 时�
 操作 fail-closed。测试所需固定 seed 只能来自独立 test BootGeneration/AssemblyRevision，
 不能成为 production runtime mode 分支。
 
+#### Native runtime heap 与 mimalloc page-local sharding（D122）
+
+ScriptOS 借鉴 mimalloc 的对象不是 SYSTEM MM、内核页表或 HiveBase 物理帧分配器，而是
+**每个 Native 进程中的 block allocator**。mimalloc 提供 page-local free-list sharding、
+有界慢路径、remote free、first-class heap、延迟 purge 与安全加固方面的算法参考；
+ScriptOS 必须把这些机制重新落在自己的 `MemoryObject`、commitment、resident page、
+workspace quota 和 D90 生命周期上。禁止直接把 mimalloc 的 OS page provider 当作第二个
+MM，也禁止让 runtime allocator 持有 GPA/HPA、PTE 或 `ResidentPageAuthority`。
+[mimalloc upstream](https://github.com/microsoft/mimalloc) 及其论文/实现只是算法输入，
+不是 ScriptOS 的规范依赖；二者冲突时以本手册的 authority 和事务边界为准。
+“Native runtime heap”表示 Native allocator 契约：Native ELF 应用/服务直接使用它，WASM
+engine 也可以把普通 host-side bookkeeping 放入该 heap；WASM guest 可见的 linear memory
+仍使用自己独立的 `MemoryObject`、visible-size 与 commitment 状态机，不能伪装成 malloc arena。
+
+分层对应关系固定为：
+
+| runtime allocator 概念 | ScriptOS 落点 | 权威边界 |
+|---|---|---|
+| first-class heap | 进程内的一个 runtime heap 实例 | 只是用户态 runtime 元数据，不是 kernel object |
+| arena/segment | 一个 anonymous `MemoryObject + MappingRecord` 的 reserved range | SYSTEM MM 决定 GVA、commitment 与回收策略 |
+| allocator page | `AllocationPage`，初始 profile 为 64KiB | 纯 allocator 管理单元，不是 ABI page size |
+| block | `AllocationPage` 内的 allocation slot | 只对所属进程可见，系统各层不跟踪单个 block |
+| commit/decommit | SYSTEM MM commitment/resident 事务 | runtime 只能请求，不能自行发布可写页或归还 backing |
+| purge | empty `AllocationPage` 的跨层 decommit | MM 决策；kernel、page authority、HiveBase 机械闭合 |
+| heap destroy | D90 中整段 heap 的 bulk closure | 不逐 block 析构，也不以泄漏元数据阻塞进程回收 |
+
+`AllocationPage` 的 64KiB 只是 M1 调优 profile：一页包含 16 个 4KiB VS page；一个默认
+2MiB HiveBase extent 包含 32 个 `AllocationPage`、共 512 个 VS page。该数值不得写进
+Native ABI、package manifest 或公共 IPC。后续只能依据 ScriptOS workload 的碎片率、
+working set、fault 与 purge 数据修改 profile，不能为了追随 mimalloc 的上游常量而改变。
+每个 `AllocationPage` 必须按自身大小对齐，且不能跨 `MemoryObject`/MappingRecord 边界；
+这样 pointer-to-page 才能在 checked range 内 O(1) 解析，MM decommit 也不会误伤相邻对象。
+
+##### runtime heap 内部模型
+
+一个 `AllocationPage` 只能服务一个 size class。当前实现允许同一 64KiB page 混入多个
+class，并用全 heap 的每-class free list 找块；这是迁移原型，不是目标结构。目标结构为：
+
+```text
+Process runtime heap
+├── heap identity / policy / security scope
+├── class queue[]
+│   ├── available AllocationPage[]
+│   ├── full AllocationPage[]
+│   └── empty-retained AllocationPage[]
+└── AllocationPage
+    ├── one size class
+    ├── allocation free list
+    ├── local deferred-free list
+    ├── atomic remote-free list
+    ├── allocation bitmap + generation/cookie
+    └── owner ThreadId + OwnerEpoch
+```
+
+分配热路径只检查当前 Thread 的当前 page 与有界数量的 class candidate，不允许扫描整个
+heap。释放发生在 owner Thread 时进入 local list；其他 Thread 释放时只用原子 CAS 发布到
+remote list，不夺取 page ownership。allocation cadence 定期合并 local/remote list、更新
+page 状态并执行有界维护，不能把全部整理成本推到一次偶然分配上。frontend 是 per-Thread
+而不是 per-hart：Thread 可以跨 hart 调度，heap 正确性不能依赖它永远回到同一个 hart。
+
+Thread 退出时，进程内 runtime heap controller 以 `OwnerEpoch` 接管该 Thread 的 page，
+drain remote free，再把 page 重新归属或进入 empty-retained；这里不新增全局 allocator
+service，也不允许遗留一个脱离 Process 生命周期的 abandoned-page authority。Process D90
+freeze 后先禁止 heap 扩张与新 fault，再由 SYSTEM MM 按整段 mapping 回收；不要求遍历仍被
+应用视为 live 的 block，也不能因 allocator 元数据损坏而让 Process slot 永久无法 finalize。
+
+每个进程可以有 default heap，并可为有明确 lifetime 的 operation/scratch/system workload
+创建少量 first-class heap，以获得 bulk destroy 和局部性；不能把“每个库、每次调用都新建
+heap”作为默认抽象。一个 heap 的内部身份必须绑定 exact：
+
+```text
+(ProcessId generation, LifecycleEpoch, WorkspaceId, ChargeOwner,
+ PackageInstance, SecurityScope, MemoryObjectId, MappingEpoch, HeapPolicy)
+```
+
+这些字段只存在于 runtime/MM 的受信控制面，不为其新增公共 `HandleType`。slow path 通过
+调用者已经持有的 MM Endpoint capability 发起，并引用已有的 exact
+`MemoryObjectId + ObjectGeneration + MappingId + MappingEpoch`；这些数字只是 live-record
+locator，每次都必须结合 kernel-sealed caller Process/lifecycle 由 MM 重查，不能单独成为
+capability。不能因为 allocator 需要快速定位 page，就在 ABI 中增加一个可被应用转交或
+伪造语义的 `HeapHandle`。
+
+超过普通 `AllocationPage` 服务上限的大对象使用独立、page-aligned range，仍属于同一个
+heap `MemoryObject + MappingRecord` reserved arena；它不能塞入某个 size-class page，也不能
+靠不可切分 first-fit block 长期吞掉相邻空间。large range 必须独立记录 requested/
+committed/resident 大小，支持两侧 guard policy，并经相同 MM decommit/D90 closure 回收。
+
+##### 元数据、安全与错误边界
+
+目标实现不依赖用户指针前方的可写 in-band header 来决定该指针属于哪个 heap/class。
+对连续 reserved arena，先以 checked range 计算
+`(pointer - arena_base) / AllocationPageSize`，再查 out-of-band page descriptor；descriptor
+保存 size class、owner epoch、allocation bitmap、generation/cookie 和 free-list root。
+只有完成 arena 范围、block 对齐、slot index、bitmap 与 generation/cookie 检查后，才能读取
+任何可被用户 bytes 覆盖的内容。foreign pointer、interior pointer、未分配 slot 和重复 free
+必须 fail closed；禁止像当前原型一样先解引用 `ptr - header_size` 再判断它是否属于 arena。
+descriptor/slab 自身来自 heap 创建时预留并 commit 的 control region，或由不依赖本 heap 的
+runtime control storage 提供；它不能为登记新 page 再递归调用同一个 allocator。
+
+安全 profile 至少包含 per-heap/per-page cookie、free-list pointer encoding、reuse 顺序
+随机化、empty-page quarantine，以及对 large/sampled allocation 的 guard page。allocation
+bitmap 可以可靠捕获同一 generation 内的 immediate double free；没有硬件 memory tagging
+时，不得宣称它能普遍解决“地址已被重新分配后的 stale pointer ABA”。ASLR 和随机 reuse
+只是利用缓解，不替代 capability、W^X/NX、guard、代际 identity 或语言内存安全。
+
+跨 `SecurityScope` 复用 anonymous backing 前必须经过完整 scrub/revoke。保存密钥、凭据或
+长期 secret 的内存仍必须使用本手册定义的 `SecretBufferHandle` 路径；“使用 hardened
+runtime heap”不把普通进程地址空间升级为 secret authority，也不允许 allocator 自报清零
+receipt。
+
+##### MM 慢路径与递归禁令
+
+runtime heap 的慢路径语义只有四类：reserve heap range、commit heap range、decommit empty
+heap range、release heap range。它们都必须经已有 MM Endpoint capability，并在 exact
+`MemoryObjectId + ObjectGeneration + MappingId + MappingEpoch` 下走 SYSTEM MM 的 typed
+operation；具体 IPC wire 可合并进既有 MM 协议，不由本节另立一组 HandleType。MM 管理 arena
+与 4KiB object page，不管理 malloc block、free-list 或 size class；kernel 只执行 PTE/TLB/
+resident attachment 机制，不保存 allocator 元数据。
+
+慢路径 IPC 的请求、reply、恢复记录和错误返回必须使用固定大小 inline storage、调用栈或
+预留 control buffer，不得依赖正在扩张的同一个 heap，否则 OOM/fault 路径会递归进入
+allocator。reserve 只建立 `VirtualReserved`；commit 成功以前，runtime 不能把对应 bytes
+返回为可写 allocation。commit 后的首次触碰可以由正常 pager 物化 resident backing，但已
+返回成功的 Preserve commitment 必须遵守本节前述“后续合法 fault 不得返回普通 OOM”的
+系统承诺。
+
+SYSTEM MM 的 bootstrap heap 是唯一启动例外：其初始 arena 必须由 BootGeneration 作为
+`BootWired` root layout 完整物化，保证 MM 发布 Ready 前不会因 allocator slow path 再调用
+尚未存在的 MM pager。完成 `BootMemoryHandoff + Ready` 后，MM 可以通过正式 commitment/
+resident gateway 扩张自己的 heap；不得永久保留另一套 kernel bootstrap allocator 权威。
+
+以下内存不得套用这套 Native block allocator：
+
+- `BootRootMaterializer` 的 fixed-capacity array、linear token 与 journal；
+- kernel 的 Process/Thread/Handle/PTE/ResidentPage typed generational arena；
+- HiveBase 的 HPA extent ledger；它可以借鉴 sharding/locality/coalescing，但不知道 size class；
+- SYSTEM MM 的 MappingRecord interval/range index；
+- WASM linear memory，它保持独立 `MemoryObject`、visible-size 与 commitment 事务；
+- shared buffer、device 与 DMA memory，它们必须通过 typed handle/pin 生命周期回收。
+
+##### empty page purge 与跨层回收
+
+最后一个 block 被释放只证明 runtime 语义上的 `AllocationPage` empty，不自动证明 16 个
+4KiB backing 可以安全归还。page 先进入 `EmptyRetained`；SYSTEM MM 根据压力、working-set
+和 typed monotonic purge policy 决定继续保留还是启动 decommit。不能让每个 runtime 用
+不受控 wall-clock timer 独立决定系统物理回收。
+
+发起请求前，runtime 必须把 page 从 available/empty-retained queue 原子摘除，进入内部
+`DecommitPending`，关闭当前 `OwnerEpoch` 的新 allocation/remote-free publication，并 drain
+已经发布的 remote list。只要 bitmap 仍有 live slot、remote list 未闭合或 owner epoch 发生
+竞争，page 就退回原队列而不调用 MM。MM reply 成功前 descriptor 与 range 都保持 quarantine，
+不得把同一 GVA 分给另一 size class；晚到的旧 generation/owner-epoch free 只能被拒绝，不能
+重新打开一个已经 decommit 的 page。
+
+empty anonymous page 的 decommit 是独立事务，不等同于“MM 声称数据可以丢”：
+
+```text
+Resident/PreserveCommitted
+  -> DecommitPrepared
+  -> clear exact PTEs + all-hart TLB closure
+  -> close resident/lifecycle attachments and pending fault operations
+  -> scrub/revoke backing and consume exact receipt
+  -> release commitment
+  -> VirtualReserved
+```
+
+每次操作复用系统通用 `OperationId`，并在 MM recovery journal 中固定 caller Process/
+lifecycle、MemoryObject/Mapping generation、exact aligned range、旧 commitment、resident page
+集合与预期 descriptor generation。线性化点是：PTE/TLB/attachment 已闭合且 exact scrub
+receipt 已消费后，MM 将 commitment release 与 MappingRecord page-state 发布为
+`VirtualReserved` 的不可失败提交。提交点以前崩溃只能保留/恢复原 commitment 与 backing；
+提交点以后不得重新安装旧 page identity 或恢复旧 bytes。reply/ACK 丢失以同一 OperationId
+重查 committed result，重复请求 exact-idempotent，不允许用新 OperationId 猜测旧操作失败。
+
+prepare 必须验证整个 `AllocationPage` 的 decommit 请求属于 exact Process/lifecycle/
+MemoryObject/mapping，且不存在共享 attachment、DMA pin、device access、
+prepared install/fault、生命周期外借和不可迁移依赖。任何验证或 closure 失败都保持原状态，
+不能部分释放 commitment 或让 runtime 复用仍映射的 page。runtime 只提供“无 live block”的
+进程内 bookkeeping 和 decommit 意图；SYSTEM MM 不把它当作跨主体安全证明，只允许 owner
+损失自己 exact private anonymous range 的内容。MM 决定 retain/decommit；kernel 完成
+PTE/TLB；`ResidentPageAuthority` 闭合 exact attachment；HiveBase 完成 backing
+scrub/revoke 和物理回收。把仍在使用的 private block 错报为空只会使该 Process 后续访问
+失效或得到重新物化的零页，绝不能释放其他 Process、shared object 或 device 的 backing。
+
+完整回收链为：
+
+```text
+last block free
+  -> AllocationPage EmptyRetained
+  -> pressure/purge policy selects page
+  -> MM DecommitPrepared
+  -> 16 x 4KiB PTE + TLB + resident + scrub closure
+  -> AllocationPage ReservedUncommitted
+  -> all 32 AllocationPages in a 2MiB extent are uncommitted and unattached
+  -> HiveBase returns/coalesces the extent
+```
+
+这条链必须让 `requested bytes`、`allocated block bytes`、`PreserveCommitted bytes`、
+`Resident bytes` 与 HiveBase extent bytes 分账可观察。只有 runtime empty 而 resident 未下降，
+不算 purge 成功；只有 resident 下降但 commitment 未按策略释放，也不算完整 decommit。
+
+##### 验收与调优边界
+
+size-class table、64KiB `AllocationPage`、retention 数量、purge delay 和 large-object threshold
+均是 profile，不是架构常量。替换现有原型前后必须使用相同 ScriptOS workload 对账：
+
+- requested/allocated/committed/resident/extent bytes，以及 internal/external fragmentation；
+- alloc/free p50、p99、p999，bounded slow path 次数和 remote-free ratio；
+- empty purge 后真实 resident/extent 下降、quota shrink 与 D90 bulk closure；
+- foreign/interior pointer、double free、stale pointer、encoded-list/metadata corruption；
+- multi-hart 竞争、Thread 迁移/退出、OwnerEpoch takeover 与 remote-free drain；
+- last-free/remote-free/decommit 竞争、重复 OperationId、reply 丢失与恢复对账；
+- MM/HiveBase failure injection，证明没有 partial commitment、PTE 或 backing release；
+- allocator slow path 在 OOM、fault、日志与 IPC 中无递归；
+- cross-security-scope reuse 完成 scrub，bootstrap MM heap 在 Ready 前绝不 fault。
+
+只满足 host allocator benchmark 不构成系统验收。必须同时证明 authority 分层、事务回滚、
+压力回收和生命周期闭合；否则即使单次 malloc 更快，也不能替换生产 runtime heap。
+
 ### 2.19.5 backing 与 page cache 只有一个提交权威
 
 “单一 page-cache 权威”不是新增一个全机万能 cache daemon，而是同一 backing page 不能被两个服务各自维护成可独立提交、可独立 dirty 的副本：

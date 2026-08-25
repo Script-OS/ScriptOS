@@ -10,6 +10,12 @@
 > 也不是 mimalloc。完整平台输入与验收矩阵见
 > [`platforms/qemu/index.md`](../../platforms/qemu/index.md)。
 
+这里的“不是 mimalloc”限定的是系统级 HPA/GPA/PTE/commitment 管理。Native 进程内部的
+block allocator 可以吸收 mimalloc 的 page-local sharding、remote free、purge cadence 与
+安全加固，但只能经 SYSTEM MM 的 `MemoryObject + MappingRecord` 请求 backing，不能成为
+第二个页表或物理内存权威。完整 runtime heap 契约见
+[`memory-service.md` §2.19.4](../system-services/memory-service.md)。
+
 **现状（要摆脱的写死）**：`run.sh -m 256M` 已给出 RAM，但系统把 `0x80000000..0x90000000` 与一批 HPA（内核 32MiB、B2、cache、ramdisk、MM 池 8×2MiB）写死在常量里。G 阶段几乎恒等（GPA=HPA，D28）；grow 只能吃紧邻空闲。换 `-m` 或非相邻空闲即失效。
 
 **D121 迁移现状（2026-08-24）**：RAM 硬件事实已不再由本模块独立解析或用

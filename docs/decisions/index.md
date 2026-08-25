@@ -5,7 +5,7 @@
 
 ## 4. 已确认决策记录（ADR 摘要）
 
-本节按时间保留 ADR 编号和实现证据。**后编号 ADR 可以取代前编号 ADR；被取代的旧行只用于解释历史实现，不再约束目标架构。** 本轮主要取代链为：D12→D68/D77，D19 的执行优先级→D91→D92，D22→D70，D26/D50 的设备数据面→D72/D87，D31/D33/D34 的 PID/平面名/无限回收 POC→D82–D89/D94/D96/D101/D110，D36/D43/D48/D49 的编排归属→D66，D37→D74，D38/D39/D42→D71，D41/D45→D69/D70，D44/D46 的固定 cache→D67/D94，D43 的退出协议→D90，D46 的手写 WASM 子集定位→D91/D92，D65 的“VS 默认 2MiB、4KiB 后置”→D93，D78 的单一 Owner/未定义 commitment→D94/D95，D89 的抽象分页快路径→D96/D97，shell exit/PM 固定 shutdown cascade/guest SRST→D99，单 ProcessContext 调度/Blocked 标志/裸 rdtime→D100–D102，raw getchar/直接 UART/固定 shell PID→D105–D107/D110，W-block capture/status 与 `/tmp/.pipe`→D103/D104，当前 0–12/裸 PID-GPA/workspace passthrough/append-only 编号纪律→D110，D58/D63/D111 的单 guest 单 vCPU/单 hart M1→D121。
+本节按时间保留 ADR 编号和实现证据。**后编号 ADR 可以取代前编号 ADR；被取代的旧行只用于解释历史实现，不再约束目标架构。** 本轮主要取代链为：D12→D68/D77，D19 的执行优先级→D91→D92，D22→D70，D26/D50 的设备数据面→D72/D87，D31/D33/D34 的 PID/平面名/无限回收 POC→D82–D89/D94/D96/D101/D110，D36/D43/D48/D49 的编排归属→D66，D37→D74，D38/D39/D42→D71，D41/D45→D69/D70，D44/D46 的固定 cache→D67/D94，D43 的退出协议→D90，D46 的手写 WASM 子集定位→D91/D92，D65 的“VS 默认 2MiB、4KiB 后置”→D93，D78 的单一 Owner/未定义 commitment→D94/D95，D89 的抽象分页快路径→D96/D97，shell exit/PM 固定 shutdown cascade/guest SRST→D99，单 ProcessContext 调度/Blocked 标志/裸 rdtime→D100–D102，raw getchar/直接 UART/固定 shell PID→D105–D107/D110，W-block capture/status 与 `/tmp/.pipe`→D103/D104，当前 0–12/裸 PID-GPA/workspace passthrough/append-only 编号纪律→D110，D58/D63/D111 的单 guest 单 vCPU/单 hart M1→D121，`mem` caller-arena/single-hart/global-list 的长期边界→D122。
 
 | # | 决策 | 理由 |
 |---|---|---|
@@ -68,7 +68,7 @@
 > D47–D49 为 2026-08-14 交互闭环（Task J）用户确认决策，同样可推翻。
 > D36–D44 为 2026-08-14 clarify 会话用户确认决策（Cordis 借鉴落地与 Task F 拆分），同样可推翻。
 > D50 为 2026-08-15 用户确认决策（RAM disk 先行；FS 详细设计待用户）。
-> D51–D55 是旧 POC 阶段的文件系统、coreutils 与 Shell-app 决策。它们不再存在于当前 PLAN；仍然存在的机制由对应 crate README 明确标作当前实现事实。凡与 D66–D121 冲突之处均已被取代，不能再作为目标架构来源；本表自 D56 继续记录仍需追踪的取代链。
+> D51–D55 是旧 POC 阶段的文件系统、coreutils 与 Shell-app 决策。它们不再存在于当前 PLAN；仍然存在的机制由对应 crate README 明确标作当前实现事实。凡与 D66–D122 冲突之处均已被取代，不能再作为目标架构来源；本表自 D56 继续记录仍需追踪的取代链。
 
 ## 后续决策分卷
 
@@ -80,5 +80,6 @@
 | D113–D116 | StartCommit wire、启动授权、地址布局与 workspace env | [`D113-startcommit-wire.md`](D113-startcommit-wire.md) |
 | D117–D120 | Identity/Credential、workspace membership/create 与 group 路标 | [`D117-identity-and-credentials.md`](D117-identity-and-credentials.md) |
 | D121 | DTB 驱动的平台资源自适应与 M1 资源矩阵 | [`D121-dtb-resource-adaptation.md`](D121-dtb-resource-adaptation.md) |
+| D122 | mimalloc 借鉴边界与 Native runtime heap | [`D122-native-runtime-heap.md`](D122-native-runtime-heap.md) |
 
-这些文件共同组成 §4 的 ADR 记录；本索引只负责导航与取代链摘要，不能被当成 D56–D121 正文的替代品。
+这些文件共同组成 §4 的 ADR 记录；本索引只负责导航与取代链摘要，不能被当成 D56–D122 正文的替代品。

@@ -705,6 +705,55 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
 - **Goal**：SYSTEM MM 成为对象/区间/commitment/VirtualLayoutRegistry 权威；区分 VirtualReserved、PreserveCommitted、Resident、ReloadableResident；每 AddressSpace 独立随机分配 code/deps/private data/heap/stack/guard，跨进程不要求 GVA 唯一；内核只保留派生 KernelMappingView。
 - **Required gates**：T1–T4；PIE member placement、同 code object 不同进程不同 VA、允许跨进程数值 VA 重复、anonymous reserve/commit、per-Thread stack random offset/guard/growth、熵降级记录、quota/receipt 对账、D90 清零回收、无匿名 overcommit、跨 security-scope dedup 拒绝。
 
+### MEM-HEAP-1 mimalloc-inspired first-class Native runtime heap
+
+- **Status**：`ACTIVE`（当前只有 caller-arena 迁移原型，不代表目标 allocator 已实现）。
+- **Architecture**：`docs/architecture/system-services/memory-service.md` §2.19.4
+  “Native runtime heap 与 mimalloc page-local sharding”；mimalloc 只作为 block allocator
+  算法参考，不成为 SYSTEM MM、kernel page authority 或 HiveBase physical authority。
+- **Current evidence limit**：`crates/mem` 目前是 single-hart、全 heap per-class free list、
+  in-band 16-byte header、caller-owned fixed arena；64KiB page 可混合 class，large path 为
+  unsplit first-fit。它没有 per-Thread frontend、page-local three-list、remote free、
+  out-of-band descriptor、MM backing/decommit、security profile 或 D90 bulk closure。
+- **Depends on**：H1/H2 的纯 allocator core 可独立推进；H3 起依赖 MM-2/PAGER-2 的
+  production MemoryObject、commitment、resident/scrub gateway；multi-hart ownership 依赖
+  LIFE-1 与 scheduler；2MiB extent 回收依赖 HiveBase workspace ledger。
+- **H1 — current-safety baseline**：在改算法前修正 foreign/interior pointer 的 range-first
+  validation，统一 16-byte header 文档，加入 double-free/stale pointer/metadata corruption/
+  fragmented-large/adversarial traces；记录 requested/allocated/current/peak、碎片率与
+  alloc/free latency baseline。不得把 magic byte 描述成完整 stale-pointer 防护。
+- **H2 — page-local core**：在同一个 `mem` crate 内替换为 class-exclusive
+  `AllocationPage`、allocation/local-deferred/atomic-remote 三 list、out-of-band descriptor、
+  bitmap/generation/cookie 与 available/full/empty-retained 有界队列；caller-owned arena 只
+  保留为 host test 和 bootstrap backend，不再定义长期 OS backing 模型。64KiB、class table、
+  retention 与 large threshold 都是 profile，不进入 ABI。
+- **H3 — MM slow path**：经已有 MM Endpoint capability，以 exact `MemoryObjectId +
+  ObjectGeneration + MappingId + MappingEpoch` 接通 reserve、commit、decommit-empty、release；
+  ID 只是由可信 caller context 重查的 locator，不新增 public `HeapHandle`/HandleType。
+  slow-path IPC 使用 fixed-size inline/stack/pre-reserved control storage，证明 OOM/fault 时不会
+  递归 malloc。commit 成功前不暴露可写 allocation；MM bootstrap arena 必须由
+  BootGeneration 预先 Wired。
+- **H4 — cross-layer reclaim**：实现 `EmptyRetained -> DecommitPrepared ->
+  ReservedUncommitted`，闭合 16 个 4KiB PTE、all-hart TLB、fault/install、resident attachment、
+  scrub receipt 与 commitment；32 个 AllocationPage 全部安全释放后，HiveBase 才归还/合并
+  2MiB extent。失败保持原状态，不允许 partial decommit。
+- **H5 — thread/lifecycle**：per-Thread frontend + atomic remote free；owner 由
+  `ThreadId + OwnerEpoch` 标识，支持跨 hart 调度、Thread exit takeover/drain；Process D90
+  freeze heap growth/fault 后整段回收，不扫描 block，也不创建全局 abandoned-page authority。
+- **H6 — hardening/pressure**：free-list pointer encoding、per-heap/page cookie、randomized
+  reuse、empty-page quarantine、large/sampled guard；跨 SecurityScope backing reuse 必须 scrub。
+  purge 由 SYSTEM MM 的 pressure-aware typed monotonic policy 决定，不由 runtime 自治 timer
+  释放系统承诺。secret 仍走 `SecretBufferHandle`，不得以 hardened heap 替代。
+- **Required gates**：T1–T6；requested/allocated/committed/resident/extent 五账对齐；internal/
+  external fragmentation；p50/p99/p999 与 bounded slow path；remote-free ratio；purge 后真实
+  resident/extent 下降；quota shrink/D90；foreign/interior/double/stale/corrupt metadata；
+  multi-hart race、migration/exit；last-free/remote-free/decommit race；重复 OperationId/reply
+  丢失恢复；MM/HiveBase fault injection 无 partial commit/release；recursion-free slow path；
+  cross-scope scrub；MM Ready 前 bootstrap heap 零 fault。
+- **Forbidden substitutions**：不得用于 BootRootMaterializer fixed-capacity journal、kernel
+  Process/Thread/Handle/PTE generational arena、MappingRecord index、WASM linear memory、
+  shared/DMA buffer；不得把 size class/block metadata 传播到 kernel/HiveBase。
+
 ### PAGER-1 exact PagerBinding 与逐 fault IPC
 
 - **Status**：`ACTIVE`
