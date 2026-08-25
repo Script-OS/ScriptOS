@@ -93,3 +93,22 @@ pub fn manifest() -> MachineGenerationManifest<'static> {
         .expect("the canonical C3 resource digest and public trust root are valid");
     manifest
 }
+
+/// Exact authority-free inputs needed by the formal SoS entry. This deliberately avoids running
+/// the HiveBase trust-roster validator inside the kernel while still deriving the digest from the
+/// same typed machine source.
+pub fn kernel_bootstrap_policy() -> ([u8; 32], KernelBootstrapPlacementProfile) {
+    (
+        shared::machine_generation::canonical_machine_policy_digest(
+            MACHINE_POLICY_EPOCH,
+            BOOT_BLOCK_RESOURCE_DIGEST,
+            LOGICAL_BLOCK_BYTES,
+            CONTROL_PAGES,
+            BOOT_SLOTS,
+            KERNEL_BOOTSTRAP_PROFILE,
+            CANDIDATE_ATTEMPT_CEILING,
+            &TRUSTED_KEYS,
+        ),
+        KERNEL_BOOTSTRAP_PROFILE,
+    )
+}

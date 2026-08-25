@@ -8,7 +8,7 @@
 
 use shared::boot_bundle::{BootBundleAuthenticityReceipt, BootBundleError};
 use shared::boot_kernel::{
-    kernel_bootstrap_binding_digest, KernelBootstrapEntryRegisters,
+    kernel_bootstrap_binding_digest, KernelBootstrapEntryRegisters, KernelBootstrapMappingKind,
     KernelBootstrapPlacementProfile, KernelBootstrapPlanError, KernelBootstrapPlanView,
     KERNEL_BOOTSTRAP_IDENTITY_ADDRESS_END, KERNEL_BOOTSTRAP_MAX_MAPPINGS,
     KERNEL_BOOTSTRAP_PLACEMENT_GROUPS, KERNEL_PAGE_BYTES,
@@ -33,7 +33,6 @@ const PTE_X: u64 = 1 << 3;
 const PTE_U: u64 = 1 << 4;
 const PTE_A: u64 = 1 << 6;
 const PTE_D: u64 = 1 << 7;
-const SSTATUS_SIE: u64 = 1 << 1;
 const STACK_PADDING_MIN: u64 = 16;
 const STACK_PADDING_MAX: u64 = 256;
 const TABLE_DIGEST_DOMAIN: &[u8] = b"ScriptOS SoSBootstrapVsRoot v1\0";
@@ -89,6 +88,7 @@ pub struct FormalBootstrapMachineState {
     pub current_sp: u64,
     pub current_vsatp: u64,
     pub current_vsstatus: u64,
+    pub current_vsie: u64,
     pub current_vstvec: u64,
     pub current_vsscratch: u64,
 }
@@ -168,6 +168,54 @@ impl<'source> PreparedFormalBootstrap<'source> {
 
     pub const fn required_table_pages(self) -> usize {
         self.required_table_pages
+    }
+
+    pub const fn page_table_bytes(self) -> u64 {
+        self.page_table_bytes
+    }
+
+    /// Prove that an entry-local fact lies wholly inside signed writable kernel state rather than
+    /// the stack, page-table arena, sealed image or a boot-private aperture.
+    pub fn kernel_private_range_contains(self, start: u64, bytes: u64) -> bool {
+        let Some(end) = start.checked_add(bytes) else {
+            return false;
+        };
+        if bytes == 0 {
+            return false;
+        }
+        let bundle = self.authenticated.view();
+        let Ok(plan_index) = bundle.kernel_bootstrap_plan_object_index() else {
+            return false;
+        };
+        let Ok(plan_bytes) = bundle.object_bytes(plan_index) else {
+            return false;
+        };
+        let Ok(plan) = KernelBootstrapPlanView::parse(plan_bytes) else {
+            return false;
+        };
+        for index in 0..plan.header().mapping_count as usize {
+            let Ok(mapping) = plan.mapping(index) else {
+                return false;
+            };
+            if !matches!(
+                mapping.kind,
+                KernelBootstrapMappingKind::PrivateImage
+                    | KernelBootstrapMappingKind::ZeroedPrivate
+            ) {
+                continue;
+            }
+            let Some(mapping_start) = self.group_bases[0].checked_add(mapping.relative_offset)
+            else {
+                return false;
+            };
+            let Some(mapping_end) = mapping_start.checked_add(mapping.memory_bytes) else {
+                return false;
+            };
+            if start >= mapping_start && end <= mapping_end {
+                return true;
+            }
+        }
+        false
     }
 
     /// Consume an exact view of the plan-owned arena. All fallible external validation and exact
@@ -257,7 +305,7 @@ pub fn prepare_formal_bootstrap<'source>(
     if state.current_vsatp != 0 {
         return Err(FormalBootstrapError::NotVsBare);
     }
-    if state.current_vsstatus & SSTATUS_SIE != 0 {
+    if state.current_vsstatus != 0 || state.current_vsie != 0 {
         return Err(FormalBootstrapError::InterruptStateNotQuiescent);
     }
     if state.current_vstvec != 0 || state.current_vsscratch != 0 {
@@ -783,6 +831,7 @@ mod tests {
             current_sp: 0x6000_2ff0,
             current_vsatp: 0,
             current_vsstatus: 0,
+            current_vsie: 0,
             current_vstvec: 0,
             current_vsscratch: 0,
         }
@@ -810,6 +859,8 @@ mod tests {
             [0x4000_0000, 0x6000_0000, 0x7000_0000]
         );
         assert_eq!(prepared.required_table_pages(), 8);
+        assert!(prepared.kernel_private_range_contains(0x4000_1000, 128));
+        assert!(!prepared.kernel_private_range_contains(0x4000_0000, 128));
         let mut arena = vec![0u64; 64 * 1024 / 8];
         let receipt = prepared
             .commit_page_tables(0x7000_0000, &mut arena)

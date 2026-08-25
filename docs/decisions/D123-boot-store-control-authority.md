@@ -221,6 +221,12 @@ formal entry 和旧 `sos-kernel` regression binary 可以在 C7 前作为两个�
 同一 release image、trap route 或 dispatcher 中出现 runtime switch；旧 binary 只由冻结 Git
 回归 harness 使用并在 C7 原子删除。
 
+formal entry工件已经由独立PIC custom target生成zero-based ET_DYN：入口先核验D126完整机器状态，
+再调用authority-free consumer、构建并提交bootstrap Sv39 root，最后发布kernel-private root fact。
+`packaging::kernel_elf`是唯一ELF-to-page-template producer，拒绝全部运行期relocation/import/fixed
+address/W+X与page alias。当前工件在root fact后fail-closed停住，尚未进入BindGeneration，因此这项
+进展不能被表述为BootServiceSet或source closure已经完成。
+
 kernel 不进入面向用户态 SYSTEM roots 的 `BootRootMaterializer`，否则 HiveBase 与 SoS 会同时
 声称拥有同一 backing。HiveBase 保存唯一 `KernelBootstrapReceipt` 和 live boot execution record；
 SoS 从 exact source 重算 kernel plan/image digest，并把二者纳入 `BootGenerationBlueprint`、

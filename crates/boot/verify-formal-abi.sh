@@ -10,9 +10,12 @@ set -eu
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
 REPO_ROOT=$(CDPATH= cd -- "$SCRIPT_DIR/../.." && pwd)
 TOOLCHAIN=${SCRIPTOS_RUST_TOOLCHAIN:-stable}
+FORMAL_KERNEL_TOOLCHAIN=${SCRIPTOS_FORMAL_KERNEL_TOOLCHAIN:-nightly-2026-07-20}
 TARGET=riscv64gc-unknown-none-elf
 KERNEL_ELF="$REPO_ROOT/target/$TARGET/release/sos-kernel"
 FORMAL_BOOT_ELF="$REPO_ROOT/target/$TARGET/release/boot-formal-c3"
+FORMAL_KERNEL_TARGET=targets/scriptos-kernel-rv64.json
+FORMAL_KERNEL_ELF="$REPO_ROOT/target/scriptos-kernel-rv64/release/sos-kernel-formal-c3"
 
 if ! command -v rustup >/dev/null 2>&1; then
     echo "formal ABI verification requires rustup" >&2
@@ -46,10 +49,47 @@ find_nm() {
     return 1
 }
 
+find_readelf() {
+    for candidate in \
+        "${SCRIPTOS_LLVM_READELF:-}" \
+        /opt/homebrew/opt/llvm/bin/llvm-readelf \
+        llvm-readelf \
+        riscv64-elf-readelf
+    do
+        [ -n "$candidate" ] || continue
+        if command -v "$candidate" >/dev/null 2>&1; then
+            command -v "$candidate"
+            return 0
+        fi
+        if [ -x "$candidate" ]; then
+            printf '%s\n' "$candidate"
+            return 0
+        fi
+    done
+    return 1
+}
+
 NM_BIN=$(find_nm) || {
     echo "formal ABI verification requires llvm-nm or riscv64-elf-nm" >&2
     exit 2
 }
+READELF_BIN=$(find_readelf) || {
+    echo "formal kernel verification requires llvm-readelf or riscv64-elf-readelf" >&2
+    exit 2
+}
+
+FORMAL_RUSTC_BIN=$(rustup which rustc --toolchain "$FORMAL_KERNEL_TOOLCHAIN") || {
+    echo "formal kernel verification requires $FORMAL_KERNEL_TOOLCHAIN" >&2
+    exit 2
+}
+FORMAL_CARGO_BIN=$(rustup which cargo --toolchain "$FORMAL_KERNEL_TOOLCHAIN") || {
+    echo "formal kernel verification requires cargo from $FORMAL_KERNEL_TOOLCHAIN" >&2
+    exit 2
+}
+if ! rustup component list --toolchain "$FORMAL_KERNEL_TOOLCHAIN" | rg -q '^rust-src .*installed'; then
+    echo "formal kernel verification requires rust-src for $FORMAL_KERNEL_TOOLCHAIN" >&2
+    exit 2
+fi
 
 cd "$REPO_ROOT"
 
@@ -84,10 +124,77 @@ env \
     "$CARGO_BIN" build -p boot --release --target "$TARGET" \
     --features formal-c3 --bin boot-formal-c3
 
+# The formal SoS is a distinct zero-based ET_DYN built with a PIC core/sysroot. Falling back to
+# the precompiled none-elf core would reintroduce R_RISCV_64 and is therefore forbidden.
+env \
+    RUSTC="$FORMAL_RUSTC_BIN" \
+    RUSTFLAGS="-Zunstable-options -C panic=immediate-abort \
+        -C link-arg=-pie -C link-arg=--no-dynamic-linker \
+        -C link-arg=-z -C link-arg=rodynamic -C link-arg=--build-id=none \
+        -C link-arg=-Tcrates/sos-kernel/formal-linker.ld" \
+    "$FORMAL_CARGO_BIN" build \
+    -Z json-target-spec \
+    -Z build-std=core,compiler_builtins \
+    -Z build-std-features=compiler-builtins-mem \
+    -p sos-kernel --release --target "$FORMAL_KERNEL_TARGET" \
+    --features formal-c3 --bin sos-kernel-formal-c3
+
 if [ ! -f "$FORMAL_BOOT_ELF" ]; then
     echo "formal C3 boot ELF missing after build: $FORMAL_BOOT_ELF" >&2
     exit 1
 fi
+
+if [ ! -f "$FORMAL_KERNEL_ELF" ]; then
+    echo "formal SoS kernel ELF missing after build: $FORMAL_KERNEL_ELF" >&2
+    exit 1
+fi
+FORMAL_KERNEL_HEADER=$($READELF_BIN -h "$FORMAL_KERNEL_ELF")
+printf '%s\n' "$FORMAL_KERNEL_HEADER" | rg -q 'Type:[[:space:]]+DYN'
+printf '%s\n' "$FORMAL_KERNEL_HEADER" | rg -q 'Machine:[[:space:]]+RISC-V'
+printf '%s\n' "$FORMAL_KERNEL_HEADER" | rg -q 'Entry point address:[[:space:]]+0x0'
+printf '%s\n' "$FORMAL_KERNEL_HEADER" | rg -q 'Flags:[[:space:]]+0x1, RVC'
+if ! "$READELF_BIN" -r "$FORMAL_KERNEL_ELF" | rg -q 'There are no relocations'; then
+    echo "formal SoS kernel ELF retains a runtime relocation" >&2
+    exit 1
+fi
+if "$READELF_BIN" -l "$FORMAL_KERNEL_ELF" | rg -q 'INTERP|LOAD.*RWE'; then
+    echo "formal SoS kernel ELF has an interpreter or W+X load segment" >&2
+    exit 1
+fi
+FORMAL_KERNEL_NM=$($NM_BIN -a "$FORMAL_KERNEL_ELF")
+printf '%s\n' "$FORMAL_KERNEL_NM" | rg -q '^0000000000000000 [tT] _start$'
+printf '%s\n' "$FORMAL_KERNEL_NM" | rg -q ' [bB] FORMAL_BOOTSTRAP_ROOT_FACT$'
+printf '%s\n' "$FORMAL_KERNEL_NM" | \
+    rg -q '^0000000000010000 [aA] SOS_BOOTSTRAP_MIN_STACK_BYTES$'
+if printf '%s\n' "$FORMAL_KERNEL_NM" | rg -q \
+    'copy_image|p1_start|p2_start|scenario|run_rotation|read_boot_mode|GuestContext'
+then
+    echo "formal SoS kernel ELF retains a legacy kernel/runtime symbol" >&2
+    exit 1
+fi
+
+KERNEL_ARTIFACT_DIR=$(mktemp -d "${TMPDIR:-/tmp}/scriptos-kernel-artifact.XXXXXX")
+cleanup_kernel_artifact() {
+    case "$KERNEL_ARTIFACT_DIR" in
+        "${TMPDIR:-/tmp}"/scriptos-kernel-artifact.*)
+            rm -rf -- "$KERNEL_ARTIFACT_DIR"
+            ;;
+        *)
+            echo "refusing to clean unexpected artifact path: $KERNEL_ARTIFACT_DIR" >&2
+            ;;
+    esac
+}
+trap cleanup_kernel_artifact EXIT HUP INT TERM
+env RUSTC="$RUSTC_BIN" "$CARGO_BIN" run -p packaging --release \
+    --bin build-kernel-artifact -- \
+    --elf "$FORMAL_KERNEL_ELF" \
+    --plan "$KERNEL_ARTIFACT_DIR/kernel.plan" \
+    --image "$KERNEL_ARTIFACT_DIR/kernel.image" \
+    --kernel-image-object 5 \
+    --stack-bytes 65536 \
+    --page-table-bytes 262144
+test -s "$KERNEL_ARTIFACT_DIR/kernel.plan"
+test -s "$KERNEL_ARTIFACT_DIR/kernel.image"
 if "$NM_BIN" "$FORMAL_BOOT_ELF" | rg -n \
     'scenario|run_rotation|read_boot_mode|mode_normal|mode_clean|start_with_dtb'
 then
@@ -130,9 +237,11 @@ rustfmt --edition 2021 --check \
     crates/boot/src/bin/formal-c3.rs \
     crates/packaging/src/lib.rs \
     crates/packaging/src/boot_bundle.rs \
+    crates/packaging/src/kernel_elf.rs \
     crates/packaging/src/kernel_bootstrap.rs \
     crates/packaging/src/raw_image.rs \
     crates/packaging/src/bin/build-c3-raw-image.rs \
+    crates/packaging/src/bin/build-kernel-artifact.rs \
     crates/shared/src/machine_generation.rs \
     crates/shared/src/boot_kernel.rs \
     crates/hivebase/src/formal_trap.rs \
@@ -148,6 +257,7 @@ rustfmt --edition 2021 --check \
     crates/security/src/lib.rs \
     crates/sos-kernel/src/boot_layout.rs \
     crates/sos-kernel/src/formal_bootstrap.rs \
+    crates/sos-kernel/src/bin/formal-c3.rs \
     crates/sos-kernel/src/lib.rs \
     crates/sos-kernel/src/capability.rs \
     crates/sos-kernel/src/lifecycle.rs \

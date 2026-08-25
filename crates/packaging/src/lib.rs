@@ -5,6 +5,7 @@
 
 pub mod boot_bundle;
 pub mod kernel_bootstrap;
+pub mod kernel_elf;
 #[path = "../../../machines/qemu-virt-m1-c3.rs"]
 pub mod qemu_virt_m1_c3;
 pub mod raw_image;
@@ -25,5 +26,12 @@ mod tests {
         assert_eq!(manifest.trusted_keys().len(), 1);
         assert_eq!(manifest.control_pages(), qemu_virt_m1_c3::CONTROL_PAGES);
         assert_eq!(manifest.slots(), qemu_virt_m1_c3::BOOT_SLOTS);
+        assert_eq!(
+            qemu_virt_m1_c3::kernel_bootstrap_policy(),
+            (
+                manifest.policy_digest(),
+                manifest.kernel_bootstrap_profile()
+            )
+        );
     }
 }

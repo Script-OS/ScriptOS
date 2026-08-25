@@ -59,8 +59,10 @@ workspace仍只是不可见的启动域，A/B仍只表示protected boot slots或
 4. host测试拒绝零/未对齐/重复group base、错误revision、未知feature和非零extension；
 5. final ELF/QEMU测试证明错误entry image不能到达private BindGeneration。
 
-当前shared/HiveBase producer和SoS authority-free consumer mechanism均已完成：consumer从
+当前shared/HiveBase producer、SoS authority-free consumer mechanism及独立formal SoS ELF入口均已完成：consumer从
 digest-verified `SourcePresented`重算bundle/object/kernel binding，验证machine-policy digest、
-PC/SP/VS CSR/placement/guard与精确arena容量，再在HiveBase-owned zero arena中建立U=0、W^X的
-identity bootstrap root；source/control branch不会进入普通AddressSpace。formal ELF entry、`vsatp`
-CSR提交与QEMU端到端证据仍是后续项目。
+PC/SP/全部v1 entry寄存器、`satp/sstatus/sie/stvec/sscratch`、placement/guard与精确arena容量，再在
+HiveBase-owned zero arena中建立U=0、W^X的identity bootstrap root。formal ELF由PIC custom target
+与重建sysroot生成zero-based ET_DYN，离线builder已证明零relocation并生成page template/plan；入口
+以release fence和`sfence.vma`一次提交`vsatp`，随后发布exact root fact。source/control branch不会
+进入普通AddressSpace。`BindGeneration`、完整BootServiceSet启动与QEMU端到端证据仍是后续项目。

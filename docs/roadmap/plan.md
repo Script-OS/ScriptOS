@@ -1209,8 +1209,16 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   `SourcePresented`重算bundle/object/kernel binding并核对PC/SP、Bare/interrupt/trap CSR、三组base、
   window/alignment/guard、source/control与exact table capacity，随后才允许在HiveBase-owned全零arena
   建立4KiB、U=0、W^X的identity bootstrap root。失败时`vsatp`仍为Bare；普通AddressSpace不继承
-  private branch。packaging同时新增canonical kernel-plan writer纯机制。尚缺formal kernel ELF entry
-  对该consumer的实际调用、release-fence/`sfence.vma`/CSR提交与QEMU证据，故不能宣称root已发布。
+  private branch。packaging同时新增canonical kernel-plan writer纯机制。该机制切片当时尚未包含
+  formal ELF调用与CSR提交；完成状态由下一条进展取代。
+- **Progress（2026-08-25，formal SoS ET_DYN/root publication）**：新增RV64IMAC integer-lp64 PIC
+  custom target；formal gate固定以带rust-src的nightly重建`core/compiler_builtins`，标准none-elf
+  预编译sysroot产生绝对重定位时直接失败，不回退固定地址。独立`_start`在修改前核验zero-register
+  契约，复制first PC/SP与VS CSR，调用D126 consumer，完整PTE后经release fence/`sfence.vma`一次
+  写`vsatp`，并以publish-marker-last登记root/table/kernel-binding fact。canonical offline ELF
+  builder已把真实ET_DYN转换为page template与canonical plan，且ELF/输出均零runtime relocation、
+  无import/W+X/page alias。当前停在root fact，未发`BindGeneration`，下一项目仍是BootServiceSet
+  语义闭包与private handoff，而非QEMU成功声明。
 - **Progress（2026-08-25，kernel schema/SoS binding slice）**：`shared::boot_bundle` 已把 v1
   object set 原位收紧为全局 exact 一份 kind 5 `KernelBootstrapPlan` 与 kind 6
   `KernelImageBytes`，旧 object floor、缺失或重复 pair 全部失败；`shared::boot_kernel` 已实现

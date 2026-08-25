@@ -12,6 +12,15 @@
 G-stage 和 stack/guard 物化。ELF 只是离线 builder 输入；入口不执行 relocation、symbol lookup、
 依赖搜索、镜像复制或固定链接地址修补。
 
+formal kernel 的权威构建输入为`targets/scriptos-kernel-rv64.json`：RV64IMAC、integer `lp64`、
+medium code model、PIC。当前可复算门固定使用`nightly-2026-07-20 + rust-src`，通过`build-std`
+重新构建PIC `core/compiler_builtins`并使用`panic=immediate-abort`。标准
+`riscv64gc-unknown-none-elf`预编译`core`含绝对`R_RISCV_64`，即使本仓库crate加
+`relocation-model=pic`也不能变成合规输入，因此不得以固定地址`ET_EXEC`、运行期relocation或
+跳过sysroot重建作为fallback。
+该ELF以global absolute `SOS_BOOTSTRAP_MIN_STACK_BYTES`声明启动路径最小stack，offline builder只可
+选择不小于它的实际mapping；symbol不进入最终page template或运行时ABI。
+
 旧 `crates/sos-kernel` QEMU loader 工件不是本 ABI 的另一个 revision。它只作为 C7 前冻结的 Git
 回归资产存在，不能与本入口共享 release image、trap route、dispatcher 或运行期选择器。
 
@@ -27,7 +36,8 @@ HiveBase 只允许 unique decision hart 从一份 live `KernelBootstrapExecution
 | `sp` | 位于 `BootstrapStack` 可映射区，16-byte aligned；双 guard 在 G-stage 不可达 |
 | `vsatp` | Bare (`MODE=0`) |
 | `hgatp` | 指向本次 boot workspace 的完整 Sv39x4 root；VMID/root generation 与 execution record 全等 |
-| `vsstatus` | `SIE=0`，先前 privilege/interrupt 状态不得泄漏 |
+| `vsstatus` | v1 exact `0`：`SIE=0`、FP/vector Off，先前 privilege 状态不得泄漏 |
+| `vsie` | v1 exact `0`；kernel 安装 trap state 前不存在已启用 VS interrupt |
 | `vstvec`/`vsscratch` | `0`；kernel 在允许 VS interrupt/exception 前自行安装 |
 | `a0` | nonzero virtual hart identity；必须等于 execution record 的 decision-vhart |
 | `a1` | kernel image placement-group base GPA |
@@ -78,6 +88,14 @@ formal entry 只能从 plan 中唯一 `BootstrapPageTables` arena 建立第一�
 `BootstrapPageTables` 是有界的一次性 arena，不是第二个页表 allocator。kernel 必须把实际使用页、
 root identity 与 seal digest登记进 bootstrap execution fact；未使用页保持清零，普通 runtime
 页表随后只能从 D121/正式内存机制取得 backing。
+
+formal ELF的`_start`先在修改前拒绝所有本应为零的整数寄存器，再把raw `a0..a7`、first PC/SP与
+`satp/sstatus/sie/stvec/sscratch`一次复制进kernel-stack内部snapshot。该snapshot只是Rust调用边界，
+不在线上传输、不占用future extension，也不能替代D126入口寄存器。PTE root提交后，kernel把exact
+root、实际table页数、arena/table digest、三组base与kernel binding写入专属kernel-private fact，最后
+经硬件`fence rw,rw`单写publish marker；entry还必须以signed plan证明整个fact slot位于
+`PrivateImage/ZeroedPrivate`，不能只信任linker产生的地址；v1 reserved word非零同样失败。
+此fact不是capability。当前formal ELF在这里停止，尚未发出`BindGeneration`。
 
 三组machine windows必须来自D125同一`MachineGenerationManifest`并进入machine-policy digest；
 HiveBase与SoS各自手抄窗口即为构建漂移。consumer必须在任何PTE写入前完成全部外部输入与精确页表

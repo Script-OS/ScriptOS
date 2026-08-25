@@ -162,6 +162,18 @@ SoS kernel 的构建输入可以是 ScriptOS Native ELF，但进入 slot 的只�
 relocation、symbol lookup 与依赖搜索的 position-independent page template。HiveBase 不解析
 ELF；builder 必须证明所有 source-bearing mapping 在任意获准 group base 下仍保持正确相对引用。
 
+当前canonical offline builder只接受ELF64 little-endian、RISC-V integer `lp64`、zero-based
+`ET_DYN`，entry必须落在唯一RX load segment；拒绝`ET_EXEC`、imports、任意section/dynamic
+relocation、未知ELF flags、W+X、非R load、非power-of-two/page alignment、file/memory越界以及
+page-normalized segment overlap。每个`PT_LOAD`归一化成完整4KiB页：R/RX成为`SealedImage`，
+有file bytes的RW成为`PrivateImage`并规范化BSS/tail为零，纯RW NOBITS成为`ZeroedPrivate`；source
+records按mapping顺序无缝打包。stack与page-table arena由显式builder policy追加，不能从ELF猜测。
+ELF必须以唯一global absolute `SOS_BOOTSTRAP_MIN_STACK_BYTES`声明page-aligned nonzero最小stack；
+builder policy只能选择不小于该值的实际stack，不能把调用方偏好覆盖为更小值。该symbol只供离线
+producer消费，不进入page template、bootstrap ABI或运行时symbol lookup。
+builder输出后立即以shared decoder交叉验证plan/image长度，CLI用create-new写两个结果，第二个写入
+失败时撤回第一个，禁止静默覆盖已有artifact。
+
 header 为 128 bytes，随后紧接 `mapping_count` 个 64-byte records；object 长度必须恰为
 `128 + count*64`：
 
