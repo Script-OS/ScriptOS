@@ -442,23 +442,33 @@ impl FrameLedger {
         None
     }
 
-    /// Release exactly a previously claimed boot run.  Every frame must match the exact typed
-    /// owner; a wrong start, count, epoch, purpose, reservation or quarantine leaves the ledger
-    /// unchanged.
-    pub(crate) fn release_boot_extent(&mut self, lease: &BootFrameLease) -> bool {
+    /// Check one complete boot run without mutation; partial or differently typed ownership never
+    /// passes this preflight.
+    pub(crate) fn owns_boot_extent(&self, lease: &BootFrameLease) -> bool {
         let range = lease.extent;
         let Some((start, end)) = self.exact_extent_indices(range) else {
             return false;
         };
-        if self.frames[start..end].iter().any(|frame| {
+        self.frames[start..end].iter().all(|frame| {
             frame.owner
-                != (FrameOwner::Boot {
+                == (FrameOwner::Boot {
                     lease: lease.id,
                     extent: range,
                 })
-        }) {
+        })
+    }
+
+    /// Release exactly a previously claimed boot run. Every frame must match the exact typed
+    /// owner; a wrong start, count, epoch, purpose, reservation or quarantine leaves the ledger
+    /// unchanged.
+    pub(crate) fn release_boot_extent(&mut self, lease: &BootFrameLease) -> bool {
+        if !self.owns_boot_extent(lease) {
             return false;
         }
+        let range = lease.extent;
+        let (start, end) = self
+            .exact_extent_indices(range)
+            .expect("owns_boot_extent validated the exact interval");
         for frame in &mut self.frames[start..end] {
             frame.owner = FrameOwner::Free;
         }
@@ -671,7 +681,9 @@ mod tests {
             .claim_boot_extent(1, BootFrameLeasePurpose::Queue, 11)
             .is_none());
         assert_eq!(ledger.stats().allocated, 3);
+        assert!(ledger.owns_boot_extent(&lease));
         assert!(ledger.release_boot_extent(&lease));
+        assert!(!ledger.owns_boot_extent(&lease));
         assert_eq!(ledger.stats().allocated, 0);
         assert!(ledger.is_free(range.start));
     }

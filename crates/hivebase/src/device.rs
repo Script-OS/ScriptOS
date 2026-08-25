@@ -164,6 +164,7 @@ enum PhysicalOwner {
     BootstrapOwned(BootstrapOwnerBinding),
     BootstrapQuiescing(BootstrapOwnerBinding),
     Quiesced(BootstrapQuiescedBinding),
+    BootstrapSourceClosed(BootstrapQuiescedBinding),
     BootstrapQuarantined(BootstrapOwnerBinding),
     DriverLeased(DeviceLeaseId),
 }
@@ -266,6 +267,12 @@ struct BootstrapQuiesceTransition {
 #[derive(Debug)]
 #[must_use = "a preflighted quiesce commit must close queue backing or quarantine"]
 struct PreparedBootstrapQuiesced {
+    binding: BootstrapQuiescedBinding,
+}
+
+#[derive(Debug)]
+#[must_use = "a preflighted source closure must commit after the source borrow closes"]
+pub(crate) struct PreparedBootstrapSourceClosed {
     binding: BootstrapQuiescedBinding,
 }
 
@@ -1537,6 +1544,34 @@ impl<const DEVICES: usize, const LEASES: usize> PhysicalDeviceAuthority<DEVICES,
         BootstrapQuiescedReceipt { binding }
     }
 
+    fn preflight_bootstrap_source_closed(
+        &self,
+        receipt: &BootstrapQuiescedReceipt,
+    ) -> Result<PreparedBootstrapSourceClosed, DeviceAuthorityError> {
+        let binding = receipt.binding;
+        let slot = self.locate_device(binding.owner.physical_device)?;
+        let record = self.device_record(slot)?;
+        if !matches!(record.owner, PhysicalOwner::Quiesced(found) if found == binding) {
+            return Err(DeviceAuthorityError::WrongState);
+        }
+        Ok(PreparedBootstrapSourceClosed { binding })
+    }
+
+    fn commit_bootstrap_source_closed(&mut self, prepared: PreparedBootstrapSourceClosed) {
+        let binding = prepared.binding;
+        let slot = self
+            .locate_device(binding.owner.physical_device)
+            .expect("source-close preflight fixed the exact physical-device generation");
+        let record = self
+            .device_record_mut(slot)
+            .expect("source-close preflight fixed the live physical-device slot");
+        assert!(
+            matches!(record.owner, PhysicalOwner::Quiesced(found) if found == binding),
+            "no authority mutation may interleave source-close preflight/commit"
+        );
+        record.owner = PhysicalOwner::BootstrapSourceClosed(binding);
+    }
+
     fn quarantine_live_bootstrap(
         &mut self,
         binding: BootstrapOwnerBinding,
@@ -1601,7 +1636,10 @@ impl<const DEVICES: usize, const LEASES: usize> PhysicalDeviceAuthority<DEVICES,
                 }
                 _ => Err(DeviceAuthorityError::AlreadyLeased),
             };
-        } else if !matches!(record.owner, PhysicalOwner::Unleased) {
+        } else if !matches!(
+            record.owner,
+            PhysicalOwner::Unleased | PhysicalOwner::BootstrapSourceClosed(_)
+        ) {
             return Err(DeviceAuthorityError::AlreadyLeased);
         }
         if operation.raw() <= record.last_operation {
@@ -2202,6 +2240,18 @@ fn quarantine_live_bootstrap_owner(
         .map_err(device_boot_error)
 }
 
+pub(crate) fn preflight_bootstrap_source_closed(
+    receipt: &BootstrapQuiescedReceipt,
+) -> Result<PreparedBootstrapSourceClosed, DeviceAuthorityError> {
+    authority_mut()?.preflight_bootstrap_source_closed(receipt)
+}
+
+pub(crate) fn commit_bootstrap_source_closed(prepared: PreparedBootstrapSourceClosed) {
+    authority_mut()
+        .expect("source-close preflight fixed decision-hart device authority")
+        .commit_bootstrap_source_closed(prepared);
+}
+
 fn device_boot_error(error: DeviceAuthorityError) -> BootBlockTransportError {
     match error {
         DeviceAuthorityError::AlreadyLeased | DeviceAuthorityError::WrongState => {
@@ -2632,11 +2682,25 @@ mod tests {
                 .unwrap_err(),
             DeviceAuthorityError::AlreadyLeased
         );
+        let source_closed = authority
+            .preflight_bootstrap_source_closed(&receipt)
+            .unwrap();
+        authority.commit_bootstrap_source_closed(source_closed);
+        let driver = match authority
+            .prepare_lease(device, workspace(), 1, operation(1))
+            .unwrap()
+        {
+            PrepareLeaseOutcome::Prepared(driver) => driver,
+            PrepareLeaseOutcome::AlreadyCommitted(_) => panic!("unexpected committed lease"),
+        };
+        authority.abort_lease(driver).unwrap();
         assert_eq!(
             authority
                 .prepare_bootstrap_by_digest([3; 32], 10)
-                .unwrap_err(),
-            DeviceAuthorityError::AlreadyLeased
+                .unwrap()
+                .binding
+                .bootstrap_epoch,
+            2
         );
     }
 

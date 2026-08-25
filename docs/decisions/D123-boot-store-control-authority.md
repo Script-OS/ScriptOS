@@ -95,7 +95,10 @@ anti-rollback。slot Ed25519 签名仍只证明 bundle 完整性；没有 platfo
    也不得提前生成`BootBundleAuthenticityReceipt`。再选择唯一identity、保留exact selected source、
    提交InFlight，最后读取并验证payload的exact length、digest与inner sequence，生成
    `VerifiedBootSlot`；source seal/lease必须消费该payload-verified事实，未认证disk length不得直接
-   驱动HPA allocation；
+   驱动HPA allocation。seal同时move exact D124 source reservation与physical quiesce receipt，
+   从类型上永久删除mutable source view；source closure在调用SoS前联合预检backing owner与device
+   `Quiesced(source-open)`，exact-idempotent回执成功后才以不可失败本地提交释放scrubbed backing并
+   推进`Quiesced(source-closed)`；
 5. 接 SoS source-release/rollback private gateway与 inventory `Discovered -> Bound -> Frozen`；
 6. C3 test BootGeneration 从 raw slot 启动，随后删除 QEMU loader/root bytes 权威。
 

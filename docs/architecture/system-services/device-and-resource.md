@@ -94,8 +94,10 @@ PhysicalDevice authority 必须在第一次 status write前把 owner从 `Unlease
 `BootstrapPrepared`；成功 negotiation/queue activation才进入 `BootstrapOwned`。这两个状态及
 任何 reset不确定形成的 `BootstrapQuarantined` 都必须使普通 driver lease/remove返回 busy。
 adapter对象被 drop或 inventory Frozen都不能隐式清 owner；只有 exact reset/request/DMA closure
-回执才能进入 `Quiesced`。`Quiesced`本身仍不放行通用`prepare_lease`：还必须消费D123 exact
-source-closure事实，经专用handoff推进正式driver，防止绕过仍被SoS借用的启动源。
+回执才能进入 `Quiesced(source-open)`。该状态仍不放行通用`prepare_lease`：D123 seal必须move
+quiesce receipt与exact source reservation；source closure在调用SoS前联合预检backing/device，
+成功后以不可失败本地提交推进`Quiesced(source-closed)`。只有source-closed状态可进入普通driver
+lease，防止绕过仍被SoS借用的启动源。
 transport-local adapter意外Drop必须把 exact owner推进为`BootstrapQuarantined`；其中的
 best-effort reset只能减少继续DMA的风险，不能释放queue/source reservation或充当closure receipt。
 旧`abort_unissued`已删除，不作为Idle快捷路径保留。正式`BootstrapQuiescing` transaction先在唯一

@@ -191,6 +191,13 @@ pub(crate) fn release_boot_extent(lease: &BootFrameLease) -> bool {
     unsafe { &mut *POOL.0.get() }.release_boot_extent(lease)
 }
 
+/// Preflight an exact boot backing without mutation. The decision-hart caller may use this to
+/// freeze an infallible local release after an external source-closure acknowledgement.
+pub(crate) fn owns_boot_extent(lease: &BootFrameLease) -> bool {
+    // SAFETY: boot reservation and legacy allocation decisions are serialized on the init hart.
+    unsafe { &*POOL.0.get() }.owns_boot_extent(lease)
+}
+
 /// Permanently retain an exact backing when reset/DMA closure is uncertain. Quarantine is an
 /// accounting transition, not a release receipt.
 pub(crate) fn quarantine_boot_extent(lease: &BootFrameLease) -> bool {

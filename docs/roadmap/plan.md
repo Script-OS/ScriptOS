@@ -966,8 +966,8 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   的 source closure authority。v1 固定一 attempt 一 lease 且
   `source_lease_epoch = boot_attempt`。host authority fixture、shared corruption tests 与 HiveBase
   RISC-V/no_std cross check 已通过。真实 DTB resource digest producer与boot-reserved queue backing
-  已接线；selected-source reservation目前仍只是独立内存机制，尚未由authenticated slot selection
-  移入D123 source lease。policy-bounded reader、queue/DMA quiesce、SoS private gateway 与 inventory
+  已接线；selected-source reservation现已由下述seal/closure切片移入D123 source lease，但
+  policy-bounded reader仍未生产接线。SoS private gateway 与 inventory
   Bound/Frozen仍未接线，因此这里仍只是production-shaped mechanism，不是raw production boot。
 - **Decision（2026-08-25，D124 modern boot transport）**：production boot block adapter只接受
   VirtIO MMIO `Version == 2`，不实现 Version=1/fallback/双 dispatcher。设备必须提供
@@ -1001,9 +1001,9 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   unexpected Drop始终保留并推进exact physical owner到`BootstrapQuarantined`，best-effort reset
   不再被解释成closure receipt。
   polling/IRQ仍是同一`poll_completion`之上的策略，不形成双状态机。isolated host对抗fixture
-  10/10与HiveBase RISC-V/no_std check通过。queue producer现已由下述reservation authority接线；仍缺
-  D123 policy-bounded LBA adapter、request-aware `BootstrapQuiescing -> Quiesced` exact receipt、
-  source seal、driver handoff与private gateway；这些闭合前不得触发raw boot I/O。
+  10/10与HiveBase RISC-V/no_std check通过。queue producer、quiesce、source seal与driver handoff
+  已由下述切片接线；仍缺D123 policy-bounded LBA adapter与private gateway，这些闭合前不得触发
+  raw boot I/O。
 - **Decision（2026-08-25，D124 boot-reserved memory authority）**：D121 `FrameLedger`保持唯一
   HPA容量真值；其上新增的boot reservation层只管理typed lifecycle，不形成第二allocator。
   exact 8KiB queue view内部独占一个2MiB backing extent，未暴露尾部保持HiveBase-private；selected
@@ -1021,9 +1021,8 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   caller不能用地址、range或epoch重新拼出release authority，legacy free/mark路径也不能释放boot或
   quarantined owner。production queue构造器只接受`BootQueueReservation`，raw pointer构造器仅存在于
   `cfg(test)`；queue关闭失败返回独立`BootMemoryQuarantined`，device authority据此保持physical owner
-  `BootstrapQuarantined`而不回到`Unleased`。source已有独立slot/epoch、exact byte view、extent-rounded
-  backing与scrub/release机制，但尚未接入authenticated slot header、D123 lease/seal或真实reader，
-  因而不能计作source production closure。ledger 9/9、transport 10/10、HiveBase RISC-V/no_std、formal
+  `BootstrapQuarantined`而不回到`Unleased`。source的独立slot/epoch、exact byte view、extent-rounded
+  backing已由下述切片接入D123 seal/closure；真实reader仍未接线。ledger 9/9、transport 10/10、HiveBase RISC-V/no_std、formal
   ABI/ELF与architecture-debt gates均通过，`raw_hpa_gpa`保持610/610。
 - **Progress（2026-08-25，D123 staged slot authentication）**：已删除选择前同时接收header+整包的
   `authenticate_slot`路径。shared机制现在分为`authenticate_boot_slot_header`与
@@ -1034,8 +1033,8 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   随后才生成`VerifiedBootSlot`/authenticity receipt。`BootSourceBufferSeal`与source lease mint现在要求
   该payload-verified事实，不能由仅含header identity的对象伪造；authenticated header另绑定exact
   machine policy digest与本次`BootBlockResourceFact`，不能跨policy/device authority重放。shared
-  boot-auth 39/39、boot-store authority 9/9与HiveBase cross check通过。真实policy-bound reader、
-  source token move与seal仍未接线；本机制本身不宣称raw I/O已接线。
+  boot-auth 39/39、boot-store authority 9/9与HiveBase cross check通过。source token move与seal已由
+  下述切片接线；policy-bound reader仍未完成，本机制本身不宣称raw I/O已接线。
 - **Progress（2026-08-25，D124 request-aware quiesce）**：已删除Idle-only
   `abort_unissued`路径并实现唯一`BootstrapOwned -> BootstrapQuiescing -> Quiesced`事务。physical
   owner先进入Quiescing，transport随后禁止新submit；Pending/Completed工作仍只能按原request id
@@ -1044,9 +1043,21 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   close，回执联合核对physical device、resource revision/digest、queue reservation epoch与last
   retired request id。具体线性化点为“仍持有backing的transport proposal -> physical owner exact
   preflight/frozen commit token -> queue scrub/release -> 不可失败owner commit”，避免先释放backing后
-  owner核对失败而无法联合quarantine；错配与未知interrupt bit均fail-closed。`Quiesced`仍阻断通用driver
-  `prepare_lease`，下一切片必须以D123 source-closure事实建立专用handoff，不能用transport回执绕过
-  source borrow。isolated transport 12/12、device owner 4/4与HiveBase RISC-V/no_std check通过。
+  owner核对失败而无法联合quarantine；错配与未知interrupt bit均fail-closed。`Quiesced(source-open)`
+  阻断通用driver，D123 source-closure专用handoff已由下述切片接线。isolated transport 12/12、
+  device owner 4/4与HiveBase RISC-V/no_std check通过。
+- **Progress（2026-08-25，D123/D124 sealed source ownership）**：`BootSourceBufferSeal`不再接受
+  caller-supplied resource digest或无backing的生产形态；唯一constructor消费payload-verified slot、
+  move-only `BootSourceReservation`与exact `BootstrapQuiescedReceipt`，核对bundle length后把source
+  `Prepared -> Sealed`，mutable view永久消失，source lease实际持有extent owner。materialized与
+  rollback closure均先联合预检FrameLedger exact boot extent和physical
+  `Quiesced(source-open)`，之后才调用SoS exact-idempotent reclaimer；成功后的scrub/release和
+  `Quiesced(source-closed)`提交不可失败，失败前不释放任一authority。通用driver lease只接受
+  `Unleased | BootstrapSourceClosed`，因此source-open不能抢先handoff，source-closed后无需兼容旁路。
+  Prepared source意外Drop可scrub/release；Sealed/Leased source意外Drop只quarantine，不能把对象销毁
+  冒充SoS borrow closure。
+  frame ledger 9/9、boot-store 9/9与HiveBase RISC-V/no_std check通过；真实policy-bound reader仍是
+  下一切片，未接线前不宣称raw production boot。
 - **Progress（2026-08-24，root-plan pre-schema audit）**：持久 root 子格式落盘前发现并
   收口两个实现阻塞：BootServiceSet root 的执行主体必须是 typed
   `BootRoot(local BootGenerationId, RootRoleId)`，不能借保留 UserId；PM/MM 的初始 seal

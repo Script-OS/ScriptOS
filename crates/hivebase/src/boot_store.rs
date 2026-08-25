@@ -7,6 +7,11 @@
 #![allow(dead_code)]
 
 use crate::boot_block::BootBlockResourceFact;
+use crate::boot_reservation::{BootSourceReservation, PreparedBootSourceClose};
+use crate::device::{
+    commit_bootstrap_source_closed, preflight_bootstrap_source_closed, BootstrapQuiescedReceipt,
+    PreparedBootstrapSourceClosed,
+};
 use shared::boot_bundle::{
     BootBundleAuthenticityReceipt, BootBundleSourceLeaseReceipt, BootBundleSourceReleaseReceipt,
     BootBundleSourceRollbackReceipt, MAX_BOOT_BUNDLE_BYTES,
@@ -657,22 +662,140 @@ fn authenticated_payloads_alias(authenticated: [Option<AuthenticatedBootSlot>; 2
 #[must_use = "a sealed boot source must be leased or explicitly reclaimed"]
 pub struct BootSourceBufferSeal {
     resource_digest: [u8; 32],
+    queue_reservation_epoch: u64,
     verified: VerifiedBootSlot,
+    backing: BootSourceBacking,
+    quiesced: BootQuiescedBacking,
+}
+
+#[derive(Debug)]
+enum BootSourceBacking {
+    Reserved(BootSourceReservation),
+    #[cfg(test)]
+    Synthetic,
+}
+
+#[derive(Debug)]
+enum BootQuiescedBacking {
+    Receipt(BootstrapQuiescedReceipt),
+    #[cfg(test)]
+    Synthetic,
+}
+
+#[derive(Debug)]
+enum PreparedBootSourceBackingClose {
+    Reserved(PreparedBootSourceClose),
+    #[cfg(test)]
+    Synthetic,
+}
+
+#[derive(Debug)]
+enum PreparedBootDeviceSourceClose {
+    Receipt(PreparedBootstrapSourceClosed),
+    #[cfg(test)]
+    Synthetic,
+}
+
+#[derive(Debug)]
+struct PreparedBootSourceClosure {
+    backing: PreparedBootSourceBackingClose,
+    device: PreparedBootDeviceSourceClose,
 }
 
 impl BootSourceBufferSeal {
-    pub(crate) const fn from_quiesced_reader(
+    pub(crate) fn from_quiesced_reader(
+        quiesced: BootstrapQuiescedReceipt,
+        verified: VerifiedBootSlot,
+        mut source: BootSourceReservation,
+    ) -> Result<
+        Self,
+        (
+            BootStoreError,
+            BootstrapQuiescedReceipt,
+            BootSourceReservation,
+        ),
+    > {
+        let resource_digest = quiesced.resource_digest();
+        if digest_is_zero(&resource_digest)
+            || verified.authenticity.boot_attempt() == 0
+            || u64::try_from(source.visible_bytes()).ok() != Some(verified.identity.bundle_bytes())
+        {
+            return Err((BootStoreError::InvalidSourceSeal, quiesced, source));
+        }
+        if source.seal().is_err() {
+            return Err((BootStoreError::SourceReclaimFailed, quiesced, source));
+        }
+        Ok(Self {
+            resource_digest,
+            queue_reservation_epoch: quiesced.queue_reservation_epoch(),
+            verified,
+            backing: BootSourceBacking::Reserved(source),
+            quiesced: BootQuiescedBacking::Receipt(quiesced),
+        })
+    }
+
+    pub(crate) fn bytes(&self) -> &[u8] {
+        match &self.backing {
+            BootSourceBacking::Reserved(source) => source.bytes(),
+            #[cfg(test)]
+            BootSourceBacking::Synthetic => &[],
+        }
+    }
+
+    fn preflight_closure(&self) -> Result<PreparedBootSourceClosure, BootStoreError> {
+        let backing = match &self.backing {
+            BootSourceBacking::Reserved(source) => source
+                .preflight_close_sealed()
+                .map(PreparedBootSourceBackingClose::Reserved)
+                .map_err(|_| BootStoreError::SourceReclaimFailed),
+            #[cfg(test)]
+            BootSourceBacking::Synthetic => Ok(PreparedBootSourceBackingClose::Synthetic),
+        }?;
+        let device = match &self.quiesced {
+            BootQuiescedBacking::Receipt(receipt) => preflight_bootstrap_source_closed(receipt)
+                .map(PreparedBootDeviceSourceClose::Receipt)
+                .map_err(|_| BootStoreError::InvalidSourceSeal),
+            #[cfg(test)]
+            BootQuiescedBacking::Synthetic => Ok(PreparedBootDeviceSourceClose::Synthetic),
+        }?;
+        Ok(PreparedBootSourceClosure { backing, device })
+    }
+
+    fn commit_closure(&mut self, prepared: PreparedBootSourceClosure) {
+        match (&mut self.backing, prepared.backing) {
+            (
+                BootSourceBacking::Reserved(source),
+                PreparedBootSourceBackingClose::Reserved(close),
+            ) => source.commit_close_sealed(close),
+            #[cfg(test)]
+            (BootSourceBacking::Synthetic, PreparedBootSourceBackingClose::Synthetic) => {}
+            #[allow(unreachable_patterns)]
+            _ => unreachable!("source backing preflight and commit variants must remain exact"),
+        }
+        match prepared.device {
+            PreparedBootDeviceSourceClose::Receipt(device) => {
+                commit_bootstrap_source_closed(device)
+            }
+            #[cfg(test)]
+            PreparedBootDeviceSourceClose::Synthetic => {}
+        }
+    }
+
+    #[cfg(test)]
+    fn from_test_quiesced_reader(
         resource_digest: [u8; 32],
         verified: VerifiedBootSlot,
     ) -> Option<Self> {
         if digest_is_zero(&resource_digest) || verified.authenticity.boot_attempt() == 0 {
-            None
-        } else {
-            Some(Self {
-                resource_digest,
-                verified,
-            })
+            return None;
         }
+        Some(Self {
+            resource_digest,
+            queue_reservation_epoch: 1,
+            verified,
+            backing: BootSourceBacking::Synthetic,
+            quiesced: BootQuiescedBacking::Synthetic,
+        })
     }
 }
 
@@ -733,6 +856,8 @@ impl BootSourceLeaseAuthority {
         let selected = committed.selected;
         let verified = source.verified;
         if source.resource_digest != self.resource_digest
+            || source.resource_digest != selected.resource.resource_digest()
+            || source.queue_reservation_epoch == 0
             || verified.authenticity.boot_attempt() != committed.state.last_boot_attempt
             || verified.identity != selected.identity
             || verified.authenticity.physical_slot_generation()
@@ -784,9 +909,9 @@ impl BootSourceLeaseAuthority {
             return Err(BootStoreError::ConflictingSourceClosure);
         }
         let BootSourceLeaseState::Leased {
-            ref source,
+            ref mut source,
             receipt: lease,
-        } = &self.state
+        } = &mut self.state
         else {
             return Err(BootStoreError::InvalidSourceSeal);
         };
@@ -799,9 +924,11 @@ impl BootSourceLeaseAuthority {
             root_set_digest,
         )
         .ok_or(BootStoreError::InvalidSourceSeal)?;
+        let closure = source.preflight_closure()?;
         reclaimer
             .release_materialized(source, boot_generation, root_set_digest)
             .map_err(|_| BootStoreError::SourceReclaimFailed)?;
+        source.commit_closure(closure);
         self.state = BootSourceLeaseState::Materialized(receipt);
         Ok(receipt)
     }
@@ -825,9 +952,9 @@ impl BootSourceLeaseAuthority {
             return Err(BootStoreError::ConflictingSourceClosure);
         }
         let BootSourceLeaseState::Leased {
-            ref source,
+            ref mut source,
             receipt: lease,
-        } = &self.state
+        } = &mut self.state
         else {
             return Err(BootStoreError::InvalidSourceSeal);
         };
@@ -840,9 +967,11 @@ impl BootSourceLeaseAuthority {
             rollback_digest,
         )
         .ok_or(BootStoreError::InvalidSourceSeal)?;
+        let closure = source.preflight_closure()?;
         reclaimer
             .release_rolled_back(source, boot_generation, rollback_digest)
             .map_err(|_| BootStoreError::SourceReclaimFailed)?;
+        source.commit_closure(closure);
         self.state = BootSourceLeaseState::RolledBack(receipt);
         Ok(receipt)
     }
@@ -1305,7 +1434,7 @@ mod tests {
             committed.selected().identity(),
             committed.state().last_boot_attempt,
         );
-        let seal = BootSourceBufferSeal::from_quiesced_reader([3; 32], verified).unwrap();
+        let seal = BootSourceBufferSeal::from_test_quiesced_reader([3; 32], verified).unwrap();
         let mut source = BootSourceLeaseAuthority::new([3; 32]).unwrap();
         let lease = source.mint(committed, seal).unwrap();
         assert_eq!(lease.source_lease_epoch(), 13);

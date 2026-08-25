@@ -34,6 +34,7 @@ enum ReservationState {
     Vacant,
     Prepared,
     Live,
+    Sealed,
     Quarantined,
 }
 
@@ -355,13 +356,23 @@ pub(crate) fn prepare_queue() -> Result<BootQueueReservation, BootReservationErr
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SourceTokenState {
     Prepared,
+    Sealed,
     Closed,
     Quarantined,
+}
+
+#[derive(Debug)]
+#[must_use = "a preflighted source close must commit after the external borrow closes"]
+pub(crate) struct PreparedBootSourceClose {
+    epoch: u64,
+    backing: Interval,
+    visible_bytes: usize,
 }
 
 /// Exact selected-source byte view. Its backing owner and epoch are independent from the queue;
 /// the later D123 seal/lease transition will move this token rather than copy its address.
 #[must_use = "a boot source reservation must be sealed, closed or quarantined"]
+#[derive(Debug)]
 pub(crate) struct BootSourceReservation {
     lease: BootFrameLease,
     backing: Interval,
@@ -381,18 +392,105 @@ impl BootSourceReservation {
 
     /// The source is zeroed before publication and remains exclusively borrowed by this token.
     pub(crate) fn bytes_mut(&mut self) -> &mut [u8] {
+        assert_eq!(
+            self.state,
+            SourceTokenState::Prepared,
+            "sealed boot source has permanently lost mutable publication"
+        );
         // SAFETY: the typed backing owner is live, exact and VU-unmapped; `&mut self` prevents a
         // second CPU writer, and the source is never entered in a VirtIO descriptor.
         unsafe { core::slice::from_raw_parts_mut(self.cpu_base.as_ptr(), self.visible_bytes) }
     }
 
-    pub(crate) fn close_unleased(&mut self) -> Result<(), BootReservationError> {
+    /// Permanently remove mutable access before the source enters D123 lease authority. The token
+    /// remains move-only and continues to own its exact backing until source closure.
+    pub(crate) fn seal(&mut self) -> Result<(), BootReservationError> {
         if self.state != SourceTokenState::Prepared {
             return Err(BootReservationError::BackingAuthorityMismatch);
         }
         let authority = authority_mut()?;
         if !authority.source.matches(
             ReservationState::Prepared,
+            self.lease.epoch(),
+            self.backing,
+            self.visible_bytes,
+        ) {
+            return Err(BootReservationError::BackingAuthorityMismatch);
+        }
+        backing_release_fence();
+        authority.source.state = ReservationState::Sealed;
+        self.state = SourceTokenState::Sealed;
+        Ok(())
+    }
+
+    pub(crate) fn bytes(&self) -> &[u8] {
+        assert_eq!(
+            self.state,
+            SourceTokenState::Sealed,
+            "only a sealed source may publish read-only bytes"
+        );
+        // SAFETY: the exact typed backing remains live and VU-unmapped. Sealed state has removed
+        // every mutable API and the source is never entered into a device descriptor.
+        unsafe { core::slice::from_raw_parts(self.cpu_base.as_ptr(), self.visible_bytes) }
+    }
+
+    pub(crate) fn close_unleased(&mut self) -> Result<(), BootReservationError> {
+        if self.state != SourceTokenState::Prepared {
+            return Err(BootReservationError::BackingAuthorityMismatch);
+        }
+        self.close(ReservationState::Prepared)
+    }
+
+    pub(crate) fn preflight_close_sealed(
+        &self,
+    ) -> Result<PreparedBootSourceClose, BootReservationError> {
+        if self.state != SourceTokenState::Sealed {
+            return Err(BootReservationError::BackingAuthorityMismatch);
+        }
+        let authority = authority_mut()?;
+        if !authority.source.matches(
+            ReservationState::Sealed,
+            self.lease.epoch(),
+            self.backing,
+            self.visible_bytes,
+        ) || !crate::frames::owns_boot_extent(&self.lease)
+        {
+            return Err(BootReservationError::BackingAuthorityMismatch);
+        }
+        Ok(PreparedBootSourceClose {
+            epoch: self.lease.epoch(),
+            backing: self.backing,
+            visible_bytes: self.visible_bytes,
+        })
+    }
+
+    pub(crate) fn commit_close_sealed(&mut self, prepared: PreparedBootSourceClose) {
+        assert_eq!(self.state, SourceTokenState::Sealed);
+        assert_eq!(prepared.epoch, self.lease.epoch());
+        assert_eq!(prepared.backing, self.backing);
+        assert_eq!(prepared.visible_bytes, self.visible_bytes);
+        let authority = authority_mut()
+            .expect("source-close preflight fixed decision-hart reservation authority");
+        assert!(authority.source.matches(
+            ReservationState::Sealed,
+            prepared.epoch,
+            prepared.backing,
+            prepared.visible_bytes,
+        ));
+        assert!(crate::frames::owns_boot_extent(&self.lease));
+        scrub_backing(self.cpu_base, self.backing);
+        assert!(
+            crate::frames::release_boot_extent(&self.lease),
+            "source-close commit is infallible after exact preflight"
+        );
+        authority.source = ReservationRecord::VACANT;
+        self.state = SourceTokenState::Closed;
+    }
+
+    fn close(&mut self, expected: ReservationState) -> Result<(), BootReservationError> {
+        let authority = authority_mut()?;
+        if !authority.source.matches(
+            expected,
             self.lease.epoch(),
             self.backing,
             self.visible_bytes,
@@ -412,12 +510,15 @@ impl BootSourceReservation {
         if self.state == SourceTokenState::Quarantined {
             return Ok(());
         }
-        if self.state != SourceTokenState::Prepared {
-            return Err(BootReservationError::BackingAuthorityMismatch);
-        }
+        let expected = match self.state {
+            SourceTokenState::Prepared => ReservationState::Prepared,
+            SourceTokenState::Sealed => ReservationState::Sealed,
+            SourceTokenState::Closed => return Err(BootReservationError::BackingAuthorityMismatch),
+            SourceTokenState::Quarantined => unreachable!(),
+        };
         let authority = authority_mut()?;
         if !authority.source.matches(
-            ReservationState::Prepared,
+            expected,
             self.lease.epoch(),
             self.backing,
             self.visible_bytes,
@@ -433,8 +534,18 @@ impl BootSourceReservation {
 
 impl Drop for BootSourceReservation {
     fn drop(&mut self) {
-        if self.state == SourceTokenState::Prepared && self.close_unleased().is_err() {
-            let _ = self.quarantine();
+        match self.state {
+            SourceTokenState::Prepared => {
+                if self.close_unleased().is_err() {
+                    let _ = self.quarantine();
+                }
+            }
+            // A sealed source may already be borrowed by SoS. Destruction is not a closure
+            // receipt, so fail closed and permanently retain the extent rather than risk reuse.
+            SourceTokenState::Sealed => {
+                let _ = self.quarantine();
+            }
+            SourceTokenState::Closed | SourceTokenState::Quarantined => {}
         }
     }
 }

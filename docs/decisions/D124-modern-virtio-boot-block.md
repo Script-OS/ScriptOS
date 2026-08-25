@@ -187,6 +187,13 @@ queue/source reservation或放行正式driver。
 selected source 封存前，adapter 必须停止新提交、等待 exact in-flight request 结束、reset
 device/queue、确认 `QueueReady == 0`，撤销 interrupt/DMA 写路径，然后才铸造
 `BootSourceBufferSeal`。仅看到 used index 前进或 read status success 不足以证明 DMA 已停止。
+seal不是地址/digest副本：它move exact `BootSourceReservation`与`BootstrapQuiescedReceipt`，把source
+authority从`Prepared`推进`Sealed`并永久移除mutable bytes API；之后只向semantic verifier/
+materializer提供只读borrow。release/rollback先在source仍Sealed时同时预检FrameLedger exact owner与
+physical `Quiesced(source-open)`，再调用SoS exact-idempotent closure；成功后的scrub/extent release与
+`source-closed` owner commit均不可失败。预检失败不调用SoS，SoS失败不释放backing或推进device。
+Prepared source意外Drop可安全scrub/release；Sealed或Leased source的Drop绝不是borrow closure，必须
+把exact extent推进Quarantined而不是自动释放，避免SoS仍读时backing被复用。
 
 source closure 完成后，bootstrap adapter永久失去数据读取权，正式 block driver才可取得排除
 protected ranges 的新 device lease。运行期 Candidate/accept/fail 写入复用 D123 的排他
