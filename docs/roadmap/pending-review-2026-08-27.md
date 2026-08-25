@@ -652,3 +652,22 @@ AddressSpace；普通map/protect/reseal/start/activate和SYSTEM MM pager路径�
 `TerminalRollback`和dense materializer journal向前重试，绝不恢复`Frozen`/`DraftBound`或执行能力。
 最终AddressSpace receipt仍必须等全部mapping、reservation、PTE、resident/device attachment为空后
 才可签发；本阶段不能冒充完整materializer rollback或Process finalize。
+
+## 35. 失败 generation 复用同一稠密页回滚核心，但 MemoryReclaimed 不是回执
+
+直接定稿：不复制MM失败专用的mapping/page算法。现有published rollback driver按入口选择独立进度：
+普通prepublication使用`PagesPublished/PublishedRollbackPrepared/PublishedRollbackDetached`；首次MM
+Ready失败使用`MmReadyFailureLayoutsRollback/MmReadyFailureRollbackPrepared/
+MmReadyFailureRollbackDetached`。两者共享exact MappingRecord removal、per-leaf unmap、resident release、
+reverse scrub/recycle和actual count/digest累积。
+
+失败generation的prepare阶段只有全部mapping、PTE和resident release token都就绪才开始detach；任何失败
+逆序归还完整prefix并回到`MmReadyFailureLayoutsRollback`。一旦detach开始，PTE/attachment不回滚；gateway
+scrub失败保留reverse journal，重试只处理未清页。对抗fixture在第3次scrub失败后续跑，21个页最终各回收
+一次，完成态重试不再调用gateway。
+
+清完memory object/mapping/page shadow后只进入`MmReadyFailureMemoryReclaimed`。分型返回值
+`MemoryReclaimed`不含digest、不可转换为ledger rollback receipt，也不授权source释放；它明确防止调用方
+把“页已清理”误报成“整代已Retired”。root draft、TerminationFact、initial HandleTable、空
+`TerminalRollback` AddressSpace/ASID、Failed handoff、Process/Thread和LaunchAuthority继续保留，必须由
+后续typed D90子阶段全部闭合后，materializer才能产生最终cleanup receipt。

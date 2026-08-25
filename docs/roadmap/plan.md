@@ -1555,6 +1555,14 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   reseal/start/activate全部拒绝，只开放既有canonical initial mapping removal与最终D90回收原语；exact
   retry只读验证后置条件。下一切片复用已有dense mapping/page rollback核心完成PTE detach、shootdown、
   resident backing scrub，并保留独立的failed-generation进度而不提前铸造完整rollback receipt。
+- **Progress（2026-08-27，failed generation dense memory reclaim）**：同一个published-page rollback
+  driver现按入口分型：普通prepublication仍以`Retired(cleanup receipt)`结束；MM首次Ready失败使用独立
+  `MmReadyFailureRollbackPrepared/Detached/MemoryReclaimed`进度。全mapping/page prepare失败会逆序恢复
+  `MmReadyFailureLayoutsRollback`；detach后gateway scrub故障保留exact reverse journal并仅向前重试。
+  成功后actual 21-page fixture的mapping/page/object shadow归零，exact retry不再调用gateway，但只返回
+  非authority的`MemoryReclaimed`进度，不产生`BootGenerationRollbackReceipt`。下一步依次关闭initial
+  HandleTable（含Failed handoff observation）、回收空TerminalRollback AddressSpace/ASID、finalize Process/
+  Thread并关闭LaunchAuthority，最后才Retired并形成整代cleanup digest。
 - **Progress（2026-08-27，post-materializer launch identity correction）**：root resident receipt
   新增显式 LaunchOperationId，并与原有 exact LaunchAuthority 一起进入 root-set digest；ledger
   root-start plan携带二者，lifecycle要求当前 permit slot authority/operation全等，StartFact launch

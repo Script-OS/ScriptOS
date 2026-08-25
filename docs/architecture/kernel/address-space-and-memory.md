@@ -270,5 +270,10 @@ RootRole和InitialLayoutSeal digest全等；全部MappingRecord与resident PTE�
 leaf detach、RFENCE或scrub失败不回退到`Frozen`/`DraftBound`，因为IPC/provider和进程freeze已经提交，
 恢复执行会复活已撤销的安全边界。materializer保留原dense journal和当前回收子阶段向前重试。这个状态
 也不能被普通SYSTEM MM pager观察或驱动；它只为kernel-private generation cleanup提供最小的删除能力。
+页回滚必须复用§2.10.1的exact removal primitive：全量prepare成功前不清任何PTE；提交时先逆序detach
+leaf并消费resident attachment，再清MappingRecord；外部backing scrub/recycle按journal逆序、逐页可重试。
+scrub失败时已经detached的页绝不能重新attach，尚未处理的页也不能丢失其backing operation。全部页、
+mapping和memory object shadow清空只说明`MmReadyFailureMemoryReclaimed`，空页表root、ASID和AddressSpace
+generation仍属于D90，必须等typed AddressSpace receipt后才可复用。
 
 **明确拒绝**：影子页表；把 MM 策略搬进内核；把 G 阶段建表搬进 guest；Linux buddy/slab/VMA；把 G-stage fault 当普通进程 page-in；因一个获授权的 4KiB sealed page 就给 workspace 暴露包含其他安全域数据的整块 2MiB leaf；PT-1 就改 `-device loader` 地址。

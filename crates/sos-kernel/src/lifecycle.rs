@@ -1304,6 +1304,9 @@ pub enum AddressSpacePhase {
     DraftBound,
     Live,
     Frozen,
+    /// D90-owned teardown state: construction and activation are closed; only exact removal and
+    /// final reclaim remain legal.
+    TerminalRollback,
     /// 已归还（页表已释放、全量 shootdown 已完成、generation 已推进）。
     Reclaimed,
 }
@@ -5288,6 +5291,11 @@ impl<
             }
             AddressSpaceSlot::Frozen { generation, .. } if generation == space.generation => {
                 Ok(AddressSpacePhase::Frozen)
+            }
+            AddressSpaceSlot::TerminalRollback { generation, .. }
+                if generation == space.generation =>
+            {
+                Ok(AddressSpacePhase::TerminalRollback)
             }
             AddressSpaceSlot::Reclaimed { next_generation }
                 if next_generation == space.generation.wrapping_add(1) =>

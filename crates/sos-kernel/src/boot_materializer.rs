@@ -480,6 +480,26 @@ impl BootMaterializerRollbackReceipt {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BootPublishedRollbackOutcome {
+    /// Mapping/PTE/resident/backing cleanup is complete, but the failed generation still owns
+    /// terminal Process/HandleTable/AddressSpace/LaunchAuthority and handoff cleanup obligations.
+    MemoryReclaimed,
+    /// Every materializer-owned lifecycle and memory resource is retired; only this variant may
+    /// be bridged into a generation rollback receipt.
+    Retired(BootMaterializerRollbackReceipt),
+}
+
+impl BootPublishedRollbackOutcome {
+    #[cfg(test)]
+    pub(crate) const fn retired_receipt(self) -> Option<BootMaterializerRollbackReceipt> {
+        match self {
+            Self::Retired(receipt) => Some(receipt),
+            Self::MemoryReclaimed => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum BootMaterializerPhase {
     LifecycleCapacityOpen,
     CapacityOpen,
@@ -504,6 +524,9 @@ enum BootMaterializerPhase {
     MmReadyFailureIpcReclaimed,
     MmReadyFailureAllIpcReclaimed,
     MmReadyFailureLayoutsRollback,
+    MmReadyFailureRollbackPrepared,
+    MmReadyFailureRollbackDetached,
+    MmReadyFailureMemoryReclaimed,
     MmStartFailed,
     LaunchDraftsFailed,
     LaunchHandbackD90,
@@ -3604,6 +3627,9 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
                 | BootMaterializerPhase::MmReadyFailureIpcReclaimed
                 | BootMaterializerPhase::MmReadyFailureAllIpcReclaimed
                 | BootMaterializerPhase::MmReadyFailureLayoutsRollback
+                | BootMaterializerPhase::MmReadyFailureRollbackPrepared
+                | BootMaterializerPhase::MmReadyFailureRollbackDetached
+                | BootMaterializerPhase::MmReadyFailureMemoryReclaimed
         )
     }
 
@@ -5095,10 +5121,61 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
         objects: &mut O,
         waits: &mut WaitCore<WAIT_THREADS, WAIT_SOURCES, WAIT_REGISTRATIONS>,
         resident: &mut ResidentPageAuthority<RESIDENTS, ATTACHMENTS>,
-    ) -> Result<BootMaterializerRollbackReceipt, BootMaterializerError> {
+    ) -> Result<BootPublishedRollbackOutcome, BootMaterializerError> {
         if self.phase == BootMaterializerPhase::Retired {
             return Err(BootMaterializerError::WrongPhase);
         }
+        if self.phase == BootMaterializerPhase::MmReadyFailureMemoryReclaimed {
+            if self.reserved_page_count != 0
+                || self.reserved_mapping_count != 0
+                || self.object_count != 0
+            {
+                return Err(BootMaterializerError::WrongPhase);
+            }
+            for root_index in 0..self.blueprint.root_count as usize {
+                let root = self
+                    .blueprint
+                    .root(root_index)
+                    .ok_or(BootMaterializerError::WrongRoot)?;
+                // SAFETY: failed-generation memory cleanup retains the full canonical draft
+                // prefix until typed D90 finalization releases each root.
+                let process =
+                    unsafe { self.root_launch_drafts[root_index].assume_init_ref() }.process();
+                let termination = lifecycle
+                    .termination_fact(process)
+                    .map_err(BootMaterializerError::AuthorityRejected)?;
+                lifecycle
+                    .validate_boot_terminal_layout_rollback(
+                        process,
+                        termination.exit,
+                        self.generation,
+                        root.role,
+                        self.root_seal_digests[root_index]
+                            .ok_or(BootMaterializerError::WrongPhase)?,
+                    )
+                    .map_err(BootMaterializerError::AuthorityRejected)?;
+            }
+            return Ok(BootPublishedRollbackOutcome::MemoryReclaimed);
+        }
+        let mm_ready_failure = matches!(
+            self.phase,
+            BootMaterializerPhase::MmReadyFailureLayoutsRollback
+                | BootMaterializerPhase::MmReadyFailureRollbackPrepared
+                | BootMaterializerPhase::MmReadyFailureRollbackDetached
+        );
+        let (rollback_entry, rollback_prepared, rollback_detached) = if mm_ready_failure {
+            (
+                BootMaterializerPhase::MmReadyFailureLayoutsRollback,
+                BootMaterializerPhase::MmReadyFailureRollbackPrepared,
+                BootMaterializerPhase::MmReadyFailureRollbackDetached,
+            )
+        } else {
+            (
+                BootMaterializerPhase::PagesPublished,
+                BootMaterializerPhase::PublishedRollbackPrepared,
+                BootMaterializerPhase::PublishedRollbackDetached,
+            )
+        };
         if matches!(
             self.phase,
             BootMaterializerPhase::InitialHandleProducersPrepared
@@ -5235,7 +5312,7 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
             }
             self.phase = BootMaterializerPhase::PagesPublished;
         }
-        if self.phase == BootMaterializerPhase::PagesPublished {
+        if self.phase == rollback_entry {
             // Validate the complete journal before the first lifecycle reservation. This prevents
             // an internal hole from leaving a prefix of live mappings in RemovalPrepared.
             for index in 0..self.reserved_mapping_count {
@@ -5252,6 +5329,9 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
             }
             for index in 0..self.reserved_page_count {
                 let Some(location) = self.page_locations[index] else {
+                    if restore_seals_on_prepare_failure {
+                        self.restore_layout_seals(lifecycle);
+                    }
                     return Err(BootMaterializerError::WrongPhase);
                 };
                 if self.page_phases[index] != BootPageJournalPhase::Published
@@ -5268,7 +5348,12 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
             let mut prepared_mappings = 0usize;
             for index in 0..self.reserved_mapping_count {
                 if self.mapping_phases[index] != BootMappingJournalPhase::Live {
-                    self.abort_published_rollback_preparation(lifecycle, 0, prepared_mappings);
+                    self.abort_published_rollback_preparation(
+                        lifecycle,
+                        0,
+                        prepared_mappings,
+                        rollback_entry,
+                    );
                     if restore_seals_on_prepare_failure {
                         self.restore_layout_seals(lifecycle);
                     }
@@ -5287,7 +5372,12 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
                 ) {
                     Ok(removal) => removal,
                     Err(status) => {
-                        self.abort_published_rollback_preparation(lifecycle, 0, prepared_mappings);
+                        self.abort_published_rollback_preparation(
+                            lifecycle,
+                            0,
+                            prepared_mappings,
+                            rollback_entry,
+                        );
                         if restore_seals_on_prepare_failure {
                             self.restore_layout_seals(lifecycle);
                         }
@@ -5306,6 +5396,7 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
                         lifecycle,
                         prepared_pages,
                         prepared_mappings,
+                        rollback_entry,
                     );
                     if restore_seals_on_prepare_failure {
                         self.restore_layout_seals(lifecycle);
@@ -5328,6 +5419,7 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
                                 lifecycle,
                                 prepared_pages,
                                 prepared_mappings,
+                                rollback_entry,
                             );
                             if restore_seals_on_prepare_failure {
                                 self.restore_layout_seals(lifecycle);
@@ -5347,6 +5439,7 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
                             lifecycle,
                             prepared_pages,
                             prepared_mappings,
+                            rollback_entry,
                         );
                         if restore_seals_on_prepare_failure {
                             self.restore_layout_seals(lifecycle);
@@ -5359,10 +5452,10 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
                 self.page_phases[index] = BootPageJournalPhase::PublishedRollbackPrepared;
                 prepared_pages += 1;
             }
-            self.phase = BootMaterializerPhase::PublishedRollbackPrepared;
+            self.phase = rollback_prepared;
         }
 
-        if self.phase == BootMaterializerPhase::PublishedRollbackPrepared {
+        if self.phase == rollback_prepared {
             assert!(self.mapping_phases[..self.reserved_mapping_count]
                 .iter()
                 .all(|phase| *phase == BootMappingJournalPhase::RemovalPrepared));
@@ -5395,10 +5488,10 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
                 lifecycle.commit_live_initial_mapping_removal(removal);
                 self.mapping_phases[index] = BootMappingJournalPhase::Removed;
             }
-            self.phase = BootMaterializerPhase::PublishedRollbackDetached;
+            self.phase = rollback_detached;
         }
 
-        if self.phase != BootMaterializerPhase::PublishedRollbackDetached {
+        if self.phase != rollback_detached {
             return Err(BootMaterializerError::WrongPhase);
         }
 
@@ -5462,6 +5555,10 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
             fold_rollback_object(&mut self.rollback_digest_state, record);
             self.rollback_released_objects += 1;
         }
+        if mm_ready_failure {
+            self.phase = BootMaterializerPhase::MmReadyFailureMemoryReclaimed;
+            return Ok(BootPublishedRollbackOutcome::MemoryReclaimed);
+        }
         self.release_root_lifecycle_capacity(lifecycle, resident)?;
         self.root_scopes = [None; MAX_BOOT_ROOTS];
         self.root_receipts = [None; MAX_BOOT_ROOTS];
@@ -5473,16 +5570,18 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
         self.root_layout_seals = [None; MAX_BOOT_ROOTS];
         self.root_seal_digests = [None; MAX_BOOT_ROOTS];
         self.phase = BootMaterializerPhase::Retired;
-        Ok(BootMaterializerRollbackReceipt {
-            generation: self.generation,
-            bundle_digest: self.blueprint.bundle_digest,
-            released_objects: self.rollback_released_objects,
-            released_mappings: self.rollback_released_mappings,
-            released_pages: self.rollback_released_pages,
-            released_root_launches: self.rollback_released_root_launches,
-            released_address_spaces: self.rollback_released_address_spaces,
-            rollback_digest: self.rollback_digest_state,
-        })
+        Ok(BootPublishedRollbackOutcome::Retired(
+            BootMaterializerRollbackReceipt {
+                generation: self.generation,
+                bundle_digest: self.blueprint.bundle_digest,
+                released_objects: self.rollback_released_objects,
+                released_mappings: self.rollback_released_mappings,
+                released_pages: self.rollback_released_pages,
+                released_root_launches: self.rollback_released_root_launches,
+                released_address_spaces: self.rollback_released_address_spaces,
+                rollback_digest: self.rollback_digest_state,
+            },
+        ))
     }
 
     /// Abort the effect-free published rollback reservation prefix. Resident release plans do
@@ -5511,6 +5610,7 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
         >,
         prepared_pages: usize,
         prepared_mappings: usize,
+        retry_phase: BootMaterializerPhase,
     ) {
         for index in (0..prepared_pages).rev() {
             let location = self.page_locations[index]
@@ -5531,7 +5631,7 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
             lifecycle.abort_live_initial_mapping_removal(removal);
             self.mapping_phases[index] = BootMappingJournalPhase::Live;
         }
-        self.phase = BootMaterializerPhase::PagesPublished;
+        self.phase = retry_phase;
     }
 
     /// Pre-publication whole-generation rollback. Exact VM leaf reservations are returned before

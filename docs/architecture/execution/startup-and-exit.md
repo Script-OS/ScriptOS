@@ -1322,6 +1322,18 @@ owner，普通 bootstrap roots 也尚未获准继续启动。M1 固定以下语�
   `TerminalRollback`后置条件。任何root尚未逻辑终止、seal/owner/generation漂移、仍有device mapping、
   reservation非空或PTE不一致，都必须在首个状态变更前失败。后续leaf detach、shootdown或scrub失败时，
   AddressSpace不得退回`Frozen`/`DraftBound`，也不得恢复进程执行；保留该状态和dense journal向前重试；
+- page rollback不得复制一套“失败MM专用”算法。它复用prepublication路径的exact MappingRecord removal、
+  per-leaf `Live -> Retiring -> detached`、resident release和reverse scrub/recycle核心，但使用独立
+  `MmReadyFailureRollbackPrepared -> MmReadyFailureRollbackDetached ->
+  MmReadyFailureMemoryReclaimed`进度，防止重试误入普通`PagesPublished`或在末尾执行launch-capacity abort。
+  prepare阶段任何失败必须逆序归还全部reservation并恢复`MmReadyFailureLayoutsRollback`；detach开始后
+  只能向前，gateway scrub失败保留exact reverse index和move-only receipt。清完后mapping/page/object
+  dense prefix与materializer shadow facts归零，但root draft、TerminationFact、HandleTable、空
+  `TerminalRollback` AddressSpace、Failed handoff和LaunchAuthority继续保留；
+- `MemoryReclaimed`只是分型进度结果，不是回收receipt或capability，不能转换成
+  `BootGenerationRollbackReceipt`，也不能授权HiveBase source rollback。只有后续逐root D90 typed receipt、
+  initial HandleTable closure、AddressSpace/ASID释放、Failed handoff consume、LaunchAuthority关闭和
+  materializer `Retired`全部完成，才可产生绑定actual counts与最终digest的整代cleanup receipt；
 - 不在 MM 的失败 syscall 临界区连带杀死已 Ready PM。PM 保留其 wired resident 执行面，只能调用受控
   generation cleanup/new-generation/reboot 操作；它不能把失败 handoff交给另一个进程、重新消费旧
   StartPermit或把旧 generation恢复为Active；

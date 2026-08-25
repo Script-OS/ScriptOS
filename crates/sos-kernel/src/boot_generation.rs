@@ -1531,7 +1531,8 @@ mod tests {
         boot_materializer::{
             BootBackingRequest, BootContentRequest, BootMaterializerError, BootMemoryImportGateway,
             BootMemoryImportSnapshot, BootMemoryObjectSource, BootMonotonicError,
-            BootMonotonicSource, BootResidentGateway, BootRootMaterializer, BootScrubRequest,
+            BootMonotonicSource, BootPublishedRollbackOutcome, BootResidentGateway,
+            BootRootMaterializer, BootScrubRequest,
         },
         boot_memory_handoff::{BootMemoryHandoffAuthority, BootMemoryHandoffPhase},
         boot_private_handoff::{
@@ -4372,6 +4373,58 @@ mod tests {
         materializer
             .begin_mm_ready_failure_layout_rollback(&ledger, &mut lifecycle, &handoff)
             .unwrap();
+        for start in [pm_start, mm_start] {
+            let space = ObjectRef::new(
+                HandleType::AddressSpace,
+                start.address_space.slot,
+                start.address_space.generation,
+            )
+            .unwrap();
+            assert_eq!(
+                lifecycle.address_space_phase(space),
+                Ok(AddressSpacePhase::TerminalRollback)
+            );
+        }
+
+        drop(ipc);
+        resident_gateway.fail_scrub_on_call = Some(3);
+        assert_eq!(
+            materializer.rollback_published_pages(
+                &mut lifecycle,
+                &mut resident_gateway,
+                &mut external_objects,
+                &mut endpoint_waits,
+                &mut resident,
+            ),
+            Err(BootMaterializerError::AuthorityRejected(
+                KernelStatus::ProviderDead
+            ))
+        );
+        assert_eq!(resident_gateway.scrub_calls, 3);
+        assert!(materializer.mm_ready_failure_cleanup_pending());
+        assert_eq!(
+            materializer.rollback_published_pages(
+                &mut lifecycle,
+                &mut resident_gateway,
+                &mut external_objects,
+                &mut endpoint_waits,
+                &mut resident,
+            ),
+            Ok(BootPublishedRollbackOutcome::MemoryReclaimed)
+        );
+        assert_eq!(resident_gateway.scrub_calls, 22);
+        assert_eq!(materializer.record(0, 0), None);
+        assert_eq!(
+            materializer.rollback_published_pages(
+                &mut lifecycle,
+                &mut resident_gateway,
+                &mut external_objects,
+                &mut endpoint_waits,
+                &mut resident,
+            ),
+            Ok(BootPublishedRollbackOutcome::MemoryReclaimed)
+        );
+        assert_eq!(resident_gateway.scrub_calls, 22);
         assert!(materializer.mm_ready_failure_cleanup_pending());
     }
 
@@ -5741,7 +5794,9 @@ mod tests {
                 &mut waits,
                 &mut resident,
             )
-            .unwrap();
+            .unwrap()
+            .retired_receipt()
+            .expect("prepublication rollback must retire the complete materializer");
         assert_eq!(rollback.released_root_launches(), 2);
         assert_eq!(rollback.released_address_spaces(), 2);
     }
@@ -6523,7 +6578,9 @@ mod tests {
                 &mut waits,
                 &mut resident,
             )
-            .unwrap();
+            .unwrap()
+            .retired_receipt()
+            .expect("prepublication rollback must retire the complete materializer");
         assert_eq!(gateway.scrub_calls, 15);
         assert_eq!(rollback.released_pages(), 14);
         assert_eq!(rollback.released_mappings(), 6);

@@ -83,8 +83,11 @@ raw-image tooling只布置 protected control/slot bytes；它不包含 workspace
    root的exact终止身份、BootWired seal、PTE一致性和空device ledger，再将所有AddressSpace不可失败地
    推进到teardown-only `TerminalRollback`并记录`MmReadyFailureLayoutsRollback`。该状态不是普通
    `Building`：只能使用canonical initial mapping removal/D90回收入口，拒绝map、protect、reseal、start
-   和重新调度；exact retry只验后置条件，后续detach/scrub失败继续向前而不恢复执行。live attachment与
-   resident资源由后续typed cleanup继续闭合。M1不做
+   和重新调度；exact retry只验后置条件。随后复用同一dense page rollback核心，按
+   `MmReadyFailureRollbackPrepared -> MmReadyFailureRollbackDetached ->
+   MmReadyFailureMemoryReclaimed`推进；prepare失败全量撤销reservation，detach后scrub失败只向前续跑。
+   `MemoryReclaimed`不铸造整代rollback receipt，root lifecycle/HandleTable/空AddressSpace/Failed handoff
+   和authority仍由后续typed cleanup闭合。M1不做
    同一BootGeneration内MM替换。正式 current-execution trap/adapter 随 C3 接线，但不得增加新的
    ABI `HandleType`；33–63 继续作为 boot/system 保留区；
 5. PM 在 MM Ready 后继续按 DAG 启动其余 bootstrap roots；block 服务建立唯一受控的数据面，挂载并验证 persistent raw store；
