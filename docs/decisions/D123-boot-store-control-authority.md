@@ -235,6 +235,12 @@ response 则必须是同一 Bound sequence 的严格 `checked_add(1)`。terminal
 `binding_digest`，因此同时绑定原 Bound sequence 与新的 terminal sequence；溢出直接 terminal
 fail，不能 wrap、复用旧 sequence 或另开兼容计数器。
 
+SoS 构造 terminal inventory receipt 时必须同时消费敲门前保留的 digest-verified terminal request
+snapshot 与敲门后取得的 digest-verified response：request 必须以原 Bound response message digest
+作 correlation，response 再以该 request message digest 作 correlation，且两者 sequence、operation、
+operation digest、binding/source/policy/inventory facts 全等。只给 parser 一份 Bound receipt 加 final
+response 无法证明 response 确实回答了本次 request，禁止把这种缺口包装成兼容重试或“上层已验证”。
+
 v1 只有三种语义操作：
 
 ```text

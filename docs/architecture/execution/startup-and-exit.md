@@ -547,6 +547,12 @@ inventory-freeze receipt。SoS 只有两份回执与 resident receipt/binding �
 `RootsMaterialized`。PM handoff 的 all-authority preflight 必须再次核对同一 generation 的 Frozen
 receipt；PM 不是可绕过 inventory 的启动特例，未 Frozen 时零修改失败。
 
+SoS 不能只用 Bound receipt 和 final response 推导该 Frozen receipt。内核必须在覆写 mailbox、敲响
+private doorbell 前保留 digest-verified terminal request snapshot，返回后联合验证
+`Bound response digest -> request correlation -> request digest -> response correlation`，并逐项核对
+sequence、operation/root-set 或 rollback digest 与全部 binding facts；缺少任一环都保持
+`SourceReleasePending` 或进入失败清理，不能凭 phase、裸 source ack 或兼容旁路推进。
+
 root lifecycle 容量是所有 mapping/resident reservation 的前置 barrier。materializer 必须先按
 canonical root index 接管每个 exact Building AddressSpace，再在同一个 lifecycle authority 中
 占住真实 Process、首 Thread、StartPermit、LaunchAuthority 槽，核对目标 Process 的唯一

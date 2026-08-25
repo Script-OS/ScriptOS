@@ -1146,6 +1146,21 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   已拆成无副作用 preflight 与不可失败 commit，为后续唯一 composite owner 固定提交顺序；这里没有
   保留旧 callback、bool、alias 或 terminal outcome 转换。当前仍缺交替 mailbox/session owner、
   private ecall trap 与 SoS `U=0` 映射，因而仍不得宣称 raw production boot 已闭合。
+- **Progress（2026-08-25，unique boot-private handoff owner）**：HiveBase 已新增唯一 move-only
+  composite owner，同时持有 exact mailbox reservation、source aperture map、source lease authority
+  与有界 session tombstone；没有 generic callback、trait adapter 或第二 release 入口。它只在
+  decision hart、exact SYSTEM boot workspace/hgatp、当前完整 G-stage PTE 与 source/control backing
+  全部匹配时处理 Exchange。协议固定 `SourcePresented(seq=1) -> Bind(seq=2) -> terminal(seq=3)`；
+  request 绑定上一 response，response 绑定本次 request，bit-exact retry 返回保存的逐字相同 response，
+  不同 request 或 success/rollback 交叉重放失败闭合。成功 terminal 在零 mutation preflight 全过后，
+  依次不可失败地撤 source aperture并本地 `hfence.gvma`、scrub/release source和boot reader、提交
+  resource operation floor、`Bound -> Frozen`，最后写完整 response；rollback 同样先撤 aperture和
+  source，再提交 `Bound -> Failed`，不产生 floor/Frozen。SoS 终态 parser 也不再只接收
+  `Bound + response`，而是同时核对 digest-verified terminal request/response，完整证明
+  `Bound response -> terminal request -> terminal response` 相关链。HiveBase bare-metal cross check、
+  RISC-V test-module typecheck 与 SoS 私有回执测试通过。剩余 production 阻塞是 owner 的静态启动
+  构造/保存、独立 private ecall trap dispatch，以及 SoS bootstrap root 的 `U=0` control/source
+  映射；这些接线完成前仍不得宣称 raw boot 或普通 driver 已可启动。
 - **Progress（2026-08-24，root-plan pre-schema audit）**：持久 root 子格式落盘前发现并
   收口两个实现阻塞：BootServiceSet root 的执行主体必须是 typed
   `BootRoot(local BootGenerationId, RootRoleId)`，不能借保留 UserId；PM/MM 的初始 seal
