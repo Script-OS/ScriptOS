@@ -6,7 +6,9 @@
 
 #![allow(dead_code)]
 
-use crate::platform::{NodeId, PlatformInventory, RangeKind, ResourceKind};
+use crate::platform::{
+    InterruptProperty, NodeId, PlatformInventory, RangeKind, ResourceKind, ResourceRange,
+};
 use core::cell::UnsafeCell;
 use shared::device_gateway::{
     DeviceApertureId, DeviceClass, DeviceGatewayFunction, DeviceGatewayOperationId,
@@ -68,17 +70,42 @@ impl DeviceResourceWindow {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PlatformDeviceSpec {
     pub platform_node: u32,
+    /// Stable D121 topology selector. It excludes mutable device config and stays HiveBase-private.
+    pub resource_digest: [u8; 32],
     pub class: DeviceClass,
     pub isolation: DmaIsolation,
     pub resource_revision: u64,
     pub interface_revision: u32,
     pub interrupt_source: Option<u32>,
+    /// Exact DTB byte resource retained alongside the page-granular mapping window.
+    pub register_base: u64,
+    pub register_bytes: u64,
     pub windows: [Option<DeviceResourceWindow>; DEVICE_WINDOW_LIMIT],
 }
 
 impl PlatformDeviceSpec {
     pub fn validate(self) -> Result<Self, DeviceAuthorityError> {
-        if self.platform_node == 0 || self.resource_revision == 0 || self.interface_revision == 0 {
+        if self.platform_node == 0
+            || digest_is_zero(&self.resource_digest)
+            || self.resource_revision == 0
+            || self.interface_revision == 0
+            || self.register_base == 0
+            || self.register_bytes == 0
+        {
+            return Err(DeviceAuthorityError::InvalidSpec);
+        }
+        let register_end = self
+            .register_base
+            .checked_add(self.register_bytes)
+            .ok_or(DeviceAuthorityError::InvalidSpec)?;
+        let register_contained = self.windows.iter().flatten().any(|window| {
+            let window_end = u64::from(window.page_count)
+                .checked_mul(DEVICE_PAGE_BYTES)
+                .and_then(|bytes| window.host_page_start.checked_add(bytes));
+            window.host_page_start <= self.register_base
+                && window_end.is_some_and(|end| register_end <= end)
+        });
+        if !register_contained {
             return Err(DeviceAuthorityError::InvalidSpec);
         }
         let mut i = 0;
@@ -1645,7 +1672,9 @@ fn describe_virtio_transport(
     inventory: &PlatformInventory,
     node: NodeId,
 ) -> Result<Option<PlatformDeviceSpec>, DeviceAuthorityError> {
-    let (window, register_base) = single_mapping_window(inventory, node)?;
+    let (window, resource) = single_mapping_window(inventory, node)?;
+    let register_base = resource.base;
+    let interrupt = exact_interrupt_property(inventory, node)?;
     // SAFETY：DTB 声明的 virtio-mmio resource 由 HiveBase 拥有；只读 identity
     // registers，不修改 device status/queue。
     let (magic, device_id) = unsafe {
@@ -1671,11 +1700,14 @@ fn describe_virtio_transport(
     };
     Ok(Some(PlatformDeviceSpec {
         platform_node: node.raw(),
+        resource_digest: canonical_platform_resource_digest(inventory, node, resource, interrupt)?,
         class,
         isolation: DmaIsolation::NoIommuBounce,
         resource_revision: 1,
         interface_revision: 1,
-        interrupt_source: interrupt_source(inventory, node)?,
+        interrupt_source: interrupt.map(|property| property.cells[0]),
+        register_base,
+        register_bytes: resource.bytes,
         windows: [Some(window), None, None, None],
     }))
 }
@@ -1684,14 +1716,18 @@ fn describe_uart(
     inventory: &PlatformInventory,
     node: NodeId,
 ) -> Result<PlatformDeviceSpec, DeviceAuthorityError> {
-    let (window, _) = single_mapping_window(inventory, node)?;
+    let (window, resource) = single_mapping_window(inventory, node)?;
+    let interrupt = exact_interrupt_property(inventory, node)?;
     Ok(PlatformDeviceSpec {
         platform_node: node.raw(),
+        resource_digest: canonical_platform_resource_digest(inventory, node, resource, interrupt)?,
         class: DeviceClass::Uart,
         isolation: DmaIsolation::NoIommuBounce,
         resource_revision: 1,
         interface_revision: 1,
-        interrupt_source: interrupt_source(inventory, node)?,
+        interrupt_source: interrupt.map(|property| property.cells[0]),
+        register_base: resource.base,
+        register_bytes: resource.bytes,
         windows: [Some(window), None, None, None],
     })
 }
@@ -1699,7 +1735,7 @@ fn describe_uart(
 fn single_mapping_window(
     inventory: &PlatformInventory,
     node: NodeId,
-) -> Result<(DeviceResourceWindow, u64), DeviceAuthorityError> {
+) -> Result<(DeviceResourceWindow, ResourceRange), DeviceAuthorityError> {
     let mut ranges = inventory
         .ranges()
         .iter()
@@ -1723,14 +1759,14 @@ fn single_mapping_window(
         .and_then(|pages| u32::try_from(pages).ok())
         .ok_or(DeviceAuthorityError::InvalidSpec)?;
     DeviceResourceWindow::new(0, page_start, pages, true)
-        .map(|window| (window, range.base))
+        .map(|window| (window, *range))
         .ok_or(DeviceAuthorityError::InvalidSpec)
 }
 
-fn interrupt_source(
+fn exact_interrupt_property(
     inventory: &PlatformInventory,
     node: NodeId,
-) -> Result<Option<u32>, DeviceAuthorityError> {
+) -> Result<Option<InterruptProperty>, DeviceAuthorityError> {
     let mut properties = inventory
         .interrupts()
         .iter()
@@ -1741,7 +1777,76 @@ fn interrupt_source(
     if properties.next().is_some() || interrupt.extended || interrupt.cell_count != 1 {
         return Err(DeviceAuthorityError::InvalidSpec);
     }
-    Ok(Some(interrupt.cells[0]))
+    Ok(Some(*interrupt))
+}
+
+/// Canonical stable selector for one D121 platform resource. Parser-local NodeId, runtime
+/// PhysicalDeviceId and mutable device config are intentionally excluded.
+fn canonical_platform_resource_digest(
+    inventory: &PlatformInventory,
+    node: NodeId,
+    resource: ResourceRange,
+    interrupt: Option<InterruptProperty>,
+) -> Result<[u8; 32], DeviceAuthorityError> {
+    let resource_node = inventory
+        .nodes()
+        .iter()
+        .find(|candidate| candidate.id == node)
+        .ok_or(DeviceAuthorityError::InvalidSpec)?;
+    let kind = match resource_node.kind {
+        ResourceKind::Uart => 1u8,
+        ResourceKind::VirtioMmioTransport => 2u8,
+        _ => return Err(DeviceAuthorityError::InvalidSpec),
+    };
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"SOS.platform-device-resource.v1\0");
+    hasher.update(&1u16.to_le_bytes());
+    hasher.update(&[kind]);
+    hasher.update(&resource_node.compatible_hash.to_le_bytes());
+    hasher.update(&resource.base.to_le_bytes());
+    hasher.update(&resource.bytes.to_le_bytes());
+    match interrupt {
+        Some(interrupt) => {
+            let parent = inventory
+                .nodes()
+                .iter()
+                .find(|candidate| candidate.phandle == interrupt.parent_phandle)
+                .filter(|candidate| candidate.kind == ResourceKind::InterruptController)
+                .ok_or(DeviceAuthorityError::InvalidSpec)?;
+            let mut parent_ranges = inventory.ranges().iter().filter(|range| {
+                range.node == parent.id && range.kind == RangeKind::Mmio && range.enabled
+            });
+            let parent_range = parent_ranges
+                .next()
+                .ok_or(DeviceAuthorityError::InvalidSpec)?;
+            if parent_ranges.next().is_some() {
+                return Err(DeviceAuthorityError::InvalidSpec);
+            }
+            hasher.update(&[1]);
+            hasher.update(&parent.compatible_hash.to_le_bytes());
+            hasher.update(&parent_range.base.to_le_bytes());
+            hasher.update(&parent_range.bytes.to_le_bytes());
+            hasher.update(&[u8::from(interrupt.extended), interrupt.cell_count]);
+            for cell in &interrupt.cells[..interrupt.cell_count as usize] {
+                hasher.update(&cell.to_le_bytes());
+            }
+        }
+        None => {
+            hasher.update(&[0]);
+        }
+    }
+    Ok(*hasher.finalize().as_bytes())
+}
+
+const fn digest_is_zero(digest: &[u8; 32]) -> bool {
+    let mut index = 0;
+    while index < digest.len() {
+        if digest[index] != 0 {
+            return false;
+        }
+        index += 1;
+    }
+    true
 }
 
 fn status(error: DeviceAuthorityError) -> DeviceGatewayStatus {

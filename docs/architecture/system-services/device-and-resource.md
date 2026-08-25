@@ -88,6 +88,8 @@ D124 进一步固定 production bootstrap transport 只接受 VirtIO MMIO `Versi
 packed ring、indirect descriptor或 event index。resource digest只绑定稳定的 DTB topology/MMIO/
 interrupt事实；capacity、logical block size、offered features和 queue ceiling作为本次 config fact
 另行核对。旧 Version=1 `GuestPageSize/QueuePFN` 实现不进入该 authority，也不存在运行时 fallback。
+这里的 interrupt parent是解析后的 controller compatible/MMIO identity，不是可能随无关 DTB
+节点变化的 raw phandle编号；parser-local NodeId同样不进入 machine policy selector。
 
 普通 block grant 的合法 LBA namespace 必须从设备 capacity 中排除 D123 的两个 control page
 和 A/B slot；不能把完整 capacity 直接交给 VU 后只依赖 driver 自律。运行期 protected boot

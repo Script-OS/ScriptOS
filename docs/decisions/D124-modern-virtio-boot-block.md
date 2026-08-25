@@ -72,17 +72,36 @@ partition、filesystem、workspace quota 或 slot bytes；它只能访问 D123 a
 ## 3. 资源 identity 与动态 config 分离
 
 `BootMachinePolicy.block_resource_digest` 是稳定的 platform resource selector。canonical digest
-绑定 D121 已翻译的 exact MMIO byte range、resource kind、interrupt parent/specifier与 schema
+绑定 D121 已翻译的 exact MMIO byte range、resource kind、解析后的 interrupt-controller稳定
+资源身份/specifier与 schema
 version；它不包含 capacity、`blk_size`、offered feature bits、queue ceiling或枚举序号。
 这些动态 config 事实属于本次启动的 `BootBlockResourceFact`，在 selector 唯一匹配后另行对账。
 因此更换 raw image 大小不会迫使重新构建 machine policy，同时把同一 transport 换成非 block、
 legacy、read-only 或不支持 flush 的设备仍会在 I/O 前失败。
 
-parser 的 `NodeId` 是本次 DTB 内部定位，不进入 stable resource digest；runtime
+parser 的 `NodeId` 和 raw phandle数值都是本次 DTB 内部定位，不进入 stable resource digest；
+interrupt parent先解析成其 compatible与 exact MMIO range，再进入 digest。runtime
 `PhysicalDeviceId`/resource revision 仍绑定 exact node并负责本 generation 的 lease/ABA 防护。
 零匹配和多匹配都失败，绝不退回固定 MMIO base、固定 8-slot 扫描或第一个 block device。
 
 ## 4. quiesce、handoff 与运行期写入
+
+同一 `PhysicalDeviceId/resource_revision` 的 owner 状态固定为：
+
+```text
+Unleased
+  -> BootstrapPrepared      # exact resource + pinned queue reservation已保留，尚未写 status
+  -> BootstrapOwned         # modern negotiation/queue/DRIVER_OK完成
+  -> BootstrapQuiescing     # 禁止新请求，等待 exact request/DMA journal闭合
+  -> Quiesced               # reset + QueueReady=0 + interrupt/DMA撤销回执
+  -> DriverLeased           # 正式 driver的新 lease/queue epoch
+```
+
+任一时刻只能存在一个 owner。进入 `BootstrapPrepared` 必须先写 device authority record，再触碰
+MMIO；activation失败只有在 reset成功且 queue reservation可安全归还后才能回到 `Unleased`。
+reset/DMA closure不确定时进入 fail-closed quarantine，不能清 owner字段后让正式 driver重用。
+`DriverLeased` 只能从 exact `Quiesced` receipt推进，不能因为 inventory 已 Frozen或启动函数返回
+就推断 bootstrap owner消失。
 
 selected source 封存前，adapter 必须停止新提交、等待 exact in-flight request 结束、reset
 device/queue、确认 `QueueReady == 0`，撤销 interrupt/DMA 写路径，然后才铸造
@@ -104,4 +123,3 @@ queue ceiling < 8、config generation 不稳定、非法/不整除 block geometr
 FEATURES_OK 被设备清除、queue address/ready 失败、used/status mismatch、FLUSH unsupported/IOERR、
 reset/quiesce 超时和 source seal 前 DMA 未关闭。每项失败都不得留下 published resource fact、
 InFlight durable state、source lease或可授予正式 driver 的半初始化 queue。
-

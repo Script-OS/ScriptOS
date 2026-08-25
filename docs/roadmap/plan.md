@@ -975,6 +975,18 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   D121 topology/MMIO/interrupt事实，capacity/logical block/features/queue ceiling作为本次
   config fact另行准入。新的 C3 QEMU harness强制 `virtio-mmio.force-legacy=false`；旧
   `crates/virtio-blk`/`run.sh` legacy路径冻结到 C7删除，不能桥接新 authority或充当 D124证据。
+- **Progress（2026-08-25，D124 config/activation mechanism）**：HiveBase 新增独立
+  modern-only boot block transport：只含 MMIO v2 registers，执行 reset/status、mandatory feature
+  negotiation、stable `ConfigGeneration` snapshot、512-sector到 logical-block checked换算、queue 0
+  的 8-entry split-ring address/Ready与 DRIVER_OK门；legacy register与 fallback在类型和代码中均
+  不存在。`BootBlockResourceFact` 只能由这条成功路径产生并绑定 exact
+  `PhysicalDeviceId/resource_revision`、稳定 resource digest与动态 config。device inventory现在
+  保留 exact DTB byte range，并以 MMIO/resource kind/解析后的 interrupt-controller identity
+  生成不含 NodeId/raw phandle/capacity/features的 canonical digest。host对抗 fixture与HiveBase
+  RISC-V/no_std check已通过。该切片刻意没有接 production activation：PhysicalDevice authority
+  尚缺 `Unleased -> BootstrapOwned -> Quiesced -> DriverLeased` 排他状态，boot-reserved
+  reservation producer、request ring/read-write-flush journal、source seal和 private gateway也未
+  完成；在这些闭合前不得仅凭 Ready/config mechanism触发 raw boot I/O。
 - **Progress（2026-08-24，root-plan pre-schema audit）**：持久 root 子格式落盘前发现并
   收口两个实现阻塞：BootServiceSet root 的执行主体必须是 typed
   `BootRoot(local BootGenerationId, RootRoleId)`，不能借保留 UserId；PM/MM 的初始 seal

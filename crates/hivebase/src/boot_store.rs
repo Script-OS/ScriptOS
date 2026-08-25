@@ -6,6 +6,7 @@
 
 #![allow(dead_code)]
 
+use crate::boot_block::BootBlockResourceFact;
 use shared::boot_bundle::{
     BootBundleAuthenticityReceipt, BootBundleSourceLeaseReceipt, BootBundleSourceReleaseReceipt,
     BootBundleSourceRollbackReceipt, MAX_BOOT_BUNDLE_BYTES,
@@ -221,10 +222,10 @@ impl<'keys> BootMachinePolicy<'keys> {
         self,
         resource: BootBlockResourceFact,
     ) -> Result<AdmittedBootMachinePolicy<'keys>, BootStoreError> {
-        if resource.resource_digest != self.block_resource_digest {
+        if resource.resource_digest() != self.block_resource_digest {
             return Err(BootStoreError::WrongResource);
         }
-        if resource.logical_block_bytes != self.logical_block_bytes {
+        if resource.logical_block_bytes() != self.logical_block_bytes {
             return Err(BootStoreError::WrongLogicalBlockSize);
         }
         for range in [
@@ -233,7 +234,7 @@ impl<'keys> BootMachinePolicy<'keys> {
             self.slots[0],
             self.slots[1],
         ] {
-            if range.end_lba() > resource.capacity_blocks {
+            if range.end_lba() > resource.capacity_blocks() {
                 return Err(BootStoreError::DeviceRangeOverflow);
             }
         }
@@ -241,48 +242,6 @@ impl<'keys> BootMachinePolicy<'keys> {
             policy: self,
             resource,
         })
-    }
-}
-
-/// Immutable block identity/config fact derived from one exact D121 resource and device config.
-/// It contains no MMIO address, queue, DMA address or device authority.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct BootBlockResourceFact {
-    resource_digest: [u8; 32],
-    logical_block_bytes: u32,
-    capacity_blocks: u64,
-}
-
-impl BootBlockResourceFact {
-    pub const fn new(
-        resource_digest: [u8; 32],
-        logical_block_bytes: u32,
-        capacity_blocks: u64,
-    ) -> Option<Self> {
-        if digest_is_zero(&resource_digest)
-            || !valid_logical_block_size(logical_block_bytes)
-            || capacity_blocks == 0
-        {
-            None
-        } else {
-            Some(Self {
-                resource_digest,
-                logical_block_bytes,
-                capacity_blocks,
-            })
-        }
-    }
-
-    pub const fn resource_digest(self) -> [u8; 32] {
-        self.resource_digest
-    }
-
-    pub const fn logical_block_bytes(self) -> u32 {
-        self.logical_block_bytes
-    }
-
-    pub const fn capacity_blocks(self) -> u64 {
-        self.capacity_blocks
     }
 }
 
@@ -938,7 +897,7 @@ mod tests {
         candidate_attempts_started: u32,
     ) -> BootControlAuthority<'a> {
         let policy = policy(keys);
-        let resource = BootBlockResourceFact::new([3; 32], 512, 20_000).unwrap();
+        let resource = BootBlockResourceFact::for_test([3; 32], 512, 20_000);
         let admitted = policy.admit_device(resource).unwrap();
         let first = control_state(policy, candidate_attempts_started)
             .encode()
@@ -1069,16 +1028,16 @@ mod tests {
     fn device_admission_is_exact_and_precedes_io() {
         let keys = keys();
         let policy = policy(&keys);
-        let exact = BootBlockResourceFact::new([3; 32], 512, 20_000).unwrap();
+        let exact = BootBlockResourceFact::for_test([3; 32], 512, 20_000);
         let admitted = policy.admit_device(exact).unwrap();
         assert_eq!(admitted.resource(), exact);
 
-        let wrong = BootBlockResourceFact::new([4; 32], 512, 20_000).unwrap();
+        let wrong = BootBlockResourceFact::for_test([4; 32], 512, 20_000);
         assert_eq!(
             policy.admit_device(wrong).unwrap_err(),
             BootStoreError::WrongResource
         );
-        let short = BootBlockResourceFact::new([3; 32], 512, 9000).unwrap();
+        let short = BootBlockResourceFact::for_test([3; 32], 512, 9000);
         assert_eq!(
             policy.admit_device(short).unwrap_err(),
             BootStoreError::DeviceRangeOverflow
@@ -1090,7 +1049,7 @@ mod tests {
         let keys = keys();
         let policy = policy(&keys);
         let admitted = policy
-            .admit_device(BootBlockResourceFact::new([3; 32], 512, 20_000).unwrap())
+            .admit_device(BootBlockResourceFact::for_test([3; 32], 512, 20_000))
             .unwrap();
         let first = control_state(policy, 0).encode().unwrap();
         let mut wrong_policy = control_state(policy, 0);
