@@ -253,6 +253,206 @@ pub struct PlatformInventory {
     interrupt_count: usize,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum InventoryTransitionError {
+    InvalidRequest,
+    WrongState,
+    WrongHart,
+    Conflict,
+    SequenceExhausted,
+}
+
+/// Exact SoS-issued facts used to bind this discovered platform to one boot generation.
+///
+/// This request is not a selector and does not mint a BootGenerationId.  Every identity and
+/// digest is supplied by the already-authoritative boot-generation path and is only checked here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct BootGenerationBindingRequest {
+    boot_generation: u64,
+    boot_attempt: u64,
+    physical_slot_generation: u64,
+    source_lease_epoch: u64,
+    bundle_digest: [u8; 32],
+    machine_policy_digest: [u8; 32],
+    block_resource_digest: [u8; 32],
+    discovered_inventory_digest: [u8; 32],
+    resource_operation_floor: u64,
+}
+
+impl BootGenerationBindingRequest {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) const fn new(
+        boot_generation: u64,
+        boot_attempt: u64,
+        physical_slot_generation: u64,
+        source_lease_epoch: u64,
+        bundle_digest: [u8; 32],
+        machine_policy_digest: [u8; 32],
+        block_resource_digest: [u8; 32],
+        discovered_inventory_digest: [u8; 32],
+        resource_operation_floor: u64,
+    ) -> Option<Self> {
+        if boot_generation == 0
+            || boot_attempt == 0
+            || physical_slot_generation == 0
+            || source_lease_epoch == 0
+            || resource_operation_floor == 0
+            || digest_is_zero(&bundle_digest)
+            || digest_is_zero(&machine_policy_digest)
+            || digest_is_zero(&block_resource_digest)
+            || digest_is_zero(&discovered_inventory_digest)
+        {
+            return None;
+        }
+        Some(Self {
+            boot_generation,
+            boot_attempt,
+            physical_slot_generation,
+            source_lease_epoch,
+            bundle_digest,
+            machine_policy_digest,
+            block_resource_digest,
+            discovered_inventory_digest,
+            resource_operation_floor,
+        })
+    }
+
+    pub(crate) const fn boot_generation(self) -> u64 {
+        self.boot_generation
+    }
+
+    pub(crate) const fn boot_attempt(self) -> u64 {
+        self.boot_attempt
+    }
+
+    pub(crate) const fn physical_slot_generation(self) -> u64 {
+        self.physical_slot_generation
+    }
+
+    pub(crate) const fn source_lease_epoch(self) -> u64 {
+        self.source_lease_epoch
+    }
+
+    pub(crate) const fn bundle_digest(self) -> [u8; 32] {
+        self.bundle_digest
+    }
+
+    pub(crate) const fn machine_policy_digest(self) -> [u8; 32] {
+        self.machine_policy_digest
+    }
+
+    pub(crate) const fn block_resource_digest(self) -> [u8; 32] {
+        self.block_resource_digest
+    }
+
+    pub(crate) const fn discovered_inventory_digest(self) -> [u8; 32] {
+        self.discovered_inventory_digest
+    }
+
+    pub(crate) const fn resource_operation_floor(self) -> u64 {
+        self.resource_operation_floor
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct InventoryBoundReceipt {
+    boot_generation: u64,
+    boot_attempt: u64,
+    physical_slot_generation: u64,
+    source_lease_epoch: u64,
+    bundle_digest: [u8; 32],
+    machine_policy_digest: [u8; 32],
+    block_resource_digest: [u8; 32],
+    discovered_inventory_digest: [u8; 32],
+    resource_operation_floor: u64,
+    transition_sequence: u64,
+    binding_digest: [u8; 32],
+}
+
+impl InventoryBoundReceipt {
+    fn from_request(
+        request: BootGenerationBindingRequest,
+        transition_sequence: u64,
+    ) -> Result<Self, InventoryTransitionError> {
+        if transition_sequence == 0 {
+            return Err(InventoryTransitionError::SequenceExhausted);
+        }
+        let binding_digest = binding_digest(request, transition_sequence);
+        if digest_is_zero(&binding_digest) {
+            return Err(InventoryTransitionError::InvalidRequest);
+        }
+        Ok(Self {
+            boot_generation: request.boot_generation,
+            boot_attempt: request.boot_attempt,
+            physical_slot_generation: request.physical_slot_generation,
+            source_lease_epoch: request.source_lease_epoch,
+            bundle_digest: request.bundle_digest,
+            machine_policy_digest: request.machine_policy_digest,
+            block_resource_digest: request.block_resource_digest,
+            discovered_inventory_digest: request.discovered_inventory_digest,
+            resource_operation_floor: request.resource_operation_floor,
+            transition_sequence,
+            binding_digest,
+        })
+    }
+
+    pub(crate) const fn boot_generation(self) -> u64 {
+        self.boot_generation
+    }
+
+    pub(crate) const fn boot_attempt(self) -> u64 {
+        self.boot_attempt
+    }
+
+    pub(crate) const fn physical_slot_generation(self) -> u64 {
+        self.physical_slot_generation
+    }
+
+    pub(crate) const fn source_lease_epoch(self) -> u64 {
+        self.source_lease_epoch
+    }
+
+    pub(crate) const fn bundle_digest(self) -> [u8; 32] {
+        self.bundle_digest
+    }
+
+    pub(crate) const fn machine_policy_digest(self) -> [u8; 32] {
+        self.machine_policy_digest
+    }
+
+    pub(crate) const fn block_resource_digest(self) -> [u8; 32] {
+        self.block_resource_digest
+    }
+
+    pub(crate) const fn discovered_inventory_digest(self) -> [u8; 32] {
+        self.discovered_inventory_digest
+    }
+
+    pub(crate) const fn resource_operation_floor(self) -> u64 {
+        self.resource_operation_floor
+    }
+
+    pub(crate) const fn transition_sequence(self) -> u64 {
+        self.transition_sequence
+    }
+
+    pub(crate) const fn binding_digest(self) -> [u8; 32] {
+        self.binding_digest
+    }
+
+    fn matches_request(self, request: BootGenerationBindingRequest) -> bool {
+        self.boot_generation == request.boot_generation
+            && self.boot_attempt == request.boot_attempt
+            && self.physical_slot_generation == request.physical_slot_generation
+            && self.source_lease_epoch == request.source_lease_epoch
+            && self.bundle_digest == request.bundle_digest
+            && self.machine_policy_digest == request.machine_policy_digest
+            && self.block_resource_digest == request.block_resource_digest
+            && self.discovered_inventory_digest == request.discovered_inventory_digest
+            && self.resource_operation_floor == request.resource_operation_floor
+    }
+}
+
 impl PlatformInventory {
     const fn empty() -> Self {
         Self {
@@ -603,6 +803,33 @@ const fn range_kind_tag(kind: RangeKind) -> u16 {
     }
 }
 
+const fn digest_is_zero(digest: &[u8; 32]) -> bool {
+    let mut index = 0;
+    while index < digest.len() {
+        if digest[index] != 0 {
+            return false;
+        }
+        index += 1;
+    }
+    true
+}
+
+fn binding_digest(request: BootGenerationBindingRequest, transition_sequence: u64) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"ScriptOS InventoryBound v1\0");
+    update_u64(&mut hasher, request.boot_generation);
+    update_u64(&mut hasher, request.boot_attempt);
+    update_u64(&mut hasher, request.physical_slot_generation);
+    update_u64(&mut hasher, request.source_lease_epoch);
+    hasher.update(&request.bundle_digest);
+    hasher.update(&request.machine_policy_digest);
+    hasher.update(&request.block_resource_digest);
+    hasher.update(&request.discovered_inventory_digest);
+    update_u64(&mut hasher, request.resource_operation_floor);
+    update_u64(&mut hasher, transition_sequence);
+    *hasher.finalize().as_bytes()
+}
+
 fn update_record_header(hasher: &mut blake3::Hasher, class: u8, record_bytes: u32) {
     hasher.update(&[class]);
     update_u32(hasher, record_bytes);
@@ -618,6 +845,95 @@ fn update_u32(hasher: &mut blake3::Hasher, value: u32) {
 
 fn update_u64(hasher: &mut blake3::Hasher, value: u64) {
     hasher.update(&value.to_le_bytes());
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SlotState {
+    Empty,
+    Discovered,
+    Bound(InventoryBoundReceipt),
+    Frozen,
+    Failed(InventoryError),
+}
+
+#[derive(Clone, Copy)]
+struct InventoryAuthorityState {
+    state: SlotState,
+    writer_hart: usize,
+    transition_sequence: u64,
+}
+
+impl InventoryAuthorityState {
+    const fn empty() -> Self {
+        Self {
+            state: SlotState::Empty,
+            writer_hart: usize::MAX,
+            transition_sequence: 0,
+        }
+    }
+
+    fn record_discovered(&mut self, writer_hart: usize) -> Result<(), InventoryTransitionError> {
+        if !matches!(self.state, SlotState::Empty) {
+            return Err(InventoryTransitionError::WrongState);
+        }
+        self.writer_hart = writer_hart;
+        self.transition_sequence = 1;
+        self.state = SlotState::Discovered;
+        Ok(())
+    }
+
+    fn fail(&mut self, error: InventoryError) {
+        self.state = SlotState::Failed(error);
+    }
+
+    fn is_visible(&self) -> bool {
+        matches!(
+            self.state,
+            SlotState::Discovered | SlotState::Bound(_) | SlotState::Frozen
+        )
+    }
+
+    fn leases_allowed(&self) -> bool {
+        matches!(self.state, SlotState::Frozen)
+    }
+
+    fn bind_boot_generation(
+        &mut self,
+        request: BootGenerationBindingRequest,
+        actual_inventory_digest: [u8; 32],
+        caller_hart: usize,
+    ) -> Result<InventoryBoundReceipt, InventoryTransitionError> {
+        match self.state {
+            SlotState::Discovered => {
+                if caller_hart != self.writer_hart {
+                    return Err(InventoryTransitionError::WrongHart);
+                }
+                if request.discovered_inventory_digest != actual_inventory_digest {
+                    return Err(InventoryTransitionError::Conflict);
+                }
+                let transition_sequence = self
+                    .transition_sequence
+                    .checked_add(1)
+                    .ok_or(InventoryTransitionError::SequenceExhausted)?;
+                let receipt = InventoryBoundReceipt::from_request(request, transition_sequence)?;
+                self.state = SlotState::Bound(receipt);
+                self.transition_sequence = transition_sequence;
+                Ok(receipt)
+            }
+            SlotState::Bound(receipt) => {
+                if caller_hart != self.writer_hart {
+                    return Err(InventoryTransitionError::WrongHart);
+                }
+                if !receipt.matches_request(request) {
+                    return Err(InventoryTransitionError::Conflict);
+                }
+                Ok(receipt)
+            }
+            SlotState::Empty | SlotState::Frozen | SlotState::Failed(_) => {
+                Err(InventoryTransitionError::WrongState)
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -1480,24 +1796,15 @@ mod runtime {
     use super::*;
     use core::cell::UnsafeCell;
 
-    #[derive(Clone, Copy)]
-    enum SlotState {
-        Empty,
-        Discovered,
-        Bound,
-        Frozen,
-        Failed(InventoryError),
-    }
-
     struct InventorySlot {
-        state: SlotState,
+        authority: InventoryAuthorityState,
         inventory: PlatformInventory,
     }
 
     impl InventorySlot {
         const fn empty() -> Self {
             Self {
-                state: SlotState::Empty,
+                authority: InventoryAuthorityState::empty(),
                 inventory: PlatformInventory::empty(),
             }
         }
@@ -1505,51 +1812,73 @@ mod runtime {
 
     struct InventoryCell(UnsafeCell<InventorySlot>);
 
-    // SAFETY: the init hart is the sole writer before secondary bring-up.  `Discovered` is
-    // terminal for this machine boot attempt and the contained facts are never mutated again.
+    // SAFETY: the init/decision hart is the sole writer before secondary bring-up. Discovery is
+    // a reversible authority phase: the same recorded hart may later bind one exact generation.
     unsafe impl Sync for InventoryCell {}
 
     static INVENTORY: InventoryCell = InventoryCell(UnsafeCell::new(InventorySlot::empty()));
 
     pub fn discover_from_ptr(addr: usize) -> Result<&'static PlatformInventory, InventoryError> {
         // SAFETY: caller is the init hart before secondary bring-up.
-        let slot = unsafe { &mut *INVENTORY.0.get() };
-        match slot.state {
-            SlotState::Discovered | SlotState::Bound | SlotState::Frozen => {
-                return Ok(&slot.inventory)
-            }
-            SlotState::Failed(error) => return Err(error),
-            SlotState::Empty => {}
+        let slot = INVENTORY.0.get();
+        let writer_hart = crate::context::this_hart();
+        if writer_hart != crate::mp::init_hart_id() {
+            return Err(InventoryError::InvalidStructure);
+        }
+        // SAFETY: the decision hart is the only writer. The immutable inventory and mutable
+        // transition authority are disjoint fields so later phase changes never create an
+        // overlapping `&mut` with the published inventory reference.
+        let authority = unsafe { &mut (*slot).authority };
+        if authority.is_visible() {
+            return Ok(unsafe { &(*slot).inventory });
+        }
+        if let SlotState::Failed(error) = authority.state {
+            return Err(error);
         }
         let result = read_blob(addr).and_then(parse_dtb);
         match result {
             Ok(inventory) => {
-                slot.inventory = inventory;
-                slot.state = SlotState::Discovered;
-                Ok(&slot.inventory)
+                // SAFETY: no reference to the inventory has been published while state is Empty.
+                unsafe { (*slot).inventory = inventory };
+                authority
+                    .record_discovered(writer_hart)
+                    .map_err(|_| InventoryError::InvalidStructure)?;
+                Ok(unsafe { &(*slot).inventory })
             }
             Err(error) => {
-                slot.state = SlotState::Failed(error);
+                authority.fail(error);
                 Err(error)
             }
         }
     }
 
     pub fn discovered() -> Option<&'static PlatformInventory> {
-        // SAFETY: after publication, the init hart never mutates the inventory again.
+        // SAFETY: after publication, only the disjoint transition authority may change.
         let slot = unsafe { &*INVENTORY.0.get() };
-        matches!(
-            slot.state,
-            SlotState::Discovered | SlotState::Bound | SlotState::Frozen
-        )
-        .then_some(&slot.inventory)
+        slot.authority.is_visible().then_some(&slot.inventory)
     }
 
     pub fn leases_allowed() -> bool {
         // C3 will make Bound -> Frozen consume the verified BootGeneration binding and authority
         // reconciliation receipt. Until then the closed-world gateway must stay fail-closed.
         let slot = unsafe { &*INVENTORY.0.get() };
-        matches!(slot.state, SlotState::Frozen)
+        slot.authority.leases_allowed()
+    }
+
+    pub(crate) fn bind_boot_generation(
+        request: BootGenerationBindingRequest,
+    ) -> Result<InventoryBoundReceipt, InventoryTransitionError> {
+        let slot = INVENTORY.0.get();
+        // SAFETY: the inventory is immutable after discovery and the recorded decision hart is
+        // the sole transition writer. Avoid taking `&mut InventorySlot`, which would overlap the
+        // published `&PlatformInventory`.
+        let actual_inventory_digest = unsafe { (&(*slot).inventory).canonical_digest() };
+        let authority = unsafe { &mut (*slot).authority };
+        authority.bind_boot_generation(
+            request,
+            actual_inventory_digest,
+            crate::context::this_hart(),
+        )
     }
 
     fn read_blob(addr: usize) -> Result<&'static [u8], InventoryError> {
@@ -1572,6 +1901,9 @@ mod runtime {
 
 #[cfg(target_arch = "riscv64")]
 pub use runtime::{discover_from_ptr, leases_allowed};
+
+#[cfg(target_arch = "riscv64")]
+pub(crate) use runtime::bind_boot_generation;
 
 #[cfg(test)]
 mod tests {
@@ -2155,6 +2487,153 @@ mod tests {
         let mut interrupt_changed = inventory;
         interrupt_changed.interrupts[0].cells[0] ^= 1;
         assert_ne!(interrupt_changed.canonical_digest(), expected);
+    }
+
+    fn binding_request(inventory: &PlatformInventory) -> BootGenerationBindingRequest {
+        BootGenerationBindingRequest::new(
+            7,
+            11,
+            13,
+            17,
+            [1; 32],
+            [2; 32],
+            [3; 32],
+            inventory.canonical_digest(),
+            19,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn inventory_binding_transition_is_single_authority_and_exactly_idempotent() {
+        let inventory = parse_dtb(&qemu_like_fixture()).unwrap();
+        let request = binding_request(&inventory);
+        let inventory_digest = inventory.canonical_digest();
+        let mut authority = InventoryAuthorityState::empty();
+        assert_eq!(
+            authority.bind_boot_generation(request, inventory_digest, 4),
+            Err(InventoryTransitionError::WrongState)
+        );
+        authority.record_discovered(4).unwrap();
+
+        let receipt = authority
+            .bind_boot_generation(request, inventory_digest, 4)
+            .unwrap();
+        assert_eq!(receipt.transition_sequence(), 2);
+        assert_eq!(
+            authority.bind_boot_generation(request, inventory_digest, 4),
+            Ok(receipt)
+        );
+        assert_eq!(
+            authority.bind_boot_generation(request, inventory_digest, 5),
+            Err(InventoryTransitionError::WrongHart)
+        );
+
+        let mut different_generation = request;
+        different_generation.boot_generation += 1;
+        assert_eq!(
+            authority.bind_boot_generation(different_generation, inventory_digest, 4),
+            Err(InventoryTransitionError::Conflict)
+        );
+        let mut different_source = request;
+        different_source.source_lease_epoch += 1;
+        assert_eq!(
+            authority.bind_boot_generation(different_source, inventory_digest, 4),
+            Err(InventoryTransitionError::Conflict)
+        );
+        let mut different_policy = request;
+        different_policy.machine_policy_digest[0] ^= 1;
+        assert_eq!(
+            authority.bind_boot_generation(different_policy, inventory_digest, 4),
+            Err(InventoryTransitionError::Conflict)
+        );
+        let mut different_inventory = request;
+        different_inventory.discovered_inventory_digest[0] ^= 1;
+        assert_eq!(
+            authority.bind_boot_generation(different_inventory, inventory_digest, 4),
+            Err(InventoryTransitionError::Conflict)
+        );
+        assert_eq!(
+            authority.bind_boot_generation(different_inventory, inventory_digest, 5),
+            Err(InventoryTransitionError::WrongHart)
+        );
+        assert_eq!(
+            authority.bind_boot_generation(request, inventory_digest, 4),
+            Ok(receipt)
+        );
+    }
+
+    #[test]
+    fn binding_request_rejects_zero_authority_facts() {
+        let digest = [1; 32];
+        assert!(
+            BootGenerationBindingRequest::new(0, 1, 1, 1, digest, digest, digest, digest, 1)
+                .is_none()
+        );
+        assert!(
+            BootGenerationBindingRequest::new(1, 0, 1, 1, digest, digest, digest, digest, 1)
+                .is_none()
+        );
+        assert!(
+            BootGenerationBindingRequest::new(1, 1, 1, 1, [0; 32], digest, digest, digest, 1)
+                .is_none()
+        );
+        assert!(
+            BootGenerationBindingRequest::new(1, 1, 1, 1, digest, digest, digest, digest, 0)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn inventory_binding_rejects_wrong_phases_and_sequence_exhaustion() {
+        let inventory = parse_dtb(&qemu_like_fixture()).unwrap();
+        let request = binding_request(&inventory);
+        let inventory_digest = inventory.canonical_digest();
+
+        let mut frozen = InventoryAuthorityState::empty();
+        frozen.state = SlotState::Frozen;
+        assert_eq!(
+            frozen.bind_boot_generation(request, inventory_digest, 4),
+            Err(InventoryTransitionError::WrongState)
+        );
+
+        let mut failed = InventoryAuthorityState::empty();
+        failed.state = SlotState::Failed(InventoryError::InvalidStructure);
+        assert_eq!(
+            failed.bind_boot_generation(request, inventory_digest, 4),
+            Err(InventoryTransitionError::WrongState)
+        );
+
+        let mut exhausted = InventoryAuthorityState::empty();
+        exhausted.record_discovered(4).unwrap();
+        exhausted.transition_sequence = u64::MAX;
+        assert_eq!(
+            exhausted.bind_boot_generation(request, inventory_digest, 4),
+            Err(InventoryTransitionError::SequenceExhausted)
+        );
+    }
+
+    #[test]
+    fn inventory_binding_digest_binds_every_request_field_and_sequence() {
+        let inventory = parse_dtb(&qemu_like_fixture()).unwrap();
+        let request = binding_request(&inventory);
+        let baseline = binding_digest(request, 2);
+        assert_ne!(baseline, [0; 32]);
+
+        let mut variants = [request; 9];
+        variants[0].boot_generation ^= 1;
+        variants[1].boot_attempt ^= 1;
+        variants[2].physical_slot_generation ^= 1;
+        variants[3].source_lease_epoch ^= 1;
+        variants[4].bundle_digest[0] ^= 1;
+        variants[5].machine_policy_digest[0] ^= 1;
+        variants[6].block_resource_digest[0] ^= 1;
+        variants[7].discovered_inventory_digest[0] ^= 1;
+        variants[8].resource_operation_floor ^= 1;
+        for variant in variants {
+            assert_ne!(binding_digest(variant, 2), baseline);
+        }
+        assert_ne!(binding_digest(request, 3), baseline);
     }
 
     #[test]
