@@ -555,5 +555,12 @@ ReadyFailed”的中间态。
 已实现底层`BootMemoryHandoff`的`Armed -> Failed`线性对象语义：失败事实绑定exact generation、role、
 StartFact、InitialHandleTable snapshot、registry digest和failure digest；普通验证/import/revocation均立即
 失效，slot在D90的`close_all -> typed release`前不可重铸，release后才推进object generation。该动作
-不转移registry ownership。SYSTEM MM专用跨lifecycle/materializer/ledger composite仍未实现，production
-继续fail closed。
+不转移registry ownership。
+
+SYSTEM MM专用跨lifecycle/handoff/materializer/ledger逻辑事务也已实现：预检exact Live MM、完整registry、
+Armed failure plan、PM Ready、MM started-not-Ready、terminal readiness以及空child-launch closure；不可失败
+提交依次freeze MM、提交Failed handoff、记录MM `RootReadyFailed`/Unhealthy并令materializer进入
+`MmReadyFailurePending`。PM保持Live，其他未启动root的lifecycle表仍Prepared但permit readiness已Terminal，
+防止继续DAG同时保存精确物理回滚依据。exact retry成功，digest/status/exit漂移拒绝。尚未闭合的是带
+IpcCore provider-death receipt、live attachment、AS/resident/backing scrub的物理cleanup；production
+ReadyFailed router因此继续fail closed。

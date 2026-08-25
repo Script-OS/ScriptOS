@@ -216,6 +216,12 @@ impl PreparedBootMemoryHandoffCommit {
     }
 }
 
+impl PreparedBootMemoryHandoffFailure {
+    pub(crate) const fn fact(&self) -> BootMemoryHandoffFailureFact {
+        self.fact
+    }
+}
+
 /// M1 只有一个 boot memory handoff slot。generation rollback 会消费唯一 owned
 /// reference 并推进 slot generation；耗尽 RawHandle generation 后永久 Retired。
 pub(crate) struct BootMemoryHandoffAuthority {

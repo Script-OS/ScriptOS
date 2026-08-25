@@ -3905,6 +3905,326 @@ mod tests {
     }
 
     #[test]
+    fn mm_ready_failure_poisoning_preserves_pm_and_materializer_cleanup_ownership() {
+        let bytes = semantic_three_root_bundle();
+        let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
+        let semantic = verify_boot_root_plans(authenticated, &ThreeRootPolicy).unwrap();
+        let source =
+            prepare_boot_generation_materialization(semantic, source_lease(&bytes)).unwrap();
+        let mut ledger = BootGenerationLedger::new();
+        let mut transaction = ledger.begin(source).unwrap();
+        bind_test_inventory(&mut transaction);
+        let mut materializer = ManuallyDrop::new(materializer::<9, 21>(&transaction).unwrap());
+        let mut lifecycle = ThreeRootMaterializerAuth::new(NoopPublication::<3, 8>::new());
+        let mut resident = ThreeRootMaterializerPages::new(ResidentCapabilityKey::for_test());
+        let mut resident_gateway = FixtureBootResidentGateway::new();
+        advance_three_root_fixture_to_launch_drafts(
+            &mut materializer,
+            &transaction,
+            &mut lifecycle,
+            &mut resident,
+            &mut resident_gateway,
+        );
+
+        let mut endpoint_arena = EndpointArena::<2, 4>::new();
+        let mut endpoint_waits = WaitCore::<3, 6, 2>::new();
+        let mut publication_permits = PublicationPermitArena::<2>::new();
+        let mut handoff = BootMemoryHandoffAuthority::new();
+        let mut machine_facets = BootMachineFacetAuthority::new();
+        let mut endpoint_authority =
+            EndpointAuthority::new(&mut endpoint_arena, &mut endpoint_waits);
+        materializer
+            .prepare_initial_handle_producers(
+                &transaction,
+                &mut lifecycle,
+                &mut endpoint_authority,
+                &mut publication_permits,
+                &mut handoff,
+                &mut machine_facets,
+            )
+            .unwrap();
+        let pm_process = materializer.initial_handle_object(0, 0).unwrap();
+        let service_permit = materializer.initial_handle_object(0, 2).unwrap();
+        let mm_process = materializer.initial_handle_object(1, 0).unwrap();
+        let handoff_object = materializer.initial_handle_object(1, 2).unwrap();
+        let service_process = materializer.initial_handle_object(2, 0).unwrap();
+        let service_endpoint = materializer.initial_handle_object(2, 1).unwrap();
+        materializer
+            .stage_prepared_initial_handles(
+                &mut lifecycle,
+                &mut endpoint_authority,
+                &mut publication_permits,
+                &mut handoff,
+                &mut machine_facets,
+            )
+            .unwrap();
+        materializer
+            .commit_resident_receipts(&mut transaction)
+            .unwrap();
+        drop(transaction);
+        acknowledge_exact_source(&mut ledger).unwrap();
+
+        materializer
+            .start_pm(
+                &mut ledger,
+                &mut lifecycle,
+                &mut endpoint_authority,
+                &mut publication_permits,
+                &mut handoff,
+                &mut machine_facets,
+                Deadline::new(1_001, 9),
+            )
+            .unwrap();
+        let pm_ready = ledger
+            .record_root_ready_from_lifecycle_with_wait(
+                lifecycle.preflight_boot_root_ready(pm_process).unwrap(),
+                [0x72; 32],
+                endpoint_authority.wait_core_mut(),
+            )
+            .unwrap();
+        assert!(pm_ready.wakes().as_slice().is_empty());
+        let mm_start = materializer
+            .start_mm(
+                &mut ledger,
+                &mut lifecycle,
+                &mut endpoint_authority,
+                &mut publication_permits,
+                &mut handoff,
+                &mut machine_facets,
+                Deadline::new(1_001, 9),
+            )
+            .unwrap();
+        let mm_start = *mm_start.value();
+        endpoint_authority
+            .wait_core_mut()
+            .bind_thread(ThreadKey::new(mm_start.thread.slot, mm_start.thread.generation).unwrap())
+            .unwrap();
+
+        assert_eq!(
+            materializer.fail_mm_ready(
+                &mut ledger,
+                &mut lifecycle,
+                &mut endpoint_authority,
+                &mut handoff,
+                mm_process,
+                ExitOperationId::new(0xB1).unwrap(),
+                11,
+                [0; 32],
+            ),
+            Err(BootMaterializerError::AuthorityRejected(
+                KernelStatus::InvalidDescriptor
+            ))
+        );
+        assert_eq!(handoff.phase(), BootMemoryHandoffPhase::Armed);
+        assert_eq!(
+            lifecycle.process_lifecycle(mm_process),
+            Ok(ProcessLifecycle::Live)
+        );
+
+        let observer = ThreadKey::new(2, 1).unwrap();
+        endpoint_authority
+            .wait_core_mut()
+            .bind_thread(observer)
+            .unwrap();
+        let service_source = ledger
+            .resolve_start_permit_wait_source(service_permit, START_PERMIT_READY_TERMINAL)
+            .unwrap();
+        let service_wait = match endpoint_authority
+            .wait_core_mut()
+            .prepare_wait(
+                observer,
+                &[WaitSpec {
+                    source: service_source,
+                    interests: START_PERMIT_READY_TERMINAL,
+                    observed_sequence: 0,
+                    user_key: 0xB2,
+                }],
+                Deadline::new(1_100, 9),
+                Deadline::new(1_002, 9),
+            )
+            .unwrap()
+        {
+            WaitStart::Prepared(wait) => wait,
+            WaitStart::Immediate(_) => panic!("service permit is not terminal before MM failure"),
+        };
+        assert_eq!(
+            endpoint_authority
+                .wait_core_mut()
+                .commit_wait(service_wait, Deadline::new(1_002, 9))
+                .unwrap(),
+            WaitCommit::Waiting
+        );
+
+        let failure_digest = [0xB2; 32];
+        let failed = materializer
+            .fail_mm_ready(
+                &mut ledger,
+                &mut lifecycle,
+                &mut endpoint_authority,
+                &mut handoff,
+                mm_process,
+                ExitOperationId::new(0xB2).unwrap(),
+                11,
+                failure_digest,
+            )
+            .unwrap();
+        assert_eq!(failed.wakes().as_slice(), &[service_wait]);
+        assert_eq!(failed.value().process, mm_process);
+        assert_eq!(failed.value().cause, TerminationCause::InitializationFailed);
+        assert_eq!(failed.value().actor, TerminationActor::ProcessSelf);
+        assert_eq!(failed.value().status, 11);
+        assert!(materializer.mm_ready_failure_cleanup_pending());
+        assert_eq!(handoff.phase(), BootMemoryHandoffPhase::Failed);
+        let handoff_failure = handoff.failed_fact(handoff_object).unwrap();
+        assert_eq!(handoff_failure.start(), mm_start);
+        assert_eq!(handoff_failure.failure_digest(), failure_digest);
+        assert_eq!(ledger.phase(), BootGenerationPhase::Unhealthy);
+        assert_eq!(ledger.health().unwrap().started_mask, 0b011);
+        assert_eq!(ledger.health().unwrap().ready_mask, 0b001);
+        assert_eq!(ledger.mm_handoff_digest(), [0; 32]);
+        assert_eq!(
+            ledger.health().unwrap().unhealthy,
+            Some((1, BootGenerationUnhealthyReason::RootReadyFailed))
+        );
+        assert_eq!(
+            ledger.observe_root_ready_failure(mm_process, failure_digest),
+            Ok(())
+        );
+        assert_eq!(
+            lifecycle.process_lifecycle(mm_process),
+            Ok(ProcessLifecycle::ExitPending)
+        );
+        assert_eq!(
+            lifecycle.process_lifecycle(pm_process),
+            Ok(ProcessLifecycle::Live)
+        );
+        assert_eq!(
+            lifecycle.process_lifecycle(service_process),
+            Ok(ProcessLifecycle::Prepared)
+        );
+        assert!(endpoint_authority
+            .current_revocation(service_endpoint)
+            .is_ok());
+
+        let wait_result = endpoint_authority
+            .wait_core_mut()
+            .take_result(service_wait)
+            .unwrap();
+        assert_eq!(wait_result.status, KernelStatus::Success);
+        assert_eq!(wait_result.readiness, START_PERMIT_READY_TERMINAL);
+        let WaitStart::Immediate(observed) = endpoint_authority
+            .wait_core_mut()
+            .prepare_wait(
+                observer,
+                &[WaitSpec {
+                    source: service_source,
+                    interests: START_PERMIT_READY_TERMINAL,
+                    observed_sequence: 0,
+                    user_key: 0xB2,
+                }],
+                Deadline::new(1_100, 9),
+                Deadline::new(1_002, 9),
+            )
+            .unwrap()
+        else {
+            panic!("MM ReadyFailed must terminalize every unstarted permit")
+        };
+        assert_eq!(observed.readiness, START_PERMIT_READY_TERMINAL);
+
+        let repeated = materializer
+            .fail_mm_ready(
+                &mut ledger,
+                &mut lifecycle,
+                &mut endpoint_authority,
+                &mut handoff,
+                mm_process,
+                ExitOperationId::new(0xB2).unwrap(),
+                11,
+                failure_digest,
+            )
+            .unwrap();
+        assert_eq!(repeated.value(), failed.value());
+        assert!(repeated.wakes().as_slice().is_empty());
+        assert_eq!(
+            materializer.fail_mm_ready(
+                &mut ledger,
+                &mut lifecycle,
+                &mut endpoint_authority,
+                &mut handoff,
+                mm_process,
+                ExitOperationId::new(0xB4).unwrap(),
+                11,
+                failure_digest,
+            ),
+            Err(BootMaterializerError::WrongTransaction)
+        );
+        assert_eq!(
+            materializer.fail_mm_ready(
+                &mut ledger,
+                &mut lifecycle,
+                &mut endpoint_authority,
+                &mut handoff,
+                mm_process,
+                ExitOperationId::new(0xB2).unwrap(),
+                12,
+                failure_digest,
+            ),
+            Err(BootMaterializerError::WrongTransaction)
+        );
+        assert_eq!(
+            materializer.fail_mm_ready(
+                &mut ledger,
+                &mut lifecycle,
+                &mut endpoint_authority,
+                &mut handoff,
+                mm_process,
+                ExitOperationId::new(0xB2).unwrap(),
+                11,
+                [0xB3; 32],
+            ),
+            Err(BootMaterializerError::WrongTransaction)
+        );
+
+        let denied = start_post_mm_root(
+            &mut ledger,
+            &mut lifecycle,
+            &mut endpoint_authority,
+            &mut publication_permits,
+            &mut handoff,
+            &mut machine_facets,
+            pm_process,
+            service_permit,
+            Deadline::new(1_003, 9),
+        )
+        .unwrap_err();
+        assert_eq!(
+            denied.error(),
+            crate::boot_start::BootRootStartError::LedgerRejected(
+                BootGenerationLedgerError::WrongPhase
+            )
+        );
+        assert_eq!(
+            lifecycle.process_lifecycle(service_process),
+            Ok(ProcessLifecycle::Prepared)
+        );
+
+        let mut import_gateway = FixtureBootMemoryImportGateway::new();
+        assert_eq!(
+            materializer.commit_boot_memory_handoff_and_mm_ready(
+                &mut ledger,
+                &mut handoff,
+                &mut import_gateway,
+                endpoint_authority.wait_core_mut(),
+                lifecycle.preflight_boot_root_ready(pm_process).unwrap(),
+                handoff_object,
+                [0x73; 32],
+            ),
+            Err(BootMaterializerError::WrongPhase)
+        );
+        assert_eq!(import_gateway.prepare_calls, 0);
+    }
+
+    #[test]
     fn post_mm_root_start_uses_ledger_and_authority_owned_producer_sets() {
         let bytes = semantic_three_root_bundle();
         let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();

@@ -1524,8 +1524,14 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   `Armed -> Failed`及authority-derived failure fact，绑定exact generation/role/StartFact、初始表
   snapshot、registry/failure digest。Failed对象对普通验证与import立即失效，但继续占用slot，只有MM
   D90关闭exact BootStaged table observation时的typed release才能推进object generation；它不表示
-  registry transfer。SYSTEM MM跨lifecycle/materializer/ledger的联合事务仍是下一切片，不能据此开放
-  production ReadyFailed入口。
+  registry transfer。这是SYSTEM MM联合失败事务的线性对象基础，不单独授权production ReadyFailed入口。
+- **Progress（2026-08-27，SYSTEM MM ReadyFailed logical transaction）**：已实现专用联合预检/提交：
+  exact Live MM与完整materializer registry、Armed handoff failure、PM Ready/MM started-not-Ready、空MM
+  child-launch closure及所有未启动permit terminal readiness先全部预检；随后不可失败地freeze MM、提交
+  handoff `Failed`、ledger `RootReadyFailed/Unhealthy`并进入`MmReadyFailurePending`。PM保持Live，未启动
+  root的lifecycle表保持Prepared以保存物理回滚依据，但其permit对PM已Terminal。exact retry闭合，
+  registry import与MM Ready保持未提交。下一步仍需联合IpcCore provider-death、live attachment、
+  AddressSpace/resident/backing scrub；在该物理cleanup完成前production ReadyFailed router继续fail closed。
 - **Progress（2026-08-27，post-materializer launch identity correction）**：root resident receipt
   新增显式 LaunchOperationId，并与原有 exact LaunchAuthority 一起进入 root-set digest；ledger
   root-start plan携带二者，lifecycle要求当前 permit slot authority/operation全等，StartFact launch

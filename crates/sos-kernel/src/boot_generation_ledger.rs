@@ -18,7 +18,10 @@ use crate::{
         BootGenerationBlueprint, BootGenerationMaterializationSource, BootGenerationRequirements,
         BootInitialHandleGrantApproval, BootRootBlueprint, BootRootMaterializationSource,
     },
-    boot_memory_handoff::{BootMemoryHandoffCommitFact, PreparedBootMemoryHandoffCommit},
+    boot_memory_handoff::{
+        BootMemoryHandoffCommitFact, BootMemoryHandoffFailureFact, PreparedBootMemoryHandoffCommit,
+        PreparedBootMemoryHandoffFailure,
+    },
     boot_private_handoff::{
         BootInventoryBoundReceipt, BootInventoryFailedReceipt, BootInventoryFrozenReceipt,
     },
@@ -623,6 +626,18 @@ pub(crate) struct PreparedBootMmReady {
     readiness: BootPermitReadinessPlan,
 }
 
+/// SYSTEM MM first-Ready failure plan. The handoff authority supplies the only accepted
+/// StartFact/registry/failure identity; the ledger binds it to the exact started-but-not-Ready MM
+/// root and fixes the whole-generation terminal readiness publication before D90 mutates state.
+#[must_use = "MM Ready failure must commit with exact D90 and handoff failure facts"]
+pub(crate) struct PreparedBootMmReadyFailure {
+    transition_sequence: u64,
+    root: BootRootStartPlan,
+    receipt: BootRootReadyFailureReceipt,
+    handoff_fact: BootMemoryHandoffFailureFact,
+    terminal_readiness: BootPermitReadinessPlan,
+}
+
 impl BootRootStartPlan {
     pub(crate) const fn generation(self) -> BootGenerationId {
         self.generation
@@ -702,6 +717,12 @@ impl PreparedBootPmTermination {
 }
 
 impl PreparedBootRootTermination {
+    pub(crate) const fn root(&self) -> BootRootStartPlan {
+        self.root
+    }
+}
+
+impl PreparedBootMmReadyFailure {
     pub(crate) const fn root(&self) -> BootRootStartPlan {
         self.root
     }
@@ -2546,6 +2567,159 @@ impl BootGenerationLedger {
             start_commit_sequence: fact.start_commit_sequence,
             ready_contract_digest,
         })
+    }
+
+    /// Prepare SYSTEM MM's first-Ready failure from the exact Armed handoff authority plan.
+    /// Unlike ordinary ReadyFailed, this route is legal only while PM is Ready, MM is started but
+    /// not Ready, and no registry import fact exists. The returned plan also fixes terminal
+    /// readiness for every still-unstarted root; it does not claim that their physical journals
+    /// have already been reclaimed.
+    pub(crate) fn preflight_mm_ready_failure_with_wait<
+        const THREADS: usize,
+        const SOURCES: usize,
+        const REGISTRATIONS: usize,
+    >(
+        &self,
+        handoff: &PreparedBootMemoryHandoffFailure,
+        waits: &WaitCore<THREADS, SOURCES, REGISTRATIONS>,
+    ) -> Result<PreparedBootMmReadyFailure, BootGenerationLedgerError> {
+        self.require_phase(BootGenerationPhase::Active)?;
+        if self.mm_handoff_fact.is_some() || !digest_is_zero(&self.mm_handoff_digest) {
+            return Err(BootGenerationLedgerError::InvalidFailureFact);
+        }
+        let fact = handoff.fact();
+        if Some(fact.generation()) != self.generation {
+            return Err(BootGenerationLedgerError::WrongGeneration);
+        }
+        let blueprint = self.blueprint.expect("active phase has blueprint");
+        let root_index = blueprint.mm_root_index;
+        let index = root_index as usize;
+        let root = self.roots[index].ok_or(BootGenerationLedgerError::InvalidRootReceipt)?;
+        let root_blueprint = blueprint
+            .root(index)
+            .ok_or(BootGenerationLedgerError::InvalidRootReceipt)?;
+        let start = fact.start();
+        let bit = 1u16 << root_index;
+        let pm_bit = 1u16 << blueprint.pm_root_index;
+        if self.started_mask & bit == 0 {
+            return Err(BootGenerationLedgerError::RootNotStarted);
+        }
+        if self.ready_mask & bit != 0
+            || self.ready_mask & pm_bit == 0
+            || self.root_termination_facts[index].is_some()
+            || self.ready_failure_facts[index].is_some()
+            || root.process != start.process
+            || root.prepared_lifecycle_epoch != start.lifecycle_epoch
+            || root.initial_handle_table != fact.initial_handle_table()
+            || root_blueprint.role != fact.mm_role()
+            || root.expected_context.subject
+                != (ExecutionSubject::BootRoot {
+                    generation: fact.generation(),
+                    role: fact.mm_role(),
+                })
+            || root.expected_context.process != start.process
+            || root.thread != start.thread
+            || root.address_space != start.address_space
+            || root.expected_context != start.context
+            || root.final_layout_digest != start.initial_layout_seal_digest
+            || start.abi_revision != KERNEL_ABI_REVISION
+            || start.issuer
+                != (PermitIssuer::BootServiceSet {
+                    generation: fact.generation(),
+                })
+            || self.start_sequences[index] != start.start_commit_sequence
+            || self.start_lifecycle_epochs[index] != Some(start.lifecycle_epoch)
+            || digest_is_zero(&fact.registry_snapshot_digest())
+            || digest_is_zero(&fact.failure_digest())
+        {
+            return Err(BootGenerationLedgerError::InvalidFailureFact);
+        }
+        let receipt = BootRootReadyFailureReceipt {
+            generation: fact.generation(),
+            root_index,
+            process: start.process,
+            start_commit_sequence: start.start_commit_sequence,
+            failure_digest: fact.failure_digest(),
+        };
+        let terminal_readiness = self.preflight_terminal_unstarted_permits(waits)?;
+        Ok(PreparedBootMmReadyFailure {
+            transition_sequence: self.transition_sequence,
+            root: self.preflight_root(fact.generation(), root_index)?,
+            receipt,
+            handoff_fact: fact,
+            terminal_readiness,
+        })
+    }
+
+    /// Commit MM D90, handoff failure and generation poisoning under one outer mutation gate.
+    /// The materializer remains the registry/cleanup owner; this ledger mutation records no MM
+    /// handoff digest and never sets MM Ready.
+    pub(crate) fn commit_mm_ready_failure_with_wait<
+        const THREADS: usize,
+        const SOURCES: usize,
+        const REGISTRATIONS: usize,
+    >(
+        &mut self,
+        plan: PreparedBootMmReadyFailure,
+        handoff_fact: BootMemoryHandoffFailureFact,
+        termination: TerminationFact,
+        waits: &mut WaitCore<THREADS, SOURCES, REGISTRATIONS>,
+    ) -> BootGenerationWaitCommit<BootGenerationHealth, THREADS> {
+        assert_eq!(self.phase, BootGenerationPhase::Active);
+        assert_eq!(self.transition_sequence, plan.transition_sequence);
+        assert_eq!(handoff_fact, plan.handoff_fact);
+        assert_eq!(self.mm_handoff_fact, None);
+        assert_eq!(self.mm_handoff_digest, [0; 32]);
+        let root = plan.root;
+        let index = root.root_index as usize;
+        let bit = 1u16 << root.root_index;
+        assert_eq!(
+            root.root_index,
+            self.blueprint.expect("active blueprint").mm_root_index
+        );
+        assert_ne!(self.started_mask & bit, 0);
+        assert_eq!(self.ready_mask & bit, 0);
+        assert_eq!(termination.process, root.expected_process);
+        assert_eq!(termination.lifecycle_epoch, root.expected_lifecycle_epoch);
+        assert_eq!(termination.address_space, Some(root.expected_address_space));
+        assert_eq!(termination.context, Some(root.expected_context));
+        assert_eq!(
+            termination.cause,
+            crate::lifecycle::TerminationCause::InitializationFailed
+        );
+        assert_eq!(
+            termination.actor,
+            crate::lifecycle::TerminationActor::ProcessSelf
+        );
+        assert_eq!(plan.receipt.generation, root.generation);
+        assert_eq!(plan.receipt.root_index, root.root_index);
+        assert_eq!(plan.receipt.process, root.expected_process);
+        assert_eq!(
+            plan.receipt.start_commit_sequence,
+            self.start_sequences[index]
+        );
+        assert_eq!(plan.receipt.failure_digest, handoff_fact.failure_digest());
+        assert!(self.ready_failure_facts[index].is_none());
+        assert!(self.root_termination_facts[index].is_none());
+
+        self.ready_failure_facts[index] = Some(plan.receipt);
+        self.root_termination_facts[index] = Some(termination);
+        self.unhealthy = Some((
+            root.root_index,
+            BootGenerationUnhealthyReason::RootReadyFailed,
+        ));
+        self.phase = BootGenerationPhase::Unhealthy;
+        assert_eq!(
+            plan.terminal_readiness.transition_sequence,
+            self.transition_sequence
+        );
+        let wakes = commit_permit_readiness(waits, plan.terminal_readiness);
+        self.bump_transition();
+        BootGenerationWaitCommit::new(
+            self.health()
+                .expect("MM ReadyFailed poisons the generation"),
+            wakes,
+        )
     }
 
     /// MM private staging 前的 ledger preflight。调用方不能直接提交 StartFact/digest；

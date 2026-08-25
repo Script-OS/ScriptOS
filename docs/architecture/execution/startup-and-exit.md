@@ -1283,6 +1283,9 @@ owner，普通 bootstrap roots 也尚未获准继续启动。M1 固定以下语�
 - MM current-execution 失败声明只接受 exact Live MM `StartFact`、`ProcessSelf +
   InitializationFailed`、status 和非零 failure digest。同一 gate 必须预检 MM D90、Armed handoff、
   materializer generation/registry identity、ledger transition 与全部未启动 permit Terminal；
+- 首次 Ready 前 PM 是唯一 boot coordinator；MM 不得拥有普通 child-launch closure。MM失败预检必须证明
+  该closure为空，因而本次逻辑D90只freeze执行并发布termination fact；live初始表、provider endpoint和
+  resident资源仍留在后续typed D90/materializer cleanup journal中，不能被当作已回收；
 - 提交时先 freeze MM 并固定 termination fact，把 Armed handoff 推进到只允许清理的 `Failed` 态，再把
   ledger 首因提交为 `(mm_root_index, RootReadyFailed)`。materializer进入
   `MmReadyFailurePending` 并继续独占 registry/rollback journal；`Failed` handoff 对普通验证/import

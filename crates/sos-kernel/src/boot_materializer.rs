@@ -499,6 +499,7 @@ enum BootMaterializerPhase {
     PmReadyFailurePending,
     PmStartFailed,
     MmStarted,
+    MmReadyFailurePending,
     MmStartFailed,
     LaunchDraftsFailed,
     LaunchHandbackD90,
@@ -3465,6 +3466,135 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
         ))
     }
 
+    /// Terminate SYSTEM MM before its first Ready publication without pretending that registry
+    /// import occurred. All fallible checks cover the current Live MM identity, Armed handoff,
+    /// materializer registry, ledger terminal readiness and the empty MM child-launch closure.
+    /// The commit freezes MM, records the handoff failure and poisons the generation; physical
+    /// D90/page/endpoint cleanup remains owned by this journal in `MmReadyFailurePending`.
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    pub(crate) fn fail_mm_ready<
+        const PROCESSES: usize,
+        const THREADS: usize,
+        const PERMITS: usize,
+        const HANDLES: usize,
+        const ADDRESS_SPACES: usize,
+        const AUTHORITIES: usize,
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+        const VM_POOL: usize,
+        const ENDPOINTS: usize,
+        const QUEUE: usize,
+        const WAIT_THREADS: usize,
+        const WAIT_SOURCES: usize,
+        const WAIT_REGISTRATIONS: usize,
+    >(
+        &mut self,
+        ledger: &mut BootGenerationLedger,
+        lifecycle: &mut StartCommitAuthority<
+            PROCESSES,
+            THREADS,
+            PERMITS,
+            HANDLES,
+            ADDRESS_SPACES,
+            AUTHORITIES,
+            PUB,
+            VM_POOL,
+        >,
+        endpoints: &mut EndpointAuthority<
+            '_,
+            ENDPOINTS,
+            QUEUE,
+            WAIT_THREADS,
+            WAIT_SOURCES,
+            WAIT_REGISTRATIONS,
+        >,
+        handoff: &mut BootMemoryHandoffAuthority,
+        mm_process: ObjectRef,
+        exit: ExitOperationId,
+        status: u32,
+        failure_digest: [u8; 32],
+    ) -> Result<BootGenerationWaitCommit<TerminationFact, WAIT_THREADS>, BootMaterializerError>
+    {
+        if self.phase == BootMaterializerPhase::MmReadyFailurePending {
+            let handoff_object = self.mm_handoff_object()?;
+            let handoff_fact = handoff
+                .failed_fact(handoff_object)
+                .map_err(BootMaterializerError::AuthorityRejected)?;
+            let (verified_object, registry) =
+                self.preflight_mm_started_context(handoff_fact.start())?;
+            if verified_object != handoff_object
+                || handoff_fact.start().process != mm_process
+                || handoff_fact.registry_snapshot_digest() != registry.registry_digest()
+                || handoff_fact.failure_digest() != failure_digest
+            {
+                return Err(BootMaterializerError::WrongTransaction);
+            }
+            ledger
+                .observe_root_ready_failure(mm_process, failure_digest)
+                .map_err(BootMaterializerError::LedgerRejected)?;
+            let recorded = ledger
+                .root_termination_fact(mm_process)
+                .map_err(BootMaterializerError::LedgerRejected)?
+                .ok_or(BootMaterializerError::WrongTransaction)?;
+            let lifecycle_fact = lifecycle
+                .termination_fact(mm_process)
+                .map_err(BootMaterializerError::AuthorityRejected)?;
+            if recorded != lifecycle_fact
+                || recorded.exit != exit
+                || recorded.cause != TerminationCause::InitializationFailed
+                || recorded.actor != TerminationActor::ProcessSelf
+                || recorded.status != u64::from(status)
+            {
+                return Err(BootMaterializerError::WrongTransaction);
+            }
+            return Ok(BootGenerationWaitCommit::new(recorded, WakeBatch::new()));
+        }
+        if self.phase != BootMaterializerPhase::MmStarted {
+            return Err(BootMaterializerError::WrongPhase);
+        }
+
+        let caller = lifecycle
+            .preflight_boot_root_ready(mm_process)
+            .map_err(BootMaterializerError::AuthorityRejected)?;
+        let start = caller.into_start_fact();
+        let (handoff_object, registry) = self.preflight_mm_started_context(start)?;
+        let handoff_plan = handoff
+            .preflight_ready_failure(handoff_object, start, failure_digest)
+            .map_err(BootMaterializerError::AuthorityRejected)?;
+        if handoff_plan.fact().registry_snapshot_digest() != registry.registry_digest() {
+            return Err(BootMaterializerError::WrongTransaction);
+        }
+        let ledger_plan = ledger
+            .preflight_mm_ready_failure_with_wait(&handoff_plan, endpoints.wait_core_mut())
+            .map_err(BootMaterializerError::LedgerRejected)?;
+        let lifecycle_plan = lifecycle
+            .preflight_boot_mm_ready_failure_with_waits(
+                ledger_plan.root(),
+                exit,
+                u64::from(status),
+                endpoints.wait_core_mut(),
+            )
+            .map_err(BootMaterializerError::AuthorityRejected)?;
+
+        let termination = lifecycle
+            .commit_boot_mm_ready_failure_with_waits(lifecycle_plan, endpoints.wait_core_mut());
+        let handoff_fact = handoff.commit_ready_failure(handoff_plan);
+        let (_, wakes) = ledger
+            .commit_mm_ready_failure_with_wait(
+                ledger_plan,
+                handoff_fact,
+                termination,
+                endpoints.wait_core_mut(),
+            )
+            .into_parts();
+        self.phase = BootMaterializerPhase::MmReadyFailurePending;
+        Ok(BootGenerationWaitCommit::new(termination, wakes))
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn mm_ready_failure_cleanup_pending(&self) -> bool {
+        matches!(self.phase, BootMaterializerPhase::MmReadyFailurePending)
+    }
+
     /// SYSTEM MM 的第二线性化点。caller 只能来自当前 Live MM Process；presented handoff
     /// 必须是其 sealed initial table 中的唯一 object。所有 fallible kernel checks 先完成，
     /// gateway prepare 是最后一个可失败点，之后的 ownership/retirement/Ready commit 不可失败。
@@ -3543,84 +3673,12 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
         ),
         BootMaterializerError,
     > {
-        if self.phase != BootMaterializerPhase::MmStarted
-            || digest_is_zero(&ready_contract_digest)
-            || self.drafted_launch_count != self.blueprint.root_count as usize
-            || self.reserved_launch_count != self.blueprint.root_count as usize
-            || self.owned_address_space_count != self.blueprint.root_count as usize
-            || self.object_count != self.blueprint.requirements.memory_objects as usize
-            || self.reserved_mapping_count != self.blueprint.requirements.mapping_records as usize
-            || self.reserved_page_count != self.blueprint.requirements.resident_pages() as usize
+        if self.phase != BootMaterializerPhase::MmStarted || digest_is_zero(&ready_contract_digest)
         {
             return Err(BootMaterializerError::WrongPhase);
         }
-        let mm_root_index = self.blueprint.mm_root_index as usize;
-        let mm_root = self
-            .blueprint
-            .root(mm_root_index)
-            .ok_or(BootMaterializerError::WrongRoot)?;
-        let mm_draft = self.root_launch_draft(mm_root_index)?;
-        let mm_seal_digest = self.root_seal_digests[mm_root_index]
-            .filter(|digest| !digest_is_zero(digest))
-            .ok_or(BootMaterializerError::WrongPhase)?;
-        if start.process != mm_draft.process()
-            || start.thread != mm_draft.thread()
-            || start.address_space != mm_draft.address_space()
-            || start.lifecycle_epoch != mm_draft.lifecycle_epoch()
-            || start.context != mm_draft.context()
-            || start.context.subject
-                != (ExecutionSubject::BootRoot {
-                    generation: self.generation,
-                    role: mm_root.role,
-                })
-            || start.issuer
-                != (crate::lifecycle::PermitIssuer::BootServiceSet {
-                    generation: self.generation,
-                })
-            || start.initial_layout_seal_digest != mm_seal_digest
-            || start.start_commit_sequence == 0
-        {
-            return Err(BootMaterializerError::WrongTransaction);
-        }
-
-        let mut found_handoff = None;
-        for handle_index in 0..mm_root.initial_handle_count as usize {
-            let object = self.initial_handle_objects
-                [initial_handle_journal_index(mm_root_index, handle_index)]
-            .ok_or(BootMaterializerError::WrongPhase)?;
-            if object.kind == HandleType::BootMemoryHandoff
-                && found_handoff.replace(object).is_some()
-            {
-                return Err(BootMaterializerError::WrongTransaction);
-            }
-        }
-        if found_handoff != Some(presented_handoff) {
-            return Err(BootMaterializerError::WrongTransaction);
-        }
-
-        let registry = self
-            .object_registry_receipt
-            .ok_or(BootMaterializerError::WrongPhase)?;
-        let recomputed_registry_digest = object_registry_digest(
-            self.generation,
-            self.blueprint.bundle_digest,
-            &self.objects,
-            &self.root_receipts,
-            self.object_count,
-            self.blueprint.root_count,
-            self.next_mapping_id,
-            self.next_security_scope_id,
-        );
-        if registry.generation != self.generation
-            || registry.bundle_digest != self.blueprint.bundle_digest
-            || registry.object_count != self.object_count as u32
-            || registry.root_count != self.blueprint.root_count
-            || registry.next_object_slot != self.object_count as u32
-            || registry.object_slot_generation_high_water == 0
-            || registry.next_mapping_id != self.next_mapping_id
-            || registry.next_security_scope_id != self.next_security_scope_id
-            || registry.registry_digest != recomputed_registry_digest
-        {
+        let (expected_handoff, registry) = self.preflight_mm_started_context(start)?;
+        if expected_handoff != presented_handoff {
             return Err(BootMaterializerError::WrongTransaction);
         }
 
@@ -3723,6 +3781,106 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
             return Err(BootMaterializerError::NamespaceExhausted);
         }
         Ok((roots, registry, transfer_digest))
+    }
+
+    /// Shared preflight for the two mutually exclusive exits from `MmStarted`: successful
+    /// registry import or first-Ready failure. It verifies one exact MM StartFact, the unique
+    /// handoff object and the complete materializer registry before either path may mutate state.
+    fn preflight_mm_started_context(
+        &self,
+        start: StartFact,
+    ) -> Result<(ObjectRef, BootObjectRegistryReceipt), BootMaterializerError> {
+        if !matches!(
+            self.phase,
+            BootMaterializerPhase::MmStarted | BootMaterializerPhase::MmReadyFailurePending
+        ) || self.drafted_launch_count != self.blueprint.root_count as usize
+            || self.reserved_launch_count != self.blueprint.root_count as usize
+            || self.owned_address_space_count != self.blueprint.root_count as usize
+            || self.object_count != self.blueprint.requirements.memory_objects as usize
+            || self.reserved_mapping_count != self.blueprint.requirements.mapping_records as usize
+            || self.reserved_page_count != self.blueprint.requirements.resident_pages() as usize
+        {
+            return Err(BootMaterializerError::WrongPhase);
+        }
+        let mm_root_index = self.blueprint.mm_root_index as usize;
+        let mm_root = self
+            .blueprint
+            .root(mm_root_index)
+            .ok_or(BootMaterializerError::WrongRoot)?;
+        if mm_root_index >= self.drafted_launch_count {
+            return Err(BootMaterializerError::WrongPhase);
+        }
+        // SAFETY: both accepted phases retain the complete canonical launch-draft prefix; the
+        // pending failure phase keeps it precisely for exact-idempotent recovery and cleanup.
+        let mm_draft = unsafe { self.root_launch_drafts[mm_root_index].assume_init_ref() };
+        let mm_seal_digest = self.root_seal_digests[mm_root_index]
+            .filter(|digest| !digest_is_zero(digest))
+            .ok_or(BootMaterializerError::WrongPhase)?;
+        if start.process != mm_draft.process()
+            || start.thread != mm_draft.thread()
+            || start.address_space != mm_draft.address_space()
+            || start.lifecycle_epoch != mm_draft.lifecycle_epoch()
+            || start.context != mm_draft.context()
+            || start.context.subject
+                != (ExecutionSubject::BootRoot {
+                    generation: self.generation,
+                    role: mm_root.role,
+                })
+            || start.issuer
+                != (crate::lifecycle::PermitIssuer::BootServiceSet {
+                    generation: self.generation,
+                })
+            || start.initial_layout_seal_digest != mm_seal_digest
+            || start.start_commit_sequence == 0
+        {
+            return Err(BootMaterializerError::WrongTransaction);
+        }
+
+        let handoff_object = self.mm_handoff_object()?;
+        let registry = self
+            .object_registry_receipt
+            .ok_or(BootMaterializerError::WrongPhase)?;
+        let recomputed_registry_digest = object_registry_digest(
+            self.generation,
+            self.blueprint.bundle_digest,
+            &self.objects,
+            &self.root_receipts,
+            self.object_count,
+            self.blueprint.root_count,
+            self.next_mapping_id,
+            self.next_security_scope_id,
+        );
+        if registry.generation != self.generation
+            || registry.bundle_digest != self.blueprint.bundle_digest
+            || registry.object_count != self.object_count as u32
+            || registry.root_count != self.blueprint.root_count
+            || registry.next_object_slot != self.object_count as u32
+            || registry.object_slot_generation_high_water == 0
+            || registry.next_mapping_id != self.next_mapping_id
+            || registry.next_security_scope_id != self.next_security_scope_id
+            || registry.registry_digest != recomputed_registry_digest
+        {
+            return Err(BootMaterializerError::WrongTransaction);
+        }
+        Ok((handoff_object, registry))
+    }
+
+    fn mm_handoff_object(&self) -> Result<ObjectRef, BootMaterializerError> {
+        let mm_root_index = self.blueprint.mm_root_index as usize;
+        let mm_root = self
+            .blueprint
+            .root(mm_root_index)
+            .ok_or(BootMaterializerError::WrongRoot)?;
+        let mut found = None;
+        for handle_index in 0..mm_root.initial_handle_count as usize {
+            let object = self.initial_handle_objects
+                [initial_handle_journal_index(mm_root_index, handle_index)]
+            .ok_or(BootMaterializerError::WrongPhase)?;
+            if object.kind == HandleType::BootMemoryHandoff && found.replace(object).is_some() {
+                return Err(BootMaterializerError::WrongTransaction);
+            }
+        }
+        found.ok_or(BootMaterializerError::WrongTransaction)
     }
 
     /// MM has committed the exact imported snapshot, so the boot materializer must stop being a
