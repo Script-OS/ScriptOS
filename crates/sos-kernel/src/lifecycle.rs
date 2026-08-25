@@ -58,6 +58,7 @@ use crate::objects::BootMonotonicClockAccess;
 use crate::vm;
 use crate::wait::{ThreadKey, WaitCore};
 use security::{Deadline, GrantBounds, GrantCeiling, RevocationStamp, Rights};
+use shared::boot_root::MAX_INITIAL_HANDLE_ENTRIES;
 use shared::kernel_abi::{
     AbsoluteDeadline, CapInvokeRequest, CurrentExecutionRequest, ExecutionClass, HandleType,
     InvokeMode, KernelStatus, RawHandle, TransferMode, TrapResultWords, CLOCK_OPERATION_NOW,
@@ -1117,7 +1118,36 @@ pub(crate) struct PreparedBootStartCommit {
     pending: PendingCommit,
     coordinator: Option<ObjectRef>,
     initial_handle_table: HandleTableSnapshotId,
+    initial_objects: [Option<ObjectRef>; MAX_INITIAL_HANDLE_ENTRIES],
+    initial_object_count: usize,
     published_permit_count: usize,
+}
+
+impl PreparedBootStartCommit {
+    pub(crate) const fn process(&self) -> ObjectRef {
+        self.pending.process
+    }
+
+    pub(crate) const fn context(&self) -> BoundExecutionContext {
+        BoundExecutionContext {
+            subject: self.pending.context.subject,
+            workspace: self.pending.context.workspace,
+            package_instance: self.pending.context.package_instance,
+            process: self.pending.process,
+        }
+    }
+
+    pub(crate) const fn lifecycle_epoch(&self) -> LifecycleEpoch {
+        self.pending.epoch
+    }
+
+    pub(crate) const fn initial_handle_table(&self) -> HandleTableSnapshotId {
+        self.initial_handle_table
+    }
+
+    pub(crate) fn initial_objects(&self) -> &[Option<ObjectRef>] {
+        &self.initial_objects[..self.initial_object_count]
+    }
 }
 
 /// Valid boot StartCommit rejection after the exact BootStaged table has been proven completely
@@ -3387,6 +3417,14 @@ impl<
             permit: draft.permit,
             expected_count,
         })
+    }
+
+    pub(crate) fn prepare_boot_root_handle_abort_from_ledger(
+        &mut self,
+        root: BootRootStartPlan,
+    ) -> Result<PreparedBootRootHandleAbort, KernelStatus> {
+        let draft = self.boot_launch_draft_from_ledger(root)?;
+        self.prepare_boot_root_handle_abort(&draft)
     }
 
     /// [`Self::prepare_boot_root_handle_abort`] 后的不可失败提交。完成后原有 launch
@@ -5929,12 +5967,19 @@ impl<
 
         let mut hasher = blake3::Hasher::new();
         hasher.update(b"ScriptOS InitialGrantDigest v1\0");
+        let mut initial_objects = [None; MAX_INITIAL_HANDLE_ENTRIES];
+        let mut initial_object_count = 0usize;
         let mut published_permit_count = 0usize;
         let staged_count = for_each_staged_grant(
             self.publication.handles(draft.process_slot),
             draft.permit,
             |view| {
                 let object = view.capability.object;
+                if initial_object_count >= initial_objects.len() {
+                    return Err(KernelStatus::ResourceExhausted);
+                }
+                initial_objects[initial_object_count] = Some(object);
+                initial_object_count += 1;
                 let revocation = match object.kind {
                     HandleType::Process | HandleType::StartPermit => {
                         self.boot_lifecycle_current_revocation(draft.process, object)?
@@ -5982,6 +6027,7 @@ impl<
         if staged_count != expected_staged {
             return Err(KernelStatus::StalePermit);
         }
+        debug_assert_eq!(initial_object_count, staged_count);
         if self.start_commit_sequence == u64::MAX {
             return Err(KernelStatus::ResourceExhausted);
         }
@@ -6022,6 +6068,8 @@ impl<
             },
             coordinator,
             initial_handle_table: expected_initial_table,
+            initial_objects,
+            initial_object_count,
             published_permit_count,
         })
     }
@@ -6060,6 +6108,8 @@ impl<
             pending,
             coordinator,
             initial_handle_table,
+            initial_objects,
+            initial_object_count,
             published_permit_count,
         } = plan;
         let PendingCommit {
@@ -6092,8 +6142,15 @@ impl<
         );
 
         let mut child_permits = [None; HANDLES];
+        let mut observed_initial_objects = 0usize;
         let child_permit_count =
             for_each_staged_grant(self.publication.handles(process_slot), permit, |view| {
+                assert_eq!(
+                    initial_objects[observed_initial_objects],
+                    Some(view.capability.object),
+                    "boot StartCommit must publish the preflighted object sequence"
+                );
+                observed_initial_objects += 1;
                 if view.capability.object.kind == HandleType::StartPermit {
                     let index = child_permits
                         .iter()
@@ -6104,6 +6161,7 @@ impl<
                 Ok(())
             })
             .expect("boot StartCommit preflight fixed the exact staging operation");
+        assert_eq!(observed_initial_objects, initial_object_count);
         let actual_child_permits = child_permits.iter().flatten().count();
         debug_assert!(child_permit_count >= actual_child_permits);
         assert_eq!(actual_child_permits, published_permit_count);
@@ -6318,6 +6376,15 @@ impl<
             },
             coordinator,
         })
+    }
+
+    pub(crate) fn prepare_boot_start_failure_from_ledger(
+        &mut self,
+        root: BootRootStartPlan,
+        coordinator: Option<ObjectRef>,
+    ) -> Result<PreparedBootStartFailure, KernelStatus> {
+        let draft = self.boot_launch_draft_from_ledger(root)?;
+        self.prepare_boot_start_failure(&draft, coordinator)
     }
 
     /// [`Self::prepare_boot_start_failure`] after the typed table-abort commit. No fallible D90

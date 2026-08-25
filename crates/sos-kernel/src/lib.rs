@@ -12,6 +12,7 @@ mod boot_machine_facets;
 mod boot_materializer;
 mod boot_memory_handoff;
 mod boot_private_handoff;
+mod boot_start;
 pub mod buffer;
 pub mod capability;
 pub mod device;

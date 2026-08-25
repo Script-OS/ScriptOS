@@ -1630,6 +1630,37 @@ impl BootGenerationLedger {
         })
     }
 
+    /// ABI-facing admission derives root/generation only from the exact StartPermit held by PM.
+    /// No root index or BootGenerationId supplied by a VU participates in the lookup.
+    pub(crate) fn preflight_permit_start_with_wait<
+        const THREADS: usize,
+        const SOURCES: usize,
+        const REGISTRATIONS: usize,
+    >(
+        &self,
+        coordinator: ObjectRef,
+        permit: ObjectRef,
+        waits: &WaitCore<THREADS, SOURCES, REGISTRATIONS>,
+    ) -> Result<PreparedBootRootStart, BootGenerationLedgerError> {
+        self.require_phase(BootGenerationPhase::Active)?;
+        if permit.kind != HandleType::StartPermit || permit.generation == 0 {
+            return Err(BootGenerationLedgerError::InvalidRootReceipt);
+        }
+        let blueprint = self.blueprint.expect("active phase has blueprint");
+        let root_index = self
+            .roots
+            .iter()
+            .take(blueprint.root_count as usize)
+            .position(|root| root.is_some_and(|root| root.start_permit == permit))
+            .ok_or(BootGenerationLedgerError::InvalidRootReceipt)?;
+        self.preflight_root_start_with_wait(
+            self.generation.expect("active phase has generation"),
+            coordinator,
+            root_index as u32,
+            waits,
+        )
+    }
+
     /// Infallible half of the PM/root StartCommit + generation-ledger joint linearization gate.
     /// A mismatch is a kernel invariant violation: the caller must hold the same mutation gate
     /// across lifecycle preflight, lifecycle commit and this method.

@@ -564,6 +564,14 @@ permit 的重复 StartCommit 只可返回已经存在的 StartFact 观察，post
 二者都不能重演 generation mutation。在 composite router 接线前，合法 boot permit 也保持拒绝，
 禁止用普通路由作为临时兼容桥。
 
+MM Ready 后，BootServiceSet `StartCommit` 的 ABI 仍只携带 target StartPermit；PM 不提交
+BootGenerationId、root index、role、依赖 mask 或 producer list。kernel 先由 caller table 解析并校验
+exact handle/grant，再由 ledger resident receipt 反查 root。auxiliary producer 集合只能来自 target
+BootStaged table 的 lifecycle preflight snapshot，并与 Endpoint publication-permit authority、machine-
+facet authority 的 Prepared set 全等；materializer journal、StartupData 或 PM payload 不能充当索引。
+联合成功结果仍复用普通 `StartCommitResult`，因为返回的是同一个 StartFact lifecycle epoch/sequence；
+这不表示内部提交路径合并。
+
 BootServiceSet 的 SYSTEM MM initial table 可以含 `BootMemoryHandoff` typed handle；该
 handle 仍经本 ABI 的 generational handle + `cap_invoke` 机制消费，但只有 signed boot intent
 和 kernel-private materializer 能铸造，普通进程没有创建/复制/委托入口。其 prepared

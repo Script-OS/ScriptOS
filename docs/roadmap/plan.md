@@ -1453,6 +1453,16 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   下一原子切片必须让 post-MM composite 从 exact BootStaged table 与 Endpoint/publication-permit/
   machine-facet authorities 自描述地形成 auxiliary plans，随后才接 production trap；不得延寿
   materializer journal或新增用户可见 BootControl handle。
+- **Progress（2026-08-27，post-MM self-describing StartCommit composite）**：新增无持久状态的
+  kernel-private post-MM root composite。ABI-facing admission 只接受 PM table 已解析的 exact
+  StartPermit；ledger 反查 generation-local root，不接收 VU 自报 root index/generation。lifecycle
+  preflight 现从 exact BootStaged table 保存完整 object sequence；provider Endpoint 与
+  PublicationPermitArena 的 Prepared provider set、Clock/HiveBaseGateway 与 machine-facet Prepared
+  root set 必须分别全等。成功联合提交 producer、ledger started/Terminal readiness 后才发布 Process/
+  Thread；后置拒绝先 abort publication permits/BootStaged references并形成 D90 StartFailed，再整代
+  Unhealthy。新增三-root host closed loop 证明 PM、MM、registry handoff/materializer Retired 后，第三
+  root 仍可只凭 permit 启动并发布 Endpoint/Clock；重复提交由 ledger 拒绝。production trap/容量与
+  boot-aware Close/PM D90 closure 仍是下一切片，不以 generic route 代替。
 - **Progress（2026-08-24，generation ledger mechanism）**：新增 typed
   `BootBundleSourceLeaseReceipt` 与单 generation `BootGenerationLedger`。materialization source
   已改为 non-Clone owned borrow，authenticity/source receipt 必须 exact attempt/slot/length/digest

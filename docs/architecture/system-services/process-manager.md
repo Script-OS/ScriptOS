@@ -111,6 +111,12 @@ pre-commit Close：Stage 会篡改 signed InitialHandlePlan，Commit 会跳过 R
 lifecycle + BootGeneration ledger + wait + typed producer 同一 mutation gate 的 composite router；
 该 router 未接线时 fail closed，不以普通 dispatcher 暂代。
 
+MM Ready 后 PM 对 child 的提交输入只有自己持有的 exact StartPermit。PM 不解析 root index、role 或
+DAG；WaitOne 观察 `CommitEligible` 后发 StartCommit，kernel ledger 从 permit identity 反查 root 并
+重查依赖。Endpoint/facet publication 也不由 PM 列表化：kernel 从目标 BootStaged table 与各 producer
+authority 自描述集合形成联合 plan。这样 machine root roster 可以按 generation 改变，而 PM artifact
+不需要编入一张会与 signed BootRootPolicy 漂移的 root 表。
+
 这里存在两条启动来源，但只有一套 StartCommit 语义：普通进程的
 `ExecutionContext + InitialHandleTable` 只能由 assembler 根据 committed
 AssemblyRevision/LaunchOperation seal；bootstrap root 只能由 immutable

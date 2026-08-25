@@ -144,6 +144,13 @@ pub(crate) struct PreparedBootEndpointPublication {
     endpoint_epoch: u64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct BootPublicationPermitRecord {
+    pub(crate) permit: PublicationPermitId,
+    pub(crate) endpoint: ObjectRef,
+    pub(crate) generation: u32,
+}
+
 impl<const N: usize> PublicationPermitArena<N> {
     pub const fn new() -> Self {
         Self {
@@ -339,6 +346,61 @@ impl<const N: usize> PublicationPermitArena<N> {
             return Err(KernelStatus::StalePermit);
         }
         Ok((publication, generation))
+    }
+
+    /// Snapshot every still-prepared publication permit owned by one exact boot provider. The
+    /// composite must compare this authority-owned set with the Endpoint objects in the
+    /// lifecycle-preflighted BootStaged table before either publication or terminal cleanup.
+    pub(crate) fn prepared_boot_provider_records(
+        &self,
+        provider: ObjectRef,
+        context: BoundExecutionContext,
+    ) -> Result<([Option<BootPublicationPermitRecord>; N], usize), KernelStatus> {
+        let ExecutionSubject::BootRoot {
+            generation: boot_generation,
+            ..
+        } = context.subject
+        else {
+            return Err(KernelStatus::OperationDenied);
+        };
+        if context.process != provider {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let mut records = [None; N];
+        let mut count = 0usize;
+        for (slot, state) in self.slots.iter().copied().enumerate() {
+            let PublicationPermitSlot::Prepared {
+                generation,
+                issuer,
+                provider: found_provider,
+                endpoint,
+                publication,
+                ..
+            } = state
+            else {
+                continue;
+            };
+            if found_provider != provider {
+                continue;
+            }
+            if issuer
+                != (PermitIssuer::BootServiceSet {
+                    generation: boot_generation,
+                })
+                || !publication.matches_boot_context(context)
+            {
+                return Err(KernelStatus::StalePermit);
+            }
+            let permit = PublicationPermitId::new(slot as u32, generation)
+                .ok_or(KernelStatus::StalePermit)?;
+            records[count] = Some(BootPublicationPermitRecord {
+                permit,
+                endpoint,
+                generation,
+            });
+            count += 1;
+        }
+        Ok((records, count))
     }
 
     fn consumed_epoch(&self, permit: PublicationPermitId) -> Result<u64, KernelStatus> {
@@ -668,6 +730,14 @@ impl<
             publication,
             endpoint_epoch: live.endpoint_epoch,
         })
+    }
+
+    pub(crate) fn is_boot_provider(
+        &self,
+        endpoint: ObjectRef,
+        provider: ObjectRef,
+    ) -> Result<bool, KernelStatus> {
+        Ok(self.locate(endpoint)?.provider == provider)
     }
 
     /// [`Self::preflight_boot_publication`] 后的不可失败 half。调用方必须持有与 provider

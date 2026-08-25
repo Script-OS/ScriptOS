@@ -344,3 +344,23 @@ BootStaged table 枚举对象，与这些 authority 做唯一匹配后形成联�
 只负责 source-live 构造与逆序 rollback，MM handoff 后可以彻底销毁。PM/MM 已先切换到 ledger-driven
 lifecycle preflight；其余 root 在 self-describing producer composite 与 production router 完成以前继续
 fail closed，不加临时桥。
+
+## 21. post-MM StartCommit 使用 BootStaged table 自描述 producer 集合
+
+直接定稿并形成机制实现：不为 materializer 退休后的 root 增加第二张 producer 索引。PM 发起
+StartCommit 时只提供它持有的 exact StartPermit；ledger 由 resident receipt 反查 root，lifecycle
+在同一 gate 快照 target 的完整 BootStaged object sequence。provider Endpoint 必须与
+PublicationPermitArena 中绑定该 Process/context 的全部 Prepared permit 集合全等；Clock/
+HiveBaseGateway 必须与 machine-facet authority 中绑定该 generation/role/Process/lifecycle 的全部
+Prepared view 集合全等。多一个、少一个、错 generation 或 post-MM root 出现 handoff 都不能发布。
+
+成功顺序固定为 producer publication/activation、ledger started + permit Terminal readiness、Process
+Live、initial Thread Ready。ledger admission 后的 lifecycle/producer 拒绝走对称 terminal 路径：先
+撤 publication permit，再由 typed router 逆序释放 BootStaged objects，解除 PM pin、形成 D90
+StartFailed，最后 generation Unhealthy 并交付全部 wake。composite 自身无字段、无 handle、无长期
+authority。新增三-root closed loop 已证明 MM import 后 materializer 确实 Retired/查询失败，第三 root
+仍能从 ledger + authority-owned producer set 启动 Endpoint/Clock；重复 permit 不会重演提交。
+
+尚未宣称 production 可达：formal trap 仍缺真实 ledger/Endpoint/facet statics 与最终容量核算；另外
+BootServiceSet Close 和 PM D90 child-closure 必须改为同一 generation-aware cleanup composite，不能
+落回普通 source-table abort。它们列为下一 P0 切片。

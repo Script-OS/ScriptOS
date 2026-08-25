@@ -112,6 +112,10 @@ fail-closed 测试。同一 revision 内不能把旧保留值重新解释成新�
 - 全代 prepared token 只能原地保存在 `BootRootMaterializer` 的 fixed-capacity journal，token
   不得 `Clone/Copy`。journal 不是 authority；提交/回滚必须线性 take exact token，不能按
   GVA/ResidentPageId 重新推导；
+- MM handoff 后不得继续读取 materializer journal 来启动其余 root。启动 identity 只从
+  BootGeneration resident receipt 派生并由 lifecycle slot 真值重查；producer set 只从 exact
+  BootStaged table 与 Endpoint/publication-permit/machine-facet authorities 集合全等派生。不得新增
+  长期 BootControl 表、让 PM 自报 root index，或把 materializer 延寿为第二 registry owner；
 - fresh resident backing 必须先进入 `Materializing`。只有 trusted content gateway 的 typed
   receipt 可以证明 zero/copy/tail-zero/digest/write-window revoke，并把页推进为
   `OwnedInitialized` 或 `VerifiedImmutable`；普通调用点不得选择 `ResidentPageSource`，不得用

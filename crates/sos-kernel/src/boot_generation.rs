@@ -1537,6 +1537,7 @@ mod tests {
         boot_private_handoff::{
             BootInventoryBoundReceipt, BootInventoryFailedReceipt, BootInventoryFrozenReceipt,
         },
+        boot_start::start_post_mm_root,
         capability::{HandleTable, ObjectAccess, ObjectRef, MAX_HANDLES_PER_PROCESS},
         endpoint::{EndpointArena, EndpointAuthority, PublicationPermitArena},
         fault::{
@@ -2003,6 +2004,198 @@ mod tests {
         bytes
     }
 
+    fn semantic_three_root_bundle() -> Vec<u8> {
+        let package_digest = [0xA5; 32];
+        let pm_intents = [
+            TestIntent {
+                slot: 0,
+                kind: BootHandleSourceKind::ProcessSelf,
+                key: 0,
+                source_root: NO_ROOT_INDEX,
+                units: 0,
+            },
+            TestIntent {
+                slot: 1,
+                kind: BootHandleSourceKind::RootStartPermit,
+                key: 0,
+                source_root: 1,
+                units: 0,
+            },
+            TestIntent {
+                slot: 2,
+                kind: BootHandleSourceKind::RootStartPermit,
+                key: 0,
+                source_root: 2,
+                units: 0,
+            },
+            TestIntent {
+                slot: 3,
+                kind: BootHandleSourceKind::EndpointProvider,
+                key: 99,
+                source_root: 0,
+                units: 4,
+            },
+            TestIntent {
+                slot: 4,
+                kind: BootHandleSourceKind::HiveBaseGateway,
+                key: 0x4842,
+                source_root: NO_ROOT_INDEX,
+                units: 0,
+            },
+            TestIntent {
+                slot: 5,
+                kind: BootHandleSourceKind::BootMonotonicClock,
+                key: 0,
+                source_root: NO_ROOT_INDEX,
+                units: 0,
+            },
+        ];
+        let mm_intents = [
+            TestIntent {
+                slot: 0,
+                kind: BootHandleSourceKind::ProcessSelf,
+                key: 0,
+                source_root: NO_ROOT_INDEX,
+                units: 0,
+            },
+            TestIntent {
+                slot: 1,
+                kind: BootHandleSourceKind::EndpointClient,
+                key: 99,
+                source_root: 0,
+                units: 4,
+            },
+            TestIntent {
+                slot: 2,
+                kind: BootHandleSourceKind::BootMemoryHandoff,
+                key: 0,
+                source_root: NO_ROOT_INDEX,
+                units: 0,
+            },
+        ];
+        let service_intents = [
+            TestIntent {
+                slot: 0,
+                kind: BootHandleSourceKind::ProcessSelf,
+                key: 0,
+                source_root: NO_ROOT_INDEX,
+                units: 0,
+            },
+            TestIntent {
+                slot: 1,
+                kind: BootHandleSourceKind::EndpointProvider,
+                key: 100,
+                source_root: 2,
+                units: 4,
+            },
+            TestIntent {
+                slot: 2,
+                kind: BootHandleSourceKind::BootMonotonicClock,
+                key: 0,
+                source_root: NO_ROOT_INDEX,
+                units: 0,
+            },
+        ];
+        let objects = [
+            root_image_plan(3, package_digest),
+            execution_context(0x10, package_digest),
+            handle_plan(&pm_intents),
+            root_image_bytes(0xCC),
+            root_image_plan(7, package_digest),
+            execution_context(0x11, package_digest),
+            handle_plan(&mm_intents),
+            root_image_bytes(0xDD),
+            root_image_plan(11, package_digest),
+            execution_context(0x12, package_digest),
+            handle_plan(&service_intents),
+            root_image_bytes(0xAB),
+            kernel_bootstrap_plan(13),
+            vec![0xEE; KERNEL_PAGE_BYTES as usize],
+        ];
+        let kinds = [
+            BootObjectKind::RootImagePlan,
+            BootObjectKind::ExecutionContext,
+            BootObjectKind::InitialHandlePlan,
+            BootObjectKind::RootImageBytes,
+            BootObjectKind::RootImagePlan,
+            BootObjectKind::ExecutionContext,
+            BootObjectKind::InitialHandlePlan,
+            BootObjectKind::RootImageBytes,
+            BootObjectKind::RootImagePlan,
+            BootObjectKind::ExecutionContext,
+            BootObjectKind::InitialHandlePlan,
+            BootObjectKind::RootImageBytes,
+            BootObjectKind::KernelBootstrapPlan,
+            BootObjectKind::KernelImageBytes,
+        ];
+        let root_count = 3usize;
+        let dependency_count = 2usize;
+        let roots_offset = BOOT_BUNDLE_HEADER_BYTES;
+        let dependencies_offset = roots_offset + root_count * BOOT_ROOT_RECORD_BYTES;
+        let objects_offset = dependencies_offset + dependency_count * BOOT_DEPENDENCY_RECORD_BYTES;
+        let payload_offset = align_up(
+            objects_offset + objects.len() * BOOT_OBJECT_RECORD_BYTES,
+            BOOT_PAYLOAD_ALIGNMENT,
+        );
+        let mut bytes = vec![0u8; payload_offset];
+        let mut next_object = payload_offset;
+        for (index, payload) in objects.iter().enumerate() {
+            next_object = align_up(next_object, BOOT_OBJECT_ALIGNMENT);
+            bytes.resize(next_object, 0);
+            let record = objects_offset + index * BOOT_OBJECT_RECORD_BYTES;
+            put_u16(&mut bytes, record, kinds[index].raw());
+            put_u64(&mut bytes, record + 8, next_object as u64);
+            put_u64(&mut bytes, record + 16, payload.len() as u64);
+            bytes[record + 24..record + 56].copy_from_slice(&object_digest(kinds[index], payload));
+            bytes.extend_from_slice(payload);
+            next_object += payload.len();
+        }
+        bytes.resize(align_up(bytes.len(), BOOT_OBJECT_ALIGNMENT), 0);
+
+        bytes[0..8].copy_from_slice(&BOOT_BUNDLE_MAGIC);
+        put_u16(&mut bytes, 8, BOOT_BUNDLE_VERSION);
+        put_u16(&mut bytes, 10, BOOT_BUNDLE_HEADER_BYTES as u16);
+        let bundle_len = bytes.len() as u64;
+        put_u64(&mut bytes, 16, bundle_len);
+        put_u64(&mut bytes, 24, 9);
+        put_u32(&mut bytes, 32, root_count as u32);
+        put_u32(&mut bytes, 36, dependency_count as u32);
+        put_u32(&mut bytes, 40, objects.len() as u32);
+        put_u64(&mut bytes, 48, roots_offset as u64);
+        put_u64(&mut bytes, 56, dependencies_offset as u64);
+        put_u64(&mut bytes, 64, objects_offset as u64);
+        put_u64(&mut bytes, 72, payload_offset as u64);
+        put_u64(&mut bytes, 80, bundle_len - payload_offset as u64);
+
+        let root_specs = [
+            (0x10, ROOT_FLAG_PM_GENESIS, 0u32, 0u32),
+            (0x11, 0u32, 4u32, 1u32),
+            (0x12, 0u32, 8u32, 2u32),
+        ];
+        for (root_index, (role, flags, first_object, dependency_prefix)) in
+            root_specs.into_iter().enumerate()
+        {
+            let root = roots_offset + root_index * BOOT_ROOT_RECORD_BYTES;
+            put_u64(&mut bytes, root, role);
+            put_u32(&mut bytes, root + 8, flags);
+            put_u32(&mut bytes, root + 12, KERNEL_ABI_REVISION);
+            put_u32(&mut bytes, root + 16, first_object);
+            put_u32(&mut bytes, root + 20, first_object + 1);
+            put_u32(&mut bytes, root + 24, first_object + 2);
+            if root_index != 0 {
+                put_u32(&mut bytes, root + 28, dependency_prefix - 1);
+                put_u32(&mut bytes, root + 32, 1);
+            }
+        }
+        put_u32(&mut bytes, dependencies_offset, 0);
+        put_u32(
+            &mut bytes,
+            dependencies_offset + BOOT_DEPENDENCY_RECORD_BYTES,
+            1,
+        );
+        bytes
+    }
+
     struct TestBootRootPolicy {
         root_set: bool,
         image: bool,
@@ -2099,6 +2292,79 @@ mod tests {
 
         fn allows_memory_handoff_root(&self, root_index: u32, root_role_id: u64) -> bool {
             self.memory_handoff && root_index == 1 && root_role_id == 0x11
+        }
+    }
+
+    struct ThreeRootPolicy;
+
+    impl BootRootPolicy for ThreeRootPolicy {
+        fn allows_root_set(&self, bundle: BootBundleView<'_>) -> bool {
+            bundle.header().root_count == 3
+        }
+
+        fn allows_image_plan(
+            &self,
+            root_index: u32,
+            _root_role_id: u64,
+            plan: RootImagePlanHeader,
+            startup: StartupDataHeader,
+        ) -> bool {
+            let expected_entry_contract = match root_index {
+                0 => EntryContractId::new([0xCC; 16]).unwrap(),
+                1 => EntryContractId::new([0xDD; 16]).unwrap(),
+                2 => EntryContractId::new([0xAB; 16]).unwrap(),
+                _ => return false,
+            };
+            plan.startup_abi_revision == ROOT_STARTUP_ABI_REVISION
+                && plan.loader_policy_revision == ROOT_LOADER_POLICY_REVISION
+                && startup.entry_contract == expected_entry_contract
+        }
+
+        fn allows_execution_context(
+            &self,
+            root_index: u32,
+            root_role_id: u64,
+            context: BootExecutionContextPlan,
+        ) -> bool {
+            ALLOW_ROOTS.allows_execution_context(root_index, root_role_id, context)
+        }
+
+        fn allows_handle_plan(
+            &self,
+            root_index: u32,
+            root_role_id: u64,
+            plan: InitialHandlePlanView<'_>,
+        ) -> bool {
+            ALLOW_ROOTS.allows_handle_plan(root_index, root_role_id, plan)
+        }
+
+        fn initial_handle_deadline_window_ticks(
+            &self,
+            request: BootInitialHandleGrantRequest,
+        ) -> Option<u64> {
+            ALLOW_ROOTS.initial_handle_deadline_window_ticks(request)
+        }
+
+        fn endpoint_profile(
+            &self,
+            request: BootInitialHandleGrantRequest,
+        ) -> Option<BootEndpointPolicyProfile> {
+            ALLOW_ROOTS.endpoint_profile(request)
+        }
+
+        fn machine_facet_profile(
+            &self,
+            request: BootInitialHandleGrantRequest,
+        ) -> Option<BootMachineFacetPolicyProfile> {
+            ALLOW_ROOTS.machine_facet_profile(request)
+        }
+
+        fn launch_timeout_ticks(&self, root_index: u32, root_role_id: u64) -> Option<u64> {
+            ALLOW_ROOTS.launch_timeout_ticks(root_index, root_role_id)
+        }
+
+        fn allows_memory_handoff_root(&self, root_index: u32, root_role_id: u64) -> bool {
+            root_index == 1 && root_role_id == 0x11
         }
     }
 
@@ -2789,8 +3055,11 @@ mod tests {
     }
 
     type MaterializerAuth = StartCommitAuthority<2, 2, 2, 8, 2, 2, NoopPublication<2, 8>, 34>;
+    type ThreeRootMaterializerAuth =
+        StartCommitAuthority<3, 3, 3, 8, 3, 3, NoopPublication<3, 8>, 51>;
     type SmallMaterializerAuth = StartCommitAuthority<1, 1, 1, 8, 2, 1, NoopPublication<1, 8>, 34>;
     type MaterializerPages = ResidentPageAuthority<14, 1>;
+    type ThreeRootMaterializerPages = ResidentPageAuthority<21, 1>;
 
     struct FixtureBootMonotonic {
         calls: usize,
@@ -3152,6 +3421,69 @@ mod tests {
         for (index, layout) in [root0_layout, root1_layout].iter().enumerate() {
             let prepared = materializer
                 .prepare_root(transaction, index, layout)
+                .unwrap();
+            materializer.commit_root(prepared).unwrap();
+        }
+        materializer.complete_object_registry().unwrap();
+        materializer.prepare_mapping_records(lifecycle).unwrap();
+        while !materializer
+            .materialize_next_backing(transaction, gateway, resident)
+            .unwrap()
+        {}
+        while !materializer
+            .prepare_next_page_install(transaction, lifecycle, gateway, resident)
+            .unwrap()
+        {}
+        materializer
+            .publish_prepared_pages(lifecycle, resident)
+            .unwrap();
+        materializer.seal_published_layouts(lifecycle).unwrap();
+        materializer
+            .seal_root_launch_drafts(
+                transaction,
+                &mut FixtureBootMonotonic {
+                    calls: 0,
+                    result: Ok(Deadline::new(1_000, 9)),
+                },
+                lifecycle,
+            )
+            .unwrap();
+    }
+
+    fn advance_three_root_fixture_to_launch_drafts(
+        materializer: &mut BootRootMaterializer<9, 21>,
+        transaction: &BootGenerationMaterialization<'_, '_>,
+        lifecycle: &mut ThreeRootMaterializerAuth,
+        resident: &mut ThreeRootMaterializerPages,
+        gateway: &mut FixtureBootResidentGateway,
+    ) {
+        let mut layouts = [None; 3];
+        let mut spaces = [None; 3];
+        for root_index in 0..3 {
+            let space = lifecycle.address_space_begin().unwrap();
+            let address_space = AddressSpaceId::new(space.slot, space.generation).unwrap();
+            let layout = root_layout(transaction, root_index, address_space);
+            materializer
+                .reserve_root_lifecycle_capacity(transaction, root_index, space, lifecycle)
+                .unwrap();
+            spaces[root_index] = Some(space);
+            layouts[root_index] = Some(layout);
+        }
+        for root_index in 0..3 {
+            materializer
+                .reserve_root_capacity(
+                    transaction,
+                    root_index,
+                    layouts[root_index].as_ref().unwrap(),
+                    spaces[root_index].unwrap(),
+                    lifecycle,
+                    resident,
+                )
+                .unwrap();
+        }
+        for (root_index, layout) in layouts.iter().flatten().enumerate() {
+            let prepared = materializer
+                .prepare_root(transaction, root_index, layout)
                 .unwrap();
             materializer.commit_root(prepared).unwrap();
         }
@@ -3544,6 +3876,158 @@ mod tests {
             Err(BootMaterializerError::WrongPhase)
         );
         assert_eq!(import_gateway.prepare_calls, 1);
+    }
+
+    #[test]
+    fn post_mm_root_start_uses_ledger_and_authority_owned_producer_sets() {
+        let bytes = semantic_three_root_bundle();
+        let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
+        let semantic = verify_boot_root_plans(authenticated, &ThreeRootPolicy).unwrap();
+        let source =
+            prepare_boot_generation_materialization(semantic, source_lease(&bytes)).unwrap();
+        let mut ledger = BootGenerationLedger::new();
+        let mut transaction = ledger.begin(source).unwrap();
+        bind_test_inventory(&mut transaction);
+        let mut materializer = materializer::<9, 21>(&transaction).unwrap();
+        let mut lifecycle = ThreeRootMaterializerAuth::new(NoopPublication::<3, 8>::new());
+        let mut resident = ThreeRootMaterializerPages::new(ResidentCapabilityKey::for_test());
+        let mut resident_gateway = FixtureBootResidentGateway::new();
+        advance_three_root_fixture_to_launch_drafts(
+            &mut materializer,
+            &transaction,
+            &mut lifecycle,
+            &mut resident,
+            &mut resident_gateway,
+        );
+
+        let mut endpoint_arena = EndpointArena::<2, 4>::new();
+        let mut endpoint_waits = WaitCore::<3, 6, 2>::new();
+        let mut publication_permits = PublicationPermitArena::<2>::new();
+        let mut handoff = BootMemoryHandoffAuthority::new();
+        let mut machine_facets = BootMachineFacetAuthority::new();
+        let mut endpoint_authority =
+            EndpointAuthority::new(&mut endpoint_arena, &mut endpoint_waits);
+        materializer
+            .prepare_initial_handle_producers(
+                &transaction,
+                &mut lifecycle,
+                &mut endpoint_authority,
+                &mut publication_permits,
+                &mut handoff,
+                &mut machine_facets,
+            )
+            .unwrap();
+        let pm_process = materializer.initial_handle_object(0, 0).unwrap();
+        let service_permit = materializer.initial_handle_object(0, 2).unwrap();
+        let mm_process = materializer.initial_handle_object(1, 0).unwrap();
+        let handoff_object = materializer.initial_handle_object(1, 2).unwrap();
+        let service_process = materializer.initial_handle_object(2, 0).unwrap();
+        let service_endpoint = materializer.initial_handle_object(2, 1).unwrap();
+        let service_clock = materializer.initial_handle_object(2, 2).unwrap();
+        materializer
+            .stage_prepared_initial_handles(
+                &mut lifecycle,
+                &mut endpoint_authority,
+                &mut publication_permits,
+                &mut handoff,
+                &mut machine_facets,
+            )
+            .unwrap();
+        materializer
+            .commit_resident_receipts(&mut transaction)
+            .unwrap();
+        drop(transaction);
+        acknowledge_exact_source(&mut ledger).unwrap();
+
+        materializer
+            .start_pm(
+                &mut ledger,
+                &mut lifecycle,
+                &mut endpoint_authority,
+                &mut publication_permits,
+                &mut handoff,
+                &mut machine_facets,
+                Deadline::new(1_001, 9),
+            )
+            .unwrap();
+        let pm_ready = ledger
+            .record_root_ready_from_lifecycle_with_wait(
+                lifecycle.preflight_boot_root_ready(pm_process).unwrap(),
+                [0x72; 32],
+                endpoint_authority.wait_core_mut(),
+            )
+            .unwrap();
+        assert!(pm_ready.wakes().as_slice().is_empty());
+        let mm_started = materializer
+            .start_mm(
+                &mut ledger,
+                &mut lifecycle,
+                &mut endpoint_authority,
+                &mut publication_permits,
+                &mut handoff,
+                &mut machine_facets,
+                Deadline::new(1_001, 9),
+            )
+            .unwrap();
+        assert!(mm_started.wakes().as_slice().is_empty());
+        let mut import_gateway = FixtureBootMemoryImportGateway::new();
+        let mm_ready = materializer
+            .commit_boot_memory_handoff_and_mm_ready(
+                &mut ledger,
+                &mut handoff,
+                &mut import_gateway,
+                endpoint_authority.wait_core_mut(),
+                lifecycle.preflight_boot_root_ready(mm_process).unwrap(),
+                handoff_object,
+                [0x73; 32],
+            )
+            .unwrap();
+        assert!(mm_ready.wakes().as_slice().is_empty());
+        assert_eq!(materializer.initial_handle_object(2, 0), None);
+        assert_eq!(ledger.health().unwrap().started_mask, 0b011);
+        assert_eq!(ledger.health().unwrap().ready_mask, 0b011);
+
+        let started = start_post_mm_root(
+            &mut ledger,
+            &mut lifecycle,
+            &mut endpoint_authority,
+            &mut publication_permits,
+            &mut handoff,
+            &mut machine_facets,
+            pm_process,
+            service_permit,
+            Deadline::new(1_001, 9),
+        )
+        .unwrap();
+        assert!(started.wakes().as_slice().is_empty());
+        assert_eq!(started.value().process, service_process);
+        assert_eq!(ledger.health().unwrap().started_mask, 0b111);
+        assert!(endpoint_authority.publication(service_endpoint).is_ok());
+        assert_eq!(
+            machine_facets.active_start_sequence(service_clock),
+            Some(started.value().start_commit_sequence)
+        );
+        assert_eq!(lifecycle.start_fact(service_process), Ok(*started.value()));
+
+        let repeated = start_post_mm_root(
+            &mut ledger,
+            &mut lifecycle,
+            &mut endpoint_authority,
+            &mut publication_permits,
+            &mut handoff,
+            &mut machine_facets,
+            pm_process,
+            service_permit,
+            Deadline::new(1_001, 9),
+        )
+        .unwrap_err();
+        assert_eq!(
+            repeated.error(),
+            crate::boot_start::BootRootStartError::LedgerRejected(
+                BootGenerationLedgerError::RootAlreadyStarted
+            )
+        );
+        assert!(repeated.wakes().as_slice().is_empty());
     }
 
     #[test]

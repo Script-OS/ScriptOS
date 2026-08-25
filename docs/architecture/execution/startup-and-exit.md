@@ -1082,6 +1082,23 @@ slot、BootServiceSet issuer/role、permit plan 与 table snapshot，任何漂�
 preflight/commit。完成该接线前，非 PM/MM boot permit 保持 fail closed；禁止为可达性保留
 materializer shadow journal、恢复 raw root index 参数或增加用户可见 BootControl handle。
 
+MM Ready 后的普通 root StartCommit 由一个无持久状态的 kernel-private composite 完成。入口只收
+PM 当前 handle table 已解析出的 exact StartPermit；ledger 在 Active generation 的 resident roots 中
+反查唯一 root，拒绝 VU 自报 generation/role/root index。lifecycle preflight 同时快照该 target 的
+完整 BootStaged object sequence；composite 将其中 provider Endpoint 与
+`PublicationPermitArena` 对同一 Process 保存的全部 Prepared permit 做集合全等，将 Clock/
+HiveBaseGateway 与 `BootMachineFacetAuthority` 对同一 generation/role/Process/lifecycle 保存的
+Prepared set 做集合全等。post-MM root 出现 `BootMemoryHandoff` 必须 terminal fail，因为该 one-shot
+object 只属于 exact MM root。
+
+成功路径在 Process 可调度前依次不可失败提交 Endpoint publication permit、machine-facet activation、
+ledger started bit 与该 StartPermit 的 Terminal readiness，随后才由 lifecycle 发布 Process Live 和
+initial Thread Ready。若 ledger admission 已成功而 lifecycle/producer 的后续 preflight 拒绝，则先
+消费该 provider 的全部 publication permit、逆序归还 target BootStaged references、解除 PM permit
+pin、发布 exact D90 StartFailed fact，再把 generation 置 Unhealthy 并一次终结所有未启动 permit；
+返回的 WakeBatch 必须在释放 scheduler gate 前交付。这个 composite 是事务协调代码，不拥有 ledger、
+lifecycle、Endpoint、facet 或内存状态。
+
 M1 的 production primitive 必须把这条边界表达成 kernel-private
 `BootMemoryImportGateway`，而不是增加一个可由 VU 构造或序列化的 ABI receipt/handle。
 gateway 的 prepared receipt 是实现关联的 move-only 类型：普通调用方既不知道其布局，也不能

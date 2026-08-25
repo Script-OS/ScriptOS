@@ -284,6 +284,56 @@ impl BootMachineFacetAuthority {
         })
     }
 
+    /// Derive the complete Prepared machine-facet set for one boot provider from the facet
+    /// authority itself. The StartCommit composite must compare this set with the exact
+    /// BootStaged table snapshot so neither an unstaged orphan nor an unactivated staged view can
+    /// survive materializer retirement.
+    pub(crate) fn prepared_root_objects(
+        &self,
+        generation: BootGenerationId,
+        role: RootRoleId,
+        process: ObjectRef,
+        lifecycle_epoch: LifecycleEpoch,
+    ) -> Result<([Option<ObjectRef>; MAX_BOOT_MACHINE_FACETS], usize), KernelStatus> {
+        let mut objects = [None; MAX_BOOT_MACHINE_FACETS];
+        let mut count = 0usize;
+        for (slot, state) in self.slots.iter().copied().enumerate() {
+            let (object_generation, binding, kind) = match state {
+                BootMachineFacetSlot::Prepared {
+                    object_generation,
+                    binding,
+                    kind,
+                    ..
+                } => (object_generation, binding, kind),
+                BootMachineFacetSlot::Active { binding, .. } if binding.process == process => {
+                    return Err(KernelStatus::AlreadyCompleted)
+                }
+                BootMachineFacetSlot::Vacant { .. }
+                | BootMachineFacetSlot::Retired
+                | BootMachineFacetSlot::Active { .. } => continue,
+            };
+            if binding.process != process {
+                continue;
+            }
+            if binding.generation != generation
+                || binding.root_role != role
+                || binding.prepared_lifecycle_epoch != lifecycle_epoch
+            {
+                return Err(KernelStatus::StalePermit);
+            }
+            let kind = match kind {
+                BootMachineFacetKind::HiveBaseGateway { .. } => HandleType::HiveBaseGateway,
+                BootMachineFacetKind::BootMonotonicClock => HandleType::Clock,
+            };
+            objects[count] = ObjectRef::new(kind, slot as u32, object_generation);
+            if objects[count].is_none() {
+                return Err(KernelStatus::StalePermit);
+            }
+            count += 1;
+        }
+        Ok((objects, count))
+    }
+
     /// [`Self::preflight_activate`] 后的不可失败 half. The actual StartFact supplies the
     /// previously unknowable monotonic start sequence and is checked against the sealed binding.
     pub(crate) fn commit_activate(
