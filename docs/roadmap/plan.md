@@ -1071,6 +1071,13 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   draft gate 只能从 trusted BootMonotonic snapshot checked-add 出绝对 deadline。当前代码已闭合
   semantic projection 与真实 context 铸造，尚未提交 `BootReserved -> Prepared` lifecycle draft，
   因而仍不能声称 root receipt/StartPermit 已形成。
+- **Next slice（sealed root lifecycle draft）**：在 `LayoutsSealed` 后以单一 trusted
+  BootMonotonic snapshot 做全 root effect-free preflight，再一次性提交 exact
+  `AddressSpace/Process/Thread/StartPermit/LaunchAuthority` draft；禁止 RawHandle、伪 caller
+  table 和逐 root 可观察中间态。该切片同时必须实现 prepublication handback：先恢复 sealed
+  AS 并把 Process 送入 `StartFailed(address_space=None)`，再经正式 D90 finalize/关闭 idle
+  authority，最后才允许 materializer page rollback。forward path 与 rollback path 必须同一
+  commit 交付，不能留下只能成功不能失败的半条生产状态机。
 - **Progress（2026-08-25，source-release 线性化纠正）**：ledger 不再在最后一份逐 root
   receipt 入账时提前标记 `RootsMaterialized`。正式顺序固定为
   `CapacityReserved -> RootReceiptsComplete -> SourceReleasePending -> RootsMaterialized`：

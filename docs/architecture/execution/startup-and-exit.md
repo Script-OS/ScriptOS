@@ -532,6 +532,45 @@ root 执行 `now.ticks.checked_add(timeout)`；任一溢出或 producer 失败�
 LaunchAuthority，后续 StartCommit 继续走普通 authority generation、revocation、ClockEpoch、
 deadline 与 ABI/class 重查，不设置无限期限，也不增加 bootstrap 跳过检查的分支。
 
+`LayoutsSealed -> LaunchDraftsPrepared` 是一个 **整代事务**，不是逐 root 可观察状态。
+materializer 必须先用同一份 BootMonotonic snapshot 对全部 canonical roots 做无副作用
+preflight；任一 root 失败时，所有 lifecycle 槽仍保持 `BootReserved`，全部
+AddressSpace 仍保持 `InitialLayoutSealed`。每个 preflight plan 只能由下列 exact 事实组成：
+
+- capacity token 中已预留的 Process/Thread/StartPermit/LaunchAuthority/AddressSpace 与
+  LifecycleEpoch；
+- signed RootImagePlan 的 ABI、ExecutionClass、entry/stack/TLS bundle-local index 与
+  offset，经 materializer object registry 解析出的 actual MappingId；
+- randomized layout 选出的 final InitialSpOffset；
+- signed BootExecutionContext 的 SYSTEM WorkspaceId/WorkspaceGeneration，加上 materializer
+  本地铸造的 exact package instance；
+- InitialLayoutSeal 中的 LaunchOperation/AssemblyRevision/pager/seal digest；
+- policy-relative timeout 与受信 clock snapshot checked-add 得到的 AbsoluteDeadline。
+
+全部 preflight 成功后，materializer 才在同一个 lifecycle gate 中逐项执行不可失败 commit：
+
+```text
+AddressSpace InitialLayoutSealed -> DraftBound(exact Process)
+Process      BootReserved        -> Prepared(exact image/context/permit)
+Thread       BootReserved        -> Created(exact Process/ExecutionClass)
+StartPermit  BootReserved        -> Prepared(BootServiceSet issuer, plan, authority snapshot)
+LaunchAuth   BootReserved        -> Occupied(scope, drafts_remaining=0, staged=0)
+```
+
+这一步不创建 RawHandle，不安装 ProcessHandle/StartPermit observation，不伪造 caller table、
+PM table 或 coordinator；production Process/Thread 槽继续保持私有 `Reserved`，直到正式
+StartCommit。每个 root 的 move-only `BootRootLaunchDraft` 只是 journal witness，唯一真值仍在
+lifecycle authority、production reservation 与目标 Process 的唯一 InitialHandleTable。
+
+在 InitialHandleTable seal 和 PM handoff 前发生整代失败时，必须先把 draft 安全交回，再回滚
+页面。handback 只接受 exact BootRoot draft、quiescent target table、尚未 Live/PM handoff 且
+production reservation 仍匹配的状态；它原子执行 `DraftBound -> InitialLayoutSealed`、
+`Process -> StartFailed(address_space=None)`、`StartPermit -> Aborted` 并撤下 production
+launch reservation。随后必须走正式 D90：声明 `StartFailed`、记录空 HandleTable 回执、
+finalize Process/Thread/StartPermit、归还 draft budget，再关闭该 root 的空闲
+LaunchAuthority。只有 D90 完成后，materializer 才能用 sealed-layout rollback 和既有 page
+journal 拆除 Mapping/PTE/resident/backing；D90 不得同时回收同一 AddressSpace，避免双重撤销。
+
 这里的 capacity 不是一个“我看过 free count，应该够用”的数字回执，而是各 authority 中
 已经被当前 generation 占住的真实槽。最小实现固定为四类线性 reservation：
 

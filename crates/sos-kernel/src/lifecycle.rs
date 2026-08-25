@@ -1397,6 +1397,121 @@ impl PreparedBootLaunchCapacity {
     }
 }
 
+/// BootRootMaterializer 从 signed plans、actual object registry、final layout 与 trusted
+/// BootMonotonic snapshot 组成的 root launch 输入。它不含 caller、自报 ObjectRef 或
+/// RawHandle；lifecycle 必须把每个字段重新绑定到 exact capacity/seal。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct BootRootLaunchSpec {
+    pub(crate) context: BoundExecutionContext,
+    pub(crate) workspace_generation: u32,
+    pub(crate) launch: LaunchOperationId,
+    pub(crate) assembly: AssemblyRevision,
+    pub(crate) abi_revision: u32,
+    pub(crate) execution_class: ExecutionClass,
+    pub(crate) deadline: AbsoluteDeadline,
+    pub(crate) entry: MappingId,
+    pub(crate) entry_offset: u64,
+    pub(crate) stack: MappingId,
+    pub(crate) initial_sp_offset: u64,
+    pub(crate) tls: Option<MappingId>,
+    pub(crate) tls_offset: u64,
+    pub(crate) initial_handle_count: u32,
+}
+
+/// 一个 root 的全部只读核对结果。materializer 必须先取得整代 canonical plan 集，
+/// 才能消费任何 [`PreparedBootLaunchCapacity`]；commit 本身不可失败。
+#[must_use = "all boot root launch plans must commit together or be discarded"]
+pub(crate) struct PreparedBootRootLaunchPlan {
+    process_slot: usize,
+    thread_slot: usize,
+    permit_slot: usize,
+    authority_slot: usize,
+    process: ObjectRef,
+    thread: ObjectRef,
+    permit: ObjectRef,
+    authority: ObjectRef,
+    address_space: AddressSpaceId,
+    lifecycle_epoch: LifecycleEpoch,
+    image: PreparedImage,
+    issuer: PermitIssuer,
+    launch: LaunchOperationId,
+    scope: LaunchAuthorityScope,
+}
+
+/// `BootReserved -> Prepared` 后由 materializer journal 独占的 move-only witness。
+/// 它不授予启动权，也不替代 lifecycle/production slot 真值。
+#[must_use = "a boot root launch draft must reach StartCommit or typed prepublication handback"]
+pub(crate) struct BootRootLaunchDraft {
+    process_slot: usize,
+    permit_slot: usize,
+    process: ObjectRef,
+    thread: ObjectRef,
+    permit: ObjectRef,
+    authority: ObjectRef,
+    address_space: AddressSpaceId,
+    boot_generation: BootGenerationId,
+    role: RootRoleId,
+    lifecycle_epoch: LifecycleEpoch,
+    launch: LaunchOperationId,
+}
+
+impl BootRootLaunchDraft {
+    pub(crate) const fn process(&self) -> ObjectRef {
+        self.process
+    }
+
+    pub(crate) const fn thread(&self) -> ObjectRef {
+        self.thread
+    }
+
+    pub(crate) const fn permit(&self) -> ObjectRef {
+        self.permit
+    }
+
+    pub(crate) const fn authority(&self) -> ObjectRef {
+        self.authority
+    }
+
+    pub(crate) const fn address_space(&self) -> AddressSpaceId {
+        self.address_space
+    }
+
+    pub(crate) const fn lifecycle_epoch(&self) -> LifecycleEpoch {
+        self.lifecycle_epoch
+    }
+}
+
+/// prepublication handback 的无副作用计划。
+#[must_use = "a prepared boot launch handback must commit in the same lifecycle gate"]
+pub(crate) struct PreparedBootRootLaunchHandback {
+    process: ObjectRef,
+    thread: ObjectRef,
+    permit: ObjectRef,
+    authority: ObjectRef,
+    address_space: AddressSpaceId,
+    lifecycle_epoch: LifecycleEpoch,
+    layout: SealedLayout,
+    asid: u16,
+    root: vm::TableRef,
+    context: ExecutionContext,
+}
+
+/// DraftBound AS 已交回 materializer、Process 已进入 StartFailed 后的线性 witness。
+/// 调用方必须完成正式 D90，之后再消费它关闭 root-specific idle authority。
+#[must_use = "boot StartFailed handback must be finalized through D90 and close its authority"]
+pub(crate) struct BootStartFailedHandback {
+    process: ObjectRef,
+    authority: ObjectRef,
+    boot_generation: BootGenerationId,
+    role: RootRoleId,
+}
+
+impl BootStartFailedHandback {
+    pub(crate) const fn process(&self) -> ObjectRef {
+        self.process
+    }
+}
+
 impl PreparedInitialMappingRemoval {
     pub(crate) const fn address_space(&self) -> AddressSpaceId {
         self.address_space
@@ -2312,6 +2427,460 @@ impl<
         self.publication
             .preflight_abort_reserved_launch_slots(process, thread)?;
         Ok(())
+    }
+
+    /// 对一个 exact sealed BootRoot 做无副作用 launch-draft 预检。调用方必须先为整代
+    /// canonical roots 全部取得 plan；任一失败时仍可用原 capacity tokens 原样回滚。
+    pub(crate) fn prepare_boot_root_launch_draft(
+        &mut self,
+        prepared: &PreparedBootLaunchCapacity,
+        spec: BootRootLaunchSpec,
+    ) -> Result<PreparedBootRootLaunchPlan, KernelStatus> {
+        let PreparedBootLaunchCapacity {
+            process_slot,
+            thread_slot,
+            permit_slot,
+            authority_slot,
+            process,
+            thread,
+            permit,
+            authority,
+            address_space,
+            boot_generation,
+            role,
+            lifecycle_epoch,
+        } = *prepared;
+        if spec.context.process != process
+            || spec.context.subject
+                != (ExecutionSubject::BootRoot {
+                    generation: boot_generation,
+                    role,
+                })
+            || spec.workspace_generation == 0
+            || spec.abi_revision != KERNEL_ABI_REVISION
+            || spec.execution_class != ExecutionClass::NativeRv64Integer
+            || !spec.deadline.is_well_formed()
+            || usize::try_from(spec.initial_handle_count).map_or(true, |count| count > HANDLES)
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let scope = LaunchAuthorityScope {
+            issuer: IssuerClass::BootServiceSet,
+            subject: spec.context.subject,
+            workspace: WorkspaceGeneration {
+                workspace: spec.context.workspace,
+                generation: spec.workspace_generation,
+            },
+            abi_revision: spec.abi_revision,
+            execution_class: spec.execution_class,
+            deadline: spec.deadline,
+            draft_budget: 1,
+            resource_budget: spec.initial_handle_count,
+        };
+        if !scope.is_well_formed() {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        if !self.publication.handles(process_slot).is_quiescent()
+            || self.publication.handles(process_slot).available()
+                < spec.initial_handle_count as usize
+        {
+            return Err(KernelStatus::ResourceExhausted);
+        }
+        if !matches!(
+            self.processes[process_slot],
+            ProcessSlot::BootReserved {
+                generation,
+                boot_generation: found_generation,
+                role: found_role,
+            } if generation == process.generation
+                && found_generation == boot_generation
+                && found_role == role
+        ) || !matches!(
+            self.threads[thread_slot],
+            ThreadSlot::BootReserved {
+                generation,
+                process: owner,
+                boot_generation: found_generation,
+                role: found_role,
+            } if generation == thread.generation
+                && owner == process
+                && found_generation == boot_generation
+                && found_role == role
+        ) || !matches!(
+            self.permits[permit_slot],
+            PermitSlot::BootReserved {
+                generation,
+                process: owner,
+                boot_generation: found_generation,
+                role: found_role,
+            } if generation == permit.generation
+                && owner == process
+                && found_generation == boot_generation
+                && found_role == role
+        ) || !matches!(
+            self.authorities[authority_slot],
+            LaunchAuthoritySlot::BootReserved {
+                generation,
+                boot_generation: found_generation,
+                role: found_role,
+            } if generation == authority.generation
+                && found_generation == boot_generation
+                && found_role == role
+        ) {
+            return Err(KernelStatus::StalePermit);
+        }
+
+        let space_slot = self.locate_address_space(address_space)?;
+        let (root, layout) = match self.address_spaces[space_slot] {
+            AddressSpaceSlot::InitialLayoutSealed { root, layout, .. } => (root, layout),
+            AddressSpaceSlot::DraftBound { .. }
+            | AddressSpaceSlot::Live { .. }
+            | AddressSpaceSlot::Frozen { .. } => return Err(KernelStatus::AlreadyCompleted),
+            AddressSpaceSlot::Building { .. } => return Err(KernelStatus::InvalidDescriptor),
+            AddressSpaceSlot::Vacant { .. }
+            | AddressSpaceSlot::Reclaimed { .. }
+            | AddressSpaceSlot::Retired => unreachable!("located AddressSpace must be occupied"),
+        };
+        if layout.seal.launch_operation != spec.launch
+            || layout.seal.assembly_revision != spec.assembly
+            || layout.seal.pager
+                != (InitialPagerMode::BootWired {
+                    generation: boot_generation,
+                    role,
+                })
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let plan = InitialThreadPlan {
+            entry: spec.entry,
+            entry_offset: spec.entry_offset,
+            stack: spec.stack,
+            initial_sp_offset: spec.initial_sp_offset,
+            tls: spec.tls,
+            tls_offset: spec.tls_offset,
+            execution_class: spec.execution_class,
+            layout_seal_generation: layout.seal.generation,
+            layout_seal_digest: initial_layout_seal_digest(&layout.seal),
+            pager: layout.seal.pager,
+        };
+        self.validate_layout_snapshot(layout, root, &plan, spec.launch)?;
+        self.publication
+            .preflight_abort_reserved_launch_slots(process, thread)?;
+
+        let context = ExecutionContext {
+            subject: spec.context.subject,
+            workspace: spec.context.workspace,
+            package_instance: spec.context.package_instance,
+        };
+        Ok(PreparedBootRootLaunchPlan {
+            process_slot,
+            thread_slot,
+            permit_slot,
+            authority_slot,
+            process,
+            thread,
+            permit,
+            authority,
+            address_space,
+            lifecycle_epoch,
+            image: PreparedImage {
+                context,
+                plan,
+                address_space,
+                thread,
+                abi_revision: spec.abi_revision,
+            },
+            issuer: PermitIssuer::BootServiceSet {
+                generation: boot_generation,
+            },
+            launch: spec.launch,
+            scope,
+        })
+    }
+
+    /// 整代 preflight 成功后的单 root 不可失败提交。调用者必须按 canonical root 顺序
+    /// 消费每个 exact capacity token，且不得在中途离开 lifecycle gate。
+    pub(crate) fn commit_boot_root_launch_draft(
+        &mut self,
+        prepared: PreparedBootLaunchCapacity,
+        plan: PreparedBootRootLaunchPlan,
+    ) -> BootRootLaunchDraft {
+        assert_eq!(prepared.process_slot, plan.process_slot);
+        assert_eq!(prepared.thread_slot, plan.thread_slot);
+        assert_eq!(prepared.permit_slot, plan.permit_slot);
+        assert_eq!(prepared.authority_slot, plan.authority_slot);
+        assert_eq!(prepared.process, plan.process);
+        assert_eq!(prepared.thread, plan.thread);
+        assert_eq!(prepared.permit, plan.permit);
+        assert_eq!(prepared.authority, plan.authority);
+        assert_eq!(prepared.address_space, plan.address_space);
+        assert_eq!(prepared.lifecycle_epoch, plan.lifecycle_epoch);
+
+        let space_slot = prepared.address_space.slot as usize;
+        let (generation, asid, root, layout) = match self.address_spaces[space_slot] {
+            AddressSpaceSlot::InitialLayoutSealed {
+                generation,
+                asid,
+                root,
+                layout,
+            } => (generation, asid, root, layout),
+            _ => unreachable!("whole-generation preflight fixed sealed AddressSpace state"),
+        };
+        self.address_spaces[space_slot] = AddressSpaceSlot::DraftBound {
+            generation,
+            asid,
+            root,
+            layout,
+            process: plan.process,
+        };
+        self.processes[plan.process_slot] = ProcessSlot::Prepared {
+            generation: plan.process.generation,
+            lifecycle_epoch: plan.lifecycle_epoch,
+            image: plan.image,
+            permit: Some(plan.permit),
+        };
+        self.threads[plan.thread_slot] = ThreadSlot::Created {
+            generation: plan.thread.generation,
+            process: plan.process,
+            execution_class: plan.image.plan.execution_class,
+        };
+        self.permits[plan.permit_slot] = PermitSlot::Prepared {
+            generation: plan.permit.generation,
+            issuer: plan.issuer,
+            launch: plan.launch,
+            process: plan.process,
+            lifecycle_epoch: plan.lifecycle_epoch,
+            authority: plan.authority,
+            authority_generation: AuthorityGeneration::new(plan.authority.generation as u64)
+                .expect("reserved authority generation is non-zero"),
+            revocation_epoch: 0,
+            coordinator: None,
+            plan: plan.image.plan,
+            address_space: plan.address_space,
+            context: plan.image.context,
+            abi_revision: plan.image.abi_revision,
+        };
+        self.authorities[plan.authority_slot] = LaunchAuthoritySlot::Occupied {
+            generation: plan.authority.generation,
+            revocation_epoch: 0,
+            drafts_remaining: 0,
+            staged: 0,
+            scope: plan.scope,
+        };
+        BootRootLaunchDraft {
+            process_slot: plan.process_slot,
+            permit_slot: plan.permit_slot,
+            process: plan.process,
+            thread: plan.thread,
+            permit: plan.permit,
+            authority: plan.authority,
+            address_space: plan.address_space,
+            boot_generation: prepared.boot_generation,
+            role: prepared.role,
+            lifecycle_epoch: plan.lifecycle_epoch,
+            launch: plan.launch,
+        }
+    }
+
+    /// 只读核对尚未被任何外部观察/initial-handle staging/StartCommit 消费的 boot draft。
+    pub(crate) fn prepare_boot_root_launch_handback(
+        &mut self,
+        draft: &BootRootLaunchDraft,
+    ) -> Result<PreparedBootRootLaunchHandback, KernelStatus> {
+        let image = match self.processes[draft.process_slot] {
+            ProcessSlot::Prepared {
+                generation,
+                lifecycle_epoch,
+                image,
+                permit: Some(permit),
+            } if generation == draft.process.generation
+                && lifecycle_epoch == draft.lifecycle_epoch
+                && permit == draft.permit
+                && image.thread == draft.thread
+                && image.address_space == draft.address_space =>
+            {
+                image
+            }
+            ProcessSlot::Live { .. } => return Err(KernelStatus::AlreadyCompleted),
+            _ => return Err(KernelStatus::StalePermit),
+        };
+        let (layout, asid, root) = match self.address_spaces[draft.address_space.slot as usize] {
+            AddressSpaceSlot::DraftBound {
+                generation,
+                asid,
+                root,
+                layout,
+                process,
+            } if generation == draft.address_space.generation && process == draft.process => {
+                (layout, asid, root)
+            }
+            AddressSpaceSlot::Live { .. } | AddressSpaceSlot::Frozen { .. } => {
+                return Err(KernelStatus::AlreadyCompleted)
+            }
+            _ => return Err(KernelStatus::StalePermit),
+        };
+        if !matches!(
+            self.permits[draft.permit_slot],
+            PermitSlot::Prepared {
+                issuer: PermitIssuer::BootServiceSet { generation },
+                launch,
+                process,
+                lifecycle_epoch,
+                authority,
+                coordinator: None,
+                address_space,
+                ..
+            } if generation == draft.boot_generation
+                && launch == draft.launch
+                && process == draft.process
+                && lifecycle_epoch == draft.lifecycle_epoch
+                && authority == draft.authority
+                && address_space == draft.address_space
+        ) || !matches!(
+            self.authorities[draft.authority.slot as usize],
+            LaunchAuthoritySlot::Occupied {
+                generation,
+                revocation_epoch: 0,
+                drafts_remaining: 0,
+                staged: 0,
+                scope: LaunchAuthorityScope {
+                    issuer: IssuerClass::BootServiceSet,
+                    subject: ExecutionSubject::BootRoot { generation: boot, role },
+                    draft_budget: 1,
+                    ..
+                },
+            } if generation == draft.authority.generation
+                && boot == draft.boot_generation
+                && role == draft.role
+        ) || !self.publication.handles(draft.process_slot).is_quiescent()
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        self.validate_layout_snapshot(layout, root, &image.plan, draft.launch)?;
+        ProcessPublicationAccess::preflight_commit(self, draft.process, draft.thread)?;
+        self.publication
+            .preflight_commit(draft.process, draft.thread)?;
+        Ok(PreparedBootRootLaunchHandback {
+            process: draft.process,
+            thread: draft.thread,
+            permit: draft.permit,
+            authority: draft.authority,
+            address_space: draft.address_space,
+            lifecycle_epoch: draft.lifecycle_epoch,
+            layout,
+            asid,
+            root,
+            context: image.context,
+        })
+    }
+
+    /// handback 的不可失败提交：先把 AS 交回 sealed-unbound，再将 launch 送入正式
+    /// StartFailed/D90 路径。页面与 mapping 在这里保持不变。
+    pub(crate) fn commit_boot_root_launch_handback(
+        &mut self,
+        draft: BootRootLaunchDraft,
+        prepared: PreparedBootRootLaunchHandback,
+    ) -> BootStartFailedHandback {
+        assert_eq!(draft.process, prepared.process);
+        assert_eq!(draft.thread, prepared.thread);
+        assert_eq!(draft.permit, prepared.permit);
+        assert_eq!(draft.authority, prepared.authority);
+        assert_eq!(draft.address_space, prepared.address_space);
+        assert_eq!(draft.lifecycle_epoch, prepared.lifecycle_epoch);
+
+        ProcessPublicationAccess::release_launch_slots(self, draft.process, draft.thread);
+        self.publication
+            .release_launch_slots(draft.process, draft.thread);
+        self.address_spaces[draft.address_space.slot as usize] =
+            AddressSpaceSlot::InitialLayoutSealed {
+                generation: draft.address_space.generation,
+                asid: prepared.asid,
+                root: prepared.root,
+                layout: prepared.layout,
+            };
+        self.processes[draft.process_slot] = ProcessSlot::StartFailed {
+            generation: draft.process.generation,
+            lifecycle_epoch: draft.lifecycle_epoch,
+            launch: Some(draft.launch),
+            address_space: None,
+            context: Some(prepared.context),
+            thread: Some(draft.thread),
+        };
+        self.permits[draft.permit_slot] = PermitSlot::Aborted {
+            generation: draft.permit.generation,
+            process: draft.process,
+            launch: draft.launch,
+            authority: draft.authority,
+        };
+        BootStartFailedHandback {
+            process: draft.process,
+            authority: draft.authority,
+            boot_generation: draft.boot_generation,
+            role: draft.role,
+        }
+    }
+
+    /// D90 已 finalize exact StartFailed Process 后关闭 root-specific idle authority。
+    /// 失败返回原 token，使整代 rollback 可以在同一事实点重试。
+    pub(crate) fn close_boot_start_failed_authority(
+        &mut self,
+        handback: BootStartFailedHandback,
+    ) -> Result<(), (KernelStatus, BootStartFailedHandback)> {
+        if self.completion_of(handback.process).is_none() {
+            return Err((KernelStatus::StalePermit, handback));
+        }
+        let authority_slot = match self.locate_launch_authority(handback.authority) {
+            Ok(slot) => slot,
+            Err(status) => return Err((status, handback)),
+        };
+        if !matches!(
+            self.authorities[authority_slot],
+            LaunchAuthoritySlot::Occupied {
+                generation,
+                revocation_epoch: 0,
+                drafts_remaining: 1,
+                staged: 0,
+                scope: LaunchAuthorityScope {
+                    issuer: IssuerClass::BootServiceSet,
+                    subject: ExecutionSubject::BootRoot { generation: boot, role },
+                    draft_budget: 1,
+                    ..
+                },
+            } if generation == handback.authority.generation
+                && boot == handback.boot_generation
+                && role == handback.role
+        ) {
+            return Err((KernelStatus::StalePermit, handback));
+        }
+        self.revoke_launch_authority(handback.authority)
+            .expect("preflight fixed exact occupied root authority");
+        Ok(())
+    }
+
+    /// boot handback 专用的 empty InitialHandleTable 回执门。普通 coordinator 不能只报一个
+    /// `ReclaimDomain::HandleTable` 代签；这里同时核对 exact move-only handback、D90
+    /// StartFailed 事实与 target table 的真实 quiescent 状态。
+    pub(crate) fn record_boot_empty_handle_table_reclaim(
+        &mut self,
+        handback: &BootStartFailedHandback,
+        exit: ExitOperationId,
+    ) -> Result<(), KernelStatus> {
+        let process_slot = self.locate_process(handback.process)?;
+        if !self.publication.handles(process_slot).is_quiescent() {
+            return Err(KernelStatus::StalePermit);
+        }
+        match &mut self.processes[process_slot] {
+            ProcessSlot::Reclaiming { exit: record, .. }
+                if record.operation == exit
+                    && record.termination.cause == TerminationCause::StartFailed
+                    && record.termination.address_space.is_none() =>
+            {
+                record.handle_receipt = true;
+                Ok(())
+            }
+            ProcessSlot::Reclaiming { .. } => Err(KernelStatus::AlreadyCompleted),
+            _ => Err(KernelStatus::StalePermit),
+        }
     }
 
     /// BootRootMaterializer capacity 阶段占住 exact canonical MappingRecord slot。该状态
@@ -7085,6 +7654,19 @@ impl<
             AddressSpaceSlot::DraftBound { layout, root, .. } => (layout, root),
             _ => return Err(KernelStatus::StalePermit),
         };
+        self.validate_layout_snapshot(layout, root, plan, launch)
+    }
+
+    /// InitialLayoutSealed 与 DraftBound 共用的 exact seal/mapping/PTE 验证核心。
+    /// 该函数只读；boot 整代 draft preflight 与普通 StartCommit 不能各自维护一套
+    /// 逐渐漂移的布局解释。
+    fn validate_layout_snapshot(
+        &self,
+        layout: SealedLayout,
+        root: vm::TableRef,
+        plan: &InitialThreadPlan,
+        launch: LaunchOperationId,
+    ) -> Result<(u64, u64, Option<u64>), KernelStatus> {
         // seal 重查：permit 快照必须与 bound AddressSpace 完全一致。
         if layout.seal.launch_operation != launch
             || layout.seal.generation != plan.layout_seal_generation
@@ -12544,6 +13126,145 @@ mod tests {
         auth.publication.preflight_reject = false;
         assert!(auth.abort_boot_root_launch_capacity(prepared).is_ok());
         assert!(!auth.publication.reserved);
+        auth.abort_building_address_space(space, &mut TestResidentPageLifecycle)
+            .unwrap();
+        assert_eq!(
+            auth.address_space_phase(space),
+            Ok(AddressSpacePhase::Reclaimed)
+        );
+    }
+
+    #[test]
+    fn boot_draft_is_preflighted_without_observation_and_handback_uses_d90() {
+        let mut auth = FakeAuth::new(FakePublication::default());
+        let generation = BootGenerationId::new(70).unwrap();
+        let role = RootRoleId::new(1).unwrap();
+        let layout = testutil::fixture_boot_layout(launch(), assembly());
+        let space = auth.address_space_begin().unwrap();
+        let capacity = auth
+            .reserve_boot_root_launch_capacity(space, generation, role, 0)
+            .unwrap();
+        for record in layout.mappings.iter().flatten().copied() {
+            auth.address_space_map(space, record).unwrap();
+        }
+        auth.address_space_seal(space, layout.seal).unwrap();
+        let spec = BootRootLaunchSpec {
+            context: BoundExecutionContext {
+                subject: ExecutionSubject::BootRoot { generation, role },
+                workspace: WorkspaceId::new(20).unwrap(),
+                package_instance: PackageInstanceId::new(1).unwrap(),
+                process: capacity.process(),
+            },
+            workspace_generation: 1,
+            launch: launch(),
+            assembly: assembly(),
+            abi_revision: KERNEL_ABI_REVISION,
+            execution_class: ExecutionClass::NativeRv64Integer,
+            deadline: AbsoluteDeadline::new(150, 3),
+            entry: MappingId::new(testutil::FIXTURE_ENTRY).unwrap(),
+            entry_offset: testutil::FIXTURE_ENTRY_OFFSET,
+            stack: MappingId::new(testutil::FIXTURE_STACK).unwrap(),
+            initial_sp_offset: testutil::FIXTURE_SP_OFFSET,
+            tls: Some(MappingId::new(testutil::FIXTURE_TLS).unwrap()),
+            tls_offset: 0,
+            initial_handle_count: 0,
+        };
+
+        // Effect-free prepare：所有 lifecycle slots 仍是 BootReserved，AS 仍 sealed，
+        // target InitialHandleTable 与外部 publication 均没有新观察。
+        let plan = auth
+            .prepare_boot_root_launch_draft(&capacity, spec)
+            .unwrap();
+        assert_eq!(
+            auth.address_space_phase(space),
+            Ok(AddressSpacePhase::InitialLayoutSealed)
+        );
+        assert!(matches!(
+            auth.processes[capacity.process_slot],
+            ProcessSlot::BootReserved { .. }
+        ));
+        assert!(auth
+            .publication
+            .handles(capacity.process_slot)
+            .is_quiescent());
+        assert!(auth.publication.reserved);
+
+        let draft = auth.commit_boot_root_launch_draft(capacity, plan);
+        assert_eq!(
+            auth.process_lifecycle(draft.process()),
+            Ok(ProcessLifecycle::Prepared)
+        );
+        assert_eq!(
+            auth.thread_lifecycle(draft.thread()),
+            Ok(ThreadLifecycle::Created)
+        );
+        assert_eq!(
+            auth.address_space_phase(space),
+            Ok(AddressSpacePhase::DraftBound)
+        );
+        assert_eq!(auth.handles(draft.process()).unwrap().occupied(), 0);
+        assert_eq!(auth.handles(draft.process()).unwrap().pending(), 0);
+
+        // production reservation 漂移时 handback 只读失败，不提前交回 AS 或改变进程。
+        auth.publication.preflight_reject = true;
+        assert!(matches!(
+            auth.prepare_boot_root_launch_handback(&draft),
+            Err(KernelStatus::StalePermit)
+        ));
+        assert_eq!(
+            auth.process_lifecycle(draft.process()),
+            Ok(ProcessLifecycle::Prepared)
+        );
+        assert_eq!(
+            auth.address_space_phase(space),
+            Ok(AddressSpacePhase::DraftBound)
+        );
+
+        auth.publication.preflight_reject = false;
+        let prepared = auth.prepare_boot_root_launch_handback(&draft).unwrap();
+        let handback = auth.commit_boot_root_launch_handback(draft, prepared);
+        let process = handback.process();
+        assert_eq!(
+            auth.process_lifecycle(process),
+            Ok(ProcessLifecycle::StartFailed)
+        );
+        assert_eq!(
+            auth.address_space_phase(space),
+            Ok(AddressSpacePhase::InitialLayoutSealed)
+        );
+        assert!(!auth.publication.reserved);
+
+        // AS 已交回 materializer，D90 明确不要求/不接受 AddressSpace receipt。
+        let termination = auth
+            .declare_exit(
+                process,
+                exit_id(),
+                TerminationCause::StartFailed,
+                TerminationActor::Kernel,
+                0,
+            )
+            .unwrap();
+        assert_eq!(termination.address_space, None);
+        auth.begin_reclaim(process, exit_id()).unwrap();
+        assert_eq!(
+            auth.record_reclaim_receipt(process, exit_id(), ReclaimDomain::AddressSpace),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        auth.record_boot_empty_handle_table_reclaim(&handback, exit_id())
+            .unwrap();
+        auth.finalize(process, exit_id(), &mut FakeObjects::new())
+            .unwrap();
+        assert!(auth.close_boot_start_failed_authority(handback).is_ok());
+
+        let sealed_rollback = auth
+            .prepare_boot_layout_rollback(
+                space,
+                generation,
+                role,
+                initial_layout_seal_digest(&layout.seal),
+            )
+            .unwrap();
+        auth.commit_boot_layout_rollback(sealed_rollback);
         auth.abort_building_address_space(space, &mut TestResidentPageLifecycle)
             .unwrap();
         assert_eq!(
