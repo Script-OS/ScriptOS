@@ -12,6 +12,9 @@ use shared::boot_bundle::{
     BootBundleAuthenticityReceipt, BootBundleError, BootBundleSourceLeaseReceipt, BootBundleView,
     BootObjectKind, BOOT_BUNDLE_DIGEST_DOMAIN, BOOT_OBJECT_DIGEST_DOMAIN, MAX_BOOT_ROOTS,
 };
+use shared::boot_kernel::{
+    kernel_bootstrap_binding_digest, KernelBootstrapPlanError, KernelBootstrapPlanView,
+};
 
 use shared::boot_root::{
     BootExecutionContextPlan, BootHandleSourceKind, BootRootPlanError, InitialHandleIntent,
@@ -35,6 +38,8 @@ pub enum BootGenerationVerificationError {
     ObjectDigestMismatch {
         index: u32,
     },
+    KernelPlan(KernelBootstrapPlanError),
+    KernelImageObjectMismatch,
     KernelAbiMismatch {
         root_index: u32,
         found: u32,
@@ -153,6 +158,11 @@ impl<'a> SemanticallyVerifiedBootBundle<'a> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BootGenerationBlueprint {
     pub bundle_digest: [u8; 32],
+    pub kernel_binding_digest: [u8; 32],
+    pub kernel_plan_object_index: u32,
+    pub kernel_plan_object_digest: [u8; 32],
+    pub kernel_image_object_index: u32,
+    pub kernel_image_object_digest: [u8; 32],
     pub boot_attempt: u64,
     pub physical_slot_generation: u64,
     pub trust_policy_epoch: u64,
@@ -603,6 +613,7 @@ pub fn verify_boot_root_plans<'a, P: BootRootPolicy>(
     if !policy.allows_root_set(view) {
         return Err(BootGenerationVerificationError::RootSetPolicyDenied);
     }
+    verify_kernel_bootstrap_plan(view)?;
     let mut root_permits = [false; MAX_BOOT_ROOTS];
     let mut memory_handoff_root = None;
     let mut launch_timeout_ticks = [0u64; MAX_BOOT_ROOTS];
@@ -850,6 +861,19 @@ fn derive_boot_generation_blueprint(
     let view = authenticated.view();
     let header = view.header();
     let receipt = authenticated.receipt();
+    let kernel_plan_object_index = view.kernel_bootstrap_plan_object_index()?;
+    let kernel_image_object_index = view.kernel_image_bytes_object_index()?;
+    let kernel_plan_object = view.object(kernel_plan_object_index)?;
+    let kernel_image_object = view.object(kernel_image_object_index)?;
+    let kernel_plan = parse_kernel_bootstrap_plan(view)?;
+    let kernel_binding_digest = kernel_bootstrap_binding_digest(
+        receipt.bundle_digest(),
+        kernel_plan_object_index as u32,
+        kernel_plan_object.digest,
+        kernel_image_object_index as u32,
+        kernel_image_object.digest,
+        kernel_plan.header(),
+    );
     let mut roots = [None; MAX_BOOT_ROOTS];
     let mut requirements = BootGenerationRequirements {
         root_processes: header.root_count,
@@ -963,6 +987,11 @@ fn derive_boot_generation_blueprint(
 
     Ok(BootGenerationBlueprint {
         bundle_digest: receipt.bundle_digest(),
+        kernel_binding_digest,
+        kernel_plan_object_index: kernel_plan_object_index as u32,
+        kernel_plan_object_digest: kernel_plan_object.digest,
+        kernel_image_object_index: kernel_image_object_index as u32,
+        kernel_image_object_digest: kernel_image_object.digest,
         boot_attempt: receipt.boot_attempt(),
         physical_slot_generation: receipt.physical_slot_generation(),
         trust_policy_epoch: receipt.trust_policy_epoch(),
@@ -975,6 +1004,29 @@ fn derive_boot_generation_blueprint(
         requirements,
         roots,
     })
+}
+
+fn parse_kernel_bootstrap_plan(
+    view: BootBundleView<'_>,
+) -> Result<KernelBootstrapPlanView<'_>, BootGenerationVerificationError> {
+    let index = view.kernel_bootstrap_plan_object_index()?;
+    KernelBootstrapPlanView::parse(view.object_bytes(index)?)
+        .map_err(BootGenerationVerificationError::KernelPlan)
+}
+
+fn verify_kernel_bootstrap_plan(
+    view: BootBundleView<'_>,
+) -> Result<(), BootGenerationVerificationError> {
+    let plan = parse_kernel_bootstrap_plan(view)?;
+    let image_index = view.kernel_image_bytes_object_index()?;
+    let image = view.object(image_index)?;
+    if plan
+        .validate_image_object(image_index as u32, image.bytes)
+        .is_err()
+    {
+        return Err(BootGenerationVerificationError::KernelImageObjectMismatch);
+    }
+    Ok(())
 }
 
 fn checked_add_u32(target: &mut u32, value: u32) -> Result<(), BootGenerationVerificationError> {
@@ -1220,6 +1272,13 @@ mod tests {
         BOOT_DEPENDENCY_RECORD_BYTES, BOOT_OBJECT_ALIGNMENT, BOOT_OBJECT_RECORD_BYTES,
         BOOT_PAYLOAD_ALIGNMENT, BOOT_ROOT_RECORD_BYTES, ROOT_FLAG_PM_GENESIS,
     };
+    use shared::boot_kernel::{
+        KernelBootstrapMappingKind, KernelExecutionClass, HIVEBASE_KERNEL_LOADER_POLICY_REVISION,
+        KERNEL_BOOTSTRAP_ABI_REVISION, KERNEL_BOOTSTRAP_FLAGS, KERNEL_BOOTSTRAP_MAPPING_BYTES,
+        KERNEL_BOOTSTRAP_PLACEMENT_GROUPS, KERNEL_BOOTSTRAP_PLAN_HEADER_BYTES,
+        KERNEL_BOOTSTRAP_PLAN_MAGIC, KERNEL_BOOTSTRAP_PLAN_VERSION, KERNEL_PAGE_BYTES,
+        SCRIPTOS_KERNEL_IMAGE_ABI_REVISION,
+    };
     use shared::boot_private_handoff::BootInventoryBindingFacts;
     use shared::boot_root::{
         BOOT_EXECUTION_CONTEXT_BYTES, BOOT_EXECUTION_CONTEXT_FLAG_SYSTEM_ROOT,
@@ -1299,6 +1358,81 @@ mod tests {
         put_u64(&mut bytes, stack + 24, ROOT_PAGE_BYTES);
         put_u64(&mut bytes, stack + 48, ROOT_PAGE_BYTES);
         put_u64(&mut bytes, stack + 56, ROOT_PAGE_BYTES);
+        bytes
+    }
+
+    fn kernel_bootstrap_plan(image_object: u32) -> Vec<u8> {
+        let mut bytes =
+            vec![0u8; KERNEL_BOOTSTRAP_PLAN_HEADER_BYTES + 4 * KERNEL_BOOTSTRAP_MAPPING_BYTES];
+        bytes[0..8].copy_from_slice(&KERNEL_BOOTSTRAP_PLAN_MAGIC);
+        put_u16(&mut bytes, 8, KERNEL_BOOTSTRAP_PLAN_VERSION);
+        put_u16(&mut bytes, 10, KERNEL_BOOTSTRAP_PLAN_HEADER_BYTES as u16);
+        put_u32(&mut bytes, 12, KERNEL_BOOTSTRAP_FLAGS);
+        put_u16(&mut bytes, 16, KERNEL_BOOTSTRAP_MAPPING_BYTES as u16);
+        put_u16(
+            &mut bytes,
+            18,
+            KernelExecutionClass::NativeRv64Integer as u16,
+        );
+        put_u32(&mut bytes, 20, SCRIPTOS_KERNEL_IMAGE_ABI_REVISION);
+        put_u32(&mut bytes, 24, KERNEL_BOOTSTRAP_ABI_REVISION);
+        put_u32(&mut bytes, 28, HIVEBASE_KERNEL_LOADER_POLICY_REVISION);
+        put_u32(&mut bytes, 32, 4);
+        put_u32(&mut bytes, 36, image_object);
+        put_u32(&mut bytes, 40, 0);
+        put_u32(&mut bytes, 44, 2);
+        put_u32(&mut bytes, 48, 3);
+        put_u32(&mut bytes, 52, KERNEL_BOOTSTRAP_PLACEMENT_GROUPS);
+        put_u64(&mut bytes, 56, 0x100);
+        put_u64(&mut bytes, 64, KERNEL_PAGE_BYTES);
+        bytes[80..112].fill(0xE1);
+
+        let code = KERNEL_BOOTSTRAP_PLAN_HEADER_BYTES;
+        put_u16(
+            &mut bytes,
+            code,
+            KernelBootstrapMappingKind::SealedImage as u16,
+        );
+        put_u16(&mut bytes, code + 2, 1 | 4);
+        put_u64(&mut bytes, code + 16, KERNEL_PAGE_BYTES);
+        put_u64(&mut bytes, code + 24, KERNEL_PAGE_BYTES);
+        put_u64(&mut bytes, code + 40, KERNEL_PAGE_BYTES);
+
+        let zero = code + KERNEL_BOOTSTRAP_MAPPING_BYTES;
+        put_u16(
+            &mut bytes,
+            zero,
+            KernelBootstrapMappingKind::ZeroedPrivate as u16,
+        );
+        put_u16(&mut bytes, zero + 2, 1 | 2);
+        put_u64(&mut bytes, zero + 8, KERNEL_PAGE_BYTES);
+        put_u64(&mut bytes, zero + 16, KERNEL_PAGE_BYTES);
+        put_u64(&mut bytes, zero + 24, KERNEL_PAGE_BYTES);
+
+        let stack = zero + KERNEL_BOOTSTRAP_MAPPING_BYTES;
+        put_u16(
+            &mut bytes,
+            stack,
+            KernelBootstrapMappingKind::BootstrapStack as u16,
+        );
+        put_u16(&mut bytes, stack + 2, 1 | 2);
+        put_u32(&mut bytes, stack + 4, 1);
+        put_u64(&mut bytes, stack + 8, KERNEL_PAGE_BYTES);
+        put_u64(&mut bytes, stack + 16, KERNEL_PAGE_BYTES);
+        put_u64(&mut bytes, stack + 24, KERNEL_PAGE_BYTES);
+        put_u64(&mut bytes, stack + 48, KERNEL_PAGE_BYTES);
+        put_u64(&mut bytes, stack + 56, KERNEL_PAGE_BYTES);
+
+        let tables = stack + KERNEL_BOOTSTRAP_MAPPING_BYTES;
+        put_u16(
+            &mut bytes,
+            tables,
+            KernelBootstrapMappingKind::BootstrapPageTables as u16,
+        );
+        put_u16(&mut bytes, tables + 2, 1 | 2);
+        put_u32(&mut bytes, tables + 4, 2);
+        put_u64(&mut bytes, tables + 16, 2 * KERNEL_PAGE_BYTES);
+        put_u64(&mut bytes, tables + 24, KERNEL_PAGE_BYTES);
         bytes
     }
 
@@ -1454,6 +1588,8 @@ mod tests {
             execution_context(child_context_role, child_context_digest),
             handle_plan(&child_intents),
             vec![0xDD; 0x2000],
+            kernel_bootstrap_plan(9),
+            vec![0xEE; KERNEL_PAGE_BYTES as usize],
         ];
         let kinds = [
             BootObjectKind::RootImagePlan,
@@ -1464,6 +1600,8 @@ mod tests {
             BootObjectKind::ExecutionContext,
             BootObjectKind::InitialHandlePlan,
             BootObjectKind::RootImageBytes,
+            BootObjectKind::KernelBootstrapPlan,
+            BootObjectKind::KernelImageBytes,
         ];
         let root_count = 2usize;
         let dependency_count = usize::from(dependency);
@@ -1639,7 +1777,7 @@ mod tests {
 
     fn valid_bundle() -> Vec<u8> {
         let root_count = 1usize;
-        let object_count = 4usize;
+        let object_count = 6usize;
         let roots_offset = BOOT_BUNDLE_HEADER_BYTES;
         let dependencies_offset = roots_offset + BOOT_ROOT_RECORD_BYTES;
         let objects_offset = dependencies_offset;
@@ -1647,17 +1785,21 @@ mod tests {
             objects_offset + object_count * BOOT_OBJECT_RECORD_BYTES,
             BOOT_PAYLOAD_ALIGNMENT,
         );
-        let payloads: [&[u8]; 4] = [
+        let payloads: [&[u8]; 6] = [
             b"root image plan v1",
             b"execution context v1",
             b"initial handle plan v1",
             b"native image bytes",
+            b"kernel bootstrap plan",
+            b"kernel image bytes",
         ];
         let kinds = [
             BootObjectKind::RootImagePlan,
             BootObjectKind::ExecutionContext,
             BootObjectKind::InitialHandlePlan,
             BootObjectKind::RootImageBytes,
+            BootObjectKind::KernelBootstrapPlan,
+            BootObjectKind::KernelImageBytes,
         ];
         let mut bytes = vec![0u8; payload_offset];
         let mut next_object = payload_offset;
@@ -1754,7 +1896,7 @@ mod tests {
             resident.source_lease_epoch(),
             resident.generation().raw(),
             resident.bundle_digest(),
-            resident.root_set_digest(),
+            resident.materialized_operation_digest(),
         )
         .unwrap()
     }
@@ -1886,6 +2028,11 @@ mod tests {
         assert_eq!(blueprint.mm_root_index, 1);
         assert_eq!(blueprint.generation_sequence, 9);
         assert_eq!(blueprint.bundle_digest, bundle_digest(&bytes));
+        assert_eq!(blueprint.kernel_plan_object_index, 8);
+        assert_eq!(blueprint.kernel_image_object_index, 9);
+        assert_ne!(blueprint.kernel_plan_object_digest, [0; 32]);
+        assert_ne!(blueprint.kernel_image_object_digest, [0; 32]);
+        assert_ne!(blueprint.kernel_binding_digest, [0; 32]);
         assert_eq!(blueprint.root(0).unwrap().role.raw(), 0x10);
         assert_eq!(blueprint.root(0).unwrap().dependency_mask, 0);
         assert_eq!(blueprint.root(1).unwrap().role.raw(), 0x11);
@@ -1915,6 +2062,30 @@ mod tests {
         assert_eq!(child_source.image_bytes, &[0xDD; 0x2000]);
         assert_eq!(child_source.execution_context.root_role_id, 0x11);
         assert_eq!(child_source.initial_handles.header().entry_count, 3);
+    }
+
+    #[test]
+    fn kernel_plan_must_reference_the_unique_kernel_image_object() {
+        let mut bytes = semantic_bundle(true, true, 0x11, [0xA5; 32]);
+        let view = BootBundleView::parse(&bytes).unwrap();
+        let plan_index = view.kernel_bootstrap_plan_object_index().unwrap();
+        let plan_record =
+            view.header().object_table_offset as usize + plan_index * BOOT_OBJECT_RECORD_BYTES;
+        let plan = view.object(plan_index).unwrap();
+        let plan_offset = plan.offset as usize;
+        let plan_bytes = plan.bytes as usize;
+        put_u32(&mut bytes, plan_offset + 36, 7);
+        let digest = object_digest(
+            BootObjectKind::KernelBootstrapPlan,
+            &bytes[plan_offset..plan_offset + plan_bytes],
+        );
+        bytes[plan_record + 24..plan_record + 56].copy_from_slice(&digest);
+
+        let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
+        assert_eq!(
+            verify_boot_root_plans(authenticated, &ALLOW_ROOTS).unwrap_err(),
+            BootGenerationVerificationError::KernelImageObjectMismatch
+        );
     }
 
     #[test]
@@ -3751,6 +3922,7 @@ mod tests {
                 .unwrap();
             assert_eq!(resident_receipt.source_lease_epoch(), 4);
             assert_ne!(resident_receipt.root_set_digest(), [0; 32]);
+            assert_ne!(resident_receipt.materialized_operation_digest(), [0; 32]);
             assert_eq!(
                 materializer
                     .commit_resident_receipts(&mut transaction)
@@ -4137,6 +4309,7 @@ mod tests {
         assert_eq!(resident.source_lease_epoch(), 4);
         assert_eq!(resident.bundle_digest(), blueprint.bundle_digest);
         assert_ne!(resident.root_set_digest(), [0; 32]);
+        assert_ne!(resident.materialized_operation_digest(), [0; 32]);
         assert_eq!(
             materialization.complete_resident_materialization().unwrap(),
             resident

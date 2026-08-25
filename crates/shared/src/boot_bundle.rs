@@ -19,6 +19,7 @@ pub const MAX_BOOT_BUNDLE_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_BOOT_ROOTS: usize = 16;
 pub const MAX_BOOT_DEPENDENCIES: usize = 64;
 pub const MAX_BOOT_OBJECTS: usize = 64;
+pub const MIN_BOOT_OBJECTS: usize = 6;
 pub const ROOT_FLAG_PM_GENESIS: u32 = 1;
 pub const BOOT_BUNDLE_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootBundle v1\0";
 pub const BOOT_OBJECT_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootObject v1\0";
@@ -50,6 +51,7 @@ pub enum BootBundleError {
     DuplicateRootRole,
     InvalidPmRoot,
     InvalidObjectKind,
+    InvalidKernelObjectSet,
     InvalidObjectReference,
     InvalidObjectRange,
     ZeroObjectDigest,
@@ -97,6 +99,8 @@ pub enum BootObjectKind {
     ExecutionContext = 2,
     InitialHandlePlan = 3,
     RootImageBytes = 4,
+    KernelBootstrapPlan = 5,
+    KernelImageBytes = 6,
 }
 
 impl BootObjectKind {
@@ -106,6 +110,8 @@ impl BootObjectKind {
             2 => Some(Self::ExecutionContext),
             3 => Some(Self::InitialHandlePlan),
             4 => Some(Self::RootImageBytes),
+            5 => Some(Self::KernelBootstrapPlan),
+            6 => Some(Self::KernelImageBytes),
             _ => None,
         }
     }
@@ -156,7 +162,7 @@ pub struct BootBundleSourceLeaseReceipt {
 /// HiveBase 对 exact boot-source lease 已完成撤销的持久回执。
 ///
 /// 这仍只是 private handoff 上的事实，不是 capability。HiveBase 必须以
-/// `(boot_generation, source_lease_epoch, bundle_digest, root_set_digest)` 为幂等键：
+/// `(boot_generation, source_lease_epoch, bundle_digest, operation_digest)` 为幂等键：
 /// 重放同一请求返回同一回执，任一字段不同则拒绝。SoS 只有收到这份回执后才可把
 /// generation 从 `SourceReleasePending` 推进到 `RootsMaterialized`。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -166,12 +172,12 @@ pub struct BootBundleSourceReleaseReceipt {
     source_lease_epoch: u64,
     boot_generation: u64,
     bundle_digest: [u8; 32],
-    root_set_digest: [u8; 32],
+    operation_digest: [u8; 32],
 }
 
 /// HiveBase 对一个已完成本地清理的失败 boot generation 撤销 exact source lease 的
 /// 持久回执。它与成功 resident-set release 分型，幂等键中的最后一项是本地 authority
-/// cleanup 产生的 `rollback_digest`，不能拿成功路径的 root-set digest 替代。
+/// cleanup 产生的 `rollback_digest`，不能拿成功路径的 materialized operation digest 替代。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BootBundleSourceRollbackReceipt {
     boot_attempt: u64,
@@ -189,14 +195,14 @@ impl BootBundleSourceReleaseReceipt {
         source_lease_epoch: u64,
         boot_generation: u64,
         bundle_digest: [u8; 32],
-        root_set_digest: [u8; 32],
+        operation_digest: [u8; 32],
     ) -> Option<Self> {
         if boot_attempt == 0
             || physical_slot_generation == 0
             || source_lease_epoch == 0
             || boot_generation == 0
             || digest_is_zero(&bundle_digest)
-            || digest_is_zero(&root_set_digest)
+            || digest_is_zero(&operation_digest)
         {
             None
         } else {
@@ -206,7 +212,7 @@ impl BootBundleSourceReleaseReceipt {
                 source_lease_epoch,
                 boot_generation,
                 bundle_digest,
-                root_set_digest,
+                operation_digest,
             })
         }
     }
@@ -231,8 +237,8 @@ impl BootBundleSourceReleaseReceipt {
         self.bundle_digest
     }
 
-    pub const fn root_set_digest(self) -> [u8; 32] {
-        self.root_set_digest
+    pub const fn operation_digest(self) -> [u8; 32] {
+        self.operation_digest
     }
 }
 
@@ -484,6 +490,27 @@ impl<'a> BootBundleView<'a> {
         exact_slice(self.bytes, offset, bytes)
     }
 
+    pub fn kernel_bootstrap_plan_object_index(self) -> Result<usize, BootBundleError> {
+        self.unique_object_index(BootObjectKind::KernelBootstrapPlan)
+    }
+
+    pub fn kernel_image_bytes_object_index(self) -> Result<usize, BootBundleError> {
+        self.unique_object_index(BootObjectKind::KernelImageBytes)
+    }
+
+    fn unique_object_index(self, kind: BootObjectKind) -> Result<usize, BootBundleError> {
+        let mut found = None;
+        for index in 0..self.header.object_count as usize {
+            if self.object(index)?.kind == kind {
+                if found.is_some() {
+                    return Err(BootBundleError::InvalidKernelObjectSet);
+                }
+                found = Some(index);
+            }
+        }
+        found.ok_or(BootBundleError::InvalidKernelObjectSet)
+    }
+
     fn validate_objects(self) -> Result<(), BootBundleError> {
         let metadata_end = usize_from_u64(self.header.object_table_offset)?
             .checked_add(
@@ -536,6 +563,8 @@ impl<'a> BootBundleView<'a> {
         if expected_offset != self.bytes.len() {
             return Err(BootBundleError::NonCanonicalLayout);
         }
+        self.kernel_bootstrap_plan_object_index()?;
+        self.kernel_image_bytes_object_index()?;
         Ok(())
     }
 
@@ -682,7 +711,7 @@ fn parse_header(bytes: &[u8]) -> Result<BootBundleHeader, BootBundleError> {
     check_count(
         BootBundleCapacity::Objects,
         header.object_count as u64,
-        3,
+        MIN_BOOT_OBJECTS as u64,
         MAX_BOOT_OBJECTS as u64,
     )?;
 
@@ -848,7 +877,7 @@ mod tests {
     fn valid_bundle() -> Vec<u8> {
         let root_count = 2usize;
         let dependency_count = 1usize;
-        let object_count = 7usize;
+        let object_count = 9usize;
         let roots_offset = BOOT_BUNDLE_HEADER_BYTES;
         let dependencies_offset = roots_offset + root_count * BOOT_ROOT_RECORD_BYTES;
         let objects_offset = dependencies_offset + dependency_count * BOOT_DEPENDENCY_RECORD_BYTES;
@@ -858,7 +887,7 @@ mod tests {
         )
         .unwrap();
         let mut bytes = vec![0u8; payload_offset];
-        let payloads: [&[u8]; 7] = [
+        let payloads: [&[u8]; 9] = [
             b"pm image plan",
             b"pm execution",
             b"pm handles",
@@ -866,6 +895,8 @@ mod tests {
             b"store execution",
             b"store handles",
             b"native image bytes",
+            b"kernel bootstrap plan",
+            b"kernel image bytes",
         ];
         let kinds = [
             BootObjectKind::RootImagePlan,
@@ -875,6 +906,8 @@ mod tests {
             BootObjectKind::ExecutionContext,
             BootObjectKind::InitialHandlePlan,
             BootObjectKind::RootImageBytes,
+            BootObjectKind::KernelBootstrapPlan,
+            BootObjectKind::KernelImageBytes,
         ];
         let mut object_offset = payload_offset;
         for (index, payload) in payloads.iter().enumerate() {
@@ -935,6 +968,8 @@ mod tests {
         assert_eq!(view.dependency(0), Ok(0));
         assert_eq!(view.object(6).unwrap().kind, BootObjectKind::RootImageBytes);
         assert_eq!(view.object_bytes(6), Ok(&b"native image bytes"[..]));
+        assert_eq!(view.kernel_bootstrap_plan_object_index(), Ok(7));
+        assert_eq!(view.kernel_image_bytes_object_index(), Ok(8));
     }
 
     #[test]
@@ -995,6 +1030,44 @@ mod tests {
     }
 
     #[test]
+    fn kernel_pair_is_global_unique_and_mandatory() {
+        let objects_offset = read_u64(&valid_bundle(), 64).unwrap() as usize;
+
+        let mut missing_plan = valid_bundle();
+        put_u16(
+            &mut missing_plan,
+            objects_offset + 7 * BOOT_OBJECT_RECORD_BYTES,
+            BootObjectKind::RootImageBytes.raw(),
+        );
+        assert_eq!(
+            BootBundleView::parse(&missing_plan).unwrap_err(),
+            BootBundleError::InvalidKernelObjectSet
+        );
+
+        let mut duplicate_plan = valid_bundle();
+        put_u16(
+            &mut duplicate_plan,
+            objects_offset + 8 * BOOT_OBJECT_RECORD_BYTES,
+            BootObjectKind::KernelBootstrapPlan.raw(),
+        );
+        assert_eq!(
+            BootBundleView::parse(&duplicate_plan).unwrap_err(),
+            BootBundleError::InvalidKernelObjectSet
+        );
+
+        let mut old_object_floor = valid_bundle();
+        put_u32(&mut old_object_floor, 40, (MIN_BOOT_OBJECTS - 1) as u32);
+        assert_eq!(
+            BootBundleView::parse(&old_object_floor).unwrap_err(),
+            BootBundleError::CapacityExceeded {
+                class: BootBundleCapacity::Objects,
+                required: (MIN_BOOT_OBJECTS - 1) as u64,
+                ceiling: MAX_BOOT_OBJECTS as u64,
+            }
+        );
+    }
+
+    #[test]
     fn header_version_flags_capacity_and_digest_presence_fail_closed() {
         let bytes = valid_bundle();
         assert_eq!(
@@ -1050,7 +1123,7 @@ mod tests {
 
         let mut duplicate = valid_bundle();
         let old_objects_offset = read_u64(&duplicate, 64).unwrap() as usize;
-        let object_table_bytes = 7 * BOOT_OBJECT_RECORD_BYTES;
+        let object_table_bytes = 9 * BOOT_OBJECT_RECORD_BYTES;
         let duplicate_objects_offset = old_objects_offset + BOOT_DEPENDENCY_RECORD_BYTES;
         duplicate.copy_within(
             old_objects_offset..old_objects_offset + object_table_bytes,

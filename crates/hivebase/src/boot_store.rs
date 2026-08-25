@@ -1749,7 +1749,7 @@ impl BootSourceLeaseAuthority {
     pub(crate) fn preflight_materialized(
         &self,
         boot_generation: u64,
-        root_set_digest: [u8; 32],
+        operation_digest: [u8; 32],
     ) -> Result<PreparedBootSourceMaterialized, BootStoreError> {
         let BootSourceLeaseState::Leased {
             source,
@@ -1774,7 +1774,7 @@ impl BootSourceLeaseAuthority {
             lease.source_lease_epoch(),
             boot_generation,
             lease.bundle_digest(),
-            root_set_digest,
+            operation_digest,
         )
         .ok_or(BootStoreError::InvalidSourceSeal)?;
         let closure = source.preflight_closure()?;

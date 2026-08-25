@@ -809,7 +809,10 @@ impl BootPrivateHandoffOwner {
                 assert_eq!(closed.source_window_id(), request.source_window_id());
                 assert_eq!(closed.source_window_bytes(), request.source_window_bytes());
                 let source_receipt = self.source.commit_materialized(source);
-                assert_eq!(source_receipt.root_set_digest(), request.operation_digest());
+                assert_eq!(
+                    source_receipt.operation_digest(),
+                    request.operation_digest()
+                );
                 crate::device::commit_resource_operation_floor(resource_floor);
                 let frozen = crate::platform::commit_frozen(inventory);
                 assert_eq!(frozen.source_release(), source_receipt);

@@ -1182,6 +1182,16 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   与旧QEMU binary可作为两个Git工件在C7前并存，但不能在同一release image/dispatcher中运行期切换。
   实施顺序固定为`shared kernel schema -> HiveBase typed workspace/materializer -> formal SoS entry/root
   -> execution-record-only trap -> terminal composite digest -> modern QEMU test generation`。
+- **Progress（2026-08-25，kernel schema/SoS binding slice）**：`shared::boot_bundle` 已把 v1
+  object set 原位收紧为全局 exact 一份 kind 5 `KernelBootstrapPlan` 与 kind 6
+  `KernelImageBytes`，旧 object floor、缺失或重复 pair 全部失败；`shared::boot_kernel` 已实现
+  authority-free canonical decoder，核对 exact revision、三 placement group、source packing、W^X、
+  entry、stack/guard 与 bootstrap page-table arena。SoS semantic gate 从同一 authenticated source
+  独立验证 kernel pair，把 exact object identity 归一化进 `BootGenerationBlueprint`，并将
+  `local generation + kernel binding + root-set` 组合为 terminal operation digest；source-release
+  receipt 已直接采用该 operation identity，不保留旧 root-set getter/alias。当前仍未实现 HiveBase
+  typed kernel backing/G-stage 物化、`KernelBootstrapExecutionRecord`、formal entry 或 terminal 时对
+  live execution record 的独立核对，因此本切片不能被解释为 raw-slot kernel 已可执行。
 - **Progress（2026-08-24，root-plan pre-schema audit）**：持久 root 子格式落盘前发现并
   收口两个实现阻塞：BootServiceSet root 的执行主体必须是 typed
   `BootRoot(local BootGenerationId, RootRoleId)`，不能借保留 UserId；PM/MM 的初始 seal

@@ -1074,7 +1074,7 @@ impl InventoryAuthorityState {
             response,
             HandoffOperation::CommitMaterialized,
             terminal_sequence,
-            source_release.root_set_digest(),
+            source_release.operation_digest(),
         )?;
         if source_release.boot_attempt() != bound.boot_attempt()
             || source_release.physical_slot_generation() != bound.physical_slot_generation()
@@ -2869,7 +2869,7 @@ mod tests {
 
     fn source_release(
         bound: InventoryBoundReceipt,
-        root_set_digest: [u8; 32],
+        operation_digest: [u8; 32],
     ) -> BootBundleSourceReleaseReceipt {
         BootBundleSourceReleaseReceipt::new(
             bound.boot_attempt(),
@@ -2877,7 +2877,7 @@ mod tests {
             bound.source_lease_epoch(),
             bound.boot_generation(),
             bound.bundle_digest(),
-            root_set_digest,
+            operation_digest,
         )
         .unwrap()
     }
@@ -2988,15 +2988,15 @@ mod tests {
         let bound = frozen
             .bind_boot_generation(request, inventory_digest, 4)
             .unwrap();
-        let root_set_digest = [31; 32];
+        let operation_digest = [31; 32];
         let prepared = frozen
             .preflight_frozen(
                 bound,
-                source_release(bound, root_set_digest),
+                source_release(bound, operation_digest),
                 terminal_response(
                     bound,
                     HandoffOperation::CommitMaterialized,
-                    root_set_digest,
+                    operation_digest,
                     3,
                 ),
                 4,
@@ -3034,22 +3034,25 @@ mod tests {
         let bound = frozen
             .bind_boot_generation(request, inventory_digest, 4)
             .unwrap();
-        let root_set_digest = [32; 32];
+        let operation_digest = [32; 32];
         let response = terminal_response(
             bound,
             HandoffOperation::CommitMaterialized,
-            root_set_digest,
+            operation_digest,
             3,
         );
         let prepared = frozen
-            .preflight_frozen(bound, source_release(bound, root_set_digest), response, 4)
+            .preflight_frozen(bound, source_release(bound, operation_digest), response, 4)
             .unwrap();
         let receipt = frozen.commit_frozen(prepared);
         assert_eq!(frozen.frozen_receipt(), Some(receipt));
         assert_eq!(receipt.transition_sequence(), 3);
         assert_eq!(receipt.source_window_id(), 27);
         assert_ne!(receipt.response_receipt_digest(), [0; 32]);
-        assert_eq!(receipt.source_release().root_set_digest(), root_set_digest);
+        assert_eq!(
+            receipt.source_release().operation_digest(),
+            operation_digest
+        );
 
         let mut failed = InventoryAuthorityState::empty();
         failed.record_discovered(4).unwrap();
@@ -3083,12 +3086,12 @@ mod tests {
         let bound = authority
             .bind_boot_generation(request, inventory_digest, 4)
             .unwrap();
-        let root_set_digest = [34; 32];
-        let release = source_release(bound, root_set_digest);
+        let operation_digest = [34; 32];
+        let release = source_release(bound, operation_digest);
         let response = terminal_response(
             bound,
             HandoffOperation::CommitMaterialized,
-            root_set_digest,
+            operation_digest,
             3,
         );
         assert!(matches!(
@@ -3099,7 +3102,7 @@ mod tests {
         let stale = terminal_response(
             bound,
             HandoffOperation::CommitMaterialized,
-            root_set_digest,
+            operation_digest,
             2,
         );
         assert!(matches!(

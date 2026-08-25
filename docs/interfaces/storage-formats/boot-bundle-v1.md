@@ -195,7 +195,7 @@ mapping record 与 root plan 同样为 64 bytes，但使用独立 kind：
 | 0 | 2 | kind | `1=SealedImage`、`2=PrivateImage`、`3=ZeroedPrivate`、`4=BootstrapStack`、`5=BootstrapPageTables` |
 | 2 | 2 | final_permissions | bit0 R、bit1 W、bit2 X；其它 0，W+X 永禁 |
 | 4 | 4 | placement_group | image kinds 必须为 0，stack=1，page tables=2 |
-| 8 | 8 | relative_offset | page aligned；stack/page tables作为各自组唯一 mapping 时必须 0 |
+| 8 | 8 | relative_offset | page aligned；stack exact等于`guard_low_bytes`，page tables为0 |
 | 16 | 8 | memory_bytes | nonzero、4KiB multiple |
 | 24 | 8 | alignment | power-of-two，至少 4KiB；group base按组内最大 alignment选择 |
 | 32 | 8 | source_offset | image kinds 在 `KernelImageBytes` 内的 canonical packed offset；zero/stack/page tables为0 |
@@ -210,8 +210,10 @@ mapping record 与 root plan 同样为 64 bytes，但使用独立 kind：
 exact RW+NX并带双 guard；唯一 page-table arena exact RW+NX、无 source/guard且只能用来建立
 bootstrap `satp`。source-bearing records 按 record 顺序无 gap/overlap 覆盖完整
 `KernelImageBytes`；这些 bytes 已是 page-complete template，builder 必须把所有 padding/tail
-规范化为零，HiveBase 必须复核后再复制，不能把未声明 host 内存当作 tail。任何 mapping 都不能覆盖 D123 private source/
-control window、另一个 placement group或 machine-reserved GVA/GPA range。
+规范化为零；object digest 覆盖这些 exact bytes，HiveBase 只逐字复制计划声明的完整 source，
+不能把未声明 host 内存当作 tail，也不凭缺失的段元数据重新猜测哪些字节属于 padding。任何
+mapping 都不能覆盖 D123 private source/control window、另一个 placement group 或 machine-reserved
+virtual/guest-physical range。
 
 `KernelImageBytes` object长度必须nonzero且为4KiB multiple。stack `memory_bytes` 至少4KiB，
 `initial_sp_top_offset`必须等于其长度；loader policy v1在 `{16, 32, ..., 256}` 中选择实际SP

@@ -321,15 +321,25 @@ mod tests {
     fn valid_inner_bundle() -> Vec<u8> {
         let roots_offset = BOOT_BUNDLE_HEADER_BYTES;
         let objects_offset = roots_offset + BOOT_ROOT_RECORD_BYTES;
-        let object_count = 3usize;
+        let object_count = 6usize;
         let payload_offset =
             (objects_offset + object_count * BOOT_OBJECT_RECORD_BYTES + BOOT_PAYLOAD_ALIGNMENT - 1)
                 & !(BOOT_PAYLOAD_ALIGNMENT - 1);
-        let payloads: [&[u8]; 3] = [b"image plan", b"execution", b"handles"];
+        let payloads: [&[u8]; 6] = [
+            b"image plan",
+            b"execution",
+            b"handles",
+            b"root image",
+            b"kernel plan",
+            b"kernel image",
+        ];
         let kinds = [
             BootObjectKind::RootImagePlan,
             BootObjectKind::ExecutionContext,
             BootObjectKind::InitialHandlePlan,
+            BootObjectKind::RootImageBytes,
+            BootObjectKind::KernelBootstrapPlan,
+            BootObjectKind::KernelImageBytes,
         ];
         let mut bytes = vec![0u8; payload_offset];
         let mut next = payload_offset;

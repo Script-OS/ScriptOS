@@ -6,6 +6,7 @@
 
 use shared::{
     boot_bundle::{BootBundleSourceRollbackReceipt, MAX_BOOT_ROOTS},
+    boot_kernel::boot_generation_materialized_digest,
     kernel_abi::HandleType,
 };
 
@@ -229,6 +230,7 @@ pub struct BootResidentMaterializationReceipt {
     resident_pages: u64,
     resident_attachments: u64,
     root_set_digest: [u8; 32],
+    materialized_operation_digest: [u8; 32],
 }
 
 impl BootResidentMaterializationReceipt {
@@ -246,6 +248,10 @@ impl BootResidentMaterializationReceipt {
 
     pub const fn root_set_digest(self) -> [u8; 32] {
         self.root_set_digest
+    }
+
+    pub const fn materialized_operation_digest(self) -> [u8; 32] {
+        self.materialized_operation_digest
     }
 }
 
@@ -1019,7 +1025,7 @@ impl BootGenerationLedger {
             || release.source_lease_epoch() != source.source_lease_epoch()
             || release.boot_generation() != generation.raw()
             || release.bundle_digest() != source.bundle_digest()
-            || release.root_set_digest() != resident.root_set_digest()
+            || release.operation_digest() != resident.materialized_operation_digest()
             || receipt.terminal_transition_sequence()
                 != receipt
                     .bound()
@@ -1875,6 +1881,13 @@ fn resident_set_receipt(
         let root = root.expect("resident-set construction requires the complete root set");
         hash_root_materialization_receipt(&mut hasher, root);
     }
+    let root_set_digest = *hasher.finalize().as_bytes();
+    let materialized_operation_digest = boot_generation_materialized_digest(
+        generation.raw(),
+        blueprint.kernel_binding_digest,
+        root_set_digest,
+    )
+    .expect("verified blueprint and root set have nonzero digest identities");
     BootResidentMaterializationReceipt {
         generation,
         source_lease_epoch,
@@ -1882,7 +1895,8 @@ fn resident_set_receipt(
         root_mask,
         resident_pages: blueprint.requirements.resident_pages(),
         resident_attachments: blueprint.requirements.resident_pages(),
-        root_set_digest: *hasher.finalize().as_bytes(),
+        root_set_digest,
+        materialized_operation_digest,
     }
 }
 

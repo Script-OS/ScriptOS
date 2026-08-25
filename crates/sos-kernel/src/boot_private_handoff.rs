@@ -482,7 +482,7 @@ mod tests {
                 .unwrap();
         assert_eq!(frozen.bound(), bound);
         assert_eq!(frozen.terminal_transition_sequence(), 11);
-        assert_eq!(frozen.source_release().root_set_digest(), [0x41; 32]);
+        assert_eq!(frozen.source_release().operation_digest(), [0x41; 32]);
         assert_ne!(frozen.response_receipt_digest(), [0; 32]);
 
         let (request, response) = terminal_exchange(bound, HandoffOperation::CommitRolledBack);
