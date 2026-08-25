@@ -11,10 +11,11 @@ use core::ptr::NonNull;
 use core::sync::atomic::{compiler_fence, Ordering};
 
 use shared::boot_private_handoff::{
-    boot_private_handoff_success_receipt_digest, BootPrivateHandoffPage, BootPrivateHandoffParts,
-    HandoffOperation, HandoffOwner, HandoffStatus, BOOT_PRIVATE_CONTROL_BACKING_BYTES,
-    BOOT_PRIVATE_CONTROL_WINDOW_BASE, BOOT_PRIVATE_HANDOFF_PAGE_BYTES,
-    BOOT_PRIVATE_SOURCE_WINDOW_BASE, BOOT_PRIVATE_SOURCE_WINDOW_CEILING_BYTES,
+    boot_private_handoff_success_receipt_digest, BootPrivateHandoffFunction,
+    BootPrivateHandoffPage, BootPrivateHandoffParts, HandoffOperation, HandoffOwner, HandoffStatus,
+    BOOT_PRIVATE_CONTROL_BACKING_BYTES, BOOT_PRIVATE_CONTROL_WINDOW_BASE,
+    BOOT_PRIVATE_HANDOFF_PAGE_BYTES, BOOT_PRIVATE_SOURCE_WINDOW_BASE,
+    BOOT_PRIVATE_SOURCE_WINDOW_CEILING_BYTES,
 };
 use shared::device_gateway::WorkspaceResourceIdentity;
 
@@ -845,6 +846,68 @@ impl BootPrivateHandoffOwner {
     }
 }
 
+#[cfg(target_arch = "riscv64")]
+struct BootPrivateHandoffOwnerCell(core::cell::UnsafeCell<Option<BootPrivateHandoffOwner>>);
+
+#[cfg(target_arch = "riscv64")]
+// SAFETY: installation and every exchange are restricted to the one init/decision hart. The C3
+// boot scheduler must keep the owning workspace pinned there while the aperture is live.
+unsafe impl Sync for BootPrivateHandoffOwnerCell {}
+
+#[cfg(target_arch = "riscv64")]
+static BOOT_PRIVATE_HANDOFF_OWNER: BootPrivateHandoffOwnerCell =
+    BootPrivateHandoffOwnerCell(core::cell::UnsafeCell::new(None));
+
+/// Install the single machine-boot handoff owner. This is deliberately not a replace operation:
+/// a second owner is conflicting authority and is dropped fail-closed rather than retained as a
+/// compatibility generation.
+#[cfg(target_arch = "riscv64")]
+pub(crate) fn install_owner(
+    owner: BootPrivateHandoffOwner,
+) -> Result<(), BootPrivateHandoffOwnerError> {
+    if crate::context::this_hart() != crate::mp::init_hart_id() {
+        return Err(BootPrivateHandoffOwnerError::WrongHart);
+    }
+    // SAFETY: decision-hart serialization and the non-replace rule above are the complete mutable
+    // ownership proof for this one machine-boot slot.
+    let slot = unsafe { &mut *BOOT_PRIVATE_HANDOFF_OWNER.0.get() };
+    if slot.is_some() {
+        return Err(BootPrivateHandoffOwnerError::Conflict);
+    }
+    *slot = Some(owner);
+    Ok(())
+}
+
+/// Formal private doorbell endpoint for the future C3 boot-workspace trap. The legacy
+/// `GuestContext` dispatcher is intentionally not a caller: workspace and hgatp must come from the
+/// new stopped boot-workspace execution fact, never from a register payload.
+#[cfg(target_arch = "riscv64")]
+pub(crate) fn dispatch_exchange(
+    function: u64,
+    arguments: [u64; 6],
+    workspace: WorkspaceResourceIdentity,
+    hgatp_root: usize,
+) -> Result<[u64; 6], BootPrivateHandoffOwnerError> {
+    if crate::context::this_hart() != crate::mp::init_hart_id() {
+        return Err(BootPrivateHandoffOwnerError::WrongHart);
+    }
+    if !doorbell_shape_is_exact(function, arguments) {
+        return Err(BootPrivateHandoffOwnerError::InvalidRequest);
+    }
+    // SAFETY: same decision-hart serialization as installation. `exchange` does not return until
+    // the complete response page is release-published.
+    let owner = unsafe { &mut *BOOT_PRIVATE_HANDOFF_OWNER.0.get() }
+        .as_mut()
+        .ok_or(BootPrivateHandoffOwnerError::Conflict)?;
+    owner.exchange(workspace, hgatp_root)?;
+    Ok([0; 6])
+}
+
+fn doorbell_shape_is_exact(function: u64, arguments: [u64; 6]) -> bool {
+    BootPrivateHandoffFunction::from_raw(function) == Some(BootPrivateHandoffFunction::Exchange)
+        && arguments == [0; 6]
+}
+
 fn encode_handoff_page(
     parts: BootPrivateHandoffParts,
 ) -> Result<[u8; BOOT_PRIVATE_HANDOFF_PAGE_BYTES], BootPrivateHandoffOwnerError> {
@@ -1323,5 +1386,22 @@ mod tests {
             session.validate_bind_request(bind_page),
             Err(BootPrivateHandoffOwnerError::Conflict)
         );
+    }
+
+    #[test]
+    fn private_doorbell_accepts_only_exchange_with_zero_register_payload() {
+        assert!(doorbell_shape_is_exact(
+            BootPrivateHandoffFunction::Exchange.raw(),
+            [0; 6]
+        ));
+        assert!(!doorbell_shape_is_exact(1, [0; 6]));
+        for index in 0..6 {
+            let mut arguments = [0; 6];
+            arguments[index] = 1;
+            assert!(!doorbell_shape_is_exact(
+                BootPrivateHandoffFunction::Exchange.raw(),
+                arguments
+            ));
+        }
     }
 }
