@@ -151,6 +151,13 @@ HiveBase 与 SoS 之间的 boot source、generation binding 和 source closure �
    provenance、exact SYSTEM boot workspace、decision hart、control-page mapping identity 与当前
    handoff phase。VU ecall、普通 SBI caller、另一个 workspace 或错页一律拒绝且零修改。
 
+doorbell 的 exact transport 编码固定为 `a7 = 0x5342_4831`（`"SBH1"`）、`a6 = 0`
+（`Exchange`）。调用与返回时 `a0..a5` 必须全零；成功返回只表示 HiveBase 已把同一页替换为一份
+canonical、digest-valid、owner=HiveBase 的 response，语义成功/失败只读 page `status`。无法证明
+caller、页映射或产生完整 canonical response 时不得借寄存器返回降级结果，而是使该 boot attempt
+fail closed。后续版本若需要新语义只能新增已文档化 FID，不得复用 device gateway function 或把
+HPA/GPA/window pointer 填入寄存器。
+
 control page 是单 in-flight、交替所有权的 mailbox：HiveBase 以 `SourcePresented` 发布 exact
 authenticity/source-lease/policy/resource/inventory facts；SoS acquire 后只能写下一条 canonical
 request并 release-fence 后敲门；HiveBase 把整页复制到 private stack、验证 canonical encoding 和
