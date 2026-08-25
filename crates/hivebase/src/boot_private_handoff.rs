@@ -11,12 +11,21 @@ use core::ptr::NonNull;
 use core::sync::atomic::{compiler_fence, Ordering};
 
 use shared::boot_private_handoff::{
-    BOOT_PRIVATE_CONTROL_BACKING_BYTES, BOOT_PRIVATE_CONTROL_WINDOW_BASE,
+    boot_private_handoff_success_receipt_digest, BootPrivateHandoffPage, BootPrivateHandoffParts,
+    HandoffOperation, HandoffOwner, HandoffStatus, BOOT_PRIVATE_CONTROL_BACKING_BYTES,
+    BOOT_PRIVATE_CONTROL_WINDOW_BASE, BOOT_PRIVATE_HANDOFF_PAGE_BYTES,
     BOOT_PRIVATE_SOURCE_WINDOW_BASE, BOOT_PRIVATE_SOURCE_WINDOW_CEILING_BYTES,
 };
 use shared::device_gateway::WorkspaceResourceIdentity;
 
-use crate::boot_reservation::{BootHandoffControlBacking, BootSourceApertureBacking};
+use crate::boot_reservation::{
+    BootHandoffControlBacking, BootHandoffPageReservation, BootSourceApertureBacking,
+};
+use crate::boot_store::{BootSourceLeaseAuthority, BootSourcePresentation};
+use crate::platform::{
+    BootGenerationBindingRequest, InventoryBoundReceipt, InventoryFailedReceipt,
+    InventoryFrozenReceipt,
+};
 
 const ROOT_ENTRIES: usize = 2048;
 const MID_ENTRIES: usize = 512;
@@ -65,6 +74,18 @@ pub(crate) enum BootPrivateApertureError {
     MappingConflict,
     MappingCorrupt,
     WrongState,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BootPrivateHandoffOwnerError {
+    WrongHart,
+    InvalidProvenance,
+    InvalidBacking,
+    InvalidRequest,
+    Conflict,
+    SourceClosure,
+    InventoryTransition,
+    ResourceAccounting,
 }
 
 /// Move-only ownership of one new boot workspace's root and dedicated private L1 table.
@@ -237,6 +258,25 @@ impl BootPrivateApertureMap {
         self.control.reservation_epoch()
     }
 
+    pub(crate) fn matches_live_backings(
+        &self,
+        source: BootSourceApertureBacking,
+        control: BootHandoffControlBacking,
+    ) -> bool {
+        self.state == ApertureState::SourceLive
+            && self.source == source
+            && self.control == control
+            && validate_live_mapping(self) == Ok(())
+    }
+
+    pub(crate) fn matches_control_backing(&self, control: BootHandoffControlBacking) -> bool {
+        self.control == control
+            && match self.state {
+                ApertureState::SourceLive => validate_live_mapping(self) == Ok(()),
+                ApertureState::SourceClosed => validate_closed_mapping(self) == Ok(()),
+            }
+    }
+
     pub(crate) fn matches_trap_provenance(
         &self,
         workspace: WorkspaceResourceIdentity,
@@ -306,6 +346,517 @@ impl Drop for BootPrivateApertureMap {
             mapping_release_fence();
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct BootPrivatePresentation {
+    source: BootSourcePresentation,
+    source_window_id: u64,
+    source_window_bytes: u64,
+    inventory_digest: [u8; 32],
+    resource_operation_floor: u64,
+    inventory_transition_sequence: u64,
+}
+
+impl BootPrivatePresentation {
+    fn new(
+        source: BootSourcePresentation,
+        aperture: &BootPrivateApertureMap,
+        inventory_digest: [u8; 32],
+        resource_operation_floor: u64,
+        inventory_transition_sequence: u64,
+    ) -> Result<Self, BootPrivateHandoffOwnerError> {
+        let lease = source.lease();
+        if lease.bundle_bytes() != aperture.visible_source_bytes()
+            || aperture.source_window_bytes() < aperture.visible_source_bytes()
+            || inventory_digest == [0; 32]
+            || resource_operation_floor == 0
+            || inventory_transition_sequence == 0
+        {
+            return Err(BootPrivateHandoffOwnerError::InvalidBacking);
+        }
+        Ok(Self {
+            source,
+            source_window_id: aperture.source_window_id(),
+            source_window_bytes: aperture.source_window_bytes(),
+            inventory_digest,
+            resource_operation_floor,
+            inventory_transition_sequence,
+        })
+    }
+
+    fn source_presented_parts(self) -> BootPrivateHandoffParts {
+        let lease = self.source.lease();
+        BootPrivateHandoffParts {
+            owner: HandoffOwner::HiveBase,
+            operation: HandoffOperation::SourcePresented,
+            status: HandoffStatus::Success,
+            sequence: 1,
+            correlation_digest: [0; 32],
+            boot_attempt: lease.boot_attempt(),
+            physical_slot_generation: lease.physical_slot_generation(),
+            source_lease_epoch: lease.source_lease_epoch(),
+            bundle_bytes: lease.bundle_bytes(),
+            generation_sequence: self.source.generation_sequence(),
+            trust_policy_epoch: self.source.trust_policy_epoch(),
+            source_window_id: self.source_window_id,
+            source_window_bytes: self.source_window_bytes,
+            boot_generation: 0,
+            resource_operation_floor: self.resource_operation_floor,
+            inventory_transition_sequence: self.inventory_transition_sequence,
+            bundle_digest: lease.bundle_digest(),
+            machine_policy_digest: self.source.machine_policy_digest(),
+            block_resource_digest: self.source.block_resource_digest(),
+            inventory_digest: self.inventory_digest,
+            binding_digest: [0; 32],
+            operation_digest: [0; 32],
+            receipt_digest: [0; 32],
+            failure_reason: 0,
+        }
+    }
+
+    fn matches_common(self, page: BootPrivateHandoffPage) -> bool {
+        let lease = self.source.lease();
+        page.boot_attempt() == lease.boot_attempt()
+            && page.physical_slot_generation() == lease.physical_slot_generation()
+            && page.source_lease_epoch() == lease.source_lease_epoch()
+            && page.bundle_bytes() == lease.bundle_bytes()
+            && page.generation_sequence() == self.source.generation_sequence()
+            && page.trust_policy_epoch() == self.source.trust_policy_epoch()
+            && page.source_window_id() == self.source_window_id
+            && page.source_window_bytes() == self.source_window_bytes
+            && page.resource_operation_floor() == self.resource_operation_floor
+            && page.bundle_digest() == lease.bundle_digest()
+            && page.machine_policy_digest() == self.source.machine_policy_digest()
+            && page.block_resource_digest() == self.source.block_resource_digest()
+            && page.inventory_digest() == self.inventory_digest
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BootPrivateSessionState {
+    Presented {
+        response_message_digest: [u8; 32],
+    },
+    Bound {
+        receipt: InventoryBoundReceipt,
+        response_handoff_sequence: u64,
+        response_message_digest: [u8; 32],
+    },
+    Frozen(InventoryFrozenReceipt),
+    Failed(InventoryFailedReceipt),
+}
+
+struct BootPrivateExchangeTombstone {
+    request: [u8; BOOT_PRIVATE_HANDOFF_PAGE_BYTES],
+    response: [u8; BOOT_PRIVATE_HANDOFF_PAGE_BYTES],
+}
+
+struct BootPrivateSession {
+    presentation: BootPrivatePresentation,
+    state: BootPrivateSessionState,
+    tombstone: Option<BootPrivateExchangeTombstone>,
+}
+
+impl BootPrivateSession {
+    fn publish(
+        presentation: BootPrivatePresentation,
+    ) -> Result<(Self, [u8; BOOT_PRIVATE_HANDOFF_PAGE_BYTES]), BootPrivateHandoffOwnerError> {
+        let response = encode_handoff_page(presentation.source_presented_parts())?;
+        let response_message_digest = encoded_message_digest(&response);
+        Ok((
+            Self {
+                presentation,
+                state: BootPrivateSessionState::Presented {
+                    response_message_digest,
+                },
+                tombstone: None,
+            },
+            response,
+        ))
+    }
+
+    fn source_is_live(&self) -> bool {
+        matches!(
+            self.state,
+            BootPrivateSessionState::Presented { .. } | BootPrivateSessionState::Bound { .. }
+        )
+    }
+
+    fn exact_retry(
+        &self,
+        request: &[u8; BOOT_PRIVATE_HANDOFF_PAGE_BYTES],
+    ) -> Option<[u8; BOOT_PRIVATE_HANDOFF_PAGE_BYTES]> {
+        self.tombstone
+            .as_ref()
+            .filter(|tombstone| tombstone.request == *request)
+            .map(|tombstone| tombstone.response)
+    }
+
+    fn validate_bind_request(
+        &self,
+        request: BootPrivateHandoffPage,
+    ) -> Result<BootGenerationBindingRequest, BootPrivateHandoffOwnerError> {
+        let BootPrivateSessionState::Presented {
+            response_message_digest,
+        } = self.state
+        else {
+            return Err(BootPrivateHandoffOwnerError::Conflict);
+        };
+        if request.owner() != HandoffOwner::SoS
+            || request.operation() != HandoffOperation::BindGeneration
+            || request.status() != HandoffStatus::Request
+            || request.sequence() != 2
+            || request.correlation_digest() != response_message_digest
+            || request.inventory_transition_sequence()
+                != self.presentation.inventory_transition_sequence
+            || !self.presentation.matches_common(request)
+        {
+            return Err(BootPrivateHandoffOwnerError::InvalidRequest);
+        }
+        BootGenerationBindingRequest::new(
+            request.boot_generation(),
+            request.boot_attempt(),
+            request.physical_slot_generation(),
+            request.source_lease_epoch(),
+            request.bundle_digest(),
+            request.machine_policy_digest(),
+            request.block_resource_digest(),
+            request.inventory_digest(),
+            request.resource_operation_floor(),
+        )
+        .ok_or(BootPrivateHandoffOwnerError::InvalidRequest)
+    }
+
+    fn commit_bound(
+        &mut self,
+        request_bytes: [u8; BOOT_PRIVATE_HANDOFF_PAGE_BYTES],
+        request: BootPrivateHandoffPage,
+        receipt: InventoryBoundReceipt,
+    ) -> [u8; BOOT_PRIVATE_HANDOFF_PAGE_BYTES] {
+        assert!(self.presentation.matches_common(request));
+        assert_eq!(receipt.boot_generation(), request.boot_generation());
+        assert_eq!(receipt.boot_attempt(), request.boot_attempt());
+        assert_eq!(
+            receipt.physical_slot_generation(),
+            request.physical_slot_generation()
+        );
+        assert_eq!(receipt.source_lease_epoch(), request.source_lease_epoch());
+        assert_eq!(receipt.bundle_digest(), request.bundle_digest());
+        assert_eq!(
+            receipt.resource_operation_floor(),
+            request.resource_operation_floor()
+        );
+        let mut parts = request.parts();
+        parts.owner = HandoffOwner::HiveBase;
+        parts.status = HandoffStatus::Success;
+        parts.correlation_digest = request.message_digest();
+        parts.inventory_transition_sequence = receipt.transition_sequence();
+        parts.binding_digest = receipt.binding_digest();
+        parts.receipt_digest = boot_private_handoff_success_receipt_digest(parts)
+            .expect("validated Bound response has one canonical receipt")
+            .bytes();
+        let response = encode_handoff_page(parts)
+            .expect("validated Bound receipt produces one canonical response");
+        let response_message_digest = encoded_message_digest(&response);
+        self.state = BootPrivateSessionState::Bound {
+            receipt,
+            response_handoff_sequence: request.sequence(),
+            response_message_digest,
+        };
+        self.tombstone = Some(BootPrivateExchangeTombstone {
+            request: request_bytes,
+            response,
+        });
+        response
+    }
+
+    fn validate_terminal_request(
+        &self,
+        request: BootPrivateHandoffPage,
+    ) -> Result<(InventoryBoundReceipt, HandoffOperation), BootPrivateHandoffOwnerError> {
+        let BootPrivateSessionState::Bound {
+            receipt,
+            response_handoff_sequence,
+            response_message_digest,
+        } = self.state
+        else {
+            return Err(BootPrivateHandoffOwnerError::Conflict);
+        };
+        let expected_sequence = response_handoff_sequence
+            .checked_add(1)
+            .ok_or(BootPrivateHandoffOwnerError::Conflict)?;
+        if request.owner() != HandoffOwner::SoS
+            || request.status() != HandoffStatus::Request
+            || !matches!(
+                request.operation(),
+                HandoffOperation::CommitMaterialized | HandoffOperation::CommitRolledBack
+            )
+            || request.sequence() != expected_sequence
+            || request.correlation_digest() != response_message_digest
+            || request.boot_generation() != receipt.boot_generation()
+            || request.inventory_transition_sequence() != receipt.transition_sequence()
+            || request.binding_digest() != receipt.binding_digest()
+            || !self.presentation.matches_common(request)
+        {
+            return Err(BootPrivateHandoffOwnerError::InvalidRequest);
+        }
+        Ok((receipt, request.operation()))
+    }
+
+    fn terminal_response(
+        &self,
+        request: BootPrivateHandoffPage,
+        terminal_transition_sequence: u64,
+    ) -> Result<BootPrivateHandoffParts, BootPrivateHandoffOwnerError> {
+        let mut parts = request.parts();
+        parts.owner = HandoffOwner::HiveBase;
+        parts.status = HandoffStatus::Success;
+        parts.correlation_digest = request.message_digest();
+        parts.inventory_transition_sequence = terminal_transition_sequence;
+        parts.receipt_digest = boot_private_handoff_success_receipt_digest(parts)
+            .ok_or(BootPrivateHandoffOwnerError::InvalidRequest)?
+            .bytes();
+        Ok(parts)
+    }
+
+    fn commit_frozen(
+        &mut self,
+        request: [u8; BOOT_PRIVATE_HANDOFF_PAGE_BYTES],
+        response: [u8; BOOT_PRIVATE_HANDOFF_PAGE_BYTES],
+        receipt: InventoryFrozenReceipt,
+    ) {
+        let BootPrivateSessionState::Bound { receipt: bound, .. } = self.state else {
+            unreachable!("terminal preflight fixed a Bound session");
+        };
+        assert_eq!(receipt.bound(), bound);
+        self.state = BootPrivateSessionState::Frozen(receipt);
+        self.tombstone = Some(BootPrivateExchangeTombstone { request, response });
+    }
+
+    fn commit_failed(
+        &mut self,
+        request: [u8; BOOT_PRIVATE_HANDOFF_PAGE_BYTES],
+        response: [u8; BOOT_PRIVATE_HANDOFF_PAGE_BYTES],
+        receipt: InventoryFailedReceipt,
+    ) {
+        let BootPrivateSessionState::Bound { receipt: bound, .. } = self.state else {
+            unreachable!("rollback preflight fixed a Bound session");
+        };
+        assert_eq!(receipt.bound(), bound);
+        self.state = BootPrivateSessionState::Failed(receipt);
+        self.tombstone = Some(BootPrivateExchangeTombstone { request, response });
+    }
+}
+
+/// The sole production owner of the private mailbox, source aperture and source lease. It is
+/// intentionally absent from ordinary IPC/device dispatch and admits no generic release callback.
+#[cfg(target_arch = "riscv64")]
+pub(crate) struct BootPrivateHandoffOwner {
+    page: BootHandoffPageReservation,
+    aperture: BootPrivateApertureMap,
+    source: BootSourceLeaseAuthority,
+    session: BootPrivateSession,
+}
+
+#[cfg(target_arch = "riscv64")]
+impl BootPrivateHandoffOwner {
+    pub(crate) fn publish(
+        mut page: BootHandoffPageReservation,
+        aperture: BootPrivateApertureMap,
+        source: BootSourceLeaseAuthority,
+    ) -> Result<Self, BootPrivateHandoffOwnerError> {
+        if crate::context::this_hart() != crate::mp::init_hart_id() {
+            return Err(BootPrivateHandoffOwnerError::WrongHart);
+        }
+        let source_backing = source
+            .current_aperture_backing()
+            .map_err(|_| BootPrivateHandoffOwnerError::InvalidBacking)?;
+        let control_backing = page
+            .mapping_backing()
+            .map_err(|_| BootPrivateHandoffOwnerError::InvalidBacking)?;
+        if !aperture.matches_live_backings(source_backing, control_backing) {
+            return Err(BootPrivateHandoffOwnerError::InvalidBacking);
+        }
+        let source_presentation = source
+            .current_presentation()
+            .ok_or(BootPrivateHandoffOwnerError::InvalidBacking)?;
+        let (inventory_digest, inventory_transition_sequence) =
+            crate::platform::discovered_binding_facts()
+                .map_err(|_| BootPrivateHandoffOwnerError::InventoryTransition)?;
+        let resource_operation_floor = crate::device::candidate_resource_operation_floor()
+            .map_err(|_| BootPrivateHandoffOwnerError::ResourceAccounting)?;
+        let presentation = BootPrivatePresentation::new(
+            source_presentation,
+            &aperture,
+            inventory_digest,
+            resource_operation_floor,
+            inventory_transition_sequence,
+        )?;
+        let (session, response) = BootPrivateSession::publish(presentation)?;
+        page.write_page_from(&response);
+        Ok(Self {
+            page,
+            aperture,
+            source,
+            session,
+        })
+    }
+
+    /// Process the exact private Exchange doorbell after the trap path has stopped the sole boot
+    /// workspace hart. Register arguments never reach this method.
+    pub(crate) fn exchange(
+        &mut self,
+        workspace: WorkspaceResourceIdentity,
+        hgatp_root: usize,
+    ) -> Result<(), BootPrivateHandoffOwnerError> {
+        self.validate_trap_provenance(workspace, hgatp_root)?;
+        let mut request_bytes = [0u8; BOOT_PRIVATE_HANDOFF_PAGE_BYTES];
+        self.page.read_page_into(&mut request_bytes);
+        let request = BootPrivateHandoffPage::parse_digest_verified(&request_bytes)
+            .map_err(|_| BootPrivateHandoffOwnerError::InvalidRequest)?
+            .page();
+        if request.owner() != HandoffOwner::SoS || request.status() != HandoffStatus::Request {
+            return Err(BootPrivateHandoffOwnerError::InvalidRequest);
+        }
+        if let Some(response) = self.session.exact_retry(&request_bytes) {
+            self.page.write_page_from(&response);
+            return Ok(());
+        }
+        match request.operation() {
+            HandoffOperation::BindGeneration => self.bind(request_bytes, request),
+            HandoffOperation::CommitMaterialized | HandoffOperation::CommitRolledBack => {
+                self.commit_terminal(request_bytes, request)
+            }
+            HandoffOperation::SourcePresented => Err(BootPrivateHandoffOwnerError::InvalidRequest),
+        }
+    }
+
+    fn validate_trap_provenance(
+        &self,
+        workspace: WorkspaceResourceIdentity,
+        hgatp_root: usize,
+    ) -> Result<(), BootPrivateHandoffOwnerError> {
+        if crate::context::this_hart() != crate::mp::init_hart_id() {
+            return Err(BootPrivateHandoffOwnerError::WrongHart);
+        }
+        if !self.aperture.matches_trap_provenance(workspace, hgatp_root) {
+            return Err(BootPrivateHandoffOwnerError::InvalidProvenance);
+        }
+        let control = self
+            .page
+            .mapping_backing()
+            .map_err(|_| BootPrivateHandoffOwnerError::InvalidBacking)?;
+        if !self.aperture.matches_control_backing(control) {
+            return Err(BootPrivateHandoffOwnerError::InvalidBacking);
+        }
+        if self.session.source_is_live() {
+            let source = self
+                .source
+                .current_aperture_backing()
+                .map_err(|_| BootPrivateHandoffOwnerError::InvalidBacking)?;
+            if !self.aperture.matches_live_backings(source, control) {
+                return Err(BootPrivateHandoffOwnerError::InvalidBacking);
+            }
+        }
+        Ok(())
+    }
+
+    fn bind(
+        &mut self,
+        request_bytes: [u8; BOOT_PRIVATE_HANDOFF_PAGE_BYTES],
+        request: BootPrivateHandoffPage,
+    ) -> Result<(), BootPrivateHandoffOwnerError> {
+        let binding = self.session.validate_bind_request(request)?;
+        let receipt = crate::platform::bind_boot_generation(binding)
+            .map_err(|_| BootPrivateHandoffOwnerError::InventoryTransition)?;
+        let response = self.session.commit_bound(request_bytes, request, receipt);
+        self.page.write_page_from(&response);
+        Ok(())
+    }
+
+    fn commit_terminal(
+        &mut self,
+        request_bytes: [u8; BOOT_PRIVATE_HANDOFF_PAGE_BYTES],
+        request: BootPrivateHandoffPage,
+    ) -> Result<(), BootPrivateHandoffOwnerError> {
+        let (bound, operation) = self.session.validate_terminal_request(request)?;
+        let aperture = self
+            .aperture
+            .preflight_close_source()
+            .map_err(|_| BootPrivateHandoffOwnerError::InvalidBacking)?;
+        let terminal_sequence = crate::platform::terminal_sequence(bound)
+            .map_err(|_| BootPrivateHandoffOwnerError::InventoryTransition)?;
+
+        match operation {
+            HandoffOperation::CommitMaterialized => {
+                let source = self
+                    .source
+                    .preflight_materialized(request.boot_generation(), request.operation_digest())
+                    .map_err(|_| BootPrivateHandoffOwnerError::SourceClosure)?;
+                let response_parts = self.session.terminal_response(request, terminal_sequence)?;
+                let inventory =
+                    crate::platform::preflight_frozen(bound, source.receipt(), response_parts)
+                        .map_err(|_| BootPrivateHandoffOwnerError::InventoryTransition)?;
+                let resource_floor = crate::device::preflight_resource_operation_floor(
+                    bound.resource_operation_floor(),
+                )
+                .map_err(|_| BootPrivateHandoffOwnerError::ResourceAccounting)?;
+                let response = encode_handoff_page(response_parts)?;
+
+                let closed = self.aperture.commit_close_source(aperture);
+                assert_eq!(closed.source_window_id(), request.source_window_id());
+                assert_eq!(closed.source_window_bytes(), request.source_window_bytes());
+                let source_receipt = self.source.commit_materialized(source);
+                assert_eq!(source_receipt.root_set_digest(), request.operation_digest());
+                crate::device::commit_resource_operation_floor(resource_floor);
+                let frozen = crate::platform::commit_frozen(inventory);
+                assert_eq!(frozen.source_release(), source_receipt);
+                self.session.commit_frozen(request_bytes, response, frozen);
+                self.page.write_page_from(&response);
+                Ok(())
+            }
+            HandoffOperation::CommitRolledBack => {
+                let source = self
+                    .source
+                    .preflight_rolled_back(request.boot_generation(), request.operation_digest())
+                    .map_err(|_| BootPrivateHandoffOwnerError::SourceClosure)?;
+                let response_parts = self.session.terminal_response(request, terminal_sequence)?;
+                let inventory =
+                    crate::platform::preflight_failed(bound, source.receipt(), response_parts)
+                        .map_err(|_| BootPrivateHandoffOwnerError::InventoryTransition)?;
+                let response = encode_handoff_page(response_parts)?;
+
+                let closed = self.aperture.commit_close_source(aperture);
+                assert_eq!(closed.source_window_id(), request.source_window_id());
+                assert_eq!(closed.source_window_bytes(), request.source_window_bytes());
+                let source_receipt = self.source.commit_rolled_back(source);
+                assert_eq!(source_receipt.rollback_digest(), request.operation_digest());
+                let failed = crate::platform::commit_failed(inventory);
+                assert_eq!(failed.source_rollback(), source_receipt);
+                self.session.commit_failed(request_bytes, response, failed);
+                self.page.write_page_from(&response);
+                Ok(())
+            }
+            HandoffOperation::SourcePresented | HandoffOperation::BindGeneration => {
+                unreachable!("terminal validation admitted only terminal operations")
+            }
+        }
+    }
+}
+
+fn encode_handoff_page(
+    parts: BootPrivateHandoffParts,
+) -> Result<[u8; BOOT_PRIVATE_HANDOFF_PAGE_BYTES], BootPrivateHandoffOwnerError> {
+    BootPrivateHandoffPage::new(parts)
+        .and_then(BootPrivateHandoffPage::encode)
+        .map_err(|_| BootPrivateHandoffOwnerError::InvalidRequest)
+}
+
+fn encoded_message_digest(bytes: &[u8; BOOT_PRIVATE_HANDOFF_PAGE_BYTES]) -> [u8; 32] {
+    let mut digest = [0u8; 32];
+    digest.copy_from_slice(&bytes[80..112]);
+    digest
 }
 
 fn validate_backings(
@@ -518,6 +1069,63 @@ mod tests {
         BootHandoffControlBacking::for_test(8, 0x2_0000_0000, MEGAPAGE_BYTES)
     }
 
+    fn session() -> (BootPrivateSession, [u8; BOOT_PRIVATE_HANDOFF_PAGE_BYTES]) {
+        let lease = shared::boot_bundle::BootBundleSourceLeaseReceipt::new(
+            11,
+            12,
+            13,
+            3 * 1024 * 1024,
+            [0x21; 32],
+        )
+        .unwrap();
+        let source =
+            BootSourcePresentation::from_test(lease, 14, 15, [0x22; 32], [0x23; 32]).unwrap();
+        BootPrivateSession::publish(BootPrivatePresentation {
+            source,
+            source_window_id: 7,
+            source_window_bytes: 4 * 1024 * 1024,
+            inventory_digest: [0x24; 32],
+            resource_operation_floor: 16,
+            inventory_transition_sequence: 1,
+        })
+        .unwrap()
+    }
+
+    fn parsed(bytes: &[u8; BOOT_PRIVATE_HANDOFF_PAGE_BYTES]) -> BootPrivateHandoffPage {
+        BootPrivateHandoffPage::parse_digest_verified(bytes)
+            .unwrap()
+            .page()
+    }
+
+    fn bind_request(
+        source_response: BootPrivateHandoffPage,
+    ) -> [u8; BOOT_PRIVATE_HANDOFF_PAGE_BYTES] {
+        let mut parts = source_response.parts();
+        parts.owner = HandoffOwner::SoS;
+        parts.operation = HandoffOperation::BindGeneration;
+        parts.status = HandoffStatus::Request;
+        parts.sequence += 1;
+        parts.correlation_digest = source_response.message_digest();
+        parts.boot_generation = 70;
+        encode_handoff_page(parts).unwrap()
+    }
+
+    fn terminal_request(
+        bound_response: BootPrivateHandoffPage,
+        operation: HandoffOperation,
+        operation_digest: [u8; 32],
+    ) -> [u8; BOOT_PRIVATE_HANDOFF_PAGE_BYTES] {
+        let mut parts = bound_response.parts();
+        parts.owner = HandoffOwner::SoS;
+        parts.operation = operation;
+        parts.status = HandoffStatus::Request;
+        parts.sequence += 1;
+        parts.correlation_digest = bound_response.message_digest();
+        parts.operation_digest = operation_digest;
+        parts.receipt_digest = [0; 32];
+        encode_handoff_page(parts).unwrap()
+    }
+
     fn tables(root: &mut Root, mid: &mut Mid) -> BootWorkspaceGStageTables {
         // SAFETY: the aligned test arrays are unique for the returned move-only target.
         unsafe {
@@ -639,6 +1247,81 @@ mod tests {
         assert_eq!(
             validate_backings(oversized, control()),
             Err(BootPrivateApertureError::InvalidBacking)
+        );
+    }
+
+    #[test]
+    fn session_correlates_bind_terminal_and_returns_exact_retry_bytes() {
+        let (mut session, source_bytes) = session();
+        let source_response = parsed(&source_bytes);
+        let bind_bytes = bind_request(source_response);
+        let bind_page = parsed(&bind_bytes);
+        let binding = session.validate_bind_request(bind_page).unwrap();
+        let bound = InventoryBoundReceipt::from_test(binding, 2).unwrap();
+        let bound_bytes = session.commit_bound(bind_bytes, bind_page, bound);
+
+        assert_eq!(session.exact_retry(&bind_bytes), Some(bound_bytes));
+        let bound_response = parsed(&bound_bytes);
+        assert_eq!(
+            bound_response.correlation_digest(),
+            bind_page.message_digest()
+        );
+        assert_eq!(bound_response.binding_digest(), bound.binding_digest());
+
+        let terminal_bytes = terminal_request(
+            bound_response,
+            HandoffOperation::CommitMaterialized,
+            [0x31; 32],
+        );
+        let terminal_page = parsed(&terminal_bytes);
+        assert_eq!(
+            session.validate_terminal_request(terminal_page),
+            Ok((bound, HandoffOperation::CommitMaterialized))
+        );
+        let terminal_parts = session.terminal_response(terminal_page, 3).unwrap();
+        assert_eq!(terminal_parts.inventory_transition_sequence, 3);
+        assert_eq!(
+            terminal_parts.correlation_digest,
+            terminal_page.message_digest()
+        );
+        assert_ne!(terminal_parts.receipt_digest, [0; 32]);
+        assert!(BootPrivateHandoffPage::new(terminal_parts).is_ok());
+    }
+
+    #[test]
+    fn session_rejects_uncorrelated_stale_and_cross_phase_requests() {
+        let (mut session, source_bytes) = session();
+        let source_response = parsed(&source_bytes);
+        let mut uncorrelated = parsed(&bind_request(source_response)).parts();
+        uncorrelated.correlation_digest[0] ^= 1;
+        let uncorrelated = encode_handoff_page(uncorrelated).unwrap();
+        assert_eq!(
+            session.validate_bind_request(parsed(&uncorrelated)),
+            Err(BootPrivateHandoffOwnerError::InvalidRequest)
+        );
+
+        let bind_bytes = bind_request(source_response);
+        let bind_page = parsed(&bind_bytes);
+        let binding = session.validate_bind_request(bind_page).unwrap();
+        let bound = InventoryBoundReceipt::from_test(binding, 2).unwrap();
+        let bound_bytes = session.commit_bound(bind_bytes, bind_page, bound);
+        let bound_response = parsed(&bound_bytes);
+
+        let mut stale = parsed(&terminal_request(
+            bound_response,
+            HandoffOperation::CommitRolledBack,
+            [0x41; 32],
+        ))
+        .parts();
+        stale.inventory_transition_sequence = 1;
+        let stale = encode_handoff_page(stale).unwrap();
+        assert_eq!(
+            session.validate_terminal_request(parsed(&stale)),
+            Err(BootPrivateHandoffOwnerError::InvalidRequest)
+        );
+        assert_eq!(
+            session.validate_bind_request(bind_page),
+            Err(BootPrivateHandoffOwnerError::Conflict)
         );
     }
 }

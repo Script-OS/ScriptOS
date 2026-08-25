@@ -1560,10 +1560,69 @@ enum BootSourceLeaseState {
     Available,
     Leased {
         source: BootSourceBufferSeal,
-        receipt: BootBundleSourceLeaseReceipt,
+        presentation: BootSourcePresentation,
     },
     Materialized(BootBundleSourceReleaseReceipt),
     RolledBack(BootBundleSourceRollbackReceipt),
+}
+
+/// Exact authenticated facts published by `SourcePresented`. The source authority, rather than
+/// the private mailbox caller, derives every field from the durably committed attempt and the
+/// sealed payload. This value is a HiveBase-private observation, not a transferable capability.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct BootSourcePresentation {
+    lease: BootBundleSourceLeaseReceipt,
+    generation_sequence: u64,
+    trust_policy_epoch: u64,
+    machine_policy_digest: [u8; 32],
+    block_resource_digest: [u8; 32],
+}
+
+impl BootSourcePresentation {
+    pub(crate) const fn lease(self) -> BootBundleSourceLeaseReceipt {
+        self.lease
+    }
+
+    pub(crate) const fn generation_sequence(self) -> u64 {
+        self.generation_sequence
+    }
+
+    pub(crate) const fn trust_policy_epoch(self) -> u64 {
+        self.trust_policy_epoch
+    }
+
+    pub(crate) const fn machine_policy_digest(self) -> [u8; 32] {
+        self.machine_policy_digest
+    }
+
+    pub(crate) const fn block_resource_digest(self) -> [u8; 32] {
+        self.block_resource_digest
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn from_test(
+        lease: BootBundleSourceLeaseReceipt,
+        generation_sequence: u64,
+        trust_policy_epoch: u64,
+        machine_policy_digest: [u8; 32],
+        block_resource_digest: [u8; 32],
+    ) -> Option<Self> {
+        if generation_sequence == 0
+            || trust_policy_epoch == 0
+            || digest_is_zero(&machine_policy_digest)
+            || digest_is_zero(&block_resource_digest)
+        {
+            None
+        } else {
+            Some(Self {
+                lease,
+                generation_sequence,
+                trust_policy_epoch,
+                machine_policy_digest,
+                block_resource_digest,
+            })
+        }
+    }
 }
 
 #[must_use = "a materialized source preflight must commit after aperture revocation"]
@@ -1648,13 +1707,30 @@ impl BootSourceLeaseAuthority {
             verified.identity.bundle_digest(),
         )
         .expect("committed slot and sealed source were validated");
-        self.state = BootSourceLeaseState::Leased { source, receipt };
+        let presentation = BootSourcePresentation {
+            lease: receipt,
+            generation_sequence: verified.authenticity.generation_sequence(),
+            trust_policy_epoch: verified.authenticity.trust_policy_epoch(),
+            machine_policy_digest: selected.machine_policy_digest,
+            block_resource_digest: self.resource_digest,
+        };
+        self.state = BootSourceLeaseState::Leased {
+            source,
+            presentation,
+        };
         Ok(receipt)
     }
 
     pub(crate) fn current_lease(&self) -> Option<BootBundleSourceLeaseReceipt> {
         match &self.state {
-            BootSourceLeaseState::Leased { receipt, .. } => Some(*receipt),
+            BootSourceLeaseState::Leased { presentation, .. } => Some(presentation.lease()),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn current_presentation(&self) -> Option<BootSourcePresentation> {
+        match &self.state {
+            BootSourceLeaseState::Leased { presentation, .. } => Some(*presentation),
             _ => None,
         }
     }
@@ -1677,7 +1753,7 @@ impl BootSourceLeaseAuthority {
     ) -> Result<PreparedBootSourceMaterialized, BootStoreError> {
         let BootSourceLeaseState::Leased {
             source,
-            receipt: lease,
+            presentation,
         } = &self.state
         else {
             return Err(
@@ -1691,6 +1767,7 @@ impl BootSourceLeaseAuthority {
                 },
             );
         };
+        let lease = presentation.lease();
         let receipt = BootBundleSourceReleaseReceipt::new(
             lease.boot_attempt(),
             lease.physical_slot_generation(),
@@ -1702,7 +1779,7 @@ impl BootSourceLeaseAuthority {
         .ok_or(BootStoreError::InvalidSourceSeal)?;
         let closure = source.preflight_closure()?;
         Ok(PreparedBootSourceMaterialized {
-            lease: *lease,
+            lease,
             receipt,
             closure,
         })
@@ -1714,12 +1791,12 @@ impl BootSourceLeaseAuthority {
     ) -> BootBundleSourceReleaseReceipt {
         let BootSourceLeaseState::Leased {
             source,
-            receipt: lease,
+            presentation,
         } = &mut self.state
         else {
             panic!("source materialized preflight fixed a live exact lease");
         };
-        assert_eq!(*lease, prepared.lease);
+        assert_eq!(presentation.lease(), prepared.lease);
         source.commit_closure(prepared.closure);
         self.state = BootSourceLeaseState::Materialized(prepared.receipt);
         prepared.receipt
@@ -1732,7 +1809,7 @@ impl BootSourceLeaseAuthority {
     ) -> Result<PreparedBootSourceRolledBack, BootStoreError> {
         let BootSourceLeaseState::Leased {
             source,
-            receipt: lease,
+            presentation,
         } = &self.state
         else {
             return Err(
@@ -1746,6 +1823,7 @@ impl BootSourceLeaseAuthority {
                 },
             );
         };
+        let lease = presentation.lease();
         let receipt = BootBundleSourceRollbackReceipt::new(
             lease.boot_attempt(),
             lease.physical_slot_generation(),
@@ -1757,7 +1835,7 @@ impl BootSourceLeaseAuthority {
         .ok_or(BootStoreError::InvalidSourceSeal)?;
         let closure = source.preflight_closure()?;
         Ok(PreparedBootSourceRolledBack {
-            lease: *lease,
+            lease,
             receipt,
             closure,
         })
@@ -1769,12 +1847,12 @@ impl BootSourceLeaseAuthority {
     ) -> BootBundleSourceRollbackReceipt {
         let BootSourceLeaseState::Leased {
             source,
-            receipt: lease,
+            presentation,
         } = &mut self.state
         else {
             panic!("source rollback preflight fixed a live exact lease");
         };
-        assert_eq!(*lease, prepared.lease);
+        assert_eq!(presentation.lease(), prepared.lease);
         source.commit_closure(prepared.closure);
         self.state = BootSourceLeaseState::RolledBack(prepared.receipt);
         prepared.receipt

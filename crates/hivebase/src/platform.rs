@@ -457,6 +457,14 @@ impl InventoryBoundReceipt {
             && self.discovered_inventory_digest() == request.discovered_inventory_digest
             && self.resource_operation_floor() == request.resource_operation_floor
     }
+
+    #[cfg(test)]
+    pub(crate) fn from_test(
+        request: BootGenerationBindingRequest,
+        transition_sequence: u64,
+    ) -> Option<Self> {
+        Self::from_request(request, transition_sequence).ok()
+    }
 }
 
 /// Exact typed terminal fact consumed by both the formal driver gate and the boot-private
@@ -972,6 +980,23 @@ impl InventoryAuthorityState {
         match self.state {
             SlotState::Frozen(receipt) => Some(receipt),
             _ => None,
+        }
+    }
+
+    fn discovered_transition_sequence(
+        &self,
+        caller_hart: usize,
+    ) -> Result<u64, InventoryTransitionError> {
+        if caller_hart != self.writer_hart {
+            return Err(InventoryTransitionError::WrongHart);
+        }
+        match self.state {
+            SlotState::Discovered => Ok(self.transition_sequence),
+            SlotState::Empty
+            | SlotState::Bound(_)
+            | SlotState::Frozen(_)
+            | SlotState::DiscoveryFailed(_)
+            | SlotState::GenerationFailed(_) => Err(InventoryTransitionError::WrongState),
         }
     }
 
@@ -2108,6 +2133,15 @@ mod runtime {
         slot.authority.frozen_receipt()
     }
 
+    pub(crate) fn discovered_binding_facts() -> Result<([u8; 32], u64), InventoryTransitionError> {
+        let slot = INVENTORY.0.get();
+        let inventory_digest = unsafe { (&(*slot).inventory).canonical_digest() };
+        let authority = unsafe { &(*slot).authority };
+        let transition_sequence =
+            authority.discovered_transition_sequence(crate::context::this_hart())?;
+        Ok((inventory_digest, transition_sequence))
+    }
+
     pub(crate) fn bind_boot_generation(
         request: BootGenerationBindingRequest,
     ) -> Result<InventoryBoundReceipt, InventoryTransitionError> {
@@ -2192,8 +2226,8 @@ pub use runtime::discover_from_ptr;
 
 #[cfg(target_arch = "riscv64")]
 pub(crate) use runtime::{
-    bind_boot_generation, commit_failed, commit_frozen, frozen_receipt, preflight_failed,
-    preflight_frozen, terminal_sequence,
+    bind_boot_generation, commit_failed, commit_frozen, discovered_binding_facts, frozen_receipt,
+    preflight_failed, preflight_frozen, terminal_sequence,
 };
 
 #[cfg(test)]

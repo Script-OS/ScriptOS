@@ -144,10 +144,12 @@ pub(crate) struct BootInventoryFrozenReceipt {
 impl BootInventoryFrozenReceipt {
     pub(crate) fn from_private_response(
         bound: BootInventoryBoundReceipt,
+        request: BootPrivateHandoffDigestVerifiedView<'_>,
         response: BootPrivateHandoffDigestVerifiedView<'_>,
     ) -> Option<Self> {
+        let request = request.page();
         let page = response.page();
-        if !matches_terminal_response(bound, page, HandoffOperation::CommitMaterialized) {
+        if !matches_terminal_response(bound, request, page, HandoffOperation::CommitMaterialized) {
             return None;
         }
         let source_release = BootBundleSourceReleaseReceipt::new(
@@ -227,10 +229,12 @@ pub(crate) struct BootInventoryFailedReceipt {
 impl BootInventoryFailedReceipt {
     pub(crate) fn from_private_response(
         bound: BootInventoryBoundReceipt,
+        request: BootPrivateHandoffDigestVerifiedView<'_>,
         response: BootPrivateHandoffDigestVerifiedView<'_>,
     ) -> Option<Self> {
+        let request = request.page();
         let page = response.page();
-        if !matches_terminal_response(bound, page, HandoffOperation::CommitRolledBack) {
+        if !matches_terminal_response(bound, request, page, HandoffOperation::CommitRolledBack) {
             return None;
         }
         let source_rollback = BootBundleSourceRollbackReceipt::new(
@@ -292,35 +296,63 @@ impl BootInventoryFailedReceipt {
 
 fn matches_terminal_response(
     bound: BootInventoryBoundReceipt,
-    page: shared::boot_private_handoff::BootPrivateHandoffPage,
+    request: shared::boot_private_handoff::BootPrivateHandoffPage,
+    response: shared::boot_private_handoff::BootPrivateHandoffPage,
     operation: HandoffOperation,
 ) -> bool {
     let facts = bound.facts();
     let Some(terminal_sequence) = facts.inventory_transition_sequence().checked_add(1) else {
         return false;
     };
-    page.owner() == HandoffOwner::HiveBase
-        && page.operation() == operation
-        && page.status() == HandoffStatus::Success
-        && page.boot_generation() == facts.boot_generation()
-        && page.boot_attempt() == facts.boot_attempt()
-        && page.physical_slot_generation() == facts.physical_slot_generation()
-        && page.source_lease_epoch() == facts.source_lease_epoch()
-        && page.bundle_bytes() == bound.bundle_bytes()
-        && page.generation_sequence() == bound.generation_sequence()
-        && page.trust_policy_epoch() == bound.trust_policy_epoch()
-        && page.source_window_id() == bound.source_window_id()
-        && page.source_window_bytes() == bound.source_window_bytes()
-        && page.resource_operation_floor() == facts.resource_operation_floor()
-        && page.inventory_transition_sequence() == terminal_sequence
-        && page.bundle_digest() == facts.bundle_digest()
-        && page.machine_policy_digest() == facts.machine_policy_digest()
-        && page.block_resource_digest() == facts.block_resource_digest()
-        && page.inventory_digest() == facts.inventory_digest()
-        && page.binding_digest() == bound.binding_digest()
-        && page.correlation_digest() == bound.response_message_digest()
-        && boot_private_handoff_success_receipt_digest(page.parts()).map(|digest| digest.bytes())
-            == Some(page.receipt_digest())
+    let Some(handoff_sequence) = bound.handoff_sequence().checked_add(1) else {
+        return false;
+    };
+    request.owner() == HandoffOwner::SoS
+        && request.operation() == operation
+        && request.status() == HandoffStatus::Request
+        && request.sequence() == handoff_sequence
+        && request.correlation_digest() == bound.response_message_digest()
+        && request.boot_generation() == facts.boot_generation()
+        && request.boot_attempt() == facts.boot_attempt()
+        && request.physical_slot_generation() == facts.physical_slot_generation()
+        && request.source_lease_epoch() == facts.source_lease_epoch()
+        && request.bundle_bytes() == bound.bundle_bytes()
+        && request.generation_sequence() == bound.generation_sequence()
+        && request.trust_policy_epoch() == bound.trust_policy_epoch()
+        && request.source_window_id() == bound.source_window_id()
+        && request.source_window_bytes() == bound.source_window_bytes()
+        && request.resource_operation_floor() == facts.resource_operation_floor()
+        && request.inventory_transition_sequence() == facts.inventory_transition_sequence()
+        && request.bundle_digest() == facts.bundle_digest()
+        && request.machine_policy_digest() == facts.machine_policy_digest()
+        && request.block_resource_digest() == facts.block_resource_digest()
+        && request.inventory_digest() == facts.inventory_digest()
+        && request.binding_digest() == bound.binding_digest()
+        && response.owner() == HandoffOwner::HiveBase
+        && response.operation() == operation
+        && response.status() == HandoffStatus::Success
+        && response.sequence() == request.sequence()
+        && response.correlation_digest() == request.message_digest()
+        && response.boot_generation() == request.boot_generation()
+        && response.boot_attempt() == request.boot_attempt()
+        && response.physical_slot_generation() == request.physical_slot_generation()
+        && response.source_lease_epoch() == request.source_lease_epoch()
+        && response.bundle_bytes() == request.bundle_bytes()
+        && response.generation_sequence() == request.generation_sequence()
+        && response.trust_policy_epoch() == request.trust_policy_epoch()
+        && response.source_window_id() == request.source_window_id()
+        && response.source_window_bytes() == request.source_window_bytes()
+        && response.resource_operation_floor() == request.resource_operation_floor()
+        && response.inventory_transition_sequence() == terminal_sequence
+        && response.bundle_digest() == request.bundle_digest()
+        && response.machine_policy_digest() == request.machine_policy_digest()
+        && response.block_resource_digest() == request.block_resource_digest()
+        && response.inventory_digest() == request.inventory_digest()
+        && response.binding_digest() == request.binding_digest()
+        && response.operation_digest() == request.operation_digest()
+        && boot_private_handoff_success_receipt_digest(response.parts())
+            .map(|digest| digest.bytes())
+            == Some(response.receipt_digest())
 }
 
 #[cfg(test)]
@@ -405,37 +437,60 @@ mod tests {
         BootInventoryBoundReceipt::from_private_response(view).unwrap()
     }
 
-    fn terminal_parts(
+    fn terminal_exchange(
         bound: BootInventoryBoundReceipt,
         operation: HandoffOperation,
-    ) -> BootPrivateHandoffParts {
-        let mut parts = response_parts();
-        parts.operation = operation;
-        parts.sequence += 1;
-        parts.correlation_digest = bound.response_message_digest();
-        parts.inventory_transition_sequence += 1;
-        parts.operation_digest = match operation {
+    ) -> (
+        [u8; BOOT_PRIVATE_HANDOFF_PAGE_BYTES],
+        [u8; BOOT_PRIVATE_HANDOFF_PAGE_BYTES],
+    ) {
+        let mut request = response_parts();
+        request.owner = HandoffOwner::SoS;
+        request.operation = operation;
+        request.status = HandoffStatus::Request;
+        request.sequence += 1;
+        request.correlation_digest = bound.response_message_digest();
+        request.operation_digest = match operation {
             HandoffOperation::CommitMaterialized => [0x41; 32],
             HandoffOperation::CommitRolledBack => [0x42; 32],
             _ => unreachable!(),
         };
-        parts
+        request.receipt_digest = [0; 32];
+        let request_bytes = BootPrivateHandoffPage::new(request)
+            .unwrap()
+            .encode()
+            .unwrap();
+        let request_page = BootPrivateHandoffPage::parse_digest_verified(&request_bytes)
+            .unwrap()
+            .page();
+        let mut response = request;
+        response.owner = HandoffOwner::HiveBase;
+        response.status = HandoffStatus::Success;
+        response.correlation_digest = request_page.message_digest();
+        response.inventory_transition_sequence += 1;
+        (request_bytes, parse(response))
     }
 
     #[test]
     fn terminal_receipts_bind_bound_sequence_source_and_outcome() {
         let bound = bound_receipt();
-        let bytes = parse(terminal_parts(bound, HandoffOperation::CommitMaterialized));
-        let view = BootPrivateHandoffPage::parse_digest_verified(&bytes).unwrap();
-        let frozen = BootInventoryFrozenReceipt::from_private_response(bound, view).unwrap();
+        let (request, response) = terminal_exchange(bound, HandoffOperation::CommitMaterialized);
+        let request_view = BootPrivateHandoffPage::parse_digest_verified(&request).unwrap();
+        let response_view = BootPrivateHandoffPage::parse_digest_verified(&response).unwrap();
+        let frozen =
+            BootInventoryFrozenReceipt::from_private_response(bound, request_view, response_view)
+                .unwrap();
         assert_eq!(frozen.bound(), bound);
         assert_eq!(frozen.terminal_transition_sequence(), 11);
         assert_eq!(frozen.source_release().root_set_digest(), [0x41; 32]);
         assert_ne!(frozen.response_receipt_digest(), [0; 32]);
 
-        let bytes = parse(terminal_parts(bound, HandoffOperation::CommitRolledBack));
-        let view = BootPrivateHandoffPage::parse_digest_verified(&bytes).unwrap();
-        let failed = BootInventoryFailedReceipt::from_private_response(bound, view).unwrap();
+        let (request, response) = terminal_exchange(bound, HandoffOperation::CommitRolledBack);
+        let request_view = BootPrivateHandoffPage::parse_digest_verified(&request).unwrap();
+        let response_view = BootPrivateHandoffPage::parse_digest_verified(&response).unwrap();
+        let failed =
+            BootInventoryFailedReceipt::from_private_response(bound, request_view, response_view)
+                .unwrap();
         assert_eq!(failed.bound(), bound);
         assert_eq!(failed.terminal_transition_sequence(), 11);
         assert_eq!(failed.source_rollback().rollback_digest(), [0x42; 32]);
@@ -444,26 +499,76 @@ mod tests {
     #[test]
     fn terminal_receipt_rejects_stale_sequence_or_changed_presentation() {
         let bound = bound_receipt();
-        let mut stale = terminal_parts(bound, HandoffOperation::CommitMaterialized);
+        let (request, response) = terminal_exchange(bound, HandoffOperation::CommitMaterialized);
+        let request_view = BootPrivateHandoffPage::parse_digest_verified(&request).unwrap();
+
+        let mut stale = BootPrivateHandoffPage::parse_digest_verified(&response)
+            .unwrap()
+            .page()
+            .parts();
         stale.inventory_transition_sequence -= 1;
-        let bytes = parse(stale);
-        let view = BootPrivateHandoffPage::parse_digest_verified(&bytes).unwrap();
-        assert!(BootInventoryFrozenReceipt::from_private_response(bound, view).is_none());
+        let stale = parse(stale);
+        let stale_view = BootPrivateHandoffPage::parse_digest_verified(&stale).unwrap();
+        assert!(
+            BootInventoryFrozenReceipt::from_private_response(bound, request_view, stale_view)
+                .is_none()
+        );
 
-        let mut changed = terminal_parts(bound, HandoffOperation::CommitMaterialized);
+        let mut changed = BootPrivateHandoffPage::parse_digest_verified(&response)
+            .unwrap()
+            .page()
+            .parts();
         changed.source_window_id += 1;
-        let bytes = parse(changed);
-        let view = BootPrivateHandoffPage::parse_digest_verified(&bytes).unwrap();
-        assert!(BootInventoryFrozenReceipt::from_private_response(bound, view).is_none());
+        let changed = parse(changed);
+        let changed_view = BootPrivateHandoffPage::parse_digest_verified(&changed).unwrap();
+        assert!(BootInventoryFrozenReceipt::from_private_response(
+            bound,
+            request_view,
+            changed_view
+        )
+        .is_none());
 
-        let mut uncorrelated = terminal_parts(bound, HandoffOperation::CommitMaterialized);
+        let mut uncorrelated = BootPrivateHandoffPage::parse_digest_verified(&response)
+            .unwrap()
+            .page()
+            .parts();
         uncorrelated.correlation_digest[0] ^= 1;
-        let bytes = parse(uncorrelated);
-        let view = BootPrivateHandoffPage::parse_digest_verified(&bytes).unwrap();
-        assert!(BootInventoryFrozenReceipt::from_private_response(bound, view).is_none());
+        let uncorrelated = parse(uncorrelated);
+        let uncorrelated_view =
+            BootPrivateHandoffPage::parse_digest_verified(&uncorrelated).unwrap();
+        assert!(BootInventoryFrozenReceipt::from_private_response(
+            bound,
+            request_view,
+            uncorrelated_view
+        )
+        .is_none());
 
-        let bytes = parse(terminal_parts(bound, HandoffOperation::CommitRolledBack));
-        let view = BootPrivateHandoffPage::parse_digest_verified(&bytes).unwrap();
-        assert!(BootInventoryFrozenReceipt::from_private_response(bound, view).is_none());
+        let mut uncorrelated_request = request_view.page().parts();
+        uncorrelated_request.correlation_digest[0] ^= 1;
+        let uncorrelated_request = BootPrivateHandoffPage::new(uncorrelated_request)
+            .unwrap()
+            .encode()
+            .unwrap();
+        let uncorrelated_request =
+            BootPrivateHandoffPage::parse_digest_verified(&uncorrelated_request).unwrap();
+        let response_view = BootPrivateHandoffPage::parse_digest_verified(&response).unwrap();
+        assert!(BootInventoryFrozenReceipt::from_private_response(
+            bound,
+            uncorrelated_request,
+            response_view
+        )
+        .is_none());
+
+        let (wrong_request, wrong_response) =
+            terminal_exchange(bound, HandoffOperation::CommitRolledBack);
+        let wrong_request = BootPrivateHandoffPage::parse_digest_verified(&wrong_request).unwrap();
+        let wrong_response =
+            BootPrivateHandoffPage::parse_digest_verified(&wrong_response).unwrap();
+        assert!(BootInventoryFrozenReceipt::from_private_response(
+            bound,
+            wrong_request,
+            wrong_response
+        )
+        .is_none());
     }
 }
