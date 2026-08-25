@@ -464,6 +464,10 @@ isolation、与 signed intent 全等的 rights，以及 nonzero activation polic
 取得 exact lease。零匹配、多匹配、class/isolation/rights 漂移都使整个 root StartCommit 失败关闭。
 Boot-critical root 每个 Process 最多声明一个 Device；多物理设备使用不同 driver root/role，普通
 post-boot driver仍走 resource-service activation，不把 boot profile扩张成通用设备发现协议。
+SoS在source closure前仅据此向DeviceAuthority预留最终Device ObjectRef，并把该object放入BootStaged
+table；预留态不含物理id/lease且不可调用。table snapshot封存后，HiveBase只在Frozen inventory中按
+profile digest唯一解析物理资源，StartCommit原地激活同一object generation。因而该disk格式既不需要
+占位HandleType，也不能授权closure后替换table entry。
 
 #### 2.8.1 machine grant proof 与 exact-or-reject
 

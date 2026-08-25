@@ -224,3 +224,9 @@ gateway后，才可把对应DeviceHandle纳入该driver的BootStaged/StartCommit
 Machine profile还必须在构造时拒绝PM genesis或SYSTEM MM root上的Device publication，并拒绝同一root
 超过一条Device。该约束属于machine-policy schema v2，不仅是SoS运行时检查；多设备以多个driver root
 和显式DAG边表达。
+
+这里的“纳入BootStaged”不等于提前租设备。source closure前由DeviceAuthority预留最终Device
+ObjectRef并封存到table snapshot，reservation只绑定authenticated profile、root draft与grant；Frozen
+后私有gateway才按profile digest返回唯一`PhysicalDeviceResolution`。StartCommit把同一object slot原地
+激活为Live，所以D125/root receipt所绑定的table identity不会因晚绑定物理资源而变化。新增HandleType、
+占位DeviceHandle或closure后改写sealed table都禁止。

@@ -173,13 +173,21 @@ service 也不能先把 handle 交给 assembler 再让不确定的进程认领�
 block/virtio-rng driver不能使用这条路径：C3 root DAG里不存在一个可在它们之前安全运行、又另行持有
 machine device policy的resource service；让driver先Ready再等待activation还会发布一个实际不可服务的
 provider。它们改由 `SOSIHPL2 Device` intent声明symbolic需求，D125 machine profile独立批准exact
-platform-resource digest/class/isolation/rights。source关闭且inventory Frozen后，唯一BootGeneration
-owner在对应driver StartCommit中联合执行同一lease/Device mint/HandleTable publication/D90标记，最后才
-发布Process/Thread；磁盘与driver都不能选择PhysicalDeviceId。任一gateway/local preflight失败均不得
+platform-resource digest/class/isolation/rights。source关闭前，现有DeviceAuthority只预留最终
+`HandleType::Device`的exact object slot/generation，并把它作为`BootReserved`对象放入driver的
+BootStaged table；该状态没有PhysicalDeviceId/lease/binding，不能执行任何设备操作，也不能retain。
+table snapshot随后同时绑定到Device reservation与root materialization receipt。
+
+source关闭且inventory Frozen后，唯一BootGeneration owner通过私有read-only gateway按resource digest
+取得唯一`PhysicalDeviceResolution`，再在对应driver StartCommit中联合执行lease、同一Device slot的
+`BootReserved -> Live`、D90标记和table publication，最后才发布Process/Thread。Device ObjectRef、grant与
+sealed table snapshot全程不变；磁盘与driver都不能选择PhysicalDeviceId。任一gateway/local preflight失败均不得
 发布Process、Device或半张table，ambiguous HS commit仍按同一operation id reconciliation。该例外复用
 DeviceAuthority与gateway状态机，不创造第二类DeviceHandle、VU activation permit或固定MMIO旁路。
 每个boot root最多声明一条Device publication，PM genesis与SYSTEM MM root均不得声明Device；需要多个
 boot-critical physical device时必须拆成多个driver root，避免一个root把设备组合变成隐含的启动策略。
+未发布reservation回滚时由typed producer release推进Device object generation；已经取得HS lease但尚未
+完成本地原地激活的模糊结果必须保留operation/reservation进入reconciliation，不能把slot恢复成Vacant。
 
 普通resource-service activation步骤为：
 

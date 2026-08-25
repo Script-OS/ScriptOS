@@ -1433,6 +1433,15 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   BootGeneration owner联合Frozen inventory、private HiveBase gateway、DeviceAuthority、target
   BootStaged table与StartCommit完成lease/Device/handle/D90发布；不得回退为post-Ready activation、
   ambient gateway或固定MMIO。普通post-boot driver继续走resource-service activation。
+- **Progress（2026-08-27，boot Device stable-object seam）**：对抗检查修正了“source closure绑定
+  InitialHandleTableSnapshot、但Device只能closure后租用”的顺序矛盾。定稿为DeviceAuthority在closure前
+  仅预留最终Device slot/generation，以无physical id/lease/binding且不可用的`BootReserved`状态进入
+  BootStaged table并绑定snapshot；Frozen后private gateway新增read-only digest resolution，StartCommit
+  将同一slot原地激活为Live，ObjectRef/grant/table identity均不变。HiveBase resolver只在resource
+  operation floor已提交后工作，零/缺失/重复digest fail closed且不产生lease；kernel要求response回显
+  exact digest并核对class/isolation/interface。当前host机制tests已覆盖reservation、snapshot bind、错配
+  resolution、原地激活与未发布rollback的generation推进；下一步接入统一gateway operation/recovery owner
+  和BootMaterializer/BootObjectRouter，届时才移除capacity前的fail-closed门。
 - **Progress（2026-08-27，typed Native trap client）**：`runtime-native`新增唯一无权威trap
   client；CapInvoke/WaitControl/CurrentExecution只接受`shared::kernel_abi` typed request，并在形成
   `a0..a7`前重新经同一decoder回读。返回值区分canonical KernelStatus、未知status和“失败但a1..a3

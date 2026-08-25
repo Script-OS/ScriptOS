@@ -836,11 +836,17 @@ activation revision。semantic proof每个root最多保存一份这种profile，
 变成内核栈上的隐性容量；需要多个boot-critical设备时使用不同driver root。普通post-boot设备仍走
 resource-service activation，不受这个限制。
 
-Device producer不能在source materialization早期铸造：此时boot reader仍排他占用设备，inventory也
-尚未Frozen。唯一合法线性化点是source closure之后对应driver的BootServiceSet StartCommit composite：
-它从exact BootStaged intent/profile、Frozen inventory、root StartFact和fresh target slot形成private
-activation plan，使用kernel-minted gateway operation取得/核对lease，再在本地不可失败提交中一起发布
-Device object、initial handle、D90 device obligation、root ledger fact和Process/Thread。Process Ready
+Device producer在source materialization期只允许向既有DeviceAuthority预留最终object slot/generation；
+该`BootReserved`状态保存authenticated intent/profile与driver draft identity，不含PhysicalDeviceId、lease
+或binding。它以最终Device ObjectRef和authority-minted revocation进入BootStaged table，随后绑定同一
+`InitialHandleTableSnapshot`；因此source closure receipt可以封存完整table，而不伪造物理设备权威。
+
+唯一物理激活线性化点是source closure之后对应driver的BootServiceSet StartCommit composite：它从exact
+BootStaged object、其reservation、Frozen inventory、root StartFact和sealed table形成private activation
+plan，先用read-only `ResolveResource`按digest取得唯一PhysicalDeviceId并核对class/isolation/interface，
+再使用kernel-minted gateway operation取得exact lease。随后本地不可失败提交把同一Device slot原地
+`BootReserved -> Live`，并一起发布initial handle、D90 device obligation、root ledger fact和
+Process/Thread；table snapshot和ObjectRef均不改变。Process Ready
 必须最后发生。ambiguous gateway commit只能按同一operation读取或撤销，不得另租设备；任一本地
 preflight失败不得调用HiveBase。该联合owner尚未接线时，materializer在签发capacity receipt前以
 `BootDeviceAuthorityUnavailable`明确拒绝，

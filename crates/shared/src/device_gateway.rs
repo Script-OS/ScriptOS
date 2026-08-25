@@ -32,6 +32,9 @@ pub enum DeviceGatewayFunction {
     ReadLiveGrant = 3,
     ReadWindow = 4,
     BeginRevoke = 5,
+    /// Resolve one machine-policy resource digest against the already Frozen D121 inventory.
+    /// This is a read-only kernel→HiveBase query, not lease authority.
+    ResolveResource = 6,
 }
 
 impl DeviceGatewayFunction {
@@ -43,6 +46,7 @@ impl DeviceGatewayFunction {
             3 => Some(Self::ReadLiveGrant),
             4 => Some(Self::ReadWindow),
             5 => Some(Self::BeginRevoke),
+            6 => Some(Self::ResolveResource),
             _ => None,
         }
     }
@@ -142,6 +146,79 @@ impl PhysicalDeviceId {
     pub const fn from_packed(raw: u64) -> Option<Self> {
         Self::new(raw as u32, (raw >> 32) as u32)
     }
+}
+
+/// Exact read-only result of resolving one machine-policy digest in Frozen HiveBase inventory.
+///
+/// It deliberately contains no lease, workspace or address. A caller must still acquire a lease
+/// through the ordinary gateway transaction and exact-match that grant against this result.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PhysicalDeviceResolution {
+    resource_digest: [u8; 32],
+    physical_device: PhysicalDeviceId,
+    resource_revision: u64,
+    class: DeviceClass,
+    isolation: DmaIsolation,
+    interface_revision: u32,
+}
+
+impl PhysicalDeviceResolution {
+    pub const fn new(
+        resource_digest: [u8; 32],
+        physical_device: PhysicalDeviceId,
+        resource_revision: u64,
+        class: DeviceClass,
+        isolation: DmaIsolation,
+        interface_revision: u32,
+    ) -> Option<Self> {
+        if digest_is_zero(&resource_digest) || resource_revision == 0 || interface_revision == 0 {
+            None
+        } else {
+            Some(Self {
+                resource_digest,
+                physical_device,
+                resource_revision,
+                class,
+                isolation,
+                interface_revision,
+            })
+        }
+    }
+
+    pub const fn resource_digest(self) -> [u8; 32] {
+        self.resource_digest
+    }
+
+    pub const fn physical_device(self) -> PhysicalDeviceId {
+        self.physical_device
+    }
+
+    pub const fn resource_revision(self) -> u64 {
+        self.resource_revision
+    }
+
+    pub const fn class(self) -> DeviceClass {
+        self.class
+    }
+
+    pub const fn isolation(self) -> DmaIsolation {
+        self.isolation
+    }
+
+    pub const fn interface_revision(self) -> u32 {
+        self.interface_revision
+    }
+}
+
+const fn digest_is_zero(digest: &[u8; 32]) -> bool {
+    let mut index = 0;
+    while index < digest.len() {
+        if digest[index] != 0 {
+            return false;
+        }
+        index += 1;
+    }
+    true
 }
 
 #[repr(C)]

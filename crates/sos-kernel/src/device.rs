@@ -7,21 +7,22 @@
 //! host-testable composite；正式 4KiB G-stage、IOMMU-or-bounce backend、私有 SBI
 //! transport 和 production CapInvoke adapter 仍待后续闭合。
 
-use crate::capability::{ObjectAccess, ObjectRef};
+use crate::capability::{HandleTableSnapshotId, ObjectAccess, ObjectRef};
 use crate::fault::{
     PreparedResidentDmaPin, ResidentDmaBackingFact, ResidentPageAuthority,
     MAX_RESIDENT_DMA_PIN_PAGES,
 };
 use crate::lifecycle::{
-    AddressSpaceId, ExitOperationId, LifecycleEpoch, MemoryObjectId, SealedCaller, SecurityScopeId,
-    WorkspaceId,
+    AddressSpaceId, BootGenerationId, ExitOperationId, LifecycleEpoch, MemoryObjectId, RootRoleId,
+    SealedCaller, SecurityScopeId, WorkspaceId,
 };
-use security::{GrantCeiling, RevocationStamp, Rights};
+use security::{GrantBounds, GrantCeiling, RevocationStamp, Rights};
 pub use shared::device_gateway::{
     DeviceApertureId, DeviceClass, DeviceGatewayOperationId, DeviceLeaseId,
     DeviceMmioApertureGrant, DeviceMmioUnmapReceipt, DmaBackingPinGrant, DmaBackingPinId,
     DmaBackingUnpinGrant, DmaDeviceBindingId, DmaIsolation, PhysicalDeviceId,
-    PhysicalDeviceLeaseGrant, PhysicalDeviceStoppedGrant, WorkspaceResourceIdentity,
+    PhysicalDeviceLeaseGrant, PhysicalDeviceResolution, PhysicalDeviceStoppedGrant,
+    WorkspaceResourceIdentity,
 };
 use shared::device_gateway::{
     DEVICE_KNOWN_RIGHTS, DEVICE_PAGE_BYTES, DEVICE_RIGHT_BIND_DMA, DEVICE_RIGHT_CONTROL,
@@ -36,6 +37,88 @@ pub const MAX_DEVICE_WINDOWS: usize = DEVICE_WINDOW_LIMIT;
 pub const DEVICE_MAP_MMIO: Rights = Rights::from_bits(DEVICE_RIGHT_MAP_MMIO);
 pub const DEVICE_BIND_DMA: Rights = Rights::from_bits(DEVICE_RIGHT_BIND_DMA);
 pub const DEVICE_CONTROL: Rights = Rights::from_bits(DEVICE_RIGHT_CONTROL);
+
+/// Authenticated boot/device-policy facts retained behind one unpublished Device ObjectRef.
+/// The reservation contains no physical id or lease: those are resolved only after source close
+/// and Frozen inventory. Binding the eventual HandleTable snapshot makes the object identity
+/// stable across source closure without mutating the sealed table at StartCommit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct BootDeviceReservationSpec {
+    pub(crate) boot_generation: BootGenerationId,
+    pub(crate) bundle_digest: [u8; 32],
+    pub(crate) source_lease_epoch: u64,
+    pub(crate) root_index: u32,
+    pub(crate) root_role: RootRoleId,
+    pub(crate) initial_handle_plan_digest: [u8; 32],
+    pub(crate) handle_index: u32,
+    pub(crate) symbolic_resource_key: u64,
+    pub(crate) platform_resource_digest: [u8; 32],
+    pub(crate) device_class: DeviceClass,
+    pub(crate) isolation: DmaIsolation,
+    pub(crate) interface_revision: u32,
+    pub(crate) activation_policy_revision: u64,
+    pub(crate) driver: ObjectRef,
+    pub(crate) driver_lifecycle_epoch: LifecycleEpoch,
+    pub(crate) workspace: WorkspaceId,
+    pub(crate) address_space: AddressSpaceId,
+    pub(crate) grant_bounds: GrantBounds,
+}
+
+impl BootDeviceReservationSpec {
+    fn is_well_formed(self) -> bool {
+        self.boot_generation.raw() != 0
+            && self.bundle_digest != [0; 32]
+            && self.source_lease_epoch != 0
+            && self.root_role.raw() != 0
+            && self.initial_handle_plan_digest != [0; 32]
+            && self.symbolic_resource_key != 0
+            && self.platform_resource_digest != [0; 32]
+            && self.interface_revision == shared::device_gateway::DEVICE_INTERFACE_REVISION
+            && self.activation_policy_revision != 0
+            && self.driver.kind == HandleType::Process
+            && self.driver.generation != 0
+            && self.driver_lifecycle_epoch.raw() != 0
+            && self.workspace.raw() != 0
+            && self.address_space.generation != 0
+            && self.grant_bounds.rights.bits() != 0
+            && self.grant_bounds.rights.bits() & !DEVICE_KNOWN_RIGHTS == 0
+            && self.grant_bounds.operation_budget_ceiling != 0
+            && self.grant_bounds.delegation_depth == 0
+            && self.grant_bounds.deadline.clock_epoch != 0
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ReservedBootDevice {
+    device: ObjectRef,
+    grant: GrantCeiling,
+}
+
+impl ReservedBootDevice {
+    pub(crate) const fn device(self) -> ObjectRef {
+        self.device
+    }
+
+    pub(crate) const fn grant(self) -> GrantCeiling {
+        self.grant
+    }
+}
+
+#[derive(Clone, Copy)]
+struct BootDeviceReservation {
+    spec: BootDeviceReservationSpec,
+    initial_handle_table: Option<HandleTableSnapshotId>,
+    revocation: RevocationStamp,
+}
+
+/// Effect-free proof that one exact reserved Device may consume the resolved physical resource.
+#[must_use = "a prepared boot device activation must commit under the same device gate"]
+pub(crate) struct PreparedBootDeviceActivation {
+    slot: usize,
+    generation: u32,
+    reservation: BootDeviceReservation,
+    resolution: PhysicalDeviceResolution,
+}
 
 /// Device activation 需要同时固定的 Live StartCommit 主体。`SealedCaller` 负责
 /// user/workspace/package/issuer，额外两项防止 Process slot 或 AddressSpace 复用后
@@ -1579,6 +1662,12 @@ enum DeviceSlot {
     Vacant {
         next_generation: u32,
     },
+    /// Unpublished boot producer object. Its ObjectRef and grant are already sealed into the
+    /// BootStaged table snapshot, but no physical device or lease exists yet.
+    BootReserved {
+        generation: u32,
+        reservation: BootDeviceReservation,
+    },
     Live {
         generation: u32,
         record: DeviceRecord,
@@ -1663,6 +1752,170 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
             attachments: [AttachmentSlot::fresh(); ATTACHMENTS],
             next_revoke_sequence: 1,
         }
+    }
+
+    /// Reserve the final Device ObjectRef before source closure without selecting or leasing a
+    /// physical device. The returned grant uses this exact object generation as its revocation
+    /// domain, so later activation changes only DeviceAuthority state, never the sealed table.
+    pub(crate) fn reserve_boot_device(
+        &mut self,
+        spec: BootDeviceReservationSpec,
+    ) -> Result<ReservedBootDevice, KernelStatus> {
+        if !spec.is_well_formed()
+            || self.devices.iter().any(|slot| {
+                matches!(slot,
+                    DeviceSlot::BootReserved { reservation, .. }
+                        if reservation.spec.boot_generation == spec.boot_generation
+                            && reservation.spec.platform_resource_digest
+                                == spec.platform_resource_digest)
+            })
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let slot = self
+            .devices
+            .iter()
+            .position(|slot| matches!(slot, DeviceSlot::Vacant { .. }))
+            .ok_or(KernelStatus::ResourceExhausted)?;
+        let generation = match self.devices[slot] {
+            DeviceSlot::Vacant { next_generation } => next_generation,
+            _ => unreachable!(),
+        };
+        let device = ObjectRef::new(HandleType::Device, slot as u32, generation)
+            .ok_or(KernelStatus::ResourceExhausted)?;
+        let raw = RawHandle::new(device.slot, device.generation, device.kind)
+            .ok_or(KernelStatus::ResourceExhausted)?;
+        let revocation = RevocationStamp::new(raw.raw(), 1);
+        self.devices[slot] = DeviceSlot::BootReserved {
+            generation,
+            reservation: BootDeviceReservation {
+                spec,
+                initial_handle_table: None,
+                revocation,
+            },
+        };
+        Ok(ReservedBootDevice {
+            device,
+            grant: GrantCeiling::new(spec.grant_bounds, revocation),
+        })
+    }
+
+    /// Bind the exact post-staging table identity before it enters a root materialization receipt.
+    /// Same-value retry is idempotent; rebinding to a different snapshot fails closed.
+    pub(crate) fn bind_boot_initial_handle_table(
+        &mut self,
+        device: ObjectRef,
+        initial_handle_table: HandleTableSnapshotId,
+    ) -> Result<(), KernelStatus> {
+        if initial_handle_table.bytes() == [0; 32] {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let slot = self.locate(device)?;
+        match &mut self.devices[slot] {
+            DeviceSlot::BootReserved { reservation, .. } => {
+                match reservation.initial_handle_table {
+                    None => reservation.initial_handle_table = Some(initial_handle_table),
+                    Some(found) if found == initial_handle_table => {}
+                    Some(_) => return Err(KernelStatus::StalePermit),
+                }
+                Ok(())
+            }
+            DeviceSlot::Live { .. } => Err(KernelStatus::AlreadyCompleted),
+            DeviceSlot::Revoking { .. } | DeviceSlot::Revoked { .. } => {
+                Err(KernelStatus::ProviderDead)
+            }
+            DeviceSlot::Vacant { .. } | DeviceSlot::Retired => unreachable!(),
+        }
+    }
+
+    /// Preflight the read-only Frozen-inventory resolution against every fact retained by the
+    /// reservation. The physical id remains HiveBase-selected and cannot be supplied by disk.
+    pub(crate) fn preflight_boot_activation(
+        &self,
+        device: ObjectRef,
+        resolution: PhysicalDeviceResolution,
+    ) -> Result<PreparedBootDeviceActivation, KernelStatus> {
+        let slot = self.locate(device)?;
+        let (generation, reservation) = match self.devices[slot] {
+            DeviceSlot::BootReserved {
+                generation,
+                reservation,
+            } => (generation, reservation),
+            DeviceSlot::Live { .. } => return Err(KernelStatus::AlreadyCompleted),
+            DeviceSlot::Revoking { .. } | DeviceSlot::Revoked { .. } => {
+                return Err(KernelStatus::ProviderDead)
+            }
+            DeviceSlot::Vacant { .. } | DeviceSlot::Retired => unreachable!(),
+        };
+        let spec = reservation.spec;
+        if reservation.initial_handle_table.is_none()
+            || resolution.resource_digest() != spec.platform_resource_digest
+            || resolution.class() != spec.device_class
+            || resolution.isolation() != spec.isolation
+            || resolution.interface_revision() != spec.interface_revision
+            || self.devices.iter().any(|slot| {
+                matches!(slot,
+                    DeviceSlot::Live { record, .. }
+                    | DeviceSlot::Revoking { record, .. }
+                    | DeviceSlot::Revoked { record, .. }
+                        if record.binding.physical_device == resolution.physical_device())
+            })
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok(PreparedBootDeviceActivation {
+            slot,
+            generation,
+            reservation,
+            resolution,
+        })
+    }
+
+    /// Infallible local half after an exact HiveBase lease grant has been obtained. The same
+    /// Device ObjectRef becomes Live; the HandleTable and its source-closure snapshot do not move.
+    pub(crate) fn commit_boot_activation(
+        &mut self,
+        prepared: PreparedBootDeviceActivation,
+        receipt: DeviceLeaseReceipt,
+    ) -> ObjectRef {
+        let spec = prepared.reservation.spec;
+        assert!(matches!(
+            self.devices[prepared.slot],
+            DeviceSlot::BootReserved { generation, reservation }
+                if generation == prepared.generation && reservation.spec == spec
+        ));
+        assert_eq!(
+            receipt.physical_device,
+            prepared.resolution.physical_device()
+        );
+        assert_eq!(
+            receipt.resource_revision,
+            prepared.resolution.resource_revision()
+        );
+        assert_eq!(receipt.class, spec.device_class);
+        assert_eq!(receipt.isolation, spec.isolation);
+        assert_eq!(receipt.driver, spec.driver);
+        assert_eq!(receipt.driver_lifecycle_epoch, spec.driver_lifecycle_epoch);
+        assert_eq!(receipt.workspace, spec.workspace);
+        assert_eq!(receipt.address_space, spec.address_space);
+        assert_eq!(receipt.interface_revision, spec.interface_revision);
+        assert_eq!(receipt.revocation, prepared.reservation.revocation);
+        assert!(validate_window_claims(&receipt.windows).is_ok());
+        self.devices[prepared.slot] = DeviceSlot::Live {
+            generation: prepared.generation,
+            record: DeviceRecord {
+                binding: DeviceBinding::from_receipt(receipt),
+                windows: receipt.windows,
+                references: 1,
+                revocation: prepared.reservation.revocation,
+            },
+        };
+        ObjectRef::new(
+            HandleType::Device,
+            prepared.slot as u32,
+            prepared.generation,
+        )
+        .expect("reserved Device generation remains representable")
     }
 
     pub fn mint(&mut self, receipt: DeviceLeaseReceipt) -> Result<ObjectRef, KernelStatus> {
@@ -2272,7 +2525,9 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
                     Ok(())
                 }
             }
-            DeviceSlot::Live { .. } => Err(KernelStatus::StalePermit),
+            DeviceSlot::BootReserved { .. } | DeviceSlot::Live { .. } => {
+                Err(KernelStatus::StalePermit)
+            }
             DeviceSlot::Vacant { .. } | DeviceSlot::Retired => unreachable!(),
         }
     }
@@ -2402,7 +2657,8 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
             return Err(KernelStatus::InvalidHandle);
         }
         match self.devices[slot] {
-            DeviceSlot::Live { generation, .. }
+            DeviceSlot::BootReserved { generation, .. }
+            | DeviceSlot::Live { generation, .. }
             | DeviceSlot::Revoking { generation, .. }
             | DeviceSlot::Revoked { generation, .. }
                 if generation == device.generation =>
@@ -2410,7 +2666,8 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
                 Ok(slot)
             }
             DeviceSlot::Vacant { next_generation: 1 } => Err(KernelStatus::InvalidHandle),
-            DeviceSlot::Live { .. }
+            DeviceSlot::BootReserved { .. }
+            | DeviceSlot::Live { .. }
             | DeviceSlot::Revoking { .. }
             | DeviceSlot::Revoked { .. }
             | DeviceSlot::Vacant { .. }
@@ -2422,6 +2679,7 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
         let slot = self.locate(device)?;
         match self.devices[slot] {
             DeviceSlot::Live { .. } => Ok(slot),
+            DeviceSlot::BootReserved { .. } => Err(KernelStatus::StalePermit),
             DeviceSlot::Revoking { .. } | DeviceSlot::Revoked { .. } => {
                 Err(KernelStatus::ProviderDead)
             }
@@ -2434,6 +2692,7 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
             DeviceSlot::Live { record, .. }
             | DeviceSlot::Revoking { record, .. }
             | DeviceSlot::Revoked { record, .. } => Ok(record),
+            DeviceSlot::BootReserved { .. } => Err(KernelStatus::StalePermit),
             DeviceSlot::Vacant { .. } | DeviceSlot::Retired => Err(KernelStatus::StaleHandle),
         }
     }
@@ -2471,6 +2730,16 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
 
     fn release_reference(&mut self, device: ObjectRef) -> Result<(), KernelStatus> {
         let slot = self.locate(device)?;
+        if let DeviceSlot::BootReserved { generation, .. } = self.devices[slot] {
+            self.devices[slot] = if generation == u32::MAX {
+                DeviceSlot::Retired
+            } else {
+                DeviceSlot::Vacant {
+                    next_generation: generation + 1,
+                }
+            };
+            return Ok(());
+        }
         let (generation, references, revoked) = match &mut self.devices[slot] {
             DeviceSlot::Live {
                 generation, record, ..
@@ -2496,7 +2765,9 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
                 record.references -= 1;
                 (*generation, record.references, *receipt_consumed)
             }
-            DeviceSlot::Vacant { .. } | DeviceSlot::Retired => unreachable!(),
+            DeviceSlot::BootReserved { .. } | DeviceSlot::Vacant { .. } | DeviceSlot::Retired => {
+                unreachable!()
+            }
         };
         if references == 0 && revoked {
             self.devices[slot] = if generation == u32::MAX {
@@ -2523,8 +2794,15 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> ObjectAccess
     for DeviceAuthority<DEVICES, ATTACHMENTS>
 {
     fn current_revocation(&self, object: ObjectRef) -> Result<RevocationStamp, KernelStatus> {
-        let slot = self.locate_live(object)?;
-        Ok(self.record(slot)?.revocation)
+        let slot = self.locate(object)?;
+        match self.devices[slot] {
+            DeviceSlot::BootReserved { reservation, .. } => Ok(reservation.revocation),
+            DeviceSlot::Live { record, .. } => Ok(record.revocation),
+            DeviceSlot::Revoking { .. } | DeviceSlot::Revoked { .. } => {
+                Err(KernelStatus::ProviderDead)
+            }
+            DeviceSlot::Vacant { .. } | DeviceSlot::Retired => unreachable!(),
+        }
     }
 
     fn buffer_len(&self, _object: ObjectRef) -> Result<usize, KernelStatus> {
@@ -2540,7 +2818,7 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> ObjectAccess
     }
 
     fn retain(&mut self, object: ObjectRef) -> Result<(), KernelStatus> {
-        let slot = self.locate_live(object)?;
+        let slot = self.locate(object)?;
         match &mut self.devices[slot] {
             DeviceSlot::Live { record, .. } => {
                 record.references = record
@@ -2549,7 +2827,11 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> ObjectAccess
                     .ok_or(KernelStatus::ResourceExhausted)?;
                 Ok(())
             }
-            _ => unreachable!(),
+            DeviceSlot::BootReserved { .. } => Err(KernelStatus::OperationDenied),
+            DeviceSlot::Revoking { .. } | DeviceSlot::Revoked { .. } => {
+                Err(KernelStatus::ProviderDead)
+            }
+            DeviceSlot::Vacant { .. } | DeviceSlot::Retired => unreachable!(),
         }
     }
 
@@ -2704,6 +2986,7 @@ fn same_sequence(found: Option<u64>, next: u64) -> Result<Option<u64>, KernelSta
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::capability::HandleTable;
     use crate::fault::{
         ResidentBackingReceipt, ResidentCapabilityKey, ResidentPageAuthority, ResidentPageSource,
         ScrubbedResidentReceipt,
@@ -2802,6 +3085,137 @@ mod tests {
             GrantBounds::new(rights, Deadline::new(100, 1), 8, depth),
             RevocationStamp::new(12, 3),
         )
+    }
+
+    fn boot_device_spec(driver: ObjectRef) -> BootDeviceReservationSpec {
+        BootDeviceReservationSpec {
+            boot_generation: BootGenerationId::new(7).unwrap(),
+            bundle_digest: [0xB0; 32],
+            source_lease_epoch: 9,
+            root_index: 2,
+            root_role: RootRoleId::new(3).unwrap(),
+            initial_handle_plan_digest: [0x31; 32],
+            handle_index: 0,
+            symbolic_resource_key: 0xD3,
+            platform_resource_digest: [0xD4; 32],
+            device_class: DeviceClass::Block,
+            isolation: DmaIsolation::NoIommuBounce,
+            interface_revision: shared::device_gateway::DEVICE_INTERFACE_REVISION,
+            activation_policy_revision: 4,
+            driver,
+            driver_lifecycle_epoch: LifecycleEpoch::new(5).unwrap(),
+            workspace: WorkspaceId::new(9).unwrap(),
+            address_space: AddressSpaceId::new(driver.slot, 3).unwrap(),
+            grant_bounds: GrantBounds::new(
+                Rights::from_bits(DEVICE_MAP_MMIO.bits() | DEVICE_BIND_DMA.bits()),
+                Deadline::new(100, 1),
+                8,
+                0,
+            ),
+        }
+    }
+
+    #[test]
+    fn boot_device_reservation_keeps_one_object_identity_across_source_closure() {
+        let driver = process(2);
+        let spec = boot_device_spec(driver);
+        let mut devices = Devices::new();
+        let reserved = devices.reserve_boot_device(spec).unwrap();
+        let device = reserved.device();
+        assert_eq!(
+            devices.current_revocation(device),
+            Ok(reserved.grant().revocation)
+        );
+        assert_eq!(devices.binding(device), Err(KernelStatus::StalePermit));
+
+        let resolution = PhysicalDeviceResolution::new(
+            spec.platform_resource_digest,
+            PhysicalDeviceId::new(1, 3).unwrap(),
+            11,
+            spec.device_class,
+            spec.isolation,
+            spec.interface_revision,
+        )
+        .unwrap();
+        assert!(matches!(
+            devices.preflight_boot_activation(device, resolution),
+            Err(KernelStatus::StalePermit)
+        ));
+        let table = HandleTable::<2>::new().snapshot_id();
+        devices
+            .bind_boot_initial_handle_table(device, table)
+            .unwrap();
+        devices
+            .bind_boot_initial_handle_table(device, table)
+            .unwrap();
+
+        let wrong_class = PhysicalDeviceResolution::new(
+            spec.platform_resource_digest,
+            resolution.physical_device(),
+            resolution.resource_revision(),
+            DeviceClass::Entropy,
+            spec.isolation,
+            spec.interface_revision,
+        )
+        .unwrap();
+        assert!(matches!(
+            devices.preflight_boot_activation(device, wrong_class),
+            Err(KernelStatus::StalePermit)
+        ));
+        let prepared = devices
+            .preflight_boot_activation(device, resolution)
+            .unwrap();
+        let grant = PhysicalDeviceLeaseGrant::new(
+            resolution.physical_device(),
+            DeviceLeaseId::new(4, 1).unwrap(),
+            7,
+            resolution.resource_revision(),
+            resolution.class(),
+            resolution.isolation(),
+            WorkspaceResourceIdentity::new(9, 1).unwrap(),
+            resolution.interface_revision(),
+            [
+                DeviceWindowGrant::new(0, 2, true).unwrap(),
+                DeviceWindowGrant::unused(),
+                DeviceWindowGrant::unused(),
+                DeviceWindowGrant::unused(),
+            ],
+        )
+        .unwrap();
+        let receipt = DeviceLeaseReceipt::from_gateway_grant(
+            grant,
+            spec.driver,
+            spec.driver_lifecycle_epoch,
+            spec.workspace,
+            spec.address_space,
+            spec.interface_revision,
+            reserved.grant().revocation,
+        )
+        .unwrap();
+        assert_eq!(devices.commit_boot_activation(prepared, receipt), device);
+        let binding = devices.binding(device).unwrap();
+        assert_eq!(binding.physical_device, resolution.physical_device());
+        assert_eq!(binding.driver, driver);
+        assert_eq!(
+            devices.current_revocation(device),
+            Ok(reserved.grant().revocation)
+        );
+    }
+
+    #[test]
+    fn unpublished_boot_device_release_advances_object_generation() {
+        let driver = process(2);
+        let spec = boot_device_spec(driver);
+        let mut devices = Devices::new();
+        let first = devices.reserve_boot_device(spec).unwrap().device();
+        devices.release(first);
+        let second = devices.reserve_boot_device(spec).unwrap().device();
+        assert_eq!(second.slot, first.slot);
+        assert_eq!(second.generation, first.generation + 1);
+        assert_eq!(
+            devices.current_revocation(first),
+            Err(KernelStatus::StaleHandle)
+        );
     }
 
     #[test]

@@ -772,3 +772,22 @@ private HiveBase gateway、DeviceAuthority与D90 attachment gate；kernel-minted
 Thread Ready最后发生。当前代码只完成v2 decoder/profile/semantic preservation并让materializer在
 capacity receipt前显式`BootDeviceAuthorityUnavailable`；在上述owner接线前不得接受含Device的
 production generation。
+
+## 40. Device 使用稳定ObjectRef晚绑定物理资源，禁止closure后改写sealed table
+
+直接修正一个顺序矛盾：root materialization/source closure必须绑定完整
+`InitialHandleTableSnapshot`，但boot reader关闭和D121 inventory Frozen之前又不能把启动盘/设备租给driver。
+因此不能“closure后再往table塞Device”，也不能closure前伪造一个live Device。
+
+定稿为既有DeviceAuthority新增内部`BootReserved`状态，而不是新增HandleType/placeholder capability。
+source closure前，它从authenticated `SOSIHPL2` intent、D125 profile和exact root draft预留最终Device
+slot/generation，铸造该object的revocation stamp，进入BootStaged table后反向绑定同一table snapshot；
+此状态无PhysicalDeviceId、lease、binding，不能设备调用或retain。回滚由typed producer release且推进
+object generation。
+
+Frozen后，kernel-only gateway以四个digest words执行read-only `ResolveResource`；HiveBase只有在generation
+resource-operation floor已提交时才扫描唯一resource digest，零/缺失/重复均拒绝，response回显digest并
+携带physical id/revision/class/isolation/interface但不含lease/workspace/address。SoS exact-match后才使用
+持久kernel-minted operation acquire lease，并在StartCommit不可失败半段把同一Device slot原地变为Live，
+同时提交D90 obligation/ledger/Process/Thread。ObjectRef、grant和sealed table identity全程不变。若gateway
+结果模糊，reservation与operation必须留待reconciliation，不能恢复Vacant；该操作/恢复owner是下一实现项。

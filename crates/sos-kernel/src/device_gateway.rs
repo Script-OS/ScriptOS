@@ -22,7 +22,8 @@ use shared::device_gateway::{
     DeviceApertureId, DeviceClass, DeviceGatewayFunction, DeviceGatewayOperationId,
     DeviceGatewayStatus, DeviceLeaseId, DeviceMmioApertureGrant, DeviceMmioUnmapReceipt,
     DeviceWindowGrant, DmaBackingPinGrant, DmaBackingPinId, DmaBackingUnpinGrant, DmaIsolation,
-    PhysicalDeviceId, PhysicalDeviceLeaseGrant, WorkspaceResourceIdentity, DEVICE_WINDOW_LIMIT,
+    PhysicalDeviceId, PhysicalDeviceLeaseGrant, PhysicalDeviceResolution,
+    WorkspaceResourceIdentity, DEVICE_WINDOW_LIMIT,
 };
 use shared::kernel_abi::KernelStatus;
 
@@ -41,6 +42,52 @@ impl<T: DeviceGatewayTransport> DeviceLeaseGateway<T> {
             transport,
             reconciliation_required: false,
         }
+    }
+
+    /// Resolve one machine-policy digest against Frozen HiveBase inventory. This read-only query
+    /// neither allocates a lease nor changes the gateway reconciliation state.
+    pub fn resolve_resource(
+        &mut self,
+        resource_digest: [u8; 32],
+    ) -> Result<PhysicalDeviceResolution, KernelStatus> {
+        if resource_digest == [0; 32] {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        if self.reconciliation_required {
+            return Err(KernelStatus::ProviderDead);
+        }
+        let mut args = [0u64; 6];
+        for (index, word) in resource_digest.chunks_exact(8).enumerate() {
+            args[index] = u64::from_le_bytes(word.try_into().expect("fixed digest word"));
+        }
+        let words = self
+            .transport
+            .call(DeviceGatewayFunction::ResolveResource, args);
+        require_success(words[0])?;
+        let physical_device =
+            PhysicalDeviceId::from_packed(words[1]).ok_or(KernelStatus::InvalidDescriptor)?;
+        let class =
+            DeviceClass::from_raw(words[3] as u16).ok_or(KernelStatus::InvalidDescriptor)?;
+        let isolation = DmaIsolation::from_raw((words[3] >> 16) as u16)
+            .ok_or(KernelStatus::InvalidDescriptor)?;
+        let interface_revision = (words[3] >> 32) as u32;
+        let mut echoed_digest = [0u8; 32];
+        for (index, word) in words[4..8].iter().copied().enumerate() {
+            echoed_digest[index * 8..index * 8 + 8].copy_from_slice(&word.to_le_bytes());
+        }
+        let resolution = PhysicalDeviceResolution::new(
+            echoed_digest,
+            physical_device,
+            words[2],
+            class,
+            isolation,
+            interface_revision,
+        )
+        .ok_or(KernelStatus::InvalidDescriptor)?;
+        if resolution.resource_digest() != resource_digest {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok(resolution)
     }
 
     pub fn acquire(
@@ -947,6 +994,7 @@ mod tests {
         fail_commit_once: bool,
         malformed_window: bool,
         fail_abort: bool,
+        wrong_resolution_digest: bool,
     }
 
     impl FakeTransport {
@@ -1003,6 +1051,19 @@ mod tests {
                     out
                 }
                 DeviceGatewayFunction::BeginRevoke => [0; 8],
+                DeviceGatewayFunction::ResolveResource => {
+                    let mut out = [0; 8];
+                    out[1] = self.physical.packed();
+                    out[2] = 11;
+                    out[3] = DeviceClass::Block as u64
+                        | ((DmaIsolation::NoIommuBounce as u64) << 16)
+                        | (1u64 << 32);
+                    out[4..8].copy_from_slice(&args[..4]);
+                    if self.wrong_resolution_digest {
+                        out[4] ^= 1;
+                    }
+                    out
+                }
             }
         }
     }
@@ -1019,9 +1080,32 @@ mod tests {
                 fail_commit_once,
                 malformed_window: false,
                 fail_abort: false,
+                wrong_resolution_digest: false,
             }),
             physical,
         )
+    }
+
+    #[test]
+    fn resource_resolution_echoes_the_exact_machine_digest() {
+        let (mut gateway, physical) = fake(false);
+        let digest = [0xD3; 32];
+        let resolved = gateway.resolve_resource(digest).unwrap();
+        assert_eq!(resolved.resource_digest(), digest);
+        assert_eq!(resolved.physical_device(), physical);
+        assert_eq!(resolved.class(), DeviceClass::Block);
+        assert_eq!(resolved.isolation(), DmaIsolation::NoIommuBounce);
+        assert_eq!(resolved.interface_revision(), 1);
+
+        gateway.transport.wrong_resolution_digest = true;
+        assert_eq!(
+            gateway.resolve_resource(digest),
+            Err(KernelStatus::StalePermit)
+        );
+        assert_eq!(
+            gateway.resolve_resource([0; 32]),
+            Err(KernelStatus::InvalidDescriptor)
+        );
     }
 
     #[test]

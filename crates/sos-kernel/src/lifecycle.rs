@@ -11474,6 +11474,16 @@ mod tests {
                     out
                 }
                 DeviceGatewayFunction::AbortLease | DeviceGatewayFunction::BeginRevoke => [0; 8],
+                DeviceGatewayFunction::ResolveResource => {
+                    let mut out = [0; 8];
+                    out[1] = self.physical.packed();
+                    out[2] = 17;
+                    out[3] = DeviceClass::Block as u64
+                        | ((DmaIsolation::NoIommuBounce as u64) << 16)
+                        | (1u64 << 32);
+                    out[4..8].copy_from_slice(&args[..4]);
+                    out
+                }
             }
         }
     }

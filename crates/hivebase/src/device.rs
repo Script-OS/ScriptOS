@@ -23,8 +23,8 @@ use shared::device_gateway::{
     DeviceApertureId, DeviceClass, DeviceGatewayFunction, DeviceGatewayOperationId,
     DeviceGatewayStatus, DeviceLeaseId, DeviceMmioApertureGrant, DeviceMmioUnmapReceipt,
     DeviceWindowGrant, DmaBackingPinGrant, DmaBackingPinId, DmaBackingUnpinGrant, DmaIsolation,
-    PhysicalDeviceId, PhysicalDeviceLeaseGrant, PhysicalDeviceStoppedGrant,
-    WorkspaceResourceIdentity, DEVICE_PAGE_BYTES, DEVICE_WINDOW_LIMIT,
+    PhysicalDeviceId, PhysicalDeviceLeaseGrant, PhysicalDeviceResolution,
+    PhysicalDeviceStoppedGrant, WorkspaceResourceIdentity, DEVICE_PAGE_BYTES, DEVICE_WINDOW_LIMIT,
 };
 use shared::platform_resource::{
     canonical_platform_resource_digest as hash_platform_resource, PlatformInterruptDigestInput,
@@ -1445,6 +1445,40 @@ impl<const DEVICES: usize, const LEASES: usize> PhysicalDeviceAuthority<DEVICES,
         self.generation_operation_floor == Some(receipt.resource_operation_floor())
     }
 
+    /// Resolve one exact machine-policy digest only after the inventory generation is Frozen.
+    /// The result is read-only and grants no ownership; duplicate digests fail closed.
+    fn resolve_resource(
+        &self,
+        resource_digest: [u8; 32],
+    ) -> Result<PhysicalDeviceResolution, DeviceAuthorityError> {
+        if self.generation_operation_floor.is_none() || digest_is_zero(&resource_digest) {
+            return Err(DeviceAuthorityError::WrongState);
+        }
+        let mut selected = None;
+        for (slot, physical) in self.devices.iter().enumerate() {
+            let PhysicalSlot::Live { generation, record } = *physical else {
+                continue;
+            };
+            if record.spec.resource_digest != resource_digest {
+                continue;
+            }
+            if selected.is_some() {
+                return Err(DeviceAuthorityError::InvalidSpec);
+            }
+            let physical_device = PhysicalDeviceId::new(slot as u32, generation)
+                .ok_or(DeviceAuthorityError::GenerationRetired)?;
+            selected = PhysicalDeviceResolution::new(
+                resource_digest,
+                physical_device,
+                record.spec.resource_revision,
+                record.spec.class,
+                record.spec.isolation,
+                record.spec.interface_revision,
+            );
+        }
+        selected.ok_or(DeviceAuthorityError::InvalidDevice)
+    }
+
     fn preflight_generation_operation_floor(
         &self,
         floor: u64,
@@ -2679,6 +2713,22 @@ fn grant_words(grant: PhysicalDeviceLeaseGrant) -> [u64; 8] {
     ]
 }
 
+fn resolution_words(resolution: PhysicalDeviceResolution) -> [u64; 8] {
+    let digest = resolution.resource_digest();
+    [
+        DeviceGatewayStatus::Success as u64,
+        resolution.physical_device().packed(),
+        resolution.resource_revision(),
+        resolution.class() as u64
+            | ((resolution.isolation() as u64) << 16)
+            | ((resolution.interface_revision() as u64) << 32),
+        u64::from_le_bytes(digest[0..8].try_into().expect("fixed digest word")),
+        u64::from_le_bytes(digest[8..16].try_into().expect("fixed digest word")),
+        u64::from_le_bytes(digest[16..24].try_into().expect("fixed digest word")),
+        u64::from_le_bytes(digest[24..32].try_into().expect("fixed digest word")),
+    ]
+}
+
 /// VS-kernel→HS 私有 gateway 的唯一分发面。`args` 对应 guest a0..a5；workspace
 /// 永远从当前 guest 反查，args 中不存在 workspace 字段。
 pub fn gateway_dispatch(function: u64, args: [u64; 6]) -> [u64; 8] {
@@ -2804,6 +2854,19 @@ pub fn gateway_dispatch(function: u64, args: [u64; 6]) -> [u64; 8] {
                     0,
                     0,
                 ],
+                Err(error) => failure(error),
+            }
+        }
+        DeviceGatewayFunction::ResolveResource => {
+            if args[4] != 0 || args[5] != 0 {
+                return failure(DeviceAuthorityError::InvalidSpec);
+            }
+            let mut digest = [0u8; 32];
+            for (index, word) in args[..4].iter().copied().enumerate() {
+                digest[index * 8..index * 8 + 8].copy_from_slice(&word.to_le_bytes());
+            }
+            match authority.resolve_resource(digest) {
+                Ok(resolution) => resolution_words(resolution),
                 Err(error) => failure(error),
             }
         }
@@ -3011,6 +3074,41 @@ mod tests {
         assert_eq!(
             authority.preflight_generation_operation_floor(43),
             Err(DeviceAuthorityError::WrongState)
+        );
+    }
+
+    #[test]
+    fn frozen_resource_resolution_is_exact_read_only_and_unique() {
+        let mut authority = PhysicalDeviceAuthority::<2, 1>::new();
+        let device = authority.register(block_spec([0xD3; 32], 0x1000)).unwrap();
+        assert_eq!(
+            authority.resolve_resource([0xD3; 32]),
+            Err(DeviceAuthorityError::WrongState)
+        );
+        let floor = authority.candidate_generation_operation_floor().unwrap();
+        let prepared = authority
+            .preflight_generation_operation_floor(floor)
+            .unwrap();
+        authority.commit_generation_operation_floor(prepared);
+        let resolved = authority.resolve_resource([0xD3; 32]).unwrap();
+        assert_eq!(resolved.physical_device(), device);
+        assert_eq!(resolved.resource_digest(), [0xD3; 32]);
+        assert_eq!(resolved.class(), DeviceClass::Block);
+        assert_eq!(resolved.isolation(), DmaIsolation::NoIommuBounce);
+        assert_eq!(resolved.interface_revision(), 1);
+        assert_eq!(authority.operation_high_watermark(), Ok(0));
+
+        let mut duplicate = PhysicalDeviceAuthority::<2, 1>::new();
+        duplicate.register(block_spec([0xD4; 32], 0x1000)).unwrap();
+        duplicate.register(block_spec([0xD4; 32], 0x2000)).unwrap();
+        let floor = duplicate.candidate_generation_operation_floor().unwrap();
+        let prepared = duplicate
+            .preflight_generation_operation_floor(floor)
+            .unwrap();
+        duplicate.commit_generation_operation_floor(prepared);
+        assert_eq!(
+            duplicate.resolve_resource([0xD4; 32]),
+            Err(DeviceAuthorityError::InvalidSpec)
         );
     }
 
