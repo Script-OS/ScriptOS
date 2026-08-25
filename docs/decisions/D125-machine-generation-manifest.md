@@ -22,7 +22,9 @@ manifest 至少固定：
 - 两张 4096-byte boot-control page 的 exact block ranges；
 - 两个等长 A/B protected boot slot 的 exact block ranges；
 - candidate attempt ceiling；
-- 有界、key-id 唯一的 Ed25519 trust roster，其中每项只有 opaque `key_id` 与 public key。
+- 有界、key-id 与 public key 均唯一的 Ed25519 trust roster，其中每项只有 opaque `key_id`
+  与 public key。相同 public key 不能以不同 key-id 重复出现，避免外部 signing key 对应多个
+  slot identity。
 
 builder 必须先对 canonical manifest 做完整静态校验，再生成 HiveBase 消费的 typed immutable policy；
 HiveBase 启动时仍须使用 D121 inventory 与 D124 device config 独立复核 exact resource identity、logical
@@ -95,5 +97,16 @@ ranges、policy epoch、attempt ceiling 与一项 public test trust root；不�
 `boot-formal-c3` 只有显式 Cargo feature `formal-c3` 才能构建；该 feature 同时选择
 `hivebase/formal-boot`，最终 ELF 不包含 legacy `scenario/run_rotation/read_boot_mode` symbols 或
 VERIFY/NORMAL strings。默认 `boot` 工件不编译、选择或回退到 C3 trust roster。当前已完成 source、
-host validation、typed target manifest 与独立 formal ELF；raw image builder、signed bundle 和真实
-C3 QEMU raw-slot 启动证据仍未完成，production generation 也尚未指定自己的外部 trust input。
+host validation、typed target manifest、独立 formal ELF 与同源 raw image builder。
+
+`build-c3-raw-image` 只接受一份已经 canonical 的 bundle、外部 Ed25519 PKCS#8 DER private key、
+新输出路径与显式 block-aligned image size。它先验证 manifest/bundle/key roster/slot capacity，使用
+与 HiveBase 相同的 canonical policy digest，生成并回读验证 slot A 的 signed header/payload，再写入
+唯一初始 control record：record generation 1、slot A 为 last-good、无 candidate/in-flight；第二张
+control page 与 slot B 保持全零 invalid。构建器通过同目录临时文件、file sync、no-clobber hard-link
+与 directory sync 发布，任何已有输出都拒绝覆盖。这里不包含 workspace 数量、identity 或装配图；
+因此该 builder 不会也不能创建 A/B workspace。
+
+当前仍缺的是生成真实 signed formal SoS `BootBundle` 的 producer，以及使用上述 raw image 的 C3
+QEMU raw-slot 端到端启动证据；production generation 也尚未指定自己的外部 trust input。因此一个
+结构上可解析的测试 bundle 或 `boot-formal-c3` 可链接都不能被描述为可用系统启动。

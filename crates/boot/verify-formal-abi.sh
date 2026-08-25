@@ -57,6 +57,7 @@ cd "$REPO_ROOT"
 # 必须来自同一 toolchain。
 env RUSTC="$RUSTC_BIN" "$CARGO_BIN" test \
     -p shared -p security -p layout-core -p packaging -p sos-kernel --lib --release
+env RUSTC="$RUSTC_BIN" "$CARGO_BIN" check -p packaging --bins --release
 
 # `layout-core` 是 boot genesis sealer 与 SYSTEM MM 共用的 no_std 纯机制；
 # 必须连同当前 SYSTEM MM consumer 独立证明可在正式 RV64 目标构建，不能只因
@@ -127,12 +128,17 @@ expect_absolute_symbol 0000000000000020 SOS_HANDLE_BOOT_MEMORY_HANDOFF
 rustfmt --edition 2021 --check \
     machines/qemu-virt-m1-c3.rs \
     crates/boot/src/bin/formal-c3.rs \
+    crates/packaging/src/lib.rs \
+    crates/packaging/src/raw_image.rs \
+    crates/packaging/src/bin/build-c3-raw-image.rs \
+    crates/shared/src/machine_generation.rs \
     crates/hivebase/src/formal_trap.rs \
     crates/hivebase/src/formal_start.rs \
     crates/hivebase/src/raw_boot.rs \
     crates/hivebase/src/csr.rs \
     crates/hivebase/src/mmu.rs \
     crates/hivebase/src/boot_private_handoff.rs \
+    crates/hivebase/src/boot_store.rs \
     crates/layout-core/src/lib.rs \
     crates/shared/src/boot_root.rs \
     crates/shared/src/kernel_abi.rs \

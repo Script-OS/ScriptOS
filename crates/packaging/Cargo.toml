@@ -4,4 +4,9 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
+ed25519-dalek = { version = "3.0.0", features = ["pkcs8"] }
 shared = { path = "../shared", features = ["machine-generation"] }
+
+[[bin]]
+name = "build-c3-raw-image"
+path = "src/bin/build-c3-raw-image.rs"

@@ -14,6 +14,7 @@ use crate::platform_resource::{
 const MIN_LOGICAL_BLOCK_BYTES: u32 = 512;
 const MAX_LOGICAL_BLOCK_BYTES: u32 = 4096;
 const BOOT_SLOT_BUNDLE_OFFSET: u64 = 4096;
+pub const BOOT_MACHINE_POLICY_DIGEST_DOMAIN: &[u8] = b"SOS.boot-machine-policy.v1\0";
 
 /// Exact logical-block interval owned by one machine-generation protected boot policy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -151,6 +152,9 @@ impl<'keys> MachineGenerationManifest<'keys> {
                 if digest_equal(
                     &trusted_keys[key].key_id(),
                     &trusted_keys[previous].key_id(),
+                ) || digest_equal(
+                    &trusted_keys[key].public_key(),
+                    &trusted_keys[previous].public_key(),
                 ) {
                     return None;
                 }
@@ -211,6 +215,48 @@ impl<'keys> MachineGenerationManifest<'keys> {
     pub const fn trusted_keys(self) -> &'keys [TrustedBootKey] {
         self.trusted_keys
     }
+
+    pub fn policy_digest(self) -> [u8; 32] {
+        canonical_machine_policy_digest(
+            self.machine_policy_epoch,
+            self.block_resource_digest,
+            self.logical_block_bytes,
+            self.control_pages,
+            self.slots,
+            self.candidate_attempt_ceiling,
+            self.trusted_keys,
+        )
+    }
+}
+
+/// Hash the exact policy facts shared by the target authority and the host image builder.
+///
+/// This function grants no authority and does not replace [`MachineGenerationManifest::validate`].
+pub fn canonical_machine_policy_digest(
+    machine_policy_epoch: u64,
+    block_resource_digest: [u8; 32],
+    logical_block_bytes: u32,
+    control_pages: [MachineBootRange; 2],
+    slots: [MachineBootRange; 2],
+    candidate_attempt_ceiling: u32,
+    trusted_keys: &[TrustedBootKey],
+) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(BOOT_MACHINE_POLICY_DIGEST_DOMAIN);
+    hasher.update(&machine_policy_epoch.to_le_bytes());
+    hasher.update(&block_resource_digest);
+    hasher.update(&logical_block_bytes.to_le_bytes());
+    for range in control_pages.into_iter().chain(slots) {
+        hasher.update(&range.start_lba().to_le_bytes());
+        hasher.update(&range.block_count().to_le_bytes());
+    }
+    hasher.update(&candidate_attempt_ceiling.to_le_bytes());
+    hasher.update(&(trusted_keys.len() as u32).to_le_bytes());
+    for key in trusted_keys {
+        hasher.update(&key.key_id());
+        hasher.update(&key.public_key());
+    }
+    *hasher.finalize().as_bytes()
 }
 
 const fn valid_logical_block_size(bytes: u32) -> bool {
@@ -328,7 +374,7 @@ mod tests {
     }
 
     #[test]
-    fn static_policy_shape_rejects_overlap_and_duplicate_key_ids() {
+    fn static_policy_shape_rejects_overlap_and_ambiguous_trust_roster() {
         let keys = keys();
         let (control, slots) = ranges();
         let digest = canonical_platform_resource_digest(resource());
@@ -353,6 +399,22 @@ mod tests {
             slots,
             3,
             &duplicate,
+        )
+        .is_none());
+
+        let duplicate_public_key = [
+            keys[0],
+            TrustedBootKey::new([2; 32], RFC8032_PUBLIC_KEY).unwrap(),
+        ];
+        assert!(MachineGenerationManifest::new(
+            7,
+            resource(),
+            digest,
+            512,
+            control,
+            slots,
+            3,
+            &duplicate_public_key,
         )
         .is_none());
 

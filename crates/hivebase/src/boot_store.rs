@@ -29,10 +29,10 @@ use shared::boot_slot::{
     TrustedBootRoster, BOOT_SLOT_BUNDLE_OFFSET, BOOT_SLOT_HEADER_BLOCK_BYTES,
 };
 use shared::machine_generation::{
-    MachineBootRange as BootBlockRange, MachineGenerationManifest, MachineGenerationManifestError,
+    canonical_machine_policy_digest, MachineBootRange as BootBlockRange, MachineGenerationManifest,
+    MachineGenerationManifestError,
 };
 
-const BOOT_MACHINE_POLICY_DIGEST_DOMAIN: &[u8] = b"SOS.boot-machine-policy.v1\0";
 const BOOT_CONTROL_COMMIT_DIGEST_DOMAIN: &[u8] = b"SOS.boot-control-commit.v1\0";
 const MIN_LOGICAL_BLOCK_BYTES: u32 = 512;
 const MAX_LOGICAL_BLOCK_BYTES: u32 = 4096;
@@ -126,7 +126,7 @@ impl<'keys> BootMachinePolicy<'keys> {
                 }
             }
         }
-        let policy_digest = hash_policy(
+        let policy_digest = canonical_machine_policy_digest(
             machine_policy_epoch,
             block_resource_digest,
             logical_block_bytes,
@@ -1900,33 +1900,6 @@ const fn valid_logical_block_size(bytes: u32) -> bool {
 
 const fn ranges_overlap(left: BootBlockRange, right: BootBlockRange) -> bool {
     left.start_lba() < right.end_lba() && right.start_lba() < left.end_lba()
-}
-
-fn hash_policy(
-    machine_policy_epoch: u64,
-    block_resource_digest: [u8; 32],
-    logical_block_bytes: u32,
-    control_pages: [BootBlockRange; 2],
-    slots: [BootBlockRange; 2],
-    candidate_attempt_ceiling: u32,
-    trusted_keys: &[TrustedBootKey],
-) -> [u8; 32] {
-    let mut hasher = blake3::Hasher::new();
-    hasher.update(BOOT_MACHINE_POLICY_DIGEST_DOMAIN);
-    hasher.update(&machine_policy_epoch.to_le_bytes());
-    hasher.update(&block_resource_digest);
-    hasher.update(&logical_block_bytes.to_le_bytes());
-    for range in control_pages.into_iter().chain(slots) {
-        hasher.update(&range.start_lba().to_le_bytes());
-        hasher.update(&range.block_count().to_le_bytes());
-    }
-    hasher.update(&candidate_attempt_ceiling.to_le_bytes());
-    hasher.update(&(trusted_keys.len() as u32).to_le_bytes());
-    for key in trusted_keys {
-        hasher.update(&key.key_id());
-        hasher.update(&key.public_key());
-    }
-    *hasher.finalize().as_bytes()
 }
 
 const fn digest_is_zero(digest: &[u8; 32]) -> bool {

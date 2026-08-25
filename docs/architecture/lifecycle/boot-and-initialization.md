@@ -24,6 +24,8 @@ C3 使用显式 feature 构建独立 `boot-formal-c3`，其 machine source 与 h
 typed 文件；默认 `boot` 不采用 test roster。artifact 隔离必须在最终 ELF 上验证 legacy scenario、
 mode symbols/strings 缺失，不能以“formal call graph 当前没有调用旧函数”代替。production generation
 必须使用另一份明确 provision 的 canonical source 与外部 private-key handle，不能静默复用 C3。
+raw-image tooling只布置 protected control/slot bytes；它不包含 workspace topology。初始 C3 image
+只有 slot A last-good，slot B 是尚未 provision 的更新槽，这与 normal workspace 的数量无关。
 
 启动文件系统采用分阶段交接：
 

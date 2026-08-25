@@ -438,5 +438,7 @@ kernel、发布 private handoff owner 并进入 record-derived formal entry。�
 既有的 scrub/reclaim 或 quarantine 路径收束，不生成伪 rollback receipt。C3 canonical typed source、
 host validator 与独立 `boot-formal-c3` ELF 已接入；最终 ELF 门禁止 legacy
 `scenario/run_rotation/read_boot_mode` symbols 与 VERIFY/NORMAL strings，默认 boot 不启用 test
-roster。但 raw image builder、signed formal SoS image 与 C3 QEMU generation 尚未接入，所以仍未达到
-第 7 步，也不能宣称 raw production boot 已验证。
+roster。同源 raw image builder 也已接入：它用外部 PKCS#8 signing key 生成 slot A last-good、第二
+control page/slot B invalid 的初始 no-clobber image，并以共享 policy digest 和 strict slot parser
+回读自证；它不承载或创建 workspace 拓扑。但 signed formal SoS bundle producer 与 C3 QEMU
+generation 尚未接入，所以仍未达到第 7 步，也不能宣称 raw production boot 已验证。

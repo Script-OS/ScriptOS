@@ -5,6 +5,7 @@
 
 #[path = "../../../machines/qemu-virt-m1-c3.rs"]
 pub mod qemu_virt_m1_c3;
+pub mod raw_image;
 
 #[cfg(test)]
 mod tests {

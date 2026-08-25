@@ -1237,8 +1237,15 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   digest由D121共享算法复核，仓库只保存public test root，private signing key继续作为外部builder输入。
   `hivebase/formal-boot`以compile-time artifact边界移除legacy trap router和scenario入口，最终ELF门对
   `scenario/run_rotation/read_boot_mode/mode_*` symbols与VERIFY/NORMAL strings归零；默认`boot`不编译或
-  回退到该test roster。当前仍缺同源raw image builder、signed formal SoS bundle与C3 QEMU generation，
-  因此不能把“formal ELF可链接”表述成raw production boot已验证。
+  回退到该test roster。
+- **Progress（2026-08-25，protected C3 raw image builder）**：`packaging`新增
+  `build-c3-raw-image`，直接消费上述同一typed source、canonical bundle与外部Ed25519 PKCS#8 DER
+  private key；host与HiveBase共用machine-policy digest算法。builder严格对账manifest/bundle/key/
+  slot容量，生成并回读验证slot A header/payload与初始canonical control record，slot B和第二control
+  page保持invalid，全程no-clobber并在同目录durable publish。输出不含workspace topology；production
+  默认一个normal workspace的事实仍由assembler后续事务建立，不能从A/B boot slot派生。完整raw
+  image round-trip/拒绝覆盖测试已通过。当前仍缺signed formal SoS bundle producer与C3 QEMU
+  generation，因此不能把raw image可生成表述成raw production boot已验证。
 - **Progress（2026-08-24，root-plan pre-schema audit）**：持久 root 子格式落盘前发现并
   收口两个实现阻塞：BootServiceSet root 的执行主体必须是 typed
   `BootRoot(local BootGenerationId, RootRoleId)`，不能借保留 UserId；PM/MM 的初始 seal
