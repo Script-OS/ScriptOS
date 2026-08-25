@@ -15,6 +15,7 @@ use shared::boot_bundle::{
 use shared::boot_kernel::{
     kernel_bootstrap_binding_digest, KernelBootstrapPlanError, KernelBootstrapPlanView,
 };
+use shared::boot_policy::{BootServiceSetPolicyProfile, MachineHandlePublicationProfile};
 
 use shared::boot_root::{
     BootExecutionContextPlan, BootHandleSourceKind, BootRootPlanError, InitialHandleIntent,
@@ -552,6 +553,264 @@ pub trait BootRootPolicy {
     /// Generic verification proves global uniqueness and excludes PM; machine policy supplies
     /// the semantic identity of SYSTEM MM without hard-coding a role number in the kernel.
     fn allows_memory_handoff_root(&self, root_index: u32, root_role_id: u64) -> bool;
+}
+
+/// Exact D125 machine-profile adapter used by production-shaped boot semantic verification.
+///
+/// The profile is authority-free immutable input embedded by the machine-generation build. This
+/// adapter grants nothing: it only answers exact-or-reject questions before the materializer may
+/// ask lifecycle, memory or machine-facet authorities to mint runtime objects.
+#[derive(Clone, Copy, Debug)]
+pub struct ManifestBootRootPolicy<'profile> {
+    trust_policy_epoch: u64,
+    profile: BootServiceSetPolicyProfile<'profile>,
+}
+
+impl<'profile> ManifestBootRootPolicy<'profile> {
+    pub const fn new(
+        trust_policy_epoch: u64,
+        profile: BootServiceSetPolicyProfile<'profile>,
+    ) -> Option<Self> {
+        if trust_policy_epoch == 0 {
+            None
+        } else {
+            Some(Self {
+                trust_policy_epoch,
+                profile,
+            })
+        }
+    }
+
+    pub const fn profile(self) -> BootServiceSetPolicyProfile<'profile> {
+        self.profile
+    }
+
+    fn handle_policy(
+        self,
+        request: BootInitialHandleGrantRequest,
+    ) -> Option<shared::boot_policy::MachineInitialHandlePolicy> {
+        if request.trust_policy_epoch != self.trust_policy_epoch {
+            return None;
+        }
+        let root = self.profile.root(request.root_index as usize)?;
+        if root.root_role_id != request.root_role.raw()
+            || root.initial_handle_plan_digest != request.initial_handle_plan_digest
+            || root.grant_policy_revision != request.grant_policy_revision
+        {
+            return None;
+        }
+        let handle = root
+            .initial_handles
+            .get(request.handle_index as usize)
+            .copied()?;
+        (handle.handle_index == request.handle_index
+            && handle.initial_handle_plan_digest == request.initial_handle_plan_digest)
+            .then_some(handle)
+    }
+}
+
+impl BootRootPolicy for ManifestBootRootPolicy<'_> {
+    fn allows_root_set(&self, bundle: BootBundleView<'_>) -> bool {
+        if bundle.header().root_count as usize != self.profile.roots().len() {
+            return false;
+        }
+        for root_index in 0..bundle.header().root_count as usize {
+            let Ok(root) = bundle.root(root_index) else {
+                return false;
+            };
+            let Some(profile) = self.profile.root(root_index) else {
+                return false;
+            };
+            if root.root_role_id != profile.root_role_id
+                || root.is_pm_genesis() != profile.pm_genesis
+                || root.kernel_abi_revision != profile.kernel_abi_revision
+            {
+                return false;
+            }
+            let mut dependency_mask = 0u16;
+            for local in 0..root.dependency_count as usize {
+                let Ok(dependency) = bundle.dependency(root.first_dependency as usize + local)
+                else {
+                    return false;
+                };
+                let Some(bit) = 1u16.checked_shl(dependency) else {
+                    return false;
+                };
+                dependency_mask |= bit;
+            }
+            if dependency_mask != profile.direct_dependency_mask {
+                return false;
+            }
+            let Ok(image_plan_object) = bundle.object(root.root_image_plan_object as usize) else {
+                return false;
+            };
+            let Ok(context_object) = bundle.object(root.execution_context_object as usize) else {
+                return false;
+            };
+            let Ok(handle_object) = bundle.object(root.initial_handle_plan_object as usize) else {
+                return false;
+            };
+            let Ok(image_plan) = RootImagePlanView::parse(
+                match bundle.object_bytes(root.root_image_plan_object as usize) {
+                    Ok(bytes) => bytes,
+                    Err(_) => return false,
+                },
+            ) else {
+                return false;
+            };
+            let Ok(image_object) =
+                bundle.object(image_plan.header().root_image_bytes_object as usize)
+            else {
+                return false;
+            };
+            if image_plan_object.kind != BootObjectKind::RootImagePlan
+                || context_object.kind != BootObjectKind::ExecutionContext
+                || handle_object.kind != BootObjectKind::InitialHandlePlan
+                || image_object.kind != BootObjectKind::RootImageBytes
+                || image_plan_object.digest != profile.root_image_plan_digest
+                || context_object.digest != profile.execution_context_digest
+                || handle_object.digest != profile.initial_handle_plan_digest
+                || image_object.digest != profile.root_image_bytes_digest
+            {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn allows_image_plan(
+        &self,
+        root_index: u32,
+        root_role_id: u64,
+        plan: RootImagePlanHeader,
+        startup: StartupDataHeader,
+    ) -> bool {
+        self.profile
+            .root(root_index as usize)
+            .is_some_and(|profile| {
+                profile.root_role_id == root_role_id
+                    && plan.execution_class == profile.execution_class
+                    && plan.kernel_abi_revision == profile.kernel_abi_revision
+                    && plan.trap_abi_class == profile.trap_abi_class
+                    && plan.startup_abi_revision == profile.startup_abi_revision
+                    && plan.loader_policy_revision == profile.loader_policy_revision
+                    && plan.package_revision_digest == profile.package_revision_digest
+                    && startup.entry_contract == profile.entry_contract
+            })
+    }
+
+    fn allows_execution_context(
+        &self,
+        root_index: u32,
+        root_role_id: u64,
+        context: BootExecutionContextPlan,
+    ) -> bool {
+        self.profile
+            .root(root_index as usize)
+            .is_some_and(|profile| {
+                profile.root_role_id == root_role_id
+                    && context.root_role_id == profile.root_role_id
+                    && context.system_workspace_id == profile.system_workspace_id
+                    && context.workspace_generation == profile.workspace_generation
+                    && context.identity_policy_revision == profile.identity_policy_revision
+                    && context.charge_policy_revision == profile.charge_policy_revision
+                    && context.package_revision_digest == profile.package_revision_digest
+            })
+    }
+
+    fn allows_handle_plan(
+        &self,
+        root_index: u32,
+        root_role_id: u64,
+        plan: InitialHandlePlanView<'_>,
+    ) -> bool {
+        let Some(profile) = self.profile.root(root_index as usize) else {
+            return false;
+        };
+        if profile.root_role_id != root_role_id
+            || plan.header().grant_policy_revision != profile.grant_policy_revision
+            || plan.header().entry_count != profile.initial_handle_count
+        {
+            return false;
+        }
+        for handle_index in 0..plan.header().entry_count as usize {
+            let Ok(intent) = plan.intent(handle_index) else {
+                return false;
+            };
+            let Some(handle) = profile.initial_handles.get(handle_index) else {
+                return false;
+            };
+            let expected_publication = match intent.source_kind {
+                BootHandleSourceKind::EndpointProvider => 1,
+                BootHandleSourceKind::HiveBaseGateway
+                | BootHandleSourceKind::BootMonotonicClock => 2,
+                _ => 0,
+            };
+            let actual_publication = match handle.publication {
+                MachineHandlePublicationProfile::None => 0,
+                MachineHandlePublicationProfile::Endpoint(_) => 1,
+                MachineHandlePublicationProfile::MachineFacet(_) => 2,
+            };
+            if expected_publication != actual_publication {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn initial_handle_deadline_window_ticks(
+        &self,
+        request: BootInitialHandleGrantRequest,
+    ) -> Option<u64> {
+        self.handle_policy(request)
+            .map(|handle| handle.deadline_window_ticks)
+    }
+
+    fn endpoint_profile(
+        &self,
+        request: BootInitialHandleGrantRequest,
+    ) -> Option<BootEndpointPolicyProfile> {
+        match self.handle_policy(request)?.publication {
+            MachineHandlePublicationProfile::Endpoint(profile) => Some(BootEndpointPolicyProfile {
+                operation_set_id: profile.operation_set_id,
+                invocation_policy_id: profile.invocation_policy_id,
+                trampoline_id: profile.trampoline_id,
+            }),
+            _ => None,
+        }
+    }
+
+    fn machine_facet_profile(
+        &self,
+        request: BootInitialHandleGrantRequest,
+    ) -> Option<BootMachineFacetPolicyProfile> {
+        match self.handle_policy(request)?.publication {
+            MachineHandlePublicationProfile::MachineFacet(profile) => {
+                Some(BootMachineFacetPolicyProfile {
+                    operation_set_id: profile.operation_set_id,
+                    facet_policy_id: profile.facet_policy_id,
+                })
+            }
+            _ => None,
+        }
+    }
+
+    fn launch_timeout_ticks(&self, root_index: u32, root_role_id: u64) -> Option<u64> {
+        self.profile
+            .root(root_index as usize)
+            .filter(|profile| profile.root_role_id == root_role_id)
+            .map(|profile| profile.launch_timeout_ticks)
+    }
+
+    fn allows_memory_handoff_root(&self, root_index: u32, root_role_id: u64) -> bool {
+        root_index == self.profile.memory_handoff_root_index()
+            && self
+                .profile
+                .root(root_index as usize)
+                .is_some_and(|profile| {
+                    profile.root_role_id == root_role_id && profile.memory_handoff_recipient
+                })
+    }
 }
 
 impl<'a> AuthenticatedBootBundle<'a> {
@@ -1305,6 +1564,10 @@ mod tests {
         KERNEL_BOOTSTRAP_PLAN_MAGIC, KERNEL_BOOTSTRAP_PLAN_VERSION, KERNEL_PAGE_BYTES,
         SCRIPTOS_KERNEL_IMAGE_ABI_REVISION,
     };
+    use shared::boot_policy::{
+        BootServiceSetPolicyProfile, MachineBootRootProfile, MachineEndpointPolicyProfile,
+        MachineFacetPolicyProfile, MachineHandlePublicationProfile, MachineInitialHandlePolicy,
+    };
     use shared::boot_private_handoff::BootInventoryBindingFacts;
     use shared::boot_root::{
         BOOT_EXECUTION_CONTEXT_BYTES, BOOT_EXECUTION_CONTEXT_FLAG_SYSTEM_ROOT,
@@ -1912,6 +2175,155 @@ mod tests {
     fn receipt(bytes: &[u8]) -> BootBundleAuthenticityReceipt {
         BootBundleAuthenticityReceipt::new(1, 2, 3, 9, bytes.len() as u64, bundle_digest(bytes))
             .unwrap()
+    }
+
+    #[test]
+    fn manifest_policy_adapter_accepts_only_the_exact_compiled_root_profile() {
+        let bytes = semantic_bundle(true, true, 0x11, [0xA5; 32]);
+        let view = BootBundleView::parse(&bytes).unwrap();
+        let root0_handle_digest = view.object(2).unwrap().digest;
+        let root1_handle_digest = view.object(6).unwrap().digest;
+        let endpoint = MachineHandlePublicationProfile::Endpoint(MachineEndpointPolicyProfile {
+            operation_set_id: TEST_ENDPOINT_PROFILE.operation_set_id,
+            invocation_policy_id: TEST_ENDPOINT_PROFILE.invocation_policy_id,
+            trampoline_id: TEST_ENDPOINT_PROFILE.trampoline_id,
+        });
+        let machine = MachineHandlePublicationProfile::MachineFacet(MachineFacetPolicyProfile {
+            operation_set_id: TEST_MACHINE_FACET_PROFILE.operation_set_id,
+            facet_policy_id: TEST_MACHINE_FACET_PROFILE.facet_policy_id,
+        });
+        let root0_handles = [
+            MachineInitialHandlePolicy {
+                initial_handle_plan_digest: root0_handle_digest,
+                handle_index: 0,
+                deadline_window_ticks: 250,
+                publication: MachineHandlePublicationProfile::None,
+            },
+            MachineInitialHandlePolicy {
+                initial_handle_plan_digest: root0_handle_digest,
+                handle_index: 1,
+                deadline_window_ticks: 250,
+                publication: MachineHandlePublicationProfile::None,
+            },
+            MachineInitialHandlePolicy {
+                initial_handle_plan_digest: root0_handle_digest,
+                handle_index: 2,
+                deadline_window_ticks: 250,
+                publication: endpoint,
+            },
+            MachineInitialHandlePolicy {
+                initial_handle_plan_digest: root0_handle_digest,
+                handle_index: 3,
+                deadline_window_ticks: 250,
+                publication: machine,
+            },
+            MachineInitialHandlePolicy {
+                initial_handle_plan_digest: root0_handle_digest,
+                handle_index: 4,
+                deadline_window_ticks: 250,
+                publication: machine,
+            },
+        ];
+        let root1_handles = [
+            MachineInitialHandlePolicy {
+                initial_handle_plan_digest: root1_handle_digest,
+                handle_index: 0,
+                deadline_window_ticks: 250,
+                publication: MachineHandlePublicationProfile::None,
+            },
+            MachineInitialHandlePolicy {
+                initial_handle_plan_digest: root1_handle_digest,
+                handle_index: 1,
+                deadline_window_ticks: 250,
+                publication: MachineHandlePublicationProfile::None,
+            },
+            MachineInitialHandlePolicy {
+                initial_handle_plan_digest: root1_handle_digest,
+                handle_index: 2,
+                deadline_window_ticks: 250,
+                publication: MachineHandlePublicationProfile::None,
+            },
+        ];
+        let roots = [
+            MachineBootRootProfile {
+                root_role_id: 0x10,
+                direct_dependency_mask: 0,
+                pm_genesis: true,
+                memory_handoff_recipient: false,
+                root_image_plan_digest: view.object(0).unwrap().digest,
+                execution_context_digest: view.object(1).unwrap().digest,
+                initial_handle_plan_digest: root0_handle_digest,
+                root_image_bytes_digest: view.object(3).unwrap().digest,
+                package_revision_digest: [0xA5; 32],
+                entry_contract: EntryContractId::new([0xCC; 16]).unwrap(),
+                execution_class: ExecutionClass::NativeRv64Integer,
+                kernel_abi_revision: KERNEL_ABI_REVISION,
+                trap_abi_class: TrapAbiClass::ScriptOsNative,
+                startup_abi_revision: ROOT_STARTUP_ABI_REVISION,
+                loader_policy_revision: ROOT_LOADER_POLICY_REVISION,
+                system_workspace_id: 7,
+                workspace_generation: 1,
+                identity_policy_revision: 1,
+                charge_policy_revision: 1,
+                grant_policy_revision: 1,
+                initial_handle_count: root0_handles.len() as u32,
+                launch_timeout_ticks: 100,
+                initial_handles: &root0_handles,
+            },
+            MachineBootRootProfile {
+                root_role_id: 0x11,
+                direct_dependency_mask: 1,
+                pm_genesis: false,
+                memory_handoff_recipient: true,
+                root_image_plan_digest: view.object(4).unwrap().digest,
+                execution_context_digest: view.object(5).unwrap().digest,
+                initial_handle_plan_digest: root1_handle_digest,
+                root_image_bytes_digest: view.object(7).unwrap().digest,
+                package_revision_digest: [0xA5; 32],
+                entry_contract: EntryContractId::new([0xDD; 16]).unwrap(),
+                execution_class: ExecutionClass::NativeRv64Integer,
+                kernel_abi_revision: KERNEL_ABI_REVISION,
+                trap_abi_class: TrapAbiClass::ScriptOsNative,
+                startup_abi_revision: ROOT_STARTUP_ABI_REVISION,
+                loader_policy_revision: ROOT_LOADER_POLICY_REVISION,
+                system_workspace_id: 7,
+                workspace_generation: 1,
+                identity_policy_revision: 1,
+                charge_policy_revision: 1,
+                grant_policy_revision: 1,
+                initial_handle_count: root1_handles.len() as u32,
+                launch_timeout_ticks: 100,
+                initial_handles: &root1_handles,
+            },
+        ];
+        let profile = BootServiceSetPolicyProfile::new(&roots).unwrap();
+        let policy = ManifestBootRootPolicy::new(3, profile).unwrap();
+        let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
+        assert!(verify_boot_root_plans(authenticated, &policy).is_ok());
+
+        let mut wrong_roots = roots;
+        wrong_roots[1].root_image_bytes_digest[0] ^= 1;
+        let wrong =
+            ManifestBootRootPolicy::new(3, BootServiceSetPolicyProfile::new(&wrong_roots).unwrap())
+                .unwrap();
+        assert_eq!(
+            verify_boot_root_plans(authenticated, &wrong).unwrap_err(),
+            BootGenerationVerificationError::RootSetPolicyDenied
+        );
+
+        let mut wrong_root0_handles = root0_handles;
+        wrong_root0_handles[2].publication = MachineHandlePublicationProfile::None;
+        let mut wrong_handle_roots = roots;
+        wrong_handle_roots[0].initial_handles = &wrong_root0_handles;
+        let wrong_handle_policy = ManifestBootRootPolicy::new(
+            3,
+            BootServiceSetPolicyProfile::new(&wrong_handle_roots).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            verify_boot_root_plans(authenticated, &wrong_handle_policy).unwrap_err(),
+            BootGenerationVerificationError::HandlePlanPolicyDenied { root_index: 0 }
+        );
     }
 
     fn source_lease(bytes: &[u8]) -> BootBundleSourceLeaseReceipt {

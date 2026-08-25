@@ -168,3 +168,45 @@ enrollment/rotation另在operation层等待`CryptoReady`，不能把两种状态
 不得以可选空记录或disabled root塞进C3表。SYSTEM boot workspace仍是machine-local slot 0且不计作
 normal workspace；bootstrap assembler在后续事务中默认只建立一个normal workspace。A/B workspace
 只由专门测试装配图创建，与本表和A/B protected boot slot均无关。
+
+## BootServiceSet policy profile 与 SoS exact adapter（2026-08-27）
+
+`shared::boot_policy::BootServiceSetPolicyProfile` 是 D125 manifest compiler 输出中的无权威、
+只读 typed profile。它不是 capability、签名载荷、运行时 receipt 或 VU 配置。其构造门必须一次性
+拒绝空 root 集、超容量、重复 role、非拓扑顺序的 dependency bit、缺失/重复 PM genesis、缺失/重复
+MM handoff recipient、PM 与 MM 为同一 root、零 digest/revision/window，以及非 dense 的初始句柄
+policy 表。canonical root index 本身就是 profile 身份的一部分；不得在启动时按名称、磁盘顺序或
+服务发现重新排序。
+
+每个 root profile 精确绑定：
+
+- `RootRoleId`、direct dependency mask、PM/MM 分型；
+- `RootImagePlan`、`ExecutionContext`、`InitialHandlePlan`、`RootImageBytes` 四个 object digest，
+  package revision digest 与 `EntryContractId`；
+- execution/trap/startup/kernel/loader ABI revision，以及 SYSTEM workspace generation、identity、
+  charge、grant policy revision；
+- 有界 launch timeout；
+- 按 canonical handle record index 排列的 initial-grant deadline，以及只有机器才能决定的 endpoint
+  或 machine-facet publication profile。
+
+initial-handle policy 的 key 是 exact `(InitialHandlePlanDigest, record index)`，而不是 target slot、
+resource key 或裸句柄值。完整 `InitialHandleIntent` 仍只存在于已认证、canonical bundle bytes 中，
+由共享 decoder 和 SoS semantic verifier检查；machine profile不复制它。adapter必须额外核对 publication
+shape：只有 `EndpointProvider` 可以持有 endpoint profile，只有 `HiveBaseGateway` 和
+`BootMonotonicClock` 可以持有 machine-facet profile，其余 source kind 必须为 `None`。因此机器侧
+策略不能被错挂到一个语法有效但语义无关的 handle record。
+
+`ManifestBootRootPolicy` 是 formal SoS 的 exact-or-reject adapter。它只回答“这份已经通过签名和
+canonical decoder的声明是否等于本 generation 的编译期允许事实”，不 mint handle、endpoint、
+facet、deadline authority、LaunchAuthority 或 StartPermit。它逐项核对 root order/DAG、四类 object
+kind与digest、package/EntryContract/ABI、ExecutionContext、handle count/revision/publication shape，
+并仅为 exact `(trust policy epoch, role, plan digest, grant revision, record index)` 返回 deadline或
+publication参数。任何部分匹配都不得降级成默认策略。
+
+profile canonical digest 使用独立域 `ScriptOS BootServiceSetPolicy v1\0`，按 root index 和 handle
+record index编码上述全部字段。它最终必须作为同一 `MachineGenerationManifest` 的组成部分进入
+machine-policy digest。目前仓库尚无十个真实 C3 SYSTEM service artifacts，所以
+`machines/qemu-virt-m1-c3.rs` 暂不填写 root object/package digest，也不把测试 Native probe复制成
+十个占位 root。现阶段完成的是可独立验证的 typed profile机制和formal SoS adapter；待真实 root
+artifacts形成后，必须在一个原子切片中把 exact profile并入唯一 machine manifest、更新 machine-policy
+digest、formal kernel、bundle producer与raw image，再宣称 D125 root policy production wiring完成。

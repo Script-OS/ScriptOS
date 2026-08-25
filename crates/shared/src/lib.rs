@@ -17,6 +17,7 @@
 pub mod boot_bundle;
 pub mod boot_control;
 pub mod boot_kernel;
+pub mod boot_policy;
 pub mod boot_private_handoff;
 pub mod boot_root;
 pub mod boot_slot;

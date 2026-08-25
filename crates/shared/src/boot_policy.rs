@@ -1,0 +1,368 @@
+//! Authority-free D125 BootServiceSet machine-policy profile.
+//!
+//! These values are compile-time allowlist facts, not signed bundle claims, capabilities or
+//! runtime receipts. A target authority may use a validated profile to decide whether canonical
+//! root bytes match one machine generation; validation alone grants no launch or resource access.
+
+use crate::{
+    boot_bundle::MAX_BOOT_ROOTS,
+    boot_root::MAX_INITIAL_HANDLE_ENTRIES,
+    kernel_abi::{ExecutionClass, TrapAbiClass},
+    startup_abi::EntryContractId,
+};
+
+#[cfg(feature = "boot-handoff")]
+pub const BOOT_SERVICE_SET_POLICY_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootServiceSetPolicy v1\0";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MachineEndpointPolicyProfile {
+    pub operation_set_id: u64,
+    pub invocation_policy_id: u64,
+    pub trampoline_id: u64,
+}
+
+impl MachineEndpointPolicyProfile {
+    pub const fn is_well_formed(self) -> bool {
+        self.operation_set_id != 0 && self.invocation_policy_id != 0 && self.trampoline_id != 0
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MachineFacetPolicyProfile {
+    pub operation_set_id: u64,
+    pub facet_policy_id: u64,
+}
+
+impl MachineFacetPolicyProfile {
+    pub const fn is_well_formed(self) -> bool {
+        self.operation_set_id != 0 && self.facet_policy_id != 0
+    }
+}
+
+/// Non-disk publication behavior attached to one exact `(InitialHandlePlanDigest, index)`.
+///
+/// The complete signed [`crate::boot_root::InitialHandleIntent`] is deliberately not duplicated
+/// here. The semantic verifier still parses and validates it from authenticated bytes, then uses
+/// this profile only for the machine-owned behavior that cannot come from disk.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MachineHandlePublicationProfile {
+    None,
+    Endpoint(MachineEndpointPolicyProfile),
+    MachineFacet(MachineFacetPolicyProfile),
+}
+
+impl MachineHandlePublicationProfile {
+    const fn is_well_formed(self) -> bool {
+        match self {
+            Self::None => true,
+            Self::Endpoint(profile) => profile.is_well_formed(),
+            Self::MachineFacet(profile) => profile.is_well_formed(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MachineInitialHandlePolicy {
+    pub initial_handle_plan_digest: [u8; 32],
+    pub handle_index: u32,
+    pub deadline_window_ticks: u64,
+    pub publication: MachineHandlePublicationProfile,
+}
+
+impl MachineInitialHandlePolicy {
+    const fn is_well_formed(self) -> bool {
+        !digest_is_zero(&self.initial_handle_plan_digest)
+            && self.handle_index < MAX_INITIAL_HANDLE_ENTRIES as u32
+            && self.deadline_window_ticks != 0
+            && self.publication.is_well_formed()
+    }
+}
+
+/// Exact machine allowlist facts for one root at its canonical root-table index.
+#[derive(Clone, Copy, Debug)]
+pub struct MachineBootRootProfile<'handles> {
+    pub root_role_id: u64,
+    pub direct_dependency_mask: u16,
+    pub pm_genesis: bool,
+    pub memory_handoff_recipient: bool,
+    pub root_image_plan_digest: [u8; 32],
+    pub execution_context_digest: [u8; 32],
+    pub initial_handle_plan_digest: [u8; 32],
+    pub root_image_bytes_digest: [u8; 32],
+    pub package_revision_digest: [u8; 32],
+    pub entry_contract: EntryContractId,
+    pub execution_class: ExecutionClass,
+    pub kernel_abi_revision: u32,
+    pub trap_abi_class: TrapAbiClass,
+    pub startup_abi_revision: u16,
+    pub loader_policy_revision: u32,
+    pub system_workspace_id: u64,
+    pub workspace_generation: u32,
+    pub identity_policy_revision: u32,
+    pub charge_policy_revision: u32,
+    pub grant_policy_revision: u32,
+    pub initial_handle_count: u32,
+    pub launch_timeout_ticks: u64,
+    pub initial_handles: &'handles [MachineInitialHandlePolicy],
+}
+
+impl MachineBootRootProfile<'_> {
+    fn is_well_formed(self) -> bool {
+        if self.root_role_id == 0
+            || digest_is_zero(&self.root_image_plan_digest)
+            || digest_is_zero(&self.execution_context_digest)
+            || digest_is_zero(&self.initial_handle_plan_digest)
+            || digest_is_zero(&self.root_image_bytes_digest)
+            || digest_is_zero(&self.package_revision_digest)
+            || self.execution_class != ExecutionClass::NativeRv64Integer
+            || self.kernel_abi_revision == 0
+            || self.startup_abi_revision == 0
+            || self.loader_policy_revision == 0
+            || self.system_workspace_id == 0
+            || self.workspace_generation == 0
+            || self.identity_policy_revision == 0
+            || self.charge_policy_revision == 0
+            || self.grant_policy_revision == 0
+            || self.initial_handle_count as usize != self.initial_handles.len()
+            || self.initial_handles.len() > MAX_INITIAL_HANDLE_ENTRIES
+            || self.launch_timeout_ticks == 0
+        {
+            return false;
+        }
+        for (index, handle) in self.initial_handles.iter().copied().enumerate() {
+            if !handle.is_well_formed()
+                || handle.handle_index != index as u32
+                || !digest_equal(
+                    &handle.initial_handle_plan_digest,
+                    &self.initial_handle_plan_digest,
+                )
+            {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+/// Validated canonical root order and exact machine-policy allowlist for one generation.
+#[derive(Clone, Copy, Debug)]
+pub struct BootServiceSetPolicyProfile<'profile> {
+    roots: &'profile [MachineBootRootProfile<'profile>],
+    pm_root_index: u32,
+    memory_handoff_root_index: u32,
+}
+
+impl<'profile> BootServiceSetPolicyProfile<'profile> {
+    pub fn new(roots: &'profile [MachineBootRootProfile<'profile>]) -> Option<Self> {
+        if roots.is_empty() || roots.len() > MAX_BOOT_ROOTS {
+            return None;
+        }
+        let mut pm_root_index = None;
+        let mut memory_handoff_root_index = None;
+        for (index, root) in roots.iter().copied().enumerate() {
+            let allowed_dependency_bits = if index == 0 { 0 } else { (1u16 << index) - 1 };
+            if !root.is_well_formed()
+                || root.direct_dependency_mask & !allowed_dependency_bits != 0
+                || roots[..index]
+                    .iter()
+                    .any(|previous| previous.root_role_id == root.root_role_id)
+            {
+                return None;
+            }
+            if root.pm_genesis {
+                if index != 0 || pm_root_index.replace(index as u32).is_some() {
+                    return None;
+                }
+            }
+            if root.memory_handoff_recipient
+                && memory_handoff_root_index.replace(index as u32).is_some()
+            {
+                return None;
+            }
+        }
+        let pm_root_index = pm_root_index?;
+        let memory_handoff_root_index = memory_handoff_root_index?;
+        if pm_root_index == memory_handoff_root_index {
+            return None;
+        }
+        Some(Self {
+            roots,
+            pm_root_index,
+            memory_handoff_root_index,
+        })
+    }
+
+    pub const fn roots(self) -> &'profile [MachineBootRootProfile<'profile>] {
+        self.roots
+    }
+
+    pub fn root(self, index: usize) -> Option<MachineBootRootProfile<'profile>> {
+        self.roots.get(index).copied()
+    }
+
+    pub const fn pm_root_index(self) -> u32 {
+        self.pm_root_index
+    }
+
+    pub const fn memory_handoff_root_index(self) -> u32 {
+        self.memory_handoff_root_index
+    }
+
+    #[cfg(feature = "boot-handoff")]
+    pub fn policy_digest(self) -> [u8; 32] {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(BOOT_SERVICE_SET_POLICY_DIGEST_DOMAIN);
+        hasher.update(&(self.roots.len() as u32).to_le_bytes());
+        for (root_index, root) in self.roots.iter().copied().enumerate() {
+            hasher.update(&(root_index as u32).to_le_bytes());
+            hasher.update(&root.root_role_id.to_le_bytes());
+            hasher.update(&root.direct_dependency_mask.to_le_bytes());
+            hasher.update(&[root.pm_genesis as u8, root.memory_handoff_recipient as u8]);
+            hasher.update(&root.root_image_plan_digest);
+            hasher.update(&root.execution_context_digest);
+            hasher.update(&root.initial_handle_plan_digest);
+            hasher.update(&root.root_image_bytes_digest);
+            hasher.update(&root.package_revision_digest);
+            hasher.update(&root.entry_contract.bytes());
+            hasher.update(&(root.execution_class as u32).to_le_bytes());
+            hasher.update(&root.kernel_abi_revision.to_le_bytes());
+            hasher.update(&(root.trap_abi_class as u16).to_le_bytes());
+            hasher.update(&root.startup_abi_revision.to_le_bytes());
+            hasher.update(&root.loader_policy_revision.to_le_bytes());
+            hasher.update(&root.system_workspace_id.to_le_bytes());
+            hasher.update(&root.workspace_generation.to_le_bytes());
+            hasher.update(&root.identity_policy_revision.to_le_bytes());
+            hasher.update(&root.charge_policy_revision.to_le_bytes());
+            hasher.update(&root.grant_policy_revision.to_le_bytes());
+            hasher.update(&root.initial_handle_count.to_le_bytes());
+            hasher.update(&root.launch_timeout_ticks.to_le_bytes());
+            for handle in root.initial_handles {
+                hasher.update(&handle.initial_handle_plan_digest);
+                hasher.update(&handle.handle_index.to_le_bytes());
+                hasher.update(&handle.deadline_window_ticks.to_le_bytes());
+                match handle.publication {
+                    MachineHandlePublicationProfile::None => {
+                        hasher.update(&[0]);
+                    }
+                    MachineHandlePublicationProfile::Endpoint(profile) => {
+                        hasher.update(&[1]);
+                        hasher.update(&profile.operation_set_id.to_le_bytes());
+                        hasher.update(&profile.invocation_policy_id.to_le_bytes());
+                        hasher.update(&profile.trampoline_id.to_le_bytes());
+                    }
+                    MachineHandlePublicationProfile::MachineFacet(profile) => {
+                        hasher.update(&[2]);
+                        hasher.update(&profile.operation_set_id.to_le_bytes());
+                        hasher.update(&profile.facet_policy_id.to_le_bytes());
+                    }
+                }
+            }
+        }
+        *hasher.finalize().as_bytes()
+    }
+}
+
+const fn digest_is_zero(digest: &[u8; 32]) -> bool {
+    let mut index = 0;
+    while index < digest.len() {
+        if digest[index] != 0 {
+            return false;
+        }
+        index += 1;
+    }
+    true
+}
+
+const fn digest_equal(left: &[u8; 32], right: &[u8; 32]) -> bool {
+    let mut index = 0;
+    while index < left.len() {
+        if left[index] != right[index] {
+            return false;
+        }
+        index += 1;
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+
+    use super::*;
+
+    const ENTRY: EntryContractId = EntryContractId::new([0xC3; 16]).unwrap();
+    const HANDLES: [MachineInitialHandlePolicy; 1] = [MachineInitialHandlePolicy {
+        initial_handle_plan_digest: [3; 32],
+        handle_index: 0,
+        deadline_window_ticks: 10,
+        publication: MachineHandlePublicationProfile::None,
+    }];
+
+    fn root(role: u64, dependency: u16, pm: bool, mm: bool) -> MachineBootRootProfile<'static> {
+        MachineBootRootProfile {
+            root_role_id: role,
+            direct_dependency_mask: dependency,
+            pm_genesis: pm,
+            memory_handoff_recipient: mm,
+            root_image_plan_digest: [1; 32],
+            execution_context_digest: [2; 32],
+            initial_handle_plan_digest: [3; 32],
+            root_image_bytes_digest: [4; 32],
+            package_revision_digest: [5; 32],
+            entry_contract: ENTRY,
+            execution_class: ExecutionClass::NativeRv64Integer,
+            kernel_abi_revision: 2,
+            trap_abi_class: TrapAbiClass::ScriptOsNative,
+            startup_abi_revision: 1,
+            loader_policy_revision: 1,
+            system_workspace_id: 1,
+            workspace_generation: 1,
+            identity_policy_revision: 1,
+            charge_policy_revision: 1,
+            grant_policy_revision: 1,
+            initial_handle_count: 1,
+            launch_timeout_ticks: 100,
+            initial_handles: &HANDLES,
+        }
+    }
+
+    #[test]
+    fn canonical_topological_profile_is_exact_and_digest_bound() {
+        let roots = [root(1, 0, true, false), root(2, 1, false, true)];
+        let profile = BootServiceSetPolicyProfile::new(&roots).unwrap();
+        assert_eq!(profile.pm_root_index(), 0);
+        assert_eq!(profile.memory_handoff_root_index(), 1);
+        #[cfg(feature = "boot-handoff")]
+        {
+            assert_ne!(profile.policy_digest(), [0; 32]);
+
+            let mut changed = roots;
+            changed[1].launch_timeout_ticks += 1;
+            assert_ne!(
+                BootServiceSetPolicyProfile::new(&changed)
+                    .unwrap()
+                    .policy_digest(),
+                profile.policy_digest()
+            );
+        }
+    }
+
+    #[test]
+    fn duplicate_roles_forward_edges_and_ambiguous_roots_fail_closed() {
+        assert!(BootServiceSetPolicyProfile::new(&[
+            root(1, 0, true, false),
+            root(1, 1, false, true),
+        ])
+        .is_none());
+        assert!(BootServiceSetPolicyProfile::new(&[
+            root(1, 0, true, false),
+            root(2, 2, false, true),
+        ])
+        .is_none());
+        assert!(BootServiceSetPolicyProfile::new(&[
+            root(1, 0, true, true),
+            root(2, 1, false, false),
+        ])
+        .is_none());
+    }
+}

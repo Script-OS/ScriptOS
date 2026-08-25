@@ -1378,6 +1378,16 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   以普通 test PackageRevision `scriptos-native-contract-probe` 验证 Rust custom target产出zero-based、
   relocation-free、无INTERP/W+X的ET_DYN，并实际通过root artifact builder。probe不进入C3 root roster，
   也不冒充PM/MM等SYSTEM服务；真实root artifacts与manifest-backed policy仍是后续闭包。
+- **Progress（2026-08-27，manifest-backed BootServiceSet policy mechanism）**：新增无权威
+  `BootServiceSetPolicyProfile`，在构造时固定canonical root order/role/direct dependency、唯一PM/MM、
+  四类object/package digest、EntryContract/ABI/SYSTEM context revisions、launch window及按exact
+  `(InitialHandlePlanDigest, record index)`排列的deadline/publication profile。formal SoS的
+  `ManifestBootRootPolicy`逐项exact-or-reject，并额外约束只有EndpointProvider可取得endpoint profile、
+  只有HiveBaseGateway/BootMonotonicClock可取得machine-facet profile；完整signed intent仍只由canonical
+  plan decoder验证，不在manifest复制。profile已有独立v1 canonical digest，但尚未并入当前C3
+  `MachineGenerationManifest`：十个真实SYSTEM service artifacts未形成前，拒绝用Native probe或虚构
+  digest填充machine source。剩余闭包是`real root artifacts -> exact profile -> machine-policy digest/
+  formal kernel -> signed bundle/raw image`的原子组合。
 - **Progress（2026-08-24，generation ledger mechanism）**：新增 typed
   `BootBundleSourceLeaseReceipt` 与单 generation `BootGenerationLedger`。materialization source
   已改为 non-Clone owned borrow，authenticity/source receipt 必须 exact attempt/slot/length/digest

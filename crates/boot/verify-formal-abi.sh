@@ -299,6 +299,7 @@ rustfmt --edition 2021 --check \
     crates/hivebase/src/boot_private_handoff.rs \
     crates/hivebase/src/boot_store.rs \
     crates/layout-core/src/lib.rs \
+    crates/shared/src/boot_policy.rs \
     crates/shared/src/boot_root.rs \
     crates/shared/src/startup_abi.rs \
     crates/shared/src/kernel_abi.rs \

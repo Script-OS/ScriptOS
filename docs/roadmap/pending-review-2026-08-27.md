@@ -130,3 +130,17 @@ SoS kernel与Native VU共享OS/ISA/codegen target，只由linker、entry和offli
 RV64 ET_DYN，并实际通过canonical root artifact builder。它明确不得进入C3 machine root roster，
 不得一份空壳复制十次冒充PM/MM/driver/store等服务。十个root的object/package digest只有在对应真实
 service artifact形成后才能写入manifest-backed BootRootPolicy。
+
+## 11. BootServiceSet profile 先独立闭合，不填占位 root
+
+直接定稿：在十个C3 SYSTEM service artifact尚未形成时，不把普通Native ABI probe重复包装成PM/MM/
+driver/store服务，也不为`machines/qemu-virt-m1-c3.rs`伪造root object/package digest。先落地独立的
+无权威`BootServiceSetPolicyProfile`及formal SoS exact adapter；它完整验证canonical root/DAG、唯一
+PM/MM、四类object digest、EntryContract/ABI/SYSTEM context和每条initial handle的deadline/
+publication policy。
+
+为避免manifest与signed plan保存两份可能漂移的完整intent，机器profile只以exact
+`InitialHandlePlanDigest + record index`保存机器侧附加策略；verifier仍从认证bytes解析完整intent，
+并拒绝publication shape错配。独立profile digest现在可测，但在真实root artifacts出现前不并入当前
+machine-policy digest；否则同一D125 manifest会同时声称存在并不存在的root事实。最终并入必须与
+machine manifest、formal kernel、bundle producer和raw image一起原子完成，不保留无root/有root双轨。
