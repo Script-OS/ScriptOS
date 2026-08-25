@@ -361,6 +361,42 @@ impl<
         }
     }
 
+    /// Narrow read-only view used by whole-authority lifecycle composites. Callers must finish
+    /// every fallible WaitCore preflight before borrowing the IPC object router for commit.
+    pub(crate) const fn wait_core(&self) -> &WaitCore<THREADS, SOURCES, REGISTRATIONS> {
+        self.waits
+    }
+
+    /// Infallible WaitCore commit half for a previously prepared whole-authority transaction.
+    pub(crate) fn wait_core_mut(&mut self) -> &mut WaitCore<THREADS, SOURCES, REGISTRATIONS> {
+        self.waits
+    }
+
+    /// Borrow the existing IPC+external object composite for a short kernel-local commit gate.
+    /// The returned router contains no new authority and cannot outlive this IPC borrow.
+    pub(crate) fn object_router<'b, O: ObjectAccess>(
+        &'b mut self,
+        external: &'b mut O,
+    ) -> IpcObjectRouter<
+        'b,
+        O,
+        ENDPOINTS,
+        QUEUE,
+        INVOCATIONS,
+        REPLIES,
+        THREADS,
+        SOURCES,
+        REGISTRATIONS,
+    > {
+        IpcObjectRouter {
+            endpoints: self.endpoints,
+            invocations: self.invocations,
+            replies: self.replies,
+            waits: self.waits,
+            external,
+        }
+    }
+
     pub fn publish_endpoint<I: CallerIdentityAccess, const PERMITS: usize>(
         &mut self,
         permits: &mut PublicationPermitArena<PERMITS>,
@@ -1994,7 +2030,7 @@ impl<O: ObjectAccess, const ENDPOINTS: usize, const QUEUE: usize, const INVOCATI
 /// IPC arenas 与其余 kernel object authority 的临时联合 facet。它只在
 /// `IpcAuthority` gate 已独占时构造；未知 kind 交给 production composite router，
 /// 不把 File/Buffer/device 等对象塞进 IPC arena。
-struct IpcObjectRouter<
+pub(crate) struct IpcObjectRouter<
     'a,
     O,
     const ENDPOINTS: usize,

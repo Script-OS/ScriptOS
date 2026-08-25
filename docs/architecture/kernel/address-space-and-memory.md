@@ -276,4 +276,12 @@ scrub失败时已经detached的页绝不能重新attach，尚未处理的页也�
 mapping和memory object shadow清空只说明`MmReadyFailureMemoryReclaimed`，空页表root、ASID和AddressSpace
 generation仍属于D90，必须等typed AddressSpace receipt后才可复用。
 
+这里的“typed AddressSpace receipt”不是允许PM调用`record_reclaim_receipt(AddressSpace)`代签。失败
+BootGeneration采用唯一same-gate finalizer：它在effect-free阶段证明`TerminalRollback`的mapping、
+reservation、PTE、resident/device attachment全空，并预检页表根与ASID/TLB回收；commit才紧邻真实
+页表根/ASID释放写入D90 AddressSpace completion bit。HandleTable completion同理，只能在同一commit中
+紧邻exact table close写入。随后Process/Thread/publication和root LaunchAuthority一并终结；任一可失败
+检查都必须发生在首次mutation之前。全代按root index逆序推进，已完成root只形成ledger identity与
+`CompletionRecord`可重证的连续suffix，不允许caller自报或通过稀疏bitmap跳过中间root。
+
 **明确拒绝**：影子页表；把 MM 策略搬进内核；把 G 阶段建表搬进 guest；Linux buddy/slab/VMA；把 G-stage fault 当普通进程 page-in；因一个获授权的 4KiB sealed page 就给 workspace 暴露包含其他安全域数据的整块 2MiB leaf；PT-1 就改 `-device loader` 地址。

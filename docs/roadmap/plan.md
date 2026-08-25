@@ -1563,6 +1563,18 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   非authority的`MemoryReclaimed`进度，不产生`BootGenerationRollbackReceipt`。下一步依次关闭initial
   HandleTable（含Failed handoff observation）、回收空TerminalRollback AddressSpace/ASID、finalize Process/
   Thread并关闭LaunchAuthority，最后才Retired并形成整代cleanup digest。
+- **Progress（2026-08-27，failed generation root D90 finalize）**：已从`MemoryReclaimed`接通
+  `MmReadyFailureRootsFinalizing -> MmReadyFailureRootsFinalized`。materializer按canonical root index逆序
+  处理并保留completed suffix；每次重入先以ledger resident root identity、exact TerminationFact、
+  lifecycle CompletionRecord与`Reclaimed` AddressSpace重证既有suffix。当前root在任何mutation前联合
+  预检WaitCore、无staging HandleTable、空TerminalRollback layout/ASID/TLB/resident、固定IPC/device
+  obligation和exact idle LaunchAuthority；不可失败commit才解绑wait、关闭table、回收AS/Thread/Process
+  publication、回收permit budget并撤销authority。generic `ReclaimDomain`不参与该路径。MM table的唯一
+  Failed handoff observation由handoff authority release hook铸造专用receipt并由materializer保存；receipt
+  不授权registry/source。对抗fixture故意删除MM wait binding，证明service suffix已完成而MM effect-free
+  失败后可恢复binding继续，最终三root Completed、三AddressSpace Reclaimed、handoff Failed->Vacant，
+  完成态重试零重复释放。下一步只剩整代final audit、shadow journal擦除、failed-generation cleanup
+  receipt与materializer Retired；在此之前production ReadyFailed router继续fail closed。
 - **Progress（2026-08-27，post-materializer launch identity correction）**：root resident receipt
   新增显式 LaunchOperationId，并与原有 exact LaunchAuthority 一起进入 root-set digest；ledger
   root-start plan携带二者，lifecycle要求当前 permit slot authority/operation全等，StartFact launch

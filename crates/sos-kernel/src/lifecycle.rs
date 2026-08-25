@@ -1454,6 +1454,20 @@ pub(crate) struct PreparedBootTerminalLayoutRollback {
     seal_digest: [u8; 32],
 }
 
+/// All fallible D90 checks for one failed-generation BootRoot. Commit may mark the exact
+/// HandleTable/AddressSpace obligations complete only because it closes both resources in the
+/// same lifecycle gate; this token is not a caller-supplied reclaim receipt.
+#[must_use = "a prepared terminal BootRoot finalize must commit in the same lifecycle gate"]
+pub(crate) struct PreparedBootTerminalFinalize {
+    process: ObjectRef,
+    exit: ExitOperationId,
+    address_space: AddressSpaceId,
+    authority: ObjectRef,
+    authority_slot: usize,
+    boot_generation: BootGenerationId,
+    role: RootRoleId,
+}
+
 /// Boot generation 对一个 root 的真实 lifecycle 容量预留。
 ///
 /// token 只保存 move-only witness；Process/Thread/StartPermit/LaunchAuthority 与 production
@@ -5224,6 +5238,183 @@ impl<
             }
             _ => Err(KernelStatus::StalePermit),
         }
+    }
+
+    /// Effect-free preflight for one failed-generation root after dense memory rollback. The
+    /// current HandleTable remains live until commit, but it must have no unpublished staging;
+    /// provider/device receipts and the empty teardown-only AddressSpace are verified before any
+    /// Process, WaitCore, handle or ASID mutation.
+    pub(crate) fn prepare_boot_terminal_finalize<
+        R: ResidentPageLifecycle,
+        const WT: usize,
+        const WS: usize,
+        const WR: usize,
+    >(
+        &self,
+        draft: &BootRootLaunchDraft,
+        exit: ExitOperationId,
+        expected_seal_digest: [u8; 32],
+        waits: &WaitCore<WT, WS, WR>,
+        resident_lifecycle: &R,
+    ) -> Result<PreparedBootTerminalFinalize, KernelStatus> {
+        let process_slot = self.locate_process(draft.process)?;
+        let record = match self.processes[process_slot] {
+            ProcessSlot::ExitPending { exit: record, .. }
+            | ProcessSlot::Reclaiming { exit: record, .. }
+                if record.operation == exit =>
+            {
+                record
+            }
+            ProcessSlot::ExitPending { .. } | ProcessSlot::Reclaiming { .. } => {
+                return Err(KernelStatus::AlreadyCompleted)
+            }
+            _ => return Err(KernelStatus::StalePermit),
+        };
+        if record.termination.process != draft.process
+            || record.termination.exit != exit
+            || record.termination.lifecycle_epoch != draft.lifecycle_epoch
+            || record.termination.address_space != Some(draft.address_space)
+            || record.termination.context != Some(draft.context)
+            || (record.requires_ipc && !record.ipc_receipt)
+            || (record.requires_device && !record.device_receipt)
+            || self
+                .publication
+                .handles(process_slot)
+                .has_unpublished_staging()
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let address_slot = self.locate_address_space(draft.address_space)?;
+        match self.address_spaces[address_slot] {
+            AddressSpaceSlot::TerminalRollback {
+                generation,
+                process,
+                exit: bound_exit,
+                layout,
+                initial_reservations,
+                ..
+            } if generation == draft.address_space.generation
+                && process == draft.process
+                && bound_exit == exit
+                && layout.seal.pager
+                    == (InitialPagerMode::BootWired {
+                        generation: draft.boot_generation,
+                        role: draft.role,
+                    })
+                && initial_layout_seal_digest(&layout.seal) == expected_seal_digest
+                && layout.mappings.iter().all(Option::is_none)
+                && initial_reservations.iter().all(|reservation| {
+                    matches!(reservation, InitialMappingReservation::Vacant)
+                }) => {}
+            _ => return Err(KernelStatus::StalePermit),
+        }
+        self.preflight_reclaim_address_space(draft.address_space, resident_lifecycle)?;
+        self.preflight_unbind_waiters(draft.process, waits)?;
+        let authority_slot = self.locate_launch_authority(draft.authority)?;
+        if !matches!(
+            self.authorities[authority_slot],
+            LaunchAuthoritySlot::Occupied {
+                generation,
+                revocation_epoch: 0,
+                drafts_remaining: 0,
+                staged: 0,
+                scope: LaunchAuthorityScope {
+                    issuer: IssuerClass::BootServiceSet,
+                    subject: ExecutionSubject::BootRoot { generation: boot, role },
+                    draft_budget: 1,
+                    ..
+                },
+            } if generation == draft.authority.generation
+                && boot == draft.boot_generation
+                && role == draft.role
+        ) {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok(PreparedBootTerminalFinalize {
+            process: draft.process,
+            exit,
+            address_space: draft.address_space,
+            authority: draft.authority,
+            authority_slot,
+            boot_generation: draft.boot_generation,
+            role: draft.role,
+        })
+    }
+
+    /// First infallible half of failed-generation D90 finalization. It is split from resource
+    /// close only because the IPC object composite and WaitCore share one enclosing authority;
+    /// the outer materializer gate may not perform a fallible operation between these halves.
+    pub(crate) fn commit_boot_terminal_wait_unbind<
+        const WT: usize,
+        const WS: usize,
+        const WR: usize,
+    >(
+        &self,
+        prepared: &PreparedBootTerminalFinalize,
+        waits: &mut WaitCore<WT, WS, WR>,
+    ) {
+        self.commit_unbind_waiters(prepared.process, waits);
+    }
+
+    /// Second infallible half of failed-generation D90 finalization. HandleTable and AddressSpace
+    /// completion bits are written only inside this gate immediately before their actual close;
+    /// no raw `ReclaimDomain` call can stand in for this composite.
+    pub(crate) fn commit_boot_terminal_finalize<O: ObjectAccess, R: ResidentPageLifecycle>(
+        &mut self,
+        prepared: PreparedBootTerminalFinalize,
+        objects: &mut O,
+        resident_lifecycle: &mut R,
+    ) -> FinalizedFact {
+        let process_slot = self
+            .locate_process(prepared.process)
+            .expect("terminal BootRoot preflight fixed the exact Process generation");
+        if let ProcessSlot::ExitPending {
+            generation,
+            exit: record,
+        } = self.processes[process_slot]
+        {
+            assert_eq!(record.operation, prepared.exit);
+            self.processes[process_slot] = ProcessSlot::Reclaiming {
+                generation,
+                exit: record,
+            };
+        }
+        let ProcessSlot::Reclaiming { exit: record, .. } = &mut self.processes[process_slot] else {
+            unreachable!("terminal BootRoot preflight fixed ExitPending/Reclaiming")
+        };
+        assert_eq!(record.operation, prepared.exit);
+        assert_eq!(
+            record.termination.address_space,
+            Some(prepared.address_space)
+        );
+        record.handle_receipt = true;
+        record.address_space_receipt = true;
+        let finalized = self.commit_finalize_preflighted(
+            prepared.process,
+            prepared.exit,
+            objects,
+            resident_lifecycle,
+        );
+        assert!(matches!(
+            self.authorities[prepared.authority_slot],
+            LaunchAuthoritySlot::Occupied {
+                generation,
+                revocation_epoch: 0,
+                drafts_remaining: 1,
+                staged: 0,
+                scope: LaunchAuthorityScope {
+                    issuer: IssuerClass::BootServiceSet,
+                    subject: ExecutionSubject::BootRoot { generation: boot, role },
+                    draft_budget: 1,
+                    ..
+                },
+            } if generation == prepared.authority.generation
+                && boot == prepared.boot_generation
+                && role == prepared.role
+        ));
+        self.revoke_launch_authority(prepared.authority)
+            .expect("terminal BootRoot preflight fixed the exact idle LaunchAuthority");
+        finalized
     }
 
     /// host 测试观察：页表页池空闲页数（reclaim 归还核对）。
@@ -9242,8 +9433,16 @@ impl<
                 asid,
                 root,
                 ..
+            }
+            | AddressSpaceSlot::TerminalRollback {
+                generation,
+                asid,
+                root,
+                ..
             } => (generation, asid, root),
-            _ => unreachable!("D90 preflight fixed DraftBound/Frozen AddressSpace state"),
+            _ => unreachable!(
+                "D90 preflight fixed DraftBound/Frozen/TerminalRollback AddressSpace state"
+            ),
         };
         while let Some((va, expected)) = self
             .vm
@@ -9292,15 +9491,33 @@ impl<
             return Err(KernelStatus::OperationDenied);
         }
         let slot = self.locate_address_space(space)?;
-        let (asid, root, layout, exact_initial) = match self.address_spaces[slot] {
-            AddressSpaceSlot::DraftBound {
-                asid, root, layout, ..
-            } => (asid, root, layout, true),
-            AddressSpaceSlot::Frozen {
-                asid, root, layout, ..
-            } => (asid, root, layout, false),
-            _ => return Err(KernelStatus::StalePermit),
-        };
+        let (asid, root, layout, exact_initial, terminal_reservations) =
+            match self.address_spaces[slot] {
+                AddressSpaceSlot::DraftBound {
+                    asid, root, layout, ..
+                } => (asid, root, layout, true, None),
+                AddressSpaceSlot::Frozen {
+                    asid, root, layout, ..
+                } => (asid, root, layout, false, None),
+                AddressSpaceSlot::TerminalRollback {
+                    asid,
+                    root,
+                    layout,
+                    initial_reservations,
+                    ..
+                } => (asid, root, layout, true, Some(initial_reservations)),
+                _ => return Err(KernelStatus::StalePermit),
+            };
+        if let Some(reservations) = terminal_reservations {
+            if layout.mappings.iter().any(Option::is_some)
+                || reservations
+                    .iter()
+                    .any(|reservation| !matches!(reservation, InitialMappingReservation::Vacant))
+                || self.vm.first_4k_leaf(root).map_err(vm_status)?.is_some()
+            {
+                return Err(KernelStatus::OperationDenied);
+            }
+        }
         if exact_initial {
             verify_layout_pte_consistency(&self.vm, root, &layout.mappings)?;
         } else {

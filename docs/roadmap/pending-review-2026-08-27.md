@@ -671,3 +671,34 @@ scrub失败保留reverse journal，重试只处理未清页。对抗fixture在�
 把“页已清理”误报成“整代已Retired”。root draft、TerminationFact、initial HandleTable、空
 `TerminalRollback` AddressSpace/ASID、Failed handoff、Process/Thread和LaunchAuthority继续保留，必须由
 后续typed D90子阶段全部闭合后，materializer才能产生最终cleanup receipt。
+
+## 36. 失败 generation 的 root finalize 是可恢复逆序 suffix，不接受通用 reclaim 代签
+
+直接定稿：`MmReadyFailureMemoryReclaimed`之后，materializer进入
+`MmReadyFailureRootsFinalizing`，按canonical root index逆序逐个完成D90。这样不新增稀疏root owner或
+bitmap；`terminal_finalized_root_count`只描述连续completed suffix。每次重试先从ledger保留的resident
+root identity取得Process/AddressSpace/context/lifecycle epoch，再与lifecycle TerminationFact、
+CompletionRecord和`AddressSpacePhase::Reclaimed`全等核对已完成suffix，调用方不能自报进度。
+
+每个未完成root在首次mutation前必须一次通过：exact termination/ExitOperation、固定IPC/device receipt、
+无unpublished HandleTable staging、空`TerminalRollback` mapping/reservation/PTE/resident/device ledger、
+ASID/TLB reclaim preflight、WaitCore全Thread unbind preflight，以及该root的exact BootServiceSet
+LaunchAuthority仍为revocation 0、drafts remaining 0、staged 0。提交无普通错误：先commit wait unbind，
+随后关闭initial HandleTable并回收AddressSpace/页表根/ASID、Thread和production Process publication，
+回收StartPermit budget，最后撤销同一个LaunchAuthority。WaitCore与object router在实现中分成两个函数仅
+因为二者同属`IpcAuthority`、需要结束Rust可变借用；二者之间禁止可失败调用、调度或回调，架构上仍是
+同一线性化commit。authority也必须在prepare时固定，不能先Completed Process再尝试一个可失败的事后关闭。
+
+这个路径不使用`record_reclaim_receipt(HandleTable|AddressSpace)`：completion bits只在same-gate commit中
+紧邻真实资源关闭写入。MM初始表还必须恰好含一个Failed handoff observation；关闭它时只有
+`BootMemoryHandoffAuthority` release hook可铸造`BootMemoryHandoffFailureReleaseReceipt`，绑定object与
+原failure fact。materializer核对generation/role/StartFact、initial table snapshot、registry和failure
+digest后保留该receipt。它不是capability，不转移registry/source/buffer lifetime，也不允许VU或普通IPC
+构造；任何非MM表产生receipt、MM表缺失/重复handoff都属于事务错误。
+
+单root预检失败时，此前suffix不回滚，当前root零修改；authority恢复后从exact边界续跑。测试已故意
+移除MM WaitCore binding：service root先完成，MM预检失败且handoff仍Failed；恢复binding后只处理MM与PM，
+最终三个Process均Completed、AddressSpace均Reclaimed、handoff进入Vacant。全部root完成只进入
+`MmReadyFailureRootsFinalized`，仍不代表materializer Retired，也不能产生source rollback receipt。
+下一提交点必须全代核对actual释放计数、最终digest、已清shadow journal与failure-release receipt，再铸造
+failed-generation cleanup receipt并Retired；production ReadyFailed router在该点闭合前继续fail closed。

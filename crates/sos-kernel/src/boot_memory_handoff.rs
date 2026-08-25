@@ -150,6 +150,25 @@ impl BootMemoryHandoffFailureFact {
     }
 }
 
+/// Authority-minted proof that the exact failed handoff observation was consumed while closing
+/// MM's D90 HandleTable. It is an audit/recovery fact, not registry ownership and not a source
+/// release capability.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct BootMemoryHandoffFailureReleaseReceipt {
+    object: ObjectRef,
+    fact: BootMemoryHandoffFailureFact,
+}
+
+impl BootMemoryHandoffFailureReleaseReceipt {
+    pub(crate) const fn object(self) -> ObjectRef {
+        self.object
+    }
+
+    pub(crate) const fn fact(self) -> BootMemoryHandoffFailureFact {
+        self.fact
+    }
+}
+
 /// 已提交 handoff 的历史事实，不是 capability。它可以进入 BootGeneration ledger，
 /// 但不能用于重新取得 materializer 或再次导入 registry。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -763,8 +782,11 @@ impl BootMemoryHandoffAuthority {
         ))
     }
 
-    fn release_exact(&mut self, object: ObjectRef) {
-        let object_generation = match self.slot {
+    fn release_exact(
+        &mut self,
+        object: ObjectRef,
+    ) -> Option<BootMemoryHandoffFailureReleaseReceipt> {
+        let (object_generation, failed_fact) = match self.slot {
             HandoffSlot::Minted {
                 object_generation, ..
             }
@@ -773,11 +795,12 @@ impl BootMemoryHandoffAuthority {
             }
             | HandoffSlot::Armed {
                 object_generation, ..
-            }
-            | HandoffSlot::Failed {
-                object_generation, ..
-            } if matches_object(object, object_generation) => object_generation,
-            _ => return,
+            } if matches_object(object, object_generation) => (object_generation, None),
+            HandoffSlot::Failed {
+                object_generation,
+                fact,
+            } if matches_object(object, object_generation) => (object_generation, Some(fact)),
+            _ => return None,
         };
         self.slot = if object_generation == RawHandle::GENERATION_MASK as u32 {
             HandoffSlot::Retired
@@ -786,6 +809,7 @@ impl BootMemoryHandoffAuthority {
                 next_generation: object_generation + 1,
             }
         };
+        failed_fact.map(|fact| BootMemoryHandoffFailureReleaseReceipt { object, fact })
     }
 }
 
@@ -892,7 +916,7 @@ impl ObjectAccess for BootMemoryHandoffAuthority {
     }
 
     fn release(&mut self, object: ObjectRef) {
-        self.release_exact(object);
+        let _ = self.release_exact(object);
     }
 }
 
@@ -902,6 +926,7 @@ pub(crate) struct BootObjectRouter<'a, O> {
     objects: &'a mut O,
     handoff: &'a mut BootMemoryHandoffAuthority,
     machine_facets: &'a mut BootMachineFacetAuthority,
+    failed_handoff_release: Option<BootMemoryHandoffFailureReleaseReceipt>,
 }
 
 impl<'a, O> BootObjectRouter<'a, O> {
@@ -914,7 +939,14 @@ impl<'a, O> BootObjectRouter<'a, O> {
             objects,
             handoff,
             machine_facets,
+            failed_handoff_release: None,
         }
+    }
+
+    pub(crate) fn take_failed_handoff_release(
+        &mut self,
+    ) -> Option<BootMemoryHandoffFailureReleaseReceipt> {
+        self.failed_handoff_release.take()
     }
 }
 
@@ -957,7 +989,14 @@ impl<O: ObjectAccess> ObjectAccess for BootObjectRouter<'_, O> {
 
     fn release(&mut self, object: ObjectRef) {
         match object.kind {
-            HandleType::BootMemoryHandoff => self.handoff.release(object),
+            HandleType::BootMemoryHandoff => {
+                if let Some(receipt) = self.handoff.release_exact(object) {
+                    assert!(
+                        self.failed_handoff_release.replace(receipt).is_none(),
+                        "one D90 HandleTable cannot consume two failed handoff observations"
+                    );
+                }
+            }
             HandleType::HiveBaseGateway | HandleType::Clock => self.machine_facets.release(object),
             _ => self.objects.release(object),
         }

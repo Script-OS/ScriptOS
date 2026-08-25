@@ -87,7 +87,15 @@ raw-image tooling只布置 protected control/slot bytes；它不包含 workspace
    `MmReadyFailureRollbackPrepared -> MmReadyFailureRollbackDetached ->
    MmReadyFailureMemoryReclaimed`推进；prepare失败全量撤销reservation，detach后scrub失败只向前续跑。
    `MemoryReclaimed`不铸造整代rollback receipt，root lifecycle/HandleTable/空AddressSpace/Failed handoff
-   和authority仍由后续typed cleanup闭合。M1不做
+   和authority仍由后续typed cleanup闭合。materializer随后进入
+   `MmReadyFailureRootsFinalizing`，按root index逆序形成可恢复的completed suffix：每个root先联合预检
+   ledger/lifecycle termination、WaitCore、空`TerminalRollback` AddressSpace、HandleTable staging与
+   idle LaunchAuthority，再以无失败提交连续完成wait unbind、table close、AddressSpace/ASID/Thread/
+   Process publication回收和authority revoke。HandleTable/AddressSpace completion bits不得由通用
+   `ReclaimDomain`提前写入。MM table关闭Failed handoff时由handoff authority在同一release hook铸造
+   专用failure-release receipt；它只作清理审计，不转移registry/source ownership。所有root完成后仅到
+   `MmReadyFailureRootsFinalized`，最终整代audit/cleanup receipt与materializer `Retired`仍是下一提交点。
+   M1不做
    同一BootGeneration内MM替换。正式 current-execution trap/adapter 随 C3 接线，但不得增加新的
    ABI `HandleType`；33–63 继续作为 boot/system 保留区；
 5. PM 在 MM Ready 后继续按 DAG 启动其余 bootstrap roots；block 服务建立唯一受控的数据面，挂载并验证 persistent raw store；

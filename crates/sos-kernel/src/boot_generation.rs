@@ -4426,6 +4426,97 @@ mod tests {
         );
         assert_eq!(resident_gateway.scrub_calls, 22);
         assert!(materializer.mm_ready_failure_cleanup_pending());
+
+        let root_spaces = core::array::from_fn::<_, 3, _>(|root_index| {
+            ledger
+                .root_materialization_receipt(root_index)
+                .unwrap()
+                .address_space()
+        });
+        let mm_wait_thread =
+            ThreadKey::new(mm_start.thread.slot, mm_start.thread.generation).unwrap();
+        endpoint_waits
+            .preflight_unbind_thread(mm_wait_thread)
+            .unwrap();
+        // SAFETY: the immediately preceding exact preflight fixed this test-only WaitCore slot.
+        unsafe { endpoint_waits.commit_unbind_thread(mm_wait_thread) };
+        let mut ipc = IpcAuthority::new(
+            &mut endpoint_arena,
+            &mut invocations,
+            &mut replies,
+            &mut endpoint_waits,
+        );
+        assert!(matches!(
+            materializer.finalize_mm_ready_failure_roots(
+                &ledger,
+                &mut lifecycle,
+                &mut ipc,
+                &mut handoff,
+                &mut machine_facets,
+                &mut external_objects,
+                &mut resident,
+            ),
+            Err(BootMaterializerError::AuthorityRejected(
+                KernelStatus::StaleHandle | KernelStatus::InvalidHandle
+            ))
+        ));
+        assert_eq!(
+            lifecycle.process_lifecycle(service_process),
+            Ok(ProcessLifecycle::Completed)
+        );
+        assert_eq!(
+            lifecycle.process_lifecycle(mm_process),
+            Ok(ProcessLifecycle::Reclaiming)
+        );
+        assert_eq!(handoff.phase(), BootMemoryHandoffPhase::Failed);
+        ipc.wait_core_mut().bind_thread(mm_wait_thread).unwrap();
+        materializer
+            .finalize_mm_ready_failure_roots(
+                &ledger,
+                &mut lifecycle,
+                &mut ipc,
+                &mut handoff,
+                &mut machine_facets,
+                &mut external_objects,
+                &mut resident,
+            )
+            .unwrap();
+        assert_eq!(handoff.phase(), BootMemoryHandoffPhase::Vacant);
+        for process in [pm_process, mm_process, service_process] {
+            assert_eq!(
+                lifecycle.process_lifecycle(process),
+                Ok(ProcessLifecycle::Completed)
+            );
+        }
+        for address_space in root_spaces {
+            let space = ObjectRef::new(
+                HandleType::AddressSpace,
+                address_space.slot,
+                address_space.generation,
+            )
+            .unwrap();
+            assert_eq!(
+                lifecycle.address_space_phase(space),
+                Ok(AddressSpacePhase::Reclaimed)
+            );
+        }
+        assert_eq!(
+            lifecycle.completion_record(mm_process).unwrap().termination,
+            *failed.value()
+        );
+        assert!(materializer.mm_ready_failure_cleanup_pending());
+        materializer
+            .finalize_mm_ready_failure_roots(
+                &ledger,
+                &mut lifecycle,
+                &mut ipc,
+                &mut handoff,
+                &mut machine_facets,
+                &mut external_objects,
+                &mut resident,
+            )
+            .unwrap();
+        assert_eq!(handoff.phase(), BootMemoryHandoffPhase::Vacant);
     }
 
     #[test]

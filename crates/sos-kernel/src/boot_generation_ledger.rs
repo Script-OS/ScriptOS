@@ -226,6 +226,34 @@ impl BootRootMaterializationReceipt {
         self.start_permit
     }
 
+    pub(crate) const fn generation(self) -> BootGenerationId {
+        self.generation
+    }
+
+    pub(crate) const fn root_index(self) -> u32 {
+        self.root_index
+    }
+
+    pub(crate) const fn role(self) -> RootRoleId {
+        self.role
+    }
+
+    pub(crate) const fn address_space(self) -> AddressSpaceId {
+        self.address_space
+    }
+
+    pub(crate) const fn launch_authority(self) -> ObjectRef {
+        self.launch_authority
+    }
+
+    pub(crate) const fn expected_context(self) -> BoundExecutionContext {
+        self.expected_context
+    }
+
+    pub(crate) const fn prepared_lifecycle_epoch(self) -> LifecycleEpoch {
+        self.prepared_lifecycle_epoch
+    }
+
     pub(crate) const fn launch_operation(self) -> crate::lifecycle::LaunchOperationId {
         self.launch_operation
     }
@@ -3225,6 +3253,22 @@ impl BootGenerationLedger {
             .position(|root| root.is_some_and(|root| root.process == process))
             .ok_or(BootGenerationLedgerError::UnknownRootProcess)?;
         Ok(self.root_termination_facts[root_index])
+    }
+
+    /// Canonical resident root identity retained for failure-recovery retry after the
+    /// materializer has consumed its move-only launch draft. This is immutable provenance, not
+    /// launch authority and not a substitute for the lifecycle CompletionRecord.
+    pub(crate) fn root_materialization_receipt(
+        &self,
+        root_index: usize,
+    ) -> Result<BootRootMaterializationReceipt, BootGenerationLedgerError> {
+        let blueprint = self
+            .blueprint
+            .ok_or(BootGenerationLedgerError::WrongPhase)?;
+        if root_index >= blueprint.root_count as usize {
+            return Err(BootGenerationLedgerError::InvalidRootReceipt);
+        }
+        self.roots[root_index].ok_or(BootGenerationLedgerError::InvalidRootReceipt)
     }
 
     fn preflight_root(

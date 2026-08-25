@@ -1331,9 +1331,34 @@ owner，普通 bootstrap roots 也尚未获准继续启动。M1 固定以下语�
   dense prefix与materializer shadow facts归零，但root draft、TerminationFact、HandleTable、空
   `TerminalRollback` AddressSpace、Failed handoff和LaunchAuthority继续保留；
 - `MemoryReclaimed`只是分型进度结果，不是回收receipt或capability，不能转换成
-  `BootGenerationRollbackReceipt`，也不能授权HiveBase source rollback。只有后续逐root D90 typed receipt、
-  initial HandleTable closure、AddressSpace/ASID释放、Failed handoff consume、LaunchAuthority关闭和
-  materializer `Retired`全部完成，才可产生绑定actual counts与最终digest的整代cleanup receipt；
+  `BootGenerationRollbackReceipt`，也不能授权HiveBase source rollback。后续只能进入
+  `MmReadyFailureRootsFinalizing`：materializer按canonical root index逆序逐root处理，已完成部分构成
+  连续suffix；每次重入先用ledger resident identity与lifecycle `CompletionRecord`重证该suffix，再处理
+  下一个root，不能依赖调用方传入“已完成数量”；
+- 单root finalize必须先在同一lifecycle gate核对exact ledger/lifecycle TerminationFact、空
+  `TerminalRollback` layout、ASID/TLB/resident后置条件、无unpublished HandleTable staging、全部固定的
+  IPC/device obligation，以及仍为该BootRoot独占且`drafts_remaining=0, staged=0`的LaunchAuthority。
+  通过后才允许不可失败提交：先解绑该Process的WaitCore thread，立即关闭exact initial HandleTable、
+  回收空AddressSpace/页表根/ASID、释放Thread与production publication、回收StartPermit budget，并把
+  root LaunchAuthority撤销。WaitCore commit与object-router commit在代码中分成两半只为结束同一
+  `IpcAuthority`内部的Rust借用；两半之间禁止任何可失败操作、回调或调度点，不是两个架构事务；
+- D90在这里不得调用通用`record_reclaim_receipt(HandleTable|AddressSpace)`让coordinator代签。两个
+  completion bit只在上述不可失败gate内、紧邻真实table close与AddressSpace reclaim写入。Process
+  completion成功后才消费materializer中的move-only root draft、折叠actual rollback digest并减少
+  root/AddressSpace计数；LaunchAuthority状态也已在prepare中固定并在同一次commit末尾撤销，因此不存在
+  “Process已Completed但事后authority close失败”的可观察半态；
+- MM initial table中的唯一Failed handoff observation由`BootMemoryHandoffAuthority`自己的release hook
+  消费。只有exact Failed object被该table关闭时，它才铸造
+  `BootMemoryHandoffFailureReleaseReceipt(object, failure fact)`；materializer必须核对generation/role、
+  StartFact、非零initial-table snapshot、registry/failure digest后保存它。该receipt只是失败清理的
+  audit/retry事实，不是registry、source或buffer lifetime capability，普通IPC、VU和generic Close均不能
+  构造或序列化它；非MM root若产生该receipt，或MM table不恰好含一个handoff observation，均为事务错误；
+- 任一root的effect-free preflight失败允许此前已完成suffix保留，阶段保持
+  `MmReadyFailureRootsFinalizing`；修复同一authority后从suffix边界续跑，不重放已关闭table、handoff或
+  LaunchAuthority。全部root lifecycle完成后进入`MmReadyFailureRootsFinalized`，exact retry仍重证全部
+  ledger identity、CompletionRecord、Reclaimed AddressSpace与Failed handoff release receipt。这个状态
+  仍不是materializer `Retired`，也不产生source rollback receipt；只有最后的整代journal审计、shadow
+  擦除和绑定actual counts/final digest的failed-generation cleanup receipt完成后才可Retired；
 - 不在 MM 的失败 syscall 临界区连带杀死已 Ready PM。PM 保留其 wired resident 执行面，只能调用受控
   generation cleanup/new-generation/reboot 操作；它不能把失败 handoff交给另一个进程、重新消费旧
   StartPermit或把旧 generation恢复为Active；
