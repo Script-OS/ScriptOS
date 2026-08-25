@@ -93,6 +93,9 @@ host/cross layout tests。Rust/C/assembly 不能各自手写一份“相同”�
   stream 选择并写入 seal。entropy unavailable/retired 不得隐式变成 DegradedNoEntropy；
 - BootGeneration 只可为当前 BootServiceSet 的 unpublished `BootWired` roots 调用该算法；
   MM Ready typed handoff 后 genesis sealer 必须永久关闭，普通 launch 不得走这条路径；
+- SoS kernel 本身不是 `BootRootMaterializer` 的一个 root。HiveBase 只从 raw bundle 全局唯一的
+  load-ready kernel pair，以 D121 typed boot workspace和bootstrap ABI v1建立kernel/G-stage/stack/
+  VS page tables；kernel pair digest进入terminal operation，backing不进入`BootMemoryHandoff`；
 - `BootRootMaterializer` 是唯一启动期对象/layout owner；M1 必须逐 RootImageMapping
   一对一铸造 MemoryObject，不得跨 root/package digest 去重，不得用测试 MappingRecord、
   synthetic resident page 或非零计数冒充 capacity reservation；

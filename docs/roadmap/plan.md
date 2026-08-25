@@ -920,7 +920,7 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   raw boot-slot bundle schema + host parser/verifier + authenticity-receipt seam。它必须先以
   普通持久块输入闭合 canonical 格式、边界、对象摘要、PM/root DAG 与失败原子性，再接
   boot-only reader；内层结构通过只产生 `StructurallyVerifiedBootBundle`。外层签名/rollback
-  与三个 root plan 子格式都通过后才允许 exact BootGeneration bind，不得借用 QEMU loader
+  与 kernel bootstrap plan、三个 root plan 子格式都通过后才允许 exact BootGeneration bind，不得借用 QEMU loader
   bytes、旧 PM image table 或 runtime mode branch 获取证据。
 - **Progress（2026-08-24，inner bundle/auth seam）**：`shared::boot_bundle` 已实现 v1
   authority-free canonical decoder：显式 little-endian、checked range/ceiling、zero
@@ -1169,6 +1169,19 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   `hs_trap_handle -> GuestContext/run_rotation` 没有增加 `SBH1` 分支，也没有 device gateway fallback；
   这是刻意拒绝兼容桥，不是遗漏接线。下一切片必须先产生正式 boot workspace/root owner 与 SoS
   bootstrap `U=0` private mapping，再由新 trap route 调用该 dispatcher。
+- **Decision（2026-08-25，raw-slot SoS kernel bootstrap）**：boot bundle v1 原位收紧为全局
+  恰好一份 `KernelBootstrapPlan + KernelImageBytes`；缺少该 pair 的旧 v1 bytes 直接失败，不新增
+  v2 fallback、legacy parser或machine-image kernel旁路。kernel bytes是Native ELF builder产生的
+  load-ready、position-independent page template，HiveBase不解析ELF；独立
+  `KernelBootstrapAbiRevision=1` 固定RV64 VS-Bare entry、寄存器、stack、private window和首次Sv39
+  root。D121 `FrameLedger`仍是唯一HPA authority，typed boot workspace分别记账kernel resident、
+  G-stage tables、stack/guard与VS bootstrap page tables。HiveBase持有唯一
+  `KernelBootstrapReceipt/ExecutionRecord`，kernel不进入`BootRootMaterializer`；SoS从同一source
+  独立重算kernel pair，并把object digest与SYSTEM root-set digest组合成terminal operation digest。
+  新SBH1 trap route只消费该execution record，旧`GuestContext/run_rotation`不得接收。formal kernel
+  与旧QEMU binary可作为两个Git工件在C7前并存，但不能在同一release image/dispatcher中运行期切换。
+  实施顺序固定为`shared kernel schema -> HiveBase typed workspace/materializer -> formal SoS entry/root
+  -> execution-record-only trap -> terminal composite digest -> modern QEMU test generation`。
 - **Progress（2026-08-24，root-plan pre-schema audit）**：持久 root 子格式落盘前发现并
   收口两个实现阻塞：BootServiceSet root 的执行主体必须是 typed
   `BootRoot(local BootGenerationId, RootRoleId)`，不能借保留 UserId；PM/MM 的初始 seal
@@ -1562,7 +1575,10 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
 - **Progress（2026-08-21，M1 形态重置）**：D114 已恢复 PM-first：BootGeneration bundle/RootImagePlan 来自 raw disk 受保护 boot slot，kernel verifier 准备 pager-exempt Wired roots 但只先提交 PM；PM initial table 持有其余 exact StartPermits 并按 DAG消费。root 数量不硬编码，QEMU loader 不再提供 bytes。M1 root 失败使 generation unhealthy→受控重启；原地 restart/role lease/multi-generation 后置。
 - **Depends on**：LIFE-1、MM-1、HiveBase boot-only block reader。
 - **Goal**：实现受限 boot-only raw-slot 读取、bundle 验证、BootGenerationId、PM genesis commit、任意有界 RootProcessSpec 的 Wired AddressSpace/stack、PM initial StartPermit set 和 exact StartAfter DAG；BOOT-1 只实现角色无关机制，不实现各 root 服务。C3/C5 集成 bundle 再分别加入 Package/Identity/Credential/Entropy/assembler roots 和交互 Terminal Provider。正式 block driver Ready 后撤销 boot reader。
-- **Required gates**：T3–T6；boot reader 越界/写普通区域失败、只先 PM、root permit 不可改写/重复、role 数非固定、root image/grant 不可替换、QEMU loader bytes 缺失仍从 raw slot启动、正式 driver 后 boot reader失效、PM/root death使 generation unhealthy、persistent store 失败进入显式 recovery。
+- **Required gates**：T3–T6；boot reader越界/写普通区域失败、缺失/重复kernel pair与错误bootstrap
+  ABI失败、kernel mapping overlap/alias/W+X/错误entry/guard失败、只先PM、root permit不可改写/重复、
+  role数非固定、kernel/root image或grant不可替换、QEMU loader bytes缺失仍从raw slot启动、正式driver
+  后boot reader失效、PM/root death使generation unhealthy、persistent store失败进入显式recovery。
 - **Deletes**：PM 扫描镜像/目录、固定 PID 启动表、runtime NORMAL/VERIFY 选择。
 
 ### STORE-1 persistent raw store 与 BootSession

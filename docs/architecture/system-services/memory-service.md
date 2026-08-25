@@ -305,26 +305,33 @@ hardware hot-unplug 都必须把 live/prepared pin 视为 busy。反过来，仍
 在硬件已经停止访问后解除 pin；是否继续 Wired/Pageable 由 SYSTEM MM 策略决定。pin
 本身不授予 CPU read/write/execute，也不能扩大 MappingRecord 权限。
 
-#### boot-reserved queue/source memory
+#### boot-reserved queue/source/kernel workspace memory
 
-D123/D124 的 boot block queue 与 selected source 是 SYSTEM MM Ready 以前唯一允许存在的
-HiveBase-private byte reservation。它们仍从 D121 的唯一 HPA ledger扣除 backing，不建立第二套
-物理内存真值；但也不能套用 workspace `PinPlan`，因为它们没有 VU MappingRecord、GPA、
-ResidentPage 或普通 Buffer custodian。queue 是 `Wired + Pinned + HiveBase-private + VU-unmapped`
-的 device DMA owner，source 是 `Wired + HiveBase-private + VU-unmapped` 的 CPU-copy owner；source
-不进入 VirtIO descriptor，也不能借 queue epoch证明自己的 lifetime。
+D123/D124 的 boot block queue、selected source 与 raw-slot SoS kernel workspace 是 SYSTEM MM
+Ready 以前仅有的 HiveBase-private reservations。它们仍从 D121 的唯一 HPA ledger扣除 backing，
+不建立第二套物理内存真值；但也不能套用 ordinary workspace `PinPlan`，因为它们没有 VU
+MappingRecord、ResidentPage 或普通 Buffer custodian。queue 是
+`Wired + Pinned + HiveBase-private + VU-unmapped` 的 device DMA owner，source 是
+`Wired + HiveBase-private + VU-unmapped` 的 CPU-copy owner；kernel workspace再分型拥有
+kernel resident、G-stage tables、bootstrap stack/guard 与 VS bootstrap page-table arena。source
+不进入 VirtIO descriptor，也不能借 queue epoch证明自己的 lifetime；kernel workspace不能借
+source lease或旧 workspace reservation证明 backing 存在。
 
-当前 2MiB HPA extent 是内部 backing 粒度，不是公开 queue 粒度。queue authority 独占一整个
+当前 2MiB HPA extent 是内部 backing 粒度，不是公开 queue/kernel page 粒度。queue authority 独占一整个
 extent、只暴露 exact 8KiB mapping，并把物理 charge 与 transport-visible bytes 分账；source按
-authenticated selected identity 的 exact bytes 暴露，内部 extent向上取整。legacy `free_frame`
+authenticated selected identity 的 exact bytes 暴露，内部 extent向上取整。kernel workspace
+authority从 typed extent leases 暴露有界4KiB page views，允许GPA连续而HPA extent分散，但不能
+形成一个通用 suballocator；每个 view 必须在唯一 kernel materialization transaction 中归入 plan
+mapping、stack、VS/G-stage page tables或 guard hole。legacy `free_frame`
 只能释放 legacy owner，不能匹配 boot owner/generation；安全 close先 scrub再用 exact token归还，
 DMA closure不确定则 backing保持 Quarantined直到重启/recovery authority处理。未来把 HPA ledger
 细化到4KiB可以减少内部碎片，但不得改变 exact byte view、双 owner/epoch或关闭顺序。
 
 这些 reservation 永不进入 `BootMemoryHandoff`。handoff只转移已物化 BootRoot 的
 MemoryObject/layout/resident/accounting所有权给 SYSTEM MM；queue/source在 HiveBase 内分别经
-device quiesce与source release closure结束。把 boot queue/source snapshot塞进InitialHandleTable、
-MM registry或普通 DMA pin，会同时制造第二 owner并倒置 MM Ready 依赖，必须拒绝。
+device quiesce与source release closure结束，kernel workspace则由HiveBase持有到本次boot execution
+终结或整代失败回收。把 boot queue/source/kernel snapshot塞进InitialHandleTable、MM registry、
+BootRootMaterializer或普通 DMA pin，会同时制造第二 owner并倒置 MM Ready 依赖，必须拒绝。
 
 HiveBase 根据 MM 已授权对象的机械属性选择介质：DropAndReload+Movable 优先进入可迁移/可热拔层；Preserve 在没有认证 secondary backing 时只能位于可靠内存；Pinned 不能落入待 hot-unplug extent。未来若引入 swap，必须另行固定 workspace-scoped encryption/authentication、MemoryObject/page generation、nonce、防重放、写入原子性和故障恢复；“有一个磁盘文件”不构成 Preserve 保证。
 

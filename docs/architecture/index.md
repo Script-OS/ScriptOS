@@ -60,7 +60,11 @@
 | 原 `docs/PLAN.md` §1.1 M1 任务映射 | [`../roadmap/milestones/m1.md`](../roadmap/milestones/m1.md) |
 | 原 `docs/PLAN.md` §15 当前执行窗口 | [`../roadmap/milestones/closed-world-cutover.md`](../roadmap/milestones/closed-world-cutover.md) |
 
-**约定**：`PLAN` 一词指 `roadmap/plan.md`；线级 ABI 定量规格在 `interfaces/kernel-abi/native-abi-v2.md`（原 `docs/NATIVE-ABI.md`）；实现纪律在 `development/implementation-guidelines.md`。本手册直接写明目标语义、当前实现债务与取代关系，不以外部历史材料补足正文。
+**约定**：`PLAN` 一词指 `roadmap/plan.md`；VU 线级 ABI 定量规格在
+`interfaces/kernel-abi/native-abi-v2.md`（原 `docs/NATIVE-ABI.md`），HiveBase 首次进入 SoS 的机器
+状态在`interfaces/kernel-abi/kernel-bootstrap-abi-v1.md`；实现纪律在
+`development/implementation-guidelines.md`。本手册直接写明目标语义、当前实现债务与取代关系，
+不以外部历史材料补足正文。
 
 平台提供什么资源以及 HiveBase 如何把它们冻结为唯一启动资源事实，见
 [`platforms/qemu/index.md`](../platforms/qemu/index.md) 与 D121。RAM、hart 和设备章节
@@ -73,6 +77,11 @@ single-generation kernel-private `BootRootMaterializer`，M1 每个 `RootImageMa
 MemoryObject；exact SYSTEM MM 通过 sealed `BootMemoryHandoff` 接管 namespace/layout/
 resident accounting，并在同一 kernel 提交点最后发布 Ready。该例外不构成常驻 kernel MM、
 PM 代理或 handoff 后 fallback registry。
+
+SoS kernel 本身不属于 `BootRootMaterializer`。D123 raw bundle 全局唯一 kernel pair 由 HiveBase
+从 D121 typed boot-workspace backing物化；HiveBase持有kernel/G-stage/stack/bootstrap-page-table
+唯一receipt，SoS再从同一source独立复核并把kernel object digest与SYSTEM root终态绑定。旧QEMU
+loader kernel只属于C7前冻结回归资产，不是另一个启动revision或兼容路径。
 
 ## 5. 未决问题
 

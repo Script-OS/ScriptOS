@@ -438,6 +438,14 @@ ExecutionContext、初始 capability 或 BootServiceSet 角色。formal ABI 机�
 
 ### 2.18.5 BootGeneration 物化事务与 PM-first 线性化
 
+SoS 到达本节之前，HiveBase 已经从同一 signed source 的全局唯一
+`KernelBootstrapPlan + KernelImageBytes` 物化当前 kernel，并以
+[`KernelBootstrapAbiRevision=1`](../../interfaces/kernel-abi/kernel-bootstrap-abi-v1.md) 的
+VS-Bare状态完成一次正式 entry。该事实只产生 HiveBase-private
+`KernelBootstrapReceipt/ExecutionRecord`，不产生 BootRoot、MemoryObject、StartPermit 或 Native
+handle；SoS 必须从下面仍存活的 source 独立重算 kernel pair digest，不能把“我已经在执行”当成
+当前 kernel 与 generation 一致的证明。
+
 `SemanticallyVerifiedBootBundle` 仍借用 boot-reserved source，不能在 source lease 撤销后
 充当运行期状态，也不能直接铸造任何 authority。HiveBase→SoS handoff 必须把 exact bundle
 buffer 作为 boot-only、只读、不可被普通 VU 映射且已停止相关设备 DMA 的 source lease
@@ -477,7 +485,8 @@ SoS ledger 还必须持久保留本次 boot attempt 已消费的 source epoch �
 开始，不能靠 local generation id 递增掩盖旧 lease 重放。
 
 SoS 同时把唯一需要长期保留的事实归一化为有界 `BootGenerationBlueprint`：exact
-bundle/provenance digest、root role、direct StartAfter mask、四类 object digest、package
+bundle/provenance digest、kernel plan/image object index+digest、kernel ABI/revision、root role、
+direct StartAfter mask、四类 root object digest、package
 digest，以及 mapping/handle/resident page/endpoint 的 checked resource requirements。
 blueprint 不复制 executable bytes、不保存磁盘 offset、不保存 RawHandle/ObjectRef，也不是
 第二份 loader 或策略权威；其所有字段仍由 exact bundle digest 统摄。容量预检可以只读
@@ -485,7 +494,9 @@ blueprint，但页复制、清零与 seal 必须通过仍借用 exact source 的
 `BootGenerationMaterializationSource` 完成，禁止 source 释放后再按磁盘 offset、包名或
 QEMU loader 重取“同一个”镜像。
 
-随后只有一个 kernel-private `BootGenerationMaterialization` 事务可以消费 blueprint。这里的
+kernel pair 不进入下述 root capacity、resident 或 handoff 账本；它只参与 generation/root-set
+operation digest，并由 HiveBase terminal preflight 与仍 live 的 exact kernel execution record
+全等核对。随后只有一个 kernel-private `BootGenerationMaterialization` 事务可以消费 blueprint。这里的
 `BootGenerationMaterialization<'source, 'ledger>` 只是同时借用 source 与 ledger 的短生命周期
 事务视图，用来保证验证输入在 root 物化期间仍然存活；它不拥有 MemoryObject namespace、
 layout registry 或 resident accounting，也不是第二个内存权威。真正跨越全部 root、持有并
@@ -493,6 +504,7 @@ layout registry 或 resident accounting，也不是第二个内存权威。真�
 
 ```text
 SemanticVerified
+  # 前置：HiveBase exact KernelBootstrapExecutionRecord live，SoS 已独立复核 kernel pair
   -> BlueprintDerived         # SoS 已铸造 local BootGenerationId；尚未物化
   -> InventoryBound           # HiveBase exact Discovered -> Bound receipt 已入账
   -> CapacityReserved          # generation/root/process/thread/AS/permit/page/object/handle 全量
@@ -507,7 +519,8 @@ SemanticVerified
   -> Active(other root Ready mask) | Unhealthy
 ```
 
-`CapacityReserved` 必须按最终随机 placement 真实持有 Process/Thread/AddressSpace/
+`CapacityReserved` 必须按最终随机 placement 真实持有 SYSTEM VU roots 的
+Process/Thread/AddressSpace/
 LaunchAuthority/StartPermit、InitialHandleTable、Endpoint、MappingRecord、ResidentPage 与
 VM leaf reservation；`PreparedLeafReservation` 本身就是 exact page-table path/leaf-ledger 的
 线性事实，禁止再补一个无法由 authority 证明的 `page_table_pages` 计数。持久 audit capacity
@@ -526,7 +539,9 @@ Rust 层的 source borrow，进入 `SourceReleasePending`。receipt
 回执不是 capability，不允许由 VU、PM 或磁盘字段构造，也不能用“重新 hash 当前磁盘 bytes”补造。
 
 HiveBase 必须把 source release 作为持久、exact-idempotent 操作：幂等键至少是
-`(BootGenerationId, source_lease_epoch, bundle_digest, root_set_digest)`；相同请求重放返回
+`(BootGenerationId, source_lease_epoch, bundle_digest, operation_digest)`；其中
+`operation_digest` 必须同时绑定 kernel plan/image object digest 与 canonical SYSTEM root receipt
+set；HiveBase 另以这些 kernel digest核对自己持有的唯一 live bootstrap receipt。相同请求重放返回
 同一 release receipt，任一字段不同都拒绝。SoS ledger 在 `SourceReleasePending` 保存联合回执，
 即使第一次调用方丢失返回值或 transaction view 被释放，也能恢复同一请求继续重试；只有 private
 handoff 返回的 release receipt 与原 lease 的 attempt、physical slot generation、epoch 及联合
@@ -541,7 +556,8 @@ source，返回独立 `BootBundleSourceRollbackReceipt`。两份回执全等核�
 成功 release 与 inventory freeze 是同一 boot-private gateway 事务的联合提交，不存在“source 已
 关闭但 inventory 仍可由另一路径补 Frozen”的兼容中间入口。HiveBase 在任何 mutation 前同时预检
 source closure、同一 local `BootGenerationId` 的 `Bound` binding、machine policy/resource digest、
-protected ranges、FrameLedger accounting、resource classifications 与 operation-id floor；随后先
+protected ranges、FrameLedger accounting、resource classifications、仍 live 的 exact
+boot-workspace/G-stage/kernel execution record 与 operation-id floor；随后先
 执行不可失败的本地 source close，再提交 `Bound -> Frozen` 并返回 source release receipt 与
 inventory-freeze receipt。SoS 只有两份回执与 resident receipt/binding 全等时才进入
 `RootsMaterialized`。PM handoff 的 all-authority preflight 必须再次核对同一 generation 的 Frozen

@@ -16,6 +16,8 @@ consumer 为 `crates/sos-kernel/src/boot_generation.rs`。两者都不是 slot �
 raw slot bytes
   -> HiveBase slot bounds + authenticity/rollback verification
   -> read-only boot source lease + BootBundleAuthenticityReceipt(exact digest/attempt/slot/trust)
+  -> HiveBase canonical KernelBootstrapPlan verification + exact kernel materialization
+  -> decision-hart-pinned SoS kernel entry from the same signed source
   -> SoS canonical structure/object/root-plan verification + local BootGenerationId mint
   -> private inventory Bind(exact generation + source/policy/inventory provenance)
   -> bounded capacity preflight + resident root materialization receipt
@@ -31,6 +33,11 @@ raw slot bytes
   内的 opaque generational identity，不是 digest 截断值，也不得从磁盘字段直接构造。
 - `BootBundleAuthenticityReceipt` 只能从 HiveBase→SoS 的认证私有 handoff 消费；VU bytes、
   Native ABI、普通 IPC 或一个同值 Rust struct 都不能铸造 receipt。
+- bundle 全局必须恰有一份 `KernelBootstrapPlan` 和一份 `KernelImageBytes`。HiveBase 只解释
+  这两个对象的 canonical load-ready/W^X/bootstrap 语义，并以 machine policy 物化当前 SoS
+  kernel；`RootProcessSpec`、initial grant 和服务 DAG 仍只由已经运行的 SoS 解释。SoS 随后对
+  exact same source 独立重算 kernel pair 与全部 root 语义，不能因为 HiveBase 已启动 kernel
+  就跳过 bundle/object digest 或 policy 绑定。
 - authenticity receipt 不是 immutable-memory lease。HiveBase 必须让 exact bundle source 在
   SoS root 物化期间保持 boot-only/read-only、普通 VU 不可见且不受设备 DMA 写入；SoS 以
   借用的 `BootGenerationMaterializationSource` 从这些 exact bytes 复制并 seal。blueprint
@@ -59,7 +66,8 @@ raw slot bytes
 - v1 只接受本文定义的 exact `version/size/flags`；unknown flag、非零 reserved、额外尾部、
   表重排和非 canonical padding 全部拒绝。ScriptOS 不为旧格式保留兼容 parser。
 - 所有 checked arithmetic 在形成 slice 前完成。v1 M1 ceiling：bundle ≤ 64 MiB、root
-  1..=16、dependency ≤ 64、object 3..=64。
+  1..=16、dependency ≤ 64、object 6..=64。六个对象的下界来自至少一个 root 所需的三种
+  plan、一份 `RootImageBytes` 与全局唯一 kernel pair；不能通过 kernel/root object alias 降低。
 - metadata 表 8-byte 对齐，payload 起点 4096-byte 对齐；canonical padding 必须全零。
 
 ### 2.1 Header（96 bytes）
@@ -74,7 +82,7 @@ raw slot bytes
 | 24 | 8 | generation_sequence | 非零；只作为已认证 rollback 输入 |
 | 32 | 4 | root_count | `1..=16` |
 | 36 | 4 | dependency_count | `0..=64` |
-| 40 | 4 | object_count | `3..=64` |
+| 40 | 4 | object_count | `6..=64` |
 | 44 | 4 | reserved | `0` |
 | 48 | 8 | root_table_offset | canonical 值 `96` |
 | 56 | 8 | dependency_table_offset | root table exact end |
@@ -116,7 +124,7 @@ dependency table；完整 `StartAfter` 图必须无环。表顺序不是调度�
 
 | offset | bytes | field | v1 rule |
 |---:|---:|---|---|
-| 0 | 2 | kind | `1=RootImagePlan`、`2=ExecutionContext`、`3=InitialHandlePlan`、`4=RootImageBytes` |
+| 0 | 2 | kind | `1=RootImagePlan`、`2=ExecutionContext`、`3=InitialHandlePlan`、`4=RootImageBytes`、`5=KernelBootstrapPlan`、`6=KernelImageBytes` |
 | 2 | 2 | flags | `0` |
 | 4 | 4 | reserved | `0` |
 | 8 | 8 | offset | 位于 payload；8-byte 对齐 |
@@ -138,14 +146,108 @@ BLAKE3-256(
 )
 ```
 
-每个 root 引用的三种 plan object 必须与字段规定的 kind 完全一致。三种对象的唯一
-Rust decoder source 为 `crates/shared/src/boot_root.rs`；下列 schema 与 cross-object
+object table 中必须恰有一个 kind 5 与一个 kind 6；`KernelBootstrapPlan` 只能引用该
+`KernelImageBytes`，root plan 只能引用 kind 4，任何 kernel/root 交叉引用或同 index alias 都失败。
+每个 root 引用的三种 plan object 必须与字段规定的 kind 完全一致。root 对象的唯一
+Rust decoder source 为 `crates/shared/src/boot_root.rs`，kernel 对象的唯一 decoder source 为
+`crates/shared/src/boot_kernel.rs`；下列 schema 与 cross-object
 语义全部通过才产生 `SemanticallyVerifiedBootBundle`。该值仍**不能**自行产生
 StartPermit、`BootGenerationId` 或 inventory binding：resident/handle/object capacity
 必须先由真实 authority 全量 preflight，实际对象 generation 与 InitialGrantDigest 也只能
 在不可失败 commit 中铸造。
 
-### 2.5 RootImagePlan object
+### 2.5 KernelBootstrapPlan object
+
+SoS kernel 的构建输入可以是 ScriptOS Native ELF，但进入 slot 的只能是已经消除运行期
+relocation、symbol lookup 与依赖搜索的 position-independent page template。HiveBase 不解析
+ELF；builder 必须证明所有 source-bearing mapping 在任意获准 group base 下仍保持正确相对引用。
+
+header 为 128 bytes，随后紧接 `mapping_count` 个 64-byte records；object 长度必须恰为
+`128 + count*64`：
+
+| offset | bytes | field | v1 rule |
+|---:|---:|---|---|
+| 0 | 8 | magic | ASCII `SOSKERN1` |
+| 8 | 2 | version | `1` |
+| 10 | 2 | header_bytes | `128` |
+| 12 | 4 | flags | exact `POSITION_INDEPENDENT=bit0 | LOAD_READY=bit1 | WIRED_ONLY=bit2` |
+| 16 | 2 | mapping_record_bytes | `64` |
+| 18 | 2 | execution_class | `1=NativeRv64Integer` |
+| 20 | 4 | kernel_abi_revision | exact `1=ScriptOsKernelImageAbiRevision` |
+| 24 | 4 | bootstrap_abi_revision | exact `1=KernelBootstrapAbiRevision`；机器状态见 [`kernel-bootstrap-abi-v1.md`](../kernel-abi/kernel-bootstrap-abi-v1.md) |
+| 28 | 4 | loader_policy_revision | exact `1=HiveBaseKernelLoaderPolicyRevision` |
+| 32 | 4 | mapping_count | `4..=12` |
+| 36 | 4 | kernel_image_bytes_object | 引用全局唯一 `KernelImageBytes` |
+| 40 | 4 | entry_mapping_index | 指向 RX `SealedImage` |
+| 44 | 4 | stack_mapping_index | 指向唯一 `BootstrapStack` |
+| 48 | 4 | page_table_mapping_index | 指向唯一 `BootstrapPageTables` |
+| 52 | 4 | placement_group_count | exact `3`：kernel image / stack / VS page tables |
+| 56 | 8 | entry_offset | 位于 entry mapping，至少 2-byte aligned |
+| 64 | 8 | initial_sp_top_offset | exact等于stack `memory_bytes`；HiveBase从其下方选择v1 nonzero padding |
+| 72 | 8 | reserved | `0` |
+| 80 | 32 | kernel_revision_digest | nonzero，标识 exact kernel build/toolchain policy output |
+| 112 | 16 | reserved | 全 `0` |
+
+mapping record 与 root plan 同样为 64 bytes，但使用独立 kind：
+
+| offset | bytes | field | v1 rule |
+|---:|---:|---|---|
+| 0 | 2 | kind | `1=SealedImage`、`2=PrivateImage`、`3=ZeroedPrivate`、`4=BootstrapStack`、`5=BootstrapPageTables` |
+| 2 | 2 | final_permissions | bit0 R、bit1 W、bit2 X；其它 0，W+X 永禁 |
+| 4 | 4 | placement_group | image kinds 必须为 0，stack=1，page tables=2 |
+| 8 | 8 | relative_offset | page aligned；stack/page tables作为各自组唯一 mapping 时必须 0 |
+| 16 | 8 | memory_bytes | nonzero、4KiB multiple |
+| 24 | 8 | alignment | power-of-two，至少 4KiB；group base按组内最大 alignment选择 |
+| 32 | 8 | source_offset | image kinds 在 `KernelImageBytes` 内的 canonical packed offset；zero/stack/page tables为0 |
+| 40 | 8 | source_bytes | source kind exact等于 memory_bytes；其它为0 |
+| 48 | 8 | guard_low_bytes | 只有 stack 非零，至少4KiB |
+| 56 | 8 | guard_high_bytes | 只有 stack 非零，至少4KiB |
+
+全部 `SealedImage/PrivateImage/ZeroedPrivate` 位于 placement group 0 并按 relative offset 严格
+递增、互不重叠；这组保存 kernel 内部相对布局。`SealedImage` 只允许 R 或 RX，至少一条 RX；
+`PrivateImage` exact RW、从 source 私有复制；`ZeroedPrivate` exact RW、无 source；两者至少存在
+一条，确保kernel可写状态不与sealed image混用。唯一 stack
+exact RW+NX并带双 guard；唯一 page-table arena exact RW+NX、无 source/guard且只能用来建立
+bootstrap `satp`。source-bearing records 按 record 顺序无 gap/overlap 覆盖完整
+`KernelImageBytes`；这些 bytes 已是 page-complete template，builder 必须把所有 padding/tail
+规范化为零，HiveBase 必须复核后再复制，不能把未声明 host 内存当作 tail。任何 mapping 都不能覆盖 D123 private source/
+control window、另一个 placement group或 machine-reserved GVA/GPA range。
+
+`KernelImageBytes` object长度必须nonzero且为4KiB multiple。stack `memory_bytes` 至少4KiB，
+`initial_sp_top_offset`必须等于其长度；loader policy v1在 `{16, 32, ..., 256}` 中选择实际SP
+padding，保证`actual_sp`仍位于可用stack并16-byte aligned。entropy不可用时选固定16并产生
+`DegradedNoEntropy`，不能使用0或伪造随机receipt。guard范围参与placement overlap检查，且在
+VS Bare阶段就必须没有G-stage leaf，不能等SoS建立`vsatp`后才补guard。
+
+HiveBase 从 machine policy 批准的窗口为三个 group 选择最终 GPA，再从 D121 exact typed
+extent leases选择 HPA，允许 GPA 连续而 HPA 分散。entropy 不可用时只能产生显式
+`DegradedNoEntropy` placement receipt；不能假装随机。kernel resident/G-stage/entry/SP 的
+唯一 `KernelBootstrapReceipt` 保存在 HiveBase，不进入 Native ABI，也不由 SoS materializer重建。
+
+SoS 归一化的 kernel binding 与成功 terminal operation 使用固定域分离：
+
+```text
+kernel_binding_digest = BLAKE3-256(
+  "ScriptOS KernelBootstrapBinding v1\0" ||
+  bundle_digest ||
+  kernel_plan_object_index:u32le || kernel_plan_object_digest ||
+  kernel_image_object_index:u32le || kernel_image_object_digest ||
+  kernel_revision_digest ||
+  kernel_abi_revision:u32le || bootstrap_abi_revision:u32le || loader_policy_revision:u32le
+)
+
+materialized_operation_digest = BLAKE3-256(
+  "ScriptOS BootGenerationMaterialized v1\0" ||
+  local_boot_generation_id:u64le || kernel_binding_digest || root_set_digest
+)
+```
+
+HiveBase不解释SYSTEM root receipt内容，但必须以同一bundle digest/kernel object digest核对仍live的
+`KernelBootstrapExecutionRecord`，并把exact `materialized_operation_digest`写入source-release与
+InventoryFrozen terminal receipt。这样kernel pair被bundle、execution provenance与terminal三重绑定，
+而不会把HiveBase receipt本身暴露给SoS或线级ABI。
+
+### 2.6 RootImagePlan object
 
 v1 root executable 的持久来源可以由 ScriptOS Native ELF 工具链生成，但进入 slot 的
 不是待解析 ELF，而是已完成依赖选择、eager relocation、RELRO 与最终 W^X 决策的
@@ -209,7 +311,7 @@ DownwardStack fault 补页。
 权限/offset 必须匹配上述规则；每 root 的 mapping/resident 总量还要在物化前与
 BootGeneration resident ledger 联合核算，wire ceiling 不是资源授权。
 
-### 2.6 ExecutionContext object
+### 2.7 ExecutionContext object
 
 object 长度 exact 128 bytes：
 
@@ -241,7 +343,7 @@ BootMonotonic gateway 取得一次 exact `(ticks, clock_epoch)`，以 checked-ad
 LaunchAuthority 的绝对 deadline；溢出、时钟 epoch 变化或缺少 policy 输出都使整代失败。
 磁盘 timestamp、PM 自报 `now` 或“bootstrap 永不过期”都不能替代这条链。
 
-### 2.7 InitialHandlePlan object
+### 2.8 InitialHandlePlan object
 
 该对象描述 signed **grant intents**，不是 RawHandle/ObjectRef 表。header 64 bytes，随后
 `entry_count` 个 64-byte records，object 长度 exact，无尾部：
@@ -306,7 +408,7 @@ plan digest、boot attempt/physical slot/source lease epoch 和同一次 trusted
 ObjectRef 和 owner binding。
 缺少 profile、零字段或试图从 bundle 提供实际 machine epoch 都使整个 generation fail closed。
 
-#### 2.7.1 machine grant proof 与 exact-or-reject
+#### 2.8.1 machine grant proof 与 exact-or-reject
 
 `InitialHandlePlan` 是 assembler 已经完成装配的 exact 系统计划。它不是运行时协商
 “尽量给一个较小权限”的请求，也不是允许 kernel 根据当前资源状况自行降级的 hint。语义
@@ -426,6 +528,8 @@ constant-time 比较并核对 sequence/length；但这一步只能证明“收�
 ## 4. 失败原子性与验收
 
 parser/verifier 必须覆盖 truncated/overflow、ceiling、unknown/reserved、错 canonical
-offset/padding、object overlap/gap/type/digest、duplicate role、零/多 PM、dependency
-self/duplicate/cycle、receipt digest/sequence/length mismatch。任何错误不得部分发布 root、
-铸造 permit、推进 inventory state 或留下可复用 reservation。
+offset/padding、object overlap/gap/type/digest、缺失/重复 kernel pair、kernel/root 交叉引用、
+kernel mapping overlap/alias/W+X/错误 entry/stack/page-table arena、duplicate role、零/多 PM、
+dependency self/duplicate/cycle、receipt digest/sequence/length mismatch。任何错误不得部分发布
+kernel/root、铸造 permit、推进 inventory state 或留下可复用 reservation。旧 v1 bundle 缺少
+kernel pair 的明确失败用例是 required gate，不允许测试 builder 静默补对象后把旧 bytes 解释成功。

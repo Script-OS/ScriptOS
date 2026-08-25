@@ -130,6 +130,60 @@ anti-rollback。slot Ed25519 签名仍只证明 bundle 完整性；没有 platfo
   protected ranges 的 data-plane lease。罕见的 boot-control mutation 必须显式 quiesce并归还
   lease，完成后再重新授予，不能保留双 owner 或后台旁路。
 
+## Raw-slot SoS kernel bootstrap
+
+boot source 不能只保存 `BootServiceSet`。如果 SoS kernel 仍由 QEMU loader 或 HiveBase
+machine image 中的一份隐式副本提供，那么 SoS 虽然可以验证用户态 root，却无法证明“当前
+正在运行的 kernel”和同一个 signed generation 是一体的；更直接的问题是，SoS 尚未运行时
+也没有主体可以解析 service root。因此 v1 raw bundle 全局必须恰好包含一组
+`KernelBootstrapPlan + KernelImageBytes`，旧 bundle 缺少该组时直接拒绝，不新增 v2 fallback、
+legacy parser 或 machine-image kernel 旁路。
+
+`KernelImageBytes` 是 ScriptOS 工具链从 Native ELF 生成的 load-ready、position-independent
+page template。ELF、section、symbol、SONAME、relocation 与依赖求解只存在于离线 builder；
+HiveBase 不在启动时解析 ELF，也不把用户态 Native/WASM ABI 当成 kernel bootstrap ABI。
+`KernelBootstrapPlan` 使用独立 `KernelBootstrapAbiRevision`，同时声明 exact kernel ABI、RV64
+execution class、entry、stack、VS bootstrap page-table arena 和逐 mapping 的相对布局/W^X 约束。
+全部 source-bearing kernel mapping、zero-private mapping、stack 与 VS page-table arena 都必须
+由一个 canonical plan 完整覆盖；未引用 tail、运行期 relocation、W+X、segment alias、重叠或
+caller-selected address 一律拒绝。
+
+正式启动顺序固定为：
+
+```text
+authenticated raw slot + exact sealed source
+  -> shared canonical bundle/kernel-plan parse
+  -> BootMachinePolicy exact approval
+  -> FrameLedger typed boot-workspace backing reservation
+  -> copy/zero/verify/seal kernel mappings
+  -> complete Sv39x4 G-stage root + VS-Bare entry/stack publication
+  -> decision-hart-pinned SoS bootstrap execution
+  -> SoS independently verifies the same source and BootServiceSet
+  -> private Bind/materialize/source-close/Frozen
+```
+
+HiveBase 是 kernel resident backing、G-stage tables、entry/SP 和 stopped trap execution fact 的
+唯一 bootstrap owner。D121 `FrameLedger` 仍是唯一 HPA 容量真值；实现可以在一个 exact
+2MiB extent lease 内暴露有界 4KiB views，但不能形成通用第二 allocator。kernel resident、
+G-stage tables、SoS bootstrap stack/VS page-table arena 必须分型记账，允许 GPA 连续而 HPA
+extent 分散，不要求物理连续。旧 `alloc::pt_alloc`、固定 `KERNEL_GUEST_START`、legacy
+`GuestContext`、`run_rotation` 和 QEMU loader 均不能成为 producer。
+
+SoS kernel 先以 VS Bare 进入；新的 formal entry 不重新使用 legacy 固定链接地址、内嵌 P1/P2
+或 `copy_image`。HiveBase 只安装完整 G-stage execution root，SoS 随后从 plan 内独占、已清零的
+`BootstrapPageTables` mapping 建立 bootstrap `satp`：kernel code/rodata/data/stack按 plan 权限映射，
+source/control 固定 window 只以 `U=0` 挂入。普通 AddressSpace root 永远不挂 private branch。
+formal entry 和旧 `sos-kernel` regression binary 可以在 C7 前作为两个构建工件存在，但不能在
+同一 release image、trap route 或 dispatcher 中出现 runtime switch；旧 binary 只由冻结 Git
+回归 harness 使用并在 C7 原子删除。
+
+kernel 不进入面向用户态 SYSTEM roots 的 `BootRootMaterializer`，否则 HiveBase 与 SoS 会同时
+声称拥有同一 backing。HiveBase 保存唯一 `KernelBootstrapReceipt` 和 live boot execution record；
+SoS 从 exact source 重算 kernel plan/image digest，并把二者纳入 `BootGenerationBlueprint`、
+root-set operation digest 与 terminal Frozen 绑定。HiveBase terminal preflight 同时核对这些 digest
+和仍 live 的 exact workspace/root/kernel receipt。这样替换 kernel 后不能重放旧 root receipt，
+但 wire 仍不暴露 HPA/GPA、页表地址或一个可转移的 kernel capability。
+
 ## Boot-private handoff 与 inventory 线性化
 
 HiveBase 与 SoS 之间的 boot source、generation binding 和 source closure 使用一个专用
@@ -247,7 +301,7 @@ v1 只有三种语义操作：
 SourcePresented(Discovered, exact authenticated lease)
   -> BindGeneration(local BootGenerationId + source/policy/inventory provenance)
   -> InventoryBoundReceipt
-  -> CommitMaterialized(root-set digest + resident receipt provenance)
+  -> CommitMaterialized(kernel-binding digest + root-set digest + resident receipt provenance)
   -> BootBundleSourceReleaseReceipt + InventoryFrozenReceipt
 
 InventoryBoundReceipt
@@ -270,8 +324,12 @@ little-endian `u64`，随后 bundle/machine-policy/block-resource/inventory 四�
 digest 相等只证明编码一致，不授予 inventory 或 source authority。
 
 `CommitMaterialized` 只接受 SoS ledger 在 `SourceReleasePending` 恢复出的 exact resident request。
-HiveBase 必须在任何 mutation 前联合预检 source lease、`Bound` receipt、root-set digest、protected
-ranges、FrameLedger owner/accounting、resource classifications 与 operation-id floor；随后在同一
+wire 中的 `operation_digest` 固定为对 kernel plan/image object digest 与 canonical SYSTEM root-set
+digest 的域分离组合，不再把 root-set digest 原样透传；HiveBase 再用这两个 kernel digest核对
+自己持有的唯一 live kernel-bootstrap receipt。
+HiveBase 必须在任何 mutation 前联合预检 source lease、`Bound` receipt、operation digest、仍 live
+且全等的 kernel execution record、protected ranges、FrameLedger owner/accounting、resource
+classifications 与 operation-id floor；随后在同一
 不可拆分提交中关闭/scrub source、永久撤销 aperture和reader，推进 `Bound -> Frozen`，返回分型
 source release 与 inventory freeze 回执。PM handoff 和普通 driver lease 都必须消费同一
 `InventoryFrozenReceipt`；source closure 不能从另一入口发生，也不能在 closure 后补造 Frozen。
@@ -318,9 +376,13 @@ release方法。
    从类型上永久删除mutable source view；source closure在调用SoS前联合预检backing owner与device
    `Quiesced(source-open)`，exact-idempotent回执成功后才以不可失败本地提交释放scrubbed backing并
    推进`Quiesced(source-closed)`；
-5. 实现唯一 `BootPrivateHandoffPage`/source aperture/doorbell，接 SoS generation bind、
+5. 从 verified source 中全局唯一 kernel pair 生成 D121 typed boot-workspace reservation，完成
+   load-ready kernel copy/zero/seal、Sv39x4 G-stage、stack/guard 与 VS bootstrap page-table arena；
+   只从 exact `KernelBootstrapExecutionRecord` 以 bootstrap ABI v1 进入 SoS，不能经过旧
+   `GuestContext/run_rotation`；
+6. 实现唯一 `BootPrivateHandoffPage`/source aperture/doorbell，接 SoS generation bind、
    source-release/rollback 与 inventory `Discovered -> Bound -> Frozen | Failed`，同时删除泛型
    source reclaimer 注入；
-6. C3 test BootGeneration 从 raw slot 启动，随后删除 QEMU loader/root bytes 权威。
+7. C3 test BootGeneration 从 raw slot 启动，随后删除 QEMU loader/kernel/root bytes 权威。
 
-任一较早机制测试都不能冒充第 6 步的 production boot 证据。
+任一较早机制测试都不能冒充第 7 步的 production boot 证据。

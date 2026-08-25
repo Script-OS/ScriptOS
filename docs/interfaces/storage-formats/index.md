@@ -5,7 +5,7 @@
 
 | 格式 | 状态 | 权威规格 |
 |---|---|---|
-| BootService bundle 内层 | v1 已固定 | [`boot-bundle-v1.md`](boot-bundle-v1.md) |
+| BootService + SoS kernel bundle 内层 | v1 已固定；kernel pair mandatory | [`boot-bundle-v1.md`](boot-bundle-v1.md) |
 | 受保护 boot slot 外层签名/A-B 提交 | v1 已固定 | [`boot-slot-v1.md`](boot-slot-v1.md) |
 | protected boot slot/control page | [`boot-slot-v1.md`](boot-slot-v1.md) | D123 固定 A/B slot 与双页 control state；machine policy 不来自磁盘 |
 | persistent raw store data superblock/journal | 待 STORE-1 固定 | 不得覆盖或重新解释 D123 protected ranges |

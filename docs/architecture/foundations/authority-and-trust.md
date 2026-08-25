@@ -9,7 +9,7 @@
 
 | 组件 | 持有的权威 | 明确不持有 |
 |---|---|---|
-| HiveBase-H | HPA 帧、G 阶段映射、workspace 资源账本、设备/MMIO/DMA ownership、sealed object/map 机制 | 包格式、版本求解、workspace namespace、应用启动策略 |
+| HiveBase-H | HPA 帧、G 阶段映射、workspace 资源账本、设备/MMIO/DMA ownership、sealed object/map 机制；raw-slot SoS kernel/boot workspace的唯一物化与执行receipt | root/包版本求解、workspace namespace、应用启动策略；把kernel backing转交BootRootMaterializer |
 | SoS 微内核 | 进程/地址空间/IPC/调度/中断机制，可信执行身份绑定；MM 尚未 Ready 时仅为 unpublished BootServiceSet roots 运行一次性 `BootRootMaterializer` | 包、文件、装配、设备策略；MM Ready 后的 MemoryObject/layout 策略 |
 | SYSTEM Memory Manager | typed boot handoff 提交后的 MemoryObject/MappingRecord、虚拟区间、commitment、VS fault 解析、匿名/文件 VM 页驻留与回收协调 | HPA 选择、G-stage PTE、VS PTE 写入、包/文件持久字节、进程生命周期策略；接管前伪造 Ready |
 | SYSTEM Package Store | 包 hash/signature 校验、全局不可变对象池与索引、引用/GC、sealed cache | workspace 的版本选择、action alias、应用启动顺序 |
@@ -29,6 +29,11 @@ BootGeneration 中尚未发布的 `BootWired` roots 暂存 MemoryObject registry
 再永久退役 materializer，最后才发布 MM Ready。提交前失败由 boot rollback journal 逆序
 撤销；提交后 mapping/fault/D90 全部只认 SYSTEM MM。禁止用“kernel 留一份兜底”、MM
 先 Ready 后补账、共享可写 registry 或双 dispatcher 制造双权威窗口。
+
+该例外只针对SYSTEM VU roots。SoS kernel由HiveBase先从signed raw-slot kernel pair物化，并以独立
+bootstrap ABI进入；kernel resident、G-stage root、stack与bootstrap page tables始终留在HiveBase
+owner域。SoS只复核同一source并在terminal generation digest中绑定该kernel，不把它重新包装为
+MemoryObject、ResidentPage或StartPermit。
 
 NORMAL 启动与 exec 的唯一目标路径是：
 

@@ -49,9 +49,11 @@ multi-range，resource-only QEMU 已证明 512MiB/1GiB 的旧边界以上 frame 
    recovery reserved 与 alignment tails 后，全部进入 workspace extent pool。页表页本身
    也从该账本出，淘汰写死 8 组 PT 池。内存模块不再独立重解析 DTB 或只接收一个
    base/size。
-6. **装配镜像先保留**：`-device loader` 写入的 HPA 在发现后记 reserved，PT-1/2 不搬。
-   运行期装载（cache / vfs 物化）走帧池；C7 删除 loader 后，对应 reserve 也必须从
-   正式 BootGeneration 输入推导，不能留下空洞常量。
+6. **正式 kernel 来自 raw slot**：C3 formal 路径由 HiveBase 从全局唯一
+   `KernelBootstrapPlan + KernelImageBytes` 物化 SoS kernel；kernel resident、bootstrap stack、
+   VS page-table arena 与 G-stage tables 都从 D121 typed boot-workspace leases 取得。现有
+   `-device loader` HPA 只作为 C7 前旧 binary 的冻结回归 reservation，不得成为 formal
+   producer；C7 删除 loader 时也必须删除对应 reserve，不能留下空洞常量。
 7. **全集守恒**：`all DTB RAM = firmware/DTB reserved + HiveBase/boot/page-table/
    recovery reserved + workspace extent pool + alignment tails`，各集合无重叠且无无法解释
    的缺口。M1 正式支持多 node、多 range；固定 256MiB fallback、单 `RamMap`、固定
@@ -74,6 +76,19 @@ primitive 安装机制状态，绝不建立 shadow page authority。SYSTEM MM �
 commitment 或 pager 策略决定。完整所有权状态机见
 [`startup-and-exit.md` §2.18.5](../execution/startup-and-exit.md) 与
 [`memory-service.md` §2.19](../system-services/memory-service.md)。
+
+SoS kernel 自身不是上述例外的一个 root。HiveBase 对 raw-slot kernel resident、boot workspace
+G-stage root、bootstrap stack/guard 与 VS page-table arena保持唯一 owner，并保存不可转移的
+`KernelBootstrapReceipt/ExecutionRecord`；`BootRootMaterializer` 只从已经运行的 SoS 内部建立
+SYSTEM VU roots。两者只能通过 kernel plan/image digest 与 terminal generation receipt 绑定，
+不能共享 MemoryObject registry、ResidentPageId 或 backing owner。
+
+formal SoS 首次进入时 `vsatp=Bare`，只依赖完整 G-stage root；随后从 plan 独占且已清零的
+`BootstrapPageTables` arena 建立第一份 Sv39 root。kernel image/private/stack按最终权限映射，
+D123 source/control 固定 window 在 VS-stage 必须为 `U=0`，普通 AddressSpace 永不挂该 branch。
+这里不改变上文“G-stage leaf U=1”的硬件要求：前者是 VS PTE 的用户可达位，后者是 H-extension
+G-stage leaf 的合法翻译要求，二者不能混为同一安全位。完整机器入口见
+[`kernel-bootstrap-abi-v1.md`](../../interfaces/kernel-abi/kernel-bootstrap-abi-v1.md)。
 
 ### 2.10.1 页表页、有效 leaf 与 ASID 必须分别计量
 

@@ -38,7 +38,9 @@ resident accounting。SYSTEM MM 用 sealed `BootMemoryHandoff` permit 原子接�
 
 **shell 与验证边界（D66）**：交互 shell 是由 assembler action 启动的普通用户态包。NORMAL boot 的环境激活、默认 action 选择和 exec 编排全部属于 assembler；PM 不再持有 `/bin`、应用目录或启动策略。VERIFY 场景必须迁出生产服务实现，作为外部/专用测试 harness 驱动同一公开契约，不保留生产服务中的 VERIFY 分支。
 
-启动链：`BootROM → stage0 → HiveBase(M) → HiveBase-H(HS) → SoS Kernel(VS)`。
+启动链：`BootROM → stage0 → HiveBase(M) → HiveBase-H(HS) → authenticated raw slot → HiveBase
+materializes load-ready SoS kernel/G-stage workspace → SoS Kernel(VS Bare → Sv39)`。SoS kernel不由
+QEMU loader或`BootRootMaterializer`创建；后者只在SoS运行后物化SYSTEM VU roots。
 四级特权（RISC-V H 扩展）：VU-0 / VS-1 / HS-1 / M-3。
 **资源治理语义（设计方向，`docs/architecture/foundations/philosophy.md` §2.8 E1）**：sudo 式资源升级 = 鉴权后向 HiveBase 申请更多资源（非 root 接管）；HiveBase 有权在空闲时冻结/缩减 workspace 资源投入远程计算；B2 已实现静态配额。**第一刀动态化 = MEM-1/5/6（2026-08-18）**：动态 guest 可 `ws grow`/`ws shrink` 相邻 2MiB（op 7/9）并用 `ws quota` 查 size（op 8）；kernel A / B2 仍静态。完整 sudo 鉴权 / 冻结 / 非相邻仍为下一层。
 

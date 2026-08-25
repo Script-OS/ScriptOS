@@ -9,8 +9,17 @@
 
 启动文件系统采用分阶段交接：
 
-1. 只读 bootfs/initramfs 只包含启动 SoS kernel、BootServiceSet、PM、block driver、persistent store client、bootstrap Package Store/assembler，以及该 generation 声明的 Identity/Credential/Entropy roots 所需的最小对象；
-2. boot handoff 验证 authenticated generation/BootServiceSet；kernel-private
+1. persistent raw slot 中的 signed bundle 全局恰好包含一份 load-ready
+   `KernelBootstrapPlan + KernelImageBytes`，以及 BootServiceSet、PM、block driver、persistent
+   store client、bootstrap Package Store/assembler 和该 generation 声明的
+   Identity/Credential/Entropy roots 所需对象。HiveBase 从 D121 typed boot-workspace backing
+   物化 kernel、G-stage root、独占 stack/guard 与 VS bootstrap page-table arena，以
+   [`KernelBootstrapAbiRevision=1`](../../interfaces/kernel-abi/kernel-bootstrap-abi-v1.md) 的
+   VS-Bare 状态在唯一 decision hart 首次进入 SoS；此时尚不存在可由 VU 观察的 bootfs，
+   QEMU loader/machine image 中的 kernel 副本不属于启动权威；
+2. SoS 从同一 read-only source aperture 独立复核 authenticated generation、kernel pair 与
+   BootServiceSet，并把 kernel plan/image digest 纳入 blueprint/root-set/Frozen 绑定；随后
+   kernel-private
    `BootRootMaterializer` 在 source lease 仍存活时占住全代真实 authority slots：每条 mapping
    的 Prepared lifecycle slot、每页 Resident slot、exact page-table path 和 VM leaf-ledger slot。
    reservation token 原地保存在唯一 materializer 的 fixed-capacity journal 中，不以 free-count
@@ -18,8 +27,11 @@
    `Reserved -> Materializing -> Live`，消费 typed zero/copy/verify/seal receipt，再 prepare
    resident attachment、PTE、InitialLayoutSeal 与全部 unpublished StartPermit；
 3. 所有 root resident receipt 联合提交后，ledger 只进入 `SourceReleasePending`；HiveBase 按
-   exact root-set digest 持久幂等撤销 source lease/boot reader并返回 release receipt 后，才进入
-   `RootsMaterialized`。失败回滚则必须改用 materializer cleanup digest 对应的 source rollback
+   同时绑定 kernel plan/image receipt 与 SYSTEM root receipts 的 exact operation digest，持久幂等
+   撤销 source lease/boot reader并返回 release receipt 后，才进入 `RootsMaterialized`。terminal
+   preflight 必须确认 HiveBase 仍独占同一 live kernel execution record、G-stage root 与 typed
+   workspace backing；kernel 永不进入 `BootRootMaterializer` 或 `BootMemoryHandoff`。失败回滚则
+   必须改用 materializer cleanup digest 对应的 source rollback
    receipt，不能无回执清账；随后只先 StartCommit PM。boot 路径直接消费各 root 自身的
    `BootStaged` table，不构造普通 StartStageHandles 的伪 source table。PM composite 在首个 mutation
    前一次预检 lifecycle/layout/PTE/grants、non-PM permit set、provider Endpoint permits、machine

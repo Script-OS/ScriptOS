@@ -1,0 +1,93 @@
+# ScriptOS kernel bootstrap ABI v1
+
+> 状态：**权威机器入口契约**。本文只定义 HiveBase 第一次进入 SoS kernel 时的执行状态，
+> 不属于 Native VU ABI，不分配 `HandleType`，也不为旧 QEMU loader binary 提供兼容入口。
+
+## 1. 适用边界
+
+`KernelBootstrapAbiRevision = 1` 只接受
+`ExecutionClass::NativeRv64Integer` 与 `ScriptOsKernelImageAbiRevision = 1`。输入镜像必须来自
+[`boot-bundle-v1.md`](../storage-formats/boot-bundle-v1.md) 中全局唯一的
+`KernelBootstrapPlan + KernelImageBytes`，并已经由 HiveBase 完成 copy/zero、digest、W^X、
+G-stage 和 stack/guard 物化。ELF 只是离线 builder 输入；入口不执行 relocation、symbol lookup、
+依赖搜索、镜像复制或固定链接地址修补。
+
+旧 `crates/sos-kernel` QEMU loader 工件不是本 ABI 的另一个 revision。它只作为 C7 前冻结的 Git
+回归资产存在，不能与本入口共享 release image、trap route、dispatcher 或运行期选择器。
+
+## 2. 第一次进入时的机器状态
+
+HiveBase 只允许 unique decision hart 从一份 live `KernelBootstrapExecutionRecord` 进入一次。
+首次 instruction retirement 前必须满足：
+
+| 状态 | v1 exact rule |
+|---|---|
+| privilege | VS-mode；不是 VU、HS 或旧 guest rotation context |
+| `pc` | `entry_mapping.final_gpa + entry_offset`，位于 RX `SealedImage` |
+| `sp` | 位于 `BootstrapStack` 可映射区，16-byte aligned；双 guard 在 G-stage 不可达 |
+| `vsatp` | Bare (`MODE=0`) |
+| `hgatp` | 指向本次 boot workspace 的完整 Sv39x4 root；VMID/root generation 与 execution record 全等 |
+| `vsstatus` | `SIE=0`，先前 privilege/interrupt 状态不得泄漏 |
+| `vstvec`/`vsscratch` | `0`；kernel 在允许 VS interrupt/exception 前自行安装 |
+| `a0` | nonzero virtual hart identity；必须等于 execution record 的 decision-vhart |
+| `a1..a7` | `0` |
+| `ra/gp/tp/t0..t6/s0..s11` | `0`；entry 自行建立 `gp/tp` 和保存区 |
+| FP/vector state | Off；首次使用只能经正式 lazy-state 机制启用 |
+
+`sp` 的实际 padding 由 HiveBase 在 plan 允许范围内选择并写入 receipt；entropy 不可用时只能
+标记 `DegradedNoEntropy`，不能声称随机化。首次进入使用 VS Bare，因此 `pc/sp` 的数值是 GPA；
+安全性来自 exact G-stage mapping，而不是恒等 HPA 或固定 machine address。
+
+## 3. 建立 SoS bootstrap root
+
+formal entry 只能从 plan 中唯一 `BootstrapPageTables` arena 建立第一份 Sv39 root。它必须：
+
+1. 只映射本 kernel plan 的 image/private/zero/stack 可用页，保持最终 R/W/X 与 W^X；
+2. 不映射 stack 两侧 guard；
+3. 把 D123 source aperture 映射为 `R+NX+U=0`，control page 映射为 `RW+NX+U=0`；
+4. 不把 source/control branch 复制进任何普通 `AddressSpace` root；
+5. 写完 PTE 后执行本 hart 的 `sfence.vma`，设置 exact Sv39 `vsatp`，再进入普通 kernel 初始化；
+6. source release 后撤销 source 的 VS leaf 并与 HiveBase G-stage closure 一起完成，再继续使用
+   control page取得 terminal response。
+
+`BootstrapPageTables` 是有界的一次性 arena，不是第二个页表 allocator。kernel 必须把实际使用页、
+root identity 与 seal digest登记进 bootstrap execution fact；未使用页保持清零，普通 runtime
+页表随后只能从 D121/正式内存机制取得 backing。
+
+## 4. `KernelBootstrapExecutionRecord`
+
+该 record 只存在于 HiveBase，不在线上传输，也不能序列化为 capability。至少绑定：
+
+- exact boot attempt、physical slot generation、source lease epoch、bundle digest；
+- kernel plan/image object index、object digest 与 `kernel_revision_digest`；
+- `KernelBootstrapAbiRevision`、kernel image ABI、loader policy revision；
+- boot workspace identity/generation、G-stage root generation、VMID、decision hart/vhart；
+- 每条 mapping 的最终 GPA、typed D121 backing lease identity、权限、content/zero/seal fact；
+- actual entry、SP、stack guards、placement quality 与 bootstrap page-table arena；
+- private source/control mapping identity以及唯一允许的 SBH1 trap route。
+
+record 的构造是 HiveBase kernel 物化事务的最终提交点；任一 mapping、页表、entry/SP 或 trap
+provenance 尚未闭合都不能发布。unexpected kernel return、错 hart trap、错 G-stage root、旧
+`GuestContext` 或另一 workspace 发出 SBH1 时，boot attempt fail closed，不能转入 legacy handler。
+
+## 5. SoS 的独立复核与终态绑定
+
+进入后的 SoS 必须从 exact D123 source aperture 重新解析同一 v1 bundle，重算 kernel plan/image
+object digest，并把二者纳入 `BootGenerationBlueprint` 与 root-set operation digest。HiveBase
+terminal preflight 必须把该 digest 与仍 live 的 execution record、kernel receipt、source lease、
+inventory binding 全等核对，随后才允许 source closure与 `Bound -> Frozen`。
+
+`KernelBootstrapExecutionRecord` 和 `KernelBootstrapReceipt` 都不是
+`BootRootMaterializer` 的输入或输出。后者只拥有 unpublished SYSTEM VU roots；kernel backing、
+G-stage root和 bootstrap stack/page tables 从始至终由 HiveBase 持有，避免同一物理资源出现双 owner。
+
+## 6. 必须拒绝
+
+- 缺少或重复 kernel pair、错误 ABI/loader revision、非 RV64 execution class；
+- fixed-address `ET_EXEC`、运行期 relocation、未覆盖 source bytes、mapping overlap/alias/W+X；
+- entry 不在 RX mapping、SP/guard/page-table arena 非 canonical；
+- 从裸 HPA/GPA、旧 `alloc::pt_alloc`、`KERNEL_GUEST_START` 或 QEMU loader record 构造 entry；
+- 在 VS `satp` 非 Bare、寄存器含未声明值或 execution record 不全等时进入；
+- 把 private source/control 映射为 `U=1`，或复制进普通 AddressSpace；
+- 把 SBH1 送入 `hs_trap_handle -> GuestContext/run_rotation` 或 device gateway；
+- 失败后尝试旧 kernel image、旧 parser、第二 dispatcher 或 runtime compatibility switch。

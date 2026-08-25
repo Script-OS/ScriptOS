@@ -81,7 +81,7 @@
 | D117–D120 | Identity/Credential、workspace membership/create 与 group 路标 | [`D117-identity-and-credentials.md`](D117-identity-and-credentials.md) |
 | D121 | DTB 驱动的平台资源自适应与 M1 资源矩阵 | [`D121-dtb-resource-adaptation.md`](D121-dtb-resource-adaptation.md) |
 | D122 | mimalloc 借鉴边界与 Native runtime heap | [`D122-native-runtime-heap.md`](D122-native-runtime-heap.md) |
-| D123 | BootMachinePolicy、双页 boot-control state 与 HiveBase protected I/O authority | [`D123-boot-store-control-authority.md`](D123-boot-store-control-authority.md) |
+| D123 | BootMachinePolicy、双页 boot-control、HiveBase protected I/O/private handoff，以及raw-slot SoS kernel bootstrap唯一权威 | [`D123-boot-store-control-authority.md`](D123-boot-store-control-authority.md) |
 | D124 | Production boot block 只接受现代 VirtIO MMIO Version=2；mandatory flush、单 queue split ring、无 legacy fallback | [`D124-modern-virtio-boot-block.md`](D124-modern-virtio-boot-block.md) |
 
 这些文件共同组成 §4 的 ADR 记录；本索引只负责导航与取代链摘要，不能被当成 D56–D124 正文的替代品。

@@ -96,7 +96,7 @@ range 和显式 reserved-memory。账本必须满足集合等式：
 ```text
 all DTB RAM
   = firmware/DTB reserved
-  + HiveBase/boot/page-table/recovery reserved
+  + HiveBase/boot-source/kernel-workspace/page-table/recovery reserved
   + workspace extent pool
   + alignment tails
 ```
@@ -178,7 +178,7 @@ fixture 覆盖多 node、多 `reg` tuple、reserved-memory、嵌套 bus `ranges`
 
 ### 7.1 当前实现边界（2026-08-24）
 
-当前 C2 切片已经实现 single-pass、bounded、publish-after-validation 的 FDT parser 与
+当前 C2/C3 mechanism 切片已经实现 single-pass、bounded、publish-after-validation 的 FDT parser 与
 `Discovered` runtime slot；RAM、hart 与 physical-device authority 都消费同一个
 `PlatformInventory`，不再各自解析 DTB。parser fixture 覆盖多 memory node/range、
 memreserve、嵌套 bus translation、稀疏 hart、interrupt/phandle、重复/重叠/溢出、
@@ -208,17 +208,19 @@ device-only VS PTE、bounded GPA aperture 与四权威 MMIO composite 已有 hos
 nonzero device 的最终分类、block/rng config self-description、正式 4KiB G-stage
 backend/SBI gateway、MM pin、interrupt route 与 SYSTEM data plane 尚未接通。
 boot block transport-local层已具备 D124 的 Version=2 mandatory-feature negotiation、stable config
-snapshot、8-entry modern split-ring activation与单 in-flight READ/WRITE/FLUSH journal。queue的
-boot-reserved producer、opaque FrameLedger lease和失败时device/backing联合quarantine已经接线；
-selected source目前只有独立reservation机制，尚未由authenticated header选择并移入D123 source
-lease。policy-bounded raw reader、request-aware quiesce/source seal和新的modern QEMU BootGeneration
-harness仍未接线。旧legacy harness不计入该进度。
+snapshot、8-entry modern split-ring activation与单 in-flight READ/WRITE/FLUSH journal。queue/source
+均由opaque FrameLedger lease支持，policy-bounded reader/writer、request-aware quiesce/source seal、
+private source/control aperture、typed terminal receipt与one-shot SBH1 dispatcher机制已经存在。
+但当前正式启动尚未构造raw-slot kernel的typed workspace/G-stage root，也没有bootstrap ABI v1
+entry、execution-record-only trap route或modern QEMU BootGeneration harness；因此这些机制仍不是
+production raw boot闭环。旧legacy harness不计入该进度，也不能为新路径提供bridge。
 
 QEMU M1 的 boot reservation profile由唯一 HPA ledger在旧 workspace allocation之前扣账：8KiB
 queue view内部独占一个2MiB extent，selected source另用独立owner/epoch并按 exact bundle bytes向上
-取整。HS当前为Bare，所以reservation authority可分别发布数值相同的CPU-private base与device DMA
+取整，formal kernel workspace还必须以独立typed leases覆盖kernel resident、G-stage tables、stack
+与VS page tables。HS当前为Bare，所以reservation authority可分别发布数值相同的CPU-private base与device DMA
 base；这是platform adapter明确给出的两个字段，不是transport对VA=HPA的推断。正式代码不得从
-`REGION_*`、裸`alloc_frame`或固定HPA常量构造queue/source。资源不足结构化进入recovery；不得退回
+`REGION_*`、裸`alloc_frame`或固定HPA常量构造queue/source/kernel workspace。资源不足结构化进入recovery；不得退回
 legacy transport、缩短source或覆盖仍被旧owner占用的extent。
 profile只在decision hart、inventory存在enabled RAM与VirtIO MMIO resource且HS `satp=0`时一次性
 准入。numeric equality只在该profile内部转换；queue transport没有接受physical address的production
