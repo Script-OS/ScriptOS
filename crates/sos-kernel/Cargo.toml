@@ -24,3 +24,4 @@ layout-core = { path = "../layout-core" }
 [dev-dependencies]
 # C2-C：fault 闭环仍消费 sos-services 的 anonymous/stack 服务模型。
 sos-services = { path = "../sos-services" }
+packaging = { path = "../packaging" }

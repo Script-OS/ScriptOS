@@ -36,6 +36,10 @@ SoS 把寄存器视为非权威execution coordinates。它必须从exact authent
 arena size及machine-private source/control profile，再建立第一份VS页表。任一不一致在PTE publication
 和private doorbell以前fail closed。
 
+v1 plan没有第二套bootstrap virtual-address字段，因此首个Sv39 root固定把plan final GPA作为同值GVA
+映射；这样`vsatp`提交前后的PC/SP连续，source/control也保持D123固定GPA/GVA。该恒等只发生在
+kernel-private bootstrap root，不表示GPA=HPA，也不能被普通AddressSpace或用户布局继承。
+
 ## 扩展纪律
 
 `a5..a7`在v1是must-be-zero，不是未定义scratch。保留`feature bitmap + descriptor base/bytes`形态，
@@ -54,3 +58,9 @@ workspace仍只是不可见的启动域，A/B仍只表示protected boot slots或
 3. formal SoS entry在写PTE前完成plan/PC/SP/window交叉核验；
 4. host测试拒绝零/未对齐/重复group base、错误revision、未知feature和非零extension；
 5. final ELF/QEMU测试证明错误entry image不能到达private BindGeneration。
+
+当前shared/HiveBase producer和SoS authority-free consumer mechanism均已完成：consumer从
+digest-verified `SourcePresented`重算bundle/object/kernel binding，验证machine-policy digest、
+PC/SP/VS CSR/placement/guard与精确arena容量，再在HiveBase-owned zero arena中建立U=0、W^X的
+identity bootstrap root；source/control branch不会进入普通AddressSpace。formal ELF entry、`vsatp`
+CSR提交与QEMU端到端证据仍是后续项目。

@@ -130,6 +130,7 @@ rustfmt --edition 2021 --check \
     crates/boot/src/bin/formal-c3.rs \
     crates/packaging/src/lib.rs \
     crates/packaging/src/boot_bundle.rs \
+    crates/packaging/src/kernel_bootstrap.rs \
     crates/packaging/src/raw_image.rs \
     crates/packaging/src/bin/build-c3-raw-image.rs \
     crates/shared/src/machine_generation.rs \
@@ -146,6 +147,7 @@ rustfmt --edition 2021 --check \
     crates/shared/src/kernel_abi.rs \
     crates/security/src/lib.rs \
     crates/sos-kernel/src/boot_layout.rs \
+    crates/sos-kernel/src/formal_bootstrap.rs \
     crates/sos-kernel/src/lib.rs \
     crates/sos-kernel/src/capability.rs \
     crates/sos-kernel/src/lifecycle.rs \

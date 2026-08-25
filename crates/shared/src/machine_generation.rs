@@ -6,6 +6,9 @@
 
 use crate::boot_bundle::MAX_BOOT_BUNDLE_BYTES;
 use crate::boot_control::BOOT_CONTROL_RECORD_BYTES;
+use crate::boot_kernel::KernelBootstrapPlacementProfile;
+#[cfg(test)]
+use crate::boot_kernel::KernelBootstrapPlacementWindow;
 use crate::boot_slot::{TrustedBootKey, TrustedBootRoster, MAX_TRUSTED_BOOT_KEYS};
 use crate::platform_resource::{
     canonical_platform_resource_digest, PlatformResourceDigestInput, PlatformResourceDigestKind,
@@ -71,6 +74,7 @@ pub struct MachineGenerationManifest<'keys> {
     logical_block_bytes: u32,
     control_pages: [MachineBootRange; 2],
     slots: [MachineBootRange; 2],
+    kernel_bootstrap_profile: KernelBootstrapPlacementProfile,
     candidate_attempt_ceiling: u32,
     trusted_keys: &'keys [TrustedBootKey],
 }
@@ -84,6 +88,7 @@ impl<'keys> MachineGenerationManifest<'keys> {
         logical_block_bytes: u32,
         control_pages: [MachineBootRange; 2],
         slots: [MachineBootRange; 2],
+        kernel_bootstrap_profile: KernelBootstrapPlacementProfile,
         candidate_attempt_ceiling: u32,
         trusted_keys: &'keys [TrustedBootKey],
     ) -> Option<Self> {
@@ -169,6 +174,7 @@ impl<'keys> MachineGenerationManifest<'keys> {
             logical_block_bytes,
             control_pages,
             slots,
+            kernel_bootstrap_profile,
             candidate_attempt_ceiling,
             trusted_keys,
         })
@@ -208,6 +214,10 @@ impl<'keys> MachineGenerationManifest<'keys> {
         self.slots
     }
 
+    pub const fn kernel_bootstrap_profile(self) -> KernelBootstrapPlacementProfile {
+        self.kernel_bootstrap_profile
+    }
+
     pub const fn candidate_attempt_ceiling(self) -> u32 {
         self.candidate_attempt_ceiling
     }
@@ -223,6 +233,7 @@ impl<'keys> MachineGenerationManifest<'keys> {
             self.logical_block_bytes,
             self.control_pages,
             self.slots,
+            self.kernel_bootstrap_profile,
             self.candidate_attempt_ceiling,
             self.trusted_keys,
         )
@@ -238,6 +249,7 @@ pub fn canonical_machine_policy_digest(
     logical_block_bytes: u32,
     control_pages: [MachineBootRange; 2],
     slots: [MachineBootRange; 2],
+    kernel_bootstrap_profile: KernelBootstrapPlacementProfile,
     candidate_attempt_ceiling: u32,
     trusted_keys: &[TrustedBootKey],
 ) -> [u8; 32] {
@@ -249,6 +261,10 @@ pub fn canonical_machine_policy_digest(
     for range in control_pages.into_iter().chain(slots) {
         hasher.update(&range.start_lba().to_le_bytes());
         hasher.update(&range.block_count().to_le_bytes());
+    }
+    for window in kernel_bootstrap_profile.windows() {
+        hasher.update(&window.start().to_le_bytes());
+        hasher.update(&window.end().to_le_bytes());
     }
     hasher.update(&candidate_attempt_ceiling.to_le_bytes());
     hasher.update(&(trusted_keys.len() as u32).to_le_bytes());
@@ -330,6 +346,15 @@ mod tests {
         )
     }
 
+    fn kernel_profile() -> KernelBootstrapPlacementProfile {
+        KernelBootstrapPlacementProfile::new([
+            KernelBootstrapPlacementWindow::new(0x4000_0000, 0x6000_0000).unwrap(),
+            KernelBootstrapPlacementWindow::new(0x6000_0000, 0x7000_0000).unwrap(),
+            KernelBootstrapPlacementWindow::new(0x7000_0000, 0x7800_0000).unwrap(),
+        ])
+        .unwrap()
+    }
+
     fn manifest<'a>(keys: &'a [TrustedBootKey]) -> MachineGenerationManifest<'a> {
         let resource = resource();
         let (control, slots) = ranges();
@@ -340,6 +365,7 @@ mod tests {
             512,
             control,
             slots,
+            kernel_profile(),
             3,
             keys,
         )
@@ -353,6 +379,33 @@ mod tests {
     }
 
     #[test]
+    fn policy_digest_binds_kernel_bootstrap_windows() {
+        let keys = keys();
+        let canonical = manifest(&keys);
+        let resource = resource();
+        let (control, slots) = ranges();
+        let shifted_profile = KernelBootstrapPlacementProfile::new([
+            KernelBootstrapPlacementWindow::new(0x4000_1000, 0x6000_0000).unwrap(),
+            KernelBootstrapPlacementWindow::new(0x6000_0000, 0x7000_0000).unwrap(),
+            KernelBootstrapPlacementWindow::new(0x7000_0000, 0x7800_0000).unwrap(),
+        ])
+        .unwrap();
+        let shifted = MachineGenerationManifest::new(
+            7,
+            resource,
+            canonical_platform_resource_digest(resource),
+            512,
+            control,
+            slots,
+            shifted_profile,
+            3,
+            &keys,
+        )
+        .unwrap();
+        assert_ne!(canonical.policy_digest(), shifted.policy_digest());
+    }
+
+    #[test]
     fn generated_resource_digest_drift_fails_closed() {
         let keys = keys();
         let (control, slots) = ranges();
@@ -363,6 +416,7 @@ mod tests {
             512,
             control,
             slots,
+            kernel_profile(),
             3,
             &keys,
         )
@@ -385,6 +439,7 @@ mod tests {
             512,
             [control[0], MachineBootRange::new(12, 8).unwrap()],
             slots,
+            kernel_profile(),
             3,
             &keys,
         )
@@ -397,6 +452,7 @@ mod tests {
             512,
             control,
             slots,
+            kernel_profile(),
             3,
             &duplicate,
         )
@@ -413,6 +469,7 @@ mod tests {
             512,
             control,
             slots,
+            kernel_profile(),
             3,
             &duplicate_public_key,
         )
@@ -432,9 +489,24 @@ mod tests {
             512,
             control,
             slots,
+            kernel_profile(),
             3,
             &keys,
         )
         .is_none());
+
+        assert!(KernelBootstrapPlacementProfile::new([
+            KernelBootstrapPlacementWindow::new(0x4000_0000, 0x6000_0000).unwrap(),
+            KernelBootstrapPlacementWindow::new(0x5000_0000, 0x7000_0000).unwrap(),
+            KernelBootstrapPlacementWindow::new(0x7000_0000, 0x7800_0000).unwrap(),
+        ])
+        .is_none());
+        assert!(KernelBootstrapPlacementProfile::new([
+            KernelBootstrapPlacementWindow::new(0x4000_0000, 0x6000_0000).unwrap(),
+            KernelBootstrapPlacementWindow::new(0x6000_0000, 0x7000_0000).unwrap(),
+            KernelBootstrapPlacementWindow::new(0xC000_0000, 0xC010_0000).unwrap(),
+        ])
+        .is_none());
+        assert!(KernelBootstrapPlacementWindow::new(1 << 38, (1 << 38) + 4096).is_none());
     }
 }

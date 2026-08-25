@@ -171,10 +171,11 @@ G-stage tables、SoS bootstrap stack/VS page-table arena 必须分型记账，�
 extent 分散，不要求物理连续。旧 `alloc::pt_alloc`、固定 `KERNEL_GUEST_START`、legacy
 `GuestContext`、`run_rotation` 和 QEMU loader 均不能成为 producer。
 
-QEMU M1 loader policy v1把三组 machine-approved guest-physical window 固定为
+QEMU M1 loader policy v1通过D125唯一machine manifest把三组machine-approved guest-physical window固定为
 `image=[0x4000_0000,0x6000_0000)`、`stack=[0x6000_0000,0x7000_0000)`、
 `VS tables=[0x7000_0000,0x7800_0000)`；它们与 private source/control window 和普通 workspace
-窗口分离。group base只能由HiveBase placement stream在对应window内按plan最大alignment选择，
+窗口分离并进入machine-policy digest。HiveBase与formal SoS都只能消费该typed profile，不能各自
+手抄一份。group base只能由HiveBase placement stream在对应window内按plan最大alignment选择，
 调用方与bundle都不能提供最终base。没有approved entropy时固定记录`DegradedNoEntropy`并采用
 可复算的domain-separated stream，stack padding固定16；不能把bundle digest伪装成随机源。
 
@@ -210,6 +211,8 @@ SoS kernel 先以 VS Bare 进入；新的 formal entry 不重新使用 legacy �
 或 `copy_image`。HiveBase 只安装完整 G-stage execution root，SoS 随后从 plan 内独占、已清零的
 `BootstrapPageTables` mapping 建立 bootstrap `satp`：kernel code/rodata/data/stack按 plan 权限映射，
 source/control 固定 window 只以 `U=0` 挂入。普通 AddressSpace root 永远不挂 private branch。
+由于v1 plan没有第二组virtual address，bootstrap root固定以final GPA同值作为GVA；该临时恒等不
+表示GPA=HPA，也不替代后续正式AddressSpace随机布局。
 由于三组 placement base 只能由 HiveBase 选择，bootstrap ABI v1 以 `a1/a2/a3` 传入 exact
 image/stack/VS-table group base，并以`a4=revision`、`a5..a7=0`保留未来扩展；这些值只来自live
 execution record并进入receipt digest，不是bundle字段或authority。SoS必须在建立`vsatp`前结合signed

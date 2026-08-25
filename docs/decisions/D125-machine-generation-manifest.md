@@ -21,6 +21,7 @@ manifest 至少固定：
 - expected logical block size；
 - 两张 4096-byte boot-control page 的 exact block ranges；
 - 两个等长 A/B protected boot slot 的 exact block ranges；
+- kernel image、bootstrap stack与VS page-table arena的三组exact machine placement windows；
 - candidate attempt ceiling；
 - 有界、key-id 与 public key 均唯一的 Ed25519 trust roster，其中每项只有 opaque `key_id`
   与 public key。相同 public key 不能以不同 key-id 重复出现，避免外部 signing key 对应多个
@@ -37,9 +38,9 @@ protected I/O 前进入 recovery。
 
 1. formal boot/HiveBase 工件中的不可变 machine policy；
 2. raw image builder 的 protected-range 布局、初始 canonical boot-control page 和 A/B slot
-   placement。
+   placement；同一source也供formal SoS kernel编译取得placement profile。
 
-两条链不得各自维护 LBA、policy epoch、key roster 或 resource digest 常量。raw image builder
+各消费方不得各自维护 LBA、kernel windows、policy epoch、key roster 或 resource digest 常量。raw image builder
 可以另外取得待签 bundle 与 signing-key handle，但必须证明该私钥对应 manifest roster 中 exact
 public key/key id；签名私钥不得进入 manifest、仓库、生成的 Rust source、boot image、raw disk
 metadata、日志或测试快照。
@@ -90,9 +91,14 @@ raw production boot。
 
 仓库中的 canonical test source 是 `machines/qemu-virt-m1-c3.rs`。它保存当前 QEMU `virt` 实际
 DTB 对应的 exact virtio-mmio/PLIC/interrupt descriptor、共享算法复算出的 resource digest、protected
-ranges、policy epoch、attempt ceiling 与一项 public test trust root；不包含 signing private key，且
+ranges、三组kernel bootstrap placement windows、policy epoch、attempt ceiling 与一项 public test trust root；不包含 signing private key，且
 其 A/B 只指 protected boot slot。`packaging` host validator 和 `boot-formal-c3` 直接编译同一文件，
 没有第二份 LBA/key/resource 常量。
+
+三组placement windows同样进入canonical machine-policy digest。HiveBase placement owner与formal
+SoS entry consumer只能从manifest取得同一typed profile，不能各自保留一份窗口常量；任何窗口变化都
+必须产生新的machine generation、formal boot工件和raw image。该profile仍是编译期machine policy，
+不会写入bundle、handoff page或成为调用方可选地址。
 
 `boot-formal-c3` 只有显式 Cargo feature `formal-c3` 才能构建；该 feature 同时选择
 `hivebase/formal-boot`，最终 ELF 不包含 legacy `scenario/run_rotation/read_boot_mode` symbols 或
@@ -114,3 +120,7 @@ QEMU raw-slot 端到端启动证据；production generation 也尚未指定自�
 `packaging`已经提供canonical BootBundle writer纯机制，raw-image builder测试也只经它生成结构输入；
 该writer只编码调用方显式给出的typed roots/dependencies/objects并由shared parser回读，不选择实际
 BootServiceSet、不把fixture变成PackageRevision，也不构成上述C3 producer完成证据。
+
+同crate现也提供canonical `KernelBootstrapPlan` writer机制：它保持调用方mapping顺序、填充exact v1
+revision/flags并立即经shared decoder回读；它不解析ELF、不完成relocation、不选择placement，也不把
+任意bytes升级为正式kernel pair。

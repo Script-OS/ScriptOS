@@ -1203,6 +1203,14 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   preflight从exact group placements构造该值，把全部words纳入kernel receipt digest并逐字写入
   record-owned trap frame。formal SoS尚未实现plan/PC/SP/window consumer，因此本切片只闭合producer，
   不能把entry-state可生成描述成首个`vsatp`已经建立。
+- **Progress（2026-08-25，D126 formal entry consumer mechanism）**：此前三组placement window只
+  存在于HiveBase私有常量，无法满足SoS独立复核；现已原位收进D125唯一machine manifest与policy
+  digest，HiveBase/SoS消费同一typed profile。SoS新增两阶段consumer：先从digest-verified
+  `SourcePresented`重算bundle/object/kernel binding并核对PC/SP、Bare/interrupt/trap CSR、三组base、
+  window/alignment/guard、source/control与exact table capacity，随后才允许在HiveBase-owned全零arena
+  建立4KiB、U=0、W^X的identity bootstrap root。失败时`vsatp`仍为Bare；普通AddressSpace不继承
+  private branch。packaging同时新增canonical kernel-plan writer纯机制。尚缺formal kernel ELF entry
+  对该consumer的实际调用、release-fence/`sfence.vma`/CSR提交与QEMU证据，故不能宣称root已发布。
 - **Progress（2026-08-25，kernel schema/SoS binding slice）**：`shared::boot_bundle` 已把 v1
   object set 原位收紧为全局 exact 一份 kind 5 `KernelBootstrapPlan` 与 kind 6
   `KernelImageBytes`，旧 object floor、缺失或重复 pair 全部失败；`shared::boot_kernel` 已实现

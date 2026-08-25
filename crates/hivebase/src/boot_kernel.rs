@@ -17,9 +17,9 @@ use shared::boot_bundle::{
 use shared::boot_kernel::{
     boot_generation_materialized_digest, kernel_bootstrap_binding_digest,
     KernelBootstrapEntryRegisters, KernelBootstrapMapping, KernelBootstrapMappingKind,
-    KernelBootstrapPlanError, KernelBootstrapPlanHeader, KernelBootstrapPlanView,
-    KERNEL_BOOTSTRAP_ENTRY_FEATURES_V1, KERNEL_BOOTSTRAP_MAX_MAPPINGS,
-    KERNEL_BOOTSTRAP_PLACEMENT_GROUPS, KERNEL_PAGE_BYTES,
+    KernelBootstrapPlacementProfile, KernelBootstrapPlacementWindow, KernelBootstrapPlanError,
+    KernelBootstrapPlanHeader, KernelBootstrapPlanView, KERNEL_BOOTSTRAP_ENTRY_FEATURES_V1,
+    KERNEL_BOOTSTRAP_MAX_MAPPINGS, KERNEL_BOOTSTRAP_PLACEMENT_GROUPS, KERNEL_PAGE_BYTES,
 };
 use shared::device_gateway::WorkspaceResourceIdentity;
 
@@ -57,12 +57,6 @@ const TABLE_BYTES: usize = 4096;
 const MAX_VMID: u16 = (1 << 14) - 1;
 const MAX_PHYSICAL_EXCLUSIVE: usize = 1usize << 56;
 
-const IMAGE_WINDOW_START: u64 = 0x4000_0000;
-const IMAGE_WINDOW_END: u64 = 0x6000_0000;
-const STACK_WINDOW_START: u64 = 0x6000_0000;
-const STACK_WINDOW_END: u64 = 0x7000_0000;
-const VS_TABLE_WINDOW_START: u64 = 0x7000_0000;
-const VS_TABLE_WINDOW_END: u64 = 0x7800_0000;
 const SYSTEM_BOOT_WORKSPACE_SLOT: u32 = 0;
 const SYSTEM_BOOT_WORKSPACE_GENERATION: u32 = 1;
 const SYSTEM_BOOT_VHART: u64 = 1;
@@ -122,19 +116,13 @@ pub(crate) enum KernelPlacementQuality {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct PlacementWindow {
-    start: u64,
-    end: u64,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct KernelBootstrapMachineProfile {
     machine_policy_digest: [u8; 32],
     workspace: WorkspaceResourceIdentity,
     decision_hart: u64,
     decision_vhart: u64,
     vmid: u16,
-    windows: [PlacementWindow; KERNEL_BOOTSTRAP_PLACEMENT_GROUPS as usize],
+    windows: [KernelBootstrapPlacementWindow; KERNEL_BOOTSTRAP_PLACEMENT_GROUPS as usize],
     placement_quality: KernelPlacementQuality,
 }
 
@@ -144,6 +132,7 @@ impl KernelBootstrapMachineProfile {
     pub(crate) fn qemu_virt_m1_system_boot(
         machine_policy_digest: [u8; 32],
         decision_hart: u64,
+        placement: KernelBootstrapPlacementProfile,
     ) -> Result<Self, KernelBootstrapMaterializationError> {
         let workspace = WorkspaceResourceIdentity::new(
             SYSTEM_BOOT_WORKSPACE_SLOT,
@@ -159,20 +148,7 @@ impl KernelBootstrapMachineProfile {
             decision_hart,
             decision_vhart: SYSTEM_BOOT_VHART,
             vmid: SYSTEM_BOOT_VMID,
-            windows: [
-                PlacementWindow {
-                    start: IMAGE_WINDOW_START,
-                    end: IMAGE_WINDOW_END,
-                },
-                PlacementWindow {
-                    start: STACK_WINDOW_START,
-                    end: STACK_WINDOW_END,
-                },
-                PlacementWindow {
-                    start: VS_TABLE_WINDOW_START,
-                    end: VS_TABLE_WINDOW_END,
-                },
-            ],
+            windows: placement.windows(),
             placement_quality: KernelPlacementQuality::DegradedNoEntropy,
         })
     }
@@ -397,7 +373,7 @@ pub(crate) fn prepare_kernel_bootstrap<'a>(
 }
 
 fn choose_group_base(
-    window: PlacementWindow,
+    window: KernelBootstrapPlacementWindow,
     span: u64,
     alignment: u64,
     group: u32,
@@ -406,14 +382,14 @@ fn choose_group_base(
     if span == 0
         || alignment < KERNEL_PAGE_BYTES
         || !alignment.is_power_of_two()
-        || window.start >= window.end
+        || window.start() >= window.end()
     {
         return Err(KernelBootstrapMaterializationError::PlacementExhausted);
     }
-    let first = align_up_u64(window.start, alignment)
+    let first = align_up_u64(window.start(), alignment)
         .ok_or(KernelBootstrapMaterializationError::AddressOverflow)?;
     let last_unaligned = window
-        .end
+        .end()
         .checked_sub(span)
         .ok_or(KernelBootstrapMaterializationError::PlacementExhausted)?;
     let last = align_down_u64(last_unaligned, alignment);
@@ -433,8 +409,8 @@ fn choose_group_base(
     hasher.update(&lease.source_lease_epoch().to_le_bytes());
     hasher.update(&presentation.generation_sequence().to_le_bytes());
     hasher.update(&group.to_le_bytes());
-    hasher.update(&window.start.to_le_bytes());
-    hasher.update(&window.end.to_le_bytes());
+    hasher.update(&window.start().to_le_bytes());
+    hasher.update(&window.end().to_le_bytes());
     hasher.update(&span.to_le_bytes());
     hasher.update(&alignment.to_le_bytes());
     let digest = hasher.finalize();

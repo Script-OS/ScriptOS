@@ -24,6 +24,9 @@ use shared::boot_control::{
     BootControlPage, BootControlState, BootSlotIdentity, InFlightSource, InFlightState,
     BOOT_CONTROL_RECORD_BYTES,
 };
+use shared::boot_kernel::KernelBootstrapPlacementProfile;
+#[cfg(test)]
+use shared::boot_kernel::KernelBootstrapPlacementWindow;
 use shared::boot_slot::{
     authenticate_boot_slot_header, verify_boot_slot_payload, BootSlotHeader, TrustedBootKey,
     TrustedBootRoster, BOOT_SLOT_BUNDLE_OFFSET, BOOT_SLOT_HEADER_BLOCK_BYTES,
@@ -70,6 +73,7 @@ pub struct BootMachinePolicy<'keys> {
     logical_block_bytes: u32,
     control_pages: [BootBlockRange; 2],
     slots: [BootBlockRange; 2],
+    kernel_bootstrap_profile: KernelBootstrapPlacementProfile,
     candidate_attempt_ceiling: u32,
     trusted_keys: &'keys [TrustedBootKey],
     policy_digest: [u8; 32],
@@ -83,6 +87,7 @@ impl<'keys> BootMachinePolicy<'keys> {
         logical_block_bytes: u32,
         control_pages: [BootBlockRange; 2],
         slots: [BootBlockRange; 2],
+        kernel_bootstrap_profile: KernelBootstrapPlacementProfile,
         candidate_attempt_ceiling: u32,
         trusted_keys: &'keys [TrustedBootKey],
     ) -> Result<Self, BootStoreError> {
@@ -132,6 +137,7 @@ impl<'keys> BootMachinePolicy<'keys> {
             logical_block_bytes,
             control_pages,
             slots,
+            kernel_bootstrap_profile,
             candidate_attempt_ceiling,
             trusted_keys,
         );
@@ -141,6 +147,7 @@ impl<'keys> BootMachinePolicy<'keys> {
             logical_block_bytes,
             control_pages,
             slots,
+            kernel_bootstrap_profile,
             candidate_attempt_ceiling,
             trusted_keys,
             policy_digest,
@@ -163,6 +170,7 @@ impl<'keys> BootMachinePolicy<'keys> {
             manifest.logical_block_bytes(),
             manifest.control_pages(),
             manifest.slots(),
+            manifest.kernel_bootstrap_profile(),
             manifest.candidate_attempt_ceiling(),
             manifest.trusted_keys(),
         )
@@ -202,6 +210,10 @@ impl<'keys> BootMachinePolicy<'keys> {
 
     pub const fn candidate_attempt_ceiling(self) -> u32 {
         self.candidate_attempt_ceiling
+    }
+
+    pub const fn kernel_bootstrap_profile(self) -> KernelBootstrapPlacementProfile {
+        self.kernel_bootstrap_profile
     }
 
     pub const fn policy_digest(self) -> [u8; 32] {
@@ -1936,9 +1948,18 @@ mod tests {
         )
     }
 
+    fn kernel_profile() -> KernelBootstrapPlacementProfile {
+        KernelBootstrapPlacementProfile::new([
+            KernelBootstrapPlacementWindow::new(0x4000_0000, 0x6000_0000).unwrap(),
+            KernelBootstrapPlacementWindow::new(0x6000_0000, 0x7000_0000).unwrap(),
+            KernelBootstrapPlacementWindow::new(0x7000_0000, 0x7800_0000).unwrap(),
+        ])
+        .unwrap()
+    }
+
     fn policy<'a>(keys: &'a [TrustedBootKey]) -> BootMachinePolicy<'a> {
         let (control, slots) = ranges();
-        BootMachinePolicy::new(7, [3; 32], 512, control, slots, 3, keys).unwrap()
+        BootMachinePolicy::new(7, [3; 32], 512, control, slots, kernel_profile(), 3, keys).unwrap()
     }
 
     fn slot_identity(slot: u8, sequence: u64, digest: [u8; 32]) -> BootSlotIdentity {
@@ -2086,8 +2107,17 @@ mod tests {
         assert_eq!(machine_policy.policy_digest(), same.policy_digest());
         let reordered = [keys[1], keys[0]];
         let (control, slots) = ranges();
-        let reordered =
-            BootMachinePolicy::new(7, [3; 32], 512, control, slots, 3, &reordered).unwrap();
+        let reordered = BootMachinePolicy::new(
+            7,
+            [3; 32],
+            512,
+            control,
+            slots,
+            kernel_profile(),
+            3,
+            &reordered,
+        )
+        .unwrap();
         assert_ne!(machine_policy.policy_digest(), reordered.policy_digest());
     }
 
@@ -2229,17 +2259,28 @@ mod tests {
         let (control, slots) = ranges();
         let overlap = [control[0], BootBlockRange::new(12, 8).unwrap()];
         assert_eq!(
-            BootMachinePolicy::new(7, [3; 32], 512, overlap, slots, 3, &keys).unwrap_err(),
+            BootMachinePolicy::new(7, [3; 32], 512, overlap, slots, kernel_profile(), 3, &keys,)
+                .unwrap_err(),
             BootStoreError::ProtectedRangeOverlap
         );
         assert_eq!(
-            BootMachinePolicy::new(7, [3; 32], 768, control, slots, 3, &keys).unwrap_err(),
+            BootMachinePolicy::new(7, [3; 32], 768, control, slots, kernel_profile(), 3, &keys,)
+                .unwrap_err(),
             BootStoreError::InvalidPolicy
         );
         let overlapping_slot = [slots[0], BootBlockRange::new(6000, 4096).unwrap()];
         assert_eq!(
-            BootMachinePolicy::new(7, [3; 32], 512, control, overlapping_slot, 3, &keys,)
-                .unwrap_err(),
+            BootMachinePolicy::new(
+                7,
+                [3; 32],
+                512,
+                control,
+                overlapping_slot,
+                kernel_profile(),
+                3,
+                &keys,
+            )
+            .unwrap_err(),
             BootStoreError::ProtectedRangeOverlap
         );
     }

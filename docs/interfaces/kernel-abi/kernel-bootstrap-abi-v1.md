@@ -66,7 +66,8 @@ HiveBase 的 entry assembly 只能接收 execution record 内嵌的 `BootKernelT
 
 formal entry 只能从 plan 中唯一 `BootstrapPageTables` arena 建立第一份 Sv39 root。它必须：
 
-1. 只映射本 kernel plan 的 image/private/zero/stack 可用页，保持最终 R/W/X 与 W^X；
+1. 以final GPA同值作为bootstrap GVA，只映射本 kernel plan 的 image/private/zero/stack 可用页，
+   保持最终 R/W/X 与 W^X；该临时恒等不表示GPA=HPA；
 2. 不映射 stack 两侧 guard；
 3. 把 D123 source aperture 映射为 `R+NX+U=0`，control page 映射为 `RW+NX+U=0`；
 4. 不把 source/control branch 复制进任何普通 `AddressSpace` root；
@@ -77,6 +78,11 @@ formal entry 只能从 plan 中唯一 `BootstrapPageTables` arena 建立第一�
 `BootstrapPageTables` 是有界的一次性 arena，不是第二个页表 allocator。kernel 必须把实际使用页、
 root identity 与 seal digest登记进 bootstrap execution fact；未使用页保持清零，普通 runtime
 页表随后只能从 D121/正式内存机制取得 backing。
+
+三组machine windows必须来自D125同一`MachineGenerationManifest`并进入machine-policy digest；
+HiveBase与SoS各自手抄窗口即为构建漂移。consumer必须在任何PTE写入前完成全部外部输入与精确页表
+容量核验，且所有window必须落在Sv39 lower canonical identity范围。构建期间若内部不变量异常，必须
+把整个arena恢复为全零；`vsatp`只在完整arena image、release fence和本hart `sfence.vma`之后一次发布。
 
 ## 4. `KernelBootstrapExecutionRecord`
 

@@ -371,6 +371,7 @@ dependencies = [
  "blake3",
  "constant_time_eq",
  "layout-core",
+ "packaging",
  "security",
  "shared",
  "sos-services",

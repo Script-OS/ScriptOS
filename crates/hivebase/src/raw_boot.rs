@@ -91,6 +91,7 @@ fn publish_formal_generation(
     let profile = KernelBootstrapMachineProfile::qemu_virt_m1_system_boot(
         presentation.machine_policy_digest(),
         decision_hart,
+        manifest.kernel_bootstrap_profile(),
     )?;
     check_deadline(started)?;
     let kernel = {

@@ -418,6 +418,7 @@ mod tests {
             canonical.logical_block_bytes(),
             canonical.control_pages(),
             canonical.slots(),
+            canonical.kernel_bootstrap_profile(),
             canonical.candidate_attempt_ceiling(),
             &trusted_keys,
         )

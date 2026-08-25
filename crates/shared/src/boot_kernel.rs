@@ -5,6 +5,10 @@
 //! execution.
 
 use crate::boot_bundle::{MAX_BOOT_BUNDLE_BYTES, MAX_BOOT_OBJECTS};
+use crate::boot_private_handoff::{
+    BOOT_PRIVATE_CONTROL_BACKING_BYTES, BOOT_PRIVATE_CONTROL_WINDOW_BASE,
+    BOOT_PRIVATE_SOURCE_WINDOW_BASE,
+};
 
 pub const KERNEL_BOOTSTRAP_PLAN_MAGIC: [u8; 8] = *b"SOSKERN1";
 pub const KERNEL_BOOTSTRAP_PLAN_VERSION: u16 = 1;
@@ -15,6 +19,7 @@ pub const KERNEL_BOOTSTRAP_MIN_MAPPINGS: u32 = 4;
 pub const KERNEL_BOOTSTRAP_MAX_MAPPINGS: u32 = 12;
 pub const KERNEL_BOOTSTRAP_PLACEMENT_GROUPS: u32 = 3;
 pub const KERNEL_PAGE_BYTES: u64 = 4096;
+pub const KERNEL_BOOTSTRAP_IDENTITY_ADDRESS_END: u64 = 1 << 38;
 pub const SCRIPTOS_KERNEL_IMAGE_ABI_REVISION: u32 = 1;
 pub const KERNEL_BOOTSTRAP_ABI_REVISION: u32 = 1;
 pub const HIVEBASE_KERNEL_LOADER_POLICY_REVISION: u32 = 1;
@@ -27,6 +32,98 @@ const PERMISSION_READ: u16 = 1 << 0;
 const PERMISSION_WRITE: u16 = 1 << 1;
 const PERMISSION_EXECUTE: u16 = 1 << 2;
 const KNOWN_PERMISSIONS: u16 = PERMISSION_READ | PERMISSION_WRITE | PERMISSION_EXECUTE;
+
+/// One machine-approved guest-physical placement window for a kernel bootstrap group.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KernelBootstrapPlacementWindow {
+    start: u64,
+    end: u64,
+}
+
+impl KernelBootstrapPlacementWindow {
+    pub const fn new(start: u64, end: u64) -> Option<Self> {
+        if start == 0
+            || start >= end
+            || end > KERNEL_BOOTSTRAP_IDENTITY_ADDRESS_END
+            || start % KERNEL_PAGE_BYTES != 0
+            || end % KERNEL_PAGE_BYTES != 0
+        {
+            None
+        } else {
+            Some(Self { start, end })
+        }
+    }
+
+    pub const fn start(self) -> u64 {
+        self.start
+    }
+
+    pub const fn end(self) -> u64 {
+        self.end
+    }
+}
+
+/// Exact machine-private placement profile shared by HiveBase and the formal SoS kernel.
+///
+/// Group order is fixed by `KernelBootstrapPlan`: image, bootstrap stack, then VS page tables.
+/// This value is build-time policy input, not a bundle field or caller-selectable address source.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KernelBootstrapPlacementProfile {
+    windows: [KernelBootstrapPlacementWindow; KERNEL_BOOTSTRAP_PLACEMENT_GROUPS as usize],
+}
+
+impl KernelBootstrapPlacementProfile {
+    pub const fn new(
+        windows: [KernelBootstrapPlacementWindow; KERNEL_BOOTSTRAP_PLACEMENT_GROUPS as usize],
+    ) -> Option<Self> {
+        let private_start = BOOT_PRIVATE_SOURCE_WINDOW_BASE;
+        let private_end = match BOOT_PRIVATE_CONTROL_WINDOW_BASE
+            .checked_add(BOOT_PRIVATE_CONTROL_BACKING_BYTES)
+        {
+            Some(end) => end,
+            None => return None,
+        };
+        let mut left = 0;
+        while left < windows.len() {
+            if ranges_overlap_bytes(
+                windows[left].start,
+                windows[left].end,
+                private_start,
+                private_end,
+            ) {
+                return None;
+            }
+            let mut right = left + 1;
+            while right < windows.len() {
+                if ranges_overlap_bytes(
+                    windows[left].start,
+                    windows[left].end,
+                    windows[right].start,
+                    windows[right].end,
+                ) {
+                    return None;
+                }
+                right += 1;
+            }
+            left += 1;
+        }
+        Some(Self { windows })
+    }
+
+    pub const fn windows(
+        self,
+    ) -> [KernelBootstrapPlacementWindow; KERNEL_BOOTSTRAP_PLACEMENT_GROUPS as usize] {
+        self.windows
+    }
+
+    pub const fn window(self, group: usize) -> Option<KernelBootstrapPlacementWindow> {
+        if group < self.windows.len() {
+            Some(self.windows[group])
+        } else {
+            None
+        }
+    }
+}
 
 /// Exact integer-register image for the first VS-Bare instruction of bootstrap ABI v1.
 ///
@@ -604,6 +701,15 @@ fn read_u64(bytes: &[u8], offset: usize) -> Result<u64, KernelBootstrapPlanError
 
 const fn page_aligned_nonzero(value: u64) -> bool {
     value != 0 && value % KERNEL_PAGE_BYTES == 0
+}
+
+const fn ranges_overlap_bytes(
+    left_start: u64,
+    left_end: u64,
+    right_start: u64,
+    right_end: u64,
+) -> bool {
+    left_start < right_end && right_start < left_end
 }
 
 const fn digest_is_zero(digest: &[u8; 32]) -> bool {

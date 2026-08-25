@@ -5,6 +5,7 @@
 //! public test trust root; the matching signing key is an external builder input and must never be
 //! committed or embedded.
 
+use shared::boot_kernel::{KernelBootstrapPlacementProfile, KernelBootstrapPlacementWindow};
 use shared::boot_slot::TrustedBootKey;
 use shared::machine_generation::{MachineBootRange, MachineGenerationManifest};
 use shared::platform_resource::{
@@ -25,6 +26,14 @@ pub const BOOT_SLOTS: [MachineBootRange; 2] = [
     MachineBootRange::new(2_048, 32_768).unwrap(),
     MachineBootRange::new(34_816, 32_768).unwrap(),
 ];
+
+pub const KERNEL_BOOTSTRAP_PROFILE: KernelBootstrapPlacementProfile =
+    KernelBootstrapPlacementProfile::new([
+        KernelBootstrapPlacementWindow::new(0x4000_0000, 0x6000_0000).unwrap(),
+        KernelBootstrapPlacementWindow::new(0x6000_0000, 0x7000_0000).unwrap(),
+        KernelBootstrapPlacementWindow::new(0x7000_0000, 0x7800_0000).unwrap(),
+    ])
+    .expect("the C3 kernel bootstrap windows are disjoint and page aligned");
 
 pub const BOOT_BLOCK_RESOURCE: PlatformResourceDigestInput = PlatformResourceDigestInput::new(
     PlatformResourceDigestKind::VirtioMmioTransport,
@@ -74,6 +83,7 @@ pub fn manifest() -> MachineGenerationManifest<'static> {
         LOGICAL_BLOCK_BYTES,
         CONTROL_PAGES,
         BOOT_SLOTS,
+        KERNEL_BOOTSTRAP_PROFILE,
         CANDIDATE_ATTEMPT_CEILING,
         &TRUSTED_KEYS,
     )

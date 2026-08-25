@@ -18,6 +18,7 @@ pub mod device;
 pub mod device_gateway;
 pub mod endpoint;
 pub mod fault;
+pub mod formal_bootstrap;
 pub mod invocation;
 pub mod ipc_core;
 pub mod lifecycle;
