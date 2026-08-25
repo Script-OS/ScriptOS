@@ -81,6 +81,10 @@ pub enum BootGenerationVerificationError {
         root_index: u32,
         handle_index: u32,
     },
+    DeviceProfilePolicyDenied {
+        root_index: u32,
+        handle_index: u32,
+    },
     LaunchTimeoutPolicyDenied {
         root_index: u32,
     },
@@ -144,6 +148,11 @@ pub struct SemanticallyVerifiedBootBundle<'a> {
         [[Option<BootEndpointPolicyProfile>; MAX_INITIAL_HANDLE_ENTRIES]; MAX_BOOT_ROOTS],
     machine_facet_profiles:
         [[Option<BootMachineFacetPolicyProfile>; MAX_INITIAL_HANDLE_ENTRIES]; MAX_BOOT_ROOTS],
+    /// Boot-critical device ownership is one exact driver root per physical resource. A root may
+    /// therefore carry at most one boot Device request; ordinary post-boot drivers are assembled
+    /// through the resource-service activation path instead of inflating this source proof into
+    /// a dense `roots × handles × device-profile` matrix.
+    device_profiles: [Option<(u32, BootDevicePolicyProfile)>; MAX_BOOT_ROOTS],
 }
 
 impl<'a> SemanticallyVerifiedBootBundle<'a> {
@@ -277,6 +286,11 @@ impl<'a> BootGenerationMaterializationSource<'a> {
             deadline_window_ticks,
             endpoint_profile: self.semantic.endpoint_profiles[root_index][handle_index],
             machine_facet_profile: self.semantic.machine_facet_profiles[root_index][handle_index],
+            device_profile: self.semantic.device_profiles[root_index].and_then(
+                |(approved_index, profile)| {
+                    (approved_index as usize == handle_index).then_some(profile)
+                },
+            ),
             _source: PhantomData,
         })
     }
@@ -330,6 +344,27 @@ pub struct BootMachineFacetPolicyProfile {
     pub facet_policy_id: u64,
 }
 
+/// Machine policy selected for one exact signed Device initial-handle intent. Runtime inventory
+/// must still resolve the platform-resource digest to one Frozen PhysicalDeviceId and the device
+/// gateway must return the exact class/isolation before a driver-local handle can be published.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BootDevicePolicyProfile {
+    pub platform_resource_digest: [u8; 32],
+    pub device_class: shared::device_gateway::DeviceClass,
+    pub isolation: shared::device_gateway::DmaIsolation,
+    pub grant_rights: u64,
+    pub activation_policy_revision: u64,
+}
+
+impl BootDevicePolicyProfile {
+    pub(crate) const fn is_well_formed(self) -> bool {
+        !digest_is_zero(self.platform_resource_digest)
+            && self.grant_rights != 0
+            && self.grant_rights & !shared::device_gateway::DEVICE_KNOWN_RIGHTS == 0
+            && self.activation_policy_revision != 0
+    }
+}
+
 impl BootMachineFacetPolicyProfile {
     pub(crate) const fn is_well_formed(self) -> bool {
         self.operation_set_id != 0 && self.facet_policy_id != 0
@@ -340,6 +375,17 @@ impl BootEndpointPolicyProfile {
     const fn is_well_formed(self) -> bool {
         self.operation_set_id != 0 && self.invocation_policy_id != 0 && self.trampoline_id != 0
     }
+}
+
+const fn digest_is_zero(digest: [u8; 32]) -> bool {
+    let mut index = 0;
+    while index < digest.len() {
+        if digest[index] != 0 {
+            return false;
+        }
+        index += 1;
+    }
+    true
 }
 
 /// Machine-policy approval for one exact signed InitialHandleIntent.
@@ -357,6 +403,7 @@ pub(crate) struct BootInitialHandleGrantApproval<'source> {
     deadline_window_ticks: u64,
     endpoint_profile: Option<BootEndpointPolicyProfile>,
     machine_facet_profile: Option<BootMachineFacetPolicyProfile>,
+    device_profile: Option<BootDevicePolicyProfile>,
     _source: PhantomData<&'source ()>,
 }
 
@@ -415,6 +462,10 @@ impl BootInitialHandleGrantApproval<'_> {
 
     pub(crate) const fn machine_facet_profile(&self) -> Option<BootMachineFacetPolicyProfile> {
         self.machine_facet_profile
+    }
+
+    pub(crate) const fn device_profile(&self) -> Option<BootDevicePolicyProfile> {
+        self.device_profile
     }
 }
 
@@ -475,6 +526,7 @@ pub struct BootGenerationRequirements {
     pub memory_objects: u32,
     pub initial_handle_slots: u32,
     pub endpoint_objects: u32,
+    pub device_objects: u32,
     pub immutable_image_pages: u64,
     pub private_image_pages: u64,
     pub zeroed_private_pages: u64,
@@ -543,6 +595,14 @@ pub trait BootRootPolicy {
         &self,
         request: BootInitialHandleGrantRequest,
     ) -> Option<BootMachineFacetPolicyProfile>;
+
+    /// Resolve the machine-owned physical-resource selector and activation constraints for one
+    /// exact signed Device request. The returned digest is resolved only against Frozen inventory;
+    /// neither disk bytes nor the VU may supply a PhysicalDeviceId.
+    fn device_profile(
+        &self,
+        request: BootInitialHandleGrantRequest,
+    ) -> Option<BootDevicePolicyProfile>;
 
     /// Return the finite relative BootMonotonic launch window approved for this exact root.
     /// `None` and zero fail semantic verification. Absolute time is deliberately unavailable at
@@ -744,12 +804,14 @@ impl BootRootPolicy for ManifestBootRootPolicy<'_> {
                 BootHandleSourceKind::EndpointProvider => 1,
                 BootHandleSourceKind::HiveBaseGateway
                 | BootHandleSourceKind::BootMonotonicClock => 2,
+                BootHandleSourceKind::Device => 3,
                 _ => 0,
             };
             let actual_publication = match handle.publication {
                 MachineHandlePublicationProfile::None => 0,
                 MachineHandlePublicationProfile::Endpoint(_) => 1,
                 MachineHandlePublicationProfile::MachineFacet(_) => 2,
+                MachineHandlePublicationProfile::Device(_) => 3,
             };
             if expected_publication != actual_publication {
                 return false;
@@ -791,6 +853,22 @@ impl BootRootPolicy for ManifestBootRootPolicy<'_> {
                     facet_policy_id: profile.facet_policy_id,
                 })
             }
+            _ => None,
+        }
+    }
+
+    fn device_profile(
+        &self,
+        request: BootInitialHandleGrantRequest,
+    ) -> Option<BootDevicePolicyProfile> {
+        match self.handle_policy(request)?.publication {
+            MachineHandlePublicationProfile::Device(profile) => Some(BootDevicePolicyProfile {
+                platform_resource_digest: profile.platform_resource_digest,
+                device_class: profile.device_class,
+                isolation: profile.isolation,
+                grant_rights: profile.grant_rights,
+                activation_policy_revision: profile.activation_policy_revision,
+            }),
             _ => None,
         }
     }
@@ -887,6 +965,7 @@ pub fn verify_boot_root_plans<'a, P: BootRootPolicy>(
     let mut initial_handle_deadline_windows = [[0u64; MAX_INITIAL_HANDLE_ENTRIES]; MAX_BOOT_ROOTS];
     let mut endpoint_profiles = [[None; MAX_INITIAL_HANDLE_ENTRIES]; MAX_BOOT_ROOTS];
     let mut machine_facet_profiles = [[None; MAX_INITIAL_HANDLE_ENTRIES]; MAX_BOOT_ROOTS];
+    let mut device_profiles = [None; MAX_BOOT_ROOTS];
 
     for root_index in 0..header.root_count as usize {
         let root = view.root(root_index)?;
@@ -1058,6 +1137,25 @@ pub fn verify_boot_root_plans<'a, P: BootRootPolicy>(
                         )?;
                     machine_facet_profiles[root_index][handle_index] = Some(profile);
                 }
+                BootHandleSourceKind::Device => {
+                    let profile = policy
+                        .device_profile(grant_request)
+                        .filter(|profile| profile.is_well_formed())
+                        .filter(|profile| profile.grant_rights == intent.rights)
+                        .ok_or(BootGenerationVerificationError::DeviceProfilePolicyDenied {
+                            root_index: root_index as u32,
+                            handle_index: handle_index as u32,
+                        })?;
+                    if device_profiles[root_index]
+                        .replace((handle_index as u32, profile))
+                        .is_some()
+                    {
+                        return Err(BootGenerationVerificationError::DeviceProfilePolicyDenied {
+                            root_index: root_index as u32,
+                            handle_index: handle_index as u32,
+                        });
+                    }
+                }
                 _ => {}
             }
             let deadline_window_ticks = policy
@@ -1091,6 +1189,7 @@ pub fn verify_boot_root_plans<'a, P: BootRootPolicy>(
         initial_handle_deadline_windows,
         endpoint_profiles,
         machine_facet_profiles,
+        device_profiles,
     })
 }
 
@@ -1216,6 +1315,7 @@ fn derive_boot_generation_blueprint(
         }
 
         let mut endpoint_objects = 0u32;
+        let mut device_objects = 0u32;
         for handle_index in 0..handles.header().entry_count as usize {
             let intent = handles.intent(handle_index).map_err(|error| {
                 BootGenerationVerificationError::RootPlan {
@@ -1231,6 +1331,11 @@ fn derive_boot_generation_blueprint(
             if intent.source_kind == BootHandleSourceKind::BootMemoryHandoff {
                 mm_root_index = Some(root_index as u32);
             }
+            if intent.source_kind == BootHandleSourceKind::Device {
+                device_objects = device_objects
+                    .checked_add(1)
+                    .ok_or(BootGenerationVerificationError::BlueprintCapacityExceeded)?;
+            }
         }
 
         checked_add_u32(
@@ -1242,6 +1347,7 @@ fn derive_boot_generation_blueprint(
             handles.header().entry_count,
         )?;
         checked_add_u32(&mut requirements.endpoint_objects, endpoint_objects)?;
+        checked_add_u32(&mut requirements.device_objects, device_objects)?;
         checked_add_u64(
             &mut requirements.immutable_image_pages,
             immutable_image_pages,
@@ -1576,8 +1682,9 @@ mod tests {
         SCRIPTOS_KERNEL_IMAGE_ABI_REVISION,
     };
     use shared::boot_policy::{
-        BootServiceSetPolicyProfile, MachineBootRootProfile, MachineEndpointPolicyProfile,
-        MachineFacetPolicyProfile, MachineHandlePublicationProfile, MachineInitialHandlePolicy,
+        BootServiceSetPolicyProfile, MachineBootRootProfile, MachineDevicePolicyProfile,
+        MachineEndpointPolicyProfile, MachineFacetPolicyProfile, MachineHandlePublicationProfile,
+        MachineInitialHandlePolicy,
     };
     use shared::boot_private_handoff::BootInventoryBindingFacts;
     use shared::boot_root::{
@@ -1825,6 +1932,29 @@ mod tests {
                     &mut bytes,
                     record + 56,
                     BOOT_MONOTONIC_CLOCK_INTERFACE_ID[1],
+                );
+            }
+            if intent.kind == BootHandleSourceKind::Device {
+                put_u32(
+                    &mut bytes,
+                    record + 20,
+                    shared::device_gateway::DEVICE_INTERFACE_REVISION,
+                );
+                put_u64(
+                    &mut bytes,
+                    record + 24,
+                    shared::device_gateway::DEVICE_RIGHT_MAP_MMIO
+                        | shared::device_gateway::DEVICE_RIGHT_BIND_DMA,
+                );
+                put_u64(
+                    &mut bytes,
+                    record + 48,
+                    shared::device_gateway::DEVICE_INTERFACE_ID[0],
+                );
+                put_u64(
+                    &mut bytes,
+                    record + 56,
+                    shared::device_gateway::DEVICE_INTERFACE_ID[1],
                 );
             }
             put_u32(&mut bytes, record + 44, intent.units);
@@ -2293,6 +2423,13 @@ mod tests {
             }
         }
 
+        fn device_profile(
+            &self,
+            _request: BootInitialHandleGrantRequest,
+        ) -> Option<BootDevicePolicyProfile> {
+            None
+        }
+
         fn launch_timeout_ticks(&self, _root_index: u32, _root_role_id: u64) -> Option<u64> {
             self.launch_timeout_ticks
         }
@@ -2364,6 +2501,13 @@ mod tests {
             request: BootInitialHandleGrantRequest,
         ) -> Option<BootMachineFacetPolicyProfile> {
             ALLOW_ROOTS.machine_facet_profile(request)
+        }
+
+        fn device_profile(
+            &self,
+            request: BootInitialHandleGrantRequest,
+        ) -> Option<BootDevicePolicyProfile> {
+            ALLOW_ROOTS.device_profile(request)
         }
 
         fn launch_timeout_ticks(&self, root_index: u32, root_role_id: u64) -> Option<u64> {
@@ -2642,6 +2786,167 @@ mod tests {
                 root_index: 0,
                 handle_index: 4,
             }
+        );
+    }
+
+    #[test]
+    fn manifest_policy_keeps_device_request_symbolic_and_machine_selected() {
+        let plan_digest = [0x31; 32];
+        let plan_bytes = handle_plan(&[TestIntent {
+            slot: 0,
+            kind: BootHandleSourceKind::Device,
+            key: 0xD3,
+            source_root: NO_ROOT_INDEX,
+            units: 0,
+        }]);
+        let plan = InitialHandlePlanView::parse(&plan_bytes).unwrap();
+        let intent = plan.intent(0).unwrap();
+        let machine_device = MachineDevicePolicyProfile {
+            platform_resource_digest: [0xD4; 32],
+            device_class: shared::device_gateway::DeviceClass::Block,
+            isolation: shared::device_gateway::DmaIsolation::NoIommuBounce,
+            grant_rights: intent.rights,
+            activation_policy_revision: 3,
+        };
+        let pm_handles = [MachineInitialHandlePolicy {
+            initial_handle_plan_digest: [0x30; 32],
+            handle_index: 0,
+            deadline_window_ticks: 10,
+            publication: MachineHandlePublicationProfile::None,
+        }];
+        let mm_handles = [MachineInitialHandlePolicy {
+            initial_handle_plan_digest: [0x32; 32],
+            handle_index: 0,
+            deadline_window_ticks: 10,
+            publication: MachineHandlePublicationProfile::None,
+        }];
+        let driver_handles = [MachineInitialHandlePolicy {
+            initial_handle_plan_digest: plan_digest,
+            handle_index: 0,
+            deadline_window_ticks: 10,
+            publication: MachineHandlePublicationProfile::Device(machine_device),
+        }];
+        let entry = EntryContractId::new([0xC3; 16]).unwrap();
+        let roots = [
+            MachineBootRootProfile {
+                root_role_id: 1,
+                direct_dependency_mask: 0,
+                pm_genesis: true,
+                memory_handoff_recipient: false,
+                root_image_plan_digest: [1; 32],
+                execution_context_digest: [2; 32],
+                initial_handle_plan_digest: [0x30; 32],
+                root_image_bytes_digest: [4; 32],
+                package_revision_digest: [5; 32],
+                entry_contract: entry,
+                execution_class: ExecutionClass::NativeRv64Integer,
+                kernel_abi_revision: KERNEL_ABI_REVISION,
+                trap_abi_class: TrapAbiClass::ScriptOsNative,
+                startup_abi_revision: ROOT_STARTUP_ABI_REVISION,
+                loader_policy_revision: ROOT_LOADER_POLICY_REVISION,
+                system_workspace_id: 1,
+                workspace_generation: 1,
+                identity_policy_revision: 1,
+                charge_policy_revision: 1,
+                grant_policy_revision: 1,
+                initial_handle_count: 1,
+                launch_timeout_ticks: 100,
+                initial_handles: &pm_handles,
+            },
+            MachineBootRootProfile {
+                root_role_id: 2,
+                direct_dependency_mask: 1,
+                pm_genesis: false,
+                memory_handoff_recipient: true,
+                root_image_plan_digest: [6; 32],
+                execution_context_digest: [7; 32],
+                initial_handle_plan_digest: [0x32; 32],
+                root_image_bytes_digest: [8; 32],
+                package_revision_digest: [9; 32],
+                entry_contract: entry,
+                execution_class: ExecutionClass::NativeRv64Integer,
+                kernel_abi_revision: KERNEL_ABI_REVISION,
+                trap_abi_class: TrapAbiClass::ScriptOsNative,
+                startup_abi_revision: ROOT_STARTUP_ABI_REVISION,
+                loader_policy_revision: ROOT_LOADER_POLICY_REVISION,
+                system_workspace_id: 1,
+                workspace_generation: 1,
+                identity_policy_revision: 1,
+                charge_policy_revision: 1,
+                grant_policy_revision: 1,
+                initial_handle_count: 1,
+                launch_timeout_ticks: 100,
+                initial_handles: &mm_handles,
+            },
+            MachineBootRootProfile {
+                root_role_id: 3,
+                direct_dependency_mask: 2,
+                pm_genesis: false,
+                memory_handoff_recipient: false,
+                root_image_plan_digest: [10; 32],
+                execution_context_digest: [11; 32],
+                initial_handle_plan_digest: plan_digest,
+                root_image_bytes_digest: [12; 32],
+                package_revision_digest: [13; 32],
+                entry_contract: entry,
+                execution_class: ExecutionClass::NativeRv64Integer,
+                kernel_abi_revision: KERNEL_ABI_REVISION,
+                trap_abi_class: TrapAbiClass::ScriptOsNative,
+                startup_abi_revision: ROOT_STARTUP_ABI_REVISION,
+                loader_policy_revision: ROOT_LOADER_POLICY_REVISION,
+                system_workspace_id: 1,
+                workspace_generation: 1,
+                identity_policy_revision: 1,
+                charge_policy_revision: 1,
+                grant_policy_revision: 1,
+                initial_handle_count: 1,
+                launch_timeout_ticks: 100,
+                initial_handles: &driver_handles,
+            },
+        ];
+        let profile = BootServiceSetPolicyProfile::new(&roots).unwrap();
+        let policy = ManifestBootRootPolicy::new(7, profile).unwrap();
+        assert!(policy.allows_handle_plan(2, 3, plan));
+        let approved = policy
+            .device_profile(BootInitialHandleGrantRequest {
+                bundle_digest: [0xB0; 32],
+                trust_policy_epoch: 7,
+                root_index: 2,
+                root_role: RootRoleId::new(3).unwrap(),
+                initial_handle_plan_digest: plan_digest,
+                grant_policy_revision: 1,
+                handle_index: 0,
+                intent,
+            })
+            .unwrap();
+        assert_eq!(approved.platform_resource_digest, [0xD4; 32]);
+        assert_eq!(approved.grant_rights, intent.rights);
+
+        let mut wrong_handles = driver_handles;
+        wrong_handles[0].publication = MachineHandlePublicationProfile::None;
+        let mut wrong_roots = roots;
+        wrong_roots[2].initial_handles = &wrong_handles;
+        let wrong =
+            ManifestBootRootPolicy::new(7, BootServiceSetPolicyProfile::new(&wrong_roots).unwrap())
+                .unwrap();
+        assert!(!wrong.allows_handle_plan(2, 3, plan));
+    }
+
+    #[test]
+    fn device_semantics_cannot_mint_a_capacity_receipt_before_boot_device_owner_exists() {
+        let bytes = semantic_three_root_bundle();
+        let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
+        let semantic = verify_boot_root_plans(authenticated, &ThreeRootPolicy).unwrap();
+        let source =
+            prepare_boot_generation_materialization(semantic, source_lease(&bytes)).unwrap();
+        let mut blueprint = source.blueprint();
+        blueprint.requirements.device_objects = 1;
+        assert_eq!(
+            crate::boot_materializer::validate_blueprint_capacity::<9, 21>(
+                BootGenerationId::new(1).unwrap(),
+                blueprint,
+            ),
+            Err(BootMaterializerError::BootDeviceAuthorityUnavailable)
         );
     }
 

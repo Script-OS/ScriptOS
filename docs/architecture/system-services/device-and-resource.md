@@ -167,8 +167,21 @@ DeviceBinding
 
 `DeviceHandle` 是 driver-local capability：允许同进程 Close/Restrict/Duplicate，但禁止
 作为普通 Invocation request/result attachment 跨进程 Borrow/Move/Delegate。resource
-service 也不能先把 handle 交给 assembler 再让不确定的进程认领。M1 使用 post-start
-activation：
+service 也不能先把 handle 交给 assembler 再让不确定的进程认领。
+
+普通post-boot driver使用下面的resource-service activation。BootServiceSet中的boot-critical
+block/virtio-rng driver不能使用这条路径：C3 root DAG里不存在一个可在它们之前安全运行、又另行持有
+machine device policy的resource service；让driver先Ready再等待activation还会发布一个实际不可服务的
+provider。它们改由 `SOSIHPL2 Device` intent声明symbolic需求，D125 machine profile独立批准exact
+platform-resource digest/class/isolation/rights。source关闭且inventory Frozen后，唯一BootGeneration
+owner在对应driver StartCommit中联合执行同一lease/Device mint/HandleTable publication/D90标记，最后才
+发布Process/Thread；磁盘与driver都不能选择PhysicalDeviceId。任一gateway/local preflight失败均不得
+发布Process、Device或半张table，ambiguous HS commit仍按同一operation id reconciliation。该例外复用
+DeviceAuthority与gateway状态机，不创造第二类DeviceHandle、VU activation permit或固定MMIO旁路。
+每个boot root最多声明一条Device publication，PM genesis与SYSTEM MM root均不得声明Device；需要多个
+boot-critical physical device时必须拆成多个driver root，避免一个root把设备组合变成隐含的启动策略。
+
+普通resource-service activation步骤为：
 
 1. driver 由正常 StartCommit 启动，尚不能触碰设备并等待 activation；
 2. resource service 根据 sealed package/assembly policy 选择 exact live driver，并向内核
@@ -251,9 +264,10 @@ activation 的线性化顺序必须是：
 闭合。未来多 hart 实现必须用同一可睡眠的 activation gate 保持上述预检事实，不能在
 跨层调用期间持有会阻断 HiveBase completion 的自旋锁。
 
-这不是环境变量、启动参数或 well-known slot。后续若把 device activation 合并进
-StartCommit，也必须保留同一 exact binding/receipt，并形成一个新的联合提交协议；不能
-给现有 InitialHandle staging 增加一条无法验证目标 driver 的宽松例外。
+这不是环境变量、启动参数或 well-known slot。BootServiceSet合并进StartCommit的专用路径仍必须
+保留同一exact binding/receipt，并由signed intent、machine profile、Frozen inventory、exact
+BootRoot StartFact和目标fresh HandleTable共同验证；不能把该路径泛化为普通InitialHandle staging的
+宽松例外。
 
 对象 generation 与 lease/revocation epoch 分工不同：generation 防 slot ABA；lease
 epoch 区分物理资源重新分配；revocation epoch 使旧 grant 失效。三者都不回绕；任一

@@ -502,6 +502,10 @@ Process/ExitOperation 下完成 lease revoke、hardware stop 和全部 MMIO/DMA 
 receipt 缺失时 D90 finalize 必须保持 Reclaiming。完整顺序见
 [`system-services/device-and-resource.md`](../system-services/device-and-resource.md) §7。
 
+BootServiceSet的Device initial handle只允许出现在boot-critical driver root：一个root最多一个，PM
+genesis和SYSTEM MM root均禁止声明。该限制同时存在于D125 machine profile构造与SoS semantic verifier，
+不能靠producer约定；多个物理设备必须拆为多个driver root并显式进入root DAG。
+
 这仍不是完整生产启动闭环。BootGeneration/RootProcessSpec、assembler 普通进程
 LaunchAuthority 铸造、SYSTEM MM 的真实 ResidentPage/PageAuthority、pager trap 与
 MM endpoint，以及旧 POC runtime 的 C7 原子删除尚未接入；因此当前 legacy
@@ -823,6 +827,24 @@ deadline、无 descriptor/inline/attachment；zero 只用于打破“读取 now 
 再重查 Clock handle、`ReadNow` grant、revocation、operation budget、active facet 和 ClockEpoch，最后
 返回与上述检查共用的同一 kernel-owned `(ticks, ClockEpoch)` snapshot。Prepared、跨 Process、旧
 LifecycleEpoch、错误 operation-set 或错误 ClockEpoch 均无副作用拒绝；禁止检查后重读 timer。
+
+`Device` initial intent只适用于BootServiceSet中的boot-critical driver。它与machine view相同之处是
+disk只能声明需求，不同之处是最终对象仍是普通driver-local `HandleType::Device`，由既有
+DeviceAuthority拥有。signed record固定symbolic resource key、Device v1 interface、exact rights与
+budget；D125 profile按exact plan digest/record index固定platform-resource digest、class/isolation和
+activation revision。semantic proof每个root最多保存一份这种profile，避免把最大root×handle矩阵
+变成内核栈上的隐性容量；需要多个boot-critical设备时使用不同driver root。普通post-boot设备仍走
+resource-service activation，不受这个限制。
+
+Device producer不能在source materialization早期铸造：此时boot reader仍排他占用设备，inventory也
+尚未Frozen。唯一合法线性化点是source closure之后对应driver的BootServiceSet StartCommit composite：
+它从exact BootStaged intent/profile、Frozen inventory、root StartFact和fresh target slot形成private
+activation plan，使用kernel-minted gateway operation取得/核对lease，再在本地不可失败提交中一起发布
+Device object、initial handle、D90 device obligation、root ledger fact和Process/Thread。Process Ready
+必须最后发生。ambiguous gateway commit只能按同一operation读取或撤销，不得另租设备；任一本地
+preflight失败不得调用HiveBase。该联合owner尚未接线时，materializer在签发capacity receipt前以
+`BootDeviceAuthorityUnavailable`明确拒绝，
+不能给driver一个ambient HiveBaseGateway、固定MMIO映射或先启动后伪报Ready的兼容桥。
 
 producer composite 的正式相位为
 `LaunchDraftsPrepared -> InitialHandleProducersPrepared -> InitialHandlesStaged`。第一步先创建

@@ -737,3 +737,38 @@ buffer lifetime；ledger继续保留原`Unhealthy`首因。
 Retired与完全相同重试返回同一非零cleanup digest且不重复释放。下一实现项可以接production
 current-execution ReadyFailed router，但只能调用这一条完整composite，不能增加兼容分支、半程成功响应或
 新的ABI `HandleType`。
+
+## 38. ReadyFailed ABI 不接旧 runtime；接线随唯一 BootGeneration owner 原子切换
+
+直接定稿：Native ABI op=4的wire与PM/MM/ordinary root三类机制已经固定，但当前legacy
+`proc.rs/trap.rs`只拥有旧runtime statics，没有exact BootGeneration ledger、materializer、handoff、
+machine facets、完整IPC authority和恢复scheduler owner。此时把op=4接入production会新造一套并行
+authority或把PM/MM降级成ordinary D90，违反D112 closed-world cutover。
+
+所以当前production trap继续对Ready/ReadyFailed fail closed。未来唯一router必须由同一个test/new
+BootGeneration runtime owner持有全部上述authority，从current Live StartFact反查root，按sealed身份
+选择PM materializer closure、MM materializer closure或ordinary root transaction，并在返回调度器前
+交付全部WakeBatch/记录cleanup owner。VU仍只提供status与nonzero digest，不能提供root index、generation、
+exit id或cleanup选择。完成test generation与恢复owner后在C7整提交替换旧dispatcher；不建立临时
+`proc.rs` bridge、双dispatcher、兼容operation或第二套静态表。
+
+## 39. Boot-critical Device 在 StartCommit 激活，不生成“无设备却Ready”的driver
+
+对抗审计发现C3固定包含block与virtio-rng driver，但旧InitialHandlePlan没有Device source，而通用
+device设计的post-start activation依赖一个更早运行的resource service；C3 roster不存在这个root。
+因此不先生成空壳driver ELF，也不把HiveBaseGateway或固定MMIO地址交给driver。
+
+定稿为两层声明：`SOSIHPL2 Device`只保存symbolic resource key、Device v1 interface、exact
+rights/budget并禁止delegation；D125 machine profile按exact plan digest/record index保存nonzero
+platform-resource digest、DeviceClass、DmaIsolation、全等rights和activation policy revision。disk/VU
+均不能声明PhysicalDeviceId、lease/MMIO/GPA/HPA/IRQ/DMA address。每个boot-critical driver root最多
+一条Device，PM genesis和SYSTEM MM root禁止声明Device；多boot设备用不同root，普通post-boot driver
+仍使用resource-service activation。D125 policy digest随schema直接升级到v2，不保留v1兼容域。
+
+唯一发布点在source lease已关闭且D121 inventory Frozen之后的该driver BootServiceSet StartCommit。
+同一owner联合machine semantic proof、exact BootStaged target、StartFact/lifecycle、Frozen inventory、
+private HiveBase gateway、DeviceAuthority与D90 attachment gate；kernel-minted operation完成可恢复lease，
+本地不可失败提交同时发布Device、fresh-table handle、device reclaim obligation、ledger与Process/Thread，
+Thread Ready最后发生。当前代码只完成v2 decoder/profile/semantic preservation并让materializer在
+capacity receipt前显式`BootDeviceAuthorityUnavailable`；在上述owner接线前不得接受含Device的
+production generation。

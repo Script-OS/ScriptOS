@@ -99,6 +99,7 @@ pub(crate) enum BootMaterializerError {
     InvalidLayout,
     NamespaceExhausted,
     ClockUnavailable,
+    BootDeviceAuthorityUnavailable,
     DeadlineOverflow,
     AuthorityRejected(KernelStatus),
     LedgerRejected(BootGenerationLedgerError),
@@ -2712,6 +2713,16 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
                                 machine_profile,
                                 machine_facets,
                             )?,
+                        // Semantic verification may now preserve a machine-approved Device
+                        // request, but publication is intentionally unreachable until the same
+                        // BootGeneration owner also holds Frozen inventory, the private HiveBase
+                        // lease gateway and DeviceAuthority. Falling through to another producer
+                        // would turn a symbolic resource request into an ambient device grant.
+                        BootHandleSourceKind::Device => {
+                            return Err(BootMaterializerError::AuthorityRejected(
+                                KernelStatus::OperationDenied,
+                            ));
+                        }
                     };
                     self.initial_handle_objects[journal_index] = Some(prepared.object());
                     self.initial_handles[journal_index] = Some(prepared);
@@ -6822,12 +6833,19 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
     }
 }
 
-fn validate_blueprint_capacity<const OBJECTS: usize, const PAGES: usize>(
+pub(crate) fn validate_blueprint_capacity<const OBJECTS: usize, const PAGES: usize>(
     generation: BootGenerationId,
     blueprint: BootGenerationBlueprint,
 ) -> Result<(), BootMaterializerError> {
     if generation.raw() == 0 || digest_is_zero(&blueprint.bundle_digest) {
         return Err(BootMaterializerError::InvalidGeneration);
+    }
+    // Device intent is semantically preserved before root construction so the machine profile
+    // can be finalized without fake artifacts. Actual capacity cannot be certified until the
+    // post-source-closure generation owner supplies Frozen inventory, the private gateway,
+    // DeviceAuthority and target table in one activation/StartCommit composite.
+    if blueprint.requirements.device_objects != 0 {
+        return Err(BootMaterializerError::BootDeviceAuthorityUnavailable);
     }
     let resident_pages = usize::try_from(blueprint.requirements.resident_pages())
         .map_err(|_| BootMaterializerError::CapacityExceeded)?;
@@ -7091,6 +7109,7 @@ fn hash_requirements(
     hasher.update(&requirements.memory_objects.to_le_bytes());
     hasher.update(&requirements.initial_handle_slots.to_le_bytes());
     hasher.update(&requirements.endpoint_objects.to_le_bytes());
+    hasher.update(&requirements.device_objects.to_le_bytes());
     hasher.update(&requirements.immutable_image_pages.to_le_bytes());
     hasher.update(&requirements.private_image_pages.to_le_bytes());
     hasher.update(&requirements.zeroed_private_pages.to_le_bytes());

@@ -6,6 +6,20 @@
 
 pub const DEVICE_PAGE_BYTES: u64 = 4096;
 pub const DEVICE_WINDOW_LIMIT: usize = 4;
+/// Native DeviceHandle contract selected by machine policy for an exact driver root.
+///
+/// These constants describe signed intent only. They do not let a VU select a physical device,
+/// mint a lease or bypass the kernel/HiveBase activation transaction.
+pub const DEVICE_INTERFACE_REVISION: u32 = 1;
+pub const DEVICE_INTERFACE_ID: [u64; 2] = [
+    u64::from_le_bytes(*b"SOSDEV1\0"),
+    u64::from_le_bytes(*b"CORE\0\0\0\0"),
+];
+pub const DEVICE_RIGHT_MAP_MMIO: u64 = 1 << 0;
+pub const DEVICE_RIGHT_BIND_DMA: u64 = 1 << 1;
+pub const DEVICE_RIGHT_CONTROL: u64 = 1 << 2;
+pub const DEVICE_KNOWN_RIGHTS: u64 =
+    DEVICE_RIGHT_MAP_MMIO | DEVICE_RIGHT_BIND_DMA | DEVICE_RIGHT_CONTROL;
 /// ScriptOS 私有 VS-kernel→HiveBase extension；它不属于 Native ABI/SBI 公共接口。
 pub const DEVICE_GATEWAY_EXTENSION: u64 = 0x5344_5631; // "SDV1"
 

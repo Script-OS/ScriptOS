@@ -4,6 +4,7 @@
 //! they do not approve machine policy, mint runtime identities/handles, or reserve resident pages.
 
 use crate::boot_bundle::{MAX_BOOT_BUNDLE_BYTES, MAX_BOOT_OBJECTS};
+use crate::device_gateway::{DEVICE_INTERFACE_ID, DEVICE_INTERFACE_REVISION, DEVICE_KNOWN_RIGHTS};
 use crate::kernel_abi::{
     ExecutionClass, TrapAbiClass, BOOT_MONOTONIC_CLOCK_INTERFACE_ID,
     BOOT_MONOTONIC_CLOCK_INTERFACE_REVISION, CLOCK_RIGHT_READ_NOW,
@@ -31,8 +32,8 @@ pub const BOOT_EXECUTION_CONTEXT_VERSION: u16 = 1;
 pub const BOOT_EXECUTION_CONTEXT_BYTES: usize = 128;
 pub const BOOT_EXECUTION_CONTEXT_FLAG_SYSTEM_ROOT: u32 = 1;
 
-pub const INITIAL_HANDLE_PLAN_MAGIC: [u8; 8] = *b"SOSIHPL1";
-pub const INITIAL_HANDLE_PLAN_VERSION: u16 = 1;
+pub const INITIAL_HANDLE_PLAN_MAGIC: [u8; 8] = *b"SOSIHPL2";
+pub const INITIAL_HANDLE_PLAN_VERSION: u16 = 2;
 pub const INITIAL_HANDLE_PLAN_HEADER_BYTES: usize = 64;
 pub const INITIAL_HANDLE_RECORD_BYTES: usize = 64;
 pub const MAX_INITIAL_HANDLE_ENTRIES: usize = 32;
@@ -566,6 +567,11 @@ pub enum BootHandleSourceKind {
     HiveBaseGateway = 5,
     BootMonotonicClock = 6,
     BootMemoryHandoff = 7,
+    /// A driver-local DeviceHandle request. The signed plan names only a symbolic resource key
+    /// and a grant ceiling; the exact platform-resource digest, class and isolation policy come
+    /// from the trusted machine profile and the runtime PhysicalDeviceId comes from Frozen
+    /// inventory. It is never a disk-selected physical device.
+    Device = 8,
 }
 
 impl BootHandleSourceKind {
@@ -578,6 +584,7 @@ impl BootHandleSourceKind {
             5 => Some(Self::HiveBaseGateway),
             6 => Some(Self::BootMonotonicClock),
             7 => Some(Self::BootMemoryHandoff),
+            8 => Some(Self::Device),
             _ => None,
         }
     }
@@ -787,6 +794,20 @@ fn validate_handle_shape(intent: InitialHandleIntent) -> Result<(), BootRootPlan
                 return Err(BootRootPlanError::InvalidHandleEntry);
             }
         }
+        BootHandleSourceKind::Device => {
+            if intent.resource_key == 0
+                || intent.source_root_index != NO_ROOT_INDEX
+                || intent.interface_revision != DEVICE_INTERFACE_REVISION
+                || intent.interface_id != DEVICE_INTERFACE_ID
+                || intent.rights == 0
+                || intent.rights & !DEVICE_KNOWN_RIGHTS != 0
+                || intent.operation_budget == 0
+                || intent.delegation_depth != 0
+                || intent.resource_units != 0
+            {
+                return Err(BootRootPlanError::InvalidHandleEntry);
+            }
+        }
     }
     Ok(())
 }
@@ -960,6 +981,27 @@ mod tests {
         bytes
     }
 
+    fn device_handle_plan() -> Vec<u8> {
+        let mut bytes = valid_handle_plan();
+        let record = INITIAL_HANDLE_PLAN_HEADER_BYTES;
+        put_u16(&mut bytes, record + 4, BootHandleSourceKind::Device as u16);
+        put_u64(&mut bytes, record + 8, 0xD3);
+        put_u32(&mut bytes, record + 16, NO_ROOT_INDEX);
+        put_u32(&mut bytes, record + 20, DEVICE_INTERFACE_REVISION);
+        put_u64(
+            &mut bytes,
+            record + 24,
+            crate::device_gateway::DEVICE_RIGHT_MAP_MMIO
+                | crate::device_gateway::DEVICE_RIGHT_BIND_DMA,
+        );
+        put_u64(&mut bytes, record + 32, 64);
+        bytes[record + 40] = 0;
+        put_u32(&mut bytes, record + 44, 0);
+        put_u64(&mut bytes, record + 48, DEVICE_INTERFACE_ID[0]);
+        put_u64(&mut bytes, record + 56, DEVICE_INTERFACE_ID[1]);
+        bytes
+    }
+
     #[test]
     fn canonical_root_plans_decode_without_native_layout() {
         let image_bytes = valid_image_plan();
@@ -1101,6 +1143,47 @@ mod tests {
         put_u64(&mut handoff, record + 8, 1);
         assert_eq!(
             InitialHandlePlanView::parse(&handoff).unwrap_err(),
+            BootRootPlanError::InvalidHandleEntry
+        );
+    }
+
+    #[test]
+    fn device_intent_is_symbolic_bounded_and_nontransferable() {
+        let bytes = device_handle_plan();
+        let view = InitialHandlePlanView::parse(&bytes).unwrap();
+        let intent = view.intent(0).unwrap();
+        assert_eq!(intent.source_kind, BootHandleSourceKind::Device);
+        assert_eq!(intent.resource_key, 0xD3);
+        assert_eq!(intent.source_root_index, NO_ROOT_INDEX);
+        assert_eq!(intent.interface_revision, DEVICE_INTERFACE_REVISION);
+        assert_eq!(intent.interface_id, DEVICE_INTERFACE_ID);
+
+        let mut physical_id_attempt = bytes.clone();
+        put_u32(
+            &mut physical_id_attempt,
+            INITIAL_HANDLE_PLAN_HEADER_BYTES + 16,
+            3,
+        );
+        assert_eq!(
+            InitialHandlePlanView::parse(&physical_id_attempt).unwrap_err(),
+            BootRootPlanError::InvalidHandleEntry
+        );
+
+        let mut transferable = bytes.clone();
+        transferable[INITIAL_HANDLE_PLAN_HEADER_BYTES + 40] = 1;
+        assert_eq!(
+            InitialHandlePlanView::parse(&transferable).unwrap_err(),
+            BootRootPlanError::InvalidHandleEntry
+        );
+
+        let mut unknown_right = bytes;
+        put_u64(
+            &mut unknown_right,
+            INITIAL_HANDLE_PLAN_HEADER_BYTES + 24,
+            1 << 63,
+        );
+        assert_eq!(
+            InitialHandlePlanView::parse(&unknown_right).unwrap_err(),
             BootRootPlanError::InvalidHandleEntry
         );
     }

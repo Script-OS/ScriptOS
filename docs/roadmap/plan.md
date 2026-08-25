@@ -1421,6 +1421,18 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   `MachineGenerationManifest`：十个真实SYSTEM service artifacts未形成前，拒绝用Native probe或虚构
   digest填充machine source。剩余闭包是`real root artifacts -> exact profile -> machine-policy digest/
   formal kernel -> signed bundle/raw image`的原子组合。
+- **Progress（2026-08-27，boot driver Device intent/policy split）**：真实block/rng root产物的
+  前置审计发现旧InitialHandlePlan无法表达Device需求，而C3 roster又没有可先于driver运行的通用
+  resource service；生成只会报Ready的ELF会伪造可用服务。未投产的handle子格式已直接升级为
+  `SOSIHPL2`、不保留v1 decoder，新增`Device` symbolic intent：disk只固定resource key、Device v1
+  interface、exact rights/budget且禁止delegation，不携带PhysicalDeviceId/lease/address。D125
+  `MachineDevicePolicyProfile`按exact plan digest/record index独立固定platform-resource digest、
+  class/isolation/rights/activation revision并进入profile digest；SoS semantic proof exact-or-reject，
+  每个boot-critical driver root最多一条Device。共享/SoS host tests已闭合shape、profile错挂、resource
+  digest与rights漂移。正式producer仍保持fail closed：下一切片必须让source关闭后的唯一
+  BootGeneration owner联合Frozen inventory、private HiveBase gateway、DeviceAuthority、target
+  BootStaged table与StartCommit完成lease/Device/handle/D90发布；不得回退为post-Ready activation、
+  ambient gateway或固定MMIO。普通post-boot driver继续走resource-service activation。
 - **Progress（2026-08-27，typed Native trap client）**：`runtime-native`新增唯一无权威trap
   client；CapInvoke/WaitControl/CurrentExecution只接受`shared::kernel_abi` typed request，并在形成
   `a0..a7`前重新经同一decoder回读。返回值区分canonical KernelStatus、未知status和“失败但a1..a3

@@ -23,18 +23,19 @@ pub use shared::device_gateway::{
     DmaBackingUnpinGrant, DmaDeviceBindingId, DmaIsolation, PhysicalDeviceId,
     PhysicalDeviceLeaseGrant, PhysicalDeviceStoppedGrant, WorkspaceResourceIdentity,
 };
-use shared::device_gateway::{DEVICE_PAGE_BYTES, DEVICE_WINDOW_LIMIT};
+use shared::device_gateway::{
+    DEVICE_KNOWN_RIGHTS, DEVICE_PAGE_BYTES, DEVICE_RIGHT_BIND_DMA, DEVICE_RIGHT_CONTROL,
+    DEVICE_RIGHT_MAP_MMIO, DEVICE_WINDOW_LIMIT,
+};
 use shared::kernel_abi::{HandleType, KernelStatus, RawHandle};
 
 pub const DEVICE_PAGE_SIZE: u64 = DEVICE_PAGE_BYTES;
 pub const MAX_DEVICE_WINDOWS: usize = DEVICE_WINDOW_LIMIT;
 
 /// DeviceHandle interface revision 1 rights；只在 Device domain 解释。
-pub const DEVICE_MAP_MMIO: Rights = Rights::from_bits(1 << 0);
-pub const DEVICE_BIND_DMA: Rights = Rights::from_bits(1 << 1);
-pub const DEVICE_CONTROL: Rights = Rights::from_bits(1 << 2);
-const DEVICE_KNOWN_RIGHTS: u64 =
-    DEVICE_MAP_MMIO.bits() | DEVICE_BIND_DMA.bits() | DEVICE_CONTROL.bits();
+pub const DEVICE_MAP_MMIO: Rights = Rights::from_bits(DEVICE_RIGHT_MAP_MMIO);
+pub const DEVICE_BIND_DMA: Rights = Rights::from_bits(DEVICE_RIGHT_BIND_DMA);
+pub const DEVICE_CONTROL: Rights = Rights::from_bits(DEVICE_RIGHT_CONTROL);
 
 /// Device activation 需要同时固定的 Live StartCommit 主体。`SealedCaller` 负责
 /// user/workspace/package/issuer，额外两项防止 Process slot 或 AddressSpace 复用后

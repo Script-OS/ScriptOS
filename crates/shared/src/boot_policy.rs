@@ -7,12 +7,13 @@
 use crate::{
     boot_bundle::MAX_BOOT_ROOTS,
     boot_root::MAX_INITIAL_HANDLE_ENTRIES,
+    device_gateway::{DeviceClass, DmaIsolation, DEVICE_KNOWN_RIGHTS},
     kernel_abi::{ExecutionClass, TrapAbiClass},
     startup_abi::EntryContractId,
 };
 
 #[cfg(feature = "boot-handoff")]
-pub const BOOT_SERVICE_SET_POLICY_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootServiceSetPolicy v1\0";
+pub const BOOT_SERVICE_SET_POLICY_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootServiceSetPolicy v2\0";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MachineEndpointPolicyProfile {
@@ -33,6 +34,30 @@ pub struct MachineFacetPolicyProfile {
     pub facet_policy_id: u64,
 }
 
+/// Machine-owned half of one boot driver DeviceHandle publication.
+///
+/// The signed InitialHandlePlan fixes the symbolic resource key, interface and grant ceiling.
+/// This profile independently selects an exact platform-resource identity and constrains the
+/// physical class/isolation accepted from Frozen HiveBase inventory. It is not a lease, device
+/// handle or runtime PhysicalDeviceId.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MachineDevicePolicyProfile {
+    pub platform_resource_digest: [u8; 32],
+    pub device_class: DeviceClass,
+    pub isolation: DmaIsolation,
+    pub grant_rights: u64,
+    pub activation_policy_revision: u64,
+}
+
+impl MachineDevicePolicyProfile {
+    pub const fn is_well_formed(self) -> bool {
+        !digest_is_zero(&self.platform_resource_digest)
+            && self.grant_rights != 0
+            && self.grant_rights & !DEVICE_KNOWN_RIGHTS == 0
+            && self.activation_policy_revision != 0
+    }
+}
+
 impl MachineFacetPolicyProfile {
     pub const fn is_well_formed(self) -> bool {
         self.operation_set_id != 0 && self.facet_policy_id != 0
@@ -49,6 +74,7 @@ pub enum MachineHandlePublicationProfile {
     None,
     Endpoint(MachineEndpointPolicyProfile),
     MachineFacet(MachineFacetPolicyProfile),
+    Device(MachineDevicePolicyProfile),
 }
 
 impl MachineHandlePublicationProfile {
@@ -57,6 +83,7 @@ impl MachineHandlePublicationProfile {
             Self::None => true,
             Self::Endpoint(profile) => profile.is_well_formed(),
             Self::MachineFacet(profile) => profile.is_well_formed(),
+            Self::Device(profile) => profile.is_well_formed(),
         }
     }
 }
@@ -129,6 +156,7 @@ impl MachineBootRootProfile<'_> {
         {
             return false;
         }
+        let mut device_publications = 0usize;
         for (index, handle) in self.initial_handles.iter().copied().enumerate() {
             if !handle.is_well_formed()
                 || handle.handle_index != index as u32
@@ -138,6 +166,15 @@ impl MachineBootRootProfile<'_> {
                 )
             {
                 return false;
+            }
+            if matches!(
+                handle.publication,
+                MachineHandlePublicationProfile::Device(_)
+            ) {
+                device_publications += 1;
+                if device_publications > 1 {
+                    return false;
+                }
             }
         }
         true
@@ -166,6 +203,13 @@ impl<'profile> BootServiceSetPolicyProfile<'profile> {
                 || roots[..index]
                     .iter()
                     .any(|previous| previous.root_role_id == root.root_role_id)
+                || (root.pm_genesis || root.memory_handoff_recipient)
+                    && root.initial_handles.iter().any(|handle| {
+                        matches!(
+                            handle.publication,
+                            MachineHandlePublicationProfile::Device(_)
+                        )
+                    })
             {
                 return None;
             }
@@ -254,6 +298,14 @@ impl<'profile> BootServiceSetPolicyProfile<'profile> {
                         hasher.update(&[2]);
                         hasher.update(&profile.operation_set_id.to_le_bytes());
                         hasher.update(&profile.facet_policy_id.to_le_bytes());
+                    }
+                    MachineHandlePublicationProfile::Device(profile) => {
+                        hasher.update(&[3]);
+                        hasher.update(&profile.platform_resource_digest);
+                        hasher.update(&(profile.device_class as u16).to_le_bytes());
+                        hasher.update(&(profile.isolation as u16).to_le_bytes());
+                        hasher.update(&profile.grant_rights.to_le_bytes());
+                        hasher.update(&profile.activation_policy_revision.to_le_bytes());
                     }
                 }
             }
@@ -364,5 +416,79 @@ mod tests {
             root(2, 1, false, false),
         ])
         .is_none());
+    }
+
+    #[test]
+    fn device_publication_binds_machine_resource_class_isolation_and_rights() {
+        let device = MachineDevicePolicyProfile {
+            platform_resource_digest: [0xD3; 32],
+            device_class: DeviceClass::Block,
+            isolation: DmaIsolation::NoIommuBounce,
+            grant_rights: crate::device_gateway::DEVICE_RIGHT_MAP_MMIO
+                | crate::device_gateway::DEVICE_RIGHT_BIND_DMA
+                | crate::device_gateway::DEVICE_RIGHT_CONTROL,
+            activation_policy_revision: 1,
+        };
+        let handles = [MachineInitialHandlePolicy {
+            initial_handle_plan_digest: [3; 32],
+            handle_index: 0,
+            deadline_window_ticks: 10,
+            publication: MachineHandlePublicationProfile::Device(device),
+        }];
+        let mut roots = [
+            root(1, 0, true, false),
+            root(2, 1, false, true),
+            root(3, 2, false, false),
+        ];
+        roots[2].initial_handles = &handles;
+        roots[2].initial_handle_count = 1;
+        let profile = BootServiceSetPolicyProfile::new(&roots).unwrap();
+        assert_eq!(profile.root(2).unwrap().initial_handles, &handles);
+        #[cfg(feature = "boot-handoff")]
+        {
+            let first = profile.policy_digest();
+            let mut changed_device = device;
+            changed_device.platform_resource_digest[0] ^= 1;
+            let changed_handles = [MachineInitialHandlePolicy {
+                publication: MachineHandlePublicationProfile::Device(changed_device),
+                ..handles[0]
+            }];
+            let mut changed_roots = roots;
+            changed_roots[2].initial_handles = &changed_handles;
+            assert_ne!(
+                first,
+                BootServiceSetPolicyProfile::new(&changed_roots)
+                    .unwrap()
+                    .policy_digest()
+            );
+        }
+
+        let zero_handles = [MachineInitialHandlePolicy {
+            publication: MachineHandlePublicationProfile::Device(MachineDevicePolicyProfile {
+                platform_resource_digest: [0; 32],
+                ..device
+            }),
+            ..handles[0]
+        }];
+        let mut zero_roots = roots;
+        zero_roots[2].initial_handles = &zero_handles;
+        assert!(BootServiceSetPolicyProfile::new(&zero_roots).is_none());
+
+        let mut privileged_roots = roots;
+        privileged_roots[2].initial_handles = &HANDLES;
+        privileged_roots[1].initial_handles = &handles;
+        assert!(BootServiceSetPolicyProfile::new(&privileged_roots).is_none());
+
+        let two_handles = [
+            handles[0],
+            MachineInitialHandlePolicy {
+                handle_index: 1,
+                ..handles[0]
+            },
+        ];
+        let mut duplicate_device_roots = roots;
+        duplicate_device_roots[2].initial_handles = &two_handles;
+        duplicate_device_roots[2].initial_handle_count = 2;
+        assert!(BootServiceSetPolicyProfile::new(&duplicate_device_roots).is_none());
     }
 }

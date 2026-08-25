@@ -387,13 +387,14 @@ LaunchAuthority 的绝对 deadline；溢出、时钟 epoch 变化或缺少 polic
 
 ### 2.8 InitialHandlePlan object
 
-该对象描述 signed **grant intents**，不是 RawHandle/ObjectRef 表。header 64 bytes，随后
+该对象描述 signed **grant intents**，不是 RawHandle/ObjectRef 表。当前子格式直接使用 v2；未形成
+production generation 的 `SOSIHPL1` 已删除且不保留 decoder。header 64 bytes，随后
 `entry_count` 个 64-byte records，object 长度 exact，无尾部：
 
-| offset | bytes | field | v1 rule |
+| offset | bytes | field | v2 rule |
 |---:|---:|---|---|
-| 0 | 8 | magic | ASCII `SOSIHPL1` |
-| 8 | 2 | version | `1` |
+| 0 | 8 | magic | ASCII `SOSIHPL2` |
+| 8 | 2 | version | `2` |
 | 10 | 2 | header_bytes | `64` |
 | 12 | 4 | flags | `0` |
 | 16 | 2 | record_bytes | `64` |
@@ -404,7 +405,7 @@ LaunchAuthority 的绝对 deadline；溢出、时钟 epoch 变化或缺少 polic
 
 record：
 
-| offset | bytes | field | v1 rule |
+| offset | bytes | field | v2 rule |
 |---:|---:|---|---|
 | 0 | 4 | target_slot | `<32`，records 严格递增 |
 | 4 | 2 | source_kind | 见下表 |
@@ -430,6 +431,7 @@ record：
 | 5 | HiveBaseGateway | 无 source root；nonzero resource key 只选择 machine gateway facet 需求，禁止 Delegate/Borrow/Duplicate，不能直接成为底层 authority |
 | 6 | BootMonotonicClock | 无 source root/resource key；只能声明 Clock v1 exact interface/revision 与 `ReadNow` bit0，generation-scoped ClockEpoch 由实际 boot snapshot 绑定而非磁盘提供 |
 | 7 | BootMemoryHandoff | 只允许 exact SYSTEM MM root；无 source root/resource/interface/rights/budget/delegation/units。bundle 全局恰有一条，kernel 从该 signed intent 铸造绑定本地 generation/process/start sequence/snapshot digest 的线性 permit |
+| 8 | Device | 只允许 machine policy 明确批准的 boot driver root；`resource_key` 是 generation-local symbolic request，不是 PhysicalDeviceId/MMIO/LBA；无 source root，interface 必须是 Device v1，rights 是 `MapMmio/BindDma/Control` 的非空 exact 子集，budget nonzero，delegation/units 为 0 |
 
 当前 kernel/machine `BootRootPolicy` 必须审批完整 root role/StartAfter 集与每个完整
 InitialHandlePlan，因而既核对 `grant_policy_revision, root, kind, interface, rights, budget,
@@ -453,6 +455,15 @@ ObjectRef 和 owner binding。
 `0x534f_5343_4c4b_0001`；“任意非零”只适用于尚由各自接口规格解释的 machine facet，不能作为
 Clock 的兼容通配。未知 Clock interface/revision/right 在 authority-free plan decoder 阶段拒绝，
 错误 operation-set 在 semantic verifier 阶段拒绝，mint authority 仍做最后一次相同复核。
+
+`Device` 还必须取得 machine-owned `MachineDevicePolicyProfile`。该 profile 按 exact
+`(InitialHandlePlanDigest, record index)` 固定 nonzero platform-resource digest、DeviceClass、允许的
+isolation、与 signed intent 全等的 rights，以及 nonzero activation policy revision。磁盘不能写入
+`PhysicalDeviceId`、lease id、MMIO/GPA/HPA、interrupt 或 DMA address；SoS 只能在 D121 Frozen inventory
+中把该 resource digest解析成唯一 physical resource，再由 authenticated kernel→HiveBase gateway
+取得 exact lease。零匹配、多匹配、class/isolation/rights 漂移都使整个 root StartCommit 失败关闭。
+Boot-critical root 每个 Process 最多声明一个 Device；多物理设备使用不同 driver root/role，普通
+post-boot driver仍走 resource-service activation，不把 boot profile扩张成通用设备发现协议。
 
 #### 2.8.1 machine grant proof 与 exact-or-reject
 

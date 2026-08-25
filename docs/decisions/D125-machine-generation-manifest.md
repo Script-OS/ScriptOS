@@ -186,14 +186,17 @@ policy 表。canonical root index 本身就是 profile 身份的一部分；不�
 - execution/trap/startup/kernel/loader ABI revision，以及 SYSTEM workspace generation、identity、
   charge、grant policy revision；
 - 有界 launch timeout；
-- 按 canonical handle record index 排列的 initial-grant deadline，以及只有机器才能决定的 endpoint
-  或 machine-facet publication profile。
+- 按 canonical handle record index 排列的 initial-grant deadline，以及只有机器才能决定的 endpoint、
+  machine-facet 或 boot-device publication profile。Device profile只保存platform-resource digest、
+  class/isolation、exact rights和activation policy revision，不保存runtime PhysicalDeviceId/lease/address；
+  每个boot-critical driver root最多一条Device intent。
 
 initial-handle policy 的 key 是 exact `(InitialHandlePlanDigest, record index)`，而不是 target slot、
 resource key 或裸句柄值。完整 `InitialHandleIntent` 仍只存在于已认证、canonical bundle bytes 中，
 由共享 decoder 和 SoS semantic verifier检查；machine profile不复制它。adapter必须额外核对 publication
 shape：只有 `EndpointProvider` 可以持有 endpoint profile，只有 `HiveBaseGateway` 和
-`BootMonotonicClock` 可以持有 machine-facet profile，其余 source kind 必须为 `None`。因此机器侧
+`BootMonotonicClock` 可以持有 machine-facet profile，只有 `Device` 可以持有 device profile，其余
+source kind 必须为 `None`。因此机器侧
 策略不能被错挂到一个语法有效但语义无关的 handle record。
 
 `ManifestBootRootPolicy` 是 formal SoS 的 exact-or-reject adapter。它只回答“这份已经通过签名和
@@ -203,10 +206,21 @@ kind与digest、package/EntryContract/ABI、ExecutionContext、handle count/revi
 并仅为 exact `(trust policy epoch, role, plan digest, grant revision, record index)` 返回 deadline或
 publication参数。任何部分匹配都不得降级成默认策略。
 
-profile canonical digest 使用独立域 `ScriptOS BootServiceSetPolicy v1\0`，按 root index 和 handle
+profile canonical digest 使用独立域 `ScriptOS BootServiceSetPolicy v2\0`，按 root index 和 handle
 record index编码上述全部字段。它最终必须作为同一 `MachineGenerationManifest` 的组成部分进入
 machine-policy digest。目前仓库尚无十个真实 C3 SYSTEM service artifacts，所以
 `machines/qemu-virt-m1-c3.rs` 暂不填写 root object/package digest，也不把测试 Native probe复制成
 十个占位 root。现阶段完成的是可独立验证的 typed profile机制和formal SoS adapter；待真实 root
 artifacts形成后，必须在一个原子切片中把 exact profile并入唯一 machine manifest、更新 machine-policy
 digest、formal kernel、bundle producer与raw image，再宣称 D125 root policy production wiring完成。
+
+block与virtio-rng driver的Device需求不能等到生成root ELF后再临时补权。当前
+`InitialHandlePlan` 已直接升级为无兼容decoder的 `SOSIHPL2`，以 `source_kind=Device` 保存symbolic
+resource request；machine profile负责选择exact D121 resource digest。正式C3 producer只有在source
+lease关闭、inventory Frozen且唯一BootGeneration owner能联合持有DeviceAuthority与private HiveBase
+gateway后，才可把对应DeviceHandle纳入该driver的BootStaged/StartCommit事务。当前materializer在该
+联合owner尚未接入时于任何capacity receipt之前显式 `BootDeviceAuthorityUnavailable`，不得回退为ambient gateway、固定MMIO
+地址或“先Ready后激活”的假driver。
+Machine profile还必须在构造时拒绝PM genesis或SYSTEM MM root上的Device publication，并拒绝同一root
+超过一条Device。该约束属于machine-policy schema v2，不仅是SoS运行时检查；多设备以多个driver root
+和显式DAG边表达。
