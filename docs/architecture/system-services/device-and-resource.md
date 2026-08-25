@@ -95,6 +95,17 @@ PhysicalDevice authority 必须在第一次 status write前把 owner从 `Unlease
 任何 reset不确定形成的 `BootstrapQuarantined` 都必须使普通 driver lease/remove返回 busy。
 adapter对象被 drop或 inventory Frozen都不能隐式清 owner；只有 exact reset/request/DMA closure
 回执才能进入 `Quiesced`并放行 driver handoff。
+transport-local adapter意外Drop必须把 exact owner推进为`BootstrapQuarantined`；其中的
+best-effort reset只能减少继续DMA的风险，不能释放queue/source reservation或充当closure receipt。
+尚未接入policy-bounded request seam时保留的`abort_unissued`只接受Idle journal，接线后由正式
+`BootstrapQuiescing` transaction整体取代。
+
+bootstrap request engine固定为单 in-flight、非阻塞 journal，而不是第二套 scheduler：READ/WRITE
+为 header+data+status三段，FLUSH为无data的 header+status两段。现代 split-ring即使不协商
+event-index也必须按 `6+2q`/`6+8q`保留完整 available/used allocation。journal在发布
+`avail.idx`和观察`used.idx`后分别执行DMA release/acquire barrier，并以 free-running 16-bit idx、
+exact descriptor head、status、`used.len`和 queue reservation epoch对账。polling或 IRQ只决定何时
+再次调用同一个 `poll_completion`，不得产生两套 completion authority。
 
 普通 block grant 的合法 LBA namespace 必须从设备 capacity 中排除 D123 的两个 control page
 和 A/B slot；不能把完整 capacity 直接交给 VU 后只依赖 driver 自律。运行期 protected boot

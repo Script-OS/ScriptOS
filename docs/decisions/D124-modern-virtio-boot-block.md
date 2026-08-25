@@ -47,16 +47,36 @@ QEMU 进程仍存活也不能替代 flush 证明。
 
 ## 2. 有界 queue 与内存所有权
 
-M1 adapter 使用 queue 0、8-entry split virtqueue，任一时刻至多一个同步请求。每个请求使用
-三个 direct descriptor（request header、data、status）；不使用 indirect descriptor。ring、
-request header/status、bounce 和 selected-source storage 全部来自显式 boot-reserved、固定上限、
-VU 不可映射的内存，不使用 D122 Native runtime heap，也不借用普通 workspace Buffer。
+M1 adapter 使用 queue 0、8-entry split virtqueue，任一时刻至多一个 in-flight request。请求
+journal 本身是非阻塞状态机：`submit -> QueueNotify(0) -> poll_completion -> retire`；timer deadline
+polling或 IRQ wake 只是上层完成策略，不得复制 descriptor/request 状态机。READ/WRITE 各使用
+三个 direct descriptor（16-byte request header、data、1-byte status）；FLUSH 的 `sector=0`且不带
+data，只使用 header+status 两个 direct descriptor。不使用 indirect descriptor。
+
+queue、request与 bounce 固定来自一个 exact 8KiB、4KiB aligned 的 boot-reserved reservation：
+descriptor table 为 128 bytes，available ring按现代 split-ring完整尺寸 `6 + 2*q = 22` bytes，
+used ring为 `6 + 8*q = 70` bytes；即使不协商 `EVENT_IDX`，尾部 event字段也只是不解释，不能从
+allocation中删掉。其后固定保存 header/status与 4096-byte bounce。CPU private mapping与
+device-visible DMA address必须由 reservation authority分别给出，adapter不得假设 VA=HPA。
+selected-source storage同样是显式 boot-reserved、固定上限、VU不可映射的内存；这些区域不使用
+D122 Native runtime heap，也不借用普通 workspace Buffer。8KiB queue reservation不包含 selected
+source；source必须是另一份 authority-issued reservation，持有独立 epoch/owner，不能隐含进 queue
+layout token。
 
 现代 MMIO queue 只写 `QueueDescLow/High`、`QueueDriverLow/High`、`QueueDeviceLow/High`、
 `QueueNum` 与 `QueueReady`；传入设备的是 HiveBase 已登记的 exact host-physical DMA 地址。
 在无 IOMMU 的 QEMU M1，bootstrap adapter 是这些页的唯一 owner，地址不得来自 disk、VU 或
-caller 自报。used-ring completion 必须同时核对当前 queue epoch、descriptor head、status byte
-和已提交 request；陈旧/重复 completion 不能提交 control state或修改 source。
+caller 自报。descriptor/header/data/status与 available entry先写入，经 DMA release barrier 后
+才允许增加 free-running 16-bit `avail.idx`，再经 barrier/notification suppression检查后写
+`QueueNotify(0)`。观察到 `used.idx` 前进后必须经 DMA acquire barrier再读取 used element、status
+和 read data。`avail.idx/used.idx` 自然按 16-bit wrap，ring slot才按 `% 8`选择。
+
+completion必须同时核对当前 queue epoch、当前唯一 request、`used.id == descriptor head`、
+`used.idx == last_seen_used + 1`、status与 `used.len`。READ成功的 `used.len`必须恰为
+`data_len + 1`，WRITE/FLUSH成功必须恰为1；短写、超长、未知status、陈旧/重复或跳跃 completion
+全部使 journal fail-closed，不能提交 control state、复制 source data或把 write解释为 durable。
+这里的“成功长度必须 exact”是ScriptOS对固定 direct-descriptor boot profile的加严准入，不是把
+VirtIO对一般 writable buffer的文字改写成新协议。
 
 由 logical LBA 到 VirtIO sector 的转换固定为：
 
@@ -102,6 +122,11 @@ MMIO；activation失败只有在 reset成功且 queue reservation可安全归还
 reset/DMA closure不确定时进入 fail-closed quarantine，不能清 owner字段后让正式 driver重用。
 `DriverLeased` 只能从 exact `Quiesced` receipt推进，不能因为 inventory 已 Frozen或启动函数返回
 就推断 bootstrap owner消失。
+
+transport-local journal存在后，旧的 `abort_unissued`只允许 journal仍为`Idle`的尚未接线阶段；
+pending/completed/faulted request不得借该路径直接reset并释放owner。意外Drop可以best-effort reset，
+但必须把 exact physical owner推进为`BootstrapQuarantined`；无论reset是否成功，Drop都不是quiesce
+receipt，不能释放queue/source reservation或放行正式driver。
 
 selected source 封存前，adapter 必须停止新提交、等待 exact in-flight request 结束、reset
 device/queue、确认 `QueueReady == 0`，撤销 interrupt/DMA 写路径，然后才铸造

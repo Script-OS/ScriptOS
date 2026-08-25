@@ -207,8 +207,10 @@ device-only VS PTE、bounded GPA aperture 与四权威 MMIO composite 已有 hos
 但刻意不桥接当前 2MiB 全局 MMIO runtime。C3 的 BootGeneration bind/freeze、unknown
 nonzero device 的最终分类、block/rng config self-description、正式 4KiB G-stage
 backend/SBI gateway、MM pin、interrupt route 与 SYSTEM data plane 尚未接通。
-boot block 还未接 D124 的 Version=2 feature negotiation、8-entry queue、stable config snapshot、
-FLUSH与 quiesce；旧 legacy harness不计入该进度。
+boot block transport-local层已具备 D124 的 Version=2 mandatory-feature negotiation、stable config
+snapshot、8-entry modern split-ring activation与单 in-flight READ/WRITE/FLUSH journal；但 boot-reserved
+reservation producer、policy-bounded raw reader、quiesce/source seal和新的 modern QEMU
+BootGeneration harness仍未接线。旧 legacy harness不计入该进度。
 完整 D121 集合对账和 normal workspace matrix 仍分别属于 C3/C6。
 
 ### 7.2 C7 迁移删除项

@@ -269,18 +269,31 @@ impl ProtectedBootBlockAdapter {
         self.binding.bootstrap_epoch
     }
 
-    /// Current slice has no request submission API, so successful reset proves this owner has
-    /// never issued DMA. Once the request journal exists, this path is replaced by the formal
-    /// BootstrapQuiescing receipt transition rather than widened.
+    /// The policy-bounded production request seam is not connected yet, so this wrapper still
+    /// proves its inner journal is Idle. Once that seam exists, this method is deleted and replaced
+    /// by the formal BootstrapQuiescing receipt transition rather than widened.
     pub(crate) fn abort_unissued(&mut self) -> Result<(), BootBlockTransportError> {
         let adapter = self
             .adapter
             .as_mut()
             .ok_or(BootBlockTransportError::ResourceBusy)?;
-        adapter.reset_in_place()?;
+        adapter.reset_idle_in_place()?;
         abort_live_bootstrap_owner(self.binding)?;
         self.adapter = None;
         Ok(())
+    }
+}
+
+impl Drop for ProtectedBootBlockAdapter {
+    fn drop(&mut self) {
+        let Some(adapter) = self.adapter.as_mut() else {
+            return;
+        };
+        // Neither a successful best-effort reset nor object destruction is a D124 quiesce receipt.
+        // Keep the exact physical owner fail-closed in quarantine until a future recovery authority
+        // reconciles the reservation and DMA lifetime.
+        let _ = adapter.reset_for_quarantine();
+        let _ = quarantine_live_bootstrap_owner(self.binding);
     }
 }
 
@@ -1358,6 +1371,22 @@ impl<const DEVICES: usize, const LEASES: usize> PhysicalDeviceAuthority<DEVICES,
         }
     }
 
+    fn quarantine_live_bootstrap(
+        &mut self,
+        binding: BootstrapOwnerBinding,
+    ) -> Result<(), DeviceAuthorityError> {
+        let slot = self.locate_device(binding.physical_device)?;
+        let record = self.device_record_mut(slot)?;
+        match record.owner {
+            PhysicalOwner::BootstrapOwned(found) if found == binding => {
+                record.owner = PhysicalOwner::BootstrapQuarantined(binding);
+                Ok(())
+            }
+            PhysicalOwner::BootstrapQuarantined(found) if found == binding => Ok(()),
+            _ => Err(DeviceAuthorityError::WrongState),
+        }
+    }
+
     pub fn prepare_lease(
         &mut self,
         device: PhysicalDeviceId,
@@ -1917,7 +1946,7 @@ pub(crate) fn activate_protected_boot_block(
             }) {
                 Ok(binding) => binding,
                 Err(_) => {
-                    let reset = adapter.reset_in_place();
+                    let reset = adapter.reset_idle_in_place();
                     let closure = authority_mut().and_then(|authority| {
                         if reset.is_err() {
                             authority.quarantine_prepared_bootstrap(prepared)
@@ -1959,6 +1988,14 @@ fn abort_live_bootstrap_owner(
 ) -> Result<(), BootBlockTransportError> {
     authority_mut()
         .and_then(|authority| authority.abort_unissued_bootstrap(binding))
+        .map_err(device_boot_error)
+}
+
+fn quarantine_live_bootstrap_owner(
+    binding: BootstrapOwnerBinding,
+) -> Result<(), BootBlockTransportError> {
+    authority_mut()
+        .and_then(|authority| authority.quarantine_live_bootstrap(binding))
         .map_err(device_boot_error)
 }
 
@@ -2426,6 +2463,32 @@ mod tests {
         assert_eq!(
             authority.remove(device).unwrap_err(),
             DeviceAuthorityError::AlreadyLeased
+        );
+    }
+
+    #[test]
+    fn live_bootstrap_quarantine_is_exact_idempotent_and_never_releases_driver() {
+        let mut authority = PhysicalDeviceAuthority::<1, 1>::new();
+        let device = authority.register(block_spec([8; 32], 0x1000)).unwrap();
+        let prepared = authority.prepare_bootstrap_by_digest([8; 32], 11).unwrap();
+        let binding = authority
+            .commit_bootstrap_owned(
+                &prepared,
+                BootBlockResourceFact::for_test([8; 32], 512, 20_000),
+                11,
+            )
+            .unwrap();
+        authority.quarantine_live_bootstrap(binding).unwrap();
+        authority.quarantine_live_bootstrap(binding).unwrap();
+        assert_eq!(
+            authority
+                .prepare_lease(device, workspace(), 1, operation(1))
+                .unwrap_err(),
+            DeviceAuthorityError::AlreadyLeased
+        );
+        assert_eq!(
+            authority.abort_unissued_bootstrap(binding).unwrap_err(),
+            DeviceAuthorityError::WrongState
         );
     }
 }

@@ -989,11 +989,21 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   BootstrapQuarantined | DriverLeased`。exact digest唯一选择与 pinned queue epoch先提交
   `BootstrapPrepared`，随后才允许触碰 MMIO；激活成功绑定 config fact后进入 Owned，任一正式
   driver lease/remove在 bootstrap态都拒绝。激活失败仅在 reset成功后回到 Unleased，reset不确定
-  则 Quarantined；Owned对象意外 drop不清 authority，避免双 owner。当前没有 request API，故只
-  允许成功 reset后的 `abort_unissued`，不伪造 Quiesced。host owner/config/store/platform fixture
-  23/23与HiveBase RISC-V/no_std check通过。仍缺 boot-reserved reservation producer、request
-  ring/read-write-FLUSH journal、`BootstrapQuiescing -> Quiesced` exact receipt、source seal、
-  driver handoff与 private gateway；这些闭合前不得触发 raw boot I/O。
+  则 Quarantined；Owned对象意外 drop不清 authority，避免双 owner。当前只允许成功 reset后的
+  `abort_unissued`，不伪造 Quiesced。host owner/config/store/platform fixture 23/23与HiveBase
+  RISC-V/no_std check通过。
+- **Progress（2026-08-25，D124 transport-local request journal）**：modern adapter已直接替换旧三散地址 layout
+  token，持有一个 exact 8KiB、CPU/device address分离的 move-only queue reservation；按 VirtIO 1.4
+  修正 available/used allocation为 `6+2q`/`6+8q`。单 in-flight非阻塞 journal已实现 READ/WRITE
+  三descriptor、无data FLUSH两descriptor、QueueNotify、16-bit idx wrap、release/acquire DMA barrier、
+  exact head/status/used.len/request/queue epoch核对、4096-byte private bounce与 mismatch poison。
+  `abort_unissued`现仅接受Idle journal；unexpected Drop始终保留并推进exact physical owner到
+  `BootstrapQuarantined`，best-effort reset不再被解释成closure receipt。
+  polling/IRQ仍是同一 `poll_completion`之上的策略，不形成双状态机。isolated host对抗fixture
+  10/10与HiveBase RISC-V/no_std check通过。仍缺 boot-reserved reservation producer、D123
+  policy-bounded LBA adapter、
+  `BootstrapQuiescing -> Quiesced` exact receipt、source seal、driver handoff与 private gateway；这些
+  闭合前不得触发 raw boot I/O。
 - **Progress（2026-08-24，root-plan pre-schema audit）**：持久 root 子格式落盘前发现并
   收口两个实现阻塞：BootServiceSet root 的执行主体必须是 typed
   `BootRoot(local BootGenerationId, RootRoleId)`，不能借保留 UserId；PM/MM 的初始 seal
