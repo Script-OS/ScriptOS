@@ -983,10 +983,17 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   `PhysicalDeviceId/resource_revision`、稳定 resource digest与动态 config。device inventory现在
   保留 exact DTB byte range，并以 MMIO/resource kind/解析后的 interrupt-controller identity
   生成不含 NodeId/raw phandle/capacity/features的 canonical digest。host对抗 fixture与HiveBase
-  RISC-V/no_std check已通过。该切片刻意没有接 production activation：PhysicalDevice authority
-  尚缺 `Unleased -> BootstrapOwned -> Quiesced -> DriverLeased` 排他状态，boot-reserved
-  reservation producer、request ring/read-write-flush journal、source seal和 private gateway也未
-  完成；在这些闭合前不得仅凭 Ready/config mechanism触发 raw boot I/O。
+  RISC-V/no_std check已通过。
+- **Progress（2026-08-25，bootstrap device owner）**：`PhysicalRecord` 的单一 owner真值已从
+  `Option<DeviceLeaseId>` 收口为分型 `Unleased | BootstrapPrepared | BootstrapOwned |
+  BootstrapQuarantined | DriverLeased`。exact digest唯一选择与 pinned queue epoch先提交
+  `BootstrapPrepared`，随后才允许触碰 MMIO；激活成功绑定 config fact后进入 Owned，任一正式
+  driver lease/remove在 bootstrap态都拒绝。激活失败仅在 reset成功后回到 Unleased，reset不确定
+  则 Quarantined；Owned对象意外 drop不清 authority，避免双 owner。当前没有 request API，故只
+  允许成功 reset后的 `abort_unissued`，不伪造 Quiesced。host owner/config/store/platform fixture
+  23/23与HiveBase RISC-V/no_std check通过。仍缺 boot-reserved reservation producer、request
+  ring/read-write-FLUSH journal、`BootstrapQuiescing -> Quiesced` exact receipt、source seal、
+  driver handoff与 private gateway；这些闭合前不得触发 raw boot I/O。
 - **Progress（2026-08-24，root-plan pre-schema audit）**：持久 root 子格式落盘前发现并
   收口两个实现阻塞：BootServiceSet root 的执行主体必须是 typed
   `BootRoot(local BootGenerationId, RootRoleId)`，不能借保留 UserId；PM/MM 的初始 seal

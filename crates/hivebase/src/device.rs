@@ -6,6 +6,10 @@
 
 #![allow(dead_code)]
 
+use crate::boot_block::{
+    activate_modern_virtio_block, BootBlockResourceFact, BootBlockTransportError,
+    BootVirtqueueMemory, ReadyModernVirtioBlock, VolatileVirtioMmio,
+};
 use crate::platform::{
     InterruptProperty, NodeId, PlatformInventory, RangeKind, ResourceKind, ResourceRange,
 };
@@ -137,10 +141,28 @@ impl PlatformDeviceSpec {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct BootstrapOwnerBinding {
+    physical_device: PhysicalDeviceId,
+    bootstrap_epoch: u64,
+    queue_reservation_epoch: u64,
+    resource_revision: u64,
+    resource_digest: [u8; 32],
+}
+
+#[derive(Clone, Copy)]
+enum PhysicalOwner {
+    Unleased,
+    BootstrapPrepared(BootstrapOwnerBinding),
+    BootstrapOwned(BootstrapOwnerBinding),
+    BootstrapQuarantined(BootstrapOwnerBinding),
+    DriverLeased(DeviceLeaseId),
+}
+
 #[derive(Clone, Copy)]
 struct PhysicalRecord {
     spec: PlatformDeviceSpec,
-    active_lease: Option<DeviceLeaseId>,
+    owner: PhysicalOwner,
     last_operation: u64,
 }
 
@@ -218,6 +240,48 @@ pub struct PreparedDeviceLease {
 pub enum PrepareLeaseOutcome {
     Prepared(PreparedDeviceLease),
     AlreadyCommitted(PhysicalDeviceLeaseGrant),
+}
+
+#[derive(Debug)]
+#[must_use = "prepared bootstrap ownership must be activated or aborted"]
+struct PreparedBootstrapOwnership {
+    binding: BootstrapOwnerBinding,
+}
+
+/// Live D124 bootstrap owner. Dropping this value resets the transport best-effort through the
+/// inner adapter but intentionally leaves `PhysicalOwner::BootstrapOwned`; only an explicit,
+/// successful closure may release the device for a formal driver lease.
+#[must_use = "bootstrap device ownership must be explicitly closed before driver handoff"]
+pub(crate) struct ProtectedBootBlockAdapter {
+    binding: BootstrapOwnerBinding,
+    adapter: Option<ReadyModernVirtioBlock<VolatileVirtioMmio>>,
+}
+
+impl ProtectedBootBlockAdapter {
+    pub(crate) fn resource_fact(&self) -> BootBlockResourceFact {
+        self.adapter
+            .as_ref()
+            .expect("live bootstrap owner must retain its adapter")
+            .resource_fact()
+    }
+
+    pub(crate) const fn bootstrap_epoch(&self) -> u64 {
+        self.binding.bootstrap_epoch
+    }
+
+    /// Current slice has no request submission API, so successful reset proves this owner has
+    /// never issued DMA. Once the request journal exists, this path is replaced by the formal
+    /// BootstrapQuiescing receipt transition rather than widened.
+    pub(crate) fn abort_unissued(&mut self) -> Result<(), BootBlockTransportError> {
+        let adapter = self
+            .adapter
+            .as_mut()
+            .ok_or(BootBlockTransportError::ResourceBusy)?;
+        adapter.reset_in_place()?;
+        abort_live_bootstrap_owner(self.binding)?;
+        self.adapter = None;
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1116,6 +1180,7 @@ pub struct PhysicalDeviceAuthority<const DEVICES: usize, const LEASES: usize> {
     devices: [PhysicalSlot; DEVICES],
     leases: [LeaseSlot; LEASES],
     next_lease_epoch: u64,
+    next_bootstrap_epoch: u64,
 }
 
 impl<const DEVICES: usize, const LEASES: usize> PhysicalDeviceAuthority<DEVICES, LEASES> {
@@ -1126,6 +1191,7 @@ impl<const DEVICES: usize, const LEASES: usize> PhysicalDeviceAuthority<DEVICES,
             devices: [PhysicalSlot::fresh(); DEVICES],
             leases: [LeaseSlot::fresh(); LEASES],
             next_lease_epoch: 1,
+            next_bootstrap_epoch: 1,
         }
     }
 
@@ -1147,7 +1213,7 @@ impl<const DEVICES: usize, const LEASES: usize> PhysicalDeviceAuthority<DEVICES,
             generation,
             record: PhysicalRecord {
                 spec,
-                active_lease: None,
+                owner: PhysicalOwner::Unleased,
                 last_operation: 0,
             },
         };
@@ -1158,7 +1224,7 @@ impl<const DEVICES: usize, const LEASES: usize> PhysicalDeviceAuthority<DEVICES,
     pub fn remove(&mut self, device: PhysicalDeviceId) -> Result<(), DeviceAuthorityError> {
         let slot = self.locate_device(device)?;
         let record = self.device_record(slot)?;
-        if record.active_lease.is_some() {
+        if !matches!(record.owner, PhysicalOwner::Unleased) {
             return Err(DeviceAuthorityError::AlreadyLeased);
         }
         self.devices[slot] = match device.generation().checked_add(1) {
@@ -1166,6 +1232,130 @@ impl<const DEVICES: usize, const LEASES: usize> PhysicalDeviceAuthority<DEVICES,
             None => PhysicalSlot::Retired,
         };
         Ok(())
+    }
+
+    fn prepare_bootstrap_by_digest(
+        &mut self,
+        resource_digest: [u8; 32],
+        queue_reservation_epoch: u64,
+    ) -> Result<PreparedBootstrapOwnership, DeviceAuthorityError> {
+        if digest_is_zero(&resource_digest) || queue_reservation_epoch == 0 {
+            return Err(DeviceAuthorityError::InvalidSpec);
+        }
+        let mut selected = None;
+        for (slot, physical) in self.devices.iter().enumerate() {
+            let PhysicalSlot::Live { generation, record } = *physical else {
+                continue;
+            };
+            if record.spec.class != DeviceClass::Block
+                || record.spec.resource_digest != resource_digest
+            {
+                continue;
+            }
+            if selected.is_some() {
+                return Err(DeviceAuthorityError::InvalidSpec);
+            }
+            let physical_device = PhysicalDeviceId::new(slot as u32, generation)
+                .ok_or(DeviceAuthorityError::GenerationRetired)?;
+            selected = Some((slot, physical_device, record));
+        }
+        let (slot, physical_device, record) =
+            selected.ok_or(DeviceAuthorityError::InvalidDevice)?;
+        if !matches!(record.owner, PhysicalOwner::Unleased) {
+            return Err(DeviceAuthorityError::AlreadyLeased);
+        }
+        let bootstrap_epoch = self.take_bootstrap_epoch()?;
+        let binding = BootstrapOwnerBinding {
+            physical_device,
+            bootstrap_epoch,
+            queue_reservation_epoch,
+            resource_revision: record.spec.resource_revision,
+            resource_digest,
+        };
+        self.device_record_mut(slot)?.owner = PhysicalOwner::BootstrapPrepared(binding);
+        Ok(PreparedBootstrapOwnership { binding })
+    }
+
+    fn prepared_bootstrap_spec(
+        &self,
+        prepared: &PreparedBootstrapOwnership,
+    ) -> Result<PlatformDeviceSpec, DeviceAuthorityError> {
+        let slot = self.locate_device(prepared.binding.physical_device)?;
+        let record = self.device_record(slot)?;
+        match record.owner {
+            PhysicalOwner::BootstrapPrepared(binding) if binding == prepared.binding => {
+                Ok(record.spec)
+            }
+            _ => Err(DeviceAuthorityError::WrongState),
+        }
+    }
+
+    fn commit_bootstrap_owned(
+        &mut self,
+        prepared: &PreparedBootstrapOwnership,
+        resource: BootBlockResourceFact,
+        queue_reservation_epoch: u64,
+    ) -> Result<BootstrapOwnerBinding, DeviceAuthorityError> {
+        let binding = prepared.binding;
+        let slot = self.locate_device(binding.physical_device)?;
+        let record = self.device_record_mut(slot)?;
+        if !matches!(record.owner, PhysicalOwner::BootstrapPrepared(found) if found == binding)
+            || resource.physical_device() != binding.physical_device
+            || resource.resource_revision() != binding.resource_revision
+            || resource.resource_digest() != binding.resource_digest
+            || queue_reservation_epoch != binding.queue_reservation_epoch
+        {
+            return Err(DeviceAuthorityError::WrongState);
+        }
+        record.owner = PhysicalOwner::BootstrapOwned(binding);
+        Ok(binding)
+    }
+
+    fn abort_prepared_bootstrap(
+        &mut self,
+        prepared: PreparedBootstrapOwnership,
+    ) -> Result<(), DeviceAuthorityError> {
+        let binding = prepared.binding;
+        let slot = self.locate_device(binding.physical_device)?;
+        let record = self.device_record_mut(slot)?;
+        match record.owner {
+            PhysicalOwner::BootstrapPrepared(found) if found == binding => {
+                record.owner = PhysicalOwner::Unleased;
+                Ok(())
+            }
+            _ => Err(DeviceAuthorityError::WrongState),
+        }
+    }
+
+    fn quarantine_prepared_bootstrap(
+        &mut self,
+        prepared: PreparedBootstrapOwnership,
+    ) -> Result<(), DeviceAuthorityError> {
+        let binding = prepared.binding;
+        let slot = self.locate_device(binding.physical_device)?;
+        let record = self.device_record_mut(slot)?;
+        match record.owner {
+            PhysicalOwner::BootstrapPrepared(found) if found == binding => {
+                record.owner = PhysicalOwner::BootstrapQuarantined(binding);
+                Ok(())
+            }
+            _ => Err(DeviceAuthorityError::WrongState),
+        }
+    }
+
+    fn abort_unissued_bootstrap(
+        &mut self,
+        binding: BootstrapOwnerBinding,
+    ) -> Result<(), DeviceAuthorityError> {
+        let slot = self.locate_device(binding.physical_device)?;
+        let record = self.device_record_mut(slot)?;
+        match record.owner {
+            PhysicalOwner::BootstrapOwned(found) if found == binding => {
+                record.owner = PhysicalOwner::Unleased;
+                Ok(())
+            }
+            _ => Err(DeviceAuthorityError::WrongState),
+        }
     }
 
     pub fn prepare_lease(
@@ -1180,7 +1370,7 @@ impl<const DEVICES: usize, const LEASES: usize> PhysicalDeviceAuthority<DEVICES,
         if interface_revision == 0 || interface_revision != record.spec.interface_revision {
             return Err(DeviceAuthorityError::InvalidSpec);
         }
-        if let Some(active) = record.active_lease {
+        if let PhysicalOwner::DriverLeased(active) = record.owner {
             let lease_slot = self.locate_lease(active)?;
             return match self.leases[lease_slot] {
                 LeaseSlot::Prepared {
@@ -1212,6 +1402,8 @@ impl<const DEVICES: usize, const LEASES: usize> PhysicalDeviceAuthority<DEVICES,
                 }
                 _ => Err(DeviceAuthorityError::AlreadyLeased),
             };
+        } else if !matches!(record.owner, PhysicalOwner::Unleased) {
+            return Err(DeviceAuthorityError::AlreadyLeased);
         }
         if operation.raw() <= record.last_operation {
             return Err(DeviceAuthorityError::StaleOperation);
@@ -1241,7 +1433,7 @@ impl<const DEVICES: usize, const LEASES: usize> PhysicalDeviceAuthority<DEVICES,
             binding,
         };
         let record = self.device_record_mut(device_slot)?;
-        record.active_lease = Some(lease);
+        record.owner = PhysicalOwner::DriverLeased(lease);
         record.last_operation = operation.raw();
         Ok(PrepareLeaseOutcome::Prepared(PreparedDeviceLease {
             lease,
@@ -1536,16 +1728,26 @@ impl<const DEVICES: usize, const LEASES: usize> PhysicalDeviceAuthority<DEVICES,
     ) -> Result<(), DeviceAuthorityError> {
         let slot = self.locate_device(device)?;
         let record = self.device_record_mut(slot)?;
-        if record.active_lease != Some(lease) {
-            return Err(DeviceAuthorityError::InvalidLease);
+        match record.owner {
+            PhysicalOwner::DriverLeased(active) if active == lease => {
+                record.owner = PhysicalOwner::Unleased;
+                Ok(())
+            }
+            _ => Err(DeviceAuthorityError::InvalidLease),
         }
-        record.active_lease = None;
-        Ok(())
     }
 
     fn take_lease_epoch(&mut self) -> Result<u64, DeviceAuthorityError> {
         let current = self.next_lease_epoch;
         self.next_lease_epoch = current
+            .checked_add(1)
+            .ok_or(DeviceAuthorityError::GenerationRetired)?;
+        Ok(current)
+    }
+
+    fn take_bootstrap_epoch(&mut self) -> Result<u64, DeviceAuthorityError> {
+        let current = self.next_bootstrap_epoch;
+        self.next_bootstrap_epoch = current
             .checked_add(1)
             .ok_or(DeviceAuthorityError::GenerationRetired)?;
         Ok(current)
@@ -1666,6 +1868,107 @@ pub fn adopt_inventory(inventory: &PlatformInventory) -> Result<(), DeviceAuthor
     *authority_mut()? = built;
     unsafe { *DISCOVERY_COMPLETE.0.get() = true };
     Ok(())
+}
+
+/// The only D121/D123 -> D124 activation seam. Device ownership is published as
+/// `BootstrapPrepared` before the first status write; no formal driver lease can race this path.
+pub(crate) fn activate_protected_boot_block(
+    resource_digest: [u8; 32],
+    queue: BootVirtqueueMemory,
+) -> Result<ProtectedBootBlockAdapter, BootBlockTransportError> {
+    let queue_reservation_epoch = queue.reservation_epoch();
+    let prepared = authority_mut()
+        .and_then(|authority| {
+            authority.prepare_bootstrap_by_digest(resource_digest, queue_reservation_epoch)
+        })
+        .map_err(device_boot_error)?;
+    let spec =
+        match authority_mut().and_then(|authority| authority.prepared_bootstrap_spec(&prepared)) {
+            Ok(spec) => spec,
+            Err(error) => {
+                let _ = authority_mut()
+                    .and_then(|authority| authority.abort_prepared_bootstrap(prepared));
+                return Err(device_boot_error(error));
+            }
+        };
+    // SAFETY: BootstrapPrepared is already visible in the sole device-owner record, the exact
+    // DTB range remains HiveBase-private, and driver lease preparation rejects this owner state.
+    let Some(registers) = (unsafe {
+        VolatileVirtioMmio::from_exact_resource(spec.register_base, spec.register_bytes)
+    }) else {
+        let _ = authority_mut().and_then(|authority| authority.abort_prepared_bootstrap(prepared));
+        return Err(BootBlockTransportError::InvalidMmioResource);
+    };
+    match activate_modern_virtio_block(
+        registers,
+        spec.resource_digest,
+        prepared.binding.physical_device,
+        prepared.binding.resource_revision,
+        queue,
+    ) {
+        Ok(mut adapter) => {
+            let resource = adapter.resource_fact();
+            let binding = match authority_mut().and_then(|authority| {
+                authority.commit_bootstrap_owned(
+                    &prepared,
+                    resource,
+                    adapter.queue_reservation_epoch(),
+                )
+            }) {
+                Ok(binding) => binding,
+                Err(_) => {
+                    let reset = adapter.reset_in_place();
+                    let closure = authority_mut().and_then(|authority| {
+                        if reset.is_err() {
+                            authority.quarantine_prepared_bootstrap(prepared)
+                        } else {
+                            authority.abort_prepared_bootstrap(prepared)
+                        }
+                    });
+                    return Err(if closure.is_err() {
+                        BootBlockTransportError::ResourceBusy
+                    } else {
+                        reset.err().unwrap_or(BootBlockTransportError::ResourceBusy)
+                    });
+                }
+            };
+            Ok(ProtectedBootBlockAdapter {
+                binding,
+                adapter: Some(adapter),
+            })
+        }
+        Err(error) => {
+            let closure = authority_mut().and_then(|authority| {
+                if error == BootBlockTransportError::DeviceResetFailed {
+                    authority.quarantine_prepared_bootstrap(prepared)
+                } else {
+                    authority.abort_prepared_bootstrap(prepared)
+                }
+            });
+            if closure.is_err() {
+                Err(BootBlockTransportError::ResourceBusy)
+            } else {
+                Err(error)
+            }
+        }
+    }
+}
+
+fn abort_live_bootstrap_owner(
+    binding: BootstrapOwnerBinding,
+) -> Result<(), BootBlockTransportError> {
+    authority_mut()
+        .and_then(|authority| authority.abort_unissued_bootstrap(binding))
+        .map_err(device_boot_error)
+}
+
+fn device_boot_error(error: DeviceAuthorityError) -> BootBlockTransportError {
+    match error {
+        DeviceAuthorityError::AlreadyLeased | DeviceAuthorityError::WrongState => {
+            BootBlockTransportError::ResourceBusy
+        }
+        _ => BootBlockTransportError::InvalidMmioResource,
+    }
 }
 
 fn describe_virtio_transport(
@@ -2006,5 +2309,123 @@ pub fn gateway_dispatch(function: u64, args: [u64; 6]) -> [u64; 8] {
                 Err(error) => failure(error),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn block_spec(digest: [u8; 32], register_base: u64) -> PlatformDeviceSpec {
+        PlatformDeviceSpec {
+            platform_node: 1,
+            resource_digest: digest,
+            class: DeviceClass::Block,
+            isolation: DmaIsolation::NoIommuBounce,
+            resource_revision: 1,
+            interface_revision: 1,
+            interrupt_source: Some(5),
+            register_base,
+            register_bytes: 0x200,
+            windows: [
+                DeviceResourceWindow::new(0, register_base, 1, true),
+                None,
+                None,
+                None,
+            ],
+        }
+    }
+
+    fn workspace() -> WorkspaceResourceIdentity {
+        WorkspaceResourceIdentity::new(0, 1).unwrap()
+    }
+
+    fn operation(raw: u64) -> DeviceGatewayOperationId {
+        DeviceGatewayOperationId::new(raw).unwrap()
+    }
+
+    #[test]
+    fn bootstrap_owner_blocks_driver_and_remove_until_explicit_unissued_abort() {
+        let mut authority = PhysicalDeviceAuthority::<2, 2>::new();
+        let device = authority.register(block_spec([3; 32], 0x1000)).unwrap();
+        let prepared = authority.prepare_bootstrap_by_digest([3; 32], 9).unwrap();
+        assert_eq!(prepared.binding.physical_device, device);
+        assert_eq!(prepared.binding.bootstrap_epoch, 1);
+        assert_eq!(
+            authority
+                .prepare_lease(device, workspace(), 1, operation(1))
+                .unwrap_err(),
+            DeviceAuthorityError::AlreadyLeased
+        );
+        assert_eq!(
+            authority.remove(device).unwrap_err(),
+            DeviceAuthorityError::AlreadyLeased
+        );
+
+        let fact = BootBlockResourceFact::for_test([3; 32], 512, 20_000);
+        let binding = authority
+            .commit_bootstrap_owned(&prepared, fact, 9)
+            .unwrap();
+        assert_eq!(
+            authority
+                .prepare_lease(device, workspace(), 1, operation(1))
+                .unwrap_err(),
+            DeviceAuthorityError::AlreadyLeased
+        );
+        authority.abort_unissued_bootstrap(binding).unwrap();
+        let driver = match authority
+            .prepare_lease(device, workspace(), 1, operation(1))
+            .unwrap()
+        {
+            PrepareLeaseOutcome::Prepared(driver) => driver,
+            PrepareLeaseOutcome::AlreadyCommitted(_) => panic!("unexpected committed lease"),
+        };
+        authority.abort_lease(driver).unwrap();
+        assert_eq!(
+            authority
+                .prepare_bootstrap_by_digest([3; 32], 10)
+                .unwrap()
+                .binding
+                .bootstrap_epoch,
+            2
+        );
+    }
+
+    #[test]
+    fn duplicate_digest_wrong_fact_and_quarantine_fail_closed() {
+        let mut duplicate = PhysicalDeviceAuthority::<2, 2>::new();
+        duplicate.register(block_spec([4; 32], 0x1000)).unwrap();
+        duplicate.register(block_spec([4; 32], 0x2000)).unwrap();
+        assert_eq!(
+            duplicate
+                .prepare_bootstrap_by_digest([4; 32], 1)
+                .unwrap_err(),
+            DeviceAuthorityError::InvalidSpec
+        );
+
+        let mut authority = PhysicalDeviceAuthority::<1, 1>::new();
+        let device = authority.register(block_spec([5; 32], 0x1000)).unwrap();
+        let prepared = authority.prepare_bootstrap_by_digest([5; 32], 7).unwrap();
+        assert_eq!(
+            authority
+                .commit_bootstrap_owned(
+                    &prepared,
+                    BootBlockResourceFact::for_test([6; 32], 512, 20_000),
+                    7,
+                )
+                .unwrap_err(),
+            DeviceAuthorityError::WrongState
+        );
+        authority.quarantine_prepared_bootstrap(prepared).unwrap();
+        assert_eq!(
+            authority
+                .prepare_lease(device, workspace(), 1, operation(1))
+                .unwrap_err(),
+            DeviceAuthorityError::AlreadyLeased
+        );
+        assert_eq!(
+            authority.remove(device).unwrap_err(),
+            DeviceAuthorityError::AlreadyLeased
+        );
     }
 }

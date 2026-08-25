@@ -78,6 +78,7 @@ pub(crate) enum BootBlockTransportError {
     InvalidBlockGeometry,
     CapacityOverflow,
     DriverActivationFailed,
+    ResourceBusy,
 }
 
 pub(crate) trait VirtioMmioRegisters {
@@ -291,6 +292,7 @@ pub(crate) struct ReadyModernVirtioBlock<R: VirtioMmioRegisters> {
     registers: Option<R>,
     resource: BootBlockResourceFact,
     queue_reservation_epoch: u64,
+    reset_complete: bool,
 }
 
 impl<R: VirtioMmioRegisters> ReadyModernVirtioBlock<R> {
@@ -305,19 +307,35 @@ impl<R: VirtioMmioRegisters> ReadyModernVirtioBlock<R> {
     /// Reset the transport and return its register owner.  This proves the MMIO reset handshake,
     /// but by itself is not a D123 source-seal/quiesce receipt because request/DMA journals are not
     /// yet part of this slice.
-    pub(crate) fn reset(mut self) -> Result<R, BootBlockTransportError> {
-        let mut registers = self
+    pub(crate) fn reset_in_place(&mut self) -> Result<(), BootBlockTransportError> {
+        if self.reset_complete {
+            return Ok(());
+        }
+        let registers = self
+            .registers
+            .as_mut()
+            .expect("live adapter must own its register bank");
+        reset_modern_device(registers)?;
+        self.reset_complete = true;
+        Ok(())
+    }
+
+    #[cfg(test)]
+    fn into_reset_registers(mut self) -> Result<R, BootBlockTransportError> {
+        self.reset_in_place()?;
+        Ok(self
             .registers
             .take()
-            .expect("live adapter must own its register bank");
-        reset_modern_device(&mut registers)?;
-        Ok(registers)
+            .expect("reset test adapter must retain its register bank"))
     }
 }
 
 impl<R: VirtioMmioRegisters> Drop for ReadyModernVirtioBlock<R> {
     fn drop(&mut self) {
-        if let Some(registers) = self.registers.as_mut() {
+        if !self.reset_complete {
+            let Some(registers) = self.registers.as_mut() else {
+                return;
+            };
             let _ = reset_modern_device(registers);
         }
     }
@@ -349,6 +367,7 @@ pub(crate) fn activate_modern_virtio_block<R: VirtioMmioRegisters>(
             registers: Some(registers),
             resource,
             queue_reservation_epoch,
+            reset_complete: false,
         }),
         Err(error) => {
             let reset = match error {
@@ -718,7 +737,7 @@ mod tests {
         assert_eq!(fact.capacity_sectors(), 32_768);
         assert_eq!(fact.capacity_blocks(), 4096);
         assert_eq!(ready.queue_reservation_epoch(), 9);
-        let registers = ready.reset().unwrap();
+        let registers = ready.into_reset_registers().unwrap();
         assert_eq!(registers.driver_features, REQUIRED_FEATURES);
         assert_eq!(registers.words[REG_STATUS as usize / 4], 0);
         assert_eq!(registers.words[REG_QUEUE_READY as usize / 4], 0);

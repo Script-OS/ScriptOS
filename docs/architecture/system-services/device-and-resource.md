@@ -90,6 +90,11 @@ interrupt事实；capacity、logical block size、offered features和 queue ceil
 另行核对。旧 Version=1 `GuestPageSize/QueuePFN` 实现不进入该 authority，也不存在运行时 fallback。
 这里的 interrupt parent是解析后的 controller compatible/MMIO identity，不是可能随无关 DTB
 节点变化的 raw phandle编号；parser-local NodeId同样不进入 machine policy selector。
+PhysicalDevice authority 必须在第一次 status write前把 owner从 `Unleased`提交为
+`BootstrapPrepared`；成功 negotiation/queue activation才进入 `BootstrapOwned`。这两个状态及
+任何 reset不确定形成的 `BootstrapQuarantined` 都必须使普通 driver lease/remove返回 busy。
+adapter对象被 drop或 inventory Frozen都不能隐式清 owner；只有 exact reset/request/DMA closure
+回执才能进入 `Quiesced`并放行 driver handoff。
 
 普通 block grant 的合法 LBA namespace 必须从设备 capacity 中排除 D123 的两个 control page
 和 A/B slot；不能把完整 capacity 直接交给 VU 后只依赖 driver 自律。运行期 protected boot
