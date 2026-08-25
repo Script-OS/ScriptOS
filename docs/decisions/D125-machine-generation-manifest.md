@@ -110,3 +110,7 @@ control page 与 slot B 保持全零 invalid。构建器通过同目录临时文
 当前仍缺的是生成真实 signed formal SoS `BootBundle` 的 producer，以及使用上述 raw image 的 C3
 QEMU raw-slot 端到端启动证据；production generation 也尚未指定自己的外部 trust input。因此一个
 结构上可解析的测试 bundle 或 `boot-formal-c3` 可链接都不能被描述为可用系统启动。
+
+`packaging`已经提供canonical BootBundle writer纯机制，raw-image builder测试也只经它生成结构输入；
+该writer只编码调用方显式给出的typed roots/dependencies/objects并由shared parser回读，不选择实际
+BootServiceSet、不把fixture变成PackageRevision，也不构成上述C3 producer完成证据。

@@ -1191,6 +1191,18 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   与旧QEMU binary可作为两个Git工件在C7前并存，但不能在同一release image/dispatcher中运行期切换。
   实施顺序固定为`shared kernel schema -> HiveBase typed workspace/materializer -> formal SoS entry/root
   -> execution-record-only trap -> terminal composite digest -> modern QEMU test generation`。
+- **Decision（2026-08-25，D126 bootstrap entry placement registers）**：原`a1..a7=0`契约在
+  HiveBase独立随机选择三组placement时无法让VS-Bare SoS定位`BootstrapPageTables`，因此原位修正
+  ABI v1且不保留旧入口。`a1/a2/a3`分别为live execution record导出的image/stack/VS-table group
+  base，`a4=KernelBootstrapAbiRevision=1`；`a5`为v1 exact-zero feature bitmap，`a6/a7`为future
+  canonical extension descriptor base/bytes且v1 exact zero。完整八word image纳入receipt digest，
+  SoS结合signed plan与当前PC/SP复核后才能发布首个PTE。坐标不是authority，不进入bundle、handoff
+  wire、Native ABI、IPC或VU；未来启用预留必须先新增ABI revision和descriptor契约。
+- **Progress（2026-08-25，D126 entry-image producer）**：shared新增authority-free八word typed
+  image并拒绝零/未对齐/重复base、错误revision、未知feature及非零extension；HiveBase在terminal
+  preflight从exact group placements构造该值，把全部words纳入kernel receipt digest并逐字写入
+  record-owned trap frame。formal SoS尚未实现plan/PC/SP/window consumer，因此本切片只闭合producer，
+  不能把entry-state可生成描述成首个`vsatp`已经建立。
 - **Progress（2026-08-25，kernel schema/SoS binding slice）**：`shared::boot_bundle` 已把 v1
   object set 原位收紧为全局 exact 一份 kind 5 `KernelBootstrapPlan` 与 kind 6
   `KernelImageBytes`，旧 object floor、缺失或重复 pair 全部失败；`shared::boot_kernel` 已实现
@@ -1246,6 +1258,13 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   默认一个normal workspace的事实仍由assembler后续事务建立，不能从A/B boot slot派生。完整raw
   image round-trip/拒绝覆盖测试已通过。当前仍缺signed formal SoS bundle producer与C3 QEMU
   generation，因此不能把raw image可生成表述成raw production boot已验证。
+- **Progress（2026-08-25，canonical BootBundle writer mechanism）**：`packaging`新增host-only
+  authority-free writer，从调用方显式给出的generation sequence、typed root records、dependency
+  indices与typed object bytes生成唯一little-endian tables、4096-byte payload alignment、8-byte
+  object packing及domain-separated digests；完成后立即经shared parser回读并逐object重算。writer
+  不规定wire未要求的语义object排序，不签名、不铸造generation/authority、不生成root/kernel fixture，
+  也不包含workspace topology。raw-image测试已改为消费该writer，删除第二份手写bundle encoder。
+  当前仍缺把真实formal SoS kernel与SYSTEM root artifacts组装成`BootBundleSpec`的C3 producer。
 - **Progress（2026-08-24，root-plan pre-schema audit）**：持久 root 子格式落盘前发现并
   收口两个实现阻塞：BootServiceSet root 的执行主体必须是 typed
   `BootRoot(local BootGenerationId, RootRoleId)`，不能借保留 UserId；PM/MM 的初始 seal

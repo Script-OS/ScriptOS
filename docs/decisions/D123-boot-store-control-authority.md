@@ -210,6 +210,10 @@ SoS kernel 先以 VS Bare 进入；新的 formal entry 不重新使用 legacy �
 或 `copy_image`。HiveBase 只安装完整 G-stage execution root，SoS 随后从 plan 内独占、已清零的
 `BootstrapPageTables` mapping 建立 bootstrap `satp`：kernel code/rodata/data/stack按 plan 权限映射，
 source/control 固定 window 只以 `U=0` 挂入。普通 AddressSpace root 永远不挂 private branch。
+由于三组 placement base 只能由 HiveBase 选择，bootstrap ABI v1 以 `a1/a2/a3` 传入 exact
+image/stack/VS-table group base，并以`a4=revision`、`a5..a7=0`保留未来扩展；这些值只来自live
+execution record并进入receipt digest，不是bundle字段或authority。SoS必须在建立`vsatp`前结合signed
+plan和当前PC/SP复核。
 formal entry 和旧 `sos-kernel` regression binary 可以在 C7 前作为两个构建工件存在，但不能在
 同一 release image、trap route 或 dispatcher 中出现 runtime switch；旧 binary 只由冻结 Git
 回归 harness 使用并在 C7 原子删除。
@@ -219,7 +223,8 @@ kernel 不进入面向用户态 SYSTEM roots 的 `BootRootMaterializer`，否则
 SoS 从 exact source 重算 kernel plan/image digest，并把二者纳入 `BootGenerationBlueprint`、
 root-set operation digest 与 terminal Frozen 绑定。HiveBase terminal preflight 同时核对这些 digest
 和仍 live 的 exact workspace/root/kernel receipt。这样替换 kernel 后不能重放旧 root receipt，
-但 wire 仍不暴露 HPA/GPA、页表地址或一个可转移的 kernel capability。
+但 handoff wire、Native ABI和普通IPC仍不暴露HPA/GPA、页表地址或一个可转移的kernel capability；
+只在首次VS-Bare机器入口出现的三组GPA坐标不属于wire object，且不会传给VU。
 
 ## Boot-private handoff 与 inventory 线性化
 
@@ -442,3 +447,5 @@ roster。同源 raw image builder 也已接入：它用外部 PKCS#8 signing key
 control page/slot B invalid 的初始 no-clobber image，并以共享 policy digest 和 strict slot parser
 回读自证；它不承载或创建 workspace 拓扑。但 signed formal SoS bundle producer 与 C3 QEMU
 generation 尚未接入，所以仍未达到第 7 步，也不能宣称 raw production boot 已验证。
+host侧canonical BootBundle writer已经消除另一份手写table/digest encoder，但它只编码显式typed
+输入；在真实formal SoS kernel pair与SYSTEM roots producer接入以前不改变上述结论。

@@ -30,13 +30,30 @@ HiveBase 只允许 unique decision hart 从一份 live `KernelBootstrapExecution
 | `vsstatus` | `SIE=0`，先前 privilege/interrupt 状态不得泄漏 |
 | `vstvec`/`vsscratch` | `0`；kernel 在允许 VS interrupt/exception 前自行安装 |
 | `a0` | nonzero virtual hart identity；必须等于 execution record 的 decision-vhart |
-| `a1..a7` | `0` |
+| `a1` | kernel image placement-group base GPA |
+| `a2` | bootstrap stack placement-group base GPA |
+| `a3` | VS bootstrap page-table placement-group base GPA |
+| `a4` | exact `KernelBootstrapAbiRevision=1` |
+| `a5` | entry feature bitmap；v1 exact `0` |
+| `a6` | future canonical extension descriptor base；v1 exact `0` |
+| `a7` | future canonical extension descriptor bytes；v1 exact `0` |
 | `ra/gp/tp/t0..t6/s0..s11` | `0`；entry 自行建立 `gp/tp` 和保存区 |
 | FP/vector state | Off；首次使用只能经正式 lazy-state 机制启用 |
 
 `sp` 的实际 padding 由 HiveBase 在 plan 允许范围内选择并写入 receipt；entropy 不可用时只能
 标记 `DegradedNoEntropy`，不能声称随机化。首次进入使用 VS Bare，因此 `pc/sp` 的数值是 GPA；
 安全性来自 exact G-stage mapping，而不是恒等 HPA 或固定 machine address。
+
+`a1..a3` 同样只是 execution-record-derived 的启动坐标，不是 capability、caller input 或 bundle
+字段。HiveBase 必须从已经物化并完成窗口/对齐核验的三组 final placement生成它们，同时把八个
+entry words按顺序纳入 `KernelBootstrapReceipt` digest。SoS 在写第一条 PTE 前必须从 signed plan
+重算每条 mapping 的 final GPA，并核对当前 `pc`、`sp`、三组 base、stack padding边界和 machine-private
+window；任一不一致 fail closed。
+
+`a5..a7` 是显式保留面，不是可忽略 scratch。v1 对任一非零值都拒绝。未来只有新的 bootstrap ABI
+revision 才能定义 feature bit或`(extension_base, extension_bytes)`指向的 canonical read-only
+descriptor，并同时固定其 schema、owner、映射和 digest；当前版本不分配 descriptor page，也不允许
+通过这三个寄存器偷渡裸地址或可转移 authority。
 
 HiveBase 的 entry assembly 只能接收 execution record 内嵌的 `BootKernelTrapFrame` 指针，不能接收
 调用方提供的 pc、sp、VMID、virtual hart 或寄存器数组。它先保存 decision hart 的 HS continuation，
@@ -71,6 +88,8 @@ root identity 与 seal digest登记进 bootstrap execution fact；未使用页�
 - boot workspace identity/generation、G-stage root generation、VMID、decision hart/vhart；
 - 每条 mapping 的最终 GPA、typed D121 backing lease identity、权限、content/zero/seal fact；
 - actual entry、SP、stack guards、placement quality 与 bootstrap page-table arena；
+- exact八个 entry register words，其中三组base必须与逐 mapping final GPA全等，reserved extension
+  words必须符合当前revision；
 - private source/control mapping identity以及唯一允许的 SBH1 trap route。
 
 record 的构造是 HiveBase kernel 物化事务的最终提交点；任一 mapping、页表、entry/SP 或 trap
@@ -104,6 +123,8 @@ G-stage root和 bootstrap stack/page tables 从始至终由 HiveBase 持有，�
 - entry 不在 RX mapping、SP/guard/page-table arena 非 canonical；
 - 从裸 HPA/GPA、旧 `alloc::pt_alloc`、`KERNEL_GUEST_START` 或 QEMU loader record 构造 entry；
 - 在 VS `satp` 非 Bare、寄存器含未声明值或 execution record 不全等时进入；
+- 三组 placement base、ABI revision、feature bitmap或extension reservation与live execution record/
+  signed plan不一致；
 - 把 private source/control 映射为 `U=1`，或复制进普通 AddressSpace；
 - 把 SBH1 送入 `hs_trap_handle -> GuestContext/run_rotation` 或 device gateway；
 - 失败后尝试旧 kernel image、旧 parser、第二 dispatcher 或 runtime compatibility switch。

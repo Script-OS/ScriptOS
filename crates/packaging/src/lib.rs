@@ -3,6 +3,7 @@
 //! This crate never grants runtime authority. Its machine-generation side validates the exact
 //! typed input also compiled into a formal boot artifact, then emits protected raw-image bytes.
 
+pub mod boot_bundle;
 #[path = "../../../machines/qemu-virt-m1-c3.rs"]
 pub mod qemu_virt_m1_c3;
 pub mod raw_image;

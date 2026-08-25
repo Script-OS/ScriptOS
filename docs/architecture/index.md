@@ -4,7 +4,7 @@
 > 原设计文档一律视为**历史素材与思路参考**，仅在有明确标注时作为决策依据；本手册与旧文档冲突时，以本手册为准。
 > 2026-08-21 文档重组：原单一 `docs/ARCHITECTURE.md` 已按主题拆分（见下方章节地图），本文件是权威入口；阅读顺序见 `docs/index.md` 与根目录 `README.md`。
 > 人类与 AI 的实现/验证纪律由 `docs/development/implementation-guidelines.md` 规定；它不能修改本文的目标权威，只约束如何安全落地。
-> 2026-08-19 至 2026-08-25 已完成一轮早期原始意图与当前架构的人工核对，并基于微内核 IPC 与 mimalloc 内存分配分析继续收束调用安全、进程启动/退出、双轨执行 ABI、用户态 pager、地址空间随机布局、系统托管 workspace env、可信引导、一次性生产切换、身份/凭据/workspace 成员边界、DTB 驱动的平台资源自适应、Native runtime heap 与 protected boot store；本轮确认的取代关系见 D66–D123。实现现状若与这些目标不变量冲突，属于待迁移债务，不构成事实反向覆盖架构的理由。
+> 2026-08-19 至 2026-08-25 已完成一轮早期原始意图与当前架构的人工核对，并基于微内核 IPC 与 mimalloc 内存分配分析继续收束调用安全、进程启动/退出、双轨执行 ABI、用户态 pager、地址空间随机布局、系统托管 workspace env、可信引导、一次性生产切换、身份/凭据/workspace 成员边界、DTB 驱动的平台资源自适应、Native runtime heap、protected boot store 与可执行的 kernel bootstrap entry；本轮确认的取代关系见 D66–D126。实现现状若与这些目标不变量冲突，属于待迁移债务，不构成事实反向覆盖架构的理由。
 
 ## 1. 项目定位
 

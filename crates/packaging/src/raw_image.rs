@@ -351,11 +351,7 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     use ed25519_dalek::SigningKey;
-    use shared::boot_bundle::{
-        boot_object_digest, BootObjectKind, BOOT_BUNDLE_HEADER_BYTES, BOOT_BUNDLE_MAGIC,
-        BOOT_BUNDLE_VERSION, BOOT_OBJECT_ALIGNMENT, BOOT_OBJECT_RECORD_BYTES,
-        BOOT_PAYLOAD_ALIGNMENT, BOOT_ROOT_RECORD_BYTES, ROOT_FLAG_PM_GENESIS,
-    };
+    use shared::boot_bundle::BootObjectKind;
     use shared::boot_control::{BootControlPage, BOOT_CONTROL_RECORD_BYTES};
     use shared::boot_slot::{BootSlotHeaderView, TrustedBootKey};
     use shared::machine_generation::MachineGenerationManifest;
@@ -490,67 +486,52 @@ mod tests {
     }
 
     fn canonical_bundle_fixture() -> Vec<u8> {
-        const OBJECT_COUNT: usize = 6;
-        let roots_offset = BOOT_BUNDLE_HEADER_BYTES;
-        let dependencies_offset = roots_offset + BOOT_ROOT_RECORD_BYTES;
-        let objects_offset = dependencies_offset;
-        let payload_offset = align_up(
-            objects_offset + OBJECT_COUNT * BOOT_OBJECT_RECORD_BYTES,
-            BOOT_PAYLOAD_ALIGNMENT,
-        );
-        let payloads: [&[u8]; OBJECT_COUNT] = [
-            b"root image plan",
-            b"execution context",
-            b"initial handle plan",
-            b"root image bytes",
-            b"kernel bootstrap plan",
-            b"kernel image bytes",
-        ];
-        let kinds = [
-            BootObjectKind::RootImagePlan,
-            BootObjectKind::ExecutionContext,
-            BootObjectKind::InitialHandlePlan,
-            BootObjectKind::RootImageBytes,
-            BootObjectKind::KernelBootstrapPlan,
-            BootObjectKind::KernelImageBytes,
-        ];
-        let mut bytes = vec![0u8; payload_offset];
-        let mut object_offset = payload_offset;
-        for (index, payload) in payloads.iter().enumerate() {
-            object_offset = align_up(object_offset, BOOT_OBJECT_ALIGNMENT);
-            bytes.resize(object_offset, 0);
-            let record = objects_offset + index * BOOT_OBJECT_RECORD_BYTES;
-            put_u16(&mut bytes, record, kinds[index].raw());
-            put_u64(&mut bytes, record + 8, object_offset as u64);
-            put_u64(&mut bytes, record + 16, payload.len() as u64);
-            bytes[record + 24..record + 56]
-                .copy_from_slice(&boot_object_digest(kinds[index], payload));
-            bytes.extend_from_slice(payload);
-            object_offset += payload.len();
-        }
-        bytes.resize(align_up(bytes.len(), BOOT_OBJECT_ALIGNMENT), 0);
-        let bundle_bytes = bytes.len();
+        use crate::boot_bundle::{
+            encode_boot_bundle, BootBundleObject, BootBundleRoot, BootBundleSpec,
+        };
 
-        bytes[0..8].copy_from_slice(&BOOT_BUNDLE_MAGIC);
-        put_u16(&mut bytes, 8, BOOT_BUNDLE_VERSION);
-        put_u16(&mut bytes, 10, BOOT_BUNDLE_HEADER_BYTES as u16);
-        put_u64(&mut bytes, 16, bundle_bytes as u64);
-        put_u64(&mut bytes, 24, 9);
-        put_u32(&mut bytes, 32, 1);
-        put_u32(&mut bytes, 40, OBJECT_COUNT as u32);
-        put_u64(&mut bytes, 48, roots_offset as u64);
-        put_u64(&mut bytes, 56, dependencies_offset as u64);
-        put_u64(&mut bytes, 64, objects_offset as u64);
-        put_u64(&mut bytes, 72, payload_offset as u64);
-        put_u64(&mut bytes, 80, (bundle_bytes - payload_offset) as u64);
-
-        put_u64(&mut bytes, roots_offset, 10);
-        put_u32(&mut bytes, roots_offset + 8, ROOT_FLAG_PM_GENESIS);
-        put_u32(&mut bytes, roots_offset + 12, 1);
-        put_u32(&mut bytes, roots_offset + 20, 1);
-        put_u32(&mut bytes, roots_offset + 24, 2);
-        BootBundleView::parse(&bytes).unwrap();
-        bytes
+        encode_boot_bundle(&BootBundleSpec {
+            generation_sequence: 9,
+            roots: vec![BootBundleRoot {
+                root_role_id: 10,
+                pm_genesis: true,
+                kernel_abi_revision: 1,
+                root_image_plan_object: 0,
+                execution_context_object: 1,
+                initial_handle_plan_object: 2,
+                dependencies: vec![],
+            }],
+            objects: [
+                (BootObjectKind::RootImagePlan, b"root image plan".as_slice()),
+                (
+                    BootObjectKind::ExecutionContext,
+                    b"execution context".as_slice(),
+                ),
+                (
+                    BootObjectKind::InitialHandlePlan,
+                    b"initial handle plan".as_slice(),
+                ),
+                (
+                    BootObjectKind::RootImageBytes,
+                    b"root image bytes".as_slice(),
+                ),
+                (
+                    BootObjectKind::KernelBootstrapPlan,
+                    b"kernel bootstrap plan".as_slice(),
+                ),
+                (
+                    BootObjectKind::KernelImageBytes,
+                    b"kernel image bytes".as_slice(),
+                ),
+            ]
+            .into_iter()
+            .map(|(kind, bytes)| BootBundleObject {
+                kind,
+                bytes: bytes.to_vec(),
+            })
+            .collect(),
+        })
+        .unwrap()
     }
 
     fn pkcs8_der(seed: [u8; 32]) -> [u8; 48] {
@@ -561,14 +542,6 @@ mod tests {
         ]);
         der[16..].copy_from_slice(&seed);
         der
-    }
-
-    fn align_up(value: usize, alignment: usize) -> usize {
-        value.div_ceil(alignment) * alignment
-    }
-
-    fn put_u32(bytes: &mut [u8], offset: usize, value: u32) {
-        bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
     }
 
     fn read_at<const N: usize>(file: &mut File, offset: u64) -> [u8; N] {

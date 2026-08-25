@@ -84,5 +84,6 @@
 | D123 | BootMachinePolicy、双页 boot-control、HiveBase protected I/O/private handoff，以及raw-slot SoS kernel bootstrap唯一权威 | [`D123-boot-store-control-authority.md`](D123-boot-store-control-authority.md) |
 | D124 | Production boot block 只接受现代 VirtIO MMIO Version=2；mandatory flush、单 queue split ring、无 legacy fallback | [`D124-modern-virtio-boot-block.md`](D124-modern-virtio-boot-block.md) |
 | D125 | formal boot 工件只消费唯一编译期 `MachineGenerationManifest`；同一 manifest 同时驱动 typed policy 与 raw image provisioning，私钥外置；M1 production 默认单 normal workspace，A/B workspace 仅测试 | [`D125-machine-generation-manifest.md`](D125-machine-generation-manifest.md) |
+| D126 | bootstrap ABI v1 由live execution record在`a1/a2/a3`交付三组placement base，`a4`自证revision，`a5..a7`作must-be-zero未来扩展预留；SoS按signed plan复核后才能建立`vsatp` | [`D126-kernel-bootstrap-entry-registers.md`](D126-kernel-bootstrap-entry-registers.md) |
 
-这些文件共同组成 §4 的 ADR 记录；本索引只负责导航与取代链摘要，不能被当成 D56–D125 正文的替代品。
+这些文件共同组成 §4 的 ADR 记录；本索引只负责导航与取代链摘要，不能被当成 D56–D126 正文的替代品。

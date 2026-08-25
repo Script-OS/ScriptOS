@@ -57,6 +57,8 @@ _enter_formal_boot_kernel:
     ld      t1, 0x130(t0)
     csrw    vsepc, t1
     csrw    sscratch, t0
+    # x10..x17 are the exact bootstrap ABI register image. In v1 they carry decision vHart,
+    # image/stack/VS-table group bases, revision, zero features and zero extension reservation.
     j       _restore_formal_boot_kernel
 
     .globl _boot_kernel_trap_entry

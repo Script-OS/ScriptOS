@@ -225,6 +225,9 @@ HiveBase 从 machine policy 批准的窗口为三个 group 选择最终 GPA，�
 extent leases选择 HPA，允许 GPA 连续而 HPA 分散。entropy 不可用时只能产生显式
 `DegradedNoEntropy` placement receipt；不能假装随机。kernel resident/G-stage/entry/SP 的
 唯一 `KernelBootstrapReceipt` 保存在 HiveBase，不进入 Native ABI，也不由 SoS materializer重建。
+bundle仍不携带最终group base；HiveBase只在bootstrap ABI v1首次入口以execution-record-derived
+`a1/a2/a3`传给SoS，并把完整entry register image纳入receipt digest。SoS须以本plan重新计算所有
+final mapping并核对，不能把寄存器坐标当作绕过plan或placement window的authority。
 
 SoS 归一化的 kernel binding 与成功 terminal operation 使用固定域分离：
 

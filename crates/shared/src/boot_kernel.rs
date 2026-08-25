@@ -18,6 +18,7 @@ pub const KERNEL_PAGE_BYTES: u64 = 4096;
 pub const SCRIPTOS_KERNEL_IMAGE_ABI_REVISION: u32 = 1;
 pub const KERNEL_BOOTSTRAP_ABI_REVISION: u32 = 1;
 pub const HIVEBASE_KERNEL_LOADER_POLICY_REVISION: u32 = 1;
+pub const KERNEL_BOOTSTRAP_ENTRY_FEATURES_V1: u64 = 0;
 pub const KERNEL_BOOTSTRAP_BINDING_DIGEST_DOMAIN: &[u8] = b"ScriptOS KernelBootstrapBinding v1\0";
 pub const BOOT_GENERATION_MATERIALIZED_DIGEST_DOMAIN: &[u8] =
     b"ScriptOS BootGenerationMaterialized v1\0";
@@ -26,6 +27,80 @@ const PERMISSION_READ: u16 = 1 << 0;
 const PERMISSION_WRITE: u16 = 1 << 1;
 const PERMISSION_EXECUTE: u16 = 1 << 2;
 const KNOWN_PERMISSIONS: u16 = PERMISSION_READ | PERMISSION_WRITE | PERMISSION_EXECUTE;
+
+/// Exact integer-register image for the first VS-Bare instruction of bootstrap ABI v1.
+///
+/// These words are execution coordinates, not authority. HiveBase may construct this value only
+/// from its live kernel execution record; the SoS kernel must still cross-check the three group
+/// bases against the signed plan, current PC/SP and the machine-private placement profile.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KernelBootstrapEntryRegisters {
+    words: [u64; 8],
+}
+
+impl KernelBootstrapEntryRegisters {
+    #[allow(clippy::too_many_arguments)]
+    pub const fn new(
+        decision_vhart: u64,
+        image_group_base: u64,
+        stack_group_base: u64,
+        page_table_group_base: u64,
+        bootstrap_abi_revision: u64,
+        feature_flags: u64,
+        extension_descriptor_base: u64,
+        extension_descriptor_bytes: u64,
+    ) -> Option<Self> {
+        if decision_vhart == 0
+            || !page_aligned_nonzero(image_group_base)
+            || !page_aligned_nonzero(stack_group_base)
+            || !page_aligned_nonzero(page_table_group_base)
+            || image_group_base == stack_group_base
+            || image_group_base == page_table_group_base
+            || stack_group_base == page_table_group_base
+            || bootstrap_abi_revision != KERNEL_BOOTSTRAP_ABI_REVISION as u64
+            || feature_flags != KERNEL_BOOTSTRAP_ENTRY_FEATURES_V1
+            || extension_descriptor_base != 0
+            || extension_descriptor_bytes != 0
+        {
+            None
+        } else {
+            Some(Self {
+                words: [
+                    decision_vhart,
+                    image_group_base,
+                    stack_group_base,
+                    page_table_group_base,
+                    bootstrap_abi_revision,
+                    feature_flags,
+                    extension_descriptor_base,
+                    extension_descriptor_bytes,
+                ],
+            })
+        }
+    }
+
+    pub const fn from_words(words: [u64; 8]) -> Option<Self> {
+        Self::new(
+            words[0], words[1], words[2], words[3], words[4], words[5], words[6], words[7],
+        )
+    }
+
+    pub const fn words(self) -> [u64; 8] {
+        self.words
+    }
+
+    pub const fn decision_vhart(self) -> u64 {
+        self.words[0]
+    }
+
+    pub const fn group_bases(self) -> [u64; KERNEL_BOOTSTRAP_PLACEMENT_GROUPS as usize] {
+        [self.words[1], self.words[2], self.words[3]]
+    }
+
+    pub const fn bootstrap_abi_revision(self) -> u32 {
+        self.words[4] as u32
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KernelBootstrapPlanError {
@@ -527,6 +602,10 @@ fn read_u64(bytes: &[u8], offset: usize) -> Result<u64, KernelBootstrapPlanError
     ]))
 }
 
+const fn page_aligned_nonzero(value: u64) -> bool {
+    value != 0 && value % KERNEL_PAGE_BYTES == 0
+}
+
 const fn digest_is_zero(digest: &[u8; 32]) -> bool {
     let mut index = 0;
     let mut nonzero = 0u8;
@@ -691,6 +770,51 @@ mod tests {
             KernelBootstrapMappingKind::BootstrapPageTables
         );
         assert_eq!(plan.validate_image_object(9, 8192), Ok(()));
+    }
+
+    #[test]
+    fn bootstrap_entry_registers_reserve_future_extension_shape() {
+        let registers = KernelBootstrapEntryRegisters::new(
+            7,
+            0x4000_0000,
+            0x6000_0000,
+            0x7000_0000,
+            KERNEL_BOOTSTRAP_ABI_REVISION as u64,
+            KERNEL_BOOTSTRAP_ENTRY_FEATURES_V1,
+            0,
+            0,
+        )
+        .unwrap();
+        assert_eq!(
+            registers.words(),
+            [7, 0x4000_0000, 0x6000_0000, 0x7000_0000, 1, 0, 0, 0]
+        );
+        assert_eq!(
+            KernelBootstrapEntryRegisters::from_words(registers.words()),
+            Some(registers)
+        );
+
+        for invalid in [
+            [0, 0x4000_0000, 0x6000_0000, 0x7000_0000, 1, 0, 0, 0],
+            [7, 0x4000_0001, 0x6000_0000, 0x7000_0000, 1, 0, 0, 0],
+            [7, 0x4000_0000, 0x4000_0000, 0x7000_0000, 1, 0, 0, 0],
+            [7, 0x4000_0000, 0x6000_0000, 0x7000_0000, 2, 0, 0, 0],
+            [
+                7,
+                0x4000_0000,
+                0x6000_0000,
+                0x7000_0000,
+                0x1_0000_0001,
+                0,
+                0,
+                0,
+            ],
+            [7, 0x4000_0000, 0x6000_0000, 0x7000_0000, 1, 1, 0, 0],
+            [7, 0x4000_0000, 0x6000_0000, 0x7000_0000, 1, 0, 1, 0],
+            [7, 0x4000_0000, 0x6000_0000, 0x7000_0000, 1, 0, 0, 1],
+        ] {
+            assert!(KernelBootstrapEntryRegisters::from_words(invalid).is_none());
+        }
     }
 
     #[test]

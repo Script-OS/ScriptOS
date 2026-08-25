@@ -15,10 +15,11 @@ use shared::boot_bundle::{
     boot_bundle_digest, boot_object_digest, BootBundleError, BootBundleView, BootObjectKind,
 };
 use shared::boot_kernel::{
-    boot_generation_materialized_digest, kernel_bootstrap_binding_digest, KernelBootstrapMapping,
-    KernelBootstrapMappingKind, KernelBootstrapPlanError, KernelBootstrapPlanHeader,
-    KernelBootstrapPlanView, KERNEL_BOOTSTRAP_MAX_MAPPINGS, KERNEL_BOOTSTRAP_PLACEMENT_GROUPS,
-    KERNEL_PAGE_BYTES,
+    boot_generation_materialized_digest, kernel_bootstrap_binding_digest,
+    KernelBootstrapEntryRegisters, KernelBootstrapMapping, KernelBootstrapMappingKind,
+    KernelBootstrapPlanError, KernelBootstrapPlanHeader, KernelBootstrapPlanView,
+    KERNEL_BOOTSTRAP_ENTRY_FEATURES_V1, KERNEL_BOOTSTRAP_MAX_MAPPINGS,
+    KERNEL_BOOTSTRAP_PLACEMENT_GROUPS, KERNEL_PAGE_BYTES,
 };
 use shared::device_gateway::WorkspaceResourceIdentity;
 
@@ -1347,7 +1348,7 @@ pub(crate) struct KernelBootstrapReceipt {
     gstage_root_generation: u64,
     vmid: u16,
     decision_hart: u64,
-    decision_vhart: u64,
+    entry_registers: KernelBootstrapEntryRegisters,
     entry: u64,
     stack_pointer: u64,
     source_window_id: u64,
@@ -1380,6 +1381,10 @@ impl KernelBootstrapReceipt {
 
     pub(crate) const fn stack_pointer(self) -> u64 {
         self.stack_pointer
+    }
+
+    pub(crate) const fn entry_registers(self) -> KernelBootstrapEntryRegisters {
+        self.entry_registers
     }
 }
 
@@ -1430,7 +1435,10 @@ impl BootKernelTrapFrame {
     fn initialize(&mut self, receipt: KernelBootstrapReceipt) {
         *self = Self::empty();
         self.regs[2] = receipt.stack_pointer as usize;
-        self.regs[10] = receipt.decision_vhart as usize;
+        let entry_words = receipt.entry_registers.words();
+        for (index, word) in entry_words.into_iter().enumerate() {
+            self.regs[10 + index] = word as usize;
+        }
         self.sepc = receipt.entry as usize;
         self.workspace_packed = receipt.workspace.packed();
         self.hgatp_root = receipt.hgatp_root;
@@ -1512,11 +1520,23 @@ impl PreparedKernelExecution {
         {
             return Err(KernelBootstrapMaterializationError::ExecutionRecordConflict);
         }
+        let entry_registers = KernelBootstrapEntryRegisters::new(
+            self.profile.decision_vhart,
+            self.group_bases[0],
+            self.group_bases[1],
+            self.group_bases[2],
+            self.header.bootstrap_abi_revision as u64,
+            KERNEL_BOOTSTRAP_ENTRY_FEATURES_V1,
+            0,
+            0,
+        )
+        .ok_or(KernelBootstrapMaterializationError::ExecutionRecordConflict)?;
         let receipt_digest = self.receipt_digest(
             aperture,
             inventory_digest,
             resource_operation_floor,
             inventory_transition_sequence,
+            entry_registers,
         );
         let lease = self.presentation.lease();
         Ok(KernelBootstrapReceipt {
@@ -1534,7 +1554,7 @@ impl PreparedKernelExecution {
             gstage_root_generation: lease.source_lease_epoch(),
             vmid: self.profile.vmid,
             decision_hart: self.profile.decision_hart,
-            decision_vhart: self.profile.decision_vhart,
+            entry_registers,
             entry: self.entry,
             stack_pointer: self.stack_pointer,
             source_window_id: aperture.source_window_id(),
@@ -1567,6 +1587,7 @@ impl PreparedKernelExecution {
         inventory_digest: [u8; 32],
         resource_operation_floor: u64,
         inventory_transition_sequence: u64,
+        entry_registers: KernelBootstrapEntryRegisters,
     ) -> [u8; 32] {
         let lease = self.presentation.lease();
         let mut hasher = blake3::Hasher::new();
@@ -1592,11 +1613,10 @@ impl PreparedKernelExecution {
         hasher.update(&self.kernel_binding_digest);
         hasher.update(&self.profile.workspace.packed().to_le_bytes());
         hasher.update(&self.profile.decision_hart.to_le_bytes());
-        hasher.update(&self.profile.decision_vhart.to_le_bytes());
         hasher.update(&self.profile.vmid.to_le_bytes());
         hasher.update(&(self.profile.placement_quality as u8).to_le_bytes());
-        for base in self.group_bases {
-            hasher.update(&base.to_le_bytes());
+        for word in entry_registers.words() {
+            hasher.update(&word.to_le_bytes());
         }
         hasher.update(&self.entry.to_le_bytes());
         hasher.update(&self.stack_pointer.to_le_bytes());

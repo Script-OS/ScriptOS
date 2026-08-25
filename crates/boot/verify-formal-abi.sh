@@ -129,9 +129,11 @@ rustfmt --edition 2021 --check \
     machines/qemu-virt-m1-c3.rs \
     crates/boot/src/bin/formal-c3.rs \
     crates/packaging/src/lib.rs \
+    crates/packaging/src/boot_bundle.rs \
     crates/packaging/src/raw_image.rs \
     crates/packaging/src/bin/build-c3-raw-image.rs \
     crates/shared/src/machine_generation.rs \
+    crates/shared/src/boot_kernel.rs \
     crates/hivebase/src/formal_trap.rs \
     crates/hivebase/src/formal_start.rs \
     crates/hivebase/src/raw_boot.rs \
