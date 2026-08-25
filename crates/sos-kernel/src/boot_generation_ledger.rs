@@ -132,6 +132,7 @@ pub struct BootRootMaterializationReceipt {
     thread: ObjectRef,
     address_space: AddressSpaceId,
     launch_authority: ObjectRef,
+    launch_operation: crate::lifecycle::LaunchOperationId,
     start_permit: ObjectRef,
     expected_context: BoundExecutionContext,
     prepared_lifecycle_epoch: LifecycleEpoch,
@@ -155,6 +156,7 @@ impl BootRootMaterializationReceipt {
         thread: ObjectRef,
         address_space: AddressSpaceId,
         launch_authority: ObjectRef,
+        launch_operation: crate::lifecycle::LaunchOperationId,
         start_permit: ObjectRef,
         expected_context: BoundExecutionContext,
         prepared_lifecycle_epoch: LifecycleEpoch,
@@ -172,6 +174,7 @@ impl BootRootMaterializationReceipt {
             || thread.generation == 0
             || launch_authority.kind != HandleType::LaunchAuthority
             || launch_authority.generation == 0
+            || launch_operation.raw() == 0
             || start_permit.kind != HandleType::StartPermit
             || start_permit.generation == 0
             || address_space.generation == 0
@@ -196,6 +199,7 @@ impl BootRootMaterializationReceipt {
             thread,
             address_space,
             launch_authority,
+            launch_operation,
             start_permit,
             expected_context,
             prepared_lifecycle_epoch,
@@ -217,6 +221,10 @@ impl BootRootMaterializationReceipt {
 
     pub const fn start_permit(self) -> ObjectRef {
         self.start_permit
+    }
+
+    pub(crate) const fn launch_operation(self) -> crate::lifecycle::LaunchOperationId {
+        self.launch_operation
     }
 
     pub(crate) const fn materialization_digest(self) -> [u8; 32] {
@@ -508,6 +516,8 @@ pub(crate) struct BootRootStartPlan {
     expected_permit: ObjectRef,
     expected_role: RootRoleId,
     expected_address_space: AddressSpaceId,
+    expected_launch_authority: ObjectRef,
+    expected_launch_operation: crate::lifecycle::LaunchOperationId,
     expected_context: BoundExecutionContext,
     expected_lifecycle_epoch: LifecycleEpoch,
     expected_initial_layout_seal_digest: [u8; 32],
@@ -599,6 +609,14 @@ impl BootRootStartPlan {
 
     pub(crate) const fn address_space(self) -> AddressSpaceId {
         self.expected_address_space
+    }
+
+    pub(crate) const fn launch_authority(self) -> ObjectRef {
+        self.expected_launch_authority
+    }
+
+    pub(crate) const fn launch_operation(self) -> crate::lifecycle::LaunchOperationId {
+        self.expected_launch_operation
     }
 
     pub(crate) const fn context(self) -> BoundExecutionContext {
@@ -2515,6 +2533,8 @@ impl BootGenerationLedger {
             expected_permit: root.start_permit,
             expected_role: root_blueprint.role,
             expected_address_space: root.address_space,
+            expected_launch_authority: root.launch_authority,
+            expected_launch_operation: root.launch_operation,
             expected_context: root.expected_context,
             expected_lifecycle_epoch: root.prepared_lifecycle_epoch,
             expected_initial_layout_seal_digest: root.final_layout_digest,
@@ -2813,6 +2833,7 @@ const fn all_roots_mask(root_count: u32) -> u16 {
 fn matches_start_fact(plan: BootRootStartPlan, fact: StartFact) -> bool {
     fact.process == plan.expected_process
         && fact.thread == plan.expected_thread
+        && fact.launch == plan.expected_launch_operation
         && fact.start_commit_sequence != 0
         && fact.abi_revision == KERNEL_ABI_REVISION
         && fact.address_space == plan.expected_address_space
@@ -2850,6 +2871,7 @@ fn hash_root_materialization_receipt(
     hasher.update(&root.address_space.slot.to_le_bytes());
     hasher.update(&root.address_space.generation.to_le_bytes());
     hash_object_ref(hasher, root.launch_authority);
+    hasher.update(&root.launch_operation.raw().to_le_bytes());
     hash_object_ref(hasher, root.start_permit);
     hasher.update(&root.prepared_lifecycle_epoch.raw().to_le_bytes());
     match root.expected_context.subject {

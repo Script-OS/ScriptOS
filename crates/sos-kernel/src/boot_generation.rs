@@ -5411,6 +5411,7 @@ mod tests {
             thread,
             address_space,
             launch_authority,
+            LaunchOperationId::new(generation.raw()).unwrap(),
             start_permit,
             BoundExecutionContext {
                 subject: crate::lifecycle::ExecutionSubject::BootRoot {
@@ -5439,7 +5440,7 @@ mod tests {
         StartFact {
             process: receipt.process(),
             thread: receipt.thread(),
-            launch: LaunchOperationId::new(100 + sequence).unwrap(),
+            launch: receipt.launch_operation(),
             lifecycle_epoch: LifecycleEpoch::new(200 + sequence).unwrap(),
             initial_grant_digest: InitialGrantDigest::from_bytes([0x61; 32]),
             initial_layout_seal_digest: [0x40 + receipt.process().slot as u8; 32],

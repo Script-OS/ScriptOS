@@ -1068,7 +1068,7 @@ SYSTEM MM 先把 immutable handoff snapshot 导入自身尚不可发现的 stagi
 materializer 退役不得同时销毁其余尚未启动 root 的唯一启动身份。这里不新增常驻
 `BootControl` authority，也不把 lifecycle draft 复制进 SYSTEM MM：source 仍受保护时形成的
 `BootRootMaterializationReceipt` 已经把 exact Process/Thread/AddressSpace/LaunchAuthority/
-StartPermit、prepared LifecycleEpoch、BoundExecutionContext、InitialLayoutSeal digest 与非零
+LaunchOperation/StartPermit、prepared LifecycleEpoch、BoundExecutionContext、InitialLayoutSeal digest 与非零
 InitialHandleTable snapshot 固定在 `BootGenerationLedger`。每次 StartCommit admission 由 ledger
 从该 receipt 派生短生命 root-start plan；lifecycle 随后必须把 plan 的每个身份重新绑定到当前
 slot、BootServiceSet issuer/role、permit plan 与 table snapshot，任何漂移都在 mutation 前
@@ -1144,7 +1144,8 @@ unhealthy/D90 cleanup，不能退回 Prepared，Committed 不可回退且此后 
 operation。authority 内部短暂的 `Minted` 只表示 producer 尚未把 reference 放入 exact table，
 不进入 ledger，也不是可启动或可 handoff 的状态。每个 root receipt 至少绑定
 exact bundle/source epoch、role/root-input digest、Process/Thread/AddressSpace/
-LaunchAuthority/StartPermit generation、完整 `BoundExecutionContext`、最终 layout digest、
+LaunchAuthority generation、该 authority 去重域中的 exact LaunchOperation、StartPermit generation、
+完整 `BoundExecutionContext`、最终 layout digest、
 prepared lifecycle epoch、InitialHandleTable snapshot、resident page/attachment 数和 authority
 materialization digest；
 跨 root 任一 lifecycle 对象复用均拒绝。capacity receipt 必须来自唯一 materializer 已真实

@@ -4142,6 +4142,7 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
             draft.thread(),
             draft.address_space(),
             draft.authority(),
+            draft.launch(),
             draft.permit(),
             draft.context(),
             draft.lifecycle_epoch(),

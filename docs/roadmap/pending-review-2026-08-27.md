@@ -380,3 +380,14 @@ source。PM 自身退出不能逐个调用单-root Close，因为第一项会错
 整代首因。下一原子切片实现 generation-wide PM-loss batch：一次预检全部未启动 child producer/
 lifecycle cleanup、PM wait freeze和退出转换；一次提交后以 PM TerminationFact/`PmLost`作为唯一
 首因并 terminalize全体 permit。formal trap 在 batch和真实 boot statics接入前继续 fail closed。
+
+## 23. post-materializer root plan 必须绑定 LaunchAuthority 与 LaunchOperation
+
+PM-loss 设计审计发现一个现有身份缺口：root materialization receipt 已保存 exact
+LaunchAuthority，但 ledger 派生的 `BootRootStartPlan` 没带出它，lifecycle 因而只检查 permit 槽里
+“存在某个同 role authority”；receipt 也只把实际 LaunchOperation藏在不可逆 materialization digest
+里，post-materializer gate无法逐字段重查。直接修正为 receipt显式绑定
+`(LaunchAuthority ObjectRef, LaunchOperationId)`，二者都进入 root-set digest；root-start plan继续
+携带二者，lifecycle要求 permit slot中的 authority/operation全等，StartFact也必须返回同一
+LaunchOperation。LaunchOperationId仍按各 root独立 LaunchAuthority 作为去重域，数值相同不构成
+跨 root复用；不可省略 authority后把它误当全局 id。无旧 receipt兼容或 fallback。

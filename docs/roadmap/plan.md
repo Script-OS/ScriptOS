@@ -1473,6 +1473,11 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   Retired 后 Close、Endpoint/facet 释放、StartFailed、Unhealthy 与 Terminal observation。formal
   trap 的 raw observation removal 和 generation-wide PM-loss batch 仍待接线；PM-loss 不得循环调用
   单-root Close，以免错误首因覆盖 PM TerminationFact。
+- **Progress（2026-08-27，post-materializer launch identity correction）**：root resident receipt
+  新增显式 LaunchOperationId，并与原有 exact LaunchAuthority 一起进入 root-set digest；ledger
+  root-start plan携带二者，lifecycle要求当前 permit slot authority/operation全等，StartFact launch
+  也必须匹配。此前只从 permit槽接受“某个同 role authority/operation”的间接信任已删除；
+  LaunchOperation仍以各 root独立 LaunchAuthority为去重域，不误升为全局数字。无旧 receipt兼容。
 - **Progress（2026-08-24，generation ledger mechanism）**：新增 typed
   `BootBundleSourceLeaseReceipt` 与单 generation `BootGenerationLedger`。materialization source
   已改为 non-Clone owned borrow，authenticity/source receipt 必须 exact attempt/slot/length/digest

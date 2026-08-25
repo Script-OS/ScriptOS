@@ -113,7 +113,9 @@ fail-closed 测试。同一 revision 内不能把旧保留值重新解释成新�
   不得 `Clone/Copy`。journal 不是 authority；提交/回滚必须线性 take exact token，不能按
   GVA/ResidentPageId 重新推导；
 - MM handoff 后不得继续读取 materializer journal 来启动其余 root。启动 identity 只从
-  BootGeneration resident receipt 派生并由 lifecycle slot 真值重查；producer set 只从 exact
+  BootGeneration resident receipt 派生并由 lifecycle slot 真值重查；receipt/plan 必须携带并核对
+  exact LaunchAuthority 与其局部去重域内的 LaunchOperation，不能只相信 StartPermit 槽中碰巧保存
+  的某个 authority/operation。producer set 只从 exact
   BootStaged table 与 Endpoint/publication-permit/machine-facet authorities 集合全等派生。不得新增
   长期 BootControl 表、让 PM 自报 root index，或把 materializer 延寿为第二 registry owner；
 - BootServiceSet `Close(StartPermit)` 必须以 ledger-derived root identity 和同一 producer exact-set

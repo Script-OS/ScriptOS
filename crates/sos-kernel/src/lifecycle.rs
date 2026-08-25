@@ -1601,6 +1601,10 @@ impl BootRootLaunchDraft {
         self.authority
     }
 
+    pub(crate) const fn launch(&self) -> LaunchOperationId {
+        self.launch
+    }
+
     pub(crate) const fn address_space(&self) -> AddressSpaceId {
         self.address_space
     }
@@ -3091,6 +3095,8 @@ impl<
                 && boot == root.generation()
                 && found_process == process
                 && lifecycle_epoch == root.lifecycle_epoch()
+                && authority == root.launch_authority()
+                && launch == root.launch_operation()
                 && address_space == root.address_space() =>
             {
                 (authority, launch, plan)
