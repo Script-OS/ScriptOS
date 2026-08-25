@@ -361,6 +361,13 @@ MonotonicInstant {
 
 HiveBase 维护 `BootMonotonic` 权威并向 SoS kernel 提供 timer deadline/now 机制。ClockEpoch 在无法证明连续性的 machine reboot、timer source reset 或恢复边界推进；不同 epoch 的 instant 禁止直接比较。所有 kernel wait、IPC deadline、runtime CAP expiry、shutdown、reclaim 和 restart backoff 使用绝对 monotonic deadline，relative duration 只在 libOS/runtime 读取 now 后转换一次，避免层层转发累积漂移。
 
+BootServiceSet root 通过 machine policy 授予的 root-bound `Clock` view 读取这份
+snapshot。Native ABI 的 `Clock::Now` 是无 deadline 的 typed local operation：先重查 exact
+handle/grant/revocation/owner/facet activation，再返回与本次鉴权同一份
+`(ticks, ClockEpoch)`。它不调用 VU provider，也不能用另一次读取的 ticks 为已完成的
+grant 检查盖章。runtime 以返回值 checked-add 相对 timeout，之后所有阻塞操作只接受
+绝对 deadline。
+
 普通 VU 看到的是当前 workspace 的 monotonic view：它可以有固定 offset 和受 policy 限制的分辨率，但必须单调、可由内核无歧义转换到 BootMonotonic。该时间在 workspace 被后台化、停止调度或有界 freeze 时继续前进；恢复后已经过期的 timer/CAP/lease 立即按过期处理，不能通过主动冻结自己延长授权。跨 workspace Invoke 不信任 payload 中的绝对 ticks，kernel/gateway 把已经校验的剩余 deadline 重封进 CallContext，并且只能缩短。
 
 高精度 raw `rdtime` 默认不直接开放给普通 VU，避免绕过 workspace time view 和分辨率策略；基线用 syscall/只读受控 time view，只有基准证明读取开销显著时才增加可校验的只读 fast page。wall clock、时区、日期和 NTP 校时属于用户态时间服务，可以跳变或不可用，不能直接决定内核 timeout、D99 clean shutdown、CAP 是否仍有效或资源是否可以复用。需要“某个现实日期到期”的长期授权，未来由持久授权服务重新求值；当前 runtime deadline 在 reboot/ClockEpoch 改变后失效，而不是猜测新旧 wall time 的对应关系。

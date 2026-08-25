@@ -11,7 +11,10 @@ use security::RevocationStamp;
 use shared::{
     boot_bundle::MAX_BOOT_ROOTS,
     boot_root::MAX_INITIAL_HANDLE_ENTRIES,
-    kernel_abi::{HandleType, KernelStatus, RawHandle},
+    kernel_abi::{
+        HandleType, KernelStatus, RawHandle, BOOT_MONOTONIC_CLOCK_INTERFACE_ID,
+        BOOT_MONOTONIC_CLOCK_INTERFACE_REVISION, BOOT_MONOTONIC_CLOCK_OPERATION_SET_ID,
+    },
 };
 
 use crate::{
@@ -20,6 +23,7 @@ use crate::{
     lifecycle::{
         BootGenerationId, ExecutionSubject, LifecycleEpoch, PermitIssuer, RootRoleId, StartFact,
     },
+    objects::BootMonotonicClockAccess,
 };
 
 const MAX_BOOT_MACHINE_FACETS: usize = MAX_BOOT_ROOTS * MAX_INITIAL_HANDLE_ENTRIES;
@@ -135,6 +139,12 @@ impl BootMachineFacetAuthority {
         binding: BootMachineFacetBinding,
         profile: BootMachineFacetPolicyProfile,
     ) -> Result<ObjectRef, KernelStatus> {
+        if binding.interface_id != BOOT_MONOTONIC_CLOCK_INTERFACE_ID
+            || binding.interface_revision != BOOT_MONOTONIC_CLOCK_INTERFACE_REVISION
+            || profile.operation_set_id != BOOT_MONOTONIC_CLOCK_OPERATION_SET_ID
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
         self.mint(
             HandleType::Clock,
             binding,
@@ -425,6 +435,58 @@ impl ObjectAccess for BootMachineFacetAuthority {
     }
 }
 
+impl BootMonotonicClockAccess for BootMachineFacetAuthority {
+    fn read_boot_monotonic_snapshot(
+        &self,
+        object: ObjectRef,
+        caller: ObjectRef,
+        caller_lifecycle_epoch: LifecycleEpoch,
+        snapshot: security::Deadline,
+    ) -> Result<security::Deadline, KernelStatus> {
+        let slot = self
+            .slots
+            .get(object.slot as usize)
+            .ok_or(KernelStatus::StaleHandle)?;
+        let (object_generation, binding, profile) = match *slot {
+            BootMachineFacetSlot::Active {
+                object_generation,
+                binding,
+                profile,
+                kind: BootMachineFacetKind::BootMonotonicClock,
+                ..
+            } => (object_generation, binding, profile),
+            BootMachineFacetSlot::Prepared {
+                kind: BootMachineFacetKind::BootMonotonicClock,
+                ..
+            } => return Err(KernelStatus::ProviderDead),
+            BootMachineFacetSlot::Prepared { .. } | BootMachineFacetSlot::Active { .. } => {
+                return Err(KernelStatus::WrongHandleType)
+            }
+            BootMachineFacetSlot::Vacant { .. } | BootMachineFacetSlot::Retired => {
+                return Err(KernelStatus::StaleHandle)
+            }
+        };
+        if object.kind != HandleType::Clock {
+            return Err(KernelStatus::WrongHandleType);
+        }
+        if object.generation != object_generation {
+            return Err(KernelStatus::StaleHandle);
+        }
+        if binding.process != caller
+            || binding.prepared_lifecycle_epoch != caller_lifecycle_epoch
+            || binding.interface_id != BOOT_MONOTONIC_CLOCK_INTERFACE_ID
+            || binding.interface_revision != BOOT_MONOTONIC_CLOCK_INTERFACE_REVISION
+            || profile.operation_set_id != BOOT_MONOTONIC_CLOCK_OPERATION_SET_ID
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        if binding.clock_epoch != snapshot.clock_epoch {
+            return Err(KernelStatus::ClockEpochMismatch);
+        }
+        Ok(snapshot)
+    }
+}
+
 fn digest_is_zero(digest: &[u8; 32]) -> bool {
     digest.iter().all(|byte| *byte == 0)
 }
@@ -432,7 +494,11 @@ fn digest_is_zero(digest: &[u8; 32]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lifecycle::LifecycleEpoch;
+    use crate::lifecycle::{
+        AddressSpaceId, BoundExecutionContext, InitialGrantDigest, LaunchOperationId,
+        LifecycleEpoch, PackageInstanceId, WorkspaceId,
+    };
+    use shared::kernel_abi::KERNEL_ABI_REVISION;
 
     fn binding() -> BootMachineFacetBinding {
         BootMachineFacetBinding {
@@ -448,16 +514,42 @@ mod tests {
             prepared_lifecycle_epoch: LifecycleEpoch::new(8).unwrap(),
             initial_handle_plan_digest: [9; 32],
             handle_index: 1,
-            interface_id: [10, 11],
-            interface_revision: 12,
+            interface_id: BOOT_MONOTONIC_CLOCK_INTERFACE_ID,
+            interface_revision: BOOT_MONOTONIC_CLOCK_INTERFACE_REVISION,
             clock_epoch: 13,
         }
     }
 
     const PROFILE: BootMachineFacetPolicyProfile = BootMachineFacetPolicyProfile {
-        operation_set_id: 14,
+        operation_set_id: BOOT_MONOTONIC_CLOCK_OPERATION_SET_ID,
         facet_policy_id: 15,
     };
+
+    fn start_fact(binding: BootMachineFacetBinding, sequence: u64) -> StartFact {
+        StartFact {
+            process: binding.process,
+            thread: ObjectRef::new(HandleType::Thread, 9, 1).unwrap(),
+            launch: LaunchOperationId::new(10).unwrap(),
+            lifecycle_epoch: binding.prepared_lifecycle_epoch,
+            initial_grant_digest: InitialGrantDigest::from_bytes([0x31; 32]),
+            initial_layout_seal_digest: [0x41; 32],
+            address_space: AddressSpaceId::new(11, 1).unwrap(),
+            issuer: PermitIssuer::BootServiceSet {
+                generation: binding.generation,
+            },
+            context: BoundExecutionContext {
+                subject: ExecutionSubject::BootRoot {
+                    generation: binding.generation,
+                    role: binding.root_role,
+                },
+                workspace: WorkspaceId::new(12).unwrap(),
+                package_instance: PackageInstanceId::new(13).unwrap(),
+                process: binding.process,
+            },
+            abi_revision: KERNEL_ABI_REVISION,
+            start_commit_sequence: sequence,
+        }
+    }
 
     #[test]
     fn gateway_and_clock_are_distinct_exact_nonretainable_views() {
@@ -512,5 +604,91 @@ mod tests {
         let object = authority.mint_clock(binding(), PROFILE).unwrap();
         assert_eq!(object.slot, 0);
         assert_eq!(object.generation, 1);
+    }
+
+    #[test]
+    fn clock_contract_is_exact_and_reads_only_active_owner_snapshot() {
+        let mut authority = BootMachineFacetAuthority::new();
+        let exact = binding();
+
+        let mut wrong_interface = exact;
+        wrong_interface.interface_id[1] ^= 1;
+        assert_eq!(
+            authority.mint_clock(wrong_interface, PROFILE),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        let mut wrong_revision = exact;
+        wrong_revision.interface_revision += 1;
+        assert_eq!(
+            authority.mint_clock(wrong_revision, PROFILE),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        let mut wrong_profile = PROFILE;
+        wrong_profile.operation_set_id ^= 1;
+        assert_eq!(
+            authority.mint_clock(exact, wrong_profile),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+
+        let clock = authority.mint_clock(exact, PROFILE).unwrap();
+        let snapshot = security::Deadline::new(99, exact.clock_epoch);
+        assert_eq!(
+            authority.read_boot_monotonic_snapshot(
+                clock,
+                exact.process,
+                exact.prepared_lifecycle_epoch,
+                snapshot,
+            ),
+            Err(KernelStatus::ProviderDead)
+        );
+        let table = crate::capability::HandleTable::<1>::new().snapshot_id();
+        let activation = authority
+            .preflight_activate(
+                clock,
+                exact.generation,
+                exact.root_role,
+                exact.process,
+                exact.prepared_lifecycle_epoch,
+                table,
+            )
+            .unwrap();
+        authority.commit_activate(activation, start_fact(exact, 1));
+        assert_eq!(
+            authority.read_boot_monotonic_snapshot(
+                clock,
+                exact.process,
+                exact.prepared_lifecycle_epoch,
+                snapshot,
+            ),
+            Ok(snapshot)
+        );
+        let stranger = ObjectRef::new(HandleType::Process, exact.process.slot + 1, 1).unwrap();
+        assert_eq!(
+            authority.read_boot_monotonic_snapshot(
+                clock,
+                stranger,
+                exact.prepared_lifecycle_epoch,
+                snapshot,
+            ),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(
+            authority.read_boot_monotonic_snapshot(
+                clock,
+                exact.process,
+                LifecycleEpoch::new(exact.prepared_lifecycle_epoch.raw() + 1).unwrap(),
+                snapshot,
+            ),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(
+            authority.read_boot_monotonic_snapshot(
+                clock,
+                exact.process,
+                exact.prepared_lifecycle_epoch,
+                security::Deadline::new(99, exact.clock_epoch + 1),
+            ),
+            Err(KernelStatus::ClockEpochMismatch)
+        );
     }
 }

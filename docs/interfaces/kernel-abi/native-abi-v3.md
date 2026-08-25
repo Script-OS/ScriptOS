@@ -171,6 +171,25 @@ M1 producer 拒绝 retain，因此 Duplicate/Delegate/Borrow 均失败；跨 Pro
 保存的 exact owner Process/LifecycleEpoch。若未来确需暴露新的线性 machine authority，必须使用
 33–63 中的新 tag 并提升 ABI revision，不能把未知保留 tag 偷换成 Clock/Gateway 的新语义。
 
+BootMonotonic Clock v1 的 exact interface id 是
+`[0x534f_5342_4d43_4c4b, 0x0000_0000_0000_0001]`，interface revision 是 1，
+operation-set id 是 `0x534f_5343_4c4b_0001`。v1 只有 right bit0 `ReadNow` 与
+`OperationId=1` 的 `Now`：
+
+| target | operation | mode | deadline | inline/attachments/descriptor | success |
+|---|---:|---|---|---|---|
+| Clock | 1 (`Now`) | Blocking | exact zero | 全部为 0 | `a1=ticks`、`a2=ClockEpoch`、`a3=0` |
+
+`Now` 自身不能先要求一个 future deadline，否则 runtime 在构造第一个 deadline
+前会产生循环依赖；它仍必须重查 exact root-bound Clock handle、`ReadNow` grant、
+revocation、operation budget、owner Process/LifecycleEpoch 与 active machine-facet binding。内核只能返回
+与本次 grant 检查同一份受信 snapshot，不能先验权再重读另一个 epoch/tick。
+未接入 HiveBase BootMonotonic producer 或未激活的 facet 一律无副作用拒绝，不得回退到
+旧 time syscall、VU `rdtime`、wall clock 或固定 epoch。
+Native runtime 必须把 success 收束为非零 `ClockEpoch` 的 typed instant；`a2` 超过 u32、
+`a3 != 0` 或 zero epoch 都是 non-canonical success。相对 timeout 只允许对该 instant 做一次
+checked-add，溢出时不产生 `AbsoluteDeadline`。
+
 DeviceHandle 只允许在绑定的 driver Process 内使用。Close/Restrict/same-process
 Duplicate 仍使用通用 meta operation；普通 Invocation request/result attachment 中的
 Borrow/Move/Delegate 一律在内核 handle reservation gate 拒绝。M1 由受信

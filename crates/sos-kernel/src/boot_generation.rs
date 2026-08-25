@@ -22,7 +22,7 @@ use shared::boot_root::{
     InitialHandlePlanView, RootImageMappingKind, RootImagePlanHeader, RootImagePlanView,
     MAX_INITIAL_HANDLE_ENTRIES, ROOT_PAGE_BYTES,
 };
-use shared::kernel_abi::KERNEL_ABI_REVISION;
+use shared::kernel_abi::{BOOT_MONOTONIC_CLOCK_OPERATION_SET_ID, KERNEL_ABI_REVISION};
 use shared::startup_abi::{EntryContractId, StartupDataHeader};
 
 use crate::lifecycle::RootRoleId;
@@ -1043,17 +1043,20 @@ pub fn verify_boot_root_plans<'a, P: BootRootPolicy>(
                 }
                 BootHandleSourceKind::HiveBaseGateway
                 | BootHandleSourceKind::BootMonotonicClock => {
-                    machine_facet_profiles[root_index][handle_index] = Some(
-                        policy
-                            .machine_facet_profile(grant_request)
-                            .filter(|profile| profile.is_well_formed())
-                            .ok_or(
-                                BootGenerationVerificationError::MachineFacetProfilePolicyDenied {
-                                    root_index: root_index as u32,
-                                    handle_index: handle_index as u32,
-                                },
-                            )?,
-                    );
+                    let profile = policy
+                        .machine_facet_profile(grant_request)
+                        .filter(|profile| profile.is_well_formed())
+                        .filter(|profile| {
+                            intent.source_kind != BootHandleSourceKind::BootMonotonicClock
+                                || profile.operation_set_id == BOOT_MONOTONIC_CLOCK_OPERATION_SET_ID
+                        })
+                        .ok_or(
+                            BootGenerationVerificationError::MachineFacetProfilePolicyDenied {
+                                root_index: root_index as u32,
+                                handle_index: handle_index as u32,
+                            },
+                        )?;
+                    machine_facet_profiles[root_index][handle_index] = Some(profile);
                 }
                 _ => {}
             }
@@ -1581,7 +1584,8 @@ mod tests {
     use shared::device_gateway::WorkspaceResourceIdentity;
     use shared::kernel_abi::HandleType;
     use shared::kernel_abi::{
-        ExecutionClass, KernelStatus, TrapAbiClass, START_PERMIT_READY_COMMIT_ELIGIBLE,
+        ExecutionClass, KernelStatus, TrapAbiClass, BOOT_MONOTONIC_CLOCK_INTERFACE_ID,
+        BOOT_MONOTONIC_CLOCK_OPERATION_SET_ID, START_PERMIT_READY_COMMIT_ELIGIBLE,
         START_PERMIT_READY_TERMINAL,
     };
     use shared::startup_abi::{
@@ -1802,6 +1806,18 @@ mod tests {
                 put_u64(&mut bytes, record + 24, 1);
                 put_u64(&mut bytes, record + 32, 8);
                 put_u64(&mut bytes, record + 48, 1);
+            }
+            if intent.kind == BootHandleSourceKind::BootMonotonicClock {
+                put_u64(
+                    &mut bytes,
+                    record + 48,
+                    BOOT_MONOTONIC_CLOCK_INTERFACE_ID[0],
+                );
+                put_u64(
+                    &mut bytes,
+                    record + 56,
+                    BOOT_MONOTONIC_CLOCK_INTERFACE_ID[1],
+                );
             }
             put_u32(&mut bytes, record + 44, intent.units);
         }
@@ -2068,12 +2084,13 @@ mod tests {
             &self,
             request: BootInitialHandleGrantRequest,
         ) -> Option<BootMachineFacetPolicyProfile> {
-            matches!(
-                request.intent.source_kind,
-                BootHandleSourceKind::HiveBaseGateway | BootHandleSourceKind::BootMonotonicClock
-            )
-            .then_some(self.machine_facet_profile)
-            .flatten()
+            match request.intent.source_kind {
+                BootHandleSourceKind::HiveBaseGateway => self.machine_facet_profile,
+                BootHandleSourceKind::BootMonotonicClock => {
+                    self.machine_facet_profile.map(|_| TEST_CLOCK_PROFILE)
+                }
+                _ => None,
+            }
         }
 
         fn launch_timeout_ticks(&self, _root_index: u32, _root_role_id: u64) -> Option<u64> {
@@ -2096,6 +2113,10 @@ mod tests {
             operation_set_id: 10,
             facet_policy_id: 11,
         };
+    const TEST_CLOCK_PROFILE: BootMachineFacetPolicyProfile = BootMachineFacetPolicyProfile {
+        operation_set_id: BOOT_MONOTONIC_CLOCK_OPERATION_SET_ID,
+        facet_policy_id: 12,
+    };
 
     const ALLOW_ROOTS: TestBootRootPolicy = TestBootRootPolicy {
         root_set: true,
@@ -2195,6 +2216,11 @@ mod tests {
             operation_set_id: TEST_MACHINE_FACET_PROFILE.operation_set_id,
             facet_policy_id: TEST_MACHINE_FACET_PROFILE.facet_policy_id,
         });
+        let clock_machine =
+            MachineHandlePublicationProfile::MachineFacet(MachineFacetPolicyProfile {
+                operation_set_id: TEST_CLOCK_PROFILE.operation_set_id,
+                facet_policy_id: TEST_CLOCK_PROFILE.facet_policy_id,
+            });
         let root0_handles = [
             MachineInitialHandlePolicy {
                 initial_handle_plan_digest: root0_handle_digest,
@@ -2224,7 +2250,7 @@ mod tests {
                 initial_handle_plan_digest: root0_handle_digest,
                 handle_index: 4,
                 deadline_window_ticks: 250,
-                publication: machine,
+                publication: clock_machine,
             },
         ];
         let root1_handles = [
@@ -2326,6 +2352,23 @@ mod tests {
         assert_eq!(
             verify_boot_root_plans(authenticated, &wrong_handle_policy).unwrap_err(),
             BootGenerationVerificationError::HandlePlanPolicyDenied { root_index: 0 }
+        );
+
+        let mut wrong_clock_handles = root0_handles;
+        wrong_clock_handles[4].publication = machine;
+        let mut wrong_clock_roots = roots;
+        wrong_clock_roots[0].initial_handles = &wrong_clock_handles;
+        let wrong_clock_policy = ManifestBootRootPolicy::new(
+            3,
+            BootServiceSetPolicyProfile::new(&wrong_clock_roots).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            verify_boot_root_plans(authenticated, &wrong_clock_policy).unwrap_err(),
+            BootGenerationVerificationError::MachineFacetProfilePolicyDenied {
+                root_index: 0,
+                handle_index: 4,
+            }
         );
     }
 
@@ -2686,7 +2729,7 @@ mod tests {
                 .initial_handle_approval(0, 4)
                 .unwrap()
                 .machine_facet_profile(),
-            Some(TEST_MACHINE_FACET_PROFILE)
+            Some(TEST_CLOCK_PROFILE)
         );
 
         let mut ledger = BootGenerationLedger::new();

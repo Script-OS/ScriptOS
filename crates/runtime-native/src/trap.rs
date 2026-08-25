@@ -6,9 +6,9 @@
 //! operations must first acquire a shared decoder schema and a typed wrapper here.
 
 use shared::kernel_abi::{
-    decode_request, AbsoluteDeadline, CapInvokeRequest, CurrentExecutionRequest,
-    DecodedKernelRequest, KernelCall, KernelStatus, RawHandle, TrapRequestWords, WaitArguments,
-    WaitControlRequest, WaitControlWord, WaitOperation,
+    decode_request, AbsoluteDeadline, CapInvokeControl, CapInvokeRequest, CurrentExecutionRequest,
+    DecodedKernelRequest, InvokeMode, KernelCall, KernelStatus, RawHandle, TrapRequestWords,
+    WaitArguments, WaitControlRequest, WaitControlWord, WaitOperation, CLOCK_OPERATION_NOW,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,6 +82,26 @@ impl TrapCall {
             TrapRequestWords { words },
             DecodedKernelRequest::WaitControl(request),
         )
+    }
+
+    /// Construct the canonical BootMonotonic Clock v1 `Now` invocation. Its zero deadline is part
+    /// of the operation schema and breaks the recursion that would otherwise require `now` before
+    /// a caller can construct its first finite deadline.
+    pub fn clock_now(target: RawHandle) -> Result<Self, KernelStatus> {
+        if target
+            .decode()
+            .is_none_or(|parts| parts.kind != shared::kernel_abi::HandleType::Clock)
+        {
+            return Err(KernelStatus::WrongHandleType);
+        }
+        Self::cap_invoke(CapInvokeRequest {
+            target,
+            control: CapInvokeControl::new(CLOCK_OPERATION_NOW, InvokeMode::Blocking, 0, 0)
+                .expect("Clock::Now fixed control is canonical"),
+            deadline: AbsoluteDeadline::new(0, 0),
+            inline_words: [0, 0],
+            descriptor: RawHandle::INVALID,
+        })
     }
 
     pub fn current_execution(request: CurrentExecutionRequest) -> Result<Self, KernelStatus> {
@@ -191,11 +211,44 @@ pub enum KernelCallError {
     Kernel(KernelStatus),
     UnknownKernelStatus(u64),
     NonCanonicalFailure(KernelStatus),
+    NonCanonicalSuccess,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct KernelCallSuccess {
     pub words: [u64; 3],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BootMonotonicInstant {
+    ticks: u64,
+    clock_epoch: u32,
+}
+
+impl BootMonotonicInstant {
+    pub fn from_call_success(result: KernelCallSuccess) -> Result<Self, KernelCallError> {
+        if result.words[1] == 0 || result.words[1] > u32::MAX as u64 || result.words[2] != 0 {
+            return Err(KernelCallError::NonCanonicalSuccess);
+        }
+        Ok(Self {
+            ticks: result.words[0],
+            clock_epoch: result.words[1] as u32,
+        })
+    }
+
+    pub fn checked_add_ticks(self, relative_ticks: u64) -> Option<AbsoluteDeadline> {
+        self.ticks
+            .checked_add(relative_ticks)
+            .map(|ticks| AbsoluteDeadline::new(ticks, self.clock_epoch))
+    }
+
+    pub const fn ticks(self) -> u64 {
+        self.ticks
+    }
+
+    pub const fn clock_epoch(self) -> u32 {
+        self.clock_epoch
+    }
 }
 
 impl KernelCallSuccess {
@@ -252,7 +305,7 @@ mod tests {
     extern crate std;
 
     use super::*;
-    use shared::kernel_abi::{AtomicWidth, CapInvokeControl, HandleType, InvokeMode, OperationId};
+    use shared::kernel_abi::{AtomicWidth, HandleType, OperationId};
 
     #[test]
     fn typed_calls_round_trip_through_the_shared_decoder() {
@@ -302,6 +355,23 @@ mod tests {
                 },
             }))
         );
+        let clock = RawHandle::new(10, 2, HandleType::Clock).unwrap();
+        let clock_now = TrapCall::clock_now(clock).unwrap();
+        assert_eq!(
+            decode_request(clock_now.call() as u64, clock_now.words()),
+            Ok(DecodedKernelRequest::CapInvoke(CapInvokeRequest {
+                target: clock,
+                control: CapInvokeControl::new(CLOCK_OPERATION_NOW, InvokeMode::Blocking, 0, 0,)
+                    .unwrap(),
+                deadline: AbsoluteDeadline::new(0, 0),
+                inline_words: [0, 0],
+                descriptor: RawHandle::INVALID,
+            }))
+        );
+        assert_eq!(
+            TrapCall::clock_now(RawHandle::new(11, 2, HandleType::File).unwrap()),
+            Err(KernelStatus::WrongHandleType)
+        );
         assert_eq!(
             decode_request(
                 TrapCall::yield_now().call() as u64,
@@ -346,6 +416,43 @@ mod tests {
         assert_eq!(
             KernelCallSuccess::from_result_words([KernelStatus::Success as u64, 1, 2, 3]),
             Ok(KernelCallSuccess { words: [1, 2, 3] })
+        );
+        assert_eq!(
+            BootMonotonicInstant::from_call_success(KernelCallSuccess { words: [100, 7, 0] }),
+            Ok(BootMonotonicInstant {
+                ticks: 100,
+                clock_epoch: 7,
+            })
+        );
+        assert_eq!(
+            BootMonotonicInstant::from_call_success(KernelCallSuccess {
+                words: [100, u64::from(u32::MAX) + 1, 0],
+            }),
+            Err(KernelCallError::NonCanonicalSuccess)
+        );
+        assert_eq!(
+            BootMonotonicInstant::from_call_success(KernelCallSuccess { words: [100, 0, 0] }),
+            Err(KernelCallError::NonCanonicalSuccess)
+        );
+        assert_eq!(
+            BootMonotonicInstant::from_call_success(KernelCallSuccess { words: [100, 7, 1] }),
+            Err(KernelCallError::NonCanonicalSuccess)
+        );
+        let instant = BootMonotonicInstant {
+            ticks: 100,
+            clock_epoch: 7,
+        };
+        assert_eq!(
+            instant.checked_add_ticks(25),
+            Some(AbsoluteDeadline::new(125, 7))
+        );
+        assert_eq!(
+            BootMonotonicInstant {
+                ticks: u64::MAX,
+                clock_epoch: 7,
+            }
+            .checked_add_ticks(1),
+            None
         );
     }
 }

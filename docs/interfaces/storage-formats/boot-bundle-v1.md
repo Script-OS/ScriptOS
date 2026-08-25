@@ -428,7 +428,7 @@ record：
 | 3 | EndpointProvider | source_root 必须是当前 root；resource key 全 bundle 唯一 provider |
 | 4 | EndpointClient | 指向 exact provider root/key；interface/revision/queue units 必须一致 |
 | 5 | HiveBaseGateway | 无 source root；nonzero resource key 只选择 machine gateway facet 需求，禁止 Delegate/Borrow/Duplicate，不能直接成为底层 authority |
-| 6 | BootMonotonicClock | 无 source root/resource key；generation-scoped clock view，ClockEpoch 由实际 boot snapshot 绑定而非磁盘提供 |
+| 6 | BootMonotonicClock | 无 source root/resource key；只能声明 Clock v1 exact interface/revision 与 `ReadNow` bit0，generation-scoped ClockEpoch 由实际 boot snapshot 绑定而非磁盘提供 |
 | 7 | BootMemoryHandoff | 只允许 exact SYSTEM MM root；无 source root/resource/interface/rights/budget/delegation/units。bundle 全局恰有一条，kernel 从该 signed intent 铸造绑定本地 generation/process/start sequence/snapshot digest 的线性 permit |
 
 当前 kernel/machine `BootRootPolicy` 必须审批完整 root role/StartAfter 集与每个完整
@@ -449,6 +449,10 @@ plan digest、boot attempt/physical slot/source lease epoch 和同一次 trusted
 一个独立 root-bound view。相同 `resource_key` 不是共享对象键：不同 root 若获批准，仍得到不同
 ObjectRef 和 owner binding。
 缺少 profile、零字段或试图从 bundle 提供实际 machine epoch 都使整个 generation fail closed。
+`BootMonotonicClock` 还要求 operation-set 精确等于 Clock v1 的
+`0x534f_5343_4c4b_0001`；“任意非零”只适用于尚由各自接口规格解释的 machine facet，不能作为
+Clock 的兼容通配。未知 Clock interface/revision/right 在 authority-free plan decoder 阶段拒绝，
+错误 operation-set 在 semantic verifier 阶段拒绝，mint authority 仍做最后一次相同复核。
 
 #### 2.8.1 machine grant proof 与 exact-or-reject
 

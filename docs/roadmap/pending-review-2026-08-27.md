@@ -233,3 +233,32 @@ shared decoder、runtime wrapper 和 kernel dispatcher 只负责将 inline 输�
 deadline、freeze 和 terminal-CAS。测试必须证明 WaitOne 与等价的单项 WaitMany
 在 ready、registration、wake 和拒绝路径上一致。多路等待仍使用 BufferHandle；后续普通
 descriptor Buffer 的创建/转移语义仍归 MM/IPC 数据面，不由 boot PM 特例反推。
+
+## 16. BootMonotonic Clock v1 的最小可调用面
+
+直接定稿：PM 和其他 SYSTEM root 不能用固定 ticks/epoch、旧 time syscall 或 VU
+`rdtime` 构造 blocking deadline。现有 `BootMonotonicClock` initial-handle intent 产生普通
+`HandleType::Clock` 的 root-bound view，因此不新增 TimeAuthority handle。Clock v1 固定
+exact interface id/revision/operation-set，只提供 right bit0 `ReadNow` 和 operation 1 `Now`；
+canonical call 使用 Blocking mode、zero deadline、无 inline/attachment/descriptor，返回 exact
+`(ticks, ClockEpoch)`。
+
+zero deadline 是为了打破“先有 deadline 才能读 now”的循环，不是 ambient 绕过：调用
+仍要求 grant 具备至少一个 operation budget 单位，并必须在返回前重查 handle/grant/revocation、exact owner
+Process/LifecycleEpoch、active machine-facet binding 与机器 profile 批准的 operation-set。返回值必须
+是与鉴权同一份 kernel-owned snapshot；不允许 check 后再读一次造成 epoch/tick TOCTOU。
+当前 formal runtime 的固定 epoch + `rdtime` 仍只是文档已承认的迁移支架；C3 必须把
+HiveBase BootMonotonic producer、active facet authority 和 production object router 联合接入后，才能宣称
+Clock v1 在真实 SYSTEM root 可用。
+
+实现补盲并直接定稿：exact Clock 契约必须在三个边界重复闭合，而不是只在最终 dispatcher
+检查。authority-free InitialHandlePlan decoder 拒绝未知 interface/revision/right；semantic verifier
+拒绝非 Clock v1 operation-set；machine-facet mint 再对两者做不可绕过的最终复核。调用路由从
+current Live StartFact 取得调用者 LifecycleEpoch，不能只凭 Process ObjectRef；Prepared facet、跨
+Process、旧 LifecycleEpoch 与 ClockEpoch 漂移均结构化失败。runtime typed result 拒绝 zero/超 u32
+ClockEpoch、dirty a3，并只提供 checked-add 相对 ticks，overflow 不产生 deadline。
+
+实现状态：shared/runtime/kernel host tests 已覆盖上述正负路径。production external-object authority
+刻意保留 `WrongHandleType` seam，没有把 `production_now()` 的 `rdtime + fixed epoch` 冒充 Clock
+provider；该 seam 只允许在 C3 用包含 `BootMachineFacetAuthority` 的唯一 composite router 原子替换，
+不增加兼容 fallback。

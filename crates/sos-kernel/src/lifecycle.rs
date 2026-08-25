@@ -53,13 +53,15 @@ use crate::device::{
     DeviceObjectAccess, DeviceReclaimAccess, DriverDeviceReclaimReceipt,
 };
 use crate::fault::PagerBinding;
+use crate::objects::BootMonotonicClockAccess;
 use crate::vm;
 use crate::wait::{ThreadKey, WaitCore};
 use security::{Deadline, GrantBounds, GrantCeiling, RevocationStamp, Rights};
 use shared::kernel_abi::{
     AbsoluteDeadline, CapInvokeRequest, CurrentExecutionRequest, ExecutionClass, HandleType,
-    KernelStatus, OperationId, RawHandle, TransferMode, TrapResultWords, KERNEL_ABI_REVISION,
-    MAX_HANDLE_ATTACHMENTS, META_OPERATION_CLOSE,
+    InvokeMode, KernelStatus, OperationId, RawHandle, TransferMode, TrapResultWords,
+    CLOCK_OPERATION_NOW, CLOCK_RIGHT_READ_NOW, KERNEL_ABI_REVISION, MAX_HANDLE_ATTACHMENTS,
+    META_OPERATION_CLOSE,
 };
 use shared::startup_abi::{
     STARTUP_ABI_REVISION, STARTUP_DATA_HEADER_BYTES, STARTUP_DATA_MAX_BYTES,
@@ -9411,7 +9413,7 @@ pub fn dispatch_formal_cap_invoke<
     const AUTHORITIES: usize,
     const VM_POOL: usize,
     P: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
-    O: ObjectAccess,
+    O: ObjectAccess + BootMonotonicClockAccess,
     const N: usize,
 >(
     life: &mut StartCommitAuthority<
@@ -9448,6 +9450,9 @@ pub fn dispatch_formal_cap_invoke<
         (HandleType::StartPermit, found) if found == META_OPERATION_CLOSE => {
             route_close_start_permit(life, table, objects, request)
         }
+        (HandleType::Clock, CLOCK_OPERATION_NOW) => life.start_fact(caller).and_then(|fact| {
+            route_clock_now(caller, fact.lifecycle_epoch, table, objects, request, now)
+        }),
         _ => return dispatch_cap_invoke(table, objects, request, now),
     };
     match routed {
@@ -9458,6 +9463,37 @@ pub fn dispatch_formal_cap_invoke<
             words: [status as u64, 0, 0, 0],
         },
     }
+}
+
+/// BootMonotonic Clock v1 `Now`: canonical zero-deadline local call. `now` is the single
+/// kernel-owned snapshot used for both grant validation and the returned instant.
+fn route_clock_now<O: ObjectAccess + BootMonotonicClockAccess, const N: usize>(
+    caller: ObjectRef,
+    caller_lifecycle_epoch: LifecycleEpoch,
+    table: &HandleTable<N>,
+    objects: &O,
+    request: CapInvokeRequest,
+    now: Deadline,
+) -> Result<[u64; 3], KernelStatus> {
+    if request.control.mode() != InvokeMode::Blocking
+        || request.control.inline_count() != 0
+        || request.control.attachment_count() != 0
+        || request.deadline != AbsoluteDeadline::new(0, 0)
+        || request.inline_words != [0, 0]
+        || request.descriptor != RawHandle::INVALID
+    {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+    let required = Rights::from_bits(CLOCK_RIGHT_READ_NOW);
+    let clock = *table.resolve(request.target, HandleType::Clock, required)?;
+    let current_revocation = objects.current_revocation(clock.object)?;
+    clock
+        .grant
+        .permits(required, now, 1, current_revocation)
+        .map_err(map_grant_use_error)?;
+    let snapshot =
+        objects.read_boot_monotonic_snapshot(clock.object, caller, caller_lifecycle_epoch, now)?;
+    Ok([snapshot.ticks, u64::from(snapshot.clock_epoch), 0])
 }
 
 /// StartPrepare 路由：canonical invocation descriptor（word_count=11、
@@ -15060,6 +15096,10 @@ mod tests {
         buffer_object: Option<ObjectRef>,
         buffer_bytes: [u8; MAX_INVOCATION_DESCRIPTOR_BYTES as usize],
         buffer_len: usize,
+        clock_object: Option<ObjectRef>,
+        clock_owner: Option<ObjectRef>,
+        clock_lifecycle_epoch: Option<LifecycleEpoch>,
+        clock_reads: core::cell::Cell<usize>,
         retains: usize,
         releases: usize,
     }
@@ -15071,6 +15111,10 @@ mod tests {
                 buffer_object: None,
                 buffer_bytes: [0; MAX_INVOCATION_DESCRIPTOR_BYTES as usize],
                 buffer_len: 0,
+                clock_object: None,
+                clock_owner: None,
+                clock_lifecycle_epoch: None,
+                clock_reads: core::cell::Cell::new(0),
                 retains: 0,
                 releases: 0,
             }
@@ -15080,6 +15124,17 @@ mod tests {
             self.buffer_object = Some(object);
             self.buffer_bytes[..bytes.len()].copy_from_slice(bytes);
             self.buffer_len = bytes.len();
+        }
+
+        fn set_clock(
+            &mut self,
+            object: ObjectRef,
+            owner: ObjectRef,
+            lifecycle_epoch: LifecycleEpoch,
+        ) {
+            self.clock_object = Some(object);
+            self.clock_owner = Some(owner);
+            self.clock_lifecycle_epoch = Some(lifecycle_epoch);
         }
     }
 
@@ -15115,6 +15170,28 @@ mod tests {
 
         fn release(&mut self, _object: ObjectRef) {
             self.releases += 1;
+        }
+    }
+
+    impl BootMonotonicClockAccess for FormalObjects {
+        fn read_boot_monotonic_snapshot(
+            &self,
+            object: ObjectRef,
+            caller: ObjectRef,
+            caller_lifecycle_epoch: LifecycleEpoch,
+            snapshot: Deadline,
+        ) -> Result<Deadline, KernelStatus> {
+            if self.clock_object != Some(object) {
+                return Err(KernelStatus::WrongHandleType);
+            }
+            if self.clock_owner != Some(caller) {
+                return Err(KernelStatus::OperationDenied);
+            }
+            if self.clock_lifecycle_epoch != Some(caller_lifecycle_epoch) {
+                return Err(KernelStatus::StalePermit);
+            }
+            self.clock_reads.set(self.clock_reads.get() + 1);
+            Ok(snapshot)
         }
     }
 
@@ -15500,6 +15577,90 @@ mod tests {
         assert_eq!(close.words[0], KernelStatus::Success as u64);
         assert_eq!(auth.process_lifecycle(process), Ok(ProcessLifecycle::Live));
         assert_eq!(auth.start_fact(process).unwrap().start_commit_sequence, 1);
+    }
+
+    #[test]
+    fn formal_clock_now_binds_grant_owner_and_one_authoritative_snapshot() {
+        let mut auth = Auth::new(NoopPublication::new());
+        let mut table: HandleTable<8> = HandleTable::new();
+        let mut objects = FormalObjects::new();
+        let now = Deadline::new(50, 3);
+        let (_, caller, permit) = prepared(&mut auth, &mut table);
+        let plan = auth
+            .start_commit_preflight(&mut table, permit, &mut objects, now)
+            .unwrap();
+        let fact = auth.commit_start(&mut table, plan);
+        let clock = object(HandleType::Clock, 7, 1);
+        objects.set_clock(clock, caller, fact.lifecycle_epoch);
+        let clock_handle = table
+            .issue(clock, grant(Rights::from_bits(CLOCK_RIGHT_READ_NOW), 0))
+            .unwrap();
+        let canonical = CapInvokeRequest {
+            target: clock_handle,
+            control: CapInvokeControl::new(CLOCK_OPERATION_NOW, InvokeMode::Blocking, 0, 0)
+                .unwrap(),
+            deadline: AbsoluteDeadline::new(0, 0),
+            inline_words: [0, 0],
+            descriptor: RawHandle::INVALID,
+        };
+        let result = super::dispatch_formal_cap_invoke(
+            &mut auth,
+            caller,
+            &mut table,
+            &mut objects,
+            canonical,
+            now,
+        );
+        assert_eq!(
+            result.words,
+            [
+                KernelStatus::Success as u64,
+                now.ticks,
+                u64::from(now.clock_epoch),
+                0,
+            ]
+        );
+        assert_eq!(objects.clock_reads.get(), 1);
+
+        let malformed = CapInvokeRequest {
+            deadline: AbsoluteDeadline::new(1, 3),
+            ..canonical
+        };
+        let rejected = super::dispatch_formal_cap_invoke(
+            &mut auth,
+            caller,
+            &mut table,
+            &mut objects,
+            malformed,
+            now,
+        );
+        assert_eq!(
+            rejected.words,
+            [KernelStatus::InvalidDescriptor as u64, 0, 0, 0]
+        );
+        assert_eq!(objects.clock_reads.get(), 1);
+
+        let wrong_right_clock = object(HandleType::Clock, 8, 1);
+        objects.set_clock(wrong_right_clock, caller, fact.lifecycle_epoch);
+        let wrong_right = table
+            .issue(wrong_right_clock, grant(Rights::NONE, 0))
+            .unwrap();
+        let rejected = super::dispatch_formal_cap_invoke(
+            &mut auth,
+            caller,
+            &mut table,
+            &mut objects,
+            CapInvokeRequest {
+                target: wrong_right,
+                ..canonical
+            },
+            now,
+        );
+        assert_eq!(
+            rejected.words,
+            [KernelStatus::OperationDenied as u64, 0, 0, 0]
+        );
+        assert_eq!(objects.clock_reads.get(), 1);
     }
 
     #[test]

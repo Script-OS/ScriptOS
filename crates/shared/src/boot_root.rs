@@ -4,7 +4,10 @@
 //! they do not approve machine policy, mint runtime identities/handles, or reserve resident pages.
 
 use crate::boot_bundle::{MAX_BOOT_BUNDLE_BYTES, MAX_BOOT_OBJECTS};
-use crate::kernel_abi::{ExecutionClass, TrapAbiClass};
+use crate::kernel_abi::{
+    ExecutionClass, TrapAbiClass, BOOT_MONOTONIC_CLOCK_INTERFACE_ID,
+    BOOT_MONOTONIC_CLOCK_INTERFACE_REVISION, CLOCK_RIGHT_READ_NOW,
+};
 use crate::startup_abi::{
     StartupDataError, StartupDataView, StartupEnvironment, STARTUP_ABI_REVISION,
     STARTUP_DATA_HEADER_BYTES, STARTUP_DATA_MAX_BYTES,
@@ -761,9 +764,9 @@ fn validate_handle_shape(intent: InitialHandleIntent) -> Result<(), BootRootPlan
         BootHandleSourceKind::BootMonotonicClock => {
             if intent.resource_key != 0
                 || intent.source_root_index != NO_ROOT_INDEX
-                || intent.interface_revision == 0
-                || interface_zero
-                || intent.rights == 0
+                || intent.interface_revision != BOOT_MONOTONIC_CLOCK_INTERFACE_REVISION
+                || intent.interface_id != BOOT_MONOTONIC_CLOCK_INTERFACE_ID
+                || intent.rights != CLOCK_RIGHT_READ_NOW
                 || intent.operation_budget == 0
                 || intent.delegation_depth != 0
                 || intent.resource_units != 0
@@ -1098,6 +1101,58 @@ mod tests {
         put_u64(&mut handoff, record + 8, 1);
         assert_eq!(
             InitialHandlePlanView::parse(&handoff).unwrap_err(),
+            BootRootPlanError::InvalidHandleEntry
+        );
+    }
+
+    #[test]
+    fn boot_monotonic_clock_intent_accepts_only_the_v1_contract() {
+        let record = INITIAL_HANDLE_PLAN_HEADER_BYTES;
+        let mut clock = valid_handle_plan();
+        put_u16(
+            &mut clock,
+            record + 4,
+            BootHandleSourceKind::BootMonotonicClock as u16,
+        );
+        put_u32(&mut clock, record + 16, NO_ROOT_INDEX);
+        put_u32(
+            &mut clock,
+            record + 20,
+            BOOT_MONOTONIC_CLOCK_INTERFACE_REVISION,
+        );
+        put_u64(&mut clock, record + 24, CLOCK_RIGHT_READ_NOW);
+        put_u64(&mut clock, record + 32, 1);
+        put_u64(
+            &mut clock,
+            record + 48,
+            BOOT_MONOTONIC_CLOCK_INTERFACE_ID[0],
+        );
+        put_u64(
+            &mut clock,
+            record + 56,
+            BOOT_MONOTONIC_CLOCK_INTERFACE_ID[1],
+        );
+        assert!(InitialHandlePlanView::parse(&clock).is_ok());
+
+        let mut wrong_interface = clock.clone();
+        put_u64(
+            &mut wrong_interface,
+            record + 56,
+            BOOT_MONOTONIC_CLOCK_INTERFACE_ID[1] ^ 1,
+        );
+        assert_eq!(
+            InitialHandlePlanView::parse(&wrong_interface).unwrap_err(),
+            BootRootPlanError::InvalidHandleEntry
+        );
+
+        let mut unknown_right = clock;
+        put_u64(
+            &mut unknown_right,
+            record + 24,
+            CLOCK_RIGHT_READ_NOW | (1 << 1),
+        );
+        assert_eq!(
+            InitialHandlePlanView::parse(&unknown_right).unwrap_err(),
             BootRootPlanError::InvalidHandleEntry
         );
     }

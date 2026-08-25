@@ -13,9 +13,24 @@ use crate::device::{
     DeviceAuthority, DeviceBinding, DeviceLeaseReceipt, DeviceObjectAccess, DeviceReclaimAccess,
     DmaPinAuthority, DriverDeviceReclaimReceipt,
 };
+use crate::lifecycle::LifecycleEpoch;
 use crate::wait::{WaitObjectAccess, WaitSourceId};
+use security::Deadline;
 use security::{RevocationStamp, Rights};
 use shared::kernel_abi::{HandleType, KernelStatus};
+
+/// Typed object-router facet for the generation-local BootMonotonic Clock view. The caller
+/// supplies the one kernel-owned snapshot already used by the dispatch gate; implementations
+/// must never re-read a timer after authorization and return a different ClockEpoch/tick fact.
+pub trait BootMonotonicClockAccess: ObjectAccess {
+    fn read_boot_monotonic_snapshot(
+        &self,
+        object: ObjectRef,
+        caller: ObjectRef,
+        caller_lifecycle_epoch: LifecycleEpoch,
+        snapshot: Deadline,
+    ) -> Result<Deadline, KernelStatus>;
+}
 
 /// C2 BootGeneration profile：kernel 同时维护的 logical DMA pins。它是 bounded
 /// mechanism ceiling，不进入 Native ABI；扩大时必须与 resident/HiveBase/device
@@ -196,6 +211,27 @@ impl<
     ) -> Result<WaitSourceId, KernelStatus> {
         let _ = (object, granted_rights, interests);
         Err(KernelStatus::UnsupportedOperation)
+    }
+}
+
+/// The current production external-object authority deliberately does not impersonate the boot
+/// machine-facet authority. C3 replaces this negative seam with one composite router after the
+/// active root-bound facets and the HiveBase BootMonotonic producer share a gate.
+impl<
+        const BUFFERS: usize,
+        const BYTES: usize,
+        const DEVICES: usize,
+        const DEVICE_ATTACHMENTS: usize,
+    > BootMonotonicClockAccess for ObjectAuthority<BUFFERS, BYTES, DEVICES, DEVICE_ATTACHMENTS>
+{
+    fn read_boot_monotonic_snapshot(
+        &self,
+        _object: ObjectRef,
+        _caller: ObjectRef,
+        _caller_lifecycle_epoch: LifecycleEpoch,
+        _snapshot: Deadline,
+    ) -> Result<Deadline, KernelStatus> {
+        Err(KernelStatus::WrongHandleType)
     }
 }
 

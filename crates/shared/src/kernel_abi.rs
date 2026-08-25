@@ -276,6 +276,14 @@ pub const META_OPERATION_CLOSE: OperationId = OperationId(0xffff_ff00);
 pub const META_OPERATION_RESTRICT: OperationId = OperationId(0xffff_ff01);
 pub const META_OPERATION_DUPLICATE: OperationId = OperationId(0xffff_ff02);
 
+/// BootMonotonic Clock v1 is a normal typed Clock interface, not a new authority handle.
+pub const BOOT_MONOTONIC_CLOCK_INTERFACE_ID: [u64; 2] =
+    [0x534f_5342_4d43_4c4b, 0x0000_0000_0000_0001];
+pub const BOOT_MONOTONIC_CLOCK_INTERFACE_REVISION: u32 = 1;
+pub const BOOT_MONOTONIC_CLOCK_OPERATION_SET_ID: u64 = 0x534f_5343_4c4b_0001;
+pub const CLOCK_OPERATION_NOW: OperationId = OperationId(1);
+pub const CLOCK_RIGHT_READ_NOW: u64 = 1;
+
 /// `cap_invoke` 的传输方式。
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

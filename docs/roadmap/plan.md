@@ -223,6 +223,16 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   证据证明它与单项 Buffer-backed WaitMany 的 ready/register/wake/terminal 语义等价，并在
   非法 shape、错权和错 interest 时零 registration。C3 PM 因此无需为等待 child
   StartPermit 增加 boot-only Buffer source 或专用 wait syscall。
+- **Progress（2026-08-27，BootMonotonic Clock v1 typed read）**：现有 `HandleType::Clock`
+  直接固定 exact interface/revision/operation-set、`ReadNow` bit0 和 operation 1 `Now`，不新增
+  TimeAuthority 或旧 time syscall。boot plan decoder、semantic policy 与 machine-facet mint
+  分三层 fail closed；formal dispatcher 从 current Live StartFact 取得 Process/LifecycleEpoch，
+  用同一 kernel-owned snapshot 完成 grant/revocation/active-facet/ClockEpoch 复核并返回
+  `(ticks, ClockEpoch)`。`runtime-native` 只产生 zero-deadline canonical call，并把 success 收束为
+  非零 epoch 的 typed instant与checked-add deadline。host 证据覆盖错误 interface/revision/
+  operation-set、Prepared、跨 owner/lifecycle、错 epoch/right/shape 均零调用。production
+  `ObjectAuthority` 仍显式拒绝 Clock：HiveBase producer + active facet + composite router 未在 C3
+  接线前，不得把当前 `rdtime + fixed epoch` 迁移支架宣称为正式 Clock v1。
 - **Goal**：在 `shared` 中固定 `KernelABIRevision`、`TrapAbiClass`、三类 logical call、`KernelStatus`、typed raw handle、deadline、invoke/wait/current-execution 的有界 wire 类型；同时建立独立 ABI 规格。
 - **Must include**：
   - exact revision 与 fail-closed mismatch；

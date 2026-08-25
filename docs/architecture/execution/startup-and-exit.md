@@ -761,6 +761,17 @@ StartCommit composite 必须用同一 gate 把 exact StartFact、InitialHandleTa
 推进其 object generation；同代 materializer 已进入 terminal failure 后禁止重铸。clock view 的
 ClockEpoch 必须等于生成全部 launch/handle deadline 的那一次 snapshot，不能另采一次时钟。
 
+BootMonotonic Clock v1 不是 generic machine facet。其 signed intent 必须精确声明 interface id
+`[0x534f_5342_4d43_4c4b, 1]`、interface revision 1、仅 `ReadNow` right bit0；machine profile
+必须精确选择 operation-set `0x534f_5343_4c4b_0001`。boot plan decoder、semantic verifier 和
+facet mint authority 分别执行 shape、policy、runtime binding 三层拒绝，不能让错误 Clock intent
+先占用 resident/lifecycle 资源后才在最后一次调用中失败。v1 operation 1 `Now` 使用 zero request
+deadline、无 descriptor/inline/attachment；zero 只用于打破“读取 now 前先构造 deadline”的循环，
+不绕过 capability 检查。dispatcher 必须从当前 Live `StartFact` 取得 exact Process/LifecycleEpoch，
+再重查 Clock handle、`ReadNow` grant、revocation、operation budget、active facet 和 ClockEpoch，最后
+返回与上述检查共用的同一 kernel-owned `(ticks, ClockEpoch)` snapshot。Prepared、跨 Process、旧
+LifecycleEpoch、错误 operation-set 或错误 ClockEpoch 均无副作用拒绝；禁止检查后重读 timer。
+
 producer composite 的正式相位为
 `LaunchDraftsPrepared -> InitialHandleProducersPrepared -> InitialHandlesStaged`。第一步先创建
 全体 provider Endpoint/publication permits，再按 canonical `(root_index, handle_index)` 产生
