@@ -629,6 +629,13 @@ impl<const THREADS: usize, const SOURCES: usize, const REGISTRATIONS: usize>
 
     /// source 销毁先以 ProviderDead 终止并 detach 全部 waiter，再推进 source
     /// generation。返回 batch 只含此前真正 Waiting 的 Thread。
+    pub(crate) fn preflight_destroy_source(
+        &self,
+        source: WaitSourceId,
+    ) -> Result<(), KernelStatus> {
+        self.locate_source(source).map(|_| ())
+    }
+
     pub fn destroy_source(
         &mut self,
         source: WaitSourceId,

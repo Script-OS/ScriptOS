@@ -901,11 +901,11 @@ impl<
 
     /// 推进 endpoint epoch、终结 receive source 并原样交出所有 queued invocation。
     /// publication internal reference 在这里释放；endpoint 不可 republish。
-    pub fn provider_died(
-        &mut self,
+    pub(crate) fn preflight_provider_died(
+        &self,
         endpoint: ObjectRef,
         provider: ObjectRef,
-    ) -> Result<EndpointDeath<QUEUE, THREADS>, KernelStatus> {
+    ) -> Result<(), KernelStatus> {
         let live = *self.locate(endpoint)?;
         if live.provider != provider {
             return Err(KernelStatus::OperationDenied);
@@ -913,6 +913,16 @@ impl<
         if live.state == EndpointState::Dead {
             return Err(KernelStatus::AlreadyCompleted);
         }
+        self.waits.preflight_destroy_source(live.wait_source)
+    }
+
+    pub fn provider_died(
+        &mut self,
+        endpoint: ObjectRef,
+        provider: ObjectRef,
+    ) -> Result<EndpointDeath<QUEUE, THREADS>, KernelStatus> {
+        self.preflight_provider_died(endpoint, provider)?;
+        let live = *self.locate(endpoint)?;
         let wakes = self.waits.destroy_source(live.wait_source)?;
         let mut dead = live;
         dead.source_live = false;

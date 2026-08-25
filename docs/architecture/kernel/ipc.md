@@ -159,9 +159,10 @@ fail-fast，防止后续开发者把没有 object gate 的旧 finalization 当�
 composite：mint 控制 Buffer、Live `install_live` 转移进 HandleTable、D90
 `close_all` 经同一 `ObjectAccess` 释放引用。Endpoint/Invocation/Reply 仍由
 `IpcObjectRouter`/`IpcAuthority` 路由，File/device 在本层 `WrongHandleType`。
-provider 进程的 Endpoint 析构 receipt 是 D90 `ReclaimDomain::Ipc`：由
-`provider_died` 关闭 owned endpoint、终结 in-flight invocation，再由 PM 记录；
-finalize 的 `close_all` 只释放仍在 table 中的 local handle 引用。生产
+provider 进程的 Endpoint 析构 receipt 是 D90 的 opaque `IpcReclaimReceipt`：只有完整
+`IpcAuthority::provider_died` 能在关闭 owned endpoint、终结 in-flight invocation 并释放
+request scope 后铸造；lifecycle 只接受其中绑定的 exact provider Process generation，PM
+不能用枚举值或布尔位代签。finalize 的 `close_all` 只释放仍在 table 中的 local handle 引用。生产
 `create_process` 仍不铸造这些 handle。
 `close_all` 先拒绝未收口 escrow，再以同一 handle/lifecycle gate 完成“摘
 local entry + release exact object reference”，最后才允许地址空间 finalization。
@@ -368,11 +369,14 @@ OperationDenied/OperationDenied/WouldBlock，均不改变队列。provider-side 
 必须同时含 `Receive` 与 `WaitReceive` right，interest 当前只能是
 `RequestAvailable`，consumer Invoke handle 不能借普通 Wait right 冒充 receiver。
 
-provider death 先把 endpoint 置为 Dead、非回绕推进 EndpointEpoch，并销毁 receive
-source，使已经 Waiting 的 Thread 以 ProviderDead 唯一醒来；随后按 FIFO 原样 drain
-全部 queued Invocation。drain result 标为 must-use，外层 IPC/lifecycle gate 必须在
-释放 gate 前让每一个 exact Invocation 赢得或观察其 ProviderDead terminal。当前
-`IpcAuthority` 已实现这个 composite death gate；production Process D90 尚未调用它。
+provider death 先只读枚举 exact provider 的全部非 Dead endpoint 和 Pending invocation，
+预检每个 receive/invocation WaitSource、audit 与 accounting release；任一失败必须保持所有
+queue/source/object 不变。通过后才以不可失败半段把 endpoint 置为 Dead、非回绕推进
+EndpointEpoch、销毁 receive source并按 FIFO drain queued Invocation，再令全部 Pending
+Invocation 赢得 ProviderDead terminal、释放 request scope 与 queue reference。该 gate 最后
+铸造 opaque `IpcReclaimReceipt(provider ObjectRef)`；重复调用观察相同 reclaim 身份，但本次
+invalidated/drained 计数允许为零，计数不是权限或 receipt identity。当前 `IpcAuthority` 已实现
+这个 composite death gate；production Process D90 尚未调用它。
 
 ##### IPC-1 当前 slow path：HandleTable、queue reference 与一次性 Reply
 
@@ -446,6 +450,14 @@ provider 的 Pending Invocation 竞争 ProviderDead terminal，最后逐项释�
 drain 出的 queue refs。in-flight Reply object 保留其 own ref，稍后由 D90
 HandleTable teardown 关闭；即使 Reply 数值泄漏也不能越过 endpoint epoch 或 provider
 ExecutionContext 校验完成调用。
+
+上述枚举也是 provider-death 的全局 preflight，不是边改边找。特别是，不能先杀死一个
+Endpoint、再因另一个坏 WaitSource 返回错误：前一个 queue 已经交出而 retry 又会跳过 Dead
+Endpoint，这会永久丢失 queue reference。所有 fallible check 必须在首个 Endpoint mutation 前
+完成；commit 后的 terminal、request reservation/BorrowScope release 和 queue-ref release 都是
+不可失败动作。完成证据由 IPC authority 私有构造，lifecycle 的
+`record_ipc_reclaim_receipt` 还要重查 exact Process/ExitOperation 与 `requires_ipc`，普通
+`record_reclaim_receipt` 只处理 HandleTable/AddressSpace，不能表达 IPC 完成。
 
 当前 composite Start/Send/Receive/Reply/TakeResult 已贯通 canonical descriptor 与
 request/result attachment 事务；额外 scalar words 与 attachment count 固化进

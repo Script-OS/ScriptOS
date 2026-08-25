@@ -1364,7 +1364,40 @@ impl<
         provider: ObjectRef,
         now: Deadline,
     ) -> Result<WakeBatch<THREADS>, KernelStatus> {
+        self.preflight_provider_died(provider)?;
+        Ok(self.commit_provider_died(provider, now))
+    }
+
+    /// Provider death may touch every invocation owned by one Process. The outer IPC composite
+    /// calls this before invalidating even the first Endpoint, so an inconsistent audit, charge or
+    /// WaitSource cannot strand queue references in an already-dead Endpoint.
+    pub(crate) fn preflight_provider_died(&self, provider: ObjectRef) -> Result<(), KernelStatus> {
         validate_typed_ref(provider, HandleType::Process)?;
+        for slot in 0..INVOCATIONS {
+            let object = match self.arena.slots[slot] {
+                InvocationSlot::Live(live)
+                    if live.provider == provider && live.state == InvocationState::Pending =>
+                {
+                    ObjectRef::new(HandleType::Invocation, slot as u32, live.generation)
+                        .expect("live invocation generation is nonzero")
+                }
+                InvocationSlot::Vacant { .. }
+                | InvocationSlot::Live(_)
+                | InvocationSlot::Retired => continue,
+            };
+            self.preflight_terminal(
+                object,
+                InvocationResult::transport(KernelStatus::ProviderDead),
+            )?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn commit_provider_died(
+        &mut self,
+        provider: ObjectRef,
+        now: Deadline,
+    ) -> WakeBatch<THREADS> {
         let mut wakes = WakeBatch::new();
         for slot in 0..INVOCATIONS {
             let object = match self.arena.slots[slot] {
@@ -1378,13 +1411,16 @@ impl<
                 | InvocationSlot::Live(_)
                 | InvocationSlot::Retired => continue,
             };
-            wakes.extend(self.terminal(
-                object,
-                InvocationResult::transport(KernelStatus::ProviderDead),
-                now,
-            )?);
+            wakes.extend(
+                self.terminal(
+                    object,
+                    InvocationResult::transport(KernelStatus::ProviderDead),
+                    now,
+                )
+                .expect("provider-death preflight fixed every pending invocation"),
+            );
         }
-        Ok(wakes)
+        wakes
     }
 
     /// Composite lifecycle gate 在 terminal 前取得 exact generations，用来同步清理
@@ -1450,10 +1486,8 @@ impl<
         result: InvocationResult,
         now: Deadline,
     ) -> Result<WakeBatch<THREADS>, KernelStatus> {
+        self.preflight_terminal(object, result)?;
         let live = *self.locate(object)?;
-        if live.state != InvocationState::Pending {
-            return Err(KernelStatus::AlreadyCompleted);
-        }
         let audit = match self.arena.audit_slots[live.audit_slot] {
             InvocationAuditSlot::Dispatched(audit) if audit.draft.context.call == live.call => {
                 audit
@@ -1463,9 +1497,6 @@ impl<
             | InvocationAuditSlot::Dispatched(_)
             | InvocationAuditSlot::Terminal(_) => return Err(KernelStatus::OperationDenied),
         };
-        self.preflight_charge_release(live)?;
-        self.preflight_parent_release(live)?;
-
         // 首次 terminal publish 把 source sequence 从 0 推到 1；所有可失败验证均已
         // 在此前完成。联合 gate 使 waiter 不会观察到“ready 但对象仍 Pending”。
         let mut wakes = self
@@ -1512,6 +1543,31 @@ impl<
             wakes.extend(self.destroy_zero_ref(slot)?);
         }
         Ok(wakes)
+    }
+
+    fn preflight_terminal(
+        &self,
+        object: ObjectRef,
+        _result: InvocationResult,
+    ) -> Result<(), KernelStatus> {
+        let live = *self.locate(object)?;
+        if live.state != InvocationState::Pending {
+            return Err(KernelStatus::AlreadyCompleted);
+        }
+        match self.arena.audit_slots[live.audit_slot] {
+            InvocationAuditSlot::Dispatched(audit) if audit.draft.context.call == live.call => {}
+            InvocationAuditSlot::Vacant
+            | InvocationAuditSlot::Reserved(_)
+            | InvocationAuditSlot::Dispatched(_)
+            | InvocationAuditSlot::Terminal(_) => return Err(KernelStatus::OperationDenied),
+        }
+        self.preflight_charge_release(live)?;
+        self.preflight_parent_release(live)?;
+        self.waits.preflight_publish_readiness(live.wait_source)?;
+        if live.references == 1 {
+            self.waits.preflight_destroy_source(live.wait_source)?;
+        }
+        Ok(())
     }
 
     /// InvokeStart/Send 的 Endpoint queue 尚未发布时使用。只允许回滚刚创建、仍

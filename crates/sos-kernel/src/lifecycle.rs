@@ -54,6 +54,7 @@ use crate::device::{
     DeviceObjectAccess, DeviceReclaimAccess, DriverDeviceReclaimReceipt,
 };
 use crate::fault::PagerBinding;
+use crate::ipc_core::IpcReclaimReceipt;
 use crate::objects::BootMonotonicClockAccess;
 use crate::vm;
 use crate::wait::{ThreadKey, WaitCore};
@@ -397,9 +398,6 @@ pub enum TerminationActor {
 pub enum ReclaimDomain {
     HandleTable,
     AddressSpace,
-    /// provider Endpoint 的注销。只能由 IPC 机制 `provider_died` 成功后记录，
-    /// freeze/`exit_process` 不得自行签发。
-    Ipc,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -7584,9 +7582,9 @@ impl<
         }
     }
 
-    /// 第一次作为 Endpoint provider 发布后调用。freeze 之后 PM 必须先完成
-    /// `IpcAuthority::provider_died` 再记录 `ReclaimDomain::Ipc`；本方法不产生
-    /// receipt，生产 `exit_process` 也不得代为记录。
+    /// 第一次作为 Endpoint provider 发布后调用。freeze 之后 D90 必须取得
+    /// `IpcAuthority::provider_died` 的 opaque receipt；本方法只固定清理需求，
+    /// 生产 `exit_process` 与普通 coordinator 都不能代签完成事实。
     pub fn require_ipc_reclaim(&mut self, process: ObjectRef) -> Result<(), KernelStatus> {
         let slot = self.locate_process(process)?;
         match &mut self.processes[slot] {
@@ -8344,13 +8342,46 @@ impl<
                         }
                         record.address_space_receipt = true;
                     }
-                    ReclaimDomain::Ipc => {
-                        if !record.requires_ipc {
-                            return Err(KernelStatus::InvalidDescriptor);
-                        }
-                        record.ipc_receipt = true;
-                    }
                 }
+                Ok(())
+            }
+            ProcessSlot::Reclaiming { .. } => Err(KernelStatus::AlreadyCompleted),
+            ProcessSlot::ExitPending { .. } => Err(KernelStatus::StalePermit),
+            ProcessSlot::Live { .. }
+            | ProcessSlot::StartFailed { .. }
+            | ProcessSlot::BootReserved { .. }
+            | ProcessSlot::Draft { .. }
+            | ProcessSlot::Prepared { .. } => Err(KernelStatus::StalePermit),
+            ProcessSlot::Vacant { .. } | ProcessSlot::Retired => unreachable!(),
+        }
+    }
+
+    /// Consume authority-derived proof that the exact Process generation no longer owns a live
+    /// IPC provider surface. A raw enum/boolean cannot reach this transition: provider-death
+    /// terminalization and request-scope cleanup must have completed in `IpcAuthority` first.
+    pub fn record_ipc_reclaim_receipt(
+        &mut self,
+        process: ObjectRef,
+        exit: ExitOperationId,
+        receipt: &IpcReclaimReceipt,
+    ) -> Result<(), KernelStatus> {
+        if receipt.provider() != process {
+            return Err(KernelStatus::StalePermit);
+        }
+        if let Some(completion) = self.completion_of(process) {
+            return if completion.exit == exit && completion.ipc_reclaimed {
+                Ok(())
+            } else {
+                Err(KernelStatus::AlreadyCompleted)
+            };
+        }
+        let slot = self.locate_process(process)?;
+        match &mut self.processes[slot] {
+            ProcessSlot::Reclaiming { exit: record, .. } if record.operation == exit => {
+                if !record.requires_ipc {
+                    return Err(KernelStatus::InvalidDescriptor);
+                }
+                record.ipc_receipt = true;
                 Ok(())
             }
             ProcessSlot::Reclaiming { .. } => Err(KernelStatus::AlreadyCompleted),
@@ -13095,7 +13126,19 @@ mod tests {
             auth.finalize(process, exit_id(), &mut FakeObjects::new()),
             Err(KernelStatus::StalePermit)
         );
-        auth.record_reclaim_receipt(process, exit_id(), ReclaimDomain::Ipc)
+        let wrong_provider = ObjectRef::new(
+            HandleType::Process,
+            process.slot.checked_add(1).unwrap(),
+            process.generation,
+        )
+        .unwrap();
+        let wrong_receipt = IpcReclaimReceipt::for_test(wrong_provider);
+        assert_eq!(
+            auth.record_ipc_reclaim_receipt(process, exit_id(), &wrong_receipt),
+            Err(KernelStatus::StalePermit)
+        );
+        let ipc_receipt = IpcReclaimReceipt::for_test(process);
+        auth.record_ipc_reclaim_receipt(process, exit_id(), &ipc_receipt)
             .unwrap();
         let finalized = auth
             .finalize(process, exit_id(), &mut FakeObjects::new())
@@ -13346,8 +13389,9 @@ mod tests {
         )
         .unwrap();
         auth.begin_reclaim(process, exit_id()).unwrap();
+        let ipc_receipt = IpcReclaimReceipt::for_test(process);
         assert_eq!(
-            auth.record_reclaim_receipt(process, exit_id(), ReclaimDomain::Ipc),
+            auth.record_ipc_reclaim_receipt(process, exit_id(), &ipc_receipt),
             Err(KernelStatus::InvalidDescriptor)
         );
         finish_reclaim(&mut auth, process, exit_id());

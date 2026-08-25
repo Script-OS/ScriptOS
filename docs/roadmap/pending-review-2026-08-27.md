@@ -564,3 +564,23 @@ Armed failure plan、PM Ready、MM started-not-Ready、terminal readiness以及�
 防止继续DAG同时保存精确物理回滚依据。exact retry成功，digest/status/exit漂移拒绝。尚未闭合的是带
 IpcCore provider-death receipt、live attachment、AS/resident/backing scrub的物理cleanup；production
 ReadyFailed router因此继续fail closed。
+
+## 31. IPC provider-death receipt 必须由完整机制铸造，不能由 PM 写一个布尔位
+
+直接定稿：D90 的 IPC 完成事实不再使用 `ReclaimDomain::Ipc`。枚举值只能表达调用者希望记录
+哪个域，不能证明 EndpointArena、InvocationArena、ReplyArena、WaitCore 与 request attachment
+已经在同一 gate 收口；让 PM 写这个值等于允许 coordinator 代签安全事实。
+
+唯一合法 producer 是 `IpcAuthority::provider_died(exact provider Process)`。它必须先只读枚举并
+预检全部非 Dead Endpoint、Pending Invocation、相关 WaitSource、audit、charge/parent accounting；
+任一失败零 mutation。通过后才执行不可失败 commit：销毁 receive source、推进 EndpointEpoch、drain
+FIFO、以 ProviderDead terminal invocation、释放 request reservation/BorrowScope 和每条 queue ref。
+最后返回 opaque `IpcReclaimReceipt`，其中只固定 exact provider ObjectRef/generation。wakes、首次
+invalidated endpoint 数和 drained invocation 数是本次工作量，不是 receipt identity；丢失返回值后
+重试允许这些计数为零，但必须重新证明后置条件并得到相同 provider identity。
+
+lifecycle 新入口只接受该 opaque receipt，并重查 exact Process、ExitOperation 与 freeze 时固定的
+`requires_ipc`；普通 HandleTable/AddressSpace reclaim API 不再有 IPC 分支。这样 boot
+ReadyFailed cleanup、普通进程退出和 provider fault 最终共用同一条真实 IPC death 证明，而不会为
+BootRoot 再造 Endpoint-only shortcut。下一切片把这个 receipt 接入 materializer pending cleanup；在
+完整 AS/resident/backing teardown 前仍不 finalize Process，也不接 production ReadyFailed router。

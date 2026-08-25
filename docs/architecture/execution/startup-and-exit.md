@@ -491,8 +491,9 @@ Thread 和 AddressSpace，并固定不可变 `TerminationFact`/attachment snapsh
 finalize 先联合 preflight receipts、唯一 HandleTable、全部 resident PTE、ASID、
 Thread wait binding 和 production reservation，再按 shootdown -> resident release
 -> page-table/ASID/handles/slots 的顺序提交；任一前置失败不留下半回收状态。
-Live 动态 handle install 与 freeze 继续线性化；Endpoint provider 仍要求先完成
-`provider_died` 才能记录 IPC receipt，内核不代替 PM 伪造回收事实。
+Live 动态 handle install 与 freeze 继续线性化；Endpoint provider 仍要求先完成全量
+`IpcAuthority::provider_died`，并向 lifecycle 提交其 opaque、绑定 exact Process generation 的
+`IpcReclaimReceipt`。普通 reclaim 枚举值不能表示 IPC 完成，内核也不代替 PM 伪造回收事实。
 DEV-1 的 post-start DeviceHandle install 还会在同一 gate 标记
 `device_reclaim_required`；driver 退出后，只有 Device authority 在 exact
 Process/ExitOperation 下完成 lease revoke、hardware stop 和全部 MMIO/DMA detach 才能

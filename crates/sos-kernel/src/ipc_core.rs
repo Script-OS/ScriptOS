@@ -287,6 +287,36 @@ pub struct IpcProviderDeath<const THREADS: usize> {
     pub invalidated_endpoints: usize,
     pub drained_invocations: usize,
     pub wakes: WakeBatch<THREADS>,
+    receipt: IpcReclaimReceipt,
+}
+
+impl<const THREADS: usize> IpcProviderDeath<THREADS> {
+    /// Opaque proof that the IPC authority observed no remaining live Endpoint or Pending
+    /// Invocation for the exact provider generation. Counts and wakes are operational output;
+    /// they are deliberately not part of the stable reclaim identity and may be zero on retry.
+    pub const fn receipt(&self) -> &IpcReclaimReceipt {
+        &self.receipt
+    }
+}
+
+/// Authority-minted D90 IPC reclaim evidence. It is not a wire object, capability or caller-
+/// constructible fact: only the full Endpoint+Invocation+Reply+WaitCore provider-death gate may
+/// mint it after its post-condition is true.
+#[must_use]
+#[derive(Debug, PartialEq, Eq)]
+pub struct IpcReclaimReceipt {
+    provider: ObjectRef,
+}
+
+impl IpcReclaimReceipt {
+    pub const fn provider(&self) -> ObjectRef {
+        self.provider
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn for_test(provider: ObjectRef) -> Self {
+        Self { provider }
+    }
 }
 
 pub struct IpcAuthority<
@@ -1833,20 +1863,31 @@ impl<
         }
         let (endpoints, endpoint_count) =
             EndpointAuthority::new(self.endpoints, self.waits).provider_endpoints(provider)?;
+        for endpoint in endpoints[..endpoint_count].iter().flatten() {
+            EndpointAuthority::new(self.endpoints, self.waits)
+                .preflight_provider_died(*endpoint, provider)?;
+        }
+        InvocationAuthority::new(self.invocations, self.waits).preflight_provider_died(provider)?;
+
+        // No fallible mutation may occur below this line. A failed preflight leaves every queue,
+        // WaitSource, Invocation and request reservation untouched, so a dead Endpoint can never
+        // strand queue references that a retry can no longer enumerate.
         let mut drained = [[None; QUEUE]; ENDPOINTS];
         let mut drained_counts = [0usize; ENDPOINTS];
         let mut drained_total = 0;
         let mut wakes = WakeBatch::new();
         for (index, endpoint) in endpoints[..endpoint_count].iter().flatten().enumerate() {
             let death = EndpointAuthority::new(self.endpoints, self.waits)
-                .provider_died(*endpoint, provider)?;
+                .provider_died(*endpoint, provider)
+                .expect("provider-death preflight fixed every Endpoint and WaitSource");
             drained_counts[index] = death.count();
             drained[index][..death.count()].copy_from_slice(death.invocations());
             drained_total += death.count();
             wakes.extend(death.wakes);
         }
         wakes.extend(
-            InvocationAuthority::new(self.invocations, self.waits).provider_died(provider, now)?,
+            InvocationAuthority::new(self.invocations, self.waits)
+                .commit_provider_died(provider, now),
         );
         for (index, invocation) in provider_invocations[..provider_invocation_count]
             .iter()
@@ -1879,6 +1920,7 @@ impl<
             invalidated_endpoints: endpoint_count,
             drained_invocations: drained_total,
             wakes,
+            receipt: IpcReclaimReceipt { provider },
         })
     }
 }
@@ -3480,6 +3522,18 @@ mod tests {
             .unwrap();
         assert_eq!(death.invalidated_endpoints, 2);
         assert_eq!(death.drained_invocations, 2);
+        assert_eq!(death.receipt().provider(), provider);
+        let retry = ipc
+            .provider_died(
+                provider,
+                &mut provider_table,
+                &mut objects,
+                Deadline::new(3, 1),
+            )
+            .unwrap();
+        assert_eq!(retry.invalidated_endpoints, 0);
+        assert_eq!(retry.drained_invocations, 0);
+        assert_eq!(retry.receipt().provider(), provider);
         for invocation in [first.invocation, second.invocation] {
             assert_eq!(
                 ipc.invocation_result(&caller_table, invocation)
@@ -5051,7 +5105,7 @@ mod tests {
         };
         assert_eq!(death.invalidated_endpoints, 1);
         assert_eq!(death.drained_invocations, 1);
-        life.record_reclaim_receipt(provider, exit, ReclaimDomain::Ipc)
+        life.record_ipc_reclaim_receipt(provider, exit, death.receipt())
             .unwrap();
         let finalized = life.finalize(provider, exit, &mut ipc).unwrap();
         assert_eq!(finalized.handles_closed, 1);

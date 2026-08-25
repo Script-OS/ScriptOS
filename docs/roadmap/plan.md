@@ -383,9 +383,10 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   - `objects::ObjectAuthority` 已作为 IPC 外的 Buffer composite：mint 后经
     `install_live` 进入 StartCommit 进程表，D90 finalize `close_all` 释放 arena
     引用。File/device 仍非本层对象。
-  - Endpoint 析构 receipt 已落到 D90 `ReclaimDomain::Ipc`：Live provider 标记
-    后 freeze 固定需求，`provider_died` 成功才能记录 receipt，finalize 的
-    `close_all` 经 `IpcAuthority` 释放 remaining Endpoint 引用。内核仍不在
+  - Endpoint 析构 receipt 已收紧为 D90 opaque `IpcReclaimReceipt`：Live provider 标记
+    后 freeze 固定需求，只有完整 `IpcAuthority::provider_died` 能铸造绑定 exact Process
+    generation 的 receipt；lifecycle 已删除可代签的 `ReclaimDomain::Ipc` 枚举分支。
+    finalize 的 `close_all` 经 `IpcAuthority` 释放 remaining Endpoint 引用，内核仍不在
     freeze/`exit_process` 内自行签发该 receipt。
   - formal 0/1/2 trap 已路由 LaunchAuthority/StartPermit、meta capability、Endpoint
     invoke/wait/current-execution；旧 ABI 仍在 production 运行，只有 C7 原子切换才
@@ -544,9 +545,11 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
     Receive 后接管 queue reference，Reply/Close 时精确释放，避免 Cancel+caller Close
     后 queue/Reply 留下 stale Invocation。
   - composite provider death 已改为只接收 exact provider Process，在一个 gate 内枚举并
-    终结其全部 unpublished/published Endpoint、推进各 EndpointEpoch、摧毁全部 receive
-    source、terminal 所有该 provider 的 Invocation，并在最后释放 drained queue references；
-    queue 或 in-flight Reply 都不能让 caller 永久等待。
+    预检其全部 unpublished/published Endpoint、receive/invocation WaitSource、audit 与
+    accounting；通过后以不可失败 half 推进各 EndpointEpoch、terminal 所有该 provider 的
+    Invocation、释放 request scope 和 drained queue references，再铸造 opaque IPC reclaim
+    receipt。失败保持全对象集不变，exact retry 可返回零工作量但同一 provider identity；queue
+    或 in-flight Reply 都不能让 caller 永久等待。
   - canonical invocation descriptor parser 已接入真实 HandleTable/Buffer object 读取
     边界：revision 3 最多 16 个额外 `u64` words、8 个 attachment、480 bytes，只接受
     exact `header -> words -> attachments` 紧凑布局和 exact Buffer window。kernel 在
