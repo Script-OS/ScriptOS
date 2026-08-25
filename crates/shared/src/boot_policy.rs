@@ -311,7 +311,7 @@ mod tests {
             package_revision_digest: [5; 32],
             entry_contract: ENTRY,
             execution_class: ExecutionClass::NativeRv64Integer,
-            kernel_abi_revision: 2,
+            kernel_abi_revision: crate::kernel_abi::KERNEL_ABI_REVISION,
             trap_abi_class: TrapAbiClass::ScriptOsNative,
             startup_abi_revision: 1,
             loader_policy_revision: 1,

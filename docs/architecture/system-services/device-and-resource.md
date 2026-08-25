@@ -145,7 +145,7 @@ HandleType，也不向 Package Store暴露 LBA/key/control bytes。
 
 ## 3. DeviceHandle 对象与激活事务
 
-Native ABI v2 固定 `Device` type tag 19；18 已保留给 `EnvView`。一个 DeviceHandle
+Native ABI v3 固定 `Device` type tag 19；18 已保留给 `EnvView`。一个 DeviceHandle
 解析到内核 Device authority 中的 `(slot, object_generation)`，live record 至少固定：
 
 ```text

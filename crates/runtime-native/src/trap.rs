@@ -6,9 +6,8 @@
 //! operations must first acquire a shared decoder schema and a typed wrapper here.
 
 use shared::kernel_abi::{
-    decode_request, CapInvokeRequest, CurrentExecutionOperation, CurrentExecutionRequest,
-    DecodedKernelRequest, KernelCall, KernelStatus, TrapRequestWords, WaitArguments,
-    WaitControlRequest,
+    decode_request, CapInvokeRequest, CurrentExecutionRequest, DecodedKernelRequest, KernelCall,
+    KernelStatus, TrapRequestWords, WaitArguments, WaitControlRequest,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -76,17 +75,33 @@ impl TrapCall {
     }
 
     pub fn current_execution(request: CurrentExecutionRequest) -> Result<Self, KernelStatus> {
-        let words = TrapRequestWords {
-            words: [
-                request.operation as u64,
-                u64::from(request.status),
-                u64::from(request.requested_reason),
-                0,
-                0,
-                0,
-                0,
-            ],
-        };
+        let mut words = [0u64; 7];
+        words[0] = request.operation() as u64;
+        match request {
+            CurrentExecutionRequest::Yield => {}
+            CurrentExecutionRequest::ThreadExit { status } => {
+                words[1] = u64::from(status);
+            }
+            CurrentExecutionRequest::ProcessExitDeclare {
+                status,
+                requested_reason,
+            } => {
+                words[1] = u64::from(status);
+                words[2] = u64::from(requested_reason);
+            }
+            CurrentExecutionRequest::BootRootReady {
+                ready_contract_digest,
+            } => {
+                for (index, chunk) in ready_contract_digest.chunks_exact(8).enumerate() {
+                    words[index + 1] = u64::from_le_bytes(
+                        chunk
+                            .try_into()
+                            .expect("chunks_exact produces eight-byte words"),
+                    );
+                }
+            }
+        }
+        let words = TrapRequestWords { words };
         validate_round_trip(
             KernelCall::CurrentExecution,
             words,
@@ -95,30 +110,30 @@ impl TrapCall {
     }
 
     pub fn yield_now() -> Self {
-        Self::current_execution(CurrentExecutionRequest {
-            operation: CurrentExecutionOperation::Yield,
-            status: 0,
-            requested_reason: 0,
-        })
-        .expect("the fixed Yield request is canonical")
+        Self::current_execution(CurrentExecutionRequest::Yield)
+            .expect("the fixed Yield request is canonical")
     }
 
     pub fn thread_exit(status: u32) -> Self {
-        Self::current_execution(CurrentExecutionRequest {
-            operation: CurrentExecutionOperation::ThreadExit,
-            status,
-            requested_reason: 0,
-        })
-        .expect("the fixed ThreadExit request is canonical")
+        Self::current_execution(CurrentExecutionRequest::ThreadExit { status })
+            .expect("the fixed ThreadExit request is canonical")
     }
 
     pub fn process_exit_declare(status: u32, requested_reason: u32) -> Self {
-        Self::current_execution(CurrentExecutionRequest {
-            operation: CurrentExecutionOperation::ProcessExitDeclare,
+        Self::current_execution(CurrentExecutionRequest::ProcessExitDeclare {
             status,
             requested_reason,
         })
         .expect("the fixed ProcessExitDeclare request is canonical")
+    }
+
+    /// Declare an initialized ordinary BootRoot interface contract. The digest is the only
+    /// caller-provided fact; the kernel derives generation/root/process/start identity from the
+    /// current Live StartFact and rejects SYSTEM MM at its private handoff boundary.
+    pub fn boot_root_ready(ready_contract_digest: [u8; 32]) -> Result<Self, KernelStatus> {
+        Self::current_execution(CurrentExecutionRequest::BootRootReady {
+            ready_contract_digest,
+        })
     }
 
     pub const fn call(self) -> KernelCall {
@@ -252,10 +267,16 @@ mod tests {
                 TrapCall::yield_now().words()
             ),
             Ok(DecodedKernelRequest::CurrentExecution(
-                CurrentExecutionRequest {
-                    operation: CurrentExecutionOperation::Yield,
-                    status: 0,
-                    requested_reason: 0,
+                CurrentExecutionRequest::Yield
+            ))
+        );
+
+        let ready = TrapCall::boot_root_ready([0x5a; 32]).unwrap();
+        assert_eq!(
+            decode_request(ready.call() as u64, ready.words()),
+            Ok(DecodedKernelRequest::CurrentExecution(
+                CurrentExecutionRequest::BootRootReady {
+                    ready_contract_digest: [0x5a; 32],
                 }
             ))
         );
@@ -263,13 +284,8 @@ mod tests {
 
     #[test]
     fn client_rejects_noncanonical_typed_structs_and_unknown_results() {
-        let bad = CurrentExecutionRequest {
-            operation: CurrentExecutionOperation::Yield,
-            status: 1,
-            requested_reason: 0,
-        };
         assert_eq!(
-            TrapCall::current_execution(bad),
+            TrapCall::boot_root_ready([0; 32]),
             Err(KernelStatus::InvalidDescriptor)
         );
         assert_eq!(

@@ -1,15 +1,15 @@
-//! ScriptOS Native kernel ABI revision 2 的线级契约。
+//! ScriptOS Native kernel ABI revision 3 的线级契约。
 //!
 //! 本模块只描述“位如何解释”，不放进程、调度、授权或 provider 策略。所有
 //! 来自非可信调用方的整数都必须先经过本模块定义的解码和保留位校验，不能
-//! 直接转成 Rust `enum`。完整寄存器语义见 `docs/interfaces/kernel-abi/native-abi-v2.md`。
+//! 直接转成 Rust `enum`。完整寄存器语义见 `docs/interfaces/kernel-abi/native-abi-v3.md`。
 
 use core::mem::{align_of, size_of};
 
 /// ScriptOS Native kernel ABI 的精确修订号。
 ///
 /// `StartCommit` 必须要求调用方和系统支持完全相同的值；不存在向后兼容范围。
-pub const KERNEL_ABI_REVISION: u32 = 2;
+pub const KERNEL_ABI_REVISION: u32 = 3;
 
 /// Native ELF manifest 中声明的 trap ABI class。
 #[repr(u16)]
@@ -344,21 +344,29 @@ impl AbsoluteDeadline {
 
 /// 每次调用允许直接放在 `a4..a5` 的小参数数量。
 pub const MAX_INLINE_WORDS: u8 = 2;
-/// revision 2 的每次调用 attachment 上限。
+/// revision 3 的每次调用 attachment 上限。
 pub const MAX_HANDLE_ATTACHMENTS: u8 = 8;
-/// revision 2 invocation descriptor 中的额外 `u64` 参数上限。
+/// revision 3 invocation descriptor 中的额外 `u64` 参数上限。
 pub const MAX_DESCRIPTOR_WORDS: u16 = 16;
 /// canonical header + 16 words + 8 attachments 的最大精确窗口。
 pub const MAX_INVOCATION_DESCRIPTOR_BYTES: u32 = 32 + 16 * 8 + 8 * 40;
 /// Invocation descriptor carries a local ReplyHandle as delegation context.
 pub const INVOCATION_DESCRIPTOR_DELEGATED: u16 = 1 << 0;
-/// revision 2 的单次 wait-many 目标上限。
+/// revision 3 的单次 wait-many 目标上限。
 pub const MAX_WAIT_SPECS: u8 = 16;
+
+/// `StartPermit` 的内在 wait facet：exact StartAfter 依赖已全部 Ready，
+/// PM 现在可以尝试消费该 permit。
+pub const START_PERMIT_READY_COMMIT_ELIGIBLE: u32 = 1 << 0;
+/// `StartPermit` 已 Commit/Abort，或其 BootGeneration 已 Unhealthy。
+pub const START_PERMIT_READY_TERMINAL: u32 = 1 << 1;
+pub const START_PERMIT_READY_MASK: u32 =
+    START_PERMIT_READY_COMMIT_ELIGIBLE | START_PERMIT_READY_TERMINAL;
 
 /// `cap_invoke.a1` 的位级控制字。
 ///
 /// 低到高依次为 operation:32、mode:8、inline_count:8、attachment_count:8、
-/// flags:8。revision 2 的 flags 必须为 0。
+/// flags:8。revision 3 的 flags 必须为 0。
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CapInvokeControl(u64);
@@ -444,7 +452,7 @@ impl WaitOperation {
 
 /// `wait_control.a0` 的位级控制字。
 ///
-/// operation:8、spec_count:8、flags:16、reserved:32；revision 2 中 flags 与
+/// operation:8、spec_count:8、flags:16、reserved:32；revision 3 中 flags 与
 /// reserved 都必须为 0。
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -493,6 +501,7 @@ pub enum CurrentExecutionOperation {
     Yield = 0,
     ThreadExit = 1,
     ProcessExitDeclare = 2,
+    BootRootReady = 3,
 }
 
 impl CurrentExecutionOperation {
@@ -501,6 +510,7 @@ impl CurrentExecutionOperation {
             0 => Some(Self::Yield),
             1 => Some(Self::ThreadExit),
             2 => Some(Self::ProcessExitDeclare),
+            3 => Some(Self::BootRootReady),
             _ => None,
         }
     }
@@ -622,7 +632,7 @@ pub struct GrantRestriction {
     pub operation_budget_ceiling: u64,
     pub deadline_epoch: u32,
     pub delegation_depth: u8,
-    /// revision 2 必须全部为 0。
+    /// revision 3 必须全部为 0。
     pub reserved: [u8; 3],
 }
 
@@ -704,7 +714,7 @@ impl GrantRestriction {
 pub struct InvocationDescriptorHeader {
     pub abi_revision: u32,
     pub header_bytes: u16,
-    /// revision 2 只允许 [`INVOCATION_DESCRIPTOR_DELEGATED`]。
+    /// revision 3 只允许 [`INVOCATION_DESCRIPTOR_DELEGATED`]。
     pub flags: u16,
     pub word_count: u16,
     pub attachment_count: u16,
@@ -821,7 +831,7 @@ impl InvocationDescriptorHeader {
 pub struct WaitSpec {
     pub target: RawHandle,
     pub interests: u32,
-    /// revision 2 必须为 0。
+    /// revision 3 必须为 0。
     pub flags: u32,
     pub expected: u64,
     pub user_key: u64,
@@ -968,10 +978,33 @@ pub struct WaitControlRequest {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct CurrentExecutionRequest {
-    pub operation: CurrentExecutionOperation,
-    pub status: u32,
-    pub requested_reason: u32,
+pub enum CurrentExecutionRequest {
+    Yield,
+    ThreadExit {
+        status: u32,
+    },
+    ProcessExitDeclare {
+        status: u32,
+        requested_reason: u32,
+    },
+    /// 普通 BootRoot 对当前执行身份声明接口已初始化。调用方只能提供
+    /// contract digest；generation/root/process/start sequence 必须由内核从
+    /// current Live `StartFact` 派生。SYSTEM MM 必须由联合 memory handoff gate
+    /// 另行拒绝此请求。
+    BootRootReady {
+        ready_contract_digest: [u8; 32],
+    },
+}
+
+impl CurrentExecutionRequest {
+    pub const fn operation(self) -> CurrentExecutionOperation {
+        match self {
+            Self::Yield => CurrentExecutionOperation::Yield,
+            Self::ThreadExit { .. } => CurrentExecutionOperation::ThreadExit,
+            Self::ProcessExitDeclare { .. } => CurrentExecutionOperation::ProcessExitDeclare,
+            Self::BootRootReady { .. } => CurrentExecutionOperation::BootRootReady,
+        }
+    }
 }
 
 /// 寄存器解码后的三类逻辑请求。它不是额外 wire layout。
@@ -1128,31 +1161,48 @@ fn decode_wait_control(words: [u64; 7]) -> Result<DecodedKernelRequest, KernelSt
 fn decode_current_execution(words: [u64; 7]) -> Result<DecodedKernelRequest, KernelStatus> {
     let operation =
         CurrentExecutionOperation::from_raw(words[0]).ok_or(KernelStatus::UnsupportedOperation)?;
-    if words[1] >> 32 != 0
-        || words[2] >> 32 != 0
-        || words[3] != 0
-        || words[4] != 0
-        || words[5] != 0
-        || words[6] != 0
-    {
-        return Err(KernelStatus::InvalidDescriptor);
-    }
-    match operation {
-        CurrentExecutionOperation::Yield if words[1] != 0 || words[2] != 0 => {
-            return Err(KernelStatus::InvalidDescriptor)
+    let request = match operation {
+        CurrentExecutionOperation::Yield => {
+            if words[1..] != [0; 6] {
+                return Err(KernelStatus::InvalidDescriptor);
+            }
+            CurrentExecutionRequest::Yield
         }
-        CurrentExecutionOperation::ThreadExit if words[2] != 0 => {
-            return Err(KernelStatus::InvalidDescriptor)
+        CurrentExecutionOperation::ThreadExit => {
+            if words[1] >> 32 != 0 || words[2..] != [0; 5] {
+                return Err(KernelStatus::InvalidDescriptor);
+            }
+            CurrentExecutionRequest::ThreadExit {
+                status: words[1] as u32,
+            }
         }
-        _ => {}
-    }
-    Ok(DecodedKernelRequest::CurrentExecution(
-        CurrentExecutionRequest {
-            operation,
-            status: words[1] as u32,
-            requested_reason: words[2] as u32,
-        },
-    ))
+        CurrentExecutionOperation::ProcessExitDeclare => {
+            if words[1] >> 32 != 0 || words[2] >> 32 != 0 || words[3..] != [0; 4] {
+                return Err(KernelStatus::InvalidDescriptor);
+            }
+            CurrentExecutionRequest::ProcessExitDeclare {
+                status: words[1] as u32,
+                requested_reason: words[2] as u32,
+            }
+        }
+        CurrentExecutionOperation::BootRootReady => {
+            if words[5] != 0 || words[6] != 0 {
+                return Err(KernelStatus::InvalidDescriptor);
+            }
+            let mut digest = [0u8; 32];
+            digest[0..8].copy_from_slice(&words[1].to_le_bytes());
+            digest[8..16].copy_from_slice(&words[2].to_le_bytes());
+            digest[16..24].copy_from_slice(&words[3].to_le_bytes());
+            digest[24..32].copy_from_slice(&words[4].to_le_bytes());
+            if digest == [0; 32] {
+                return Err(KernelStatus::InvalidDescriptor);
+            }
+            CurrentExecutionRequest::BootRootReady {
+                ready_contract_digest: digest,
+            }
+        }
+    };
+    Ok(DecodedKernelRequest::CurrentExecution(request))
 }
 
 const _: () = {
@@ -1197,7 +1247,7 @@ mod tests {
     }
 
     #[test]
-    fn v2_handle_type_partitions_are_exact_and_reserved_tags_fail_closed() {
+    fn v3_handle_type_partitions_are_exact_and_reserved_tags_fail_closed() {
         assert_eq!(HandleType::EnvView as u16, 18);
         assert_eq!(HandleType::Device as u16, 19);
         assert_eq!(HandleType::BootMemoryHandoff as u16, 32);
@@ -1215,7 +1265,7 @@ mod tests {
     }
 
     #[test]
-    fn audit_and_reentrancy_statuses_remain_exact_v2_transport_errors() {
+    fn audit_and_reentrancy_statuses_remain_exact_v3_transport_errors() {
         assert_eq!(KernelStatus::AuditUnavailable as u64, 20);
         assert_eq!(
             KernelStatus::from_raw(20),
@@ -1595,6 +1645,57 @@ mod tests {
                 TrapRequestWords {
                     words: [CurrentExecutionOperation::Yield as u64, 0, 0, 0, 0, 0, 1],
                 }
+            ),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        let digest_words = [
+            CurrentExecutionOperation::BootRootReady as u64,
+            0x0807_0605_0403_0201,
+            0x100f_0e0d_0c0b_0a09,
+            0x1817_1615_1413_1211,
+            0x201f_1e1d_1c1b_1a19,
+            0,
+            0,
+        ];
+        assert_eq!(
+            decode_request(
+                KernelCall::CurrentExecution as u64,
+                TrapRequestWords {
+                    words: digest_words,
+                }
+            ),
+            Ok(DecodedKernelRequest::CurrentExecution(
+                CurrentExecutionRequest::BootRootReady {
+                    ready_contract_digest: [
+                        1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21,
+                        22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32,
+                    ],
+                }
+            ))
+        );
+        assert_eq!(
+            decode_request(
+                KernelCall::CurrentExecution as u64,
+                TrapRequestWords {
+                    words: [
+                        CurrentExecutionOperation::BootRootReady as u64,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                    ],
+                }
+            ),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        let mut dirty_ready = digest_words;
+        dirty_ready[6] = 1;
+        assert_eq!(
+            decode_request(
+                KernelCall::CurrentExecution as u64,
+                TrapRequestWords { words: dirty_ready },
             ),
             Err(KernelStatus::InvalidDescriptor)
         );

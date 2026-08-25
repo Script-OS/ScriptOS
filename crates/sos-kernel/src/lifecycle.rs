@@ -2,7 +2,7 @@
 //! StartStageHandles → StartCommit → Process Live + Thread Ready → D90
 //! freeze/reclaim/finalize` 的 host-testable 提交点。
 //!
-//! wire 唯一权威是 `docs/interfaces/kernel-abi/native-abi-v2.md` §4.3；本模块
+//! wire 唯一权威是 `docs/interfaces/kernel-abi/native-abi-v3.md` §4.3；本模块
 //! 只实现其状态机，不重写 wire。StartPrepare 原子完成 AddressSpace
 //! `sealed-unbound -> DraftBound`、分配 Draft Process/Thread、seal StartPermit
 //! 并安装 a1=ProcessHandle / a2=StartPermit 到 caller table；StartCommit 拆成
@@ -57,9 +57,9 @@ use crate::vm;
 use crate::wait::{ThreadKey, WaitCore};
 use security::{Deadline, GrantBounds, GrantCeiling, RevocationStamp, Rights};
 use shared::kernel_abi::{
-    AbsoluteDeadline, CapInvokeRequest, CurrentExecutionOperation, CurrentExecutionRequest,
-    ExecutionClass, HandleType, KernelStatus, OperationId, RawHandle, TransferMode,
-    TrapResultWords, KERNEL_ABI_REVISION, MAX_HANDLE_ATTACHMENTS, META_OPERATION_CLOSE,
+    AbsoluteDeadline, CapInvokeRequest, CurrentExecutionRequest, ExecutionClass, HandleType,
+    KernelStatus, OperationId, RawHandle, TransferMode, TrapResultWords, KERNEL_ABI_REVISION,
+    MAX_HANDLE_ATTACHMENTS, META_OPERATION_CLOSE,
 };
 use shared::startup_abi::{
     STARTUP_ABI_REVISION, STARTUP_DATA_HEADER_BYTES, STARTUP_DATA_MAX_BYTES,
@@ -8101,7 +8101,7 @@ impl<
     /// 计算 InitialGrantDigest（审计 only）：domain-separated BLAKE3-256。
     /// 按目标 slot 升序遍历 staging；失败与 staged-grant 重查同源。
     ///
-    /// canonical 字节格式（native-abi-v2.md §4.3，与文档逐字节一致）：
+    /// canonical 字节格式（native-abi-v3.md §4.3，与文档逐字节一致）：
     /// 域分离串 `"ScriptOS InitialGrantDigest v1\0"`，随后每条 staged grant
     /// （目标 slot 升序）依次编码：target slot(u64 LE)、target slot
     /// generation(u32 LE)、object slot(u32 LE)、object type(u16 LE)、object
@@ -9308,6 +9308,10 @@ pub enum FormalExecutionResult {
     /// Thread 已 Frozen、可信 TerminationFact 已发布）。调用方不得返回
     /// 用户态，必须切换到下一 Ready Thread 或进入 idle。
     ProcessExited(TerminationFact),
+    /// 普通 BootRoot Ready 的 wire 已解码，但 generation ledger 的联合门必须
+    /// 由 production trap/orchestrator 持有同一 lifecycle+ledger mutation gate 后完成。
+    /// 这里不生成 receipt，也不接受调用方自报身份。
+    BootRootReadyRequested([u8; 32]),
     /// 结构化失败（无副作用）。
     Failed(KernelStatus),
 }
@@ -9347,15 +9351,16 @@ pub fn dispatch_formal_current_execution<
     process: ObjectRef,
     request: CurrentExecutionRequest,
 ) -> FormalExecutionResult {
-    match request.operation {
-        CurrentExecutionOperation::Yield => FormalExecutionResult::Yield,
-        CurrentExecutionOperation::ThreadExit | CurrentExecutionOperation::ProcessExitDeclare => {
+    match request {
+        CurrentExecutionRequest::Yield => FormalExecutionResult::Yield,
+        CurrentExecutionRequest::ThreadExit { status }
+        | CurrentExecutionRequest::ProcessExitDeclare { status, .. } => {
             match life.declare_exit_with_waits(
                 process,
                 FORMAL_EXIT_OPERATION,
                 TerminationCause::ExitDeclared,
                 TerminationActor::ProcessSelf,
-                request.status as u64,
+                status as u64,
                 objects,
                 waits,
             ) {
@@ -9363,6 +9368,9 @@ pub fn dispatch_formal_current_execution<
                 Err(status) => FormalExecutionResult::Failed(status),
             }
         }
+        CurrentExecutionRequest::BootRootReady {
+            ready_contract_digest,
+        } => FormalExecutionResult::BootRootReadyRequested(ready_contract_digest),
     }
 }
 
@@ -14134,7 +14142,7 @@ mod tests {
 
     #[test]
     fn digest_is_deterministic_and_domain_separated() {
-        // 独立重算 canonical 编码（native-abi-v2.md §4.3 文档格式），验证
+        // 独立重算 canonical 编码（native-abi-v3.md §4.3 文档格式），验证
         // StartFact digest = golden：target slot(u64) + target slot
         // generation(u32) + object slot(u32) + type(u16) + object
         // generation(u32) + rights/deadline/budget/delegation/revocation/mode。
@@ -15639,8 +15647,6 @@ mod tests {
 
     #[test]
     fn formal_current_execution_exit_declare_freezes_and_publishes_fact() {
-        use shared::kernel_abi::CurrentExecutionOperation;
-
         // ProcessExitDeclare：接受后 ProcessExited——authority 全部 Thread
         // Frozen、可信 TerminationFact 发布、生产真值 freeze 同步。
         let mut auth = FakeAuth::new(FakePublication::default());
@@ -15662,8 +15668,7 @@ mod tests {
             );
             (process, fact.thread)
         };
-        let request = CurrentExecutionRequest {
-            operation: CurrentExecutionOperation::ProcessExitDeclare,
+        let request = CurrentExecutionRequest::ProcessExitDeclare {
             status: 42,
             requested_reason: 0xdead,
         };
@@ -15694,8 +15699,6 @@ mod tests {
 
     #[test]
     fn formal_current_execution_thread_exit_uses_process_termination_path() {
-        use shared::kernel_abi::CurrentExecutionOperation;
-
         // ThreadExit（单线程 1 -> 0）：同一条 process termination 路径。
         let mut auth = FakeAuth::new(FakePublication::default());
         let process = live_process_ref(&mut auth);
@@ -15704,11 +15707,7 @@ mod tests {
         waits
             .bind_thread(ThreadKey::new(thread.slot, thread.generation).unwrap())
             .unwrap();
-        let request = CurrentExecutionRequest {
-            operation: CurrentExecutionOperation::ThreadExit,
-            status: 7,
-            requested_reason: 0,
-        };
+        let request = CurrentExecutionRequest::ThreadExit { status: 7 };
         let outcome = dispatch_formal_current_execution(&mut auth, &mut waits, process, request);
         let FormalExecutionResult::ProcessExited(fact) = outcome else {
             panic!("ThreadExit 必须走 process termination 路径")
@@ -15724,8 +15723,6 @@ mod tests {
 
     #[test]
     fn formal_current_execution_yield_and_failed() {
-        use shared::kernel_abi::CurrentExecutionOperation;
-
         // Yield：路由返回 Yield（调度副作用由 trap 层执行）。
         let mut auth = FakeAuth::new(FakePublication::default());
         let process = live_process_ref(&mut auth);
@@ -15734,20 +15731,29 @@ mod tests {
         waits
             .bind_thread(ThreadKey::new(thread.slot, thread.generation).unwrap())
             .unwrap();
-        let request = CurrentExecutionRequest {
-            operation: CurrentExecutionOperation::Yield,
-            status: 0,
-            requested_reason: 0,
-        };
+        let request = CurrentExecutionRequest::Yield;
         assert!(matches!(
             dispatch_formal_current_execution(&mut auth, &mut waits, process, request),
             FormalExecutionResult::Yield
         ));
 
+        // BootRootReady 在纯 lifecycle dispatcher 只交付 typed digest，不伪造
+        // generation receipt；production trap 必须再与 ledger/wait 联合提交。
+        assert!(matches!(
+            dispatch_formal_current_execution(
+                &mut auth,
+                &mut waits,
+                process,
+                CurrentExecutionRequest::BootRootReady {
+                    ready_contract_digest: [0x7a; 32],
+                },
+            ),
+            FormalExecutionResult::BootRootReadyRequested(digest) if digest == [0x7a; 32]
+        ));
+
         // 不存在的 Process：Failed（无副作用）。
         let ghost = object(HandleType::Process, 9, 1);
-        let request = CurrentExecutionRequest {
-            operation: CurrentExecutionOperation::ProcessExitDeclare,
+        let request = CurrentExecutionRequest::ProcessExitDeclare {
             status: 0,
             requested_reason: 0,
         };

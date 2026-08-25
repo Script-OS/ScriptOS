@@ -154,3 +154,31 @@ KernelStatus与未知状态值分开；未知值表示ABI漂移/边界破坏，�
 不公开“任意a7 + 任意寄存器”的raw syscall helper。应用即使能自行发`ecall`也不会因此获得authority，
 但官方runtime若提供绕过typed schema的捷径，会让每个SYSTEM service形成一份不受formal gate约束的
 ABI解释。新增调用必须先在shared decoder与权威接口文档中取得schema，再增加runtime wrapper。
+
+## 13. BootRoot Ready 与 StartPermit 依赖等待
+
+直接定稿：PM 不持有新的 `BootGenerationControl`/`DependencyEvent` handle，也不许通过
+`StartCommit -> DependencyNotReady -> Yield` 轮询 DAG。PM 已经独占持有每个未启动 root 的 exact
+move-only `StartPermit`，所以“该 permit 何时可提交”就是该 typed object 的内在 readiness facet：
+
+- `CommitEligible`：该 root 的 exact direct `StartAfter` mask 已全部进入 typed Ready mask；
+- `Terminal`：该 permit 已经 Commit/Abort，或整个 generation 已经 Unhealthy，不再可提交。
+
+这两个 interest 复用唯一 `wait_many`/`WaitSource`/`ReadinessSeq`/deadline/terminal-CAS，不定义
+专用 wait syscall。`StartPermit` 保持 rights=0：等待是对该线性观察本身的操作，不是可分割、
+可委托的新权利；该 handle 原本就不允许 Restrict/Duplicate/Delegate/Borrow。`WaitSourceId`
+只是内核机制身份，不进 initial table、StartupData、receipt 或审计 ABI。
+
+BootGeneration ledger 是 dependency predicate 的唯一所有者；WaitCore 只拥有登记与唤醒机制。在 PM
+首次可调度之前，kernel-private 联合门为所有 non-PM permit 一次性预留并绑定 source；
+任一容量失败必须撤销本次全部 source，不能发布半张 PM table。root Ready、MM handoff
+Ready、StartCommit terminal 与 generation unhealthy 都必须先 preflight 全部受影响 source，再在
+同一 ledger/wait mutation gate 中不可失败地同时更新 mask与 readiness；先改 mask 后唤醒或反过来
+都会制造丢失唤醒窗口。
+
+普通 BootRoot 声明 Ready 仍只允许传入 256-bit `ready_contract_digest`；root/generation/
+Process/StartCommit sequence 必须从当前 Live Process 的 kernel-owned `StartFact` 派生。该 wire
+操作会作为未激活 Native ABI 的下一次 exact revision 更新一次引入，不回写 v2
+保留位、不保留 v2 decoder/target/compatibility route。SYSTEM MM 必须被普通 Ready 硬拒绝，
+它只能由 registry import + materializer retirement + handoff consume 的联合线性化点同时发布 Ready
+和下游 permit readiness。

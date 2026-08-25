@@ -4,7 +4,7 @@
 
 | 子目录 | 内容 |
 |---|---|
-| `kernel-abi/` | VU→VS 陷入 ABI：`native-abi-v2.md`；HiveBase→SoS 首次执行状态：`kernel-bootstrap-abi-v1.md`。两个 revision domain 分离 |
+| `kernel-abi/` | VU→VS 陷入 ABI：`native-abi-v3.md`；HiveBase→SoS 首次执行状态：`kernel-bootstrap-abi-v1.md`。两个 revision domain 分离 |
 | `service-protocols/` | 服务间 IPC 协议（VFS/block/Identity/Credential 等）；目标以 versioned interface schema 表达，见 `architecture/kernel/ipc.md` §2.16.5 |
 | `executable-formats/` | ScriptOS Native ELF / WASM 执行格式的定量编码（待建；语义见 `architecture/execution/`） |
 | `storage-formats/` | 持久化格式；BootService bundle v1 内层已固定，raw store/slot 外层继续按各自规格状态执行 |

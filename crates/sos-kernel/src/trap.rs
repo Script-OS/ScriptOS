@@ -487,7 +487,7 @@ fn death_switch(after_thread: usize) -> usize {
 
 // ---------------------------------------------------------------------------
 // 迁移支架（docs/roadmap/milestones/closed-world-cutover.md C7 原子切换）：
-// formal Native ABI v2 生产接线。C7 旧 0-12 dispatcher 原子切换删除时，
+// formal Native ABI v3 生产接线。C7 旧 0-12 dispatcher 原子切换删除时，
 // 本段成为唯一 trap 分发路径，与本段互指的窗口期注释（分流点）随之收口。
 // ---------------------------------------------------------------------------
 
@@ -703,6 +703,14 @@ fn formal_current_execution(cur_thread: usize, request: CurrentExecutionRequest)
                 }
                 None => enter_kernel_idle(),
             }
+        }
+        FormalExecutionResult::BootRootReadyRequested(_ready_contract_digest) => {
+            // ABI v3 已固定唯一 typed request，但 production BootGenerationLedger
+            // 尚未与本 formal runtime static 联合接线。在 C3 联合门完成前
+            // 必须无副作用拒绝，不能在 trap 层伪造 receipt、猜 root 或跳过
+            // SYSTEM MM handoff。此路由下一 C3 slice 替换为 lifecycle+ledger+wait
+            // 同一 mutation gate。
+            formal_failure(cur_thread, KernelStatus::UnsupportedOperation)
         }
         FormalExecutionResult::Failed(status) => formal_failure(cur_thread, status),
     }

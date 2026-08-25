@@ -24,7 +24,7 @@ plan/image 的工具链闭环；它不能被 machine manifest 当作 PM/MM 等 S
   manifest 为准；不得靠开发者机器上的全局默认 toolchain 猜测。
 - 当前系统 crate 使用 rustup 的 stable `cargo`/`rustc` 构建；ScriptOS app 的 POC cross
   build 额外指定 `riscv64gc-unknown-none-elf`。正式 Native ELF 切换后，目标必须改为经
-  ABI-2 验证的 ScriptOS custom target，旧 unknown-none flat 输出不能继续冒充正式格式。
+  ABI-3 验证的 ScriptOS custom target，旧 unknown-none flat 输出不能继续冒充正式格式。
 - 固件只通过 `crates/boot/build-fw.sh` 构建。该脚本负责固定 upstream commit、toolchain、
   仓库内完整 Cargo.lock、唯一已批准补丁、配置和产物 hash，并以 `--locked` 拒绝解析
   漂移。只锁 commit/toolchain 而让上游未跟踪的 Cargo.lock 每次重解不属于可复现构建。

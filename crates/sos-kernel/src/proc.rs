@@ -140,7 +140,7 @@ pub enum ThreadState {
 pub enum ProcessAbi {
     /// 历史 0-12 POC syscall 面（迁移期窗口，C7 原子切换时删除）。
     LegacySyscall = 0,
-    /// Native ABI v2（`shared::kernel_abi` / docs/interfaces/kernel-abi/native-abi-v2.md revision 2）。
+    /// Native ABI v3（`shared::kernel_abi` / docs/interfaces/kernel-abi/native-abi-v3.md revision 3）。
     ScriptOsNative = 1,
 }
 

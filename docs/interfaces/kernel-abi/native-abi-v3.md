@@ -1,11 +1,11 @@
-# ScriptOS Native kernel ABI v2
+# ScriptOS Native kernel ABI v3
 
-> 维护说明（2026-08-25）：Native ABI v1 从未激活；为了给独立的
-> `BootMemoryHandoff` 固定 type tag，当前权威规格直接迁移到 v2，不保留 v1
-> compatibility route。历史迁移文本不构成兼容承诺。
+> 维护说明（2026-08-27）：Native ABI v1/v2 都从未激活。v2 只固定了
+> `BootMemoryHandoff` type tag；v3 首次增加普通 BootRoot 的 typed Ready 声明。当前
+> 权威规格直接取代 v1/v2，不保留 decoder、target 或 compatibility route。
 
 本文是 D110 的定量执行规格。`docs/architecture/kernel/faults-and-interrupts.md` 决定职责和安全语义，
-本文决定 revision 2 的位布局、寄存器、保留位和失败行为，
+本文决定 revision 3 的位布局、寄存器、保留位和失败行为，
 `crates/shared/src/kernel_abi.rs` 是 Rust 侧可执行定义。三者冲突时必须停止实现并
 同时修正，不能让汇编、Rust wrapper 和内核各自保留一份“差不多相同”的常量。
 
@@ -14,22 +14,24 @@ StartupData v1 已固定，runtime 尚未激活**；EnvBlock 内部字节布局�
 但 StartupData 对 EnvBlock 的引用字段已经是本 ABI 的一部分。现有内核仍
 执行历史 0–12 POC syscall；formal 0/1/2 dispatcher、typed LaunchAuthority/
 StartPermit 与 D90 route 已编译接线，但 D114/C3 尚未提供可启动的完整 Native
-进程输入。generic KernelPermit/GrantSnapshot 已从目标机制删除。P1 构建期间允许
+进程输入。BootRootReady wire 已固定；production ledger/wait 联合路由 C3 接线，
+此前 formal runtime 无副作用返回 `UnsupportedOperation`，不伪造 Ready receipt。generic
+KernelPermit/GrantSnapshot 已从目标机制删除。P1 构建期间允许
 新源码与冻结旧 runtime 并存，不允许按编号猜测 ABI 或增加跨世界桥。正式切换以
 BootGeneration、`StartCommit` exact revision、新最小服务闭包启用和旧 dispatcher
 删除为同一个 C7 交付边界。
 
 ## 1. 版本和适用范围
 
-| 字段 | v2 值 | 含义 |
+| 字段 | v3 值 | 含义 |
 |---|---:|---|
-| `KernelABIRevision` | `2` | NativeLoadPlan、StartCommit 和启动描述必须 exact match |
+| `KernelABIRevision` | `3` | NativeLoadPlan、StartCommit 和启动描述必须 exact match |
 | `TrapAbiClass` | `1` | `ScriptOsNative`；当前不启用 foreign/Linux route |
 | XLEN | 64 | RV64；所有寄存器槽按无符号 64 bit 解释 |
 | byte order | little-endian | descriptor 和 attachment 的整数编码 |
 
 revision 不是 capability negotiation。应用不能靠探测未知 syscall 选择旧路径，也
-不能请求“至少 revision 2”。assembler 先根据 ELF requirement 生成
+不能请求“至少 revision 3”。assembler 先根据 ELF requirement 生成
 NativeLoadPlan，内核在 StartCommit 再核对 exact revision；不匹配时进程没有任何
 用户态执行机会。
 
@@ -40,13 +42,13 @@ reserved bit/field 必须为零，reserved/unknown enum tag、call、operation�
 字段纳入 canonical digest/审计事实并补齐正反向测试；不能只在旧 decoder 中把某个保留值改成
 可接受。预留区间不承诺未来一定使用，也不形成对当前二进制的后向兼容义务。
 
-v2 只定义三种 `KernelCall`：
+v3 只定义三种 `KernelCall`：
 
 | `a7` | 名称 | 所有者 |
 |---:|---|---|
 | `0` | `cap_invoke` | typed handle dispatch、attachment 和 invocation commit |
 | `1` | `wait_control` | 唯一 wait core、AtomicWait/AtomicWake |
-| `2` | `current_execution` | Yield、ThreadExit、ProcessExitDeclare |
+| `2` | `current_execution` | Yield、ThreadExit、ProcessExitDeclare、BootRootReady |
 
 其他值必须无副作用返回 `UnknownKernelCall`。未知 call、未知 operation、错型
 handle 是普通结构化失败，不是杀进程理由。
@@ -67,10 +69,10 @@ VU 用 `ecall` 进入 VS kernel：
 - trap entry 在把完整用户可见状态保存到当前 Thread 的 kernel-owned trap frame
   以前，不得借用其中任何寄存器。内核栈和 trap frame 都不放在用户栈。
 - 返回前强制形成 VU `sstatus`：清除 supervisor privilege、SUM、MXR、内核
-  interrupt 和未保存 extension state 的可注入位。v2 的确切 mask 与 frame
+  interrupt 和未保存 extension state 的可注入位。v3 的确切 mask 与 frame
   布局由下一节固定。
 - NativeLoadPlan 未声明 FPU/vector execution class 时，相应指令 fault；声明后必须
-  按 Thread 所有权保存/恢复。v2 不允许“能执行但跨线程不保存”的中间状态。
+  按 Thread 所有权保存/恢复。v3 不允许“能执行但跨线程不保存”的中间状态。
 
 ### 2.1 RV64 integer trap frame 与 domain 切换
 
@@ -108,7 +110,7 @@ TrapFrame (repr(C), align 8, size 0x108)
 5. 返回时先恢复 exact `CURRENT_CTX`/AddressSpace，再把 frame 指针写回
    `sscratch`，最后恢复整数寄存器并 `sret`。
 
-v2 当前唯一可运行的 execution class 是 `NativeRv64Integer`。每次返回都执行：
+v3 当前唯一可运行的 execution class 是 `NativeRv64Integer`。每次返回都执行：
 
 ```text
 sstatus &= !0x000c_6702  # clear SIE|SPP|VS[1:0]|FS[1:0]|SUM|MXR
@@ -119,7 +121,7 @@ sstatus |=  0x0000_0020  # set SPIE; sret 后 VU interrupt enable
 per-Thread extension save area、dirty-state ownership 和 context-switch probe 前，
 任何 FPU/vector 指令都必须 fault，不能只在某些 Thread 或某些切换路径上偶然可用。
 
-阻塞操作必须提供 BootMonotonic 上的有限绝对 deadline。v2 没有“永不超时”
+阻塞操作必须提供 BootMonotonic 上的有限绝对 deadline。v3 没有“永不超时”
 sentinel；`u64::MAX` 只是普通 tick 值，若超出调用者或平台可表达范围必须拒绝。
 deadline 由 `ticks:u64 + clock_epoch:u32 + reserved:u32` 表示，reserved 必须为零。
 相对 timeout、wall clock、错误 ClockEpoch 或比既有 grant/invocation ceiling 更晚的
@@ -146,7 +148,7 @@ deadline 都不能被静默修正。
 - handle 值只能出现在 ABI 指定的 target/result/attachment 槽。provider payload
   中碰巧相同的整数永远不被解释为 handle。
 
-v2 类型标签为：Endpoint 1、Reply 2、Invocation 3、Process 4、Thread 5、
+v3 类型标签为：Endpoint 1、Reply 2、Invocation 3、Process 4、Thread 5、
 Buffer 6、SharedRegion 7、Clock 8、StartPermit 9、HiveBaseGateway 10、
 ByteSource 11、ByteSink 12、Namespace 13、Directory 14、File 15、
 AddressSpace 16、LaunchAuthority 17、EnvView 18、Device 19。20–31 保留给
@@ -250,7 +252,7 @@ RawHandle。任一收窄检查失败时 parent 不变。
 | 32..39 | `InvokeMode` | Blocking=0、Start=1、Send=2、Receive=3 |
 | 40..47 | inline count | 0..2 |
 | 48..55 | attachment count | 0..8 |
-| 56..63 | flags | v2 必须为 0 |
+| 56..63 | flags | v3 必须为 0 |
 
 target、control、deadline、两个 inline word 足以覆盖 common fast path。任何超出
 inline 的 scalar word 或任何 handle attachment 都使用 `a6:BufferHandle`，不传裸
@@ -279,12 +281,12 @@ u32 context_handle_low
 u32 context_handle_high
 ```
 
-`flags` revision 2 只定义 bit 0 `DELEGATED`，其余位必须为 0。普通 OwnCall 要求
+`flags` revision 3 只定义 bit 0 `DELEGATED`，其余位必须为 0。普通 OwnCall 要求
 `flags=0` 且两个 context words 都为 0；`DELEGATED=1` 时两者按 little-endian 组合成一个
 非零 local `ReplyHandle`，它必须具有 `REPLY_DELEGATE` 并绑定当前 provider 的 live、已
 Receive、未 terminal parent Invocation。这个 handle 只授权派生 CallContext，不计入
 attachment_count、不转移给 child，也不替代 endpoint target；同一 Reply object 的任何
-duplicate alias 也不能同时出现在 attachment 中。revision 2 只允许
+duplicate alias 也不能同时出现在 attachment 中。revision 3 只允许
 InvokeStart/Blocking 使用 `DELEGATED`；Send/Receive/meta operation 一律拒绝。
 
 Reply interface revision 1 的 rights 固定为 bit 0 `REPLY_USE`、bit 1
@@ -293,14 +295,14 @@ Reply interface revision 1 的 rights 固定为 bit 0 `REPLY_USE`、bit 1
 `REPLY_USE`，此后同一个 Reply object 仍可回复但不能派生 child；Duplicate 不重置 object-level
 consumed 状态，也不能扩大被移除的 right。
 
-revision 2 只接受唯一的紧凑布局，不接受等价但不同的 offset：
+revision 3 只接受唯一的紧凑布局，不接受等价但不同的 offset：
 
 - `word_count == 0` 时 `words_offset = 0`，否则 `words_offset = 32`；
 - `attachment_count == 0` 时 `attachments_offset = 0`，否则
   `attachments_offset = 32 + word_count * 8`；
 - `total_bytes = 32 + word_count * 8 + attachment_count * 40`，且
   BufferHandle 的授权窗口长度必须恰好等于 `total_bytes`；
-- 因而 revision 2 的 descriptor 最大为 `32 + 16*8 + 8*40 = 480`
+- 因而 revision 3 的 descriptor 最大为 `32 + 16*8 + 8*40 = 480`
   bytes。更大的数据必须作为 operation schema 声明的 typed BufferHandle 传递，不能
   扩大控制 descriptor。
 
@@ -353,7 +355,7 @@ request attachment 使用三阶段事务：
 也不会把尚未出队的附件提前暴露给 provider。任何阶段都不得出现“消息没有正式发布
 但 source Move 已丢失”或“附件可见但可信 CallerContext 尚未交付”的半状态。
 
-result attachment 复用同一 32-byte header/40-byte attachment record，但 revision 2
+result attachment 复用同一 32-byte header/40-byte attachment record，但 revision 3
 的 result descriptor 必须 `word_count=0`，且只允许 `Move | Delegate`；`Borrow` 没有
 跨 Reply 存续的可信 BorrowScope，必须拒绝。Reply 在 terminal 以前为 caller 预留全部
 不可见 slots：若 `Success` 赢得唯一 terminal，才发布 reservation 并永久消费 Move；
@@ -373,7 +375,7 @@ Blocking 严格等价于 Start、等待 InvocationHandle、TakeResult 的融合�
 Receive 严格等价于等待 Endpoint readiness 后取一个请求。fast path 只减少切换，
 不改变 CallId、deadline、ReplyHandle、cancel、资源归因和错误。
 
-### 4.3 LaunchAuthority / StartPermit：StartCommit schema（v2，D113）
+### 4.3 LaunchAuthority / StartPermit：StartCommit schema（v3，D113）
 
 StartCommit 是 assembler 启动普通进程的唯一入口。它原子发布 Process 内部的
 immutable ExecutionContext 与目标 HandleTable、AddressSpace 和初始 Thread；启动
@@ -716,6 +718,14 @@ SyncEpoch + MappingEpoch`，校验对齐、width、mapping right 和对象同步
 u64、user_key u64。BufferHandle 至少覆盖 `count * 32` bytes，kernel 只读取这个
 有界前缀。count=0 表示 sleep-until deadline，不创建另一个 timer/sleep 对象。
 
+`StartPermit` 的 v3 interest mask 只有 bit0 `CommitEligible` 和 bit1 `Terminal`。前者表示
+BootGeneration ledger 中该 root 的 exact direct StartAfter mask 已全部 Ready；后者表示
+permit 已 Commit/Abort，或 generation 已 Unhealthy。其它 bit 必须在任何 registration
+之前返回 `InvalidDescriptor`。StartPermit 保持 rights=0：它是不可分割、不可委托的
+线性观察，对其等待是持有该 exact observation 的内在操作，不增加可单独传递的
+Wait right。`WaitSourceId` 始终是内核机制身份，不出现在 HandleTable/StartupData/receipt。
+PM 通过普通 WaitMany 等待它，不存在 BootGeneration 专用 wait call。
+
 WaitMany 成功时 `a1=user_key`、`a2=observed readiness sequence`、`a3=spec index`。
 AtomicWait 被唤醒时 `a1..a3=0`；允许 spurious wake，调用方必须重读值。deadline、
 cancel、revoke、provider death 和 readiness 以同一 WaitId terminal CAS 竞争，
@@ -723,13 +733,22 @@ cancel、revoke、provider death 和 readiness 以同一 WaitId terminal CAS 竞
 
 ## 6. `current_execution`
 
-| register | request |
-|---|---|
-| `a0` | operation：Yield=0、ThreadExit=1、ProcessExitDeclare=2 |
-| `a1` | application status u32；高 32 必须为 0 |
-| `a2` | requested reason u32；仅 ProcessExitDeclare 使用 |
-| `a3..a6` | 0 |
-| `a7` | `2` |
+`a0` 是 operation，`a7=2`。其余寄存器按 operation 使用：
+
+| operation | `a0` | `a1..a6` |
+|---|---:|---|
+| Yield | 0 | 全 0 |
+| ThreadExit | 1 | `a1=application status u32`，其余 0 |
+| ProcessExitDeclare | 2 | `a1=application status u32`，`a2=requested reason u32`，其余 0 |
+| BootRootReady | 3 | `a1..a4=ready_contract_digest[0..32]` 按四个 little-endian u64 传输，`a5..a6=0` |
+
+status/reason 的高 32 必须为 0。BootRootReady digest 必须非零；它是调用方能提供的
+唯一 Ready 事实。generation、root index/role、Process/Thread、AddressSpace、lifecycle epoch、
+InitialLayoutSeal digest 与 StartCommit sequence 全部必须由内核从当前 Live Process 的
+exact `StartFact` 派生并与 BootGeneration ledger 全等核对；调用方不得提交或序列化
+Ready receipt。SYSTEM MM 必须在该 operation 上返回 `OperationDenied`，其 Ready 只能由
+registry import、materializer retirement 与 `BootMemoryHandoff` consume 的联合线性化点发布。
+完全相同的 digest 重试返回已提交结果；不同 digest 不得覆盖已有 Ready fact。
 
 Yield 可以在没有其他 Ready Thread 时立即成功返回。ThreadExit 和
 ProcessExitDeclare 一旦接受就不返回；后者只做 D90 freeze commit、停止全部
@@ -744,7 +763,7 @@ Process 保持 Frozen/ExitPending 并升级 workspace generation unhealthy，绝
 
 ## 7. KernelStatus
 
-v2 的稳定值如下：
+v3 的稳定值如下：
 
 | value | status | boundary |
 |---:|---|---|
@@ -778,7 +797,7 @@ provider 的 `NotFound`、文件错误、包解析失败、terminal profile 错�
 ## 8. 实现和验证门
 
 当前 Rust 定义已经锁定 enum 值、handle roundtrip、invalid bits、控制字 ceiling、
-reserved bits 和 wire size。ABI-2 仍保持 `ACTIVE`，直到以下门全部完成：
+reserved bits 和 wire size。ABI-3 仍保持 `ACTIVE`，直到以下门全部完成：
 
 1. CORE-1 已完成先保存后使用、`sstatus`、integer-only FPU/vector policy、
    `sscratch` nested-trap 规则和真实 QEMU roundtrip；x1–x31 canary 已在既有
@@ -847,5 +866,5 @@ reserved bits 和 wire size。ABI-2 仍保持 `ACTIVE`，直到以下门全部�
    preservation probe 和 fast/slow 等价测试全部留下可复现证据。
 
 在这些门完成前，文档中的数值已经是实现输入，但不能声称系统已经运行 Native
-ABI v2。这个区分是有意的：先把契约变成可测试对象，再让 runtime 一次性切换，
+ABI v3。这个区分是有意的：先把契约变成可测试对象，再让 runtime 一次性切换，
 不制造长期兼容层。
