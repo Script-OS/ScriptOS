@@ -839,6 +839,22 @@ boot transaction 线性移入 exact PM InitialHandleTable，并把 permit 标成
 更换 target slot/object/right/budget/depth。PM 自身的 commit 由 typed boot transaction
 作为唯一 genesis coordinator 执行，普通进程路径仍严格要求 process-local coordinator。
 
+这里的 table 机制固定为 kernel-private `BootStaged` slot，而不是伪造普通 `Move`：它没有
+`source_slot/source_generation`，只保存 producer 交付的 exact owned capability、目标 slot
+generation 与控制该 root 的 StartPermit operation key。`BootStaged` raw value 从未发布，普通
+resolve/Close/IPC transfer 全部不可达；它计入 pending/unpublished staging，并进入
+`HandleTableSnapshot v2` 与 `InitialGrantDigest`。全 root producer reservation 与 table
+preflight 全部成功后，lifecycle 才不可失败地写入各 root 的唯一 production table；正式 boot
+StartCommit 在 Process Live 线性化点把它们直接变为 `Occupied`，不经过另一个可观察阶段。
+
+prepublication rollback 顺序同样固定：先对 exact root table 做全量只读核对，确认其中只有该
+StartPermit 的 `BootStaged` set；随后撤下 slots、保持从未公开的 target generation 不变，并经
+联合 object router 对每个 producer-owned reference 精确 release；再把 LaunchAuthority 的 staged
+budget 归零。只有 table 回到 quiescent，原有 launch handback 才能执行 `StartFailed -> D90`。
+因此 D90 不能把 boot staging 当作空表，也不能让普通 coordinator abort 路径猜一个不存在的
+source table。snapshot 是 content-addressed provenance，不是 capability；root receipt 仍必须
+同时绑定 signed InitialHandlePlan digest 和 actual producer/object/grant materialization digest。
+
 PM StartCommit 是第一个公开点，并与 generation `Preparing -> Active`、PM root
 `Prepared -> Started` 在同一 kernel gate 提交。其余 BootServiceSet permit 的普通
 `StartCommit` 路由必须 fail closed；只有 generation gate 确认调用者是 exact PM、permit

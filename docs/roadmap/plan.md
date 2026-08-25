@@ -1081,12 +1081,28 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   exact completion，不能重复回收。forward path 与 rollback path 已在同一 materializer journal
   闭合，当前正式边界为 `LaunchDraftsPrepared`，仍没有 InitialHandleTable snapshot、逐 root/
   联合 materialization receipt 或 source-release ack，因此仍不是 `RootsMaterialized`。
-- **Next slice（typed boot InitialHandle staging）**：从 signed `InitialHandlePlan` 和 actual
+- **Goal（typed boot InitialHandle staging）**：从 signed `InitialHandlePlan` 和 actual
   object registry 产生各 object authority 的 typed reservation，全 root effect-free preflight
   后才把 reservation 线性移入各 draft 已占住的唯一 InitialHandleTable；不得经过 caller raw
   handle、PM 临时 table 或 generic grant。必须同时交付 staged handle 的逆序 abort/reclaim，形成
   非零 `HandleTableSnapshotId` 并把 exact snapshot 与 prepared lifecycle epoch 固定进后续 root
   materialization receipt。
+- **Progress（2026-08-25，source-free BootStaged table mechanism）**：capability table 已加入
+  kernel-private `BootStaged` 状态，明确不含伪 source slot/generation；typed producer token 只能在
+  whole-root preflight 后进入目标 production table，普通 raw resolve/IPC/Close 不可见。
+  lifecycle 已提供 boot-only prepare/commit/snapshot/abort gate，严格绑定 exact draft Process/
+  StartPermit/LaunchAuthority budget；`HandleTableSnapshot v2` 覆盖 BootStaged object/grant/operation，
+  零 snapshot 拒绝。rollback 必须先撤全部 BootStaged references 并把 staged budget 归零，之后
+  launch handback/D90 才接受 quiescent table。host 证据覆盖无 source table staging、猜测 raw
+  不可见、错误 count 零修改、exact abort release 与正式 publish。下一步仍需把 ProcessSelf、
+  RootStartPermit、Endpoint pair、HiveBase facet、BootMonotonic 与 BootMemoryHandoff 各自的 typed
+  producer 接到唯一 materializer journal；机制完成不等于 producer/receipt 闭环。
+- **Next slice（typed producer composite）**：materializer 先按完整 signed graph 预留 endpoint
+  provider，再按 canonical `(root_index,target_slot)` 解析每条 intent；ProcessSelf/RootStartPermit
+  只能来自 exact lifecycle draft，Endpoint 必须来自唯一 endpoint authority，HiveBase/clock 只能
+  来自 machine facet authority，BootMemoryHandoff 只能来自 generation-local handoff authority。
+  任一 producer 失败先逆序 release 全部未 staging reservation，所有 production tables 保持原样；
+  全代 producer 与 lifecycle preflight 均成功后才提交 BootStaged slots。
 - **Progress（2026-08-25，source-release 线性化纠正）**：ledger 不再在最后一份逐 root
   receipt 入账时提前标记 `RootsMaterialized`。正式顺序固定为
   `CapacityReserved -> RootReceiptsComplete -> SourceReleasePending -> RootsMaterialized`：

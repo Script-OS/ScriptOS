@@ -155,6 +155,15 @@ enum Slot {
         source_generation: u32,
         published: bool,
     },
+    /// BootServiceSet 的 typed producer 直接把一个 owned reservation 交给目标
+    /// Process table；它没有、也不得伪造 caller/source table。raw handle 在 boot
+    /// StartCommit 前从未发布，abort 必须把该 exact owned reference 交回 producer
+    /// composite 的不可失败 release hook。
+    BootStaged {
+        generation: u32,
+        capability: Capability,
+        operation: ObjectRef,
+    },
     /// generation 已用尽，当前 Process 生命周期内永不再签发。
     Retired,
 }
@@ -211,7 +220,12 @@ impl<const N: usize> HandleTable<N> {
     pub fn pending(&self) -> usize {
         self.slots
             .iter()
-            .filter(|slot| matches!(slot, Slot::Escrowed { .. } | Slot::Reserved { .. }))
+            .filter(|slot| {
+                matches!(
+                    slot,
+                    Slot::Escrowed { .. } | Slot::Reserved { .. } | Slot::BootStaged { .. }
+                )
+            })
             .count()
     }
 
@@ -227,6 +241,7 @@ impl<const N: usize> HandleTable<N> {
                         published: false,
                         ..
                     }
+                    | Slot::BootStaged { .. }
             )
         })
     }
@@ -263,7 +278,7 @@ impl<const N: usize> HandleTable<N> {
     /// live handle resolution or revocation checks.
     pub fn snapshot_id(&self) -> HandleTableSnapshotId {
         let mut hasher = blake3::Hasher::new();
-        hasher.update(b"ScriptOS HandleTableSnapshot v1\0");
+        hasher.update(b"ScriptOS HandleTableSnapshot v2\0");
         hasher.update(&(N as u64).to_le_bytes());
         for (index, slot) in self.slots.iter().enumerate() {
             hasher.update(&(index as u64).to_le_bytes());
@@ -308,8 +323,18 @@ impl<const N: usize> HandleTable<N> {
                     hasher.update(&source_generation.to_le_bytes());
                     hasher.update(&[published as u8]);
                 }
-                Slot::Retired => {
+                Slot::BootStaged {
+                    generation,
+                    capability,
+                    operation,
+                } => {
                     hasher.update(&[4]);
+                    hasher.update(&generation.to_le_bytes());
+                    hash_capability(&mut hasher, capability);
+                    hash_object_ref(&mut hasher, operation);
+                }
+                Slot::Retired => {
+                    hasher.update(&[5]);
                 }
             }
         }
@@ -384,7 +409,8 @@ impl<const N: usize> HandleTable<N> {
             let capability = match slot {
                 Slot::Occupied { capability, .. }
                 | Slot::Escrowed { capability, .. }
-                | Slot::Reserved { capability, .. } => capability,
+                | Slot::Reserved { capability, .. }
+                | Slot::BootStaged { capability, .. } => capability,
                 Slot::Vacant { .. } | Slot::Retired => continue,
             };
             if capability.object.kind != HandleType::StartPermit {
@@ -416,7 +442,8 @@ impl<const N: usize> HandleTable<N> {
                     operation,
                     published: false,
                     ..
-                } => *operation,
+                }
+                | Slot::BootStaged { operation, .. } => *operation,
                 _ => continue,
             };
             if operation.kind != HandleType::StartPermit || !permits.contains(&Some(operation)) {
@@ -436,6 +463,7 @@ impl<const N: usize> HandleTable<N> {
                 Slot::Occupied { capability, .. }
                 | Slot::Escrowed { capability, .. }
                 | Slot::Reserved { capability, .. }
+                | Slot::BootStaged { capability, .. }
                     if capability.object == permit =>
                 {
                     *capability
@@ -714,9 +742,9 @@ impl<const N: usize> HandleTable<N> {
                 Err(KernelStatus::OperationDenied)
             }
             // Reserved raw values 从未发布，不能通过猜测观察 Prepared target。
-            Slot::Reserved { .. } | Slot::Vacant { next_generation: 1 } => {
-                Err(KernelStatus::InvalidHandle)
-            }
+            Slot::Reserved { .. }
+            | Slot::BootStaged { .. }
+            | Slot::Vacant { next_generation: 1 } => Err(KernelStatus::InvalidHandle),
             Slot::Vacant { .. } | Slot::Retired => Err(KernelStatus::StaleHandle),
         }
     }
@@ -731,6 +759,7 @@ impl<const N: usize> HandleTable<N> {
             Slot::Occupied { .. }
             | Slot::Escrowed { .. }
             | Slot::Reserved { .. }
+            | Slot::BootStaged { .. }
             | Slot::Retired => return Err(KernelStatus::HandleTableFull),
         };
         let raw = RawHandle::new(slot as u32, generation, capability.object.kind)
@@ -748,9 +777,11 @@ impl<const N: usize> HandleTable<N> {
                 generation,
                 capability,
             } => (generation, capability),
-            Slot::Vacant { .. } | Slot::Escrowed { .. } | Slot::Reserved { .. } | Slot::Retired => {
-                return None
-            }
+            Slot::Vacant { .. }
+            | Slot::Escrowed { .. }
+            | Slot::Reserved { .. }
+            | Slot::BootStaged { .. }
+            | Slot::Retired => return None,
         };
         self.slots[slot] = vacated_after(generation);
         Some(capability)
@@ -771,9 +802,9 @@ impl<const N: usize> HandleTable<N> {
         match &self.slots[slot] {
             Slot::Occupied { generation, .. } if *generation == parts.generation => {}
             Slot::Occupied { .. } | Slot::Escrowed { .. } => return Err(KernelStatus::StaleHandle),
-            Slot::Reserved { .. } | Slot::Vacant { next_generation: 1 } => {
-                return Err(KernelStatus::InvalidHandle)
-            }
+            Slot::Reserved { .. }
+            | Slot::BootStaged { .. }
+            | Slot::Vacant { next_generation: 1 } => return Err(KernelStatus::InvalidHandle),
             Slot::Vacant { .. } | Slot::Retired => return Err(KernelStatus::StaleHandle),
         }
         self.slots[slot] = vacated_after(parts.generation);
@@ -1398,6 +1429,219 @@ fn validate_initial_operation(operation: ObjectRef) -> Result<(), KernelStatus> 
     Ok(())
 }
 
+/// 一个 typed boot producer 已经取得、但尚未安装进目标 Process table 的 owned
+/// capability reservation。该值没有 RawHandle/source slot；只有 boot lifecycle composite
+/// 能把它提交为 [`Slot::BootStaged`]，或在提交前把 owned reference 交回 producer。
+#[must_use = "a prepared boot initial handle must be staged or returned to its producer"]
+pub(crate) struct PreparedBootInitialHandle {
+    target_slot: u32,
+    capability: Capability,
+}
+
+impl PreparedBootInitialHandle {
+    /// 调用方必须已经通过对应 object authority 把 signed intent 解析为 exact object/grant。
+    /// 本构造器只做 capability-table 机制边界的良构性检查，不审批 boot policy。
+    pub(crate) fn from_typed_producer(
+        target_slot: u32,
+        object: ObjectRef,
+        grant: GrantCeiling,
+    ) -> Result<Self, KernelStatus> {
+        if object.generation == 0
+            || u64::from(object.slot) > RawHandle::SLOT_MASK
+            || u64::from(object.generation) > RawHandle::GENERATION_MASK
+            || u64::from(target_slot) > RawHandle::SLOT_MASK
+        {
+            return Err(KernelStatus::InvalidHandle);
+        }
+        Ok(Self {
+            target_slot,
+            capability: Capability {
+                object,
+                grant,
+                retention: Retention::Owned,
+                mobility: Mobility::Movable,
+            },
+        })
+    }
+
+    pub(crate) const fn object(&self) -> ObjectRef {
+        self.capability.object
+    }
+}
+
+/// 对一个 root 的完整 typed producer 结果做无副作用 table preflight。目标 slots 必须
+/// 严格递增且仍为 Vacant；目标表中不能混入普通 InitialHandle/Invocation staging。
+pub(crate) fn preflight_boot_initial_handles<const T: usize>(
+    target: &HandleTable<T>,
+    operation: ObjectRef,
+    prepared: &[Option<PreparedBootInitialHandle>],
+) -> Result<(), KernelStatus> {
+    validate_initial_operation(operation)?;
+    if !target.is_quiescent() {
+        return Err(KernelStatus::StalePermit);
+    }
+    let mut previous = None;
+    for item in prepared {
+        let item = item.as_ref().ok_or(KernelStatus::InvalidDescriptor)?;
+        let slot =
+            usize::try_from(item.target_slot).map_err(|_| KernelStatus::InvalidDescriptor)?;
+        if slot >= T || previous.is_some_and(|found| item.target_slot <= found) {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        if !matches!(target.slots[slot], Slot::Vacant { .. }) {
+            return Err(KernelStatus::StalePermit);
+        }
+        previous = Some(item.target_slot);
+    }
+    Ok(())
+}
+
+/// [`preflight_boot_initial_handles`] 后的不可失败提交。prepared owned references 被逐项
+/// 移入 target table；从此只有 boot StartCommit publish 或 typed boot abort 可以消费。
+pub(crate) fn commit_boot_initial_handles<const T: usize>(
+    target: &mut HandleTable<T>,
+    operation: ObjectRef,
+    prepared: &mut [Option<PreparedBootInitialHandle>],
+) -> usize {
+    for item in prepared.iter_mut() {
+        let item = item
+            .take()
+            .expect("boot initial-handle preflight fixed the complete prepared set");
+        let slot = item.target_slot as usize;
+        let generation = match target.slots[slot] {
+            Slot::Vacant { next_generation } => next_generation,
+            _ => unreachable!("boot initial-handle preflight fixed every target slot"),
+        };
+        target.slots[slot] = Slot::BootStaged {
+            generation,
+            capability: item.capability,
+            operation,
+        };
+    }
+    prepared.len()
+}
+
+/// Boot prepublication rollback 的只读半段。整张 unpublished table 必须只包含 exact
+/// operation 的 BootStaged prefix；普通 staging/occupied handle 不能被该路径吞掉。
+pub(crate) fn preflight_abort_boot_initial_handles<const T: usize>(
+    target: &HandleTable<T>,
+    operation: ObjectRef,
+    expected_count: usize,
+) -> Result<(), KernelStatus> {
+    validate_initial_operation(operation)?;
+    let mut count = 0usize;
+    for slot in &target.slots {
+        match slot {
+            Slot::BootStaged {
+                operation: found, ..
+            } if *found == operation => count += 1,
+            Slot::Vacant { .. } | Slot::Retired => {}
+            _ => return Err(KernelStatus::StalePermit),
+        }
+    }
+    if count == expected_count {
+        Ok(())
+    } else {
+        Err(KernelStatus::StalePermit)
+    }
+}
+
+/// [`preflight_abort_boot_initial_handles`] 后的不可失败半段。slot generation 因从未公开
+/// 而保持不变；每个 producer-owned reference 精确 release 一次。
+pub(crate) fn commit_abort_boot_initial_handles<O: ObjectAccess, const T: usize>(
+    target: &mut HandleTable<T>,
+    operation: ObjectRef,
+    expected_count: usize,
+    objects: &mut O,
+) -> usize {
+    let mut released = 0usize;
+    for slot in &mut target.slots {
+        let (generation, capability) = match *slot {
+            Slot::BootStaged {
+                generation,
+                capability,
+                operation: found,
+            } if found == operation => (generation, capability),
+            _ => continue,
+        };
+        *slot = Slot::Vacant {
+            next_generation: generation,
+        };
+        objects.release(capability.object);
+        released += 1;
+    }
+    assert_eq!(
+        released, expected_count,
+        "boot initial-handle abort preflight fixed the exact staging set"
+    );
+    released
+}
+
+/// Boot StartCommit 的只读 grant recheck。该路径不需要、也不接受一个伪 source table。
+pub(crate) fn preflight_boot_staged_grants<O: ObjectAccess, const T: usize>(
+    target: &HandleTable<T>,
+    operation: ObjectRef,
+    objects: &O,
+    now: Deadline,
+) -> Result<usize, KernelStatus> {
+    validate_initial_operation(operation)?;
+    let mut count = 0usize;
+    for slot in &target.slots {
+        let capability = match slot {
+            Slot::BootStaged {
+                capability,
+                operation: found,
+                ..
+            } if *found == operation => *capability,
+            Slot::BootStaged { .. } => return Err(KernelStatus::StalePermit),
+            _ => continue,
+        };
+        let current_revocation = objects.current_revocation(capability.object)?;
+        capability
+            .grant
+            .permits(Rights::NONE, now, 0, current_revocation)
+            .map_err(map_grant_use_error)?;
+        count += 1;
+    }
+    Ok(count)
+}
+
+/// Boot StartCommit 的不可失败 table publish。全部 handle 在 Process Live 线性化点前仍不可见。
+pub(crate) fn publish_boot_initial_handles<const T: usize>(
+    target: &mut HandleTable<T>,
+    operation: ObjectRef,
+    output: &mut [RawHandle],
+) -> usize {
+    let expected = target
+        .slots
+        .iter()
+        .filter(
+            |slot| matches!(slot, Slot::BootStaged { operation: found, .. } if *found == operation),
+        )
+        .count();
+    assert!(output.len() >= expected);
+    let mut published = 0usize;
+    for (target_slot, slot) in target.slots.iter_mut().enumerate() {
+        let (generation, capability) = match *slot {
+            Slot::BootStaged {
+                generation,
+                capability,
+                operation: found,
+            } if found == operation => (generation, capability),
+            _ => continue,
+        };
+        output[published] = RawHandle::new(target_slot as u32, generation, capability.object.kind)
+            .expect("boot-staged target raw handle must be representable");
+        *slot = Slot::Occupied {
+            generation,
+            capability,
+        };
+        published += 1;
+    }
+    assert_eq!(published, expected);
+    published
+}
+
 /// StartCommit digest 收集用的只读 staging 视图（不发布任何 mutation）。
 /// `target_generation` 是目标槽在该次 staging 预留时的 generation——digest
 /// 因此携带 exact 目标槽身份（native-abi-v1.md §4.3 canonical 字节格式）。
@@ -1420,28 +1664,35 @@ pub fn for_each_staged_grant<const T: usize>(
     validate_initial_operation(operation)?;
     let mut count = 0;
     for (target_slot, state) in target.slots.iter().enumerate() {
-        let Slot::Reserved {
-            generation,
-            capability,
-            operation: found,
-            mode,
-            published,
-            ..
-        } = state
-        else {
-            continue;
+        let (generation, capability, found, mode) = match state {
+            Slot::Reserved {
+                generation,
+                capability,
+                operation: found,
+                mode,
+                published,
+                ..
+            } => {
+                if *published {
+                    return Err(KernelStatus::StalePermit);
+                }
+                (*generation, *capability, *found, *mode)
+            }
+            Slot::BootStaged {
+                generation,
+                capability,
+                operation: found,
+            } => (*generation, *capability, *found, TransferMode::Move),
+            _ => continue,
         };
-        if *found != operation {
+        if found != operation {
             continue;
-        }
-        if *published {
-            return Err(KernelStatus::StalePermit);
         }
         visit(StagedGrantView {
             target_slot: target_slot as u32,
-            target_generation: *generation,
-            mode: *mode,
-            capability: *capability,
+            target_generation: generation,
+            mode,
+            capability,
         })?;
         count += 1;
     }
@@ -3631,6 +3882,72 @@ mod tests {
         assert_eq!(source.pending(), 0);
         assert_eq!(target.occupied(), 0);
         assert_eq!(target.pending(), 0);
+    }
+
+    #[test]
+    fn boot_staging_needs_no_source_table_and_aborts_or_publishes_exactly() {
+        let operation = object(HandleType::StartPermit, 70, 1);
+        let process = object(HandleType::Process, 71, 1);
+        let endpoint = object(HandleType::Endpoint, 72, 1);
+        let mut target: HandleTable<4> = HandleTable::new();
+        let empty_snapshot = target.snapshot_id();
+        let mut prepared = [
+            Some(
+                PreparedBootInitialHandle::from_typed_producer(0, process, grant(READ, 0)).unwrap(),
+            ),
+            Some(
+                PreparedBootInitialHandle::from_typed_producer(2, endpoint, grant(READ, 1))
+                    .unwrap(),
+            ),
+        ];
+
+        preflight_boot_initial_handles(&target, operation, &prepared).unwrap();
+        assert_eq!(
+            commit_boot_initial_handles(&mut target, operation, &mut prepared),
+            2
+        );
+        assert!(prepared.iter().all(Option::is_none));
+        assert_eq!(target.occupied(), 0);
+        assert_eq!(target.pending(), 2);
+        assert_ne!(target.snapshot_id(), empty_snapshot);
+        let guessed = RawHandle::new(0, 1, HandleType::Process).unwrap();
+        assert_eq!(
+            target.resolve(guessed, HandleType::Process, Rights::NONE),
+            Err(KernelStatus::InvalidHandle)
+        );
+        let mut objects = FakeObjects::new();
+        assert_eq!(
+            preflight_boot_staged_grants(&target, operation, &objects, Deadline::new(50, 3),),
+            Ok(2)
+        );
+        assert_eq!(
+            preflight_abort_boot_initial_handles(&target, operation, 1),
+            Err(KernelStatus::StalePermit)
+        );
+        preflight_abort_boot_initial_handles(&target, operation, 2).unwrap();
+        assert_eq!(
+            commit_abort_boot_initial_handles(&mut target, operation, 2, &mut objects),
+            2
+        );
+        assert_eq!(objects.releases, 2);
+        assert!(target.is_quiescent());
+        assert_eq!(target.snapshot_id(), empty_snapshot);
+
+        let mut prepared = [Some(
+            PreparedBootInitialHandle::from_typed_producer(1, process, grant(READ, 0)).unwrap(),
+        )];
+        preflight_boot_initial_handles(&target, operation, &prepared).unwrap();
+        commit_boot_initial_handles(&mut target, operation, &mut prepared);
+        let mut published = [RawHandle::INVALID; 1];
+        assert_eq!(
+            publish_boot_initial_handles(&mut target, operation, &mut published),
+            1
+        );
+        assert_eq!(target.pending(), 0);
+        assert_eq!(target.occupied(), 1);
+        assert!(target
+            .resolve(published[0], HandleType::Process, READ)
+            .is_ok());
     }
 
     #[test]

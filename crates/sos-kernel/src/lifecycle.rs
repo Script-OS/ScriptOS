@@ -39,10 +39,13 @@
 use core::mem::MaybeUninit;
 
 use crate::capability::{
-    commit_abort_initial_handles, dispatch_cap_invoke, for_each_staged_grant, map_grant_use_error,
-    preflight_abort_initial_handles, preflight_initial_handles, prepare_initial_handles_at,
+    commit_abort_boot_initial_handles, commit_abort_initial_handles, commit_boot_initial_handles,
+    dispatch_cap_invoke, for_each_staged_grant, map_grant_use_error,
+    preflight_abort_boot_initial_handles, preflight_abort_initial_handles,
+    preflight_boot_initial_handles, preflight_initial_handles, prepare_initial_handles_at,
     publish_initial_handles, read_invocation_descriptor, read_invocation_descriptor_variable,
-    HandleTable, ObjectAccess, ObjectRef, TransferRequest, MAX_HANDLES_PER_PROCESS,
+    HandleTable, HandleTableSnapshotId, ObjectAccess, ObjectRef, PreparedBootInitialHandle,
+    TransferRequest, MAX_HANDLES_PER_PROCESS,
 };
 use crate::device::{
     DeviceActivationPrincipal, DeviceAttachmentId, DeviceAttachmentKind, DeviceMappingId,
@@ -1455,6 +1458,28 @@ pub(crate) struct BootRootLaunchDraft {
     launch: LaunchOperationId,
 }
 
+/// 一个 root 的完整 typed producer set 与 exact unpublished Process table 已完成只读核对。
+/// materializer 必须先取得整代 plan，再提交任何 root 的 BootStaged slots。
+#[must_use = "all boot root initial-handle plans must commit together or be discarded"]
+pub(crate) struct PreparedBootRootHandleStaging {
+    process_slot: usize,
+    authority_slot: usize,
+    process: ObjectRef,
+    permit: ObjectRef,
+    authority: ObjectRef,
+    expected_count: usize,
+}
+
+/// BootStaged table 的 prepublication abort 计划。commit 只撤 unpublished slots、释放
+/// producer references 并归零该 root 的 staged budget，不推进 Process/Permit 生命周期。
+#[must_use = "boot initial-handle abort must commit before launch handback"]
+pub(crate) struct PreparedBootRootHandleAbort {
+    process_slot: usize,
+    authority_slot: usize,
+    permit: ObjectRef,
+    expected_count: usize,
+}
+
 impl BootRootLaunchDraft {
     pub(crate) const fn process(&self) -> ObjectRef {
         self.process
@@ -2696,6 +2721,241 @@ impl<
             lifecycle_epoch: plan.lifecycle_epoch,
             launch: plan.launch,
         }
+    }
+
+    /// 对一个 boot draft 的完整 typed InitialHandle set 做无副作用核对。这里不接受
+    /// caller/source table，也不允许把控制该 root 的 exact permit 锁进自己的目标表。
+    pub(crate) fn prepare_boot_root_handle_staging(
+        &mut self,
+        draft: &BootRootLaunchDraft,
+        prepared: &[Option<PreparedBootInitialHandle>],
+    ) -> Result<PreparedBootRootHandleStaging, KernelStatus> {
+        let expected_count = prepared.len();
+        let image = match self.processes[draft.process_slot] {
+            ProcessSlot::Prepared {
+                generation,
+                lifecycle_epoch,
+                image,
+                permit: Some(permit),
+            } if generation == draft.process.generation
+                && lifecycle_epoch == draft.lifecycle_epoch
+                && permit == draft.permit
+                && image.thread == draft.thread
+                && image.address_space == draft.address_space =>
+            {
+                image
+            }
+            ProcessSlot::Live { .. } => return Err(KernelStatus::AlreadyCompleted),
+            _ => return Err(KernelStatus::StalePermit),
+        };
+        if image.context.subject
+            != (ExecutionSubject::BootRoot {
+                generation: draft.boot_generation,
+                role: draft.role,
+            })
+            || prepared
+                .iter()
+                .flatten()
+                .any(|item| item.object() == draft.permit)
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        if !matches!(
+            self.permits[draft.permit_slot],
+            PermitSlot::Prepared {
+                issuer: PermitIssuer::BootServiceSet { generation },
+                process,
+                lifecycle_epoch,
+                authority,
+                coordinator: None,
+                ..
+            } if generation == draft.boot_generation
+                && process == draft.process
+                && lifecycle_epoch == draft.lifecycle_epoch
+                && authority == draft.authority
+        ) {
+            return Err(KernelStatus::StalePermit);
+        }
+        let authority_slot = self.locate_launch_authority(draft.authority)?;
+        let expected_budget = match self.authorities[authority_slot] {
+            LaunchAuthoritySlot::Occupied {
+                generation,
+                revocation_epoch: 0,
+                drafts_remaining: 0,
+                staged: 0,
+                scope:
+                    LaunchAuthorityScope {
+                        issuer: IssuerClass::BootServiceSet,
+                        subject:
+                            ExecutionSubject::BootRoot {
+                                generation: boot,
+                                role,
+                            },
+                        resource_budget,
+                        ..
+                    },
+            } if generation == draft.authority.generation
+                && boot == draft.boot_generation
+                && role == draft.role =>
+            {
+                resource_budget
+            }
+            _ => return Err(KernelStatus::StalePermit),
+        };
+        if usize::try_from(expected_budget).ok() != Some(expected_count) {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        preflight_boot_initial_handles(
+            self.publication.handles(draft.process_slot),
+            draft.permit,
+            prepared,
+        )?;
+        Ok(PreparedBootRootHandleStaging {
+            process_slot: draft.process_slot,
+            authority_slot,
+            process: draft.process,
+            permit: draft.permit,
+            authority: draft.authority,
+            expected_count,
+        })
+    }
+
+    /// 整代 preflight 后的单 root 不可失败提交。producer-owned reservations 只进入该
+    /// Process 已预留的唯一 table，仍没有 RawHandle 或 coordinator observation。
+    pub(crate) fn commit_boot_root_handle_staging(
+        &mut self,
+        draft: &BootRootLaunchDraft,
+        plan: PreparedBootRootHandleStaging,
+        prepared: &mut [Option<PreparedBootInitialHandle>],
+    ) -> HandleTableSnapshotId {
+        assert_eq!(draft.process_slot, plan.process_slot);
+        assert_eq!(draft.process, plan.process);
+        assert_eq!(draft.permit, plan.permit);
+        assert_eq!(draft.authority, plan.authority);
+        assert_eq!(prepared.len(), plan.expected_count);
+        let committed = commit_boot_initial_handles(
+            self.publication.handles_mut(plan.process_slot),
+            plan.permit,
+            prepared,
+        );
+        assert_eq!(committed, plan.expected_count);
+        match &mut self.authorities[plan.authority_slot] {
+            LaunchAuthoritySlot::Occupied { staged, .. } => {
+                *staged = u32::try_from(committed)
+                    .expect("boot handle plan is bounded by the authority resource budget")
+            }
+            _ => unreachable!("boot handle staging preflight fixed exact authority"),
+        }
+        self.publication.handles(plan.process_slot).snapshot_id()
+    }
+
+    /// 返回 exact BootStaged table 的 content-addressed identity。零值不能进入 root receipt；
+    /// 这只是 audit/provenance，不替代 live table 或 object authority recheck。
+    pub(crate) fn boot_root_initial_handle_snapshot(
+        &self,
+        draft: &BootRootLaunchDraft,
+    ) -> Result<HandleTableSnapshotId, KernelStatus> {
+        let expected_count = match self.authorities[draft.authority.slot as usize] {
+            LaunchAuthoritySlot::Occupied {
+                generation,
+                staged,
+                scope:
+                    LaunchAuthorityScope {
+                        issuer: IssuerClass::BootServiceSet,
+                        subject:
+                            ExecutionSubject::BootRoot {
+                                generation: boot,
+                                role,
+                            },
+                        resource_budget,
+                        ..
+                    },
+                ..
+            } if generation == draft.authority.generation
+                && boot == draft.boot_generation
+                && role == draft.role
+                && staged == resource_budget =>
+            {
+                staged as usize
+            }
+            _ => return Err(KernelStatus::StalePermit),
+        };
+        preflight_abort_boot_initial_handles(
+            self.publication.handles(draft.process_slot),
+            draft.permit,
+            expected_count,
+        )?;
+        let snapshot = self.publication.handles(draft.process_slot).snapshot_id();
+        if snapshot.bytes() == [0; 32] {
+            Err(KernelStatus::InvalidDescriptor)
+        } else {
+            Ok(snapshot)
+        }
+    }
+
+    /// Boot prepublication handback 前先验证 target table 仍是 exact BootStaged set。
+    pub(crate) fn prepare_boot_root_handle_abort(
+        &mut self,
+        draft: &BootRootLaunchDraft,
+    ) -> Result<PreparedBootRootHandleAbort, KernelStatus> {
+        let authority_slot = self.locate_launch_authority(draft.authority)?;
+        let expected_count = match self.authorities[authority_slot] {
+            LaunchAuthoritySlot::Occupied {
+                generation,
+                revocation_epoch: 0,
+                drafts_remaining: 0,
+                staged,
+                scope:
+                    LaunchAuthorityScope {
+                        issuer: IssuerClass::BootServiceSet,
+                        subject:
+                            ExecutionSubject::BootRoot {
+                                generation: boot,
+                                role,
+                            },
+                        resource_budget,
+                        ..
+                    },
+            } if generation == draft.authority.generation
+                && boot == draft.boot_generation
+                && role == draft.role
+                && staged == resource_budget =>
+            {
+                staged as usize
+            }
+            _ => return Err(KernelStatus::StalePermit),
+        };
+        preflight_abort_boot_initial_handles(
+            self.publication.handles(draft.process_slot),
+            draft.permit,
+            expected_count,
+        )?;
+        Ok(PreparedBootRootHandleAbort {
+            process_slot: draft.process_slot,
+            authority_slot,
+            permit: draft.permit,
+            expected_count,
+        })
+    }
+
+    /// [`Self::prepare_boot_root_handle_abort`] 后的不可失败提交。完成后原有 launch
+    /// handback 会再次要求 quiescent table，因而不能绕过本步骤直接进入 D90。
+    pub(crate) fn commit_boot_root_handle_abort<O: ObjectAccess>(
+        &mut self,
+        plan: PreparedBootRootHandleAbort,
+        objects: &mut O,
+    ) -> usize {
+        let released = commit_abort_boot_initial_handles(
+            self.publication.handles_mut(plan.process_slot),
+            plan.permit,
+            plan.expected_count,
+            objects,
+        );
+        match &mut self.authorities[plan.authority_slot] {
+            LaunchAuthoritySlot::Occupied { staged, .. } => *staged = 0,
+            _ => unreachable!("boot handle abort preflight fixed exact authority"),
+        }
+        released
     }
 
     /// 只读核对尚未被任何外部观察/initial-handle staging/StartCommit 消费的 boot draft。
@@ -13170,7 +13430,7 @@ mod tests {
         let layout = testutil::fixture_boot_layout(launch(), assembly());
         let space = auth.address_space_begin().unwrap();
         let capacity = auth
-            .reserve_boot_root_launch_capacity(space, generation, role, 0)
+            .reserve_boot_root_launch_capacity(space, generation, role, 2)
             .unwrap();
         for record in layout.mappings.iter().flatten().copied() {
             auth.address_space_map(space, record).unwrap();
@@ -13195,7 +13455,7 @@ mod tests {
             initial_sp_offset: testutil::FIXTURE_SP_OFFSET,
             tls: Some(MappingId::new(testutil::FIXTURE_TLS).unwrap()),
             tls_offset: 0,
-            initial_handle_count: 0,
+            initial_handle_count: 2,
         };
 
         // Effect-free prepare：所有 lifecycle slots 仍是 BootReserved，AS 仍 sealed，
@@ -13232,6 +13492,42 @@ mod tests {
         );
         assert_eq!(auth.handles(draft.process()).unwrap().occupied(), 0);
         assert_eq!(auth.handles(draft.process()).unwrap().pending(), 0);
+
+        let mut initial_handles = [
+            Some(
+                PreparedBootInitialHandle::from_typed_producer(0, draft.process(), grant(READ, 0))
+                    .unwrap(),
+            ),
+            Some(
+                PreparedBootInitialHandle::from_typed_producer(
+                    2,
+                    object(HandleType::Endpoint, 90, 1),
+                    grant(READ, 1),
+                )
+                .unwrap(),
+            ),
+        ];
+        let handle_plan = auth
+            .prepare_boot_root_handle_staging(&draft, &initial_handles)
+            .unwrap();
+        let snapshot =
+            auth.commit_boot_root_handle_staging(&draft, handle_plan, &mut initial_handles);
+        assert_ne!(snapshot.bytes(), [0; 32]);
+        assert_eq!(auth.boot_root_initial_handle_snapshot(&draft), Ok(snapshot));
+        assert_eq!(auth.handles(draft.process()).unwrap().occupied(), 0);
+        assert_eq!(auth.handles(draft.process()).unwrap().pending(), 2);
+        assert!(matches!(
+            auth.prepare_boot_root_launch_handback(&draft),
+            Err(KernelStatus::StalePermit)
+        ));
+        let handle_abort = auth.prepare_boot_root_handle_abort(&draft).unwrap();
+        let mut objects = FakeObjects::new();
+        assert_eq!(
+            auth.commit_boot_root_handle_abort(handle_abort, &mut objects),
+            2
+        );
+        assert_eq!(objects.releases, 2);
+        assert!(auth.handles(draft.process()).unwrap().is_quiescent());
 
         // production reservation 漂移时 handback 只读失败，不提前交回 AS 或改变进程。
         auth.publication.preflight_reject = true;
