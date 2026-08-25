@@ -1111,6 +1111,21 @@ pub(crate) struct PreparedBootStartCommit {
 #[must_use = "boot StartCommit failure must become a D90 StartFailed fact"]
 pub(crate) struct PreparedBootStartFailure {
     abort: AbortPlan,
+    coordinator: Option<ObjectRef>,
+}
+
+/// Exact currently-Live BootRoot identity prepared for a service Ready declaration. The token is
+/// non-Copy and has no wire constructor; the trap path must derive `process` from current
+/// execution and consume this plan in the same lifecycle/generation gate.
+#[must_use = "a prepared boot Ready caller must be consumed by the generation Ready gate"]
+pub(crate) struct PreparedBootRootReady {
+    fact: StartFact,
+}
+
+impl PreparedBootRootReady {
+    pub(crate) fn into_start_fact(self) -> StartFact {
+        self.fact
+    }
 }
 
 #[derive(Debug)]
@@ -2916,12 +2931,9 @@ impl<
                 process,
                 lifecycle_epoch,
                 authority,
-                coordinator: None,
+                coordinator,
                 address_space,
-                boot_observation:
-                    BootPermitObservation::Unissued
-                    | BootPermitObservation::Reserved { .. }
-                    | BootPermitObservation::Published { .. },
+                boot_observation,
                 ..
             } if generation == draft.permit.generation
                 && boot == draft.boot_generation
@@ -2930,6 +2942,20 @@ impl<
                 && lifecycle_epoch == draft.lifecycle_epoch
                 && authority == draft.authority
                 && address_space == draft.address_space
+                && match (coordinator, boot_observation) {
+                    (
+                        None,
+                        BootPermitObservation::Unissued
+                        | BootPermitObservation::Reserved { .. },
+                    ) => true,
+                    (
+                        Some(owner),
+                        BootPermitObservation::Published {
+                            owner: published_owner,
+                        },
+                    ) => owner == published_owner,
+                    _ => false,
+                }
         ) || !matches!(
             self.authorities[draft.authority.slot as usize],
             LaunchAuthoritySlot::Occupied {
@@ -6021,6 +6047,7 @@ impl<
     pub(crate) fn prepare_boot_start_failure(
         &mut self,
         draft: &BootRootLaunchDraft,
+        coordinator: Option<ObjectRef>,
     ) -> Result<PreparedBootStartFailure, KernelStatus> {
         self.validate_boot_launch_draft(draft)?;
         let image = match self.processes[draft.process_slot] {
@@ -6037,22 +6064,49 @@ impl<
             }
             _ => return Err(KernelStatus::StalePermit),
         };
-        if !matches!(
-            self.permits[draft.permit_slot],
+        let (bound_coordinator, boot_observation) = match self.permits[draft.permit_slot] {
             PermitSlot::Prepared {
                 generation,
                 process,
                 lifecycle_epoch,
                 authority,
-                boot_observation: BootPermitObservation::Unissued,
-                coordinator: None,
+                boot_observation,
+                coordinator,
                 ..
             } if generation == draft.permit.generation
                 && process == draft.process
                 && lifecycle_epoch == draft.lifecycle_epoch
-                && authority == draft.authority
-        ) {
-            return Err(KernelStatus::StalePermit);
+                && authority == draft.authority =>
+            {
+                (coordinator, boot_observation)
+            }
+            _ => return Err(KernelStatus::StalePermit),
+        };
+        match coordinator {
+            None if bound_coordinator.is_none()
+                && boot_observation == BootPermitObservation::Unissued => {}
+            Some(owner)
+                if bound_coordinator == Some(owner)
+                    && boot_observation == BootPermitObservation::Published { owner } =>
+            {
+                let owner_slot = self.locate_process(owner)?;
+                if !matches!(self.processes[owner_slot], ProcessSlot::Live { .. })
+                    || self
+                        .publication
+                        .handles(owner_slot)
+                        .preflight_pin_start_permit(draft.permit)
+                        .is_err()
+                    || !matches!(
+                        self.publication
+                            .handles(owner_slot)
+                            .start_permit_is_coordinator_pinned(draft.permit),
+                        Ok(true)
+                    )
+                {
+                    return Err(KernelStatus::OperationDenied);
+                }
+            }
+            _ => return Err(KernelStatus::OperationDenied),
         }
         let authority_slot = self.locate_launch_authority(draft.authority)?;
         let staged_count = match self.authorities[authority_slot] {
@@ -6086,6 +6140,7 @@ impl<
                 // only advances lifecycle state after that commit has made the table quiescent.
                 staged_count: 0,
             },
+            coordinator,
         })
     }
 
@@ -6106,6 +6161,11 @@ impl<
             self.authorities[plan.abort.authority.slot as usize],
             LaunchAuthoritySlot::Occupied { staged: 0, .. }
         ));
+        if let Some(owner) = plan.coordinator {
+            self.publication
+                .handles_mut(owner.slot as usize)
+                .commit_unpin_start_permit(plan.abort.permit);
+        }
         let process = plan.abort.process;
         let exit = ExitOperationId::new(plan.abort.lifecycle_epoch.raw())
             .expect("kernel-minted lifecycle epoch is non-zero");
@@ -6714,6 +6774,35 @@ impl<
             | ProcessLifecycle::Prepared
             | ProcessLifecycle::StartFailed => Err(KernelStatus::OperationDenied),
         }
+    }
+
+    /// Prepare the only production identity input accepted by the ordinary BootRoot Ready gate.
+    /// A historical StartFact or payload-reported root identity cannot construct this token.
+    pub(crate) fn preflight_boot_root_ready(
+        &self,
+        process: ObjectRef,
+    ) -> Result<PreparedBootRootReady, KernelStatus> {
+        let fact = match self.processes[self.locate_process(process)?] {
+            ProcessSlot::Live { fact, .. } => fact,
+            ProcessSlot::ExitPending { .. } | ProcessSlot::Reclaiming { .. } => {
+                return Err(KernelStatus::ProcessExiting)
+            }
+            ProcessSlot::Vacant { .. } | ProcessSlot::Retired => unreachable!(),
+            ProcessSlot::BootReserved { .. }
+            | ProcessSlot::Draft { .. }
+            | ProcessSlot::Prepared { .. }
+            | ProcessSlot::StartFailed { .. } => return Err(KernelStatus::OperationDenied),
+        };
+        let ExecutionSubject::BootRoot { generation, .. } = fact.context.subject else {
+            return Err(KernelStatus::OperationDenied);
+        };
+        if fact.process != process
+            || fact.context.process != process
+            || fact.issuer != (PermitIssuer::BootServiceSet { generation })
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok(PreparedBootRootReady { fact })
     }
 
     /// DEV-1 activation 专用的 Live principal 投影。SealedCaller 不为其它 IPC

@@ -26,7 +26,12 @@
    facets 与 generation ledger；提交时先发布 table/endpoint/facet/ledger 和 Process Live，最后才把
    首 Thread 送入 Ready queue。任一 preflight 失败必须回收 PM BootStaged references并用 D90
    StartFailed fact 从 `RootsMaterialized` 直接进入 Unhealthy，不能留下虚假的 PM handoff receipt。
-   PM 成功后按 RootProcessSpec DAG 启动 SYSTEM MM 到 `StartedNotReady`；
+   PM 成功后先由 kernel-owned StartFact 派生的 typed Ready gate 发布 PM Ready，再按
+   RootProcessSpec DAG 启动 SYSTEM MM。MM StartCommit 联合核对 exact Live PM、PM table 中唯一
+   coordinator-pinned permit、Ready dependency mask、MM BootStaged table、handoff/endpoint/facet
+   authority 和 ledger transition；提交时先 Armed handoff/登记 Started，最后才调度 MM，进入
+   `StartedNotReady`。依赖尚未 Ready 只无副作用拒绝；依赖门之后的 authority 漂移执行完整
+   terminal StartFailed cleanup。普通 Ready gate 必须拒绝 MM；
 4. SYSTEM MM 以 sealed initial table 中唯一 `BootMemoryHandoff` permit 导入 boot registry/
    namespace high-water/layout/resident accounting；kernel 联合提交 ownership transfer、
    materializer retirement 与 MM Ready。失败时保持 MM not Ready并使 generation rollback/

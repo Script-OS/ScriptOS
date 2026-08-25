@@ -1223,9 +1223,32 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   窗口。PM 任一 preflight 失败时，先全量准备 table/permit/lifecycle cleanup，再不可失败撤销
   provider publication permits、逆序归还 BootStaged references、发布 D90 StartFailed fact，并从
   `RootsMaterialized` 直接进入 Unhealthy；不伪造从未发生的 PM handoff、endpoint、facet、StartFact
-  或 started bit。host 证据同时覆盖成功顺序与 deadline terminal failure。下一切片以同一
-  source-less primitive接入 non-PM root：DAG/PM Ready gate、MM handoff Armed、各 provider endpoint/
-  facet activation与 root-start ledger commit；随后闭合 MM import+Ready 对 materializer 的最终移交。
+  或 started bit。host 证据同时覆盖成功顺序与 deadline terminal failure。
+- **Decision（2026-08-25，non-PM/MM StartCommit gate）**：普通 BootRoot Ready 只能由 exact Live
+  StartFact 派生，调用者不得自报 root/process/sequence；它必须全等重查 role/context/AS/lifecycle/
+  InitialLayoutSeal/start sequence，并硬拒绝 SYSTEM MM。MM Ready 只属于后续 handoff ownership
+  transfer。MM StartCommit 先以 ledger Active + exact PM coordinator + direct Ready dependency mask
+  作为无副作用 admission；只有该门通过后，lifecycle/PM pinned permit/BootStaged table、唯一
+  Prepared handoff、Endpoint/facet 与 ledger 才进入同一 all-preflight/infallible-commit transaction。
+  成功时 Armed handoff与 root-start ledger 均先于 Process Live/Thread Ready；失败时逆序回收 typed
+  table、解除 PM permit pin并用 D90 StartFailed 单调置 generation Unhealthy。禁止 raw Ready receipt
+  producer、MM 走普通 Ready、依赖未满足即 terminal-abort，或在 MM StartCommit 时提前消费
+  materializer/发布 MM Ready。
+- **Progress（2026-08-25，SYSTEM MM StartedNotReady）**：ordinary BootRoot Ready 已收束为从
+  kernel-owned StartFact 派生的入口，重查 exact role/context/AS/lifecycle/InitialLayoutSeal/start
+  sequence，raw receipt constructor 只留 test build，并硬拒绝 MM。MM StartCommit production
+  composite 已先执行 ledger Active/coordinator/DAG Ready admission，再联合 preflight lifecycle、
+  PM table 中唯一 pinned permit、MM BootStaged grants、Prepared BootMemoryHandoff、provider
+  Endpoint、machine facets 与 ledger sequence；不可失败提交先发布 table/StartFact、Armed handoff/
+  auxiliary authorities/started bit，再发布 Process Live，Thread Ready 最后。lifecycle draft validator
+  同步修复了旧的矛盾约束：只接受 `None + Unissued/Reserved` 或
+  `Some(owner) + Published(owner)`，不再把合法 PM-owned permit 误判 stale。host 证据覆盖 dependency
+  未 Ready 时 MM/hand-off 零修改、PM typed Ready 后成功 Armed，以及 deadline 漂移时 handoff
+  release、PM permit unpin、MM D90 StartFailed 和 generation Unhealthy。下一切片只处理 MM 私有
+  import receipt + handoff consume + materializer ownership transfer/retirement + MM Ready 的第二线性化点。
+  当前交付是 kernel-private production primitive 与 host closed loop；正式 boot orchestrator/current-
+  execution trap route 仍随 C3 production entry 接线，但不得因此恢复 raw Ready receipt 或第二条
+  non-PM StartCommit 路径。
 - **Progress（2026-08-25，boot root lifecycle 容量前置）**：actual root lifecycle capacity
   已进入唯一 `BootRootMaterializer` journal，且成为 mapping/resident/page reservation 的硬前置。
   materializer 先按 canonical root index 接管 exact Building AddressSpace，再由 lifecycle 同时

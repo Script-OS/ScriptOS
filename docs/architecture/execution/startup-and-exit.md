@@ -1022,6 +1022,38 @@ Unhealthy 后也只返回当前 health，换 digest 的重放失败。Ready 初�
 Ready gate 产生绑定 exact Process/start sequence/failure digest 的 terminal receipt；已经
 Ready 的 root 不得事后改报 ReadyFailed。
 
+普通 BootRoot 的 Ready 声明必须从当前 Live Process 的 kernel-owned `StartFact` 派生：gate
+自行定位 generation/root index，并全等核对 Process/Thread、BootRoot subject/role、issuer、
+AddressSpace、lifecycle epoch、InitialLayoutSeal digest 与已经登记的 start sequence。调用方只能
+提供本次接口初始化所得的非零 ready-contract digest，不能自报 root index、Process 或 sequence，
+也不能序列化/构造一个 receipt 再让 ledger 追认。SYSTEM MM 是唯一例外：普通 Ready gate 必须
+硬拒绝 `mm_root_index`，它的 ready bit 只能由后续
+`commit_boot_memory_handoff_and_mm_ready` 联合所有权移交提交。该限制同样适用于测试以外的
+crate-internal 调用，不能保留第二个 raw receipt producer。
+
+SYSTEM MM 的 StartCommit 是 PM-first 之后第一个 non-PM root composite。其 ledger preflight
+必须先证明 generation 仍为 Active、coordinator 是 exact Live PM、MM 尚未 Started，且 MM 的
+direct `StartAfter` mask 已完全包含于 typed Ready mask；不满足依赖是无副作用、可稍后重试的
+`DependencyNotReady`，不能烧毁 MM permit。通过该门后，后续任一 authority 漂移都是 terminal
+start failure。成功 gate 在 mutation 前联合预检：PM table 中 MM 的唯一
+`CoordinatorPinned StartPermit` observation、MM exact BootStaged snapshot 与全部 grants、
+生命周期/layout/PTE/production slots、唯一 Prepared `BootMemoryHandoff` 的
+generation/role/Process/lifecycle/table/registry binding、MM provider Endpoint permits、MM machine
+facets 和 ledger transition sequence。提交顺序固定为：
+
+1. 发布 MM BootStaged table，并解除 PM table 中已消费 permit 的 mobility pin；
+2. 形成 MM `StartFact`，闭合 AddressSpace/permit 内部事实；
+3. 将唯一 handoff `Prepared -> Armed(exact start_commit_sequence)`，发布 MM provider Endpoint、
+   激活 machine facets，并登记 ledger MM Started；
+4. 发布 MM Process Live；最后才把首 Thread 放入 Ready queue。
+
+此处的 Thread Ready 只表示 MM 可以执行初始化，BootGeneration 仍保持 MM
+`StartedNotReady`，handoff 仍未消费，materializer 仍是 registry/layout/resident accounting 唯一
+owner。若 ledger/DAG 门已经通过而随后任一 preflight 失败，联合失败路径必须先完整准备 MM
+table、Endpoint permit、PM permit observation 与 D90 cleanup，再逆序归还 typed BootStaged
+references、解除 PM pin、发布 exact `StartFailed` termination，并把 generation 单调置为
+Unhealthy；不得留下 Armed handoff、published endpoint/facet、StartFact、started bit 或局部清理。
+
 PM 或其它 root 的 StartCommit 失败只能消费 D90 的 `TerminationFact(cause=StartFailed)`，并与
 materialization receipt 中的 prepared lifecycle epoch/AS/context 全等绑定；它不要求存在
 `StartFact`。PM preflight 失败从 `RootsMaterialized` 直接单调进入 Unhealthy；已经成功密封 handoff

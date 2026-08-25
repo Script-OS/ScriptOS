@@ -19,7 +19,7 @@ use crate::{
     capability::{HandleTableSnapshotId, ObjectRef},
     lifecycle::{
         AddressSpaceId, BootGenerationId, BoundExecutionContext, ExecutionSubject, LifecycleEpoch,
-        PermitIssuer, RootRoleId, StartFact, TerminationFact,
+        PermitIssuer, PreparedBootRootReady, RootRoleId, StartFact, TerminationFact,
     },
 };
 use shared::kernel_abi::KERNEL_ABI_REVISION;
@@ -399,6 +399,7 @@ pub struct BootRootReadyFailureReceipt {
 }
 
 impl BootRootReadyFailureReceipt {
+    #[cfg(test)]
     pub(crate) fn from_ready_gate(
         generation: BootGenerationId,
         root_index: u32,
@@ -425,6 +426,7 @@ impl BootRootReadyFailureReceipt {
 }
 
 impl BootRootReadyReceipt {
+    #[cfg(test)]
     pub(crate) fn from_ready_gate(
         generation: BootGenerationId,
         root_index: u32,
@@ -478,6 +480,7 @@ pub(crate) struct BootRootStartPlan {
     expected_address_space: AddressSpaceId,
     expected_context: BoundExecutionContext,
     expected_lifecycle_epoch: LifecycleEpoch,
+    expected_initial_layout_seal_digest: [u8; 32],
 }
 
 /// RootsMaterialized -> PmHandoffSealed -> Active(PM Started) 的 joint plan。中间 phase
@@ -1209,7 +1212,91 @@ impl BootGenerationLedger {
         self.bump_transition();
     }
 
-    pub fn record_root_ready(
+    /// Terminal non-PM StartCommit rejection after the admission/DAG gate succeeded but a later
+    /// authority recheck failed. No Started bit was ever published; the exact D90 StartFailed fact
+    /// closes the prepared root and monotonically poisons the generation.
+    pub(crate) fn commit_root_start_failed(
+        &mut self,
+        plan: BootRootStartPlan,
+        termination: TerminationFact,
+    ) -> BootGenerationHealth {
+        assert_eq!(self.phase, BootGenerationPhase::Active);
+        assert_eq!(plan.generation, self.generation.expect("active generation"));
+        assert_eq!(plan.transition_sequence, self.transition_sequence);
+        assert_ne!(
+            plan.root_index,
+            self.blueprint.expect("phase has blueprint").pm_root_index
+        );
+        assert_eq!(termination.process, plan.expected_process);
+        assert_eq!(termination.lifecycle_epoch, plan.expected_lifecycle_epoch);
+        assert_eq!(termination.address_space, Some(plan.expected_address_space));
+        assert_eq!(termination.context, Some(plan.expected_context));
+        assert_eq!(
+            termination.cause,
+            crate::lifecycle::TerminationCause::StartFailed
+        );
+        assert_eq!(self.started_mask & (1u16 << plan.root_index), 0);
+        self.root_termination_fact = Some(termination);
+        self.unhealthy = Some((
+            plan.root_index,
+            BootGenerationUnhealthyReason::RootStartFailed,
+        ));
+        self.phase = BootGenerationPhase::Unhealthy;
+        self.bump_transition();
+        self.health().expect("failed root generation has health")
+    }
+
+    /// Ordinary BootRoot Ready gate. The receipt identity is derived only from the exact
+    /// kernel-owned StartFact; callers may supply the initialized interface contract digest but
+    /// cannot self-report generation/root/process/sequence. SYSTEM MM is deliberately excluded:
+    /// its Ready bit belongs to the later memory-handoff ownership transfer.
+    pub(crate) fn record_root_ready_from_lifecycle(
+        &mut self,
+        caller: PreparedBootRootReady,
+        ready_contract_digest: [u8; 32],
+    ) -> Result<BootGenerationHealth, BootGenerationLedgerError> {
+        let fact = caller.into_start_fact();
+        if digest_is_zero(&ready_contract_digest) {
+            return Err(BootGenerationLedgerError::InvalidReadyReceipt);
+        }
+        let (generation, role) = match fact.context.subject {
+            ExecutionSubject::BootRoot { generation, role } => (generation, role),
+            ExecutionSubject::User(_) => {
+                return Err(BootGenerationLedgerError::InvalidReadyReceipt)
+            }
+        };
+        if fact.issuer != (PermitIssuer::BootServiceSet { generation }) {
+            return Err(BootGenerationLedgerError::InvalidReadyReceipt);
+        }
+        let blueprint = self
+            .blueprint
+            .ok_or(BootGenerationLedgerError::WrongPhase)?;
+        let root_index = self
+            .roots
+            .iter()
+            .take(blueprint.root_count as usize)
+            .position(|root| root.is_some_and(|root| root.process == fact.process))
+            .ok_or(BootGenerationLedgerError::InvalidReadyReceipt)? as u32;
+        if root_index == blueprint.mm_root_index {
+            return Err(BootGenerationLedgerError::InvalidReadyReceipt);
+        }
+        let plan = self.preflight_root(generation, root_index)?;
+        if plan.expected_role != role
+            || !matches_start_fact(plan, fact)
+            || self.start_sequences[root_index as usize] != fact.start_commit_sequence
+        {
+            return Err(BootGenerationLedgerError::InvalidReadyReceipt);
+        }
+        self.record_root_ready(BootRootReadyReceipt {
+            generation,
+            root_index,
+            process: fact.process,
+            start_commit_sequence: fact.start_commit_sequence,
+            ready_contract_digest,
+        })
+    }
+
+    pub(crate) fn record_root_ready(
         &mut self,
         receipt: BootRootReadyReceipt,
     ) -> Result<BootGenerationHealth, BootGenerationLedgerError> {
@@ -1229,6 +1316,9 @@ impl BootGenerationLedger {
             .copied()
             .flatten()
             .ok_or(BootGenerationLedgerError::InvalidReadyReceipt)?;
+        if receipt.root_index == self.blueprint.expect("phase has blueprint").mm_root_index {
+            return Err(BootGenerationLedgerError::InvalidReadyReceipt);
+        }
         let bit = 1u16 << receipt.root_index;
         if self.started_mask & bit == 0 {
             return Err(BootGenerationLedgerError::RootNotStarted);
@@ -1252,7 +1342,7 @@ impl BootGenerationLedger {
         Ok(self.health().expect("active generation has health"))
     }
 
-    pub fn record_root_ready_failed(
+    pub(crate) fn record_root_ready_failed(
         &mut self,
         receipt: BootRootReadyFailureReceipt,
     ) -> Result<BootGenerationHealth, BootGenerationLedgerError> {
@@ -1485,6 +1575,7 @@ impl BootGenerationLedger {
             expected_address_space: root.address_space,
             expected_context: root.expected_context,
             expected_lifecycle_epoch: root.prepared_lifecycle_epoch,
+            expected_initial_layout_seal_digest: root.final_layout_digest,
         })
     }
 
@@ -1674,6 +1765,7 @@ fn matches_start_fact(plan: BootRootStartPlan, fact: StartFact) -> bool {
             }
         && fact.context == plan.expected_context
         && fact.lifecycle_epoch == plan.expected_lifecycle_epoch
+        && fact.initial_layout_seal_digest == plan.expected_initial_layout_seal_digest
         && fact.context.subject
             == (ExecutionSubject::BootRoot {
                 generation: plan.generation,
