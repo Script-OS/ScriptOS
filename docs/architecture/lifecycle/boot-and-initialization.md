@@ -33,9 +33,13 @@
    `StartedNotReady`。依赖尚未 Ready 只无副作用拒绝；依赖门之后的 authority 漂移执行完整
    terminal StartFailed cleanup。普通 Ready gate 必须拒绝 MM；
 4. SYSTEM MM 以 sealed initial table 中唯一 `BootMemoryHandoff` permit 导入 boot registry/
-   namespace high-water/layout/resident accounting；kernel 联合提交 ownership transfer、
-   materializer retirement 与 MM Ready。失败时保持 MM not Ready并使 generation rollback/
-   unhealthy，不能先 Ready 后补账；
+   namespace high-water/layout/resident accounting。该 import 使用 kernel-private、不可进入
+   Native ABI 的 prepared receipt；kernel 先逐 root/object/page 重算 transfer digest，再完成
+   handoff/ledger preflight，MM staging prepare 是最后一个可失败点。成功后严格按
+   `MM registry commit -> materializer shadow journal 原地清除并 Retired -> handoff Committed ->
+   ledger committed fact -> MM Ready` 不可失败提交；失败时保持 MM not Ready、materializer 仍为
+   owner，不能先 Ready 后补账。正式 current-execution trap/adapter 随 C3 接线，但不得增加新的
+   ABI `HandleType`；33–63 继续作为 boot/system 保留区；
 5. PM 在 MM Ready 后继续按 DAG 启动其余 bootstrap roots；block 服务建立唯一受控的数据面，挂载并验证 persistent raw store；
 6. SYSTEM Package Store 恢复对象索引、引用账本与 sealed cache；Identity/Credential Service 恢复各自 SYSTEM-reserved store并发布 ready epoch；Entropy Service 恢复时不得重放旧 DRBG state，只有 approved source 通过 health policy 后才发布 CryptoReady；
 7. 对需登录的 normal workspace，Identity Service 验证认证会话与 membership并签发 WorkspaceAdmissionHandle；bootstrap assembler 读取目标 workspace 的 AssemblyHead/AssemblyRevision，构造最终 NamespaceRevision；

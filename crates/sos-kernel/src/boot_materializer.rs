@@ -33,10 +33,10 @@ use crate::{
         BootRootMaterializationSource,
     },
     boot_generation_ledger::{
-        boot_root_input_digest, BootCapacityReservationReceipt, BootGenerationLedger,
-        BootGenerationLedgerError, BootGenerationMaterialization, BootGenerationRollbackReceipt,
-        BootResidentMaterializationReceipt, BootRootMaterializationReceipt, BootRootStartPlan,
-        PreparedBootPmStart,
+        boot_root_input_digest, BootCapacityReservationReceipt, BootGenerationHealth,
+        BootGenerationLedger, BootGenerationLedgerError, BootGenerationMaterialization,
+        BootGenerationRollbackReceipt, BootResidentMaterializationReceipt,
+        BootRootMaterializationReceipt, BootRootStartPlan, PreparedBootPmStart,
     },
     boot_layout::{BootMappingPlacement, BootRootLayoutPlan},
     boot_machine_facets::{
@@ -61,10 +61,10 @@ use crate::{
         LaunchOperationId, MappingId, MappingObjectBinding, MappingObjectKind, MappingRecord,
         MemoryObjectId, PackageInstanceId, PageShareMode, PreparedBootLaunchCapacity,
         PreparedBootLayoutRollback, PreparedBootRootLaunchHandback, PreparedBootRootLaunchPlan,
-        PreparedInitialLayoutSeal, PreparedInitialMapping, PreparedInitialMappingRemoval,
-        PreparedMappingSlot, ProcessHandleTableAccess, ProcessPublicationAccess, RootRoleId,
-        SecurityScopeId, StartCommitAuthority, StartFact, TerminationActor, TerminationCause,
-        WorkspaceId,
+        PreparedBootRootReady, PreparedInitialLayoutSeal, PreparedInitialMapping,
+        PreparedInitialMappingRemoval, PreparedMappingSlot, ProcessHandleTableAccess,
+        ProcessPublicationAccess, RootRoleId, SecurityScopeId, StartCommitAuthority, StartFact,
+        TerminationActor, TerminationCause, WorkspaceId,
     },
     vm,
     wait::WaitCore,
@@ -75,6 +75,7 @@ const OBJECT_REGISTRY_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootMemoryObjectRegistry
 const CAPACITY_RECEIPT_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootCapacityJournal v2\0";
 const ROOT_MATERIALIZATION_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootRootMaterialization v2\0";
 const MATERIALIZER_ROLLBACK_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootMaterializerRollback v1\0";
+const MM_TRANSFER_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootMemoryTransfer v1\0";
 
 pub(crate) const MAX_BOOT_MEMORY_OBJECTS: usize = MAX_BOOT_ROOTS * MAX_ROOT_IMAGE_MAPPINGS;
 pub(crate) const MAX_BOOT_RESIDENT_PAGES: usize = vm::PRODUCTION_VM_LEAF_ATTACHMENTS;
@@ -352,8 +353,36 @@ pub(crate) struct BootObjectRegistryReceipt {
 }
 
 impl BootObjectRegistryReceipt {
+    pub(crate) const fn generation(self) -> BootGenerationId {
+        self.generation
+    }
+
+    pub(crate) const fn bundle_digest(self) -> [u8; 32] {
+        self.bundle_digest
+    }
+
     pub(crate) const fn object_count(self) -> u32 {
         self.object_count
+    }
+
+    pub(crate) const fn root_count(self) -> u32 {
+        self.root_count
+    }
+
+    pub(crate) const fn next_object_slot(self) -> u32 {
+        self.next_object_slot
+    }
+
+    pub(crate) const fn object_slot_generation_high_water(self) -> u32 {
+        self.object_slot_generation_high_water
+    }
+
+    pub(crate) const fn next_mapping_id(self) -> u64 {
+        self.next_mapping_id
+    }
+
+    pub(crate) const fn next_security_scope_id(self) -> u64 {
+        self.next_security_scope_id
     }
 
     pub(crate) const fn registry_digest(self) -> [u8; 32] {
@@ -499,12 +528,161 @@ struct BootPageLocation {
     gva: u64,
 }
 
+/// SYSTEM MM 私有 staging 所见的 one-root immutable import fact。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct BootMemoryImportRoot {
+    pub(crate) root_index: u32,
+    pub(crate) role: RootRoleId,
+    pub(crate) process: ObjectRef,
+    pub(crate) thread: ObjectRef,
+    pub(crate) address_space: AddressSpaceId,
+    pub(crate) lifecycle_epoch: crate::lifecycle::LifecycleEpoch,
+    pub(crate) context: BoundExecutionContext,
+    pub(crate) placement_digest: [u8; 32],
+    pub(crate) initial_layout_seal: InitialLayoutSeal,
+    pub(crate) initial_layout_seal_digest: [u8; 32],
+    pub(crate) initial_handle_table: HandleTableSnapshotId,
+    pub(crate) security_scope: SecurityScopeId,
+    pub(crate) first_object_slot: u32,
+    pub(crate) object_count: u32,
+    pub(crate) object_set_digest: [u8; 32],
+}
+
+/// SYSTEM MM 私有 staging 所见的 one-object immutable import fact。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct BootMemoryImportObject {
+    pub(crate) record: BootMemoryObjectRecord,
+    pub(crate) mapping: MappingRecord,
+    pub(crate) address_space: AddressSpaceId,
+}
+
+/// SYSTEM MM 私有 staging 所见的 one-page resident/accounting fact。它不携带裸
+/// backing authority；`BootResidentPageFact` 中的 GPA 只能作为已验证历史事实读取。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct BootMemoryImportPage {
+    pub(crate) root_index: u32,
+    pub(crate) mapping_index: u32,
+    pub(crate) page_index: u32,
+    pub(crate) gva: u64,
+    pub(crate) fact: BootResidentPageFact,
+    pub(crate) content_policy: BootResidentContentPolicy,
+}
+
+/// kernel 交给 MM adapter 的短期只读 canonical view。该值不实现 Clone/Copy，且
+/// gateway 的 prepared receipt 不能借用它，因此 snapshot 在 syscall gate 外不可存活。
+pub(crate) struct BootMemoryImportSnapshot<'a> {
+    generation: BootGenerationId,
+    bundle_digest: [u8; 32],
+    source_lease_epoch: u64,
+    registry: BootObjectRegistryReceipt,
+    mm_start: StartFact,
+    handoff_object: ObjectRef,
+    transfer_digest: [u8; 32],
+    import_operation_digest: [u8; 32],
+    ready_contract_digest: [u8; 32],
+    roots: &'a [Option<BootMemoryImportRoot>],
+    objects: &'a [Option<BootMemoryObjectRecord>],
+    mapping_records: &'a [Option<MappingRecord>],
+    mapping_address_spaces: &'a [Option<AddressSpaceId>],
+    page_locations: &'a [Option<BootPageLocation>],
+    live_page_facts: &'a [Option<BootResidentPageFact>],
+    content_policies: &'a [Option<BootResidentContentPolicy>],
+}
+
+impl BootMemoryImportSnapshot<'_> {
+    pub(crate) const fn generation(&self) -> BootGenerationId {
+        self.generation
+    }
+
+    pub(crate) const fn bundle_digest(&self) -> [u8; 32] {
+        self.bundle_digest
+    }
+
+    pub(crate) const fn source_lease_epoch(&self) -> u64 {
+        self.source_lease_epoch
+    }
+
+    pub(crate) const fn registry(&self) -> BootObjectRegistryReceipt {
+        self.registry
+    }
+
+    pub(crate) const fn mm_start(&self) -> StartFact {
+        self.mm_start
+    }
+
+    pub(crate) const fn handoff_object(&self) -> ObjectRef {
+        self.handoff_object
+    }
+
+    pub(crate) const fn transfer_digest(&self) -> [u8; 32] {
+        self.transfer_digest
+    }
+
+    pub(crate) const fn import_operation_digest(&self) -> [u8; 32] {
+        self.import_operation_digest
+    }
+
+    pub(crate) const fn ready_contract_digest(&self) -> [u8; 32] {
+        self.ready_contract_digest
+    }
+
+    pub(crate) const fn root_count(&self) -> usize {
+        self.roots.len()
+    }
+
+    pub(crate) const fn object_count(&self) -> usize {
+        self.objects.len()
+    }
+
+    pub(crate) const fn resident_page_count(&self) -> usize {
+        self.live_page_facts.len()
+    }
+
+    pub(crate) fn root(&self, index: usize) -> Option<BootMemoryImportRoot> {
+        self.roots.get(index).copied().flatten()
+    }
+
+    pub(crate) fn object(&self, index: usize) -> Option<BootMemoryImportObject> {
+        Some(BootMemoryImportObject {
+            record: self.objects.get(index).copied().flatten()?,
+            mapping: self.mapping_records.get(index).copied().flatten()?,
+            address_space: self.mapping_address_spaces.get(index).copied().flatten()?,
+        })
+    }
+
+    pub(crate) fn page(&self, index: usize) -> Option<BootMemoryImportPage> {
+        let location = self.page_locations.get(index).copied().flatten()?;
+        Some(BootMemoryImportPage {
+            root_index: location.root_index,
+            mapping_index: location.mapping_index,
+            page_index: location.page_index,
+            gva: location.gva,
+            fact: self.live_page_facts.get(index).copied().flatten()?,
+            content_policy: self.content_policies.get(index).copied().flatten()?,
+        })
+    }
+}
+
+/// SYSTEM MM private import adapter。`PreparedImport` 必须 move-only；prepare Err 必须已经
+/// 撤销任何私有 staging，prepare Ok 后 commit 必须不可失败。
+pub(crate) trait BootMemoryImportGateway {
+    type PreparedImport;
+
+    fn prepare_import(
+        &mut self,
+        snapshot: BootMemoryImportSnapshot<'_>,
+    ) -> Result<Self::PreparedImport, KernelStatus>;
+
+    fn commit_import(&mut self, prepared: Self::PreparedImport);
+}
+
 /// Single-generation owner of the pre-handoff MemoryObject namespace.
 ///
 /// Root commits are canonical (`root_index` order, then `mapping_index` order), so local identity
-/// allocation is deterministic without deriving an identity from either index. The registry is
-/// not transferable yet; the typed MM handoff is a later state added only after resident/PTE and
-/// lifecycle receipts are part of the same composite.
+/// allocation is deterministic without deriving an identity from either index. Its final
+/// successful operation transfers the complete verified registry through the typed MM handoff and
+/// retires every materializer-owned shadow fact; the originating lifecycle, VM and resident
+/// authorities continue to own the mechanism truth.
 #[must_use = "a boot materializer must be transferred or explicitly rolled back"]
 pub(crate) struct BootRootMaterializer<
     const OBJECTS: usize = MAX_BOOT_MEMORY_OBJECTS,
@@ -2645,7 +2823,10 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
         root_index: usize,
         handle_index: usize,
     ) -> Option<ObjectRef> {
-        if root_index >= MAX_BOOT_ROOTS || handle_index >= MAX_INITIAL_HANDLE_ENTRIES {
+        if self.phase == BootMaterializerPhase::Retired
+            || root_index >= MAX_BOOT_ROOTS
+            || handle_index >= MAX_INITIAL_HANDLE_ENTRIES
+        {
             return None;
         }
         self.initial_handle_objects
@@ -2658,6 +2839,9 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
         &self,
         root_index: usize,
     ) -> Option<HandleTableSnapshotId> {
+        if self.phase == BootMaterializerPhase::Retired {
+            return None;
+        }
         self.root_initial_handle_snapshots
             .get(root_index)
             .copied()
@@ -3125,6 +3309,369 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
         });
         self.phase = BootMaterializerPhase::MmStarted;
         Ok(fact)
+    }
+
+    /// SYSTEM MM 的第二线性化点。caller 只能来自当前 Live MM Process；presented handoff
+    /// 必须是其 sealed initial table 中的唯一 object。所有 fallible kernel checks 先完成，
+    /// gateway prepare 是最后一个可失败点，之后的 ownership/retirement/Ready commit 不可失败。
+    pub(crate) fn commit_boot_memory_handoff_and_mm_ready<G: BootMemoryImportGateway>(
+        &mut self,
+        ledger: &mut BootGenerationLedger,
+        handoff: &mut BootMemoryHandoffAuthority,
+        gateway: &mut G,
+        caller: PreparedBootRootReady,
+        presented_handoff: ObjectRef,
+        ready_contract_digest: [u8; 32],
+    ) -> Result<BootGenerationHealth, BootMaterializerError> {
+        let start = caller.into_start_fact();
+        let (roots, registry, transfer_digest) =
+            self.preflight_mm_transfer(start, presented_handoff, ready_contract_digest)?;
+        let handoff_plan = handoff
+            .preflight_import_commit(
+                presented_handoff,
+                start,
+                transfer_digest,
+                ready_contract_digest,
+            )
+            .map_err(BootMaterializerError::AuthorityRejected)?;
+        let ledger_plan = ledger
+            .preflight_mm_handoff_ready(&handoff_plan)
+            .map_err(BootMaterializerError::LedgerRejected)?;
+        let import_operation_digest = handoff_plan.fact().import_operation_digest();
+        let root_count = self.blueprint.root_count as usize;
+        let prepared_import = gateway
+            .prepare_import(BootMemoryImportSnapshot {
+                generation: self.generation,
+                bundle_digest: self.blueprint.bundle_digest,
+                source_lease_epoch: self.source_lease_epoch,
+                registry,
+                mm_start: start,
+                handoff_object: presented_handoff,
+                transfer_digest,
+                import_operation_digest,
+                ready_contract_digest,
+                roots: &roots[..root_count],
+                objects: &self.objects[..self.object_count],
+                mapping_records: &self.mapping_records[..self.reserved_mapping_count],
+                mapping_address_spaces: &self.mapping_address_spaces[..self.reserved_mapping_count],
+                page_locations: &self.page_locations[..self.reserved_page_count],
+                live_page_facts: &self.live_page_facts[..self.reserved_page_count],
+                content_policies: &self.content_policies[..self.reserved_page_count],
+            })
+            .map_err(BootMaterializerError::AuthorityRejected)?;
+
+        // No fallible operation is permitted below this line. The order is the authority order:
+        // MM private registry first, then materializer retirement, handoff consumption, ledger
+        // fact and finally the externally visible Ready bit.
+        gateway.commit_import(prepared_import);
+        self.commit_retire_after_mm_import();
+        let committed = handoff.commit_import(handoff_plan);
+        Ok(ledger.commit_mm_handoff_ready(ledger_plan, committed))
+    }
+
+    fn preflight_mm_transfer(
+        &self,
+        start: StartFact,
+        presented_handoff: ObjectRef,
+        ready_contract_digest: [u8; 32],
+    ) -> Result<
+        (
+            [Option<BootMemoryImportRoot>; MAX_BOOT_ROOTS],
+            BootObjectRegistryReceipt,
+            [u8; 32],
+        ),
+        BootMaterializerError,
+    > {
+        if self.phase != BootMaterializerPhase::MmStarted
+            || digest_is_zero(&ready_contract_digest)
+            || self.drafted_launch_count != self.blueprint.root_count as usize
+            || self.reserved_launch_count != self.blueprint.root_count as usize
+            || self.owned_address_space_count != self.blueprint.root_count as usize
+            || self.object_count != self.blueprint.requirements.memory_objects as usize
+            || self.reserved_mapping_count != self.blueprint.requirements.mapping_records as usize
+            || self.reserved_page_count != self.blueprint.requirements.resident_pages() as usize
+        {
+            return Err(BootMaterializerError::WrongPhase);
+        }
+        let mm_root_index = self.blueprint.mm_root_index as usize;
+        let mm_root = self
+            .blueprint
+            .root(mm_root_index)
+            .ok_or(BootMaterializerError::WrongRoot)?;
+        let mm_draft = self.root_launch_draft(mm_root_index)?;
+        let mm_seal_digest = self.root_seal_digests[mm_root_index]
+            .filter(|digest| !digest_is_zero(digest))
+            .ok_or(BootMaterializerError::WrongPhase)?;
+        if start.process != mm_draft.process()
+            || start.thread != mm_draft.thread()
+            || start.address_space != mm_draft.address_space()
+            || start.lifecycle_epoch != mm_draft.lifecycle_epoch()
+            || start.context != mm_draft.context()
+            || start.context.subject
+                != (ExecutionSubject::BootRoot {
+                    generation: self.generation,
+                    role: mm_root.role,
+                })
+            || start.issuer
+                != (crate::lifecycle::PermitIssuer::BootServiceSet {
+                    generation: self.generation,
+                })
+            || start.initial_layout_seal_digest != mm_seal_digest
+            || start.start_commit_sequence == 0
+        {
+            return Err(BootMaterializerError::WrongTransaction);
+        }
+
+        let mut found_handoff = None;
+        for handle_index in 0..mm_root.initial_handle_count as usize {
+            let object = self.initial_handle_objects
+                [initial_handle_journal_index(mm_root_index, handle_index)]
+            .ok_or(BootMaterializerError::WrongPhase)?;
+            if object.kind == HandleType::BootMemoryHandoff
+                && found_handoff.replace(object).is_some()
+            {
+                return Err(BootMaterializerError::WrongTransaction);
+            }
+        }
+        if found_handoff != Some(presented_handoff) {
+            return Err(BootMaterializerError::WrongTransaction);
+        }
+
+        let registry = self
+            .object_registry_receipt
+            .ok_or(BootMaterializerError::WrongPhase)?;
+        let recomputed_registry_digest = object_registry_digest(
+            self.generation,
+            self.blueprint.bundle_digest,
+            &self.objects,
+            &self.root_receipts,
+            self.object_count,
+            self.blueprint.root_count,
+            self.next_mapping_id,
+            self.next_security_scope_id,
+        );
+        if registry.generation != self.generation
+            || registry.bundle_digest != self.blueprint.bundle_digest
+            || registry.object_count != self.object_count as u32
+            || registry.root_count != self.blueprint.root_count
+            || registry.next_object_slot != self.object_count as u32
+            || registry.object_slot_generation_high_water == 0
+            || registry.next_mapping_id != self.next_mapping_id
+            || registry.next_security_scope_id != self.next_security_scope_id
+            || registry.registry_digest != recomputed_registry_digest
+        {
+            return Err(BootMaterializerError::WrongTransaction);
+        }
+
+        let capacity_digest = self.capacity_journal_digest(registry)?;
+        let mut roots = [None; MAX_BOOT_ROOTS];
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(MM_TRANSFER_DIGEST_DOMAIN);
+        hash_materializer_provenance(&mut hasher, self);
+        hash_object_registry_receipt(&mut hasher, registry);
+        hasher.update(&capacity_digest);
+        hash_start_fact(&mut hasher, start);
+        hash_object_ref(&mut hasher, presented_handoff);
+        hasher.update(&ready_contract_digest);
+
+        for root_index in 0..self.blueprint.root_count as usize {
+            let root = self
+                .blueprint
+                .root(root_index)
+                .ok_or(BootMaterializerError::WrongRoot)?;
+            let draft = self.root_launch_draft(root_index)?;
+            let object_set =
+                self.root_receipts[root_index].ok_or(BootMaterializerError::WrongPhase)?;
+            let address_space =
+                self.root_address_spaces[root_index].ok_or(BootMaterializerError::WrongPhase)?;
+            let placement_digest = self.root_layout_digests[root_index]
+                .filter(|digest| !digest_is_zero(digest))
+                .ok_or(BootMaterializerError::WrongPhase)?;
+            let initial_layout_seal =
+                self.root_layout_seals[root_index].ok_or(BootMaterializerError::WrongPhase)?;
+            let initial_layout_seal_digest = self.root_seal_digests[root_index]
+                .filter(|digest| !digest_is_zero(digest))
+                .ok_or(BootMaterializerError::WrongPhase)?;
+            let initial_handle_table = self.root_initial_handle_snapshots[root_index]
+                .filter(|snapshot| !digest_is_zero(&snapshot.bytes()))
+                .ok_or(BootMaterializerError::WrongPhase)?;
+            if object_set.generation != self.generation
+                || object_set.root_index != root_index as u32
+                || object_set.role != root.role
+                || draft.address_space() != address_space
+                || draft.context().process != draft.process()
+                || initial_layout_seal.generation != self.generation.raw()
+                || initial_layout_seal_digest
+                    != crate::lifecycle::initial_layout_seal_digest_for_authority(
+                        &initial_layout_seal,
+                    )
+            {
+                return Err(BootMaterializerError::WrongTransaction);
+            }
+            let root_materialization = self.root_materialization_receipt(root_index, registry)?;
+            hasher.update(&(root_index as u32).to_le_bytes());
+            hasher.update(&root_materialization.materialization_digest());
+            hash_root_object_receipt(&mut hasher, object_set);
+            roots[root_index] = Some(BootMemoryImportRoot {
+                root_index: root_index as u32,
+                role: root.role,
+                process: draft.process(),
+                thread: draft.thread(),
+                address_space,
+                lifecycle_epoch: draft.lifecycle_epoch(),
+                context: draft.context(),
+                placement_digest,
+                initial_layout_seal,
+                initial_layout_seal_digest,
+                initial_handle_table,
+                security_scope: object_set.security_scope,
+                first_object_slot: object_set.first_object_slot,
+                object_count: object_set.object_count,
+                object_set_digest: object_set.object_set_digest,
+            });
+        }
+
+        for index in 0..self.object_count {
+            if self.mapping_phases[index] != BootMappingJournalPhase::Live {
+                return Err(BootMaterializerError::WrongPhase);
+            }
+            let object = self.objects[index].ok_or(BootMaterializerError::WrongPhase)?;
+            let mapping = self.mapping_records[index].ok_or(BootMaterializerError::WrongPhase)?;
+            let address_space =
+                self.mapping_address_spaces[index].ok_or(BootMaterializerError::WrongPhase)?;
+            if mapping.binding.object != object.object
+                || mapping.binding.security_scope != object.security_scope
+                || mapping.binding.workspace != object.workspace
+            {
+                return Err(BootMaterializerError::WrongTransaction);
+            }
+            hash_record(&mut hasher, object);
+            hash_mapping_record(&mut hasher, mapping);
+            hasher.update(&address_space.slot.to_le_bytes());
+            hasher.update(&address_space.generation.to_le_bytes());
+        }
+        for index in 0..self.reserved_page_count {
+            let location = self.page_locations[index].ok_or(BootMaterializerError::WrongPhase)?;
+            let fact = self.live_page_facts[index].ok_or(BootMaterializerError::WrongPhase)?;
+            let policy = self.content_policies[index].ok_or(BootMaterializerError::WrongPhase)?;
+            self.validate_live_page(index, location, fact)?;
+            hash_live_page(&mut hasher, location, fact, policy);
+        }
+        let transfer_digest = *hasher.finalize().as_bytes();
+        if digest_is_zero(&transfer_digest) {
+            return Err(BootMaterializerError::NamespaceExhausted);
+        }
+        Ok((roots, registry, transfer_digest))
+    }
+
+    /// MM has committed the exact imported snapshot, so the boot materializer must stop being a
+    /// second policy/registry owner. This is the infallible half of the same mutation gate: all
+    /// typed journal views and their logical initialized prefixes are erased before `Retired`
+    /// becomes observable. The lifecycle, VM, resident, Endpoint and MM authorities retain their
+    /// own canonical mechanism state; this method only destroys the materializer's shadow copy.
+    fn commit_retire_after_mm_import(&mut self) {
+        assert_eq!(self.phase, BootMaterializerPhase::MmStarted);
+
+        for slot in &mut self.root_launch_capacity {
+            *slot = MaybeUninit::uninit();
+        }
+        for slot in &mut self.root_launch_drafts[..self.drafted_launch_count] {
+            // SAFETY: MmStarted retains the exact canonical initialized draft prefix. The
+            // lifecycle authority and published PM handles now own the operational truth, so the
+            // materializer witness is deliberately destroyed rather than transferred as policy.
+            unsafe { slot.assume_init_drop() };
+        }
+        for slot in &mut self.root_launch_drafts {
+            *slot = MaybeUninit::uninit();
+        }
+        for slot in &mut self.root_start_failed_handbacks {
+            *slot = MaybeUninit::uninit();
+        }
+        self.root_contexts.fill(None);
+        self.root_address_spaces.fill(None);
+        self.owned_address_space_count = 0;
+        self.reserved_launch_count = 0;
+        self.drafted_launch_count = 0;
+        self.handback_count = 0;
+
+        self.mapping_phases.fill(BootMappingJournalPhase::Empty);
+        for slot in &mut self.mapping_tokens {
+            *slot = MaybeUninit::uninit();
+        }
+        for slot in &mut self.prepared_mapping_tokens {
+            *slot = MaybeUninit::uninit();
+        }
+        for slot in &mut self.mapping_removal_tokens {
+            *slot = MaybeUninit::uninit();
+        }
+        self.mapping_address_spaces.fill(None);
+        self.mapping_records.fill(None);
+        self.reserved_mapping_count = 0;
+
+        self.page_phases.fill(BootPageJournalPhase::Empty);
+        self.page_locations.fill(None);
+        for slot in &mut self.resident_tokens {
+            *slot = MaybeUninit::uninit();
+        }
+        for slot in &mut self.acquired_backing_tokens {
+            *slot = MaybeUninit::uninit();
+        }
+        for slot in &mut self.leaf_tokens {
+            *slot = MaybeUninit::uninit();
+        }
+        for slot in &mut self.materializing_tokens {
+            *slot = MaybeUninit::uninit();
+        }
+        for slot in &mut self.prepared_page_maps {
+            *slot = MaybeUninit::uninit();
+        }
+        for slot in &mut self.prepared_page_unmaps {
+            *slot = MaybeUninit::uninit();
+        }
+        for slot in &mut self.resident_install_tokens {
+            *slot = MaybeUninit::uninit();
+        }
+        for slot in &mut self.resident_release_tokens {
+            *slot = MaybeUninit::uninit();
+        }
+        for slot in &mut self.prepared_scrub_tokens {
+            *slot = MaybeUninit::uninit();
+        }
+        self.resident_claims.fill(None);
+        self.content_policies.fill(None);
+        self.live_page_facts.fill(None);
+        self.reserved_page_count = 0;
+
+        self.root_layout_digests.fill(None);
+        self.root_layout_generations.fill(None);
+        self.root_initial_sp_offsets.fill(None);
+        self.root_entropy_quality.fill(None);
+        self.root_layout_seals.fill(None);
+        self.root_seal_digests.fill(None);
+        for deadlines in &mut self.root_initial_handle_deadlines {
+            deadlines.fill(None);
+        }
+        self.clear_initial_handle_journal();
+
+        self.object_registry_receipt = None;
+        self.objects.fill(None);
+        self.root_scopes.fill(None);
+        self.root_receipts.fill(None);
+        self.object_count = 0;
+        self.next_capacity_root_index = 0;
+        self.next_backing_page = 0;
+        self.next_content_page = 0;
+        self.next_root_index = 0;
+        self.next_mapping_id = 0;
+        self.next_security_scope_id = 0;
+        self.next_package_instance_id = 0;
+        self.rollback_released_objects = 0;
+        self.rollback_released_mappings = 0;
+        self.rollback_released_pages = 0;
+        self.rollback_released_root_launches = 0;
+        self.rollback_released_address_spaces = 0;
+        self.rollback_digest_state = [0; 32];
+        self.phase = BootMaterializerPhase::Retired;
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3606,6 +4153,9 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
         &self,
         resource_key: u64,
     ) -> Option<(u32, ObjectRef, PublicationPermitId)> {
+        if self.phase == BootMaterializerPhase::Retired {
+            return None;
+        }
         self.endpoint_journal[..self.endpoint_count]
             .iter()
             .flatten()
@@ -3778,11 +4328,13 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
     }
 
     fn clear_initial_handle_journal(&mut self) {
-        self.initial_handles = [const { None }; MAX_BOOT_INITIAL_HANDLES];
-        self.initial_handle_objects = [None; MAX_BOOT_INITIAL_HANDLES];
-        self.root_initial_handle_snapshots = [None; MAX_BOOT_ROOTS];
+        for slot in &mut self.initial_handles {
+            *slot = None;
+        }
+        self.initial_handle_objects.fill(None);
+        self.root_initial_handle_snapshots.fill(None);
         self.prepared_initial_handle_count = 0;
-        self.endpoint_journal = [None; MAX_BOOT_INITIAL_HANDLES];
+        self.endpoint_journal.fill(None);
         self.endpoint_count = 0;
     }
 
@@ -3827,6 +4379,9 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
         waits: &mut WaitCore<WAIT_THREADS, WAIT_SOURCES, WAIT_REGISTRATIONS>,
         resident: &mut ResidentPageAuthority<RESIDENTS, ATTACHMENTS>,
     ) -> Result<BootMaterializerRollbackReceipt, BootMaterializerError> {
+        if self.phase == BootMaterializerPhase::Retired {
+            return Err(BootMaterializerError::WrongPhase);
+        }
         if matches!(
             self.phase,
             BootMaterializerPhase::InitialHandleProducersPrepared
@@ -4576,6 +5131,9 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
         root_index: u32,
         mapping_index: u32,
     ) -> Option<BootMemoryObjectRecord> {
+        if self.phase == BootMaterializerPhase::Retired {
+            return None;
+        }
         self.objects
             .iter()
             .flatten()
@@ -4587,6 +5145,9 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
         &self,
         root_index: u32,
     ) -> Result<BoundExecutionContext, BootMaterializerError> {
+        if self.phase == BootMaterializerPhase::Retired {
+            return Err(BootMaterializerError::WrongPhase);
+        }
         let index = root_index as usize;
         if index >= self.blueprint.root_count as usize {
             return Err(BootMaterializerError::WrongRoot);
@@ -5048,6 +5609,42 @@ fn hash_boot_root_draft(hasher: &mut blake3::Hasher, draft: &BootRootLaunchDraft
     hasher.update(&draft.address_space().generation.to_le_bytes());
     hasher.update(&draft.lifecycle_epoch().raw().to_le_bytes());
     hash_context(hasher, draft.context());
+}
+
+fn hash_object_registry_receipt(hasher: &mut blake3::Hasher, receipt: BootObjectRegistryReceipt) {
+    hasher.update(&receipt.generation.raw().to_le_bytes());
+    hasher.update(&receipt.bundle_digest);
+    hasher.update(&receipt.object_count.to_le_bytes());
+    hasher.update(&receipt.root_count.to_le_bytes());
+    hasher.update(&receipt.next_object_slot.to_le_bytes());
+    hasher.update(&receipt.object_slot_generation_high_water.to_le_bytes());
+    hasher.update(&receipt.next_mapping_id.to_le_bytes());
+    hasher.update(&receipt.next_security_scope_id.to_le_bytes());
+    hasher.update(&receipt.registry_digest);
+}
+
+fn hash_start_fact(hasher: &mut blake3::Hasher, fact: StartFact) {
+    hash_object_ref(hasher, fact.process);
+    hash_object_ref(hasher, fact.thread);
+    hasher.update(&fact.launch.raw().to_le_bytes());
+    hasher.update(&fact.lifecycle_epoch.raw().to_le_bytes());
+    hasher.update(fact.initial_grant_digest.as_bytes());
+    hasher.update(&fact.initial_layout_seal_digest);
+    hasher.update(&fact.address_space.slot.to_le_bytes());
+    hasher.update(&fact.address_space.generation.to_le_bytes());
+    match fact.issuer {
+        crate::lifecycle::PermitIssuer::Assembler { assembly } => {
+            hasher.update(&[0]);
+            hasher.update(&assembly.raw().to_le_bytes());
+        }
+        crate::lifecycle::PermitIssuer::BootServiceSet { generation } => {
+            hasher.update(&[1]);
+            hasher.update(&generation.raw().to_le_bytes());
+        }
+    }
+    hash_context(hasher, fact.context);
+    hasher.update(&fact.abi_revision.to_le_bytes());
+    hasher.update(&fact.start_commit_sequence.to_le_bytes());
 }
 
 fn hash_root_object_receipt(hasher: &mut blake3::Hasher, receipt: BootRootObjectReceipt) {

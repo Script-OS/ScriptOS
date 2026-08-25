@@ -928,11 +928,12 @@ staging 一个线性 handoff object。它采用渐进绑定，不能在 StartCom
    `Prepared`；
 3. MM 的 boot StartCommit preflight 同时固定 lifecycle commit plan、ledger root-start plan 与
    handoff arm plan；不可失败提交先形成真实 `StartFact`，再把同一 object 原子推进为
-   `Armed(start_commit_sequence = StartFact.start_commit_sequence)`，然后登记 ledger，最后才允许
-   初始 Thread 被调度；
+   `Armed(exact StartFact)`，其中 sequence 只能取自该 fact；然后登记 ledger，最后才允许初始
+   Thread 被调度；
 4. unarmed、错误 Process/lifecycle/table/registry binding、旧 object generation 或不同
-   start sequence 的 handoff 一律拒绝。失败的 StartCommit 不消耗 sequence，也不能留下一个
-   猜测 sequence 的 Prepared object。
+   StartFact 任一字段的 handoff 一律拒绝。失败的 StartCommit 不消耗 sequence，也不能留下一个
+   猜测 sequence 的 Prepared object；仅 sequence 相等不能替代 Process/Thread/AddressSpace/
+   lifecycle/context/layout seal/ABI/issuer 的全等核对。
 
 PM 只能按 DAG 启动该 object 已固定的 MM，不能接收、代理、复制或重定向 handoff。普通
 capability retain、Restrict、Duplicate、Delegate、Borrow 与 generic Close 均不适用于它；
@@ -949,6 +950,35 @@ SYSTEM MM 先把 immutable handoff snapshot 导入自身尚不可发现的 stagi
 最后才把 MM ready bit 与 ready contract 一起发布。用户态 staging 先于 commit 已完整存在，
 因此 syscall commit 后即使结果尚未被用户态观察也不存在“Ready 但无 registry”的窗口；M1
 中 MM 在提交后死亡会直接使 generation unhealthy，不尝试从 kernel shadow registry 恢复。
+
+M1 的 production primitive 必须把这条边界表达成 kernel-private
+`BootMemoryImportGateway`，而不是增加一个可由 VU 构造或序列化的 ABI receipt/handle。
+gateway 的 prepared receipt 是实现关联的 move-only 类型：普通调用方既不知道其布局，也不能
+复制、缓存后转交另一个 Process。kernel 先从唯一 materializer 形成只读 borrowed snapshot，
+其中只含 canonical root/object/mapping/layout/resident/accounting facts，不含 rollback token、
+裸 HPA/GPA authority 或可写 registry；再由 handoff authority 从 exact Armed object、真实
+`StartFact`、registry digest、transfer digest 与 ready contract 派生非零 import operation
+digest。该 operation identity 不能由 MM 自报，也不能用计数相等替代逐项事实核对。
+
+提交方法严格分为两半。第一半依次完成 materializer 全量重查、Armed handoff preflight、
+BootGeneration MM-ready preflight，最后才调用 gateway `prepare_import`。`prepare_import` 是全门
+最后一个可失败操作：失败必须保证 MM 私有 staging 不存在或已由 gateway 自身完整撤销，kernel
+侧 materializer/handoff/ledger 均零修改。成功返回后不得再执行可失败操作；gateway
+`commit_import` 先令 MM 私有 registry 成为唯一 owner，随后 materializer `MmStarted -> Retired`、
+handoff `Armed -> Committed`、ledger 记录 exact import/handoff digest 与 StartCommit sequence，
+最后才发布 MM Ready。materializer 的 Retired 状态必须令查询、rollback、重新导出和再次 import
+全部 fail-closed；进入 Retired 前还必须原地清除 object/mapping/layout/resident/initial-handle/
+lifecycle-draft 等 materializer shadow journal 及其 initialized-prefix 计数，不能只改 phase 后在
+kernel 内保留一份可误用的策略 registry。页表、resident attachment、Process/Thread 与 Endpoint
+的机制真值仍由各自 authority 持有，不随 shadow 清除而销毁。丢弃未 Retired materializer 仍是
+kernel invariant violation。尚未启动的其它 bootstrap root 由 PM 已持有的 exact `StartPermit`
+继续走正式 lifecycle/assembler 启动 composite；不得为了复用 boot draft 而让 Retired
+materializer 重新参与编排。
+
+这份 prepared receipt 不是长期 capability。提交结果的重试/恢复只允许通过 handoff authority
+与 BootGeneration ledger 中保存的 exact committed fact 做等值观测；不得再次进入 Retired
+materializer、再次调用 MM import，或为同一 generation/sequence 铸造替代 handoff。不同
+operation/transfer/ready digest 的重放必须拒绝。
 
 普通 `record_root_ready` 必须拒绝 SYSTEM MM root；它只能走上述
 `commit_boot_memory_handoff_and_mm_ready` 联合线性化点。其它 root 若依赖 MM，只有 MM 的
@@ -1043,7 +1073,7 @@ facets 和 ledger transition sequence。提交顺序固定为：
 
 1. 发布 MM BootStaged table，并解除 PM table 中已消费 permit 的 mobility pin；
 2. 形成 MM `StartFact`，闭合 AddressSpace/permit 内部事实；
-3. 将唯一 handoff `Prepared -> Armed(exact start_commit_sequence)`，发布 MM provider Endpoint、
+3. 将唯一 handoff `Prepared -> Armed(exact StartFact)`，发布 MM provider Endpoint、
    激活 machine facets，并登记 ledger MM Started；
 4. 发布 MM Process Live；最后才把首 Thread 放入 Ready queue。
 

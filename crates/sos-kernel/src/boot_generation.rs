@@ -1189,9 +1189,9 @@ mod tests {
         },
         boot_machine_facets::BootMachineFacetAuthority,
         boot_materializer::{
-            BootBackingRequest, BootContentRequest, BootMaterializerError, BootMemoryObjectSource,
-            BootMonotonicError, BootMonotonicSource, BootResidentGateway, BootRootMaterializer,
-            BootScrubRequest,
+            BootBackingRequest, BootContentRequest, BootMaterializerError, BootMemoryImportGateway,
+            BootMemoryImportSnapshot, BootMemoryObjectSource, BootMonotonicError,
+            BootMonotonicSource, BootResidentGateway, BootRootMaterializer, BootScrubRequest,
         },
         boot_memory_handoff::{BootMemoryHandoffAuthority, BootMemoryHandoffPhase},
         capability::{HandleTable, ObjectAccess, ObjectRef, MAX_HANDLES_PER_PROCESS},
@@ -1201,11 +1201,11 @@ mod tests {
             ResidentContentReceipt, ResidentPageAuthority, ScrubbedResidentReceipt,
         },
         lifecycle::{
-            AddressSpaceId, AddressSpacePhase, BoundExecutionContext, ExitOperationId,
-            InitialGrantDigest, LaunchOperationId, LifecycleEpoch, MappingObjectKind,
-            NoopPublication, PackageInstanceId, PageShareMode, PermitIssuer, ProcessLifecycle,
-            StartCommitAuthority, StartFact, TerminationActor, TerminationCause, TerminationFact,
-            WorkspaceId,
+            AddressSpaceId, AddressSpacePhase, BootGenerationId, BoundExecutionContext,
+            ExitOperationId, InitialGrantDigest, LaunchOperationId, LifecycleEpoch,
+            MappingObjectKind, NoopPublication, PackageInstanceId, PageShareMode, PermitIssuer,
+            ProcessLifecycle, StartCommitAuthority, StartFact, TerminationActor, TerminationCause,
+            TerminationFact, WorkspaceId,
         },
         objects::ObjectAuthority,
         wait::WaitCore,
@@ -2270,6 +2270,141 @@ mod tests {
         }
     }
 
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    struct FixtureImportIdentity {
+        generation: BootGenerationId,
+        transfer_digest: [u8; 32],
+        operation_digest: [u8; 32],
+        ready_contract_digest: [u8; 32],
+        root_count: usize,
+        object_count: usize,
+        page_count: usize,
+    }
+
+    struct FixturePreparedBootMemoryImport(FixtureImportIdentity);
+
+    struct FixtureBootMemoryImportGateway {
+        fail_prepare: bool,
+        prepare_calls: usize,
+        commit_calls: usize,
+        staged: Option<FixtureImportIdentity>,
+        committed: Option<FixtureImportIdentity>,
+    }
+
+    impl FixtureBootMemoryImportGateway {
+        const fn new() -> Self {
+            Self {
+                fail_prepare: false,
+                prepare_calls: 0,
+                commit_calls: 0,
+                staged: None,
+                committed: None,
+            }
+        }
+
+        const fn failing() -> Self {
+            Self {
+                fail_prepare: true,
+                ..Self::new()
+            }
+        }
+    }
+
+    impl BootMemoryImportGateway for FixtureBootMemoryImportGateway {
+        type PreparedImport = FixturePreparedBootMemoryImport;
+
+        fn prepare_import(
+            &mut self,
+            snapshot: BootMemoryImportSnapshot<'_>,
+        ) -> Result<Self::PreparedImport, KernelStatus> {
+            self.prepare_calls += 1;
+            if self.fail_prepare {
+                return Err(KernelStatus::ResourceExhausted);
+            }
+            let registry = snapshot.registry();
+            if snapshot.bundle_digest() != registry.bundle_digest()
+                || snapshot.generation() != registry.generation()
+                || snapshot.source_lease_epoch() == 0
+                || snapshot.mm_start().process.kind != HandleType::Process
+                || snapshot.handoff_object().kind != HandleType::BootMemoryHandoff
+                || snapshot.transfer_digest() == [0; 32]
+                || snapshot.import_operation_digest() == [0; 32]
+                || snapshot.ready_contract_digest() == [0; 32]
+                || snapshot.root_count() != registry.root_count() as usize
+                || snapshot.object_count() != registry.object_count() as usize
+                || snapshot.object_count() != registry.next_object_slot() as usize
+                || registry.object_slot_generation_high_water() == 0
+                || registry.next_mapping_id() == 0
+                || registry.next_security_scope_id() == 0
+                || snapshot.resident_page_count() == 0
+            {
+                return Err(KernelStatus::InvalidDescriptor);
+            }
+            for index in 0..snapshot.root_count() {
+                let root = snapshot
+                    .root(index)
+                    .ok_or(KernelStatus::InvalidDescriptor)?;
+                if root.root_index != index as u32
+                    || root.process.kind != HandleType::Process
+                    || root.thread.kind != HandleType::Thread
+                    || root.context.process != root.process
+                    || root.initial_layout_seal_digest == [0; 32]
+                    || root.initial_handle_table.bytes() == [0; 32]
+                    || root.security_scope.raw() == 0
+                    || root.object_count == 0
+                    || root.object_set_digest == [0; 32]
+                {
+                    return Err(KernelStatus::InvalidDescriptor);
+                }
+            }
+            for index in 0..snapshot.object_count() {
+                let object = snapshot
+                    .object(index)
+                    .ok_or(KernelStatus::InvalidDescriptor)?;
+                if object.record.object() != object.mapping.binding.object
+                    || object.record.security_scope() != object.mapping.binding.security_scope
+                    || object.address_space.generation == 0
+                {
+                    return Err(KernelStatus::InvalidDescriptor);
+                }
+            }
+            for index in 0..snapshot.resident_page_count() {
+                let page = snapshot
+                    .page(index)
+                    .ok_or(KernelStatus::InvalidDescriptor)?;
+                if page.fact.backing_operation() == 0
+                    || page.fact.content_operation() == 0
+                    || page.fact.content_digest() == [0; 32]
+                    || page.gva & (ROOT_PAGE_BYTES - 1) != 0
+                {
+                    return Err(KernelStatus::InvalidDescriptor);
+                }
+            }
+            let identity = FixtureImportIdentity {
+                generation: snapshot.generation(),
+                transfer_digest: snapshot.transfer_digest(),
+                operation_digest: snapshot.import_operation_digest(),
+                ready_contract_digest: snapshot.ready_contract_digest(),
+                root_count: snapshot.root_count(),
+                object_count: snapshot.object_count(),
+                page_count: snapshot.resident_page_count(),
+            };
+            if self.staged.is_some() || self.committed.is_some() {
+                return Err(KernelStatus::AlreadyCompleted);
+            }
+            self.staged = Some(identity);
+            Ok(FixturePreparedBootMemoryImport(identity))
+        }
+
+        fn commit_import(&mut self, prepared: Self::PreparedImport) {
+            assert_eq!(self.staged, Some(prepared.0));
+            assert_eq!(self.committed, None);
+            self.staged = None;
+            self.committed = Some(prepared.0);
+            self.commit_calls += 1;
+        }
+    }
+
     fn reserve_fixture_capacity<const OBJECTS: usize, const PAGES: usize>(
         materializer: &mut BootRootMaterializer<OBJECTS, PAGES>,
         transaction: &BootGenerationMaterialization<'_, '_>,
@@ -2470,8 +2605,7 @@ mod tests {
             prepare_boot_generation_materialization(semantic, source_lease(&bytes)).unwrap();
         let mut ledger = BootGenerationLedger::new();
         let mut transaction = ledger.begin(source).unwrap();
-        // Ownership remains with the materializer until the later MM import+Ready transaction.
-        let mut materializer = ManuallyDrop::new(materializer::<4, 12>(&transaction).unwrap());
+        let mut materializer = materializer::<4, 12>(&transaction).unwrap();
         let mut lifecycle = MaterializerAuth::new(NoopPublication::<2, 8>::new());
         let mut resident = MaterializerPages::new(ResidentCapabilityKey::for_test());
         let mut gateway = FixtureBootResidentGateway::new();
@@ -2582,6 +2716,90 @@ mod tests {
             ),
             Err(BootGenerationLedgerError::InvalidReadyReceipt)
         );
+
+        let mut failed_import = FixtureBootMemoryImportGateway::failing();
+        assert_eq!(
+            materializer.commit_boot_memory_handoff_and_mm_ready(
+                &mut ledger,
+                &mut handoff,
+                &mut failed_import,
+                lifecycle.preflight_boot_root_ready(mm_process).unwrap(),
+                handoff_object,
+                [0x73; 32],
+            ),
+            Err(BootMaterializerError::AuthorityRejected(
+                KernelStatus::ResourceExhausted
+            ))
+        );
+        assert_eq!(failed_import.prepare_calls, 1);
+        assert_eq!(failed_import.commit_calls, 0);
+        assert!(failed_import.staged.is_none());
+        assert_eq!(handoff.phase(), BootMemoryHandoffPhase::Armed);
+        assert_eq!(ledger.health().unwrap().ready_mask, 0b01);
+        assert_eq!(ledger.mm_handoff_digest(), [0; 32]);
+        assert!(materializer.record(0, 0).is_some());
+
+        let mut import_gateway = FixtureBootMemoryImportGateway::new();
+        let health = materializer
+            .commit_boot_memory_handoff_and_mm_ready(
+                &mut ledger,
+                &mut handoff,
+                &mut import_gateway,
+                lifecycle.preflight_boot_root_ready(mm_process).unwrap(),
+                handoff_object,
+                [0x73; 32],
+            )
+            .unwrap();
+        assert_eq!(health.started_mask, 0b11);
+        assert_eq!(health.ready_mask, 0b11);
+        assert_eq!(handoff.phase(), BootMemoryHandoffPhase::Committed);
+        assert_eq!(
+            handoff.current_revocation(handoff_object),
+            Err(KernelStatus::StaleHandle)
+        );
+        assert_eq!(import_gateway.prepare_calls, 1);
+        assert_eq!(import_gateway.commit_calls, 1);
+        assert!(import_gateway.staged.is_none());
+        assert!(import_gateway.committed.is_some());
+        assert_ne!(ledger.mm_handoff_digest(), [0; 32]);
+        let committed = handoff.committed_fact(handoff_object).unwrap();
+        assert_eq!(
+            handoff.verify_committed(handoff_object, committed),
+            Ok(committed)
+        );
+        assert_eq!(ledger.observe_mm_handoff_ready(committed).unwrap(), health);
+
+        // Retired materializer cannot expose a shadow registry or re-enter import.
+        assert_eq!(materializer.initial_handle_object(1, 2), None);
+        assert_eq!(materializer.record(0, 0), None);
+        assert_eq!(
+            materializer.root_context(0),
+            Err(BootMaterializerError::WrongPhase)
+        );
+        let mut empty_objects = ObjectAuthority::<0, 0>::new();
+        let mut empty_waits = WaitCore::<2, 0, 0>::new();
+        assert_eq!(
+            materializer.rollback_published_pages(
+                &mut lifecycle,
+                &mut gateway,
+                &mut empty_objects,
+                &mut empty_waits,
+                &mut resident,
+            ),
+            Err(BootMaterializerError::WrongPhase)
+        );
+        assert_eq!(
+            materializer.commit_boot_memory_handoff_and_mm_ready(
+                &mut ledger,
+                &mut handoff,
+                &mut import_gateway,
+                lifecycle.preflight_boot_root_ready(mm_process).unwrap(),
+                handoff_object,
+                [0x73; 32],
+            ),
+            Err(BootMaterializerError::WrongPhase)
+        );
+        assert_eq!(import_gateway.prepare_calls, 1);
     }
 
     #[test]

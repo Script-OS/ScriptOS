@@ -3,8 +3,9 @@
 //! 对象先绑定 exact boot root 与 materializer registry，再随 signed InitialHandlePlan
 //! 进入 MM 的不可见 BootStaged table；table snapshot 固定后才成为 Prepared。MM 的
 //! StartCommit 不预留或猜测全局 sequence，而是在同一 mutation gate 内用刚形成的
-//! [`StartFact`] 把 Prepared 原子推进为 Armed。普通 capability 路径不能 retain、复制、
-//! 委托、Borrow 或消费该对象。
+//! [`StartFact`] 把 Prepared 原子推进为 Armed。MM 私有 registry 完成 staging 后，第二个
+//! kernel-private gate 才把 Armed 永久推进为 Committed；普通 capability 路径不能 retain、
+//! 复制、委托、Borrow 或消费该对象。
 
 use security::RevocationStamp;
 use shared::kernel_abi::{HandleType, KernelStatus, RawHandle};
@@ -19,6 +20,7 @@ use crate::{
 
 const HANDOFF_SLOT: u32 = 0;
 const HANDOFF_REVOCATION_AUTHORITY: u64 = 0x534f_5342_4d48_4f46;
+const IMPORT_OPERATION_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootMemoryImportOperation v1\0";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BootMemoryHandoffPhase {
@@ -26,6 +28,7 @@ pub(crate) enum BootMemoryHandoffPhase {
     Minted,
     Prepared,
     Armed,
+    Committed,
     Retired,
 }
 
@@ -56,7 +59,11 @@ enum HandoffSlot {
         object_generation: u32,
         binding: HandoffBinding,
         initial_handle_table: HandleTableSnapshotId,
-        start_commit_sequence: u64,
+        start: StartFact,
+    },
+    Committed {
+        object_generation: u32,
+        fact: BootMemoryHandoffCommitFact,
     },
     Retired,
 }
@@ -68,6 +75,81 @@ pub(crate) struct PreparedBootMemoryHandoffArm {
     object: ObjectRef,
     binding: HandoffBinding,
     initial_handle_table: HandleTableSnapshotId,
+}
+
+/// Handoff authority 从 exact Armed object 派生的短生命提交计划。transfer/ready/import
+/// identity 全部由 kernel 绑定；SYSTEM MM 只能用它准备私有 staging，不能自报这些事实。
+#[must_use = "a prepared boot-memory import must commit with MM registry ownership transfer"]
+pub(crate) struct PreparedBootMemoryHandoffCommit {
+    object: ObjectRef,
+    object_generation: u32,
+    fact: BootMemoryHandoffCommitFact,
+}
+
+/// 已提交 handoff 的历史事实，不是 capability。它可以进入 BootGeneration ledger，
+/// 但不能用于重新取得 materializer 或再次导入 registry。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct BootMemoryHandoffCommitFact {
+    generation: BootGenerationId,
+    mm_role: RootRoleId,
+    start: StartFact,
+    initial_handle_table: HandleTableSnapshotId,
+    registry_snapshot_digest: [u8; 32],
+    transfer_digest: [u8; 32],
+    import_operation_digest: [u8; 32],
+    ready_contract_digest: [u8; 32],
+}
+
+impl BootMemoryHandoffCommitFact {
+    pub(crate) const fn generation(self) -> BootGenerationId {
+        self.generation
+    }
+
+    pub(crate) const fn mm_role(self) -> RootRoleId {
+        self.mm_role
+    }
+
+    pub(crate) const fn mm_process(self) -> ObjectRef {
+        self.start.process
+    }
+
+    pub(crate) const fn prepared_lifecycle_epoch(self) -> LifecycleEpoch {
+        self.start.lifecycle_epoch
+    }
+
+    pub(crate) const fn initial_handle_table(self) -> HandleTableSnapshotId {
+        self.initial_handle_table
+    }
+
+    pub(crate) const fn start_commit_sequence(self) -> u64 {
+        self.start.start_commit_sequence
+    }
+
+    pub(crate) const fn start(self) -> StartFact {
+        self.start
+    }
+
+    pub(crate) const fn registry_snapshot_digest(self) -> [u8; 32] {
+        self.registry_snapshot_digest
+    }
+
+    pub(crate) const fn transfer_digest(self) -> [u8; 32] {
+        self.transfer_digest
+    }
+
+    pub(crate) const fn import_operation_digest(self) -> [u8; 32] {
+        self.import_operation_digest
+    }
+
+    pub(crate) const fn ready_contract_digest(self) -> [u8; 32] {
+        self.ready_contract_digest
+    }
+}
+
+impl PreparedBootMemoryHandoffCommit {
+    pub(crate) const fn fact(&self) -> BootMemoryHandoffCommitFact {
+        self.fact
+    }
 }
 
 /// M1 只有一个 boot memory handoff slot。generation rollback 会消费唯一 owned
@@ -115,7 +197,8 @@ impl BootMemoryHandoffAuthority {
             HandoffSlot::Vacant { next_generation } => next_generation,
             HandoffSlot::Minted { .. }
             | HandoffSlot::Prepared { .. }
-            | HandoffSlot::Armed { .. } => return Err(KernelStatus::ResourceExhausted),
+            | HandoffSlot::Armed { .. }
+            | HandoffSlot::Committed { .. } => return Err(KernelStatus::ResourceExhausted),
             HandoffSlot::Retired => return Err(KernelStatus::ResourceExhausted),
         };
         let object = ObjectRef::new(
@@ -179,7 +262,9 @@ impl BootMemoryHandoffAuthority {
                 binding,
                 initial_handle_table,
             } => (object_generation, binding, initial_handle_table),
-            HandoffSlot::Armed { .. } => return Err(KernelStatus::AlreadyCompleted),
+            HandoffSlot::Armed { .. } | HandoffSlot::Committed { .. } => {
+                return Err(KernelStatus::AlreadyCompleted)
+            }
             HandoffSlot::Minted { .. } => return Err(KernelStatus::StalePermit),
             HandoffSlot::Vacant { .. } | HandoffSlot::Retired => {
                 return Err(KernelStatus::StaleHandle)
@@ -240,7 +325,7 @@ impl BootMemoryHandoffAuthority {
             object_generation,
             binding: plan.binding,
             initial_handle_table: plan.initial_handle_table,
-            start_commit_sequence: fact.start_commit_sequence,
+            start: fact,
         };
     }
 
@@ -255,28 +340,152 @@ impl BootMemoryHandoffAuthority {
                 object_generation,
                 binding,
                 initial_handle_table: _,
-                start_commit_sequence,
+                start,
             } if matches_object(object, object_generation)
-                && fact.process == binding.mm_process
-                && fact.context.process == binding.mm_process
-                && fact.lifecycle_epoch == binding.prepared_lifecycle_epoch
-                && fact.context.subject
-                    == (ExecutionSubject::BootRoot {
-                        generation: binding.generation,
-                        role: binding.mm_role,
-                    })
-                && fact.issuer
-                    == (PermitIssuer::BootServiceSet {
-                        generation: binding.generation,
-                    })
-                && fact.start_commit_sequence == start_commit_sequence =>
+                && fact == start
+                && start.process == binding.mm_process
+                && start.lifecycle_epoch == binding.prepared_lifecycle_epoch =>
             {
                 Ok(())
             }
             HandoffSlot::Armed { .. } => Err(KernelStatus::StalePermit),
+            HandoffSlot::Committed { .. } => Err(KernelStatus::AlreadyCompleted),
             HandoffSlot::Minted { .. } | HandoffSlot::Prepared { .. } => {
                 Err(KernelStatus::StalePermit)
             }
+            HandoffSlot::Vacant { .. } | HandoffSlot::Retired => Err(KernelStatus::StaleHandle),
+        }
+    }
+
+    /// MM 私有 staging 前的 effect-free handoff preflight。import operation digest 只由
+    /// authority 对当前 Armed binding 派生，不能由 MM/caller payload 提供。
+    pub(crate) fn preflight_import_commit(
+        &self,
+        object: ObjectRef,
+        start: StartFact,
+        transfer_digest: [u8; 32],
+        ready_contract_digest: [u8; 32],
+    ) -> Result<PreparedBootMemoryHandoffCommit, KernelStatus> {
+        if digest_is_zero(&transfer_digest) || digest_is_zero(&ready_contract_digest) {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let (object_generation, binding, initial_handle_table, armed_start) = match self.slot {
+            HandoffSlot::Armed {
+                object_generation,
+                binding,
+                initial_handle_table,
+                start,
+            } => (object_generation, binding, initial_handle_table, start),
+            HandoffSlot::Committed { .. } => return Err(KernelStatus::AlreadyCompleted),
+            HandoffSlot::Minted { .. } | HandoffSlot::Prepared { .. } => {
+                return Err(KernelStatus::StalePermit)
+            }
+            HandoffSlot::Vacant { .. } | HandoffSlot::Retired => {
+                return Err(KernelStatus::StaleHandle)
+            }
+        };
+        if !matches_object(object, object_generation) || start != armed_start {
+            return Err(KernelStatus::StalePermit);
+        }
+        let import_operation_digest = import_operation_digest(
+            object,
+            binding,
+            initial_handle_table,
+            armed_start,
+            transfer_digest,
+            ready_contract_digest,
+        );
+        if digest_is_zero(&import_operation_digest) {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        Ok(PreparedBootMemoryHandoffCommit {
+            object,
+            object_generation,
+            fact: BootMemoryHandoffCommitFact {
+                generation: binding.generation,
+                mm_role: binding.mm_role,
+                start: armed_start,
+                initial_handle_table,
+                registry_snapshot_digest: binding.registry_snapshot_digest,
+                transfer_digest,
+                import_operation_digest,
+                ready_contract_digest,
+            },
+        })
+    }
+
+    /// MM registry 已成为唯一 owner 后的不可失败半段。Committed 永久使原 object stale；
+    /// 它不回到 Vacant，也不能被 generic Close 释放后重铸。
+    pub(crate) fn commit_import(
+        &mut self,
+        plan: PreparedBootMemoryHandoffCommit,
+    ) -> BootMemoryHandoffCommitFact {
+        let (object_generation, binding, initial_handle_table, start) = match self.slot {
+            HandoffSlot::Armed {
+                object_generation,
+                binding,
+                initial_handle_table,
+                start,
+            } if object_generation == plan.object_generation
+                && matches_object(plan.object, object_generation) =>
+            {
+                (object_generation, binding, initial_handle_table, start)
+            }
+            _ => unreachable!("handoff import preflight must remain inside one mutation gate"),
+        };
+        assert_eq!(plan.fact.generation, binding.generation);
+        assert_eq!(plan.fact.mm_role, binding.mm_role);
+        assert_eq!(plan.fact.start.process, binding.mm_process);
+        assert_eq!(plan.fact.start.context.process, binding.mm_process);
+        assert_eq!(
+            plan.fact.start.lifecycle_epoch,
+            binding.prepared_lifecycle_epoch
+        );
+        assert_eq!(plan.fact.initial_handle_table, initial_handle_table);
+        assert_eq!(plan.fact.start, start);
+        assert_eq!(
+            plan.fact.registry_snapshot_digest,
+            binding.registry_snapshot_digest
+        );
+        self.slot = HandoffSlot::Committed {
+            object_generation,
+            fact: plan.fact,
+        };
+        plan.fact
+    }
+
+    /// 丢失 syscall 返回后的只读 exact-idempotent observation；它不重新导入 registry。
+    pub(crate) fn verify_committed(
+        &self,
+        object: ObjectRef,
+        expected: BootMemoryHandoffCommitFact,
+    ) -> Result<BootMemoryHandoffCommitFact, KernelStatus> {
+        match self.slot {
+            HandoffSlot::Committed {
+                object_generation,
+                fact,
+            } if matches_object(object, object_generation) && fact == expected => Ok(fact),
+            HandoffSlot::Committed { .. } => Err(KernelStatus::StalePermit),
+            HandoffSlot::Minted { .. }
+            | HandoffSlot::Prepared { .. }
+            | HandoffSlot::Armed { .. } => Err(KernelStatus::StalePermit),
+            HandoffSlot::Vacant { .. } | HandoffSlot::Retired => Err(KernelStatus::StaleHandle),
+        }
+    }
+
+    pub(crate) fn committed_fact(
+        &self,
+        object: ObjectRef,
+    ) -> Result<BootMemoryHandoffCommitFact, KernelStatus> {
+        match self.slot {
+            HandoffSlot::Committed {
+                object_generation,
+                fact,
+            } if matches_object(object, object_generation) => Ok(fact),
+            HandoffSlot::Committed { .. } => Err(KernelStatus::StaleHandle),
+            HandoffSlot::Minted { .. }
+            | HandoffSlot::Prepared { .. }
+            | HandoffSlot::Armed { .. } => Err(KernelStatus::StalePermit),
             HandoffSlot::Vacant { .. } | HandoffSlot::Retired => Err(KernelStatus::StaleHandle),
         }
     }
@@ -287,6 +496,7 @@ impl BootMemoryHandoffAuthority {
             HandoffSlot::Minted { .. } => BootMemoryHandoffPhase::Minted,
             HandoffSlot::Prepared { .. } => BootMemoryHandoffPhase::Prepared,
             HandoffSlot::Armed { .. } => BootMemoryHandoffPhase::Armed,
+            HandoffSlot::Committed { .. } => BootMemoryHandoffPhase::Committed,
             HandoffSlot::Retired => BootMemoryHandoffPhase::Retired,
         }
     }
@@ -302,7 +512,7 @@ impl BootMemoryHandoffAuthority {
             | HandoffSlot::Armed {
                 object_generation, ..
             } => object_generation,
-            HandoffSlot::Vacant { .. } | HandoffSlot::Retired => {
+            HandoffSlot::Committed { .. } | HandoffSlot::Vacant { .. } | HandoffSlot::Retired => {
                 return Err(KernelStatus::StaleHandle)
             }
         };
@@ -340,6 +550,80 @@ impl BootMemoryHandoffAuthority {
             }
         };
     }
+}
+
+fn import_operation_digest(
+    object: ObjectRef,
+    binding: HandoffBinding,
+    initial_handle_table: HandleTableSnapshotId,
+    start: StartFact,
+    transfer_digest: [u8; 32],
+    ready_contract_digest: [u8; 32],
+) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(IMPORT_OPERATION_DIGEST_DOMAIN);
+    hasher.update(&(object.kind as u16).to_le_bytes());
+    hasher.update(&object.slot.to_le_bytes());
+    hasher.update(&object.generation.to_le_bytes());
+    hasher.update(&binding.generation.raw().to_le_bytes());
+    hasher.update(&binding.mm_role.raw().to_le_bytes());
+    hasher.update(&(binding.mm_process.kind as u16).to_le_bytes());
+    hasher.update(&binding.mm_process.slot.to_le_bytes());
+    hasher.update(&binding.mm_process.generation.to_le_bytes());
+    hasher.update(&binding.prepared_lifecycle_epoch.raw().to_le_bytes());
+    hasher.update(&initial_handle_table.bytes());
+    hash_start_fact(&mut hasher, start);
+    hasher.update(&binding.registry_snapshot_digest);
+    hasher.update(&transfer_digest);
+    hasher.update(&ready_contract_digest);
+    *hasher.finalize().as_bytes()
+}
+
+fn hash_start_fact(hasher: &mut blake3::Hasher, fact: StartFact) {
+    hash_object_ref(hasher, fact.process);
+    hash_object_ref(hasher, fact.thread);
+    hasher.update(&fact.launch.raw().to_le_bytes());
+    hasher.update(&fact.lifecycle_epoch.raw().to_le_bytes());
+    hasher.update(fact.initial_grant_digest.as_bytes());
+    hasher.update(&fact.initial_layout_seal_digest);
+    hasher.update(&fact.address_space.slot.to_le_bytes());
+    hasher.update(&fact.address_space.generation.to_le_bytes());
+    match fact.issuer {
+        PermitIssuer::Assembler { assembly } => {
+            hasher.update(&[0]);
+            hasher.update(&assembly.raw().to_le_bytes());
+        }
+        PermitIssuer::BootServiceSet { generation } => {
+            hasher.update(&[1]);
+            hasher.update(&generation.raw().to_le_bytes());
+        }
+    }
+    hash_subject(hasher, fact.context.subject);
+    hasher.update(&fact.context.workspace.raw().to_le_bytes());
+    hasher.update(&fact.context.package_instance.raw().to_le_bytes());
+    hash_object_ref(hasher, fact.context.process);
+    hasher.update(&fact.abi_revision.to_le_bytes());
+    hasher.update(&fact.start_commit_sequence.to_le_bytes());
+}
+
+fn hash_subject(hasher: &mut blake3::Hasher, subject: ExecutionSubject) {
+    match subject {
+        ExecutionSubject::User(user) => {
+            hasher.update(&[0]);
+            hasher.update(&user.raw().to_le_bytes());
+        }
+        ExecutionSubject::BootRoot { generation, role } => {
+            hasher.update(&[1]);
+            hasher.update(&generation.raw().to_le_bytes());
+            hasher.update(&role.raw().to_le_bytes());
+        }
+    }
+}
+
+fn hash_object_ref(hasher: &mut blake3::Hasher, object: ObjectRef) {
+    hasher.update(&(object.kind as u16).to_le_bytes());
+    hasher.update(&object.slot.to_le_bytes());
+    hasher.update(&object.generation.to_le_bytes());
 }
 
 impl Default for BootMemoryHandoffAuthority {
@@ -556,6 +840,57 @@ mod tests {
             authority.verify_armed(object, start_fact(38)),
             Err(KernelStatus::StalePermit)
         );
+        let mut wrong_layout = start_fact(37);
+        wrong_layout.initial_layout_seal_digest = [0x42; 32];
+        assert_eq!(
+            authority.verify_armed(object, wrong_layout),
+            Err(KernelStatus::StalePermit)
+        );
+    }
+
+    #[test]
+    fn import_operation_is_authority_derived_and_commit_permanently_stales_object() {
+        let (mut authority, object, snapshot) = prepared_authority();
+        let (generation, role, process, lifecycle_epoch) = boot_identity();
+        let arm = authority
+            .preflight_arm(
+                object,
+                generation,
+                role,
+                process,
+                lifecycle_epoch,
+                snapshot,
+                REGISTRY,
+            )
+            .unwrap();
+        authority.commit_arm(arm, start_fact(37));
+
+        assert!(matches!(
+            authority.preflight_import_commit(object, start_fact(38), [0x51; 32], [0x61; 32]),
+            Err(KernelStatus::StalePermit)
+        ));
+        assert!(matches!(
+            authority.preflight_import_commit(object, start_fact(37), [0; 32], [0x61; 32]),
+            Err(KernelStatus::InvalidDescriptor)
+        ));
+        assert_eq!(authority.phase(), BootMemoryHandoffPhase::Armed);
+
+        let plan = authority
+            .preflight_import_commit(object, start_fact(37), [0x51; 32], [0x61; 32])
+            .unwrap();
+        let expected = plan.fact();
+        assert_ne!(expected.import_operation_digest(), [0; 32]);
+        let fact = authority.commit_import(plan);
+        assert_eq!(fact, expected);
+        assert_eq!(authority.phase(), BootMemoryHandoffPhase::Committed);
+        assert_eq!(authority.committed_fact(object), Ok(fact));
+        assert_eq!(authority.verify_committed(object, fact), Ok(fact));
+        assert_eq!(
+            authority.current_revocation(object),
+            Err(KernelStatus::StaleHandle)
+        );
+        authority.release(object);
+        assert_eq!(authority.phase(), BootMemoryHandoffPhase::Committed);
     }
 
     #[test]

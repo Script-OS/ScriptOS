@@ -510,6 +510,13 @@ handle 仍经本 ABI 的 generational handle + `cap_invoke` 机制消费，但�
 receipt 不能由 PM 或普通 VU 自报。handoff 不修改 InitialLayoutSeal；seal 是启动历史，
 提交只转移 MemoryObject/layout 的后续管理权并原子发布 MM Ready。
 
+MM 私有 import receipt、materializer transfer plan 与 BootGeneration MM-ready plan 都是
+kernel-private 短生命类型，不增加 Native ABI handle tag，也没有 wire constructor。ABI 只暴露
+既有 one-shot `BootMemoryHandoff` object；33–63 的 boot/system 保留区继续保留，不能为了 host
+fixture 或内部 receipt 提前消耗。正式 trap route 只把当前执行身份、exact raw handoff handle 与
+ready contract 输入私有 composite，不能接受用户提交 generation、Process、StartCommit sequence、
+registry/transfer/import digest 等权威字段。
+
 **StartFact 的 InitialLayoutSealDigest canonical 字节格式**（当前实现阶段）：
 
 ```text

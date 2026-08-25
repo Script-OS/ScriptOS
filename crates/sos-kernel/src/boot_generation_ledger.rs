@@ -16,6 +16,7 @@ use crate::{
         BootGenerationBlueprint, BootGenerationMaterializationSource, BootGenerationRequirements,
         BootInitialHandleGrantApproval, BootRootBlueprint, BootRootMaterializationSource,
     },
+    boot_memory_handoff::{BootMemoryHandoffCommitFact, PreparedBootMemoryHandoffCommit},
     capability::{HandleTableSnapshotId, ObjectRef},
     lifecycle::{
         AddressSpaceId, BootGenerationId, BoundExecutionContext, ExecutionSubject, LifecycleEpoch,
@@ -27,6 +28,7 @@ use shared::kernel_abi::KERNEL_ABI_REVISION;
 const ROOT_INPUT_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootRootInput v2\0";
 const RESIDENT_SET_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootResidentRootSet v1\0";
 const PM_HANDOFF_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootPmHandoff v1\0";
+const MM_HANDOFF_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootMmHandoffCommit v1\0";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BootGenerationPhase {
@@ -223,6 +225,10 @@ impl BootRootMaterializationReceipt {
 
     pub const fn start_permit(self) -> ObjectRef {
         self.start_permit
+    }
+
+    pub(crate) const fn materialization_digest(self) -> [u8; 32] {
+        self.materialization_digest
     }
 }
 
@@ -491,6 +497,16 @@ pub(crate) struct PreparedBootPmStart {
     root_start: BootRootStartPlan,
 }
 
+/// Armed handoff、MM private import 与 generation Ready 的短生命 joint plan。
+/// 它不拥有 registry；只把 handoff authority 的 exact fact 固定到当前 ledger transition。
+#[must_use = "MM handoff readiness must commit after registry ownership transfer"]
+pub(crate) struct PreparedBootMmReady {
+    transition_sequence: u64,
+    root_index: u32,
+    fact: BootMemoryHandoffCommitFact,
+    handoff_digest: [u8; 32],
+}
+
 impl BootRootStartPlan {
     pub(crate) const fn permit(self) -> ObjectRef {
         self.expected_permit
@@ -638,6 +654,8 @@ pub struct BootGenerationLedger {
     source_release: Option<BootBundleSourceReleaseReceipt>,
     last_source_rollback_receipt: Option<BootBundleSourceRollbackReceipt>,
     pm_handoff: Option<BootPmHandoffReceipt>,
+    mm_handoff_fact: Option<BootMemoryHandoffCommitFact>,
+    mm_handoff_digest: [u8; 32],
     started_mask: u16,
     ready_mask: u16,
     start_sequences: [u64; MAX_BOOT_ROOTS],
@@ -665,6 +683,8 @@ impl BootGenerationLedger {
             source_release: None,
             last_source_rollback_receipt: None,
             pm_handoff: None,
+            mm_handoff_fact: None,
+            mm_handoff_digest: [0; 32],
             started_mask: 0,
             ready_mask: 0,
             start_sequences: [0; MAX_BOOT_ROOTS],
@@ -1296,6 +1316,122 @@ impl BootGenerationLedger {
         })
     }
 
+    /// MM private staging 前的 ledger preflight。调用方不能直接提交 StartFact/digest；
+    /// 唯一身份输入来自 handoff authority 的短生命 plan。
+    pub(crate) fn preflight_mm_handoff_ready(
+        &self,
+        handoff: &PreparedBootMemoryHandoffCommit,
+    ) -> Result<PreparedBootMmReady, BootGenerationLedgerError> {
+        self.require_phase(BootGenerationPhase::Active)?;
+        if self.mm_handoff_fact.is_some() || !digest_is_zero(&self.mm_handoff_digest) {
+            return Err(BootGenerationLedgerError::InvalidReadyReceipt);
+        }
+        let fact = handoff.fact();
+        if Some(fact.generation()) != self.generation {
+            return Err(BootGenerationLedgerError::WrongGeneration);
+        }
+        let blueprint = self.blueprint.expect("active phase has blueprint");
+        let root_index = blueprint.mm_root_index;
+        let index = root_index as usize;
+        let root = self.roots[index].ok_or(BootGenerationLedgerError::InvalidRootReceipt)?;
+        let root_blueprint = blueprint
+            .root(index)
+            .ok_or(BootGenerationLedgerError::InvalidRootReceipt)?;
+        let start = fact.start();
+        let bit = 1u16 << root_index;
+        if self.started_mask & bit == 0 {
+            return Err(BootGenerationLedgerError::RootNotStarted);
+        }
+        if self.ready_mask & bit != 0
+            || root.process != fact.mm_process()
+            || root.prepared_lifecycle_epoch != fact.prepared_lifecycle_epoch()
+            || root.initial_handle_table != fact.initial_handle_table()
+            || root_blueprint.role != fact.mm_role()
+            || root.expected_context.subject
+                != (ExecutionSubject::BootRoot {
+                    generation: fact.generation(),
+                    role: fact.mm_role(),
+                })
+            || root.expected_context.process != fact.mm_process()
+            || root.thread != start.thread
+            || root.address_space != start.address_space
+            || root.expected_context != start.context
+            || root.final_layout_digest != start.initial_layout_seal_digest
+            || start.abi_revision != KERNEL_ABI_REVISION
+            || start.issuer
+                != (PermitIssuer::BootServiceSet {
+                    generation: fact.generation(),
+                })
+            || self.start_sequences[index] != fact.start_commit_sequence()
+            || self.start_lifecycle_epochs[index] != Some(fact.prepared_lifecycle_epoch())
+            || digest_is_zero(&fact.registry_snapshot_digest())
+            || digest_is_zero(&fact.transfer_digest())
+            || digest_is_zero(&fact.import_operation_digest())
+            || digest_is_zero(&fact.ready_contract_digest())
+        {
+            return Err(BootGenerationLedgerError::InvalidReadyReceipt);
+        }
+        let handoff_digest = boot_mm_handoff_digest(root_index, fact);
+        if digest_is_zero(&handoff_digest) {
+            return Err(BootGenerationLedgerError::InvalidReadyReceipt);
+        }
+        Ok(PreparedBootMmReady {
+            transition_sequence: self.transition_sequence,
+            root_index,
+            fact,
+            handoff_digest,
+        })
+    }
+
+    /// MM registry 已成为 sole owner、materializer 已 Retired、handoff 已 Committed 后的
+    /// 不可失败 ledger 半段。Ready bit 是最后一个 externally observable mutation。
+    pub(crate) fn commit_mm_handoff_ready(
+        &mut self,
+        plan: PreparedBootMmReady,
+        fact: BootMemoryHandoffCommitFact,
+    ) -> BootGenerationHealth {
+        assert_eq!(self.phase, BootGenerationPhase::Active);
+        assert_eq!(self.transition_sequence, plan.transition_sequence);
+        assert_eq!(fact, plan.fact);
+        assert_eq!(self.mm_handoff_fact, None);
+        assert_eq!(self.mm_handoff_digest, [0; 32]);
+        let bit = 1u16 << plan.root_index;
+        assert_ne!(self.started_mask & bit, 0);
+        assert_eq!(self.ready_mask & bit, 0);
+        self.mm_handoff_fact = Some(fact);
+        self.mm_handoff_digest = plan.handoff_digest;
+        self.ready_contract_digests[plan.root_index as usize] = fact.ready_contract_digest();
+        self.ready_mask |= bit;
+        self.bump_transition();
+        self.health().expect("MM handoff keeps generation Active")
+    }
+
+    /// Lost-result recovery observes only the exact committed fact; it never re-enters the
+    /// materializer or asks SYSTEM MM to import the snapshot a second time.
+    pub(crate) fn observe_mm_handoff_ready(
+        &self,
+        fact: BootMemoryHandoffCommitFact,
+    ) -> Result<BootGenerationHealth, BootGenerationLedgerError> {
+        self.require_phase(BootGenerationPhase::Active)?;
+        let root_index = self
+            .blueprint
+            .expect("active phase has blueprint")
+            .mm_root_index;
+        let bit = 1u16 << root_index;
+        if self.mm_handoff_fact != Some(fact)
+            || self.mm_handoff_digest != boot_mm_handoff_digest(root_index, fact)
+            || self.ready_mask & bit == 0
+            || self.ready_contract_digests[root_index as usize] != fact.ready_contract_digest()
+        {
+            return Err(BootGenerationLedgerError::InvalidReadyReceipt);
+        }
+        Ok(self.health().expect("committed MM handoff is Active"))
+    }
+
+    pub(crate) const fn mm_handoff_digest(&self) -> [u8; 32] {
+        self.mm_handoff_digest
+    }
+
     pub(crate) fn record_root_ready(
         &mut self,
         receipt: BootRootReadyReceipt,
@@ -1640,6 +1776,8 @@ impl BootGenerationLedger {
         self.resident_receipt = None;
         self.source_release = None;
         self.pm_handoff = None;
+        self.mm_handoff_fact = None;
+        self.mm_handoff_digest = [0; 32];
         self.started_mask = 0;
         self.ready_mask = 0;
         self.start_sequences = [0; MAX_BOOT_ROOTS];
@@ -1741,6 +1879,58 @@ pub(crate) fn boot_pm_handoff_digest(
         hash_object_ref(&mut hasher, root.start_permit);
     }
     *hasher.finalize().as_bytes()
+}
+
+fn boot_mm_handoff_digest(root_index: u32, fact: BootMemoryHandoffCommitFact) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(MM_HANDOFF_DIGEST_DOMAIN);
+    hasher.update(&fact.generation().raw().to_le_bytes());
+    hasher.update(&root_index.to_le_bytes());
+    hasher.update(&fact.mm_role().raw().to_le_bytes());
+    hash_start_fact(&mut hasher, fact.start());
+    hasher.update(&fact.initial_handle_table().bytes());
+    hasher.update(&fact.registry_snapshot_digest());
+    hasher.update(&fact.transfer_digest());
+    hasher.update(&fact.import_operation_digest());
+    hasher.update(&fact.ready_contract_digest());
+    *hasher.finalize().as_bytes()
+}
+
+fn hash_start_fact(hasher: &mut blake3::Hasher, fact: StartFact) {
+    hash_object_ref(hasher, fact.process);
+    hash_object_ref(hasher, fact.thread);
+    hasher.update(&fact.launch.raw().to_le_bytes());
+    hasher.update(&fact.lifecycle_epoch.raw().to_le_bytes());
+    hasher.update(fact.initial_grant_digest.as_bytes());
+    hasher.update(&fact.initial_layout_seal_digest);
+    hasher.update(&fact.address_space.slot.to_le_bytes());
+    hasher.update(&fact.address_space.generation.to_le_bytes());
+    match fact.issuer {
+        PermitIssuer::Assembler { assembly } => {
+            hasher.update(&[0]);
+            hasher.update(&assembly.raw().to_le_bytes());
+        }
+        PermitIssuer::BootServiceSet { generation } => {
+            hasher.update(&[1]);
+            hasher.update(&generation.raw().to_le_bytes());
+        }
+    }
+    match fact.context.subject {
+        ExecutionSubject::User(user) => {
+            hasher.update(&[0]);
+            hasher.update(&user.raw().to_le_bytes());
+        }
+        ExecutionSubject::BootRoot { generation, role } => {
+            hasher.update(&[1]);
+            hasher.update(&generation.raw().to_le_bytes());
+            hasher.update(&role.raw().to_le_bytes());
+        }
+    }
+    hasher.update(&fact.context.workspace.raw().to_le_bytes());
+    hasher.update(&fact.context.package_instance.raw().to_le_bytes());
+    hash_object_ref(hasher, fact.context.process);
+    hasher.update(&fact.abi_revision.to_le_bytes());
+    hasher.update(&fact.start_commit_sequence.to_le_bytes());
 }
 
 const fn all_roots_mask(root_count: u32) -> u16 {

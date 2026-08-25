@@ -1103,8 +1103,9 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   `HandleType::BootMemoryHandoff=32` 已落到 generation-local 单槽线性对象：mint 先固定 exact
   generation/MM role/MM Process/prepared lifecycle epoch/registry snapshot，BootStaged 提交后再以
   exact target table 计算出的 `HandleTableSnapshotId` 推进为 Prepared；StartCommit 前的 arm plan
-  明确不含 sequence，只有不可失败提交刚形成的 `StartFact.start_commit_sequence` 能把它推进为
-  Armed。wrong/unarmed/stale generation/替换 sequence fail-closed，retain 与所有普通 meta/transfer
+  明确不含 sequence，只有不可失败提交刚形成的完整 `StartFact` 能把它推进为 Armed，sequence
+  只是该 fact 的一个字段。wrong/unarmed/stale generation/替换 StartFact 任一字段均 fail-closed，
+  retain 与所有普通 meta/transfer
   路径拒绝；authority 保留 boot-generation high-water，release 后也不能为同一/旧 generation
   重铸替代 object。窄 `BootObjectRouter` 只把 tag 32 送到该 authority，其它 object 仍由已有 typed
   composite 解释。当前尚未把该 authority 接入完整 signed producer graph，也尚未实现 boot-only
@@ -1245,10 +1246,30 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   `Some(owner) + Published(owner)`，不再把合法 PM-owned permit 误判 stale。host 证据覆盖 dependency
   未 Ready 时 MM/hand-off 零修改、PM typed Ready 后成功 Armed，以及 deadline 漂移时 handoff
   release、PM permit unpin、MM D90 StartFailed 和 generation Unhealthy。下一切片只处理 MM 私有
-  import receipt + handoff consume + materializer ownership transfer/retirement + MM Ready 的第二线性化点。
-  当前交付是 kernel-private production primitive 与 host closed loop；正式 boot orchestrator/current-
-  execution trap route 仍随 C3 production entry 接线，但不得因此恢复 raw Ready receipt 或第二条
-  non-PM StartCommit 路径。
+  import receipt + handoff consume + materializer ownership transfer/retirement + MM Ready 的第二线性化点；
+  下列 progress 记录该线性化点的实现。正式 boot orchestrator/current-execution trap route 仍随 C3
+  production entry 接线，但不得因此恢复 raw Ready receipt 或第二条 non-PM StartCommit 路径。
+- **Decision（2026-08-25，MM boot import trust boundary）**：MM import 不新增 ABI
+  `HandleType` 或可序列化 receipt。kernel-private `BootMemoryImportGateway` 以实现关联的 move-only
+  prepared receipt 承载 SYSTEM MM 私有 staging；kernel 只给出 canonical borrowed snapshot，
+  handoff authority 从 exact Armed object/StartFact/table/registry/transfer/ready contract 派生 import
+  operation digest，MM 不得自报或选择 identity。materializer/handoff/ledger 的全部 preflight 必须
+  先完成，gateway `prepare_import` 是最后一个可失败点；其成功后按
+  `MM registry commit -> materializer Retired -> handoff Committed -> ledger fact -> MM Ready`
+  不可失败提交。prepare 失败三方零修改且 staging 已撤销；Retired materializer 永久拒绝查询、
+  rollback、重导出与再次 import。提交重试只能等值观测 handoff/ledger committed fact，不能重跑
+  import 或重铸同代 handoff；33–63 boot/system ABI tag 继续保留，不为内部 plan/receipt 消耗。
+- **Progress（2026-08-25，SYSTEM MM boot registry handoff）**：kernel-private
+  `BootMemoryImportGateway` 与唯一 materializer composite 已形成 host closed loop。materializer 逐项
+  核对完整 root lifecycle/context/layout/table、registry namespace high-water、每个 MemoryObject/
+  MappingRecord/AddressSpace 和每页 resident/content/seal/accounting fact，形成 transfer digest；
+  handoff authority 绑定完整 `StartFact` 并派生 import operation digest，ledger 再对 exact MM root
+  receipt/StartFact/ABI/sequence 做独立 preflight。gateway prepare 是最后一个可失败点；失败证据覆盖
+  staging 自撤销、三方零修改与 MM not Ready。成功路径依次 commit MM registry、原地清除
+  materializer 全部 typed shadow journal并 Retired、永久提交 one-shot handoff、保存 ledger fact/digest，
+  最后发布 MM Ready；ordinary Ready 仍拒绝 MM，Committed handoff 与 Retired materializer 均不可重放。
+  当前边界是 production kernel primitive + exhaustive fixture adapter；SYSTEM MM 的真实私有 registry
+  adapter 与 current-execution trap wiring 仍属于 C3，不能把 host fixture 计作服务接线完成。
 - **Progress（2026-08-25，boot root lifecycle 容量前置）**：actual root lifecycle capacity
   已进入唯一 `BootRootMaterializer` journal，且成为 mapping/resident/page reservation 的硬前置。
   materializer 先按 canonical root index 接管 exact Building AddressSpace，再由 lifecycle 同时

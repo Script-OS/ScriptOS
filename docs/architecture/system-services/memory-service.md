@@ -433,6 +433,28 @@ MM StartedNotReady
        5. publish MM Ready
 ```
 
+这里的 `typed prepared receipt` 不进入 Native ABI，也不占用新的 `HandleType`。kernel 只定义
+私有 `BootMemoryImportGateway` 契约；具体 MM adapter 以自身不可复制的关联 receipt 保存已经完成
+的 staging operation。kernel 交给 gateway 的 snapshot 是短期只读借用，按 canonical root index、
+object slot 与 resident-page index 暴露 exact facts；gateway 不获得 materializer journal、page/PTE
+token、裸物理地址选择权或第二份 kernel registry。snapshot 的 transfer digest 由 kernel 从完整
+registry namespace high-water、每 root lifecycle/layout/table、每 object MappingRecord 以及每页
+resident/content/seal/accounting fact重算，MM 返回一个相同数字不能替代导入。
+
+import operation digest 由 handoff authority 对 exact Armed object、MM Process/lifecycle epoch、
+InitialHandleTable snapshot、真实 StartCommit sequence、registry/transfer digest 与 ready contract
+做域分离派生。SYSTEM MM 把它作为私有 staging 的唯一幂等键，但不能选择或修改它。kernel 在
+调用 gateway 前已经完成 handoff 与 generation-ledger 的所有可失败 preflight；因此
+`prepare_import` 成功之后，`commit_import`、materializer retirement、handoff consume、ledger fact
+记录和 Ready publish 必须全部不可失败。若 gateway 无法保证“失败无残留、成功可不可失败提交”，
+则该实现不能进入 production adapter。
+
+materializer retirement 不是单独改一个 phase：MM 私有 registry commit 后，kernel 必须原地清除
+materializer 中 object/mapping/layout/resident/accounting、initial-handle 与 lifecycle-draft 的全部
+typed shadow view及其 initialized-prefix 计数，再把 phase 置为 Retired。该清除不释放或改写 VM
+PTE、resident attachment、Live Process/Thread 或已发布 Endpoint；这些机制真值继续由各自 kernel
+authority 管理。其目的只是保证 MM registry 不会和 kernel 中另一份可解释策略的副本并存。
+
 任何 preflight/import 失败都保持 MM not Ready，并且 materializer 仍是唯一 owner；它可以按
 boot policy 整体 rollback 或使 generation unhealthy，不能部分重试某个已转移 object。提交
 点之后禁止 materializer 查询、分配、释放或重新导出任何对象；SYSTEM MM 接收
