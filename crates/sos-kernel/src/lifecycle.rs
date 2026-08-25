@@ -1479,6 +1479,14 @@ impl BootRootLaunchDraft {
     pub(crate) const fn lifecycle_epoch(&self) -> LifecycleEpoch {
         self.lifecycle_epoch
     }
+
+    pub(crate) const fn boot_generation(&self) -> BootGenerationId {
+        self.boot_generation
+    }
+
+    pub(crate) const fn role(&self) -> RootRoleId {
+        self.role
+    }
 }
 
 /// prepublication handback 的无副作用计划。
@@ -1504,11 +1512,19 @@ pub(crate) struct BootStartFailedHandback {
     authority: ObjectRef,
     boot_generation: BootGenerationId,
     role: RootRoleId,
+    lifecycle_epoch: LifecycleEpoch,
 }
 
 impl BootStartFailedHandback {
     pub(crate) const fn process(&self) -> ObjectRef {
         self.process
+    }
+
+    pub(crate) const fn rollback_exit_operation(&self) -> ExitOperationId {
+        // LifecycleEpoch is non-zero and kernel-minted; within one Process generation it is an
+        // exact, replay-stable rollback operation identity.
+        ExitOperationId::new(self.lifecycle_epoch.raw())
+            .expect("BootRootLaunchDraft lifecycle epoch is non-zero")
     }
 }
 
@@ -2817,6 +2833,7 @@ impl<
             authority: draft.authority,
             boot_generation: draft.boot_generation,
             role: draft.role,
+            lifecycle_epoch: draft.lifecycle_epoch,
         }
     }
 
@@ -2865,6 +2882,17 @@ impl<
         handback: &BootStartFailedHandback,
         exit: ExitOperationId,
     ) -> Result<(), KernelStatus> {
+        if let Some(completion) = self.completion_of(handback.process) {
+            return if completion.exit == exit
+                && completion.termination.cause == TerminationCause::StartFailed
+                && completion.termination.address_space.is_none()
+                && completion.handle_reclaimed
+            {
+                Ok(())
+            } else {
+                Err(KernelStatus::AlreadyCompleted)
+            };
+        }
         let process_slot = self.locate_process(handback.process)?;
         if !self.publication.handles(process_slot).is_quiescent() {
             return Err(KernelStatus::StalePermit);

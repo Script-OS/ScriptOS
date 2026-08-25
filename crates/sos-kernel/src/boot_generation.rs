@@ -909,7 +909,8 @@ mod tests {
         },
         boot_materializer::{
             BootBackingRequest, BootContentRequest, BootMaterializerError, BootMemoryObjectSource,
-            BootResidentGateway, BootRootMaterializer, BootScrubRequest,
+            BootMonotonicError, BootMonotonicSource, BootResidentGateway, BootRootMaterializer,
+            BootScrubRequest,
         },
         capability::{HandleTable, ObjectRef, MAX_HANDLES_PER_PROCESS},
         fault::{
@@ -922,7 +923,10 @@ mod tests {
             NoopPublication, PackageInstanceId, PageShareMode, PermitIssuer, StartCommitAuthority,
             StartFact, TerminationActor, TerminationCause, TerminationFact, WorkspaceId,
         },
+        objects::ObjectAuthority,
+        wait::WaitCore,
     };
+    use security::Deadline;
     use shared::boot_bundle::{
         BootBundleSourceReleaseReceipt, BootObjectKind, BOOT_BUNDLE_HEADER_BYTES,
         BOOT_BUNDLE_MAGIC, BOOT_BUNDLE_VERSION, BOOT_DEPENDENCY_RECORD_BYTES,
@@ -1602,6 +1606,18 @@ mod tests {
     type SmallMaterializerAuth = StartCommitAuthority<1, 1, 1, 8, 2, 1, NoopPublication<1, 8>, 34>;
     type MaterializerPages = ResidentPageAuthority<12, 1>;
 
+    struct FixtureBootMonotonic {
+        calls: usize,
+        result: Result<Deadline, BootMonotonicError>,
+    }
+
+    impl BootMonotonicSource for FixtureBootMonotonic {
+        fn snapshot(&mut self) -> Result<Deadline, BootMonotonicError> {
+            self.calls += 1;
+            self.result
+        }
+    }
+
     struct FixtureBootResidentGateway {
         next_operation: u64,
         backing_calls: usize,
@@ -2250,6 +2266,8 @@ mod tests {
         let mut lifecycle = MaterializerAuth::new(NoopPublication::<2, 8>::new());
         let mut resident = MaterializerPages::new(ResidentCapabilityKey::for_test());
         let mut gateway = FixtureBootResidentGateway::with_scrub_failure(3);
+        let mut objects = ObjectAuthority::<0, 0>::new();
+        let mut waits = WaitCore::<2, 0, 0>::new();
         let (root0_layout, root1_layout) = reserve_fixture_capacity(
             &mut materializer,
             &transaction,
@@ -2305,7 +2323,13 @@ mod tests {
             .address_space_protect(root1_space, root1_code, true, false, false)
             .unwrap();
         assert_eq!(
-            materializer.rollback_published_pages(&mut lifecycle, &mut gateway, &mut resident,),
+            materializer.rollback_published_pages(
+                &mut lifecycle,
+                &mut gateway,
+                &mut objects,
+                &mut waits,
+                &mut resident,
+            ),
             Err(BootMaterializerError::AuthorityRejected(
                 KernelStatus::StaleHandle
             ))
@@ -2348,24 +2372,85 @@ mod tests {
             lifecycle.address_space_protect(root0_space, root0_code, true, false, false),
             Err(KernelStatus::OperationDenied)
         );
+        let mut unavailable_clock = FixtureBootMonotonic {
+            calls: 0,
+            result: Err(BootMonotonicError::Unavailable),
+        };
+        assert_eq!(
+            materializer.seal_root_launch_drafts(
+                &transaction,
+                &mut unavailable_clock,
+                &mut lifecycle,
+            ),
+            Err(BootMaterializerError::ClockUnavailable)
+        );
+        assert_eq!(unavailable_clock.calls, 1);
+        let mut overflow_clock = FixtureBootMonotonic {
+            calls: 0,
+            result: Ok(Deadline::new(u64::MAX, 9)),
+        };
+        assert_eq!(
+            materializer
+                .seal_root_launch_drafts(&transaction, &mut overflow_clock, &mut lifecycle,),
+            Err(BootMaterializerError::DeadlineOverflow)
+        );
+        assert_eq!(overflow_clock.calls, 1);
+        assert_eq!(
+            lifecycle.address_space_phase(root0_space),
+            Ok(AddressSpacePhase::InitialLayoutSealed)
+        );
+        assert_eq!(
+            lifecycle.address_space_phase(root1_space),
+            Ok(AddressSpacePhase::InitialLayoutSealed)
+        );
+        let mut clock = FixtureBootMonotonic {
+            calls: 0,
+            result: Ok(Deadline::new(1_000, 9)),
+        };
+        materializer
+            .seal_root_launch_drafts(&transaction, &mut clock, &mut lifecycle)
+            .unwrap();
+        assert_eq!(clock.calls, 1);
+        assert_eq!(
+            lifecycle.address_space_phase(root0_space),
+            Ok(AddressSpacePhase::DraftBound)
+        );
+        assert_eq!(
+            lifecycle.address_space_phase(root1_space),
+            Ok(AddressSpacePhase::DraftBound)
+        );
 
         // The next attempt completes the exact unmap/release commit, then stops at an external
         // scrub failure. The materializer first revokes both exact BootWired seals, then reuses
         // the same live cleanup. A retry resumes detached cleanup without reconstructing any PTE
         // token.
         assert_eq!(
-            materializer.rollback_published_pages(&mut lifecycle, &mut gateway, &mut resident,),
+            materializer.rollback_published_pages(
+                &mut lifecycle,
+                &mut gateway,
+                &mut objects,
+                &mut waits,
+                &mut resident,
+            ),
             Err(BootMaterializerError::AuthorityRejected(
                 KernelStatus::ProviderDead
             ))
         );
         let rollback = materializer
-            .rollback_published_pages(&mut lifecycle, &mut gateway, &mut resident)
+            .rollback_published_pages(
+                &mut lifecycle,
+                &mut gateway,
+                &mut objects,
+                &mut waits,
+                &mut resident,
+            )
             .unwrap();
         assert_eq!(gateway.scrub_calls, 13);
         assert_eq!(rollback.released_pages(), 12);
         assert_eq!(rollback.released_mappings(), 4);
         assert_eq!(rollback.released_objects(), 4);
+        assert_eq!(rollback.released_root_launches(), 2);
+        assert_eq!(rollback.released_address_spaces(), 2);
         assert_ne!(rollback.rollback_digest(), [0; 32]);
         assert_eq!(materializer.record(0, 0), None);
     }

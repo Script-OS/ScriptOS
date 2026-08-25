@@ -715,14 +715,20 @@ removal 的全量 prepare 随后失败，必须先 abort 全部 removal token，
 seal 恢复所有 root，返回时仍是完整 `LayoutsSealed`；一旦开始撤 PTE，则继续遵守 Detached
 单向清理规则，不再恢复 seal。
 
-当前实现边界已闭合到 `LayoutsSealed` 及其回滚，并已在任何 page/mapping reservation 前为
-全部 root 占住 actual Process/Thread/LaunchAuthority/StartPermit/InitialHandleTable 与 production
-publication 容量；但这些槽仍停在不可见 `BootReserved`，尚未把 sealed AddressSpace 原子绑定为
-lifecycle draft、生成 InitialHandleTable snapshot，也未铸造联合 root materialization receipt
-或消费 source lease，因此仍不得宣称 `RootsMaterialized`。后续真正
-`RootsMaterialized` 的回滚必须先经 D90 撤销这些 unpublished lifecycle draft，再复用同一组
-seal/live cleanup primitive，并额外撤销 root receipt/source-lease 事实，不能增加第二条页表
-撤销路径。
+当前实现边界已闭合到整代 `LaunchDraftsPrepared` 及其回滚，并已在任何 page/mapping
+reservation 前为全部 root 占住 actual Process/Thread/LaunchAuthority/StartPermit/
+InitialHandleTable 与 production publication 容量。materializer 使用一份 trusted monotonic
+snapshot 完成全部 root 的无副作用 preflight 后，才把所有 `BootReserved` 槽和 sealed
+AddressSpace 原子推进为上述不可见 lifecycle draft；clock unavailable、deadline overflow 或
+任一 root 验证失败都不会推进任何 root。反向路径先把整代 draft 交回，再逐 root 完成正式
+`StartFailed` D90 和 authority close，全部成功后才允许 seal/live page cleanup；D90 completion
+重放是 exact-idempotent，不能重复释放 Process/Thread/Permit。
+
+这些 draft 尚未 staging signed InitialHandlePlan，也没有生成非零 InitialHandleTable snapshot，
+更未铸造逐 root/联合 materialization receipt 或消费 source lease，因此仍不得宣称
+`RootsMaterialized`。后续真正 `RootsMaterialized` 的回滚必须继续先经 D90 撤销 unpublished
+lifecycle draft，再复用同一组 seal/live cleanup primitive，并额外撤销 root receipt/
+source-lease 事实，不能增加第二条页表撤销路径。
 
 handoff 时只移交已经消费完 prepared token 后形成的 compact live facts、namespace high-water、
 layout/resident accounting 和 rollback-closed digest；`MaybeUninit` journal、content write window
