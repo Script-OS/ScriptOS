@@ -38,6 +38,13 @@ HiveBase 只允许 unique decision hart 从一份 live `KernelBootstrapExecution
 标记 `DegradedNoEntropy`，不能声称随机化。首次进入使用 VS Bare，因此 `pc/sp` 的数值是 GPA；
 安全性来自 exact G-stage mapping，而不是恒等 HPA 或固定 machine address。
 
+HiveBase 的 entry assembly 只能接收 execution record 内嵌的 `BootKernelTrapFrame` 指针，不能接收
+调用方提供的 pc、sp、VMID、virtual hart 或寄存器数组。它先保存 decision hart 的 HS continuation，
+安装本 ABI 专用 `stvec`，写入 exact `hgatp(MODE=Sv39x4, VMID, root)` 并执行 `hfence.gvma`，随后
+把 HS `sstatus` 收束为 `SPP=VS, SIE=SPIE=0`，把全部 VS CSR 和通用寄存器恢复为上表状态后执行
+一次 `sret`。execution record 在 `sret` 前已经从 Published 单向推进到 Entered；汇编错误、意外
+返回或部分 CSR 写入都不能重新进入，也不能回退到 legacy guest。
+
 ## 3. 建立 SoS bootstrap root
 
 formal entry 只能从 plan 中唯一 `BootstrapPageTables` arena 建立第一份 Sv39 root。它必须：
@@ -69,6 +76,15 @@ root identity 与 seal digest登记进 bootstrap execution fact；未使用页�
 record 的构造是 HiveBase kernel 物化事务的最终提交点；任一 mapping、页表、entry/SP 或 trap
 provenance 尚未闭合都不能发布。unexpected kernel return、错 hart trap、错 G-stage root、旧
 `GuestContext` 或另一 workspace 发出 SBH1 时，boot attempt fail closed，不能转入 legacy handler。
+
+正式 bootstrap trap frame 是 execution record 的 HS-private 内嵌状态，不是 `GuestContext`，不进入
+ready queue，也没有 rotation 返回码。专用 trap entry 保存全部通用寄存器与 `sepc/vsstatus/vsatp/
+vstvec/vsie/vsscratch/vsepc`，恢复 exact HS continuation 后只接受 `scause=10` 且 `a7=SBH1`；同时
+核对 decision hart、当前 `hgatp`、record workspace/root 与 live FrameLedger owner。允许的唯一
+function 是零寄存器 payload 的 private Exchange。成功写回 response 后 `sepc += 4` 并恢复同一
+kernel；其他 interrupt、exception、extension、错 root/hart 或 gateway error 全部使本次启动失败，
+不得送入 `hs_trap_handle`、device gateway 或 `run_rotation`。HS handler 期间 `sscratch=0` 且中断
+关闭，handler 自身 fault 只能落入 fail-closed 路径，不能把 guest `t0` 误认成 frame pointer。
 
 ## 5. SoS 的独立复核与终态绑定
 

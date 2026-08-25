@@ -1203,9 +1203,17 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   `KernelBootstrapReceipt/ExecutionRecord`；发布后的异常析构只 quarantine。boot-private terminal
   现在要求 live/entered record 与 Bound source/inventory/operation floor 全等，并从请求中独立取得
   canonical root-set，以 `local generation + record kernel binding + root-set` 重算 operation digest；
-  rollback root-set 固定为零。尚未完成的是 production raw-slot orchestration、formal VS-Bare
+  rollback root-set 固定为零。该切片提交点尚未完成的是 production raw-slot orchestration、formal VS-Bare
   assembly entry、execution-record-only SBH1 trap 与 modern QEMU test generation，因此仍不得声称
   raw-slot kernel 已经可启动。
+- **Progress（2026-08-25，formal kernel entry/trap slice）**：HiveBase 已增加仅从 live
+  `KernelBootstrapExecutionRecord` 派生的一次性 VS-Bare entry 和 record-embedded HS-private trap
+  frame；entry exact 设置 pc/sp/a0、零化其余寄存器与 VS CSR，写入带 VMID 的 Sv39x4 `hgatp` 后
+  执行 `hfence.gvma`，并在首条指令前单向标记 Entered。新 trap entry 不使用 `GuestContext`、
+  `CURRENT_GUESTS`、`HOST_FRAMES` 或 rotation code，只接受来自 exact workspace/root/decision hart
+  的 `scause=10 + SBH1 Exchange`，其他 trap 全部 fail closed。当前 production startup 尚未调用
+  raw-slot reader→materializer→composite owner→formal entry 这条链，formal SoS image 也尚未由
+  test BootGeneration 生成；因此本切片只是 C3 切换缝，不是运行时双 dispatcher 或可启动声明。
 - **Progress（2026-08-24，root-plan pre-schema audit）**：持久 root 子格式落盘前发现并
   收口两个实现阻塞：BootServiceSet root 的执行主体必须是 typed
   `BootRoot(local BootGenerationId, RootRoleId)`，不能借保留 UserId；PM/MM 的初始 seal

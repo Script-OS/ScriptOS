@@ -6,6 +6,7 @@
 
 #![allow(dead_code)]
 
+use core::arch::global_asm;
 use core::ptr::NonNull;
 #[cfg(not(target_arch = "riscv64"))]
 use core::sync::atomic::{compiler_fence, Ordering};
@@ -32,6 +33,12 @@ use crate::boot_store::{
     BootKernelMaterializationSource, BootSourceLeaseAuthority, BootSourcePresentation,
 };
 use crate::frame_ledger::{BootFrameLease, BootFrameLeasePurpose, FRAME_BYTES};
+
+global_asm!(include_str!("boot_kernel_entry.S"));
+
+extern "C" {
+    fn _enter_formal_boot_kernel(frame: *mut BootKernelTrapFrame) -> !;
+}
 
 const PAGES_PER_EXTENT: usize = FRAME_BYTES / KERNEL_PAGE_BYTES as usize;
 const MAX_RESIDENT_EXTENTS: usize = 64;
@@ -1379,48 +1386,72 @@ enum KernelExecutionState {
     Entered,
 }
 
-/// Register state derived from the sole live execution record. It is not a serializable launch
-/// capability and can only be consumed by HiveBase's future formal VS-entry assembly.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct KernelBootstrapEntryState {
-    workspace: WorkspaceResourceIdentity,
+/// Dedicated stopped-state frame for the formal boot kernel. It is embedded in the execution
+/// record and is neither a schedulable `GuestContext` nor visible through G-stage mappings.
+#[repr(C, align(64))]
+pub(crate) struct BootKernelTrapFrame {
+    regs: [usize; 32],
+    sepc: usize,
+    vsstatus: usize,
+    vsatp: usize,
+    vstvec: usize,
+    vsie: usize,
+    vsscratch: usize,
+    vsepc: usize,
+    workspace_packed: u64,
     hgatp_root: usize,
-    vmid: u16,
-    decision_hart: u64,
-    decision_vhart: u64,
-    entry: u64,
-    stack_pointer: u64,
+    hgatp_value: usize,
+    decision_hart: usize,
+    host: [usize; 17],
 }
 
-impl KernelBootstrapEntryState {
-    pub(crate) const fn workspace(self) -> WorkspaceResourceIdentity {
-        self.workspace
+impl BootKernelTrapFrame {
+    const fn empty() -> Self {
+        Self {
+            regs: [0; 32],
+            sepc: 0,
+            vsstatus: 0,
+            vsatp: 0,
+            vstvec: 0,
+            vsie: 0,
+            vsscratch: 0,
+            vsepc: 0,
+            workspace_packed: 0,
+            hgatp_root: 0,
+            hgatp_value: 0,
+            decision_hart: 0,
+            host: [0; 17],
+        }
     }
 
-    pub(crate) const fn hgatp_root(self) -> usize {
-        self.hgatp_root
-    }
-
-    pub(crate) const fn vmid(self) -> u16 {
-        self.vmid
-    }
-
-    pub(crate) const fn decision_hart(self) -> u64 {
-        self.decision_hart
-    }
-
-    pub(crate) const fn decision_vhart(self) -> u64 {
-        self.decision_vhart
-    }
-
-    pub(crate) const fn entry(self) -> u64 {
-        self.entry
-    }
-
-    pub(crate) const fn stack_pointer(self) -> u64 {
-        self.stack_pointer
+    fn initialize(&mut self, receipt: KernelBootstrapReceipt) {
+        *self = Self::empty();
+        self.regs[2] = receipt.stack_pointer as usize;
+        self.regs[10] = receipt.decision_vhart as usize;
+        self.sepc = receipt.entry as usize;
+        self.workspace_packed = receipt.workspace.packed();
+        self.hgatp_root = receipt.hgatp_root;
+        self.hgatp_value = formal_hgatp_value(receipt.hgatp_root, receipt.vmid);
+        self.decision_hart = receipt.decision_hart as usize;
     }
 }
+
+const _: () = {
+    assert!(core::mem::offset_of!(BootKernelTrapFrame, regs) == 0x000);
+    assert!(core::mem::offset_of!(BootKernelTrapFrame, sepc) == 0x100);
+    assert!(core::mem::offset_of!(BootKernelTrapFrame, vsstatus) == 0x108);
+    assert!(core::mem::offset_of!(BootKernelTrapFrame, vsatp) == 0x110);
+    assert!(core::mem::offset_of!(BootKernelTrapFrame, vstvec) == 0x118);
+    assert!(core::mem::offset_of!(BootKernelTrapFrame, vsie) == 0x120);
+    assert!(core::mem::offset_of!(BootKernelTrapFrame, vsscratch) == 0x128);
+    assert!(core::mem::offset_of!(BootKernelTrapFrame, vsepc) == 0x130);
+    assert!(core::mem::offset_of!(BootKernelTrapFrame, workspace_packed) == 0x138);
+    assert!(core::mem::offset_of!(BootKernelTrapFrame, hgatp_root) == 0x140);
+    assert!(core::mem::offset_of!(BootKernelTrapFrame, hgatp_value) == 0x148);
+    assert!(core::mem::offset_of!(BootKernelTrapFrame, decision_hart) == 0x150);
+    assert!(core::mem::offset_of!(BootKernelTrapFrame, host) == 0x158);
+    assert!(core::mem::size_of::<BootKernelTrapFrame>() == 512);
+};
 
 /// Sole live owner of the materialized SoS kernel workspace. Dropping it cannot release backing:
 /// published extents are quarantined because stale execution or translation references may exist.
@@ -1428,6 +1459,7 @@ pub(crate) struct KernelBootstrapExecutionRecord {
     receipt: KernelBootstrapReceipt,
     backing: KernelBootstrapBacking,
     state: KernelExecutionState,
+    trap_frame: BootKernelTrapFrame,
 }
 
 impl PreparedKernelExecution {
@@ -1522,6 +1554,7 @@ impl PreparedKernelExecution {
             receipt,
             backing: self.backing,
             state: KernelExecutionState::Published,
+            trap_frame: BootKernelTrapFrame::empty(),
         }
     }
 
@@ -1602,27 +1635,16 @@ impl KernelBootstrapExecutionRecord {
 
     pub(crate) fn commit_formal_entry(
         &mut self,
-        workspace: WorkspaceResourceIdentity,
-        hgatp_root: usize,
-        decision_hart: u64,
-    ) -> Result<KernelBootstrapEntryState, KernelBootstrapMaterializationError> {
+    ) -> Result<NonNull<BootKernelTrapFrame>, KernelBootstrapMaterializationError> {
         if self.state != KernelExecutionState::Published
-            || workspace != self.receipt.workspace
-            || hgatp_root != self.receipt.hgatp_root
-            || decision_hart != self.receipt.decision_hart
+            || crate::context::this_hart() as u64 != self.receipt.decision_hart
+            || !self.backing.all_owned()
         {
             return Err(KernelBootstrapMaterializationError::ExecutionRecordConflict);
         }
+        self.trap_frame.initialize(self.receipt);
         self.state = KernelExecutionState::Entered;
-        Ok(KernelBootstrapEntryState {
-            workspace,
-            hgatp_root,
-            vmid: self.receipt.vmid,
-            decision_hart,
-            decision_vhart: self.receipt.decision_vhart,
-            entry: self.receipt.entry,
-            stack_pointer: self.receipt.stack_pointer,
-        })
+        Ok(NonNull::from(&mut self.trap_frame))
     }
 
     pub(crate) fn matches_trap_provenance(
@@ -1633,6 +1655,8 @@ impl KernelBootstrapExecutionRecord {
         self.state == KernelExecutionState::Entered
             && workspace == self.receipt.workspace
             && hgatp_root == self.receipt.hgatp_root
+            && self.trap_frame.workspace_packed == workspace.packed()
+            && self.trap_frame.hgatp_root == hgatp_root
             && self.backing.all_owned()
     }
 
@@ -1683,4 +1707,71 @@ fn map_aperture_error(error: BootPrivateApertureError) -> KernelBootstrapMateria
             KernelBootstrapMaterializationError::PageTableConflict
         }
     }
+}
+
+fn formal_hgatp_value(root: usize, vmid: u16) -> usize {
+    const SV39X4_MODE: usize = 8;
+    (SV39X4_MODE << 60) | ((vmid as usize) << 44) | (root >> 12)
+}
+
+/// Enter the formal kernel from the record-embedded frame. This function has no legacy return
+/// path; every non-SBH1 trap is terminal and the old rotation dispatcher is unreachable.
+pub(crate) unsafe fn enter_formal_kernel(frame: NonNull<BootKernelTrapFrame>) -> ! {
+    _enter_formal_boot_kernel(frame.as_ptr())
+}
+
+#[no_mangle]
+extern "C" fn boot_kernel_trap_handle(
+    frame: *mut BootKernelTrapFrame,
+    scause: usize,
+    sepc: usize,
+    stval: usize,
+    htval: usize,
+) -> usize {
+    let Some(frame) = NonNull::new(frame) else {
+        crate::console::halt();
+    };
+    // SAFETY: only `_boot_kernel_trap_entry` passes the record-embedded frame from sscratch.
+    let frame = unsafe { &mut *frame.as_ptr() };
+    let workspace = WorkspaceResourceIdentity::from_packed(frame.workspace_packed);
+    let valid = workspace.is_some()
+        && scause == 10
+        && sepc == frame.sepc
+        && crate::context::this_hart() == frame.decision_hart
+        && crate::csr::read_hgatp() == frame.hgatp_value
+        && frame.regs[17] as u64 == shared::boot_private_handoff::BOOT_PRIVATE_HANDOFF_EXTENSION;
+    if valid {
+        let result = crate::boot_private_handoff::dispatch_exchange(
+            frame.regs[16] as u64,
+            [
+                frame.regs[10] as u64,
+                frame.regs[11] as u64,
+                frame.regs[12] as u64,
+                frame.regs[13] as u64,
+                frame.regs[14] as u64,
+                frame.regs[15] as u64,
+            ],
+            workspace.expect("validated nonzero workspace identity"),
+            frame.hgatp_root,
+        );
+        if let Ok(words) = result {
+            for (index, word) in words.iter().enumerate() {
+                frame.regs[10 + index] = *word as usize;
+            }
+            frame.sepc = sepc
+                .checked_add(4)
+                .unwrap_or_else(|| crate::console::halt());
+            return 0;
+        }
+    }
+    crate::console::putstr("[hivebase] formal kernel trap rejected: scause=");
+    crate::console::puthex(scause);
+    crate::console::putstr(", sepc=");
+    crate::console::puthex(sepc);
+    crate::console::putstr(", stval=");
+    crate::console::puthex(stval);
+    crate::console::putstr(", htval=");
+    crate::console::puthex(htval);
+    crate::console::putstr(" — boot attempt failed closed\n");
+    crate::console::halt()
 }

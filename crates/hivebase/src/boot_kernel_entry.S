@@ -1,0 +1,203 @@
+# ScriptOS formal raw-slot kernel entry/trap path.
+#
+# This file intentionally does not use GuestContext, CURRENT_GUESTS, HOST_FRAMES or
+# run_rotation. sscratch contains the execution-record-embedded BootKernelTrapFrame.
+
+    .section .text.boot_kernel_entry, "ax"
+    .balign 4
+    .option push
+    .option norelax
+
+    .globl _enter_formal_boot_kernel
+_enter_formal_boot_kernel:
+    # Save the unique decision-hart host continuation in frame->host @ 0x158.
+    sd      sp, 0x158(a0)
+    sd      ra, 0x160(a0)
+    sd      gp, 0x168(a0)
+    sd      tp, 0x170(a0)
+    sd      s0, 0x178(a0)
+    sd      s1, 0x180(a0)
+    sd      s2, 0x188(a0)
+    sd      s3, 0x190(a0)
+    sd      s4, 0x198(a0)
+    sd      s5, 0x1a0(a0)
+    sd      s6, 0x1a8(a0)
+    sd      s7, 0x1b0(a0)
+    sd      s8, 0x1b8(a0)
+    sd      s9, 0x1c0(a0)
+    sd      s10, 0x1c8(a0)
+    sd      s11, 0x1d0(a0)
+    csrr    t1, sstatus
+    sd      t1, 0x1d8(a0)
+
+    mv      t0, a0
+    la      t1, _boot_kernel_trap_entry
+    csrw    stvec, t1
+    ld      t1, 0x148(t0)
+    csrw    hgatp, t1
+    hfence.gvma x0, x0
+    csrw    hvip, zero
+    li      t1, 0x180
+    csrw    hstatus, t1
+    li      t1, 0x100           # SPP=1, SIE=SPIE=0: exact first entry into VS.
+    csrw    sstatus, t1
+    ld      t1, 0x100(t0)
+    csrw    sepc, t1
+    ld      t1, 0x108(t0)
+    csrw    vsstatus, t1
+    ld      t1, 0x110(t0)
+    csrw    vsatp, t1
+    ld      t1, 0x118(t0)
+    csrw    vstvec, t1
+    ld      t1, 0x120(t0)
+    csrw    vsie, t1
+    ld      t1, 0x128(t0)
+    csrw    vsscratch, t1
+    ld      t1, 0x130(t0)
+    csrw    vsepc, t1
+    csrw    sscratch, t0
+    j       _restore_formal_boot_kernel
+
+    .globl _boot_kernel_trap_entry
+_boot_kernel_trap_entry:
+    csrrw   t0, sscratch, t0
+    beqz    t0, _formal_boot_kernel_fail
+    sd      x1, 0x008(t0)
+    sd      x2, 0x010(t0)
+    sd      x3, 0x018(t0)
+    sd      x4, 0x020(t0)
+    sd      x6, 0x030(t0)
+    sd      x7, 0x038(t0)
+    sd      x8, 0x040(t0)
+    sd      x9, 0x048(t0)
+    sd      x10, 0x050(t0)
+    sd      x11, 0x058(t0)
+    sd      x12, 0x060(t0)
+    sd      x13, 0x068(t0)
+    sd      x14, 0x070(t0)
+    sd      x15, 0x078(t0)
+    sd      x16, 0x080(t0)
+    sd      x17, 0x088(t0)
+    sd      x18, 0x090(t0)
+    sd      x19, 0x098(t0)
+    sd      x20, 0x0a0(t0)
+    sd      x21, 0x0a8(t0)
+    sd      x22, 0x0b0(t0)
+    sd      x23, 0x0b8(t0)
+    sd      x24, 0x0c0(t0)
+    sd      x25, 0x0c8(t0)
+    sd      x26, 0x0d0(t0)
+    sd      x27, 0x0d8(t0)
+    sd      x28, 0x0e0(t0)
+    sd      x29, 0x0e8(t0)
+    sd      x30, 0x0f0(t0)
+    sd      x31, 0x0f8(t0)
+    csrr    t1, sscratch
+    sd      t1, 0x028(t0)
+    csrr    t1, sepc
+    sd      t1, 0x100(t0)
+    csrr    t1, vsstatus
+    sd      t1, 0x108(t0)
+    csrr    t1, vsatp
+    sd      t1, 0x110(t0)
+    csrr    t1, vstvec
+    sd      t1, 0x118(t0)
+    csrr    t1, vsie
+    sd      t1, 0x120(t0)
+    csrr    t1, vsscratch
+    sd      t1, 0x128(t0)
+    csrr    t1, vsepc
+    sd      t1, 0x130(t0)
+
+    # Restore the exact HS continuation; no scheduler or legacy context is consulted.
+    ld      sp, 0x158(t0)
+    ld      ra, 0x160(t0)
+    ld      gp, 0x168(t0)
+    ld      tp, 0x170(t0)
+    ld      s0, 0x178(t0)
+    ld      s1, 0x180(t0)
+    ld      s2, 0x188(t0)
+    ld      s3, 0x190(t0)
+    ld      s4, 0x198(t0)
+    ld      s5, 0x1a0(t0)
+    ld      s6, 0x1a8(t0)
+    ld      s7, 0x1b0(t0)
+    ld      s8, 0x1b8(t0)
+    ld      s9, 0x1c0(t0)
+    ld      s10, 0x1c8(t0)
+    ld      s11, 0x1d0(t0)
+    ld      t1, 0x1d8(t0)
+    csrw    sstatus, t1
+    li      t1, 0x2
+    csrc    sstatus, t1         # no nested HS interrupt while sscratch holds guest t0.
+    mv      s11, t0             # callee-saved frame base across the Rust handler.
+    csrw    sscratch, zero      # any HS fault in the handler fails closed, never treats guest t0 as a frame.
+    mv      a0, t0
+    csrr    a1, scause
+    csrr    a2, sepc
+    csrr    a3, stval
+    csrr    a4, htval
+    call    boot_kernel_trap_handle
+    bnez    a0, _formal_boot_kernel_fail
+    mv      t0, s11
+    j       _restore_formal_boot_kernel
+
+_formal_boot_kernel_fail:
+    csrw    sscratch, zero
+    j       _formal_boot_kernel_fail
+
+    .globl _restore_formal_boot_kernel
+_restore_formal_boot_kernel:
+    li      t1, 0x180
+    csrw    hstatus, t1
+    li      t1, 0x100
+    csrw    sstatus, t1
+    ld      t1, 0x100(t0)
+    csrw    sepc, t1
+    ld      t1, 0x108(t0)
+    csrw    vsstatus, t1
+    ld      t1, 0x110(t0)
+    csrw    vsatp, t1
+    ld      t1, 0x118(t0)
+    csrw    vstvec, t1
+    ld      t1, 0x120(t0)
+    csrw    vsie, t1
+    ld      t1, 0x128(t0)
+    csrw    vsscratch, t1
+    ld      t1, 0x130(t0)
+    csrw    vsepc, t1
+    csrw    sscratch, t0
+    ld      x1, 0x008(t0)
+    ld      x2, 0x010(t0)
+    ld      x3, 0x018(t0)
+    ld      x4, 0x020(t0)
+    ld      x6, 0x030(t0)
+    ld      x7, 0x038(t0)
+    ld      x8, 0x040(t0)
+    ld      x9, 0x048(t0)
+    ld      x10, 0x050(t0)
+    ld      x11, 0x058(t0)
+    ld      x12, 0x060(t0)
+    ld      x13, 0x068(t0)
+    ld      x14, 0x070(t0)
+    ld      x15, 0x078(t0)
+    ld      x16, 0x080(t0)
+    ld      x17, 0x088(t0)
+    ld      x18, 0x090(t0)
+    ld      x19, 0x098(t0)
+    ld      x20, 0x0a0(t0)
+    ld      x21, 0x0a8(t0)
+    ld      x22, 0x0b0(t0)
+    ld      x23, 0x0b8(t0)
+    ld      x24, 0x0c0(t0)
+    ld      x25, 0x0c8(t0)
+    ld      x26, 0x0d0(t0)
+    ld      x27, 0x0d8(t0)
+    ld      x28, 0x0e0(t0)
+    ld      x29, 0x0e8(t0)
+    ld      x30, 0x0f0(t0)
+    ld      x31, 0x0f8(t0)
+    ld      x5, 0x028(t0)
+    sret
+
+    .option pop

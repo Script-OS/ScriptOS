@@ -20,7 +20,7 @@ use shared::boot_private_handoff::{
 use shared::device_gateway::WorkspaceResourceIdentity;
 
 use crate::boot_kernel::{
-    KernelBootstrapEntryState, KernelBootstrapExecutionRecord, PreparedKernelHandoff,
+    BootKernelTrapFrame, KernelBootstrapExecutionRecord, PreparedKernelHandoff,
 };
 use crate::boot_reservation::{
     BootHandoffControlBacking, BootHandoffPageReservation, BootSourceApertureBacking,
@@ -725,14 +725,12 @@ impl BootPrivateHandoffOwner {
     /// entered and therefore cannot be retried through a legacy context.
     pub(crate) fn commit_formal_kernel_entry(
         &mut self,
-        workspace: WorkspaceResourceIdentity,
-        hgatp_root: usize,
-    ) -> Result<KernelBootstrapEntryState, BootPrivateHandoffOwnerError> {
+    ) -> Result<NonNull<BootKernelTrapFrame>, BootPrivateHandoffOwnerError> {
         if crate::context::this_hart() != crate::mp::init_hart_id() {
             return Err(BootPrivateHandoffOwnerError::WrongHart);
         }
         self.kernel
-            .commit_formal_entry(workspace, hgatp_root, crate::context::this_hart() as u64)
+            .commit_formal_entry()
             .map_err(|_| BootPrivateHandoffOwnerError::KernelExecution)
     }
 
@@ -931,18 +929,20 @@ pub(crate) fn install_owner(
 /// Consume the one formal-entry transition from the installed composite owner. The returned state
 /// is derived from the execution record; callers cannot provide pc, sp, VMID or virtual-hart data.
 #[cfg(target_arch = "riscv64")]
-pub(crate) fn commit_formal_kernel_entry(
-    workspace: WorkspaceResourceIdentity,
-    hgatp_root: usize,
-) -> Result<KernelBootstrapEntryState, BootPrivateHandoffOwnerError> {
+pub(crate) fn enter_formal_kernel() -> ! {
     if crate::context::this_hart() != crate::mp::init_hart_id() {
-        return Err(BootPrivateHandoffOwnerError::WrongHart);
+        crate::console::halt();
     }
     // SAFETY: the decision hart is the sole owner and formal entry is a one-shot record state.
     let owner = unsafe { &mut *BOOT_PRIVATE_HANDOFF_OWNER.0.get() }
         .as_mut()
-        .ok_or(BootPrivateHandoffOwnerError::Conflict)?;
-    owner.commit_formal_kernel_entry(workspace, hgatp_root)
+        .unwrap_or_else(|| crate::console::halt());
+    let frame = owner
+        .commit_formal_kernel_entry()
+        .unwrap_or_else(|_| crate::console::halt());
+    // SAFETY: the one-shot transition above initialized the record-embedded frame and terminally
+    // marked the execution record Entered before any guest instruction can retire.
+    unsafe { crate::boot_kernel::enter_formal_kernel(frame) }
 }
 
 /// Formal private doorbell endpoint for the future C3 boot-workspace trap. The legacy
