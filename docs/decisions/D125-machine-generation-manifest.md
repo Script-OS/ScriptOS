@@ -25,7 +25,18 @@ manifest 至少固定：
 - candidate attempt ceiling；
 - 有界、key-id 与 public key 均唯一的 Ed25519 trust roster，其中每项只有 opaque `key_id`
   与 public key。相同 public key 不能以不同 key-id 重复出现，避免外部 signing key 对应多个
-  slot identity。
+  slot identity；
+- exact BootServiceSet policy profile：canonical root顺序、generation-local nonzero
+  `RootRoleId`、唯一PM genesis、direct `StartAfter` mask、每个root的四类object/package digest、
+  SYSTEM ExecutionContext与ABI/loader/grant revisions、有限launch/initial-grant window、唯一MM
+  handoff recipient，以及每条完整InitialHandle intent对应的endpoint/machine-facet profile。
+
+root policy 是同一 machine-generation manifest 的一部分，不是 signed bundle 自己声明的
+“允许列表”。其 canonical digest 必须进入 machine-policy digest，使host provisioner、HiveBase
+handoff 与formal SoS consumer对同一 profile 对账。运行时的bundle digest、boot attempt、slot/source
+epoch属于本次受保护事务的correlation fact，不能编译进profile；root plan/context/handle/image object
+digest可以编译进profile，因为这些对象不包含formal kernel bytes或machine-policy digest，不产生
+hash自引用。formal kernel自身的object/image digest不得反向进入它内嵌的machine policy。
 
 builder 必须先对 canonical manifest 做完整静态校验，再生成 HiveBase 消费的 typed immutable policy；
 HiveBase 启动时仍须使用 D121 inventory 与 D124 device config 独立复核 exact resource identity、logical
@@ -38,7 +49,9 @@ protected I/O 前进入 recovery。
 
 1. formal boot/HiveBase 工件中的不可变 machine policy；
 2. raw image builder 的 protected-range 布局、初始 canonical boot-control page 和 A/B slot
-   placement；同一source也供formal SoS kernel编译取得placement profile。
+   placement；同一source也供formal SoS kernel编译取得placement与exact BootRootPolicy profile；
+3. signed BootBundle producer对root顺序、依赖、object引用和package digest的构建期对账。producer
+   只能序列化manifest已经决定的事实，不能从目录扫描、文件名或运行时服务发现补选root。
 
 各消费方不得各自维护 LBA、kernel windows、policy epoch、key roster 或 resource digest 常量。raw image builder
 可以另外取得待签 bundle 与 signing-key handle，但必须证明该私钥对应 manifest roster 中 exact
@@ -62,6 +75,12 @@ NodeId、raw phandle、枚举序号、capacity、feature bits 与 queue ceiling�
   legacy FAT/QEMU-loader fallback。
 - machine policy 变更必须产生新 machine generation，并重新生成 formal boot 与 raw image
   provisioning 输出；不得只替换其中一个产物。
+
+闭包构建顺序固定为：先由已锁定toolchain/package source生成不含machine policy的root
+artifacts；再把其canonical object/package digests写入唯一typed manifest并生成BootRootPolicy；随后
+构建内嵌该policy的formal SoS kernel；最后才组装包含kernel pair与root objects的bundle、签名并
+发布raw image。禁止先构建kernel、再让kernel image digest参与自身policy，或在签名后回填root
+policy字段。
 
 ## 默认单 workspace；A/B workspace 只属于测试
 
@@ -124,3 +143,28 @@ BootServiceSet、不把fixture变成PackageRevision，也不构成上述C3 produ
 同crate现也提供canonical `KernelBootstrapPlan` writer机制：它保持调用方mapping顺序、填充exact v1
 revision/flags并立即经shared decoder回读；它不解析ELF、不完成relocation、不选择placement，也不把
 任意bytes升级为正式kernel pair。
+
+## C3 headless BootServiceSet profile（2026-08-26 定稿）
+
+当前仓库的C3 test machine generation固定下面的canonical root顺序和direct `StartAfter` edges。
+数值role id只在该generation中稳定，以`root_index + 1`分配；kernel只消费manifest记录，不包含这张
+角色表或固定root count。依赖是Ready gate；`Entropy`可以以`Unseeded`发布Ready，`Credential`的
+enrollment/rotation另在operation层等待`CryptoReady`，不能把两种状态混成启动环。
+
+| index | RootRoleId | root | direct StartAfter |
+|---:|---:|---|---|
+| 0 | 1 | PM | — |
+| 1 | 2 | SYSTEM MM | PM |
+| 2 | 3 | block driver | SYSTEM MM |
+| 3 | 4 | virtio-rng driver | SYSTEM MM |
+| 4 | 5 | raw-store | block driver |
+| 5 | 6 | Entropy Service | virtio-rng driver |
+| 6 | 7 | Package Store | raw-store |
+| 7 | 8 | Identity Service | raw-store |
+| 8 | 9 | Credential Service | Identity Service、Entropy Service |
+| 9 | 10 | bootstrap assembler | Package Store、Identity Service |
+
+该profile是headless C3闭包。Terminal Provider、Workspace Environment Service和shell属于C5，
+不得以可选空记录或disabled root塞进C3表。SYSTEM boot workspace仍是machine-local slot 0且不计作
+normal workspace；bootstrap assembler在后续事务中默认只建立一个normal workspace。A/B workspace
+只由专门测试装配图创建，与本表和A/B protected boot slot均无关。

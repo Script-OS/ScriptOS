@@ -1319,6 +1319,16 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   发布。ABI预留纪律同时固化为“当前zero/unknown/fail-closed；启用必须提升revision并定义schema、
   owner、rights、digest与测试”，不形成隐式兼容route。仓库仍无production root ELF，故本切片不
   声称真实SYSTEM service artifact或signed bundle已完成。
+- **Decision（2026-08-26，C3 headless root policy）**：C3 test generation的exact canonical
+  root顺序定稿为`PM -> MM -> {block driver, virtio-rng driver} -> {raw-store, Entropy} ->
+  {Package Store, Identity} -> Credential -> bootstrap assembler`；direct edges逐项固定为
+  `MM<-PM`、`block<-MM`、`rng<-MM`、`raw-store<-block`、`Entropy<-rng`、
+  `Package<-raw-store`、`Identity<-raw-store`、`Credential<-Identity+Entropy`、
+  `assembler<-Package+Identity`。Entropy Ready允许Unseeded，Credential安全随机操作另等CryptoReady。
+  Terminal/Environment/shell属于C5；默认normal workspace仍只有一个。该roster必须作为D125同一
+  typed manifest的BootRootPolicy profile进入machine-policy digest与bundle producer，不能成为kernel
+  常量、目录扫描结果或signed bundle自批权限。构建闭包按`root artifacts -> manifest/policy ->
+  formal kernel -> bundle/signature/raw image`执行，避免policy/hash自引用。
 - **Progress（2026-08-24，root-plan pre-schema audit）**：持久 root 子格式落盘前发现并
   收口两个实现阻塞：BootServiceSet root 的执行主体必须是 typed
   `BootRoot(local BootGenerationId, RootRoleId)`，不能借保留 UserId；PM/MM 的初始 seal

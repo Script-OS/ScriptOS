@@ -112,6 +112,12 @@ BootServiceSet 的 boot handoff seal。PM 负责生命周期槽、死亡事实�
 
 root 集合不是内核硬编码的“五进程表”。一个可登录、可交互的 machine generation 通常至少列出 SYSTEM MM、bootstrap assembler、最小 block/store、Package Store、Identity Service、Credential Service、Entropy Service，以及 SYSTEM Terminal Provider；不提供登录的 headless/recovery generation 可以按其 exact policy 省略 terminal 或用户身份入口，但不能用硬编码默认 UserId 冒充已认证 normal session。Identity/Credential roots 在 persistent store ready 后恢复；Credential enrollment/rotation 还要等待 Entropy Service `CryptoReady`，不能反向要求 PM/handle/StartCommit 先取得 secure random。Workspace Environment Service 不必进入最小 root 集：assembler 可以用声明 `NoEnvironment` 的普通 EntryContract 启动它，待它恢复 EnvRevision 后再激活需要 env 的 shell/应用。MM 的 pager-critical 工作集和替换实例预算由 BootServiceSet 固定，不能等 MM 已经 fault/死亡后再向它自己申请。普通 shell、应用、可选 provider、用户安装的 driver 和 workspace daemon 禁止进入 BootServiceSet。
 
+当前C3 headless test generation的exact 10-root顺序、role id与direct `StartAfter` DAG由
+[`D125`](../../decisions/D125-machine-generation-manifest.md)固定。它额外包含独立virtio-rng
+driver，使Entropy Service只消费typed approved source而不持有DeviceHandle；Terminal、Environment
+和shell留到C5。这个测试profile验证任意manifest-driven root集，不把十个角色提升为kernel ABI或
+所有production generation的必选常量。
+
 M1 只实现单 BootGeneration。PM 启动任一 root 失败或 root 死亡时，内核发布可信死亡事实，PM 将 generation 升级为 unhealthy 并进入受控关机/重启；不得由内核根据角色名自行重启，也不允许 PM 临时换 image 自救。预算化原地 restart、BootRoleLease handoff 和多 generation 切换只有在 pager-critical closure、持久恢复与替换状态都能证明后才启用。BootServiceSet 可以保留这些策略字段作为后续 schema，但 M1 不宣称已经执行它们。
 
 ### 2.15.2 bootstrap/runtime role handoff
