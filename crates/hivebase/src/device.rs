@@ -11,7 +11,9 @@ use crate::boot_block::{
     BootBlockPoll, BootBlockQuiesceFact, BootBlockResourceFact, BootBlockTransportError,
     BootVirtqueueMemory, ReadyModernVirtioBlock, VolatileVirtioMmio,
 };
-use crate::boot_store::AuthorizedBootRead;
+use crate::boot_store::{
+    AuthorizedBootControlFlush, AuthorizedBootControlWrite, AuthorizedBootRead,
+};
 use crate::platform::{
     InterruptProperty, NodeId, PlatformInventory, RangeKind, ResourceKind, ResourceRange,
 };
@@ -336,6 +338,32 @@ impl ProtectedBootBlockAdapter {
             .as_mut()
             .ok_or(BootBlockTransportError::ResourceBusy)?
             .submit_authorized_read(authorized)
+    }
+
+    pub(crate) fn submit_boot_control_write(
+        &mut self,
+        authorized: &AuthorizedBootControlWrite<'_>,
+    ) -> Result<u64, BootBlockTransportError> {
+        if self.quiesce.is_some() {
+            return Err(BootBlockTransportError::QuiesceIncomplete);
+        }
+        self.adapter
+            .as_mut()
+            .ok_or(BootBlockTransportError::ResourceBusy)?
+            .submit_authorized_control_write(authorized)
+    }
+
+    pub(crate) fn submit_boot_control_flush(
+        &mut self,
+        authorized: &AuthorizedBootControlFlush,
+    ) -> Result<u64, BootBlockTransportError> {
+        if self.quiesce.is_some() {
+            return Err(BootBlockTransportError::QuiesceIncomplete);
+        }
+        self.adapter
+            .as_mut()
+            .ok_or(BootBlockTransportError::ResourceBusy)?
+            .submit_authorized_control_flush(authorized)
     }
 
     pub(crate) fn poll_boot_completion(

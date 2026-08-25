@@ -15,7 +15,9 @@ use shared::device_gateway::PhysicalDeviceId;
 use crate::boot_reservation::{
     BootQueueReservation, BootReservationError, BOOT_QUEUE_VISIBLE_BYTES,
 };
-use crate::boot_store::AuthorizedBootRead;
+use crate::boot_store::{
+    AuthorizedBootControlFlush, AuthorizedBootControlWrite, AuthorizedBootRead,
+};
 
 const VIRTIO_MMIO_MAGIC: u32 = 0x7472_6976;
 const VIRTIO_MMIO_VERSION_MODERN: u32 = 2;
@@ -520,6 +522,25 @@ impl BootBlockCompletion {
     pub(crate) const fn transferred_bytes(self) -> u32 {
         self.transferred_bytes
     }
+
+    #[cfg(test)]
+    pub(crate) const fn for_test(
+        request_id: u64,
+        queue_reservation_epoch: u64,
+        kind: BootBlockRequestKind,
+        logical_lba: u64,
+        logical_blocks: u32,
+        transferred_bytes: u32,
+    ) -> Self {
+        Self {
+            request_id,
+            queue_reservation_epoch,
+            kind,
+            logical_lba,
+            logical_blocks,
+            transferred_bytes,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -596,6 +617,28 @@ impl<R: VirtioMmioRegisters> ReadyModernVirtioBlock<R> {
         authorized: &AuthorizedBootRead,
     ) -> Result<u64, BootBlockTransportError> {
         self.submit_read(authorized.logical_lba(), authorized.logical_blocks())
+    }
+
+    pub(crate) fn submit_authorized_control_write(
+        &mut self,
+        authorized: &AuthorizedBootControlWrite<'_>,
+    ) -> Result<u64, BootBlockTransportError> {
+        let block_bytes = self.resource.logical_block_bytes as usize;
+        if usize::try_from(authorized.logical_blocks())
+            .ok()
+            .and_then(|blocks| blocks.checked_mul(block_bytes))
+            != Some(authorized.page().len())
+        {
+            return Err(BootBlockTransportError::InvalidRequest);
+        }
+        self.submit_write(authorized.logical_lba(), authorized.page())
+    }
+
+    pub(crate) fn submit_authorized_control_flush(
+        &mut self,
+        _authorized: &AuthorizedBootControlFlush,
+    ) -> Result<u64, BootBlockTransportError> {
+        self.submit_flush()
     }
 
     fn submit_read(

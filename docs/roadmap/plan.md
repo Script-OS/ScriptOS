@@ -967,7 +967,8 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   `source_lease_epoch = boot_attempt`。host authority fixture、shared corruption tests 与 HiveBase
   RISC-V/no_std cross check 已通过。真实 DTB resource digest producer与boot-reserved queue backing
   已接线；selected-source reservation与policy-bound reader现已由下述切片接入D123/D124生产类型
-  边界，但尚未由完整启动编排调用。SoS private gateway、具体protected writer与 inventory
+  边界，policy-bound writer机制也已由下述切片完成，但尚未由完整启动编排调用。SoS private
+  gateway与 inventory
   Bound/Frozen仍未接线，因此这里仍只是production-shaped mechanism，不是raw production boot。
 - **Decision（2026-08-25，D124 modern boot transport）**：production boot block adapter只接受
   VirtIO MMIO `Version == 2`，不实现 Version=1/fallback/双 dispatcher。设备必须提供
@@ -1002,8 +1003,8 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   不再被解释成closure receipt。
   polling/IRQ仍是同一`poll_completion`之上的策略，不形成双状态机。isolated host对抗fixture
   10/10与HiveBase RISC-V/no_std check通过。queue producer、quiesce、source seal与driver handoff
-  已由下述切片接线；policy-bounded reader已直接收窄该journal，但仍缺具体protected writer与
-  private gateway，这些闭合前不得触发
+  已由下述切片接线；policy-bounded reader/writer已直接收窄该journal，但仍缺private gateway与
+  启动编排，这些闭合前不得触发
   raw boot I/O。
 - **Decision（2026-08-25，D124 boot-reserved memory authority）**：D121 `FrameLedger`保持唯一
   HPA容量真值；其上新增的boot reservation层只管理typed lifecycle，不形成第二allocator。
@@ -1035,7 +1036,7 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   该payload-verified事实，不能由仅含header identity的对象伪造；authenticated header另绑定exact
   machine policy digest与本次`BootBlockResourceFact`，不能跨policy/device authority重放。shared
   boot-auth 39/39、boot-store authority 9/9与HiveBase cross check通过。source token move与seal已由
-  下述切片接线；policy-bound reader也已完成production类型收窄，但private gateway/writer未闭合前
+  下述切片接线；policy-bound reader/writer也已完成production类型收窄，但private gateway/启动编排未闭合前
   本机制仍不宣称完整raw boot已接线。
 - **Progress（2026-08-25，D124 request-aware quiesce）**：已删除Idle-only
   `abort_unissued`路径并实现唯一`BootstrapOwned -> BootstrapQuiescing -> Quiesced`事务。physical
@@ -1059,7 +1060,7 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   Prepared source意外Drop可scrub/release；Sealed/Leased source意外Drop只quarantine，不能把对象销毁
   冒充SoS borrow closure。
   frame ledger 9/9、boot-store 9/9与HiveBase RISC-V/no_std check通过；policy-bound reader见下述
-  切片，private gateway/writer未接线前不宣称raw production boot。
+  切片，private gateway/启动编排未接线前不宣称raw production boot。
 - **Progress（2026-08-25，D123 policy-bound protected reader）**：已新增D123 policy到D124
   request journal的唯一typed投影（writer切片按下述决策将对象定名为`PolicyBoundBootStoreIo`）：
   设备层不再接受裸
@@ -1070,7 +1071,7 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   裸长度入口，只消费`PreparedBootAttempt`从authenticated header铸造的一次性permit；production
   payload verifier只接受实际reservation，`VerifiedBootSlot`绑定其reservation epoch，seal拒绝
   “验证A后封存同长度B”。isolated boot-store 10/10与HiveBase RISC-V/no_std check通过。当前剩余
-  BOOT-1边界是具体policy-bound control writer、HiveBase private gateway/启动编排和inventory
+  BOOT-1边界是HiveBase private gateway/启动编排和inventory
   `Bound/Frozen`；这些完成前仍不得宣称raw production boot。
 - **Decision（2026-08-25，D123 protected writer transaction）**：最终I/O owner收口为同一
   `PolicyBoundBootStoreIo`，读取、control WRITE/FLUSH、selected payload读取与quiesce不得拆成双
@@ -1080,8 +1081,21 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   retire后才能铸造同queue FLUSH authorization；durability receipt绑定resource/policy/full-page
   domain digest、base/target generation、queue epoch与write/flush request id。只有该receipt全等复核
   才产生`CommittedBootAttempt`。错误或Drop保持旧内存authority并fail-closed保留/隔离owner，后续由
-  双页recovery判断持久事实；不提供blocking busy-loop、caller成功回调或兼容重试入口。下一代码切片
-  直接实现该事务，然后才接private gateway/启动编排。
+  双页recovery判断持久事实；不提供blocking busy-loop、caller成功回调或兼容重试入口。该事务现已
+  由下述代码切片实现，后续才接private gateway/启动编排。
+- **Progress（2026-08-25，D123 policy-bound protected writer）**：最终owner已直接定名
+  `PolicyBoundBootStoreIo`，旧reader类型与production `BootControlCommitIo`泛型入口均删除且无兼容
+  alias。`PreparedBootAttempt`先重验canonical page、base/opposite target、record generation、
+  InFlight、policy/resource并生成domain-separated commit digest；只有typed
+  `AuthorizedBootControlWrite`可进入D124，WRITE exact completion retire后才产生move-only flush
+  authorization，FLUSH exact completion再产生durability receipt。authority与I/O owner在事务期间
+  同时锁定commit digest，拒绝READ、第二commit与quiesce；receipt联合核对same queue epoch、连续
+  write/flush request id与commit digest后，本地尾提交才同时更新control state并解锁。completed
+  transaction的幂等查询仍复核final state、policy/resource、queue epoch和receipt，不能跨authority/
+  adapter重放。底层raw read/write/flush全部降为transport模块私有。isolated boot-store 11/11、
+  production transaction fixture与HiveBase RISC-V/no_std检查通过；借现有test-only std支架验证的
+  RISC-V test-module compile也通过。剩余BOOT-1
+  阻塞仅为private gateway/真实启动编排和inventory `Bound/Frozen`，未闭合前不宣称raw NORMAL boot。
 - **Progress（2026-08-24，root-plan pre-schema audit）**：持久 root 子格式落盘前发现并
   收口两个实现阻塞：BootServiceSet root 的执行主体必须是 typed
   `BootRoot(local BootGenerationId, RootRoleId)`，不能借保留 UserId；PM/MM 的初始 seal

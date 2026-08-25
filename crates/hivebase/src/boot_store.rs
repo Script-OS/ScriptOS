@@ -28,6 +28,7 @@ use shared::boot_slot::{
 };
 
 const BOOT_MACHINE_POLICY_DIGEST_DOMAIN: &[u8] = b"SOS.boot-machine-policy.v1\0";
+const BOOT_CONTROL_COMMIT_DIGEST_DOMAIN: &[u8] = b"SOS.boot-control-commit.v1\0";
 const MIN_LOGICAL_BLOCK_BYTES: u32 = 512;
 const MAX_LOGICAL_BLOCK_BYTES: u32 = 4096;
 const CONTROL_PAGE_BYTES: u64 = 4096;
@@ -48,9 +49,6 @@ pub enum BootStoreError {
     SlotIdentityAlias,
     NoBootableSlot,
     StaleTransition,
-    ControlWriteFailed,
-    ControlFlushFailed,
-    ControlFlushUnsupported,
     InvalidSourceSeal,
     SourceBusy,
     ConflictingSourceClosure,
@@ -361,6 +359,50 @@ impl PreparedBootAttempt {
         }
         Ok(AuthorizedBootSourceAllocation { visible_bytes })
     }
+
+    fn control_commit_digest(
+        &self,
+        admitted: AdmittedBootMachinePolicy<'_>,
+    ) -> Result<[u8; 32], BootStoreError> {
+        let parsed =
+            BootControlPage::parse(&self.page).map_err(|_| BootStoreError::InvalidControlState)?;
+        let expected_generation = self
+            .base_record_generation
+            .checked_add(1)
+            .ok_or(BootStoreError::CounterOverflow)?;
+        if self.base_page > 1
+            || self.target_page != (self.base_page ^ 1)
+            || parsed.state() != self.next_state
+            || self.next_state.record_generation != expected_generation
+            || self.selected.resource != admitted.resource
+            || self.selected.machine_policy_digest != admitted.policy.policy_digest
+            || self.next_state.machine_policy_digest != admitted.policy.policy_digest
+            || self.next_state.machine_policy_epoch != admitted.policy.machine_policy_epoch
+            || self.next_state.in_flight.is_none_or(|in_flight| {
+                in_flight.boot_attempt != self.selected.boot_attempt
+                    || in_flight.identity != self.selected.identity
+            })
+        {
+            return Err(BootStoreError::StaleTransition);
+        }
+        let identity = self.selected.identity;
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(BOOT_CONTROL_COMMIT_DIGEST_DOMAIN);
+        hasher.update(&admitted.resource.resource_digest());
+        hasher.update(&admitted.policy.policy_digest);
+        hasher.update(&[self.base_page, self.target_page]);
+        hasher.update(&self.base_record_generation.to_le_bytes());
+        hasher.update(&self.next_state.record_generation.to_le_bytes());
+        hasher.update(&self.selected.boot_attempt.to_le_bytes());
+        hasher.update(&self.selected.trust_policy_epoch.to_le_bytes());
+        hasher.update(&[identity.physical_slot()]);
+        hasher.update(&identity.physical_slot_generation().to_le_bytes());
+        hasher.update(&identity.generation_sequence().to_le_bytes());
+        hasher.update(&identity.bundle_bytes().to_le_bytes());
+        hasher.update(&identity.bundle_digest());
+        hasher.update(&self.page);
+        Ok(*hasher.finalize().as_bytes())
+    }
 }
 
 /// The only result that may cross from selection into source sealing.  Construction is impossible
@@ -412,6 +454,81 @@ impl AuthorizedBootRead {
 }
 
 #[derive(Debug)]
+#[must_use = "an authorized control-page write must enter the exact D124 request journal"]
+pub(crate) struct AuthorizedBootControlWrite<'page> {
+    logical_lba: u64,
+    logical_blocks: u32,
+    page: &'page [u8; BOOT_CONTROL_RECORD_BYTES],
+}
+
+impl AuthorizedBootControlWrite<'_> {
+    pub(crate) const fn logical_lba(&self) -> u64 {
+        self.logical_lba
+    }
+
+    pub(crate) const fn page(&self) -> &[u8; BOOT_CONTROL_RECORD_BYTES] {
+        self.page
+    }
+
+    pub(crate) const fn logical_blocks(&self) -> u32 {
+        self.logical_blocks
+    }
+}
+
+#[derive(Debug)]
+#[must_use = "a flush authorization must enter the same D124 request journal after WRITE retire"]
+pub(crate) struct AuthorizedBootControlFlush {
+    commit_digest: [u8; 32],
+    queue_reservation_epoch: u64,
+    write_request_id: u64,
+}
+
+#[derive(Debug)]
+#[must_use = "a control write ticket must be completed and retired before FLUSH"]
+struct BootControlWriteTicket {
+    request_id: u64,
+    queue_reservation_epoch: u64,
+    logical_lba: u64,
+    logical_blocks: u32,
+    commit_digest: [u8; 32],
+}
+
+#[derive(Debug)]
+#[must_use = "a control flush ticket must be completed and retired before authority commit"]
+struct BootControlFlushTicket {
+    request_id: u64,
+    queue_reservation_epoch: u64,
+    write_request_id: u64,
+    commit_digest: [u8; 32],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct BootControlDurabilityReceipt {
+    queue_reservation_epoch: u64,
+    write_request_id: u64,
+    flush_request_id: u64,
+    commit_digest: [u8; 32],
+}
+
+#[derive(Debug)]
+enum BootControlCommitPhase {
+    WritePending(BootControlWriteTicket),
+    FlushReady(AuthorizedBootControlFlush),
+    FlushPending(BootControlFlushTicket),
+    Completed {
+        committed: CommittedBootAttempt,
+        receipt: BootControlDurabilityReceipt,
+    },
+}
+
+#[derive(Debug)]
+#[must_use = "a boot control commit must reach a durability receipt or retain the bootstrap owner"]
+pub(crate) struct BootControlCommit {
+    prepared: PreparedBootAttempt,
+    phase: BootControlCommitPhase,
+}
+
+#[derive(Debug)]
 #[must_use = "a policy-bound read ticket must be polled and retired before quiesce"]
 pub(crate) struct BootReadTicket {
     request_id: u64,
@@ -419,16 +536,17 @@ pub(crate) struct BootReadTicket {
     plan: AuthorizedBootRead,
 }
 
-/// D123 policy projection over the sole D124 request journal. It can name only the two control
-/// pages, two canonical slot headers, or chunks of the durably selected payload. No arbitrary LBA
-/// method is exposed from this type.
-#[must_use = "the protected reader must be quiesced before source sealing or driver handoff"]
-pub(crate) struct PolicyBoundBootReader<'keys> {
+/// D123 policy projection over the sole D124 request journal. It can read only the two control
+/// pages, two canonical slot headers or durably selected payload chunks, and can write only the
+/// exact opposite control page followed by the same-queue flush. No arbitrary LBA method exists.
+#[must_use = "protected boot I/O must be quiesced before source sealing or driver handoff"]
+pub(crate) struct PolicyBoundBootStoreIo<'keys> {
     admitted: AdmittedBootMachinePolicy<'keys>,
     adapter: ProtectedBootBlockAdapter,
+    pending_control_commit: Option<[u8; 32]>,
 }
 
-impl<'keys> PolicyBoundBootReader<'keys> {
+impl<'keys> PolicyBoundBootStoreIo<'keys> {
     pub(crate) fn new(
         admitted: AdmittedBootMachinePolicy<'keys>,
         adapter: ProtectedBootBlockAdapter,
@@ -436,7 +554,11 @@ impl<'keys> PolicyBoundBootReader<'keys> {
         if adapter.resource_fact() != admitted.resource {
             return Err((BootStoreError::WrongResource, adapter));
         }
-        Ok(Self { admitted, adapter })
+        Ok(Self {
+            admitted,
+            adapter,
+            pending_control_commit: None,
+        })
     }
 
     pub(crate) fn begin_control_page_read(
@@ -512,6 +634,9 @@ impl<'keys> PolicyBoundBootReader<'keys> {
     }
 
     fn begin_read(&mut self, plan: AuthorizedBootRead) -> Result<BootReadTicket, BootStoreError> {
+        if self.pending_control_commit.is_some() {
+            return Err(BootStoreError::BootIoFailed);
+        }
         let request_id = self
             .adapter
             .submit_boot_read(&plan)
@@ -607,7 +732,176 @@ impl<'keys> PolicyBoundBootReader<'keys> {
         Ok(payload_bytes)
     }
 
+    fn begin_control_page_write(
+        &mut self,
+        prepared: &PreparedBootAttempt,
+        commit_digest: [u8; 32],
+    ) -> Result<BootControlWriteTicket, BootStoreError> {
+        if self.pending_control_commit.is_some()
+            || prepared.control_commit_digest(self.admitted)? != commit_digest
+        {
+            return Err(BootStoreError::StaleTransition);
+        }
+        let range = self
+            .admitted
+            .policy
+            .control_page(prepared.target_page as usize)
+            .ok_or(BootStoreError::InvalidControlState)?;
+        range
+            .bytes(self.admitted.policy.logical_block_bytes)
+            .filter(|bytes| *bytes == CONTROL_PAGE_BYTES)
+            .ok_or(BootStoreError::InvalidPolicy)?;
+        let logical_blocks =
+            u32::try_from(range.block_count()).map_err(|_| BootStoreError::InvalidPolicy)?;
+        let authorization = AuthorizedBootControlWrite {
+            logical_lba: range.start_lba(),
+            logical_blocks,
+            page: &prepared.page,
+        };
+        let request_id = self
+            .adapter
+            .submit_boot_control_write(&authorization)
+            .map_err(|_| BootStoreError::BootIoFailed)?;
+        self.pending_control_commit = Some(commit_digest);
+        Ok(BootControlWriteTicket {
+            request_id,
+            queue_reservation_epoch: self.adapter.queue_reservation_epoch(),
+            logical_lba: authorization.logical_lba,
+            logical_blocks: authorization.logical_blocks,
+            commit_digest,
+        })
+    }
+
+    fn poll_control_page_write(
+        &mut self,
+        ticket: &BootControlWriteTicket,
+    ) -> Result<bool, BootStoreError> {
+        match self
+            .adapter
+            .poll_boot_completion(ticket.request_id)
+            .map_err(|_| BootStoreError::BootIoFailed)?
+        {
+            BootBlockPoll::Pending => Ok(false),
+            BootBlockPoll::Completed(completion) => {
+                validate_control_write_completion(ticket, completion)?;
+                Ok(true)
+            }
+        }
+    }
+
+    fn finish_control_page_write(
+        &mut self,
+        ticket: &BootControlWriteTicket,
+    ) -> Result<AuthorizedBootControlFlush, BootStoreError> {
+        let completion = self
+            .adapter
+            .retire_boot_completion(ticket.request_id)
+            .map_err(|_| BootStoreError::BootIoFailed)?;
+        validate_control_write_completion(ticket, completion)?;
+        Ok(AuthorizedBootControlFlush {
+            commit_digest: ticket.commit_digest,
+            queue_reservation_epoch: ticket.queue_reservation_epoch,
+            write_request_id: ticket.request_id,
+        })
+    }
+
+    fn begin_control_flush(
+        &mut self,
+        authorization: &AuthorizedBootControlFlush,
+    ) -> Result<BootControlFlushTicket, BootStoreError> {
+        if self.pending_control_commit != Some(authorization.commit_digest)
+            || authorization.queue_reservation_epoch != self.adapter.queue_reservation_epoch()
+            || authorization.write_request_id == 0
+            || digest_is_zero(&authorization.commit_digest)
+        {
+            return Err(BootStoreError::BootIoFailed);
+        }
+        let request_id = self
+            .adapter
+            .submit_boot_control_flush(authorization)
+            .map_err(|_| BootStoreError::BootIoFailed)?;
+        Ok(BootControlFlushTicket {
+            request_id,
+            queue_reservation_epoch: authorization.queue_reservation_epoch,
+            write_request_id: authorization.write_request_id,
+            commit_digest: authorization.commit_digest,
+        })
+    }
+
+    fn poll_control_flush(
+        &mut self,
+        ticket: &BootControlFlushTicket,
+    ) -> Result<bool, BootStoreError> {
+        match self
+            .adapter
+            .poll_boot_completion(ticket.request_id)
+            .map_err(|_| BootStoreError::BootIoFailed)?
+        {
+            BootBlockPoll::Pending => Ok(false),
+            BootBlockPoll::Completed(completion) => {
+                validate_control_flush_completion(ticket, completion)?;
+                Ok(true)
+            }
+        }
+    }
+
+    fn finish_control_flush(
+        &mut self,
+        ticket: &BootControlFlushTicket,
+    ) -> Result<BootControlDurabilityReceipt, BootStoreError> {
+        let completion = self
+            .adapter
+            .retire_boot_completion(ticket.request_id)
+            .map_err(|_| BootStoreError::BootIoFailed)?;
+        validate_control_flush_completion(ticket, completion)?;
+        Ok(BootControlDurabilityReceipt {
+            queue_reservation_epoch: ticket.queue_reservation_epoch,
+            write_request_id: ticket.write_request_id,
+            flush_request_id: ticket.request_id,
+            commit_digest: ticket.commit_digest,
+        })
+    }
+
+    fn preflight_control_durability(
+        &self,
+        receipt: BootControlDurabilityReceipt,
+    ) -> Result<(), BootStoreError> {
+        if self.pending_control_commit != Some(receipt.commit_digest)
+            || receipt.queue_reservation_epoch != self.adapter.queue_reservation_epoch()
+            || receipt.write_request_id == 0
+            || receipt.write_request_id.checked_add(1) != Some(receipt.flush_request_id)
+        {
+            Err(BootStoreError::BootIoFailed)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn commit_control_durability(&mut self, receipt: BootControlDurabilityReceipt) {
+        assert_eq!(self.pending_control_commit, Some(receipt.commit_digest));
+        assert_eq!(
+            receipt.queue_reservation_epoch,
+            self.adapter.queue_reservation_epoch()
+        );
+        self.pending_control_commit = None;
+    }
+
+    fn matches_completed_durability(&self, receipt: BootControlDurabilityReceipt) -> bool {
+        self.pending_control_commit.is_none()
+            && receipt.queue_reservation_epoch == self.adapter.queue_reservation_epoch()
+            && receipt.write_request_id != 0
+            && receipt.write_request_id.checked_add(1) == Some(receipt.flush_request_id)
+    }
+
+    fn matches_admitted(&self, admitted: AdmittedBootMachinePolicy<'_>) -> bool {
+        self.admitted.resource == admitted.resource
+            && self.admitted.policy.policy_digest == admitted.policy.policy_digest
+    }
+
     pub(crate) fn begin_quiesce(&mut self) -> Result<(), BootStoreError> {
+        if self.pending_control_commit.is_some() {
+            return Err(BootStoreError::BootIoFailed);
+        }
         self.adapter
             .begin_quiesce()
             .map_err(|_| BootStoreError::BootIoFailed)
@@ -702,16 +996,38 @@ fn validate_read_completion(
     }
 }
 
-/// Narrow protected writer.  The adapter chooses exact LBAs from `BootMachinePolicy`; callers can
-/// only name page 0/1 and cannot issue arbitrary block writes through this seam.
-pub trait BootControlCommitIo {
-    fn write_control_page(
-        &mut self,
-        page: u8,
-        bytes: &[u8; BOOT_CONTROL_RECORD_BYTES],
-    ) -> Result<(), BootStoreError>;
+fn validate_control_write_completion(
+    ticket: &BootControlWriteTicket,
+    completion: BootBlockCompletion,
+) -> Result<(), BootStoreError> {
+    if completion.request_id() != ticket.request_id
+        || completion.queue_reservation_epoch() != ticket.queue_reservation_epoch
+        || completion.kind() != BootBlockRequestKind::Write
+        || completion.logical_lba() != ticket.logical_lba
+        || completion.logical_blocks() != ticket.logical_blocks
+        || completion.transferred_bytes() != BOOT_CONTROL_RECORD_BYTES as u32
+    {
+        Err(BootStoreError::BootIoFailed)
+    } else {
+        Ok(())
+    }
+}
 
-    fn durable_flush(&mut self) -> Result<(), BootStoreError>;
+fn validate_control_flush_completion(
+    ticket: &BootControlFlushTicket,
+    completion: BootBlockCompletion,
+) -> Result<(), BootStoreError> {
+    if completion.request_id() != ticket.request_id
+        || completion.queue_reservation_epoch() != ticket.queue_reservation_epoch
+        || completion.kind() != BootBlockRequestKind::Flush
+        || completion.logical_lba() != 0
+        || completion.logical_blocks() != 0
+        || completion.transferred_bytes() != 0
+    {
+        Err(BootStoreError::BootIoFailed)
+    } else {
+        Ok(())
+    }
 }
 
 /// Policy-bound recovery, authentication and attempt-transition authority.
@@ -719,6 +1035,7 @@ pub struct BootControlAuthority<'keys> {
     admitted: AdmittedBootMachinePolicy<'keys>,
     active_page: u8,
     state: BootControlState,
+    pending_commit_digest: Option<[u8; 32]>,
 }
 
 impl<'keys> BootControlAuthority<'keys> {
@@ -752,6 +1069,7 @@ impl<'keys> BootControlAuthority<'keys> {
             admitted,
             active_page,
             state,
+            pending_commit_digest: None,
         })
     }
 
@@ -889,34 +1207,97 @@ impl<'keys> BootControlAuthority<'keys> {
         })
     }
 
-    /// Commit is exact-idempotent in memory.  On write or flush failure the authoritative state is
-    /// unchanged, so the same prepared page may be retried.  A possibly-completed failed flush is
-    /// recovered by the same bytes/generation on retry or by the normal dual-page recovery path.
-    pub fn commit_boot_attempt<I: BootControlCommitIo>(
+    /// Start the only production control commit. The authority and I/O owner both retain the
+    /// exact digest until WRITE and same-queue FLUSH have produced one durability receipt.
+    pub(crate) fn begin_boot_attempt_commit(
         &mut self,
-        prepared: &PreparedBootAttempt,
-        io: &mut I,
-    ) -> Result<CommittedBootAttempt, BootStoreError> {
-        if self.active_page == prepared.target_page && self.state == prepared.next_state {
-            return Ok(CommittedBootAttempt {
-                state: self.state,
-                selected: prepared.selected,
-            });
-        }
-        if self.active_page != prepared.base_page
+        prepared: PreparedBootAttempt,
+        io: &mut PolicyBoundBootStoreIo<'keys>,
+    ) -> Result<BootControlCommit, BootStoreError> {
+        if self.pending_commit_digest.is_some()
+            || !io.matches_admitted(self.admitted)
+            || self.active_page != prepared.base_page
             || self.state.record_generation != prepared.base_record_generation
             || prepared.target_page != (prepared.base_page ^ 1)
         {
             return Err(BootStoreError::StaleTransition);
         }
-        io.write_control_page(prepared.target_page, &prepared.page)?;
-        io.durable_flush()?;
-        self.active_page = prepared.target_page;
-        self.state = prepared.next_state;
-        Ok(CommittedBootAttempt {
-            state: self.state,
-            selected: prepared.selected,
+        let commit_digest = prepared.control_commit_digest(self.admitted)?;
+        let ticket = io.begin_control_page_write(&prepared, commit_digest)?;
+        self.pending_commit_digest = Some(commit_digest);
+        Ok(BootControlCommit {
+            prepared,
+            phase: BootControlCommitPhase::WritePending(ticket),
         })
+    }
+
+    /// Advance at most one semantic commit stage. Descriptor and completion state remain solely
+    /// inside D124; this transaction only carries typed request facts between stages.
+    pub(crate) fn poll_boot_attempt_commit(
+        &mut self,
+        transaction: &mut BootControlCommit,
+        io: &mut PolicyBoundBootStoreIo<'keys>,
+    ) -> Result<Option<CommittedBootAttempt>, BootStoreError> {
+        if let BootControlCommitPhase::Completed { committed, receipt } = transaction.phase {
+            let commit_digest = transaction.prepared.control_commit_digest(self.admitted)?;
+            if self.pending_commit_digest.is_none()
+                && io.matches_admitted(self.admitted)
+                && io.matches_completed_durability(receipt)
+                && receipt.commit_digest == commit_digest
+                && self.active_page == transaction.prepared.target_page
+                && self.state == transaction.prepared.next_state
+                && committed.state == self.state
+                && committed.selected == transaction.prepared.selected
+            {
+                return Ok(Some(committed));
+            }
+            return Err(BootStoreError::StaleTransition);
+        }
+        let commit_digest = transaction.prepared.control_commit_digest(self.admitted)?;
+        if self.pending_commit_digest != Some(commit_digest)
+            || !io.matches_admitted(self.admitted)
+            || self.active_page != transaction.prepared.base_page
+            || self.state.record_generation != transaction.prepared.base_record_generation
+        {
+            return Err(BootStoreError::StaleTransition);
+        }
+
+        match &transaction.phase {
+            BootControlCommitPhase::WritePending(ticket) => {
+                if !io.poll_control_page_write(ticket)? {
+                    return Ok(None);
+                }
+                let flush = io.finish_control_page_write(ticket)?;
+                transaction.phase = BootControlCommitPhase::FlushReady(flush);
+                Ok(None)
+            }
+            BootControlCommitPhase::FlushReady(authorization) => {
+                let ticket = io.begin_control_flush(authorization)?;
+                transaction.phase = BootControlCommitPhase::FlushPending(ticket);
+                Ok(None)
+            }
+            BootControlCommitPhase::FlushPending(ticket) => {
+                if !io.poll_control_flush(ticket)? {
+                    return Ok(None);
+                }
+                let receipt = io.finish_control_flush(ticket)?;
+                if receipt.commit_digest != commit_digest {
+                    return Err(BootStoreError::StaleTransition);
+                }
+                io.preflight_control_durability(receipt)?;
+                let committed = CommittedBootAttempt {
+                    state: transaction.prepared.next_state,
+                    selected: transaction.prepared.selected,
+                };
+                self.active_page = transaction.prepared.target_page;
+                self.state = transaction.prepared.next_state;
+                self.pending_commit_digest = None;
+                io.commit_control_durability(receipt);
+                transaction.phase = BootControlCommitPhase::Completed { committed, receipt };
+                Ok(Some(committed))
+            }
+            BootControlCommitPhase::Completed { .. } => unreachable!(),
+        }
     }
 
     /// Verify only the durably selected payload. The authenticated header fixes the exact source
@@ -1493,46 +1874,60 @@ mod tests {
 
     struct MemoryControlIo {
         pages: [[u8; BOOT_CONTROL_RECORD_BYTES]; 2],
-        fail_write: bool,
         fail_flush: bool,
-        writes: u32,
-        flushes: u32,
     }
 
     impl MemoryControlIo {
         const fn new() -> Self {
             Self {
                 pages: [[0; BOOT_CONTROL_RECORD_BYTES]; 2],
-                fail_write: false,
                 fail_flush: false,
-                writes: 0,
-                flushes: 0,
             }
         }
     }
 
-    impl BootControlCommitIo for MemoryControlIo {
+    impl MemoryControlIo {
         fn write_control_page(
             &mut self,
             page: u8,
             bytes: &[u8; BOOT_CONTROL_RECORD_BYTES],
         ) -> Result<(), BootStoreError> {
-            self.writes += 1;
-            if self.fail_write {
-                return Err(BootStoreError::ControlWriteFailed);
-            }
             self.pages[page as usize] = *bytes;
             Ok(())
         }
 
         fn durable_flush(&mut self) -> Result<(), BootStoreError> {
-            self.flushes += 1;
             if self.fail_flush {
-                Err(BootStoreError::ControlFlushFailed)
+                Err(BootStoreError::BootIoFailed)
             } else {
                 Ok(())
             }
         }
+    }
+
+    /// Authority-only semantic fixture. Production has no generic I/O injection point and uses
+    /// only the typed policy-bound WRITE/FLUSH transaction above.
+    fn commit_boot_attempt_for_test(
+        authority: &mut BootControlAuthority<'_>,
+        prepared: &PreparedBootAttempt,
+        io: &mut MemoryControlIo,
+    ) -> Result<CommittedBootAttempt, BootStoreError> {
+        if authority.pending_commit_digest.is_some()
+            || authority.active_page != prepared.base_page
+            || authority.state.record_generation != prepared.base_record_generation
+            || prepared.target_page != (prepared.base_page ^ 1)
+        {
+            return Err(BootStoreError::StaleTransition);
+        }
+        prepared.control_commit_digest(authority.admitted)?;
+        io.write_control_page(prepared.target_page, &prepared.page)?;
+        io.durable_flush()?;
+        authority.active_page = prepared.target_page;
+        authority.state = prepared.next_state;
+        Ok(CommittedBootAttempt {
+            state: authority.state,
+            selected: prepared.selected,
+        })
     }
 
     struct MemoryReclaimer {
@@ -1648,6 +2043,80 @@ mod tests {
     }
 
     #[test]
+    fn control_commit_digest_and_completion_facts_are_exact() {
+        let keys = keys();
+        let authority = authority(&keys, 0);
+        let candidate = authenticated(&authority, authority.state().candidate.unwrap(), 13);
+        let prepared = authority
+            .prepare_boot_attempt([
+                Some(authenticated(
+                    &authority,
+                    authority.state().last_good.unwrap(),
+                    13,
+                )),
+                Some(candidate),
+            ])
+            .unwrap();
+        let digest = prepared.control_commit_digest(authority.admitted).unwrap();
+        assert!(!digest_is_zero(&digest));
+
+        let write = BootControlWriteTicket {
+            request_id: 7,
+            queue_reservation_epoch: 11,
+            logical_lba: 16,
+            logical_blocks: 8,
+            commit_digest: digest,
+        };
+        let completion = BootBlockCompletion::for_test(
+            7,
+            11,
+            BootBlockRequestKind::Write,
+            16,
+            8,
+            BOOT_CONTROL_RECORD_BYTES as u32,
+        );
+        assert_eq!(
+            validate_control_write_completion(&write, completion),
+            Ok(())
+        );
+        assert_eq!(
+            validate_control_write_completion(
+                &write,
+                BootBlockCompletion::for_test(
+                    7,
+                    11,
+                    BootBlockRequestKind::Read,
+                    16,
+                    8,
+                    BOOT_CONTROL_RECORD_BYTES as u32,
+                ),
+            ),
+            Err(BootStoreError::BootIoFailed)
+        );
+
+        let flush = BootControlFlushTicket {
+            request_id: 8,
+            queue_reservation_epoch: 11,
+            write_request_id: 7,
+            commit_digest: digest,
+        };
+        assert_eq!(
+            validate_control_flush_completion(
+                &flush,
+                BootBlockCompletion::for_test(8, 11, BootBlockRequestKind::Flush, 0, 0, 0),
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            validate_control_flush_completion(
+                &flush,
+                BootBlockCompletion::for_test(8, 11, BootBlockRequestKind::Flush, 0, 0, 1),
+            ),
+            Err(BootStoreError::BootIoFailed)
+        );
+    }
+
+    #[test]
     fn policy_rejects_overlap_wrong_geometry_and_unbounded_slots() {
         let keys = keys();
         let (control, slots) = ranges();
@@ -1712,7 +2181,7 @@ mod tests {
     }
 
     #[test]
-    fn candidate_attempt_commits_only_after_flush_and_retry_is_exact() {
+    fn candidate_attempt_changes_only_after_durable_flush() {
         let keys = keys();
         let mut authority = authority(&keys, 0);
         let last_good = authenticated(&authority, authority.state().last_good.unwrap(), 13);
@@ -1731,21 +2200,10 @@ mod tests {
         let mut io = MemoryControlIo::new();
         io.fail_flush = true;
         assert_eq!(
-            authority
-                .commit_boot_attempt(&prepared, &mut io)
-                .unwrap_err(),
-            BootStoreError::ControlFlushFailed
+            commit_boot_attempt_for_test(&mut authority, &prepared, &mut io).unwrap_err(),
+            BootStoreError::BootIoFailed
         );
         assert_eq!(authority.state().last_boot_attempt, 12);
-        io.fail_flush = false;
-        let committed = authority.commit_boot_attempt(&prepared, &mut io).unwrap();
-        assert_eq!(committed.selected(), candidate);
-        assert_eq!(authority.state(), prepared.next_state());
-        assert_eq!(
-            authority.commit_boot_attempt(&prepared, &mut io).unwrap(),
-            committed
-        );
-        assert_eq!(io.flushes, 2);
     }
 
     #[test]
@@ -1803,9 +2261,9 @@ mod tests {
             BootStoreError::StaleTransition
         );
 
-        let committed = control
-            .commit_boot_attempt(&prepared, &mut MemoryControlIo::new())
-            .unwrap();
+        let committed =
+            commit_boot_attempt_for_test(&mut control, &prepared, &mut MemoryControlIo::new())
+                .unwrap();
         assert_eq!(
             control
                 .verify_committed_payload_bytes(committed, &[0; 64])
@@ -1850,9 +2308,9 @@ mod tests {
                 Some(candidate),
             ])
             .unwrap();
-        let committed = control
-            .commit_boot_attempt(&prepared, &mut MemoryControlIo::new())
-            .unwrap();
+        let committed =
+            commit_boot_attempt_for_test(&mut control, &prepared, &mut MemoryControlIo::new())
+                .unwrap();
         let verified = verified(
             committed.selected().identity(),
             committed.state().last_boot_attempt,
