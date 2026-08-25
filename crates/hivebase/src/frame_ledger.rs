@@ -68,22 +68,88 @@ pub enum LedgerError {
     },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BootFrameLeasePurpose {
+    Queue,
+    Source,
+}
+
+/// A non-zero, typed authority-local owner identity for a boot extent.
+///
+/// The value is an accounting fact inside HiveBase, not a user-visible capability. It never
+/// leaves this module; callers receive the opaque move-only lease below.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct BootFrameLeaseId {
+    purpose: BootFrameLeasePurpose,
+    epoch: u64,
+}
+
+impl BootFrameLeaseId {
+    const fn new(purpose: BootFrameLeasePurpose, epoch: u64) -> Option<Self> {
+        if epoch == 0 {
+            None
+        } else {
+            Some(Self { purpose, epoch })
+        }
+    }
+
+    const fn epoch(self) -> u64 {
+        self.epoch
+    }
+}
+
+/// Opaque move-only ownership of one exact run in this ledger. The private identity/range pairing
+/// prevents callers from assembling a release request out of an address and a copied epoch.
+#[derive(Debug)]
+pub(crate) struct BootFrameLease {
+    id: BootFrameLeaseId,
+    extent: Interval,
+}
+
+impl BootFrameLease {
+    pub(crate) const fn epoch(&self) -> u64 {
+        self.id.epoch()
+    }
+
+    pub(crate) const fn extent(&self) -> Interval {
+        self.extent
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FrameOwner {
+    Free,
+    LegacyRuntime,
+    Boot {
+        lease: BootFrameLeaseId,
+        extent: Interval,
+    },
+    Quarantined {
+        lease: BootFrameLeaseId,
+        extent: Interval,
+    },
+}
+
 #[derive(Clone, Copy)]
 struct FrameRecord {
     base: usize,
     reservation_reasons: u8,
-    allocated: bool,
+    owner: FrameOwner,
 }
 
 impl FrameRecord {
     const EMPTY: Self = Self {
         base: 0,
         reservation_reasons: 0,
-        allocated: false,
+        owner: FrameOwner::Free,
     };
 
     const fn is_free(self) -> bool {
-        self.reservation_reasons == 0 && !self.allocated
+        self.reservation_reasons == 0 && matches!(self.owner, FrameOwner::Free)
+    }
+
+    const fn is_allocated(self) -> bool {
+        !matches!(self.owner, FrameOwner::Free)
     }
 }
 
@@ -199,7 +265,7 @@ impl FrameLedger {
                 ledger.frames[ledger.frame_count] = FrameRecord {
                     base,
                     reservation_reasons: 0,
-                    allocated: false,
+                    owner: FrameOwner::Free,
                 };
                 ledger.frame_count += 1;
                 base = base
@@ -237,7 +303,10 @@ impl FrameLedger {
         let mut allocated = 0usize;
         for frame in &self.frames[..self.frame_count] {
             reserved += if frame.reservation_reasons != 0 { 1 } else { 0 };
-            allocated += if frame.allocated { 1 } else { 0 };
+            // `allocated` is the complete non-Free owner count, including typed boot
+            // reservations and quarantined boot frames.  `reserved` is a separate physical
+            // reservation mask (firmware/legacy protected ranges), and never overlaps an owner.
+            allocated += if frame.is_allocated() { 1 } else { 0 };
         }
         LedgerStats {
             source_ram_ranges: self.source_ram_ranges,
@@ -262,7 +331,7 @@ impl FrameLedger {
         let frame = self.frames[..self.frame_count]
             .iter_mut()
             .find(|frame| frame.base >= minimum && frame.is_free())?;
-        frame.allocated = true;
+        frame.owner = FrameOwner::LegacyRuntime;
         Some(frame.base)
     }
 
@@ -273,10 +342,10 @@ impl FrameLedger {
         else {
             return false;
         };
-        if frame.reservation_reasons != 0 || !frame.allocated {
+        if frame.reservation_reasons != 0 || !matches!(frame.owner, FrameOwner::LegacyRuntime) {
             return false;
         }
-        frame.allocated = false;
+        frame.owner = FrameOwner::Free;
         true
     }
 
@@ -291,7 +360,12 @@ impl FrameLedger {
         let mut matched = 0usize;
         for frame in &self.frames[..self.frame_count] {
             if range.start <= frame.base && frame.base < range.end {
-                if frame.reservation_reasons != 0 || frame.allocated == allocated {
+                let valid_owner = if allocated {
+                    frame.reservation_reasons == 0 && matches!(frame.owner, FrameOwner::Free)
+                } else {
+                    matches!(frame.owner, FrameOwner::LegacyRuntime)
+                };
+                if !valid_owner {
                     return false;
                 }
                 matched += 1;
@@ -302,10 +376,152 @@ impl FrameLedger {
         }
         for frame in &mut self.frames[..self.frame_count] {
             if range.start <= frame.base && frame.base < range.end {
-                frame.allocated = allocated;
+                frame.owner = if allocated {
+                    FrameOwner::LegacyRuntime
+                } else {
+                    FrameOwner::Free
+                };
             }
         }
         true
+    }
+
+    /// Claim the first physically contiguous run of whole, unreserved 2MiB frames for a typed
+    /// boot lease.  The search is performed completely before mutation, so a failed claim is
+    /// observationally atomic.
+    pub(crate) fn claim_boot_extent(
+        &mut self,
+        frame_count: usize,
+        purpose: BootFrameLeasePurpose,
+        epoch: u64,
+    ) -> Option<BootFrameLease> {
+        let id = BootFrameLeaseId::new(purpose, epoch)?;
+        if frame_count == 0
+            || frame_count > self.frame_count
+            || self.frames[..self.frame_count].iter().any(|frame| {
+                matches!(
+                    frame.owner,
+                    FrameOwner::Boot { lease, .. } | FrameOwner::Quarantined { lease, .. }
+                        if lease == id
+                )
+            })
+        {
+            return None;
+        }
+        let mut run_start = 0usize;
+        let mut run_length = 0usize;
+        let mut index = 0usize;
+        while index < self.frame_count {
+            let frame = self.frames[index];
+            let physically_follows = index > 0
+                && self.frames[index - 1].base.checked_add(FRAME_BYTES) == Some(frame.base);
+            if frame.is_free() {
+                if run_length == 0 || !physically_follows {
+                    run_start = index;
+                    run_length = 1;
+                } else {
+                    run_length += 1;
+                }
+                if run_length == frame_count {
+                    let start = self.frames[run_start].base;
+                    let bytes = frame_count.checked_mul(FRAME_BYTES)?;
+                    let range = Interval::from_start_bytes(start, bytes)?;
+                    for claimed in &mut self.frames[run_start..index + 1] {
+                        claimed.owner = FrameOwner::Boot {
+                            lease: id,
+                            extent: range,
+                        };
+                    }
+                    return Some(BootFrameLease { id, extent: range });
+                }
+            } else {
+                run_length = 0;
+            }
+            index += 1;
+        }
+        None
+    }
+
+    /// Release exactly a previously claimed boot run.  Every frame must match the exact typed
+    /// owner; a wrong start, count, epoch, purpose, reservation or quarantine leaves the ledger
+    /// unchanged.
+    pub(crate) fn release_boot_extent(&mut self, lease: &BootFrameLease) -> bool {
+        let range = lease.extent;
+        let Some((start, end)) = self.exact_extent_indices(range) else {
+            return false;
+        };
+        if self.frames[start..end].iter().any(|frame| {
+            frame.owner
+                != (FrameOwner::Boot {
+                    lease: lease.id,
+                    extent: range,
+                })
+        }) {
+            return false;
+        }
+        for frame in &mut self.frames[start..end] {
+            frame.owner = FrameOwner::Free;
+        }
+        true
+    }
+
+    /// Permanently quarantine exactly a previously claimed boot run.  A quarantined frame is
+    /// accounted as allocated forever in this ledger and cannot be returned by either legacy or
+    /// typed release paths.
+    pub(crate) fn quarantine_boot_extent(&mut self, lease: &BootFrameLease) -> bool {
+        let range = lease.extent;
+        let Some((start, end)) = self.exact_extent_indices(range) else {
+            return false;
+        };
+        if self.frames[start..end].iter().any(|frame| {
+            frame.owner
+                != (FrameOwner::Boot {
+                    lease: lease.id,
+                    extent: range,
+                })
+        }) {
+            return false;
+        }
+        for frame in &mut self.frames[start..end] {
+            frame.owner = FrameOwner::Quarantined {
+                lease: lease.id,
+                extent: range,
+            };
+        }
+        true
+    }
+
+    fn exact_extent_indices(&self, range: Interval) -> Option<(usize, usize)> {
+        if range.end <= range.start
+            || range.start % FRAME_BYTES != 0
+            || range.end % FRAME_BYTES != 0
+        {
+            return None;
+        }
+        let frame_count = (range.end - range.start).checked_div(FRAME_BYTES)?;
+        if frame_count == 0 {
+            return None;
+        }
+        let start = self
+            .frames
+            .get(..self.frame_count)?
+            .iter()
+            .position(|frame| frame.base == range.start)?;
+        let end = start.checked_add(frame_count)?;
+        if end > self.frame_count
+            || self.frames[end - 1].base.checked_add(FRAME_BYTES)? != range.end
+        {
+            return None;
+        }
+        for index in start..end {
+            if index > start
+                && self.frames[index - 1].base.checked_add(FRAME_BYTES)
+                    != Some(self.frames[index].base)
+            {
+                return None;
+            }
+        }
+        Some((start, end))
     }
 }
 
@@ -439,5 +655,96 @@ mod tests {
             FrameLedger::build(&ram, &outside),
             Err(LedgerError::ReservationOutsideRam)
         ));
+    }
+
+    #[test]
+    fn boot_extent_roundtrip_counts_typed_owner_and_requires_exact_lease() {
+        let ram = [interval(0x8000_0000, 8 * FRAME_BYTES)];
+        let mut ledger = FrameLedger::build(&ram, &[]).unwrap();
+        let lease = ledger
+            .claim_boot_extent(3, BootFrameLeasePurpose::Queue, 11)
+            .unwrap();
+        let range = lease.extent();
+        assert_eq!(range, interval(0x8000_0000, 3 * FRAME_BYTES));
+        assert_eq!(ledger.stats().allocated, 3);
+        assert!(ledger
+            .claim_boot_extent(1, BootFrameLeasePurpose::Queue, 11)
+            .is_none());
+        assert_eq!(ledger.stats().allocated, 3);
+        assert!(ledger.release_boot_extent(&lease));
+        assert_eq!(ledger.stats().allocated, 0);
+        assert!(ledger.is_free(range.start));
+    }
+
+    #[test]
+    fn boot_claim_requires_one_physical_contiguous_run_and_does_not_cross_ram_gap() {
+        let ram = [
+            interval(0x8000_0000, 2 * FRAME_BYTES),
+            interval(0x8060_0000, 2 * FRAME_BYTES),
+        ];
+        let mut ledger = FrameLedger::build(&ram, &[]).unwrap();
+        let before = ledger.stats();
+        assert!(ledger
+            .claim_boot_extent(3, BootFrameLeasePurpose::Source, 1)
+            .is_none());
+        assert_eq!(ledger.stats().allocated, before.allocated);
+        let first = ledger
+            .claim_boot_extent(2, BootFrameLeasePurpose::Source, 1)
+            .unwrap();
+        assert_eq!(first.extent(), interval(0x8000_0000, 2 * FRAME_BYTES));
+        let second = ledger
+            .claim_boot_extent(2, BootFrameLeasePurpose::Source, 2)
+            .unwrap();
+        assert_eq!(second.extent(), interval(0x8060_0000, 2 * FRAME_BYTES));
+    }
+
+    #[test]
+    fn boot_claim_can_start_at_first_frame_after_a_physical_gap() {
+        let ram = [
+            interval(0x8000_0000, 2 * FRAME_BYTES),
+            interval(0x8060_0000, 3 * FRAME_BYTES),
+        ];
+        let mut ledger = FrameLedger::build(&ram, &[]).unwrap();
+        let legacy0 = ledger.allocate_at_or_above(0).unwrap();
+        let legacy1 = ledger.allocate_at_or_above(0).unwrap();
+        assert_eq!(legacy0, 0x8000_0000);
+        assert_eq!(legacy1, 0x8020_0000);
+        let lease = ledger
+            .claim_boot_extent(3, BootFrameLeasePurpose::Source, 2)
+            .unwrap();
+        assert_eq!(lease.extent(), interval(0x8060_0000, 3 * FRAME_BYTES));
+    }
+
+    #[test]
+    fn quarantined_boot_extent_is_not_reclaimable_or_legacy_freeable() {
+        let ram = [interval(0x8000_0000, 2 * FRAME_BYTES)];
+        let mut ledger = FrameLedger::build(&ram, &[]).unwrap();
+        let lease = ledger
+            .claim_boot_extent(1, BootFrameLeasePurpose::Source, 9)
+            .unwrap();
+        let range = lease.extent();
+        assert!(ledger.quarantine_boot_extent(&lease));
+        assert_eq!(ledger.stats().allocated, 1);
+        assert!(!ledger.release_boot_extent(&lease));
+        assert!(!ledger.free(range.start));
+        assert!(ledger
+            .claim_boot_extent(2, BootFrameLeasePurpose::Source, 10)
+            .is_none());
+        assert_eq!(ledger.stats().allocated, 1);
+    }
+
+    #[test]
+    fn invalid_boot_claims_are_zero_mutation() {
+        let ram = [interval(0x8000_0000, 2 * FRAME_BYTES)];
+        let mut ledger = FrameLedger::build(&ram, &[]).unwrap();
+        let before = ledger;
+        assert!(ledger
+            .claim_boot_extent(0, BootFrameLeasePurpose::Queue, 2)
+            .is_none());
+        assert_eq!(ledger.stats().allocated, before.stats().allocated);
+        assert!(ledger
+            .claim_boot_extent(1, BootFrameLeasePurpose::Queue, 0)
+            .is_none());
+        assert_eq!(ledger.stats().allocated, before.stats().allocated);
     }
 }

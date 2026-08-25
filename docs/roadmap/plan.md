@@ -965,9 +965,10 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   inactive full-page write+flush 线性点，以及 success/rollback 分型、失败保留 lease、exact retry
   的 source closure authority。v1 固定一 attempt 一 lease 且
   `source_lease_epoch = boot_attempt`。host authority fixture、shared corruption tests 与 HiveBase
-  RISC-V/no_std cross check 已通过。真实 DTB resource digest producer、boot-reserved virtqueue/
-  bounce/source、flush feature negotiation、queue/DMA quiesce、SoS private gateway 与 inventory
-  Bound/Frozen 仍未接线，因此这里仍只是 production-shaped mechanism，不是 raw production boot。
+  RISC-V/no_std cross check 已通过。真实 DTB resource digest producer与boot-reserved queue backing
+  已接线；selected-source reservation目前仍只是独立内存机制，尚未由authenticated slot selection
+  移入D123 source lease。policy-bounded reader、queue/DMA quiesce、SoS private gateway 与 inventory
+  Bound/Frozen仍未接线，因此这里仍只是production-shaped mechanism，不是raw production boot。
 - **Decision（2026-08-25，D124 modern boot transport）**：production boot block adapter只接受
   VirtIO MMIO `Version == 2`，不实现 Version=1/fallback/双 dispatcher。设备必须提供
   `VERSION_1 | BLK_SIZE | FLUSH`且非 RO；M1 固定 queue 0、8-entry split ring与 direct
@@ -992,18 +993,17 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   则 Quarantined；Owned对象意外 drop不清 authority，避免双 owner。当前只允许成功 reset后的
   `abort_unissued`，不伪造 Quiesced。host owner/config/store/platform fixture 23/23与HiveBase
   RISC-V/no_std check通过。
-- **Progress（2026-08-25，D124 transport-local request journal）**：modern adapter已直接替换旧三散地址 layout
-  token，持有一个 exact 8KiB、CPU/device address分离的 move-only queue reservation；按 VirtIO 1.4
+- **Progress（2026-08-25，D124 transport-local request journal）**：modern adapter已直接替换旧三散地址layout，
+  持有一个exact 8KiB、CPU/device address分离的move-only queue reservation；按VirtIO 1.4
   修正 available/used allocation为 `6+2q`/`6+8q`。单 in-flight非阻塞 journal已实现 READ/WRITE
   三descriptor、无data FLUSH两descriptor、QueueNotify、16-bit idx wrap、release/acquire DMA barrier、
   exact head/status/used.len/request/queue epoch核对、4096-byte private bounce与 mismatch poison。
   `abort_unissued`现仅接受Idle journal；unexpected Drop始终保留并推进exact physical owner到
   `BootstrapQuarantined`，best-effort reset不再被解释成closure receipt。
-  polling/IRQ仍是同一 `poll_completion`之上的策略，不形成双状态机。isolated host对抗fixture
-  10/10与HiveBase RISC-V/no_std check通过。仍缺 boot-reserved reservation producer、D123
-  policy-bounded LBA adapter、
-  `BootstrapQuiescing -> Quiesced` exact receipt、source seal、driver handoff与 private gateway；这些
-  闭合前不得触发 raw boot I/O。
+  polling/IRQ仍是同一`poll_completion`之上的策略，不形成双状态机。isolated host对抗fixture
+  10/10与HiveBase RISC-V/no_std check通过。queue producer现已由下述reservation authority接线；仍缺
+  D123 policy-bounded LBA adapter、request-aware `BootstrapQuiescing -> Quiesced` exact receipt、
+  source seal、driver handoff与private gateway；这些闭合前不得触发raw boot I/O。
 - **Decision（2026-08-25，D124 boot-reserved memory authority）**：D121 `FrameLedger`保持唯一
   HPA容量真值；其上新增的boot reservation层只管理typed lifecycle，不形成第二allocator。
   exact 8KiB queue view内部独占一个2MiB backing extent，未暴露尾部保持HiveBase-private；selected
@@ -1014,6 +1014,17 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   raw slot顺序固定为authenticated header selection -> source reserve -> durable InFlight -> payload
   read/hash/inner verify，磁盘自报长度不能直接成为无界allocation authority。不做raw构造器、legacy
   fallback或双轨兼容。
+- **Progress（2026-08-25，D124 reservation producer）**：HiveBase已在`frames::init`之后由decision hart
+  一次性准入QEMU `virt`的HS-Bare/coherent-no-IOMMU memory profile；只有该profile可把opaque
+  `BootFrameLease`转换为分离的CPU-private mapping与device DMA address。`FrameLedger`现以
+  `Free | LegacyRuntime | Boot | Quarantined`分型保存每个2MiB extent owner；boot lease不可复制，
+  caller不能用地址、range或epoch重新拼出release authority，legacy free/mark路径也不能释放boot或
+  quarantined owner。production queue构造器只接受`BootQueueReservation`，raw pointer构造器仅存在于
+  `cfg(test)`；queue关闭失败返回独立`BootMemoryQuarantined`，device authority据此保持physical owner
+  `BootstrapQuarantined`而不回到`Unleased`。source已有独立slot/epoch、exact byte view、extent-rounded
+  backing与scrub/release机制，但尚未接入authenticated slot header、D123 lease/seal或真实reader，
+  因而不能计作source production closure。ledger 9/9、transport 10/10、HiveBase RISC-V/no_std、formal
+  ABI/ELF与architecture-debt gates均通过，`raw_hpa_gpa`保持610/610。
 - **Progress（2026-08-24，root-plan pre-schema audit）**：持久 root 子格式落盘前发现并
   收口两个实现阻塞：BootServiceSet root 的执行主体必须是 typed
   `BootRoot(local BootGenerationId, RootRoleId)`，不能借保留 UserId；PM/MM 的初始 seal

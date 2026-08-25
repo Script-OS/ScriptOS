@@ -97,6 +97,12 @@ queue owner 的组合接缝固定为：先 `Prepared` queue，再发布 `Bootstr
 触碰 MMIO；成功同时推进 queue `Live` 与 device `BootstrapOwned`。失败只有在 reset/QueueReady=0
 确认后才可同时 abort/release，否则两者一起 quarantine，不能只清一侧。
 
+reservation authority只允许decision/init hart修改。QEMU profile必须在D121 inventory已经确认
+enabled RAM与VirtIO MMIO resource、且HS `satp=0`之后一次性准入；CPU mapping与DMA address只能由
+这个profile从opaque `BootFrameLease`产生。lease本身不可复制，ledger之外没有以range/epoch释放
+backing的接口。任一queue close、owner对账或release失败都进入分型`BootMemoryQuarantined`结果，
+enclosing device authority必须保持`BootstrapQuarantined`，不得降格成普通busy后回到`Unleased`。
+
 slot I/O 采用两阶段认证而不把磁盘长度升级为内存权威：先用 4096-byte bounce strict parse并验证
 canonical header、roster签名、policy bounds，得到尚未证明 payload bytes 的
 `AuthenticatedBootSlotHeader`；control reconciliation只在这类已认证 identity之间选择。随后才为

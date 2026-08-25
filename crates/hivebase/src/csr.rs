@@ -34,6 +34,7 @@ macro_rules! define_csr_write {
 }
 
 define_csr_read!(read_stvec, "stvec");
+define_csr_read!(read_satp, "satp");
 define_csr_write!(write_stvec, "stvec");
 define_csr_read!(read_hgatp, "hgatp");
 define_csr_write!(write_hgatp, "hgatp");

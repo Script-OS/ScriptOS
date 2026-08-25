@@ -1,0 +1,514 @@
+//! D124 boot-private queue/source reservations backed by the sole D121 physical-extent ledger.
+//!
+//! This module owns boot byte-view lifecycle and platform mapping facts. It does not own a second
+//! frame database: every live or quarantined reservation remains accounted by `FrameLedger`.
+
+#![allow(dead_code)]
+
+use core::cell::UnsafeCell;
+use core::ptr::NonNull;
+#[cfg(not(target_arch = "riscv64"))]
+use core::sync::atomic::{compiler_fence, Ordering};
+
+use shared::boot_bundle::MAX_BOOT_BUNDLE_BYTES;
+
+use crate::frame_ledger::{BootFrameLease, BootFrameLeasePurpose, Interval, FRAME_BYTES};
+use crate::platform::{PlatformInventory, RangeKind, ResourceKind};
+
+pub(crate) const BOOT_QUEUE_VISIBLE_BYTES: usize = 8 * 1024;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BootReservationError {
+    NotInitialized,
+    WrongHart,
+    UnsupportedPlatformMemoryProfile,
+    Busy,
+    Exhausted,
+    EpochRetired,
+    InvalidSize,
+    BackingAuthorityMismatch,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReservationState {
+    Vacant,
+    Prepared,
+    Live,
+    Quarantined,
+}
+
+#[derive(Clone, Copy)]
+struct ReservationRecord {
+    state: ReservationState,
+    epoch: u64,
+    backing: Interval,
+    visible_bytes: usize,
+}
+
+impl ReservationRecord {
+    const VACANT: Self = Self {
+        state: ReservationState::Vacant,
+        epoch: 0,
+        backing: Interval::EMPTY,
+        visible_bytes: 0,
+    };
+
+    fn matches(
+        self,
+        state: ReservationState,
+        epoch: u64,
+        backing: Interval,
+        visible_bytes: usize,
+    ) -> bool {
+        self.state == state
+            && self.epoch == epoch
+            && self.backing == backing
+            && self.visible_bytes == visible_bytes
+    }
+}
+
+struct BootReservationAuthority {
+    initialized: bool,
+    profile: Option<BootPlatformMemoryProfile>,
+    next_epoch: u64,
+    queue: ReservationRecord,
+    source: ReservationRecord,
+}
+
+impl BootReservationAuthority {
+    const fn new() -> Self {
+        Self {
+            initialized: false,
+            profile: None,
+            next_epoch: 1,
+            queue: ReservationRecord::VACANT,
+            source: ReservationRecord::VACANT,
+        }
+    }
+
+    fn candidate_epoch(&self) -> Result<u64, BootReservationError> {
+        if !self.initialized || self.profile.is_none() {
+            return Err(BootReservationError::NotInitialized);
+        }
+        if self.next_epoch == u64::MAX {
+            return Err(BootReservationError::EpochRetired);
+        }
+        Ok(self.next_epoch)
+    }
+
+    fn consume_epoch(&mut self) {
+        self.next_epoch = self
+            .next_epoch
+            .checked_add(1)
+            .expect("candidate_epoch rejected the retired epoch");
+    }
+}
+
+struct AuthorityCell(UnsafeCell<BootReservationAuthority>);
+
+// SAFETY: D124 boot reservation mutation is serialized on the HiveBase init/decision hart. The
+// future interrupt completion path observes request state but does not allocate or close backing.
+unsafe impl Sync for AuthorityCell {}
+
+static AUTHORITY: AuthorityCell = AuthorityCell(UnsafeCell::new(BootReservationAuthority::new()));
+
+/// The only admitted D124 address-space relation for the current platform target. This is a
+/// platform authority, not a property inferred by the VirtIO transport or by a physical address.
+#[derive(Clone, Copy)]
+enum BootPlatformMemoryProfile {
+    QemuVirtHsBareCoherent,
+}
+
+#[derive(Clone, Copy)]
+struct BootCpuMapping {
+    base: NonNull<u8>,
+}
+
+#[derive(Clone, Copy)]
+struct BootCpuDmaMapping {
+    cpu: BootCpuMapping,
+    device_base: u64,
+}
+
+impl BootPlatformMemoryProfile {
+    fn map_cpu(self, lease: &BootFrameLease) -> Result<BootCpuMapping, BootReservationError> {
+        let extent = lease.extent();
+        if extent.end <= extent.start || extent.start % FRAME_BYTES != 0 {
+            return Err(BootReservationError::BackingAuthorityMismatch);
+        }
+        let base = NonNull::new(extent.start as *mut u8)
+            .ok_or(BootReservationError::BackingAuthorityMismatch)?;
+        Ok(BootCpuMapping { base })
+    }
+
+    fn map_queue(self, lease: &BootFrameLease) -> Result<BootCpuDmaMapping, BootReservationError> {
+        let cpu = self.map_cpu(lease)?;
+        let device_base = u64::try_from(lease.extent().start)
+            .ok()
+            .filter(|base| *base != 0)
+            .ok_or(BootReservationError::BackingAuthorityMismatch)?;
+        Ok(BootCpuDmaMapping { cpu, device_base })
+    }
+}
+
+/// Admit the QEMU `virt` M1 mapping profile after `frames::init`. The explicit target entry point,
+/// HS-Bare check, coherent VirtIO inventory and decision-hart gate are the authority for equal
+/// numeric CPU/device bases; no generic physical-address constructor exists.
+pub(crate) fn init_qemu_virt(inventory: &PlatformInventory) -> Result<(), BootReservationError> {
+    let authority = authority_mut()?;
+    if authority.initialized {
+        return Err(BootReservationError::Busy);
+    }
+    let has_ram = inventory
+        .ranges()
+        .iter()
+        .any(|range| range.enabled && range.kind == RangeKind::Ram && range.bytes != 0);
+    let has_virtio_mmio = inventory.nodes().iter().any(|node| {
+        node.enabled
+            && node.kind == ResourceKind::VirtioMmioTransport
+            && inventory.ranges().iter().any(|range| {
+                range.enabled
+                    && range.kind == RangeKind::Mmio
+                    && range.node == node.id
+                    && range.bytes != 0
+            })
+    });
+    if !has_ram || !has_virtio_mmio || crate::csr::read_satp() != 0 {
+        return Err(BootReservationError::UnsupportedPlatformMemoryProfile);
+    }
+    authority.profile = Some(BootPlatformMemoryProfile::QemuVirtHsBareCoherent);
+    authority.initialized = true;
+    Ok(())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum QueueTokenState {
+    Prepared,
+    Live,
+    Closed,
+    Quarantined,
+}
+
+/// Move-only ownership of one exact 8KiB queue view and its hidden 2MiB backing extent.
+#[must_use = "a boot queue reservation must be closed or quarantined"]
+#[derive(Debug)]
+pub(crate) struct BootQueueReservation {
+    lease: BootFrameLease,
+    backing: Interval,
+    cpu_base: NonNull<u8>,
+    device_base: u64,
+    state: QueueTokenState,
+}
+
+impl BootQueueReservation {
+    pub(crate) const fn epoch(&self) -> u64 {
+        self.lease.epoch()
+    }
+
+    pub(crate) const fn visible_bytes(&self) -> usize {
+        BOOT_QUEUE_VISIBLE_BYTES
+    }
+
+    pub(crate) const fn cpu_base(&self) -> NonNull<u8> {
+        self.cpu_base
+    }
+
+    pub(crate) const fn device_base(&self) -> u64 {
+        self.device_base
+    }
+
+    /// Commit the already active modern queue. The physical device must still be held in its
+    /// exact `BootstrapPrepared` owner state, so no formal driver can race this transition.
+    pub(crate) fn commit_live(&mut self) -> Result<(), BootReservationError> {
+        if self.state != QueueTokenState::Prepared {
+            return Err(BootReservationError::BackingAuthorityMismatch);
+        }
+        let authority = authority_mut()?;
+        if !authority.queue.matches(
+            ReservationState::Prepared,
+            self.lease.epoch(),
+            self.backing,
+            BOOT_QUEUE_VISIBLE_BYTES,
+        ) {
+            return Err(BootReservationError::BackingAuthorityMismatch);
+        }
+        authority.queue.state = ReservationState::Live;
+        self.state = QueueTokenState::Live;
+        Ok(())
+    }
+
+    /// Close a prepared/live queue only after the transport has proved reset and QueueReady=0.
+    /// The complete backing is scrubbed before its exact owner is released.
+    pub(crate) fn close_after_reset(&mut self) -> Result<(), BootReservationError> {
+        let expected = match self.state {
+            QueueTokenState::Prepared => ReservationState::Prepared,
+            QueueTokenState::Live => ReservationState::Live,
+            QueueTokenState::Closed | QueueTokenState::Quarantined => {
+                return Err(BootReservationError::BackingAuthorityMismatch)
+            }
+        };
+        self.close(expected)
+    }
+
+    /// Abort a prepared reservation before any queue address has been given to the device.
+    pub(crate) fn abort_unexposed(&mut self) -> Result<(), BootReservationError> {
+        if self.state != QueueTokenState::Prepared {
+            return Err(BootReservationError::BackingAuthorityMismatch);
+        }
+        self.close(ReservationState::Prepared)
+    }
+
+    fn close(&mut self, expected: ReservationState) -> Result<(), BootReservationError> {
+        let authority = authority_mut()?;
+        if !authority.queue.matches(
+            expected,
+            self.lease.epoch(),
+            self.backing,
+            BOOT_QUEUE_VISIBLE_BYTES,
+        ) {
+            return Err(BootReservationError::BackingAuthorityMismatch);
+        }
+        scrub_backing(self.cpu_base, self.backing);
+        if !crate::frames::release_boot_extent(&self.lease) {
+            return Err(BootReservationError::BackingAuthorityMismatch);
+        }
+        authority.queue = ReservationRecord::VACANT;
+        self.state = QueueTokenState::Closed;
+        Ok(())
+    }
+
+    /// Retain the complete backing when reset or DMA closure is uncertain. Quarantine is
+    /// exact-idempotent for this live token and never returns memory to the free pool.
+    pub(crate) fn quarantine(&mut self) -> Result<(), BootReservationError> {
+        if self.state == QueueTokenState::Quarantined {
+            return Ok(());
+        }
+        let expected = match self.state {
+            QueueTokenState::Prepared => ReservationState::Prepared,
+            QueueTokenState::Live => ReservationState::Live,
+            QueueTokenState::Closed => return Err(BootReservationError::BackingAuthorityMismatch),
+            QueueTokenState::Quarantined => unreachable!(),
+        };
+        let authority = authority_mut()?;
+        if !authority.queue.matches(
+            expected,
+            self.lease.epoch(),
+            self.backing,
+            BOOT_QUEUE_VISIBLE_BYTES,
+        ) || !crate::frames::quarantine_boot_extent(&self.lease)
+        {
+            return Err(BootReservationError::BackingAuthorityMismatch);
+        }
+        authority.queue.state = ReservationState::Quarantined;
+        self.state = QueueTokenState::Quarantined;
+        Ok(())
+    }
+}
+
+impl Drop for BootQueueReservation {
+    fn drop(&mut self) {
+        if matches!(
+            self.state,
+            QueueTokenState::Prepared | QueueTokenState::Live
+        ) {
+            let _ = self.quarantine();
+        }
+    }
+}
+
+/// Reserve the exact queue view from one whole backing extent. The QEMU M1 adapter currently runs
+/// HS Bare with coherent no-IOMMU DMA, so the authority publishes equal numeric CPU/device bases as
+/// two distinct mapping facts; the transport is not allowed to infer that equality.
+pub(crate) fn prepare_queue() -> Result<BootQueueReservation, BootReservationError> {
+    let authority = authority_mut()?;
+    if authority.queue.state != ReservationState::Vacant {
+        return Err(BootReservationError::Busy);
+    }
+    let epoch = authority.candidate_epoch()?;
+    let lease = crate::frames::claim_boot_extent(1, BootFrameLeasePurpose::Queue, epoch)
+        .ok_or(BootReservationError::Exhausted)?;
+    let backing = lease.extent();
+    let mapping = match authority.profile.unwrap().map_queue(&lease) {
+        Ok(mapping) => mapping,
+        Err(error) => {
+            let _ = crate::frames::release_boot_extent(&lease);
+            return Err(error);
+        }
+    };
+    scrub_backing(mapping.cpu.base, backing);
+    authority.queue = ReservationRecord {
+        state: ReservationState::Prepared,
+        epoch,
+        backing,
+        visible_bytes: BOOT_QUEUE_VISIBLE_BYTES,
+    };
+    authority.consume_epoch();
+    Ok(BootQueueReservation {
+        lease,
+        backing,
+        cpu_base: mapping.cpu.base,
+        device_base: mapping.device_base,
+        state: QueueTokenState::Prepared,
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SourceTokenState {
+    Prepared,
+    Closed,
+    Quarantined,
+}
+
+/// Exact selected-source byte view. Its backing owner and epoch are independent from the queue;
+/// the later D123 seal/lease transition will move this token rather than copy its address.
+#[must_use = "a boot source reservation must be sealed, closed or quarantined"]
+pub(crate) struct BootSourceReservation {
+    lease: BootFrameLease,
+    backing: Interval,
+    cpu_base: NonNull<u8>,
+    visible_bytes: usize,
+    state: SourceTokenState,
+}
+
+impl BootSourceReservation {
+    pub(crate) const fn epoch(&self) -> u64 {
+        self.lease.epoch()
+    }
+
+    pub(crate) const fn visible_bytes(&self) -> usize {
+        self.visible_bytes
+    }
+
+    /// The source is zeroed before publication and remains exclusively borrowed by this token.
+    pub(crate) fn bytes_mut(&mut self) -> &mut [u8] {
+        // SAFETY: the typed backing owner is live, exact and VU-unmapped; `&mut self` prevents a
+        // second CPU writer, and the source is never entered in a VirtIO descriptor.
+        unsafe { core::slice::from_raw_parts_mut(self.cpu_base.as_ptr(), self.visible_bytes) }
+    }
+
+    pub(crate) fn close_unleased(&mut self) -> Result<(), BootReservationError> {
+        if self.state != SourceTokenState::Prepared {
+            return Err(BootReservationError::BackingAuthorityMismatch);
+        }
+        let authority = authority_mut()?;
+        if !authority.source.matches(
+            ReservationState::Prepared,
+            self.lease.epoch(),
+            self.backing,
+            self.visible_bytes,
+        ) {
+            return Err(BootReservationError::BackingAuthorityMismatch);
+        }
+        scrub_backing(self.cpu_base, self.backing);
+        if !crate::frames::release_boot_extent(&self.lease) {
+            return Err(BootReservationError::BackingAuthorityMismatch);
+        }
+        authority.source = ReservationRecord::VACANT;
+        self.state = SourceTokenState::Closed;
+        Ok(())
+    }
+
+    pub(crate) fn quarantine(&mut self) -> Result<(), BootReservationError> {
+        if self.state == SourceTokenState::Quarantined {
+            return Ok(());
+        }
+        if self.state != SourceTokenState::Prepared {
+            return Err(BootReservationError::BackingAuthorityMismatch);
+        }
+        let authority = authority_mut()?;
+        if !authority.source.matches(
+            ReservationState::Prepared,
+            self.lease.epoch(),
+            self.backing,
+            self.visible_bytes,
+        ) || !crate::frames::quarantine_boot_extent(&self.lease)
+        {
+            return Err(BootReservationError::BackingAuthorityMismatch);
+        }
+        authority.source.state = ReservationState::Quarantined;
+        self.state = SourceTokenState::Quarantined;
+        Ok(())
+    }
+}
+
+impl Drop for BootSourceReservation {
+    fn drop(&mut self) {
+        if self.state == SourceTokenState::Prepared && self.close_unleased().is_err() {
+            let _ = self.quarantine();
+        }
+    }
+}
+
+/// Reserve the selected source's exact byte view. The current QEMU HS-Bare profile requires a
+/// physically contiguous run so the authority can publish one contiguous CPU-private slice.
+pub(crate) fn prepare_source(
+    visible_bytes: usize,
+) -> Result<BootSourceReservation, BootReservationError> {
+    if visible_bytes == 0 || visible_bytes > MAX_BOOT_BUNDLE_BYTES {
+        return Err(BootReservationError::InvalidSize);
+    }
+    let frame_count = visible_bytes
+        .checked_add(FRAME_BYTES - 1)
+        .ok_or(BootReservationError::InvalidSize)?
+        / FRAME_BYTES;
+    let authority = authority_mut()?;
+    if authority.source.state != ReservationState::Vacant {
+        return Err(BootReservationError::Busy);
+    }
+    let epoch = authority.candidate_epoch()?;
+    let lease = crate::frames::claim_boot_extent(frame_count, BootFrameLeasePurpose::Source, epoch)
+        .ok_or(BootReservationError::Exhausted)?;
+    let backing = lease.extent();
+    let mapping = match authority.profile.unwrap().map_cpu(&lease) {
+        Ok(mapping) => mapping,
+        Err(error) => {
+            let _ = crate::frames::release_boot_extent(&lease);
+            return Err(error);
+        }
+    };
+    scrub_backing(mapping.base, backing);
+    authority.source = ReservationRecord {
+        state: ReservationState::Prepared,
+        epoch,
+        backing,
+        visible_bytes,
+    };
+    authority.consume_epoch();
+    Ok(BootSourceReservation {
+        lease,
+        backing,
+        cpu_base: mapping.base,
+        visible_bytes,
+        state: SourceTokenState::Prepared,
+    })
+}
+
+fn authority_mut() -> Result<&'static mut BootReservationAuthority, BootReservationError> {
+    let init_hart = crate::mp::init_hart_id();
+    if init_hart == usize::MAX || crate::context::this_hart() != init_hart {
+        return Err(BootReservationError::WrongHart);
+    }
+    // SAFETY: the runtime check above admits only the init/decision hart. No other execution
+    // context receives a mutable reference to this authority.
+    Ok(unsafe { &mut *AUTHORITY.0.get() })
+}
+
+fn scrub_backing(cpu_base: NonNull<u8>, backing: Interval) {
+    let bytes = backing.end - backing.start;
+    // SAFETY: the exact typed extent remains owned by this authority; `cpu_base` was minted only
+    // by the admitted platform mapping profile. Scrub happens before ledger release.
+    unsafe { core::ptr::write_bytes(cpu_base.as_ptr(), 0, bytes) }
+    backing_release_fence();
+}
+
+#[inline]
+fn backing_release_fence() {
+    #[cfg(target_arch = "riscv64")]
+    // SAFETY: the fence has no memory operand. Scrub stores must be globally ordered before the
+    // backing owner is removed from the physical-extent ledger and a later consumer can claim it.
+    unsafe {
+        core::arch::asm!("fence rw, rw", options(nostack, preserves_flags));
+    }
+    #[cfg(not(target_arch = "riscv64"))]
+    compiler_fence(Ordering::Release);
+}

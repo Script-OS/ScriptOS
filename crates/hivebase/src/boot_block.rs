@@ -12,6 +12,10 @@ use core::ptr::NonNull;
 use core::sync::atomic::{compiler_fence, Ordering};
 use shared::device_gateway::PhysicalDeviceId;
 
+use crate::boot_reservation::{
+    BootQueueReservation, BootReservationError, BOOT_QUEUE_VISIBLE_BYTES,
+};
+
 const VIRTIO_MMIO_MAGIC: u32 = 0x7472_6976;
 const VIRTIO_MMIO_VERSION_MODERN: u32 = 2;
 const VIRTIO_DEVICE_BLOCK: u32 = 2;
@@ -70,7 +74,7 @@ const BOOT_BOUNCE_OFFSET: u64 = 0x200;
 const BOOT_REQUEST_HEADER_BYTES: u64 = 16;
 const BOOT_REQUEST_STATUS_BYTES: u64 = 1;
 const BOOT_BOUNCE_BYTES: usize = 4096;
-pub(crate) const BOOT_VIRTQUEUE_RESERVATION_BYTES: u64 = 0x2000;
+pub(crate) const BOOT_VIRTQUEUE_RESERVATION_BYTES: u64 = BOOT_QUEUE_VISIBLE_BYTES as u64;
 const _: () = {
     assert!(BOOT_DESC_OFFSET + BOOT_DESC_BYTES <= BOOT_DRIVER_RING_OFFSET);
     assert!(BOOT_DRIVER_RING_OFFSET + BOOT_DRIVER_RING_BYTES <= BOOT_DEVICE_RING_OFFSET);
@@ -111,6 +115,8 @@ pub(crate) enum BootBlockTransportError {
     DriverActivationFailed,
     TransportFailed,
     ResourceBusy,
+    BootMemoryExhausted,
+    BootMemoryQuarantined,
     InvalidRequest,
     RequestOutOfRange,
     RequestIdExhausted,
@@ -182,16 +188,23 @@ pub(crate) struct BootVirtqueueMemory {
     cpu_base: NonNull<u8>,
     device_base: u64,
     reservation_epoch: u64,
+    owner: Option<BootQueueReservation>,
 }
 
 impl BootVirtqueueMemory {
-    /// # Safety
-    ///
-    /// `cpu_base..cpu_base+BOOT_VIRTQUEUE_RESERVATION_BYTES` and the corresponding device-visible
-    /// range must denote the same live `Wired + Pinned`, VU-invisible reservation, owned exclusively
-    /// by this adapter. Both mappings must remain valid and coherent until reset/quiesce. The range
-    /// may not alias MMIO, source storage, another queue, or any VU mapping.
-    pub(crate) unsafe fn from_pinned_boot_reservation(
+    /// Consume the only production reservation token. CPU and device mappings are separate facts
+    /// even when the current QEMU HS-Bare profile gives them the same numeric base.
+    pub(crate) fn from_boot_reservation(reservation: BootQueueReservation) -> Self {
+        Self {
+            cpu_base: reservation.cpu_base(),
+            device_base: reservation.device_base(),
+            reservation_epoch: reservation.epoch(),
+            owner: Some(reservation),
+        }
+    }
+
+    #[cfg(test)]
+    unsafe fn from_test_reservation(
         cpu_base: *mut u8,
         device_base: u64,
         reservation_bytes: u64,
@@ -217,11 +230,53 @@ impl BootVirtqueueMemory {
             cpu_base,
             device_base,
             reservation_epoch,
+            owner: None,
         })
     }
 
     pub(crate) const fn reservation_epoch(&self) -> u64 {
         self.reservation_epoch
+    }
+
+    fn commit_live(&mut self) -> Result<(), BootBlockTransportError> {
+        match self.owner.as_mut() {
+            Some(owner) => owner
+                .commit_live()
+                .map_err(boot_reservation_transport_error),
+            None => Ok(()),
+        }
+    }
+
+    fn close_after_reset(&mut self) -> Result<(), BootBlockTransportError> {
+        match self.owner.as_mut() {
+            Some(owner) => match owner.close_after_reset() {
+                Ok(()) => Ok(()),
+                Err(_) => {
+                    let _ = owner.quarantine();
+                    Err(BootBlockTransportError::BootMemoryQuarantined)
+                }
+            },
+            None => Ok(()),
+        }
+    }
+
+    fn abort_unexposed(&mut self) -> Result<(), BootBlockTransportError> {
+        match self.owner.as_mut() {
+            Some(owner) => match owner.abort_unexposed() {
+                Ok(()) => Ok(()),
+                Err(_) => {
+                    let _ = owner.quarantine();
+                    Err(BootBlockTransportError::BootMemoryQuarantined)
+                }
+            },
+            None => Ok(()),
+        }
+    }
+
+    fn quarantine(&mut self) {
+        if let Some(owner) = self.owner.as_mut() {
+            let _ = owner.quarantine();
+        }
     }
 
     const fn descriptor_table_address(&self) -> u64 {
@@ -857,6 +912,15 @@ impl<R: VirtioMmioRegisters> ReadyModernVirtioBlock<R> {
         Ok(())
     }
 
+    /// Release queue backing only after this adapter has completed an exact reset. This is not a
+    /// physical-device Quiesced receipt; the enclosing authority must close that owner as well.
+    pub(crate) fn close_queue_after_reset(&mut self) -> Result<(), BootBlockTransportError> {
+        if !self.reset_complete {
+            return Err(BootBlockTransportError::ResourceBusy);
+        }
+        self.queue.close_after_reset()
+    }
+
     #[cfg(test)]
     fn into_reset_registers(mut self) -> Result<R, BootBlockTransportError> {
         self.reset_idle_in_place()?;
@@ -870,13 +934,13 @@ impl<R: VirtioMmioRegisters> ReadyModernVirtioBlock<R> {
 impl<R: VirtioMmioRegisters> Drop for ReadyModernVirtioBlock<R> {
     fn drop(&mut self) {
         if !self.reset_complete {
-            let Some(registers) = self.registers.as_mut() else {
-                return;
-            };
-            // A type-local Drop can only attempt to stop DMA. Its enclosing physical-device owner
-            // must remain BootstrapOwned/Quarantined; this result is never a closure receipt.
-            let _ = reset_modern_device(registers);
+            if let Some(registers) = self.registers.as_mut() {
+                // A type-local Drop can only attempt to stop DMA. Its enclosing physical-device
+                // owner must remain BootstrapOwned/Quarantined; this is never a closure receipt.
+                let _ = reset_modern_device(registers);
+            }
         }
+        self.queue.quarantine();
     }
 }
 
@@ -890,9 +954,16 @@ pub(crate) fn activate_modern_virtio_block<R: VirtioMmioRegisters>(
     mut queue: BootVirtqueueMemory,
 ) -> Result<ReadyModernVirtioBlock<R>, BootBlockTransportError> {
     if digest_is_zero(&resource_digest) || resource_revision == 0 {
+        if queue.abort_unexposed().is_err() {
+            queue.quarantine();
+            return Err(BootBlockTransportError::BootMemoryQuarantined);
+        }
         return Err(BootBlockTransportError::InvalidMmioResource);
     }
-    reset_device(&mut registers)?;
+    if reset_device(&mut registers).is_err() {
+        queue.quarantine();
+        return Err(BootBlockTransportError::DeviceResetFailed);
+    }
     queue.initialize_for_activation();
     let result = activate_after_reset(
         &mut registers,
@@ -902,16 +973,29 @@ pub(crate) fn activate_modern_virtio_block<R: VirtioMmioRegisters>(
         &queue,
     );
     match result {
-        Ok(resource) => Ok(ReadyModernVirtioBlock {
-            registers: Some(registers),
-            resource,
-            queue,
-            next_request_id: 1,
-            available_index: 0,
-            last_used_index: 0,
-            request_state: BootBlockRequestState::Idle,
-            reset_complete: false,
-        }),
+        Ok(resource) => {
+            if queue.commit_live().is_err() {
+                if reset_modern_device(&mut registers).is_err() {
+                    queue.quarantine();
+                    return Err(BootBlockTransportError::BootMemoryQuarantined);
+                }
+                if queue.close_after_reset().is_err() {
+                    queue.quarantine();
+                    return Err(BootBlockTransportError::BootMemoryQuarantined);
+                }
+                return Err(BootBlockTransportError::ResourceBusy);
+            }
+            Ok(ReadyModernVirtioBlock {
+                registers: Some(registers),
+                resource,
+                queue,
+                next_request_id: 1,
+                available_index: 0,
+                last_used_index: 0,
+                request_state: BootBlockRequestState::Idle,
+                reset_complete: false,
+            })
+        }
         Err(error) => {
             let reset = match error {
                 BootBlockTransportError::WrongMagic
@@ -920,7 +1004,11 @@ pub(crate) fn activate_modern_virtio_block<R: VirtioMmioRegisters>(
                 _ => reset_modern_device(&mut registers),
             };
             if reset.is_err() {
+                queue.quarantine();
                 Err(BootBlockTransportError::DeviceResetFailed)
+            } else if queue.close_after_reset().is_err() {
+                queue.quarantine();
+                Err(BootBlockTransportError::BootMemoryQuarantined)
             } else {
                 Err(error)
             }
@@ -1169,6 +1257,23 @@ const fn digest_is_zero(digest: &[u8; 32]) -> bool {
     true
 }
 
+pub(crate) const fn boot_reservation_transport_error(
+    error: BootReservationError,
+) -> BootBlockTransportError {
+    match error {
+        BootReservationError::Busy => BootBlockTransportError::ResourceBusy,
+        BootReservationError::Exhausted => BootBlockTransportError::BootMemoryExhausted,
+        BootReservationError::NotInitialized
+        | BootReservationError::WrongHart
+        | BootReservationError::UnsupportedPlatformMemoryProfile
+        | BootReservationError::EpochRetired
+        | BootReservationError::InvalidSize
+        | BootReservationError::BackingAuthorityMismatch => {
+            BootBlockTransportError::TransportFailed
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1281,7 +1386,7 @@ mod tests {
         // SAFETY: the aligned test allocation remains live until the returned adapter is dropped;
         // synthetic device addresses are consumed only by MockRegisters.
         unsafe {
-            BootVirtqueueMemory::from_pinned_boot_reservation(
+            BootVirtqueueMemory::from_test_reservation(
                 memory.0.as_mut_ptr(),
                 0x1000,
                 BOOT_VIRTQUEUE_RESERVATION_BYTES,
@@ -1450,35 +1555,35 @@ mod tests {
         // SAFETY: constructors are exercised only with the live aligned test allocation; no device
         // receives the rejected variants.
         unsafe {
-            assert!(BootVirtqueueMemory::from_pinned_boot_reservation(
+            assert!(BootVirtqueueMemory::from_test_reservation(
                 aligned,
                 0x2000,
                 BOOT_VIRTQUEUE_RESERVATION_BYTES,
                 1,
             )
             .is_some());
-            assert!(BootVirtqueueMemory::from_pinned_boot_reservation(
+            assert!(BootVirtqueueMemory::from_test_reservation(
                 aligned.add(1),
                 0x2000,
                 BOOT_VIRTQUEUE_RESERVATION_BYTES,
                 1,
             )
             .is_none());
-            assert!(BootVirtqueueMemory::from_pinned_boot_reservation(
+            assert!(BootVirtqueueMemory::from_test_reservation(
                 aligned,
                 0x2001,
                 BOOT_VIRTQUEUE_RESERVATION_BYTES,
                 1,
             )
             .is_none());
-            assert!(BootVirtqueueMemory::from_pinned_boot_reservation(
+            assert!(BootVirtqueueMemory::from_test_reservation(
                 aligned,
                 0x2000,
                 BOOT_VIRTQUEUE_RESERVATION_BYTES - 1,
                 1,
             )
             .is_none());
-            assert!(BootVirtqueueMemory::from_pinned_boot_reservation(
+            assert!(BootVirtqueueMemory::from_test_reservation(
                 aligned,
                 u64::MAX - 4095,
                 BOOT_VIRTQUEUE_RESERVATION_BYTES,

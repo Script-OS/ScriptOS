@@ -27,6 +27,7 @@
 
 mod alloc;
 mod boot_block;
+mod boot_reservation;
 mod boot_store;
 mod console;
 mod context;
@@ -143,6 +144,10 @@ pub fn start_with_dtb(dtb: usize) -> ! {
     // 分配器只是冻结运行时的适配器，不再定义物理内存边界。
     if frames::init(inventory).is_err() {
         putstr("[hivebase] D121 physical extent ledger admission FAILED\n");
+        halt();
+    }
+    if boot_reservation::init_qemu_virt(inventory).is_err() {
+        putstr("[hivebase] D124 boot reservation authority admission FAILED\n");
         halt();
     }
     // 当 DTB 提供旧 256MiB 边界以上的 RAM 时，必须证明该空间可分配、可回收。

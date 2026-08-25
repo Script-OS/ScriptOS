@@ -7,8 +7,8 @@
 #![allow(dead_code)]
 
 use crate::boot_block::{
-    activate_modern_virtio_block, BootBlockResourceFact, BootBlockTransportError,
-    BootVirtqueueMemory, ReadyModernVirtioBlock, VolatileVirtioMmio,
+    activate_modern_virtio_block, boot_reservation_transport_error, BootBlockResourceFact,
+    BootBlockTransportError, BootVirtqueueMemory, ReadyModernVirtioBlock, VolatileVirtioMmio,
 };
 use crate::platform::{
     InterruptProperty, NodeId, PlatformInventory, RangeKind, ResourceKind, ResourceRange,
@@ -278,6 +278,7 @@ impl ProtectedBootBlockAdapter {
             .as_mut()
             .ok_or(BootBlockTransportError::ResourceBusy)?;
         adapter.reset_idle_in_place()?;
+        adapter.close_queue_after_reset()?;
         abort_live_bootstrap_owner(self.binding)?;
         self.adapter = None;
         Ok(())
@@ -1903,20 +1904,37 @@ pub fn adopt_inventory(inventory: &PlatformInventory) -> Result<(), DeviceAuthor
 /// `BootstrapPrepared` before the first status write; no formal driver lease can race this path.
 pub(crate) fn activate_protected_boot_block(
     resource_digest: [u8; 32],
-    queue: BootVirtqueueMemory,
 ) -> Result<ProtectedBootBlockAdapter, BootBlockTransportError> {
-    let queue_reservation_epoch = queue.reservation_epoch();
-    let prepared = authority_mut()
-        .and_then(|authority| {
-            authority.prepare_bootstrap_by_digest(resource_digest, queue_reservation_epoch)
-        })
-        .map_err(device_boot_error)?;
+    let mut queue_reservation =
+        crate::boot_reservation::prepare_queue().map_err(boot_reservation_transport_error)?;
+    let queue_reservation_epoch = queue_reservation.epoch();
+    let prepared = match authority_mut().and_then(|authority| {
+        authority.prepare_bootstrap_by_digest(resource_digest, queue_reservation_epoch)
+    }) {
+        Ok(prepared) => prepared,
+        Err(error) => {
+            if queue_reservation.abort_unexposed().is_err() {
+                let _ = queue_reservation.quarantine();
+                return Err(BootBlockTransportError::ResourceBusy);
+            }
+            return Err(device_boot_error(error));
+        }
+    };
     let spec =
         match authority_mut().and_then(|authority| authority.prepared_bootstrap_spec(&prepared)) {
             Ok(spec) => spec,
             Err(error) => {
-                let _ = authority_mut()
-                    .and_then(|authority| authority.abort_prepared_bootstrap(prepared));
+                if authority_mut()
+                    .and_then(|authority| authority.abort_prepared_bootstrap(prepared))
+                    .is_err()
+                {
+                    let _ = queue_reservation.quarantine();
+                    return Err(BootBlockTransportError::ResourceBusy);
+                }
+                if queue_reservation.abort_unexposed().is_err() {
+                    let _ = queue_reservation.quarantine();
+                    return Err(BootBlockTransportError::ResourceBusy);
+                }
                 return Err(device_boot_error(error));
             }
         };
@@ -1925,9 +1943,20 @@ pub(crate) fn activate_protected_boot_block(
     let Some(registers) = (unsafe {
         VolatileVirtioMmio::from_exact_resource(spec.register_base, spec.register_bytes)
     }) else {
-        let _ = authority_mut().and_then(|authority| authority.abort_prepared_bootstrap(prepared));
+        if authority_mut()
+            .and_then(|authority| authority.abort_prepared_bootstrap(prepared))
+            .is_err()
+        {
+            let _ = queue_reservation.quarantine();
+            return Err(BootBlockTransportError::ResourceBusy);
+        }
+        if queue_reservation.abort_unexposed().is_err() {
+            let _ = queue_reservation.quarantine();
+            return Err(BootBlockTransportError::ResourceBusy);
+        }
         return Err(BootBlockTransportError::InvalidMmioResource);
     };
+    let queue = BootVirtqueueMemory::from_boot_reservation(queue_reservation);
     match activate_modern_virtio_block(
         registers,
         spec.resource_digest,
@@ -1947,8 +1976,13 @@ pub(crate) fn activate_protected_boot_block(
                 Ok(binding) => binding,
                 Err(_) => {
                     let reset = adapter.reset_idle_in_place();
+                    let queue_close = if reset.is_ok() {
+                        adapter.close_queue_after_reset()
+                    } else {
+                        Err(BootBlockTransportError::DeviceResetFailed)
+                    };
                     let closure = authority_mut().and_then(|authority| {
-                        if reset.is_err() {
+                        if reset.is_err() || queue_close.is_err() {
                             authority.quarantine_prepared_bootstrap(prepared)
                         } else {
                             authority.abort_prepared_bootstrap(prepared)
@@ -1957,7 +1991,10 @@ pub(crate) fn activate_protected_boot_block(
                     return Err(if closure.is_err() {
                         BootBlockTransportError::ResourceBusy
                     } else {
-                        reset.err().unwrap_or(BootBlockTransportError::ResourceBusy)
+                        reset
+                            .err()
+                            .or_else(|| queue_close.err())
+                            .unwrap_or(BootBlockTransportError::ResourceBusy)
                     });
                 }
             };
@@ -1968,7 +2005,11 @@ pub(crate) fn activate_protected_boot_block(
         }
         Err(error) => {
             let closure = authority_mut().and_then(|authority| {
-                if error == BootBlockTransportError::DeviceResetFailed {
+                if matches!(
+                    error,
+                    BootBlockTransportError::DeviceResetFailed
+                        | BootBlockTransportError::BootMemoryQuarantined
+                ) {
                     authority.quarantine_prepared_bootstrap(prepared)
                 } else {
                     authority.abort_prepared_bootstrap(prepared)

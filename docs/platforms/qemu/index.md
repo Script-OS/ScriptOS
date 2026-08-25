@@ -208,9 +208,11 @@ device-only VS PTE、bounded GPA aperture 与四权威 MMIO composite 已有 hos
 nonzero device 的最终分类、block/rng config self-description、正式 4KiB G-stage
 backend/SBI gateway、MM pin、interrupt route 与 SYSTEM data plane 尚未接通。
 boot block transport-local层已具备 D124 的 Version=2 mandatory-feature negotiation、stable config
-snapshot、8-entry modern split-ring activation与单 in-flight READ/WRITE/FLUSH journal；但 boot-reserved
-reservation producer、policy-bounded raw reader、quiesce/source seal和新的 modern QEMU
-BootGeneration harness仍未接线。旧 legacy harness不计入该进度。
+snapshot、8-entry modern split-ring activation与单 in-flight READ/WRITE/FLUSH journal。queue的
+boot-reserved producer、opaque FrameLedger lease和失败时device/backing联合quarantine已经接线；
+selected source目前只有独立reservation机制，尚未由authenticated header选择并移入D123 source
+lease。policy-bounded raw reader、request-aware quiesce/source seal和新的modern QEMU BootGeneration
+harness仍未接线。旧legacy harness不计入该进度。
 
 QEMU M1 的 boot reservation profile由唯一 HPA ledger在旧 workspace allocation之前扣账：8KiB
 queue view内部独占一个2MiB extent，selected source另用独立owner/epoch并按 exact bundle bytes向上
@@ -218,6 +220,10 @@ queue view内部独占一个2MiB extent，selected source另用独立owner/epoch
 base；这是platform adapter明确给出的两个字段，不是transport对VA=HPA的推断。正式代码不得从
 `REGION_*`、裸`alloc_frame`或固定HPA常量构造queue/source。资源不足结构化进入recovery；不得退回
 legacy transport、缩短source或覆盖仍被旧owner占用的extent。
+profile只在decision hart、inventory存在enabled RAM与VirtIO MMIO resource且HS `satp=0`时一次性
+准入。numeric equality只在该profile内部转换；queue transport没有接受physical address的production
+构造器。queue close/reset状态不一致时返回`BootMemoryQuarantined`并保持physical owner隔离，不能把
+普通`ResourceBusy`解释成可重新租用。
 完整 D121 集合对账和 normal workspace matrix 仍分别属于 C3/C6。
 
 ### 7.2 C7 迁移删除项

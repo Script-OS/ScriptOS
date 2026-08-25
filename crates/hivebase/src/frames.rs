@@ -13,8 +13,9 @@ use crate::context::{
     KERNEL_GUEST_START, SHARED_CACHE_START,
 };
 use crate::frame_ledger::{
-    FrameLedger, Interval, LedgerError, Reservation, MAX_RAM_INTERVALS, MAX_RESERVATIONS,
-    RES_FIRMWARE_DTB, RES_LEGACY_BOOT_DOMAIN, RES_LEGACY_HIGH_GUARD, RES_LEGACY_IMAGE,
+    BootFrameLease, BootFrameLeasePurpose, FrameLedger, Interval, LedgerError, Reservation,
+    MAX_RAM_INTERVALS, MAX_RESERVATIONS, RES_FIRMWARE_DTB, RES_LEGACY_BOOT_DOMAIN,
+    RES_LEGACY_HIGH_GUARD, RES_LEGACY_IMAGE,
 };
 use crate::platform::{PlatformInventory, RangeKind};
 
@@ -171,6 +172,30 @@ pub fn alloc_frame_at_or_above(minimum: usize) -> Option<usize> {
 pub fn free_frame(hpa: usize) -> bool {
     // SAFETY: current runtime routes allocation decisions to the init hart.
     unsafe { &mut *POOL.0.get() }.free(hpa)
+}
+
+/// Claim one exact physically contiguous run for the boot-reservation authority. The returned
+/// interval is an internal backing fact, never a VU handle or caller-selected address.
+pub(crate) fn claim_boot_extent(
+    frame_count: usize,
+    purpose: BootFrameLeasePurpose,
+    epoch: u64,
+) -> Option<BootFrameLease> {
+    // SAFETY: boot reservation and legacy allocation decisions are serialized on the init hart.
+    unsafe { &mut *POOL.0.get() }.claim_boot_extent(frame_count, purpose, epoch)
+}
+
+/// Release an exact boot backing after its typed owner has proved safe closure and scrubbed it.
+pub(crate) fn release_boot_extent(lease: &BootFrameLease) -> bool {
+    // SAFETY: boot reservation and legacy allocation decisions are serialized on the init hart.
+    unsafe { &mut *POOL.0.get() }.release_boot_extent(lease)
+}
+
+/// Permanently retain an exact backing when reset/DMA closure is uncertain. Quarantine is an
+/// accounting transition, not a release receipt.
+pub(crate) fn quarantine_boot_extent(lease: &BootFrameLease) -> bool {
+    // SAFETY: boot reservation and legacy allocation decisions are serialized on the init hart.
+    unsafe { &mut *POOL.0.get() }.quarantine_boot_extent(lease)
 }
 
 pub fn prove_roundtrip_at_or_above(minimum: usize) -> Option<usize> {
