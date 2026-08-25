@@ -33,17 +33,19 @@ use crate::{
         BootRootMaterializationSource,
     },
     boot_generation_ledger::{
-        boot_root_input_digest, BootCapacityReservationReceipt, BootGenerationLedgerError,
-        BootGenerationMaterialization, BootGenerationRollbackReceipt,
-        BootResidentMaterializationReceipt, BootRootMaterializationReceipt,
+        boot_root_input_digest, BootCapacityReservationReceipt, BootGenerationLedger,
+        BootGenerationLedgerError, BootGenerationMaterialization, BootGenerationRollbackReceipt,
+        BootResidentMaterializationReceipt, BootRootMaterializationReceipt, PreparedBootPmStart,
     },
     boot_layout::{BootMappingPlacement, BootRootLayoutPlan},
-    boot_machine_facets::{BootMachineFacetAuthority, BootMachineFacetBinding},
+    boot_machine_facets::{
+        BootMachineFacetAuthority, BootMachineFacetBinding, PreparedBootMachineFacetActivation,
+    },
     boot_memory_handoff::{BootMemoryHandoffAuthority, BootObjectRouter},
     capability::{HandleTableSnapshotId, ObjectAccess, ObjectRef, PreparedBootInitialHandle},
     endpoint::{
-        EndpointAuthority, EndpointPublication, PublicationPermitArena, PublicationPermitId,
-        TrampolineId,
+        EndpointAuthority, EndpointPublication, PreparedBootEndpointPublication,
+        PublicationPermitArena, PublicationPermitId, TrampolineId,
     },
     fault::{
         BootResidentBackingReceipt, BootResidentClaims, BootResidentContentPolicy,
@@ -60,7 +62,8 @@ use crate::{
         PreparedBootLayoutRollback, PreparedBootRootLaunchHandback, PreparedBootRootLaunchPlan,
         PreparedInitialLayoutSeal, PreparedInitialMapping, PreparedInitialMappingRemoval,
         PreparedMappingSlot, ProcessHandleTableAccess, ProcessPublicationAccess, RootRoleId,
-        SecurityScopeId, StartCommitAuthority, TerminationActor, TerminationCause, WorkspaceId,
+        SecurityScopeId, StartCommitAuthority, StartFact, TerminationActor, TerminationCause,
+        WorkspaceId,
     },
     vm,
     wait::WaitCore,
@@ -432,6 +435,8 @@ enum BootMaterializerPhase {
     LaunchDraftsPrepared,
     InitialHandleProducersPrepared,
     InitialHandlesStaged,
+    PmStarted,
+    PmStartFailed,
     LaunchDraftsFailed,
     LaunchHandbackD90,
     PublishedRollbackPrepared,
@@ -2708,6 +2713,320 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
             .map_err(BootMaterializerError::LedgerRejected)
     }
 
+    /// RootsMaterialized 后唯一的 PM-first StartCommit composite。Every fallible lifecycle,
+    /// Endpoint, machine-facet and ledger check completes before the first mutation. The commit
+    /// then publishes PM-owned child permits, provider endpoints, root-bound machine facets and
+    /// the ledger transition before Process Live / initial Thread Ready become schedulable.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn start_pm<
+        const PROCESSES: usize,
+        const THREADS: usize,
+        const PERMITS: usize,
+        const HANDLES: usize,
+        const ADDRESS_SPACES: usize,
+        const AUTHORITIES: usize,
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+        const VM_POOL: usize,
+        const ENDPOINTS: usize,
+        const QUEUE: usize,
+        const WAIT_THREADS: usize,
+        const WAIT_SOURCES: usize,
+        const WAIT_REGISTRATIONS: usize,
+        const PUBLICATION_PERMITS: usize,
+    >(
+        &mut self,
+        ledger: &mut BootGenerationLedger,
+        lifecycle: &mut StartCommitAuthority<
+            PROCESSES,
+            THREADS,
+            PERMITS,
+            HANDLES,
+            ADDRESS_SPACES,
+            AUTHORITIES,
+            PUB,
+            VM_POOL,
+        >,
+        endpoints: &mut EndpointAuthority<
+            '_,
+            ENDPOINTS,
+            QUEUE,
+            WAIT_THREADS,
+            WAIT_SOURCES,
+            WAIT_REGISTRATIONS,
+        >,
+        publication_permits: &mut PublicationPermitArena<PUBLICATION_PERMITS>,
+        handoff: &mut BootMemoryHandoffAuthority,
+        machine_facets: &mut BootMachineFacetAuthority,
+        now: Deadline,
+    ) -> Result<StartFact, BootMaterializerError> {
+        if self.phase != BootMaterializerPhase::InitialHandlesStaged {
+            return Err(BootMaterializerError::WrongPhase);
+        }
+        let pm_root_index = self.blueprint.pm_root_index as usize;
+        let pm_root = self
+            .blueprint
+            .root(pm_root_index)
+            .ok_or(BootMaterializerError::WrongRoot)?;
+        let pm_table = self.root_initial_handle_snapshots[pm_root_index]
+            .filter(|snapshot| !digest_is_zero(&snapshot.bytes()))
+            .ok_or(BootMaterializerError::WrongPhase)?;
+        let pinned_permit_mask = self.pm_start_permit_mask(pm_root_index)?;
+        let expected_permit_mask =
+            boot_root_mask(self.blueprint.root_count) & !(1u16 << self.blueprint.pm_root_index);
+        if pinned_permit_mask != expected_permit_mask {
+            return Err(BootMaterializerError::WrongTransaction);
+        }
+
+        let pm_draft = self.root_launch_draft(pm_root_index)?;
+        let ledger_plan = ledger
+            .preflight_pm_start(
+                self.generation,
+                pm_draft.process(),
+                pm_table,
+                pinned_permit_mask,
+            )
+            .map_err(BootMaterializerError::LedgerRejected)?;
+
+        let preflight = (|| {
+            let pm_context = pm_draft.context();
+            let lifecycle_plan = {
+                let router = BootObjectRouter::new(endpoints, handoff, machine_facets);
+                lifecycle
+                    .preflight_boot_start_commit(pm_draft, None, pm_table, &router, now)
+                    .map_err(BootMaterializerError::AuthorityRejected)?
+            };
+
+            let mut endpoint_plans: [Option<PreparedBootEndpointPublication>;
+                MAX_BOOT_INITIAL_HANDLES] = [const { None }; MAX_BOOT_INITIAL_HANDLES];
+            let mut endpoint_plan_count = 0usize;
+            for record in self.endpoint_journal[..self.endpoint_count]
+                .iter()
+                .flatten()
+                .copied()
+            {
+                if record.provider_root_index != pm_root_index as u32 {
+                    continue;
+                }
+                let plan = endpoints
+                    .preflight_boot_publication(
+                        publication_permits,
+                        record.publication_permit,
+                        record.endpoint,
+                        pm_draft.process(),
+                        pm_context,
+                    )
+                    .map_err(BootMaterializerError::AuthorityRejected)?;
+                endpoint_plans[endpoint_plan_count] = Some(plan);
+                endpoint_plan_count += 1;
+            }
+
+            let mut facet_plans: [Option<PreparedBootMachineFacetActivation>;
+                MAX_INITIAL_HANDLE_ENTRIES] = [const { None }; MAX_INITIAL_HANDLE_ENTRIES];
+            let mut facet_plan_count = 0usize;
+            for handle_index in 0..pm_root.initial_handle_count as usize {
+                let object = self.initial_handle_objects
+                    [initial_handle_journal_index(pm_root_index, handle_index)]
+                .ok_or(BootMaterializerError::WrongPhase)?;
+                match object.kind {
+                    HandleType::HiveBaseGateway | HandleType::Clock => {
+                        let plan = machine_facets
+                            .preflight_activate(
+                                object,
+                                self.generation,
+                                pm_root.role,
+                                pm_draft.process(),
+                                pm_draft.lifecycle_epoch(),
+                                pm_table,
+                            )
+                            .map_err(BootMaterializerError::AuthorityRejected)?;
+                        facet_plans[facet_plan_count] = Some(plan);
+                        facet_plan_count += 1;
+                    }
+                    HandleType::BootMemoryHandoff => {
+                        return Err(BootMaterializerError::WrongTransaction)
+                    }
+                    _ => {}
+                }
+            }
+            Ok((
+                lifecycle_plan,
+                endpoint_plans,
+                endpoint_plan_count,
+                facet_plans,
+                facet_plan_count,
+            ))
+        })();
+        let (
+            lifecycle_plan,
+            mut endpoint_plans,
+            endpoint_plan_count,
+            mut facet_plans,
+            facet_plan_count,
+        ) = match preflight {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                let status = match error {
+                    BootMaterializerError::AuthorityRejected(status) => status as u64,
+                    _ => KernelStatus::OperationDenied as u64,
+                };
+                self.fail_pm_start(
+                    ledger,
+                    ledger_plan,
+                    lifecycle,
+                    endpoints,
+                    publication_permits,
+                    handoff,
+                    machine_facets,
+                    status,
+                )?;
+                return Err(error);
+            }
+        };
+
+        let fact = lifecycle.commit_boot_start_with(lifecycle_plan, |fact| {
+            for plan in endpoint_plans[..endpoint_plan_count]
+                .iter_mut()
+                .map(Option::take)
+                .flatten()
+            {
+                endpoints.commit_boot_publication(publication_permits, plan);
+            }
+            for plan in facet_plans[..facet_plan_count]
+                .iter_mut()
+                .map(Option::take)
+                .flatten()
+            {
+                machine_facets.commit_activate(plan, fact);
+            }
+            ledger.commit_pm_started(ledger_plan, fact);
+        });
+        self.phase = BootMaterializerPhase::PmStarted;
+        Ok(fact)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn fail_pm_start<
+        const PROCESSES: usize,
+        const THREADS: usize,
+        const PERMITS: usize,
+        const HANDLES: usize,
+        const ADDRESS_SPACES: usize,
+        const AUTHORITIES: usize,
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+        const VM_POOL: usize,
+        const ENDPOINTS: usize,
+        const QUEUE: usize,
+        const WAIT_THREADS: usize,
+        const WAIT_SOURCES: usize,
+        const WAIT_REGISTRATIONS: usize,
+        const PUBLICATION_PERMITS: usize,
+    >(
+        &mut self,
+        ledger: &mut BootGenerationLedger,
+        ledger_plan: PreparedBootPmStart,
+        lifecycle: &mut StartCommitAuthority<
+            PROCESSES,
+            THREADS,
+            PERMITS,
+            HANDLES,
+            ADDRESS_SPACES,
+            AUTHORITIES,
+            PUB,
+            VM_POOL,
+        >,
+        endpoints: &mut EndpointAuthority<
+            '_,
+            ENDPOINTS,
+            QUEUE,
+            WAIT_THREADS,
+            WAIT_SOURCES,
+            WAIT_REGISTRATIONS,
+        >,
+        publication_permits: &mut PublicationPermitArena<PUBLICATION_PERMITS>,
+        handoff: &mut BootMemoryHandoffAuthority,
+        machine_facets: &mut BootMachineFacetAuthority,
+        status: u64,
+    ) -> Result<(), BootMaterializerError> {
+        let pm_root_index = self.blueprint.pm_root_index as usize;
+        let pm_draft = self.root_launch_draft(pm_root_index)?;
+        let table_abort = lifecycle
+            .prepare_boot_root_handle_abort(pm_draft)
+            .map_err(BootMaterializerError::AuthorityRejected)?;
+        let start_failure = lifecycle
+            .prepare_boot_start_failure(pm_draft)
+            .map_err(BootMaterializerError::AuthorityRejected)?;
+
+        let mut endpoint_aborts = [None; MAX_BOOT_INITIAL_HANDLES];
+        let mut endpoint_abort_count = 0usize;
+        for record in self.endpoint_journal[..self.endpoint_count]
+            .iter()
+            .flatten()
+            .copied()
+        {
+            if record.provider_root_index != pm_root_index as u32 {
+                continue;
+            }
+            let generation = publication_permits
+                .preflight_abort_prepared(
+                    record.publication_permit,
+                    record.endpoint,
+                    pm_draft.process(),
+                )
+                .map_err(BootMaterializerError::AuthorityRejected)?;
+            endpoint_aborts[endpoint_abort_count] = Some((record.publication_permit, generation));
+            endpoint_abort_count += 1;
+        }
+
+        for (permit, generation) in endpoint_aborts[..endpoint_abort_count]
+            .iter()
+            .flatten()
+            .copied()
+        {
+            publication_permits.commit_abort_prepared(permit, generation);
+        }
+        let mut router = BootObjectRouter::new(endpoints, handoff, machine_facets);
+        lifecycle.commit_boot_root_handle_abort(table_abort, &mut router);
+        let termination = lifecycle.commit_boot_start_failure(start_failure, status);
+        ledger.commit_pm_start_failed(ledger_plan, termination);
+        self.phase = BootMaterializerPhase::PmStartFailed;
+        Ok(())
+    }
+
+    fn pm_start_permit_mask(&self, pm_root_index: usize) -> Result<u16, BootMaterializerError> {
+        let pm_root = self
+            .blueprint
+            .root(pm_root_index)
+            .ok_or(BootMaterializerError::WrongRoot)?;
+        let mut mask = 0u16;
+        for handle_index in 0..pm_root.initial_handle_count as usize {
+            let object = self.initial_handle_objects
+                [initial_handle_journal_index(pm_root_index, handle_index)]
+            .ok_or(BootMaterializerError::WrongPhase)?;
+            if object.kind != HandleType::StartPermit {
+                continue;
+            }
+            let mut matched = None;
+            for root_index in 0..self.blueprint.root_count as usize {
+                if root_index == pm_root_index {
+                    continue;
+                }
+                let draft = self.root_launch_draft(root_index)?;
+                if draft.permit() == object {
+                    if matched.replace(root_index).is_some() {
+                        return Err(BootMaterializerError::WrongTransaction);
+                    }
+                }
+            }
+            let root_index = matched.ok_or(BootMaterializerError::WrongTransaction)?;
+            let bit = 1u16 << root_index;
+            if mask & bit != 0 {
+                return Err(BootMaterializerError::WrongTransaction);
+            }
+            mask |= bit;
+        }
+        Ok(mask)
+    }
+
     fn capacity_journal_digest(
         &self,
         registry: BootObjectRegistryReceipt,
@@ -4685,4 +5004,14 @@ fn hash_source(hasher: &mut blake3::Hasher, source: BootMemoryObjectSource) {
 
 fn digest_is_zero(digest: &[u8; 32]) -> bool {
     digest.iter().fold(0u8, |acc, byte| acc | *byte) == 0
+}
+
+const fn boot_root_mask(root_count: u32) -> u16 {
+    if root_count == 0 {
+        0
+    } else if root_count >= u16::BITS {
+        u16::MAX
+    } else {
+        (1u16 << root_count) - 1
+    }
 }

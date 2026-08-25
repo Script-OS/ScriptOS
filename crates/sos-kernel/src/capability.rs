@@ -123,7 +123,7 @@ impl Capability {
         matches!(self.retention, Retention::Borrowed(_))
     }
 
-    const fn is_coordinator_pinned(self) -> bool {
+    pub(crate) const fn is_coordinator_pinned(self) -> bool {
         matches!(self.mobility, Mobility::CoordinatorPinned)
     }
 }
@@ -1660,6 +1660,36 @@ pub(crate) fn publish_boot_initial_handles<const T: usize>(
     }
     assert_eq!(published, expected);
     published
+}
+
+/// PM boot StartCommit 的不可失败准备步骤：仍不可见的 non-PM StartPermit
+/// observations 在发布成 RawHandle 前先固定为 exact coordinator-owned。调用方已经逐项
+/// 核对 lifecycle 的 `BootReserved { owner = PM }`，这里仅改变同一 target table 中
+/// capability 的 mobility，不铸造或复制 observation。
+pub(crate) fn pin_boot_staged_start_permits<const T: usize>(
+    target: &mut HandleTable<T>,
+    operation: ObjectRef,
+) -> usize {
+    let mut pinned = 0usize;
+    for slot in &mut target.slots {
+        let capability = match slot {
+            Slot::BootStaged {
+                capability,
+                operation: found,
+                ..
+            } if *found == operation && capability.object.kind == HandleType::StartPermit => {
+                capability
+            }
+            _ => continue,
+        };
+        assert!(
+            !capability.is_coordinator_pinned(),
+            "boot StartCommit preflight must reject an already-pinned staged permit"
+        );
+        capability.mobility = Mobility::CoordinatorPinned;
+        pinned += 1;
+    }
+    pinned
 }
 
 /// StartCommit digest 收集用的只读 staging 视图（不发布任何 mutation）。

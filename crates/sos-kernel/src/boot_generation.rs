@@ -1203,8 +1203,9 @@ mod tests {
         lifecycle::{
             AddressSpaceId, AddressSpacePhase, BoundExecutionContext, ExitOperationId,
             InitialGrantDigest, LaunchOperationId, LifecycleEpoch, MappingObjectKind,
-            NoopPublication, PackageInstanceId, PageShareMode, PermitIssuer, StartCommitAuthority,
-            StartFact, TerminationActor, TerminationCause, TerminationFact, WorkspaceId,
+            NoopPublication, PackageInstanceId, PageShareMode, PermitIssuer, ProcessLifecycle,
+            StartCommitAuthority, StartFact, TerminationActor, TerminationCause, TerminationFact,
+            WorkspaceId,
         },
         objects::ObjectAuthority,
         wait::WaitCore,
@@ -1227,7 +1228,7 @@ mod tests {
     use shared::device_gateway::WorkspaceResourceIdentity;
     use shared::kernel_abi::HandleType;
     use shared::kernel_abi::{ExecutionClass, KernelStatus, TrapAbiClass};
-    use std::mem::MaybeUninit;
+    use std::mem::{ManuallyDrop, MaybeUninit};
     use std::vec;
     use std::vec::Vec;
 
@@ -2355,6 +2356,207 @@ mod tests {
                 lifecycle,
             )
             .unwrap();
+    }
+
+    #[test]
+    fn pm_first_composite_publishes_auxiliary_facts_before_ready_thread() {
+        let bytes = semantic_bundle(true, true, 0x11, [0xA5; 32]);
+        let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
+        let semantic = verify_boot_root_plans(authenticated, &ALLOW_ROOTS).unwrap();
+        let source =
+            prepare_boot_generation_materialization(semantic, source_lease(&bytes)).unwrap();
+        let mut ledger = BootGenerationLedger::new();
+        let mut transaction = ledger.begin(source).unwrap();
+        // The next slice transfers this still-live owner to SYSTEM MM. Keep it deliberately alive
+        // after PM StartCommit so this test does not pretend that PM publication retires it.
+        let mut materializer = ManuallyDrop::new(materializer::<4, 12>(&transaction).unwrap());
+        let mut lifecycle = MaterializerAuth::new(NoopPublication::<2, 8>::new());
+        let mut resident = MaterializerPages::new(ResidentCapabilityKey::for_test());
+        let mut gateway = FixtureBootResidentGateway::new();
+        advance_fixture_to_launch_drafts(
+            &mut materializer,
+            &transaction,
+            &mut lifecycle,
+            &mut resident,
+            &mut gateway,
+        );
+
+        let mut endpoint_arena = EndpointArena::<1, 4>::new();
+        let mut endpoint_waits = WaitCore::<2, 1, 0>::new();
+        let mut publication_permits = PublicationPermitArena::<1>::new();
+        let mut handoff = BootMemoryHandoffAuthority::new();
+        let mut machine_facets = BootMachineFacetAuthority::new();
+        let mut endpoint_authority =
+            EndpointAuthority::new(&mut endpoint_arena, &mut endpoint_waits);
+        materializer
+            .prepare_initial_handle_producers(
+                &transaction,
+                &mut lifecycle,
+                &mut endpoint_authority,
+                &mut publication_permits,
+                &mut handoff,
+                &mut machine_facets,
+            )
+            .unwrap();
+        let pm_process = materializer.initial_handle_object(0, 0).unwrap();
+        let child_permit = materializer.initial_handle_object(0, 1).unwrap();
+        let endpoint = materializer.initial_handle_object(0, 2).unwrap();
+        let gateway_facet = materializer.initial_handle_object(0, 3).unwrap();
+        let clock_facet = materializer.initial_handle_object(0, 4).unwrap();
+        assert_eq!(child_permit.kind, HandleType::StartPermit);
+        materializer
+            .stage_prepared_initial_handles(
+                &mut lifecycle,
+                &mut endpoint_authority,
+                &mut publication_permits,
+                &mut handoff,
+                &mut machine_facets,
+            )
+            .unwrap();
+        let resident_receipt = materializer
+            .commit_resident_receipts(&mut transaction)
+            .unwrap();
+        drop(transaction);
+        assert_eq!(ledger.phase(), BootGenerationPhase::SourceReleasePending);
+        ledger
+            .release_pending_source(&mut ExactSourceRelease)
+            .unwrap();
+        assert_eq!(ledger.phase(), BootGenerationPhase::RootsMaterialized);
+        assert_eq!(
+            endpoint_authority.publication(endpoint),
+            Err(KernelStatus::OperationDenied)
+        );
+
+        let fact = materializer
+            .start_pm(
+                &mut ledger,
+                &mut lifecycle,
+                &mut endpoint_authority,
+                &mut publication_permits,
+                &mut handoff,
+                &mut machine_facets,
+                Deadline::new(1_001, 9),
+            )
+            .unwrap();
+        assert_eq!(fact.process, pm_process);
+        assert_eq!(ledger.phase(), BootGenerationPhase::Active);
+        assert_eq!(ledger.health().unwrap().started_mask, 1);
+        assert!(endpoint_authority.publication(endpoint).is_ok());
+        assert_eq!(
+            machine_facets.active_start_sequence(gateway_facet),
+            Some(fact.start_commit_sequence)
+        );
+        assert_eq!(
+            machine_facets.active_start_sequence(clock_facet),
+            Some(fact.start_commit_sequence)
+        );
+        assert_eq!(handoff.phase(), BootMemoryHandoffPhase::Prepared);
+        let caller = lifecycle.sealed_caller(pm_process).unwrap();
+        assert_eq!(caller.process, pm_process);
+        assert_eq!(
+            caller.issuer,
+            PermitIssuer::BootServiceSet {
+                generation: resident_receipt.generation(),
+            }
+        );
+    }
+
+    #[test]
+    fn pm_start_recheck_failure_is_terminal_and_publishes_no_auxiliary_authority() {
+        let bytes = semantic_bundle(true, true, 0x11, [0xA5; 32]);
+        let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
+        let semantic = verify_boot_root_plans(authenticated, &ALLOW_ROOTS).unwrap();
+        let source =
+            prepare_boot_generation_materialization(semantic, source_lease(&bytes)).unwrap();
+        let mut ledger = BootGenerationLedger::new();
+        let mut transaction = ledger.begin(source).unwrap();
+        let mut materializer = ManuallyDrop::new(materializer::<4, 12>(&transaction).unwrap());
+        let mut lifecycle = MaterializerAuth::new(NoopPublication::<2, 8>::new());
+        let mut resident = MaterializerPages::new(ResidentCapabilityKey::for_test());
+        let mut gateway = FixtureBootResidentGateway::new();
+        advance_fixture_to_launch_drafts(
+            &mut materializer,
+            &transaction,
+            &mut lifecycle,
+            &mut resident,
+            &mut gateway,
+        );
+
+        let mut endpoint_arena = EndpointArena::<1, 4>::new();
+        let mut endpoint_waits = WaitCore::<2, 1, 0>::new();
+        let mut publication_permits = PublicationPermitArena::<1>::new();
+        let mut handoff = BootMemoryHandoffAuthority::new();
+        let mut machine_facets = BootMachineFacetAuthority::new();
+        let mut endpoint_authority =
+            EndpointAuthority::new(&mut endpoint_arena, &mut endpoint_waits);
+        materializer
+            .prepare_initial_handle_producers(
+                &transaction,
+                &mut lifecycle,
+                &mut endpoint_authority,
+                &mut publication_permits,
+                &mut handoff,
+                &mut machine_facets,
+            )
+            .unwrap();
+        let pm_process = materializer.initial_handle_object(0, 0).unwrap();
+        let endpoint = materializer.initial_handle_object(0, 2).unwrap();
+        let gateway_facet = materializer.initial_handle_object(0, 3).unwrap();
+        let clock_facet = materializer.initial_handle_object(0, 4).unwrap();
+        materializer
+            .stage_prepared_initial_handles(
+                &mut lifecycle,
+                &mut endpoint_authority,
+                &mut publication_permits,
+                &mut handoff,
+                &mut machine_facets,
+            )
+            .unwrap();
+        materializer
+            .commit_resident_receipts(&mut transaction)
+            .unwrap();
+        drop(transaction);
+        ledger
+            .release_pending_source(&mut ExactSourceRelease)
+            .unwrap();
+
+        assert_eq!(
+            materializer.start_pm(
+                &mut ledger,
+                &mut lifecycle,
+                &mut endpoint_authority,
+                &mut publication_permits,
+                &mut handoff,
+                &mut machine_facets,
+                Deadline::new(u64::MAX, 9),
+            ),
+            Err(BootMaterializerError::AuthorityRejected(
+                KernelStatus::DeadlineExceeded
+            ))
+        );
+        assert_eq!(ledger.phase(), BootGenerationPhase::Unhealthy);
+        assert_eq!(ledger.health().unwrap().started_mask, 0);
+        assert_eq!(
+            ledger.health().unwrap().unhealthy,
+            Some((0, BootGenerationUnhealthyReason::RootStartFailed))
+        );
+        assert_eq!(
+            lifecycle.process_lifecycle(pm_process),
+            Ok(ProcessLifecycle::ExitPending)
+        );
+        assert_eq!(
+            endpoint_authority.publication(endpoint),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(
+            machine_facets.current_revocation(gateway_facet),
+            Err(KernelStatus::StaleHandle)
+        );
+        assert_eq!(
+            machine_facets.current_revocation(clock_facet),
+            Err(KernelStatus::StaleHandle)
+        );
+        assert_eq!(handoff.phase(), BootMemoryHandoffPhase::Prepared);
     }
 
     #[test]

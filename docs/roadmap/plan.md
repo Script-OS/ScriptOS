@@ -1154,8 +1154,9 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   分别使用 `HandleType::HiveBaseGateway`/`Clock` 和独立 revocation domain，不映射 Endpoint 或
   well-known object；每 intent 一个 root-bound、non-retainable view。typed producer composite 已把
   两类 view 纳入 canonical staging 与 exact reverse rollback，host 证据覆盖异型对象、不同撤销域、
-  malformed binding 零修改、retain 拒绝以及 table abort 后 stale generation。StartCommit 时从
-  Prepared 激活 view 的 production composite 仍与 PM-first publication 一并完成。
+  malformed binding 零修改、retain 拒绝以及 table abort 后 stale generation。PM-first production
+  composite 已在 exact StartFact 形成后、首 Thread Ready 前把 PM 所持 view 从 Prepared 激活，
+  binding/lifecycle/table 任一漂移均在 mutation 前拒绝；其它 root 复用同一 activation primitive。
 - **Progress（2026-08-25，首个 typed producer）**：materializer 已把 exact semantic approval、
   预计算 deadline、signed rights/budget/depth、actual registry receipt 与 MM root draft 交给专属
   `BootMemoryHandoffAuthority`，由其唯一 mint/current-revocation 路径形成
@@ -1170,7 +1171,8 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   producer/prepublication rollback 只把 Reserved 退回 Unissued，随后整代 handback 才终止 draft；
   PM table 发布后最后 observation 丢失才必须 terminal-abort 未提交 root。实现不得用一个普通
   no-op `ObjectAccess::release` 同时解释这两个阶段。typed producer 与 exact reverse rollback 已
-  接入；`BootPublished` 转换仍须并入 PM-first StartCommit composite。
+  接入；PM-first StartCommit 现于 RawHandle 发布前把整组 non-PM observations 原子推进为
+  `BootPublished(owner=PM)` 并 coordinator-pin，失败则在任何发布前退回 Unissued。
 - **Decision（2026-08-25，boot Endpoint graph）**：每个 generation-local `resource_key` 只创建
   一个 unpublished Endpoint；provider intent 消费首 reference，client intents 对同一 ObjectRef
   逐项 retain，失败时严格逆序 release。signed `resource_units` 是 per-object runtime FIFO ceiling，
@@ -1178,7 +1180,8 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   publication 的 provider/package/workspace 从 exact draft 派生，interface 来自 provider intent，
   operation-set/invocation-policy/trampoline 由 machine policy 对完整 request 返回并冻结在 semantic
   proof。root materialization 只构造 Unpublished graph；provider StartCommit composite 才执行
-  effect-free publication preflight 和不可失败 publish。
+  effect-free publication preflight 和不可失败 publish。PM-first composite 已接入该 gate：Endpoint
+  publication 在 PM Process/首 Thread 可调度前提交；后续 root 沿用同一 provider-scoped primitive。
 - **Progress（2026-08-25，boot publication authority）**：现有 `PublicationPermitArena` 已增加
   BootServiceSet 密封路径：它直接从 move-only unpublished lifecycle draft 派生 exact Process、
   package、workspace 与 BootGeneration issuer，不构造 synthetic Live caller；machine profile、actual
@@ -1206,8 +1209,23 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   generation rollback 则必须先完成 materializer scrub/D90/reclaim，以 actual cleanup receipt
   铸造 `BootGenerationRollbackReceipt`，再取得独立、绑定 rollback digest 的持久 source rollback
   receipt，二者核对后才清 ledger。host 证据覆盖 bridge 幂等、source-release 失败/错误 ack、
-  rollback gateway 失败后 pending 不丢失及 exact 重试。下一切片进入 PM-first StartCommit/
-  publication；不得再保留手工 production receipt producer 或 raw ack 路径。
+  rollback gateway 失败后 pending 不丢失及 exact 重试。不得再保留手工 production receipt producer
+  或 raw ack 路径。
+- **Progress（2026-08-25，PM-first source-less StartCommit composite）**：boot StartCommit 不再借用
+  普通 StartStageHandles 的 source-table transaction；lifecycle 直接对 exact root BootStaged table
+  重查 authority deadline/ABI、InitialLayoutSeal/PTE、production reservation、每条 typed grant/current
+  revocation 与 canonical InitialGrantDigest。ledger 的 PM table snapshot 还与 PM root materialization
+  receipt 全等绑定，不能只报 nonzero digest。成功提交依次执行 PM child-permit
+  `BootReserved -> BootPublished + CoordinatorPinned`、整表 RawHandle publication、StartFact/AS/permit、
+  provider Endpoint publication、machine-facet activation、`PmHandoffSealed -> Active`、Process Live，
+  并把 initial Thread Ready/真实 scheduler enqueue 保持为最后一个外部可见 mutation。普通
+  StartCommit 同步改为 Process Live 先于 Thread Ready，消除 ready queue 指向 Reserved Process 的
+  窗口。PM 任一 preflight 失败时，先全量准备 table/permit/lifecycle cleanup，再不可失败撤销
+  provider publication permits、逆序归还 BootStaged references、发布 D90 StartFailed fact，并从
+  `RootsMaterialized` 直接进入 Unhealthy；不伪造从未发生的 PM handoff、endpoint、facet、StartFact
+  或 started bit。host 证据同时覆盖成功顺序与 deadline terminal failure。下一切片以同一
+  source-less primitive接入 non-PM root：DAG/PM Ready gate、MM handoff Armed、各 provider endpoint/
+  facet activation与 root-start ledger commit；随后闭合 MM import+Ready 对 materializer 的最终移交。
 - **Progress（2026-08-25，boot root lifecycle 容量前置）**：actual root lifecycle capacity
   已进入唯一 `BootRootMaterializer` journal，且成为 mapping/resident/page reservation 的硬前置。
   materializer 先按 canonical root index 接管 exact Building AddressSpace，再由 lifecycle 同时

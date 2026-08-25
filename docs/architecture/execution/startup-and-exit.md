@@ -475,9 +475,9 @@ SemanticVerified
   -> RootReceiptsComplete      # 逐 root 回执齐全；联合 resident 回执尚未提交
   -> SourceReleasePending      # 联合回执已持久化，source borrow 已消费；等待 HiveBase 撤租约
   -> RootsMaterialized         # HiveBase exact release ack 已提交；仍不可调度/不可被 VU 观察
-  -> PmHandoffSealed           # non-PM staging + permit→exact PM table pin 同一内部提交
-  -> Active(PM Started) | Unhealthy(PM StartFailed)
-                               # PM StartCommit 与 generation publication 同一线性化点
+  -> PmHandoffSealed           # 仅在全部 PM StartCommit preflight 成功后进入；内部不可观察
+  -> Active(PM Started)        # PM table/endpoint/facet/ledger 完成后，首 Thread 最后 Ready
+  -> Unhealthy(PM StartFailed) # 任一 PM preflight 失败：从 RootsMaterialized 直接进入，不伪造 handoff
   -> Active(MM StartedNotReady)
   -> Active(MM HandoffCommitted + Ready) | Unhealthy
   -> Active(other root Ready mask) | Unhealthy
@@ -984,10 +984,39 @@ HiveBase lease 仍保持，ledger 只能凭 exact rollback receipt
 退出 pre-publication 状态。
 
 PM handoff digest 覆盖 exact generation/bundle、PM Process、PM InitialHandleTable snapshot、
-non-PM permit mask 与逐 root exact StartPermit ObjectRef。PM genesis 和后续 root StartCommit
-均采用 `preflight plan -> lifecycle infallible commit -> ledger infallible commit`，三步持有同一
-gate；plan 绑定 ledger transition sequence，期间 Ready/health 或其它账本变化都会成为内核
-不变量破坏，不能用可失败的“事后登记”制造已启动但账本未知的进程。Ready receipt 首次固定
+non-PM permit mask 与逐 root exact StartPermit ObjectRef；ledger 还必须把调用方给出的 table
+snapshot 与 PM 的 root materialization receipt 中那一个 snapshot 全等比较，不能只验证 digest
+非零。boot initial handles 已由 typed producers 直接进入目标 Process 的 `BootStaged` table，
+所以 boot StartCommit 是独立的 **source-less** composite：它不得伪造普通 StartStageHandles 所需的
+coordinator source table，也不得把 PM 自己的控制 permit 塞进 PM table。PM 首次启动要求自身
+permit 仍为 `BootUnissued`；其它 root 启动则要求该 permit 已在 Live PM table 中唯一出现、
+`BootPublished(owner=PM)` 且 handle-local mobility 为 `CoordinatorPinned`。
+
+PM 成功路径先在任何 mutation 前同时完成 lifecycle authority/deadline/ABI/layout/PTE、完整
+BootStaged grant/revocation、production Process/Thread reservation、全部 provider Endpoint
+publication permit、全部 root-bound machine facet、PM permit set 与 ledger transition-sequence
+preflight。随后同一不可失败 gate 严格按下列顺序提交：
+
+1. PM table 中每个 non-PM permit 从 `BootReserved(owner=PM)` 变为
+   `BootPublished(owner=PM)` 并先标记 coordinator-pinned，再把整张 table 从 BootStaged 发布；
+2. 形成唯一 `StartFact`，推进 PM AddressSpace/permit 的内部生命周期事实；
+3. 发布 PM provider Endpoint、激活 PM 的 HiveBase/clock machine views，并联合提交
+   `PmHandoffSealed -> Active(PM Started)`；
+4. 发布 Process Live/satp；最后才令首 Thread Ready 并进入调度器。
+
+因此 scheduler 不可能观察到“PM 已运行但 endpoint/facet/ledger 尚未提交”的窗口。
+`PmHandoffSealed` 只是成功 gate 内的中间状态，外部不能停在这里。若任一可失败 preflight 拒绝，
+则根本没有 PM RawHandle、endpoint publication、machine activation、StartFact 或 started bit：
+materializer 先 effect-free 准备 PM table、publication permit 与 lifecycle failure 的完整回收，随后
+撤销 publication permit、按 target slot 逆序归还 BootStaged references，把 PM 推进为
+`StartFailed -> ExitPending` 并产生 exact D90 `TerminationFact`，最后从 `RootsMaterialized`
+直接进入 `Unhealthy(PM StartFailed)`。失败路径不得保存一个从未真实发布/固定的
+`BootPmHandoffReceipt`。若 cleanup preflight 本身发现 authority 漂移，保持全部状态不变并按 kernel
+invariant fault 处理，不能局部清账。
+
+PM genesis 和后续 root StartCommit 均采用 `all-authority preflight -> infallible joint commit`，
+并持有同一 gate；plan 绑定 ledger transition sequence，期间 Ready/health 或其它账本变化都会成为
+内核不变量破坏，不能用可失败的“事后登记”制造已启动但账本未知的进程。Ready receipt 首次固定
 exact Process/start sequence/contract digest，完全相同的重试即使在 generation 已进入
 Unhealthy 后也只返回当前 health，换 digest 的重放失败。Ready 初始化失败只能由同一 typed
 Ready gate 产生绑定 exact Process/start sequence/failure digest 的 terminal receipt；已经
@@ -995,7 +1024,8 @@ Ready 的 root 不得事后改报 ReadyFailed。
 
 PM 或其它 root 的 StartCommit 失败只能消费 D90 的 `TerminationFact(cause=StartFailed)`，并与
 materialization receipt 中的 prepared lifecycle epoch/AS/context 全等绑定；它不要求存在
-`StartFact`，所以 PM 首次 commit 失败也能从 `PmHandoffSealed` 直接单调进入 Unhealthy。
+`StartFact`。PM preflight 失败从 `RootsMaterialized` 直接单调进入 Unhealthy；已经成功密封 handoff
+并启动的 PM 不再允许倒退报告 StartFailed。
 Active 后 exact root death 同样单调进入 Unhealthy。root death 输入只能是
 D90 生命周期权威产生的 `TerminationFact`；ledger 必须把它与该 root 的 exact Process、
 StartFact lifecycle epoch、AddressSpace 和完整 `BoundExecutionContext` 全等比较，拒绝裸 PID/

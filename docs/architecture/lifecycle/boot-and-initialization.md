@@ -20,8 +20,13 @@
 3. 所有 root resident receipt 联合提交后，ledger 只进入 `SourceReleasePending`；HiveBase 按
    exact root-set digest 持久幂等撤销 source lease/boot reader并返回 release receipt 后，才进入
    `RootsMaterialized`。失败回滚则必须改用 materializer cleanup digest 对应的 source rollback
-   receipt，不能无回执清账；随后只先 StartCommit PM，PM 按 RootProcessSpec DAG 启动 SYSTEM MM
-   到 `StartedNotReady`；
+   receipt，不能无回执清账；随后只先 StartCommit PM。boot 路径直接消费各 root 自身的
+   `BootStaged` table，不构造普通 StartStageHandles 的伪 source table。PM composite 在首个 mutation
+   前一次预检 lifecycle/layout/PTE/grants、non-PM permit set、provider Endpoint permits、machine
+   facets 与 generation ledger；提交时先发布 table/endpoint/facet/ledger 和 Process Live，最后才把
+   首 Thread 送入 Ready queue。任一 preflight 失败必须回收 PM BootStaged references并用 D90
+   StartFailed fact 从 `RootsMaterialized` 直接进入 Unhealthy，不能留下虚假的 PM handoff receipt。
+   PM 成功后按 RootProcessSpec DAG 启动 SYSTEM MM 到 `StartedNotReady`；
 4. SYSTEM MM 以 sealed initial table 中唯一 `BootMemoryHandoff` permit 导入 boot registry/
    namespace high-water/layout/resident accounting；kernel 联合提交 ownership transfer、
    materializer retirement 与 MM Ready。失败时保持 MM not Ready并使 generation rollback/

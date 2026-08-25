@@ -7,7 +7,8 @@
 
 use crate::capability::{ObjectAccess, ObjectRef};
 use crate::lifecycle::{
-    BootRootLaunchDraft, BoundExecutionContext, CallerIdentityAccess, PermitIssuer, SealedCaller,
+    BootRootLaunchDraft, BoundExecutionContext, CallerIdentityAccess, ExecutionSubject,
+    PermitIssuer, SealedCaller,
 };
 use crate::wait::{WaitCore, WaitObjectAccess, WaitSourceId, WakeBatch};
 use security::{RevocationStamp, Rights};
@@ -127,6 +128,20 @@ impl PublicationPermitId {
 
 pub struct PublicationPermitArena<const N: usize> {
     slots: [PublicationPermitSlot; N],
+}
+
+/// Boot provider publication 的 effect-free plan。它固定一次性 permit generation 与
+/// unpublished Endpoint epoch；commit 只增加 internal publication reference、切换状态并
+/// 消费 permit，不再查询 lifecycle identity 或执行任何可失败检查。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[must_use = "boot endpoint publication must commit inside provider StartCommit"]
+pub(crate) struct PreparedBootEndpointPublication {
+    permit: PublicationPermitId,
+    permit_generation: u32,
+    endpoint: ObjectRef,
+    provider: ObjectRef,
+    publication: EndpointPublication,
+    endpoint_epoch: u64,
 }
 
 impl<const N: usize> PublicationPermitArena<N> {
@@ -297,6 +312,33 @@ impl<const N: usize> PublicationPermitArena<N> {
             }
             _ => Err(KernelStatus::StaleHandle),
         }
+    }
+
+    fn prepared_boot(
+        &self,
+        permit: PublicationPermitId,
+        endpoint: ObjectRef,
+        provider: ObjectRef,
+        context: BoundExecutionContext,
+    ) -> Result<(EndpointPublication, u32), KernelStatus> {
+        let (publication, issuer, generation) = self.prepared(permit, endpoint, provider)?;
+        let ExecutionSubject::BootRoot {
+            generation: boot_generation,
+            ..
+        } = context.subject
+        else {
+            return Err(KernelStatus::OperationDenied);
+        };
+        if context.process != provider
+            || issuer
+                != (PermitIssuer::BootServiceSet {
+                    generation: boot_generation,
+                })
+            || !publication.matches_boot_context(context)
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok((publication, generation))
     }
 
     fn consumed_epoch(&self, permit: PublicationPermitId) -> Result<u64, KernelStatus> {
@@ -586,6 +628,62 @@ impl<
         let epoch = self.publish(endpoint, provider, publication)?;
         permits.mark_consumed(permit, generation, epoch);
         Ok(epoch)
+    }
+
+    /// Provider boot StartCommit 的 effect-free endpoint half。permit 在 source lease 仍受
+    /// 保护时已经由 exact [`BootRootLaunchDraft`] 密封；这里用同一 draft context 再核对
+    /// provider/BootGeneration，并固定 Endpoint 当前 unpublished epoch 与 reference capacity。
+    pub(crate) fn preflight_boot_publication<const PERMITS: usize>(
+        &self,
+        permits: &PublicationPermitArena<PERMITS>,
+        permit: PublicationPermitId,
+        endpoint: ObjectRef,
+        provider: ObjectRef,
+        context: BoundExecutionContext,
+    ) -> Result<PreparedBootEndpointPublication, KernelStatus> {
+        let (publication, permit_generation) =
+            permits.prepared_boot(permit, endpoint, provider, context)?;
+        let live = self.locate(endpoint)?;
+        if live.provider != provider {
+            return Err(KernelStatus::OperationDenied);
+        }
+        if live.state != EndpointState::Unpublished {
+            return Err(KernelStatus::AlreadyCompleted);
+        }
+        if !publication.is_well_formed() || live.references == u32::MAX {
+            return Err(KernelStatus::ResourceExhausted);
+        }
+        Ok(PreparedBootEndpointPublication {
+            permit,
+            permit_generation,
+            endpoint,
+            provider,
+            publication,
+            endpoint_epoch: live.endpoint_epoch,
+        })
+    }
+
+    /// [`Self::preflight_boot_publication`] 后的不可失败 half。调用方必须持有与 provider
+    /// lifecycle/ledger 相同的 mutation gate；Endpoint 在 Process 可调度以前变为 Published。
+    pub(crate) fn commit_boot_publication<const PERMITS: usize>(
+        &mut self,
+        permits: &mut PublicationPermitArena<PERMITS>,
+        plan: PreparedBootEndpointPublication,
+    ) {
+        let live = *self
+            .locate(plan.endpoint)
+            .expect("boot endpoint preflight fixed exact Endpoint generation");
+        assert_eq!(live.provider, plan.provider);
+        assert_eq!(live.state, EndpointState::Unpublished);
+        assert_eq!(live.endpoint_epoch, plan.endpoint_epoch);
+        let mut published = live;
+        published.references = published
+            .references
+            .checked_add(1)
+            .expect("boot endpoint preflight fixed reference capacity");
+        published.state = EndpointState::Published(plan.publication);
+        self.arena.slots[plan.endpoint.slot as usize] = EndpointSlot::Live(published);
+        permits.mark_consumed(plan.permit, plan.permit_generation, plan.endpoint_epoch);
     }
 
     pub fn publication(&self, endpoint: ObjectRef) -> Result<EndpointPublication, KernelStatus> {

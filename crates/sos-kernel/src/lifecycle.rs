@@ -40,9 +40,10 @@ use core::mem::MaybeUninit;
 
 use crate::capability::{
     commit_abort_initial_handles, commit_boot_initial_handles, dispatch_cap_invoke,
-    for_each_staged_grant, map_grant_use_error, preflight_abort_boot_initial_handles,
-    preflight_abort_initial_handles, preflight_boot_initial_handles, preflight_initial_handles,
-    prepare_initial_handles_at, publish_initial_handles, read_invocation_descriptor,
+    for_each_staged_grant, map_grant_use_error, pin_boot_staged_start_permits,
+    preflight_abort_boot_initial_handles, preflight_abort_initial_handles,
+    preflight_boot_initial_handles, preflight_initial_handles, prepare_initial_handles_at,
+    publish_boot_initial_handles, publish_initial_handles, read_invocation_descriptor,
     read_invocation_descriptor_variable, take_aborted_boot_initial_handles, HandleTable,
     HandleTableSnapshotId, ObjectAccess, ObjectRef, PreparedBootInitialHandle, TransferRequest,
     MAX_HANDLES_PER_PROCESS,
@@ -1090,6 +1091,26 @@ impl<const PROCESSES: usize, const HANDLES: usize> ProcessPublicationAccess
 #[derive(Debug)]
 pub(crate) struct CommitPlan {
     inner: CommitPlanInner,
+}
+
+/// BootServiceSet 的 source-less StartCommit 计划。boot initial handles 已经由 typed
+/// producers 进入目标 Process 的 `BootStaged` table，因此这里不接受伪 coordinator
+/// source table。PM 首次启动时 `coordinator=None`；其余 root 必须绑定已经 Live 的 PM
+/// 及其 exact coordinator-pinned StartPermit observation。
+#[must_use = "boot StartCommit preflight must commit inside the generation mutation gate"]
+pub(crate) struct PreparedBootStartCommit {
+    pending: PendingCommit,
+    coordinator: Option<ObjectRef>,
+    initial_handle_table: HandleTableSnapshotId,
+    published_permit_count: usize,
+}
+
+/// Valid boot StartCommit rejection after the exact BootStaged table has been proven completely
+/// reclaimable. Commit first consumes the typed table-abort plan in the outer composite, then this
+/// token advances Prepared -> StartFailed -> ExitPending and emits the only D90 TerminationFact.
+#[must_use = "boot StartCommit failure must become a D90 StartFailed fact"]
+pub(crate) struct PreparedBootStartFailure {
+    abort: AbortPlan,
 }
 
 #[derive(Debug)]
@@ -5587,6 +5608,518 @@ impl<
         }
     }
 
+    /// BootServiceSet StartCommit 的 effect-free half。与普通 StartCommit 共用 exact
+    /// lifecycle/AddressSpace/production publication invariants，但从目标 Process 自己的
+    /// `BootStaged` table 重查 typed grants；它不接受、也不构造一个 caller/source table。
+    ///
+    /// `coordinator=None` 只供 PM-first composite 使用；其它 root 必须传入已 Live 的 PM，
+    /// 且 PM table 中该 root 的唯一 StartPermit 必须已经 coordinator-pinned。任何失败都
+    /// 保持 draft/table/permit/ledger 不变，由外层 generation composite 选择 exact terminal
+    /// failure 路径，不能在其它 authority 尚未 preflight 时局部 abort lifecycle。
+    pub(crate) fn preflight_boot_start_commit<O: ObjectAccess>(
+        &mut self,
+        draft: &BootRootLaunchDraft,
+        coordinator: Option<ObjectRef>,
+        expected_initial_table: HandleTableSnapshotId,
+        objects: &O,
+        now: Deadline,
+    ) -> Result<PreparedBootStartCommit, KernelStatus> {
+        self.validate_boot_launch_draft(draft)?;
+        if expected_initial_table.bytes() == [0; 32]
+            || self.publication.handles(draft.process_slot).snapshot_id() != expected_initial_table
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+
+        let (
+            authority_generation,
+            revocation_epoch,
+            bound_coordinator,
+            boot_observation,
+            thread_plan,
+            address_space,
+            abi_revision,
+        ) = match self.permits[draft.permit_slot] {
+            PermitSlot::Prepared {
+                generation,
+                issuer: PermitIssuer::BootServiceSet { generation: boot },
+                process,
+                lifecycle_epoch,
+                authority,
+                authority_generation,
+                revocation_epoch,
+                boot_observation,
+                coordinator,
+                plan,
+                address_space,
+                abi_revision,
+                ..
+            } if generation == draft.permit.generation
+                && boot == draft.boot_generation
+                && process == draft.process
+                && lifecycle_epoch == draft.lifecycle_epoch
+                && authority == draft.authority =>
+            {
+                (
+                    authority_generation,
+                    revocation_epoch,
+                    coordinator,
+                    boot_observation,
+                    plan,
+                    address_space,
+                    abi_revision,
+                )
+            }
+            _ => return Err(KernelStatus::StalePermit),
+        };
+        match coordinator {
+            None if bound_coordinator.is_none()
+                && boot_observation == BootPermitObservation::Unissued => {}
+            Some(owner)
+                if bound_coordinator == Some(owner)
+                    && boot_observation == BootPermitObservation::Published { owner } =>
+            {
+                let owner_slot = self.locate_process(owner)?;
+                if !matches!(self.processes[owner_slot], ProcessSlot::Live { .. })
+                    || self
+                        .publication
+                        .handles(owner_slot)
+                        .preflight_pin_start_permit(draft.permit)
+                        .is_err()
+                    || !matches!(
+                        self.publication
+                            .handles(owner_slot)
+                            .start_permit_is_coordinator_pinned(draft.permit),
+                        Ok(true)
+                    )
+                {
+                    return Err(KernelStatus::OperationDenied);
+                }
+            }
+            _ => return Err(KernelStatus::OperationDenied),
+        }
+
+        let image = match self.processes[draft.process_slot] {
+            ProcessSlot::Prepared {
+                generation,
+                lifecycle_epoch,
+                image,
+                permit: Some(permit),
+            } if generation == draft.process.generation
+                && lifecycle_epoch == draft.lifecycle_epoch
+                && permit == draft.permit
+                && image.thread == draft.thread
+                && image.address_space == draft.address_space =>
+            {
+                image
+            }
+            _ => return Err(KernelStatus::StalePermit),
+        };
+        if image.plan != thread_plan || address_space != draft.address_space {
+            return Err(KernelStatus::StalePermit);
+        }
+        self.recheck_authority_scope(
+            draft.authority,
+            authority_generation,
+            revocation_epoch,
+            now,
+            abi_revision,
+            thread_plan.execution_class,
+        )?;
+        let authority_slot = self.locate_launch_authority(draft.authority)?;
+        let expected_staged = match self.authorities[authority_slot] {
+            LaunchAuthoritySlot::Occupied {
+                generation,
+                staged,
+                scope,
+                ..
+            } if generation == draft.authority.generation
+                && staged == scope.resource_budget
+                && usize::try_from(staged).is_ok() =>
+            {
+                staged as usize
+            }
+            _ => return Err(KernelStatus::StalePermit),
+        };
+
+        let space_slot = self.locate_address_space(address_space)?;
+        if !matches!(
+            self.address_spaces[space_slot],
+            AddressSpaceSlot::DraftBound { process, .. } if process == draft.process
+        ) {
+            return Err(KernelStatus::StalePermit);
+        }
+        let (entry_va, initial_sp, tls_tp) =
+            self.validate_layout_for_commit(space_slot, &thread_plan, draft.launch)?;
+        ProcessPublicationAccess::preflight_commit(self, draft.process, draft.thread)?;
+        self.publication
+            .preflight_commit(draft.process, draft.thread)?;
+
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(b"ScriptOS InitialGrantDigest v1\0");
+        let mut published_permit_count = 0usize;
+        let staged_count = for_each_staged_grant(
+            self.publication.handles(draft.process_slot),
+            draft.permit,
+            |view| {
+                let object = view.capability.object;
+                let revocation = match object.kind {
+                    HandleType::Process | HandleType::StartPermit => {
+                        self.boot_lifecycle_current_revocation(draft.process, object)?
+                    }
+                    _ => objects.current_revocation(object)?,
+                };
+                view.capability
+                    .grant
+                    .permits(Rights::NONE, now, 0, revocation)
+                    .map_err(map_grant_use_error)?;
+                if object.kind == HandleType::StartPermit {
+                    if coordinator.is_some()
+                        || view.capability.is_coordinator_pinned()
+                        || !matches!(
+                            self.permits[object.slot as usize],
+                            PermitSlot::Prepared {
+                                generation,
+                                boot_observation: BootPermitObservation::Reserved { owner },
+                                coordinator: None,
+                                ..
+                            } if generation == object.generation && owner == draft.process
+                        )
+                    {
+                        return Err(KernelStatus::OperationDenied);
+                    }
+                    published_permit_count += 1;
+                }
+                let grant = view.capability.grant;
+                hasher.update(&(view.target_slot as u64).to_le_bytes());
+                hasher.update(&view.target_generation.to_le_bytes());
+                hasher.update(&object.slot.to_le_bytes());
+                hasher.update(&(object.kind as u16).to_le_bytes());
+                hasher.update(&object.generation.to_le_bytes());
+                hasher.update(&grant.bounds.rights.bits().to_le_bytes());
+                hasher.update(&grant.bounds.deadline.ticks.to_le_bytes());
+                hasher.update(&grant.bounds.deadline.clock_epoch.to_le_bytes());
+                hasher.update(&grant.bounds.operation_budget_ceiling.to_le_bytes());
+                hasher.update(&[grant.bounds.delegation_depth]);
+                hasher.update(&revocation.authority.to_le_bytes());
+                hasher.update(&revocation.epoch.to_le_bytes());
+                hasher.update(&[view.mode as u8]);
+                Ok(())
+            },
+        )?;
+        if staged_count != expected_staged {
+            return Err(KernelStatus::StalePermit);
+        }
+        if self.start_commit_sequence == u64::MAX {
+            return Err(KernelStatus::ResourceExhausted);
+        }
+        let (space_asid, space_root) = match self.address_spaces[space_slot] {
+            AddressSpaceSlot::DraftBound { asid, root, .. } => (asid, root),
+            _ => unreachable!("boot StartCommit preflight fixed DraftBound AddressSpace"),
+        };
+        let address_space_satp = vm::satp_encode(
+            space_asid,
+            self.vm.root_gpa(space_root).map_err(vm_status)? >> 12,
+        );
+        Ok(PreparedBootStartCommit {
+            pending: PendingCommit {
+                permit: draft.permit,
+                permit_slot: draft.permit_slot,
+                process_slot: draft.process_slot,
+                process: draft.process,
+                thread: draft.thread,
+                issuer: PermitIssuer::BootServiceSet {
+                    generation: draft.boot_generation,
+                },
+                launch: draft.launch,
+                epoch: draft.lifecycle_epoch,
+                authority: draft.authority,
+                plan: thread_plan,
+                address_space,
+                context: image.context,
+                abi_revision,
+                staged_count,
+                digest: InitialGrantDigest::from_bytes(*hasher.finalize().as_bytes()),
+                entry_va,
+                initial_sp,
+                tls_tp,
+                address_space_satp,
+            },
+            coordinator,
+            initial_handle_table: expected_initial_table,
+            published_permit_count,
+        })
+    }
+
+    /// [`Self::preflight_boot_start_commit`] 后的唯一不可失败提交。auxiliary closure
+    /// 必须只消费同一 gate 内已准备好的 endpoint/machine/handoff/ledger plans；它在
+    /// Process Live 与首 Thread Ready 之前运行，因此 scheduler 永远看不到只完成一半的
+    /// BootServiceSet root。
+    pub(crate) fn commit_boot_start_with(
+        &mut self,
+        plan: PreparedBootStartCommit,
+        commit_auxiliary: impl FnOnce(StartFact),
+    ) -> StartFact {
+        let PreparedBootStartCommit {
+            pending,
+            coordinator,
+            initial_handle_table,
+            published_permit_count,
+        } = plan;
+        let PendingCommit {
+            permit,
+            permit_slot,
+            process_slot,
+            process,
+            thread,
+            issuer,
+            launch,
+            epoch,
+            authority,
+            plan: thread_plan,
+            address_space,
+            context,
+            abi_revision,
+            staged_count,
+            digest,
+            entry_va,
+            initial_sp,
+            tls_tp,
+            address_space_satp,
+        } = pending;
+        assert_eq!(
+            self.publication.handles(process_slot).snapshot_id(),
+            initial_handle_table
+        );
+
+        let mut child_permits = [None; HANDLES];
+        let child_permit_count =
+            for_each_staged_grant(self.publication.handles(process_slot), permit, |view| {
+                if view.capability.object.kind == HandleType::StartPermit {
+                    let index = child_permits
+                        .iter()
+                        .position(Option::is_none)
+                        .expect("boot table capacity bounds staged StartPermits");
+                    child_permits[index] = Some(view.capability.object);
+                }
+                Ok(())
+            })
+            .expect("boot StartCommit preflight fixed the exact staging operation");
+        let actual_child_permits = child_permits.iter().flatten().count();
+        debug_assert!(child_permit_count >= actual_child_permits);
+        assert_eq!(actual_child_permits, published_permit_count);
+        for child in child_permits[..actual_child_permits]
+            .iter()
+            .flatten()
+            .copied()
+        {
+            match &mut self.permits[child.slot as usize] {
+                PermitSlot::Prepared {
+                    generation,
+                    boot_observation,
+                    coordinator,
+                    ..
+                } if *generation == child.generation
+                    && *boot_observation == BootPermitObservation::Reserved { owner: process }
+                    && coordinator.is_none() =>
+                {
+                    *boot_observation = BootPermitObservation::Published { owner: process };
+                    *coordinator = Some(process);
+                }
+                _ => unreachable!("PM StartCommit preflight fixed every child permit owner"),
+            }
+        }
+        assert_eq!(
+            pin_boot_staged_start_permits(self.publication.handles_mut(process_slot), permit),
+            published_permit_count
+        );
+        let mut published = [RawHandle::INVALID; HANDLES];
+        assert_eq!(
+            publish_boot_initial_handles(
+                self.publication.handles_mut(process_slot),
+                permit,
+                &mut published,
+            ),
+            staged_count
+        );
+        if let Some(owner) = coordinator {
+            self.publication
+                .handles_mut(owner.slot as usize)
+                .commit_unpin_start_permit(permit);
+        }
+
+        self.start_commit_sequence += 1;
+        let fact = StartFact {
+            process,
+            thread,
+            launch,
+            lifecycle_epoch: epoch,
+            initial_grant_digest: digest,
+            initial_layout_seal_digest: thread_plan.layout_seal_digest,
+            address_space,
+            issuer,
+            context: BoundExecutionContext {
+                subject: context.subject,
+                workspace: context.workspace,
+                package_instance: context.package_instance,
+                process,
+            },
+            abi_revision,
+            start_commit_sequence: self.start_commit_sequence,
+        };
+
+        let space_slot = address_space.slot as usize;
+        match self.address_spaces[space_slot] {
+            AddressSpaceSlot::DraftBound {
+                generation,
+                asid,
+                root,
+                layout,
+                process: owner,
+            } if owner == process => {
+                self.address_spaces[space_slot] = AddressSpaceSlot::Live {
+                    generation,
+                    asid,
+                    root,
+                    layout,
+                    process,
+                };
+            }
+            _ => unreachable!("boot StartCommit preflight fixed DraftBound AddressSpace"),
+        }
+        self.permits[permit_slot] = PermitSlot::Consumed {
+            generation: permit.generation,
+            fact,
+            authority,
+        };
+        self.release_staged_budget(authority, staged_count as u32);
+
+        commit_auxiliary(fact);
+
+        let thread_publication = InitialThreadPublication {
+            process,
+            thread,
+            execution_class: thread_plan.execution_class,
+            entry_va,
+            initial_sp,
+            tls_tp,
+        };
+        let process_publication = ProcessPublication {
+            fact,
+            address_space_satp,
+        };
+        ProcessPublicationAccess::commit_process_live(self, process_publication);
+        self.publication.commit_process_live(process_publication);
+        ProcessPublicationAccess::commit_thread_ready(self, thread_publication);
+        self.publication.commit_thread_ready(thread_publication);
+        fact
+    }
+
+    /// Prepare the terminal PM/root boot failure while its complete BootStaged table is still
+    /// present. This duplicates no cleanup authority: the returned token is valid only if the
+    /// outer composite subsequently consumes the separately prepared typed table-abort plan first.
+    pub(crate) fn prepare_boot_start_failure(
+        &mut self,
+        draft: &BootRootLaunchDraft,
+    ) -> Result<PreparedBootStartFailure, KernelStatus> {
+        self.validate_boot_launch_draft(draft)?;
+        let image = match self.processes[draft.process_slot] {
+            ProcessSlot::Prepared {
+                generation,
+                lifecycle_epoch,
+                image,
+                permit: Some(permit),
+            } if generation == draft.process.generation
+                && lifecycle_epoch == draft.lifecycle_epoch
+                && permit == draft.permit =>
+            {
+                image
+            }
+            _ => return Err(KernelStatus::StalePermit),
+        };
+        if !matches!(
+            self.permits[draft.permit_slot],
+            PermitSlot::Prepared {
+                generation,
+                process,
+                lifecycle_epoch,
+                authority,
+                boot_observation: BootPermitObservation::Unissued,
+                coordinator: None,
+                ..
+            } if generation == draft.permit.generation
+                && process == draft.process
+                && lifecycle_epoch == draft.lifecycle_epoch
+                && authority == draft.authority
+        ) {
+            return Err(KernelStatus::StalePermit);
+        }
+        let authority_slot = self.locate_launch_authority(draft.authority)?;
+        let staged_count = match self.authorities[authority_slot] {
+            LaunchAuthoritySlot::Occupied {
+                generation,
+                staged,
+                scope,
+                ..
+            } if generation == draft.authority.generation && staged == scope.resource_budget => {
+                staged as usize
+            }
+            _ => return Err(KernelStatus::StalePermit),
+        };
+        preflight_abort_boot_initial_handles(
+            self.publication.handles(draft.process_slot),
+            draft.permit,
+            staged_count,
+        )?;
+        Ok(PreparedBootStartFailure {
+            abort: AbortPlan {
+                process_slot: draft.process_slot,
+                process: draft.process,
+                process_generation: draft.process.generation,
+                lifecycle_epoch: draft.lifecycle_epoch,
+                permit: draft.permit,
+                permit_slot: draft.permit_slot,
+                launch: draft.launch,
+                authority: draft.authority,
+                image,
+                // The typed BootStaged abort owns the real reference/budget cleanup. This token
+                // only advances lifecycle state after that commit has made the table quiescent.
+                staged_count: 0,
+            },
+        })
+    }
+
+    /// [`Self::prepare_boot_start_failure`] after the typed table-abort commit. No fallible D90
+    /// operation remains: the never-started Thread has no WaitCore binding or IPC/device state.
+    pub(crate) fn commit_boot_start_failure(
+        &mut self,
+        plan: PreparedBootStartFailure,
+        status: u64,
+    ) -> TerminationFact {
+        assert!(
+            self.publication
+                .handles(plan.abort.process_slot)
+                .is_quiescent(),
+            "boot StartFailed requires the exact table-abort commit first"
+        );
+        assert!(matches!(
+            self.authorities[plan.abort.authority.slot as usize],
+            LaunchAuthoritySlot::Occupied { staged: 0, .. }
+        ));
+        let process = plan.abort.process;
+        let exit = ExitOperationId::new(plan.abort.lifecycle_epoch.raw())
+            .expect("kernel-minted lifecycle epoch is non-zero");
+        self.commit_prepared_abort_state(plan.abort);
+        self.declare_exit_core(
+            process,
+            exit,
+            TerminationCause::StartFailed,
+            TerminationActor::Kernel,
+            status,
+        )
+        .expect("boot StartFailed preflight fixed a quiescent never-started Process")
+    }
+
     /// StartCommit（wire §4.3）：a6=0 且无 inline word/attachment；Commit 不
     /// 分配容量、不调用 provider、不访问用户内存。全部重查
     /// StartCommit 的 fallible preflight（wire §4.3 第 1-3 步的重查面）。
@@ -5903,31 +6436,8 @@ impl<
             abi_revision,
             start_commit_sequence: self.start_commit_sequence,
         };
-        // 3. 唯一真值发布：host fixture（self 槽）与 production 发布器经同一
-        //    ProcessPublicationAccess 接口提交，同一 gate 内完成。
-        let thread_publication = InitialThreadPublication {
-            process,
-            thread,
-            execution_class: thread_plan.execution_class,
-            entry_va,
-            initial_sp,
-            tls_tp,
-        };
-        ProcessPublicationAccess::commit_thread_ready(self, thread_publication);
-        ProcessPublicationAccess::commit_process_live(
-            self,
-            ProcessPublication {
-                fact,
-                address_space_satp,
-            },
-        );
-        self.publication.commit_thread_ready(thread_publication);
-        self.publication.commit_process_live(ProcessPublication {
-            fact,
-            address_space_satp,
-        });
-        // 3.5 AddressSpace `DraftBound -> Live`（同一发布 gate；production
-        //     publication 已安装 satp 并把首 Thread 加入 ready queue）。
+        // 3. AddressSpace 与 permit 的内部事实先闭合；此时 Process/Thread production
+        //    slots 仍未发布，scheduler 无法观察中间态。
         let space_slot = address_space.slot as usize;
         debug_assert!(space_slot < ADDRESS_SPACES, "preflight must bound AS slot");
         match self.address_spaces[space_slot] {
@@ -5948,13 +6458,31 @@ impl<
             }
             _ => unreachable!("preflight must validate DraftBound address space"),
         }
-        // 4. 簿记：permit Consumed + resource budget 归还。
         self.permits[permit_slot] = PermitSlot::Consumed {
             generation: permit.generation,
             fact,
             authority,
         };
         self.release_staged_budget(authority, staged_count as u32);
+
+        // 4. 唯一真值发布：Process Live/satp 先完成，Thread Ready/ready-queue enqueue
+        //    是最后一个外部可调度 mutation。
+        let thread_publication = InitialThreadPublication {
+            process,
+            thread,
+            execution_class: thread_plan.execution_class,
+            entry_va,
+            initial_sp,
+            tls_tp,
+        };
+        let process_publication = ProcessPublication {
+            fact,
+            address_space_satp,
+        };
+        ProcessPublicationAccess::commit_process_live(self, process_publication);
+        self.publication.commit_process_live(process_publication);
+        ProcessPublicationAccess::commit_thread_ready(self, thread_publication);
+        self.publication.commit_thread_ready(thread_publication);
         fact
     }
 

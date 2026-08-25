@@ -269,6 +269,7 @@ pub struct BootPmHandoffReceipt {
 }
 
 impl BootPmHandoffReceipt {
+    #[cfg(test)]
     pub(crate) fn from_materializer(
         generation: BootGenerationId,
         bundle_digest: [u8; 32],
@@ -477,6 +478,14 @@ pub(crate) struct BootRootStartPlan {
     expected_address_space: AddressSpaceId,
     expected_context: BoundExecutionContext,
     expected_lifecycle_epoch: LifecycleEpoch,
+}
+
+/// RootsMaterialized -> PmHandoffSealed -> Active(PM Started) 的 joint plan。中间 phase
+/// 只存在于同一 exclusive ledger borrow 内；PM Process publication 前两步都已完成。
+#[must_use = "PM handoff and root-start plans must commit at the PM StartCommit linearization"]
+pub(crate) struct PreparedBootPmStart {
+    handoff: BootPmHandoffReceipt,
+    root_start: BootRootStartPlan,
 }
 
 impl BootRootStartPlan {
@@ -969,6 +978,7 @@ impl BootGenerationLedger {
         Ok(())
     }
 
+    #[cfg(test)]
     pub fn seal_pm_handoff(
         &mut self,
         receipt: BootPmHandoffReceipt,
@@ -995,7 +1005,10 @@ impl BootGenerationLedger {
             .ok_or(BootGenerationLedgerError::InvalidPmHandoff)?;
         let expected_permits =
             all_roots_mask(blueprint.root_count) & !(1u16 << blueprint.pm_root_index);
-        if receipt.pm_process != pm.process || receipt.pinned_permit_mask != expected_permits {
+        if receipt.pm_process != pm.process
+            || receipt.pm_initial_table != pm.initial_handle_table
+            || receipt.pinned_permit_mask != expected_permits
+        {
             return Err(BootGenerationLedgerError::InvalidPmHandoff);
         }
         if receipt.handoff_digest
@@ -1016,6 +1029,122 @@ impl BootGenerationLedger {
         self.phase = BootGenerationPhase::PmHandoffSealed;
         self.bump_transition();
         Ok(())
+    }
+
+    /// PM-first composite 的唯一 production preflight。PM table identity 来自 materializer
+    /// 保存的 exact BootStaged snapshot；permit mask 与逐 root StartPermit identity 则由 ledger
+    /// 自己的 resident receipts 重算。调用方不能提供 handoff digest，也不能先推进 phase 再
+    /// 尝试取得 root-start plan。
+    pub(crate) fn preflight_pm_start(
+        &self,
+        generation: BootGenerationId,
+        pm_process: ObjectRef,
+        pm_initial_table: HandleTableSnapshotId,
+        pinned_permit_mask: u16,
+    ) -> Result<PreparedBootPmStart, BootGenerationLedgerError> {
+        self.require_phase(BootGenerationPhase::RootsMaterialized)?;
+        if self.resident_receipt.is_none() || pm_initial_table.bytes() == [0; 32] {
+            return Err(BootGenerationLedgerError::ResidentReceiptMissing);
+        }
+        if generation != self.generation.expect("phase has generation") {
+            return Err(BootGenerationLedgerError::WrongGeneration);
+        }
+        let blueprint = self.blueprint.expect("phase has blueprint");
+        let pm = self.roots[blueprint.pm_root_index as usize]
+            .ok_or(BootGenerationLedgerError::InvalidPmHandoff)?;
+        let expected_permits =
+            all_roots_mask(blueprint.root_count) & !(1u16 << blueprint.pm_root_index);
+        if pm_process != pm.process
+            || pm_initial_table != pm.initial_handle_table
+            || pinned_permit_mask != expected_permits
+        {
+            return Err(BootGenerationLedgerError::InvalidPmHandoff);
+        }
+        let handoff_digest = boot_pm_handoff_digest(
+            generation,
+            blueprint.bundle_digest,
+            pm_process,
+            pm_initial_table,
+            pinned_permit_mask,
+            &self.roots,
+            blueprint.root_count,
+            blueprint.pm_root_index,
+        );
+        if digest_is_zero(&handoff_digest) {
+            return Err(BootGenerationLedgerError::InvalidPmHandoff);
+        }
+        let handoff = BootPmHandoffReceipt {
+            generation,
+            bundle_digest: blueprint.bundle_digest,
+            pm_process,
+            pm_initial_table,
+            pinned_permit_mask,
+            handoff_digest,
+        };
+        let mut root_start = self.preflight_root(generation, blueprint.pm_root_index)?;
+        root_start.transition_sequence = self
+            .transition_sequence
+            .checked_add(1)
+            .ok_or(BootGenerationLedgerError::GenerationIdExhausted)?;
+        Ok(PreparedBootPmStart {
+            handoff,
+            root_start,
+        })
+    }
+
+    /// [`Self::preflight_pm_start`] 后的不可失败 half。The intermediate
+    /// `PmHandoffSealed` mutation is not externally observable because the caller retains the same
+    /// ledger mutation gate through `commit_root_started` and Process publication.
+    pub(crate) fn commit_pm_started(&mut self, plan: PreparedBootPmStart, fact: StartFact) {
+        assert_eq!(self.phase, BootGenerationPhase::RootsMaterialized);
+        assert_eq!(
+            plan.handoff.generation,
+            self.generation.expect("active generation")
+        );
+        self.pm_handoff = Some(plan.handoff);
+        self.phase = BootGenerationPhase::PmHandoffSealed;
+        self.bump_transition();
+        self.commit_root_started(plan.root_start, fact);
+    }
+
+    /// Valid PM StartCommit rejection after lifecycle has emitted the exact D90 StartFailed fact.
+    /// A failed preflight never published/pinned the PM table, so it must move directly from
+    /// RootsMaterialized to Unhealthy without fabricating a PmHandoffSealed receipt.
+    pub(crate) fn commit_pm_start_failed(
+        &mut self,
+        plan: PreparedBootPmStart,
+        termination: TerminationFact,
+    ) -> BootGenerationHealth {
+        assert_eq!(self.phase, BootGenerationPhase::RootsMaterialized);
+        assert_eq!(
+            plan.handoff.generation,
+            self.generation.expect("active generation")
+        );
+        let pm_root_index = self.blueprint.expect("phase has blueprint").pm_root_index;
+        assert_eq!(plan.root_start.root_index, pm_root_index);
+        assert_eq!(termination.process, plan.root_start.expected_process);
+        assert_eq!(
+            termination.lifecycle_epoch,
+            plan.root_start.expected_lifecycle_epoch
+        );
+        assert_eq!(
+            termination.address_space,
+            Some(plan.root_start.expected_address_space)
+        );
+        assert_eq!(termination.context, Some(plan.root_start.expected_context));
+        assert_eq!(
+            termination.cause,
+            crate::lifecycle::TerminationCause::StartFailed
+        );
+        assert_eq!(self.started_mask & (1u16 << pm_root_index), 0);
+        self.root_termination_fact = Some(termination);
+        self.unhealthy = Some((
+            pm_root_index,
+            BootGenerationUnhealthyReason::RootStartFailed,
+        ));
+        self.phase = BootGenerationPhase::Unhealthy;
+        self.bump_transition();
+        self.health().expect("failed PM generation has health")
     }
 
     pub(crate) fn preflight_pm_publication(

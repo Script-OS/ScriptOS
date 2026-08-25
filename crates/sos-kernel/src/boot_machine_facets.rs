@@ -16,8 +16,10 @@ use shared::{
 
 use crate::{
     boot_generation::BootMachineFacetPolicyProfile,
-    capability::{ObjectAccess, ObjectRef},
-    lifecycle::{BootGenerationId, LifecycleEpoch, RootRoleId},
+    capability::{HandleTableSnapshotId, ObjectAccess, ObjectRef},
+    lifecycle::{
+        BootGenerationId, ExecutionSubject, LifecycleEpoch, PermitIssuer, RootRoleId, StartFact,
+    },
 };
 
 const MAX_BOOT_MACHINE_FACETS: usize = MAX_BOOT_ROOTS * MAX_INITIAL_HANDLE_ENTRIES;
@@ -78,7 +80,25 @@ enum BootMachineFacetSlot {
         profile: BootMachineFacetPolicyProfile,
         kind: BootMachineFacetKind,
     },
+    Active {
+        object_generation: u32,
+        binding: BootMachineFacetBinding,
+        profile: BootMachineFacetPolicyProfile,
+        kind: BootMachineFacetKind,
+        initial_handle_table: HandleTableSnapshotId,
+        start_commit_sequence: u64,
+    },
     Retired,
+}
+
+/// One root-bound machine view prepared for activation at the provider's exact StartCommit.
+#[must_use = "machine facet activation must commit before the root becomes schedulable"]
+pub(crate) struct PreparedBootMachineFacetActivation {
+    object: ObjectRef,
+    binding: BootMachineFacetBinding,
+    profile: BootMachineFacetPolicyProfile,
+    kind: BootMachineFacetKind,
+    initial_handle_table: HandleTableSnapshotId,
 }
 
 /// The sole kernel-private mint/revoke authority for boot machine facet views.
@@ -169,6 +189,16 @@ impl BootMachineFacetAuthority {
                 kind: BootMachineFacetKind::BootMonotonicClock,
                 ..
             } => (object_generation, HandleType::Clock),
+            BootMachineFacetSlot::Active {
+                object_generation,
+                kind: BootMachineFacetKind::HiveBaseGateway { .. },
+                ..
+            } => (object_generation, HandleType::HiveBaseGateway),
+            BootMachineFacetSlot::Active {
+                object_generation,
+                kind: BootMachineFacetKind::BootMonotonicClock,
+                ..
+            } => (object_generation, HandleType::Clock),
             BootMachineFacetSlot::Vacant { .. } | BootMachineFacetSlot::Retired => {
                 return Err(KernelStatus::StaleHandle)
             }
@@ -189,6 +219,110 @@ impl BootMachineFacetAuthority {
         ))
     }
 
+    /// Root StartCommit 的 effect-free activation half. The table identity is the exact
+    /// BootStaged snapshot already bound into the root materialization receipt; it is never
+    /// reconstructed from a post-publication RawHandle table.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn preflight_activate(
+        &self,
+        object: ObjectRef,
+        generation: BootGenerationId,
+        role: RootRoleId,
+        process: ObjectRef,
+        lifecycle_epoch: LifecycleEpoch,
+        initial_handle_table: HandleTableSnapshotId,
+    ) -> Result<PreparedBootMachineFacetActivation, KernelStatus> {
+        if initial_handle_table.bytes() == [0; 32] {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let (object_generation, binding, profile, kind) = match self
+            .slots
+            .get(object.slot as usize)
+            .copied()
+            .ok_or(KernelStatus::StaleHandle)?
+        {
+            BootMachineFacetSlot::Prepared {
+                object_generation,
+                binding,
+                profile,
+                kind,
+            } => (object_generation, binding, profile, kind),
+            BootMachineFacetSlot::Active { .. } => return Err(KernelStatus::AlreadyCompleted),
+            BootMachineFacetSlot::Vacant { .. } | BootMachineFacetSlot::Retired => {
+                return Err(KernelStatus::StaleHandle)
+            }
+        };
+        let expected_type = match kind {
+            BootMachineFacetKind::HiveBaseGateway { .. } => HandleType::HiveBaseGateway,
+            BootMachineFacetKind::BootMonotonicClock => HandleType::Clock,
+        };
+        if object.kind != expected_type
+            || object.generation != object_generation
+            || binding.generation != generation
+            || binding.root_role != role
+            || binding.process != process
+            || binding.prepared_lifecycle_epoch != lifecycle_epoch
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok(PreparedBootMachineFacetActivation {
+            object,
+            binding,
+            profile,
+            kind,
+            initial_handle_table,
+        })
+    }
+
+    /// [`Self::preflight_activate`] 后的不可失败 half. The actual StartFact supplies the
+    /// previously unknowable monotonic start sequence and is checked against the sealed binding.
+    pub(crate) fn commit_activate(
+        &mut self,
+        plan: PreparedBootMachineFacetActivation,
+        fact: StartFact,
+    ) {
+        let object_generation = match self.slots[plan.object.slot as usize] {
+            BootMachineFacetSlot::Prepared {
+                object_generation,
+                binding,
+                profile,
+                kind,
+            } if object_generation == plan.object.generation
+                && binding == plan.binding
+                && profile == plan.profile
+                && kind == plan.kind =>
+            {
+                object_generation
+            }
+            _ => unreachable!("machine facet activation preflight fixed exact slot"),
+        };
+        assert_eq!(fact.process, plan.binding.process);
+        assert_eq!(fact.context.process, plan.binding.process);
+        assert_eq!(fact.lifecycle_epoch, plan.binding.prepared_lifecycle_epoch);
+        assert_eq!(
+            fact.context.subject,
+            ExecutionSubject::BootRoot {
+                generation: plan.binding.generation,
+                role: plan.binding.root_role,
+            }
+        );
+        assert_eq!(
+            fact.issuer,
+            PermitIssuer::BootServiceSet {
+                generation: plan.binding.generation,
+            }
+        );
+        assert_ne!(fact.start_commit_sequence, 0);
+        self.slots[plan.object.slot as usize] = BootMachineFacetSlot::Active {
+            object_generation,
+            binding: plan.binding,
+            profile: plan.profile,
+            kind: plan.kind,
+            initial_handle_table: plan.initial_handle_table,
+            start_commit_sequence: fact.start_commit_sequence,
+        };
+    }
+
     fn release_exact(&mut self, object: ObjectRef) {
         let Some(slot) = self.slots.get_mut(object.slot as usize) else {
             return;
@@ -200,6 +334,16 @@ impl BootMachineFacetAuthority {
                 ..
             } => (object_generation, HandleType::HiveBaseGateway),
             BootMachineFacetSlot::Prepared {
+                object_generation,
+                kind: BootMachineFacetKind::BootMonotonicClock,
+                ..
+            } => (object_generation, HandleType::Clock),
+            BootMachineFacetSlot::Active {
+                object_generation,
+                kind: BootMachineFacetKind::HiveBaseGateway { .. },
+                ..
+            } => (object_generation, HandleType::HiveBaseGateway),
+            BootMachineFacetSlot::Active {
                 object_generation,
                 kind: BootMachineFacetKind::BootMonotonicClock,
                 ..
@@ -225,7 +369,24 @@ impl BootMachineFacetAuthority {
                 object_generation,
                 binding,
                 ..
+            }
+            | BootMachineFacetSlot::Active {
+                object_generation,
+                binding,
+                ..
             } if object.generation == *object_generation => Some(*binding),
+            _ => None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn active_start_sequence(&self, object: ObjectRef) -> Option<u64> {
+        match self.slots.get(object.slot as usize)? {
+            BootMachineFacetSlot::Active {
+                object_generation,
+                start_commit_sequence,
+                ..
+            } if object.generation == *object_generation => Some(*start_commit_sequence),
             _ => None,
         }
     }
