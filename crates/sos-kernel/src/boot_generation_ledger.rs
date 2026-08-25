@@ -27,7 +27,7 @@ use crate::{
 };
 use shared::kernel_abi::KERNEL_ABI_REVISION;
 
-const ROOT_INPUT_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootRootInput v2\0";
+const ROOT_INPUT_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootRootInput v3\0";
 const RESIDENT_SET_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootResidentRootSet v1\0";
 const PM_HANDOFF_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootPmHandoff v1\0";
 const MM_HANDOFF_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootMmHandoffCommit v1\0";
@@ -1860,6 +1860,7 @@ pub(crate) fn boot_root_input_digest(root: BootRootBlueprint) -> [u8; 32] {
     hasher.update(&root.initial_handle_plan_digest);
     hasher.update(&root.root_image_bytes_digest);
     hasher.update(&root.package_revision_digest);
+    hasher.update(&root.entry_contract.bytes());
     hasher.update(&root.launch_timeout_ticks.to_le_bytes());
     *hasher.finalize().as_bytes()
 }

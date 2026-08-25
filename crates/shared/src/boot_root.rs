@@ -1,22 +1,26 @@
-//! Canonical BootService root plan v1 object contracts.
+//! Canonical BootService root plan v2 object contracts.
 //!
 //! These decoders are authority-free. They reject ambiguous bytes and expose signed intent, but
 //! they do not approve machine policy, mint runtime identities/handles, or reserve resident pages.
 
 use crate::boot_bundle::{MAX_BOOT_BUNDLE_BYTES, MAX_BOOT_OBJECTS};
 use crate::kernel_abi::{ExecutionClass, TrapAbiClass};
+use crate::startup_abi::{
+    StartupDataError, StartupDataView, StartupEnvironment, STARTUP_ABI_REVISION,
+    STARTUP_DATA_HEADER_BYTES, STARTUP_DATA_MAX_BYTES,
+};
 
-pub const ROOT_IMAGE_PLAN_MAGIC: [u8; 8] = *b"SOSRIMG1";
-pub const ROOT_IMAGE_PLAN_VERSION: u16 = 1;
+pub const ROOT_IMAGE_PLAN_MAGIC: [u8; 8] = *b"SOSRIMG2";
+pub const ROOT_IMAGE_PLAN_VERSION: u16 = 2;
 pub const ROOT_IMAGE_PLAN_HEADER_BYTES: usize = 128;
 pub const ROOT_IMAGE_MAPPING_BYTES: usize = 64;
 pub const ROOT_IMAGE_FLAG_WIRED_ONLY: u32 = 1;
 pub const MAX_ROOT_IMAGE_MAPPINGS: usize = 8;
 pub const ROOT_PAGE_BYTES: u64 = 4096;
 pub const NO_MAPPING_INDEX: u32 = u32::MAX;
-/// Exact StartupBlock contract accepted by BootServiceSet root plan v1.
-pub const ROOT_STARTUP_ABI_REVISION: u16 = 1;
-/// Exact offline ELF-to-page-template policy accepted by BootServiceSet root plan v1.
+/// Exact StartupBlock contract accepted by BootServiceSet root plan v2.
+pub const ROOT_STARTUP_ABI_REVISION: u16 = STARTUP_ABI_REVISION;
+/// Exact offline ELF-to-page-template policy accepted by BootServiceSet root plan v2.
 pub const ROOT_LOADER_POLICY_REVISION: u32 = 1;
 
 pub const BOOT_EXECUTION_CONTEXT_MAGIC: [u8; 8] = *b"SOSXCTX1";
@@ -59,6 +63,8 @@ pub enum BootRootPlanError {
     InvalidEntry,
     InvalidStack,
     InvalidTls,
+    InvalidStartupData,
+    StartupData(StartupDataError),
     InvalidExecutionContext,
     InvalidHandleSource,
     InvalidHandleEntry,
@@ -127,6 +133,10 @@ pub struct RootImagePlanHeader {
     pub initial_sp_top_offset: u64,
     pub tls_offset: u64,
     pub package_revision_digest: [u8; 32],
+    pub startup_mapping_index: u32,
+    pub env_mapping_index: u32,
+    pub startup_data_offset: u32,
+    pub startup_data_bytes: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -170,10 +180,6 @@ impl<'a> RootImagePlanView<'a> {
         if read_u32(bytes, 12)? != ROOT_IMAGE_FLAG_WIRED_ONLY {
             return Err(BootRootPlanError::UnknownFlags);
         }
-        if !all_zero(exact_slice(bytes, 112, 16)?) {
-            return Err(BootRootPlanError::NonZeroReserved);
-        }
-
         let execution_class = ExecutionClass::from_raw(read_u16(bytes, 18)? as u32)
             .filter(|class| *class == ExecutionClass::NativeRv64Integer)
             .ok_or(BootRootPlanError::InvalidHeader)?;
@@ -215,9 +221,13 @@ impl<'a> RootImagePlanView<'a> {
             initial_sp_top_offset: read_u64(bytes, 64)?,
             tls_offset: read_u64(bytes, 72)?,
             package_revision_digest,
+            startup_mapping_index: read_u32(bytes, 112)?,
+            env_mapping_index: read_u32(bytes, 116)?,
+            startup_data_offset: read_u32(bytes, 120)?,
+            startup_data_bytes: read_u32(bytes, 124)?,
         };
         if header.kernel_abi_revision == 0
-            || header.startup_abi_revision == 0
+            || header.startup_abi_revision != ROOT_STARTUP_ABI_REVISION
             || header.loader_policy_revision == 0
             || header.root_image_bytes_object >= MAX_BOOT_OBJECTS as u32
             || header.placement_group_count == 0
@@ -225,8 +235,15 @@ impl<'a> RootImagePlanView<'a> {
             || header.entry_mapping_index >= header.mapping_count
             || header.stack_mapping_index >= header.mapping_count
             || header.entry_mapping_index == header.stack_mapping_index
+            || header.startup_mapping_index >= header.mapping_count
+            || header.startup_mapping_index == header.entry_mapping_index
+            || header.startup_mapping_index == header.stack_mapping_index
             || header.tls_mapping_index != NO_MAPPING_INDEX
                 && header.tls_mapping_index >= header.mapping_count
+            || header.tls_mapping_index == header.startup_mapping_index
+            || header.env_mapping_index != NO_MAPPING_INDEX
+            || header.startup_data_bytes < STARTUP_DATA_HEADER_BYTES as u32
+            || header.startup_data_bytes as usize > STARTUP_DATA_MAX_BYTES
         {
             return Err(BootRootPlanError::InvalidHeader);
         }
@@ -291,6 +308,34 @@ impl<'a> RootImagePlanView<'a> {
             return Err(BootRootPlanError::InvalidImageObject);
         }
         Ok(())
+    }
+
+    pub fn validate_image_bytes(
+        self,
+        object_index: u32,
+        image_bytes: &'a [u8],
+    ) -> Result<StartupDataView<'a>, BootRootPlanError> {
+        self.validate_image_object(object_index, image_bytes.len() as u64)?;
+        let startup = self.mapping(self.header.startup_mapping_index as usize)?;
+        let offset = startup
+            .source_offset
+            .checked_add(self.header.startup_data_offset as u64)
+            .ok_or(BootRootPlanError::InvalidStartupData)?;
+        let end = offset
+            .checked_add(self.header.startup_data_bytes as u64)
+            .ok_or(BootRootPlanError::InvalidStartupData)?;
+        let offset = usize::try_from(offset).map_err(|_| BootRootPlanError::InvalidStartupData)?;
+        let end = usize::try_from(end).map_err(|_| BootRootPlanError::InvalidStartupData)?;
+        let startup = StartupDataView::parse(
+            image_bytes
+                .get(offset..end)
+                .ok_or(BootRootPlanError::InvalidStartupData)?,
+        )
+        .map_err(BootRootPlanError::StartupData)?;
+        if startup.header().environment != StartupEnvironment::NoEnvironment {
+            return Err(BootRootPlanError::InvalidStartupData);
+        }
+        Ok(startup)
     }
 
     fn validate_mappings(self) -> Result<u64, BootRootPlanError> {
@@ -423,6 +468,17 @@ impl<'a> RootImagePlanView<'a> {
                     return Err(BootRootPlanError::InvalidTls);
                 }
             }
+        }
+        let startup = self.mapping(self.header.startup_mapping_index as usize)?;
+        let startup_end = (self.header.startup_data_offset as u64)
+            .checked_add(self.header.startup_data_bytes as u64)
+            .ok_or(BootRootPlanError::InvalidStartupData)?;
+        if startup.kind != RootImageMappingKind::SealedImage
+            || startup.permissions.bits() != PERMISSION_READ
+            || self.header.startup_data_offset as u64 >= startup.memory_bytes
+            || startup_end > startup.memory_bytes
+        {
+            return Err(BootRootPlanError::InvalidStartupData);
         }
         Ok(expected_source)
     }
@@ -785,7 +841,7 @@ mod tests {
     }
 
     fn valid_image_plan() -> Vec<u8> {
-        let mut bytes = vec![0u8; ROOT_IMAGE_PLAN_HEADER_BYTES + 2 * ROOT_IMAGE_MAPPING_BYTES];
+        let mut bytes = vec![0u8; ROOT_IMAGE_PLAN_HEADER_BYTES + 3 * ROOT_IMAGE_MAPPING_BYTES];
         bytes[0..8].copy_from_slice(&ROOT_IMAGE_PLAN_MAGIC);
         put_u16(&mut bytes, 8, ROOT_IMAGE_PLAN_VERSION);
         put_u16(&mut bytes, 10, ROOT_IMAGE_PLAN_HEADER_BYTES as u16);
@@ -796,15 +852,18 @@ mod tests {
         put_u16(&mut bytes, 24, TrapAbiClass::ScriptOsNative as u16);
         put_u16(&mut bytes, 26, ROOT_STARTUP_ABI_REVISION);
         put_u32(&mut bytes, 28, ROOT_LOADER_POLICY_REVISION);
-        put_u32(&mut bytes, 32, 2);
+        put_u32(&mut bytes, 32, 3);
         put_u32(&mut bytes, 36, 3);
         put_u32(&mut bytes, 40, 0);
-        put_u32(&mut bytes, 44, 1);
+        put_u32(&mut bytes, 44, 2);
         put_u32(&mut bytes, 48, NO_MAPPING_INDEX);
-        put_u32(&mut bytes, 52, 2);
+        put_u32(&mut bytes, 52, 3);
         put_u64(&mut bytes, 56, 2);
         put_u64(&mut bytes, 64, 0x3ff0);
         bytes[80..112].fill(0xA5);
+        put_u32(&mut bytes, 112, 1);
+        put_u32(&mut bytes, 116, NO_MAPPING_INDEX);
+        put_u32(&mut bytes, 124, STARTUP_DATA_HEADER_BYTES as u32);
 
         let code = ROOT_IMAGE_PLAN_HEADER_BYTES;
         put_u16(&mut bytes, code, RootImageMappingKind::SealedImage as u16);
@@ -813,15 +872,51 @@ mod tests {
         put_u64(&mut bytes, code + 24, ROOT_PAGE_BYTES);
         put_u64(&mut bytes, code + 40, 0x2000);
 
-        let stack = code + ROOT_IMAGE_MAPPING_BYTES;
+        let startup = code + ROOT_IMAGE_MAPPING_BYTES;
+        put_u16(
+            &mut bytes,
+            startup,
+            RootImageMappingKind::SealedImage as u16,
+        );
+        put_u16(&mut bytes, startup + 2, PERMISSION_READ);
+        put_u32(&mut bytes, startup + 4, 1);
+        put_u64(&mut bytes, startup + 16, ROOT_PAGE_BYTES);
+        put_u64(&mut bytes, startup + 24, ROOT_PAGE_BYTES);
+        put_u64(&mut bytes, startup + 32, 2 * ROOT_PAGE_BYTES);
+        put_u64(&mut bytes, startup + 40, ROOT_PAGE_BYTES);
+
+        let stack = startup + ROOT_IMAGE_MAPPING_BYTES;
         put_u16(&mut bytes, stack, RootImageMappingKind::Stack as u16);
         put_u16(&mut bytes, stack + 2, PERMISSION_READ | PERMISSION_WRITE);
-        put_u32(&mut bytes, stack + 4, 1);
+        put_u32(&mut bytes, stack + 4, 2);
         put_u64(&mut bytes, stack + 8, ROOT_PAGE_BYTES);
         put_u64(&mut bytes, stack + 16, 0x4000);
         put_u64(&mut bytes, stack + 24, ROOT_PAGE_BYTES);
         put_u64(&mut bytes, stack + 48, ROOT_PAGE_BYTES);
         put_u64(&mut bytes, stack + 56, ROOT_PAGE_BYTES);
+        bytes
+    }
+
+    fn valid_image_bytes() -> Vec<u8> {
+        let mut bytes = vec![0u8; 3 * ROOT_PAGE_BYTES as usize];
+        let startup = 2 * ROOT_PAGE_BYTES as usize;
+        bytes[startup..startup + 8].copy_from_slice(&crate::startup_abi::STARTUP_DATA_MAGIC);
+        put_u16(&mut bytes, startup + 8, ROOT_STARTUP_ABI_REVISION);
+        put_u16(&mut bytes, startup + 10, STARTUP_DATA_HEADER_BYTES as u16);
+        put_u32(
+            &mut bytes,
+            startup + 12,
+            crate::startup_abi::STARTUP_DATA_FLAG_NO_ENVIRONMENT,
+        );
+        put_u32(&mut bytes, startup + 16, STARTUP_DATA_HEADER_BYTES as u32);
+        put_u16(
+            &mut bytes,
+            startup + 24,
+            crate::startup_abi::STARTUP_ARG_RECORD_BYTES as u16,
+        );
+        put_u32(&mut bytes, startup + 28, STARTUP_DATA_HEADER_BYTES as u32);
+        put_u32(&mut bytes, startup + 32, STARTUP_DATA_HEADER_BYTES as u32);
+        bytes[startup + 40..startup + 56].fill(0xC3);
         bytes
     }
 
@@ -866,14 +961,40 @@ mod tests {
     fn canonical_root_plans_decode_without_native_layout() {
         let image_bytes = valid_image_plan();
         let image = RootImagePlanView::parse(&image_bytes).unwrap();
-        assert_eq!(image.expected_image_bytes(), 0x2000);
-        assert!(image.validate_image_object(3, 0x2000).is_ok());
-        assert_eq!(image.mapping(1).unwrap().kind, RootImageMappingKind::Stack);
+        assert_eq!(image.expected_image_bytes(), 0x3000);
+        let image_object = valid_image_bytes();
+        assert!(image.validate_image_bytes(3, &image_object).is_ok());
+        assert_eq!(
+            image.mapping(1).unwrap().kind,
+            RootImageMappingKind::SealedImage
+        );
+        assert_eq!(image.mapping(2).unwrap().kind, RootImageMappingKind::Stack);
         let context = BootExecutionContextPlan::parse(&valid_context()).unwrap();
         assert_eq!(context.root_role_id, 7);
         let handle_bytes = valid_handle_plan();
         let handles = InitialHandlePlanView::parse(&handle_bytes).unwrap();
         assert_eq!(handles.header().entry_count, 1);
+    }
+
+    #[test]
+    fn root_image_bytes_reject_noncanonical_startup_data() {
+        let plan_bytes = valid_image_plan();
+        let plan = RootImagePlanView::parse(&plan_bytes).unwrap();
+        let mut image = valid_image_bytes();
+        let startup = 2 * ROOT_PAGE_BYTES as usize;
+
+        image[startup + 120] = 1;
+        assert_eq!(
+            plan.validate_image_bytes(3, &image).unwrap_err(),
+            BootRootPlanError::StartupData(StartupDataError::NonZeroReserved)
+        );
+
+        let mut image = valid_image_bytes();
+        image[startup + 40..startup + 56].fill(0);
+        assert_eq!(
+            plan.validate_image_bytes(3, &image).unwrap_err(),
+            BootRootPlanError::StartupData(StartupDataError::InvalidEntryContract)
+        );
     }
 
     #[test]
@@ -893,7 +1014,7 @@ mod tests {
         let mut sparse = valid.clone();
         put_u64(
             &mut sparse,
-            ROOT_IMAGE_PLAN_HEADER_BYTES + ROOT_IMAGE_MAPPING_BYTES + 40,
+            ROOT_IMAGE_PLAN_HEADER_BYTES + 2 * ROOT_IMAGE_MAPPING_BYTES + 40,
             ROOT_PAGE_BYTES,
         );
         assert!(RootImagePlanView::parse(&sparse).is_err());
@@ -901,7 +1022,7 @@ mod tests {
         let mut misaligned = valid.clone();
         put_u64(
             &mut misaligned,
-            ROOT_IMAGE_PLAN_HEADER_BYTES + ROOT_IMAGE_MAPPING_BYTES + 24,
+            ROOT_IMAGE_PLAN_HEADER_BYTES + 2 * ROOT_IMAGE_MAPPING_BYTES + 24,
             2 * ROOT_PAGE_BYTES,
         );
         assert_eq!(
@@ -925,6 +1046,17 @@ mod tests {
         assert_eq!(
             RootImagePlanView::parse(&tail).unwrap_err(),
             BootRootPlanError::InvalidLength
+        );
+
+        let mut short_startup = valid_image_plan();
+        put_u32(
+            &mut short_startup,
+            124,
+            STARTUP_DATA_HEADER_BYTES as u32 - 1,
+        );
+        assert_eq!(
+            RootImagePlanView::parse(&short_startup).unwrap_err(),
+            BootRootPlanError::InvalidHeader
         );
     }
 

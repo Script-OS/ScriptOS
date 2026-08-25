@@ -1,4 +1,4 @@
-//! Host-only canonical BootServiceSet root-plan v1 encoders.
+//! Host-only canonical BootServiceSet root-plan v2 encoders.
 //!
 //! These functions serialize already-selected root image, execution-context and initial-handle
 //! requirements, then immediately pass the result through the shared authority-free decoder.
@@ -16,6 +16,10 @@ use shared::{
         ROOT_IMAGE_PLAN_VERSION,
     },
     kernel_abi::{ExecutionClass, TrapAbiClass},
+    startup_abi::{
+        EntryContractId, StartupDataView, STARTUP_ABI_REVISION, STARTUP_ARG_RECORD_BYTES,
+        STARTUP_DATA_FLAG_NO_ENVIRONMENT, STARTUP_DATA_HEADER_BYTES, STARTUP_DATA_MAGIC,
+    },
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,6 +51,10 @@ pub struct RootImagePlanSpec {
     pub entry_offset: u64,
     pub initial_sp_top_offset: u64,
     pub tls_offset: u64,
+    pub startup_mapping_index: u32,
+    pub env_mapping_index: u32,
+    pub startup_data_offset: u32,
+    pub startup_data_bytes: u32,
     pub package_revision_digest: [u8; 32],
     pub mappings: Vec<RootImageMappingSpec>,
 }
@@ -55,6 +63,25 @@ pub struct RootImagePlanSpec {
 pub enum BootRootEncodeError {
     SizeOverflow,
     Decode(BootRootPlanError),
+}
+
+/// Encode the only StartupData shape accepted by the headless C3 BootServiceSet roots.
+pub fn encode_no_environment_startup_data(
+    entry_contract: EntryContractId,
+) -> Result<Vec<u8>, BootRootEncodeError> {
+    let mut bytes = vec![0u8; STARTUP_DATA_HEADER_BYTES];
+    bytes[0..8].copy_from_slice(&STARTUP_DATA_MAGIC);
+    put_u16(&mut bytes, 8, STARTUP_ABI_REVISION);
+    put_u16(&mut bytes, 10, STARTUP_DATA_HEADER_BYTES as u16);
+    put_u32(&mut bytes, 12, STARTUP_DATA_FLAG_NO_ENVIRONMENT);
+    put_u32(&mut bytes, 16, STARTUP_DATA_HEADER_BYTES as u32);
+    put_u16(&mut bytes, 24, STARTUP_ARG_RECORD_BYTES as u16);
+    put_u32(&mut bytes, 28, STARTUP_DATA_HEADER_BYTES as u32);
+    put_u32(&mut bytes, 32, STARTUP_DATA_HEADER_BYTES as u32);
+    bytes[40..56].copy_from_slice(&entry_contract.bytes());
+    StartupDataView::parse(&bytes)
+        .map_err(|_| BootRootEncodeError::Decode(BootRootPlanError::InvalidStartupData))?;
+    Ok(bytes)
 }
 
 /// Encode one fully Wired Native RV64 root image plan.
@@ -106,6 +133,10 @@ pub fn encode_root_image_plan(spec: &RootImagePlanSpec) -> Result<Vec<u8>, BootR
     put_u64(&mut bytes, 64, spec.initial_sp_top_offset);
     put_u64(&mut bytes, 72, spec.tls_offset);
     bytes[80..112].copy_from_slice(&spec.package_revision_digest);
+    put_u32(&mut bytes, 112, spec.startup_mapping_index);
+    put_u32(&mut bytes, 116, spec.env_mapping_index);
+    put_u32(&mut bytes, 120, spec.startup_data_offset);
+    put_u32(&mut bytes, 124, spec.startup_data_bytes);
 
     for (index, mapping) in spec.mappings.iter().enumerate() {
         let offset = ROOT_IMAGE_PLAN_HEADER_BYTES + index * ROOT_IMAGE_MAPPING_BYTES;
@@ -223,11 +254,15 @@ mod tests {
             loader_policy_revision: ROOT_LOADER_POLICY_REVISION,
             root_image_bytes_object: 3,
             entry_mapping_index: 0,
-            stack_mapping_index: 1,
+            stack_mapping_index: 2,
             tls_mapping_index: NO_MAPPING_INDEX,
             entry_offset: 2,
             initial_sp_top_offset: 0x3ff0,
             tls_offset: 0,
+            startup_mapping_index: 1,
+            env_mapping_index: NO_MAPPING_INDEX,
+            startup_data_offset: 0,
+            startup_data_bytes: 128,
             package_revision_digest: [0xA5; 32],
             mappings: vec![
                 RootImageMappingSpec {
@@ -245,11 +280,25 @@ mod tests {
                     guard_high_bytes: 0,
                 },
                 RootImageMappingSpec {
+                    kind: RootImageMappingKind::SealedImage,
+                    read: true,
+                    write: false,
+                    execute: false,
+                    placement_group: 1,
+                    relative_offset: 0,
+                    memory_bytes: ROOT_PAGE_BYTES,
+                    alignment: ROOT_PAGE_BYTES,
+                    source_offset: 2 * ROOT_PAGE_BYTES,
+                    source_bytes: ROOT_PAGE_BYTES,
+                    guard_low_bytes: 0,
+                    guard_high_bytes: 0,
+                },
+                RootImageMappingSpec {
                     kind: RootImageMappingKind::Stack,
                     read: true,
                     write: true,
                     execute: false,
-                    placement_group: 1,
+                    placement_group: 2,
                     relative_offset: ROOT_PAGE_BYTES,
                     memory_bytes: 4 * ROOT_PAGE_BYTES,
                     alignment: ROOT_PAGE_BYTES,
@@ -266,8 +315,8 @@ mod tests {
     fn all_three_root_objects_round_trip_through_the_shared_decoder() {
         let image = encode_root_image_plan(&image_spec()).unwrap();
         let image = RootImagePlanView::parse(&image).unwrap();
-        assert_eq!(image.expected_image_bytes(), 2 * ROOT_PAGE_BYTES);
-        assert_eq!(image.header().placement_group_count, 2);
+        assert_eq!(image.expected_image_bytes(), 3 * ROOT_PAGE_BYTES);
+        assert_eq!(image.header().placement_group_count, 3);
 
         let context = BootExecutionContextPlan {
             root_role_id: 7,

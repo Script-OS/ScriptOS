@@ -1313,8 +1313,9 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   `BootBundleSpec`仍是后续闭环。
 - **Progress（2026-08-26，root artifact host entry）**：`packaging`已为上述producer补齐独立
   `build-root-artifact` CLI，显式消费ELF、bundle-local image object index、page-multiple stack与
-  nonzero package revision digest，生成no-clobber且逐文件durable的plan/image pair；重复/未知参数、
-  非exact 32-byte hex digest和零digest全部在产生输出前拒绝，第二个输出失败会回滚本次新建的第一个。
+  nonzero package revision digest，以及machine manifest为该root批准的nonzero 128-bit
+  EntryContractId，生成no-clobber且逐文件durable的plan/image pair；重复/未知参数、非exact hex
+  digest/id和零值全部在产生输出前拒绝，第二个输出失败会回滚本次新建的第一个。
   两个独立路径不冒充跨文件原子publication，最终generation仍须由bundle producer联合摘要对账后
   发布。ABI预留纪律同时固化为“当前zero/unknown/fail-closed；启用必须提升revision并定义schema、
   owner、rights、digest与测试”，不形成隐式兼容route。仓库仍无production root ELF，故本切片不
@@ -1338,7 +1339,7 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   materializer retirement 在 MM Ready 的同一提交点完成。下一代码切片先使 lifecycle/
   MappingSet/StartFact 的 subject 与 pager 联合真实可表达，再固定三种子格式；禁止把
   旧 `root:bool` 或伪 PagerBinding 编进 v1。
-- **Progress（2026-08-24，root-plan semantic gate）**：v1 的 `RootImagePlan`、
+- **Progress（2026-08-24，root-plan semantic gate，历史首版）**：当时 v1 的 `RootImagePlan`、
   `ExecutionContext`、`InitialHandlePlan` 已固定为 canonical little-endian 子格式并由
   `shared::boot_root` 唯一解析。root executable 在 slot 中是完成 eager relocation/RELRO/W^X
   的 Native RV64 load-ready page template，boot 路径不解析 ELF；全部 mapping/stack Wired，
@@ -1356,6 +1357,19 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   page-table/VA 或任何 authority。raw reader/source lease/selector、最终随机 placement 后的 resident/
   PTE/handle 全量 reservation、root materializer、local generation/object mint 与 PM-only
   atomic publication 尚未完成，因而 BOOT-1 仍为 `ACTIVE`。
+- **Progress（2026-08-26，EntryContract/StartupData root-plan v2）**：未激活的
+  `RootImagePlan v1` 已直接由 `SOSRIMG2` 取代，不保留旧 decoder。header tail 固定 exact
+  StartupData mapping/offset/bytes 与 headless `NoEnvironment`；root artifact builder 把 canonical
+  `SOSSTRT1` StartupData 作为 signed RootImageBytes 中的独立 RO+NX sealed page。共享 authority-free
+  decoder 固定 128-byte header、64KiB/256 argv ceilings、nonzero EntryContractId 与 EnvBlock reference
+  schema；semantic verifier 在 seal 前解析 bytes。InitialLayoutSeal digest 已推进 v3 并绑定 startup
+  ABI/range，StartCommit 重验 sealed mapping/PTE 后在首次 TrapFrame 原子发布 `a0/a1/a2`。初始
+  capability 仍只存在于 fresh Process HandleTable；不增加 InitialHandleVector，静态 slot 首次
+  generation 为 1，失败 staging 不得推进。该切片只闭合 entry input/发布事实，尚不声明真实
+  SYSTEM root custom-target artifact、machine manifest、signed bundle/raw/QEMU generation 完成。
+  BootRootPolicy image gate 同时接收已解析 StartupData header，必须批准每个 root 的 exact
+  EntryContractId；该身份进入 blueprint，并把 `BootRootInput` digest 直接推进 v3，不依赖“nonzero
+  即授权”或只靠 RootImageBytesDigest 的间接可审计性。
 - **Progress（2026-08-24，generation ledger mechanism）**：新增 typed
   `BootBundleSourceLeaseReceipt` 与单 generation `BootGenerationLedger`。materialization source
   已改为 non-Clone owned borrow，authenticity/source receipt 必须 exact attempt/slot/length/digest
@@ -1501,7 +1515,7 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   唯一；materializer 在 canonical root lifecycle capacity 成功后，使用 actual reserved
   Process 与 signed SYSTEM workspace 铸造 generation-local package id，object/charge context
   不再接受调用方传入的伪 Process/任意 package。`BootRootPolicy` 同时必须为每个 root 返回
-  非零相对 `launch_timeout_ticks`，该值进入 blueprint 与 `BootRootInput v2` digest；后续 sealed
+  非零相对 `launch_timeout_ticks`，该值进入 blueprint 与当时的 `BootRootInput v2` digest；后续 sealed
   draft gate 只能从 trusted BootMonotonic snapshot checked-add 出绝对 deadline。当前代码已闭合
   semantic projection 与真实 context 铸造，尚未提交 `BootReserved -> Prepared` lifecycle draft，
   因而仍不能声称 root receipt/StartPermit 已形成。
@@ -1835,11 +1849,14 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
 - **Required gates**：T1–T6；并发 revision conflict、stale workspace/EnvView、key allowlist、非法编码/重复 key/size ceiling、shell handoff 后 branch 保留、已有进程 snapshot 不变、service crash 后已有 getenv 可读/新 required-env launch fail-closed、snapshot/clone/rollback exact revision。
 - **Deletes**：assembler/shell 自报 env 字符串作为启动权威、ConfigView 占位服务、env 文件绕过服务写入、env 中的 cwd/stdio/identity/secret 授权。
 
-### STREAM-1 StartupData、InitialHandleTable 与 ByteChannel
+### STREAM-1 EntryContract handles、EnvBlock 与 ByteChannel
 
 - **Status**：`TODO`
 - **Depends on**：LIFE-1、ASM-1、ENV-1、WAIT-1、VFS-1。
-- **Goal**：有界 StartupData argv + exact EnvBlock mapping 和显式 initial handles；ByteSource/Sink、credit/backpressure、partial I/O、last-writer EOF、all-reader BrokenStream、AtomicWriteLimit；文件与匿名 channel 使用同一 stream contract。
+- **Goal**：在已固定的 StartupData v1/首次寄存器发布之上，完成 exact EnvBlock content schema、
+  EntryContract 固定 slot/type/interface 与显式 initial handles；只使用 Process 的唯一 HandleTable，
+  不增加 InitialHandleVector。实现 ByteSource/Sink、credit/backpressure、partial I/O、last-writer EOF、
+  all-reader BrokenStream、AtomicWriteLimit；文件与匿名 channel 使用同一 stream contract。
 - **Required gates**：T1–T5；launch escrow/abort、handle table full、writer leak、reader close、partial pipeline launch、shell crash、真实并发 pipeline、CompletionRecord status。
 - **Deletes**：隐式 fd 继承、raw UART stdio、W-block capture/status、`/tmp/.pipe` 顺序模拟。
 

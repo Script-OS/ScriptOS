@@ -841,6 +841,12 @@ impl ProcessPublicationAccess for ProductionProcessPublication {
             // Native ABI profile 固定，不能借 mapping placement alignment 推导。
             // 无 TLS 时明确置 0。
             t.frame.regs[4] = publication.tls_tp.unwrap_or(0) as usize;
+            // EntryContract v1：StartupData 只读 mapping 与 exact byte length 已由
+            // InitialLayoutSeal/StartCommit preflight 重查。TrapFrame 从 vacant 全零
+            // 重建，因此 a3..a7、ra 与其余未声明 GPR 保持 0。
+            t.frame.regs[10] = publication.startup_data_va as usize;
+            t.frame.regs[11] = publication.startup_data_bytes as usize;
+            t.frame.regs[12] = publication.startup_abi_revision as usize;
             let key = ThreadKey::new(publication.thread.slot, publication.thread.generation)
                 .expect("preflighted Thread identity must be valid");
             (&mut *WAIT_AUTHORITY.0.get()).commit_bind_thread(key);

@@ -1,0 +1,119 @@
+# 2026-08-27 待复核：C3 连续实施期间的代裁决
+
+> 状态：**临时、待用户复核、非权威**。本文件只汇总 2026-08-26 夜间连续实施中由实现者
+> 按既有已确认原则直接收口的细节，不能覆盖 `docs/decisions/`、`docs/architecture/`、
+> `docs/interfaces/` 或 `docs/roadmap/plan.md`。复核后应把接受项保持在对应权威文档并删除本文件；
+> 被否决项连同实现一起原子修正。这里不保存原始草稿或历史材料。
+
+## 1. EntryContract v1
+
+已按用户确认的寄存器契约实施：
+
+- `sp` 是已 seal、16-byte aligned 的初始用户栈指针；`tp` 是 TLS thread pointer，无 TLS 时为 0；
+- `a0` 是只读 StartupData 的起始 VA，`a1` 是其 exact canonical byte length；
+- `a2[31:0]` 是 Startup ABI revision 1，`a2[63:32]` 必须为 0；
+- `a3..a7`、`ra` 和其余 GPR 初始为 0；`_start` 必须以 PC-relative 方式自行建立 `gp`，系统不注入链接器全局指针；
+- StartupData 必须在首次 VU entry 前完整 resident、RO+NX、不可变并被 InitialLayoutSeal 绑定；
+  EnvBlock 是由 StartupData 引用的另一块 RO+NX mapping，只有 `NoEnvironment` EntryContract 可以没有它；
+- 以后启用任何保留寄存器或 StartupData 保留字段都必须提升 Startup ABI revision；不保留旧 entry 分支。
+
+## 2. 不增加 InitialHandleVector
+
+不创建第二份“初始 raw handle 数组”。每个新 Process 的 HandleTable 都是 fresh table，所有未使用槽的
+`next_generation` 初始为 1；启动 staging 失败回滚不得推进目标槽 generation。因此静态 EntryContract
+直接固定 `(target_slot, expected HandleType/interface)`，首次 StartCommit 成功发布后 libOS 可机械形成
+`RawHandle(slot, 1, type)`。raw 数值只在当前 Process 的 table 内解释，猜中数值不会获得 object reference；
+后续 close/reuse 仍使用正常的动态 generation。
+
+这项裁决避免把同一张 HandleTable 又投影成一份需要同步、摘要和回收的 authority-like object。实现必须以
+测试锁定 fresh slot generation、失败 staging 不推进 generation、错 slot/type 拒绝和 StartCommit 后才可见。
+
+## 3. RootImagePlan 直接升级，不复用 v1 保留位
+
+当前 root plan v1 允许 `startup_mapping=None`，与 EntryContract v1 冲突。C3 尚未形成 production
+generation，因此直接把 root plan 提升到 revision 2，不做 v1 decoder、迁移分支或兼容 producer。
+128-byte header 原 16-byte reserved tail 在 v2 中明确编码：
+
+| offset | bytes | field |
+|---:|---:|---|
+| 112 | 4 | `startup_mapping_index`，必须指向 exact RO+NX sealed mapping |
+| 116 | 4 | `env_mapping_index`；`NoEnvironment` root 必须为 `NO_MAPPING_INDEX` |
+| 120 | 4 | `startup_data_offset`，位于 startup mapping 内 |
+| 124 | 4 | `startup_data_bytes`，非零且完整落在 mapping 内 |
+
+StartupData 不增加新的 mapping kind：它是 signed root image object 中的 sealed read-only page template，
+由 header 的 dedicated index 区分；权限和用途不能从泛化的 `SealedImage` kind 猜测。root artifact builder
+把 canonical NoEnvironment StartupData 页追加到 root image object，并把它放在独立随机 placement group；
+stack 仍是另一个带双 guard 的独立 group。这样不增加对象种类，同时将 StartupData 内容纳入 signed
+root image digest、machine root profile 和 materialization page facts。
+
+## 4. StartupData v1 最小 canonical wire
+
+共享 crate 提供 authority-free decoder；producer 只能产生 decoder 可回读的唯一编码。v1 使用固定
+128-byte header、8-byte `(offset,length)` argv record、4KiB 对齐 mapping，整数均 little-endian。
+当前 ABI ceiling 是 64KiB、最多 256 个 argv、单项最多 4096 bytes；argv/action display 是 UTF-8、
+不带 NUL、只作应用输入或显示。header 包含 nonzero 128-bit EntryContractId、exact total length、argv
+table/payload range、可选 action-display range，以及 EnvBlock VA/length/revision、EnvRevision 和 ViewDigest。
+`NoEnvironment` 与 `EnvironmentPresent` flag 恰好有一个；前者要求全部 env 字段为零，后者要求它们全部
+well-formed。任何 padding、reserved 字段和 payload 未使用间隙必须为零。
+
+C3 headless roots 使用 `NoEnvironment`、零 argv；不同 service root 仍必须由 machine profile 提供其
+exact EntryContractId。EntryContractId 不是 capability，实际 handle 权限只来自已批准 InitialHandlePlan
+和 Process-local HandleTable。
+
+## 5. InitialLayoutSeal v3 与首次线程发布
+
+InitialLayoutSeal 新增 exact `startup_abi_revision`，并把 startup mapping、offset、bytes 以及可选 env
+mapping 的身份纳入新 digest domain `ScriptOS InitialLayoutSeal v3\0`。受信 producer/semantic
+verifier 必须在 seal 前解析 signed canonical bytes；StartPrepare 从 sealed layout 复制这些事实，
+StartCommit 不再解析普通用户内存，只重查：
+
+- startup range 完整位于同一代 RO+NX mapping，全部初始 PTE resident，mapping 已 seal；
+- StartupData 的 exact revision/range 所在 mapping 仍是同一代 RO+NX、完整 resident、内容已 seal；
+- 可选 EnvBlock mapping 是另一块同代 RO+NX、完整 resident、内容已 seal 的 mapping；其
+  VA/length/EnvRevision/ViewDigest 与 StartupData 引用的一致性已由 seal 前 semantic gate 固定；
+- entry、stack、TLS 和全 AddressSpace W^X/guard 不变量仍同时成立。
+
+通过只读 preflight 后，唯一不可失败 publication 把 `entry/sp/tp/a0/a1/a2` 写入 fresh TrapFrame；frame
+其余寄存器保持零。不得先 Ready，再补 StartupData 寄存器。
+
+## 6. C3 machine root policy 的 provenance 与最小形状
+
+machine policy 在 trusted SourcePresented/formal bootstrap admission 后即可使用，不要求先形成
+BoundGeneration receipt；否则会产生“先 policy 验证 roots、又先 Bind 才能取得 policy”的循环。
+BindGeneration 仍必须把同一 machine-policy digest、bundle/source identity 和 semantic receipt 合并为
+唯一 generation identity。
+
+MachineGenerationManifest 固定 canonical root 顺序/role/direct dependency、四类 root object digest、
+package/context/ABI/loader/grant revision、每个 root 的 exact EntryContractId、有限 deadline profile、
+唯一 PM/MM 角色和每条 initial handle 的 policy profile。为避免复制完整 handle intent，policy 以
+exact `InitialHandlePlan object digest + entry index`
+批准对应 endpoint/machine-facet profile；verifier 仍从 canonical plan bytes 重验完整 intent。bundle digest、
+attempt、source epoch、BootGenerationId 和 materialization receipt 不编译进 profile；formal kernel image digest
+也不进入自身 policy。
+
+`BootRootPolicy::allows_image_plan` 必须同时接收已通过共享 decoder 的 StartupData header；只批准
+plan revision 而不批准 EntryContractId 不构成完整 machine policy。EntryContractId 同时投影进
+BootRootBlueprint，并把 root input digest 域推进到 `ScriptOS BootRootInput v3\0`；虽然后者已经由
+RootImageBytesDigest 间接绑定 bytes，显式编码避免释放 source 后丢失启动 profile 的可审计身份。
+
+## 7. Native target 的单一性
+
+ScriptOS RV64 Native 用户根和 formal SoS kernel 使用同一个 OS/ISA/codegen target spec，只由不同 linker
+script、entry crate 和 artifact admission policy区分。不会为 root 再造一个语义相同的 Rust target，
+也不会让 `unknown-none` 冒充 ScriptOS ABI。现有 target 文件后续改名为中性的 `scriptos-rv64.json` 时，
+必须在同一提交原子更新 formal/root build scripts和门；改名本身不建立兼容 alias。
+
+## 8. MappingRecord 的 content seal 命名
+
+StartupData/EnvBlock 证明现有 `MappingRecord.code_sealed` 的名字已经错误：该 bit 约束的是
+`SealedPackage` 内容不可写，不只约束 executable code。实现直接改名为 `content_sealed`，不保留
+字段 alias；MappingSet canonical 字节和值不变，只有模型名称修正。execute 仍额外要求
+`content_sealed=true`，RO StartupData/EnvBlock 同样必须为 true。
+
+## 9. 实施与复核门
+
+夜间实施顺序：EntryContract/shared wire → root plan v2/producer → lifecycle seal/publication → real root custom-target
+artifact → manifest-backed BootRootPolicy → signed bundle/raw image/QEMU generation。每个阶段独立提交、先跑 scoped
+tests，再跑 formal ABI/debt gates；构建后及时 `cargo clean` 或删除明确的临时 target 目录。若后续代码事实
+证明上述裁决与既有 trust owner 冲突，先在本文件记录偏差和回滚点，再修正权威文档，不能靠兼容分支绕过。

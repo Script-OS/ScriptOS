@@ -22,6 +22,7 @@ use shared::boot_root::{
     MAX_INITIAL_HANDLE_ENTRIES, ROOT_PAGE_BYTES,
 };
 use shared::kernel_abi::KERNEL_ABI_REVISION;
+use shared::startup_abi::{EntryContractId, StartupDataHeader};
 
 use crate::lifecycle::RootRoleId;
 
@@ -434,11 +435,17 @@ pub struct BootRootBlueprint {
     pub initial_handle_plan_digest: [u8; 32],
     pub root_image_bytes_digest: [u8; 32],
     pub package_revision_digest: [u8; 32],
+    /// Exact machine-policy-approved EntryContract carried by canonical StartupData.
+    pub entry_contract: EntryContractId,
     /// Machine policy approved relative BootMonotonic ceiling. The materializer snapshots one
     /// trusted clock epoch and checked-adds this value; it is never interpreted as an absolute
     /// disk-provided deadline.
     pub launch_timeout_ticks: u64,
     pub mapping_count: u32,
+    pub startup_abi_revision: u16,
+    pub startup_mapping_index: u32,
+    pub startup_data_offset: u32,
+    pub startup_data_bytes: u32,
     pub initial_handle_count: u32,
     pub immutable_image_pages: u64,
     pub private_image_pages: u64,
@@ -492,6 +499,7 @@ pub trait BootRootPolicy {
         root_index: u32,
         root_role_id: u64,
         plan: RootImagePlanHeader,
+        startup: StartupDataHeader,
     ) -> bool;
 
     fn allows_execution_context(
@@ -630,23 +638,34 @@ pub fn verify_boot_root_plans<'a, P: BootRootPolicy>(
                 found: image_plan.header().kernel_abi_revision,
             });
         }
-        if !policy.allows_image_plan(root_index as u32, root.root_role_id, image_plan.header()) {
-            return Err(BootGenerationVerificationError::RootImagePolicyDenied {
-                root_index: root_index as u32,
-            });
-        }
         let image_object_index = image_plan.header().root_image_bytes_object;
         let image_object = view.object(image_object_index as usize).map_err(|_| {
             BootGenerationVerificationError::RootImageObjectMismatch {
                 root_index: root_index as u32,
             }
         })?;
-        if image_object.kind != BootObjectKind::RootImageBytes
-            || image_plan
-                .validate_image_object(image_object_index, image_object.bytes)
-                .is_err()
-        {
+        if image_object.kind != BootObjectKind::RootImageBytes {
             return Err(BootGenerationVerificationError::RootImageObjectMismatch {
+                root_index: root_index as u32,
+            });
+        }
+        let startup = image_plan
+            .validate_image_bytes(
+                image_object_index,
+                view.object_bytes(image_object_index as usize)?,
+            )
+            .map_err(
+                |_| BootGenerationVerificationError::RootImageObjectMismatch {
+                    root_index: root_index as u32,
+                },
+            )?;
+        if !policy.allows_image_plan(
+            root_index as u32,
+            root.root_role_id,
+            image_plan.header(),
+            startup.header(),
+        ) {
+            return Err(BootGenerationVerificationError::RootImagePolicyDenied {
                 root_index: root_index as u32,
             });
         }
@@ -892,6 +911,16 @@ fn derive_boot_generation_blueprint(
             pm_root_index = Some(root_index as u32);
         }
         let image_plan = parse_image_plan(view, root_index)?;
+        let image_object = view.object(image_plan.header().root_image_bytes_object as usize)?;
+        let startup = image_plan
+            .validate_image_bytes(
+                image_plan.header().root_image_bytes_object,
+                view.object_bytes(image_plan.header().root_image_bytes_object as usize)?,
+            )
+            .map_err(|error| BootGenerationVerificationError::RootPlan {
+                root_index: root_index as u32,
+                error,
+            })?;
         let handles = parse_handle_plan(view, root_index)?;
         let mut dependency_mask = 0u16;
         for local in 0..root.dependency_count as usize {
@@ -961,7 +990,6 @@ fn derive_boot_generation_blueprint(
         let image_plan_object = view.object(root.root_image_plan_object as usize)?;
         let context_object = view.object(root.execution_context_object as usize)?;
         let handle_object = view.object(root.initial_handle_plan_object as usize)?;
-        let image_object = view.object(image_plan.header().root_image_bytes_object as usize)?;
         roots[root_index] = Some(BootRootBlueprint {
             root_index: root_index as u32,
             role: RootRoleId::new(root.root_role_id)
@@ -972,8 +1000,13 @@ fn derive_boot_generation_blueprint(
             initial_handle_plan_digest: handle_object.digest,
             root_image_bytes_digest: image_object.digest,
             package_revision_digest: image_plan.header().package_revision_digest,
+            entry_contract: startup.header().entry_contract,
             launch_timeout_ticks: semantic.launch_timeout_ticks[root_index],
             mapping_count: image_plan.header().mapping_count,
+            startup_abi_revision: image_plan.header().startup_abi_revision,
+            startup_mapping_index: image_plan.header().startup_mapping_index,
+            startup_data_offset: image_plan.header().startup_data_offset,
+            startup_data_bytes: image_plan.header().startup_data_bytes,
             initial_handle_count: handles.header().entry_count,
             immutable_image_pages,
             private_image_pages,
@@ -1285,6 +1318,10 @@ mod tests {
     use shared::device_gateway::WorkspaceResourceIdentity;
     use shared::kernel_abi::HandleType;
     use shared::kernel_abi::{ExecutionClass, KernelStatus, TrapAbiClass};
+    use shared::startup_abi::{
+        STARTUP_ARG_RECORD_BYTES, STARTUP_DATA_FLAG_NO_ENVIRONMENT, STARTUP_DATA_HEADER_BYTES,
+        STARTUP_DATA_MAGIC,
+    };
     use std::mem::{ManuallyDrop, MaybeUninit};
     use std::vec;
     use std::vec::Vec;
@@ -1315,7 +1352,7 @@ mod tests {
     }
 
     fn root_image_plan(image_object: u32, package_digest: [u8; 32]) -> Vec<u8> {
-        let mut bytes = vec![0u8; ROOT_IMAGE_PLAN_HEADER_BYTES + 2 * ROOT_IMAGE_MAPPING_BYTES];
+        let mut bytes = vec![0u8; ROOT_IMAGE_PLAN_HEADER_BYTES + 3 * ROOT_IMAGE_MAPPING_BYTES];
         bytes[0..8].copy_from_slice(&ROOT_IMAGE_PLAN_MAGIC);
         put_u16(&mut bytes, 8, ROOT_IMAGE_PLAN_VERSION);
         put_u16(&mut bytes, 10, ROOT_IMAGE_PLAN_HEADER_BYTES as u16);
@@ -1326,15 +1363,18 @@ mod tests {
         put_u16(&mut bytes, 24, TrapAbiClass::ScriptOsNative as u16);
         put_u16(&mut bytes, 26, ROOT_STARTUP_ABI_REVISION);
         put_u32(&mut bytes, 28, ROOT_LOADER_POLICY_REVISION);
-        put_u32(&mut bytes, 32, 2);
+        put_u32(&mut bytes, 32, 3);
         put_u32(&mut bytes, 36, image_object);
         put_u32(&mut bytes, 40, 0);
-        put_u32(&mut bytes, 44, 1);
+        put_u32(&mut bytes, 44, 2);
         put_u32(&mut bytes, 48, NO_MAPPING_INDEX);
-        put_u32(&mut bytes, 52, 2);
+        put_u32(&mut bytes, 52, 3);
         put_u64(&mut bytes, 56, 2);
         put_u64(&mut bytes, 64, 0x3ff0);
         bytes[80..112].copy_from_slice(&package_digest);
+        put_u32(&mut bytes, 112, 1);
+        put_u32(&mut bytes, 116, NO_MAPPING_INDEX);
+        put_u32(&mut bytes, 124, STARTUP_DATA_HEADER_BYTES as u32);
 
         let code = ROOT_IMAGE_PLAN_HEADER_BYTES;
         put_u16(&mut bytes, code, 1);
@@ -1343,15 +1383,40 @@ mod tests {
         put_u64(&mut bytes, code + 24, ROOT_PAGE_BYTES);
         put_u64(&mut bytes, code + 40, 0x2000);
 
-        let stack = code + ROOT_IMAGE_MAPPING_BYTES;
+        let startup = code + ROOT_IMAGE_MAPPING_BYTES;
+        put_u16(&mut bytes, startup, 1);
+        put_u16(&mut bytes, startup + 2, 1);
+        put_u32(&mut bytes, startup + 4, 1);
+        put_u64(&mut bytes, startup + 16, ROOT_PAGE_BYTES);
+        put_u64(&mut bytes, startup + 24, ROOT_PAGE_BYTES);
+        put_u64(&mut bytes, startup + 32, 0x2000);
+        put_u64(&mut bytes, startup + 40, ROOT_PAGE_BYTES);
+
+        let stack = startup + ROOT_IMAGE_MAPPING_BYTES;
         put_u16(&mut bytes, stack, 4);
         put_u16(&mut bytes, stack + 2, 1 | 2);
-        put_u32(&mut bytes, stack + 4, 1);
+        put_u32(&mut bytes, stack + 4, 2);
         put_u64(&mut bytes, stack + 8, ROOT_PAGE_BYTES);
         put_u64(&mut bytes, stack + 16, 0x4000);
         put_u64(&mut bytes, stack + 24, ROOT_PAGE_BYTES);
         put_u64(&mut bytes, stack + 48, ROOT_PAGE_BYTES);
         put_u64(&mut bytes, stack + 56, ROOT_PAGE_BYTES);
+        bytes
+    }
+
+    fn root_image_bytes(fill: u8) -> Vec<u8> {
+        let mut bytes = vec![fill; 3 * ROOT_PAGE_BYTES as usize];
+        let startup = 2 * ROOT_PAGE_BYTES as usize;
+        bytes[startup..].fill(0);
+        bytes[startup..startup + 8].copy_from_slice(&STARTUP_DATA_MAGIC);
+        put_u16(&mut bytes, startup + 8, ROOT_STARTUP_ABI_REVISION);
+        put_u16(&mut bytes, startup + 10, STARTUP_DATA_HEADER_BYTES as u16);
+        put_u32(&mut bytes, startup + 12, STARTUP_DATA_FLAG_NO_ENVIRONMENT);
+        put_u32(&mut bytes, startup + 16, STARTUP_DATA_HEADER_BYTES as u32);
+        put_u16(&mut bytes, startup + 24, STARTUP_ARG_RECORD_BYTES as u16);
+        put_u32(&mut bytes, startup + 28, STARTUP_DATA_HEADER_BYTES as u32);
+        put_u32(&mut bytes, startup + 32, STARTUP_DATA_HEADER_BYTES as u32);
+        bytes[startup + 40..startup + 56].fill(fill);
         bytes
     }
 
@@ -1577,11 +1642,11 @@ mod tests {
             root_image_plan(3, package_digest),
             execution_context(0x10, package_digest),
             handle_plan(&pm_intents),
-            vec![0xCC; 0x2000],
+            root_image_bytes(0xCC),
             root_image_plan(7, package_digest),
             execution_context(child_context_role, child_context_digest),
             handle_plan(&child_intents),
-            vec![0xDD; 0x2000],
+            root_image_bytes(0xDD),
             kernel_bootstrap_plan(9),
             vec![0xEE; KERNEL_PAGE_BYTES as usize],
         ];
@@ -1675,13 +1740,20 @@ mod tests {
 
         fn allows_image_plan(
             &self,
-            _root_index: u32,
+            root_index: u32,
             _root_role_id: u64,
             plan: RootImagePlanHeader,
+            startup: StartupDataHeader,
         ) -> bool {
+            let expected_entry_contract = match root_index {
+                0 => EntryContractId::new([0xCC; 16]).unwrap(),
+                1 => EntryContractId::new([0xDD; 16]).unwrap(),
+                _ => return false,
+            };
             self.image
                 && plan.startup_abi_revision == ROOT_STARTUP_ABI_REVISION
                 && plan.loader_policy_revision == ROOT_LOADER_POLICY_REVISION
+                && startup.entry_contract == expected_entry_contract
         }
 
         fn allows_execution_context(
@@ -2031,31 +2103,46 @@ mod tests {
         assert_ne!(blueprint.kernel_binding_digest, [0; 32]);
         assert_eq!(blueprint.root(0).unwrap().role.raw(), 0x10);
         assert_eq!(blueprint.root(0).unwrap().dependency_mask, 0);
+        assert_eq!(
+            blueprint.root(0).unwrap().entry_contract,
+            EntryContractId::new([0xCC; 16]).unwrap()
+        );
         assert_eq!(blueprint.root(1).unwrap().role.raw(), 0x11);
         assert_eq!(blueprint.root(1).unwrap().dependency_mask, 1);
+        assert_eq!(
+            blueprint.root(1).unwrap().entry_contract,
+            EntryContractId::new([0xDD; 16]).unwrap()
+        );
+        let mut changed_contract = blueprint.root(0).unwrap();
+        let original_root_input = boot_root_input_digest(changed_contract);
+        changed_contract.entry_contract = EntryContractId::new([0xEE; 16]).unwrap();
+        assert_ne!(
+            boot_root_input_digest(changed_contract),
+            original_root_input
+        );
         assert_eq!(blueprint.requirements.root_processes, 2);
         assert_eq!(blueprint.requirements.root_threads, 2);
         assert_eq!(blueprint.requirements.root_address_spaces, 2);
         assert_eq!(blueprint.requirements.root_start_permits, 2);
         assert_eq!(blueprint.requirements.root_launch_authorities, 2);
-        assert_eq!(blueprint.requirements.mapping_records, 4);
-        assert_eq!(blueprint.requirements.memory_objects, 4);
+        assert_eq!(blueprint.requirements.mapping_records, 6);
+        assert_eq!(blueprint.requirements.memory_objects, 6);
         assert_eq!(blueprint.requirements.initial_handle_slots, 8);
         assert_eq!(blueprint.requirements.endpoint_objects, 1);
-        assert_eq!(blueprint.requirements.immutable_image_pages, 4);
+        assert_eq!(blueprint.requirements.immutable_image_pages, 6);
         assert_eq!(blueprint.requirements.private_image_pages, 0);
         assert_eq!(blueprint.requirements.zeroed_private_pages, 8);
-        assert_eq!(blueprint.requirements.resident_pages(), 12);
+        assert_eq!(blueprint.requirements.resident_pages(), 14);
         assert_ne!(blueprint.root(0).unwrap().root_image_plan_digest, [0; 32]);
         assert_ne!(blueprint.root(1).unwrap().root_image_bytes_digest, [0; 32]);
         let pm_source = materialization.root(0).unwrap();
         assert_eq!(pm_source.root_role_id, 0x10);
         assert_eq!(pm_source.blueprint, blueprint.root(0).unwrap());
-        assert_eq!(pm_source.image_bytes, &[0xCC; 0x2000]);
-        assert_eq!(pm_source.image_plan.header().mapping_count, 2);
+        assert_eq!(pm_source.image_bytes, root_image_bytes(0xCC));
+        assert_eq!(pm_source.image_plan.header().mapping_count, 3);
         assert_eq!(pm_source.initial_handles.header().entry_count, 5);
         let child_source = materialization.root(1).unwrap();
-        assert_eq!(child_source.image_bytes, &[0xDD; 0x2000]);
+        assert_eq!(child_source.image_bytes, root_image_bytes(0xDD));
         assert_eq!(child_source.execution_context.root_role_id, 0x11);
         assert_eq!(child_source.initial_handles.header().entry_count, 3);
     }
@@ -2245,7 +2332,7 @@ mod tests {
 
     type MaterializerAuth = StartCommitAuthority<2, 2, 2, 8, 2, 2, NoopPublication<2, 8>, 34>;
     type SmallMaterializerAuth = StartCommitAuthority<1, 1, 1, 8, 2, 1, NoopPublication<1, 8>, 34>;
-    type MaterializerPages = ResidentPageAuthority<12, 1>;
+    type MaterializerPages = ResidentPageAuthority<14, 1>;
 
     struct FixtureBootMonotonic {
         calls: usize,
@@ -2596,7 +2683,7 @@ mod tests {
     }
 
     fn advance_fixture_to_launch_drafts(
-        materializer: &mut BootRootMaterializer<4, 12>,
+        materializer: &mut BootRootMaterializer<6, 14>,
         transaction: &BootGenerationMaterialization<'_, '_>,
         lifecycle: &mut MaterializerAuth,
         resident: &mut MaterializerPages,
@@ -2648,7 +2735,7 @@ mod tests {
         bind_test_inventory(&mut transaction);
         // The next slice transfers this still-live owner to SYSTEM MM. Keep it deliberately alive
         // after PM StartCommit so this test does not pretend that PM publication retires it.
-        let mut materializer = ManuallyDrop::new(materializer::<4, 12>(&transaction).unwrap());
+        let mut materializer = ManuallyDrop::new(materializer::<6, 14>(&transaction).unwrap());
         let mut lifecycle = MaterializerAuth::new(NoopPublication::<2, 8>::new());
         let mut resident = MaterializerPages::new(ResidentCapabilityKey::for_test());
         let mut gateway = FixtureBootResidentGateway::new();
@@ -2748,7 +2835,7 @@ mod tests {
         let mut ledger = BootGenerationLedger::new();
         let mut transaction = ledger.begin(source).unwrap();
         bind_test_inventory(&mut transaction);
-        let mut materializer = materializer::<4, 12>(&transaction).unwrap();
+        let mut materializer = materializer::<6, 14>(&transaction).unwrap();
         let mut lifecycle = MaterializerAuth::new(NoopPublication::<2, 8>::new());
         let mut resident = MaterializerPages::new(ResidentCapabilityKey::for_test());
         let mut gateway = FixtureBootResidentGateway::new();
@@ -2953,7 +3040,7 @@ mod tests {
         let mut ledger = BootGenerationLedger::new();
         let mut transaction = ledger.begin(source).unwrap();
         bind_test_inventory(&mut transaction);
-        let mut materializer = ManuallyDrop::new(materializer::<4, 12>(&transaction).unwrap());
+        let mut materializer = ManuallyDrop::new(materializer::<6, 14>(&transaction).unwrap());
         let mut lifecycle = MaterializerAuth::new(NoopPublication::<2, 8>::new());
         let mut resident = MaterializerPages::new(ResidentCapabilityKey::for_test());
         let mut gateway = FixtureBootResidentGateway::new();
@@ -3063,7 +3150,7 @@ mod tests {
         let mut ledger = BootGenerationLedger::new();
         let mut transaction = ledger.begin(source).unwrap();
         bind_test_inventory(&mut transaction);
-        let mut materializer = ManuallyDrop::new(materializer::<4, 12>(&transaction).unwrap());
+        let mut materializer = ManuallyDrop::new(materializer::<6, 14>(&transaction).unwrap());
         let mut lifecycle = MaterializerAuth::new(NoopPublication::<2, 8>::new());
         let mut resident = MaterializerPages::new(ResidentCapabilityKey::for_test());
         let mut gateway = FixtureBootResidentGateway::new();
@@ -3160,7 +3247,7 @@ mod tests {
         let mut ledger = BootGenerationLedger::new();
         let mut transaction = ledger.begin(source).unwrap();
         bind_test_inventory(&mut transaction);
-        let mut materializer = materializer::<4, 12>(&transaction).unwrap();
+        let mut materializer = materializer::<6, 14>(&transaction).unwrap();
         let mut lifecycle = MaterializerAuth::new(NoopPublication::<2, 8>::new());
         let mut resident = MaterializerPages::new(ResidentCapabilityKey::for_test());
         let mut gateway = FixtureBootResidentGateway::new();
@@ -3229,14 +3316,14 @@ mod tests {
         bind_test_inventory(&mut transaction);
 
         assert!(matches!(
-            materializer::<3, 12>(&transaction),
+            materializer::<5, 14>(&transaction),
             Err(BootMaterializerError::CapacityExceeded)
         ));
         assert!(matches!(
-            materializer::<4, 11>(&transaction),
+            materializer::<6, 13>(&transaction),
             Err(BootMaterializerError::CapacityExceeded)
         ));
-        let mut materializer = materializer::<4, 12>(&transaction).unwrap();
+        let mut materializer = materializer::<6, 14>(&transaction).unwrap();
         let mut lifecycle = MaterializerAuth::new(NoopPublication::<2, 8>::new());
         let mut resident = MaterializerPages::new(ResidentCapabilityKey::for_test());
         let mut gateway = FixtureBootResidentGateway::new();
@@ -3263,7 +3350,7 @@ mod tests {
             .unwrap();
         let root0_receipt = materializer.commit_root(root0).unwrap();
         assert_eq!(root0_receipt.first_object_slot(), 0);
-        assert_eq!(root0_receipt.object_count(), 2);
+        assert_eq!(root0_receipt.object_count(), 3);
         assert_eq!(
             materializer.complete_object_registry().unwrap_err(),
             BootMaterializerError::WrongPhase
@@ -3273,24 +3360,26 @@ mod tests {
             .prepare_root(&transaction, 1, &root1_layout)
             .unwrap();
         let root1_receipt = materializer.commit_root(root1).unwrap();
-        assert_eq!(root1_receipt.first_object_slot(), 2);
-        assert_eq!(root1_receipt.object_count(), 2);
+        assert_eq!(root1_receipt.first_object_slot(), 3);
+        assert_eq!(root1_receipt.object_count(), 3);
         assert_ne!(
             root0_receipt.security_scope(),
             root1_receipt.security_scope()
         );
 
         let root0_code = materializer.record(0, 0).unwrap();
-        let root0_stack = materializer.record(0, 1).unwrap();
+        let root0_startup = materializer.record(0, 1).unwrap();
+        let root0_stack = materializer.record(0, 2).unwrap();
         let root1_code = materializer.record(1, 0).unwrap();
         assert_eq!(
             (root0_code.root_index(), root0_code.mapping_index()),
             (0, 0)
         );
         assert_eq!(
-            (root0_stack.root_index(), root0_stack.mapping_index()),
+            (root0_startup.root_index(), root0_startup.mapping_index()),
             (0, 1)
         );
+        assert_eq!(root0_stack.mapping_index(), 2);
         assert_eq!(root0_code.security_scope(), root0_stack.security_scope());
         assert_ne!(root0_code.object(), root0_stack.object());
         assert_ne!(root0_code.object(), root1_code.object());
@@ -3306,7 +3395,7 @@ mod tests {
         assert_eq!(root0_stack.source(), BootMemoryObjectSource::ZeroFill);
 
         let registry = materializer.complete_object_registry().unwrap();
-        assert_eq!(registry.object_count(), 4);
+        assert_eq!(registry.object_count(), 6);
         assert_ne!(registry.registry_digest(), [0; 32]);
         materializer
             .prepare_mapping_records(&mut lifecycle)
@@ -3323,15 +3412,15 @@ mod tests {
             .prepare_next_page_install(&transaction, &mut lifecycle, &mut gateway, &mut resident)
             .unwrap()
         {}
-        assert_eq!(gateway.backing_calls, 12);
-        assert_eq!(gateway.content_calls, 12);
+        assert_eq!(gateway.backing_calls, 14);
+        assert_eq!(gateway.content_calls, 14);
         let rollback = materializer
             .abort_prepublication(&mut lifecycle, &mut gateway, &mut resident)
             .unwrap();
-        assert_eq!(gateway.scrub_calls, 12);
-        assert_eq!(rollback.released_objects(), 4);
-        assert_eq!(rollback.released_mappings(), 4);
-        assert_eq!(rollback.released_pages(), 12);
+        assert_eq!(gateway.scrub_calls, 14);
+        assert_eq!(rollback.released_objects(), 6);
+        assert_eq!(rollback.released_mappings(), 6);
+        assert_eq!(rollback.released_pages(), 14);
         assert_eq!(rollback.released_root_launches(), 2);
         assert_eq!(rollback.released_address_spaces(), 2);
         assert_eq!(materializer.record(0, 0), None);
@@ -3353,7 +3442,7 @@ mod tests {
         let mut ledger = BootGenerationLedger::new();
         let mut transaction = ledger.begin(source).unwrap();
         bind_test_inventory(&mut transaction);
-        let mut materializer = materializer::<4, 12>(&transaction).unwrap();
+        let mut materializer = materializer::<6, 14>(&transaction).unwrap();
         let mut lifecycle = MaterializerAuth::new(NoopPublication::<2, 8>::new());
         let mut resident = MaterializerPages::new(ResidentCapabilityKey::for_test());
         let mut gateway = FixtureBootResidentGateway::new();
@@ -3417,10 +3506,10 @@ mod tests {
         let mut ledger = BootGenerationLedger::new();
         let mut transaction = ledger.begin(source).unwrap();
         bind_test_inventory(&mut transaction);
-        assert_eq!(transaction.blueprint().requirements.resident_pages(), 12);
-        let mut materializer = materializer::<4, 12>(&transaction).unwrap();
+        assert_eq!(transaction.blueprint().requirements.resident_pages(), 14);
+        let mut materializer = materializer::<6, 14>(&transaction).unwrap();
         let mut lifecycle = MaterializerAuth::new(NoopPublication::<2, 8>::new());
-        let mut resident: ResidentPageAuthority<11, 1> =
+        let mut resident: ResidentPageAuthority<13, 1> =
             ResidentPageAuthority::new(ResidentCapabilityKey::for_test());
         let mut gateway = FixtureBootResidentGateway::new();
 
@@ -3481,8 +3570,8 @@ mod tests {
             .abort_prepublication(&mut lifecycle, &mut gateway, &mut resident)
             .unwrap();
         assert_eq!(rollback.released_objects(), 0);
-        assert_eq!(rollback.released_mappings(), 4);
-        assert_eq!(rollback.released_pages(), 11);
+        assert_eq!(rollback.released_mappings(), 6);
+        assert_eq!(rollback.released_pages(), 13);
         assert_eq!(rollback.released_root_launches(), 2);
         assert_eq!(rollback.released_address_spaces(), 2);
     }
@@ -3497,7 +3586,7 @@ mod tests {
         let mut ledger = BootGenerationLedger::new();
         let mut transaction = ledger.begin(source).unwrap();
         bind_test_inventory(&mut transaction);
-        let mut materializer = materializer::<4, 12>(&transaction).unwrap();
+        let mut materializer = materializer::<6, 14>(&transaction).unwrap();
         let mut lifecycle = SmallMaterializerAuth::new(NoopPublication::<1, 8>::new());
         let mut resident = MaterializerPages::new(ResidentCapabilityKey::for_test());
         let mut gateway = FixtureBootResidentGateway::new();
@@ -3564,7 +3653,7 @@ mod tests {
         let mut ledger = BootGenerationLedger::new();
         let mut transaction = ledger.begin(source).unwrap();
         bind_test_inventory(&mut transaction);
-        let mut materializer = materializer::<4, 12>(&transaction).unwrap();
+        let mut materializer = materializer::<6, 14>(&transaction).unwrap();
         let mut lifecycle = MaterializerAuth::new(NoopPublication::<2, 8>::new());
         let mut resident = MaterializerPages::new(ResidentCapabilityKey::for_test());
         let mut gateway = FixtureBootResidentGateway::with_duplicate_gpa();
@@ -3598,9 +3687,9 @@ mod tests {
             .unwrap();
         assert_eq!(gateway.abort_acquired_calls, 1);
         assert_eq!(gateway.scrub_calls, 1);
-        assert_eq!(rollback.released_pages(), 12);
-        assert_eq!(rollback.released_mappings(), 4);
-        assert_eq!(rollback.released_objects(), 4);
+        assert_eq!(rollback.released_pages(), 14);
+        assert_eq!(rollback.released_mappings(), 6);
+        assert_eq!(rollback.released_objects(), 6);
         assert_ne!(rollback.rollback_digest(), [0; 32]);
     }
 
@@ -3614,7 +3703,7 @@ mod tests {
         let mut ledger = BootGenerationLedger::new();
         let mut transaction = ledger.begin(source).unwrap();
         bind_test_inventory(&mut transaction);
-        let mut materializer = materializer::<4, 12>(&transaction).unwrap();
+        let mut materializer = materializer::<6, 14>(&transaction).unwrap();
         let mut lifecycle = MaterializerAuth::new(NoopPublication::<2, 8>::new());
         let mut resident = MaterializerPages::new(ResidentCapabilityKey::for_test());
         let mut gateway = FixtureBootResidentGateway::with_scrub_failure(3);
@@ -3651,10 +3740,10 @@ mod tests {
         let rollback = materializer
             .abort_prepublication(&mut lifecycle, &mut gateway, &mut resident)
             .unwrap();
-        assert_eq!(gateway.scrub_calls, 13);
-        assert_eq!(rollback.released_pages(), 12);
-        assert_eq!(rollback.released_mappings(), 4);
-        assert_eq!(rollback.released_objects(), 4);
+        assert_eq!(gateway.scrub_calls, 15);
+        assert_eq!(rollback.released_pages(), 14);
+        assert_eq!(rollback.released_mappings(), 6);
+        assert_eq!(rollback.released_objects(), 6);
     }
 
     #[test]
@@ -3667,7 +3756,7 @@ mod tests {
         let mut ledger = BootGenerationLedger::new();
         let mut transaction = ledger.begin(source).unwrap();
         bind_test_inventory(&mut transaction);
-        let mut materializer = materializer::<4, 12>(&transaction).unwrap();
+        let mut materializer = materializer::<6, 14>(&transaction).unwrap();
         let mut lifecycle = MaterializerAuth::new(NoopPublication::<2, 8>::new());
         let mut resident = MaterializerPages::new(ResidentCapabilityKey::for_test());
         let mut gateway = FixtureBootResidentGateway::with_scrub_failure(3);
@@ -3993,10 +4082,10 @@ mod tests {
                 &mut resident,
             )
             .unwrap();
-        assert_eq!(gateway.scrub_calls, 13);
-        assert_eq!(rollback.released_pages(), 12);
-        assert_eq!(rollback.released_mappings(), 4);
-        assert_eq!(rollback.released_objects(), 4);
+        assert_eq!(gateway.scrub_calls, 15);
+        assert_eq!(rollback.released_pages(), 14);
+        assert_eq!(rollback.released_mappings(), 6);
+        assert_eq!(rollback.released_objects(), 6);
         assert_eq!(rollback.released_root_launches(), 2);
         assert_eq!(rollback.released_address_spaces(), 2);
         assert_ne!(rollback.rollback_digest(), [0; 32]);
@@ -4289,7 +4378,7 @@ mod tests {
         let generation = materialization.generation();
         let pm_source = materialization.root(0).unwrap();
         assert_eq!(pm_source.blueprint, blueprint.root(0).unwrap());
-        assert_eq!(pm_source.image_bytes, &[0xCC; 0x2000]);
+        assert_eq!(pm_source.image_bytes, root_image_bytes(0xCC));
         materialization
             .record_capacity_reserved(capacity_receipt(generation, blueprint, 4))
             .unwrap();
@@ -4856,6 +4945,30 @@ mod tests {
                 root_index: 0,
                 handle_index: 3,
             }
+        );
+    }
+
+    #[test]
+    fn signed_nonzero_entry_contract_still_needs_exact_machine_policy() {
+        let mut bytes = semantic_bundle(true, true, 0x11, [0xA5; 32]);
+        let view = BootBundleView::parse(&bytes).unwrap();
+        let image = view.object(3).unwrap();
+        let object_offset = image.offset as usize;
+        let object_bytes = image.bytes as usize;
+        let object_record =
+            view.header().object_table_offset as usize + 3 * BOOT_OBJECT_RECORD_BYTES;
+        let entry_contract = object_offset + 2 * ROOT_PAGE_BYTES as usize + 40;
+        bytes[entry_contract..entry_contract + 16].fill(0xEE);
+        let digest = object_digest(
+            BootObjectKind::RootImageBytes,
+            &bytes[object_offset..object_offset + object_bytes],
+        );
+        bytes[object_record + 24..object_record + 56].copy_from_slice(&digest);
+
+        let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
+        assert_eq!(
+            verify_boot_root_plans(authenticated, &ALLOW_ROOTS).unwrap_err(),
+            BootGenerationVerificationError::RootImagePolicyDenied { root_index: 0 }
         );
     }
 

@@ -214,7 +214,7 @@ pub struct KernelMappingView {
     /// MM 预先安装的权限天花板；access 超过它 → 内核直接 MemoryViolation。
     pub max_perms: MappingViewPerms,
     /// X 只来自 NativeLoadPlan 允许的 sealed executable object。
-    pub code_sealed: bool,
+    pub content_sealed: bool,
     pub share: PageShareMode,
     pub security_scope: SecurityScopeId,
     /// 页面归属的 workspace（InstallPage 的 resident 必须一致）。
@@ -242,7 +242,7 @@ impl KernelMappingView {
                 write: record.write,
                 execute: record.execute,
             },
-            code_sealed: record.code_sealed,
+            content_sealed: record.content_sealed,
             share: record.binding.share,
             security_scope: record.binding.security_scope,
             workspace: record.binding.workspace,
@@ -3561,10 +3561,12 @@ fn validate_new_view<const VIEWS: usize>(
     if view.max_perms.is_wx() {
         return Err(KernelStatus::OperationDenied);
     }
-    if view.max_perms.execute && !view.code_sealed {
+    if view.max_perms.execute && !view.content_sealed {
         return Err(KernelStatus::OperationDenied);
     }
-    if view.code_sealed && (view.kind != MappingObjectKind::SealedPackage || view.max_perms.write) {
+    if view.content_sealed
+        && (view.kind != MappingObjectKind::SealedPackage || view.max_perms.write)
+    {
         return Err(KernelStatus::InvalidDescriptor);
     }
     if view.share == PageShareMode::ReadBorrowed && view.max_perms.write {
@@ -3653,7 +3655,7 @@ fn validate_install(
     {
         return Err(KernelStatus::OperationDenied);
     }
-    if final_permissions.execute && !view.code_sealed {
+    if final_permissions.execute && !view.content_sealed {
         return Err(KernelStatus::OperationDenied);
     }
     if view.share == PageShareMode::ReadBorrowed && final_permissions.write {
@@ -3745,7 +3747,7 @@ mod tests {
                 write: false,
                 execute: true,
             },
-            code_sealed: true,
+            content_sealed: true,
             share: PageShareMode::Private,
             security_scope: SecurityScopeId::new(70).unwrap(),
             workspace: WorkspaceId::new(20).unwrap(),
@@ -3771,7 +3773,7 @@ mod tests {
                 write: true,
                 execute: false,
             },
-            code_sealed: false,
+            content_sealed: false,
             share: PageShareMode::Private,
             security_scope: SecurityScopeId::new(70).unwrap(),
             workspace: WorkspaceId::new(20).unwrap(),
@@ -3966,14 +3968,14 @@ mod tests {
         );
         // X 但未 seal。
         let mut view = code_view();
-        view.code_sealed = false;
+        view.content_sealed = false;
         assert_eq!(
             authority.install_address_space(space_id(), binding(), &[view]),
             Err(KernelStatus::OperationDenied)
         );
-        // code_sealed 标在匿名对象上。
+        // content_sealed 标在匿名对象上。
         let mut view = stack_view();
-        view.code_sealed = true;
+        view.content_sealed = true;
         assert_eq!(
             authority.install_address_space(space_id(), binding(), &[view]),
             Err(KernelStatus::InvalidDescriptor)
@@ -4635,7 +4637,7 @@ mod tests {
             read: true,
             write: true,
             execute: false,
-            code_sealed: false,
+            content_sealed: false,
             base: STACK_BASE,
             size: PAGE,
             initial_population: crate::lifecycle::InitialMappingPopulation::DownwardStack {

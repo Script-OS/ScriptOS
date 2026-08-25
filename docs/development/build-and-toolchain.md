@@ -27,8 +27,10 @@
   `sos-services` fixed-address/legacy ABI工件不得冒充该输入。
 - 单个已选择 root ELF 的host入口是`cargo run -p packaging --bin build-root-artifact --
   --elf <root.elf> --plan <root.plan> --image <root.image> --root-image-object <bundle-index>
-  --stack-bytes <page-multiple> --package-revision-digest <64-hex>`。所有参数都必须恰好出现一次；
-  package digest必须是nonzero BLAKE3-256值。两个输出均使用`create_new + sync_all`且写失败会
+  --stack-bytes <page-multiple> --package-revision-digest <64-hex>
+  --entry-contract-id <32-hex>`。所有参数都必须恰好出现一次；package digest必须是nonzero
+  BLAKE3-256值，EntryContractId必须是machine manifest为该root批准的nonzero 128-bit值。
+  两个输出均使用`create_new + sync_all`且写失败会
   删除本次已创建的另一半，不覆盖既有文件。两个任意路径不存在跨文件系统事务，因此这只是
   no-clobber/failure-atomic builder边界，不是可发布的BootGeneration；后续bundle producer必须
   同时消费并重验plan/image object digest，不能观察到其中一个就授予任何authority。

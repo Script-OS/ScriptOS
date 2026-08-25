@@ -61,6 +61,9 @@ use shared::kernel_abi::{
     ExecutionClass, HandleType, KernelStatus, OperationId, RawHandle, TransferMode,
     TrapResultWords, KERNEL_ABI_REVISION, MAX_HANDLE_ATTACHMENTS, META_OPERATION_CLOSE,
 };
+use shared::startup_abi::{
+    STARTUP_ABI_REVISION, STARTUP_DATA_HEADER_BYTES, STARTUP_DATA_MAX_BYTES,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct UserId(u64);
@@ -717,7 +720,7 @@ pub struct MappingRecord {
     pub read: bool,
     pub write: bool,
     pub execute: bool,
-    pub code_sealed: bool,
+    pub content_sealed: bool,
     pub base: u64,
     pub size: u64,
     pub initial_population: InitialMappingPopulation,
@@ -834,7 +837,10 @@ pub struct InitialLayoutSeal {
     /// root 使用 exact generation/role 的 BootWired。seal 事实安装，StartCommit
     /// 重查一致；应用不可替换。
     pub pager: InitialPagerMode,
+    pub startup_abi_revision: u16,
     pub startup_mapping: Option<MappingId>,
+    pub startup_data_offset: u32,
+    pub startup_data_bytes: u32,
     pub env_mapping: Option<MappingId>,
     /// 当前 mapping generation；所有 record 的 generation 必须等于它。
     pub layout_generation: u32,
@@ -980,6 +986,10 @@ pub struct InitialThreadPublication {
     pub initial_sp: u64,
     /// Native RISC-V `tp` (x4)；无 PT_TLS 时为 None，发布器必须置 0。
     pub tls_tp: Option<u64>,
+    /// EntryContract v1: `a0/a1/a2`。revision 只占 a2 low 32；high 32 必须为 0。
+    pub startup_data_va: u64,
+    pub startup_data_bytes: u32,
+    pub startup_abi_revision: u16,
 }
 
 /// [`ProcessPublicationAccess::commit_process_live`] 的载荷：StartFact
@@ -1154,6 +1164,9 @@ struct PendingCommit {
     entry_va: u64,
     initial_sp: u64,
     tls_tp: Option<u64>,
+    startup_data_va: u64,
+    startup_data_bytes: u32,
+    startup_abi_revision: u16,
     /// C2-B：preflight 捕获的 Sv39 satp 编码（commit 不可失败，见 preflight）。
     address_space_satp: usize,
 }
@@ -4521,7 +4534,7 @@ impl<
             .position(|item| item.is_some_and(|record| record.id == mapping))
             .ok_or(KernelStatus::InvalidHandle)?;
         let mut record = mappings[index].expect("position guarantees a record");
-        if execute && !record.code_sealed {
+        if execute && !record.content_sealed {
             return Err(KernelStatus::OperationDenied);
         }
         let old_record = record;
@@ -4646,6 +4659,7 @@ impl<
         {
             return Err(KernelStatus::InvalidDescriptor);
         }
+        validate_initial_startup_mappings(&mappings, &seal)?;
         verify_layout_pte_consistency(&self.vm, root, &mappings)?;
         Ok(PreparedInitialLayoutSeal {
             address_space,
@@ -5775,8 +5789,7 @@ impl<
         ) {
             return Err(KernelStatus::StalePermit);
         }
-        let (entry_va, initial_sp, tls_tp) =
-            self.validate_layout_for_commit(space_slot, &thread_plan, draft.launch)?;
+        let execution = self.validate_layout_for_commit(space_slot, &thread_plan, draft.launch)?;
         ProcessPublicationAccess::preflight_commit(self, draft.process, draft.thread)?;
         self.publication
             .preflight_commit(draft.process, draft.thread)?;
@@ -5866,9 +5879,12 @@ impl<
                 abi_revision,
                 staged_count,
                 digest: InitialGrantDigest::from_bytes(*hasher.finalize().as_bytes()),
-                entry_va,
-                initial_sp,
-                tls_tp,
+                entry_va: execution.entry_va,
+                initial_sp: execution.initial_sp,
+                tls_tp: execution.tls_tp,
+                startup_data_va: execution.startup_data_va,
+                startup_data_bytes: execution.startup_data_bytes,
+                startup_abi_revision: execution.startup_abi_revision,
                 address_space_satp,
             },
             coordinator,
@@ -5911,6 +5927,9 @@ impl<
             entry_va,
             initial_sp,
             tls_tp,
+            startup_data_va,
+            startup_data_bytes,
+            startup_abi_revision,
             address_space_satp,
         } = pending;
         assert_eq!(
@@ -6029,6 +6048,9 @@ impl<
             entry_va,
             initial_sp,
             tls_tp,
+            startup_data_va,
+            startup_data_bytes,
+            startup_abi_revision,
         };
         let process_publication = ProcessPublication {
             fact,
@@ -6323,9 +6345,7 @@ impl<
             ));
         }
         // 布局机械核对通过后返回初始执行状态（entry/SP/TLS TP）。
-        let (entry_va, initial_sp, tls_tp) = match self
-            .validate_layout_for_commit(space_slot, &plan, launch)
-        {
+        let execution = match self.validate_layout_for_commit(space_slot, &plan, launch) {
             Ok(exec) => exec,
             Err(status) => {
                 return Err(self.terminal_abort(source, process_slot, permit_slot, objects, status))
@@ -6414,9 +6434,12 @@ impl<
                 abi_revision: image.abi_revision,
                 staged_count,
                 digest,
-                entry_va,
-                initial_sp,
-                tls_tp,
+                entry_va: execution.entry_va,
+                initial_sp: execution.initial_sp,
+                tls_tp: execution.tls_tp,
+                startup_data_va: execution.startup_data_va,
+                startup_data_bytes: execution.startup_data_bytes,
+                startup_abi_revision: execution.startup_abi_revision,
                 address_space_satp,
             }),
         })
@@ -6454,6 +6477,9 @@ impl<
             entry_va,
             initial_sp,
             tls_tp,
+            startup_data_va,
+            startup_data_bytes,
+            startup_abi_revision,
             address_space_satp,
         } = match plan.inner {
             CommitPlanInner::AlreadyCommitted(fact) => return fact,
@@ -6534,6 +6560,9 @@ impl<
             entry_va,
             initial_sp,
             tls_tp,
+            startup_data_va,
+            startup_data_bytes,
+            startup_abi_revision,
         };
         let process_publication = ProcessPublication {
             fact,
@@ -8525,7 +8554,7 @@ fn validate_new_mapping_record<'a>(
     if record.write && record.execute {
         return Err(KernelStatus::OperationDenied);
     }
-    if record.execute && !record.code_sealed {
+    if record.execute && !record.content_sealed {
         return Err(KernelStatus::OperationDenied);
     }
     if record.alignment != 0
@@ -8575,7 +8604,7 @@ fn initial_mapped_range(record: &MappingRecord) -> Result<(u64, u64), KernelStat
                 || !record.read
                 || !record.write
                 || record.execute
-                || record.code_sealed
+                || record.content_sealed
                 || record.guard_low_size < vm::PAGE_SIZE
                 || record.guard_high_size < vm::PAGE_SIZE
                 || record.binding.kind != MappingObjectKind::Stack
@@ -8609,13 +8638,13 @@ fn validate_mapping_object_binding(record: &MappingRecord) -> Result<(), KernelS
     if record.binding.share == PageShareMode::ReadBorrowed && record.write {
         return Err(KernelStatus::OperationDenied);
     }
-    if record.code_sealed
+    if record.content_sealed
         && (record.binding.kind != MappingObjectKind::SealedPackage || record.write)
     {
         return Err(KernelStatus::InvalidDescriptor);
     }
     if record.execute
-        && (record.binding.kind != MappingObjectKind::SealedPackage || !record.code_sealed)
+        && (record.binding.kind != MappingObjectKind::SealedPackage || !record.content_sealed)
     {
         return Err(KernelStatus::OperationDenied);
     }
@@ -8626,7 +8655,7 @@ fn validate_mapping_object_binding(record: &MappingRecord) -> Result<(), KernelS
                 if record.read
                     && record.write
                     && !record.execute
-                    && !record.code_sealed
+                    && !record.content_sealed
                     && record.guard_low_size >= vm::PAGE_SIZE
                     && record.guard_high_size >= vm::PAGE_SIZE => {}
             _ => return Err(KernelStatus::InvalidDescriptor),
@@ -8734,7 +8763,7 @@ fn layout_mapping_digest(mappings: &[Option<MappingRecord>; MAX_LAYOUT_MAPPINGS]
             record.read as u8,
             record.write as u8,
             record.execute as u8,
-            record.code_sealed as u8,
+            record.content_sealed as u8,
         ]);
         hasher.update(&record.base.to_le_bytes());
         hasher.update(&record.size.to_le_bytes());
@@ -8757,11 +8786,12 @@ fn layout_mapping_digest(mappings: &[Option<MappingRecord>; MAX_LAYOUT_MAPPINGS]
 
 /// StartFact/StartPermit 使用的完整 InitialLayoutSeal digest。它与
 /// MappingSetDigest 分层：前者绑定 launch/assembly/pager mode/startup/env/entropy 等
-/// seal 事实，后者只绑定 canonical records。v2 把 BootWired 与 ServicePager
-/// 显式分型；后续增加 NativeLoadPlanDigest 时仍须推进域版本。
+/// seal 事实，后者只绑定 canonical records。v3 把 BootWired/ServicePager、
+/// Startup ABI revision 与 exact StartupData range 显式分型；后续增加
+/// NativeLoadPlanDigest 时仍须推进域版本。
 fn initial_layout_seal_digest(seal: &InitialLayoutSeal) -> [u8; 32] {
     let mut hasher = blake3::Hasher::new();
-    hasher.update(b"ScriptOS InitialLayoutSeal v2\0");
+    hasher.update(b"ScriptOS InitialLayoutSeal v3\0");
     hasher.update(&seal.generation.to_le_bytes());
     hasher.update(&seal.launch_operation.raw().to_le_bytes());
     hasher.update(&seal.assembly_revision.raw().to_le_bytes());
@@ -8787,7 +8817,10 @@ fn initial_layout_seal_digest(seal: &InitialLayoutSeal) -> [u8; 32] {
             hasher.update(&pager.budget.per_address_space.to_le_bytes());
         }
     }
+    hasher.update(&seal.startup_abi_revision.to_le_bytes());
     hasher.update(&seal.startup_mapping.map_or(0, MappingId::raw).to_le_bytes());
+    hasher.update(&seal.startup_data_offset.to_le_bytes());
+    hasher.update(&seal.startup_data_bytes.to_le_bytes());
     hasher.update(&seal.env_mapping.map_or(0, MappingId::raw).to_le_bytes());
     hasher.update(&seal.layout_generation.to_le_bytes());
     hasher.update(&seal.entropy_quality.to_le_bytes());
@@ -8883,6 +8916,75 @@ fn layout_belongs_to_generation(layout: &SealedLayout, id: u64) -> bool {
         .is_some_and(|record| record.generation == layout.seal.layout_generation)
 }
 
+fn validate_initial_startup_mappings(
+    mappings: &[Option<MappingRecord>; MAX_LAYOUT_MAPPINGS],
+    seal: &InitialLayoutSeal,
+) -> Result<(), KernelStatus> {
+    if seal.startup_abi_revision != STARTUP_ABI_REVISION
+        || !(STARTUP_DATA_HEADER_BYTES as u32..=STARTUP_DATA_MAX_BYTES as u32)
+            .contains(&seal.startup_data_bytes)
+        || seal.startup_mapping.is_none()
+    {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+    let startup_id = seal
+        .startup_mapping
+        .expect("checked non-empty StartupData mapping");
+    let startup = mappings
+        .iter()
+        .flatten()
+        .find(|record| record.id == startup_id)
+        .ok_or(KernelStatus::InvalidDescriptor)?;
+    let startup_end = (seal.startup_data_offset as u64)
+        .checked_add(seal.startup_data_bytes as u64)
+        .ok_or(KernelStatus::InvalidDescriptor)?;
+    if startup.generation != seal.layout_generation
+        || !startup.read
+        || startup.write
+        || startup.execute
+        || !startup.content_sealed
+        || !matches!(
+            startup.initial_population,
+            InitialMappingPopulation::FullyMapped
+        )
+        || seal.startup_data_offset as u64 >= startup.size
+        || startup_end > startup.size
+    {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+    if let Some(env_id) = seal.env_mapping {
+        let env = mappings
+            .iter()
+            .flatten()
+            .find(|record| record.id == env_id)
+            .ok_or(KernelStatus::InvalidDescriptor)?;
+        if env.id == startup.id
+            || env.generation != seal.layout_generation
+            || !env.read
+            || env.write
+            || env.execute
+            || !env.content_sealed
+            || !matches!(
+                env.initial_population,
+                InitialMappingPopulation::FullyMapped
+            )
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ValidatedInitialExecution {
+    entry_va: u64,
+    initial_sp: u64,
+    tls_tp: Option<u64>,
+    startup_data_va: u64,
+    startup_data_bytes: u32,
+    startup_abi_revision: u16,
+}
+
 /// StartCommit 的 seal/mapping/pager generation 重查与布局五查（wire §4.3）：
 /// entry 位于获准 RX executable MappingRecord、SP 位于 exact RW+NX stack
 /// InitialCommittedRange 且对齐、reserved-but-uncommitted/guard 未映射、code
@@ -8915,7 +9017,7 @@ impl<
         space_slot: usize,
         plan: &InitialThreadPlan,
         launch: LaunchOperationId,
-    ) -> Result<(u64, u64, Option<u64>), KernelStatus> {
+    ) -> Result<ValidatedInitialExecution, KernelStatus> {
         // DraftBound 的 layout 与真实页表根（调用方已校验 owner == process；
         // 此处任何不一致 = StalePermit，进入 terminal abort）。
         let (layout, root) = match self.address_spaces[space_slot] {
@@ -8934,7 +9036,7 @@ impl<
         root: vm::TableRef,
         plan: &InitialThreadPlan,
         launch: LaunchOperationId,
-    ) -> Result<(u64, u64, Option<u64>), KernelStatus> {
+    ) -> Result<ValidatedInitialExecution, KernelStatus> {
         // seal 重查：permit 快照必须与 bound AddressSpace 完全一致。
         if layout.seal.launch_operation != launch
             || layout.seal.generation != plan.layout_seal_generation
@@ -8943,6 +9045,7 @@ impl<
         {
             return Err(KernelStatus::StalePermit);
         }
+        validate_initial_startup_mappings(&layout.mappings, &layout.seal)?;
         // mapping generation 重查。
         if !layout_belongs_to_generation(&layout, plan.entry.raw())
             || !layout_belongs_to_generation(&layout, plan.stack.raw())
@@ -8958,14 +9061,14 @@ impl<
         verify_layout_pte_consistency(&self.vm, root, &layout.mappings)?;
         // 整个 AddressSpace 无 W+X，且任何可执行 member（包括 /deps）均已 seal。
         if layout.mappings.iter().flatten().any(|record| {
-            (record.write && record.execute) || (record.execute && !record.code_sealed)
+            (record.write && record.execute) || (record.execute && !record.content_sealed)
         }) {
             return Err(KernelStatus::OperationDenied);
         }
         // entry 位于获准 RX executable MappingRecord 且 code 已 seal。
         let entry =
             layout_record(&layout, plan.entry.raw()).ok_or(KernelStatus::OperationDenied)?;
-        if !entry.read || !entry.execute || !entry.code_sealed {
+        if !entry.read || !entry.execute || !entry.content_sealed {
             return Err(KernelStatus::OperationDenied);
         }
         let Some(entry_va) = entry.base.checked_add(plan.entry_offset) else {
@@ -9070,7 +9173,50 @@ impl<
         }
         // 4) 整个 AddressSpace 无 W+X（真实 leaf 遍历，含 huge leaf 存在即拒绝）。
         self.check_no_wx_anywhere(root)?;
-        Ok((entry_va, sp, tls_tp))
+        let startup = layout_record(
+            &layout,
+            layout
+                .seal
+                .startup_mapping
+                .expect("startup validation fixed mapping")
+                .raw(),
+        )
+        .expect("startup validation fixed record");
+        self.check_pages(
+            root,
+            startup.base,
+            startup.size,
+            vm::PagePerms {
+                read: true,
+                write: false,
+                execute: false,
+            },
+        )?;
+        if let Some(env) = layout.seal.env_mapping {
+            let env = layout_record(&layout, env.raw()).expect("env validation fixed record");
+            self.check_pages(
+                root,
+                env.base,
+                env.size,
+                vm::PagePerms {
+                    read: true,
+                    write: false,
+                    execute: false,
+                },
+            )?;
+        }
+        let startup_data_va = startup
+            .base
+            .checked_add(layout.seal.startup_data_offset as u64)
+            .ok_or(KernelStatus::OperationDenied)?;
+        Ok(ValidatedInitialExecution {
+            entry_va,
+            initial_sp: sp,
+            tls_tp,
+            startup_data_va,
+            startup_data_bytes: layout.seal.startup_data_bytes,
+            startup_abi_revision: layout.seal.startup_abi_revision,
+        })
     }
 
     /// PTE 实查辅助：区间 [base, base+size) 内每个 4KiB 页必须恰好匹配目标权限。
@@ -9665,7 +9811,7 @@ pub(crate) mod testutil {
             read: true,
             write: false,
             execute: true,
-            code_sealed: true,
+            content_sealed: true,
             base: code.start(),
             size: code.size(),
             initial_population: InitialMappingPopulation::FullyMapped,
@@ -9685,7 +9831,7 @@ pub(crate) mod testutil {
             read: true,
             write: true,
             execute: false,
-            code_sealed: false,
+            content_sealed: false,
             base: stack.start(),
             size: stack.size(),
             initial_population: InitialMappingPopulation::DownwardStack {
@@ -9707,7 +9853,7 @@ pub(crate) mod testutil {
             read: true,
             write: true,
             execute: false,
-            code_sealed: false,
+            content_sealed: false,
             base: tls.start(),
             size: tls.size(),
             initial_population: InitialMappingPopulation::FullyMapped,
@@ -9720,14 +9866,14 @@ pub(crate) mod testutil {
             generation: 1,
             binding: fixture_mapping_binding(
                 400,
-                MappingObjectKind::Anonymous,
-                PageShareMode::Private,
+                MappingObjectKind::SealedPackage,
+                PageShareMode::ReadBorrowed,
             ),
             charge_owner: fixture_charge_owner(),
             read: true,
-            write: true,
+            write: false,
             execute: false,
-            code_sealed: false,
+            content_sealed: true,
             base: startup.start(),
             size: startup.size(),
             initial_population: InitialMappingPopulation::FullyMapped,
@@ -9740,14 +9886,14 @@ pub(crate) mod testutil {
             generation: 1,
             binding: fixture_mapping_binding(
                 401,
-                MappingObjectKind::Anonymous,
-                PageShareMode::Private,
+                MappingObjectKind::SealedPackage,
+                PageShareMode::ReadBorrowed,
             ),
             charge_owner: fixture_charge_owner(),
             read: true,
             write: false,
             execute: false,
-            code_sealed: false,
+            content_sealed: true,
             base: env.start(),
             size: env.size(),
             initial_population: InitialMappingPopulation::FullyMapped,
@@ -9761,7 +9907,10 @@ pub(crate) mod testutil {
             assembly_revision: assembly,
             mapping_set_digest: layout_mapping_digest(&mappings),
             pager: InitialPagerMode::ServicePager(fixture_pager_binding()),
+            startup_abi_revision: STARTUP_ABI_REVISION,
             startup_mapping: Some(MappingId::new(400).unwrap()),
+            startup_data_offset: 0,
+            startup_data_bytes: 128,
             env_mapping: Some(MappingId::new(401).unwrap()),
             layout_generation: 1,
             // 确定性 fixture：熵质量显式记录为 0（Degraded，D115），不伪造
@@ -12855,7 +13004,7 @@ mod tests {
             |mappings| {
                 if let Some(entry) = &mut mappings[0] {
                     entry.execute = false;
-                    entry.code_sealed = false;
+                    entry.content_sealed = false;
                 }
             },
         );
@@ -12929,7 +13078,7 @@ mod tests {
                     read: true,
                     write: false,
                     execute: false,
-                    code_sealed: false,
+                    content_sealed: false,
                     base: stack.base - stack.guard_low_size,
                     size: 0x1000,
                     initial_population: InitialMappingPopulation::FullyMapped,
@@ -13189,7 +13338,7 @@ mod tests {
             read: true,
             write: false,
             execute: false,
-            code_sealed: false,
+            content_sealed: false,
             base: 0x7000_0000,
             size: 0x1000,
             initial_population: InitialMappingPopulation::FullyMapped,
@@ -13240,7 +13389,7 @@ mod tests {
             read: true,
             write: false,
             execute: false,
-            code_sealed: false,
+            content_sealed: false,
             base: 0x6000_0000,
             size: 0x1000,
             initial_population: InitialMappingPopulation::FullyMapped,
@@ -13530,7 +13679,7 @@ mod tests {
             read: true,
             write: false,
             execute: true,
-            code_sealed: true,
+            content_sealed: true,
             base: 0x4000_0000,
             size: 0x2000,
             initial_population: InitialMappingPopulation::FullyMapped,
@@ -13613,7 +13762,7 @@ mod tests {
             read: true,
             write: false,
             execute: false,
-            code_sealed: false,
+            content_sealed: false,
             base: 0x4200_0000,
             size: 0x1000,
             initial_population: InitialMappingPopulation::FullyMapped,
@@ -13660,7 +13809,7 @@ mod tests {
             read: true,
             write: true,
             execute: false,
-            code_sealed: false,
+            content_sealed: false,
             base: 0x5000_0000,
             size: 0x4000,
             initial_population: InitialMappingPopulation::DownwardStack {
@@ -13684,7 +13833,7 @@ mod tests {
             read: true,
             write: false,
             execute: false,
-            code_sealed: false,
+            content_sealed: false,
             base: 0x4fff_e000,
             size: 0x1000,
             initial_population: InitialMappingPopulation::FullyMapped,
@@ -13709,7 +13858,7 @@ mod tests {
             read: true,
             write: false,
             execute: false,
-            code_sealed: false,
+            content_sealed: false,
             base: 0x5000_4000,
             size: 0x1000,
             initial_population: InitialMappingPopulation::FullyMapped,
@@ -13734,7 +13883,7 @@ mod tests {
             read: true,
             write: false,
             execute: false,
-            code_sealed: false,
+            content_sealed: false,
             base: 0x5000_2000,
             size: 0x2000,
             initial_population: InitialMappingPopulation::FullyMapped,
@@ -13760,7 +13909,7 @@ mod tests {
             read: true,
             write: false,
             execute: false,
-            code_sealed: false,
+            content_sealed: false,
             base: 0x5000_5000,
             size: 0x1000,
             initial_population: InitialMappingPopulation::FullyMapped,
@@ -13785,7 +13934,7 @@ mod tests {
             read: true,
             write: false,
             execute: false,
-            code_sealed: false,
+            content_sealed: false,
             base: 0x6000_0000,
             size: 0x1000,
             initial_population: InitialMappingPopulation::FullyMapped,
@@ -13809,7 +13958,7 @@ mod tests {
             read: true,
             write: false,
             execute: false,
-            code_sealed: false,
+            content_sealed: false,
             base: upper_base,
             size: 0x1000,
             initial_population: InitialMappingPopulation::FullyMapped,
@@ -15642,12 +15791,12 @@ mod tests {
                 AddressSpaceSlot::DraftBound { root, layout, .. } => (root, layout),
                 _ => unreachable!("located slot must be DraftBound"),
             };
-            // 以 fixture 记录定位 entry/stack（code_sealed = entry；guard != 0 = stack）。
+            // 以 fixture 记录定位 entry/stack（content_sealed = entry；guard != 0 = stack）。
             let entry = layout
                 .mappings
                 .iter()
                 .flatten()
-                .find(|r| r.code_sealed)
+                .find(|r| r.content_sealed)
                 .expect("fixture must carry a sealed code record");
             let stack = layout
                 .mappings
@@ -15868,7 +16017,11 @@ mod tests {
         assert_ne!(publication.address_space_satp, 0);
         let thread = auth.publication.last_thread_publication.unwrap();
         let tls = layout_record(&layout, testutil::FIXTURE_TLS).unwrap();
+        let startup = layout_record(&layout, 400).unwrap();
         assert_eq!(thread.tls_tp, Some(tls.base + 0x80));
+        assert_eq!(thread.startup_data_va, startup.base);
+        assert_eq!(thread.startup_data_bytes, 128);
+        assert_eq!(thread.startup_abi_revision, STARTUP_ABI_REVISION);
         assert_eq!(thread.entry_va & 1, 0);
         assert_eq!(thread.initial_sp & 0xf, 0);
         assert_ne!(thread.entry_va % vm::PAGE_SIZE, 0);
@@ -15921,6 +16074,30 @@ mod tests {
         // trusted service 也不能让 StartFact 记录一个与 PTE/layout 不符的值。
         let mut bad = layout;
         bad.seal.mapping_set_digest[0] ^= 1;
+        assert_eq!(
+            auth.address_space_seal(space, bad.seal),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        let mut bad = layout;
+        bad.seal.startup_abi_revision += 1;
+        assert_eq!(
+            auth.address_space_seal(space, bad.seal),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        let mut bad = layout;
+        bad.seal.startup_mapping = None;
+        assert_eq!(
+            auth.address_space_seal(space, bad.seal),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        let mut bad = layout;
+        bad.seal.startup_data_offset = vm::PAGE_SIZE as u32;
+        assert_eq!(
+            auth.address_space_seal(space, bad.seal),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        let mut bad = layout;
+        bad.seal.startup_data_bytes = STARTUP_DATA_HEADER_BYTES as u32 - 1;
         assert_eq!(
             auth.address_space_seal(space, bad.seal),
             Err(KernelStatus::InvalidDescriptor)

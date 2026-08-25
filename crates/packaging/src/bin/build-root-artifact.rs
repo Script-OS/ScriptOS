@@ -5,6 +5,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use packaging::root_elf::{build_root_elf_artifact, RootElfBuildError, RootElfBuildPolicy};
+use shared::startup_abi::EntryContractId;
 
 fn main() {
     if let Err(error) = run() {
@@ -26,6 +27,7 @@ fn run() -> Result<(), String> {
             root_image_bytes_object: arguments.root_image_object,
             stack_bytes: arguments.stack_bytes,
             package_revision_digest: arguments.package_revision_digest,
+            entry_contract: arguments.entry_contract,
         },
     )
     .map_err(format_build_error)?;
@@ -51,6 +53,7 @@ struct Arguments {
     root_image_object: u32,
     stack_bytes: u64,
     package_revision_digest: [u8; 32],
+    entry_contract: EntryContractId,
 }
 
 fn parse_arguments(mut arguments: impl Iterator<Item = OsString>) -> Result<Arguments, String> {
@@ -60,6 +63,7 @@ fn parse_arguments(mut arguments: impl Iterator<Item = OsString>) -> Result<Argu
     let mut root_image_object = None;
     let mut stack_bytes = None;
     let mut package_revision_digest = None;
+    let mut entry_contract = None;
     while let Some(flag) = arguments.next() {
         let value = arguments
             .next()
@@ -83,6 +87,11 @@ fn parse_arguments(mut arguments: impl Iterator<Item = OsString>) -> Result<Argu
                 parse_digest(&value)?,
                 "--package-revision-digest",
             )?,
+            Some("--entry-contract-id") => set_once(
+                &mut entry_contract,
+                parse_entry_contract(&value)?,
+                "--entry-contract-id",
+            )?,
             _ => return Err(format!("unknown argument {}", flag.to_string_lossy())),
         }
     }
@@ -94,6 +103,7 @@ fn parse_arguments(mut arguments: impl Iterator<Item = OsString>) -> Result<Argu
         stack_bytes: stack_bytes.ok_or("missing --stack-bytes")?,
         package_revision_digest: package_revision_digest
             .ok_or("missing --package-revision-digest")?,
+        entry_contract: entry_contract.ok_or("missing --entry-contract-id")?,
     })
 }
 
@@ -129,7 +139,8 @@ fn parse_digest(value: &OsStr) -> Result<[u8; 32], String> {
     }
     let mut digest = [0u8; 32];
     for (index, pair) in text.as_bytes().chunks_exact(2).enumerate() {
-        digest[index] = (hex_nibble(pair[0])? << 4) | hex_nibble(pair[1])?;
+        digest[index] = (hex_nibble(pair[0], "package revision digest")? << 4)
+            | hex_nibble(pair[1], "package revision digest")?;
     }
     if digest == [0; 32] {
         return Err("package revision digest must be nonzero".into());
@@ -137,12 +148,25 @@ fn parse_digest(value: &OsStr) -> Result<[u8; 32], String> {
     Ok(digest)
 }
 
-fn hex_nibble(byte: u8) -> Result<u8, String> {
+fn parse_entry_contract(value: &OsStr) -> Result<EntryContractId, String> {
+    let text = value.to_str().ok_or("entry contract id is not UTF-8")?;
+    if text.len() != 32 {
+        return Err("entry contract id must be exactly 32 hexadecimal characters".into());
+    }
+    let mut bytes = [0u8; 16];
+    for (index, pair) in text.as_bytes().chunks_exact(2).enumerate() {
+        bytes[index] = (hex_nibble(pair[0], "entry contract id")? << 4)
+            | hex_nibble(pair[1], "entry contract id")?;
+    }
+    EntryContractId::new(bytes).ok_or("entry contract id must be nonzero".into())
+}
+
+fn hex_nibble(byte: u8, name: &str) -> Result<u8, String> {
     match byte {
         b'0'..=b'9' => Ok(byte - b'0'),
         b'a'..=b'f' => Ok(byte - b'a' + 10),
         b'A'..=b'F' => Ok(byte - b'A' + 10),
-        _ => Err("package revision digest must be hexadecimal".into()),
+        _ => Err(format!("{name} must be hexadecimal")),
     }
 }
 
@@ -182,6 +206,8 @@ mod tests {
             "65536",
             "--package-revision-digest",
             "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "--entry-contract-id",
+            "00112233445566778899aabbccddeeff",
         ]
         .into_iter()
         .map(OsString::from)
@@ -196,6 +222,13 @@ mod tests {
         assert_eq!(
             arguments.package_revision_digest[0..4],
             [0x01, 0x23, 0x45, 0x67]
+        );
+        assert_eq!(
+            arguments.entry_contract.bytes(),
+            [
+                0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd,
+                0xee, 0xff,
+            ]
         );
     }
 
@@ -215,5 +248,14 @@ mod tests {
         ] {
             assert!(parse_digest(OsStr::new(digest)).is_err());
         }
+
+        assert_eq!(
+            parse_entry_contract(OsStr::new("00112233445566778899aabbccddeefg")).unwrap_err(),
+            "entry contract id must be hexadecimal"
+        );
+        assert_eq!(
+            parse_entry_contract(OsStr::new("00000000000000000000000000000000")).unwrap_err(),
+            "entry contract id must be nonzero"
+        );
     }
 }

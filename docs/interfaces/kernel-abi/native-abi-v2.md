@@ -9,8 +9,9 @@
 `crates/shared/src/kernel_abi.rs` 是 Rust 侧可执行定义。三者冲突时必须停止实现并
 同时修正，不能让汇编、Rust wrapper 和内核各自保留一份“差不多相同”的常量。
 
-当前状态：**kernel call/通用 descriptor 与 D113 启动 schema 已固定，runtime 尚未激活**；
-EnvBlock 等 EntryContract 字节布局仍须在对应任务激活前由生成源补齐。现有内核仍
+当前状态：**kernel call/通用 descriptor、D113 启动 schema、EntryContract v1 与
+StartupData v1 已固定，runtime 尚未激活**；EnvBlock 内部字节布局仍由 ENV-1 固定，
+但 StartupData 对 EnvBlock 的引用字段已经是本 ABI 的一部分。现有内核仍
 执行历史 0–12 POC syscall；formal 0/1/2 dispatcher、typed LaunchAuthority/
 StartPermit 与 D90 route 已编译接线，但 D114/C3 尚未提供可启动的完整 Native
 进程输入。generic KernelPermit/GrantSnapshot 已从目标机制删除。P1 构建期间允许
@@ -441,7 +442,7 @@ per record:
   charge_subject_root_role     u64 LE   # User 必须 0；BootRoot 为 nonzero RootRoleId
   charge_workspace_id          u64 LE
   charge_package_instance_id   u64 LE
-  read/write/execute/sealed    4 * u8
+  read/write/execute/content_sealed 4 * u8
   base                         u64 LE
   size                         u64 LE
   population_kind              u8       # FullyMapped=0, DownwardStack=1
@@ -456,6 +457,11 @@ MemoryObject/page range、kind/share、security scope、workspace 与 `ChargeOwn
 MappingRecord 授权字段时必须推进此 domain 版本；不得在 v5 下静默改变字节解释。
 计费授权本身仍由 MM/HiveBase typed charge plan 决定，digest 只固定最终选择，不赋予
 assembler 任意选择别人额度的权限。
+
+`content_sealed` 表示 `SealedPackage` 的内容在 publication 前已经固定，不是“仅代码页”的
+特例。任何 executable mapping 都必须 content-sealed；StartupData/EnvBlock 等 RO+NX sealed
+mapping 同样必须为 true。该字段原实现名 `code_sealed` 已直接删除，不保留 alias；canonical
+digest 中对应的单字节位置和值未改变。
 
 内核机械核对 entry/stack/TLS 引用属于该 AddressSpace 当前 mapping generation，
 authority scope/ABI/execution class 没有扩张，并预留 Process、Thread、结果 handle、
@@ -527,7 +533,7 @@ registry/transfer/import digest 等权威字段。
 **StartFact 的 InitialLayoutSealDigest canonical 字节格式**（当前实现阶段）：
 
 ```text
-domain                         "ScriptOS InitialLayoutSeal v2\0"
+domain                         "ScriptOS InitialLayoutSeal v3\0"
 seal_generation                u64 LE
 launch_operation_id            u64 LE
 assembly_revision_id           u64 LE
@@ -548,15 +554,20 @@ if ServicePager:
   pager_epoch                    u32 LE
   fault_budget_per_thread        u32 LE
   fault_budget_per_address_space u32 LE
-startup_mapping_id             u64 LE  # None = 0
+startup_abi_revision           u16 LE  # exact Startup ABI revision
+startup_mapping_id             u64 LE  # v3 必须 nonzero
+startup_data_offset            u32 LE
+startup_data_bytes             u32 LE  # 128..=65536，完整位于 startup mapping
 env_mapping_id                 u64 LE  # None = 0
 layout_generation              u32 LE
 entropy_quality                u32 LE
 ```
 
-它与 `MappingSetDigest` 分层，后者只提交按 MappingId 升序编码的 records。C3 增加
-NativeLoadPlanDigest 时必须推进 InitialLayoutSeal digest 的 domain 版本；项目不保留把
-新增字段误读为 v2 的兼容路径。BootWired 分支不编码任何伪 Pager Endpoint/Process。
+它与 `MappingSetDigest` 分层，后者只提交按 MappingId 升序编码的 records。v3 直接取代
+从未激活的 v2，不保留 decoder；StartupData mapping 必须是同代、RO+NX、content-sealed、
+`FullyMapped`，可选 EnvBlock mapping 必须满足相同属性且与 StartupData mapping 不同。
+未来增加 NativeLoadPlanDigest 时必须再次推进 domain 版本；BootWired 分支不编码任何伪
+Pager Endpoint/Process。
 
 **StartFact 的 InitialGrantDigest canonical 字节格式**（D113，审计 only——不成为
 handle、不做运行时授权判断）：`InitialGrantDigest` = domain-separated
@@ -604,13 +615,72 @@ object release hook 必须进入 lifecycle gate，不能静默丢弃。
 result attachment 必须以 `OperationDenied` 拒绝 StartPermit；仅 lifecycle-owned
 InitialHandle transaction 可以执行终态前的线性 Move。
 
-**StartupData/EnvBlock（EntryContract ABI，不是内核授权）**：argv 仍使用有界、
-length-coded 的只读 StartupData；workspace env 不由 caller/assembler 拼成字符串表。
-assembler 提交 exact EnvViewHandle，Workspace Environment Service 生成 canonical、
-immutable EnvBlock，SYSTEM MM 映射进 Startup Arena并由 InitialLayoutSeal 绑定
-`EnvRevision + ViewDigest + MappingId`。libOS 的 `getenv()` 直接读该 mapping；env、
-argv、显示字段都不能提供 capability、身份、cwd、namespace、stdio 或 secret。
-EnvBlock 的最终字节布局与上限必须在 ENV-1/NATIVE-1 共同激活前由同一生成源固定。
+### 4.4 EntryContract v1 与 StartupData v1
+
+首次 VU entry 使用唯一寄存器契约；它不是普通函数调用，也没有旧 CRT 分支：
+
+| register | 初值 |
+|---|---|
+| `sepc` | 已验证 EntryMapping + EntryOffset |
+| `sp` | 已 seal、16-byte aligned 的 InitialSp |
+| `tp` | TLS thread pointer；无 TLS 为 0 |
+| `a0` | StartupData 起始 VA |
+| `a1` | StartupData exact canonical byte length |
+| `a2` | low 32 = Startup ABI revision 1；high 32 = 0 |
+| `a3..a7`、`ra`、其余 GPR | 0 |
+
+`_start` 必须使用 PC-relative 序列自行建立 `gp`，系统不注入 linker global pointer。
+StartupData 在首次 entry 前必须完整 resident、RO+NX、content-sealed，并由
+InitialLayoutSeal v3 绑定 exact mapping/range/revision；EnvBlock 是另一块 RO+NX sealed
+mapping。任何保留寄存器获得语义都必须提升 Startup ABI revision，不能用旧二进制探测。
+
+StartupData v1 是 little-endian、4KiB-aligned mapping 中的 canonical byte sequence；总长度
+`128..=65536` bytes。header 后紧接 `argv_count` 个 8-byte `(offset:u32,length:u32)` record，
+随后是无间隙 argv payload 和可选 action-display payload。最多 256 个 argv，每项最多
+4096 bytes；argv 和 display 必须是无 NUL 的 UTF-8。所有 offset 相对 StartupData 起点：
+
+| offset | bytes | field | v1 rule |
+|---:|---:|---|---|
+| 0 | 8 | magic | ASCII `SOSSTRT1` |
+| 8 | 2 | revision | `1` |
+| 10 | 2 | header_bytes | `128` |
+| 12 | 4 | flags | exact-one：bit0 `NoEnvironment` 或 bit1 `EnvironmentPresent` |
+| 16 | 4 | total_bytes | 等于 `a1` 和 exact byte sequence length |
+| 20 | 4 | argv_count | `0..=256` |
+| 24 | 2 | argv_record_bytes | `8` |
+| 26 | 2 | reserved | 0 |
+| 28 | 4 | argv_records_offset | `128` |
+| 32 | 4 | argv_payload_offset | `128 + argv_count*8` |
+| 36 | 4 | argv_payload_bytes | records 指向的无间隙 payload 总长 |
+| 40 | 16 | EntryContractId | nonzero 128-bit identifier；不是 capability |
+| 56 | 8 | env_va | NoEnvironment 时 0；否则 4KiB aligned、nonzero |
+| 64 | 4 | env_bytes | NoEnvironment 时 0；否则 `1..=256KiB` |
+| 68 | 2 | env_abi_revision | NoEnvironment 时 0；否则 nonzero |
+| 70 | 2 | reserved | 0 |
+| 72 | 8 | env_revision | NoEnvironment 时 0；否则 nonzero |
+| 80 | 32 | env_view_digest | NoEnvironment 时全 0；否则 nonzero |
+| 112 | 4 | action_display_offset | 无 display 时 0；否则恰等于 argv payload end |
+| 116 | 4 | action_display_bytes | 0 或延伸到 total_bytes 的 exact UTF-8 tail |
+| 120 | 8 | reserved | 全 0 |
+
+保留位、padding、未知 flag 和 payload gap 一律拒绝。`NoEnvironment` 要求所有 env 字段为
+零；`EnvironmentPresent` 要求它们全部良构，且 semantic producer 在 seal 前核对引用与
+exact EnvBlock mapping。StartCommit 不解析任意用户地址：它只重验已经由 semantic gate、
+sealed image content 和 InitialLayoutSeal 共同固定的 mapping/range/revision/PTE 事实。
+BootServiceSet 的 semantic gate 还必须把解析后的 exact EntryContractId 交给
+BootRootPolicy 审批；“格式合法且 nonzero”不等于 machine policy 允许该 root 使用它。
+
+workspace env 不由 caller/assembler 拼成字符串表。assembler 提交 exact EnvViewHandle，
+Workspace Environment Service 生成 canonical immutable EnvBlock，SYSTEM MM 映射进 Startup
+Arena。libOS 的 `getenv()` 直接读该 mapping；EnvBlock 的内部 map encoding 由 ENV-1 的同一
+生成源固定。env、argv、EntryContractId 和显示字段都不能提供 capability、身份、cwd、
+namespace、stdio 或 secret。
+
+初始 handles 只存在于目标 Process 的唯一 HandleTable，不增加 `InitialHandleVector`。
+fresh table 的空槽 generation 从 1 开始；EntryContract 静态固定每个必需
+`(target_slot, HandleType/interface)`，因此首次成功发布后的 raw handle 可由 slot/type/generation
+机械形成。staging 失败不得推进目标 generation；猜中 raw 数值不产生 object reference，后续
+close/reuse 仍按正常 generation 规则。任何初始 handle 只在同一 StartCommit 线性化点可见。
 
 ## 5. `wait_control`
 

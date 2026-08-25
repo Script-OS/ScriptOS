@@ -1883,6 +1883,9 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
                 .blueprint
                 .root(root_index)
                 .ok_or(BootMaterializerError::WrongRoot)?;
+            let startup = self
+                .record(root_index as u32, root.startup_mapping_index)
+                .ok_or(BootMaterializerError::InvalidLayout)?;
             let address_space = self.root_address_space(root_index as u32)?;
             let space = ObjectRef::new(
                 HandleType::AddressSpace,
@@ -1901,7 +1904,10 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
                     generation: self.generation,
                     role: root.role,
                 },
-                startup_mapping: None,
+                startup_abi_revision: root.startup_abi_revision,
+                startup_mapping: Some(startup.mapping),
+                startup_data_offset: root.startup_data_offset,
+                startup_data_bytes: root.startup_data_bytes,
                 env_mapping: None,
                 layout_generation: self.root_layout_generations[root_index]
                     .ok_or(BootMaterializerError::InvalidLayout)?,
@@ -5416,7 +5422,7 @@ fn mapping_record_from_object(object: BootMemoryObjectRecord) -> MappingRecord {
         read: object.read,
         write: object.write,
         execute: object.execute,
-        code_sealed: object.kind == MappingObjectKind::SealedPackage,
+        content_sealed: object.kind == MappingObjectKind::SealedPackage,
         base: object.base,
         size: object.size,
         initial_population: InitialMappingPopulation::FullyMapped,
@@ -5671,7 +5677,7 @@ fn hash_mapping_record(hasher: &mut blake3::Hasher, record: MappingRecord) {
         record.read as u8,
         record.write as u8,
         record.execute as u8,
-        record.code_sealed as u8,
+        record.content_sealed as u8,
     ]);
     hasher.update(&record.base.to_le_bytes());
     hasher.update(&record.size.to_le_bytes());

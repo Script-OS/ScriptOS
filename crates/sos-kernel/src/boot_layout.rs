@@ -636,11 +636,46 @@ mod tests {
             ROOT_IMAGE_PLAN_VERSION, ROOT_LOADER_POLICY_REVISION, ROOT_STARTUP_ABI_REVISION,
         },
         kernel_abi::{ExecutionClass, TrapAbiClass, KERNEL_ABI_REVISION},
+        startup_abi::{
+            EntryContractId, STARTUP_ARG_RECORD_BYTES, STARTUP_DATA_FLAG_NO_ENVIRONMENT,
+            STARTUP_DATA_HEADER_BYTES, STARTUP_DATA_MAGIC,
+        },
     };
 
     const BUNDLE_DIGEST: [u8; 32] = [0x51; 32];
     const PACKAGE_DIGEST: [u8; 32] = [0x61; 32];
-    const IMAGE_BYTES: [u8; 0x3000] = [0xa5; 0x3000];
+    const IMAGE_BYTES: [u8; 0x4000] = image_bytes();
+
+    const fn image_bytes() -> [u8; 0x4000] {
+        let mut bytes = [0xa5; 0x4000];
+        let startup = 0x3000;
+        let mut index = startup;
+        while index < 0x4000 {
+            bytes[index] = 0;
+            index += 1;
+        }
+        bytes[startup] = STARTUP_DATA_MAGIC[0];
+        bytes[startup + 1] = STARTUP_DATA_MAGIC[1];
+        bytes[startup + 2] = STARTUP_DATA_MAGIC[2];
+        bytes[startup + 3] = STARTUP_DATA_MAGIC[3];
+        bytes[startup + 4] = STARTUP_DATA_MAGIC[4];
+        bytes[startup + 5] = STARTUP_DATA_MAGIC[5];
+        bytes[startup + 6] = STARTUP_DATA_MAGIC[6];
+        bytes[startup + 7] = STARTUP_DATA_MAGIC[7];
+        bytes[startup + 8] = ROOT_STARTUP_ABI_REVISION as u8;
+        bytes[startup + 10] = STARTUP_DATA_HEADER_BYTES as u8;
+        bytes[startup + 12] = STARTUP_DATA_FLAG_NO_ENVIRONMENT as u8;
+        bytes[startup + 16] = STARTUP_DATA_HEADER_BYTES as u8;
+        bytes[startup + 24] = STARTUP_ARG_RECORD_BYTES as u8;
+        bytes[startup + 28] = STARTUP_DATA_HEADER_BYTES as u8;
+        bytes[startup + 32] = STARTUP_DATA_HEADER_BYTES as u8;
+        index = startup + 40;
+        while index < startup + 56 {
+            bytes[index] = 0xC3;
+            index += 1;
+        }
+        bytes
+    }
 
     struct ApprovedEntropy;
 
@@ -712,7 +747,7 @@ mod tests {
 
         let code = plan.mapping(0).unwrap();
         let data = plan.mapping(1).unwrap();
-        let stack = plan.mapping(2).unwrap();
+        let stack = plan.mapping(3).unwrap();
         assert_eq!(code.mapping_index(), 0);
         assert_eq!(code.base() % (2 * 1024 * 1024), 0);
         assert_eq!(data.base() - code.base(), 0x2000);
@@ -908,10 +943,15 @@ mod tests {
             initial_handle_plan_digest: [0x13; 32],
             root_image_bytes_digest: object_digest(BootObjectKind::RootImageBytes, &IMAGE_BYTES),
             package_revision_digest: PACKAGE_DIGEST,
+            entry_contract: EntryContractId::new([0xC3; 16]).unwrap(),
             launch_timeout_ticks: 100,
-            mapping_count: 3,
+            mapping_count: 4,
+            startup_abi_revision: ROOT_STARTUP_ABI_REVISION,
+            startup_mapping_index: 2,
+            startup_data_offset: 0,
+            startup_data_bytes: STARTUP_DATA_HEADER_BYTES as u32,
             initial_handle_count: 0,
-            immutable_image_pages: 2,
+            immutable_image_pages: 3,
             private_image_pages: 1,
             zeroed_private_pages: 4,
         }
@@ -939,8 +979,8 @@ mod tests {
         }
     }
 
-    fn image_plan_bytes() -> [u8; ROOT_IMAGE_PLAN_HEADER_BYTES + 3 * ROOT_IMAGE_MAPPING_BYTES] {
-        let mut bytes = [0u8; ROOT_IMAGE_PLAN_HEADER_BYTES + 3 * ROOT_IMAGE_MAPPING_BYTES];
+    fn image_plan_bytes() -> [u8; ROOT_IMAGE_PLAN_HEADER_BYTES + 4 * ROOT_IMAGE_MAPPING_BYTES] {
+        let mut bytes = [0u8; ROOT_IMAGE_PLAN_HEADER_BYTES + 4 * ROOT_IMAGE_MAPPING_BYTES];
         bytes[..8].copy_from_slice(&ROOT_IMAGE_PLAN_MAGIC);
         put_u16(&mut bytes, 8, ROOT_IMAGE_PLAN_VERSION);
         put_u16(&mut bytes, 10, ROOT_IMAGE_PLAN_HEADER_BYTES as u16);
@@ -951,16 +991,19 @@ mod tests {
         put_u16(&mut bytes, 24, TrapAbiClass::ScriptOsNative as u16);
         put_u16(&mut bytes, 26, ROOT_STARTUP_ABI_REVISION);
         put_u32(&mut bytes, 28, ROOT_LOADER_POLICY_REVISION);
-        put_u32(&mut bytes, 32, 3);
+        put_u32(&mut bytes, 32, 4);
         put_u32(&mut bytes, 36, 0);
         put_u32(&mut bytes, 40, 0);
-        put_u32(&mut bytes, 44, 2);
+        put_u32(&mut bytes, 44, 3);
         put_u32(&mut bytes, 48, 1);
-        put_u32(&mut bytes, 52, 2);
+        put_u32(&mut bytes, 52, 3);
         put_u64(&mut bytes, 56, 0x100);
         put_u64(&mut bytes, 64, 0x3ff0);
         put_u64(&mut bytes, 72, 0x100);
         bytes[80..112].copy_from_slice(&PACKAGE_DIGEST);
+        put_u32(&mut bytes, 112, 2);
+        put_u32(&mut bytes, 116, NO_MAPPING_INDEX);
+        put_u32(&mut bytes, 124, STARTUP_DATA_HEADER_BYTES as u32);
 
         put_mapping(
             &mut bytes,
@@ -993,9 +1036,23 @@ mod tests {
         put_mapping(
             &mut bytes,
             2,
+            RootImageMappingKind::SealedImage,
+            0b001,
+            1,
+            0,
+            PAGE_SIZE,
+            PAGE_SIZE,
+            0x3000,
+            PAGE_SIZE,
+            0,
+            0,
+        );
+        put_mapping(
+            &mut bytes,
+            3,
             RootImageMappingKind::Stack,
             0b011,
-            1,
+            2,
             PAGE_SIZE,
             0x4000,
             PAGE_SIZE,

@@ -189,6 +189,30 @@ Process 槽之后，按 canonical root 顺序从 1 开始做 generation-local �
 PackageInstance 高水位移交给 runtime assembler。普通 workspace 在自己的 subject/workspace
 域中独立分配；任何只保存裸 `PackageInstanceId` 的授权接口都属于不完整身份。
 
+Boot root 的 `root_input_digest` 当前使用 `ScriptOS BootRootInput v3\0`，除四类 signed object、
+package、StartAfter 和 deadline 外还显式绑定 machine-policy-approved EntryContractId。
+RootImageBytesDigest 本已间接覆盖 StartupData bytes；显式字段用于 source lease 释放后的审计和
+启动 profile 核对，不产生第二份 authority。
+
+canonical BLAKE3-256 输入不编码 host struct padding：
+
+```text
+domain                         "ScriptOS BootRootInput v3\0"
+root_index                     u32 LE
+root_role_id                   u64 LE
+direct_dependency_mask         u16 LE
+root_image_plan_digest         [u8; 32]
+execution_context_digest       [u8; 32]
+initial_handle_plan_digest     [u8; 32]
+root_image_bytes_digest        [u8; 32]
+package_revision_digest        [u8; 32]
+entry_contract_id              [u8; 16]
+launch_timeout_ticks           u64 LE
+```
+
+mapping/page/handle actual counts 由后续 materialization receipt 绑定，不重复塞入 root input；
+它们不能从这个审计 digest 反推出资源授权。
+
 assembler 的控制面与 AddressSpace 内部状态分别推进：
 
 ```text
@@ -226,7 +250,8 @@ InitialLayoutSeal
 ├── InitialPagerMode
 │   ├── BootWired(BootGenerationId, RootRoleId)
 │   └── ServicePager(PagerBinding + PagerEpoch)
-├── StartupData/EnvBlock MappingId
+├── Startup ABI revision + StartupData MappingId/range
+├── optional EnvBlock MappingId
 ├── LayoutRandomizationGeneration + EntropyQuality
 └── SealGeneration
 
@@ -272,11 +297,13 @@ SecurityScope、WorkspaceId 与
 `MappingSetDigest` 不是 `InitialLayoutSealDigest` 的别名。后者再以独立域绑定 seal
 generation、LaunchOperation、AssemblyRevision、MappingSetDigest、exact InitialPagerMode
 （`BootWired` 的 generation/role，或 `ServicePager` 的
-AddressSpace/Endpoint/PagerProcess/PagerEpoch/budget）、StartupData/Env MappingId、
+AddressSpace/Endpoint/PagerProcess/PagerEpoch/budget）、Startup ABI revision、StartupData
+MappingId/offset/bytes、可选 Env MappingId、
 layout generation 和 entropy quality，并由 StartPermit/StartFact 保存。这样只更换 pager
 或 env mapping 也会改变启动审计身份。当前实现的域为
-`ScriptOS InitialLayoutSeal v2\0`；它已显式编码 InitialPagerMode，MappingSet v5 已编码
-typed ChargeOwner。C3 把 NativeLoadPlanDigest 接入 seal 时必须再次推进域版本；不得静默改变 v2 字节解释，
+`ScriptOS InitialLayoutSeal v3\0`；它已显式编码 InitialPagerMode 与 StartupData range，
+MappingSet v5 已编码 typed ChargeOwner。未激活的 v2 不保留 decoder。后续把
+NativeLoadPlanDigest 接入 seal 时必须再次推进域版本；不得静默改变 v3 字节解释，
 也不得让 `BootWired` 伪造一个 Endpoint/Process handle 来满足旧布局。
 
 StartCommit 对 stack 做三重机械重查：InitialSp 位于 exact
@@ -343,7 +370,8 @@ Process/Thread/handle slots、ready-queue 节点、StartFact 槽和 lifecycle at
    `InitialCommittedRange` 且满足 ABI 对齐，reserved-but-uncommitted 与双 guard
    未映射，所有 code page 已 seal，整个 AddressSpace 不存在 W+X；
 4. 以 `Process Prepared -> Live` 作为唯一对外线性化点，同时发布初始 handles，
-   令 Thread `New -> Ready` 并进入已经预留的调度节点；
+   令 Thread `New -> Ready` 并进入已经预留的调度节点；同一不可失败 publication
+   把 `sepc/sp/tp/a0/a1/a2` 写入 fresh TrapFrame，其余 GPR 保持零；
 5. 把 permit 置为 `Consumed`，生成绑定 ExecutionContext digest、InitialGrantDigest、
    InitialLayoutSeal digest 和提交序号的 StartFact。
 
@@ -352,6 +380,13 @@ Process/Thread/handle slots、ready-queue 节点、StartFact 槽和 lifecycle at
 授权对象。ExecutionContext 是 Process 的 immutable 内部记录，也不需要独立
 capability。重复提交同一 permit 返回缓存的 StartFact；其他 permit 命中同一
 lifecycle epoch 返回 `AlreadyCompleted/StalePermit`，不能启动第二次。
+
+首次 VU entry 的 `a0/a1/a2` 分别是 sealed StartupData VA、exact canonical bytes 和
+Startup ABI revision 1（`a2` 高 32 bit 为零）；`sp` 16-byte aligned，`tp` 无 TLS 时为零，
+`a3..a7`、`ra` 和其余 GPR 为零。`_start` 自行以 PC-relative 序列建立 `gp`。StartupData
+字节由受信 producer/boot semantic verifier 在 seal 前按共享 decoder 验证；StartCommit
+只重验同一代 RO+NX、content-sealed、FullyMapped mapping 的 exact range/revision 和真实 PTE，
+不能在生命周期线性化点重新读取可变用户内存。exact wire 与容量见 Native ABI §4.4。
 
 `Requested/Resolved/AddressSpaceBuilt` 在 StartPrepare 前失败时没有 ProcessId，由
 MM 回收未绑定 AddressSpace/stack。StartPrepare 成功后，专属于本次启动的
@@ -914,8 +949,10 @@ Boot seal 的 `MappingSetDigest` 只能由 lifecycle 对 canonical mapping set �
 的 `generation_sequence`；后续 boot-only StartPrepare 必须复用这些 exact 值。由于每个 root
 持有独立 LaunchAuthority，LaunchOperationId 的去重域是该 authority，不是跨 root 的全局数字。
 `pager` 必须是 exact `(generation, role)` 的 `BootWired`，entropy quality 来自已固定的 placement
-plan；M1 boot root 尚无独立 StartupData/Env mapping 时两字段显式为 `None`，不能用任意 image
-mapping 冒充。
+plan。每个 C3 boot root 必须有独立的 RO+NX sealed StartupData mapping/range，并以
+Startup ABI revision 1 进入 seal；headless root 使用 canonical `NoEnvironment`，所以 Env mapping
+显式为 `None`。不能用 entry/code mapping 冒充 StartupData，也不能因无 argv/env 而省略 128-byte
+header。
 
 sealed-but-unbound generation 回滚先对全部 exact seal 做只读核对，再一次撤销为相同
 MappingRecord/PTE 集的 Building 状态，并立即复用上述 live cleanup。若 mapping/PTE/resident

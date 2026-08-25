@@ -130,3 +130,22 @@ ExecutionContext、AddressSpace、首 Thread 和目标 HandleTable 都在 Draft/
 原子撤销已经 escrow/reserve 的 handles，提交后不得再偷偷补 stdin、身份或扩权。
 
 Native libOS 可以把三个标准槽在进程内部适配成 `0/1/2`，WASI adapter 可以映射到同一组 host streams；数字 fd 与 WASI resource 都只是局部 ABI，不成为内核公共命名空间。没有输入输出的 headless service 可以缺省相应槽，应用必须看到明确的 `NoStandardStream`，不能自动回落裸 UART。
+
+### StartupData v1 的固定边界
+
+StartupData v1 的 exact wire、容量和首次 entry 寄存器由
+[`native-abi-v2.md`](../../interfaces/kernel-abi/native-abi-v2.md#44-entrycontract-v1-与-startupdata-v1)
+唯一规定。这里的服务契约只拥有 EnvBlock 内容和 EnvView 生命周期，不能另造 StartupData
+变体。`a0/a1/a2` 分别发布 StartupData VA、exact bytes 和 revision；StartupData 必须是
+RO+NX、完整 resident、content-sealed 的独立 mapping range，EnvBlock 如存在则是另一块满足
+同样属性的 mapping。
+
+StartupData 对 EnvBlock 的引用字段已经固定为 `VA + bytes + EnvBlock ABI revision +
+WorkspaceEnvRevision + ViewDigest`；EnvBlock 内部 canonical key/value encoding 仍由 ENV-1
+的同一生成源固定。Environment Service 和 assembler 必须在 layout seal 前核对引用与 mapping
+一致性，StartCommit 只重验不可变布局事实，不在生命周期提交点重新解析用户内存。
+
+InitialHandleTable 是唯一初始 capability 真值，不提供平行的 `InitialHandleVector`。fresh Process
+table 的每个未用槽 generation 从 1 开始，EntryContract 固定必需 slot/type/interface；失败 staging
+回滚后目标槽 generation 不变，成功 StartCommit 才一次发布。该约束只是让 libOS 能机械形成首次
+raw handle，不把 slot 数值变成全局名字或 ambient authority。

@@ -26,6 +26,7 @@ pub mod kernel_abi;
 pub mod machine_generation;
 #[cfg(feature = "platform-resource")]
 pub mod platform_resource;
+pub mod startup_abi;
 
 /// 历史 POC syscall 编号表；只允许迁移期调用方使用。
 pub const SYSCALL_PRINT: u32 = 1;

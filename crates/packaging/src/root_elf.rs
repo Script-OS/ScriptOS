@@ -10,11 +10,13 @@ use shared::{
         ROOT_LOADER_POLICY_REVISION, ROOT_PAGE_BYTES, ROOT_STARTUP_ABI_REVISION,
     },
     kernel_abi::{TrapAbiClass, KERNEL_ABI_REVISION},
+    startup_abi::{EntryContractId, STARTUP_DATA_HEADER_BYTES},
 };
 
 use crate::{
     boot_root::{
-        encode_root_image_plan, BootRootEncodeError, RootImageMappingSpec, RootImagePlanSpec,
+        encode_no_environment_startup_data, encode_root_image_plan, BootRootEncodeError,
+        RootImageMappingSpec, RootImagePlanSpec,
     },
     elf_page_template::{build_rv64_pic_page_template, ElfPageTemplateError},
 };
@@ -24,6 +26,7 @@ pub struct RootElfBuildPolicy {
     pub root_image_bytes_object: u32,
     pub stack_bytes: u64,
     pub package_revision_digest: [u8; 32],
+    pub entry_contract: EntryContractId,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -90,7 +93,7 @@ pub fn build_root_elf_artifact(
     if !template.has_non_executable_stack_declaration {
         return Err(RootElfBuildError::UnsupportedProgramHeader);
     }
-    if template.mappings.len().checked_add(1) > Some(MAX_ROOT_IMAGE_MAPPINGS) {
+    if template.mappings.len().checked_add(2) > Some(MAX_ROOT_IMAGE_MAPPINGS) {
         return Err(RootElfBuildError::InvalidPolicy);
     }
 
@@ -118,13 +121,31 @@ pub fn build_root_elf_artifact(
             guard_high_bytes: 0,
         })
         .collect();
+    let startup_mapping_index = mappings.len();
+    let startup_data = encode_no_environment_startup_data(policy.entry_contract)?;
+    let startup_source_offset =
+        u64::try_from(template.image.len()).map_err(|_| RootElfBuildError::SizeOverflow)?;
+    mappings.push(RootImageMappingSpec {
+        kind: RootImageMappingKind::SealedImage,
+        read: true,
+        write: false,
+        execute: false,
+        placement_group: 1,
+        relative_offset: 0,
+        memory_bytes: ROOT_PAGE_BYTES,
+        alignment: ROOT_PAGE_BYTES,
+        source_offset: startup_source_offset,
+        source_bytes: ROOT_PAGE_BYTES,
+        guard_low_bytes: 0,
+        guard_high_bytes: 0,
+    });
     let stack_mapping_index = mappings.len();
     mappings.push(RootImageMappingSpec {
         kind: RootImageMappingKind::Stack,
         read: true,
         write: true,
         execute: false,
-        placement_group: 1,
+        placement_group: 2,
         relative_offset: ROOT_PAGE_BYTES,
         memory_bytes: policy.stack_bytes,
         alignment: ROOT_PAGE_BYTES,
@@ -150,18 +171,28 @@ pub fn build_root_elf_artifact(
         entry_offset: template.entry_offset,
         initial_sp_top_offset,
         tls_offset: 0,
+        startup_mapping_index: startup_mapping_index as u32,
+        env_mapping_index: NO_MAPPING_INDEX,
+        startup_data_offset: 0,
+        startup_data_bytes: STARTUP_DATA_HEADER_BYTES as u32,
         package_revision_digest: policy.package_revision_digest,
         mappings,
     })?;
+    let mut image = template.image;
+    let page_start = image.len();
+    image.resize(
+        page_start
+            .checked_add(ROOT_PAGE_BYTES as usize)
+            .ok_or(RootElfBuildError::SizeOverflow)?,
+        0,
+    );
+    image[page_start..page_start + startup_data.len()].copy_from_slice(&startup_data);
     let view = RootImagePlanView::parse(&plan)
         .map_err(|error| RootElfBuildError::Plan(BootRootEncodeError::Decode(error)))?;
-    view.validate_image_object(policy.root_image_bytes_object, template.image.len() as u64)
+    view.validate_image_bytes(policy.root_image_bytes_object, &image)
         .map_err(|error| RootElfBuildError::Plan(BootRootEncodeError::Decode(error)))?;
 
-    Ok(RootElfArtifact {
-        plan,
-        image: template.image,
-    })
+    Ok(RootElfArtifact { plan, image })
 }
 
 #[cfg(test)]
@@ -204,13 +235,14 @@ mod tests {
             root_image_bytes_object: 3,
             stack_bytes: 64 * 1024,
             package_revision_digest: [0xA5; 32],
+            entry_contract: EntryContractId::new([0xC3; 16]).unwrap(),
         }
     }
 
     #[test]
     fn rv64_pie_becomes_canonical_wired_root_pair() {
         let artifact = build_root_elf_artifact(&fixture_elf(), policy()).unwrap();
-        assert_eq!(artifact.image.len(), 8192);
+        assert_eq!(artifact.image.len(), 3 * ROOT_PAGE_BYTES as usize);
         let plan = RootImagePlanView::parse(&artifact.plan).unwrap();
         assert_eq!(plan.header().kernel_abi_revision, KERNEL_ABI_REVISION);
         assert_eq!(
@@ -221,7 +253,7 @@ mod tests {
             plan.header().loader_policy_revision,
             ROOT_LOADER_POLICY_REVISION
         );
-        assert_eq!(plan.header().mapping_count, 4);
+        assert_eq!(plan.header().mapping_count, 5);
         assert_eq!(
             plan.mapping(0).unwrap().kind,
             RootImageMappingKind::SealedImage
@@ -230,7 +262,19 @@ mod tests {
             plan.mapping(2).unwrap().kind,
             RootImageMappingKind::ZeroedPrivate
         );
-        assert_eq!(plan.mapping(3).unwrap().kind, RootImageMappingKind::Stack);
+        assert_eq!(
+            plan.mapping(3).unwrap().kind,
+            RootImageMappingKind::SealedImage
+        );
+        assert!(!plan.mapping(3).unwrap().permissions.execute());
+        assert_eq!(plan.mapping(4).unwrap().kind, RootImageMappingKind::Stack);
+        assert_eq!(
+            plan.validate_image_bytes(policy().root_image_bytes_object, &artifact.image)
+                .unwrap()
+                .header()
+                .entry_contract,
+            EntryContractId::new([0xC3; 16]).unwrap()
+        );
         assert_eq!(plan.expected_image_bytes(), artifact.image.len() as u64);
     }
 

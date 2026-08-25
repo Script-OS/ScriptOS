@@ -268,7 +268,7 @@ InventoryFrozen terminal receipt。这样kernel pair被bundle、execution proven
 
 ### 2.6 RootImagePlan object
 
-v1 root executable 的持久来源可以由 ScriptOS Native ELF 工具链生成，但进入 slot 的
+v2 root executable plan 的持久来源可以由 ScriptOS Native ELF 工具链生成，但进入 slot 的
 不是待解析 ELF，而是已完成依赖选择、eager relocation、RELRO 与最终 W^X 决策的
 load-ready page template。HiveBase/SoS 不解析 ELF、symbol、SONAME 或 relocation；bundle
 builder 必须拒绝仍需运行期 text relocation、lazy binding 或依赖搜索的输入。普通应用仍走
@@ -289,13 +289,13 @@ loader-critical header 时必须提升 loader policy/relevant ABI revision并定
 slot；若 note bytes 同时落在已接受的 `PT_LOAD`，它们只作为 sealed page content 被复制，boot 路径
 仍不解析。最终签名与启动权威只来自 canonical plan/image objects及其 object/package digest。
 
-RootImagePlan header 为 128 bytes，随后紧接 `mapping_count` 个 64-byte records；object
+RootImagePlan v2 header 为 128 bytes，随后紧接 `mapping_count` 个 64-byte records；object
 长度必须恰为 `128 + count*64`，无尾部：
 
-| offset | bytes | field | v1 rule |
+| offset | bytes | field | v2 rule |
 |---:|---:|---|---|
-| 0 | 8 | magic | ASCII `SOSRIMG1` |
-| 8 | 2 | version | `1` |
+| 0 | 8 | magic | ASCII `SOSRIMG2` |
+| 8 | 2 | version | `2` |
 | 10 | 2 | header_bytes | `128` |
 | 12 | 4 | flags | exact `WIRED_ONLY=bit0`；其它 bit 0 |
 | 16 | 2 | mapping_record_bytes | `64` |
@@ -314,11 +314,14 @@ RootImagePlan header 为 128 bytes，随后紧接 `mapping_count` 个 64-byte re
 | 64 | 8 | initial_sp_top_offset | 位于完整 RW+NX stack mapping、16-byte aligned 的最高允许起始点；不是最终 SP。genesis sealer 必须按 machine policy 从其下方有界 16-byte padding 窗口选择 exact offset，并把结果写入 InitialThreadPlan/InitialLayoutSeal |
 | 72 | 8 | tls_offset | 无 TLS 必须 0；否则位于 exact RW+NX TLS mapping |
 | 80 | 32 | package_revision_digest | nonzero；与 ExecutionContext exact match |
-| 112 | 16 | reserved | 全 0 |
+| 112 | 4 | startup_mapping_index | exact RO+NX `SealedImage` record；不得与 entry/stack/TLS 相同 |
+| 116 | 4 | env_mapping_index | C3 headless root 必须 `0xffff_ffff` |
+| 120 | 4 | startup_data_offset | StartupData 在 startup mapping 内的相对 offset |
+| 124 | 4 | startup_data_bytes | `128..=65536`，完整位于 startup mapping |
 
 mapping record：
 
-| offset | bytes | field | v1 rule |
+| offset | bytes | field | v2 rule |
 |---:|---:|---|---|
 | 0 | 2 | kind | `1=SealedImage`、`2=PrivateImage`、`3=ZeroedPrivate`、`4=Stack` |
 | 2 | 2 | final_permissions | bit0 R、bit1 W、bit2 X；其它 bit 0，W+X 永禁 |
@@ -336,13 +339,18 @@ records 按 `(placement_group, relative_offset)` 严格排序，group id dense�
 reservation 互不重叠。除 Stack 外 guard 必须为 0。`SealedImage` 只允许 R 或 RX，source
 page 经复制/校验后 seal 才能发布 X；`PrivateImage` 只允许 R 或 RW；`ZeroedPrivate` 只允许 R 或 RW 且整段由 boot
 resident authority 清零。`Stack` 必须是所在 group 的唯一 record、exact RW+NX、双侧
-guard 各至少一页、source=0，整个 stack 初始 fully mapped；v1 不允许在 MM Ready 前以
+guard 各至少一页、source=0，整个 stack 初始 fully mapped；v2 不允许在 MM Ready 前以
 DownwardStack fault 补页。
 
 所有有 source 的 records 按 record 顺序无 gap/overlap 地覆盖 exact `RootImageBytes`
 对象：首个 source_offset=0，后一个紧接前一个 end，最后 end 等于 object bytes。这样
 不能用未引用 tail、别名 source 或同一页多重解释隐藏输入。`entry/stack/tls` index/kind/
-权限/offset 必须匹配上述规则；每 root 的 mapping/resident 总量还要在物化前与
+权限/offset 必须匹配上述规则。`startup_mapping_index` 指向的 source range 必须由共享
+StartupData v1 decoder 回读，revision/total bytes/EntryContractId/NoEnvironment 全部合法；C3
+不接受 EnvironmentPresent root。结构合法只证明 EntryContractId nonzero；SoS semantic verifier
+必须把解析后的 exact id 连同 plan header 交给独立 BootRootPolicy 审批，再将批准值投影进
+BootRootBlueprint/BootRootInput v3。RootImagePlan v1 从未激活，consumer 不保留旧 magic/version
+分支。每 root 的 mapping/resident 总量还要在物化前与
 BootGeneration resident ledger 联合核算，wire ceiling 不是资源授权。
 
 ### 2.7 ExecutionContext object
