@@ -6,6 +6,8 @@
 
 #![allow(dead_code)]
 
+use shared::boot_private_handoff::BootInventoryBindingFacts;
+
 const FDT_MAGIC: u32 = 0xd00d_feed;
 const FDT_BEGIN_NODE: u32 = 1;
 const FDT_END_NODE: u32 = 2;
@@ -356,16 +358,7 @@ impl BootGenerationBindingRequest {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct InventoryBoundReceipt {
-    boot_generation: u64,
-    boot_attempt: u64,
-    physical_slot_generation: u64,
-    source_lease_epoch: u64,
-    bundle_digest: [u8; 32],
-    machine_policy_digest: [u8; 32],
-    block_resource_digest: [u8; 32],
-    discovered_inventory_digest: [u8; 32],
-    resource_operation_floor: u64,
-    transition_sequence: u64,
+    facts: BootInventoryBindingFacts,
     binding_digest: [u8; 32],
 }
 
@@ -377,63 +370,64 @@ impl InventoryBoundReceipt {
         if transition_sequence == 0 {
             return Err(InventoryTransitionError::SequenceExhausted);
         }
-        let binding_digest = binding_digest(request, transition_sequence);
-        if digest_is_zero(&binding_digest) {
-            return Err(InventoryTransitionError::InvalidRequest);
-        }
-        Ok(Self {
-            boot_generation: request.boot_generation,
-            boot_attempt: request.boot_attempt,
-            physical_slot_generation: request.physical_slot_generation,
-            source_lease_epoch: request.source_lease_epoch,
-            bundle_digest: request.bundle_digest,
-            machine_policy_digest: request.machine_policy_digest,
-            block_resource_digest: request.block_resource_digest,
-            discovered_inventory_digest: request.discovered_inventory_digest,
-            resource_operation_floor: request.resource_operation_floor,
+        let facts = BootInventoryBindingFacts::new(
+            request.boot_generation,
+            request.boot_attempt,
+            request.physical_slot_generation,
+            request.source_lease_epoch,
+            request.bundle_digest,
+            request.machine_policy_digest,
+            request.block_resource_digest,
+            request.discovered_inventory_digest,
+            request.resource_operation_floor,
             transition_sequence,
+        )
+        .ok_or(InventoryTransitionError::InvalidRequest)?;
+        let binding_digest = facts.binding_digest();
+        Ok(Self {
+            facts,
             binding_digest,
         })
     }
 
     pub(crate) const fn boot_generation(self) -> u64 {
-        self.boot_generation
+        self.facts.boot_generation()
     }
 
     pub(crate) const fn boot_attempt(self) -> u64 {
-        self.boot_attempt
+        self.facts.boot_attempt()
     }
 
     pub(crate) const fn physical_slot_generation(self) -> u64 {
-        self.physical_slot_generation
+        self.facts.physical_slot_generation()
     }
 
     pub(crate) const fn source_lease_epoch(self) -> u64 {
-        self.source_lease_epoch
+        self.facts.source_lease_epoch()
     }
 
     pub(crate) const fn bundle_digest(self) -> [u8; 32] {
-        self.bundle_digest
+        self.facts.bundle_digest()
     }
 
     pub(crate) const fn machine_policy_digest(self) -> [u8; 32] {
-        self.machine_policy_digest
+        self.facts.machine_policy_digest()
     }
 
     pub(crate) const fn block_resource_digest(self) -> [u8; 32] {
-        self.block_resource_digest
+        self.facts.block_resource_digest()
     }
 
     pub(crate) const fn discovered_inventory_digest(self) -> [u8; 32] {
-        self.discovered_inventory_digest
+        self.facts.inventory_digest()
     }
 
     pub(crate) const fn resource_operation_floor(self) -> u64 {
-        self.resource_operation_floor
+        self.facts.resource_operation_floor()
     }
 
     pub(crate) const fn transition_sequence(self) -> u64 {
-        self.transition_sequence
+        self.facts.inventory_transition_sequence()
     }
 
     pub(crate) const fn binding_digest(self) -> [u8; 32] {
@@ -441,15 +435,15 @@ impl InventoryBoundReceipt {
     }
 
     fn matches_request(self, request: BootGenerationBindingRequest) -> bool {
-        self.boot_generation == request.boot_generation
-            && self.boot_attempt == request.boot_attempt
-            && self.physical_slot_generation == request.physical_slot_generation
-            && self.source_lease_epoch == request.source_lease_epoch
-            && self.bundle_digest == request.bundle_digest
-            && self.machine_policy_digest == request.machine_policy_digest
-            && self.block_resource_digest == request.block_resource_digest
-            && self.discovered_inventory_digest == request.discovered_inventory_digest
-            && self.resource_operation_floor == request.resource_operation_floor
+        self.boot_generation() == request.boot_generation
+            && self.boot_attempt() == request.boot_attempt
+            && self.physical_slot_generation() == request.physical_slot_generation
+            && self.source_lease_epoch() == request.source_lease_epoch
+            && self.bundle_digest() == request.bundle_digest
+            && self.machine_policy_digest() == request.machine_policy_digest
+            && self.block_resource_digest() == request.block_resource_digest
+            && self.discovered_inventory_digest() == request.discovered_inventory_digest
+            && self.resource_operation_floor() == request.resource_operation_floor
     }
 }
 
@@ -812,22 +806,6 @@ const fn digest_is_zero(digest: &[u8; 32]) -> bool {
         index += 1;
     }
     true
-}
-
-fn binding_digest(request: BootGenerationBindingRequest, transition_sequence: u64) -> [u8; 32] {
-    let mut hasher = blake3::Hasher::new();
-    hasher.update(b"ScriptOS InventoryBound v1\0");
-    update_u64(&mut hasher, request.boot_generation);
-    update_u64(&mut hasher, request.boot_attempt);
-    update_u64(&mut hasher, request.physical_slot_generation);
-    update_u64(&mut hasher, request.source_lease_epoch);
-    hasher.update(&request.bundle_digest);
-    hasher.update(&request.machine_policy_digest);
-    hasher.update(&request.block_resource_digest);
-    hasher.update(&request.discovered_inventory_digest);
-    update_u64(&mut hasher, request.resource_operation_floor);
-    update_u64(&mut hasher, transition_sequence);
-    *hasher.finalize().as_bytes()
 }
 
 fn update_record_header(hasher: &mut blake3::Hasher, class: u8, record_bytes: u32) {
@@ -2617,7 +2595,9 @@ mod tests {
     fn inventory_binding_digest_binds_every_request_field_and_sequence() {
         let inventory = parse_dtb(&qemu_like_fixture()).unwrap();
         let request = binding_request(&inventory);
-        let baseline = binding_digest(request, 2);
+        let baseline = InventoryBoundReceipt::from_request(request, 2)
+            .unwrap()
+            .binding_digest();
         assert_ne!(baseline, [0; 32]);
 
         let mut variants = [request; 9];
@@ -2631,9 +2611,19 @@ mod tests {
         variants[7].discovered_inventory_digest[0] ^= 1;
         variants[8].resource_operation_floor ^= 1;
         for variant in variants {
-            assert_ne!(binding_digest(variant, 2), baseline);
+            assert_ne!(
+                InventoryBoundReceipt::from_request(variant, 2)
+                    .unwrap()
+                    .binding_digest(),
+                baseline
+            );
         }
-        assert_ne!(binding_digest(request, 3), baseline);
+        assert_ne!(
+            InventoryBoundReceipt::from_request(request, 3)
+                .unwrap()
+                .binding_digest(),
+            baseline
+        );
     }
 
     #[test]

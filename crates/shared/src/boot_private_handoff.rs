@@ -16,6 +16,7 @@ pub const BOOT_PRIVATE_HANDOFF_HEADER_BYTES: usize = 128;
 pub const BOOT_PRIVATE_HANDOFF_BODY_BYTES: usize = 328;
 pub const BOOT_PRIVATE_HANDOFF_PAGE_BYTES: usize = 4096;
 pub const BOOT_PRIVATE_HANDOFF_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootPrivateHandoffPage v1\0";
+pub const INVENTORY_BOUND_DIGEST_DOMAIN: &[u8] = b"ScriptOS InventoryBound v1\0";
 /// ScriptOS-private VS-kernel→HiveBase extension. It is disjoint from the device gateway and is
 /// never a Native ABI or ordinary SBI interface.
 pub const BOOT_PRIVATE_HANDOFF_EXTENSION: u64 = 0x5342_4831; // "SBH1"
@@ -36,6 +37,115 @@ impl BootPrivateHandoffFunction {
 
     pub const fn raw(self) -> u64 {
         self as u64
+    }
+}
+
+/// Canonical cross-layer facts committed by `Discovered -> Bound`.
+///
+/// This value carries no authority. HiveBase may mint an authoritative receipt only from its
+/// inventory/source owners, and SoS must additionally authenticate the private mapping and trap
+/// provenance before accepting equal-shaped facts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BootInventoryBindingFacts {
+    boot_generation: u64,
+    boot_attempt: u64,
+    physical_slot_generation: u64,
+    source_lease_epoch: u64,
+    bundle_digest: [u8; 32],
+    machine_policy_digest: [u8; 32],
+    block_resource_digest: [u8; 32],
+    inventory_digest: [u8; 32],
+    resource_operation_floor: u64,
+    inventory_transition_sequence: u64,
+}
+
+impl BootInventoryBindingFacts {
+    #[allow(clippy::too_many_arguments)]
+    pub const fn new(
+        boot_generation: u64,
+        boot_attempt: u64,
+        physical_slot_generation: u64,
+        source_lease_epoch: u64,
+        bundle_digest: [u8; 32],
+        machine_policy_digest: [u8; 32],
+        block_resource_digest: [u8; 32],
+        inventory_digest: [u8; 32],
+        resource_operation_floor: u64,
+        inventory_transition_sequence: u64,
+    ) -> Option<Self> {
+        if boot_generation == 0
+            || boot_attempt == 0
+            || physical_slot_generation == 0
+            || source_lease_epoch == 0
+            || digest_is_zero(&bundle_digest)
+            || digest_is_zero(&machine_policy_digest)
+            || digest_is_zero(&block_resource_digest)
+            || digest_is_zero(&inventory_digest)
+            || resource_operation_floor == 0
+            || inventory_transition_sequence == 0
+        {
+            return None;
+        }
+        Some(Self {
+            boot_generation,
+            boot_attempt,
+            physical_slot_generation,
+            source_lease_epoch,
+            bundle_digest,
+            machine_policy_digest,
+            block_resource_digest,
+            inventory_digest,
+            resource_operation_floor,
+            inventory_transition_sequence,
+        })
+    }
+
+    pub const fn boot_generation(self) -> u64 {
+        self.boot_generation
+    }
+    pub const fn boot_attempt(self) -> u64 {
+        self.boot_attempt
+    }
+    pub const fn physical_slot_generation(self) -> u64 {
+        self.physical_slot_generation
+    }
+    pub const fn source_lease_epoch(self) -> u64 {
+        self.source_lease_epoch
+    }
+    pub const fn bundle_digest(self) -> [u8; 32] {
+        self.bundle_digest
+    }
+    pub const fn machine_policy_digest(self) -> [u8; 32] {
+        self.machine_policy_digest
+    }
+    pub const fn block_resource_digest(self) -> [u8; 32] {
+        self.block_resource_digest
+    }
+    pub const fn inventory_digest(self) -> [u8; 32] {
+        self.inventory_digest
+    }
+    pub const fn resource_operation_floor(self) -> u64 {
+        self.resource_operation_floor
+    }
+    pub const fn inventory_transition_sequence(self) -> u64 {
+        self.inventory_transition_sequence
+    }
+
+    #[cfg(feature = "boot-handoff")]
+    pub fn binding_digest(self) -> [u8; 32] {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(INVENTORY_BOUND_DIGEST_DOMAIN);
+        hasher.update(&self.boot_generation.to_le_bytes());
+        hasher.update(&self.boot_attempt.to_le_bytes());
+        hasher.update(&self.physical_slot_generation.to_le_bytes());
+        hasher.update(&self.source_lease_epoch.to_le_bytes());
+        hasher.update(&self.bundle_digest);
+        hasher.update(&self.machine_policy_digest);
+        hasher.update(&self.block_resource_digest);
+        hasher.update(&self.inventory_digest);
+        hasher.update(&self.resource_operation_floor.to_le_bytes());
+        hasher.update(&self.inventory_transition_sequence.to_le_bytes());
+        *hasher.finalize().as_bytes()
     }
 }
 
@@ -593,8 +703,15 @@ fn message_digest(bytes: &[u8]) -> [u8; 32] {
     *hasher.finalize().as_bytes()
 }
 
-fn digest_is_zero(digest: &[u8; 32]) -> bool {
-    digest.iter().all(|byte| *byte == 0)
+const fn digest_is_zero(digest: &[u8; 32]) -> bool {
+    let mut index = 0;
+    while index < digest.len() {
+        if digest[index] != 0 {
+            return false;
+        }
+        index += 1;
+    }
+    true
 }
 
 fn read_u16(bytes: &[u8], offset: usize) -> u16 {
@@ -690,6 +807,75 @@ mod tests {
         assert_eq!(BootPrivateHandoffFunction::Exchange.raw(), 0);
         assert_eq!(BootPrivateHandoffFunction::from_raw(1), None);
         assert_eq!(BootPrivateHandoffFunction::from_raw(u64::MAX), None);
+    }
+
+    fn binding_facts() -> BootInventoryBindingFacts {
+        BootInventoryBindingFacts::new(
+            1,
+            2,
+            3,
+            4,
+            digest(5),
+            digest(6),
+            digest(7),
+            digest(8),
+            9,
+            10,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn inventory_binding_facts_reject_every_zero_authority_field() {
+        let facts = binding_facts();
+        let mut variants = [facts; 10];
+        variants[0].boot_generation = 0;
+        variants[1].boot_attempt = 0;
+        variants[2].physical_slot_generation = 0;
+        variants[3].source_lease_epoch = 0;
+        variants[4].bundle_digest = [0; 32];
+        variants[5].machine_policy_digest = [0; 32];
+        variants[6].block_resource_digest = [0; 32];
+        variants[7].inventory_digest = [0; 32];
+        variants[8].resource_operation_floor = 0;
+        variants[9].inventory_transition_sequence = 0;
+        for invalid in variants {
+            assert!(BootInventoryBindingFacts::new(
+                invalid.boot_generation,
+                invalid.boot_attempt,
+                invalid.physical_slot_generation,
+                invalid.source_lease_epoch,
+                invalid.bundle_digest,
+                invalid.machine_policy_digest,
+                invalid.block_resource_digest,
+                invalid.inventory_digest,
+                invalid.resource_operation_floor,
+                invalid.inventory_transition_sequence,
+            )
+            .is_none());
+        }
+    }
+
+    #[cfg(feature = "boot-handoff")]
+    #[test]
+    fn inventory_binding_digest_binds_every_fact_in_canonical_order() {
+        let facts = binding_facts();
+        let baseline = facts.binding_digest();
+        assert_ne!(baseline, [0; 32]);
+        let mut variants = [facts; 10];
+        variants[0].boot_generation ^= 1;
+        variants[1].boot_attempt ^= 1;
+        variants[2].physical_slot_generation ^= 1;
+        variants[3].source_lease_epoch ^= 1;
+        variants[4].bundle_digest[0] ^= 1;
+        variants[5].machine_policy_digest[0] ^= 1;
+        variants[6].block_resource_digest[0] ^= 1;
+        variants[7].inventory_digest[0] ^= 1;
+        variants[8].resource_operation_floor ^= 1;
+        variants[9].inventory_transition_sequence ^= 1;
+        for changed in variants {
+            assert_ne!(changed.binding_digest(), baseline);
+        }
     }
 
     #[test]
