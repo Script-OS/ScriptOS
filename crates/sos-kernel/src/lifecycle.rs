@@ -241,28 +241,13 @@ pub struct WorkspaceGeneration {
     pub generation: u32,
 }
 
-/// entry/TLS mapping 与 stack reservation 的布局记录 id（非 ABI wire 类型）。
+/// entry/TLS/stack 的布局记录 id（非 ABI wire 类型）。stack reservation
+/// 是 `MappingRecord::DownwardStack`（或 BootWired 的 fully-mapped Stack record）
+/// 的语义，不再维护一套与 MappingId 数值相同却没有独立权威的裸编号。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MappingId(u64);
 
 impl MappingId {
-    pub const fn new(raw: u64) -> Option<Self> {
-        if raw == 0 {
-            None
-        } else {
-            Some(Self(raw))
-        }
-    }
-
-    pub const fn raw(self) -> u64 {
-        self.0
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct StackReservationId(u64);
-
-impl StackReservationId {
     pub const fn new(raw: u64) -> Option<Self> {
         if raw == 0 {
             None
@@ -864,7 +849,7 @@ pub struct SealedLayout {
 pub struct InitialThreadPlan {
     pub entry: MappingId,
     pub entry_offset: u64,
-    pub stack: StackReservationId,
+    pub stack: MappingId,
     pub initial_sp_offset: u64,
     pub tls: Option<MappingId>,
     pub tls_offset: u64,
@@ -887,7 +872,7 @@ pub struct StartPrepareDescriptor {
     pub execution_class: ExecutionClass,
     pub entry: MappingId,
     pub entry_offset: u64,
-    pub stack: StackReservationId,
+    pub stack: MappingId,
     pub initial_sp_offset: u64,
     pub tls: Option<MappingId>,
     pub tls_offset: u64,
@@ -6629,7 +6614,7 @@ pub fn parse_start_prepare_words(words: &[u64]) -> Result<StartPrepareDescriptor
         ExecutionClass::from_raw((words[3] >> 32) as u32).ok_or(KernelStatus::InvalidDescriptor)?;
     let entry = MappingId::new(words[4]).ok_or(KernelStatus::InvalidDescriptor)?;
     let entry_offset = words[5];
-    let stack = StackReservationId::new(words[6]).ok_or(KernelStatus::InvalidDescriptor)?;
+    let stack = MappingId::new(words[6]).ok_or(KernelStatus::InvalidDescriptor)?;
     let initial_sp_offset = words[7];
     let (tls, tls_offset) = if words[8] == 0 {
         // 无 TLS 时 tls_offset 必须为 0。
@@ -9617,7 +9602,7 @@ mod tests {
         assert_eq!(ExitOperationId::new(0), None);
         assert_eq!(AuthorityGeneration::new(0), None);
         assert_eq!(MappingId::new(0), None);
-        assert_eq!(StackReservationId::new(0), None);
+        assert_eq!(MappingId::new(0), None);
         assert_eq!(ExecutionClass::from_raw(2), None);
     }
 

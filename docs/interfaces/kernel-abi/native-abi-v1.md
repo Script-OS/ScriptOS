@@ -378,7 +378,7 @@ InitialHandleTable，不开放另一套 root create operation。
 | 3 | low 32: `KernelABIRevision`；high 32: `ExecutionClass` |
 | 4 | `entry_mapping_id:u64` |
 | 5 | `entry_offset:u64` |
-| 6 | `stack_reservation_id:u64` |
+| 6 | `stack_mapping_id:u64`；必须指向 exact `Stack` MappingRecord |
 | 7 | `initial_sp_offset:u64` |
 | 8 | `tls_mapping_id:u64`；无 TLS 时为 0 |
 | 9 | `tls_offset:u64`；无 TLS 时为 0 |

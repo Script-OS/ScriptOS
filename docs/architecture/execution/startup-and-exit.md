@@ -232,7 +232,7 @@ InitialLayoutSeal
 
 InitialThreadPlan                       # StartPermit 内部记录，不是 handle
 ├── EntryMappingId + EntryOffset
-├── StackReservationId + InitialSpOffset
+├── StackMappingId + InitialSpOffset
 ├── TlsMappingId / TlsOffset
 └── ExecutionClass
 ```
@@ -290,7 +290,7 @@ fault install gate 发布的增长页存在；绝不允许 StartCommit 前预映
 
 入口和栈使用 `MappingId + offset`，而不是相信裸 PC/SP。SYSTEM MM 可以在 ProcessId
 尚未分配时先把栈归属到 `(AddressSpaceId, LaunchOperationId,
-StackReservationId)`；`StartPrepare` 成功时再原子绑定到
+Stack MappingId, MappingEpoch)`；`StartPrepare` 成功时再原子绑定到
 `(ProcessId, ThreadId, LifecycleEpoch)`。
 
 正常启动顺序为：

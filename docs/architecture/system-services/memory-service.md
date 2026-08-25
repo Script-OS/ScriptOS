@@ -459,7 +459,7 @@ GOT/PLT 与 relocation，而不是要求 `/deps` 相对主程序保持某个写�
 ```text
 ThreadStackReservation
 ├── AddressSpaceId + Generation
-├── StackReservationId + MappingEpoch
+├── Stack MappingId + MappingEpoch
 ├── ReservedRange + InitialCommittedRange
 ├── GuardLow + GuardHigh
 ├── InitialSpOffset
@@ -467,6 +467,13 @@ ThreadStackReservation
 ├── provisional LaunchOperationId
 └── bound ProcessId + ThreadId + LifecycleEpoch?
 ```
+
+`ThreadStackReservation` 是 stack `MappingRecord` 的动态 pager 状态，不再另铸一个
+与 `MappingId` 平行的裸 `StackReservationId`。它的 exact identity 是
+`(AddressSpaceId, Stack MappingId, MappingEpoch)`；mapping kind/population、reserved
+range、frontier 与双侧 guard 都由同一记录及其 pager ledger 固定。这样
+StartPrepare/StartCommit、fault growth 与 D90 指向同一个对象，不存在两个数字命名同一
+段 GVA 后发生漂移的空间。
 
 栈始终 RW+NX，上下 guard range 永久不可映射；初始 SP 在 ABI 对齐下增加随机偏移。
 镜像/RootImagePlan 只能声明 stack mapping 与 `InitialSpTopOffset` 上界，SYSTEM MM 或
