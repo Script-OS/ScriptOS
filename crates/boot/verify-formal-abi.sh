@@ -12,6 +12,7 @@ REPO_ROOT=$(CDPATH= cd -- "$SCRIPT_DIR/../.." && pwd)
 TOOLCHAIN=${SCRIPTOS_RUST_TOOLCHAIN:-stable}
 TARGET=riscv64gc-unknown-none-elf
 KERNEL_ELF="$REPO_ROOT/target/$TARGET/release/sos-kernel"
+FORMAL_BOOT_ELF="$REPO_ROOT/target/$TARGET/release/boot-formal-c3"
 
 if ! command -v rustup >/dev/null 2>&1; then
     echo "formal ABI verification requires rustup" >&2
@@ -55,7 +56,7 @@ cd "$REPO_ROOT"
 # Homebrew cargo + rustup target sysroot 会产生误导性的 missing core；cargo/rustc
 # 必须来自同一 toolchain。
 env RUSTC="$RUSTC_BIN" "$CARGO_BIN" test \
-    -p shared -p security -p layout-core -p sos-kernel --lib --release
+    -p shared -p security -p layout-core -p packaging -p sos-kernel --lib --release
 
 # `layout-core` 是 boot genesis sealer 与 SYSTEM MM 共用的 no_std 纯机制；
 # 必须连同当前 SYSTEM MM consumer 独立证明可在正式 RV64 目标构建，不能只因
@@ -75,6 +76,29 @@ env \
     RUSTC="$RUSTC_BIN" \
     RUSTFLAGS="-C link-arg=-Tcrates/sos-kernel/linker.ld -C panic=abort" \
     "$CARGO_BIN" build -p sos-kernel --release --target "$TARGET"
+
+env \
+    RUSTC="$RUSTC_BIN" \
+    RUSTFLAGS="-C link-arg=-Tcrates/boot/linker.ld -C panic=abort" \
+    "$CARGO_BIN" build -p boot --release --target "$TARGET" \
+    --features formal-c3 --bin boot-formal-c3
+
+if [ ! -f "$FORMAL_BOOT_ELF" ]; then
+    echo "formal C3 boot ELF missing after build: $FORMAL_BOOT_ELF" >&2
+    exit 1
+fi
+if "$NM_BIN" "$FORMAL_BOOT_ELF" | rg -n \
+    'scenario|run_rotation|read_boot_mode|mode_normal|mode_clean|start_with_dtb'
+then
+    echo "formal C3 boot ELF retains a legacy runtime symbol" >&2
+    exit 1
+fi
+if strings "$FORMAL_BOOT_ELF" | rg -n \
+    'VERIFY|run_rotation|read_boot_mode|guest A|guest B|workspace A|workspace B'
+then
+    echo "formal C3 boot ELF retains a legacy runtime string" >&2
+    exit 1
+fi
 
 if [ ! -f "$KERNEL_ELF" ]; then
     echo "kernel ELF missing after build: $KERNEL_ELF" >&2
@@ -101,9 +125,14 @@ expect_absolute_symbol 0000000000000018 SOS_HANDLE_GENERATION_BITS
 expect_absolute_symbol 0000000000000020 SOS_HANDLE_BOOT_MEMORY_HANDOFF
 
 rustfmt --edition 2021 --check \
+    machines/qemu-virt-m1-c3.rs \
+    crates/boot/src/bin/formal-c3.rs \
+    crates/hivebase/src/formal_trap.rs \
     crates/hivebase/src/formal_start.rs \
     crates/hivebase/src/raw_boot.rs \
     crates/hivebase/src/csr.rs \
+    crates/hivebase/src/mmu.rs \
+    crates/hivebase/src/boot_private_handoff.rs \
     crates/layout-core/src/lib.rs \
     crates/shared/src/boot_root.rs \
     crates/shared/src/kernel_abi.rs \

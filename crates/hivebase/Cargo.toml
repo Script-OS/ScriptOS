@@ -4,6 +4,10 @@ version = "0.1.0"
 edition = "2021"
 description = "HiveBase-H（HS 底座，Task B1）：guest 基础设施与崩溃隔离（D28）"
 
+[features]
+default = []
+formal-boot = []
+
 [dependencies]
 # rustsbi 官方 SBI 调用库（与 boot 同一版本/特性；HS 转发 console 与 shutdown 用）
 sbi-rt = { version = "0.0.3", default-features = false, features = ["legacy"] }

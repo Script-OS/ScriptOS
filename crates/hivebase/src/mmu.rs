@@ -133,7 +133,13 @@ pub unsafe fn shrink_identity_map(_root: usize, mid: usize, region: usize, regio
 
 /// G 阶段 TLB 失效（grow 追加 PTE 后）。无参 = 刷全部 G-stage。
 pub unsafe fn hfence_gvma() {
-    core::arch::asm!("hfence.gvma", options(nomem, nostack, preserves_flags));
+    core::arch::asm!(
+        ".option push",
+        ".option arch,+h",
+        "hfence.gvma",
+        ".option pop",
+        options(nomem, nostack, preserves_flags)
+    );
 }
 
 /// F2（D44）偏移映射：把 GPA `[gpa_start, gpa_start+size)` 映射到

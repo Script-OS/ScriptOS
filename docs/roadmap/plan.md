@@ -1231,9 +1231,14 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   move-only backing/device/kernel owner的scrub/reclaim或quarantine，不伪造rollback receipt，也不进入
   `GuestContext/scenario/run_rotation/read_boot_mode`。静态 formal gate与RISC-V/no_std cross build覆盖该
   边界。SYSTEM boot workspace使用machine-local保留slot 0且不计作normal workspace；production默认
-  仍只由assembler建立一个normal workspace，A/B workspace只属测试。当前仍缺canonical manifest
-  compiler、同源raw image builder、signed formal SoS bundle与C3 QEMU generation，因此不能把“代码链
-  已串接”表述成raw production boot已验证。
+  仍只由assembler建立一个normal workspace，A/B workspace只属测试。
+- **Progress（2026-08-25，separate formal C3 artifact）**：canonical test source同时由`packaging`
+  host validator与feature-gated `boot-formal-c3`编译；其QEMU resource descriptor来自实际DTB，resource
+  digest由D121共享算法复核，仓库只保存public test root，private signing key继续作为外部builder输入。
+  `hivebase/formal-boot`以compile-time artifact边界移除legacy trap router和scenario入口，最终ELF门对
+  `scenario/run_rotation/read_boot_mode/mode_*` symbols与VERIFY/NORMAL strings归零；默认`boot`不编译或
+  回退到该test roster。当前仍缺同源raw image builder、signed formal SoS bundle与C3 QEMU generation，
+  因此不能把“formal ELF可链接”表述成raw production boot已验证。
 - **Progress（2026-08-24，root-plan pre-schema audit）**：持久 root 子格式落盘前发现并
   收口两个实现阻塞：BootServiceSet root 的执行主体必须是 typed
   `BootRoot(local BootGenerationId, RootRoleId)`，不能借保留 UserId；PM/MM 的初始 seal

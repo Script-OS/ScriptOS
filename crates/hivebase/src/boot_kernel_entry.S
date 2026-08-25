@@ -6,6 +6,7 @@
     .section .text.boot_kernel_entry, "ax"
     .balign 4
     .option push
+    .option arch,+h
     .option norelax
 
     .globl _enter_formal_boot_kernel

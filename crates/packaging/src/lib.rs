@@ -1,5 +1,26 @@
-//! `packaging` —— 包/装配机制。
+//! Host-side package, assembly and machine-generation artifact construction.
 //!
-//! 占位 crate：Task A 仅初始化 workspace 骨架，本 crate 暂不定义任何公共 API。
-//! 目标职责见 `docs/architecture/execution/action-and-assembly.md`；实现任务见
-//! `docs/roadmap/plan.md` 的 PKG-1 / ASM-1。
+//! This crate never grants runtime authority. Its machine-generation side validates the exact
+//! typed input also compiled into a formal boot artifact, then emits protected raw-image bytes.
+
+#[path = "../../../machines/qemu-virt-m1-c3.rs"]
+pub mod qemu_virt_m1_c3;
+
+#[cfg(test)]
+mod tests {
+    use shared::platform_resource::canonical_platform_resource_digest;
+
+    use super::qemu_virt_m1_c3;
+
+    #[test]
+    fn c3_machine_generation_is_canonical_and_self_consistent() {
+        let manifest = qemu_virt_m1_c3::manifest();
+        assert_eq!(
+            canonical_platform_resource_digest(manifest.boot_resource()),
+            manifest.block_resource_digest()
+        );
+        assert_eq!(manifest.trusted_keys().len(), 1);
+        assert_eq!(manifest.control_pages(), qemu_virt_m1_c3::CONTROL_PAGES);
+        assert_eq!(manifest.slots(), qemu_virt_m1_c3::BOOT_SLOTS);
+    }
+}

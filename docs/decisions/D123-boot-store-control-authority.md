@@ -435,7 +435,8 @@ orchestration：整次 attempt 共用一个 QEMU profile deadline，依次读取
 slot header、预留 exact source、
 提交 durable InFlight、分块读取并验证 payload、quiesce queue/DMA、seal/mint source lease、物化
 kernel、发布 private handoff owner 并进入 record-derived formal entry。错误只沿各 move-only owner
-既有的 scrub/reclaim 或 quarantine 路径收束，不生成伪 rollback receipt。formal entry 位于独立
-构建入口，静态门禁止其调用旧 `scenario/run_rotation/read_boot_mode`；但 canonical manifest compiler、
-raw image builder、signed formal SoS image 与 C3 QEMU generation 尚未接入，所以仍未达到第 7 步，
-也不能宣称 raw production boot 已验证。
+既有的 scrub/reclaim 或 quarantine 路径收束，不生成伪 rollback receipt。C3 canonical typed source、
+host validator 与独立 `boot-formal-c3` ELF 已接入；最终 ELF 门禁止 legacy
+`scenario/run_rotation/read_boot_mode` symbols 与 VERIFY/NORMAL strings，默认 boot 不启用 test
+roster。但 raw image builder、signed formal SoS image 与 C3 QEMU generation 尚未接入，所以仍未达到
+第 7 步，也不能宣称 raw production boot 已验证。

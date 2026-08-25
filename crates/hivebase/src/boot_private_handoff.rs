@@ -1160,7 +1160,13 @@ const fn leaf_pte(hpa: usize, flags: usize) -> usize {
 #[inline]
 unsafe fn hfence_gvma() {
     #[cfg(target_arch = "riscv64")]
-    core::arch::asm!("hfence.gvma", options(nomem, nostack, preserves_flags));
+    core::arch::asm!(
+        ".option push",
+        ".option arch,+h",
+        "hfence.gvma",
+        ".option pop",
+        options(nomem, nostack, preserves_flags)
+    );
 }
 
 #[inline]

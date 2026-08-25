@@ -58,6 +58,7 @@ version = "0.1.0"
 dependencies = [
  "hivebase",
  "sbi-rt",
+ "shared",
 ]
 
 [[package]]
@@ -242,6 +243,9 @@ version = "0.1.0"
 [[package]]
 name = "packaging"
 version = "0.1.0"
+dependencies = [
+ "shared",
+]
 
 [[package]]
 name = "proc-macro2"

@@ -20,6 +20,11 @@ QEMU M1 在 machine-local `WorkspaceResourceIdentity` 空间保留 slot 0/genera
 workspace；该空间随 reboot 重建，slot 0 永不授予 normal workspace。assembler 后续创建的默认 normal
 workspace 是另一项显式事务，而不是 boot slot、SYSTEM identity 或测试 A/B 拓扑的派生结果。
 
+C3 使用显式 feature 构建独立 `boot-formal-c3`，其 machine source 与 host raw-image tooling 共享同一
+typed 文件；默认 `boot` 不采用 test roster。artifact 隔离必须在最终 ELF 上验证 legacy scenario、
+mode symbols/strings 缺失，不能以“formal call graph 当前没有调用旧函数”代替。production generation
+必须使用另一份明确 provision 的 canonical source 与外部 private-key handle，不能静默复用 C3。
+
 启动文件系统采用分阶段交接：
 
 1. persistent raw slot 中的 signed bundle 全局恰好包含一份 load-ready

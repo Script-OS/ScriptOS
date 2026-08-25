@@ -83,3 +83,17 @@ T5/FOCUS-1 测试含义。需要测试多 workspace 时，由 test BootGeneratio
 
 在第 4–5 步完成前，production-shaped authority type、host fixture 或编译期测试 key均不能被描述为
 raw production boot。
+
+## 当前 C3 工件边界（2026-08-25）
+
+仓库中的 canonical test source 是 `machines/qemu-virt-m1-c3.rs`。它保存当前 QEMU `virt` 实际
+DTB 对应的 exact virtio-mmio/PLIC/interrupt descriptor、共享算法复算出的 resource digest、protected
+ranges、policy epoch、attempt ceiling 与一项 public test trust root；不包含 signing private key，且
+其 A/B 只指 protected boot slot。`packaging` host validator 和 `boot-formal-c3` 直接编译同一文件，
+没有第二份 LBA/key/resource 常量。
+
+`boot-formal-c3` 只有显式 Cargo feature `formal-c3` 才能构建；该 feature 同时选择
+`hivebase/formal-boot`，最终 ELF 不包含 legacy `scenario/run_rotation/read_boot_mode` symbols 或
+VERIFY/NORMAL strings。默认 `boot` 工件不编译、选择或回退到 C3 trust roster。当前已完成 source、
+host validation、typed target manifest 与独立 formal ELF；raw image builder、signed bundle 和真实
+C3 QEMU raw-slot 启动证据仍未完成，production generation 也尚未指定自己的外部 trust input。

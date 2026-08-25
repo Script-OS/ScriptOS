@@ -35,8 +35,10 @@ mod console;
 mod context;
 mod csr;
 mod device;
-#[cfg(target_arch = "riscv64")]
+#[cfg(all(target_arch = "riscv64", feature = "formal-boot"))]
 mod formal_start;
+#[cfg(all(target_arch = "riscv64", feature = "formal-boot"))]
+mod formal_trap;
 mod frame_ledger;
 mod frames;
 mod lifecycle;
@@ -44,26 +46,32 @@ mod mmu;
 mod mp;
 mod platform;
 mod ram;
-#[cfg(target_arch = "riscv64")]
+#[cfg(all(target_arch = "riscv64", feature = "formal-boot"))]
 mod raw_boot;
 mod rpc;
 mod sched;
 mod system;
+#[cfg(not(feature = "formal-boot"))]
 mod trap;
 mod workspace;
 
-#[cfg(target_arch = "riscv64")]
+#[cfg(all(target_arch = "riscv64", feature = "formal-boot"))]
 pub use formal_start::start_formal_with_dtb;
 
-use console::{halt, putdec, puthex, putstr};
+use console::{halt, putstr};
+#[cfg(not(feature = "formal-boot"))]
+use console::{putdec, puthex};
+#[cfg(not(feature = "formal-boot"))]
 use context::{
     B_GUEST_SIZE, B_GUEST_START, GUEST_A_SIZE, GUEST_A_START, GUEST_B_SIZE, GUEST_B_START,
     HS_RESERVED_END, HS_RESERVED_START, KERNEL_GUEST_SIZE, KERNEL_GUEST_START, SHARED_CACHE_START,
 };
+#[cfg(not(feature = "formal-boot"))]
 use mmu::hgatp_value;
 
 // guest 代码（global_asm 嵌入独立 section，HS 启动时 memcpy 到 guest 区域）。
 // 全部 pc-relative、无绝对重定位、不用栈，见各 guest_*.S 头部注释。
+#[cfg(not(feature = "formal-boot"))]
 extern "C" {
     static guest_a_start: u8;
     static guest_a_end: u8;
@@ -76,19 +84,25 @@ extern "C" {
 }
 
 /// 区域分配器粒度示例请求（B2 场景：C/D 各 16MiB）。
+#[cfg(not(feature = "formal-boot"))]
 const GUEST_16M: usize = 16 * 1024 * 1024;
 /// 配额拒绝请求：超过分配器全部自由空间（范围 190MiB）。
+#[cfg(not(feature = "formal-boot"))]
 const QUOTA_REQ: usize = 200 * 1024 * 1024;
 
 /// F2（D44）：B2 探针镜像的 HPA（B 区域内空闲 2MiB 区块——同一批 sos-kernel/
 /// 服务二进制已由 QEMU loader 装到 B 区对应偏移，探针不覆盖任何装配镜像）。
 /// 入口 GPA = HPA - GUEST_OFFSET（偏移映射下执行）。
+#[cfg(not(feature = "formal-boot"))]
 const B2_PROBE_HPA: usize = 0x87E0_0000;
 /// 共享包 cache 区公共内容魔数（run.sh 生成 "SOSC0001..." 装载到 0x89000000；
 /// 与 guest_f2b.S 校验互指）：word0 = "SOSC" LE、word1 = "0001" LE。
+#[cfg(not(feature = "formal-boot"))]
 const SHARED_MAGIC0: usize = 0x4353_4f53;
+#[cfg(not(feature = "formal-boot"))]
 const SHARED_MAGIC1: usize = 0x3130_3030;
 /// hvip.VSTIP（bit6；与 trap.rs HVIP_VSTIP 同义，轮转循环注入用）。
+#[cfg(not(feature = "formal-boot"))]
 const HVIP_VSTIP_BIT: usize = 1 << 6;
 
 /// S2-1：第一个进入 payload 的 hart 成为 init hart。
@@ -115,17 +129,20 @@ pub fn this_hart() -> usize {
 
 /// S2-1/S2-2：副 hart 确认 HS、证明本 hart HOST_FRAMES 槽后停靠。
 /// S2-3 才进 `run_rotation`。
+#[cfg(not(feature = "formal-boot"))]
 pub fn start_secondary(hartid: usize) -> ! {
     mp::start_secondary(hartid);
 }
 
 /// boot（Task A）在确认进入 HS 后调用本函数交接；本函数执行 B2 验证场景后
 /// 经 SBI shutdown 干净退出，不返回。
+#[cfg(not(feature = "formal-boot"))]
 pub fn start() -> ! {
     start_with_dtb(0)
 }
 
 /// `dtb` = rustsbi 交给 payload 的 a1（FDT）。PT-1 在改任何映射之前发现 RAM。
+#[cfg(not(feature = "formal-boot"))]
 pub fn start_with_dtb(dtb: usize) -> ! {
     putstr("\n[hivebase] HiveBase-H init (Task B2): configuring HS trap delegation\n");
     trap::configure_traps();
@@ -213,6 +230,7 @@ pub(crate) fn discover_and_adopt_platform(dtb: usize) -> &'static platform::Plat
 }
 
 /// PT-3 冒烟：帧池取还复原 + scatter 叶回读。不占用 scenario 资源。
+#[cfg(not(feature = "formal-boot"))]
 fn pt3_smoke() {
     let (_, _, free0) = frames::stats();
     let h = match frames::alloc_frame() {
@@ -271,6 +289,7 @@ fn pt3_smoke() {
 ///    A 侧共享区 HLV 校验 → B2 创建（偏移映射 + 共享区 R|X）→ 轮转循环
 ///    （A 完整 F1 链不回归 + B2 轻量场景：boot/共享区校验/越界隔离负向）
 ///    → 两 guest 收口 → F2 OK → SBI shutdown（QEMU 退出码 0）。
+#[cfg(not(feature = "formal-boot"))]
 unsafe fn scenario() {
     // ---- 1. B1 回归：静态 fixture A / B ----
     let ha = lifecycle::create_fixture(
@@ -441,6 +460,7 @@ unsafe fn scenario() {
 
 /// 顺序运行一个 guest 直到 trap 终止（Dead/Done）。B2 不变式：终止的 guest
 /// 不再进入（除非 restart）。
+#[cfg(not(feature = "formal-boot"))]
 unsafe fn run_by_handle(handle: usize) {
     sched::mark_running(handle, sched::this_hart_id());
     let ctx = lifecycle::ctx_mut(handle).expect("guest handle must be in use");
@@ -500,6 +520,7 @@ unsafe fn run_by_handle(handle: usize) {
 /// boot B workspace（静默 boot 证据：B 内核 boot → 服务静默启动 → B shell
 /// 提示符），B 的 shell 首次 op 6（B_READY）后 N 个轮转点同步收口 B →
 /// 真正 SRST（F2 同款「先收口再关机」语义）。
+#[cfg(not(feature = "formal-boot"))]
 unsafe fn run_rotation() {
     // A/B2 各自一次性的注入证据行（A 保持 C1 原文案，见打印处注释）。
     // R1 (c) hart0 独占（S2 central：决策 hart 独占调度诊断 / 收口计数）。
@@ -729,6 +750,7 @@ unsafe fn run_rotation() {
 
 /// W2（A6）全系统收口：所有存活 guest 解除武装 + 置 Done（B 侧同步关机）。
 /// SRST 请求 guest 已在调用前收口（Deadline 清 + Done）。
+#[cfg(not(feature = "formal-boot"))]
 unsafe fn close_out_all() {
     for h in workspace::snapshot() {
         if h == usize::MAX {
@@ -743,6 +765,7 @@ unsafe fn close_out_all() {
 
 /// 重编程 mtimecmp = min(全部 guest 的 deadline)（MAX = 未武装/已终止）。
 /// sbi_rt::set_timer 内部先清 STIP 再写 mtimecmp（D30 防重入语义）。
+#[cfg(not(feature = "formal-boot"))]
 unsafe fn reprogram_timer() {
     let mut next = u64::MAX;
     for h in workspace::snapshot() {
@@ -759,6 +782,7 @@ unsafe fn reprogram_timer() {
 }
 
 /// 当前 mtime（HS 模式读 time CSR；mcounteren.TM 由 rustsbi-qemu 置 !0）。
+#[cfg(not(feature = "formal-boot"))]
 fn rdtime() -> u64 {
     let t: u64;
     unsafe {
@@ -781,6 +805,7 @@ fn rdtime() -> u64 {
 /// Surface），按特权规范 1.12 直接编码：HLV.W = 0110100_00010_rs1_100_rd_1110011
 /// （编码经 GNU binutils 反汇编实证），此处 rs1=a0（addr）、rd=t0（结果），
 /// 即 0x680542F3。
+#[cfg(not(feature = "formal-boot"))]
 unsafe fn hlv_read_word(addr: usize) -> usize {
     let v: usize;
     unsafe {
@@ -794,6 +819,7 @@ unsafe fn hlv_read_word(addr: usize) -> usize {
     v
 }
 
+#[cfg(not(feature = "formal-boot"))]
 fn state_str(state: context::GuestState) -> &'static str {
     match state {
         context::GuestState::Ready => "Ready",
@@ -850,6 +876,7 @@ pub fn hs_note() -> bool {
 
 /// 读共享 cache 模式字节（HPA 0x89000020；HS 物理直读，与 Task K 三读点
 /// 同源同址）。'N'/'D' = NORMAL 面，其余 = VERIFY（防御性默认）。
+#[cfg(not(feature = "formal-boot"))]
 unsafe fn read_boot_mode() {
     let byte = core::ptr::read_volatile((SHARED_CACHE_START + 0x20) as *const u8);
     // SAFETY：单 hart 启动期唯一写者。
