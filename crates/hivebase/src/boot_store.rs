@@ -1544,22 +1544,6 @@ impl BootSourceBufferSeal {
     }
 }
 
-pub trait BootSourceReclaimer {
-    fn release_materialized(
-        &mut self,
-        source: &BootSourceBufferSeal,
-        boot_generation: u64,
-        root_set_digest: [u8; 32],
-    ) -> Result<(), BootStoreError>;
-
-    fn release_rolled_back(
-        &mut self,
-        source: &BootSourceBufferSeal,
-        boot_generation: u64,
-        rollback_digest: [u8; 32],
-    ) -> Result<(), BootStoreError>;
-}
-
 enum BootSourceLeaseState {
     Available,
     Leased {
@@ -1573,13 +1557,13 @@ enum BootSourceLeaseState {
 /// Single-generation HiveBase source authority. v1 permits exactly one source lease per durably
 /// committed boot attempt and uses that attempt as the source epoch. A closure failure keeps the
 /// exact seal live and retryable.
-pub struct BootSourceLeaseAuthority {
+pub(crate) struct BootSourceLeaseAuthority {
     resource_digest: [u8; 32],
     state: BootSourceLeaseState,
 }
 
 impl BootSourceLeaseAuthority {
-    pub const fn new(resource_digest: [u8; 32]) -> Option<Self> {
+    pub(crate) const fn new(resource_digest: [u8; 32]) -> Option<Self> {
         if digest_is_zero(&resource_digest) {
             None
         } else {
@@ -1590,7 +1574,7 @@ impl BootSourceLeaseAuthority {
         }
     }
 
-    pub fn mint(
+    pub(crate) fn mint(
         &mut self,
         committed: CommittedBootAttempt,
         source: BootSourceBufferSeal,
@@ -1628,18 +1612,17 @@ impl BootSourceLeaseAuthority {
         Ok(receipt)
     }
 
-    pub fn current_lease(&self) -> Option<BootBundleSourceLeaseReceipt> {
+    pub(crate) fn current_lease(&self) -> Option<BootBundleSourceLeaseReceipt> {
         match &self.state {
             BootSourceLeaseState::Leased { receipt, .. } => Some(*receipt),
             _ => None,
         }
     }
 
-    pub fn release_materialized<R: BootSourceReclaimer>(
+    fn release_materialized(
         &mut self,
         boot_generation: u64,
         root_set_digest: [u8; 32],
-        reclaimer: &mut R,
     ) -> Result<BootBundleSourceReleaseReceipt, BootStoreError> {
         if let BootSourceLeaseState::Materialized(receipt) = &self.state {
             return if receipt.boot_generation() == boot_generation
@@ -1670,19 +1653,15 @@ impl BootSourceLeaseAuthority {
         )
         .ok_or(BootStoreError::InvalidSourceSeal)?;
         let closure = source.preflight_closure()?;
-        reclaimer
-            .release_materialized(source, boot_generation, root_set_digest)
-            .map_err(|_| BootStoreError::SourceReclaimFailed)?;
         source.commit_closure(closure);
         self.state = BootSourceLeaseState::Materialized(receipt);
         Ok(receipt)
     }
 
-    pub fn release_rolled_back<R: BootSourceReclaimer>(
+    fn release_rolled_back(
         &mut self,
         boot_generation: u64,
         rollback_digest: [u8; 32],
-        reclaimer: &mut R,
     ) -> Result<BootBundleSourceRollbackReceipt, BootStoreError> {
         if let BootSourceLeaseState::RolledBack(receipt) = &self.state {
             return if receipt.boot_generation() == boot_generation
@@ -1713,9 +1692,6 @@ impl BootSourceLeaseAuthority {
         )
         .ok_or(BootStoreError::InvalidSourceSeal)?;
         let closure = source.preflight_closure()?;
-        reclaimer
-            .release_rolled_back(source, boot_generation, rollback_digest)
-            .map_err(|_| BootStoreError::SourceReclaimFailed)?;
         source.commit_closure(closure);
         self.state = BootSourceLeaseState::RolledBack(receipt);
         Ok(receipt)
@@ -1928,41 +1904,6 @@ mod tests {
             state: authority.state,
             selected: prepared.selected,
         })
-    }
-
-    struct MemoryReclaimer {
-        fail: bool,
-        calls: u32,
-    }
-
-    impl BootSourceReclaimer for MemoryReclaimer {
-        fn release_materialized(
-            &mut self,
-            _source: &BootSourceBufferSeal,
-            _boot_generation: u64,
-            _root_set_digest: [u8; 32],
-        ) -> Result<(), BootStoreError> {
-            self.calls += 1;
-            if self.fail {
-                Err(BootStoreError::SourceReclaimFailed)
-            } else {
-                Ok(())
-            }
-        }
-
-        fn release_rolled_back(
-            &mut self,
-            _source: &BootSourceBufferSeal,
-            _boot_generation: u64,
-            _rollback_digest: [u8; 32],
-        ) -> Result<(), BootStoreError> {
-            self.calls += 1;
-            if self.fail {
-                Err(BootStoreError::SourceReclaimFailed)
-            } else {
-                Ok(())
-            }
-        }
     }
 
     #[test]
@@ -2320,38 +2261,36 @@ mod tests {
         let lease = source.mint(committed, seal).unwrap();
         assert_eq!(lease.source_lease_epoch(), 13);
 
-        let mut reclaimer = MemoryReclaimer {
-            fail: true,
-            calls: 0,
-        };
-        assert_eq!(
-            source
-                .release_materialized(70, [8; 32], &mut reclaimer)
-                .unwrap_err(),
-            BootStoreError::SourceReclaimFailed
-        );
-        assert_eq!(source.current_lease(), Some(lease));
-        reclaimer.fail = false;
-        let released = source
-            .release_materialized(70, [8; 32], &mut reclaimer)
-            .unwrap();
+        let released = source.release_materialized(70, [8; 32]).unwrap();
         assert_eq!(released.source_lease_epoch(), 13);
+        assert_eq!(source.release_materialized(70, [8; 32]).unwrap(), released);
         assert_eq!(
-            source
-                .release_materialized(70, [8; 32], &mut reclaimer)
-                .unwrap(),
-            released
+            source.release_materialized(70, [9; 32]).unwrap_err(),
+            BootStoreError::ConflictingSourceClosure
         );
-        assert_eq!(reclaimer.calls, 2);
         assert_eq!(
-            source
-                .release_materialized(70, [9; 32], &mut reclaimer)
+            source.release_rolled_back(70, [7; 32]).unwrap_err(),
+            BootStoreError::ConflictingSourceClosure
+        );
+
+        let rollback_seal =
+            BootSourceBufferSeal::from_test_quiesced_reader([3; 32], verified).unwrap();
+        let mut rollback_source = BootSourceLeaseAuthority::new([3; 32]).unwrap();
+        rollback_source.mint(committed, rollback_seal).unwrap();
+        let rolled_back = rollback_source.release_rolled_back(70, [7; 32]).unwrap();
+        assert_eq!(
+            rollback_source.release_rolled_back(70, [7; 32]).unwrap(),
+            rolled_back
+        );
+        assert_eq!(
+            rollback_source
+                .release_rolled_back(70, [6; 32])
                 .unwrap_err(),
             BootStoreError::ConflictingSourceClosure
         );
         assert_eq!(
-            source
-                .release_rolled_back(70, [7; 32], &mut reclaimer)
+            rollback_source
+                .release_materialized(70, [8; 32])
                 .unwrap_err(),
             BootStoreError::ConflictingSourceClosure
         );
