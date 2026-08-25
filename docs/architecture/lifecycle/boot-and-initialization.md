@@ -94,8 +94,11 @@ raw-image tooling只布置 protected control/slot bytes；它不包含 workspace
    Process publication回收和authority revoke。HandleTable/AddressSpace completion bits不得由通用
    `ReclaimDomain`提前写入。MM table关闭Failed handoff时由handoff authority在同一release hook铸造
    专用failure-release receipt；它只作清理审计，不转移registry/source ownership。所有root完成后仅到
-   `MmReadyFailureRootsFinalized`，最终整代audit/cleanup receipt与materializer `Retired`仍是下一提交点。
-   M1不做
+   `MmReadyFailureRootsFinalized`。最终无副作用审计还必须固定ledger的MM ReadyFailed首因与PM/MM masks、
+   handoff下一代仍未重铸、actual释放计数、registry、逐root resident/object/context、placement与seal
+   digest、InitialHandleTable和lifecycle completion；通过后才铸造不可转换为source rollback的
+   `BootFailedGenerationCleanupReceipt`，不可失败擦除全部shadow并最后写入materializer `Retired`。exact
+   retry只返回保存的同一历史receipt。M1不做
    同一BootGeneration内MM替换。正式 current-execution trap/adapter 随 C3 接线，但不得增加新的
    ABI `HandleType`；33–63 继续作为 boot/system 保留区；
 5. PM 在 MM Ready 后继续按 DAG 启动其余 bootstrap roots；block 服务建立唯一受控的数据面，挂载并验证 persistent raw store；

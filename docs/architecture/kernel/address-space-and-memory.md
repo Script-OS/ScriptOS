@@ -284,4 +284,12 @@ reservation、PTE、resident/device attachment全空，并预检页表根与ASID
 检查都必须发生在首次mutation之前。全代按root index逆序推进，已完成root只形成ledger identity与
 `CompletionRecord`可重证的连续suffix，不允许caller自报或通过稀疏bitmap跳过中间root。
 
+全部AddressSpace进入`Reclaimed`后仍须执行一次整代只读审计，不能以槽为空代替内存清理证明。最终
+cleanup digest同时绑定blueprint的object/mapping/resident实际需求、回滚阶段累计的exact释放计数与
+rollback digest、原object registry/root object-set、每个root的placement digest和
+InitialLayoutSeal digest、InitialHandleTable snapshot，以及对应`CompletionRecord`中的HandleTable/
+AddressSpace reclaim事实。ledger resident receipt中的`final_layout_digest`是seal digest；placement
+digest是独立事实，两者不得互换。只有审计全等才可擦除materializer残留的布局、对象、页、initial-handle
+历史并进入`Retired`；该cleanup receipt不恢复页、不持有source，也不能转换为prepublication rollback。
+
 **明确拒绝**：影子页表；把 MM 策略搬进内核；把 G 阶段建表搬进 guest；Linux buddy/slab/VMA；把 G-stage fault 当普通进程 page-in；因一个获授权的 4KiB sealed page 就给 workspace 暴露包含其他安全域数据的整块 2MiB leaf；PT-1 就改 `-device loader` 地址。

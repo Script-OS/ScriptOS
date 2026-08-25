@@ -1357,8 +1357,25 @@ owner，普通 bootstrap roots 也尚未获准继续启动。M1 固定以下语�
   `MmReadyFailureRootsFinalizing`；修复同一authority后从suffix边界续跑，不重放已关闭table、handoff或
   LaunchAuthority。全部root lifecycle完成后进入`MmReadyFailureRootsFinalized`，exact retry仍重证全部
   ledger identity、CompletionRecord、Reclaimed AddressSpace与Failed handoff release receipt。这个状态
-  仍不是materializer `Retired`，也不产生source rollback receipt；只有最后的整代journal审计、shadow
-  擦除和绑定actual counts/final digest的failed-generation cleanup receipt完成后才可Retired；
+  仍不是materializer `Retired`，也不产生source rollback receipt；
+- `MmReadyFailureRootsFinalized -> Retired`是一个无资源副作用的最终审计线性点。它必须先证明ledger仍为
+  exact `Unhealthy(mm_root_index, RootReadyFailed)`，started set恰为PM+MM、Ready set恰为PM；所有
+  mapping/page/object live journal为空且actual release counts全等于该blueprint；handoff authority仍处于
+  exact failed object的下一代`Vacant`（generation耗尽时为`Retired`），中间不得已经mint successor。
+  随后按canonical root index核对ledger resident receipt、materializer root object/scope/context、
+  placement digest、InitialLayoutSeal digest、InitialHandleTable snapshot、完整initial object历史，及
+  lifecycle `TerminationFact/CompletionRecord/Reclaimed AddressSpace`。resident receipt的
+  `final_layout_digest`固定表示InitialLayoutSeal digest，不能与placement digest混用；两个摘要均单独进入
+  最终digest；
+- 只有上述检查全部成功，materializer才生成domain-separated
+  `BootFailedGenerationCleanupReceipt`。它绑定generation、bundle/source lease provenance、完整root mask、
+  unhealthy masks/cause、object registry、逐root resident/object/context/layout/table/completion事实、
+  Failed handoff fact、actual object/mapping/page/root/AddressSpace释放计数和此前exact rollback digest。
+  然后执行不可失败的shadow scrub，并把`Retired`作为最后一次状态写入；完全相同的重试返回保存的同一
+  receipt，不重查或重放已释放authority。该receipt只是交给恢复协调者的历史审计事实，不是capability，
+  与prepublication `BootMaterializerRollbackReceipt`没有转换，也不能授权source rollback、恢复旧registry
+  或延长buffer lifetime。ledger继续保留`Unhealthy`首因；source lease早已在`RootsMaterialized`提交时
+  消费。最终审计前或部分root suffix完成时调用必须fail closed；
 - 不在 MM 的失败 syscall 临界区连带杀死已 Ready PM。PM 保留其 wired resident 执行面，只能调用受控
   generation cleanup/new-generation/reboot 操作；它不能把失败 handoff交给另一个进程、重新消费旧
   StartPermit或把旧 generation恢复为Active；

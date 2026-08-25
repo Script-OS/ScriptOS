@@ -605,6 +605,31 @@ impl BootMemoryHandoffAuthority {
         }
     }
 
+    /// Prove that the authority has advanced exactly past the failed object generation recorded
+    /// by its own release receipt and has not minted a successor. The receipt remains audit data;
+    /// this check grants no right to mint, import or recover the old registry.
+    pub(crate) fn validate_failed_release(
+        &self,
+        receipt: BootMemoryHandoffFailureReleaseReceipt,
+    ) -> Result<(), KernelStatus> {
+        let object = receipt.object();
+        if object.kind != HandleType::BootMemoryHandoff || object.generation == 0 {
+            return Err(KernelStatus::InvalidHandle);
+        }
+        match self.slot {
+            HandoffSlot::Vacant { next_generation }
+                if object.generation != RawHandle::GENERATION_MASK as u32
+                    && next_generation == object.generation + 1 =>
+            {
+                Ok(())
+            }
+            HandoffSlot::Retired if object.generation == RawHandle::GENERATION_MASK as u32 => {
+                Ok(())
+            }
+            _ => Err(KernelStatus::StaleHandle),
+        }
+    }
+
     /// MM 私有 staging 前的 effect-free handoff preflight。import operation digest 只由
     /// authority 对当前 Armed binding 派生，不能由 MM/caller payload 提供。
     pub(crate) fn preflight_import_commit(
@@ -1187,8 +1212,9 @@ mod tests {
             Err(KernelStatus::ResourceExhausted)
         );
 
-        authority.release(object);
+        let release = authority.release_exact(object).unwrap();
         assert_eq!(authority.phase(), BootMemoryHandoffPhase::Vacant);
+        assert_eq!(authority.validate_failed_release(release), Ok(()));
         assert_eq!(
             authority.failed_fact(object),
             Err(KernelStatus::StaleHandle)
@@ -1204,6 +1230,10 @@ mod tests {
             .unwrap();
         assert_eq!(next.slot, object.slot);
         assert_eq!(next.generation, object.generation + 1);
+        assert_eq!(
+            authority.validate_failed_release(release),
+            Err(KernelStatus::StaleHandle)
+        );
     }
 
     #[test]

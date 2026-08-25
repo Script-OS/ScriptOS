@@ -702,3 +702,38 @@ digest后保留该receipt。它不是capability，不转移registry/source/buffe
 `MmReadyFailureRootsFinalized`，仍不代表materializer Retired，也不能产生source rollback receipt。
 下一提交点必须全代核对actual释放计数、最终digest、已清shadow journal与failure-release receipt，再铸造
 failed-generation cleanup receipt并Retired；production ReadyFailed router在该点闭合前继续fail closed。
+
+## 37. 失败 generation 最终退休复用 Retired，但使用独立 cleanup receipt
+
+直接定稿：不再新增`CleanupAudited`长期phase。`MmReadyFailureRootsFinalized`已经表示全部live resource
+authority闭合，最后一步只做无副作用的整代事实审计；成功后复用materializer既有`Retired`终态。为了不把
+“已消费resident source的失败代”误装成prepublication abort，新增独立opaque
+`BootFailedGenerationCleanupReceipt`，且不提供到`BootMaterializerRollbackReceipt`或
+`BootGenerationRollbackReceipt`的转换。
+
+最终审计的前置条件固定为：ledger仍是exact MM root的`RootReadyFailed/Unhealthy`，started mask恰为
+PM+MM、Ready mask恰为PM；mapping/page/object live journal与move-only producer token均为空；actual
+object、mapping、resident page、root launch、AddressSpace释放计数分别精确匹配blueprint；handoff
+authority已经消费Failed observation并推进到该object generation的下一代`Vacant`，但尚未mint successor
+（generation耗尽时允许authority `Retired`）。partial root suffix、handoff successor或任一计数漂移均在
+shadow scrub前失败关闭。
+
+审计按canonical root index重证ledger resident receipt、materializer object-set/security scope/context、
+placement digest、InitialLayoutSeal digest、InitialHandleTable snapshot和完整initial object历史，再与
+lifecycle TerminationFact、CompletionRecord和exact Reclaimed AddressSpace全等核对。这里发现并纠正了两个
+易混淆语义：`prepared_initial_handle_count`在BootStaged后是历史基数，不是仍持有producer token的数量；
+producer token数组应为空，但历史基数必须等于blueprint slot count。ledger resident receipt的
+`final_layout_digest`表示InitialLayoutSeal digest，不是placement digest；最终摘要必须分别绑定两者。
+
+cleanup digest采用独立domain，绑定generation、bundle/source lease provenance、root mask、unhealthy
+masks/cause、object registry、每root materialization/object/context/layout/table/completion、Failed
+handoff fact、actual释放计数和此前rollback digest。全部验证成功后才不可失败擦除root/layout/object/page/
+initial-handle shadow，保存receipt，并把`Retired`作为最后状态写入；exact retry返回同一receipt，不重放
+resource close。receipt只交给恢复协调者作历史审计，不能恢复旧registry、授权source rollback或延长boot
+buffer lifetime；ledger继续保留原`Unhealthy`首因。
+
+对抗测试现覆盖：service suffix已经完成而MM root尚未finalize时提前退休被拒绝；恢复authority后完整关闭
+三root；final audit核对actual 9 objects、9 mappings、21 pages、3 root launches、3 AddressSpaces；首次
+Retired与完全相同重试返回同一非零cleanup digest且不重复释放。下一实现项可以接production
+current-execution ReadyFailed router，但只能调用这一条完整composite，不能增加兼容分支、半程成功响应或
+新的ABI `HandleType`。

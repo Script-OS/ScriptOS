@@ -4469,6 +4469,10 @@ mod tests {
             Ok(ProcessLifecycle::Reclaiming)
         );
         assert_eq!(handoff.phase(), BootMemoryHandoffPhase::Failed);
+        assert_eq!(
+            materializer.retire_mm_ready_failure_generation(&ledger, &lifecycle, &handoff),
+            Err(BootMaterializerError::WrongPhase)
+        );
         ipc.wait_core_mut().bind_thread(mm_wait_thread).unwrap();
         materializer
             .finalize_mm_ready_failure_roots(
@@ -4516,6 +4520,25 @@ mod tests {
                 &mut resident,
             )
             .unwrap();
+        assert_eq!(handoff.phase(), BootMemoryHandoffPhase::Vacant);
+        let retired = materializer
+            .retire_mm_ready_failure_generation(&ledger, &lifecycle, &handoff)
+            .unwrap();
+        assert_eq!(retired.generation(), ledger.health().unwrap().generation);
+        assert_eq!(retired.failed_handoff(), handoff_object);
+        assert_eq!(retired.released_objects(), 9);
+        assert_eq!(retired.released_mappings(), 9);
+        assert_eq!(retired.released_pages(), 21);
+        assert_eq!(retired.released_root_launches(), 3);
+        assert_eq!(retired.released_address_spaces(), 3);
+        assert_ne!(retired.cleanup_digest(), [0; 32]);
+        assert!(!materializer.mm_ready_failure_cleanup_pending());
+        assert_eq!(
+            materializer
+                .retire_mm_ready_failure_generation(&ledger, &lifecycle, &handoff)
+                .unwrap(),
+            retired
+        );
         assert_eq!(handoff.phase(), BootMemoryHandoffPhase::Vacant);
     }
 

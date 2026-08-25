@@ -1573,8 +1573,19 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   Failed handoff observation由handoff authority release hook铸造专用receipt并由materializer保存；receipt
   不授权registry/source。对抗fixture故意删除MM wait binding，证明service suffix已完成而MM effect-free
   失败后可恢复binding继续，最终三root Completed、三AddressSpace Reclaimed、handoff Failed->Vacant，
-  完成态重试零重复释放。下一步只剩整代final audit、shadow journal擦除、failed-generation cleanup
-  receipt与materializer Retired；在此之前production ReadyFailed router继续fail closed。
+  完成态重试零重复释放。
+- **Progress（2026-08-27，failed generation final audit and retirement）**：已闭合
+  `MmReadyFailureRootsFinalized -> Retired`。最终入口不再修改任何资源authority，先固定ledger仍为exact
+  MM `RootReadyFailed/Unhealthy`、started=PM+MM、Ready=PM，确认Failed handoff generation已推进但未
+  mint successor，且live mapping/page/object journal为空、actual释放计数与blueprint全等；再按canonical
+  root顺序联合核对resident/object/context、placement、InitialLayoutSeal、InitialHandleTable、
+  TerminationFact/CompletionRecord与Reclaimed AddressSpace。domain-separated cleanup digest还绑定source/
+  bundle provenance、registry、rollback digest和failure fact。全部成功后不可失败scrub shadow、最后写
+  materializer `Retired`并保存opaque exact-retry receipt；该receipt与prepublication rollback完全分型，
+  不授权source/registry恢复。fixture覆盖partial suffix提前退休拒绝、actual 9 objects/9 mappings/21 pages/
+  3 roots/3 AddressSpaces以及Retired精确幂等。至此MM首次Ready失败的kernel-private cleanup机制闭合；下一
+  步可接production current-execution ReadyFailed router，但必须保持单一composite，不增加compatibility
+  branch或新ABI `HandleType`。
 - **Progress（2026-08-27，post-materializer launch identity correction）**：root resident receipt
   新增显式 LaunchOperationId，并与原有 exact LaunchAuthority 一起进入 root-set digest；ledger
   root-start plan携带二者，lifecycle要求当前 permit slot authority/operation全等，StartFact launch

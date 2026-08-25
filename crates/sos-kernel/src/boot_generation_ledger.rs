@@ -254,6 +254,14 @@ impl BootRootMaterializationReceipt {
         self.prepared_lifecycle_epoch
     }
 
+    pub(crate) const fn final_layout_digest(self) -> [u8; 32] {
+        self.final_layout_digest
+    }
+
+    pub(crate) const fn initial_handle_table(self) -> HandleTableSnapshotId {
+        self.initial_handle_table
+    }
+
     pub(crate) const fn launch_operation(self) -> crate::lifecycle::LaunchOperationId {
         self.launch_operation
     }
