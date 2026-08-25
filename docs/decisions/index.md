@@ -5,7 +5,7 @@
 
 ## 4. 已确认决策记录（ADR 摘要）
 
-本节按时间保留 ADR 编号和实现证据。**后编号 ADR 可以取代前编号 ADR；被取代的旧行只用于解释历史实现，不再约束目标架构。** 本轮主要取代链为：D12→D68/D77，D19 的执行优先级→D91→D92，D22→D70，D26/D50 的设备数据面→D72/D87，D31/D33/D34 的 PID/平面名/无限回收 POC→D82–D89/D94/D96/D101/D110，D36/D43/D48/D49 的编排归属→D66，D37→D74，D38/D39/D42→D71，D41/D45→D69/D70，D44/D46 的固定 cache→D67/D94，D43 的退出协议→D90，D46 的手写 WASM 子集定位→D91/D92，D65 的“VS 默认 2MiB、4KiB 后置”→D93，D78 的单一 Owner/未定义 commitment→D94/D95，D89 的抽象分页快路径→D96/D97，shell exit/PM 固定 shutdown cascade/guest SRST→D99，单 ProcessContext 调度/Blocked 标志/裸 rdtime→D100–D102，raw getchar/直接 UART/固定 shell PID→D105–D107/D110，W-block capture/status 与 `/tmp/.pipe`→D103/D104，当前 0–12/裸 PID-GPA/workspace passthrough/append-only 编号纪律→D110，D58/D63/D111 的单 guest 单 vCPU/单 hart M1→D121，`mem` caller-arena/single-hart/global-list 的长期边界→D122，磁盘自报 selector/普通 block 可见 boot range/非原子 boot-control 更新→D123，VirtIO legacy boot transport/双版本 fallback→D124。
+本节按时间保留 ADR 编号和实现证据。**后编号 ADR 可以取代前编号 ADR；被取代的旧行只用于解释历史实现，不再约束目标架构。** 本轮主要取代链为：D12→D68/D77，D19 的执行优先级→D91→D92，D22→D70，D26/D50 的设备数据面→D72/D87，D31/D33/D34 的 PID/平面名/无限回收 POC→D82–D89/D94/D96/D101/D110，D36/D43/D48/D49 的编排归属→D66，D37→D74，D38/D39/D42→D71，D41/D45→D69/D70，D44/D46 的固定 cache→D67/D94，D43 的退出协议→D90，D46 的手写 WASM 子集定位→D91/D92，D65 的“VS 默认 2MiB、4KiB 后置”→D93，D78 的单一 Owner/未定义 commitment→D94/D95，D89 的抽象分页快路径→D96/D97，shell exit/PM 固定 shutdown cascade/guest SRST→D99，单 ProcessContext 调度/Blocked 标志/裸 rdtime→D100–D102，raw getchar/直接 UART/固定 shell PID→D105–D107/D110，W-block capture/status 与 `/tmp/.pipe`→D103/D104，当前 0–12/裸 PID-GPA/workspace passthrough/append-only 编号纪律→D110，D58/D63/D111 的单 guest 单 vCPU/单 hart M1→D121，`mem` caller-arena/single-hart/global-list 的长期边界→D122，磁盘自报 selector/普通 block 可见 boot range/非原子 boot-control 更新→D123，VirtIO legacy boot transport/双版本 fallback→D124，磁盘/DTB/环境临时拼装 machine policy 与默认双 workspace→D125。
 
 | # | 决策 | 理由 |
 |---|---|---|
@@ -83,5 +83,6 @@
 | D122 | mimalloc 借鉴边界与 Native runtime heap | [`D122-native-runtime-heap.md`](D122-native-runtime-heap.md) |
 | D123 | BootMachinePolicy、双页 boot-control、HiveBase protected I/O/private handoff，以及raw-slot SoS kernel bootstrap唯一权威 | [`D123-boot-store-control-authority.md`](D123-boot-store-control-authority.md) |
 | D124 | Production boot block 只接受现代 VirtIO MMIO Version=2；mandatory flush、单 queue split ring、无 legacy fallback | [`D124-modern-virtio-boot-block.md`](D124-modern-virtio-boot-block.md) |
+| D125 | formal boot 工件只消费唯一编译期 `MachineGenerationManifest`；同一 manifest 同时驱动 typed policy 与 raw image provisioning，私钥外置；M1 production 默认单 normal workspace，A/B workspace 仅测试 | [`D125-machine-generation-manifest.md`](D125-machine-generation-manifest.md) |
 
-这些文件共同组成 §4 的 ADR 记录；本索引只负责导航与取代链摘要，不能被当成 D56–D124 正文的替代品。
+这些文件共同组成 §4 的 ADR 记录；本索引只负责导航与取代链摘要，不能被当成 D56–D125 正文的替代品。

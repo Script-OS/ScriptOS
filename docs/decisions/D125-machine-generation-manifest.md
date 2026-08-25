@@ -1,0 +1,85 @@
+# MachineGenerationManifest、信任根注入与默认单 workspace（D125）
+
+> 状态：**已确认**（2026-08-25）。受保护 boot store 与 raw-slot 启动事务见
+> [`D123`](D123-boot-store-control-authority.md)，平台资源摘要见
+> [`D121`](D121-dtb-resource-adaptation.md)，production block transport 见
+> [`D124`](D124-modern-virtio-boot-block.md)，实施状态见
+> [`plan.md` 的 BOOT-1](../roadmap/plan.md)。
+
+## D125：machine generation 的信任输入只能有一个编译期来源
+
+`BootMachinePolicy` 不能从 raw disk、DTB、设备枚举顺序、环境变量、QEMU 命令行或测试 fixture
+临时拼装。formal boot 工件必须在构建期消费唯一 canonical `MachineGenerationManifest`，并把由它
+生成的不可变 typed policy 嵌入当前 machine generation。该 manifest 是 provisioning authority，
+不是 VU 可读配置、磁盘 wire object、运行期服务或可热更新文件。
+
+manifest 至少固定：
+
+- nonzero machine-policy epoch；
+- exact boot block resource 的 canonical platform descriptor，以及由唯一共享算法得到的
+  `block_resource_digest`；
+- expected logical block size；
+- 两张 4096-byte boot-control page 的 exact block ranges；
+- 两个等长 A/B protected boot slot 的 exact block ranges；
+- candidate attempt ceiling；
+- 有界、key-id 唯一的 Ed25519 trust roster，其中每项只有 opaque `key_id` 与 public key。
+
+builder 必须先对 canonical manifest 做完整静态校验，再生成 HiveBase 消费的 typed immutable policy；
+HiveBase 启动时仍须使用 D121 inventory 与 D124 device config 独立复核 exact resource identity、logical
+block size、capacity 和所有 protected ranges。构建期通过不替代运行期交叉核对，任一不一致都在任何
+protected I/O 前进入 recovery。
+
+## 单一输入、两个构建输出
+
+同一份 manifest 必须同时驱动：
+
+1. formal boot/HiveBase 工件中的不可变 machine policy；
+2. raw image builder 的 protected-range 布局、初始 canonical boot-control page 和 A/B slot
+   placement。
+
+两条链不得各自维护 LBA、policy epoch、key roster 或 resource digest 常量。raw image builder
+可以另外取得待签 bundle 与 signing-key handle，但必须证明该私钥对应 manifest roster 中 exact
+public key/key id；签名私钥不得进入 manifest、仓库、生成的 Rust source、boot image、raw disk
+metadata、日志或测试快照。
+
+canonical platform resource digest 只保留一份 authority-free 纯机制。manifest compiler 与
+HiveBase D121 inventory consumer调用同一机制；禁止 host builder 与 target runtime 各写一套 hash
+字段顺序。manifest 保存用于复算的 stable descriptor，生成结果嵌入 exact digest；parser-local
+NodeId、raw phandle、枚举序号、capacity、feature bits 与 queue ceiling仍不得进入 selector。
+
+## 工件隔离与失败语义
+
+- production formal generation、C3 test generation 与 recovery generation可以使用不同 manifest，
+  但它们是不同构建工件；同一 release image 中不得按磁盘字段、启动字符或运行时 mode 切换 trust
+  roster、protected ranges、legacy loader 或启动 dispatcher。
+- C3 可以使用仓库明确标记的测试 public key和外部测试 signing key；该 manifest只生成测试工件，
+  不能被 production artifact静默采用。
+- manifest 缺失、非 canonical、字段溢出、range 重叠、key malformed/duplicate、builder 产物漂移、
+  runtime DTB/device mismatch均 fail closed。不存在“选择第一块盘”“读取磁盘公钥”“默认 LBA”或
+  legacy FAT/QEMU-loader fallback。
+- machine policy 变更必须产生新 machine generation，并重新生成 formal boot 与 raw image
+  provisioning 输出；不得只替换其中一个产物。
+
+## 默认单 workspace；A/B workspace 只属于测试
+
+M1 production profile 在启动时默认只建立一个 normal workspace。SYSTEM boot workspace 是启动期
+私有执行/交接域，不计作第二个用户 workspace；SoS bootstrap、PM first、root materialization 和
+terminal/session初始化都不得硬编码 workspace A/B、两个 workspace slot或轮转次序。
+
+旧 POC 中的 guest A/B、B2、双 workspace close-out、A↔B focus/terminal 切换只保留冻结回归或后续
+T5/FOCUS-1 测试含义。需要测试多 workspace 时，由 test BootGeneration 的装配图、workspace create
+事务和显式资源 grant增加实例；production默认、machine manifest、kernel bootstrap ABI、raw slot
+格式和 `BootServiceSet` 都不能因此写死第二个 workspace。这里的 **A/B boot slot** 是持久启动更新
+协议，与 A/B workspace 完全无关，仍由 D123 保留。
+
+## 实施顺序
+
+1. 固定 manifest source、builder validation 与 generated typed policy 边界；
+2. 抽出并共用 canonical platform resource digest 纯机制，加入 host/target 对账 fixture；
+3. 让 raw image builder 与 formal boot 工件只消费同一 manifest；
+4. 以 manifest 构造 `BootMachinePolicy`，接入 D123/D124 raw-slot orchestrator；
+5. 建立独立 C3 test generation，证明错误 manifest/resource/key/range全部在 I/O 或 entry 前拒绝；
+6. C7 删除 legacy QEMU loader、运行时模式分支以及任何默认双 workspace producer。
+
+在第 4–5 步完成前，production-shaped authority type、host fixture 或编译期测试 key均不能被描述为
+raw production boot。

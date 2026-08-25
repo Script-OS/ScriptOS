@@ -4,6 +4,8 @@
 > [`boot-slot-v1.md`](../interfaces/storage-formats/boot-slot-v1.md)，启动事务见
 > [`startup-and-exit.md` §2.18.5](../architecture/execution/startup-and-exit.md#2185-bootgeneration-物化事务与-pm-first-线性化)，
 > production boot block transport 见 [`D124`](D124-modern-virtio-boot-block.md)，
+> machine-generation provisioning 与默认单 workspace 见
+> [`D125`](D125-machine-generation-manifest.md)，
 > 实施状态见 [`plan.md` 的 BOOT-1](../roadmap/plan.md)。
 
 ## D123：boot store 不是普通 block namespace
@@ -387,6 +389,8 @@ release方法。
 
 ## 实施顺序
 
+0. 从 D125 唯一编译期 `MachineGenerationManifest` 生成 typed `BootMachinePolicy` 与 raw image
+   protected layout；禁止测试 key/LBA、磁盘字段或 DTB 临时拼装 production policy；
 1. 固定 authority-free control page decoder/encoder 与 host corruption/power-cut tests；
 2. 实现 HiveBase policy validation、A/B selector、attempt transition 与 source-lease authority；
 3. 从 D121 exact resource 和唯一 HPA ledger 分别建立 boot-only modern VirtIO adapter 与

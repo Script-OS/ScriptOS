@@ -958,6 +958,15 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   queue owner，也不新增 ABI HandleType。当前实施顺序为 `wire decoder -> policy/selector/source
   authority -> exact DTB block adapter -> source gateway/inventory bind`，任一 host fixture不能
   提前宣称 raw production boot。
+- **Decision（2026-08-25，D125 machine-generation manifest/default workspace）**：formal boot
+  工件在构建期只消费唯一 canonical `MachineGenerationManifest`；它固定 exact platform resource
+  descriptor/digest、logical block size、双 control page、A/B protected slot、attempt ceiling、
+  policy epoch与Ed25519 public trust roster，并同时驱动嵌入HiveBase的typed policy和raw image
+  provisioning。signing private key只由外部builder handle持有且必须与roster对账，不得进入仓库、
+  manifest或工件。host builder与HiveBase共用一份canonical resource digest纯机制；runtime仍以
+  D121/D124事实独立复核。M1 production默认一个normal workspace，SYSTEM boot workspace不计作
+  第二个；旧guest/workspace A/B只属测试，不能写死进manifest、BootServiceSet、bootstrap ABI或
+  scheduler。这里的A/B boot slot与workspace无关。
 - **Progress（2026-08-25，control/policy/source mechanism）**：`shared::boot_control` 已固定
   4096-byte v1 canonical encoder/decoder、CRC32C/marker/reserved/identity/in-flight 门和严格双页
   newest selection；HiveBase `boot_store` 已实现 exact machine policy/device geometry admission、

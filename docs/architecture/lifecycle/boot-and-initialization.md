@@ -7,6 +7,13 @@
 
 ### 2.13.1 启动交接
 
+formal boot 工件先在构建期消费 D125 唯一 canonical `MachineGenerationManifest`。同一 manifest
+生成 HiveBase 内嵌 typed `BootMachinePolicy` 与 raw image builder 使用的 protected layout；磁盘、
+DTB、环境变量和测试 fixture 都不能提供或替换 trust roster/LBA/resource selector。启动期 DTB 与
+device config只用于独立复核该 exact policy。M1 production 默认只建立一个 normal workspace；
+SYSTEM boot workspace不计作第二个用户 workspace，旧 A/B workspace 仅是测试生成，不能进入下述
+启动状态机或默认 root 集。
+
 启动文件系统采用分阶段交接：
 
 1. persistent raw slot 中的 signed bundle 全局恰好包含一份 load-ready
