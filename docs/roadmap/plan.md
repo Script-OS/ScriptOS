@@ -1141,6 +1141,13 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   来自 machine facet authority，BootMemoryHandoff 只能来自 generation-local handoff authority。
   任一 producer 失败先逆序 release 全部未 staging reservation，所有 production tables 保持原样；
   全代 producer 与 lifecycle preflight 均成功后才提交 BootStaged slots。
+- **Progress（2026-08-25，首个 typed producer）**：materializer 已把 exact semantic approval、
+  预计算 deadline、signed rights/budget/depth、actual registry receipt 与 MM root draft 交给专属
+  `BootMemoryHandoffAuthority`，由其唯一 mint/current-revocation 路径形成
+  `GrantCeiling -> PreparedBootInitialHandle`。未 staging token 现在可以线性交回原 authority；
+  handoff 归还后推进 object generation，且同一 BootGeneration 不可重铸。该切片没有为其它
+  source kind 增加 generic fallback；Process/StartPermit lifecycle object observation、Endpoint
+  graph 和 HiveBase/clock facet authority 仍是完整 composite 的剩余生产者。
 - **Progress（2026-08-25，source-release 线性化纠正）**：ledger 不再在最后一份逐 root
   receipt 入账时提前标记 `RootsMaterialized`。正式顺序固定为
   `CapacityReserved -> RootReceiptsComplete -> SourceReleasePending -> RootsMaterialized`：

@@ -1479,6 +1479,12 @@ impl PreparedBootInitialHandle {
     pub(crate) const fn object(&self) -> ObjectRef {
         self.capability.object
     }
+
+    /// Whole-generation producer preflight 失败时把尚未 staging 的 owned reference 原样交回
+    /// 其 typed authority。该路径不接触目标 table，也不能恢复已经进入 BootStaged 的项。
+    pub(crate) fn return_to_producer<O: ObjectAccess>(self, objects: &mut O) {
+        objects.release(self.capability.object);
+    }
 }
 
 /// 对一个 root 的完整 typed producer 结果做无副作用 table preflight。目标 slots 必须

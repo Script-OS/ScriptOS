@@ -1088,6 +1088,7 @@ mod tests {
             BootMonotonicError, BootMonotonicSource, BootResidentGateway, BootRootMaterializer,
             BootScrubRequest,
         },
+        boot_memory_handoff::{BootMemoryHandoffAuthority, BootMemoryHandoffPhase},
         capability::{HandleTable, ObjectRef, MAX_HANDLES_PER_PROCESS},
         fault::{
             BootResidentBackingReceipt, BootResidentContentPolicy, ResidentCapabilityKey,
@@ -2658,6 +2659,26 @@ mod tests {
         assert_eq!(
             materializer.initial_handle_deadline(1, 2),
             Ok(Deadline::new(1_250, 9))
+        );
+        let mut handoff = BootMemoryHandoffAuthority::new();
+        let prepared_handoff = materializer
+            .prepare_boot_memory_handoff_handle(&transaction, 1, 2, &mut handoff)
+            .unwrap();
+        assert_eq!(
+            prepared_handoff.object().kind,
+            HandleType::BootMemoryHandoff
+        );
+        prepared_handoff.return_to_producer(&mut handoff);
+        assert_eq!(handoff.phase(), BootMemoryHandoffPhase::Vacant);
+        let remint_error =
+            match materializer.prepare_boot_memory_handoff_handle(&transaction, 1, 2, &mut handoff)
+            {
+                Ok(_) => panic!("one boot generation must not remint its handoff object"),
+                Err(error) => error,
+            };
+        assert_eq!(
+            remint_error,
+            BootMaterializerError::AuthorityRejected(KernelStatus::StalePermit)
         );
         assert_eq!(
             lifecycle.address_space_phase(root0_space),

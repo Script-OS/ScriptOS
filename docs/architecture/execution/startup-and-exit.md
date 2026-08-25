@@ -571,6 +571,21 @@ digest 或 lease epoch 都不足以把两个独立 boot transaction 区分开。
 grant，也不能越过 source release；后续 producer 只能取回对应槽的 exact deadline，不能再次
 读取时钟或改写 window。
 
+approval 到 `GrantCeiling` 的合成只允许发生在 materializer 的 typed producer 方法中：它
+重新绑定 exact source transaction 与 plan 槽，从 signed intent 原样复制 rights、operation
+budget、delegation depth，并取回该槽预计算的 deadline；随后对应 object authority 才能补入
+actual ObjectRef/current RevocationStamp。capability-table 的 `PreparedBootInitialHandle`
+构造器不审批 policy，它只能消费这一上层合成结果。全代 producer preflight 失败时，尚未进入
+`BootStaged` 的 owned reference 必须逆序交还原 authority；已经 staging 的项只能走 exact
+table abort，二者不能混用。
+
+`BootMemoryHandoff` 是首个接通这条链的 source kind：materializer 以 actual registry receipt、
+MM root draft Process/role/prepared LifecycleEpoch 调用专属 handoff authority 铸造唯一线性对象，
+再把其 current revocation 与 approved exact bounds 合成 prepared handle。该对象不执行 retain；
+未 staging 的失败归还会推进 handoff object generation，并由 boot-generation high-water 禁止同代
+重铸。这个接线不构成其它 source kind 的 fallback：Process/StartPermit、Endpoint 与 machine
+facet 必须分别具备自己的 exact authority 后才能进入同一 composite。
+
 `LayoutsSealed -> LaunchDraftsPrepared` 是一个 **整代事务**，不是逐 root 可观察状态。
 materializer 必须先用同一份 BootMonotonic snapshot 对全部 canonical roots 做无副作用
 preflight；任一 root 失败时，所有 lifecycle 槽仍保持 `BootReserved`，全部

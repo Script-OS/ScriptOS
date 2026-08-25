@@ -16,19 +16,20 @@ use core::mem::MaybeUninit;
 use shared::{
     boot_bundle::MAX_BOOT_ROOTS,
     boot_root::{
-        RootImageMappingKind, MAX_INITIAL_HANDLE_ENTRIES, MAX_ROOT_IMAGE_MAPPINGS,
-        NO_MAPPING_INDEX, ROOT_PAGE_BYTES,
+        BootHandleSourceKind, InitialHandleIntent, RootImageMappingKind,
+        MAX_INITIAL_HANDLE_ENTRIES, MAX_ROOT_IMAGE_MAPPINGS, NO_MAPPING_INDEX, ROOT_PAGE_BYTES,
     },
     kernel_abi::{AbsoluteDeadline, HandleType, KernelStatus},
 };
 
-use security::Deadline;
+use security::{Deadline, GrantBounds, GrantCeiling, Rights};
 
 use crate::{
     boot_generation::{BootGenerationBlueprint, BootRootMaterializationSource},
     boot_generation_ledger::BootGenerationMaterialization,
     boot_layout::{BootMappingPlacement, BootRootLayoutPlan},
-    capability::{ObjectAccess, ObjectRef},
+    boot_memory_handoff::BootMemoryHandoffAuthority,
+    capability::{ObjectAccess, ObjectRef, PreparedBootInitialHandle},
     fault::{
         BootResidentBackingReceipt, BootResidentClaims, BootResidentContentPolicy,
         BootResidentPageFact, BootResidentPageIdentity, MaterializingResidentPage,
@@ -501,6 +502,7 @@ pub(crate) struct BootRootMaterializer<
     root_layout_seals: [Option<InitialLayoutSeal>; MAX_BOOT_ROOTS],
     root_seal_digests: [Option<[u8; 32]>; MAX_BOOT_ROOTS],
     root_initial_handle_deadlines: [[Option<Deadline>; MAX_INITIAL_HANDLE_ENTRIES]; MAX_BOOT_ROOTS],
+    object_registry_receipt: Option<BootObjectRegistryReceipt>,
     objects: [Option<BootMemoryObjectRecord>; OBJECTS],
     root_scopes: [Option<SecurityScopeId>; MAX_BOOT_ROOTS],
     root_receipts: [Option<BootRootObjectReceipt>; MAX_BOOT_ROOTS],
@@ -614,6 +616,7 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
             core::ptr::addr_of_mut!((*this).root_seal_digests).write([None; MAX_BOOT_ROOTS]);
             core::ptr::addr_of_mut!((*this).root_initial_handle_deadlines)
                 .write([[None; MAX_INITIAL_HANDLE_ENTRIES]; MAX_BOOT_ROOTS]);
+            core::ptr::addr_of_mut!((*this).object_registry_receipt).write(None);
             core::ptr::addr_of_mut!((*this).objects).write([None; OBJECTS]);
             core::ptr::addr_of_mut!((*this).root_scopes).write([None; MAX_BOOT_ROOTS]);
             core::ptr::addr_of_mut!((*this).root_receipts).write([None; MAX_BOOT_ROOTS]);
@@ -1133,7 +1136,7 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
     }
 
     pub(crate) fn complete_object_registry(
-        &self,
+        &mut self,
     ) -> Result<BootObjectRegistryReceipt, BootMaterializerError> {
         if self.phase != BootMaterializerPhase::ObjectsComplete
             || self.object_count != self.blueprint.requirements.memory_objects as usize
@@ -1153,7 +1156,7 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
         if digest_is_zero(&registry_digest) {
             return Err(BootMaterializerError::NamespaceExhausted);
         }
-        Ok(BootObjectRegistryReceipt {
+        let receipt = BootObjectRegistryReceipt {
             generation: self.generation,
             bundle_digest: self.blueprint.bundle_digest,
             object_count: self.object_count as u32,
@@ -1163,7 +1166,9 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
             next_mapping_id: self.next_mapping_id,
             next_security_scope_id: self.next_security_scope_id,
             registry_digest,
-        })
+        };
+        self.object_registry_receipt = Some(receipt);
+        Ok(receipt)
     }
 
     /// Bind the completed object registry to the already-reserved canonical lifecycle slots.
@@ -1849,6 +1854,91 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
             .copied()
             .flatten()
             .ok_or(BootMaterializerError::WrongRoot)
+    }
+
+    fn initial_handle_grant_bounds(
+        &self,
+        transaction: &BootGenerationMaterialization<'_, '_>,
+        root_index: usize,
+        handle_index: usize,
+    ) -> Result<(InitialHandleIntent, GrantBounds), BootMaterializerError> {
+        self.require_transaction(transaction)?;
+        let root = self
+            .blueprint
+            .root(root_index)
+            .ok_or(BootMaterializerError::WrongRoot)?;
+        if handle_index >= root.initial_handle_count as usize {
+            return Err(BootMaterializerError::WrongRoot);
+        }
+        let approval = transaction
+            .initial_handle_approval(root_index, handle_index)
+            .map_err(|_| BootMaterializerError::WrongTransaction)?;
+        if approval.bundle_digest() != self.blueprint.bundle_digest
+            || approval.trust_policy_epoch() != self.blueprint.trust_policy_epoch
+            || approval.root_index() != root.root_index
+            || approval.root_role() != root.role
+            || approval.initial_handle_plan_digest() != root.initial_handle_plan_digest
+            || approval.handle_index() != handle_index as u32
+            || approval.boot_attempt() != self.source_boot_attempt
+            || approval.physical_slot_generation() != self.source_physical_slot_generation
+            || approval.source_lease_epoch() != self.source_lease_epoch
+        {
+            return Err(BootMaterializerError::WrongTransaction);
+        }
+        let intent = approval.intent();
+        let bounds = GrantBounds::new(
+            Rights::from_bits(intent.rights),
+            self.initial_handle_deadline(root_index, handle_index)?,
+            intent.operation_budget,
+            intent.delegation_depth,
+        );
+        Ok((intent, bounds))
+    }
+
+    /// Resolve the one signed BootMemoryHandoff intent through its dedicated linear authority.
+    /// This is the only source kind whose complete producer authority exists today; no generic
+    /// object fallback is permitted for the other kinds.
+    pub(crate) fn prepare_boot_memory_handoff_handle(
+        &self,
+        transaction: &BootGenerationMaterialization<'_, '_>,
+        root_index: usize,
+        handle_index: usize,
+        handoff: &mut BootMemoryHandoffAuthority,
+    ) -> Result<PreparedBootInitialHandle, BootMaterializerError> {
+        let (intent, bounds) =
+            self.initial_handle_grant_bounds(transaction, root_index, handle_index)?;
+        if intent.source_kind != BootHandleSourceKind::BootMemoryHandoff {
+            return Err(BootMaterializerError::WrongRoot);
+        }
+        let draft = if root_index < self.drafted_launch_count {
+            // SAFETY: LaunchDraftsPrepared owns the exact canonical initialized draft prefix.
+            unsafe { self.root_launch_drafts[root_index].assume_init_ref() }
+        } else {
+            return Err(BootMaterializerError::WrongRoot);
+        };
+        let registry = self
+            .object_registry_receipt
+            .ok_or(BootMaterializerError::WrongPhase)?;
+        let object = handoff
+            .mint(
+                self.generation,
+                draft.role(),
+                draft.process(),
+                draft.lifecycle_epoch(),
+                registry.registry_digest(),
+            )
+            .map_err(BootMaterializerError::AuthorityRejected)?;
+        let revocation = handoff
+            .current_revocation(object)
+            .expect("fresh handoff mint must expose its exact current revocation stamp");
+        let grant = GrantCeiling::new(bounds, revocation);
+        match PreparedBootInitialHandle::from_typed_producer(intent.target_slot, object, grant) {
+            Ok(prepared) => Ok(prepared),
+            Err(status) => {
+                handoff.release(object);
+                Err(BootMaterializerError::AuthorityRejected(status))
+            }
+        }
     }
 
     /// Roll back a fully published or sealed-but-unbound boot page set. A sealed generation is
