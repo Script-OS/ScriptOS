@@ -10,6 +10,8 @@ description = "ScriptOS cross-layer canonical wire contracts plus migration-only
 default = []
 boot-auth = ["boot-handoff", "dep:ed25519-dalek"]
 boot-handoff = ["dep:blake3", "dep:constant_time_eq"]
+platform-resource = ["dep:blake3"]
+machine-generation = ["platform-resource", "boot-auth"]
 
 [dependencies]
 blake3 = { version = "1.8", default-features = false, optional = true }

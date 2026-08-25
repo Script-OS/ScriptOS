@@ -199,6 +199,18 @@ impl<'a> TrustedBootRoster<'a> {
         self.keys.len()
     }
 
+    /// Validate every configured public key before a machine policy can reach protected I/O.
+    #[cfg(feature = "boot-auth")]
+    pub fn validate_verifying_keys(self) -> Result<(), BootSlotError> {
+        use ed25519_dalek::VerifyingKey;
+
+        for key in self.keys {
+            VerifyingKey::from_bytes(&key.public_key)
+                .map_err(|_| BootSlotError::InvalidVerifyingKey)?;
+        }
+        Ok(())
+    }
+
     #[cfg(feature = "boot-auth")]
     fn find(self, key_id: &[u8; 32]) -> Option<TrustedBootKey> {
         self.keys.iter().copied().find(|key| key.key_id == *key_id)

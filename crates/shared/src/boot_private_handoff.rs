@@ -1029,9 +1029,17 @@ mod tests {
             if operation == HandoffOperation::BindGeneration {
                 response.operation_digest = [0; 32];
             }
-            response.receipt_digest = boot_private_handoff_success_receipt_digest(response)
-                .unwrap()
-                .bytes();
+            #[cfg(feature = "boot-handoff")]
+            {
+                response.receipt_digest = boot_private_handoff_success_receipt_digest(response)
+                    .unwrap()
+                    .bytes();
+            }
+            #[cfg(not(feature = "boot-handoff"))]
+            {
+                // Without the digest feature this test covers only canonical shape/round-trip.
+                response.receipt_digest = [0x44; 32];
+            }
             let out = BootPrivateHandoffPage::new(response)
                 .unwrap()
                 .encode()

@@ -26,6 +26,10 @@ use shared::device_gateway::{
     PhysicalDeviceId, PhysicalDeviceLeaseGrant, PhysicalDeviceStoppedGrant,
     WorkspaceResourceIdentity, DEVICE_PAGE_BYTES, DEVICE_WINDOW_LIMIT,
 };
+use shared::platform_resource::{
+    canonical_platform_resource_digest as hash_platform_resource, PlatformInterruptDigestInput,
+    PlatformResourceDigestInput, PlatformResourceDigestKind,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DeviceAuthorityError {
@@ -2484,7 +2488,9 @@ fn describe_virtio_transport(
     };
     Ok(Some(PlatformDeviceSpec {
         platform_node: node.raw(),
-        resource_digest: canonical_platform_resource_digest(inventory, node, resource, interrupt)?,
+        resource_digest: platform_resource_digest_from_inventory(
+            inventory, node, resource, interrupt,
+        )?,
         class,
         isolation: DmaIsolation::NoIommuBounce,
         resource_revision: 1,
@@ -2504,7 +2510,9 @@ fn describe_uart(
     let interrupt = exact_interrupt_property(inventory, node)?;
     Ok(PlatformDeviceSpec {
         platform_node: node.raw(),
-        resource_digest: canonical_platform_resource_digest(inventory, node, resource, interrupt)?,
+        resource_digest: platform_resource_digest_from_inventory(
+            inventory, node, resource, interrupt,
+        )?,
         class: DeviceClass::Uart,
         isolation: DmaIsolation::NoIommuBounce,
         resource_revision: 1,
@@ -2564,9 +2572,10 @@ fn exact_interrupt_property(
     Ok(Some(*interrupt))
 }
 
-/// Canonical stable selector for one D121 platform resource. Parser-local NodeId, runtime
-/// PhysicalDeviceId and mutable device config are intentionally excluded.
-fn canonical_platform_resource_digest(
+/// Collect and validate inventory facts for one D121 platform resource. Parser-local NodeId,
+/// runtime PhysicalDeviceId and mutable device config are intentionally excluded. The shared
+/// module owns the canonical hash byte order.
+fn platform_resource_digest_from_inventory(
     inventory: &PlatformInventory,
     node: NodeId,
     resource: ResourceRange,
@@ -2578,18 +2587,11 @@ fn canonical_platform_resource_digest(
         .find(|candidate| candidate.id == node)
         .ok_or(DeviceAuthorityError::InvalidSpec)?;
     let kind = match resource_node.kind {
-        ResourceKind::Uart => 1u8,
-        ResourceKind::VirtioMmioTransport => 2u8,
+        ResourceKind::Uart => PlatformResourceDigestKind::Uart,
+        ResourceKind::VirtioMmioTransport => PlatformResourceDigestKind::VirtioMmioTransport,
         _ => return Err(DeviceAuthorityError::InvalidSpec),
     };
-    let mut hasher = blake3::Hasher::new();
-    hasher.update(b"SOS.platform-device-resource.v1\0");
-    hasher.update(&1u16.to_le_bytes());
-    hasher.update(&[kind]);
-    hasher.update(&resource_node.compatible_hash.to_le_bytes());
-    hasher.update(&resource.base.to_le_bytes());
-    hasher.update(&resource.bytes.to_le_bytes());
-    match interrupt {
+    let interrupt = match interrupt {
         Some(interrupt) => {
             let parent = inventory
                 .nodes()
@@ -2606,20 +2608,31 @@ fn canonical_platform_resource_digest(
             if parent_ranges.next().is_some() {
                 return Err(DeviceAuthorityError::InvalidSpec);
             }
-            hasher.update(&[1]);
-            hasher.update(&parent.compatible_hash.to_le_bytes());
-            hasher.update(&parent_range.base.to_le_bytes());
-            hasher.update(&parent_range.bytes.to_le_bytes());
-            hasher.update(&[u8::from(interrupt.extended), interrupt.cell_count]);
-            for cell in &interrupt.cells[..interrupt.cell_count as usize] {
-                hasher.update(&cell.to_le_bytes());
-            }
+            Some(
+                PlatformInterruptDigestInput::new(
+                    parent.compatible_hash,
+                    parent_range.base,
+                    parent_range.bytes,
+                    interrupt.extended,
+                    interrupt.cell_count,
+                    interrupt.cells,
+                )
+                .ok_or(DeviceAuthorityError::InvalidSpec)?,
+            )
         }
-        None => {
-            hasher.update(&[0]);
-        }
+        None => None,
+    };
+    let digest_input = PlatformResourceDigestInput::new(
+        kind,
+        resource_node.compatible_hash,
+        resource.base,
+        resource.bytes,
+        interrupt,
+    );
+    if !digest_input.is_well_formed() {
+        return Err(DeviceAuthorityError::InvalidSpec);
     }
-    Ok(*hasher.finalize().as_bytes())
+    Ok(hash_platform_resource(digest_input))
 }
 
 const fn digest_is_zero(digest: &[u8; 32]) -> bool {

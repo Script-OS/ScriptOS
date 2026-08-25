@@ -22,6 +22,10 @@ pub mod boot_root;
 pub mod boot_slot;
 pub mod device_gateway;
 pub mod kernel_abi;
+#[cfg(feature = "machine-generation")]
+pub mod machine_generation;
+#[cfg(feature = "platform-resource")]
+pub mod platform_resource;
 
 /// 历史 POC syscall 编号表；只允许迁移期调用方使用。
 pub const SYSCALL_PRINT: u32 = 1;

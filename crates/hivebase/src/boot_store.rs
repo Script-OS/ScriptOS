@@ -28,6 +28,9 @@ use shared::boot_slot::{
     authenticate_boot_slot_header, verify_boot_slot_payload, BootSlotHeader, TrustedBootKey,
     TrustedBootRoster, BOOT_SLOT_BUNDLE_OFFSET, BOOT_SLOT_HEADER_BLOCK_BYTES,
 };
+use shared::machine_generation::{
+    MachineBootRange as BootBlockRange, MachineGenerationManifest, MachineGenerationManifestError,
+};
 
 const BOOT_MACHINE_POLICY_DIGEST_DOMAIN: &[u8] = b"SOS.boot-machine-policy.v1\0";
 const BOOT_CONTROL_COMMIT_DIGEST_DOMAIN: &[u8] = b"SOS.boot-control-commit.v1\0";
@@ -58,42 +61,6 @@ pub enum BootStoreError {
     BootIoFailed,
 }
 
-/// Exact logical-block interval owned by the protected boot policy.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct BootBlockRange {
-    start_lba: u64,
-    block_count: u64,
-}
-
-impl BootBlockRange {
-    pub const fn new(start_lba: u64, block_count: u64) -> Option<Self> {
-        if block_count == 0 || start_lba.checked_add(block_count).is_none() {
-            None
-        } else {
-            Some(Self {
-                start_lba,
-                block_count,
-            })
-        }
-    }
-
-    pub const fn start_lba(self) -> u64 {
-        self.start_lba
-    }
-
-    pub const fn block_count(self) -> u64 {
-        self.block_count
-    }
-
-    pub const fn end_lba(self) -> u64 {
-        self.start_lba + self.block_count
-    }
-
-    fn bytes(self, logical_block_bytes: u32) -> Option<u64> {
-        self.block_count.checked_mul(u64::from(logical_block_bytes))
-    }
-}
-
 /// Immutable machine-generation policy.  The resource digest and ranges are build/provisioning
 /// inputs; they never come from the protected disk itself.
 #[derive(Clone, Copy, Debug)]
@@ -110,7 +77,7 @@ pub struct BootMachinePolicy<'keys> {
 
 impl<'keys> BootMachinePolicy<'keys> {
     #[allow(clippy::too_many_arguments)]
-    pub fn new(
+    fn new(
         machine_policy_epoch: u64,
         block_resource_digest: [u8; 32],
         logical_block_bytes: u32,
@@ -180,6 +147,27 @@ impl<'keys> BootMachinePolicy<'keys> {
         })
     }
 
+    /// The sole production constructor: validate one D125 embedded manifest before policy exists.
+    pub(crate) fn from_manifest(
+        manifest: MachineGenerationManifest<'keys>,
+    ) -> Result<Self, BootStoreError> {
+        manifest.validate().map_err(|error| match error {
+            MachineGenerationManifestError::ResourceDigestMismatch => BootStoreError::InvalidPolicy,
+            MachineGenerationManifestError::InvalidTrustRoster => {
+                BootStoreError::InvalidTrustRoster
+            }
+        })?;
+        Self::new(
+            manifest.machine_policy_epoch(),
+            manifest.block_resource_digest(),
+            manifest.logical_block_bytes(),
+            manifest.control_pages(),
+            manifest.slots(),
+            manifest.candidate_attempt_ceiling(),
+            manifest.trusted_keys(),
+        )
+    }
+
     pub const fn machine_policy_epoch(self) -> u64 {
         self.machine_policy_epoch
     }
@@ -209,7 +197,7 @@ impl<'keys> BootMachinePolicy<'keys> {
     }
 
     pub const fn slot_bytes(self) -> u64 {
-        self.slots[0].block_count * self.logical_block_bytes as u64
+        self.slots[0].block_count() * self.logical_block_bytes as u64
     }
 
     pub const fn candidate_attempt_ceiling(self) -> u32 {
@@ -1911,7 +1899,7 @@ const fn valid_logical_block_size(bytes: u32) -> bool {
 }
 
 const fn ranges_overlap(left: BootBlockRange, right: BootBlockRange) -> bool {
-    left.start_lba < right.end_lba() && right.start_lba < left.end_lba()
+    left.start_lba() < right.end_lba() && right.start_lba() < left.end_lba()
 }
 
 fn hash_policy(
@@ -1929,8 +1917,8 @@ fn hash_policy(
     hasher.update(&block_resource_digest);
     hasher.update(&logical_block_bytes.to_le_bytes());
     for range in control_pages.into_iter().chain(slots) {
-        hasher.update(&range.start_lba.to_le_bytes());
-        hasher.update(&range.block_count.to_le_bytes());
+        hasher.update(&range.start_lba().to_le_bytes());
+        hasher.update(&range.block_count().to_le_bytes());
     }
     hasher.update(&candidate_attempt_ceiling.to_le_bytes());
     hasher.update(&(trusted_keys.len() as u32).to_le_bytes());

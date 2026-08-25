@@ -1,0 +1,378 @@
+//! Authority-free typed input for one D125 machine generation.
+//!
+//! Trust comes from embedding one validated value in a formal boot artifact. This module neither
+//! selects a disk nor grants I/O authority; it gives the host manifest compiler and HiveBase one
+//! exact field model so policy and raw-image provisioning cannot drift.
+
+use crate::boot_bundle::MAX_BOOT_BUNDLE_BYTES;
+use crate::boot_control::BOOT_CONTROL_RECORD_BYTES;
+use crate::boot_slot::{TrustedBootKey, TrustedBootRoster, MAX_TRUSTED_BOOT_KEYS};
+use crate::platform_resource::{
+    canonical_platform_resource_digest, PlatformResourceDigestInput, PlatformResourceDigestKind,
+};
+
+const MIN_LOGICAL_BLOCK_BYTES: u32 = 512;
+const MAX_LOGICAL_BLOCK_BYTES: u32 = 4096;
+const BOOT_SLOT_BUNDLE_OFFSET: u64 = 4096;
+
+/// Exact logical-block interval owned by one machine-generation protected boot policy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MachineBootRange {
+    start_lba: u64,
+    block_count: u64,
+}
+
+impl MachineBootRange {
+    pub const fn new(start_lba: u64, block_count: u64) -> Option<Self> {
+        if block_count == 0 || start_lba.checked_add(block_count).is_none() {
+            None
+        } else {
+            Some(Self {
+                start_lba,
+                block_count,
+            })
+        }
+    }
+
+    pub const fn start_lba(self) -> u64 {
+        self.start_lba
+    }
+
+    pub const fn block_count(self) -> u64 {
+        self.block_count
+    }
+
+    pub const fn end_lba(self) -> u64 {
+        self.start_lba + self.block_count
+    }
+
+    pub const fn bytes(self, logical_block_bytes: u32) -> Option<u64> {
+        self.block_count.checked_mul(logical_block_bytes as u64)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MachineGenerationManifestError {
+    ResourceDigestMismatch,
+    InvalidTrustRoster,
+}
+
+/// Canonical build-time facts embedded into one formal boot artifact.
+///
+/// The expected resource digest is emitted by the manifest compiler alongside the descriptor.
+/// HiveBase recomputes it before constructing `BootMachinePolicy`, making generated-source drift
+/// fail closed before protected I/O.
+#[derive(Clone, Copy, Debug)]
+pub struct MachineGenerationManifest<'keys> {
+    machine_policy_epoch: u64,
+    boot_resource: PlatformResourceDigestInput,
+    block_resource_digest: [u8; 32],
+    logical_block_bytes: u32,
+    control_pages: [MachineBootRange; 2],
+    slots: [MachineBootRange; 2],
+    candidate_attempt_ceiling: u32,
+    trusted_keys: &'keys [TrustedBootKey],
+}
+
+impl<'keys> MachineGenerationManifest<'keys> {
+    #[allow(clippy::too_many_arguments)]
+    pub const fn new(
+        machine_policy_epoch: u64,
+        boot_resource: PlatformResourceDigestInput,
+        block_resource_digest: [u8; 32],
+        logical_block_bytes: u32,
+        control_pages: [MachineBootRange; 2],
+        slots: [MachineBootRange; 2],
+        candidate_attempt_ceiling: u32,
+        trusted_keys: &'keys [TrustedBootKey],
+    ) -> Option<Self> {
+        if machine_policy_epoch == 0
+            || !boot_resource.is_well_formed()
+            || digest_is_zero(&block_resource_digest)
+            || candidate_attempt_ceiling == 0
+            || !valid_logical_block_size(logical_block_bytes)
+            || trusted_keys.is_empty()
+            || trusted_keys.len() > MAX_TRUSTED_BOOT_KEYS
+        {
+            return None;
+        }
+        match boot_resource.kind() {
+            PlatformResourceDigestKind::VirtioMmioTransport => {}
+            PlatformResourceDigestKind::Uart => return None,
+        }
+        match control_pages[0].bytes(logical_block_bytes) {
+            Some(bytes) if bytes == BOOT_CONTROL_RECORD_BYTES as u64 => {}
+            _ => return None,
+        }
+        match control_pages[1].bytes(logical_block_bytes) {
+            Some(bytes) if bytes == BOOT_CONTROL_RECORD_BYTES as u64 => {}
+            _ => return None,
+        }
+        let slot_bytes_a = match slots[0].bytes(logical_block_bytes) {
+            Some(bytes) => bytes,
+            None => return None,
+        };
+        let slot_bytes_b = match slots[1].bytes(logical_block_bytes) {
+            Some(bytes) => bytes,
+            None => return None,
+        };
+        let minimum_slot_bytes =
+            match BOOT_SLOT_BUNDLE_OFFSET.checked_add(logical_block_bytes as u64) {
+                Some(bytes) => bytes,
+                None => return None,
+            };
+        let maximum_slot_bytes =
+            match BOOT_SLOT_BUNDLE_OFFSET.checked_add(MAX_BOOT_BUNDLE_BYTES as u64) {
+                Some(bytes) => bytes,
+                None => return None,
+            };
+        if slot_bytes_a != slot_bytes_b
+            || slot_bytes_a < minimum_slot_bytes
+            || slot_bytes_a > maximum_slot_bytes
+        {
+            return None;
+        }
+        let protected = [control_pages[0], control_pages[1], slots[0], slots[1]];
+        let mut left = 0;
+        while left < protected.len() {
+            let mut right = left + 1;
+            while right < protected.len() {
+                if ranges_overlap(protected[left], protected[right]) {
+                    return None;
+                }
+                right += 1;
+            }
+            left += 1;
+        }
+        let mut key = 0;
+        while key < trusted_keys.len() {
+            let mut previous = 0;
+            while previous < key {
+                if digest_equal(
+                    &trusted_keys[key].key_id(),
+                    &trusted_keys[previous].key_id(),
+                ) {
+                    return None;
+                }
+                previous += 1;
+            }
+            key += 1;
+        }
+        Some(Self {
+            machine_policy_epoch,
+            boot_resource,
+            block_resource_digest,
+            logical_block_bytes,
+            control_pages,
+            slots,
+            candidate_attempt_ceiling,
+            trusted_keys,
+        })
+    }
+
+    /// Recheck generated digest and every Ed25519 public key before the target policy exists.
+    pub fn validate(self) -> Result<(), MachineGenerationManifestError> {
+        if canonical_platform_resource_digest(self.boot_resource) != self.block_resource_digest {
+            return Err(MachineGenerationManifestError::ResourceDigestMismatch);
+        }
+        TrustedBootRoster::new(self.machine_policy_epoch, self.trusted_keys)
+            .and_then(TrustedBootRoster::validate_verifying_keys)
+            .map_err(|_| MachineGenerationManifestError::InvalidTrustRoster)
+    }
+
+    pub const fn machine_policy_epoch(self) -> u64 {
+        self.machine_policy_epoch
+    }
+
+    pub const fn boot_resource(self) -> PlatformResourceDigestInput {
+        self.boot_resource
+    }
+
+    pub const fn block_resource_digest(self) -> [u8; 32] {
+        self.block_resource_digest
+    }
+
+    pub const fn logical_block_bytes(self) -> u32 {
+        self.logical_block_bytes
+    }
+
+    pub const fn control_pages(self) -> [MachineBootRange; 2] {
+        self.control_pages
+    }
+
+    pub const fn slots(self) -> [MachineBootRange; 2] {
+        self.slots
+    }
+
+    pub const fn candidate_attempt_ceiling(self) -> u32 {
+        self.candidate_attempt_ceiling
+    }
+
+    pub const fn trusted_keys(self) -> &'keys [TrustedBootKey] {
+        self.trusted_keys
+    }
+}
+
+const fn valid_logical_block_size(bytes: u32) -> bool {
+    bytes >= MIN_LOGICAL_BLOCK_BYTES
+        && bytes <= MAX_LOGICAL_BLOCK_BYTES
+        && bytes.is_power_of_two()
+        && BOOT_CONTROL_RECORD_BYTES % bytes as usize == 0
+}
+
+const fn ranges_overlap(left: MachineBootRange, right: MachineBootRange) -> bool {
+    left.start_lba < right.end_lba() && right.start_lba < left.end_lba()
+}
+
+const fn digest_is_zero(digest: &[u8; 32]) -> bool {
+    let mut index = 0;
+    while index < digest.len() {
+        if digest[index] != 0 {
+            return false;
+        }
+        index += 1;
+    }
+    true
+}
+
+const fn digest_equal(left: &[u8; 32], right: &[u8; 32]) -> bool {
+    let mut index = 0;
+    while index < left.len() {
+        if left[index] != right[index] {
+            return false;
+        }
+        index += 1;
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::platform_resource::PlatformResourceDigestKind;
+
+    const RFC8032_PUBLIC_KEY: [u8; 32] = [
+        0xd7, 0x5a, 0x98, 0x01, 0x82, 0xb1, 0x0a, 0xb7, 0xd5, 0x4b, 0xfe, 0xd3, 0xc9, 0x64, 0x07,
+        0x3a, 0x0e, 0xe1, 0x72, 0xf3, 0xda, 0xa6, 0x23, 0x25, 0xaf, 0x02, 0x1a, 0x68, 0xf7, 0x07,
+        0x51, 0x1a,
+    ];
+
+    fn resource() -> PlatformResourceDigestInput {
+        PlatformResourceDigestInput::new(
+            PlatformResourceDigestKind::VirtioMmioTransport,
+            7,
+            0x1000_1000,
+            0x1000,
+            None,
+        )
+    }
+
+    fn keys() -> [TrustedBootKey; 1] {
+        [TrustedBootKey::new([1; 32], RFC8032_PUBLIC_KEY).unwrap()]
+    }
+
+    fn ranges() -> ([MachineBootRange; 2], [MachineBootRange; 2]) {
+        (
+            [
+                MachineBootRange::new(8, 8).unwrap(),
+                MachineBootRange::new(16, 8).unwrap(),
+            ],
+            [
+                MachineBootRange::new(2048, 4096).unwrap(),
+                MachineBootRange::new(6144, 4096).unwrap(),
+            ],
+        )
+    }
+
+    fn manifest<'a>(keys: &'a [TrustedBootKey]) -> MachineGenerationManifest<'a> {
+        let resource = resource();
+        let (control, slots) = ranges();
+        MachineGenerationManifest::new(
+            7,
+            resource,
+            canonical_platform_resource_digest(resource),
+            512,
+            control,
+            slots,
+            3,
+            keys,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn canonical_manifest_validates_resource_and_roster() {
+        let keys = keys();
+        assert_eq!(manifest(&keys).validate(), Ok(()));
+    }
+
+    #[test]
+    fn generated_resource_digest_drift_fails_closed() {
+        let keys = keys();
+        let (control, slots) = ranges();
+        let bad = MachineGenerationManifest::new(
+            7,
+            resource(),
+            [0x55; 32],
+            512,
+            control,
+            slots,
+            3,
+            &keys,
+        )
+        .unwrap();
+        assert_eq!(
+            bad.validate(),
+            Err(MachineGenerationManifestError::ResourceDigestMismatch)
+        );
+    }
+
+    #[test]
+    fn static_policy_shape_rejects_overlap_and_duplicate_key_ids() {
+        let keys = keys();
+        let (control, slots) = ranges();
+        let digest = canonical_platform_resource_digest(resource());
+        assert!(MachineGenerationManifest::new(
+            7,
+            resource(),
+            digest,
+            512,
+            [control[0], MachineBootRange::new(12, 8).unwrap()],
+            slots,
+            3,
+            &keys,
+        )
+        .is_none());
+        let duplicate = [keys[0], keys[0]];
+        assert!(MachineGenerationManifest::new(
+            7,
+            resource(),
+            digest,
+            512,
+            control,
+            slots,
+            3,
+            &duplicate,
+        )
+        .is_none());
+
+        let uart = PlatformResourceDigestInput::new(
+            PlatformResourceDigestKind::Uart,
+            7,
+            0x1000_1000,
+            0x1000,
+            None,
+        );
+        assert!(MachineGenerationManifest::new(
+            7,
+            uart,
+            canonical_platform_resource_digest(uart),
+            512,
+            control,
+            slots,
+            3,
+            &keys,
+        )
+        .is_none());
+    }
+}
