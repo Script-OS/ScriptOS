@@ -159,6 +159,37 @@ release-fence。SoS acquire 后必须复核 sequence、operation、request diges
 任一 side 不得在对方拥有 page 时修改或观察半写字段；request/response mismatch 使 handoff
 fail closed，不能退回寄存器参数或第二 mailbox。
 
+v1 handoff page 使用下列 exact little-endian 布局；`body_bytes = 328`，其余空间必须为零：
+
+| offset | bytes | field |
+|---:|---:|---|
+| 0 | 8 | magic = `SOSBHP01` |
+| 8 | 2 | version = 1 |
+| 10 | 2 | header_bytes = 128 |
+| 12 | 4 | page_bytes = 4096 |
+| 16 | 2 | owner：HiveBase=1 / SoS=2 |
+| 18 | 2 | operation：SourcePresented=1 / BindGeneration=2 / CommitMaterialized=3 / CommitRolledBack=4 |
+| 20 | 2 | status：Request/Success/InvalidRequest/Stale/WrongState/Conflict/Failed |
+| 22 | 2 | flags = 0 |
+| 24 | 8 | nonzero request sequence |
+| 32 | 4 | body_bytes = 328 |
+| 36 | 12 | reserved = 0 |
+| 48 | 32 | correlation digest；request绑定前一响应，response绑定本次request |
+| 80 | 32 | message integrity digest |
+| 112 | 16 | reserved = 0 |
+| 128 | 8×11 | boot attempt、physical slot generation、source lease epoch、bundle bytes、signed generation sequence、trust-policy epoch、source-window id/window bytes、local BootGenerationId、resource operation floor、inventory transition sequence |
+| 216 | 8 | reserved = 0 |
+| 224 | 32×7 | bundle、machine-policy、block-resource、inventory、binding、operation(root-set/rollback)、receipt digests |
+| 448 | 8 | structured failure reason；成功/request时为0 |
+| 456 | 3640 | reserved = 0 |
+
+message digest 固定为
+`BLAKE3-256("ScriptOS BootPrivateHandoffPage v1\0" || exact_page_with_80..112_zero)`；它是
+无密钥的 torn-write/TOCTOU 检测与 correlation 输入，**不是调用者认证**。任何能够写页的主体都能
+重算它；authority 必须来自 HiveBase 建立的 exact page/aperture mapping、VS trap provenance、
+boot workspace/phase 与 decision-hart gate。decoder 必须区分 canonical parse 和 digest-verified
+parse，不能使用 `authenticated` 命名把无密钥 hash 冒充身份认证。
+
 v1 只有三种语义操作：
 
 ```text
