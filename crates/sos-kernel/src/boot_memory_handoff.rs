@@ -10,6 +10,7 @@ use security::RevocationStamp;
 use shared::kernel_abi::{HandleType, KernelStatus, RawHandle};
 
 use crate::{
+    boot_machine_facets::BootMachineFacetAuthority,
     capability::{HandleTableSnapshotId, ObjectAccess, ObjectRef},
     lifecycle::{
         BootGenerationId, ExecutionSubject, LifecycleEpoch, PermitIssuer, RootRoleId, StartFact,
@@ -379,52 +380,65 @@ impl ObjectAccess for BootMemoryHandoffAuthority {
 pub(crate) struct BootObjectRouter<'a, O> {
     objects: &'a mut O,
     handoff: &'a mut BootMemoryHandoffAuthority,
+    machine_facets: &'a mut BootMachineFacetAuthority,
 }
 
 impl<'a, O> BootObjectRouter<'a, O> {
-    pub(crate) fn new(objects: &'a mut O, handoff: &'a mut BootMemoryHandoffAuthority) -> Self {
-        Self { objects, handoff }
+    pub(crate) fn new(
+        objects: &'a mut O,
+        handoff: &'a mut BootMemoryHandoffAuthority,
+        machine_facets: &'a mut BootMachineFacetAuthority,
+    ) -> Self {
+        Self {
+            objects,
+            handoff,
+            machine_facets,
+        }
     }
 }
 
 impl<O: ObjectAccess> ObjectAccess for BootObjectRouter<'_, O> {
     fn current_revocation(&self, object: ObjectRef) -> Result<RevocationStamp, KernelStatus> {
-        if object.kind == HandleType::BootMemoryHandoff {
-            self.handoff.current_revocation(object)
-        } else {
-            self.objects.current_revocation(object)
+        match object.kind {
+            HandleType::BootMemoryHandoff => self.handoff.current_revocation(object),
+            HandleType::HiveBaseGateway | HandleType::Clock => {
+                self.machine_facets.current_revocation(object)
+            }
+            _ => self.objects.current_revocation(object),
         }
     }
 
     fn buffer_len(&self, object: ObjectRef) -> Result<usize, KernelStatus> {
-        if object.kind == HandleType::BootMemoryHandoff {
-            Err(KernelStatus::WrongHandleType)
-        } else {
-            self.objects.buffer_len(object)
+        match object.kind {
+            HandleType::BootMemoryHandoff | HandleType::HiveBaseGateway | HandleType::Clock => {
+                Err(KernelStatus::WrongHandleType)
+            }
+            _ => self.objects.buffer_len(object),
         }
     }
 
     fn read_buffer_exact(&self, object: ObjectRef, output: &mut [u8]) -> Result<(), KernelStatus> {
-        if object.kind == HandleType::BootMemoryHandoff {
-            Err(KernelStatus::WrongHandleType)
-        } else {
-            self.objects.read_buffer_exact(object, output)
+        match object.kind {
+            HandleType::BootMemoryHandoff | HandleType::HiveBaseGateway | HandleType::Clock => {
+                Err(KernelStatus::WrongHandleType)
+            }
+            _ => self.objects.read_buffer_exact(object, output),
         }
     }
 
     fn retain(&mut self, object: ObjectRef) -> Result<(), KernelStatus> {
-        if object.kind == HandleType::BootMemoryHandoff {
-            self.handoff.retain(object)
-        } else {
-            self.objects.retain(object)
+        match object.kind {
+            HandleType::BootMemoryHandoff => self.handoff.retain(object),
+            HandleType::HiveBaseGateway | HandleType::Clock => self.machine_facets.retain(object),
+            _ => self.objects.retain(object),
         }
     }
 
     fn release(&mut self, object: ObjectRef) {
-        if object.kind == HandleType::BootMemoryHandoff {
-            self.handoff.release(object);
-        } else {
-            self.objects.release(object);
+        match object.kind {
+            HandleType::BootMemoryHandoff => self.handoff.release(object),
+            HandleType::HiveBaseGateway | HandleType::Clock => self.machine_facets.release(object),
+            _ => self.objects.release(object),
         }
     }
 }
@@ -624,13 +638,15 @@ mod tests {
 
         let (generation, role, process, lifecycle_epoch) = boot_identity();
         let mut handoff = BootMemoryHandoffAuthority::new();
+        let mut machine_facets = BootMachineFacetAuthority::new();
         let object = handoff
             .mint(generation, role, process, lifecycle_epoch, REGISTRY)
             .unwrap();
         let buffer = ObjectRef::new(HandleType::Buffer, 1, 1).unwrap();
         let mut external = ExternalObjects { retain_calls: 0 };
         {
-            let mut router = BootObjectRouter::new(&mut external, &mut handoff);
+            let mut router =
+                BootObjectRouter::new(&mut external, &mut handoff, &mut machine_facets);
             assert_eq!(router.retain(object), Err(KernelStatus::OperationDenied));
             assert_eq!(router.retain(buffer), Ok(()));
         }

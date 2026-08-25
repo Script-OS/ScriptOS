@@ -280,8 +280,8 @@ record：
 | 2 | RootStartPermit | 只允许 PM plan；source_root 指向一个 non-PM root，且每个 non-PM 恰有一条 |
 | 3 | EndpointProvider | source_root 必须是当前 root；resource key 全 bundle 唯一 provider |
 | 4 | EndpointClient | 指向 exact provider root/key；interface/revision/queue units 必须一致 |
-| 5 | HiveBaseGateway | 无 source root；nonzero resource key 选择 machine gateway facet，禁止 Delegate |
-| 6 | BootMonotonicClock | 无 source root/resource key；generation-scoped clock profile |
+| 5 | HiveBaseGateway | 无 source root；nonzero resource key 只选择 machine gateway facet 需求，禁止 Delegate/Borrow/Duplicate，不能直接成为底层 authority |
+| 6 | BootMonotonicClock | 无 source root/resource key；generation-scoped clock view，ClockEpoch 由实际 boot snapshot 绑定而非磁盘提供 |
 | 7 | BootMemoryHandoff | 只允许 exact SYSTEM MM root；无 source root/resource/interface/rights/budget/delegation/units。bundle 全局恰有一条，kernel 从该 signed intent 铸造绑定本地 generation/process/start sequence/snapshot digest 的线性 permit |
 
 当前 kernel/machine `BootRootPolicy` 必须审批完整 root role/StartAfter 集与每个完整
@@ -293,6 +293,15 @@ workspace、accounting profile、rights 或 gateway facet。Endpoint provider
 必须唯一，client 必须找到 exact provider；非 PM client 的 provider 必须位于其 StartAfter
 祖先中，避免 consumer 在 provider 可用前被 PM 合法提交。PM 可以预持有尚未 Ready root
 的 client observation，但调用仍由 endpoint publication epoch fail closed。
+
+对 `HiveBaseGateway`/`BootMonotonicClock`，machine policy 还必须针对完整 grant request 返回
+非零 `operation_set_id + facet_policy_id`。该 profile 只说明 machine-local 操作与策略版本，
+不包含 ObjectRef、ClockEpoch、Process、LifecycleEpoch 或 source lease，也不能被保存为长期
+capability。materializer 必须把它与 actual BootGeneration/root Process、prepared lifecycle、
+plan digest、boot attempt/physical slot/source lease epoch 和同一次 trusted clock snapshot 合成
+一个独立 root-bound view。相同 `resource_key` 不是共享对象键：不同 root 若获批准，仍得到不同
+ObjectRef 和 owner binding。
+缺少 profile、零字段或试图从 bundle 提供实际 machine epoch 都使整个 generation fail closed。
 
 #### 2.7.1 machine grant proof 与 exact-or-reject
 

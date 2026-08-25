@@ -1145,15 +1145,23 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   table/permit/lifecycle observation，再按 permit 与 handles 的严格逆序回收；同代不可重试，随后才
   放行既有 page/layout/launch handback。host 证据覆盖同一 Endpoint ObjectRef、unpublished 状态、
   publication permit、两张非零 snapshot、handoff Prepared，以及 staging 后整代逆序回滚；另覆盖
-  publication-permit capacity failure 不遗留 Endpoint/WaitSource/handle。HiveBaseGateway 与
-  BootMonotonicClock machine-facet producers 仍未实现，当前遇到它们必须整代 fail closed。
+  publication-permit capacity failure 不遗留 Endpoint/WaitSource/handle。
+- **Progress（2026-08-25，machine-facet producers）**：semantic proof 已为 exact
+  HiveBaseGateway/BootMonotonicClock request 冻结非零 operation-set/facet-policy profile；唯一
+  `BootMachineFacetAuthority` 再将其绑定到 BootGeneration、bundle、boot attempt/physical slot/
+  source lease、root role/index、actual Process/LifecycleEpoch、plan/handle index、interface 与同一次
+  ClockEpoch。gateway 与 clock
+  分别使用 `HandleType::HiveBaseGateway`/`Clock` 和独立 revocation domain，不映射 Endpoint 或
+  well-known object；每 intent 一个 root-bound、non-retainable view。typed producer composite 已把
+  两类 view 纳入 canonical staging 与 exact reverse rollback，host 证据覆盖异型对象、不同撤销域、
+  malformed binding 零修改、retain 拒绝以及 table abort 后 stale generation。StartCommit 时从
+  Prepared 激活 view 的 production composite 仍与 PM-first publication 一并完成。
 - **Progress（2026-08-25，首个 typed producer）**：materializer 已把 exact semantic approval、
   预计算 deadline、signed rights/budget/depth、actual registry receipt 与 MM root draft 交给专属
   `BootMemoryHandoffAuthority`，由其唯一 mint/current-revocation 路径形成
   `GrantCeiling -> PreparedBootInitialHandle`。未 staging token 现在可以线性交回原 authority；
   handoff 归还后推进 object generation，且同一 BootGeneration 不可重铸。后续 composite 已接入
-  Process/StartPermit 与 Endpoint graph；HiveBase/clock facet authority 仍是剩余生产者，且仍无
-  generic fallback。
+  Process/StartPermit、Endpoint graph 与 machine facets；所有 source kind 均无 generic fallback。
 - **Decision（2026-08-25，lifecycle observation authority）**：`ProcessSelf` 固定为目标 root
   自己的 exact Process observation，stamp 绑定 Process generation/LifecycleEpoch，释放不控制
   Process 寿命。`RootStartPermit` 在 lifecycle 内采用

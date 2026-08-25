@@ -1,0 +1,355 @@
+//! Generation-local machine facet views installed into BootServiceSet roots.
+//!
+//! These objects are neither Endpoint aliases nor the underlying HiveBase/clock authorities.
+//! Machine policy first approves an exact signed InitialHandle intent; this authority then binds
+//! that proof to the actual root Process, lifecycle epoch, BootGeneration, source lease and
+//! ClockEpoch. Each object owns exactly one initial-table reference: generic retain, Duplicate,
+//! Delegate and Borrow therefore fail closed. Prepublication rollback releases the exact object
+//! and advances its handle generation before the materializer may return any lifecycle draft.
+
+use security::RevocationStamp;
+use shared::{
+    boot_bundle::MAX_BOOT_ROOTS,
+    boot_root::MAX_INITIAL_HANDLE_ENTRIES,
+    kernel_abi::{HandleType, KernelStatus, RawHandle},
+};
+
+use crate::{
+    boot_generation::BootMachineFacetPolicyProfile,
+    capability::{ObjectAccess, ObjectRef},
+    lifecycle::{BootGenerationId, LifecycleEpoch, RootRoleId},
+};
+
+const MAX_BOOT_MACHINE_FACETS: usize = MAX_BOOT_ROOTS * MAX_INITIAL_HANDLE_ENTRIES;
+const GATEWAY_REVOCATION_AUTHORITY: u64 = 0x534f_5348_4247_4154;
+const CLOCK_REVOCATION_AUTHORITY: u64 = 0x534f_5342_4d43_4c4b;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct BootMachineFacetBinding {
+    pub generation: BootGenerationId,
+    pub bundle_digest: [u8; 32],
+    pub boot_attempt: u64,
+    pub physical_slot_generation: u64,
+    pub trust_policy_epoch: u64,
+    pub source_lease_epoch: u64,
+    pub root_index: u32,
+    pub root_role: RootRoleId,
+    pub process: ObjectRef,
+    pub prepared_lifecycle_epoch: LifecycleEpoch,
+    pub initial_handle_plan_digest: [u8; 32],
+    pub handle_index: u32,
+    pub interface_id: [u64; 2],
+    pub interface_revision: u32,
+    pub clock_epoch: u32,
+}
+
+impl BootMachineFacetBinding {
+    fn is_well_formed(self) -> bool {
+        self.process.kind == HandleType::Process
+            && self.process.generation != 0
+            && !digest_is_zero(&self.bundle_digest)
+            && self.boot_attempt != 0
+            && self.physical_slot_generation != 0
+            && self.trust_policy_epoch != 0
+            && self.source_lease_epoch != 0
+            && self.root_index < MAX_BOOT_ROOTS as u32
+            && !digest_is_zero(&self.initial_handle_plan_digest)
+            && self.handle_index < MAX_INITIAL_HANDLE_ENTRIES as u32
+            && self.interface_id != [0, 0]
+            && self.interface_revision != 0
+            && self.clock_epoch != 0
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BootMachineFacetKind {
+    HiveBaseGateway { resource_key: u64 },
+    BootMonotonicClock,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BootMachineFacetSlot {
+    Vacant {
+        next_generation: u32,
+    },
+    Prepared {
+        object_generation: u32,
+        binding: BootMachineFacetBinding,
+        profile: BootMachineFacetPolicyProfile,
+        kind: BootMachineFacetKind,
+    },
+    Retired,
+}
+
+/// The sole kernel-private mint/revoke authority for boot machine facet views.
+pub(crate) struct BootMachineFacetAuthority {
+    slots: [BootMachineFacetSlot; MAX_BOOT_MACHINE_FACETS],
+}
+
+impl BootMachineFacetAuthority {
+    pub(crate) const fn new() -> Self {
+        Self {
+            slots: [BootMachineFacetSlot::Vacant { next_generation: 1 }; MAX_BOOT_MACHINE_FACETS],
+        }
+    }
+
+    pub(crate) fn mint_gateway(
+        &mut self,
+        binding: BootMachineFacetBinding,
+        resource_key: u64,
+        profile: BootMachineFacetPolicyProfile,
+    ) -> Result<ObjectRef, KernelStatus> {
+        if resource_key == 0 {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        self.mint(
+            HandleType::HiveBaseGateway,
+            binding,
+            profile,
+            BootMachineFacetKind::HiveBaseGateway { resource_key },
+        )
+    }
+
+    pub(crate) fn mint_clock(
+        &mut self,
+        binding: BootMachineFacetBinding,
+        profile: BootMachineFacetPolicyProfile,
+    ) -> Result<ObjectRef, KernelStatus> {
+        self.mint(
+            HandleType::Clock,
+            binding,
+            profile,
+            BootMachineFacetKind::BootMonotonicClock,
+        )
+    }
+
+    fn mint(
+        &mut self,
+        object_type: HandleType,
+        binding: BootMachineFacetBinding,
+        profile: BootMachineFacetPolicyProfile,
+        kind: BootMachineFacetKind,
+    ) -> Result<ObjectRef, KernelStatus> {
+        if !binding.is_well_formed() || !profile.is_well_formed() {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let slot_index = self
+            .slots
+            .iter()
+            .position(|slot| matches!(slot, BootMachineFacetSlot::Vacant { .. }))
+            .ok_or(KernelStatus::ResourceExhausted)?;
+        let object_generation = match self.slots[slot_index] {
+            BootMachineFacetSlot::Vacant { next_generation } => next_generation,
+            _ => unreachable!("selected machine facet slot must be vacant"),
+        };
+        let object = ObjectRef::new(object_type, slot_index as u32, object_generation)
+            .ok_or(KernelStatus::ResourceExhausted)?;
+        self.slots[slot_index] = BootMachineFacetSlot::Prepared {
+            object_generation,
+            binding,
+            profile,
+            kind,
+        };
+        Ok(object)
+    }
+
+    fn current_revocation_for(&self, object: ObjectRef) -> Result<RevocationStamp, KernelStatus> {
+        let slot = self
+            .slots
+            .get(object.slot as usize)
+            .ok_or(KernelStatus::StaleHandle)?;
+        let (object_generation, expected_type) = match *slot {
+            BootMachineFacetSlot::Prepared {
+                object_generation,
+                kind: BootMachineFacetKind::HiveBaseGateway { .. },
+                ..
+            } => (object_generation, HandleType::HiveBaseGateway),
+            BootMachineFacetSlot::Prepared {
+                object_generation,
+                kind: BootMachineFacetKind::BootMonotonicClock,
+                ..
+            } => (object_generation, HandleType::Clock),
+            BootMachineFacetSlot::Vacant { .. } | BootMachineFacetSlot::Retired => {
+                return Err(KernelStatus::StaleHandle)
+            }
+        };
+        if object.kind != expected_type {
+            return Err(KernelStatus::WrongHandleType);
+        }
+        if object.generation != object_generation {
+            return Err(KernelStatus::StaleHandle);
+        }
+        Ok(RevocationStamp::new(
+            match expected_type {
+                HandleType::HiveBaseGateway => GATEWAY_REVOCATION_AUTHORITY,
+                HandleType::Clock => CLOCK_REVOCATION_AUTHORITY,
+                _ => unreachable!("machine facets use only their two ABI object types"),
+            },
+            u64::from(object_generation),
+        ))
+    }
+
+    fn release_exact(&mut self, object: ObjectRef) {
+        let Some(slot) = self.slots.get_mut(object.slot as usize) else {
+            return;
+        };
+        let (object_generation, expected_type) = match *slot {
+            BootMachineFacetSlot::Prepared {
+                object_generation,
+                kind: BootMachineFacetKind::HiveBaseGateway { .. },
+                ..
+            } => (object_generation, HandleType::HiveBaseGateway),
+            BootMachineFacetSlot::Prepared {
+                object_generation,
+                kind: BootMachineFacetKind::BootMonotonicClock,
+                ..
+            } => (object_generation, HandleType::Clock),
+            BootMachineFacetSlot::Vacant { .. } | BootMachineFacetSlot::Retired => return,
+        };
+        if object.kind != expected_type || object.generation != object_generation {
+            return;
+        }
+        *slot = if object_generation == RawHandle::GENERATION_MASK as u32 {
+            BootMachineFacetSlot::Retired
+        } else {
+            BootMachineFacetSlot::Vacant {
+                next_generation: object_generation + 1,
+            }
+        };
+    }
+
+    #[cfg(test)]
+    fn binding(&self, object: ObjectRef) -> Option<BootMachineFacetBinding> {
+        match self.slots.get(object.slot as usize)? {
+            BootMachineFacetSlot::Prepared {
+                object_generation,
+                binding,
+                ..
+            } if object.generation == *object_generation => Some(*binding),
+            _ => None,
+        }
+    }
+}
+
+impl Default for BootMachineFacetAuthority {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ObjectAccess for BootMachineFacetAuthority {
+    fn current_revocation(&self, object: ObjectRef) -> Result<RevocationStamp, KernelStatus> {
+        self.current_revocation_for(object)
+    }
+
+    fn buffer_len(&self, _object: ObjectRef) -> Result<usize, KernelStatus> {
+        Err(KernelStatus::WrongHandleType)
+    }
+
+    fn read_buffer_exact(
+        &self,
+        _object: ObjectRef,
+        _output: &mut [u8],
+    ) -> Result<(), KernelStatus> {
+        Err(KernelStatus::WrongHandleType)
+    }
+
+    fn retain(&mut self, object: ObjectRef) -> Result<(), KernelStatus> {
+        self.current_revocation_for(object)?;
+        Err(KernelStatus::OperationDenied)
+    }
+
+    fn release(&mut self, object: ObjectRef) {
+        self.release_exact(object);
+    }
+}
+
+fn digest_is_zero(digest: &[u8; 32]) -> bool {
+    digest.iter().all(|byte| *byte == 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lifecycle::LifecycleEpoch;
+
+    fn binding() -> BootMachineFacetBinding {
+        BootMachineFacetBinding {
+            generation: BootGenerationId::new(1).unwrap(),
+            bundle_digest: [1; 32],
+            boot_attempt: 2,
+            physical_slot_generation: 3,
+            trust_policy_epoch: 4,
+            source_lease_epoch: 5,
+            root_index: 0,
+            root_role: RootRoleId::new(6).unwrap(),
+            process: ObjectRef::new(HandleType::Process, 7, 1).unwrap(),
+            prepared_lifecycle_epoch: LifecycleEpoch::new(8).unwrap(),
+            initial_handle_plan_digest: [9; 32],
+            handle_index: 1,
+            interface_id: [10, 11],
+            interface_revision: 12,
+            clock_epoch: 13,
+        }
+    }
+
+    const PROFILE: BootMachineFacetPolicyProfile = BootMachineFacetPolicyProfile {
+        operation_set_id: 14,
+        facet_policy_id: 15,
+    };
+
+    #[test]
+    fn gateway_and_clock_are_distinct_exact_nonretainable_views() {
+        let mut authority = BootMachineFacetAuthority::new();
+        let gateway = authority.mint_gateway(binding(), 14, PROFILE).unwrap();
+        let mut clock_binding = binding();
+        clock_binding.handle_index = 2;
+        let clock = authority.mint_clock(clock_binding, PROFILE).unwrap();
+
+        assert_eq!(gateway.kind, HandleType::HiveBaseGateway);
+        assert_eq!(clock.kind, HandleType::Clock);
+        assert_ne!(
+            authority.current_revocation(gateway).unwrap().authority,
+            authority.current_revocation(clock).unwrap().authority
+        );
+        assert_eq!(authority.binding(gateway), Some(binding()));
+        assert_eq!(authority.binding(clock), Some(clock_binding));
+        assert_eq!(
+            authority.retain(gateway),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(authority.retain(clock), Err(KernelStatus::OperationDenied));
+
+        authority.release(gateway);
+        authority.release(clock);
+        assert_eq!(
+            authority.current_revocation(gateway),
+            Err(KernelStatus::StaleHandle)
+        );
+        assert_eq!(
+            authority.current_revocation(clock),
+            Err(KernelStatus::StaleHandle)
+        );
+        let next = authority.mint_gateway(binding(), 14, PROFILE).unwrap();
+        assert_eq!(next.slot, gateway.slot);
+        assert_eq!(next.generation, gateway.generation + 1);
+    }
+
+    #[test]
+    fn malformed_machine_binding_fails_before_slot_mutation() {
+        let mut authority = BootMachineFacetAuthority::new();
+        let mut malformed = binding();
+        malformed.clock_epoch = 0;
+        assert_eq!(
+            authority.mint_clock(malformed, PROFILE),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        assert_eq!(
+            authority.mint_gateway(binding(), 0, PROFILE),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        let object = authority.mint_clock(binding(), PROFILE).unwrap();
+        assert_eq!(object.slot, 0);
+        assert_eq!(object.generation, 1);
+    }
+}

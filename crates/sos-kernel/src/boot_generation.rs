@@ -70,6 +70,10 @@ pub enum BootGenerationVerificationError {
         root_index: u32,
         handle_index: u32,
     },
+    MachineFacetProfilePolicyDenied {
+        root_index: u32,
+        handle_index: u32,
+    },
     LaunchTimeoutPolicyDenied {
         root_index: u32,
     },
@@ -131,6 +135,8 @@ pub struct SemanticallyVerifiedBootBundle<'a> {
     initial_handle_deadline_windows: [[u64; MAX_INITIAL_HANDLE_ENTRIES]; MAX_BOOT_ROOTS],
     endpoint_profiles:
         [[Option<BootEndpointPolicyProfile>; MAX_INITIAL_HANDLE_ENTRIES]; MAX_BOOT_ROOTS],
+    machine_facet_profiles:
+        [[Option<BootMachineFacetPolicyProfile>; MAX_INITIAL_HANDLE_ENTRIES]; MAX_BOOT_ROOTS],
 }
 
 impl<'a> SemanticallyVerifiedBootBundle<'a> {
@@ -258,6 +264,7 @@ impl<'a> BootGenerationMaterializationSource<'a> {
             source_lease_epoch: self.source_lease.source_lease_epoch(),
             deadline_window_ticks,
             endpoint_profile: self.semantic.endpoint_profiles[root_index][handle_index],
+            machine_facet_profile: self.semantic.machine_facet_profiles[root_index][handle_index],
             _source: PhantomData,
         })
     }
@@ -299,6 +306,24 @@ pub struct BootEndpointPolicyProfile {
     pub trampoline_id: u64,
 }
 
+/// Machine-owned policy selected for one exact HiveBase/clock initial-handle intent.
+///
+/// The signed intent still fixes the interface, resource selector, rights and budget. This
+/// profile supplies only machine-local behavior that must not be accepted from disk. It is an
+/// authority-free semantic-verification result; the later machine-facet authority still binds an
+/// actual root Process, lifecycle epoch, BootGeneration and ClockEpoch before minting an object.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BootMachineFacetPolicyProfile {
+    pub operation_set_id: u64,
+    pub facet_policy_id: u64,
+}
+
+impl BootMachineFacetPolicyProfile {
+    pub(crate) const fn is_well_formed(self) -> bool {
+        self.operation_set_id != 0 && self.facet_policy_id != 0
+    }
+}
+
 impl BootEndpointPolicyProfile {
     const fn is_well_formed(self) -> bool {
         self.operation_set_id != 0 && self.invocation_policy_id != 0 && self.trampoline_id != 0
@@ -319,6 +344,7 @@ pub(crate) struct BootInitialHandleGrantApproval<'source> {
     source_lease_epoch: u64,
     deadline_window_ticks: u64,
     endpoint_profile: Option<BootEndpointPolicyProfile>,
+    machine_facet_profile: Option<BootMachineFacetPolicyProfile>,
     _source: PhantomData<&'source ()>,
 }
 
@@ -373,6 +399,10 @@ impl BootInitialHandleGrantApproval<'_> {
 
     pub(crate) const fn endpoint_profile(&self) -> Option<BootEndpointPolicyProfile> {
         self.endpoint_profile
+    }
+
+    pub(crate) const fn machine_facet_profile(&self) -> Option<BootMachineFacetPolicyProfile> {
+        self.machine_facet_profile
     }
 }
 
@@ -487,6 +517,14 @@ pub trait BootRootPolicy {
         request: BootInitialHandleGrantRequest,
     ) -> Option<BootEndpointPolicyProfile>;
 
+    /// Resolve the machine-local operation/policy profile for an exact HiveBaseGateway or
+    /// BootMonotonicClock request. Signed resource/interface fields remain exact-or-reject; this
+    /// output is frozen in the semantic proof and cannot be recomputed during materialization.
+    fn machine_facet_profile(
+        &self,
+        request: BootInitialHandleGrantRequest,
+    ) -> Option<BootMachineFacetPolicyProfile>;
+
     /// Return the finite relative BootMonotonic launch window approved for this exact root.
     /// `None` and zero fail semantic verification. Absolute time is deliberately unavailable at
     /// this boundary: it is supplied later by the trusted materialization gate.
@@ -570,6 +608,7 @@ pub fn verify_boot_root_plans<'a, P: BootRootPolicy>(
     let mut launch_timeout_ticks = [0u64; MAX_BOOT_ROOTS];
     let mut initial_handle_deadline_windows = [[0u64; MAX_INITIAL_HANDLE_ENTRIES]; MAX_BOOT_ROOTS];
     let mut endpoint_profiles = [[None; MAX_INITIAL_HANDLE_ENTRIES]; MAX_BOOT_ROOTS];
+    let mut machine_facet_profiles = [[None; MAX_INITIAL_HANDLE_ENTRIES]; MAX_BOOT_ROOTS];
 
     for root_index in 0..header.root_count as usize {
         let root = view.root(root_index)?;
@@ -713,6 +752,20 @@ pub fn verify_boot_root_plans<'a, P: BootRootPolicy>(
                     }
                     memory_handoff_root = Some(root_index as u32);
                 }
+                BootHandleSourceKind::HiveBaseGateway
+                | BootHandleSourceKind::BootMonotonicClock => {
+                    machine_facet_profiles[root_index][handle_index] = Some(
+                        policy
+                            .machine_facet_profile(grant_request)
+                            .filter(|profile| profile.is_well_formed())
+                            .ok_or(
+                                BootGenerationVerificationError::MachineFacetProfilePolicyDenied {
+                                    root_index: root_index as u32,
+                                    handle_index: handle_index as u32,
+                                },
+                            )?,
+                    );
+                }
                 _ => {}
             }
             let deadline_window_ticks = policy
@@ -745,6 +798,7 @@ pub fn verify_boot_root_plans<'a, P: BootRootPolicy>(
         launch_timeout_ticks,
         initial_handle_deadline_windows,
         endpoint_profiles,
+        machine_facet_profiles,
     })
 }
 
@@ -1133,6 +1187,7 @@ mod tests {
             prepare_boot_root_layout, BootLayoutDomain, BootLayoutEntropyDecision,
             BootLayoutEntropyError, BootLayoutEntropySource, BootLayoutPolicy, BootRootLayoutPlan,
         },
+        boot_machine_facets::BootMachineFacetAuthority,
         boot_materializer::{
             BootBackingRequest, BootContentRequest, BootMaterializerError, BootMemoryObjectSource,
             BootMonotonicError, BootMonotonicSource, BootResidentGateway, BootRootMaterializer,
@@ -1337,9 +1392,23 @@ mod tests {
             source_root: 0,
             units: 4,
         });
+        pm_intents.push(TestIntent {
+            slot: 3,
+            kind: BootHandleSourceKind::HiveBaseGateway,
+            key: 0x4842,
+            source_root: NO_ROOT_INDEX,
+            units: 0,
+        });
+        pm_intents.push(TestIntent {
+            slot: 4,
+            kind: BootHandleSourceKind::BootMonotonicClock,
+            key: 0,
+            source_root: NO_ROOT_INDEX,
+            units: 0,
+        });
         if pm_handoff {
             pm_intents.push(TestIntent {
-                slot: 3,
+                slot: 5,
                 kind: BootHandleSourceKind::BootMemoryHandoff,
                 key: 0,
                 source_root: NO_ROOT_INDEX,
@@ -1456,6 +1525,7 @@ mod tests {
         context: bool,
         handle: bool,
         endpoint_profile: Option<BootEndpointPolicyProfile>,
+        machine_facet_profile: Option<BootMachineFacetPolicyProfile>,
         memory_handoff: bool,
         launch_timeout_ticks: Option<u64>,
         initial_handle_deadline_window_ticks: Option<u64>,
@@ -1517,6 +1587,18 @@ mod tests {
                 .flatten()
         }
 
+        fn machine_facet_profile(
+            &self,
+            request: BootInitialHandleGrantRequest,
+        ) -> Option<BootMachineFacetPolicyProfile> {
+            matches!(
+                request.intent.source_kind,
+                BootHandleSourceKind::HiveBaseGateway | BootHandleSourceKind::BootMonotonicClock
+            )
+            .then_some(self.machine_facet_profile)
+            .flatten()
+        }
+
         fn launch_timeout_ticks(&self, _root_index: u32, _root_role_id: u64) -> Option<u64> {
             self.launch_timeout_ticks
         }
@@ -1532,12 +1614,19 @@ mod tests {
         trampoline_id: 9,
     };
 
+    const TEST_MACHINE_FACET_PROFILE: BootMachineFacetPolicyProfile =
+        BootMachineFacetPolicyProfile {
+            operation_set_id: 10,
+            facet_policy_id: 11,
+        };
+
     const ALLOW_ROOTS: TestBootRootPolicy = TestBootRootPolicy {
         root_set: true,
         image: true,
         context: true,
         handle: true,
         endpoint_profile: Some(TEST_ENDPOINT_PROFILE),
+        machine_facet_profile: Some(TEST_MACHINE_FACET_PROFILE),
         memory_handoff: true,
         launch_timeout_ticks: Some(100),
         initial_handle_deadline_window_ticks: Some(250),
@@ -1741,7 +1830,7 @@ mod tests {
         assert_eq!(blueprint.requirements.root_launch_authorities, 2);
         assert_eq!(blueprint.requirements.mapping_records, 4);
         assert_eq!(blueprint.requirements.memory_objects, 4);
-        assert_eq!(blueprint.requirements.initial_handle_slots, 6);
+        assert_eq!(blueprint.requirements.initial_handle_slots, 8);
         assert_eq!(blueprint.requirements.endpoint_objects, 1);
         assert_eq!(blueprint.requirements.immutable_image_pages, 4);
         assert_eq!(blueprint.requirements.private_image_pages, 0);
@@ -1754,7 +1843,7 @@ mod tests {
         assert_eq!(pm_source.blueprint, blueprint.root(0).unwrap());
         assert_eq!(pm_source.image_bytes, &[0xCC; 0x2000]);
         assert_eq!(pm_source.image_plan.header().mapping_count, 2);
-        assert_eq!(pm_source.initial_handles.header().entry_count, 3);
+        assert_eq!(pm_source.initial_handles.header().entry_count, 5);
         let child_source = materialization.root(1).unwrap();
         assert_eq!(child_source.image_bytes, &[0xDD; 0x2000]);
         assert_eq!(child_source.execution_context.root_role_id, 0x11);
@@ -1783,6 +1872,7 @@ mod tests {
             context: true,
             handle: true,
             endpoint_profile: Some(TEST_ENDPOINT_PROFILE),
+            machine_facet_profile: Some(TEST_MACHINE_FACET_PROFILE),
             memory_handoff: false,
             launch_timeout_ticks: Some(100),
             initial_handle_deadline_window_ticks: Some(250),
@@ -1836,6 +1926,7 @@ mod tests {
         assert_eq!(approval.source_lease_epoch(), 5);
         assert_eq!(approval.deadline_window_ticks(), 250);
         assert_eq!(approval.endpoint_profile(), None);
+        assert_eq!(approval.machine_facet_profile(), None);
         assert_eq!(
             source
                 .initial_handle_approval(0, 2)
@@ -1846,6 +1937,20 @@ mod tests {
                 invocation_policy_id: 8,
                 trampoline_id: 9,
             })
+        );
+        assert_eq!(
+            source
+                .initial_handle_approval(0, 3)
+                .unwrap()
+                .machine_facet_profile(),
+            Some(TEST_MACHINE_FACET_PROFILE)
+        );
+        assert_eq!(
+            source
+                .initial_handle_approval(0, 4)
+                .unwrap()
+                .machine_facet_profile(),
+            Some(TEST_MACHINE_FACET_PROFILE)
         );
 
         let mut ledger = BootGenerationLedger::new();
@@ -2187,6 +2292,7 @@ mod tests {
         let mut endpoint_waits = WaitCore::<2, 1, 0>::new();
         let mut no_publication_capacity = PublicationPermitArena::<0>::new();
         let mut handoff = BootMemoryHandoffAuthority::new();
+        let mut machine_facets = BootMachineFacetAuthority::new();
         let endpoint = ObjectRef::new(HandleType::Endpoint, 0, 1).unwrap();
         {
             let mut endpoint_authority =
@@ -2198,6 +2304,7 @@ mod tests {
                     &mut endpoint_authority,
                     &mut no_publication_capacity,
                     &mut handoff,
+                    &mut machine_facets,
                 ),
                 Err(BootMaterializerError::AuthorityRejected(
                     KernelStatus::ResourceExhausted
@@ -2851,6 +2958,7 @@ mod tests {
         let mut endpoint_waits = WaitCore::<2, 1, 0>::new();
         let mut publication_permits = PublicationPermitArena::<1>::new();
         let mut handoff = BootMemoryHandoffAuthority::new();
+        let mut machine_facets = BootMachineFacetAuthority::new();
         let endpoint;
         {
             let mut endpoint_authority =
@@ -2862,11 +2970,23 @@ mod tests {
                     &mut endpoint_authority,
                     &mut publication_permits,
                     &mut handoff,
+                    &mut machine_facets,
                 )
                 .unwrap();
             endpoint = materializer.initial_handle_object(0, 2).unwrap();
             assert_eq!(endpoint.kind, HandleType::Endpoint);
             assert_eq!(materializer.initial_handle_object(1, 1), Some(endpoint));
+            let gateway_facet = materializer.initial_handle_object(0, 3).unwrap();
+            let clock = materializer.initial_handle_object(0, 4).unwrap();
+            assert_eq!(gateway_facet.kind, HandleType::HiveBaseGateway);
+            assert_eq!(clock.kind, HandleType::Clock);
+            assert_ne!(
+                machine_facets
+                    .current_revocation(gateway_facet)
+                    .unwrap()
+                    .authority,
+                machine_facets.current_revocation(clock).unwrap().authority
+            );
             assert_eq!(
                 materializer.initial_handle_object(0, 0).unwrap().kind,
                 HandleType::Process
@@ -2890,6 +3010,7 @@ mod tests {
                     &mut endpoint_authority,
                     &mut publication_permits,
                     &mut handoff,
+                    &mut machine_facets,
                 )
                 .unwrap();
             assert_ne!(
@@ -2917,10 +3038,19 @@ mod tests {
                     &mut endpoint_authority,
                     &mut publication_permits,
                     &mut handoff,
+                    &mut machine_facets,
                 )
                 .unwrap();
             assert_eq!(
                 endpoint_authority.current_revocation(endpoint),
+                Err(KernelStatus::StaleHandle)
+            );
+            assert_eq!(
+                machine_facets.current_revocation(gateway_facet),
+                Err(KernelStatus::StaleHandle)
+            );
+            assert_eq!(
+                machine_facets.current_revocation(clock),
                 Err(KernelStatus::StaleHandle)
             );
         }
@@ -3582,6 +3712,7 @@ mod tests {
             context: true,
             handle: true,
             endpoint_profile: Some(TEST_ENDPOINT_PROFILE),
+            machine_facet_profile: Some(TEST_MACHINE_FACET_PROFILE),
             memory_handoff: true,
             launch_timeout_ticks: Some(100),
             initial_handle_deadline_window_ticks: Some(250),
@@ -3597,6 +3728,7 @@ mod tests {
             context: true,
             handle: true,
             endpoint_profile: Some(TEST_ENDPOINT_PROFILE),
+            machine_facet_profile: Some(TEST_MACHINE_FACET_PROFILE),
             memory_handoff: true,
             launch_timeout_ticks: Some(100),
             initial_handle_deadline_window_ticks: Some(250),
@@ -3612,6 +3744,7 @@ mod tests {
             context: false,
             handle: true,
             endpoint_profile: Some(TEST_ENDPOINT_PROFILE),
+            machine_facet_profile: Some(TEST_MACHINE_FACET_PROFILE),
             memory_handoff: true,
             launch_timeout_ticks: Some(100),
             initial_handle_deadline_window_ticks: Some(250),
@@ -3627,6 +3760,7 @@ mod tests {
             context: true,
             handle: false,
             endpoint_profile: Some(TEST_ENDPOINT_PROFILE),
+            machine_facet_profile: Some(TEST_MACHINE_FACET_PROFILE),
             memory_handoff: true,
             launch_timeout_ticks: Some(100),
             initial_handle_deadline_window_ticks: Some(250),
@@ -3642,6 +3776,7 @@ mod tests {
             context: true,
             handle: true,
             endpoint_profile: Some(TEST_ENDPOINT_PROFILE),
+            machine_facet_profile: Some(TEST_MACHINE_FACET_PROFILE),
             memory_handoff: true,
             launch_timeout_ticks: None,
             initial_handle_deadline_window_ticks: Some(250),
@@ -3702,6 +3837,35 @@ mod tests {
             BootGenerationVerificationError::EndpointProfilePolicyDenied {
                 root_index: 0,
                 handle_index: 2,
+            }
+        );
+
+        let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
+        let missing_machine_facet_profile = TestBootRootPolicy {
+            machine_facet_profile: None,
+            ..ALLOW_ROOTS
+        };
+        assert_eq!(
+            verify_boot_root_plans(authenticated, &missing_machine_facet_profile).unwrap_err(),
+            BootGenerationVerificationError::MachineFacetProfilePolicyDenied {
+                root_index: 0,
+                handle_index: 3,
+            }
+        );
+
+        let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
+        let zero_machine_facet_profile = TestBootRootPolicy {
+            machine_facet_profile: Some(BootMachineFacetPolicyProfile {
+                operation_set_id: 10,
+                facet_policy_id: 0,
+            }),
+            ..ALLOW_ROOTS
+        };
+        assert_eq!(
+            verify_boot_root_plans(authenticated, &zero_machine_facet_profile).unwrap_err(),
+            BootGenerationVerificationError::MachineFacetProfilePolicyDenied {
+                root_index: 0,
+                handle_index: 3,
             }
         );
     }

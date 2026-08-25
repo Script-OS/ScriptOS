@@ -153,6 +153,14 @@ type-tag 编号域。boot bundle 中声明需求的
 `BootHandleSourceKind::BootMemoryHandoff = 7` 属于独立 storage schema；两者必须由
 trusted producer 显式解析和绑定，禁止因为名字相同就复用数值或直接 cast。
 
+BootServiceSet 中 `BootMonotonicClock` intent 产生的对象使用既有 `HandleType::Clock=8`，
+`HiveBaseGateway` intent 使用 `HandleType::HiveBaseGateway=10`；两者不消耗 33–63 的线性
+authority 保留段，因为交给 VU 的只是 root-bound operation view，不是底层 machine authority。
+它们仍由各自 `(HandleType, InterfaceRevision)` 解释操作和 rights，revocation domain 彼此独立。
+M1 producer 拒绝 retain，因此 Duplicate/Delegate/Borrow 均失败；跨 Process Move 不能改变对象
+保存的 exact owner Process/LifecycleEpoch。若未来确需暴露新的线性 machine authority，必须使用
+33–63 中的新 tag 并提升 ABI revision，不能把未知保留 tag 偷换成 Clock/Gateway 的新语义。
+
 DeviceHandle 只允许在绑定的 driver Process 内使用。Close/Restrict/same-process
 Duplicate 仍使用通用 meta operation；普通 Invocation request/result attachment 中的
 Borrow/Move/Delegate 一律在内核 handle reservation gate 拒绝。M1 由受信

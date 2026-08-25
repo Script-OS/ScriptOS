@@ -8,10 +8,10 @@
 //! token. This module can now seal the complete published root set and bind every root to its
 //! unpublished lifecycle draft. It also owns the canonical typed InitialHandle producer journal:
 //! lifecycle observations, one shared Endpoint per resource key, publication permits and the
-//! generation-local MM handoff are preflighted for the whole generation before any BootStaged
-//! table mutation, with exact reverse rollback. HiveBase/clock facet producers, the joint resident
-//! materialization receipt and Ready facts remain later phases of this same journal rather than a
-//! parallel boot mapper or lifecycle path.
+//! generation-local MM handoff and root-bound machine facet views are preflighted for the whole
+//! generation before any BootStaged table mutation, with exact reverse rollback. The joint
+//! resident materialization receipt and Ready facts remain later phases of this same journal
+//! rather than a parallel boot mapper or lifecycle path.
 
 use core::mem::MaybeUninit;
 
@@ -28,10 +28,12 @@ use security::{Deadline, GrantBounds, GrantCeiling, Rights};
 
 use crate::{
     boot_generation::{
-        BootEndpointPolicyProfile, BootGenerationBlueprint, BootRootMaterializationSource,
+        BootEndpointPolicyProfile, BootGenerationBlueprint, BootMachineFacetPolicyProfile,
+        BootRootMaterializationSource,
     },
     boot_generation_ledger::BootGenerationMaterialization,
     boot_layout::{BootMappingPlacement, BootRootLayoutPlan},
+    boot_machine_facets::{BootMachineFacetAuthority, BootMachineFacetBinding},
     boot_memory_handoff::{BootMemoryHandoffAuthority, BootObjectRouter},
     capability::{HandleTableSnapshotId, ObjectAccess, ObjectRef, PreparedBootInitialHandle},
     endpoint::{
@@ -1907,6 +1909,7 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
             InitialHandleIntent,
             GrantBounds,
             Option<BootEndpointPolicyProfile>,
+            Option<BootMachineFacetPolicyProfile>,
         ),
         BootMaterializerError,
     > {
@@ -1940,7 +1943,12 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
             intent.operation_budget,
             intent.delegation_depth,
         );
-        Ok((intent, bounds, approval.endpoint_profile()))
+        Ok((
+            intent,
+            bounds,
+            approval.endpoint_profile(),
+            approval.machine_facet_profile(),
+        ))
     }
 
     /// Resolve ProcessSelf only to the target root's exact lifecycle Process observation.
@@ -1969,7 +1977,7 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
             VM_POOL,
         >,
     ) -> Result<PreparedBootInitialHandle, BootMaterializerError> {
-        let (intent, bounds, _) =
+        let (intent, bounds, _, _) =
             self.initial_handle_grant_bounds(transaction, root_index, handle_index)?;
         if intent.source_kind != BootHandleSourceKind::ProcessSelf {
             return Err(BootMaterializerError::WrongRoot);
@@ -2006,7 +2014,7 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
             VM_POOL,
         >,
     ) -> Result<PreparedBootInitialHandle, BootMaterializerError> {
-        let (intent, bounds, _) =
+        let (intent, bounds, _, _) =
             self.initial_handle_grant_bounds(transaction, root_index, handle_index)?;
         let source_root_index = usize::try_from(intent.source_root_index)
             .map_err(|_| BootMaterializerError::WrongRoot)?;
@@ -2052,7 +2060,7 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
         handle_index: usize,
         handoff: &mut BootMemoryHandoffAuthority,
     ) -> Result<PreparedBootInitialHandle, BootMaterializerError> {
-        let (intent, bounds, _) =
+        let (intent, bounds, _, _) =
             self.initial_handle_grant_bounds(transaction, root_index, handle_index)?;
         if intent.source_kind != BootHandleSourceKind::BootMemoryHandoff {
             return Err(BootMaterializerError::WrongRoot);
@@ -2078,6 +2086,70 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
             Ok(prepared) => Ok(prepared),
             Err(status) => {
                 handoff.release(object);
+                Err(BootMaterializerError::AuthorityRejected(status))
+            }
+        }
+    }
+
+    /// Resolve a machine-owned initial-handle intent to a root-bound view object. The object is
+    /// not the underlying HiveBase/clock authority and cannot be retained; it only carries the
+    /// exact signed grant into this root's unpublished table.
+    fn prepare_machine_facet_handle(
+        &self,
+        root_index: usize,
+        handle_index: usize,
+        intent: InitialHandleIntent,
+        bounds: GrantBounds,
+        endpoint_profile: Option<BootEndpointPolicyProfile>,
+        machine_profile: Option<BootMachineFacetPolicyProfile>,
+        machine_facets: &mut BootMachineFacetAuthority,
+    ) -> Result<PreparedBootInitialHandle, BootMaterializerError> {
+        if endpoint_profile.is_some() {
+            return Err(BootMaterializerError::WrongTransaction);
+        }
+        let profile = machine_profile.ok_or(BootMaterializerError::WrongTransaction)?;
+        let root = self
+            .blueprint
+            .root(root_index)
+            .ok_or(BootMaterializerError::WrongRoot)?;
+        let draft = self.root_launch_draft(root_index)?;
+        let binding = BootMachineFacetBinding {
+            generation: self.generation,
+            bundle_digest: self.blueprint.bundle_digest,
+            boot_attempt: self.source_boot_attempt,
+            physical_slot_generation: self.source_physical_slot_generation,
+            trust_policy_epoch: self.blueprint.trust_policy_epoch,
+            source_lease_epoch: self.source_lease_epoch,
+            root_index: root.root_index,
+            root_role: root.role,
+            process: draft.process(),
+            prepared_lifecycle_epoch: draft.lifecycle_epoch(),
+            initial_handle_plan_digest: root.initial_handle_plan_digest,
+            handle_index: handle_index as u32,
+            interface_id: intent.interface_id,
+            interface_revision: intent.interface_revision,
+            clock_epoch: bounds.deadline.clock_epoch,
+        };
+        let object = match intent.source_kind {
+            BootHandleSourceKind::HiveBaseGateway => machine_facets
+                .mint_gateway(binding, intent.resource_key, profile)
+                .map_err(BootMaterializerError::AuthorityRejected)?,
+            BootHandleSourceKind::BootMonotonicClock => machine_facets
+                .mint_clock(binding, profile)
+                .map_err(BootMaterializerError::AuthorityRejected)?,
+            _ => return Err(BootMaterializerError::WrongRoot),
+        };
+        let revocation = machine_facets
+            .current_revocation(object)
+            .expect("fresh machine facet must expose its exact revocation stamp");
+        match PreparedBootInitialHandle::from_typed_producer(
+            intent.target_slot,
+            object,
+            GrantCeiling::new(bounds, revocation),
+        ) {
+            Ok(prepared) => Ok(prepared),
+            Err(status) => {
+                machine_facets.release(object);
                 Err(BootMaterializerError::AuthorityRejected(status))
             }
         }
@@ -2125,6 +2197,7 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
         >,
         publication_permits: &mut PublicationPermitArena<PUBLICATION_PERMITS>,
         handoff: &mut BootMemoryHandoffAuthority,
+        machine_facets: &mut BootMachineFacetAuthority,
     ) -> Result<(), BootMaterializerError> {
         if self.phase != BootMaterializerPhase::LaunchDraftsPrepared
             || self.endpoint_count != 0
@@ -2141,7 +2214,7 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
                     .root(root_index)
                     .ok_or(BootMaterializerError::WrongRoot)?;
                 for handle_index in 0..root.initial_handle_count as usize {
-                    let (intent, _, profile) =
+                    let (intent, _, profile, _) =
                         self.initial_handle_grant_bounds(transaction, root_index, handle_index)?;
                     if intent.source_kind != BootHandleSourceKind::EndpointProvider {
                         continue;
@@ -2205,7 +2278,7 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
                     .root(root_index)
                     .ok_or(BootMaterializerError::WrongRoot)?;
                 for handle_index in 0..root.initial_handle_count as usize {
-                    let (intent, bounds, profile) =
+                    let (intent, bounds, profile, machine_profile) =
                         self.initial_handle_grant_bounds(transaction, root_index, handle_index)?;
                     let journal_index = initial_handle_journal_index(root_index, handle_index);
                     if self.initial_handles[journal_index].is_some() {
@@ -2283,9 +2356,16 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
                                 handoff,
                             )?,
                         BootHandleSourceKind::HiveBaseGateway
-                        | BootHandleSourceKind::BootMonotonicClock => {
-                            return Err(BootMaterializerError::WrongTransaction)
-                        }
+                        | BootHandleSourceKind::BootMonotonicClock => self
+                            .prepare_machine_facet_handle(
+                                root_index,
+                                handle_index,
+                                intent,
+                                bounds,
+                                profile,
+                                machine_profile,
+                                machine_facets,
+                            )?,
                     };
                     self.initial_handle_objects[journal_index] = Some(prepared.object());
                     self.initial_handles[journal_index] = Some(prepared);
@@ -2311,6 +2391,7 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
                     endpoints,
                     publication_permits,
                     handoff,
+                    machine_facets,
                 )?;
                 Err(error)
             }
@@ -2357,6 +2438,7 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
         >,
         publication_permits: &mut PublicationPermitArena<PUBLICATION_PERMITS>,
         handoff: &mut BootMemoryHandoffAuthority,
+        machine_facets: &mut BootMachineFacetAuthority,
     ) -> Result<(), BootMaterializerError> {
         if self.phase != BootMaterializerPhase::InitialHandleProducersPrepared {
             return Err(BootMaterializerError::WrongPhase);
@@ -2390,6 +2472,7 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
                         endpoints,
                         publication_permits,
                         handoff,
+                        machine_facets,
                     )?;
                     return Err(BootMaterializerError::AuthorityRejected(status));
                 }
@@ -2473,6 +2556,7 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
         >,
         publication_permits: &mut PublicationPermitArena<PUBLICATION_PERMITS>,
         handoff: &mut BootMemoryHandoffAuthority,
+        machine_facets: &mut BootMachineFacetAuthority,
     ) -> Result<(), BootMaterializerError> {
         if self.phase == BootMaterializerPhase::InitialHandleProducersPrepared {
             return self.discard_prepared_initial_handle_producers(
@@ -2480,6 +2564,7 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
                 endpoints,
                 publication_permits,
                 handoff,
+                machine_facets,
             );
         }
         if self.phase != BootMaterializerPhase::InitialHandlesStaged {
@@ -2507,7 +2592,7 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
         }
         let permit_generations = self.preflight_endpoint_permit_abort(publication_permits)?;
         self.commit_endpoint_permit_abort(publication_permits, &permit_generations);
-        let mut router = BootObjectRouter::new(endpoints, handoff);
+        let mut router = BootObjectRouter::new(endpoints, handoff, machine_facets);
         for root_index in (0..prepared_roots).rev() {
             let plan = unsafe { plans[root_index].assume_init_read() };
             lifecycle.commit_boot_root_handle_abort(plan, &mut router);
@@ -2618,6 +2703,7 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
         >,
         publication_permits: &mut PublicationPermitArena<PUBLICATION_PERMITS>,
         handoff: &mut BootMemoryHandoffAuthority,
+        machine_facets: &mut BootMachineFacetAuthority,
     ) -> Result<(), BootMaterializerError> {
         let permit_generations = self.preflight_endpoint_permit_abort(publication_permits)?;
         for root_index in (0..self.blueprint.root_count as usize).rev() {
@@ -2662,6 +2748,9 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
                     }
                     HandleType::Endpoint => prepared.return_to_producer(endpoints),
                     HandleType::BootMemoryHandoff => prepared.return_to_producer(handoff),
+                    HandleType::HiveBaseGateway | HandleType::Clock => {
+                        prepared.return_to_producer(machine_facets)
+                    }
                     _ => unreachable!("only implemented typed boot producers enter the journal"),
                 }
                 self.initial_handle_objects[index] = None;

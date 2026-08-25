@@ -637,19 +637,45 @@ materialization 阶段仍为 Unpublished；只有 provider StartCommit composite
 发布并取得 internal publication reference。这样 PM 可以预持 client observation，但 provider
 正式发布以前 Invoke 仍 fail closed。
 
+`HiveBaseGateway` 与 `BootMonotonicClock` 是 machine authority 的 **root-bound view**，不是
+Endpoint、well-known handle，也不是把底层 HiveBase/时钟 authority 直接交给 VU。semantic
+verifier 只对 exact signed intent 冻结非零 `operation_set_id + facet_policy_id`；磁盘上的
+`resource_key`、interface、rights/budget/deadline 仍是需求，profile 也仍不是可调用对象。实际
+producer 必须再把 profile 与 exact BootGeneration、bundle、boot attempt/physical-slot/
+source-lease epoch、root index/role、Process ObjectRef、prepared LifecycleEpoch、
+InitialHandlePlan digest/handle index 以及本代唯一 ClockEpoch 合成 machine-facet binding。任一
+字段缺失、profile 为零或 source transaction 不一致，都必须在任何 `BootStaged` mutation 前
+整代失败。
+
+两种 view 使用不同 ABI object type 和不同 revocation authority：gateway 是
+`HandleType::HiveBaseGateway`，clock 是 `HandleType::Clock`；接口 revision 决定各自操作 schema，
+不能因为都由 machine authority 产生就共用 dispatcher 或 rights domain。每条 intent 铸造一个
+绑定目标 root 的 view，不按相同 resource key 在不同 Process 间共享 ObjectRef。M1 view 只有随
+initial table 移入的一份 owned reference；authority 拒绝 retain，所以 same-process Duplicate、
+Delegate、Borrow 均无法复制它，跨 Process Move 即使保留 handle 也必须在调用时因 owner
+Process/LifecycleEpoch 不匹配而拒绝。需要向普通服务分发功能时，由持有 view 的 SYSTEM root
+建立受策略约束的 Endpoint，而不是转交 machine view。
+
+machine view 在 producer/staging 阶段仍是 Prepared，不能执行 machine operation。后续 root
+StartCommit composite 必须用同一 gate 把 exact StartFact、InitialHandleTable snapshot 与 binding
+全等重查，再使该 root 的 view 可调用；不得先让 VU 获得可用 gateway/clock，再事后补 lifecycle
+绑定。prepublication rollback 则在 lifecycle draft handback 前按 target-slot 逆序 release view，
+推进其 object generation；同代 materializer 已进入 terminal failure 后禁止重铸。clock view 的
+ClockEpoch 必须等于生成全部 launch/handle deadline 的那一次 snapshot，不能另采一次时钟。
+
 producer composite 的正式相位为
 `LaunchDraftsPrepared -> InitialHandleProducersPrepared -> InitialHandlesStaged`。第一步先创建
 全体 provider Endpoint/publication permits，再按 canonical `(root_index, handle_index)` 产生
-ProcessSelf、RootStartPermit、provider/client Endpoint 与 BootMemoryHandoff reservations；所有
-target table 此时仍为空。随后必须先对每个 root 的完整 table 做无副作用 preflight，全部成功后
+ProcessSelf、RootStartPermit、provider/client Endpoint、HiveBase/clock machine views 与
+BootMemoryHandoff reservations；所有 target table 此时仍为空。随后必须先对每个 root 的完整
+table 做无副作用 preflight，全部成功后
 才按 root 顺序执行不可失败 BootStaged commit，并从 actual table 取得非零
 `HandleTableSnapshotId`；MM handoff 只能在这一提交之后绑定该 snapshot。任何 producer 或 table
 preflight 失败都把本代标成不可重试的 launch-draft failure：先预检全部 publication permit 与
 lifecycle observation 回收，再撤 permit，最后按 root/target 的严格逆序归还 client/provider
-Endpoint reference、RootStartPermit observation、ProcessSelf observation 和 handoff。只有这张
-表重新为空，page/layout/launch handback rollback 才能继续。当前 HiveBaseGateway 与
-BootMonotonicClock 的 machine-facet authority 尚未接入；遇到这两种 intent 必须整代失败，不能
-用 generic object 或 well-known handle 填补。
+Endpoint reference、machine-facet view、RootStartPermit observation、ProcessSelf observation
+和 handoff。只有这张表重新为空，page/layout/launch handback rollback 才能继续。generic object、
+Endpoint 或 well-known handle 不能替代任一 typed producer。
 
 `LayoutsSealed -> LaunchDraftsPrepared` 是一个 **整代事务**，不是逐 root 可观察状态。
 materializer 必须先用同一份 BootMonotonic snapshot 对全部 canonical roots 做无副作用

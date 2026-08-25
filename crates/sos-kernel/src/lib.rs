@@ -8,6 +8,7 @@
 pub mod boot_generation;
 pub mod boot_generation_ledger;
 mod boot_layout;
+mod boot_machine_facets;
 mod boot_materializer;
 mod boot_memory_handoff;
 pub mod buffer;

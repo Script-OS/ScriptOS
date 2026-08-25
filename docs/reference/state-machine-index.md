@@ -12,6 +12,7 @@
 | 全机关机：MachineShutdownOperation → KernelQuiesced → SRST | `architecture/lifecycle/shutdown-and-reboot.md` §2.20.3 |
 | 熵服务：Unseeded→DegradedNoEntropy→Ready 等 | `architecture/kernel/time-and-entropy.md` §2.23.4 |
 | 进程/线程/入口/服务发布状态机分离 | `architecture/execution/startup-and-exit.md` §2.18.4 |
+| boot machine facet view：Vacant→Prepared→Active→Released/Retired | `architecture/execution/startup-and-exit.md` §2.18.5 |
 | UserRecord / CredentialRecord lifecycle | `architecture/system-services/identity-and-credentials.md` §2.25.2–3 |
 | workspace create：Draft/prepared receipts→WorkspaceCreatedFact | `architecture/system-services/identity-and-credentials.md` §2.25.6 |
 | first-user bootstrap：credential prepared→UserCreatedFact→active | `architecture/system-services/identity-and-credentials.md` §2.25.7 |
