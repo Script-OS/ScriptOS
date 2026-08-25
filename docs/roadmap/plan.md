@@ -1462,7 +1462,17 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   Thread；后置拒绝先 abort publication permits/BootStaged references并形成 D90 StartFailed，再整代
   Unhealthy。新增三-root host closed loop 证明 PM、MM、registry handoff/materializer Retired 后，第三
   root 仍可只凭 permit 启动并发布 Endpoint/Clock；重复提交由 ledger 拒绝。production trap/容量与
-  boot-aware Close/PM D90 closure 仍是下一切片，不以 generic route 代替。
+  PM D90 closure 仍是后续切片，不以 generic route 代替。
+- **Progress（2026-08-27，post-MM BootServiceSet Close mechanism）**：新增 exact permit-only
+  abandonment composite。ledger 反查尚未启动 root且不要求 DAG eligible；lifecycle 的 typed
+  BootStaged abort token保存并在 commit重查完整 object sequence；Endpoint publication permits/
+  machine facets 与 target table producer set 必须全等后，才可逆序 cleanup、解除 PM pin、提交
+  D90 StartFailed，并把 generation 置 Unhealthy、所有尚未启动 permit 发布 Terminal。普通 Close
+  仍拒绝 Prepared BootServiceSet permit；普通 D90 coordinator closure 也显式拒绝 boot child，
+  不再依赖 source-table rollback 偶然失败。三-root host closed loop 已覆盖 MM handoff/materializer
+  Retired 后 Close、Endpoint/facet 释放、StartFailed、Unhealthy 与 Terminal observation。formal
+  trap 的 raw observation removal 和 generation-wide PM-loss batch 仍待接线；PM-loss 不得循环调用
+  单-root Close，以免错误首因覆盖 PM TerminationFact。
 - **Progress（2026-08-24，generation ledger mechanism）**：新增 typed
   `BootBundleSourceLeaseReceipt` 与单 generation `BootGenerationLedger`。materialization source
   已改为 non-Clone owned borrow，authenticity/source receipt 必须 exact attempt/slot/length/digest

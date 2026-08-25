@@ -1575,6 +1575,13 @@ pub(crate) struct PreparedBootRootHandleAbort {
     process: ObjectRef,
     permit: ObjectRef,
     expected_count: usize,
+    initial_objects: [Option<ObjectRef>; MAX_INITIAL_HANDLE_ENTRIES],
+}
+
+impl PreparedBootRootHandleAbort {
+    pub(crate) fn initial_objects(&self) -> &[Option<ObjectRef>] {
+        &self.initial_objects[..self.expected_count]
+    }
 }
 
 impl BootRootLaunchDraft {
@@ -3405,17 +3412,31 @@ impl<
             draft.permit,
             expected_count,
         )?;
+        let mut initial_objects = [None; MAX_INITIAL_HANDLE_ENTRIES];
+        let mut initial_object_count = 0usize;
         for_each_staged_grant(
             self.publication.handles(draft.process_slot),
             draft.permit,
-            |view| self.validate_boot_initial_handle_owner(draft.process, view.capability.object),
+            |view| {
+                self.validate_boot_initial_handle_owner(draft.process, view.capability.object)?;
+                let target = initial_objects
+                    .get_mut(initial_object_count)
+                    .ok_or(KernelStatus::ResourceExhausted)?;
+                *target = Some(view.capability.object);
+                initial_object_count += 1;
+                Ok(())
+            },
         )?;
+        if initial_object_count != expected_count {
+            return Err(KernelStatus::StalePermit);
+        }
         Ok(PreparedBootRootHandleAbort {
             process_slot: draft.process_slot,
             authority_slot,
             process: draft.process,
             permit: draft.permit,
             expected_count,
+            initial_objects,
         })
     }
 
@@ -3441,7 +3462,17 @@ impl<
             plan.expected_count,
             &mut released_objects,
         );
-        for object in released_objects[..released].iter().flatten().copied() {
+        for (index, object) in released_objects[..released]
+            .iter()
+            .flatten()
+            .copied()
+            .enumerate()
+        {
+            assert_eq!(
+                plan.initial_objects[plan.expected_count - index - 1],
+                Some(object),
+                "boot handle abort must consume the preflighted object sequence in reverse slot order"
+            );
             match object.kind {
                 HandleType::Process => {
                     debug_assert_eq!(object, plan.process);
@@ -7317,6 +7348,15 @@ impl<
                 .locate_permit(permit)
                 .map_err(map_permit_locate_error)?;
             let target = match self.permits[permit_slot] {
+                PermitSlot::Prepared {
+                    issuer: PermitIssuer::BootServiceSet { .. },
+                    ..
+                } => {
+                    // BootStaged tables have no source slot and generation failure must also
+                    // terminalize sibling permit readiness. The boot PM-loss composite owns that
+                    // joint operation; the ordinary D90 closure must never guess a source table.
+                    return Err(KernelStatus::OperationDenied);
+                }
                 PermitSlot::Prepared {
                     process,
                     coordinator: owner,

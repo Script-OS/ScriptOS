@@ -572,6 +572,14 @@ facet authority 的 Prepared set 全等；materializer journal、StartupData 或
 联合成功结果仍复用普通 `StartCommitResult`，因为返回的是同一个 StartFact lifecycle epoch/sequence；
 这不表示内部提交路径合并。
 
+BootServiceSet `Close(StartPermit)` 的 wire 形状仍是 typed Close 且成功 `a1..a3=0`，但内部不是
+普通 observation close。exact permit 经 ledger 反查未启动 root；kernel 联合撤销 Endpoint
+publication permits、machine facets 与完整 BootStaged table，提交 D90 StartFailed，随后整代
+Unhealthy 并发布所有未启动 permit 的 Terminal level，最后才能移除 caller 的 raw observation。
+依赖尚未 Ready 不阻止 Close；已经 Started 的 permit 只允许 post-commit observation release，
+不能倒退成 StartFailed。production composite 尚未接入 formal trap 时，Prepared boot Close 保持
+`OperationDenied`，不得借 generic Close 获得部分成功。
+
 BootServiceSet 的 SYSTEM MM initial table 可以含 `BootMemoryHandoff` typed handle；该
 handle 仍经本 ABI 的 generational handle + `cap_invoke` 机制消费，但只有 signed boot intent
 和 kernel-private materializer 能铸造，普通进程没有创建/复制/委托入口。其 prepared

@@ -364,3 +364,19 @@ authority。新增三-root closed loop 已证明 MM import 后 materializer 确�
 尚未宣称 production 可达：formal trap 仍缺真实 ledger/Endpoint/facet statics 与最终容量核算；另外
 BootServiceSet Close 和 PM D90 child-closure 必须改为同一 generation-aware cleanup composite，不能
 落回普通 source-table abort。它们列为下一 P0 切片。
+
+## 22. BootServiceSet Close 与 PM-loss 必须保持两个原子事务
+
+直接定稿并完成单-root 机制：PM 对未启动 root 调 `Close(StartPermit)` 时仍只提供 exact permit。
+ledger 从 resident receipt 反查 root，不要求 StartAfter 已 Ready；lifecycle typed abort token保存
+完整 BootStaged object sequence，Endpoint publication-permit 与 machine-facet Prepared set必须与
+该 table 全等。联合提交撤 permit/producer reference、解除 PM pin、形成 D90 StartFailed，最后才把
+整代置 Unhealthy并把所有未启动 permit发布 Terminal。三-root closed loop 已证明 MM handoff 后
+materializer Retired仍可完成该路径，Endpoint/facet不会遗留。
+
+同时修正普通 D90 的边界：它只处理 source-backed `Escrowed/Reserved` child launch，枚举到
+Prepared BootServiceSet permit立即 `OperationDenied`，不得拿 PM table冒充不存在的 boot staging
+source。PM 自身退出不能逐个调用单-root Close，因为第一项会错误地把某 child StartFailed记录为
+整代首因。下一原子切片实现 generation-wide PM-loss batch：一次预检全部未启动 child producer/
+lifecycle cleanup、PM wait freeze和退出转换；一次提交后以 PM TerminationFact/`PmLost`作为唯一
+首因并 terminalize全体 permit。formal trap 在 batch和真实 boot statics接入前继续 fail closed。

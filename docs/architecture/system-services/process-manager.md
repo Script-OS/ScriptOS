@@ -102,6 +102,13 @@ non-PM root 的 initial grant staging 与 permit→PM pin 由 boot transaction �
 TerminationFact；这不等于 PM 批准自己的退出。boot generation policy 随后根据死亡事实
 进入 unhealthy/recovery，不能让孤儿 permit 继续启动半套 root DAG。
 
+PM 主动放弃一个尚未启动 root 时只提交 exact StartPermit，不提交 role、root index、generation
+或 producer list。kernel 的 generation-aware Close composite 负责 exact-set producer cleanup、
+D90 StartFailed、整代 Unhealthy 与所有未启动 permit 的 Terminal wake；success 不是“从 PM
+table 删除了一个 handle”。PM 自身退出必须走独立的 generation-wide PM-loss composite，整批
+清理仍 Prepared 的 child 后才发布 PM TerminationFact；禁止逐 permit 调 Close，也禁止调用普通
+source-table child-abort closure。
+
 Native ABI 对普通与 boot permit 复用同一个 StartPermit type/operation number，但内核必须先按
 不可伪造的 `IssuerClass/PermitIssuer` 分流。公开 StartPrepare 是 assembler-only；boot roots 必须由
 materializer 的 all-root transaction 构造，不能逐个调用普通 StartPrepare。BootServiceSet permit

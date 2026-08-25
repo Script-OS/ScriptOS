@@ -1277,6 +1277,21 @@ budget 归零。只有 table 回到 quiescent，原有 launch handback 才能执
 source table。snapshot 是 content-addressed provenance，不是 capability；root receipt 仍必须
 同时绑定 signed InitialHandlePlan digest 和 actual producer/object/grant materialization digest。
 
+单个未启动 root 的 `Close(StartPermit)` 是 generation-aware abandonment，不是普通 table
+close。它只接受 PM table 中的 exact permit，由 ledger 反查 resident root，且不要求 StartAfter
+已经满足（Close 不是另一种启动顺序）。提交前 target BootStaged table 必须与 Endpoint
+publication-permit、machine-facet authority 的 Prepared producer set 全等；随后撤 publication
+permit、逆序释放 BootStaged owned references、解除 PM pin、形成 exact D90 `StartFailed`，最后
+把 generation 单调置为 `Unhealthy` 并把全部尚未启动 permit 发布为 `Terminal`。只删除 raw
+observation、只关闭某个 wait source或只推进 lifecycle permit 都不构成成功。
+
+PM 自身 D90 是另一项整代事务，不能循环调用上述单-root Close：否则第一个 child 会抢先成为
+generation failure 首因，PM 的可信死亡事实反而无法作为同一事务的因果事实。PM-loss composite
+必须先整批预检并清理全部仍 Prepared 的 child，再冻结 PM wait/Thread/AddressSpace、发布 PM
+TerminationFact，并以 `PmLost` 一次性 terminalize 所有未启动 permit。普通 D90 的 source-backed
+`Escrowed/Reserved` abort 明确拒绝 BootServiceSet Prepared permit；该拒绝是正式类型边界，
+不依赖两种 staging 当前恰好结构不同。
+
 PM StartCommit 是第一个公开点，并与 generation `Preparing -> Active`、PM root
 `Prepared -> Started` 在同一 kernel gate 提交。其余 BootServiceSet permit 的普通
 `StartCommit` 路由必须 fail closed；只有 generation gate 确认调用者是 exact PM、permit

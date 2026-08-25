@@ -11,7 +11,7 @@ use shared::{boot_root::MAX_INITIAL_HANDLE_ENTRIES, kernel_abi::KernelStatus};
 use crate::{
     boot_generation_ledger::{
         BootGenerationLedger, BootGenerationLedgerError, BootGenerationWaitCommit,
-        PreparedBootRootStart,
+        PreparedBootRootAbandon, PreparedBootRootStart,
     },
     boot_machine_facets::{BootMachineFacetAuthority, PreparedBootMachineFacetActivation},
     boot_memory_handoff::{BootMemoryHandoffAuthority, BootObjectRouter},
@@ -22,7 +22,7 @@ use crate::{
     },
     lifecycle::{
         PreparedBootRootHandleAbort, PreparedBootStartFailure, ProcessHandleTableAccess,
-        ProcessPublicationAccess, StartCommitAuthority, StartFact,
+        ProcessPublicationAccess, StartCommitAuthority, StartFact, TerminationFact,
     },
     wait::WakeBatch,
 };
@@ -31,6 +31,136 @@ use crate::{
 pub(crate) enum BootRootStartError {
     LedgerRejected(BootGenerationLedgerError),
     AuthorityRejected(KernelStatus),
+}
+
+/// Explicit PM abandonment of one still-unstarted post-MM root. This is the typed implementation
+/// behind BootServiceSet `Close(StartPermit)`: it never falls back to ordinary source-table
+/// staging and it does not accept caller-supplied generation, role, root index or producer list.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub(crate) fn abandon_post_mm_root<
+    const PROCESSES: usize,
+    const THREADS: usize,
+    const PERMITS: usize,
+    const HANDLES: usize,
+    const ADDRESS_SPACES: usize,
+    const AUTHORITIES: usize,
+    PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+    const VM_POOL: usize,
+    const ENDPOINTS: usize,
+    const QUEUE: usize,
+    const WAIT_THREADS: usize,
+    const WAIT_SOURCES: usize,
+    const WAIT_REGISTRATIONS: usize,
+    const PUBLICATION_PERMITS: usize,
+>(
+    ledger: &mut BootGenerationLedger,
+    lifecycle: &mut StartCommitAuthority<
+        PROCESSES,
+        THREADS,
+        PERMITS,
+        HANDLES,
+        ADDRESS_SPACES,
+        AUTHORITIES,
+        PUB,
+        VM_POOL,
+    >,
+    endpoints: &mut EndpointAuthority<
+        '_,
+        ENDPOINTS,
+        QUEUE,
+        WAIT_THREADS,
+        WAIT_SOURCES,
+        WAIT_REGISTRATIONS,
+    >,
+    publication_permits: &mut PublicationPermitArena<PUBLICATION_PERMITS>,
+    handoff: &mut BootMemoryHandoffAuthority,
+    machine_facets: &mut BootMachineFacetAuthority,
+    coordinator: ObjectRef,
+    permit: ObjectRef,
+) -> Result<BootGenerationWaitCommit<TerminationFact, WAIT_THREADS>, BootRootStartError> {
+    let ledger_plan = ledger
+        .preflight_permit_abandon_with_wait(coordinator, permit, endpoints.wait_core_mut())
+        .map_err(BootRootStartError::LedgerRejected)?;
+    let root = ledger_plan.root_start();
+    let table_abort = lifecycle
+        .prepare_boot_root_handle_abort_from_ledger(root)
+        .map_err(BootRootStartError::AuthorityRejected)?;
+    let start_failure = lifecycle
+        .prepare_boot_start_failure_from_ledger(root, Some(coordinator))
+        .map_err(BootRootStartError::AuthorityRejected)?;
+    let (publication_records, publication_record_count) = publication_permits
+        .prepared_boot_provider_records(root.process(), root.context())
+        .map_err(BootRootStartError::AuthorityRejected)?;
+
+    let mut table_provider_endpoints = [None; MAX_INITIAL_HANDLE_ENTRIES];
+    let mut table_provider_endpoint_count = 0usize;
+    let mut table_machine_facets = [None; MAX_INITIAL_HANDLE_ENTRIES];
+    let mut table_machine_facet_count = 0usize;
+    for object in table_abort.initial_objects().iter().flatten().copied() {
+        match object.kind {
+            shared::kernel_abi::HandleType::Endpoint => {
+                if endpoints
+                    .is_boot_provider(object, root.process())
+                    .map_err(BootRootStartError::AuthorityRejected)?
+                {
+                    table_provider_endpoints[table_provider_endpoint_count] = Some(object);
+                    table_provider_endpoint_count += 1;
+                }
+            }
+            shared::kernel_abi::HandleType::HiveBaseGateway
+            | shared::kernel_abi::HandleType::Clock => {
+                table_machine_facets[table_machine_facet_count] = Some(object);
+                table_machine_facet_count += 1;
+            }
+            shared::kernel_abi::HandleType::BootMemoryHandoff => {
+                return Err(BootRootStartError::AuthorityRejected(
+                    KernelStatus::OperationDenied,
+                ));
+            }
+            _ => {}
+        }
+    }
+    let publication_set_matches = publication_record_count == table_provider_endpoint_count
+        && publication_records[..publication_record_count]
+            .iter()
+            .flatten()
+            .all(|record| {
+                table_provider_endpoints[..table_provider_endpoint_count]
+                    .contains(&Some(record.endpoint))
+            });
+    let (machine_objects, machine_object_count) = machine_facets
+        .prepared_root_objects(
+            root.generation(),
+            root.role(),
+            root.process(),
+            root.lifecycle_epoch(),
+        )
+        .map_err(BootRootStartError::AuthorityRejected)?;
+    let machine_set_matches = machine_object_count == table_machine_facet_count
+        && machine_objects[..machine_object_count]
+            .iter()
+            .flatten()
+            .all(|object| {
+                table_machine_facets[..table_machine_facet_count].contains(&Some(*object))
+            });
+    if !publication_set_matches || !machine_set_matches {
+        return Err(BootRootStartError::AuthorityRejected(
+            KernelStatus::OperationDenied,
+        ));
+    }
+
+    commit_abandonment(
+        ledger,
+        ledger_plan,
+        lifecycle,
+        endpoints,
+        publication_permits,
+        handoff,
+        machine_facets,
+        table_abort,
+        start_failure,
+        &publication_records[..publication_record_count],
+    )
 }
 
 #[must_use = "terminal boot-root failure wakes must be delivered before releasing scheduler gate"]
@@ -353,6 +483,63 @@ pub(crate) fn start_post_mm_root<
         fact,
         committed_wakes.expect("boot root ledger commit must run before Process publication"),
     ))
+}
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn commit_abandonment<
+    const PROCESSES: usize,
+    const THREADS: usize,
+    const PERMITS: usize,
+    const HANDLES: usize,
+    const ADDRESS_SPACES: usize,
+    const AUTHORITIES: usize,
+    PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+    const VM_POOL: usize,
+    const ENDPOINTS: usize,
+    const QUEUE: usize,
+    const WAIT_THREADS: usize,
+    const WAIT_SOURCES: usize,
+    const WAIT_REGISTRATIONS: usize,
+    const PUBLICATION_PERMITS: usize,
+>(
+    ledger: &mut BootGenerationLedger,
+    ledger_plan: PreparedBootRootAbandon,
+    lifecycle: &mut StartCommitAuthority<
+        PROCESSES,
+        THREADS,
+        PERMITS,
+        HANDLES,
+        ADDRESS_SPACES,
+        AUTHORITIES,
+        PUB,
+        VM_POOL,
+    >,
+    endpoints: &mut EndpointAuthority<
+        '_,
+        ENDPOINTS,
+        QUEUE,
+        WAIT_THREADS,
+        WAIT_SOURCES,
+        WAIT_REGISTRATIONS,
+    >,
+    publication_permits: &mut PublicationPermitArena<PUBLICATION_PERMITS>,
+    handoff: &mut BootMemoryHandoffAuthority,
+    machine_facets: &mut BootMachineFacetAuthority,
+    table_abort: PreparedBootRootHandleAbort,
+    start_failure: PreparedBootStartFailure,
+    publication_records: &[Option<BootPublicationPermitRecord>],
+) -> Result<BootGenerationWaitCommit<TerminationFact, WAIT_THREADS>, BootRootStartError> {
+    for record in publication_records.iter().flatten().copied() {
+        publication_permits.commit_abort_prepared(record.permit, record.generation);
+    }
+    let mut router = BootObjectRouter::new(endpoints, handoff, machine_facets);
+    lifecycle.commit_boot_root_handle_abort(table_abort, &mut router);
+    let termination =
+        lifecycle.commit_boot_start_failure(start_failure, KernelStatus::OperationDenied as u64);
+    let (_, wakes) = ledger
+        .commit_root_abandoned_with_wait(ledger_plan, termination, endpoints.wait_core_mut())
+        .into_parts();
+    Ok(BootGenerationWaitCommit::new(termination, wakes))
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]

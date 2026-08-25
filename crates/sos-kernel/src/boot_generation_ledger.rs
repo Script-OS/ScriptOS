@@ -556,6 +556,15 @@ pub(crate) struct PreparedBootRootStart {
     failure_readiness: BootPermitReadinessPlan,
 }
 
+/// Exact non-PM root abandonment selected only by the StartPermit held by PM. Unlike a start
+/// admission this plan never requires the root's dependencies to be Ready: Close is a terminal
+/// generation operation, not an alternate launch order.
+#[must_use = "a prepared root abandonment must commit with the exact D90 StartFailed fact"]
+pub(crate) struct PreparedBootRootAbandon {
+    root_start: BootRootStartPlan,
+    failure_readiness: BootPermitReadinessPlan,
+}
+
 /// Armed handoff、MM private import 与 generation Ready 的短生命 joint plan。
 /// 它不拥有 registry；只把 handoff authority 的 exact fact 固定到当前 ledger transition。
 #[must_use = "MM handoff readiness must commit after registry ownership transfer"]
@@ -616,6 +625,12 @@ impl PreparedBootPmStart {
 }
 
 impl PreparedBootRootStart {
+    pub(crate) const fn root_start(&self) -> BootRootStartPlan {
+        self.root_start
+    }
+}
+
+impl PreparedBootRootAbandon {
     pub(crate) const fn root_start(&self) -> BootRootStartPlan {
         self.root_start
     }
@@ -1661,6 +1676,53 @@ impl BootGenerationLedger {
         )
     }
 
+    /// Prepare `Close(StartPermit)` for one still-unstarted BootServiceSet root. The caller does
+    /// not supply generation, role or root index; all identity comes from the resident receipt.
+    /// Close deliberately ignores StartAfter eligibility because it abandons, rather than starts,
+    /// the root. M1 accepts this operation only while the generation is Active; after the first
+    /// failure the generation is terminal and remaining permits are cleaned by the PM-loss batch.
+    pub(crate) fn preflight_permit_abandon_with_wait<
+        const THREADS: usize,
+        const SOURCES: usize,
+        const REGISTRATIONS: usize,
+    >(
+        &self,
+        coordinator: ObjectRef,
+        permit: ObjectRef,
+        waits: &WaitCore<THREADS, SOURCES, REGISTRATIONS>,
+    ) -> Result<PreparedBootRootAbandon, BootGenerationLedgerError> {
+        self.require_phase(BootGenerationPhase::Active)?;
+        if permit.kind != HandleType::StartPermit || permit.generation == 0 {
+            return Err(BootGenerationLedgerError::InvalidRootReceipt);
+        }
+        let blueprint = self.blueprint.expect("active phase has blueprint");
+        let pm = self.roots[blueprint.pm_root_index as usize].expect("active PM root exists");
+        if coordinator != pm.process {
+            return Err(BootGenerationLedgerError::WrongCoordinator);
+        }
+        let root_index = self
+            .roots
+            .iter()
+            .take(blueprint.root_count as usize)
+            .position(|root| root.is_some_and(|root| root.start_permit == permit))
+            .ok_or(BootGenerationLedgerError::InvalidRootReceipt)?;
+        if root_index == blueprint.pm_root_index as usize {
+            return Err(BootGenerationLedgerError::InvalidRootReceipt);
+        }
+        if self.started_mask & (1u16 << root_index) != 0 {
+            return Err(BootGenerationLedgerError::RootAlreadyStarted);
+        }
+        let root_start = self.preflight_root(
+            self.generation.expect("active phase has generation"),
+            root_index as u32,
+        )?;
+        let failure_readiness = self.preflight_terminal_unstarted_permits(waits)?;
+        Ok(PreparedBootRootAbandon {
+            root_start,
+            failure_readiness,
+        })
+    }
+
     /// Infallible half of the PM/root StartCommit + generation-ledger joint linearization gate.
     /// A mismatch is a kernel invariant violation: the caller must hold the same mutation gate
     /// across lifecycle preflight, lifecycle commit and this method.
@@ -1778,6 +1840,65 @@ impl BootGenerationLedger {
         self.bump_transition();
         BootGenerationWaitCommit::new(
             self.health().expect("failed root generation has health"),
+            wakes,
+        )
+    }
+
+    /// Linearize an explicit PM abandonment after lifecycle and every typed producer have
+    /// committed their exact terminal cleanup. The supplied TerminationFact is the only accepted
+    /// proof that the root reached D90 StartFailed; Close itself cannot fabricate generation
+    /// identity or merely drop the caller's observation.
+    pub(crate) fn commit_root_abandoned_with_wait<
+        const THREADS: usize,
+        const SOURCES: usize,
+        const REGISTRATIONS: usize,
+    >(
+        &mut self,
+        plan: PreparedBootRootAbandon,
+        termination: TerminationFact,
+        waits: &mut WaitCore<THREADS, SOURCES, REGISTRATIONS>,
+    ) -> BootGenerationWaitCommit<BootGenerationHealth, THREADS> {
+        assert_eq!(self.phase, BootGenerationPhase::Active);
+        let root_plan = plan.root_start;
+        assert_eq!(
+            root_plan.generation,
+            self.generation.expect("active generation")
+        );
+        assert_eq!(root_plan.transition_sequence, self.transition_sequence);
+        assert_eq!(
+            plan.failure_readiness.transition_sequence,
+            self.transition_sequence
+        );
+        assert_ne!(
+            root_plan.root_index,
+            self.blueprint.expect("phase has blueprint").pm_root_index
+        );
+        assert_eq!(termination.process, root_plan.expected_process);
+        assert_eq!(
+            termination.lifecycle_epoch,
+            root_plan.expected_lifecycle_epoch
+        );
+        assert_eq!(
+            termination.address_space,
+            Some(root_plan.expected_address_space)
+        );
+        assert_eq!(termination.context, Some(root_plan.expected_context));
+        assert_eq!(
+            termination.cause,
+            crate::lifecycle::TerminationCause::StartFailed
+        );
+        assert_eq!(self.started_mask & (1u16 << root_plan.root_index), 0);
+        self.root_termination_fact = Some(termination);
+        self.unhealthy = Some((
+            root_plan.root_index,
+            BootGenerationUnhealthyReason::RootStartFailed,
+        ));
+        self.phase = BootGenerationPhase::Unhealthy;
+        let wakes = commit_permit_readiness(waits, plan.failure_readiness);
+        self.bump_transition();
+        BootGenerationWaitCommit::new(
+            self.health()
+                .expect("abandoned root generation is unhealthy"),
             wakes,
         )
     }
