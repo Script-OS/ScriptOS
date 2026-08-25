@@ -1161,6 +1161,14 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   RISC-V test-module typecheck 与 SoS 私有回执测试通过。剩余 production 阻塞是 owner 的静态启动
   构造/保存、独立 private ecall trap dispatch，以及 SoS bootstrap root 的 `U=0` control/source
   映射；这些接线完成前仍不得宣称 raw boot 或普通 driver 已可启动。
+- **Progress（2026-08-25，formal private doorbell boundary）**：HiveBase 已为上述 move-only owner
+  增加 one-shot decision-hart 安装槽和正式 dispatcher，只接受
+  `BootPrivateHandoffFunction::Exchange` 且 `a0..a5` 全零，成功返回也固定六个零；第二 owner、未知 FID、
+  任一寄存器 payload、非 decision hart 或未安装状态全部失败闭合。dispatcher 的 workspace/hgatp
+  只能由未来 C3 已停止的 boot-workspace trap execution fact 传入，现有
+  `hs_trap_handle -> GuestContext/run_rotation` 没有增加 `SBH1` 分支，也没有 device gateway fallback；
+  这是刻意拒绝兼容桥，不是遗漏接线。下一切片必须先产生正式 boot workspace/root owner 与 SoS
+  bootstrap `U=0` private mapping，再由新 trap route 调用该 dispatcher。
 - **Progress（2026-08-24，root-plan pre-schema audit）**：持久 root 子格式落盘前发现并
   收口两个实现阻塞：BootServiceSet root 的执行主体必须是 typed
   `BootRoot(local BootGenerationId, RootRoleId)`，不能借保留 UserId；PM/MM 的初始 seal
