@@ -1244,10 +1244,37 @@ Ready gate 产生绑定 exact Process/start sequence/failure digest 的 terminal
 Ready 的 root 不得事后改报 ReadyFailed。普通 post-MM service 的 gate 必须先以
 `InitializationFailed + ProcessSelf` 完成 generation-aware D90 freeze，再把同一 exact
 TerminationFact 与 failure receipt 联合提交为 `RootReadyFailed`；raw receipt 不能单独改变
-generation health。PM 失败还必须 sweep 全部未启动 child，SYSTEM MM 失败还必须关闭
-registry/materializer/BootMemoryHandoff 所有权，二者都不得进入普通 service helper。MM Ready bit
+generation health。PM 失败还必须由仍持有 pre-MM registry 的 materializer 入口 sweep 全部未启动
+child；SYSTEM MM 失败还必须关闭 registry/materializer/BootMemoryHandoff 所有权，二者都不得进入
+普通 service helper。MM Ready bit
 尚未发布时，普通 `Fault/Killed/ExitDeclared -> RootLost` 也必须拒绝；只有 handoff 联合提交后，
 MM 的后续死亡才进入 ordinary started-root loss。
+
+PM 在自身 Ready 前失败时，SYSTEM MM 必然尚未 StartCommit，`BootRootMaterializer` 仍是 resident
+registry、sealed layouts 与 rollback journal 的唯一 owner。因此 PM ReadyFailed 不是 post-MM
+PM-loss 的简单别名，而是一个有两个明确线性边界的 pre-MM 失败协议：
+
+1. **逻辑失败提交**：materializer 必须仍处于 `PmStarted`。同一 mutation gate 从 PM 的 exact Live
+   `StartFact` 派生失败身份，固定 `ProcessSelf + InitializationFailed`，预检 PM D90、全部未启动
+   child 的 BootStaged table/Endpoint publication permit/machine facet，以及 SYSTEM MM table 中
+   exact Prepared `BootMemoryHandoff`。提交时先逆序撤销 child producer，令未启动 child 产生
+   `StartFailed`，把 handoff 返回下一 generation 的 `Vacant`，再 freeze PM 并把同一 termination/
+   failure receipt 写入 ledger。只有这一点发布 `Unhealthy(PM root, RootReadyFailed)` 与全部未启动
+   permit 的 Terminal；不得由某个 child StartFailed 抢先决定首因。
+2. **可恢复物理清理**：成功后 materializer 进入 `PmReadyFailurePending`，继续独占 resident/layout/
+   launch cleanup journal。PM 的已发布 Endpoint、machine facet 和其它 attachment 只在 D90 snapshot
+   中冻结，不由 health transaction 冒充已释放；child/PM AddressSpace、resident attachment、backing
+   scrub/recycle、LaunchAuthority 与最终 Process 槽由后续 typed reclaim 单调清理。gateway 暂时失败
+   只能保留该 pending 状态并从 exact journal 重试，不能撤销 ledger 首因、重放 child cleanup、重新
+   启动 MM，或把 journal drop 掉。
+
+这里不增加第二个长期 BootGeneration phase：ledger 的 `Unhealthy` 是不可变因果/审计事实，
+materializer 的 `PmReadyFailurePending` 是仍存活的物理清理 owner，职责不同。由于 source lease 在
+`RootsMaterialized` 前已经被 exact consume，这也不是 prepublication inventory/source rollback，不能
+拿 `BootGenerationRollbackReceipt + InventoryFailed` 清空已发布 generation。只有 materializer 完成
+全部 D90 typed reclaim、scrub/recycle 与 shadow journal 擦除后才可进入 `Retired`。外部仍使用同一个
+`BootRootReadyFailed` operation；production router 必须按 sealed PM identity 选择上述专用入口，不能
+让 PM 进入 ordinary service helper。
 
 普通 BootRoot 的 Ready 声明必须从当前 Live Process 的 kernel-owned `StartFact` 派生：gate
 自行定位 generation/root index，并全等核对 Process/Thread、BootRoot subject/role、issuer、

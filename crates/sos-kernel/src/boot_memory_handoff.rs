@@ -77,6 +77,16 @@ pub(crate) struct PreparedBootMemoryHandoffArm {
     initial_handle_table: HandleTableSnapshotId,
 }
 
+/// Effect-free proof that the exact still-unstarted SYSTEM MM table may return its Prepared
+/// handoff object. The actual reference release remains part of the reverse BootStaged table
+/// abort; this token prevents a generation-wide termination composite from treating an arbitrary
+/// handoff-shaped handle as ordinary releasable state.
+#[must_use = "a prepared boot-memory handoff abort must be consumed after the table abort"]
+pub(crate) struct PreparedBootMemoryHandoffAbort {
+    object: ObjectRef,
+    object_generation: u32,
+}
+
 /// Handoff authority 从 exact Armed object 派生的短生命提交计划。transfer/ready/import
 /// identity 全部由 kernel 绑定；SYSTEM MM 只能用它准备私有 staging，不能自报这些事实。
 #[must_use = "a prepared boot-memory import must commit with MM registry ownership transfer"]
@@ -241,6 +251,63 @@ impl BootMemoryHandoffAuthority {
             binding,
             initial_handle_table,
         };
+    }
+
+    /// Preflight the only legal pre-StartCommit handoff rollback. All root identity is supplied
+    /// by the trusted BootGeneration ledger plan; the authority additionally rechecks its private
+    /// binding and the exact BootStaged table snapshot.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn preflight_prepared_abort(
+        &self,
+        object: ObjectRef,
+        generation: BootGenerationId,
+        mm_role: RootRoleId,
+        mm_process: ObjectRef,
+        prepared_lifecycle_epoch: LifecycleEpoch,
+        initial_handle_table: HandleTableSnapshotId,
+    ) -> Result<PreparedBootMemoryHandoffAbort, KernelStatus> {
+        let (object_generation, binding, found_table) = match self.slot {
+            HandoffSlot::Prepared {
+                object_generation,
+                binding,
+                initial_handle_table,
+            } => (object_generation, binding, initial_handle_table),
+            HandoffSlot::Armed { .. } | HandoffSlot::Committed { .. } => {
+                return Err(KernelStatus::AlreadyCompleted)
+            }
+            HandoffSlot::Minted { .. } => return Err(KernelStatus::StalePermit),
+            HandoffSlot::Vacant { .. } | HandoffSlot::Retired => {
+                return Err(KernelStatus::StaleHandle)
+            }
+        };
+        if !matches_object(object, object_generation)
+            || binding.generation != generation
+            || binding.mm_role != mm_role
+            || binding.mm_process != mm_process
+            || binding.prepared_lifecycle_epoch != prepared_lifecycle_epoch
+            || found_table != initial_handle_table
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok(PreparedBootMemoryHandoffAbort {
+            object,
+            object_generation,
+        })
+    }
+
+    /// The reverse BootStaged table abort releases the object through [`ObjectAccess`]. Reaching
+    /// any state other than the exact next vacant generation (or permanent retirement at raw
+    /// generation exhaustion) is an outer-composite invariant violation.
+    pub(crate) fn finish_prepared_abort(&self, plan: PreparedBootMemoryHandoffAbort) {
+        let expected = if plan.object_generation == RawHandle::GENERATION_MASK as u32 {
+            HandoffSlot::Retired
+        } else {
+            HandoffSlot::Vacant {
+                next_generation: plan.object_generation + 1,
+            }
+        };
+        assert_eq!(self.slot, expected);
+        debug_assert!(matches_object(plan.object, plan.object_generation));
     }
 
     /// StartCommit 前固定 exact draft/snapshot。这里不接受 sequence，因为 successful

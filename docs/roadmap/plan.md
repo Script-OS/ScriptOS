@@ -1503,6 +1503,16 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   registry/materializer/handoff closure仍是不同后续事务；MM Ready前的generic RootLost也已硬拒绝，
   防止冻结进程却泄漏Armed handoff。production boot router未接线前ABI无副作用
   `UnsupportedOperation`，不增加兼容fallback。
+- **Progress（2026-08-27，PM ReadyFailed logical transaction）**：对抗审计确认 PM 尚未 Ready 时
+  SYSTEM MM 必然尚未启动，materializer仍是resident registry/layout journal唯一owner，因此 PM
+  ReadyFailed不能伪装成post-MM PM-loss。新增materializer-only入口与
+  `PmReadyFailurePending`：从exact Live StartFact固定`ProcessSelf + InitializationFailed`，一次预检/
+  提交全部未启动child table、Endpoint permit、machine facet和MM的exact Prepared
+  `BootMemoryHandoff`，先产生child StartFailed并退回handoff，再freeze PM并以同一failure receipt写
+  `RootReadyFailed`/Terminal。generic PM-loss继续拒绝InitializationFailed；exact重试只接受相同
+  exit/status/digest。当前完成的是逻辑失败线性化和唯一物理cleanup owner，尚未冒充完成PM live
+  attachment、AddressSpace/resident/backing scrub或LaunchAuthority回收；这些必须从pending journal
+  单调续跑到Retired后，production PM ReadyFailed router才可接线。
 - **Progress（2026-08-27，post-materializer launch identity correction）**：root resident receipt
   新增显式 LaunchOperationId，并与原有 exact LaunchAuthority 一起进入 root-set digest；ledger
   root-start plan携带二者，lifecycle要求当前 permit slot authority/operation全等，StartFact launch

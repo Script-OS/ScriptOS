@@ -44,6 +44,7 @@ use crate::{
         BootMachineFacetAuthority, BootMachineFacetBinding, PreparedBootMachineFacetActivation,
     },
     boot_memory_handoff::{BootMemoryHandoffAuthority, BootObjectRouter},
+    boot_start::{terminate_boot_pm_ready_failed_from_materializer, BootPmTerminationError},
     capability::{HandleTableSnapshotId, ObjectAccess, ObjectRef, PreparedBootInitialHandle},
     endpoint::{
         EndpointAuthority, EndpointPublication, PreparedBootEndpointPublication,
@@ -58,14 +59,15 @@ use crate::{
     lifecycle::{
         AddressSpaceId, AddressSpacePhase, AssemblyRevision, BootGenerationId, BootRootLaunchDraft,
         BootRootLaunchSpec, BootStartFailedHandback, BoundExecutionContext, ChargeOwner,
-        ExecutionSubject, InitialLayoutSeal, InitialMappingPopulation, InitialPagerMode,
-        LaunchOperationId, MappingId, MappingObjectBinding, MappingObjectKind, MappingRecord,
-        MemoryObjectId, PackageInstanceId, PageShareMode, PreparedBootLaunchCapacity,
-        PreparedBootLayoutRollback, PreparedBootRootLaunchHandback, PreparedBootRootLaunchPlan,
-        PreparedBootRootReady, PreparedInitialLayoutSeal, PreparedInitialMapping,
-        PreparedInitialMappingRemoval, PreparedMappingSlot, ProcessHandleTableAccess,
-        ProcessPublicationAccess, RootRoleId, SecurityScopeId, StartCommitAuthority, StartFact,
-        TerminationActor, TerminationCause, WorkspaceId,
+        ExecutionSubject, ExitOperationId, InitialLayoutSeal, InitialMappingPopulation,
+        InitialPagerMode, LaunchOperationId, MappingId, MappingObjectBinding, MappingObjectKind,
+        MappingRecord, MemoryObjectId, PackageInstanceId, PageShareMode,
+        PreparedBootLaunchCapacity, PreparedBootLayoutRollback, PreparedBootRootLaunchHandback,
+        PreparedBootRootLaunchPlan, PreparedBootRootReady, PreparedInitialLayoutSeal,
+        PreparedInitialMapping, PreparedInitialMappingRemoval, PreparedMappingSlot,
+        ProcessHandleTableAccess, ProcessPublicationAccess, RootRoleId, SecurityScopeId,
+        StartCommitAuthority, StartFact, TerminationActor, TerminationCause, TerminationFact,
+        WorkspaceId,
     },
     vm,
     wait::{WaitCore, WakeBatch},
@@ -494,6 +496,7 @@ enum BootMaterializerPhase {
     InitialHandleProducersPrepared,
     InitialHandlesStaged,
     PmStarted,
+    PmReadyFailurePending,
     PmStartFailed,
     MmStarted,
     MmStartFailed,
@@ -3138,6 +3141,99 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
         });
         self.phase = BootMaterializerPhase::PmStarted;
         Ok(fact)
+    }
+
+    /// Accept PM initialization failure only while this materializer still owns the pre-MM
+    /// registry. The generation/D90 half atomically freezes PM, terminalizes every unstarted root
+    /// and returns the Prepared handoff. Physical page/backing reclamation is deliberately a
+    /// resumable follow-up: `PmReadyFailurePending` keeps this journal as the unique cleanup owner
+    /// and prevents MM start, import, normal rollback, or materializer destruction.
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    pub(crate) fn fail_pm_ready<
+        const PROCESSES: usize,
+        const THREADS: usize,
+        const PERMITS: usize,
+        const HANDLES: usize,
+        const ADDRESS_SPACES: usize,
+        const AUTHORITIES: usize,
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+        const VM_POOL: usize,
+        const ENDPOINTS: usize,
+        const QUEUE: usize,
+        const WAIT_THREADS: usize,
+        const WAIT_SOURCES: usize,
+        const WAIT_REGISTRATIONS: usize,
+        const PUBLICATION_PERMITS: usize,
+    >(
+        &mut self,
+        ledger: &mut BootGenerationLedger,
+        lifecycle: &mut StartCommitAuthority<
+            PROCESSES,
+            THREADS,
+            PERMITS,
+            HANDLES,
+            ADDRESS_SPACES,
+            AUTHORITIES,
+            PUB,
+            VM_POOL,
+        >,
+        endpoints: &mut EndpointAuthority<
+            '_,
+            ENDPOINTS,
+            QUEUE,
+            WAIT_THREADS,
+            WAIT_SOURCES,
+            WAIT_REGISTRATIONS,
+        >,
+        publication_permits: &mut PublicationPermitArena<PUBLICATION_PERMITS>,
+        handoff: &mut BootMemoryHandoffAuthority,
+        machine_facets: &mut BootMachineFacetAuthority,
+        pm_process: ObjectRef,
+        exit: ExitOperationId,
+        status: u32,
+        failure_digest: [u8; 32],
+    ) -> Result<BootGenerationWaitCommit<TerminationFact, WAIT_THREADS>, BootMaterializerError>
+    {
+        if !matches!(
+            self.phase,
+            BootMaterializerPhase::PmStarted | BootMaterializerPhase::PmReadyFailurePending
+        ) {
+            return Err(BootMaterializerError::WrongPhase);
+        }
+        let first_commit = self.phase == BootMaterializerPhase::PmStarted;
+        let committed = terminate_boot_pm_ready_failed_from_materializer(
+            ledger,
+            lifecycle,
+            endpoints,
+            publication_permits,
+            handoff,
+            machine_facets,
+            pm_process,
+            exit,
+            status,
+            failure_digest,
+        )
+        .map_err(|error| match error {
+            BootPmTerminationError::LedgerRejected(error) => {
+                BootMaterializerError::LedgerRejected(error)
+            }
+            BootPmTerminationError::AuthorityRejected(status) => {
+                BootMaterializerError::AuthorityRejected(status)
+            }
+        })?;
+        if first_commit {
+            // All unpublished child tables and their producer references are now terminal. PM's
+            // live attachment snapshot belongs to D90; the materializer keeps only page/layout
+            // and launch cleanup facts for the resumable physical teardown.
+            self.clear_initial_handle_journal();
+            self.phase = BootMaterializerPhase::PmReadyFailurePending;
+        }
+        Ok(committed)
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn pm_ready_failure_cleanup_pending(&self) -> bool {
+        matches!(self.phase, BootMaterializerPhase::PmReadyFailurePending)
     }
 
     /// Start SYSTEM MM through the only non-PM boot composite that may run while this

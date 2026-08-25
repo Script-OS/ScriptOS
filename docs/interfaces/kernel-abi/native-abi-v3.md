@@ -856,9 +856,12 @@ registry import、materializer retirement 与 `BootMemoryHandoff` consume 的联
 `InitializationFailed`，在同一 gate 先完成 D90 freeze/TerminationFact，再记录
 `RootReadyFailed`并 terminalize 尚未启动 permits。已经 Ready 的 root 必须拒绝失败声明。
 完全相同的 `(status,failure_digest)` 重试返回原事实，任一字段漂移返回
-`AlreadyCompleted/InvalidFailureFact`。PM 需要同时 sweep 未启动 child，SYSTEM MM 需要关闭
-registry/materializer/handoff 所有权，因此二者必须在普通 operation 上返回
-`OperationDenied`；各自的联合事务完成前不能借此 ABI 路径降级执行。production boot router
+`AlreadyCompleted/InvalidFailureFact`。外部 ABI 不为 PM 或 SYSTEM MM 增加第二个 operation；
+production router 必须先按 sealed BootRoot identity 分流。PM 只能进入仍持有 pre-MM registry 的
+materializer-aware composite：原子 sweep 未启动 child（包括退回 Prepared BootMemoryHandoff）、
+提交 PM D90/RootReadyFailed，并把 materializer 留在可恢复的物理清理状态。SYSTEM MM 则需要关闭
+registry/import/materializer/handoff 的另一组所有权。各专用 composite 未完整接线时必须返回
+`OperationDenied`，不能降级进入 ordinary service helper。production boot router
 尚未接线时，该 operation 与 BootRootReady 一样无副作用返回 `UnsupportedOperation`。
 
 Yield 可以在没有其他 Ready Thread 时立即成功返回。ThreadExit 和

@@ -16,7 +16,9 @@ use crate::{
         PreparedBootRootAbandon, PreparedBootRootStart,
     },
     boot_machine_facets::{BootMachineFacetAuthority, PreparedBootMachineFacetActivation},
-    boot_memory_handoff::{BootMemoryHandoffAuthority, BootObjectRouter},
+    boot_memory_handoff::{
+        BootMemoryHandoffAuthority, BootObjectRouter, PreparedBootMemoryHandoffAbort,
+    },
     capability::{ObjectAccess, ObjectRef},
     endpoint::{
         BootPublicationPermitRecord, EndpointAuthority, PreparedBootEndpointPublication,
@@ -37,7 +39,7 @@ pub(crate) enum BootRootStartError {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum BootPmLossError {
+pub(crate) enum BootPmTerminationError {
     LedgerRejected(BootGenerationLedgerError),
     AuthorityRejected(KernelStatus),
 }
@@ -53,6 +55,7 @@ struct PreparedPmChildCleanup<const PUBLICATION_PERMITS: usize> {
     start_failure: PreparedBootStartFailure,
     publication_records: [Option<BootPublicationPermitRecord>; PUBLICATION_PERMITS],
     publication_record_count: usize,
+    handoff_abort: Option<PreparedBootMemoryHandoffAbort>,
 }
 
 /// Explicit PM abandonment of one still-unstarted post-MM root. This is the typed implementation
@@ -233,41 +236,192 @@ pub(crate) fn terminate_boot_pm<
     cause: TerminationCause,
     actor: TerminationActor,
     status: u64,
-) -> Result<BootGenerationWaitCommit<TerminationFact, WAIT_THREADS>, BootPmLossError> {
-    if matches!(
+) -> Result<BootGenerationWaitCommit<TerminationFact, WAIT_THREADS>, BootPmTerminationError> {
+    terminate_boot_pm_inner(
+        ledger,
+        lifecycle,
+        endpoints,
+        publication_permits,
+        handoff,
+        machine_facets,
+        pm_process,
+        exit,
         cause,
-        TerminationCause::StartFailed | TerminationCause::InitializationFailed
-    ) {
-        return Err(BootPmLossError::AuthorityRejected(
+        actor,
+        status,
+        None,
+    )
+}
+
+/// PM initialization failure uses the same complete child sweep as PM loss, but fixes the D90
+/// fact to ProcessSelf/InitializationFailed and records RootReadyFailed rather than PmLost.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub(crate) fn terminate_boot_pm_ready_failed_from_materializer<
+    const PROCESSES: usize,
+    const THREADS: usize,
+    const PERMITS: usize,
+    const HANDLES: usize,
+    const ADDRESS_SPACES: usize,
+    const AUTHORITIES: usize,
+    PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+    const VM_POOL: usize,
+    const ENDPOINTS: usize,
+    const QUEUE: usize,
+    const WAIT_THREADS: usize,
+    const WAIT_SOURCES: usize,
+    const WAIT_REGISTRATIONS: usize,
+    const PUBLICATION_PERMITS: usize,
+>(
+    ledger: &mut BootGenerationLedger,
+    lifecycle: &mut StartCommitAuthority<
+        PROCESSES,
+        THREADS,
+        PERMITS,
+        HANDLES,
+        ADDRESS_SPACES,
+        AUTHORITIES,
+        PUB,
+        VM_POOL,
+    >,
+    endpoints: &mut EndpointAuthority<
+        '_,
+        ENDPOINTS,
+        QUEUE,
+        WAIT_THREADS,
+        WAIT_SOURCES,
+        WAIT_REGISTRATIONS,
+    >,
+    publication_permits: &mut PublicationPermitArena<PUBLICATION_PERMITS>,
+    handoff: &mut BootMemoryHandoffAuthority,
+    machine_facets: &mut BootMachineFacetAuthority,
+    pm_process: ObjectRef,
+    exit: ExitOperationId,
+    status: u32,
+    failure_digest: [u8; 32],
+) -> Result<BootGenerationWaitCommit<TerminationFact, WAIT_THREADS>, BootPmTerminationError> {
+    terminate_boot_pm_inner(
+        ledger,
+        lifecycle,
+        endpoints,
+        publication_permits,
+        handoff,
+        machine_facets,
+        pm_process,
+        exit,
+        TerminationCause::InitializationFailed,
+        TerminationActor::ProcessSelf,
+        u64::from(status),
+        Some(failure_digest),
+    )
+}
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn terminate_boot_pm_inner<
+    const PROCESSES: usize,
+    const THREADS: usize,
+    const PERMITS: usize,
+    const HANDLES: usize,
+    const ADDRESS_SPACES: usize,
+    const AUTHORITIES: usize,
+    PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+    const VM_POOL: usize,
+    const ENDPOINTS: usize,
+    const QUEUE: usize,
+    const WAIT_THREADS: usize,
+    const WAIT_SOURCES: usize,
+    const WAIT_REGISTRATIONS: usize,
+    const PUBLICATION_PERMITS: usize,
+>(
+    ledger: &mut BootGenerationLedger,
+    lifecycle: &mut StartCommitAuthority<
+        PROCESSES,
+        THREADS,
+        PERMITS,
+        HANDLES,
+        ADDRESS_SPACES,
+        AUTHORITIES,
+        PUB,
+        VM_POOL,
+    >,
+    endpoints: &mut EndpointAuthority<
+        '_,
+        ENDPOINTS,
+        QUEUE,
+        WAIT_THREADS,
+        WAIT_SOURCES,
+        WAIT_REGISTRATIONS,
+    >,
+    publication_permits: &mut PublicationPermitArena<PUBLICATION_PERMITS>,
+    handoff: &mut BootMemoryHandoffAuthority,
+    machine_facets: &mut BootMachineFacetAuthority,
+    pm_process: ObjectRef,
+    exit: ExitOperationId,
+    cause: TerminationCause,
+    actor: TerminationActor,
+    status: u64,
+    ready_failure_digest: Option<[u8; 32]>,
+) -> Result<BootGenerationWaitCommit<TerminationFact, WAIT_THREADS>, BootPmTerminationError> {
+    let valid_kind = match ready_failure_digest {
+        None => !matches!(
+            cause,
+            TerminationCause::StartFailed | TerminationCause::InitializationFailed
+        ),
+        Some(digest) => {
+            cause == TerminationCause::InitializationFailed
+                && actor == TerminationActor::ProcessSelf
+                && digest != [0; 32]
+        }
+    };
+    if !valid_kind {
+        return Err(BootPmTerminationError::AuthorityRejected(
             KernelStatus::InvalidDescriptor,
         ));
     }
     if let Some(recorded) = ledger
         .root_termination_fact(pm_process)
-        .map_err(BootPmLossError::LedgerRejected)?
+        .map_err(BootPmTerminationError::LedgerRejected)?
     {
         if recorded.exit != exit
             || recorded.cause != cause
             || recorded.actor != actor
             || recorded.status != status
         {
-            return Err(BootPmLossError::AuthorityRejected(
+            return Err(BootPmTerminationError::AuthorityRejected(
                 KernelStatus::AlreadyCompleted,
             ));
         }
+        if let Some(failure_digest) = ready_failure_digest {
+            ledger
+                .observe_root_ready_failure(pm_process, failure_digest)
+                .map_err(BootPmTerminationError::LedgerRejected)?;
+        }
         let lifecycle_fact = lifecycle
             .termination_fact(pm_process)
-            .map_err(BootPmLossError::AuthorityRejected)?;
+            .map_err(BootPmTerminationError::AuthorityRejected)?;
         if lifecycle_fact != recorded {
-            return Err(BootPmLossError::AuthorityRejected(
+            return Err(BootPmTerminationError::AuthorityRejected(
                 KernelStatus::StalePermit,
             ));
         }
         return Ok(BootGenerationWaitCommit::new(recorded, WakeBatch::new()));
     }
-    let ledger_plan = ledger
-        .preflight_pm_loss_with_wait(pm_process, endpoints.wait_core_mut())
-        .map_err(BootPmLossError::LedgerRejected)?;
+    let ledger_plan = match ready_failure_digest {
+        None => ledger
+            .preflight_pm_loss_with_wait(pm_process, endpoints.wait_core_mut())
+            .map_err(BootPmTerminationError::LedgerRejected)?,
+        Some(failure_digest) => {
+            let caller = lifecycle
+                .preflight_boot_root_ready(pm_process)
+                .map_err(BootPmTerminationError::AuthorityRejected)?;
+            ledger
+                .preflight_pm_ready_failure_with_wait(
+                    caller,
+                    failure_digest,
+                    endpoints.wait_core_mut(),
+                )
+                .map_err(BootPmTerminationError::LedgerRejected)?
+        }
+    };
     let pm_root = ledger_plan.pm_root();
     let mut child_cleanups: [Option<PreparedPmChildCleanup<PUBLICATION_PERMITS>>; MAX_BOOT_ROOTS] =
         [const { None }; MAX_BOOT_ROOTS];
@@ -277,7 +431,7 @@ pub(crate) fn terminate_boot_pm<
         let Some(root) = root else { continue };
         let prepared = lifecycle
             .prepare_boot_root_terminal_cleanup_from_ledger(root, pm_process)
-            .map_err(BootPmLossError::AuthorityRejected)?;
+            .map_err(BootPmTerminationError::AuthorityRejected)?;
         let PreparedBootRootTerminalCleanup::Pending {
             table: table_abort,
             failure: start_failure,
@@ -287,18 +441,19 @@ pub(crate) fn terminate_boot_pm<
         };
         let (publication_records, publication_record_count) = publication_permits
             .prepared_boot_provider_records(root.process(), root.context())
-            .map_err(BootPmLossError::AuthorityRejected)?;
+            .map_err(BootPmTerminationError::AuthorityRejected)?;
 
         let mut table_provider_endpoints = [None; MAX_INITIAL_HANDLE_ENTRIES];
         let mut table_provider_endpoint_count = 0usize;
         let mut table_machine_facets = [None; MAX_INITIAL_HANDLE_ENTRIES];
         let mut table_machine_facet_count = 0usize;
+        let mut handoff_abort = None;
         for object in table_abort.initial_objects().iter().flatten().copied() {
             match object.kind {
                 shared::kernel_abi::HandleType::Endpoint => {
                     if endpoints
                         .is_boot_provider(object, root.process())
-                        .map_err(BootPmLossError::AuthorityRejected)?
+                        .map_err(BootPmTerminationError::AuthorityRejected)?
                     {
                         table_provider_endpoints[table_provider_endpoint_count] = Some(object);
                         table_provider_endpoint_count += 1;
@@ -310,9 +465,23 @@ pub(crate) fn terminate_boot_pm<
                     table_machine_facet_count += 1;
                 }
                 shared::kernel_abi::HandleType::BootMemoryHandoff => {
-                    return Err(BootPmLossError::AuthorityRejected(
-                        KernelStatus::OperationDenied,
-                    ));
+                    if handoff_abort.is_some() {
+                        return Err(BootPmTerminationError::AuthorityRejected(
+                            KernelStatus::InvalidDescriptor,
+                        ));
+                    }
+                    handoff_abort = Some(
+                        handoff
+                            .preflight_prepared_abort(
+                                object,
+                                root.generation(),
+                                root.role(),
+                                root.process(),
+                                root.lifecycle_epoch(),
+                                root.initial_handle_table(),
+                            )
+                            .map_err(BootPmTerminationError::AuthorityRejected)?,
+                    );
                 }
                 _ => {}
             }
@@ -332,7 +501,7 @@ pub(crate) fn terminate_boot_pm<
                 root.process(),
                 root.lifecycle_epoch(),
             )
-            .map_err(BootPmLossError::AuthorityRejected)?;
+            .map_err(BootPmTerminationError::AuthorityRejected)?;
         let machine_set_matches = machine_object_count == table_machine_facet_count
             && machine_objects[..machine_object_count]
                 .iter()
@@ -341,7 +510,7 @@ pub(crate) fn terminate_boot_pm<
                     table_machine_facets[..table_machine_facet_count].contains(&Some(*object))
                 });
         if !publication_set_matches || !machine_set_matches {
-            return Err(BootPmLossError::AuthorityRejected(
+            return Err(BootPmTerminationError::AuthorityRejected(
                 KernelStatus::OperationDenied,
             ));
         }
@@ -351,6 +520,7 @@ pub(crate) fn terminate_boot_pm<
             start_failure,
             publication_records,
             publication_record_count,
+            handoff_abort,
         });
     }
 
@@ -364,7 +534,7 @@ pub(crate) fn terminate_boot_pm<
             status,
             endpoints.wait_core_mut(),
         )
-        .map_err(BootPmLossError::AuthorityRejected)?;
+        .map_err(BootPmTerminationError::AuthorityRejected)?;
 
     let mut child_terminations = [None; MAX_BOOT_ROOTS];
     for (root_index, cleanup) in child_cleanups.iter_mut().enumerate() {
@@ -378,8 +548,13 @@ pub(crate) fn terminate_boot_pm<
         {
             publication_permits.commit_abort_prepared(record.permit, record.generation);
         }
-        let mut router = BootObjectRouter::new(endpoints, handoff, machine_facets);
-        lifecycle.commit_boot_root_handle_abort(cleanup.table_abort, &mut router);
+        {
+            let mut router = BootObjectRouter::new(endpoints, handoff, machine_facets);
+            lifecycle.commit_boot_root_handle_abort(cleanup.table_abort, &mut router);
+        }
+        if let Some(handoff_abort) = cleanup.handoff_abort {
+            handoff.finish_prepared_abort(handoff_abort);
+        }
         child_terminations[root_index] =
             Some(lifecycle.commit_boot_start_failure(
                 cleanup.start_failure,
@@ -388,7 +563,7 @@ pub(crate) fn terminate_boot_pm<
     }
     let termination = lifecycle.commit_boot_pm_exit_with_waits(pm_exit, endpoints.wait_core_mut());
     let (_, wakes) = ledger
-        .commit_pm_loss_with_wait(
+        .commit_pm_termination_with_wait(
             ledger_plan,
             termination,
             child_terminations,

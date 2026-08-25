@@ -505,3 +505,27 @@ InitializationFailed，防止调用者借一个通用 cause 参数绕过 typed r
 Option 改成 canonical per-root 数组，使 already-Unhealthy 后其它 started root 的独立审计有明确位置，
 同时保持首个 `(root,reason)` 不可变。完全相同的 exit/status/digest 重试返回缓存事实，任一字段漂移
 拒绝。PM/MM 仍按 §26 的不同 closure 后续实现。
+
+## 29. PM ReadyFailed 是 pre-MM 逻辑提交加可恢复物理清理，不是 PM-loss 别名
+
+直接定稿：PM 若能报告 ReadyFailed，它就尚未 Ready；依赖顺序决定 SYSTEM MM 此时不能已经
+StartCommit。因此 materializer仍持有resident registry、sealed layouts和rollback journal，MM table中
+还有唯一Prepared `BootMemoryHandoff`。只复用post-MM PM-loss会出现两个严重错误：要么拒绝handoff而
+使PM失败永远不可执行，要么只把handoff置Vacant却遗留materializer/page owner。两者都不能接受。
+
+采用两个职责分离的线性边界：
+
+1. `PmStarted` 下由materializer-only入口完成逻辑失败事务。它联合预检PM D90、所有未启动child的
+   BootStaged/Endpoint permit/machine facet、以及MM exact Prepared handoff；提交child StartFailed和
+   handoff归还后，再提交PM `InitializationFailed`与ledger `RootReadyFailed`/Terminal。首因只能是PM
+   root的ReadyFailed，generic PM-loss禁止接受InitializationFailed。
+2. materializer随后进入`PmReadyFailurePending`，成为唯一物理cleanup owner。PM已发布attachments、
+   全部AddressSpace/resident/backing、authority和process finalization仍须typed D90 reclaim与可重试
+   scrub/recycle；这部分不能伪装成逻辑提交已完成。失败保留pending journal，禁止MM start/import、普通
+   rollback、ledger首因回退或materializer drop，最终全部闭合后才Retired。
+
+不新增第二个ledger phase：`Unhealthy`保存不可变因果事实，materializer pending保存物理清理进度。
+source lease此前已经exact consume，所以不得误用prepublication InventoryFailed回滚清空generation。
+外部ABI仍只有`BootRootReadyFailed=4`；未来production router按sealed PM身份选择专用composite。当前
+host机制已覆盖child producer/handoff归还、PM D90、RootReadyFailed、Terminal和exact retry，但完整
+physical cleanup尚未闭合，故production PM分支继续fail closed。
