@@ -408,15 +408,20 @@ record、无 attachment、无 PTE `V`，再按 journal 逆序撤销真实槽。�
 
 `BootMemoryHandoff` 是所有权转移，不是状态副本或审计 receipt。SYSTEM MM 先以
 `BootWired` StartCommit 并进入 `StartedNotReady`，再用仅存在于其 sealed initial handle
-table、绑定 exact `(generation, MM Process generation, start sequence)` 的 one-shot handoff
-permit 提交导入。SYSTEM MM 先在自身私有、尚未发布的 staging registry 中准备 import 并取得
+table 的 one-shot handoff object 提交导入。该 object 在 StartCommit 前只固定 exact
+`(generation, MM role/Process generation, prepared lifecycle epoch, InitialHandleTable snapshot,
+materialization registry snapshot digest)`；成功 StartCommit 产生真实 `StartFact` 后，kernel 才在
+同一 mutation gate 将它 armed 到 exact `start_commit_sequence`。禁止 assembler、PM、MM 或
+materializer 预留、预测、自报该全局 sequence，也禁止把一个 unarmed object 当成可导入权威。
+
+SYSTEM MM 先在自身私有、尚未发布的 staging registry 中准备 import 并取得
 typed prepared receipt；kernel 不直接修改该用户态 staging。随后 handoff 与 MM Ready 必须在
 同一个 kernel mutation gate 中以该 receipt 为前置条件提交：
 
 ```text
 MM StartedNotReady
   -> handoff preflight
-       # exact permit/process/generation/start sequence
+       # exact armed object/process/generation/StartFact sequence
        # registry/layout/resident digest and namespace high-water
        # MM import capacity and no prior imported generation
   -> MM prepares private import, still not discoverable as Ready
@@ -434,6 +439,12 @@ boot policy 整体 rollback 或使 generation unhealthy，不能部分重试某�
 MemoryObject namespace 的 live slots、retired slots/代际 high-water、layout registry、resident
 accounting 与 rollback 已关闭事实，后续 fault、非关键 mapping 激活和 D90 回收只由它推进。
 已经发布的 immutable InitialLayoutSeal 仍是启动历史事实，handoff 不得改写。
+
+StartCommit 与 handoff consume 是两个不同的线性化点：前者只把 object 从 Prepared 推到 Armed
+并发布 `StartedNotReady`，后者才把 Armed 推到 Consumed/Committed 并发布 MM Ready。两者之间
+materializer 仍是唯一 owner；MM 只有不可复制的导入权，尚未拥有 registry。若 MM 在 Armed 后
+死亡，generation 必须进入 unhealthy 并经 D90/typed cleanup 终结 object，不能重新铸造同
+sequence 的替代 object，也不能让 PM 或 kernel shadow registry 接管。
 
 范围唯一性只在同一个 AddressSpace 内成立；系统级索引必须以
 `(AddressSpaceId, VirtualRange, MappingGeneration)` 为键。不同进程使用相同数值

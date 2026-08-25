@@ -760,9 +760,29 @@ RootImagePlan 的 `InitialSpTopOffset` 同样只是上界约束：boot layout po
 MM root 的 StartCommit 只使其进入 `StartedNotReady`，不能自动取得 boot object 状态。
 BootServiceSet 的 InitialHandlePlan 必须恰有一个 `BootMemoryHandoff` intent，且 machine policy
 只允许它出现在 exact SYSTEM MM root；materializer 据此向该 root 的 sealed initial table
-staging 一个绑定 exact `(BootGenerationId, MM Process generation, start sequence,
-registry snapshot digest)` 的线性 handoff permit。PM 只能按 DAG 启动该 permit 已固定的 MM，
-不能接收、代理、复制或重定向 handoff。
+staging 一个线性 handoff object。它采用渐进绑定，不能在 StartCommit 前猜测或预留全局
+`start_commit_sequence`：
+
+1. generation-local handoff authority 先铸造唯一 owned reference，固定 exact
+   `(BootGenerationId, SYSTEM MM role, MM Process generation, prepared lifecycle epoch,
+   materialization registry snapshot digest)`；
+2. 该 reference 随完整 signed InitialHandlePlan 进入 MM 的不可见 `BootStaged` table 后，
+   authority 再固定由 exact target table 计算的非零 `HandleTableSnapshotId`，此时才成为
+   `Prepared`；
+3. MM 的 boot StartCommit preflight 同时固定 lifecycle commit plan、ledger root-start plan 与
+   handoff arm plan；不可失败提交先形成真实 `StartFact`，再把同一 object 原子推进为
+   `Armed(start_commit_sequence = StartFact.start_commit_sequence)`，然后登记 ledger，最后才允许
+   初始 Thread 被调度；
+4. unarmed、错误 Process/lifecycle/table/registry binding、旧 object generation 或不同
+   start sequence 的 handoff 一律拒绝。失败的 StartCommit 不消耗 sequence，也不能留下一个
+   猜测 sequence 的 Prepared object。
+
+PM 只能按 DAG 启动该 object 已固定的 MM，不能接收、代理、复制或重定向 handoff。普通
+capability retain、Restrict、Duplicate、Delegate、Borrow 与 generic Close 均不适用于它；
+prepublication rollback 只能由 materializer composite 释放 exact owned reference。
+handoff authority 还必须保存单调 boot-generation high-water；无论 release 发生在 Minted、
+Prepared 还是 Armed，都不得为同一或更旧 BootGeneration 重铸替代 object。新的 object 只可能
+属于更大的 generation，并使用推进后的 object generation。
 
 SYSTEM MM 先把 immutable handoff snapshot 导入自身尚不可发现的 staging registry，并返回
 绑定 exact snapshot、namespace high-water 与 import operation 的 typed prepared receipt；
@@ -782,8 +802,12 @@ mapping epoch、fault 与 D90 回收由 SYSTEM MM 单独推进；kernel 只保�
 内核的 M1 `BootGenerationLedger` 只维护一个 generation slot，并把 local generation id、
 source lease provenance、blueprint、capacity receipt、逐 root materialization receipt、PM handoff、
 BootMemoryHandoff state、Started/Ready mask 与 unhealthy 原因放在同一 mutation gate。
-handoff state 只允许 `Absent -> Prepared -> Committed`；Prepared 可随 generation rollback
-整体撤销，Committed 不可回退且此后 materializer 必须拒绝任何 operation。每个 root receipt 至少绑定
+ledger 可见 handoff state 只允许 `Absent -> Prepared -> Armed -> Committed`：`Prepared` 不含
+start sequence，`Armed` 必须与 MM 的 exact `StartFact` 同一次提交形成；Prepared 可随
+prepublication generation rollback 整体撤销，Armed 后 MM 启动失败必须进入 generation
+unhealthy/D90 cleanup，不能退回 Prepared，Committed 不可回退且此后 materializer 必须拒绝任何
+operation。authority 内部短暂的 `Minted` 只表示 producer 尚未把 reference 放入 exact table，
+不进入 ledger，也不是可启动或可 handoff 的状态。每个 root receipt 至少绑定
 exact bundle/source epoch、role/root-input digest、Process/Thread/AddressSpace/
 LaunchAuthority/StartPermit generation、完整 `BoundExecutionContext`、最终 layout digest、
 prepared lifecycle epoch、InitialHandleTable snapshot、resident page/attachment 数和 authority

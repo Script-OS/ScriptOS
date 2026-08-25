@@ -1099,6 +1099,16 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   不可见、错误 count 零修改、exact abort release 与正式 publish。下一步仍需把 ProcessSelf、
   RootStartPermit、Endpoint pair、HiveBase facet、BootMonotonic 与 BootMemoryHandoff 各自的 typed
   producer 接到唯一 materializer journal；机制完成不等于 producer/receipt 闭环。
+- **Progress（2026-08-25，BootMemoryHandoff 渐进绑定 authority）**：Native ABI v2 的
+  `HandleType::BootMemoryHandoff=32` 已落到 generation-local 单槽线性对象：mint 先固定 exact
+  generation/MM role/MM Process/prepared lifecycle epoch/registry snapshot，BootStaged 提交后再以
+  exact target table 计算出的 `HandleTableSnapshotId` 推进为 Prepared；StartCommit 前的 arm plan
+  明确不含 sequence，只有不可失败提交刚形成的 `StartFact.start_commit_sequence` 能把它推进为
+  Armed。wrong/unarmed/stale generation/替换 sequence fail-closed，retain 与所有普通 meta/transfer
+  路径拒绝；authority 保留 boot-generation high-water，release 后也不能为同一/旧 generation
+  重铸替代 object。窄 `BootObjectRouter` 只把 tag 32 送到该 authority，其它 object 仍由已有 typed
+  composite 解释。当前尚未把该 authority 接入完整 signed producer graph，也尚未实现 boot-only
+  `StartCommit + handoff arm + ledger root-start` 联合提交，不能据此声称 MM 已 StartedNotReady。
 - **Next slice（typed producer composite）**：materializer 先按完整 signed graph 预留 endpoint
   provider，再按 canonical `(root_index,target_slot)` 解析每条 intent；ProcessSelf/RootStartPermit
   只能来自 exact lifecycle draft，Endpoint 必须来自唯一 endpoint authority，HiveBase/clock 只能
