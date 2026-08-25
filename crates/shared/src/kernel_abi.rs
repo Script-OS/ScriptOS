@@ -533,6 +533,7 @@ pub enum CurrentExecutionOperation {
     ThreadExit = 1,
     ProcessExitDeclare = 2,
     BootRootReady = 3,
+    BootRootReadyFailed = 4,
 }
 
 impl CurrentExecutionOperation {
@@ -542,6 +543,7 @@ impl CurrentExecutionOperation {
             1 => Some(Self::ThreadExit),
             2 => Some(Self::ProcessExitDeclare),
             3 => Some(Self::BootRootReady),
+            4 => Some(Self::BootRootReadyFailed),
             _ => None,
         }
     }
@@ -1031,6 +1033,14 @@ pub enum CurrentExecutionRequest {
     BootRootReady {
         ready_contract_digest: [u8; 32],
     },
+    /// Declare that the current ordinary BootRoot could not publish its interface contract.
+    /// The digest identifies the typed initialization failure; generation/root/process/start
+    /// identity is still derived from the current Live `StartFact`. PM and SYSTEM MM require
+    /// wider authority closures and must reject this ordinary request.
+    BootRootReadyFailed {
+        status: u32,
+        failure_digest: [u8; 32],
+    },
 }
 
 impl CurrentExecutionRequest {
@@ -1040,6 +1050,7 @@ impl CurrentExecutionRequest {
             Self::ThreadExit { .. } => CurrentExecutionOperation::ThreadExit,
             Self::ProcessExitDeclare { .. } => CurrentExecutionOperation::ProcessExitDeclare,
             Self::BootRootReady { .. } => CurrentExecutionOperation::BootRootReady,
+            Self::BootRootReadyFailed { .. } => CurrentExecutionOperation::BootRootReadyFailed,
         }
     }
 }
@@ -1293,6 +1304,23 @@ fn decode_current_execution(words: [u64; 7]) -> Result<DecodedKernelRequest, Ker
             }
             CurrentExecutionRequest::BootRootReady {
                 ready_contract_digest: digest,
+            }
+        }
+        CurrentExecutionOperation::BootRootReadyFailed => {
+            if words[1] >> 32 != 0 || words[6] != 0 {
+                return Err(KernelStatus::InvalidDescriptor);
+            }
+            let mut digest = [0u8; 32];
+            digest[0..8].copy_from_slice(&words[2].to_le_bytes());
+            digest[8..16].copy_from_slice(&words[3].to_le_bytes());
+            digest[16..24].copy_from_slice(&words[4].to_le_bytes());
+            digest[24..32].copy_from_slice(&words[5].to_le_bytes());
+            if digest == [0; 32] {
+                return Err(KernelStatus::InvalidDescriptor);
+            }
+            CurrentExecutionRequest::BootRootReadyFailed {
+                status: words[1] as u32,
+                failure_digest: digest,
             }
         }
     };
@@ -1965,6 +1993,52 @@ mod tests {
             decode_request(
                 KernelCall::CurrentExecution as u64,
                 TrapRequestWords { words: dirty_ready },
+            ),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        let failed_words = [
+            CurrentExecutionOperation::BootRootReadyFailed as u64,
+            0x4455,
+            0x0807_0605_0403_0201,
+            0x100f_0e0d_0c0b_0a09,
+            0x1817_1615_1413_1211,
+            0x201f_1e1d_1c1b_1a19,
+            0,
+        ];
+        assert_eq!(
+            decode_request(
+                KernelCall::CurrentExecution as u64,
+                TrapRequestWords {
+                    words: failed_words,
+                }
+            ),
+            Ok(DecodedKernelRequest::CurrentExecution(
+                CurrentExecutionRequest::BootRootReadyFailed {
+                    status: 0x4455,
+                    failure_digest: [
+                        1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21,
+                        22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32,
+                    ],
+                }
+            ))
+        );
+        let mut dirty_failed = failed_words;
+        dirty_failed[1] |= 1u64 << 32;
+        assert_eq!(
+            decode_request(
+                KernelCall::CurrentExecution as u64,
+                TrapRequestWords {
+                    words: dirty_failed,
+                }
+            ),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        let mut zero_failed = failed_words;
+        zero_failed[2..6].fill(0);
+        assert_eq!(
+            decode_request(
+                KernelCall::CurrentExecution as u64,
+                TrapRequestWords { words: zero_failed }
             ),
             Err(KernelStatus::InvalidDescriptor)
         );

@@ -586,13 +586,21 @@ pub(crate) struct PreparedBootPmLoss {
     terminal_readiness: Option<BootPermitReadinessPlan>,
 }
 
+#[derive(Clone, Copy)]
+enum BootRootTerminationKind {
+    Lost,
+    ReadyFailed(BootRootReadyFailureReceipt),
+}
+
 /// Generation-aware D90 admission for one already-started non-PM root. Terminal readiness is
-/// present only when this death is the Active generation's first failure; later root deaths keep
-/// the original unhealthy cause while still appending their exact per-root termination fact.
-#[must_use = "a prepared boot root loss must commit with the exact D90 termination fact"]
-pub(crate) struct PreparedBootRootLoss {
+/// present only when this termination is the Active generation's first failure; later roots keep
+/// the original unhealthy cause while still appending their exact per-root facts. Ready failure
+/// carries the typed gate receipt and is therefore not interchangeable with ordinary root loss.
+#[must_use = "a prepared boot root termination must commit with the exact D90 termination fact"]
+pub(crate) struct PreparedBootRootTermination {
     transition_sequence: u64,
     root: BootRootStartPlan,
+    kind: BootRootTerminationKind,
     terminal_readiness: Option<BootPermitReadinessPlan>,
 }
 
@@ -685,7 +693,7 @@ impl PreparedBootPmLoss {
     }
 }
 
-impl PreparedBootRootLoss {
+impl PreparedBootRootTermination {
     pub(crate) const fn root(&self) -> BootRootStartPlan {
         self.root
     }
@@ -856,7 +864,7 @@ pub struct BootGenerationLedger {
     start_permit_wait_sources: [Option<WaitSourceId>; MAX_BOOT_ROOTS],
     unhealthy: Option<(u32, BootGenerationUnhealthyReason)>,
     root_termination_facts: [Option<TerminationFact>; MAX_BOOT_ROOTS],
-    ready_failure_fact: Option<BootRootReadyFailureReceipt>,
+    ready_failure_facts: [Option<BootRootReadyFailureReceipt>; MAX_BOOT_ROOTS],
     last_rollback_receipt: Option<BootGenerationRollbackReceipt>,
 }
 
@@ -888,7 +896,7 @@ impl BootGenerationLedger {
             start_permit_wait_sources: [None; MAX_BOOT_ROOTS],
             unhealthy: None,
             root_termination_facts: [None; MAX_BOOT_ROOTS],
-            ready_failure_fact: None,
+            ready_failure_facts: [None; MAX_BOOT_ROOTS],
             last_rollback_receipt: None,
         }
     }
@@ -1839,7 +1847,48 @@ impl BootGenerationLedger {
         &self,
         process: ObjectRef,
         waits: &WaitCore<THREADS, SOURCES, REGISTRATIONS>,
-    ) -> Result<PreparedBootRootLoss, BootGenerationLedgerError> {
+    ) -> Result<PreparedBootRootTermination, BootGenerationLedgerError> {
+        self.preflight_root_termination_with_wait(process, BootRootTerminationKind::Lost, waits)
+    }
+
+    /// Prepare the ordinary post-MM service ReadyFailed transaction from the exact current Live
+    /// StartFact. PM and SYSTEM MM are rejected: their failure paths own additional child or
+    /// memory-handoff authority closures and cannot enter this transaction.
+    pub(crate) fn preflight_root_ready_failure_with_wait<
+        const THREADS: usize,
+        const SOURCES: usize,
+        const REGISTRATIONS: usize,
+    >(
+        &self,
+        caller: PreparedBootRootReady,
+        failure_digest: [u8; 32],
+        waits: &WaitCore<THREADS, SOURCES, REGISTRATIONS>,
+    ) -> Result<PreparedBootRootTermination, BootGenerationLedgerError> {
+        let ready = self.ready_receipt_from_lifecycle(caller, failure_digest)?;
+        let receipt = BootRootReadyFailureReceipt {
+            generation: ready.generation,
+            root_index: ready.root_index,
+            process: ready.process,
+            start_commit_sequence: ready.start_commit_sequence,
+            failure_digest,
+        };
+        self.preflight_root_termination_with_wait(
+            receipt.process,
+            BootRootTerminationKind::ReadyFailed(receipt),
+            waits,
+        )
+    }
+
+    fn preflight_root_termination_with_wait<
+        const THREADS: usize,
+        const SOURCES: usize,
+        const REGISTRATIONS: usize,
+    >(
+        &self,
+        process: ObjectRef,
+        kind: BootRootTerminationKind,
+        waits: &WaitCore<THREADS, SOURCES, REGISTRATIONS>,
+    ) -> Result<PreparedBootRootTermination, BootGenerationLedgerError> {
         if !matches!(
             self.phase,
             BootGenerationPhase::Active | BootGenerationPhase::Unhealthy
@@ -1858,6 +1907,23 @@ impl BootGenerationLedger {
         {
             return Err(BootGenerationLedgerError::InvalidFailureFact);
         }
+        // Before MM Ready, the Armed handoff/materializer/import ownership closure is still live.
+        // Ordinary root-loss D90 cannot close it and must not poison the ledger while leaking that
+        // authority graph. After the joint MM Ready commit, loss uses the ordinary started-root
+        // health transition; ReadyFailed itself is rejected earlier by the typed Ready gate.
+        if root_index == blueprint.mm_root_index as usize
+            && self.ready_mask & (1u16 << root_index) == 0
+        {
+            return Err(BootGenerationLedgerError::InvalidFailureFact);
+        }
+        if let BootRootTerminationKind::ReadyFailed(receipt) = kind {
+            if receipt.root_index as usize != root_index
+                || self.ready_mask & (1u16 << root_index) != 0
+                || self.ready_failure_facts[root_index].is_some()
+            {
+                return Err(BootGenerationLedgerError::InvalidFailureFact);
+            }
+        }
         if self.root_termination_facts[root_index].is_some() {
             return Err(BootGenerationLedgerError::InvalidFailureFact);
         }
@@ -1866,12 +1932,13 @@ impl BootGenerationLedger {
         } else {
             None
         };
-        Ok(PreparedBootRootLoss {
+        Ok(PreparedBootRootTermination {
             transition_sequence: self.transition_sequence,
             root: self.preflight_root(
                 self.generation.expect("published phase has generation"),
                 root_index as u32,
             )?,
+            kind,
             terminal_readiness,
         })
     }
@@ -2162,13 +2229,13 @@ impl BootGenerationLedger {
     /// Commit the exact non-PM BootRoot D90 after lifecycle freeze has published its trusted
     /// TerminationFact in the same outer gate. The first death poisons Active; subsequent deaths
     /// append only their per-root audit fact and preserve the original failure cause.
-    pub(crate) fn commit_root_loss_with_wait<
+    pub(crate) fn commit_root_termination_with_wait<
         const THREADS: usize,
         const SOURCES: usize,
         const REGISTRATIONS: usize,
     >(
         &mut self,
-        plan: PreparedBootRootLoss,
+        plan: PreparedBootRootTermination,
         termination: TerminationFact,
         waits: &mut WaitCore<THREADS, SOURCES, REGISTRATIONS>,
     ) -> BootGenerationWaitCommit<BootGenerationHealth, THREADS> {
@@ -2191,10 +2258,33 @@ impl BootGenerationLedger {
         assert_eq!(termination.lifecycle_epoch, root.expected_lifecycle_epoch);
         assert_eq!(termination.address_space, Some(root.expected_address_space));
         assert_eq!(termination.context, Some(root.expected_context));
-        assert_ne!(
-            termination.cause,
-            crate::lifecycle::TerminationCause::StartFailed
-        );
+        match plan.kind {
+            BootRootTerminationKind::Lost => {
+                assert_ne!(
+                    termination.cause,
+                    crate::lifecycle::TerminationCause::StartFailed
+                );
+                assert_ne!(
+                    termination.cause,
+                    crate::lifecycle::TerminationCause::InitializationFailed
+                );
+            }
+            BootRootTerminationKind::ReadyFailed(receipt) => {
+                assert_eq!(
+                    termination.cause,
+                    crate::lifecycle::TerminationCause::InitializationFailed
+                );
+                assert_eq!(receipt.generation, root.generation);
+                assert_eq!(receipt.root_index, root.root_index);
+                assert_eq!(receipt.process, root.expected_process);
+                assert_eq!(
+                    receipt.start_commit_sequence,
+                    self.start_sequences[root.root_index as usize]
+                );
+                assert!(self.ready_failure_facts[root.root_index as usize].is_none());
+                self.ready_failure_facts[root.root_index as usize] = Some(receipt);
+            }
+        }
         assert!(self.root_termination_facts[root.root_index as usize].is_none());
         self.root_termination_facts[root.root_index as usize] = Some(termination);
 
@@ -2203,7 +2293,13 @@ impl BootGenerationLedger {
                 .terminal_readiness
                 .expect("Active root-loss preflight includes terminal readiness");
             assert_eq!(readiness.transition_sequence, self.transition_sequence);
-            self.unhealthy = Some((root.root_index, BootGenerationUnhealthyReason::RootLost));
+            let reason = match plan.kind {
+                BootRootTerminationKind::Lost => BootGenerationUnhealthyReason::RootLost,
+                BootRootTerminationKind::ReadyFailed(_) => {
+                    BootGenerationUnhealthyReason::RootReadyFailed
+                }
+            };
+            self.unhealthy = Some((root.root_index, reason));
             self.phase = BootGenerationPhase::Unhealthy;
             commit_permit_readiness(waits, readiness)
         } else {
@@ -2543,6 +2639,7 @@ impl BootGenerationLedger {
         Ok(self.health().expect("active generation has health"))
     }
 
+    #[cfg(test)]
     pub(crate) fn record_root_ready_failed_with_wait<
         const THREADS: usize,
         const SOURCES: usize,
@@ -2559,7 +2656,7 @@ impl BootGenerationLedger {
                     receipt.root_index,
                     BootGenerationUnhealthyReason::RootReadyFailed,
                 ))
-                && self.ready_failure_fact == Some(receipt)
+                && self.ready_failure_facts[receipt.root_index as usize] == Some(receipt)
             {
                 Ok(BootGenerationWaitCommit::new(
                     self.health().expect("unhealthy generation has health"),
@@ -2589,7 +2686,7 @@ impl BootGenerationLedger {
             return Err(BootGenerationLedgerError::InvalidFailureFact);
         }
         let readiness = self.preflight_terminal_unstarted_permits(waits)?;
-        self.ready_failure_fact = Some(receipt);
+        self.ready_failure_facts[index] = Some(receipt);
         self.unhealthy = Some((
             receipt.root_index,
             BootGenerationUnhealthyReason::RootReadyFailed,
@@ -2601,6 +2698,40 @@ impl BootGenerationLedger {
             self.health().expect("unhealthy generation has health"),
             wakes,
         ))
+    }
+
+    /// Lost-result recovery for the typed ReadyFailed transaction. This is an observation only:
+    /// it neither recreates a receipt nor changes generation health. The matching D90 fact is
+    /// checked independently by the outer boot composite.
+    pub(crate) fn observe_root_ready_failure(
+        &self,
+        process: ObjectRef,
+        failure_digest: [u8; 32],
+    ) -> Result<(), BootGenerationLedgerError> {
+        if digest_is_zero(&failure_digest) {
+            return Err(BootGenerationLedgerError::InvalidFailureFact);
+        }
+        let blueprint = self
+            .blueprint
+            .ok_or(BootGenerationLedgerError::WrongPhase)?;
+        let root_index = self
+            .roots
+            .iter()
+            .take(blueprint.root_count as usize)
+            .position(|root| root.is_some_and(|root| root.process == process))
+            .ok_or(BootGenerationLedgerError::UnknownRootProcess)?;
+        let Some(receipt) = self.ready_failure_facts[root_index] else {
+            return Err(BootGenerationLedgerError::InvalidFailureFact);
+        };
+        if receipt.generation != self.generation.expect("published generation")
+            || receipt.root_index as usize != root_index
+            || receipt.process != process
+            || receipt.start_commit_sequence != self.start_sequences[root_index]
+            || receipt.failure_digest != failure_digest
+        {
+            return Err(BootGenerationLedgerError::InvalidFailureFact);
+        }
+        Ok(())
     }
 
     #[cfg(test)]
@@ -2953,7 +3084,7 @@ impl BootGenerationLedger {
         self.start_permit_wait_sources = [None; MAX_BOOT_ROOTS];
         self.unhealthy = None;
         self.root_termination_facts = [None; MAX_BOOT_ROOTS];
-        self.ready_failure_fact = None;
+        self.ready_failure_facts = [None; MAX_BOOT_ROOTS];
     }
 
     fn enter_unhealthy(

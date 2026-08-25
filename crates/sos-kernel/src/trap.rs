@@ -712,6 +712,15 @@ fn formal_current_execution(cur_thread: usize, request: CurrentExecutionRequest)
             // 同一 mutation gate。
             formal_failure(cur_thread, KernelStatus::UnsupportedOperation)
         }
+        FormalExecutionResult::BootRootReadyFailedRequested {
+            status: _,
+            failure_digest: _,
+        } => {
+            // Ordinary ReadyFailed is already a generation-aware D90 transaction; PM and MM
+            // require still wider cleanup closures. Until the production BootGeneration router
+            // owns those statics, decoding the ABI request must remain side-effect-free.
+            formal_failure(cur_thread, KernelStatus::UnsupportedOperation)
+        }
         FormalExecutionResult::Failed(status) => formal_failure(cur_thread, status),
     }
 }

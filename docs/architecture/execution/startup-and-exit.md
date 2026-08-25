@@ -1241,7 +1241,13 @@ PM genesis 和后续 root StartCommit 均采用 `all-authority preflight -> infa
 exact Process/start sequence/contract digest，完全相同的重试即使在 generation 已进入
 Unhealthy 后也只返回当前 health，换 digest 的重放失败。Ready 初始化失败只能由同一 typed
 Ready gate 产生绑定 exact Process/start sequence/failure digest 的 terminal receipt；已经
-Ready 的 root 不得事后改报 ReadyFailed。
+Ready 的 root 不得事后改报 ReadyFailed。普通 post-MM service 的 gate 必须先以
+`InitializationFailed + ProcessSelf` 完成 generation-aware D90 freeze，再把同一 exact
+TerminationFact 与 failure receipt 联合提交为 `RootReadyFailed`；raw receipt 不能单独改变
+generation health。PM 失败还必须 sweep 全部未启动 child，SYSTEM MM 失败还必须关闭
+registry/materializer/BootMemoryHandoff 所有权，二者都不得进入普通 service helper。MM Ready bit
+尚未发布时，普通 `Fault/Killed/ExitDeclared -> RootLost` 也必须拒绝；只有 handoff 联合提交后，
+MM 的后续死亡才进入 ordinary started-root loss。
 
 普通 BootRoot 的 Ready 声明必须从当前 Live Process 的 kernel-owned `StartFact` 派生：gate
 自行定位 generation/root index，并全等核对 Process/Thread、BootRoot subject/role、issuer、

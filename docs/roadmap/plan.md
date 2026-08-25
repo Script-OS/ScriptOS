@@ -1493,6 +1493,16 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   只追加 exact fact。相同 ExitOperation/cause/actor/status精确幂等，字段漂移拒绝；D90 freeze不冒充
   Endpoint/machine/mapping typed reclaim已完成。三-root closed loop覆盖 service首次 fault、MM随后退出
   不覆盖首因和 exact retry。production router/statics仍待 C3 接线。
+- **Progress（2026-08-27，ordinary BootRoot ReadyFailed transaction）**：补齐普通 post-MM service
+  的 typed 初始化失败闭环。Native ABI v3 `current_execution operation=4` 固定
+  `status + nonzero failure_digest`，不复用 caller-reported ProcessExit reason；kernel从 current Live
+  StartFact派生 root identity，并固定 `ProcessSelf + InitializationFailed`。联合事务先完成D90 freeze，
+  再以同一TerminationFact提交ledger `RootReadyFailed`与所有未启动permit Terminal；generic RootLost
+  明确拒绝InitializationFailed，raw failure receipt降为test-only。ready failure audit收敛为canonical
+  per-root数组，exact重试返回同一事实，换digest/exit拒绝。PM child sweep与SYSTEM MM
+  registry/materializer/handoff closure仍是不同后续事务；MM Ready前的generic RootLost也已硬拒绝，
+  防止冻结进程却泄漏Armed handoff。production boot router未接线前ABI无副作用
+  `UnsupportedOperation`，不增加兼容fallback。
 - **Progress（2026-08-27，post-materializer launch identity correction）**：root resident receipt
   新增显式 LaunchOperationId，并与原有 exact LaunchAuthority 一起进入 root-set digest；ledger
   root-start plan携带二者，lifecycle要求当前 permit slot authority/operation全等，StartFact launch

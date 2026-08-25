@@ -166,6 +166,19 @@ impl TrapCall {
                     );
                 }
             }
+            CurrentExecutionRequest::BootRootReadyFailed {
+                status,
+                failure_digest,
+            } => {
+                words[1] = u64::from(status);
+                for (index, chunk) in failure_digest.chunks_exact(8).enumerate() {
+                    words[index + 2] = u64::from_le_bytes(
+                        chunk
+                            .try_into()
+                            .expect("chunks_exact produces eight-byte words"),
+                    );
+                }
+            }
         }
         let words = TrapRequestWords { words };
         validate_round_trip(
@@ -234,6 +247,19 @@ impl TrapCall {
     pub fn boot_root_ready(ready_contract_digest: [u8; 32]) -> Result<Self, KernelStatus> {
         Self::current_execution(CurrentExecutionRequest::BootRootReady {
             ready_contract_digest,
+        })
+    }
+
+    /// Declare an ordinary BootRoot initialization failure. The kernel binds this report to the
+    /// current Live StartFact and closes it through the generation-aware D90 transaction; PM and
+    /// SYSTEM MM are deliberately rejected by their wider typed gates.
+    pub fn boot_root_ready_failed(
+        status: u32,
+        failure_digest: [u8; 32],
+    ) -> Result<Self, KernelStatus> {
+        Self::current_execution(CurrentExecutionRequest::BootRootReadyFailed {
+            status,
+            failure_digest,
         })
     }
 
@@ -596,12 +622,26 @@ mod tests {
                 }
             ))
         );
+        let ready_failed = TrapCall::boot_root_ready_failed(0x33, [0xa5; 32]).unwrap();
+        assert_eq!(
+            decode_request(ready_failed.call() as u64, ready_failed.words()),
+            Ok(DecodedKernelRequest::CurrentExecution(
+                CurrentExecutionRequest::BootRootReadyFailed {
+                    status: 0x33,
+                    failure_digest: [0xa5; 32],
+                }
+            ))
+        );
     }
 
     #[test]
     fn client_rejects_noncanonical_typed_structs_and_unknown_results() {
         assert_eq!(
             TrapCall::boot_root_ready([0; 32]),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        assert_eq!(
+            TrapCall::boot_root_ready_failed(1, [0; 32]),
             Err(KernelStatus::InvalidDescriptor)
         );
         assert_eq!(

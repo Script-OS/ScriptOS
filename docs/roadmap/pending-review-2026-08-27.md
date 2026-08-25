@@ -464,11 +464,17 @@ terminalize 尚未启动的 permits。ledger 中现有的 raw `BootRootReadyFail
 3. SYSTEM MM 的 Ready 只存在于 registry import、materializer retirement 与
    `BootMemoryHandoff` consume 的联合提交点。该点之前失败必须回滚或关闭 handoff/import/materializer
    所有权，再按 MM 的 `RootReadyFailed` 进入 D90；普通 Ready/D90 helper 不具备这组 authority，必须
-   硬拒绝 MM。
+   硬拒绝 MM。该限制也覆盖 `Fault/Killed/ExitDeclared`：MM Ready bit 尚未发布时，普通 RootLost
+   事务同样不得冻结 MM 后遗留 Armed handoff；MM Ready 已联合提交后才可进入普通 started-root loss。
 
 在三个 typed composite 分别闭合以前，production ReadyFailed 保持不可达；不把 test constructor
 转正，不增加 caller-reported root index、generation、Process 或 start sequence。当前
 `record_root_ready_failed_with_wait` 只能保留为 ledger 机械原语，不能作为生产入口或完成证据。
+
+已完成的普通 service 机制不改变上述 production 边界：ABI decoder/runtime wrapper 和 host 联合
+事务已经闭合，但 formal trap 在真实 BootGeneration statics/router 接线前仍无副作用返回
+`UnsupportedOperation`。raw ledger helper 已收缩为 `cfg(test)`；PM/MM 仍没有 ordinary helper 的
+fallback。
 
 ## 27. StartCommit 已原子绑定 WaitCore，不新增第二个等待登记阶段
 
@@ -483,3 +489,19 @@ production publication 本身就是这段短事务的唯一 owner。host `NoopPu
 WaitCore，退出测试需要显式 bind 只说明 fixture 的边界，不能据此改变系统状态机，也不能把手工 bind
 写成运行时步骤。后续 production boot router 必须继续复用同一个 `ProductionProcessPublication`，
 不得为 BootRoot 建立另一条 Thread Ready 路径。
+
+## 28. ReadyFailed 使用独立 current_execution operation，不复用退出 reason
+
+直接定稿并形成 ABI/host 机制：Native ABI v3 尚未激活，因此在同一 revision 中固定
+`BootRootReadyFailed=4`，wire 为 `a1=status:u32`、`a2..a5=failure_digest[32]`、`a6=0`。
+status 高 32、zero digest 或 dirty reserved word 必须在 shared decoder 无副作用拒绝。它不复用
+`ProcessExitDeclare.requested_reason`：后者只是普通应用退出说明，既没有 failure digest，也不能选择
+BootGeneration 的 ReadyFailed 状态机。独立 operation 仍不是新 capability，身份只来自 current
+execution 的 exact Live StartFact。
+
+普通 service 的 kernel composite 固定 actor=`ProcessSelf`、cause=`InitializationFailed`；先完成
+D90 freeze，再提交 ledger `RootReadyFailed`/Terminal。generic RootLost API 显式拒绝
+InitializationFailed，防止调用者借一个通用 cause 参数绕过 typed receipt。ready-failure 审计由单一
+Option 改成 canonical per-root 数组，使 already-Unhealthy 后其它 started root 的独立审计有明确位置，
+同时保持首个 `(root,reason)` 不可变。完全相同的 exit/status/digest 重试返回缓存事实，任一字段漂移
+拒绝。PM/MM 仍按 §26 的不同 closure 后续实现。

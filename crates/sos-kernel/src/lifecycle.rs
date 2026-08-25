@@ -381,6 +381,7 @@ impl ExitOperationId {
 pub enum TerminationCause {
     ExitDeclared,
     StartFailed,
+    InitializationFailed,
     Fault,
     Killed,
 }
@@ -9975,6 +9976,13 @@ pub enum FormalExecutionResult {
     /// 由 production trap/orchestrator 持有同一 lifecycle+ledger mutation gate 后完成。
     /// 这里不生成 receipt，也不接受调用方自报身份。
     BootRootReadyRequested([u8; 32]),
+    /// Ordinary BootRoot initialization failed before Ready publication. The pure lifecycle
+    /// decoder only carries the caller payload; the production boot router must derive the exact
+    /// root from current execution and join D90 with the generation ledger.
+    BootRootReadyFailedRequested {
+        status: u32,
+        failure_digest: [u8; 32],
+    },
     /// 结构化失败（无副作用）。
     Failed(KernelStatus),
 }
@@ -10034,6 +10042,13 @@ pub fn dispatch_formal_current_execution<
         CurrentExecutionRequest::BootRootReady {
             ready_contract_digest,
         } => FormalExecutionResult::BootRootReadyRequested(ready_contract_digest),
+        CurrentExecutionRequest::BootRootReadyFailed {
+            status,
+            failure_digest,
+        } => FormalExecutionResult::BootRootReadyFailedRequested {
+            status,
+            failure_digest,
+        },
     }
 }
 
@@ -16737,6 +16752,21 @@ mod tests {
                 },
             ),
             FormalExecutionResult::BootRootReadyRequested(digest) if digest == [0x7a; 32]
+        ));
+        assert!(matches!(
+            dispatch_formal_current_execution(
+                &mut auth,
+                &mut waits,
+                process,
+                CurrentExecutionRequest::BootRootReadyFailed {
+                    status: 9,
+                    failure_digest: [0x6b; 32],
+                },
+            ),
+            FormalExecutionResult::BootRootReadyFailedRequested {
+                status: 9,
+                failure_digest,
+            } if failure_digest == [0x6b; 32]
         ));
 
         // 不存在的 Process：Failed（无副作用）。

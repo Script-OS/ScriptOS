@@ -234,7 +234,10 @@ pub(crate) fn terminate_boot_pm<
     actor: TerminationActor,
     status: u64,
 ) -> Result<BootGenerationWaitCommit<TerminationFact, WAIT_THREADS>, BootPmLossError> {
-    if cause == TerminationCause::StartFailed {
+    if matches!(
+        cause,
+        TerminationCause::StartFailed | TerminationCause::InitializationFailed
+    ) {
         return Err(BootPmLossError::AuthorityRejected(
             KernelStatus::InvalidDescriptor,
         ));
@@ -432,7 +435,10 @@ pub(crate) fn terminate_boot_root<
     actor: TerminationActor,
     status: u64,
 ) -> Result<BootGenerationWaitCommit<TerminationFact, WAIT_THREADS>, BootRootExitError> {
-    if cause == TerminationCause::StartFailed {
+    if matches!(
+        cause,
+        TerminationCause::StartFailed | TerminationCause::InitializationFailed
+    ) {
         return Err(BootRootExitError::AuthorityRejected(
             KernelStatus::InvalidDescriptor,
         ));
@@ -468,7 +474,94 @@ pub(crate) fn terminate_boot_root<
         .map_err(BootRootExitError::AuthorityRejected)?;
     let termination = lifecycle.commit_boot_root_exit_with_waits(lifecycle_plan, objects, waits);
     let (_, wakes) = ledger
-        .commit_root_loss_with_wait(ledger_plan, termination, waits)
+        .commit_root_termination_with_wait(ledger_plan, termination, waits)
+        .into_parts();
+    Ok(BootGenerationWaitCommit::new(termination, wakes))
+}
+
+/// Ordinary post-MM BootRoot initialization failure. The caller can report only status and a
+/// typed non-zero failure digest; root/generation/start identity comes from the exact current
+/// Live StartFact. D90 freeze and `RootReadyFailed` publication are one transaction. PM and
+/// SYSTEM MM are rejected by the ledger preflight because their failure closures are wider.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub(crate) fn terminate_boot_root_ready_failed<
+    const PROCESSES: usize,
+    const THREADS: usize,
+    const PERMITS: usize,
+    const HANDLES: usize,
+    const ADDRESS_SPACES: usize,
+    const AUTHORITIES: usize,
+    PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+    const VM_POOL: usize,
+    O: ObjectAccess,
+    const WAIT_THREADS: usize,
+    const WAIT_SOURCES: usize,
+    const WAIT_REGISTRATIONS: usize,
+>(
+    ledger: &mut BootGenerationLedger,
+    lifecycle: &mut StartCommitAuthority<
+        PROCESSES,
+        THREADS,
+        PERMITS,
+        HANDLES,
+        ADDRESS_SPACES,
+        AUTHORITIES,
+        PUB,
+        VM_POOL,
+    >,
+    objects: &mut O,
+    waits: &mut WaitCore<WAIT_THREADS, WAIT_SOURCES, WAIT_REGISTRATIONS>,
+    process: ObjectRef,
+    exit: ExitOperationId,
+    status: u32,
+    failure_digest: [u8; 32],
+) -> Result<BootGenerationWaitCommit<TerminationFact, WAIT_THREADS>, BootRootExitError> {
+    if let Some(recorded) = ledger
+        .root_termination_fact(process)
+        .map_err(BootRootExitError::LedgerRejected)?
+    {
+        if recorded.exit != exit
+            || recorded.cause != TerminationCause::InitializationFailed
+            || recorded.actor != TerminationActor::ProcessSelf
+            || recorded.status != u64::from(status)
+        {
+            return Err(BootRootExitError::AuthorityRejected(
+                KernelStatus::AlreadyCompleted,
+            ));
+        }
+        ledger
+            .observe_root_ready_failure(process, failure_digest)
+            .map_err(BootRootExitError::LedgerRejected)?;
+        let lifecycle_fact = lifecycle
+            .termination_fact(process)
+            .map_err(BootRootExitError::AuthorityRejected)?;
+        if lifecycle_fact != recorded {
+            return Err(BootRootExitError::AuthorityRejected(
+                KernelStatus::StalePermit,
+            ));
+        }
+        return Ok(BootGenerationWaitCommit::new(recorded, WakeBatch::new()));
+    }
+
+    let caller = lifecycle
+        .preflight_boot_root_ready(process)
+        .map_err(BootRootExitError::AuthorityRejected)?;
+    let ledger_plan = ledger
+        .preflight_root_ready_failure_with_wait(caller, failure_digest, waits)
+        .map_err(BootRootExitError::LedgerRejected)?;
+    let lifecycle_plan = lifecycle
+        .preflight_boot_root_exit_with_waits(
+            ledger_plan.root(),
+            exit,
+            TerminationCause::InitializationFailed,
+            TerminationActor::ProcessSelf,
+            u64::from(status),
+            waits,
+        )
+        .map_err(BootRootExitError::AuthorityRejected)?;
+    let termination = lifecycle.commit_boot_root_exit_with_waits(lifecycle_plan, objects, waits);
+    let (_, wakes) = ledger
+        .commit_root_termination_with_wait(ledger_plan, termination, waits)
         .into_parts();
     Ok(BootGenerationWaitCommit::new(termination, wakes))
 }

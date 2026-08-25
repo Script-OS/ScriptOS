@@ -1539,6 +1539,7 @@ mod tests {
         },
         boot_start::{
             abandon_post_mm_root, start_post_mm_root, terminate_boot_pm, terminate_boot_root,
+            terminate_boot_root_ready_failed,
         },
         capability::{HandleTable, ObjectAccess, ObjectRef, MAX_HANDLES_PER_PROCESS},
         endpoint::{EndpointArena, EndpointAuthority, PublicationPermitArena},
@@ -3780,6 +3781,29 @@ mod tests {
         assert_eq!(handoff.phase(), BootMemoryHandoffPhase::Armed);
         handoff.verify_armed(handoff_object, mm_fact).unwrap();
         assert_eq!(lifecycle.start_fact(mm_process).unwrap(), mm_fact);
+        let mut no_exit_objects = ObjectAuthority::<0, 0>::new();
+        assert_eq!(
+            terminate_boot_root(
+                &mut ledger,
+                &mut lifecycle,
+                &mut no_exit_objects,
+                endpoint_authority.wait_core_mut(),
+                mm_process,
+                ExitOperationId::new(0x8A).unwrap(),
+                TerminationCause::Fault,
+                TerminationActor::Kernel,
+                0,
+            )
+            .unwrap_err(),
+            crate::boot_start::BootRootExitError::LedgerRejected(
+                BootGenerationLedgerError::InvalidFailureFact
+            )
+        );
+        assert_eq!(handoff.phase(), BootMemoryHandoffPhase::Armed);
+        assert_eq!(
+            lifecycle.process_lifecycle(mm_process),
+            Ok(ProcessLifecycle::Live)
+        );
         assert_eq!(
             ledger.record_root_ready_from_lifecycle(
                 lifecycle.preflight_boot_root_ready(mm_process).unwrap(),
@@ -4051,6 +4075,46 @@ mod tests {
             .unwrap();
         let mut no_child_objects = ObjectAuthority::<0, 0>::new();
         assert_eq!(
+            terminate_boot_root_ready_failed(
+                &mut ledger,
+                &mut lifecycle,
+                &mut no_child_objects,
+                endpoint_authority.wait_core_mut(),
+                pm_process,
+                ExitOperationId::new(0x9F).unwrap(),
+                1,
+                [0x91; 32],
+            )
+            .unwrap_err(),
+            crate::boot_start::BootRootExitError::LedgerRejected(
+                BootGenerationLedgerError::InvalidFailureFact
+            )
+        );
+        assert_eq!(
+            terminate_boot_root_ready_failed(
+                &mut ledger,
+                &mut lifecycle,
+                &mut no_child_objects,
+                endpoint_authority.wait_core_mut(),
+                mm_process,
+                ExitOperationId::new(0xA0).unwrap(),
+                2,
+                [0x92; 32],
+            )
+            .unwrap_err(),
+            crate::boot_start::BootRootExitError::LedgerRejected(
+                BootGenerationLedgerError::InvalidReadyReceipt
+            )
+        );
+        assert_eq!(
+            lifecycle.process_lifecycle(pm_process),
+            Ok(ProcessLifecycle::Live)
+        );
+        assert_eq!(
+            lifecycle.process_lifecycle(mm_process),
+            Ok(ProcessLifecycle::Live)
+        );
+        assert_eq!(
             lifecycle.declare_exit_with_objects(
                 service_process,
                 ExitOperationId::new(0xA1).unwrap(),
@@ -4061,16 +4125,32 @@ mod tests {
             ),
             Err(KernelStatus::OperationDenied)
         );
-        let service_lost = terminate_boot_root(
+        assert_eq!(
+            terminate_boot_root(
+                &mut ledger,
+                &mut lifecycle,
+                &mut no_child_objects,
+                endpoint_authority.wait_core_mut(),
+                service_process,
+                ExitOperationId::new(0xA2).unwrap(),
+                TerminationCause::InitializationFailed,
+                TerminationActor::ProcessSelf,
+                0xDEAD,
+            )
+            .unwrap_err(),
+            crate::boot_start::BootRootExitError::AuthorityRejected(
+                KernelStatus::InvalidDescriptor
+            )
+        );
+        let service_lost = terminate_boot_root_ready_failed(
             &mut ledger,
             &mut lifecycle,
             &mut no_child_objects,
             endpoint_authority.wait_core_mut(),
             service_process,
             ExitOperationId::new(0xA2).unwrap(),
-            TerminationCause::Fault,
-            TerminationActor::Kernel,
             0xDEAD,
+            [0xAD; 32],
         )
         .unwrap();
         assert!(service_lost.wakes().as_slice().is_empty());
@@ -4081,36 +4161,55 @@ mod tests {
         );
         assert_eq!(
             ledger.health().unwrap().unhealthy,
-            Some((2, BootGenerationUnhealthyReason::RootLost))
+            Some((2, BootGenerationUnhealthyReason::RootReadyFailed))
         );
-        let repeated_service_loss = terminate_boot_root(
+        assert_eq!(
+            service_lost.value().cause,
+            TerminationCause::InitializationFailed
+        );
+        assert_eq!(service_lost.value().actor, TerminationActor::ProcessSelf);
+        let repeated_service_loss = terminate_boot_root_ready_failed(
             &mut ledger,
             &mut lifecycle,
             &mut no_child_objects,
             endpoint_authority.wait_core_mut(),
             service_process,
             ExitOperationId::new(0xA2).unwrap(),
-            TerminationCause::Fault,
-            TerminationActor::Kernel,
             0xDEAD,
+            [0xAD; 32],
         )
         .unwrap();
         assert_eq!(repeated_service_loss.value(), service_lost.value());
         assert!(repeated_service_loss.wakes().as_slice().is_empty());
         assert_eq!(
-            terminate_boot_root(
+            terminate_boot_root_ready_failed(
                 &mut ledger,
                 &mut lifecycle,
                 &mut no_child_objects,
                 endpoint_authority.wait_core_mut(),
                 service_process,
                 ExitOperationId::new(0xA4).unwrap(),
-                TerminationCause::Fault,
-                TerminationActor::Kernel,
                 0xDEAD,
+                [0xAD; 32],
             )
             .unwrap_err(),
             crate::boot_start::BootRootExitError::AuthorityRejected(KernelStatus::AlreadyCompleted)
+        );
+        assert_eq!(
+            terminate_boot_root_ready_failed(
+                &mut ledger,
+                &mut lifecycle,
+                &mut no_child_objects,
+                endpoint_authority.wait_core_mut(),
+                service_process,
+                ExitOperationId::new(0xA2).unwrap(),
+                0xDEAD,
+                [0xBC; 32],
+            )
+            .unwrap_err(),
+            crate::boot_start::BootRootExitError::LedgerRejected(
+                BootGenerationLedgerError::InvalidFailureFact
+            )
         );
         // D90 freeze records attachments; typed IPC/machine-facet reclaim remains later and must
         // not be forged as part of the generation-health transition.
@@ -4140,7 +4239,7 @@ mod tests {
         );
         assert_eq!(
             ledger.health().unwrap().unhealthy,
-            Some((2, BootGenerationUnhealthyReason::RootLost))
+            Some((2, BootGenerationUnhealthyReason::RootReadyFailed))
         );
     }
 

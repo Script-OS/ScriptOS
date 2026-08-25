@@ -1,7 +1,7 @@
 # ScriptOS Native kernel ABI v3
 
 > 维护说明（2026-08-27）：Native ABI v1/v2 都从未激活。v2 只固定了
-> `BootMemoryHandoff` type tag；v3 首次增加普通 BootRoot 的 typed Ready 声明。当前
+> `BootMemoryHandoff` type tag；v3 首次增加普通 BootRoot 的 typed Ready/ReadyFailed 声明。当前
 > 权威规格直接取代 v1/v2，不保留 decoder、target 或 compatibility route。
 
 本文是 D110 的定量执行规格。`docs/architecture/kernel/faults-and-interrupts.md` 决定职责和安全语义，
@@ -14,7 +14,7 @@ StartupData v1 已固定，runtime 尚未激活**；EnvBlock 内部字节布局�
 但 StartupData 对 EnvBlock 的引用字段已经是本 ABI 的一部分。现有内核仍
 执行历史 0–12 POC syscall；formal 0/1/2 dispatcher、typed LaunchAuthority/
 StartPermit 与 D90 route 已编译接线，但 D114/C3 尚未提供可启动的完整 Native
-进程输入。BootRootReady wire 已固定；production ledger/wait 联合路由 C3 接线，
+进程输入。BootRootReady/BootRootReadyFailed wire 已固定；production ledger/wait 联合路由 C3 接线，
 此前 formal runtime 无副作用返回 `UnsupportedOperation`，不伪造 Ready receipt。generic
 KernelPermit/GrantSnapshot 已从目标机制删除。P1 构建期间允许
 新源码与冻结旧 runtime 并存，不允许按编号猜测 ABI 或增加跨世界桥。正式切换以
@@ -48,7 +48,7 @@ v3 只定义三种 `KernelCall`：
 |---:|---|---|
 | `0` | `cap_invoke` | typed handle dispatch、attachment 和 invocation commit |
 | `1` | `wait_control` | 唯一 wait core、AtomicWait/AtomicWake |
-| `2` | `current_execution` | Yield、ThreadExit、ProcessExitDeclare、BootRootReady |
+| `2` | `current_execution` | Yield、ThreadExit、ProcessExitDeclare、BootRootReady、BootRootReadyFailed |
 
 其他值必须无副作用返回 `UnknownKernelCall`。未知 call、未知 operation、错型
 handle 是普通结构化失败，不是杀进程理由。
@@ -841,14 +841,25 @@ cancel、revoke、provider death 和 readiness 以同一 WaitId terminal CAS 竞
 | ThreadExit | 1 | `a1=application status u32`，其余 0 |
 | ProcessExitDeclare | 2 | `a1=application status u32`，`a2=requested reason u32`，其余 0 |
 | BootRootReady | 3 | `a1..a4=ready_contract_digest[0..32]` 按四个 little-endian u64 传输，`a5..a6=0` |
+| BootRootReadyFailed | 4 | `a1=application status u32`，`a2..a5=failure_digest[0..32]` 按四个 little-endian u64 传输，`a6=0` |
 
-status/reason 的高 32 必须为 0。BootRootReady digest 必须非零；它是调用方能提供的
-唯一 Ready 事实。generation、root index/role、Process/Thread、AddressSpace、lifecycle epoch、
+status/reason 的高 32 必须为 0。Ready/ReadyFailed digest 必须非零；digest 与失败 status 是调用方
+能提供的唯一接口状态载荷。generation、root index/role、Process/Thread、AddressSpace、lifecycle epoch、
 InitialLayoutSeal digest 与 StartCommit sequence 全部必须由内核从当前 Live Process 的
 exact `StartFact` 派生并与 BootGeneration ledger 全等核对；调用方不得提交或序列化
 Ready receipt。SYSTEM MM 必须在该 operation 上返回 `OperationDenied`，其 Ready 只能由
 registry import、materializer retirement 与 `BootMemoryHandoff` consume 的联合线性化点发布。
 完全相同的 digest 重试返回已提交结果；不同 digest 不得覆盖已有 Ready fact。
+
+`BootRootReadyFailed` 不是一个“把 ledger 标红”的通知。kernel 必须从 current Live
+`StartFact` 派生 exact ordinary post-MM root，固定 actor=`ProcessSelf`、cause=
+`InitializationFailed`，在同一 gate 先完成 D90 freeze/TerminationFact，再记录
+`RootReadyFailed`并 terminalize 尚未启动 permits。已经 Ready 的 root 必须拒绝失败声明。
+完全相同的 `(status,failure_digest)` 重试返回原事实，任一字段漂移返回
+`AlreadyCompleted/InvalidFailureFact`。PM 需要同时 sweep 未启动 child，SYSTEM MM 需要关闭
+registry/materializer/handoff 所有权，因此二者必须在普通 operation 上返回
+`OperationDenied`；各自的联合事务完成前不能借此 ABI 路径降级执行。production boot router
+尚未接线时，该 operation 与 BootRootReady 一样无副作用返回 `UnsupportedOperation`。
 
 Yield 可以在没有其他 Ready Thread 时立即成功返回。ThreadExit 和
 ProcessExitDeclare 一旦接受就不返回；后者只做 D90 freeze commit、停止全部
