@@ -16,6 +16,7 @@
 
 pub mod boot_bundle;
 pub mod boot_control;
+pub mod boot_private_handoff;
 pub mod boot_root;
 pub mod boot_slot;
 pub mod device_gateway;

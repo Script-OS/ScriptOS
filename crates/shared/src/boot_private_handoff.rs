@@ -1,0 +1,900 @@
+//! Canonical private HiveBase↔SoS boot handoff page.
+//!
+//! This is deliberately a different wire type from the persistent boot-control page.  It is an
+//! authority-free codec: parsing and canonical validation do not grant authority, and the value
+//! cannot be used as a capability.  With `boot-handoff`, the codec additionally authenticates the
+//! page's domain-separated, unkeyed BLAKE3 integrity digest; the trust boundary that decides
+//! whether a page may be consumed remains outside this crate.  Digest verification is not caller
+//! authentication.
+
+#[cfg(feature = "boot-handoff")]
+use constant_time_eq::constant_time_eq_32;
+
+pub const BOOT_PRIVATE_HANDOFF_MAGIC: [u8; 8] = *b"SOSBHP01";
+pub const BOOT_PRIVATE_HANDOFF_VERSION: u16 = 1;
+pub const BOOT_PRIVATE_HANDOFF_HEADER_BYTES: usize = 128;
+pub const BOOT_PRIVATE_HANDOFF_BODY_BYTES: usize = 328;
+pub const BOOT_PRIVATE_HANDOFF_PAGE_BYTES: usize = 4096;
+pub const BOOT_PRIVATE_HANDOFF_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootPrivateHandoffPage v1\0";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HandoffOwner {
+    HiveBase,
+    SoS,
+}
+
+impl HandoffOwner {
+    pub const fn from_raw(raw: u16) -> Option<Self> {
+        match raw {
+            1 => Some(Self::HiveBase),
+            2 => Some(Self::SoS),
+            _ => None,
+        }
+    }
+
+    pub const fn raw(self) -> u16 {
+        match self {
+            Self::HiveBase => 1,
+            Self::SoS => 2,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HandoffOperation {
+    SourcePresented,
+    BindGeneration,
+    CommitMaterialized,
+    CommitRolledBack,
+}
+
+impl HandoffOperation {
+    pub const fn from_raw(raw: u16) -> Option<Self> {
+        match raw {
+            1 => Some(Self::SourcePresented),
+            2 => Some(Self::BindGeneration),
+            3 => Some(Self::CommitMaterialized),
+            4 => Some(Self::CommitRolledBack),
+            _ => None,
+        }
+    }
+
+    pub const fn raw(self) -> u16 {
+        match self {
+            Self::SourcePresented => 1,
+            Self::BindGeneration => 2,
+            Self::CommitMaterialized => 3,
+            Self::CommitRolledBack => 4,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HandoffStatus {
+    Request,
+    Success,
+    InvalidRequest,
+    Stale,
+    WrongState,
+    Conflict,
+    Failed,
+}
+
+impl HandoffStatus {
+    pub const fn from_raw(raw: u16) -> Option<Self> {
+        match raw {
+            0 => Some(Self::Request),
+            1 => Some(Self::Success),
+            2 => Some(Self::InvalidRequest),
+            3 => Some(Self::Stale),
+            4 => Some(Self::WrongState),
+            5 => Some(Self::Conflict),
+            6 => Some(Self::Failed),
+            _ => None,
+        }
+    }
+
+    pub const fn raw(self) -> u16 {
+        match self {
+            Self::Request => 0,
+            Self::Success => 1,
+            Self::InvalidRequest => 2,
+            Self::Stale => 3,
+            Self::WrongState => 4,
+            Self::Conflict => 5,
+            Self::Failed => 6,
+        }
+    }
+
+    const fn is_error(self) -> bool {
+        matches!(
+            self,
+            Self::InvalidRequest | Self::Stale | Self::WrongState | Self::Conflict | Self::Failed
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BootPrivateHandoffError {
+    Truncated,
+    InvalidPageBytes,
+    InvalidMagic,
+    UnsupportedVersion(u16),
+    InvalidHeaderBytes,
+    InvalidBodyBytes,
+    UnknownOwner(u16),
+    UnknownOperation(u16),
+    UnknownStatus(u16),
+    NonZeroFlags,
+    NonZeroReserved,
+    ZeroSequence,
+    ZeroProvenance,
+    InvalidSourceWindow,
+    ZeroDigest,
+    InvalidCombination,
+    MessageDigestMismatch,
+}
+
+/// Public input value.  Fields remain private on the wire value; this plain parts object is only
+/// a construction/validation input and carries no authority.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BootPrivateHandoffParts {
+    pub owner: HandoffOwner,
+    pub operation: HandoffOperation,
+    pub status: HandoffStatus,
+    pub sequence: u64,
+    pub correlation_digest: [u8; 32],
+    pub boot_attempt: u64,
+    pub physical_slot_generation: u64,
+    pub source_lease_epoch: u64,
+    pub bundle_bytes: u64,
+    pub generation_sequence: u64,
+    pub trust_policy_epoch: u64,
+    pub source_window_id: u64,
+    pub source_window_bytes: u64,
+    pub boot_generation: u64,
+    pub resource_operation_floor: u64,
+    pub inventory_transition_sequence: u64,
+    pub bundle_digest: [u8; 32],
+    pub machine_policy_digest: [u8; 32],
+    pub block_resource_digest: [u8; 32],
+    pub inventory_digest: [u8; 32],
+    pub binding_digest: [u8; 32],
+    pub operation_digest: [u8; 32],
+    pub receipt_digest: [u8; 32],
+    pub failure_reason: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BootPrivateHandoffPage {
+    parts: BootPrivateHandoffParts,
+    message_digest: [u8; 32],
+}
+
+impl BootPrivateHandoffPage {
+    pub fn new(parts: BootPrivateHandoffParts) -> Result<Self, BootPrivateHandoffError> {
+        validate_parts(&parts)?;
+        Ok(Self {
+            parts,
+            message_digest: [0; 32],
+        })
+    }
+
+    pub const fn parts(self) -> BootPrivateHandoffParts {
+        self.parts
+    }
+
+    pub const fn owner(self) -> HandoffOwner {
+        self.parts.owner
+    }
+    pub const fn operation(self) -> HandoffOperation {
+        self.parts.operation
+    }
+    pub const fn status(self) -> HandoffStatus {
+        self.parts.status
+    }
+    pub const fn sequence(self) -> u64 {
+        self.parts.sequence
+    }
+    pub const fn correlation_digest(self) -> [u8; 32] {
+        self.parts.correlation_digest
+    }
+    pub const fn boot_attempt(self) -> u64 {
+        self.parts.boot_attempt
+    }
+    pub const fn physical_slot_generation(self) -> u64 {
+        self.parts.physical_slot_generation
+    }
+    pub const fn source_lease_epoch(self) -> u64 {
+        self.parts.source_lease_epoch
+    }
+    pub const fn bundle_bytes(self) -> u64 {
+        self.parts.bundle_bytes
+    }
+    pub const fn generation_sequence(self) -> u64 {
+        self.parts.generation_sequence
+    }
+    pub const fn trust_policy_epoch(self) -> u64 {
+        self.parts.trust_policy_epoch
+    }
+    pub const fn source_window_id(self) -> u64 {
+        self.parts.source_window_id
+    }
+    pub const fn source_window_bytes(self) -> u64 {
+        self.parts.source_window_bytes
+    }
+    pub const fn boot_generation(self) -> u64 {
+        self.parts.boot_generation
+    }
+    pub const fn resource_operation_floor(self) -> u64 {
+        self.parts.resource_operation_floor
+    }
+    pub const fn inventory_transition_sequence(self) -> u64 {
+        self.parts.inventory_transition_sequence
+    }
+    pub const fn bundle_digest(self) -> [u8; 32] {
+        self.parts.bundle_digest
+    }
+    pub const fn machine_policy_digest(self) -> [u8; 32] {
+        self.parts.machine_policy_digest
+    }
+    pub const fn block_resource_digest(self) -> [u8; 32] {
+        self.parts.block_resource_digest
+    }
+    pub const fn inventory_digest(self) -> [u8; 32] {
+        self.parts.inventory_digest
+    }
+    pub const fn binding_digest(self) -> [u8; 32] {
+        self.parts.binding_digest
+    }
+    pub const fn operation_digest(self) -> [u8; 32] {
+        self.parts.operation_digest
+    }
+    pub const fn receipt_digest(self) -> [u8; 32] {
+        self.parts.receipt_digest
+    }
+    pub const fn failure_reason(self) -> u64 {
+        self.parts.failure_reason
+    }
+    pub const fn message_digest(self) -> [u8; 32] {
+        self.message_digest
+    }
+
+    /// Encode canonical fields.  Without `boot-handoff`, the output deliberately has no
+    /// integrity digest and therefore cannot be treated as a digest-verified view.
+    /// With the feature enabled this method writes the domain-separated digest.
+    pub fn encode(self) -> Result<[u8; BOOT_PRIVATE_HANDOFF_PAGE_BYTES], BootPrivateHandoffError> {
+        validate_parts(&self.parts)?;
+        let mut bytes = [0u8; BOOT_PRIVATE_HANDOFF_PAGE_BYTES];
+        encode_fields(&mut bytes, &self.parts);
+        #[cfg(feature = "boot-handoff")]
+        {
+            let digest = message_digest(&bytes);
+            bytes[80..112].copy_from_slice(&digest);
+        }
+        Ok(bytes)
+    }
+
+    /// Parse only canonical fields.  This operation never claims that `message_digest` was
+    /// verified; callers requiring that property must use `parse_digest_verified`.
+    pub fn parse_canonical(bytes: &[u8]) -> Result<Self, BootPrivateHandoffError> {
+        if bytes.len() < BOOT_PRIVATE_HANDOFF_PAGE_BYTES {
+            return Err(BootPrivateHandoffError::Truncated);
+        }
+        if bytes.len() != BOOT_PRIVATE_HANDOFF_PAGE_BYTES {
+            return Err(BootPrivateHandoffError::InvalidPageBytes);
+        }
+        let parts = decode_fields(bytes)?;
+        let mut digest = [0u8; 32];
+        digest.copy_from_slice(&bytes[80..112]);
+        Ok(Self {
+            parts,
+            message_digest: digest,
+        })
+    }
+
+    #[cfg(feature = "boot-handoff")]
+    pub fn parse_digest_verified(
+        bytes: &[u8],
+    ) -> Result<BootPrivateHandoffDigestVerifiedView<'_>, BootPrivateHandoffError> {
+        let page = Self::parse_canonical(bytes)?;
+        let expected = message_digest(bytes);
+        if digest_is_zero(&page.message_digest)
+            || !constant_time_eq_32(&expected, &page.message_digest)
+        {
+            return Err(BootPrivateHandoffError::MessageDigestMismatch);
+        }
+        Ok(BootPrivateHandoffDigestVerifiedView { page, bytes })
+    }
+}
+
+#[cfg(feature = "boot-handoff")]
+#[derive(Clone, Copy, Debug)]
+pub struct BootPrivateHandoffDigestVerifiedView<'a> {
+    page: BootPrivateHandoffPage,
+    bytes: &'a [u8],
+}
+
+#[cfg(feature = "boot-handoff")]
+impl<'a> BootPrivateHandoffDigestVerifiedView<'a> {
+    pub const fn page(self) -> BootPrivateHandoffPage {
+        self.page
+    }
+    pub fn bytes(self) -> &'a [u8] {
+        self.bytes
+    }
+}
+
+fn validate_parts(parts: &BootPrivateHandoffParts) -> Result<(), BootPrivateHandoffError> {
+    if parts.sequence == 0 {
+        return Err(BootPrivateHandoffError::ZeroSequence);
+    }
+    if parts.boot_attempt == 0
+        || parts.physical_slot_generation == 0
+        || parts.source_lease_epoch == 0
+        || parts.bundle_bytes == 0
+        || parts.generation_sequence == 0
+        || parts.trust_policy_epoch == 0
+        || parts.source_window_id == 0
+        || parts.source_window_bytes < parts.bundle_bytes
+        || parts.source_window_bytes % 4096 != 0
+        || (parts.boot_generation == 0 && parts.owner == HandoffOwner::SoS)
+        || parts.resource_operation_floor == 0
+        || parts.inventory_transition_sequence == 0
+    {
+        return if parts.source_window_bytes < parts.bundle_bytes
+            || parts.source_window_bytes % 4096 != 0
+        {
+            Err(BootPrivateHandoffError::InvalidSourceWindow)
+        } else {
+            Err(BootPrivateHandoffError::ZeroProvenance)
+        };
+    }
+    if digest_is_zero(&parts.bundle_digest)
+        || digest_is_zero(&parts.machine_policy_digest)
+        || digest_is_zero(&parts.block_resource_digest)
+        || digest_is_zero(&parts.inventory_digest)
+    {
+        return Err(BootPrivateHandoffError::ZeroDigest);
+    }
+    if parts.correlation_digest == [0; 32] && parts.status != HandoffStatus::Success {
+        // SourcePresented is the only response allowed to have no correlation.
+        if !(parts.owner == HandoffOwner::HiveBase
+            && parts.operation == HandoffOperation::SourcePresented
+            && parts.status == HandoffStatus::Success)
+        {
+            return Err(BootPrivateHandoffError::InvalidCombination);
+        }
+    }
+    if parts.operation == HandoffOperation::SourcePresented {
+        if parts.owner != HandoffOwner::HiveBase
+            || parts.status != HandoffStatus::Success
+            || parts.correlation_digest != [0; 32]
+            || parts.boot_generation != 0
+            || !digest_is_zero(&parts.binding_digest)
+            || !digest_is_zero(&parts.operation_digest)
+            || !digest_is_zero(&parts.receipt_digest)
+            || parts.failure_reason != 0
+        {
+            return Err(BootPrivateHandoffError::InvalidCombination);
+        }
+        return Ok(());
+    }
+
+    let correlation_nonzero = !digest_is_zero(&parts.correlation_digest);
+    if !correlation_nonzero || parts.boot_generation == 0 {
+        return Err(BootPrivateHandoffError::InvalidCombination);
+    }
+    match (parts.owner, parts.status) {
+        (HandoffOwner::SoS, HandoffStatus::Request) => {
+            if parts.failure_reason != 0 || !digest_is_zero(&parts.receipt_digest) {
+                return Err(BootPrivateHandoffError::InvalidCombination);
+            }
+            match parts.operation {
+                HandoffOperation::BindGeneration => {
+                    if !digest_is_zero(&parts.binding_digest)
+                        || !digest_is_zero(&parts.operation_digest)
+                    {
+                        return Err(BootPrivateHandoffError::InvalidCombination);
+                    }
+                }
+                HandoffOperation::CommitMaterialized | HandoffOperation::CommitRolledBack => {
+                    if digest_is_zero(&parts.binding_digest)
+                        || digest_is_zero(&parts.operation_digest)
+                    {
+                        return Err(BootPrivateHandoffError::InvalidCombination);
+                    }
+                }
+                HandoffOperation::SourcePresented => unreachable!(),
+            }
+        }
+        (HandoffOwner::HiveBase, HandoffStatus::Success) => {
+            if parts.failure_reason != 0 {
+                return Err(BootPrivateHandoffError::InvalidCombination);
+            }
+            if digest_is_zero(&parts.receipt_digest) {
+                return Err(BootPrivateHandoffError::InvalidCombination);
+            }
+            match parts.operation {
+                HandoffOperation::BindGeneration => {
+                    if digest_is_zero(&parts.binding_digest)
+                        || !digest_is_zero(&parts.operation_digest)
+                    {
+                        return Err(BootPrivateHandoffError::InvalidCombination);
+                    }
+                }
+                HandoffOperation::CommitMaterialized | HandoffOperation::CommitRolledBack => {
+                    if digest_is_zero(&parts.binding_digest)
+                        || digest_is_zero(&parts.operation_digest)
+                    {
+                        return Err(BootPrivateHandoffError::InvalidCombination);
+                    }
+                }
+                HandoffOperation::SourcePresented => unreachable!(),
+            }
+        }
+        (HandoffOwner::HiveBase, status) if status.is_error() => {
+            if parts.failure_reason == 0 || !digest_is_zero(&parts.receipt_digest) {
+                return Err(BootPrivateHandoffError::InvalidCombination);
+            }
+        }
+        _ => return Err(BootPrivateHandoffError::InvalidCombination),
+    }
+    Ok(())
+}
+
+fn decode_fields(bytes: &[u8]) -> Result<BootPrivateHandoffParts, BootPrivateHandoffError> {
+    if bytes[0..8] != BOOT_PRIVATE_HANDOFF_MAGIC {
+        return Err(BootPrivateHandoffError::InvalidMagic);
+    }
+    let version = read_u16(bytes, 8);
+    if version != BOOT_PRIVATE_HANDOFF_VERSION {
+        return Err(BootPrivateHandoffError::UnsupportedVersion(version));
+    }
+    if read_u16(bytes, 10) as usize != BOOT_PRIVATE_HANDOFF_HEADER_BYTES {
+        return Err(BootPrivateHandoffError::InvalidHeaderBytes);
+    }
+    if read_u32(bytes, 12) as usize != BOOT_PRIVATE_HANDOFF_PAGE_BYTES {
+        return Err(BootPrivateHandoffError::InvalidPageBytes);
+    }
+    let owner = HandoffOwner::from_raw(read_u16(bytes, 16))
+        .ok_or(BootPrivateHandoffError::UnknownOwner(read_u16(bytes, 16)))?;
+    let operation = HandoffOperation::from_raw(read_u16(bytes, 18)).ok_or(
+        BootPrivateHandoffError::UnknownOperation(read_u16(bytes, 18)),
+    )?;
+    let status = HandoffStatus::from_raw(read_u16(bytes, 20))
+        .ok_or(BootPrivateHandoffError::UnknownStatus(read_u16(bytes, 20)))?;
+    if read_u16(bytes, 22) != 0
+        || read_u32(bytes, 36) != 0
+        || bytes[40..48].iter().any(|x| *x != 0)
+        || bytes[112..128].iter().any(|x| *x != 0)
+        || bytes[216..224].iter().any(|x| *x != 0)
+        || bytes[456..].iter().any(|x| *x != 0)
+    {
+        return Err(if read_u16(bytes, 22) != 0 {
+            BootPrivateHandoffError::NonZeroFlags
+        } else {
+            BootPrivateHandoffError::NonZeroReserved
+        });
+    }
+    if read_u32(bytes, 32) as usize != BOOT_PRIVATE_HANDOFF_BODY_BYTES {
+        return Err(BootPrivateHandoffError::InvalidBodyBytes);
+    }
+    let mut correlation_digest = [0; 32];
+    correlation_digest.copy_from_slice(&bytes[48..80]);
+    let mut bundle_digest = [0; 32];
+    bundle_digest.copy_from_slice(&bytes[224..256]);
+    let mut machine_policy_digest = [0; 32];
+    machine_policy_digest.copy_from_slice(&bytes[256..288]);
+    let mut block_resource_digest = [0; 32];
+    block_resource_digest.copy_from_slice(&bytes[288..320]);
+    let mut inventory_digest = [0; 32];
+    inventory_digest.copy_from_slice(&bytes[320..352]);
+    let mut binding_digest = [0; 32];
+    binding_digest.copy_from_slice(&bytes[352..384]);
+    let mut operation_digest = [0; 32];
+    operation_digest.copy_from_slice(&bytes[384..416]);
+    let mut receipt_digest = [0; 32];
+    receipt_digest.copy_from_slice(&bytes[416..448]);
+    let parts = BootPrivateHandoffParts {
+        owner,
+        operation,
+        status,
+        sequence: read_u64(bytes, 24),
+        correlation_digest,
+        boot_attempt: read_u64(bytes, 128),
+        physical_slot_generation: read_u64(bytes, 136),
+        source_lease_epoch: read_u64(bytes, 144),
+        bundle_bytes: read_u64(bytes, 152),
+        generation_sequence: read_u64(bytes, 160),
+        trust_policy_epoch: read_u64(bytes, 168),
+        source_window_id: read_u64(bytes, 176),
+        source_window_bytes: read_u64(bytes, 184),
+        boot_generation: read_u64(bytes, 192),
+        resource_operation_floor: read_u64(bytes, 200),
+        inventory_transition_sequence: read_u64(bytes, 208),
+        bundle_digest,
+        machine_policy_digest,
+        block_resource_digest,
+        inventory_digest,
+        binding_digest,
+        operation_digest,
+        receipt_digest,
+        failure_reason: read_u64(bytes, 448),
+    };
+    validate_parts(&parts)?;
+    Ok(parts)
+}
+
+fn encode_fields(
+    bytes: &mut [u8; BOOT_PRIVATE_HANDOFF_PAGE_BYTES],
+    parts: &BootPrivateHandoffParts,
+) {
+    bytes[0..8].copy_from_slice(&BOOT_PRIVATE_HANDOFF_MAGIC);
+    put_u16(bytes, 8, BOOT_PRIVATE_HANDOFF_VERSION);
+    put_u16(bytes, 10, BOOT_PRIVATE_HANDOFF_HEADER_BYTES as u16);
+    put_u32(bytes, 12, BOOT_PRIVATE_HANDOFF_PAGE_BYTES as u32);
+    put_u16(bytes, 16, parts.owner.raw());
+    put_u16(bytes, 18, parts.operation.raw());
+    put_u16(bytes, 20, parts.status.raw());
+    put_u64(bytes, 24, parts.sequence);
+    put_u32(bytes, 32, BOOT_PRIVATE_HANDOFF_BODY_BYTES as u32);
+    bytes[48..80].copy_from_slice(&parts.correlation_digest);
+    put_u64(bytes, 128, parts.boot_attempt);
+    put_u64(bytes, 136, parts.physical_slot_generation);
+    put_u64(bytes, 144, parts.source_lease_epoch);
+    put_u64(bytes, 152, parts.bundle_bytes);
+    put_u64(bytes, 160, parts.generation_sequence);
+    put_u64(bytes, 168, parts.trust_policy_epoch);
+    put_u64(bytes, 176, parts.source_window_id);
+    put_u64(bytes, 184, parts.source_window_bytes);
+    put_u64(bytes, 192, parts.boot_generation);
+    put_u64(bytes, 200, parts.resource_operation_floor);
+    put_u64(bytes, 208, parts.inventory_transition_sequence);
+    bytes[224..256].copy_from_slice(&parts.bundle_digest);
+    bytes[256..288].copy_from_slice(&parts.machine_policy_digest);
+    bytes[288..320].copy_from_slice(&parts.block_resource_digest);
+    bytes[320..352].copy_from_slice(&parts.inventory_digest);
+    bytes[352..384].copy_from_slice(&parts.binding_digest);
+    bytes[384..416].copy_from_slice(&parts.operation_digest);
+    bytes[416..448].copy_from_slice(&parts.receipt_digest);
+    put_u64(bytes, 448, parts.failure_reason);
+}
+
+#[cfg(feature = "boot-handoff")]
+fn message_digest(bytes: &[u8]) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(BOOT_PRIVATE_HANDOFF_DIGEST_DOMAIN);
+    hasher.update(&bytes[..80]);
+    hasher.update(&[0u8; 32]);
+    hasher.update(&bytes[112..]);
+    *hasher.finalize().as_bytes()
+}
+
+fn digest_is_zero(digest: &[u8; 32]) -> bool {
+    digest.iter().all(|byte| *byte == 0)
+}
+
+fn read_u16(bytes: &[u8], offset: usize) -> u16 {
+    u16::from_le_bytes([bytes[offset], bytes[offset + 1]])
+}
+
+fn read_u32(bytes: &[u8], offset: usize) -> u32 {
+    u32::from_le_bytes([
+        bytes[offset],
+        bytes[offset + 1],
+        bytes[offset + 2],
+        bytes[offset + 3],
+    ])
+}
+
+fn read_u64(bytes: &[u8], offset: usize) -> u64 {
+    u64::from_le_bytes([
+        bytes[offset],
+        bytes[offset + 1],
+        bytes[offset + 2],
+        bytes[offset + 3],
+        bytes[offset + 4],
+        bytes[offset + 5],
+        bytes[offset + 6],
+        bytes[offset + 7],
+    ])
+}
+
+fn put_u16(bytes: &mut [u8], offset: usize, value: u16) {
+    bytes[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
+}
+
+fn put_u32(bytes: &mut [u8], offset: usize, value: u32) {
+    bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+}
+
+fn put_u64(bytes: &mut [u8], offset: usize, value: u64) {
+    bytes[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+    use super::*;
+
+    fn digest(value: u8) -> [u8; 32] {
+        [value; 32]
+    }
+    fn base(
+        owner: HandoffOwner,
+        operation: HandoffOperation,
+        status: HandoffStatus,
+    ) -> BootPrivateHandoffParts {
+        BootPrivateHandoffParts {
+            owner,
+            operation,
+            status,
+            sequence: 1,
+            correlation_digest: digest(1),
+            boot_attempt: 2,
+            physical_slot_generation: 3,
+            source_lease_epoch: 4,
+            bundle_bytes: 4096,
+            generation_sequence: 5,
+            trust_policy_epoch: 6,
+            source_window_id: 7,
+            source_window_bytes: 8192,
+            boot_generation: 8,
+            resource_operation_floor: 9,
+            inventory_transition_sequence: 10,
+            bundle_digest: digest(11),
+            machine_policy_digest: digest(12),
+            block_resource_digest: digest(13),
+            inventory_digest: digest(14),
+            binding_digest: digest(15),
+            operation_digest: digest(16),
+            receipt_digest: digest(17),
+            failure_reason: 0,
+        }
+    }
+
+    #[test]
+    fn source_presented_round_trips_canonical() {
+        let mut parts = base(
+            HandoffOwner::HiveBase,
+            HandoffOperation::SourcePresented,
+            HandoffStatus::Success,
+        );
+        parts.correlation_digest = [0; 32];
+        parts.boot_generation = 0;
+        parts.binding_digest = [0; 32];
+        parts.operation_digest = [0; 32];
+        parts.receipt_digest = [0; 32];
+        let page = BootPrivateHandoffPage::new(parts).unwrap();
+        let bytes = page.encode().unwrap();
+        assert_eq!(
+            BootPrivateHandoffPage::parse_canonical(&bytes)
+                .unwrap()
+                .parts(),
+            parts
+        );
+    }
+
+    #[test]
+    fn request_and_response_combinations_round_trip() {
+        for operation in [
+            HandoffOperation::BindGeneration,
+            HandoffOperation::CommitMaterialized,
+            HandoffOperation::CommitRolledBack,
+        ] {
+            let mut request = base(HandoffOwner::SoS, operation, HandoffStatus::Request);
+            request.receipt_digest = [0; 32];
+            if operation == HandoffOperation::BindGeneration {
+                request.binding_digest = [0; 32];
+                request.operation_digest = [0; 32];
+            }
+            let bytes = BootPrivateHandoffPage::new(request)
+                .unwrap()
+                .encode()
+                .unwrap();
+            assert_eq!(
+                BootPrivateHandoffPage::parse_canonical(&bytes)
+                    .unwrap()
+                    .parts(),
+                request
+            );
+            let mut response = base(HandoffOwner::HiveBase, operation, HandoffStatus::Success);
+            if operation == HandoffOperation::BindGeneration {
+                response.operation_digest = [0; 32];
+            }
+            let out = BootPrivateHandoffPage::new(response)
+                .unwrap()
+                .encode()
+                .unwrap();
+            assert_eq!(
+                BootPrivateHandoffPage::parse_canonical(&out)
+                    .unwrap()
+                    .parts(),
+                response
+            );
+        }
+    }
+
+    #[test]
+    fn errors_and_hostile_canonical_fields_fail() {
+        let mut parts = base(
+            HandoffOwner::SoS,
+            HandoffOperation::BindGeneration,
+            HandoffStatus::Request,
+        );
+        parts.binding_digest = [0; 32];
+        parts.operation_digest = [0; 32];
+        parts.receipt_digest = [0; 32];
+        let page = BootPrivateHandoffPage::new(parts).unwrap();
+        let good = page.encode().unwrap();
+        let mut bad = good;
+        bad[16] = 9;
+        assert!(matches!(
+            BootPrivateHandoffPage::parse_canonical(&bad),
+            Err(BootPrivateHandoffError::UnknownOwner(_))
+        ));
+        let mut bad = good;
+        bad[22] = 1;
+        assert_eq!(
+            BootPrivateHandoffPage::parse_canonical(&bad).unwrap_err(),
+            BootPrivateHandoffError::NonZeroFlags
+        );
+        let mut bad = good;
+        bad[456] = 1;
+        assert_eq!(
+            BootPrivateHandoffPage::parse_canonical(&bad).unwrap_err(),
+            BootPrivateHandoffError::NonZeroReserved
+        );
+        let mut bad = good;
+        bad[184] = 1;
+        assert_eq!(
+            BootPrivateHandoffPage::parse_canonical(&bad).unwrap_err(),
+            BootPrivateHandoffError::InvalidSourceWindow
+        );
+        let mut bad = good;
+        bad[80] = 1;
+        assert!(BootPrivateHandoffPage::parse_canonical(&bad).is_ok());
+    }
+
+    #[test]
+    fn zero_facts_and_wrong_operation_roles_fail_closed() {
+        let mut bind = base(
+            HandoffOwner::SoS,
+            HandoffOperation::BindGeneration,
+            HandoffStatus::Request,
+        );
+        bind.binding_digest = [0; 32];
+        bind.operation_digest = [0; 32];
+        bind.receipt_digest = [0; 32];
+
+        let mut bad = bind;
+        bad.sequence = 0;
+        assert_eq!(
+            BootPrivateHandoffPage::new(bad).unwrap_err(),
+            BootPrivateHandoffError::ZeroSequence
+        );
+        let mut bad = bind;
+        bad.boot_attempt = 0;
+        assert_eq!(
+            BootPrivateHandoffPage::new(bad).unwrap_err(),
+            BootPrivateHandoffError::ZeroProvenance
+        );
+        let mut bad = bind;
+        bad.bundle_digest = [0; 32];
+        assert_eq!(
+            BootPrivateHandoffPage::new(bad).unwrap_err(),
+            BootPrivateHandoffError::ZeroDigest
+        );
+        let mut bad = bind;
+        bad.source_window_bytes = 4097;
+        assert_eq!(
+            BootPrivateHandoffPage::new(bad).unwrap_err(),
+            BootPrivateHandoffError::InvalidSourceWindow
+        );
+        let mut bad = bind;
+        bad.correlation_digest = [0; 32];
+        assert_eq!(
+            BootPrivateHandoffPage::new(bad).unwrap_err(),
+            BootPrivateHandoffError::InvalidCombination
+        );
+        let mut bad = bind;
+        bad.owner = HandoffOwner::HiveBase;
+        assert_eq!(
+            BootPrivateHandoffPage::new(bad).unwrap_err(),
+            BootPrivateHandoffError::InvalidCombination
+        );
+        let mut bad = bind;
+        bad.status = HandoffStatus::Success;
+        assert_eq!(
+            BootPrivateHandoffPage::new(bad).unwrap_err(),
+            BootPrivateHandoffError::InvalidCombination
+        );
+
+        let mut commit = base(
+            HandoffOwner::SoS,
+            HandoffOperation::CommitMaterialized,
+            HandoffStatus::Request,
+        );
+        commit.receipt_digest = [0; 32];
+        commit.binding_digest = [0; 32];
+        assert_eq!(
+            BootPrivateHandoffPage::new(commit).unwrap_err(),
+            BootPrivateHandoffError::InvalidCombination
+        );
+
+        let mut error = base(
+            HandoffOwner::HiveBase,
+            HandoffOperation::CommitRolledBack,
+            HandoffStatus::Conflict,
+        );
+        error.receipt_digest = [0; 32];
+        error.failure_reason = 1;
+        assert!(BootPrivateHandoffPage::new(error).is_ok());
+        error.receipt_digest = digest(17);
+        assert_eq!(
+            BootPrivateHandoffPage::new(error).unwrap_err(),
+            BootPrivateHandoffError::InvalidCombination
+        );
+    }
+
+    #[test]
+    fn unknown_tags_and_every_reserved_region_are_rejected() {
+        let mut parts = base(
+            HandoffOwner::SoS,
+            HandoffOperation::BindGeneration,
+            HandoffStatus::Request,
+        );
+        parts.binding_digest = [0; 32];
+        parts.operation_digest = [0; 32];
+        parts.receipt_digest = [0; 32];
+        let good = BootPrivateHandoffPage::new(parts)
+            .unwrap()
+            .encode()
+            .unwrap();
+
+        let mut bad = good;
+        put_u16(&mut bad, 18, u16::MAX);
+        assert!(matches!(
+            BootPrivateHandoffPage::parse_canonical(&bad),
+            Err(BootPrivateHandoffError::UnknownOperation(_))
+        ));
+        let mut bad = good;
+        put_u16(&mut bad, 20, u16::MAX);
+        assert!(matches!(
+            BootPrivateHandoffPage::parse_canonical(&bad),
+            Err(BootPrivateHandoffError::UnknownStatus(_))
+        ));
+        for offset in [36usize, 40, 112, 216, 4095] {
+            let mut bad = good;
+            bad[offset] = 1;
+            assert_eq!(
+                BootPrivateHandoffPage::parse_canonical(&bad).unwrap_err(),
+                BootPrivateHandoffError::NonZeroReserved,
+                "reserved byte {offset} must be zero"
+            );
+        }
+    }
+
+    #[cfg(feature = "boot-handoff")]
+    #[test]
+    fn integrity_digest_is_checked_constant_time() {
+        let mut parts = base(
+            HandoffOwner::SoS,
+            HandoffOperation::BindGeneration,
+            HandoffStatus::Request,
+        );
+        parts.binding_digest = [0; 32];
+        parts.operation_digest = [0; 32];
+        parts.receipt_digest = [0; 32];
+        let page = BootPrivateHandoffPage::new(parts).unwrap();
+        let bytes = page.encode().unwrap();
+        assert!(BootPrivateHandoffPage::parse_digest_verified(&bytes).is_ok());
+        let mut bad = bytes;
+        bad[48] ^= 1;
+        assert_eq!(
+            BootPrivateHandoffPage::parse_digest_verified(&bad).unwrap_err(),
+            BootPrivateHandoffError::MessageDigestMismatch
+        );
+    }
+}

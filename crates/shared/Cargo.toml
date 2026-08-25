@@ -8,7 +8,8 @@ description = "ScriptOS cross-layer canonical wire contracts plus migration-only
 # HiveBase machine trust consumer 启用；普通 Native ABI consumer 不承担签名依赖。
 [features]
 default = []
-boot-auth = ["dep:blake3", "dep:constant_time_eq", "dep:ed25519-dalek"]
+boot-auth = ["boot-handoff", "dep:ed25519-dalek"]
+boot-handoff = ["dep:blake3", "dep:constant_time_eq"]
 
 [dependencies]
 blake3 = { version = "1.8", default-features = false, optional = true }
