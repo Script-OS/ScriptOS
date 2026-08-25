@@ -16,9 +16,11 @@ consumer 为 `crates/sos-kernel/src/boot_generation.rs`。两者都不是 slot �
 raw slot bytes
   -> HiveBase slot bounds + authenticity/rollback verification
   -> read-only boot source lease + BootBundleAuthenticityReceipt(exact digest/attempt/slot/trust)
-  -> SoS canonical structure/object/root-plan verification + bounded capacity preflight
-  -> resident root materialization receipt; release source lease/boot reader
-  -> PM-first local BootGeneration publication + inventory Bound/Frozen
+  -> SoS canonical structure/object/root-plan verification + local BootGenerationId mint
+  -> private inventory Bind(exact generation + source/policy/inventory provenance)
+  -> bounded capacity preflight + resident root materialization receipt
+  -> source release/boot reader closure + complete authority reconciliation + inventory Frozen
+  -> PM-first local BootGeneration publication
 ```
 
 - bundle 中不存在可自行声明 authority 的 `BootGenerationId`。header 的
@@ -47,8 +49,9 @@ raw slot bytes
   和 boot reader。中途失败先撤销未发布 materialization 并 scrub 私有页，不能以重新 hash
   当前磁盘内容补造回执。
 - HiveBase 只认证 exact slot/range/bytes 与 machine trust/rollback policy；SoS 才解释
-  `RootProcessSpec`、对象类型、DAG、ABI、布局与 initial grants。任一层失败都保持 inventory
-  未 `Bound`，普通 driver/lease 继续 fail closed。
+  `RootProcessSpec`、对象类型、DAG、ABI、布局与 initial grants。语义验证失败发生在 `Bound`
+  以前；绑定后的物化/closure/reconciliation失败则使同一 inventory 进入 `Failed(reason)`。
+  只有 exact `Frozen` receipt 才允许 PM handoff 或普通 driver/lease。
 
 ## 2. 基本编码
 

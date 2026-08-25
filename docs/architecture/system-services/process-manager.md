@@ -71,6 +71,9 @@ digest 后再做内层语义验证。磁盘内自报的 digest、sequence 或一
 StartAfter DAG 与全部对象验证完毕后才铸造本地 opaque `BootGenerationId`，并把它与 receipt
 的完整 digest 永久绑定；不得把 digest 截断值直接当 generation id。v1 内层 exact 编码见
 [`interfaces/storage-formats/boot-bundle-v1.md`](../../interfaces/storage-formats/boot-bundle-v1.md)。
+该本地 identity 随后经 boot-private handoff 把 D121 inventory 推进到 `Bound`；全部 root resident、
+source exact closure 与资源 authority 对账完成并取得同一 generation 的 `Frozen` receipt 后，才可
+进入下述 PM-first handoff。PM 没有铸造、替换、重绑或绕过 inventory generation 的权限。
 受保护 A/B slot、Ed25519 trust roster、写入/flush 顺序、选择与 QEMU M1 的 anti-rollback
 披露边界见
 [`interfaces/storage-formats/boot-slot-v1.md`](../../interfaces/storage-formats/boot-slot-v1.md)。

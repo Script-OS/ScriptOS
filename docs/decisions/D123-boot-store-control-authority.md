@@ -31,8 +31,8 @@ block size；其他 geometry 必须由后续明确升级 policy/adapter profile�
    永远排除全部 protected ranges。运行期 candidate install、last-good acceptance 或失败记录
    只能经窄化的 boot-control operation；若正式 driver 正持有设备，必须先完成 quiesce 与
    exact device-lease handback，再由同一 protected authority 执行，不能让 HiveBase 与 driver
-   同时驱动一个 queue。该操作复用既有 private HiveBase gateway，不新增 Native ABI
-   `HandleType`。
+   同时驱动一个 queue。该操作只走本决策定义的专用 boot-private handoff，不复用 device
+   gateway，也不新增 Native ABI `HandleType`。
 
 protected I/O 的最终 production owner 是一个 `PolicyBoundBootStoreIo`，它同时持有 exact admitted
 machine policy 与唯一 D124 bootstrap adapter。reader 和 writer 不是两个 queue owner，也不能把
@@ -130,6 +130,75 @@ anti-rollback。slot Ed25519 签名仍只证明 bundle 完整性；没有 platfo
   protected ranges 的 data-plane lease。罕见的 boot-control mutation 必须显式 quiesce并归还
   lease，完成后再重新授予，不能保留双 owner 或后台旁路。
 
+## Boot-private handoff 与 inventory 线性化
+
+HiveBase 与 SoS 之间的 boot source、generation binding 和 source closure 使用一个专用
+`BootPrivateHandoff`，不复用 D122/D126 的六寄存器 device gateway，也不新增 Native ABI
+`HandleType`、syscall、Endpoint 或普通 IPC interface。唯一传输由三部分组成：
+
+1. 一张 canonical 4096-byte `BootPrivateHandoffPage`。它与磁盘上双份持久
+   `BootControlPage` 完全分型，不承载 candidate/LastGood/InFlight 持久状态，也不复用其
+   encoder。handoff page 只映射到 SoS kernel 的 U=0 private
+   bootstrap window，VU、PM 和普通 service 均不可见；全部整数为 little-endian，header/version/
+   operation/status/page owner/request sequence 必须 exact，未使用 union 与 padding 全零。
+2. 一个临时只读 source aperture。HiveBase 把 exact sealed source 映射到预留的 kernel-only
+   bootstrap window；page tail 在映射前清零，只允许 `[0, bundle_bytes)` 进入 digest/decoder。
+   wire 只命名 opaque source-window identity、长度、digest 与 lease epoch，不携带 HPA、GPA、
+   host pointer或调用方选择的地址。实际 G-stage/VS placement 是 machine-generation 内部映射
+   事实，不是 authority token。
+3. 一个专用 VS-kernel→HiveBase private ecall doorbell。寄存器只选择 `Exchange`，全部语义从
+   control page 读取；它使用与 device gateway 不同的 extension。HiveBase 必须同时核对 VS trap
+   provenance、exact SYSTEM boot workspace、decision hart、control-page mapping identity 与当前
+   handoff phase。VU ecall、普通 SBI caller、另一个 workspace 或错页一律拒绝且零修改。
+
+control page 是单 in-flight、交替所有权的 mailbox：HiveBase 以 `SourcePresented` 发布 exact
+authenticity/source-lease/policy/resource/inventory facts；SoS acquire 后只能写下一条 canonical
+request并 release-fence 后敲门；HiveBase 把整页复制到 private stack、验证 canonical encoding 和
+domain-separated request digest 后才读语义字段，处理完成后写回同 sequence 的 response 并
+release-fence。SoS acquire 后必须复核 sequence、operation、request digest 与 response identity。
+任一 side 不得在对方拥有 page 时修改或观察半写字段；request/response mismatch 使 handoff
+fail closed，不能退回寄存器参数或第二 mailbox。
+
+v1 只有三种语义操作：
+
+```text
+SourcePresented(Discovered, exact authenticated lease)
+  -> BindGeneration(local BootGenerationId + source/policy/inventory provenance)
+  -> InventoryBoundReceipt
+  -> CommitMaterialized(root-set digest + resident receipt provenance)
+  -> BootBundleSourceReleaseReceipt + InventoryFrozenReceipt
+
+InventoryBoundReceipt
+  -> CommitRolledBack(actual cleanup/rollback digest)
+  -> BootBundleSourceRollbackReceipt + InventoryFailedReceipt
+```
+
+`BindGeneration` 只能在 SoS 已完成全部 bundle 语义验证并本地铸造 `BootGenerationId` 后发生；
+HiveBase 不从 `generation_sequence`、bundle digest 或自己的 boot attempt 构造该 ID。binding key
+至少覆盖 local generation、boot attempt、physical slot generation、source lease epoch、bundle
+digest、machine policy/resource digest 与 immutable inventory digest。成功只推进
+`Discovered -> Bound`，不关闭 source、不开放 driver，也不允许第二 generation 重绑。
+
+`CommitMaterialized` 只接受 SoS ledger 在 `SourceReleasePending` 恢复出的 exact resident request。
+HiveBase 必须在任何 mutation 前联合预检 source lease、`Bound` receipt、root-set digest、protected
+ranges、FrameLedger owner/accounting、resource classifications 与 operation-id floor；随后在同一
+不可拆分提交中关闭/scrub source、永久撤销 aperture和reader，推进 `Bound -> Frozen`，返回分型
+source release 与 inventory freeze 回执。PM handoff 和普通 driver lease 都必须消费同一
+`InventoryFrozenReceipt`；source closure 不能从另一入口发生，也不能在 closure 后补造 Frozen。
+
+`CommitRolledBack` 只接受 SoS 已完成本地 journal scrub/D90/reclaim 后产生的 actual rollback
+digest；成功关闭 source/aperture并使 inventory 进入 `Failed(reason)`，绝不产生 Frozen。三种操作
+均由 HiveBase authority 持久保存 semantic key 与最终 response：exact retry 返回逐字相同结果，
+相同 operation sequence但不同 digest、相同 generation但不同 source/root/rollback identity以及
+success/rollback交叉重放全部拒绝。control-page sequence只防 mailbox ABA，不替代 authority 的
+exact-idempotent tombstone。
+
+`BootSourceLeaseAuthority` 只由这个 handoff owner 持有。production 删除可由任意调用者实现的
+`BootSourceReclaimer`/泛型 callback 注入；gateway 从 canonical SoS request 派生 typed closure
+plan，HiveBase 对自己持有的 source backing/device owner执行 preflight 与不可失败 commit。测试
+fixture 可以驱动私有 owner，但不能实现另一种 production reclaimer、直接构造回执或暴露 raw
+release方法。
+
 ## 实施顺序
 
 1. 固定 authority-free control page decoder/encoder 与 host corruption/power-cut tests；
@@ -150,7 +219,9 @@ anti-rollback。slot Ed25519 签名仍只证明 bundle 完整性；没有 platfo
    从类型上永久删除mutable source view；source closure在调用SoS前联合预检backing owner与device
    `Quiesced(source-open)`，exact-idempotent回执成功后才以不可失败本地提交释放scrubbed backing并
    推进`Quiesced(source-closed)`；
-5. 接 SoS source-release/rollback private gateway与 inventory `Discovered -> Bound -> Frozen`；
+5. 实现唯一 `BootPrivateHandoffPage`/source aperture/doorbell，接 SoS generation bind、
+   source-release/rollback 与 inventory `Discovered -> Bound -> Frozen | Failed`，同时删除泛型
+   source reclaimer 注入；
 6. C3 test BootGeneration 从 raw slot 启动，随后删除 QEMU loader/root bytes 权威。
 
 任一较早机制测试都不能冒充第 6 步的 production boot 证据。

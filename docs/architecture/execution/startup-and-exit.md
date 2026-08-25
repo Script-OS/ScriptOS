@@ -493,11 +493,12 @@ layout registry 或 resident accounting，也不是第二个内存权威。真�
 
 ```text
 SemanticVerified
-  -> BlueprintDerived
+  -> BlueprintDerived         # SoS 已铸造 local BootGenerationId；尚未物化
+  -> InventoryBound           # HiveBase exact Discovered -> Bound receipt 已入账
   -> CapacityReserved          # generation/root/process/thread/AS/permit/page/object/handle 全量
   -> RootReceiptsComplete      # 逐 root 回执齐全；联合 resident 回执尚未提交
   -> SourceReleasePending      # 联合回执已持久化，source borrow 已消费；等待 HiveBase 撤租约
-  -> RootsMaterialized         # HiveBase exact release ack 已提交；仍不可调度/不可被 VU 观察
+  -> RootsMaterialized         # HiveBase exact release ack + inventory Frozen 已提交；仍不可调度/不可被 VU 观察
   -> PmHandoffSealed           # 仅在全部 PM StartCommit preflight 成功后进入；内部不可观察
   -> Active(PM Started)        # PM table/endpoint/facet/ledger 完成后，首 Thread 最后 Ready
   -> Unhealthy(PM StartFailed) # 任一 PM preflight 失败：从 RootsMaterialized 直接进入，不伪造 handoff
@@ -536,6 +537,15 @@ authority reclaim 后产生绑定 actual cleanup counts 的 `BootGenerationRollb
 再以 `(BootGenerationId, source_lease_epoch, bundle_digest, rollback_digest)` 持久幂等消费
 source，返回独立 `BootBundleSourceRollbackReceipt`。两份回执全等核对后 ledger 才能原子
 清空。不得拿 `root_set_digest` 冒充 rollback digest，也不能在 HiveBase 回执失败时先清 ledger。
+
+成功 release 与 inventory freeze 是同一 boot-private gateway 事务的联合提交，不存在“source 已
+关闭但 inventory 仍可由另一路径补 Frozen”的兼容中间入口。HiveBase 在任何 mutation 前同时预检
+source closure、同一 local `BootGenerationId` 的 `Bound` binding、machine policy/resource digest、
+protected ranges、FrameLedger accounting、resource classifications 与 operation-id floor；随后先
+执行不可失败的本地 source close，再提交 `Bound -> Frozen` 并返回 source release receipt 与
+inventory-freeze receipt。SoS 只有两份回执与 resident receipt/binding 全等时才进入
+`RootsMaterialized`。PM handoff 的 all-authority preflight 必须再次核对同一 generation 的 Frozen
+receipt；PM 不是可绕过 inventory 的启动特例，未 Frozen 时零修改失败。
 
 root lifecycle 容量是所有 mapping/resident reservation 的前置 barrier。materializer 必须先按
 canonical root index 接管每个 exact Building AddressSpace，再在同一个 lifecycle authority 中

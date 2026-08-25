@@ -1054,7 +1054,8 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   move-only `BootSourceReservation`与exact `BootstrapQuiescedReceipt`，核对bundle length后把source
   `Prepared -> Sealed`，mutable view永久消失，source lease实际持有extent owner。materialized与
   rollback closure均先联合预检FrameLedger exact boot extent和physical
-  `Quiesced(source-open)`，之后才调用SoS exact-idempotent reclaimer；成功后的scrub/release和
+  `Quiesced(source-open)`，之后只由boot-private handoff owner消费SoS exact resident/rollback
+  request；成功后的scrub/release和
   `Quiesced(source-closed)`提交不可失败，失败前不释放任一authority。通用driver lease只接受
   `Unleased | BootstrapSourceClosed`，因此source-open不能抢先handoff，source-closed后无需兼容旁路。
   Prepared source意外Drop可scrub/release；Sealed/Leased source意外Drop只quarantine，不能把对象销毁
@@ -1096,6 +1097,19 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   production transaction fixture与HiveBase RISC-V/no_std检查通过；借现有test-only std支架验证的
   RISC-V test-module compile也通过。剩余BOOT-1
   阻塞仅为private gateway/真实启动编排和inventory `Bound/Frozen`，未闭合前不宣称raw NORMAL boot。
+- **Decision（2026-08-25，boot-private handoff/inventory linearization）**：bundle 不含
+  `BootGenerationId`；SoS 在完整语义验证后本地铸造 opaque generation，随后经专用
+  `BootPrivateHandoff` 提交 exact source/policy/inventory binding，使唯一 D121 inventory
+  `Discovered -> Bound`。handoff 不复用六寄存器 device gateway：使用与磁盘双页control state分型的
+  canonical 4096-byte kernel-only `BootPrivateHandoffPage`、临时只读 VU-invisible source aperture
+  与独立 VS private ecall doorbell；
+  wire不携带HPA/GPA/host pointer，也不新增Native HandleType。ledger顺序增加
+  `BlueprintDerived -> InventoryBound -> CapacityReserved`。全部root resident后，source release与
+  resource/accounting reconciliation在HiveBase同一事务提交，联合产生source release和
+  `InventoryFrozenReceipt`；SoS同时核对后才进入`RootsMaterialized`，PM handoff再次硬门同一Frozen
+  receipt。rollback只产生source rollback + InventoryFailed，不得Frozen。`BootSourceLeaseAuthority`
+  由该gateway owner独占，production删除泛型`BootSourceReclaimer`/callback注入和任何raw release
+  入口；不保留旧gateway分支、alias或双轨兼容。
 - **Progress（2026-08-24，root-plan pre-schema audit）**：持久 root 子格式落盘前发现并
   收口两个实现阻塞：BootServiceSet root 的执行主体必须是 typed
   `BootRoot(local BootGenerationId, RootRoleId)`，不能借保留 UserId；PM/MM 的初始 seal
@@ -1393,8 +1407,9 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   `CapacityReserved -> RootReceiptsComplete -> SourceReleasePending -> RootsMaterialized`：
   联合 resident receipt 持久化并消费 Rust source borrow 后只进入 pending；HiveBase 必须按 exact
   `(generation, source epoch, bundle digest, root-set digest)` 持久幂等撤销 lease，SoS 收到同时
-  绑定 boot attempt/physical slot generation 的 release receipt 后才允许进入
-  `RootsMaterialized` 和 PM handoff。ledger 可在 pending 状态恢复同一联合回执；错误 ack 零修改，
+  绑定 boot attempt/physical slot generation 的 release receipt以及同一generation的
+  `InventoryFrozenReceipt` 后才允许进入 `RootsMaterialized`；PM handoff还要再次重查该Frozen事实。
+  ledger 可在 pending 状态恢复同一联合回执；错误 ack 零修改，
   exact ack 重放幂等。下一切片的真实 materializer bridge 必须逐页核对 actual live facts、拒绝
   零 InitialHandleTable snapshot，并产生这些回执；手工 fixture 仍不能冒充生产闭环。
 - **Progress（2026-08-25，actual resident receipt/source closure bridge）**：唯一

@@ -21,18 +21,32 @@ QEMU allocation 与导出 DTB 的一致性由外部 harness 验证；不一致�
 ```text
 Building(machine boot attempt)
   -- one DTB parse + topology validation --> Discovered(immutable hardware facts)
-  -- boot-only block read + boot bundle verification --> Bound(exact BootGenerationId)
-  -- authority admission/accounting reconciliation --> Frozen
+  -- authenticated source + SoS semantic verification/local generation mint
+  -- private exact generation binding --> Bound(exact local BootGenerationId)
+  -- resident roots + source closure + authority/accounting reconciliation --> Frozen
   -- any failure --> Failed(reason)
 ```
 
-`BootGenerationId` 位于受保护 raw boot bundle 中，而读取该 bundle 先要发现 block
-resource，因此不得让“取得 BootGenerationId”成为解析 DTB 的前置条件。`Bound` 只把已经
-不可变的硬件事实、资源 identity 和 operation-id floor 绑定到 exact generation，不重新
-解析 DTB、不改变资源集合。boot-only reader 只能消费 `Discovered` 中已验证的 exact block
-resource；普通 driver/服务启动、workspace resource lease 和对 VU 发布 handle 必须等待
-`Frozen`。这是一份清单的单向状态，不是 bootstrap inventory 与 production inventory
-两份数据库。
+受保护 raw boot bundle 只携带已认证的 `generation_sequence`、bundle digest 与 root/object
+语义输入，**不包含** `BootGenerationId`。HiveBase 只认证 machine trust、slot、attempt、source
+lease 与 exact bytes；SoS 在完整 canonical/对象/root-plan/ABI/DAG 语义验证通过后，由本地
+generation authority 铸造 opaque `BootGenerationId`。磁盘整数、sequence、digest 截断值和
+HiveBase 自选计数都不能成为该 identity。
+
+`Bound` 只能消费 boot-private handoff 上的一次 exact generation-binding request。该请求必须
+联合绑定本地 `BootGenerationId`、boot attempt、physical slot generation、source lease epoch、
+bundle digest、machine policy/resource digest 与当前 immutable inventory digest；HiveBase
+逐项重查后才把已发现的硬件事实、资源 identity 和 operation-id floor 绑定到该 generation。
+绑定不重新解析 DTB、不改变资源集合，也不授权普通 driver。任一字段错配使本次 inventory
+进入 `Failed(reason)`，不得以同值普通 IPC/Rust struct 或另一 source 重试拼接。
+
+`Frozen` 是该 machine boot attempt 的资源发布线性化点，只能在以下事实全部成立后提交：同一
+generation 的全部 root 已形成联合 resident materialization receipt；HiveBase 已 exact-idempotent
+关闭并回收同一 source lease/boot reader；`BootMachinePolicy`、唯一 block resource与动态 geometry、
+protected range 排除、FrameLedger queue/source accounting、resource classifications、operation-id
+floor 和所有 authority admission 均已对账。`Frozen` 之前普通 driver/服务启动、workspace resource
+lease、对 VU 发布 handle以及 PM handoff一律 fail closed；PM 不是 bootstrap 例外。这是一份清单的
+单向状态，不是 bootstrap inventory 与 production inventory 两份数据库。
 
 “使用 DTB 定义的所有资源”固定为下面的不变量：
 

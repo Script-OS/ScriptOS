@@ -38,7 +38,9 @@ adapter 只协商 `VERSION_1 | BLK_SIZE | FLUSH`。设备可以提供其它未�
 不选择它们；M1 不协商 `MQ`、packed ring、indirect descriptor 或 event index。feature negotiation
 必须遵守 reset → ACKNOWLEDGE → DRIVER → write exact driver features → FEATURES_OK并回读确认 →
 配置 queue → DRIVER_OK。任一步失败都 reset device并关闭本次 bootstrap ownership，不产生
-`BootBlockResourceFact`、attempt receipt 或 source lease。
+可绑定到 `Bound` 的动态 `BootBlockResourceFact`、attempt receipt 或 source lease。D121 已从
+DTB 发布的 `Discovered` hardware facts 保留为失败诊断事实，并随 inventory 进入
+`Failed(reason)`；它们不得被解释成可用 production resource。
 
 缺少 `FLUSH` 不是性能降级。D123 的 inactive control-page full write 只有在同一 queue 的
 `VIRTIO_BLK_T_FLUSH` 成功完成后才形成 durable commit；没有该 feature，NORMAL boot 必须在
@@ -245,4 +247,6 @@ C7 前保持冻结，不为新路径改造成桥接实现；它的 legacy 判定
 queue ceiling < 8、config generation 不稳定、非法/不整除 block geometry、capacity/LBA overflow、
 FEATURES_OK 被设备清除、queue address/ready 失败、used/status mismatch、FLUSH unsupported/IOERR、
 reset/quiesce 超时和 source seal 前 DMA 未关闭。每项失败都不得留下 published resource fact、
-InFlight durable state、source lease或可授予正式 driver 的半初始化 queue。
+InFlight durable state、source lease或可授予正式 driver 的半初始化 queue。这里的 published
+resource fact 指可推进 `Bound/Frozen` 的动态 device binding；不可抹除已经由 D121 DTB parse
+成立的 immutable `Discovered` 诊断事实。

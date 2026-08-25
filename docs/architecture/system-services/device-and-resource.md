@@ -51,9 +51,11 @@ UART 或 RNG 的业务 descriptor；这些属于各 driver/resource service。
 ### 2.1 DTB resource inventory 与设备自描述
 
 HiveBase 在 machine boot attempt 中只解析一次 DTB，形成与 RAM/hart 共用的平台资源
-清单；boot-only block reader 可消费 `Discovered` resource 读取 raw boot bundle，随后清单
-绑定 exact `BootGenerationId` 并在 authority 对账后 `Frozen`。硬件事实从发现起不可变，
-绑定不重解析 DTB；普通 driver、lease 和对 VU 发布 handle 只能消费 Frozen inventory。
+清单；boot-only block reader 可消费 `Discovered` resource 读取 raw boot bundle。bundle 不含
+`BootGenerationId`：SoS 完成语义验证并铸造本地 opaque generation 后，才经 boot-private
+handoff 把 exact generation/source/policy provenance 绑定为 `Bound`；全部 root resident、source
+exact closure 与 authority/accounting 对账完成后才进入 `Frozen`。硬件事实从发现起不可变，
+绑定不重解析 DTB；普通 driver、lease、PM handoff 和对 VU 发布 handle 只能消费 Frozen inventory。
 完整平台契约见 [`platforms/qemu/index.md`](../../platforms/qemu/index.md)。
 设备 authority 不再扫描固定 virtio aperture 或把扫描顺序当 PhysicalDeviceId。每个
 enabled 节点先完成 bus address translation，再以 exact DTB node、compatible、MMIO
@@ -80,8 +82,9 @@ D123 在这份清单之上增加的是 machine policy selection，不是第二�
 内嵌的 `BootMachinePolicy` 以 canonical resource digest 唯一匹配一个已发现 block resource，
 再对账设备报告的 logical block size/capacity 与 exact protected ranges。零匹配、多匹配、
 capacity/range mismatch 都使 boot attempt 失败；不得退回“第一个 block device”。boot reader
-在 `Discovered` 阶段拥有该设备的排他 bootstrap lease，停止 queue/DMA并关闭 source 后才可
-完成 generation bind/freeze并向正式 driver授予 lease。
+在 `Discovered` 阶段拥有该设备的排他 bootstrap lease；SoS 的本地 generation bind 只推进到
+`Bound`。停止 queue/DMA、关闭 exact source、完成全部资源分类/账本对账并提交 `Frozen` 后，才可
+PM handoff或向正式 driver授予 lease。
 
 D124 进一步固定 production bootstrap transport 只接受 VirtIO MMIO `Version == 2`：必须提供
 `VERSION_1 | BLK_SIZE | FLUSH`、不得是 RO，使用 queue 0 的 8-entry split ring，不协商 MQ、
