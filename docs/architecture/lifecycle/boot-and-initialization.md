@@ -74,7 +74,10 @@ raw-image tooling只布置 protected control/slot bytes；它不包含 workspace
    Armed handoff的`Failed`持有态、ledger `RootReadyFailed`与全部未启动permit Terminal联合提交，并令
    materializer进入唯一cleanup-owner状态；已Ready PM只保留受控清理/新代/重启能力，不能继续旧代
    DAG。首次Ready前PM也是唯一boot coordinator，MM的普通child-launch closure必须为空；该事务只完成
-   逻辑D90，live attachment与resident清理由后续typed cleanup闭合。M1不做同一BootGeneration内MM替换。正式 current-execution trap/adapter 随 C3 接线，但不得增加新的
+   逻辑D90。后续第一子阶段用完整IPC authority清退exact MM provider surface并消费typed receipt，
+   从`MmReadyFailurePending`推进到`MmReadyFailureIpcReclaimed`；它不得顺手关闭初始表或回收
+   AddressSpace/resident backing。live attachment与resident资源由后续typed cleanup继续闭合。M1不做
+   同一BootGeneration内MM替换。正式 current-execution trap/adapter 随 C3 接线，但不得增加新的
    ABI `HandleType`；33–63 继续作为 boot/system 保留区；
 5. PM 在 MM Ready 后继续按 DAG 启动其余 bootstrap roots；block 服务建立唯一受控的数据面，挂载并验证 persistent raw store；
 6. SYSTEM Package Store 恢复对象索引、引用账本与 sealed cache；Identity/Credential Service 恢复各自 SYSTEM-reserved store并发布 ready epoch；Entropy Service 恢复时不得重放旧 DRBG state，只有 approved source 通过 health policy 后才发布 CryptoReady；

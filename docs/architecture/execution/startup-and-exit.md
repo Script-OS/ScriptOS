@@ -1292,6 +1292,17 @@ owner，普通 bootstrap roots 也尚未获准继续启动。M1 固定以下语�
   `MmReadyFailurePending` 并继续独占 registry/rollback journal；`Failed` handoff 对普通验证/import
   立即 stale，但在 MM D90 关闭 exact 初始表观察前占住 slot generation；未启动 root 的 permit 全部 Terminal，
   PM 不得继续旧代 DAG；
+- 物理清理从独立、可重试的 IPC 子阶段开始。Boot StartCommit 必须按同一 gate 中实际提交的
+  `EndpointProvider` 数固定 lifecycle 的 `requires_ipc`，不能把 client Endpoint 误算为 provider，
+  也不能等 freeze 后补写。materializer 只在全等核对 Failed handoff、ledger/lifecycle
+  TerminationFact 与 ExitOperation 后调用完整 `IpcAuthority::provider_died`；它先把 Process推进
+  Reclaiming，再消费 authority-minted receipt（若 snapshot 确有该 obligation），并进入
+  `MmReadyFailureIpcReclaimed`。任一预检失败保留原 journal；IPC authority 已提交而后续记录失败时，
+  exact retry重新证明零 live provider surface并取得同一 receipt identity；
+- `MmReadyFailureIpcReclaimed` 只表示 Endpoint/Invocation/Reply/WaitCore 和 request attachment 的
+  provider-death gate 已闭合。它不表示 initial HandleTable、AddressSpace/PTE/ASID、resident backing、
+  Failed handoff或 Process finalization 已完成；这些必须继续使用各自 typed receipt 按单调子阶段推进，
+  不能把一次 provider-death 调用扩大成不可恢复的巨型清理临界区；
 - 不在 MM 的失败 syscall 临界区连带杀死已 Ready PM。PM 保留其 wired resident 执行面，只能调用受控
   generation cleanup/new-generation/reboot 操作；它不能把失败 handoff交给另一个进程、重新消费旧
   StartPermit或把旧 generation恢复为Active；

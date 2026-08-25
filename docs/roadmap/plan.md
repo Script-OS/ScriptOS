@@ -1533,8 +1533,15 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   child-launch closure及所有未启动permit terminal readiness先全部预检；随后不可失败地freeze MM、提交
   handoff `Failed`、ledger `RootReadyFailed/Unhealthy`并进入`MmReadyFailurePending`。PM保持Live，未启动
   root的lifecycle表保持Prepared以保存物理回滚依据，但其permit对PM已Terminal。exact retry闭合，
-  registry import与MM Ready保持未提交。下一步仍需联合IpcCore provider-death、live attachment、
-  AddressSpace/resident/backing scrub；在该物理cleanup完成前production ReadyFailed router继续fail closed。
+  registry import与MM Ready保持未提交。
+- **Progress（2026-08-27，SYSTEM MM ReadyFailed IPC cleanup）**：Boot StartCommit现从同一gate内
+  exact `EndpointProvider` publication集合固定`requires_ipc`；client Endpoint不触发provider obligation，
+  动态provider publication仍必须在其发布事务内登记。materializer专用恢复入口全等核对Failed handoff、
+  ledger/lifecycle TerminationFact与ExitOperation，推进D90 Reclaiming后调用完整IpcCore provider-death，
+  并在需要时消费opaque receipt，单调进入`MmReadyFailureIpcReclaimed`。exact retry重新证明后置条件，
+  计数可为零而receipt identity不漂移；WakeBatch必须由调用者交scheduler。下一步仍需initial HandleTable、
+  AddressSpace/PTE/ASID、resident/backing scrub与Failed handoff释放；在全部物理cleanup完成前production
+  ReadyFailed router继续fail closed。
 - **Progress（2026-08-27，post-materializer launch identity correction）**：root resident receipt
   新增显式 LaunchOperationId，并与原有 exact LaunchAuthority 一起进入 root-set digest；ledger
   root-start plan携带二者，lifecycle要求当前 permit slot authority/operation全等，StartFact launch

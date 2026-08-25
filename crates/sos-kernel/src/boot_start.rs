@@ -1036,27 +1036,28 @@ pub(crate) fn start_post_mm_root<
     }
 
     let mut committed_wakes = None;
-    let fact = lifecycle.commit_boot_start_with(lifecycle_plan, |fact| {
-        for plan in endpoint_plans[..publication_record_count]
-            .iter_mut()
-            .map(Option::take)
-            .flatten()
-        {
-            endpoints.commit_boot_publication(publication_permits, plan);
-        }
-        for plan in facet_plans[..machine_object_count]
-            .iter_mut()
-            .map(Option::take)
-            .flatten()
-        {
-            machine_facets.commit_activate(plan, fact);
-        }
-        committed_wakes = Some(ledger.commit_root_started_with_wait(
-            ledger_plan,
-            fact,
-            endpoints.wait_core_mut(),
-        ));
-    });
+    let fact =
+        lifecycle.commit_boot_start_with(lifecycle_plan, publication_record_count != 0, |fact| {
+            for plan in endpoint_plans[..publication_record_count]
+                .iter_mut()
+                .map(Option::take)
+                .flatten()
+            {
+                endpoints.commit_boot_publication(publication_permits, plan);
+            }
+            for plan in facet_plans[..machine_object_count]
+                .iter_mut()
+                .map(Option::take)
+                .flatten()
+            {
+                machine_facets.commit_activate(plan, fact);
+            }
+            committed_wakes = Some(ledger.commit_root_started_with_wait(
+                ledger_plan,
+                fact,
+                endpoints.wait_core_mut(),
+            ));
+        });
     Ok(BootGenerationWaitCommit::new(
         fact,
         committed_wakes.expect("boot root ledger commit must run before Process publication"),

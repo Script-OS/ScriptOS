@@ -282,6 +282,7 @@ pub struct TakeResultCommit {
     pub attachments: [RawHandle; MAX_HANDLE_ATTACHMENTS as usize],
 }
 
+#[must_use = "provider-death wakes and reclaim evidence must be consumed"]
 #[derive(Debug, PartialEq, Eq)]
 pub struct IpcProviderDeath<const THREADS: usize> {
     pub invalidated_endpoints: usize,

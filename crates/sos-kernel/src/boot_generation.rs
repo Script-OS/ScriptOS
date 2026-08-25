@@ -1547,6 +1547,8 @@ mod tests {
             BootResidentBackingReceipt, BootResidentContentPolicy, ResidentCapabilityKey,
             ResidentContentReceipt, ResidentPageAuthority, ScrubbedResidentReceipt,
         },
+        invocation::InvocationArena,
+        ipc_core::IpcAuthority,
         lifecycle::{
             AddressSpaceId, AddressSpacePhase, BootGenerationId, BoundExecutionContext,
             ExitOperationId, InitialGrantDigest, LaunchOperationId, LifecycleEpoch,
@@ -1555,6 +1557,7 @@ mod tests {
             TerminationFact, WorkspaceId,
         },
         objects::ObjectAuthority,
+        reply::ReplyArena,
         wait::{ThreadKey, WaitCommit, WaitCore, WaitSpec, WaitStart},
     };
     use security::Deadline;
@@ -3944,6 +3947,7 @@ mod tests {
             )
             .unwrap();
         let pm_process = materializer.initial_handle_object(0, 0).unwrap();
+        let pm_endpoint = materializer.initial_handle_object(0, 3).unwrap();
         let service_permit = materializer.initial_handle_object(0, 2).unwrap();
         let mm_process = materializer.initial_handle_object(1, 0).unwrap();
         let handoff_object = materializer.initial_handle_object(1, 2).unwrap();
@@ -4222,6 +4226,68 @@ mod tests {
             Err(BootMaterializerError::WrongPhase)
         );
         assert_eq!(import_gateway.prepare_calls, 0);
+
+        drop(endpoint_authority);
+        let mut invocations = InvocationArena::<1>::new();
+        let mut replies = ReplyArena::<1>::new();
+        let mut external_objects = ObjectAuthority::<0, 0>::new();
+        let mut ipc = IpcAuthority::new(
+            &mut endpoint_arena,
+            &mut invocations,
+            &mut replies,
+            &mut endpoint_waits,
+        );
+        assert_eq!(
+            materializer.reclaim_mm_ready_failure_ipc(
+                &ledger,
+                &mut lifecycle,
+                &mut ipc,
+                &handoff,
+                &mut external_objects,
+                mm_process,
+                ExitOperationId::new(0xB4).unwrap(),
+                Deadline::new(1_004, 9),
+            ),
+            Err(BootMaterializerError::WrongTransaction)
+        );
+        let ipc_cleanup = materializer
+            .reclaim_mm_ready_failure_ipc(
+                &ledger,
+                &mut lifecycle,
+                &mut ipc,
+                &handoff,
+                &mut external_objects,
+                mm_process,
+                ExitOperationId::new(0xB2).unwrap(),
+                Deadline::new(1_004, 9),
+            )
+            .unwrap();
+        assert_eq!(ipc_cleanup.receipt().provider(), mm_process);
+        assert_eq!(ipc_cleanup.invalidated_endpoints, 0);
+        assert_eq!(ipc_cleanup.drained_invocations, 0);
+        assert!(ipc_cleanup.wakes.as_slice().is_empty());
+        assert_eq!(
+            lifecycle.process_lifecycle(mm_process),
+            Ok(ProcessLifecycle::Reclaiming)
+        );
+        assert!(materializer.mm_ready_failure_cleanup_pending());
+        assert!(ObjectAccess::current_revocation(&ipc, pm_endpoint).is_ok());
+
+        let repeated_cleanup = materializer
+            .reclaim_mm_ready_failure_ipc(
+                &ledger,
+                &mut lifecycle,
+                &mut ipc,
+                &handoff,
+                &mut external_objects,
+                mm_process,
+                ExitOperationId::new(0xB2).unwrap(),
+                Deadline::new(1_005, 9),
+            )
+            .unwrap();
+        assert_eq!(repeated_cleanup.receipt().provider(), mm_process);
+        assert_eq!(repeated_cleanup.invalidated_endpoints, 0);
+        assert_eq!(repeated_cleanup.drained_invocations, 0);
     }
 
     #[test]
@@ -5170,6 +5236,10 @@ mod tests {
         assert_eq!(
             lifecycle.process_lifecycle(pm_process),
             Ok(ProcessLifecycle::ExitPending)
+        );
+        assert_eq!(
+            lifecycle.reclaim_requires_ipc(pm_process, ExitOperationId::new(0xA6).unwrap()),
+            Ok(true)
         );
         for child in [mm_process, service_process] {
             assert_eq!(

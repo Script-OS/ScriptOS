@@ -584,3 +584,29 @@ lifecycle 新入口只接受该 opaque receipt，并重查 exact Process、ExitO
 ReadyFailed cleanup、普通进程退出和 provider fault 最终共用同一条真实 IPC death 证明，而不会为
 BootRoot 再造 Endpoint-only shortcut。下一切片把这个 receipt 接入 materializer pending cleanup；在
 完整 AS/resident/backing teardown 前仍不 finalize Process，也不接 production ReadyFailed router。
+
+## 32. Boot provider obligation 在 StartCommit 固定；MM ReadyFailed 物理恢复先单独闭合 IPC
+
+直接定稿：Boot root 的初始 provider 责任必须与 endpoint publication 属于同一个 StartCommit
+组合门。lifecycle接收的不是“表里含Endpoint”这种近似条件，而是已经全量预检、即将在辅助提交中
+发布的`EndpointProvider`计划是否非空；client Endpoint不产生provider责任。该事实在Process Live后、
+首Thread Ready前写入同一个process slot。StartCommit之后若再动态发布provider，发布路径仍必须调用
+`require_ipc_reclaim`，不能依赖boot materializer的旧journal替它补账。
+
+SYSTEM MM首次ReadyFailed后的物理恢复采用单调子阶段，不制造一个横跨所有authority的巨型mutation：
+
+1. `MmReadyFailurePending`下重查Failed handoff携带的StartFact/registry、ledger和lifecycle中全等的
+   `ProcessSelf + InitializationFailed` TerminationFact与exact ExitOperation；漂移时零新IPC mutation。
+2. lifecycle推进`ExitPending -> Reclaiming`，随后唯一合法入口是完整
+   `IpcAuthority::provider_died(exact MM Process)`。它关闭所有provider Endpoint、terminalize Pending
+   Invocation、释放request scope和queue refs，并返回必须消费的WakeBatch与opaque receipt。
+3. freeze snapshot若记录`requires_ipc`，materializer必须把receipt交回lifecycle；若MM从未提供IPC，
+   同一authority仍验证“零provider surface”后推进，但不得伪造一个待满足的obligation。完成后只进入
+   `MmReadyFailureIpcReclaimed`。
+4. 该中间态仍由materializer独占完整registry/rollback journal。initial HandleTable、AddressSpace/
+   PTE/ASID、resident backing、Failed handoff和Process finalization均未完成；下一子阶段分别取得各自
+   typed receipt。若IPC authority已经提交而后续步骤失败，保留journal与Reclaiming状态；exact retry
+   允许工作量计数为零，但必须重新证明后置条件并返回相同provider identity。
+
+本切片不接production ReadyFailed router。直到全部D90、scrub/recycle、handoff release和materializer
+Retired闭合，router仍fail closed。

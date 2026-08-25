@@ -6174,6 +6174,7 @@ impl<
     pub(crate) fn commit_boot_start_with(
         &mut self,
         plan: PreparedBootStartCommit,
+        provides_ipc: bool,
         commit_auxiliary: impl FnOnce(StartFact),
     ) -> StartFact {
         let PreparedBootStartCommit {
@@ -6341,6 +6342,16 @@ impl<
             address_space_satp,
         };
         ProcessPublicationAccess::commit_process_live(self, process_publication);
+        if provides_ipc {
+            match &mut self.processes[process_slot] {
+                ProcessSlot::Live {
+                    generation,
+                    ipc_reclaim_required,
+                    ..
+                } if *generation == process.generation => *ipc_reclaim_required = true,
+                _ => unreachable!("boot StartCommit just published the exact Process"),
+            }
+        }
         self.publication.commit_process_live(process_publication);
         ProcessPublicationAccess::commit_thread_ready(self, thread_publication);
         self.publication.commit_thread_ready(thread_publication);
@@ -7634,6 +7645,35 @@ impl<
             ProcessSlot::Live { .. } => Err(KernelStatus::OperationDenied),
             ProcessSlot::Draft { .. }
             | ProcessSlot::BootReserved { .. }
+            | ProcessSlot::Prepared { .. }
+            | ProcessSlot::StartFailed { .. } => Err(KernelStatus::StalePermit),
+            ProcessSlot::Vacant { .. } | ProcessSlot::Retired => unreachable!(),
+        }
+    }
+
+    /// Frozen D90 obligation fixed by the exact Process publication history. Boot StartCommit
+    /// records initial provider publication in the same composite; later provider publication
+    /// must first call `require_ipc_reclaim`. Recovery code may use this observation only to
+    /// decide whether an authority-minted IPC receipt must be consumed, never to sign one itself.
+    pub fn reclaim_requires_ipc(
+        &self,
+        process: ObjectRef,
+        exit: ExitOperationId,
+    ) -> Result<bool, KernelStatus> {
+        let slot = self.locate_process(process)?;
+        match self.processes[slot] {
+            ProcessSlot::ExitPending { exit: record, .. }
+            | ProcessSlot::Reclaiming { exit: record, .. }
+                if record.operation == exit =>
+            {
+                Ok(record.requires_ipc)
+            }
+            ProcessSlot::ExitPending { .. } | ProcessSlot::Reclaiming { .. } => {
+                Err(KernelStatus::AlreadyCompleted)
+            }
+            ProcessSlot::Live { .. } => Err(KernelStatus::OperationDenied),
+            ProcessSlot::BootReserved { .. }
+            | ProcessSlot::Draft { .. }
             | ProcessSlot::Prepared { .. }
             | ProcessSlot::StartFailed { .. } => Err(KernelStatus::StalePermit),
             ProcessSlot::Vacant { .. } | ProcessSlot::Retired => unreachable!(),

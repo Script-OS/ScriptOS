@@ -459,6 +459,20 @@ Endpoint，这会永久丢失 queue reference。所有 fallible check 必须在�
 `record_ipc_reclaim_receipt` 还要重查 exact Process/ExitOperation 与 `requires_ipc`，普通
 `record_reclaim_receipt` 只处理 HandleTable/AddressSpace，不能表达 IPC 完成。
 
+`requires_ipc` 不是“初始表里出现过 Endpoint handle”的近似值。client handle 不承担 provider
+清退责任；Boot StartCommit 必须从同一组合门内已经认证且即将提交的 `EndpointProvider` publication
+集合导出该事实，在 Process Live 后、首 Thread Ready 前把它写入 lifecycle。后续动态 provider
+publication 仍须在发布事务中调用 `require_ipc_reclaim`，先 freeze 的竞态必须失败关闭。这样 D90
+只在进程实际拥有过 provider surface 时要求消费 opaque receipt，同时不会漏掉 boot 初始 provider。
+
+SYSTEM MM 首次 Ready 失败的第一段物理恢复已经复用完整 `IpcAuthority::provider_died`，而不是
+Endpoint-only boot shortcut。materializer 在核对 Failed handoff、ledger 与 lifecycle 的 exact
+TerminationFact 后先进入 Reclaiming，再关闭 provider surface；若 freeze snapshot 要求 IPC 回收，
+必须把返回 receipt 交回 lifecycle，之后才从 `MmReadyFailurePending` 单调推进到
+`MmReadyFailureIpcReclaimed`。无 provider 的 MM 也执行同一全局 post-condition 检查，但不向
+lifecycle 填写一个不存在的 obligation。返回的 WakeBatch 是必须交给 scheduler 的提交结果；该阶段
+不关闭 HandleTable、不回收 AddressSpace/驻留页，也不释放 Failed handoff。
+
 当前 composite Start/Send/Receive/Reply/TakeResult 已贯通 canonical descriptor 与
 request/result attachment 事务；额外 scalar words 与 attachment count 固化进
 kernel-owned immutable Invocation record，Receive/TakeResult 都返回 fixed bounded handle
@@ -486,7 +500,8 @@ Endpoint/Invocation handle，并支持同一 wait 上的多个 Invocation source
 wait 的 Cancel/timeout 不 Cancel 仍 Pending 的 invocation。production `wait_control`
 已能把普通 formal wait park 到 Thread，但 Endpoint/Invocation arena 尚未进入该
 production WaitCore，所以 typed IPC Blocking 仍 fail closed。reclaim reserve、production
-IPC object router/policy registry、provider-death D90 receipt 和 direct handoff 都未接入。
+IPC object router/policy registry、普通退出的 provider-death coordinator 和 direct handoff 都未接入；
+boot MM ReadyFailed 仅完成了 materializer-owned 的 provider-death 子阶段。
 任何 production 路径在这些边界完成前
 都不得把 low-level `enqueue_bound_invocation` 暴露为普通调用接口。
 

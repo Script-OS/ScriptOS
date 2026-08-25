@@ -56,6 +56,7 @@ use crate::{
         PreparedResidentInstall, PreparedResidentRelease, PreparedResidentSlot,
         ResidentContentReceipt, ResidentPageAuthority, ResidentPageSource, ScrubbedResidentReceipt,
     },
+    ipc_core::{IpcAuthority, IpcProviderDeath},
     lifecycle::{
         AddressSpaceId, AddressSpacePhase, AssemblyRevision, BootGenerationId, BootRootLaunchDraft,
         BootRootLaunchSpec, BootStartFailedHandback, BoundExecutionContext, ChargeOwner,
@@ -500,6 +501,7 @@ enum BootMaterializerPhase {
     PmStartFailed,
     MmStarted,
     MmReadyFailurePending,
+    MmReadyFailureIpcReclaimed,
     MmStartFailed,
     LaunchDraftsFailed,
     LaunchHandbackD90,
@@ -3123,23 +3125,24 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
             }
         };
 
-        let fact = lifecycle.commit_boot_start_with(lifecycle_plan, |fact| {
-            for plan in endpoint_plans[..endpoint_plan_count]
-                .iter_mut()
-                .map(Option::take)
-                .flatten()
-            {
-                endpoints.commit_boot_publication(publication_permits, plan);
-            }
-            for plan in facet_plans[..facet_plan_count]
-                .iter_mut()
-                .map(Option::take)
-                .flatten()
-            {
-                machine_facets.commit_activate(plan, fact);
-            }
-            ledger.commit_pm_started(ledger_plan, fact);
-        });
+        let fact =
+            lifecycle.commit_boot_start_with(lifecycle_plan, endpoint_plan_count != 0, |fact| {
+                for plan in endpoint_plans[..endpoint_plan_count]
+                    .iter_mut()
+                    .map(Option::take)
+                    .flatten()
+                {
+                    endpoints.commit_boot_publication(publication_permits, plan);
+                }
+                for plan in facet_plans[..facet_plan_count]
+                    .iter_mut()
+                    .map(Option::take)
+                    .flatten()
+                {
+                    machine_facets.commit_activate(plan, fact);
+                }
+                ledger.commit_pm_started(ledger_plan, fact);
+            });
         self.phase = BootMaterializerPhase::PmStarted;
         Ok(fact)
     }
@@ -3439,26 +3442,27 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
         };
 
         let mut committed_wakes = None;
-        let fact = lifecycle.commit_boot_start_with(lifecycle_plan, |fact| {
-            handoff.commit_arm(handoff_plan, fact);
-            for plan in endpoint_plans[..endpoint_plan_count]
-                .iter_mut()
-                .filter_map(Option::take)
-            {
-                endpoints.commit_boot_publication(publication_permits, plan);
-            }
-            for plan in facet_plans[..facet_plan_count]
-                .iter_mut()
-                .filter_map(Option::take)
-            {
-                machine_facets.commit_activate(plan, fact);
-            }
-            committed_wakes = Some(ledger.commit_root_started_with_wait(
-                ledger_plan,
-                fact,
-                endpoints.wait_core_mut(),
-            ));
-        });
+        let fact =
+            lifecycle.commit_boot_start_with(lifecycle_plan, endpoint_plan_count != 0, |fact| {
+                handoff.commit_arm(handoff_plan, fact);
+                for plan in endpoint_plans[..endpoint_plan_count]
+                    .iter_mut()
+                    .filter_map(Option::take)
+                {
+                    endpoints.commit_boot_publication(publication_permits, plan);
+                }
+                for plan in facet_plans[..facet_plan_count]
+                    .iter_mut()
+                    .filter_map(Option::take)
+                {
+                    machine_facets.commit_activate(plan, fact);
+                }
+                committed_wakes = Some(ledger.commit_root_started_with_wait(
+                    ledger_plan,
+                    fact,
+                    endpoints.wait_core_mut(),
+                ));
+            });
         self.phase = BootMaterializerPhase::MmStarted;
         Ok(BootGenerationWaitCommit::new(
             fact,
@@ -3592,7 +3596,119 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
 
     #[cfg(test)]
     pub(crate) const fn mm_ready_failure_cleanup_pending(&self) -> bool {
-        matches!(self.phase, BootMaterializerPhase::MmReadyFailurePending)
+        matches!(
+            self.phase,
+            BootMaterializerPhase::MmReadyFailurePending
+                | BootMaterializerPhase::MmReadyFailureIpcReclaimed
+        )
+    }
+
+    /// First monotonic physical-cleanup step after SYSTEM MM fails before Ready. The logical
+    /// failure transaction already froze the exact Process and retained this materializer as the
+    /// sole registry owner. This bridge now begins D90 reclaim, closes every provider Endpoint and
+    /// pending Invocation through the full IPC authority, and consumes its opaque receipt iff the
+    /// frozen lifecycle snapshot says MM published a provider surface. It deliberately leaves the
+    /// initial HandleTable, AddressSpace and resident/backing journal intact for later substages.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn reclaim_mm_ready_failure_ipc<
+        const PROCESSES: usize,
+        const THREADS: usize,
+        const PERMITS: usize,
+        const HANDLES: usize,
+        const ADDRESS_SPACES: usize,
+        const AUTHORITIES: usize,
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+        const VM_POOL: usize,
+        const ENDPOINTS: usize,
+        const QUEUE: usize,
+        const INVOCATIONS: usize,
+        const REPLIES: usize,
+        const IPC_THREADS: usize,
+        const IPC_SOURCES: usize,
+        const IPC_REGISTRATIONS: usize,
+        O: ObjectAccess,
+    >(
+        &mut self,
+        ledger: &BootGenerationLedger,
+        lifecycle: &mut StartCommitAuthority<
+            PROCESSES,
+            THREADS,
+            PERMITS,
+            HANDLES,
+            ADDRESS_SPACES,
+            AUTHORITIES,
+            PUB,
+            VM_POOL,
+        >,
+        ipc: &mut IpcAuthority<
+            '_,
+            ENDPOINTS,
+            QUEUE,
+            INVOCATIONS,
+            REPLIES,
+            IPC_THREADS,
+            IPC_SOURCES,
+            IPC_REGISTRATIONS,
+        >,
+        handoff: &BootMemoryHandoffAuthority,
+        external_objects: &mut O,
+        mm_process: ObjectRef,
+        exit: ExitOperationId,
+        now: Deadline,
+    ) -> Result<IpcProviderDeath<IPC_THREADS>, BootMaterializerError> {
+        if !matches!(
+            self.phase,
+            BootMaterializerPhase::MmReadyFailurePending
+                | BootMaterializerPhase::MmReadyFailureIpcReclaimed
+        ) {
+            return Err(BootMaterializerError::WrongPhase);
+        }
+        let handoff_object = self.mm_handoff_object()?;
+        let handoff_fact = handoff
+            .failed_fact(handoff_object)
+            .map_err(BootMaterializerError::AuthorityRejected)?;
+        let (verified_object, registry) =
+            self.preflight_mm_started_context(handoff_fact.start())?;
+        if verified_object != handoff_object
+            || handoff_fact.start().process != mm_process
+            || handoff_fact.registry_snapshot_digest() != registry.registry_digest()
+        {
+            return Err(BootMaterializerError::WrongTransaction);
+        }
+        let recorded = ledger
+            .root_termination_fact(mm_process)
+            .map_err(BootMaterializerError::LedgerRejected)?
+            .ok_or(BootMaterializerError::WrongTransaction)?;
+        let lifecycle_fact = lifecycle
+            .termination_fact(mm_process)
+            .map_err(BootMaterializerError::AuthorityRejected)?;
+        if recorded != lifecycle_fact
+            || recorded.exit != exit
+            || recorded.cause != TerminationCause::InitializationFailed
+            || recorded.actor != TerminationActor::ProcessSelf
+        {
+            return Err(BootMaterializerError::WrongTransaction);
+        }
+        let requires_ipc = lifecycle
+            .reclaim_requires_ipc(mm_process, exit)
+            .map_err(BootMaterializerError::AuthorityRejected)?;
+        lifecycle
+            .begin_reclaim(mm_process, exit)
+            .map_err(BootMaterializerError::AuthorityRejected)?;
+        let death = {
+            let table = lifecycle
+                .reclaim_table(mm_process)
+                .map_err(BootMaterializerError::AuthorityRejected)?;
+            ipc.provider_died(mm_process, table, external_objects, now)
+                .map_err(BootMaterializerError::AuthorityRejected)?
+        };
+        if requires_ipc {
+            lifecycle
+                .record_ipc_reclaim_receipt(mm_process, exit, death.receipt())
+                .map_err(BootMaterializerError::AuthorityRejected)?;
+        }
+        self.phase = BootMaterializerPhase::MmReadyFailureIpcReclaimed;
+        Ok(death)
     }
 
     /// SYSTEM MM 的第二线性化点。caller 只能来自当前 Live MM Process；presented handoff
@@ -3792,7 +3908,9 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
     ) -> Result<(ObjectRef, BootObjectRegistryReceipt), BootMaterializerError> {
         if !matches!(
             self.phase,
-            BootMaterializerPhase::MmStarted | BootMaterializerPhase::MmReadyFailurePending
+            BootMaterializerPhase::MmStarted
+                | BootMaterializerPhase::MmReadyFailurePending
+                | BootMaterializerPhase::MmReadyFailureIpcReclaimed
         ) || self.drafted_launch_count != self.blueprint.root_count as usize
             || self.reserved_launch_count != self.blueprint.root_count as usize
             || self.owned_address_space_count != self.blueprint.root_count as usize
