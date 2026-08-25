@@ -16,6 +16,28 @@ pub const BOOT_PRIVATE_HANDOFF_HEADER_BYTES: usize = 128;
 pub const BOOT_PRIVATE_HANDOFF_BODY_BYTES: usize = 328;
 pub const BOOT_PRIVATE_HANDOFF_PAGE_BYTES: usize = 4096;
 pub const BOOT_PRIVATE_HANDOFF_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootPrivateHandoffPage v1\0";
+/// ScriptOS-private VS-kernel→HiveBase extension. It is disjoint from the device gateway and is
+/// never a Native ABI or ordinary SBI interface.
+pub const BOOT_PRIVATE_HANDOFF_EXTENSION: u64 = 0x5342_4831; // "SBH1"
+
+#[repr(u64)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BootPrivateHandoffFunction {
+    Exchange = 0,
+}
+
+impl BootPrivateHandoffFunction {
+    pub const fn from_raw(raw: u64) -> Option<Self> {
+        match raw {
+            0 => Some(Self::Exchange),
+            _ => None,
+        }
+    }
+
+    pub const fn raw(self) -> u64 {
+        self as u64
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HandoffOwner {
@@ -652,6 +674,22 @@ mod tests {
             receipt_digest: digest(17),
             failure_reason: 0,
         }
+    }
+
+    #[test]
+    fn doorbell_has_one_exact_function_and_is_disjoint_from_device_gateway() {
+        assert_eq!(BOOT_PRIVATE_HANDOFF_EXTENSION, 0x5342_4831);
+        assert_ne!(
+            BOOT_PRIVATE_HANDOFF_EXTENSION,
+            crate::device_gateway::DEVICE_GATEWAY_EXTENSION
+        );
+        assert_eq!(
+            BootPrivateHandoffFunction::from_raw(0),
+            Some(BootPrivateHandoffFunction::Exchange)
+        );
+        assert_eq!(BootPrivateHandoffFunction::Exchange.raw(), 0);
+        assert_eq!(BootPrivateHandoffFunction::from_raw(1), None);
+        assert_eq!(BootPrivateHandoffFunction::from_raw(u64::MAX), None);
     }
 
     #[test]
