@@ -553,6 +553,17 @@ Prepare 之前暴露，不能让 Commit 发布一半后返回 ResourceExhausted�
 Close wrapper 不得把 pre-commit abort 语义隐藏成无状态 table mutation。手写 `ecall` 仍会进入
 shared decoder 与 lifecycle 的同一双重 fail-closed 校验，不因绕过 SDK 获得另一套 schema。
 
+相同 operation number 不代表相同内部提交路径。公开 `StartPrepare` 只接受 assembler issuer；
+BootServiceSet 的全量 Process/Thread/AddressSpace/permit 只能由 boot materialization transaction
+统一预留和构造，不能从一个 BootRoot-scoped LaunchAuthority 逐个创建。普通 assembler permit 进入 lifecycle-only
+Stage/Commit/Close；`PermitIssuer::BootServiceSet` 的 Prepared permit 在这三条普通 authority
+入口一律无副作用返回 `OperationDenied`。boot initial table 已由 signed plan 完整 staging，不能再
+追加 handle；boot StartCommit/预提交 Close 必须由 production composite 同时预检并提交 lifecycle、
+BootGeneration ledger、StartPermit readiness 与 endpoint/machine/handoff producer。Consumed boot
+permit 的重复 StartCommit 只可返回已经存在的 StartFact 观察，post-commit Close 只释放 observation；
+二者都不能重演 generation mutation。在 composite router 接线前，合法 boot permit 也保持拒绝，
+禁止用普通路由作为临时兼容桥。
+
 BootServiceSet 的 SYSTEM MM initial table 可以含 `BootMemoryHandoff` typed handle；该
 handle 仍经本 ABI 的 generational handle + `cap_invoke` 机制消费，但只有 signed boot intent
 和 kernel-private materializer 能铸造，普通进程没有创建/复制/委托入口。其 prepared
@@ -638,7 +649,9 @@ Process 进入 `StartFailed -> Reclaiming`；Commit 后只释放 permit observat
 Live Process。Commit/Abort 已清空 staging，解除 `CoordinatorPinned`，但不复活启动权。
 StartPermit 的 Restrict/Duplicate 一律拒绝。通用 HandleTable/meta Close 同样必须
 `OperationDenied`；只有 lifecycle-aware route 可先提交 abort/terminal 状态，再机械
-释放 observation。
+释放 observation。对 BootServiceSet permit，“lifecycle-aware”还不充分：必须进入上述
+generation composite，不能只把目标 Process 改成 StartFailed 而遗漏 ledger unhealthy、其余
+permit Terminal readiness 与 producer rollback。
 
 协调者进入 D90 时，内核必须在 freeze 前对其 HandleTable 内可见、已发布 reservation
 和 Move escrow 中的 StartPermit 做有界闭包预检，并与 wait freeze/退出转换一次提交。

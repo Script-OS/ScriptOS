@@ -305,3 +305,22 @@ observed level 只是瞬时观察，不是 capability、receipt 或后续操作�
 校验 handle、grant、revocation 和对象状态。官方 StartPermit wrapper 拒绝未知 readiness bit、dirty
 user key 和非零 spec index；若同一快照同时含 `Terminal` 与 `CommitEligible`，PM 必须让 Terminal
 优先，禁止因为旧的 CommitEligible 位仍在而尝试提交。
+
+## 19. BootServiceSet permit 禁止落入普通 lifecycle-only 路由
+
+直接定稿：对抗审计确认，外部 ABI 虽然有意让普通与 boot launch 复用 StartPermit operation，内部
+不能因此复用最终线性化。普通 `StartStageHandles` 会向已由 signed InitialHandlePlan 完整 staging
+的 boot target 追加授权；普通 `StartCommit` 只发布 lifecycle/Thread，跳过 BootGeneration DAG、
+readiness 与 producer auxiliary；普通 pre-commit `Close` 只中止一个 Process，遗漏整代 unhealthy、
+其余 permit Terminal wake 和 producer rollback。三者都是安全/状态机绕过，不是尚未接线的功能缺口。
+
+进一步审计还发现旧 fixture 允许 `BootRoot` scoped LaunchAuthority 经公开 StartPrepare 逐个产生
+boot issuer，这同样绕过全 root capacity/source/rollback transaction。最终规则是在 lifecycle
+authority 内按不可伪造 `IssuerClass/PermitIssuer` 重复分流：公开 StartPrepare 只接受
+Assembler；Prepared `BootServiceSet` permit 对 generic Stage/Commit/Close 一律无副作用
+`OperationDenied`；只有
+crate-private boot preflight/commit 能被后续唯一 composite router 调用。该 router 必须持有
+lifecycle、BootGeneration ledger、wait 与 endpoint/machine/handoff producer 的同一 mutation gate，
+先完成所有 fallible preflight，再不可失败联合提交。router 未完成时保持拒绝，不增加 bridge、fallback
+或 issuer 可由调用方选择的 wire 字段。Consumed boot permit 的重复 commit 只是返回既有事实，
+post-commit Close 只释放 observation，不重演 generation mutation。

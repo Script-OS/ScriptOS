@@ -1435,6 +1435,15 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   commit sequence、dirty result word 一律视为 ABI 边界破坏。该切片只闭合 PM 所需提交调用面，尚未
   形成 PM service artifact 或 production boot router；后者仍必须由真实 BootGeneration/lifecycle/
   machine-facet composite 接线。
+- **Progress（2026-08-27，BootServiceSet generic-route fail-closed）**：对抗审计发现公开
+  StartPrepare 若接受 BootRoot scope 会绕过 all-root capacity/source/rollback transaction；普通
+  lifecycle-only Stage/Commit/Close 若接受 boot issuer，又会分别绕过 signed InitialHandlePlan、
+  BootGeneration DAG/readiness/producer 联合提交与整代失败传播。authority 层现按不可伪造
+  `IssuerClass/PermitIssuer` 重复分流：StartPrepare 只接受 Assembler；Prepared BootServiceSet
+  permit 在后三条普通入口一律无副作用
+  `OperationDenied`，只允许 crate-private boot preflight/commit 进入后续唯一 production composite；
+  不以 generic dispatcher 作为 C3 之前的桥。host test 固定拒绝后 caller handle、目标 draft/table
+  逐字不变。Consumed 幂等观察与 post-commit observation close 不重演 generation mutation。
 - **Progress（2026-08-24，generation ledger mechanism）**：新增 typed
   `BootBundleSourceLeaseReceipt` 与单 generation `BootGenerationLedger`。materialization source
   已改为 non-Clone owned borrow，authenticity/source receipt 必须 exact attempt/slot/length/digest

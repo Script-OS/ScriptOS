@@ -5308,6 +5308,13 @@ impl<
                 } => (scope, drafts_remaining, revocation_epoch, generation),
                 _ => unreachable!("located authority must be occupied"),
             };
+        // BootServiceSet roots are created only by the boot materialization transaction, which
+        // reserves the whole generation and pre-seals every root permit. The public StartPrepare
+        // path is assembler-only; accepting a BootRoot scope here would create a boot issuer
+        // outside the generation ledger and its all-root capacity/rollback contract.
+        if scope.issuer != IssuerClass::Assembler {
+            return Err(KernelStatus::OperationDenied);
+        }
         if descriptor.abi_revision != KERNEL_ABI_REVISION
             || scope.abi_revision != KERNEL_ABI_REVISION
         {
@@ -5448,14 +5455,13 @@ impl<
             layout_seal_digest: initial_layout_seal_digest(&layout.seal),
             pager: layout.seal.pager,
         };
-        let issuer = match (scope.issuer, scope.subject) {
-            (IssuerClass::Assembler, ExecutionSubject::User(_)) => PermitIssuer::Assembler {
+        let issuer = match scope.subject {
+            ExecutionSubject::User(_) => PermitIssuer::Assembler {
                 assembly: descriptor.assembly_revision,
             },
-            (IssuerClass::BootServiceSet, ExecutionSubject::BootRoot { generation, .. }) => {
-                PermitIssuer::BootServiceSet { generation }
+            ExecutionSubject::BootRoot { .. } => {
+                unreachable!("assembler-only StartPrepare cannot carry a BootRoot subject")
             }
-            _ => unreachable!("well-formed authority scope fixes issuer/subject class"),
         };
         let image = PreparedImage {
             context,
@@ -5553,20 +5559,33 @@ impl<
         if coordinator.kind != HandleType::Process || coordinator.generation == 0 {
             return Err(KernelStatus::WrongHandleType);
         }
-        let (process, authority, authority_generation, bound_coordinator) =
+        let (issuer, process, authority, authority_generation, bound_coordinator) =
             match self.permits[permit_slot] {
                 PermitSlot::Prepared {
+                    issuer,
                     process,
                     authority,
                     authority_generation,
                     coordinator,
                     ..
-                } => (process, authority, authority_generation, coordinator),
+                } => (
+                    issuer,
+                    process,
+                    authority,
+                    authority_generation,
+                    coordinator,
+                ),
                 PermitSlot::Consumed { .. } => return Err(KernelStatus::AlreadyCompleted),
                 PermitSlot::Aborted { .. } => return Err(KernelStatus::StalePermit),
                 PermitSlot::BootReserved { .. } => return Err(KernelStatus::OperationDenied),
                 PermitSlot::Vacant { .. } | PermitSlot::Retired => unreachable!(),
             };
+        // BootServiceSet tables were sealed by the boot materialization transaction. They cannot
+        // be extended through the ordinary caller-table staging path; doing so would bypass the
+        // signed InitialHandlePlan and the generation-wide composite gate.
+        if matches!(issuer, PermitIssuer::BootServiceSet { .. }) {
+            return Err(KernelStatus::OperationDenied);
+        }
         if bound_coordinator.is_some_and(|owner| owner != coordinator) {
             return Err(KernelStatus::OperationDenied);
         }
@@ -5644,6 +5663,10 @@ impl<
             .preflight_pin_start_permit(permit)
             .map_err(|_| KernelStatus::OperationDenied)?;
         match self.permits[permit_slot] {
+            PermitSlot::Prepared {
+                issuer: PermitIssuer::BootServiceSet { .. },
+                ..
+            } => Err(KernelStatus::OperationDenied),
             PermitSlot::Prepared { process, .. } => self.abort(source, process, objects),
             PermitSlot::Consumed { .. } => Ok(0),
             PermitSlot::Aborted { .. } => Ok(0),
@@ -6280,6 +6303,13 @@ impl<
             ),
             PermitSlot::Vacant { .. } | PermitSlot::Retired => unreachable!(),
         };
+        // A BootServiceSet StartCommit must atomically publish lifecycle, boot ledger/readiness
+        // and producer-specific auxiliary facts through `preflight_boot_start_commit` plus the
+        // generation composite. The ordinary authority path is deliberately closed even though
+        // the external operation number is shared.
+        if matches!(issuer, PermitIssuer::BootServiceSet { .. }) {
+            return Err(KernelStatus::OperationDenied);
+        }
         if coordinator.is_some()
             && !matches!(source.start_permit_is_coordinator_pinned(permit), Ok(true))
         {
@@ -10380,13 +10410,53 @@ mod tests {
             Err(KernelStatus::StalePermit)
         ));
 
+        // Public lifecycle operations may share the Native ABI operation numbers, but a
+        // BootServiceSet permit can only be consumed by the generation-wide composite. Generic
+        // stage/commit/close must reject before touching the sealed draft or caller table.
+        let mut caller: HandleTable<4> = HandleTable::new();
+        let child_raw = caller
+            .issue(child.permit(), grant(Rights::NONE, 0))
+            .unwrap();
+        let mut external = FakeObjects::new();
+        assert_eq!(
+            auth.start_stage_handles(
+                &mut caller,
+                coordinator(),
+                child.permit(),
+                &[],
+                &[],
+                &mut external,
+            ),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert!(matches!(
+            auth.start_commit_preflight(
+                &mut caller,
+                child.permit(),
+                &mut external,
+                Deadline::new(50, 3),
+            ),
+            Err(KernelStatus::OperationDenied)
+        ));
+        assert_eq!(
+            auth.close_permit(&mut caller, child.permit(), &mut external),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert!(caller
+            .resolve(child_raw, HandleType::StartPermit, Rights::NONE)
+            .is_ok());
+        assert_eq!(
+            auth.process_lifecycle(child.process()),
+            Ok(ProcessLifecycle::Prepared)
+        );
+        assert_eq!(auth.handles(child.process()).unwrap().pending(), 0);
+
         let mut handles = [Some(self_handle), Some(child_permit)];
         let staging = auth
             .prepare_boot_root_handle_staging(&pm, &handles)
             .unwrap();
         auth.commit_boot_root_handle_staging(&pm, staging, &mut handles);
         let abort = auth.prepare_boot_root_handle_abort(&pm).unwrap();
-        let mut external = FakeObjects::new();
         assert_eq!(auth.commit_boot_root_handle_abort(abort, &mut external), 2);
         assert_eq!(external.releases, 0);
 
@@ -10937,7 +11007,7 @@ mod tests {
     }
 
     #[test]
-    fn permit_issuer_and_identity_derive_from_authority() {
+    fn ordinary_start_prepare_cannot_mint_a_boot_service_set_permit() {
         let mut auth = Auth::new(NoopPublication::new());
         let mut source: HandleTable<4> = HandleTable::new();
         let authority = auth
@@ -10947,30 +11017,16 @@ mod tests {
             .mint_sealed_address_space(testutil::fixture_boot_layout(launch(), assembly()))
             .unwrap();
         let words = testutil::fixture_words(launch(), assembly(), 31);
-        let PreparedLaunch { process, permit } =
-            testutil::prepare_launch(&mut auth, &mut source, authority, space, &words).unwrap();
-        let process = testutil::resolve_ref(&source, process, HandleType::Process).unwrap();
-        let permit = testutil::resolve_ref(&source, permit, HandleType::StartPermit).unwrap();
-        let fact = commit(&mut auth, &mut source, permit, &mut FakeObjects::new()).unwrap();
         assert_eq!(
-            fact.issuer,
-            PermitIssuer::BootServiceSet {
-                generation: BootGenerationId::new(70).unwrap(),
-            }
+            testutil::prepare_launch(&mut auth, &mut source, authority, space, &words),
+            Err(KernelStatus::OperationDenied)
         );
         assert_eq!(
-            fact.context.subject,
-            ExecutionSubject::BootRoot {
-                generation: BootGenerationId::new(70).unwrap(),
-                role: RootRoleId::new(1).unwrap(),
-            }
+            auth.address_space_phase(space),
+            Ok(AddressSpacePhase::InitialLayoutSealed)
         );
-        assert_eq!(fact.context.workspace, WorkspaceId::new(20).unwrap());
-        assert_eq!(
-            fact.context.package_instance,
-            PackageInstanceId::new(31).unwrap()
-        );
-        assert_eq!(auth.start_fact(process).unwrap().issuer, fact.issuer);
+        assert_eq!(source.occupied(), 1);
+        assert_eq!(auth.authority_usage(authority), Ok((2, 0)));
     }
 
     #[test]

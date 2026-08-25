@@ -102,6 +102,15 @@ non-PM root 的 initial grant staging 与 permit→PM pin 由 boot transaction �
 TerminationFact；这不等于 PM 批准自己的退出。boot generation policy 随后根据死亡事实
 进入 unhealthy/recovery，不能让孤儿 permit 继续启动半套 root DAG。
 
+Native ABI 对普通与 boot permit 复用同一个 StartPermit type/operation number，但内核必须先按
+不可伪造的 `IssuerClass/PermitIssuer` 分流。公开 StartPrepare 是 assembler-only；boot roots 必须由
+materializer 的 all-root transaction 构造，不能逐个调用普通 StartPrepare。BootServiceSet permit
+禁止进入普通 lifecycle-only Stage/Commit/
+pre-commit Close：Stage 会篡改 signed InitialHandlePlan，Commit 会跳过 Ready DAG/producer 联合
+发布，Close 会遗漏 generation unhealthy 与其余 permit 的 Terminal wake。唯一合法路径是持有
+lifecycle + BootGeneration ledger + wait + typed producer 同一 mutation gate 的 composite router；
+该 router 未接线时 fail closed，不以普通 dispatcher 暂代。
+
 这里存在两条启动来源，但只有一套 StartCommit 语义：普通进程的
 `ExecutionContext + InitialHandleTable` 只能由 assembler 根据 committed
 AssemblyRevision/LaunchOperation seal；bootstrap root 只能由 immutable
