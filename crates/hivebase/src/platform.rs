@@ -283,6 +283,65 @@ impl PlatformInventory {
         &self.interrupts[..self.interrupt_count]
     }
 
+    /// Return the canonical binding fingerprint for this one parsed inventory.
+    ///
+    /// This is a boot-attempt binding fingerprint, not a disk identity, BootGenerationId, or
+    /// resource selector.  Per-resource policy digests remain the responsibility of the device
+    /// authority.  Only the populated prefixes participate; unused capacity is deliberately not
+    /// part of the identity.
+    pub(crate) fn canonical_digest(&self) -> [u8; 32] {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(b"ScriptOS PlatformInventory v1\0");
+        update_u32(&mut hasher, self.node_count as u32);
+        update_u32(&mut hasher, self.range_count as u32);
+        update_u32(&mut hasher, self.hart_count as u32);
+        update_u32(&mut hasher, self.interrupt_count as u32);
+
+        for node in self.nodes() {
+            let record_bytes = 4 + 4 + 2 + 1 + 8 + 4 + 1;
+            update_record_header(&mut hasher, b'N', record_bytes);
+            update_u32(&mut hasher, node.id.raw());
+            update_u32(&mut hasher, node.parent.raw());
+            update_u16(&mut hasher, resource_kind_tag(node.kind));
+            hasher.update(&[node.enabled as u8]);
+            update_u64(&mut hasher, node.compatible_hash);
+            update_u32(&mut hasher, node.phandle);
+            hasher.update(&[node.interrupt_cells]);
+        }
+
+        for range in self.ranges() {
+            let record_bytes = 4 + 2 + 1 + 8 + 8;
+            update_record_header(&mut hasher, b'R', record_bytes);
+            update_u32(&mut hasher, range.node.raw());
+            update_u16(&mut hasher, range_kind_tag(range.kind));
+            hasher.update(&[range.enabled as u8]);
+            update_u64(&mut hasher, range.base);
+            update_u64(&mut hasher, range.bytes);
+        }
+
+        for hart in self.harts() {
+            let record_bytes = 4 + 8 + 1;
+            update_record_header(&mut hasher, b'H', record_bytes);
+            update_u32(&mut hasher, hart.node.raw());
+            update_u64(&mut hasher, hart.hart_id);
+            hasher.update(&[hart.enabled as u8]);
+        }
+
+        for interrupt in self.interrupts() {
+            let cell_bytes = usize::from(interrupt.cell_count) * 4;
+            let record_bytes = 4 + 4 + 1 + 1 + cell_bytes;
+            update_record_header(&mut hasher, b'I', record_bytes as u32);
+            update_u32(&mut hasher, interrupt.node.raw());
+            update_u32(&mut hasher, interrupt.parent_phandle);
+            hasher.update(&[interrupt.extended as u8, interrupt.cell_count]);
+            for cell in &interrupt.cells[..usize::from(interrupt.cell_count)] {
+                update_u32(&mut hasher, *cell);
+            }
+        }
+
+        *hasher.finalize().as_bytes()
+    }
+
     pub fn first_enabled_ram(&self) -> Option<ResourceRange> {
         self.ranges()
             .iter()
@@ -518,6 +577,47 @@ impl PlatformInventory {
         }
         Ok(())
     }
+}
+
+const fn resource_kind_tag(kind: ResourceKind) -> u16 {
+    match kind {
+        ResourceKind::Empty => 0,
+        ResourceKind::Ram => 1,
+        ResourceKind::ReservedRam => 2,
+        ResourceKind::Hart => 3,
+        ResourceKind::Uart => 4,
+        ResourceKind::VirtioMmioTransport => 5,
+        ResourceKind::InterruptController => 6,
+        ResourceKind::TimerIpi => 7,
+        ResourceKind::MmioOther => 8,
+    }
+}
+
+const fn range_kind_tag(kind: RangeKind) -> u16 {
+    match kind {
+        RangeKind::Empty => 0,
+        RangeKind::Ram => 1,
+        RangeKind::ReservedRam => 2,
+        RangeKind::FirmwareReservation => 3,
+        RangeKind::Mmio => 4,
+    }
+}
+
+fn update_record_header(hasher: &mut blake3::Hasher, class: u8, record_bytes: u32) {
+    hasher.update(&[class]);
+    update_u32(hasher, record_bytes);
+}
+
+fn update_u16(hasher: &mut blake3::Hasher, value: u16) {
+    hasher.update(&value.to_le_bytes());
+}
+
+fn update_u32(hasher: &mut blake3::Hasher, value: u32) {
+    hasher.update(&value.to_le_bytes());
+}
+
+fn update_u64(hasher: &mut blake3::Hasher, value: u64) {
+    hasher.update(&value.to_le_bytes());
 }
 
 #[derive(Clone, Copy)]
@@ -1479,6 +1579,7 @@ mod tests {
 
     use super::*;
     use std::string::{String, ToString};
+    use std::vec;
     use std::vec::Vec;
 
     struct DtbBuilder {
@@ -1977,7 +2078,83 @@ mod tests {
         set_u32(&mut reordered, 32, strings.len() as u32);
         set_u32(&mut reordered, 36, structure.len() as u32);
 
-        assert_eq!(parse_dtb(&reordered).unwrap(), original_inventory);
+        let reordered_inventory = parse_dtb(&reordered).unwrap();
+        assert_eq!(reordered_inventory, original_inventory);
+        assert_eq!(
+            reordered_inventory.canonical_digest(),
+            original_inventory.canonical_digest()
+        );
+    }
+
+    #[test]
+    fn canonical_inventory_digest_is_stable_and_ignores_unused_capacity() {
+        let inventory = parse_dtb(&qemu_like_fixture()).unwrap();
+        assert_eq!(inventory.canonical_digest(), inventory.canonical_digest());
+
+        let mut padded = inventory;
+        padded.nodes[padded.node_count] = ResourceNode {
+            id: NodeId(0xdead_beef),
+            parent: NodeId(0xcafe_babe),
+            kind: ResourceKind::VirtioMmioTransport,
+            enabled: true,
+            compatible_hash: 0x1122_3344_5566_7788,
+            phandle: 0x1234,
+            interrupt_cells: 7,
+        };
+        padded.ranges[padded.range_count] = ResourceRange {
+            node: NodeId(0xdead_beef),
+            kind: RangeKind::Mmio,
+            enabled: true,
+            base: 0x1000,
+            bytes: 0x2000,
+        };
+        padded.harts[padded.hart_count] = HartResource {
+            node: NodeId(0xdead_beef),
+            hart_id: 99,
+            enabled: true,
+        };
+        let mut interrupt_cells = [0; MAX_INTERRUPT_CELLS];
+        interrupt_cells[..2].copy_from_slice(&[1, 2]);
+        padded.interrupts[padded.interrupt_count] = InterruptProperty {
+            node: NodeId(0xdead_beef),
+            parent_phandle: 99,
+            extended: true,
+            cell_count: 2,
+            cells: interrupt_cells,
+        };
+        assert_eq!(padded.canonical_digest(), inventory.canonical_digest());
+
+        let mut unused_interrupt_tail = inventory;
+        let interrupt = &mut unused_interrupt_tail.interrupts[0];
+        let unused = usize::from(interrupt.cell_count);
+        assert!(unused < MAX_INTERRUPT_CELLS);
+        interrupt.cells[unused] = 0xfeed_beef;
+        assert_eq!(
+            unused_interrupt_tail.canonical_digest(),
+            inventory.canonical_digest()
+        );
+    }
+
+    #[test]
+    fn canonical_inventory_digest_changes_for_each_populated_fact_class() {
+        let inventory = parse_dtb(&qemu_like_fixture()).unwrap();
+        let expected = inventory.canonical_digest();
+
+        let mut node_changed = inventory;
+        node_changed.nodes[0].compatible_hash ^= 1;
+        assert_ne!(node_changed.canonical_digest(), expected);
+
+        let mut range_changed = inventory;
+        range_changed.ranges[0].bytes ^= 1;
+        assert_ne!(range_changed.canonical_digest(), expected);
+
+        let mut hart_changed = inventory;
+        hart_changed.harts[0].hart_id ^= 1;
+        assert_ne!(hart_changed.canonical_digest(), expected);
+
+        let mut interrupt_changed = inventory;
+        interrupt_changed.interrupts[0].cells[0] ^= 1;
+        assert_ne!(interrupt_changed.canonical_digest(), expected);
     }
 
     #[test]
