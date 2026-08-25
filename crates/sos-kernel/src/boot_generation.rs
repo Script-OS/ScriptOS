@@ -2660,6 +2660,27 @@ mod tests {
             materializer.initial_handle_deadline(1, 2),
             Ok(Deadline::new(1_250, 9))
         );
+        let pm_self = materializer
+            .prepare_process_self_handle(&transaction, 0, 0, &lifecycle)
+            .unwrap();
+        assert_eq!(pm_self.object().kind, HandleType::Process);
+        let child_permit = materializer
+            .prepare_root_start_permit_handle(&transaction, 0, 1, &mut lifecycle)
+            .unwrap();
+        assert_eq!(child_permit.object().kind, HandleType::StartPermit);
+        let child_self = materializer
+            .prepare_process_self_handle(&transaction, 1, 0, &lifecycle)
+            .unwrap();
+        assert_eq!(child_self.object().kind, HandleType::Process);
+        assert!(materializer
+            .return_unstaged_lifecycle_handle(1, &mut lifecycle, child_self)
+            .is_ok());
+        assert!(materializer
+            .return_unstaged_lifecycle_handle(0, &mut lifecycle, child_permit)
+            .is_ok());
+        assert!(materializer
+            .return_unstaged_lifecycle_handle(0, &mut lifecycle, pm_self)
+            .is_ok());
         let mut handoff = BootMemoryHandoffAuthority::new();
         let prepared_handoff = materializer
             .prepare_boot_memory_handoff_handle(&transaction, 1, 2, &mut handoff)

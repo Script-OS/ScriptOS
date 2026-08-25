@@ -1565,15 +1565,17 @@ pub(crate) fn preflight_abort_boot_initial_handles<const T: usize>(
 }
 
 /// [`preflight_abort_boot_initial_handles`] 后的不可失败半段。slot generation 因从未公开
-/// 而保持不变；每个 producer-owned reference 精确 release 一次。
-pub(crate) fn commit_abort_boot_initial_handles<O: ObjectAccess, const T: usize>(
+/// 而保持不变；producer-owned references 按 target slot 逆序移出，交给上层 typed
+/// composite 解释。这里不能直接调用一个 generic object router：ProcessSelf 与尚未发布的
+/// RootStartPermit 需要 lifecycle authority 在同一 gate 中执行不同的归还语义。
+pub(crate) fn take_aborted_boot_initial_handles<const T: usize>(
     target: &mut HandleTable<T>,
     operation: ObjectRef,
     expected_count: usize,
-    objects: &mut O,
+    released_objects: &mut [Option<ObjectRef>; T],
 ) -> usize {
     let mut released = 0usize;
-    for slot in &mut target.slots {
+    for slot in target.slots.iter_mut().rev() {
         let (generation, capability) = match *slot {
             Slot::BootStaged {
                 generation,
@@ -1585,7 +1587,7 @@ pub(crate) fn commit_abort_boot_initial_handles<O: ObjectAccess, const T: usize>
         *slot = Slot::Vacant {
             next_generation: generation,
         };
-        objects.release(capability.object);
+        released_objects[released] = Some(capability.object);
         released += 1;
     }
     assert_eq!(
@@ -4014,10 +4016,16 @@ mod tests {
             Err(KernelStatus::StalePermit)
         );
         preflight_abort_boot_initial_handles(&target, operation, 2).unwrap();
+        let mut released = [None; 4];
         assert_eq!(
-            commit_abort_boot_initial_handles(&mut target, operation, 2, &mut objects),
+            take_aborted_boot_initial_handles(&mut target, operation, 2, &mut released),
             2
         );
+        for object in released[..2].iter().flatten().copied() {
+            objects.release(object);
+        }
+        assert_eq!(released[0], Some(endpoint));
+        assert_eq!(released[1], Some(process));
         assert_eq!(objects.releases, 2);
         assert!(target.is_quiescent());
         assert_eq!(target.snapshot_id(), empty_snapshot);

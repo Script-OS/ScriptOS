@@ -586,6 +586,33 @@ MM root draft Process/role/prepared LifecycleEpoch 调用专属 handoff authorit
 重铸。这个接线不构成其它 source kind 的 fallback：Process/StartPermit、Endpoint 与 machine
 facet 必须分别具备自己的 exact authority 后才能进入同一 composite。
 
+`ProcessSelf` 与 `RootStartPermit` 都从 lifecycle 的 exact `BootRootLaunchDraft` 解析，但引用
+生命周期不同，不能共用一个“无状态观察 handle”适配器。`ProcessSelf` 必须等于目标 root 自己的
+Process ObjectRef；其 revocation authority 由 exact Process generation 与 kernel-minted
+LifecycleEpoch 构成，Prepared -> Live 不改变 stamp。该观察权不拥有 Process 寿命，未 staging
+归还、prepublication table abort 和 D90 table teardown 都只消费观察，不得据此退出或回收
+Process；Delegate 仍由 signed depth（当前 boot plan 固定为 0）拒绝。
+
+每个 non-PM root 的 `RootStartPermit` 则保持线性，lifecycle authority 内部记录唯一观察相位：
+
+```text
+BootUnissued
+  -> BootReserved(exact PM Process)     # typed producer 已交付，RawHandle 尚不存在
+  -> BootPublished(exact PM Process)    # PM StartCommit 的同一发布线性点
+  -> Consumed | Aborted
+```
+
+producer 只允许把 source root 的 exact Prepared permit 预留给同代 PM draft；重复预留、把 PM
+自己的控制 permit 装进自身表、跨 generation/root 替换或 owner 不匹配都零修改拒绝。
+`BootReserved` 的 grant revocation domain 是该 permit 保存的 exact LaunchAuthority generation，
+current epoch 必须从 authority 真值读取；authority revoke/epoch 推进因而会使 StartCommit
+preflight 失败。全代 producer 或 prepublication staging 失败时，只能执行
+`BootReserved -> BootUnissued` 并恢复 materializer 对 draft 的独占，随后才做 launch handback；
+它不能伪装成“最后 observation 消失”而提前 terminal-abort child。PM table 正式发布时，
+必须在同一个不可失败 StartCommit gate 把对应 permit 标成 `BootPublished`，不能先发布 RawHandle
+再补记 owner。此后 Close、PM D90/table teardown 或最后 Move observation 丢失必须进入
+lifecycle-aware terminal abort；普通 object router 不得把它降级成 no-op release。
+
 `LayoutsSealed -> LaunchDraftsPrepared` 是一个 **整代事务**，不是逐 root 可观察状态。
 materializer 必须先用同一份 BootMonotonic snapshot 对全部 canonical roots 做无副作用
 preflight；任一 root 失败时，所有 lifecycle 槽仍保持 `BootReserved`，全部

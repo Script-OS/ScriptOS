@@ -1895,6 +1895,135 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
         Ok((intent, bounds))
     }
 
+    /// Resolve ProcessSelf only to the target root's exact lifecycle Process observation.
+    pub(crate) fn prepare_process_self_handle<
+        const PROCESSES: usize,
+        const THREADS: usize,
+        const PERMITS: usize,
+        const HANDLES: usize,
+        const ADDRESS_SPACES: usize,
+        const AUTHORITIES: usize,
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+        const VM_POOL: usize,
+    >(
+        &self,
+        transaction: &BootGenerationMaterialization<'_, '_>,
+        root_index: usize,
+        handle_index: usize,
+        lifecycle: &StartCommitAuthority<
+            PROCESSES,
+            THREADS,
+            PERMITS,
+            HANDLES,
+            ADDRESS_SPACES,
+            AUTHORITIES,
+            PUB,
+            VM_POOL,
+        >,
+    ) -> Result<PreparedBootInitialHandle, BootMaterializerError> {
+        let (intent, bounds) =
+            self.initial_handle_grant_bounds(transaction, root_index, handle_index)?;
+        if intent.source_kind != BootHandleSourceKind::ProcessSelf {
+            return Err(BootMaterializerError::WrongRoot);
+        }
+        let draft = self.root_launch_draft(root_index)?;
+        lifecycle
+            .prepare_boot_process_self_handle(draft, intent.target_slot, bounds)
+            .map_err(BootMaterializerError::AuthorityRejected)
+    }
+
+    /// Resolve the PM's signed RootStartPermit intent to the exact source root lifecycle permit.
+    pub(crate) fn prepare_root_start_permit_handle<
+        const PROCESSES: usize,
+        const THREADS: usize,
+        const PERMITS: usize,
+        const HANDLES: usize,
+        const ADDRESS_SPACES: usize,
+        const AUTHORITIES: usize,
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+        const VM_POOL: usize,
+    >(
+        &self,
+        transaction: &BootGenerationMaterialization<'_, '_>,
+        root_index: usize,
+        handle_index: usize,
+        lifecycle: &mut StartCommitAuthority<
+            PROCESSES,
+            THREADS,
+            PERMITS,
+            HANDLES,
+            ADDRESS_SPACES,
+            AUTHORITIES,
+            PUB,
+            VM_POOL,
+        >,
+    ) -> Result<PreparedBootInitialHandle, BootMaterializerError> {
+        let (intent, bounds) =
+            self.initial_handle_grant_bounds(transaction, root_index, handle_index)?;
+        let source_root_index = usize::try_from(intent.source_root_index)
+            .map_err(|_| BootMaterializerError::WrongRoot)?;
+        if intent.source_kind != BootHandleSourceKind::RootStartPermit
+            || root_index as u32 != self.blueprint.pm_root_index
+            || source_root_index == root_index
+            || source_root_index >= self.blueprint.root_count as usize
+        {
+            return Err(BootMaterializerError::WrongRoot);
+        }
+        let owner = self.root_launch_draft(root_index)?;
+        let source = self.root_launch_draft(source_root_index)?;
+        lifecycle
+            .prepare_boot_root_start_permit_handle(owner, source, intent.target_slot, bounds)
+            .map_err(BootMaterializerError::AuthorityRejected)
+    }
+
+    pub(crate) fn return_unstaged_lifecycle_handle<
+        const PROCESSES: usize,
+        const THREADS: usize,
+        const PERMITS: usize,
+        const HANDLES: usize,
+        const ADDRESS_SPACES: usize,
+        const AUTHORITIES: usize,
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+        const VM_POOL: usize,
+    >(
+        &self,
+        root_index: usize,
+        lifecycle: &mut StartCommitAuthority<
+            PROCESSES,
+            THREADS,
+            PERMITS,
+            HANDLES,
+            ADDRESS_SPACES,
+            AUTHORITIES,
+            PUB,
+            VM_POOL,
+        >,
+        prepared: PreparedBootInitialHandle,
+    ) -> Result<(), (BootMaterializerError, PreparedBootInitialHandle)> {
+        let owner = match self.root_launch_draft(root_index) {
+            Ok(owner) => owner,
+            Err(error) => return Err((error, prepared)),
+        };
+        lifecycle
+            .return_unstaged_boot_lifecycle_handle(owner, prepared)
+            .map_err(|(status, prepared)| {
+                (BootMaterializerError::AuthorityRejected(status), prepared)
+            })
+    }
+
+    fn root_launch_draft(
+        &self,
+        root_index: usize,
+    ) -> Result<&BootRootLaunchDraft, BootMaterializerError> {
+        if self.phase != BootMaterializerPhase::LaunchDraftsPrepared
+            || root_index >= self.drafted_launch_count
+        {
+            return Err(BootMaterializerError::WrongPhase);
+        }
+        // SAFETY: LaunchDraftsPrepared owns the exact canonical initialized draft prefix.
+        Ok(unsafe { self.root_launch_drafts[root_index].assume_init_ref() })
+    }
+
     /// Resolve the one signed BootMemoryHandoff intent through its dedicated linear authority.
     /// This is the only source kind whose complete producer authority exists today; no generic
     /// object fallback is permitted for the other kinds.
@@ -1910,12 +2039,7 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
         if intent.source_kind != BootHandleSourceKind::BootMemoryHandoff {
             return Err(BootMaterializerError::WrongRoot);
         }
-        let draft = if root_index < self.drafted_launch_count {
-            // SAFETY: LaunchDraftsPrepared owns the exact canonical initialized draft prefix.
-            unsafe { self.root_launch_drafts[root_index].assume_init_ref() }
-        } else {
-            return Err(BootMaterializerError::WrongRoot);
-        };
+        let draft = self.root_launch_draft(root_index)?;
         let registry = self
             .object_registry_receipt
             .ok_or(BootMaterializerError::WrongPhase)?;

@@ -39,13 +39,13 @@
 use core::mem::MaybeUninit;
 
 use crate::capability::{
-    commit_abort_boot_initial_handles, commit_abort_initial_handles, commit_boot_initial_handles,
-    dispatch_cap_invoke, for_each_staged_grant, map_grant_use_error,
-    preflight_abort_boot_initial_handles, preflight_abort_initial_handles,
-    preflight_boot_initial_handles, preflight_initial_handles, prepare_initial_handles_at,
-    publish_initial_handles, read_invocation_descriptor, read_invocation_descriptor_variable,
-    HandleTable, HandleTableSnapshotId, ObjectAccess, ObjectRef, PreparedBootInitialHandle,
-    TransferRequest, MAX_HANDLES_PER_PROCESS,
+    commit_abort_initial_handles, commit_boot_initial_handles, dispatch_cap_invoke,
+    for_each_staged_grant, map_grant_use_error, preflight_abort_boot_initial_handles,
+    preflight_abort_initial_handles, preflight_boot_initial_handles, preflight_initial_handles,
+    prepare_initial_handles_at, publish_initial_handles, read_invocation_descriptor,
+    read_invocation_descriptor_variable, take_aborted_boot_initial_handles, HandleTable,
+    HandleTableSnapshotId, ObjectAccess, ObjectRef, PreparedBootInitialHandle, TransferRequest,
+    MAX_HANDLES_PER_PROCESS,
 };
 use crate::device::{
     DeviceActivationPrincipal, DeviceAttachmentId, DeviceAttachmentKind, DeviceMappingId,
@@ -1173,6 +1173,9 @@ enum PermitSlot {
         authority: ObjectRef,
         authority_generation: AuthorityGeneration,
         revocation_epoch: u32,
+        /// 普通 StartPrepare 不使用 boot observation；boot root permit 在 PM table
+        /// 发布前后由这一状态保持唯一 ownership，不能靠 capability-table 猜测。
+        boot_observation: BootPermitObservation,
         /// None = 首次 staging 前可线性 Move；Some = exact coordinator
         /// Process generation，直到 Commit/Abort 不得再次 transfer。
         coordinator: Option<ObjectRef>,
@@ -1193,6 +1196,14 @@ enum PermitSlot {
         authority: ObjectRef,
     },
     Retired,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BootPermitObservation {
+    Ordinary,
+    Unissued,
+    Reserved { owner: ObjectRef },
+    Published { owner: ObjectRef },
 }
 
 impl PermitSlot {
@@ -1476,6 +1487,7 @@ pub(crate) struct PreparedBootRootHandleStaging {
 pub(crate) struct PreparedBootRootHandleAbort {
     process_slot: usize,
     authority_slot: usize,
+    process: ObjectRef,
     permit: ObjectRef,
     expected_count: usize,
 }
@@ -2695,6 +2707,7 @@ impl<
             authority_generation: AuthorityGeneration::new(plan.authority.generation as u64)
                 .expect("reserved authority generation is non-zero"),
             revocation_epoch: 0,
+            boot_observation: BootPermitObservation::Unissued,
             coordinator: None,
             plan: plan.image.plan,
             address_space: plan.address_space,
@@ -2721,6 +2734,236 @@ impl<
             lifecycle_epoch: plan.lifecycle_epoch,
             launch: plan.launch,
         }
+    }
+
+    /// 从目标 root 自己的 exact lifecycle draft 产生 ProcessSelf observation。
+    /// Process 的存在由 lifecycle/D90 拥有；该 reservation 只拥有一个观察引用。
+    pub(crate) fn prepare_boot_process_self_handle(
+        &self,
+        draft: &BootRootLaunchDraft,
+        target_slot: u32,
+        bounds: GrantBounds,
+    ) -> Result<PreparedBootInitialHandle, KernelStatus> {
+        self.validate_boot_launch_draft(draft)?;
+        if bounds.rights.bits() == 0
+            || bounds.operation_budget_ceiling == 0
+            || bounds.delegation_depth != 0
+            || bounds.deadline.ticks == 0
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let revocation = self.boot_process_revocation(draft.process, draft.lifecycle_epoch)?;
+        PreparedBootInitialHandle::from_typed_producer(
+            target_slot,
+            draft.process,
+            GrantCeiling::new(bounds, revocation),
+        )
+    }
+
+    /// 为一个 non-PM root 的 exact Prepared StartPermit 建立唯一、尚未发布的 PM
+    /// observation reservation。semantic verifier 已证明 target 是 PM、source 是 non-PM；
+    /// lifecycle 在此重新绑定同代 exact drafts 和 owner Process。
+    pub(crate) fn prepare_boot_root_start_permit_handle(
+        &mut self,
+        owner: &BootRootLaunchDraft,
+        source: &BootRootLaunchDraft,
+        target_slot: u32,
+        bounds: GrantBounds,
+    ) -> Result<PreparedBootInitialHandle, KernelStatus> {
+        self.validate_boot_launch_draft(owner)?;
+        self.validate_boot_launch_draft(source)?;
+        if owner.boot_generation != source.boot_generation
+            || owner.process == source.process
+            || owner.permit == source.permit
+            || bounds.rights != Rights::NONE
+            || bounds.operation_budget_ceiling != 0
+            || bounds.delegation_depth != 0
+            || bounds.deadline.ticks == 0
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let revocation = self.boot_permit_revocation(source.permit)?;
+        let prepared = PreparedBootInitialHandle::from_typed_producer(
+            target_slot,
+            source.permit,
+            GrantCeiling::new(bounds, revocation),
+        )?;
+        match &mut self.permits[source.permit_slot] {
+            PermitSlot::Prepared {
+                boot_observation: observation,
+                ..
+            } if *observation == BootPermitObservation::Unissued => {
+                *observation = BootPermitObservation::Reserved {
+                    owner: owner.process,
+                };
+            }
+            _ => return Err(KernelStatus::OperationDenied),
+        }
+        Ok(prepared)
+    }
+
+    /// Whole-generation producer preflight 在 table staging 前失败时，把 lifecycle-owned
+    /// observation 原样退回。非 lifecycle object 必须由其自己的 authority 处理，错误时
+    /// token 原样返回，避免调用方误丢 owned reference。
+    pub(crate) fn return_unstaged_boot_lifecycle_handle(
+        &mut self,
+        owner: &BootRootLaunchDraft,
+        prepared: PreparedBootInitialHandle,
+    ) -> Result<(), (KernelStatus, PreparedBootInitialHandle)> {
+        let object = prepared.object();
+        if let Err(status) = self.validate_boot_initial_handle_owner(owner.process, object) {
+            return Err((status, prepared));
+        }
+        match object.kind {
+            HandleType::Process => Ok(()),
+            HandleType::StartPermit => {
+                self.return_boot_permit_observation(owner.process, object);
+                Ok(())
+            }
+            _ => Err((KernelStatus::WrongHandleType, prepared)),
+        }
+    }
+
+    /// BootStaged grant recheck 的 lifecycle 侧只读入口。调用方必须同时持有目标
+    /// Process gate；owner 防止把另一 root 的 ProcessSelf 或已预留给另一 PM 的 permit
+    /// 放进当前表。
+    pub(crate) fn boot_lifecycle_current_revocation(
+        &self,
+        owner: ObjectRef,
+        object: ObjectRef,
+    ) -> Result<RevocationStamp, KernelStatus> {
+        self.validate_boot_initial_handle_owner(owner, object)?;
+        match object.kind {
+            HandleType::Process => {
+                let slot = self.locate_process(object)?;
+                let lifecycle_epoch = match self.processes[slot] {
+                    ProcessSlot::Prepared {
+                        lifecycle_epoch, ..
+                    } => lifecycle_epoch,
+                    ProcessSlot::Live { fact, .. } => fact.lifecycle_epoch,
+                    _ => return Err(KernelStatus::OperationDenied),
+                };
+                self.boot_process_revocation(object, lifecycle_epoch)
+            }
+            HandleType::StartPermit => self.boot_permit_revocation(object),
+            _ => Err(KernelStatus::WrongHandleType),
+        }
+    }
+
+    fn validate_boot_launch_draft(&self, draft: &BootRootLaunchDraft) -> Result<(), KernelStatus> {
+        if !matches!(
+            self.processes[draft.process_slot],
+            ProcessSlot::Prepared {
+                generation,
+                lifecycle_epoch,
+                image,
+                permit: Some(permit),
+            } if generation == draft.process.generation
+                && lifecycle_epoch == draft.lifecycle_epoch
+                && image.thread == draft.thread
+                && image.address_space == draft.address_space
+                && permit == draft.permit
+        ) || !matches!(
+            self.permits[draft.permit_slot],
+            PermitSlot::Prepared {
+                generation,
+                issuer: PermitIssuer::BootServiceSet { generation: boot },
+                launch,
+                process,
+                lifecycle_epoch,
+                authority,
+                coordinator: None,
+                address_space,
+                boot_observation:
+                    BootPermitObservation::Unissued
+                    | BootPermitObservation::Reserved { .. }
+                    | BootPermitObservation::Published { .. },
+                ..
+            } if generation == draft.permit.generation
+                && boot == draft.boot_generation
+                && launch == draft.launch
+                && process == draft.process
+                && lifecycle_epoch == draft.lifecycle_epoch
+                && authority == draft.authority
+                && address_space == draft.address_space
+        ) || !matches!(
+            self.authorities[draft.authority.slot as usize],
+            LaunchAuthoritySlot::Occupied {
+                generation,
+                scope: LaunchAuthorityScope {
+                    issuer: IssuerClass::BootServiceSet,
+                    subject: ExecutionSubject::BootRoot { generation: boot, role },
+                    ..
+                },
+                ..
+            } if generation == draft.authority.generation
+                && boot == draft.boot_generation
+                && role == draft.role
+        ) {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok(())
+    }
+
+    fn boot_process_revocation(
+        &self,
+        process: ObjectRef,
+        expected_epoch: LifecycleEpoch,
+    ) -> Result<RevocationStamp, KernelStatus> {
+        let slot = self.locate_process(process)?;
+        let found_epoch = match self.processes[slot] {
+            ProcessSlot::Prepared {
+                lifecycle_epoch, ..
+            } => lifecycle_epoch,
+            ProcessSlot::Live { fact, .. } => fact.lifecycle_epoch,
+            ProcessSlot::ExitPending { .. }
+            | ProcessSlot::Reclaiming { .. }
+            | ProcessSlot::StartFailed { .. } => return Err(KernelStatus::ProcessExiting),
+            ProcessSlot::Draft { .. } | ProcessSlot::BootReserved { .. } => {
+                return Err(KernelStatus::OperationDenied)
+            }
+            ProcessSlot::Vacant { .. } | ProcessSlot::Retired => unreachable!(),
+        };
+        if found_epoch != expected_epoch {
+            return Err(KernelStatus::StaleHandle);
+        }
+        Ok(RevocationStamp::new(
+            object_revocation_authority(process)?,
+            expected_epoch.raw(),
+        ))
+    }
+
+    fn boot_permit_revocation(&self, permit: ObjectRef) -> Result<RevocationStamp, KernelStatus> {
+        let permit_slot = self
+            .locate_permit(permit)
+            .map_err(map_permit_locate_error)?;
+        let (authority, authority_generation) = match self.permits[permit_slot] {
+            PermitSlot::Prepared {
+                authority,
+                authority_generation,
+                boot_observation:
+                    BootPermitObservation::Unissued
+                    | BootPermitObservation::Reserved { .. }
+                    | BootPermitObservation::Published { .. },
+                ..
+            } => (authority, authority_generation),
+            _ => return Err(KernelStatus::OperationDenied),
+        };
+        let authority_slot = self.locate_launch_authority(authority)?;
+        let revocation_epoch = match self.authorities[authority_slot] {
+            LaunchAuthoritySlot::Occupied {
+                generation,
+                revocation_epoch,
+                ..
+            } if AuthorityGeneration::new(generation as u64) == Some(authority_generation) => {
+                revocation_epoch
+            }
+            _ => return Err(KernelStatus::StalePermit),
+        };
+        Ok(RevocationStamp::new(
+            object_revocation_authority(authority)?,
+            u64::from(revocation_epoch),
+        ))
     }
 
     /// 对一个 boot draft 的完整 typed InitialHandle set 做无副作用核对。这里不接受
@@ -2759,6 +3002,9 @@ impl<
                 .any(|item| item.object() == draft.permit)
         {
             return Err(KernelStatus::OperationDenied);
+        }
+        for item in prepared.iter().flatten() {
+            self.validate_boot_initial_handle_owner(draft.process, item.object())?;
         }
         if !matches!(
             self.permits[draft.permit_slot],
@@ -2930,9 +3176,15 @@ impl<
             draft.permit,
             expected_count,
         )?;
+        for_each_staged_grant(
+            self.publication.handles(draft.process_slot),
+            draft.permit,
+            |view| self.validate_boot_initial_handle_owner(draft.process, view.capability.object),
+        )?;
         Ok(PreparedBootRootHandleAbort {
             process_slot: draft.process_slot,
             authority_slot,
+            process: draft.process,
             permit: draft.permit,
             expected_count,
         })
@@ -2945,17 +3197,84 @@ impl<
         plan: PreparedBootRootHandleAbort,
         objects: &mut O,
     ) -> usize {
-        let released = commit_abort_boot_initial_handles(
+        let mut released_objects = [None; HANDLES];
+        let released = take_aborted_boot_initial_handles(
             self.publication.handles_mut(plan.process_slot),
             plan.permit,
             plan.expected_count,
-            objects,
+            &mut released_objects,
         );
+        for object in released_objects[..released].iter().flatten().copied() {
+            match object.kind {
+                HandleType::Process => {
+                    debug_assert_eq!(object, plan.process);
+                    // ProcessSelf observation does not own Process lifetime.
+                }
+                HandleType::StartPermit => {
+                    self.return_boot_permit_observation(plan.process, object);
+                }
+                _ => objects.release(object),
+            }
+        }
         match &mut self.authorities[plan.authority_slot] {
             LaunchAuthoritySlot::Occupied { staged, .. } => *staged = 0,
             _ => unreachable!("boot handle abort preflight fixed exact authority"),
         }
         released
+    }
+
+    fn validate_boot_initial_handle_owner(
+        &self,
+        owner: ObjectRef,
+        object: ObjectRef,
+    ) -> Result<(), KernelStatus> {
+        match object.kind {
+            HandleType::Process if object == owner => {
+                let slot = self.locate_process(object)?;
+                if matches!(
+                    self.processes[slot],
+                    ProcessSlot::Prepared { .. } | ProcessSlot::Live { .. }
+                ) {
+                    Ok(())
+                } else {
+                    Err(KernelStatus::OperationDenied)
+                }
+            }
+            HandleType::Process => Err(KernelStatus::OperationDenied),
+            HandleType::StartPermit => {
+                let slot = self
+                    .locate_permit(object)
+                    .map_err(map_permit_locate_error)?;
+                if matches!(
+                    self.permits[slot],
+                    PermitSlot::Prepared {
+                        boot_observation: BootPermitObservation::Reserved { owner: found },
+                        ..
+                    } if found == owner
+                ) {
+                    Ok(())
+                } else {
+                    Err(KernelStatus::OperationDenied)
+                }
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn return_boot_permit_observation(&mut self, owner: ObjectRef, permit: ObjectRef) {
+        let slot = permit.slot as usize;
+        match &mut self.permits[slot] {
+            PermitSlot::Prepared {
+                generation,
+                boot_observation,
+                ..
+            } if *generation == permit.generation
+                && *boot_observation == BootPermitObservation::Reserved { owner } =>
+            {
+                *boot_observation = BootPermitObservation::Unissued;
+            }
+            _ => unreachable!("boot handle abort preflight fixed exact permit observation"),
+        }
     }
 
     /// 只读核对尚未被任何外部观察/initial-handle staging/StartCommit 消费的 boot draft。
@@ -3005,6 +3324,7 @@ impl<
                 authority,
                 coordinator: None,
                 address_space,
+                boot_observation: BootPermitObservation::Unissued,
                 ..
             } if generation == draft.boot_generation
                 && launch == draft.launch
@@ -5095,6 +5415,7 @@ impl<
             authority_generation: AuthorityGeneration::new(generation as u64)
                 .expect("authority generation must be non-zero"),
             revocation_epoch,
+            boot_observation: BootPermitObservation::Ordinary,
             coordinator: None,
             plan,
             address_space: space,
@@ -7444,6 +7765,12 @@ fn process_ref(slot: u32, generation: u32) -> ObjectRef {
         .expect("process generation must be non-zero")
 }
 
+fn object_revocation_authority(object: ObjectRef) -> Result<u64, KernelStatus> {
+    RawHandle::new(object.slot, object.generation, object.kind)
+        .map(RawHandle::raw)
+        .ok_or(KernelStatus::ResourceExhausted)
+}
+
 fn locate_kind(object: ObjectRef, kind: HandleType, capacity: usize) -> Result<(), KernelStatus> {
     if object.kind != kind {
         return Err(KernelStatus::WrongHandleType);
@@ -9067,6 +9394,131 @@ mod tests {
 
     fn object(kind: HandleType, slot: u32, generation: u32) -> ObjectRef {
         ObjectRef::new(kind, slot, generation).unwrap()
+    }
+
+    fn boot_draft(
+        auth: &mut Auth,
+        generation: BootGenerationId,
+        role: RootRoleId,
+        launch: LaunchOperationId,
+        initial_handle_count: u32,
+    ) -> BootRootLaunchDraft {
+        let mut layout = testutil::fixture_boot_layout(launch, assembly());
+        layout.seal.pager = InitialPagerMode::BootWired { generation, role };
+        let space = auth.address_space_begin().unwrap();
+        let capacity = auth
+            .reserve_boot_root_launch_capacity(space, generation, role, initial_handle_count)
+            .unwrap();
+        for record in layout.mappings.iter().flatten().copied() {
+            auth.address_space_map(space, record).unwrap();
+        }
+        auth.address_space_seal(space, layout.seal).unwrap();
+        let plan = auth
+            .prepare_boot_root_launch_draft(
+                &capacity,
+                BootRootLaunchSpec {
+                    context: BoundExecutionContext {
+                        subject: ExecutionSubject::BootRoot { generation, role },
+                        workspace: WorkspaceId::new(20).unwrap(),
+                        package_instance: PackageInstanceId::new(u64::from(role.raw())).unwrap(),
+                        process: capacity.process(),
+                    },
+                    workspace_generation: 1,
+                    launch,
+                    assembly: assembly(),
+                    abi_revision: KERNEL_ABI_REVISION,
+                    execution_class: ExecutionClass::NativeRv64Integer,
+                    deadline: AbsoluteDeadline::new(150, 3),
+                    entry: MappingId::new(testutil::FIXTURE_ENTRY).unwrap(),
+                    entry_offset: testutil::FIXTURE_ENTRY_OFFSET,
+                    stack: MappingId::new(testutil::FIXTURE_STACK).unwrap(),
+                    initial_sp_offset: testutil::FIXTURE_SP_OFFSET,
+                    tls: Some(MappingId::new(testutil::FIXTURE_TLS).unwrap()),
+                    tls_offset: 0,
+                    initial_handle_count,
+                },
+            )
+            .unwrap();
+        auth.commit_boot_root_launch_draft(capacity, plan)
+    }
+
+    #[test]
+    fn boot_lifecycle_producers_bind_self_and_linear_pm_permit_then_reverse_cleanly() {
+        let mut auth = Auth::new(NoopPublication::new());
+        let generation = BootGenerationId::new(91).unwrap();
+        let pm = boot_draft(
+            &mut auth,
+            generation,
+            RootRoleId::new(1).unwrap(),
+            LaunchOperationId::new(501).unwrap(),
+            2,
+        );
+        let child = boot_draft(
+            &mut auth,
+            generation,
+            RootRoleId::new(2).unwrap(),
+            LaunchOperationId::new(502).unwrap(),
+            0,
+        );
+
+        let self_handle = auth
+            .prepare_boot_process_self_handle(&pm, 0, bounds(READ, 0))
+            .unwrap();
+        assert_eq!(self_handle.object(), pm.process());
+        assert_ne!(
+            auth.boot_lifecycle_current_revocation(pm.process(), pm.process())
+                .unwrap()
+                .authority,
+            0
+        );
+        let permit_bounds = GrantBounds::new(Rights::NONE, Deadline::new(90, 3), 0, 0);
+        let child_permit = auth
+            .prepare_boot_root_start_permit_handle(&pm, &child, 1, permit_bounds)
+            .unwrap();
+        assert_eq!(child_permit.object(), child.permit());
+        assert_eq!(
+            auth.boot_lifecycle_current_revocation(pm.process(), child.permit())
+                .unwrap()
+                .epoch,
+            0
+        );
+        assert!(matches!(
+            auth.prepare_boot_root_start_permit_handle(&pm, &child, 1, permit_bounds),
+            Err(KernelStatus::OperationDenied)
+        ));
+        assert!(matches!(
+            auth.prepare_boot_root_launch_handback(&child),
+            Err(KernelStatus::StalePermit)
+        ));
+
+        let mut handles = [Some(self_handle), Some(child_permit)];
+        let staging = auth
+            .prepare_boot_root_handle_staging(&pm, &handles)
+            .unwrap();
+        auth.commit_boot_root_handle_staging(&pm, staging, &mut handles);
+        let abort = auth.prepare_boot_root_handle_abort(&pm).unwrap();
+        let mut external = FakeObjects::new();
+        assert_eq!(auth.commit_boot_root_handle_abort(abort, &mut external), 2);
+        assert_eq!(external.releases, 0);
+
+        // Prepublication abort returned the child permit to the lifecycle producer instead of
+        // terminal-aborting it; exact reservation can be minted again and handback is unblocked
+        // once that retry is itself reversed.
+        let child_permit = auth
+            .prepare_boot_root_start_permit_handle(&pm, &child, 1, permit_bounds)
+            .unwrap();
+        let mut retry = [
+            Some(
+                auth.prepare_boot_process_self_handle(&pm, 0, bounds(READ, 0))
+                    .unwrap(),
+            ),
+            Some(child_permit),
+        ];
+        let staging = auth.prepare_boot_root_handle_staging(&pm, &retry).unwrap();
+        auth.commit_boot_root_handle_staging(&pm, staging, &mut retry);
+        let abort = auth.prepare_boot_root_handle_abort(&pm).unwrap();
+        auth.commit_boot_root_handle_abort(abort, &mut external);
+        assert!(auth.prepare_boot_root_launch_handback(&child).is_ok());
     }
 
     /// Host mechanism fixture 的可信 caller identity；production 由 trap 从
@@ -13526,7 +13978,7 @@ mod tests {
             auth.commit_boot_root_handle_abort(handle_abort, &mut objects),
             2
         );
-        assert_eq!(objects.releases, 2);
+        assert_eq!(objects.releases, 1);
         assert!(auth.handles(draft.process()).unwrap().is_quiescent());
 
         // production reservation 漂移时 handback 只读失败，不提前交回 AS 或改变进程。

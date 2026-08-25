@@ -350,6 +350,19 @@ GrantCeiling。plan object digest 固定 intent，StartFact 的 `InitialGrantDig
 target/object generation 和 grant；两者都必须进入 BootGeneration 审计绑定，任一不同都
 不能复用同一个已验证 generation。
 
+这里的 Move 是 authority ownership transfer，不表示磁盘 plan 或 materializer 可以复制
+permit。lifecycle 只允许同代 PM draft 对一个 non-PM source draft 建立唯一
+`BootReserved(exact PM Process)` observation；PM StartCommit 与目标 table 发布同一线性点才把它
+推进为 `BootPublished`。全代发布前撤销 staging 必须退回 `BootUnissued`，再由整代 launch
+handback 终止 draft；不得把预发布退回误解释为最后公开 observation 丢失。发布后才适用
+“最后 observation 消失即 terminal abort 尚未提交 root”的规则。其 revocation stamp 绑定
+source permit 保存的 exact LaunchAuthority generation/current epoch，而不是固定零 stamp。
+
+`ProcessSelf` 同样不携带 ObjectRef；materializer 只能选择目标 root 自己的 exact Process，
+并以该 Process generation/LifecycleEpoch 的 current stamp 合成 grant。ProcessSelf 是不拥有
+Process 寿命的 observation，释放它不会触发退出；它也不能借 `source_root_index` 指向另一个
+Process。
+
 RootImagePlan 不序列化 MemoryObject。M1 materializer 必须为每个 mapping record 恰好
 铸造一个本地 MemoryObject，因此 capacity reservation 的 `memory_objects` 必须 exact 等于
 全部 root 的 `mapping_records`，不能只检查 nonzero。对象 slot/generation、

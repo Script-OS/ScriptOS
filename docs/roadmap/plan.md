@@ -1148,6 +1148,15 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   handoff 归还后推进 object generation，且同一 BootGeneration 不可重铸。该切片没有为其它
   source kind 增加 generic fallback；Process/StartPermit lifecycle object observation、Endpoint
   graph 和 HiveBase/clock facet authority 仍是完整 composite 的剩余生产者。
+- **Decision（2026-08-25，lifecycle observation authority）**：`ProcessSelf` 固定为目标 root
+  自己的 exact Process observation，stamp 绑定 Process generation/LifecycleEpoch，释放不控制
+  Process 寿命。`RootStartPermit` 在 lifecycle 内采用
+  `BootUnissued -> BootReserved(exact PM Process) -> BootPublished(exact PM Process)` 线性观察
+  状态；其 stamp 绑定 source permit 的 LaunchAuthority generation/current revocation epoch。
+  producer/prepublication rollback 只把 Reserved 退回 Unissued，随后整代 handback 才终止 draft；
+  PM table 发布后最后 observation 丢失才必须 terminal-abort 未提交 root。实现不得用一个普通
+  no-op `ObjectAccess::release` 同时解释这两个阶段。下一实现切片先接 ProcessSelf/RootStartPermit
+  typed producer 与 exact reverse rollback，再把 Published 转换并入 PM-first StartCommit composite。
 - **Progress（2026-08-25，source-release 线性化纠正）**：ledger 不再在最后一份逐 root
   receipt 入账时提前标记 `RootsMaterialized`。正式顺序固定为
   `CapacityReserved -> RootReceiptsComplete -> SourceReleasePending -> RootsMaterialized`：
