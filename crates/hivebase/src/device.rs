@@ -38,6 +38,21 @@ pub enum DeviceAuthorityError {
     GenerationRetired,
 }
 
+/// Preflight proof for the first legal resource operation of one frozen inventory generation.
+/// It is HiveBase-private and can only be committed by the decision hart while no formal device
+/// lease is active.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PreparedGenerationOperationFloor {
+    floor: u64,
+    observed_high_watermark: u64,
+}
+
+impl PreparedGenerationOperationFloor {
+    pub(crate) const fn floor(self) -> u64 {
+        self.floor
+    }
+}
+
 /// 平台发现阶段写入的私有 physical window。`host_page_start` 永不进入 grant。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DeviceResourceWindow {
@@ -1361,6 +1376,7 @@ pub struct PhysicalDeviceAuthority<const DEVICES: usize, const LEASES: usize> {
     leases: [LeaseSlot; LEASES],
     next_lease_epoch: u64,
     next_bootstrap_epoch: u64,
+    generation_operation_floor: Option<u64>,
 }
 
 impl<const DEVICES: usize, const LEASES: usize> PhysicalDeviceAuthority<DEVICES, LEASES> {
@@ -1372,13 +1388,93 @@ impl<const DEVICES: usize, const LEASES: usize> PhysicalDeviceAuthority<DEVICES,
             leases: [LeaseSlot::fresh(); LEASES],
             next_lease_epoch: 1,
             next_bootstrap_epoch: 1,
+            generation_operation_floor: None,
         }
+    }
+
+    fn operation_high_watermark(&self) -> Result<u64, DeviceAuthorityError> {
+        let mut high = 0u64;
+        for slot in &self.devices {
+            if let PhysicalSlot::Live { record, .. } = slot {
+                if !matches!(
+                    record.owner,
+                    PhysicalOwner::Unleased
+                        | PhysicalOwner::Quiesced(_)
+                        | PhysicalOwner::BootstrapSourceClosed(_)
+                ) {
+                    return Err(DeviceAuthorityError::AlreadyLeased);
+                }
+                high = high.max(record.last_operation);
+            }
+        }
+        for slot in &self.leases {
+            match slot {
+                LeaseSlot::Vacant { .. } | LeaseSlot::Retired => {}
+                LeaseSlot::Prepared { .. }
+                | LeaseSlot::Live { .. }
+                | LeaseSlot::Revoking { .. } => return Err(DeviceAuthorityError::AlreadyLeased),
+                LeaseSlot::Revoked {
+                    binding,
+                    revoke_operation,
+                    ..
+                } => {
+                    high = high
+                        .max(binding.last_aperture_operation)
+                        .max(revoke_operation.raw());
+                }
+            }
+        }
+        Ok(high)
+    }
+
+    fn candidate_generation_operation_floor(&self) -> Result<u64, DeviceAuthorityError> {
+        if self.generation_operation_floor.is_some() {
+            return Err(DeviceAuthorityError::WrongState);
+        }
+        self.operation_high_watermark()?
+            .checked_add(1)
+            .ok_or(DeviceAuthorityError::GenerationRetired)
+    }
+
+    fn preflight_generation_operation_floor(
+        &self,
+        floor: u64,
+    ) -> Result<PreparedGenerationOperationFloor, DeviceAuthorityError> {
+        if floor == 0 || self.generation_operation_floor.is_some() {
+            return Err(DeviceAuthorityError::WrongState);
+        }
+        let observed_high_watermark = self.operation_high_watermark()?;
+        if observed_high_watermark.checked_add(1) != Some(floor) {
+            return Err(DeviceAuthorityError::StaleOperation);
+        }
+        Ok(PreparedGenerationOperationFloor {
+            floor,
+            observed_high_watermark,
+        })
+    }
+
+    fn commit_generation_operation_floor(&mut self, prepared: PreparedGenerationOperationFloor) {
+        assert!(self.generation_operation_floor.is_none());
+        assert_eq!(
+            self.operation_high_watermark()
+                .expect("floor preflight proved all formal device leases closed"),
+            prepared.observed_high_watermark,
+            "no device authority mutation may interleave floor preflight/commit"
+        );
+        assert_eq!(
+            prepared.observed_high_watermark.checked_add(1),
+            Some(prepared.floor)
+        );
+        self.generation_operation_floor = Some(prepared.floor);
     }
 
     pub fn register(
         &mut self,
         spec: PlatformDeviceSpec,
     ) -> Result<PhysicalDeviceId, DeviceAuthorityError> {
+        if self.generation_operation_floor.is_some() {
+            return Err(DeviceAuthorityError::WrongState);
+        }
         let spec = spec.validate()?;
         let slot = self
             .devices
@@ -1402,6 +1498,9 @@ impl<const DEVICES: usize, const LEASES: usize> PhysicalDeviceAuthority<DEVICES,
     }
 
     pub fn remove(&mut self, device: PhysicalDeviceId) -> Result<(), DeviceAuthorityError> {
+        if self.generation_operation_floor.is_some() {
+            return Err(DeviceAuthorityError::WrongState);
+        }
         let slot = self.locate_device(device)?;
         let record = self.device_record(slot)?;
         if !matches!(record.owner, PhysicalOwner::Unleased) {
@@ -1419,6 +1518,9 @@ impl<const DEVICES: usize, const LEASES: usize> PhysicalDeviceAuthority<DEVICES,
         resource_digest: [u8; 32],
         queue_reservation_epoch: u64,
     ) -> Result<PreparedBootstrapOwnership, DeviceAuthorityError> {
+        if self.generation_operation_floor.is_some() {
+            return Err(DeviceAuthorityError::WrongState);
+        }
         if digest_is_zero(&resource_digest) || queue_reservation_epoch == 0 {
             return Err(DeviceAuthorityError::InvalidSpec);
         }
@@ -1678,6 +1780,12 @@ impl<const DEVICES: usize, const LEASES: usize> PhysicalDeviceAuthority<DEVICES,
             PhysicalOwner::Unleased | PhysicalOwner::BootstrapSourceClosed(_)
         ) {
             return Err(DeviceAuthorityError::AlreadyLeased);
+        }
+        let generation_floor = self
+            .generation_operation_floor
+            .ok_or(DeviceAuthorityError::WrongState)?;
+        if operation.raw() < generation_floor {
+            return Err(DeviceAuthorityError::StaleOperation);
         }
         if operation.raw() <= record.last_operation {
             return Err(DeviceAuthorityError::StaleOperation);
@@ -1971,12 +2079,19 @@ impl<const DEVICES: usize, const LEASES: usize> PhysicalDeviceAuthority<DEVICES,
 
     fn aperture_operation_floor(&self, lease: DeviceLeaseId) -> Result<u64, DeviceAuthorityError> {
         let slot = self.locate_lease(lease)?;
-        match self.leases[slot] {
-            LeaseSlot::Live { binding, .. } | LeaseSlot::Revoking { binding, .. } => {
-                Ok(binding.last_aperture_operation)
-            }
-            _ => Err(DeviceAuthorityError::WrongState),
-        }
+        let binding = match self.leases[slot] {
+            LeaseSlot::Live { binding, .. } | LeaseSlot::Revoking { binding, .. } => binding,
+            _ => return Err(DeviceAuthorityError::WrongState),
+        };
+        let device_slot = self.locate_device(binding.physical_device)?;
+        let device_high_watermark = self.device_record(device_slot)?.last_operation;
+        let generation_floor = self
+            .generation_operation_floor
+            .ok_or(DeviceAuthorityError::WrongState)?;
+        Ok(binding
+            .last_aperture_operation
+            .max(device_high_watermark)
+            .max(generation_floor - 1))
     }
 
     fn commit_aperture_operation(
@@ -1987,6 +2102,24 @@ impl<const DEVICES: usize, const LEASES: usize> PhysicalDeviceAuthority<DEVICES,
         let slot = self
             .locate_lease(lease)
             .expect("aperture preflight fixed exact lease generation");
+        let physical_device = match self.leases[slot] {
+            LeaseSlot::Live { binding, .. } | LeaseSlot::Revoking { binding, .. } => {
+                binding.physical_device
+            }
+            _ => unreachable!("aperture operation only commits against active lease"),
+        };
+        let device_slot = self
+            .locate_device(physical_device)
+            .expect("active lease fixed exact physical-device generation");
+        let generation_floor = self
+            .generation_operation_floor
+            .expect("formal aperture operation requires an active generation floor");
+        let record = self
+            .device_record_mut(device_slot)
+            .expect("active lease fixed one live physical record");
+        assert!(operation.raw() >= generation_floor);
+        assert!(operation.raw() > record.last_operation);
+        record.last_operation = operation.raw();
         let binding = match &mut self.leases[slot] {
             LeaseSlot::Live { binding, .. } | LeaseSlot::Revoking { binding, .. } => binding,
             _ => unreachable!("aperture operation only commits against active lease"),
@@ -2104,6 +2237,22 @@ fn authority_mut() -> Result<&'static mut PlatformAuthority, DeviceAuthorityErro
     }
     // SAFETY：上方 decision-hart gate + HiveBase trap/startup 顺序执行模型。
     Ok(unsafe { &mut *PLATFORM_AUTHORITY.0.get() })
+}
+
+pub(crate) fn candidate_resource_operation_floor() -> Result<u64, DeviceAuthorityError> {
+    authority_mut()?.candidate_generation_operation_floor()
+}
+
+pub(crate) fn preflight_resource_operation_floor(
+    floor: u64,
+) -> Result<PreparedGenerationOperationFloor, DeviceAuthorityError> {
+    authority_mut()?.preflight_generation_operation_floor(floor)
+}
+
+pub(crate) fn commit_resource_operation_floor(prepared: PreparedGenerationOperationFloor) {
+    authority_mut()
+        .expect("floor preflight and commit remain on the decision hart")
+        .commit_generation_operation_floor(prepared);
 }
 
 pub fn register_platform_device(
@@ -2723,6 +2872,11 @@ mod tests {
             .preflight_bootstrap_source_closed(&receipt)
             .unwrap();
         authority.commit_bootstrap_source_closed(source_closed);
+        let floor = authority.candidate_generation_operation_floor().unwrap();
+        let prepared_floor = authority
+            .preflight_generation_operation_floor(floor)
+            .unwrap();
+        authority.commit_generation_operation_floor(prepared_floor);
         let driver = match authority
             .prepare_lease(device, workspace(), 1, operation(1))
             .unwrap()
@@ -2734,10 +2888,8 @@ mod tests {
         assert_eq!(
             authority
                 .prepare_bootstrap_by_digest([3; 32], 10)
-                .unwrap()
-                .binding
-                .bootstrap_epoch,
-            2
+                .unwrap_err(),
+            DeviceAuthorityError::WrongState
         );
     }
 
@@ -2776,6 +2928,84 @@ mod tests {
         assert_eq!(
             authority.remove(device).unwrap_err(),
             DeviceAuthorityError::AlreadyLeased
+        );
+    }
+
+    #[test]
+    fn generation_operation_floor_is_inclusive_monotonic_and_committed_once() {
+        let mut authority = PhysicalDeviceAuthority::<1, 1>::new();
+        let device = authority.register(block_spec([7; 32], 0x1000)).unwrap();
+        let slot = authority.locate_device(device).unwrap();
+        authority.device_record_mut(slot).unwrap().last_operation = 41;
+
+        assert_eq!(authority.candidate_generation_operation_floor(), Ok(42));
+        assert_eq!(
+            authority.preflight_generation_operation_floor(41),
+            Err(DeviceAuthorityError::StaleOperation)
+        );
+        let prepared = authority.preflight_generation_operation_floor(42).unwrap();
+        assert_eq!(prepared.floor(), 42);
+        authority.commit_generation_operation_floor(prepared);
+        assert_eq!(
+            authority.prepare_lease(device, workspace(), 1, operation(41)),
+            Err(DeviceAuthorityError::StaleOperation)
+        );
+        let prepared_lease = match authority
+            .prepare_lease(device, workspace(), 1, operation(42))
+            .unwrap()
+        {
+            PrepareLeaseOutcome::Prepared(lease) => lease,
+            PrepareLeaseOutcome::AlreadyCommitted(_) => panic!("unexpected committed lease"),
+        };
+        authority.commit_lease(prepared_lease).unwrap();
+        assert_eq!(
+            authority.aperture_operation_floor(prepared_lease.lease),
+            Ok(42)
+        );
+        authority.commit_aperture_operation(prepared_lease.lease, operation(43));
+        let slot = authority.locate_device(device).unwrap();
+        assert_eq!(authority.device_record(slot).unwrap().last_operation, 43);
+        assert_eq!(
+            authority.begin_revoke(prepared_lease.lease, operation(43)),
+            Err(DeviceAuthorityError::StaleOperation)
+        );
+        let revoke = authority
+            .begin_revoke(prepared_lease.lease, operation(44))
+            .unwrap();
+        let stopped = authority.record_hardware_stopped(revoke).unwrap();
+        authority.release_stopped(stopped).unwrap();
+        assert_eq!(
+            authority.remove(device),
+            Err(DeviceAuthorityError::WrongState)
+        );
+        assert_eq!(
+            authority.register(block_spec([8; 32], 0x2000)),
+            Err(DeviceAuthorityError::WrongState)
+        );
+        assert_eq!(
+            authority.candidate_generation_operation_floor(),
+            Err(DeviceAuthorityError::WrongState)
+        );
+        assert_eq!(
+            authority.preflight_generation_operation_floor(43),
+            Err(DeviceAuthorityError::WrongState)
+        );
+    }
+
+    #[test]
+    fn generation_operation_floor_never_wraps() {
+        let mut authority = PhysicalDeviceAuthority::<1, 1>::new();
+        let device = authority.register(block_spec([10; 32], 0x1000)).unwrap();
+        let slot = authority.locate_device(device).unwrap();
+        authority.device_record_mut(slot).unwrap().last_operation = u64::MAX;
+
+        assert_eq!(
+            authority.candidate_generation_operation_floor(),
+            Err(DeviceAuthorityError::GenerationRetired)
+        );
+        assert_eq!(
+            authority.preflight_generation_operation_floor(1),
+            Err(DeviceAuthorityError::StaleOperation)
         );
     }
 
