@@ -182,3 +182,39 @@ Process/StartCommit sequence 必须从当前 Live Process 的 kernel-owned `Star
 保留位、不保留 v2 decoder/target/compatibility route。SYSTEM MM 必须被普通 Ready 硬拒绝，
 它只能由 registry import + materializer retirement + handoff consume 的联合线性化点同时发布 Ready
 和下游 permit readiness。
+
+## 14. StartPermit wait facet 的联合提交细化
+
+直接定稿并已形成机制实现：`BootGenerationLedger`只保存每个non-PM root对应的kernel-private
+`WaitSourceId`，不新增长期authority对象。source在`RootsMaterialized`之后、PM首次StartCommit
+preflight之前由同一个Endpoint/WaitCore gate装配。所需source数精确等于
+`root_count - 1`；它必须与Endpoint、Invocation等同一WaitCore中的容量一起静态核算，不能另建
+boot专用source池。任一create/publish失败会销毁本轮已创建的完整前缀；ledger在最后一次不可失败
+赋值之前不暴露任何source，因此不存在半装配状态。无direct dependency的root以
+`CommitEligible` level开始，其余root以0开始。
+
+依赖变化采用level + sequence语义。Ready bit进入ledger时，只对“此前不满足、加入本bit后恰好满足”
+且尚未启动的下游permit发布`CommitEligible`；StartCommit成功把该exact permit改为`Terminal`；
+StartCommit后置检查失败、Ready失败、root丢失或PM丢失把所有尚未启动的permit统一改为`Terminal`。
+WaitCore的sequence变化本身允许spurious/edge wake，因此PM收到任何成功wait结果后必须重读level，
+并把返回的observed sequence用于下一次登记；不能把一次wake等同于StartCommit授权。
+
+每个跨authority操作在任何业务mutation之前同时preflight两套合法结果：non-PM StartCommit预检
+“成功时本permit Terminal”和“后置失败时全体未启动permit Terminal”；PM StartCommit预检失败时的
+全体Terminal；Ready/MM handoff预检本次新满足的全部下游source。随后ledger mask/fact和WaitCore
+readiness在同一exclusive gate中不可失败地提交。返回值使用`must_use`联合结果携带`WakeBatch`；
+materializer的终端错误同样携带wake，调用者必须在释放scheduler gate前逐项交付，不能以返回Err为由
+丢弃唤醒。PM自身失败发生在PM尚不可调度之前，因而该路径的wake batch必须机械地为空。
+
+非联合的`preflight_root_start`、`commit_root_started`、raw Ready receipt等入口只保留在`cfg(test)`；
+production materializer只能调用带WaitCore的组合入口。SYSTEM MM的Ready仍在registry import、
+materializer retirement、handoff consume之后提交ledger bit和下游readiness；普通Ready路径不会因此获得
+MM例外。Active/Unhealthy generation在M1直到reboot都是terminal，所以source保留到generation lifetime
+结束；未来若支持同一kernel lifetime内切换generation，必须先终结并detach所有wait、逐source
+`destroy_source`推进generation，再允许ledger slot复用，不能清空数组冒充回收。
+
+边界披露：当前真实production formal runtime仍保持`WaitCore<SOURCES=0, REGISTRATIONS=0>`，也没有
+可启动的D114 ledger static。此切片闭合了ledger/materializer/WaitCore机制和host集成证据，但不会为了
+宣称ABI已运行而提前扩容或把test ledger接入旧runtime。C3必须按最终MachineGeneration root/endpoint/
+invocation数量一次核算source与registration容量，安装唯一production ledger和StartPermit/lifecycle/
+外部object联合router，随后才能把ABI v3 `BootRootReady`从`UnsupportedOperation`切到真实提交。

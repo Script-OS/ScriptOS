@@ -7,7 +7,10 @@
 use shared::{
     boot_bundle::{BootBundleSourceRollbackReceipt, MAX_BOOT_ROOTS},
     boot_kernel::boot_generation_materialized_digest,
-    kernel_abi::HandleType,
+    kernel_abi::{
+        HandleType, KernelStatus, START_PERMIT_READY_COMMIT_ELIGIBLE, START_PERMIT_READY_MASK,
+        START_PERMIT_READY_TERMINAL,
+    },
 };
 
 use crate::{
@@ -24,6 +27,7 @@ use crate::{
         AddressSpaceId, BootGenerationId, BoundExecutionContext, ExecutionSubject, LifecycleEpoch,
         PermitIssuer, PreparedBootRootReady, RootRoleId, StartFact, TerminationFact,
     },
+    wait::{WaitCore, WaitSourceId, WakeBatch},
 };
 use shared::kernel_abi::KERNEL_ABI_REVISION;
 
@@ -72,6 +76,7 @@ pub enum BootGenerationLedgerError {
     InvalidFailureFact,
     UnknownRootProcess,
     InvalidRollbackReceipt,
+    WaitAuthorityRejected(KernelStatus),
 }
 
 /// Opaque evidence that the one boot materializer journal held every authority reservation needed
@@ -466,6 +471,33 @@ pub struct BootGenerationHealth {
     pub unhealthy: Option<(u32, BootGenerationUnhealthyReason)>,
 }
 
+/// A ledger mutation and the scheduler work made visible by the same readiness linearization.
+/// Callers must deliver every returned WaitId before releasing their outer scheduler gate.
+#[must_use = "boot readiness wakes must be delivered to the scheduler"]
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct BootGenerationWaitCommit<T, const THREADS: usize> {
+    value: T,
+    wakes: WakeBatch<THREADS>,
+}
+
+impl<T, const THREADS: usize> BootGenerationWaitCommit<T, THREADS> {
+    pub(crate) fn new(value: T, wakes: WakeBatch<THREADS>) -> Self {
+        Self { value, wakes }
+    }
+
+    pub(crate) fn into_parts(self) -> (T, WakeBatch<THREADS>) {
+        (self.value, self.wakes)
+    }
+
+    pub(crate) const fn value(&self) -> &T {
+        &self.value
+    }
+
+    pub(crate) const fn wakes(&self) -> &WakeBatch<THREADS> {
+        &self.wakes
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct BootRootStartPlan {
     generation: BootGenerationId,
@@ -479,6 +511,28 @@ pub(crate) struct BootRootStartPlan {
     expected_context: BoundExecutionContext,
     expected_lifecycle_epoch: LifecycleEpoch,
     expected_initial_layout_seal_digest: [u8; 32],
+    permit_wait_source: Option<WaitSourceId>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct BootPermitReadinessPublish {
+    source: WaitSourceId,
+    readiness: u32,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct BootPermitReadinessPlan {
+    transition_sequence: u64,
+    publishes: [Option<BootPermitReadinessPublish>; MAX_BOOT_ROOTS],
+}
+
+impl BootPermitReadinessPlan {
+    const fn empty(transition_sequence: u64) -> Self {
+        Self {
+            transition_sequence,
+            publishes: [None; MAX_BOOT_ROOTS],
+        }
+    }
 }
 
 /// RootsMaterialized -> PmHandoffSealed -> Active(PM Started) 的 joint plan。中间 phase
@@ -487,6 +541,18 @@ pub(crate) struct BootRootStartPlan {
 pub(crate) struct PreparedBootPmStart {
     handoff: BootPmHandoffReceipt,
     root_start: BootRootStartPlan,
+    failure_readiness: BootPermitReadinessPlan,
+}
+
+/// A non-PM admission plan fixes both legal outcomes before lifecycle publication: success
+/// terminalizes this exact StartPermit; any later authority rejection poisons the generation and
+/// terminalizes every still-unstarted permit. Both halves are preflighted against one WaitCore
+/// sequence domain before the operation crosses its terminal boundary.
+#[must_use = "a prepared root start must commit either success or generation-terminal failure"]
+pub(crate) struct PreparedBootRootStart {
+    root_start: BootRootStartPlan,
+    success_readiness: BootPermitReadinessPlan,
+    failure_readiness: BootPermitReadinessPlan,
 }
 
 /// Armed handoff、MM private import 与 generation Ready 的短生命 joint plan。
@@ -497,6 +563,7 @@ pub(crate) struct PreparedBootMmReady {
     root_index: u32,
     fact: BootMemoryHandoffCommitFact,
     handoff_digest: [u8; 32],
+    readiness: BootPermitReadinessPlan,
 }
 
 impl BootRootStartPlan {
@@ -665,6 +732,9 @@ pub struct BootGenerationLedger {
     start_sequences: [u64; MAX_BOOT_ROOTS],
     start_lifecycle_epochs: [Option<LifecycleEpoch>; MAX_BOOT_ROOTS],
     ready_contract_digests: [[u8; 32]; MAX_BOOT_ROOTS],
+    /// One kernel-private wait facet for every non-PM StartPermit. The source identity never
+    /// enters a HandleTable or receipt; the exact StartPermit remains the only user-visible key.
+    start_permit_wait_sources: [Option<WaitSourceId>; MAX_BOOT_ROOTS],
     unhealthy: Option<(u32, BootGenerationUnhealthyReason)>,
     root_termination_fact: Option<TerminationFact>,
     ready_failure_fact: Option<BootRootReadyFailureReceipt>,
@@ -696,6 +766,7 @@ impl BootGenerationLedger {
             start_sequences: [0; MAX_BOOT_ROOTS],
             start_lifecycle_epochs: [None; MAX_BOOT_ROOTS],
             ready_contract_digests: [[0; 32]; MAX_BOOT_ROOTS],
+            start_permit_wait_sources: [None; MAX_BOOT_ROOTS],
             unhealthy: None,
             root_termination_fact: None,
             ready_failure_fact: None,
@@ -1042,6 +1113,194 @@ impl BootGenerationLedger {
         Ok(())
     }
 
+    /// Allocate and bind every non-PM StartPermit wait facet before PM can become schedulable.
+    ///
+    /// Sources are first created into a private local array. Until the final ledger assignment no
+    /// object resolver can discover them, so capacity failure can destroy the whole prefix without
+    /// waking a Thread or exposing a partial PM dependency view. Roots with no direct StartAfter
+    /// edge begin CommitEligible; all other sources begin with readiness zero.
+    pub(crate) fn arm_start_permit_wait_facets<
+        const THREADS: usize,
+        const SOURCES: usize,
+        const REGISTRATIONS: usize,
+    >(
+        &mut self,
+        waits: &mut WaitCore<THREADS, SOURCES, REGISTRATIONS>,
+    ) -> Result<(), BootGenerationLedgerError> {
+        self.require_phase(BootGenerationPhase::RootsMaterialized)?;
+        let blueprint = self.blueprint.expect("phase has blueprint");
+        if self.start_permit_wait_sources.iter().any(Option::is_some) {
+            self.validate_complete_wait_facet_set(waits)?;
+            return Ok(());
+        }
+
+        let mut created = [None; MAX_BOOT_ROOTS];
+        for root_index in 0..blueprint.root_count as usize {
+            if root_index == blueprint.pm_root_index as usize {
+                continue;
+            }
+            let source = match waits.create_source() {
+                Ok(source) => source,
+                Err(status) => {
+                    destroy_unpublished_sources(waits, &mut created);
+                    return Err(BootGenerationLedgerError::WaitAuthorityRejected(status));
+                }
+            };
+            created[root_index] = Some(source);
+            let root = blueprint
+                .root(root_index)
+                .expect("authenticated root_count bounds every root");
+            if root.dependency_mask == 0 {
+                match waits.publish_readiness(source, START_PERMIT_READY_COMMIT_ELIGIBLE) {
+                    Ok(wakes) => assert!(
+                        wakes.as_slice().is_empty(),
+                        "an undiscoverable boot source cannot have a waiter"
+                    ),
+                    Err(status) => {
+                        destroy_unpublished_sources(waits, &mut created);
+                        return Err(BootGenerationLedgerError::WaitAuthorityRejected(status));
+                    }
+                }
+            }
+        }
+        self.start_permit_wait_sources = created;
+        self.bump_transition();
+        Ok(())
+    }
+
+    /// Resolve the intrinsic readiness facet of one exact generation-local StartPermit.
+    /// Lifecycle/grant/revocation validation must precede this lookup in the composite object
+    /// router; this method owns only the BootGeneration dependency predicate and source binding.
+    pub(crate) fn resolve_start_permit_wait_source(
+        &self,
+        permit: ObjectRef,
+        interests: u32,
+    ) -> Result<WaitSourceId, KernelStatus> {
+        if permit.kind != HandleType::StartPermit {
+            return Err(KernelStatus::WrongHandleType);
+        }
+        if interests == 0 || interests & !START_PERMIT_READY_MASK != 0 {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        if !matches!(
+            self.phase,
+            BootGenerationPhase::RootsMaterialized
+                | BootGenerationPhase::PmHandoffSealed
+                | BootGenerationPhase::Active
+                | BootGenerationPhase::Unhealthy
+        ) {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let blueprint = self.blueprint.ok_or(KernelStatus::OperationDenied)?;
+        let root_index = self
+            .roots
+            .iter()
+            .take(blueprint.root_count as usize)
+            .position(|root| root.is_some_and(|root| root.start_permit == permit))
+            .ok_or(KernelStatus::InvalidHandle)?;
+        if root_index == blueprint.pm_root_index as usize {
+            return Err(KernelStatus::OperationDenied);
+        }
+        self.start_permit_wait_sources[root_index].ok_or(KernelStatus::OperationDenied)
+    }
+
+    fn validate_complete_wait_facet_set<
+        const THREADS: usize,
+        const SOURCES: usize,
+        const REGISTRATIONS: usize,
+    >(
+        &self,
+        waits: &WaitCore<THREADS, SOURCES, REGISTRATIONS>,
+    ) -> Result<(), BootGenerationLedgerError> {
+        let blueprint = self.blueprint.expect("phase has blueprint");
+        for root_index in 0..MAX_BOOT_ROOTS {
+            let expected = root_index < blueprint.root_count as usize
+                && root_index != blueprint.pm_root_index as usize;
+            match (expected, self.start_permit_wait_sources[root_index]) {
+                (true, Some(source)) => waits
+                    .preflight_publish_readiness(source)
+                    .map_err(BootGenerationLedgerError::WaitAuthorityRejected)?,
+                (false, None) => {}
+                (true, None) | (false, Some(_)) => {
+                    return Err(BootGenerationLedgerError::WaitAuthorityRejected(
+                        KernelStatus::OperationDenied,
+                    ))
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn preflight_terminal_unstarted_permits<
+        const THREADS: usize,
+        const SOURCES: usize,
+        const REGISTRATIONS: usize,
+    >(
+        &self,
+        waits: &WaitCore<THREADS, SOURCES, REGISTRATIONS>,
+    ) -> Result<BootPermitReadinessPlan, BootGenerationLedgerError> {
+        let blueprint = self.blueprint.expect("published phase has blueprint");
+        let mut plan = BootPermitReadinessPlan::empty(self.transition_sequence);
+        for root_index in 0..blueprint.root_count as usize {
+            if root_index == blueprint.pm_root_index as usize
+                || self.started_mask & (1u16 << root_index) != 0
+            {
+                continue;
+            }
+            let source = self.start_permit_wait_sources[root_index].ok_or(
+                BootGenerationLedgerError::WaitAuthorityRejected(KernelStatus::OperationDenied),
+            )?;
+            waits
+                .preflight_publish_readiness(source)
+                .map_err(BootGenerationLedgerError::WaitAuthorityRejected)?;
+            plan.publishes[root_index] = Some(BootPermitReadinessPublish {
+                source,
+                readiness: START_PERMIT_READY_TERMINAL,
+            });
+        }
+        Ok(plan)
+    }
+
+    fn preflight_newly_eligible_permits<
+        const THREADS: usize,
+        const SOURCES: usize,
+        const REGISTRATIONS: usize,
+    >(
+        &self,
+        becoming_ready_root: u32,
+        waits: &WaitCore<THREADS, SOURCES, REGISTRATIONS>,
+    ) -> Result<BootPermitReadinessPlan, BootGenerationLedgerError> {
+        let blueprint = self.blueprint.expect("active phase has blueprint");
+        let new_ready_mask = self.ready_mask | (1u16 << becoming_ready_root);
+        let mut plan = BootPermitReadinessPlan::empty(self.transition_sequence);
+        for root_index in 0..blueprint.root_count as usize {
+            if root_index == blueprint.pm_root_index as usize
+                || self.started_mask & (1u16 << root_index) != 0
+            {
+                continue;
+            }
+            let root = blueprint
+                .root(root_index)
+                .expect("authenticated root_count bounds every root");
+            let was_eligible = root.dependency_mask & self.ready_mask == root.dependency_mask;
+            let is_eligible = root.dependency_mask & new_ready_mask == root.dependency_mask;
+            if was_eligible || !is_eligible {
+                continue;
+            }
+            let source = self.start_permit_wait_sources[root_index].ok_or(
+                BootGenerationLedgerError::WaitAuthorityRejected(KernelStatus::OperationDenied),
+            )?;
+            waits
+                .preflight_publish_readiness(source)
+                .map_err(BootGenerationLedgerError::WaitAuthorityRejected)?;
+            plan.publishes[root_index] = Some(BootPermitReadinessPublish {
+                source,
+                readiness: START_PERMIT_READY_COMMIT_ELIGIBLE,
+            });
+        }
+        Ok(plan)
+    }
+
     #[cfg(test)]
     pub fn seal_pm_handoff(
         &mut self,
@@ -1103,18 +1362,24 @@ impl BootGenerationLedger {
     /// 保存的 exact BootStaged snapshot；permit mask 与逐 root StartPermit identity 则由 ledger
     /// 自己的 resident receipts 重算。调用方不能提供 handoff digest，也不能先推进 phase 再
     /// 尝试取得 root-start plan。
-    pub(crate) fn preflight_pm_start(
+    pub(crate) fn preflight_pm_start<
+        const THREADS: usize,
+        const SOURCES: usize,
+        const REGISTRATIONS: usize,
+    >(
         &self,
         generation: BootGenerationId,
         pm_process: ObjectRef,
         pm_initial_table: HandleTableSnapshotId,
         pinned_permit_mask: u16,
+        waits: &WaitCore<THREADS, SOURCES, REGISTRATIONS>,
     ) -> Result<PreparedBootPmStart, BootGenerationLedgerError> {
         self.require_phase(BootGenerationPhase::RootsMaterialized)?;
         if self.resident_receipt.is_none()
             || self
                 .inventory_frozen
                 .is_none_or(|frozen| Some(frozen.bound()) != self.inventory_bound)
+            || !self.wait_facets_are_complete()
             || pm_initial_table.bytes() == [0; 32]
         {
             return Err(BootGenerationLedgerError::ResidentReceiptMissing);
@@ -1159,9 +1424,11 @@ impl BootGenerationLedger {
             .transition_sequence
             .checked_add(1)
             .ok_or(BootGenerationLedgerError::GenerationIdExhausted)?;
+        let failure_readiness = self.preflight_terminal_unstarted_permits(waits)?;
         Ok(PreparedBootPmStart {
             handoff,
             root_start,
+            failure_readiness,
         })
     }
 
@@ -1177,17 +1444,22 @@ impl BootGenerationLedger {
         self.pm_handoff = Some(plan.handoff);
         self.phase = BootGenerationPhase::PmHandoffSealed;
         self.bump_transition();
-        self.commit_root_started(plan.root_start, fact);
+        self.commit_root_started_without_wait(plan.root_start, fact);
     }
 
     /// Valid PM StartCommit rejection after lifecycle has emitted the exact D90 StartFailed fact.
     /// A failed preflight never published/pinned the PM table, so it must move directly from
     /// RootsMaterialized to Unhealthy without fabricating a PmHandoffSealed receipt.
-    pub(crate) fn commit_pm_start_failed(
+    pub(crate) fn commit_pm_start_failed<
+        const THREADS: usize,
+        const SOURCES: usize,
+        const REGISTRATIONS: usize,
+    >(
         &mut self,
         plan: PreparedBootPmStart,
         termination: TerminationFact,
-    ) -> BootGenerationHealth {
+        waits: &mut WaitCore<THREADS, SOURCES, REGISTRATIONS>,
+    ) -> BootGenerationWaitCommit<BootGenerationHealth, THREADS> {
         assert_eq!(self.phase, BootGenerationPhase::RootsMaterialized);
         assert_eq!(
             plan.handoff.generation,
@@ -1210,16 +1482,25 @@ impl BootGenerationLedger {
             crate::lifecycle::TerminationCause::StartFailed
         );
         assert_eq!(self.started_mask & (1u16 << pm_root_index), 0);
+        assert_eq!(
+            plan.failure_readiness.transition_sequence,
+            self.transition_sequence
+        );
         self.root_termination_fact = Some(termination);
         self.unhealthy = Some((
             pm_root_index,
             BootGenerationUnhealthyReason::RootStartFailed,
         ));
         self.phase = BootGenerationPhase::Unhealthy;
+        let wakes = commit_permit_readiness(waits, plan.failure_readiness);
         self.bump_transition();
-        self.health().expect("failed PM generation has health")
+        BootGenerationWaitCommit::new(
+            self.health().expect("failed PM generation has health"),
+            wakes,
+        )
     }
 
+    #[cfg(test)]
     pub(crate) fn preflight_pm_publication(
         &self,
         generation: BootGenerationId,
@@ -1231,7 +1512,17 @@ impl BootGenerationLedger {
         )
     }
 
+    #[cfg(test)]
     pub(crate) fn preflight_root_start(
+        &self,
+        generation: BootGenerationId,
+        coordinator: ObjectRef,
+        root_index: u32,
+    ) -> Result<BootRootStartPlan, BootGenerationLedgerError> {
+        self.preflight_root_start_without_wait(generation, coordinator, root_index)
+    }
+
+    fn preflight_root_start_without_wait(
         &self,
         generation: BootGenerationId,
         coordinator: ObjectRef,
@@ -1258,10 +1549,47 @@ impl BootGenerationLedger {
         self.preflight_root(generation, root_index)
     }
 
+    pub(crate) fn preflight_root_start_with_wait<
+        const THREADS: usize,
+        const SOURCES: usize,
+        const REGISTRATIONS: usize,
+    >(
+        &self,
+        generation: BootGenerationId,
+        coordinator: ObjectRef,
+        root_index: u32,
+        waits: &WaitCore<THREADS, SOURCES, REGISTRATIONS>,
+    ) -> Result<PreparedBootRootStart, BootGenerationLedgerError> {
+        let root_start =
+            self.preflight_root_start_without_wait(generation, coordinator, root_index)?;
+        let source = root_start.permit_wait_source.ok_or(
+            BootGenerationLedgerError::WaitAuthorityRejected(KernelStatus::OperationDenied),
+        )?;
+        waits
+            .preflight_publish_readiness(source)
+            .map_err(BootGenerationLedgerError::WaitAuthorityRejected)?;
+        let mut success_readiness = BootPermitReadinessPlan::empty(self.transition_sequence);
+        success_readiness.publishes[root_index as usize] = Some(BootPermitReadinessPublish {
+            source,
+            readiness: START_PERMIT_READY_TERMINAL,
+        });
+        let failure_readiness = self.preflight_terminal_unstarted_permits(waits)?;
+        Ok(PreparedBootRootStart {
+            root_start,
+            success_readiness,
+            failure_readiness,
+        })
+    }
+
     /// Infallible half of the PM/root StartCommit + generation-ledger joint linearization gate.
     /// A mismatch is a kernel invariant violation: the caller must hold the same mutation gate
     /// across lifecycle preflight, lifecycle commit and this method.
+    #[cfg(test)]
     pub(crate) fn commit_root_started(&mut self, plan: BootRootStartPlan, fact: StartFact) {
+        self.commit_root_started_without_wait(plan, fact);
+    }
+
+    fn commit_root_started_without_wait(&mut self, plan: BootRootStartPlan, fact: StartFact) {
         assert_eq!(plan.generation, self.generation.expect("active generation"));
         assert_eq!(plan.transition_sequence, self.transition_sequence);
         assert!(matches_start_fact(plan, fact));
@@ -1282,49 +1610,202 @@ impl BootGenerationLedger {
         self.bump_transition();
     }
 
+    pub(crate) fn commit_root_started_with_wait<
+        const THREADS: usize,
+        const SOURCES: usize,
+        const REGISTRATIONS: usize,
+    >(
+        &mut self,
+        plan: PreparedBootRootStart,
+        fact: StartFact,
+        waits: &mut WaitCore<THREADS, SOURCES, REGISTRATIONS>,
+    ) -> WakeBatch<THREADS> {
+        assert_eq!(
+            plan.root_start.transition_sequence,
+            self.transition_sequence
+        );
+        assert_eq!(
+            plan.success_readiness.transition_sequence,
+            self.transition_sequence
+        );
+        let root_plan = plan.root_start;
+        assert_eq!(
+            root_plan.generation,
+            self.generation.expect("active generation")
+        );
+        assert!(matches_start_fact(root_plan, fact));
+        let bit = 1u16 << root_plan.root_index;
+        assert_eq!(self.started_mask & bit, 0);
+        assert_eq!(self.phase, BootGenerationPhase::Active);
+        self.started_mask |= bit;
+        self.start_sequences[root_plan.root_index as usize] = fact.start_commit_sequence;
+        self.start_lifecycle_epochs[root_plan.root_index as usize] = Some(fact.lifecycle_epoch);
+        let wakes = commit_permit_readiness(waits, plan.success_readiness);
+        self.bump_transition();
+        wakes
+    }
+
     /// Terminal non-PM StartCommit rejection after the admission/DAG gate succeeded but a later
     /// authority recheck failed. No Started bit was ever published; the exact D90 StartFailed fact
     /// closes the prepared root and monotonically poisons the generation.
-    pub(crate) fn commit_root_start_failed(
+    pub(crate) fn commit_root_start_failed<
+        const THREADS: usize,
+        const SOURCES: usize,
+        const REGISTRATIONS: usize,
+    >(
         &mut self,
-        plan: BootRootStartPlan,
+        plan: PreparedBootRootStart,
         termination: TerminationFact,
-    ) -> BootGenerationHealth {
+        waits: &mut WaitCore<THREADS, SOURCES, REGISTRATIONS>,
+    ) -> BootGenerationWaitCommit<BootGenerationHealth, THREADS> {
         assert_eq!(self.phase, BootGenerationPhase::Active);
-        assert_eq!(plan.generation, self.generation.expect("active generation"));
-        assert_eq!(plan.transition_sequence, self.transition_sequence);
+        let root_plan = plan.root_start;
+        assert_eq!(
+            root_plan.generation,
+            self.generation.expect("active generation")
+        );
+        assert_eq!(root_plan.transition_sequence, self.transition_sequence);
+        assert_eq!(
+            plan.failure_readiness.transition_sequence,
+            self.transition_sequence
+        );
         assert_ne!(
-            plan.root_index,
+            root_plan.root_index,
             self.blueprint.expect("phase has blueprint").pm_root_index
         );
-        assert_eq!(termination.process, plan.expected_process);
-        assert_eq!(termination.lifecycle_epoch, plan.expected_lifecycle_epoch);
-        assert_eq!(termination.address_space, Some(plan.expected_address_space));
-        assert_eq!(termination.context, Some(plan.expected_context));
+        assert_eq!(termination.process, root_plan.expected_process);
+        assert_eq!(
+            termination.lifecycle_epoch,
+            root_plan.expected_lifecycle_epoch
+        );
+        assert_eq!(
+            termination.address_space,
+            Some(root_plan.expected_address_space)
+        );
+        assert_eq!(termination.context, Some(root_plan.expected_context));
         assert_eq!(
             termination.cause,
             crate::lifecycle::TerminationCause::StartFailed
         );
-        assert_eq!(self.started_mask & (1u16 << plan.root_index), 0);
+        assert_eq!(self.started_mask & (1u16 << root_plan.root_index), 0);
         self.root_termination_fact = Some(termination);
         self.unhealthy = Some((
-            plan.root_index,
+            root_plan.root_index,
             BootGenerationUnhealthyReason::RootStartFailed,
         ));
         self.phase = BootGenerationPhase::Unhealthy;
+        let wakes = commit_permit_readiness(waits, plan.failure_readiness);
         self.bump_transition();
-        self.health().expect("failed root generation has health")
+        BootGenerationWaitCommit::new(
+            self.health().expect("failed root generation has health"),
+            wakes,
+        )
     }
 
     /// Ordinary BootRoot Ready gate. The receipt identity is derived only from the exact
     /// kernel-owned StartFact; callers may supply the initialized interface contract digest but
     /// cannot self-report generation/root/process/sequence. SYSTEM MM is deliberately excluded:
     /// its Ready bit belongs to the later memory-handoff ownership transfer.
+    #[cfg(test)]
     pub(crate) fn record_root_ready_from_lifecycle(
         &mut self,
         caller: PreparedBootRootReady,
         ready_contract_digest: [u8; 32],
     ) -> Result<BootGenerationHealth, BootGenerationLedgerError> {
+        let receipt = self.ready_receipt_from_lifecycle(caller, ready_contract_digest)?;
+        self.record_root_ready(receipt)
+    }
+
+    pub(crate) fn record_root_ready_from_lifecycle_with_wait<
+        const THREADS: usize,
+        const SOURCES: usize,
+        const REGISTRATIONS: usize,
+    >(
+        &mut self,
+        caller: PreparedBootRootReady,
+        ready_contract_digest: [u8; 32],
+        waits: &mut WaitCore<THREADS, SOURCES, REGISTRATIONS>,
+    ) -> Result<BootGenerationWaitCommit<BootGenerationHealth, THREADS>, BootGenerationLedgerError>
+    {
+        let receipt = self.ready_receipt_from_lifecycle(caller, ready_contract_digest)?;
+        self.commit_root_ready_receipt_with_wait(receipt, waits)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn record_root_ready_with_wait<
+        const THREADS: usize,
+        const SOURCES: usize,
+        const REGISTRATIONS: usize,
+    >(
+        &mut self,
+        receipt: BootRootReadyReceipt,
+        waits: &mut WaitCore<THREADS, SOURCES, REGISTRATIONS>,
+    ) -> Result<BootGenerationWaitCommit<BootGenerationHealth, THREADS>, BootGenerationLedgerError>
+    {
+        if receipt.generation
+            != self
+                .generation
+                .ok_or(BootGenerationLedgerError::WrongPhase)?
+        {
+            return Err(BootGenerationLedgerError::WrongGeneration);
+        }
+        let index = receipt.root_index as usize;
+        let root = self
+            .roots
+            .get(index)
+            .copied()
+            .flatten()
+            .ok_or(BootGenerationLedgerError::InvalidReadyReceipt)?;
+        let bit = 1u16 << receipt.root_index;
+        if receipt.root_index == self.blueprint.expect("phase has blueprint").mm_root_index
+            || self.started_mask & bit == 0
+            || root.process != receipt.process
+            || self.start_sequences[index] != receipt.start_commit_sequence
+        {
+            return Err(BootGenerationLedgerError::InvalidReadyReceipt);
+        }
+        self.commit_root_ready_receipt_with_wait(receipt, waits)
+    }
+
+    fn commit_root_ready_receipt_with_wait<
+        const THREADS: usize,
+        const SOURCES: usize,
+        const REGISTRATIONS: usize,
+    >(
+        &mut self,
+        receipt: BootRootReadyReceipt,
+        waits: &mut WaitCore<THREADS, SOURCES, REGISTRATIONS>,
+    ) -> Result<BootGenerationWaitCommit<BootGenerationHealth, THREADS>, BootGenerationLedgerError>
+    {
+        let index = receipt.root_index as usize;
+        let bit = 1u16 << receipt.root_index;
+        if self.ready_mask & bit != 0 {
+            return if self.ready_contract_digests[index] == receipt.ready_contract_digest {
+                Ok(BootGenerationWaitCommit::new(
+                    self.health().expect("published generation has health"),
+                    WakeBatch::new(),
+                ))
+            } else {
+                Err(BootGenerationLedgerError::InvalidReadyReceipt)
+            };
+        }
+        self.require_phase(BootGenerationPhase::Active)?;
+        let readiness = self.preflight_newly_eligible_permits(receipt.root_index, waits)?;
+        self.ready_mask |= bit;
+        self.ready_contract_digests[index] = receipt.ready_contract_digest;
+        let wakes = commit_permit_readiness(waits, readiness);
+        self.bump_transition();
+        Ok(BootGenerationWaitCommit::new(
+            self.health().expect("active generation has health"),
+            wakes,
+        ))
+    }
+
+    fn ready_receipt_from_lifecycle(
+        &self,
+        caller: PreparedBootRootReady,
+        ready_contract_digest: [u8; 32],
+    ) -> Result<BootRootReadyReceipt, BootGenerationLedgerError> {
         let fact = caller.into_start_fact();
         if digest_is_zero(&ready_contract_digest) {
             return Err(BootGenerationLedgerError::InvalidReadyReceipt);
@@ -1357,7 +1838,7 @@ impl BootGenerationLedger {
         {
             return Err(BootGenerationLedgerError::InvalidReadyReceipt);
         }
-        self.record_root_ready(BootRootReadyReceipt {
+        Ok(BootRootReadyReceipt {
             generation,
             root_index,
             process: fact.process,
@@ -1368,9 +1849,14 @@ impl BootGenerationLedger {
 
     /// MM private staging 前的 ledger preflight。调用方不能直接提交 StartFact/digest；
     /// 唯一身份输入来自 handoff authority 的短生命 plan。
-    pub(crate) fn preflight_mm_handoff_ready(
+    pub(crate) fn preflight_mm_handoff_ready<
+        const THREADS: usize,
+        const SOURCES: usize,
+        const REGISTRATIONS: usize,
+    >(
         &self,
         handoff: &PreparedBootMemoryHandoffCommit,
+        waits: &WaitCore<THREADS, SOURCES, REGISTRATIONS>,
     ) -> Result<PreparedBootMmReady, BootGenerationLedgerError> {
         self.require_phase(BootGenerationPhase::Active)?;
         if self.mm_handoff_fact.is_some() || !digest_is_zero(&self.mm_handoff_digest) {
@@ -1425,21 +1911,28 @@ impl BootGenerationLedger {
         if digest_is_zero(&handoff_digest) {
             return Err(BootGenerationLedgerError::InvalidReadyReceipt);
         }
+        let readiness = self.preflight_newly_eligible_permits(root_index, waits)?;
         Ok(PreparedBootMmReady {
             transition_sequence: self.transition_sequence,
             root_index,
             fact,
             handoff_digest,
+            readiness,
         })
     }
 
     /// MM registry 已成为 sole owner、materializer 已 Retired、handoff 已 Committed 后的
     /// 不可失败 ledger 半段。Ready bit 是最后一个 externally observable mutation。
-    pub(crate) fn commit_mm_handoff_ready(
+    pub(crate) fn commit_mm_handoff_ready<
+        const THREADS: usize,
+        const SOURCES: usize,
+        const REGISTRATIONS: usize,
+    >(
         &mut self,
         plan: PreparedBootMmReady,
         fact: BootMemoryHandoffCommitFact,
-    ) -> BootGenerationHealth {
+        waits: &mut WaitCore<THREADS, SOURCES, REGISTRATIONS>,
+    ) -> BootGenerationWaitCommit<BootGenerationHealth, THREADS> {
         assert_eq!(self.phase, BootGenerationPhase::Active);
         assert_eq!(self.transition_sequence, plan.transition_sequence);
         assert_eq!(fact, plan.fact);
@@ -1452,8 +1945,13 @@ impl BootGenerationLedger {
         self.mm_handoff_digest = plan.handoff_digest;
         self.ready_contract_digests[plan.root_index as usize] = fact.ready_contract_digest();
         self.ready_mask |= bit;
+        assert_eq!(plan.readiness.transition_sequence, self.transition_sequence);
+        let wakes = commit_permit_readiness(waits, plan.readiness);
         self.bump_transition();
-        self.health().expect("MM handoff keeps generation Active")
+        BootGenerationWaitCommit::new(
+            self.health().expect("MM handoff keeps generation Active"),
+            wakes,
+        )
     }
 
     /// Lost-result recovery observes only the exact committed fact; it never re-enters the
@@ -1482,6 +1980,7 @@ impl BootGenerationLedger {
         self.mm_handoff_digest
     }
 
+    #[cfg(test)]
     pub(crate) fn record_root_ready(
         &mut self,
         receipt: BootRootReadyReceipt,
@@ -1528,21 +2027,31 @@ impl BootGenerationLedger {
         Ok(self.health().expect("active generation has health"))
     }
 
-    pub(crate) fn record_root_ready_failed(
+    pub(crate) fn record_root_ready_failed_with_wait<
+        const THREADS: usize,
+        const SOURCES: usize,
+        const REGISTRATIONS: usize,
+    >(
         &mut self,
         receipt: BootRootReadyFailureReceipt,
-    ) -> Result<BootGenerationHealth, BootGenerationLedgerError> {
+        waits: &mut WaitCore<THREADS, SOURCES, REGISTRATIONS>,
+    ) -> Result<BootGenerationWaitCommit<BootGenerationHealth, THREADS>, BootGenerationLedgerError>
+    {
         if self.phase == BootGenerationPhase::Unhealthy {
-            if self.unhealthy
+            return if self.unhealthy
                 == Some((
                     receipt.root_index,
                     BootGenerationUnhealthyReason::RootReadyFailed,
                 ))
                 && self.ready_failure_fact == Some(receipt)
             {
-                return Ok(self.health().expect("unhealthy generation has health"));
-            }
-            return Err(BootGenerationLedgerError::InvalidFailureFact);
+                Ok(BootGenerationWaitCommit::new(
+                    self.health().expect("unhealthy generation has health"),
+                    WakeBatch::new(),
+                ))
+            } else {
+                Err(BootGenerationLedgerError::InvalidFailureFact)
+            };
         }
         self.require_phase(BootGenerationPhase::Active)?;
         if receipt.generation != self.generation.expect("phase has generation") {
@@ -1563,13 +2072,22 @@ impl BootGenerationLedger {
         {
             return Err(BootGenerationLedgerError::InvalidFailureFact);
         }
+        let readiness = self.preflight_terminal_unstarted_permits(waits)?;
         self.ready_failure_fact = Some(receipt);
-        Ok(self.enter_unhealthy(
+        self.unhealthy = Some((
             receipt.root_index,
             BootGenerationUnhealthyReason::RootReadyFailed,
+        ));
+        self.phase = BootGenerationPhase::Unhealthy;
+        let wakes = commit_permit_readiness(waits, readiness);
+        self.bump_transition();
+        Ok(BootGenerationWaitCommit::new(
+            self.health().expect("unhealthy generation has health"),
+            wakes,
         ))
     }
 
+    #[cfg(test)]
     pub fn mark_root_start_failed(
         &mut self,
         termination: TerminationFact,
@@ -1577,6 +2095,7 @@ impl BootGenerationLedger {
         self.mark_root_terminated(termination, true)
     }
 
+    #[cfg(test)]
     pub fn mark_root_lost(
         &mut self,
         termination: TerminationFact,
@@ -1584,11 +2103,55 @@ impl BootGenerationLedger {
         self.mark_root_terminated(termination, false)
     }
 
+    pub(crate) fn mark_root_lost_with_wait<
+        const THREADS: usize,
+        const SOURCES: usize,
+        const REGISTRATIONS: usize,
+    >(
+        &mut self,
+        termination: TerminationFact,
+        waits: &mut WaitCore<THREADS, SOURCES, REGISTRATIONS>,
+    ) -> Result<BootGenerationWaitCommit<BootGenerationHealth, THREADS>, BootGenerationLedgerError>
+    {
+        let (index, reason, already_committed) =
+            self.validate_root_termination(termination, false)?;
+        if already_committed {
+            return Ok(BootGenerationWaitCommit::new(
+                self.health().expect("unhealthy generation has health"),
+                WakeBatch::new(),
+            ));
+        }
+        let readiness = self.preflight_terminal_unstarted_permits(waits)?;
+        self.root_termination_fact = Some(termination);
+        self.unhealthy = Some((index as u32, reason));
+        self.phase = BootGenerationPhase::Unhealthy;
+        let wakes = commit_permit_readiness(waits, readiness);
+        self.bump_transition();
+        Ok(BootGenerationWaitCommit::new(
+            self.health().expect("unhealthy generation has health"),
+            wakes,
+        ))
+    }
+
     fn mark_root_terminated(
         &mut self,
         termination: TerminationFact,
         start_failed: bool,
     ) -> Result<BootGenerationHealth, BootGenerationLedgerError> {
+        let (index, reason, already_committed) =
+            self.validate_root_termination(termination, start_failed)?;
+        if already_committed {
+            return Ok(self.health().expect("unhealthy generation has health"));
+        }
+        self.root_termination_fact = Some(termination);
+        Ok(self.enter_unhealthy(index as u32, reason))
+    }
+
+    fn validate_root_termination(
+        &self,
+        termination: TerminationFact,
+        start_failed: bool,
+    ) -> Result<(usize, BootGenerationUnhealthyReason, bool), BootGenerationLedgerError> {
         if !matches!(
             self.phase,
             BootGenerationPhase::PmHandoffSealed
@@ -1630,7 +2193,7 @@ impl BootGenerationLedger {
             return if self.unhealthy == Some((index as u32, reason))
                 && self.root_termination_fact == Some(termination)
             {
-                Ok(self.health().expect("unhealthy generation has health"))
+                Ok((index, reason, true))
             } else {
                 Err(BootGenerationLedgerError::InvalidFailureFact)
             };
@@ -1638,8 +2201,7 @@ impl BootGenerationLedger {
         if !start_failed {
             self.require_phase(BootGenerationPhase::Active)?;
         }
-        self.root_termination_fact = Some(termination);
-        Ok(self.enter_unhealthy(index as u32, reason))
+        Ok((index, reason, false))
     }
 
     /// Close a failed generation only after the exact HiveBase rollback terminal response has
@@ -1738,6 +2300,11 @@ impl BootGenerationLedger {
             .root(root_index as usize)
             .ok_or(BootGenerationLedgerError::InvalidRootReceipt)?;
         let root = self.roots[root_index as usize].expect("materialized root exists");
+        let permit_wait_source = if root_index == blueprint.pm_root_index {
+            None
+        } else {
+            self.start_permit_wait_sources[root_index as usize]
+        };
         Ok(BootRootStartPlan {
             generation,
             transition_sequence: self.transition_sequence,
@@ -1750,6 +2317,18 @@ impl BootGenerationLedger {
             expected_context: root.expected_context,
             expected_lifecycle_epoch: root.prepared_lifecycle_epoch,
             expected_initial_layout_seal_digest: root.final_layout_digest,
+            permit_wait_source,
+        })
+    }
+
+    fn wait_facets_are_complete(&self) -> bool {
+        let Some(blueprint) = self.blueprint else {
+            return false;
+        };
+        (0..MAX_BOOT_ROOTS).all(|root_index| {
+            let expected = root_index < blueprint.root_count as usize
+                && root_index != blueprint.pm_root_index as usize;
+            self.start_permit_wait_sources[root_index].is_some() == expected
         })
     }
 
@@ -1822,6 +2401,7 @@ impl BootGenerationLedger {
         self.start_sequences = [0; MAX_BOOT_ROOTS];
         self.start_lifecycle_epochs = [None; MAX_BOOT_ROOTS];
         self.ready_contract_digests = [[0; 32]; MAX_BOOT_ROOTS];
+        self.start_permit_wait_sources = [None; MAX_BOOT_ROOTS];
         self.unhealthy = None;
         self.root_termination_fact = None;
         self.ready_failure_fact = None;
@@ -1841,6 +2421,43 @@ impl BootGenerationLedger {
         self.bump_transition();
         self.health().expect("unhealthy generation has health")
     }
+}
+
+fn destroy_unpublished_sources<
+    const THREADS: usize,
+    const SOURCES: usize,
+    const REGISTRATIONS: usize,
+>(
+    waits: &mut WaitCore<THREADS, SOURCES, REGISTRATIONS>,
+    sources: &mut [Option<WaitSourceId>; MAX_BOOT_ROOTS],
+) {
+    for source in sources.iter_mut().filter_map(Option::take) {
+        let wakes = waits
+            .destroy_source(source)
+            .expect("a just-created unpublished wait source must remain live");
+        assert!(
+            wakes.as_slice().is_empty(),
+            "an unpublished boot wait source cannot have registrations"
+        );
+    }
+}
+
+fn commit_permit_readiness<
+    const THREADS: usize,
+    const SOURCES: usize,
+    const REGISTRATIONS: usize,
+>(
+    waits: &mut WaitCore<THREADS, SOURCES, REGISTRATIONS>,
+    plan: BootPermitReadinessPlan,
+) -> WakeBatch<THREADS> {
+    let mut wakes = WakeBatch::new();
+    for publish in plan.publishes.into_iter().flatten() {
+        let batch = waits
+            .publish_readiness(publish.source, publish.readiness)
+            .expect("readiness preflight and commit share one exclusive wait gate");
+        wakes.extend(batch);
+    }
+    wakes
 }
 
 impl Default for BootGenerationLedger {

@@ -35,8 +35,9 @@ use crate::{
     boot_generation_ledger::{
         boot_root_input_digest, BootCapacityReservationReceipt, BootGenerationHealth,
         BootGenerationLedger, BootGenerationLedgerError, BootGenerationMaterialization,
-        BootGenerationRollbackReceipt, BootResidentMaterializationReceipt,
-        BootRootMaterializationReceipt, BootRootStartPlan, PreparedBootPmStart,
+        BootGenerationRollbackReceipt, BootGenerationWaitCommit,
+        BootResidentMaterializationReceipt, BootRootMaterializationReceipt, PreparedBootPmStart,
+        PreparedBootRootStart,
     },
     boot_layout::{BootMappingPlacement, BootRootLayoutPlan},
     boot_machine_facets::{
@@ -67,7 +68,7 @@ use crate::{
         TerminationActor, TerminationCause, WorkspaceId,
     },
     vm,
-    wait::WaitCore,
+    wait::{WaitCore, WakeBatch},
 };
 
 const OBJECT_SET_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootRootObjectSet v1\0";
@@ -95,6 +96,33 @@ pub(crate) enum BootMaterializerError {
     DeadlineOverflow,
     AuthorityRejected(KernelStatus),
     LedgerRejected(BootGenerationLedgerError),
+}
+
+#[must_use = "terminal boot-start failure wakes must be delivered before returning to PM"]
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct BootMaterializerStartError<const THREADS: usize> {
+    error: BootMaterializerError,
+    wakes: WakeBatch<THREADS>,
+}
+
+impl<const THREADS: usize> BootMaterializerStartError<THREADS> {
+    fn new(error: BootMaterializerError, wakes: WakeBatch<THREADS>) -> Self {
+        Self { error, wakes }
+    }
+
+    pub(crate) const fn error(&self) -> BootMaterializerError {
+        self.error
+    }
+
+    pub(crate) const fn wakes(&self) -> &WakeBatch<THREADS> {
+        &self.wakes
+    }
+}
+
+impl<const THREADS: usize> From<BootMaterializerError> for BootMaterializerStartError<THREADS> {
+    fn from(error: BootMaterializerError) -> Self {
+        Self::new(error, WakeBatch::new())
+    }
 }
 
 /// Boot root deadline 只能从这个受信 gateway 取得一次 generation-local snapshot。
@@ -2973,12 +3001,16 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
         }
 
         let pm_draft = self.root_launch_draft(pm_root_index)?;
+        ledger
+            .arm_start_permit_wait_facets(endpoints.wait_core_mut())
+            .map_err(BootMaterializerError::LedgerRejected)?;
         let ledger_plan = ledger
             .preflight_pm_start(
                 self.generation,
                 pm_draft.process(),
                 pm_table,
                 pinned_permit_mask,
+                endpoints.wait_core_mut(),
             )
             .map_err(BootMaterializerError::LedgerRejected)?;
 
@@ -3064,7 +3096,7 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
                     BootMaterializerError::AuthorityRejected(status) => status as u64,
                     _ => KernelStatus::OperationDenied as u64,
                 };
-                self.fail_pm_start(
+                let wakes = self.fail_pm_start(
                     ledger,
                     ledger_plan,
                     lifecycle,
@@ -3074,6 +3106,10 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
                     machine_facets,
                     status,
                 )?;
+                assert!(
+                    wakes.as_slice().is_empty(),
+                    "PM is not schedulable before its failed StartCommit"
+                );
                 return Err(error);
             }
         };
@@ -3144,9 +3180,12 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
         handoff: &mut BootMemoryHandoffAuthority,
         machine_facets: &mut BootMachineFacetAuthority,
         now: Deadline,
-    ) -> Result<StartFact, BootMaterializerError> {
+    ) -> Result<
+        BootGenerationWaitCommit<StartFact, WAIT_THREADS>,
+        BootMaterializerStartError<WAIT_THREADS>,
+    > {
         if self.phase != BootMaterializerPhase::PmStarted {
-            return Err(BootMaterializerError::WrongPhase);
+            return Err(BootMaterializerError::WrongPhase.into());
         }
         let pm_root_index = self.blueprint.pm_root_index as usize;
         let mm_root_index = self.blueprint.mm_root_index as usize;
@@ -3163,10 +3202,11 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
         // DependencyNotReady and all other admission errors precede the terminal boundary. PM may
         // retry after the exact direct dependencies publish typed Ready facts.
         let ledger_plan = ledger
-            .preflight_root_start(
+            .preflight_root_start_with_wait(
                 self.generation,
                 pm_draft.process(),
                 self.blueprint.mm_root_index,
+                endpoints.wait_core_mut(),
             )
             .map_err(BootMaterializerError::LedgerRejected)?;
 
@@ -3281,7 +3321,7 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
                     BootMaterializerError::AuthorityRejected(status) => status as u64,
                     _ => KernelStatus::OperationDenied as u64,
                 };
-                self.fail_non_pm_start(
+                let wakes = self.fail_non_pm_start(
                     ledger,
                     ledger_plan,
                     lifecycle,
@@ -3293,10 +3333,11 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
                     mm_root_index,
                     status,
                 )?;
-                return Err(error);
+                return Err(BootMaterializerStartError::new(error, wakes));
             }
         };
 
+        let mut committed_wakes = None;
         let fact = lifecycle.commit_boot_start_with(lifecycle_plan, |fact| {
             handoff.commit_arm(handoff_plan, fact);
             for plan in endpoint_plans[..endpoint_plan_count]
@@ -3311,24 +3352,38 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
             {
                 machine_facets.commit_activate(plan, fact);
             }
-            ledger.commit_root_started(ledger_plan, fact);
+            committed_wakes = Some(ledger.commit_root_started_with_wait(
+                ledger_plan,
+                fact,
+                endpoints.wait_core_mut(),
+            ));
         });
         self.phase = BootMaterializerPhase::MmStarted;
-        Ok(fact)
+        Ok(BootGenerationWaitCommit::new(
+            fact,
+            committed_wakes.expect("StartCommit closure commits ledger readiness"),
+        ))
     }
 
     /// SYSTEM MM 的第二线性化点。caller 只能来自当前 Live MM Process；presented handoff
     /// 必须是其 sealed initial table 中的唯一 object。所有 fallible kernel checks 先完成，
     /// gateway prepare 是最后一个可失败点，之后的 ownership/retirement/Ready commit 不可失败。
-    pub(crate) fn commit_boot_memory_handoff_and_mm_ready<G: BootMemoryImportGateway>(
+    pub(crate) fn commit_boot_memory_handoff_and_mm_ready<
+        G: BootMemoryImportGateway,
+        const WAIT_THREADS: usize,
+        const WAIT_SOURCES: usize,
+        const WAIT_REGISTRATIONS: usize,
+    >(
         &mut self,
         ledger: &mut BootGenerationLedger,
         handoff: &mut BootMemoryHandoffAuthority,
         gateway: &mut G,
+        waits: &mut WaitCore<WAIT_THREADS, WAIT_SOURCES, WAIT_REGISTRATIONS>,
         caller: PreparedBootRootReady,
         presented_handoff: ObjectRef,
         ready_contract_digest: [u8; 32],
-    ) -> Result<BootGenerationHealth, BootMaterializerError> {
+    ) -> Result<BootGenerationWaitCommit<BootGenerationHealth, WAIT_THREADS>, BootMaterializerError>
+    {
         let start = caller.into_start_fact();
         let (roots, registry, transfer_digest) =
             self.preflight_mm_transfer(start, presented_handoff, ready_contract_digest)?;
@@ -3341,7 +3396,7 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
             )
             .map_err(BootMaterializerError::AuthorityRejected)?;
         let ledger_plan = ledger
-            .preflight_mm_handoff_ready(&handoff_plan)
+            .preflight_mm_handoff_ready(&handoff_plan, waits)
             .map_err(BootMaterializerError::LedgerRejected)?;
         let import_operation_digest = handoff_plan.fact().import_operation_digest();
         let root_count = self.blueprint.root_count as usize;
@@ -3372,7 +3427,7 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
         gateway.commit_import(prepared_import);
         self.commit_retire_after_mm_import();
         let committed = handoff.commit_import(handoff_plan);
-        Ok(ledger.commit_mm_handoff_ready(ledger_plan, committed))
+        Ok(ledger.commit_mm_handoff_ready(ledger_plan, committed, waits))
     }
 
     fn preflight_mm_transfer(
@@ -3699,7 +3754,7 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
     >(
         &mut self,
         ledger: &mut BootGenerationLedger,
-        ledger_plan: BootRootStartPlan,
+        ledger_plan: PreparedBootRootStart,
         lifecycle: &mut StartCommitAuthority<
             PROCESSES,
             THREADS,
@@ -3724,7 +3779,7 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
         coordinator: ObjectRef,
         root_index: usize,
         status: u64,
-    ) -> Result<(), BootMaterializerError> {
+    ) -> Result<WakeBatch<WAIT_THREADS>, BootMaterializerError> {
         let draft = self.root_launch_draft(root_index)?;
         let table_abort = lifecycle
             .prepare_boot_root_handle_abort(draft)
@@ -3764,9 +3819,10 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
         let mut router = BootObjectRouter::new(endpoints, handoff, machine_facets);
         lifecycle.commit_boot_root_handle_abort(table_abort, &mut router);
         let termination = lifecycle.commit_boot_start_failure(start_failure, status);
-        ledger.commit_root_start_failed(ledger_plan, termination);
+        let commit =
+            ledger.commit_root_start_failed(ledger_plan, termination, endpoints.wait_core_mut());
         self.phase = BootMaterializerPhase::MmStartFailed;
-        Ok(())
+        Ok(commit.into_parts().1)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3811,7 +3867,7 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
         handoff: &mut BootMemoryHandoffAuthority,
         machine_facets: &mut BootMachineFacetAuthority,
         status: u64,
-    ) -> Result<(), BootMaterializerError> {
+    ) -> Result<WakeBatch<WAIT_THREADS>, BootMaterializerError> {
         let pm_root_index = self.blueprint.pm_root_index as usize;
         let pm_draft = self.root_launch_draft(pm_root_index)?;
         let table_abort = lifecycle
@@ -3852,9 +3908,10 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
         let mut router = BootObjectRouter::new(endpoints, handoff, machine_facets);
         lifecycle.commit_boot_root_handle_abort(table_abort, &mut router);
         let termination = lifecycle.commit_boot_start_failure(start_failure, status);
-        ledger.commit_pm_start_failed(ledger_plan, termination);
+        let commit =
+            ledger.commit_pm_start_failed(ledger_plan, termination, endpoints.wait_core_mut());
         self.phase = BootMaterializerPhase::PmStartFailed;
-        Ok(())
+        Ok(commit.into_parts().1)
     }
 
     fn pm_start_permit_mask(&self, pm_root_index: usize) -> Result<u16, BootMaterializerError> {

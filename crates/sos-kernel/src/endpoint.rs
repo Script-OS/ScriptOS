@@ -534,6 +534,13 @@ impl<
         Self { arena, waits }
     }
 
+    /// Borrow the unique wait mechanism while the outer boot/IPC composite already owns this
+    /// Endpoint authority. This does not expose a second authority: it only lets another typed
+    /// arena preflight and commit readiness in the same exclusive gate.
+    pub(crate) fn wait_core_mut(&mut self) -> &mut WaitCore<THREADS, SOURCES, REGISTRATIONS> {
+        self.waits
+    }
+
     /// provider 创建 unpublished endpoint。唯一初始引用属于 provider-side root
     /// handle；publication 成功后内核再持有一个独立引用。
     pub fn create_unpublished(
