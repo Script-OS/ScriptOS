@@ -511,6 +511,20 @@ impl WaitControlWord {
     }
 }
 
+/// Pack the successful `wait_control` observation returned in `a3`.
+///
+/// The low half identifies the selected spec and the high half is the exact readiness level
+/// observed in the same source snapshot as the returned readiness sequence.  This is a wire
+/// encoding only: the level is not an authority or a promise that it is still current.
+pub const fn pack_wait_observation(spec_index: u32, readiness: u32) -> u64 {
+    spec_index as u64 | ((readiness as u64) << 32)
+}
+
+/// Decode the successful `wait_control.a3` observation word.
+pub const fn unpack_wait_observation(raw: u64) -> (u32, u32) {
+    (raw as u32, (raw >> 32) as u32)
+}
+
 /// `current_execution` 的操作。
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1873,6 +1887,13 @@ mod tests {
             ),
             Err(KernelStatus::InvalidHandle)
         );
+    }
+
+    #[test]
+    fn wait_observation_word_round_trips_both_exact_halves() {
+        let word = pack_wait_observation(7, 0x8000_0003);
+        assert_eq!(word, 0x8000_0003_0000_0007);
+        assert_eq!(unpack_wait_observation(word), (7, 0x8000_0003));
     }
 
     #[test]

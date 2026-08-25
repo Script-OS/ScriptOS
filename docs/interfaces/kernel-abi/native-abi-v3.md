@@ -767,8 +767,19 @@ permit 已 Commit/Abort，或 generation 已 Unhealthy。其它 bit 必须在任
 Wait right。`WaitSourceId` 始终是内核机制身份，不出现在 HandleTable/StartupData/receipt。
 PM 通过普通 WaitMany 等待它，不存在 BootGeneration 专用 wait call。
 
-WaitMany 成功时 `a1=user_key`、`a2=observed readiness sequence`、`a3=spec index`。
-WaitOne 成功时 `a1=0`、`a2=observed readiness sequence`、`a3=0`。
+WaitMany 成功时 `a1=user_key`、`a2=observed readiness sequence`，`a3.low32=spec index`、
+`a3.high32=observed readiness level`。WaitOne 成功时 `a1=0`、`a2=observed readiness
+sequence`、`a3.low32=0`、`a3.high32=observed readiness level`。level 与 sequence 必须来自
+同一次 source snapshot；它是可立即变化的观察，不是 operation authority。sequence change
+允许产生 readiness=0 的 spurious success，调用方必须携带新 sequence 重试；非零 level 也只能
+用于选择下一次 typed operation，该 operation 仍自行重查 authority/state。
+
+返回 level 是 wait API 可用性的必要部分：一个 interest mask 可以包含多个 bit，若只返回 sequence，
+调用方无法区分哪个 predicate 成立，只能用有副作用 operation 猜状态或再阻塞一次。ABI v3 尚未
+激活，因此本 schema 直接取代此前文档中的 zero/high-reserved 结果，不保留旧 decoder。对
+StartPermit，level 只能包含 `CommitEligible|Terminal`；runtime typed result 拒绝未知 bit、非零
+WaitOne spec index 或 dirty user key。Terminal 与 CommitEligible 若同时可见，协调者必须优先按
+Terminal 处理，不能尝试复活/重复提交。
 AtomicWait 被唤醒时 `a1..a3=0`；允许 spurious wake，调用方必须重读值。deadline、
 cancel、revoke、provider death 和 readiness 以同一 WaitId terminal CAS 竞争，
 失败状态的 `a1..a3` 仍全部为零。

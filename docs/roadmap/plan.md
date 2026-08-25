@@ -218,7 +218,11 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
 - **Progress（2026-08-27，WaitOne inline fast path）**：v3 尚未激活，因此直接把保留的
   `wait_control operation=4` 固定为 canonical `WaitOne`，不保留此前不存在的旧解释。
   target/interests/observed sequence 使用 `a3..a5`，spec count、`a4.high32` 与 `a6`
-  必须为零；成功固定返回 user-key/spec-index 0。shared decoder、typed Native client 与
+  必须为零；成功固定返回 user-key/spec-index 0。后续对抗审计发现“只返回 sequence/index”无法
+  让多-bit interest 的调用方判断哪个 predicate 成立，现已在同一尚未激活的 ABI v3 中把
+  `a3.high32` 固定为与 sequence 同 snapshot 的 readiness level、`a3.low32` 保持 spec index；不保留
+  旧 zero-high-half 解释。sequence-only change 可返回 level=0 的 spurious success，非零 level 也只
+  用于选择下一次 typed operation，不取代其 authority recheck。shared decoder、typed Native client 与
   production formal dispatcher 只把它投影为单条 WaitSpec，随后复用同一 WaitCore；host
   证据证明它与单项 Buffer-backed WaitMany 的 ready/register/wake/terminal 语义等价，并在
   非法 shape、错权和错 interest 时零 registration。C3 PM 因此无需为等待 child

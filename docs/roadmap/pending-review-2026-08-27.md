@@ -225,7 +225,8 @@ invocation数量一次核算source与registration容量，安装唯一production
 一个 32-byte `WaitSpec` 增加 `BootHandleSourceKind`、boot-only Buffer authority 或静态 descriptor
 对象。Native ABI v3 尚未激活，因此直接使用 `wait_control` 中保留的 operation
 4 定义 `WaitOne`：`a3=target RawHandle`、`a4.low32=interests`、`a5=expected sequence`、
-`a4.high32/a6/spec_count=0`。成功结果固定 `user_key=0`、`spec_index=0`。
+`a4.high32/a6/spec_count=0`。成功结果固定 `user_key=0`、`spec_index=0`，并按第18节返回
+与 readiness sequence 同快照的 observed readiness level。
 
 这是 `WaitMany` 的 canonical 单项 fast path，不是另一套状态机或专用 StartPermit syscall。
 shared decoder、runtime wrapper 和 kernel dispatcher 只负责将 inline 输入投影为一条
@@ -286,3 +287,21 @@ epoch 或 already-expired request 必须无副作用拒绝，不能让一个本�
 StartFailed；只有 exact permit 已定位且其 LaunchAuthority revocation/deadline、seal、mapping/pager/
 generation 等内在事实失效，才按既定契约 terminal abort。手写 VU `ecall` 无法绕过这条边界，SDK
 类型化只是减少误用而不是安全根。
+
+## 18. Wait 成功结果必须返回 observed readiness level
+
+直接定稿：旧成功结果只返回 `user_key + readiness_sequence + spec_index`，无法回答“刚才满足的是
+哪个 interest”。PM 等待 `CommitEligible|Terminal` 后若只拿到 sequence，只能猜测执行带副作用的
+`StartCommit`，或者再次 wait 并引入新的阻塞/竞态；因此这不是 SDK 便利性缺口，而是执行状态机缺少
+必要观察输入。Native ABI v3 尚未激活，不保留旧结果布局，也不增加 revision。
+
+canonical 成功结果固定为 `a1=user_key`、`a2=observed readiness sequence`、
+`a3.low32=selected spec index`、`a3.high32=observed readiness level`。initial poll、注册后的第二次
+poll 和 publish wake 都必须从同一 `SourceSlot` 快照取得 level 与 sequence；immediate 与 blocked
+delivery 必须调用 shared 的同一 pack 函数，错误结果的 level 为0。sequence-only/spurious wake 允许
+成功返回 level=0，调用者只更新 expected sequence 后重试，不能把它提升为 ready。
+
+observed level 只是瞬时观察，不是 capability、receipt 或后续操作授权；typed operation 仍必须重新
+校验 handle、grant、revocation 和对象状态。官方 StartPermit wrapper 拒绝未知 readiness bit、dirty
+user key 和非零 spec index；若同一快照同时含 `Terminal` 与 `CommitEligible`，PM 必须让 Terminal
+优先，禁止因为旧的 CommitEligible 位仍在而尝试提交。

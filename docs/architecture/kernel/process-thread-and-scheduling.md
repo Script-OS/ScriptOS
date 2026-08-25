@@ -180,6 +180,14 @@ Endpoint receive readiness、Invocation completion、Process/Thread completion�
 `BufferHandle`，空集合仍表示 sleep-until；不增加 WaitSet、BufferFactory 或 boot-only
 descriptor object。
 
+成功结果必须同时返回同一 source snapshot 的 `ReadinessSeq` 与当前 32-bit readiness level；
+`a3` 低 32 位保存 spec index，高 32 位保存 level。sequence 变化即使当前 level 不匹配也允许
+spurious success，所以 zero level 合法，调用方更新 expected sequence 后继续等待。非零 level
+同样只是竞态观察：它告诉调用方应该尝试哪一个 typed operation，但 object authority 仍在操作
+入口重查 exact state。若只返回 sequence/index，一个含多个 interest bit 的 WaitSpec 无法知道哪个
+predicate 成立，只能以副作用调用猜状态或再次阻塞；因此 level 不是便利性附加字段，而是统一 wait
+抽象闭合可用性的必要输出。WaitCore 只复制 object authority 提供的 bounded level，不解释各 bit。
+
 #### WAIT-1 当前实现切片：先固定 lost-wake 和 terminal 边界
 
 `sos-kernel::wait::WaitCore` 已经实现一个固定容量的机制内核，并已接入 production

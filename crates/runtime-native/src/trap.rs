@@ -6,10 +6,11 @@
 //! operations must first acquire a shared decoder schema and a typed wrapper here.
 
 use shared::kernel_abi::{
-    decode_request, AbsoluteDeadline, CapInvokeControl, CapInvokeRequest, CurrentExecutionRequest,
-    DecodedKernelRequest, InvokeMode, KernelCall, KernelStatus, RawHandle, TrapRequestWords,
-    WaitArguments, WaitControlRequest, WaitControlWord, WaitOperation, CLOCK_OPERATION_NOW,
-    META_OPERATION_CLOSE, START_PERMIT_OPERATION_COMMIT,
+    decode_request, unpack_wait_observation, AbsoluteDeadline, CapInvokeControl, CapInvokeRequest,
+    CurrentExecutionRequest, DecodedKernelRequest, InvokeMode, KernelCall, KernelStatus, RawHandle,
+    TrapRequestWords, WaitArguments, WaitControlRequest, WaitControlWord, WaitOperation,
+    CLOCK_OPERATION_NOW, META_OPERATION_CLOSE, START_PERMIT_OPERATION_COMMIT,
+    START_PERMIT_READY_COMMIT_ELIGIBLE, START_PERMIT_READY_MASK, START_PERMIT_READY_TERMINAL,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -180,7 +181,7 @@ impl TrapCall {
     }
 
     /// Construct the canonical inline fast path for one typed wait source.
-    pub fn wait_one(
+    fn wait_one(
         target: RawHandle,
         interests: u32,
         expected: u64,
@@ -196,6 +197,22 @@ impl TrapCall {
                 expected,
             },
         })
+    }
+
+    /// Wait for one exact child StartPermit without creating a boot-only wait object or buffer.
+    /// Success is only an observed level/sequence; StartCommit remains the authority recheck.
+    pub fn wait_start_permit(
+        target: RawHandle,
+        interests: u32,
+        expected_sequence: u64,
+        deadline: AbsoluteDeadline,
+    ) -> Result<Self, KernelStatus> {
+        require_handle_type(target, shared::kernel_abi::HandleType::StartPermit)?;
+        if interests == 0 || interests & !START_PERMIT_READY_MASK != 0 || deadline.clock_epoch == 0
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        Self::wait_one(target, interests, expected_sequence, deadline)
     }
 
     pub fn thread_exit(status: u32) -> Self {
@@ -277,6 +294,43 @@ pub struct BootMonotonicInstant {
 pub struct StartCommitResult {
     lifecycle_epoch: u64,
     start_commit_sequence: u64,
+}
+
+/// Exact StartPermit level returned by WaitOne. The level may change immediately after the
+/// snapshot; callers use it to choose the next typed attempt, never as launch authorization.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StartPermitWaitResult {
+    readiness_sequence: u64,
+    readiness: u32,
+}
+
+impl StartPermitWaitResult {
+    pub fn from_call_success(result: KernelCallSuccess) -> Result<Self, KernelCallError> {
+        let (spec_index, readiness) = unpack_wait_observation(result.words[2]);
+        if result.words[0] != 0 || spec_index != 0 || readiness & !START_PERMIT_READY_MASK != 0 {
+            return Err(KernelCallError::NonCanonicalSuccess);
+        }
+        Ok(Self {
+            readiness_sequence: result.words[1],
+            readiness,
+        })
+    }
+
+    pub const fn readiness_sequence(self) -> u64 {
+        self.readiness_sequence
+    }
+
+    pub const fn readiness(self) -> u32 {
+        self.readiness
+    }
+
+    pub const fn commit_eligible(self) -> bool {
+        self.readiness & START_PERMIT_READY_COMMIT_ELIGIBLE != 0
+    }
+
+    pub const fn terminal(self) -> bool {
+        self.readiness & START_PERMIT_READY_TERMINAL != 0
+    }
 }
 
 impl StartCommitResult {
@@ -438,6 +492,32 @@ mod tests {
                 },
             }))
         );
+        let permit_wait = TrapCall::wait_start_permit(
+            wait_one_target,
+            START_PERMIT_READY_MASK,
+            7,
+            AbsoluteDeadline::new(250, 5),
+        )
+        .unwrap();
+        assert_eq!(permit_wait, wait_one);
+        assert_eq!(
+            TrapCall::wait_start_permit(
+                wait_one_target,
+                START_PERMIT_READY_MASK << 1,
+                7,
+                AbsoluteDeadline::new(250, 5),
+            ),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        assert_eq!(
+            TrapCall::wait_start_permit(
+                RawHandle::new(10, 2, HandleType::File).unwrap(),
+                START_PERMIT_READY_TERMINAL,
+                7,
+                AbsoluteDeadline::new(250, 5),
+            ),
+            Err(KernelStatus::WrongHandleType)
+        );
         let clock = RawHandle::new(10, 2, HandleType::Clock).unwrap();
         let clock_now = TrapCall::clock_now(clock).unwrap();
         assert_eq!(
@@ -576,6 +656,24 @@ mod tests {
                 Err(KernelCallError::NonCanonicalSuccess)
             );
         }
+        let wait_result = StartPermitWaitResult::from_call_success(KernelCallSuccess {
+            words: [0, 13, u64::from(START_PERMIT_READY_COMMIT_ELIGIBLE) << 32],
+        })
+        .unwrap();
+        assert_eq!(wait_result.readiness_sequence(), 13);
+        assert!(wait_result.commit_eligible());
+        assert!(!wait_result.terminal());
+        assert_eq!(wait_result.readiness(), START_PERMIT_READY_COMMIT_ELIGIBLE);
+        assert_eq!(
+            StartPermitWaitResult::from_call_success(KernelCallSuccess { words: [0, 13, 1] }),
+            Err(KernelCallError::NonCanonicalSuccess)
+        );
+        assert_eq!(
+            StartPermitWaitResult::from_call_success(KernelCallSuccess {
+                words: [0, 13, u64::from(START_PERMIT_READY_MASK << 1) << 32],
+            }),
+            Err(KernelCallError::NonCanonicalSuccess)
+        );
         assert_eq!(
             KernelCallSuccess { words: [0, 0, 0] }.expect_empty(),
             Ok(())

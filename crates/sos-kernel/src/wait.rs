@@ -100,6 +100,9 @@ pub struct WaitResult {
     pub user_key: u64,
     pub readiness_sequence: u64,
     pub spec_index: u32,
+    /// Exact source level observed at the same sequence snapshot. It is a raceable observation,
+    /// not authorization; the consumer must still execute its typed operation/recheck.
+    pub readiness: u32,
 }
 
 impl WaitResult {
@@ -109,15 +112,17 @@ impl WaitResult {
             user_key: 0,
             readiness_sequence: 0,
             spec_index: 0,
+            readiness: 0,
         }
     }
 
-    const fn ready(spec: WaitSpec, sequence: u64, index: usize) -> Self {
+    const fn ready(spec: WaitSpec, sequence: u64, readiness: u32, index: usize) -> Self {
         Self {
             status: KernelStatus::Success,
             user_key: spec.user_key,
             readiness_sequence: sequence,
             spec_index: index as u32,
+            readiness,
         }
     }
 }
@@ -517,7 +522,7 @@ impl<const THREADS: usize, const SOURCES: usize, const REGISTRATIONS: usize>
             if self
                 .terminal(
                     registration.wait,
-                    WaitResult::ready(spec, sequence, registration.spec_index as usize),
+                    WaitResult::ready(spec, sequence, readiness, registration.spec_index as usize),
                 )
                 .is_ok()
                 && was_waiting
@@ -710,7 +715,7 @@ impl<const THREADS: usize, const SOURCES: usize, const REGISTRATIONS: usize>
                     sequence,
                 }) if generation == spec.source.generation => {
                     if readiness & spec.interests != 0 || sequence != spec.observed_sequence {
-                        return Some(WaitResult::ready(*spec, sequence, index));
+                        return Some(WaitResult::ready(*spec, sequence, readiness, index));
                     }
                 }
                 _ => return Some(WaitResult::error(KernelStatus::ProviderDead)),
@@ -1180,6 +1185,7 @@ mod tests {
         let result = core.take_result(wait).unwrap();
         assert_eq!(result.user_key, 0x55);
         assert_eq!(result.readiness_sequence, 1);
+        assert_eq!(result.readiness, 1);
     }
 
     #[test]
@@ -1249,6 +1255,8 @@ mod tests {
             one_result.readiness_sequence
         );
         assert_eq!(many_result.spec_index, one_result.spec_index);
+        assert_eq!(many_result.readiness, one_result.readiness);
+        assert_eq!(one_result.readiness, 1);
         assert_eq!(many_result.user_key, 0x55);
         assert_eq!(one_result.user_key, 0);
     }
@@ -1405,6 +1413,7 @@ mod tests {
                 user_key: 44,
                 readiness_sequence: 1,
                 spec_index: 0,
+                readiness: 1,
             })
         );
         assert_eq!(core.registration_count(), 0);
@@ -1438,6 +1447,7 @@ mod tests {
                 user_key: 55,
                 readiness_sequence: 1,
                 spec_index: 0,
+                readiness: 1,
             })
         );
         assert_eq!(core.registration_count(), 0);

@@ -41,8 +41,8 @@
 
 use security::Deadline;
 use shared::kernel_abi::{
-    decode_request, CapInvokeRequest, CurrentExecutionRequest, DecodedKernelRequest, KernelStatus,
-    TrapRequestWords, WaitControlRequest,
+    decode_request, pack_wait_observation, CapInvokeRequest, CurrentExecutionRequest,
+    DecodedKernelRequest, KernelStatus, TrapRequestWords, WaitControlRequest,
 };
 use shared::{
     SYSCALL_GETCHAR, SYSCALL_IPC_RECV, SYSCALL_IPC_SEND, SYSCALL_MAP_BLOCK, SYSCALL_PRINT,
@@ -721,7 +721,7 @@ fn wait_result_words(result: WaitResult) -> [u64; 4] {
         result.status as u64,
         result.user_key,
         result.readiness_sequence,
-        result.spec_index as u64,
+        pack_wait_observation(result.spec_index, result.readiness),
     ]
 }
 
@@ -742,7 +742,7 @@ fn expire_due_and_deliver(waits: &mut proc::ProductionWaitCore) {
         frame.regs[10] = result.status as usize;
         frame.regs[11] = result.user_key as usize;
         frame.regs[12] = result.readiness_sequence as usize;
-        frame.regs[13] = result.spec_index as usize;
+        frame.regs[13] = pack_wait_observation(result.spec_index, result.readiness) as usize;
         proc::make_ready(thread);
     }
 }
