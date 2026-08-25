@@ -9,6 +9,7 @@ use shared::kernel_abi::{
     decode_request, AbsoluteDeadline, CapInvokeControl, CapInvokeRequest, CurrentExecutionRequest,
     DecodedKernelRequest, InvokeMode, KernelCall, KernelStatus, RawHandle, TrapRequestWords,
     WaitArguments, WaitControlRequest, WaitControlWord, WaitOperation, CLOCK_OPERATION_NOW,
+    META_OPERATION_CLOSE, START_PERMIT_OPERATION_COMMIT,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -18,7 +19,7 @@ pub struct TrapCall {
 }
 
 impl TrapCall {
-    pub fn cap_invoke(request: CapInvokeRequest) -> Result<Self, KernelStatus> {
+    fn cap_invoke(request: CapInvokeRequest) -> Result<Self, KernelStatus> {
         let words = TrapRequestWords {
             words: [
                 request.target.raw(),
@@ -37,7 +38,7 @@ impl TrapCall {
         )
     }
 
-    pub fn wait_control(request: WaitControlRequest) -> Result<Self, KernelStatus> {
+    fn wait_control(request: WaitControlRequest) -> Result<Self, KernelStatus> {
         let mut words = [0u64; 7];
         words[0] = request.control.raw();
         words[1] = request.deadline.ticks;
@@ -88,12 +89,7 @@ impl TrapCall {
     /// of the operation schema and breaks the recursion that would otherwise require `now` before
     /// a caller can construct its first finite deadline.
     pub fn clock_now(target: RawHandle) -> Result<Self, KernelStatus> {
-        if target
-            .decode()
-            .is_none_or(|parts| parts.kind != shared::kernel_abi::HandleType::Clock)
-        {
-            return Err(KernelStatus::WrongHandleType);
-        }
+        require_handle_type(target, shared::kernel_abi::HandleType::Clock)?;
         Self::cap_invoke(CapInvokeRequest {
             target,
             control: CapInvokeControl::new(CLOCK_OPERATION_NOW, InvokeMode::Blocking, 0, 0)
@@ -104,7 +100,46 @@ impl TrapCall {
         })
     }
 
-    pub fn current_execution(request: CurrentExecutionRequest) -> Result<Self, KernelStatus> {
+    /// Construct the only canonical StartPermit `StartCommit` invocation used by assembler/PM.
+    /// A request deadline is mandatory and is independent from the permit's authority ceiling.
+    pub fn start_commit(
+        target: RawHandle,
+        deadline: AbsoluteDeadline,
+    ) -> Result<Self, KernelStatus> {
+        require_handle_type(target, shared::kernel_abi::HandleType::StartPermit)?;
+        if deadline.clock_epoch == 0 {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        Self::cap_invoke(CapInvokeRequest {
+            target,
+            control: CapInvokeControl::new(
+                START_PERMIT_OPERATION_COMMIT,
+                InvokeMode::Blocking,
+                0,
+                0,
+            )
+            .expect("StartCommit fixed control is canonical"),
+            deadline,
+            inline_words: [0, 0],
+            descriptor: RawHandle::INVALID,
+        })
+    }
+
+    /// Close the exact local StartPermit observation. Before commit this is the typed lifecycle
+    /// abort operation; after commit it only releases the observation. It is never generic Close.
+    pub fn close_start_permit(target: RawHandle) -> Result<Self, KernelStatus> {
+        require_handle_type(target, shared::kernel_abi::HandleType::StartPermit)?;
+        Self::cap_invoke(CapInvokeRequest {
+            target,
+            control: CapInvokeControl::new(META_OPERATION_CLOSE, InvokeMode::Blocking, 0, 0)
+                .expect("Close(StartPermit) fixed control is canonical"),
+            deadline: AbsoluteDeadline::new(0, 0),
+            inline_words: [0, 0],
+            descriptor: RawHandle::INVALID,
+        })
+    }
+
+    fn current_execution(request: CurrentExecutionRequest) -> Result<Self, KernelStatus> {
         let mut words = [0u64; 7];
         words[0] = request.operation() as u64;
         match request {
@@ -194,6 +229,17 @@ impl TrapCall {
     }
 }
 
+fn require_handle_type(
+    target: RawHandle,
+    expected: shared::kernel_abi::HandleType,
+) -> Result<(), KernelStatus> {
+    match target.decode() {
+        Some(parts) if parts.kind == expected => Ok(()),
+        Some(_) => Err(KernelStatus::WrongHandleType),
+        None => Err(KernelStatus::InvalidHandle),
+    }
+}
+
 fn validate_round_trip(
     call: KernelCall,
     words: TrapRequestWords,
@@ -223,6 +269,34 @@ pub struct KernelCallSuccess {
 pub struct BootMonotonicInstant {
     ticks: u64,
     clock_epoch: u32,
+}
+
+/// Typed observation returned by a successful StartCommit. It is not a transferable receipt or
+/// an authorization object; the kernel-owned StartFact remains the lifecycle truth.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StartCommitResult {
+    lifecycle_epoch: u64,
+    start_commit_sequence: u64,
+}
+
+impl StartCommitResult {
+    pub fn from_call_success(result: KernelCallSuccess) -> Result<Self, KernelCallError> {
+        if result.words[0] == 0 || result.words[1] == 0 || result.words[2] != 0 {
+            return Err(KernelCallError::NonCanonicalSuccess);
+        }
+        Ok(Self {
+            lifecycle_epoch: result.words[0],
+            start_commit_sequence: result.words[1],
+        })
+    }
+
+    pub const fn lifecycle_epoch(self) -> u64 {
+        self.lifecycle_epoch
+    }
+
+    pub const fn start_commit_sequence(self) -> u64 {
+        self.start_commit_sequence
+    }
 }
 
 impl BootMonotonicInstant {
@@ -263,6 +337,15 @@ impl KernelCallSuccess {
             Err(KernelCallError::NonCanonicalFailure(status))
         } else {
             Err(KernelCallError::Kernel(status))
+        }
+    }
+
+    /// Decode operations whose exact success schema has no result words, including typed Close.
+    pub fn expect_empty(self) -> Result<(), KernelCallError> {
+        if self.words == [0, 0, 0] {
+            Ok(())
+        } else {
+            Err(KernelCallError::NonCanonicalSuccess)
         }
     }
 }
@@ -372,6 +455,48 @@ mod tests {
             TrapCall::clock_now(RawHandle::new(11, 2, HandleType::File).unwrap()),
             Err(KernelStatus::WrongHandleType)
         );
+        let permit = RawHandle::new(12, 4, HandleType::StartPermit).unwrap();
+        let commit_deadline = AbsoluteDeadline::new(500, 7);
+        let commit = TrapCall::start_commit(permit, commit_deadline).unwrap();
+        assert_eq!(
+            decode_request(commit.call() as u64, commit.words()),
+            Ok(DecodedKernelRequest::CapInvoke(CapInvokeRequest {
+                target: permit,
+                control: CapInvokeControl::new(
+                    START_PERMIT_OPERATION_COMMIT,
+                    InvokeMode::Blocking,
+                    0,
+                    0,
+                )
+                .unwrap(),
+                deadline: commit_deadline,
+                inline_words: [0, 0],
+                descriptor: RawHandle::INVALID,
+            }))
+        );
+        let close = TrapCall::close_start_permit(permit).unwrap();
+        assert_eq!(
+            decode_request(close.call() as u64, close.words()),
+            Ok(DecodedKernelRequest::CapInvoke(CapInvokeRequest {
+                target: permit,
+                control: CapInvokeControl::new(META_OPERATION_CLOSE, InvokeMode::Blocking, 0, 0,)
+                    .unwrap(),
+                deadline: AbsoluteDeadline::new(0, 0),
+                inline_words: [0, 0],
+                descriptor: RawHandle::INVALID,
+            }))
+        );
+        assert_eq!(
+            TrapCall::start_commit(permit, AbsoluteDeadline::new(500, 0)),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        assert_eq!(
+            TrapCall::start_commit(
+                RawHandle::new(13, 4, HandleType::File).unwrap(),
+                commit_deadline,
+            ),
+            Err(KernelStatus::WrongHandleType)
+        );
         assert_eq!(
             decode_request(
                 TrapCall::yield_now().call() as u64,
@@ -436,6 +561,27 @@ mod tests {
         );
         assert_eq!(
             BootMonotonicInstant::from_call_success(KernelCallSuccess { words: [100, 7, 1] }),
+            Err(KernelCallError::NonCanonicalSuccess)
+        );
+        assert_eq!(
+            StartCommitResult::from_call_success(KernelCallSuccess { words: [9, 11, 0] }),
+            Ok(StartCommitResult {
+                lifecycle_epoch: 9,
+                start_commit_sequence: 11,
+            })
+        );
+        for words in [[0, 11, 0], [9, 0, 0], [9, 11, 1]] {
+            assert_eq!(
+                StartCommitResult::from_call_success(KernelCallSuccess { words }),
+                Err(KernelCallError::NonCanonicalSuccess)
+            );
+        }
+        assert_eq!(
+            KernelCallSuccess { words: [0, 0, 0] }.expect_empty(),
+            Ok(())
+        );
+        assert_eq!(
+            KernelCallSuccess { words: [1, 0, 0] }.expect_empty(),
             Err(KernelCallError::NonCanonicalSuccess)
         );
         let instant = BootMonotonicInstant {

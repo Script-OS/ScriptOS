@@ -1420,6 +1420,17 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   非零”的边界破坏；不提供任意call number/register的raw helper。普通Native contract probe已实际
   链入Yield ecall，formal custom-target/ELF gate因而同时证明客户端寄存器桥可构建。该切片不新增
   BootRoot Ready或PM协议；这些必须先固定正式schema，不能从服务内联汇编旁路。
+- **Progress（2026-08-27，StartPermit typed commit boundary）**：LaunchAuthority/StartPermit
+  的三个 operation number 已从 kernel 私有常量上提为 `shared::kernel_abi` 的 ABI v3 唯一定义，
+  不保留内核侧第二份公开编号。shared decoder 现在按 exact target type/op 先验证 Blocking、zero
+  inline、有限 nonzero-epoch deadline、descriptor presence 与 control attachment count；lifecycle
+  route 在读取 descriptor 或触发 terminal start failure 前再次验证同一 shape，并以同一
+  kernel-owned `now` 拒绝旧 ClockEpoch/已过期调用。control count 与 descriptor count 不一致不再被
+  忽略。`runtime-native`关闭公开的 generic CapInvoke/WaitControl/CurrentExecution constructor，新增
+  typed `StartCommit`/`Close(StartPermit)` 与非权威 `StartCommitResult`；zero lifecycle epoch、zero
+  commit sequence、dirty result word 一律视为 ABI 边界破坏。该切片只闭合 PM 所需提交调用面，尚未
+  形成 PM service artifact 或 production boot router；后者仍必须由真实 BootGeneration/lifecycle/
+  machine-facet composite 接线。
 - **Progress（2026-08-24，generation ledger mechanism）**：新增 typed
   `BootBundleSourceLeaseReceipt` 与单 generation `BootGenerationLedger`。materialization source
   已改为 non-Clone owned borrow，authenticity/source receipt 必须 exact attempt/slot/length/digest

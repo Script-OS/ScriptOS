@@ -262,3 +262,27 @@ ClockEpoch、dirty a3，并只提供 checked-add 相对 ticks，overflow 不产�
 刻意保留 `WrongHandleType` seam，没有把 `production_now()` 的 `rdtime + fixed epoch` 冒充 Clock
 provider；该 seam 只允许在 C3 用包含 `BootMachineFacetAuthority` 的唯一 composite router 原子替换，
 不增加兼容 fallback。
+
+## 17. StartPermit wire 的唯一来源与 request-side fail-closed 边界
+
+直接定稿：LaunchAuthority/StartPermit 的 StartPrepare、StartStageHandles、StartCommit operation
+number 是 Native ABI v3 事实，唯一放在 `shared::kernel_abi`；kernel lifecycle 只私有导入，不再公开
+第二组实现常量，也不保留 alias 给后向兼容。官方 runtime 关闭 generic CapInvoke/WaitControl/
+CurrentExecution constructor，新增 ABI operation 必须先有 shared schema 和 typed wrapper；当前 PM
+所需的提交面只暴露 `start_commit(StartPermit, finite deadline)`、typed `StartCommitResult` 与
+`close_start_permit`。返回的 lifecycle epoch/commit sequence 只是观察值，不能作为 receipt、handle、
+StartFact 或后续授权输入；两者任一为0或 dirty a3 都视为 ABI 边界破坏。
+
+对抗检查发现旧 formal route 忽略了权威 ABI 中 control attachment count 与 descriptor count 必须
+一致的规则，也没有验证 StartPrepare/Stage/Commit 的 mode/request deadline。最终契约为两层重复
+校验：shared decoder 先按 `(target HandleType, OperationId)` 要求 Blocking、zero inline、有限非零
+ClockEpoch deadline、正确 descriptor presence，以及 Prepare=1、Stage=exact 1..8、Commit=0 的 control
+attachment count；lifecycle route 在任何 descriptor read、handle escrow、draft allocation 或 terminal
+abort 前再次验证，并用本次 kernel-owned `now` 检查 request deadline 的 exact epoch 与未过期。
+Stage 读取 descriptor 后还必须比较 header attachment count 与 control 声明。
+
+request deadline 只约束本次调用尝试，不是 launch authority ceiling。malformed、zero epoch、wrong
+epoch 或 already-expired request 必须无副作用拒绝，不能让一个本来有效的 Prepared launch 进入
+StartFailed；只有 exact permit 已定位且其 LaunchAuthority revocation/deadline、seal、mapping/pager/
+generation 等内在事实失效，才按既定契约 terminal abort。手写 VU `ecall` 无法绕过这条边界，SDK
+类型化只是减少误用而不是安全根。

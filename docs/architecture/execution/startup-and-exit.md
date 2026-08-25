@@ -337,6 +337,15 @@ Stack MappingId, MappingEpoch)`；`StartPrepare` 成功时再原子绑定到
 6. `StartCommit(StartPermit)` 完成唯一线性化，Process 进入 Live，初始 Thread 进入
    Ready，并返回缓存的 StartFact。
 
+上述三个 launch operation 在触碰 descriptor、handle staging 或 lifecycle authority 前，先按
+`(HandleType, OperationId)` 机械验证 Blocking mode、zero inline、control/descriptor attachment
+count、descriptor presence 和有限 request deadline。request deadline 必须与本次 kernel-owned
+BootMonotonic snapshot 同 epoch 且尚未到期；它只约束本次调用尝试，不取代 LaunchAuthority 的
+deadline/revocation ceiling。非规范、旧 epoch 或已过期请求无权把仍有效的 launch 推进到
+StartFailed；只有定位到 exact permit 后发现其 authority/seal/generation 等内在事实失效，才按
+terminal abort 处理。shared wire decoder 与 lifecycle route 必须各自重复这一检查，不能把前者
+当作后者可省略验证的可信前置条件。
+
 协调者死亡属于 D90 的内核事务，不等待 PM 批准，也不能让未提交的 child launch
 阻塞退出。freeze 以前，内核对协调者 HandleTable 中 `Occupied`、已发布 reservation
 以及 Move escrow 内的全部 StartPermit 做有界闭包快照：Prepared permit 必须未绑定或

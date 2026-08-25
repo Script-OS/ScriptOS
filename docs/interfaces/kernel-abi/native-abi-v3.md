@@ -412,6 +412,14 @@ InitialHandleTable，不开放另一套 root create operation。
 | StartPermit | `0x0000_0002` | StartCommit | Blocking |
 
 同一个 OperationId 在不同 handle type 下属于不同 schema，不能经通用 opcode 路由。
+三个 operation 的 `InvokeMode` 都必须是 Blocking、inline count 必须是 0，并携带非零
+ClockEpoch 的有限 `AbsoluteDeadline`。`CapInvokeControl.attachment_count` 必须分别为
+StartPrepare=1、StartStageHandles=descriptor 中的 exact `1..=8`、StartCommit=0；它不是
+可以忽略的提示字段。shared decoder 必须先按 `(target type, OperationId)` 拒绝 mode、count、
+deadline 与 descriptor presence 的非规范组合，kernel lifecycle route 再在读取任何 descriptor
+或改变 authority 前重复验证，并对 request deadline 执行同 epoch/未过期检查。错误的 request
+deadline 只拒绝本次调用，不得 terminalize 一个仍有效的 launch；LaunchAuthority 自身的 deadline、
+revocation 与 ABI 失效则仍按下文的 terminal start failure 处理。
 
 **StartPrepare** 使用 `a6` canonical invocation descriptor，`word_count=11`、
 `attachment_count=1`：
@@ -537,6 +545,13 @@ descriptor 无副作用返回；定位成功后发现 authority、权限、撤�
 generation 已失效则属于 terminal start failure，原子执行
 `Prepared -> Aborting -> Aborted` 与 StartFailed。所有应当可重试的资源压力必须在
 Prepare 之前暴露，不能让 Commit 发布一半后返回 ResourceExhausted。
+
+官方 Native runtime 不公开任意 `CapInvokeRequest -> TrapCall` 构造器；StartCommit 只能由
+`start_commit(StartPermit, AbsoluteDeadline)` 形成，成功结果只能解码为两个非零字段的
+`StartCommitResult`。该结果只是调用者观察，不是 capability、receipt 或 StartFact 替代物。
+`Close(StartPermit)` 也有独立 typed wrapper，并要求 success 的 `a1..a3` 全零；普通 generic
+Close wrapper 不得把 pre-commit abort 语义隐藏成无状态 table mutation。手写 `ecall` 仍会进入
+shared decoder 与 lifecycle 的同一双重 fail-closed 校验，不因绕过 SDK 获得另一套 schema。
 
 BootServiceSet 的 SYSTEM MM initial table 可以含 `BootMemoryHandoff` typed handle；该
 handle 仍经本 ABI 的 generational handle + `cap_invoke` 机制消费，但只有 signed boot intent

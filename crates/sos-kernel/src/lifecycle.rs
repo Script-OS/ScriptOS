@@ -59,9 +59,11 @@ use crate::wait::{ThreadKey, WaitCore};
 use security::{Deadline, GrantBounds, GrantCeiling, RevocationStamp, Rights};
 use shared::kernel_abi::{
     AbsoluteDeadline, CapInvokeRequest, CurrentExecutionRequest, ExecutionClass, HandleType,
-    InvokeMode, KernelStatus, OperationId, RawHandle, TransferMode, TrapResultWords,
-    CLOCK_OPERATION_NOW, CLOCK_RIGHT_READ_NOW, KERNEL_ABI_REVISION, MAX_HANDLE_ATTACHMENTS,
-    META_OPERATION_CLOSE,
+    InvokeMode, KernelStatus, RawHandle, TransferMode, TrapResultWords, CLOCK_OPERATION_NOW,
+    CLOCK_RIGHT_READ_NOW, KERNEL_ABI_REVISION,
+    LAUNCH_AUTHORITY_OPERATION_START_PREPARE as OP_START_PREPARE, MAX_HANDLE_ATTACHMENTS,
+    META_OPERATION_CLOSE, START_PERMIT_OPERATION_COMMIT as OP_START_COMMIT,
+    START_PERMIT_OPERATION_STAGE_HANDLES as OP_START_STAGE_HANDLES,
 };
 use shared::startup_abi::{
     STARTUP_ABI_REVISION, STARTUP_DATA_HEADER_BYTES, STARTUP_DATA_MAX_BYTES,
@@ -9376,13 +9378,6 @@ pub fn dispatch_formal_current_execution<
     }
 }
 
-/// wire §4.3：LaunchAuthority 的 StartPrepare operation。
-pub const OP_START_PREPARE: OperationId = OperationId(0x0000_0001);
-/// wire §4.3：StartPermit 的 StartStageHandles operation。
-pub const OP_START_STAGE_HANDLES: OperationId = OperationId(0x0000_0001);
-/// wire §4.3：StartPermit 的 StartCommit operation。
-pub const OP_START_COMMIT: OperationId = OperationId(0x0000_0002);
-
 /// production `current_execution` 退出路径的内核盖章 ExitOperationId。
 /// wire §6 不携带调用方 exit id（a0=operation、a1=status、a2=reason）；
 /// 幂等标识由内核固定提供。
@@ -9496,6 +9491,25 @@ fn route_clock_now<O: ObjectAccess + BootMonotonicClockAccess, const N: usize>(
     Ok([snapshot.ticks, u64::from(snapshot.clock_epoch), 0])
 }
 
+/// Common request-side deadline gate for kernel-local launch operations. This deadline limits the
+/// call attempt; the independent LaunchAuthority/grant ceiling is rechecked by the lifecycle
+/// authority. A malformed or already-expired attempt cannot terminalize the target launch.
+fn validate_start_operation_request(
+    request: CapInvokeRequest,
+    now: Deadline,
+) -> Result<(), KernelStatus> {
+    if request.control.mode() != InvokeMode::Blocking || request.deadline.clock_epoch == 0 {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+    if request.deadline.clock_epoch != now.clock_epoch {
+        return Err(KernelStatus::ClockEpochMismatch);
+    }
+    if request.deadline.ticks < now.ticks {
+        return Err(KernelStatus::DeadlineExceeded);
+    }
+    Ok(())
+}
+
 /// StartPrepare 路由：canonical invocation descriptor（word_count=11、
 /// attachment_count=1）+ 唯一 `Move(AddressSpaceHandle)`；成功后返回
 /// [ProcessHandle raw, StartPermit raw, 0]。
@@ -9527,6 +9541,14 @@ fn route_start_prepare<
     request: CapInvokeRequest,
     now: Deadline,
 ) -> Result<[u64; 3], KernelStatus> {
+    if request.control.inline_count() != 0
+        || request.control.attachment_count() != 1
+        || request.inline_words != [0, 0]
+        || request.descriptor == RawHandle::INVALID
+    {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+    validate_start_operation_request(request, now)?;
     let parsed = read_invocation_descriptor(table, objects, request.descriptor, 1, now)?;
     let attachment = parsed.attachments()[0];
     let authority = table
@@ -9575,9 +9597,19 @@ fn route_start_stage_handles<
     request: CapInvokeRequest,
     now: Deadline,
 ) -> Result<[u64; 3], KernelStatus> {
+    let declared_count = request.control.attachment_count() as usize;
+    if request.control.inline_count() != 0
+        || declared_count == 0
+        || declared_count > MAX_HANDLE_ATTACHMENTS as usize
+        || request.inline_words != [0, 0]
+        || request.descriptor == RawHandle::INVALID
+    {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+    validate_start_operation_request(request, now)?;
     let parsed = read_invocation_descriptor_variable(table, objects, request.descriptor, now)?;
     let count = parsed.attachments().len();
-    if count == 0 || count > MAX_HANDLE_ATTACHMENTS as usize {
+    if count != declared_count {
         return Err(KernelStatus::InvalidDescriptor);
     }
     if parsed.words().len() != count {
@@ -9638,9 +9670,11 @@ fn route_start_commit<
     if request.descriptor != RawHandle::INVALID
         || request.control.inline_count() != 0
         || request.control.attachment_count() != 0
+        || request.inline_words != [0, 0]
     {
         return Err(KernelStatus::InvalidDescriptor);
     }
+    validate_start_operation_request(request, now)?;
     let permit = table
         .resolve(request.target, HandleType::StartPermit, Rights::NONE)?
         .object;
@@ -9680,6 +9714,15 @@ fn route_close_start_permit<
     objects: &mut O,
     request: CapInvokeRequest,
 ) -> Result<[u64; 3], KernelStatus> {
+    if request.control.mode() != InvokeMode::Blocking
+        || request.control.inline_count() != 0
+        || request.control.attachment_count() != 0
+        || request.deadline != AbsoluteDeadline::new(0, 0)
+        || request.inline_words != [0, 0]
+        || request.descriptor != RawHandle::INVALID
+    {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
     let permit = table
         .resolve(request.target, HandleType::StartPermit, Rights::NONE)?
         .object;
@@ -15085,7 +15128,8 @@ mod tests {
     // 薄适配；本组测试直接调用 lib 的纯路由逻辑，走通全部新路由与负向。
     // ------------------------------------------------------------------
     use shared::kernel_abi::{
-        CapInvokeControl, HandleAttachment, InvokeMode, MAX_INVOCATION_DESCRIPTOR_BYTES,
+        CapInvokeControl, HandleAttachment, InvokeMode, OperationId,
+        MAX_INVOCATION_DESCRIPTOR_BYTES,
     };
 
     /// 带 descriptor buffer 支持的测试 ObjectAccess：Buffer 域（canonical
@@ -15281,10 +15325,22 @@ mod tests {
         operation: OperationId,
         descriptor: RawHandle,
     ) -> CapInvokeRequest {
+        let kind = target.decode().map(|parts| parts.kind);
+        let attachment_count = match (kind, operation) {
+            (Some(HandleType::LaunchAuthority), OP_START_PREPARE)
+            | (Some(HandleType::StartPermit), OP_START_STAGE_HANDLES) => 1,
+            _ => 0,
+        };
+        let deadline = if operation == META_OPERATION_CLOSE {
+            AbsoluteDeadline::new(0, 0)
+        } else {
+            AbsoluteDeadline::new(50, 3)
+        };
         CapInvokeRequest {
             target,
-            control: CapInvokeControl::new(operation, InvokeMode::Blocking, 0, 0).unwrap(),
-            deadline: AbsoluteDeadline::new(50, 3),
+            control: CapInvokeControl::new(operation, InvokeMode::Blocking, 0, attachment_count)
+                .unwrap(),
+            deadline,
             inline_words: [0; 2],
             descriptor,
         }
@@ -15436,6 +15492,92 @@ mod tests {
         );
         assert_eq!(bad.words[0], KernelStatus::InvalidDescriptor as u64);
         assert_eq!(auth.process_lifecycle(process), Ok(ProcessLifecycle::Live));
+    }
+
+    #[test]
+    fn formal_route_rejects_noncanonical_start_attempts_before_mutation() {
+        use crate::capability::BUFFER_READ;
+
+        let mut auth = Auth::new(NoopPublication::new());
+        let mut table: HandleTable<8> = HandleTable::new();
+        let mut objects = FormalObjects::new();
+        let now = Deadline::new(50, 3);
+        let authority_ref = auth
+            .mint_launch_authority(testutil::fixture_scope(package()))
+            .unwrap();
+        let space = auth
+            .mint_sealed_address_space(testutil::fixture_layout(launch(), assembly()))
+            .unwrap();
+        let authority_handle = table.issue(authority_ref, grant(READ, 0)).unwrap();
+        let space_handle = table.issue(space, grant(READ, 0)).unwrap();
+        let buffer_ref = ObjectRef::new(HandleType::Buffer, 9, 1).unwrap();
+        let buffer_handle = table.issue(buffer_ref, grant(BUFFER_READ, 0)).unwrap();
+        let words = testutil::fixture_words(launch(), assembly(), package());
+        let (encoded, total) =
+            encode_invocation_descriptor(&words, &[move_attachment(space_handle, READ.bits())]);
+        objects.set_descriptor(buffer_ref, &encoded[..total]);
+        let canonical = cap_invoke_request(authority_handle, OP_START_PREPARE, buffer_handle);
+
+        let malformed = [
+            (
+                CapInvokeRequest {
+                    control: CapInvokeControl::new(OP_START_PREPARE, InvokeMode::Blocking, 0, 0)
+                        .unwrap(),
+                    ..canonical
+                },
+                KernelStatus::InvalidDescriptor,
+            ),
+            (
+                CapInvokeRequest {
+                    control: CapInvokeControl::new(OP_START_PREPARE, InvokeMode::Start, 0, 1)
+                        .unwrap(),
+                    ..canonical
+                },
+                KernelStatus::InvalidDescriptor,
+            ),
+            (
+                CapInvokeRequest {
+                    deadline: AbsoluteDeadline::new(50, 0),
+                    ..canonical
+                },
+                KernelStatus::InvalidDescriptor,
+            ),
+            (
+                CapInvokeRequest {
+                    deadline: AbsoluteDeadline::new(49, 3),
+                    ..canonical
+                },
+                KernelStatus::DeadlineExceeded,
+            ),
+            (
+                CapInvokeRequest {
+                    deadline: AbsoluteDeadline::new(50, 4),
+                    ..canonical
+                },
+                KernelStatus::ClockEpochMismatch,
+            ),
+            (
+                CapInvokeRequest {
+                    inline_words: [1, 0],
+                    ..canonical
+                },
+                KernelStatus::InvalidDescriptor,
+            ),
+        ];
+        for (request, expected) in malformed {
+            let result =
+                dispatch_formal_cap_invoke(&mut auth, &mut table, &mut objects, request, now);
+            assert_eq!(result.words, [expected as u64, 0, 0, 0]);
+            assert!(table
+                .resolve(space_handle, HandleType::AddressSpace, Rights::NONE)
+                .is_ok());
+        }
+
+        // None of the malformed attempts consumed the launch id, draft budget, AddressSpace, or
+        // descriptor authority; the exact same canonical request must still succeed.
+        let accepted =
+            dispatch_formal_cap_invoke(&mut auth, &mut table, &mut objects, canonical, now);
+        assert_eq!(accepted.words[0], KernelStatus::Success as u64);
     }
 
     #[test]

@@ -276,6 +276,13 @@ pub const META_OPERATION_CLOSE: OperationId = OperationId(0xffff_ff00);
 pub const META_OPERATION_RESTRICT: OperationId = OperationId(0xffff_ff01);
 pub const META_OPERATION_DUPLICATE: OperationId = OperationId(0xffff_ff02);
 
+/// LaunchAuthority / StartPermit are kernel-intrinsic interfaces. Their operation numbers are
+/// part of Native ABI revision 3 and therefore live in the shared wire schema rather than in a
+/// kernel implementation module.
+pub const LAUNCH_AUTHORITY_OPERATION_START_PREPARE: OperationId = OperationId(1);
+pub const START_PERMIT_OPERATION_STAGE_HANDLES: OperationId = OperationId(1);
+pub const START_PERMIT_OPERATION_COMMIT: OperationId = OperationId(2);
+
 /// BootMonotonic Clock v1 is a normal typed Clock interface, not a new authority handle.
 pub const BOOT_MONOTONIC_CLOCK_INTERFACE_ID: [u64; 2] =
     [0x534f_5342_4d43_4c4b, 0x0000_0000_0000_0001];
@@ -1068,7 +1075,7 @@ fn decode_optional_buffer(raw: u64) -> Result<RawHandle, KernelStatus> {
 
 fn decode_cap_invoke(words: [u64; 7]) -> Result<DecodedKernelRequest, KernelStatus> {
     let target = RawHandle::from_raw_unchecked(words[0]);
-    target.decode().ok_or(KernelStatus::InvalidHandle)?;
+    let target_parts = target.decode().ok_or(KernelStatus::InvalidHandle)?;
     let control = CapInvokeControl::from_raw(words[1]).ok_or(KernelStatus::InvalidDescriptor)?;
     let deadline = decode_deadline(words[2], words[3])?;
 
@@ -1108,6 +1115,51 @@ fn decode_cap_invoke(words: [u64; 7]) -> Result<DecodedKernelRequest, KernelStat
                     || words[2] != 0
                     || words[3] != 0
                     || descriptor == RawHandle::INVALID) =>
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        _ => {}
+    }
+
+    // Kernel-intrinsic operations have one exact transport shape. The shared decoder rejects
+    // malformed requests before a lifecycle authority, descriptor buffer, or handle table can be
+    // touched. Descriptor contents remain an object-authority concern, but the control count is
+    // already an authenticated part of this register image and must not be ignored.
+    let has_finite_deadline = deadline.clock_epoch != 0;
+    match (target_parts.kind, control.operation()) {
+        (HandleType::LaunchAuthority, LAUNCH_AUTHORITY_OPERATION_START_PREPARE)
+            if control.mode() != InvokeMode::Blocking
+                || control.inline_count() != 0
+                || control.attachment_count() != 1
+                || !has_finite_deadline
+                || descriptor == RawHandle::INVALID =>
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        (HandleType::StartPermit, START_PERMIT_OPERATION_STAGE_HANDLES)
+            if control.mode() != InvokeMode::Blocking
+                || control.inline_count() != 0
+                || control.attachment_count() == 0
+                || !has_finite_deadline
+                || descriptor == RawHandle::INVALID =>
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        (HandleType::StartPermit, START_PERMIT_OPERATION_COMMIT)
+            if control.mode() != InvokeMode::Blocking
+                || control.inline_count() != 0
+                || control.attachment_count() != 0
+                || !has_finite_deadline
+                || descriptor != RawHandle::INVALID =>
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        (HandleType::Clock, CLOCK_OPERATION_NOW)
+            if control.mode() != InvokeMode::Blocking
+                || control.inline_count() != 0
+                || control.attachment_count() != 0
+                || deadline != AbsoluteDeadline::new(0, 0)
+                || descriptor != RawHandle::INVALID =>
         {
             return Err(KernelStatus::InvalidDescriptor);
         }
@@ -1551,6 +1603,114 @@ mod tests {
             ),
             Err(KernelStatus::InvalidDescriptor)
         );
+    }
+
+    #[test]
+    fn request_decoder_enforces_kernel_intrinsic_operation_shapes() {
+        let authority = RawHandle::new(1, 2, HandleType::LaunchAuthority).unwrap();
+        let permit = RawHandle::new(2, 3, HandleType::StartPermit).unwrap();
+        let descriptor = RawHandle::new(3, 4, HandleType::Buffer).unwrap();
+
+        let prepare = CapInvokeControl::new(
+            LAUNCH_AUTHORITY_OPERATION_START_PREPARE,
+            InvokeMode::Blocking,
+            0,
+            1,
+        )
+        .unwrap();
+        assert!(matches!(
+            decode_request(
+                KernelCall::CapInvoke as u64,
+                TrapRequestWords {
+                    words: [
+                        authority.raw(),
+                        prepare.raw(),
+                        100,
+                        5,
+                        0,
+                        0,
+                        descriptor.raw()
+                    ],
+                },
+            ),
+            Ok(DecodedKernelRequest::CapInvoke(_))
+        ));
+
+        let stage = CapInvokeControl::new(
+            START_PERMIT_OPERATION_STAGE_HANDLES,
+            InvokeMode::Blocking,
+            0,
+            2,
+        )
+        .unwrap();
+        assert!(matches!(
+            decode_request(
+                KernelCall::CapInvoke as u64,
+                TrapRequestWords {
+                    words: [permit.raw(), stage.raw(), 100, 5, 0, 0, descriptor.raw()],
+                },
+            ),
+            Ok(DecodedKernelRequest::CapInvoke(_))
+        ));
+
+        let commit =
+            CapInvokeControl::new(START_PERMIT_OPERATION_COMMIT, InvokeMode::Blocking, 0, 0)
+                .unwrap();
+        assert!(matches!(
+            decode_request(
+                KernelCall::CapInvoke as u64,
+                TrapRequestWords {
+                    words: [permit.raw(), commit.raw(), 100, 5, 0, 0, 0],
+                },
+            ),
+            Ok(DecodedKernelRequest::CapInvoke(_))
+        ));
+
+        for words in [
+            // StartPrepare must declare its single attachment in control.
+            [
+                authority.raw(),
+                CapInvokeControl::new(
+                    LAUNCH_AUTHORITY_OPERATION_START_PREPARE,
+                    InvokeMode::Blocking,
+                    0,
+                    0,
+                )
+                .unwrap()
+                .raw(),
+                100,
+                5,
+                0,
+                0,
+                descriptor.raw(),
+            ],
+            // StartStageHandles cannot advertise an empty attachment set.
+            [
+                permit.raw(),
+                CapInvokeControl::new(
+                    START_PERMIT_OPERATION_STAGE_HANDLES,
+                    InvokeMode::Blocking,
+                    0,
+                    0,
+                )
+                .unwrap()
+                .raw(),
+                100,
+                5,
+                0,
+                0,
+                descriptor.raw(),
+            ],
+            // StartCommit requires a finite BootMonotonic epoch.
+            [permit.raw(), commit.raw(), 100, 0, 0, 0, 0],
+            // StartCommit never accepts a descriptor.
+            [permit.raw(), commit.raw(), 100, 5, 0, 0, descriptor.raw()],
+        ] {
+            assert_eq!(
+                decode_request(KernelCall::CapInvoke as u64, TrapRequestWords { words }),
+                Err(KernelStatus::InvalidDescriptor)
+            );
+        }
     }
 
     #[test]
