@@ -7,13 +7,16 @@
 //! their cross-root graph must pass machine policy here, then capacity/materialization and
 //! lifecycle consumers must still complete before generation binding.
 
+use core::marker::PhantomData;
 use shared::boot_bundle::{
     BootBundleAuthenticityReceipt, BootBundleError, BootBundleSourceLeaseReceipt, BootBundleView,
     BootObjectKind, BOOT_BUNDLE_DIGEST_DOMAIN, BOOT_OBJECT_DIGEST_DOMAIN, MAX_BOOT_ROOTS,
 };
+
 use shared::boot_root::{
-    BootExecutionContextPlan, BootHandleSourceKind, BootRootPlanError, InitialHandlePlanView,
-    RootImageMappingKind, RootImagePlanHeader, RootImagePlanView, ROOT_PAGE_BYTES,
+    BootExecutionContextPlan, BootHandleSourceKind, BootRootPlanError, InitialHandleIntent,
+    InitialHandlePlanView, RootImageMappingKind, RootImagePlanHeader, RootImagePlanView,
+    MAX_INITIAL_HANDLE_ENTRIES, ROOT_PAGE_BYTES,
 };
 use shared::kernel_abi::KERNEL_ABI_REVISION;
 
@@ -58,6 +61,10 @@ pub enum BootGenerationVerificationError {
     },
     HandlePlanPolicyDenied {
         root_index: u32,
+    },
+    InitialHandleGrantPolicyDenied {
+        root_index: u32,
+        handle_index: u32,
     },
     LaunchTimeoutPolicyDenied {
         root_index: u32,
@@ -117,6 +124,7 @@ pub struct AuthenticatedBootBundle<'a> {
 pub struct SemanticallyVerifiedBootBundle<'a> {
     authenticated: AuthenticatedBootBundle<'a>,
     launch_timeout_ticks: [u64; MAX_BOOT_ROOTS],
+    initial_handle_deadline_windows: [[u64; MAX_INITIAL_HANDLE_ENTRIES]; MAX_BOOT_ROOTS],
 }
 
 impl<'a> SemanticallyVerifiedBootBundle<'a> {
@@ -194,6 +202,58 @@ impl<'a> BootGenerationMaterializationSource<'a> {
             root_role_id: root.root_role_id,
         })
     }
+
+    /// Recover the exact machine-policy approval for one signed intent while the protected
+    /// source is still borrowed. The returned proof cannot outlive this source observation.
+    pub(crate) fn initial_handle_approval(
+        &self,
+        root_index: usize,
+        handle_index: usize,
+    ) -> Result<BootInitialHandleGrantApproval<'_>, BootGenerationVerificationError> {
+        let view = self.semantic.authenticated().view();
+        let root = view.root(root_index)?;
+        let blueprint = self
+            .blueprint
+            .root(root_index)
+            .ok_or(BootGenerationVerificationError::BlueprintCapacityExceeded)?;
+        if root.root_role_id != blueprint.role.raw() {
+            return Err(BootGenerationVerificationError::BlueprintCapacityExceeded);
+        }
+        let handles = parse_handle_plan(view, root_index)?;
+        let intent = handles.intent(handle_index).map_err(|error| {
+            BootGenerationVerificationError::RootPlan {
+                root_index: root_index as u32,
+                error,
+            }
+        })?;
+        let deadline_window_ticks =
+            self.semantic.initial_handle_deadline_windows[root_index][handle_index];
+        if deadline_window_ticks == 0 {
+            return Err(
+                BootGenerationVerificationError::InitialHandleGrantPolicyDenied {
+                    root_index: root_index as u32,
+                    handle_index: handle_index as u32,
+                },
+            );
+        }
+        Ok(BootInitialHandleGrantApproval {
+            request: BootInitialHandleGrantRequest {
+                bundle_digest: self.blueprint.bundle_digest,
+                trust_policy_epoch: self.blueprint.trust_policy_epoch,
+                root_index: root_index as u32,
+                root_role: blueprint.role,
+                initial_handle_plan_digest: blueprint.initial_handle_plan_digest,
+                grant_policy_revision: handles.header().grant_policy_revision,
+                handle_index: handle_index as u32,
+                intent,
+            },
+            boot_attempt: self.source_lease.boot_attempt(),
+            physical_slot_generation: self.source_lease.physical_slot_generation(),
+            source_lease_epoch: self.source_lease.source_lease_epoch(),
+            deadline_window_ticks,
+            _source: PhantomData,
+        })
+    }
 }
 
 /// Borrowed, exact input for one root materializer.  This value is neither a runtime image object
@@ -206,6 +266,86 @@ pub struct BootRootMaterializationSource<'a> {
     pub initial_handles: InitialHandlePlanView<'a>,
     pub image_bytes: &'a [u8],
     pub root_role_id: u64,
+}
+
+/// Complete authenticated context presented to machine policy for one signed initial handle.
+/// This is a borrowed-verification input, not an authority, receipt or persistent boot object.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BootInitialHandleGrantRequest {
+    pub bundle_digest: [u8; 32],
+    pub trust_policy_epoch: u64,
+    pub root_index: u32,
+    pub root_role: RootRoleId,
+    pub initial_handle_plan_digest: [u8; 32],
+    pub grant_policy_revision: u32,
+    pub handle_index: u32,
+    pub intent: InitialHandleIntent,
+}
+
+/// Machine-policy approval for one exact signed InitialHandleIntent.
+///
+/// This is neither a capability nor a lifetime-free receipt. Its lifetime is tied to the still
+/// protected materialization source, while all signed identity fields are reconstructed from the
+/// same authenticated bytes whose policy evaluation produced the deadline window. The typed
+/// producer must still bind an exact runtime ObjectRef and the object's current RevocationStamp.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct BootInitialHandleGrantApproval<'source> {
+    request: BootInitialHandleGrantRequest,
+    boot_attempt: u64,
+    physical_slot_generation: u64,
+    source_lease_epoch: u64,
+    deadline_window_ticks: u64,
+    _source: PhantomData<&'source ()>,
+}
+
+impl BootInitialHandleGrantApproval<'_> {
+    pub(crate) const fn bundle_digest(&self) -> [u8; 32] {
+        self.request.bundle_digest
+    }
+
+    pub(crate) const fn trust_policy_epoch(&self) -> u64 {
+        self.request.trust_policy_epoch
+    }
+
+    pub(crate) const fn root_index(&self) -> u32 {
+        self.request.root_index
+    }
+
+    pub(crate) const fn root_role(&self) -> RootRoleId {
+        self.request.root_role
+    }
+
+    pub(crate) const fn initial_handle_plan_digest(&self) -> [u8; 32] {
+        self.request.initial_handle_plan_digest
+    }
+
+    pub(crate) const fn grant_policy_revision(&self) -> u32 {
+        self.request.grant_policy_revision
+    }
+
+    pub(crate) const fn handle_index(&self) -> u32 {
+        self.request.handle_index
+    }
+
+    pub(crate) const fn intent(&self) -> InitialHandleIntent {
+        self.request.intent
+    }
+
+    pub(crate) const fn boot_attempt(&self) -> u64 {
+        self.boot_attempt
+    }
+
+    pub(crate) const fn physical_slot_generation(&self) -> u64 {
+        self.physical_slot_generation
+    }
+
+    pub(crate) const fn source_lease_epoch(&self) -> u64 {
+        self.source_lease_epoch
+    }
+
+    pub(crate) const fn deadline_window_ticks(&self) -> u64 {
+        self.deadline_window_ticks
+    }
 }
 
 impl BootGenerationBlueprint {
@@ -300,6 +440,17 @@ pub trait BootRootPolicy {
         plan: InitialHandlePlanView<'_>,
     ) -> bool;
 
+    /// Approve one exact signed intent and return its finite relative BootMonotonic lifetime.
+    ///
+    /// Returning only a window is deliberate: rights, interface-local operation budget and
+    /// delegation depth are exact-or-reject and remain the signed values. A later materializer
+    /// snapshots trusted BootMonotonic once and checked-adds this window; neither this policy
+    /// boundary nor the bundle may supply an absolute deadline or a RevocationStamp.
+    fn initial_handle_deadline_window_ticks(
+        &self,
+        request: BootInitialHandleGrantRequest,
+    ) -> Option<u64>;
+
     /// Return the finite relative BootMonotonic launch window approved for this exact root.
     /// `None` and zero fail semantic verification. Absolute time is deliberately unavailable at
     /// this boundary: it is supplied later by the trusted materialization gate.
@@ -381,6 +532,7 @@ pub fn verify_boot_root_plans<'a, P: BootRootPolicy>(
     let mut root_permits = [false; MAX_BOOT_ROOTS];
     let mut memory_handoff_root = None;
     let mut launch_timeout_ticks = [0u64; MAX_BOOT_ROOTS];
+    let mut initial_handle_deadline_windows = [[0u64; MAX_INITIAL_HANDLE_ENTRIES]; MAX_BOOT_ROOTS];
 
     for root_index in 0..header.root_count as usize {
         let root = view.root(root_index)?;
@@ -432,6 +584,9 @@ pub fn verify_boot_root_plans<'a, P: BootRootPolicy>(
         }
 
         let handles = parse_handle_plan(view, root_index)?;
+        let handle_plan_digest = view
+            .object(root.initial_handle_plan_object as usize)?
+            .digest;
         if !policy.allows_handle_plan(root_index as u32, root.root_role_id, handles) {
             return Err(BootGenerationVerificationError::HandlePlanPolicyDenied {
                 root_index: root_index as u32,
@@ -501,6 +656,26 @@ pub fn verify_boot_root_plans<'a, P: BootRootPolicy>(
                 }
                 _ => {}
             }
+            let deadline_window_ticks = policy
+                .initial_handle_deadline_window_ticks(BootInitialHandleGrantRequest {
+                    bundle_digest: authenticated.receipt().bundle_digest(),
+                    trust_policy_epoch: authenticated.receipt().trust_policy_epoch(),
+                    root_index: root_index as u32,
+                    root_role: RootRoleId::new(root.root_role_id)
+                        .ok_or(BootGenerationVerificationError::BlueprintCapacityExceeded)?,
+                    initial_handle_plan_digest: handle_plan_digest,
+                    grant_policy_revision: handles.header().grant_policy_revision,
+                    handle_index: handle_index as u32,
+                    intent,
+                })
+                .filter(|ticks| *ticks != 0)
+                .ok_or(
+                    BootGenerationVerificationError::InitialHandleGrantPolicyDenied {
+                        root_index: root_index as u32,
+                        handle_index: handle_index as u32,
+                    },
+                )?;
+            initial_handle_deadline_windows[root_index][handle_index] = deadline_window_ticks;
         }
     }
 
@@ -519,6 +694,7 @@ pub fn verify_boot_root_plans<'a, P: BootRootPolicy>(
     Ok(SemanticallyVerifiedBootBundle {
         authenticated,
         launch_timeout_ticks,
+        initial_handle_deadline_windows,
     })
 }
 
@@ -1229,6 +1405,7 @@ mod tests {
         handle: bool,
         memory_handoff: bool,
         launch_timeout_ticks: Option<u64>,
+        initial_handle_deadline_window_ticks: Option<u64>,
     }
 
     impl BootRootPolicy for TestBootRootPolicy {
@@ -1267,6 +1444,17 @@ mod tests {
             self.handle && plan.header().grant_policy_revision == 1
         }
 
+        fn initial_handle_deadline_window_ticks(
+            &self,
+            request: BootInitialHandleGrantRequest,
+        ) -> Option<u64> {
+            (request.trust_policy_epoch == 3
+                && request.root_role.raw() != 0
+                && request.grant_policy_revision == 1)
+                .then_some(self.initial_handle_deadline_window_ticks)
+                .flatten()
+        }
+
         fn launch_timeout_ticks(&self, _root_index: u32, _root_role_id: u64) -> Option<u64> {
             self.launch_timeout_ticks
         }
@@ -1283,6 +1471,7 @@ mod tests {
         handle: true,
         memory_handoff: true,
         launch_timeout_ticks: Some(100),
+        initial_handle_deadline_window_ticks: Some(250),
     };
 
     fn valid_bundle() -> Vec<u8> {
@@ -1526,6 +1715,7 @@ mod tests {
             handle: true,
             memory_handoff: false,
             launch_timeout_ticks: Some(100),
+            initial_handle_deadline_window_ticks: Some(250),
         };
         let valid = semantic_bundle(true, true, 0x11, [0xA5; 32]);
         let authenticated = verify_authenticated_boot_bundle(&valid, receipt(&valid)).unwrap();
@@ -1557,6 +1747,35 @@ mod tests {
         let source =
             prepare_boot_generation_materialization(semantic, distinct_exact_source_epoch).unwrap();
         assert_eq!(source.source_lease().source_lease_epoch(), 5);
+        let approval = source.initial_handle_approval(0, 0).unwrap();
+        let root = source.root(0).unwrap();
+        let root_blueprint = source.blueprint().root(0).unwrap();
+        assert_eq!(approval.bundle_digest(), source.blueprint().bundle_digest);
+        assert_eq!(approval.trust_policy_epoch(), 3);
+        assert_eq!(approval.root_index(), 0);
+        assert_eq!(approval.root_role(), root_blueprint.role);
+        assert_eq!(
+            approval.initial_handle_plan_digest(),
+            root_blueprint.initial_handle_plan_digest
+        );
+        assert_eq!(approval.grant_policy_revision(), 1);
+        assert_eq!(approval.handle_index(), 0);
+        assert_eq!(approval.intent(), root.initial_handles.intent(0).unwrap());
+        assert_eq!(approval.boot_attempt(), 1);
+        assert_eq!(approval.physical_slot_generation(), 2);
+        assert_eq!(approval.source_lease_epoch(), 5);
+        assert_eq!(approval.deadline_window_ticks(), 250);
+
+        let mut ledger = BootGenerationLedger::new();
+        let materialization = ledger.begin(source).unwrap();
+        let transaction_approval = materialization.initial_handle_approval(1, 2).unwrap();
+        assert_eq!(transaction_approval.root_index(), 1);
+        assert_eq!(transaction_approval.handle_index(), 2);
+        assert_eq!(
+            transaction_approval.intent().source_kind,
+            BootHandleSourceKind::BootMemoryHandoff
+        );
+        assert_eq!(transaction_approval.deadline_window_ticks(), 250);
     }
 
     fn object(kind: HandleType, slot: u32) -> ObjectRef {
@@ -3068,6 +3287,7 @@ mod tests {
             handle: true,
             memory_handoff: true,
             launch_timeout_ticks: Some(100),
+            initial_handle_deadline_window_ticks: Some(250),
         };
         assert_eq!(
             verify_boot_root_plans(authenticated, &denied_root_set).unwrap_err(),
@@ -3081,6 +3301,7 @@ mod tests {
             handle: true,
             memory_handoff: true,
             launch_timeout_ticks: Some(100),
+            initial_handle_deadline_window_ticks: Some(250),
         };
         assert_eq!(
             verify_boot_root_plans(authenticated, &denied_image).unwrap_err(),
@@ -3094,6 +3315,7 @@ mod tests {
             handle: true,
             memory_handoff: true,
             launch_timeout_ticks: Some(100),
+            initial_handle_deadline_window_ticks: Some(250),
         };
         assert_eq!(
             verify_boot_root_plans(authenticated, &denied_context).unwrap_err(),
@@ -3107,6 +3329,7 @@ mod tests {
             handle: false,
             memory_handoff: true,
             launch_timeout_ticks: Some(100),
+            initial_handle_deadline_window_ticks: Some(250),
         };
         assert_eq!(
             verify_boot_root_plans(authenticated, &denied_handle).unwrap_err(),
@@ -3120,6 +3343,7 @@ mod tests {
             handle: true,
             memory_handoff: true,
             launch_timeout_ticks: None,
+            initial_handle_deadline_window_ticks: Some(250),
         };
         assert_eq!(
             verify_boot_root_plans(authenticated, &missing_timeout).unwrap_err(),
@@ -3132,6 +3356,20 @@ mod tests {
         assert_eq!(
             verify_boot_root_plans(authenticated, &zero_timeout).unwrap_err(),
             BootGenerationVerificationError::LaunchTimeoutPolicyDenied { root_index: 0 }
+        );
+
+        let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
+        let missing_handle_window = TestBootRootPolicy {
+            launch_timeout_ticks: Some(100),
+            initial_handle_deadline_window_ticks: None,
+            ..zero_timeout
+        };
+        assert_eq!(
+            verify_boot_root_plans(authenticated, &missing_handle_window).unwrap_err(),
+            BootGenerationVerificationError::InitialHandleGrantPolicyDenied {
+                root_index: 0,
+                handle_index: 0,
+            }
         );
     }
 

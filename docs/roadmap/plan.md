@@ -1109,6 +1109,25 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   重铸替代 object。窄 `BootObjectRouter` 只把 tag 32 送到该 authority，其它 object 仍由已有 typed
   composite 解释。当前尚未把该 authority 接入完整 signed producer graph，也尚未实现 boot-only
   `StartCommit + handoff arm + ledger root-start` 联合提交，不能据此声称 MM 已 StartedNotReady。
+- **Progress（2026-08-25，semantic grant approval proof 定稿）**：`InitialHandlePlan` 已明确
+  是 assembler 生成的 exact 系统计划，不是运行时可降级协商的请求。受保护 source transaction
+  内的 `SemanticallyVerifiedBootBundle` 为每条完整 `InitialHandleIntent` 保存 machine-approved
+  grant template；machine policy 以 `trust_policy_epoch`、root index/role、handle index、
+  plan digest、`grant_policy_revision`、target/source/interface 完整 intent、rights、operation
+  budget、delegation depth 为完整 request，返回非零有限 relative BootMonotonic window。
+  与 materialization source 合成的短期 approval 另绑定 exact boot attempt、physical slot
+  generation 与 source lease epoch。该 template 只存活于短验证
+  事务；实际 object authority 最终绑定 exact ObjectRef/current RevocationStamp，形成
+  `GrantCeiling`，再由 `InitialGrantDigest`/root receipt 接替，不能变成长久 receipt、ledger
+  状态或 capability。
+  exact-or-reject 是正式不变量：rights、budget、depth 必须逐字段被 machine policy 完整批准，
+  不允许 staging/StartCommit 静默缩权、截断预算、降低深度或改换 resource/interface；
+  `allows_handle_plan`、bundle 签名或 role allowlist 不足以铸造 handle。materializer 禁止重新
+  求值可变 policy，避免 TOCTOU；它只使用固定 template 和一次 trusted clock snapshot，
+  对每条 relative window checked-add 生成 absolute deadline。zero/infinite window、epoch
+  漂移、overflow、intent/template 不等均导致整代零修改失败并要求 assembler 重生成；
+  RootStartPermit/BootMemoryHandoff 即使 wire rights/budget/depth 为零仍须有限 deadline。
+  下一步是把 semantic proof 接入唯一 typed producer composite，再接 StartCommit/receipt。
 - **Next slice（typed producer composite）**：materializer 先按完整 signed graph 预留 endpoint
   provider，再按 canonical `(root_index,target_slot)` 解析每条 intent；ProcessSelf/RootStartPermit
   只能来自 exact lifecycle draft，Endpoint 必须来自唯一 endpoint authority，HiveBase/clock 只能

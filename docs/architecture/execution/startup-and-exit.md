@@ -532,6 +532,36 @@ root 执行 `now.ticks.checked_add(timeout)`；任一溢出或 producer 失败�
 LaunchAuthority，后续 StartCommit 继续走普通 authority generation、revocation、ClockEpoch、
 deadline 与 ABI/class 重查，不设置无限期限，也不增加 bootstrap 跳过检查的分支。
 
+初始 handle 采用相同的“验证一次、按 exact 事实物化”的原则。semantic verifier 在受保护
+source transaction 内为每条完整 signed `InitialHandleIntent` 生成 machine-approved grant
+template；policy 回调必须以 `trust_policy_epoch`、`grant_policy_revision`、root index/role、
+handle index、target/source/interface、plan digest、rights、operation budget、delegation depth
+这一完整 request 为输入，并返回有限 relative BootMonotonic window。这个
+`SemanticallyVerifiedBootBundle` 只是短事务验证
+事实，不是长期 receipt、ledger 状态或可转移 capability；在 source release 前，实际
+`InitialGrantDigest` 与 root materialization receipt 必须接替它成为可审计事实。
+
+当 semantic 结果与受保护 source lease 合成 materialization source 后，供 producer 消费的
+短期 approval 还必须绑定 exact `boot_attempt`、physical slot generation 与
+`source_lease_epoch`。Rust lifetime 只限制普通代码中的借用存活期，这组三元组则负责拒绝两个
+同时存活、bundle digest 相同但 source transaction 不同的 approval 被交叉使用。
+
+grant approval 是 exact-or-reject。signed plan 的 rights、operation budget 和 delegation
+depth 必须逐字段得到 machine policy 的完整批准；kernel 不得在 staging、StartCommit 或
+资源不足时静默缩权、截断预算、降低 delegation depth 或更换 resource/interface。任一字段
+未批准、policy epoch/revision 漂移、intent 交叉绑定不一致、relative window 为零/无限，
+或 checked-add 不能产生绝对 deadline，整代在第一次 mutation 前拒绝，assembler 必须重生
+成装配图。`allows_handle_plan` 之类的布尔许可、bundle 签名或 root role 许可本身都不是
+handle 铸造权。
+
+materializer 不重新读取或求值可变 policy；这样做会把 semantic verification 与实际 grant
+之间引入 TOCTOU。它只消费已固定的 policy template，并从一次 trusted
+`(BootMonotonic ticks, clock_epoch)` snapshot 为每条 handle 的 relative window 做
+checked-add，随后由对应 object authority 绑定 exact ObjectRef 与 current RevocationStamp，
+形成最终 `GrantCeiling`。即使 RootStartPermit 或 BootMemoryHandoff 的 wire
+rights/budget/depth 为零，也必须有非零且有限的 deadline。任何 epoch 错误、overflow 或
+authority 绑定不全都要求整代零修改失败，不能运行时降级协商。
+
 `LayoutsSealed -> LaunchDraftsPrepared` 是一个 **整代事务**，不是逐 root 可观察状态。
 materializer 必须先用同一份 BootMonotonic snapshot 对全部 canonical roots 做无副作用
 preflight；任一 root 失败时，所有 lifecycle 槽仍保持 `BootReserved`，全部

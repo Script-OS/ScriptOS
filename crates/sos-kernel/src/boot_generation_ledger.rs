@@ -12,7 +12,7 @@ use shared::{
 use crate::{
     boot_generation::{
         BootGenerationBlueprint, BootGenerationMaterializationSource, BootGenerationRequirements,
-        BootRootBlueprint, BootRootMaterializationSource,
+        BootInitialHandleGrantApproval, BootRootBlueprint, BootRootMaterializationSource,
     },
     capability::{HandleTableSnapshotId, ObjectRef},
     lifecycle::{
@@ -473,6 +473,20 @@ impl<'source> BootGenerationMaterialization<'source, '_> {
             .as_ref()
             .ok_or(BootGenerationLedgerError::WrongSourceLease)?
             .root(root_index)
+            .map_err(|_| BootGenerationLedgerError::InvalidRootReceipt)
+    }
+
+    /// Borrow the exact semantic-policy approval for one signed initial-handle intent. This
+    /// remains a read-only proof tied to the protected source borrow; it is not a GrantCeiling.
+    pub(crate) fn initial_handle_approval(
+        &self,
+        root_index: usize,
+        handle_index: usize,
+    ) -> Result<BootInitialHandleGrantApproval<'_>, BootGenerationLedgerError> {
+        self.source
+            .as_ref()
+            .ok_or(BootGenerationLedgerError::WrongSourceLease)?
+            .initial_handle_approval(root_index, handle_index)
             .map_err(|_| BootGenerationLedgerError::InvalidRootReceipt)
     }
 

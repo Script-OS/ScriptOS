@@ -294,6 +294,49 @@ workspace、accounting profile、rights 或 gateway facet。Endpoint provider
 祖先中，避免 consumer 在 provider 可用前被 PM 合法提交。PM 可以预持有尚未 Ready root
 的 client observation，但调用仍由 endpoint publication epoch fail closed。
 
+#### 2.7.1 machine grant proof 与 exact-or-reject
+
+`InitialHandlePlan` 是 assembler 已经完成装配的 exact 系统计划。它不是运行时协商
+“尽量给一个较小权限”的请求，也不是允许 kernel 根据当前资源状况自行降级的 hint。语义
+验证通过后，SoS 只在受保护的 source transaction 内产生内部
+`SemanticallyVerifiedBootBundle`，并为每条完整 `InitialHandleIntent` 携带一份
+machine-approved grant template。该 template 必须同时绑定：
+
+- `trust_policy_epoch`、`grant_policy_revision` 与批准该 intent 的 machine policy 身份；
+- canonical `root_index`、root role、handle index、target slot，以及 source kind、source root、resource
+  key、interface/revision 的完整 intent；
+- signed plan digest，以及 target/source/object domain 的完整交叉绑定；
+- 被批准的 rights、`operation_budget`、`delegation_depth`，和由 policy 产生的非零、有限
+relative BootMonotonic window。
+
+machine policy 必须以以上完整字段组成的 request 为输入；kernel 不能先用较弱的
+role/revision/intent 查询获得 window，再事后把 bundle、plan 或 handle index 贴到结果上。
+semantic 结果与受保护 source lease 合成后，短期 approval 还要绑定 exact
+`boot_attempt`、physical slot generation 和 `source_lease_epoch`，防止相同 bundle bytes 的
+并存 source transaction 互换批准事实。
+
+该内部值是 source transaction 的短期验证事实，不是长期 receipt、capability 或 ledger
+状态；它不能在 source lease 释放后单独存活或铸造对象。进入实际 staging 后，object
+authority 必须把 exact ObjectRef、当前 `RevocationStamp`、实际 generation 与该 policy
+template 合成为 `GrantCeiling`；`InitialGrantDigest` 和 root materialization receipt
+随后接替 template，成为 source release 前后可审计的实际授权事实。只有这条链完整，才可
+把对应 grant 放进 `BootStaged`。
+
+这里的批准是 exact-or-reject：signed record 中的 rights、`operation_budget` 与
+`delegation_depth` 必须逐字段被 machine policy 完整批准，不能在 staging 或 StartCommit
+时静默取交集、截断预算、降低深度或替换 resource/interface。任何 intent 未获完整批准、
+policy epoch/revision 不一致、relative window 为零/无限/溢出，或 template 与 canonical
+intent 不全等，都使整个 BootGeneration 零修改失败；assembler 必须重新生成装配图和签名
+plan。一个布尔 `allows_handle_plan`、bundle 签名或“这个 root 已被允许启动”都不足以证明
+可以铸造某条 handle。
+
+runtime 禁止在 staging 时重新读取或重新求值可变 policy：那会让验证结果与实际 grant
+之间形成 TOCTOU。`SemanticallyVerifiedBootBundle` 固定的 trust epoch、policy revision
+和完整 intent 是唯一进入物化的批准输入；运行时只验证它们与 exact authority/object
+事实相等，不做降级协商。RootStartPermit 与 BootMemoryHandoff 即使其 wire 上的
+rights、budget、depth 全为零，也必须拥有 policy 产生的有限 relative deadline，不能借此
+获得无限期的 bootstrap authority。
+
 `BootMemoryHandoff` intent 只声明 MM root 必须接收该 system handle；磁盘不携带
 MemoryObjectId、registry snapshot、prepared receipt 或 permit identity。machine policy 必须
 把它与 exact SYSTEM MM role 对应；semantic verifier 还必须拒绝零条、多条、出现在 PM/
