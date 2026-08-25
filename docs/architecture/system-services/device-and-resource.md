@@ -125,6 +125,14 @@ reservation同样只能消费已认证 header 所铸造的 move-only exact-lengt
 这些都是 HiveBase 内部收窄，不新增ABI对象，也不向普通driver、VU或Package Store暴露protected
 namespace。
 
+同一个policy-bound boot I/O owner也承担protected control writer；不得为了写control page新建第二
+adapter或queue。writer只消费authority固定的opposite inactive 4096-byte page，先取得exact WRITE
+completion，再由该completion铸造同queue FLUSH authorization。只有FLUSH completion产生的typed
+durability receipt可提交内存control state；WRITE完成、best-effort reset或caller回调成功均不够。
+semantic write/flush阶段只持有typed ticket，不复制transport request journal。任一步不确定都保持
+旧control authority并quarantine/保留physical owner，等待下次双页recovery，而不是开放裸
+write/flush重试入口。
+
 普通 block grant 的合法 LBA namespace 必须从设备 capacity 中排除 D123 的两个 control page
 和 A/B slot；不能把完整 capacity 直接交给 VU 后只依赖 driver 自律。运行期 protected boot
 mutation 是同一 physical-device state machine 上的罕见独占操作：停止新提交、quiesce/reset、

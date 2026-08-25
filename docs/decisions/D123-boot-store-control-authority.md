@@ -34,6 +34,11 @@ block size；其他 geometry 必须由后续明确升级 policy/adapter profile�
    同时驱动一个 queue。该操作复用既有 private HiveBase gateway，不新增 Native ABI
    `HandleType`。
 
+protected I/O 的最终 production owner 是一个 `PolicyBoundBootStoreIo`，它同时持有 exact admitted
+machine policy 与唯一 D124 bootstrap adapter。reader 和 writer 不是两个 queue owner，也不能把
+adapter 拆出后再由其它模块提交裸请求。底层 transport 的 raw `submit_read/write/flush` 只允许作为
+模块私有机制；跨模块入口必须消费本节定义的 typed authorization。
+
 ## 状态与提交边界
 
 control page 保存的是当前完整状态，而不是可独立重放的事件：
@@ -53,6 +58,34 @@ recovery。选择结果在对外产生 authenticity/source receipt 前，必须�
 candidate attempt 和 exact InFlight 状态写入 inactive control page并 flush。断电留下的
 InFlight 在下一次启动中按未完成 attempt 处理；旧启动的 acceptance receipt 不能关闭新
 attempt。
+
+一次 control 提交是短生命周期、非阻塞的持久事务，不是同步 trait 回调：
+
+```text
+PreparedBootAttempt
+  -> WritePending(exact inactive page + request/queue epoch)
+  -> FlushReady(exact WRITE completion retired)
+  -> FlushPending(same queue, VIRTIO_BLK_T_FLUSH)
+  -> DurableReceipt(write + flush + policy/page digest)
+  -> BootControlAuthority committed
+```
+
+`PreparedBootAttempt` 私有绑定 base active page/generation、唯一 opposite target page、canonical
+4096-byte full-state image、selected identity、exact resource与policy digest。authority 在发布
+`WritePending` 前必须重查 base仍是当前 active；writer只能据此铸造
+`AuthorizedBootControlWrite`，调用方不能传 target LBA或任意 bytes。WRITE completion只说明bounce
+已经由设备消费，不能推进control authority；retire该completion后才能从它铸造一次性
+`AuthorizedBootControlFlush`。同一queue的FLUSH exact completion产生的
+`BootControlDurabilityReceipt`还要绑定write/flush request id、queue reservation epoch、base/target、
+record generation与domain-separated full-page digest，authority全等核对后才更新内存state并返回
+`CommittedBootAttempt`。
+
+semantic commit transaction只记录上述阶段；descriptor/status/used-index仍只由D124唯一request
+journal维护，不能再复制一套transport状态机。Pending由启动编排的deadline polling反复推进；事务
+Drop、completion错配、IOERR、reset uncertainty或flush结果不确定均不得生成durability receipt。
+在任何持久回执前authority保持旧state；一旦设备结果不再可证明，bootstrap owner与queue必须
+fail-closed保留/隔离，后续只能按双页recovery判定磁盘事实，不能换bytes、换target或用测试/泛型IO
+实现继续铸造生产提交。
 
 Candidate 只有在 exact PM StartCommit、全部 required roots 的 Ready contract、persistent
 store recovery 与 durable acceptance receipt 均完成后，才可原子提升为 LastGood并清除

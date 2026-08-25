@@ -465,6 +465,10 @@ boot-control state，再把递增后的 attempt、Candidate attempt 与 exact In
 control page并 durable flush；只有该提交成功后才允许形成 authenticity/source receipt。
 D124 把该 production flush具体收窄为现代 VirtIO MMIO Version=2 上成功完成的
 `VIRTIO_BLK_T_FLUSH`；Version=1、RO或缺少 FLUSH不能启动 NORMAL，也不存在兼容 fallback。
+该提交本身按非阻塞`WRITE -> retire -> FLUSH -> retire -> durability receipt`事务推进；WRITE
+完成不能先增加内存`last_boot_attempt`，任意通用trait/fake I/O回调也不能生成production
+`CommittedBootAttempt`。只有绑定exact resource、policy、inactive full-page digest、queue epoch与
+两次request id的receipt通过`BootControlAuthority`全等复核后，InFlight才同时成为本次运行期事实。
 control CRC 只负责 torn-write recovery，不能替代 slot signature；无 platform monotonic
 counter 时也不能宣称抵抗离线整盘 replay。
 SoS ledger 还必须持久保留本次 boot attempt 已消费的 source epoch 高水位：rollback 只清除

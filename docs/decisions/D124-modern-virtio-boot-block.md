@@ -112,7 +112,7 @@ payload并重算 digest/inner sequence，最终铸造 authenticity/source receip
 
 该顺序由类型边界而非调用约定保证：source reservation authority 只接受
 `PreparedBootAttempt` 铸造的 move-only exact-length permit，不存在裸 `usize` allocation API；
-transport 只接受 D123 `PolicyBoundBootReader` 生成的 `AuthorizedBootRead`，不暴露
+transport 只接受 D123 `PolicyBoundBootStoreIo` 生成的 `AuthorizedBootRead`，不暴露
 `submit_read(lba, blocks)` 给其它 HiveBase 模块。reader 只能命名 control page、slot header 或
 durable `CommittedBootAttempt` 所选 payload。每张 ticket 绑定 request id、queue reservation epoch、
 kind、LBA、block count 与 transfer bytes，poll、copy、retire 后再次逐字段对账；错配保持 fail-closed，
@@ -124,6 +124,26 @@ caller-owned 4096-byte scratch 复制到 exact source offset。最后一个 tran
 source view、digest input或后续 seal。真实性验证的 production API 只接受实际
 `BootSourceReservation`，并把其 reservation epoch写入 `VerifiedBootSlot`；seal 必须与被 move 的
 reservation epoch全等，不能把对 A 的验证用于同长度 reservation B。
+
+最终对象命名为 `PolicyBoundBootStoreIo`：同一个对象在读取完成后执行control WRITE/FLUSH，再读取
+selected payload，最后进入quiesce；`reader`只是其读取阶段，不形成第二owner。control writer只接受
+`PreparedBootAttempt` 中已经固定的inactive page bytes。transport的裸 `submit_write` 与
+`submit_flush`保持模块私有，对外分别只接受 `AuthorizedBootControlWrite` 与前一WRITE completion
+铸造的 `AuthorizedBootControlFlush`。两种ticket与READ一样绑定request id、queue epoch、kind、LBA、
+blocks与exact byte count；FLUSH必须是同一queue、零LBA/零blocks/零data completion。
+
+WRITE completion不能单独解释成持久化，也不能先修改HiveBase内存control state。唯一线性化顺序是：
+提交canonical inactive full page -> exact WRITE completion并retire -> 提交
+`VIRTIO_BLK_T_FLUSH` -> exact FLUSH completion并retire -> 生成绑定policy/resource/full-page digest与
+两次request事实的durability receipt -> `BootControlAuthority`全等核对并提交内存state。上层只保存
+semantic stage与typed ticket；descriptor chain、used index和device status仍只有transport journal
+一份。启动编排负责以deadline重复poll，不允许新增blocking busy-loop或第二completion状态机。
+
+如果WRITE/FLUSH尚未提交，请求失败保持旧authority state；如果设备可能已经接受WRITE或FLUSH但无法
+生成exact completion，必须保留/隔离bootstrap owner并由后续双页recovery确定持久事实。事务Drop、
+adapter Drop、best-effort reset、相同bytes重算digest或caller自报“flush完成”都不是durability
+receipt。生产代码不保留可由任意实现注入成功的`BootControlCommitIo`泛型trait；内存fake只允许存在
+于测试配置，不能成为NORMAL编译路径。
 
 现代 MMIO queue 只写 `QueueDescLow/High`、`QueueDriverLow/High`、`QueueDeviceLow/High`、
 `QueueNum` 与 `QueueReady`；传入设备的是 HiveBase 已登记的 exact host-physical DMA 地址。

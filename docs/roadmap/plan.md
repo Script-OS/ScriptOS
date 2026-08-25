@@ -1060,8 +1060,9 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   冒充SoS borrow closure。
   frame ledger 9/9、boot-store 9/9与HiveBase RISC-V/no_std check通过；policy-bound reader见下述
   切片，private gateway/writer未接线前不宣称raw production boot。
-- **Progress（2026-08-25，D123 policy-bound protected reader）**：新增唯一
-  `PolicyBoundBootReader` 作为D123 policy到D124 request journal的投影：设备层不再接受裸
+- **Progress（2026-08-25，D123 policy-bound protected reader）**：已新增D123 policy到D124
+  request journal的唯一typed投影（writer切片按下述决策将对象定名为`PolicyBoundBootStoreIo`）：
+  设备层不再接受裸
   LBA/block count，只消费字段私有的`AuthorizedBootRead`；可生成的plan仅为exact双control page、
   双slot header与durable `CommittedBootAttempt`所选payload。每个move-only ticket在poll/copy/retire
   后复核request id、queue epoch、kind、LBA、blocks与transfer bytes。payload以最多4KiB chunk读取，
@@ -1071,6 +1072,16 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   “验证A后封存同长度B”。isolated boot-store 10/10与HiveBase RISC-V/no_std check通过。当前剩余
   BOOT-1边界是具体policy-bound control writer、HiveBase private gateway/启动编排和inventory
   `Bound/Frozen`；这些完成前仍不得宣称raw production boot。
+- **Decision（2026-08-25，D123 protected writer transaction）**：最终I/O owner收口为同一
+  `PolicyBoundBootStoreIo`，读取、control WRITE/FLUSH、selected payload读取与quiesce不得拆成双
+  adapter。删除production `BootControlCommitIo`泛型注入点；裸transport write/flush保持模块私有。
+  commit按`WritePending -> FlushReady -> FlushPending -> DurableReceipt -> authority commit`非阻塞
+  推进：只写authority固定的opposite inactive 4096-byte canonical page，WRITE exact completion
+  retire后才能铸造同queue FLUSH authorization；durability receipt绑定resource/policy/full-page
+  domain digest、base/target generation、queue epoch与write/flush request id。只有该receipt全等复核
+  才产生`CommittedBootAttempt`。错误或Drop保持旧内存authority并fail-closed保留/隔离owner，后续由
+  双页recovery判断持久事实；不提供blocking busy-loop、caller成功回调或兼容重试入口。下一代码切片
+  直接实现该事务，然后才接private gateway/启动编排。
 - **Progress（2026-08-24，root-plan pre-schema audit）**：持久 root 子格式落盘前发现并
   收口两个实现阻塞：BootServiceSet root 的执行主体必须是 typed
   `BootRoot(local BootGenerationId, RootRoleId)`，不能借保留 UserId；PM/MM 的初始 seal
