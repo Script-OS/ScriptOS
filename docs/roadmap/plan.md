@@ -1219,6 +1219,17 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   builder已把真实ET_DYN转换为page template与canonical plan，且ELF/输出均零runtime relocation、
   无import/W+X/page alias。当前停在root fact，未发`BindGeneration`，下一项目仍是BootServiceSet
   语义闭包与private handoff，而非QEMU成功声明。
+- **Progress（2026-08-26，SoS boot-private client mechanism）**：SoS侧已补齐唯一private handoff
+  client：从digest-verified `SourcePresented` snapshot与本地`BootGenerationId`生成canonical
+  `BindGeneration`，Bound receipt必须同时全等匹配presentation/request/response三页、两段message-digest
+  correlation、handoff/inventory sequence与完整source/policy/resource provenance；terminal request只能从
+  exact Bound receipt生成`CommitMaterialized(root-set+operation digest)`或
+  `CommitRolledBack(cleanup digest)`。RV64 transport不接收address/workspace/transport参数，只写固定
+  kernel-only control aperture，以`fence rw,rw -> exact-zero SBH1 Exchange -> fence rw,rw`转移mailbox
+  ownership并回读digest-verified response；没有普通IPC、device gateway、Native `HandleType`或第二
+  dispatcher。该client尚未被formal entry调用：在真实C3 `BootRootPolicy`、signed SYSTEM root producer
+  与完整materializer rollback/terminal caller闭合前，formal ELF仍停在root fact，不能为了测试doorbell
+  而提前把inventory留在Bound。
 - **Progress（2026-08-25，kernel schema/SoS binding slice）**：`shared::boot_bundle` 已把 v1
   object set 原位收紧为全局 exact 一份 kind 5 `KernelBootstrapPlan` 与 kind 6
   `KernelImageBytes`，旧 object floor、缺失或重复 pair 全部失败；`shared::boot_kernel` 已实现
