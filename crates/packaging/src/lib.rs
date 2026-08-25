@@ -4,6 +4,7 @@
 //! typed input also compiled into a formal boot artifact, then emits protected raw-image bytes.
 
 pub mod boot_bundle;
+pub mod boot_root;
 pub mod kernel_bootstrap;
 pub mod kernel_elf;
 #[path = "../../../machines/qemu-virt-m1-c3.rs"]

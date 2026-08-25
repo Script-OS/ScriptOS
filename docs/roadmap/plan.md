@@ -1292,6 +1292,14 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   不规定wire未要求的语义object排序，不签名、不铸造generation/authority、不生成root/kernel fixture，
   也不包含workspace topology。raw-image测试已改为消费该writer，删除第二份手写bundle encoder。
   当前仍缺把真实formal SoS kernel与SYSTEM root artifacts组装成`BootBundleSpec`的C3 producer。
+- **Progress（2026-08-26，canonical root-object writers）**：`packaging`已补齐与
+  `shared::boot_root`唯一decoder对偶的三类host-only writer：从显式typed输入生成
+  `RootImagePlan`、`ExecutionContext`、`InitialHandlePlan`的唯一little-endian、zero-reserved wire，并在
+  返回任何bytes前用shared decoder重新验证完整mapping/W^X/source packing/stack guard、SYSTEM identity与
+  handle order/source-kind shape；mapping/handle count先按schema ceiling拒绝，不能以超大host allocation
+  绕过。writer只序列化调用方已决定的role/workspace/package/grant事实，不选择BootServiceSet、不签名、
+  不把测试fixture铸成authority。真实Native root ELF-to-page-template producer、C3 SYSTEM service artifacts、
+  exact `BootRootPolicy`与最终signed bundle仍未完成。
 - **Progress（2026-08-24，root-plan pre-schema audit）**：持久 root 子格式落盘前发现并
   收口两个实现阻塞：BootServiceSet root 的执行主体必须是 typed
   `BootRoot(local BootGenerationId, RootRoleId)`，不能借保留 UserId；PM/MM 的初始 seal
