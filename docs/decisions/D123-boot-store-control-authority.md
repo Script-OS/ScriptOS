@@ -151,6 +151,20 @@ HiveBase 与 SoS 之间的 boot source、generation binding 和 source closure �
    provenance、exact SYSTEM boot workspace、decision hart、control-page mapping identity 与当前
    handoff phase。VU ecall、普通 SBI caller、另一个 workspace 或错页一律拒绝且零修改。
 
+QEMU `virt` 的 C3 test BootGeneration 使用一份**实现私有**的 bootstrap mapping profile：
+source window 从 GPA/GVA `0xC000_0000` 起，ceiling 为 64MiB；handoff control backing 从
+`0xC400_0000` 起，占一个独立的 2MiB HiveBase extent，但只有起始 4096 bytes 具有 control-page
+语义。两者同属一个专用 Sv39x4 root branch 和独立 L1 table，不与旧 runtime、MMIO、package
+cache、普通 workspace extent 或页表共享 backing/table。HiveBase 只映射实际 source extent：source
+leaf 为 `R+NX`，control leaf 为 `RW+NX`；二者按 G-stage 要求设置 U/A，只有可写 control leaf
+设置 D。SoS VS-stage 只在 bootstrap kernel root 中建立对应 `U=0` 映射，普通 AddressSpace root
+不挂该 branch。source
+closure 先撤销全部 source leaf并完成 `hfence.gvma`，control page 保留到 SoS 复制最终 response；
+它不是 source lease，也不阻塞 `InventoryFrozen`。这些数值是同一 machine profile 内 HiveBase/SoS
+的私有编译契约，不写入 handoff page、Native ABI、bundle 或任何 VU 可见对象，也不能被调用方用作
+映射选择器。换平台或替换 boot workspace page-table owner 时可以整体替换该 profile，不能保留
+legacy `GuestContext/run_rotation` bridge 或第二套地址兼容入口。
+
 doorbell 的 exact transport 编码固定为 `a7 = 0x5342_4831`（`"SBH1"`）、`a6 = 0`
 （`Exchange`）。调用与返回时 `a0..a5` 必须全零；成功返回只表示 HiveBase 已把同一页替换为一份
 canonical、digest-valid、owner=HiveBase 的 response，语义成功/失败只读 page `status`。无法证明
