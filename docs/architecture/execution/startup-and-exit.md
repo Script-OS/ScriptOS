@@ -448,6 +448,17 @@ source lease 的内核可见身份固定为
 `source_lease_epoch` 由 HiveBase 当前 boot handoff authority 单调铸造，不来自 slot，防止同一
 buffer/range 撤销后复用造成 ABA。真实性 receipt 与 source lease receipt 必须在 attempt、
 slot generation、长度和 digest 上全等，任一不等都不得进入 capacity preflight。
+v1 不另设一份无法从掉电状态恢复的 source-epoch ledger：每个已 durable commit 的 attempt
+最多铸造一份 lease，并固定 `source_lease_epoch = boot_attempt`。同一 attempt 不能因重读
+buffer 而重铸；需要重读时先提交新的 attempt。若未来一个 attempt 确实需要多个并存 source，
+必须先升级线级状态和持久高水位契约，不能在内存中临时加计数器。
+
+这里的 `boot_attempt` 不能由内存计数器、SoS 或 slot header 临时生成。D123 要求 HiveBase
+先从 `BootMachinePolicy` 唯一选择 exact block resource，严格认证 A/B并恢复双页
+boot-control state，再把递增后的 attempt、Candidate attempt 与 exact InFlight 写入 inactive
+control page并 durable flush；只有该提交成功后才允许形成 authenticity/source receipt。
+control CRC 只负责 torn-write recovery，不能替代 slot signature；无 platform monotonic
+counter 时也不能宣称抵抗离线整盘 replay。
 SoS ledger 还必须持久保留本次 boot attempt 已消费的 source epoch 高水位：rollback 只清除
 当前 generation，不回退高水位；后续 `begin` 必须拒绝小于或等于高水位的 lease，并把尚未
 消费的 source 原样返还给 handoff owner 处理。相同 bundle/slot 的重读也只能以更大的新 epoch

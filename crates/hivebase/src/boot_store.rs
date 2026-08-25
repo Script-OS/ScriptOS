@@ -1,0 +1,1237 @@
+//! D123 protected boot-store policy and authority core.
+//!
+//! This module does not discover hardware and never parses DTB.  D121 produces one immutable
+//! resource inventory; [`BootMachinePolicy`] only selects and bounds an exact block-resource fact
+//! from that inventory.  Disk bytes cannot construct or widen this policy.
+
+#![allow(dead_code)]
+
+use shared::boot_bundle::{
+    BootBundleAuthenticityReceipt, BootBundleSourceLeaseReceipt, BootBundleSourceReleaseReceipt,
+    BootBundleSourceRollbackReceipt, MAX_BOOT_BUNDLE_BYTES,
+};
+use shared::boot_control::{
+    BootControlPage, BootControlState, BootSlotIdentity, InFlightSource, InFlightState,
+    BOOT_CONTROL_RECORD_BYTES,
+};
+use shared::boot_slot::{
+    verify_boot_slot, BootSlotHeaderView, TrustedBootKey, TrustedBootRoster,
+    BOOT_SLOT_BUNDLE_OFFSET, BOOT_SLOT_HEADER_BLOCK_BYTES,
+};
+
+const BOOT_MACHINE_POLICY_DIGEST_DOMAIN: &[u8] = b"SOS.boot-machine-policy.v1\0";
+const MIN_LOGICAL_BLOCK_BYTES: u32 = 512;
+const MAX_LOGICAL_BLOCK_BYTES: u32 = 4096;
+const CONTROL_PAGE_BYTES: u64 = 4096;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BootStoreError {
+    InvalidPolicy,
+    InvalidTrustRoster,
+    WrongResource,
+    WrongLogicalBlockSize,
+    DeviceRangeOverflow,
+    ProtectedRangeOverlap,
+    InvalidControlState,
+    CounterOverflow,
+    InvalidPhysicalSlot,
+    SlotAuthenticationFailed,
+    SlotIdentityMismatch,
+    SlotIdentityAlias,
+    NoBootableSlot,
+    StaleTransition,
+    ControlWriteFailed,
+    ControlFlushFailed,
+    ControlFlushUnsupported,
+    InvalidSourceSeal,
+    SourceBusy,
+    ConflictingSourceClosure,
+    SourceReclaimFailed,
+}
+
+/// Exact logical-block interval owned by the protected boot policy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BootBlockRange {
+    start_lba: u64,
+    block_count: u64,
+}
+
+impl BootBlockRange {
+    pub const fn new(start_lba: u64, block_count: u64) -> Option<Self> {
+        if block_count == 0 || start_lba.checked_add(block_count).is_none() {
+            None
+        } else {
+            Some(Self {
+                start_lba,
+                block_count,
+            })
+        }
+    }
+
+    pub const fn start_lba(self) -> u64 {
+        self.start_lba
+    }
+
+    pub const fn block_count(self) -> u64 {
+        self.block_count
+    }
+
+    pub const fn end_lba(self) -> u64 {
+        self.start_lba + self.block_count
+    }
+
+    fn bytes(self, logical_block_bytes: u32) -> Option<u64> {
+        self.block_count.checked_mul(u64::from(logical_block_bytes))
+    }
+}
+
+/// Immutable machine-generation policy.  The resource digest and ranges are build/provisioning
+/// inputs; they never come from the protected disk itself.
+#[derive(Clone, Copy, Debug)]
+pub struct BootMachinePolicy<'keys> {
+    machine_policy_epoch: u64,
+    block_resource_digest: [u8; 32],
+    logical_block_bytes: u32,
+    control_pages: [BootBlockRange; 2],
+    slots: [BootBlockRange; 2],
+    candidate_attempt_ceiling: u32,
+    trusted_keys: &'keys [TrustedBootKey],
+    policy_digest: [u8; 32],
+}
+
+impl<'keys> BootMachinePolicy<'keys> {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        machine_policy_epoch: u64,
+        block_resource_digest: [u8; 32],
+        logical_block_bytes: u32,
+        control_pages: [BootBlockRange; 2],
+        slots: [BootBlockRange; 2],
+        candidate_attempt_ceiling: u32,
+        trusted_keys: &'keys [TrustedBootKey],
+    ) -> Result<Self, BootStoreError> {
+        if machine_policy_epoch == 0
+            || digest_is_zero(&block_resource_digest)
+            || candidate_attempt_ceiling == 0
+            || !valid_logical_block_size(logical_block_bytes)
+        {
+            return Err(BootStoreError::InvalidPolicy);
+        }
+        TrustedBootRoster::new(machine_policy_epoch, trusted_keys)
+            .map_err(|_| BootStoreError::InvalidTrustRoster)?;
+        for range in control_pages {
+            if range.bytes(logical_block_bytes) != Some(CONTROL_PAGE_BYTES) {
+                return Err(BootStoreError::InvalidPolicy);
+            }
+        }
+        let slot_bytes_a = slots[0]
+            .bytes(logical_block_bytes)
+            .ok_or(BootStoreError::InvalidPolicy)?;
+        let slot_bytes_b = slots[1]
+            .bytes(logical_block_bytes)
+            .ok_or(BootStoreError::InvalidPolicy)?;
+        let minimum_slot_bytes = (BOOT_SLOT_HEADER_BLOCK_BYTES as u64)
+            .checked_add(u64::from(logical_block_bytes))
+            .ok_or(BootStoreError::InvalidPolicy)?;
+        let maximum_slot_bytes = BOOT_SLOT_BUNDLE_OFFSET
+            .checked_add(MAX_BOOT_BUNDLE_BYTES as u64)
+            .ok_or(BootStoreError::InvalidPolicy)?;
+        if slot_bytes_a != slot_bytes_b
+            || slot_bytes_a < minimum_slot_bytes
+            || slot_bytes_a > maximum_slot_bytes
+        {
+            return Err(BootStoreError::InvalidPolicy);
+        }
+        let protected = [control_pages[0], control_pages[1], slots[0], slots[1]];
+        for left in 0..protected.len() {
+            for right in left + 1..protected.len() {
+                if ranges_overlap(protected[left], protected[right]) {
+                    return Err(BootStoreError::ProtectedRangeOverlap);
+                }
+            }
+        }
+        let policy_digest = hash_policy(
+            machine_policy_epoch,
+            block_resource_digest,
+            logical_block_bytes,
+            control_pages,
+            slots,
+            candidate_attempt_ceiling,
+            trusted_keys,
+        );
+        Ok(Self {
+            machine_policy_epoch,
+            block_resource_digest,
+            logical_block_bytes,
+            control_pages,
+            slots,
+            candidate_attempt_ceiling,
+            trusted_keys,
+            policy_digest,
+        })
+    }
+
+    pub const fn machine_policy_epoch(self) -> u64 {
+        self.machine_policy_epoch
+    }
+
+    pub const fn block_resource_digest(self) -> [u8; 32] {
+        self.block_resource_digest
+    }
+
+    pub const fn logical_block_bytes(self) -> u32 {
+        self.logical_block_bytes
+    }
+
+    pub const fn control_page(self, index: usize) -> Option<BootBlockRange> {
+        if index < self.control_pages.len() {
+            Some(self.control_pages[index])
+        } else {
+            None
+        }
+    }
+
+    pub const fn slot(self, index: usize) -> Option<BootBlockRange> {
+        if index < self.slots.len() {
+            Some(self.slots[index])
+        } else {
+            None
+        }
+    }
+
+    pub const fn slot_bytes(self) -> u64 {
+        self.slots[0].block_count * self.logical_block_bytes as u64
+    }
+
+    pub const fn candidate_attempt_ceiling(self) -> u32 {
+        self.candidate_attempt_ceiling
+    }
+
+    pub const fn policy_digest(self) -> [u8; 32] {
+        self.policy_digest
+    }
+
+    pub fn trusted_roster(self) -> TrustedBootRoster<'keys> {
+        TrustedBootRoster::new(self.machine_policy_epoch, self.trusted_keys)
+            .expect("BootMachinePolicy constructor validated its immutable roster")
+    }
+
+    /// Bind the policy to the exact D121/device-config fact before any protected I/O.
+    pub fn admit_device(
+        self,
+        resource: BootBlockResourceFact,
+    ) -> Result<AdmittedBootMachinePolicy<'keys>, BootStoreError> {
+        if resource.resource_digest != self.block_resource_digest {
+            return Err(BootStoreError::WrongResource);
+        }
+        if resource.logical_block_bytes != self.logical_block_bytes {
+            return Err(BootStoreError::WrongLogicalBlockSize);
+        }
+        for range in [
+            self.control_pages[0],
+            self.control_pages[1],
+            self.slots[0],
+            self.slots[1],
+        ] {
+            if range.end_lba() > resource.capacity_blocks {
+                return Err(BootStoreError::DeviceRangeOverflow);
+            }
+        }
+        Ok(AdmittedBootMachinePolicy {
+            policy: self,
+            resource,
+        })
+    }
+}
+
+/// Immutable block identity/config fact derived from one exact D121 resource and device config.
+/// It contains no MMIO address, queue, DMA address or device authority.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BootBlockResourceFact {
+    resource_digest: [u8; 32],
+    logical_block_bytes: u32,
+    capacity_blocks: u64,
+}
+
+impl BootBlockResourceFact {
+    pub const fn new(
+        resource_digest: [u8; 32],
+        logical_block_bytes: u32,
+        capacity_blocks: u64,
+    ) -> Option<Self> {
+        if digest_is_zero(&resource_digest)
+            || !valid_logical_block_size(logical_block_bytes)
+            || capacity_blocks == 0
+        {
+            None
+        } else {
+            Some(Self {
+                resource_digest,
+                logical_block_bytes,
+                capacity_blocks,
+            })
+        }
+    }
+
+    pub const fn resource_digest(self) -> [u8; 32] {
+        self.resource_digest
+    }
+
+    pub const fn logical_block_bytes(self) -> u32 {
+        self.logical_block_bytes
+    }
+
+    pub const fn capacity_blocks(self) -> u64 {
+        self.capacity_blocks
+    }
+}
+
+/// Proof that policy/device identity, block geometry and all protected ranges were checked before
+/// I/O.  It is HiveBase-private and not a capability transferable to SoS/VU.
+#[derive(Clone, Copy, Debug)]
+pub struct AdmittedBootMachinePolicy<'keys> {
+    policy: BootMachinePolicy<'keys>,
+    resource: BootBlockResourceFact,
+}
+
+impl<'keys> AdmittedBootMachinePolicy<'keys> {
+    pub const fn policy(self) -> BootMachinePolicy<'keys> {
+        self.policy
+    }
+
+    pub const fn resource(self) -> BootBlockResourceFact {
+        self.resource
+    }
+}
+
+/// A slot that was authenticated against this authority's exact machine roster and next durable
+/// boot-attempt number.  It carries no source-buffer ownership.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VerifiedBootSlot {
+    identity: BootSlotIdentity,
+    authenticity: BootBundleAuthenticityReceipt,
+}
+
+impl VerifiedBootSlot {
+    pub const fn identity(self) -> BootSlotIdentity {
+        self.identity
+    }
+
+    pub const fn authenticity(self) -> BootBundleAuthenticityReceipt {
+        self.authenticity
+    }
+}
+
+/// One prepared inactive-page write.  The selected receipt remains private until the full page
+/// write and durable flush both succeed.
+#[derive(Debug)]
+#[must_use = "a prepared boot attempt must be durably committed or discarded"]
+pub struct PreparedBootAttempt {
+    base_page: u8,
+    base_record_generation: u64,
+    target_page: u8,
+    next_state: BootControlState,
+    page: [u8; BOOT_CONTROL_RECORD_BYTES],
+    selected: VerifiedBootSlot,
+}
+
+impl PreparedBootAttempt {
+    pub const fn target_page(&self) -> u8 {
+        self.target_page
+    }
+
+    pub const fn next_state(&self) -> BootControlState {
+        self.next_state
+    }
+}
+
+/// The only result that may cross from selection into source sealing.  Construction is impossible
+/// before the attempt page's durable flush succeeds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CommittedBootAttempt {
+    state: BootControlState,
+    selected: VerifiedBootSlot,
+}
+
+impl CommittedBootAttempt {
+    pub const fn state(self) -> BootControlState {
+        self.state
+    }
+
+    pub const fn selected(self) -> VerifiedBootSlot {
+        self.selected
+    }
+}
+
+/// Narrow protected writer.  The adapter chooses exact LBAs from `BootMachinePolicy`; callers can
+/// only name page 0/1 and cannot issue arbitrary block writes through this seam.
+pub trait BootControlCommitIo {
+    fn write_control_page(
+        &mut self,
+        page: u8,
+        bytes: &[u8; BOOT_CONTROL_RECORD_BYTES],
+    ) -> Result<(), BootStoreError>;
+
+    fn durable_flush(&mut self) -> Result<(), BootStoreError>;
+}
+
+/// Policy-bound recovery, authentication and attempt-transition authority.
+pub struct BootControlAuthority<'keys> {
+    admitted: AdmittedBootMachinePolicy<'keys>,
+    active_page: u8,
+    state: BootControlState,
+}
+
+impl<'keys> BootControlAuthority<'keys> {
+    /// Recover the unique newest page that is both wire-valid and bound to this exact policy.
+    pub fn recover(
+        admitted: AdmittedBootMachinePolicy<'keys>,
+        first: &[u8],
+        second: &[u8],
+    ) -> Result<Self, BootStoreError> {
+        let policy = admitted.policy;
+        let left = BootControlPage::parse(first)
+            .ok()
+            .map(BootControlPage::state)
+            .filter(|state| control_state_matches_policy(*state, policy));
+        let right = BootControlPage::parse(second)
+            .ok()
+            .map(BootControlPage::state)
+            .filter(|state| control_state_matches_policy(*state, policy));
+        let (active_page, state) = match (left, right) {
+            (Some(state), None) => (0, state),
+            (None, Some(state)) => (1, state),
+            (Some(left), Some(right)) => match left.record_generation.cmp(&right.record_generation)
+            {
+                core::cmp::Ordering::Greater => (0, left),
+                core::cmp::Ordering::Less => (1, right),
+                core::cmp::Ordering::Equal => return Err(BootStoreError::InvalidControlState),
+            },
+            (None, None) => return Err(BootStoreError::InvalidControlState),
+        };
+        Ok(Self {
+            admitted,
+            active_page,
+            state,
+        })
+    }
+
+    pub const fn state(&self) -> BootControlState {
+        self.state
+    }
+
+    pub fn next_boot_attempt(&self) -> Result<u64, BootStoreError> {
+        self.state
+            .last_boot_attempt
+            .checked_add(1)
+            .ok_or(BootStoreError::CounterOverflow)
+    }
+
+    /// Authenticate one exact slot for the next attempt.  Receipt construction happens before the
+    /// control write only inside this authority and is not returned to handoff code until commit.
+    pub fn authenticate_slot(
+        &self,
+        physical_slot: u8,
+        header_block: &[u8],
+        bundle: &[u8],
+    ) -> Result<VerifiedBootSlot, BootStoreError> {
+        let slot_range = self
+            .admitted
+            .policy
+            .slot(physical_slot as usize)
+            .ok_or(BootStoreError::InvalidPhysicalSlot)?;
+        let slot_bytes = slot_range
+            .bytes(self.admitted.policy.logical_block_bytes)
+            .ok_or(BootStoreError::InvalidPolicy)?;
+        let boot_attempt = self.next_boot_attempt()?;
+        let authenticity = verify_boot_slot(
+            header_block,
+            slot_bytes,
+            bundle,
+            self.admitted.policy.trusted_roster(),
+            boot_attempt,
+        )
+        .map_err(|_| BootStoreError::SlotAuthenticationFailed)?;
+        let header = BootSlotHeaderView::parse(header_block, slot_bytes)
+            .map_err(|_| BootStoreError::SlotAuthenticationFailed)?
+            .header();
+        let identity = BootSlotIdentity::new(
+            physical_slot,
+            header.physical_slot_generation,
+            header.generation_sequence,
+            header.bundle_bytes,
+            header.bundle_digest,
+        )
+        .ok_or(BootStoreError::SlotAuthenticationFailed)?;
+        Ok(VerifiedBootSlot {
+            identity,
+            authenticity,
+        })
+    }
+
+    /// Choose Candidate or LastGood only after exact control/slot reconciliation, then prepare the
+    /// next canonical full-state page.  No receipt leaves the authority at this stage.
+    pub fn prepare_boot_attempt(
+        &self,
+        verified: [Option<VerifiedBootSlot>; 2],
+    ) -> Result<PreparedBootAttempt, BootStoreError> {
+        let boot_attempt = self.next_boot_attempt()?;
+        validate_verified_slots(
+            verified,
+            boot_attempt,
+            self.admitted.policy.machine_policy_epoch,
+        )?;
+        if verified_payloads_alias(verified) {
+            return Err(BootStoreError::SlotIdentityAlias);
+        }
+
+        let candidate = self
+            .state
+            .candidate
+            .and_then(|identity| resolve_identity(verified, identity));
+        let last_good = self
+            .state
+            .last_good
+            .and_then(|identity| resolve_identity(verified, identity));
+        let (selected, source) = if self.state.candidate_attempts_started
+            < self.admitted.policy.candidate_attempt_ceiling
+        {
+            match candidate {
+                Some(slot) => (slot, InFlightSource::Candidate),
+                None => (
+                    last_good.ok_or(BootStoreError::NoBootableSlot)?,
+                    InFlightSource::LastGood,
+                ),
+            }
+        } else {
+            (
+                last_good.ok_or(BootStoreError::NoBootableSlot)?,
+                InFlightSource::LastGood,
+            )
+        };
+
+        let candidate_attempts_started = match source {
+            InFlightSource::Candidate => self
+                .state
+                .candidate_attempts_started
+                .checked_add(1)
+                .filter(|attempts| *attempts <= self.admitted.policy.candidate_attempt_ceiling)
+                .ok_or(BootStoreError::CounterOverflow)?,
+            InFlightSource::LastGood => self.state.candidate_attempts_started,
+        };
+        let next_state = BootControlState {
+            record_generation: self
+                .state
+                .record_generation
+                .checked_add(1)
+                .ok_or(BootStoreError::CounterOverflow)?,
+            machine_policy_epoch: self.admitted.policy.machine_policy_epoch,
+            machine_policy_digest: self.admitted.policy.policy_digest,
+            last_boot_attempt: boot_attempt,
+            candidate_attempts_started,
+            last_good: self.state.last_good,
+            candidate: self.state.candidate,
+            in_flight: Some(InFlightState {
+                boot_attempt,
+                identity: selected.identity,
+                source,
+            }),
+        };
+        let page = next_state
+            .encode()
+            .map_err(|_| BootStoreError::InvalidControlState)?;
+        Ok(PreparedBootAttempt {
+            base_page: self.active_page,
+            base_record_generation: self.state.record_generation,
+            target_page: self.active_page ^ 1,
+            next_state,
+            page,
+            selected,
+        })
+    }
+
+    /// Commit is exact-idempotent in memory.  On write or flush failure the authoritative state is
+    /// unchanged, so the same prepared page may be retried.  A possibly-completed failed flush is
+    /// recovered by the same bytes/generation on retry or by the normal dual-page recovery path.
+    pub fn commit_boot_attempt<I: BootControlCommitIo>(
+        &mut self,
+        prepared: &PreparedBootAttempt,
+        io: &mut I,
+    ) -> Result<CommittedBootAttempt, BootStoreError> {
+        if self.active_page == prepared.target_page && self.state == prepared.next_state {
+            return Ok(CommittedBootAttempt {
+                state: self.state,
+                selected: prepared.selected,
+            });
+        }
+        if self.active_page != prepared.base_page
+            || self.state.record_generation != prepared.base_record_generation
+            || prepared.target_page != (prepared.base_page ^ 1)
+        {
+            return Err(BootStoreError::StaleTransition);
+        }
+        io.write_control_page(prepared.target_page, &prepared.page)?;
+        io.durable_flush()?;
+        self.active_page = prepared.target_page;
+        self.state = prepared.next_state;
+        Ok(CommittedBootAttempt {
+            state: self.state,
+            selected: prepared.selected,
+        })
+    }
+}
+
+fn control_state_matches_policy(state: BootControlState, policy: BootMachinePolicy<'_>) -> bool {
+    state.machine_policy_epoch == policy.machine_policy_epoch
+        && state.machine_policy_digest == policy.policy_digest
+        && state.candidate_attempts_started <= policy.candidate_attempt_ceiling
+}
+
+fn validate_verified_slots(
+    verified: [Option<VerifiedBootSlot>; 2],
+    boot_attempt: u64,
+    trust_policy_epoch: u64,
+) -> Result<(), BootStoreError> {
+    for (index, slot) in verified.into_iter().enumerate() {
+        let Some(slot) = slot else { continue };
+        let receipt = slot.authenticity;
+        if slot.identity.physical_slot() as usize != index
+            || receipt.boot_attempt() != boot_attempt
+            || receipt.physical_slot_generation() != slot.identity.physical_slot_generation()
+            || receipt.trust_policy_epoch() != trust_policy_epoch
+            || receipt.generation_sequence() != slot.identity.generation_sequence()
+            || receipt.bundle_bytes() != slot.identity.bundle_bytes()
+            || receipt.bundle_digest() != slot.identity.bundle_digest()
+        {
+            return Err(BootStoreError::SlotIdentityMismatch);
+        }
+    }
+    Ok(())
+}
+
+fn resolve_identity(
+    verified: [Option<VerifiedBootSlot>; 2],
+    identity: BootSlotIdentity,
+) -> Option<VerifiedBootSlot> {
+    verified
+        .get(identity.physical_slot() as usize)
+        .copied()
+        .flatten()
+        .filter(|slot| slot.identity == identity)
+}
+
+fn verified_payloads_alias(verified: [Option<VerifiedBootSlot>; 2]) -> bool {
+    let (Some(left), Some(right)) = (verified[0], verified[1]) else {
+        return false;
+    };
+    left.identity.generation_sequence() == right.identity.generation_sequence()
+        && left.identity.bundle_bytes() == right.identity.bundle_bytes()
+        && left.identity.bundle_digest() == right.identity.bundle_digest()
+}
+
+/// Internal proof that the selected source buffer is read-only, VU-invisible and no longer
+/// reachable by device DMA.  Only the trusted boot I/O adapter may construct it.
+#[derive(Debug)]
+#[must_use = "a sealed boot source must be leased or explicitly reclaimed"]
+pub struct BootSourceBufferSeal {
+    resource_digest: [u8; 32],
+    boot_attempt: u64,
+    identity: BootSlotIdentity,
+}
+
+impl BootSourceBufferSeal {
+    pub(crate) const fn from_quiesced_reader(
+        resource_digest: [u8; 32],
+        boot_attempt: u64,
+        identity: BootSlotIdentity,
+    ) -> Option<Self> {
+        if digest_is_zero(&resource_digest) || boot_attempt == 0 {
+            None
+        } else {
+            Some(Self {
+                resource_digest,
+                boot_attempt,
+                identity,
+            })
+        }
+    }
+}
+
+pub trait BootSourceReclaimer {
+    fn release_materialized(
+        &mut self,
+        source: &BootSourceBufferSeal,
+        boot_generation: u64,
+        root_set_digest: [u8; 32],
+    ) -> Result<(), BootStoreError>;
+
+    fn release_rolled_back(
+        &mut self,
+        source: &BootSourceBufferSeal,
+        boot_generation: u64,
+        rollback_digest: [u8; 32],
+    ) -> Result<(), BootStoreError>;
+}
+
+enum BootSourceLeaseState {
+    Available,
+    Leased {
+        source: BootSourceBufferSeal,
+        receipt: BootBundleSourceLeaseReceipt,
+    },
+    Materialized(BootBundleSourceReleaseReceipt),
+    RolledBack(BootBundleSourceRollbackReceipt),
+}
+
+/// Single-generation HiveBase source authority. v1 permits exactly one source lease per durably
+/// committed boot attempt and uses that attempt as the source epoch. A closure failure keeps the
+/// exact seal live and retryable.
+pub struct BootSourceLeaseAuthority {
+    resource_digest: [u8; 32],
+    state: BootSourceLeaseState,
+}
+
+impl BootSourceLeaseAuthority {
+    pub const fn new(resource_digest: [u8; 32]) -> Option<Self> {
+        if digest_is_zero(&resource_digest) {
+            None
+        } else {
+            Some(Self {
+                resource_digest,
+                state: BootSourceLeaseState::Available,
+            })
+        }
+    }
+
+    pub fn mint(
+        &mut self,
+        committed: CommittedBootAttempt,
+        source: BootSourceBufferSeal,
+    ) -> Result<BootBundleSourceLeaseReceipt, (BootStoreError, BootSourceBufferSeal)> {
+        if !matches!(&self.state, BootSourceLeaseState::Available) {
+            return Err((BootStoreError::SourceBusy, source));
+        }
+        let selected = committed.selected;
+        if source.resource_digest != self.resource_digest
+            || source.boot_attempt != committed.state.last_boot_attempt
+            || source.identity != selected.identity
+        {
+            return Err((BootStoreError::InvalidSourceSeal, source));
+        }
+        let epoch = committed.state.last_boot_attempt;
+        let receipt = BootBundleSourceLeaseReceipt::new(
+            source.boot_attempt,
+            source.identity.physical_slot_generation(),
+            epoch,
+            source.identity.bundle_bytes(),
+            source.identity.bundle_digest(),
+        )
+        .expect("committed slot and sealed source were validated");
+        self.state = BootSourceLeaseState::Leased { source, receipt };
+        Ok(receipt)
+    }
+
+    pub fn current_lease(&self) -> Option<BootBundleSourceLeaseReceipt> {
+        match &self.state {
+            BootSourceLeaseState::Leased { receipt, .. } => Some(*receipt),
+            _ => None,
+        }
+    }
+
+    pub fn release_materialized<R: BootSourceReclaimer>(
+        &mut self,
+        boot_generation: u64,
+        root_set_digest: [u8; 32],
+        reclaimer: &mut R,
+    ) -> Result<BootBundleSourceReleaseReceipt, BootStoreError> {
+        if let BootSourceLeaseState::Materialized(receipt) = &self.state {
+            return if receipt.boot_generation() == boot_generation
+                && receipt.root_set_digest() == root_set_digest
+            {
+                Ok(*receipt)
+            } else {
+                Err(BootStoreError::ConflictingSourceClosure)
+            };
+        }
+        if matches!(&self.state, BootSourceLeaseState::RolledBack(_)) {
+            return Err(BootStoreError::ConflictingSourceClosure);
+        }
+        let BootSourceLeaseState::Leased {
+            ref source,
+            receipt: lease,
+        } = &self.state
+        else {
+            return Err(BootStoreError::InvalidSourceSeal);
+        };
+        let receipt = BootBundleSourceReleaseReceipt::new(
+            lease.boot_attempt(),
+            lease.physical_slot_generation(),
+            lease.source_lease_epoch(),
+            boot_generation,
+            lease.bundle_digest(),
+            root_set_digest,
+        )
+        .ok_or(BootStoreError::InvalidSourceSeal)?;
+        reclaimer
+            .release_materialized(source, boot_generation, root_set_digest)
+            .map_err(|_| BootStoreError::SourceReclaimFailed)?;
+        self.state = BootSourceLeaseState::Materialized(receipt);
+        Ok(receipt)
+    }
+
+    pub fn release_rolled_back<R: BootSourceReclaimer>(
+        &mut self,
+        boot_generation: u64,
+        rollback_digest: [u8; 32],
+        reclaimer: &mut R,
+    ) -> Result<BootBundleSourceRollbackReceipt, BootStoreError> {
+        if let BootSourceLeaseState::RolledBack(receipt) = &self.state {
+            return if receipt.boot_generation() == boot_generation
+                && receipt.rollback_digest() == rollback_digest
+            {
+                Ok(*receipt)
+            } else {
+                Err(BootStoreError::ConflictingSourceClosure)
+            };
+        }
+        if matches!(&self.state, BootSourceLeaseState::Materialized(_)) {
+            return Err(BootStoreError::ConflictingSourceClosure);
+        }
+        let BootSourceLeaseState::Leased {
+            ref source,
+            receipt: lease,
+        } = &self.state
+        else {
+            return Err(BootStoreError::InvalidSourceSeal);
+        };
+        let receipt = BootBundleSourceRollbackReceipt::new(
+            lease.boot_attempt(),
+            lease.physical_slot_generation(),
+            lease.source_lease_epoch(),
+            boot_generation,
+            lease.bundle_digest(),
+            rollback_digest,
+        )
+        .ok_or(BootStoreError::InvalidSourceSeal)?;
+        reclaimer
+            .release_rolled_back(source, boot_generation, rollback_digest)
+            .map_err(|_| BootStoreError::SourceReclaimFailed)?;
+        self.state = BootSourceLeaseState::RolledBack(receipt);
+        Ok(receipt)
+    }
+}
+
+const fn valid_logical_block_size(bytes: u32) -> bool {
+    bytes >= MIN_LOGICAL_BLOCK_BYTES
+        && bytes <= MAX_LOGICAL_BLOCK_BYTES
+        && bytes.is_power_of_two()
+        && CONTROL_PAGE_BYTES % bytes as u64 == 0
+}
+
+const fn ranges_overlap(left: BootBlockRange, right: BootBlockRange) -> bool {
+    left.start_lba < right.end_lba() && right.start_lba < left.end_lba()
+}
+
+fn hash_policy(
+    machine_policy_epoch: u64,
+    block_resource_digest: [u8; 32],
+    logical_block_bytes: u32,
+    control_pages: [BootBlockRange; 2],
+    slots: [BootBlockRange; 2],
+    candidate_attempt_ceiling: u32,
+    trusted_keys: &[TrustedBootKey],
+) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(BOOT_MACHINE_POLICY_DIGEST_DOMAIN);
+    hasher.update(&machine_policy_epoch.to_le_bytes());
+    hasher.update(&block_resource_digest);
+    hasher.update(&logical_block_bytes.to_le_bytes());
+    for range in control_pages.into_iter().chain(slots) {
+        hasher.update(&range.start_lba.to_le_bytes());
+        hasher.update(&range.block_count.to_le_bytes());
+    }
+    hasher.update(&candidate_attempt_ceiling.to_le_bytes());
+    hasher.update(&(trusted_keys.len() as u32).to_le_bytes());
+    for key in trusted_keys {
+        hasher.update(&key.key_id());
+        hasher.update(&key.public_key());
+    }
+    *hasher.finalize().as_bytes()
+}
+
+const fn digest_is_zero(digest: &[u8; 32]) -> bool {
+    let mut index = 0;
+    let mut nonzero = 0u8;
+    while index < digest.len() {
+        nonzero |= digest[index];
+        index += 1;
+    }
+    nonzero == 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn keys() -> [TrustedBootKey; 2] {
+        [
+            TrustedBootKey::new([1; 32], [0x11; 32]).unwrap(),
+            TrustedBootKey::new([2; 32], [0x22; 32]).unwrap(),
+        ]
+    }
+
+    fn ranges() -> ([BootBlockRange; 2], [BootBlockRange; 2]) {
+        (
+            [
+                BootBlockRange::new(8, 8).unwrap(),
+                BootBlockRange::new(16, 8).unwrap(),
+            ],
+            [
+                BootBlockRange::new(2048, 4096).unwrap(),
+                BootBlockRange::new(6144, 4096).unwrap(),
+            ],
+        )
+    }
+
+    fn policy<'a>(keys: &'a [TrustedBootKey]) -> BootMachinePolicy<'a> {
+        let (control, slots) = ranges();
+        BootMachinePolicy::new(7, [3; 32], 512, control, slots, 3, keys).unwrap()
+    }
+
+    fn slot_identity(slot: u8, sequence: u64, digest: [u8; 32]) -> BootSlotIdentity {
+        BootSlotIdentity::new(slot, u64::from(slot) + 10, sequence, 4096, digest).unwrap()
+    }
+
+    fn verified(identity: BootSlotIdentity, boot_attempt: u64) -> VerifiedBootSlot {
+        VerifiedBootSlot {
+            identity,
+            authenticity: BootBundleAuthenticityReceipt::new(
+                boot_attempt,
+                identity.physical_slot_generation(),
+                7,
+                identity.generation_sequence(),
+                identity.bundle_bytes(),
+                identity.bundle_digest(),
+            )
+            .unwrap(),
+        }
+    }
+
+    fn control_state(
+        policy: BootMachinePolicy<'_>,
+        candidate_attempts_started: u32,
+    ) -> BootControlState {
+        BootControlState {
+            record_generation: 8,
+            machine_policy_epoch: policy.machine_policy_epoch(),
+            machine_policy_digest: policy.policy_digest(),
+            last_boot_attempt: 12,
+            candidate_attempts_started,
+            last_good: Some(slot_identity(0, 20, [4; 32])),
+            candidate: Some(slot_identity(1, 21, [5; 32])),
+            in_flight: None,
+        }
+    }
+
+    fn authority<'a>(
+        keys: &'a [TrustedBootKey],
+        candidate_attempts_started: u32,
+    ) -> BootControlAuthority<'a> {
+        let policy = policy(keys);
+        let resource = BootBlockResourceFact::new([3; 32], 512, 20_000).unwrap();
+        let admitted = policy.admit_device(resource).unwrap();
+        let first = control_state(policy, candidate_attempts_started)
+            .encode()
+            .unwrap();
+        BootControlAuthority::recover(admitted, &first, &[0; BOOT_CONTROL_RECORD_BYTES]).unwrap()
+    }
+
+    struct MemoryControlIo {
+        pages: [[u8; BOOT_CONTROL_RECORD_BYTES]; 2],
+        fail_write: bool,
+        fail_flush: bool,
+        writes: u32,
+        flushes: u32,
+    }
+
+    impl MemoryControlIo {
+        const fn new() -> Self {
+            Self {
+                pages: [[0; BOOT_CONTROL_RECORD_BYTES]; 2],
+                fail_write: false,
+                fail_flush: false,
+                writes: 0,
+                flushes: 0,
+            }
+        }
+    }
+
+    impl BootControlCommitIo for MemoryControlIo {
+        fn write_control_page(
+            &mut self,
+            page: u8,
+            bytes: &[u8; BOOT_CONTROL_RECORD_BYTES],
+        ) -> Result<(), BootStoreError> {
+            self.writes += 1;
+            if self.fail_write {
+                return Err(BootStoreError::ControlWriteFailed);
+            }
+            self.pages[page as usize] = *bytes;
+            Ok(())
+        }
+
+        fn durable_flush(&mut self) -> Result<(), BootStoreError> {
+            self.flushes += 1;
+            if self.fail_flush {
+                Err(BootStoreError::ControlFlushFailed)
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    struct MemoryReclaimer {
+        fail: bool,
+        calls: u32,
+    }
+
+    impl BootSourceReclaimer for MemoryReclaimer {
+        fn release_materialized(
+            &mut self,
+            _source: &BootSourceBufferSeal,
+            _boot_generation: u64,
+            _root_set_digest: [u8; 32],
+        ) -> Result<(), BootStoreError> {
+            self.calls += 1;
+            if self.fail {
+                Err(BootStoreError::SourceReclaimFailed)
+            } else {
+                Ok(())
+            }
+        }
+
+        fn release_rolled_back(
+            &mut self,
+            _source: &BootSourceBufferSeal,
+            _boot_generation: u64,
+            _rollback_digest: [u8; 32],
+        ) -> Result<(), BootStoreError> {
+            self.calls += 1;
+            if self.fail {
+                Err(BootStoreError::SourceReclaimFailed)
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    #[test]
+    fn policy_binds_canonical_keys_ranges_and_digest() {
+        let keys = keys();
+        let machine_policy = policy(&keys);
+        assert_eq!(machine_policy.machine_policy_epoch(), 7);
+        assert_eq!(machine_policy.logical_block_bytes(), 512);
+        assert_eq!(machine_policy.slot_bytes(), 2 * 1024 * 1024);
+        assert!(!digest_is_zero(&machine_policy.policy_digest()));
+        assert_eq!(machine_policy.trusted_roster().key_count(), 2);
+
+        let same = policy(&keys);
+        assert_eq!(machine_policy.policy_digest(), same.policy_digest());
+        let reordered = [keys[1], keys[0]];
+        let (control, slots) = ranges();
+        let reordered =
+            BootMachinePolicy::new(7, [3; 32], 512, control, slots, 3, &reordered).unwrap();
+        assert_ne!(machine_policy.policy_digest(), reordered.policy_digest());
+    }
+
+    #[test]
+    fn policy_rejects_overlap_wrong_geometry_and_unbounded_slots() {
+        let keys = keys();
+        let (control, slots) = ranges();
+        let overlap = [control[0], BootBlockRange::new(12, 8).unwrap()];
+        assert_eq!(
+            BootMachinePolicy::new(7, [3; 32], 512, overlap, slots, 3, &keys).unwrap_err(),
+            BootStoreError::ProtectedRangeOverlap
+        );
+        assert_eq!(
+            BootMachinePolicy::new(7, [3; 32], 768, control, slots, 3, &keys).unwrap_err(),
+            BootStoreError::InvalidPolicy
+        );
+        let overlapping_slot = [slots[0], BootBlockRange::new(6000, 4096).unwrap()];
+        assert_eq!(
+            BootMachinePolicy::new(7, [3; 32], 512, control, overlapping_slot, 3, &keys,)
+                .unwrap_err(),
+            BootStoreError::ProtectedRangeOverlap
+        );
+    }
+
+    #[test]
+    fn device_admission_is_exact_and_precedes_io() {
+        let keys = keys();
+        let policy = policy(&keys);
+        let exact = BootBlockResourceFact::new([3; 32], 512, 20_000).unwrap();
+        let admitted = policy.admit_device(exact).unwrap();
+        assert_eq!(admitted.resource(), exact);
+
+        let wrong = BootBlockResourceFact::new([4; 32], 512, 20_000).unwrap();
+        assert_eq!(
+            policy.admit_device(wrong).unwrap_err(),
+            BootStoreError::WrongResource
+        );
+        let short = BootBlockResourceFact::new([3; 32], 512, 9000).unwrap();
+        assert_eq!(
+            policy.admit_device(short).unwrap_err(),
+            BootStoreError::DeviceRangeOverflow
+        );
+    }
+
+    #[test]
+    fn control_recovery_filters_policy_and_rejects_ambiguous_generation() {
+        let keys = keys();
+        let policy = policy(&keys);
+        let admitted = policy
+            .admit_device(BootBlockResourceFact::new([3; 32], 512, 20_000).unwrap())
+            .unwrap();
+        let first = control_state(policy, 0).encode().unwrap();
+        let mut wrong_policy = control_state(policy, 0);
+        wrong_policy.machine_policy_digest = [8; 32];
+        let wrong_policy = wrong_policy.encode().unwrap();
+        assert_eq!(
+            BootControlAuthority::recover(admitted, &first, &wrong_policy)
+                .unwrap()
+                .state(),
+            control_state(policy, 0)
+        );
+        assert!(matches!(
+            BootControlAuthority::recover(admitted, &first, &first),
+            Err(BootStoreError::InvalidControlState)
+        ));
+    }
+
+    #[test]
+    fn candidate_attempt_commits_only_after_flush_and_retry_is_exact() {
+        let keys = keys();
+        let mut authority = authority(&keys, 0);
+        let last_good = verified(authority.state().last_good.unwrap(), 13);
+        let candidate = verified(authority.state().candidate.unwrap(), 13);
+        let prepared = authority
+            .prepare_boot_attempt([Some(last_good), Some(candidate)])
+            .unwrap();
+        assert_eq!(prepared.target_page(), 1);
+        assert_eq!(prepared.next_state().last_boot_attempt, 13);
+        assert_eq!(prepared.next_state().candidate_attempts_started, 1);
+        assert_eq!(
+            prepared.next_state().in_flight.unwrap().source,
+            InFlightSource::Candidate
+        );
+
+        let mut io = MemoryControlIo::new();
+        io.fail_flush = true;
+        assert_eq!(
+            authority
+                .commit_boot_attempt(&prepared, &mut io)
+                .unwrap_err(),
+            BootStoreError::ControlFlushFailed
+        );
+        assert_eq!(authority.state().last_boot_attempt, 12);
+        io.fail_flush = false;
+        let committed = authority.commit_boot_attempt(&prepared, &mut io).unwrap();
+        assert_eq!(committed.selected(), candidate);
+        assert_eq!(authority.state(), prepared.next_state());
+        assert_eq!(
+            authority.commit_boot_attempt(&prepared, &mut io).unwrap(),
+            committed
+        );
+        assert_eq!(io.flushes, 2);
+    }
+
+    #[test]
+    fn exhausted_candidate_falls_back_and_payload_alias_fails_closed() {
+        let keys = keys();
+        let authority = authority(&keys, 3);
+        let last_good = verified(authority.state().last_good.unwrap(), 13);
+        let candidate = verified(authority.state().candidate.unwrap(), 13);
+        let prepared = authority
+            .prepare_boot_attempt([Some(last_good), Some(candidate)])
+            .unwrap();
+        assert_eq!(
+            prepared.next_state().in_flight.unwrap().source,
+            InFlightSource::LastGood
+        );
+        assert_eq!(prepared.next_state().candidate_attempts_started, 3);
+
+        let alias_identity = slot_identity(
+            1,
+            last_good.identity().generation_sequence(),
+            last_good.identity().bundle_digest(),
+        );
+        let alias = verified(alias_identity, 13);
+        assert_eq!(
+            authority
+                .prepare_boot_attempt([Some(last_good), Some(alias)])
+                .unwrap_err(),
+            BootStoreError::SlotIdentityAlias
+        );
+    }
+
+    #[test]
+    fn source_closure_is_retryable_exact_and_success_rollback_are_disjoint() {
+        let keys = keys();
+        let mut control = authority(&keys, 0);
+        let candidate = verified(control.state().candidate.unwrap(), 13);
+        let prepared = control
+            .prepare_boot_attempt([
+                Some(verified(control.state().last_good.unwrap(), 13)),
+                Some(candidate),
+            ])
+            .unwrap();
+        let committed = control
+            .commit_boot_attempt(&prepared, &mut MemoryControlIo::new())
+            .unwrap();
+        let seal = BootSourceBufferSeal::from_quiesced_reader(
+            [3; 32],
+            committed.state().last_boot_attempt,
+            committed.selected().identity(),
+        )
+        .unwrap();
+        let mut source = BootSourceLeaseAuthority::new([3; 32]).unwrap();
+        let lease = source.mint(committed, seal).unwrap();
+        assert_eq!(lease.source_lease_epoch(), 13);
+
+        let mut reclaimer = MemoryReclaimer {
+            fail: true,
+            calls: 0,
+        };
+        assert_eq!(
+            source
+                .release_materialized(70, [8; 32], &mut reclaimer)
+                .unwrap_err(),
+            BootStoreError::SourceReclaimFailed
+        );
+        assert_eq!(source.current_lease(), Some(lease));
+        reclaimer.fail = false;
+        let released = source
+            .release_materialized(70, [8; 32], &mut reclaimer)
+            .unwrap();
+        assert_eq!(released.source_lease_epoch(), 13);
+        assert_eq!(
+            source
+                .release_materialized(70, [8; 32], &mut reclaimer)
+                .unwrap(),
+            released
+        );
+        assert_eq!(reclaimer.calls, 2);
+        assert_eq!(
+            source
+                .release_materialized(70, [9; 32], &mut reclaimer)
+                .unwrap_err(),
+            BootStoreError::ConflictingSourceClosure
+        );
+        assert_eq!(
+            source
+                .release_rolled_back(70, [7; 32], &mut reclaimer)
+                .unwrap_err(),
+            BootStoreError::ConflictingSourceClosure
+        );
+    }
+}

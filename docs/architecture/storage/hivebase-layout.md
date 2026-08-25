@@ -8,8 +8,13 @@
 - **复用 [lore](https://github.com/EpicGames/lore) 的对象语义与 host 侧能力**（内容寻址 + Merkle 树 + 不可变修订链 + 分块去重 + 稀疏物化 + 轻量分支）。系统内按 D35 实现 no_std 语义子集（blake3 + 自研 FastCDC 分块器），lore 本体经 CLI/server 二进制定位 host 侧；不再声称将 lore crate 直接嵌入系统。
 - **统一底座**：软件包仓库与 workspace 数据同步**共用同一套 lore 存储原语**（去重、只读共享、按需物化天然满足"包只读共享不占额外硬盘"）。
 - **persistent raw store 是权威介质**：QEMU 挂载的 raw 磁盘承载 lore 对象、manifest、不可变包版本、依赖对象、workspace 数据和引用账本。FAT `/disk` 仅是经授权的普通/可移除数据面，不承载系统二进制权威。
+- **boot protected set 先于普通 store namespace**：同一 raw 介质中的 A/B boot slot 与双页
+  boot-control state 由 HiveBase machine generation 的 `BootMachinePolicy` 固定并从普通 block
+  namespace 永久排除；磁盘 superblock 只能描述/校验普通 store，不得重新解释、覆盖或扩大
+  protected set。exact 事务与 threat boundary 见
+  [`boot-slot-v1.md`](../../interfaces/storage-formats/boot-slot-v1.md) 与
+  [`D123`](../../decisions/D123-boot-store-control-authority.md)。
 - **shadow 是授权后的上层模式**：只能覆盖明确授权的 subtree，并携带 revision 与 provenance；底层仍由 lore 修订链驱动。
 - **同步默认不传播**：temp 永不同步；safe 仅显式 opt-in 且端到端加密；data 按对象 `SyncPolicy`；package bytes 只由 Package Store 管理。远端变更先进入 quarantine branch，绝不直接成为当前 data root、exec 来源或 assembly 输入。
 - **同步安全风险（`docs/architecture/foundations/philosophy.md` §2.8 E7）**：修订链只提供可回溯性，不能阻止恶意传播；必须用来源标记、隔离分支、显式授权与 assembly 禁入共同防御。
 - **已知张力（演进触发条件）**：lore 是 centralized 服务端架构，与去中心化自组网愿景冲突。当前接受 centralized（POC 单机 local 模式起步），**当"无服务器组网"成为硬需求时**重新评估（届时接口已由引擎抽象隔离，可替换）。
-

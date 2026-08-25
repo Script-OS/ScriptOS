@@ -39,14 +39,23 @@ RootProcessSpec
   在 replacement/page/store recovery 能闭合后以新 version 定义，不能从 reserved bytes
   或 PM 本地默认值猜出。
 
-root bundle 的读取不能依赖尚未启动的 block/store root。HiveBase boot 层持有一个仅在
-machine boot handoff 前有效的 boot-only block reader：它只能读取 boot descriptor
-固定的受保护 LBA/range、只能写入 boot-reserved memory、不能访问普通 workspace
+root bundle 的读取不能依赖尚未启动的 block/store root。HiveBase machine generation 按
+D123 内嵌 exact `BootMachinePolicy`，从 D121 已发现资源中唯一选择 boot device并绑定两个
+control page、A/B slot、trust roster 与 attempt ceiling；磁盘不能自报 selector、key 或扩大
+range。HiveBase boot 层持有一个仅在 machine boot handoff 前有效的 boot-only block reader：
+它只能读取 policy 固定的受保护 LBA/range、只能写入 boot-reserved memory、不能访问普通 workspace
 数据或作为通用 VFS/Package Store。HiveBase 校验外层长度/边界并把完整 bundle 与
 device/boot generation facts 交给 SoS verifier；SoS 再校验 descriptor、object digest、
 布局和 grants。PM/正式 block driver Ready 后，该 boot reader 关闭并撤销临时映射，
 运行期所有块 I/O 只走 DEV-1 受控数据面。QEMU 仅提供 virtio 设备和 raw disk bytes，
 不解析或选择 bundle 内容。
+
+boot-control 使用两个 4096-byte canonical full-state page 交替提交，inactive page 完整写入并
+durable flush 是唯一线性化点。HiveBase 只在分别认证 A/B、与 LastGood/Candidate exact identity
+对账并持久写入新的 `boot_attempt + InFlight` 后才交付 source。运行期 candidate install/
+accept/fail 走同一 protected authority；若 block driver 已持有设备，必须先 quiesce并把 exact
+lease 归还，禁止 HiveBase 与 driver 双 queue并发。具体 wire 与 recovery 见
+[`boot-slot-v1.md`](../../interfaces/storage-formats/boot-slot-v1.md)。
 
 bundle 验证后的 blueprint、全量资源预留、boot-only grant staging、permit 到 PM 的 exact
 pin 以及 PM-first generation 线性化遵循

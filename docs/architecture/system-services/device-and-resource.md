@@ -76,6 +76,20 @@ identity；不能用“找到了第一个 block device”代表全部资源已�
 也不启动 driver。device id 非零后才把 device class/config revision 绑定到该 exact node；
 禁止因为 QEMU 常见有 8 个 transport 就恢复固定 8-slot 扫描。
 
+D123 在这份清单之上增加的是 machine policy selection，不是第二份设备数据库：HiveBase
+内嵌的 `BootMachinePolicy` 以 canonical resource digest 唯一匹配一个已发现 block resource，
+再对账设备报告的 logical block size/capacity 与 exact protected ranges。零匹配、多匹配、
+capacity/range mismatch 都使 boot attempt 失败；不得退回“第一个 block device”。boot reader
+在 `Discovered` 阶段拥有该设备的排他 bootstrap lease，停止 queue/DMA并关闭 source 后才可
+完成 generation bind/freeze并向正式 driver授予 lease。
+
+普通 block grant 的合法 LBA namespace 必须从设备 capacity 中排除 D123 的两个 control page
+和 A/B slot；不能把完整 capacity 直接交给 VU 后只依赖 driver 自律。运行期 protected boot
+mutation 是同一 physical-device state machine 上的罕见独占操作：停止新提交、quiesce/reset、
+撤销 interrupt/DMA attachment、归还 exact lease，HiveBase 完成有界写+flush，再以新 operation
+重新授予 driver。任何时刻最多一个 queue owner；protected operation 不新增 Native ABI
+HandleType，也不向 Package Store暴露 LBA/key/control bytes。
+
 ## 3. DeviceHandle 对象与激活事务
 
 Native ABI v2 固定 `Device` type tag 19；18 已保留给 `EnvView`。一个 DeviceHandle

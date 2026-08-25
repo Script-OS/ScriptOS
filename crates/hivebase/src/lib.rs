@@ -26,6 +26,7 @@
 #![no_std]
 
 mod alloc;
+mod boot_store;
 mod console;
 mod context;
 mod csr;

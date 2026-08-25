@@ -7,7 +7,8 @@
 |---|---|---|
 | BootService bundle 内层 | v1 已固定 | [`boot-bundle-v1.md`](boot-bundle-v1.md) |
 | 受保护 boot slot 外层签名/A-B 提交 | v1 已固定 | [`boot-slot-v1.md`](boot-slot-v1.md) |
-| persistent raw store superblock/journal | 待 STORE-1 固定 | 语义见下方架构正文 |
+| protected boot slot/control page | [`boot-slot-v1.md`](boot-slot-v1.md) | D123 固定 A/B slot 与双页 control state；machine policy 不来自磁盘 |
+| persistent raw store data superblock/journal | 待 STORE-1 固定 | 不得覆盖或重新解释 D123 protected ranges |
 
 语义权威：
 > - lore 对象语义与 persistent raw store 权威 → [`architecture/storage/hivebase-layout.md`](../../architecture/storage/hivebase-layout.md) §2.3；[`architecture/storage/immutable-package-store.md`](../../architecture/storage/immutable-package-store.md) §2.12
