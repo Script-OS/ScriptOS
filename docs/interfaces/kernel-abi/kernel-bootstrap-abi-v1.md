@@ -12,7 +12,7 @@
 G-stage 和 stack/guard 物化。ELF 只是离线 builder 输入；入口不执行 relocation、symbol lookup、
 依赖搜索、镜像复制或固定链接地址修补。
 
-formal kernel 的权威构建输入为`targets/scriptos-kernel-rv64.json`：RV64IMAC、integer `lp64`、
+formal kernel 的权威构建输入为`targets/scriptos-rv64.json`：RV64IMAC、integer `lp64`、
 medium code model、PIC。当前可复算门固定使用`nightly-2026-07-20 + rust-src`，通过`build-std`
 重新构建PIC `core/compiler_builtins`并使用`panic=immediate-abort`。标准
 `riscv64gc-unknown-none-elf`预编译`core`含绝对`R_RISCV_64`，即使本仓库crate加

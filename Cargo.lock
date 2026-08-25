@@ -312,6 +312,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "runtime-native"
+version = "0.1.0"
+dependencies = [
+ "shared",
+]
+
+[[package]]
 name = "runtime-wasm"
 version = "0.1.0"
 

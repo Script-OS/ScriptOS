@@ -14,7 +14,7 @@
   "llvm-target": "riscv64",
   "max-atomic-width": 64,
   "metadata": {
-    "description": "ScriptOS position-independent RV64 kernel image",
+    "description": "ScriptOS position-independent RV64 native image",
     "host_tools": false,
     "std": false,
     "tier": 3

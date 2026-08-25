@@ -1,0 +1,12 @@
+[package]
+name = "runtime-native"
+version = "0.1.0"
+edition = "2021"
+description = "ScriptOS Native RV64 entry contract and minimal libOS startup boundary"
+
+[dependencies]
+shared = { path = "../shared" }
+
+[[bin]]
+name = "scriptos-native-contract-probe"
+path = "src/bin/contract-probe.rs"

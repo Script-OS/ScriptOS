@@ -117,3 +117,16 @@ StartupData/EnvBlock 证明现有 `MappingRecord.code_sealed` 的名字已经错
 artifact → manifest-backed BootRootPolicy → signed bundle/raw image/QEMU generation。每个阶段独立提交、先跑 scoped
 tests，再跑 formal ABI/debt gates；构建后及时 `cargo clean` 或删除明确的临时 target 目录。若后续代码事实
 证明上述裁决与既有 trust owner 冲突，先在本文件记录偏差和回滚点，再修正权威文档，不能靠兼容分支绕过。
+
+## 10. Native Rust target 与 ABI probe 的边界
+
+按第7项把 `targets/scriptos-kernel-rv64.json` 直接改名为中性的 `targets/scriptos-rv64.json`；
+SoS kernel与Native VU共享OS/ISA/codegen target，只由linker、entry和offline admission分型，不保留
+旧文件名alias。新增无权威`runtime-native`作为Native EntryContract桥：不拥有launch/handle/mapping
+权威，不造CRT stack、env shadow或InitialHandleVector。
+
+为先证明Rust custom target可用而不伪造SYSTEM实现，加入普通test PackageRevision
+`scriptos-native-contract-probe`。formal gate要求它是zero-based、relocation-free、无INTERP/W+X的
+RV64 ET_DYN，并实际通过canonical root artifact builder。它明确不得进入C3 machine root roster，
+不得一份空壳复制十次冒充PM/MM/driver/store等服务。十个root的object/package digest只有在对应真实
+service artifact形成后才能写入manifest-backed BootRootPolicy。

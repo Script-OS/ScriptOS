@@ -1370,6 +1370,14 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   BootRootPolicy image gate 同时接收已解析 StartupData header，必须批准每个 root 的 exact
   EntryContractId；该身份进入 blueprint，并把 `BootRootInput` digest 直接推进 v3，不依赖“nonzero
   即授权”或只靠 RootImageBytesDigest 的间接可审计性。
+- **Progress（2026-08-27，ScriptOS Native Rust target/entry proof）**：formal SoS kernel 与
+  Native VU 工件已收敛到唯一 `targets/scriptos-rv64.json`，原 kernel-specific 文件名直接删除；两者
+  只由 linker/entry/offline admission 分型。新增无权威 `runtime-native`：唯一 `_start` 保留
+  `sp/tp/a0..a2`、PC-relative 建立 `gp`，在调用应用入口前按 shared decoder 把 process-lifetime
+  immutable range收束为 `StartupContext`，不创建 CRT stack、env shadow或handle vector。formal gate
+  以普通 test PackageRevision `scriptos-native-contract-probe` 验证 Rust custom target产出zero-based、
+  relocation-free、无INTERP/W+X的ET_DYN，并实际通过root artifact builder。probe不进入C3 root roster，
+  也不冒充PM/MM等SYSTEM服务；真实root artifacts与manifest-backed policy仍是后续闭包。
 - **Progress（2026-08-24，generation ledger mechanism）**：新增 typed
   `BootBundleSourceLeaseReceipt` 与单 generation `BootGenerationLedger`。materialization source
   已改为 non-Clone owned borrow，authenticity/source receipt 必须 exact attempt/slot/length/digest

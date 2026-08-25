@@ -1,5 +1,20 @@
 # 构建与工具链
 
+## ScriptOS Native RV64 target
+
+`targets/scriptos-rv64.json` 是 SoS kernel 与 Native VU ELF 的唯一 ScriptOS RV64
+OS/ISA/codegen target：RV64IMAC、integer `lp64`、PIC、无 std。两类工件只通过不同 linker
+script、entry ABI 与 offline admission policy 分型，不复制 target，也不使用
+`riscv64gc-unknown-none-elf` 冒充 ScriptOS ABI。当前可复算构建固定
+`nightly-2026-07-20 + rust-src + build-std=core,compiler_builtins`；预编译 none-elf sysroot
+不是 fallback。
+
+`runtime-native` 只提供 authority-free EntryContract bridge：`_start` 保留 `sp/tp/a0..a2`、
+PC-relative 建立 `gp`，把 exact StartupData 解析为有界 `StartupContext`。它不创建 CRT stack、
+argv/env shadow、InitialHandleVector 或启动权限。`scriptos-native-contract-probe` 是普通 test
+PackageRevision，只证明 Rust custom target → zero-based relocation-free ET_DYN → canonical root
+plan/image 的工具链闭环；它不能被 machine manifest 当作 PM/MM 等 SYSTEM root 的替代实现。
+
 > 状态：**当前 POC 构建入口与正式切换纪律**。具体工具链 revision、补丁和 artifact
 > 摘要必须从版本控制内的 manifest/构建脚本读取，正文不复制第二份易漂移数值。
 
