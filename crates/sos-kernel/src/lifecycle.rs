@@ -10870,6 +10870,7 @@ pub enum FormalExecutionResult {
     /// root from current execution and join D90 with the generation ledger.
     BootRootReadyFailedRequested {
         status: u32,
+        mm_stage: Option<shared::kernel_abi::MmInitializationFailureStage>,
         failure_digest: [u8; 32],
     },
     /// 结构化失败（无副作用）。
@@ -10933,9 +10934,11 @@ pub fn dispatch_formal_current_execution<
         } => FormalExecutionResult::BootRootReadyRequested(ready_contract_digest),
         CurrentExecutionRequest::BootRootReadyFailed {
             status,
+            mm_stage,
             failure_digest,
         } => FormalExecutionResult::BootRootReadyFailedRequested {
             status,
+            mm_stage,
             failure_digest,
         },
     }
@@ -17769,11 +17772,13 @@ mod tests {
                 process,
                 CurrentExecutionRequest::BootRootReadyFailed {
                     status: 9,
+                    mm_stage: None,
                     failure_digest: [0x6b; 32],
                 },
             ),
             FormalExecutionResult::BootRootReadyFailedRequested {
                 status: 9,
+                mm_stage: None,
                 failure_digest,
             } if failure_digest == [0x6b; 32]
         ));

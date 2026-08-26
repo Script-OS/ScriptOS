@@ -11,10 +11,10 @@ pub mod device_data;
 use runtime_native::trap::KernelCallError;
 use shared::{
     boot_memory_import::{
-        BootMemoryImportCollector, BootMemoryImportStreamError, BootMemoryImportStreamView,
-        BOOT_MEMORY_IMPORT_CHUNK_WORDS,
+        BootMemoryImportStreamError, BootMemoryImportStreamView, BOOT_MEMORY_IMPORT_STREAM_REVISION,
     },
     kernel_abi::KernelStatus,
+    system_boot::MM_BOOT_IMPORT_MAX_BYTES,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,53 +30,35 @@ pub enum PmBootstrapFailureStage {
     PermitClose = 8,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u32)]
-pub enum MmBootstrapFailureStage {
-    EntryContract = 1,
-    SnapshotDescribe = 2,
-    SnapshotRead = 3,
-    SnapshotVerify = 4,
-    Ready = 5,
-    ReadyBoundary = 6,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MmBootImportError {
-    Kernel(KernelCallError),
-    Stream(BootMemoryImportStreamError),
-}
-
-/// Fill and verify the SYSTEM MM's final BootWired registry storage without heap, user pointers or
-/// a second buffer authority. The exact handoff reader remains outside this authority-free core.
-pub fn stage_boot_memory_import<'a>(
-    storage: &'a mut [u64],
+/// Verify one already-mapped handoff-owned import window without allocating or copying it. `words`
+/// must be the exact immutable prefix described by `exact_byte_count`; the ScriptOS RV64 mapping
+/// is little-endian, so each aligned word is already the canonical decoded LE value.
+pub fn verify_boot_memory_import_window<'a>(
+    words: &'a [u64],
     schema_revision: u32,
-    logical_word_count: u64,
-    mut read_chunk: impl FnMut(u64) -> Result<[u64; BOOT_MEMORY_IMPORT_CHUNK_WORDS], KernelCallError>,
-) -> Result<BootMemoryImportStreamView<'a>, MmBootImportError> {
-    let mut collector =
-        BootMemoryImportCollector::new(storage, schema_revision, logical_word_count)
-            .map_err(MmBootImportError::Stream)?;
-    while collector.expected_chunk()
-        < logical_word_count.div_ceil(BOOT_MEMORY_IMPORT_CHUNK_WORDS as u64)
-    {
-        let index = collector.expected_chunk();
-        let words = read_chunk(index).map_err(MmBootImportError::Kernel)?;
-        collector
-            .push_chunk(index, words)
-            .map_err(MmBootImportError::Stream)?;
+    exact_byte_count: u64,
+) -> Result<BootMemoryImportStreamView<'a>, BootMemoryImportStreamError> {
+    if schema_revision != BOOT_MEMORY_IMPORT_STREAM_REVISION {
+        return Err(BootMemoryImportStreamError::WrongRevision);
     }
-    collector.finish().map_err(MmBootImportError::Stream)
+    let exact_byte_count = usize::try_from(exact_byte_count)
+        .map_err(|_| BootMemoryImportStreamError::CapacityExceeded)?;
+    if exact_byte_count > MM_BOOT_IMPORT_MAX_BYTES {
+        return Err(BootMemoryImportStreamError::CapacityExceeded);
+    }
+    if exact_byte_count == 0
+        || exact_byte_count % core::mem::size_of::<u64>() != 0
+        || words.len().checked_mul(core::mem::size_of::<u64>()) != Some(exact_byte_count)
+    {
+        return Err(BootMemoryImportStreamError::InvalidHeader);
+    }
+    BootMemoryImportStreamView::parse(words)
 }
 
-pub const fn mm_boot_import_failure_status(error: MmBootImportError) -> KernelStatus {
+pub const fn mm_boot_import_failure_status(error: BootMemoryImportStreamError) -> KernelStatus {
     match error {
-        MmBootImportError::Kernel(error) => kernel_call_failure_status(error),
-        MmBootImportError::Stream(BootMemoryImportStreamError::CapacityExceeded) => {
-            KernelStatus::ResourceExhausted
-        }
-        MmBootImportError::Stream(_) => KernelStatus::AbiRevisionMismatch,
+        BootMemoryImportStreamError::CapacityExceeded => KernelStatus::ResourceExhausted,
+        _ => KernelStatus::AbiRevisionMismatch,
     }
 }
 
@@ -108,39 +90,33 @@ mod tests {
     #[test]
     fn mm_import_errors_keep_capacity_and_boundary_corruption_distinct() {
         assert_eq!(
-            mm_boot_import_failure_status(MmBootImportError::Stream(
-                BootMemoryImportStreamError::CapacityExceeded
-            )),
+            mm_boot_import_failure_status(BootMemoryImportStreamError::CapacityExceeded),
             KernelStatus::ResourceExhausted
         );
         assert_eq!(
-            mm_boot_import_failure_status(MmBootImportError::Stream(
-                BootMemoryImportStreamError::InvalidDigest
-            )),
+            mm_boot_import_failure_status(BootMemoryImportStreamError::InvalidDigest),
             KernelStatus::AbiRevisionMismatch
-        );
-        assert_eq!(
-            mm_boot_import_failure_status(MmBootImportError::Kernel(KernelCallError::Kernel(
-                KernelStatus::StalePermit
-            ))),
-            KernelStatus::StalePermit
         );
     }
 
     #[test]
-    fn mm_import_staging_does_not_read_after_capacity_rejection() {
-        let mut storage = [0u64; 4];
-        let mut calls = 0;
-        let result = stage_boot_memory_import(&mut storage, 1, 100, |_| {
-            calls += 1;
-            Ok([0; BOOT_MEMORY_IMPORT_CHUNK_WORDS])
-        });
+    fn mm_import_window_rejects_shape_before_stream_parse() {
+        let words = [0u64; 4];
         assert_eq!(
-            result,
-            Err(MmBootImportError::Stream(
-                BootMemoryImportStreamError::CapacityExceeded
-            ))
+            verify_boot_memory_import_window(
+                &words,
+                BOOT_MEMORY_IMPORT_STREAM_REVISION,
+                (MM_BOOT_IMPORT_MAX_BYTES as u64) + 8,
+            ),
+            Err(BootMemoryImportStreamError::CapacityExceeded)
         );
-        assert_eq!(calls, 0);
+        assert_eq!(
+            verify_boot_memory_import_window(&words, BOOT_MEMORY_IMPORT_STREAM_REVISION, 24),
+            Err(BootMemoryImportStreamError::InvalidHeader)
+        );
+        assert_eq!(
+            verify_boot_memory_import_window(&words, 0, 32),
+            Err(BootMemoryImportStreamError::WrongRevision)
+        );
     }
 }

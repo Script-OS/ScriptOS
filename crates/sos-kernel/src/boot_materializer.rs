@@ -864,26 +864,6 @@ impl BootMemoryImportSnapshot<'_> {
         )
     }
 
-    fn stream_chunk(&self, chunk_index: u64) -> Result<[u64; 3], BootMaterializerError> {
-        let chunk_index =
-            usize::try_from(chunk_index).map_err(|_| BootMaterializerError::CapacityExceeded)?;
-        let start = chunk_index
-            .checked_mul(3)
-            .ok_or(BootMaterializerError::CapacityExceeded)?;
-        let logical_words = self.stream_word_count()?;
-        if start >= logical_words {
-            return Err(BootMaterializerError::CapacityExceeded);
-        }
-        let mut chunk = [0u64; 3];
-        for (offset, word) in chunk.iter_mut().enumerate() {
-            let index = start + offset;
-            if index < logical_words {
-                *word = self.stream_word(index)?;
-            }
-        }
-        Ok(chunk)
-    }
-
     fn canonical_transfer_digest(&self) -> Result<[u8; 32], BootMaterializerError> {
         let mut hasher = BootMemoryImportTransferHasher::new();
         for index in 0..self.stream_word_count()? {
@@ -4382,63 +4362,6 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
         self.commit_retire_after_mm_import();
         let committed = handoff.commit_import(handoff_plan);
         Ok(ledger.commit_mm_handoff_ready(ledger_plan, committed, waits))
-    }
-
-    /// Read-only SYSTEM MM bootstrap transport. The caller identity and one-shot handoff are
-    /// revalidated for every call; reads carry no cursor or import authority.
-    pub(crate) fn describe_boot_memory_import_stream(
-        &self,
-        start: StartFact,
-        presented_handoff: ObjectRef,
-    ) -> Result<(u32, u64, u64), BootMaterializerError> {
-        self.with_boot_memory_import_snapshot(start, presented_handoff, |snapshot| {
-            Ok((
-                BOOT_MEMORY_IMPORT_STREAM_REVISION,
-                u64::try_from(snapshot.stream_word_count()?)
-                    .map_err(|_| BootMaterializerError::CapacityExceeded)?,
-                3,
-            ))
-        })
-    }
-
-    pub(crate) fn read_boot_memory_import_stream_chunk(
-        &self,
-        start: StartFact,
-        presented_handoff: ObjectRef,
-        chunk_index: u64,
-    ) -> Result<[u64; 3], BootMaterializerError> {
-        self.with_boot_memory_import_snapshot(start, presented_handoff, |snapshot| {
-            snapshot.stream_chunk(chunk_index)
-        })
-    }
-
-    fn with_boot_memory_import_snapshot<T>(
-        &self,
-        start: StartFact,
-        presented_handoff: ObjectRef,
-        inspect: impl FnOnce(&BootMemoryImportSnapshot<'_>) -> Result<T, BootMaterializerError>,
-    ) -> Result<T, BootMaterializerError> {
-        let (roots, registry, transfer_digest) =
-            self.preflight_mm_transfer(start, presented_handoff)?;
-        let root_count = self.blueprint.root_count as usize;
-        inspect(&BootMemoryImportSnapshot {
-            generation: self.generation,
-            bundle_digest: self.blueprint.bundle_digest,
-            source_lease_epoch: self.source_lease_epoch,
-            registry,
-            mm_start: start,
-            handoff_object: presented_handoff,
-            transfer_digest,
-            import_operation_digest: [0; 32],
-            ready_contract_digest: [0; 32],
-            roots: &roots[..root_count],
-            objects: &self.objects[..self.object_count],
-            mapping_records: &self.mapping_records[..self.reserved_mapping_count],
-            mapping_address_spaces: &self.mapping_address_spaces[..self.reserved_mapping_count],
-            page_locations: &self.page_locations[..self.reserved_page_count],
-            live_page_facts: &self.live_page_facts[..self.reserved_page_count],
-            content_policies: &self.content_policies[..self.reserved_page_count],
-        })
     }
 
     fn preflight_mm_transfer(

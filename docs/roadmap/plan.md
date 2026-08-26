@@ -1734,8 +1734,9 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   `BootMemoryHandoff::{Failed,...}`、`BootMemoryHandoffFailureFact/ReleaseReceipt`、ledger MM
   `RootReadyFailed/Unhealthy`分支、materializer九个`MmReadyFailure*`阶段、
   `BootFailedGenerationCleanupReceipt`及相应root-by-root cleanup tests均是被否决实现，不能接入
-  production router。实现应删除这些MM-specialized状态与duplicate cleanup driver，新增同slot bounded
-  latest diagnostics、MM-specific `a1.high32=stage` wire与exact-report幂等；ordinary root/PM ReadyFailed、真正MM process loss、
+  production router。实现应删除这些MM-specialized状态与duplicate cleanup driver，使用已经固定并
+  接入shared/runtime的MM-specific `a1.high32=stage` wire，新增同slot bounded latest diagnostics与
+  exact-report幂等；ordinary root/PM ReadyFailed、真正MM process loss、
   `TerminalRollback`机械删除态与各authority已有typed teardown原语只保留其通用职责。迁移完成前
   SYSTEM MM failure-report special route继续fail closed，不能让旧巨型状态机成为可达路径。
 - **Progress（2026-08-27，post-materializer launch identity correction）**：root resident receipt
@@ -2097,15 +2098,21 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   GVA/exact bytes/schema；MM直接顺序解析window并构造final private registry，不再逐三个word trap读取。
   window不进入被导入registry的语义集合，却必须进入boot PTE/resident/source closure；MM bootstrap固定在
   decision hart，Ready composite或authorized teardown在释放source/materializer前关闭mapping并完成fence。
-- **Migration debt（2026-08-27，删除三-word transport）**：当前`SnapshotDescribe/SnapshotRead` wire、
-  shared/runtime wrappers、kernel per-chunk read seam、MM collector与286,736-byte serialized staging BSS均须
-  删除，不保留decoder/fallback；35,842-word schema corpus只保留为maximum-window/decoder边界fixture。
-  `MmBootstrapFailureStage::{SnapshotDescribe,SnapshotRead,SnapshotVerify}`同步替换为ABI固定的
-  `ImportWindowDescribe/ImportWindowVerify/CandidateRegistryBuild`，report必须携带可见stage与KernelStatus；
-  新实现需增加sealed boot transport backing、exact `BootImportWindowBinding`、boot layout reservation、
+- **Progress（2026-08-27，MM bootstrap wire/window consumer cutover）**：Native ABI、shared decoder、
+  runtime typed wrapper与SYSTEM MM artifact已直接切到唯一`ImportWindowDescribe(1)`；旧
+  `SnapshotDescribe/SnapshotRead` operation 2、kernel per-chunk read seam、三-word collector与
+  286,736-byte serialized staging BSS已删除，不保留decoder/fallback。35,842-word corpus只保留为
+  maximum-window/decoder profile边界。MM现在只借用kernel描述的page-aligned exact window，先检查
+  profile byte ceiling/schema/range再运行canonical stream verifier；在final private registry builder接线前
+  明确停在`CandidateRegistryBuild/UnsupportedOperation`，不得拿借用view发布Ready。MM failure wire已
+  同步实现`a1.high32=MmInitializationFailureStage`与defined non-Success `KernelStatus`校验；production
+  router仍无副作用fail closed，不回落到ordinary terminal ReadyFailed。
+- **Remaining debt（2026-08-27，sealed import window authority）**：新实现仍需增加sealed boot
+  transport backing、exact `BootImportWindowBinding`、boot layout reservation、
   RO+NX PTE安装/Ready关闭/D90 teardown journal及负向测试（错Process/StartFact/generation/range/schema/
   digest、写/执行、跨进程可见、window自描述、fence/source提前释放）。production cap dispatch、MM
-  Ready/report route与machine wiring在这些债务及十个真实root artifacts闭合前继续fail closed。
+  private candidate registry/Ready/report route与machine wiring在这些债务及十个真实root artifacts闭合前
+  继续fail closed。
 - **Progress（2026-08-25，boot root lifecycle 容量前置）**：actual root lifecycle capacity
   已进入唯一 `BootRootMaterializer` journal，且成为 mapping/resident/page reservation 的硬前置。
   materializer 先按 canonical root index 接管 exact Building AddressSpace，再由 lifecycle 同时

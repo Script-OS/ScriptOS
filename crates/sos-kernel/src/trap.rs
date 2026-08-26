@@ -714,6 +714,7 @@ fn formal_current_execution(cur_thread: usize, request: CurrentExecutionRequest)
         }
         FormalExecutionResult::BootRootReadyFailedRequested {
             status: _,
+            mm_stage: _,
             failure_digest: _,
         } => {
             // Ordinary ReadyFailed is already a generation-aware D90 transaction; PM and MM

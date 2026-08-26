@@ -1685,10 +1685,6 @@ mod tests {
         KERNEL_BOOTSTRAP_PLAN_MAGIC, KERNEL_BOOTSTRAP_PLAN_VERSION, KERNEL_PAGE_BYTES,
         SCRIPTOS_KERNEL_IMAGE_ABI_REVISION,
     };
-    use shared::boot_memory_import::{
-        BootMemoryImportCollector, BOOT_MEMORY_IMPORT_CHUNK_WORDS,
-        BOOT_MEMORY_IMPORT_STREAM_REVISION,
-    };
     use shared::boot_policy::{
         BootServiceSetPolicyProfile, MachineBootRootProfile, MachineDevicePolicyProfile,
         MachineEndpointPolicyProfile, MachineFacetPolicyProfile, MachineHandlePublicationProfile,
@@ -4210,39 +4206,6 @@ mod tests {
         assert_eq!(handoff.phase(), BootMemoryHandoffPhase::Armed);
         handoff.verify_armed(handoff_object, mm_fact).unwrap();
         assert_eq!(lifecycle.start_fact(mm_process).unwrap(), mm_fact);
-
-        // The real MM bootstrap does not receive kernel addresses or a caller-shaped Buffer.
-        // Exercise the exact read-only ABI seam while the one-shot handoff is Armed, collect the
-        // stream into MM-owned storage and run the same authority-free verifier used by the VU.
-        let description = materializer
-            .describe_boot_memory_import_stream(mm_fact, handoff_object)
-            .unwrap();
-        assert_eq!(description.0, BOOT_MEMORY_IMPORT_STREAM_REVISION);
-        assert_eq!(description.2, BOOT_MEMORY_IMPORT_CHUNK_WORDS as u64);
-        let mut mm_owned_staging = [0u64; 1_024];
-        let mut collector =
-            BootMemoryImportCollector::new(&mut mm_owned_staging, description.0, description.1)
-                .unwrap();
-        while collector.expected_chunk()
-            < description
-                .1
-                .div_ceil(BOOT_MEMORY_IMPORT_CHUNK_WORDS as u64)
-        {
-            let chunk_index = collector.expected_chunk();
-            let chunk = materializer
-                .read_boot_memory_import_stream_chunk(mm_fact, handoff_object, chunk_index)
-                .unwrap();
-            collector.push_chunk(chunk_index, chunk).unwrap();
-        }
-        let staged_import = collector.finish().unwrap();
-        assert_eq!(
-            staged_import.header().generation,
-            ledger.generation().unwrap().raw()
-        );
-        assert_eq!(staged_import.header().root_count, 2);
-        assert_eq!(staged_import.header().object_count, 6);
-        assert_eq!(staged_import.header().resident_page_count, 14);
-        assert_ne!(staged_import.header().transfer_digest, [0; 32]);
 
         let mut no_exit_objects = ObjectAuthority::<0, 0>::new();
         assert_eq!(

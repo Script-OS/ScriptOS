@@ -283,13 +283,10 @@ pub const LAUNCH_AUTHORITY_OPERATION_START_PREPARE: OperationId = OperationId(1)
 pub const START_PERMIT_OPERATION_STAGE_HANDLES: OperationId = OperationId(1);
 pub const START_PERMIT_OPERATION_COMMIT: OperationId = OperationId(2);
 
-/// `BootMemoryHandoff` v1 的只读 bootstrap snapshot interface。它只在 exact
-/// Armed handoff 上可用；数据本身不是 capability，最终所有权转移仍由
-/// SYSTEM MM 的 current-execution Ready composite 提交。
-pub const BOOT_MEMORY_HANDOFF_OPERATION_SNAPSHOT_DESCRIBE: OperationId = OperationId(1);
-pub const BOOT_MEMORY_HANDOFF_OPERATION_SNAPSHOT_READ: OperationId = OperationId(2);
-/// 每次 SnapshotRead 在成功结果中返回的固定 word 数。
-pub const BOOT_MEMORY_HANDOFF_SNAPSHOT_CHUNK_WORDS: u64 = 3;
+/// `BootMemoryHandoff` v1 唯一的只读 bootstrap transport operation。成功结果是 kernel
+/// 在 exact MM AddressSpace 中安装的 sealed `RO+NX` temporary window 的 GVA、exact bytes
+/// 与 schema revision；它不是 Buffer、MemoryObject 或可转移 authority。
+pub const BOOT_MEMORY_HANDOFF_OPERATION_IMPORT_WINDOW_DESCRIBE: OperationId = OperationId(1);
 
 /// BootMonotonic Clock v1 is a normal typed Clock interface, not a new authority handle.
 pub const BOOT_MONOTONIC_CLOCK_INTERFACE_ID: [u64; 2] =
@@ -744,6 +741,31 @@ impl CurrentExecutionOperation {
             2 => Some(Self::ProcessExitDeclare),
             3 => Some(Self::BootRootReady),
             4 => Some(Self::BootRootReadyFailed),
+            _ => None,
+        }
+    }
+}
+
+/// SYSTEM MM 首次 Ready 前可恢复初始化报告的 ABI 固定 stage。该值只描述最近一次
+/// initialization attempt，不是 terminal lifecycle state 或 cleanup authority。
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MmInitializationFailureStage {
+    EntryContract = 1,
+    ImportWindowDescribe = 2,
+    ImportWindowVerify = 3,
+    CandidateRegistryBuild = 4,
+    ReadyPrepare = 5,
+}
+
+impl MmInitializationFailureStage {
+    pub const fn from_raw(raw: u32) -> Option<Self> {
+        match raw {
+            1 => Some(Self::EntryContract),
+            2 => Some(Self::ImportWindowDescribe),
+            3 => Some(Self::ImportWindowVerify),
+            4 => Some(Self::CandidateRegistryBuild),
+            5 => Some(Self::ReadyPrepare),
             _ => None,
         }
     }
@@ -1233,12 +1255,12 @@ pub enum CurrentExecutionRequest {
     BootRootReady {
         ready_contract_digest: [u8; 32],
     },
-    /// Declare that the current ordinary BootRoot could not publish its interface contract.
-    /// The digest identifies the typed initialization failure; generation/root/process/start
-    /// identity is still derived from the current Live `StartFact`. PM and SYSTEM MM require
-    /// wider authority closures and must reject this ordinary request.
+    /// Report that the current BootRoot could not publish its interface contract. `mm_stage=None`
+    /// is the ordinary/PM terminal form; `Some` is the exact MM nonterminal initialization form.
+    /// The production router derives the sealed root kind and rejects a form/kind mismatch.
     BootRootReadyFailed {
         status: u32,
+        mm_stage: Option<MmInitializationFailureStage>,
         failure_digest: [u8; 32],
     },
 }
@@ -1401,18 +1423,9 @@ fn decode_cap_invoke(words: [u64; 7]) -> Result<DecodedKernelRequest, KernelStat
         {
             return Err(KernelStatus::InvalidDescriptor);
         }
-        (HandleType::BootMemoryHandoff, BOOT_MEMORY_HANDOFF_OPERATION_SNAPSHOT_DESCRIBE)
+        (HandleType::BootMemoryHandoff, BOOT_MEMORY_HANDOFF_OPERATION_IMPORT_WINDOW_DESCRIBE)
             if control.mode() != InvokeMode::Blocking
                 || control.inline_count() != 0
-                || control.attachment_count() != 0
-                || deadline != AbsoluteDeadline::new(0, 0)
-                || descriptor != RawHandle::INVALID =>
-        {
-            return Err(KernelStatus::InvalidDescriptor);
-        }
-        (HandleType::BootMemoryHandoff, BOOT_MEMORY_HANDOFF_OPERATION_SNAPSHOT_READ)
-            if control.mode() != InvokeMode::Blocking
-                || control.inline_count() != 1
                 || control.attachment_count() != 0
                 || deadline != AbsoluteDeadline::new(0, 0)
                 || descriptor != RawHandle::INVALID =>
@@ -1538,9 +1551,22 @@ fn decode_current_execution(words: [u64; 7]) -> Result<DecodedKernelRequest, Ker
             }
         }
         CurrentExecutionOperation::BootRootReadyFailed => {
-            if words[1] >> 32 != 0 || words[6] != 0 {
+            if words[6] != 0 {
                 return Err(KernelStatus::InvalidDescriptor);
             }
+            let stage_raw = (words[1] >> 32) as u32;
+            let mm_stage = if stage_raw == 0 {
+                None
+            } else {
+                let stage = MmInitializationFailureStage::from_raw(stage_raw)
+                    .ok_or(KernelStatus::InvalidDescriptor)?;
+                let status = KernelStatus::from_raw(words[1] as u32 as u64)
+                    .ok_or(KernelStatus::InvalidDescriptor)?;
+                if status == KernelStatus::Success {
+                    return Err(KernelStatus::InvalidDescriptor);
+                }
+                Some(stage)
+            };
             let mut digest = [0u8; 32];
             digest[0..8].copy_from_slice(&words[2].to_le_bytes());
             digest[8..16].copy_from_slice(&words[3].to_le_bytes());
@@ -1551,6 +1577,7 @@ fn decode_current_execution(words: [u64; 7]) -> Result<DecodedKernelRequest, Ker
             }
             CurrentExecutionRequest::BootRootReadyFailed {
                 status: words[1] as u32,
+                mm_stage,
                 failure_digest: digest,
             }
         }
@@ -2073,10 +2100,11 @@ mod tests {
     }
 
     #[test]
-    fn request_decoder_enforces_boot_memory_snapshot_shapes() {
+    fn request_decoder_enforces_boot_memory_import_window_shape() {
         let handoff = RawHandle::new(7, 3, HandleType::BootMemoryHandoff).unwrap();
+        let descriptor = RawHandle::new(8, 3, HandleType::Buffer).unwrap();
         let describe = CapInvokeControl::new(
-            BOOT_MEMORY_HANDOFF_OPERATION_SNAPSHOT_DESCRIBE,
+            BOOT_MEMORY_HANDOFF_OPERATION_IMPORT_WINDOW_DESCRIBE,
             InvokeMode::Blocking,
             0,
             0,
@@ -2092,37 +2120,14 @@ mod tests {
             Ok(DecodedKernelRequest::CapInvoke(_))
         ));
 
-        let read = CapInvokeControl::new(
-            BOOT_MEMORY_HANDOFF_OPERATION_SNAPSHOT_READ,
-            InvokeMode::Blocking,
-            1,
-            0,
-        )
-        .unwrap();
-        assert_eq!(
-            decode_request(
-                KernelCall::CapInvoke as u64,
-                TrapRequestWords {
-                    words: [handoff.raw(), read.raw(), 0, 0, 11, 0, 0],
-                },
-            ),
-            Ok(DecodedKernelRequest::CapInvoke(CapInvokeRequest {
-                target: handoff,
-                control: read,
-                deadline: AbsoluteDeadline::new(0, 0),
-                inline_words: [11, 0],
-                descriptor: RawHandle::INVALID,
-            }))
-        );
-
         for words in [
             [handoff.raw(), describe.raw(), 1, 0, 0, 0, 0],
             [
                 handoff.raw(),
                 CapInvokeControl::new(
-                    BOOT_MEMORY_HANDOFF_OPERATION_SNAPSHOT_READ,
+                    BOOT_MEMORY_HANDOFF_OPERATION_IMPORT_WINDOW_DESCRIBE,
                     InvokeMode::Blocking,
-                    0,
+                    1,
                     0,
                 )
                 .unwrap()
@@ -2133,7 +2138,7 @@ mod tests {
                 0,
                 0,
             ],
-            [handoff.raw(), read.raw(), 0, 0, 11, 1, 0],
+            [handoff.raw(), describe.raw(), 0, 0, 0, 0, descriptor.raw()],
         ] {
             assert_eq!(
                 decode_request(KernelCall::CapInvoke as u64, TrapRequestWords { words },),
@@ -2402,6 +2407,7 @@ mod tests {
             Ok(DecodedKernelRequest::CurrentExecution(
                 CurrentExecutionRequest::BootRootReadyFailed {
                     status: 0x4455,
+                    mm_stage: None,
                     failure_digest: [
                         1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21,
                         22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32,
@@ -2410,13 +2416,40 @@ mod tests {
             ))
         );
         let mut dirty_failed = failed_words;
-        dirty_failed[1] |= 1u64 << 32;
+        dirty_failed[1] |= 6u64 << 32;
         assert_eq!(
             decode_request(
                 KernelCall::CurrentExecution as u64,
                 TrapRequestWords {
                     words: dirty_failed,
                 }
+            ),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        let mut mm_failed = failed_words;
+        mm_failed[1] = KernelStatus::ResourceExhausted as u64
+            | ((MmInitializationFailureStage::CandidateRegistryBuild as u64) << 32);
+        assert_eq!(
+            decode_request(
+                KernelCall::CurrentExecution as u64,
+                TrapRequestWords { words: mm_failed },
+            ),
+            Ok(DecodedKernelRequest::CurrentExecution(
+                CurrentExecutionRequest::BootRootReadyFailed {
+                    status: KernelStatus::ResourceExhausted as u32,
+                    mm_stage: Some(MmInitializationFailureStage::CandidateRegistryBuild),
+                    failure_digest: [
+                        1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21,
+                        22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32,
+                    ],
+                }
+            ))
+        );
+        mm_failed[1] = (MmInitializationFailureStage::EntryContract as u64) << 32;
+        assert_eq!(
+            decode_request(
+                KernelCall::CurrentExecution as u64,
+                TrapRequestWords { words: mm_failed },
             ),
             Err(KernelStatus::InvalidDescriptor)
         );

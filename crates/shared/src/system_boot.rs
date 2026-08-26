@@ -55,6 +55,8 @@ pub const MM_BOOT_IMPORT_MAX_WORDS: usize = BOOT_MEMORY_IMPORT_HEADER_WORDS
         * (BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS + BOOT_MEMORY_IMPORT_OBJECT_PAYLOAD_WORDS)
     + MM_BOOT_IMPORT_MAX_RESIDENT_PAGES
         * (BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS + BOOT_MEMORY_IMPORT_PAGE_PAYLOAD_WORDS);
+#[cfg(feature = "boot-handoff")]
+pub const MM_BOOT_IMPORT_MAX_BYTES: usize = MM_BOOT_IMPORT_MAX_WORDS * core::mem::size_of::<u64>();
 
 /// A bounded request deadline slice. This is not the StartPermit authority lifetime: the kernel
 /// independently checks the permit's machine-policy deadline on every attempt.
@@ -193,6 +195,7 @@ mod tests {
         assert_eq!(handoff.kind, HandleType::BootMemoryHandoff);
         assert_eq!(MM_BOOT_IMPORT_MAX_OBJECTS, 128);
         assert_eq!(MM_BOOT_IMPORT_MAX_WORDS, 35_842);
+        assert_eq!(MM_BOOT_IMPORT_MAX_BYTES, 286_736);
     }
 
     #[cfg(feature = "boot-handoff")]

@@ -19,7 +19,6 @@ pub const BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS: usize = 3;
 pub const BOOT_MEMORY_IMPORT_ROOT_PAYLOAD_WORDS: usize = 66;
 pub const BOOT_MEMORY_IMPORT_OBJECT_PAYLOAD_WORDS: usize = 52;
 pub const BOOT_MEMORY_IMPORT_PAGE_PAYLOAD_WORDS: usize = 24;
-pub const BOOT_MEMORY_IMPORT_CHUNK_WORDS: usize = 3;
 
 const ROOT_RECORD_TAG: u64 = 1;
 const OBJECT_RECORD_TAG: u64 = 2;
@@ -235,82 +234,6 @@ impl<'a> BootMemoryImportStreamView<'a> {
         validate_root_records(self)?;
         validate_object_records(self)?;
         validate_page_records(self)
-    }
-}
-
-/// Bounded, sequential collector used by the wired SYSTEM MM bootstrap path.
-///
-/// The caller owns storage; this type neither allocates nor accepts an address from the kernel.
-pub struct BootMemoryImportCollector<'a> {
-    storage: &'a mut [u64],
-    logical_word_count: usize,
-    next_chunk: u64,
-}
-
-impl<'a> BootMemoryImportCollector<'a> {
-    pub fn new(
-        storage: &'a mut [u64],
-        schema_revision: u32,
-        logical_word_count: u64,
-    ) -> Result<Self, BootMemoryImportStreamError> {
-        if schema_revision != BOOT_MEMORY_IMPORT_STREAM_REVISION {
-            return Err(BootMemoryImportStreamError::WrongRevision);
-        }
-        let logical_word_count = usize::try_from(logical_word_count)
-            .map_err(|_| BootMemoryImportStreamError::CapacityExceeded)?;
-        if logical_word_count < BOOT_MEMORY_IMPORT_HEADER_WORDS
-            || logical_word_count > storage.len()
-        {
-            return Err(BootMemoryImportStreamError::CapacityExceeded);
-        }
-        storage[..logical_word_count].fill(0);
-        Ok(Self {
-            storage,
-            logical_word_count,
-            next_chunk: 0,
-        })
-    }
-
-    pub const fn expected_chunk(self: &Self) -> u64 {
-        self.next_chunk
-    }
-
-    pub fn push_chunk(
-        &mut self,
-        chunk_index: u64,
-        words: [u64; BOOT_MEMORY_IMPORT_CHUNK_WORDS],
-    ) -> Result<(), BootMemoryImportStreamError> {
-        if chunk_index != self.next_chunk {
-            return Err(BootMemoryImportStreamError::InvalidOrder);
-        }
-        let start = usize::try_from(chunk_index)
-            .ok()
-            .and_then(|index| index.checked_mul(BOOT_MEMORY_IMPORT_CHUNK_WORDS))
-            .ok_or(BootMemoryImportStreamError::CapacityExceeded)?;
-        if start >= self.logical_word_count {
-            return Err(BootMemoryImportStreamError::InvalidOrder);
-        }
-        let remaining = self.logical_word_count - start;
-        let copy = remaining.min(BOOT_MEMORY_IMPORT_CHUNK_WORDS);
-        self.storage[start..start + copy].copy_from_slice(&words[..copy]);
-        if words[copy..].iter().any(|word| *word != 0) {
-            return Err(BootMemoryImportStreamError::NonZeroPadding);
-        }
-        self.next_chunk = self
-            .next_chunk
-            .checked_add(1)
-            .ok_or(BootMemoryImportStreamError::CapacityExceeded)?;
-        Ok(())
-    }
-
-    pub fn finish(self) -> Result<BootMemoryImportStreamView<'a>, BootMemoryImportStreamError> {
-        let expected_chunks = self
-            .logical_word_count
-            .div_ceil(BOOT_MEMORY_IMPORT_CHUNK_WORDS);
-        if usize::try_from(self.next_chunk).ok() != Some(expected_chunks) {
-            return Err(BootMemoryImportStreamError::Truncated);
-        }
-        BootMemoryImportStreamView::parse(&self.storage[..self.logical_word_count])
     }
 }
 
@@ -966,47 +889,6 @@ mod tests {
         assert_eq!(view.object_payload(0).unwrap()[14], 0x4000);
         assert_eq!(view.page_payload(0).unwrap()[2], 0x4000);
         assert_eq!(view.root_payload(1), None);
-    }
-
-    #[test]
-    fn collector_is_sequential_bounded_and_checks_tail_padding() {
-        let words = fixture();
-        let mut storage = std::vec![0u64; words.len() + 3];
-        let mut collector = BootMemoryImportCollector::new(
-            &mut storage,
-            BOOT_MEMORY_IMPORT_STREAM_REVISION,
-            words.len() as u64,
-        )
-        .unwrap();
-        for (index, chunk) in words.chunks(BOOT_MEMORY_IMPORT_CHUNK_WORDS).enumerate() {
-            let mut exact = [0u64; BOOT_MEMORY_IMPORT_CHUNK_WORDS];
-            exact[..chunk.len()].copy_from_slice(chunk);
-            collector.push_chunk(index as u64, exact).unwrap();
-        }
-        assert_eq!(collector.finish().unwrap().words(), words);
-
-        let padding_logical_words = BOOT_MEMORY_IMPORT_HEADER_WORDS + 8;
-        let mut storage = std::vec![0u64; padding_logical_words];
-        let mut collector = BootMemoryImportCollector::new(
-            &mut storage,
-            BOOT_MEMORY_IMPORT_STREAM_REVISION,
-            padding_logical_words as u64,
-        )
-        .unwrap();
-        assert_eq!(
-            collector.push_chunk(1, [0; 3]),
-            Err(BootMemoryImportStreamError::InvalidOrder)
-        );
-        let final_chunk = (padding_logical_words - 1) / BOOT_MEMORY_IMPORT_CHUNK_WORDS;
-        for index in 0..final_chunk {
-            collector.push_chunk(index as u64, [0; 3]).unwrap();
-        }
-        let mut tail = [0u64; 3];
-        tail[2] = 9;
-        assert_eq!(
-            collector.push_chunk(final_chunk as u64, tail),
-            Err(BootMemoryImportStreamError::NonZeroPadding)
-        );
     }
 
     #[test]

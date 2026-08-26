@@ -7,13 +7,12 @@
 
 use shared::kernel_abi::{
     decode_request, unpack_wait_observation, AbsoluteDeadline, CapInvokeControl, CapInvokeRequest,
-    CurrentExecutionRequest, DecodedKernelRequest, InvokeMode, KernelCall, KernelStatus, RawHandle,
-    TrapRequestWords, WaitArguments, WaitControlRequest, WaitControlWord, WaitOperation,
-    BOOT_MEMORY_HANDOFF_OPERATION_SNAPSHOT_DESCRIBE, BOOT_MEMORY_HANDOFF_OPERATION_SNAPSHOT_READ,
-    BOOT_MEMORY_HANDOFF_SNAPSHOT_CHUNK_WORDS, CLOCK_OPERATION_NOW, META_OPERATION_CLOSE,
-    PROCESS_CONTROL_BUFFER_MAX_BYTES, PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER,
-    START_PERMIT_OPERATION_COMMIT, START_PERMIT_READY_COMMIT_ELIGIBLE, START_PERMIT_READY_MASK,
-    START_PERMIT_READY_TERMINAL,
+    CurrentExecutionRequest, DecodedKernelRequest, InvokeMode, KernelCall, KernelStatus,
+    MmInitializationFailureStage, RawHandle, TrapRequestWords, WaitArguments, WaitControlRequest,
+    WaitControlWord, WaitOperation, BOOT_MEMORY_HANDOFF_OPERATION_IMPORT_WINDOW_DESCRIBE,
+    CLOCK_OPERATION_NOW, META_OPERATION_CLOSE, PROCESS_CONTROL_BUFFER_MAX_BYTES,
+    PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER, START_PERMIT_OPERATION_COMMIT,
+    START_PERMIT_READY_COMMIT_ELIGIBLE, START_PERMIT_READY_MASK, START_PERMIT_READY_TERMINAL,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -176,41 +175,21 @@ impl TrapCall {
         })
     }
 
-    /// Query the immutable snapshot shape owned by one exact Armed BootMemoryHandoff.
-    pub fn boot_memory_snapshot_describe(target: RawHandle) -> Result<Self, KernelStatus> {
+    /// Describe the single sealed `RO+NX` import window already installed in the current exact MM
+    /// AddressSpace. No caller address, Buffer or cursor participates in this operation.
+    pub fn boot_memory_import_window_describe(target: RawHandle) -> Result<Self, KernelStatus> {
         require_handle_type(target, shared::kernel_abi::HandleType::BootMemoryHandoff)?;
         Self::cap_invoke(CapInvokeRequest {
             target,
             control: CapInvokeControl::new(
-                BOOT_MEMORY_HANDOFF_OPERATION_SNAPSHOT_DESCRIBE,
+                BOOT_MEMORY_HANDOFF_OPERATION_IMPORT_WINDOW_DESCRIBE,
                 InvokeMode::Blocking,
                 0,
                 0,
             )
-            .expect("BootMemoryHandoff::SnapshotDescribe fixed control is canonical"),
+            .expect("BootMemoryHandoff::ImportWindowDescribe fixed control is canonical"),
             deadline: AbsoluteDeadline::new(0, 0),
             inline_words: [0, 0],
-            descriptor: RawHandle::INVALID,
-        })
-    }
-
-    /// Read one fixed three-word canonical chunk. `chunk_index` is an ordinal, never a pointer.
-    pub fn boot_memory_snapshot_read(
-        target: RawHandle,
-        chunk_index: u64,
-    ) -> Result<Self, KernelStatus> {
-        require_handle_type(target, shared::kernel_abi::HandleType::BootMemoryHandoff)?;
-        Self::cap_invoke(CapInvokeRequest {
-            target,
-            control: CapInvokeControl::new(
-                BOOT_MEMORY_HANDOFF_OPERATION_SNAPSHOT_READ,
-                InvokeMode::Blocking,
-                1,
-                0,
-            )
-            .expect("BootMemoryHandoff::SnapshotRead fixed control is canonical"),
-            deadline: AbsoluteDeadline::new(0, 0),
-            inline_words: [chunk_index, 0],
             descriptor: RawHandle::INVALID,
         })
     }
@@ -243,9 +222,10 @@ impl TrapCall {
             }
             CurrentExecutionRequest::BootRootReadyFailed {
                 status,
+                mm_stage,
                 failure_digest,
             } => {
-                words[1] = u64::from(status);
+                words[1] = u64::from(status) | (mm_stage.map_or(0, |stage| stage as u64) << 32);
                 for (index, chunk) in failure_digest.chunks_exact(8).enumerate() {
                     words[index + 2] = u64::from_le_bytes(
                         chunk
@@ -334,6 +314,22 @@ impl TrapCall {
     ) -> Result<Self, KernelStatus> {
         Self::current_execution(CurrentExecutionRequest::BootRootReadyFailed {
             status,
+            mm_stage: None,
+            failure_digest,
+        })
+    }
+
+    /// Report one recoverable pre-Ready SYSTEM MM initialization attempt. This is the only helper
+    /// that may set `a1.high32`; the production router binds it to the exact sealed MM root and
+    /// updates pending diagnostics without terminating the process or generation.
+    pub fn boot_mm_initialization_failed(
+        stage: MmInitializationFailureStage,
+        status: KernelStatus,
+        failure_digest: [u8; 32],
+    ) -> Result<Self, KernelStatus> {
+        Self::current_execution(CurrentExecutionRequest::BootRootReadyFailed {
+            status: status as u32,
+            mm_stage: Some(stage),
             failure_digest,
         })
     }
@@ -397,56 +393,45 @@ pub struct StartCommitResult {
     start_commit_sequence: u64,
 }
 
-/// Authority-free shape of the immutable boot-memory stream. The handoff handle remains the
-/// authority; this value is only bounded data used to size the SYSTEM MM staging pass.
+/// Authority-free description of the immutable bootstrap window. The GVA is meaningful only in
+/// the current exact MM AddressSpace while the handoff remains Armed; this value is not authority.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct BootMemorySnapshotDescription {
+pub struct BootMemoryImportWindowDescription {
+    window_gva: u64,
+    exact_byte_count: u64,
     schema_revision: u32,
-    logical_word_count: u64,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct BootMemorySnapshotChunk {
-    words: [u64; BOOT_MEMORY_HANDOFF_SNAPSHOT_CHUNK_WORDS as usize],
-}
-
-impl BootMemorySnapshotDescription {
+impl BootMemoryImportWindowDescription {
     pub fn from_call_success(result: KernelCallSuccess) -> Result<Self, KernelCallError> {
+        let schema_revision = result.words[2] as u32;
         if result.words[0] == 0
-            || result.words[0] > u32::MAX as u64
+            || result.words[0] % shared::boot_root::ROOT_PAGE_BYTES != 0
             || result.words[1] == 0
-            || result.words[2] != BOOT_MEMORY_HANDOFF_SNAPSHOT_CHUNK_WORDS
+            || result.words[1] % core::mem::size_of::<u64>() as u64 != 0
+            || result.words[0].checked_add(result.words[1]).is_none()
+            || schema_revision == 0
+            || result.words[2] >> 32 != 0
         {
             return Err(KernelCallError::NonCanonicalSuccess);
         }
         Ok(Self {
-            schema_revision: result.words[0] as u32,
-            logical_word_count: result.words[1],
+            window_gva: result.words[0],
+            exact_byte_count: result.words[1],
+            schema_revision,
         })
+    }
+
+    pub const fn window_gva(self) -> u64 {
+        self.window_gva
+    }
+
+    pub const fn exact_byte_count(self) -> u64 {
+        self.exact_byte_count
     }
 
     pub const fn schema_revision(self) -> u32 {
         self.schema_revision
-    }
-
-    pub const fn logical_word_count(self) -> u64 {
-        self.logical_word_count
-    }
-
-    pub const fn chunk_count(self) -> u64 {
-        1 + (self.logical_word_count - 1) / BOOT_MEMORY_HANDOFF_SNAPSHOT_CHUNK_WORDS
-    }
-}
-
-impl BootMemorySnapshotChunk {
-    pub const fn from_call_success(result: KernelCallSuccess) -> Self {
-        Self {
-            words: result.words,
-        }
-    }
-
-    pub const fn words(self) -> [u64; BOOT_MEMORY_HANDOFF_SNAPSHOT_CHUNK_WORDS as usize] {
-        self.words
     }
 }
 
@@ -737,13 +722,13 @@ mod tests {
             Err(KernelStatus::InvalidDescriptor)
         );
         let handoff = RawHandle::new(11, 2, HandleType::BootMemoryHandoff).unwrap();
-        let describe = TrapCall::boot_memory_snapshot_describe(handoff).unwrap();
+        let describe = TrapCall::boot_memory_import_window_describe(handoff).unwrap();
         assert_eq!(
             decode_request(describe.call() as u64, describe.words()),
             Ok(DecodedKernelRequest::CapInvoke(CapInvokeRequest {
                 target: handoff,
                 control: CapInvokeControl::new(
-                    BOOT_MEMORY_HANDOFF_OPERATION_SNAPSHOT_DESCRIBE,
+                    BOOT_MEMORY_HANDOFF_OPERATION_IMPORT_WINDOW_DESCRIBE,
                     InvokeMode::Blocking,
                     0,
                     0,
@@ -754,25 +739,8 @@ mod tests {
                 descriptor: RawHandle::INVALID,
             }))
         );
-        let read = TrapCall::boot_memory_snapshot_read(handoff, 19).unwrap();
         assert_eq!(
-            decode_request(read.call() as u64, read.words()),
-            Ok(DecodedKernelRequest::CapInvoke(CapInvokeRequest {
-                target: handoff,
-                control: CapInvokeControl::new(
-                    BOOT_MEMORY_HANDOFF_OPERATION_SNAPSHOT_READ,
-                    InvokeMode::Blocking,
-                    1,
-                    0,
-                )
-                .unwrap(),
-                deadline: AbsoluteDeadline::new(0, 0),
-                inline_words: [19, 0],
-                descriptor: RawHandle::INVALID,
-            }))
-        );
-        assert_eq!(
-            TrapCall::boot_memory_snapshot_describe(
+            TrapCall::boot_memory_import_window_describe(
                 RawHandle::new(11, 2, HandleType::File).unwrap()
             ),
             Err(KernelStatus::WrongHandleType)
@@ -844,7 +812,24 @@ mod tests {
             Ok(DecodedKernelRequest::CurrentExecution(
                 CurrentExecutionRequest::BootRootReadyFailed {
                     status: 0x33,
+                    mm_stage: None,
                     failure_digest: [0xa5; 32],
+                }
+            ))
+        );
+        let mm_failed = TrapCall::boot_mm_initialization_failed(
+            MmInitializationFailureStage::ImportWindowVerify,
+            KernelStatus::AbiRevisionMismatch,
+            [0x6c; 32],
+        )
+        .unwrap();
+        assert_eq!(
+            decode_request(mm_failed.call() as u64, mm_failed.words()),
+            Ok(DecodedKernelRequest::CurrentExecution(
+                CurrentExecutionRequest::BootRootReadyFailed {
+                    status: KernelStatus::AbiRevisionMismatch as u32,
+                    mm_stage: Some(MmInitializationFailureStage::ImportWindowVerify),
+                    failure_digest: [0x6c; 32],
                 }
             ))
         );
@@ -858,6 +843,14 @@ mod tests {
         );
         assert_eq!(
             TrapCall::boot_root_ready_failed(1, [0; 32]),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        assert_eq!(
+            TrapCall::boot_mm_initialization_failed(
+                MmInitializationFailureStage::EntryContract,
+                KernelStatus::Success,
+                [1; 32],
+            ),
             Err(KernelStatus::InvalidDescriptor)
         );
         assert_eq!(
@@ -912,32 +905,27 @@ mod tests {
                 Err(KernelCallError::NonCanonicalSuccess)
             );
         }
-        let description = BootMemorySnapshotDescription::from_call_success(KernelCallSuccess {
-            words: [1, 7, BOOT_MEMORY_HANDOFF_SNAPSHOT_CHUNK_WORDS],
+        let description = BootMemoryImportWindowDescription::from_call_success(KernelCallSuccess {
+            words: [0x4000, 56, 1],
         })
         .unwrap();
+        assert_eq!(description.window_gva(), 0x4000);
+        assert_eq!(description.exact_byte_count(), 56);
         assert_eq!(description.schema_revision(), 1);
-        assert_eq!(description.logical_word_count(), 7);
-        assert_eq!(description.chunk_count(), 3);
         for words in [
-            [0, 7, BOOT_MEMORY_HANDOFF_SNAPSHOT_CHUNK_WORDS],
-            [1, 0, BOOT_MEMORY_HANDOFF_SNAPSHOT_CHUNK_WORDS],
-            [1, 7, BOOT_MEMORY_HANDOFF_SNAPSHOT_CHUNK_WORDS - 1],
-            [
-                u64::from(u32::MAX) + 1,
-                7,
-                BOOT_MEMORY_HANDOFF_SNAPSHOT_CHUNK_WORDS,
-            ],
+            [0, 56, 1],
+            [1, 56, 1],
+            [0x4000, 0, 1],
+            [0x4000, 55, 1],
+            [u64::MAX - 0xfff, 0x2000, 1],
+            [0x4000, 56, 0],
+            [0x4000, 56, 1u64 << 32 | 1],
         ] {
             assert_eq!(
-                BootMemorySnapshotDescription::from_call_success(KernelCallSuccess { words }),
+                BootMemoryImportWindowDescription::from_call_success(KernelCallSuccess { words }),
                 Err(KernelCallError::NonCanonicalSuccess)
             );
         }
-        let chunk = BootMemorySnapshotChunk::from_call_success(KernelCallSuccess {
-            words: [11, 12, 13],
-        });
-        assert_eq!(chunk.words(), [11, 12, 13]);
         let wait_result = StartPermitWaitResult::from_call_success(KernelCallSuccess {
             words: [0, 13, u64::from(START_PERMIT_READY_COMMIT_ELIGIBLE) << 32],
         })
