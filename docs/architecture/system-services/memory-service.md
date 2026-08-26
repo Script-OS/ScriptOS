@@ -498,6 +498,15 @@ MappingRecord、MemoryObject、commitment、charge、entropy receipt、页表或
 允许窗口、区域约束和 entropy quality，再把算法结果登记为自己的事实。任何调用方都不得
 因为复用了 `layout-core`，就声称取得 SYSTEM MM 的普通进程布局权威。
 
+每个 AddressSpace 只有一份 generation-qualified `LayoutWindow=[start,end)`。它由 assembler
+或 BootGeneration policy 批准，进入 `InitialLayoutSeal v5`，并由 kernel 在 seal 时验证所有初始
+MappingRecord 的完整 guard range 均位于窗口内。SYSTEM MM 接管 boot registry 时从 canonical import
+stream v3 获得同一窗口和 layout generation；后续 code/heap/stack/shared/device placement 都只能在
+这份窗口内登记。窗口本身不是 MappingRecord、capability 或预占的 device aperture；空洞能否分配仍由
+同一 `VirtualLayoutRegistry` 的现存记录与策略决定。kernel 的 `MemoryControl::Project` 必须再次机械拒绝
+任何越过 seal window 的 range，即使该 range 当前没有 PTE、没有与初始 mapping 重叠。禁止让 MM、kernel
+或 machine profile 各自维护一份不相等的隐式用户地址上限。
+
 MMIO 的物理授权属于 Device/HiveBase，但它在用户 AddressSpace 中占用的虚拟区间不是布局例外。
 driver 只能向 SYSTEM MM 提交长度、对齐、属性和可选 placement hint；SYSTEM MM 在同一
 `VirtualLayoutRegistry` 中选择并登记 exact GVA，再通过既有AddressSpace mechanism建立kernel-projected
@@ -649,7 +658,7 @@ InitialHandleTable snapshot和registry digest在StartCommit auxiliary gate中追
 bytes。它不是普通 Buffer/MemoryObject，不可 Duplicate/Restrict/transfer/DMA，也不进入将被
 导入的 MemoryObject/MappingRecord/VirtualLayoutRegistry 语义集合，避免 stream 描述自身；但其 backing、
 PTE、resident attachment 和 fence obligation 必须进入 boot teardown 的机械 journal。
-`InitialLayoutSeal v4`把window range/mapping generation/schema/transfer digest/source seal作为独立transport
+`InitialLayoutSeal v5`把layout window与transport window range/mapping generation/schema/transfer digest/source seal作为独立transport
 projection纳入摘要，但canonical import stream显式排除该projection、完整InitialLayoutSeal及所有晚形成
 执行事实；这样既能审计真实PTE，又不会让stream递归描述自身或预言StartCommit sequence。
 MM在window关闭前只允许在decision hart运行，scheduler不得把该AddressSpace发布到其它hart；因此Ready
@@ -680,12 +689,12 @@ authority fact，不进入bytes。所有 reserved/padding 必须为零。`transf
 做域分离 BLAKE3-256。stream 只给 generation-qualified locator，不给 GPA/HPA/PTE pointer/backing/
 rollback authority；也不含尚未发生的 ready-contract/import-operation digest。
 
-当前唯一storage revision是`SOSMMI2\0`/revision 2，不接受revision 1，也不保留兼容decoder。header固定
+当前唯一storage revision是`SOSMMI3\0`/revision 3，不接受旧revision，也不保留兼容decoder。header固定
 24 words；每条record先放`(tag, ordinal, payload_words)`三个words，随后root/object/page payload分别固定
-13/52/24 words。header依次绑定logical word count、actual root/object/resident count、BootGeneration、
+16/52/24 words。header依次绑定logical word count、actual root/object/resident count、BootGeneration、
 source lease epoch、bundle digest、object slot next/high-water、next MappingId、next SecurityScopeId、registry
 digest与transfer digest；words 22–23必须为零。root payload绑定canonical root index/role、exact AddressSpace、
-semantic placement digest、SecurityScope、连续object slot range与object-set digest。object payload同时编码
+layout generation、唯一LayoutWindow、semantic placement digest、SecurityScope、连续object slot range与object-set digest。object payload同时编码
 materializer的MemoryObject记录与lifecycle已接受的MappingRecord：generation/root/mapping identity、object与
 mapping generation、workspace/scope/ChargeOwner、kind/share/RWX、page/range/alignment/guards、zero或root-image
 source，以及MappingRecord的binding/population/content-seal/AddressSpace；payload words 46–51保留且必须为零。
@@ -694,7 +703,7 @@ content digest、source/seal epoch及zero/copy-private/copy-sealed policy；word
 identity均为`low32=slot/index, high32=generation/index`的字段特定解释，不能把一个packed word跨字段复用。
 
 closed-world codec最大profile是16 roots、128 objects、1024 resident page records，因此序列化上限只能按schema公式
-`24 + 16*(3+13) + 128*(3+52) + 1024*(3+24)`得到34,968 words，即279,744 bytes；这是SYSTEM MM
+`24 + 16*(3+16) + 128*(3+52) + 1024*(3+24)`得到35,016 words，即280,128 bytes；这是SYSTEM MM
 package可解析的codec ceiling，不是当前M1物理并发承诺，也不是Native ABI。BootGeneration admission还必须
 以本代actual counts重算transport页数并与semantic pages共同满足上述1024 resident/leaf ceiling。实际window只按本代actual count
 取exact bytes，再向上页对齐映射；尾页exact bytes之后必须全零。kernel writer与MM parser都使用shared

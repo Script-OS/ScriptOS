@@ -2840,7 +2840,7 @@ mod tests {
             layout_reservation: shared::kernel_abi::VirtualLayoutReservationId::new(0, 1).unwrap(),
             window_index: 0,
             window_offset: 0,
-            gva: 0x1000_0000,
+            gva: 0x5000_0000,
             length: shared::device_gateway::DEVICE_PAGE_BYTES,
             writable: true,
         };
@@ -2919,7 +2919,7 @@ mod tests {
         life.project_device_layout_reservation(
             address_space,
             layout_reservation,
-            0x1000_0000,
+            0x5000_0000,
             shared::device_gateway::DEVICE_PAGE_BYTES,
             true,
         )
@@ -2929,7 +2929,7 @@ mod tests {
             40,
             layout_reservation,
             0,
-            0x1000_0000,
+            0x5000_0000,
             shared::device_gateway::DEVICE_PAGE_BYTES,
             true,
         )
@@ -2940,7 +2940,7 @@ mod tests {
             39,
             shared::kernel_abi::VirtualLayoutReservationId::new(1, 1).unwrap(),
             0,
-            0x1000_0000,
+            0x5000_0000,
             shared::device_gateway::DEVICE_PAGE_BYTES,
             true,
         )
@@ -3021,7 +3021,7 @@ mod tests {
         let expected_map = [
             KernelStatus::Success as u64,
             40,
-            0x1000_0000,
+            0x5000_0000,
             shared::device_gateway::DEVICE_PAGE_BYTES,
         ];
         assert_eq!(

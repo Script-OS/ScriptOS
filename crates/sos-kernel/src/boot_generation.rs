@@ -4450,7 +4450,10 @@ mod tests {
         assert_eq!(stream.header().root_count, 2);
         assert_eq!(stream.header().object_count, 6);
         assert_eq!(stream.header().resident_page_count, 14);
-        assert_eq!(stream.root_payload(0).unwrap().len(), 13);
+        assert_eq!(
+            stream.root_payload(0).unwrap().len(),
+            shared::boot_memory_import::BOOT_MEMORY_IMPORT_ROOT_PAYLOAD_WORDS
+        );
         assert_eq!(stream.object_payload(5).unwrap().len(), 52);
         assert_eq!(stream.page_payload(13).unwrap().len(), 24);
 

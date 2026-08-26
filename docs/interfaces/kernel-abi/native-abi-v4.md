@@ -923,7 +923,7 @@ MMIO；Device Map仍需独立DeviceHandle、driver binding与HiveBase aperture�
 **StartFact 的 InitialLayoutSealDigest canonical 字节格式**（当前实现阶段）：
 
 ```text
-domain                         "ScriptOS InitialLayoutSeal v4\0"
+domain                         "ScriptOS InitialLayoutSeal v5\0"
 seal_generation                u64 LE
 launch_operation_id            u64 LE
 assembly_revision_id           u64 LE
@@ -959,15 +959,18 @@ if boot_import_window_present == 1:
   source_lease_epoch           u64 LE
   source_seal_epoch            u64 LE
   transfer_digest              [u8; 32]
+layout_window_start            u64 LE  # page-aligned inclusive start
+layout_window_end              u64 LE  # page-aligned exclusive end；同一Sv39 canonical half
 layout_generation              u32 LE
 entropy_quality                u32 LE
 ```
 
-它与 `MappingSetDigest` 分层，后者只提交按 MappingId 升序编码的 records。v4 直接取代
-旧v2/v3，不保留 decoder；StartupData mapping 必须是同代、RO+NX、content-sealed、
+它与 `MappingSetDigest` 分层，后者只提交按 MappingId 升序编码的 records。v5 直接取代
+旧v2/v3/v4，不保留 decoder；StartupData mapping 必须是同代、RO+NX、content-sealed、
 `FullyMapped`，可选 EnvBlock mapping 必须满足相同属性且与 StartupData mapping 不同。
 非SYSTEM MM root的`boot_import_window_present`必须为0；SYSTEM MM的Some值必须与sealed RO+NX
-transport PTE、source seal和shared v2 verifier所得transfer digest全等。未来增加NativeLoadPlanDigest时
+transport PTE、source seal和shared v3 verifier所得transfer digest全等。所有初始mapping及guard必须完整
+位于LayoutWindow，后续MemoryControl projection也不得越界。未来增加NativeLoadPlanDigest时
 必须再次推进domain版本；BootWired分支不编码任何伪Pager Endpoint/Process。
 
 **StartFact 的 InitialGrantDigest canonical 字节格式**（D113，审计 only——不成为
@@ -1052,7 +1055,7 @@ InitialHandle transaction 可以执行终态前的线性 Move。
 
 `_start` 必须使用 PC-relative 序列自行建立 `gp`，系统不注入 linker global pointer。
 StartupData 在首次 entry 前必须完整 resident、RO+NX、content-sealed，并由
-InitialLayoutSeal v4 绑定 exact mapping/range/revision；EnvBlock 是另一块 RO+NX sealed
+InitialLayoutSeal v5 绑定 exact mapping/range/revision；EnvBlock 是另一块 RO+NX sealed
 mapping。任何保留寄存器获得语义都必须提升 Startup ABI revision，不能用旧二进制探测。
 
 StartupData v1 是 little-endian、4KiB-aligned mapping 中的 canonical byte sequence；总长度

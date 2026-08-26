@@ -193,6 +193,13 @@ mod tests {
         assert_eq!(registry.phase(), MmBootRegistryPhase::Candidate);
         assert_eq!(registry.header().unwrap().registry_digest, [0x22; 32]);
         assert_eq!(
+            (
+                registry.root(0).unwrap().layout_window_start,
+                registry.root(0).unwrap().layout_window_end,
+            ),
+            (0x4000, 0x8000)
+        );
+        assert_eq!(
             registry.root(0).unwrap().address_space,
             BootMemoryImportIdentity {
                 slot: 3,
@@ -253,10 +260,13 @@ mod tests {
                 + BOOT_MEMORY_IMPORT_ROOT_PAYLOAD_WORDS];
         root[1] = 2;
         root[2] = pack(3, 1);
-        put_digest(root, 3, [0x61; 32]);
-        root[7] = 1;
-        root[8] = pack(0, 1);
-        put_digest(root, 9, [0x62; 32]);
+        root[3] = 1;
+        root[4] = 0x4000;
+        root[5] = 0x8000;
+        put_digest(root, 6, [0x61; 32]);
+        root[10] = 1;
+        root[11] = pack(0, 1);
+        put_digest(root, 12, [0x62; 32]);
 
         let object_start = root_start
             + BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS

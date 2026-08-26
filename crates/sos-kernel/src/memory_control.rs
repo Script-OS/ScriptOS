@@ -1179,7 +1179,7 @@ mod tests {
         let project = MemoryControlDeviceLayoutRequest::Project {
             address_space,
             reservation,
-            gva: 0x1000_0000,
+            gva: 0x5000_0000,
             length: MEMORY_CONTROL_PAGE_BYTES,
             writable: true,
         };
@@ -1199,7 +1199,7 @@ mod tests {
         let over_budget = MemoryControlDeviceLayoutRequest::Project {
             address_space,
             reservation: over_budget_reservation,
-            gva: 0x2000_0000,
+            gva: 0x6000_0000,
             length: 9 * MEMORY_CONTROL_PAGE_BYTES,
             writable: false,
         };

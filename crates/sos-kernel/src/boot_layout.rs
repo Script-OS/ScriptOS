@@ -83,6 +83,14 @@ impl BootLayoutPolicy {
             })
         }
     }
+
+    pub(crate) const fn start(self) -> u64 {
+        self.start
+    }
+
+    pub(crate) const fn end(self) -> u64 {
+        self.end
+    }
 }
 
 /// Exact domain presented to the boot entropy authority. It contains no key and
@@ -152,6 +160,8 @@ pub(crate) struct BootRootLayoutPlan {
     role: RootRoleId,
     address_space: AddressSpaceId,
     layout_generation: u32,
+    layout_window_start: u64,
+    layout_window_end: u64,
     entropy_quality: u32,
     entropy_binding_digest: [u8; 32],
     mappings: [Option<BootMappingPlacement>; MAX_ROOT_IMAGE_MAPPINGS],
@@ -182,6 +192,14 @@ impl BootRootLayoutPlan {
 
     pub(crate) const fn layout_generation(&self) -> u32 {
         self.layout_generation
+    }
+
+    pub(crate) const fn layout_window_start(&self) -> u64 {
+        self.layout_window_start
+    }
+
+    pub(crate) const fn layout_window_end(&self) -> u64 {
+        self.layout_window_end
     }
 
     pub(crate) const fn entropy_quality(&self) -> u32 {
@@ -449,6 +467,8 @@ pub(crate) fn prepare_boot_root_layout<E: BootLayoutEntropySource>(
         role: root.blueprint.role,
         address_space,
         layout_generation,
+        layout_window_start: policy.start(),
+        layout_window_end: policy.end(),
         entropy_quality,
         entropy_binding_digest,
         mappings,
@@ -810,6 +830,8 @@ mod tests {
         assert_eq!(plan.role(), RootRoleId::new(9).unwrap());
         assert_eq!(plan.address_space(), AddressSpaceId::new(2, 4).unwrap());
         assert_eq!(plan.layout_generation(), 1);
+        assert_eq!(plan.layout_window_start(), 0x0000_4000_1000);
+        assert_eq!(plan.layout_window_end(), 0x0000_8000_0000);
     }
 
     #[test]

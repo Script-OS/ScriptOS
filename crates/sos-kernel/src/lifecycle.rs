@@ -1076,6 +1076,11 @@ pub struct InitialLayoutSeal {
     /// 仅 SYSTEM MM BootWired root 可存在的临时 RO+NX transport projection。
     /// canonical MappingSet/被导入 registry 明确排除它；完整 seal digest 独立绑定。
     pub boot_import_window: Option<BootImportWindowProjection>,
+    /// 本 AddressSpace 唯一、generation-qualified 的用户虚拟布局窗口。初始
+    /// MappingRecord（含 guard）与 SYSTEM MM 后续投影的动态布局都必须完全位于
+    /// 该范围；它不是 mapping，也不预留一套独立的 device aperture。
+    pub layout_window_start: u64,
+    pub layout_window_end: u64,
     /// 当前 mapping generation；所有 record 的 generation 必须等于它。
     pub layout_generation: u32,
     pub entropy_quality: u32,
@@ -5584,10 +5589,24 @@ impl<
             return Err(KernelStatus::OperationDenied);
         }
         if seal.layout_generation != layout_generation
-            || mappings
-                .iter()
-                .flatten()
-                .any(|record| record.generation != layout_generation)
+            || vm::validate_page_range(
+                seal.layout_window_start,
+                seal.layout_window_end
+                    .checked_sub(seal.layout_window_start)
+                    .ok_or(KernelStatus::InvalidDescriptor)?,
+            )
+            .is_err()
+            || mappings.iter().flatten().any(|record| {
+                if record.generation != layout_generation {
+                    return true;
+                }
+                let Ok(guards) = guard_ranges(record) else {
+                    return true;
+                };
+                let reserved_start = guards.0.map_or(record.base, |guard| guard.0);
+                let reserved_end = guards.1.map_or(record.base + record.size, |guard| guard.1);
+                reserved_start < seal.layout_window_start || reserved_end > seal.layout_window_end
+            })
             || seal.mapping_set_digest != layout_mapping_digest(&mappings)
         {
             return Err(KernelStatus::InvalidDescriptor);
@@ -6188,6 +6207,9 @@ impl<
             gva.checked_add(length)
                 .ok_or(KernelStatus::InvalidDescriptor)?,
         );
+        if range.0 < layout.seal.layout_window_start || range.1 > layout.seal.layout_window_end {
+            return Err(KernelStatus::OperationDenied);
+        }
         for record in layout.mappings.iter().flatten() {
             let guards = guard_ranges(record)?;
             let mapping_range = (
@@ -11122,11 +11144,11 @@ fn layout_mapping_digest(mappings: &[Option<MappingRecord>; MAX_LAYOUT_MAPPINGS]
 
 /// StartFact/StartPermit 使用的完整 InitialLayoutSeal digest。它与
 /// MappingSetDigest 分层：前者绑定 launch/assembly/pager mode/startup/env/entropy 等
-/// seal 事实，后者只绑定 canonical records。v4 进一步独立绑定 SYSTEM MM 的
+/// seal 事实，后者只绑定 canonical records。v5 进一步独立绑定 SYSTEM MM 的
 /// boot import transport projection；后续增加 NativeLoadPlanDigest 时仍须推进域版本。
 fn initial_layout_seal_digest(seal: &InitialLayoutSeal) -> [u8; 32] {
     let mut hasher = blake3::Hasher::new();
-    hasher.update(b"ScriptOS InitialLayoutSeal v4\0");
+    hasher.update(b"ScriptOS InitialLayoutSeal v5\0");
     hasher.update(&seal.generation.to_le_bytes());
     hasher.update(&seal.launch_operation.raw().to_le_bytes());
     hasher.update(&seal.assembly_revision.raw().to_le_bytes());
@@ -11173,6 +11195,8 @@ fn initial_layout_seal_digest(seal: &InitialLayoutSeal) -> [u8; 32] {
             hasher.update(&window.transfer_digest);
         }
     };
+    hasher.update(&seal.layout_window_start.to_le_bytes());
+    hasher.update(&seal.layout_window_end.to_le_bytes());
     hasher.update(&seal.layout_generation.to_le_bytes());
     hasher.update(&seal.entropy_quality.to_le_bytes());
     *hasher.finalize().as_bytes()
@@ -12400,6 +12424,8 @@ pub(crate) mod testutil {
             startup_data_bytes: 128,
             env_mapping: Some(MappingId::new(401).unwrap()),
             boot_import_window: None,
+            layout_window_start: WINDOW_START,
+            layout_window_end: WINDOW_END,
             layout_generation: 1,
             // 确定性 fixture：熵质量显式记录为 0（Degraded，D115），不伪造
             // 随机化来源。
@@ -14633,7 +14659,7 @@ mod tests {
         };
         let mapping = DeviceMappingId::new(11).unwrap();
         let reservation = VirtualLayoutReservationId::new(0, 1).unwrap();
-        let gva = 0x0000_1000_0000;
+        let gva = 0x0000_5000_0000;
         let length = 2 * vm::PAGE_SIZE;
 
         // 初始 MappingRecord/guard 与 device-only mapping 永远分域，且当前
@@ -14654,6 +14680,16 @@ mod tests {
             )
             .err(),
             Some(KernelStatus::OperationDenied)
+        );
+        assert_eq!(
+            auth.project_device_layout_reservation(
+                space,
+                reservation,
+                0x0000_3000_0000,
+                vm::PAGE_SIZE,
+                true,
+            ),
+            Err(KernelStatus::OperationDenied)
         );
         assert_eq!(
             auth.project_device_layout_reservation(

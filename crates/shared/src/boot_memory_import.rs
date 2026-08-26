@@ -6,15 +6,15 @@
 
 use crate::{boot_bundle::MAX_BOOT_ROOTS, boot_root::MAX_ROOT_IMAGE_MAPPINGS};
 
-pub const BOOT_MEMORY_IMPORT_STREAM_MAGIC: u64 = u64::from_le_bytes(*b"SOSMMI2\0");
-pub const BOOT_MEMORY_IMPORT_STREAM_REVISION: u32 = 2;
+pub const BOOT_MEMORY_IMPORT_STREAM_MAGIC: u64 = u64::from_le_bytes(*b"SOSMMI3\0");
+pub const BOOT_MEMORY_IMPORT_STREAM_REVISION: u32 = 3;
 pub const BOOT_MEMORY_IMPORT_STREAM_FLAGS: u32 = 0;
 pub const BOOT_MEMORY_IMPORT_TRANSFER_DOMAIN: &[u8] =
-    b"ScriptOS Boot Memory Import Substrate Stream v2\0";
+    b"ScriptOS Boot Memory Import Substrate Stream v3\0";
 
 pub const BOOT_MEMORY_IMPORT_HEADER_WORDS: usize = 24;
 pub const BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS: usize = 3;
-pub const BOOT_MEMORY_IMPORT_ROOT_PAYLOAD_WORDS: usize = 13;
+pub const BOOT_MEMORY_IMPORT_ROOT_PAYLOAD_WORDS: usize = 16;
 pub const BOOT_MEMORY_IMPORT_OBJECT_PAYLOAD_WORDS: usize = 52;
 pub const BOOT_MEMORY_IMPORT_PAGE_PAYLOAD_WORDS: usize = 24;
 
@@ -80,6 +80,9 @@ pub struct BootMemoryImportRootRecord {
     pub root_index: u32,
     pub role: u64,
     pub address_space: BootMemoryImportIdentity,
+    pub layout_generation: u32,
+    pub layout_window_start: u64,
+    pub layout_window_end: u64,
     pub placement_digest: [u8; 32],
     pub security_scope: u64,
     pub first_object_slot: u32,
@@ -390,11 +393,15 @@ fn decode_root_record(
         root_index: low_u32(record[0]),
         role: record[1],
         address_space: unpack_identity(record[2]),
-        placement_digest: digest_at(record, 3)?,
-        security_scope: record[7],
-        first_object_slot: low_u32(record[8]),
-        object_count: high_u32(record[8]),
-        object_set_digest: digest_at(record, 9)?,
+        layout_generation: u32::try_from(record[3])
+            .map_err(|_| BootMemoryImportStreamError::InvalidRecord)?,
+        layout_window_start: record[4],
+        layout_window_end: record[5],
+        placement_digest: digest_at(record, 6)?,
+        security_scope: record[10],
+        first_object_slot: low_u32(record[11]),
+        object_count: high_u32(record[11]),
+        object_set_digest: digest_at(record, 12)?,
     })
 }
 
@@ -508,25 +515,28 @@ fn validate_root_records(
             return Err(BootMemoryImportStreamError::InvalidOrder);
         }
         if !packed_identity_valid(record[2])
-            || digest_at(record, 3)? == [0; 32]
-            || record[7] == 0
-            || digest_at(record, 9)? == [0; 32]
+            || record[3] == 0
+            || u32::try_from(record[3]).is_err()
+            || !valid_sv39_page_window(record[4], record[5])
+            || digest_at(record, 6)? == [0; 32]
+            || record[10] == 0
+            || digest_at(record, 12)? == [0; 32]
         {
             return Err(BootMemoryImportStreamError::InvalidRecord);
         }
         for previous_index in 0..index {
             if view.root_payload(previous_index).is_some_and(|previous| {
-                previous[1] == record[1] || previous[2] == record[2] || previous[7] == record[7]
+                previous[1] == record[1] || previous[2] == record[2] || previous[10] == record[10]
             }) {
                 return Err(BootMemoryImportStreamError::InvalidIdentity);
             }
         }
-        let first_object_slot = low_u32(record[8]);
-        let object_count = high_u32(record[8]);
+        let first_object_slot = low_u32(record[11]);
+        let object_count = high_u32(record[11]);
         if object_count == 0
             || object_count as usize > MAX_ROOT_IMAGE_MAPPINGS
             || first_object_slot != next_object_slot
-            || digest_at(record, 9)? == [0; 32]
+            || digest_at(record, 12)? == [0; 32]
         {
             return Err(BootMemoryImportStreamError::InvalidOrder);
         }
@@ -601,6 +611,12 @@ fn validate_object_records(
         }
         validate_memory_source(record)?;
         let (reserved_start, reserved_end) = mapping_reserved_range(record)?;
+        if record[4] != u64::from(root.layout_generation)
+            || reserved_start < root.layout_window_start
+            || reserved_end > root.layout_window_end
+        {
+            return Err(BootMemoryImportStreamError::InvalidRecord);
+        }
         for previous_index in 0..index {
             let previous_record = view
                 .object_payload(previous_index)
@@ -935,6 +951,26 @@ const fn high_u32(word: u64) -> u32 {
     (word >> 32) as u32
 }
 
+const fn valid_sv39_page_window(start: u64, end: u64) -> bool {
+    if start >= end || start & (PAGE_BYTES - 1) != 0 || end & (PAGE_BYTES - 1) != 0 {
+        return false;
+    }
+    let first_top = start >> 39;
+    let last = end - PAGE_BYTES;
+    let last_top = last >> 39;
+    let first_canonical = if (start >> 38) & 1 == 1 {
+        first_top == (1 << 25) - 1
+    } else {
+        first_top == 0
+    };
+    let last_canonical = if (last >> 38) & 1 == 1 {
+        last_top == (1 << 25) - 1
+    } else {
+        last_top == 0
+    };
+    first_canonical && last_canonical && ((start >> 38) & 1) == ((last >> 38) & 1)
+}
+
 #[cfg(test)]
 mod tests {
     extern crate std;
@@ -972,10 +1008,13 @@ mod tests {
         root[0] = pack(0, 0);
         root[1] = 2;
         root[2] = pack(3, 1);
-        put_digest(root, 3, [0x61; 32]);
-        root[7] = 1;
-        root[8] = pack(0, 1);
-        put_digest(root, 9, [0x62; 32]);
+        root[3] = 1;
+        root[4] = 0x4000;
+        root[5] = 0x8000;
+        put_digest(root, 6, [0x61; 32]);
+        root[10] = 1;
+        root[11] = pack(0, 1);
+        put_digest(root, 12, [0x62; 32]);
 
         let object_start = root_start
             + BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS
@@ -1093,6 +1132,11 @@ mod tests {
         assert_eq!(view.object_payload(0).unwrap()[14], 0x4000);
         assert_eq!(view.page_payload(0).unwrap()[2], 0x4000);
         let root = view.root_record(0).unwrap();
+        assert_eq!(root.layout_generation, 1);
+        assert_eq!(
+            (root.layout_window_start, root.layout_window_end),
+            (0x4000, 0x8000)
+        );
         assert_eq!(
             root.address_space,
             BootMemoryImportIdentity {
@@ -1144,6 +1188,10 @@ mod tests {
             + BOOT_MEMORY_IMPORT_OBJECT_PAYLOAD_WORDS
             + BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS;
         for (word_index, replacement) in [
+            (
+                BOOT_MEMORY_IMPORT_HEADER_WORDS + BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS + 5,
+                0x4000,
+            ),
             (object_start + 45, pack(4, 1)),
             (page_start + 2, 0x5000),
             (object_start + 37, 5),
@@ -1158,5 +1206,16 @@ mod tests {
                 Err(BootMemoryImportStreamError::InvalidRecord)
             );
         }
+
+        let mut outside_window = fixture();
+        outside_window[object_start + 14] = 0x8000;
+        outside_window[object_start + 39] = 0x8000;
+        outside_window[page_start + 2] = 0x8000;
+        let digest = compute_transfer_digest(&outside_window);
+        put_digest(&mut outside_window, TRANSFER_DIGEST_START, digest);
+        assert_eq!(
+            BootMemoryImportStreamView::parse(&outside_window),
+            Err(BootMemoryImportStreamError::InvalidRecord)
+        );
     }
 }

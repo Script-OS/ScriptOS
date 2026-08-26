@@ -2284,8 +2284,8 @@ C1/C2 mechanism，也不要求把整个 C7 cutover 拆成兼容双轨。
 - **Progress（2026-08-27，MM bootstrap wire/window consumer cutover）**：Native ABI、shared decoder、
   runtime typed wrapper与SYSTEM MM artifact已直接切到唯一`ImportWindowDescribe(1)`；旧
   `SnapshotDescribe/SnapshotRead` operation 2、kernel per-chunk read seam、三-word collector与
-  286,736-byte serialized staging BSS已删除，不保留decoder/fallback。当前v2 closed-world ceiling由
-  `24 + 16*(3+13) + 128*(3+52) + 1024*(3+24)`唯一计算为34,968 words / 279,744 bytes，
+  286,736-byte serialized staging BSS已删除，不保留decoder/fallback。当前v3 closed-world ceiling由
+  `24 + 16*(3+16) + 128*(3+52) + 1024*(3+24)`唯一计算为35,016 words / 280,128 bytes，
   只作为window/parser profile边界。MM现在只借用kernel描述的page-aligned exact window，先检查
   profile byte ceiling/schema/range再运行canonical stream verifier；不得拿借用view发布Ready。MM failure wire已
   同步实现`a1.high32=MmInitializationFailureStage`与defined non-Success `KernelStatus`校验；production
@@ -2420,20 +2420,30 @@ C1/C2 mechanism，也不要求把整个 C7 cutover 拆成兼容双轨。
 - **Architecture correction（2026-08-27，pre-seal/late-bound split）**：旧目标文字要求窗口在
   InitialLayoutSeal/StartCommit前seal，同时又让bytes包含完整InitialLayoutSeal、InitialHandleTable、handoff
   与StartFact sequence，形成不可实现的时间循环。定稿改为两层：pre-seal substrate stream只含当时已经
-  authoritative且不依赖transport projection的memory事实；window seed/projection进入InitialLayoutSeal v4；
+  authoritative且不依赖transport projection的memory事实；window seed/projection进入InitialLayoutSeal v5；
   StartCommit再由Armed handoff fact追加绑定完整执行/table/handoff身份。不得预留sequence、启动后改写sealed
   页或把late fact重新塞回stream。
 - **Progress（2026-08-27，pre-seal substrate与Ready closure）**：shared storage interface已直接推进到
-  `SOSMMI2`/revision 2：header/root/object/page分别为24/13/52/24 words，record prefix固定3 words，旧revision
+  `SOSMMI3`/revision 3：header/root/object/page分别为24/16/52/24 words，record prefix固定3 words，旧revision
   不保留decoder。`BootRootMaterializer`现从当前registry/layout/resident facts同步生成canonical bytes，逐页写入
   与semantic resident完全分型的transport backing，tail-zero后整窗seal；boot layout使用同一
-  `VirtualLayoutRegistry`在exact MM AddressSpace选择非重叠range并把projection纳入InitialLayoutSeal v4。
+  `VirtualLayoutRegistry`在exact MM AddressSpace选择非重叠range并把projection纳入InitialLayoutSeal v5。
   backing receipt验证失败原样归还trusted gateway，VM/content重试不二次分配；Building/PagesLive/Sealed均有
   terminal-only typed close，先撤销非live tail，再清PTE/fence、scrub与推进resident generation。
   Ready composite保存exact move-only MM staging plan，scrub失败停在不可重开的Closing并等值重试，只有Closed
   才不可失败地依次commit MM registry、retire materializer、consume handoff、记录ledger并发布Ready。host闭环
-  已用shared authority-free verifier解析真实fixture写出的v2 bytes并覆盖尾页清零、partial-build rollback、
+  已用shared authority-free verifier解析真实fixture写出的v3 bytes并覆盖尾页清零、partial-build rollback、
   scrub失败恢复与布局digest；remaining debt仅为上一条列出的production wiring/StartedNotReady terminal composite。
+- **Architecture correction / Progress（2026-08-27，generation-scoped LayoutWindow）**：旧
+  `MemoryControl::Project`只核对canonical、initial mapping/guard overlap与device reservation overlap，因而
+  SYSTEM MM一旦出错就能把device range投影到本AddressSpace未获装配批准的任意空闲用户地址。现固定每个
+  AddressSpace恰有一个`LayoutWindow=[start,end)`：assembler/BootGeneration policy选择，boot layout plan与
+  `InitialLayoutSeal v5`保存，seal gate验证全部初始mapping及guard在界内，kernel对每次runtime projection
+  再做同一机械边界检查。它不是mapping、capability或独立device aperture；MM仍在同一
+  `VirtualLayoutRegistry`中管理所有空洞。SYSTEM MM import storage直接推进`SOSMMI3`/revision 3，root record
+  增加layout generation与窗口并与每条object mapping交叉验证，不保留v2 decoder；closed-world ceiling随之
+  变为35,016 words / 280,128 bytes。尚未完成的是MM服务侧把这些initial records重建为可增删的runtime
+  registry并通过Endpoint接受driver reservation请求；不得在此之前用kernel overlap检查冒充MM placement。
 - **Progress（2026-08-27，SYSTEM MM最终private registry Candidate）**：shared verifier现把通过canonical
   stream校验的header/root/object/page投影为不含borrow/capability的owned records，并新增root/object/page
   跨记录identity、range、source/content policy、resident uniqueness与namespace high-water闭环。SYSTEM MM

@@ -200,8 +200,8 @@ mod tests {
         assert_eq!(handoff.generation, BOOT_INITIAL_HANDLE_GENERATION);
         assert_eq!(handoff.kind, HandleType::BootMemoryHandoff);
         assert_eq!(MM_BOOT_IMPORT_MAX_OBJECTS, 128);
-        assert_eq!(MM_BOOT_IMPORT_MAX_WORDS, 34_968);
-        assert_eq!(MM_BOOT_IMPORT_MAX_BYTES, 279_744);
+        assert_eq!(MM_BOOT_IMPORT_MAX_WORDS, 35_016);
+        assert_eq!(MM_BOOT_IMPORT_MAX_BYTES, 280_128);
     }
 
     #[cfg(feature = "boot-handoff")]

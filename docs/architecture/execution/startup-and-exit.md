@@ -299,13 +299,14 @@ generation、LaunchOperation、AssemblyRevision、MappingSetDigest、exact Initi
 （`BootWired` 的 generation/role，或 `ServicePager` 的
 AddressSpace/Endpoint/PagerProcess/PagerEpoch/budget）、Startup ABI revision、StartupData
 MappingId/offset/bytes、可选 Env MappingId、可选SYSTEM MM boot-import transport projection、
-layout generation 和 entropy quality，并由 StartPermit/StartFact 保存。这样只更换 pager
+唯一LayoutWindow、layout generation 和 entropy quality，并由 StartPermit/StartFact 保存。这样只更换 pager
 或 env mapping 也会改变启动审计身份。当前实现的域为
-`ScriptOS InitialLayoutSeal v4\0`；它已显式编码 InitialPagerMode、StartupData range，并用presence
+`ScriptOS InitialLayoutSeal v5\0`；它已显式编码 InitialPagerMode、StartupData range、LayoutWindow，并用presence
 discriminant绑定import projection的generation/role/GVA/exact bytes/schema/source lease epoch/source seal
 epoch/transfer digest。MappingSet v5 已编码 typed ChargeOwner。旧v2/v3不保留decoder。后续把
-NativeLoadPlanDigest 接入 seal 时必须再次推进域版本；不得静默改变 v4 字节解释，
-也不得让 `BootWired` 伪造一个 Endpoint/Process handle 来满足旧布局。
+NativeLoadPlanDigest 接入 seal 时必须再次推进域版本；不得静默改变 v5 字节解释，
+也不得让 `BootWired` 伪造一个 Endpoint/Process handle 来满足旧布局。seal gate还必须证明每条初始
+mapping及双侧guard完全位于LayoutWindow；运行期`MemoryControl` projection也不得越界。
 
 StartCommit 对 stack 做三重机械重查：InitialSp 位于 exact
 InitialCommittedRange 且 ABI 对齐；InitialCommittedRange 的页均为 RW+NX；两侧 guard
@@ -1251,7 +1252,7 @@ window 承载；materializer在 MM `InitialLayoutSeal` 前完成 canonical encod
 整窗 seal，boot layout再把该窗口只映射进 exact MM AddressSpace。窗口的 GVA 由系统选择，调用方不能提交地址；
 它不是普通 Buffer/MemoryObject，不可 transfer/DMA，也不进入被导入的 MemoryObject/MappingRecord/
 VirtualLayoutRegistry 语义集合，但其 PTE/resident/source closure进入boot teardown机械journal。
-`InitialLayoutSeal v4`单独绑定window range、mapping generation、schema、transfer digest与source seal，
+`InitialLayoutSeal v5`单独绑定AddressSpace的唯一LayoutWindow，以及transport window range、mapping generation、schema、transfer digest与source seal，
 而canonical import stream排除该transport projection以及任何依赖完整InitialLayoutSeal的摘要，避免
 `stream -> projection -> InitialLayoutSeal -> stream`递归。窗口关闭前MM AddressSpace只允许在decision hart
 执行；若调度面无法证明这一点，Ready不得用local fence提交。
@@ -1274,7 +1275,7 @@ canonical stream的域分离BLAKE3-256；MM与kernel使用同一authority-free v
 晚形成的执行事实不被省略，而是换到正确的权威层绑定：`BootImportWindowBinding`的pre-seal seed固定
 generation/bundle/source epoch、exact MM role/AddressSpace、system-selected GVA、exact bytes、schema与
 transfer digest；同一resident authority中的typed transport page identity再绑定seed digest与page index。
-整窗seal receipt固定source seal epoch后，projection进入`InitialLayoutSeal v4`。MM StartCommit的不可失败
+整窗seal receipt固定source seal epoch后，projection进入`InitialLayoutSeal v5`。MM StartCommit的不可失败
 auxiliary gate随后用authority-owned `BootMemoryHandoffArmedFact`追加绑定完整StartFact、handoff object、
 InitialHandleTable snapshot与registry digest。`ImportWindowDescribe`和Ready commit每次重查这两层全等；
 任何一层都不能由MM payload补报。读取发生在Ready以前，因此stream也不携带或预言

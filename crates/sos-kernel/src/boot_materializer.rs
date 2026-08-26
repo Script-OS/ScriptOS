@@ -677,6 +677,9 @@ pub(crate) struct BootMemoryImportRoot {
     pub(crate) root_index: u32,
     pub(crate) role: RootRoleId,
     pub(crate) address_space: AddressSpaceId,
+    pub(crate) layout_generation: u32,
+    pub(crate) layout_window_start: u64,
+    pub(crate) layout_window_end: u64,
     pub(crate) placement_digest: [u8; 32],
     pub(crate) security_scope: SecurityScopeId,
     pub(crate) first_object_slot: u32,
@@ -965,6 +968,7 @@ pub(crate) struct BootRootMaterializer<
     rollback_digest_state: [u8; 32],
     root_layout_digests: [Option<[u8; 32]>; MAX_BOOT_ROOTS],
     root_layout_generations: [Option<u32>; MAX_BOOT_ROOTS],
+    root_layout_windows: [Option<(u64, u64)>; MAX_BOOT_ROOTS],
     root_initial_sp_offsets: [Option<u64>; MAX_BOOT_ROOTS],
     root_entropy_quality: [Option<u32>; MAX_BOOT_ROOTS],
     root_import_windows: [Option<(u64, u64)>; MAX_BOOT_ROOTS],
@@ -1094,6 +1098,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
             core::ptr::addr_of_mut!((*this).rollback_digest_state).write(rollback_digest_state);
             core::ptr::addr_of_mut!((*this).root_layout_digests).write([None; MAX_BOOT_ROOTS]);
             core::ptr::addr_of_mut!((*this).root_layout_generations).write([None; MAX_BOOT_ROOTS]);
+            core::ptr::addr_of_mut!((*this).root_layout_windows).write([None; MAX_BOOT_ROOTS]);
             core::ptr::addr_of_mut!((*this).root_initial_sp_offsets).write([None; MAX_BOOT_ROOTS]);
             core::ptr::addr_of_mut!((*this).root_entropy_quality).write([None; MAX_BOOT_ROOTS]);
             core::ptr::addr_of_mut!((*this).root_import_windows).write([None; MAX_BOOT_ROOTS]);
@@ -1444,6 +1449,8 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         debug_assert_eq!(self.reserved_page_count, final_page_count);
         self.root_layout_digests[root_index] = Some(layout.placement_digest());
         self.root_layout_generations[root_index] = Some(layout.layout_generation());
+        self.root_layout_windows[root_index] =
+            Some((layout.layout_window_start(), layout.layout_window_end()));
         self.root_initial_sp_offsets[root_index] = Some(layout.initial_sp_offset());
         self.root_entropy_quality[root_index] = Some(layout.entropy_quality());
         self.root_import_windows[root_index] = expected_import_window;
@@ -2382,6 +2389,12 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                 } else {
                     None
                 },
+                layout_window_start: self.root_layout_windows[root_index]
+                    .ok_or(BootMaterializerError::InvalidLayout)?
+                    .0,
+                layout_window_end: self.root_layout_windows[root_index]
+                    .ok_or(BootMaterializerError::InvalidLayout)?
+                    .1,
                 layout_generation: self.root_layout_generations[root_index]
                     .ok_or(BootMaterializerError::InvalidLayout)?,
                 entropy_quality: self.root_entropy_quality[root_index]
@@ -4441,6 +4454,8 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
             let placement_digest = self.root_layout_digests[root_index]
                 .filter(|digest| !digest_is_zero(digest))
                 .ok_or(BootMaterializerError::WrongPhase)?;
+            let (layout_window_start, layout_window_end) =
+                self.root_layout_windows[root_index].ok_or(BootMaterializerError::WrongPhase)?;
             if object_set.generation != self.generation
                 || object_set.root_index != root_index as u32
                 || object_set.role != root.role
@@ -4451,6 +4466,10 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                 root_index: root_index as u32,
                 role: root.role,
                 address_space,
+                layout_generation: self.root_layout_generations[root_index]
+                    .ok_or(BootMaterializerError::WrongPhase)?,
+                layout_window_start,
+                layout_window_end,
                 placement_digest,
                 security_scope: object_set.security_scope,
                 first_object_slot: object_set.first_object_slot,
@@ -4697,6 +4716,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
 
         self.root_layout_digests.fill(None);
         self.root_layout_generations.fill(None);
+        self.root_layout_windows.fill(None);
         self.root_initial_sp_offsets.fill(None);
         self.root_entropy_quality.fill(None);
         self.root_import_windows.fill(None);
@@ -6917,10 +6937,13 @@ fn encode_boot_memory_import_root(
     output[0] = pack_u32(root.root_index, 0);
     output[1] = root.role.raw();
     output[2] = pack_identity(root.address_space.slot, root.address_space.generation);
-    put_digest_words(output, 3, root.placement_digest)?;
-    output[7] = root.security_scope.raw();
-    output[8] = pack_u32(root.first_object_slot, root.object_count);
-    put_digest_words(output, 9, root.object_set_digest)?;
+    output[3] = u64::from(root.layout_generation);
+    output[4] = root.layout_window_start;
+    output[5] = root.layout_window_end;
+    put_digest_words(output, 6, root.placement_digest)?;
+    output[10] = root.security_scope.raw();
+    output[11] = pack_u32(root.first_object_slot, root.object_count);
+    put_digest_words(output, 12, root.object_set_digest)?;
     Ok(())
 }
 
