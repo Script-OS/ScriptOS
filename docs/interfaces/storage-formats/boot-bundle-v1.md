@@ -424,7 +424,7 @@ record：
 
 | value | kind | cross-object rule |
 |---:|---|---|
-| 1 | ProcessSelf | 当前 Process observation；无 source root/resource key，profile 必须批准 exact rights |
+| 1 | ProcessSelf | 当前 Process observation；无 source root/resource key；interface 必须是 Native ABI `ProcessSelf v1` exact id/revision，rights 必须等于 known-rights bit0，budget nonzero、delegation/units为0 |
 | 2 | RootStartPermit | 只允许 PM plan；source_root 指向一个 non-PM root，且每个 non-PM 恰有一条 |
 | 3 | EndpointProvider | source_root 必须是当前 root；resource key 全 bundle 唯一 provider |
 | 4 | EndpointClient | 指向 exact provider root/key；interface/revision/queue units 必须一致 |

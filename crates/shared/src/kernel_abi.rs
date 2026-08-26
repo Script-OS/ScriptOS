@@ -342,8 +342,12 @@ pub const ENDPOINT_RIGHT_WAIT_RECEIVE: u64 = 1 << 3;
 
 /// ProcessSelf v1 local control-snapshot interface. The local address is consumed immediately in
 /// the caller's current AddressSpace and never becomes an object identity or transferable fact.
+pub const PROCESS_SELF_INTERFACE_ID: [u64; 2] = [0x534f_5350_524f_4353, 0x0000_0000_0000_0001];
+pub const PROCESS_SELF_INTERFACE_REVISION: u32 = 1;
+pub const PROCESS_SELF_OPERATION_SET_ID: u64 = 0x534f_5350_5243_0001;
 pub const PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER: OperationId = OperationId(1);
 pub const PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER: u64 = 1;
+pub const PROCESS_KNOWN_RIGHTS: u64 = PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER;
 pub const PROCESS_CONTROL_BUFFER_MAX_BYTES: u64 = MAX_INVOCATION_DESCRIPTOR_BYTES as u64;
 
 /// DeviceHandle v1 provider operations. Operation zero stays invalid; the high meta range remains

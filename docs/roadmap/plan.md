@@ -2492,9 +2492,13 @@ C1/C2 mechanism，也不要求把整个 C7 cutover 拆成兼容双轨。
   域分离。approved Entropy provider integration只影响后续新reservation，不再阻塞基本接口可达性。
   `mm-v2` artifact现已接入唯一串行wait/receive/reply loop：Ready前验证Clock、ProcessSelf Snapshot/Close与
   provider Endpoint wait，Ready后Reserve先Observe再Project，Release先Observe且只对Released执行ack；
-  noncanonical boundary与Buffer Close失败均fail-stop。下一切片必须由BootGeneration producer生成并签名exact
-  五槽InitialHandlePlan、slot 4 Receive/WaitReceive publication policy及每个授权driver的direct Start grant；
-  在这些事实进入真实generation前，adapter虽存在但接口仍不可达。
+  noncanonical boundary与Buffer Close失败均fail-stop。C3 producer现已生成canonical五槽
+  InitialHandlePlan、BootObject digest以及同digest/record index绑定的五条QEMU machine handle policy；
+  ProcessSelf exact v1、Clock facet、slot 4 Receive/WaitReceive publication、4-entry queue和Reserve/Release
+  complete direct-Start rule set均有host闭环，且不把部署grant塞进PackageRevision。下一切片必须在block与
+  virtio-rng两个真实driver artifact中加入指向该provider的direct client intent，并把PM/MM/driver三root
+  子图并入最终十root profile；在完整profile进入machine-policy digest、signed bundle与raw image以前，
+  adapter虽存在但接口仍不可达。
 - **Progress（2026-08-27，SYSTEM MM最终private registry Candidate）**：shared verifier现把通过canonical
   stream校验的header/root/object/page投影为不含borrow/capability的owned records，并新增root/object/page
   跨记录identity、range、source/content policy、resident uniqueness与namespace high-water闭环。SYSTEM MM

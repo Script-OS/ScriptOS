@@ -5,6 +5,7 @@
 
 pub mod boot_bundle;
 pub mod boot_root;
+pub mod c3_system_boot;
 mod elf_page_template;
 pub mod kernel_bootstrap;
 pub mod kernel_elf;

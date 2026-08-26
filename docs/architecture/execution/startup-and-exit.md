@@ -1293,6 +1293,14 @@ StartAfter/policy错误开放，必须以`RuntimeContract`阶段保持not Ready�
 interface/operation set/provider rights与receive window的exact package ready-contract digest。production router 只能从当前 sealed `StartFact` 识别 SYSTEM MM，
 解析其 initial table 中唯一 handoff，再进入专用 composite；ordinary Ready helper 继续硬拒绝 MM。
 
+五槽生产输入不由MM二次描述。QEMU C3 machine source现在保存exact `SOSIHPL3` intents：ProcessSelf固定
+Native ABI v1 interface与40-byte control-snapshot ceiling，MemoryControl ceiling覆盖DeviceLayout允许的
+最大页数，Clock与provider各为一单位，Endpoint symbolic resource key和queue容量固定为4；host producer
+用canonical writer生成plan bytes与BootObject digest后，在同一次返回中生成按该digest和record index绑定的
+五条machine handle policy。Clock record唯一挂MachineFacet，slot 4唯一挂DeviceLayout Endpoint policy，
+其余三条publication为None。这个产物仍是无权威构建输入；只有完整十root profile进入同一machine-policy
+digest、bundle签名并由boot verifier接收后，materializer才能据此铸造句柄。
+
 MM v2 在自己的 BootWired 零页中原地构造有界 private registry：先检查 actual
 root/object/page count，再把 shared verifier 的 owned canonical records填入三个initialized prefix并封存。
 它不保留window slice，不复制serialized maximum，也不在bootstrap stack上形成最大临时registry。

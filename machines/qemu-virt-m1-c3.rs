@@ -8,15 +8,197 @@
 use shared::boot_kernel::{
     KernelBootstrapPlacementProfile, KernelBootstrapPlacementWindow, KernelDeviceApertureProfile,
 };
+use shared::boot_policy::{
+    MachineEndpointPolicyProfile, MachineFacetPolicyProfile, MachineHandlePublicationProfile,
+    MachineInitialHandlePolicy,
+};
+use shared::boot_root::{BootHandleSourceKind, InitialHandleIntent, NO_ROOT_INDEX};
 use shared::boot_slot::TrustedBootKey;
+use shared::invocation_policy::{
+    InvocationBudgetProfile, InvocationCallKind, InvocationPolicyDecisionProfile,
+    InvocationPolicyRuleProfile,
+};
+use shared::kernel_abi::{
+    InvokeMode, BOOT_MONOTONIC_CLOCK_INTERFACE_ID, BOOT_MONOTONIC_CLOCK_INTERFACE_REVISION,
+    BOOT_MONOTONIC_CLOCK_OPERATION_SET_ID, CLOCK_RIGHT_READ_NOW,
+    MEMORY_CONTROL_DEVICE_LAYOUT_DESCRIPTOR_MAX_WORDS, MEMORY_CONTROL_INTERFACE_ID,
+    MEMORY_CONTROL_INTERFACE_REVISION, MEMORY_CONTROL_KNOWN_RIGHTS, MEMORY_CONTROL_PAGE_BYTES,
+    PROCESS_KNOWN_RIGHTS, PROCESS_SELF_INTERFACE_ID, PROCESS_SELF_INTERFACE_REVISION,
+};
 use shared::machine_generation::{MachineBootRange, MachineGenerationManifest};
+use shared::memory_service::{
+    MM_DEVICE_LAYOUT_INTERFACE_ID, MM_DEVICE_LAYOUT_INTERFACE_REVISION, MM_DEVICE_LAYOUT_MAX_BYTES,
+    MM_DEVICE_LAYOUT_OPERATION_RELEASE, MM_DEVICE_LAYOUT_OPERATION_RESERVE,
+    MM_DEVICE_LAYOUT_OPERATION_SET_ID,
+};
 use shared::platform_resource::{
     PlatformInterruptDigestInput, PlatformResourceDigestInput, PlatformResourceDigestKind,
+};
+use shared::system_boot::{
+    C3_MM_ROOT_INDEX, MM_BOOT_CLOCK_SLOT, MM_BOOT_MEMORY_HANDOFF_SLOT,
+    MM_DEVICE_LAYOUT_ENDPOINT_SLOT, MM_MEMORY_CONTROL_SLOT, MM_PROCESS_SELF_SLOT,
 };
 
 pub const MACHINE_POLICY_EPOCH: u64 = 1;
 pub const LOGICAL_BLOCK_BYTES: u32 = 512;
 pub const CANDIDATE_ATTEMPT_CEILING: u32 = 3;
+
+/// Exact deployment contract for the `mm-v2` initial table. These values are signed plan and
+/// machine-policy inputs; they are not global Native ABI slots or runtime-minted authority.
+pub const MM_GRANT_POLICY_REVISION: u32 = 1;
+pub const MM_DEVICE_LAYOUT_RESOURCE_KEY: u64 = 0x534f_534d_444c_5201;
+pub const MM_DEVICE_LAYOUT_ENDPOINT_QUEUE_UNITS: u32 = 4;
+pub const MM_PROCESS_SELF_OPERATION_BUDGET: u64 =
+    (MEMORY_CONTROL_DEVICE_LAYOUT_DESCRIPTOR_MAX_WORDS * core::mem::size_of::<u64>()) as u64;
+pub const MM_MEMORY_CONTROL_OPERATION_BUDGET: u64 =
+    MM_DEVICE_LAYOUT_MAX_BYTES / MEMORY_CONTROL_PAGE_BYTES;
+pub const MM_BOOT_CLOCK_OPERATION_BUDGET: u64 = 1;
+pub const MM_DEVICE_LAYOUT_PROVIDER_OPERATION_BUDGET: u64 = 1;
+
+pub const MM_DEVICE_LAYOUT_INVOCATION_POLICY_ID: u64 = 0x534f_534d_444c_5001;
+pub const MM_DEVICE_LAYOUT_TRAMPOLINE_ID: u64 = 0x534f_534d_444c_5401;
+pub const MM_BOOT_CLOCK_FACET_POLICY_ID: u64 = 0x534f_5343_4c4b_4601;
+
+/// QEMU `virt` exposes a 10 MHz BootMonotonic source. Root grants use a finite generation-lifetime
+/// ceiling rather than an operational timeout: generation revocation/D90 owns their normal end.
+/// The half-range keeps `boot_now + window` representable for any realistic boot epoch without
+/// inventing an unimplemented periodic root-grant renewal protocol.
+pub const BOOT_MONOTONIC_TICKS_PER_SECOND: u64 = 10_000_000;
+pub const SYSTEM_ROOT_HANDLE_DEADLINE_WINDOW_TICKS: u64 = u64::MAX / 2;
+pub const MM_DEVICE_LAYOUT_MAX_CALL_TICKS: u64 = BOOT_MONOTONIC_TICKS_PER_SECOND / 10;
+pub const MM_DEVICE_LAYOUT_CPU_RESERVATION_TICKS: u64 = MM_DEVICE_LAYOUT_MAX_CALL_TICKS / 4;
+
+pub const MM_INITIAL_HANDLE_INTENTS: [InitialHandleIntent; 5] = [
+    InitialHandleIntent {
+        target_slot: MM_PROCESS_SELF_SLOT,
+        source_kind: BootHandleSourceKind::ProcessSelf,
+        resource_key: 0,
+        source_root_index: NO_ROOT_INDEX,
+        interface_revision: PROCESS_SELF_INTERFACE_REVISION,
+        rights: PROCESS_KNOWN_RIGHTS,
+        operation_budget: MM_PROCESS_SELF_OPERATION_BUDGET,
+        delegation_depth: 0,
+        resource_units: 0,
+        interface_id: PROCESS_SELF_INTERFACE_ID,
+    },
+    InitialHandleIntent {
+        target_slot: MM_BOOT_MEMORY_HANDOFF_SLOT,
+        source_kind: BootHandleSourceKind::BootMemoryHandoff,
+        resource_key: 0,
+        source_root_index: NO_ROOT_INDEX,
+        interface_revision: 0,
+        rights: 0,
+        operation_budget: 0,
+        delegation_depth: 0,
+        resource_units: 0,
+        interface_id: [0, 0],
+    },
+    InitialHandleIntent {
+        target_slot: MM_MEMORY_CONTROL_SLOT,
+        source_kind: BootHandleSourceKind::MemoryControl,
+        resource_key: 0,
+        source_root_index: NO_ROOT_INDEX,
+        interface_revision: MEMORY_CONTROL_INTERFACE_REVISION,
+        rights: MEMORY_CONTROL_KNOWN_RIGHTS,
+        operation_budget: MM_MEMORY_CONTROL_OPERATION_BUDGET,
+        delegation_depth: 0,
+        resource_units: 0,
+        interface_id: MEMORY_CONTROL_INTERFACE_ID,
+    },
+    InitialHandleIntent {
+        target_slot: MM_BOOT_CLOCK_SLOT,
+        source_kind: BootHandleSourceKind::BootMonotonicClock,
+        resource_key: 0,
+        source_root_index: NO_ROOT_INDEX,
+        interface_revision: BOOT_MONOTONIC_CLOCK_INTERFACE_REVISION,
+        rights: CLOCK_RIGHT_READ_NOW,
+        operation_budget: MM_BOOT_CLOCK_OPERATION_BUDGET,
+        delegation_depth: 0,
+        resource_units: 0,
+        interface_id: BOOT_MONOTONIC_CLOCK_INTERFACE_ID,
+    },
+    InitialHandleIntent {
+        target_slot: MM_DEVICE_LAYOUT_ENDPOINT_SLOT,
+        source_kind: BootHandleSourceKind::EndpointProvider,
+        resource_key: MM_DEVICE_LAYOUT_RESOURCE_KEY,
+        source_root_index: C3_MM_ROOT_INDEX,
+        interface_revision: MM_DEVICE_LAYOUT_INTERFACE_REVISION,
+        rights: shared::system_boot::MM_DEVICE_LAYOUT_PROVIDER_RIGHTS,
+        operation_budget: MM_DEVICE_LAYOUT_PROVIDER_OPERATION_BUDGET,
+        delegation_depth: 0,
+        resource_units: MM_DEVICE_LAYOUT_ENDPOINT_QUEUE_UNITS,
+        interface_id: MM_DEVICE_LAYOUT_INTERFACE_ID,
+    },
+];
+
+const MM_DEVICE_LAYOUT_BUDGET: InvocationBudgetProfile =
+    InvocationBudgetProfile::new(MM_DEVICE_LAYOUT_CPU_RESERVATION_TICKS, 0, 0, 0);
+
+const fn mm_device_layout_rule(
+    operation: shared::kernel_abi::OperationId,
+) -> InvocationPolicyRuleProfile {
+    InvocationPolicyRuleProfile {
+        operation,
+        mode: InvokeMode::Start,
+        call_kind: InvocationCallKind::Own,
+        minimum_inline_words: 2,
+        maximum_inline_words: 2,
+        minimum_descriptor_words: 0,
+        maximum_descriptor_words: 0,
+        attachment_count: 0,
+        attachments: InvocationPolicyRuleProfile::empty_attachments(),
+        decision: InvocationPolicyDecisionProfile {
+            operation_units: 1,
+            maximum_call_ticks: MM_DEVICE_LAYOUT_MAX_CALL_TICKS,
+            reservation: MM_DEVICE_LAYOUT_BUDGET,
+            per_origin_outstanding_limit: 1,
+            per_origin_budget_limit: MM_DEVICE_LAYOUT_BUDGET,
+            maximum_delegation_depth: 0,
+        },
+    }
+}
+
+pub static MM_DEVICE_LAYOUT_INVOCATION_RULES: [InvocationPolicyRuleProfile; 2] = [
+    mm_device_layout_rule(MM_DEVICE_LAYOUT_OPERATION_RESERVE),
+    mm_device_layout_rule(MM_DEVICE_LAYOUT_OPERATION_RELEASE),
+];
+
+pub static MM_DEVICE_LAYOUT_ENDPOINT_POLICY: MachineEndpointPolicyProfile =
+    MachineEndpointPolicyProfile {
+        operation_set_id: MM_DEVICE_LAYOUT_OPERATION_SET_ID,
+        invocation_policy_id: MM_DEVICE_LAYOUT_INVOCATION_POLICY_ID,
+        trampoline_id: MM_DEVICE_LAYOUT_TRAMPOLINE_ID,
+        rules: &MM_DEVICE_LAYOUT_INVOCATION_RULES,
+    };
+
+/// Complete machine-owned half of the five exact `mm-v2` initial grants. The caller must pass the
+/// BootObject digest of the canonical plan bytes; a zero digest is rejected before profile use.
+pub fn mm_initial_handle_policies(
+    initial_handle_plan_digest: [u8; 32],
+) -> Option<[MachineInitialHandlePolicy; 5]> {
+    if initial_handle_plan_digest == [0; 32] {
+        return None;
+    }
+    let mut handles = [MachineInitialHandlePolicy {
+        initial_handle_plan_digest,
+        handle_index: 0,
+        deadline_window_ticks: SYSTEM_ROOT_HANDLE_DEADLINE_WINDOW_TICKS,
+        publication: MachineHandlePublicationProfile::None,
+    }; 5];
+    let mut index = 0;
+    while index < handles.len() {
+        handles[index].handle_index = index as u32;
+        index += 1;
+    }
+    handles[MM_BOOT_CLOCK_SLOT as usize].publication =
+        MachineHandlePublicationProfile::MachineFacet(MachineFacetPolicyProfile {
+            operation_set_id: BOOT_MONOTONIC_CLOCK_OPERATION_SET_ID,
+            facet_policy_id: MM_BOOT_CLOCK_FACET_POLICY_ID,
+        });
+    handles[MM_DEVICE_LAYOUT_ENDPOINT_SLOT as usize].publication =
+        MachineHandlePublicationProfile::Endpoint(&MM_DEVICE_LAYOUT_ENDPOINT_POLICY);
+    Some(handles)
+}
 
 pub const CONTROL_PAGES: [MachineBootRange; 2] = [
     MachineBootRange::new(8, 8).unwrap(),

@@ -1740,7 +1740,8 @@ mod tests {
         ExecutionClass, InvokeMode, KernelStatus, MmInitializationFailureStage, OperationId,
         TrapAbiClass, BOOT_MONOTONIC_CLOCK_INTERFACE_ID, BOOT_MONOTONIC_CLOCK_OPERATION_SET_ID,
         MEMORY_CONTROL_INTERFACE_ID, MEMORY_CONTROL_INTERFACE_REVISION,
-        MEMORY_CONTROL_KNOWN_RIGHTS, START_PERMIT_READY_COMMIT_ELIGIBLE,
+        MEMORY_CONTROL_KNOWN_RIGHTS, PROCESS_KNOWN_RIGHTS, PROCESS_SELF_INTERFACE_ID,
+        PROCESS_SELF_INTERFACE_REVISION, START_PERMIT_READY_COMMIT_ELIGIBLE,
         START_PERMIT_READY_TERMINAL,
     };
     use shared::startup_abi::{
@@ -1973,6 +1974,12 @@ mod tests {
                     record + 56,
                     BOOT_MONOTONIC_CLOCK_INTERFACE_ID[1],
                 );
+            }
+            if intent.kind == BootHandleSourceKind::ProcessSelf {
+                put_u32(&mut bytes, record + 20, PROCESS_SELF_INTERFACE_REVISION);
+                put_u64(&mut bytes, record + 24, PROCESS_KNOWN_RIGHTS);
+                put_u64(&mut bytes, record + 48, PROCESS_SELF_INTERFACE_ID[0]);
+                put_u64(&mut bytes, record + 56, PROCESS_SELF_INTERFACE_ID[1]);
             }
             if intent.kind == BootHandleSourceKind::Device {
                 put_u32(

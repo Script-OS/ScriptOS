@@ -246,3 +246,27 @@ ObjectRef并封存到table snapshot，reservation只绑定authenticated profile�
 后私有gateway才按profile digest返回唯一`PhysicalDeviceResolution`。StartCommit把同一object slot原地
 激活为Live，所以D125/root receipt所绑定的table identity不会因晚绑定物理资源而变化。新增HandleType、
 占位DeviceHandle或closure后改写sealed table都禁止。
+
+## MM 五槽 producer 与机器策略分层（2026-08-27）
+
+QEMU C3 machine source现在保存`mm-v2`的两类不同事实，但不把它们混成一个disk manifest：
+
+- `MM_INITIAL_HANDLE_INTENTS`是将进入signed `InitialHandlePlan`的需求，固定dense slot 0..4、
+  `grant_policy_revision=1`、exact interface/right/budget、DeviceLayout symbolic resource key与4-entry provider
+  queue。它不含ObjectRef、deadline absolute instant、EndpointEpoch或runtime authority；
+- `mm_initial_handle_policies(plan_digest)`是machine-owned审批，只接受nonzero exact BootObject digest，按
+  record index给出有限generation-lifetime grant window，并只给Clock挂BootMonotonic facet、给slot 4挂
+  DeviceLayout Endpoint profile。其余publication为None。
+
+DeviceLayout policy set只有canonical order的Reserve(1)、Release(2)两条规则。两者都是Own/direct Start，
+inline恰为2，descriptor和attachment为0，最大delegation depth为0；每个origin最多一个outstanding，
+maximum call为QEMU 10MHz BootMonotonic上的100ms，CPU reservation为25ms。这里的数值是当前machine
+generation资源策略，不是Native ABI承诺；改变任一值都必须重新计算完整BootServiceSet policy digest并
+生成新machine generation，不能由driver payload、MM配置或磁盘bundle单独放宽。
+
+`packaging::c3_system_boot::build_mm_initial_handle_artifact`是当前最小真实producer：它用generic canonical
+writer生成plan bytes，按`BootObjectKind::InitialHandlePlan`计算域分离digest，再立即生成上述五条machine
+policy，避免bytes、digest与审批由三个调用点分别拼装。它不创建占位root、不签名bundle，也不提前把这段
+局部闭环写进`MachineGenerationManifest`。剩余原子门仍是：两个真实driver client plans与artifacts、其余
+root artifacts、完整十root profile、machine-policy digest、formal kernel、signed bundle和raw image一起
+生成并对账；缺一项时production boot仍不可宣称DeviceLayout可达。

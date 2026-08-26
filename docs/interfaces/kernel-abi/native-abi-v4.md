@@ -271,6 +271,18 @@ descriptor 体系的引导闭环：调用方在尚无任何 BufferHandle 时，�
 AddressSpace 中的一小段普通内存固化成第一个不可变控制 Buffer；否则 Device、IPC、WaitMany
 和 Restrict/Duplicate 都会循环依赖一个无法合法创建的 descriptor handle。
 
+```text
+InterfaceId       [0x534f_5350_524f_4353, 0x0000_0000_0000_0001]
+InterfaceRevision 1
+OperationSetId    0x534f_5350_5243_0001
+rights            SnapshotControlBuffer=bit0；known-rights=0x1
+```
+
+`InitialHandlePlan` 中的 `ProcessSelf` 必须逐项等于这组 v1 词汇，不能只要求 interface、revision、
+rights“非零”。该 intent 仍只能解析为目标 root 自身的 exact Process observation；相同 HandleType、
+相同 right bit但不同 InterfaceId 的声明必须在 canonical plan decoder 阶段拒绝，不能留到 trap route
+再猜测接口含义。
+
 | target | operation | mode | deadline | inline | attachment/descriptor | success |
 |---|---:|---|---|---|---|---|
 | Process | 1 (`SnapshotControlBuffer`) | Blocking | 有限 BootMonotonic | `local_va`,`bytes` | 0 / INVALID | `a1=BufferHandle`,`a2=bytes`,`a3=0` |

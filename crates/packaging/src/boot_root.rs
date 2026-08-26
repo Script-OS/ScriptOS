@@ -334,12 +334,12 @@ mod tests {
             source_kind: BootHandleSourceKind::ProcessSelf,
             resource_key: 0,
             source_root_index: NO_ROOT_INDEX,
-            interface_revision: 1,
-            rights: 1,
+            interface_revision: shared::kernel_abi::PROCESS_SELF_INTERFACE_REVISION,
+            rights: shared::kernel_abi::PROCESS_KNOWN_RIGHTS,
             operation_budget: 1,
             delegation_depth: 0,
             resource_units: 0,
-            interface_id: [1, 2],
+            interface_id: shared::kernel_abi::PROCESS_SELF_INTERFACE_ID,
         };
         let encoded = encode_initial_handle_plan(1, &[process_self]).unwrap();
         let handles = InitialHandlePlanView::parse(&encoded).unwrap();

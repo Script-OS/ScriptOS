@@ -650,11 +650,18 @@ Release先以caller/request/reservation全等读取本地record或最近tombston
 重试。每次MemoryControl操作都从MM自己的resident words重新Snapshot一个immutable Buffer，并在解释操作
 结果前typed Close；临时Buffer identity从不进入事务键。
 
-当前artifact、shared wire与上述adapter已经使用同一`mm-v2`词汇，但这不等于driver生产可达。正式
-BootGeneration producer仍必须生成并签名exact五槽InitialHandlePlan、slot 4 Endpoint publication与每个
-授权driver的direct invocation policy；这些事实和下一次MemoryControl activation前的projection namespace
-终态reset/handoff未闭合时，production router继续fail closed。host test或artifact内存在receive loop不能
-替代这条装配证据。
+当前artifact、shared wire与上述adapter已经使用同一`mm-v2`词汇。C3 producer现能从QEMU machine source
+生成exact五槽InitialHandlePlan、BootObject digest及与digest/record index逐项绑定的machine handle policy；
+slot 3唯一挂Clock facet，slot 4唯一挂Receive/WaitReceive Endpoint publication。DeviceLayout complete rule
+set固定为Reserve/Release、direct Start、inline恰为2、零descriptor/attachment/delegation、per-origin最多一个
+outstanding call，provider queue为4；caller不能从bundle改写这些机器策略。`ProcessSelf` decoder也已从
+“任意非零interface”收紧为唯一Native ABI v1 id/revision/known-rights。
+
+这仍不等于driver生产可达：完整十root `BootServiceSetPolicyProfile`尚缺其余真实root artifact与driver
+client intents，因而上述MM片段尚未进入唯一machine-policy digest、signed bundle和raw image。每个授权driver
+还必须获得指向该provider的direct、non-delegated client grant，并满足StartAfter ancestry；下一次
+MemoryControl activation前的projection namespace终态reset/handoff也仍需闭合。在这些事实进入真实generation
+以前production router继续fail closed，host test或artifact内存在receive loop不能替代装配证据。
 
 C3存在不可回避的启动依赖：block与virtio-rng driver本身可能先要取得device virtual layout，Entropy
 Service才能通过后者达到`CryptoReady`。因此approved entropy不是DeviceLayout Endpoint的启动前置门。
