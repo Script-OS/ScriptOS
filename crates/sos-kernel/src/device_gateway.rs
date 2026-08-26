@@ -17,6 +17,7 @@ use crate::device::{
 use crate::fault::{ResidentDmaBackingFact, ResidentPageAuthority, MAX_RESIDENT_DMA_PIN_PAGES};
 use crate::lifecycle::{ProcessHandleTableAccess, ProcessPublicationAccess, StartCommitAuthority};
 use crate::objects::ObjectAuthority;
+use core::sync::atomic::{fence, Ordering};
 use security::{Deadline, Rights};
 #[cfg(test)]
 use shared::device_gateway::PhysicalDeviceStoppedGrant;
@@ -25,10 +26,12 @@ use shared::device_gateway::DEVICE_GATEWAY_EXTENSION;
 use shared::device_gateway::{
     DeviceApertureId, DeviceClass, DeviceGatewayFunction, DeviceGatewayOperationId,
     DeviceGatewayStatus, DeviceLeaseId, DeviceMmioApertureGrant, DeviceMmioUnmapReceipt,
-    DeviceWindowGrant, DmaBackingPinGrant, DmaBackingPinId, DmaBackingUnpinGrant, DmaDeviceAddress,
+    DeviceWindowGrant, DmaBackingControlBlock, DmaBackingControlPhase, DmaBackingControlRecord,
+    DmaBackingPinGrant, DmaBackingPinId, DmaBackingUnpinGrant, DmaDeviceAddress,
     DmaDeviceBindingGrant, DmaDeviceBindingId, DmaDeviceUnmapReceipt, DmaDirection, DmaIsolation,
     PhysicalDeviceId, PhysicalDeviceLeaseGrant, PhysicalDeviceReleasedGrant,
     PhysicalDeviceResolution, WorkspaceResourceIdentity, DEVICE_WINDOW_LIMIT,
+    DMA_CONTROL_PAGE_BYTES, DMA_CONTROL_RECORD_LIMIT,
 };
 use shared::kernel_abi::{
     AbsoluteDeadline, CapInvokeRequest, DeviceMmioMapDescriptor, HandleType, InvokeMode,
@@ -38,6 +41,14 @@ use shared::kernel_abi::{
 
 pub trait DeviceGatewayTransport {
     fn call(&mut self, function: DeviceGatewayFunction, args: [u64; 6]) -> [u64; 8];
+}
+
+/// Kernel side of the one generation-bound DMA control page. Implementations may expose only the
+/// pre-bound page owned by the BootGeneration; no method accepts an address or creates a mapping.
+pub(crate) trait DmaControlPageAccess {
+    fn write_page(&mut self, page: &[u8; DMA_CONTROL_PAGE_BYTES]) -> Result<(), KernelStatus>;
+    fn read_page(&mut self, page: &mut [u8; DMA_CONTROL_PAGE_BYTES]) -> Result<(), KernelStatus>;
+    fn scrub_page(&mut self) -> Result<(), KernelStatus>;
 }
 
 pub struct DeviceGatewaySession<T> {
@@ -56,19 +67,78 @@ pub struct DeviceGatewaySession<T> {
 /// session into one runtime owner while publishing the real Device/Buffer handles in the same
 /// cutover. Until then Device provider operations remain `UnsupportedOperation` at the trap.
 #[must_use = "the generation-local gateway owner must remain live with its BootGeneration"]
-pub(crate) struct DeviceGenerationOwner<T> {
+pub(crate) struct DeviceGenerationOwner<T, P> {
     operations: DeviceGatewayOperationAuthority,
     gateway: DeviceGatewaySession<T>,
+    dma_control: P,
+    dma_journal: DmaTransportJournal,
 }
 
-impl<T: DeviceGatewayTransport> DeviceGenerationOwner<T> {
+#[derive(Clone, Copy)]
+enum DmaTransportJournal {
+    Idle,
+    Backing {
+        request: DmaBackingControlBlock,
+        backing: Option<DmaBackingPinId>,
+    },
+    BackingClosure {
+        request: TransportDmaBackingClosure,
+        grant: Option<DmaBackingUnpinGrant>,
+    },
+    Binding {
+        request: TransportDmaBindingRequest,
+        binding: Option<DmaDeviceBindingId>,
+    },
+    BindingClosure {
+        binding: DmaDeviceBindingId,
+        operation: DeviceGatewayOperationId,
+        receipt: Option<DmaDeviceUnmapReceipt>,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct TransportDmaBackingClosure {
+    backing: DmaBackingPinId,
+    workspace: WorkspaceResourceIdentity,
+    page_set_digest: [u8; 32],
+    pin_operation: DeviceGatewayOperationId,
+    unpin_operation: DeviceGatewayOperationId,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct TransportDmaBindingRequest {
+    lease: DeviceLeaseId,
+    workspace: WorkspaceResourceIdentity,
+    backing: DmaBackingPinId,
+    backing_offset: u64,
+    length: u64,
+    direction: DmaDirection,
+    operation: DeviceGatewayOperationId,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct TransportPreparedDmaBacking {
+    backing: DmaBackingPinId,
+    operation: DeviceGatewayOperationId,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct TransportPreparedDmaBinding {
+    binding: DmaDeviceBindingId,
+    request: TransportDmaBindingRequest,
+}
+
+impl<T: DeviceGatewayTransport, P> DeviceGenerationOwner<T, P> {
     pub(crate) const fn new(
         operations: DeviceGatewayOperationAuthority,
         gateway: DeviceGatewaySession<T>,
+        dma_control: P,
     ) -> Self {
         Self {
             operations,
             gateway,
+            dma_control,
+            dma_journal: DmaTransportJournal::Idle,
         }
     }
 
@@ -108,6 +178,13 @@ impl<T: DeviceGatewayTransport> DeviceGenerationOwner<T> {
         request: CapInvokeRequest,
         now: Deadline,
     ) -> TrapResultWords {
+        if !matches!(self.dma_journal, DmaTransportJournal::Idle)
+            || self.gateway.reconciliation_required()
+        {
+            return TrapResultWords {
+                words: [KernelStatus::ProviderDead as u64, 0, 0, 0],
+            };
+        }
         let result = match request.control.operation() {
             DEVICE_OPERATION_MAP_MMIO => {
                 self.route_map_mmio(lifecycle, caller, table, objects, request, now)
@@ -290,6 +367,616 @@ impl<T: DeviceGatewayTransport> DeviceGenerationOwner<T> {
             DeviceMmioMappingState::Released => {}
         }
         Ok([mapping.raw(), 0, 0])
+    }
+}
+
+impl<T: DeviceGatewayTransport, P: DmaControlPageAccess> DeviceGenerationOwner<T, P> {
+    fn admit_dma_transport(&self) -> Result<(), KernelStatus> {
+        self.gateway.admit_generation()?;
+        if self.gateway.reconciliation_operation.is_some() {
+            return Err(KernelStatus::ProviderDead);
+        }
+        Ok(())
+    }
+
+    fn write_dma_control(&mut self, block: DmaBackingControlBlock) -> Result<(), KernelStatus> {
+        let mut page = [0u8; DMA_CONTROL_PAGE_BYTES];
+        block.encode_page(&mut page);
+        self.dma_control
+            .write_page(&page)
+            .map_err(|_| KernelStatus::ProviderDead)?;
+        fence(Ordering::Release);
+        Ok(())
+    }
+
+    fn read_dma_control(&mut self) -> Result<DmaBackingControlBlock, KernelStatus> {
+        fence(Ordering::Acquire);
+        let mut page = [0u8; DMA_CONTROL_PAGE_BYTES];
+        self.dma_control
+            .read_page(&mut page)
+            .map_err(|_| KernelStatus::ProviderDead)?;
+        DmaBackingControlBlock::decode_page(&page).ok_or(KernelStatus::ProviderDead)
+    }
+
+    fn finish_dma_control(&mut self) -> Result<(), KernelStatus> {
+        self.dma_control
+            .scrub_page()
+            .map_err(|_| KernelStatus::ProviderDead)?;
+        self.dma_journal = DmaTransportJournal::Idle;
+        Ok(())
+    }
+
+    fn call_dma(&mut self, function: DeviceGatewayFunction, args: [u64; 6]) -> [u64; 8] {
+        self.gateway.transport.call(function, args)
+    }
+
+    fn require_dma_success(status: u64) -> Result<(), KernelStatus> {
+        match DeviceGatewayStatus::from_raw(status) {
+            Some(DeviceGatewayStatus::Success) => Ok(()),
+            Some(_) => Err(map_status(status)),
+            None => Err(KernelStatus::ProviderDead),
+        }
+    }
+
+    fn require_empty_dma_success(words: [u64; 8]) -> Result<(), KernelStatus> {
+        Self::require_dma_success(words[0])?;
+        if words[1..] != [0; 7] {
+            return Err(KernelStatus::ProviderDead);
+        }
+        Ok(())
+    }
+
+    fn binding_grant_from_words(
+        request: TransportDmaBindingRequest,
+        words: [u64; 8],
+    ) -> Result<DmaDeviceBindingGrant, KernelStatus> {
+        if words[0] != DeviceGatewayStatus::Success as u64 || words[7] != 0 {
+            return Err(KernelStatus::ProviderDead);
+        }
+        let binding =
+            DmaDeviceBindingId::from_packed(words[1]).ok_or(KernelStatus::ProviderDead)?;
+        let lease = DeviceLeaseId::from_packed(words[2]).ok_or(KernelStatus::ProviderDead)?;
+        let backing = DmaBackingPinId::from_packed(words[4]).ok_or(KernelStatus::ProviderDead)?;
+        let operation =
+            DeviceGatewayOperationId::new(words[5]).ok_or(KernelStatus::ProviderDead)?;
+        if lease != request.lease || backing != request.backing || operation != request.operation {
+            return Err(KernelStatus::ProviderDead);
+        }
+        let address = DmaDeviceAddress::new(words[6]).ok_or(KernelStatus::ProviderDead)?;
+        DmaDeviceBindingGrant::new(
+            binding,
+            lease,
+            words[3],
+            request.workspace,
+            backing,
+            request.backing_offset,
+            request.length,
+            request.direction,
+            operation,
+            address,
+        )
+        .ok_or(KernelStatus::ProviderDead)
+    }
+}
+
+fn dma_control_request(
+    request: &DmaBackingPinGatewayRequest,
+) -> Result<DmaBackingControlBlock, KernelStatus> {
+    if request.page_count() == 0 || request.page_count() > DMA_CONTROL_RECORD_LIMIT {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+    let first = request.page(0).ok_or(KernelStatus::InvalidDescriptor)?;
+    if first.hivebase_workspace != request.workspace() {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+    let first =
+        DmaBackingControlRecord::new(first.page.gpa_for_authority(), first.backing_operation)
+            .ok_or(KernelStatus::InvalidDescriptor)?;
+    let mut records = [first; DMA_CONTROL_RECORD_LIMIT];
+    for (index, slot) in records.iter_mut().enumerate().take(request.page_count()) {
+        let fact = request.page(index).ok_or(KernelStatus::InvalidDescriptor)?;
+        if fact.hivebase_workspace != request.workspace() {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        *slot = DmaBackingControlRecord::new(fact.page.gpa_for_authority(), fact.backing_operation)
+            .ok_or(KernelStatus::InvalidDescriptor)?;
+    }
+    DmaBackingControlBlock::request(
+        request.workspace(),
+        request.operation(),
+        request.page_set_digest(),
+        request.kind(),
+        request.allowed_direction(),
+        &records[..request.page_count()],
+    )
+    .ok_or(KernelStatus::InvalidDescriptor)
+}
+
+impl<T: DeviceGatewayTransport, P: DmaControlPageAccess> DmaBackingPinGateway
+    for DeviceGenerationOwner<T, P>
+{
+    type Prepared = TransportPreparedDmaBacking;
+
+    fn prepare(
+        &mut self,
+        request: &DmaBackingPinGatewayRequest,
+    ) -> Result<PreparedDmaBackingOutcome<Self::Prepared>, KernelStatus> {
+        self.admit_dma_transport()?;
+        let control_request = dma_control_request(request)?;
+        let known_backing = match self.dma_journal {
+            DmaTransportJournal::Idle => None,
+            DmaTransportJournal::Backing {
+                request: existing,
+                backing,
+            } if existing.matches_request(&control_request) => backing,
+            _ => return Err(KernelStatus::ProviderDead),
+        };
+        self.dma_journal = DmaTransportJournal::Backing {
+            request: control_request,
+            backing: known_backing,
+        };
+        self.write_dma_control(control_request)?;
+        let words = self.call_dma(DeviceGatewayFunction::PrepareDmaBacking, [0; 6]);
+        let status = DeviceGatewayStatus::from_raw(words[0]).ok_or(KernelStatus::ProviderDead)?;
+        if words[1..] != [0; 7] {
+            return Err(KernelStatus::ProviderDead);
+        }
+        match status {
+            DeviceGatewayStatus::Success | DeviceGatewayStatus::TerminalAborted => {
+                let response = self.read_dma_control()?;
+                if !response.matches_request(&control_request) {
+                    return Err(KernelStatus::ProviderDead);
+                }
+                match (status, response.phase(), response.backing()) {
+                    (
+                        DeviceGatewayStatus::Success,
+                        DmaBackingControlPhase::Prepared,
+                        Some(backing),
+                    ) => {
+                        if known_backing.is_some_and(|known| known != backing) {
+                            return Err(KernelStatus::ProviderDead);
+                        }
+                        self.dma_journal = DmaTransportJournal::Backing {
+                            request: control_request,
+                            backing: Some(backing),
+                        };
+                        Ok(PreparedDmaBackingOutcome::Prepared(
+                            TransportPreparedDmaBacking {
+                                backing,
+                                operation: control_request.operation(),
+                            },
+                        ))
+                    }
+                    (
+                        DeviceGatewayStatus::Success,
+                        DmaBackingControlPhase::Committed,
+                        Some(backing),
+                    ) => {
+                        if known_backing.is_some_and(|known| known != backing) {
+                            return Err(KernelStatus::ProviderDead);
+                        }
+                        let grant = response
+                            .committed_grant()
+                            .ok_or(KernelStatus::ProviderDead)?;
+                        self.finish_dma_control()?;
+                        Ok(PreparedDmaBackingOutcome::AlreadyCommitted(grant))
+                    }
+                    (
+                        DeviceGatewayStatus::TerminalAborted,
+                        DmaBackingControlPhase::TerminalAborted,
+                        Some(backing),
+                    ) => {
+                        if known_backing.is_some_and(|known| known != backing) {
+                            return Err(KernelStatus::ProviderDead);
+                        }
+                        self.finish_dma_control()?;
+                        Ok(PreparedDmaBackingOutcome::TerminalAborted)
+                    }
+                    _ => Err(KernelStatus::ProviderDead),
+                }
+            }
+            _ => Err(map_status(words[0])),
+        }
+    }
+
+    fn commit(&mut self, prepared: Self::Prepared) -> Result<DmaBackingPinGrant, KernelStatus> {
+        self.admit_dma_transport()?;
+        let request = match self.dma_journal {
+            DmaTransportJournal::Backing {
+                request,
+                backing: Some(backing),
+            } if backing == prepared.backing && request.operation() == prepared.operation => {
+                request
+            }
+            _ => return Err(KernelStatus::ProviderDead),
+        };
+        let input = request
+            .prepared_response(prepared.backing)
+            .ok_or(KernelStatus::ProviderDead)?;
+        self.write_dma_control(input)?;
+        let words = self.call_dma(
+            DeviceGatewayFunction::CommitDmaBacking,
+            [
+                prepared.backing.packed(),
+                prepared.operation.raw(),
+                0,
+                0,
+                0,
+                0,
+            ],
+        );
+        Self::require_empty_dma_success(words)?;
+        let response = self.read_dma_control()?;
+        if response.phase() != DmaBackingControlPhase::Committed
+            || response.backing() != Some(prepared.backing)
+            || !response.matches_request(&request)
+        {
+            return Err(KernelStatus::ProviderDead);
+        }
+        let grant = response
+            .committed_grant()
+            .ok_or(KernelStatus::ProviderDead)?;
+        self.finish_dma_control()?;
+        Ok(grant)
+    }
+
+    fn abort(&mut self, prepared: Self::Prepared) -> Result<(), KernelStatus> {
+        self.admit_dma_transport()?;
+        let request = match self.dma_journal {
+            DmaTransportJournal::Backing {
+                request,
+                backing: Some(backing),
+            } if backing == prepared.backing && request.operation() == prepared.operation => {
+                request
+            }
+            _ => return Err(KernelStatus::ProviderDead),
+        };
+        let input = request
+            .prepared_response(prepared.backing)
+            .ok_or(KernelStatus::ProviderDead)?;
+        self.write_dma_control(input)?;
+        let words = self.call_dma(
+            DeviceGatewayFunction::AbortDmaBacking,
+            [
+                prepared.backing.packed(),
+                prepared.operation.raw(),
+                0,
+                0,
+                0,
+                0,
+            ],
+        );
+        Self::require_empty_dma_success(words)?;
+        let response = self.read_dma_control()?;
+        if response.phase() != DmaBackingControlPhase::TerminalAborted
+            || response.backing() != Some(prepared.backing)
+            || !response.matches_request(&request)
+        {
+            return Err(KernelStatus::ProviderDead);
+        }
+        self.finish_dma_control()
+    }
+
+    fn quarantine(&mut self, _backing: DmaBackingPinId) {
+        self.gateway.quarantined = true;
+    }
+
+    fn unpin(
+        &mut self,
+        request: DmaBackingUnpinRequest,
+    ) -> Result<DmaBackingUnpinGrant, KernelStatus> {
+        self.admit_dma_transport()?;
+        let transport = TransportDmaBackingClosure {
+            backing: request.backing(),
+            workspace: request.hivebase_workspace(),
+            page_set_digest: request.page_set_digest(),
+            pin_operation: request.pin_operation(),
+            unpin_operation: request.unpin_operation(),
+        };
+        match self.dma_journal {
+            DmaTransportJournal::Idle => {
+                self.dma_journal = DmaTransportJournal::BackingClosure {
+                    request: transport,
+                    grant: None,
+                };
+            }
+            DmaTransportJournal::BackingClosure {
+                request: existing,
+                grant,
+            } if existing == transport => {
+                if let Some(grant) = grant {
+                    return Ok(grant);
+                }
+            }
+            _ => return Err(KernelStatus::ProviderDead),
+        }
+        let words = self.call_dma(
+            DeviceGatewayFunction::UnpinDmaBacking,
+            [
+                transport.backing.packed(),
+                transport.pin_operation.raw(),
+                transport.unpin_operation.raw(),
+                0,
+                0,
+                0,
+            ],
+        );
+        Self::require_dma_success(words[0])?;
+        let backing = DmaBackingPinId::from_packed(words[1]).ok_or(KernelStatus::ProviderDead)?;
+        let pin_operation =
+            DeviceGatewayOperationId::new(words[2]).ok_or(KernelStatus::ProviderDead)?;
+        let unpin_operation =
+            DeviceGatewayOperationId::new(words[3]).ok_or(KernelStatus::ProviderDead)?;
+        let mut digest = [0u8; 32];
+        for (index, word) in words[4..8].iter().copied().enumerate() {
+            digest[index * 8..index * 8 + 8].copy_from_slice(&word.to_le_bytes());
+        }
+        if backing != transport.backing
+            || pin_operation != transport.pin_operation
+            || unpin_operation != transport.unpin_operation
+            || digest != transport.page_set_digest
+        {
+            return Err(KernelStatus::ProviderDead);
+        }
+        let grant = DmaBackingUnpinGrant::new(
+            backing,
+            transport.workspace,
+            digest,
+            pin_operation,
+            unpin_operation,
+        )
+        .ok_or(KernelStatus::ProviderDead)?;
+        self.dma_journal = DmaTransportJournal::BackingClosure {
+            request: transport,
+            grant: Some(grant),
+        };
+        Ok(grant)
+    }
+
+    fn release(&mut self, grant: DmaBackingUnpinGrant) -> Result<(), KernelStatus> {
+        self.admit_dma_transport()?;
+        match self.dma_journal {
+            DmaTransportJournal::BackingClosure {
+                request,
+                grant: Some(found),
+            } if found == grant
+                && request.backing == grant.backing()
+                && request.workspace == grant.workspace()
+                && request.page_set_digest == grant.page_set_digest()
+                && request.pin_operation == grant.pin_operation()
+                && request.unpin_operation == grant.unpin_operation() => {}
+            _ => return Err(KernelStatus::ProviderDead),
+        }
+        let words = self.call_dma(
+            DeviceGatewayFunction::ReleaseDmaBacking,
+            [
+                grant.backing().packed(),
+                grant.pin_operation().raw(),
+                grant.unpin_operation().raw(),
+                0,
+                0,
+                0,
+            ],
+        );
+        Self::require_empty_dma_success(words)?;
+        self.dma_journal = DmaTransportJournal::Idle;
+        Ok(())
+    }
+}
+
+impl<T: DeviceGatewayTransport, P: DmaControlPageAccess> DmaDeviceBindingGateway
+    for DeviceGenerationOwner<T, P>
+{
+    type Prepared = TransportPreparedDmaBinding;
+
+    fn prepare(
+        &mut self,
+        lease: DeviceLeaseId,
+        workspace: WorkspaceResourceIdentity,
+        backing: DmaBackingPinId,
+        backing_offset: u64,
+        length: u64,
+        direction: DmaDirection,
+        operation: DeviceGatewayOperationId,
+    ) -> Result<PreparedDmaDeviceBindingOutcome<Self::Prepared>, KernelStatus> {
+        self.admit_dma_transport()?;
+        let request = TransportDmaBindingRequest {
+            lease,
+            workspace,
+            backing,
+            backing_offset,
+            length,
+            direction,
+            operation,
+        };
+        let known_binding = match self.dma_journal {
+            DmaTransportJournal::Idle => None,
+            DmaTransportJournal::Binding {
+                request: existing,
+                binding,
+            } if existing == request => binding,
+            _ => return Err(KernelStatus::ProviderDead),
+        };
+        self.dma_journal = DmaTransportJournal::Binding {
+            request,
+            binding: known_binding,
+        };
+        let words = self.call_dma(
+            DeviceGatewayFunction::PrepareDmaBinding,
+            [
+                lease.packed(),
+                backing.packed(),
+                backing_offset,
+                length,
+                direction as u64,
+                operation.raw(),
+            ],
+        );
+        match DeviceGatewayStatus::from_raw(words[0]) {
+            Some(DeviceGatewayStatus::Success) if words[2..] == [0; 6] => {
+                let binding =
+                    DmaDeviceBindingId::from_packed(words[1]).ok_or(KernelStatus::ProviderDead)?;
+                if known_binding.is_some_and(|known| known != binding) {
+                    return Err(KernelStatus::ProviderDead);
+                }
+                self.dma_journal = DmaTransportJournal::Binding {
+                    request,
+                    binding: Some(binding),
+                };
+                Ok(PreparedDmaDeviceBindingOutcome::Prepared(
+                    TransportPreparedDmaBinding { binding, request },
+                ))
+            }
+            Some(DeviceGatewayStatus::Success) => {
+                let grant = Self::binding_grant_from_words(request, words)?;
+                self.dma_journal = DmaTransportJournal::Idle;
+                Ok(PreparedDmaDeviceBindingOutcome::AlreadyCommitted(grant))
+            }
+            Some(DeviceGatewayStatus::TerminalAborted) if words[1..] == [0; 7] => {
+                self.dma_journal = DmaTransportJournal::Idle;
+                Ok(PreparedDmaDeviceBindingOutcome::TerminalAborted)
+            }
+            Some(_) => Err(map_status(words[0])),
+            None => Err(KernelStatus::ProviderDead),
+        }
+    }
+
+    fn commit(&mut self, prepared: Self::Prepared) -> Result<DmaDeviceBindingGrant, KernelStatus> {
+        self.admit_dma_transport()?;
+        match self.dma_journal {
+            DmaTransportJournal::Binding {
+                request,
+                binding: Some(binding),
+            } if request == prepared.request && binding == prepared.binding => {}
+            _ => return Err(KernelStatus::ProviderDead),
+        }
+        let words = self.call_dma(
+            DeviceGatewayFunction::CommitDmaBinding,
+            [
+                prepared.binding.packed(),
+                prepared.request.operation.raw(),
+                0,
+                0,
+                0,
+                0,
+            ],
+        );
+        let grant = Self::binding_grant_from_words(prepared.request, words)?;
+        if grant.binding() != prepared.binding {
+            return Err(KernelStatus::ProviderDead);
+        }
+        self.dma_journal = DmaTransportJournal::Idle;
+        Ok(grant)
+    }
+
+    fn abort(&mut self, prepared: Self::Prepared) -> Result<(), KernelStatus> {
+        self.admit_dma_transport()?;
+        match self.dma_journal {
+            DmaTransportJournal::Binding {
+                request,
+                binding: Some(binding),
+            } if request == prepared.request && binding == prepared.binding => {}
+            _ => return Err(KernelStatus::ProviderDead),
+        }
+        let words = self.call_dma(
+            DeviceGatewayFunction::AbortDmaBinding,
+            [
+                prepared.binding.packed(),
+                prepared.request.operation.raw(),
+                0,
+                0,
+                0,
+                0,
+            ],
+        );
+        Self::require_empty_dma_success(words)?;
+        self.dma_journal = DmaTransportJournal::Idle;
+        Ok(())
+    }
+
+    fn quarantine(&mut self, _binding: DmaDeviceBindingId) {
+        self.gateway.quarantined = true;
+    }
+
+    fn unmap(
+        &mut self,
+        binding: DmaDeviceBindingId,
+        operation: DeviceGatewayOperationId,
+    ) -> Result<DmaDeviceUnmapReceipt, KernelStatus> {
+        self.admit_dma_transport()?;
+        match self.dma_journal {
+            DmaTransportJournal::Idle => {
+                self.dma_journal = DmaTransportJournal::BindingClosure {
+                    binding,
+                    operation,
+                    receipt: None,
+                };
+            }
+            DmaTransportJournal::BindingClosure {
+                binding: existing_binding,
+                operation: existing_operation,
+                receipt,
+            } if existing_binding == binding && existing_operation == operation => {
+                if let Some(receipt) = receipt {
+                    return Ok(receipt);
+                }
+            }
+            _ => return Err(KernelStatus::ProviderDead),
+        }
+        let words = self.call_dma(
+            DeviceGatewayFunction::UnmapDmaBinding,
+            [binding.packed(), operation.raw(), 0, 0, 0, 0],
+        );
+        Self::require_dma_success(words[0])?;
+        if words[7] != 0 {
+            return Err(KernelStatus::ProviderDead);
+        }
+        let receipt = DmaDeviceUnmapReceipt::new(
+            DmaDeviceBindingId::from_packed(words[1]).ok_or(KernelStatus::ProviderDead)?,
+            DeviceLeaseId::from_packed(words[2]).ok_or(KernelStatus::ProviderDead)?,
+            words[3],
+            DmaBackingPinId::from_packed(words[4]).ok_or(KernelStatus::ProviderDead)?,
+            DeviceGatewayOperationId::new(words[5]).ok_or(KernelStatus::ProviderDead)?,
+            DeviceGatewayOperationId::new(words[6]).ok_or(KernelStatus::ProviderDead)?,
+        )
+        .ok_or(KernelStatus::ProviderDead)?;
+        if receipt.binding() != binding || receipt.unmap_operation() != operation {
+            return Err(KernelStatus::ProviderDead);
+        }
+        self.dma_journal = DmaTransportJournal::BindingClosure {
+            binding,
+            operation,
+            receipt: Some(receipt),
+        };
+        Ok(receipt)
+    }
+
+    fn release(&mut self, receipt: DmaDeviceUnmapReceipt) -> Result<(), KernelStatus> {
+        self.admit_dma_transport()?;
+        match self.dma_journal {
+            DmaTransportJournal::BindingClosure {
+                binding,
+                operation,
+                receipt: Some(found),
+            } if binding == receipt.binding()
+                && operation == receipt.unmap_operation()
+                && found == receipt => {}
+            _ => return Err(KernelStatus::ProviderDead),
+        }
+        let words = self.call_dma(
+            DeviceGatewayFunction::ReleaseDmaBinding,
+            [
+                receipt.binding().packed(),
+                receipt.lease().packed(),
+                receipt.lease_epoch(),
+                receipt.backing().packed(),
+                receipt.mapping_operation().raw(),
+                receipt.unmap_operation().raw(),
+            ],
+        );
+        Self::require_empty_dma_success(words)?;
+        self.dma_journal = DmaTransportJournal::Idle;
+        Ok(())
     }
 }
 
@@ -1997,6 +2684,8 @@ impl DeviceGatewayTransport for ProductionDeviceGatewayTransport {
 
 #[cfg(test)]
 mod tests {
+    extern crate std;
+
     use super::*;
     use crate::capability::HandleTable;
     use crate::device::{BootDeviceReservationSpec, DeviceMappingId};
@@ -2005,6 +2694,206 @@ mod tests {
         RootRoleId, WorkspaceId,
     };
     use security::{Deadline, GrantBounds, GrantCeiling, RevocationStamp, Rights};
+    use std::{cell::RefCell, rc::Rc};
+
+    struct NoDmaControlPage;
+
+    impl DmaControlPageAccess for NoDmaControlPage {
+        fn write_page(&mut self, _page: &[u8; DMA_CONTROL_PAGE_BYTES]) -> Result<(), KernelStatus> {
+            Err(KernelStatus::ProviderDead)
+        }
+
+        fn read_page(
+            &mut self,
+            _page: &mut [u8; DMA_CONTROL_PAGE_BYTES],
+        ) -> Result<(), KernelStatus> {
+            Err(KernelStatus::ProviderDead)
+        }
+
+        fn scrub_page(&mut self) -> Result<(), KernelStatus> {
+            Err(KernelStatus::ProviderDead)
+        }
+    }
+
+    #[derive(Clone)]
+    struct SharedDmaControlPage(Rc<RefCell<[u8; DMA_CONTROL_PAGE_BYTES]>>);
+
+    impl DmaControlPageAccess for SharedDmaControlPage {
+        fn write_page(&mut self, page: &[u8; DMA_CONTROL_PAGE_BYTES]) -> Result<(), KernelStatus> {
+            *self.0.borrow_mut() = *page;
+            Ok(())
+        }
+
+        fn read_page(
+            &mut self,
+            page: &mut [u8; DMA_CONTROL_PAGE_BYTES],
+        ) -> Result<(), KernelStatus> {
+            *page = *self.0.borrow();
+            Ok(())
+        }
+
+        fn scrub_page(&mut self) -> Result<(), KernelStatus> {
+            self.0.borrow_mut().fill(0);
+            Ok(())
+        }
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum WireBackingState {
+        Fresh,
+        Prepared,
+        Live,
+        Aborted,
+    }
+
+    struct DmaWireTransport {
+        page: Rc<RefCell<[u8; DMA_CONTROL_PAGE_BYTES]>>,
+        calls: usize,
+        corrupt_prepare_once: bool,
+        backing_state: WireBackingState,
+        backing: DmaBackingPinId,
+        binding: DmaDeviceBindingId,
+        lease: DeviceLeaseId,
+        lease_epoch: u64,
+        device_address: DmaDeviceAddress,
+        binding_request: Option<TransportDmaBindingRequest>,
+        live_binding: bool,
+    }
+
+    impl DeviceGatewayTransport for DmaWireTransport {
+        fn call(&mut self, function: DeviceGatewayFunction, args: [u64; 6]) -> [u64; 8] {
+            self.calls += 1;
+            match function {
+                DeviceGatewayFunction::PrepareDmaBacking => {
+                    assert_eq!(args, [0; 6]);
+                    let request = DmaBackingControlBlock::decode_page(&self.page.borrow()).unwrap();
+                    let (status, response) = match self.backing_state {
+                        WireBackingState::Fresh | WireBackingState::Prepared => {
+                            self.backing_state = WireBackingState::Prepared;
+                            (
+                                DeviceGatewayStatus::Success,
+                                request.prepared_response(self.backing).unwrap(),
+                            )
+                        }
+                        WireBackingState::Live => (
+                            DeviceGatewayStatus::Success,
+                            request.committed_response(self.backing).unwrap(),
+                        ),
+                        WireBackingState::Aborted => (
+                            DeviceGatewayStatus::TerminalAborted,
+                            request.terminal_aborted_response(self.backing).unwrap(),
+                        ),
+                    };
+                    response.encode_page(&mut self.page.borrow_mut());
+                    if core::mem::take(&mut self.corrupt_prepare_once) {
+                        self.page.borrow_mut()[DMA_CONTROL_PAGE_BYTES - 1] = 1;
+                    }
+                    let mut words = [0; 8];
+                    words[0] = status as u64;
+                    words
+                }
+                DeviceGatewayFunction::CommitDmaBacking => {
+                    assert_eq!(args[0], self.backing.packed());
+                    let request = DmaBackingControlBlock::decode_page(&self.page.borrow()).unwrap();
+                    assert_eq!(request.phase(), DmaBackingControlPhase::Prepared);
+                    self.backing_state = WireBackingState::Live;
+                    request
+                        .committed_response(self.backing)
+                        .unwrap()
+                        .encode_page(&mut self.page.borrow_mut());
+                    [0; 8]
+                }
+                DeviceGatewayFunction::AbortDmaBacking => {
+                    let request = DmaBackingControlBlock::decode_page(&self.page.borrow()).unwrap();
+                    self.backing_state = WireBackingState::Aborted;
+                    request
+                        .terminal_aborted_response(self.backing)
+                        .unwrap()
+                        .encode_page(&mut self.page.borrow_mut());
+                    [0; 8]
+                }
+                DeviceGatewayFunction::PrepareDmaBinding => {
+                    let request = TransportDmaBindingRequest {
+                        lease: DeviceLeaseId::from_packed(args[0]).unwrap(),
+                        workspace: WorkspaceResourceIdentity::new(2, 1).unwrap(),
+                        backing: DmaBackingPinId::from_packed(args[1]).unwrap(),
+                        backing_offset: args[2],
+                        length: args[3],
+                        direction: DmaDirection::from_raw(args[4] as u8).unwrap(),
+                        operation: DeviceGatewayOperationId::new(args[5]).unwrap(),
+                    };
+                    self.binding_request = Some(request);
+                    if self.live_binding {
+                        self.binding_words(request)
+                    } else {
+                        [
+                            DeviceGatewayStatus::Success as u64,
+                            self.binding.packed(),
+                            0,
+                            0,
+                            0,
+                            0,
+                            0,
+                            0,
+                        ]
+                    }
+                }
+                DeviceGatewayFunction::CommitDmaBinding => {
+                    let request = self.binding_request.unwrap();
+                    assert_eq!(
+                        args,
+                        [self.binding.packed(), request.operation.raw(), 0, 0, 0, 0]
+                    );
+                    self.live_binding = true;
+                    self.binding_words(request)
+                }
+                DeviceGatewayFunction::AbortDmaBinding => {
+                    self.live_binding = false;
+                    [0; 8]
+                }
+                DeviceGatewayFunction::UnmapDmaBinding => {
+                    let request = self.binding_request.unwrap();
+                    let unmap = DeviceGatewayOperationId::new(args[1]).unwrap();
+                    [
+                        DeviceGatewayStatus::Success as u64,
+                        self.binding.packed(),
+                        self.lease.packed(),
+                        self.lease_epoch,
+                        request.backing.packed(),
+                        request.operation.raw(),
+                        unmap.raw(),
+                        0,
+                    ]
+                }
+                DeviceGatewayFunction::ReleaseDmaBinding => {
+                    assert_eq!(args[0], self.binding.packed());
+                    assert_eq!(args[1], self.lease.packed());
+                    self.live_binding = false;
+                    [0; 8]
+                }
+                _ => {
+                    let mut words = [0; 8];
+                    words[0] = DeviceGatewayStatus::WrongState as u64;
+                    words
+                }
+            }
+        }
+    }
+
+    impl DmaWireTransport {
+        fn binding_words(&self, request: TransportDmaBindingRequest) -> [u64; 8] {
+            [
+                DeviceGatewayStatus::Success as u64,
+                self.binding.packed(),
+                self.lease.packed(),
+                self.lease_epoch,
+                request.backing.packed(),
+                request.operation.raw(),
+                self.device_address.raw(),
+                0,
+            ]
+        }
+    }
 
     #[derive(Clone)]
     struct FakeTransport {
@@ -3010,6 +3899,7 @@ mod tests {
         let mut owner = DeviceGenerationOwner::new(
             DeviceGatewayOperationAuthority::from_floor_for_test(20).unwrap(),
             session,
+            NoDmaControlPage,
         );
         let map = CapInvokeRequest {
             target: device_handle,
@@ -3026,6 +3916,49 @@ mod tests {
         };
         let mut wrong_map = map;
         wrong_map.descriptor = wrong_descriptor_handle;
+        owner.dma_journal = DmaTransportJournal::BindingClosure {
+            binding: DmaDeviceBindingId::new(1, 1).unwrap(),
+            operation: DeviceGatewayOperationId::new(21).unwrap(),
+            receipt: None,
+        };
+        let calls_before_dma_reconciliation = owner.gateway.transport.calls;
+        assert_eq!(
+            owner
+                .dispatch_mmio(
+                    &mut life,
+                    driver,
+                    &table,
+                    &mut objects,
+                    map,
+                    Deadline::new(50, 3),
+                )
+                .words,
+            [KernelStatus::ProviderDead as u64, 0, 0, 0]
+        );
+        assert_eq!(
+            owner.gateway.transport.calls,
+            calls_before_dma_reconciliation
+        );
+        owner.dma_journal = DmaTransportJournal::Idle;
+        owner.gateway.reconciliation_operation = Some(DeviceGatewayOperationId::new(21).unwrap());
+        assert_eq!(
+            owner
+                .dispatch_mmio(
+                    &mut life,
+                    driver,
+                    &table,
+                    &mut objects,
+                    map,
+                    Deadline::new(50, 3),
+                )
+                .words,
+            [KernelStatus::ProviderDead as u64, 0, 0, 0]
+        );
+        assert_eq!(
+            owner.gateway.transport.calls,
+            calls_before_dma_reconciliation
+        );
+        owner.gateway.reconciliation_operation = None;
         let calls_before_wrong_reservation = owner.gateway.transport.calls;
         assert_eq!(
             owner
@@ -3135,6 +4068,114 @@ mod tests {
             [KernelStatus::StalePermit as u64, 0, 0, 0]
         );
         assert_eq!(owner.gateway.transport.calls, unmap_calls);
+    }
+
+    #[test]
+    fn dma_transport_reconciles_one_operation_then_serializes_binding_closure() {
+        let workspace = WorkspaceResourceIdentity::new(2, 1).unwrap();
+        let backing = DmaBackingPinId::new(3, 1).unwrap();
+        let binding = DmaDeviceBindingId::new(4, 1).unwrap();
+        let lease = DeviceLeaseId::new(5, 1).unwrap();
+        let shared_page = Rc::new(RefCell::new([0u8; DMA_CONTROL_PAGE_BYTES]));
+        let transport = DmaWireTransport {
+            page: Rc::clone(&shared_page),
+            calls: 0,
+            corrupt_prepare_once: true,
+            backing_state: WireBackingState::Fresh,
+            backing,
+            binding,
+            lease,
+            lease_epoch: 7,
+            device_address: DmaDeviceAddress::new(0x9000_0000).unwrap(),
+            binding_request: None,
+            live_binding: false,
+        };
+        let mut owner = DeviceGenerationOwner::new(
+            DeviceGatewayOperationAuthority::from_floor_for_test(20).unwrap(),
+            DeviceGatewaySession::new(transport),
+            SharedDmaControlPage(Rc::clone(&shared_page)),
+        );
+        let mut pages = [None; MAX_RESIDENT_DMA_PIN_PAGES];
+        pages[0] = Some(ResidentDmaBackingFact {
+            page: crate::vm::ResolvedResidentPage::for_test(1),
+            backing_operation: 31,
+            hivebase_workspace: workspace,
+        });
+        pages[1] = Some(ResidentDmaBackingFact {
+            page: crate::vm::ResolvedResidentPage::for_test(2),
+            backing_operation: 32,
+            hivebase_workspace: workspace,
+        });
+        let request = DmaBackingPinGatewayRequest {
+            workspace,
+            page_count: 2,
+            pages,
+            page_set_digest: [0xA5; 32],
+            kind: crate::device::PinnedDmaKind::DriverPrivateBounce,
+            allowed_direction: DmaDirection::Bidirectional,
+            operation: DeviceGatewayOperationId::new(21).unwrap(),
+        };
+        owner.gateway.reconciliation_operation = Some(DeviceGatewayOperationId::new(20).unwrap());
+        assert!(matches!(
+            DmaBackingPinGateway::prepare(&mut owner, &request),
+            Err(KernelStatus::ProviderDead)
+        ));
+        assert_eq!(owner.gateway.transport.calls, 0);
+        owner.gateway.reconciliation_operation = None;
+        assert!(matches!(
+            DmaBackingPinGateway::prepare(&mut owner, &request),
+            Err(KernelStatus::ProviderDead)
+        ));
+        assert_eq!(owner.gateway.transport.calls, 1);
+
+        let mut different = request;
+        different.operation = DeviceGatewayOperationId::new(22).unwrap();
+        assert!(matches!(
+            DmaBackingPinGateway::prepare(&mut owner, &different),
+            Err(KernelStatus::ProviderDead)
+        ));
+        assert_eq!(owner.gateway.transport.calls, 1);
+
+        let prepared = match DmaBackingPinGateway::prepare(&mut owner, &request).unwrap() {
+            PreparedDmaBackingOutcome::Prepared(prepared) => prepared,
+            PreparedDmaBackingOutcome::AlreadyCommitted(_)
+            | PreparedDmaBackingOutcome::TerminalAborted => unreachable!(),
+        };
+        assert_eq!(prepared.backing, backing);
+        let grant = DmaBackingPinGateway::commit(&mut owner, prepared).unwrap();
+        assert_eq!(grant.backing(), backing);
+        assert_eq!(grant.page_set_digest(), [0xA5; 32]);
+        assert!(shared_page.borrow().iter().all(|byte| *byte == 0));
+
+        let mapping_operation = DeviceGatewayOperationId::new(22).unwrap();
+        let prepared = match DmaDeviceBindingGateway::prepare(
+            &mut owner,
+            lease,
+            workspace,
+            backing,
+            0,
+            0x2000,
+            DmaDirection::Bidirectional,
+            mapping_operation,
+        )
+        .unwrap()
+        {
+            PreparedDmaDeviceBindingOutcome::Prepared(prepared) => prepared,
+            PreparedDmaDeviceBindingOutcome::AlreadyCommitted(_)
+            | PreparedDmaDeviceBindingOutcome::TerminalAborted => unreachable!(),
+        };
+        let live = DmaDeviceBindingGateway::commit(&mut owner, prepared).unwrap();
+        assert_eq!(live.binding(), binding);
+        assert_eq!(live.device_address().raw(), 0x9000_0000);
+        let receipt = DmaDeviceBindingGateway::unmap(
+            &mut owner,
+            binding,
+            DeviceGatewayOperationId::new(23).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(receipt.mapping_operation(), mapping_operation);
+        DmaDeviceBindingGateway::release(&mut owner, receipt).unwrap();
+        assert!(!owner.gateway.transport.live_binding);
     }
 
     #[test]

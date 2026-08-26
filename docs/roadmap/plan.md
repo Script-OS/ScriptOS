@@ -2524,6 +2524,15 @@ C1/C2 mechanism，也不要求把整个 C7 cutover 拆成兼容双轨。
   隐藏record/tail bytes及backing/phase漂移。新增function在production HiveBase dispatcher和现有fixture中
   仍统一`WrongState`，尚无BootGeneration page owner、真实backing transport、interrupt claim route、
   MM-backed Buffer producer或Device Ready；因此本切片不改变production reachability。
+- **Progress（2026-08-27，private DMA transport mechanism）**：HiveBase现有pin/binding authority已由
+  不可达的generic private dispatcher闭合function 12–21，backing prepare/commit/abort经唯一control page，
+  unpin/release与binding prepare/commit/abort/unmap/release经exact register receipt和既有tombstone恢复。
+  `DeviceGenerationOwner`直接实现kernel内部DMA gateway trait，只保存一个generation-local transport journal；
+  畸形或丢失response后只允许同一request重试，terminal/commit完成后才scrub control page。MMIO的
+  `reconciliation_operation`与DMA journal双向互斥，不能在同一owner中并存两条不确定事务。该机制已有shared、
+  HiveBase authority fixture与kernel hostile-wire host证据，但尚未接入formal production dispatcher；
+  BootGeneration也尚未保留并预绑定实际control page。因此production Device trap继续fail closed，下一切片仍是
+  interrupt claim/WaitSource，而不是提前发布Device handle。
 - **Progress（2026-08-27，SYSTEM MM最终private registry Candidate）**：shared verifier现把通过canonical
   stream校验的header/root/object/page投影为不含borrow/capability的owned records，并新增root/object/page
   跨记录identity、range、source/content policy、resident uniqueness与namespace high-water闭环。SYSTEM MM

@@ -299,15 +299,51 @@ impl DmaBackingControlBlock {
         }
     }
 
-    pub const fn terminal_aborted_response(self) -> Option<Self> {
-        if !matches!(self.phase, DmaBackingControlPhase::Request) || self.backing.is_some() {
+    pub const fn terminal_aborted_response(self, backing: DmaBackingPinId) -> Option<Self> {
+        if !matches!(
+            self.phase,
+            DmaBackingControlPhase::Request | DmaBackingControlPhase::Prepared
+        ) || matches!(self.backing, Some(found) if found.packed() != backing.packed())
+        {
             None
         } else {
             Some(Self {
                 phase: DmaBackingControlPhase::TerminalAborted,
+                backing: Some(backing),
                 ..self
             })
         }
+    }
+
+    /// Compare the immutable request body while deliberately ignoring response phase/backing.
+    /// Callers still have to validate the admitted phase separately.
+    pub fn matches_request(&self, request: &Self) -> bool {
+        matches!(request.phase, DmaBackingControlPhase::Request)
+            && request.backing.is_none()
+            && self.workspace == request.workspace
+            && self.operation == request.operation
+            && self.page_set_digest == request.page_set_digest
+            && self.kind == request.kind
+            && self.allowed_direction == request.allowed_direction
+            && self.records() == request.records()
+    }
+
+    pub const fn committed_grant(self) -> Option<DmaBackingPinGrant> {
+        if !matches!(self.phase, DmaBackingControlPhase::Committed) {
+            return None;
+        }
+        let Some(backing) = self.backing else {
+            return None;
+        };
+        DmaBackingPinGrant::new(
+            backing,
+            self.workspace,
+            self.record_count as u16,
+            self.page_set_digest,
+            self.kind,
+            self.allowed_direction,
+            self.operation,
+        )
     }
 
     pub fn encode_page(self, page: &mut [u8; DMA_CONTROL_PAGE_BYTES]) {
@@ -362,11 +398,7 @@ impl DmaBackingControlBlock {
             return None;
         }
         let backing = DmaBackingPinId::from_packed(read_u64(page, 80));
-        if matches!(
-            phase,
-            DmaBackingControlPhase::Request | DmaBackingControlPhase::TerminalAborted
-        ) != backing.is_none()
-        {
+        if matches!(phase, DmaBackingControlPhase::Request) != backing.is_none() {
             return None;
         }
         let mut records = [DmaBackingControlRecord::EMPTY; DMA_CONTROL_RECORD_LIMIT];
@@ -1534,10 +1566,12 @@ mod tests {
         assert_eq!(DmaBackingControlBlock::decode_page(&page), Some(committed));
         assert_eq!(committed.backing(), Some(backing));
 
-        let terminal = request.terminal_aborted_response().unwrap();
+        let terminal = request.terminal_aborted_response(backing).unwrap();
         terminal.encode_page(&mut page);
         assert_eq!(DmaBackingControlBlock::decode_page(&page), Some(terminal));
-        assert_eq!(terminal.backing(), None);
+        assert_eq!(terminal.backing(), Some(backing));
+        assert!(terminal.matches_request(&request));
+        assert_eq!(committed.committed_grant().unwrap().backing(), backing);
     }
 
     #[test]
@@ -1595,6 +1629,9 @@ mod tests {
 
         request.encode_page(&mut page);
         page[20] = DmaBackingControlPhase::Prepared as u8;
+        assert!(DmaBackingControlBlock::decode_page(&page).is_none());
+        request.encode_page(&mut page);
+        page[20] = DmaBackingControlPhase::TerminalAborted as u8;
         assert!(DmaBackingControlBlock::decode_page(&page).is_none());
         request.encode_page(&mut page);
         page[23] = 1;

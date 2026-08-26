@@ -19,15 +19,17 @@ use crate::platform::{
     ResourceRange,
 };
 use core::cell::UnsafeCell;
+use core::sync::atomic::{fence, Ordering};
 use shared::boot_kernel::KernelDeviceApertureProfile;
 use shared::device_gateway::{
     DeviceApertureId, DeviceClass, DeviceGatewayFunction, DeviceGatewayOperationId,
     DeviceGatewayStatus, DeviceLeaseId, DeviceMmioApertureGrant, DeviceMmioUnmapReceipt,
-    DeviceWindowGrant, DmaBackingPinGrant, DmaBackingPinId, DmaBackingUnpinGrant, DmaDeviceAddress,
-    DmaDeviceBindingGrant, DmaDeviceBindingId, DmaDeviceUnmapReceipt, DmaDirection, DmaIsolation,
-    PhysicalDeviceId, PhysicalDeviceLeaseGrant, PhysicalDeviceReleasedGrant,
-    PhysicalDeviceResolution, PhysicalDeviceStoppedGrant, PinnedDmaKind, WorkspaceResourceIdentity,
-    DEVICE_PAGE_BYTES, DEVICE_WINDOW_LIMIT,
+    DeviceWindowGrant, DmaBackingControlBlock, DmaBackingControlPhase, DmaBackingPinGrant,
+    DmaBackingPinId, DmaBackingUnpinGrant, DmaDeviceAddress, DmaDeviceBindingGrant,
+    DmaDeviceBindingId, DmaDeviceUnmapReceipt, DmaDirection, DmaIsolation, PhysicalDeviceId,
+    PhysicalDeviceLeaseGrant, PhysicalDeviceReleasedGrant, PhysicalDeviceResolution,
+    PhysicalDeviceStoppedGrant, PinnedDmaKind, WorkspaceResourceIdentity, DEVICE_PAGE_BYTES,
+    DEVICE_WINDOW_LIMIT, DMA_CONTROL_PAGE_BYTES,
 };
 use shared::platform_resource::{
     canonical_platform_resource_digest as hash_platform_resource, PlatformInterruptDigestInput,
@@ -1170,6 +1172,7 @@ pub struct PreparedDmaBackingPin {
 pub enum PrepareDmaBackingOutcome {
     Prepared(PreparedDmaBackingPin),
     AlreadyCommitted(DmaBackingPinGrant),
+    TerminalAborted(DmaBackingPinId),
 }
 
 /// HiveBase bounded physical backing-pin authority。operation floor 按 exact
@@ -1209,13 +1212,10 @@ impl<const PINS: usize, const WORKSPACES: usize> DmaBackingPinAuthority<PINS, WO
                 return Err(DeviceAuthorityError::InvalidSpec);
             }
         }
-        if let Some(existing) = self.slots.iter().find_map(|slot| match *slot {
-            DmaBackingSlot::Prepared(record) | DmaBackingSlot::Live(record)
-                if record.workspace == workspace && record.pin_operation == operation =>
-            {
-                Some((*slot, record))
-            }
-            _ => None,
+        if let Some(existing) = self.slots.iter().find_map(|slot| {
+            slot.any_record()
+                .filter(|record| record.workspace == workspace && record.pin_operation == operation)
+                .map(|record| (*slot, record))
         }) {
             let (slot, record) = existing;
             if record.page_set_digest != page_set_digest
@@ -1235,7 +1235,12 @@ impl<const PINS: usize, const WORKSPACES: usize> DmaBackingPinAuthority<PINS, WO
                 DmaBackingSlot::Live(_) => {
                     Ok(PrepareDmaBackingOutcome::AlreadyCommitted(record.grant()))
                 }
-                _ => unreachable!(),
+                DmaBackingSlot::Unpinned { .. }
+                | DmaBackingSlot::Aborted(_)
+                | DmaBackingSlot::Released { .. } => {
+                    Ok(PrepareDmaBackingOutcome::TerminalAborted(record.pin))
+                }
+                DmaBackingSlot::Vacant { .. } | DmaBackingSlot::Retired => unreachable!(),
             };
         }
         let floor_slot = self.preflight_floor(workspace, operation)?;
@@ -1451,6 +1456,31 @@ impl<const PINS: usize, const WORKSPACES: usize> DmaBackingPinAuthority<PINS, WO
             DmaBackingSlot::Released { grant: found, .. } if found == grant => Ok(()),
             _ => Err(DeviceAuthorityError::WrongState),
         }
+    }
+
+    /// Private gateway closure that reconstructs the exact unpin grant from the HS tombstone.
+    /// The caller supplies only generational identities; workspace and digest remain authoritative
+    /// in this ledger and therefore do not need a lossy register encoding.
+    pub fn release_unpinned_by_identity(
+        &mut self,
+        backing: DmaBackingPinId,
+        workspace: WorkspaceResourceIdentity,
+        pin_operation: DeviceGatewayOperationId,
+        unpin_operation: DeviceGatewayOperationId,
+    ) -> Result<(), DeviceAuthorityError> {
+        let slot = self.locate_dma_pin(backing)?;
+        let grant = match self.slots[slot] {
+            DmaBackingSlot::Unpinned { record, grant }
+            | DmaBackingSlot::Released { record, grant }
+                if record.workspace == workspace
+                    && record.pin_operation == pin_operation
+                    && grant.unpin_operation() == unpin_operation =>
+            {
+                grant
+            }
+            _ => return Err(DeviceAuthorityError::WrongState),
+        };
+        self.release_unpinned(grant)
     }
 
     fn preflight_floor(
@@ -1748,6 +1778,7 @@ impl<const BINDINGS: usize> DmaDeviceBindingAuthority<BINDINGS> {
         if operation.raw() <= devices.gateway_operation_floor(lease)? {
             return Err(DeviceAuthorityError::StaleOperation);
         }
+        devices.preflight_dma_binding_capacity(lease)?;
         let (slot, generation) = self.reserve_slot()?;
         let binding = DmaDeviceBindingId::new(slot as u32, generation)
             .ok_or(DeviceAuthorityError::GenerationRetired)?;
@@ -1765,7 +1796,7 @@ impl<const BINDINGS: usize> DmaDeviceBindingAuthority<BINDINGS> {
             mapping_operation: operation,
             device_address,
         };
-        devices.commit_gateway_operation(lease, operation);
+        devices.commit_dma_binding_operation(lease, operation);
         backings.commit_device_binding(backing_source, binding);
         self.slots[slot] = DmaDeviceBindingSlot::Prepared(record);
         Ok(PrepareDmaDeviceBindingOutcome::Prepared(
@@ -3906,6 +3937,424 @@ fn gateway_dispatch_mmio<
     }
 }
 
+/// Access to the one generation-bound DMA control page. The production implementation must be
+/// owned by the formal boot composite; this trait deliberately has no address-taking method.
+pub(crate) trait DmaControlPageBackend {
+    fn read_page(
+        &self,
+        page: &mut [u8; DMA_CONTROL_PAGE_BYTES],
+    ) -> Result<(), DeviceAuthorityError>;
+    fn write_page(
+        &mut self,
+        page: &[u8; DMA_CONTROL_PAGE_BYTES],
+    ) -> Result<(), DeviceAuthorityError>;
+}
+
+fn read_dma_control_block<C: DmaControlPageBackend>(
+    control: &C,
+    workspace: WorkspaceResourceIdentity,
+) -> Result<DmaBackingControlBlock, DeviceAuthorityError> {
+    fence(Ordering::Acquire);
+    let mut page = [0u8; DMA_CONTROL_PAGE_BYTES];
+    control.read_page(&mut page)?;
+    let block =
+        DmaBackingControlBlock::decode_page(&page).ok_or(DeviceAuthorityError::InvalidSpec)?;
+    if block.workspace() != workspace {
+        return Err(DeviceAuthorityError::InvalidSpec);
+    }
+    Ok(block)
+}
+
+fn write_dma_control_block<C: DmaControlPageBackend>(
+    control: &mut C,
+    block: DmaBackingControlBlock,
+) -> Result<(), DeviceAuthorityError> {
+    let mut page = [0u8; DMA_CONTROL_PAGE_BYTES];
+    block.encode_page(&mut page);
+    control.write_page(&page)?;
+    fence(Ordering::Release);
+    Ok(())
+}
+
+fn dma_backing_grant_matches_block(
+    grant: DmaBackingPinGrant,
+    block: &DmaBackingControlBlock,
+) -> bool {
+    grant.workspace() == block.workspace()
+        && grant.page_count() as usize == block.record_count()
+        && grant.page_set_digest() == block.page_set_digest()
+        && grant.kind() == block.kind()
+        && grant.allowed_direction() == block.allowed_direction()
+        && grant.operation() == block.operation()
+}
+
+fn dma_binding_grant_words(grant: DmaDeviceBindingGrant) -> [u64; 8] {
+    [
+        DeviceGatewayStatus::Success as u64,
+        grant.binding().packed(),
+        grant.lease().packed(),
+        grant.lease_epoch(),
+        grant.backing().packed(),
+        grant.mapping_operation().raw(),
+        grant.device_address().raw(),
+        0,
+    ]
+}
+
+fn dma_binding_unmap_words(receipt: DmaDeviceUnmapReceipt) -> [u64; 8] {
+    [
+        DeviceGatewayStatus::Success as u64,
+        receipt.binding().packed(),
+        receipt.lease().packed(),
+        receipt.lease_epoch(),
+        receipt.backing().packed(),
+        receipt.mapping_operation().raw(),
+        receipt.unmap_operation().raw(),
+        0,
+    ]
+}
+
+/// Unreachable C3 mechanism seam for functions 12..=21. The formal owner does not call this yet;
+/// host tests exercise the complete wire against the same bounded authorities that production
+/// will move into the BootGeneration composite.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn gateway_dispatch_dma<
+    const DEVICES: usize,
+    const LEASES: usize,
+    const PINS: usize,
+    const WORKSPACES: usize,
+    const BINDINGS: usize,
+    PB: DmaBackingPinBackend,
+    DB: DmaDeviceBindingBackend,
+    C: DmaControlPageBackend,
+>(
+    function: DeviceGatewayFunction,
+    args: [u64; 6],
+    workspace: WorkspaceResourceIdentity,
+    devices: &mut PhysicalDeviceAuthority<DEVICES, LEASES>,
+    backings: &mut DmaBackingPinAuthority<PINS, WORKSPACES>,
+    pin_backend: &mut PB,
+    bindings: &mut DmaDeviceBindingAuthority<BINDINGS>,
+    binding_backend: &mut DB,
+    control: &mut C,
+) -> [u64; 8] {
+    match function {
+        DeviceGatewayFunction::PrepareDmaBacking => {
+            if args != [0; 6] {
+                return failure(DeviceAuthorityError::InvalidSpec);
+            }
+            let request = match read_dma_control_block(control, workspace) {
+                Ok(block) if block.phase() == DmaBackingControlPhase::Request => block,
+                Ok(_) => return failure(DeviceAuthorityError::WrongState),
+                Err(error) => return failure(error),
+            };
+            let records = request.records();
+            let first = records[0];
+            let first = match DmaBackingPage::new(first.gpa(), first.backing_operation()) {
+                Some(page) => page,
+                None => return failure(DeviceAuthorityError::InvalidSpec),
+            };
+            let mut pages = [first; DMA_BACKING_PAGE_LIMIT];
+            for (slot, record) in pages.iter_mut().zip(records.iter().copied()) {
+                *slot = match DmaBackingPage::new(record.gpa(), record.backing_operation()) {
+                    Some(page) => page,
+                    None => return failure(DeviceAuthorityError::InvalidSpec),
+                };
+            }
+            let outcome = backings.prepare(
+                pin_backend,
+                workspace,
+                &pages[..records.len()],
+                request.page_set_digest(),
+                request.kind(),
+                request.allowed_direction(),
+                request.operation(),
+            );
+            let (status, response) = match outcome {
+                Ok(PrepareDmaBackingOutcome::Prepared(prepared)) => (
+                    DeviceGatewayStatus::Success,
+                    request.prepared_response(prepared.pin),
+                ),
+                Ok(PrepareDmaBackingOutcome::AlreadyCommitted(grant))
+                    if dma_backing_grant_matches_block(grant, &request) =>
+                {
+                    (
+                        DeviceGatewayStatus::Success,
+                        request.committed_response(grant.backing()),
+                    )
+                }
+                Ok(PrepareDmaBackingOutcome::TerminalAborted(backing)) => (
+                    DeviceGatewayStatus::TerminalAborted,
+                    request.terminal_aborted_response(backing),
+                ),
+                Ok(PrepareDmaBackingOutcome::AlreadyCommitted(_)) => {
+                    return failure(DeviceAuthorityError::InvalidSpec)
+                }
+                Err(error) => return failure(error),
+            };
+            let Some(response) = response else {
+                return failure(DeviceAuthorityError::InvalidSpec);
+            };
+            if let Err(error) = write_dma_control_block(control, response) {
+                return failure(error);
+            }
+            let mut words = [0; 8];
+            words[0] = status as u64;
+            words
+        }
+        DeviceGatewayFunction::CommitDmaBacking | DeviceGatewayFunction::AbortDmaBacking => {
+            if args[2..] != [0; 4] {
+                return failure(DeviceAuthorityError::InvalidSpec);
+            }
+            let backing = match DmaBackingPinId::from_packed(args[0]) {
+                Some(backing) => backing,
+                None => return failure(DeviceAuthorityError::InvalidLease),
+            };
+            let operation = match DeviceGatewayOperationId::new(args[1]) {
+                Some(operation) => operation,
+                None => return failure(DeviceAuthorityError::StaleOperation),
+            };
+            let request = match read_dma_control_block(control, workspace) {
+                Ok(block)
+                    if block.phase() == DmaBackingControlPhase::Prepared
+                        && block.backing() == Some(backing)
+                        && block.operation() == operation =>
+                {
+                    block
+                }
+                Ok(_) => return failure(DeviceAuthorityError::WrongState),
+                Err(error) => return failure(error),
+            };
+            let prepared = PreparedDmaBackingPin {
+                pin: backing,
+                operation,
+            };
+            let response = if function == DeviceGatewayFunction::CommitDmaBacking {
+                let grant = match backings.commit(pin_backend, prepared) {
+                    Ok(grant) if dma_backing_grant_matches_block(grant, &request) => grant,
+                    Ok(_) => return failure(DeviceAuthorityError::InvalidSpec),
+                    Err(error) => return failure(error),
+                };
+                request.committed_response(grant.backing())
+            } else {
+                if let Err(error) = backings.abort(pin_backend, prepared) {
+                    return failure(error);
+                }
+                request.terminal_aborted_response(backing)
+            };
+            let Some(response) = response else {
+                return failure(DeviceAuthorityError::InvalidSpec);
+            };
+            if let Err(error) = write_dma_control_block(control, response) {
+                return failure(error);
+            }
+            [0; 8]
+        }
+        DeviceGatewayFunction::UnpinDmaBacking => {
+            if args[3..] != [0; 3] {
+                return failure(DeviceAuthorityError::InvalidSpec);
+            }
+            let backing = match DmaBackingPinId::from_packed(args[0]) {
+                Some(backing) => backing,
+                None => return failure(DeviceAuthorityError::InvalidLease),
+            };
+            let pin_operation = match DeviceGatewayOperationId::new(args[1]) {
+                Some(operation) => operation,
+                None => return failure(DeviceAuthorityError::StaleOperation),
+            };
+            let unpin_operation = match DeviceGatewayOperationId::new(args[2]) {
+                Some(operation) => operation,
+                None => return failure(DeviceAuthorityError::StaleOperation),
+            };
+            let grant = match backings.unpin(pin_backend, backing, unpin_operation) {
+                Ok(grant)
+                    if grant.workspace() == workspace && grant.pin_operation() == pin_operation =>
+                {
+                    grant
+                }
+                Ok(_) => return failure(DeviceAuthorityError::InvalidSpec),
+                Err(error) => return failure(error),
+            };
+            let digest = grant.page_set_digest();
+            [
+                DeviceGatewayStatus::Success as u64,
+                backing.packed(),
+                pin_operation.raw(),
+                unpin_operation.raw(),
+                u64::from_le_bytes(digest[0..8].try_into().expect("fixed digest word")),
+                u64::from_le_bytes(digest[8..16].try_into().expect("fixed digest word")),
+                u64::from_le_bytes(digest[16..24].try_into().expect("fixed digest word")),
+                u64::from_le_bytes(digest[24..32].try_into().expect("fixed digest word")),
+            ]
+        }
+        DeviceGatewayFunction::ReleaseDmaBacking => {
+            if args[3..] != [0; 3] {
+                return failure(DeviceAuthorityError::InvalidSpec);
+            }
+            let backing = match DmaBackingPinId::from_packed(args[0]) {
+                Some(backing) => backing,
+                None => return failure(DeviceAuthorityError::InvalidLease),
+            };
+            let pin_operation = match DeviceGatewayOperationId::new(args[1]) {
+                Some(operation) => operation,
+                None => return failure(DeviceAuthorityError::StaleOperation),
+            };
+            let unpin_operation = match DeviceGatewayOperationId::new(args[2]) {
+                Some(operation) => operation,
+                None => return failure(DeviceAuthorityError::StaleOperation),
+            };
+            match backings.release_unpinned_by_identity(
+                backing,
+                workspace,
+                pin_operation,
+                unpin_operation,
+            ) {
+                Ok(()) => [0; 8],
+                Err(error) => failure(error),
+            }
+        }
+        DeviceGatewayFunction::PrepareDmaBinding => {
+            let lease = match DeviceLeaseId::from_packed(args[0]) {
+                Some(lease) => lease,
+                None => return failure(DeviceAuthorityError::InvalidLease),
+            };
+            let backing = match DmaBackingPinId::from_packed(args[1]) {
+                Some(backing) => backing,
+                None => return failure(DeviceAuthorityError::InvalidLease),
+            };
+            let direction = match DmaDirection::from_raw(args[4] as u8) {
+                Some(direction) if args[4] <= u8::MAX as u64 => direction,
+                _ => return failure(DeviceAuthorityError::InvalidSpec),
+            };
+            let operation = match DeviceGatewayOperationId::new(args[5]) {
+                Some(operation) => operation,
+                None => return failure(DeviceAuthorityError::StaleOperation),
+            };
+            match bindings.prepare(
+                devices,
+                backings,
+                binding_backend,
+                lease,
+                workspace,
+                backing,
+                args[2],
+                args[3],
+                direction,
+                operation,
+            ) {
+                Ok(PrepareDmaDeviceBindingOutcome::Prepared(prepared)) => [
+                    DeviceGatewayStatus::Success as u64,
+                    prepared.binding.packed(),
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                ],
+                Ok(PrepareDmaDeviceBindingOutcome::AlreadyCommitted(grant)) => {
+                    dma_binding_grant_words(grant)
+                }
+                Ok(PrepareDmaDeviceBindingOutcome::TerminalAborted) => {
+                    let mut words = [0; 8];
+                    words[0] = DeviceGatewayStatus::TerminalAborted as u64;
+                    words
+                }
+                Err(error) => failure(error),
+            }
+        }
+        DeviceGatewayFunction::CommitDmaBinding | DeviceGatewayFunction::AbortDmaBinding => {
+            if args[2..] != [0; 4] {
+                return failure(DeviceAuthorityError::InvalidSpec);
+            }
+            let binding = match DmaDeviceBindingId::from_packed(args[0]) {
+                Some(binding) => binding,
+                None => return failure(DeviceAuthorityError::InvalidLease),
+            };
+            let operation = match DeviceGatewayOperationId::new(args[1]) {
+                Some(operation) => operation,
+                None => return failure(DeviceAuthorityError::StaleOperation),
+            };
+            let prepared = PreparedDmaDeviceBinding { binding, operation };
+            if function == DeviceGatewayFunction::CommitDmaBinding {
+                match bindings.commit(binding_backend, prepared) {
+                    Ok(grant) => dma_binding_grant_words(grant),
+                    Err(error) => failure(error),
+                }
+            } else {
+                match bindings.abort(devices, backings, binding_backend, prepared) {
+                    Ok(()) => [0; 8],
+                    Err(error) => failure(error),
+                }
+            }
+        }
+        DeviceGatewayFunction::UnmapDmaBinding => {
+            if args[2..] != [0; 4] {
+                return failure(DeviceAuthorityError::InvalidSpec);
+            }
+            let binding = match DmaDeviceBindingId::from_packed(args[0]) {
+                Some(binding) => binding,
+                None => return failure(DeviceAuthorityError::InvalidLease),
+            };
+            let operation = match DeviceGatewayOperationId::new(args[1]) {
+                Some(operation) => operation,
+                None => return failure(DeviceAuthorityError::StaleOperation),
+            };
+            match bindings.unmap(devices, binding_backend, binding, operation) {
+                Ok(receipt) => dma_binding_unmap_words(receipt),
+                Err(error) => failure(error),
+            }
+        }
+        DeviceGatewayFunction::ReleaseDmaBinding => {
+            let receipt = DmaDeviceUnmapReceipt::new(
+                match DmaDeviceBindingId::from_packed(args[0]) {
+                    Some(binding) => binding,
+                    None => return failure(DeviceAuthorityError::InvalidLease),
+                },
+                match DeviceLeaseId::from_packed(args[1]) {
+                    Some(lease) => lease,
+                    None => return failure(DeviceAuthorityError::InvalidLease),
+                },
+                args[2],
+                match DmaBackingPinId::from_packed(args[3]) {
+                    Some(backing) => backing,
+                    None => return failure(DeviceAuthorityError::InvalidLease),
+                },
+                match DeviceGatewayOperationId::new(args[4]) {
+                    Some(operation) => operation,
+                    None => return failure(DeviceAuthorityError::StaleOperation),
+                },
+                match DeviceGatewayOperationId::new(args[5]) {
+                    Some(operation) => operation,
+                    None => return failure(DeviceAuthorityError::StaleOperation),
+                },
+            );
+            let Some(receipt) = receipt else {
+                return failure(DeviceAuthorityError::InvalidSpec);
+            };
+            match bindings.release(devices, backings, receipt) {
+                Ok(()) => [0; 8],
+                Err(error) => failure(error),
+            }
+        }
+        DeviceGatewayFunction::PrepareLease
+        | DeviceGatewayFunction::CommitLease
+        | DeviceGatewayFunction::AbortLease
+        | DeviceGatewayFunction::ReadLiveGrant
+        | DeviceGatewayFunction::ReadWindow
+        | DeviceGatewayFunction::BeginRevoke
+        | DeviceGatewayFunction::ResolveResource
+        | DeviceGatewayFunction::PrepareMmio
+        | DeviceGatewayFunction::CommitMmio
+        | DeviceGatewayFunction::AbortMmio
+        | DeviceGatewayFunction::UnmapMmio
+        | DeviceGatewayFunction::ReleaseMmio
+        | DeviceGatewayFunction::ReadInterruptClaim
+        | DeviceGatewayFunction::CompleteInterruptClaim
+        | DeviceGatewayFunction::StopAndReleaseDevice => failure(DeviceAuthorityError::WrongState),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3940,6 +4389,32 @@ mod tests {
 
     #[derive(Default)]
     struct TestDmaBackingBackend;
+
+    struct TestDmaControlPage([u8; DMA_CONTROL_PAGE_BYTES]);
+
+    impl Default for TestDmaControlPage {
+        fn default() -> Self {
+            Self([0; DMA_CONTROL_PAGE_BYTES])
+        }
+    }
+
+    impl DmaControlPageBackend for TestDmaControlPage {
+        fn read_page(
+            &self,
+            page: &mut [u8; DMA_CONTROL_PAGE_BYTES],
+        ) -> Result<(), DeviceAuthorityError> {
+            *page = self.0;
+            Ok(())
+        }
+
+        fn write_page(
+            &mut self,
+            page: &[u8; DMA_CONTROL_PAGE_BYTES],
+        ) -> Result<(), DeviceAuthorityError> {
+            self.0 = *page;
+            Ok(())
+        }
+    }
 
     impl DmaBackingPinBackend for TestDmaBackingBackend {
         fn prepare_pin(
@@ -4103,7 +4578,8 @@ mod tests {
             .unwrap()
         {
             PrepareDmaBackingOutcome::Prepared(prepared) => prepared,
-            PrepareDmaBackingOutcome::AlreadyCommitted(_) => unreachable!(),
+            PrepareDmaBackingOutcome::AlreadyCommitted(_)
+            | PrepareDmaBackingOutcome::TerminalAborted(_) => unreachable!(),
         };
         let grant = authority.commit(&mut backend, prepared).unwrap();
         (authority, backend, grant.backing())
@@ -4133,6 +4609,188 @@ mod tests {
         );
         assert!(backend.prepared.is_none());
         assert_eq!(devices.gateway_operation_floor(lease), Ok(1));
+    }
+
+    #[test]
+    fn private_dma_dispatcher_closes_backing_and_binding_with_exact_tombstones() {
+        let (mut devices, lease, _) = live_test_device(DmaIsolation::NoIommuBounce);
+        let mut backings = DmaBackingPinAuthority::<2, 1>::new();
+        let mut pin_backend = TestDmaBackingBackend;
+        let mut bindings = DmaDeviceBindingAuthority::<1>::new();
+        let mut binding_backend = TestDmaDeviceBackend::default();
+        let mut control = TestDmaControlPage::default();
+        let request = DmaBackingControlBlock::request(
+            workspace(),
+            operation(2),
+            [0xA5; 32],
+            PinnedDmaKind::DriverPrivateBounce,
+            DmaDirection::Bidirectional,
+            &[
+                shared::device_gateway::DmaBackingControlRecord::new(0x2000_0000, 11).unwrap(),
+                shared::device_gateway::DmaBackingControlRecord::new(0x2000_1000, 12).unwrap(),
+            ],
+        )
+        .unwrap();
+        write_dma_control_block(&mut control, request).unwrap();
+        let prepared = gateway_dispatch_dma(
+            DeviceGatewayFunction::PrepareDmaBacking,
+            [0; 6],
+            workspace(),
+            &mut devices,
+            &mut backings,
+            &mut pin_backend,
+            &mut bindings,
+            &mut binding_backend,
+            &mut control,
+        );
+        assert_eq!(prepared, [0; 8]);
+        let prepared = read_dma_control_block(&control, workspace()).unwrap();
+        assert_eq!(prepared.phase(), DmaBackingControlPhase::Prepared);
+        let backing = prepared.backing().unwrap();
+        assert_eq!(
+            gateway_dispatch_dma(
+                DeviceGatewayFunction::CommitDmaBacking,
+                [backing.packed(), operation(2).raw(), 0, 0, 0, 0],
+                workspace(),
+                &mut devices,
+                &mut backings,
+                &mut pin_backend,
+                &mut bindings,
+                &mut binding_backend,
+                &mut control,
+            ),
+            [0; 8]
+        );
+        assert_eq!(
+            read_dma_control_block(&control, workspace())
+                .unwrap()
+                .phase(),
+            DmaBackingControlPhase::Committed
+        );
+
+        let prepared_binding = gateway_dispatch_dma(
+            DeviceGatewayFunction::PrepareDmaBinding,
+            [
+                lease.packed(),
+                backing.packed(),
+                0,
+                2 * DEVICE_PAGE_BYTES,
+                DmaDirection::Bidirectional as u64,
+                operation(3).raw(),
+            ],
+            workspace(),
+            &mut devices,
+            &mut backings,
+            &mut pin_backend,
+            &mut bindings,
+            &mut binding_backend,
+            &mut control,
+        );
+        assert_eq!(prepared_binding[0], DeviceGatewayStatus::Success as u64);
+        assert_eq!(prepared_binding[2..], [0; 6]);
+        let binding = DmaDeviceBindingId::from_packed(prepared_binding[1]).unwrap();
+        let live = gateway_dispatch_dma(
+            DeviceGatewayFunction::CommitDmaBinding,
+            [binding.packed(), operation(3).raw(), 0, 0, 0, 0],
+            workspace(),
+            &mut devices,
+            &mut backings,
+            &mut pin_backend,
+            &mut bindings,
+            &mut binding_backend,
+            &mut control,
+        );
+        assert_eq!(live[0], DeviceGatewayStatus::Success as u64);
+        assert_eq!(live[1], binding.packed());
+        assert_eq!(live[2], lease.packed());
+        assert_eq!(live[4], backing.packed());
+        assert_eq!(live[5], operation(3).raw());
+
+        let unmapped = gateway_dispatch_dma(
+            DeviceGatewayFunction::UnmapDmaBinding,
+            [binding.packed(), operation(4).raw(), 0, 0, 0, 0],
+            workspace(),
+            &mut devices,
+            &mut backings,
+            &mut pin_backend,
+            &mut bindings,
+            &mut binding_backend,
+            &mut control,
+        );
+        assert_eq!(unmapped[0], DeviceGatewayStatus::Success as u64);
+        assert_eq!(
+            gateway_dispatch_dma(
+                DeviceGatewayFunction::ReleaseDmaBinding,
+                unmapped[1..7].try_into().unwrap(),
+                workspace(),
+                &mut devices,
+                &mut backings,
+                &mut pin_backend,
+                &mut bindings,
+                &mut binding_backend,
+                &mut control,
+            ),
+            [0; 8]
+        );
+
+        let unpinned = gateway_dispatch_dma(
+            DeviceGatewayFunction::UnpinDmaBacking,
+            [
+                backing.packed(),
+                operation(2).raw(),
+                operation(5).raw(),
+                0,
+                0,
+                0,
+            ],
+            workspace(),
+            &mut devices,
+            &mut backings,
+            &mut pin_backend,
+            &mut bindings,
+            &mut binding_backend,
+            &mut control,
+        );
+        assert_eq!(unpinned[0], DeviceGatewayStatus::Success as u64);
+        assert_eq!(unpinned[4..8], [0xA5A5_A5A5_A5A5_A5A5; 4]);
+        assert_eq!(
+            gateway_dispatch_dma(
+                DeviceGatewayFunction::ReleaseDmaBacking,
+                [
+                    backing.packed(),
+                    operation(2).raw(),
+                    operation(5).raw(),
+                    0,
+                    0,
+                    0,
+                ],
+                workspace(),
+                &mut devices,
+                &mut backings,
+                &mut pin_backend,
+                &mut bindings,
+                &mut binding_backend,
+                &mut control,
+            ),
+            [0; 8]
+        );
+
+        write_dma_control_block(&mut control, request).unwrap();
+        let terminal = gateway_dispatch_dma(
+            DeviceGatewayFunction::PrepareDmaBacking,
+            [0; 6],
+            workspace(),
+            &mut devices,
+            &mut backings,
+            &mut pin_backend,
+            &mut bindings,
+            &mut binding_backend,
+            &mut control,
+        );
+        assert_eq!(terminal[0], DeviceGatewayStatus::TerminalAborted as u64);
+        let terminal = read_dma_control_block(&control, workspace()).unwrap();
+        assert_eq!(terminal.phase(), DmaBackingControlPhase::TerminalAborted);
+        assert_eq!(terminal.backing(), Some(backing));
     }
 
     #[test]

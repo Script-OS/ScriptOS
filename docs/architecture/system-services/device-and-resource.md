@@ -511,6 +511,35 @@ control page同时只允许一个request phase；operation一旦可能到达HS�
 携带opaque backing/binding/lease、checked range、direction和operation；HS仍从ledger重新解析workspace、
 page set与device domain，不能把寄存器回显当权威。
 
+12–21的register/page wire固定如下；表中`args`是`a0..a5`，response是status之后的`a1..a7`，未列槽必须
+为0。workspace永远由停止的formal trap context派生，不占wire字段：
+
+| function | request | success/terminal response |
+|---:|---|---|
+| 12 `PrepareDmaBacking` | `args=[0;6]`；page=`Request` | page=`Prepared(backing)`、`Committed(backing)`或`TerminalAborted(backing)` |
+| 13/14 `Commit/AbortDmaBacking` | `args=[backing,pin_operation,0,0,0,0]`；page必须是同一`Prepared` | page=`Committed`或`TerminalAborted` |
+| 15 `UnpinDmaBacking` | `args=[backing,pin_operation,unpin_operation,0,0,0]` | `[backing,pin_operation,unpin_operation,page_set_digest[0..4]]` |
+| 16 `ReleaseDmaBacking` | 同上；HS从自己的Unpinned tombstone重建grant | 全0 |
+| 17 `PrepareDmaBinding` | `[lease,backing,offset,length,direction,operation]` | Prepared只返回`binding`；AlreadyCommitted返回下述live grant |
+| 18/19 `Commit/AbortDmaBinding` | `[binding,mapping_operation,0,0,0,0]` | commit live grant；abort全0 |
+| 20 `UnmapDmaBinding` | `[binding,unmap_operation,0,0,0,0]` | `[binding,lease,lease_epoch,backing,mapping_operation,unmap_operation,0]` |
+| 21 `ReleaseDmaBinding` | `args`恰为上述receipt的前6项 | 全0 |
+
+binding live grant固定为
+`[binding,lease,lease_epoch,backing,mapping_operation,device_address,0]`。offset/length/direction/workspace不靠
+压缩或弱hash回显：kernel只从自己保留的exact mapping journal重建完整grant，并要求返回的binding、lease、
+epoch、backing和operation全等；HiveBase同一operation tombstone则负责证明该journal的其余字段没有漂移。
+backing pin/unpin之所以分别使用page与register，是因为32-byte page-set digest加页记录不能安全塞入寄存器，
+而unpin只需由HS既有backing tombstone回显exact digest。不能为了追求统一wire再增加第二个control page。
+
+`DeviceGenerationOwner`内部最多一个`Idle | BackingReconcile(operation) |
+BindingReconcile(operation)`transport journal。它不是第二份资源权威，只保存恢复同一次同步gateway调用所需的
+request事实。任一调用一旦可能进入HS，在收到并全等验证Success/TerminalAborted以前都不得回Idle；这期间
+不同operation、MMIO新工作和Device发布都返回`ProviderDead`。control page写入后执行release fence，读取前
+执行acquire fence；success/terminal response被本地ledger消费并完成scrub后，page才可借给下一事务。反向也
+一样：既有MMIO session只要仍保留`reconciliation_operation`，12–21就不得开始或恢复另一条DMA事务。这里的
+互斥边界是整个generation owner，而不是某个wire子协议；MMIO与DMA不能各自维持一条不确定事务。
+
 physical external interrupt不直接变成VU trap或普通IPC message。HiveBase先在per-generation bounded
 claim ledger记录`PhysicalDeviceId + lease/epoch + source identity/epoch + sequence`，再只向该workspace
 当前active/resident hart集合注入VSEIP。VS external trap通过function 22读取由当前HS trap context派生的
