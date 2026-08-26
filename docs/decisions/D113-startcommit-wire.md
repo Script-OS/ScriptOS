@@ -41,10 +41,14 @@ BootServiceSet 的有界 CPU/时间预算与退避重新导入；预算暂时耗
 `BootMemoryHandoff` 的 import stream 数据面采用 handoff-owned、bounded、sealed、`RO+NX` 的
 temporary import window，不采用逐三个 `u64` 的 `SnapshotRead` trap stream。窗口只映射到 exact
 SYSTEM MM AddressSpace，由 boot layout 选择 GVA；其 header 绑定 schema、exact bytes、transfer
-digest、handoff object generation 与 StartFact。它是 transport-only kernel projection，不是普通
+digest以及预seal即可确定的generation/source/bundle/registry与memory substrate事实。完整StartFact、
+handoff object generation、InitialHandleTable snapshot与registry digest只能在StartCommit形成后由
+`BootMemoryHandoffArmedFact + BootImportWindowBinding`追加绑定，不能写入预启动sealed bytes。它是
+transport-only kernel projection，不是普通
 Buffer/MemoryObject，不进入将被导入的 MemoryObject/MappingRecord/VirtualLayoutRegistry 语义集合，
 但必须进入 boot teardown 的机械 PTE/resident journal。MM bootstrap 期间固定在 decision hart，
 成功 Ready composite 或 generation teardown 都必须在 source/materializer 可释放前撤销窗口、完成
-相应 fence 并取得 exact closure。Native ABI 只保留一次 `ImportWindowDescribe`；旧
+相应fence并取得exact closure；HiveBase只能在closure后scrub/revoke，失败时保持window已关闭但MM未
+Ready的可重试状态，不能重开映射。全部exact scrub receipts核对后才推进resident generation。Native ABI只保留一次 `ImportWindowDescribe`；旧
 `SnapshotDescribe/SnapshotRead` 编号、三-word chunk 和最大 serialized `.bss` staging 直接删除，
 不保留 decoder 或 fallback。

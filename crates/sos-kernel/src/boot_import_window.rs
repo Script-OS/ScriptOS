@@ -1,0 +1,1174 @@
+//! SYSTEM MM temporary boot import window 的唯一机械 journal。
+//!
+//! 本模块不创建第二套页权威：backing/content/attachment/recycle 全部进入
+//! [`ResidentPageAuthority`]，PTE/ASID/fence 全部进入 [`StartCommitAuthority`] 内的
+//! [`crate::vm::VmCore`]。它只拥有跨两者的线性 transaction token 与 late-bound
+//! StartFact/handoff identity，确保 transport 不伪装成 MemoryObject/MappingRecord。
+
+use core::mem::MaybeUninit;
+
+use shared::kernel_abi::KernelStatus;
+
+use crate::{
+    boot_memory_handoff::BootMemoryHandoffArmedFact,
+    capability::ObjectRef,
+    fault::{
+        BootTransportBackingReceipt, BootTransportContentReceipt, BootTransportPageFact,
+        BootTransportPageIdentity, MaterializingBootTransportPage, PreparedBootTransportRetire,
+        PreparedBootTransportSlot, ResidentPageAuthority, ResidentScrubRequest,
+        ScrubbedResidentReceipt,
+    },
+    lifecycle::{
+        AddressSpaceId, BootGenerationId, BootImportWindowProjection,
+        PreparedBootImportWindowClose, ProcessHandleTableAccess, ProcessPublicationAccess,
+        RootRoleId, StartCommitAuthority, StartFact,
+    },
+    vm,
+};
+
+const BINDING_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootImportWindowBinding v1\0";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BootImportWindowPhase {
+    Vacant,
+    Building,
+    PagesLive,
+    Sealed,
+    Armed,
+    ClosePrepared,
+    /// PTE 已清除且 translation closure 已完成，等待 HiveBase scrub receipts。
+    Closing,
+    Closed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BootImportWindowPagePhase {
+    Empty,
+    Reserved,
+    Materializing,
+    VmBoundMaterializing,
+    Live,
+    Closing,
+    Recycled,
+}
+
+/// 在任何 backing/PTE mutation 前即可确定的 binding seed。它不包含晚于布局 seal
+/// 才形成的 StartFact、InitialHandleTable snapshot 或 handoff object。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct BootImportWindowSeed {
+    generation: BootGenerationId,
+    bundle_digest: [u8; 32],
+    source_lease_epoch: u64,
+    mm_role: RootRoleId,
+    mm_address_space: AddressSpaceId,
+    gva: u64,
+    exact_bytes: u64,
+    schema_revision: u32,
+    transfer_digest: [u8; 32],
+}
+
+impl BootImportWindowSeed {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) const fn new(
+        generation: BootGenerationId,
+        bundle_digest: [u8; 32],
+        source_lease_epoch: u64,
+        mm_role: RootRoleId,
+        mm_address_space: AddressSpaceId,
+        gva: u64,
+        exact_bytes: u64,
+        schema_revision: u32,
+        transfer_digest: [u8; 32],
+    ) -> Option<Self> {
+        if generation.raw() == 0
+            || digest_is_zero(&bundle_digest)
+            || source_lease_epoch == 0
+            || mm_role.raw() == 0
+            || mm_address_space.generation == 0
+            || gva == 0
+            || gva & (vm::PAGE_SIZE - 1) != 0
+            || exact_bytes == 0
+            || schema_revision == 0
+            || digest_is_zero(&transfer_digest)
+        {
+            None
+        } else {
+            Some(Self {
+                generation,
+                bundle_digest,
+                source_lease_epoch,
+                mm_role,
+                mm_address_space,
+                gva,
+                exact_bytes,
+                schema_revision,
+                transfer_digest,
+            })
+        }
+    }
+
+    fn mapped_bytes(self) -> Option<u64> {
+        self.exact_bytes
+            .checked_add(vm::PAGE_SIZE - 1)
+            .map(|rounded| rounded & !(vm::PAGE_SIZE - 1))
+    }
+}
+
+/// gateway 完成整窗 explicit encoding、尾页清零、逐页 write-window revoke 与
+/// aggregate digest 校验后返回的一次性 seal receipt。
+pub(crate) struct BootImportWindowSealReceipt {
+    binding_digest: [u8; 32],
+    page_count: u32,
+    transfer_digest: [u8; 32],
+    source_seal_epoch: u64,
+}
+
+impl BootImportWindowSealReceipt {
+    #[allow(dead_code)] // C3 trusted transport encoder 接线后使用。
+    pub(crate) const fn from_hivebase(
+        binding_digest: [u8; 32],
+        page_count: u32,
+        transfer_digest: [u8; 32],
+        source_seal_epoch: u64,
+    ) -> Option<Self> {
+        if digest_is_zero(&binding_digest)
+            || page_count == 0
+            || digest_is_zero(&transfer_digest)
+            || source_seal_epoch == 0
+        {
+            None
+        } else {
+            Some(Self {
+                binding_digest,
+                page_count,
+                transfer_digest,
+                source_seal_epoch,
+            })
+        }
+    }
+}
+
+/// gateway acquisition/write 的 exact page request。它不携带物理 backing 地址，也不给调用者
+/// 选择 resident id；page identity 由本 journal 与 resident authority 联合铸造。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct BootImportWindowPageRequest {
+    identity: BootTransportPageIdentity,
+    page: vm::ResidentPageId,
+    byte_offset: u64,
+    source_bytes: u32,
+}
+
+impl BootImportWindowPageRequest {
+    pub(crate) const fn identity(self) -> BootTransportPageIdentity {
+        self.identity
+    }
+
+    pub(crate) const fn page(self) -> vm::ResidentPageId {
+        self.page
+    }
+
+    pub(crate) const fn byte_offset(self) -> u64 {
+        self.byte_offset
+    }
+
+    pub(crate) const fn source_bytes(self) -> u32 {
+        self.source_bytes
+    }
+}
+
+/// `ImportWindowDescribe(1)` 的 kernel-derived 结果。它是数据描述，不是映射或
+/// backing capability；每次调用仍须通过 exact current StartFact/handoff 重查。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct BootImportWindowDescription {
+    pub(crate) gva: u64,
+    pub(crate) exact_bytes: u64,
+    pub(crate) schema_revision: u32,
+}
+
+#[must_use = "a prepared import-window close must be committed inside the same mutation gate"]
+pub(crate) struct PreparedBootImportWindowCommit<const PAGES: usize> {
+    lifecycle: PreparedBootImportWindowClose,
+    page_count: usize,
+    unmaps: [MaybeUninit<vm::PreparedPageUnmap>; PAGES],
+    resident_retirements: [MaybeUninit<PreparedBootTransportRetire>; PAGES],
+}
+
+#[must_use = "prepared scrub receipts must be committed or returned for exact retry"]
+pub(crate) struct PreparedBootImportWindowRecycle<const PAGES: usize> {
+    page_count: usize,
+    scrubbed: [Option<ScrubbedResidentReceipt>; PAGES],
+}
+
+/// 单代、单 SYSTEM MM window journal。`PAGES` 是 boot profile ceiling，不是 ABI。
+#[must_use = "a boot import window must be closed or rolled back explicitly"]
+pub(crate) struct BootImportWindowAuthority<const PAGES: usize> {
+    phase: BootImportWindowPhase,
+    seed: Option<BootImportWindowSeed>,
+    binding_digest: [u8; 32],
+    projection: Option<BootImportWindowProjection>,
+    armed: Option<BootMemoryHandoffArmedFact>,
+    page_count: usize,
+    reserved_count: usize,
+    live_count: usize,
+    page_phases: [BootImportWindowPagePhase; PAGES],
+    reserved: [MaybeUninit<PreparedBootTransportSlot>; PAGES],
+    leaf_reservations: [MaybeUninit<vm::PreparedLeafReservation>; PAGES],
+    materializing: [MaybeUninit<MaterializingBootTransportPage>; PAGES],
+    prepared_maps: [MaybeUninit<vm::PreparedPageMap>; PAGES],
+    facts: [Option<BootTransportPageFact>; PAGES],
+    retirements: [MaybeUninit<PreparedBootTransportRetire>; PAGES],
+    closed_pages: [MaybeUninit<crate::lifecycle::BootImportWindowPageClosedFact>; PAGES],
+}
+
+impl<const PAGES: usize> BootImportWindowAuthority<PAGES> {
+    pub(crate) const fn new() -> Self {
+        Self {
+            phase: BootImportWindowPhase::Vacant,
+            seed: None,
+            binding_digest: [0; 32],
+            projection: None,
+            armed: None,
+            page_count: 0,
+            reserved_count: 0,
+            live_count: 0,
+            page_phases: [BootImportWindowPagePhase::Empty; PAGES],
+            reserved: [const { MaybeUninit::uninit() }; PAGES],
+            leaf_reservations: [const { MaybeUninit::uninit() }; PAGES],
+            materializing: [const { MaybeUninit::uninit() }; PAGES],
+            prepared_maps: [const { MaybeUninit::uninit() }; PAGES],
+            facts: [None; PAGES],
+            retirements: [const { MaybeUninit::uninit() }; PAGES],
+            closed_pages: [const { MaybeUninit::uninit() }; PAGES],
+        }
+    }
+
+    pub(crate) fn begin(&mut self, seed: BootImportWindowSeed) -> Result<(), KernelStatus> {
+        if self.phase != BootImportWindowPhase::Vacant {
+            return Err(KernelStatus::AlreadyCompleted);
+        }
+        let mapped_bytes = seed
+            .mapped_bytes()
+            .filter(|bytes| *bytes != 0)
+            .ok_or(KernelStatus::InvalidDescriptor)?;
+        let page_count = usize::try_from(mapped_bytes / vm::PAGE_SIZE)
+            .map_err(|_| KernelStatus::ResourceExhausted)?;
+        if page_count == 0 || page_count > PAGES || !vm::is_canonical_va(seed.gva) {
+            return Err(KernelStatus::ResourceExhausted);
+        }
+        seed.gva
+            .checked_add(mapped_bytes - 1)
+            .filter(|value| vm::is_canonical_va(*value))
+            .ok_or(KernelStatus::InvalidDescriptor)?;
+        self.binding_digest = binding_digest(seed);
+        self.seed = Some(seed);
+        self.page_count = page_count;
+        self.phase = BootImportWindowPhase::Building;
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn reserve_next_page<
+        const PROCESSES: usize,
+        const THREADS: usize,
+        const PERMITS: usize,
+        const HANDLES: usize,
+        const ADDRESS_SPACES: usize,
+        const AUTHORITIES: usize,
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+        const VM_POOL: usize,
+        const RESIDENTS: usize,
+        const ATTACHMENTS: usize,
+    >(
+        &mut self,
+        space: ObjectRef,
+        lifecycle: &mut StartCommitAuthority<
+            PROCESSES,
+            THREADS,
+            PERMITS,
+            HANDLES,
+            ADDRESS_SPACES,
+            AUTHORITIES,
+            PUB,
+            VM_POOL,
+        >,
+        resident: &mut ResidentPageAuthority<RESIDENTS, ATTACHMENTS>,
+    ) -> Result<BootImportWindowPageRequest, KernelStatus> {
+        if self.phase != BootImportWindowPhase::Building || self.reserved_count >= self.page_count {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let seed = self.seed.ok_or(KernelStatus::StalePermit)?;
+        if space.slot != seed.mm_address_space.slot
+            || space.generation != seed.mm_address_space.generation
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let page_index = self.reserved_count;
+        let identity = BootTransportPageIdentity::new(
+            seed.generation,
+            seed.source_lease_epoch,
+            seed.mm_address_space,
+            page_index as u32,
+            self.binding_digest,
+        )
+        .ok_or(KernelStatus::InvalidDescriptor)?;
+        let reserved = resident.reserve_boot_transport_page(identity)?;
+        let mapped_bytes = seed
+            .mapped_bytes()
+            .expect("Building seed retains a representable mapped size");
+        let leaf = match lifecycle.reserve_boot_import_window_leaf(
+            space,
+            seed.gva,
+            mapped_bytes,
+            page_index as u32,
+            reserved.page(),
+        ) {
+            Ok(leaf) => leaf,
+            Err(status) => {
+                resident.abort_reserved_boot_transport_page(reserved);
+                return Err(status);
+            }
+        };
+        let offset = page_index as u64 * vm::PAGE_SIZE;
+        let source_bytes = core::cmp::min(seed.exact_bytes - offset, vm::PAGE_SIZE) as u32;
+        let page = reserved.page();
+        self.reserved[page_index].write(reserved);
+        self.leaf_reservations[page_index].write(leaf);
+        self.page_phases[page_index] = BootImportWindowPagePhase::Reserved;
+        self.reserved_count += 1;
+        Ok(BootImportWindowPageRequest {
+            identity,
+            page,
+            byte_offset: offset,
+            source_bytes,
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn bind_reserved_page_backing<
+        const PROCESSES: usize,
+        const THREADS: usize,
+        const PERMITS: usize,
+        const HANDLES: usize,
+        const ADDRESS_SPACES: usize,
+        const AUTHORITIES: usize,
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+        const VM_POOL: usize,
+        const RESIDENTS: usize,
+        const ATTACHMENTS: usize,
+    >(
+        &mut self,
+        page_index: usize,
+        backing: BootTransportBackingReceipt,
+        lifecycle: &mut StartCommitAuthority<
+            PROCESSES,
+            THREADS,
+            PERMITS,
+            HANDLES,
+            ADDRESS_SPACES,
+            AUTHORITIES,
+            PUB,
+            VM_POOL,
+        >,
+        resident: &mut ResidentPageAuthority<RESIDENTS, ATTACHMENTS>,
+    ) -> Result<(), KernelStatus> {
+        if self.phase != BootImportWindowPhase::Building
+            || page_index >= self.reserved_count
+            || self.page_phases[page_index] != BootImportWindowPagePhase::Reserved
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        // SAFETY: Reserved phase owns both exact tokens.
+        let reserved = unsafe { self.reserved[page_index].assume_init_ref() };
+        resident.preflight_boot_transport_backing(reserved, &backing)?;
+        let reserved = unsafe { self.reserved[page_index].assume_init_read() };
+        let materializing = resident.commit_boot_transport_backing(reserved, backing);
+        self.materializing[page_index].write(materializing);
+        self.page_phases[page_index] = BootImportWindowPagePhase::Materializing;
+
+        // SAFETY: Materializing owns both tokens; failed bind restores the leaf token and
+        // retains the materializing backing for explicit scrub/retry.
+        let materializing = unsafe { self.materializing[page_index].assume_init_ref() };
+        let leaf = unsafe { self.leaf_reservations[page_index].assume_init_read() };
+        let prepared_map =
+            match lifecycle.bind_boot_import_window_leaf(leaf, materializing.resolved()) {
+                Ok(prepared) => prepared,
+                Err((status, leaf)) => {
+                    self.leaf_reservations[page_index].write(leaf);
+                    return Err(status);
+                }
+            };
+        self.prepared_maps[page_index].write(prepared_map);
+        self.page_phases[page_index] = BootImportWindowPagePhase::VmBoundMaterializing;
+        Ok(())
+    }
+
+    /// VM leaf bind 的 exact retry。第一次 bind 遇到可恢复的 authority拒绝时，fresh
+    /// backing仍由journal中的Materializing token拥有，调用者不能再次提交另一份backing。
+    pub(crate) fn resume_page_vm_binding<
+        const PROCESSES: usize,
+        const THREADS: usize,
+        const PERMITS: usize,
+        const HANDLES: usize,
+        const ADDRESS_SPACES: usize,
+        const AUTHORITIES: usize,
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+        const VM_POOL: usize,
+    >(
+        &mut self,
+        page_index: usize,
+        lifecycle: &mut StartCommitAuthority<
+            PROCESSES,
+            THREADS,
+            PERMITS,
+            HANDLES,
+            ADDRESS_SPACES,
+            AUTHORITIES,
+            PUB,
+            VM_POOL,
+        >,
+    ) -> Result<(), KernelStatus> {
+        if self.phase != BootImportWindowPhase::Building
+            || page_index >= self.reserved_count
+            || self.page_phases[page_index] != BootImportWindowPagePhase::Materializing
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let materializing = unsafe { self.materializing[page_index].assume_init_ref() };
+        let leaf = unsafe { self.leaf_reservations[page_index].assume_init_read() };
+        let prepared_map =
+            match lifecycle.bind_boot_import_window_leaf(leaf, materializing.resolved()) {
+                Ok(prepared) => prepared,
+                Err((status, leaf)) => {
+                    self.leaf_reservations[page_index].write(leaf);
+                    return Err(status);
+                }
+            };
+        self.prepared_maps[page_index].write(prepared_map);
+        self.page_phases[page_index] = BootImportWindowPagePhase::VmBoundMaterializing;
+        Ok(())
+    }
+
+    /// backing+VM plan 已固定后的可重试 content/seal publication。typed content
+    /// receipt失败不会消费materializing token或PTE plan；成功后commit半段不再失败。
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn publish_bound_page<
+        const PROCESSES: usize,
+        const THREADS: usize,
+        const PERMITS: usize,
+        const HANDLES: usize,
+        const ADDRESS_SPACES: usize,
+        const AUTHORITIES: usize,
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+        const VM_POOL: usize,
+        const RESIDENTS: usize,
+        const ATTACHMENTS: usize,
+    >(
+        &mut self,
+        page_index: usize,
+        content: BootTransportContentReceipt,
+        lifecycle: &mut StartCommitAuthority<
+            PROCESSES,
+            THREADS,
+            PERMITS,
+            HANDLES,
+            ADDRESS_SPACES,
+            AUTHORITIES,
+            PUB,
+            VM_POOL,
+        >,
+        resident: &mut ResidentPageAuthority<RESIDENTS, ATTACHMENTS>,
+    ) -> Result<bool, KernelStatus> {
+        if self.phase != BootImportWindowPhase::Building
+            || page_index >= self.reserved_count
+            || self.page_phases[page_index] != BootImportWindowPagePhase::VmBoundMaterializing
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        // SAFETY: VmBoundMaterializing retains both exact tokens until successful commit.
+        let materializing = unsafe { self.materializing[page_index].assume_init_ref() };
+        let prepared_content = resident.prepare_boot_transport_content(materializing, content)?;
+        let materializing = unsafe { self.materializing[page_index].assume_init_read() };
+        let seed = self.seed.expect("Building retains exact seed");
+        let gva = seed.gva + page_index as u64 * vm::PAGE_SIZE;
+        let fact = resident.commit_boot_transport_content_attached(
+            materializing,
+            prepared_content,
+            seed.mm_address_space,
+            gva,
+            self.binding_digest,
+        );
+        let prepared_map = unsafe { self.prepared_maps[page_index].assume_init_read() };
+        lifecycle.commit_boot_import_window_page_map(prepared_map);
+        self.facts[page_index] = Some(fact);
+        self.page_phases[page_index] = BootImportWindowPagePhase::Live;
+        self.live_count += 1;
+        let complete = self.live_count == self.page_count;
+        if complete {
+            self.phase = BootImportWindowPhase::PagesLive;
+        }
+        Ok(complete)
+    }
+
+    pub(crate) fn seal(
+        &mut self,
+        receipt: BootImportWindowSealReceipt,
+    ) -> Result<BootImportWindowProjection, KernelStatus> {
+        if self.phase != BootImportWindowPhase::PagesLive
+            || self.page_count != self.reserved_count
+            || self.page_count != self.live_count
+            || receipt.binding_digest != self.binding_digest
+            || receipt.page_count as usize != self.page_count
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let seed = self.seed.ok_or(KernelStatus::StalePermit)?;
+        if receipt.transfer_digest != seed.transfer_digest || receipt.source_seal_epoch == 0 {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let projection = BootImportWindowProjection {
+            generation: seed.generation,
+            role: seed.mm_role,
+            gva: seed.gva,
+            exact_bytes: seed.exact_bytes,
+            schema_revision: seed.schema_revision,
+            source_lease_epoch: seed.source_lease_epoch,
+            source_seal_epoch: receipt.source_seal_epoch,
+            transfer_digest: seed.transfer_digest,
+        };
+        self.projection = Some(projection);
+        self.phase = BootImportWindowPhase::Sealed;
+        Ok(projection)
+    }
+
+    pub(crate) fn arm<
+        const PROCESSES: usize,
+        const THREADS: usize,
+        const PERMITS: usize,
+        const HANDLES: usize,
+        const ADDRESS_SPACES: usize,
+        const AUTHORITIES: usize,
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+        const VM_POOL: usize,
+    >(
+        &mut self,
+        fact: BootMemoryHandoffArmedFact,
+        lifecycle: &StartCommitAuthority<
+            PROCESSES,
+            THREADS,
+            PERMITS,
+            HANDLES,
+            ADDRESS_SPACES,
+            AUTHORITIES,
+            PUB,
+            VM_POOL,
+        >,
+    ) -> Result<(), KernelStatus> {
+        if self.phase != BootImportWindowPhase::Sealed {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let seed = self.seed.ok_or(KernelStatus::StalePermit)?;
+        let projection = self.projection.ok_or(KernelStatus::StalePermit)?;
+        let start = fact.start();
+        if fact.generation() != seed.generation
+            || fact.mm_role() != seed.mm_role
+            || start.address_space != seed.mm_address_space
+            || start.context.process != start.process
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        if lifecycle.start_fact(start.process)? != start {
+            return Err(KernelStatus::StalePermit);
+        }
+        lifecycle.verify_boot_import_window_open(seed.mm_address_space, projection)?;
+        self.armed = Some(fact);
+        self.phase = BootImportWindowPhase::Armed;
+        Ok(())
+    }
+
+    pub(crate) fn describe(
+        &self,
+        handoff: ObjectRef,
+        start: StartFact,
+    ) -> Result<BootImportWindowDescription, KernelStatus> {
+        if self.phase != BootImportWindowPhase::Armed {
+            return Err(KernelStatus::StalePermit);
+        }
+        let fact = self.armed.ok_or(KernelStatus::StalePermit)?;
+        let projection = self.projection.ok_or(KernelStatus::StalePermit)?;
+        if fact.object() != handoff || fact.start() != start {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok(BootImportWindowDescription {
+            gva: projection.gva,
+            exact_bytes: projection.exact_bytes,
+            schema_revision: projection.schema_revision,
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn prepare_close<
+        const PROCESSES: usize,
+        const THREADS: usize,
+        const PERMITS: usize,
+        const HANDLES: usize,
+        const ADDRESS_SPACES: usize,
+        const AUTHORITIES: usize,
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+        const VM_POOL: usize,
+        const RESIDENTS: usize,
+        const ATTACHMENTS: usize,
+    >(
+        &mut self,
+        handoff: ObjectRef,
+        start: StartFact,
+        lifecycle: &mut StartCommitAuthority<
+            PROCESSES,
+            THREADS,
+            PERMITS,
+            HANDLES,
+            ADDRESS_SPACES,
+            AUTHORITIES,
+            PUB,
+            VM_POOL,
+        >,
+        resident: &ResidentPageAuthority<RESIDENTS, ATTACHMENTS>,
+    ) -> Result<PreparedBootImportWindowCommit<PAGES>, KernelStatus> {
+        self.describe(handoff, start)?;
+        let seed = self.seed.ok_or(KernelStatus::StalePermit)?;
+        let projection = self.projection.ok_or(KernelStatus::StalePermit)?;
+        let lifecycle_gate =
+            lifecycle.prepare_boot_import_window_close(seed.mm_address_space, projection)?;
+        let mut plan = PreparedBootImportWindowCommit {
+            lifecycle: lifecycle_gate,
+            page_count: self.page_count,
+            unmaps: [const { MaybeUninit::uninit() }; PAGES],
+            resident_retirements: [const { MaybeUninit::uninit() }; PAGES],
+        };
+        let mut prepared_count = 0usize;
+        for index in 0..self.page_count {
+            let Some(fact) = self.facts[index] else {
+                abort_unmap_prefix(lifecycle, &mut plan.unmaps, prepared_count);
+                return Err(KernelStatus::StalePermit);
+            };
+            let gva = seed.gva + index as u64 * vm::PAGE_SIZE;
+            let retire = match resident.prepare_boot_transport_retire(
+                fact,
+                seed.mm_address_space,
+                gva,
+                self.binding_digest,
+            ) {
+                Ok(retire) => retire,
+                Err(status) => {
+                    abort_unmap_prefix(lifecycle, &mut plan.unmaps, prepared_count);
+                    return Err(status);
+                }
+            };
+            let unmap = match lifecycle.prepare_boot_import_window_page_unmap(
+                &plan.lifecycle,
+                index as u32,
+                fact.page().resident_id(),
+            ) {
+                Ok(unmap) => unmap,
+                Err(status) => {
+                    abort_unmap_prefix(lifecycle, &mut plan.unmaps, prepared_count);
+                    return Err(status);
+                }
+            };
+            plan.resident_retirements[index].write(retire);
+            plan.unmaps[index].write(unmap);
+            prepared_count += 1;
+        }
+        if prepared_count != self.page_count {
+            abort_unmap_prefix(lifecycle, &mut plan.unmaps, prepared_count);
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        for phase in self.page_phases.iter_mut().take(self.page_count) {
+            *phase = BootImportWindowPagePhase::Closing;
+        }
+        self.phase = BootImportWindowPhase::ClosePrepared;
+        Ok(plan)
+    }
+
+    /// Ready composite 放弃 effect-free close plan 时恢复全部 VM reservations。
+    pub(crate) fn abort_prepared_close<
+        const PROCESSES: usize,
+        const THREADS: usize,
+        const PERMITS: usize,
+        const HANDLES: usize,
+        const ADDRESS_SPACES: usize,
+        const AUTHORITIES: usize,
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+        const VM_POOL: usize,
+    >(
+        &mut self,
+        mut prepared: PreparedBootImportWindowCommit<PAGES>,
+        lifecycle: &mut StartCommitAuthority<
+            PROCESSES,
+            THREADS,
+            PERMITS,
+            HANDLES,
+            ADDRESS_SPACES,
+            AUTHORITIES,
+            PUB,
+            VM_POOL,
+        >,
+    ) {
+        assert_eq!(self.phase, BootImportWindowPhase::ClosePrepared);
+        assert_eq!(prepared.page_count, self.page_count);
+        abort_unmap_prefix(lifecycle, &mut prepared.unmaps, prepared.page_count);
+        for phase in self.page_phases.iter_mut().take(self.page_count) {
+            *phase = BootImportWindowPagePhase::Live;
+        }
+        self.phase = BootImportWindowPhase::Armed;
+    }
+
+    /// 不可失败地清除整窗 PTE 并完成每页 translation closure。此后 window 已对 MM
+    /// 永久关闭，但 resident backing 仍保留 exact attachment，等待 HiveBase scrub。
+    pub(crate) fn commit_close<
+        const PROCESSES: usize,
+        const THREADS: usize,
+        const PERMITS: usize,
+        const HANDLES: usize,
+        const ADDRESS_SPACES: usize,
+        const AUTHORITIES: usize,
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+        const VM_POOL: usize,
+    >(
+        &mut self,
+        prepared: PreparedBootImportWindowCommit<PAGES>,
+        lifecycle: &mut StartCommitAuthority<
+            PROCESSES,
+            THREADS,
+            PERMITS,
+            HANDLES,
+            ADDRESS_SPACES,
+            AUTHORITIES,
+            PUB,
+            VM_POOL,
+        >,
+    ) {
+        assert_eq!(self.phase, BootImportWindowPhase::ClosePrepared);
+        assert_eq!(prepared.page_count, self.page_count);
+        for index in 0..prepared.page_count {
+            // PTE V clear + exact resident-hart fence precede any scrub/recycle request.
+            let unmap = unsafe { prepared.unmaps[index].assume_init_read() };
+            let closed = lifecycle.commit_boot_import_window_page_unmap(
+                &prepared.lifecycle,
+                index as u32,
+                unmap,
+            );
+            let retire = unsafe { prepared.resident_retirements[index].assume_init_read() };
+            assert_eq!(
+                closed.page(),
+                self.facts[index]
+                    .expect("Closing retains page fact")
+                    .page()
+                    .resident_id()
+            );
+            self.retirements[index].write(retire);
+            self.closed_pages[index].write(closed);
+        }
+        lifecycle.commit_boot_import_window_close(prepared.lifecycle);
+        self.phase = BootImportWindowPhase::Closing;
+    }
+
+    /// HiveBase 只能在 phase=Closing（全部 PTE 已关闭）后取得 scrub identity。
+    pub(crate) fn scrub_request(
+        &self,
+        page_index: usize,
+    ) -> Result<ResidentScrubRequest, KernelStatus> {
+        if self.phase != BootImportWindowPhase::Closing || page_index >= self.page_count {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let fact = self.facts[page_index].ok_or(KernelStatus::StalePermit)?;
+        ResidentScrubRequest::new(fact.page().resident_id(), fact.backing_operation())
+            .ok_or(KernelStatus::InvalidDescriptor)
+    }
+
+    /// 全批 scrub receipt 先只读核对；失败时把 move-only receipts 原样返还，调用方可按
+    /// HiveBase exact-idempotent gateway 修正/重取后重试，resident generation 零修改。
+    pub(crate) fn prepare_recycle<const RESIDENTS: usize, const ATTACHMENTS: usize>(
+        &self,
+        scrubbed: [Option<ScrubbedResidentReceipt>; PAGES],
+        resident: &ResidentPageAuthority<RESIDENTS, ATTACHMENTS>,
+    ) -> Result<
+        PreparedBootImportWindowRecycle<PAGES>,
+        (KernelStatus, [Option<ScrubbedResidentReceipt>; PAGES]),
+    > {
+        if self.phase != BootImportWindowPhase::Closing {
+            return Err((KernelStatus::OperationDenied, scrubbed));
+        }
+        for (index, receipt) in scrubbed.iter().enumerate().take(self.page_count) {
+            let Some(receipt) = receipt else {
+                return Err((KernelStatus::InvalidDescriptor, scrubbed));
+            };
+            // SAFETY: Closing owns the exact initialized canonical prefix.
+            let retire = unsafe { self.retirements[index].assume_init_ref() };
+            let closed = unsafe { self.closed_pages[index].assume_init_ref() };
+            if let Err(status) = resident.preflight_boot_transport_recycle(retire, closed, receipt)
+            {
+                return Err((status, scrubbed));
+            }
+        }
+        Ok(PreparedBootImportWindowRecycle {
+            page_count: self.page_count,
+            scrubbed,
+        })
+    }
+
+    pub(crate) fn commit_recycle<const RESIDENTS: usize, const ATTACHMENTS: usize>(
+        &mut self,
+        prepared: PreparedBootImportWindowRecycle<PAGES>,
+        resident: &mut ResidentPageAuthority<RESIDENTS, ATTACHMENTS>,
+    ) {
+        assert_eq!(self.phase, BootImportWindowPhase::Closing);
+        assert_eq!(prepared.page_count, self.page_count);
+        for (index, receipt) in prepared
+            .scrubbed
+            .into_iter()
+            .enumerate()
+            .take(prepared.page_count)
+        {
+            let receipt = receipt.expect("prepared recycle retains exact scrub receipt");
+            // SAFETY: prepared recycle verified every initialized Closing token.
+            let retire = unsafe { self.retirements[index].assume_init_read() };
+            let closed = unsafe { self.closed_pages[index].assume_init_read() };
+            resident.commit_boot_transport_retire(retire, closed, receipt);
+            self.page_phases[index] = BootImportWindowPagePhase::Recycled;
+            self.facts[index] = None;
+        }
+        self.phase = BootImportWindowPhase::Closed;
+    }
+
+    pub(crate) const fn phase(&self) -> BootImportWindowPhase {
+        self.phase
+    }
+
+    pub(crate) const fn binding_digest(&self) -> [u8; 32] {
+        self.binding_digest
+    }
+}
+
+impl<const PAGES: usize> Default for BootImportWindowAuthority<PAGES> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn abort_unmap_prefix<
+    const PAGES: usize,
+    const PROCESSES: usize,
+    const THREADS: usize,
+    const PERMITS: usize,
+    const HANDLES: usize,
+    const ADDRESS_SPACES: usize,
+    const AUTHORITIES: usize,
+    PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+    const VM_POOL: usize,
+>(
+    lifecycle: &mut StartCommitAuthority<
+        PROCESSES,
+        THREADS,
+        PERMITS,
+        HANDLES,
+        ADDRESS_SPACES,
+        AUTHORITIES,
+        PUB,
+        VM_POOL,
+    >,
+    unmaps: &mut [MaybeUninit<vm::PreparedPageUnmap>; PAGES],
+    count: usize,
+) {
+    for unmap in unmaps[..count].iter_mut().rev() {
+        // SAFETY: caller passes only the initialized canonical prefix.
+        lifecycle.abort_boot_import_window_page_unmap(unsafe { unmap.assume_init_read() });
+    }
+}
+
+fn binding_digest(seed: BootImportWindowSeed) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(BINDING_DIGEST_DOMAIN);
+    hasher.update(&seed.generation.raw().to_le_bytes());
+    hasher.update(&seed.bundle_digest);
+    hasher.update(&seed.source_lease_epoch.to_le_bytes());
+    hasher.update(&seed.mm_role.raw().to_le_bytes());
+    hasher.update(&seed.mm_address_space.slot.to_le_bytes());
+    hasher.update(&seed.mm_address_space.generation.to_le_bytes());
+    hasher.update(&seed.gva.to_le_bytes());
+    hasher.update(&seed.exact_bytes.to_le_bytes());
+    hasher.update(&seed.schema_revision.to_le_bytes());
+    hasher.update(&seed.transfer_digest);
+    *hasher.finalize().as_bytes()
+}
+
+const fn digest_is_zero(digest: &[u8; 32]) -> bool {
+    let mut nonzero = 0u8;
+    let mut index = 0usize;
+    while index < digest.len() {
+        nonzero |= digest[index];
+        index += 1;
+    }
+    nonzero == 0
+}
+
+#[cfg(test)]
+mod tests {
+    use security::{Deadline, RevocationStamp};
+    use shared::kernel_abi::{AbsoluteDeadline, ExecutionClass, HandleType, KERNEL_ABI_REVISION};
+
+    use super::*;
+    use crate::{
+        boot_memory_handoff::BootMemoryHandoffArmedFact,
+        capability::{ObjectAccess, PreparedBootInitialHandle},
+        fault::{ResidentCapabilityKey, ResidentPageAuthority},
+        lifecycle::{
+            testutil, AssemblyRevision, BootRootLaunchSpec, BootStartPublicationEffects,
+            BoundExecutionContext, ExecutionSubject, LaunchOperationId, MappingId, NoopPublication,
+            PackageInstanceId, WorkspaceId,
+        },
+    };
+
+    type Life = StartCommitAuthority<2, 2, 2, 4, 2, 2, NoopPublication, 96>;
+
+    struct NoObjects;
+
+    impl ObjectAccess for NoObjects {
+        fn current_revocation(&self, _object: ObjectRef) -> Result<RevocationStamp, KernelStatus> {
+            Ok(RevocationStamp::new(1, 0))
+        }
+
+        fn buffer_len(&self, _object: ObjectRef) -> Result<usize, KernelStatus> {
+            Err(KernelStatus::WrongHandleType)
+        }
+
+        fn read_buffer_exact(
+            &self,
+            _object: ObjectRef,
+            _output: &mut [u8],
+        ) -> Result<(), KernelStatus> {
+            Err(KernelStatus::WrongHandleType)
+        }
+
+        fn retain(&mut self, _object: ObjectRef) -> Result<(), KernelStatus> {
+            Ok(())
+        }
+
+        fn release(&mut self, _object: ObjectRef) {}
+    }
+
+    #[test]
+    fn sealed_window_is_ro_nx_late_bound_and_closed_before_recycle() {
+        const WINDOW_GVA: u64 = 0x0000_1000_0000;
+        const EXACT_BYTES: u64 = vm::PAGE_SIZE + 17;
+        let generation = BootGenerationId::new(70).unwrap();
+        let role = RootRoleId::new(1).unwrap();
+        let launch = LaunchOperationId::new(50).unwrap();
+        let assembly = AssemblyRevision::new(9).unwrap();
+
+        let mut lifecycle = Life::new(NoopPublication::new());
+        let mut resident = ResidentPageAuthority::<4, 1>::new(ResidentCapabilityKey::for_test());
+        let mut window = BootImportWindowAuthority::<2>::new();
+        let space = lifecycle.address_space_begin().unwrap();
+        let address_space = AddressSpaceId::new(space.slot, space.generation).unwrap();
+        let capacity = lifecycle
+            .reserve_boot_root_launch_capacity(space, generation, role, 0)
+            .unwrap();
+
+        let mut layout = testutil::fixture_boot_layout(launch, assembly);
+        for record in layout.mappings.iter().flatten().copied() {
+            lifecycle.address_space_map(space, record).unwrap();
+        }
+
+        let seed = BootImportWindowSeed::new(
+            generation,
+            [0x21; 32],
+            7,
+            role,
+            address_space,
+            WINDOW_GVA,
+            EXACT_BYTES,
+            1,
+            [0x31; 32],
+        )
+        .unwrap();
+        window.begin(seed).unwrap();
+        let mut backing_operations = [0u64; 2];
+        for index in 0..2 {
+            let request = window
+                .reserve_next_page(space, &mut lifecycle, &mut resident)
+                .unwrap();
+            assert_eq!(request.byte_offset(), index as u64 * vm::PAGE_SIZE);
+            assert_eq!(
+                request.source_bytes(),
+                if index == 0 { vm::PAGE_SIZE as u32 } else { 17 }
+            );
+            let operation = 100 + index as u64;
+            backing_operations[index] = operation;
+            let backing = BootTransportBackingReceipt::from_hivebase(
+                request.identity(),
+                request.page(),
+                0x0000_2000_0000 + index as u64 * vm::PAGE_SIZE,
+                operation,
+            )
+            .unwrap();
+            let content = BootTransportContentReceipt::from_hivebase(
+                request.identity(),
+                request.page(),
+                operation,
+                200 + index as u64,
+                [0x40 + index as u8; 32],
+                300 + index as u64,
+            )
+            .unwrap();
+            window
+                .bind_reserved_page_backing(index, backing, &mut lifecycle, &mut resident)
+                .unwrap();
+            assert_eq!(
+                window
+                    .publish_bound_page(index, content, &mut lifecycle, &mut resident)
+                    .unwrap(),
+                index == 1
+            );
+        }
+        assert_eq!(window.phase(), BootImportWindowPhase::PagesLive);
+        assert_eq!(
+            window.seal(
+                BootImportWindowSealReceipt::from_hivebase(
+                    window.binding_digest(),
+                    2,
+                    [0x32; 32],
+                    400,
+                )
+                .unwrap(),
+            ),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(window.phase(), BootImportWindowPhase::PagesLive);
+        let projection = window
+            .seal(
+                BootImportWindowSealReceipt::from_hivebase(
+                    window.binding_digest(),
+                    2,
+                    [0x31; 32],
+                    400,
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        layout.seal.boot_import_window = Some(projection);
+        lifecycle.address_space_seal(space, layout.seal).unwrap();
+
+        // transport 不在 MappingSet 中，但缺页、W/X 或额外 leaf 任一都会使 seal 失败；
+        // successful seal 因而同时证明 exact 两页均为 RO+NX。
+        assert!(layout.mappings.iter().flatten().all(|record| {
+            let end = record.base + record.size;
+            WINDOW_GVA + 2 * vm::PAGE_SIZE <= record.base || WINDOW_GVA >= end
+        }));
+
+        let spec = BootRootLaunchSpec {
+            context: BoundExecutionContext {
+                subject: ExecutionSubject::BootRoot { generation, role },
+                workspace: WorkspaceId::new(20).unwrap(),
+                package_instance: PackageInstanceId::new(1).unwrap(),
+                process: capacity.process(),
+            },
+            workspace_generation: 1,
+            launch,
+            assembly,
+            abi_revision: KERNEL_ABI_REVISION,
+            execution_class: ExecutionClass::NativeRv64Integer,
+            deadline: AbsoluteDeadline::new(150, 3),
+            entry: MappingId::new(testutil::FIXTURE_ENTRY).unwrap(),
+            entry_offset: testutil::FIXTURE_ENTRY_OFFSET,
+            stack: MappingId::new(testutil::FIXTURE_STACK).unwrap(),
+            initial_sp_offset: testutil::FIXTURE_SP_OFFSET,
+            tls: Some(MappingId::new(testutil::FIXTURE_TLS).unwrap()),
+            tls_offset: 0,
+            initial_handle_count: 0,
+        };
+        let draft_plan = lifecycle
+            .prepare_boot_root_launch_draft(&capacity, spec)
+            .unwrap();
+        let draft = lifecycle.commit_boot_root_launch_draft(capacity, draft_plan);
+        let mut no_handles: [Option<PreparedBootInitialHandle>; 0] = [];
+        let handle_plan = lifecycle
+            .prepare_boot_root_handle_staging(&draft, &no_handles)
+            .unwrap();
+        let table = lifecycle.commit_boot_root_handle_staging(&draft, handle_plan, &mut no_handles);
+        let start_plan = lifecycle
+            .preflight_boot_start_commit(&draft, None, table, &NoObjects, Deadline::new(100, 3))
+            .unwrap();
+        let start = lifecycle.commit_boot_start_with(
+            start_plan,
+            BootStartPublicationEffects {
+                provides_ipc: false,
+                requires_device_reclaim: false,
+            },
+            |_| {},
+        );
+        let handoff = ObjectRef::new(HandleType::BootMemoryHandoff, 0, 1).unwrap();
+        let armed = BootMemoryHandoffArmedFact::for_test(
+            handoff, generation, role, start, table, [0x55; 32],
+        );
+        window.arm(armed, &lifecycle).unwrap();
+        assert_eq!(
+            window.describe(handoff, start).unwrap(),
+            BootImportWindowDescription {
+                gva: WINDOW_GVA,
+                exact_bytes: EXACT_BYTES,
+                schema_revision: 1,
+            }
+        );
+        let wrong_handoff = ObjectRef::new(HandleType::BootMemoryHandoff, 0, 2).unwrap();
+        assert_eq!(
+            window.describe(wrong_handoff, start),
+            Err(KernelStatus::StalePermit)
+        );
+
+        let abandoned_close = window
+            .prepare_close(handoff, start, &mut lifecycle, &resident)
+            .unwrap();
+        assert_eq!(window.phase(), BootImportWindowPhase::ClosePrepared);
+        window.abort_prepared_close(abandoned_close, &mut lifecycle);
+        assert_eq!(window.phase(), BootImportWindowPhase::Armed);
+        assert!(lifecycle
+            .verify_boot_import_window_open(address_space, projection)
+            .is_ok());
+        let close = window
+            .prepare_close(handoff, start, &mut lifecycle, &resident)
+            .unwrap();
+        let closures = lifecycle.test_translation_closures();
+        window.commit_close(close, &mut lifecycle);
+        assert_eq!(lifecycle.test_translation_closures(), closures + 2);
+        assert_eq!(window.phase(), BootImportWindowPhase::Closing);
+        assert_eq!(
+            lifecycle.verify_boot_import_window_open(address_space, projection),
+            Err(KernelStatus::StalePermit)
+        );
+        let request0 = window.scrub_request(0).unwrap();
+        let request1 = window.scrub_request(1).unwrap();
+        assert_eq!(request0.backing_operation(), backing_operations[0]);
+        assert_eq!(request1.backing_operation(), backing_operations[1]);
+        let wrong_scrubbed = [
+            ScrubbedResidentReceipt::from_hivebase(request0.page(), backing_operations[0] + 1),
+            ScrubbedResidentReceipt::from_hivebase(request1.page(), backing_operations[1]),
+        ];
+        let (status, _returned) = match window.prepare_recycle(wrong_scrubbed, &resident) {
+            Err(error) => error,
+            Ok(_) => panic!("wrong scrub operation must fail closed"),
+        };
+        assert_eq!(status, KernelStatus::OperationDenied);
+        assert_eq!(window.phase(), BootImportWindowPhase::Closing);
+        let scrubbed = [
+            ScrubbedResidentReceipt::from_hivebase(request0.page(), backing_operations[0]),
+            ScrubbedResidentReceipt::from_hivebase(request1.page(), backing_operations[1]),
+        ];
+        let recycle = window.prepare_recycle(scrubbed, &resident).unwrap();
+        window.commit_recycle(recycle, &mut resident);
+        assert_eq!(window.phase(), BootImportWindowPhase::Closed);
+        assert_eq!(
+            window.describe(handoff, start),
+            Err(KernelStatus::StalePermit)
+        );
+    }
+}

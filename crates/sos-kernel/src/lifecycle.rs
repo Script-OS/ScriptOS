@@ -833,6 +833,92 @@ impl InitialPagerMode {
     }
 }
 
+/// SYSTEM MM 启动导入窗口在不可变初始布局中的独立 transport projection。
+///
+/// 这不是 [`MappingRecord`]，也不授予普通 MemoryObject、fault、DMA 或运行期
+/// 映射权。窗口只能属于 exact BootWired root；页面权限固定为 RO+NX，映射长度
+/// 由 `exact_bytes` 向上取整得到。`transfer_digest` 绑定预启动即可确定的 canonical
+/// memory substrate stream；StartFact/InitialHandleTable/handoff object 等晚于布局 seal
+/// 才形成的事实由独立 window authority 在 StartCommit 时追加绑定，不能被预猜进这里。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BootImportWindowProjection {
+    pub(crate) generation: BootGenerationId,
+    pub(crate) role: RootRoleId,
+    pub(crate) gva: u64,
+    pub(crate) exact_bytes: u64,
+    pub(crate) schema_revision: u32,
+    pub(crate) source_lease_epoch: u64,
+    pub(crate) source_seal_epoch: u64,
+    pub(crate) transfer_digest: [u8; 32],
+}
+
+impl BootImportWindowProjection {
+    pub const fn generation(self) -> BootGenerationId {
+        self.generation
+    }
+
+    pub const fn role(self) -> RootRoleId {
+        self.role
+    }
+
+    pub const fn gva(self) -> u64 {
+        self.gva
+    }
+
+    pub const fn exact_bytes(self) -> u64 {
+        self.exact_bytes
+    }
+
+    pub const fn schema_revision(self) -> u32 {
+        self.schema_revision
+    }
+
+    pub const fn source_lease_epoch(self) -> u64 {
+        self.source_lease_epoch
+    }
+
+    pub const fn source_seal_epoch(self) -> u64 {
+        self.source_seal_epoch
+    }
+
+    pub const fn transfer_digest(self) -> [u8; 32] {
+        self.transfer_digest
+    }
+
+    pub fn mapped_bytes(self) -> Option<u64> {
+        self.exact_bytes
+            .checked_add(vm::PAGE_SIZE - 1)
+            .map(|rounded| rounded & !(vm::PAGE_SIZE - 1))
+    }
+
+    fn validate_for(
+        self,
+        pager: InitialPagerMode,
+        mappings: &[Option<MappingRecord>; MAX_LAYOUT_MAPPINGS],
+    ) -> Result<(), KernelStatus> {
+        if pager
+            != (InitialPagerMode::BootWired {
+                generation: self.generation,
+                role: self.role,
+            })
+            || self.gva & (vm::PAGE_SIZE - 1) != 0
+            || !vm::is_canonical_va(self.gva)
+            || self.exact_bytes == 0
+            || self.schema_revision == 0
+            || self.source_lease_epoch == 0
+            || self.source_seal_epoch == 0
+            || self.transfer_digest.iter().all(|byte| *byte == 0)
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let mapped_bytes = self
+            .mapped_bytes()
+            .filter(|bytes| *bytes != 0)
+            .ok_or(KernelStatus::InvalidDescriptor)?;
+        validate_boot_import_window_range(self.gva, mapped_bytes, mappings)
+    }
+}
+
 /// InitialLayoutSeal：sealed AddressSpace 固定的不可变布局事实。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InitialLayoutSeal {
@@ -851,6 +937,9 @@ pub struct InitialLayoutSeal {
     pub startup_data_offset: u32,
     pub startup_data_bytes: u32,
     pub env_mapping: Option<MappingId>,
+    /// 仅 SYSTEM MM BootWired root 可存在的临时 RO+NX transport projection。
+    /// canonical MappingSet/被导入 registry 明确排除它；完整 seal digest 独立绑定。
+    pub boot_import_window: Option<BootImportWindowProjection>,
     /// 当前 mapping generation；所有 record 的 generation 必须等于它。
     pub layout_generation: u32,
     pub entropy_quality: u32,
@@ -861,6 +950,9 @@ pub struct InitialLayoutSeal {
 pub struct SealedLayout {
     pub seal: InitialLayoutSeal,
     pub mappings: [Option<MappingRecord>; MAX_LAYOUT_MAPPINGS],
+    /// 机械 PTE 生命周期，不属于 immutable seal 内容。Ready 或 typed teardown
+    /// 完成 exact unmap+fence 后变为 false，seal 仍保留历史 projection。
+    boot_import_window_open: bool,
 }
 
 /// StartPermit 内部保存的初始线程计划（StartPrepare 机械核对后的快照）。
@@ -1420,6 +1512,54 @@ pub(crate) struct PreparedInitialLayoutSeal {
     address_space: AddressSpaceId,
     root: vm::TableRef,
     seal: InitialLayoutSeal,
+}
+
+/// exact sealed MM AddressSpace 上 temporary import projection 的关闭 gate。
+/// 它只固定 lifecycle 中不可变 projection 与当前 open 机械状态；每页 VM
+/// unmap token 仍由同一 outer composite 逐项准备，全部成功后才能提交本 gate。
+#[must_use = "a prepared boot import-window close must commit after every page unmap"]
+pub(crate) struct PreparedBootImportWindowClose {
+    address_space: AddressSpaceId,
+    root: vm::TableRef,
+    projection: BootImportWindowProjection,
+}
+
+/// VM 已清除 exact transport PTE 并完成 resident-hart translation closure 后的
+/// move-only fact。resident backing recycle 必须消费它，不能只凭 scrub receipt 提前释放。
+#[must_use = "a closed import-window page fact must retire its resident backing"]
+pub(crate) struct BootImportWindowPageClosedFact {
+    address_space: AddressSpaceId,
+    gva: u64,
+    page: vm::ResidentPageId,
+    projection: BootImportWindowProjection,
+}
+
+impl BootImportWindowPageClosedFact {
+    pub(crate) const fn address_space(&self) -> AddressSpaceId {
+        self.address_space
+    }
+
+    pub(crate) const fn gva(&self) -> u64 {
+        self.gva
+    }
+
+    pub(crate) const fn page(&self) -> vm::ResidentPageId {
+        self.page
+    }
+
+    pub(crate) const fn projection(&self) -> BootImportWindowProjection {
+        self.projection
+    }
+}
+
+impl PreparedBootImportWindowClose {
+    pub(crate) const fn address_space(&self) -> AddressSpaceId {
+        self.address_space
+    }
+
+    pub(crate) const fn projection(&self) -> BootImportWindowProjection {
+        self.projection
+    }
 }
 
 impl PreparedInitialLayoutSeal {
@@ -4027,6 +4167,224 @@ impl<
         self.vm.commit_prepared_map(prepared);
     }
 
+    /// 为 SYSTEM MM 的专用 boot transport projection 预留一个 RO+NX resident leaf。
+    /// 该入口不创建 MappingRecord；exact projection 由外层 window journal 保存，并在
+    /// [`InitialLayoutSeal`] 中独立绑定。只有仍处 Building 且没有 mapping mutation token
+    /// 的 exact AddressSpace 可用。
+    pub(crate) fn reserve_boot_import_window_leaf(
+        &mut self,
+        space: ObjectRef,
+        gva: u64,
+        mapped_bytes: u64,
+        page_index: u32,
+        resident: vm::ResidentPageId,
+    ) -> Result<vm::PreparedLeafReservation, KernelStatus> {
+        let slot = self.locate_address_space_object(space)?;
+        let (root, mappings, reservations) = match self.address_spaces[slot] {
+            AddressSpaceSlot::Building {
+                root,
+                mappings,
+                initial_reservations,
+                ..
+            } => (root, mappings, initial_reservations),
+            _ => return Err(KernelStatus::OperationDenied),
+        };
+        if reservations
+            .iter()
+            .any(|reservation| !matches!(reservation, InitialMappingReservation::Vacant))
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        validate_boot_import_window_range(gva, mapped_bytes, &mappings)?;
+        let offset = u64::from(page_index)
+            .checked_mul(vm::PAGE_SIZE)
+            .ok_or(KernelStatus::InvalidDescriptor)?;
+        if offset >= mapped_bytes {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let gva = gva
+            .checked_add(offset)
+            .ok_or(KernelStatus::InvalidDescriptor)?;
+        self.vm
+            .reserve_resident_leaf(
+                root,
+                gva,
+                resident,
+                vm::PagePerms {
+                    read: true,
+                    write: false,
+                    execute: false,
+                },
+            )
+            .map_err(vm_status)
+    }
+
+    pub(crate) fn bind_boot_import_window_leaf(
+        &self,
+        prepared: vm::PreparedLeafReservation,
+        page: vm::ResolvedResidentPage,
+    ) -> Result<vm::PreparedPageMap, (KernelStatus, vm::PreparedLeafReservation)> {
+        self.vm
+            .bind_resolved_page(prepared, page)
+            .map_err(|(error, token)| (vm_status(error), token))
+    }
+
+    pub(crate) fn abort_boot_import_window_leaf(&mut self, prepared: vm::PreparedLeafReservation) {
+        self.vm.abort_leaf_reservation(prepared);
+    }
+
+    pub(crate) fn abort_boot_import_window_page_map(&mut self, prepared: vm::PreparedPageMap) {
+        self.vm.abort_prepared_map(prepared);
+    }
+
+    pub(crate) fn commit_boot_import_window_page_map(&mut self, prepared: vm::PreparedPageMap) {
+        self.vm.commit_prepared_map(prepared);
+    }
+
+    /// StartCommit arming/Describe 的 read-only projection check。immutable seal 必须
+    /// 全等，且机械 window 尚未被 Ready/teardown close。
+    pub(crate) fn verify_boot_import_window_open(
+        &self,
+        space: AddressSpaceId,
+        projection: BootImportWindowProjection,
+    ) -> Result<(), KernelStatus> {
+        let slot = self.locate_address_space(space)?;
+        let layout = match self.address_spaces[slot] {
+            AddressSpaceSlot::InitialLayoutSealed { layout, .. }
+            | AddressSpaceSlot::DraftBound { layout, .. }
+            | AddressSpaceSlot::Live { layout, .. }
+            | AddressSpaceSlot::Frozen { layout, .. }
+            | AddressSpaceSlot::TerminalRollback { layout, .. } => layout,
+            AddressSpaceSlot::Building { .. } => return Err(KernelStatus::StalePermit),
+            AddressSpaceSlot::Vacant { .. }
+            | AddressSpaceSlot::Reclaimed { .. }
+            | AddressSpaceSlot::Retired => unreachable!("located AddressSpace must be occupied"),
+        };
+        if !layout.boot_import_window_open || layout.seal.boot_import_window != Some(projection) {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok(())
+    }
+
+    /// 关闭 temporary window 的 effect-free lifecycle gate。调用者随后仍须为 exact
+    /// canonical page set 逐页取得 VM unmap 与 resident detach+scrub token。
+    pub(crate) fn prepare_boot_import_window_close(
+        &self,
+        space: AddressSpaceId,
+        projection: BootImportWindowProjection,
+    ) -> Result<PreparedBootImportWindowClose, KernelStatus> {
+        self.verify_boot_import_window_open(space, projection)?;
+        let slot = space.slot as usize;
+        let root = match self.address_spaces[slot] {
+            AddressSpaceSlot::InitialLayoutSealed { root, .. }
+            | AddressSpaceSlot::DraftBound { root, .. }
+            | AddressSpaceSlot::Live { root, .. }
+            | AddressSpaceSlot::Frozen { root, .. }
+            | AddressSpaceSlot::TerminalRollback { root, .. } => root,
+            _ => unreachable!("open import projection must belong to a sealed AddressSpace"),
+        };
+        Ok(PreparedBootImportWindowClose {
+            address_space: space,
+            root,
+            projection,
+        })
+    }
+
+    pub(crate) fn prepare_boot_import_window_page_unmap(
+        &mut self,
+        gate: &PreparedBootImportWindowClose,
+        page_index: u32,
+        expected: vm::ResidentPageId,
+    ) -> Result<vm::PreparedPageUnmap, KernelStatus> {
+        self.verify_boot_import_window_open(gate.address_space, gate.projection)?;
+        let mapped_bytes = gate
+            .projection
+            .mapped_bytes()
+            .ok_or(KernelStatus::InvalidDescriptor)?;
+        let offset = u64::from(page_index)
+            .checked_mul(vm::PAGE_SIZE)
+            .ok_or(KernelStatus::InvalidDescriptor)?;
+        if offset >= mapped_bytes {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let gva = gate
+            .projection
+            .gva
+            .checked_add(offset)
+            .ok_or(KernelStatus::InvalidDescriptor)?;
+        if self.vm.query_perms(gate.root, gva).map_err(vm_status)?
+            != Some(vm::PagePerms {
+                read: true,
+                write: false,
+                execute: false,
+            })
+            || self.vm.query_resident(gate.root, gva).map_err(vm_status)? != Some(expected)
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        self.vm
+            .prepare_unmap_resident_4k(gate.root, gva, expected)
+            .map_err(vm_status)
+    }
+
+    pub(crate) fn abort_boot_import_window_page_unmap(&mut self, prepared: vm::PreparedPageUnmap) {
+        self.vm.abort_prepared_unmap(prepared);
+    }
+
+    pub(crate) fn commit_boot_import_window_page_unmap(
+        &mut self,
+        gate: &PreparedBootImportWindowClose,
+        page_index: u32,
+        prepared: vm::PreparedPageUnmap,
+    ) -> BootImportWindowPageClosedFact {
+        let gva = gate.projection.gva + u64::from(page_index) * vm::PAGE_SIZE;
+        assert_eq!(prepared.va(), gva);
+        let page = self.vm.commit_prepared_unmap(prepared);
+        BootImportWindowPageClosedFact {
+            address_space: gate.address_space,
+            gva,
+            page,
+            projection: gate.projection,
+        }
+    }
+
+    /// 所有 page unmap 已完成（每页 commit 内含 exact resident-hart fence）后的
+    /// 不可失败机械状态提交。immutable seal 保留历史 projection，只有 open bit 关闭。
+    pub(crate) fn commit_boot_import_window_close(
+        &mut self,
+        prepared: PreparedBootImportWindowClose,
+    ) {
+        let mapped_bytes = prepared
+            .projection
+            .mapped_bytes()
+            .expect("prepared projection has representable mapped size");
+        for offset in (0..mapped_bytes).step_by(vm::PAGE_SIZE as usize) {
+            assert_eq!(
+                self.vm
+                    .query_perms(prepared.root, prepared.projection.gva + offset),
+                Ok(None),
+                "every import-window PTE must be closed before lifecycle commit"
+            );
+        }
+        let slot = prepared.address_space.slot as usize;
+        let layout = match &mut self.address_spaces[slot] {
+            AddressSpaceSlot::InitialLayoutSealed { layout, .. }
+            | AddressSpaceSlot::DraftBound { layout, .. }
+            | AddressSpaceSlot::Live { layout, .. }
+            | AddressSpaceSlot::Frozen { layout, .. }
+            | AddressSpaceSlot::TerminalRollback { layout, .. } => layout,
+            _ => unreachable!("prepared close must retain sealed AddressSpace state"),
+        };
+        assert_eq!(layout.seal.boot_import_window, Some(prepared.projection));
+        assert!(layout.boot_import_window_open);
+        layout.boot_import_window_open = false;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_translation_closures(&self) -> u32 {
+        self.vm.test_translation_closures()
+    }
+
     /// effect-free record binding validation。它同时检查 Live mappings 与其它 Prepared
     /// records，因此多 mapping prepare 不会各自在旧 snapshot 上通过 overlap/id 检查。
     pub(crate) fn preflight_initial_mapping_record(
@@ -5037,7 +5395,10 @@ impl<
             return Err(KernelStatus::InvalidDescriptor);
         }
         validate_initial_startup_mappings(&mappings, &seal)?;
-        verify_layout_pte_consistency(&self.vm, root, &mappings)?;
+        if let Some(projection) = seal.boot_import_window {
+            projection.validate_for(seal.pager, &mappings)?;
+        }
+        verify_layout_pte_consistency(&self.vm, root, &mappings, seal.boot_import_window)?;
         Ok(PreparedInitialLayoutSeal {
             address_space,
             root,
@@ -5078,6 +5439,7 @@ impl<
             layout: SealedLayout {
                 seal: prepared.seal,
                 mappings,
+                boot_import_window_open: prepared.seal.boot_import_window.is_some(),
             },
         };
         ObjectRef::new(HandleType::AddressSpace, slot as u32, generation)
@@ -5110,7 +5472,10 @@ impl<
         {
             return Err(KernelStatus::StaleHandle);
         }
-        verify_layout_pte_consistency(&self.vm, root, &layout.mappings)?;
+        if layout.boot_import_window_open {
+            return Err(KernelStatus::OperationDenied);
+        }
+        verify_layout_pte_consistency(&self.vm, root, &layout.mappings, None)?;
         Ok(PreparedBootLayoutRollback {
             address_space,
             root,
@@ -5195,7 +5560,10 @@ impl<
         {
             return Err(KernelStatus::StaleHandle);
         }
-        verify_layout_pte_consistency(&self.vm, root, &layout.mappings)?;
+        if layout.boot_import_window_open {
+            return Err(KernelStatus::OperationDenied);
+        }
+        verify_layout_pte_consistency(&self.vm, root, &layout.mappings, None)?;
         Ok(PreparedBootTerminalLayoutRollback {
             address_space: AddressSpaceId::new(address_space.slot, address_space_generation)
                 .expect("located AddressSpace generation is non-zero"),
@@ -5281,7 +5649,11 @@ impl<
                     matches!(reservation, InitialMappingReservation::Vacant)
                 }) =>
             {
-                verify_layout_pte_consistency(&self.vm, root, &layout.mappings)
+                if layout.boot_import_window_open {
+                    Err(KernelStatus::OperationDenied)
+                } else {
+                    verify_layout_pte_consistency(&self.vm, root, &layout.mappings, None)
+                }
             }
             _ => Err(KernelStatus::StalePermit),
         }
@@ -6109,7 +6481,7 @@ impl<
                 {
                     return Err(KernelStatus::OperationDenied);
                 }
-                verify_layout_pte_consistency(&self.vm, root, &mappings)?;
+                verify_layout_pte_consistency(&self.vm, root, &mappings, None)?;
                 self.vm.preflight_release_asid(asid).map_err(vm_status)?;
                 let address_space = AddressSpaceId::new(space.slot, generation)
                     .expect("located AddressSpace generation is non-zero");
@@ -9751,7 +10123,15 @@ impl<
             }
         }
         if exact_initial {
-            verify_layout_pte_consistency(&self.vm, root, &layout.mappings)?;
+            verify_layout_pte_consistency(
+                &self.vm,
+                root,
+                &layout.mappings,
+                layout
+                    .boot_import_window_open
+                    .then_some(layout.seal.boot_import_window)
+                    .flatten(),
+            )?;
         } else {
             // Live 可以经正式 MM/fault protocol 增加派生 mapping，但不可让初始
             // sealed code/stack/startup/env 漂移。DownwardStack 在 reservation 内
@@ -10192,6 +10572,38 @@ fn guard_ranges(record: &MappingRecord) -> Result<GuardRanges, KernelStatus> {
     Ok((low, high))
 }
 
+fn validate_boot_import_window_range(
+    gva: u64,
+    mapped_bytes: u64,
+    mappings: &[Option<MappingRecord>; MAX_LAYOUT_MAPPINGS],
+) -> Result<(), KernelStatus> {
+    if gva & (vm::PAGE_SIZE - 1) != 0
+        || mapped_bytes == 0
+        || mapped_bytes & (vm::PAGE_SIZE - 1) != 0
+        || !vm::is_canonical_va(gva)
+    {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+    let end = gva
+        .checked_add(mapped_bytes)
+        .filter(|end| vm::is_canonical_va(end.saturating_sub(1)))
+        .ok_or(KernelStatus::InvalidDescriptor)?;
+    for record in mappings.iter().flatten() {
+        let record_end = record
+            .base
+            .checked_add(record.size)
+            .ok_or(KernelStatus::InvalidDescriptor)?;
+        let (low, high) = guard_ranges(record)?;
+        if range_overlaps((gva, end), (record.base, record_end))
+            || low.is_some_and(|guard| range_overlaps((gva, end), guard))
+            || high.is_some_and(|guard| range_overlaps((gva, end), guard))
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+    }
+    Ok(())
+}
+
 /// 半开区间相交判定。
 fn range_overlaps(a: (u64, u64), b: (u64, u64)) -> bool {
     a.0 < b.1 && b.0 < a.1
@@ -10280,12 +10692,11 @@ fn layout_mapping_digest(mappings: &[Option<MappingRecord>; MAX_LAYOUT_MAPPINGS]
 
 /// StartFact/StartPermit 使用的完整 InitialLayoutSeal digest。它与
 /// MappingSetDigest 分层：前者绑定 launch/assembly/pager mode/startup/env/entropy 等
-/// seal 事实，后者只绑定 canonical records。v3 把 BootWired/ServicePager、
-/// Startup ABI revision 与 exact StartupData range 显式分型；后续增加
-/// NativeLoadPlanDigest 时仍须推进域版本。
+/// seal 事实，后者只绑定 canonical records。v4 进一步独立绑定 SYSTEM MM 的
+/// boot import transport projection；后续增加 NativeLoadPlanDigest 时仍须推进域版本。
 fn initial_layout_seal_digest(seal: &InitialLayoutSeal) -> [u8; 32] {
     let mut hasher = blake3::Hasher::new();
-    hasher.update(b"ScriptOS InitialLayoutSeal v3\0");
+    hasher.update(b"ScriptOS InitialLayoutSeal v4\0");
     hasher.update(&seal.generation.to_le_bytes());
     hasher.update(&seal.launch_operation.raw().to_le_bytes());
     hasher.update(&seal.assembly_revision.raw().to_le_bytes());
@@ -10316,6 +10727,22 @@ fn initial_layout_seal_digest(seal: &InitialLayoutSeal) -> [u8; 32] {
     hasher.update(&seal.startup_data_offset.to_le_bytes());
     hasher.update(&seal.startup_data_bytes.to_le_bytes());
     hasher.update(&seal.env_mapping.map_or(0, MappingId::raw).to_le_bytes());
+    match seal.boot_import_window {
+        None => {
+            hasher.update(&[0]);
+        }
+        Some(window) => {
+            hasher.update(&[1]);
+            hasher.update(&window.generation.raw().to_le_bytes());
+            hasher.update(&window.role.raw().to_le_bytes());
+            hasher.update(&window.gva.to_le_bytes());
+            hasher.update(&window.exact_bytes.to_le_bytes());
+            hasher.update(&window.schema_revision.to_le_bytes());
+            hasher.update(&window.source_lease_epoch.to_le_bytes());
+            hasher.update(&window.source_seal_epoch.to_le_bytes());
+            hasher.update(&window.transfer_digest);
+        }
+    };
     hasher.update(&seal.layout_generation.to_le_bytes());
     hasher.update(&seal.entropy_quality.to_le_bytes());
     *hasher.finalize().as_bytes()
@@ -10348,8 +10775,18 @@ fn verify_layout_pte_consistency<const VM_POOL: usize>(
     core: &vm::VmCore<VM_POOL>,
     root: vm::TableRef,
     mappings: &[Option<MappingRecord>; MAX_LAYOUT_MAPPINGS],
+    boot_import_window: Option<BootImportWindowProjection>,
 ) -> Result<(), KernelStatus> {
     let mut covered = [0u64; MAX_LAYOUT_MAPPINGS];
+    let mut covered_import_pages = 0u64;
+    let import_range = boot_import_window
+        .map(|window| {
+            window
+                .mapped_bytes()
+                .and_then(|bytes| window.gva.checked_add(bytes).map(|end| (window.gva, end)))
+                .ok_or(KernelStatus::InvalidDescriptor)
+        })
+        .transpose()?;
     let mut drift = false;
     let mut visit = |va: u64, perms: vm::PagePerms| -> Result<(), vm::VmError> {
         let mut found = false;
@@ -10373,8 +10810,21 @@ fn verify_layout_pte_consistency<const VM_POOL: usize>(
             }
         }
         if !found {
-            // 记录外 leaf：漂移。
-            drift = true;
+            if import_range.is_some_and(|(start, end)| va >= start && va < end) {
+                covered_import_pages += 1;
+                if perms
+                    != (vm::PagePerms {
+                        read: true,
+                        write: false,
+                        execute: false,
+                    })
+                {
+                    drift = true;
+                }
+            } else {
+                // semantic record 与 exact transport projection 之外的 leaf：漂移。
+                drift = true;
+            }
         }
         Ok(())
     };
@@ -10385,6 +10835,11 @@ fn verify_layout_pte_consistency<const VM_POOL: usize>(
             if covered[index] != (initial_end - initial_start) / vm::PAGE_SIZE {
                 drift = true;
             }
+        }
+    }
+    if let Some((start, end)) = import_range {
+        if covered_import_pages != (end - start) / vm::PAGE_SIZE {
+            drift = true;
         }
     }
     if drift {
@@ -10552,7 +11007,15 @@ impl<
         // DraftBound 还未开放 runtime pager mutation，必须仍与 seal 时的 exact
         // initial population 完全一致。这样内部 bug/腐化不能在 seal 后向
         // reserved stack 偷塞 leaf，再借 StartCommit 发布成 Live。
-        verify_layout_pte_consistency(&self.vm, root, &layout.mappings)?;
+        verify_layout_pte_consistency(
+            &self.vm,
+            root,
+            &layout.mappings,
+            layout
+                .boot_import_window_open
+                .then_some(layout.seal.boot_import_window)
+                .flatten(),
+        )?;
         // 整个 AddressSpace 无 W+X，且任何可执行 member（包括 /deps）均已 seal。
         if layout.mappings.iter().flatten().any(|record| {
             (record.write && record.execute) || (record.execute && !record.content_sealed)
@@ -11506,12 +11969,17 @@ pub(crate) mod testutil {
             startup_data_offset: 0,
             startup_data_bytes: 128,
             env_mapping: Some(MappingId::new(401).unwrap()),
+            boot_import_window: None,
             layout_generation: 1,
             // 确定性 fixture：熵质量显式记录为 0（Degraded，D115），不伪造
             // 随机化来源。
             entropy_quality: generator.entropy_quality(),
         };
-        SealedLayout { seal, mappings }
+        SealedLayout {
+            seal,
+            mappings,
+            boot_import_window_open: false,
+        }
     }
 
     /// BootServiceSet root fixture：无虚构 pager，完整 stack 与其它 mapping
@@ -11556,6 +12024,7 @@ pub(crate) mod testutil {
                 ..layout.seal
             },
             mappings,
+            boot_import_window_open: layout.boot_import_window_open,
         }
     }
 

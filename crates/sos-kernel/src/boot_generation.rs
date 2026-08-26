@@ -1637,7 +1637,7 @@ mod tests {
         boot_materializer::{
             BootBackingRequest, BootContentRequest, BootMaterializerError, BootMemoryImportGateway,
             BootMemoryImportSnapshot, BootMemoryObjectSource, BootMonotonicError,
-            BootMonotonicSource, BootResidentGateway, BootRootMaterializer, BootScrubRequest,
+            BootMonotonicSource, BootResidentGateway, BootRootMaterializer,
         },
         boot_memory_handoff::{BootMemoryHandoffAuthority, BootMemoryHandoffPhase},
         boot_private_handoff::{
@@ -1655,7 +1655,8 @@ mod tests {
         endpoint::{EndpointArena, EndpointAuthority, PublicationPermitArena},
         fault::{
             BootResidentBackingReceipt, BootResidentContentPolicy, ResidentCapabilityKey,
-            ResidentContentReceipt, ResidentPageAuthority, ScrubbedResidentReceipt,
+            ResidentContentReceipt, ResidentPageAuthority, ResidentScrubRequest,
+            ScrubbedResidentReceipt,
         },
         lifecycle::{
             AddressSpaceId, AddressSpacePhase, BootGenerationId, BoundExecutionContext,
@@ -3631,7 +3632,7 @@ mod tests {
 
         fn scrub_backing(
             &mut self,
-            request: BootScrubRequest,
+            request: ResidentScrubRequest,
         ) -> Result<ScrubbedResidentReceipt, KernelStatus> {
             self.scrub_calls += 1;
             if self.fail_scrub_on_call == Some(self.scrub_calls) {

@@ -7,6 +7,7 @@
 
 pub mod boot_generation;
 pub mod boot_generation_ledger;
+mod boot_import_window;
 mod boot_layout;
 mod boot_machine_facets;
 mod boot_materializer;

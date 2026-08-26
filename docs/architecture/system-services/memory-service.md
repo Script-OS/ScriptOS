@@ -486,8 +486,9 @@ materialization registry snapshot digest)`；成功 StartCommit 产生真实 `St
 materializer 预留、预测、自报该全局 sequence，也禁止把一个 unarmed object 当成可导入权威。
 
 SYSTEM MM 先在自身私有、尚未发布的 staging registry 中准备 import 并取得
-typed prepared receipt；kernel 不直接修改该用户态 staging。随后 handoff 与 MM Ready 必须在
-同一个 kernel mutation gate 中以该 receipt 为前置条件提交：
+typed prepared receipt；kernel不直接修改该用户态staging。window close与scrub是同一授权操作的
+安全前置阶段；它们完成后，handoff consumption与MM Ready必须在同一个最终kernel mutation gate中
+以该receipt为前置条件提交：
 
 ```text
 MM StartedNotReady
@@ -496,27 +497,42 @@ MM StartedNotReady
        # registry/layout/resident digest and namespace high-water
        # MM import capacity and no prior imported generation
   -> MM prepares private import, still not discoverable as Ready
-  -> infallible commit
-       1. close temporary import window PTE and complete its exact fence
-       2. MM registry becomes sole owner of exact imported registry state
-       3. BootRootMaterializer state -> Transferred/Retired
-       4. handoff permit -> Consumed
-       5. BootGeneration records handoff digest/sequence
-       6. publish MM Ready
+  -> effect-free whole-window close prepare
+  -> close every temporary PTE and complete every exact fence
+  -> WindowClosedAwaitingScrub (MM remains not Ready; window cannot reopen)
+  -> HiveBase scrub/revoke each exact backing operation (exact-idempotent retry)
+  -> preflight all ScrubbedResidentReceipt, then recycle all page generations
+  -> final infallible Ready commit
+       1. MM registry becomes sole owner of exact imported registry state
+       2. BootRootMaterializer state -> Transferred/Retired
+       3. handoff permit -> Consumed
+       4. BootGeneration records handoff digest/sequence
+       5. publish MM Ready
 ```
 
 import stream 数据面是 handoff-owned、bounded、sealed、`RO+NX` 的 temporary import window。materializer
-在 MM StartCommit 前把 canonical bytes 写入专用 boot transport backing，完成 tail-zero 与 seal，再由
+在 MM `InitialLayoutSeal` 前把 canonical substrate bytes 写入专用 boot transport backing，完成 tail-zero 与整窗 seal，再由
 同一 boot layout/PTE/resident mechanism 把它只映射进 exact MM AddressSpace。GVA 由 boot layout 选择，
-调用方不能提交地址；mapping 绑定 handoff object generation、exact `StartFact`、schema、byte count 与
-transfer digest。它不是普通 Buffer/MemoryObject，不可 Duplicate/Restrict/transfer/DMA，也不进入将被
+调用方不能提交地址；pre-seal binding 固定 generation/bundle/source epoch、exact MM role/AddressSpace、
+schema、byte count、transfer digest 与每页 transport identity。handoff object generation、完整`StartFact`、
+InitialHandleTable snapshot和registry digest在StartCommit auxiliary gate中追加绑定，绝不能被预猜进已seal
+bytes。它不是普通 Buffer/MemoryObject，不可 Duplicate/Restrict/transfer/DMA，也不进入将被
 导入的 MemoryObject/MappingRecord/VirtualLayoutRegistry 语义集合，避免 stream 描述自身；但其 backing、
 PTE、resident attachment 和 fence obligation 必须进入 boot teardown 的机械 journal。
-`InitialLayoutSeal`把window range/mapping generation/source seal作为独立transport projection纳入摘要，
-但canonical import stream显式排除该projection；这样既能审计真实PTE，又不会让stream递归描述自身。
+`InitialLayoutSeal v4`把window range/mapping generation/schema/transfer digest/source seal作为独立transport
+projection纳入摘要，但canonical import stream显式排除该projection、完整InitialLayoutSeal及所有晚形成
+执行事实；这样既能审计真实PTE，又不会让stream递归描述自身或预言StartCommit sequence。
 MM在window关闭前只允许在decision hart运行，scheduler不得把该AddressSpace发布到其它hart；因此Ready
 composite在清PTE后只需完成exact resident-hart fence。若未来放宽该限制，必须先引入resident hart集合
 与remote ACK，不能把local fence冒充全机closure。
+
+`ScrubbedResidentReceipt`表示擦除已经发生，绝不能在PTE仍可读时预取。Ready composite先为整窗所有页
+effect-free准备unmap/retire token；任一失败全部abort回`Armed`。提交后整窗PTE和translation先永久关闭，
+authority进入`WindowClosedAwaitingScrub`，此时MM仍为StartedNotReady且不能重开window。HiveBase随后按
+exact `(ResidentPageId generation, backing operation)` scrub/revoke；失败只保留该安全中间态并允许
+exact-idempotent重试。全部receipt只读预检通过后才统一消费resident attachment并推进page generation，
+随后才能进入最终不可失败的registry/handoff/Ready提交。仅有scrub receipt或仅有PTE closure fact都不能
+回收backing。
 
 `BootMemoryHandoff::ImportWindowDescribe(1)` 是唯一数据面 operation：Blocking、零 inline、零
 descriptor、零 attachment、零 deadline，成功返回 `(window_gva, exact_byte_count, schema_revision)`。
@@ -528,8 +544,9 @@ serialized maximum 固定预留整份 286,736-byte `.bss`。
 
 canonical stream 由 explicit little-endian `u64` header/root/object/page records 构成，record ordinal
 分别按 root index、object slot、resident journal index 递增。它覆盖 actual namespace high-water、
-完整 root lifecycle/layout/table、MemoryObject/MappingRecord/AddressSpace 与 resident/content/policy/
-seal/accounting facts；所有 reserved/padding 必须为零。`transfer_digest` 对除其自身字段外的全部 words
+pre-seal root role/AddressSpace/semantic placement、MemoryObject/MappingRecord 与 resident/content/policy/
+seal/accounting facts；完整InitialLayoutSeal、StartFact、InitialHandleTable与handoff identity属于late-bound
+authority fact，不进入bytes。所有 reserved/padding 必须为零。`transfer_digest` 对除其自身字段外的全部 words
 做域分离 BLAKE3-256。stream 只给 generation-qualified locator，不给 GPA/HPA/PTE pointer/backing/
 rollback authority；也不含尚未发生的 ready-contract/import-operation digest。
 

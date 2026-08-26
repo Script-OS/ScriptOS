@@ -61,7 +61,8 @@ use crate::{
         BootResidentBackingReceipt, BootResidentClaims, BootResidentContentPolicy,
         BootResidentPageFact, BootResidentPageIdentity, MaterializingResidentPage,
         PreparedResidentInstall, PreparedResidentRelease, PreparedResidentSlot,
-        ResidentContentReceipt, ResidentPageAuthority, ResidentPageSource, ScrubbedResidentReceipt,
+        ResidentContentReceipt, ResidentPageAuthority, ResidentPageSource, ResidentScrubRequest,
+        ScrubbedResidentReceipt,
     },
     lifecycle::{
         AddressSpaceId, AddressSpacePhase, AssemblyRevision, BootGenerationId, BootRootLaunchDraft,
@@ -204,22 +205,6 @@ impl<'a> BootContentRequest<'a> {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct BootScrubRequest {
-    page: vm::ResidentPageId,
-    backing_operation: u64,
-}
-
-impl BootScrubRequest {
-    pub(crate) const fn page(self) -> vm::ResidentPageId {
-        self.page
-    }
-
-    pub(crate) const fn backing_operation(self) -> u64 {
-        self.backing_operation
-    }
-}
-
 /// Trusted HiveBase/content gateway boundary. Implementations own fresh-backing allocation,
 /// the restricted write window, exact copy/zero/digest/seal work and scrub/revoke. The
 /// materializer derives every request; callers cannot submit a `ResidentPageSource` choice.
@@ -241,7 +226,7 @@ pub(crate) trait BootResidentGateway {
 
     fn scrub_backing(
         &mut self,
-        request: BootScrubRequest,
+        request: ResidentScrubRequest,
     ) -> Result<ScrubbedResidentReceipt, KernelStatus>;
 }
 
@@ -2052,6 +2037,7 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
                 startup_data_offset: root.startup_data_offset,
                 startup_data_bytes: root.startup_data_bytes,
                 env_mapping: None,
+                boot_import_window: None,
                 layout_generation: self.root_layout_generations[root_index]
                     .ok_or(BootMaterializerError::InvalidLayout)?,
                 entropy_quality: self.root_entropy_quality[root_index]
@@ -5198,10 +5184,10 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
             if self.page_phases[index] == BootPageJournalPhase::Detached {
                 let fact = self.live_page_facts[index]
                     .expect("detached page journal must retain exact resident fact");
-                let scrub = match gateway.scrub_backing(BootScrubRequest {
-                    page: fact.page().resident_id(),
-                    backing_operation: fact.backing_operation(),
-                }) {
+                let scrub = match gateway.scrub_backing(
+                    ResidentScrubRequest::new(fact.page().resident_id(), fact.backing_operation())
+                        .expect("published resident fact retains non-zero backing operation"),
+                ) {
                     Ok(scrub) => scrub,
                     Err(status) => {
                         return Err(BootMaterializerError::AuthorityRejected(status));
@@ -5375,10 +5361,10 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
                 | BootPageJournalPhase::VmBoundMaterializing => {
                     // SAFETY: both phases retain the exact Materializing token.
                     let page = unsafe { self.materializing_tokens[index].assume_init_ref() };
-                    let scrub = match gateway.scrub_backing(BootScrubRequest {
-                        page: page.page(),
-                        backing_operation: page.backing_operation(),
-                    }) {
+                    let scrub = match gateway.scrub_backing(
+                        ResidentScrubRequest::new(page.page(), page.backing_operation())
+                            .expect("materializing page retains non-zero backing operation"),
+                    ) {
                         Ok(receipt) => receipt,
                         Err(status) => {
                             self.phase = BootMaterializerPhase::MaterializationFailed;
@@ -5395,10 +5381,13 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
                 BootPageJournalPhase::LiveVmPrepared | BootPageJournalPhase::InstallPrepared => {
                     let fact = self.live_page_facts[index]
                         .expect("live journal phase must retain exact resident fact");
-                    let scrub = match gateway.scrub_backing(BootScrubRequest {
-                        page: fact.page().resident_id(),
-                        backing_operation: fact.backing_operation(),
-                    }) {
+                    let scrub = match gateway.scrub_backing(
+                        ResidentScrubRequest::new(
+                            fact.page().resident_id(),
+                            fact.backing_operation(),
+                        )
+                        .expect("live resident fact retains non-zero backing operation"),
+                    ) {
                         Ok(receipt) => receipt,
                         Err(status) => {
                             self.phase = BootMaterializerPhase::MaterializationFailed;

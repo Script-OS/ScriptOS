@@ -1163,12 +1163,13 @@ Prepared 还是 Armed，都不得为同一或更旧 BootGeneration 重铸替代 
 
 SYSTEM MM 通过 sealed initial table 中的 exact `BootMemoryHandoff` 读取 immutable import stream，但
 读取数据与提交权威严格分开。stream 由 handoff-owned、bounded、sealed、`RO+NX` temporary import
-window 承载；materializer在 MM StartCommit 前完成 canonical encoding、tail-zero、digest 与 seal，
-boot layout再把该窗口只映射进 exact MM AddressSpace。窗口的 GVA 由系统选择，调用方不能提交地址；
+window 承载；materializer在 MM `InitialLayoutSeal` 前完成 canonical encoding、tail-zero、digest 与
+整窗 seal，boot layout再把该窗口只映射进 exact MM AddressSpace。窗口的 GVA 由系统选择，调用方不能提交地址；
 它不是普通 Buffer/MemoryObject，不可 transfer/DMA，也不进入被导入的 MemoryObject/MappingRecord/
 VirtualLayoutRegistry 语义集合，但其 PTE/resident/source closure进入boot teardown机械journal。
-`InitialLayoutSeal`单独绑定window range、mapping generation与source seal，而canonical import stream排除
-该transport projection，避免stream递归描述自身。窗口关闭前MM AddressSpace只允许在decision hart
+`InitialLayoutSeal v4`单独绑定window range、mapping generation、schema、transfer digest与source seal，
+而canonical import stream排除该transport projection以及任何依赖完整InitialLayoutSeal的摘要，避免
+`stream -> projection -> InitialLayoutSeal -> stream`递归。窗口关闭前MM AddressSpace只允许在decision hart
 执行；若调度面无法证明这一点，Ready不得用local fence提交。
 
 Native ABI 只定义一次 `ImportWindowDescribe(1)`：Blocking、零 deadline、零 descriptor/attachment/
@@ -1176,14 +1177,24 @@ inline，成功返回 `(window_gva, exact_byte_count, schema_revision)`。调用
 `StartFact`、sealed handoff object、`Armed`状态与exact window binding；相同调用等值返回同一描述。
 不存在 cursor、逐chunk receipt、`SnapshotRead`、普通user pointer输入或HiveBase ambient gateway。
 
-stream 是显式 little-endian `u64` schema，不复制 Rust `repr`、padding 或 enum discriminant。header
-绑定 generation/source lease/bundle/registry high-water、actual root/object/page count、完整 MM
-`StartFact` 与 handoff identity；其后以 root index、object slot、resident journal index 的 canonical
-顺序记录完整 lifecycle/context/layout/table、MemoryObject/MappingRecord/AddressSpace 与每页
-resident/content/seal/accounting 事实。它可以包含 generation-qualified object locator，但不得包含
-GPA/HPA/PTE pointer、rollback token 或 page-authority MAC。`transfer_digest` 是除自身字段外整个
-canonical stream 的域分离 BLAKE3-256；MM 与 kernel 使用同一 authority-free verifier。读取发生在
-Ready 以前，因此 stream 不携带或预言 `ready_contract_digest` 和 `import_operation_digest`。
+stream 是显式 little-endian `u64` schema，不复制 Rust `repr`、padding 或 enum discriminant。这里必须
+按形成时间分层：预 seal 的 immutable substrate stream 只绑定 generation/source lease/bundle/registry
+high-water、actual root/object/page count、root index/role/AddressSpace 与semantic placement/mapping-set
+事实、MemoryObject/MappingRecord以及每页resident/content/seal/accounting事实；它不得编码晚于布局seal
+才形成的完整`InitialLayoutSeal`、StartFact、InitialHandleTable snapshot或handoff object。否则既会要求
+预言StartCommit sequence，也会让MM自身window digest递归依赖自己。其后记录仍按root index、object
+slot、resident journal index canonical排序。stream可以包含generation-qualified object locator，但不得
+包含GPA/HPA/PTE pointer、rollback token或page-authority MAC。`transfer_digest`是除自身字段外整个
+canonical stream的域分离BLAKE3-256；MM与kernel使用同一authority-free verifier。
+
+晚形成的执行事实不被省略，而是换到正确的权威层绑定：`BootImportWindowBinding`的pre-seal seed固定
+generation/bundle/source epoch、exact MM role/AddressSpace、system-selected GVA、exact bytes、schema与
+transfer digest；同一resident authority中的typed transport page identity再绑定seed digest与page index。
+整窗seal receipt固定source seal epoch后，projection进入`InitialLayoutSeal v4`。MM StartCommit的不可失败
+auxiliary gate随后用authority-owned `BootMemoryHandoffArmedFact`追加绑定完整StartFact、handoff object、
+InitialHandleTable snapshot与registry digest。`ImportWindowDescribe`和Ready commit每次重查这两层全等；
+任何一层都不能由MM payload补报。读取发生在Ready以前，因此stream也不携带或预言
+`ready_contract_digest`和`import_operation_digest`。
 
 SYSTEM MM v1 的唯一 bootstrap Thread 直接顺序读取 RO window，用有界 parser 与少量 BootWired
 scratch 完成容量、顺序、reserved、digest、W^X、identity/source-policy 全量校验，并构造自己的最终
@@ -1194,11 +1205,15 @@ package ready-contract digest。production router 只能从当前 sealed `StartF
 解析其 initial table 中唯一 handoff，再进入专用 composite；ordinary Ready helper 继续硬拒绝 MM。
 
 该 composite 的 gateway `prepare_import` 只核对“trusted MM 已完成 staging”的 exact current
-identity、transfer/ready/import-operation facts并返回 kernel-private move-only commit plan；它不写
-另一个 VU 地址空间，也不声称密码学证明 MM 内部 Rust container。所有 kernel 可失败检查在 mutation
-前完成，提交半段不再访问用户页且不可失败，依次完成：关闭 temporary window PTE并完成exact
-fence、SYSTEM MM 私有 registry 成为唯一策略 owner、`BootRootMaterializer` 永久退役、handoff
-consumed、BootGeneration 记录 handoff digest/sequence，最后才发布 MM Ready。syscall 成功结果即使尚未被 MM 观察，也不存在“Ready 但无
+identity、transfer/ready/import-operation facts并返回kernel-private move-only plan；它不写另一个VU
+地址空间，也不声称密码学证明MM内部Rust container。关闭分成安全的两个线性化点：先effect-free准备
+整窗unmap/retire，随后不可失败地清除全部PTE并完成exact fence，进入不可重开的
+`WindowClosedAwaitingScrub`；HiveBase此后才按exact backing operation scrub/revoke。gateway失败时MM保持
+StartedNotReady、私有candidate registry保留并按同一identity重试，绝不能为了恢复读取而重开window。
+全部`ScrubbedResidentReceipt`预检通过后统一推进resident generation。最终mutation gate才将SYSTEM MM
+私有registry变成唯一策略owner、`BootRootMaterializer`永久退役、handoff consumed、BootGeneration记录
+handoff digest/sequence，最后发布MM Ready。`ScrubbedResidentReceipt`表示擦除已发生，不能在PTE可读时
+预取；仅有scrub receipt或仅有PTE closure fact都不能回收backing。syscall成功结果即使尚未被MM观察，也不存在“Ready但无
 registry”的窗口；M1 中 MM 在提交后死亡会直接使 generation unhealthy，不尝试从 kernel shadow
 registry 恢复。威胁模型是 trusted/fail-stop MM，不把这条边界描述成 Byzantine MM 证明。
 
@@ -1436,10 +1451,11 @@ SYSTEM MM 的首次 Ready 前初始化失败与 PM/普通 root 的 terminal Read
 如果generation被明确终止，普通typed teardown自身的分阶段重试状态留在各自authority中，不复制到
 materializer；这与MM Ready后的checkpoint/oplog/PagerEpoch恢复仍是两条不同路径。
 
-`BootMemoryImportGateway::prepare_import`仍是Ready成功事务的最后一个可失败点：返回错误必须保证其
-私有 candidate state 不存在或已完整撤销；MM 随后可以报告 nonterminal initialization failure并按
-预算重试，但不能自报“rollback完成”receipt。若gateway commit已经发生，则temporary window closure、
-materializer retirement、handoff commit和MM Ready同属不可失败提交；系统不存在“registry已交给MM
+`BootMemoryImportGateway::prepare_import`是关闭window前最后一个可失败点：返回错误必须保证其私有
+candidate state不存在或已完整撤销；MM随后可以报告nonterminal initialization failure并按预算重试，
+但不能自报“rollback完成”receipt。window closure之后只有exact-idempotent scrub/revoke允许返回可重试
+错误；这时window保持不可重开、MM保持NotReady，不能把安全等待状态伪装成事务回滚。全部scrub receipts
+消费后，materializer retirement、handoff commit和MM Ready同属最终不可失败提交；系统不存在“registry已交给MM
 但ledger仍允许回到InitializationPending”的合法状态，此类调用必须拒绝。
 
 普通 BootRoot 的 Ready 声明必须从当前 Live Process 的 kernel-owned `StartFact` 派生：gate

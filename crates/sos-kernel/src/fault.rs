@@ -30,8 +30,9 @@ use crate::device::DmaPinId;
 #[cfg(test)]
 use crate::lifecycle::UserId;
 use crate::lifecycle::{
-    AddressSpaceId, BootGenerationId, ExecutionSubject, LifecycleEpoch, MappingId, MappingRecord,
-    PackageInstanceId, ResidentPageLifecycle, ResidentReleaseSite, WorkspaceId,
+    AddressSpaceId, BootGenerationId, BootImportWindowPageClosedFact, ExecutionSubject,
+    LifecycleEpoch, MappingId, MappingRecord, PackageInstanceId, ResidentPageLifecycle,
+    ResidentReleaseSite, WorkspaceId,
 };
 pub use crate::lifecycle::{
     ChargeOwner, MappingObjectKind, MemoryObjectId, PageShareMode, SecurityScopeId,
@@ -542,6 +543,149 @@ pub(crate) struct BootResidentPageIdentity {
     page_index: u32,
 }
 
+/// boot import transport 的专用 resident identity。它与 semantic
+/// [`BootResidentPageIdentity`] 分型：没有 MemoryObject/MappingId/workspace claims，
+/// 因而永远不能取得普通 install handle、进入 fault、DMA 或 MM registry。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct BootTransportPageIdentity {
+    generation: BootGenerationId,
+    source_lease_epoch: u64,
+    address_space: AddressSpaceId,
+    page_index: u32,
+    binding_digest: [u8; 32],
+}
+
+impl BootTransportPageIdentity {
+    pub(crate) const fn new(
+        generation: BootGenerationId,
+        source_lease_epoch: u64,
+        address_space: AddressSpaceId,
+        page_index: u32,
+        binding_digest: [u8; 32],
+    ) -> Option<Self> {
+        if generation.raw() == 0
+            || source_lease_epoch == 0
+            || address_space.generation == 0
+            || digest_is_zero_const(&binding_digest)
+        {
+            None
+        } else {
+            Some(Self {
+                generation,
+                source_lease_epoch,
+                address_space,
+                page_index,
+                binding_digest,
+            })
+        }
+    }
+
+    pub(crate) const fn generation(self) -> BootGenerationId {
+        self.generation
+    }
+
+    pub(crate) const fn source_lease_epoch(self) -> u64 {
+        self.source_lease_epoch
+    }
+
+    pub(crate) const fn address_space(self) -> AddressSpaceId {
+        self.address_space
+    }
+
+    pub(crate) const fn page_index(self) -> u32 {
+        self.page_index
+    }
+
+    pub(crate) const fn binding_digest(self) -> [u8; 32] {
+        self.binding_digest
+    }
+}
+
+const fn digest_is_zero_const(digest: &[u8; 32]) -> bool {
+    let mut nonzero = 0u8;
+    let mut index = 0usize;
+    while index < digest.len() {
+        nonzero |= digest[index];
+        index += 1;
+    }
+    nonzero == 0
+}
+
+/// HiveBase 对专用 transport page 交付的 fresh backing receipt。物理 backing 地址只在
+/// resident authority 内消费，不进入 window binding、Native ABI 或 MM stream。
+pub(crate) struct BootTransportBackingReceipt {
+    identity: BootTransportPageIdentity,
+    page: vm::ResidentPageId,
+    gpa: u64,
+    operation: u64,
+}
+
+impl BootTransportBackingReceipt {
+    #[allow(dead_code)] // C3 HiveBase boot transport gateway 接线后使用。
+    pub(crate) const fn from_hivebase(
+        identity: BootTransportPageIdentity,
+        page: vm::ResidentPageId,
+        gpa: u64,
+        operation: u64,
+    ) -> Option<Self> {
+        if page.generation_for_authority() == 0
+            || gpa == 0
+            || gpa & (vm::PAGE_SIZE - 1) != 0
+            || operation == 0
+        {
+            None
+        } else {
+            Some(Self {
+                identity,
+                page,
+                gpa,
+                operation,
+            })
+        }
+    }
+}
+
+/// trusted transport writer 已完成本页 explicit LE encoding、尾页 tail-zero 与
+/// write-window revoke 后的一次性 receipt。整窗 transfer digest/source seal 仍由
+/// window authority 的 final seal receipt 单独核对。
+pub(crate) struct BootTransportContentReceipt {
+    identity: BootTransportPageIdentity,
+    page: vm::ResidentPageId,
+    backing_operation: u64,
+    content_operation: u64,
+    page_digest: [u8; 32],
+    seal_epoch: u64,
+}
+
+impl BootTransportContentReceipt {
+    #[allow(dead_code)] // C3 trusted transport writer 接线后使用。
+    pub(crate) const fn from_hivebase(
+        identity: BootTransportPageIdentity,
+        page: vm::ResidentPageId,
+        backing_operation: u64,
+        content_operation: u64,
+        page_digest: [u8; 32],
+        seal_epoch: u64,
+    ) -> Option<Self> {
+        if backing_operation == 0
+            || content_operation == 0
+            || digest_is_zero_const(&page_digest)
+            || seal_epoch == 0
+        {
+            None
+        } else {
+            Some(Self {
+                identity,
+                page,
+                backing_operation,
+                content_operation,
+                page_digest,
+                seal_epoch,
+            })
+        }
+    }
+}
+
 impl BootResidentPageIdentity {
     pub(crate) const fn new(
         generation: BootGenerationId,
@@ -758,6 +902,34 @@ impl ResidentContentReceipt {
 /// HiveBase 已完成旧 backing 整页擦除并撤销旧 backing operation 后返回的
 /// typed receipt。它绑定 resident page generation 与原 operation；仅凭“当前无
 /// attachment”不能回收页，因为 bytes 仍可能属于原安全域。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ResidentScrubRequest {
+    page: vm::ResidentPageId,
+    backing_operation: u64,
+}
+
+impl ResidentScrubRequest {
+    pub(crate) const fn new(page: vm::ResidentPageId, backing_operation: u64) -> Option<Self> {
+        if backing_operation == 0 {
+            None
+        } else {
+            Some(Self {
+                page,
+                backing_operation,
+            })
+        }
+    }
+
+    pub(crate) const fn page(self) -> vm::ResidentPageId {
+        self.page
+    }
+
+    pub(crate) const fn backing_operation(self) -> u64 {
+        self.backing_operation
+    }
+}
+
+/// HiveBase 已完成上述 exact request 后返回的 move-only receipt。
 #[derive(Debug, PartialEq, Eq)]
 pub struct ScrubbedResidentReceipt {
     page: vm::ResidentPageId,
@@ -836,6 +1008,33 @@ enum ResidentPageSlot<const ATTACHMENTS: usize> {
         hivebase_workspace: WorkspaceResourceIdentity,
         content_prepared: bool,
     },
+    /// boot import transport capacity；与 semantic Reserved 分型，不能被普通
+    /// backing/content/install API 识别。
+    TransportReserved {
+        generation: u32,
+        identity: BootTransportPageIdentity,
+    },
+    /// fresh transport backing 已绑定，等待 sealed page-content receipt。
+    TransportMaterializing {
+        generation: u32,
+        identity: BootTransportPageIdentity,
+        resolved: vm::ResolvedResidentPage,
+        backing_operation: u64,
+        content_prepared: bool,
+    },
+    /// sealed transport page。只允许一个 exact MM AS/GVA/binding attachment；
+    /// 不存在 ordinary authorization epoch、claims、DMA pin 或 share mode。
+    TransportLive {
+        generation: u32,
+        identity: BootTransportPageIdentity,
+        resolved: vm::ResolvedResidentPage,
+        backing_operation: u64,
+        content_operation: u64,
+        page_digest: [u8; 32],
+        seal_epoch: u64,
+        install_prepared: bool,
+        attachment: Option<BootTransportAttachment>,
+    },
     Live {
         generation: u32,
         authorization_epoch: u32,
@@ -874,6 +1073,108 @@ pub(crate) struct PreparedResidentSlot {
     generation: u32,
     identity: BootResidentPageIdentity,
     page: vm::ResidentPageId,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct BootTransportAttachment {
+    address_space: AddressSpaceId,
+    gva: u64,
+    binding_digest: [u8; 32],
+}
+
+/// exact transport resident capacity token；不能交给 semantic backing API。
+#[must_use = "a boot transport resident slot must be bound or aborted"]
+pub(crate) struct PreparedBootTransportSlot {
+    page_slot: usize,
+    generation: u32,
+    identity: BootTransportPageIdentity,
+    page: vm::ResidentPageId,
+}
+
+impl PreparedBootTransportSlot {
+    pub(crate) const fn page(&self) -> vm::ResidentPageId {
+        self.page
+    }
+}
+
+#[must_use = "a materializing boot transport page must be sealed or scrubbed"]
+pub(crate) struct MaterializingBootTransportPage {
+    page_slot: usize,
+    generation: u32,
+    identity: BootTransportPageIdentity,
+    page: vm::ResidentPageId,
+    resolved: vm::ResolvedResidentPage,
+    backing_operation: u64,
+}
+
+impl MaterializingBootTransportPage {
+    pub(crate) const fn page(&self) -> vm::ResidentPageId {
+        self.page
+    }
+
+    pub(crate) const fn resolved(&self) -> vm::ResolvedResidentPage {
+        self.resolved
+    }
+}
+
+#[must_use = "prepared boot transport content must be committed or aborted"]
+pub(crate) struct PreparedBootTransportContent {
+    page_slot: usize,
+    generation: u32,
+    identity: BootTransportPageIdentity,
+    page: vm::ResidentPageId,
+    backing_operation: u64,
+    content_operation: u64,
+    page_digest: [u8; 32],
+    seal_epoch: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct BootTransportPageFact {
+    identity: BootTransportPageIdentity,
+    page: vm::ResolvedResidentPage,
+    backing_operation: u64,
+    content_operation: u64,
+    page_digest: [u8; 32],
+    seal_epoch: u64,
+}
+
+impl BootTransportPageFact {
+    pub(crate) const fn identity(self) -> BootTransportPageIdentity {
+        self.identity
+    }
+
+    pub(crate) const fn page(self) -> vm::ResolvedResidentPage {
+        self.page
+    }
+
+    pub(crate) const fn backing_operation(self) -> u64 {
+        self.backing_operation
+    }
+
+    pub(crate) const fn content_operation(self) -> u64 {
+        self.content_operation
+    }
+
+    pub(crate) const fn page_digest(self) -> [u8; 32] {
+        self.page_digest
+    }
+
+    pub(crate) const fn seal_epoch(self) -> u64 {
+        self.seal_epoch
+    }
+}
+
+/// Ready/typed teardown 的 resident half：effect-free 预检同时固定 exact
+/// attachment 与 scrub receipt；VM PTE clear+fence 后才可一次消费并 recycle backing。
+#[must_use = "a prepared boot transport retirement must follow exact PTE closure"]
+pub(crate) struct PreparedBootTransportRetire {
+    page_slot: usize,
+    generation: u32,
+    page: vm::ResidentPageId,
+    backing_operation: u64,
+    attachment: BootTransportAttachment,
+    next_generation: Option<u32>,
 }
 
 impl PreparedResidentSlot {
@@ -1095,6 +1396,368 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         }
     }
 
+    /// 在唯一 resident arena 中占住专用 boot transport identity。该 token 的类型
+    /// 阻止调用者把 transport backing 送入 ordinary MemoryObject materialization。
+    pub(crate) fn reserve_boot_transport_page(
+        &mut self,
+        identity: BootTransportPageIdentity,
+    ) -> Result<PreparedBootTransportSlot, KernelStatus> {
+        if self.pages.iter().any(|slot| match slot {
+            ResidentPageSlot::TransportReserved {
+                identity: existing, ..
+            }
+            | ResidentPageSlot::TransportMaterializing {
+                identity: existing, ..
+            }
+            | ResidentPageSlot::TransportLive {
+                identity: existing, ..
+            } => *existing == identity,
+            _ => false,
+        }) {
+            return Err(KernelStatus::AlreadyCompleted);
+        }
+        let Some(page_slot) = self
+            .pages
+            .iter()
+            .position(|slot| matches!(slot, ResidentPageSlot::Vacant { .. }))
+        else {
+            return Err(KernelStatus::ResourceExhausted);
+        };
+        let generation = match self.pages[page_slot] {
+            ResidentPageSlot::Vacant { next_generation } => next_generation,
+            _ => unreachable!("selected transport resident slot must be vacant"),
+        };
+        let page = vm::ResidentPageId::new(page_slot as u32, generation)
+            .ok_or(KernelStatus::ResourceExhausted)?;
+        self.pages[page_slot] = ResidentPageSlot::TransportReserved {
+            generation,
+            identity,
+        };
+        Ok(PreparedBootTransportSlot {
+            page_slot,
+            generation,
+            identity,
+            page,
+        })
+    }
+
+    pub(crate) fn abort_reserved_boot_transport_page(
+        &mut self,
+        reserved: PreparedBootTransportSlot,
+    ) {
+        let ResidentPageSlot::TransportReserved {
+            generation,
+            identity,
+        } = self.pages[reserved.page_slot]
+        else {
+            unreachable!("transport reservation token must own its exact slot")
+        };
+        assert_eq!(generation, reserved.generation);
+        assert_eq!(identity, reserved.identity);
+        self.pages[reserved.page_slot] = ResidentPageSlot::Vacant {
+            next_generation: generation,
+        };
+    }
+
+    pub(crate) fn preflight_boot_transport_backing(
+        &self,
+        reserved: &PreparedBootTransportSlot,
+        receipt: &BootTransportBackingReceipt,
+    ) -> Result<(), KernelStatus> {
+        let Some(ResidentPageSlot::TransportReserved {
+            generation,
+            identity,
+        }) = self.pages.get(reserved.page_slot)
+        else {
+            return Err(KernelStatus::StaleHandle);
+        };
+        if *generation != reserved.generation
+            || *identity != reserved.identity
+            || receipt.identity != reserved.identity
+            || receipt.page != reserved.page
+            || receipt.operation == 0
+            || vm::ResolvedResidentPage::new(reserved.page, receipt.gpa).is_none()
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        if self.pages.iter().any(|slot| {
+            matches!(
+                slot,
+                ResidentPageSlot::Materializing { resolved, .. }
+                    | ResidentPageSlot::Live { resolved, .. }
+                    | ResidentPageSlot::TransportMaterializing { resolved, .. }
+                    | ResidentPageSlot::TransportLive { resolved, .. }
+                    if resolved.gpa_for_authority() == receipt.gpa
+            )
+        }) {
+            return Err(KernelStatus::OperationDenied);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn commit_boot_transport_backing(
+        &mut self,
+        reserved: PreparedBootTransportSlot,
+        receipt: BootTransportBackingReceipt,
+    ) -> MaterializingBootTransportPage {
+        assert!(self
+            .preflight_boot_transport_backing(&reserved, &receipt)
+            .is_ok());
+        let resolved = vm::ResolvedResidentPage::new(reserved.page, receipt.gpa)
+            .expect("transport backing preflight fixed an aligned physical address");
+        self.pages[reserved.page_slot] = ResidentPageSlot::TransportMaterializing {
+            generation: reserved.generation,
+            identity: reserved.identity,
+            resolved,
+            backing_operation: receipt.operation,
+            content_prepared: false,
+        };
+        MaterializingBootTransportPage {
+            page_slot: reserved.page_slot,
+            generation: reserved.generation,
+            identity: reserved.identity,
+            page: reserved.page,
+            resolved,
+            backing_operation: receipt.operation,
+        }
+    }
+
+    pub(crate) fn prepare_boot_transport_content(
+        &mut self,
+        materializing: &MaterializingBootTransportPage,
+        receipt: BootTransportContentReceipt,
+    ) -> Result<PreparedBootTransportContent, KernelStatus> {
+        let Some(ResidentPageSlot::TransportMaterializing {
+            generation,
+            identity,
+            resolved,
+            backing_operation,
+            content_prepared,
+        }) = self.pages.get_mut(materializing.page_slot)
+        else {
+            return Err(KernelStatus::StaleHandle);
+        };
+        if *generation != materializing.generation
+            || *identity != materializing.identity
+            || *resolved != materializing.resolved
+            || *backing_operation != materializing.backing_operation
+            || receipt.identity != *identity
+            || receipt.page != materializing.page
+            || receipt.backing_operation != *backing_operation
+            || receipt.content_operation == 0
+            || digest_is_zero_const(&receipt.page_digest)
+            || receipt.seal_epoch == 0
+            || *content_prepared
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        *content_prepared = true;
+        Ok(PreparedBootTransportContent {
+            page_slot: materializing.page_slot,
+            generation: materializing.generation,
+            identity: materializing.identity,
+            page: materializing.page,
+            backing_operation: materializing.backing_operation,
+            content_operation: receipt.content_operation,
+            page_digest: receipt.page_digest,
+            seal_epoch: receipt.seal_epoch,
+        })
+    }
+
+    pub(crate) fn abort_boot_transport_content(&mut self, prepared: PreparedBootTransportContent) {
+        let ResidentPageSlot::TransportMaterializing {
+            generation,
+            identity,
+            resolved,
+            backing_operation,
+            content_prepared,
+        } = &mut self.pages[prepared.page_slot]
+        else {
+            unreachable!("prepared transport content must retain materializing slot")
+        };
+        assert_eq!(*generation, prepared.generation);
+        assert_eq!(*identity, prepared.identity);
+        assert_eq!(resolved.resident_id(), prepared.page);
+        assert_eq!(*backing_operation, prepared.backing_operation);
+        assert!(*content_prepared);
+        *content_prepared = false;
+    }
+
+    pub(crate) fn commit_boot_transport_content_attached(
+        &mut self,
+        materializing: MaterializingBootTransportPage,
+        prepared: PreparedBootTransportContent,
+        address_space: AddressSpaceId,
+        gva: u64,
+        binding_digest: [u8; 32],
+    ) -> BootTransportPageFact {
+        assert_eq!(prepared.page_slot, materializing.page_slot);
+        assert_eq!(prepared.generation, materializing.generation);
+        assert_eq!(prepared.identity, materializing.identity);
+        assert_eq!(prepared.page, materializing.page);
+        assert_eq!(prepared.backing_operation, materializing.backing_operation);
+        assert_eq!(prepared.identity.address_space, address_space);
+        assert_eq!(prepared.identity.binding_digest, binding_digest);
+        assert_eq!(gva & (vm::PAGE_SIZE - 1), 0);
+        let ResidentPageSlot::TransportMaterializing {
+            generation,
+            identity,
+            resolved,
+            backing_operation,
+            content_prepared,
+        } = self.pages[prepared.page_slot]
+        else {
+            unreachable!("transport content commit must own materializing state")
+        };
+        assert!(content_prepared);
+        self.pages[prepared.page_slot] = ResidentPageSlot::TransportLive {
+            generation,
+            identity,
+            resolved,
+            backing_operation,
+            content_operation: prepared.content_operation,
+            page_digest: prepared.page_digest,
+            seal_epoch: prepared.seal_epoch,
+            install_prepared: false,
+            attachment: Some(BootTransportAttachment {
+                address_space,
+                gva,
+                binding_digest,
+            }),
+        };
+        BootTransportPageFact {
+            identity,
+            page: resolved,
+            backing_operation,
+            content_operation: prepared.content_operation,
+            page_digest: prepared.page_digest,
+            seal_epoch: prepared.seal_epoch,
+        }
+    }
+
+    pub(crate) fn prepare_boot_transport_retire(
+        &self,
+        fact: BootTransportPageFact,
+        address_space: AddressSpaceId,
+        gva: u64,
+        binding_digest: [u8; 32],
+    ) -> Result<PreparedBootTransportRetire, KernelStatus> {
+        let page = fact.page.resident_id();
+        let page_slot = page.slot_for_authority() as usize;
+        let Some(ResidentPageSlot::TransportLive {
+            generation,
+            identity,
+            resolved,
+            backing_operation,
+            content_operation,
+            page_digest,
+            seal_epoch,
+            install_prepared,
+            attachment,
+        }) = self.pages.get(page_slot)
+        else {
+            return Err(KernelStatus::StaleHandle);
+        };
+        let expected_attachment = BootTransportAttachment {
+            address_space,
+            gva,
+            binding_digest,
+        };
+        if *generation != page.generation_for_authority()
+            || *identity != fact.identity
+            || *resolved != fact.page
+            || *backing_operation != fact.backing_operation
+            || *content_operation != fact.content_operation
+            || *page_digest != fact.page_digest
+            || *seal_epoch != fact.seal_epoch
+            || *install_prepared
+            || *attachment != Some(expected_attachment)
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        Ok(PreparedBootTransportRetire {
+            page_slot,
+            generation: *generation,
+            page,
+            backing_operation: *backing_operation,
+            attachment: expected_attachment,
+            next_generation: generation.checked_add(1),
+        })
+    }
+
+    /// PTE closure 与 HiveBase scrub 都完成后的 effect-free recycle gate。两份
+    /// move-only fact 必须仍指向 prepare 时固定的 exact backing/attachment。
+    pub(crate) fn preflight_boot_transport_recycle(
+        &self,
+        prepared: &PreparedBootTransportRetire,
+        closed: &BootImportWindowPageClosedFact,
+        scrubbed: &ScrubbedResidentReceipt,
+    ) -> Result<(), KernelStatus> {
+        let Some(ResidentPageSlot::TransportLive {
+            generation,
+            backing_operation,
+            install_prepared,
+            attachment,
+            ..
+        }) = self.pages.get(prepared.page_slot)
+        else {
+            return Err(KernelStatus::StaleHandle);
+        };
+        if *generation != prepared.generation
+            || *backing_operation != prepared.backing_operation
+            || *install_prepared
+            || *attachment != Some(prepared.attachment)
+            || closed.page() != prepared.page
+            || closed.address_space() != prepared.attachment.address_space
+            || closed.gva() != prepared.attachment.gva
+            || scrubbed.page != prepared.page
+            || scrubbed.backing_operation != prepared.backing_operation
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let projection = closed.projection();
+        if projection.gva > closed.gva()
+            || !projection
+                .mapped_bytes()
+                .and_then(|bytes| projection.gva.checked_add(bytes))
+                .is_some_and(|end| closed.gva() < end)
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        Ok(())
+    }
+
+    /// 调用前 exact PTE 必须已 clear 并完成 fence。token 与 scrub receipt 一次消费，
+    /// 因而不存在 detached-but-unscrubbed 的可冒充 Vacant 状态。
+    pub(crate) fn commit_boot_transport_retire(
+        &mut self,
+        prepared: PreparedBootTransportRetire,
+        closed: BootImportWindowPageClosedFact,
+        scrubbed: ScrubbedResidentReceipt,
+    ) {
+        assert!(self
+            .preflight_boot_transport_recycle(&prepared, &closed, &scrubbed)
+            .is_ok());
+        let ResidentPageSlot::TransportLive {
+            generation,
+            backing_operation,
+            install_prepared,
+            attachment,
+            ..
+        } = self.pages[prepared.page_slot]
+        else {
+            unreachable!("transport retire preflight fixed live transport page")
+        };
+        assert_eq!(generation, prepared.generation);
+        assert_eq!(backing_operation, prepared.backing_operation);
+        assert!(!install_prepared);
+        assert_eq!(attachment, Some(prepared.attachment));
+        self.pages[prepared.page_slot] = match prepared.next_generation {
+            Some(next_generation) => ResidentPageSlot::Vacant { next_generation },
+            None => ResidentPageSlot::Retired,
+        };
+    }
+
     /// BootGeneration 全代 capacity 阶段占住一个真实 resident slot。它只铸 exact
     /// ResidentPageId，不接收 backing、不产生 install handle。
     pub(crate) fn reserve_boot_page(
@@ -1193,6 +1856,8 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
                 slot,
                 ResidentPageSlot::Materializing { resolved, .. }
                     | ResidentPageSlot::Live { resolved, .. }
+                    | ResidentPageSlot::TransportMaterializing { resolved, .. }
+                    | ResidentPageSlot::TransportLive { resolved, .. }
                     if resolved.gpa_for_authority() == receipt.gpa
             )
         }) {
@@ -1478,6 +2143,8 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
                 slot,
                 ResidentPageSlot::Materializing { resolved, .. }
                     | ResidentPageSlot::Live { resolved, .. }
+                    | ResidentPageSlot::TransportMaterializing { resolved, .. }
+                    | ResidentPageSlot::TransportLive { resolved, .. }
                     if resolved.gpa_for_authority() == receipt.gpa
             )
         }) {

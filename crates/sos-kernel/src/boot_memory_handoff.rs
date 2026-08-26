@@ -56,6 +56,25 @@ pub(crate) struct BootMemoryHandoffArmedFact {
 }
 
 impl BootMemoryHandoffArmedFact {
+    #[cfg(test)]
+    pub(crate) const fn for_test(
+        object: ObjectRef,
+        generation: BootGenerationId,
+        mm_role: RootRoleId,
+        start: StartFact,
+        initial_handle_table: HandleTableSnapshotId,
+        registry_snapshot_digest: [u8; 32],
+    ) -> Self {
+        Self {
+            object,
+            generation,
+            mm_role,
+            start,
+            initial_handle_table,
+            registry_snapshot_digest,
+        }
+    }
+
     pub(crate) const fn object(self) -> ObjectRef {
         self.object
     }

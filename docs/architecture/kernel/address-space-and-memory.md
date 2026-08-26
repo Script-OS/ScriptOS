@@ -78,9 +78,14 @@ commitment 或 pager 策略决定。完整所有权状态机见
 [`memory-service.md` §2.19](../system-services/memory-service.md)。
 
 handoff snapshot通过只映射给exact MM的temporary `RO+NX` import window传输。该projection进入
-AddressSpace/PTE/resident机械账本和`InitialLayoutSeal`的独立transport digest，但不进入被导入的
+AddressSpace/PTE/resident机械账本和`InitialLayoutSeal v4`的独立transport digest，但不进入被导入的
 VirtualLayoutRegistry语义集合。Ready/terminal teardown在释放source前必须先清PTE并完成exact
 resident-hart fence；窗口关闭前MM固定在decision hart，不能把它变成普通共享mapping或跨进程Buffer。
+transport page在同一个`ResidentPageAuthority`中使用专用identity/state，不具有MemoryObject claims、普通
+install handle、fault或DMA入口；PTE close返回的move-only closure fact是scrub/recycle的必要输入，因而
+仅有HiveBase scrub receipt不能提前释放backing。scrub gateway只允许在整窗PTE/fence关闭后运行；失败时
+AddressSpace保持window mechanical closed、resident identity保持live并等待exact-idempotent重试，不允许
+重映射恢复读取。immutable seal保留历史projection，Ready只关闭独立的mechanical open状态，不改写启动历史。
 
 SoS kernel 自身不是上述例外的一个 root。HiveBase 对 raw-slot kernel resident、boot workspace
 G-stage root、bootstrap stack/guard 与 VS page-table arena保持唯一 owner，并保存不可转移的

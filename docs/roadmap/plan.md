@@ -2078,9 +2078,11 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   prepared receipt 承载 SYSTEM MM 私有 staging；kernel 只给出 canonical borrowed snapshot，
   handoff authority 从 exact Armed object/StartFact/table/registry/transfer/ready contract 派生 import
   operation digest，MM 不得自报或选择 identity。materializer/handoff/ledger 的全部 preflight 必须
-  先完成，gateway `prepare_import` 是最后一个可失败点；其成功后按
+  先完成，gateway `prepare_import` 是关闭window前最后一个可失败点；其成功后先执行exact window
+  close/fence，再允许HiveBase scrub/revoke的exact-idempotent重试。全部scrub receipts消费后按
   `MM registry commit -> materializer Retired -> handoff Committed -> ledger fact -> MM Ready`
-  不可失败提交。prepare 失败三方零修改且 staging 已撤销；Retired materializer 永久拒绝查询、
+  不可失败提交。prepare失败三方零修改且staging已撤销；关闭后scrub失败则保持window不可重开、MM
+  NotReady的安全中间态。Retired materializer永久拒绝查询、
   rollback、重导出与再次 import。提交重试只能等值观测 handoff/ledger committed fact，不能重跑
   import 或重铸同代 handoff；33–63 boot/system ABI tag 继续保留，不为内部 plan/receipt 消耗。
 - **Progress（2026-08-25，SYSTEM MM boot registry handoff）**：kernel-private
@@ -2088,9 +2090,10 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   核对完整 root lifecycle/context/layout/table、registry namespace high-water、每个 MemoryObject/
   MappingRecord/AddressSpace 和每页 resident/content/seal/accounting fact，形成 transfer digest；
   handoff authority 绑定完整 `StartFact` 并派生 import operation digest，ledger 再对 exact MM root
-  receipt/StartFact/ABI/sequence 做独立 preflight。gateway prepare 是最后一个可失败点；失败证据覆盖
-  staging 自撤销、三方零修改与 MM not Ready。目标成功路径还必须先关闭temporary import window并完成
-  exact fence，再依次 commit MM registry、原地清除materializer全部typed shadow journal并Retired、
+  receipt/StartFact/ABI/sequence 做独立 preflight。gateway prepare是关闭window前最后一个可失败点；
+  失败证据覆盖staging自撤销、三方零修改与MM not Ready。目标成功路径还必须先关闭temporary import
+  window并完成exact fence，再完成可重试的HiveBase scrub/revoke与全批resident recycle，之后依次commit
+  MM registry、原地清除materializer全部typed shadow journal并Retired、
   永久提交one-shot handoff、保存ledger fact/digest，最后发布MM Ready；ordinary Ready仍拒绝MM，
   Committed handoff与Retired materializer均不可重放。
   当前边界是 production kernel primitive + exhaustive fixture adapter；SYSTEM MM 的真实私有 registry
@@ -2110,12 +2113,30 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   明确停在`CandidateRegistryBuild/UnsupportedOperation`，不得拿借用view发布Ready。MM failure wire已
   同步实现`a1.high32=MmInitializationFailureStage`与defined non-Success `KernelStatus`校验；production
   router仍无副作用fail closed，不回落到ordinary terminal ReadyFailed。
-- **Remaining debt（2026-08-27，sealed import window authority）**：新实现仍需增加sealed boot
+- **Debt baseline（2026-08-27，sealed import window authority；由下两条progress收缩）**：新实现仍需增加sealed boot
   transport backing、exact `BootImportWindowBinding`、boot layout reservation、
   RO+NX PTE安装/Ready关闭/D90 teardown journal及负向测试（错Process/StartFact/generation/range/schema/
   digest、写/执行、跨进程可见、window自描述、fence/source提前释放）。production cap dispatch、MM
   private candidate registry/Ready/report route与machine wiring在这些债务及十个真实root artifacts闭合前
   继续fail closed。
+- **Progress（2026-08-27，sealed import window mechanism）**：已增加唯一kernel-private
+  `BootImportWindowAuthority` journal，并在同一个`ResidentPageAuthority`中加入与MemoryObject claims完全
+  分型的transport reserved/materializing/live状态；transport不能取得普通install handle、fault或DMA
+  入口。AddressSpace seal升级为v4：semantic MappingSet之外只允许exact projection range的完整`RO+NX`
+  leaf，projection绑定generation/role/GVA/exact bytes/schema/source lease+seal/transfer digest；Ready close
+  先全批prepare并可abort，再逐页clear PTE、完成exact resident-hart fence并关闭mechanical open bit；只有
+  进入不可重开的Closing后才导出exact scrub request。全部HiveBase scrub receipts预检通过后，以move-only
+  closure fact统一消费attachment并recycle backing；错误receipt原样返还供exact-idempotent重试，immutable
+  seal保留历史。host闭环已覆盖两页尾页、错transfer digest、错handoff、late StartFact binding、close
+  prepare abort、每页translation closure、错scrub operation零修改、Describe幂等身份与close后不可重放。
+- **Architecture correction（2026-08-27，pre-seal/late-bound split）**：旧目标文字要求窗口在
+  InitialLayoutSeal/StartCommit前seal，同时又让bytes包含完整InitialLayoutSeal、InitialHandleTable、handoff
+  与StartFact sequence，形成不可实现的时间循环。定稿改为两层：pre-seal substrate stream只含当时已经
+  authoritative且不依赖transport projection的memory事实；window seed/projection进入InitialLayoutSeal v4；
+  StartCommit再由Armed handoff fact追加绑定完整执行/table/handoff身份。不得预留sequence、启动后改写sealed
+  页或把late fact重新塞回stream。当前remaining debt收缩为：materializer encoder/schema按此分层改造并
+  接入window journal、boot layout正式选址、partial-build/typed terminal rollback、Ready gateway合并close
+  plan，以及production cap/current-execution/MM candidate registry接线；完成前router继续fail closed。
 - **Progress（2026-08-25，boot root lifecycle 容量前置）**：actual root lifecycle capacity
   已进入唯一 `BootRootMaterializer` journal，且成为 mapping/resident/page reservation 的硬前置。
   materializer 先按 canonical root index 接管 exact Building AddressSpace，再由 lifecycle 同时
