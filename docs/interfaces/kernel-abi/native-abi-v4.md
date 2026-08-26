@@ -99,13 +99,14 @@ TrapFrame (repr(C), align 8, size 0x108)
 改变物理实现，但不能退回用户栈上处理 trap，也不能让两个可并发 Thread 共享一块
 活动 kernel stack。
 
-`sscratch` 同时是执行 domain 标志和用户入口 frame 指针：
+`sscratch` 同时是执行 domain 标志和用户入口 frame 指针；值 `1` 保留给下面的
+kernel-local uaccess fault marker：
 
 1. VU 运行时，`sscratch = CURRENT_CTX`；
 2. trap entry 通过 `csrrw t0, sscratch, t0` 取得 frame，并在使用 `t1` 前先保存
    `x6/t1`，随后保存全部 integer registers 与 `sepc`；
 3. frame 完成后立即写 `sscratch = 0`，再切到 `CURRENT_KERNEL_STACK_TOP`；
-4. kernel domain 中任何进入 VS `stvec` 的异常或错误重入都看到
+4. kernel domain 中除窄 uaccess 指令外，任何进入 VS `stvec` 的异常或错误重入都看到
    `sscratch == 0`，直接使用 boot emergency stack 进入 `kernel_panic`，不得按
    `sepc` 地址、用户寄存器值或脏 `SPP` 猜测来源；
 5. 返回时先恢复 exact `CURRENT_CTX`/AddressSpace，再把 frame 指针写回
@@ -121,6 +122,19 @@ sstatus |=  0x0000_0020  # set SPIE; sret 后 VU interrupt enable
 也就是说，`tp` 作为 `x4` 正常保存/恢复，FPU/vector 则保持 Off。在引入完整的
 per-Thread extension save area、dirty-state ownership 和 context-switch probe 前，
 任何 FPU/vector 指令都必须 fault，不能只在某些 Thread 或某些切换路径上偶然可用。
+
+`sscratch=1` 不表示第二种 trap domain，也不允许普通 kernel fault 恢复。它只在
+fault-safe current-AddressSpace copy helper 的一条已知用户 load/store 指令执行前写入，
+紧接该指令后清零；kernel destination/source 访问发生时 marker 必须已经为 0。SIE 在整个
+窗口保持关闭。trap entry 只在 marker 恰为 1、`scause` 恰为 load/store access fault 或
+load/store page fault、`sepc` 恰为两个汇编 uaccess instruction label 之一时，才把 `sepc`
+改写到同一 leaf helper 的失败尾段。失败尾段先清 SUM 与 `sscratch`，再向上层返回
+`InvalidUserBuffer`。错误 cause、错误 PC、kernel buffer fault、helper 以外的 S-mode trap 或
+marker 漂移仍走确定性 kernel panic；不得以“uaccess 正在进行”为由吞掉任意内核异常。
+
+该协议不切换 `stvec`，不维护可序列化 exception table、全局 active flag、恢复栈或第二套
+pager 状态。permit、SUM、marker 和 fault fixup 都只存活于同一次不可阻塞的 leaf copy；
+handler 不派发 pager、不调度、不重试，也不把用户地址写入 Thread/Invocation journal。
 
 可能挂起的 provider invocation 与 wait 必须提供 BootMonotonic 上的有限绝对 deadline。v4 没有“永不超时”
 sentinel；`u64::MAX` 只是普通 tick 值，若超出调用者或平台可表达范围必须拒绝。

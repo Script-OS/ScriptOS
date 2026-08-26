@@ -261,9 +261,14 @@ ResidentPage 而不是 Device，并记录 exact MappingId/generation、ResidentP
 map/unmap/protect/freeze/reclaim；production 单 hart 还由同一 trap gate 保证 scheduler 与 Process table
 不变化，未来 SMP 必须把相同语义放进同一显式 runtime lock，不能只靠原子读取几个字段。复制必须在
 permit 生命周期内打开最窄的 SUM 窗口并立即关闭；窗口内 fault 由 kernel fault-safe recovery 转成
-`InvalidUserBuffer`，不得派发用户 pager、重试半个 IPC 事务或让 permit 跨 trap 保存。permit 释放不
-产生 receipt，因为它从未改变长期 authority state；需要跨 gate、跨进程或异步保存的内存必须使用
-正式 Buffer/MemoryObject transfer/pin 协议。
+`InvalidUserBuffer`，不得派发用户 pager、重试半个 IPC 事务或让 permit 跨 trap 保存。具体实现固定为
+一个不阻塞的汇编 leaf copy：`sscratch=1` 只包围 exact 用户 load/store，kernel buffer 的 load/store
+发生时 marker 必须为 0；entry 仅接受该 marker 下两个已知 instruction PC 的 load/store access/page
+fault，并把它们重定向到清 SUM/marker 的失败尾段。错误 PC/cause、kernel buffer fault 或 copy helper
+之外的 S-mode trap 继续确定性 panic，不能被一个宽泛的“uaccess active”状态误报成用户错误。这里不
+切换 `stvec`，也不新增全局恢复状态、exception table、恢复栈或 pager journal。permit 释放不产生
+receipt，因为它从未改变长期 authority state；需要跨 gate、跨进程或异步保存的内存必须使用正式
+Buffer/MemoryObject transfer/pin 协议。
 
 result attachment 是反向绑定同一 exact Invocation 的独立三段事务，不是
 request BorrowScope 的延长：

@@ -690,6 +690,12 @@ C1/C2 mechanism，也不要求把整个 C7 cutover 拆成兼容双轨。
     `InvalidUserBuffer`且不派发pager。kernel mechanism现已实现current projection反查、联合U/PTE+
     Resident查询、最多两页的exact permit和host对抗测试；production fault-safe SUM copy adapter、
     BootGeneration绑定及joint-borrow router仍未完成，所以trap继续fail closed，不能单独开放半条IPC路由。
+  - **Decision（2026-08-27，fault-safe SUM recovery）**：不引入全局uaccess-active flag、可序列化
+    exception table、恢复栈或临时`stvec`切换。唯一汇编leaf copy只在exact用户load/store前后短暂设置/
+    清除`sscratch=1`，kernel buffer访问时marker必须为0；trap entry仅对该marker下两个已知instruction
+    PC的load/store access/page fault跳到清SUM/marker的失败尾段，其余S-mode fault继续panic。该fixup
+    不派发pager、不调度、不重试，也不把VA/permit跨trap保存；Rust adapter必须按值消费
+    `CurrentUserRangePermit`并逐字节数核对调用方向与slice长度。
   - formal `cap_invoke` 已按 handle type/mode 分发 Endpoint 的 Start/Send/
     Receive 内部 mechanism；meta Close 仍走共用 dispatcher 并经 IpcObjectRouter
     释放引用；新 Invocation/Reply wire 与两条copyout都须等待上述原子 sink并保持
