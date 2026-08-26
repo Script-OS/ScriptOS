@@ -1281,15 +1281,19 @@ InitialHandleTable snapshot与registry digest。`ImportWindowDescribe`和Ready c
 任何一层都不能由MM payload补报。读取发生在Ready以前，因此stream也不携带或预言
 `ready_contract_digest`和`import_operation_digest`。
 
-SYSTEM MM v1 的唯一 bootstrap Thread 直接顺序读取 RO window，用有界 parser 与少量 BootWired
+SYSTEM MM v2 的唯一 bootstrap/runtime Thread 直接顺序读取 RO window，用有界 parser 与少量 BootWired
 scratch 完成容量、顺序、reserved、digest、W^X、identity/source-policy 全量校验，并构造自己的最终
-private candidate registry；它不使用 heap、pager、VFS 或普通 IPC，也不为 serialized maximum 固定
+private candidate registry；它不使用 heap、pager、VFS，也不接收普通 IPC，不为 serialized maximum 固定
 预留整份 staging `.bss`。成功后 registry 已位于 MM 自己的最终私有内存，但仍不可被依赖 root发现。
-MM 随后用既有 `CurrentExecution::BootRootReady` 提交 exact
-package ready-contract digest。production router 只能从当前 sealed `StartFact` 识别 SYSTEM MM，
+其sealed initial table固定slot 0 ProcessSelf、slot 1 BootMemoryHandoff、slot 2 MemoryControl、slot 3
+BootMonotonic Clock、slot 4 DeviceLayout provider Endpoint，五者generation均为1。MM在Ready前用Clock、
+ProcessSelf Snapshot/Buffer Close及Endpoint短wait验证完整runtime contract；短wait若观察到request，说明
+StartAfter/policy错误开放，必须以`RuntimeContract`阶段保持not Ready且不dequeue。Prepared MemoryControl
+不得在该预检中提前调用。随后MM用既有 `CurrentExecution::BootRootReady` 提交绑定五槽、DeviceLayout
+interface/operation set/provider rights与receive window的exact package ready-contract digest。production router 只能从当前 sealed `StartFact` 识别 SYSTEM MM，
 解析其 initial table 中唯一 handoff，再进入专用 composite；ordinary Ready helper 继续硬拒绝 MM。
 
-MM v1 在自己的 BootWired 零页中原地构造有界 private registry：先检查 actual
+MM v2 在自己的 BootWired 零页中原地构造有界 private registry：先检查 actual
 root/object/page count，再把 shared verifier 的 owned canonical records填入三个initialized prefix并封存。
 它不保留window slice，不复制serialized maximum，也不在bootstrap stack上形成最大临时registry。
 Candidate封存后，Ready调用返回普通错误不能触发清空或重新解析，因为同一错误面无法区分pre-close拒绝与
@@ -1302,7 +1306,8 @@ exact current MM 发出 `BootRootReady` 即是“同一 Candidate 已封存”�
 kernel-private import adapter只形成绑定完整 late facts 的move-only提交计划，不复制registry，也不把
 调用方digest当成kernel registry证明。最终kernel提交使该MM Process取得语义所有权；syscall成功返回后
 MM再把自己的 Candidate marker置为Active。该本地marker只控制服务是否开始处理请求，不是第二个系统
-Ready bit；在它发布前到达的请求必须排队或重试，不能观察半初始化registry。
+Ready bit；sealed policy禁止kernel Ready以前的请求。Ready线性化后、syscall返回与本地Active marker之间
+到达的请求可以留在Endpoint队列，但MM只能在marker发布后开始Receive，不能观察半初始化registry。
 
 该 composite 的 gateway `prepare_import` 只核对“trusted MM 已完成 staging”的 exact current
 identity、transfer/ready/import-operation facts并返回kernel-private move-only plan；它不写另一个VU

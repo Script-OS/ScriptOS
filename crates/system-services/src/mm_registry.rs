@@ -799,6 +799,75 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
         }
     }
 
+    /// Resolve the exact local fact needed to reconcile a Release request without changing the
+    /// local phase. `Ok(None)` is the bounded tombstone proof that the same release already
+    /// committed. In particular, this lookup never turns `Reserved` into `ReleasePending` before
+    /// MemoryControl has proved the kernel projection is `Released`.
+    pub fn runtime_layout_release_target(
+        &self,
+        caller: ReceivedCallerIdentity,
+        request: MmDeviceLayoutRequestId,
+        reservation: VirtualLayoutReservationId,
+    ) -> Result<Option<MmRuntimeLayoutReservation>, MmRuntimeLayoutError> {
+        if self.phase != MmBootRegistryPhase::Active {
+            return Err(MmRuntimeLayoutError::NotActive);
+        }
+        let (layout_index, requester) = self.resolve_device_layout_requester(caller)?;
+        let target_address_space = self.layouts[layout_index]
+            .as_ref()
+            .expect("the authenticated root layout must exist")
+            .address_space;
+        let slot_index = reservation.slot() as usize;
+        if let Some(record) = self
+            .last_runtime_releases
+            .get(slot_index)
+            .copied()
+            .flatten()
+            .filter(|record| record.id == reservation)
+        {
+            return if record.requester == requester
+                && record.request == request
+                && record.address_space == target_address_space
+            {
+                Ok(None)
+            } else {
+                Err(MmRuntimeLayoutError::StaleRequest)
+            };
+        }
+        match self.runtime_layouts.get(slot_index).copied() {
+            Some(MmRuntimeLayoutSlot::Reserved(record))
+            | Some(MmRuntimeLayoutSlot::ReleasePending(record))
+                if record.id == reservation
+                    && record.requester == requester
+                    && record.request == request
+                    && record.address_space == target_address_space =>
+            {
+                Ok(Some(record))
+            }
+            Some(MmRuntimeLayoutSlot::Projecting(record))
+                if record.id == reservation
+                    && record.requester == requester
+                    && record.request == request
+                    && record.address_space == target_address_space =>
+            {
+                Err(MmRuntimeLayoutError::WrongPhase)
+            }
+            Some(MmRuntimeLayoutSlot::Projecting(record))
+            | Some(MmRuntimeLayoutSlot::Reserved(record))
+            | Some(MmRuntimeLayoutSlot::ReleasePending(record))
+                if record.id == reservation =>
+            {
+                Err(MmRuntimeLayoutError::StaleRequest)
+            }
+            Some(MmRuntimeLayoutSlot::Vacant { .. })
+            | Some(MmRuntimeLayoutSlot::Projecting(_))
+            | Some(MmRuntimeLayoutSlot::Reserved(_))
+            | Some(MmRuntimeLayoutSlot::ReleasePending(_))
+            | Some(MmRuntimeLayoutSlot::Retired)
+            | None => Err(MmRuntimeLayoutError::StaleReservation),
+        }
+    }
+
     /// Resolve one direct boot driver solely from kernel-minted Receive facts and the active import
     /// registry. Any mismatch fails closed; no request payload selector participates in this step.
     fn resolve_device_layout_requester(
@@ -1194,6 +1263,10 @@ mod tests {
             Ok(published)
         );
         assert_eq!(
+            registry.runtime_layout_release_target(caller, first_request, published.id()),
+            Ok(Some(published))
+        );
+        assert_eq!(
             registry
                 .prepare_degraded_device_layout_reservation(caller, first_request, first_spec)
                 .unwrap(),
@@ -1206,12 +1279,24 @@ mod tests {
             .unwrap();
         assert_eq!(registry.runtime_layout_count(), 1);
         assert_eq!(
+            registry.runtime_layout_release_target(caller, first_request, published.id()),
+            Ok(Some(published))
+        );
+        assert_eq!(
             registry.runtime_layout_reservation(published.id()),
             Err(MmRuntimeLayoutError::WrongPhase)
         );
         registry.commit_runtime_layout_release_after_ack(release);
         assert_eq!(registry.runtime_layout_count(), 0);
         assert_eq!(registry.layout(0).unwrap().regions().count(), 1);
+        assert_eq!(
+            registry.runtime_layout_release_target(caller, first_request, published.id()),
+            Ok(None)
+        );
+        assert_eq!(
+            registry.runtime_layout_release_target(caller, request(2), published.id()),
+            Err(MmRuntimeLayoutError::StaleRequest)
+        );
         assert_eq!(
             registry.prepare_device_layout_release(caller, first_request, published.id()),
             Ok(None)

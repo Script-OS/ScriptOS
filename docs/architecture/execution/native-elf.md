@@ -89,7 +89,7 @@ Package Store可用前由[`immutable-package-store.md` §2.12.5](../storage/immu
 offline producer完成同一revision重算并输出detached signed provenance。
 
 当前 closed-world 工具链已经以同一 custom target 产出两个真实 SYSTEM root：`scriptos-pm`
-对应 `pm-v1`，`scriptos-mm` 对应 `mm-v1`。二者都必须是 zero-entry、无 interpreter、无 runtime
+对应 `pm-v1`，`scriptos-mm` 对应 `mm-v2`。二者都必须是 zero-entry、无 interpreter、无 runtime
 relocation、无 W+X `PT_LOAD` 的 RV64 ET_DYN；MM 使用 handoff-owned `RO+NX` import window顺序解析
 import stream，只为有界parser scratch与最终private registry预留BootWired内存，不再为最大serialized
 stream固定预留整份`.bss`。root producer分别把 raw ELF 与 exact

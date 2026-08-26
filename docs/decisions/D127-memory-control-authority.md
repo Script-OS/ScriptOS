@@ -110,6 +110,45 @@ target AddressSpace generation 全等复核。payload 中的 process/root/worksp
 range、permissions 或 terminal fact 一律失败且零副作用。`Observe` 是 observation，不是 receipt 或
 capability。它不能返回 HPA/GPA，也不能把已经释放的 attachment 复活。
 
+### mm-v2 service adapter与恢复线性点
+
+SYSTEM MM package契约直接推进到`mm-v2`：slot 0 ProcessSelf、slot 1 BootMemoryHandoff、slot 2
+MemoryControl、slot 3 BootMonotonic Clock、slot 4 DeviceLayout provider Endpoint，五者generation均为1。
+Endpoint只带Receive/WaitReceive；ReadyContract digest绑定五个raw handle、DeviceLayout interface/revision/
+operation-set、Reserve/Release operation、provider rights与有限receive window。MM在Ready前必须实际验证Clock、
+ProcessSelf Snapshot/Buffer Close和Endpoint wait facet；发现pre-Ready request或任何非canonical结果都以
+`RuntimeContract`阶段保持not Ready。MemoryControl仍到Ready composite才从Prepared激活，不能加入这次
+预调用。该槽表是root package与signed BootGeneration计划的联合事实，不是全局ABI固定槽。
+
+DeviceLayout Endpoint adapter不是第二个内存权威。它只负责把kernel-minted direct caller facts、MM私有
+layout ledger与本决策的MemoryControl capability串成一条恢复事务：
+
+```text
+Reserve:
+  local Projecting -> Observe
+    absent(StalePermit) -> Project -> local Reserved
+    DeviceReserved/Prepared/Live/Closing -> local Reserved
+    Released -> local Reserved -> ReleasePending -> Ack -> local tombstone
+
+Release:
+  local record/tombstone -> Observe
+    DeviceReserved -> Cancel -> Observe again
+    Prepared/Live/Closing -> Pending
+    Released -> local ReleasePending -> Ack -> local tombstone
+```
+
+因此`StalePermit`只在Observe中表示“无exact kernel projection”；不能把Project紧接Observe-absent后返回的
+`StalePermit/AlreadyCompleted`解释为普通业务失败，那是两个authority已经分歧，必须保留Projecting并
+fail-stop。每次调用都从MM resident private words新建immutable control Buffer，并在解释结果前typed Close；
+Close失败、success shape畸形或未知status不能abort/换reservation。只有kernel明确报告mutation前失败时，
+Projecting才可走本地abort；ReleasePending没有abort边。Reply terminal race只允许丢弃exact
+DeadlineExceeded/Cancelled/StaleHandle/AlreadyCompleted观察，不改变已经完成的内部提交。
+
+该adapter存在于artifact不构成生产可达性证明。BootGeneration producer还必须签名上述五槽
+InitialHandlePlan、slot 4 publication policy与每个授权driver的direct Start grant；缺任一项时router继续
+fail closed。下一MemoryControl activation前还必须证明上一epoch projection namespace全终态并完成
+reset/handoff，不能靠本地slot看似为空就从generation 1重新开始。
+
 ### ABI 与存储 revision
 
 增加 type tag 会改变 handle decoder，故必须提升 Native kernel ABI，而不是在 v3 下偷偷解释保留值。

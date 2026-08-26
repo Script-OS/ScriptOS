@@ -104,10 +104,10 @@ root role/index、BootGeneration、root image object ordinal、stack size、dead
 属于部署或机器策略，不进入 PackageRevision；它们由 RootImagePlan、ExecutionContext、
 D125 profile 和 `root_input_digest` 固定。这个分界使同一个 exact 包可被不同允许的部署
 复用，又保证代码、接口、依赖槽绑定或 Native运行语义契约任一漂移都得到新 revision。纯
-静态链接的 PM v1 与 MM v1 都没有运行时 PackageRevision dependency；Rust crate dependency 已经
+静态链接的 PM v1 与 MM v2 都没有运行时 PackageRevision dependency；Rust crate dependency 已经
 成为各自 exact ELF 内容，不伪造成 `/deps` 边。PM 的 package contract固定 entry/Ready vocabulary；
 MM 的 package contract还通过 shared boot-memory stream revision、supported import profile 与
-`MM_ENTRY_CONTRACT_ID` 固定其 bootstrap 行为。host producer 只能选择 canonical `pm-v1` 或 `mm-v1`，
+`MM_ENTRY_CONTRACT_ID` 固定其 bootstrap 行为。host producer 只能选择 canonical `pm-v1` 或 `mm-v2`，
 不能让调用方手填 EntryContract/Ready digest；同一 ELF 以不同 system-root contract 生产时必须得到
 不同 PackageRevision并在 admission 时按 exact role拒绝错配。
 

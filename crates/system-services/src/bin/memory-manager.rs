@@ -1,6 +1,6 @@
 //! C3 SYSTEM MM root: import the complete immutable boot registry before publishing Ready.
 //!
-//! The first revision deliberately has one bootstrap thread and a statically wired registry. It
+//! The mm-v2 artifact deliberately has one bootstrap/runtime thread and a statically wired registry. It
 //! performs no heap allocation, paging, VFS or ordinary IPC before the handoff linearization point.
 
 #![cfg_attr(target_os = "scriptos", no_std)]
@@ -16,20 +16,40 @@ compile_error!("the ScriptOS boot-memory import window currently requires a 64-b
 
 #[cfg(target_os = "scriptos")]
 use runtime_native::{
-    trap::{invoke, BootMemoryImportWindowDescription, KernelCallError, TrapCall},
+    trap::{
+        invoke, BootMemoryImportWindowDescription, BootMonotonicInstant, ControlBufferSnapshot,
+        EndpointReceiveDelivery, IpcWaitResult, KernelCallError, KernelCallSuccess,
+        MemoryControlDeviceLayoutObservation as RuntimeMemoryControlObservation, TrapCall,
+    },
     StartupContext,
 };
 #[cfg(target_os = "scriptos")]
 use scriptos_system_services::{
     kernel_call_failure_status, mm_boot_import_failure_status, mm_boot_registry_failure_status,
-    mm_registry::C3MmBootRegistry, verify_boot_memory_import_window,
+    mm_registry::{
+        C3MmBootRegistry, MmDeviceLayoutReserveDecision, MmRuntimeLayoutReservation,
+        PreparedMmRuntimeLayoutProjection,
+    },
+    mm_runtime_layout_failure_status, verify_boot_memory_import_window,
 };
 #[cfg(target_os = "scriptos")]
 use shared::{
-    kernel_abi::{KernelStatus, MmInitializationFailureStage, RawHandle},
+    kernel_abi::{
+        AbsoluteDeadline, KernelStatus, MemoryControlAddressSpaceIdentity,
+        MemoryControlDeviceLayoutPhase, MemoryControlDeviceLayoutRequest,
+        MmInitializationFailureStage, RawHandle, ReceivedCallerIdentity,
+        ReceivedInvocationEnvelope, VirtualLayoutReservationId,
+        MEMORY_CONTROL_DEVICE_LAYOUT_DESCRIPTOR_MAX_WORDS, RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES,
+    },
+    memory_service::{
+        MmDeviceLayoutProviderStatus, MmDeviceLayoutReply, MmDeviceLayoutRequest,
+        MmDeviceLayoutRequestId, MmDeviceLayoutSpec,
+    },
     system_boot::{
-        mm_boot_memory_handoff_handle, mm_failure_digest, mm_ready_contract_digest,
-        MM_BOOT_IMPORT_MAX_BYTES, MM_ENTRY_CONTRACT_ID,
+        mm_boot_clock_handle, mm_boot_memory_handoff_handle, mm_device_layout_endpoint_handle,
+        mm_failure_digest, mm_memory_control_handle, mm_process_self_handle,
+        mm_ready_contract_digest, MM_BOOT_IMPORT_MAX_BYTES, MM_DEVICE_LAYOUT_RECEIVE_WINDOW_TICKS,
+        MM_ENTRY_CONTRACT_ID,
     },
 };
 
@@ -37,12 +57,35 @@ use shared::{
 struct RegistryCell(UnsafeCell<C3MmBootRegistry>);
 
 #[cfg(target_os = "scriptos")]
-// SAFETY: the v1 MM has one bootstrap thread; every access remains in that thread until the
-// registry becomes Active. Future workers must replace this with the MM's own explicit lock.
+// SAFETY: mm-v2 has one bootstrap/runtime thread. Future workers must replace this with the MM's
+// own explicit lock before adding another access path.
 unsafe impl Sync for RegistryCell {}
 
 #[cfg(target_os = "scriptos")]
 static REGISTRY: RegistryCell = RegistryCell(UnsafeCell::new(C3MmBootRegistry::new()));
+
+#[cfg(target_os = "scriptos")]
+struct ReceiveBufferCell(UnsafeCell<[u8; RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES]>);
+
+#[cfg(target_os = "scriptos")]
+// SAFETY: the mm-v2 service contract has exactly one runtime request thread.
+unsafe impl Sync for ReceiveBufferCell {}
+
+#[cfg(target_os = "scriptos")]
+static RECEIVE_BUFFER: ReceiveBufferCell =
+    ReceiveBufferCell(UnsafeCell::new([0; RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES]));
+
+#[cfg(target_os = "scriptos")]
+struct ControlWordsCell(UnsafeCell<[u64; MEMORY_CONTROL_DEVICE_LAYOUT_DESCRIPTOR_MAX_WORDS]>);
+
+#[cfg(target_os = "scriptos")]
+// SAFETY: descriptor bytes are written and synchronously snapshotted by the same sole MM thread.
+unsafe impl Sync for ControlWordsCell {}
+
+#[cfg(target_os = "scriptos")]
+static CONTROL_WORDS: ControlWordsCell = ControlWordsCell(UnsafeCell::new(
+    [0; MEMORY_CONTROL_DEVICE_LAYOUT_DESCRIPTOR_MAX_WORDS],
+));
 
 #[cfg(target_os = "scriptos")]
 runtime_native::scriptos_native_entry!(mm_main);
@@ -96,6 +139,13 @@ fn mm_main(context: StartupContext<'static>) -> ! {
         )
     });
 
+    preflight_runtime_contract().unwrap_or_else(|error| {
+        park_initialization_pending(
+            MmInitializationFailureStage::RuntimeContract,
+            kernel_call_failure_status(error),
+        )
+    });
+
     loop {
         let ready =
             TrapCall::boot_root_ready(mm_ready_contract_digest()).unwrap_or_else(|status| {
@@ -118,14 +168,12 @@ fn mm_main(context: StartupContext<'static>) -> ! {
         }
     }
 
-    loop {
-        yield_once();
-    }
+    serve_device_layout(registry)
 }
 
 #[cfg(target_os = "scriptos")]
 fn private_registry() -> &'static mut C3MmBootRegistry {
-    // SAFETY: `RegistryCell` has a single SYSTEM MM bootstrap-thread owner in v1.
+    // SAFETY: `RegistryCell` has a single SYSTEM MM bootstrap/runtime-thread owner in mm-v2.
     unsafe { &mut *REGISTRY.0.get() }
 }
 
@@ -136,6 +184,520 @@ fn import_window_description(
     let call =
         TrapCall::boot_memory_import_window_describe(handoff).map_err(KernelCallError::Kernel)?;
     invoke(call).and_then(BootMemoryImportWindowDescription::from_call_success)
+}
+
+/// Prove the complete mm-v2 initial-table contract before publishing Ready. MemoryControl itself
+/// remains Prepared until the Ready composite, so this gate exercises only ProcessSelf, the
+/// BootMonotonic Clock and the provider Endpoint wait facet. A request already visible before
+/// Ready proves a broken StartAfter/invocation-policy graph and is not dequeued.
+#[cfg(target_os = "scriptos")]
+fn preflight_runtime_contract() -> Result<(), KernelCallError> {
+    let deadline = service_deadline(MM_DEVICE_LAYOUT_RECEIVE_WINDOW_TICKS)?;
+    // SAFETY: the mm-v2 artifact has one thread and no request can be received before this gate.
+    unsafe {
+        (*CONTROL_WORDS.0.get())[0] = 0x534f_534d_4d50_5246;
+    }
+    let snapshot_call = TrapCall::snapshot_control_buffer(
+        mm_process_self_handle(),
+        CONTROL_WORDS.0.get() as u64,
+        core::mem::size_of::<u64>() as u64,
+        deadline,
+    )
+    .map_err(KernelCallError::Kernel)?;
+    let snapshot = invoke(snapshot_call).and_then(|result| {
+        ControlBufferSnapshot::from_call_success(result, core::mem::size_of::<u64>() as u64)
+    })?;
+    close_control_buffer(snapshot)?;
+
+    let wait_deadline = service_deadline(1)?;
+    let wait =
+        TrapCall::wait_endpoint_request(mm_device_layout_endpoint_handle(), 0, wait_deadline)
+            .map_err(KernelCallError::Kernel)?;
+    match invoke(wait).and_then(IpcWaitResult::from_endpoint_call_success) {
+        Err(KernelCallError::Kernel(KernelStatus::DeadlineExceeded)) => Ok(()),
+        Ok(_) => Err(KernelCallError::Kernel(KernelStatus::OperationDenied)),
+        Err(error) => Err(error),
+    }
+}
+
+#[cfg(target_os = "scriptos")]
+fn service_deadline(relative_ticks: u64) -> Result<AbsoluteDeadline, KernelCallError> {
+    let now_call = TrapCall::clock_now(mm_boot_clock_handle()).map_err(KernelCallError::Kernel)?;
+    let now = invoke(now_call).and_then(BootMonotonicInstant::from_call_success)?;
+    now.checked_add_ticks(relative_ticks)
+        .ok_or(KernelCallError::Kernel(KernelStatus::ResourceExhausted))
+}
+
+#[cfg(target_os = "scriptos")]
+fn close_control_buffer(snapshot: ControlBufferSnapshot) -> Result<(), KernelCallError> {
+    let close =
+        TrapCall::close_control_buffer(snapshot.handle()).map_err(KernelCallError::Kernel)?;
+    invoke(close).and_then(KernelCallSuccess::expect_empty)
+}
+
+/// Serialized provider loop. The Endpoint policy admits only direct Start invocations for the two
+/// DeviceLayout operations, so a missing Reply handle or a noncanonical kernel envelope is an ABI
+/// boundary failure rather than a recoverable client protocol error.
+#[cfg(target_os = "scriptos")]
+fn serve_device_layout(registry: &'static mut C3MmBootRegistry) -> ! {
+    let mut expected_sequence = 0;
+    loop {
+        let (reply, envelope) = receive_device_layout_request(&mut expected_sequence);
+        let response = match MmDeviceLayoutRequest::decode(envelope) {
+            Ok(MmDeviceLayoutRequest::Reserve { request, spec }) => handle_reserve(
+                registry,
+                envelope.current_sender,
+                request,
+                spec,
+                envelope.deadline,
+            ),
+            Ok(MmDeviceLayoutRequest::Release {
+                request,
+                reservation,
+            }) => handle_release(
+                registry,
+                envelope.current_sender,
+                request,
+                reservation,
+                envelope.deadline,
+            ),
+            Err(_) => MmDeviceLayoutReply::Failed(MmDeviceLayoutProviderStatus::InvalidRequest),
+        };
+        commit_device_layout_reply(reply, response);
+    }
+}
+
+#[cfg(target_os = "scriptos")]
+fn receive_device_layout_request(
+    expected_sequence: &mut u64,
+) -> (RawHandle, ReceivedInvocationEnvelope) {
+    loop {
+        let wait_deadline = service_deadline(MM_DEVICE_LAYOUT_RECEIVE_WINDOW_TICKS)
+            .unwrap_or_else(|_| runtime_native::entry_contract_failure());
+        let wait = TrapCall::wait_endpoint_request(
+            mm_device_layout_endpoint_handle(),
+            *expected_sequence,
+            wait_deadline,
+        )
+        .unwrap_or_else(|_| runtime_native::entry_contract_failure());
+        match invoke(wait).and_then(IpcWaitResult::from_endpoint_call_success) {
+            Ok(observation) => *expected_sequence = observation.readiness_sequence(),
+            Err(KernelCallError::Kernel(
+                KernelStatus::DeadlineExceeded | KernelStatus::ClockEpochMismatch,
+            )) => continue,
+            Err(_) => runtime_native::entry_contract_failure(),
+        }
+
+        let receive_deadline = service_deadline(MM_DEVICE_LAYOUT_RECEIVE_WINDOW_TICKS)
+            .unwrap_or_else(|_| runtime_native::entry_contract_failure());
+        let receive = TrapCall::endpoint_receive(
+            mm_device_layout_endpoint_handle(),
+            RECEIVE_BUFFER.0.get() as u64,
+            RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES as u64,
+            receive_deadline,
+        )
+        .unwrap_or_else(|_| runtime_native::entry_contract_failure());
+        let delivery = match invoke(receive).and_then(EndpointReceiveDelivery::from_call_success) {
+            Ok(delivery) => delivery,
+            Err(KernelCallError::Kernel(
+                KernelStatus::WouldBlock
+                | KernelStatus::DeadlineExceeded
+                | KernelStatus::ClockEpochMismatch,
+            )) => continue,
+            Err(_) => runtime_native::entry_contract_failure(),
+        };
+        let reply = delivery
+            .reply()
+            .unwrap_or_else(|| runtime_native::entry_contract_failure());
+        // SAFETY: Endpoint::Receive has just copied exactly `envelope_bytes` into this sole
+        // thread's private buffer and the typed delivery decoder bounded that length.
+        let envelope_bytes = unsafe {
+            let buffer = &*RECEIVE_BUFFER.0.get();
+            &buffer[..delivery.envelope_bytes()]
+        };
+        let envelope = ReceivedInvocationEnvelope::decode(envelope_bytes)
+            .unwrap_or_else(|_| runtime_native::entry_contract_failure());
+        return (reply, envelope);
+    }
+}
+
+#[cfg(target_os = "scriptos")]
+fn handle_reserve(
+    registry: &mut C3MmBootRegistry,
+    caller: ReceivedCallerIdentity,
+    request: MmDeviceLayoutRequestId,
+    spec: MmDeviceLayoutSpec,
+    deadline: AbsoluteDeadline,
+) -> MmDeviceLayoutReply {
+    let decision = match registry.prepare_degraded_device_layout_reservation(caller, request, spec)
+    {
+        Ok(decision) => decision,
+        Err(error) => {
+            return MmDeviceLayoutReply::Failed(mm_runtime_layout_failure_status(error));
+        }
+    };
+    match decision {
+        MmDeviceLayoutReserveDecision::Ready(record) => reserved_reply(record),
+        MmDeviceLayoutReserveDecision::Project(prepared) => {
+            reconcile_or_project(registry, caller, request, prepared, deadline)
+        }
+    }
+}
+
+#[cfg(target_os = "scriptos")]
+fn reconcile_or_project(
+    registry: &mut C3MmBootRegistry,
+    caller: ReceivedCallerIdentity,
+    request: MmDeviceLayoutRequestId,
+    prepared: PreparedMmRuntimeLayoutProjection,
+    deadline: AbsoluteDeadline,
+) -> MmDeviceLayoutReply {
+    let record = prepared.record();
+    match observe_device_layout(record, deadline) {
+        Ok(Some(observation)) => {
+            let published = registry.commit_runtime_layout_projection(prepared);
+            match observation.phase {
+                MemoryControlDeviceLayoutPhase::DeviceReserved
+                | MemoryControlDeviceLayoutPhase::Prepared
+                | MemoryControlDeviceLayoutPhase::DeviceLive
+                | MemoryControlDeviceLayoutPhase::DeviceClosing => reserved_reply(published),
+                MemoryControlDeviceLayoutPhase::Released => complete_released_layout(
+                    registry,
+                    caller,
+                    request,
+                    published,
+                    deadline,
+                    MmDeviceLayoutReply::Failed(MmDeviceLayoutProviderStatus::WrongPhase),
+                ),
+            }
+        }
+        Ok(None) => {
+            let request = project_request(record);
+            match invoke_memory_control(request, deadline) {
+                Ok(result) => {
+                    result
+                        .expect_empty()
+                        .unwrap_or_else(|_| runtime_native::entry_contract_failure());
+                    reserved_reply(registry.commit_runtime_layout_projection(prepared))
+                }
+                Err(KernelCallError::Kernel(
+                    KernelStatus::StalePermit | KernelStatus::AlreadyCompleted,
+                )) => runtime_native::entry_contract_failure(),
+                Err(KernelCallError::Kernel(status)) => {
+                    let provider = recoverable_memory_control_status(status)
+                        .unwrap_or_else(|| runtime_native::entry_contract_failure());
+                    registry.abort_runtime_layout_projection(prepared);
+                    MmDeviceLayoutReply::Failed(provider)
+                }
+                Err(_) => runtime_native::entry_contract_failure(),
+            }
+        }
+        Err(KernelCallError::Kernel(status)) => MmDeviceLayoutReply::Failed(
+            recoverable_memory_control_status(status)
+                .unwrap_or_else(|| runtime_native::entry_contract_failure()),
+        ),
+        Err(_) => runtime_native::entry_contract_failure(),
+    }
+}
+
+#[cfg(target_os = "scriptos")]
+fn handle_release(
+    registry: &mut C3MmBootRegistry,
+    caller: ReceivedCallerIdentity,
+    request: MmDeviceLayoutRequestId,
+    reservation: VirtualLayoutReservationId,
+    deadline: AbsoluteDeadline,
+) -> MmDeviceLayoutReply {
+    let record = match registry.runtime_layout_release_target(caller, request, reservation) {
+        Ok(Some(record)) => record,
+        Ok(None) => return MmDeviceLayoutReply::Released { reservation },
+        Err(error) => {
+            return MmDeviceLayoutReply::Failed(mm_runtime_layout_failure_status(error));
+        }
+    };
+    let observation = match observe_device_layout(record, deadline) {
+        Ok(Some(observation)) => observation,
+        Ok(None) => runtime_native::entry_contract_failure(),
+        Err(KernelCallError::Kernel(status)) => {
+            return MmDeviceLayoutReply::Failed(
+                recoverable_memory_control_status(status)
+                    .unwrap_or_else(|| runtime_native::entry_contract_failure()),
+            );
+        }
+        Err(_) => runtime_native::entry_contract_failure(),
+    };
+    match observation.phase {
+        MemoryControlDeviceLayoutPhase::DeviceReserved => {
+            match invoke_memory_control(cancel_request(record), deadline) {
+                Ok(result) => result
+                    .expect_empty()
+                    .unwrap_or_else(|_| runtime_native::entry_contract_failure()),
+                Err(KernelCallError::Kernel(status)) => {
+                    return MmDeviceLayoutReply::Failed(
+                        recoverable_memory_control_status(status)
+                            .unwrap_or_else(|| runtime_native::entry_contract_failure()),
+                    );
+                }
+                Err(_) => runtime_native::entry_contract_failure(),
+            }
+            match observe_device_layout(record, deadline) {
+                Ok(Some(after_cancel))
+                    if after_cancel.phase == MemoryControlDeviceLayoutPhase::Released =>
+                {
+                    complete_released_layout(
+                        registry,
+                        caller,
+                        request,
+                        record,
+                        deadline,
+                        MmDeviceLayoutReply::Released { reservation },
+                    )
+                }
+                Ok(Some(_)) => MmDeviceLayoutReply::Failed(MmDeviceLayoutProviderStatus::Pending),
+                Ok(None) => runtime_native::entry_contract_failure(),
+                Err(KernelCallError::Kernel(status)) => MmDeviceLayoutReply::Failed(
+                    recoverable_memory_control_status(status)
+                        .unwrap_or_else(|| runtime_native::entry_contract_failure()),
+                ),
+                Err(_) => runtime_native::entry_contract_failure(),
+            }
+        }
+        MemoryControlDeviceLayoutPhase::Prepared
+        | MemoryControlDeviceLayoutPhase::DeviceLive
+        | MemoryControlDeviceLayoutPhase::DeviceClosing => {
+            MmDeviceLayoutReply::Failed(MmDeviceLayoutProviderStatus::Pending)
+        }
+        MemoryControlDeviceLayoutPhase::Released => complete_released_layout(
+            registry,
+            caller,
+            request,
+            record,
+            deadline,
+            MmDeviceLayoutReply::Released { reservation },
+        ),
+    }
+}
+
+#[cfg(target_os = "scriptos")]
+fn complete_released_layout(
+    registry: &mut C3MmBootRegistry,
+    caller: ReceivedCallerIdentity,
+    request: MmDeviceLayoutRequestId,
+    record: MmRuntimeLayoutReservation,
+    deadline: AbsoluteDeadline,
+    committed_reply: MmDeviceLayoutReply,
+) -> MmDeviceLayoutReply {
+    let prepared = match registry.prepare_device_layout_release(caller, request, record.id()) {
+        Ok(Some(prepared)) => prepared,
+        Ok(None) => return committed_reply,
+        Err(error) => {
+            return MmDeviceLayoutReply::Failed(mm_runtime_layout_failure_status(error));
+        }
+    };
+    match invoke_memory_control(acknowledge_release_request(record), deadline) {
+        Ok(result) => {
+            result
+                .expect_empty()
+                .unwrap_or_else(|_| runtime_native::entry_contract_failure());
+            registry.commit_runtime_layout_release_after_ack(prepared);
+            committed_reply
+        }
+        Err(KernelCallError::Kernel(status)) => MmDeviceLayoutReply::Failed(
+            recoverable_memory_control_status(status)
+                .unwrap_or_else(|| runtime_native::entry_contract_failure()),
+        ),
+        Err(_) => runtime_native::entry_contract_failure(),
+    }
+}
+
+#[cfg(target_os = "scriptos")]
+fn observe_device_layout(
+    record: MmRuntimeLayoutReservation,
+    deadline: AbsoluteDeadline,
+) -> Result<Option<shared::kernel_abi::MemoryControlDeviceLayoutObservation>, KernelCallError> {
+    match invoke_memory_control(observe_request(record), deadline) {
+        Ok(result) => RuntimeMemoryControlObservation::from_call_success(result)
+            .map(|observation| Some(observation.get())),
+        Err(KernelCallError::Kernel(KernelStatus::StalePermit)) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+#[cfg(target_os = "scriptos")]
+fn address_space_identity(record: MmRuntimeLayoutReservation) -> MemoryControlAddressSpaceIdentity {
+    MemoryControlAddressSpaceIdentity::new(
+        record.address_space().slot,
+        record.address_space().generation,
+    )
+    .unwrap_or_else(|| runtime_native::entry_contract_failure())
+}
+
+#[cfg(target_os = "scriptos")]
+fn project_request(record: MmRuntimeLayoutReservation) -> MemoryControlDeviceLayoutRequest {
+    MemoryControlDeviceLayoutRequest::Project {
+        address_space: address_space_identity(record),
+        reservation: record.id(),
+        gva: record.region().start(),
+        length: record.region().size(),
+        writable: record.writable(),
+    }
+}
+
+#[cfg(target_os = "scriptos")]
+fn observe_request(record: MmRuntimeLayoutReservation) -> MemoryControlDeviceLayoutRequest {
+    MemoryControlDeviceLayoutRequest::Observe {
+        address_space: address_space_identity(record),
+        reservation: record.id(),
+    }
+}
+
+#[cfg(target_os = "scriptos")]
+fn cancel_request(record: MmRuntimeLayoutReservation) -> MemoryControlDeviceLayoutRequest {
+    MemoryControlDeviceLayoutRequest::Cancel {
+        address_space: address_space_identity(record),
+        reservation: record.id(),
+    }
+}
+
+#[cfg(target_os = "scriptos")]
+fn acknowledge_release_request(
+    record: MmRuntimeLayoutReservation,
+) -> MemoryControlDeviceLayoutRequest {
+    MemoryControlDeviceLayoutRequest::AcknowledgeRelease {
+        address_space: address_space_identity(record),
+        reservation: record.id(),
+    }
+}
+
+/// Snapshot one exact descriptor into a fresh immutable Buffer, invoke MemoryControl, then close
+/// the caller-local Buffer entry before exposing either success or failure to the state machine.
+#[cfg(target_os = "scriptos")]
+fn invoke_memory_control(
+    request: MemoryControlDeviceLayoutRequest,
+    deadline: AbsoluteDeadline,
+) -> Result<KernelCallSuccess, KernelCallError> {
+    let words = request.to_words();
+    let word_count = request.word_count();
+    // SAFETY: the mm-v2 provider has one request thread. The kernel snapshot copies these bytes
+    // synchronously before this function can reuse the backing array.
+    unsafe {
+        let control_words = &mut *CONTROL_WORDS.0.get();
+        control_words[..word_count].copy_from_slice(&words[..word_count]);
+    }
+    let byte_count = (word_count * core::mem::size_of::<u64>()) as u64;
+    let snapshot_call = TrapCall::snapshot_control_buffer(
+        mm_process_self_handle(),
+        CONTROL_WORDS.0.get() as u64,
+        byte_count,
+        deadline,
+    )
+    .map_err(KernelCallError::Kernel)?;
+    let snapshot = invoke(snapshot_call)
+        .and_then(|result| ControlBufferSnapshot::from_call_success(result, byte_count))?;
+    let call = match request {
+        MemoryControlDeviceLayoutRequest::Project { .. } => {
+            TrapCall::memory_control_project_device_layout(
+                mm_memory_control_handle(),
+                snapshot.handle(),
+                deadline,
+            )
+        }
+        MemoryControlDeviceLayoutRequest::Cancel { .. } => {
+            TrapCall::memory_control_cancel_device_layout(
+                mm_memory_control_handle(),
+                snapshot.handle(),
+                deadline,
+            )
+        }
+        MemoryControlDeviceLayoutRequest::Observe { .. } => {
+            TrapCall::memory_control_observe_device_layout(
+                mm_memory_control_handle(),
+                snapshot.handle(),
+                deadline,
+            )
+        }
+        MemoryControlDeviceLayoutRequest::AcknowledgeRelease { .. } => {
+            TrapCall::memory_control_acknowledge_device_layout_release(
+                mm_memory_control_handle(),
+                snapshot.handle(),
+                deadline,
+            )
+        }
+    };
+    let call = match call {
+        Ok(call) => call,
+        Err(_) => {
+            close_control_buffer(snapshot)
+                .unwrap_or_else(|_| runtime_native::entry_contract_failure());
+            runtime_native::entry_contract_failure()
+        }
+    };
+    let result = invoke(call);
+    close_control_buffer(snapshot).unwrap_or_else(|_| runtime_native::entry_contract_failure());
+    result
+}
+
+#[cfg(target_os = "scriptos")]
+fn reserved_reply(record: MmRuntimeLayoutReservation) -> MmDeviceLayoutReply {
+    MmDeviceLayoutReply::Reserved {
+        reservation: record.id(),
+        gva: record.region().start(),
+    }
+}
+
+/// Only errors that the kernel contract defines before mutation can become service statuses. ABI
+/// drift, malformed local descriptors and impossible idempotence results are SYSTEM MM fail-stop
+/// conditions and deliberately return `None`.
+#[cfg(target_os = "scriptos")]
+fn recoverable_memory_control_status(status: KernelStatus) -> Option<MmDeviceLayoutProviderStatus> {
+    match status {
+        KernelStatus::OperationDenied => Some(MmDeviceLayoutProviderStatus::NotAuthorized),
+        KernelStatus::StaleHandle => Some(MmDeviceLayoutProviderStatus::StaleRequest),
+        KernelStatus::DeadlineExceeded
+        | KernelStatus::Cancelled
+        | KernelStatus::WouldBlock
+        | KernelStatus::ClockEpochMismatch
+        | KernelStatus::AuditUnavailable
+        | KernelStatus::ReentrantCall => Some(MmDeviceLayoutProviderStatus::Pending),
+        KernelStatus::HandleTableFull | KernelStatus::ResourceExhausted => {
+            Some(MmDeviceLayoutProviderStatus::CapacityExceeded)
+        }
+        KernelStatus::ProcessExiting | KernelStatus::ProviderDead | KernelStatus::WrongState => {
+            Some(MmDeviceLayoutProviderStatus::Unavailable)
+        }
+        KernelStatus::Success
+        | KernelStatus::UnknownKernelCall
+        | KernelStatus::InvalidHandle
+        | KernelStatus::WrongHandleType
+        | KernelStatus::UnsupportedOperation
+        | KernelStatus::AbiRevisionMismatch
+        | KernelStatus::InvalidDescriptor
+        | KernelStatus::InvalidUserBuffer
+        | KernelStatus::StalePermit
+        | KernelStatus::AlreadyCompleted => None,
+    }
+}
+
+#[cfg(target_os = "scriptos")]
+fn commit_device_layout_reply(reply: RawHandle, response: MmDeviceLayoutReply) {
+    let call = TrapCall::reply_commit(
+        reply,
+        response.provider_status() as u32,
+        response.inline_words(),
+        RawHandle::INVALID,
+        0,
+    )
+    .unwrap_or_else(|_| runtime_native::entry_contract_failure());
+    match invoke(call).and_then(KernelCallSuccess::expect_empty) {
+        Ok(())
+        | Err(KernelCallError::Kernel(
+            KernelStatus::DeadlineExceeded
+            | KernelStatus::Cancelled
+            | KernelStatus::StaleHandle
+            | KernelStatus::AlreadyCompleted,
+        )) => {}
+        Err(_) => runtime_native::entry_contract_failure(),
+    }
 }
 
 #[cfg(target_os = "scriptos")]

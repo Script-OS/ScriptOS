@@ -316,7 +316,7 @@ env RUSTC="$RUSTC_BIN" "$CARGO_BIN" run -p packaging --release \
     --provenance "$KERNEL_ARTIFACT_DIR/mm.provenance" \
     --root-image-object 2 \
     --stack-bytes 65536 \
-    --system-root-contract mm-v1 \
+    --system-root-contract mm-v2 \
     --compiler-contract "$FORMAL_NATIVE_COMPILER_CONTRACT" \
     --target-spec "$FORMAL_NATIVE_TARGET" \
     --cargo-contract "$FORMAL_NATIVE_CARGO_CONTRACT" \

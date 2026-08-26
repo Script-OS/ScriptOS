@@ -561,11 +561,22 @@ last-release tombstone并推进slot generation。ack失败或回复不明保持R
 当前 M1 的 MemoryControlEpoch由kernel-owned object generation派生，与PagerEpoch是不同编号域；调用方
 不能提交或选择该epoch。Ready ledger同时保存handoff与control activation摘要，避免只提交一半权威。
 
-当前 closed-world SYSTEM MM 启动契约把三条内核固有句柄固定为连续槽：slot 0 是
-`ProcessSelf`，slot 1 是 one-shot `BootMemoryHandoff`，slot 2 是 root-pinned
-`MemoryControl`，三者的初始 handle generation 都为 1。这里的槽位属于 SYSTEM MM
-PackageRevision 与 BootGeneration 的联合装配契约，不是 Native ABI 的全局保留槽；装配器仍必须从
-sealed InitialHandlePlan 产生完全相同的表，MM 不扫描类型、不接受 argv/env 提示，也不在运行时猜测槽位。
+closed-world SYSTEM MM package契约直接推进为`mm-v2`，不保留`mm-v1`兼容入口。它要求sealed
+InitialHandlePlan安装五条连续、generation均为1的exact handle：slot 0=`ProcessSelf`，slot 1=one-shot
+`BootMemoryHandoff`，slot 2=root-pinned `MemoryControl`，slot 3=`BootMonotonic Clock`，slot 4=
+DeviceLayout provider `Endpoint`。Endpoint只授予`Receive | WaitReceive`，不授予Invoke/Send；其sealed
+invocation policy只接受本节revision 1的Reserve/Release、direct Start、inline恰为2、零descriptor、零
+attachment与零delegation。这里的槽位属于SYSTEM MM PackageRevision与BootGeneration联合装配契约，
+不是Native ABI全局保留槽；MM不扫描类型、不接受argv/env提示，也不在运行时猜测槽位。
+
+`mm-v2` ReadyContract digest同时绑定import schema revision、五个raw handle、DeviceLayout InterfaceId/
+InterfaceRevision/OperationSetId、两个operation id、provider rights与有限receive window。Candidate完成后，
+MM在Ready前先用Clock构造有限deadline，以ProcessSelf对一字resident private memory执行一次
+`SnapshotControlBuffer + Close(Buffer)`，再对slot 4执行一次短deadline的Endpoint wait。该wait只能以
+`DeadlineExceeded`结束；若已经观察到request，说明StartAfter或invocation policy在MM Ready前错误开放，
+MM以`RuntimeContract`阶段报告初始化失败且不dequeue。`MemoryControl`此时仍为Prepared，预检不得为了
+“试一下handle”提前调用它；它只在同一个MM Ready composite中激活。上述任一typed shape、句柄或Close
+失败都禁止Ready，不得退回旧三槽契约。
 
 MemoryControl descriptor 只允许由 MM 自己生成。MM 先在当前已驻留的私有内存中编码 canonical words，
 再以 slot 0 的 ProcessSelf 调用 `SnapshotControlBuffer`；kernel 在 current AddressSpace 内有界复制一次，
@@ -617,9 +628,33 @@ BootGeneration和跨root目标均拒绝。这个绑定不是payload自报的进�
 provider status是service protocol而非KernelStatus：0 Success、1 InvalidRequest、2 NotAuthorized、
 3 StaleRequest、4 Pending、5 CapacityExceeded、6 WrongPhase、7 Unavailable。非Success回复的两个inline word
 必须全零；transport/delivery failure继续由InvocationResult envelope的KernelStatus表达，不能折叠为provider
-status。Endpoint adapter在driver授权、request账与显式layout entropy decision都通过后才进入本地
-Projecting；只有MemoryControl成功才发布Reserved并回复。Endpoint接线前该协议只是不可达的wire/registry
-契约，不得用host直接调用冒充生产可用。
+status。MM Ready成功后由唯一bootstrap thread转入串行receive/reply循环；它只从kernel-minted Receive
+envelope取得current_sender与deadline，结构损坏、缺Reply handle、未知kernel success shape或provider侧
+Buffer Close失败均使MM fail-stop，不能伪装成client InvalidRequest。只有wire本身canonical而接口revision、
+operation或参数不符合本节协议时，才回复`InvalidRequest`。Reply已经因deadline/cancel而terminal时，exact
+`DeadlineExceeded/Cancelled/StaleHandle/AlreadyCompleted`允许丢弃本次回复观察；其它Reply失败仍是MM
+边界故障。
+
+Reserve adapter固定采用“本地Projecting后先Observe”的恢复顺序。`Observe`的exact `StalePermit`是kernel
+尚无该projection的唯一证据，此时才允许发送Project；Project成功后本地commit不可失败。若Observe已经看到
+DeviceReserved/Prepared/DeviceLive/DeviceClosing，说明先前Project结果丢失，本地直接提交同一个record并
+返回原reservation，不能重投影或换GVA。若看到Released，则先把本地Projecting收敛为Reserved，再走同一
+release/ack闭环删除它，并对这次陈旧Reserve返回WrongPhase。只有明确且位于mutation前的canonical失败可以
+abort本地Projecting；`AlreadyCompleted/StalePermit`出现在“刚Observe为不存在”之后、noncanonical reply、
+descriptor构造错误或Close失败都保留原恢复identity并fail-stop，不能通过另取slot掩盖分歧。
+
+Release先以caller/request/reservation全等读取本地record或最近tombstone，再Observe kernel。DeviceReserved
+只能先Cancel并再次Observe；Prepared/DeviceLive/DeviceClosing返回Pending，等待Device composite完成反向
+撤销。只有Released允许本地进入ReleasePending，随后发送exact-idempotent AcknowledgeRelease；ack成功后
+才不可失败地删除range、推进slot generation并返回Released。ack的可恢复失败保留ReleasePending供同一请求
+重试。每次MemoryControl操作都从MM自己的resident words重新Snapshot一个immutable Buffer，并在解释操作
+结果前typed Close；临时Buffer identity从不进入事务键。
+
+当前artifact、shared wire与上述adapter已经使用同一`mm-v2`词汇，但这不等于driver生产可达。正式
+BootGeneration producer仍必须生成并签名exact五槽InitialHandlePlan、slot 4 Endpoint publication与每个
+授权driver的direct invocation policy；这些事实和下一次MemoryControl activation前的projection namespace
+终态reset/handoff未闭合时，production router继续fail closed。host test或artifact内存在receive loop不能
+替代这条装配证据。
 
 C3存在不可回避的启动依赖：block与virtio-rng driver本身可能先要取得device virtual layout，Entropy
 Service才能通过后者达到`CryptoReady`。因此approved entropy不是DeviceLayout Endpoint的启动前置门。
@@ -877,11 +912,12 @@ record前缀和layout索引并封存 Candidate；解析、容量、record提取�
 storage按“最多8条初始mapping + 最坏情况下整代32条runtime reservation都落在同一AddressSpace”配置为
 40条。32/40只是SYSTEM MM package、BootGeneration admission与kernel device projection ledger共同推进的
 M1实现profile，不进入Native ABI，也不允许每个root各自消费32条：运行期分配必须经过整代唯一计数器。
-当前host-pure实现已经完成generation-wide slot、代际reservation、Projecting/Reserved/ReleasePending、
-abort/ack后回收与最近tombstone；direct caller/target authorization、严格request ledger及启动所需的
-`DegradedNoEntropy` domain-separated placement已经进入最终private registry。尚未接入driver Endpoint、
-approved entropy provider和生产receive/reply adapter；MemoryControl descriptor Buffer已有typed
-lifecycle机制，但尚未由该adapter驱动。现有kernel projection slot还必须在下一次
+当前实现已经完成generation-wide slot、代际reservation、Projecting/Reserved/ReleasePending、
+abort/ack后回收与最近tombstone；direct caller/target authorization、严格request ledger、启动所需的
+`DegradedNoEntropy` domain-separated placement以及串行DeviceLayout receive/reply adapter均已进入最终
+private registry/artifact路径。adapter以Observe-first恢复Project结果，以Released-first释放，并实际驱动
+`SnapshotControlBuffer -> MemoryControl -> Close(Buffer)`。尚未闭合的是BootGeneration对五槽initial table、
+provider Endpoint及driver invocation policy的正式签名生产，approved entropy provider也是后续增强。现有kernel projection slot还必须在下一次
 MemoryControl activation前证明旧epoch全终态并建立新的epoch-local namespace；在这个reset/handoff gate
 完成前，不得声称同一kernel生命周期内的第二个MM activation可从generation 1安全重启。仅仅看见本地
 容器有空槽或host test通过不构成生产授权。

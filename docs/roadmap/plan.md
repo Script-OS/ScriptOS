@@ -2460,19 +2460,22 @@ C1/C2 mechanism，也不要求把整个 C7 cutover 拆成兼容双轨。
   failure可abort，同一generation复用。释放必须先观察kernel Released，再进入无abort的ReleasePending，
   kernel ack成功后才删除本地range并推进generation；最近release tombstone独立于新slot状态保留。
   generation-wide exhaustion、abort slot复用、ack后generation推进及旧release对新generation的幂等观察已有
-  host tests。后续切片已闭合driver Endpoint的caller/target授权、request-operation幂等账和启动期显式
-  `DegradedNoEntropy` placement；剩余生产门是initial-handle/invocation policy、receive/reply adapter，以及
-  下一次MemoryControl activation前对kernel projection namespace的全终态reset/handoff。approved runtime
-  entropy是新reservation的后续增强，不再是启动可达性的依赖；上述production gate完成前driver仍不能到达
-  该ledger。
+  host tests。后续切片已闭合driver Endpoint的caller/target授权、request-operation幂等账、启动期显式
+  `DegradedNoEntropy` placement与串行receive/reply adapter；adapter以Observe-first恢复Project结果，并只在
+  kernel Released后进入本地ReleasePending/ack。剩余生产门是signed BootGeneration的五槽initial-handle/
+  Endpoint publication/driver invocation policy，以及下一次MemoryControl activation前对kernel projection
+  namespace的全终态reset/handoff。approved runtime entropy是新reservation的后续增强，不再是启动可达性的
+  依赖；上述production gate完成前driver仍不能到达该ledger。
 - **Progress（2026-08-27，SYSTEM MM MemoryControl descriptor lifecycle）**：不新增Buffer服务或裸指针
   旁路；现有`ProcessSelf::SnapshotControlBuffer`已由production current-AS uaccess实现，MM在自身resident
   private bytes中编码descriptor后一次性快照。runtime typed client现验证返回的exact Buffer type/byte count/
   reserved word，并提供只适用于Buffer的canonical Close；临时Buffer identity不进入MemoryControl幂等键。
-  current closed-world MM initial table同步固定slot 0 ProcessSelf、slot 1 BootMemoryHandoff、slot 2
-  MemoryControl，均为generation 1；这是SYSTEM MM PackageRevision/BootGeneration契约而非全局ABI槽位。
-  driver Endpoint的initial-handle/invocation policy与receive/reply adapter接入前，memory-manager仍不调用
-  runtime layout ledger；approved runtime entropy不是该接线的启动前置门。
+  `mm-v2` closed-world MM initial table同步固定slot 0 ProcessSelf、slot 1 BootMemoryHandoff、slot 2
+  MemoryControl、slot 3 BootMonotonic Clock、slot 4 DeviceLayout provider Endpoint，均为generation 1；这是
+  SYSTEM MM PackageRevision/BootGeneration契约而非全局ABI槽位。memory-manager现已用该机制实际驱动runtime
+  layout ledger，并保证任何control success/failure在解释前先typed Close临时Buffer；但正式signed
+  InitialHandlePlan、Endpoint publication和driver invocation policy producer仍未完成，所以生产路径继续
+  fail closed。approved runtime entropy不是该接线的启动前置门。
 - **Decision / Progress（2026-08-27，SOSMMDLY/v1）**：driver→MM device-layout接口固定为独立Endpoint
   revision 1，Reserve/Release各只用两个inline word，不接收PID/Process/AddressSpace或caller自报身份，也不为
   小控制请求引入Buffer。target由kernel-minted、direct non-delegated current_sender的BootGeneration/root/
@@ -2487,7 +2490,11 @@ C1/C2 mechanism，也不要求把整个 C7 cutover 拆成兼容双轨。
   派生domain-separated确定性stream，保存`entropy_quality = 0`与binding digest，明确作为
   `DegradedNoEntropy`而非ASLR声明；caller不能提交seed或quality，exact abort重试保持同一binding，不同request
   域分离。approved Entropy provider integration只影响后续新reservation，不再阻塞基本接口可达性。
-  BootGeneration initial-handle/invocation policy和receive/reply adapter仍是下一切片，完成前接口不可达。
+  `mm-v2` artifact现已接入唯一串行wait/receive/reply loop：Ready前验证Clock、ProcessSelf Snapshot/Close与
+  provider Endpoint wait，Ready后Reserve先Observe再Project，Release先Observe且只对Released执行ack；
+  noncanonical boundary与Buffer Close失败均fail-stop。下一切片必须由BootGeneration producer生成并签名exact
+  五槽InitialHandlePlan、slot 4 Receive/WaitReceive publication policy及每个授权driver的direct Start grant；
+  在这些事实进入真实generation前，adapter虽存在但接口仍不可达。
 - **Progress（2026-08-27，SYSTEM MM最终private registry Candidate）**：shared verifier现把通过canonical
   stream校验的header/root/object/page投影为不含borrow/capability的owned records，并新增root/object/page
   跨记录identity、range、source/content policy、resident uniqueness与namespace high-water闭环。SYSTEM MM

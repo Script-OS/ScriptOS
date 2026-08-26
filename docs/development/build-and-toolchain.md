@@ -55,7 +55,7 @@ plan/image 的工具链闭环；它不能被 machine manifest 当作 PM/MM 等 S
   canonical vocabulary，不接受外部Entry/Ready digest；producer从raw ELF、canonical Native runtime
   semantic profile与严格递增的exact dependency slot bindings派生PackageRevision；实际构建契约只进入
   detached、signed provenance。当前实现的第一个契约是
-  `pm-v1`，第二个是`mm-v1`。`scriptos-pm` 与 `scriptos-mm` 都是 relocation-free、zero-entry
+  `pm-v1`，第二个是`mm-v2`。`scriptos-pm` 与 `scriptos-mm` 都是 relocation-free、zero-entry
   ET_DYN；MM 的最大 closed-world import stream 直接形成其 BootWired `.bss` capacity，不依赖 heap。
   两者目前只形成真实 SYSTEM package/root artifacts；closed-world root roster 未闭合前不进 machine
   manifest，也不把固定的十个 root、A/B workspace 或某个测试拓扑写成实现前提。

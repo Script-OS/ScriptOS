@@ -333,6 +333,13 @@ pub const BOOT_MONOTONIC_CLOCK_OPERATION_SET_ID: u64 = 0x534f_5343_4c4b_0001;
 pub const CLOCK_OPERATION_NOW: OperationId = OperationId(1);
 pub const CLOCK_RIGHT_READ_NOW: u64 = 1;
 
+/// Endpoint v1 rights are part of the shared initial-handle and Native ABI vocabulary. The
+/// provider and client ceilings remain disjoint even though both use `HandleType::Endpoint`.
+pub const ENDPOINT_RIGHT_INVOKE: u64 = 1 << 0;
+pub const ENDPOINT_RIGHT_SEND: u64 = 1 << 1;
+pub const ENDPOINT_RIGHT_RECEIVE: u64 = 1 << 2;
+pub const ENDPOINT_RIGHT_WAIT_RECEIVE: u64 = 1 << 3;
+
 /// ProcessSelf v1 local control-snapshot interface. The local address is consumed immediately in
 /// the caller's current AddressSpace and never becomes an object identity or transferable fact.
 pub const PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER: OperationId = OperationId(1);
@@ -1097,7 +1104,8 @@ pub enum MmInitializationFailureStage {
     ImportWindowDescribe = 2,
     ImportWindowVerify = 3,
     CandidateRegistryBuild = 4,
-    ReadyPrepare = 5,
+    RuntimeContract = 5,
+    ReadyPrepare = 6,
 }
 
 impl MmInitializationFailureStage {
@@ -1107,7 +1115,8 @@ impl MmInitializationFailureStage {
             2 => Some(Self::ImportWindowDescribe),
             3 => Some(Self::ImportWindowVerify),
             4 => Some(Self::CandidateRegistryBuild),
-            5 => Some(Self::ReadyPrepare),
+            5 => Some(Self::RuntimeContract),
+            6 => Some(Self::ReadyPrepare),
             _ => None,
         }
     }

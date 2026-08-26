@@ -899,8 +899,13 @@ descriptor，再通过 `ProcessSelf::SnapshotControlBuffer` 取得 caller-local 
 必须返回 exact Buffer type、exact requested byte count 与零保留结果字。每次 MemoryControl 返回后，
 caller 以 canonical zero-deadline `Close(Buffer)` 释放该本地 entry。descriptor 的语义重放按下表中的
 reservation identity 与字段判断，临时 Buffer handle 不进入幂等键，也不得缓存、转移或作为结果返回。
-当前 SYSTEM MM 的 `ProcessSelf=slot 0`、`BootMemoryHandoff=slot 1`、`MemoryControl=slot 2` 是其 sealed
-root-package/BootGeneration 契约，不是所有 Native 进程共享的 ABI 槽位。
+当前`mm-v2` SYSTEM MM的sealed root-package/BootGeneration契约是
+`ProcessSelf=slot 0`、`BootMemoryHandoff=slot 1`、`MemoryControl=slot 2`、
+`BootMonotonic Clock=slot 3`、`DeviceLayout provider Endpoint=slot 4`，五者generation均为1；它们不是
+所有Native进程共享的ABI槽位。Endpoint只授予Receive/WaitReceive，并由sealed policy把provider侧调用面
+限制为DeviceLayout revision 1的Reserve/Release direct Start。MM ReadyContract digest绑定这五个raw
+handle和完整interface/operation-set/provider-rights/receive-window词汇；Ready前以Clock、ProcessSelf
+Snapshot/Close和Endpoint短wait完成`RuntimeContract`预检，但不得调用仍为Prepared的MemoryControl。
 
 | operation | id/right | descriptor words | success `a1..a3` |
 |---|---|---|---|
@@ -1196,7 +1201,7 @@ cancel、revoke、provider death 和 readiness 以同一 WaitId terminal CAS 竞
 
 除上述MM-specialized failure report外，status/reason的高32必须为0。Ready/ReadyFailed digest必须
 非零；MM failure digest必须域分离绑定exact stage/status与有界detail digest，不能用opaque digest代替
-结构化stage/status。MM v1 stage值固定为：
+结构化stage/status。MM v2 stage值固定为：
 
 | value | stage |
 |---:|---|
@@ -1204,7 +1209,8 @@ cancel、revoke、provider death 和 readiness 以同一 WaitId terminal CAS 竞
 | 2 | `ImportWindowDescribe` |
 | 3 | `ImportWindowVerify` |
 | 4 | `CandidateRegistryBuild` |
-| 5 | `ReadyPrepare` |
+| 5 | `RuntimeContract`（Clock、ProcessSelf control snapshot 与 DeviceLayout provider Endpoint 的 pre-Ready 句柄/操作预检） |
+| 6 | `ReadyPrepare` |
 
 stage 0与其它值保留并拒绝；MM status也必须是已定义且非`Success`的`KernelStatus`。Ready可能已经提交后的boundary failure只能走`ProcessExitDeclare`，不得再报告
 pending。digest 与失败 status/stage 是调用方
