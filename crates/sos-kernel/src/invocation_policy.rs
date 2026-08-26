@@ -8,11 +8,18 @@
 use crate::capability::TransferRequest;
 use crate::endpoint::EndpointPublication;
 use crate::invocation::{
-    InvocationPolicyAuthorization, InvocationPolicyDecision, InvocationRequest, PolicySetDigest,
+    InvocationBudgetSet, InvocationPolicyAuthorization, InvocationPolicyDecision,
+    InvocationRequest, PolicySetDigest,
 };
 use crate::ipc_core::{InterfacePolicyAccess, InvocationCallKind};
 use crate::lifecycle::{BootGenerationId, PermitIssuer};
 use security::Rights;
+pub use shared::invocation_policy::InvocationTransferModeSet as TransferModeSet;
+use shared::invocation_policy::{
+    encode_invocation_policy_rule, invocation_policy_rules_are_canonical,
+    InvocationAttachmentPolicyProfile, InvocationBudgetProfile, InvocationPolicyDecisionProfile,
+    InvocationPolicyRuleProfile, MAX_INVOCATION_POLICY_RULES_PER_SET,
+};
 use shared::kernel_abi::{
     HandleType, InvokeMode, KernelStatus, OperationId, TransferMode, MAX_DESCRIPTOR_WORDS,
     MAX_HANDLE_ATTACHMENTS, MAX_INLINE_WORDS,
@@ -61,33 +68,6 @@ impl InvocationPolicySetKey {
     }
 }
 
-/// Compact set of attachment transfer modes admitted by one schema position.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct TransferModeSet(u8);
-
-impl TransferModeSet {
-    pub const NONE: Self = Self(0);
-    pub const BORROW: Self = Self(1 << TransferMode::Borrow as u8);
-    pub const MOVE: Self = Self(1 << TransferMode::Move as u8);
-    pub const DELEGATE: Self = Self(1 << TransferMode::Delegate as u8);
-
-    pub const fn union(self, other: Self) -> Self {
-        Self(self.0 | other.0)
-    }
-
-    pub const fn contains(self, mode: TransferMode) -> bool {
-        self.0 & (1 << mode as u8) != 0
-    }
-
-    const fn bits(self) -> u8 {
-        self.0
-    }
-
-    const fn is_well_formed(self) -> bool {
-        self.0 != 0 && self.0 & !0b111 == 0
-    }
-}
-
 /// Structural and grant ceiling for one positional request attachment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InvocationAttachmentPolicy {
@@ -120,6 +100,26 @@ impl InvocationAttachmentPolicy {
             maximum_rights,
             maximum_operation_budget,
             maximum_delegation_depth,
+        }
+    }
+
+    const fn from_profile(profile: InvocationAttachmentPolicyProfile) -> Self {
+        Self {
+            kind: profile.kind,
+            transfer_modes: profile.transfer_modes,
+            maximum_rights: Rights::from_bits(profile.maximum_rights),
+            maximum_operation_budget: profile.maximum_operation_budget,
+            maximum_delegation_depth: profile.maximum_delegation_depth,
+        }
+    }
+
+    const fn profile(self) -> InvocationAttachmentPolicyProfile {
+        InvocationAttachmentPolicyProfile {
+            kind: self.kind,
+            transfer_modes: self.transfer_modes,
+            maximum_rights: self.maximum_rights.bits(),
+            maximum_operation_budget: self.maximum_operation_budget,
+            maximum_delegation_depth: self.maximum_delegation_depth,
         }
     }
 
@@ -181,6 +181,84 @@ impl InvocationPolicyRule {
     pub const fn empty_attachments() -> [InvocationAttachmentPolicy; MAX_HANDLE_ATTACHMENTS as usize]
     {
         [InvocationAttachmentPolicy::EMPTY; MAX_HANDLE_ATTACHMENTS as usize]
+    }
+
+    const fn from_profile(profile: InvocationPolicyRuleProfile) -> Self {
+        let mut attachments = [InvocationAttachmentPolicy::EMPTY; MAX_HANDLE_ATTACHMENTS as usize];
+        let mut index = 0;
+        while index < attachments.len() {
+            attachments[index] =
+                InvocationAttachmentPolicy::from_profile(profile.attachments[index]);
+            index += 1;
+        }
+        Self {
+            operation: profile.operation,
+            mode: profile.mode,
+            call_kind: profile.call_kind,
+            minimum_inline_words: profile.minimum_inline_words,
+            maximum_inline_words: profile.maximum_inline_words,
+            minimum_descriptor_words: profile.minimum_descriptor_words,
+            maximum_descriptor_words: profile.maximum_descriptor_words,
+            attachment_count: profile.attachment_count,
+            attachments,
+            decision: InvocationPolicyDecision {
+                operation_units: profile.decision.operation_units,
+                maximum_call_ticks: profile.decision.maximum_call_ticks,
+                reservation: InvocationBudgetSet::new(
+                    profile.decision.reservation.cpu_ticks,
+                    profile.decision.reservation.resident_pages,
+                    profile.decision.reservation.io_bytes,
+                    profile.decision.reservation.io_queue_entries,
+                ),
+                per_origin_outstanding_limit: profile.decision.per_origin_outstanding_limit,
+                per_origin_budget_limit: InvocationBudgetSet::new(
+                    profile.decision.per_origin_budget_limit.cpu_ticks,
+                    profile.decision.per_origin_budget_limit.resident_pages,
+                    profile.decision.per_origin_budget_limit.io_bytes,
+                    profile.decision.per_origin_budget_limit.io_queue_entries,
+                ),
+                maximum_delegation_depth: profile.decision.maximum_delegation_depth,
+            },
+        }
+    }
+
+    const fn profile(self) -> InvocationPolicyRuleProfile {
+        let mut attachments =
+            [InvocationAttachmentPolicyProfile::EMPTY; MAX_HANDLE_ATTACHMENTS as usize];
+        let mut index = 0;
+        while index < attachments.len() {
+            attachments[index] = self.attachments[index].profile();
+            index += 1;
+        }
+        InvocationPolicyRuleProfile {
+            operation: self.operation,
+            mode: self.mode,
+            call_kind: self.call_kind,
+            minimum_inline_words: self.minimum_inline_words,
+            maximum_inline_words: self.maximum_inline_words,
+            minimum_descriptor_words: self.minimum_descriptor_words,
+            maximum_descriptor_words: self.maximum_descriptor_words,
+            attachment_count: self.attachment_count,
+            attachments,
+            decision: InvocationPolicyDecisionProfile {
+                operation_units: self.decision.operation_units,
+                maximum_call_ticks: self.decision.maximum_call_ticks,
+                reservation: InvocationBudgetProfile::new(
+                    self.decision.reservation.cpu_ticks,
+                    self.decision.reservation.resident_pages,
+                    self.decision.reservation.io_bytes,
+                    self.decision.reservation.io_queue_entries,
+                ),
+                per_origin_outstanding_limit: self.decision.per_origin_outstanding_limit,
+                per_origin_budget_limit: InvocationBudgetProfile::new(
+                    self.decision.per_origin_budget_limit.cpu_ticks,
+                    self.decision.per_origin_budget_limit.resident_pages,
+                    self.decision.per_origin_budget_limit.io_bytes,
+                    self.decision.per_origin_budget_limit.io_queue_entries,
+                ),
+                maximum_delegation_depth: self.decision.maximum_delegation_depth,
+            },
+        }
     }
 
     fn canonical_key(self) -> (u32, u8, u8) {
@@ -349,6 +427,49 @@ impl<const SETS: usize, const RULES: usize> InvocationPolicyRegistry<SETS, RULES
         Ok(self.seal(set_slot, record))
     }
 
+    /// Install one complete authority-free producer set. Every profile and capacity check runs
+    /// before the first registry write; conversion into the dispatch representation is then
+    /// infallible and preserves the shared canonical encoding exactly.
+    pub fn install_profile_set(
+        &mut self,
+        issuer: PermitIssuer,
+        key: InvocationPolicySetKey,
+        profiles: &[InvocationPolicyRuleProfile],
+    ) -> Result<PolicySetSeal, InvocationPolicyRegistryError> {
+        self.validate_profile_input(issuer, key, profiles)?;
+        let digest = hash_policy_profile_set(self.generation, issuer, key, profiles);
+
+        if let Some((slot, record)) = self.find_set(key) {
+            if record.issuer == issuer
+                && record.digest == digest
+                && self.profiles_equal(record, profiles)
+            {
+                return Ok(self.seal(slot, record));
+            }
+            return Err(InvocationPolicyRegistryError::Conflict);
+        }
+        if self.set_count == SETS || RULES - self.rule_count < profiles.len() {
+            return Err(InvocationPolicyRegistryError::CapacityExhausted);
+        }
+
+        let set_slot = self.set_count;
+        let first_rule = self.rule_count;
+        for (offset, profile) in profiles.iter().copied().enumerate() {
+            self.rules[first_rule + offset] = Some(InvocationPolicyRule::from_profile(profile));
+        }
+        self.rule_count += profiles.len();
+        let record = PolicySetRecord {
+            issuer,
+            key,
+            digest,
+            first_rule,
+            rule_count: profiles.len(),
+        };
+        self.sets[set_slot] = Some(record);
+        self.set_count += 1;
+        Ok(self.seal(set_slot, record))
+    }
+
     pub fn validate_seal(
         &self,
         seal: PolicySetSeal,
@@ -381,7 +502,10 @@ impl<const SETS: usize, const RULES: usize> InvocationPolicyRegistry<SETS, RULES
         key: InvocationPolicySetKey,
         rules: &[InvocationPolicyRule],
     ) -> Result<(), InvocationPolicyRegistryError> {
-        if !key.is_well_formed() || rules.is_empty() {
+        if !key.is_well_formed()
+            || rules.is_empty()
+            || rules.len() > MAX_INVOCATION_POLICY_RULES_PER_SET
+        {
             return Err(InvocationPolicyRegistryError::InvalidSet);
         }
         if matches!(issuer, PermitIssuer::BootServiceSet { generation } if generation != self.generation)
@@ -395,6 +519,22 @@ impl<const SETS: usize, const RULES: usize> InvocationPolicyRegistry<SETS, RULES
                 return Err(InvocationPolicyRegistryError::InvalidSet);
             }
             previous = Some(rule.canonical_key());
+        }
+        Ok(())
+    }
+
+    fn validate_profile_input(
+        &self,
+        issuer: PermitIssuer,
+        key: InvocationPolicySetKey,
+        profiles: &[InvocationPolicyRuleProfile],
+    ) -> Result<(), InvocationPolicyRegistryError> {
+        if !key.is_well_formed() || !invocation_policy_rules_are_canonical(profiles) {
+            return Err(InvocationPolicyRegistryError::InvalidSet);
+        }
+        if matches!(issuer, PermitIssuer::BootServiceSet { generation } if generation != self.generation)
+        {
+            return Err(InvocationPolicyRegistryError::WrongGeneration);
         }
         Ok(())
     }
@@ -419,6 +559,21 @@ impl<const SETS: usize, const RULES: usize> InvocationPolicyRegistry<SETS, RULES
             .copied()
             .zip(rules.iter().copied())
             .all(|(stored, supplied)| stored == Some(supplied))
+    }
+
+    fn profiles_equal(
+        &self,
+        record: PolicySetRecord,
+        profiles: &[InvocationPolicyRuleProfile],
+    ) -> bool {
+        if record.rule_count != profiles.len() {
+            return false;
+        }
+        self.rules[record.first_rule..record.first_rule + record.rule_count]
+            .iter()
+            .copied()
+            .zip(profiles.iter().copied())
+            .all(|(stored, supplied)| stored.is_some_and(|rule| rule.profile() == supplied))
     }
 
     fn seal(&self, set_slot: usize, record: PolicySetRecord) -> PolicySetSeal {
@@ -491,6 +646,36 @@ fn hash_policy_set(
     key: InvocationPolicySetKey,
     rules: &[InvocationPolicyRule],
 ) -> PolicySetDigest {
+    let mut hasher = policy_set_hasher(generation, issuer, key, rules.len());
+    for rule in rules.iter().copied() {
+        let encoded = encode_invocation_policy_rule(rule.profile())
+            .expect("validated kernel invocation rule must encode canonically");
+        hasher.update(&encoded);
+    }
+    PolicySetDigest::from_authority(*hasher.finalize().as_bytes())
+}
+
+fn hash_policy_profile_set(
+    generation: BootGenerationId,
+    issuer: PermitIssuer,
+    key: InvocationPolicySetKey,
+    profiles: &[InvocationPolicyRuleProfile],
+) -> PolicySetDigest {
+    let mut hasher = policy_set_hasher(generation, issuer, key, profiles.len());
+    for profile in profiles.iter().copied() {
+        let encoded = encode_invocation_policy_rule(profile)
+            .expect("validated producer invocation rule must encode canonically");
+        hasher.update(&encoded);
+    }
+    PolicySetDigest::from_authority(*hasher.finalize().as_bytes())
+}
+
+fn policy_set_hasher(
+    generation: BootGenerationId,
+    issuer: PermitIssuer,
+    key: InvocationPolicySetKey,
+    rule_count: usize,
+) -> blake3::Hasher {
     let mut hasher = blake3::Hasher::new();
     hasher.update(POLICY_SET_DIGEST_DOMAIN);
     hasher.update(&generation.raw().to_le_bytes());
@@ -510,50 +695,8 @@ fn hash_policy_set(
     hasher.update(&key.interface_revision.to_le_bytes());
     hasher.update(&key.operation_set_id.to_le_bytes());
     hasher.update(&key.invocation_policy_id.to_le_bytes());
-    hasher.update(&(rules.len() as u64).to_le_bytes());
-    for rule in rules {
-        hasher.update(&rule.operation.0.to_le_bytes());
-        hasher.update(&[rule.mode as u8, rule.call_kind as u8]);
-        hasher.update(&[
-            rule.minimum_inline_words,
-            rule.maximum_inline_words,
-            rule.minimum_descriptor_words,
-            rule.maximum_descriptor_words,
-            rule.attachment_count,
-        ]);
-        for attachment in &rule.attachments[..rule.attachment_count as usize] {
-            hasher.update(&(attachment.kind as u16).to_le_bytes());
-            hasher.update(&[attachment.transfer_modes.bits()]);
-            hasher.update(&attachment.maximum_rights.bits().to_le_bytes());
-            hasher.update(&attachment.maximum_operation_budget.to_le_bytes());
-            hasher.update(&[attachment.maximum_delegation_depth]);
-        }
-        hash_decision(&mut hasher, rule.decision);
-    }
-    PolicySetDigest::from_authority(*hasher.finalize().as_bytes())
-}
-
-fn hash_decision(hasher: &mut blake3::Hasher, decision: InvocationPolicyDecision) {
-    hasher.update(&decision.operation_units.to_le_bytes());
-    hasher.update(&decision.maximum_call_ticks.to_le_bytes());
-    for value in [
-        decision.reservation.cpu_ticks,
-        decision.reservation.resident_pages,
-        decision.reservation.io_bytes,
-        decision.reservation.io_queue_entries,
-    ] {
-        hasher.update(&value.to_le_bytes());
-    }
-    hasher.update(&decision.per_origin_outstanding_limit.to_le_bytes());
-    for value in [
-        decision.per_origin_budget_limit.cpu_ticks,
-        decision.per_origin_budget_limit.resident_pages,
-        decision.per_origin_budget_limit.io_bytes,
-        decision.per_origin_budget_limit.io_queue_entries,
-    ] {
-        hasher.update(&value.to_le_bytes());
-    }
-    hasher.update(&[decision.maximum_delegation_depth]);
+    hasher.update(&(rule_count as u64).to_le_bytes());
+    hasher
 }
 
 #[cfg(test)]
@@ -645,7 +788,12 @@ mod tests {
         let rules = [rule(1, false), rule(2, true)];
         let seal = registry.install_set(issuer, key(), &rules).unwrap();
         let repeated = registry.install_set(issuer, key(), &rules).unwrap();
+        let profiles = [rules[0].profile(), rules[1].profile()];
+        let producer_repeated = registry
+            .install_profile_set(issuer, key(), &profiles)
+            .unwrap();
         assert_eq!(seal, repeated);
+        assert_eq!(seal, producer_repeated);
         assert_eq!(registry.installed_sets(), 1);
         assert_eq!(registry.installed_rules(), 2);
         registry.validate_seal(seal, issuer, publication()).unwrap();

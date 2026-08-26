@@ -1,0 +1,377 @@
+//! Authority-free canonical invocation-policy producer schema.
+//!
+//! Package/interface tooling, Assembler and BootServiceSet machine policy use these records to
+//! describe one complete operation set.  The records contain no ObjectRef, BootGeneration,
+//! issuer, registry slot, capability or mutable runtime state.  A kernel authority must still
+//! validate the complete set, bind its exact producer/generation and mint a `PolicySetSeal`.
+
+use crate::kernel_abi::{
+    HandleType, InvokeMode, OperationId, TransferMode, MAX_DESCRIPTOR_WORDS,
+    MAX_HANDLE_ATTACHMENTS, MAX_INLINE_WORDS,
+};
+
+/// M1 bound for one complete interface operation set.
+///
+/// Registry capacity is separately bounded across all installed sets.  This per-set ceiling keeps
+/// machine profiles and package contracts finite before they reach an authority owner.
+pub const MAX_INVOCATION_POLICY_RULES_PER_SET: usize = 16;
+
+/// Fixed canonical encoding size of one validated rule profile.
+pub const INVOCATION_POLICY_RULE_CANONICAL_BYTES: usize = 304;
+
+/// Whether an operation executes with only the provider's own authority or on behalf of a sealed
+/// upstream origin.  This is part of the interface contract, not caller-supplied payload.
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InvocationCallKind {
+    Own = 0,
+    Delegated = 1,
+}
+
+/// Compact canonical set of admitted attachment transfer modes.
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InvocationTransferModeSet(u8);
+
+impl InvocationTransferModeSet {
+    pub const NONE: Self = Self(0);
+    pub const BORROW: Self = Self(1 << TransferMode::Borrow as u8);
+    pub const MOVE: Self = Self(1 << TransferMode::Move as u8);
+    pub const DELEGATE: Self = Self(1 << TransferMode::Delegate as u8);
+
+    pub const fn from_bits(bits: u8) -> Option<Self> {
+        if bits != 0 && bits & !0b111 == 0 {
+            Some(Self(bits))
+        } else {
+            None
+        }
+    }
+
+    pub const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    pub const fn contains(self, mode: TransferMode) -> bool {
+        self.0 & (1 << mode as u8) != 0
+    }
+
+    pub const fn bits(self) -> u8 {
+        self.0
+    }
+
+    pub const fn is_well_formed(self) -> bool {
+        self.0 != 0 && self.0 & !0b111 == 0
+    }
+}
+
+/// Authority-free resource reservation values selected by deployment policy.
+///
+/// These dimensions are independent ceilings and are never interchangeable.  The runtime kernel
+/// converts them into its trusted accounting type only while installing an exact complete set.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InvocationBudgetProfile {
+    pub cpu_ticks: u64,
+    pub resident_pages: u64,
+    pub io_bytes: u64,
+    pub io_queue_entries: u64,
+}
+
+impl InvocationBudgetProfile {
+    pub const fn new(
+        cpu_ticks: u64,
+        resident_pages: u64,
+        io_bytes: u64,
+        io_queue_entries: u64,
+    ) -> Self {
+        Self {
+            cpu_ticks,
+            resident_pages,
+            io_bytes,
+            io_queue_entries,
+        }
+    }
+
+    pub const fn fits_within(self, limit: Self) -> bool {
+        self.cpu_ticks <= limit.cpu_ticks
+            && self.resident_pages <= limit.resident_pages
+            && self.io_bytes <= limit.io_bytes
+            && self.io_queue_entries <= limit.io_queue_entries
+    }
+}
+
+/// Positional attachment shape and maximum grant admitted by one operation rule.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InvocationAttachmentPolicyProfile {
+    pub kind: HandleType,
+    pub transfer_modes: InvocationTransferModeSet,
+    pub maximum_rights: u64,
+    pub maximum_operation_budget: u64,
+    pub maximum_delegation_depth: u8,
+}
+
+impl InvocationAttachmentPolicyProfile {
+    /// Canonical value required in every unused tail slot.
+    pub const EMPTY: Self = Self {
+        kind: HandleType::Endpoint,
+        transfer_modes: InvocationTransferModeSet::NONE,
+        maximum_rights: 0,
+        maximum_operation_budget: 0,
+        maximum_delegation_depth: 0,
+    };
+
+    pub const fn new(
+        kind: HandleType,
+        transfer_modes: InvocationTransferModeSet,
+        maximum_rights: u64,
+        maximum_operation_budget: u64,
+        maximum_delegation_depth: u8,
+    ) -> Self {
+        Self {
+            kind,
+            transfer_modes,
+            maximum_rights,
+            maximum_operation_budget,
+            maximum_delegation_depth,
+        }
+    }
+
+    const fn is_well_formed(self) -> bool {
+        self.transfer_modes.is_well_formed()
+    }
+}
+
+/// Resource/accounting decision selected for one operation by machine or assembly policy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InvocationPolicyDecisionProfile {
+    pub operation_units: u64,
+    pub maximum_call_ticks: u64,
+    pub reservation: InvocationBudgetProfile,
+    pub per_origin_outstanding_limit: u32,
+    pub per_origin_budget_limit: InvocationBudgetProfile,
+    pub maximum_delegation_depth: u8,
+}
+
+impl InvocationPolicyDecisionProfile {
+    pub const fn is_well_formed(self) -> bool {
+        self.operation_units != 0
+            && self.maximum_call_ticks != 0
+            && self.reservation.cpu_ticks != 0
+            && self.per_origin_outstanding_limit != 0
+            && self.reservation.fits_within(self.per_origin_budget_limit)
+    }
+}
+
+/// One canonical `(OperationId, InvokeMode, InvocationCallKind)` policy record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InvocationPolicyRuleProfile {
+    pub operation: OperationId,
+    pub mode: InvokeMode,
+    pub call_kind: InvocationCallKind,
+    pub minimum_inline_words: u8,
+    pub maximum_inline_words: u8,
+    pub minimum_descriptor_words: u8,
+    pub maximum_descriptor_words: u8,
+    pub attachment_count: u8,
+    pub attachments: [InvocationAttachmentPolicyProfile; MAX_HANDLE_ATTACHMENTS as usize],
+    pub decision: InvocationPolicyDecisionProfile,
+}
+
+impl InvocationPolicyRuleProfile {
+    pub const fn empty_attachments(
+    ) -> [InvocationAttachmentPolicyProfile; MAX_HANDLE_ATTACHMENTS as usize] {
+        [InvocationAttachmentPolicyProfile::EMPTY; MAX_HANDLE_ATTACHMENTS as usize]
+    }
+
+    pub const fn canonical_key(self) -> (u32, u8, u8) {
+        (self.operation.0, self.mode as u8, self.call_kind as u8)
+    }
+
+    pub const fn is_well_formed(self) -> bool {
+        if self.operation.0 == 0
+            || self.operation.0 >= 0xffff_ff00
+            || !matches!(self.mode, InvokeMode::Start | InvokeMode::Send)
+            || matches!(
+                (self.mode, self.call_kind),
+                (InvokeMode::Send, InvocationCallKind::Delegated)
+            )
+            || self.minimum_inline_words > self.maximum_inline_words
+            || self.maximum_inline_words > MAX_INLINE_WORDS
+            || self.minimum_descriptor_words > self.maximum_descriptor_words
+            || self.maximum_descriptor_words as u16 > MAX_DESCRIPTOR_WORDS
+            || self.attachment_count > MAX_HANDLE_ATTACHMENTS
+            || !self.decision.is_well_formed()
+        {
+            return false;
+        }
+        let count = self.attachment_count as usize;
+        let mut index = 0;
+        while index < count {
+            let attachment = self.attachments[index];
+            if !attachment.is_well_formed()
+                || (matches!(self.mode, InvokeMode::Send)
+                    && attachment.transfer_modes.contains(TransferMode::Borrow))
+            {
+                return false;
+            }
+            index += 1;
+        }
+        while index < self.attachments.len() {
+            if !matches!(
+                self.attachments[index],
+                InvocationAttachmentPolicyProfile::EMPTY
+            ) {
+                return false;
+            }
+            index += 1;
+        }
+        true
+    }
+}
+
+/// Validate one complete set before any authority-owned registry mutation.
+pub const fn invocation_policy_rules_are_canonical(rules: &[InvocationPolicyRuleProfile]) -> bool {
+    if rules.is_empty() || rules.len() > MAX_INVOCATION_POLICY_RULES_PER_SET {
+        return false;
+    }
+    let mut index = 0;
+    while index < rules.len() {
+        if !rules[index].is_well_formed()
+            || (index != 0 && !key_is_before(rules[index - 1], rules[index]))
+        {
+            return false;
+        }
+        index += 1;
+    }
+    true
+}
+
+/// Encode one rule for package identity, machine-policy identity and kernel registry hashing.
+/// Reserved bytes are zero and all eight positional attachment slots are covered, including the
+/// canonical empty tail.  Consumers must domain-separate the surrounding set and bind its count.
+pub fn encode_invocation_policy_rule(
+    rule: InvocationPolicyRuleProfile,
+) -> Option<[u8; INVOCATION_POLICY_RULE_CANONICAL_BYTES]> {
+    if !rule.is_well_formed() {
+        return None;
+    }
+    let mut bytes = [0; INVOCATION_POLICY_RULE_CANONICAL_BYTES];
+    bytes[0..4].copy_from_slice(&rule.operation.0.to_le_bytes());
+    bytes[4] = rule.mode as u8;
+    bytes[5] = rule.call_kind as u8;
+    bytes[6] = rule.minimum_inline_words;
+    bytes[7] = rule.maximum_inline_words;
+    bytes[8] = rule.minimum_descriptor_words;
+    bytes[9] = rule.maximum_descriptor_words;
+    bytes[10] = rule.attachment_count;
+    for (index, attachment) in rule.attachments.iter().copied().enumerate() {
+        let offset = 16 + index * 24;
+        bytes[offset..offset + 2].copy_from_slice(&(attachment.kind as u16).to_le_bytes());
+        bytes[offset + 2] = attachment.transfer_modes.bits();
+        bytes[offset + 4..offset + 12].copy_from_slice(&attachment.maximum_rights.to_le_bytes());
+        bytes[offset + 12..offset + 20]
+            .copy_from_slice(&attachment.maximum_operation_budget.to_le_bytes());
+        bytes[offset + 20] = attachment.maximum_delegation_depth;
+    }
+    bytes[208..216].copy_from_slice(&rule.decision.operation_units.to_le_bytes());
+    bytes[216..224].copy_from_slice(&rule.decision.maximum_call_ticks.to_le_bytes());
+    encode_budget(&mut bytes[224..256], rule.decision.reservation);
+    bytes[256..260].copy_from_slice(&rule.decision.per_origin_outstanding_limit.to_le_bytes());
+    encode_budget(&mut bytes[260..292], rule.decision.per_origin_budget_limit);
+    bytes[292] = rule.decision.maximum_delegation_depth;
+    Some(bytes)
+}
+
+fn encode_budget(output: &mut [u8], budget: InvocationBudgetProfile) {
+    output[0..8].copy_from_slice(&budget.cpu_ticks.to_le_bytes());
+    output[8..16].copy_from_slice(&budget.resident_pages.to_le_bytes());
+    output[16..24].copy_from_slice(&budget.io_bytes.to_le_bytes());
+    output[24..32].copy_from_slice(&budget.io_queue_entries.to_le_bytes());
+}
+
+const fn key_is_before(
+    left: InvocationPolicyRuleProfile,
+    right: InvocationPolicyRuleProfile,
+) -> bool {
+    let left = left.canonical_key();
+    let right = right.canonical_key();
+    left.0 < right.0
+        || (left.0 == right.0 && (left.1 < right.1 || (left.1 == right.1 && left.2 < right.2)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rule(operation: u32) -> InvocationPolicyRuleProfile {
+        InvocationPolicyRuleProfile {
+            operation: OperationId(operation),
+            mode: InvokeMode::Start,
+            call_kind: InvocationCallKind::Own,
+            minimum_inline_words: 0,
+            maximum_inline_words: 2,
+            minimum_descriptor_words: 0,
+            maximum_descriptor_words: 1,
+            attachment_count: 0,
+            attachments: InvocationPolicyRuleProfile::empty_attachments(),
+            decision: InvocationPolicyDecisionProfile {
+                operation_units: 1,
+                maximum_call_ticks: 100,
+                reservation: InvocationBudgetProfile::new(10, 1, 0, 0),
+                per_origin_outstanding_limit: 2,
+                per_origin_budget_limit: InvocationBudgetProfile::new(20, 2, 0, 0),
+                maximum_delegation_depth: 0,
+            },
+        }
+    }
+
+    #[test]
+    fn complete_sets_require_strict_canonical_order() {
+        assert!(invocation_policy_rules_are_canonical(&[rule(1), rule(2)]));
+        assert!(!invocation_policy_rules_are_canonical(&[]));
+        assert!(!invocation_policy_rules_are_canonical(&[rule(2), rule(1)]));
+        assert!(!invocation_policy_rules_are_canonical(&[rule(1), rule(1)]));
+    }
+
+    #[test]
+    fn send_cannot_borrow_or_delegate_origin() {
+        let mut send = rule(1);
+        send.mode = InvokeMode::Send;
+        send.call_kind = InvocationCallKind::Delegated;
+        assert!(!send.is_well_formed());
+
+        send.call_kind = InvocationCallKind::Own;
+        send.attachment_count = 1;
+        send.attachments[0] = InvocationAttachmentPolicyProfile::new(
+            HandleType::File,
+            InvocationTransferModeSet::BORROW,
+            1,
+            1,
+            0,
+        );
+        assert!(!send.is_well_formed());
+    }
+
+    #[test]
+    fn canonical_encoding_covers_shape_attachments_and_decision() {
+        let baseline = rule(1);
+        let encoded = encode_invocation_policy_rule(baseline).unwrap();
+        let mut changed = baseline;
+        changed.maximum_descriptor_words = 2;
+        assert_ne!(encode_invocation_policy_rule(changed).unwrap(), encoded);
+
+        changed = baseline;
+        changed.decision.maximum_call_ticks += 1;
+        assert_ne!(encode_invocation_policy_rule(changed).unwrap(), encoded);
+
+        changed = baseline;
+        changed.attachment_count = 1;
+        changed.attachments[0] = InvocationAttachmentPolicyProfile::new(
+            HandleType::File,
+            InvocationTransferModeSet::MOVE,
+            3,
+            4,
+            1,
+        );
+        assert_ne!(encode_invocation_policy_rule(changed).unwrap(), encoded);
+    }
+}

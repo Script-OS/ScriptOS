@@ -15,7 +15,9 @@ use shared::boot_bundle::{
 use shared::boot_kernel::{
     kernel_bootstrap_binding_digest, KernelBootstrapPlanError, KernelBootstrapPlanView,
 };
-use shared::boot_policy::{BootServiceSetPolicyProfile, MachineHandlePublicationProfile};
+use shared::boot_policy::{
+    BootServiceSetPolicyProfile, MachineEndpointPolicyProfile, MachineHandlePublicationProfile,
+};
 
 use shared::boot_root::{
     BootExecutionContextPlan, BootHandleSourceKind, BootRootPlanError, InitialHandleIntent,
@@ -336,12 +338,10 @@ pub struct BootInitialHandleGrantRequest {
 /// Machine-approved immutable publication behavior for one provider intent. Identity fields,
 /// interface and queue capacity remain in the exact grant request; this value supplies only the
 /// non-disk operation/policy/trampoline facts needed by Endpoint publication.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct BootEndpointPolicyProfile {
-    pub operation_set_id: u64,
-    pub invocation_policy_id: u64,
-    pub trampoline_id: u64,
-}
+/// Source-lease-scoped view of one immutable compile-time machine Endpoint profile. Keeping a
+/// reference, rather than copying the profile into every `(root, handle)` semantic slot, also
+/// prevents a second representation from drifting from the machine-policy digest input.
+pub type BootEndpointPolicyProfile = &'static MachineEndpointPolicyProfile;
 
 /// Machine-owned policy selected for one exact HiveBase/clock initial-handle intent.
 ///
@@ -379,12 +379,6 @@ impl BootDevicePolicyProfile {
 impl BootMachineFacetPolicyProfile {
     pub(crate) const fn is_well_formed(self) -> bool {
         self.operation_set_id != 0 && self.facet_policy_id != 0
-    }
-}
-
-impl BootEndpointPolicyProfile {
-    const fn is_well_formed(self) -> bool {
-        self.operation_set_id != 0 && self.invocation_policy_id != 0 && self.trampoline_id != 0
     }
 }
 
@@ -844,11 +838,7 @@ impl BootRootPolicy for ManifestBootRootPolicy<'_> {
         request: BootInitialHandleGrantRequest,
     ) -> Option<BootEndpointPolicyProfile> {
         match self.handle_policy(request)?.publication {
-            MachineHandlePublicationProfile::Endpoint(profile) => Some(BootEndpointPolicyProfile {
-                operation_set_id: profile.operation_set_id,
-                invocation_policy_id: profile.invocation_policy_id,
-                trampoline_id: profile.trampoline_id,
-            }),
+            MachineHandlePublicationProfile::Endpoint(profile) => Some(profile),
             _ => None,
         }
     }
@@ -1740,10 +1730,14 @@ mod tests {
         DeviceClass, DeviceGatewayFunction, DeviceGatewayStatus, DeviceLeaseId, DmaIsolation,
         PhysicalDeviceId, WorkspaceResourceIdentity,
     };
+    use shared::invocation_policy::{
+        InvocationBudgetProfile, InvocationCallKind, InvocationPolicyDecisionProfile,
+        InvocationPolicyRuleProfile,
+    };
     use shared::kernel_abi::HandleType;
     use shared::kernel_abi::{
-        ExecutionClass, KernelStatus, MmInitializationFailureStage, TrapAbiClass,
-        BOOT_MONOTONIC_CLOCK_INTERFACE_ID, BOOT_MONOTONIC_CLOCK_OPERATION_SET_ID,
+        ExecutionClass, InvokeMode, KernelStatus, MmInitializationFailureStage, OperationId,
+        TrapAbiClass, BOOT_MONOTONIC_CLOCK_INTERFACE_ID, BOOT_MONOTONIC_CLOCK_OPERATION_SET_ID,
         MEMORY_CONTROL_INTERFACE_ID, MEMORY_CONTROL_INTERFACE_REVISION,
         MEMORY_CONTROL_KNOWN_RIGHTS, START_PERMIT_READY_COMMIT_ELIGIBLE,
         START_PERMIT_READY_TERMINAL,
@@ -2623,10 +2617,37 @@ mod tests {
         }
     }
 
-    const TEST_ENDPOINT_PROFILE: BootEndpointPolicyProfile = BootEndpointPolicyProfile {
-        operation_set_id: 7,
-        invocation_policy_id: 8,
-        trampoline_id: 9,
+    const TEST_ENDPOINT_RULES: [InvocationPolicyRuleProfile; 1] = [InvocationPolicyRuleProfile {
+        operation: OperationId(1),
+        mode: InvokeMode::Start,
+        call_kind: InvocationCallKind::Own,
+        minimum_inline_words: 0,
+        maximum_inline_words: 1,
+        minimum_descriptor_words: 0,
+        maximum_descriptor_words: 0,
+        attachment_count: 0,
+        attachments: InvocationPolicyRuleProfile::empty_attachments(),
+        decision: InvocationPolicyDecisionProfile {
+            operation_units: 1,
+            maximum_call_ticks: 100,
+            reservation: InvocationBudgetProfile::new(1, 0, 0, 0),
+            per_origin_outstanding_limit: 1,
+            per_origin_budget_limit: InvocationBudgetProfile::new(1, 0, 0, 0),
+            maximum_delegation_depth: 0,
+        },
+    }];
+
+    const TEST_MACHINE_ENDPOINT_PROFILE: MachineEndpointPolicyProfile =
+        MachineEndpointPolicyProfile {
+            operation_set_id: 7,
+            invocation_policy_id: 8,
+            trampoline_id: 9,
+            rules: &TEST_ENDPOINT_RULES,
+        };
+    const TEST_ENDPOINT_PROFILE: BootEndpointPolicyProfile = &TEST_MACHINE_ENDPOINT_PROFILE;
+    const ZERO_ENDPOINT_PROFILE: MachineEndpointPolicyProfile = MachineEndpointPolicyProfile {
+        invocation_policy_id: 0,
+        ..TEST_MACHINE_ENDPOINT_PROFILE
     };
 
     const TEST_MACHINE_FACET_PROFILE: BootMachineFacetPolicyProfile =
@@ -2736,11 +2757,7 @@ mod tests {
         let view = BootBundleView::parse(&bytes).unwrap();
         let root0_handle_digest = view.object(2).unwrap().digest;
         let root1_handle_digest = view.object(6).unwrap().digest;
-        let endpoint = MachineHandlePublicationProfile::Endpoint(MachineEndpointPolicyProfile {
-            operation_set_id: TEST_ENDPOINT_PROFILE.operation_set_id,
-            invocation_policy_id: TEST_ENDPOINT_PROFILE.invocation_policy_id,
-            trampoline_id: TEST_ENDPOINT_PROFILE.trampoline_id,
-        });
+        let endpoint = MachineHandlePublicationProfile::Endpoint(TEST_ENDPOINT_PROFILE);
         let machine = MachineHandlePublicationProfile::MachineFacet(MachineFacetPolicyProfile {
             operation_set_id: TEST_MACHINE_FACET_PROFILE.operation_set_id,
             facet_policy_id: TEST_MACHINE_FACET_PROFILE.facet_policy_id,
@@ -3414,11 +3431,7 @@ mod tests {
                 .initial_handle_approval(0, 2)
                 .unwrap()
                 .endpoint_profile(),
-            Some(BootEndpointPolicyProfile {
-                operation_set_id: 7,
-                invocation_policy_id: 8,
-                trampoline_id: 9,
-            })
+            Some(TEST_ENDPOINT_PROFILE)
         );
         assert_eq!(
             source
@@ -8489,11 +8502,7 @@ mod tests {
 
         let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
         let zero_endpoint_profile = TestBootRootPolicy {
-            endpoint_profile: Some(BootEndpointPolicyProfile {
-                operation_set_id: 7,
-                invocation_policy_id: 0,
-                trampoline_id: 9,
-            }),
+            endpoint_profile: Some(&ZERO_ENDPOINT_PROFILE),
             ..missing_endpoint_profile
         };
         assert_eq!(

@@ -8,23 +8,33 @@ use crate::{
     boot_bundle::MAX_BOOT_ROOTS,
     boot_root::MAX_INITIAL_HANDLE_ENTRIES,
     device_gateway::{DeviceClass, DmaIsolation, DEVICE_KNOWN_RIGHTS},
+    invocation_policy::{invocation_policy_rules_are_canonical, InvocationPolicyRuleProfile},
     kernel_abi::{ExecutionClass, TrapAbiClass},
     startup_abi::EntryContractId,
 };
 
 #[cfg(feature = "boot-handoff")]
-pub const BOOT_SERVICE_SET_POLICY_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootServiceSetPolicy v2\0";
+use crate::invocation_policy::encode_invocation_policy_rule;
+
+#[cfg(feature = "boot-handoff")]
+pub const BOOT_SERVICE_SET_POLICY_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootServiceSetPolicy v3\0";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MachineEndpointPolicyProfile {
     pub operation_set_id: u64,
     pub invocation_policy_id: u64,
     pub trampoline_id: u64,
+    /// Complete machine-owned canonical rule set. Machine manifests are compile-time immutable,
+    /// so the profile deliberately borrows only static records.
+    pub rules: &'static [InvocationPolicyRuleProfile],
 }
 
 impl MachineEndpointPolicyProfile {
     pub const fn is_well_formed(self) -> bool {
-        self.operation_set_id != 0 && self.invocation_policy_id != 0 && self.trampoline_id != 0
+        self.operation_set_id != 0
+            && self.invocation_policy_id != 0
+            && self.trampoline_id != 0
+            && invocation_policy_rules_are_canonical(self.rules)
     }
 }
 
@@ -72,7 +82,7 @@ impl MachineFacetPolicyProfile {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MachineHandlePublicationProfile {
     None,
-    Endpoint(MachineEndpointPolicyProfile),
+    Endpoint(&'static MachineEndpointPolicyProfile),
     MachineFacet(MachineFacetPolicyProfile),
     Device(MachineDevicePolicyProfile),
 }
@@ -293,6 +303,12 @@ impl<'profile> BootServiceSetPolicyProfile<'profile> {
                         hasher.update(&profile.operation_set_id.to_le_bytes());
                         hasher.update(&profile.invocation_policy_id.to_le_bytes());
                         hasher.update(&profile.trampoline_id.to_le_bytes());
+                        hasher.update(&(profile.rules.len() as u32).to_le_bytes());
+                        for rule in profile.rules {
+                            let encoded = encode_invocation_policy_rule(*rule)
+                                .expect("validated machine endpoint rule must encode");
+                            hasher.update(&encoded);
+                        }
                     }
                     MachineHandlePublicationProfile::MachineFacet(profile) => {
                         hasher.update(&[2]);
@@ -341,6 +357,12 @@ mod tests {
     extern crate std;
 
     use super::*;
+    use crate::{
+        invocation_policy::{
+            InvocationBudgetProfile, InvocationCallKind, InvocationPolicyDecisionProfile,
+        },
+        kernel_abi::{InvokeMode, OperationId},
+    };
 
     const ENTRY: EntryContractId = EntryContractId::new([0xC3; 16]).unwrap();
     const HANDLES: [MachineInitialHandlePolicy; 1] = [MachineInitialHandlePolicy {
@@ -349,6 +371,44 @@ mod tests {
         deadline_window_ticks: 10,
         publication: MachineHandlePublicationProfile::None,
     }];
+    const ENDPOINT_RULES: [InvocationPolicyRuleProfile; 1] = [InvocationPolicyRuleProfile {
+        operation: OperationId(1),
+        mode: InvokeMode::Start,
+        call_kind: InvocationCallKind::Own,
+        minimum_inline_words: 0,
+        maximum_inline_words: 1,
+        minimum_descriptor_words: 0,
+        maximum_descriptor_words: 0,
+        attachment_count: 0,
+        attachments: InvocationPolicyRuleProfile::empty_attachments(),
+        decision: InvocationPolicyDecisionProfile {
+            operation_units: 1,
+            maximum_call_ticks: 10,
+            reservation: InvocationBudgetProfile::new(1, 0, 0, 0),
+            per_origin_outstanding_limit: 1,
+            per_origin_budget_limit: InvocationBudgetProfile::new(1, 0, 0, 0),
+            maximum_delegation_depth: 0,
+        },
+    }];
+    const CHANGED_ENDPOINT_RULES: [InvocationPolicyRuleProfile; 1] = {
+        let mut rules = ENDPOINT_RULES;
+        rules[0].decision.maximum_call_ticks = 11;
+        rules
+    };
+    const ENDPOINT_PROFILE: MachineEndpointPolicyProfile = MachineEndpointPolicyProfile {
+        operation_set_id: 1,
+        invocation_policy_id: 2,
+        trampoline_id: 3,
+        rules: &ENDPOINT_RULES,
+    };
+    const EMPTY_ENDPOINT_PROFILE: MachineEndpointPolicyProfile = MachineEndpointPolicyProfile {
+        rules: &[],
+        ..ENDPOINT_PROFILE
+    };
+    const CHANGED_ENDPOINT_PROFILE: MachineEndpointPolicyProfile = MachineEndpointPolicyProfile {
+        rules: &CHANGED_ENDPOINT_RULES,
+        ..ENDPOINT_PROFILE
+    };
 
     fn root(role: u64, dependency: u16, pm: bool, mm: bool) -> MachineBootRootProfile<'static> {
         MachineBootRootProfile {
@@ -490,5 +550,40 @@ mod tests {
         duplicate_device_roots[2].initial_handles = &two_handles;
         duplicate_device_roots[2].initial_handle_count = 2;
         assert!(BootServiceSetPolicyProfile::new(&duplicate_device_roots).is_none());
+    }
+
+    #[test]
+    fn endpoint_publication_requires_and_digests_complete_rules() {
+        let endpoint_handles = [MachineInitialHandlePolicy {
+            publication: MachineHandlePublicationProfile::Endpoint(&ENDPOINT_PROFILE),
+            ..HANDLES[0]
+        }];
+        let mut roots = [root(1, 0, true, false), root(2, 1, false, true)];
+        roots[0].initial_handles = &endpoint_handles;
+        let profile = BootServiceSetPolicyProfile::new(&roots).unwrap();
+
+        let empty_handles = [MachineInitialHandlePolicy {
+            publication: MachineHandlePublicationProfile::Endpoint(&EMPTY_ENDPOINT_PROFILE),
+            ..HANDLES[0]
+        }];
+        let mut empty_roots = roots;
+        empty_roots[0].initial_handles = &empty_handles;
+        assert!(BootServiceSetPolicyProfile::new(&empty_roots).is_none());
+
+        #[cfg(feature = "boot-handoff")]
+        {
+            let changed_handles = [MachineInitialHandlePolicy {
+                publication: MachineHandlePublicationProfile::Endpoint(&CHANGED_ENDPOINT_PROFILE),
+                ..HANDLES[0]
+            }];
+            let mut changed_roots = roots;
+            changed_roots[0].initial_handles = &changed_handles;
+            assert_ne!(
+                profile.policy_digest(),
+                BootServiceSetPolicyProfile::new(&changed_roots)
+                    .unwrap()
+                    .policy_digest()
+            );
+        }
     }
 }

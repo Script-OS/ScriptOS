@@ -25,6 +25,7 @@ pub mod boot_root;
 pub mod boot_slot;
 pub mod build_provenance;
 pub mod device_gateway;
+pub mod invocation_policy;
 pub mod kernel_abi;
 #[cfg(feature = "machine-generation")]
 pub mod machine_generation;

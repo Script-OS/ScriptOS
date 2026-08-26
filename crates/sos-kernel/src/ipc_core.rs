@@ -32,6 +32,7 @@ use crate::wait::{
     WakeBatch,
 };
 use security::{Deadline, GrantBounds, GrantCeiling, GrantUseError, RevocationStamp, Rights};
+pub use shared::invocation_policy::InvocationCallKind;
 use shared::kernel_abi::{
     CapInvokeRequest, HandleType, InvokeMode, KernelStatus, RawHandle, TrapResultWords,
     WaitControlRequest, MAX_DESCRIPTOR_WORDS, MAX_HANDLE_ATTACHMENTS, MAX_INLINE_WORDS,
@@ -40,13 +41,6 @@ use shared::kernel_abi::{
 /// immutable operation-set registry 的内核侧查询 facet。实现只能查询 publication 已
 /// 绑定的 exact fact，不得在稳态调用中重新按名字/最新版求解 provider；同一 boot
 /// generation 的 exact publication/operation 必须重复返回相同 accounting ceilings。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u8)]
-pub enum InvocationCallKind {
-    Own,
-    Delegated,
-}
-
 pub trait InterfacePolicyAccess {
     fn authorize(
         &self,
