@@ -218,9 +218,12 @@ block与virtio-rng driver的Device需求不能等到生成root ELF后再临时�
 `InitialHandlePlan` 已直接升级为无兼容decoder的 `SOSIHPL2`，以 `source_kind=Device` 保存symbolic
 resource request；machine profile负责选择exact D121 resource digest。正式C3 producer只有在source
 lease关闭、inventory Frozen且唯一BootGeneration owner能联合持有DeviceAuthority与private HiveBase
-gateway后，才可把对应DeviceHandle纳入该driver的BootStaged/StartCommit事务。当前materializer在该
-联合owner尚未接入时于任何capacity receipt之前显式 `BootDeviceAuthorityUnavailable`，不得回退为ambient gateway、固定MMIO
-地址或“先Ready后激活”的假driver。
+gateway后，才可把对应DeviceHandle纳入该driver的BootStaged/StartCommit事务。typed materializer现已
+要求调用方显式交入DeviceAuthority，producer预留同一Device object、BootObjectRouter负责table rollback，
+post-MM StartCommit再联合private gateway完成晚绑定；原capacity前
+`BootDeviceAuthorityUnavailable`临时门已经删除，不保留旧错误或兼容路径。这里闭合的是新
+BootGeneration机制，不代表legacy runtime获得了ambient device authority；后者仍必须等C7整提交切换，
+不得回退为ambient gateway、固定MMIO地址或“先Ready后激活”的假driver。
 Machine profile还必须在构造时拒绝PM genesis或SYSTEM MM root上的Device publication，并拒绝同一root
 超过一条Device。该约束属于machine-policy schema v2，不仅是SoS运行时检查；多设备以多个driver root
 和显式DAG边表达。

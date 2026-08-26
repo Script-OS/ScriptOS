@@ -770,8 +770,8 @@ platform-resource digest、DeviceClass、DmaIsolation、全等rights和activatio
 private HiveBase gateway、DeviceAuthority与D90 attachment gate；kernel-minted operation完成可恢复lease，
 本地不可失败提交同时发布Device、fresh-table handle、device reclaim obligation、ledger与Process/Thread，
 Thread Ready最后发生。当前代码只完成v2 decoder/profile/semantic preservation并让materializer在
-capacity receipt前显式`BootDeviceAuthorityUnavailable`；在上述owner接线前不得接受含Device的
-production generation。
+capacity receipt前显式`BootDeviceAuthorityUnavailable`；这是当时的阶段门，已由§42的typed producer/
+StartCommit全链接线取代，不再是当前实现。
 
 ## 40. Device 使用稳定ObjectRef晚绑定物理资源，禁止closure后改写sealed table
 
@@ -809,5 +809,46 @@ exact abort成功按原错误退出；HiveBase仅在能证明同operation的abor
 operation只作为跨VS/HS的恢复关联键，不是capability，也不替代Device ObjectRef、grant/revocation或D90
 义务。该恢复是driver StartCommit内部子事务，不新增长期BootGeneration phase；但scheduler必须保留其
 owner并阻止依赖root继续启动。当前mechanism与host对抗测试已经完成，下一项是将其接入materializer、
-object router、Frozen后driver StartCommit和失败清理；全链闭合前仍由
-`BootDeviceAuthorityUnavailable`失败关闭。
+object router、Frozen后driver StartCommit和失败清理；这项后续已在§42完成。
+
+## 42. Boot Device producer与StartCommit全链接线
+
+这次把§39—§41留下的“机制已经有了，但是唯一BootGeneration owner还没有接起来”补完。直接定稿如下：
+
+1. materializer在source transaction仍然有效时，从exact `SOSIHPL2 Device` intent、D125 device profile、
+   root launch draft和grant bounds构造`BootDeviceReservationSpec`。它只能向调用方交入的唯一
+   DeviceAuthority预留最终slot/generation；reservation还必须保存boot attempt、physical slot generation、
+   trust-policy epoch、source lease epoch和Device interface id，不能只靠bundle digest防跨启动ABA。不接受
+   generic object、ambient gateway或调用方自报的物理设备。
+2. 预留对象以最终`HandleType::Device` ObjectRef/revocation进入BootStaged table。全部root table提交后，
+   materializer把actual nonzero `HandleTableSnapshotId`反向绑定到reservation；resident receipt再按实际
+   producer object集合核对device count。原来的`BootDeviceAuthorityUnavailable`门和错误枚举直接删除，
+   不做兼容：没有DeviceAuthority的调用方无法构造typed producer函数。
+3. `BootObjectRouter`把DeviceAuthority作为必需字段。source rollback、prepared producer discard、staged
+   table abort、`Close(StartPermit)`和PM child sweep都通过同一type-specific route释放Device；不允许把
+   Device落回普通object arena，也不允许在不同authority里碰巧存在相同slot/generation时误释放。
+4. post-MM driver StartCommit先完成lifecycle、Endpoint publication、machine facet、table集合和ledger所需的
+   全部fallible preflight，之后才允许调用private Device gateway。`ResolveResource`只在尚无attempt时运行；
+   kernel-minted operation与exact resolution必须先写入reservation，再执行第一个lease mutation。Device
+   publication preflight还要把reservation的generation/root index/role、driver/lifecycle、workspace、
+   AddressSpace和actual table snapshot与ledger admission plan全等核对，避免外部lease成功后才由assert发现错挂。
+5. 完整grant把同一Device slot原地`BootReserved -> Live`。紧接着的本地publication half必须不可失败：先
+   发布内核内部Process fact并设置`device_reclaim_required`，然后才允许Device清除boot provenance；再提交
+   Endpoint/machine facet/root ledger，最后
+   发布Process和Thread。为避免positional bool漂移，lifecycle改收typed
+   `BootStartPublicationEffects { provides_ipc, requires_device_reclaim }`。
+6. HS lease已经成功、Device已Live，但Process publication尚未完成，是正式可恢复状态，不是普通失败。
+   Live record临时保留原reservation，拒绝retain、release和generic table teardown；相同StartPermit重试时
+   gateway bridge识别同一Device已激活，不申请第二个lease，继续同一个不可失败publication half。
+   `ProviderDead`返回`DeviceReconciliationRequired`且不terminalize root；`Close(StartPermit)`或PM child
+   sweep命中pending publication也必须停止，不能释放外部live lease。重试时如果lifecycle、Endpoint或facet
+   preflight已经漂移，同样只能保留owner并返回reconciliation required；不能因为本地条件后来失败，就把已经
+   存在的物理lease送进普通StartFailed table cleanup。
+7. 只有gateway已经证明attempt没有live lease的错误才允许清除operation并走terminal StartFailed；模糊
+   read/abort一律保留operation、resolution、reservation和table owner。发布完成后boot provenance清空，
+   Device才恢复普通driver-local语义，并由D90 exact revoke/reclaim receipt关闭。
+
+这项闭合的是C3新BootGeneration mechanism的producer/start/rollback状态机，不是给legacy runtime增加一条
+旁路。legacy `proc.rs/trap.rs`仍没有资格拼出这组authority，production入口继续等test generation和C7原子
+切换。下一步review重点是三类故障注入：producer/table rollback是否推进Device generation；HS模糊结果是否
+保持exact owner；本地Live但未publication的重试是否既不重复lease，也不允许提前cleanup。

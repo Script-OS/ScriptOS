@@ -1440,8 +1440,8 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   将同一slot原地激活为Live，ObjectRef/grant/table identity均不变。HiveBase resolver只在resource
   operation floor已提交后工作，零/缺失/重复digest fail closed且不产生lease；kernel要求response回显
   exact digest并核对class/isolation/interface。当前host机制tests已覆盖reservation、snapshot bind、错配
-  resolution、原地激活与未发布rollback的generation推进；下一步接入统一gateway operation/recovery owner
-  和BootMaterializer/BootObjectRouter，届时才移除capacity前的fail-closed门。
+  resolution、原地激活与未发布rollback的generation推进；统一gateway recovery及BootMaterializer/
+  BootObjectRouter的后续接线见下面两个Progress项。
 - **Progress（2026-08-27，boot Device exact-operation recovery）**：boot与post-boot activation现复用
   同一个可由本代持久resource-operation floor初始化的单调allocator；boot composite在首个有副作用的
   gateway调用前把operation与exact `PhysicalDeviceResolution`一起exact-idempotently绑定到
@@ -1450,8 +1450,20 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   `ProviderDead`保留reservation/operation并阻止Device slot回收，只有已确认无live lease或HiveBase对同一
   operation证明exact abort terminal时才能清除。host tests覆盖稳定ObjectRef跨歧义重试、不同operation
   拒绝、同operation+resolution恢复和resolution fact drift的exact abort。下一步仍是把reservation producer、table
-  snapshot bind、Frozen后activation及D90 publication接入唯一BootMaterializer/BootObjectRouter；在这一
-  全链闭合前继续保留`BootDeviceAuthorityUnavailable`，不宣称production Device root可启动。
+  snapshot bind、Frozen后activation及D90 publication接入唯一BootMaterializer/BootObjectRouter。
+- **Progress（2026-08-27，boot Device producer/start composite）**：typed materializer现在从semantic
+  approval向唯一DeviceAuthority预留`BootReserved`对象，将exact ObjectRef/grant放入BootStaged table并
+  反向绑定actual table snapshot；BootObjectRouter、整代rollback、PM child sweep都显式路由Device，不存在
+  generic object fallback。source closure后的post-MM StartCommit在所有本地fallible preflight完成后才调用
+  private gateway，精确激活同一slot，并在不可失败publication half先固定内部Process/D90 device reclaim
+  obligation，再清除boot provenance、提交provider/facet/ledger与production Process/Thread。HS已成功但本地publication未完成时，Live
+  record保留reservation并拒绝retain/release；相同StartPermit重试完成发布，Close/PM sweep不得抢先释放。
+  reservation额外绑定boot attempt/physical slot generation/trust-policy epoch/interface id，并在lease前把
+  generation/root/driver/context/table身份与ledger admission全等重查；恢复重试中的任何本地preflight漂移也
+  返回reconciliation required，不得进入generic StartFailed cleanup。
+  `BootDeviceAuthorityUnavailable`临时门与错误类型已删除，不保留兼容分支。该切片闭合的是新BootGeneration
+  mechanism；legacy runtime仍不能构造这组authority，production切换继续受C3 test generation与C7原子
+  cutover约束。
 - **Progress（2026-08-27，typed Native trap client）**：`runtime-native`新增唯一无权威trap
   client；CapInvoke/WaitControl/CurrentExecution只接受`shared::kernel_abi` typed request，并在形成
   `a0..a7`前重新经同一decoder回读。返回值区分canonical KernelStatus、未知status和“失败但a1..a3

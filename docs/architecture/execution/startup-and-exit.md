@@ -839,7 +839,9 @@ resource-service activation，不受这个限制。
 Device producer在source materialization期只允许向既有DeviceAuthority预留最终object slot/generation；
 该`BootReserved`状态保存authenticated intent/profile与driver draft identity，不含PhysicalDeviceId、lease
 或binding。它以最终Device ObjectRef和authority-minted revocation进入BootStaged table，随后绑定同一
-`InitialHandleTableSnapshot`；因此source closure receipt可以封存完整table，而不伪造物理设备权威。
+`InitialHandleTableSnapshot`；reservation同时绑定boot attempt、physical slot generation、trust-policy
+epoch、source lease epoch与Device interface id，因此source closure receipt可以封存完整table，而不伪造
+物理设备权威，也不把同digest的另一次启动误认为同一事务。
 
 唯一物理激活线性化点是source closure之后对应driver的BootServiceSet StartCommit composite：它从exact
 BootStaged object、其reservation、Frozen inventory、root StartFact和sealed table形成private activation
@@ -848,9 +850,11 @@ plan，先用read-only `ResolveResource`按digest取得唯一PhysicalDeviceId并
 `BootReserved -> Live`，并一起发布initial handle、D90 device obligation、root ledger fact和
 Process/Thread；table snapshot和ObjectRef均不改变。Process Ready
 必须最后发生。ambiguous gateway commit只能按同一operation读取或撤销，不得另租设备；任一本地
-preflight失败不得调用HiveBase。该联合owner尚未接线时，materializer在签发capacity receipt前以
-`BootDeviceAuthorityUnavailable`明确拒绝，
-不能给driver一个ambient HiveBaseGateway、固定MMIO映射或先启动后伪报Ready的兼容桥。
+preflight失败不得调用HiveBase。这个联合owner现在由typed materializer producer、
+`BootObjectRouter`、post-MM root start composite和既有DeviceAuthority共同组成：materializer不再用
+`BootDeviceAuthorityUnavailable`挡住整代，而是要求调用方显式交入唯一DeviceAuthority；缺少这份
+authority就没有可调用的producer/start路径。legacy runtime仍没有资格构造该owner，不能给driver一个
+ambient HiveBaseGateway、固定MMIO映射或先启动后伪报Ready的兼容桥。
 
 boot device operation由本代唯一、持久floor初始化的device-operation allocator铸造；它与普通
 post-boot activation使用同一单调命名空间。`ResolveResource`是无副作用查询；查询结果通过本地
@@ -865,6 +869,20 @@ rollback释放Device slot。其他operation在恢复完成前全部零副作用�
 operation；前者允许随后铸造新operation，后者按原启动错误处理。这个边界不增加新的长期BootGeneration
 phase：它是driver StartCommit内部可恢复子事务，但启动scheduler必须保存并重试该owner，不能把
 `ProviderDead`转换成普通StartFailed或继续启动依赖root。
+
+这里还存在一个很短但不能忽略的本地崩溃窗口：HS lease已经取得，Device slot已经原地变成Live，
+但是Process/Thread publication尚未完成。DeviceAuthority因此暂时保留原Boot reservation provenance，
+并拒绝retain、release和普通table teardown；exact retry会从同一个ObjectRef识别“lease已提交但
+StartCommit未发布”，跳过第二次租用，再进入同一个不可失败publication half。只有这半段把Device
+provenance清除、D90 `device_reclaim_required`置位并发布ledger/Process/Thread后，该Device才变成普通
+driver-local对象。`Close(StartPermit)`和PM child sweep都必须先检查这个pending publication标记；命中时
+只能报告reconciliation required，不能把外部live lease当成未发布reservation释放。不可失败半段内部也必须
+先固定内核Process Live fact和D90 obligation，随后才清除Device boot provenance，production Process/Thread
+publication仍然最后发生。
+同理，恢复重试时重新执行的lifecycle、Endpoint或machine-facet preflight如果发生漂移，也不能进入普通
+terminal cleanup；这时外部lease已经可能存在，只能保留同一个table/operation owner。后续恢复器可以修复
+本地authority后重放publication，或者在实现exact Device revoke事务后先关闭lease再terminalize，但不能
+直接假设“preflight失败”等于“设备没有租出去”。
 
 producer composite 的正式相位为
 `LaunchDraftsPrepared -> InitialHandleProducersPrepared -> InitialHandlesStaged`。第一步先创建

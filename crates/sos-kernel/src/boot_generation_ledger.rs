@@ -679,6 +679,10 @@ impl BootRootStartPlan {
         self.generation
     }
 
+    pub(crate) const fn root_index(self) -> u32 {
+        self.root_index
+    }
+
     pub(crate) const fn process(self) -> ObjectRef {
         self.expected_process
     }

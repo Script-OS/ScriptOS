@@ -951,6 +951,7 @@ pub(crate) struct BootObjectRouter<'a, O> {
     objects: &'a mut O,
     handoff: &'a mut BootMemoryHandoffAuthority,
     machine_facets: &'a mut BootMachineFacetAuthority,
+    devices: &'a mut dyn ObjectAccess,
     failed_handoff_release: Option<BootMemoryHandoffFailureReleaseReceipt>,
 }
 
@@ -959,11 +960,13 @@ impl<'a, O> BootObjectRouter<'a, O> {
         objects: &'a mut O,
         handoff: &'a mut BootMemoryHandoffAuthority,
         machine_facets: &'a mut BootMachineFacetAuthority,
+        devices: &'a mut dyn ObjectAccess,
     ) -> Self {
         Self {
             objects,
             handoff,
             machine_facets,
+            devices,
             failed_handoff_release: None,
         }
     }
@@ -982,24 +985,27 @@ impl<O: ObjectAccess> ObjectAccess for BootObjectRouter<'_, O> {
             HandleType::HiveBaseGateway | HandleType::Clock => {
                 self.machine_facets.current_revocation(object)
             }
+            HandleType::Device => self.devices.current_revocation(object),
             _ => self.objects.current_revocation(object),
         }
     }
 
     fn buffer_len(&self, object: ObjectRef) -> Result<usize, KernelStatus> {
         match object.kind {
-            HandleType::BootMemoryHandoff | HandleType::HiveBaseGateway | HandleType::Clock => {
-                Err(KernelStatus::WrongHandleType)
-            }
+            HandleType::BootMemoryHandoff
+            | HandleType::HiveBaseGateway
+            | HandleType::Clock
+            | HandleType::Device => Err(KernelStatus::WrongHandleType),
             _ => self.objects.buffer_len(object),
         }
     }
 
     fn read_buffer_exact(&self, object: ObjectRef, output: &mut [u8]) -> Result<(), KernelStatus> {
         match object.kind {
-            HandleType::BootMemoryHandoff | HandleType::HiveBaseGateway | HandleType::Clock => {
-                Err(KernelStatus::WrongHandleType)
-            }
+            HandleType::BootMemoryHandoff
+            | HandleType::HiveBaseGateway
+            | HandleType::Clock
+            | HandleType::Device => Err(KernelStatus::WrongHandleType),
             _ => self.objects.read_buffer_exact(object, output),
         }
     }
@@ -1008,6 +1014,7 @@ impl<O: ObjectAccess> ObjectAccess for BootObjectRouter<'_, O> {
         match object.kind {
             HandleType::BootMemoryHandoff => self.handoff.retain(object),
             HandleType::HiveBaseGateway | HandleType::Clock => self.machine_facets.retain(object),
+            HandleType::Device => self.devices.retain(object),
             _ => self.objects.retain(object),
         }
     }
@@ -1023,6 +1030,7 @@ impl<O: ObjectAccess> ObjectAccess for BootObjectRouter<'_, O> {
                 }
             }
             HandleType::HiveBaseGateway | HandleType::Clock => self.machine_facets.release(object),
+            HandleType::Device => self.devices.release(object),
             _ => self.objects.release(object),
         }
     }
@@ -1367,9 +1375,14 @@ mod tests {
             .unwrap();
         let buffer = ObjectRef::new(HandleType::Buffer, 1, 1).unwrap();
         let mut external = ExternalObjects { retain_calls: 0 };
+        let mut devices = crate::device::DeviceAuthority::<1, 1>::new();
         {
-            let mut router =
-                BootObjectRouter::new(&mut external, &mut handoff, &mut machine_facets);
+            let mut router = BootObjectRouter::new(
+                &mut external,
+                &mut handoff,
+                &mut machine_facets,
+                &mut devices,
+            );
             assert_eq!(router.retain(object), Err(KernelStatus::OperationDenied));
             assert_eq!(router.retain(buffer), Ok(()));
         }

@@ -20,14 +20,17 @@ use crate::{
         BootMemoryHandoffAuthority, BootObjectRouter, PreparedBootMemoryHandoffAbort,
     },
     capability::{ObjectAccess, ObjectRef},
+    device::{DeviceActivationPermitArena, DeviceAuthority},
+    device_gateway::{activate_boot_reserved_device, DeviceGatewayTransport, DeviceLeaseGateway},
     endpoint::{
         BootPublicationPermitRecord, EndpointAuthority, PreparedBootEndpointPublication,
         PublicationPermitArena,
     },
     lifecycle::{
-        ExitOperationId, PreparedBootRootHandleAbort, PreparedBootRootTerminalCleanup,
-        PreparedBootStartFailure, ProcessHandleTableAccess, ProcessPublicationAccess,
-        StartCommitAuthority, StartFact, TerminationActor, TerminationCause, TerminationFact,
+        BootStartPublicationEffects, ExitOperationId, PreparedBootRootHandleAbort,
+        PreparedBootRootTerminalCleanup, PreparedBootStartFailure, ProcessHandleTableAccess,
+        ProcessPublicationAccess, StartCommitAuthority, StartFact, TerminationActor,
+        TerminationCause, TerminationFact,
     },
     wait::{WaitCore, WakeBatch},
 };
@@ -36,6 +39,9 @@ use crate::{
 pub(crate) enum BootRootStartError {
     LedgerRejected(BootGenerationLedgerError),
     AuthorityRejected(KernelStatus),
+    /// The exact boot Device operation/resolution remains owned by reconciliation. This is not a
+    /// terminal root failure: the same StartPermit must be retried after HiveBase recovers.
+    DeviceReconciliationRequired,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,6 +64,23 @@ struct PreparedPmChildCleanup<const PUBLICATION_PERMITS: usize> {
     handoff_abort: Option<PreparedBootMemoryHandoffAbort>,
 }
 
+/// A boot-origin Device that is already live while its driver Process is not yet published owns
+/// an externally visible physical lease. Generic table teardown cannot distinguish that crash
+/// window from a completed StartCommit, so only exact activation reconciliation may advance it.
+fn reject_pending_boot_device_publication<const DEVICES: usize, const DEVICE_ATTACHMENTS: usize>(
+    initial_objects: &[Option<ObjectRef>],
+    devices: &DeviceAuthority<DEVICES, DEVICE_ATTACHMENTS>,
+) -> Result<(), KernelStatus> {
+    for object in initial_objects.iter().flatten().copied() {
+        if object.kind == shared::kernel_abi::HandleType::Device
+            && devices.boot_publication_pending(object)?
+        {
+            return Err(KernelStatus::ProviderDead);
+        }
+    }
+    Ok(())
+}
+
 /// Explicit PM abandonment of one still-unstarted post-MM root. This is the typed implementation
 /// behind BootServiceSet `Close(StartPermit)`: it never falls back to ordinary source-table
 /// staging and it does not accept caller-supplied generation, role, root index or producer list.
@@ -77,6 +100,8 @@ pub(crate) fn abandon_post_mm_root<
     const WAIT_SOURCES: usize,
     const WAIT_REGISTRATIONS: usize,
     const PUBLICATION_PERMITS: usize,
+    const DEVICES: usize,
+    const DEVICE_ATTACHMENTS: usize,
 >(
     ledger: &mut BootGenerationLedger,
     lifecycle: &mut StartCommitAuthority<
@@ -100,6 +125,7 @@ pub(crate) fn abandon_post_mm_root<
     publication_permits: &mut PublicationPermitArena<PUBLICATION_PERMITS>,
     handoff: &mut BootMemoryHandoffAuthority,
     machine_facets: &mut BootMachineFacetAuthority,
+    devices: &mut DeviceAuthority<DEVICES, DEVICE_ATTACHMENTS>,
     coordinator: ObjectRef,
     permit: ObjectRef,
 ) -> Result<BootGenerationWaitCommit<TerminationFact, WAIT_THREADS>, BootRootStartError> {
@@ -110,6 +136,8 @@ pub(crate) fn abandon_post_mm_root<
     let table_abort = lifecycle
         .prepare_boot_root_handle_abort_from_ledger(root)
         .map_err(BootRootStartError::AuthorityRejected)?;
+    reject_pending_boot_device_publication(table_abort.initial_objects(), devices)
+        .map_err(|_| BootRootStartError::DeviceReconciliationRequired)?;
     let start_failure = lifecycle
         .prepare_boot_start_failure_from_ledger(root, Some(coordinator))
         .map_err(BootRootStartError::AuthorityRejected)?;
@@ -121,6 +149,7 @@ pub(crate) fn abandon_post_mm_root<
     let mut table_provider_endpoint_count = 0usize;
     let mut table_machine_facets = [None; MAX_INITIAL_HANDLE_ENTRIES];
     let mut table_machine_facet_count = 0usize;
+    let mut boot_device = None;
     for object in table_abort.initial_objects().iter().flatten().copied() {
         match object.kind {
             shared::kernel_abi::HandleType::Endpoint => {
@@ -141,6 +170,13 @@ pub(crate) fn abandon_post_mm_root<
                 return Err(BootRootStartError::AuthorityRejected(
                     KernelStatus::OperationDenied,
                 ));
+            }
+            shared::kernel_abi::HandleType::Device => {
+                if boot_device.replace(object).is_some() {
+                    return Err(BootRootStartError::AuthorityRejected(
+                        KernelStatus::OperationDenied,
+                    ));
+                }
             }
             _ => {}
         }
@@ -182,6 +218,7 @@ pub(crate) fn abandon_post_mm_root<
         publication_permits,
         handoff,
         machine_facets,
+        devices,
         table_abort,
         start_failure,
         &publication_records[..publication_record_count],
@@ -208,6 +245,8 @@ pub(crate) fn terminate_boot_pm<
     const WAIT_SOURCES: usize,
     const WAIT_REGISTRATIONS: usize,
     const PUBLICATION_PERMITS: usize,
+    const DEVICES: usize,
+    const DEVICE_ATTACHMENTS: usize,
 >(
     ledger: &mut BootGenerationLedger,
     lifecycle: &mut StartCommitAuthority<
@@ -231,6 +270,7 @@ pub(crate) fn terminate_boot_pm<
     publication_permits: &mut PublicationPermitArena<PUBLICATION_PERMITS>,
     handoff: &mut BootMemoryHandoffAuthority,
     machine_facets: &mut BootMachineFacetAuthority,
+    devices: &mut DeviceAuthority<DEVICES, DEVICE_ATTACHMENTS>,
     pm_process: ObjectRef,
     exit: ExitOperationId,
     cause: TerminationCause,
@@ -244,6 +284,7 @@ pub(crate) fn terminate_boot_pm<
         publication_permits,
         handoff,
         machine_facets,
+        devices,
         pm_process,
         exit,
         cause,
@@ -271,6 +312,8 @@ pub(crate) fn terminate_boot_pm_ready_failed_from_materializer<
     const WAIT_SOURCES: usize,
     const WAIT_REGISTRATIONS: usize,
     const PUBLICATION_PERMITS: usize,
+    const DEVICES: usize,
+    const DEVICE_ATTACHMENTS: usize,
 >(
     ledger: &mut BootGenerationLedger,
     lifecycle: &mut StartCommitAuthority<
@@ -294,6 +337,7 @@ pub(crate) fn terminate_boot_pm_ready_failed_from_materializer<
     publication_permits: &mut PublicationPermitArena<PUBLICATION_PERMITS>,
     handoff: &mut BootMemoryHandoffAuthority,
     machine_facets: &mut BootMachineFacetAuthority,
+    devices: &mut DeviceAuthority<DEVICES, DEVICE_ATTACHMENTS>,
     pm_process: ObjectRef,
     exit: ExitOperationId,
     status: u32,
@@ -306,6 +350,7 @@ pub(crate) fn terminate_boot_pm_ready_failed_from_materializer<
         publication_permits,
         handoff,
         machine_facets,
+        devices,
         pm_process,
         exit,
         TerminationCause::InitializationFailed,
@@ -331,6 +376,8 @@ fn terminate_boot_pm_inner<
     const WAIT_SOURCES: usize,
     const WAIT_REGISTRATIONS: usize,
     const PUBLICATION_PERMITS: usize,
+    const DEVICES: usize,
+    const DEVICE_ATTACHMENTS: usize,
 >(
     ledger: &mut BootGenerationLedger,
     lifecycle: &mut StartCommitAuthority<
@@ -354,6 +401,7 @@ fn terminate_boot_pm_inner<
     publication_permits: &mut PublicationPermitArena<PUBLICATION_PERMITS>,
     handoff: &mut BootMemoryHandoffAuthority,
     machine_facets: &mut BootMachineFacetAuthority,
+    devices: &mut DeviceAuthority<DEVICES, DEVICE_ATTACHMENTS>,
     pm_process: ObjectRef,
     exit: ExitOperationId,
     cause: TerminationCause,
@@ -439,6 +487,8 @@ fn terminate_boot_pm_inner<
         else {
             continue;
         };
+        reject_pending_boot_device_publication(table_abort.initial_objects(), devices)
+            .map_err(BootPmTerminationError::AuthorityRejected)?;
         let (publication_records, publication_record_count) = publication_permits
             .prepared_boot_provider_records(root.process(), root.context())
             .map_err(BootPmTerminationError::AuthorityRejected)?;
@@ -549,7 +599,7 @@ fn terminate_boot_pm_inner<
             publication_permits.commit_abort_prepared(record.permit, record.generation);
         }
         {
-            let mut router = BootObjectRouter::new(endpoints, handoff, machine_facets);
+            let mut router = BootObjectRouter::new(endpoints, handoff, machine_facets, devices);
             lifecycle.commit_boot_root_handle_abort(cleanup.table_abort, &mut router);
         }
         if let Some(handoff_abort) = cleanup.handoff_abort {
@@ -784,6 +834,10 @@ pub(crate) fn start_post_mm_root<
     const WAIT_SOURCES: usize,
     const WAIT_REGISTRATIONS: usize,
     const PUBLICATION_PERMITS: usize,
+    const DEVICES: usize,
+    const DEVICE_ATTACHMENTS: usize,
+    const ACTIVATION_PERMITS: usize,
+    T: DeviceGatewayTransport,
 >(
     ledger: &mut BootGenerationLedger,
     lifecycle: &mut StartCommitAuthority<
@@ -807,6 +861,9 @@ pub(crate) fn start_post_mm_root<
     publication_permits: &mut PublicationPermitArena<PUBLICATION_PERMITS>,
     handoff: &mut BootMemoryHandoffAuthority,
     machine_facets: &mut BootMachineFacetAuthority,
+    devices: &mut DeviceAuthority<DEVICES, DEVICE_ATTACHMENTS>,
+    device_operations: &mut DeviceActivationPermitArena<ACTIVATION_PERMITS>,
+    device_gateway: &mut DeviceLeaseGateway<T>,
     coordinator: ObjectRef,
     permit: ObjectRef,
     now: Deadline,
@@ -829,7 +886,7 @@ pub(crate) fn start_post_mm_root<
         .map_err(|status| BootRootStartError::AuthorityRejected(status))?;
 
     let lifecycle_plan = {
-        let router = BootObjectRouter::new(endpoints, handoff, machine_facets);
+        let router = BootObjectRouter::new(endpoints, handoff, machine_facets, devices);
         match lifecycle.preflight_boot_start_commit_from_ledger(
             root,
             Some(coordinator),
@@ -847,6 +904,7 @@ pub(crate) fn start_post_mm_root<
                     publication_permits,
                     handoff,
                     machine_facets,
+                    devices,
                     table_abort,
                     start_failure,
                     &publication_records[..publication_record_count],
@@ -862,6 +920,7 @@ pub(crate) fn start_post_mm_root<
     let mut table_provider_endpoint_count = 0usize;
     let mut table_machine_facets = [None; MAX_INITIAL_HANDLE_ENTRIES];
     let mut table_machine_facet_count = 0usize;
+    let mut boot_device = None;
     for object in lifecycle_plan.initial_objects().iter().flatten().copied() {
         match object.kind {
             shared::kernel_abi::HandleType::Endpoint => {
@@ -876,6 +935,7 @@ pub(crate) fn start_post_mm_root<
                             publication_permits,
                             handoff,
                             machine_facets,
+                            devices,
                             table_abort,
                             start_failure,
                             &publication_records[..publication_record_count],
@@ -902,11 +962,30 @@ pub(crate) fn start_post_mm_root<
                     publication_permits,
                     handoff,
                     machine_facets,
+                    devices,
                     table_abort,
                     start_failure,
                     &publication_records[..publication_record_count],
                     BootRootStartError::AuthorityRejected(KernelStatus::OperationDenied),
                 ));
+            }
+            shared::kernel_abi::HandleType::Device => {
+                if boot_device.replace(object).is_some() {
+                    return Err(commit_terminal_failure(
+                        ledger,
+                        ledger_plan,
+                        lifecycle,
+                        endpoints,
+                        publication_permits,
+                        handoff,
+                        machine_facets,
+                        devices,
+                        table_abort,
+                        start_failure,
+                        &publication_records[..publication_record_count],
+                        BootRootStartError::AuthorityRejected(KernelStatus::OperationDenied),
+                    ));
+                }
             }
             _ => {}
         }
@@ -936,6 +1015,7 @@ pub(crate) fn start_post_mm_root<
                 publication_permits,
                 handoff,
                 machine_facets,
+                devices,
                 table_abort,
                 start_failure,
                 &publication_records[..publication_record_count],
@@ -959,11 +1039,41 @@ pub(crate) fn start_post_mm_root<
             publication_permits,
             handoff,
             machine_facets,
+            devices,
             table_abort,
             start_failure,
             &publication_records[..publication_record_count],
             BootRootStartError::AuthorityRejected(KernelStatus::OperationDenied),
         ));
+    }
+
+    if let Some(device) = boot_device {
+        if let Err(status) = devices.preflight_boot_process_publication(
+            device,
+            root.generation(),
+            root.root_index(),
+            root.role(),
+            provider,
+            lifecycle_plan.lifecycle_epoch(),
+            context.workspace,
+            root.address_space(),
+            lifecycle_plan.initial_handle_table(),
+        ) {
+            return Err(commit_terminal_failure(
+                ledger,
+                ledger_plan,
+                lifecycle,
+                endpoints,
+                publication_permits,
+                handoff,
+                machine_facets,
+                devices,
+                table_abort,
+                start_failure,
+                &publication_records[..publication_record_count],
+                BootRootStartError::AuthorityRejected(status),
+            ));
+        }
     }
 
     let mut endpoint_plans: [Option<PreparedBootEndpointPublication>; MAX_INITIAL_HANDLE_ENTRIES] =
@@ -991,6 +1101,7 @@ pub(crate) fn start_post_mm_root<
                     publication_permits,
                     handoff,
                     machine_facets,
+                    devices,
                     table_abort,
                     start_failure,
                     &publication_records[..publication_record_count],
@@ -1026,6 +1137,7 @@ pub(crate) fn start_post_mm_root<
                     publication_permits,
                     handoff,
                     machine_facets,
+                    devices,
                     table_abort,
                     start_failure,
                     &publication_records[..publication_record_count],
@@ -1035,9 +1147,44 @@ pub(crate) fn start_post_mm_root<
         };
     }
 
+    if let Some(device) = boot_device {
+        if let Err(status) =
+            activate_boot_reserved_device(device_gateway, device_operations, devices, device)
+        {
+            if status == KernelStatus::ProviderDead {
+                return Err(BootRootStartFailure::from(
+                    BootRootStartError::DeviceReconciliationRequired,
+                ));
+            }
+            return Err(commit_terminal_failure(
+                ledger,
+                ledger_plan,
+                lifecycle,
+                endpoints,
+                publication_permits,
+                handoff,
+                machine_facets,
+                devices,
+                table_abort,
+                start_failure,
+                &publication_records[..publication_record_count],
+                BootRootStartError::AuthorityRejected(status),
+            ));
+        }
+    }
+
     let mut committed_wakes = None;
-    let fact =
-        lifecycle.commit_boot_start_with(lifecycle_plan, publication_record_count != 0, |fact| {
+    let initial_handle_table = lifecycle_plan.initial_handle_table();
+    let fact = lifecycle.commit_boot_start_with(
+        lifecycle_plan,
+        BootStartPublicationEffects {
+            provides_ipc: publication_record_count != 0,
+            requires_device_reclaim: boot_device.is_some(),
+        },
+        |fact| {
+            if let Some(device) = boot_device {
+                devices.commit_boot_process_publication(device, fact, initial_handle_table);
+            }
             for plan in endpoint_plans[..publication_record_count]
                 .iter_mut()
                 .map(Option::take)
@@ -1057,7 +1204,8 @@ pub(crate) fn start_post_mm_root<
                 fact,
                 endpoints.wait_core_mut(),
             ));
-        });
+        },
+    );
     Ok(BootGenerationWaitCommit::new(
         fact,
         committed_wakes.expect("boot root ledger commit must run before Process publication"),
@@ -1080,6 +1228,8 @@ fn commit_abandonment<
     const WAIT_SOURCES: usize,
     const WAIT_REGISTRATIONS: usize,
     const PUBLICATION_PERMITS: usize,
+    const DEVICES: usize,
+    const DEVICE_ATTACHMENTS: usize,
 >(
     ledger: &mut BootGenerationLedger,
     ledger_plan: PreparedBootRootAbandon,
@@ -1104,6 +1254,7 @@ fn commit_abandonment<
     publication_permits: &mut PublicationPermitArena<PUBLICATION_PERMITS>,
     handoff: &mut BootMemoryHandoffAuthority,
     machine_facets: &mut BootMachineFacetAuthority,
+    devices: &mut DeviceAuthority<DEVICES, DEVICE_ATTACHMENTS>,
     table_abort: PreparedBootRootHandleAbort,
     start_failure: PreparedBootStartFailure,
     publication_records: &[Option<BootPublicationPermitRecord>],
@@ -1111,7 +1262,7 @@ fn commit_abandonment<
     for record in publication_records.iter().flatten().copied() {
         publication_permits.commit_abort_prepared(record.permit, record.generation);
     }
-    let mut router = BootObjectRouter::new(endpoints, handoff, machine_facets);
+    let mut router = BootObjectRouter::new(endpoints, handoff, machine_facets, devices);
     lifecycle.commit_boot_root_handle_abort(table_abort, &mut router);
     let termination =
         lifecycle.commit_boot_start_failure(start_failure, KernelStatus::OperationDenied as u64);
@@ -1137,6 +1288,8 @@ fn commit_terminal_failure<
     const WAIT_SOURCES: usize,
     const WAIT_REGISTRATIONS: usize,
     const PUBLICATION_PERMITS: usize,
+    const DEVICES: usize,
+    const DEVICE_ATTACHMENTS: usize,
 >(
     ledger: &mut BootGenerationLedger,
     ledger_plan: PreparedBootRootStart,
@@ -1161,19 +1314,26 @@ fn commit_terminal_failure<
     publication_permits: &mut PublicationPermitArena<PUBLICATION_PERMITS>,
     handoff: &mut BootMemoryHandoffAuthority,
     machine_facets: &mut BootMachineFacetAuthority,
+    devices: &mut DeviceAuthority<DEVICES, DEVICE_ATTACHMENTS>,
     table_abort: PreparedBootRootHandleAbort,
     start_failure: PreparedBootStartFailure,
     publication_records: &[Option<BootPublicationPermitRecord>],
     error: BootRootStartError,
 ) -> BootRootStartFailure<WAIT_THREADS> {
+    if reject_pending_boot_device_publication(table_abort.initial_objects(), devices).is_err() {
+        return BootRootStartFailure::from(BootRootStartError::DeviceReconciliationRequired);
+    }
     for record in publication_records.iter().flatten().copied() {
         publication_permits.commit_abort_prepared(record.permit, record.generation);
     }
-    let mut router = BootObjectRouter::new(endpoints, handoff, machine_facets);
+    let mut router = BootObjectRouter::new(endpoints, handoff, machine_facets, devices);
     lifecycle.commit_boot_root_handle_abort(table_abort, &mut router);
     let status = match error {
         BootRootStartError::LedgerRejected(_) => KernelStatus::OperationDenied as u64,
         BootRootStartError::AuthorityRejected(status) => status as u64,
+        BootRootStartError::DeviceReconciliationRequired => {
+            unreachable!("ambiguous Device activation cannot enter terminal table cleanup")
+        }
     };
     let termination = lifecycle.commit_boot_start_failure(start_failure, status);
     let (_, wakes) = ledger

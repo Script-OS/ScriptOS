@@ -1610,6 +1610,15 @@ pub(crate) struct PreparedBootRootHandleAbort {
     initial_objects: [Option<ObjectRef>; MAX_INITIAL_HANDLE_ENTRIES],
 }
 
+/// D90 obligations that must become part of the Process Live fact before the production
+/// publication and first Thread Ready. Keeping them typed avoids positional boolean call sites as
+/// new boot-owned providers are added.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct BootStartPublicationEffects {
+    pub(crate) provides_ipc: bool,
+    pub(crate) requires_device_reclaim: bool,
+}
+
 pub(crate) enum PreparedBootRootTerminalCleanup {
     Pending {
         table: PreparedBootRootHandleAbort,
@@ -6619,7 +6628,7 @@ impl<
     pub(crate) fn commit_boot_start_with(
         &mut self,
         plan: PreparedBootStartCommit,
-        provides_ipc: bool,
+        effects: BootStartPublicationEffects,
         commit_auxiliary: impl FnOnce(StartFact),
     ) -> StartFact {
         let PreparedBootStartCommit {
@@ -6769,8 +6778,6 @@ impl<
         };
         self.release_staged_budget(authority, staged_count as u32);
 
-        commit_auxiliary(fact);
-
         let thread_publication = InitialThreadPublication {
             process,
             thread,
@@ -6787,16 +6794,22 @@ impl<
             address_space_satp,
         };
         ProcessPublicationAccess::commit_process_live(self, process_publication);
-        if provides_ipc {
-            match &mut self.processes[process_slot] {
-                ProcessSlot::Live {
-                    generation,
-                    ipc_reclaim_required,
-                    ..
-                } if *generation == process.generation => *ipc_reclaim_required = true,
-                _ => unreachable!("boot StartCommit just published the exact Process"),
+        match &mut self.processes[process_slot] {
+            ProcessSlot::Live {
+                generation,
+                ipc_reclaim_required,
+                device_reclaim_required,
+                ..
+            } if *generation == process.generation => {
+                *ipc_reclaim_required = effects.provides_ipc;
+                *device_reclaim_required = effects.requires_device_reclaim;
             }
+            _ => unreachable!("boot StartCommit just published the exact Process"),
         }
+        // Auxiliary authorities observe a Process only after the internal lifecycle fact and all
+        // D90 obligations are fixed, but still before production Process/Thread publication. A
+        // boot Device may therefore clear recovery provenance only after reclaim is mandatory.
+        commit_auxiliary(fact);
         self.publication.commit_process_live(process_publication);
         ProcessPublicationAccess::commit_thread_ready(self, thread_publication);
         self.publication.commit_thread_ready(thread_publication);

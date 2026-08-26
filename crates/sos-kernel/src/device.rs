@@ -14,7 +14,7 @@ use crate::fault::{
 };
 use crate::lifecycle::{
     AddressSpaceId, BootGenerationId, ExitOperationId, LifecycleEpoch, MemoryObjectId, RootRoleId,
-    SealedCaller, SecurityScopeId, WorkspaceId,
+    SealedCaller, SecurityScopeId, StartFact, WorkspaceId,
 };
 use security::{GrantBounds, GrantCeiling, RevocationStamp, Rights};
 pub use shared::device_gateway::{
@@ -46,6 +46,9 @@ pub const DEVICE_CONTROL: Rights = Rights::from_bits(DEVICE_RIGHT_CONTROL);
 pub(crate) struct BootDeviceReservationSpec {
     pub(crate) boot_generation: BootGenerationId,
     pub(crate) bundle_digest: [u8; 32],
+    pub(crate) boot_attempt: u64,
+    pub(crate) physical_slot_generation: u64,
+    pub(crate) trust_policy_epoch: u64,
     pub(crate) source_lease_epoch: u64,
     pub(crate) root_index: u32,
     pub(crate) root_role: RootRoleId,
@@ -55,6 +58,7 @@ pub(crate) struct BootDeviceReservationSpec {
     pub(crate) platform_resource_digest: [u8; 32],
     pub(crate) device_class: DeviceClass,
     pub(crate) isolation: DmaIsolation,
+    pub(crate) interface_id: [u64; 2],
     pub(crate) interface_revision: u32,
     pub(crate) activation_policy_revision: u64,
     pub(crate) driver: ObjectRef,
@@ -68,11 +72,15 @@ impl BootDeviceReservationSpec {
     fn is_well_formed(self) -> bool {
         self.boot_generation.raw() != 0
             && self.bundle_digest != [0; 32]
+            && self.boot_attempt != 0
+            && self.physical_slot_generation != 0
+            && self.trust_policy_epoch != 0
             && self.source_lease_epoch != 0
             && self.root_role.raw() != 0
             && self.initial_handle_plan_digest != [0; 32]
             && self.symbolic_resource_key != 0
             && self.platform_resource_digest != [0; 32]
+            && self.interface_id == shared::device_gateway::DEVICE_INTERFACE_ID
             && self.interface_revision == shared::device_gateway::DEVICE_INTERFACE_REVISION
             && self.activation_policy_revision != 0
             && self.driver.kind == HandleType::Process
@@ -1678,6 +1686,9 @@ struct DeviceRecord {
     windows: [Option<DeviceWindowClaim>; MAX_DEVICE_WINDOWS],
     references: u32,
     revocation: RevocationStamp,
+    /// Retained only for a boot-reserved object so a crash after local Device publication but
+    /// before Process StartCommit can resume against the same sealed table and operation facts.
+    boot_reservation: Option<BootDeviceReservation>,
 }
 
 #[derive(Clone, Copy)]
@@ -1924,7 +1935,10 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
         let slot = self.locate(device)?;
         match self.devices[slot] {
             DeviceSlot::BootReserved { reservation, .. } => Ok(reservation.spec),
-            DeviceSlot::Live { .. } => Err(KernelStatus::AlreadyCompleted),
+            DeviceSlot::Live { record, .. } => record
+                .boot_reservation
+                .map(|reservation| reservation.spec)
+                .ok_or(KernelStatus::AlreadyCompleted),
             DeviceSlot::Revoking { .. } | DeviceSlot::Revoked { .. } => {
                 Err(KernelStatus::ProviderDead)
             }
@@ -2027,6 +2041,7 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
                 windows: receipt.windows,
                 references: 1,
                 revocation: prepared.reservation.revocation,
+                boot_reservation: Some(prepared.reservation),
             },
         };
         ObjectRef::new(
@@ -2035,6 +2050,91 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
             prepared.generation,
         )
         .expect("reserved Device generation remains representable")
+    }
+
+    /// Final local acknowledgement inside the same infallible BootServiceSet StartCommit that
+    /// publishes the driver Process. Before this point the live lease is recoverable but its table
+    /// reference cannot be released or retained; afterwards it is an ordinary driver-local Device
+    /// governed by D90 reclaim.
+    pub(crate) fn commit_boot_process_publication(
+        &mut self,
+        device: ObjectRef,
+        fact: StartFact,
+        initial_handle_table: HandleTableSnapshotId,
+    ) {
+        let slot = self
+            .locate(device)
+            .expect("boot Device StartCommit retains the exact object");
+        match &mut self.devices[slot] {
+            DeviceSlot::Live { record, .. } => {
+                let reservation = record
+                    .boot_reservation
+                    .expect("only a boot-origin Device can join boot Process publication");
+                assert_eq!(reservation.spec.driver, fact.process);
+                assert_eq!(
+                    reservation.spec.driver_lifecycle_epoch,
+                    fact.lifecycle_epoch
+                );
+                assert_eq!(reservation.spec.workspace, fact.context.workspace);
+                assert_eq!(reservation.spec.address_space, fact.address_space);
+                assert_eq!(reservation.initial_handle_table, Some(initial_handle_table));
+                record.boot_reservation = None;
+            }
+            _ => unreachable!("boot Device activation must be Live before Process publication"),
+        }
+    }
+
+    pub(crate) fn boot_publication_pending(&self, device: ObjectRef) -> Result<bool, KernelStatus> {
+        let slot = self.locate(device)?;
+        match self.devices[slot] {
+            DeviceSlot::BootReserved { .. } => Ok(false),
+            DeviceSlot::Live { record, .. } => Ok(record.boot_reservation.is_some()),
+            DeviceSlot::Revoking { .. } | DeviceSlot::Revoked { .. } => {
+                Err(KernelStatus::ProviderDead)
+            }
+            DeviceSlot::Vacant { .. } | DeviceSlot::Retired => unreachable!(),
+        }
+    }
+
+    /// Close every local identity assertion before the first physical lease mutation. This makes
+    /// the later publication acknowledgement infallible even if a corrupted table tried to pair
+    /// a valid reserved Device with a different BootRoot admission plan.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn preflight_boot_process_publication(
+        &self,
+        device: ObjectRef,
+        boot_generation: BootGenerationId,
+        root_index: u32,
+        root_role: RootRoleId,
+        driver: ObjectRef,
+        driver_lifecycle_epoch: LifecycleEpoch,
+        workspace: WorkspaceId,
+        address_space: AddressSpaceId,
+        initial_handle_table: HandleTableSnapshotId,
+    ) -> Result<(), KernelStatus> {
+        let slot = self.locate(device)?;
+        let reservation = match self.devices[slot] {
+            DeviceSlot::BootReserved { reservation, .. } => reservation,
+            DeviceSlot::Live { record, .. } => record
+                .boot_reservation
+                .ok_or(KernelStatus::AlreadyCompleted)?,
+            DeviceSlot::Revoking { .. } | DeviceSlot::Revoked { .. } => {
+                return Err(KernelStatus::ProviderDead)
+            }
+            DeviceSlot::Vacant { .. } | DeviceSlot::Retired => unreachable!(),
+        };
+        if reservation.spec.boot_generation != boot_generation
+            || reservation.spec.root_index != root_index
+            || reservation.spec.root_role != root_role
+            || reservation.spec.driver != driver
+            || reservation.spec.driver_lifecycle_epoch != driver_lifecycle_epoch
+            || reservation.spec.workspace != workspace
+            || reservation.spec.address_space != address_space
+            || reservation.initial_handle_table != Some(initial_handle_table)
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok(())
     }
 
     pub fn mint(&mut self, receipt: DeviceLeaseReceipt) -> Result<ObjectRef, KernelStatus> {
@@ -2112,6 +2212,7 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
                 windows: receipt.windows,
                 references: 1,
                 revocation: receipt.revocation,
+                boot_reservation: None,
             },
         };
         ObjectRef::new(HandleType::Device, plan.slot as u32, plan.generation)
@@ -2870,6 +2971,9 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
             DeviceSlot::Live {
                 generation, record, ..
             } => {
+                if record.boot_reservation.is_some() {
+                    return Err(KernelStatus::StalePermit);
+                }
                 assert!(record.references != 0);
                 record.references -= 1;
                 (*generation, record.references, false)
@@ -2947,6 +3051,9 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> ObjectAccess
         let slot = self.locate(object)?;
         match &mut self.devices[slot] {
             DeviceSlot::Live { record, .. } => {
+                if record.boot_reservation.is_some() {
+                    return Err(KernelStatus::OperationDenied);
+                }
                 record.references = record
                     .references
                     .checked_add(1)
@@ -3217,6 +3324,9 @@ mod tests {
         BootDeviceReservationSpec {
             boot_generation: BootGenerationId::new(7).unwrap(),
             bundle_digest: [0xB0; 32],
+            boot_attempt: 3,
+            physical_slot_generation: 4,
+            trust_policy_epoch: 5,
             source_lease_epoch: 9,
             root_index: 2,
             root_role: RootRoleId::new(3).unwrap(),
@@ -3226,6 +3336,7 @@ mod tests {
             platform_resource_digest: [0xD4; 32],
             device_class: DeviceClass::Block,
             isolation: DmaIsolation::NoIommuBounce,
+            interface_id: shared::device_gateway::DEVICE_INTERFACE_ID,
             interface_revision: shared::device_gateway::DEVICE_INTERFACE_REVISION,
             activation_policy_revision: 4,
             driver,

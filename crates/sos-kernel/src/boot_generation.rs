@@ -1649,6 +1649,10 @@ mod tests {
             terminate_boot_root_ready_failed,
         },
         capability::{HandleTable, ObjectAccess, ObjectRef, MAX_HANDLES_PER_PROCESS},
+        device::{DeviceActivationPermitArena, DeviceAuthority},
+        device_gateway::{
+            activate_boot_reserved_device, DeviceGatewayTransport, DeviceLeaseGateway,
+        },
         endpoint::{EndpointArena, EndpointAuthority, PublicationPermitArena},
         fault::{
             BootResidentBackingReceipt, BootResidentContentPolicy, ResidentCapabilityKey,
@@ -1696,7 +1700,10 @@ mod tests {
         ROOT_IMAGE_PLAN_VERSION, ROOT_LOADER_POLICY_REVISION, ROOT_PAGE_BYTES,
         ROOT_STARTUP_ABI_REVISION,
     };
-    use shared::device_gateway::WorkspaceResourceIdentity;
+    use shared::device_gateway::{
+        DeviceClass, DeviceGatewayFunction, DeviceGatewayStatus, DeviceLeaseId, DmaIsolation,
+        PhysicalDeviceId, WorkspaceResourceIdentity,
+    };
     use shared::kernel_abi::HandleType;
     use shared::kernel_abi::{
         ExecutionClass, KernelStatus, TrapAbiClass, BOOT_MONOTONIC_CLOCK_INTERFACE_ID,
@@ -2142,6 +2149,14 @@ mod tests {
     }
 
     fn semantic_three_root_bundle() -> Vec<u8> {
+        semantic_three_root_bundle_with_device(false)
+    }
+
+    fn semantic_three_root_device_bundle() -> Vec<u8> {
+        semantic_three_root_bundle_with_device(true)
+    }
+
+    fn semantic_three_root_bundle_with_device(include_device: bool) -> Vec<u8> {
         let package_digest = [0xA5; 32];
         let pm_intents = [
             TestIntent {
@@ -2210,7 +2225,7 @@ mod tests {
                 units: 0,
             },
         ];
-        let service_intents = [
+        let mut service_intents = vec![
             TestIntent {
                 slot: 0,
                 kind: BootHandleSourceKind::ProcessSelf,
@@ -2233,6 +2248,15 @@ mod tests {
                 units: 0,
             },
         ];
+        if include_device {
+            service_intents.push(TestIntent {
+                slot: 3,
+                kind: BootHandleSourceKind::Device,
+                key: 0xD3,
+                source_root: NO_ROOT_INDEX,
+                units: 0,
+            });
+        }
         let objects = [
             root_image_plan(3, package_digest),
             execution_context(0x10, package_digest),
@@ -2507,7 +2531,14 @@ mod tests {
             &self,
             request: BootInitialHandleGrantRequest,
         ) -> Option<BootDevicePolicyProfile> {
-            ALLOW_ROOTS.device_profile(request)
+            if request.root_index == 2
+                && request.root_role == RootRoleId::new(0x12).unwrap()
+                && request.intent.source_kind == BootHandleSourceKind::Device
+            {
+                Some(TEST_BOOT_DEVICE_PROFILE)
+            } else {
+                ALLOW_ROOTS.device_profile(request)
+            }
         }
 
         fn launch_timeout_ticks(&self, root_index: u32, root_role_id: u64) -> Option<u64> {
@@ -2533,6 +2564,14 @@ mod tests {
     const TEST_CLOCK_PROFILE: BootMachineFacetPolicyProfile = BootMachineFacetPolicyProfile {
         operation_set_id: BOOT_MONOTONIC_CLOCK_OPERATION_SET_ID,
         facet_policy_id: 12,
+    };
+    const TEST_BOOT_DEVICE_PROFILE: BootDevicePolicyProfile = BootDevicePolicyProfile {
+        platform_resource_digest: [0xD4; 32],
+        device_class: DeviceClass::Block,
+        isolation: DmaIsolation::NoIommuBounce,
+        grant_rights: shared::device_gateway::DEVICE_RIGHT_MAP_MMIO
+            | shared::device_gateway::DEVICE_RIGHT_BIND_DMA,
+        activation_policy_revision: 3,
     };
 
     const ALLOW_ROOTS: TestBootRootPolicy = TestBootRootPolicy {
@@ -2930,24 +2969,6 @@ mod tests {
             ManifestBootRootPolicy::new(7, BootServiceSetPolicyProfile::new(&wrong_roots).unwrap())
                 .unwrap();
         assert!(!wrong.allows_handle_plan(2, 3, plan));
-    }
-
-    #[test]
-    fn device_semantics_cannot_mint_a_capacity_receipt_before_boot_device_owner_exists() {
-        let bytes = semantic_three_root_bundle();
-        let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
-        let semantic = verify_boot_root_plans(authenticated, &ThreeRootPolicy).unwrap();
-        let source =
-            prepare_boot_generation_materialization(semantic, source_lease(&bytes)).unwrap();
-        let mut blueprint = source.blueprint();
-        blueprint.requirements.device_objects = 1;
-        assert_eq!(
-            crate::boot_materializer::validate_blueprint_capacity::<9, 21>(
-                BootGenerationId::new(1).unwrap(),
-                blueprint,
-            ),
-            Err(BootMaterializerError::BootDeviceAuthorityUnavailable)
-        );
     }
 
     fn source_lease(bytes: &[u8]) -> BootBundleSourceLeaseReceipt {
@@ -3376,6 +3397,84 @@ mod tests {
     struct FixtureBootMonotonic {
         calls: usize,
         result: Result<Deadline, BootMonotonicError>,
+    }
+
+    struct FixtureNoopDeviceGateway;
+
+    impl DeviceGatewayTransport for FixtureNoopDeviceGateway {
+        fn call(&mut self, _function: DeviceGatewayFunction, _args: [u64; 6]) -> [u64; 8] {
+            let mut words = [0; 8];
+            words[0] = DeviceGatewayStatus::WrongState as u64;
+            words
+        }
+    }
+
+    struct FixtureBootDeviceGateway {
+        calls: std::rc::Rc<std::cell::Cell<usize>>,
+        physical: PhysicalDeviceId,
+        lease: DeviceLeaseId,
+        workspace: WorkspaceResourceIdentity,
+    }
+
+    impl FixtureBootDeviceGateway {
+        fn new() -> (Self, std::rc::Rc<std::cell::Cell<usize>>) {
+            let calls = std::rc::Rc::new(std::cell::Cell::new(0));
+            (
+                Self {
+                    calls: calls.clone(),
+                    physical: PhysicalDeviceId::new(1, 2).unwrap(),
+                    lease: DeviceLeaseId::new(2, 3).unwrap(),
+                    workspace: WorkspaceResourceIdentity::new(4, 5).unwrap(),
+                },
+                calls,
+            )
+        }
+
+        fn header(&self) -> [u64; 8] {
+            [
+                DeviceGatewayStatus::Success as u64,
+                self.lease.packed(),
+                7,
+                11,
+                self.physical.packed(),
+                self.workspace.packed(),
+                DeviceClass::Block as u64 | ((DmaIsolation::NoIommuBounce as u64) << 16),
+                shared::device_gateway::DEVICE_INTERFACE_REVISION as u64,
+            ]
+        }
+    }
+
+    impl DeviceGatewayTransport for FixtureBootDeviceGateway {
+        fn call(&mut self, function: DeviceGatewayFunction, args: [u64; 6]) -> [u64; 8] {
+            self.calls.set(self.calls.get() + 1);
+            match function {
+                DeviceGatewayFunction::ResolveResource => {
+                    let mut words = [0; 8];
+                    words[1] = self.physical.packed();
+                    words[2] = 11;
+                    words[3] = DeviceClass::Block as u64
+                        | ((DmaIsolation::NoIommuBounce as u64) << 16)
+                        | ((shared::device_gateway::DEVICE_INTERFACE_REVISION as u64) << 32);
+                    words[4..8].copy_from_slice(&args[..4]);
+                    words
+                }
+                DeviceGatewayFunction::PrepareLease => {
+                    assert_eq!(args[0], self.physical.packed());
+                    let mut words = [0; 8];
+                    words[1] = self.lease.packed();
+                    words
+                }
+                DeviceGatewayFunction::CommitLease | DeviceGatewayFunction::ReadLiveGrant => {
+                    self.header()
+                }
+                DeviceGatewayFunction::ReadWindow => {
+                    let mut words = [0; 8];
+                    words[4] = 7;
+                    words
+                }
+                DeviceGatewayFunction::AbortLease | DeviceGatewayFunction::BeginRevoke => [0; 8],
+            }
+        }
     }
 
     impl BootMonotonicSource for FixtureBootMonotonic {
@@ -3864,6 +3963,7 @@ mod tests {
                 &mut publication_permits,
                 &mut handoff,
                 &mut machine_facets,
+                &mut DeviceAuthority::<0, 0>::new(),
             )
             .unwrap();
         let pm_process = materializer.initial_handle_object(0, 0).unwrap();
@@ -3879,6 +3979,7 @@ mod tests {
                 &mut publication_permits,
                 &mut handoff,
                 &mut machine_facets,
+                &mut DeviceAuthority::<0, 0>::new(),
             )
             .unwrap();
         let resident_receipt = materializer
@@ -3901,6 +4002,7 @@ mod tests {
                 &mut publication_permits,
                 &mut handoff,
                 &mut machine_facets,
+                &mut DeviceAuthority::<0, 0>::new(),
                 Deadline::new(1_001, 9),
             )
             .unwrap();
@@ -3964,6 +4066,7 @@ mod tests {
                 &mut publication_permits,
                 &mut handoff,
                 &mut machine_facets,
+                &mut DeviceAuthority::<0, 0>::new(),
             )
             .unwrap();
         let pm_process = materializer.initial_handle_object(0, 0).unwrap();
@@ -3978,6 +4081,7 @@ mod tests {
                 &mut publication_permits,
                 &mut handoff,
                 &mut machine_facets,
+                &mut DeviceAuthority::<0, 0>::new(),
             )
             .unwrap();
         materializer
@@ -3994,6 +4098,7 @@ mod tests {
                 &mut publication_permits,
                 &mut handoff,
                 &mut machine_facets,
+                &mut DeviceAuthority::<0, 0>::new(),
                 Deadline::new(1_001, 9),
             )
             .unwrap();
@@ -4007,6 +4112,7 @@ mod tests {
                     &mut publication_permits,
                     &mut handoff,
                     &mut machine_facets,
+                    &mut DeviceAuthority::<0, 0>::new(),
                     Deadline::new(1_001, 9),
                 )
                 .unwrap_err()
@@ -4079,6 +4185,7 @@ mod tests {
                 &mut publication_permits,
                 &mut handoff,
                 &mut machine_facets,
+                &mut DeviceAuthority::<0, 0>::new(),
                 Deadline::new(1_001, 9),
             )
             .unwrap();
@@ -4250,6 +4357,7 @@ mod tests {
                 &mut publication_permits,
                 &mut handoff,
                 &mut machine_facets,
+                &mut DeviceAuthority::<0, 0>::new(),
             )
             .unwrap();
         let pm_process = materializer.initial_handle_object(0, 0).unwrap();
@@ -4266,6 +4374,7 @@ mod tests {
                 &mut publication_permits,
                 &mut handoff,
                 &mut machine_facets,
+                &mut DeviceAuthority::<0, 0>::new(),
             )
             .unwrap();
         materializer
@@ -4282,6 +4391,7 @@ mod tests {
                 &mut publication_permits,
                 &mut handoff,
                 &mut machine_facets,
+                &mut DeviceAuthority::<0, 0>::new(),
                 Deadline::new(1_001, 9),
             )
             .unwrap();
@@ -4305,6 +4415,7 @@ mod tests {
                 &mut publication_permits,
                 &mut handoff,
                 &mut machine_facets,
+                &mut DeviceAuthority::<0, 0>::new(),
                 Deadline::new(1_001, 9),
             )
             .unwrap();
@@ -4506,6 +4617,9 @@ mod tests {
             &mut publication_permits,
             &mut handoff,
             &mut machine_facets,
+            &mut DeviceAuthority::<0, 0>::new(),
+            &mut DeviceActivationPermitArena::<0>::new(),
+            &mut DeviceLeaseGateway::new(FixtureNoopDeviceGateway),
             pm_process,
             service_permit,
             Deadline::new(1_003, 9),
@@ -4609,6 +4723,7 @@ mod tests {
             &mut publication_permits,
             &mut handoff,
             &mut machine_facets,
+            &mut DeviceAuthority::<0, 0>::new(),
             pm_process,
             ExitOperationId::new(0xB5).unwrap(),
             TerminationCause::ExitDeclared,
@@ -4758,6 +4873,7 @@ mod tests {
                 &mut ipc,
                 &mut handoff,
                 &mut machine_facets,
+                &mut DeviceAuthority::<0, 0>::new(),
                 &mut external_objects,
                 &mut resident,
             ),
@@ -4786,6 +4902,7 @@ mod tests {
                 &mut ipc,
                 &mut handoff,
                 &mut machine_facets,
+                &mut DeviceAuthority::<0, 0>::new(),
                 &mut external_objects,
                 &mut resident,
             )
@@ -4821,6 +4938,7 @@ mod tests {
                 &mut ipc,
                 &mut handoff,
                 &mut machine_facets,
+                &mut DeviceAuthority::<0, 0>::new(),
                 &mut external_objects,
                 &mut resident,
             )
@@ -4884,6 +5002,7 @@ mod tests {
                 &mut publication_permits,
                 &mut handoff,
                 &mut machine_facets,
+                &mut DeviceAuthority::<0, 0>::new(),
             )
             .unwrap();
         let pm_process = materializer.initial_handle_object(0, 0).unwrap();
@@ -4900,6 +5019,7 @@ mod tests {
                 &mut publication_permits,
                 &mut handoff,
                 &mut machine_facets,
+                &mut DeviceAuthority::<0, 0>::new(),
             )
             .unwrap();
         materializer
@@ -4916,6 +5036,7 @@ mod tests {
                 &mut publication_permits,
                 &mut handoff,
                 &mut machine_facets,
+                &mut DeviceAuthority::<0, 0>::new(),
                 Deadline::new(1_001, 9),
             )
             .unwrap();
@@ -4935,6 +5056,7 @@ mod tests {
                 &mut publication_permits,
                 &mut handoff,
                 &mut machine_facets,
+                &mut DeviceAuthority::<0, 0>::new(),
                 Deadline::new(1_001, 9),
             )
             .unwrap();
@@ -4963,6 +5085,9 @@ mod tests {
             &mut publication_permits,
             &mut handoff,
             &mut machine_facets,
+            &mut DeviceAuthority::<0, 0>::new(),
+            &mut DeviceActivationPermitArena::<0>::new(),
+            &mut DeviceLeaseGateway::new(FixtureNoopDeviceGateway),
             pm_process,
             service_permit,
             Deadline::new(1_001, 9),
@@ -4985,6 +5110,9 @@ mod tests {
             &mut publication_permits,
             &mut handoff,
             &mut machine_facets,
+            &mut DeviceAuthority::<0, 0>::new(),
+            &mut DeviceActivationPermitArena::<0>::new(),
+            &mut DeviceLeaseGateway::new(FixtureNoopDeviceGateway),
             pm_process,
             service_permit,
             Deadline::new(1_001, 9),
@@ -5187,6 +5315,275 @@ mod tests {
     }
 
     #[test]
+    fn boot_device_survives_prepublication_crash_and_exact_start_retry() {
+        let bytes = semantic_three_root_device_bundle();
+        let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
+        let semantic = verify_boot_root_plans(authenticated, &ThreeRootPolicy).unwrap();
+        let source =
+            prepare_boot_generation_materialization(semantic, source_lease(&bytes)).unwrap();
+        assert_eq!(source.blueprint().requirements.device_objects, 1);
+
+        let mut ledger = BootGenerationLedger::new();
+        let mut transaction = ledger.begin(source).unwrap();
+        bind_test_inventory(&mut transaction);
+        let mut materializer = materializer::<9, 21>(&transaction).unwrap();
+        let mut lifecycle = ThreeRootMaterializerAuth::new(NoopPublication::<3, 8>::new());
+        let mut resident = ThreeRootMaterializerPages::new(ResidentCapabilityKey::for_test());
+        let mut resident_gateway = FixtureBootResidentGateway::new();
+        advance_three_root_fixture_to_launch_drafts(
+            &mut materializer,
+            &transaction,
+            &mut lifecycle,
+            &mut resident,
+            &mut resident_gateway,
+        );
+
+        let mut endpoint_arena = EndpointArena::<2, 4>::new();
+        let mut endpoint_waits = WaitCore::<3, 6, 2>::new();
+        let mut publication_permits = PublicationPermitArena::<2>::new();
+        let mut handoff = BootMemoryHandoffAuthority::new();
+        let mut machine_facets = BootMachineFacetAuthority::new();
+        let mut devices = DeviceAuthority::<1, 0>::new();
+        let mut endpoint_authority =
+            EndpointAuthority::new(&mut endpoint_arena, &mut endpoint_waits);
+        materializer
+            .prepare_initial_handle_producers(
+                &transaction,
+                &mut lifecycle,
+                &mut endpoint_authority,
+                &mut publication_permits,
+                &mut handoff,
+                &mut machine_facets,
+                &mut devices,
+            )
+            .unwrap();
+        let pm_process = materializer.initial_handle_object(0, 0).unwrap();
+        let service_permit = materializer.initial_handle_object(0, 2).unwrap();
+        let mm_process = materializer.initial_handle_object(1, 0).unwrap();
+        let handoff_object = materializer.initial_handle_object(1, 2).unwrap();
+        let service_process = materializer.initial_handle_object(2, 0).unwrap();
+        let service_endpoint = materializer.initial_handle_object(2, 1).unwrap();
+        let service_device = materializer.initial_handle_object(2, 3).unwrap();
+        assert_eq!(service_device.kind, HandleType::Device);
+        assert_eq!(
+            devices.binding(service_device),
+            Err(KernelStatus::StalePermit)
+        );
+
+        materializer
+            .stage_prepared_initial_handles(
+                &mut lifecycle,
+                &mut endpoint_authority,
+                &mut publication_permits,
+                &mut handoff,
+                &mut machine_facets,
+                &mut devices,
+            )
+            .unwrap();
+        let service_table = materializer.initial_handle_snapshot(2).unwrap();
+        assert_ne!(service_table.bytes(), [0; 32]);
+        materializer
+            .commit_resident_receipts(&mut transaction)
+            .unwrap();
+        drop(transaction);
+        acknowledge_exact_source(&mut ledger).unwrap();
+
+        materializer
+            .start_pm(
+                &mut ledger,
+                &mut lifecycle,
+                &mut endpoint_authority,
+                &mut publication_permits,
+                &mut handoff,
+                &mut machine_facets,
+                &mut devices,
+                Deadline::new(1_001, 9),
+            )
+            .unwrap();
+        let pm_ready = ledger
+            .record_root_ready_from_lifecycle_with_wait(
+                lifecycle.preflight_boot_root_ready(pm_process).unwrap(),
+                [0x72; 32],
+                endpoint_authority.wait_core_mut(),
+            )
+            .unwrap();
+        assert!(pm_ready.wakes().as_slice().is_empty());
+        let mm_started = materializer
+            .start_mm(
+                &mut ledger,
+                &mut lifecycle,
+                &mut endpoint_authority,
+                &mut publication_permits,
+                &mut handoff,
+                &mut machine_facets,
+                &mut devices,
+                Deadline::new(1_001, 9),
+            )
+            .unwrap();
+        assert!(mm_started.wakes().as_slice().is_empty());
+        let mm_ready = materializer
+            .commit_boot_memory_handoff_and_mm_ready(
+                &mut ledger,
+                &mut handoff,
+                &mut FixtureBootMemoryImportGateway::new(),
+                endpoint_authority.wait_core_mut(),
+                lifecycle.preflight_boot_root_ready(mm_process).unwrap(),
+                handoff_object,
+                [0x73; 32],
+            )
+            .unwrap();
+        assert!(mm_ready.wakes().as_slice().is_empty());
+
+        let (transport, calls) = FixtureBootDeviceGateway::new();
+        let mut device_gateway = DeviceLeaseGateway::new(transport);
+        let mut device_operations = DeviceActivationPermitArena::<1>::new();
+        assert_eq!(
+            activate_boot_reserved_device(
+                &mut device_gateway,
+                &mut device_operations,
+                &mut devices,
+                service_device,
+            ),
+            Ok(service_device)
+        );
+        assert!(devices.boot_publication_pending(service_device).unwrap());
+        let activation_calls = calls.get();
+        assert_ne!(activation_calls, 0);
+
+        assert_eq!(
+            abandon_post_mm_root(
+                &mut ledger,
+                &mut lifecycle,
+                &mut endpoint_authority,
+                &mut publication_permits,
+                &mut handoff,
+                &mut machine_facets,
+                &mut devices,
+                pm_process,
+                service_permit,
+            ),
+            Err(crate::boot_start::BootRootStartError::DeviceReconciliationRequired)
+        );
+
+        let blocked_retry = start_post_mm_root(
+            &mut ledger,
+            &mut lifecycle,
+            &mut endpoint_authority,
+            &mut publication_permits,
+            &mut handoff,
+            &mut machine_facets,
+            &mut devices,
+            &mut device_operations,
+            &mut device_gateway,
+            pm_process,
+            service_permit,
+            Deadline::new(u64::MAX, 9),
+        )
+        .unwrap_err();
+        assert_eq!(
+            blocked_retry.error(),
+            crate::boot_start::BootRootStartError::DeviceReconciliationRequired
+        );
+        assert_eq!(calls.get(), activation_calls);
+        assert!(devices.boot_publication_pending(service_device).unwrap());
+
+        let started = start_post_mm_root(
+            &mut ledger,
+            &mut lifecycle,
+            &mut endpoint_authority,
+            &mut publication_permits,
+            &mut handoff,
+            &mut machine_facets,
+            &mut devices,
+            &mut device_operations,
+            &mut device_gateway,
+            pm_process,
+            service_permit,
+            Deadline::new(1_001, 9),
+        )
+        .unwrap();
+        assert_eq!(calls.get(), activation_calls);
+        assert_eq!(started.value().process, service_process);
+        assert_eq!(ledger.health().unwrap().started_mask, 0b111);
+        assert!(endpoint_authority.publication(service_endpoint).is_ok());
+        assert_eq!(devices.boot_publication_pending(service_device), Ok(false));
+        assert!(devices.binding(service_device).is_ok());
+        assert_eq!(devices.reference_count(service_device), Ok(1));
+        assert_eq!(lifecycle.start_fact(service_process), Ok(*started.value()));
+    }
+
+    #[test]
+    fn staged_boot_device_rollback_uses_typed_router_and_advances_generation() {
+        let bytes = semantic_three_root_device_bundle();
+        let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
+        let semantic = verify_boot_root_plans(authenticated, &ThreeRootPolicy).unwrap();
+        let source =
+            prepare_boot_generation_materialization(semantic, source_lease(&bytes)).unwrap();
+        let mut ledger = BootGenerationLedger::new();
+        let mut transaction = ledger.begin(source).unwrap();
+        bind_test_inventory(&mut transaction);
+        let mut materializer = ManuallyDrop::new(materializer::<9, 21>(&transaction).unwrap());
+        let mut lifecycle = ThreeRootMaterializerAuth::new(NoopPublication::<3, 8>::new());
+        let mut resident = ThreeRootMaterializerPages::new(ResidentCapabilityKey::for_test());
+        let mut resident_gateway = FixtureBootResidentGateway::new();
+        advance_three_root_fixture_to_launch_drafts(
+            &mut materializer,
+            &transaction,
+            &mut lifecycle,
+            &mut resident,
+            &mut resident_gateway,
+        );
+
+        let mut endpoint_arena = EndpointArena::<2, 4>::new();
+        let mut endpoint_waits = WaitCore::<3, 6, 2>::new();
+        let mut publication_permits = PublicationPermitArena::<2>::new();
+        let mut handoff = BootMemoryHandoffAuthority::new();
+        let mut machine_facets = BootMachineFacetAuthority::new();
+        let mut devices = DeviceAuthority::<1, 0>::new();
+        let mut endpoint_authority =
+            EndpointAuthority::new(&mut endpoint_arena, &mut endpoint_waits);
+        materializer
+            .prepare_initial_handle_producers(
+                &transaction,
+                &mut lifecycle,
+                &mut endpoint_authority,
+                &mut publication_permits,
+                &mut handoff,
+                &mut machine_facets,
+                &mut devices,
+            )
+            .unwrap();
+        let device = materializer.initial_handle_object(2, 3).unwrap();
+        materializer
+            .stage_prepared_initial_handles(
+                &mut lifecycle,
+                &mut endpoint_authority,
+                &mut publication_permits,
+                &mut handoff,
+                &mut machine_facets,
+                &mut devices,
+            )
+            .unwrap();
+        assert!(devices.current_revocation(device).is_ok());
+
+        materializer
+            .abort_initial_handle_staging(
+                &mut lifecycle,
+                &mut endpoint_authority,
+                &mut publication_permits,
+                &mut handoff,
+                &mut machine_facets,
+                &mut devices,
+            )
+            .unwrap();
+        assert_eq!(
+            devices.current_revocation(device),
+            Err(KernelStatus::StaleHandle)
+        );
+        assert_eq!(materializer.initial_handle_object(2, 3), None);
+    }
+
+    #[test]
     fn post_mm_root_close_aborts_boot_staged_producers_and_poisons_generation() {
         let bytes = semantic_three_root_bundle();
         let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
@@ -5223,6 +5620,7 @@ mod tests {
                 &mut publication_permits,
                 &mut handoff,
                 &mut machine_facets,
+                &mut DeviceAuthority::<0, 0>::new(),
             )
             .unwrap();
         let pm_process = materializer.initial_handle_object(0, 0).unwrap();
@@ -5239,6 +5637,7 @@ mod tests {
                 &mut publication_permits,
                 &mut handoff,
                 &mut machine_facets,
+                &mut DeviceAuthority::<0, 0>::new(),
             )
             .unwrap();
         materializer
@@ -5255,6 +5654,7 @@ mod tests {
                 &mut publication_permits,
                 &mut handoff,
                 &mut machine_facets,
+                &mut DeviceAuthority::<0, 0>::new(),
                 Deadline::new(1_001, 9),
             )
             .unwrap();
@@ -5274,6 +5674,7 @@ mod tests {
                 &mut publication_permits,
                 &mut handoff,
                 &mut machine_facets,
+                &mut DeviceAuthority::<0, 0>::new(),
                 Deadline::new(1_001, 9),
             )
             .unwrap();
@@ -5319,6 +5720,7 @@ mod tests {
             &mut publication_permits,
             &mut handoff,
             &mut machine_facets,
+            &mut DeviceAuthority::<0, 0>::new(),
             pm_process,
             service_permit,
         )
@@ -5390,6 +5792,7 @@ mod tests {
             &mut publication_permits,
             &mut handoff,
             &mut machine_facets,
+            &mut DeviceAuthority::<0, 0>::new(),
             pm_process,
             ExitOperationId::new(0x92).unwrap(),
             TerminationCause::ExitDeclared,
@@ -5414,6 +5817,7 @@ mod tests {
             &mut publication_permits,
             &mut handoff,
             &mut machine_facets,
+            &mut DeviceAuthority::<0, 0>::new(),
             pm_process,
             ExitOperationId::new(0x92).unwrap(),
             TerminationCause::ExitDeclared,
@@ -5462,6 +5866,7 @@ mod tests {
                 &mut publication_permits,
                 &mut handoff,
                 &mut machine_facets,
+                &mut DeviceAuthority::<0, 0>::new(),
             )
             .unwrap();
         let pm_process = materializer.initial_handle_object(0, 0).unwrap();
@@ -5478,6 +5883,7 @@ mod tests {
                 &mut publication_permits,
                 &mut handoff,
                 &mut machine_facets,
+                &mut DeviceAuthority::<0, 0>::new(),
             )
             .unwrap();
         materializer
@@ -5494,6 +5900,7 @@ mod tests {
                 &mut publication_permits,
                 &mut handoff,
                 &mut machine_facets,
+                &mut DeviceAuthority::<0, 0>::new(),
                 Deadline::new(1_001, 9),
             )
             .unwrap();
@@ -5513,6 +5920,7 @@ mod tests {
                 &mut publication_permits,
                 &mut handoff,
                 &mut machine_facets,
+                &mut DeviceAuthority::<0, 0>::new(),
                 Deadline::new(1_001, 9),
             )
             .unwrap()
@@ -5610,6 +6018,7 @@ mod tests {
             &mut publication_permits,
             &mut handoff,
             &mut machine_facets,
+            &mut DeviceAuthority::<0, 0>::new(),
             pm_process,
             ExitOperationId::new(0x94).unwrap(),
             TerminationCause::ExitDeclared,
@@ -5691,6 +6100,7 @@ mod tests {
                 &mut publication_permits,
                 &mut handoff,
                 &mut machine_facets,
+                &mut DeviceAuthority::<0, 0>::new(),
             )
             .unwrap();
         let pm_process = materializer.initial_handle_object(0, 0).unwrap();
@@ -5708,6 +6118,7 @@ mod tests {
                 &mut publication_permits,
                 &mut handoff,
                 &mut machine_facets,
+                &mut DeviceAuthority::<0, 0>::new(),
             )
             .unwrap();
         materializer
@@ -5724,6 +6135,7 @@ mod tests {
                 &mut publication_permits,
                 &mut handoff,
                 &mut machine_facets,
+                &mut DeviceAuthority::<0, 0>::new(),
                 Deadline::new(1_001, 9),
             )
             .unwrap();
@@ -5745,6 +6157,7 @@ mod tests {
                 &mut publication_permits,
                 &mut handoff,
                 &mut machine_facets,
+                &mut DeviceAuthority::<0, 0>::new(),
                 pm_process,
                 ExitOperationId::new(0xA5).unwrap(),
                 TerminationCause::InitializationFailed,
@@ -5768,6 +6181,7 @@ mod tests {
                 &mut publication_permits,
                 &mut handoff,
                 &mut machine_facets,
+                &mut DeviceAuthority::<0, 0>::new(),
                 pm_process,
                 ExitOperationId::new(0xA6).unwrap(),
                 7,
@@ -5861,6 +6275,7 @@ mod tests {
                 &mut publication_permits,
                 &mut handoff,
                 &mut machine_facets,
+                &mut DeviceAuthority::<0, 0>::new(),
                 pm_process,
                 ExitOperationId::new(0xA6).unwrap(),
                 7,
@@ -5878,6 +6293,7 @@ mod tests {
                     &mut publication_permits,
                     &mut handoff,
                     &mut machine_facets,
+                    &mut DeviceAuthority::<0, 0>::new(),
                     pm_process,
                     ExitOperationId::new(0xA6).unwrap(),
                     7,
@@ -5895,6 +6311,7 @@ mod tests {
                     &mut publication_permits,
                     &mut handoff,
                     &mut machine_facets,
+                    &mut DeviceAuthority::<0, 0>::new(),
                     pm_process,
                     ExitOperationId::new(0xA6).unwrap(),
                     8,
@@ -5942,6 +6359,7 @@ mod tests {
                 &mut publication_permits,
                 &mut handoff,
                 &mut machine_facets,
+                &mut DeviceAuthority::<0, 0>::new(),
             )
             .unwrap();
         let pm_process = materializer.initial_handle_object(0, 0).unwrap();
@@ -5955,6 +6373,7 @@ mod tests {
                 &mut publication_permits,
                 &mut handoff,
                 &mut machine_facets,
+                &mut DeviceAuthority::<0, 0>::new(),
             )
             .unwrap();
         materializer
@@ -5970,6 +6389,7 @@ mod tests {
                 &mut publication_permits,
                 &mut handoff,
                 &mut machine_facets,
+                &mut DeviceAuthority::<0, 0>::new(),
                 Deadline::new(1_001, 9),
             )
             .unwrap();
@@ -6024,6 +6444,7 @@ mod tests {
                 &mut publication_permits,
                 &mut handoff,
                 &mut machine_facets,
+                &mut DeviceAuthority::<0, 0>::new(),
                 Deadline::new(u64::MAX, 9),
             )
             .unwrap_err();
@@ -6091,6 +6512,7 @@ mod tests {
                 &mut publication_permits,
                 &mut handoff,
                 &mut machine_facets,
+                &mut DeviceAuthority::<0, 0>::new(),
             )
             .unwrap();
         let pm_process = materializer.initial_handle_object(0, 0).unwrap();
@@ -6104,6 +6526,7 @@ mod tests {
                 &mut publication_permits,
                 &mut handoff,
                 &mut machine_facets,
+                &mut DeviceAuthority::<0, 0>::new(),
             )
             .unwrap();
         materializer
@@ -6120,6 +6543,7 @@ mod tests {
                 &mut publication_permits,
                 &mut handoff,
                 &mut machine_facets,
+                &mut DeviceAuthority::<0, 0>::new(),
                 Deadline::new(u64::MAX, 9),
             ),
             Err(BootMaterializerError::AuthorityRejected(
@@ -6190,6 +6614,7 @@ mod tests {
                     &mut no_publication_capacity,
                     &mut handoff,
                     &mut machine_facets,
+                    &mut DeviceAuthority::<0, 0>::new(),
                 ),
                 Err(BootMaterializerError::AuthorityRejected(
                     KernelStatus::ResourceExhausted
@@ -6867,6 +7292,7 @@ mod tests {
                     &mut publication_permits,
                     &mut handoff,
                     &mut machine_facets,
+                    &mut DeviceAuthority::<0, 0>::new(),
                 )
                 .unwrap();
             endpoint = materializer.initial_handle_object(0, 2).unwrap();
@@ -6907,6 +7333,7 @@ mod tests {
                     &mut publication_permits,
                     &mut handoff,
                     &mut machine_facets,
+                    &mut DeviceAuthority::<0, 0>::new(),
                 )
                 .unwrap();
             assert_ne!(
@@ -6947,6 +7374,7 @@ mod tests {
                     &mut publication_permits,
                     &mut handoff,
                     &mut machine_facets,
+                    &mut DeviceAuthority::<0, 0>::new(),
                 )
                 .unwrap();
             assert_eq!(

@@ -578,7 +578,12 @@ pub(crate) fn activate_boot_reserved_device<
     device: ObjectRef,
 ) -> Result<ObjectRef, KernelStatus> {
     let spec = devices.boot_reservation_spec(device)?;
-    let (operation, resolution, fresh_attempt) = match devices.boot_activation_attempt(device)? {
+    let attempt = match devices.boot_activation_attempt(device) {
+        Err(KernelStatus::AlreadyCompleted) => return Ok(device),
+        Err(error) => return Err(error),
+        Ok(attempt) => attempt,
+    };
+    let (operation, resolution, fresh_attempt) = match attempt {
         Some((operation, resolution)) => (operation, resolution, false),
         None => {
             let resolution = gateway.resolve_resource(spec.platform_resource_digest)?;
@@ -1201,6 +1206,9 @@ mod tests {
             .reserve_boot_device(BootDeviceReservationSpec {
                 boot_generation: BootGenerationId::new(7).unwrap(),
                 bundle_digest: [0xB0; 32],
+                boot_attempt: 3,
+                physical_slot_generation: 4,
+                trust_policy_epoch: 5,
                 source_lease_epoch: 9,
                 root_index: 2,
                 root_role: RootRoleId::new(3).unwrap(),
@@ -1210,6 +1218,7 @@ mod tests {
                 platform_resource_digest: [0xD3; 32],
                 device_class: DeviceClass::Block,
                 isolation: DmaIsolation::NoIommuBounce,
+                interface_id: shared::device_gateway::DEVICE_INTERFACE_ID,
                 interface_revision: 1,
                 activation_policy_revision: 4,
                 driver,

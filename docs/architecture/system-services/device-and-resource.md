@@ -189,6 +189,25 @@ boot-critical physical device时必须拆成多个driver root，避免一个root
 未发布reservation回滚时由typed producer release推进Device object generation；已经取得HS lease但尚未
 完成本地原地激活的模糊结果必须保留operation/reservation进入reconciliation，不能把slot恢复成Vacant。
 
+Boot producer不能通过generic object arena处理Device。materializer从authenticated intent和D125 profile
+构造`BootDeviceReservationSpec`，DeviceAuthority铸造exact ObjectRef/revocation；table staging后再把
+actual `HandleTableSnapshotId`反向绑定到reservation。此后所有Boot table rollback和PM child sweep都经
+显式持有DeviceAuthority的`BootObjectRouter`路由，避免同一个type tag在不同authority中被误解析。resident
+receipt中的device count来自实际producer object集合，必须与blueprint requirement全等，不能直接相信声明值。
+reservation的source身份不是只有bundle digest/source epoch，还包括boot attempt、physical slot generation、
+trust-policy epoch和Device interface id；这些字段在任何lease mutation前与ledger root plan的generation、
+root index/role、driver/lifecycle、workspace、AddressSpace和table snapshot一起重查。
+
+HS grant成功到Process publication之间允许存在一个可恢复的短窗口，但不允许把它解释成普通Live对象。
+DeviceAuthority在Live record中暂存boot provenance：这一状态拒绝retain/release，generic table cleanup也必须
+先发现它并停止。exact StartCommit retry读取相同reservation，确认Device已经原地Live后不再申请lease；随后
+在不可失败本地半段先固定内核Process Live fact并置D90 device reclaim obligation，才清除boot provenance，
+再提交Endpoint/machine facet/root ledger，production Process与Thread publication仍是最后可见点。也就是说，外部lease一旦可能存在，终止路径不能
+抢先回收table；先完成同一operation的reconciliation和publication，之后才走普通D90 revoke/reclaim。
+如果恢复时其他本地preflight已经失败，也保持同样的安全侧结果：保留owner并返回reconciliation required，
+不能调用generic StartFailed cleanup。要把这种root真正终止，必须先增加并完成exact Device revoke闭包；
+当前阶段选择保留资源而不是错误释放。
+
 boot与post-boot activation必须共享同一个由本代持久resource-operation floor初始化的单调operation
 命名空间，不能各自从1开始，也不能让root、driver或resource service提供operation id。boot composite
 在第一次会改变HiveBase lease状态的调用之前，先把新铸造的operation与本次exact
