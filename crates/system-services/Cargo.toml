@@ -8,6 +8,7 @@ description = "ScriptOS Native SYSTEM service artifacts for the closed-world Boo
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("scriptos"))'] }
 
 [dependencies]
+layout-core = { path = "../layout-core" }
 runtime-native = { path = "../runtime-native" }
 shared = { path = "../shared", features = ["boot-handoff"] }
 

@@ -881,7 +881,8 @@ C1/C2 mechanism，也不要求把整个 C7 cutover 拆成兼容双轨。
   不包含 AddressSpace、MappingRecord、MemoryObject、entropy approval、charge、PTE、seal
   或服务策略，`sos-services::mm_core` 不保留兼容重导出；production kernel 仅由私有
   BootGeneration genesis sealer 消费该机制，不向普通 trap/launch 暴露。placement API
-  已补齐真实 power-of-two alignment，不再把 ELF 大对齐静默缩成 4KiB。host tests 与
+  已补齐真实 power-of-two alignment，不再把 ELF 大对齐静默缩成 4KiB；exact import/remove与
+  hole slot复用仍然只提供无权威机制，terminal closure必须由SYSTEM MM证明。host tests 与
   正式 RV64 target build 已进入验证门。SYSTEM MM 仍独占普通进程 registry 和 layout
   authority；BootGeneration sealer 只是 MM 未 Ready 时对 exact BootServiceSet roots 的
   有界一次性调用方。
@@ -2442,8 +2443,15 @@ C1/C2 mechanism，也不要求把整个 C7 cutover 拆成兼容双轨。
   再做同一机械边界检查。它不是mapping、capability或独立device aperture；MM仍在同一
   `VirtualLayoutRegistry`中管理所有空洞。SYSTEM MM import storage直接推进`SOSMMI3`/revision 3，root record
   增加layout generation与窗口并与每条object mapping交叉验证，不保留v2 decoder；closed-world ceiling随之
-  变为35,016 words / 280,128 bytes。尚未完成的是MM服务侧把这些initial records重建为可增删的runtime
-  registry并通过Endpoint接受driver reservation请求；不得在此之前用kernel overlap检查冒充MM placement。
+  变为35,016 words / 280,128 bytes。
+- **Progress（2026-08-27，SYSTEM MM initial layout registry）**：SYSTEM MM Candidate现在为每个root保存
+  exact AddressSpace identity/layout generation/LayoutWindow，并把全部initial MappingRecord以真实
+  base/size/alignment/双guard导入同一个authority-owned layout index。shared v3 verifier同步拒绝零/小于页
+  alignment、非2次幂与base未对齐；Candidate发布前先用`layout-core`重建并验证全部root，失败保持Vacant。
+  当前M1 generation-wide runtime reservation budget为32，per-root mechanism backing按8条initial加最坏分布
+  32条runtime配置为40；kernel device projection ledger从同一shared profile取值。这些值不是ABI，且不能被
+  解释为每root各有32份额度。尚未完成的是generation-wide runtime counter、代际reservation identity、
+  release terminal transaction和driver Endpoint；不得在此之前用空槽或kernel overlap检查冒充MM placement。
 - **Progress（2026-08-27，SYSTEM MM最终private registry Candidate）**：shared verifier现把通过canonical
   stream校验的header/root/object/page投影为不含borrow/capability的owned records，并新增root/object/page
   跨记录identity、range、source/content policy、resident uniqueness与namespace high-water闭环。SYSTEM MM

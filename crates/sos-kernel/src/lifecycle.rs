@@ -771,7 +771,8 @@ pub const MAX_LAYOUT_MAPPINGS: usize = 8;
 /// BootGeneration 联合核算约束的机制 ceiling，不进入 Native ABI；当前值覆盖
 /// QEMU virtio 的单页 MMIO window。扩大 profile 必须同时核算页表 attachment
 /// ledger、HiveBase aperture 与 trap 栈预算。
-pub const PRODUCTION_DEVICE_PTE_MAPPINGS: usize = 32;
+pub const PRODUCTION_DEVICE_PTE_MAPPINGS: usize =
+    shared::system_boot::MM_RUNTIME_LAYOUT_MAX_RESERVATIONS;
 pub const MAX_DEVICE_MAPPING_PAGES: usize = 16;
 
 /// MM backing 对象的 exact identity。

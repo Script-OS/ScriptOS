@@ -53,6 +53,15 @@ pub const MM_BOOT_IMPORT_MAX_RESIDENT_PAGES: usize = 1024;
 #[cfg(feature = "boot-handoff")]
 pub const MM_BOOT_IMPORT_MAX_OBJECTS: usize =
     crate::boot_bundle::MAX_BOOT_ROOTS * crate::boot_root::MAX_ROOT_IMAGE_MAPPINGS;
+/// Current closed-world SYSTEM MM budget for post-import layout reservations across all live
+/// AddressSpaces. This is a package/BootGeneration mechanism profile, not a Native ABI promise.
+#[cfg(feature = "boot-handoff")]
+pub const MM_RUNTIME_LAYOUT_MAX_RESERVATIONS: usize = 32;
+/// One root must be able to retain all of its initial mappings and, in the worst distribution,
+/// consume the complete generation-wide runtime reservation budget.
+#[cfg(feature = "boot-handoff")]
+pub const MM_LAYOUT_REGIONS_PER_ROOT: usize =
+    crate::boot_root::MAX_ROOT_IMAGE_MAPPINGS + MM_RUNTIME_LAYOUT_MAX_RESERVATIONS;
 #[cfg(feature = "boot-handoff")]
 pub const MM_BOOT_IMPORT_MAX_WORDS: usize = BOOT_MEMORY_IMPORT_HEADER_WORDS
     + crate::boot_bundle::MAX_BOOT_ROOTS
@@ -202,6 +211,8 @@ mod tests {
         assert_eq!(MM_BOOT_IMPORT_MAX_OBJECTS, 128);
         assert_eq!(MM_BOOT_IMPORT_MAX_WORDS, 35_016);
         assert_eq!(MM_BOOT_IMPORT_MAX_BYTES, 280_128);
+        assert_eq!(MM_RUNTIME_LAYOUT_MAX_RESERVATIONS, 32);
+        assert_eq!(MM_LAYOUT_REGIONS_PER_ROOT, 40);
     }
 
     #[cfg(feature = "boot-handoff")]

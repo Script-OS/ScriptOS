@@ -492,11 +492,14 @@ VirtualLayoutRegistry(AddressSpaceId, Generation)
 
 `VirtualLayoutRegistry` 的**权威所有者**与它使用的**纯布局算法**必须分开理解。仓库中的
 `layout-core` 是 `no_std`、无权威的机制 crate：它只实现 canonical/alignment/guard/
-overlap 检查、域分离的确定性候选流和有界 placement，不持有 AddressSpace、
+overlap 检查、域分离的确定性候选流、有界 placement，以及已获权威确认的exact reservation
+导入/删除和槽复用；它不持有 AddressSpace、
 MappingRecord、MemoryObject、commitment、charge、entropy receipt、页表或 seal，也不能判断
 某组 entropy 是否获批。调用方必须先以自身 authority 固定 exact AddressSpace/generation、
 允许窗口、区域约束和 entropy quality，再把算法结果登记为自己的事实。任何调用方都不得
-因为复用了 `layout-core`，就声称取得 SYSTEM MM 的普通进程布局权威。
+因为复用了 `layout-core`，就声称取得 SYSTEM MM 的普通进程布局权威。尤其是
+`release_exact`只回收算法容器的槽：调用前是否已经取得Mapping、device attachment、PTE和
+HiveBase terminal事实，仍只能由SYSTEM MM自己的事务证明；该函数不能充当撤销回执。
 
 每个 AddressSpace 只有一份 generation-qualified `LayoutWindow=[start,end)`。它由 assembler
 或 BootGeneration policy 批准，进入 `InitialLayoutSeal v5`，并由 kernel 在 seal 时验证所有初始
@@ -759,10 +762,21 @@ v1 private registry 使用 MM BootWired 零页中的有界、原地 initialized 
 slice、复制整份 serialized ceiling，或在栈上构造最大临时值。它保存 canonical header 的 generation、
 source lease、bundle/registry/transfer digest 与 namespace high-water，并按 root/object/page canonical
 ordinal 保存 shared verifier 已解码的 owned records；任何 record 都不得保存 window pointer、PTE/HPA/GPA
-或 kernel rollback token。构造先一次性检查 actual count 是否落在本 package 的 root/object/page capacity，
-随后才不可失败地填充三个前缀并封存 Candidate；解析、容量或 record 提取失败必须把已写前缀清零并保持
-Vacant，不能发布半 registry。这个 Candidate 已是 MM 最终容器，只是尚未获得运行期 owner 身份；Ready
-联合提交成功后只把其本地 phase 从 Candidate 推到 Active，不再复制或重排 records。
+或 kernel rollback token。Candidate同时为每个root建立exact
+`(AddressSpace identity, layout generation, LayoutWindow)`索引，并把该root的每条初始MappingRecord按
+真实base/size/alignment/双guard导入同一`VirtualLayoutRegistry`；shared v3 verifier和MM重建都拒绝
+alignment小于4KiB、非2次幂、base未满足声明对齐、越窗或重叠，不能把“producer本来不会生成”当作
+验证条件。构造先一次性检查 actual count与所有per-root布局能否完整重建，随后才不可失败地填充三个
+record前缀和layout索引并封存 Candidate；解析、容量、record提取或布局重建失败都保持Vacant，不能发布
+半 registry。这个 Candidate 已是 MM 最终容器，只是尚未获得运行期 owner 身份；Ready联合提交成功后
+只把其本地 phase 从 Candidate 推到 Active，不再复制或重排 records。
+
+当前closed-world package给整代保留32个post-import runtime layout reservation槽；每个root的mechanism
+storage按“最多8条初始mapping + 最坏情况下整代32条runtime reservation都落在同一AddressSpace”配置为
+40条。32/40只是SYSTEM MM package、BootGeneration admission与kernel device projection ledger共同推进的
+M1实现profile，不进入Native ABI，也不允许每个root各自消费32条：运行期分配必须经过整代唯一计数器。
+当前代码只完成initial exact registry重建，尚未开放runtime mutation；下一步必须先建立带代际identity的
+reservation事务、整代计数和Endpoint，再允许driver请求placement。仅仅看见容器中有空槽不构成授权。
 
 任何 preflight/import 失败都保持 MM not Ready，并且 materializer、Armed handoff 与 sealed window
 仍是原 owner。parse/build 尚未封存时必须先清空不完整前缀，再按有界预算与退避重新解析整个 immutable

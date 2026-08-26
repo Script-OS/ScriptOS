@@ -603,7 +603,9 @@ fn validate_object_records(
             || record[14] & (PAGE_BYTES - 1) != 0
             || record[15] & (PAGE_BYTES - 1) != 0
             || record[13] != record[15] / PAGE_BYTES
-            || record[16] != 0 && !record[16].is_power_of_two()
+            || record[16] < PAGE_BYTES
+            || !record[16].is_power_of_two()
+            || record[14] & (record[16] - 1) != 0
             || record[17] & (PAGE_BYTES - 1) != 0
             || record[18] & (PAGE_BYTES - 1) != 0
         {
@@ -1215,6 +1217,29 @@ mod tests {
         put_digest(&mut outside_window, TRANSFER_DIGEST_START, digest);
         assert_eq!(
             BootMemoryImportStreamView::parse(&outside_window),
+            Err(BootMemoryImportStreamError::InvalidRecord)
+        );
+
+        let mut zero_alignment = fixture();
+        zero_alignment[object_start + 16] = 0;
+        zero_alignment[object_start + 42] = 0;
+        let digest = compute_transfer_digest(&zero_alignment);
+        put_digest(&mut zero_alignment, TRANSFER_DIGEST_START, digest);
+        assert_eq!(
+            BootMemoryImportStreamView::parse(&zero_alignment),
+            Err(BootMemoryImportStreamError::InvalidRecord)
+        );
+
+        let mut misaligned_base = fixture();
+        misaligned_base[object_start + 14] = 0x5000;
+        misaligned_base[object_start + 39] = 0x5000;
+        misaligned_base[object_start + 16] = 0x2000;
+        misaligned_base[object_start + 42] = 0x2000;
+        misaligned_base[page_start + 2] = 0x5000;
+        let digest = compute_transfer_digest(&misaligned_base);
+        put_digest(&mut misaligned_base, TRANSFER_DIGEST_START, digest);
+        assert_eq!(
+            BootMemoryImportStreamView::parse(&misaligned_base),
             Err(BootMemoryImportStreamError::InvalidRecord)
         );
     }

@@ -351,6 +351,7 @@ checksum = "e6e36312fb5ddc10d08ecdc65187402baba4ac34585cb9d1b78522ae2358d890"
 name = "scriptos-system-services"
 version = "0.1.0"
 dependencies = [
+ "layout-core",
  "runtime-native",
  "shared",
 ]

@@ -4,9 +4,13 @@
 //! compact owned records into the final MM container without heap allocation, retaining a slice or
 //! constructing the maximum registry on the bootstrap stack.
 
-use shared::boot_memory_import::{
-    BootMemoryImportObjectRecord, BootMemoryImportPageRecord, BootMemoryImportRootRecord,
-    BootMemoryImportStreamHeader, BootMemoryImportStreamView,
+use layout_core::{LayoutError, PlacedRegion, RegionKind, VirtualLayoutRegistry};
+use shared::{
+    boot_memory_import::{
+        BootMemoryImportIdentity, BootMemoryImportObjectRecord, BootMemoryImportPageRecord,
+        BootMemoryImportRootRecord, BootMemoryImportStreamHeader, BootMemoryImportStreamView,
+    },
+    system_boot::MM_LAYOUT_REGIONS_PER_ROOT,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,6 +27,85 @@ pub enum MmBootRegistryPhase {
     Active,
 }
 
+/// SYSTEM MM's authority-owned layout index for one exact imported AddressSpace generation.
+///
+/// `layout-core` supplies only the bounded mechanism storage. The identities, approved window and
+/// imported initial records remain facts of this SYSTEM MM container; a `PlacedRegion` returned by
+/// observation is not a capability and cannot authorize a kernel projection.
+pub struct MmAddressSpaceLayout {
+    root_index: u32,
+    address_space: BootMemoryImportIdentity,
+    layout_generation: u32,
+    window_start: u64,
+    window_end: u64,
+    initial_region_count: usize,
+    regions: VirtualLayoutRegistry<MM_LAYOUT_REGIONS_PER_ROOT>,
+}
+
+impl MmAddressSpaceLayout {
+    fn from_root(root: BootMemoryImportRootRecord) -> Self {
+        Self {
+            root_index: root.root_index,
+            address_space: root.address_space,
+            layout_generation: root.layout_generation,
+            window_start: root.layout_window_start,
+            window_end: root.layout_window_end,
+            initial_region_count: 0,
+            regions: VirtualLayoutRegistry::new(),
+        }
+    }
+
+    fn seed_initial(
+        &mut self,
+        object: BootMemoryImportObjectRecord,
+    ) -> Result<(), MmBootRegistryError> {
+        if object.root_index != self.root_index
+            || object.address_space != self.address_space
+            || object.mapping_generation != self.layout_generation
+        {
+            return Err(MmBootRegistryError::InvalidRecord);
+        }
+        self.regions
+            .reserve_exact(
+                region_kind(object),
+                object.base,
+                object.size,
+                object.alignment,
+                object.guard_low_size,
+                object.guard_high_size,
+                self.window_start,
+                self.window_end,
+            )
+            .map_err(mm_layout_error)?;
+        self.initial_region_count += 1;
+        Ok(())
+    }
+
+    pub const fn root_index(&self) -> u32 {
+        self.root_index
+    }
+
+    pub const fn address_space(&self) -> BootMemoryImportIdentity {
+        self.address_space
+    }
+
+    pub const fn layout_generation(&self) -> u32 {
+        self.layout_generation
+    }
+
+    pub const fn window(&self) -> (u64, u64) {
+        (self.window_start, self.window_end)
+    }
+
+    pub const fn initial_region_count(&self) -> usize {
+        self.initial_region_count
+    }
+
+    pub fn regions(&self) -> impl Iterator<Item = PlacedRegion> + '_ {
+        self.regions.regions()
+    }
+}
+
 /// The final generation-local registry container owned by SYSTEM MM.
 ///
 /// `stage` performs all fallible extraction before touching the initialized prefixes. Once the
@@ -34,6 +117,7 @@ pub struct MmBootRegistry<const ROOTS: usize, const OBJECTS: usize, const PAGES:
     roots: [Option<BootMemoryImportRootRecord>; ROOTS],
     objects: [Option<BootMemoryImportObjectRecord>; OBJECTS],
     pages: [Option<BootMemoryImportPageRecord>; PAGES],
+    layouts: [Option<MmAddressSpaceLayout>; ROOTS],
 }
 
 impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
@@ -46,14 +130,15 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
             roots: [None; ROOTS],
             objects: [None; OBJECTS],
             pages: [None; PAGES],
+            layouts: [const { None }; ROOTS],
         }
     }
 
     /// Copy one fully verified import view into the final owned container.
     ///
-    /// The first pass proves capacity and complete typed extraction. The second pass therefore has
-    /// no error edge and publishes all three initialized prefixes together by changing `phase`
-    /// last. No borrowed address from `view` is stored.
+    /// The first pass proves capacity, complete typed extraction and exact per-root layout rebuild.
+    /// The second pass therefore has no error edge and publishes all three record prefixes plus the
+    /// layout indexes together by changing `phase` last. No borrowed address from `view` is stored.
     pub fn stage(
         &mut self,
         view: BootMemoryImportStreamView<'_>,
@@ -81,6 +166,23 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
             view.page_record(index)
                 .ok_or(MmBootRegistryError::InvalidRecord)?;
         }
+        for root_index in 0..root_count {
+            let root = view
+                .root_record(root_index)
+                .ok_or(MmBootRegistryError::InvalidRecord)?;
+            let mut layout = MmAddressSpaceLayout::from_root(root);
+            for object_index in 0..object_count {
+                let object = view
+                    .object_record(object_index)
+                    .ok_or(MmBootRegistryError::InvalidRecord)?;
+                if object.root_index == root.root_index {
+                    layout.seed_initial(object)?;
+                }
+            }
+            if layout.initial_region_count != root.object_count as usize {
+                return Err(MmBootRegistryError::InvalidRecord);
+            }
+        }
 
         for (index, slot) in self.roots.iter_mut().enumerate().take(root_count) {
             *slot = Some(
@@ -99,6 +201,23 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
                 view.page_record(index)
                     .expect("preflight fixed the complete page prefix"),
             );
+        }
+        for (root_index, slot) in self.layouts.iter_mut().enumerate().take(root_count) {
+            let root = view
+                .root_record(root_index)
+                .expect("preflight fixed the complete root prefix");
+            let mut layout = MmAddressSpaceLayout::from_root(root);
+            for object_index in 0..object_count {
+                let object = view
+                    .object_record(object_index)
+                    .expect("preflight fixed the complete object prefix");
+                if object.root_index == root.root_index {
+                    layout
+                        .seed_initial(object)
+                        .expect("preflight fixed the exact layout registry");
+                }
+            }
+            *slot = Some(layout);
         }
         self.header = Some(header);
         self.phase = MmBootRegistryPhase::Candidate;
@@ -142,6 +261,35 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
         self.header
             .filter(|header| index < header.resident_page_count as usize)
             .and_then(|_| self.pages.get(index).copied().flatten())
+    }
+
+    pub fn layout(&self, root_index: usize) -> Option<&MmAddressSpaceLayout> {
+        self.header
+            .filter(|header| root_index < header.root_count as usize)
+            .and_then(|_| self.layouts.get(root_index)?.as_ref())
+    }
+}
+
+fn mm_layout_error(error: LayoutError) -> MmBootRegistryError {
+    match error {
+        LayoutError::CapacityExhausted => MmBootRegistryError::CapacityExceeded,
+        LayoutError::MalformedRange
+        | LayoutError::Overlap
+        | LayoutError::RegionNotFound
+        | LayoutError::PlacementExhausted
+        | LayoutError::EntropyStreamExhausted => MmBootRegistryError::InvalidRecord,
+    }
+}
+
+fn region_kind(object: BootMemoryImportObjectRecord) -> RegionKind {
+    if object.kind == 1 {
+        RegionKind::Stack
+    } else if object.permissions & 0b100 != 0 {
+        RegionKind::Code
+    } else if object.kind == 2 {
+        RegionKind::Deps
+    } else {
+        RegionKind::PrivateData
     }
 }
 
@@ -208,6 +356,18 @@ mod tests {
         );
         assert_eq!(registry.object(0).unwrap().package_instance, 4);
         assert_eq!(registry.page(0).unwrap().content_digest, [0x73; 32]);
+        let layout = registry.layout(0).unwrap();
+        assert_eq!(layout.root_index(), 0);
+        assert_eq!(
+            layout.address_space(),
+            registry.root(0).unwrap().address_space
+        );
+        assert_eq!(layout.layout_generation(), 1);
+        assert_eq!(layout.window(), (0x4000, 0x8000));
+        assert_eq!(layout.initial_region_count(), 1);
+        let initial = layout.regions().next().unwrap();
+        assert_eq!(initial.kind(), RegionKind::PrivateData);
+        assert_eq!((initial.start(), initial.size()), (0x4000, 4096));
         assert_eq!(
             registry.stage(BootMemoryImportStreamView::parse(&fixture()).unwrap()),
             Err(MmBootRegistryError::WrongPhase)
