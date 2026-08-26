@@ -550,6 +550,34 @@ authority fact，不进入bytes。所有 reserved/padding 必须为零。`transf
 做域分离 BLAKE3-256。stream 只给 generation-qualified locator，不给 GPA/HPA/PTE pointer/backing/
 rollback authority；也不含尚未发生的 ready-contract/import-operation digest。
 
+当前唯一storage revision是`SOSMMI2\0`/revision 2，不接受revision 1，也不保留兼容decoder。header固定
+24 words；每条record先放`(tag, ordinal, payload_words)`三个words，随后root/object/page payload分别固定
+13/52/24 words。header依次绑定logical word count、actual root/object/resident count、BootGeneration、
+source lease epoch、bundle digest、object slot next/high-water、next MappingId、next SecurityScopeId、registry
+digest与transfer digest；words 22–23必须为零。root payload绑定canonical root index/role、exact AddressSpace、
+semantic placement digest、SecurityScope、连续object slot range与object-set digest。object payload同时编码
+materializer的MemoryObject记录与lifecycle已接受的MappingRecord：generation/root/mapping identity、object与
+mapping generation、workspace/scope/ChargeOwner、kind/share/RWX、page/range/alignment/guards、zero或root-image
+source，以及MappingRecord的binding/population/content-seal/AddressSpace；payload words 46–51保留且必须为零。
+page payload绑定root/mapping/page ordinal、GVA、boot resident identity、ResidentPageId、backing/content operation、
+content digest、source/seal epoch及zero/copy-private/copy-sealed policy；word 23保留且必须为零。所有packed
+identity均为`low32=slot/index, high32=generation/index`的字段特定解释，不能把一个packed word跨字段复用。
+
+closed-world最大profile是16 roots、128 objects、1024 resident pages，因此上限只能按schema公式
+`24 + 16*(3+13) + 128*(3+52) + 1024*(3+24)`得到34,968 words，即279,744 bytes；这是SYSTEM MM
+package与BootGeneration policy共同推进的实现ceiling，不是Native ABI承诺。实际window只按本代actual count
+取exact bytes，再向上页对齐映射；尾页exact bytes之后必须全零。kernel writer与MM parser都使用shared
+authority-free verifier和同一transfer-digest domain，禁止各自维护第二份字段解释。
+
+实现状态机把stream construction与late commit明确分开。materializer在`PagesPublished`后同步重算
+registry/root/object/page事实，以有界cursor逐页申请transport resident、绑定Building AddressSpace的RO+NX
+leaf、写canonical bytes和tail-zero、最后取得whole-window seal receipt；它不把borrowed encoder view交给
+gateway长期保存。若backing receipt不匹配，receipt原样交回trusted gateway；若VM bind暂时失败，journal
+保留已经取得的backing并只重试exact leaf。terminal rollback可以从Reserved、Materializing、
+VmBoundMaterializing、PagesLive或Sealed继续：先撤销唯一non-live tail，再关闭live prefix PTE并完成fence，
+最后凭exact scrub receipt推进resident generation。进入InitialLayoutSeal以后走sealed close gate；两条路径
+最终都只能单调到Closed，不能重建可读window。
+
 这里的 `typed prepared receipt` 不进入 Native ABI，也不占用新的 `HandleType`。kernel 只定义
 私有 `BootMemoryImportGateway` 契约；具体 MM adapter 以自身不可复制的关联 receipt 保存已经完成
 的 staging operation。真实 gateway 不负责跨地址空间写 MM 内存；它在 Ready composite 的最后可失败

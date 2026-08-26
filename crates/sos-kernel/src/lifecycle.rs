@@ -1531,7 +1531,7 @@ pub(crate) struct BootImportWindowPageClosedFact {
     address_space: AddressSpaceId,
     gva: u64,
     page: vm::ResidentPageId,
-    projection: BootImportWindowProjection,
+    projection: Option<BootImportWindowProjection>,
 }
 
 impl BootImportWindowPageClosedFact {
@@ -1547,7 +1547,7 @@ impl BootImportWindowPageClosedFact {
         self.page
     }
 
-    pub(crate) const fn projection(&self) -> BootImportWindowProjection {
+    pub(crate) const fn projection(&self) -> Option<BootImportWindowProjection> {
         self.projection
     }
 }
@@ -4327,6 +4327,35 @@ impl<
             .map_err(vm_status)
     }
 
+    /// InitialLayoutSeal 尚未形成时的 terminal-only transport teardown。授权者必须是
+    /// kernel-owned import-window journal；本 gate 只接受 exact Building AddressSpace、
+    /// exact RO+NX leaf 与 resident identity，不产生或伪造 layout projection。
+    pub(crate) fn prepare_boot_import_window_building_page_unmap(
+        &mut self,
+        space: AddressSpaceId,
+        gva: u64,
+        expected: vm::ResidentPageId,
+    ) -> Result<vm::PreparedPageUnmap, KernelStatus> {
+        let slot = self.locate_address_space(space)?;
+        let root = match self.address_spaces[slot] {
+            AddressSpaceSlot::Building { root, .. } => root,
+            _ => return Err(KernelStatus::OperationDenied),
+        };
+        if self.vm.query_perms(root, gva).map_err(vm_status)?
+            != Some(vm::PagePerms {
+                read: true,
+                write: false,
+                execute: false,
+            })
+            || self.vm.query_resident(root, gva).map_err(vm_status)? != Some(expected)
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        self.vm
+            .prepare_unmap_resident_4k(root, gva, expected)
+            .map_err(vm_status)
+    }
+
     pub(crate) fn abort_boot_import_window_page_unmap(&mut self, prepared: vm::PreparedPageUnmap) {
         self.vm.abort_prepared_unmap(prepared);
     }
@@ -4344,7 +4373,30 @@ impl<
             address_space: gate.address_space,
             gva,
             page,
-            projection: gate.projection,
+            projection: Some(gate.projection),
+        }
+    }
+
+    pub(crate) fn commit_boot_import_window_building_page_unmap(
+        &mut self,
+        space: AddressSpaceId,
+        gva: u64,
+        prepared: vm::PreparedPageUnmap,
+    ) -> BootImportWindowPageClosedFact {
+        assert_eq!(prepared.va(), gva);
+        let slot = self
+            .locate_address_space(space)
+            .expect("prepared building transport unmap retains AddressSpace");
+        assert!(matches!(
+            self.address_spaces[slot],
+            AddressSpaceSlot::Building { .. }
+        ));
+        let page = self.vm.commit_prepared_unmap(prepared);
+        BootImportWindowPageClosedFact {
+            address_space: space,
+            gva,
+            page,
+            projection: None,
         }
     }
 
@@ -7264,7 +7316,7 @@ impl<
         &mut self,
         plan: PreparedBootStartCommit,
         effects: BootStartPublicationEffects,
-        commit_auxiliary: impl FnOnce(StartFact),
+        commit_auxiliary: impl FnOnce(StartFact, &Self),
     ) -> StartFact {
         let PreparedBootStartCommit {
             pending,
@@ -7444,7 +7496,7 @@ impl<
         // Auxiliary authorities observe a Process only after the internal lifecycle fact and all
         // D90 obligations are fixed, but still before production Process/Thread publication. A
         // boot Device may therefore clear recovery provenance only after reclaim is mandatory.
-        commit_auxiliary(fact);
+        commit_auxiliary(fact, self);
         self.publication.commit_process_live(process_publication);
         ProcessPublicationAccess::commit_thread_ready(self, thread_publication);
         self.publication.commit_thread_ready(thread_publication);

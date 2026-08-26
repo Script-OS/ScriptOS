@@ -4,19 +4,17 @@
 //! capability or backing authority. Every field is an explicit little-endian `u64` word. Rust
 //! layout, padding and enum discriminants never cross the boundary.
 
-use crate::{
-    boot_bundle::MAX_BOOT_ROOTS, boot_root::MAX_ROOT_IMAGE_MAPPINGS, kernel_abi::HandleType,
-};
+use crate::{boot_bundle::MAX_BOOT_ROOTS, boot_root::MAX_ROOT_IMAGE_MAPPINGS};
 
-pub const BOOT_MEMORY_IMPORT_STREAM_MAGIC: u64 = u64::from_le_bytes(*b"SOSMMI1\0");
-pub const BOOT_MEMORY_IMPORT_STREAM_REVISION: u32 = 1;
+pub const BOOT_MEMORY_IMPORT_STREAM_MAGIC: u64 = u64::from_le_bytes(*b"SOSMMI2\0");
+pub const BOOT_MEMORY_IMPORT_STREAM_REVISION: u32 = 2;
 pub const BOOT_MEMORY_IMPORT_STREAM_FLAGS: u32 = 0;
 pub const BOOT_MEMORY_IMPORT_TRANSFER_DOMAIN: &[u8] =
-    b"ScriptOS Boot Memory Import Semantic Stream v1\0";
+    b"ScriptOS Boot Memory Import Substrate Stream v2\0";
 
-pub const BOOT_MEMORY_IMPORT_HEADER_WORDS: usize = 50;
+pub const BOOT_MEMORY_IMPORT_HEADER_WORDS: usize = 24;
 pub const BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS: usize = 3;
-pub const BOOT_MEMORY_IMPORT_ROOT_PAYLOAD_WORDS: usize = 66;
+pub const BOOT_MEMORY_IMPORT_ROOT_PAYLOAD_WORDS: usize = 13;
 pub const BOOT_MEMORY_IMPORT_OBJECT_PAYLOAD_WORDS: usize = 52;
 pub const BOOT_MEMORY_IMPORT_PAGE_PAYLOAD_WORDS: usize = 24;
 
@@ -28,7 +26,6 @@ const TRANSFER_DIGEST_END: usize = 22;
 
 const PAGE_BYTES: u64 = 4096;
 const SUBJECT_BOOT_ROOT: u64 = 2;
-const PAGER_BOOT_WIRED: u64 = 1;
 const POPULATION_FULLY_MAPPED: u64 = 0;
 const POPULATION_DOWNWARD_STACK: u64 = 1;
 const MEMORY_SOURCE_ZERO: u64 = 0;
@@ -114,8 +111,8 @@ impl<'a> BootMemoryImportStreamView<'a> {
             || resident_page_count == 0
             || words[5] == 0
             || words[6] == 0
-            || words[48] != 0
-            || words[49] != 0
+            || words[22] != 0
+            || words[23] != 0
         {
             return Err(BootMemoryImportStreamError::InvalidHeader);
         }
@@ -308,30 +305,7 @@ fn validate_header_identities(words: &[u64]) -> Result<(), BootMemoryImportStrea
         return Err(BootMemoryImportStreamError::InvalidIdentity);
     }
 
-    validate_object_ref(words, 22, HandleType::Process)?;
-    validate_object_ref(words, 24, HandleType::Thread)?;
-    if words[26] == 0
-        || words[27] == 0
-        || digest_at(words, 28)? == [0; 32]
-        || digest_at(words, 32)? == [0; 32]
-        || !packed_identity_valid(words[36])
-        || words[37] != generation
-        || words[38] != generation
-        || words[39] == 0
-        || words[40] == 0
-        || words[41] == 0
-        || words[44] == 0
-        || words[45] == 0
-    {
-        return Err(BootMemoryImportStreamError::InvalidIdentity);
-    }
-    validate_object_ref(words, 42, HandleType::Process)?;
-    validate_object_ref(words, 46, HandleType::BootMemoryHandoff)?;
-    if words[22..24] != words[42..44]
-        || root_count == 0
-        || generation == 0
-        || source_lease_epoch == 0
-    {
+    if root_count == 0 || generation == 0 || source_lease_epoch == 0 {
         return Err(BootMemoryImportStreamError::InvalidIdentity);
     }
     Ok(())
@@ -341,11 +315,6 @@ fn validate_root_records(
     view: BootMemoryImportStreamView<'_>,
 ) -> Result<(), BootMemoryImportStreamError> {
     let mut next_object_slot = 0u32;
-    let mm_process = &view.words[22..24];
-    let mm_thread = &view.words[24..26];
-    let mm_lifecycle = view.words[27];
-    let mm_as = view.words[36];
-    let mut found_mm_start = false;
     for index in 0..view.header.root_count as usize {
         let record = view
             .root_payload(index)
@@ -353,70 +322,35 @@ fn validate_root_records(
         if low_u32(record[0]) != index as u32 || high_u32(record[0]) != 0 || record[1] == 0 {
             return Err(BootMemoryImportStreamError::InvalidOrder);
         }
-        validate_object_ref(record, 2, HandleType::Process)?;
-        validate_object_ref(record, 4, HandleType::Thread)?;
-        if !packed_identity_valid(record[6])
+        if !packed_identity_valid(record[2])
+            || digest_at(record, 3)? == [0; 32]
             || record[7] == 0
-            || record[8] != view.header.generation
-            || record[9] != record[1]
-            || record[10] == 0
-            || record[11] == 0
-        {
-            return Err(BootMemoryImportStreamError::InvalidIdentity);
-        }
-        validate_object_ref(record, 12, HandleType::Process)?;
-        if record[2..4] != record[12..14]
-            || digest_at(record, 14)? == [0; 32]
-            || record[18] != view.header.generation
-            || record[19] == 0
-            || record[20] == 0
-            || digest_at(record, 21)? == [0; 32]
-            || record[25] != PAGER_BOOT_WIRED
-            || record[26] != view.header.generation
-            || record[27] != record[1]
-            || high_u32(record[28]) != 0
-            || low_u32(record[28]) == 0
-            || low_u32(record[32]) == 0
-            || digest_at(record, 33)? == [0; 32]
-            || digest_at(record, 37)? == [0; 32]
-            || record[41] == 0
-            || record[49] != record[19]
-            || record[56] == 0
-            || record[57] == 0
-            || record[62..].iter().any(|word| *word != 0)
+            || digest_at(record, 9)? == [0; 32]
         {
             return Err(BootMemoryImportStreamError::InvalidRecord);
         }
-        validate_object_ref(record, 47, HandleType::LaunchAuthority)?;
-        validate_object_ref(record, 50, HandleType::StartPermit)?;
-        if digest_at(record, 52)? == [0; 32] || digest_at(record, 58)? == [0; 32] {
-            return Err(BootMemoryImportStreamError::InvalidDigest);
+        for previous_index in 0..index {
+            if view
+                .root_payload(previous_index)
+                .is_some_and(|previous| previous[2] == record[2])
+            {
+                return Err(BootMemoryImportStreamError::InvalidIdentity);
+            }
         }
-        let first_object_slot = low_u32(record[42]);
-        let object_count = high_u32(record[42]);
+        let first_object_slot = low_u32(record[8]);
+        let object_count = high_u32(record[8]);
         if object_count == 0
             || object_count as usize > MAX_ROOT_IMAGE_MAPPINGS
             || first_object_slot != next_object_slot
-            || digest_at(record, 43)? == [0; 32]
+            || digest_at(record, 9)? == [0; 32]
         {
             return Err(BootMemoryImportStreamError::InvalidOrder);
         }
         next_object_slot = next_object_slot
             .checked_add(object_count)
             .ok_or(BootMemoryImportStreamError::CapacityExceeded)?;
-
-        if record[2..4] == *mm_process
-            && record[4..6] == *mm_thread
-            && record[6] == mm_as
-            && record[7] == mm_lifecycle
-        {
-            if found_mm_start {
-                return Err(BootMemoryImportStreamError::InvalidIdentity);
-            }
-            found_mm_start = true;
-        }
     }
-    if next_object_slot != view.header.object_count || !found_mm_start {
+    if next_object_slot != view.header.object_count {
         return Err(BootMemoryImportStreamError::InvalidOrder);
     }
     Ok(())
@@ -638,22 +572,6 @@ fn payload_at(
         .ok_or(BootMemoryImportStreamError::Truncated)
 }
 
-fn validate_object_ref(
-    words: &[u64],
-    start: usize,
-    expected: HandleType,
-) -> Result<(), BootMemoryImportStreamError> {
-    if words.get(start).copied() != Some(expected as u64)
-        || !words
-            .get(start + 1)
-            .copied()
-            .is_some_and(packed_identity_valid)
-    {
-        return Err(BootMemoryImportStreamError::InvalidIdentity);
-    }
-    Ok(())
-}
-
 const fn packed_identity_valid(word: u64) -> bool {
     low_u32(word) != u32::MAX && high_u32(word) != 0
 }
@@ -698,22 +616,6 @@ mod tests {
         words[12] = 2;
         words[13] = 2;
         put_digest(&mut words, 14, [0x22; 32]);
-        put_object_ref(&mut words, 22, HandleType::Process, 1, 1);
-        put_object_ref(&mut words, 24, HandleType::Thread, 2, 1);
-        words[26] = 41;
-        words[27] = 42;
-        put_digest(&mut words, 28, [0x44; 32]);
-        put_digest(&mut words, 32, [0x45; 32]);
-        words[36] = pack(3, 1);
-        words[37] = 7;
-        words[38] = 7;
-        words[39] = 2;
-        words[40] = 3;
-        words[41] = 4;
-        put_object_ref(&mut words, 42, HandleType::Process, 1, 1);
-        words[44] = 3;
-        words[45] = 5;
-        put_object_ref(&mut words, 46, HandleType::BootMemoryHandoff, 6, 1);
 
         let root_start = BOOT_MEMORY_IMPORT_HEADER_WORDS;
         put_record_header(
@@ -729,40 +631,11 @@ mod tests {
                 + BOOT_MEMORY_IMPORT_ROOT_PAYLOAD_WORDS];
         root[0] = pack(0, 0);
         root[1] = 2;
-        put_object_ref(root, 2, HandleType::Process, 1, 1);
-        put_object_ref(root, 4, HandleType::Thread, 2, 1);
-        root[6] = pack(3, 1);
-        root[7] = 42;
-        root[8] = 7;
-        root[9] = 2;
-        root[10] = 3;
-        root[11] = 4;
-        put_object_ref(root, 12, HandleType::Process, 1, 1);
-        put_digest(root, 14, [0x61; 32]);
-        root[18] = 7;
-        root[19] = 41;
-        root[20] = 8;
-        put_digest(root, 21, [0x62; 32]);
-        root[25] = PAGER_BOOT_WIRED;
-        root[26] = 7;
-        root[27] = 2;
-        root[28] = 1;
-        root[29] = 1;
-        root[30] = pack(0, 128);
-        root[31] = 0;
-        root[32] = pack(1, 1);
-        put_digest(root, 33, [0x63; 32]);
-        put_digest(root, 37, [0x64; 32]);
-        root[41] = 1;
-        root[42] = pack(0, 1);
-        put_digest(root, 43, [0x65; 32]);
-        put_object_ref(root, 47, HandleType::LaunchAuthority, 7, 1);
-        root[49] = 41;
-        put_object_ref(root, 50, HandleType::StartPermit, 8, 1);
-        put_digest(root, 52, [0x66; 32]);
-        root[56] = 1;
-        root[57] = 1;
-        put_digest(root, 58, [0x67; 32]);
+        root[2] = pack(3, 1);
+        put_digest(root, 3, [0x61; 32]);
+        root[7] = 1;
+        root[8] = pack(0, 1);
+        put_digest(root, 9, [0x62; 32]);
 
         let object_start = root_start
             + BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS
@@ -857,17 +730,6 @@ mod tests {
         words[start + 2] = payload_words as u64;
     }
 
-    fn put_object_ref(
-        words: &mut [u64],
-        start: usize,
-        kind: HandleType,
-        slot: u32,
-        generation: u32,
-    ) {
-        words[start] = kind as u64;
-        words[start + 1] = pack(slot, generation);
-    }
-
     fn put_digest(words: &mut [u64], start: usize, digest: [u8; 32]) {
         for (index, chunk) in digest.chunks_exact(8).enumerate() {
             words[start + index] = u64::from_le_bytes(chunk.try_into().unwrap());
@@ -895,7 +757,7 @@ mod tests {
     fn digest_reserved_order_and_semantics_fail_closed() {
         let baseline = fixture();
         for mutate in [
-            |words: &mut [u64]| words[48] = 1,
+            |words: &mut [u64]| words[22] = 1,
             |words: &mut [u64]| words[18] ^= 1,
             |words: &mut [u64]| words[BOOT_MEMORY_IMPORT_HEADER_WORDS + 1] = 1,
             |words: &mut [u64]| {

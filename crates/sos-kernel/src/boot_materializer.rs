@@ -29,6 +29,7 @@ use shared::{
         MAX_INITIAL_HANDLE_ENTRIES, MAX_ROOT_IMAGE_MAPPINGS, NO_MAPPING_INDEX, ROOT_PAGE_BYTES,
     },
     kernel_abi::{AbsoluteDeadline, HandleType, KernelStatus, MmInitializationFailureStage},
+    system_boot::MM_BOOT_IMPORT_MAX_BYTES,
 };
 
 use security::{Deadline, GrantBounds, GrantCeiling, Rights};
@@ -45,6 +46,11 @@ use crate::{
         BootResidentMaterializationReceipt, BootRootMaterializationReceipt, PreparedBootPmStart,
         PreparedBootRootStart,
     },
+    boot_import_window::{
+        BootImportWindowAuthority, BootImportWindowContentBinding, BootImportWindowPageRequest,
+        BootImportWindowPhase, BootImportWindowSealReceipt, BootImportWindowSealRequest,
+        BootImportWindowSeed,
+    },
     boot_layout::{BootMappingPlacement, BootRootLayoutPlan},
     boot_machine_facets::{
         BootMachineFacetAuthority, BootMachineFacetBinding, PreparedBootMachineFacetActivation,
@@ -59,10 +65,10 @@ use crate::{
     },
     fault::{
         BootResidentBackingReceipt, BootResidentClaims, BootResidentContentPolicy,
-        BootResidentPageFact, BootResidentPageIdentity, MaterializingResidentPage,
-        PreparedResidentInstall, PreparedResidentRelease, PreparedResidentSlot,
-        ResidentContentReceipt, ResidentPageAuthority, ResidentPageSource, ResidentScrubRequest,
-        ScrubbedResidentReceipt,
+        BootResidentPageFact, BootResidentPageIdentity, BootTransportBackingReceipt,
+        BootTransportContentReceipt, MaterializingResidentPage, PreparedResidentInstall,
+        PreparedResidentRelease, PreparedResidentSlot, ResidentContentReceipt,
+        ResidentPageAuthority, ResidentPageSource, ResidentScrubRequest, ScrubbedResidentReceipt,
     },
     lifecycle::{
         AddressSpaceId, AddressSpacePhase, AssemblyRevision, BootGenerationId, BootRootLaunchDraft,
@@ -89,6 +95,8 @@ const MATERIALIZER_ROLLBACK_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootMaterializerRo
 pub(crate) const MAX_BOOT_MEMORY_OBJECTS: usize = MAX_BOOT_ROOTS * MAX_ROOT_IMAGE_MAPPINGS;
 pub(crate) const MAX_BOOT_RESIDENT_PAGES: usize = vm::PRODUCTION_VM_LEAF_ATTACHMENTS;
 pub(crate) const MAX_BOOT_INITIAL_HANDLES: usize = MAX_BOOT_ROOTS * MAX_INITIAL_HANDLE_ENTRIES;
+pub(crate) const MAX_BOOT_IMPORT_WINDOW_PAGES: usize =
+    (MM_BOOT_IMPORT_MAX_BYTES + vm::PAGE_SIZE as usize - 1) / vm::PAGE_SIZE as usize;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BootMaterializerError {
@@ -228,6 +236,57 @@ pub(crate) trait BootResidentGateway {
         &mut self,
         request: ResidentScrubRequest,
     ) -> Result<ScrubbedResidentReceipt, KernelStatus>;
+
+    fn acquire_import_window_backing(
+        &mut self,
+        request: BootImportWindowPageRequest,
+    ) -> Result<BootTransportBackingReceipt, KernelStatus>;
+
+    fn abort_acquired_import_window_backing(
+        &mut self,
+        receipt: BootTransportBackingReceipt,
+    ) -> Result<(), (KernelStatus, BootTransportBackingReceipt)>;
+
+    fn initialize_import_window_content(
+        &mut self,
+        request: BootImportWindowWriteRequest<'_>,
+    ) -> Result<BootTransportContentReceipt, KernelStatus>;
+
+    fn seal_import_window(
+        &mut self,
+        request: BootImportWindowSealRequest,
+    ) -> Result<BootImportWindowSealReceipt, KernelStatus>;
+}
+
+/// Trusted writer 的只读、逐字节 canonical source。tail bytes 永远读作零；gateway
+/// 不取得 snapshot journal、任意 user pointer 或物理地址选择权。
+pub(crate) struct BootImportWindowWriteRequest<'a> {
+    binding: BootImportWindowContentBinding,
+    substrate: &'a BootMemorySubstrateStream<'a>,
+}
+
+impl BootImportWindowWriteRequest<'_> {
+    pub(crate) const fn binding(&self) -> BootImportWindowContentBinding {
+        self.binding
+    }
+
+    pub(crate) fn byte(&self, page_offset: usize) -> Result<u8, KernelStatus> {
+        if page_offset >= vm::PAGE_SIZE as usize {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        if page_offset >= self.binding.source_bytes() as usize {
+            return Ok(0);
+        }
+        let stream_offset = usize::try_from(self.binding.byte_offset())
+            .ok()
+            .and_then(|offset| offset.checked_add(page_offset))
+            .ok_or(KernelStatus::InvalidDescriptor)?;
+        let word = self
+            .substrate
+            .stream_word(stream_offset / core::mem::size_of::<u64>())
+            .map_err(|_| KernelStatus::InvalidDescriptor)?;
+        Ok(word.to_le_bytes()[stream_offset % core::mem::size_of::<u64>()])
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -497,6 +556,7 @@ enum BootMaterializerPhase {
     InstallPreparing,
     InstallPrepared,
     PagesPublished,
+    ImportWindowSealed,
     LayoutsSealed,
     LaunchDraftsPrepared,
     InitialHandleProducersPrepared,
@@ -512,6 +572,20 @@ enum BootMaterializerPhase {
     PublishedRollbackDetached,
     MaterializationFailed,
     Retired,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BootImportBuildCursor {
+    Inactive,
+    NeedPage,
+    NeedBacking(BootImportWindowPageRequest),
+    NeedVmResume(BootImportWindowPageRequest),
+    NeedContent {
+        page: BootImportWindowPageRequest,
+        binding: BootImportWindowContentBinding,
+    },
+    NeedSeal,
+    Complete,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -570,26 +644,12 @@ struct BootPageLocation {
 pub(crate) struct BootMemoryImportRoot {
     pub(crate) root_index: u32,
     pub(crate) role: RootRoleId,
-    pub(crate) process: ObjectRef,
-    pub(crate) thread: ObjectRef,
     pub(crate) address_space: AddressSpaceId,
-    pub(crate) lifecycle_epoch: crate::lifecycle::LifecycleEpoch,
-    pub(crate) context: BoundExecutionContext,
     pub(crate) placement_digest: [u8; 32],
-    pub(crate) initial_layout_seal: InitialLayoutSeal,
-    pub(crate) initial_layout_seal_digest: [u8; 32],
-    pub(crate) initial_handle_table: HandleTableSnapshotId,
     pub(crate) security_scope: SecurityScopeId,
     pub(crate) first_object_slot: u32,
     pub(crate) object_count: u32,
     pub(crate) object_set_digest: [u8; 32],
-    pub(crate) launch_authority: ObjectRef,
-    pub(crate) launch_operation: LaunchOperationId,
-    pub(crate) start_permit: ObjectRef,
-    pub(crate) root_input_digest: [u8; 32],
-    pub(crate) resident_pages: u64,
-    pub(crate) resident_attachments: u64,
-    pub(crate) materialization_digest: [u8; 32],
 }
 
 /// SYSTEM MM 私有 staging 所见的 one-object immutable import fact。
@@ -612,18 +672,14 @@ pub(crate) struct BootMemoryImportPage {
     pub(crate) content_policy: BootResidentContentPolicy,
 }
 
-/// kernel 交给 MM adapter 的短期只读 canonical view。该值不实现 Clone/Copy，且
-/// gateway 的 prepared receipt 不能借用它，因此 snapshot 在 syscall gate 外不可存活。
-pub(crate) struct BootMemoryImportSnapshot<'a> {
+/// Pre-seal canonical substrate 的短期 encoder view。它只在 materializer 写入 exact
+/// transport page 时借用既有 authority facts；不进入 MM ABI，也不能越过本次写调用存活。
+pub(crate) struct BootMemorySubstrateStream<'a> {
     generation: BootGenerationId,
     bundle_digest: [u8; 32],
     source_lease_epoch: u64,
     registry: BootObjectRegistryReceipt,
-    mm_start: StartFact,
-    handoff_object: ObjectRef,
     transfer_digest: [u8; 32],
-    import_operation_digest: [u8; 32],
-    ready_contract_digest: [u8; 32],
     roots: &'a [Option<BootMemoryImportRoot>],
     objects: &'a [Option<BootMemoryObjectRecord>],
     mapping_records: &'a [Option<MappingRecord>],
@@ -633,43 +689,7 @@ pub(crate) struct BootMemoryImportSnapshot<'a> {
     content_policies: &'a [Option<BootResidentContentPolicy>],
 }
 
-impl BootMemoryImportSnapshot<'_> {
-    pub(crate) const fn generation(&self) -> BootGenerationId {
-        self.generation
-    }
-
-    pub(crate) const fn bundle_digest(&self) -> [u8; 32] {
-        self.bundle_digest
-    }
-
-    pub(crate) const fn source_lease_epoch(&self) -> u64 {
-        self.source_lease_epoch
-    }
-
-    pub(crate) const fn registry(&self) -> BootObjectRegistryReceipt {
-        self.registry
-    }
-
-    pub(crate) const fn mm_start(&self) -> StartFact {
-        self.mm_start
-    }
-
-    pub(crate) const fn handoff_object(&self) -> ObjectRef {
-        self.handoff_object
-    }
-
-    pub(crate) const fn transfer_digest(&self) -> [u8; 32] {
-        self.transfer_digest
-    }
-
-    pub(crate) const fn import_operation_digest(&self) -> [u8; 32] {
-        self.import_operation_digest
-    }
-
-    pub(crate) const fn ready_contract_digest(&self) -> [u8; 32] {
-        self.ready_contract_digest
-    }
-
+impl BootMemorySubstrateStream<'_> {
     pub(crate) const fn root_count(&self) -> usize {
         self.roots.len()
     }
@@ -791,17 +811,63 @@ impl BootMemoryImportSnapshot<'_> {
     }
 }
 
+/// SYSTEM MM private import adapter 的 late-bound commit request。stream 已从 sealed window
+/// 读取；这里不再次借出 materializer snapshot，只绑定 current Armed handoff 与 exact counts。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct BootMemoryImportCommitRequest {
+    fact: crate::boot_memory_handoff::BootMemoryHandoffCommitFact,
+    root_count: u32,
+    object_count: u32,
+    resident_page_count: u32,
+}
+
+impl BootMemoryImportCommitRequest {
+    pub(crate) const fn fact(self) -> crate::boot_memory_handoff::BootMemoryHandoffCommitFact {
+        self.fact
+    }
+
+    pub(crate) const fn root_count(self) -> u32 {
+        self.root_count
+    }
+
+    pub(crate) const fn object_count(self) -> u32 {
+        self.object_count
+    }
+
+    pub(crate) const fn resident_page_count(self) -> u32 {
+        self.resident_page_count
+    }
+}
+
+/// Trusted SYSTEM MM adapter 完成 private candidate staging 后交回 kernel 的一次性计划。
+///
+/// 该 token 固定 exact late-bound request，允许 Ready composite 在永久关闭 import window
+/// 与 HiveBase scrub 的可重试阶段跨调用保存它。它不进入 ABI、不授予任何对象访问权，也不能
+/// 由 MM payload 构造；最终只能回到同一个 trusted gateway 做不可失败的 publish。
+#[must_use = "a prepared MM import must be committed or retired with its boot generation"]
+pub(crate) struct PreparedBootMemoryImport {
+    request: BootMemoryImportCommitRequest,
+}
+
+impl PreparedBootMemoryImport {
+    pub(crate) const fn from_trusted_gateway(request: BootMemoryImportCommitRequest) -> Self {
+        Self { request }
+    }
+
+    pub(crate) const fn request(&self) -> BootMemoryImportCommitRequest {
+        self.request
+    }
+}
+
 /// SYSTEM MM private import adapter。`PreparedImport` 必须 move-only；prepare Err 必须已经
 /// 撤销任何私有 staging，prepare Ok 后 commit 必须不可失败。
 pub(crate) trait BootMemoryImportGateway {
-    type PreparedImport;
-
     fn prepare_import(
         &mut self,
-        snapshot: BootMemoryImportSnapshot<'_>,
-    ) -> Result<Self::PreparedImport, KernelStatus>;
+        request: BootMemoryImportCommitRequest,
+    ) -> Result<PreparedBootMemoryImport, KernelStatus>;
 
-    fn commit_import(&mut self, prepared: Self::PreparedImport);
+    fn commit_import(&mut self, prepared: PreparedBootMemoryImport);
 }
 
 /// Single-generation owner of the pre-handoff MemoryObject namespace.
@@ -815,6 +881,7 @@ pub(crate) trait BootMemoryImportGateway {
 pub(crate) struct BootRootMaterializer<
     const OBJECTS: usize = MAX_BOOT_MEMORY_OBJECTS,
     const PAGES: usize = MAX_BOOT_RESIDENT_PAGES,
+    const IMPORT_PAGES: usize = MAX_BOOT_IMPORT_WINDOW_PAGES,
 > {
     generation: BootGenerationId,
     blueprint: BootGenerationBlueprint,
@@ -868,6 +935,12 @@ pub(crate) struct BootRootMaterializer<
     root_layout_generations: [Option<u32>; MAX_BOOT_ROOTS],
     root_initial_sp_offsets: [Option<u64>; MAX_BOOT_ROOTS],
     root_entropy_quality: [Option<u32>; MAX_BOOT_ROOTS],
+    root_import_windows: [Option<(u64, u64)>; MAX_BOOT_ROOTS],
+    import_window: BootImportWindowAuthority<IMPORT_PAGES>,
+    import_window_projection: Option<crate::lifecycle::BootImportWindowProjection>,
+    import_build_cursor: BootImportBuildCursor,
+    rejected_import_backing: Option<BootTransportBackingReceipt>,
+    prepared_mm_import: Option<PreparedBootMemoryImport>,
     root_layout_seals: [Option<InitialLayoutSeal>; MAX_BOOT_ROOTS],
     root_seal_digests: [Option<[u8; 32]>; MAX_BOOT_ROOTS],
     root_initial_handle_deadlines: [[Option<Deadline>; MAX_INITIAL_HANDLE_ENTRIES]; MAX_BOOT_ROOTS],
@@ -888,7 +961,9 @@ pub(crate) struct BootRootMaterializer<
     next_package_instance_id: u64,
 }
 
-impl<const OBJECTS: usize, const PAGES: usize> Drop for BootRootMaterializer<OBJECTS, PAGES> {
+impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize> Drop
+    for BootRootMaterializer<OBJECTS, PAGES, IMPORT_PAGES>
+{
     fn drop(&mut self) {
         debug_assert_eq!(
             self.phase,
@@ -898,7 +973,9 @@ impl<const OBJECTS: usize, const PAGES: usize> Drop for BootRootMaterializer<OBJ
     }
 }
 
-impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAGES> {
+impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
+    BootRootMaterializer<OBJECTS, PAGES, IMPORT_PAGES>
+{
     /// Initialize directly into caller-owned storage to avoid a large boot-stack return value.
     pub(crate) fn init_from_transaction(
         out: &mut MaybeUninit<Self>,
@@ -987,6 +1064,13 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
             core::ptr::addr_of_mut!((*this).root_layout_generations).write([None; MAX_BOOT_ROOTS]);
             core::ptr::addr_of_mut!((*this).root_initial_sp_offsets).write([None; MAX_BOOT_ROOTS]);
             core::ptr::addr_of_mut!((*this).root_entropy_quality).write([None; MAX_BOOT_ROOTS]);
+            core::ptr::addr_of_mut!((*this).root_import_windows).write([None; MAX_BOOT_ROOTS]);
+            core::ptr::addr_of_mut!((*this).import_window).write(BootImportWindowAuthority::new());
+            core::ptr::addr_of_mut!((*this).import_window_projection).write(None);
+            core::ptr::addr_of_mut!((*this).import_build_cursor)
+                .write(BootImportBuildCursor::Inactive);
+            core::ptr::addr_of_mut!((*this).rejected_import_backing).write(None);
+            core::ptr::addr_of_mut!((*this).prepared_mm_import).write(None);
             core::ptr::addr_of_mut!((*this).root_layout_seals).write([None; MAX_BOOT_ROOTS]);
             core::ptr::addr_of_mut!((*this).root_seal_digests).write([None; MAX_BOOT_ROOTS]);
             core::ptr::addr_of_mut!((*this).root_initial_handle_deadlines)
@@ -1187,6 +1271,21 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
         {
             return Err(BootMaterializerError::InvalidLayout);
         }
+        let expected_import_window = if root_index as u32 == self.blueprint.mm_root_index {
+            let (_, mapped_bytes) = self.import_stream_sizes()?;
+            let (gva, bytes) = layout
+                .import_window()
+                .ok_or(BootMaterializerError::InvalidLayout)?;
+            if bytes != mapped_bytes || vm::validate_page_range(gva, bytes).is_err() {
+                return Err(BootMaterializerError::InvalidLayout);
+            }
+            Some((gva, bytes))
+        } else {
+            if layout.import_window().is_some() {
+                return Err(BootMaterializerError::InvalidLayout);
+            }
+            None
+        };
 
         let root_mapping_count = root.blueprint.mapping_count as usize;
         let root_page_count = usize::try_from(root.blueprint.resident_pages())
@@ -1315,6 +1414,7 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
         self.root_layout_generations[root_index] = Some(layout.layout_generation());
         self.root_initial_sp_offsets[root_index] = Some(layout.initial_sp_offset());
         self.root_entropy_quality[root_index] = Some(layout.entropy_quality());
+        self.root_import_windows[root_index] = expected_import_window;
         self.next_capacity_root_index += 1;
         if self.next_capacity_root_index == self.blueprint.root_count {
             debug_assert_eq!(
@@ -1955,6 +2055,211 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
         Ok(())
     }
 
+    /// Encode and publish one bounded slice of the pre-seal SYSTEM MM substrate window. The
+    /// cursor is kernel-owned: a gateway or VM failure retains the exact next operation for
+    /// equal-identity retry and never re-reserves an earlier resident page.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn materialize_next_import_window<
+        G: BootResidentGateway,
+        const PROCESSES: usize,
+        const THREADS: usize,
+        const PERMITS: usize,
+        const HANDLES: usize,
+        const ADDRESS_SPACES: usize,
+        const AUTHORITIES: usize,
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+        const VM_POOL: usize,
+        const RESIDENTS: usize,
+        const ATTACHMENTS: usize,
+    >(
+        &mut self,
+        lifecycle: &mut StartCommitAuthority<
+            PROCESSES,
+            THREADS,
+            PERMITS,
+            HANDLES,
+            ADDRESS_SPACES,
+            AUTHORITIES,
+            PUB,
+            VM_POOL,
+        >,
+        gateway: &mut G,
+        resident: &mut ResidentPageAuthority<RESIDENTS, ATTACHMENTS>,
+    ) -> Result<bool, BootMaterializerError> {
+        if self.phase != BootMaterializerPhase::PagesPublished {
+            return Err(BootMaterializerError::WrongPhase);
+        }
+        let (roots, registry, transfer_digest) = self.preflight_import_substrate()?;
+        let root_count = self.blueprint.root_count as usize;
+        let substrate = BootMemorySubstrateStream {
+            generation: self.generation,
+            bundle_digest: self.blueprint.bundle_digest,
+            source_lease_epoch: self.source_lease_epoch,
+            registry,
+            transfer_digest,
+            roots: &roots[..root_count],
+            objects: &self.objects[..self.object_count],
+            mapping_records: &self.mapping_records[..self.reserved_mapping_count],
+            mapping_address_spaces: &self.mapping_address_spaces[..self.reserved_mapping_count],
+            page_locations: &self.page_locations[..self.reserved_page_count],
+            live_page_facts: &self.live_page_facts[..self.reserved_page_count],
+            content_policies: &self.content_policies[..self.reserved_page_count],
+        };
+
+        if self.import_build_cursor == BootImportBuildCursor::Inactive {
+            let mm_index = self.blueprint.mm_root_index as usize;
+            let mm_root = self
+                .blueprint
+                .root(mm_index)
+                .ok_or(BootMaterializerError::WrongRoot)?;
+            let address_space = self.root_address_space(mm_index as u32)?;
+            let (gva, mapped_bytes) =
+                self.root_import_windows[mm_index].ok_or(BootMaterializerError::InvalidLayout)?;
+            let (exact_bytes, expected_mapped_bytes) = self.import_stream_sizes()?;
+            if mapped_bytes != expected_mapped_bytes
+                || substrate.stream_word_count()? * core::mem::size_of::<u64>()
+                    != exact_bytes as usize
+            {
+                return Err(BootMaterializerError::InvalidLayout);
+            }
+            let seed = BootImportWindowSeed::new(
+                self.generation,
+                self.blueprint.bundle_digest,
+                self.source_lease_epoch,
+                mm_root.role,
+                address_space,
+                gva,
+                exact_bytes,
+                BOOT_MEMORY_IMPORT_STREAM_REVISION,
+                transfer_digest,
+            )
+            .ok_or(BootMaterializerError::InvalidLayout)?;
+            self.import_window
+                .begin(seed)
+                .map_err(BootMaterializerError::AuthorityRejected)?;
+            self.import_build_cursor = BootImportBuildCursor::NeedPage;
+        }
+
+        loop {
+            match self.import_build_cursor {
+                BootImportBuildCursor::Inactive | BootImportBuildCursor::Complete => {
+                    return Err(BootMaterializerError::WrongPhase)
+                }
+                BootImportBuildCursor::NeedPage => {
+                    let mm_index = self.blueprint.mm_root_index as usize;
+                    let address_space = self.root_address_space(mm_index as u32)?;
+                    let space = ObjectRef::new(
+                        HandleType::AddressSpace,
+                        address_space.slot,
+                        address_space.generation,
+                    )
+                    .ok_or(BootMaterializerError::InvalidLayout)?;
+                    let page = self
+                        .import_window
+                        .reserve_next_page(space, lifecycle, resident)
+                        .map_err(BootMaterializerError::AuthorityRejected)?;
+                    self.import_build_cursor = BootImportBuildCursor::NeedBacking(page);
+                }
+                BootImportBuildCursor::NeedBacking(page) => {
+                    if let Some(rejected) = self.rejected_import_backing.take() {
+                        if let Err((status, returned)) =
+                            gateway.abort_acquired_import_window_backing(rejected)
+                        {
+                            self.rejected_import_backing = Some(returned);
+                            return Err(BootMaterializerError::AuthorityRejected(status));
+                        }
+                    }
+                    let backing = gateway
+                        .acquire_import_window_backing(page)
+                        .map_err(BootMaterializerError::AuthorityRejected)?;
+                    match self.import_window.bind_reserved_page_backing(
+                        page.identity().page_index() as usize,
+                        backing,
+                        lifecycle,
+                        resident,
+                    ) {
+                        Ok(binding) => {
+                            self.import_build_cursor =
+                                BootImportBuildCursor::NeedContent { page, binding };
+                        }
+                        Err((status, rejected)) => {
+                            if let Some(rejected) = rejected {
+                                match gateway.abort_acquired_import_window_backing(rejected) {
+                                    Ok(()) => {
+                                        self.import_build_cursor =
+                                            BootImportBuildCursor::NeedBacking(page);
+                                    }
+                                    Err((abort_status, returned)) => {
+                                        self.rejected_import_backing = Some(returned);
+                                        return Err(BootMaterializerError::AuthorityRejected(
+                                            abort_status,
+                                        ));
+                                    }
+                                }
+                            } else {
+                                self.import_build_cursor =
+                                    BootImportBuildCursor::NeedVmResume(page);
+                            }
+                            return Err(BootMaterializerError::AuthorityRejected(status));
+                        }
+                    }
+                }
+                BootImportBuildCursor::NeedVmResume(page) => {
+                    let binding = self
+                        .import_window
+                        .resume_page_vm_binding(page.identity().page_index() as usize, lifecycle)
+                        .map_err(BootMaterializerError::AuthorityRejected)?;
+                    self.import_build_cursor = BootImportBuildCursor::NeedContent { page, binding };
+                }
+                BootImportBuildCursor::NeedContent { page, binding } => {
+                    let content = gateway
+                        .initialize_import_window_content(BootImportWindowWriteRequest {
+                            binding,
+                            substrate: &substrate,
+                        })
+                        .map_err(BootMaterializerError::AuthorityRejected)?;
+                    let complete = self
+                        .import_window
+                        .publish_bound_page(
+                            page.identity().page_index() as usize,
+                            content,
+                            lifecycle,
+                            resident,
+                        )
+                        .map_err(BootMaterializerError::AuthorityRejected)?;
+                    self.import_build_cursor = if complete {
+                        BootImportBuildCursor::NeedSeal
+                    } else {
+                        BootImportBuildCursor::NeedPage
+                    };
+                    if !complete {
+                        return Ok(false);
+                    }
+                }
+                BootImportBuildCursor::NeedSeal => {
+                    let request = self
+                        .import_window
+                        .seal_request()
+                        .map_err(BootMaterializerError::AuthorityRejected)?;
+                    let receipt = gateway
+                        .seal_import_window(request)
+                        .map_err(BootMaterializerError::AuthorityRejected)?;
+                    let projection = self
+                        .import_window
+                        .seal(receipt)
+                        .map_err(BootMaterializerError::AuthorityRejected)?;
+                    if projection.transfer_digest() != transfer_digest {
+                        return Err(BootMaterializerError::WrongTransaction);
+                    }
+                    self.import_window_projection = Some(projection);
+                    self.import_build_cursor = BootImportBuildCursor::Complete;
+                    self.phase = BootMaterializerPhase::ImportWindowSealed;
+                    return Ok(true);
+                }
+            }
+        }
+    }
+
     /// Seal every published BootWired AddressSpace as one generation-wide batch. All exact
     /// MappingRecord/PTE facts and every lifecycle seal are prepared before the first
     /// `Building -> InitialLayoutSealed` mutation; the commit half is allocation-free and
@@ -1981,7 +2286,7 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
             VM_POOL,
         >,
     ) -> Result<(), BootMaterializerError> {
-        if self.phase != BootMaterializerPhase::PagesPublished
+        if self.phase != BootMaterializerPhase::ImportWindowSealed
             || self.next_capacity_root_index != self.blueprint.root_count
         {
             return Err(BootMaterializerError::WrongPhase);
@@ -2037,7 +2342,14 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
                 startup_data_offset: root.startup_data_offset,
                 startup_data_bytes: root.startup_data_bytes,
                 env_mapping: None,
-                boot_import_window: None,
+                boot_import_window: if root_index == self.blueprint.mm_root_index as usize {
+                    Some(
+                        self.import_window_projection
+                            .ok_or(BootMaterializerError::WrongPhase)?,
+                    )
+                } else {
+                    None
+                },
                 layout_generation: self.root_layout_generations[root_index]
                     .ok_or(BootMaterializerError::InvalidLayout)?,
                 entropy_quality: self.root_entropy_quality[root_index]
@@ -3330,7 +3642,7 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
                 provides_ipc: endpoint_plan_count != 0,
                 requires_device_reclaim: false,
             },
-            |fact| {
+            |fact, _lifecycle| {
                 for plan in endpoint_plans[..endpoint_plan_count]
                     .iter_mut()
                     .map(Option::take)
@@ -3661,8 +3973,15 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
                 provides_ipc: endpoint_plan_count != 0,
                 requires_device_reclaim: false,
             },
-            |fact| {
+            |fact, lifecycle_view| {
+                let handoff_object = handoff_plan.object();
                 handoff.commit_arm(handoff_plan, fact);
+                let armed = handoff
+                    .armed_fact(handoff_object, fact)
+                    .expect("same-gate handoff arm must expose the exact committed fact");
+                self.import_window
+                    .arm(armed, lifecycle_view)
+                    .expect("pre-sealed window must bind to the exact MM StartFact");
                 for plan in endpoint_plans[..endpoint_plan_count]
                     .iter_mut()
                     .filter_map(Option::take)
@@ -3733,11 +4052,25 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
     }
 
     /// Transfer the fully verified registry to SYSTEM MM and publish first Ready in one composite.
-    /// Gateway prepare is the last fallible step; import commit, journal retirement, handoff
-    /// commit and Ready publication are one infallible mutation gate.
+    ///
+    /// The move-only gateway plan survives the safe, resumable middle state: every temporary PTE
+    /// is closed and fenced before HiveBase may scrub its backing, and the window is never reopened
+    /// after that point. Only a fully recycled `Closed` window may enter the final infallible import,
+    /// materializer-retirement, handoff-consumption and Ready publication gate.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn commit_boot_memory_handoff_and_mm_ready<
         G: BootMemoryImportGateway,
+        R: BootResidentGateway,
+        const PROCESSES: usize,
+        const THREADS: usize,
+        const PERMITS: usize,
+        const HANDLES: usize,
+        const ADDRESS_SPACES: usize,
+        const AUTHORITIES: usize,
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+        const VM_POOL: usize,
+        const RESIDENTS: usize,
+        const ATTACHMENTS: usize,
         const WAIT_THREADS: usize,
         const WAIT_SOURCES: usize,
         const WAIT_REGISTRATIONS: usize,
@@ -3746,14 +4079,26 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
         ledger: &mut BootGenerationLedger,
         handoff: &mut BootMemoryHandoffAuthority,
         gateway: &mut G,
-        waits: &mut WaitCore<WAIT_THREADS, WAIT_SOURCES, WAIT_REGISTRATIONS>,
         caller: PreparedBootRootReady,
+        lifecycle: &mut StartCommitAuthority<
+            PROCESSES,
+            THREADS,
+            PERMITS,
+            HANDLES,
+            ADDRESS_SPACES,
+            AUTHORITIES,
+            PUB,
+            VM_POOL,
+        >,
+        resident_gateway: &mut R,
+        resident: &mut ResidentPageAuthority<RESIDENTS, ATTACHMENTS>,
+        waits: &mut WaitCore<WAIT_THREADS, WAIT_SOURCES, WAIT_REGISTRATIONS>,
         presented_handoff: ObjectRef,
         ready_contract_digest: [u8; 32],
     ) -> Result<BootGenerationWaitCommit<BootGenerationHealth, WAIT_THREADS>, BootMaterializerError>
     {
         let start = caller.into_start_fact();
-        let (roots, registry, transfer_digest) =
+        let (_roots, registry, transfer_digest) =
             self.preflight_mm_transfer(start, presented_handoff)?;
         let handoff_plan = handoff
             .preflight_import_commit(
@@ -3766,32 +4111,74 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
         let ledger_plan = ledger
             .preflight_mm_handoff_ready(&handoff_plan, waits)
             .map_err(BootMaterializerError::LedgerRejected)?;
-        let import_operation_digest = handoff_plan.fact().import_operation_digest();
-        let root_count = self.blueprint.root_count as usize;
-        let prepared_import = gateway
-            .prepare_import(BootMemoryImportSnapshot {
-                generation: self.generation,
-                bundle_digest: self.blueprint.bundle_digest,
-                source_lease_epoch: self.source_lease_epoch,
-                registry,
-                mm_start: start,
-                handoff_object: presented_handoff,
-                transfer_digest,
-                import_operation_digest,
-                ready_contract_digest,
-                roots: &roots[..root_count],
-                objects: &self.objects[..self.object_count],
-                mapping_records: &self.mapping_records[..self.reserved_mapping_count],
-                mapping_address_spaces: &self.mapping_address_spaces[..self.reserved_mapping_count],
-                page_locations: &self.page_locations[..self.reserved_page_count],
-                live_page_facts: &self.live_page_facts[..self.reserved_page_count],
-                content_policies: &self.content_policies[..self.reserved_page_count],
-            })
-            .map_err(BootMaterializerError::AuthorityRejected)?;
+        let handoff_fact = handoff_plan.fact();
+        let request = BootMemoryImportCommitRequest {
+            fact: handoff_fact,
+            root_count: self.blueprint.root_count,
+            object_count: registry.object_count(),
+            resident_page_count: u32::try_from(self.reserved_page_count)
+                .map_err(|_| BootMaterializerError::CapacityExceeded)?,
+        };
+        if let Some(prepared) = self.prepared_mm_import.as_ref() {
+            if prepared.request() != request {
+                return Err(BootMaterializerError::WrongTransaction);
+            }
+        } else {
+            let prepared = gateway
+                .prepare_import(request)
+                .map_err(BootMaterializerError::AuthorityRejected)?;
+            if prepared.request() != request {
+                return Err(BootMaterializerError::WrongTransaction);
+            }
+            self.prepared_mm_import = Some(prepared);
+        }
+
+        match self.import_window.phase() {
+            BootImportWindowPhase::Armed => {
+                let prepared = self
+                    .import_window
+                    .prepare_close(presented_handoff, start, lifecycle, resident)
+                    .map_err(BootMaterializerError::AuthorityRejected)?;
+                self.import_window.commit_close(prepared, lifecycle);
+            }
+            BootImportWindowPhase::Closing | BootImportWindowPhase::Closed => {}
+            _ => return Err(BootMaterializerError::WrongPhase),
+        }
+
+        if self.import_window.phase() == BootImportWindowPhase::Closing {
+            let mut scrubbed = [const { None }; IMPORT_PAGES];
+            for (index, slot) in scrubbed
+                .iter_mut()
+                .enumerate()
+                .take(self.import_window.page_count())
+            {
+                let scrub = self
+                    .import_window
+                    .scrub_request(index)
+                    .map_err(BootMaterializerError::AuthorityRejected)?;
+                *slot = Some(
+                    resident_gateway
+                        .scrub_backing(scrub)
+                        .map_err(BootMaterializerError::AuthorityRejected)?,
+                );
+            }
+            let prepared = self
+                .import_window
+                .prepare_recycle(scrubbed, resident)
+                .map_err(|(status, _)| BootMaterializerError::AuthorityRejected(status))?;
+            self.import_window.commit_recycle(prepared, resident);
+        }
+        if self.import_window.phase() != BootImportWindowPhase::Closed {
+            return Err(BootMaterializerError::WrongPhase);
+        }
 
         // No fallible operation is permitted below this line. The order is the authority order:
         // MM private registry first, then materializer retirement, handoff consumption, ledger
         // fact and finally the externally visible Ready bit.
+        let prepared_import = self
+            .prepared_mm_import
+            .take()
+            .expect("Ready preflight retains the exact MM import plan");
         gateway.commit_import(prepared_import);
         self.commit_retire_after_mm_import();
         let committed = handoff.commit_import(handoff_plan);
@@ -3818,7 +4205,52 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
             return Err(BootMaterializerError::WrongTransaction);
         }
 
-        let _capacity_digest = self.capacity_journal_digest(registry)?;
+        let (roots, substrate_registry, transfer_digest) = self.preflight_import_substrate()?;
+        let projection = self
+            .import_window_projection
+            .ok_or(BootMaterializerError::WrongPhase)?;
+        if substrate_registry != registry || projection.transfer_digest() != transfer_digest {
+            return Err(BootMaterializerError::WrongTransaction);
+        }
+        Ok((roots, registry, transfer_digest))
+    }
+
+    fn preflight_import_substrate(
+        &self,
+    ) -> Result<
+        (
+            [Option<BootMemoryImportRoot>; MAX_BOOT_ROOTS],
+            BootObjectRegistryReceipt,
+            [u8; 32],
+        ),
+        BootMaterializerError,
+    > {
+        let registry = self
+            .object_registry_receipt
+            .ok_or(BootMaterializerError::WrongPhase)?;
+
+        let recomputed_registry_digest = object_registry_digest(
+            self.generation,
+            self.blueprint.bundle_digest,
+            &self.objects,
+            &self.root_receipts,
+            self.object_count,
+            self.blueprint.root_count,
+            self.next_mapping_id,
+            self.next_security_scope_id,
+        );
+        if registry.generation != self.generation
+            || registry.bundle_digest != self.blueprint.bundle_digest
+            || registry.object_count != self.object_count as u32
+            || registry.root_count != self.blueprint.root_count
+            || registry.next_object_slot != self.object_count as u32
+            || registry.object_slot_generation_high_water == 0
+            || registry.next_mapping_id != self.next_mapping_id
+            || registry.next_security_scope_id != self.next_security_scope_id
+            || registry.registry_digest != recomputed_registry_digest
+        {
+            return Err(BootMaterializerError::WrongTransaction);
+        }
         let mut roots = [None; MAX_BOOT_ROOTS];
 
         for root_index in 0..self.blueprint.root_count as usize {
@@ -3826,7 +4258,6 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
                 .blueprint
                 .root(root_index)
                 .ok_or(BootMaterializerError::WrongRoot)?;
-            let draft = self.root_launch_draft(root_index)?;
             let object_set =
                 self.root_receipts[root_index].ok_or(BootMaterializerError::WrongPhase)?;
             let address_space =
@@ -3834,51 +4265,21 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
             let placement_digest = self.root_layout_digests[root_index]
                 .filter(|digest| !digest_is_zero(digest))
                 .ok_or(BootMaterializerError::WrongPhase)?;
-            let initial_layout_seal =
-                self.root_layout_seals[root_index].ok_or(BootMaterializerError::WrongPhase)?;
-            let initial_layout_seal_digest = self.root_seal_digests[root_index]
-                .filter(|digest| !digest_is_zero(digest))
-                .ok_or(BootMaterializerError::WrongPhase)?;
-            let initial_handle_table = self.root_initial_handle_snapshots[root_index]
-                .filter(|snapshot| !digest_is_zero(&snapshot.bytes()))
-                .ok_or(BootMaterializerError::WrongPhase)?;
             if object_set.generation != self.generation
                 || object_set.root_index != root_index as u32
                 || object_set.role != root.role
-                || draft.address_space() != address_space
-                || draft.context().process != draft.process()
-                || initial_layout_seal.generation != self.generation.raw()
-                || initial_layout_seal_digest
-                    != crate::lifecycle::initial_layout_seal_digest_for_authority(
-                        &initial_layout_seal,
-                    )
             {
                 return Err(BootMaterializerError::WrongTransaction);
             }
-            let root_materialization = self.root_materialization_receipt(root_index, registry)?;
             roots[root_index] = Some(BootMemoryImportRoot {
                 root_index: root_index as u32,
                 role: root.role,
-                process: draft.process(),
-                thread: draft.thread(),
                 address_space,
-                lifecycle_epoch: draft.lifecycle_epoch(),
-                context: draft.context(),
                 placement_digest,
-                initial_layout_seal,
-                initial_layout_seal_digest,
-                initial_handle_table,
                 security_scope: object_set.security_scope,
                 first_object_slot: object_set.first_object_slot,
                 object_count: object_set.object_count,
                 object_set_digest: object_set.object_set_digest,
-                launch_authority: root_materialization.launch_authority(),
-                launch_operation: root_materialization.launch_operation(),
-                start_permit: root_materialization.start_permit(),
-                root_input_digest: root_materialization.root_input_digest(),
-                resident_pages: root_materialization.resident_pages(),
-                resident_attachments: root_materialization.resident_attachments(),
-                materialization_digest: root_materialization.materialization_digest(),
             });
         }
 
@@ -3905,16 +4306,12 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
             self.validate_live_page(index, location, fact)?;
         }
         let root_count = self.blueprint.root_count as usize;
-        let snapshot = BootMemoryImportSnapshot {
+        let substrate = BootMemorySubstrateStream {
             generation: self.generation,
             bundle_digest: self.blueprint.bundle_digest,
             source_lease_epoch: self.source_lease_epoch,
             registry,
-            mm_start: start,
-            handoff_object: presented_handoff,
             transfer_digest: [0; 32],
-            import_operation_digest: [0; 32],
-            ready_contract_digest: [0; 32],
             roots: &roots[..root_count],
             objects: &self.objects[..self.object_count],
             mapping_records: &self.mapping_records[..self.reserved_mapping_count],
@@ -3923,7 +4320,7 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
             live_page_facts: &self.live_page_facts[..self.reserved_page_count],
             content_policies: &self.content_policies[..self.reserved_page_count],
         };
-        let transfer_digest = snapshot.canonical_transfer_digest()?;
+        let transfer_digest = substrate.canonical_transfer_digest()?;
         Ok((roots, registry, transfer_digest))
     }
 
@@ -4031,6 +4428,8 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
     /// own canonical mechanism state; this method only destroys the materializer's shadow copy.
     fn commit_retire_after_mm_import(&mut self) {
         assert_eq!(self.phase, BootMaterializerPhase::MmStarted);
+        assert_eq!(self.import_window.phase(), BootImportWindowPhase::Closed);
+        assert!(self.prepared_mm_import.is_none());
 
         for slot in &mut self.root_launch_capacity {
             *slot = MaybeUninit::uninit();
@@ -4106,6 +4505,11 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
         self.root_layout_generations.fill(None);
         self.root_initial_sp_offsets.fill(None);
         self.root_entropy_quality.fill(None);
+        self.root_import_windows.fill(None);
+        self.import_window = BootImportWindowAuthority::new();
+        self.import_window_projection = None;
+        self.import_build_cursor = BootImportBuildCursor::Inactive;
+        self.rejected_import_backing = None;
         self.root_layout_seals.fill(None);
         self.root_seal_digests.fill(None);
         for deadlines in &mut self.root_initial_handle_deadlines {
@@ -4867,6 +5271,15 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
         }
         if matches!(
             self.phase,
+            BootMaterializerPhase::PagesPublished | BootMaterializerPhase::ImportWindowSealed
+        ) && self.import_window.phase() != BootImportWindowPhase::Vacant
+            && self.import_window.phase() != BootImportWindowPhase::Closed
+        {
+            self.close_import_window_before_layout_seal(lifecycle, gateway, resident)?;
+            self.phase = BootMaterializerPhase::PagesPublished;
+        }
+        if matches!(
+            self.phase,
             BootMaterializerPhase::LaunchDraftsPrepared | BootMaterializerPhase::LaunchDraftsFailed
         ) {
             let mut prepared =
@@ -4950,8 +5363,17 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
             self.phase = BootMaterializerPhase::LayoutsSealed;
         }
 
-        let restore_seals_on_prepare_failure = self.phase == BootMaterializerPhase::LayoutsSealed;
-        if restore_seals_on_prepare_failure {
+        if self.phase == BootMaterializerPhase::LayoutsSealed {
+            self.close_import_window_for_prestart_rollback(lifecycle, gateway, resident)?;
+        }
+
+        // A sealed transport window can only be closed monotonically. Once its PTEs are gone,
+        // rollback retries continue from Building semantic layouts; they must never recreate the
+        // temporary readable projection merely to restore an earlier seal.
+        let rollback_sealed_layouts = self.phase == BootMaterializerPhase::LayoutsSealed;
+        let restore_seals_on_prepare_failure =
+            rollback_sealed_layouts && self.import_window_projection.is_none();
+        if rollback_sealed_layouts {
             let mut prepared =
                 [const { MaybeUninit::<PreparedBootLayoutRollback>::uninit() }; MAX_BOOT_ROOTS];
             let mut prepared_count = 0usize;
@@ -5262,6 +5684,181 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
         ))
     }
 
+    fn close_import_window_for_prestart_rollback<
+        G: BootResidentGateway,
+        const PROCESSES: usize,
+        const THREADS: usize,
+        const PERMITS: usize,
+        const HANDLES: usize,
+        const ADDRESS_SPACES: usize,
+        const AUTHORITIES: usize,
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+        const VM_POOL: usize,
+        const RESIDENTS: usize,
+        const ATTACHMENTS: usize,
+    >(
+        &mut self,
+        lifecycle: &mut StartCommitAuthority<
+            PROCESSES,
+            THREADS,
+            PERMITS,
+            HANDLES,
+            ADDRESS_SPACES,
+            AUTHORITIES,
+            PUB,
+            VM_POOL,
+        >,
+        gateway: &mut G,
+        resident: &mut ResidentPageAuthority<RESIDENTS, ATTACHMENTS>,
+    ) -> Result<(), BootMaterializerError> {
+        match self.import_window.phase() {
+            BootImportWindowPhase::Sealed => {
+                let prepared = self
+                    .import_window
+                    .prepare_prestart_close(lifecycle, resident)
+                    .map_err(BootMaterializerError::AuthorityRejected)?;
+                self.import_window.commit_close(prepared, lifecycle);
+            }
+            BootImportWindowPhase::Closing | BootImportWindowPhase::Closed => {}
+            _ => return Err(BootMaterializerError::WrongPhase),
+        }
+        if self.import_window.phase() == BootImportWindowPhase::Closing {
+            let mut scrubbed = [const { None }; IMPORT_PAGES];
+            for (index, slot) in scrubbed
+                .iter_mut()
+                .enumerate()
+                .take(self.import_window.page_count())
+            {
+                let request = self
+                    .import_window
+                    .scrub_request(index)
+                    .map_err(BootMaterializerError::AuthorityRejected)?;
+                *slot = Some(
+                    gateway
+                        .scrub_backing(request)
+                        .map_err(BootMaterializerError::AuthorityRejected)?,
+                );
+            }
+            let prepared = self
+                .import_window
+                .prepare_recycle(scrubbed, resident)
+                .map_err(|(status, _)| BootMaterializerError::AuthorityRejected(status))?;
+            self.import_window.commit_recycle(prepared, resident);
+        }
+        if self.import_window.phase() != BootImportWindowPhase::Closed {
+            return Err(BootMaterializerError::WrongPhase);
+        }
+        Ok(())
+    }
+
+    /// Terminal teardown before InitialLayoutSeal exists. At most one canonical tail page can be
+    /// non-live; it is returned first, then the complete live prefix is unfenced from the Building
+    /// AddressSpace and scrubbed. The transport journal is monotonically closed and never rebuilt.
+    fn close_import_window_before_layout_seal<
+        G: BootResidentGateway,
+        const PROCESSES: usize,
+        const THREADS: usize,
+        const PERMITS: usize,
+        const HANDLES: usize,
+        const ADDRESS_SPACES: usize,
+        const AUTHORITIES: usize,
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+        const VM_POOL: usize,
+        const RESIDENTS: usize,
+        const ATTACHMENTS: usize,
+    >(
+        &mut self,
+        lifecycle: &mut StartCommitAuthority<
+            PROCESSES,
+            THREADS,
+            PERMITS,
+            HANDLES,
+            ADDRESS_SPACES,
+            AUTHORITIES,
+            PUB,
+            VM_POOL,
+        >,
+        gateway: &mut G,
+        resident: &mut ResidentPageAuthority<RESIDENTS, ATTACHMENTS>,
+    ) -> Result<(), BootMaterializerError> {
+        if self.import_window.phase() == BootImportWindowPhase::Vacant {
+            return Ok(());
+        }
+        if let Some(rejected) = self.rejected_import_backing.take() {
+            if let Err((status, returned)) = gateway.abort_acquired_import_window_backing(rejected)
+            {
+                self.rejected_import_backing = Some(returned);
+                return Err(BootMaterializerError::AuthorityRejected(status));
+            }
+        }
+        while self.import_window.has_nonlive_building_tail() {
+            let scrubbed = match self
+                .import_window
+                .building_tail_scrub_request()
+                .map_err(BootMaterializerError::AuthorityRejected)?
+            {
+                Some(request) => Some(
+                    gateway
+                        .scrub_backing(request)
+                        .map_err(BootMaterializerError::AuthorityRejected)?,
+                ),
+                None => None,
+            };
+            self.import_window
+                .abort_building_tail(scrubbed, lifecycle, resident)
+                .map_err(BootMaterializerError::AuthorityRejected)?;
+        }
+        if matches!(
+            self.import_window.phase(),
+            BootImportWindowPhase::Building
+                | BootImportWindowPhase::PagesLive
+                | BootImportWindowPhase::Sealed
+        ) {
+            if self.import_window.live_page_count() == 0 {
+                self.import_window
+                    .close_empty_build()
+                    .map_err(BootMaterializerError::AuthorityRejected)?;
+            } else {
+                let prepared = self
+                    .import_window
+                    .prepare_building_abort(lifecycle, resident)
+                    .map_err(BootMaterializerError::AuthorityRejected)?;
+                self.import_window
+                    .commit_building_abort(prepared, lifecycle);
+            }
+        }
+        if self.import_window.phase() == BootImportWindowPhase::Closing {
+            let mut scrubbed = [const { None }; IMPORT_PAGES];
+            for (index, slot) in scrubbed
+                .iter_mut()
+                .enumerate()
+                .take(self.import_window.page_count())
+            {
+                let request = self
+                    .import_window
+                    .scrub_request(index)
+                    .map_err(BootMaterializerError::AuthorityRejected)?;
+                *slot = Some(
+                    gateway
+                        .scrub_backing(request)
+                        .map_err(BootMaterializerError::AuthorityRejected)?,
+                );
+            }
+            let prepared = self
+                .import_window
+                .prepare_recycle(scrubbed, resident)
+                .map_err(|(status, _)| BootMaterializerError::AuthorityRejected(status))?;
+            self.import_window.commit_recycle(prepared, resident);
+        }
+        if self.import_window.phase() != BootImportWindowPhase::Closed {
+            return Err(BootMaterializerError::WrongPhase);
+        }
+        self.import_window_projection = None;
+        self.import_build_cursor = BootImportBuildCursor::Inactive;
+        self.rejected_import_backing = None;
+        Ok(())
+    }
+
     fn abort_published_rollback_preparation<
         const PROCESSES: usize,
         const THREADS: usize,
@@ -5342,6 +5939,13 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
         if matches!(
             self.phase,
             BootMaterializerPhase::PagesPublished
+                | BootMaterializerPhase::ImportWindowSealed
+                | BootMaterializerPhase::LayoutsSealed
+                | BootMaterializerPhase::LaunchDraftsPrepared
+                | BootMaterializerPhase::InitialHandleProducersPrepared
+                | BootMaterializerPhase::InitialHandlesStaged
+                | BootMaterializerPhase::PmStarted
+                | BootMaterializerPhase::MmStarted
                 | BootMaterializerPhase::PublishedRollbackPrepared
                 | BootMaterializerPhase::PublishedRollbackDetached
                 | BootMaterializerPhase::Retired
@@ -5650,6 +6254,11 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
         self.root_contexts[index].ok_or(BootMaterializerError::WrongPhase)
     }
 
+    #[cfg(test)]
+    pub(crate) const fn import_window_phase(&self) -> BootImportWindowPhase {
+        self.import_window.phase()
+    }
+
     fn root_address_space(&self, root_index: u32) -> Result<AddressSpaceId, BootMaterializerError> {
         let index = root_index as usize;
         if index >= self.blueprint.root_count as usize || index >= self.owned_address_space_count {
@@ -5717,6 +6326,33 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
         } else {
             Ok(())
         }
+    }
+
+    fn import_stream_sizes(&self) -> Result<(u64, u64), BootMaterializerError> {
+        let words = expected_stream_words(
+            self.blueprint.root_count as usize,
+            self.blueprint.requirements.memory_objects as usize,
+            usize::try_from(self.blueprint.requirements.resident_pages())
+                .map_err(|_| BootMaterializerError::CapacityExceeded)?,
+        )
+        .ok_or(BootMaterializerError::CapacityExceeded)?;
+        let exact_bytes = u64::try_from(words)
+            .ok()
+            .and_then(|words| words.checked_mul(core::mem::size_of::<u64>() as u64))
+            .ok_or(BootMaterializerError::CapacityExceeded)?;
+        let mapped_bytes = exact_bytes
+            .checked_add(vm::PAGE_SIZE - 1)
+            .map(|bytes| bytes & !(vm::PAGE_SIZE - 1))
+            .filter(|bytes| *bytes != 0)
+            .ok_or(BootMaterializerError::CapacityExceeded)?;
+        let exact_bytes_usize =
+            usize::try_from(exact_bytes).map_err(|_| BootMaterializerError::CapacityExceeded)?;
+        if exact_bytes_usize > MM_BOOT_IMPORT_MAX_BYTES
+            || mapped_bytes / vm::PAGE_SIZE > IMPORT_PAGES as u64
+        {
+            return Err(BootMaterializerError::CapacityExceeded);
+        }
+        Ok((exact_bytes, mapped_bytes))
     }
 
     fn page_identity(
@@ -6018,10 +6654,10 @@ fn encode_stream_record_word(
         }
         _ => {}
     }
-    if payload_words > BOOT_MEMORY_IMPORT_ROOT_PAYLOAD_WORDS {
+    if payload_words > BOOT_MEMORY_IMPORT_OBJECT_PAYLOAD_WORDS {
         return Err(BootMaterializerError::CapacityExceeded);
     }
-    let mut payload = [0u64; BOOT_MEMORY_IMPORT_ROOT_PAYLOAD_WORDS];
+    let mut payload = [0u64; BOOT_MEMORY_IMPORT_OBJECT_PAYLOAD_WORDS];
     encode(&mut payload[..payload_words])?;
     payload
         .get(field - BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS)
@@ -6030,15 +6666,15 @@ fn encode_stream_record_word(
 }
 
 fn encode_boot_memory_import_header(
-    snapshot: &BootMemoryImportSnapshot<'_>,
+    substrate: &BootMemorySubstrateStream<'_>,
     logical_words: usize,
     output: &mut [u64; BOOT_MEMORY_IMPORT_HEADER_WORDS],
 ) -> Result<(), BootMaterializerError> {
-    let root_count = u32::try_from(snapshot.root_count())
+    let root_count = u32::try_from(substrate.root_count())
         .map_err(|_| BootMaterializerError::CapacityExceeded)?;
-    let object_count = u32::try_from(snapshot.object_count())
+    let object_count = u32::try_from(substrate.object_count())
         .map_err(|_| BootMaterializerError::CapacityExceeded)?;
-    let page_count = u32::try_from(snapshot.resident_page_count())
+    let page_count = u32::try_from(substrate.resident_page_count())
         .map_err(|_| BootMaterializerError::CapacityExceeded)?;
     output[0] = BOOT_MEMORY_IMPORT_STREAM_MAGIC;
     output[1] = u64::from(BOOT_MEMORY_IMPORT_STREAM_REVISION);
@@ -6046,46 +6682,17 @@ fn encode_boot_memory_import_header(
         u64::try_from(logical_words).map_err(|_| BootMaterializerError::CapacityExceeded)?;
     output[3] = pack_u32(root_count, object_count);
     output[4] = pack_u32(page_count, 0);
-    output[5] = snapshot.generation.raw();
-    output[6] = snapshot.source_lease_epoch;
-    put_digest_words(output, 7, snapshot.bundle_digest)?;
+    output[5] = substrate.generation.raw();
+    output[6] = substrate.source_lease_epoch;
+    put_digest_words(output, 7, substrate.bundle_digest)?;
     output[11] = pack_u32(
-        snapshot.registry.next_object_slot(),
-        snapshot.registry.object_slot_generation_high_water(),
+        substrate.registry.next_object_slot(),
+        substrate.registry.object_slot_generation_high_water(),
     );
-    output[12] = snapshot.registry.next_mapping_id();
-    output[13] = snapshot.registry.next_security_scope_id();
-    put_digest_words(output, 14, snapshot.registry.registry_digest())?;
-    put_digest_words(output, 18, snapshot.transfer_digest)?;
-    put_object_ref_words(output, 22, snapshot.mm_start.process)?;
-    put_object_ref_words(output, 24, snapshot.mm_start.thread)?;
-    output[26] = snapshot.mm_start.launch.raw();
-    output[27] = snapshot.mm_start.lifecycle_epoch.raw();
-    put_digest_words(
-        output,
-        28,
-        *snapshot.mm_start.initial_grant_digest.as_bytes(),
-    )?;
-    put_digest_words(output, 32, snapshot.mm_start.initial_layout_seal_digest)?;
-    output[36] = pack_identity(
-        snapshot.mm_start.address_space.slot,
-        snapshot.mm_start.address_space.generation,
-    );
-    output[37] = match snapshot.mm_start.issuer {
-        crate::lifecycle::PermitIssuer::BootServiceSet { generation } => generation.raw(),
-        crate::lifecycle::PermitIssuer::Assembler { .. } => {
-            return Err(BootMaterializerError::InvalidContext)
-        }
-    };
-    let (subject_generation, subject_role) = boot_subject(snapshot.mm_start.context.subject)?;
-    output[38] = subject_generation;
-    output[39] = subject_role;
-    output[40] = snapshot.mm_start.context.workspace.raw();
-    output[41] = snapshot.mm_start.context.package_instance.raw();
-    put_object_ref_words(output, 42, snapshot.mm_start.context.process)?;
-    output[44] = u64::from(snapshot.mm_start.abi_revision);
-    output[45] = snapshot.mm_start.start_commit_sequence;
-    put_object_ref_words(output, 46, snapshot.handoff_object)?;
+    output[12] = substrate.registry.next_mapping_id();
+    output[13] = substrate.registry.next_security_scope_id();
+    put_digest_words(output, 14, substrate.registry.registry_digest())?;
+    put_digest_words(output, 18, substrate.transfer_digest)?;
     Ok(())
 }
 
@@ -6099,60 +6706,11 @@ fn encode_boot_memory_import_root(
     let root = root.ok_or(BootMaterializerError::WrongPhase)?;
     output[0] = pack_u32(root.root_index, 0);
     output[1] = root.role.raw();
-    put_object_ref_words(output, 2, root.process)?;
-    put_object_ref_words(output, 4, root.thread)?;
-    output[6] = pack_identity(root.address_space.slot, root.address_space.generation);
-    output[7] = root.lifecycle_epoch.raw();
-    let (subject_generation, subject_role) = boot_subject(root.context.subject)?;
-    output[8] = subject_generation;
-    output[9] = subject_role;
-    output[10] = root.context.workspace.raw();
-    output[11] = root.context.package_instance.raw();
-    put_object_ref_words(output, 12, root.context.process)?;
-    put_digest_words(output, 14, root.placement_digest)?;
-    output[18] = root.initial_layout_seal.generation;
-    output[19] = root.initial_layout_seal.launch_operation.raw();
-    output[20] = root.initial_layout_seal.assembly_revision.raw();
-    put_digest_words(output, 21, root.initial_layout_seal.mapping_set_digest)?;
-    match root.initial_layout_seal.pager {
-        InitialPagerMode::BootWired { generation, role } => {
-            output[25] = 1;
-            output[26] = generation.raw();
-            output[27] = role.raw();
-        }
-        InitialPagerMode::ServicePager(_) => return Err(BootMaterializerError::InvalidLayout),
-    }
-    output[28] = u64::from(root.initial_layout_seal.startup_abi_revision);
-    output[29] = root
-        .initial_layout_seal
-        .startup_mapping
-        .map(MappingId::raw)
-        .unwrap_or(0);
-    output[30] = pack_u32(
-        root.initial_layout_seal.startup_data_offset,
-        root.initial_layout_seal.startup_data_bytes,
-    );
-    output[31] = root
-        .initial_layout_seal
-        .env_mapping
-        .map(MappingId::raw)
-        .unwrap_or(0);
-    output[32] = pack_u32(
-        root.initial_layout_seal.layout_generation,
-        root.initial_layout_seal.entropy_quality,
-    );
-    put_digest_words(output, 33, root.initial_layout_seal_digest)?;
-    put_digest_words(output, 37, root.initial_handle_table.bytes())?;
-    output[41] = root.security_scope.raw();
-    output[42] = pack_u32(root.first_object_slot, root.object_count);
-    put_digest_words(output, 43, root.object_set_digest)?;
-    put_object_ref_words(output, 47, root.launch_authority)?;
-    output[49] = root.launch_operation.raw();
-    put_object_ref_words(output, 50, root.start_permit)?;
-    put_digest_words(output, 52, root.root_input_digest)?;
-    output[56] = root.resident_pages;
-    output[57] = root.resident_attachments;
-    put_digest_words(output, 58, root.materialization_digest)?;
+    output[2] = pack_identity(root.address_space.slot, root.address_space.generation);
+    put_digest_words(output, 3, root.placement_digest)?;
+    output[7] = root.security_scope.raw();
+    output[8] = pack_u32(root.first_object_slot, root.object_count);
+    put_digest_words(output, 9, root.object_set_digest)?;
     Ok(())
 }
 
@@ -6345,19 +6903,6 @@ fn put_digest_words(
     Ok(())
 }
 
-fn put_object_ref_words(
-    output: &mut [u64],
-    start: usize,
-    object: ObjectRef,
-) -> Result<(), BootMaterializerError> {
-    let words = output
-        .get_mut(start..start + 2)
-        .ok_or(BootMaterializerError::CapacityExceeded)?;
-    words[0] = object.kind as u64;
-    words[1] = pack_identity(object.slot, object.generation);
-    Ok(())
-}
-
 const fn pack_identity(slot: u32, generation: u32) -> u64 {
     pack_u32(slot, generation)
 }
@@ -6430,9 +6975,13 @@ fn object_registry_digest<const OBJECTS: usize>(
     *hasher.finalize().as_bytes()
 }
 
-fn hash_materializer_provenance<const OBJECTS: usize, const PAGES: usize>(
+fn hash_materializer_provenance<
+    const OBJECTS: usize,
+    const PAGES: usize,
+    const IMPORT_PAGES: usize,
+>(
     hasher: &mut blake3::Hasher,
-    materializer: &BootRootMaterializer<OBJECTS, PAGES>,
+    materializer: &BootRootMaterializer<OBJECTS, PAGES, IMPORT_PAGES>,
 ) {
     hasher.update(&materializer.generation.raw().to_le_bytes());
     hasher.update(&materializer.blueprint.bundle_digest);

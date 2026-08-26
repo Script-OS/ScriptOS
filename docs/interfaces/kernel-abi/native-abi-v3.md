@@ -647,7 +647,7 @@ fallback。完整 stream revision/record schema 属于 boot-memory import storag
 **StartFact 的 InitialLayoutSealDigest canonical 字节格式**（当前实现阶段）：
 
 ```text
-domain                         "ScriptOS InitialLayoutSeal v3\0"
+domain                         "ScriptOS InitialLayoutSeal v4\0"
 seal_generation                u64 LE
 launch_operation_id            u64 LE
 assembly_revision_id           u64 LE
@@ -669,19 +669,30 @@ if ServicePager:
   fault_budget_per_thread        u32 LE
   fault_budget_per_address_space u32 LE
 startup_abi_revision           u16 LE  # exact Startup ABI revision
-startup_mapping_id             u64 LE  # v3 必须 nonzero
+startup_mapping_id             u64 LE  # v4 必须 nonzero
 startup_data_offset            u32 LE
 startup_data_bytes             u32 LE  # 128..=65536，完整位于 startup mapping
 env_mapping_id                 u64 LE  # None = 0
+boot_import_window_present     u8      # 0=None, 1=Some；仅SYSTEM MM允许Some
+if boot_import_window_present == 1:
+  boot_generation_id           u64 LE
+  root_role_id                 u64 LE
+  window_gva                   u64 LE
+  exact_byte_count             u64 LE
+  schema_revision              u32 LE
+  source_lease_epoch           u64 LE
+  source_seal_epoch            u64 LE
+  transfer_digest              [u8; 32]
 layout_generation              u32 LE
 entropy_quality                u32 LE
 ```
 
-它与 `MappingSetDigest` 分层，后者只提交按 MappingId 升序编码的 records。v3 直接取代
-从未激活的 v2，不保留 decoder；StartupData mapping 必须是同代、RO+NX、content-sealed、
+它与 `MappingSetDigest` 分层，后者只提交按 MappingId 升序编码的 records。v4 直接取代
+旧v2/v3，不保留 decoder；StartupData mapping 必须是同代、RO+NX、content-sealed、
 `FullyMapped`，可选 EnvBlock mapping 必须满足相同属性且与 StartupData mapping 不同。
-未来增加 NativeLoadPlanDigest 时必须再次推进 domain 版本；BootWired 分支不编码任何伪
-Pager Endpoint/Process。
+非SYSTEM MM root的`boot_import_window_present`必须为0；SYSTEM MM的Some值必须与sealed RO+NX
+transport PTE、source seal和shared v2 verifier所得transfer digest全等。未来增加NativeLoadPlanDigest时
+必须再次推进domain版本；BootWired分支不编码任何伪Pager Endpoint/Process。
 
 **StartFact 的 InitialGrantDigest canonical 字节格式**（D113，审计 only——不成为
 handle、不做运行时授权判断）：`InitialGrantDigest` = domain-separated
@@ -765,7 +776,7 @@ InitialHandle transaction 可以执行终态前的线性 Move。
 
 `_start` 必须使用 PC-relative 序列自行建立 `gp`，系统不注入 linker global pointer。
 StartupData 在首次 entry 前必须完整 resident、RO+NX、content-sealed，并由
-InitialLayoutSeal v3 绑定 exact mapping/range/revision；EnvBlock 是另一块 RO+NX sealed
+InitialLayoutSeal v4 绑定 exact mapping/range/revision；EnvBlock 是另一块 RO+NX sealed
 mapping。任何保留寄存器获得语义都必须提升 Startup ABI revision，不能用旧二进制探测。
 
 StartupData v1 是 little-endian、4KiB-aligned mapping 中的 canonical byte sequence；总长度

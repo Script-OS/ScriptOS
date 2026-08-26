@@ -298,12 +298,13 @@ SecurityScope、WorkspaceId 与
 generation、LaunchOperation、AssemblyRevision、MappingSetDigest、exact InitialPagerMode
 （`BootWired` 的 generation/role，或 `ServicePager` 的
 AddressSpace/Endpoint/PagerProcess/PagerEpoch/budget）、Startup ABI revision、StartupData
-MappingId/offset/bytes、可选 Env MappingId、
+MappingId/offset/bytes、可选 Env MappingId、可选SYSTEM MM boot-import transport projection、
 layout generation 和 entropy quality，并由 StartPermit/StartFact 保存。这样只更换 pager
 或 env mapping 也会改变启动审计身份。当前实现的域为
-`ScriptOS InitialLayoutSeal v3\0`；它已显式编码 InitialPagerMode 与 StartupData range，
-MappingSet v5 已编码 typed ChargeOwner。未激活的 v2 不保留 decoder。后续把
-NativeLoadPlanDigest 接入 seal 时必须再次推进域版本；不得静默改变 v3 字节解释，
+`ScriptOS InitialLayoutSeal v4\0`；它已显式编码 InitialPagerMode、StartupData range，并用presence
+discriminant绑定import projection的generation/role/GVA/exact bytes/schema/source lease epoch/source seal
+epoch/transfer digest。MappingSet v5 已编码 typed ChargeOwner。旧v2/v3不保留decoder。后续把
+NativeLoadPlanDigest 接入 seal 时必须再次推进域版本；不得静默改变 v4 字节解释，
 也不得让 `BootWired` 伪造一个 Endpoint/Process handle 来满足旧布局。
 
 StartCommit 对 stack 做三重机械重查：InitialSp 位于 exact

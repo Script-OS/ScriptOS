@@ -159,6 +159,7 @@ pub(crate) struct BootRootLayoutPlan {
     initial_sp_offset: u64,
     initial_sp: u64,
     tls_tp: Option<u64>,
+    import_window: Option<(u64, u64)>,
     placement_digest: [u8; 32],
 }
 
@@ -211,6 +212,10 @@ impl BootRootLayoutPlan {
         self.tls_tp
     }
 
+    pub(crate) const fn import_window(&self) -> Option<(u64, u64)> {
+        self.import_window
+    }
+
     pub(crate) const fn placement_digest(&self) -> [u8; 32] {
         self.placement_digest
     }
@@ -237,6 +242,7 @@ pub(crate) fn prepare_boot_root_layout<E: BootLayoutEntropySource>(
     address_space: AddressSpaceId,
     layout_generation: u32,
     policy: BootLayoutPolicy,
+    import_window_bytes: Option<u64>,
     root: BootRootMaterializationSource<'_>,
     entropy: &mut E,
 ) -> Result<BootRootLayoutPlan, BootRootLayoutError> {
@@ -331,7 +337,7 @@ pub(crate) fn prepare_boot_root_layout<E: BootLayoutEntropySource>(
         }
     }
 
-    let mut registry = VirtualLayoutRegistry::<MAX_ROOT_IMAGE_MAPPINGS>::new();
+    let mut registry = VirtualLayoutRegistry::<{ MAX_ROOT_IMAGE_MAPPINGS + 1 }>::new();
     let mut placed_groups = [None; MAX_ROOT_IMAGE_MAPPINGS];
     for group_index in 0..header.placement_group_count as usize {
         let group = groups[group_index].ok_or(BootRootLayoutError::InvalidFinalPlacement)?;
@@ -403,6 +409,25 @@ pub(crate) fn prepare_boot_root_layout<E: BootLayoutEntropySource>(
                 .ok_or(BootRootLayoutError::ArithmeticOverflow)?,
         ),
     };
+    let import_window = match import_window_bytes {
+        None => None,
+        Some(bytes) => {
+            if bytes == 0 || bytes & (PAGE_SIZE - 1) != 0 {
+                return Err(BootRootLayoutError::InvalidFinalPlacement);
+            }
+            let placed = registry.place(
+                RegionKind::PrivateData,
+                bytes,
+                PAGE_SIZE,
+                0,
+                0,
+                policy.start,
+                policy.end,
+                &mut rng,
+            )?;
+            Some((placed.start(), bytes))
+        }
+    };
     let placement_digest = placement_digest(
         domain,
         policy,
@@ -412,6 +437,7 @@ pub(crate) fn prepare_boot_root_layout<E: BootLayoutEntropySource>(
         entry_va,
         initial_sp,
         tls_tp,
+        import_window,
     );
     if digest_is_zero(&placement_digest) {
         return Err(BootRootLayoutError::InvalidFinalPlacement);
@@ -430,6 +456,7 @@ pub(crate) fn prepare_boot_root_layout<E: BootLayoutEntropySource>(
         initial_sp_offset,
         initial_sp,
         tls_tp,
+        import_window,
         placement_digest,
     })
 }
@@ -570,6 +597,7 @@ fn placement_digest(
     entry_va: u64,
     initial_sp: u64,
     tls_tp: Option<u64>,
+    import_window: Option<(u64, u64)>,
 ) -> [u8; 32] {
     let mut hasher = blake3::Hasher::new();
     hasher.update(PLACEMENT_DIGEST_DOMAIN);
@@ -600,6 +628,16 @@ fn placement_digest(
         Some(tls) => {
             hasher.update(&[1]);
             hasher.update(&tls.to_le_bytes());
+        }
+        None => {
+            hasher.update(&[0]);
+        }
+    }
+    match import_window {
+        Some((gva, bytes)) => {
+            hasher.update(&[1]);
+            hasher.update(&gva.to_le_bytes());
+            hasher.update(&bytes.to_le_bytes());
         }
         None => {
             hasher.update(&[0]);
@@ -740,6 +778,7 @@ mod tests {
             AddressSpaceId::new(2, 4).unwrap(),
             1,
             BootLayoutPolicy::new(0x0000_4000_1000, 0x0000_8000_0000, 0x100).unwrap(),
+            None,
             root,
             &mut ApprovedEntropy,
         )
@@ -785,6 +824,7 @@ mod tests {
             AddressSpaceId::new(2, 4).unwrap(),
             1,
             policy,
+            None,
             root,
             &mut ApprovedEntropy,
         )
@@ -795,6 +835,7 @@ mod tests {
             AddressSpaceId::new(2, 4).unwrap(),
             1,
             policy,
+            None,
             root,
             &mut ApprovedEntropy,
         )
@@ -807,6 +848,7 @@ mod tests {
             AddressSpaceId::new(3, 4).unwrap(),
             1,
             policy,
+            None,
             root,
             &mut ApprovedEntropy,
         )
@@ -815,6 +857,60 @@ mod tests {
         assert_ne!(
             first.entropy_binding_digest(),
             other_space.entropy_binding_digest()
+        );
+    }
+
+    #[test]
+    fn import_window_is_system_placed_nonoverlapping_and_digest_bound() {
+        let image_plan_bytes = image_plan_bytes();
+        let handle_plan_bytes = handle_plan_bytes();
+        let root = root_source(&image_plan_bytes, &handle_plan_bytes, valid_blueprint());
+        let policy = BootLayoutPolicy::new(0x0000_4000_0000, 0x0000_8000_0000, 0x100).unwrap();
+        let without = prepare_boot_root_layout(
+            BootGenerationId::new(3).unwrap(),
+            BUNDLE_DIGEST,
+            AddressSpaceId::new(2, 4).unwrap(),
+            1,
+            policy,
+            None,
+            root,
+            &mut ApprovedEntropy,
+        )
+        .unwrap();
+        let with = prepare_boot_root_layout(
+            BootGenerationId::new(3).unwrap(),
+            BUNDLE_DIGEST,
+            AddressSpaceId::new(2, 4).unwrap(),
+            1,
+            policy,
+            Some(2 * PAGE_SIZE),
+            root,
+            &mut ApprovedEntropy,
+        )
+        .unwrap();
+        let (window, bytes) = with.import_window().unwrap();
+        assert_eq!(bytes, 2 * PAGE_SIZE);
+        assert_eq!(window & (PAGE_SIZE - 1), 0);
+        for placement in with.mappings.iter().flatten() {
+            let record = placement.mapping();
+            let start = placement.base() - record.guard_low_bytes;
+            let end = placement.base() + record.memory_bytes + record.guard_high_bytes;
+            assert!(window + bytes <= start || end <= window);
+        }
+        assert_ne!(without.placement_digest(), with.placement_digest());
+        assert_eq!(without.import_window(), None);
+        assert_eq!(
+            prepare_boot_root_layout(
+                BootGenerationId::new(3).unwrap(),
+                BUNDLE_DIGEST,
+                AddressSpaceId::new(2, 4).unwrap(),
+                1,
+                policy,
+                Some(PAGE_SIZE + 1),
+                root,
+                &mut ApprovedEntropy,
+            ),
+            Err(BootRootLayoutError::InvalidFinalPlacement)
         );
     }
 
@@ -834,6 +930,7 @@ mod tests {
             args.1,
             1,
             args.2,
+            None,
             root,
             &mut DegradedEntropy,
         )
@@ -848,6 +945,7 @@ mod tests {
                 args.1,
                 1,
                 args.2,
+                None,
                 root,
                 &mut InvalidApprovedEntropy,
             ),
@@ -860,6 +958,7 @@ mod tests {
                 args.1,
                 1,
                 args.2,
+                None,
                 root,
                 &mut FailingEntropy(BootLayoutEntropyError::Unavailable),
             ),
@@ -874,6 +973,7 @@ mod tests {
                 args.1,
                 1,
                 args.2,
+                None,
                 root,
                 &mut FailingEntropy(BootLayoutEntropyError::Retired),
             ),
@@ -899,6 +999,7 @@ mod tests {
                 AddressSpaceId::new(2, 4).unwrap(),
                 1,
                 BootLayoutPolicy::new(0x0000_4000_0000, 0x0000_8000_0000, 0x100).unwrap(),
+                None,
                 wrong_root,
                 &mut ApprovedEntropy,
             ),
@@ -913,6 +1014,7 @@ mod tests {
                 AddressSpaceId::new(2, 4).unwrap(),
                 1,
                 BootLayoutPolicy::new(0x0000_4000_1000, 0x0000_4010_0000, 0x100).unwrap(),
+                None,
                 root,
                 &mut ApprovedEntropy,
             ),
@@ -926,6 +1028,7 @@ mod tests {
                 AddressSpaceId::new(2, 4).unwrap(),
                 1,
                 BootLayoutPolicy::new(0x0000_4000_0000, 0x0000_8000_0000, 0x4000).unwrap(),
+                None,
                 root,
                 &mut ApprovedEntropy,
             ),

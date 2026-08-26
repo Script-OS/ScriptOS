@@ -643,6 +643,18 @@ impl BootTransportBackingReceipt {
             })
         }
     }
+
+    pub(crate) const fn identity(&self) -> BootTransportPageIdentity {
+        self.identity
+    }
+
+    pub(crate) const fn page(&self) -> vm::ResidentPageId {
+        self.page
+    }
+
+    pub(crate) const fn operation(&self) -> u64 {
+        self.operation
+    }
 }
 
 /// trusted transport writer 已完成本页 explicit LE encoding、尾页 tail-zero 与
@@ -1107,9 +1119,27 @@ pub(crate) struct MaterializingBootTransportPage {
     backing_operation: u64,
 }
 
+#[must_use = "a prepared boot transport abort must consume its exact scrub receipt"]
+pub(crate) struct PreparedBootTransportMaterializingAbort {
+    page_slot: usize,
+    generation: u32,
+    identity: BootTransportPageIdentity,
+    page: vm::ResidentPageId,
+    backing_operation: u64,
+    next_generation: Option<u32>,
+}
+
 impl MaterializingBootTransportPage {
+    pub(crate) const fn identity(&self) -> BootTransportPageIdentity {
+        self.identity
+    }
+
     pub(crate) const fn page(&self) -> vm::ResidentPageId {
         self.page
+    }
+
+    pub(crate) const fn backing_operation(&self) -> u64 {
+        self.backing_operation
     }
 
     pub(crate) const fn resolved(&self) -> vm::ResolvedResidentPage {
@@ -1522,6 +1552,78 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         }
     }
 
+    /// A transport backing that never reached Live still owns a guest-physical write window.
+    /// It may therefore return to Vacant only after an exact HiveBase scrub receipt advances the
+    /// resident generation; it can never be downgraded to the original Reserved token.
+    pub(crate) fn prepare_abort_boot_transport_materializing(
+        &self,
+        materializing: &MaterializingBootTransportPage,
+        scrubbed: &ScrubbedResidentReceipt,
+    ) -> Result<PreparedBootTransportMaterializingAbort, KernelStatus> {
+        let Some(ResidentPageSlot::TransportMaterializing {
+            generation,
+            identity,
+            resolved,
+            backing_operation,
+            content_prepared,
+        }) = self.pages.get(materializing.page_slot)
+        else {
+            return Err(KernelStatus::StaleHandle);
+        };
+        if *generation != materializing.generation
+            || *identity != materializing.identity
+            || *resolved != materializing.resolved
+            || *backing_operation != materializing.backing_operation
+            || *content_prepared
+            || scrubbed.page != materializing.page
+            || scrubbed.backing_operation != *backing_operation
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        Ok(PreparedBootTransportMaterializingAbort {
+            page_slot: materializing.page_slot,
+            generation: materializing.generation,
+            identity: materializing.identity,
+            page: materializing.page,
+            backing_operation: materializing.backing_operation,
+            next_generation: generation.checked_add(1),
+        })
+    }
+
+    pub(crate) fn commit_abort_boot_transport_materializing(
+        &mut self,
+        materializing: MaterializingBootTransportPage,
+        prepared: PreparedBootTransportMaterializingAbort,
+        scrubbed: ScrubbedResidentReceipt,
+    ) {
+        assert_eq!(prepared.page_slot, materializing.page_slot);
+        assert_eq!(prepared.generation, materializing.generation);
+        assert_eq!(prepared.identity, materializing.identity);
+        assert_eq!(prepared.page, materializing.page);
+        assert_eq!(prepared.backing_operation, materializing.backing_operation);
+        assert_eq!(scrubbed.page, prepared.page);
+        assert_eq!(scrubbed.backing_operation, prepared.backing_operation);
+        let ResidentPageSlot::TransportMaterializing {
+            generation,
+            identity,
+            resolved,
+            backing_operation,
+            content_prepared,
+        } = self.pages[materializing.page_slot]
+        else {
+            unreachable!("transport abort token must own TransportMaterializing state")
+        };
+        assert_eq!(generation, materializing.generation);
+        assert_eq!(identity, materializing.identity);
+        assert_eq!(resolved, materializing.resolved);
+        assert_eq!(backing_operation, materializing.backing_operation);
+        assert!(!content_prepared);
+        self.pages[materializing.page_slot] = match prepared.next_generation {
+            Some(next_generation) => ResidentPageSlot::Vacant { next_generation },
+            None => ResidentPageSlot::Retired,
+        };
+    }
+
     pub(crate) fn prepare_boot_transport_content(
         &mut self,
         materializing: &MaterializingBootTransportPage,
@@ -1715,14 +1817,15 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         {
             return Err(KernelStatus::OperationDenied);
         }
-        let projection = closed.projection();
-        if projection.gva > closed.gva()
-            || !projection
-                .mapped_bytes()
-                .and_then(|bytes| projection.gva.checked_add(bytes))
-                .is_some_and(|end| closed.gva() < end)
-        {
-            return Err(KernelStatus::OperationDenied);
+        if let Some(projection) = closed.projection() {
+            if projection.gva > closed.gva()
+                || !projection
+                    .mapped_bytes()
+                    .and_then(|bytes| projection.gva.checked_add(bytes))
+                    .is_some_and(|end| closed.gva() < end)
+            {
+                return Err(KernelStatus::OperationDenied);
+            }
         }
         Ok(())
     }

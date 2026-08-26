@@ -1180,7 +1180,7 @@ pub(crate) fn start_post_mm_root<
             provides_ipc: publication_record_count != 0,
             requires_device_reclaim: boot_device.is_some(),
         },
-        |fact| {
+        |fact, _lifecycle| {
             if let Some(device) = boot_device {
                 devices.commit_boot_process_publication(device, fact, initial_handle_table);
             }

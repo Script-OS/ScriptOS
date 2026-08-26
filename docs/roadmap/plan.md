@@ -2107,18 +2107,19 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
 - **Progress（2026-08-27，MM bootstrap wire/window consumer cutover）**：Native ABI、shared decoder、
   runtime typed wrapper与SYSTEM MM artifact已直接切到唯一`ImportWindowDescribe(1)`；旧
   `SnapshotDescribe/SnapshotRead` operation 2、kernel per-chunk read seam、三-word collector与
-  286,736-byte serialized staging BSS已删除，不保留decoder/fallback。35,842-word corpus只保留为
-  maximum-window/decoder profile边界。MM现在只借用kernel描述的page-aligned exact window，先检查
+  286,736-byte serialized staging BSS已删除，不保留decoder/fallback。当前v2 closed-world ceiling由
+  `24 + 16*(3+13) + 128*(3+52) + 1024*(3+24)`唯一计算为34,968 words / 279,744 bytes，
+  只作为window/parser profile边界。MM现在只借用kernel描述的page-aligned exact window，先检查
   profile byte ceiling/schema/range再运行canonical stream verifier；在final private registry builder接线前
   明确停在`CandidateRegistryBuild/UnsupportedOperation`，不得拿借用view发布Ready。MM failure wire已
   同步实现`a1.high32=MmInitializationFailureStage`与defined non-Success `KernelStatus`校验；production
   router仍无副作用fail closed，不回落到ordinary terminal ReadyFailed。
-- **Debt baseline（2026-08-27，sealed import window authority；由下两条progress收缩）**：新实现仍需增加sealed boot
-  transport backing、exact `BootImportWindowBinding`、boot layout reservation、
-  RO+NX PTE安装/Ready关闭/D90 teardown journal及负向测试（错Process/StartFact/generation/range/schema/
-  digest、写/执行、跨进程可见、window自描述、fence/source提前释放）。production cap dispatch、MM
-  private candidate registry/Ready/report route与machine wiring在这些债务及十个真实root artifacts闭合前
-  继续fail closed。
+- **Debt baseline（2026-08-27，sealed import window authority；由后续progress持续收缩）**：sealed transport、
+  pre-seal binding、system-selected layout reservation、RO+NX PTE、partial-build rollback与Ready close/scrub
+  已进入kernel authority闭环。剩余生产债务收束为：`BootMemoryHandoff` cap/current-execution dispatch、SYSTEM MM
+  final private candidate registry与Ready/failure route、machine/HiveBase gateway wiring、MM在StartedNotReady期间
+  D90/代级放弃时把Armed/Closing window纳入同一terminal composite，以及十个真实root artifacts。完成前
+  production router继续fail closed；host fixture不得冒充服务接线。
 - **Progress（2026-08-27，sealed import window mechanism）**：已增加唯一kernel-private
   `BootImportWindowAuthority` journal，并在同一个`ResidentPageAuthority`中加入与MemoryObject claims完全
   分型的transport reserved/materializing/live状态；transport不能取得普通install handle、fault或DMA
@@ -2134,9 +2135,18 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   与StartFact sequence，形成不可实现的时间循环。定稿改为两层：pre-seal substrate stream只含当时已经
   authoritative且不依赖transport projection的memory事实；window seed/projection进入InitialLayoutSeal v4；
   StartCommit再由Armed handoff fact追加绑定完整执行/table/handoff身份。不得预留sequence、启动后改写sealed
-  页或把late fact重新塞回stream。当前remaining debt收缩为：materializer encoder/schema按此分层改造并
-  接入window journal、boot layout正式选址、partial-build/typed terminal rollback、Ready gateway合并close
-  plan，以及production cap/current-execution/MM candidate registry接线；完成前router继续fail closed。
+  页或把late fact重新塞回stream。
+- **Progress（2026-08-27，pre-seal substrate与Ready closure）**：shared storage interface已直接推进到
+  `SOSMMI2`/revision 2：header/root/object/page分别为24/13/52/24 words，record prefix固定3 words，旧revision
+  不保留decoder。`BootRootMaterializer`现从当前registry/layout/resident facts同步生成canonical bytes，逐页写入
+  与semantic resident完全分型的transport backing，tail-zero后整窗seal；boot layout使用同一
+  `VirtualLayoutRegistry`在exact MM AddressSpace选择非重叠range并把projection纳入InitialLayoutSeal v4。
+  backing receipt验证失败原样归还trusted gateway，VM/content重试不二次分配；Building/PagesLive/Sealed均有
+  terminal-only typed close，先撤销非live tail，再清PTE/fence、scrub与推进resident generation。
+  Ready composite保存exact move-only MM staging plan，scrub失败停在不可重开的Closing并等值重试，只有Closed
+  才不可失败地依次commit MM registry、retire materializer、consume handoff、记录ledger并发布Ready。host闭环
+  已用shared authority-free verifier解析真实fixture写出的v2 bytes并覆盖尾页清零、partial-build rollback、
+  scrub失败恢复与布局digest；remaining debt仅为上一条列出的production wiring/StartedNotReady terminal composite。
 - **Progress（2026-08-25，boot root lifecycle 容量前置）**：actual root lifecycle capacity
   已进入唯一 `BootRootMaterializer` journal，且成为 mapping/resident/page reservation 的硬前置。
   materializer 先按 canonical root index 接管 exact Building AddressSpace，再由 lifecycle 同时

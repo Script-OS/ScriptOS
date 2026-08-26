@@ -1629,15 +1629,20 @@ mod tests {
             BootPmHandoffReceipt, BootRootMaterializationReceipt, BootRootReadyFailureReceipt,
             BootRootReadyReceipt,
         },
+        boot_import_window::{
+            BootImportWindowPageRequest, BootImportWindowPhase, BootImportWindowSealReceipt,
+            BootImportWindowSealRequest,
+        },
         boot_layout::{
             prepare_boot_root_layout, BootLayoutDomain, BootLayoutEntropyDecision,
             BootLayoutEntropyError, BootLayoutEntropySource, BootLayoutPolicy, BootRootLayoutPlan,
         },
         boot_machine_facets::BootMachineFacetAuthority,
         boot_materializer::{
-            BootBackingRequest, BootContentRequest, BootMaterializerError, BootMemoryImportGateway,
-            BootMemoryImportSnapshot, BootMemoryObjectSource, BootMonotonicError,
-            BootMonotonicSource, BootResidentGateway, BootRootMaterializer,
+            BootBackingRequest, BootContentRequest, BootImportWindowWriteRequest,
+            BootMaterializerError, BootMemoryImportCommitRequest, BootMemoryImportGateway,
+            BootMemoryObjectSource, BootMonotonicError, BootMonotonicSource, BootResidentGateway,
+            BootRootMaterializer, PreparedBootMemoryImport,
         },
         boot_memory_handoff::{BootMemoryHandoffAuthority, BootMemoryHandoffPhase},
         boot_private_handoff::{
@@ -1654,9 +1659,9 @@ mod tests {
         },
         endpoint::{EndpointArena, EndpointAuthority, PublicationPermitArena},
         fault::{
-            BootResidentBackingReceipt, BootResidentContentPolicy, ResidentCapabilityKey,
-            ResidentContentReceipt, ResidentPageAuthority, ResidentScrubRequest,
-            ScrubbedResidentReceipt,
+            BootResidentBackingReceipt, BootResidentContentPolicy, BootTransportBackingReceipt,
+            BootTransportContentReceipt, ResidentCapabilityKey, ResidentContentReceipt,
+            ResidentPageAuthority, ResidentScrubRequest, ScrubbedResidentReceipt,
         },
         lifecycle::{
             AddressSpaceId, AddressSpacePhase, BootGenerationId, BoundExecutionContext,
@@ -1682,6 +1687,7 @@ mod tests {
         KERNEL_BOOTSTRAP_PLAN_MAGIC, KERNEL_BOOTSTRAP_PLAN_VERSION, KERNEL_PAGE_BYTES,
         SCRIPTOS_KERNEL_IMAGE_ABI_REVISION,
     };
+    use shared::boot_memory_import::BootMemoryImportStreamView;
     use shared::boot_policy::{
         BootServiceSetPolicyProfile, MachineBootRootProfile, MachineDevicePolicyProfile,
         MachineEndpointPolicyProfile, MachineFacetPolicyProfile, MachineHandlePublicationProfile,
@@ -3356,9 +3362,9 @@ mod tests {
         }
     }
 
-    fn materializer<const OBJECTS: usize, const PAGES: usize>(
+    fn materializer<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>(
         transaction: &BootGenerationMaterialization<'_, '_>,
-    ) -> Result<BootRootMaterializer<OBJECTS, PAGES>, BootMaterializerError> {
+    ) -> Result<BootRootMaterializer<OBJECTS, PAGES, IMPORT_PAGES>, BootMaterializerError> {
         let mut out = MaybeUninit::uninit();
         BootRootMaterializer::init_from_transaction(&mut out, transaction)?;
         // SAFETY: successful initialization writes every field in place.
@@ -3372,12 +3378,23 @@ mod tests {
     ) -> BootRootLayoutPlan {
         let blueprint = transaction.blueprint();
         let root = transaction.root(root_index).unwrap();
+        let import_window_bytes = (root_index as u32 == blueprint.mm_root_index).then(|| {
+            let exact_bytes = shared::boot_memory_import::expected_stream_words(
+                blueprint.root_count as usize,
+                blueprint.requirements.memory_objects as usize,
+                blueprint.requirements.resident_pages() as usize,
+            )
+            .unwrap() as u64
+                * core::mem::size_of::<u64>() as u64;
+            (exact_bytes + crate::vm::PAGE_SIZE - 1) & !(crate::vm::PAGE_SIZE - 1)
+        });
         prepare_boot_root_layout(
             transaction.generation(),
             blueprint.bundle_digest,
             address_space,
             1,
             BootLayoutPolicy::new(0x0000_4000_0000, 0x0000_8000_0000, 0x100).unwrap(),
+            import_window_bytes,
             root,
             &mut DegradedBootEntropy,
         )
@@ -3388,8 +3405,8 @@ mod tests {
     type ThreeRootMaterializerAuth =
         StartCommitAuthority<3, 3, 3, 8, 3, 3, NoopPublication<3, 8>, 51>;
     type SmallMaterializerAuth = StartCommitAuthority<1, 1, 1, 8, 2, 1, NoopPublication<1, 8>, 34>;
-    type MaterializerPages = ResidentPageAuthority<14, 1>;
-    type ThreeRootMaterializerPages = ResidentPageAuthority<21, 1>;
+    type MaterializerPages = ResidentPageAuthority<16, 1>;
+    type ThreeRootMaterializerPages = ResidentPageAuthority<24, 1>;
 
     struct FixtureBootMonotonic {
         calls: usize,
@@ -3496,6 +3513,8 @@ mod tests {
         content_calls: usize,
         scrub_calls: usize,
         abort_acquired_calls: usize,
+        abort_import_acquired_calls: usize,
+        import_window_bytes: Vec<u8>,
         duplicate_gpa: bool,
         fail_scrub_on_call: Option<usize>,
     }
@@ -3508,19 +3527,21 @@ mod tests {
                 content_calls: 0,
                 scrub_calls: 0,
                 abort_acquired_calls: 0,
+                abort_import_acquired_calls: 0,
+                import_window_bytes: Vec::new(),
                 duplicate_gpa: false,
                 fail_scrub_on_call: None,
             }
         }
 
-        const fn with_duplicate_gpa() -> Self {
+        fn with_duplicate_gpa() -> Self {
             Self {
                 duplicate_gpa: true,
                 ..Self::new()
             }
         }
 
-        const fn with_scrub_failure(call: usize) -> Self {
+        fn with_scrub_failure(call: usize) -> Self {
             Self {
                 fail_scrub_on_call: Some(call),
                 ..Self::new()
@@ -3642,6 +3663,79 @@ mod tests {
             ScrubbedResidentReceipt::from_hivebase(request.page(), request.backing_operation())
                 .ok_or(KernelStatus::InvalidDescriptor)
         }
+
+        fn acquire_import_window_backing(
+            &mut self,
+            request: BootImportWindowPageRequest,
+        ) -> Result<BootTransportBackingReceipt, KernelStatus> {
+            let operation = self.take_operation();
+            let gpa = 0x0000_0004_0000_0000
+                + (u64::from(request.page().slot_for_authority()) + 1) * ROOT_PAGE_BYTES;
+            BootTransportBackingReceipt::from_hivebase(
+                request.identity(),
+                request.page(),
+                gpa,
+                operation,
+            )
+            .ok_or(KernelStatus::InvalidDescriptor)
+        }
+
+        fn abort_acquired_import_window_backing(
+            &mut self,
+            receipt: BootTransportBackingReceipt,
+        ) -> Result<(), (KernelStatus, BootTransportBackingReceipt)> {
+            if receipt.operation() == 0 {
+                return Err((KernelStatus::InvalidDescriptor, receipt));
+            }
+            self.abort_import_acquired_calls += 1;
+            Ok(())
+        }
+
+        fn initialize_import_window_content(
+            &mut self,
+            request: BootImportWindowWriteRequest<'_>,
+        ) -> Result<BootTransportContentReceipt, KernelStatus> {
+            let operation = self.take_operation();
+            let binding = request.binding();
+            let mut hasher = blake3::Hasher::new();
+            hasher.update(b"ScriptOS FixtureBootImportWindowPage v1\0");
+            let start = usize::try_from(binding.byte_offset())
+                .map_err(|_| KernelStatus::InvalidDescriptor)?;
+            let end = start
+                .checked_add(crate::vm::PAGE_SIZE as usize)
+                .ok_or(KernelStatus::ResourceExhausted)?;
+            if self.import_window_bytes.len() < end {
+                self.import_window_bytes.resize(end, 0);
+            }
+            for offset in 0..crate::vm::PAGE_SIZE as usize {
+                let byte = request.byte(offset)?;
+                self.import_window_bytes[start + offset] = byte;
+                hasher.update(&[byte]);
+            }
+            BootTransportContentReceipt::from_hivebase(
+                binding.identity(),
+                binding.page(),
+                binding.backing_operation(),
+                operation,
+                *hasher.finalize().as_bytes(),
+                operation,
+            )
+            .ok_or(KernelStatus::InvalidDescriptor)
+        }
+
+        fn seal_import_window(
+            &mut self,
+            request: BootImportWindowSealRequest,
+        ) -> Result<BootImportWindowSealReceipt, KernelStatus> {
+            let seal_epoch = self.take_operation();
+            BootImportWindowSealReceipt::from_hivebase(
+                request.binding_digest(),
+                request.page_count(),
+                request.transfer_digest(),
+                seal_epoch,
+            )
+            .ok_or(KernelStatus::InvalidDescriptor)
+        }
     }
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3654,8 +3748,6 @@ mod tests {
         object_count: usize,
         page_count: usize,
     }
-
-    struct FixturePreparedBootMemoryImport(FixtureImportIdentity);
 
     struct FixtureBootMemoryImportGateway {
         fail_prepare: bool,
@@ -3685,102 +3777,71 @@ mod tests {
     }
 
     impl BootMemoryImportGateway for FixtureBootMemoryImportGateway {
-        type PreparedImport = FixturePreparedBootMemoryImport;
-
         fn prepare_import(
             &mut self,
-            snapshot: BootMemoryImportSnapshot<'_>,
-        ) -> Result<Self::PreparedImport, KernelStatus> {
+            request: BootMemoryImportCommitRequest,
+        ) -> Result<PreparedBootMemoryImport, KernelStatus> {
             self.prepare_calls += 1;
             if self.fail_prepare {
                 return Err(KernelStatus::ResourceExhausted);
             }
-            let registry = snapshot.registry();
-            if snapshot.bundle_digest() != registry.bundle_digest()
-                || snapshot.generation() != registry.generation()
-                || snapshot.source_lease_epoch() == 0
-                || snapshot.mm_start().process.kind != HandleType::Process
-                || snapshot.handoff_object().kind != HandleType::BootMemoryHandoff
-                || snapshot.transfer_digest() == [0; 32]
-                || snapshot.import_operation_digest() == [0; 32]
-                || snapshot.ready_contract_digest() == [0; 32]
-                || snapshot.root_count() != registry.root_count() as usize
-                || snapshot.object_count() != registry.object_count() as usize
-                || snapshot.object_count() != registry.next_object_slot() as usize
-                || registry.object_slot_generation_high_water() == 0
-                || registry.next_mapping_id() == 0
-                || registry.next_security_scope_id() == 0
-                || snapshot.resident_page_count() == 0
+            let fact = request.fact();
+            if fact.generation().raw() == 0
+                || fact.mm_process().kind != HandleType::Process
+                || fact.start().context.process != fact.mm_process()
+                || fact.initial_handle_table().bytes() == [0; 32]
+                || fact.registry_snapshot_digest() == [0; 32]
+                || fact.transfer_digest() == [0; 32]
+                || fact.import_operation_digest() == [0; 32]
+                || fact.ready_contract_digest() == [0; 32]
+                || request.root_count() == 0
+                || request.object_count() == 0
+                || request.resident_page_count() == 0
             {
                 return Err(KernelStatus::InvalidDescriptor);
             }
-            for index in 0..snapshot.root_count() {
-                let root = snapshot
-                    .root(index)
-                    .ok_or(KernelStatus::InvalidDescriptor)?;
-                if root.root_index != index as u32
-                    || root.process.kind != HandleType::Process
-                    || root.thread.kind != HandleType::Thread
-                    || root.context.process != root.process
-                    || root.initial_layout_seal_digest == [0; 32]
-                    || root.initial_handle_table.bytes() == [0; 32]
-                    || root.security_scope.raw() == 0
-                    || root.object_count == 0
-                    || root.object_set_digest == [0; 32]
-                {
-                    return Err(KernelStatus::InvalidDescriptor);
-                }
-            }
-            for index in 0..snapshot.object_count() {
-                let object = snapshot
-                    .object(index)
-                    .ok_or(KernelStatus::InvalidDescriptor)?;
-                if object.record.object() != object.mapping.binding.object
-                    || object.record.security_scope() != object.mapping.binding.security_scope
-                    || object.address_space.generation == 0
-                {
-                    return Err(KernelStatus::InvalidDescriptor);
-                }
-            }
-            for index in 0..snapshot.resident_page_count() {
-                let page = snapshot
-                    .page(index)
-                    .ok_or(KernelStatus::InvalidDescriptor)?;
-                if page.fact.backing_operation() == 0
-                    || page.fact.content_operation() == 0
-                    || page.fact.content_digest() == [0; 32]
-                    || page.gva & (ROOT_PAGE_BYTES - 1) != 0
-                {
-                    return Err(KernelStatus::InvalidDescriptor);
-                }
-            }
             let identity = FixtureImportIdentity {
-                generation: snapshot.generation(),
-                transfer_digest: snapshot.transfer_digest(),
-                operation_digest: snapshot.import_operation_digest(),
-                ready_contract_digest: snapshot.ready_contract_digest(),
-                root_count: snapshot.root_count(),
-                object_count: snapshot.object_count(),
-                page_count: snapshot.resident_page_count(),
+                generation: fact.generation(),
+                transfer_digest: fact.transfer_digest(),
+                operation_digest: fact.import_operation_digest(),
+                ready_contract_digest: fact.ready_contract_digest(),
+                root_count: request.root_count() as usize,
+                object_count: request.object_count() as usize,
+                page_count: request.resident_page_count() as usize,
             };
             if self.staged.is_some() || self.committed.is_some() {
                 return Err(KernelStatus::AlreadyCompleted);
             }
             self.staged = Some(identity);
-            Ok(FixturePreparedBootMemoryImport(identity))
+            Ok(PreparedBootMemoryImport::from_trusted_gateway(request))
         }
 
-        fn commit_import(&mut self, prepared: Self::PreparedImport) {
-            assert_eq!(self.staged, Some(prepared.0));
+        fn commit_import(&mut self, prepared: PreparedBootMemoryImport) {
+            let request = prepared.request();
+            let fact = request.fact();
+            let identity = FixtureImportIdentity {
+                generation: fact.generation(),
+                transfer_digest: fact.transfer_digest(),
+                operation_digest: fact.import_operation_digest(),
+                ready_contract_digest: fact.ready_contract_digest(),
+                root_count: request.root_count() as usize,
+                object_count: request.object_count() as usize,
+                page_count: request.resident_page_count() as usize,
+            };
+            assert_eq!(self.staged, Some(identity));
             assert_eq!(self.committed, None);
             self.staged = None;
-            self.committed = Some(prepared.0);
+            self.committed = Some(identity);
             self.commit_calls += 1;
         }
     }
 
-    fn reserve_fixture_capacity<const OBJECTS: usize, const PAGES: usize>(
-        materializer: &mut BootRootMaterializer<OBJECTS, PAGES>,
+    fn reserve_fixture_capacity<
+        const OBJECTS: usize,
+        const PAGES: usize,
+        const IMPORT_PAGES: usize,
+    >(
+        materializer: &mut BootRootMaterializer<OBJECTS, PAGES, IMPORT_PAGES>,
         transaction: &BootGenerationMaterialization<'_, '_>,
         lifecycle: &mut MaterializerAuth,
         resident: &mut MaterializerPages,
@@ -3827,7 +3888,7 @@ mod tests {
     }
 
     fn advance_fixture_to_launch_drafts(
-        materializer: &mut BootRootMaterializer<6, 14>,
+        materializer: &mut BootRootMaterializer<6, 14, 2>,
         transaction: &BootGenerationMaterialization<'_, '_>,
         lifecycle: &mut MaterializerAuth,
         resident: &mut MaterializerPages,
@@ -3854,6 +3915,10 @@ mod tests {
         materializer
             .publish_prepared_pages(lifecycle, resident)
             .unwrap();
+        while !materializer
+            .materialize_next_import_window(lifecycle, gateway, resident)
+            .unwrap()
+        {}
         materializer.seal_published_layouts(lifecycle).unwrap();
         materializer
             .seal_root_launch_drafts(
@@ -3868,7 +3933,7 @@ mod tests {
     }
 
     fn advance_three_root_fixture_to_launch_drafts(
-        materializer: &mut BootRootMaterializer<9, 21>,
+        materializer: &mut BootRootMaterializer<9, 21, 3>,
         transaction: &BootGenerationMaterialization<'_, '_>,
         lifecycle: &mut ThreeRootMaterializerAuth,
         resident: &mut ThreeRootMaterializerPages,
@@ -3917,6 +3982,10 @@ mod tests {
         materializer
             .publish_prepared_pages(lifecycle, resident)
             .unwrap();
+        while !materializer
+            .materialize_next_import_window(lifecycle, gateway, resident)
+            .unwrap()
+        {}
         materializer.seal_published_layouts(lifecycle).unwrap();
         materializer
             .seal_root_launch_drafts(
@@ -3942,7 +4011,7 @@ mod tests {
         bind_test_inventory(&mut transaction);
         // The next slice transfers this still-live owner to SYSTEM MM. Keep it deliberately alive
         // after PM StartCommit so this test does not pretend that PM publication retires it.
-        let mut materializer = ManuallyDrop::new(materializer::<6, 14>(&transaction).unwrap());
+        let mut materializer = ManuallyDrop::new(materializer::<6, 14, 2>(&transaction).unwrap());
         let mut lifecycle = MaterializerAuth::new(NoopPublication::<2, 8>::new());
         let mut resident = MaterializerPages::new(ResidentCapabilityKey::for_test());
         let mut gateway = FixtureBootResidentGateway::new();
@@ -4045,7 +4114,7 @@ mod tests {
         let mut ledger = BootGenerationLedger::new();
         let mut transaction = ledger.begin(source).unwrap();
         bind_test_inventory(&mut transaction);
-        let mut materializer = materializer::<6, 14>(&transaction).unwrap();
+        let mut materializer = materializer::<6, 14, 2>(&transaction).unwrap();
         let mut lifecycle = MaterializerAuth::new(NoopPublication::<2, 8>::new());
         let mut resident = MaterializerPages::new(ResidentCapabilityKey::for_test());
         let mut gateway = FixtureBootResidentGateway::new();
@@ -4204,6 +4273,24 @@ mod tests {
         handoff.verify_armed(handoff_object, mm_fact).unwrap();
         assert_eq!(lifecycle.start_fact(mm_process).unwrap(), mm_fact);
 
+        let logical_words =
+            u64::from_le_bytes(gateway.import_window_bytes[16..24].try_into().unwrap()) as usize;
+        let exact_bytes = logical_words * core::mem::size_of::<u64>();
+        assert!(gateway.import_window_bytes[exact_bytes..]
+            .iter()
+            .all(|byte| *byte == 0));
+        let words: Vec<u64> = gateway.import_window_bytes[..exact_bytes]
+            .chunks_exact(core::mem::size_of::<u64>())
+            .map(|word| u64::from_le_bytes(word.try_into().unwrap()))
+            .collect();
+        let stream = BootMemoryImportStreamView::parse(&words).unwrap();
+        assert_eq!(stream.header().root_count, 2);
+        assert_eq!(stream.header().object_count, 6);
+        assert_eq!(stream.header().resident_page_count, 14);
+        assert_eq!(stream.root_payload(0).unwrap().len(), 13);
+        assert_eq!(stream.object_payload(5).unwrap().len(), 52);
+        assert_eq!(stream.page_payload(13).unwrap().len(), 24);
+
         let mut no_exit_objects = ObjectAuthority::<0, 0>::new();
         assert_eq!(
             terminate_boot_root(
@@ -4241,8 +4328,11 @@ mod tests {
                 &mut ledger,
                 &mut handoff,
                 &mut failed_import,
-                endpoint_authority.wait_core_mut(),
                 lifecycle.preflight_boot_root_ready(mm_process).unwrap(),
+                &mut lifecycle,
+                &mut gateway,
+                &mut resident,
+                endpoint_authority.wait_core_mut(),
                 handoff_object,
                 [0x73; 32],
             ),
@@ -4259,13 +4349,44 @@ mod tests {
         assert!(materializer.record(0, 0).is_some());
 
         let mut import_gateway = FixtureBootMemoryImportGateway::new();
+        gateway.fail_scrub_on_call = Some(gateway.scrub_calls + 1);
+        assert_eq!(
+            materializer.commit_boot_memory_handoff_and_mm_ready(
+                &mut ledger,
+                &mut handoff,
+                &mut import_gateway,
+                lifecycle.preflight_boot_root_ready(mm_process).unwrap(),
+                &mut lifecycle,
+                &mut gateway,
+                &mut resident,
+                endpoint_authority.wait_core_mut(),
+                handoff_object,
+                [0x73; 32],
+            ),
+            Err(BootMaterializerError::AuthorityRejected(
+                KernelStatus::ProviderDead
+            ))
+        );
+        assert_eq!(
+            materializer.import_window_phase(),
+            BootImportWindowPhase::Closing
+        );
+        assert_eq!(import_gateway.prepare_calls, 1);
+        assert_eq!(import_gateway.commit_calls, 0);
+        assert!(import_gateway.staged.is_some());
+        assert_eq!(handoff.phase(), BootMemoryHandoffPhase::Armed);
+        assert_eq!(ledger.health().unwrap().ready_mask, 0b01);
+
         let health = materializer
             .commit_boot_memory_handoff_and_mm_ready(
                 &mut ledger,
                 &mut handoff,
                 &mut import_gateway,
-                endpoint_authority.wait_core_mut(),
                 lifecycle.preflight_boot_root_ready(mm_process).unwrap(),
+                &mut lifecycle,
+                &mut gateway,
+                &mut resident,
+                endpoint_authority.wait_core_mut(),
                 handoff_object,
                 [0x73; 32],
             )
@@ -4317,8 +4438,11 @@ mod tests {
                 &mut ledger,
                 &mut handoff,
                 &mut import_gateway,
-                endpoint_authority.wait_core_mut(),
                 lifecycle.preflight_boot_root_ready(mm_process).unwrap(),
+                &mut lifecycle,
+                &mut gateway,
+                &mut resident,
+                endpoint_authority.wait_core_mut(),
                 handoff_object,
                 [0x73; 32],
             ),
@@ -4337,7 +4461,7 @@ mod tests {
         let mut ledger = BootGenerationLedger::new();
         let mut transaction = ledger.begin(source).unwrap();
         bind_test_inventory(&mut transaction);
-        let mut materializer = ManuallyDrop::new(materializer::<9, 21>(&transaction).unwrap());
+        let mut materializer = ManuallyDrop::new(materializer::<9, 21, 3>(&transaction).unwrap());
         let mut lifecycle = ThreeRootMaterializerAuth::new(NoopPublication::<3, 8>::new());
         let mut resident = ThreeRootMaterializerPages::new(ResidentCapabilityKey::for_test());
         let mut resident_gateway = FixtureBootResidentGateway::new();
@@ -4557,8 +4681,11 @@ mod tests {
                 &mut ledger,
                 &mut handoff,
                 &mut import_gateway,
-                endpoint_authority.wait_core_mut(),
                 lifecycle.preflight_boot_root_ready(mm_process).unwrap(),
+                &mut lifecycle,
+                &mut resident_gateway,
+                &mut resident,
+                endpoint_authority.wait_core_mut(),
                 handoff_object,
                 [0x73; 32],
             )
@@ -4577,7 +4704,7 @@ mod tests {
         let mut ledger = BootGenerationLedger::new();
         let mut transaction = ledger.begin(source).unwrap();
         bind_test_inventory(&mut transaction);
-        let mut materializer = materializer::<9, 21>(&transaction).unwrap();
+        let mut materializer = materializer::<9, 21, 3>(&transaction).unwrap();
         let mut lifecycle = ThreeRootMaterializerAuth::new(NoopPublication::<3, 8>::new());
         let mut resident = ThreeRootMaterializerPages::new(ResidentCapabilityKey::for_test());
         let mut resident_gateway = FixtureBootResidentGateway::new();
@@ -4669,8 +4796,11 @@ mod tests {
                 &mut ledger,
                 &mut handoff,
                 &mut import_gateway,
-                endpoint_authority.wait_core_mut(),
                 lifecycle.preflight_boot_root_ready(mm_process).unwrap(),
+                &mut lifecycle,
+                &mut resident_gateway,
+                &mut resident,
+                endpoint_authority.wait_core_mut(),
                 handoff_object,
                 [0x73; 32],
             )
@@ -4929,7 +5059,7 @@ mod tests {
         let mut ledger = BootGenerationLedger::new();
         let mut transaction = ledger.begin(source).unwrap();
         bind_test_inventory(&mut transaction);
-        let mut materializer = materializer::<9, 21>(&transaction).unwrap();
+        let mut materializer = materializer::<9, 21, 3>(&transaction).unwrap();
         let mut lifecycle = ThreeRootMaterializerAuth::new(NoopPublication::<3, 8>::new());
         let mut resident = ThreeRootMaterializerPages::new(ResidentCapabilityKey::for_test());
         let mut resident_gateway = FixtureBootResidentGateway::new();
@@ -5029,8 +5159,11 @@ mod tests {
                 &mut ledger,
                 &mut handoff,
                 &mut FixtureBootMemoryImportGateway::new(),
-                endpoint_authority.wait_core_mut(),
                 lifecycle.preflight_boot_root_ready(mm_process).unwrap(),
+                &mut lifecycle,
+                &mut resident_gateway,
+                &mut resident,
+                endpoint_authority.wait_core_mut(),
                 handoff_object,
                 [0x73; 32],
             )
@@ -5125,7 +5258,7 @@ mod tests {
         let mut ledger = BootGenerationLedger::new();
         let mut transaction = ledger.begin(source).unwrap();
         bind_test_inventory(&mut transaction);
-        let mut materializer = ManuallyDrop::new(materializer::<9, 21>(&transaction).unwrap());
+        let mut materializer = ManuallyDrop::new(materializer::<9, 21, 3>(&transaction).unwrap());
         let mut lifecycle = ThreeRootMaterializerAuth::new(NoopPublication::<3, 8>::new());
         let mut resident = ThreeRootMaterializerPages::new(ResidentCapabilityKey::for_test());
         let mut resident_gateway = FixtureBootResidentGateway::new();
@@ -5196,7 +5329,7 @@ mod tests {
         let mut ledger = BootGenerationLedger::new();
         let mut transaction = ledger.begin(source).unwrap();
         bind_test_inventory(&mut transaction);
-        let mut materializer = materializer::<9, 21>(&transaction).unwrap();
+        let mut materializer = materializer::<9, 21, 3>(&transaction).unwrap();
         let mut lifecycle = ThreeRootMaterializerAuth::new(NoopPublication::<3, 8>::new());
         let mut resident = ThreeRootMaterializerPages::new(ResidentCapabilityKey::for_test());
         let mut resident_gateway = FixtureBootResidentGateway::new();
@@ -5288,8 +5421,11 @@ mod tests {
                 &mut ledger,
                 &mut handoff,
                 &mut import_gateway,
-                endpoint_authority.wait_core_mut(),
                 lifecycle.preflight_boot_root_ready(mm_process).unwrap(),
+                &mut lifecycle,
+                &mut resident_gateway,
+                &mut resident,
+                endpoint_authority.wait_core_mut(),
                 handoff_object,
                 [0x73; 32],
             )
@@ -5442,7 +5578,7 @@ mod tests {
         let mut ledger = BootGenerationLedger::new();
         let mut transaction = ledger.begin(source).unwrap();
         bind_test_inventory(&mut transaction);
-        let mut materializer = materializer::<9, 21>(&transaction).unwrap();
+        let mut materializer = materializer::<9, 21, 3>(&transaction).unwrap();
         let mut lifecycle = ThreeRootMaterializerAuth::new(NoopPublication::<3, 8>::new());
         let mut resident = ThreeRootMaterializerPages::new(ResidentCapabilityKey::for_test());
         let mut resident_gateway = FixtureBootResidentGateway::new();
@@ -5535,8 +5671,11 @@ mod tests {
                 &mut ledger,
                 &mut handoff,
                 &mut import_gateway,
-                endpoint_authority.wait_core_mut(),
                 lifecycle.preflight_boot_root_ready(mm_process).unwrap(),
+                &mut lifecycle,
+                &mut resident_gateway,
+                &mut resident,
+                endpoint_authority.wait_core_mut(),
                 handoff_object,
                 [0x73; 32],
             )
@@ -5676,7 +5815,7 @@ mod tests {
         let mut ledger = BootGenerationLedger::new();
         let mut transaction = ledger.begin(source).unwrap();
         bind_test_inventory(&mut transaction);
-        let mut materializer = ManuallyDrop::new(materializer::<9, 21>(&transaction).unwrap());
+        let mut materializer = ManuallyDrop::new(materializer::<9, 21, 3>(&transaction).unwrap());
         let mut lifecycle = ThreeRootMaterializerAuth::new(NoopPublication::<3, 8>::new());
         let mut resident = ThreeRootMaterializerPages::new(ResidentCapabilityKey::for_test());
         let mut resident_gateway = FixtureBootResidentGateway::new();
@@ -5935,7 +6074,7 @@ mod tests {
         let mut ledger = BootGenerationLedger::new();
         let mut transaction = ledger.begin(source).unwrap();
         bind_test_inventory(&mut transaction);
-        let mut materializer = ManuallyDrop::new(materializer::<6, 14>(&transaction).unwrap());
+        let mut materializer = ManuallyDrop::new(materializer::<6, 14, 2>(&transaction).unwrap());
         let mut lifecycle = MaterializerAuth::new(NoopPublication::<2, 8>::new());
         let mut resident = MaterializerPages::new(ResidentCapabilityKey::for_test());
         let mut gateway = FixtureBootResidentGateway::new();
@@ -6088,7 +6227,7 @@ mod tests {
         let mut ledger = BootGenerationLedger::new();
         let mut transaction = ledger.begin(source).unwrap();
         bind_test_inventory(&mut transaction);
-        let mut materializer = ManuallyDrop::new(materializer::<6, 14>(&transaction).unwrap());
+        let mut materializer = ManuallyDrop::new(materializer::<6, 14, 2>(&transaction).unwrap());
         let mut lifecycle = MaterializerAuth::new(NoopPublication::<2, 8>::new());
         let mut resident = MaterializerPages::new(ResidentCapabilityKey::for_test());
         let mut gateway = FixtureBootResidentGateway::new();
@@ -6188,7 +6327,7 @@ mod tests {
         let mut ledger = BootGenerationLedger::new();
         let mut transaction = ledger.begin(source).unwrap();
         bind_test_inventory(&mut transaction);
-        let mut materializer = materializer::<6, 14>(&transaction).unwrap();
+        let mut materializer = materializer::<6, 14, 2>(&transaction).unwrap();
         let mut lifecycle = MaterializerAuth::new(NoopPublication::<2, 8>::new());
         let mut resident = MaterializerPages::new(ResidentCapabilityKey::for_test());
         let mut gateway = FixtureBootResidentGateway::new();
@@ -6260,14 +6399,14 @@ mod tests {
         bind_test_inventory(&mut transaction);
 
         assert!(matches!(
-            materializer::<5, 14>(&transaction),
+            materializer::<5, 14, 2>(&transaction),
             Err(BootMaterializerError::CapacityExceeded)
         ));
         assert!(matches!(
-            materializer::<6, 13>(&transaction),
+            materializer::<6, 13, 2>(&transaction),
             Err(BootMaterializerError::CapacityExceeded)
         ));
-        let mut materializer = materializer::<6, 14>(&transaction).unwrap();
+        let mut materializer = materializer::<6, 14, 2>(&transaction).unwrap();
         let mut lifecycle = MaterializerAuth::new(NoopPublication::<2, 8>::new());
         let mut resident = MaterializerPages::new(ResidentCapabilityKey::for_test());
         let mut gateway = FixtureBootResidentGateway::new();
@@ -6386,7 +6525,7 @@ mod tests {
         let mut ledger = BootGenerationLedger::new();
         let mut transaction = ledger.begin(source).unwrap();
         bind_test_inventory(&mut transaction);
-        let mut materializer = materializer::<6, 14>(&transaction).unwrap();
+        let mut materializer = materializer::<6, 14, 2>(&transaction).unwrap();
         let mut lifecycle = MaterializerAuth::new(NoopPublication::<2, 8>::new());
         let mut resident = MaterializerPages::new(ResidentCapabilityKey::for_test());
         let mut gateway = FixtureBootResidentGateway::new();
@@ -6423,6 +6562,7 @@ mod tests {
             root0_layout.address_space(),
             root0_layout.layout_generation(),
             BootLayoutPolicy::new(0x0000_8000_0000, 0x0000_c000_0000, 0x100).unwrap(),
+            None,
             transaction.root(0).unwrap(),
             &mut DegradedBootEntropy,
         )
@@ -6451,7 +6591,7 @@ mod tests {
         let mut transaction = ledger.begin(source).unwrap();
         bind_test_inventory(&mut transaction);
         assert_eq!(transaction.blueprint().requirements.resident_pages(), 14);
-        let mut materializer = materializer::<6, 14>(&transaction).unwrap();
+        let mut materializer = materializer::<6, 14, 2>(&transaction).unwrap();
         let mut lifecycle = MaterializerAuth::new(NoopPublication::<2, 8>::new());
         let mut resident: ResidentPageAuthority<13, 1> =
             ResidentPageAuthority::new(ResidentCapabilityKey::for_test());
@@ -6530,7 +6670,7 @@ mod tests {
         let mut ledger = BootGenerationLedger::new();
         let mut transaction = ledger.begin(source).unwrap();
         bind_test_inventory(&mut transaction);
-        let mut materializer = materializer::<6, 14>(&transaction).unwrap();
+        let mut materializer = materializer::<6, 14, 2>(&transaction).unwrap();
         let mut lifecycle = SmallMaterializerAuth::new(NoopPublication::<1, 8>::new());
         let mut resident = MaterializerPages::new(ResidentCapabilityKey::for_test());
         let mut gateway = FixtureBootResidentGateway::new();
@@ -6597,7 +6737,7 @@ mod tests {
         let mut ledger = BootGenerationLedger::new();
         let mut transaction = ledger.begin(source).unwrap();
         bind_test_inventory(&mut transaction);
-        let mut materializer = materializer::<6, 14>(&transaction).unwrap();
+        let mut materializer = materializer::<6, 14, 2>(&transaction).unwrap();
         let mut lifecycle = MaterializerAuth::new(NoopPublication::<2, 8>::new());
         let mut resident = MaterializerPages::new(ResidentCapabilityKey::for_test());
         let mut gateway = FixtureBootResidentGateway::with_duplicate_gpa();
@@ -6647,7 +6787,7 @@ mod tests {
         let mut ledger = BootGenerationLedger::new();
         let mut transaction = ledger.begin(source).unwrap();
         bind_test_inventory(&mut transaction);
-        let mut materializer = materializer::<6, 14>(&transaction).unwrap();
+        let mut materializer = materializer::<6, 14, 2>(&transaction).unwrap();
         let mut lifecycle = MaterializerAuth::new(NoopPublication::<2, 8>::new());
         let mut resident = MaterializerPages::new(ResidentCapabilityKey::for_test());
         let mut gateway = FixtureBootResidentGateway::with_scrub_failure(3);
@@ -6684,6 +6824,76 @@ mod tests {
         let rollback = materializer
             .abort_prepublication(&mut lifecycle, &mut gateway, &mut resident)
             .unwrap();
+        // The third semantic scrub fails; the two already recycled reverse slots are not
+        // reconstructed, so retry consumes the remaining twelve pages exactly once.
+        assert_eq!(gateway.scrub_calls, 15);
+        assert_eq!(rollback.released_pages(), 14);
+        assert_eq!(rollback.released_mappings(), 6);
+        assert_eq!(rollback.released_objects(), 6);
+    }
+
+    #[test]
+    fn partial_import_window_build_closes_before_semantic_page_rollback() {
+        let bytes = semantic_bundle(true, true, 0x11, [0xA5; 32]);
+        let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
+        let semantic = verify_boot_root_plans(authenticated, &ALLOW_ROOTS).unwrap();
+        let source =
+            prepare_boot_generation_materialization(semantic, source_lease(&bytes)).unwrap();
+        let mut ledger = BootGenerationLedger::new();
+        let mut transaction = ledger.begin(source).unwrap();
+        bind_test_inventory(&mut transaction);
+        let mut materializer = materializer::<6, 14, 2>(&transaction).unwrap();
+        let mut lifecycle = MaterializerAuth::new(NoopPublication::<2, 8>::new());
+        let mut resident = MaterializerPages::new(ResidentCapabilityKey::for_test());
+        let mut gateway = FixtureBootResidentGateway::new();
+        let mut objects = ObjectAuthority::<0, 0>::new();
+        let mut waits = WaitCore::<2, 0, 0>::new();
+        let (root0_layout, root1_layout) = reserve_fixture_capacity(
+            &mut materializer,
+            &transaction,
+            &mut lifecycle,
+            &mut resident,
+        );
+        for (index, layout) in [root0_layout, root1_layout].iter().enumerate() {
+            let prepared = materializer
+                .prepare_root(&transaction, index, layout)
+                .unwrap();
+            materializer.commit_root(prepared).unwrap();
+        }
+        materializer.complete_object_registry().unwrap();
+        materializer
+            .prepare_mapping_records(&mut lifecycle)
+            .unwrap();
+        while !materializer
+            .materialize_next_backing(&transaction, &mut gateway, &mut resident)
+            .unwrap()
+        {}
+        while !materializer
+            .prepare_next_page_install(&transaction, &mut lifecycle, &mut gateway, &mut resident)
+            .unwrap()
+        {}
+        materializer
+            .publish_prepared_pages(&mut lifecycle, &mut resident)
+            .unwrap();
+
+        assert!(!materializer
+            .materialize_next_import_window(&mut lifecycle, &mut gateway, &mut resident)
+            .unwrap());
+        assert_eq!(
+            materializer.import_window_phase(),
+            BootImportWindowPhase::Building
+        );
+        let rollback = materializer
+            .rollback_published_pages(
+                &mut lifecycle,
+                &mut gateway,
+                &mut objects,
+                &mut waits,
+                &mut resident,
+            )
+            .unwrap()
+            .retired_receipt()
+            .unwrap();
         assert_eq!(gateway.scrub_calls, 15);
         assert_eq!(rollback.released_pages(), 14);
         assert_eq!(rollback.released_mappings(), 6);
@@ -6700,7 +6910,7 @@ mod tests {
         let mut ledger = BootGenerationLedger::new();
         let mut transaction = ledger.begin(source).unwrap();
         bind_test_inventory(&mut transaction);
-        let mut materializer = materializer::<6, 14>(&transaction).unwrap();
+        let mut materializer = materializer::<6, 14, 2>(&transaction).unwrap();
         let mut lifecycle = MaterializerAuth::new(NoopPublication::<2, 8>::new());
         let mut resident = MaterializerPages::new(ResidentCapabilityKey::for_test());
         let mut gateway = FixtureBootResidentGateway::with_scrub_failure(3);
@@ -6779,6 +6989,10 @@ mod tests {
         lifecycle
             .address_space_protect(root0_space, root0_code, true, false, true)
             .unwrap();
+        while !materializer
+            .materialize_next_import_window(&mut lifecycle, &mut gateway, &mut resident)
+            .unwrap()
+        {}
         assert_eq!(
             materializer.seal_published_layouts(&mut lifecycle),
             Err(BootMaterializerError::AuthorityRejected(
@@ -7009,6 +7223,10 @@ mod tests {
         // the same live cleanup. A retry resumes detached cleanup without reconstructing any PTE
         // token.
         assert_eq!(
+            materializer.import_window_phase(),
+            crate::boot_import_window::BootImportWindowPhase::Sealed
+        );
+        assert_eq!(
             materializer.rollback_published_pages(
                 &mut lifecycle,
                 &mut gateway,
@@ -7031,7 +7249,9 @@ mod tests {
             .unwrap()
             .retired_receipt()
             .expect("prepublication rollback must retire the complete materializer");
-        assert_eq!(gateway.scrub_calls, 15);
+        // The sealed import window consumes two scrub operations before the injected third-call
+        // failure; retry then scrubs all fourteen semantic pages without reopening the window.
+        assert_eq!(gateway.scrub_calls, 17);
         assert_eq!(rollback.released_pages(), 14);
         assert_eq!(rollback.released_mappings(), 6);
         assert_eq!(rollback.released_objects(), 6);

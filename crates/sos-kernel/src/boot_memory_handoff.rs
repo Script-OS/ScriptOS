@@ -136,6 +136,12 @@ pub(crate) struct PreparedBootMemoryHandoffArm {
     initial_handle_table: HandleTableSnapshotId,
 }
 
+impl PreparedBootMemoryHandoffArm {
+    pub(crate) const fn object(&self) -> ObjectRef {
+        self.object
+    }
+}
+
 /// Effect-free proof that the exact still-unstarted SYSTEM MM table may return its Prepared
 /// handoff object. The actual reference release remains part of the reverse BootStaged table
 /// abort; this token prevents a generation-wide termination composite from treating an arbitrary
@@ -153,6 +159,12 @@ pub(crate) struct PreparedBootMemoryHandoffCommit {
     object: ObjectRef,
     object_generation: u32,
     fact: BootMemoryHandoffCommitFact,
+}
+
+impl PreparedBootMemoryHandoffCommit {
+    pub(crate) const fn fact(&self) -> BootMemoryHandoffCommitFact {
+        self.fact
+    }
 }
 
 /// 已提交 handoff 的历史事实，不是 capability。它可以进入 BootGeneration ledger，
@@ -212,12 +224,6 @@ impl BootMemoryHandoffCommitFact {
 
     pub(crate) const fn ready_contract_digest(self) -> [u8; 32] {
         self.ready_contract_digest
-    }
-}
-
-impl PreparedBootMemoryHandoffCommit {
-    pub(crate) const fn fact(&self) -> BootMemoryHandoffCommitFact {
-        self.fact
     }
 }
 
