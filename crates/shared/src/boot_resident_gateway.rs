@@ -11,11 +11,12 @@ use constant_time_eq::constant_time_eq_32;
 use crate::boot_private_handoff::{
     BOOT_PRIVATE_HANDOFF_PAGE_BYTES, BOOT_PRIVATE_RESIDENT_PAGE_BYTES,
 };
+use crate::device_gateway::WorkspaceResourceIdentity;
 
 pub const BOOT_RESIDENT_GATEWAY_MAGIC: [u8; 8] = *b"SOSBRG01";
 pub const BOOT_RESIDENT_GATEWAY_VERSION: u16 = 1;
 pub const BOOT_RESIDENT_GATEWAY_HEADER_BYTES: usize = 128;
-pub const BOOT_RESIDENT_GATEWAY_BODY_BYTES: usize = 272;
+pub const BOOT_RESIDENT_GATEWAY_BODY_BYTES: usize = 280;
 pub const BOOT_RESIDENT_GATEWAY_PAGE_BYTES: usize = BOOT_PRIVATE_HANDOFF_PAGE_BYTES;
 pub const BOOT_RESIDENT_GATEWAY_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootResidentGatewayPage v1\0";
 pub const BOOT_RESIDENT_GATEWAY_RECEIPT_DOMAIN: &[u8] = b"ScriptOS BootResidentGatewayReceipt v1\0";
@@ -33,10 +34,11 @@ const SOURCE_DIGEST_START: usize = 272;
 const TRANSFER_DIGEST_START: usize = 304;
 const CONTENT_DIGEST_START: usize = 336;
 const RECEIPT_DIGEST_START: usize = 368;
-const CANONICAL_BYTES: usize = 400;
+const RESOURCE_WORKSPACE_START: usize = 400;
+const CANONICAL_BYTES: usize = 408;
 
 const _: () = {
-    assert!(BOOT_RESIDENT_GATEWAY_HEADER_BYTES + BOOT_RESIDENT_GATEWAY_BODY_BYTES == 400);
+    assert!(BOOT_RESIDENT_GATEWAY_HEADER_BYTES + BOOT_RESIDENT_GATEWAY_BODY_BYTES == 408);
     assert!(BOOT_RESIDENT_GATEWAY_PAGE_BYTES == 4096);
     assert!(BOOT_PRIVATE_RESIDENT_PAGE_BYTES == BOOT_RESIDENT_GATEWAY_PAGE_BYTES as u64);
 };
@@ -268,6 +270,9 @@ pub struct BootResidentGatewayParts {
     pub transfer_digest: [u8; 32],
     pub content_digest: [u8; 32],
     pub receipt_digest: [u8; 32],
+    /// Acquire(Semantic) success result: trap-authenticated HiveBase resource workspace.
+    /// This is distinct from the SoS `workspace` request selector.
+    pub resource_workspace: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -310,15 +315,26 @@ impl BootResidentGatewayPage {
     pub fn encode(
         self,
     ) -> Result<[u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES], BootResidentGatewayError> {
-        validate_parts(&self.parts)?;
         let mut bytes = [0u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES];
-        encode_fields(&mut bytes, &self.parts);
+        self.encode_into(&mut bytes)?;
+        Ok(bytes)
+    }
+
+    /// Encode directly into caller-owned page storage. This is the production boot path: it
+    /// avoids stacking a second 4KiB temporary beside the private mailbox/scratch work page.
+    pub fn encode_into(
+        self,
+        bytes: &mut [u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES],
+    ) -> Result<(), BootResidentGatewayError> {
+        validate_parts(&self.parts)?;
+        bytes.fill(0);
+        encode_fields(bytes, &self.parts);
         #[cfg(feature = "boot-handoff")]
         {
-            let digest = message_digest(&bytes);
+            let digest = message_digest(bytes);
             bytes[MESSAGE_DIGEST_START..MESSAGE_DIGEST_END].copy_from_slice(&digest);
         }
-        Ok(bytes)
+        Ok(())
     }
 
     pub fn parse_canonical(bytes: &[u8]) -> Result<Self, BootResidentGatewayError> {
@@ -509,15 +525,33 @@ fn validate_acquire(parts: &BootResidentGatewayParts) -> Result<(), BootResident
             if parts.gpa == 0 || parts.gpa % BOOT_PRIVATE_RESIDENT_PAGE_BYTES != 0 {
                 return Err(BootResidentGatewayError::InvalidCombination);
             }
+            match parts.page_kind {
+                ResidentGatewayPageKind::Semantic
+                    if WorkspaceResourceIdentity::from_packed(parts.resource_workspace)
+                        .is_none() =>
+                {
+                    return Err(BootResidentGatewayError::InvalidCombination);
+                }
+                ResidentGatewayPageKind::Transport if parts.resource_workspace != 0 => {
+                    return Err(BootResidentGatewayError::InvalidCombination);
+                }
+                _ => {}
+            }
         }
-        _ if parts.gpa != 0 => return Err(BootResidentGatewayError::InvalidCombination),
+        _ if parts.gpa != 0 || parts.resource_workspace != 0 => {
+            return Err(BootResidentGatewayError::InvalidCombination)
+        }
         _ => {}
     }
     Ok(())
 }
 
 fn validate_initialize(parts: &BootResidentGatewayParts) -> Result<(), BootResidentGatewayError> {
-    if parts.target_operation == 0 || parts.gpa != 0 || parts.page_count != 0 {
+    if parts.target_operation == 0
+        || parts.gpa != 0
+        || parts.resource_workspace != 0
+        || parts.page_count != 0
+    {
         return Err(BootResidentGatewayError::InvalidCombination);
     }
     validate_page_identity(parts)?;
@@ -597,6 +631,7 @@ fn validate_seal(parts: &BootResidentGatewayParts) -> Result<(), BootResidentGat
         || !digest_is_zero(&parts.source_digest)
         || digest_is_zero(&parts.transfer_digest)
         || parts.gpa != 0
+        || parts.resource_workspace != 0
         || !digest_is_zero(&parts.content_digest)
     {
         return Err(BootResidentGatewayError::InvalidCombination);
@@ -621,6 +656,7 @@ fn validate_release(parts: &BootResidentGatewayParts) -> Result<(), BootResident
         || parts.byte_offset != 0
         || parts.page_count != 0
         || parts.gpa != 0
+        || parts.resource_workspace != 0
         || parts.seal_epoch != 0
         || !digest_is_zero(&parts.source_digest)
         || !digest_is_zero(&parts.transfer_digest)
@@ -674,6 +710,7 @@ fn validate_page_identity(
 
 fn result_fields_are_zero(parts: &BootResidentGatewayParts) -> bool {
     parts.gpa == 0
+        && parts.resource_workspace == 0
         && parts.seal_epoch == 0
         && digest_is_zero(&parts.content_digest)
         && digest_is_zero(&parts.receipt_digest)
@@ -762,6 +799,7 @@ fn decode_fields(bytes: &[u8]) -> Result<BootResidentGatewayParts, BootResidentG
         transfer_digest: digest_at(bytes, TRANSFER_DIGEST_START),
         content_digest: digest_at(bytes, CONTENT_DIGEST_START),
         receipt_digest: digest_at(bytes, RECEIPT_DIGEST_START),
+        resource_workspace: read_u64(bytes, RESOURCE_WORKSPACE_START),
     };
     validate_parts(&parts)?;
     Ok(parts)
@@ -810,6 +848,7 @@ fn encode_fields(
         .copy_from_slice(&parts.transfer_digest);
     bytes[CONTENT_DIGEST_START..CONTENT_DIGEST_START + 32].copy_from_slice(&parts.content_digest);
     bytes[RECEIPT_DIGEST_START..RECEIPT_DIGEST_START + 32].copy_from_slice(&parts.receipt_digest);
+    put_u64(bytes, RESOURCE_WORKSPACE_START, parts.resource_workspace);
 }
 
 #[cfg(feature = "boot-handoff")]
@@ -930,6 +969,7 @@ mod tests {
             transfer_digest: [0; 32],
             content_digest: [0; 32],
             receipt_digest: [0; 32],
+            resource_workspace: 0,
         }
     }
 
@@ -1045,6 +1085,7 @@ mod tests {
         response.status = ResidentGatewayStatus::Success;
         response.correlation_digest = request.message_digest();
         response.gpa = 0xC420_0000;
+        response.resource_workspace = WorkspaceResourceIdentity::new(2, 3).unwrap().packed();
         response.receipt_digest = [1; 32];
         response.receipt_digest = boot_resident_gateway_success_receipt_digest(response)
             .unwrap()
@@ -1055,12 +1096,58 @@ mod tests {
             .unwrap();
         assert!(BootResidentGatewayPage::parse_digest_verified(&response_bytes).is_ok());
 
+        let mut different_workspace = response;
+        different_workspace.resource_workspace =
+            WorkspaceResourceIdentity::new(2, 4).unwrap().packed();
+        different_workspace.receipt_digest = [1; 32];
+        different_workspace.receipt_digest =
+            boot_resident_gateway_success_receipt_digest(different_workspace)
+                .unwrap()
+                .bytes();
+        assert_ne!(different_workspace.receipt_digest, response.receipt_digest);
+
         let mut corrupted = response_bytes;
         corrupted[MESSAGE_DIGEST_START] ^= 1;
         assert!(matches!(
             BootResidentGatewayPage::parse_digest_verified(&corrupted),
             Err(BootResidentGatewayError::MessageDigestMismatch)
         ));
+    }
+
+    #[cfg(feature = "boot-handoff")]
+    #[test]
+    fn only_semantic_acquire_success_carries_resource_workspace() {
+        let mut semantic_success = semantic(ResidentGatewayOperation::Acquire);
+        semantic_success.owner = ResidentGatewayOwner::HiveBase;
+        semantic_success.status = ResidentGatewayStatus::Success;
+        semantic_success.correlation_digest = digest(9);
+        semantic_success.gpa = 0xC420_0000;
+        semantic_success.receipt_digest = digest(8);
+        assert_eq!(
+            BootResidentGatewayPage::new(semantic_success),
+            Err(BootResidentGatewayError::InvalidCombination)
+        );
+
+        semantic_success.resource_workspace =
+            WorkspaceResourceIdentity::new(0, 1).unwrap().packed();
+        semantic_success.receipt_digest = [1; 32];
+        semantic_success.receipt_digest =
+            boot_resident_gateway_success_receipt_digest(semantic_success)
+                .unwrap()
+                .bytes();
+        assert!(BootResidentGatewayPage::new(semantic_success).is_ok());
+
+        let mut transport_success = transport(ResidentGatewayOperation::Acquire);
+        transport_success.owner = ResidentGatewayOwner::HiveBase;
+        transport_success.status = ResidentGatewayStatus::Success;
+        transport_success.correlation_digest = digest(9);
+        transport_success.gpa = 0xC420_0000;
+        transport_success.resource_workspace = semantic_success.resource_workspace;
+        transport_success.receipt_digest = digest(8);
+        assert_eq!(
+            BootResidentGatewayPage::new(transport_success),
+            Err(BootResidentGatewayError::InvalidCombination)
+        );
     }
 
     #[cfg(feature = "boot-handoff")]

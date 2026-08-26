@@ -20,6 +20,8 @@ use crate::{
         validate_production_resident_budget, BootMaterializerError, BootRootMaterializer,
     },
     boot_memory_handoff::{BootMemoryHandoffAuthority, BootMemoryHandoffPhase},
+    boot_private_handoff::BootInventoryBoundReceipt,
+    boot_resident_gateway::ProductionBootResidentGateway,
     boot_start::observe_committed_boot_mm_ready,
     capability::{map_grant_use_error, HandleTable, ObjectAccess},
     fault::{ProductionResidentPageAuthority, ResidentCapabilityKey, ResidentPageAuthority},
@@ -78,6 +80,7 @@ impl Drop for ProductionResidentPageState {
 /// storage publication marker; operational phases remain owned by the enclosed state machines.
 pub struct ProductionBootGenerationState {
     materializer: MaybeUninit<BootRootMaterializer>,
+    resident_gateway: MaybeUninit<ProductionBootResidentGateway>,
     initialized: bool,
     handoff: BootMemoryHandoffAuthority,
 }
@@ -86,6 +89,7 @@ impl ProductionBootGenerationState {
     pub const fn new() -> Self {
         Self {
             materializer: MaybeUninit::uninit(),
+            resident_gateway: MaybeUninit::uninit(),
             initialized: false,
             handoff: BootMemoryHandoffAuthority::new(),
         }
@@ -94,10 +98,11 @@ impl ProductionBootGenerationState {
     /// Initialize the sole materializer directly in its final runtime storage. Later boot
     /// orchestration must continue through narrow methods on this wrapper; it may not take the
     /// materializer out or create a second copy.
-    pub fn initialize_materializer(
+    pub(crate) fn initialize_materializer(
         &mut self,
         resident: &mut ProductionResidentPageState,
-        transaction: &BootGenerationMaterialization<'_, '_>,
+        transaction: &mut BootGenerationMaterialization<'_, '_>,
+        inventory_bound: BootInventoryBoundReceipt,
     ) -> Result<(), KernelStatus> {
         if self.initialized || resident.initialized_generation().is_some() {
             return Err(KernelStatus::AlreadyCompleted);
@@ -110,7 +115,16 @@ impl ProductionBootGenerationState {
         let source = transaction
             .source_lease()
             .map_err(|_| KernelStatus::StalePermit)?;
-        if source.bundle_digest() != blueprint.bundle_digest
+        let bound = inventory_bound.facts();
+        if bound.boot_generation() != generation.raw()
+            || bound.boot_attempt() != source.boot_attempt()
+            || bound.physical_slot_generation() != source.physical_slot_generation()
+            || bound.source_lease_epoch() != source.source_lease_epoch()
+            || bound.bundle_digest() != source.bundle_digest()
+            || inventory_bound.bundle_bytes() != source.bundle_bytes()
+            || inventory_bound.generation_sequence() != blueprint.generation_sequence
+            || inventory_bound.trust_policy_epoch() != blueprint.trust_policy_epoch
+            || source.bundle_digest() != blueprint.bundle_digest
             || source.boot_attempt() != blueprint.boot_attempt
             || source.physical_slot_generation() != blueprint.physical_slot_generation
         {
@@ -136,11 +150,19 @@ impl ProductionBootGenerationState {
             blueprint.generation_sequence,
         )
         .ok_or(KernelStatus::InvalidDescriptor)?;
+        // InventoryBound is the ledger linearization point for this already-authenticated
+        // private handoff. It is recorded only after every local effect-free admission check and
+        // before either resident/gateway/materializer authority storage is published.
+        transaction
+            .record_inventory_bound(inventory_bound)
+            .map_err(|_| KernelStatus::OperationDenied)?;
         BootRootMaterializer::init_from_transaction(&mut self.materializer, transaction)
             .map_err(materializer_status)?;
         // Key derivation and every fallible materializer check complete before either publication
         // marker changes. Resident initialization itself writes only vacant kernel-private slots.
         resident.initialize(generation, resident_key);
+        ProductionBootResidentGateway::init_in_place(&mut self.resident_gateway, inventory_bound)
+            .expect("validated InventoryBound facts initialize the resident adapter infallibly");
         self.initialized = true;
         Ok(())
     }
@@ -279,6 +301,10 @@ impl Drop for ProductionBootGenerationState {
             // BootRootMaterializer's Drop assertion enforces transfer/teardown before a non-static
             // owner may be destroyed.
             unsafe { self.materializer.assume_init_drop() };
+            // SAFETY: the same marker publishes the in-place gateway. It currently owns only
+            // correlation storage, but dropping it here preserves that ownership boundary if the
+            // transport later gains explicit teardown state.
+            unsafe { self.resident_gateway.assume_init_drop() };
         }
     }
 }

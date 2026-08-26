@@ -13,6 +13,7 @@ mod boot_machine_facets;
 mod boot_materializer;
 mod boot_memory_handoff;
 mod boot_private_handoff;
+mod boot_resident_gateway;
 mod boot_runtime;
 mod boot_start;
 pub mod buffer;

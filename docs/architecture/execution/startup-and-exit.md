@@ -1633,11 +1633,35 @@ control/source/resident backing和G-stage leaves。canonical解析失败或上�
 只有canonical request的动态状态/range/source拒绝才写结构化response。ResidentExchange不读写handoff session
 sequence，也不能推进`Frozen/Failed`；source terminal closure后function 1不可再达。
 
-当前生产侧已经完成1024-slot ledger、HS-owned zero/copy/digest/scrub、scratch擦除、authenticated semantic
-source定位、import aggregate重算与`SBH1::ResidentExchange`分流。该完成点仍不等于root materialization：SoS
-尚未把kernel-private wire response导入`BootResidentBackingReceipt`、`ResidentContentReceipt`、transport/
-seal/scrub receipt，也尚未把这些事实写入materializer journal。因此Ready gate继续关闭，且不得用直接调用
-HiveBase ledger、fixture gateway或伪造receipt绕过下一阶段adapter。
+生产resident链现已闭合到materializer既有gateway边界。SoS kernel-private adapter使用一个4096-byte原地
+work page，先完成canonical encode/digest，再通过固定`ResidentExchange=1`同步交换；transport import先把完整
+tail-zero页发布到唯一scratch，随后复用同一work page，避免在16KiB boot stack同时堆叠request、response和
+scratch。response必须同时通过canonical/message/receipt digest、request message correlation以及“清除全部
+result字段后与原request逐字段全等”检查；畸形或失配的已认证response按provider invariant失败，不导入typed
+receipt。`Acquire(Semantic)`额外导入trap-derived HiveBase `WorkspaceResourceIdentity`，从而使后续DMA、recycle
+和resource账本使用generation-aware资源workspace，而不是把SoS WorkspaceId错当物理资源身份。
+
+adapter只保存1024-slot有界transport-correlation journal：每slot记录exact semantic/transport identity、resident
+generation、acquire operation以及BackingLive/ContentLive/Terminal状态；它不拥有frame、page、source lease、
+mapping或workspace authority。该记录的必要性来自既有materializer cleanup接口只携带
+`(ResidentPageId, backing_operation)`：BackingLive必须机械翻译为`AbortAcquire`，ContentLive必须翻译为
+`Scrub`，并用记录中的完整原identity重建canonical wire。如此，content失败保留backing后进入rollback时不会
+误发只接受ContentLive的Scrub；已经成功初始化或发布的页也不会误发AbortAcquire。所有success继续只通过现有
+`BootResidentBackingReceipt`、`ResidentContentReceipt`、transport backing/content、window seal和scrub
+constructors进入`BootRootMaterializer`及唯一`ResidentPageAuthority`，没有第二个page owner。
+
+adapter另外最多保存一条全session pending canonical request。materializer对transport initialize、window
+seal或scrub的结构化失败进行同逻辑重试时，必须复用原operation id与逐字段相同request，而不是消耗新id并
+撞上HiveBase rejection tombstone；转入不同的确定性后续操作时才分配更高id。若trap transport、response
+digest/correlation、typed constructor或本地journal出现provider/invariant失配，adapter永久quarantine该
+Bound session，后续调用只返回ProviderDead；不得遗弃一个结果不确定的外部effect后继续生成新operation。
+
+production boot aggregate现在把该adapter与materializer、handoff放在同一原地初始化/发布标记下，并要求
+exact `BootInventoryBoundReceipt`先与transaction source/blueprint全等且记录进D114 ledger的InventoryBound
+phase；adapter不能从裸generation或默认workspace单独初始化。正式BootGeneration producer尚未调用这道门，
+MM Candidate/首次Ready composite也仍未接线，因此该完成点只关闭SoS gateway/materializer接口缺口，不宣称
+NORMAL root materialization或Ready可达；不得用直接调用HiveBase ledger、fixture gateway或伪造receipt绕过
+剩余production orchestration。
 
 `BootMemoryImportGateway::prepare_import`是关闭window前最后一个可失败点：返回错误必须保证其私有
 candidate state不存在或已完整撤销；MM随后可以报告nonterminal initialization failure并按预算重试，

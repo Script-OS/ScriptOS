@@ -4,6 +4,9 @@
 > 之间的 machine-private resident operation wire；它不是 Native ABI、SBI、IPC 服务协议或 capability
 > 格式。唯一 Rust wire source 是 `crates/shared/src/boot_resident_gateway.rs`。
 
+该wire尚未进入可用系统或对外发布，项目也不承诺内部boot wire后向兼容；本页的280-byte body是v1唯一
+canonical形态，不接受此前开发期272-byte草案，也不设置dual parser或revision fallback。
+
 ## 1. 调用边界
 
 Resident gateway 复用 `SBH1` extension（`a7 = 0x53424831`），但使用独立 function
@@ -40,7 +43,7 @@ Initialize request page（包括其message digest）和最终exact 4096 resident
 
 ## 3. Canonical page布局
 
-magic为`SOSBRG01`，version为1，header bytes为128，body bytes为272，page bytes为4096。
+magic为`SOSBRG01`，version为1，header bytes为128，body bytes为280，page bytes为4096。
 
 | offset | bytes | 字段 |
 |---:|---:|---|
@@ -62,7 +65,7 @@ magic为`SOSBRG01`，version为1，header bytes为128，body bytes为272，page 
 | 112 | 16 | reserved=0 |
 | 128 | 8 | BootGenerationId raw |
 | 136 | 8 | source lease epoch |
-| 144 | 8 | SoS WorkspaceId raw；transport为0，HiveBase workspace始终trap-derived |
+| 144 | 8 | SoS WorkspaceId raw；transport为0；这是semantic claims选择器，不是HiveBase资源workspace |
 | 152 | 4 | ResidentPageId slot |
 | 156 | 4 | ResidentPageId generation |
 | 160 | 4 | semantic root index |
@@ -85,7 +88,8 @@ magic为`SOSBRG01`，version为1，header bytes为128，body bytes为272，page 
 | 304 | 32 | whole import transfer digest；只用于Seal |
 | 336 | 32 | Initialize success content digest；其他形状为0 |
 | 368 | 32 | Success receipt digest；request/error为0 |
-| 400 | 3696 | reserved=0 |
+| 400 | 8 | `Acquire(Semantic)` success中的packed HiveBase `WorkspaceResourceIdentity`；其余形状为0 |
+| 408 | 3688 | reserved=0 |
 
 message digest使用`ScriptOS BootResidentGatewayPage v1\0`域，计算时把80..112视为全零并覆盖完整4096
 bytes。success receipt digest使用`ScriptOS BootResidentGatewayReceipt v1\0`域，计算时把
@@ -97,10 +101,17 @@ receipt digest字段和message digest字段均视为零并覆盖完整canonical 
 所有operation必须绑定nonzero BootGeneration、source lease epoch与operation id。operation id由SoS
 kernel-private adapter在当前gateway session内单调铸造；耗尽后拒绝新operation，不回绕。
 
-Semantic page必须带nonzero WorkspaceId、ResidentPageId generation和root/mapping/page identity；
+Semantic page必须带nonzero SoS WorkspaceId、ResidentPageId generation和root/mapping/page identity；
 AddressSpace与binding digest必须为零。Transport page必须带ResidentPageId generation、
 AddressSpace generation、window page index与nonzero binding digest；Workspace/root/mapping必须为零。
 slot、root、mapping及page index本身允许0，因为0是合法数组位置；generation和权威epoch不允许0。
+
+两个workspace namespace不得混同：request的`workspace`由materializer从semantic MappingRecord claims推导；
+success的`resource_workspace`只能由HiveBase从已经认证的formal trap provenance取得，并以
+`WorkspaceResourceIdentity(slot,generation)` packed形态返回。SoS adapter必须解析该generation-aware身份并将
+它与GPA/backing operation一起导入typed backing receipt，不能使用默认workspace、request workspace或当前
+用户workspace代填。Transport Acquire不进入普通workspace charge/DMA语义，因此该result必须为0。所有request、
+error response和非Acquire success也必须为0；success receipt与message digest均覆盖该字段。
 
 Acquire/Initialize处理单页；Seal不携带ResidentPageId，只绑定generation/source epoch、binding digest、
 page count和transfer digest。Scrub/AbortAcquire绑定exact page identity与旧backing operation，但不重复
@@ -123,7 +134,8 @@ BackingLive -> AbortAcquire -> Aborted tombstone
 ```
 
 - `Acquire`：target operation、object和content字段为0。semantic不带source范围；transport绑定该页的
-  stream offset与1..4096 source bytes。Success只新增4KiB-aligned GPA与receipt digest；HPA不在线上。
+  stream offset与1..4096 source bytes。Success新增4KiB-aligned GPA与receipt digest；semantic还必须新增
+  trap-derived HiveBase resource workspace，transport必须保持该字段为0。HPA不在线上。
 - `Initialize(Semantic)`：target为exact acquire operation，并绑定MemoryObject generation与object-page。
   `ZeroPrivate`没有source；`CopyPrivate/CopySealed`绑定nonzero root-image digest与1..4096 bytes。
   Success返回nonzero content digest；只有`CopySealed`返回nonzero seal epoch。

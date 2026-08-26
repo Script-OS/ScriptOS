@@ -124,7 +124,6 @@ pub(crate) struct BootImportWindowSealReceipt {
 }
 
 impl BootImportWindowSealReceipt {
-    #[allow(dead_code)] // C3 trusted transport encoder 接线后使用。
     pub(crate) const fn from_hivebase(
         binding_digest: [u8; 32],
         page_count: u32,

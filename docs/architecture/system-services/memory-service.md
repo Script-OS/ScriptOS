@@ -268,8 +268,11 @@ root/object/semantic-page counts计算exact stream bytes和向上取整的transp
 `semantic pages + transport pages <= 1024`以及对应VS leaf总数不超过global 1024 ceiling。最大schema
 仍可描述1024条semantic page record，但这只是codec上限，不表示该最坏artifact可被当前M1物化；例如
 16 roots、128 objects的最坏元数据形态最多只能同时容纳959个semantic pages与65个transport pages。
-只有 HiveBase 保存 HPA/extent owner；SoS receipt 只得到 exact
-`GPA + backing operation + HiveBase workspace identity`。固定的是 machine-private build profile 中的
+只有 HiveBase 保存 HPA/extent owner；SoS semantic backing receipt只得到exact
+`GPA + backing operation + HiveBase WorkspaceResourceIdentity`。最后一项来自formal trap provenance，按
+`(slot,generation)`打包进Acquire success并由success receipt digest绑定；它与request中的SoS
+`WorkspaceId`是两个namespace，不能相互代填。transport backing不进入普通workspace资源语义，因此其
+resource-workspace result必须为0。固定的是 machine-private build profile 中的
 GPA arena，不是调用方提交的 GPA，更不是 HPA=GPA、legacy allocator 或 Native ABI 承诺。未来 profile
 扩容必须先扩大 resident/VM/page-table/shootdown ceilings 并重新验证机器布局，不能靠运行时越界追加。
 
@@ -284,8 +287,11 @@ page，即`BOOT_PRIVATE_CONTROL_SCRATCH_BASE = BOOT_PRIVATE_CONTROL_WINDOW_BASE 
 地址、不重映射 control extent，也不进入任何进程 AddressSpace。SoS gateway adapter先写完整4KiB
 payload并tail-zero，release fence后提交绑定 request digest 的doorbell；HiveBase从自己的HS mapping
 复制到exact resident page、计算content digest，再清零scratch并发布response。zero/copy/seal均不得让
-调用者提供pointer、HPA、GPA或长度上限之外的bytes；response丢失时只能以同一operation和完全相同的
-request digest重传，不能把残留scratch当作完成事实。
+调用者提供pointer、HPA、GPA或长度上限之外的bytes。该machine-private调用是同hart同步handoff：若trap
+正常返回，adapter必须取得并验证完整response；若返回寄存器、correlation或canonical digest失配，则属于
+provider invariant失败，boot attempt fail closed并保留/隔离whole owner，不能向materializer返回一个会丢失
+外部backing所有权的普通可恢复错误。HiveBase ledger仍必须支持同一operation与完全相同request digest的
+exact retry，用于边界恢复与确定性测试；残留scratch本身永远不是完成事实。
 
 HiveBase 每个4KiB slot只保留一条有界线性记录，语义类严格区分普通resident与boot transport：
 
@@ -293,9 +299,10 @@ HiveBase 每个4KiB slot只保留一条有界线性记录，语义类严格区�
 Vacant
   -> BackingLive(operation, exact resident/transport identity, GPA)
   -> ContentLive(content operation, digest, owned | sealed)
-  -> ScrubPending(exact old operation)
   -> Scrubbed tombstone
-  -> Vacant(next operation/page generation)
+  -> higher-generation Acquire -> BackingLive
+
+BackingLive -> AbortAcquire -> Aborted tombstone
 ```
 
 `Acquire/Initialize/Seal/Scrub/AbortAcquire` 都以非零单调 operation id 和 canonical request digest
@@ -333,9 +340,12 @@ boot-private G-stage branch并完成 generation shootdown，随后整 extent scr
 provider/seal receipt。最终 fault 安装必须把 page prepare、charge commit、整页清零或
 verified fill、PTE 写入与 FaultWait terminalization 放在一个组合事务中，PTE `V` 是最
 后的可见性发布点。当前 C2 host slice 已实现 opaque MAC authority、prepared/abort/
-commit、exact attachment、scrub receipt 与代际回收；当前production HiveBase D121 arena、operation ledger和
-`SBH1::ResidentExchange` dispatch已经闭合，但SoS kernel-private typed adapter、charge receipt和production
-PTE/D90组合接线仍是后续切片，不能把任一侧的孤立证据描述为NORMAL已可用。
+commit、exact attachment、scrub receipt 与代际回收；production HiveBase D121 arena、operation ledger、
+`SBH1::ResidentExchange` dispatch以及SoS kernel-private typed adapter已经闭合。adapter与materializer共享
+production boot aggregate的单一发布标记，并用有界correlation record把materializer的简化cleanup request
+机械翻译为BackingLive的`AbortAcquire`或ContentLive的`Scrub`；它不成为第二个page authority。尚未闭合的是
+正式BootGeneration producer、workspace charge receipt和production PTE/D90/Ready联合调用闭包，因此不能把
+gateway可用描述为NORMAL已可用。
 
 启动期也不得绕过同一边界。InitialLayout 的 `MappingRecord` 必须固定 exact
 MemoryObject generation/object-page base、kind/share、SecurityScope、WorkspaceId 与

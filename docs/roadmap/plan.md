@@ -2384,9 +2384,20 @@ C1/C2 mechanism，也不要求把整个 C7 cutover 拆成兼容双轨。
   与whole-window seal以各自operation id作为epoch，不新增计数authority。authority-free scratch/content digest
   算法和failure reason已写入versioned wire spec；host隔离harness覆盖exact retry、同id冲突、一次content拒绝后
   纠正、scrub/abort、代际Stale、transport Seal及authenticated semantic copy/zero，RISC-V production tests
-  type-check通过。SoS kernel-private adapter/materializer journal尚未接线，故production Ready继续fail closed；
-  下一切片只能把wire success导入现有typed receipt constructors并闭合rollback，不能新增gateway owner或fixture
-  旁路。
+  type-check通过。该节点只完成HiveBase一侧，不能单独开放production Ready。
+- **Progress（2026-08-27，SoS resident adapter/materializer boundary）**：resident wire v1直接修订为
+  `body=280/canonical=408`，在offset 400加入仅`Acquire(Semantic)` success可携带的packed HiveBase
+  `WorkspaceResourceIdentity`；该身份来自authenticated trap provenance并被message/receipt digest覆盖，不能以
+  SoS WorkspaceId或默认workspace代填，transport及request/error保持0。SoS新增kernel-private production
+  adapter，使用一个原地4KiB work page完成canonical exchange与scratch复用，严格核对完整request correlation后
+  才调用既有semantic/transport backing、content、seal与scrub typed constructors。1024-slot有界correlation
+  record只保存wire重建所需identity/acquire operation/BackingLive|ContentLive|Terminal，不拥有page或frame；它把
+  materializer统一的cleanup请求机械翻译为content前`AbortAcquire`、content后`Scrub`，从而闭合拒绝/rollback而
+  不新增第二套authority。单条pending canonical request保证结构化失败重试复用exact operation；任何transport/
+  digest/correlation/import invariant失配会quarantine整个Bound adapter，禁止带不确定外部effect继续。
+  production boot aggregate将adapter与materializer/handoff置于同一发布标记，并要求
+  exact InventoryBound先与transaction source/blueprint全等且记录进D114 ledger；正式BootGeneration producer仍
+  未调用该初始化门，workspace charge与MM Candidate/首次Ready composite仍是后续门，故NORMAL继续fail closed。
 - **Progress（2026-08-27，sealed import window mechanism）**：已增加唯一kernel-private
   `BootImportWindowAuthority` journal，并在同一个`ResidentPageAuthority`中加入与MemoryObject claims完全
   分型的transport reserved/materializing/live状态；transport不能取得普通install handle、fault或DMA

@@ -658,7 +658,6 @@ pub(crate) struct BootTransportBackingReceipt {
 }
 
 impl BootTransportBackingReceipt {
-    #[allow(dead_code)] // C3 HiveBase boot transport gateway 接线后使用。
     pub(crate) const fn from_hivebase(
         identity: BootTransportPageIdentity,
         page: vm::ResidentPageId,
@@ -707,7 +706,6 @@ pub(crate) struct BootTransportContentReceipt {
 }
 
 impl BootTransportContentReceipt {
-    #[allow(dead_code)] // C3 trusted transport writer 接线后使用。
     pub(crate) const fn from_hivebase(
         identity: BootTransportPageIdentity,
         page: vm::ResidentPageId,
@@ -829,7 +827,6 @@ pub(crate) struct BootResidentBackingReceipt {
 }
 
 impl BootResidentBackingReceipt {
-    #[allow(dead_code)] // C3 HiveBase boot backing gateway 接线后使用。
     pub(crate) const fn from_hivebase(
         identity: BootResidentPageIdentity,
         page: vm::ResidentPageId,
@@ -856,6 +853,18 @@ impl BootResidentBackingReceipt {
             })
         }
     }
+
+    pub(crate) const fn identity(&self) -> BootResidentPageIdentity {
+        self.identity
+    }
+
+    pub(crate) const fn page(&self) -> vm::ResidentPageId {
+        self.page
+    }
+
+    pub(crate) const fn operation(&self) -> u64 {
+        self.operation
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -879,7 +888,6 @@ pub(crate) struct ResidentContentReceipt {
 }
 
 impl ResidentContentReceipt {
-    #[allow(dead_code)] // C3 trusted content gateway 接线后使用。
     pub(crate) fn owned_initialized(
         identity: BootResidentPageIdentity,
         page: vm::ResidentPageId,
@@ -912,7 +920,6 @@ impl ResidentContentReceipt {
         }
     }
 
-    #[allow(dead_code)] // C3 trusted content gateway 接线后使用。
     pub(crate) fn verified_immutable(
         identity: BootResidentPageIdentity,
         page: vm::ResidentPageId,
@@ -986,7 +993,6 @@ pub struct ScrubbedResidentReceipt {
 }
 
 impl ScrubbedResidentReceipt {
-    #[allow(dead_code)] // C3 HiveBase scrub gateway 接线后使用。
     pub(crate) const fn from_hivebase(
         page: vm::ResidentPageId,
         backing_operation: u64,
@@ -1003,7 +1009,7 @@ impl ScrubbedResidentReceipt {
 }
 
 impl ResidentBackingReceipt {
-    #[allow(dead_code)] // C3 HiveBase gateway 接线后使用。
+    #[allow(dead_code)] // Runtime fault/page-in HiveBase gateway remains a later production slice.
     pub(crate) const fn from_hivebase(
         workspace: WorkspaceId,
         hivebase_workspace: WorkspaceResourceIdentity,

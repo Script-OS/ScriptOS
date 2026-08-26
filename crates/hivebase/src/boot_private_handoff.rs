@@ -968,6 +968,7 @@ impl BootPrivateHandoffOwner {
             bound.boot_generation(),
             bound.source_lease_epoch(),
             bound.bundle_digest(),
+            workspace,
         )
         .ok_or(BootPrivateHandoffOwnerError::ResidentGateway)?;
         let source = BootResidentGatewaySource::new(lease.bundle_digest(), source.bytes())

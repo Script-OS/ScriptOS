@@ -29,6 +29,7 @@ use shared::boot_resident_gateway::{
     BOOT_RESIDENT_GATEWAY_PAGE_BYTES,
 };
 use shared::boot_root::{RootImageMappingKind, RootImagePlanView, ROOT_PAGE_BYTES};
+use shared::device_gateway::WorkspaceResourceIdentity;
 
 const CONTENT_DIGEST_WORD_START: usize = 18;
 const CONTENT_DIGEST_WORD_END: usize = 22;
@@ -83,6 +84,7 @@ pub(crate) struct BootResidentGatewayBinding {
     boot_generation: u64,
     source_lease_epoch: u64,
     bundle_digest: [u8; 32],
+    resource_workspace: WorkspaceResourceIdentity,
 }
 
 impl BootResidentGatewayBinding {
@@ -90,6 +92,7 @@ impl BootResidentGatewayBinding {
         boot_generation: u64,
         source_lease_epoch: u64,
         bundle_digest: [u8; 32],
+        resource_workspace: WorkspaceResourceIdentity,
     ) -> Option<Self> {
         if boot_generation == 0 || source_lease_epoch == 0 || digest_is_zero(&bundle_digest) {
             None
@@ -98,6 +101,7 @@ impl BootResidentGatewayBinding {
                 boot_generation,
                 source_lease_epoch,
                 bundle_digest,
+                resource_workspace,
             })
         }
     }
@@ -126,6 +130,20 @@ impl<'a> BootResidentGatewaySource<'a> {
 struct OperationKey {
     id: u64,
     request_digest: [u8; 32],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct AcquireOperationRecord {
+    key: OperationKey,
+    /// Packed trap-authenticated HiveBase workspace for Semantic, zero for Transport.
+    resource_workspace: u64,
+}
+
+impl AcquireOperationRecord {
+    const EMPTY: Self = Self {
+        key: OperationKey::EMPTY,
+        resource_workspace: 0,
+    };
 }
 
 impl OperationKey {
@@ -267,7 +285,7 @@ struct ResidentSlotRecord {
     state: ResidentSlotState,
     generation: u32,
     identity: ResidentSlotIdentity,
-    acquire: OperationKey,
+    acquire: AcquireOperationRecord,
     content: ContentOperationRecord,
     terminal: OperationKey,
     error: ErrorOperationRecord,
@@ -279,7 +297,7 @@ impl ResidentSlotRecord {
             state: ResidentSlotState::Vacant,
             generation: 1,
             identity: ResidentSlotIdentity::Empty,
-            acquire: OperationKey::EMPTY,
+            acquire: AcquireOperationRecord::EMPTY,
             content: ContentOperationRecord::EMPTY,
             terminal: OperationKey::EMPTY,
             error: ErrorOperationRecord::EMPTY,
@@ -287,7 +305,7 @@ impl ResidentSlotRecord {
     }
 
     fn response_record(self, operation_id: u64) -> Option<StoredResponse> {
-        if self.acquire.id == operation_id {
+        if self.acquire.key.id == operation_id {
             return Some(StoredResponse::Acquire(self.acquire));
         }
         if self.content.key.id == operation_id {
@@ -324,7 +342,7 @@ impl SealOperationRecord {
 
 #[derive(Clone, Copy)]
 enum StoredResponse {
-    Acquire(OperationKey),
+    Acquire(AcquireOperationRecord),
     Content(ContentOperationRecord),
     Seal(SealOperationRecord),
     Release(OperationKey),
@@ -334,7 +352,8 @@ enum StoredResponse {
 impl StoredResponse {
     const fn key(self) -> OperationKey {
         match self {
-            Self::Acquire(key) | Self::Release(key) => key,
+            Self::Acquire(record) => record.key,
+            Self::Release(key) => key,
             Self::Content(record) => record.key,
             Self::Seal(record) => record.key,
             Self::Error(record) => record.key,
@@ -429,7 +448,9 @@ impl<const SLOTS: usize> BootResidentOperationLedger<SLOTS> {
             );
         }
         match request.operation {
-            ResidentGatewayOperation::Acquire => self.acquire(request, request_digest, data),
+            ResidentGatewayOperation::Acquire => {
+                self.acquire(request, request_digest, binding, data)
+            }
             ResidentGatewayOperation::Initialize => {
                 self.initialize(request, request_digest, binding, source, data)
             }
@@ -467,6 +488,7 @@ impl<const SLOTS: usize> BootResidentOperationLedger<SLOTS> {
         &mut self,
         request: BootResidentGatewayParts,
         request_digest: [u8; 32],
+        binding: BootResidentGatewayBinding,
         data: &mut D,
     ) -> Result<[u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES], BootResidentGatewayFatal> {
         let slot_index = request.resident_slot as usize;
@@ -546,7 +568,14 @@ impl<const SLOTS: usize> BootResidentOperationLedger<SLOTS> {
             state: ResidentSlotState::BackingLive,
             generation: request.resident_generation,
             identity: ResidentSlotIdentity::from_acquire(request),
-            acquire: OperationKey::new(request.operation_id, request_digest),
+            acquire: AcquireOperationRecord {
+                key: OperationKey::new(request.operation_id, request_digest),
+                resource_workspace: if request.page_kind == ResidentGatewayPageKind::Semantic {
+                    binding.resource_workspace.packed()
+                } else {
+                    0
+                },
+            },
             content: ContentOperationRecord::EMPTY,
             terminal: OperationKey::EMPTY,
             error: carried_error,
@@ -606,7 +635,7 @@ impl<const SLOTS: usize> BootResidentOperationLedger<SLOTS> {
                 FAILURE_IDENTITY_MISMATCH,
             );
         }
-        if request.target_operation != slot.acquire.id {
+        if request.target_operation != slot.acquire.key.id {
             return self.record_slot_error(
                 slot_index,
                 request,
@@ -752,7 +781,7 @@ impl<const SLOTS: usize> BootResidentOperationLedger<SLOTS> {
                 FAILURE_IDENTITY_MISMATCH,
             );
         }
-        if request.target_operation != slot.acquire.id {
+        if request.target_operation != slot.acquire.key.id {
             return self.record_slot_error(
                 slot_index,
                 request,
@@ -1062,14 +1091,16 @@ fn encode_success_response(
     response.correlation_digest = request_digest;
     response.failure_reason = 0;
     response.gpa = 0;
+    response.resource_workspace = 0;
     response.seal_epoch = 0;
     response.content_digest = [0; 32];
     response.receipt_digest = [1; 32];
     match record {
-        StoredResponse::Acquire(_) => {
+        StoredResponse::Acquire(acquire) => {
             response.gpa = BOOT_PRIVATE_RESIDENT_ARENA_BASE
                 .checked_add(u64::from(request.resident_slot) * BOOT_PRIVATE_RESIDENT_PAGE_BYTES)
                 .ok_or(BootResidentGatewayFatal::LedgerInvariant)?;
+            response.resource_workspace = acquire.resource_workspace;
         }
         StoredResponse::Content(content) => {
             response.content_digest = content.content_digest;
@@ -1104,6 +1135,7 @@ fn encode_error_response(
     response.status = status;
     response.correlation_digest = request_digest;
     response.gpa = 0;
+    response.resource_workspace = 0;
     response.seal_epoch = 0;
     response.failure_reason = reason;
     response.content_digest = [0; 32];
@@ -1276,7 +1308,13 @@ mod tests {
     }
 
     fn binding() -> BootResidentGatewayBinding {
-        BootResidentGatewayBinding::new(7, 9, [0x41; 32]).unwrap()
+        BootResidentGatewayBinding::new(
+            7,
+            9,
+            [0x41; 32],
+            WorkspaceResourceIdentity::new(3, 5).unwrap(),
+        )
+        .unwrap()
     }
 
     fn source() -> BootResidentGatewaySource<'static> {
@@ -1320,6 +1358,7 @@ mod tests {
             transfer_digest: [0; 32],
             content_digest: [0; 32],
             receipt_digest: [0; 32],
+            resource_workspace: 0,
         }
     }
 
@@ -1560,6 +1599,7 @@ mod tests {
             response_parts(&acquire_response).gpa,
             BOOT_PRIVATE_RESIDENT_ARENA_BASE
         );
+        assert_eq!(response_parts(&acquire_response).resource_workspace, 0);
         assert_eq!(run(&mut ledger, &mut data, acquire), acquire_response);
 
         let mut conflict = acquire;
@@ -1614,9 +1654,11 @@ mod tests {
 
         let mut next = semantic(ResidentGatewayOperation::Acquire, 5);
         next.resident_generation = 2;
+        let next_response = response_parts(&run(&mut ledger, &mut data, next));
+        assert_eq!(next_response.status, ResidentGatewayStatus::Success);
         assert_eq!(
-            response_parts(&run(&mut ledger, &mut data, next)).status,
-            ResidentGatewayStatus::Success
+            next_response.resource_workspace,
+            binding().resource_workspace.packed()
         );
         assert_eq!(
             response_parts(&run(&mut ledger, &mut data, initialize)).status,
@@ -1685,7 +1727,13 @@ mod tests {
     fn semantic_copy_and_zero_are_derived_from_the_authenticated_bundle() {
         let (bundle, image_digest) = semantic_bundle();
         let bundle_digest = boot_bundle_digest(&bundle);
-        let binding = BootResidentGatewayBinding::new(7, 9, bundle_digest).unwrap();
+        let binding = BootResidentGatewayBinding::new(
+            7,
+            9,
+            bundle_digest,
+            WorkspaceResourceIdentity::new(3, 5).unwrap(),
+        )
+        .unwrap();
         let source = BootResidentGatewaySource::new(bundle_digest, &bundle).unwrap();
         let mut ledger = BootResidentOperationLedger::<2>::for_test();
         let mut data = FixtureDataPlane::<2>::new();
