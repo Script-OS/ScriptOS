@@ -22,6 +22,12 @@ pub const DEVICE_KNOWN_RIGHTS: u64 =
     DEVICE_RIGHT_MAP_MMIO | DEVICE_RIGHT_BIND_DMA | DEVICE_RIGHT_CONTROL;
 /// ScriptOS 私有 VS-kernel→HiveBase extension；它不属于 Native ABI/SBI 公共接口。
 pub const DEVICE_GATEWAY_EXTENSION: u64 = 0x5344_5631; // "SDV1"
+pub const DMA_CONTROL_PAGE_BYTES: usize = 4096;
+pub const DMA_CONTROL_HEADER_BYTES: usize = 128;
+pub const DMA_CONTROL_RECORD_BYTES: usize = 16;
+pub const DMA_CONTROL_RECORD_LIMIT: usize = 16;
+const DMA_CONTROL_MAGIC: [u8; 8] = *b"SOSDMAC1";
+const DMA_CONTROL_REVISION: u32 = 1;
 
 #[repr(u64)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,6 +51,19 @@ pub enum DeviceGatewayFunction {
     UnmapMmio = 10,
     /// Consume the exact unmap receipt after the VS mapping has already detached.
     ReleaseMmio = 11,
+    PrepareDmaBacking = 12,
+    CommitDmaBacking = 13,
+    AbortDmaBacking = 14,
+    UnpinDmaBacking = 15,
+    ReleaseDmaBacking = 16,
+    PrepareDmaBinding = 17,
+    CommitDmaBinding = 18,
+    AbortDmaBinding = 19,
+    UnmapDmaBinding = 20,
+    ReleaseDmaBinding = 21,
+    ReadInterruptClaim = 22,
+    CompleteInterruptClaim = 23,
+    StopAndReleaseDevice = 24,
 }
 
 impl DeviceGatewayFunction {
@@ -62,6 +81,19 @@ impl DeviceGatewayFunction {
             9 => Some(Self::AbortMmio),
             10 => Some(Self::UnmapMmio),
             11 => Some(Self::ReleaseMmio),
+            12 => Some(Self::PrepareDmaBacking),
+            13 => Some(Self::CommitDmaBacking),
+            14 => Some(Self::AbortDmaBacking),
+            15 => Some(Self::UnpinDmaBacking),
+            16 => Some(Self::ReleaseDmaBacking),
+            17 => Some(Self::PrepareDmaBinding),
+            18 => Some(Self::CommitDmaBinding),
+            19 => Some(Self::AbortDmaBinding),
+            20 => Some(Self::UnmapDmaBinding),
+            21 => Some(Self::ReleaseDmaBinding),
+            22 => Some(Self::ReadInterruptClaim),
+            23 => Some(Self::CompleteInterruptClaim),
+            24 => Some(Self::StopAndReleaseDevice),
             _ => None,
         }
     }
@@ -94,6 +126,306 @@ impl DeviceGatewayStatus {
             _ => None,
         }
     }
+}
+
+/// Phase of the single generation-local DMA backing control page. It is a transport snapshot,
+/// not the authoritative HiveBase backing-ledger state.
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DmaBackingControlPhase {
+    Request = 1,
+    Prepared = 2,
+    Committed = 3,
+    TerminalAborted = 4,
+}
+
+impl DmaBackingControlPhase {
+    pub const fn from_raw(raw: u8) -> Option<Self> {
+        match raw {
+            1 => Some(Self::Request),
+            2 => Some(Self::Prepared),
+            3 => Some(Self::Committed),
+            4 => Some(Self::TerminalAborted),
+            _ => None,
+        }
+    }
+}
+
+/// One page in a private backing-pin request. The guest-physical address is resolved again by
+/// HiveBase in the exact workspace G-stage authority; no host-physical address is represented.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DmaBackingControlRecord {
+    gpa: u64,
+    backing_operation: u64,
+}
+
+impl DmaBackingControlRecord {
+    const EMPTY: Self = Self {
+        gpa: 0,
+        backing_operation: 0,
+    };
+
+    pub const fn new(gpa: u64, backing_operation: u64) -> Option<Self> {
+        if !gpa.is_multiple_of(DEVICE_PAGE_BYTES)
+            || gpa.checked_add(DEVICE_PAGE_BYTES).is_none()
+            || backing_operation == 0
+        {
+            None
+        } else {
+            Some(Self {
+                gpa,
+                backing_operation,
+            })
+        }
+    }
+
+    pub const fn gpa(self) -> u64 {
+        self.gpa
+    }
+
+    pub const fn backing_operation(self) -> u64 {
+        self.backing_operation
+    }
+}
+
+/// Authority-free canonical view of the one private DMA control page. The enclosing owner
+/// supplies exclusivity, release/acquire fences and authenticity; this type only rejects
+/// non-canonical bytes and preserves exact retry identity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DmaBackingControlBlock {
+    phase: DmaBackingControlPhase,
+    workspace: WorkspaceResourceIdentity,
+    operation: DeviceGatewayOperationId,
+    page_set_digest: [u8; 32],
+    kind: PinnedDmaKind,
+    allowed_direction: DmaDirection,
+    record_count: usize,
+    records: [DmaBackingControlRecord; DMA_CONTROL_RECORD_LIMIT],
+    backing: Option<DmaBackingPinId>,
+}
+
+impl DmaBackingControlBlock {
+    pub fn request(
+        workspace: WorkspaceResourceIdentity,
+        operation: DeviceGatewayOperationId,
+        page_set_digest: [u8; 32],
+        kind: PinnedDmaKind,
+        allowed_direction: DmaDirection,
+        records: &[DmaBackingControlRecord],
+    ) -> Option<Self> {
+        if records.is_empty()
+            || records.len() > DMA_CONTROL_RECORD_LIMIT
+            || digest_is_zero(&page_set_digest)
+            || dma_control_records_duplicate(records)
+        {
+            return None;
+        }
+        let mut canonical = [DmaBackingControlRecord::EMPTY; DMA_CONTROL_RECORD_LIMIT];
+        canonical[..records.len()].copy_from_slice(records);
+        Some(Self {
+            phase: DmaBackingControlPhase::Request,
+            workspace,
+            operation,
+            page_set_digest,
+            kind,
+            allowed_direction,
+            record_count: records.len(),
+            records: canonical,
+            backing: None,
+        })
+    }
+
+    pub const fn phase(self) -> DmaBackingControlPhase {
+        self.phase
+    }
+
+    pub const fn workspace(self) -> WorkspaceResourceIdentity {
+        self.workspace
+    }
+
+    pub const fn operation(self) -> DeviceGatewayOperationId {
+        self.operation
+    }
+
+    pub const fn page_set_digest(self) -> [u8; 32] {
+        self.page_set_digest
+    }
+
+    pub const fn kind(self) -> PinnedDmaKind {
+        self.kind
+    }
+
+    pub const fn allowed_direction(self) -> DmaDirection {
+        self.allowed_direction
+    }
+
+    pub const fn record_count(self) -> usize {
+        self.record_count
+    }
+
+    pub fn records(&self) -> &[DmaBackingControlRecord] {
+        &self.records[..self.record_count]
+    }
+
+    pub const fn backing(self) -> Option<DmaBackingPinId> {
+        self.backing
+    }
+
+    pub const fn prepared_response(self, backing: DmaBackingPinId) -> Option<Self> {
+        if !matches!(self.phase, DmaBackingControlPhase::Request) || self.backing.is_some() {
+            None
+        } else {
+            Some(Self {
+                phase: DmaBackingControlPhase::Prepared,
+                backing: Some(backing),
+                ..self
+            })
+        }
+    }
+
+    pub const fn committed_response(self, backing: DmaBackingPinId) -> Option<Self> {
+        if !matches!(
+            self.phase,
+            DmaBackingControlPhase::Request | DmaBackingControlPhase::Prepared
+        ) || matches!(self.backing, Some(found) if found.packed() != backing.packed())
+        {
+            None
+        } else {
+            Some(Self {
+                phase: DmaBackingControlPhase::Committed,
+                backing: Some(backing),
+                ..self
+            })
+        }
+    }
+
+    pub const fn terminal_aborted_response(self) -> Option<Self> {
+        if !matches!(self.phase, DmaBackingControlPhase::Request) || self.backing.is_some() {
+            None
+        } else {
+            Some(Self {
+                phase: DmaBackingControlPhase::TerminalAborted,
+                ..self
+            })
+        }
+    }
+
+    pub fn encode_page(self, page: &mut [u8; DMA_CONTROL_PAGE_BYTES]) {
+        page.fill(0);
+        page[0..8].copy_from_slice(&DMA_CONTROL_MAGIC);
+        page[8..12].copy_from_slice(&DMA_CONTROL_REVISION.to_le_bytes());
+        page[12..14].copy_from_slice(&(DMA_CONTROL_HEADER_BYTES as u16).to_le_bytes());
+        page[14..16].copy_from_slice(&(DMA_CONTROL_RECORD_BYTES as u16).to_le_bytes());
+        page[16..18].copy_from_slice(&(DMA_CONTROL_PAGE_BYTES as u16).to_le_bytes());
+        page[18..20].copy_from_slice(&(self.record_count as u16).to_le_bytes());
+        page[20] = self.phase as u8;
+        page[21] = self.kind as u8;
+        page[22] = self.allowed_direction as u8;
+        page[32..40].copy_from_slice(&self.workspace.packed().to_le_bytes());
+        page[40..48].copy_from_slice(&self.operation.raw().to_le_bytes());
+        page[48..80].copy_from_slice(&self.page_set_digest);
+        if let Some(backing) = self.backing {
+            page[80..88].copy_from_slice(&backing.packed().to_le_bytes());
+        }
+        for (index, record) in self.records().iter().copied().enumerate() {
+            let offset = DMA_CONTROL_HEADER_BYTES + index * DMA_CONTROL_RECORD_BYTES;
+            page[offset..offset + 8].copy_from_slice(&record.gpa.to_le_bytes());
+            page[offset + 8..offset + 16].copy_from_slice(&record.backing_operation.to_le_bytes());
+        }
+    }
+
+    pub fn decode_page(page: &[u8; DMA_CONTROL_PAGE_BYTES]) -> Option<Self> {
+        if page[0..8] != DMA_CONTROL_MAGIC
+            || read_u32(page, 8) != DMA_CONTROL_REVISION
+            || read_u16(page, 12) as usize != DMA_CONTROL_HEADER_BYTES
+            || read_u16(page, 14) as usize != DMA_CONTROL_RECORD_BYTES
+            || read_u16(page, 16) as usize != DMA_CONTROL_PAGE_BYTES
+            || page[23..32].iter().any(|byte| *byte != 0)
+            || page[88..DMA_CONTROL_HEADER_BYTES]
+                .iter()
+                .any(|byte| *byte != 0)
+        {
+            return None;
+        }
+        let record_count = read_u16(page, 18) as usize;
+        if record_count == 0 || record_count > DMA_CONTROL_RECORD_LIMIT {
+            return None;
+        }
+        let phase = DmaBackingControlPhase::from_raw(page[20])?;
+        let kind = PinnedDmaKind::from_raw(page[21])?;
+        let allowed_direction = DmaDirection::from_raw(page[22])?;
+        let workspace = WorkspaceResourceIdentity::from_packed(read_u64(page, 32))?;
+        let operation = DeviceGatewayOperationId::new(read_u64(page, 40))?;
+        let mut page_set_digest = [0u8; 32];
+        page_set_digest.copy_from_slice(&page[48..80]);
+        if digest_is_zero(&page_set_digest) {
+            return None;
+        }
+        let backing = DmaBackingPinId::from_packed(read_u64(page, 80));
+        if matches!(
+            phase,
+            DmaBackingControlPhase::Request | DmaBackingControlPhase::TerminalAborted
+        ) != backing.is_none()
+        {
+            return None;
+        }
+        let mut records = [DmaBackingControlRecord::EMPTY; DMA_CONTROL_RECORD_LIMIT];
+        for (index, record) in records.iter_mut().enumerate().take(record_count) {
+            let offset = DMA_CONTROL_HEADER_BYTES + index * DMA_CONTROL_RECORD_BYTES;
+            *record =
+                DmaBackingControlRecord::new(read_u64(page, offset), read_u64(page, offset + 8))?;
+        }
+        if dma_control_records_duplicate(&records[..record_count]) {
+            return None;
+        }
+        let used_end = DMA_CONTROL_HEADER_BYTES + record_count * DMA_CONTROL_RECORD_BYTES;
+        if page[used_end..].iter().any(|byte| *byte != 0) {
+            return None;
+        }
+        Some(Self {
+            phase,
+            workspace,
+            operation,
+            page_set_digest,
+            kind,
+            allowed_direction,
+            record_count,
+            records,
+            backing,
+        })
+    }
+}
+
+fn dma_control_records_duplicate(records: &[DmaBackingControlRecord]) -> bool {
+    for left in 0..records.len() {
+        for right in left + 1..records.len() {
+            if records[left].gpa == records[right].gpa
+                || records[left].backing_operation == records[right].backing_operation
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn read_u16(bytes: &[u8], offset: usize) -> u16 {
+    u16::from_le_bytes([bytes[offset], bytes[offset + 1]])
+}
+
+fn read_u32(bytes: &[u8], offset: usize) -> u32 {
+    u32::from_le_bytes([
+        bytes[offset],
+        bytes[offset + 1],
+        bytes[offset + 2],
+        bytes[offset + 3],
+    ])
+}
+
+fn read_u64(bytes: &[u8], offset: usize) -> u64 {
+    let mut encoded = [0u8; 8];
+    encoded.copy_from_slice(&bytes[offset..offset + 8]);
+    u64::from_le_bytes(encoded)
 }
 
 #[repr(u16)]
@@ -1146,12 +1478,130 @@ mod tests {
             DeviceGatewayFunction::AbortMmio,
             DeviceGatewayFunction::UnmapMmio,
             DeviceGatewayFunction::ReleaseMmio,
+            DeviceGatewayFunction::PrepareDmaBacking,
+            DeviceGatewayFunction::CommitDmaBacking,
+            DeviceGatewayFunction::AbortDmaBacking,
+            DeviceGatewayFunction::UnpinDmaBacking,
+            DeviceGatewayFunction::ReleaseDmaBacking,
+            DeviceGatewayFunction::PrepareDmaBinding,
+            DeviceGatewayFunction::CommitDmaBinding,
+            DeviceGatewayFunction::AbortDmaBinding,
+            DeviceGatewayFunction::UnmapDmaBinding,
+            DeviceGatewayFunction::ReleaseDmaBinding,
+            DeviceGatewayFunction::ReadInterruptClaim,
+            DeviceGatewayFunction::CompleteInterruptClaim,
+            DeviceGatewayFunction::StopAndReleaseDevice,
         ];
         for (raw, function) in expected.into_iter().enumerate() {
             assert_eq!(DeviceGatewayFunction::from_raw(raw as u64), Some(function));
             assert_eq!(function as u64, raw as u64);
         }
         assert_eq!(DeviceGatewayFunction::from_raw(expected.len() as u64), None);
+    }
+
+    #[test]
+    fn dma_control_page_round_trips_request_and_exact_responses() {
+        let workspace = WorkspaceResourceIdentity::new(3, 4).unwrap();
+        let operation = DeviceGatewayOperationId::new(17).unwrap();
+        let records = [
+            DmaBackingControlRecord::new(0x2000_0000, 31).unwrap(),
+            DmaBackingControlRecord::new(0x2000_1000, 32).unwrap(),
+        ];
+        let request = DmaBackingControlBlock::request(
+            workspace,
+            operation,
+            [0xA5; 32],
+            PinnedDmaKind::DriverPrivateBounce,
+            DmaDirection::Bidirectional,
+            &records,
+        )
+        .unwrap();
+        let mut page = [0xFF; DMA_CONTROL_PAGE_BYTES];
+        request.encode_page(&mut page);
+        assert_eq!(DmaBackingControlBlock::decode_page(&page), Some(request));
+        assert!(
+            page[DMA_CONTROL_HEADER_BYTES + 2 * DMA_CONTROL_RECORD_BYTES..]
+                .iter()
+                .all(|byte| *byte == 0)
+        );
+
+        let backing = DmaBackingPinId::new(5, 6).unwrap();
+        let prepared = request.prepared_response(backing).unwrap();
+        prepared.encode_page(&mut page);
+        assert_eq!(DmaBackingControlBlock::decode_page(&page), Some(prepared));
+        let committed = prepared.committed_response(backing).unwrap();
+        committed.encode_page(&mut page);
+        assert_eq!(DmaBackingControlBlock::decode_page(&page), Some(committed));
+        assert_eq!(committed.backing(), Some(backing));
+
+        let terminal = request.terminal_aborted_response().unwrap();
+        terminal.encode_page(&mut page);
+        assert_eq!(DmaBackingControlBlock::decode_page(&page), Some(terminal));
+        assert_eq!(terminal.backing(), None);
+    }
+
+    #[test]
+    fn dma_control_page_rejects_aliases_hidden_tail_and_phase_drift() {
+        let workspace = WorkspaceResourceIdentity::new(3, 4).unwrap();
+        let operation = DeviceGatewayOperationId::new(17).unwrap();
+        let first = DmaBackingControlRecord::new(0x2000_0000, 31).unwrap();
+        assert!(DmaBackingControlBlock::request(
+            workspace,
+            operation,
+            [0xA5; 32],
+            PinnedDmaKind::DriverPrivateBounce,
+            DmaDirection::DeviceReads,
+            &[
+                first,
+                DmaBackingControlRecord::new(0x2000_0000, 32).unwrap()
+            ],
+        )
+        .is_none());
+        assert!(DmaBackingControlBlock::request(
+            workspace,
+            operation,
+            [0xA5; 32],
+            PinnedDmaKind::DriverPrivateBounce,
+            DmaDirection::DeviceReads,
+            &[
+                first,
+                DmaBackingControlRecord::new(0x2000_1000, 31).unwrap()
+            ],
+        )
+        .is_none());
+        assert!(DmaBackingControlBlock::request(
+            workspace,
+            operation,
+            [0; 32],
+            PinnedDmaKind::DriverPrivateBounce,
+            DmaDirection::DeviceReads,
+            &[first],
+        )
+        .is_none());
+
+        let request = DmaBackingControlBlock::request(
+            workspace,
+            operation,
+            [0xA5; 32],
+            PinnedDmaKind::DriverPrivateBounce,
+            DmaDirection::DeviceReads,
+            &[first],
+        )
+        .unwrap();
+        let mut page = [0; DMA_CONTROL_PAGE_BYTES];
+        request.encode_page(&mut page);
+        page[DMA_CONTROL_HEADER_BYTES + DMA_CONTROL_RECORD_BYTES] = 1;
+        assert!(DmaBackingControlBlock::decode_page(&page).is_none());
+
+        request.encode_page(&mut page);
+        page[20] = DmaBackingControlPhase::Prepared as u8;
+        assert!(DmaBackingControlBlock::decode_page(&page).is_none());
+        request.encode_page(&mut page);
+        page[23] = 1;
+        assert!(DmaBackingControlBlock::decode_page(&page).is_none());
+        request.encode_page(&mut page);
+        page[18..20].copy_from_slice(&0u16.to_le_bytes());
+        assert!(DmaBackingControlBlock::decode_page(&page).is_none());
     }
 
     #[test]

@@ -350,12 +350,26 @@ pub const PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER: u64 = 1;
 pub const PROCESS_KNOWN_RIGHTS: u64 = PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER;
 pub const PROCESS_CONTROL_BUFFER_MAX_BYTES: u64 = MAX_INVOCATION_DESCRIPTOR_BYTES as u64;
 
+/// Buffer v1 rights. `BindDma` is deliberately separate from ordinary data access: only an
+/// MM-backed window with a live SYSTEM-MM pin may carry it. Kernel-owned control snapshots carry
+/// Read only and can therefore never be reinterpreted as DMA backing.
+pub const BUFFER_RIGHT_READ: u64 = 1 << 0;
+pub const BUFFER_RIGHT_WRITE: u64 = 1 << 1;
+pub const BUFFER_RIGHT_BIND_DMA: u64 = 1 << 2;
+pub const BUFFER_KNOWN_RIGHTS: u64 = BUFFER_RIGHT_READ | BUFFER_RIGHT_WRITE | BUFFER_RIGHT_BIND_DMA;
+
 /// DeviceHandle v1 provider operations. Operation zero stays invalid; the high meta range remains
 /// owned by the kernel-wide Close/Restrict/Duplicate contract.
 pub const DEVICE_OPERATION_MAP_MMIO: OperationId = OperationId(1);
 pub const DEVICE_OPERATION_UNMAP_MMIO: OperationId = OperationId(2);
+pub const DEVICE_OPERATION_BIND_DMA: OperationId = OperationId(3);
+pub const DEVICE_OPERATION_ACKNOWLEDGE_INTERRUPT: OperationId = OperationId(4);
 pub const DEVICE_MMIO_MAP_DESCRIPTOR_BYTES: usize = 56;
 pub const DEVICE_MMIO_MAP_FLAG_WRITABLE: u32 = 1 << 0;
+pub const DEVICE_DMA_BIND_DESCRIPTOR_BYTES: usize = 40;
+pub const DEVICE_READY_INTERRUPT_PENDING: u32 = 1 << 0;
+pub const DEVICE_READY_TERMINAL: u32 = 1 << 1;
+pub const DEVICE_READY_MASK: u32 = DEVICE_READY_INTERRUPT_PENDING | DEVICE_READY_TERMINAL;
 
 /// SYSTEM MM `VirtualLayoutRegistry` 中一次 generation-qualified device range reservation。
 ///
@@ -811,6 +825,127 @@ impl DeviceMmioMapDescriptor {
 }
 
 const _: () = assert!(core::mem::size_of::<DeviceMmioMapDescriptor>() == 56);
+
+/// Native Device v1 BindDma descriptor. `buffer_handle` is resolved only in the current driver
+/// HandleTable; it is not an attachment, and none of its fields is a pin, a physical-page list,
+/// or an authority.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DeviceDmaBindDescriptor {
+    interface_revision: u32,
+    descriptor_bytes: u16,
+    direction: u8,
+    flags: u8,
+    binding_key: u64,
+    buffer_handle: u64,
+    buffer_offset: u64,
+    length: u64,
+}
+
+impl DeviceDmaBindDescriptor {
+    pub const BYTE_LEN: usize = DEVICE_DMA_BIND_DESCRIPTOR_BYTES;
+
+    pub const fn new(
+        binding_key: u64,
+        buffer_handle: RawHandle,
+        buffer_offset: u64,
+        length: u64,
+        direction: crate::device_gateway::DmaDirection,
+    ) -> Option<Self> {
+        let descriptor = Self {
+            interface_revision: crate::device_gateway::DEVICE_INTERFACE_REVISION,
+            descriptor_bytes: Self::BYTE_LEN as u16,
+            direction: direction as u8,
+            flags: 0,
+            binding_key,
+            buffer_handle: buffer_handle.raw(),
+            buffer_offset,
+            length,
+        };
+        if descriptor.is_well_formed() {
+            Some(descriptor)
+        } else {
+            None
+        }
+    }
+
+    pub const fn is_well_formed(self) -> bool {
+        let buffer_is_typed = match RawHandle::from_raw_unchecked(self.buffer_handle).decode() {
+            Some(parts) => matches!(parts.kind, HandleType::Buffer),
+            None => false,
+        };
+        self.interface_revision == crate::device_gateway::DEVICE_INTERFACE_REVISION
+            && self.descriptor_bytes as usize == Self::BYTE_LEN
+            && crate::device_gateway::DmaDirection::from_raw(self.direction).is_some()
+            && self.flags == 0
+            && self.binding_key != 0
+            && buffer_is_typed
+            && self.buffer_offset % crate::device_gateway::DEVICE_PAGE_BYTES == 0
+            && self.length != 0
+            && self.length % crate::device_gateway::DEVICE_PAGE_BYTES == 0
+            && self.buffer_offset.checked_add(self.length).is_some()
+    }
+
+    pub const fn binding_key(self) -> u64 {
+        self.binding_key
+    }
+
+    pub const fn buffer_handle(self) -> RawHandle {
+        RawHandle::from_raw_unchecked(self.buffer_handle)
+    }
+
+    pub const fn buffer_offset(self) -> u64 {
+        self.buffer_offset
+    }
+
+    pub const fn length(self) -> u64 {
+        self.length
+    }
+
+    pub const fn direction(self) -> Option<crate::device_gateway::DmaDirection> {
+        crate::device_gateway::DmaDirection::from_raw(self.direction)
+    }
+
+    pub const fn from_le_bytes(bytes: [u8; Self::BYTE_LEN]) -> Self {
+        Self {
+            interface_revision: u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]),
+            descriptor_bytes: u16::from_le_bytes([bytes[4], bytes[5]]),
+            direction: bytes[6],
+            flags: bytes[7],
+            binding_key: u64::from_le_bytes([
+                bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14],
+                bytes[15],
+            ]),
+            buffer_handle: u64::from_le_bytes([
+                bytes[16], bytes[17], bytes[18], bytes[19], bytes[20], bytes[21], bytes[22],
+                bytes[23],
+            ]),
+            buffer_offset: u64::from_le_bytes([
+                bytes[24], bytes[25], bytes[26], bytes[27], bytes[28], bytes[29], bytes[30],
+                bytes[31],
+            ]),
+            length: u64::from_le_bytes([
+                bytes[32], bytes[33], bytes[34], bytes[35], bytes[36], bytes[37], bytes[38],
+                bytes[39],
+            ]),
+        }
+    }
+
+    pub fn to_le_bytes(self) -> [u8; Self::BYTE_LEN] {
+        let mut bytes = [0u8; Self::BYTE_LEN];
+        bytes[0..4].copy_from_slice(&self.interface_revision.to_le_bytes());
+        bytes[4..6].copy_from_slice(&self.descriptor_bytes.to_le_bytes());
+        bytes[6] = self.direction;
+        bytes[7] = self.flags;
+        bytes[8..16].copy_from_slice(&self.binding_key.to_le_bytes());
+        bytes[16..24].copy_from_slice(&self.buffer_handle.to_le_bytes());
+        bytes[24..32].copy_from_slice(&self.buffer_offset.to_le_bytes());
+        bytes[32..40].copy_from_slice(&self.length.to_le_bytes());
+        bytes
+    }
+}
+
+const _: () = assert!(core::mem::size_of::<DeviceDmaBindDescriptor>() == 40);
 
 /// `cap_invoke` 的传输方式。
 #[repr(u8)]
@@ -2792,6 +2927,65 @@ mod tests {
         malformed = bytes;
         malformed[24..32].copy_from_slice(&0u64.to_le_bytes());
         assert!(!DeviceMmioMapDescriptor::from_le_bytes(malformed).is_well_formed());
+    }
+
+    #[test]
+    fn device_dma_bind_descriptor_accepts_only_typed_aligned_buffer_windows() {
+        let buffer = RawHandle::new(11, 7, HandleType::Buffer).unwrap();
+        let descriptor = DeviceDmaBindDescriptor::new(
+            19,
+            buffer,
+            0x2000,
+            0x4000,
+            crate::device_gateway::DmaDirection::DeviceWrites,
+        )
+        .unwrap();
+        let bytes = descriptor.to_le_bytes();
+        assert_eq!(bytes.len(), DEVICE_DMA_BIND_DESCRIPTOR_BYTES);
+        assert_eq!(DeviceDmaBindDescriptor::from_le_bytes(bytes), descriptor);
+        assert_eq!(descriptor.binding_key(), 19);
+        assert_eq!(descriptor.buffer_handle(), buffer);
+        assert_eq!(descriptor.buffer_offset(), 0x2000);
+        assert_eq!(descriptor.length(), 0x4000);
+        assert_eq!(
+            descriptor.direction(),
+            Some(crate::device_gateway::DmaDirection::DeviceWrites)
+        );
+
+        assert!(DeviceDmaBindDescriptor::new(
+            0,
+            buffer,
+            0,
+            0x1000,
+            crate::device_gateway::DmaDirection::DeviceReads,
+        )
+        .is_none());
+        assert!(DeviceDmaBindDescriptor::new(
+            1,
+            RawHandle::new(11, 7, HandleType::File).unwrap(),
+            0,
+            0x1000,
+            crate::device_gateway::DmaDirection::DeviceReads,
+        )
+        .is_none());
+        assert!(DeviceDmaBindDescriptor::new(
+            1,
+            buffer,
+            1,
+            0x1000,
+            crate::device_gateway::DmaDirection::DeviceReads,
+        )
+        .is_none());
+
+        let mut malformed = bytes;
+        malformed[7] = 1;
+        assert!(!DeviceDmaBindDescriptor::from_le_bytes(malformed).is_well_formed());
+        malformed = bytes;
+        malformed[6] = 0;
+        assert!(!DeviceDmaBindDescriptor::from_le_bytes(malformed).is_well_formed());
+        malformed = bytes;
+        malformed[16..24].copy_from_slice(&RawHandle::INVALID.raw().to_le_bytes());
+        assert!(!DeviceDmaBindDescriptor::from_le_bytes(malformed).is_well_formed());
     }
 
     #[test]

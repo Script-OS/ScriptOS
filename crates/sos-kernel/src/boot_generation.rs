@@ -3622,7 +3622,20 @@ mod tests {
                 | DeviceGatewayFunction::CommitMmio
                 | DeviceGatewayFunction::AbortMmio
                 | DeviceGatewayFunction::UnmapMmio
-                | DeviceGatewayFunction::ReleaseMmio => {
+                | DeviceGatewayFunction::ReleaseMmio
+                | DeviceGatewayFunction::PrepareDmaBacking
+                | DeviceGatewayFunction::CommitDmaBacking
+                | DeviceGatewayFunction::AbortDmaBacking
+                | DeviceGatewayFunction::UnpinDmaBacking
+                | DeviceGatewayFunction::ReleaseDmaBacking
+                | DeviceGatewayFunction::PrepareDmaBinding
+                | DeviceGatewayFunction::CommitDmaBinding
+                | DeviceGatewayFunction::AbortDmaBinding
+                | DeviceGatewayFunction::UnmapDmaBinding
+                | DeviceGatewayFunction::ReleaseDmaBinding
+                | DeviceGatewayFunction::ReadInterruptClaim
+                | DeviceGatewayFunction::CompleteInterruptClaim
+                | DeviceGatewayFunction::StopAndReleaseDevice => {
                     let mut words = [0; 8];
                     words[0] = DeviceGatewayStatus::WrongState as u64;
                     words

@@ -7,12 +7,13 @@
 
 use shared::kernel_abi::{
     decode_request, unpack_wait_observation, AbsoluteDeadline, CapInvokeControl, CapInvokeRequest,
-    CurrentExecutionRequest, DecodedKernelRequest, DeviceMmioMapDescriptor, InvokeMode, KernelCall,
-    KernelStatus, MmInitializationFailureStage, OperationId, RawHandle, TrapRequestWords,
-    WaitArguments, WaitControlRequest, WaitControlWord, WaitOperation,
-    BOOT_MEMORY_HANDOFF_OPERATION_IMPORT_WINDOW_DESCRIBE, CLOCK_OPERATION_NOW,
-    DEVICE_OPERATION_MAP_MMIO, DEVICE_OPERATION_UNMAP_MMIO, ENDPOINT_OPERATION_RECEIVE,
-    ENDPOINT_REQUEST_AVAILABLE, INVOCATION_OPERATION_CANCEL, INVOCATION_OPERATION_TAKE_RESULT,
+    CurrentExecutionRequest, DecodedKernelRequest, DeviceDmaBindDescriptor,
+    DeviceMmioMapDescriptor, InvokeMode, KernelCall, KernelStatus, MmInitializationFailureStage,
+    OperationId, RawHandle, TrapRequestWords, WaitArguments, WaitControlRequest, WaitControlWord,
+    WaitOperation, BOOT_MEMORY_HANDOFF_OPERATION_IMPORT_WINDOW_DESCRIBE, CLOCK_OPERATION_NOW,
+    DEVICE_OPERATION_ACKNOWLEDGE_INTERRUPT, DEVICE_OPERATION_BIND_DMA, DEVICE_OPERATION_MAP_MMIO,
+    DEVICE_OPERATION_UNMAP_MMIO, ENDPOINT_OPERATION_RECEIVE, ENDPOINT_REQUEST_AVAILABLE,
+    INVOCATION_OPERATION_CANCEL, INVOCATION_OPERATION_TAKE_RESULT,
     INVOCATION_RESULT_ENVELOPE_HEADER_BYTES, INVOCATION_RESULT_ENVELOPE_MAX_BYTES,
     INVOCATION_TERMINAL, MEMORY_CONTROL_OPERATION_ACKNOWLEDGE_DEVICE_LAYOUT_RELEASE,
     MEMORY_CONTROL_OPERATION_CANCEL_DEVICE_LAYOUT, MEMORY_CONTROL_OPERATION_OBSERVE_DEVICE_LAYOUT,
@@ -542,6 +543,53 @@ impl TrapCall {
                 .expect("Device::UnmapMmio fixed control is canonical"),
             deadline: AbsoluteDeadline::new(0, 0),
             inline_words: [mapping_key, 0],
+            descriptor: RawHandle::INVALID,
+        })
+    }
+
+    /// Bind one SYSTEM-MM-pinned Buffer window to a Device domain. `descriptor` is the immutable
+    /// control snapshot of an exact [`DeviceDmaBindDescriptor`], not the DMA Buffer itself.
+    pub fn device_bind_dma(
+        target: RawHandle,
+        descriptor: RawHandle,
+        deadline: AbsoluteDeadline,
+    ) -> Result<Self, KernelStatus> {
+        require_handle_type(target, shared::kernel_abi::HandleType::Device)?;
+        require_handle_type(descriptor, shared::kernel_abi::HandleType::Buffer)?;
+        if deadline.clock_epoch == 0 || !deadline.is_well_formed() {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        Self::cap_invoke(CapInvokeRequest {
+            target,
+            control: CapInvokeControl::new(DEVICE_OPERATION_BIND_DMA, InvokeMode::Blocking, 0, 0)
+                .expect("Device::BindDma fixed control is canonical"),
+            deadline,
+            inline_words: [0, 0],
+            descriptor,
+        })
+    }
+
+    /// Complete the exact interrupt claim observed from the Device WaitSource. Cleanup uses the
+    /// canonical zero deadline so a claimed physical source cannot be stranded by grant expiry.
+    pub fn device_acknowledge_interrupt(
+        target: RawHandle,
+        readiness_sequence: u64,
+    ) -> Result<Self, KernelStatus> {
+        require_handle_type(target, shared::kernel_abi::HandleType::Device)?;
+        if readiness_sequence == 0 {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        Self::cap_invoke(CapInvokeRequest {
+            target,
+            control: CapInvokeControl::new(
+                DEVICE_OPERATION_ACKNOWLEDGE_INTERRUPT,
+                InvokeMode::Blocking,
+                1,
+                0,
+            )
+            .expect("Device::AcknowledgeInterrupt fixed control is canonical"),
+            deadline: AbsoluteDeadline::new(0, 0),
+            inline_words: [readiness_sequence, 0],
             descriptor: RawHandle::INVALID,
         })
     }
@@ -1132,6 +1180,35 @@ impl KernelCallSuccess {
             Ok(())
         }
     }
+
+    /// Verify Device::BindDma returned the same idempotency key/window and one aligned
+    /// device-visible address. The address is data scoped to the live binding, not a capability.
+    pub fn expect_device_dma_bind(
+        self,
+        expected: DeviceDmaBindDescriptor,
+    ) -> Result<u64, KernelCallError> {
+        if !expected.is_well_formed()
+            || self.words[0] != expected.binding_key()
+            || self.words[1] % shared::device_gateway::DEVICE_PAGE_BYTES != 0
+            || self.words[2] != expected.length()
+        {
+            Err(KernelCallError::NonCanonicalSuccess)
+        } else {
+            Ok(self.words[1])
+        }
+    }
+
+    /// Verify the exact terminal echo for Device::AcknowledgeInterrupt.
+    pub fn expect_device_interrupt_ack(
+        self,
+        expected_sequence: u64,
+    ) -> Result<(), KernelCallError> {
+        if expected_sequence == 0 || self.words != [expected_sequence, 0, 0] {
+            Err(KernelCallError::NonCanonicalSuccess)
+        } else {
+            Ok(())
+        }
+    }
 }
 
 /// Execute one already-canonical Native ABI request.
@@ -1173,6 +1250,7 @@ mod tests {
 
     use super::*;
     use shared::{
+        device_gateway::DmaDirection,
         kernel_abi::{AtomicWidth, HandleType, OperationId, VirtualLayoutReservationId},
         memory_service::{MmDeviceLayoutRequestId, MmDeviceLayoutSpec},
     };
@@ -1663,6 +1741,52 @@ mod tests {
             TrapCall::device_unmap_mmio(device, 0),
             Err(KernelStatus::InvalidDescriptor)
         );
+        let bind = TrapCall::device_bind_dma(device, device_descriptor, device_deadline).unwrap();
+        assert_eq!(
+            decode_request(bind.call() as u64, bind.words()),
+            Ok(DecodedKernelRequest::CapInvoke(CapInvokeRequest {
+                target: device,
+                control: CapInvokeControl::new(
+                    DEVICE_OPERATION_BIND_DMA,
+                    InvokeMode::Blocking,
+                    0,
+                    0,
+                )
+                .unwrap(),
+                deadline: device_deadline,
+                inline_words: [0, 0],
+                descriptor: device_descriptor,
+            }))
+        );
+        let ack = TrapCall::device_acknowledge_interrupt(device, 41).unwrap();
+        assert_eq!(
+            decode_request(ack.call() as u64, ack.words()),
+            Ok(DecodedKernelRequest::CapInvoke(CapInvokeRequest {
+                target: device,
+                control: CapInvokeControl::new(
+                    DEVICE_OPERATION_ACKNOWLEDGE_INTERRUPT,
+                    InvokeMode::Blocking,
+                    1,
+                    0,
+                )
+                .unwrap(),
+                deadline: AbsoluteDeadline::new(0, 0),
+                inline_words: [41, 0],
+                descriptor: RawHandle::INVALID,
+            }))
+        );
+        assert_eq!(
+            TrapCall::device_bind_dma(
+                device,
+                RawHandle::new(17, 2, HandleType::File).unwrap(),
+                device_deadline,
+            ),
+            Err(KernelStatus::WrongHandleType)
+        );
+        assert_eq!(
+            TrapCall::device_acknowledge_interrupt(device, 0),
+            Err(KernelStatus::InvalidDescriptor)
+        );
         assert_eq!(
             TrapCall::memory_control_project_device_layout(
                 memory_control,
@@ -1990,6 +2114,36 @@ mod tests {
         );
         assert_eq!(
             KernelCallSuccess { words: [31, 0, 1] }.expect_device_mmio_unmap(31),
+            Err(KernelCallError::NonCanonicalSuccess)
+        );
+        let dma_descriptor = DeviceDmaBindDescriptor::new(
+            37,
+            RawHandle::new(9, 2, HandleType::Buffer).unwrap(),
+            0,
+            0x2000,
+            DmaDirection::Bidirectional,
+        )
+        .unwrap();
+        assert_eq!(
+            KernelCallSuccess {
+                words: [37, 0x9000_0000, 0x2000],
+            }
+            .expect_device_dma_bind(dma_descriptor),
+            Ok(0x9000_0000)
+        );
+        assert_eq!(
+            KernelCallSuccess {
+                words: [37, 0x9000_0001, 0x2000],
+            }
+            .expect_device_dma_bind(dma_descriptor),
+            Err(KernelCallError::NonCanonicalSuccess)
+        );
+        assert_eq!(
+            KernelCallSuccess { words: [41, 0, 0] }.expect_device_interrupt_ack(41),
+            Ok(())
+        );
+        assert_eq!(
+            KernelCallSuccess { words: [41, 1, 0] }.expect_device_interrupt_ack(41),
             Err(KernelCallError::NonCanonicalSuccess)
         );
         let invocation = RawHandle::new(4, 9, HandleType::Invocation).unwrap();

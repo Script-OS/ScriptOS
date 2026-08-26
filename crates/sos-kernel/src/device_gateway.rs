@@ -2090,7 +2090,20 @@ mod tests {
                 | DeviceGatewayFunction::CommitMmio
                 | DeviceGatewayFunction::AbortMmio
                 | DeviceGatewayFunction::UnmapMmio
-                | DeviceGatewayFunction::ReleaseMmio => {
+                | DeviceGatewayFunction::ReleaseMmio
+                | DeviceGatewayFunction::PrepareDmaBacking
+                | DeviceGatewayFunction::CommitDmaBacking
+                | DeviceGatewayFunction::AbortDmaBacking
+                | DeviceGatewayFunction::UnpinDmaBacking
+                | DeviceGatewayFunction::ReleaseDmaBacking
+                | DeviceGatewayFunction::PrepareDmaBinding
+                | DeviceGatewayFunction::CommitDmaBinding
+                | DeviceGatewayFunction::AbortDmaBinding
+                | DeviceGatewayFunction::UnmapDmaBinding
+                | DeviceGatewayFunction::ReleaseDmaBinding
+                | DeviceGatewayFunction::ReadInterruptClaim
+                | DeviceGatewayFunction::CompleteInterruptClaim
+                | DeviceGatewayFunction::StopAndReleaseDevice => {
                     let mut out = [0; 8];
                     out[0] = DeviceGatewayStatus::WrongState as u64;
                     out
@@ -2193,7 +2206,20 @@ mod tests {
                 | DeviceGatewayFunction::ReadLiveGrant
                 | DeviceGatewayFunction::ReadWindow
                 | DeviceGatewayFunction::BeginRevoke
-                | DeviceGatewayFunction::ResolveResource => {
+                | DeviceGatewayFunction::ResolveResource
+                | DeviceGatewayFunction::PrepareDmaBacking
+                | DeviceGatewayFunction::CommitDmaBacking
+                | DeviceGatewayFunction::AbortDmaBacking
+                | DeviceGatewayFunction::UnpinDmaBacking
+                | DeviceGatewayFunction::ReleaseDmaBacking
+                | DeviceGatewayFunction::PrepareDmaBinding
+                | DeviceGatewayFunction::CommitDmaBinding
+                | DeviceGatewayFunction::AbortDmaBinding
+                | DeviceGatewayFunction::UnmapDmaBinding
+                | DeviceGatewayFunction::ReleaseDmaBinding
+                | DeviceGatewayFunction::ReadInterruptClaim
+                | DeviceGatewayFunction::CompleteInterruptClaim
+                | DeviceGatewayFunction::StopAndReleaseDevice => {
                     let mut out = [0; 8];
                     out[0] = DeviceGatewayStatus::WrongState as u64;
                     out

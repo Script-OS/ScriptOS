@@ -78,7 +78,9 @@ pub trait ObjectAccess {
 }
 
 /// Buffer interface revision 1 的 Read right。其位只在 Buffer domain 内解释。
-pub const BUFFER_READ: Rights = Rights::from_bits(1);
+pub const BUFFER_READ: Rights = Rights::from_bits(shared::kernel_abi::BUFFER_RIGHT_READ);
+/// Buffer interface revision 1 的 DMA-binding right。control snapshot永不拥有该right。
+pub const BUFFER_BIND_DMA: Rights = Rights::from_bits(shared::kernel_abi::BUFFER_RIGHT_BIND_DMA);
 
 /// Borrowed handle 的 invocation-local 生命周期键。零值不签发。
 #[repr(transparent)]

@@ -394,6 +394,19 @@ live `DmaPinId` 重查；unpin、pin generation 变化、custodian/Workspace/Sec
 方向或 window 越界都会使旧 observation 失效。authority 内部保存 exact resident page
 集合，因此无需把 page list、GPA 或 HPA 复制进 receipt。
 
+SYSTEM MM只有在上述四权威事务已经发布Live以后，才能把该pin投影到同一custodian Process的
+MM-backed `BufferHandle`。这不是把`DmaPinId`序列化进Buffer bytes：Buffer object内部保存exact
+MemoryObject window与live pin关联，handle只授予接口域内的`Buffer.BindDma` right。control snapshot
+Buffer、普通ReadBorrowed Buffer以及尚未完成backing pin的MemoryObject window都没有该right。Device
+`BindDma`从当前HandleTable解析这份Buffer后仍须向pin authority live-resolve；Close/Restrict只影响
+local handle引用和right ceiling，不能伪造pin、提前unpin或解除已经发布的Device attachment。
+
+M1不向VU返回可调用的`Unpin`或`UnbindDma`机械入口。driver自愿退出、故障或workspace teardown都先由
+lifecycle封闭Device并取得可信queue/interrupt/reset事实，再逆序完成device-domain unmap、backing unpin
+和resident detach；SYSTEM MM只观察/协调整个事务，不能用一个陈旧BufferHandle要求内核跳过Device
+closure。未来若允许live driver动态缩减长期DMA pool，也必须复用同一状态机并增加一次性MM policy
+permit，不能把内部receipt直接公开成新capability。
+
 physical backing pin发布Live以后仍不等于设备可以访问。Device-domain binding另有独立的
 `DmaDeviceBindingId`、mapping/unmap operation和HiveBase ledger；kernel pin record把至多一个
 Prepared或Attached device-use与exact `DeviceAttachmentId`绑定，HiveBase backing record同时把至多

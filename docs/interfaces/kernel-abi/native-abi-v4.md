@@ -174,8 +174,8 @@ AddressSpace 16、LaunchAuthority 17、EnvView 18、Device 19、MemoryControl 20
 由 DEV-1 定义；MemoryControl 由 D127/MM-1 定义。新增 type tag 仍需要新的 ABI revision；同一 type 的 provider
 interface 演进使用独立的 InterfaceRevision，不消耗 kernel ABI tag。
 
-Device v1的MapMmio/UnmapMmio wire及其typed runtime result回验由
-[`device-and-resource.md`](../../architecture/system-services/device-and-resource.md#32-native-device-capinvoke-v1)
+Device v1的MapMmio/UnmapMmio、BindDma、interrupt wait/ack wire及其typed runtime result回验由
+[`device-and-resource.md`](../../architecture/system-services/device-and-resource.md)
 定义。runtime helper只构造已经定稿的CapInvoke schema；它不表示production trap已开放该operation，
 也不授予MMIO、DMA或物理资源。
 
@@ -218,6 +218,19 @@ HiveBase/resource gateway 在 driver StartCommit 之后完成 exact live-process
 不从 VU payload 解码 Device lease、MMIO physical address 或 DMA page receipt。MMIO 与
 DMA 的具体联合事务及 driver death receipt 见
 [`device-and-resource.md`](../../architecture/system-services/device-and-resource.md)。
+
+Device v1 operation集合固定为：
+
+| operation | id/right | mode/deadline | 输入 | success `a1..a3` |
+|---|---:|---|---|---|
+| `MapMmio` | 1 / MapMmio bit0 | Blocking / finite | exact 56-byte control Buffer | mapping key、GVA、length |
+| `UnmapMmio` | 2 / ownership closure | Blocking / zero | inline mapping key | key、0、0 |
+| `BindDma` | 3 / BindDma bit1 | Blocking / finite | exact 40-byte control Buffer，内含当前表的MM-backed BufferHandle | binding key、device address、length |
+| `AcknowledgeInterrupt` | 4 / ownership closure | Blocking / zero | inline readiness sequence | sequence、0、0 |
+
+Device WaitSource interest固定为`InterruptPending=bit0`、`Terminal=bit1`；等待前者要求Control bit2。
+interrupt sequence来自Wait结果，不来自可写Buffer或driver自增计数。v1不定义普通VU可调用的UnbindDma、
+Reset、PLIC claim/complete或raw interrupt operation；这些属于Device/lifecycle与HiveBase private closure。
 
 所有 handle type 保留三个内核 meta operation：
 
@@ -306,6 +319,11 @@ Device/MMIO、非 guard 且不会触发 pager，然后在一个受控 SUM/uacces
 它不是 MM-backed shared/bulk Buffer，不可用于 DMA，不保存原 VA，也不保持对原 mapping 的引用；
 调用返回后原内存可以立刻修改而不改变 snapshot。若需要大于 480 bytes、共享、可写转移或 DMA，
 必须通过 SYSTEM MM/相应 provider 的 typed Endpoint 获取现有 MemoryObject 的受限 Buffer view。
+
+Buffer v1的right位固定为bit0 `Read`、bit1 `Write`、bit2 `BindDma`，其余位拒绝。bit1为未来
+MM-backed writable/bulk Buffer预留，M1当前没有可铸造它的producer；预留不等于control snapshot或任意
+现有Buffer自动获得Write。`BindDma`同样只能由SYSTEM MM在live pin投影时授予，且不蕴含Read/Write；
+需要组合权限时必须由同一个producer显式铸造，generic Restrict/Duplicate只能收窄，不能补位。
 
 这个本地 VA 只是与 AtomicWait 同类的“立即解析输入”，不是可序列化 capability。普通 provider、
 IPC payload、磁盘 plan 和跨 workspace 协议仍不得传裸 VA/GPA/HPA。current execution 只能来自

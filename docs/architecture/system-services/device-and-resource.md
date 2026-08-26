@@ -427,6 +427,98 @@ Device function，不能各实例化一个带局部`quarantined`布尔值的wrap
 BootGeneration owner、live SYSTEM driver、初始Device/Buffer handles与formal trap router同一原子切换
 中才可达；在此之前Native `Device=19`非meta operation继续返回`UnsupportedOperation`。
 
+### 3.3 Native DMA bind 与 interrupt wait
+
+Device v1继续复用现有`DeviceHandle`和`BufferHandle`，不增加`DmaHandle`、`InterruptHandle`、event fd
+或第二套wait入口。operation追加为`3 = BindDma`、`4 = AcknowledgeInterrupt`；M1不提供普通VU可调用的
+`UnbindDma/Reset/CompleteInterrupt`旁路。DMA解绑、设备reset和physical interrupt completion都是当前
+Device generation的资源闭包，只能由Device/lifecycle composite消费可信HS事实完成。
+
+`BindDma`只接受`Blocking + inline_count=0 + attachment_count=0`、一个finite BootMonotonic deadline和
+一个exact 40-byte immutable control Buffer。descriptor固定为：
+
+| offset | field | 约束 |
+|---:|---|---|
+| 0 | `interface_revision: u32` | 必须等于Device v1 |
+| 4 | `descriptor_bytes: u16` | 必须等于40 |
+| 6 | `direction: u8` | `DeviceReads=1`、`DeviceWrites=2`、`Bidirectional=3` |
+| 7 | `flags: u8` | 当前必须为0 |
+| 8 | `binding_key: u64` | 非零、当前Device generation内严格递增的幂等键 |
+| 16 | `buffer_handle: u64` | 当前Process本地exact `BufferHandle`，不是transfer attachment |
+| 24 | `buffer_offset: u64` | 4KiB对齐，checked落在Buffer授权window内 |
+| 32 | `length: u64` | 非零、4KiB对齐，checked落在Buffer授权window内 |
+
+`a6`中的control Buffer只承载这40 bytes，不能自己充当DMA backing。`buffer_handle`必须在同一次trap内从
+当前driver的HandleTable解析为具有`Buffer.BindDma` right的MM-backed Buffer window；由
+`ProcessSelf::SnapshotControlBuffer`生成的immutable control snapshot永远没有该right，也没有
+MemoryObject/pin事实。kernel随后从Buffer object内部解析SYSTEM MM已经提交的exact live `DmaPinId`，
+重查MemoryObject generation、custodian、workspace、SecurityScope、window、pin epoch、kind和direction，
+而不是从descriptor接受pin id、page list、GPA/HPA、IOVA或“已经Pinned”的布尔声明。
+
+成功返回`[binding_key, device_address, length]`。`device_address`只在该exact Device DMA attachment存续期
+供driver填写硬件descriptor，不是物理地址、capability或可转授handle。相同key与相同Buffer/pin/window/
+direction在Prepared、Live或回复丢失恢复时必须返回同一结果，不重复pin、binding或operation；相同key
+字段漂移返回`StalePermit`。新key严格递增，旧key在attachment terminal后也不得复活。一个pin在M1仍只
+允许一个Device use；no-IOMMU仍只允许`DriverPrivateBounce`，普通client/transferred Buffer不能通过
+换一个binding key绕过。
+
+Device自身是interrupt completion的WaitSource。interest mask固定为bit0 `InterruptPending`、bit1
+`Terminal`，其余位拒绝；等待bit0要求Device `Control` right，Terminal只表达该Device generation不可再
+服务，不能代替D90 reclaim receipt。physical interrupt到达时，HiveBase只按D121 Frozen inventory中的
+exact interrupt parent/source和当前lease生成一个非零、单调的claim sequence，并保持source claimed/
+masked；kernel核对Device/lease/epoch后把同一sequence发布到Device WaitSource。多个硬件原因可以在一个
+pending claim内合并，具体原因仍由driver读取设备自己的ISR/config/used ring判断，kernel不复制一套
+virtio业务状态。
+
+`AcknowledgeInterrupt`只接受`Blocking + inline_count=1 + attachment_count=0 + descriptor=INVALID +
+canonical zero deadline`，word0是调用方从Wait结果观察到的nonzero readiness sequence，word1为0。
+它与`UnmapMmio`一样是exact owner的必要closure：仍要求当前driver、live DeviceHandle和pending claim
+全等，但不因原`Control` grant随后到期/撤销而把已claim的物理中断永久卡住。kernel不能相信driver声称
+“ISR已经清空”；HiveBase backend必须实际确认device interrupt status无未知位且source可安全complete，
+然后才exact-idempotent完成PLIC/source claim。成功返回`[sequence,0,0]`。错sequence、错Device、旧lease/
+source epoch或仍asserted的device status都不清readiness；响应不确定保留同一claim供原sequence重试。
+完成并unmask后若设备立即再次assert，必须产生更高sequence的新事件，不能把它并入已经确认的旧事件。
+
+driver退出或Device revoke先封闭新BindDma和新interrupt delivery；pending wait以Terminal唤醒。Device wait
+source只有在HS interrupt detach、全部wait registration终结并且D90快照已记录后才能destroy和复用。
+driver进程自行Close handle、退出、清PTE、写virtio status=0或读取ISR中的任一单独动作，都不是DMA/
+interrupt已经关闭的可信证据。
+
+### 3.4 private DMA/interrupt transport
+
+private gateway在既有append-only `0..=11`之后预留`12..=24`，不重解释MMIO编号：
+
+| function | 语义 |
+|---:|---|
+| 12–16 | `Prepare/Commit/AbortDmaBacking`、`Unpin/ReleaseDmaBacking` |
+| 17–21 | `Prepare/Commit/AbortDmaBinding`、`Unmap/ReleaseDmaBinding` |
+| 22–23 | `ReadInterruptClaim`、`CompleteInterruptClaim` |
+| 24 | `StopAndReleaseDevice` |
+
+只有`PrepareDmaBacking`携带最多16个page record，不能塞入六个SBI参数。每个BootGeneration因此预留一个
+4KiB、U=0、VU永不映射的DMA control page；它由同一`DeviceGenerationOwner`串行借用，不是Native
+Buffer、boot source mailbox或第二个gateway session。canonical request区只包含version/length/phase、
+exact workspace identity、pin operation、page count、kind/direction、page-set digest以及按resident顺序的
+`(GPA, backing_operation)`记录；未使用record和页尾全部为0。HPA不进入control page。kernel写完并执行
+release fence后发起function 12；HiveBase先一次复制到private fixed array，验证完整shape、context派生的
+workspace/root/hgatp、GPA live backing与digest，再产生response并执行release fence。kernel在ecall返回后
+以acquire fence读取，并对原journal逐项全等复核。页的地址由BootGeneration owner预绑定，SBI参数不得
+携带caller选择的control GPA/HPA。
+
+control page同时只允许一个request phase；operation一旦可能到达HS，timeout、畸形response和未知phase
+都保留原Prepared pin与同一page ownership，整条Device generation进入reconciliation/fail-closed，不能
+清页后换号。exact terminal abort/release或成功提交后才scrub整页并归还空闲phase。其余DMA function只
+携带opaque backing/binding/lease、checked range、direction和operation；HS仍从ledger重新解析workspace、
+page set与device domain，不能把寄存器回显当权威。
+
+physical external interrupt不直接变成VU trap或普通IPC message。HiveBase先在per-generation bounded
+claim ledger记录`PhysicalDeviceId + lease/epoch + source identity/epoch + sequence`，再只向该workspace
+当前active/resident hart集合注入VSEIP。VS external trap通过function 22读取由当前HS trap context派生的
+claim并发布唯一WaitSource；VU不能调用private extension，也不能选择source/PLIC id。function 23只消费
+exact claim tuple；重复同tuple返回原完成结果，不同tuple拒绝。无法验证device status、PLIC complete、
+route detach或hardware reset时进入Quarantined，相关DMA backing、interrupt source和Device slot均不得
+复用。
+
 `PhysicalDeviceLeaseGrant` 只是一次已认证 gateway 往返产生的事实，不因其线级字段可复制
 就自动成为 capability。内核不得提供“从任意 Buffer 解码 grant 后 mint Device”的入口；
 只有持有当前 gateway call context 的 production composite 能把 grant 封装为内核私有

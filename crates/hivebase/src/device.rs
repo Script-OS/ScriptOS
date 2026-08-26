@@ -3694,7 +3694,20 @@ fn gateway_dispatch_base<const DEVICES: usize, const LEASES: usize>(
         | DeviceGatewayFunction::CommitMmio
         | DeviceGatewayFunction::AbortMmio
         | DeviceGatewayFunction::UnmapMmio
-        | DeviceGatewayFunction::ReleaseMmio => failure(DeviceAuthorityError::WrongState),
+        | DeviceGatewayFunction::ReleaseMmio
+        | DeviceGatewayFunction::PrepareDmaBacking
+        | DeviceGatewayFunction::CommitDmaBacking
+        | DeviceGatewayFunction::AbortDmaBacking
+        | DeviceGatewayFunction::UnpinDmaBacking
+        | DeviceGatewayFunction::ReleaseDmaBacking
+        | DeviceGatewayFunction::PrepareDmaBinding
+        | DeviceGatewayFunction::CommitDmaBinding
+        | DeviceGatewayFunction::AbortDmaBinding
+        | DeviceGatewayFunction::UnmapDmaBinding
+        | DeviceGatewayFunction::ReleaseDmaBinding
+        | DeviceGatewayFunction::ReadInterruptClaim
+        | DeviceGatewayFunction::CompleteInterruptClaim
+        | DeviceGatewayFunction::StopAndReleaseDevice => failure(DeviceAuthorityError::WrongState),
     }
 }
 
@@ -3874,7 +3887,22 @@ fn gateway_dispatch_mmio<
         | DeviceGatewayFunction::ReadLiveGrant
         | DeviceGatewayFunction::ReadWindow
         | DeviceGatewayFunction::BeginRevoke
-        | DeviceGatewayFunction::ResolveResource => unreachable!("base gateway returned above"),
+        | DeviceGatewayFunction::ResolveResource
+        | DeviceGatewayFunction::PrepareDmaBacking
+        | DeviceGatewayFunction::CommitDmaBacking
+        | DeviceGatewayFunction::AbortDmaBacking
+        | DeviceGatewayFunction::UnpinDmaBacking
+        | DeviceGatewayFunction::ReleaseDmaBacking
+        | DeviceGatewayFunction::PrepareDmaBinding
+        | DeviceGatewayFunction::CommitDmaBinding
+        | DeviceGatewayFunction::AbortDmaBinding
+        | DeviceGatewayFunction::UnmapDmaBinding
+        | DeviceGatewayFunction::ReleaseDmaBinding
+        | DeviceGatewayFunction::ReadInterruptClaim
+        | DeviceGatewayFunction::CompleteInterruptClaim
+        | DeviceGatewayFunction::StopAndReleaseDevice => {
+            unreachable!("base gateway returned above")
+        }
     }
 }
 

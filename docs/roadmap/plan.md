@@ -2506,6 +2506,24 @@ C1/C2 mechanism，也不要求把整个 C7 cutover 拆成兼容双轨。
   原计划中的“两个真实driver artifact”必须等DMA pin/bind、interrupt delivery、queue quiesce/reset语义闭合后
   再与唯一DeviceGenerationOwner、初始Device/Buffer handles和trap route整提交；不得先发布只会映射MMIO却
   无法安全完成I/O或中断清理的假Ready root。
+- **Decision（2026-08-27，Native DMA/interrupt最小对象集）**：不新增DmaHandle、InterruptHandle或第二套
+  event core。Device v1追加`BindDma=3`与`AcknowledgeInterrupt=4`；Bind只接受exact 40-byte control
+  descriptor，其中的local BufferHandle必须解析为SYSTEM MM已经完成live pin且授予`Buffer.BindDma`的
+  MM-backed window，VU不能提交pin id/page list/GPA/HPA。Device本身以唯一WaitSource发布
+  `InterruptPending|Terminal`，ack只消费Wait观察到的exact sequence，physical source是否已清由HiveBase
+  backend验证。M1不开放VU Unbind/Reset；退出/revoke统一由lifecycle执行queue/interrupt/reset → DMA unmap →
+  backing unpin逆序闭包。private gateway为backing、binding、interrupt、terminal stop在既有0..=11后预留
+  12..=24；多页backing只经每BootGeneration一个U=0、VU不可映射的4KiB control page传输，页地址由owner
+  预绑定且HPA不入wire。下一实现顺序固定为：authority-free control-page codec与对抗校验 → 不可达private
+  DMA transport → interrupt claim/WaitSource机制 → lifecycle stop/release → 最终BootGeneration原子接线；
+  任一前置切片都不单独开放production Device trap。
+- **Progress（2026-08-27，Native DMA wire与control-page codec）**：shared ABI已固定Buffer
+  `Read/Write/BindDma`位、Device `BindDma/AcknowledgeInterrupt`编号、40-byte bind descriptor及
+  interrupt readiness mask，runtime只提供typed request/result回验。private gateway编号已append到24，
+  authority-free 4KiB DMA control-page codec已拒绝错误version/shape/phase、零digest、重复page或operation、
+  隐藏record/tail bytes及backing/phase漂移。新增function在production HiveBase dispatcher和现有fixture中
+  仍统一`WrongState`，尚无BootGeneration page owner、真实backing transport、interrupt claim route、
+  MM-backed Buffer producer或Device Ready；因此本切片不改变production reachability。
 - **Progress（2026-08-27，SYSTEM MM最终private registry Candidate）**：shared verifier现把通过canonical
   stream校验的header/root/object/page投影为不含borrow/capability的owned records，并新增root/object/page
   跨记录identity、range、source/content policy、resident uniqueness与namespace high-water闭环。SYSTEM MM
