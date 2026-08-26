@@ -26,8 +26,8 @@ use sos_kernel::capability::ObjectRef;
 use sos_kernel::endpoint::{EndpointArena, PublicationPermitArena};
 use sos_kernel::invocation::InvocationArena;
 use sos_kernel::lifecycle::{
-    InitialThreadPublication, ProcessHandleTableAccess, ProcessPublication,
-    ProcessPublicationAccess, StartCommitAuthority,
+    CurrentExecutionProjection, InitialThreadPublication, ProcessHandleTableAccess,
+    ProcessPublication, ProcessPublicationAccess, StartCommitAuthority,
 };
 use sos_kernel::objects::ObjectAuthority;
 use sos_kernel::reply::ReplyArena;
@@ -940,6 +940,43 @@ impl ProcessPublicationAccess for ProductionProcessPublication {
                     }
                 }
             }
+        }
+    }
+
+    fn current_execution(&self) -> Option<CurrentExecutionProjection> {
+        // SAFETY：只在同一单 hart trap/lifecycle gate 中读取。switch_to_thread
+        // 以一个提交点发布四个 current projection；任一字段不一致都不能被
+        // 降级解释为“差不多是当前进程”。
+        unsafe {
+            let thread_slot = *CURRENT_THREAD.0.get();
+            if thread_slot >= MAX_THREADS {
+                return None;
+            }
+            let thread = &*production_thread_ptr(thread_slot);
+            if thread.state != ThreadState::Running || thread.process >= MAX_PROCS {
+                return None;
+            }
+            let process_slot = thread.process;
+            let process = &*production_process_ptr(process_slot);
+            if process.state != ProcessState::Live
+                || process.abi != ProcessAbi::ScriptOsNative
+                || process.address_space_satp == 0
+            {
+                return None;
+            }
+            let frame = core::ptr::addr_of!(thread.frame) as usize;
+            let stack_base = core::ptr::addr_of!((*KERNEL_STACKS.0.get())[thread_slot]) as usize;
+            let satp = *CURRENT_ADDRESS_SPACE_SATP.0.get();
+            if *CURRENT_CTX.0.get() != frame
+                || *CURRENT_KERNEL_STACK_TOP.0.get() != stack_base + KERNEL_STACK_BYTES
+                || satp != process.address_space_satp
+            {
+                return None;
+            }
+            let process =
+                ObjectRef::new(HandleType::Process, process_slot as u32, process.generation)?;
+            let thread = ObjectRef::new(HandleType::Thread, thread_slot as u32, thread.generation)?;
+            CurrentExecutionProjection::from_scheduler_publication(process, thread, satp)
         }
     }
 

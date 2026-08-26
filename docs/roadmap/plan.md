@@ -680,14 +680,16 @@ C1/C2 mechanism，也不要求把整个 C7 cutover 拆成兼容双轨。
     kernel资源上限，不是ABI或固定root拓扑。IPC/ledger/MemoryControl字段仍无production访问器，
     dispatcher继续fail closed。下一切片必须用BootGeneration绑定的joint-borrow router和current-AS
     short-pin/uaccess permit原子打开，不得先接一条半路由。
-  - **Decision（2026-08-27，current-AddressSpace immediate uaccess）**：短期copyin/copyout不新增
+  - **Progress（2026-08-27，current-AddressSpace immediate uaccess mechanism）**：短期copyin/copyout不新增
     HandleType、ResidentPage长期pin状态或release receipt。唯一permit由lifecycle authority从production
-    scheduler publication的exact Running Thread/Live Process/current satp取得身份，反查StartFact与Live
-    AddressSpace owner/ASID/root并重算satp；完整`1..=480`range逐页绑定Live MappingRecord、
-    ResidentPageId与权限，拒绝guard、Device和未resident页。permit不可Clone/Copy/序列化，以lifetime
+    scheduler publication的exact Running Thread/Live Process/current satp取得身份，核对current Thread
+    仍属于该Process，再反查StartFact与Live AddressSpace owner/ASID/root并重算satp；StartFact中的
+    thread只表示initial Thread，不限制未来同Process的其它Thread。完整`1..=480`range逐页绑定Live
+    MappingRecord、ResidentPageId与权限，拒绝guard、Device和未resident页。permit不可Clone/Copy/序列化，以lifetime
     借用同一mutation gate；单hart由trap gate保证，SMP必须提升为同一runtime lock。copy fault只返回
-    `InvalidUserBuffer`且不派发pager。该机制完成前production trap仍保持fail closed；完成机制本身也不
-    单独开放半条IPC路由。
+    `InvalidUserBuffer`且不派发pager。kernel mechanism现已实现current projection反查、联合U/PTE+
+    Resident查询、最多两页的exact permit和host对抗测试；production fault-safe SUM copy adapter、
+    BootGeneration绑定及joint-borrow router仍未完成，所以trap继续fail closed，不能单独开放半条IPC路由。
   - formal `cap_invoke` 已按 handle type/mode 分发 Endpoint 的 Start/Send/
     Receive 内部 mechanism；meta Close 仍走共用 dispatcher 并经 IpcObjectRouter
     释放引用；新 Invocation/Reply wire 与两条copyout都须等待上述原子 sink并保持

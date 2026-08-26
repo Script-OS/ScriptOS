@@ -241,9 +241,12 @@ HandleTable 不变；不能在弹队后调用可 fault 的普通 uaccess，也�
 `CurrentUserRangePermit` 形态的局部线性值：它必须由 lifecycle authority 在持有当前 runtime
 mutation gate 时，从 production scheduler publication 的 exact Running Thread、Live Process 与
 `CURRENT_ADDRESS_SPACE_SATP` 投影取得当前执行身份；VU payload、raw PID、well-known slot 或调用者传入的
-`satp` 都不能参与构造。authority 随后要求该 Process 的 `StartFact(process,thread,lifecycle_epoch,
-address_space)`、Live AddressSpace 的 owner/ASID/root 和 production Process 保存的 `satp` 全部一致，
-并由 root/ASID 重新计算 `satp` 作逐位核对。任何一项漂移都在 IPC/Buffer effect 前 fail closed。
+`satp` 都不能参与构造。authority 随后要求当前 Thread 的 lifecycle slot 仍属于该 Live Process，并使
+该 Process 的 `StartFact(process,lifecycle_epoch,address_space)`、Live AddressSpace 的 owner/ASID/root
+和 production Process 保存的 `satp` 全部一致，再由 root/ASID 重新计算 `satp` 作逐位核对。
+`StartFact.thread` 只记录初始线程，不能被误用为“进程永远只有一个线程”的限制；任何真正的 current
+Thread 仍须以 exact ObjectRef/generation 在同一 Process 下验证。任一事实漂移都在 IPC/Buffer effect
+前 fail closed。
 
 permit 的范围固定为本次 immediate uaccess 的 exact `local_va..local_va+bytes`，当前 ABI 上限为 480
 bytes，所以最多覆盖两个 4KiB resident leaf。每个覆盖页都必须同时命中一条 Live MappingRecord、
@@ -574,9 +577,11 @@ Native ABI，也不是所有 machine generation 的固定拓扑。bundle/machine
 都落在该 profile 内；超出只能整代拒绝或换一个重新核算过的 kernel build，不能静默截断、共享隐藏
 队列或退回 legacy IPC。
 
-owner 已存在不等于路径已经可调用。production AddressSpace short-pin/uaccess sink、把
-Endpoint/Invocation/Reply 与 Buffer/Device/Clock/BootGeneration 合并起来的 typed router、immutable
-policy registry，以及 boot staging/publication 与该 owner 的联合 transaction 仍未接线；旧 Receive
+owner 已存在不等于路径已经可调用。lifecycle mechanism 已能从 exact production current projection
+形成上述 lifetime-bound `CurrentUserRangePermit`，并逐页核对 U/perms/MappingRecord/ResidentPage；但
+fault-safe SUM copy adapter 尚未实现。把 Endpoint/Invocation/Reply 与 Buffer/Device/Clock/
+BootGeneration 合并起来的 typed router、immutable policy registry，以及 boot staging/publication 与
+该 owner 的联合 transaction 也仍未接线；旧 Receive
 adapter 又只返回 ReplyHandle、丢弃 request/context。因此所有新 IPC intrinsic 在这些 composite
 闭合前必须无副作用 fail closed，不能借旧进程号消息、synthetic table 或跨页表写入提前开放。
 `prepare_wait_control` 已能解析 Endpoint/Invocation handle，并支持同一 wait 上的多个 Invocation source；

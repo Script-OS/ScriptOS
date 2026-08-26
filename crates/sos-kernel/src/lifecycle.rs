@@ -36,7 +36,7 @@
 //! freeze/reclaim/finalize 是同一 authority 的下一提交点，但不让 legacy
 //! `exit_process` 代签 formal receipt；freeze 可同时终结该进程的 WaitCore waiter。
 
-use core::mem::MaybeUninit;
+use core::{marker::PhantomData, mem::MaybeUninit};
 
 use crate::boot_generation_ledger::BootRootStartPlan;
 use crate::capability::{
@@ -65,7 +65,8 @@ use shared::kernel_abi::{
     InvokeMode, KernelStatus, RawHandle, TransferMode, TrapResultWords, VirtualLayoutReservationId,
     CLOCK_OPERATION_NOW, CLOCK_RIGHT_READ_NOW, KERNEL_ABI_REVISION,
     LAUNCH_AUTHORITY_OPERATION_START_PREPARE as OP_START_PREPARE, MAX_HANDLE_ATTACHMENTS,
-    META_OPERATION_CLOSE, START_PERMIT_OPERATION_COMMIT as OP_START_COMMIT,
+    META_OPERATION_CLOSE, PROCESS_CONTROL_BUFFER_MAX_BYTES,
+    START_PERMIT_OPERATION_COMMIT as OP_START_COMMIT,
     START_PERMIT_OPERATION_STAGE_HANDLES as OP_START_STAGE_HANDLES,
 };
 use shared::startup_abi::{
@@ -483,6 +484,140 @@ pub struct StartFact {
     pub context: BoundExecutionContext,
     pub abi_revision: u32,
     pub start_commit_sequence: u64,
+}
+
+/// Production scheduler publication 对当前执行上下文的只读投影。
+///
+/// 这不是 capability，也不接受 Native wire 输入。lifecycle authority 只会经
+/// [`ProcessPublicationAccess::current_execution`] 取得它，再反查自己的
+/// Process/Thread/AddressSpace 真值；一个伪造的 projection 本身不能绕过这些核对。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CurrentExecutionProjection {
+    process: ObjectRef,
+    thread: ObjectRef,
+    address_space_satp: usize,
+}
+
+impl CurrentExecutionProjection {
+    /// 仅供可信 scheduler publication 实现构造。该值只是 observed fact，真正的
+    /// authorization 仍由 lifecycle authority 对 Live slots/root/ASID 重查。
+    pub const fn from_scheduler_publication(
+        process: ObjectRef,
+        thread: ObjectRef,
+        address_space_satp: usize,
+    ) -> Option<Self> {
+        if !matches!(process.kind, HandleType::Process)
+            || !matches!(thread.kind, HandleType::Thread)
+            || address_space_satp == 0
+        {
+            None
+        } else {
+            Some(Self {
+                process,
+                thread,
+                address_space_satp,
+            })
+        }
+    }
+}
+
+/// 一次 immediate user-range 访问需要的方向。它是 kernel-local policy，不是
+/// Native ABI enum，也不会被编码进 handle 或持久格式。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CurrentUserAccess {
+    Read,
+    Write,
+}
+
+/// [`CurrentUserRangePermit`] 对单个 4KiB leaf 固定的 exact fact。它不暴露
+/// 任何物理地址；调用完成后不得保存为另一套 mapping ledger。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CurrentUserPageFact {
+    mapping: MappingId,
+    mapping_generation: u32,
+    resident: vm::ResidentPageId,
+    permissions: vm::PagePerms,
+}
+
+impl CurrentUserPageFact {
+    pub const fn mapping(&self) -> MappingId {
+        self.mapping
+    }
+
+    pub const fn mapping_generation(&self) -> u32 {
+        self.mapping_generation
+    }
+
+    pub const fn resident(&self) -> vm::ResidentPageId {
+        self.resident
+    }
+
+    pub const fn permissions(&self) -> vm::PagePerms {
+        self.permissions
+    }
+}
+
+/// current AddressSpace 中一次 bounded immediate copy 的 effect-free 线性证明。
+///
+/// 该值故意不实现 `Clone`/`Copy`。lifetime 借用 lifecycle authority，使安全
+/// 代码在 permit 存活期间不能调用 map/unmap/protect/freeze/reclaim。production
+/// 仍须让 scheduler publication、Process tables 与该 borrow 共用同一 runtime gate；
+/// 未来 SMP 由同一显式锁维持这项约束。
+#[must_use = "current user range must be copied before the lifecycle gate is released"]
+pub struct CurrentUserRangePermit<'authority> {
+    process: ObjectRef,
+    thread: ObjectRef,
+    lifecycle_epoch: LifecycleEpoch,
+    address_space: AddressSpaceId,
+    address_space_satp: usize,
+    local_va: u64,
+    bytes: usize,
+    access: CurrentUserAccess,
+    pages: [Option<CurrentUserPageFact>; 2],
+    page_count: usize,
+    _authority: PhantomData<&'authority ()>,
+}
+
+impl CurrentUserRangePermit<'_> {
+    pub const fn process(&self) -> ObjectRef {
+        self.process
+    }
+
+    pub const fn thread(&self) -> ObjectRef {
+        self.thread
+    }
+
+    pub const fn lifecycle_epoch(&self) -> LifecycleEpoch {
+        self.lifecycle_epoch
+    }
+
+    pub const fn address_space(&self) -> AddressSpaceId {
+        self.address_space
+    }
+
+    pub const fn address_space_satp(&self) -> usize {
+        self.address_space_satp
+    }
+
+    pub const fn local_va(&self) -> u64 {
+        self.local_va
+    }
+
+    pub const fn bytes(&self) -> usize {
+        self.bytes
+    }
+
+    pub const fn access(&self) -> CurrentUserAccess {
+        self.access
+    }
+
+    pub const fn page_count(&self) -> usize {
+        self.page_count
+    }
+
+    pub fn page(&self, index: usize) -> Option<CurrentUserPageFact> {
+        self.pages.get(index).copied().flatten()
+    }
 }
 
 /// StartFact 审计字段：domain-separated BLAKE3-256 的初始 grant digest。
@@ -1034,6 +1169,11 @@ pub trait ProcessPublicationAccess {
     /// wire 第 3-4 步）。调用前必须通过 [`Self::preflight_commit`]。
     fn commit_process_live(&mut self, publication: ProcessPublication);
 
+    /// 当前 scheduler publication 的 exact Running Thread/Live Process/satp。
+    /// host/no-scheduler fixture 返回 `None`；production 实现必须从自己的只读
+    /// current projections 派生，不能接受 trap payload 或调用者自报 identity。
+    fn current_execution(&self) -> Option<CurrentExecutionProjection>;
+
     /// 不可失败：abort 撤下 exact production reservation token（幂等），但
     /// StartFailed 的真实 Process/Thread 槽仍保持 Reserved 到 D90 finalize；
     /// Live finalize 时 reservation 已由 commit 消费。
@@ -1176,6 +1316,10 @@ impl<const PROCESSES: usize, const HANDLES: usize> ProcessPublicationAccess
     fn commit_thread_ready(&mut self, _publication: InitialThreadPublication) {}
 
     fn commit_process_live(&mut self, _publication: ProcessPublication) {}
+
+    fn current_execution(&self) -> Option<CurrentExecutionProjection> {
+        None
+    }
 
     fn release_launch_slots(&mut self, _process: ObjectRef, _thread: ObjectRef) {}
 
@@ -2346,6 +2490,10 @@ impl<
             ipc_reclaim_required: false,
             device_reclaim_required: false,
         };
+    }
+
+    fn current_execution(&self) -> Option<CurrentExecutionProjection> {
+        None
     }
 
     fn release_launch_slots(&mut self, _process: ObjectRef, _thread: ObjectRef) {
@@ -8556,6 +8704,144 @@ impl<
             ProcessSlot::Live { fact, .. } => Ok(fact),
             _ => Err(KernelStatus::InvalidHandle),
         }
+    }
+
+    /// 为当前 Running Thread 的 bounded local range 取得一次性 uaccess 证明。
+    ///
+    /// identity 不作为参数传入：唯一来源是 production publication 的 current
+    /// projection。方法只读借用整个 lifecycle authority，返回值的 lifetime
+    /// 因而阻止安全代码在 copy 完成前执行任何 AddressSpace/lifecycle mutation。
+    pub fn prepare_current_user_range(
+        &self,
+        local_va: u64,
+        bytes: usize,
+        access: CurrentUserAccess,
+    ) -> Result<CurrentUserRangePermit<'_>, KernelStatus> {
+        if local_va == 0 || bytes == 0 || bytes > PROCESS_CONTROL_BUFFER_MAX_BYTES as usize {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let bytes_u64 = u64::try_from(bytes).map_err(|_| KernelStatus::InvalidDescriptor)?;
+        let end = local_va
+            .checked_add(bytes_u64)
+            .ok_or(KernelStatus::InvalidDescriptor)?;
+        let last = end - 1;
+        if !vm::is_canonical_va(local_va)
+            || !vm::is_canonical_va(last)
+            || !vm::same_canonical_half(local_va, last)
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+
+        let current = self
+            .publication
+            .current_execution()
+            .ok_or(KernelStatus::OperationDenied)?;
+        let process_slot = self
+            .locate_process(current.process)
+            .map_err(|_| KernelStatus::OperationDenied)?;
+        let fact = match self.processes[process_slot] {
+            ProcessSlot::Live { fact, .. } if fact.process == current.process => fact,
+            _ => return Err(KernelStatus::OperationDenied),
+        };
+        let thread_slot = self
+            .locate_thread(current.thread)
+            .map_err(|_| KernelStatus::OperationDenied)?;
+        if !matches!(
+            self.threads[thread_slot],
+            ThreadSlot::Ready {
+                process: owner,
+                ..
+            } if owner == current.process
+        ) {
+            return Err(KernelStatus::OperationDenied);
+        }
+
+        let address_space_slot = self
+            .locate_address_space(fact.address_space)
+            .map_err(|_| KernelStatus::OperationDenied)?;
+        let (asid, root, layout) = match self.address_spaces[address_space_slot] {
+            AddressSpaceSlot::Live {
+                generation,
+                asid,
+                root,
+                layout,
+                process,
+            } if generation == fact.address_space.generation && process == current.process => {
+                (asid, root, layout)
+            }
+            _ => return Err(KernelStatus::OperationDenied),
+        };
+        let root_gpa = self
+            .vm
+            .root_gpa(root)
+            .map_err(|_| KernelStatus::OperationDenied)?;
+        let expected_satp = vm::satp_encode(asid, root_gpa >> 12);
+        if current.address_space_satp != expected_satp {
+            return Err(KernelStatus::OperationDenied);
+        }
+
+        let first_page = local_va & !(vm::PAGE_SIZE - 1);
+        let last_page = last & !(vm::PAGE_SIZE - 1);
+        let page_count = ((last_page - first_page) / vm::PAGE_SIZE + 1) as usize;
+        if page_count > 2 {
+            // 480-byte ABI ceiling guarantees at most two pages; reaching this branch means
+            // the size/range contract and mechanism have drifted apart.
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let mut pages = [None; 2];
+        for (index, page_va) in (first_page..=last_page)
+            .step_by(vm::PAGE_SIZE as usize)
+            .enumerate()
+        {
+            let mut matching = layout.mappings.iter().flatten().filter(|record| {
+                record
+                    .base
+                    .checked_add(record.size)
+                    .is_some_and(|record_end| record.base <= page_va && page_va < record_end)
+            });
+            let record = matching.next().ok_or(KernelStatus::InvalidUserBuffer)?;
+            if matching.next().is_some() || record.generation != layout.seal.layout_generation {
+                return Err(KernelStatus::InvalidUserBuffer);
+            }
+            let expected_permissions = vm::PagePerms {
+                read: record.read,
+                write: record.write,
+                execute: record.execute,
+            };
+            let (permissions, resident) = self
+                .vm
+                .query_user_resident(root, page_va)
+                .map_err(|_| KernelStatus::InvalidUserBuffer)?
+                .ok_or(KernelStatus::InvalidUserBuffer)?;
+            if permissions != expected_permissions
+                || match access {
+                    CurrentUserAccess::Read => !permissions.read,
+                    CurrentUserAccess::Write => !permissions.write,
+                }
+            {
+                return Err(KernelStatus::InvalidUserBuffer);
+            }
+            pages[index] = Some(CurrentUserPageFact {
+                mapping: record.id,
+                mapping_generation: record.generation,
+                resident,
+                permissions,
+            });
+        }
+
+        Ok(CurrentUserRangePermit {
+            process: current.process,
+            thread: current.thread,
+            lifecycle_epoch: fact.lifecycle_epoch,
+            address_space: fact.address_space,
+            address_space_satp: expected_satp,
+            local_va,
+            bytes,
+            access,
+            pages,
+            page_count,
+            _authority: PhantomData,
+        })
     }
 
     /// Current revocation fact for the exact Live ProcessSelf observation. Dynamic kernel-local
@@ -16820,6 +17106,7 @@ mod tests {
         freeze_calls: usize,
         last_thread_publication: Option<InitialThreadPublication>,
         last_process_publication: Option<ProcessPublication>,
+        current_execution: Option<CurrentExecutionProjection>,
     }
 
     impl ProcessHandleTableAccess<4> for FakePublication {
@@ -16874,6 +17161,10 @@ mod tests {
             self.last_process_publication = Some(publication);
         }
 
+        fn current_execution(&self) -> Option<CurrentExecutionProjection> {
+            self.current_execution
+        }
+
         fn release_launch_slots(&mut self, _process: ObjectRef, _thread: ObjectRef) {
             self.reserved = false;
             self.release_calls += 1;
@@ -16904,6 +17195,214 @@ mod tests {
     }
 
     type FakeAuth = StartCommitAuthority<2, 2, 2, 4, 2, 2, FakePublication, 34>;
+
+    fn current_fake_auth() -> (FakeAuth, StartFact) {
+        let mut auth = FakeAuth::new(FakePublication::default());
+        let mut source: HandleTable<4> = HandleTable::new();
+        let authority = auth
+            .mint_launch_authority(testutil::fixture_scope(package()))
+            .unwrap();
+        let space = auth
+            .mint_sealed_address_space(testutil::fixture_layout(launch(), assembly()))
+            .unwrap();
+        let prepared = testutil::prepare_launch(
+            &mut auth,
+            &mut source,
+            authority,
+            space,
+            &testutil::fixture_words(launch(), assembly(), package()),
+        )
+        .unwrap();
+        let permit =
+            testutil::resolve_ref(&source, prepared.permit, HandleType::StartPermit).unwrap();
+        let fact = commit(&mut auth, &mut source, permit, &mut FakeObjects::new()).unwrap();
+        let satp = auth
+            .publication
+            .last_process_publication
+            .expect("commit publishes the exact Process satp")
+            .address_space_satp;
+        auth.publication.current_execution = Some(
+            CurrentExecutionProjection::from_scheduler_publication(fact.process, fact.thread, satp)
+                .unwrap(),
+        );
+        (auth, fact)
+    }
+
+    #[test]
+    fn current_user_range_binds_exact_live_mapping_and_two_resident_pages() {
+        let (auth, fact) = current_fake_auth();
+        let (root, layout) = match auth.address_spaces[fact.address_space.slot as usize] {
+            AddressSpaceSlot::Live { root, layout, .. } => (root, layout),
+            _ => unreachable!("committed process must own a Live AddressSpace"),
+        };
+        let entry = layout_record(&layout, testutil::FIXTURE_ENTRY).unwrap();
+        let local_va = entry.base + vm::PAGE_SIZE - 16;
+        let first_resident = auth
+            .vm
+            .query_resident(root, local_va & !(vm::PAGE_SIZE - 1))
+            .unwrap()
+            .unwrap();
+        let second_resident = auth
+            .vm
+            .query_resident(root, (local_va + 16) & !(vm::PAGE_SIZE - 1))
+            .unwrap()
+            .unwrap();
+
+        let permit = auth
+            .prepare_current_user_range(local_va, 32, CurrentUserAccess::Read)
+            .unwrap();
+        assert_eq!(permit.process(), fact.process);
+        assert_eq!(permit.thread(), fact.thread);
+        assert_eq!(permit.lifecycle_epoch(), fact.lifecycle_epoch);
+        assert_eq!(permit.address_space(), fact.address_space);
+        assert_eq!(permit.local_va(), local_va);
+        assert_eq!(permit.bytes(), 32);
+        assert_eq!(permit.access(), CurrentUserAccess::Read);
+        assert_eq!(permit.page_count(), 2);
+        assert_eq!(permit.page(0).unwrap().mapping(), entry.id);
+        assert_eq!(
+            permit.page(0).unwrap().mapping_generation(),
+            entry.generation
+        );
+        assert_eq!(permit.page(0).unwrap().resident(), first_resident);
+        assert_eq!(permit.page(1).unwrap().mapping(), entry.id);
+        assert_eq!(permit.page(1).unwrap().resident(), second_resident);
+        assert_eq!(permit.page(2), None);
+    }
+
+    #[test]
+    fn current_user_range_rejects_projection_permission_and_residency_drift() {
+        let (mut auth, fact) = current_fake_auth();
+        let (root, layout) = match auth.address_spaces[fact.address_space.slot as usize] {
+            AddressSpaceSlot::Live { root, layout, .. } => (root, layout),
+            _ => unreachable!("committed process must own a Live AddressSpace"),
+        };
+        let entry = *layout_record(&layout, testutil::FIXTURE_ENTRY).unwrap();
+        let stack = *layout_record(&layout, testutil::FIXTURE_STACK).unwrap();
+        let (stack_committed, _) = initial_mapped_range(&stack).unwrap();
+
+        assert_eq!(
+            auth.prepare_current_user_range(entry.base, 8, CurrentUserAccess::Write)
+                .err(),
+            Some(KernelStatus::InvalidUserBuffer)
+        );
+        assert!(auth
+            .prepare_current_user_range(stack_committed, 8, CurrentUserAccess::Write)
+            .is_ok());
+        assert_eq!(
+            auth.prepare_current_user_range(stack.base, 8, CurrentUserAccess::Read)
+                .err(),
+            Some(KernelStatus::InvalidUserBuffer)
+        );
+        assert_eq!(
+            auth.prepare_current_user_range(stack.base - 8, 8, CurrentUserAccess::Read)
+                .err(),
+            Some(KernelStatus::InvalidUserBuffer)
+        );
+
+        let satp = auth
+            .publication
+            .current_execution
+            .unwrap()
+            .address_space_satp;
+        auth.publication.current_execution = Some(
+            CurrentExecutionProjection::from_scheduler_publication(
+                fact.process,
+                fact.thread,
+                satp ^ 1,
+            )
+            .unwrap(),
+        );
+        assert_eq!(
+            auth.prepare_current_user_range(entry.base, 8, CurrentUserAccess::Read)
+                .err(),
+            Some(KernelStatus::OperationDenied)
+        );
+
+        let second_slot = if fact.thread.slot == 0 { 1 } else { 0 };
+        let second_thread = ObjectRef::new(HandleType::Thread, second_slot, 1).unwrap();
+        auth.threads[second_slot as usize] = ThreadSlot::Ready {
+            generation: second_thread.generation,
+            process: fact.process,
+            execution_class: ExecutionClass::NativeRv64Integer,
+        };
+        auth.publication.current_execution = Some(
+            CurrentExecutionProjection::from_scheduler_publication(
+                fact.process,
+                second_thread,
+                satp,
+            )
+            .unwrap(),
+        );
+        let secondary = auth
+            .prepare_current_user_range(entry.base, 8, CurrentUserAccess::Read)
+            .unwrap();
+        assert_eq!(secondary.thread(), second_thread);
+        drop(secondary);
+
+        auth.vm
+            .protect_4k(
+                root,
+                entry.base,
+                vm::PagePerms {
+                    read: true,
+                    write: false,
+                    execute: false,
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            auth.prepare_current_user_range(entry.base, 8, CurrentUserAccess::Read)
+                .err(),
+            Some(KernelStatus::InvalidUserBuffer)
+        );
+    }
+
+    #[test]
+    fn current_user_range_rejects_malformed_ranges_before_current_lookup() {
+        let (mut auth, fact) = current_fake_auth();
+        let layout = match auth.address_spaces[fact.address_space.slot as usize] {
+            AddressSpaceSlot::Live { layout, .. } => layout,
+            _ => unreachable!("committed process must own a Live AddressSpace"),
+        };
+        let entry = layout_record(&layout, testutil::FIXTURE_ENTRY).unwrap();
+        auth.publication.current_execution = None;
+
+        assert_eq!(
+            auth.prepare_current_user_range(0, 1, CurrentUserAccess::Read)
+                .err(),
+            Some(KernelStatus::InvalidDescriptor)
+        );
+        assert_eq!(
+            auth.prepare_current_user_range(entry.base, 0, CurrentUserAccess::Read)
+                .err(),
+            Some(KernelStatus::InvalidDescriptor)
+        );
+        assert_eq!(
+            auth.prepare_current_user_range(
+                entry.base,
+                PROCESS_CONTROL_BUFFER_MAX_BYTES as usize + 1,
+                CurrentUserAccess::Read,
+            )
+            .err(),
+            Some(KernelStatus::InvalidDescriptor)
+        );
+        assert_eq!(
+            auth.prepare_current_user_range(u64::MAX, 2, CurrentUserAccess::Read)
+                .err(),
+            Some(KernelStatus::InvalidDescriptor)
+        );
+        assert_eq!(
+            auth.prepare_current_user_range(1 << 39, 1, CurrentUserAccess::Read)
+                .err(),
+            Some(KernelStatus::InvalidDescriptor)
+        );
+        assert_eq!(
+            auth.prepare_current_user_range(entry.base, 1, CurrentUserAccess::Read)
+                .err(),
+            Some(KernelStatus::OperationDenied)
+        );
+    }
 
     #[test]
     fn boot_capacity_abort_returns_the_exact_token_on_preflight_failure() {

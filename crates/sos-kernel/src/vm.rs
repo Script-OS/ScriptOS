@@ -1477,6 +1477,32 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
         }
     }
 
+    /// current-AddressSpace immediate uaccess 的单页联合查询。它必须在同一
+    /// VM/lifecycle gate 中同时观察 U/R/W/X 与 exact ResidentPage owner；分开
+    /// 查询后再拼接会给未来 SMP mutation 留出 TOCTOU 窗口。Device leaf、无 U
+    /// leaf 与损坏的 attachment 都 fail closed，且不暴露任何物理地址。
+    pub(crate) fn query_user_resident(
+        &self,
+        root: TableRef,
+        va: u64,
+    ) -> Result<Option<(PagePerms, ResidentPageId)>, VmError> {
+        let Some((table, slot)) = self.walk_read(root, va)? else {
+            return Ok(None);
+        };
+        let entry = self.pages[table][slot];
+        if !leaf_pte_is_live(entry)? {
+            return Ok(None);
+        }
+        if entry & PTE_U == 0 {
+            return Err(VmError::InvalidPerms);
+        }
+        match self.leaf_owner(table, slot)? {
+            Some((_, LeafOwner::Resident(owner))) => Ok(Some((perms_of(entry), owner))),
+            Some((_, LeafOwner::Device(_))) => Err(VmError::LeafOwnerMismatch),
+            Some((_, LeafOwner::Empty)) | None => Err(VmError::Corrupt),
+        }
+    }
+
     /// 查询 device-only leaf 的 exact owner。普通 pager 查询不能把设备页
     /// 解释成 ResidentPage；设备撤销 preflight 也不能只凭 VA 猜测归属。
     pub(crate) fn query_device_owner(
@@ -2717,6 +2743,16 @@ mod tests {
         };
         core.commit_prepared_map(prepared);
         assert_eq!(core.query_perms(root, va), Ok(Some(RX)));
+        assert_eq!(
+            core.query_user_resident(root, va),
+            Ok(Some((RX, expected.id)))
+        );
+        let (table, slot) = core.walk_read(root, va).unwrap().unwrap();
+        core.pages[table][slot] &= !PTE_U;
+        assert_eq!(
+            core.query_user_resident(root, va),
+            Err(VmError::InvalidPerms)
+        );
     }
 
     #[test]
@@ -2739,6 +2775,10 @@ mod tests {
         );
         assert_eq!(
             core.query_resident(root, va),
+            Err(VmError::LeafOwnerMismatch)
+        );
+        assert_eq!(
+            core.query_user_resident(root, va),
             Err(VmError::LeafOwnerMismatch)
         );
         assert_eq!(
