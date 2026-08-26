@@ -961,6 +961,12 @@ impl<'source> BootGenerationMaterialization<'source, '_> {
         self.ledger.record_inventory_bound(receipt)
     }
 
+    /// The ClockEpoch derived from the exact InventoryBound fact. This remains a read-only
+    /// projection of the ledger; it does not mint a clock view or permit timer access.
+    pub(crate) fn boot_clock_epoch(&self) -> Result<u32, BootGenerationLedgerError> {
+        self.ledger.boot_clock_epoch()
+    }
+
     #[cfg(test)]
     pub fn record_capacity_reserved(
         &mut self,
@@ -1221,6 +1227,9 @@ impl BootGenerationLedger {
         if facts.boot_generation() != generation.raw()
             || facts.boot_attempt() != source.boot_attempt()
             || facts.boot_attempt() != blueprint.boot_attempt
+            // Clock v1 binds ClockEpoch to the durable HiveBase boot-attempt sequence. Never
+            // truncate a wider attempt into the Native ABI's u32 epoch domain.
+            || u32::try_from(facts.boot_attempt()).is_err()
             || facts.physical_slot_generation() != source.physical_slot_generation()
             || facts.physical_slot_generation() != blueprint.physical_slot_generation
             || facts.source_lease_epoch() != source.source_lease_epoch()
@@ -1442,6 +1451,19 @@ impl BootGenerationLedger {
 
     pub(crate) const fn inventory_bound_receipt(&self) -> Option<BootInventoryBoundReceipt> {
         self.inventory_bound
+    }
+
+    /// Return the sole ClockEpoch for this boot generation.
+    ///
+    /// HiveBase durably advances `boot_attempt` before presenting source authority, and the
+    /// InventoryBound gate rejects values outside the ABI epoch domain. Keeping this as a derived
+    /// fact avoids a second counter that could diverge across power loss or rollback.
+    pub fn boot_clock_epoch(&self) -> Result<u32, BootGenerationLedgerError> {
+        let bound = self
+            .inventory_bound
+            .ok_or(BootGenerationLedgerError::WrongPhase)?;
+        u32::try_from(bound.facts().boot_attempt())
+            .map_err(|_| BootGenerationLedgerError::InvalidInventoryBinding)
     }
 
     /// Commit the one typed HiveBase `Bound -> Frozen` response. A bare source-release receipt is

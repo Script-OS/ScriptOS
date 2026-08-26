@@ -1089,10 +1089,21 @@ impl<'keys> BootControlAuthority<'keys> {
     }
 
     pub fn next_boot_attempt(&self) -> Result<u64, BootStoreError> {
-        self.state
+        let next = self
+            .state
             .last_boot_attempt
             .checked_add(1)
-            .ok_or(BootStoreError::CounterOverflow)
+            .ok_or(BootStoreError::CounterOverflow)?;
+        // Clock v1 deliberately reuses the durable boot-attempt sequence as its machine
+        // generation epoch. ClockEpoch is u32 on the Native ABI, so wrapping, truncating or
+        // keeping a second volatile counter would make old deadlines valid again. The last
+        // representable attempt is valid; the following attempt fails before authentication or
+        // source handoff can be minted.
+        if next > u64::from(u32::MAX) {
+            Err(BootStoreError::CounterOverflow)
+        } else {
+            Ok(next)
+        }
     }
 
     /// Authenticate one exact 4KiB header for the next attempt. No payload buffer exists here and
@@ -2372,6 +2383,34 @@ mod tests {
             BootControlAuthority::recover(admitted, &first, &first),
             Err(BootStoreError::InvalidControlState)
         ));
+    }
+
+    #[test]
+    fn boot_attempt_never_wraps_the_native_clock_epoch() {
+        let keys = keys();
+        let policy = policy(&keys);
+        let admitted = policy
+            .admit_device(BootBlockResourceFact::for_test([3; 32], 512, 20_000))
+            .unwrap();
+
+        let mut last_representable = control_state(policy, 0);
+        last_representable.last_boot_attempt = u64::from(u32::MAX) - 1;
+        let page = last_representable.encode().unwrap();
+        let authority =
+            BootControlAuthority::recover(admitted, &page, &[0; BOOT_CONTROL_RECORD_BYTES])
+                .unwrap();
+        assert_eq!(authority.next_boot_attempt().unwrap(), u64::from(u32::MAX));
+
+        let mut exhausted = control_state(policy, 0);
+        exhausted.last_boot_attempt = u64::from(u32::MAX);
+        let page = exhausted.encode().unwrap();
+        let authority =
+            BootControlAuthority::recover(admitted, &page, &[0; BOOT_CONTROL_RECORD_BYTES])
+                .unwrap();
+        assert_eq!(
+            authority.next_boot_attempt(),
+            Err(BootStoreError::CounterOverflow)
+        );
     }
 
     #[test]

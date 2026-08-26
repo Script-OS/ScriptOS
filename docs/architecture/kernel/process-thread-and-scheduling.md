@@ -369,6 +369,16 @@ MonotonicInstant {
 
 HiveBase 维护 `BootMonotonic` 权威并向 SoS kernel 提供 timer deadline/now 机制。ClockEpoch 在无法证明连续性的 machine reboot、timer source reset 或恢复边界推进；不同 epoch 的 instant 禁止直接比较。所有 kernel wait、IPC deadline、runtime CAP expiry、shutdown、reclaim 和 restart backoff 使用绝对 monotonic deadline，relative duration 只在 libOS/runtime 读取 now 后转换一次，避免层层转发累积漂移。
 
+M1 不为 ClockEpoch 再维护一份掉电后可能分叉的计数器，而是固定
+`ClockEpoch = checked_u32(durable boot_attempt)`。`boot_attempt` 必须已经由 HiveBase 的
+boot-control WRITE+FLUSH 事务提交，并经 exact InventoryBound 进入 SoS ledger；禁止由 SoS、VU、
+slot header 或内存变量提供，也禁止截断、取模或 hash 到32位。`u32::MAX` 是最后一个可启动的
+attempt，下一次启动在认证 source 和铸造 handoff 之前以 counter exhaustion 失败。ticks 来自
+HiveBase 通过 `hcounteren.TM` 明确授予当前 VS kernel 的 machine counter view；这不等于向普通 VU
+开放 raw `rdtime`。一次 boot attempt 内 epoch 不变；若 timer reset、resume 或平台异常使连续性无法
+证明，必须终止当前 generation 并以新的 durable attempt 重启，不能在已有 handle、wait 和 deadline
+仍存活时原地换 epoch。
+
 BootServiceSet root 通过 machine policy 授予的 root-bound `Clock` view 读取这份
 snapshot。Native ABI 的 `Clock::Now` 是无 deadline 的 typed local operation：先重查 exact
 handle/grant/revocation/owner/facet activation，再返回与本次鉴权同一份

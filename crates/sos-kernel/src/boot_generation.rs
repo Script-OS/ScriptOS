@@ -7825,6 +7825,7 @@ mod tests {
 
         let exact = test_inventory_receipt(&materialization, [0x41; 32]);
         materialization.record_inventory_bound(exact).unwrap();
+        assert_eq!(materialization.boot_clock_epoch(), Ok(1));
         materialization.record_inventory_bound(exact).unwrap();
         let conflicting = test_inventory_receipt(&materialization, [0x44; 32]);
         assert_eq!(
@@ -7834,6 +7835,43 @@ mod tests {
         materialization
             .record_capacity_reserved(capacity_receipt(generation, blueprint, 4))
             .unwrap();
+    }
+
+    #[test]
+    fn inventory_binding_rejects_boot_attempt_outside_clock_epoch_domain() {
+        let bytes = semantic_bundle(true, true, 0x11, [0xA5; 32]);
+        let boot_attempt = u64::from(u32::MAX) + 1;
+        let authenticity = BootBundleAuthenticityReceipt::new(
+            boot_attempt,
+            2,
+            3,
+            9,
+            bytes.len() as u64,
+            bundle_digest(&bytes),
+        )
+        .unwrap();
+        let authenticated = verify_authenticated_boot_bundle(&bytes, authenticity).unwrap();
+        let semantic = verify_boot_root_plans(authenticated, &ALLOW_ROOTS).unwrap();
+        let source_lease = BootBundleSourceLeaseReceipt::new(
+            boot_attempt,
+            2,
+            boot_attempt,
+            bytes.len() as u64,
+            bundle_digest(&bytes),
+        )
+        .unwrap();
+        let source = prepare_boot_generation_materialization(semantic, source_lease).unwrap();
+        let mut ledger = BootGenerationLedger::new();
+        let mut materialization = ledger.begin(source).unwrap();
+        let exact = test_inventory_receipt(&materialization, [0x41; 32]);
+        assert_eq!(
+            materialization.record_inventory_bound(exact),
+            Err(BootGenerationLedgerError::InvalidInventoryBinding)
+        );
+        assert_eq!(
+            materialization.boot_clock_epoch(),
+            Err(BootGenerationLedgerError::WrongPhase)
+        );
     }
 
     fn sealed_two_root_ledger() -> (

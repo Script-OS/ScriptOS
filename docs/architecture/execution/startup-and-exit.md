@@ -590,6 +590,13 @@ D124 把该 production flush具体收窄为现代 VirtIO MMIO Version=2 上成�
 两次request id的receipt通过`BootControlAuthority`全等复核后，InFlight才同时成为本次运行期事实。
 control CRC 只负责 torn-write recovery，不能替代 slot signature；无 platform monotonic
 counter 时也不能宣称抵抗离线整盘 replay。
+Clock v1 直接把这份已经durable commit的非零`boot_attempt`经checked conversion用作本代唯一
+`ClockEpoch`，不再增加第二份clock ledger。由于Native ABI的ClockEpoch是`u32`，HiveBase只允许
+`boot_attempt <= u32::MAX`；达到上限后的下一次attempt必须在slot认证、source lease和private
+handoff之前拒绝，SoS的InventoryBound仍独立复核这一宽度。禁止截断/取模，否则约四十亿次启动后
+旧deadline会重新变成可比较值。HiveBase授予SoS kernel读取machine counter的权限只提供ticks；
+若本attempt内counter连续性失证，当前generation失败并通过新的durable attempt取得新epoch，不能
+在运行中的generation内静默轮换。
 SoS ledger 还必须持久保留本次 boot attempt 已消费的 source epoch 高水位：rollback 只清除
 当前 generation，不回退高水位；后续 `begin` 必须拒绝小于或等于高水位的 lease，并把尚未
 消费的 source 原样返还给 handoff owner 处理。相同 bundle/slot 的重读也只能以更大的新 epoch

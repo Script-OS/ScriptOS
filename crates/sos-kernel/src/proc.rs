@@ -586,11 +586,6 @@ const PRODUCTION_WAIT_REGISTRATIONS: usize = MAX_THREADS * MAX_WAIT_SPECS as usi
 pub type ProductionWaitCore =
     WaitCore<MAX_THREADS, PRODUCTION_WAIT_SOURCES, PRODUCTION_WAIT_REGISTRATIONS>;
 
-/// 生产 ClockEpoch（D102）：HiveBase BootMonotonic 权威接线前，本 boot
-/// generation 的固定 epoch。deadline 的 ClockEpoch 语义完整保留（不匹配即
-/// 结构化拒绝）；BootServiceSet/时间服务接入时替换该值的来源，不改语义。
-pub const PRODUCTION_CLOCK_EPOCH: u32 = 1;
-
 /// Buffer/Device/DMA 的 generation-local 非 IPC object authority。Buffer 是 bounded
 /// immutable control plane object，不代表 MM-backed payload data plane。
 type ProductionObjects =
@@ -656,6 +651,21 @@ pub unsafe fn wait_core() -> &'static mut ProductionWaitCore {
 pub unsafe fn object_authority() -> &'static mut ProductionObjects {
     // SAFETY：init 已完成；只投影 exact ObjectAuthority field，单 hart 顺序执行。
     unsafe { &mut *core::ptr::addr_of_mut!((*production_runtime_authority_ptr()).objects) }
+}
+
+/// Project the exact machine-generation ClockEpoch established by InventoryBound.
+///
+/// The value is derived from HiveBase's durably committed boot attempt; no caller, Process or
+/// VU-provided field participates. Before InventoryBound (or after a prepublication rollback)
+/// formal time is unavailable rather than falling back to a process-local or fixed epoch.
+pub fn production_clock_epoch() -> Result<u32, KernelStatus> {
+    let runtime = production_runtime_authority_ptr();
+    // SAFETY: the single-hart runtime gate only reads the exact ledger field. InventoryBound is
+    // published before any ScriptOsNative Process can become Live.
+    let ledger = unsafe { &*core::ptr::addr_of!((*runtime).boot_generation) };
+    ledger
+        .boot_clock_epoch()
+        .map_err(|_| KernelStatus::WrongState)
 }
 
 struct ProductionControlSnapshotSource<'authority> {

@@ -492,12 +492,14 @@ fn death_switch(after_thread: usize) -> usize {
 // 本段成为唯一 trap 分发路径，与本段互指的窗口期注释（分流点）随之收口。
 // ---------------------------------------------------------------------------
 
-/// 生产时间：BootMonotonic 权威（HiveBase D102）接线前，本 boot
-/// generation 的固定 epoch（`proc::PRODUCTION_CLOCK_EPOCH`）+ mtime ticks
-/// （rdtime 转发，10MHz CLINT）。ClockEpoch 语义不变：deadline epoch 必须
-/// 与当前 epoch 精确相等，不匹配即结构化拒绝。
-fn production_now() -> Deadline {
-    Deadline::new(csr::rdtime() as u64, proc::PRODUCTION_CLOCK_EPOCH)
+/// 生产 BootMonotonic snapshot。ClockEpoch 只来自 exact InventoryBound 对应的
+/// HiveBase durable boot attempt；ticks 来自 HiveBase 以 hcounteren.TM 授予本
+/// VS kernel 的 machine counter view。未绑定 generation 时不提供 fixed fallback。
+fn production_now() -> Result<Deadline, KernelStatus> {
+    Ok(Deadline::new(
+        csr::rdtime() as u64,
+        proc::production_clock_epoch()?,
+    ))
 }
 
 /// formal dispatcher 的统一写回：a0=KernelStatus（+至多三个 inline word），
@@ -551,7 +553,10 @@ fn formal_dispatch(cur_thread: usize, cur_process: usize) -> usize {
 /// （Close/Restrict/Duplicate + typed provider 面）。trap 层只做寄存器薄适配，全部语义在
 /// authority + capability 层。
 fn formal_cap_invoke(cur_thread: usize, cur_process: usize, request: CapInvokeRequest) -> usize {
-    let now = production_now();
+    let now = match production_now() {
+        Ok(now) => now,
+        Err(status) => return formal_failure(cur_thread, status),
+    };
     if request.control.operation() == PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER
         && request
             .target
@@ -634,6 +639,10 @@ fn formal_wait_control(
         Some(key) => key,
         None => return formal_failure(cur_thread, KernelStatus::InvalidHandle),
     };
+    let now = match production_now() {
+        Ok(now) => now,
+        Err(status) => return formal_failure(cur_thread, status),
+    };
     let outcome = {
         // SAFETY：本 wait transaction 持有唯一单 hart trap/lifecycle gate。
         let waits = unsafe { proc::wait_core() };
@@ -647,26 +656,29 @@ fn formal_wait_control(
             waits,
             thread,
             request,
-            production_now(),
+            now,
         ) {
             Err(status) => Outcome::Returned(formal_failure(cur_thread, status)),
             Ok(WaitStart::Immediate(result)) => {
                 Outcome::Returned(formal_return(cur_thread, wait_result_words(result)))
             }
-            Ok(WaitStart::Prepared(wait)) => match waits.commit_wait(wait, production_now()) {
+            Ok(WaitStart::Prepared(wait)) => match production_now() {
                 Err(status) => Outcome::Returned(formal_failure(cur_thread, status)),
-                Ok(WaitCommit::Immediate(result)) => {
-                    Outcome::Returned(formal_return(cur_thread, wait_result_words(result)))
-                }
-                Ok(WaitCommit::Waiting) => {
-                    // 提交 Waiting：sepc 先推进（唤醒后从 ecall 下一条指令
-                    // 恢复，同一 continuation）；结果由唤醒路径写入本
-                    // Thread 自己的 kernel-owned TrapFrame。
-                    let ctx = unsafe { proc::thread_frame_mut(cur_thread) };
-                    ctx.sepc += 4;
-                    proc::wait_core_waiting(cur_thread);
-                    Outcome::Blocked
-                }
+                Ok(commit_now) => match waits.commit_wait(wait, commit_now) {
+                    Err(status) => Outcome::Returned(formal_failure(cur_thread, status)),
+                    Ok(WaitCommit::Immediate(result)) => {
+                        Outcome::Returned(formal_return(cur_thread, wait_result_words(result)))
+                    }
+                    Ok(WaitCommit::Waiting) => {
+                        // 提交 Waiting：sepc 先推进（唤醒后从 ecall 下一条指令
+                        // 恢复，同一 continuation）；结果由唤醒路径写入本
+                        // Thread 自己的 kernel-owned TrapFrame。
+                        let ctx = unsafe { proc::thread_frame_mut(cur_thread) };
+                        ctx.sepc += 4;
+                        proc::wait_core_waiting(cur_thread);
+                        Outcome::Blocked
+                    }
+                },
             },
         }
     };
@@ -810,7 +822,19 @@ fn deliver_wait_batch(
 }
 
 fn expire_due_and_deliver(waits: &mut proc::ProductionWaitCore) {
-    let batch = waits.expire_due(production_now());
+    let now = match production_now() {
+        Ok(now) => now,
+        Err(_) => match waits.next_deadline() {
+            // Legacy processes can run before a formal generation exists, but they cannot have
+            // formal waits. Preserve that migration boundary without inventing a clock epoch.
+            Ok(None) => return,
+            _ => {
+                putstr("[sos-kernel] PANIC: formal wait exists without BootMonotonic, halting\n");
+                halt();
+            }
+        },
+    };
+    let batch = waits.expire_due(now);
     deliver_wait_batch(waits, batch);
 }
 

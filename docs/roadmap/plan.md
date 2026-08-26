@@ -248,8 +248,8 @@ C1/C2 mechanism，也不要求把整个 C7 cutover 拆成兼容双轨。
   `(ticks, ClockEpoch)`。`runtime-native` 只产生 zero-deadline canonical call，并把 success 收束为
   非零 epoch 的 typed instant与checked-add deadline。host 证据覆盖错误 interface/revision/
   operation-set、Prepared、跨 owner/lifecycle、错 epoch/right/shape 均零调用。production
-  `ObjectAuthority` 仍显式拒绝 Clock：HiveBase producer + active facet + composite router 未在 C3
-  接线前，不得把当前 `rdtime + fixed epoch` 迁移支架宣称为正式 Clock v1。
+  `ObjectAuthority` 仍显式拒绝 Clock：root-bound facet producer + active facet + composite router
+  未在 C3 接线前，不得把只有 kernel 内部 snapshot 的状态宣称为可供 VU 调用的 Clock v1。
 - **Decision（2026-08-27，D127 MemoryControl/ABI v4）**：现有device layout projection只有
   crate-private“trusted MM adapter”，不能证明生产caller。直接推进Native ABI到revision 4并分配
   `HandleType::MemoryControl=20`；boot storage另增`BootHandleSourceKind::MemoryControl=9`，必须与唯一
@@ -2398,6 +2398,15 @@ C1/C2 mechanism，也不要求把整个 C7 cutover 拆成兼容双轨。
   production boot aggregate将adapter与materializer/handoff置于同一发布标记，并要求
   exact InventoryBound先与transaction source/blueprint全等且记录进D114 ledger；正式BootGeneration producer仍
   未调用该初始化门，workspace charge与MM Candidate/首次Ready composite仍是后续门，故NORMAL继续fail closed。
+- **Progress（2026-08-27，formal BootMonotonic internal source）**：M1固定
+  `ClockEpoch = checked_u32(durable boot_attempt)`，复用HiveBase已经通过boot-control WRITE+FLUSH提交的
+  machine-generation序列，不新增clock counter、SBI function或wire字段。`u32::MAX`是最后可启动attempt；
+  HiveBase在下一次slot认证/source handoff前拒绝overflow，SoS InventoryBound再次拒绝越界attempt，禁止截断、
+  取模或hash造成旧deadline复活。formal trap只在exact InventoryBound存在时把HiveBase通过`hcounteren.TM`
+  授予的machine ticks与该epoch组成snapshot；fixed epoch migration scaffold已删除。旧ABI进程在formal wait为空时
+  仍可处于pre-generation迁移世界，但任一formal wait与epoch缺失并存都panic fail closed。同attempt内counter
+  连续性失证必须终止generation并用新durable attempt重启。该节点只闭合kernel内部时间源；root-bound Clock
+  facet的mint/activation仍必须随完整BootGeneration producer提交，不能提前开放VU Clock。
 - **Progress（2026-08-27，sealed import window mechanism）**：已增加唯一kernel-private
   `BootImportWindowAuthority` journal，并在同一个`ResidentPageAuthority`中加入与MemoryObject claims完全
   分型的transport reserved/materializing/live状态；transport不能取得普通install handle、fault或DMA
