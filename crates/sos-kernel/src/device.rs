@@ -4,8 +4,8 @@
 //! 已盖章的 [`DeviceLeaseReceipt`]，从不从 VU payload 解码 lease、物理/客户地址或 IOVA，也
 //! pin receipt。当前切片已把 device-only VS PTE/HiveBase aperture 与
 //! SYSTEM MM plan/ResidentPage/HiveBase backing pin/Device attachment 分别接成
-//! host-testable composite；正式 4KiB G-stage、IOMMU-or-bounce backend、私有 SBI
-//! transport 和 production CapInvoke adapter 仍待后续闭合。
+//! host-testable composite；正式 4KiB G-stage 与私有 MMIO transport 已接入 formal owner，
+//! IOMMU-or-bounce backend、production generation owner/trap 可达性仍待后续闭合。
 
 use crate::boot_generation_ledger::DeviceGatewayOperationAuthority;
 use crate::capability::{HandleTableSnapshotId, ObjectAccess, ObjectRef};
@@ -635,6 +635,22 @@ pub struct DeviceMmioAttachment {
     pub aperture: Option<DeviceApertureId>,
     pub mapping_operation: Option<DeviceGatewayOperationId>,
     pub unmap_operation: Option<DeviceGatewayOperationId>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PrepareDeviceMmioOutcome {
+    Prepared {
+        attachment: DeviceAttachmentId,
+        saved_operation: Option<DeviceGatewayOperationId>,
+    },
+    AlreadyLive(DeviceMmioAttachment),
+    TerminalReleased,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DeviceMmioMappingState {
+    Live(DeviceAttachmentId),
+    Released,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1845,6 +1861,10 @@ struct DeviceRecord {
     windows: [Option<DeviceWindowClaim>; MAX_DEVICE_WINDOWS],
     references: u32,
     revocation: RevocationStamp,
+    /// Highest driver-chosen MMIO mapping key admitted for this Device generation. Keys are
+    /// correlation identities, not authority, but strict monotonicity lets bounded Released
+    /// tombstones be compacted without allowing an old key to create a new mapping.
+    mmio_mapping_floor: u64,
     /// Retained only for a boot-reserved object so a crash after local Device publication but
     /// before Process StartCommit can resume against the same sealed table and operation facts.
     boot_reservation: Option<BootDeviceReservation>,
@@ -1892,6 +1912,7 @@ enum AttachmentSlot {
     Vacant { next_generation: u32 },
     PreparedMmio(DeviceMmioAttachment),
     LiveMmio(DeviceMmioAttachment),
+    ReleasedMmio(DeviceMmioAttachment),
     PreparedDma(DeviceDmaAttachment),
     LiveDma(DeviceDmaAttachment),
     Retired,
@@ -2197,6 +2218,7 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
                 windows: receipt.windows,
                 references: 1,
                 revocation: prepared.reservation.revocation,
+                mmio_mapping_floor: 0,
                 boot_reservation: Some(prepared.reservation),
             },
         };
@@ -2368,6 +2390,7 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
                 windows: receipt.windows,
                 references: 1,
                 revocation: receipt.revocation,
+                mmio_mapping_floor: 0,
                 boot_reservation: None,
             },
         };
@@ -2388,7 +2411,7 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
         device: ObjectRef,
         caller: SealedCaller,
         request: DeviceMmioRequest,
-    ) -> Result<(DeviceAttachmentId, Option<DeviceGatewayOperationId>), KernelStatus> {
+    ) -> Result<PrepareDeviceMmioOutcome, KernelStatus> {
         let device_slot = self.locate_live(device)?;
         let record = self.record(device_slot)?;
         if caller.process != record.binding.driver
@@ -2422,10 +2445,30 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
                 AttachmentSlot::PreparedMmio(found)
                     if mmio_attachment_matches_request(*found, device, request) =>
                 {
-                    return found
-                        .mapping_operation
-                        .map(|operation| (found.id, Some(operation)))
-                        .ok_or(KernelStatus::StalePermit);
+                    return found.mapping_operation.map_or_else(
+                        || Err(KernelStatus::StalePermit),
+                        |operation| {
+                            Ok(PrepareDeviceMmioOutcome::Prepared {
+                                attachment: found.id,
+                                saved_operation: Some(operation),
+                            })
+                        },
+                    );
+                }
+                AttachmentSlot::LiveMmio(found)
+                    if mmio_attachment_matches_request(*found, device, request) =>
+                {
+                    return Ok(PrepareDeviceMmioOutcome::AlreadyLive(*found));
+                }
+                AttachmentSlot::ReleasedMmio(found)
+                    if mmio_attachment_matches_request(*found, device, request) =>
+                {
+                    return Ok(PrepareDeviceMmioOutcome::TerminalReleased);
+                }
+                AttachmentSlot::PreparedMmio(found) | AttachmentSlot::LiveMmio(found)
+                    if found.device == device && found.mapping == request.mapping =>
+                {
+                    return Err(KernelStatus::StalePermit);
                 }
                 AttachmentSlot::PreparedMmio(found) | AttachmentSlot::LiveMmio(found)
                     if found.device == device
@@ -2440,8 +2483,16 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
                 {
                     return Err(KernelStatus::AlreadyCompleted);
                 }
+                AttachmentSlot::ReleasedMmio(found)
+                    if found.device == device && found.mapping == request.mapping =>
+                {
+                    return Err(KernelStatus::StalePermit);
+                }
                 _ => {}
             }
+        }
+        if request.mapping.raw() <= record.mmio_mapping_floor {
+            return Err(KernelStatus::StalePermit);
         }
         let (slot, generation) = self.reserve_attachment()?;
         let id = DeviceAttachmentId::new(slot as u32, generation, DeviceAttachmentKind::Mmio)
@@ -2461,7 +2512,48 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
             mapping_operation: None,
             unmap_operation: None,
         });
-        Ok((id, None))
+        let DeviceSlot::Live { record, .. } = &mut self.devices[device_slot] else {
+            unreachable!("located live Device must remain live in the same mutation gate")
+        };
+        record.mmio_mapping_floor = request.mapping.raw();
+        Ok(PrepareDeviceMmioOutcome::Prepared {
+            attachment: id,
+            saved_operation: None,
+        })
+    }
+
+    pub(crate) fn mmio_mapping_state(
+        &self,
+        device: ObjectRef,
+        mapping: DeviceMappingId,
+    ) -> Result<DeviceMmioMappingState, KernelStatus> {
+        let slot = self.locate(device)?;
+        let record = self.record(slot)?;
+        for attachment in &self.attachments {
+            match attachment {
+                AttachmentSlot::LiveMmio(found)
+                    if found.device == device && found.mapping == mapping =>
+                {
+                    return Ok(DeviceMmioMappingState::Live(found.id));
+                }
+                AttachmentSlot::ReleasedMmio(found)
+                    if found.device == device && found.mapping == mapping =>
+                {
+                    return Ok(DeviceMmioMappingState::Released);
+                }
+                AttachmentSlot::PreparedMmio(found)
+                    if found.device == device && found.mapping == mapping =>
+                {
+                    return Err(KernelStatus::StalePermit);
+                }
+                _ => {}
+            }
+        }
+        if mapping.raw() <= record.mmio_mapping_floor {
+            Err(KernelStatus::StalePermit)
+        } else {
+            Err(KernelStatus::InvalidHandle)
+        }
     }
 
     /// Persist the exact mapping operation before the first cross-layer effect. A retry may only
@@ -2475,7 +2567,9 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
         let slot = self.locate_attachment(id)?;
         let mut attachment = match self.attachments[slot] {
             AttachmentSlot::PreparedMmio(value) => value,
-            AttachmentSlot::LiveMmio(_) => return Err(KernelStatus::AlreadyCompleted),
+            AttachmentSlot::LiveMmio(_) | AttachmentSlot::ReleasedMmio(_) => {
+                return Err(KernelStatus::AlreadyCompleted)
+            }
             AttachmentSlot::PreparedDma(_) | AttachmentSlot::LiveDma(_) => {
                 return Err(KernelStatus::WrongHandleType)
             }
@@ -2503,7 +2597,9 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
         let slot = self.locate_attachment(id)?;
         let mut attachment = match self.attachments[slot] {
             AttachmentSlot::PreparedMmio(value) => value,
-            AttachmentSlot::LiveMmio(_) => return Err(KernelStatus::AlreadyCompleted),
+            AttachmentSlot::LiveMmio(_) | AttachmentSlot::ReleasedMmio(_) => {
+                return Err(KernelStatus::AlreadyCompleted)
+            }
             AttachmentSlot::PreparedDma(_) | AttachmentSlot::LiveDma(_) => {
                 return Err(KernelStatus::WrongHandleType)
             }
@@ -2553,9 +2649,9 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
         let mut attachment = match self.attachments[slot] {
             AttachmentSlot::PreparedDma(value) => value,
             AttachmentSlot::LiveDma(_) => return Err(KernelStatus::AlreadyCompleted),
-            AttachmentSlot::PreparedMmio(_) | AttachmentSlot::LiveMmio(_) => {
-                return Err(KernelStatus::WrongHandleType)
-            }
+            AttachmentSlot::PreparedMmio(_)
+            | AttachmentSlot::LiveMmio(_)
+            | AttachmentSlot::ReleasedMmio(_) => return Err(KernelStatus::WrongHandleType),
             AttachmentSlot::Vacant { .. } | AttachmentSlot::Retired => unreachable!(),
         };
         match attachment.mapping_operation {
@@ -2583,9 +2679,9 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
         let mut attachment = match self.attachments[slot] {
             AttachmentSlot::PreparedDma(value) => value,
             AttachmentSlot::LiveDma(_) => return Err(KernelStatus::AlreadyCompleted),
-            AttachmentSlot::PreparedMmio(_) | AttachmentSlot::LiveMmio(_) => {
-                return Err(KernelStatus::WrongHandleType)
-            }
+            AttachmentSlot::PreparedMmio(_)
+            | AttachmentSlot::LiveMmio(_)
+            | AttachmentSlot::ReleasedMmio(_) => return Err(KernelStatus::WrongHandleType),
             AttachmentSlot::Vacant { .. } | AttachmentSlot::Retired => unreachable!(),
         };
         let binding = self.record(self.locate_live(attachment.device)?)?.binding;
@@ -2742,9 +2838,9 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
                 EitherAttachment::Dma(value)
             }
             AttachmentSlot::PreparedDma(_) => return Err(KernelStatus::StalePermit),
-            AttachmentSlot::LiveMmio(_) | AttachmentSlot::LiveDma(_) => {
-                return Err(KernelStatus::AlreadyCompleted)
-            }
+            AttachmentSlot::LiveMmio(_)
+            | AttachmentSlot::ReleasedMmio(_)
+            | AttachmentSlot::LiveDma(_) => return Err(KernelStatus::AlreadyCompleted),
             AttachmentSlot::Vacant { .. } | AttachmentSlot::Retired => unreachable!(),
         };
         let device = attachment.device();
@@ -2786,9 +2882,9 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
                 Ok(())
             }
             AttachmentSlot::PreparedDma(_) => Err(KernelStatus::StalePermit),
-            AttachmentSlot::LiveMmio(_) | AttachmentSlot::LiveDma(_) => {
-                Err(KernelStatus::AlreadyCompleted)
-            }
+            AttachmentSlot::LiveMmio(_)
+            | AttachmentSlot::ReleasedMmio(_)
+            | AttachmentSlot::LiveDma(_) => Err(KernelStatus::AlreadyCompleted),
             AttachmentSlot::Vacant { .. } | AttachmentSlot::Retired => unreachable!(),
         }
     }
@@ -2811,7 +2907,9 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
                 Ok(())
             }
             AttachmentSlot::PreparedMmio(_) => Err(KernelStatus::StalePermit),
-            AttachmentSlot::LiveMmio(_) => Err(KernelStatus::AlreadyCompleted),
+            AttachmentSlot::LiveMmio(_) | AttachmentSlot::ReleasedMmio(_) => {
+                Err(KernelStatus::AlreadyCompleted)
+            }
             AttachmentSlot::PreparedDma(_) | AttachmentSlot::LiveDma(_) => {
                 Err(KernelStatus::WrongHandleType)
             }
@@ -2850,9 +2948,9 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
             }
             AttachmentSlot::PreparedDma(_) => Err(KernelStatus::StalePermit),
             AttachmentSlot::LiveDma(_) => Err(KernelStatus::AlreadyCompleted),
-            AttachmentSlot::PreparedMmio(_) | AttachmentSlot::LiveMmio(_) => {
-                Err(KernelStatus::WrongHandleType)
-            }
+            AttachmentSlot::PreparedMmio(_)
+            | AttachmentSlot::LiveMmio(_)
+            | AttachmentSlot::ReleasedMmio(_) => Err(KernelStatus::WrongHandleType),
             AttachmentSlot::Vacant { .. } | AttachmentSlot::Retired => unreachable!(),
         }
     }
@@ -2865,6 +2963,7 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
         match self.attachments[slot] {
             AttachmentSlot::LiveMmio(value) => Ok(value),
             AttachmentSlot::PreparedMmio(_) => Err(KernelStatus::StalePermit),
+            AttachmentSlot::ReleasedMmio(_) => Err(KernelStatus::AlreadyCompleted),
             AttachmentSlot::PreparedDma(_) | AttachmentSlot::LiveDma(_) => {
                 Err(KernelStatus::WrongHandleType)
             }
@@ -2884,6 +2983,7 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
         let mut attachment = match self.attachments[slot] {
             AttachmentSlot::LiveMmio(value) => value,
             AttachmentSlot::PreparedMmio(_) => return Err(KernelStatus::StalePermit),
+            AttachmentSlot::ReleasedMmio(_) => return Err(KernelStatus::AlreadyCompleted),
             AttachmentSlot::PreparedDma(_) | AttachmentSlot::LiveDma(_) => {
                 return Err(KernelStatus::WrongHandleType)
             }
@@ -2912,9 +3012,9 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
         match self.attachments[slot] {
             AttachmentSlot::LiveDma(value) => Ok(value),
             AttachmentSlot::PreparedDma(_) => Err(KernelStatus::StalePermit),
-            AttachmentSlot::PreparedMmio(_) | AttachmentSlot::LiveMmio(_) => {
-                Err(KernelStatus::WrongHandleType)
-            }
+            AttachmentSlot::PreparedMmio(_)
+            | AttachmentSlot::LiveMmio(_)
+            | AttachmentSlot::ReleasedMmio(_) => Err(KernelStatus::WrongHandleType),
             AttachmentSlot::Vacant { .. } | AttachmentSlot::Retired => unreachable!(),
         }
     }
@@ -2927,9 +3027,9 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
         match self.attachments[slot] {
             AttachmentSlot::PreparedDma(value) => Ok(value),
             AttachmentSlot::LiveDma(_) => Err(KernelStatus::AlreadyCompleted),
-            AttachmentSlot::PreparedMmio(_) | AttachmentSlot::LiveMmio(_) => {
-                Err(KernelStatus::WrongHandleType)
-            }
+            AttachmentSlot::PreparedMmio(_)
+            | AttachmentSlot::LiveMmio(_)
+            | AttachmentSlot::ReleasedMmio(_) => Err(KernelStatus::WrongHandleType),
             AttachmentSlot::Vacant { .. } | AttachmentSlot::Retired => unreachable!(),
         }
     }
@@ -2947,9 +3047,9 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
         let mut attachment = match self.attachments[slot] {
             AttachmentSlot::LiveDma(value) => value,
             AttachmentSlot::PreparedDma(_) => return Err(KernelStatus::StalePermit),
-            AttachmentSlot::PreparedMmio(_) | AttachmentSlot::LiveMmio(_) => {
-                return Err(KernelStatus::WrongHandleType)
-            }
+            AttachmentSlot::PreparedMmio(_)
+            | AttachmentSlot::LiveMmio(_)
+            | AttachmentSlot::ReleasedMmio(_) => return Err(KernelStatus::WrongHandleType),
             AttachmentSlot::Vacant { .. } | AttachmentSlot::Retired => unreachable!(),
         };
         let binding = self.record(self.locate_active(attachment.device)?)?.binding;
@@ -3002,7 +3102,9 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
     ) -> Result<(), KernelStatus> {
         let slot = self.locate_attachment(id)?;
         let attachment = match self.attachments[slot] {
-            AttachmentSlot::LiveMmio(value) => EitherAttachment::Mmio(value),
+            AttachmentSlot::LiveMmio(value) | AttachmentSlot::ReleasedMmio(value) => {
+                EitherAttachment::Mmio(value)
+            }
             AttachmentSlot::LiveDma(value) => EitherAttachment::Dma(value),
             AttachmentSlot::PreparedMmio(_) | AttachmentSlot::PreparedDma(_) => {
                 return Err(KernelStatus::StalePermit)
@@ -3046,7 +3148,12 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
             }
             _ => {}
         }
-        self.vacate_attachment(slot, id.generation);
+        match attachment {
+            EitherAttachment::Mmio(value) => {
+                self.attachments[slot] = AttachmentSlot::ReleasedMmio(value);
+            }
+            EitherAttachment::Dma(_) => self.vacate_attachment(slot, id.generation),
+        }
         Ok(())
     }
 
@@ -3281,7 +3388,9 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
                     value.device
                 }
                 AttachmentSlot::PreparedDma(value) | AttachmentSlot::LiveDma(value) => value.device,
-                AttachmentSlot::Vacant { .. } | AttachmentSlot::Retired => return false,
+                AttachmentSlot::Vacant { .. }
+                | AttachmentSlot::ReleasedMmio(_)
+                | AttachmentSlot::Retired => return false,
             };
             self.binding(device)
                 .is_ok_and(|binding| binding.lease == lease)
@@ -3289,16 +3398,27 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
     }
 
     fn reserve_attachment(&self) -> Result<(usize, u32), KernelStatus> {
-        let slot = self
-            .attachments
+        if let Some((slot, generation)) =
+            self.attachments
+                .iter()
+                .enumerate()
+                .find_map(|(slot, value)| match value {
+                    AttachmentSlot::Vacant { next_generation } => Some((slot, *next_generation)),
+                    _ => None,
+                })
+        {
+            return Ok((slot, generation));
+        }
+        self.attachments
             .iter()
-            .position(|slot| matches!(slot, AttachmentSlot::Vacant { .. }))
-            .ok_or(KernelStatus::ResourceExhausted)?;
-        let generation = match self.attachments[slot] {
-            AttachmentSlot::Vacant { next_generation } => next_generation,
-            _ => unreachable!(),
-        };
-        Ok((slot, generation))
+            .enumerate()
+            .find_map(|(slot, value)| match value {
+                AttachmentSlot::ReleasedMmio(record) => {
+                    record.id.generation.checked_add(1).map(|next| (slot, next))
+                }
+                _ => None,
+            })
+            .ok_or(KernelStatus::ResourceExhausted)
     }
 
     fn locate(&self, device: ObjectRef) -> Result<usize, KernelStatus> {
@@ -3368,7 +3488,9 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
             return Err(KernelStatus::InvalidHandle);
         }
         let found = match self.attachments[slot] {
-            AttachmentSlot::PreparedMmio(value) | AttachmentSlot::LiveMmio(value) => value.id,
+            AttachmentSlot::PreparedMmio(value)
+            | AttachmentSlot::LiveMmio(value)
+            | AttachmentSlot::ReleasedMmio(value) => value.id,
             AttachmentSlot::PreparedDma(value) | AttachmentSlot::LiveDma(value) => value.id,
             AttachmentSlot::Vacant { next_generation: 1 } => {
                 return Err(KernelStatus::InvalidHandle)
@@ -3739,6 +3861,18 @@ mod tests {
             gva: 0x5000_0000,
             length: DEVICE_PAGE_SIZE,
             writable: true,
+        }
+    }
+
+    fn prepared_mmio(outcome: PrepareDeviceMmioOutcome) -> DeviceAttachmentId {
+        match outcome {
+            PrepareDeviceMmioOutcome::Prepared { attachment, .. } => attachment,
+            PrepareDeviceMmioOutcome::AlreadyLive(_) => {
+                panic!("fixture expected a fresh Prepared MMIO attachment")
+            }
+            PrepareDeviceMmioOutcome::TerminalReleased => {
+                panic!("fixture reused a terminal MMIO mapping key")
+            }
         }
     }
 
@@ -4609,14 +4743,14 @@ mod tests {
             .unwrap();
         let id = devices
             .prepare_mmio(device, sealed(driver), mmio_request(driver))
-            .unwrap()
-            .0;
+            .map(prepared_mmio)
+            .unwrap();
 
         let mut duplicate = mmio_request(driver);
         duplicate.gva += DEVICE_PAGE_SIZE;
         assert_eq!(
             devices.prepare_mmio(device, sealed(driver), duplicate),
-            Err(KernelStatus::AlreadyCompleted)
+            Err(KernelStatus::StalePermit)
         );
         let binding = devices.binding(device).unwrap();
         let wrong = DeviceAttachmentCommitReceipt::from_trusted_composite(
@@ -5094,8 +5228,8 @@ mod tests {
             .unwrap();
         let mmio = devices
             .prepare_mmio(device, sealed(driver), mmio_request(driver))
-            .unwrap()
-            .0;
+            .map(prepared_mmio)
+            .unwrap();
         commit(&mut devices, device, mmio);
         let revoke = devices
             .begin_device_revoke(device, driver, exit, &mut operations)
@@ -5137,8 +5271,8 @@ mod tests {
             .unwrap();
         let prepared = devices
             .prepare_mmio(first, sealed(driver), mmio_request(driver))
-            .unwrap()
-            .0;
+            .map(prepared_mmio)
+            .unwrap();
         assert_eq!(
             devices.begin_device_revoke(first, driver, exit, &mut operations),
             Err(KernelStatus::StalePermit)
@@ -5179,13 +5313,19 @@ mod tests {
             .unwrap();
         let old = devices
             .prepare_mmio(device, sealed(driver), mmio_request(driver))
-            .unwrap()
-            .0;
+            .map(prepared_mmio)
+            .unwrap();
         devices.abort_attachment(old).unwrap();
+        assert_eq!(
+            devices.prepare_mmio(device, sealed(driver), mmio_request(driver)),
+            Err(KernelStatus::StalePermit)
+        );
+        let mut next_request = mmio_request(driver);
+        next_request.mapping = DeviceMappingId::new(41).unwrap();
         let new = devices
-            .prepare_mmio(device, sealed(driver), mmio_request(driver))
-            .unwrap()
-            .0;
+            .prepare_mmio(device, sealed(driver), next_request)
+            .map(prepared_mmio)
+            .unwrap();
         assert_eq!(old.slot, new.slot);
         assert_ne!(old.generation, new.generation);
         let binding = devices.binding(device).unwrap();

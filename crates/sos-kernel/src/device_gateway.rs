@@ -1,23 +1,23 @@
 //! VS kernel 对 HiveBase physical-device gateway 的唯一适配层。
 //!
 //! VU descriptor 不会进入本模块。上层 activation composite 必须先验证 resource-service
-//! policy permit 与 live `SealedCaller`，再调用 [`DeviceLeaseGateway::acquire`]；返回的
+//! policy permit 与 live `SealedCaller`，再调用 [`DeviceGatewaySession::acquire`]；返回的
 //! physical grant 仍需与本地 Process/AddressSpace 联结，不能直接成为 DeviceHandle。
 
 use crate::boot_generation_ledger::DeviceGatewayOperationAuthority;
-use crate::capability::{ObjectAccess, ObjectRef};
+use crate::capability::{map_grant_use_error, HandleTable, ObjectAccess, ObjectRef, BUFFER_READ};
 use crate::device::{
     DeviceActivationOutcome, DeviceActivationPermitArena, DeviceActivationPermitId,
     DeviceAttachmentCommitReceipt, DeviceAttachmentDetachReceipt, DeviceAttachmentId,
-    DeviceAuthority, DeviceDmaRequest, DeviceLeaseReceipt, DeviceMmioRequest,
-    DeviceReleasedReceipt, DeviceRevokeRequest, DmaBackingPinReceipt, DmaBackingUnpinReceipt,
-    DmaBackingUnpinRequest, DmaDeviceQuiesceReceipt, DmaPinAuthority, MmDmaPinPlan,
-    PreparedDmaPinTransaction, PreparedDmaPinUse,
+    DeviceAuthority, DeviceDmaRequest, DeviceLeaseReceipt, DeviceMappingId, DeviceMmioMappingState,
+    DeviceMmioRequest, DeviceReleasedReceipt, DeviceRevokeRequest, DmaBackingPinReceipt,
+    DmaBackingUnpinReceipt, DmaBackingUnpinRequest, DmaDeviceQuiesceReceipt, DmaPinAuthority,
+    MmDmaPinPlan, PreparedDmaPinTransaction, PreparedDmaPinUse, DEVICE_MAP_MMIO,
 };
 use crate::fault::{ResidentDmaBackingFact, ResidentPageAuthority, MAX_RESIDENT_DMA_PIN_PAGES};
 use crate::lifecycle::{ProcessHandleTableAccess, ProcessPublicationAccess, StartCommitAuthority};
 use crate::objects::ObjectAuthority;
-use security::Deadline;
+use security::{Deadline, Rights};
 #[cfg(test)]
 use shared::device_gateway::PhysicalDeviceStoppedGrant;
 #[cfg(target_arch = "riscv64")]
@@ -30,22 +30,337 @@ use shared::device_gateway::{
     PhysicalDeviceId, PhysicalDeviceLeaseGrant, PhysicalDeviceReleasedGrant,
     PhysicalDeviceResolution, WorkspaceResourceIdentity, DEVICE_WINDOW_LIMIT,
 };
-use shared::kernel_abi::KernelStatus;
+use shared::kernel_abi::{
+    AbsoluteDeadline, CapInvokeRequest, DeviceMmioMapDescriptor, HandleType, InvokeMode,
+    KernelStatus, RawHandle, TrapResultWords, DEVICE_OPERATION_MAP_MMIO,
+    DEVICE_OPERATION_UNMAP_MMIO,
+};
 
 pub trait DeviceGatewayTransport {
     fn call(&mut self, function: DeviceGatewayFunction, args: [u64; 6]) -> [u64; 8];
 }
 
-pub struct DeviceLeaseGateway<T> {
+pub struct DeviceGatewaySession<T> {
     transport: T,
     reconciliation_operation: Option<DeviceGatewayOperationId>,
+    quarantined: bool,
+    orphan_aperture: Option<DeviceApertureId>,
 }
 
-impl<T: DeviceGatewayTransport> DeviceLeaseGateway<T> {
+/// One BootGeneration's linear device authority owner. The operation namespace and private
+/// HiveBase session move together so lease, MMIO, future DMA and revoke transactions cannot
+/// accidentally continue through different quarantine domains.
+///
+/// This owner is deliberately not installed in the production trap router yet. BootGeneration
+/// activation must first move the ledger-issued operation authority and the already-used gateway
+/// session into one runtime owner while publishing the real Device/Buffer handles in the same
+/// cutover. Until then Device provider operations remain `UnsupportedOperation` at the trap.
+#[must_use = "the generation-local gateway owner must remain live with its BootGeneration"]
+pub(crate) struct DeviceGenerationOwner<T> {
+    operations: DeviceGatewayOperationAuthority,
+    gateway: DeviceGatewaySession<T>,
+}
+
+impl<T: DeviceGatewayTransport> DeviceGenerationOwner<T> {
+    pub(crate) const fn new(
+        operations: DeviceGatewayOperationAuthority,
+        gateway: DeviceGatewaySession<T>,
+    ) -> Self {
+        Self {
+            operations,
+            gateway,
+        }
+    }
+
+    /// Native Device v1 MMIO provider dispatch. This is a host-testable production contract, not
+    /// a second trap router: the outer router must retain ownership of generic meta operations and
+    /// call this method only for Device operation 1/2 after the atomic BootGeneration cutover.
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    pub(crate) fn dispatch_mmio<
+        const PROCESSES: usize,
+        const THREADS: usize,
+        const START_PERMITS: usize,
+        const HANDLES: usize,
+        const ADDRESS_SPACES: usize,
+        const AUTHORITIES: usize,
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+        const VM_POOL: usize,
+        const BUFFERS: usize,
+        const BUFFER_BYTES: usize,
+        const DEVICES: usize,
+        const DEVICE_ATTACHMENTS: usize,
+        const CALLER_HANDLES: usize,
+    >(
+        &mut self,
+        lifecycle: &mut StartCommitAuthority<
+            PROCESSES,
+            THREADS,
+            START_PERMITS,
+            HANDLES,
+            ADDRESS_SPACES,
+            AUTHORITIES,
+            PUB,
+            VM_POOL,
+        >,
+        caller: ObjectRef,
+        table: &HandleTable<CALLER_HANDLES>,
+        objects: &mut ObjectAuthority<BUFFERS, BUFFER_BYTES, DEVICES, DEVICE_ATTACHMENTS>,
+        request: CapInvokeRequest,
+        now: Deadline,
+    ) -> TrapResultWords {
+        let result = match request.control.operation() {
+            DEVICE_OPERATION_MAP_MMIO => {
+                self.route_map_mmio(lifecycle, caller, table, objects, request, now)
+            }
+            DEVICE_OPERATION_UNMAP_MMIO => {
+                self.route_unmap_mmio(lifecycle, caller, table, objects, request)
+            }
+            _ => table
+                .resolve(request.target, HandleType::Device, Rights::NONE)
+                .and(Err(KernelStatus::UnsupportedOperation)),
+        };
+        match result {
+            Ok(words) => TrapResultWords {
+                words: [KernelStatus::Success as u64, words[0], words[1], words[2]],
+            },
+            Err(status) => TrapResultWords {
+                words: [status as u64, 0, 0, 0],
+            },
+        }
+    }
+
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    fn route_map_mmio<
+        const PROCESSES: usize,
+        const THREADS: usize,
+        const START_PERMITS: usize,
+        const HANDLES: usize,
+        const ADDRESS_SPACES: usize,
+        const AUTHORITIES: usize,
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+        const VM_POOL: usize,
+        const BUFFERS: usize,
+        const BUFFER_BYTES: usize,
+        const DEVICES: usize,
+        const DEVICE_ATTACHMENTS: usize,
+        const CALLER_HANDLES: usize,
+    >(
+        &mut self,
+        lifecycle: &mut StartCommitAuthority<
+            PROCESSES,
+            THREADS,
+            START_PERMITS,
+            HANDLES,
+            ADDRESS_SPACES,
+            AUTHORITIES,
+            PUB,
+            VM_POOL,
+        >,
+        caller: ObjectRef,
+        table: &HandleTable<CALLER_HANDLES>,
+        objects: &mut ObjectAuthority<BUFFERS, BUFFER_BYTES, DEVICES, DEVICE_ATTACHMENTS>,
+        request: CapInvokeRequest,
+        now: Deadline,
+    ) -> Result<[u64; 3], KernelStatus> {
+        validate_map_request_shape(request, now)?;
+        let device_capability =
+            *table.resolve(request.target, HandleType::Device, DEVICE_MAP_MMIO)?;
+        let requested_deadline =
+            Deadline::new(request.deadline.ticks, request.deadline.clock_epoch);
+        device_capability
+            .grant
+            .permits(
+                DEVICE_MAP_MMIO,
+                requested_deadline,
+                1,
+                objects.current_revocation(device_capability.object)?,
+            )
+            .map_err(map_grant_use_error)?;
+
+        let descriptor_capability =
+            *table.resolve(request.descriptor, HandleType::Buffer, BUFFER_READ)?;
+        descriptor_capability
+            .grant
+            .permits(
+                BUFFER_READ,
+                now,
+                0,
+                objects.current_revocation(descriptor_capability.object)?,
+            )
+            .map_err(map_grant_use_error)?;
+        if objects.buffer_len(descriptor_capability.object)? != DeviceMmioMapDescriptor::BYTE_LEN {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let mut bytes = [0u8; DeviceMmioMapDescriptor::BYTE_LEN];
+        objects.read_buffer_exact(descriptor_capability.object, &mut bytes)?;
+        let descriptor = DeviceMmioMapDescriptor::from_le_bytes(bytes);
+        if !descriptor.is_well_formed() {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+
+        let binding = validate_live_driver(lifecycle, objects, caller, device_capability.object)?;
+        let mapping = DeviceMappingId::new(descriptor.mapping_key())
+            .ok_or(KernelStatus::InvalidDescriptor)?;
+        map_device_mmio(
+            &mut self.gateway,
+            lifecycle,
+            objects,
+            &mut self.operations,
+            caller,
+            device_capability.object,
+            DeviceMmioRequest {
+                address_space: binding.address_space,
+                mapping,
+                window_index: descriptor.window_index(),
+                window_offset: descriptor.window_offset(),
+                gva: descriptor.gva(),
+                length: descriptor.length(),
+                writable: descriptor.writable(),
+            },
+        )?;
+        Ok([
+            descriptor.mapping_key(),
+            descriptor.gva(),
+            descriptor.length(),
+        ])
+    }
+
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    fn route_unmap_mmio<
+        const PROCESSES: usize,
+        const THREADS: usize,
+        const START_PERMITS: usize,
+        const HANDLES: usize,
+        const ADDRESS_SPACES: usize,
+        const AUTHORITIES: usize,
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+        const VM_POOL: usize,
+        const BUFFERS: usize,
+        const BUFFER_BYTES: usize,
+        const DEVICES: usize,
+        const DEVICE_ATTACHMENTS: usize,
+        const CALLER_HANDLES: usize,
+    >(
+        &mut self,
+        lifecycle: &mut StartCommitAuthority<
+            PROCESSES,
+            THREADS,
+            START_PERMITS,
+            HANDLES,
+            ADDRESS_SPACES,
+            AUTHORITIES,
+            PUB,
+            VM_POOL,
+        >,
+        caller: ObjectRef,
+        table: &HandleTable<CALLER_HANDLES>,
+        objects: &mut ObjectAuthority<BUFFERS, BUFFER_BYTES, DEVICES, DEVICE_ATTACHMENTS>,
+        request: CapInvokeRequest,
+    ) -> Result<[u64; 3], KernelStatus> {
+        if request.control.mode() != InvokeMode::Blocking
+            || request.control.inline_count() != 1
+            || request.control.attachment_count() != 0
+            || request.deadline != AbsoluteDeadline::new(0, 0)
+            || request.inline_words[0] == 0
+            || request.inline_words[1] != 0
+            || request.descriptor != RawHandle::INVALID
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        // Unmap is an ownership-scoped terminal cleanup, not a fresh use of MapMmio authority.
+        // The exact Device handle and live driver binding are still mandatory, but expiration or
+        // revocation of the mapping right cannot strand an already-live aperture.
+        let device = table
+            .resolve(request.target, HandleType::Device, Rights::NONE)?
+            .object;
+        validate_live_driver(lifecycle, objects, caller, device)?;
+        let mapping =
+            DeviceMappingId::new(request.inline_words[0]).ok_or(KernelStatus::InvalidDescriptor)?;
+        match objects.devices().mmio_mapping_state(device, mapping)? {
+            DeviceMmioMappingState::Live(attachment) => unmap_device_mmio(
+                &mut self.gateway,
+                lifecycle,
+                objects,
+                &mut self.operations,
+                attachment,
+            )?,
+            DeviceMmioMappingState::Released => {}
+        }
+        Ok([mapping.raw(), 0, 0])
+    }
+}
+
+fn validate_map_request_shape(
+    request: CapInvokeRequest,
+    now: Deadline,
+) -> Result<(), KernelStatus> {
+    if request.control.mode() != InvokeMode::Blocking
+        || request.control.inline_count() != 0
+        || request.control.attachment_count() != 0
+        || !request.deadline.is_well_formed()
+        || request.deadline.clock_epoch == 0
+        || request.inline_words != [0, 0]
+        || request.descriptor == RawHandle::INVALID
+    {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+    if request.deadline.clock_epoch != now.clock_epoch {
+        return Err(KernelStatus::ClockEpochMismatch);
+    }
+    if request.deadline.ticks < now.ticks {
+        return Err(KernelStatus::DeadlineExceeded);
+    }
+    Ok(())
+}
+
+#[allow(clippy::type_complexity)]
+fn validate_live_driver<
+    const PROCESSES: usize,
+    const THREADS: usize,
+    const START_PERMITS: usize,
+    const HANDLES: usize,
+    const ADDRESS_SPACES: usize,
+    const AUTHORITIES: usize,
+    PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+    const VM_POOL: usize,
+    const BUFFERS: usize,
+    const BUFFER_BYTES: usize,
+    const DEVICES: usize,
+    const DEVICE_ATTACHMENTS: usize,
+>(
+    lifecycle: &StartCommitAuthority<
+        PROCESSES,
+        THREADS,
+        START_PERMITS,
+        HANDLES,
+        ADDRESS_SPACES,
+        AUTHORITIES,
+        PUB,
+        VM_POOL,
+    >,
+    objects: &ObjectAuthority<BUFFERS, BUFFER_BYTES, DEVICES, DEVICE_ATTACHMENTS>,
+    caller: ObjectRef,
+    device: ObjectRef,
+) -> Result<crate::device::DeviceBinding, KernelStatus> {
+    let principal = lifecycle.device_activation_principal(caller)?;
+    let binding = objects.devices().binding(device)?;
+    if principal.caller.process != binding.driver
+        || principal.caller.workspace != binding.workspace
+        || principal.lifecycle_epoch != binding.driver_lifecycle_epoch
+        || principal.address_space != binding.address_space
+    {
+        return Err(KernelStatus::OperationDenied);
+    }
+    Ok(binding)
+}
+
+impl<T: DeviceGatewayTransport> DeviceGatewaySession<T> {
     pub const fn new(transport: T) -> Self {
         Self {
             transport,
             reconciliation_operation: None,
+            quarantined: false,
+            orphan_aperture: None,
         }
     }
 
@@ -55,6 +370,7 @@ impl<T: DeviceGatewayTransport> DeviceLeaseGateway<T> {
         &mut self,
         resource_digest: [u8; 32],
     ) -> Result<PhysicalDeviceResolution, KernelStatus> {
+        self.admit_generation()?;
         if resource_digest == [0; 32] {
             return Err(KernelStatus::InvalidDescriptor);
         }
@@ -98,6 +414,7 @@ impl<T: DeviceGatewayTransport> DeviceLeaseGateway<T> {
         interface_revision: u32,
         operation: DeviceGatewayOperationId,
     ) -> Result<PhysicalDeviceLeaseGrant, KernelStatus> {
+        self.admit_generation()?;
         if self
             .reconciliation_operation
             .is_some_and(|pending| pending != operation)
@@ -284,11 +601,20 @@ impl<T: DeviceGatewayTransport> DeviceLeaseGateway<T> {
     }
 
     pub const fn reconciliation_required(&self) -> bool {
-        self.reconciliation_operation.is_some()
+        self.reconciliation_operation.is_some() || self.quarantined
     }
 
+    #[cfg(test)]
     pub fn into_inner(self) -> T {
         self.transport
+    }
+
+    fn admit_generation(&self) -> Result<(), KernelStatus> {
+        if self.quarantined {
+            Err(KernelStatus::ProviderDead)
+        } else {
+            Ok(())
+        }
     }
 }
 
@@ -532,7 +858,7 @@ pub(crate) fn activate_device<
     const DEVICES: usize,
     const DEVICE_ATTACHMENTS: usize,
 >(
-    gateway: &mut DeviceLeaseGateway<T>,
+    gateway: &mut DeviceGatewaySession<T>,
     permits: &mut DeviceActivationPermitArena<ACTIVATION_PERMITS>,
     lifecycle: &mut StartCommitAuthority<
         PROCESSES,
@@ -621,7 +947,7 @@ pub(crate) fn activate_boot_reserved_device<
     const DEVICES: usize,
     const DEVICE_ATTACHMENTS: usize,
 >(
-    gateway: &mut DeviceLeaseGateway<T>,
+    gateway: &mut DeviceGatewaySession<T>,
     operations: &mut DeviceGatewayOperationAuthority,
     devices: &mut DeviceAuthority<DEVICES, DEVICE_ATTACHMENTS>,
     device: ObjectRef,
@@ -715,16 +1041,6 @@ pub(crate) enum PreparedApertureOutcome<P> {
     TerminalAborted,
 }
 
-/// Register-level adapter for the authenticated private Device extension. The adapter retains
-/// only reconciliation state; MMIO policy and page-table authority remain in the surrounding
-/// Device/AddressSpace composite and HiveBase. A malformed committed response quarantines the
-/// whole transport generation because no VU-visible value can prove which G-stage effect won.
-pub(crate) struct TransportDeviceMmioApertureGateway<T> {
-    transport: T,
-    quarantined: bool,
-    orphan_aperture: Option<DeviceApertureId>,
-}
-
 #[derive(Clone, Copy)]
 pub(crate) struct TransportPreparedMmioAperture {
     aperture: DeviceApertureId,
@@ -735,26 +1051,17 @@ pub(crate) struct TransportPreparedMmioAperture {
     writable: bool,
 }
 
-impl<T> TransportDeviceMmioApertureGateway<T> {
-    pub(crate) const fn new(transport: T) -> Self {
-        Self {
-            transport,
-            quarantined: false,
-            orphan_aperture: None,
-        }
-    }
-
-    pub(crate) const fn reconciliation_required(&self) -> bool {
-        self.quarantined
-    }
-
+impl<T> DeviceGatewaySession<T> {
     #[cfg(test)]
     const fn quarantined_aperture(&self) -> Option<DeviceApertureId> {
         self.orphan_aperture
     }
 }
 
-impl<T: DeviceGatewayTransport> TransportDeviceMmioApertureGateway<T> {
+/// Register-level adapter for the authenticated private Device extension. Lease activation and
+/// MMIO share this exact session and its generation quarantine; no second wrapper may continue
+/// issuing calls after a malformed committed response makes the winning effect unknowable.
+impl<T: DeviceGatewayTransport> DeviceGatewaySession<T> {
     fn admit(&self) -> Result<(), KernelStatus> {
         if self.quarantined {
             Err(KernelStatus::ProviderDead)
@@ -856,9 +1163,7 @@ impl<T: DeviceGatewayTransport> TransportDeviceMmioApertureGateway<T> {
     }
 }
 
-impl<T: DeviceGatewayTransport> DeviceMmioApertureGateway
-    for TransportDeviceMmioApertureGateway<T>
-{
+impl<T: DeviceGatewayTransport> DeviceMmioApertureGateway for DeviceGatewaySession<T> {
     type Prepared = TransportPreparedMmioAperture;
 
     fn prepare(
@@ -1352,9 +1657,24 @@ pub(crate) fn map_device_mmio<
 ) -> Result<DeviceMmioMapOutcome, KernelStatus> {
     let caller = lifecycle.sealed_caller(driver)?;
     let binding = objects.devices().binding(device)?;
-    let (attachment, saved_operation) = objects
+    let (attachment, saved_operation) = match objects
         .devices_mut()
-        .prepare_mmio(device, caller, request)?;
+        .prepare_mmio(device, caller, request)?
+    {
+        crate::device::PrepareDeviceMmioOutcome::Prepared {
+            attachment,
+            saved_operation,
+        } => (attachment, saved_operation),
+        crate::device::PrepareDeviceMmioOutcome::AlreadyLive(attachment) => {
+            return Ok(DeviceMmioMapOutcome {
+                attachment: attachment.id,
+                aperture: attachment.aperture.ok_or(KernelStatus::StalePermit)?,
+            });
+        }
+        crate::device::PrepareDeviceMmioOutcome::TerminalReleased => {
+            return Err(KernelStatus::StalePermit);
+        }
+    };
     let address_plan = match lifecycle.prepare_device_mapping(
         request.address_space,
         attachment,
@@ -1669,7 +1989,7 @@ mod tests {
         self, AddressSpaceId, BootGenerationId, ExitOperationId, LifecycleEpoch, NoopPublication,
         RootRoleId, WorkspaceId,
     };
-    use security::{Deadline, GrantBounds, RevocationStamp, Rights};
+    use security::{Deadline, GrantBounds, GrantCeiling, RevocationStamp, Rights};
 
     #[derive(Clone)]
     struct FakeTransport {
@@ -1764,10 +2084,10 @@ mod tests {
         }
     }
 
-    fn fake(fail_commit_once: bool) -> (DeviceLeaseGateway<FakeTransport>, PhysicalDeviceId) {
+    fn fake(fail_commit_once: bool) -> (DeviceGatewaySession<FakeTransport>, PhysicalDeviceId) {
         let physical = PhysicalDeviceId::new(1, 2).unwrap();
         (
-            DeviceLeaseGateway::new(FakeTransport {
+            DeviceGatewaySession::new(FakeTransport {
                 calls: 0,
                 aborts: 0,
                 physical,
@@ -1871,8 +2191,8 @@ mod tests {
         malformed_commit: bool,
         unknown_commit_status: bool,
         terminal_abort: bool,
-    ) -> TransportDeviceMmioApertureGateway<MmioWireTransport> {
-        TransportDeviceMmioApertureGateway::new(MmioWireTransport {
+    ) -> DeviceGatewaySession<MmioWireTransport> {
+        DeviceGatewaySession::new(MmioWireTransport {
             lease: DeviceLeaseId::new(2, 3).unwrap(),
             workspace: WorkspaceResourceIdentity::new(0, 1).unwrap(),
             aperture: DeviceApertureId::new(4, 5).unwrap(),
@@ -2189,7 +2509,7 @@ mod tests {
     }
 
     type Life = StartCommitAuthority<2, 2, 2, 4, 2, 2, NoopPublication, 34>;
-    type Objects = ObjectAuthority<0, 0, 2, 4>;
+    type Objects = ObjectAuthority<2, 64, 2, 4>;
 
     fn live_device_fixture() -> (Life, Objects, ObjectRef, ObjectRef, DeviceLeaseId) {
         let launch = lifecycle::LaunchOperationId::new(50).unwrap();
@@ -2560,8 +2880,156 @@ mod tests {
         assert_eq!(gateway.releases, 1);
         assert_eq!(
             objects.devices().live_mmio_attachment(outcome.attachment),
-            Err(KernelStatus::StaleHandle)
+            Err(KernelStatus::AlreadyCompleted)
         );
+    }
+
+    #[test]
+    fn native_generation_owner_maps_and_unmaps_each_mapping_key_exactly_once() {
+        let (mut life, mut objects, driver, device, lease) = live_device_fixture();
+        let descriptor = DeviceMmioMapDescriptor::new(
+            0,
+            40,
+            0,
+            0x1000_0000,
+            shared::device_gateway::DEVICE_PAGE_BYTES,
+            true,
+        )
+        .unwrap();
+        let descriptor_object = objects
+            .mint_buffer(&descriptor.to_le_bytes(), RevocationStamp::new(10, 1))
+            .unwrap();
+        let mut table = HandleTable::<4>::new();
+        let device_handle = table
+            .issue(
+                device,
+                GrantCeiling::new(
+                    GrantBounds::new(DEVICE_MAP_MMIO, Deadline::new(100, 3), 8, 0),
+                    RevocationStamp::new(9, 1),
+                ),
+            )
+            .unwrap();
+        let descriptor_handle = table
+            .issue(
+                descriptor_object,
+                GrantCeiling::new(
+                    GrantBounds::new(BUFFER_READ, Deadline::new(100, 3), 0, 0),
+                    RevocationStamp::new(10, 1),
+                ),
+            )
+            .unwrap();
+        let mut session = mmio_wire(false, false, false);
+        session.transport.lease = lease;
+        session.transport.workspace = WorkspaceResourceIdentity::new(2, 1).unwrap();
+        session.transport.mapping_operation = DeviceGatewayOperationId::new(20).unwrap();
+        let mut owner = DeviceGenerationOwner::new(
+            DeviceGatewayOperationAuthority::from_floor_for_test(20).unwrap(),
+            session,
+        );
+        let map = CapInvokeRequest {
+            target: device_handle,
+            control: shared::kernel_abi::CapInvokeControl::new(
+                DEVICE_OPERATION_MAP_MMIO,
+                InvokeMode::Blocking,
+                0,
+                0,
+            )
+            .unwrap(),
+            deadline: AbsoluteDeadline::new(60, 3),
+            inline_words: [0, 0],
+            descriptor: descriptor_handle,
+        };
+        let expected_map = [
+            KernelStatus::Success as u64,
+            40,
+            0x1000_0000,
+            shared::device_gateway::DEVICE_PAGE_BYTES,
+        ];
+        assert_eq!(
+            owner
+                .dispatch_mmio(
+                    &mut life,
+                    driver,
+                    &table,
+                    &mut objects,
+                    map,
+                    Deadline::new(50, 3),
+                )
+                .words,
+            expected_map
+        );
+        let map_calls = owner.gateway.transport.calls;
+        assert_eq!(
+            owner
+                .dispatch_mmio(
+                    &mut life,
+                    driver,
+                    &table,
+                    &mut objects,
+                    map,
+                    Deadline::new(50, 3),
+                )
+                .words,
+            expected_map
+        );
+        assert_eq!(owner.gateway.transport.calls, map_calls);
+
+        let unmap = CapInvokeRequest {
+            target: device_handle,
+            control: shared::kernel_abi::CapInvokeControl::new(
+                DEVICE_OPERATION_UNMAP_MMIO,
+                InvokeMode::Blocking,
+                1,
+                0,
+            )
+            .unwrap(),
+            deadline: AbsoluteDeadline::new(0, 0),
+            inline_words: [40, 0],
+            descriptor: RawHandle::INVALID,
+        };
+        let expected_unmap = [KernelStatus::Success as u64, 40, 0, 0];
+        assert_eq!(
+            owner
+                .dispatch_mmio(
+                    &mut life,
+                    driver,
+                    &table,
+                    &mut objects,
+                    unmap,
+                    Deadline::new(200, 3),
+                )
+                .words,
+            expected_unmap
+        );
+        let unmap_calls = owner.gateway.transport.calls;
+        assert_eq!(
+            owner
+                .dispatch_mmio(
+                    &mut life,
+                    driver,
+                    &table,
+                    &mut objects,
+                    unmap,
+                    Deadline::new(200, 3),
+                )
+                .words,
+            expected_unmap
+        );
+        assert_eq!(owner.gateway.transport.calls, unmap_calls);
+        assert_eq!(
+            owner
+                .dispatch_mmio(
+                    &mut life,
+                    driver,
+                    &table,
+                    &mut objects,
+                    map,
+                    Deadline::new(50, 3),
+                )
+                .words,
+            [KernelStatus::StalePermit as u64, 0, 0, 0]
+        );
+        assert_eq!(owner.gateway.transport.calls, unmap_calls);
     }
 
     #[test]
@@ -2585,10 +3053,17 @@ mod tests {
             ),
             Err(KernelStatus::ProviderDead)
         );
-        let (attachment, saved) = objects
+        let prepared = objects
             .devices_mut()
             .prepare_mmio(device, life.sealed_caller(driver).unwrap(), request)
             .unwrap();
+        let crate::device::PrepareDeviceMmioOutcome::Prepared {
+            attachment,
+            saved_operation: saved,
+        } = prepared
+        else {
+            panic!("uncertain gateway result must retain the Prepared journal")
+        };
         assert_eq!(saved, Some(gateway.mapping_operation));
         assert_eq!(
             objects.devices_mut().abort_attachment(attachment),
@@ -2645,10 +3120,17 @@ mod tests {
             ),
             Err(KernelStatus::ProviderDead)
         );
-        let (old, saved) = objects
+        let prepared = objects
             .devices_mut()
             .prepare_mmio(device, life.sealed_caller(driver).unwrap(), request)
             .unwrap();
+        let crate::device::PrepareDeviceMmioOutcome::Prepared {
+            attachment: old,
+            saved_operation: saved,
+        } = prepared
+        else {
+            panic!("uncertain gateway result must retain the Prepared journal")
+        };
         assert_eq!(saved, Some(DeviceGatewayOperationId::new(20).unwrap()));
 
         gateway.terminal_aborted = true;
@@ -2667,6 +3149,16 @@ mod tests {
 
         gateway.terminal_aborted = false;
         gateway.mapping_operation = DeviceGatewayOperationId::new(21).unwrap();
+        assert_eq!(
+            objects.devices_mut().prepare_mmio(
+                device,
+                life.sealed_caller(driver).unwrap(),
+                request,
+            ),
+            Err(KernelStatus::StalePermit)
+        );
+        let mut next_request = request;
+        next_request.mapping = DeviceMappingId::new(request.mapping.raw() + 1).unwrap();
         let new = map_device_mmio(
             &mut gateway,
             &mut life,
@@ -2674,7 +3166,7 @@ mod tests {
             &mut operations,
             driver,
             device,
-            request,
+            next_request,
         )
         .unwrap();
         assert_eq!(new.attachment.slot, old.slot);
@@ -2702,10 +3194,17 @@ mod tests {
         );
         assert!(gateway.quarantined);
         // VS reservation 已释放，但 Device journal 保留 exact operation 以供 reconciliation。
-        let (attachment, saved) = objects
+        let prepared = objects
             .devices_mut()
             .prepare_mmio(device, life.sealed_caller(driver).unwrap(), request)
             .unwrap();
+        let crate::device::PrepareDeviceMmioOutcome::Prepared {
+            attachment,
+            saved_operation: saved,
+        } = prepared
+        else {
+            panic!("malformed committed grant must retain the Prepared journal")
+        };
         assert_eq!(attachment.slot, 0);
         assert_eq!(saved, Some(gateway.mapping_operation));
     }

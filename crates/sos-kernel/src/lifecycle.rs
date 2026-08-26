@@ -11460,7 +11460,7 @@ mod tests {
         PhysicalDeviceLeaseGrant, PhysicalDeviceReleasedGrant, PhysicalDeviceStoppedGrant,
         DEVICE_CONTROL,
     };
-    use crate::device_gateway::{activate_device, DeviceGatewayTransport, DeviceLeaseGateway};
+    use crate::device_gateway::{activate_device, DeviceGatewaySession, DeviceGatewayTransport};
     use crate::lifecycle::testutil::{fixture_charge_owner, fixture_mapping_binding};
     use crate::objects::ObjectAuthority;
     use crate::wait::{WaitCommit, WaitCore, WaitStart};
@@ -13761,7 +13761,7 @@ mod tests {
             )
             .unwrap();
         let mut objects = Objects::new();
-        let mut gateway = DeviceLeaseGateway::new(ActivationTransport {
+        let mut gateway = DeviceGatewaySession::new(ActivationTransport {
             calls: 0,
             physical,
             lease: DeviceLeaseId::new(1, 5).unwrap(),
@@ -13849,7 +13849,7 @@ mod tests {
             )
             .unwrap();
         let mut objects = Objects::new();
-        let mut gateway = DeviceLeaseGateway::new(ActivationTransport {
+        let mut gateway = DeviceGatewaySession::new(ActivationTransport {
             calls: 0,
             physical,
             lease: DeviceLeaseId::new(1, 6).unwrap(),

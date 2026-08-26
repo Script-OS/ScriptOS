@@ -1651,7 +1651,7 @@ mod tests {
         capability::{HandleTable, ObjectAccess, ObjectRef, MAX_HANDLES_PER_PROCESS},
         device::DeviceAuthority,
         device_gateway::{
-            activate_boot_reserved_device, DeviceGatewayTransport, DeviceLeaseGateway,
+            activate_boot_reserved_device, DeviceGatewaySession, DeviceGatewayTransport,
         },
         endpoint::{EndpointArena, EndpointAuthority, PublicationPermitArena},
         fault::{
@@ -4668,7 +4668,7 @@ mod tests {
             &mut machine_facets,
             &mut DeviceAuthority::<0, 0>::new(),
             &mut device_operations,
-            &mut DeviceLeaseGateway::new(FixtureNoopDeviceGateway),
+            &mut DeviceGatewaySession::new(FixtureNoopDeviceGateway),
             pm_process,
             service_permit,
             Deadline::new(1_003, 9),
@@ -5137,7 +5137,7 @@ mod tests {
             &mut machine_facets,
             &mut DeviceAuthority::<0, 0>::new(),
             &mut device_operations,
-            &mut DeviceLeaseGateway::new(FixtureNoopDeviceGateway),
+            &mut DeviceGatewaySession::new(FixtureNoopDeviceGateway),
             pm_process,
             service_permit,
             Deadline::new(1_001, 9),
@@ -5162,7 +5162,7 @@ mod tests {
             &mut machine_facets,
             &mut DeviceAuthority::<0, 0>::new(),
             &mut device_operations,
-            &mut DeviceLeaseGateway::new(FixtureNoopDeviceGateway),
+            &mut DeviceGatewaySession::new(FixtureNoopDeviceGateway),
             pm_process,
             service_permit,
             Deadline::new(1_001, 9),
@@ -5485,7 +5485,7 @@ mod tests {
         assert!(mm_ready.wakes().as_slice().is_empty());
 
         let (transport, calls) = FixtureBootDeviceGateway::new();
-        let mut device_gateway = DeviceLeaseGateway::new(transport);
+        let mut device_gateway = DeviceGatewaySession::new(transport);
         let mut device_operations = ledger.issue_device_gateway_operations().unwrap();
         assert_eq!(
             activate_boot_reserved_device(

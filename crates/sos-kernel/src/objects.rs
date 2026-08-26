@@ -4,8 +4,8 @@
 //! File/device 必须落在 IPC 模块之外。本类型拥有不可变控制 [`BufferArena`] 与
 //! driver-local [`DeviceAuthority`]，对其它 kind 返回 `WrongHandleType`。它仍是
 //! host-testable mechanism：控制 Buffer 不是 MM-backed 数据面；Device MMIO 与 DMA pin
-//! 已有各自的 VS/HS authority composite seam，但正式 G-stage/IOMMU-or-bounce backend、
-//! 私有 SBI transport 和 production adapter 尚未接线。
+//! 已有各自的 VS/HS authority composite seam，formal G-stage/MMIO private transport 也已闭合；
+//! IOMMU-or-bounce backend 与 production generation owner/trap adapter 尚未原子接线。
 
 use crate::buffer::BufferArena;
 use crate::capability::{ObjectAccess, ObjectRef};

@@ -1423,3 +1423,42 @@ HiveBase使用已安装RISC-V target的cross check通过。旧QEMU harness仍受
 本轮没有运行guest，不声称T3。Native `Device=19` CapInvoke还没有把live driver、typed Buffer
 descriptor和该adapter收入同一production gate；DMA/interrupt/queue/reset/stop的wire也仍关闭。下一切片应先
 定义Device CapInvoke的最小operation schema与kernel production owner，不在协议尚未闭合时暴露MMIO给VU。
+
+## 58. Device Native v1先固定wire与唯一generation owner，不提前打开trap
+
+继续沿`Device=19`追到formal `cap_invoke`、`ObjectAuthority`和MMIO composite后发现，直接增加一个
+Device match arm仍会留下第二个owner：切片开始前lease gateway和MMIO register adapter分别拥有恢复/隔离状态，
+而唯一gateway operation counter又只由BootGeneration ledger签发。若production各构造一个wrapper，MMIO
+已经因畸形commit隔离时lease路径仍可能继续发请求；若用固定floor在proc static重建counter，则会复用
+operation id。两种都违反已经定稿的generation fail-closed与唯一operation namespace。
+
+代review定稿如下：
+
+- Native Device v1只定义`MapMmio=1`与`UnmapMmio=2`；不加syscall、HandleType、SBI personality或旧
+  operation alias。其它低位operation暂未定义，高位`0xffff_ff00..`仍是通用meta；
+- Map使用exact 48-byte little-endian immutable Buffer descriptor：`interface_revision,
+  descriptor_bytes, window_index, flags(Writable), reserved, mapping_key, window_offset, gva,
+  length`。Buffer只读授权、deadline/revocation、exact长度、reserved/alignment/overflow在副作用前完成，
+  随后一次复制为kernel typed request。AddressSpace/workspace/driver/lease、guest/host物理地址、aperture/operation均不由
+  descriptor提供；GVA只是对绑定AddressSpace的布局需求，不是物理授权；
+- `mapping_key`由driver选择但只作同一Device内的幂等关联，不是capability。Map成功返回
+  `[mapping_key,gva,length]`；Prepared重试复用原gateway operation，Live exact重试返回原成功，key相同但
+  descriptor漂移返回Stale。attachment/aperture/lease/operation不暴露；
+- Unmap使用一个inline `mapping_key`、无descriptor/attachment和canonical zero deadline。它不再次消耗
+  MapMmio budget，但仍重查exact Device target、live caller与绑定AddressSpace；terminal release保留bounded
+  Released tombstone供丢回复重试，未知key不能伪装成功；
+- 新`DeviceGenerationOwner`必须move持有ledger唯一operation authority与唯一gateway session；lease/MMIO/
+  后续DMA/stop共享其generation quarantine。不得让`DeviceLeaseGateway`和MMIO adapter各持一个局部隔离态，
+  也不得从raw floor重建owner；
+- 本切片只允许wire、不可达owner storage、host mechanism和文档落地。production trap仍保持
+  UnsupportedOperation，直到BootGeneration owner、live driver、初始Device/Buffer handle和这个owner在同一
+  整提交切换；不借legacy runtime或synthetic caller证明可达。
+
+实现结果：shared ABI已提供exact 48-byte little-endian typed descriptor；kernel把lease与MMIO transport
+合并为同一个`DeviceGatewaySession`，`DeviceGenerationOwner` move持有该session和ledger签发的operation
+authority。Native adapter在所有副作用前验证canonical shape、Device/Buffer exact handle、MapMmio与
+Buffer.Read grant、revocation、有限BootMonotonic deadline、descriptor以及StartFact lifecycle epoch/
+AddressSpace。Unmap只重验exact Device ownership，不让已到期/撤销的Map right阻塞teardown。每Device的
+新mapping key严格单调，live/released exact重试均不再次调用gateway；旧key在bounded tombstone被复用后
+仍返回Stale而不会ABA。SoS host 378 tests通过，其中新增端到端fixture证明map与unmap各只产生一次private
+transport effect；production trap保持不可达，故没有扩大运行时攻击面，也没有伪称QEMU证据。

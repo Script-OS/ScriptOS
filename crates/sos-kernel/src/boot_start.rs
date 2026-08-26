@@ -21,7 +21,7 @@ use crate::{
     },
     capability::{ObjectAccess, ObjectRef},
     device::DeviceAuthority,
-    device_gateway::{activate_boot_reserved_device, DeviceGatewayTransport, DeviceLeaseGateway},
+    device_gateway::{activate_boot_reserved_device, DeviceGatewaySession, DeviceGatewayTransport},
     endpoint::{
         BootPublicationPermitRecord, EndpointAuthority, PreparedBootEndpointPublication,
         PublicationPermitArena,
@@ -862,7 +862,7 @@ pub(crate) fn start_post_mm_root<
     machine_facets: &mut BootMachineFacetAuthority,
     devices: &mut DeviceAuthority<DEVICES, DEVICE_ATTACHMENTS>,
     device_operations: &mut DeviceGatewayOperationAuthority,
-    device_gateway: &mut DeviceLeaseGateway<T>,
+    device_gateway: &mut DeviceGatewaySession<T>,
     coordinator: ObjectRef,
     permit: ObjectRef,
     now: Deadline,

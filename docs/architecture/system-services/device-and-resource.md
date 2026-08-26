@@ -334,10 +334,10 @@ epoch 区分物理资源重新分配；revocation epoch 使旧 grant 失效。�
 耗尽即退役对应对象/lease。
 
 Device interface revision 1 的 rights domain 已固定为：bit0 `MapMmio`、bit1
-`BindDma`、bit2 `Control`。当前只实现内核 authority API，尚未激活 Device target 的
-Native CapInvoke operation schema；在 HiveBase/G-stage、AddressSpace/PTE 与 MM pin
-能够组成同一 production composite 前，不得先增加一个接收 raw address/pin 字段的临时
-wire。type tag 的稳定不等于未定义 operation 已经可调用。
+`BindDma`、bit2 `Control`。Native MMIO operation schema 已在下节固定，kernel也已有尚不可达的
+typed generation-owner adapter；production trap尚未激活Device provider operation。在BootGeneration
+owner、初始Device/Buffer handles与SYSTEM driver能一次发布前，不得增加接收raw address/pin字段的临时
+wire，也不得把host mechanism误报为可调用路径。type tag和schema稳定不等于operation已经可达。
 
 ### 3.1 HiveBase gateway 的认证与重放边界
 
@@ -361,6 +361,62 @@ writable, operation`；workspace和GPA由HS权威派生。prepare只返回opaque
 unmap operation，release必须回传exact receipt tuple。这些语义能完整放入寄存器，因此MMIO不新增
 control page；后续页集DMA必须用独立的受保护control object，不得把HPA/GPA列表硬塞进寄存器或复用
 boot source mailbox。
+
+### 3.2 Native Device CapInvoke v1
+
+Device interface v1 的provider operation从低位独立编号：`1 = MapMmio`、`2 = UnmapMmio`；`0`与
+其它未定义编号均无副作用返回`UnsupportedOperation`，`0xffff_ff00..=0xffff_ffff`继续只属于通用
+meta operation。这里不建立旧编号、raw syscall或SBI personality的兼容解释；以后只能在同一
+Device interface revision内追加不重解释既有字段的新operation，破坏形状的变化必须推进interface
+revision。
+
+`MapMmio`只接受`Blocking + inline_count=0 + attachment_count=0`以及一个exact 48-byte immutable
+Buffer descriptor。descriptor按little-endian固定为：
+
+| offset | field | 约束 |
+|---:|---|---|
+| 0 | `interface_revision: u32` | 必须等于Device v1 |
+| 4 | `descriptor_bytes: u16` | 必须等于48 |
+| 6 | `window_index: u16` | 只在当前lease/resource revision内解释 |
+| 8 | `flags: u32` | 当前只定义bit0 `Writable`，其余为0 |
+| 12 | `reserved: u32` | 必须为0 |
+| 16 | `mapping_key: u64` | 非零、driver选择的幂等关联键，不是capability或gateway operation |
+| 24 | `window_offset: u64` | 4KiB对齐、checked落在授权window内 |
+| 32 | `gva: u64` | 4KiB对齐的目标进程虚拟地址需求；只由绑定AddressSpace验证，不授权任何物理地址 |
+| 40 | `length: u64` | 非零、4KiB对齐、checked且不超过本代mapping ceiling |
+
+descriptor handle必须是调用进程表内具有`Buffer.Read`的immutable Buffer；kernel先验证exact长度、
+revocation/deadline和全部canonical字段，再一次复制到kernel-owned typed request，跨HiveBase调用期间
+不再读取调用方Buffer。AddressSpace、driver、workspace、lease/epoch都从live DeviceHandle与
+`SealedCaller`派生，descriptor中不允许出现这些identity，也不允许出现guest/host物理地址、aperture或gateway
+operation。GVA只是布局需求，仍要同时通过sealed initial layout/guard、live Device mapping ledger与
+device-only PTE reservation；它不能选择任何物理映射。
+
+成功`MapMmio`返回`[mapping_key, gva, length]`。同一Device上的相同key与完全相同descriptor若已经
+Prepared，必须复用原journal/operation完成恢复；若已经Live，直接返回同一成功事实且不再次消耗grant
+budget。相同key但任一字段漂移返回`StalePermit`。`DeviceAttachmentId`、`DeviceApertureId`、lease和
+gateway operation均不进入Native ABI。每个Device generation只接受严格递增的新key；terminal abort、
+完成unmap或本地journal回收都不会允许旧key再次创建映射。这个单调高水位使bounded tombstone被更高key
+复用后仍能拒绝ABA，而不需要建立第二个无界历史表。
+
+`UnmapMmio`只接受`Blocking + inline_count=1 + attachment_count=0 + descriptor=INVALID`，inline word0
+是原`mapping_key`、word1必须为0。它是已有映射的必要teardown，不再次消费`MapMmio` budget；仍要求
+target是当前driver自己的exact DeviceHandle、caller lifecycle/AddressSpace匹配。成功返回
+`[mapping_key, 0, 0]`。terminal release后kernel保留bounded Released tombstone，使回复丢失后的同key
+重试得到同一成功；只有后续更高key的attachment复用该slot时旧key才结构化变陈旧。未知key不能被“幂等
+成功”掩盖。
+
+Map调用使用当前BootMonotonic epoch中的非零absolute deadline做进入事务前的尝试门；deadline到期后
+不得开始新副作用，但已经固化的跨层journal仍只能按原operation恢复。Unmap使用canonical zero deadline，
+避免过期grant/deadline阻断安全teardown；transport自身的硬件超时与fail-stop仍由kernel/HiveBase
+composite控制，不由VU伪造取消。
+
+同一BootGeneration只能有一个`DeviceGenerationOwner`：它move持有ledger签发的唯一
+`DeviceGatewayOperationAuthority`和唯一private gateway session。lease activation、MMIO以及后续DMA/
+stop都必须借用这一session；MMIO畸形回复造成的generation quarantine必须同时封闭lease与所有后续
+Device function，不能各实例化一个带局部`quarantined`布尔值的wrapper。这个owner只有在production
+BootGeneration owner、live SYSTEM driver、初始Device/Buffer handles与formal trap router同一原子切换
+中才可达；在此之前Native `Device=19`非meta operation继续返回`UnsupportedOperation`。
 
 `PhysicalDeviceLeaseGrant` 只是一次已认证 gateway 往返产生的事实，不因其线级字段可复制
 就自动成为 capability。内核不得提供“从任意 Buffer 解码 grant 后 mint Device”的入口；
@@ -754,12 +810,16 @@ unmap receipt、HiveBase bounded `Prepared/Live/Unmapped/Released` ledger和kern
 composite：不确定map保留attachment+pin-use+同operation，typed quiesce与unmap operation在HS调用前
 持久化，terminal release后两份本地事实同门不可失败删除；no-IOMMU在kernel和HiveBase都只接受
 driver-private bounce。Device revoke host composite也已取消本地sequence和多lease共用operation，
-并在HS stable release之后才发布本地Revoked事实。当前尚未获得production
+并在HS stable release之后才发布本地Revoked事实。Native Device v1的exact 48-byte descriptor、
+Map/Unmap typed adapter、单调mapping-key高水位、Released tombstone以及move持有operation namespace与
+private session的`DeviceGenerationOwner`已有host证据；同key Live/Released重试都不会重复触发gateway，
+driver身份还额外绑定StartFact lifecycle epoch与AddressSpace。该owner故意尚不可从production trap到达。
+当前尚未获得production
 BootGeneration owner对Frozen receipt/唯一operation authority的持续持有。formal raw-boot owner现已
 持有manifest-bound Device GPA profile与预留L1/L0 target，代码也已有尚不可达的真实4KiB leaf
-backend；但generation-scoped多hart shootdown authority、IOMMU-or-bounce implementation、private
-SBI transport、production SYSTEM resource-service/Memory/Buffer Endpoint adapter、interrupt route
-与production CapInvoke adapter仍未接线。这些缺口
+backend、generation-scoped residency/shootdown authority与formal private MMIO transport；但
+IOMMU-or-bounce implementation、production SYSTEM resource-service/Memory/Buffer Endpoint adapter、
+interrupt route，以及BootGeneration owner/初始handle/trap adapter的原子可达切换仍未接线。这些缺口
 存在时 DEV-1 只能是 `ACTIVE`，不能标为 VERIFIED。
 
 D121 inventory/consumer 切片随后已把 RAM/hart/device 的平台输入收束为同一个

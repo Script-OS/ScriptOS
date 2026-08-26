@@ -1028,6 +1028,17 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   HiveBase RISC-V cross check通过；本切片没有绕过上一条披露的legacy QEMU LOAD重叠，也没有
   宣称QEMU运行证据。Native `Device=19` CapInvoke、SYSTEM driver/Buffer adapter、DMA control object、
   interrupt/queue/reset transport仍是DEV-1的剩余gate。
+- **Progress（2026-08-27，Native Device v1不可达generation-owner slice）**：Native ABI固定
+  `MapMmio=1/UnmapMmio=2`与exact 48-byte immutable Buffer descriptor，不引入raw syscall、SBI
+  personality、旧operation alias或物理地址字段。kernel将lease/MMIO恢复与隔离状态合并为唯一
+  `DeviceGatewaySession`，并新增move持有该session与ledger唯一operation namespace的
+  `DeviceGenerationOwner`。Map在副作用前验证Device/Buffer handle、MapMmio/Buffer.Read grant、
+  revocation、finite BootMonotonic deadline、descriptor、live StartFact lifecycle epoch与AddressSpace；
+  Unmap是exact ownership-scoped teardown，不因Map right到期/撤销而被困住。每Device generation的
+  mapping key严格递增，Prepared复用原operation，Live与Released exact重试不重复gateway effect，bounded
+  tombstone复用后旧key仍Stale。SoS host 378 tests通过；production trap刻意保持UnsupportedOperation，
+  只有BootGeneration owner、SYSTEM driver和真实初始Device/Buffer handles能整提交发布时才允许打开。
+  因此本条只闭合wire/owner/mechanism，不改变DEV-1 `ACTIVE`状态，也不声称QEMU T3。
 - **Required gates**：T1、T3–T5；外部 harness 对账 QEMU DTB 与 resource inventory；
   `-m` 最小值/256MiB/512MiB/1GiB 的全部 range 都被保留或纳管；`-smp 1/2/4` 的
   enabled hart 全部 online/schedulable；多 block image size 与多盘下 config capacity
