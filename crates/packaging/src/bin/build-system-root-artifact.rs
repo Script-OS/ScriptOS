@@ -8,7 +8,9 @@ use packaging::system_root_package::{
     build_system_root_package_artifact, NativeBuildContract, SystemRootPackageBuildError,
     SystemRootPackageDependency, SystemRootPackagePolicy,
 };
-use shared::system_boot::{pm_ready_contract_digest, PM_ENTRY_CONTRACT_ID};
+use shared::system_boot::{
+    mm_ready_contract_digest, pm_ready_contract_digest, MM_ENTRY_CONTRACT_ID, PM_ENTRY_CONTRACT_ID,
+};
 
 fn main() {
     if let Err(error) = run() {
@@ -241,12 +243,14 @@ fn hex_nibble(byte: u8, name: &str) -> Result<u8, String> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SystemRootContract {
     PmV1,
+    MmV1,
 }
 
 impl SystemRootContract {
     fn parse(value: &OsStr) -> Result<Self, String> {
         match value.to_str() {
             Some("pm-v1") => Ok(Self::PmV1),
+            Some("mm-v1") => Ok(Self::MmV1),
             Some(value) => Err(format!("unknown SYSTEM root contract {value}")),
             None => Err("SYSTEM root contract is not UTF-8".into()),
         }
@@ -255,12 +259,14 @@ impl SystemRootContract {
     fn entry_contract(self) -> shared::startup_abi::EntryContractId {
         match self {
             Self::PmV1 => PM_ENTRY_CONTRACT_ID,
+            Self::MmV1 => MM_ENTRY_CONTRACT_ID,
         }
     }
 
     fn ready_contract_digest(self) -> [u8; 32] {
         match self {
             Self::PmV1 => pm_ready_contract_digest(),
+            Self::MmV1 => mm_ready_contract_digest(),
         }
     }
 }
@@ -378,5 +384,13 @@ mod tests {
         .is_err());
 
         assert!(SystemRootContract::parse(OsStr::new("unknown-v1")).is_err());
+    }
+
+    #[test]
+    fn mm_contract_selects_the_exact_entry_and_ready_contracts() {
+        let contract = SystemRootContract::parse(OsStr::new("mm-v1")).unwrap();
+        assert_eq!(contract, SystemRootContract::MmV1);
+        assert_eq!(contract.entry_contract(), MM_ENTRY_CONTRACT_ID);
+        assert_eq!(contract.ready_contract_digest(), mm_ready_contract_digest());
     }
 }

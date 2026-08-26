@@ -266,6 +266,18 @@ impl BootRootMaterializationReceipt {
         self.launch_operation
     }
 
+    pub(crate) const fn root_input_digest(self) -> [u8; 32] {
+        self.root_input_digest
+    }
+
+    pub(crate) const fn resident_pages(self) -> u64 {
+        self.resident_pages
+    }
+
+    pub(crate) const fn resident_attachments(self) -> u64 {
+        self.resident_attachments
+    }
+
     pub(crate) const fn materialization_digest(self) -> [u8; 32] {
         self.materialization_digest
     }

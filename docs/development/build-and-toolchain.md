@@ -22,9 +22,10 @@ plan/image 的工具链闭环；它不能被 machine manifest 当作 PM/MM 等 S
 
 - Rust workspace 的 crate 图和 dependency pin 以根 `Cargo.toml`、`Cargo.lock` 与各 crate
   manifest 为准；不得靠开发者机器上的全局默认 toolchain 猜测。
-- 当前系统 crate 使用 rustup 的 stable `cargo`/`rustc` 构建；ScriptOS app 的 POC cross
-  build 额外指定 `riscv64gc-unknown-none-elf`。正式 Native ELF 切换后，目标必须改为经
-  ABI-3 验证的 ScriptOS custom target，旧 unknown-none flat 输出不能继续冒充正式格式。
+- host 工具与 host tests 使用 rustup stable；SoS formal image、Native probe 与真实 SYSTEM roots
+  使用仓库固定的 `nightly-2026-07-20 + rust-src + targets/scriptos-rv64.json + build-std` 契约。
+  `riscv64gc-unknown-none-elf` 只可构建独立 HiveBase/boot 机制目标，不能作为 ScriptOS Native VU
+  或 SYSTEM root package 输入；旧 unknown-none flat 输出不能冒充正式格式。
 - 固件只通过 `crates/boot/build-fw.sh` 构建。该脚本负责固定 upstream commit、toolchain、
   仓库内完整 Cargo.lock、唯一已批准补丁、配置和产物 hash，并以 `--locked` 拒绝解析
   漂移。只锁 commit/toolchain 而让上游未跟踪的 Cargo.lock 每次重解不属于可复现构建。
@@ -36,7 +37,7 @@ plan/image 的工具链闭环；它不能被 machine manifest 当作 PM/MM 等 S
   `0x85000000` linker/flat binary，也不能与legacy QEMU binary合成一个runtime-selectable image。
 - BootServiceSet root 同样先由正式 ScriptOS Native RV64 target 生成PIE，再由host-only root
   producer变成canonical `RootImagePlan + RootImageBytes`。kernel与root共用ELF load-segment安全校验，
--  但root另受当前Startup/Loader revision、non-executable stack与root mapping ceiling约束。底层
+  但root另受当前Startup/Loader revision、non-executable stack与root mapping ceiling约束。底层
   `build_root_elf_artifact` 只物化调用方已经选定的package/image/stack事实，不选择
   SYSTEM root roster、workspace、grant或签名；它不对外提供允许手填package digest的
   SYSTEM-root CLI。旧`sos-services` fixed-address/legacy ABI工件不得冒充该输入。
@@ -48,7 +49,10 @@ plan/image 的工具链闭环；它不能被 machine manifest 当作 PM/MM 等 S
   --linker-script <linker.ld> [--dependency-binding <slot:64-hex>]...`。root contract来自shared
   canonical vocabulary，不接受外部Entry/Ready digest；producer从raw ELF、实际Native构建契约与
   严格递增的exact dependency slot bindings派生PackageRevision。当前实现的第一个契约是
-  `pm-v1`；它只形成真实PM package/root artifact，十个root未闭合前不进machine manifest。
+  `pm-v1`，第二个是`mm-v1`。`scriptos-pm` 与 `scriptos-mm` 都是 relocation-free、zero-entry
+  ET_DYN；MM 的最大 closed-world import stream 直接形成其 BootWired `.bss` capacity，不依赖 heap。
+  两者目前只形成真实 SYSTEM package/root artifacts；closed-world root roster 未闭合前不进 machine
+  manifest，也不把固定的十个 root、A/B workspace 或某个测试拓扑写成实现前提。
   两个输出均使用`create_new + sync_all`且写失败会
   删除本次已创建的另一半，不覆盖既有文件。两个任意路径不存在跨文件系统事务，因此这只是
   no-clobber/failure-atomic builder边界，不是可发布的BootGeneration；后续bundle producer必须

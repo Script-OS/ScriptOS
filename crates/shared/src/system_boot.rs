@@ -4,6 +4,12 @@
 //! It only keeps the service artifact, D125 manifest producer and formal verifier on one exact
 //! role/EntryContract/initial-slot vocabulary.
 
+#[cfg(feature = "boot-handoff")]
+use crate::boot_memory_import::{
+    BOOT_MEMORY_IMPORT_HEADER_WORDS, BOOT_MEMORY_IMPORT_OBJECT_PAYLOAD_WORDS,
+    BOOT_MEMORY_IMPORT_PAGE_PAYLOAD_WORDS, BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS,
+    BOOT_MEMORY_IMPORT_ROOT_PAYLOAD_WORDS, BOOT_MEMORY_IMPORT_STREAM_REVISION,
+};
 use crate::{
     kernel_abi::{HandleType, RawHandle},
     startup_abi::EntryContractId,
@@ -21,11 +27,34 @@ pub const PM_ENTRY_CONTRACT_ID: EntryContractId = match EntryContractId::new(*b"
     None => panic!("the PM EntryContract identifier must be non-zero"),
 };
 
+pub const MM_ENTRY_CONTRACT_ID: EntryContractId = match EntryContractId::new(*b"SOS.MM.BOOT.v1!!") {
+    Some(value) => value,
+    None => panic!("the SYSTEM MM EntryContract identifier must be non-zero"),
+};
+
 pub const PM_PROCESS_SELF_SLOT: u32 = 0;
 pub const PM_FIRST_CHILD_PERMIT_SLOT: u32 = 1;
 pub const PM_LAST_CHILD_PERMIT_SLOT: u32 = C3_SYSTEM_ROOT_COUNT - 1;
 pub const PM_BOOT_CLOCK_SLOT: u32 = C3_SYSTEM_ROOT_COUNT;
 pub const BOOT_INITIAL_HANDLE_GENERATION: u32 = 1;
+
+pub const MM_PROCESS_SELF_SLOT: u32 = 0;
+pub const MM_BOOT_MEMORY_HANDOFF_SLOT: u32 = 1;
+/// C2/C3 production leaf profile. This is a closed-world implementation ceiling, not a Native
+/// ABI promise; changing it changes the SYSTEM MM package and BootGeneration policy together.
+#[cfg(feature = "boot-handoff")]
+pub const MM_BOOT_IMPORT_MAX_RESIDENT_PAGES: usize = 1024;
+#[cfg(feature = "boot-handoff")]
+pub const MM_BOOT_IMPORT_MAX_OBJECTS: usize =
+    crate::boot_bundle::MAX_BOOT_ROOTS * crate::boot_root::MAX_ROOT_IMAGE_MAPPINGS;
+#[cfg(feature = "boot-handoff")]
+pub const MM_BOOT_IMPORT_MAX_WORDS: usize = BOOT_MEMORY_IMPORT_HEADER_WORDS
+    + crate::boot_bundle::MAX_BOOT_ROOTS
+        * (BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS + BOOT_MEMORY_IMPORT_ROOT_PAYLOAD_WORDS)
+    + MM_BOOT_IMPORT_MAX_OBJECTS
+        * (BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS + BOOT_MEMORY_IMPORT_OBJECT_PAYLOAD_WORDS)
+    + MM_BOOT_IMPORT_MAX_RESIDENT_PAGES
+        * (BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS + BOOT_MEMORY_IMPORT_PAGE_PAYLOAD_WORDS);
 
 /// A bounded request deadline slice. This is not the StartPermit authority lifetime: the kernel
 /// independently checks the permit's machine-policy deadline on every attempt.
@@ -33,6 +62,8 @@ pub const PM_BOOT_REQUEST_WINDOW_TICKS: u64 = 1_000_000;
 
 pub const PM_READY_CONTRACT_DOMAIN: &[u8] = b"ScriptOS PM BootCoordinator ReadyContract v1\0";
 pub const PM_FAILURE_DOMAIN: &[u8] = b"ScriptOS PM BootCoordinator Failure v1\0";
+pub const MM_READY_CONTRACT_DOMAIN: &[u8] = b"ScriptOS SYSTEM MM BootRegistry ReadyContract v1\0";
+pub const MM_FAILURE_DOMAIN: &[u8] = b"ScriptOS SYSTEM MM BootRegistry Failure v1\0";
 
 pub const fn pm_process_self_handle() -> RawHandle {
     match RawHandle::new(
@@ -68,6 +99,28 @@ pub const fn pm_boot_clock_handle() -> RawHandle {
     }
 }
 
+pub const fn mm_process_self_handle() -> RawHandle {
+    match RawHandle::new(
+        MM_PROCESS_SELF_SLOT,
+        BOOT_INITIAL_HANDLE_GENERATION,
+        HandleType::Process,
+    ) {
+        Some(value) => value,
+        None => panic!("the canonical SYSTEM MM ProcessSelf handle must be representable"),
+    }
+}
+
+pub const fn mm_boot_memory_handoff_handle() -> RawHandle {
+    match RawHandle::new(
+        MM_BOOT_MEMORY_HANDOFF_SLOT,
+        BOOT_INITIAL_HANDLE_GENERATION,
+        HandleType::BootMemoryHandoff,
+    ) {
+        Some(value) => value,
+        None => panic!("the canonical SYSTEM MM handoff handle must be representable"),
+    }
+}
+
 #[cfg(feature = "boot-handoff")]
 pub fn pm_ready_contract_digest() -> [u8; 32] {
     *blake3::hash(PM_READY_CONTRACT_DOMAIN).as_bytes()
@@ -77,6 +130,24 @@ pub fn pm_ready_contract_digest() -> [u8; 32] {
 pub fn pm_failure_digest(stage: u32, status: u32) -> [u8; 32] {
     let mut hasher = blake3::Hasher::new();
     hasher.update(PM_FAILURE_DOMAIN);
+    hasher.update(&stage.to_le_bytes());
+    hasher.update(&status.to_le_bytes());
+    *hasher.finalize().as_bytes()
+}
+
+#[cfg(feature = "boot-handoff")]
+pub fn mm_ready_contract_digest() -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(MM_READY_CONTRACT_DOMAIN);
+    hasher.update(&BOOT_MEMORY_IMPORT_STREAM_REVISION.to_le_bytes());
+    *hasher.finalize().as_bytes()
+}
+
+#[cfg(feature = "boot-handoff")]
+pub fn mm_failure_digest(stage: u32, status: u32) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(MM_FAILURE_DOMAIN);
+    hasher.update(&BOOT_MEMORY_IMPORT_STREAM_REVISION.to_le_bytes());
     hasher.update(&stage.to_le_bytes());
     hasher.update(&status.to_le_bytes());
     *hasher.finalize().as_bytes()
@@ -110,6 +181,22 @@ mod tests {
 
     #[cfg(feature = "boot-handoff")]
     #[test]
+    fn mm_initial_handles_and_wired_import_capacity_are_exact() {
+        let process = mm_process_self_handle().decode().unwrap();
+        assert_eq!(process.slot, MM_PROCESS_SELF_SLOT);
+        assert_eq!(process.generation, BOOT_INITIAL_HANDLE_GENERATION);
+        assert_eq!(process.kind, HandleType::Process);
+
+        let handoff = mm_boot_memory_handoff_handle().decode().unwrap();
+        assert_eq!(handoff.slot, MM_BOOT_MEMORY_HANDOFF_SLOT);
+        assert_eq!(handoff.generation, BOOT_INITIAL_HANDLE_GENERATION);
+        assert_eq!(handoff.kind, HandleType::BootMemoryHandoff);
+        assert_eq!(MM_BOOT_IMPORT_MAX_OBJECTS, 128);
+        assert_eq!(MM_BOOT_IMPORT_MAX_WORDS, 35_842);
+    }
+
+    #[cfg(feature = "boot-handoff")]
+    #[test]
     fn pm_ready_and_failure_domains_are_nonzero_and_separated() {
         let ready = pm_ready_contract_digest();
         let first = pm_failure_digest(1, 2);
@@ -118,5 +205,12 @@ mod tests {
         assert_ne!(first, [0; 32]);
         assert_ne!(ready, first);
         assert_ne!(first, second);
+
+        let mm_ready = mm_ready_contract_digest();
+        let mm_failure = mm_failure_digest(1, 2);
+        assert_ne!(mm_ready, [0; 32]);
+        assert_ne!(mm_failure, [0; 32]);
+        assert_ne!(mm_ready, ready);
+        assert_ne!(mm_failure, first);
     }
 }

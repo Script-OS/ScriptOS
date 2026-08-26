@@ -9,8 +9,10 @@ use shared::kernel_abi::{
     decode_request, unpack_wait_observation, AbsoluteDeadline, CapInvokeControl, CapInvokeRequest,
     CurrentExecutionRequest, DecodedKernelRequest, InvokeMode, KernelCall, KernelStatus, RawHandle,
     TrapRequestWords, WaitArguments, WaitControlRequest, WaitControlWord, WaitOperation,
-    CLOCK_OPERATION_NOW, META_OPERATION_CLOSE, START_PERMIT_OPERATION_COMMIT,
-    START_PERMIT_READY_COMMIT_ELIGIBLE, START_PERMIT_READY_MASK, START_PERMIT_READY_TERMINAL,
+    BOOT_MEMORY_HANDOFF_OPERATION_SNAPSHOT_DESCRIBE, BOOT_MEMORY_HANDOFF_OPERATION_SNAPSHOT_READ,
+    BOOT_MEMORY_HANDOFF_SNAPSHOT_CHUNK_WORDS, CLOCK_OPERATION_NOW, META_OPERATION_CLOSE,
+    START_PERMIT_OPERATION_COMMIT, START_PERMIT_READY_COMMIT_ELIGIBLE, START_PERMIT_READY_MASK,
+    START_PERMIT_READY_TERMINAL,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -136,6 +138,45 @@ impl TrapCall {
                 .expect("Close(StartPermit) fixed control is canonical"),
             deadline: AbsoluteDeadline::new(0, 0),
             inline_words: [0, 0],
+            descriptor: RawHandle::INVALID,
+        })
+    }
+
+    /// Query the immutable snapshot shape owned by one exact Armed BootMemoryHandoff.
+    pub fn boot_memory_snapshot_describe(target: RawHandle) -> Result<Self, KernelStatus> {
+        require_handle_type(target, shared::kernel_abi::HandleType::BootMemoryHandoff)?;
+        Self::cap_invoke(CapInvokeRequest {
+            target,
+            control: CapInvokeControl::new(
+                BOOT_MEMORY_HANDOFF_OPERATION_SNAPSHOT_DESCRIBE,
+                InvokeMode::Blocking,
+                0,
+                0,
+            )
+            .expect("BootMemoryHandoff::SnapshotDescribe fixed control is canonical"),
+            deadline: AbsoluteDeadline::new(0, 0),
+            inline_words: [0, 0],
+            descriptor: RawHandle::INVALID,
+        })
+    }
+
+    /// Read one fixed three-word canonical chunk. `chunk_index` is an ordinal, never a pointer.
+    pub fn boot_memory_snapshot_read(
+        target: RawHandle,
+        chunk_index: u64,
+    ) -> Result<Self, KernelStatus> {
+        require_handle_type(target, shared::kernel_abi::HandleType::BootMemoryHandoff)?;
+        Self::cap_invoke(CapInvokeRequest {
+            target,
+            control: CapInvokeControl::new(
+                BOOT_MEMORY_HANDOFF_OPERATION_SNAPSHOT_READ,
+                InvokeMode::Blocking,
+                1,
+                0,
+            )
+            .expect("BootMemoryHandoff::SnapshotRead fixed control is canonical"),
+            deadline: AbsoluteDeadline::new(0, 0),
+            inline_words: [chunk_index, 0],
             descriptor: RawHandle::INVALID,
         })
     }
@@ -320,6 +361,59 @@ pub struct BootMonotonicInstant {
 pub struct StartCommitResult {
     lifecycle_epoch: u64,
     start_commit_sequence: u64,
+}
+
+/// Authority-free shape of the immutable boot-memory stream. The handoff handle remains the
+/// authority; this value is only bounded data used to size the SYSTEM MM staging pass.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BootMemorySnapshotDescription {
+    schema_revision: u32,
+    logical_word_count: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BootMemorySnapshotChunk {
+    words: [u64; BOOT_MEMORY_HANDOFF_SNAPSHOT_CHUNK_WORDS as usize],
+}
+
+impl BootMemorySnapshotDescription {
+    pub fn from_call_success(result: KernelCallSuccess) -> Result<Self, KernelCallError> {
+        if result.words[0] == 0
+            || result.words[0] > u32::MAX as u64
+            || result.words[1] == 0
+            || result.words[2] != BOOT_MEMORY_HANDOFF_SNAPSHOT_CHUNK_WORDS
+        {
+            return Err(KernelCallError::NonCanonicalSuccess);
+        }
+        Ok(Self {
+            schema_revision: result.words[0] as u32,
+            logical_word_count: result.words[1],
+        })
+    }
+
+    pub const fn schema_revision(self) -> u32 {
+        self.schema_revision
+    }
+
+    pub const fn logical_word_count(self) -> u64 {
+        self.logical_word_count
+    }
+
+    pub const fn chunk_count(self) -> u64 {
+        1 + (self.logical_word_count - 1) / BOOT_MEMORY_HANDOFF_SNAPSHOT_CHUNK_WORDS
+    }
+}
+
+impl BootMemorySnapshotChunk {
+    pub const fn from_call_success(result: KernelCallSuccess) -> Self {
+        Self {
+            words: result.words,
+        }
+    }
+
+    pub const fn words(self) -> [u64; BOOT_MEMORY_HANDOFF_SNAPSHOT_CHUNK_WORDS as usize] {
+        self.words
+    }
 }
 
 /// Exact StartPermit level returned by WaitOne. The level may change immediately after the
@@ -561,6 +655,47 @@ mod tests {
             TrapCall::clock_now(RawHandle::new(11, 2, HandleType::File).unwrap()),
             Err(KernelStatus::WrongHandleType)
         );
+        let handoff = RawHandle::new(11, 2, HandleType::BootMemoryHandoff).unwrap();
+        let describe = TrapCall::boot_memory_snapshot_describe(handoff).unwrap();
+        assert_eq!(
+            decode_request(describe.call() as u64, describe.words()),
+            Ok(DecodedKernelRequest::CapInvoke(CapInvokeRequest {
+                target: handoff,
+                control: CapInvokeControl::new(
+                    BOOT_MEMORY_HANDOFF_OPERATION_SNAPSHOT_DESCRIBE,
+                    InvokeMode::Blocking,
+                    0,
+                    0,
+                )
+                .unwrap(),
+                deadline: AbsoluteDeadline::new(0, 0),
+                inline_words: [0, 0],
+                descriptor: RawHandle::INVALID,
+            }))
+        );
+        let read = TrapCall::boot_memory_snapshot_read(handoff, 19).unwrap();
+        assert_eq!(
+            decode_request(read.call() as u64, read.words()),
+            Ok(DecodedKernelRequest::CapInvoke(CapInvokeRequest {
+                target: handoff,
+                control: CapInvokeControl::new(
+                    BOOT_MEMORY_HANDOFF_OPERATION_SNAPSHOT_READ,
+                    InvokeMode::Blocking,
+                    1,
+                    0,
+                )
+                .unwrap(),
+                deadline: AbsoluteDeadline::new(0, 0),
+                inline_words: [19, 0],
+                descriptor: RawHandle::INVALID,
+            }))
+        );
+        assert_eq!(
+            TrapCall::boot_memory_snapshot_describe(
+                RawHandle::new(11, 2, HandleType::File).unwrap()
+            ),
+            Err(KernelStatus::WrongHandleType)
+        );
         let permit = RawHandle::new(12, 4, HandleType::StartPermit).unwrap();
         let commit_deadline = AbsoluteDeadline::new(500, 7);
         let commit = TrapCall::start_commit(permit, commit_deadline).unwrap();
@@ -696,6 +831,32 @@ mod tests {
                 Err(KernelCallError::NonCanonicalSuccess)
             );
         }
+        let description = BootMemorySnapshotDescription::from_call_success(KernelCallSuccess {
+            words: [1, 7, BOOT_MEMORY_HANDOFF_SNAPSHOT_CHUNK_WORDS],
+        })
+        .unwrap();
+        assert_eq!(description.schema_revision(), 1);
+        assert_eq!(description.logical_word_count(), 7);
+        assert_eq!(description.chunk_count(), 3);
+        for words in [
+            [0, 7, BOOT_MEMORY_HANDOFF_SNAPSHOT_CHUNK_WORDS],
+            [1, 0, BOOT_MEMORY_HANDOFF_SNAPSHOT_CHUNK_WORDS],
+            [1, 7, BOOT_MEMORY_HANDOFF_SNAPSHOT_CHUNK_WORDS - 1],
+            [
+                u64::from(u32::MAX) + 1,
+                7,
+                BOOT_MEMORY_HANDOFF_SNAPSHOT_CHUNK_WORDS,
+            ],
+        ] {
+            assert_eq!(
+                BootMemorySnapshotDescription::from_call_success(KernelCallSuccess { words }),
+                Err(KernelCallError::NonCanonicalSuccess)
+            );
+        }
+        let chunk = BootMemorySnapshotChunk::from_call_success(KernelCallSuccess {
+            words: [11, 12, 13],
+        });
+        assert_eq!(chunk.words(), [11, 12, 13]);
         let wait_result = StartPermitWaitResult::from_call_success(KernelCallSuccess {
             words: [0, 13, u64::from(START_PERMIT_READY_COMMIT_ELIGIBLE) << 32],
         })

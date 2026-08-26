@@ -283,6 +283,14 @@ pub const LAUNCH_AUTHORITY_OPERATION_START_PREPARE: OperationId = OperationId(1)
 pub const START_PERMIT_OPERATION_STAGE_HANDLES: OperationId = OperationId(1);
 pub const START_PERMIT_OPERATION_COMMIT: OperationId = OperationId(2);
 
+/// `BootMemoryHandoff` v1 的只读 bootstrap snapshot interface。它只在 exact
+/// Armed handoff 上可用；数据本身不是 capability，最终所有权转移仍由
+/// SYSTEM MM 的 current-execution Ready composite 提交。
+pub const BOOT_MEMORY_HANDOFF_OPERATION_SNAPSHOT_DESCRIBE: OperationId = OperationId(1);
+pub const BOOT_MEMORY_HANDOFF_OPERATION_SNAPSHOT_READ: OperationId = OperationId(2);
+/// 每次 SnapshotRead 在成功结果中返回的固定 word 数。
+pub const BOOT_MEMORY_HANDOFF_SNAPSHOT_CHUNK_WORDS: u64 = 3;
+
 /// BootMonotonic Clock v1 is a normal typed Clock interface, not a new authority handle.
 pub const BOOT_MONOTONIC_CLOCK_INTERFACE_ID: [u64; 2] =
     [0x534f_5342_4d43_4c4b, 0x0000_0000_0000_0001];
@@ -1188,6 +1196,24 @@ fn decode_cap_invoke(words: [u64; 7]) -> Result<DecodedKernelRequest, KernelStat
         {
             return Err(KernelStatus::InvalidDescriptor);
         }
+        (HandleType::BootMemoryHandoff, BOOT_MEMORY_HANDOFF_OPERATION_SNAPSHOT_DESCRIBE)
+            if control.mode() != InvokeMode::Blocking
+                || control.inline_count() != 0
+                || control.attachment_count() != 0
+                || deadline != AbsoluteDeadline::new(0, 0)
+                || descriptor != RawHandle::INVALID =>
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        (HandleType::BootMemoryHandoff, BOOT_MEMORY_HANDOFF_OPERATION_SNAPSHOT_READ)
+            if control.mode() != InvokeMode::Blocking
+                || control.inline_count() != 1
+                || control.attachment_count() != 0
+                || deadline != AbsoluteDeadline::new(0, 0)
+                || descriptor != RawHandle::INVALID =>
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
         _ => {}
     }
 
@@ -1750,6 +1776,76 @@ mod tests {
         ] {
             assert_eq!(
                 decode_request(KernelCall::CapInvoke as u64, TrapRequestWords { words }),
+                Err(KernelStatus::InvalidDescriptor)
+            );
+        }
+    }
+
+    #[test]
+    fn request_decoder_enforces_boot_memory_snapshot_shapes() {
+        let handoff = RawHandle::new(7, 3, HandleType::BootMemoryHandoff).unwrap();
+        let describe = CapInvokeControl::new(
+            BOOT_MEMORY_HANDOFF_OPERATION_SNAPSHOT_DESCRIBE,
+            InvokeMode::Blocking,
+            0,
+            0,
+        )
+        .unwrap();
+        assert!(matches!(
+            decode_request(
+                KernelCall::CapInvoke as u64,
+                TrapRequestWords {
+                    words: [handoff.raw(), describe.raw(), 0, 0, 0, 0, 0],
+                },
+            ),
+            Ok(DecodedKernelRequest::CapInvoke(_))
+        ));
+
+        let read = CapInvokeControl::new(
+            BOOT_MEMORY_HANDOFF_OPERATION_SNAPSHOT_READ,
+            InvokeMode::Blocking,
+            1,
+            0,
+        )
+        .unwrap();
+        assert_eq!(
+            decode_request(
+                KernelCall::CapInvoke as u64,
+                TrapRequestWords {
+                    words: [handoff.raw(), read.raw(), 0, 0, 11, 0, 0],
+                },
+            ),
+            Ok(DecodedKernelRequest::CapInvoke(CapInvokeRequest {
+                target: handoff,
+                control: read,
+                deadline: AbsoluteDeadline::new(0, 0),
+                inline_words: [11, 0],
+                descriptor: RawHandle::INVALID,
+            }))
+        );
+
+        for words in [
+            [handoff.raw(), describe.raw(), 1, 0, 0, 0, 0],
+            [
+                handoff.raw(),
+                CapInvokeControl::new(
+                    BOOT_MEMORY_HANDOFF_OPERATION_SNAPSHOT_READ,
+                    InvokeMode::Blocking,
+                    0,
+                    0,
+                )
+                .unwrap()
+                .raw(),
+                0,
+                0,
+                0,
+                0,
+                0,
+            ],
+            [handoff.raw(), read.raw(), 0, 0, 11, 1, 0],
+        ] {
+            assert_eq!(
+                decode_request(KernelCall::CapInvoke as u64, TrapRequestWords { words },),
                 Err(KernelStatus::InvalidDescriptor)
             );
         }

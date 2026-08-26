@@ -461,19 +461,38 @@ MM StartedNotReady
        5. publish MM Ready
 ```
 
+staging 的生产数据面就是 handoff 本身的两个只读 operation，不新增 Buffer/共享窗口：
+
+- `SnapshotDescribe` 返回 `(stream revision, logical u64 word count, chunk words=3)`；
+- `SnapshotRead(chunk_index)` 返回 exact 三个 `u64`，末块非逻辑尾部为零。
+
+调用形状固定为 Blocking、零 deadline、零 descriptor、零 attachment；Read 只有一个 inline ordinal。
+每次调用都从当前执行 Process 的 kernel-owned `StartFact` 和 initial table 中解析 exact handoff，核对
+`Armed`、generation、role、Process/Thread/AddressSpace/lifecycle/table/registry binding。读取不产生
+cursor、read receipt 或 import authority，同一 chunk 可以等值重试。MM v1 把所有 chunk 写入唯一
+bootstrap Thread 独占的 fixed-capacity `BootWired .bss`；这一过程不依赖 heap、pager、VFS 或普通
+IPC。容量不足先于任何 read 拒绝，流校验失败在 Ready 前以 SYSTEM-MM-specific ReadyFailed 终结。
+
+canonical stream 由 explicit little-endian `u64` header/root/object/page records 构成，record ordinal
+分别按 root index、object slot、resident journal index 递增。它覆盖 actual namespace high-water、
+完整 root lifecycle/layout/table、MemoryObject/MappingRecord/AddressSpace 与 resident/content/policy/
+seal/accounting facts；所有 reserved/padding 必须为零。`transfer_digest` 对除其自身字段外的全部 words
+做域分离 BLAKE3-256。stream 只给 generation-qualified locator，不给 GPA/HPA/PTE pointer/backing/
+rollback authority；也不含尚未发生的 ready-contract/import-operation digest。
+
 这里的 `typed prepared receipt` 不进入 Native ABI，也不占用新的 `HandleType`。kernel 只定义
 私有 `BootMemoryImportGateway` 契约；具体 MM adapter 以自身不可复制的关联 receipt 保存已经完成
-的 staging operation。kernel 交给 gateway 的 snapshot 是短期只读借用，按 canonical root index、
-object slot 与 resident-page index 暴露 exact facts；gateway 不获得 materializer journal、page/PTE
-token、裸物理地址选择权或第二份 kernel registry。snapshot 的 transfer digest 由 kernel 从完整
-registry namespace high-water、每 root lifecycle/layout/table、每 object MappingRecord 以及每页
-resident/content/seal/accounting fact重算，MM 返回一个相同数字不能替代导入。
+的 staging operation。真实 gateway 不负责跨地址空间写 MM 内存；它在 Ready composite 的最后可失败
+点核对 exact trusted MM identity、同一 transfer stream、ready contract 与 authority-derived import
+operation，并返回 kernel-local move-only commit plan。gateway 不获得 materializer journal、page/PTE
+token、裸物理地址选择权或第二份 kernel registry；MM 返回一个相同 digest 不能替代 kernel 逐项重算。
 
 import operation digest 由 handoff authority 对 exact Armed object、MM Process/lifecycle epoch、
 InitialHandleTable snapshot、真实 StartCommit sequence、registry/transfer digest 与 ready contract
 做域分离派生。SYSTEM MM 把它作为私有 staging 的唯一幂等键，但不能选择或修改它。kernel 在
 调用 gateway 前已经完成 handoff 与 generation-ledger 的所有可失败 preflight；因此
-`prepare_import` 成功之后，`commit_import`、materializer retirement、handoff consume、ledger fact
+`prepare_import` 不接收 caller pointer/通用 Buffer，也不声称证明另一地址空间内某个 Rust container
+的内部正确性；SYSTEM MM 的信任模型是 trusted/fail-stop。成功之后，`commit_import`、materializer retirement、handoff consume、ledger fact
 记录和 Ready publish 必须全部不可失败。若 gateway 无法保证“失败无残留、成功可不可失败提交”，
 则该实现不能进入 production adapter。
 

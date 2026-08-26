@@ -18,6 +18,12 @@ use core::mem::MaybeUninit;
 
 use shared::{
     boot_bundle::MAX_BOOT_ROOTS,
+    boot_memory_import::{
+        expected_stream_words, BootMemoryImportTransferHasher, BOOT_MEMORY_IMPORT_HEADER_WORDS,
+        BOOT_MEMORY_IMPORT_OBJECT_PAYLOAD_WORDS, BOOT_MEMORY_IMPORT_PAGE_PAYLOAD_WORDS,
+        BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS, BOOT_MEMORY_IMPORT_ROOT_PAYLOAD_WORDS,
+        BOOT_MEMORY_IMPORT_STREAM_MAGIC, BOOT_MEMORY_IMPORT_STREAM_REVISION,
+    },
     boot_root::{
         BootHandleSourceKind, InitialHandleIntent, RootImageMappingKind,
         MAX_INITIAL_HANDLE_ENTRIES, MAX_ROOT_IMAGE_MAPPINGS, NO_MAPPING_INDEX, ROOT_PAGE_BYTES,
@@ -83,8 +89,6 @@ const CAPACITY_RECEIPT_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootCapacityJournal v2\
 const ROOT_MATERIALIZATION_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootRootMaterialization v2\0";
 const MATERIALIZER_ROLLBACK_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootMaterializerRollback v1\0";
 const FAILED_GENERATION_CLEANUP_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootFailedGenerationCleanup v1\0";
-const MM_TRANSFER_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootMemoryTransfer v1\0";
-
 pub(crate) const MAX_BOOT_MEMORY_OBJECTS: usize = MAX_BOOT_ROOTS * MAX_ROOT_IMAGE_MAPPINGS;
 pub(crate) const MAX_BOOT_RESIDENT_PAGES: usize = vm::PRODUCTION_VM_LEAF_ATTACHMENTS;
 pub(crate) const MAX_BOOT_INITIAL_HANDLES: usize = MAX_BOOT_ROOTS * MAX_INITIAL_HANDLE_ENTRIES;
@@ -665,6 +669,13 @@ pub(crate) struct BootMemoryImportRoot {
     pub(crate) first_object_slot: u32,
     pub(crate) object_count: u32,
     pub(crate) object_set_digest: [u8; 32],
+    pub(crate) launch_authority: ObjectRef,
+    pub(crate) launch_operation: LaunchOperationId,
+    pub(crate) start_permit: ObjectRef,
+    pub(crate) root_input_digest: [u8; 32],
+    pub(crate) resident_pages: u64,
+    pub(crate) resident_attachments: u64,
+    pub(crate) materialization_digest: [u8; 32],
 }
 
 /// SYSTEM MM 私有 staging 所见的 one-object immutable import fact。
@@ -779,6 +790,110 @@ impl BootMemoryImportSnapshot<'_> {
             fact: self.live_page_facts.get(index).copied().flatten()?,
             content_policy: self.content_policies.get(index).copied().flatten()?,
         })
+    }
+
+    fn stream_word_count(&self) -> Result<usize, BootMaterializerError> {
+        expected_stream_words(
+            self.root_count(),
+            self.object_count(),
+            self.resident_page_count(),
+        )
+        .ok_or(BootMaterializerError::CapacityExceeded)
+    }
+
+    fn stream_word(&self, index: usize) -> Result<u64, BootMaterializerError> {
+        let logical_words = self.stream_word_count()?;
+        if index >= logical_words {
+            return Err(BootMaterializerError::CapacityExceeded);
+        }
+        if index < BOOT_MEMORY_IMPORT_HEADER_WORDS {
+            let mut header = [0u64; BOOT_MEMORY_IMPORT_HEADER_WORDS];
+            encode_boot_memory_import_header(self, logical_words, &mut header)?;
+            return Ok(header[index]);
+        }
+
+        let root_record_words =
+            BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS + BOOT_MEMORY_IMPORT_ROOT_PAYLOAD_WORDS;
+        let roots_words = self
+            .root_count()
+            .checked_mul(root_record_words)
+            .ok_or(BootMaterializerError::CapacityExceeded)?;
+        let relative = index - BOOT_MEMORY_IMPORT_HEADER_WORDS;
+        if relative < roots_words {
+            let ordinal = relative / root_record_words;
+            let field = relative % root_record_words;
+            return encode_stream_record_word(
+                1,
+                ordinal,
+                BOOT_MEMORY_IMPORT_ROOT_PAYLOAD_WORDS,
+                field,
+                |payload| encode_boot_memory_import_root(self.root(ordinal), payload),
+            );
+        }
+
+        let object_record_words =
+            BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS + BOOT_MEMORY_IMPORT_OBJECT_PAYLOAD_WORDS;
+        let objects_words = self
+            .object_count()
+            .checked_mul(object_record_words)
+            .ok_or(BootMaterializerError::CapacityExceeded)?;
+        let relative = relative - roots_words;
+        if relative < objects_words {
+            let ordinal = relative / object_record_words;
+            let field = relative % object_record_words;
+            return encode_stream_record_word(
+                2,
+                ordinal,
+                BOOT_MEMORY_IMPORT_OBJECT_PAYLOAD_WORDS,
+                field,
+                |payload| encode_boot_memory_import_object(self.object(ordinal), payload),
+            );
+        }
+
+        let page_record_words =
+            BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS + BOOT_MEMORY_IMPORT_PAGE_PAYLOAD_WORDS;
+        let relative = relative - objects_words;
+        let ordinal = relative / page_record_words;
+        let field = relative % page_record_words;
+        encode_stream_record_word(
+            3,
+            ordinal,
+            BOOT_MEMORY_IMPORT_PAGE_PAYLOAD_WORDS,
+            field,
+            |payload| encode_boot_memory_import_page(self.page(ordinal), payload),
+        )
+    }
+
+    fn stream_chunk(&self, chunk_index: u64) -> Result<[u64; 3], BootMaterializerError> {
+        let chunk_index =
+            usize::try_from(chunk_index).map_err(|_| BootMaterializerError::CapacityExceeded)?;
+        let start = chunk_index
+            .checked_mul(3)
+            .ok_or(BootMaterializerError::CapacityExceeded)?;
+        let logical_words = self.stream_word_count()?;
+        if start >= logical_words {
+            return Err(BootMaterializerError::CapacityExceeded);
+        }
+        let mut chunk = [0u64; 3];
+        for (offset, word) in chunk.iter_mut().enumerate() {
+            let index = start + offset;
+            if index < logical_words {
+                *word = self.stream_word(index)?;
+            }
+        }
+        Ok(chunk)
+    }
+
+    fn canonical_transfer_digest(&self) -> Result<[u8; 32], BootMaterializerError> {
+        let mut hasher = BootMemoryImportTransferHasher::new();
+        for index in 0..self.stream_word_count()? {
+            hasher.update_word(index, self.stream_word(index)?);
+        }
+        let digest = hasher.finalize();
+        if digest_is_zero(&digest) {
+            return Err(BootMaterializerError::NamespaceExhausted);
+        }
+        Ok(digest)
     }
 }
 
@@ -4225,7 +4340,7 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
     {
         let start = caller.into_start_fact();
         let (roots, registry, transfer_digest) =
-            self.preflight_mm_transfer(start, presented_handoff, ready_contract_digest)?;
+            self.preflight_mm_transfer(start, presented_handoff)?;
         let handoff_plan = handoff
             .preflight_import_commit(
                 presented_handoff,
@@ -4269,11 +4384,67 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
         Ok(ledger.commit_mm_handoff_ready(ledger_plan, committed, waits))
     }
 
+    /// Read-only SYSTEM MM bootstrap transport. The caller identity and one-shot handoff are
+    /// revalidated for every call; reads carry no cursor or import authority.
+    pub(crate) fn describe_boot_memory_import_stream(
+        &self,
+        start: StartFact,
+        presented_handoff: ObjectRef,
+    ) -> Result<(u32, u64, u64), BootMaterializerError> {
+        self.with_boot_memory_import_snapshot(start, presented_handoff, |snapshot| {
+            Ok((
+                BOOT_MEMORY_IMPORT_STREAM_REVISION,
+                u64::try_from(snapshot.stream_word_count()?)
+                    .map_err(|_| BootMaterializerError::CapacityExceeded)?,
+                3,
+            ))
+        })
+    }
+
+    pub(crate) fn read_boot_memory_import_stream_chunk(
+        &self,
+        start: StartFact,
+        presented_handoff: ObjectRef,
+        chunk_index: u64,
+    ) -> Result<[u64; 3], BootMaterializerError> {
+        self.with_boot_memory_import_snapshot(start, presented_handoff, |snapshot| {
+            snapshot.stream_chunk(chunk_index)
+        })
+    }
+
+    fn with_boot_memory_import_snapshot<T>(
+        &self,
+        start: StartFact,
+        presented_handoff: ObjectRef,
+        inspect: impl FnOnce(&BootMemoryImportSnapshot<'_>) -> Result<T, BootMaterializerError>,
+    ) -> Result<T, BootMaterializerError> {
+        let (roots, registry, transfer_digest) =
+            self.preflight_mm_transfer(start, presented_handoff)?;
+        let root_count = self.blueprint.root_count as usize;
+        inspect(&BootMemoryImportSnapshot {
+            generation: self.generation,
+            bundle_digest: self.blueprint.bundle_digest,
+            source_lease_epoch: self.source_lease_epoch,
+            registry,
+            mm_start: start,
+            handoff_object: presented_handoff,
+            transfer_digest,
+            import_operation_digest: [0; 32],
+            ready_contract_digest: [0; 32],
+            roots: &roots[..root_count],
+            objects: &self.objects[..self.object_count],
+            mapping_records: &self.mapping_records[..self.reserved_mapping_count],
+            mapping_address_spaces: &self.mapping_address_spaces[..self.reserved_mapping_count],
+            page_locations: &self.page_locations[..self.reserved_page_count],
+            live_page_facts: &self.live_page_facts[..self.reserved_page_count],
+            content_policies: &self.content_policies[..self.reserved_page_count],
+        })
+    }
+
     fn preflight_mm_transfer(
         &self,
         start: StartFact,
         presented_handoff: ObjectRef,
-        ready_contract_digest: [u8; 32],
     ) -> Result<
         (
             [Option<BootMemoryImportRoot>; MAX_BOOT_ROOTS],
@@ -4282,8 +4453,7 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
         ),
         BootMaterializerError,
     > {
-        if self.phase != BootMaterializerPhase::MmStarted || digest_is_zero(&ready_contract_digest)
-        {
+        if self.phase != BootMaterializerPhase::MmStarted {
             return Err(BootMaterializerError::WrongPhase);
         }
         let (expected_handoff, registry) = self.preflight_mm_started_context(start)?;
@@ -4291,16 +4461,8 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
             return Err(BootMaterializerError::WrongTransaction);
         }
 
-        let capacity_digest = self.capacity_journal_digest(registry)?;
+        let _capacity_digest = self.capacity_journal_digest(registry)?;
         let mut roots = [None; MAX_BOOT_ROOTS];
-        let mut hasher = blake3::Hasher::new();
-        hasher.update(MM_TRANSFER_DIGEST_DOMAIN);
-        hash_materializer_provenance(&mut hasher, self);
-        hash_object_registry_receipt(&mut hasher, registry);
-        hasher.update(&capacity_digest);
-        hash_start_fact(&mut hasher, start);
-        hash_object_ref(&mut hasher, presented_handoff);
-        hasher.update(&ready_contract_digest);
 
         for root_index in 0..self.blueprint.root_count as usize {
             let root = self
@@ -4337,9 +4499,6 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
                 return Err(BootMaterializerError::WrongTransaction);
             }
             let root_materialization = self.root_materialization_receipt(root_index, registry)?;
-            hasher.update(&(root_index as u32).to_le_bytes());
-            hasher.update(&root_materialization.materialization_digest());
-            hash_root_object_receipt(&mut hasher, object_set);
             roots[root_index] = Some(BootMemoryImportRoot {
                 root_index: root_index as u32,
                 role: root.role,
@@ -4356,6 +4515,13 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
                 first_object_slot: object_set.first_object_slot,
                 object_count: object_set.object_count,
                 object_set_digest: object_set.object_set_digest,
+                launch_authority: root_materialization.launch_authority(),
+                launch_operation: root_materialization.launch_operation(),
+                start_permit: root_materialization.start_permit(),
+                root_input_digest: root_materialization.root_input_digest(),
+                resident_pages: root_materialization.resident_pages(),
+                resident_attachments: root_materialization.resident_attachments(),
+                materialization_digest: root_materialization.materialization_digest(),
             });
         }
 
@@ -4370,25 +4536,37 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
             if mapping.binding.object != object.object
                 || mapping.binding.security_scope != object.security_scope
                 || mapping.binding.workspace != object.workspace
+                || address_space.generation == 0
             {
                 return Err(BootMaterializerError::WrongTransaction);
             }
-            hash_record(&mut hasher, object);
-            hash_mapping_record(&mut hasher, mapping);
-            hasher.update(&address_space.slot.to_le_bytes());
-            hasher.update(&address_space.generation.to_le_bytes());
         }
         for index in 0..self.reserved_page_count {
             let location = self.page_locations[index].ok_or(BootMaterializerError::WrongPhase)?;
             let fact = self.live_page_facts[index].ok_or(BootMaterializerError::WrongPhase)?;
-            let policy = self.content_policies[index].ok_or(BootMaterializerError::WrongPhase)?;
+            let _policy = self.content_policies[index].ok_or(BootMaterializerError::WrongPhase)?;
             self.validate_live_page(index, location, fact)?;
-            hash_live_page(&mut hasher, location, fact, policy);
         }
-        let transfer_digest = *hasher.finalize().as_bytes();
-        if digest_is_zero(&transfer_digest) {
-            return Err(BootMaterializerError::NamespaceExhausted);
-        }
+        let root_count = self.blueprint.root_count as usize;
+        let snapshot = BootMemoryImportSnapshot {
+            generation: self.generation,
+            bundle_digest: self.blueprint.bundle_digest,
+            source_lease_epoch: self.source_lease_epoch,
+            registry,
+            mm_start: start,
+            handoff_object: presented_handoff,
+            transfer_digest: [0; 32],
+            import_operation_digest: [0; 32],
+            ready_contract_digest: [0; 32],
+            roots: &roots[..root_count],
+            objects: &self.objects[..self.object_count],
+            mapping_records: &self.mapping_records[..self.reserved_mapping_count],
+            mapping_address_spaces: &self.mapping_address_spaces[..self.reserved_mapping_count],
+            page_locations: &self.page_locations[..self.reserved_page_count],
+            live_page_facts: &self.live_page_facts[..self.reserved_page_count],
+            content_policies: &self.content_policies[..self.reserved_page_count],
+        };
+        let transfer_digest = snapshot.canonical_transfer_digest()?;
         Ok((roots, registry, transfer_digest))
     }
 
@@ -7140,6 +7318,370 @@ fn content_source_bytes<'a>(
     root_image_bytes
         .get(start..end)
         .ok_or(BootMaterializerError::InvalidLayout)
+}
+
+fn encode_stream_record_word(
+    tag: u64,
+    ordinal: usize,
+    payload_words: usize,
+    field: usize,
+    encode: impl FnOnce(&mut [u64]) -> Result<(), BootMaterializerError>,
+) -> Result<u64, BootMaterializerError> {
+    match field {
+        0 => return Ok(tag),
+        1 => return u64::try_from(ordinal).map_err(|_| BootMaterializerError::CapacityExceeded),
+        2 => {
+            return u64::try_from(payload_words)
+                .map_err(|_| BootMaterializerError::CapacityExceeded)
+        }
+        _ => {}
+    }
+    if payload_words > BOOT_MEMORY_IMPORT_ROOT_PAYLOAD_WORDS {
+        return Err(BootMaterializerError::CapacityExceeded);
+    }
+    let mut payload = [0u64; BOOT_MEMORY_IMPORT_ROOT_PAYLOAD_WORDS];
+    encode(&mut payload[..payload_words])?;
+    payload
+        .get(field - BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS)
+        .copied()
+        .ok_or(BootMaterializerError::CapacityExceeded)
+}
+
+fn encode_boot_memory_import_header(
+    snapshot: &BootMemoryImportSnapshot<'_>,
+    logical_words: usize,
+    output: &mut [u64; BOOT_MEMORY_IMPORT_HEADER_WORDS],
+) -> Result<(), BootMaterializerError> {
+    let root_count = u32::try_from(snapshot.root_count())
+        .map_err(|_| BootMaterializerError::CapacityExceeded)?;
+    let object_count = u32::try_from(snapshot.object_count())
+        .map_err(|_| BootMaterializerError::CapacityExceeded)?;
+    let page_count = u32::try_from(snapshot.resident_page_count())
+        .map_err(|_| BootMaterializerError::CapacityExceeded)?;
+    output[0] = BOOT_MEMORY_IMPORT_STREAM_MAGIC;
+    output[1] = u64::from(BOOT_MEMORY_IMPORT_STREAM_REVISION);
+    output[2] =
+        u64::try_from(logical_words).map_err(|_| BootMaterializerError::CapacityExceeded)?;
+    output[3] = pack_u32(root_count, object_count);
+    output[4] = pack_u32(page_count, 0);
+    output[5] = snapshot.generation.raw();
+    output[6] = snapshot.source_lease_epoch;
+    put_digest_words(output, 7, snapshot.bundle_digest)?;
+    output[11] = pack_u32(
+        snapshot.registry.next_object_slot(),
+        snapshot.registry.object_slot_generation_high_water(),
+    );
+    output[12] = snapshot.registry.next_mapping_id();
+    output[13] = snapshot.registry.next_security_scope_id();
+    put_digest_words(output, 14, snapshot.registry.registry_digest())?;
+    put_digest_words(output, 18, snapshot.transfer_digest)?;
+    put_object_ref_words(output, 22, snapshot.mm_start.process)?;
+    put_object_ref_words(output, 24, snapshot.mm_start.thread)?;
+    output[26] = snapshot.mm_start.launch.raw();
+    output[27] = snapshot.mm_start.lifecycle_epoch.raw();
+    put_digest_words(
+        output,
+        28,
+        *snapshot.mm_start.initial_grant_digest.as_bytes(),
+    )?;
+    put_digest_words(output, 32, snapshot.mm_start.initial_layout_seal_digest)?;
+    output[36] = pack_identity(
+        snapshot.mm_start.address_space.slot,
+        snapshot.mm_start.address_space.generation,
+    );
+    output[37] = match snapshot.mm_start.issuer {
+        crate::lifecycle::PermitIssuer::BootServiceSet { generation } => generation.raw(),
+        crate::lifecycle::PermitIssuer::Assembler { .. } => {
+            return Err(BootMaterializerError::InvalidContext)
+        }
+    };
+    let (subject_generation, subject_role) = boot_subject(snapshot.mm_start.context.subject)?;
+    output[38] = subject_generation;
+    output[39] = subject_role;
+    output[40] = snapshot.mm_start.context.workspace.raw();
+    output[41] = snapshot.mm_start.context.package_instance.raw();
+    put_object_ref_words(output, 42, snapshot.mm_start.context.process)?;
+    output[44] = u64::from(snapshot.mm_start.abi_revision);
+    output[45] = snapshot.mm_start.start_commit_sequence;
+    put_object_ref_words(output, 46, snapshot.handoff_object)?;
+    Ok(())
+}
+
+fn encode_boot_memory_import_root(
+    root: Option<BootMemoryImportRoot>,
+    output: &mut [u64],
+) -> Result<(), BootMaterializerError> {
+    if output.len() != BOOT_MEMORY_IMPORT_ROOT_PAYLOAD_WORDS {
+        return Err(BootMaterializerError::CapacityExceeded);
+    }
+    let root = root.ok_or(BootMaterializerError::WrongPhase)?;
+    output[0] = pack_u32(root.root_index, 0);
+    output[1] = root.role.raw();
+    put_object_ref_words(output, 2, root.process)?;
+    put_object_ref_words(output, 4, root.thread)?;
+    output[6] = pack_identity(root.address_space.slot, root.address_space.generation);
+    output[7] = root.lifecycle_epoch.raw();
+    let (subject_generation, subject_role) = boot_subject(root.context.subject)?;
+    output[8] = subject_generation;
+    output[9] = subject_role;
+    output[10] = root.context.workspace.raw();
+    output[11] = root.context.package_instance.raw();
+    put_object_ref_words(output, 12, root.context.process)?;
+    put_digest_words(output, 14, root.placement_digest)?;
+    output[18] = root.initial_layout_seal.generation;
+    output[19] = root.initial_layout_seal.launch_operation.raw();
+    output[20] = root.initial_layout_seal.assembly_revision.raw();
+    put_digest_words(output, 21, root.initial_layout_seal.mapping_set_digest)?;
+    match root.initial_layout_seal.pager {
+        InitialPagerMode::BootWired { generation, role } => {
+            output[25] = 1;
+            output[26] = generation.raw();
+            output[27] = role.raw();
+        }
+        InitialPagerMode::ServicePager(_) => return Err(BootMaterializerError::InvalidLayout),
+    }
+    output[28] = u64::from(root.initial_layout_seal.startup_abi_revision);
+    output[29] = root
+        .initial_layout_seal
+        .startup_mapping
+        .map(MappingId::raw)
+        .unwrap_or(0);
+    output[30] = pack_u32(
+        root.initial_layout_seal.startup_data_offset,
+        root.initial_layout_seal.startup_data_bytes,
+    );
+    output[31] = root
+        .initial_layout_seal
+        .env_mapping
+        .map(MappingId::raw)
+        .unwrap_or(0);
+    output[32] = pack_u32(
+        root.initial_layout_seal.layout_generation,
+        root.initial_layout_seal.entropy_quality,
+    );
+    put_digest_words(output, 33, root.initial_layout_seal_digest)?;
+    put_digest_words(output, 37, root.initial_handle_table.bytes())?;
+    output[41] = root.security_scope.raw();
+    output[42] = pack_u32(root.first_object_slot, root.object_count);
+    put_digest_words(output, 43, root.object_set_digest)?;
+    put_object_ref_words(output, 47, root.launch_authority)?;
+    output[49] = root.launch_operation.raw();
+    put_object_ref_words(output, 50, root.start_permit)?;
+    put_digest_words(output, 52, root.root_input_digest)?;
+    output[56] = root.resident_pages;
+    output[57] = root.resident_attachments;
+    put_digest_words(output, 58, root.materialization_digest)?;
+    Ok(())
+}
+
+fn encode_boot_memory_import_object(
+    object: Option<BootMemoryImportObject>,
+    output: &mut [u64],
+) -> Result<(), BootMaterializerError> {
+    if output.len() != BOOT_MEMORY_IMPORT_OBJECT_PAYLOAD_WORDS {
+        return Err(BootMaterializerError::CapacityExceeded);
+    }
+    let BootMemoryImportObject {
+        record,
+        mapping,
+        address_space,
+    } = object.ok_or(BootMaterializerError::WrongPhase)?;
+    output[0] = record.generation.raw();
+    output[1] = pack_u32(record.root_index, record.mapping_index);
+    output[2] = pack_identity(record.object.slot, record.object.generation);
+    output[3] = record.mapping.raw();
+    output[4] = u64::from(record.mapping_generation);
+    output[5] = record.security_scope.raw();
+    output[6] = record.workspace.raw();
+    encode_charge_owner(output, 7, record.charge_owner)?;
+    output[12] = mapping_object_flags(
+        record.kind,
+        record.share,
+        record.read,
+        record.write,
+        record.execute,
+    );
+    output[13] = record.page_count;
+    output[14] = record.base;
+    output[15] = record.size;
+    output[16] = record.alignment;
+    output[17] = record.guard_low_size;
+    output[18] = record.guard_high_size;
+    match record.source {
+        BootMemoryObjectSource::ZeroFill => output[19] = 0,
+        BootMemoryObjectSource::RootImageSlice {
+            root_image_digest,
+            source_offset,
+            source_bytes,
+        } => {
+            output[19] = 1;
+            put_digest_words(output, 20, root_image_digest)?;
+            output[24] = source_offset;
+            output[25] = source_bytes;
+        }
+    }
+
+    output[26] = mapping.id.raw();
+    output[27] = u64::from(mapping.generation);
+    output[28] = pack_identity(
+        mapping.binding.object.slot,
+        mapping.binding.object.generation,
+    );
+    output[29] = mapping.binding.object_page_base;
+    output[30] =
+        u64::from(mapping.binding.kind as u8) | (u64::from(mapping.binding.share as u8) << 8);
+    output[31] = mapping.binding.security_scope.raw();
+    output[32] = mapping.binding.workspace.raw();
+    encode_charge_owner(output, 33, mapping.charge_owner)?;
+    let population = match mapping.initial_population {
+        InitialMappingPopulation::FullyMapped => 0,
+        InitialMappingPopulation::DownwardStack { committed_size } => {
+            output[41] = committed_size;
+            1
+        }
+    };
+    output[38] = u64::from(mapping.read)
+        | (u64::from(mapping.write) << 1)
+        | (u64::from(mapping.execute) << 2)
+        | (u64::from(mapping.content_sealed) << 3)
+        | (population << 8);
+    output[39] = mapping.base;
+    output[40] = mapping.size;
+    output[42] = mapping.alignment;
+    output[43] = mapping.guard_low_size;
+    output[44] = mapping.guard_high_size;
+    output[45] = pack_identity(address_space.slot, address_space.generation);
+    Ok(())
+}
+
+fn encode_boot_memory_import_page(
+    page: Option<BootMemoryImportPage>,
+    output: &mut [u64],
+) -> Result<(), BootMaterializerError> {
+    if output.len() != BOOT_MEMORY_IMPORT_PAGE_PAYLOAD_WORDS {
+        return Err(BootMaterializerError::CapacityExceeded);
+    }
+    let page = page.ok_or(BootMaterializerError::WrongPhase)?;
+    let identity = page.fact.identity();
+    let resident = page.fact.page().resident_id();
+    output[0] = pack_u32(page.root_index, page.mapping_index);
+    output[1] = u64::from(page.page_index);
+    output[2] = page.gva;
+    output[3] = identity.generation().raw();
+    output[4] = identity.source_lease_epoch();
+    output[5] = pack_u32(identity.root_index(), identity.mapping_index());
+    output[6] = u64::from(identity.page_index());
+    output[7] = pack_identity(
+        resident.slot_for_authority(),
+        resident.generation_for_authority(),
+    );
+    output[8] = page.fact.backing_operation();
+    output[9] = page.fact.content_operation();
+    put_digest_words(output, 10, page.fact.content_digest())?;
+    output[14] = page
+        .fact
+        .source()
+        .boot_import_tag()
+        .ok_or(BootMaterializerError::WrongPhase)?;
+    output[15] = page.fact.seal_epoch();
+    match page.content_policy {
+        BootResidentContentPolicy::ZeroPrivate => output[16] = 0,
+        BootResidentContentPolicy::CopyPrivate {
+            root_image_digest,
+            source_offset,
+            source_bytes,
+        } => {
+            output[16] = 1;
+            put_digest_words(output, 17, root_image_digest)?;
+            output[21] = source_offset;
+            output[22] = u64::from(source_bytes);
+        }
+        BootResidentContentPolicy::CopySealed {
+            root_image_digest,
+            source_offset,
+            source_bytes,
+        } => {
+            output[16] = 2;
+            put_digest_words(output, 17, root_image_digest)?;
+            output[21] = source_offset;
+            output[22] = u64::from(source_bytes);
+        }
+    }
+    Ok(())
+}
+
+fn encode_charge_owner(
+    output: &mut [u64],
+    start: usize,
+    owner: ChargeOwner,
+) -> Result<(), BootMaterializerError> {
+    let (generation, role) = boot_subject(owner.subject)?;
+    output[start] = 2;
+    output[start + 1] = generation;
+    output[start + 2] = role;
+    output[start + 3] = owner.workspace.raw();
+    output[start + 4] = owner.package_instance.raw();
+    Ok(())
+}
+
+fn boot_subject(subject: ExecutionSubject) -> Result<(u64, u64), BootMaterializerError> {
+    match subject {
+        ExecutionSubject::BootRoot { generation, role } => Ok((generation.raw(), role.raw())),
+        ExecutionSubject::User(_) => Err(BootMaterializerError::InvalidContext),
+    }
+}
+
+fn mapping_object_flags(
+    kind: MappingObjectKind,
+    share: PageShareMode,
+    read: bool,
+    write: bool,
+    execute: bool,
+) -> u64 {
+    u64::from(kind as u8)
+        | (u64::from(share as u8) << 8)
+        | (u64::from(read) << 16)
+        | (u64::from(write) << 17)
+        | (u64::from(execute) << 18)
+}
+
+fn put_digest_words(
+    output: &mut [u64],
+    start: usize,
+    digest: [u8; 32],
+) -> Result<(), BootMaterializerError> {
+    let words = output
+        .get_mut(start..start + 4)
+        .ok_or(BootMaterializerError::CapacityExceeded)?;
+    for (word, chunk) in words.iter_mut().zip(digest.chunks_exact(8)) {
+        *word = u64::from_le_bytes(
+            chunk
+                .try_into()
+                .map_err(|_| BootMaterializerError::CapacityExceeded)?,
+        );
+    }
+    Ok(())
+}
+
+fn put_object_ref_words(
+    output: &mut [u64],
+    start: usize,
+    object: ObjectRef,
+) -> Result<(), BootMaterializerError> {
+    let words = output
+        .get_mut(start..start + 2)
+        .ok_or(BootMaterializerError::CapacityExceeded)?;
+    words[0] = object.kind as u64;
+    words[1] = pack_identity(object.slot, object.generation);
+    Ok(())
+}
+
+const fn pack_identity(slot: u32, generation: u32) -> u64 {
+    pack_u32(slot, generation)
+}
+
+const fn pack_u32(low: u32, high: u32) -> u64 {
+    low as u64 | ((high as u64) << 32)
 }
 
 fn prepared_object_set_digest(

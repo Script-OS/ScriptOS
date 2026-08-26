@@ -2000,6 +2000,25 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   最后发布 MM Ready；ordinary Ready 仍拒绝 MM，Committed handoff 与 Retired materializer 均不可重放。
   当前边界是 production kernel primitive + exhaustive fixture adapter；SYSTEM MM 的真实私有 registry
   adapter 与 current-execution trap wiring 仍属于 C3，不能把 host fixture 计作服务接线完成。
+- **Decision（2026-08-27，MM bootstrap transport）**：真实 gateway不能跨 VU AddressSpace直接写
+  Rust snapshot。既有`HandleType::BootMemoryHandoff=32`增加只读`SnapshotDescribe(1)`与
+  `SnapshotRead(2)`；前者返回revision/logical-word-count/fixed-width=3，后者按chunk ordinal返回
+  三个`u64`。调用不接受pointer/descriptor/deadline/attachment/普通Buffer，不持有cursor或新authority。
+  stream是canonical explicit-u64 schema，以root/object/resident canonical order覆盖完整transfer facts，
+  BLAKE3 transfer digest排除自身字段；不含GPA/HPA/PTE/rollback token，也不提前包含Ready/import
+  operation digest。MM用单bootstrap Thread写fixed BootWired `.bss`并在Ready前独立验证；同一个
+  BootRootReady wire operation由sealed root identity特殊路由到MM composite，ordinary helper继续拒绝。
+  不保留旧decoder、共享Buffer旁路或raw pointer fallback。
+- **Progress（2026-08-27，real MM staging artifact）**：shared revision-1 stream/zero-allocation collector/
+  verifier、runtime typed wrappers、kernel materializer encoder与read seam、真实`scriptos-mm` Native ELF、
+  canonical `mm-v1` SYSTEM PackageRevision producer均已实现。closed-world maximum为35,842 words，MM
+  ELF以286,736-byte BootWired BSS精确容纳；cross build确认zero-entry ET_DYN、无relocation、无
+  interpreter/W+X LOAD。真实host closed loop已逐chunk导出实际materializer snapshot、在MM-owned
+  storage验证并完成Ready composite，同时修正64-bit MappingId、zero source offset、zero degraded
+  entropy quality与private-page zero seal epoch四项错误限制。formal gate现同时审计/物化PM与MM root。
+  **仍未完成**：production BootGeneration owner、BootMemoryHandoff cap dispatch、MM Ready/ReadyFailed
+  current-execution special route与test BootGeneration machine wiring；这些必须作为下一原子切片一起接线，
+  当前production trap继续fail closed，不能把ELF可构建误报为机器可启动。
 - **Progress（2026-08-25，boot root lifecycle 容量前置）**：actual root lifecycle capacity
   已进入唯一 `BootRootMaterializer` journal，且成为 mapping/resident/page reservation 的硬前置。
   materializer 先按 canonical root index 接管 exact Building AddressSpace，再由 lifecycle 同时

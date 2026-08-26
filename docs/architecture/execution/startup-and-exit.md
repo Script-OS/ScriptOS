@@ -1159,14 +1159,38 @@ handoff authority 还必须保存单调 boot-generation high-water；无论 rele
 Prepared 还是 Armed，都不得为同一或更旧 BootGeneration 重铸替代 object。新的 object 只可能
 属于更大的 generation，并使用推进后的 object generation。
 
-SYSTEM MM 先把 immutable handoff snapshot 导入自身尚不可发现的 staging registry，并返回
-绑定 exact snapshot、namespace high-water 与 import operation 的 typed prepared receipt；
-随后由 MM 当前 Thread 消费 handoff permit 调用 kernel commit gate。所有 kernel 可失败检查
-在 mutation 前完成，提交半段不可失败且依次完成：SYSTEM MM 成为唯一 owner、
-`BootRootMaterializer` 永久退役、permit consumed、BootGeneration 记录 handoff digest/sequence，
-最后才把 MM ready bit 与 ready contract 一起发布。用户态 staging 先于 commit 已完整存在，
-因此 syscall commit 后即使结果尚未被用户态观察也不存在“Ready 但无 registry”的窗口；M1
-中 MM 在提交后死亡会直接使 generation unhealthy，不尝试从 kernel shadow registry 恢复。
+SYSTEM MM 通过 sealed initial table 中的 exact `BootMemoryHandoff` 读取 immutable snapshot，但
+读取数据与提交权威严格分开。`SnapshotDescribe` 是 Blocking、零 deadline、零 descriptor、零 inline/
+attachment 的只读调用，成功返回 `(schema revision, logical u64 word count, chunk width=3)`；
+`SnapshotRead` 仍是 Blocking/零 deadline/零 descriptor，只携带一个 `chunk_index`，成功返回三个
+`u64`。末块逻辑长度以外必须为零。两者逐次重查当前 Live MM `StartFact`、sealed handoff object
+与 `Armed` 状态，不维护 cursor/bitmap，也不接收用户指针、普通 Buffer 或 HiveBase gateway。
+相同 chunk 可等值重读；越界、旧代、错误 Process/StartFact 或已提交 handoff 均无副作用拒绝。
+
+stream 是显式 little-endian `u64` schema，不复制 Rust `repr`、padding 或 enum discriminant。header
+绑定 generation/source lease/bundle/registry high-water、actual root/object/page count、完整 MM
+`StartFact` 与 handoff identity；其后以 root index、object slot、resident journal index 的 canonical
+顺序记录完整 lifecycle/context/layout/table、MemoryObject/MappingRecord/AddressSpace 与每页
+resident/content/seal/accounting 事实。它可以包含 generation-qualified object locator，但不得包含
+GPA/HPA/PTE pointer、rollback token 或 page-authority MAC。`transfer_digest` 是除自身字段外整个
+canonical stream 的域分离 BLAKE3-256；MM 与 kernel 使用同一 authority-free verifier。读取发生在
+Ready 以前，因此 stream 不携带或预言 `ready_contract_digest` 和 `import_operation_digest`。
+
+SYSTEM MM v1 用唯一 bootstrap Thread 把 stream 收集到 package 为 closed-world maximum profile
+预留的 `BootWired .bss`，在这里完成容量、顺序、reserved、digest、W^X、identity/source-policy
+全量校验；该过程不使用 heap、pager、VFS 或普通 IPC。成功后 registry 已位于 MM 自己的最终私有
+内存，但仍不可被依赖 root 发现。MM 随后用既有 `CurrentExecution::BootRootReady` 提交 exact
+package ready-contract digest。production router 只能从当前 sealed `StartFact` 识别 SYSTEM MM，
+解析其 initial table 中唯一 handoff，再进入专用 composite；ordinary Ready helper 继续硬拒绝 MM。
+
+该 composite 的 gateway `prepare_import` 只核对“trusted MM 已完成 staging”的 exact current
+identity、transfer/ready/import-operation facts并返回 kernel-private move-only commit plan；它不写
+另一个 VU 地址空间，也不声称密码学证明 MM 内部 Rust container。所有 kernel 可失败检查在 mutation
+前完成，提交半段不再访问用户页且不可失败，依次完成：SYSTEM MM 私有 registry 成为唯一策略
+owner、`BootRootMaterializer` 永久退役、handoff consumed、BootGeneration 记录 handoff digest/
+sequence，最后才发布 MM Ready。syscall 成功结果即使尚未被 MM 观察，也不存在“Ready 但无
+registry”的窗口；M1 中 MM 在提交后死亡会直接使 generation unhealthy，不尝试从 kernel shadow
+registry 恢复。威胁模型是 trusted/fail-stop MM，不把这条边界描述成 Byzantine MM 证明。
 
 materializer 退役不得同时销毁其余尚未启动 root 的唯一启动身份。这里不新增常驻
 `BootControl` authority，也不把 lifecycle draft 复制进 SYSTEM MM：source 仍受保护时形成的
@@ -1205,17 +1229,20 @@ lifecycle、Endpoint、facet 或内存状态。
 M1 的 production primitive 必须把这条边界表达成 kernel-private
 `BootMemoryImportGateway`，而不是增加一个可由 VU 构造或序列化的 ABI receipt/handle。
 gateway 的 prepared receipt 是实现关联的 move-only 类型：普通调用方既不知道其布局，也不能
-复制、缓存后转交另一个 Process。kernel 先从唯一 materializer 形成只读 borrowed snapshot，
-其中只含 canonical root/object/mapping/layout/resident/accounting facts，不含 rollback token、
-裸 HPA/GPA authority 或可写 registry；再由 handoff authority 从 exact Armed object、真实
-`StartFact`、registry digest、transfer digest 与 ready contract 派生非零 import operation
-digest。该 operation identity 不能由 MM 自报，也不能用计数相等替代逐项事实核对。
+复制、缓存后转交另一个 Process。真实 adapter 的 snapshot 数据已经由 MM 经上述只读 handoff
+interface写入自身 BootWired staging；gateway 不再跨地址空间执行这次写入。kernel 在每次 describe/
+read及最终 Ready preflight 都从唯一 materializer 重建同一 canonical root/object/mapping/layout/
+resident/accounting stream，拒绝任何 transfer identity 漂移；再由 handoff authority 从 exact Armed
+object、真实 `StartFact`、registry digest、transfer digest 与 ready contract 派生非零 import
+operation digest。该 operation identity 不能由 MM 自报，也不能用计数相等替代逐项事实核对。
 
 提交方法严格分为两半。第一半依次完成 materializer 全量重查、Armed handoff preflight、
 BootGeneration MM-ready preflight，最后才调用 gateway `prepare_import`。`prepare_import` 是全门
 最后一个可失败操作：失败必须保证 MM 私有 staging 不存在或已由 gateway 自身完整撤销，kernel
 侧 materializer/handoff/ledger 均零修改。成功返回后不得再执行可失败操作；gateway
-`commit_import` 先令 MM 私有 registry 成为唯一 owner，随后 materializer `MmStarted -> Retired`、
+`prepare_import` 不读取 caller pointer，也不返回对 staging bytes 的新 capability；它只为 exact trusted
+MM package已完成的 staging 建立最后一个 kernel-local commit plan。`commit_import` 先令 MM 私有
+registry 成为唯一 owner，随后 materializer `MmStarted -> Retired`、
 handoff `Armed -> Committed`、ledger 记录 exact import/handoff digest 与 StartCommit sequence，
 最后才发布 MM Ready。materializer 的 Retired 状态必须令查询、rollback、重新导出和再次 import
 全部 fail-closed；进入 Retired 前还必须原地清除 object/mapping/layout/resident/initial-handle/

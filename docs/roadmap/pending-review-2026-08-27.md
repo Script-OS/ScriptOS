@@ -913,3 +913,139 @@ Store 从其持久 manifest/content 重算该 digest。formal gate 必须证明 
 plan 中的 digest 与 producer 返回值全等；只跑 generic builder 或用占位 digest 不再算真实
 SYSTEM root 证据。单个 PM 工件仍不进入 machine manifest，直到十个 root 的 exact
 package/image/context/handle policy 全部闭合后才原子并入 D125 generation。
+
+## 45. SYSTEM MM 的真实 handoff 是受信工件的先行 staging，不是 kernel trait 跨地址空间写内存
+
+对现有 `BootMemoryImportGateway` 再做一次端到端审计后，直接定稿一个必须修正的表述：
+kernel-private gateway 可以协调 kernel 内的 materializer/handoff/ledger，但它不能在不引入另一条
+共享内存权威的情况下，直接把 Rust 内部 snapshot 写进另一个 VU Process 的私有 registry。
+真实 SYSTEM MM adapter 因此采用“用户态先完成 staging，kernel 后发布所有权”，不再把 host
+fixture 的同地址空间 trait 调用写成 production 事实。
+
+### 45.1 authority 与 snapshot data 完全分开
+
+`HandleType::BootMemoryHandoff` 仍是唯一的导入权威，仍使用 ABI tag 32；33–63 继续保留。
+不增加 `BootImportReceiptHandle`、`BootRegistryHandle`、通用 `Buffer` source 或者可被 IPC 转发的
+receipt。MM 从 handoff 读到的 canonical stream 只是本代已验证内存事实的不可变数据投影，
+不能单独 authorize import、mapping、page release 或 source lifetime。一个没有 exact handoff object 的
+Process 即使获得全部 stream bytes，也不能提交 MM Ready。
+
+M1 只在现有 handoff interface 上增加两个只读 operation：
+
+1. `SnapshotDescribe`：无 descriptor、无 deadline、无副作用，返回 exact schema revision、logical
+   word count 和 fixed chunk width；
+2. `SnapshotRead`：输入一个 chunk index，每次只返回三个 `u64` data word。最后一个 chunk
+   的非逻辑尾部必须为零，越界 index 必须无副作用地拒绝。
+
+这条路径故意不接受用户指针，不在引导期铸造通用 Buffer authority，也不给 MM 一个
+ambient HiveBase gateway。24-byte chunk 在最坏 profile 下会带来数千次同步 trap，但这是单次、
+有界、pager-critical root 启动前的冷路径，先选择小而可审计的 ABI。只有实测证明这成为
+启动瓶颈后，才可以新 revision 增加一个 handoff-owned bounded import window；不得回退到
+raw pointer 或普通 shared buffer。
+
+### 45.2 canonical stream 本身就是 transfer identity
+
+stream 使用显式 little-endian `u64` word schema，不序列化 Rust `repr`/enum discriminant/padding。
+header 先给出 generation、source lease epoch、bundle digest、registry namespace high-water 与
+root/object/page actual count；随后按 root index、object slot、
+resident-page journal index 的 canonical order 放置全部事实。每类 record 有固定 revision 和固定 word
+width，保留位必须为零；unknown revision/tag/reserved bit/count overflow/非递增 ordinal 全部拒绝。
+
+`transfer_digest` 改为对这一 exact semantic stream 做 domain-separated BLAKE3-256；digest 自身不进入
+自己的 hash 输入，其余 header/record word 全部
+进入。kernel 和 MM 共用同一 authority-free encoder/verifier，不再保留“内部 struct hash 是一份身份、
+对外 stream 又是另一份身份”的双解释。stream 必须覆盖现有 transfer digest 已覆盖的全部
+root lifecycle/context/layout/table、MemoryObject/MappingRecord/AddressSpace 与每页 resident/content/
+seal/accounting fact，不得用 count 或某个外部 digest 代替具体 record。
+
+stream 可以包含 opaque `ResidentPageId(slot,generation)`、MappingId 和 AddressSpaceId 作为 MM 后续对账
+locator，但永远不包含 GPA、HPA、PTE pointer、backing token、rollback token 或者 page-authority MAC。
+resident source/content policy 是已验证历史事实，不是新的 page install/release capability。
+
+snapshot 读取发生在 MM 声明 Ready 之前，所以 stream 不预言也不携带
+`ready_contract_digest/import_operation_digest`。前者只由 exact MM package 在最终 current-execution
+调用中给出，后者再由 handoff authority 从 transfer + Ready + exact StartFact 派生。否则会要求
+mechanism 层提前硬编码某个 MM 包的服务契约，还会制造不必要的先后循环。
+
+### 45.3 用户态 staging 在 Ready ecall 之前已经完整
+
+SYSTEM MM v1 使用唯一 bootstrap Thread，不调用 heap、pager、VFS 或普通 IPC 来完成 import。
+root image 为 maximum root/object/page profile 预留完整 `BootWired` `.bss` staging；容量不足、stream
+校验失败、duplicate identity、range overflow 或者 registry high-water 不守恒，全部在 Ready 前进入
+SYSTEM-MM-specific `BootRootReadyFailed`，不得调用普通 Ready。失败时这块 staging 只是失败
+Process 的私有 bytes，materializer/handoff/ledger 仍是零修改的唯一 owner。
+
+校验成功后，MM 已经把完整 registry 放入最终内存位置，但它还没有被 Ready 发布，也没有
+依赖 root 能通过 StartAfter。MM 随后使用现有 `CurrentExecution::BootRootReady` 传入完整
+ready-contract digest。production router 从当前 Live `StartFact` 识别 exact SYSTEM MM，在其 sealed
+InitialHandleTable 中解析唯一 handoff object，并进入
+`commit_boot_memory_handoff_and_mm_ready`。普通 Ready helper 仍必须拒绝 MM；这是同一 wire operation
+根据 kernel-sealed root role 选择唯一 typed composite，不是给 MM 一条 raw receipt 旁路。
+
+production `BootMemoryImportGateway::prepare_import` 不再声称“把 snapshot 写入 MM 内存”。它对
+exact current MM/handoff/stream transfer digest、最终 Ready 契约、由 authority 派生的 import operation
+与“MM 已完成 staging”的 typed
+acknowledgement 作最后一次无副作预检，返回 move-only kernel commit plan。用户态 staging 的正确性
+来自 exact trusted MM PackageRevision 与共用 verifier；kernel 不伪称能密码学证明另一地址空间里的
+Rust container 状态。ScriptOS 对 MM 的威胁模型本来就是 trusted/fail-stop，而不是 Byzantine MM。
+
+Ready composite 的不可失败半段不需要再写用户页：它通过 materializer retirement 撤销 kernel
+引导策略副本，提交 handoff/ledger，并发布 Ready。这一 Ready 可见性就是 MM 中已经
+完成的 registry 从“不可发现 staging”变成“本代唯一策略 owner”的系统级线性化点。
+M1 只有一个 MM Thread；将来加入并行 worker 时，Ready wrapper 必须以 release 发布私有 registry，
+worker 必须以 acquire 观察，不得把内存顺序性留给某个 CPU 的偶然行为。
+
+### 45.4 状态、重试与失败语义
+
+- `SnapshotDescribe/Read` 只在 exact handoff `Armed` 且调用者是其绑定 MM `StartFact` 时可用。
+  读取无进度状态，同一 chunk 可等值重试；读与读之间不增加 bitmap/cursor authority。
+- materializer 在 `MmStarted` 期间已禁止改写 registry＋Ready commit 必须再次重算同一
+  stream/transfer identity。两次不等是 kernel invariant failure，不能让 MM 选择某个版本继续。
+- `prepare_import`/Ready preflight 失败保持 materializer=`MmStarted`、handoff=`Armed`、MM not Ready；
+  MM 可对同一 immutable stream 重试调用，但不能提交不同 digest。
+- 一旦成功，materializer=`Retired`、handoff=`Committed`、ledger 保存 exact fact。此后 snapshot
+  read/re-import/rollback 全部 fail closed；重试只能对 handoff/ledger committed fact 做等值观测。
+- MM 在 Ready 前死亡使用已定稿的 SYSTEM-MM-specific ReadyFailed/D90/materializer cleanup。MM 在
+  Ready 后死亡则 materializer 已不存在，只能按 PagerEpoch/checkpoint/oplog recovery 或使 generation
+  unhealthy；不得从 kernel shadow registry 恢复。
+
+这一定稿不做后向兼容。现有 host fixture gateway 保留为 composite 顺序与失败原子性证据，
+但不再被当作真实 MM adapter；实现完成门必须同时包含 shared stream verifier、真实
+ScriptOS Native MM ELF、canonical PackageRevision producer、kernel typed route 与完整 Ready/ReadyFailed 对抗测试。
+
+## 46. SYSTEM MM staging 工件已形成；production boot owner 未接线前不提前宣称可启动
+
+本轮直接完成了 §45 的前四个可独立验证交付物，并把“代码存在”和“机器上可达”继续分开记录。
+
+1. shared `boot_memory_import` 已固定 revision 1：header 50 words、record header 3 words、root payload
+   66 words、object payload 52 words、page payload 24 words；全部是显式 `u64` fields，不取 Rust struct
+   layout。closed-world ceilings 为 16 roots、128 objects、1024 resident pages，对应 maximum logical
+   stream 35,842 words；MM `.bss` 因而精确预留 286,736 bytes。
+2. kernel materializer 已能从真实 root receipt/object registry/mapping/page journal逐 word重建 stream，
+   每次 Describe/Read重查 exact MM `StartFact + handoff`，最终 Ready preflight再计算同一 transfer
+   digest。host closed loop已实际走过“逐三 word读取 → MM-owned fixed storage → shared verifier →
+   Ready composite”，不是手工伪造 stream fixture。
+3. `runtime-native` 只暴露 typed Describe/Read wrapper；`scriptos-mm` 是单 bootstrap Thread、无 heap/
+   pager/VFS/普通 IPC 的真实 Native ELF。当前正式构建结果是 RV64 zero-entry ET_DYN、无 relocation、
+   无 interpreter/W+X LOAD，ELF约 51 KiB，RW mem size由上述 BootWired BSS主导。
+4. system-root artifact producer 已增加 canonical `mm-v1`，Entry/Ready contract来自 shared vocabulary，
+   不接受外部 digest；formal ABI gate同时构建、审计并物化 `scriptos-pm` 与 `scriptos-mm` package
+   artifact。两者仍未写进 machine manifest；默认单 workspace，也不把 A/B workspace测试写进契约。
+
+真实快照测试还裁掉了四个容易被“host形状测试”掩盖的错误假设，这些不是放宽安全性，而是恢复
+底层类型本来的语义：
+
+- `MappingId` 是完整 `u64`，stream verifier不得要求高 32 位为零；
+- RootImage 第一页的 `source_offset=0` 合法，必须用 nonzero source length/digest 约束，不用 offset
+  冒充存在位；
+- `entropy_quality=0` 是当前 `DegradedNoEntropy` 的合法编码，非零 `layout_generation` 与 sealed
+  placement digest才是必需事实；
+- `OwnedInitialized + ZeroPrivate/CopyPrivate` 尚未 content-seal，`seal_epoch=0` 才 canonical；只有
+  `VerifiedImmutable + CopySealed` 必须携带非零 seal epoch。不能为了字段整齐而伪造 seal 历史。
+
+本切片尚未把这两个 provider operation接进 production trap，也尚未让 production
+`CurrentExecution::BootRootReady` 持有 live BootGeneration/materializer/handoff statics。当前 runtime
+仍对这些请求 fail closed；这是明确缺口，不是兼容旁路。下一原子切片必须先建立唯一 production
+BootGeneration owner，把 `BootMemoryHandoff` cap route和 MM Ready/ReadyFailed special router一起接入
+同一 lifecycle/ledger/wait mutation gate，再允许 PM/MM packages进入 test BootGeneration。不能只把
+Describe/Read塞进generic `ObjectAuthority`，也不能只让 Ready成功而没有同代 materializer owner。

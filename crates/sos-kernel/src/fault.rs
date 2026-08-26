@@ -562,6 +562,36 @@ impl BootResidentPageIdentity {
             })
         }
     }
+
+    pub(crate) const fn generation(self) -> BootGenerationId {
+        self.generation
+    }
+
+    pub(crate) const fn source_lease_epoch(self) -> u64 {
+        self.source_lease_epoch
+    }
+
+    pub(crate) const fn root_index(self) -> u32 {
+        self.root_index
+    }
+
+    pub(crate) const fn mapping_index(self) -> u32 {
+        self.mapping_index
+    }
+
+    pub(crate) const fn page_index(self) -> u32 {
+        self.page_index
+    }
+}
+
+impl ResidentPageSource {
+    pub(crate) const fn boot_import_tag(self) -> Option<u64> {
+        match self {
+            Self::FreshExclusiveUninitialized => None,
+            Self::OwnedInitialized => Some(1),
+            Self::VerifiedImmutable => Some(2),
+        }
+    }
 }
 
 /// materializer 从 exact RootImageMapping 推导出的单页内容操作。它只声明 gateway

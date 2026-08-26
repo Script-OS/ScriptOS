@@ -17,6 +17,8 @@
 pub mod boot_bundle;
 pub mod boot_control;
 pub mod boot_kernel;
+#[cfg(feature = "boot-handoff")]
+pub mod boot_memory_import;
 pub mod boot_policy;
 pub mod boot_private_handoff;
 pub mod boot_root;

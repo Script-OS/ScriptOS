@@ -14,3 +14,7 @@ shared = { path = "../shared", features = ["boot-handoff"] }
 [[bin]]
 name = "scriptos-pm"
 path = "src/bin/process-manager.rs"
+
+[[bin]]
+name = "scriptos-mm"
+path = "src/bin/memory-manager.rs"

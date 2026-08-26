@@ -18,6 +18,7 @@ FORMAL_NATIVE_TARGET=targets/scriptos-rv64.json
 FORMAL_KERNEL_ELF="$REPO_ROOT/target/scriptos-rv64/release/sos-kernel-formal-c3"
 FORMAL_NATIVE_PROBE_ELF="$REPO_ROOT/target/scriptos-rv64/release/scriptos-native-contract-probe"
 FORMAL_PM_ELF="$REPO_ROOT/target/scriptos-rv64/release/scriptos-pm"
+FORMAL_MM_ELF="$REPO_ROOT/target/scriptos-rv64/release/scriptos-mm"
 FORMAL_NATIVE_CODEGEN_CONTRACT="-Zunstable-options -C panic=immediate-abort \
     -C link-arg=-pie -C link-arg=--no-dynamic-linker \
     -C link-arg=-z -C link-arg=rodynamic -C link-arg=--build-id=none \
@@ -160,8 +161,8 @@ env \
     -p runtime-native --release --target "$FORMAL_NATIVE_TARGET" \
     --bin scriptos-native-contract-probe
 
-# The first real C3 SYSTEM root uses the same target/runtime contract as ordinary Native VU code.
-# It is not wired into the machine manifest until all ten closed-world roots exist.
+# The first real C3 SYSTEM roots use the same target/runtime contract as ordinary Native VU code.
+# They are not wired into the machine manifest until all closed-world roots exist.
 env \
     RUSTC="$FORMAL_RUSTC_BIN" \
     RUSTFLAGS="$FORMAL_NATIVE_CODEGEN_CONTRACT" \
@@ -170,7 +171,7 @@ env \
     -Z build-std=core,compiler_builtins \
     -Z build-std-features=compiler-builtins-mem \
     -p scriptos-system-services --release --target "$FORMAL_NATIVE_TARGET" \
-    --bin scriptos-pm
+    --bin scriptos-pm --bin scriptos-mm
 
 if [ ! -f "$FORMAL_BOOT_ELF" ]; then
     echo "formal C3 boot ELF missing after build: $FORMAL_BOOT_ELF" >&2
@@ -187,6 +188,10 @@ if [ ! -f "$FORMAL_NATIVE_PROBE_ELF" ]; then
 fi
 if [ ! -f "$FORMAL_PM_ELF" ]; then
     echo "formal PM SYSTEM root ELF missing after build: $FORMAL_PM_ELF" >&2
+    exit 1
+fi
+if [ ! -f "$FORMAL_MM_ELF" ]; then
+    echo "formal MM SYSTEM root ELF missing after build: $FORMAL_MM_ELF" >&2
     exit 1
 fi
 FORMAL_KERNEL_HEADER=$($READELF_BIN -h "$FORMAL_KERNEL_ELF")
@@ -236,16 +241,17 @@ verify_native_vu_elf() {
 
 verify_native_vu_elf "$FORMAL_NATIVE_PROBE_ELF" "formal Native contract probe"
 verify_native_vu_elf "$FORMAL_PM_ELF" "formal PM SYSTEM root"
-if "$NM_BIN" -a "$FORMAL_PM_ELF" | rg -q \
+verify_native_vu_elf "$FORMAL_MM_ELF" "formal MM SYSTEM root"
+if "$NM_BIN" -a "$FORMAL_PM_ELF" "$FORMAL_MM_ELF" | rg -q \
     'sos_services|service_pm|pid_message|scenario|run_rotation|read_boot_mode|GuestContext'
 then
-    echo "formal PM SYSTEM root retains a frozen legacy runtime symbol" >&2
+    echo "formal SYSTEM root retains a frozen legacy runtime symbol" >&2
     exit 1
 fi
-if strings "$FORMAL_PM_ELF" | rg -q \
+if strings "$FORMAL_PM_ELF" "$FORMAL_MM_ELF" | rg -q \
     'VERIFY|run_rotation|read_boot_mode|guest A|guest B|workspace A|workspace B'
 then
-    echo "formal PM SYSTEM root retains a frozen legacy runtime string" >&2
+    echo "formal SYSTEM root retains a frozen legacy runtime string" >&2
     exit 1
 fi
 
@@ -286,6 +292,21 @@ env RUSTC="$RUSTC_BIN" "$CARGO_BIN" run -p packaging --release \
     --linker-script crates/runtime-native/linker.ld
 test -s "$KERNEL_ARTIFACT_DIR/pm.plan"
 test -s "$KERNEL_ARTIFACT_DIR/pm.image"
+env RUSTC="$RUSTC_BIN" "$CARGO_BIN" run -p packaging --release \
+    --bin build-system-root-artifact -- \
+    --elf "$FORMAL_MM_ELF" \
+    --plan "$KERNEL_ARTIFACT_DIR/mm.plan" \
+    --image "$KERNEL_ARTIFACT_DIR/mm.image" \
+    --root-image-object 2 \
+    --stack-bytes 65536 \
+    --system-root-contract mm-v1 \
+    --compiler-contract "$FORMAL_NATIVE_COMPILER_CONTRACT" \
+    --target-spec "$FORMAL_NATIVE_TARGET" \
+    --cargo-contract "$FORMAL_NATIVE_CARGO_CONTRACT" \
+    --codegen-contract "$FORMAL_NATIVE_CODEGEN_CONTRACT" \
+    --linker-script crates/runtime-native/linker.ld
+test -s "$KERNEL_ARTIFACT_DIR/mm.plan"
+test -s "$KERNEL_ARTIFACT_DIR/mm.image"
 if "$NM_BIN" "$FORMAL_BOOT_ELF" | rg -n \
     'scenario|run_rotation|read_boot_mode|mode_normal|mode_clean|start_with_dtb'
 then
@@ -350,6 +371,7 @@ rustfmt --edition 2021 --check \
     crates/shared/src/boot_root.rs \
     crates/shared/src/startup_abi.rs \
     crates/shared/src/kernel_abi.rs \
+    crates/shared/src/boot_memory_import.rs \
     crates/shared/src/system_boot.rs \
     crates/security/src/lib.rs \
     crates/sos-kernel/src/boot_layout.rs \
@@ -364,7 +386,8 @@ rustfmt --edition 2021 --check \
     crates/runtime-native/src/trap.rs \
     crates/runtime-native/src/bin/contract-probe.rs \
     crates/system-services/src/lib.rs \
-    crates/system-services/src/bin/process-manager.rs
+    crates/system-services/src/bin/process-manager.rs \
+    crates/system-services/src/bin/memory-manager.rs
 ./crates/boot/check-architecture-debt.sh
 git diff --check
 

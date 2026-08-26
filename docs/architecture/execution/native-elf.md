@@ -84,6 +84,14 @@ Exact DependencySlotId -> runtime PackageRevision bindings
 [`immutable-package-store.md` §2.12.5](../storage/immutable-package-store.md) 的 offline producer 使用实际 compiler/target/Cargo/codegen/linker
 输入生成同等的 content identity。
 
+当前 closed-world 工具链已经以同一 custom target 产出两个真实 SYSTEM root：`scriptos-pm`
+对应 `pm-v1`，`scriptos-mm` 对应 `mm-v1`。二者都必须是 zero-entry、无 interpreter、无 runtime
+relocation、无 W+X `PT_LOAD` 的 RV64 ET_DYN；MM 额外以 BootWired `.bss` 预留 shared import schema
+最大 profile 的 exact word capacity。这个大 BSS 是 package 的显式 bootstrap policy，不是通用
+Native app ABI，也不能据此要求普通进程静态预留最大内存。root producer分别把 raw ELF 与 exact
+contract生成 canonical PackageRevision/RootImagePlan/RootImageBytes；PM/MM package 不得互换 entry/
+Ready contract，旧 `sos-services`、Native probe 或 A/B workspace测试程序不得冒充任一 root。
+
 主 executable 位于当前 PackageInstance 的 `/app` 投影；直接 RuntimeCode dependency 通过 `/deps/<alias>` 投影。`/deps` 只显示 consumer 直接声明并获 export 的内容，传递依赖仍由 assembler 的 exact binding graph 私下提供给 loader。文件树可见性不是执行授权：普通 read grant 不能自行 `mmap(PROT_EXEC)`，只有 ActionHandle 锁定的 load plan 可以请求从 sealed object 建立 RX 映射。
 
 正式 Native 对象使用位置无关形态：主程序为 `ET_DYN` PIE，进程内依赖为 `ET_DYN` PIC；禁止 text relocation、长期 RWX 和未声明的 executable mapping。RuntimeCode 一旦映射到同一地址空间，就共享宿主 ProcessId、CAP、safe、审计身份和 fault domain。不可信插件或需要独立授权的组件必须成为 provider process，通过 typed IPC 交互。

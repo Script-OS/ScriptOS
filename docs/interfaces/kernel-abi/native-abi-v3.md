@@ -593,6 +593,26 @@ fixture 或内部 receipt 提前消耗。正式 trap route 只把当前执行身
 ready contract 输入私有 composite，不能接受用户提交 generation、Process、StartCommit sequence、
 registry/transfer/import digest 等权威字段。
 
+`BootMemoryHandoff` v1 provider operation 固定如下；它们仍走 `a7=0 cap_invoke`，不新增 logical
+call class：
+
+| operation | id | canonical request | success `a1..a3` |
+|---|---:|---|---|
+| `SnapshotDescribe` | 1 | Blocking；inline=0；attachment=0；deadline=(0,0)；descriptor=INVALID | `schema_revision u32`、`logical_word_count u64`、`chunk_words=3` |
+| `SnapshotRead` | 2 | Blocking；inline=1；`inline[0]=chunk_index u64`；attachment=0；deadline=(0,0)；descriptor=INVALID | exact stream words `[w0,w1,w2]` |
+
+Describe 的 schema/count 必须非零且 chunk width 必须恰为 3。Read 的 `inline[1]`、所有 request reserved
+word及末块中 logical word count 以外的返回 word必须为零；chunk index 按 word stream 的三 word 分组，
+不是 byte offset、地址或 cursor。越界返回结构化失败且 `a1..a3=0`。这两个 operation 只读、没有
+deadline budget或隐式进度，允许相同 index 等值重试；stream bytes 本身不是 capability。
+
+kernel route 必须先从 caller 的 exact handle table 解析 type 32 object，再把当前 Live `StartFact` 与
+handoff `Armed` binding、materializer generation/registry 做全等复核。普通 meta Close/Restrict/
+Duplicate、IPC transfer 与任意其它 provider operation 对该 handle均拒绝。成功 Ready 后 handoff
+Committed/stale，Describe/Read 永久不可再用；不允许保留旧 decoder、第二个 Buffer transport 或 raw
+pointer fallback。完整 stream revision/record schema 属于 boot-memory import storage interface，见
+[`memory-service.md`](../../architecture/system-services/memory-service.md)，不得从 Rust struct layout推导。
+
 **StartFact 的 InitialLayoutSealDigest canonical 字节格式**（当前实现阶段）：
 
 ```text
@@ -847,8 +867,10 @@ status/reason 的高 32 必须为 0。Ready/ReadyFailed digest 必须非零；di
 能提供的唯一接口状态载荷。generation、root index/role、Process/Thread、AddressSpace、lifecycle epoch、
 InitialLayoutSeal digest 与 StartCommit sequence 全部必须由内核从当前 Live Process 的
 exact `StartFact` 派生并与 BootGeneration ledger 全等核对；调用方不得提交或序列化
-Ready receipt。SYSTEM MM 必须在该 operation 上返回 `OperationDenied`，其 Ready 只能由
-registry import、materializer retirement 与 `BootMemoryHandoff` consume 的联合线性化点发布。
+Ready receipt。SYSTEM MM 仍使用同一个 `BootRootReady` wire operation，但 production router 必须先按
+kernel-sealed root identity 把它送入专用 MM composite；ordinary Ready helper 对 MM 必须返回
+`OperationDenied`。只有 registry staging 已验证、materializer retirement 与 `BootMemoryHandoff`
+consume 的联合线性化点可以发布 MM Ready，不能让同一请求回落到普通 helper。
 完全相同的 digest 重试返回已提交结果；不同 digest 不得覆盖已有 Ready fact。
 
 `BootRootReadyFailed` 不是一个“把 ledger 标红”的通知。kernel 必须从 current Live
