@@ -4,7 +4,7 @@
 
 | 子目录 | 内容 |
 |---|---|
-| `kernel-abi/` | VU→VS 陷入 ABI：`native-abi-v4.md`；HiveBase→SoS 首次执行状态：`kernel-bootstrap-abi-v1.md`。两个 revision domain 分离 |
+| `kernel-abi/` | VU→VS 陷入 ABI：`native-abi-v4.md`；HiveBase→SoS 首次执行状态：`kernel-bootstrap-abi-v1.md`；formal resident私有wire：`boot-resident-gateway-v1.md`。各revision domain分离 |
 | `service-protocols/` | 服务间 IPC 协议（VFS/block/Identity/Credential 等）；目标以 versioned interface schema 表达，见 `architecture/kernel/ipc.md` §2.16.5 |
 | `executable-formats/` | ScriptOS Native ELF / WASM 执行格式的定量编码（待建；语义见 `architecture/execution/`） |
 | `storage-formats/` | 持久化格式；BootService bundle v1 内层已固定，raw store/slot 外层继续按各自规格状态执行 |
@@ -15,7 +15,8 @@ wire 纪律：每种格式只有一个 Rust wire source（Native kernel ABI =
 `crates/shared/src/boot_bundle.rs` + `crates/shared/src/boot_root.rs` +
 `crates/shared/src/boot_kernel.rs`；protected boot slot =
 `crates/shared/src/boot_slot.rs`；detached build provenance =
-`crates/shared/src/build_provenance.rs`）、固定 endian/size/alignment/reserved-bit、host/cross
+`crates/shared/src/build_provenance.rs`；formal resident wire =
+`crates/shared/src/boot_resident_gateway.rs`）、固定 endian/size/alignment/reserved-bit、host/cross
 layout 测试 —— 见
 [`development/implementation-guidelines.md`](../development/implementation-guidelines.md) §4。
 架构正文与接口规格冲突时必须停止实现，并在同一次文档更新中消除冲突。

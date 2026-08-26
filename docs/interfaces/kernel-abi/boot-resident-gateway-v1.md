@@ -1,0 +1,152 @@
+# Boot Resident Gateway v1
+
+> 状态：**versioned normative specification**。本规格只定义 formal SoS kernel 与 HiveBase
+> 之间的 machine-private resident operation wire；它不是 Native ABI、SBI、IPC 服务协议或 capability
+> 格式。唯一 Rust wire source 是 `crates/shared/src/boot_resident_gateway.rs`。
+
+## 1. 调用边界
+
+Resident gateway 复用 `SBH1` extension（`a7 = 0x53424831`），但使用独立 function
+`ResidentExchange = 1`。已有 boot source handoff 保持 `Exchange = 0`。两者共享 control backing，
+不共享 codec magic、状态机、operation ledger 或 retry tombstone。
+
+调用时 `a6 = 1`，`a0..a5 = 0`。request 位于 control backing 的首个 4KiB mailbox；HiveBase
+必须从当前 formal trap frame核对 decision hart、workspace generation、current `hgatp` 与
+`KernelBootstrapExecutionRecord`，不能从寄存器或 page body接受这些 provenance。成功或结构化拒绝均把
+response 原子写回同一 mailbox，随后 `sepc += 4`。无法认证 provenance、无法安全读取/写回 mailbox或
+内部权威不变量破坏时，整个 boot attempt fail closed，不返回可伪装的普通错误。
+
+只有 SoS kernel-private adapter 可发起调用。VU、PM、MM、driver、普通 SBI dispatcher 与 legacy
+`GuestContext/run_rotation` 都不可达此 function。wire value与其digest均不授予resident、GPA、HPA或
+backing operation权威。
+
+## 2. 共享页与scratch数据面
+
+request/response page固定4096 bytes、little-endian、未列出的字节必须为零。动态生成的import page bytes
+不塞进控制消息：SoS先把完整4096-byte image写入
+`BOOT_PRIVATE_CONTROL_SCRATCH_BASE = 0xC4001000`，不足一页的尾部显式清零，执行release fence后再提交
+`Initialize(Transport)`。scratch在VS-stage仅为`U=0,RW,NX`，不进入普通AddressSpace。
+
+HiveBase从HS-owned control backing读取scratch，重算请求中的`source_digest`，复制或清零exact resident
+backing，关闭写窗口，再清零scratch，最后才发布response。semantic root image copy不经过scratch；
+HiveBase从仍live的authenticated boot source按root/mapping/page、source digest/offset/bytes定位并复制。
+
+## 3. Canonical page布局
+
+magic为`SOSBRG01`，version为1，header bytes为128，body bytes为272，page bytes为4096。
+
+| offset | bytes | 字段 |
+|---:|---:|---|
+| 0 | 8 | magic |
+| 8 | 2 | version |
+| 10 | 2 | header bytes |
+| 12 | 4 | page bytes |
+| 16 | 2 | owner：HiveBase=1，SoS=2 |
+| 18 | 2 | operation：Acquire=1，Initialize=2，Seal=3，Scrub=4，AbortAcquire=5 |
+| 20 | 2 | status：Request=0，Success=1，InvalidRequest=2，Stale=3，WrongState=4，Conflict=5，ResourceExhausted=6，Failed=7 |
+| 22 | 2 | page kind：Semantic=1，Transport=2 |
+| 24 | 2 | content policy：None=0，ZeroPrivate=1，CopyPrivate=2，CopySealed=3，ImportBytes=4 |
+| 26 | 2 | flags，v1必须为0 |
+| 28 | 4 | body bytes |
+| 32 | 8 | nonzero monotonic operation id |
+| 40 | 8 | exact target backing operation；不使用时为0 |
+| 48 | 32 | correlation digest；request为0，response等于request message digest |
+| 80 | 32 | domain-separated message digest |
+| 112 | 16 | reserved=0 |
+| 128 | 8 | BootGenerationId raw |
+| 136 | 8 | source lease epoch |
+| 144 | 8 | SoS WorkspaceId raw；transport为0，HiveBase workspace始终trap-derived |
+| 152 | 4 | ResidentPageId slot |
+| 156 | 4 | ResidentPageId generation |
+| 160 | 4 | semantic root index |
+| 164 | 4 | semantic mapping index |
+| 168 | 4 | semantic object-page index或transport window page index |
+| 172 | 4 | transport AddressSpaceId slot |
+| 176 | 4 | transport AddressSpaceId generation |
+| 180 | 4 | source bytes |
+| 184 | 4 | semantic MemoryObjectId slot |
+| 188 | 4 | semantic MemoryObjectId generation |
+| 192 | 8 | semantic object page index |
+| 200 | 8 | root-image source offset或import-stream byte offset |
+| 208 | 4 | whole-window page count；只用于Seal |
+| 212 | 4 | reserved=0 |
+| 216 | 8 | Acquire success GPA；其他形状为0 |
+| 224 | 8 | Initialize/Seal success seal epoch；不适用时为0 |
+| 232 | 8 | error response failure reason；request/success为0 |
+| 240 | 32 | transport binding digest；semantic为0 |
+| 272 | 32 | root image/source page digest；不适用时为0 |
+| 304 | 32 | whole import transfer digest；只用于Seal |
+| 336 | 32 | Initialize success content digest；其他形状为0 |
+| 368 | 32 | Success receipt digest；request/error为0 |
+| 400 | 3696 | reserved=0 |
+
+message digest使用`ScriptOS BootResidentGatewayPage v1\0`域，计算时把80..112视为全零并覆盖完整4096
+bytes。success receipt digest使用`ScriptOS BootResidentGatewayReceipt v1\0`域，计算时把
+receipt digest字段和message digest字段均视为零并覆盖完整canonical response。它们只提供完整性与
+等值重试绑定，不认证调用者。
+
+## 4. 身份分型
+
+所有operation必须绑定nonzero BootGeneration、source lease epoch与operation id。operation id由SoS
+kernel-private adapter在当前gateway session内单调铸造；耗尽后拒绝新operation，不回绕。
+
+Semantic page必须带nonzero WorkspaceId、ResidentPageId generation和root/mapping/page identity；
+AddressSpace与binding digest必须为零。Transport page必须带ResidentPageId generation、
+AddressSpace generation、window page index与nonzero binding digest；Workspace/root/mapping必须为零。
+slot、root、mapping及page index本身允许0，因为0是合法数组位置；generation和权威epoch不允许0。
+
+Acquire/Initialize处理单页；Seal不携带ResidentPageId，只绑定generation/source epoch、binding digest、
+page count和transfer digest。Scrub/AbortAcquire绑定exact page identity与旧backing operation，但不重复
+携带旧content bytes。任何unused字段非零、未知enum、非零reserved、错误分型或大于4096的单页source
+均被codec拒绝并使formal boot fail closed，不得按“忽略未来字段”继续。`InvalidRequest` response只用于
+已经通过canonical解析、但未通过HiveBase动态owner/range/ledger检查的请求；不可用它宽容接纳畸形page。
+
+## 5. 操作状态机
+
+每个physical 4KiB slot只有一条HiveBase记录：
+
+```text
+Vacant
+  -> Acquire -> BackingLive
+  -> Initialize -> ContentLive
+  -> Scrub -> Scrubbed tombstone
+  -> higher Acquire -> BackingLive(next ResidentPage generation)
+
+BackingLive -> AbortAcquire -> Aborted tombstone
+```
+
+- `Acquire`：target operation、object和content字段为0。semantic不带source范围；transport绑定该页的
+  stream offset与1..4096 source bytes。Success只新增4KiB-aligned GPA与receipt digest；HPA不在线上。
+- `Initialize(Semantic)`：target为exact acquire operation，并绑定MemoryObject generation与object-page。
+  `ZeroPrivate`没有source；`CopyPrivate/CopySealed`绑定nonzero root-image digest与1..4096 bytes。
+  Success返回nonzero content digest；只有`CopySealed`返回nonzero seal epoch。
+- `Initialize(Transport)`：policy只能是`ImportBytes`，target为exact acquire operation，并绑定scratch
+  page预期digest、stream offset/bytes。Success返回nonzero content digest与seal epoch；HiveBase必须在
+  response前擦除scratch。
+- `Seal`：只允许Transport，绑定whole-window page count、binding digest与transfer digest。HiveBase必须
+  重算所有live transport page的canonical aggregate；Success返回nonzero source seal epoch。
+- `Scrub`：只在SoS已证明PTE清除、all-resident-hart fence与attachment closure后调用。HiveBase清零
+  exact backing并关闭target operation，whole 2MiB extent及G-stage megapage仍存活。
+- `AbortAcquire`：只允许尚未进入content/VS binding的BackingLive。它清零并关闭target operation，不能
+  代替已发布PTE后的Scrub。
+
+同一operation id与完全相同request message digest重试必须返回相同terminal response；同id任一字段
+不同必须`Conflict`或fail closed。content暂时失败保留BackingLive以便重试同一Initialize，不能分配
+第二页。Scrubbed/Aborted tombstone至少保留到SoS消费response并开始更高generation Acquire；复用后旧
+重试只能`Stale`，不能重新产生旧receipt。
+
+## 6. Request/response规则
+
+request固定`owner=SoS,status=Request,correlation=0,failure=0`，且所有result字段为0。response固定
+`owner=HiveBase`并完整回显operation输入字段：
+
+- Success：`correlation=request.message_digest`、failure=0、operation-specific result有效，并带可复算的
+  success receipt digest；
+- error：`correlation=request.message_digest`、failure reason非零，GPA/seal/content/receipt全部为0。
+
+SoS必须先验证完整message digest与correlation，再从当前pending typed request全等复核每个输入字段，
+最后由kernel-private constructor导入operation-specific receipt。仅解析出同值struct、只看status=Success、
+只看GPA或只比较unkeyed digest都不能产生权威。
+
+本v1不提供兼容fallback。任何字段或operation语义变化必须提升独立gateway version并原子切换两端；不得
+在同一function里按宽松parser猜测版本。

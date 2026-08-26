@@ -21,6 +21,7 @@ pub mod boot_kernel;
 pub mod boot_memory_import;
 pub mod boot_policy;
 pub mod boot_private_handoff;
+pub mod boot_resident_gateway;
 pub mod boot_root;
 pub mod boot_slot;
 pub mod build_provenance;

@@ -114,7 +114,7 @@ HiveBase与SoS各自手抄窗口即为构建漂移。consumer必须在任何PTE�
 - actual entry、SP、stack guards、placement quality 与 bootstrap page-table arena；
 - exact八个 entry register words，其中三组base必须与逐 mapping final GPA全等，reserved extension
   words必须符合当前revision；
-- private source/control mapping identity以及唯一允许的 SBH1 trap route。
+- private source/control/resident-arena mapping identity以及唯一允许的 SBH1 trap route。
 
 record 的构造是 HiveBase kernel 物化事务的最终提交点；任一 mapping、页表、entry/SP 或 trap
 provenance 尚未闭合都不能发布。unexpected kernel return、错 hart trap、错 G-stage root、旧
@@ -123,10 +123,14 @@ provenance 尚未闭合都不能发布。unexpected kernel return、错 hart tra
 正式 bootstrap trap frame 是 execution record 的 HS-private 内嵌状态，不是 `GuestContext`，不进入
 ready queue，也没有 rotation 返回码。专用 trap entry 保存全部通用寄存器与 `sepc/vsstatus/vsatp/
 vstvec/vsie/vsscratch/vsepc`，恢复 exact HS continuation 后只接受 `scause=10` 且 `a7=SBH1`；同时
-核对 decision hart、当前 `hgatp`、record workspace/root 与 live FrameLedger owner。允许的唯一
-function 是零寄存器 payload 的 private Exchange。成功写回 response 后 `sepc += 4` 并恢复同一
-kernel；其他 interrupt、exception、extension、错 root/hart 或 gateway error 全部使本次启动失败，
-不得送入 `hs_trap_handle`、device gateway 或 `run_rotation`。HS handler 期间 `sscratch=0` 且中断
+核对 decision hart、当前 `hgatp`、record workspace/root 与 live FrameLedger owner。`SBH1`只允许
+两个零寄存器payload的独立function：source handoff `Exchange=0`与resident gateway
+`ResidentExchange=1`；后者的精确wire见
+[`boot-resident-gateway-v1.md`](boot-resident-gateway-v1.md)。它们共享trap provenance但不共享codec或
+状态机。成功写回 response 后 `sepc += 4` 并恢复同一kernel；其他 interrupt、exception、SBH1
+function、错 root/hart 或 gateway error 全部使本次启动失败，且SBH1请求不得fallback到
+`hs_trap_handle`、device gateway或`run_rotation`。独立Device extension仍按其自身私有gateway规格由同一
+formal trap provenance校验。HS handler 期间 `sscratch=0` 且中断
 关闭，handler 自身 fault 只能落入 fail-closed 路径，不能把 guest `t0` 误认成 frame pointer。
 
 ## 5. SoS 的独立复核与终态绑定

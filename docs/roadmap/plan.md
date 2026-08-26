@@ -2357,6 +2357,12 @@ C1/C2 mechanism，也不要求把整个 C7 cutover 拆成兼容双轨。
   authenticated blueprint的actual root/object/semantic-page counts重算canonical stream pages，并在任何
   materializer/resident marker发布前证明semantic与transport合计同时落入1024 resident slot和1024 VM leaf
   ceilings。最大schema形态下959+65通过、960+65拒绝；运行中晚失败不再承担这项静态容量发现。
+- **Progress（2026-08-27，resident gateway wire v1）**：`shared`已增加独立4096-byte authority-free
+  `BootResidentGatewayPage` codec，并把`SBH1::ResidentExchange=1`与handoff function 0分流。v1严格编码
+  semantic/transport identity、Acquire/Initialize/Seal/Scrub/AbortAcquire、monotonic operation、request
+  correlation、operation-specific result和完整success receipt digest；所有unused/reserved字段fail closed，
+  HPA不入wire。exact offsets与retry/状态语义已固化到versioned interface spec。HiveBase D121 extent owner、
+  bounded slot ledger与dispatch仍是下一切片，不能用codec test声称production backing已经可用。
 - **Progress（2026-08-27，sealed import window mechanism）**：已增加唯一kernel-private
   `BootImportWindowAuthority` journal，并在同一个`ResidentPageAuthority`中加入与MemoryObject claims完全
   分型的transport reserved/materializing/live状态；transport不能取得普通install handle、fault或DMA

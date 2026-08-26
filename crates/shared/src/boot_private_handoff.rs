@@ -26,6 +26,20 @@ pub const BOOT_PRIVATE_SOURCE_WINDOW_BASE: u64 = 0xC000_0000;
 pub const BOOT_PRIVATE_SOURCE_WINDOW_CEILING_BYTES: u64 = 64 * 1024 * 1024;
 pub const BOOT_PRIVATE_CONTROL_WINDOW_BASE: u64 = 0xC400_0000;
 pub const BOOT_PRIVATE_CONTROL_BACKING_BYTES: u64 = 2 * 1024 * 1024;
+/// Kernel-only scratch page used by the resident gateway. It is distinct from the first control
+/// page and is never mapped into a VU address space.
+pub const BOOT_PRIVATE_CONTROL_SCRATCH_BASE: u64 =
+    BOOT_PRIVATE_CONTROL_WINDOW_BASE + BOOT_PRIVATE_HANDOFF_PAGE_BYTES as u64;
+pub const BOOT_PRIVATE_CONTROL_SCRATCH_BYTES: u64 = BOOT_PRIVATE_HANDOFF_PAGE_BYTES as u64;
+/// QEMU M1 formal-kernel resident arena. These are machine-profile placement facts rather than
+/// Native ABI addresses; HiveBase retains every host-physical address and whole-extent lease
+/// behind this guest-physical view.
+pub const BOOT_PRIVATE_RESIDENT_ARENA_BASE: u64 =
+    BOOT_PRIVATE_CONTROL_WINDOW_BASE + BOOT_PRIVATE_CONTROL_BACKING_BYTES;
+pub const BOOT_PRIVATE_RESIDENT_ARENA_BYTES: u64 = 4 * 1024 * 1024;
+pub const BOOT_PRIVATE_RESIDENT_PAGE_BYTES: u64 = 4096;
+pub const BOOT_PRIVATE_RESIDENT_PAGE_SLOTS: usize =
+    (BOOT_PRIVATE_RESIDENT_ARENA_BYTES / BOOT_PRIVATE_RESIDENT_PAGE_BYTES) as usize;
 /// ScriptOS-private VS-kernel→HiveBase extension. It is disjoint from the device gateway and is
 /// never a Native ABI or ordinary SBI interface.
 pub const BOOT_PRIVATE_HANDOFF_EXTENSION: u64 = 0x5342_4831; // "SBH1"
@@ -42,18 +56,27 @@ const _: () = {
         BOOT_PRIVATE_SOURCE_WINDOW_BASE + BOOT_PRIVATE_SOURCE_WINDOW_CEILING_BYTES
             == BOOT_PRIVATE_CONTROL_WINDOW_BASE
     );
+    assert!(
+        BOOT_PRIVATE_CONTROL_SCRATCH_BASE + BOOT_PRIVATE_CONTROL_SCRATCH_BYTES
+            <= BOOT_PRIVATE_CONTROL_WINDOW_BASE + BOOT_PRIVATE_CONTROL_BACKING_BYTES
+    );
+    assert!(BOOT_PRIVATE_RESIDENT_ARENA_BASE % BOOT_PRIVATE_CONTROL_BACKING_BYTES == 0);
+    assert!(BOOT_PRIVATE_RESIDENT_ARENA_BYTES % BOOT_PRIVATE_CONTROL_BACKING_BYTES == 0);
+    assert!(BOOT_PRIVATE_RESIDENT_PAGE_SLOTS == 1024);
 };
 
 #[repr(u64)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BootPrivateHandoffFunction {
     Exchange = 0,
+    ResidentExchange = 1,
 }
 
 impl BootPrivateHandoffFunction {
     pub const fn from_raw(raw: u64) -> Option<Self> {
         match raw {
             0 => Some(Self::Exchange),
+            1 => Some(Self::ResidentExchange),
             _ => None,
         }
     }
@@ -896,7 +919,7 @@ mod tests {
     }
 
     #[test]
-    fn doorbell_has_one_exact_function_and_is_disjoint_from_device_gateway() {
+    fn doorbell_has_two_exact_functions_and_is_disjoint_from_device_gateway() {
         assert_eq!(BOOT_PRIVATE_HANDOFF_EXTENSION, 0x5342_4831);
         assert_ne!(
             BOOT_PRIVATE_HANDOFF_EXTENSION,
@@ -907,7 +930,12 @@ mod tests {
             Some(BootPrivateHandoffFunction::Exchange)
         );
         assert_eq!(BootPrivateHandoffFunction::Exchange.raw(), 0);
-        assert_eq!(BootPrivateHandoffFunction::from_raw(1), None);
+        assert_eq!(
+            BootPrivateHandoffFunction::from_raw(1),
+            Some(BootPrivateHandoffFunction::ResidentExchange)
+        );
+        assert_eq!(BootPrivateHandoffFunction::ResidentExchange.raw(), 1);
+        assert_eq!(BootPrivateHandoffFunction::from_raw(2), None);
         assert_eq!(BootPrivateHandoffFunction::from_raw(u64::MAX), None);
     }
 
