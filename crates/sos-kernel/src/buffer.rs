@@ -56,7 +56,8 @@ pub struct BufferArena<const N: usize, const BYTES: usize> {
 /// Production must validate the complete range against `fact.address_space` and its current
 /// resident user PTEs before opening a bounded SUM window. The local address is consumed by this
 /// call and must never be retained in an object or recovery journal.
-pub(crate) trait ControlBufferSnapshotSource {
+#[doc(hidden)]
+pub trait ControlBufferSnapshotSource {
     fn copy_control_snapshot(
         &mut self,
         fact: StartFact,
@@ -65,12 +66,15 @@ pub(crate) trait ControlBufferSnapshotSource {
     ) -> Result<(), KernelStatus>;
 }
 
-/// Host-testable, production-unreachable composite for the first immutable control Buffer.
+/// Host-testable composite for the first immutable control Buffer.
 ///
-/// The formal runtime must not route this operation until the real generation-local Buffer arena
-/// and fault-safe current-AddressSpace uaccess implementation are installed together.
+/// The production binary may route this only through its Active-BootGeneration joint gate, with
+/// the real generation-local Buffer arena and fault-safe current-AddressSpace uaccess installed
+/// together. Public visibility exists solely because the mechanism library and kernel binary are
+/// separate Rust crates; the required authority arguments keep this from becoming ambient API.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
-pub(crate) fn snapshot_control_buffer<
+#[doc(hidden)]
+pub fn snapshot_control_buffer<
     const PROCESSES: usize,
     const THREADS: usize,
     const PERMITS: usize,

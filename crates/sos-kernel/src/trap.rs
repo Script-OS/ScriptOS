@@ -42,7 +42,8 @@
 use security::Deadline;
 use shared::kernel_abi::{
     decode_request, pack_wait_observation, CapInvokeRequest, CurrentExecutionRequest,
-    DecodedKernelRequest, KernelStatus, TrapRequestWords, WaitControlRequest,
+    DecodedKernelRequest, HandleType, KernelStatus, TrapRequestWords, WaitControlRequest,
+    PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER,
 };
 use shared::{
     SYSCALL_GETCHAR, SYSCALL_IPC_RECV, SYSCALL_IPC_SEND, SYSCALL_MAP_BLOCK, SYSCALL_PRINT,
@@ -542,14 +543,27 @@ fn formal_dispatch(cur_thread: usize, cur_process: usize) -> usize {
     }
 }
 
-/// `cap_invoke` -> formal 启动事务路由（`lifecycle::dispatch_formal_cap_invoke`）：
-/// LaunchAuthority/StartPermit 的 StartPrepare/StartStageHandles/StartCommit
-/// 与 meta Close(StartPermit) 转 production lifecycle authority；其余
-/// target/operation 落回机制库 meta dispatcher（Close/Restrict/Duplicate +
-/// typed provider 面）。trap 层只做寄存器薄适配，全部语义在 authority +
-/// capability 层。
+/// `cap_invoke` -> production typed router。ProcessSelf 的唯一 control-Buffer bootstrap
+/// operation 进入 Active-BootGeneration/current-AS 联合门；LaunchAuthority/StartPermit 的
+/// StartPrepare/StartStageHandles/StartCommit 与 meta Close(StartPermit) 转 production
+/// lifecycle authority；其余 target/operation 落回机制库 meta dispatcher
+/// （Close/Restrict/Duplicate + typed provider 面）。trap 层只做寄存器薄适配，全部语义在
+/// authority + capability 层。
 fn formal_cap_invoke(cur_thread: usize, cur_process: usize, request: CapInvokeRequest) -> usize {
     let now = production_now();
+    if request.control.operation() == PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER
+        && request
+            .target
+            .decode()
+            .is_some_and(|parts| parts.kind == HandleType::Process)
+    {
+        return match proc::snapshot_current_control_buffer(cur_process, request, now) {
+            Ok([a1, a2, a3]) => {
+                formal_return(cur_thread, [KernelStatus::Success as u64, a1, a2, a3])
+            }
+            Err(status) => formal_failure(cur_thread, status),
+        };
+    }
     let caller = match proc::process_object_ref(cur_process) {
         Some(process) => process,
         None => return formal_failure(cur_thread, KernelStatus::InvalidHandle),

@@ -306,9 +306,13 @@ mutation gate，复制在同一 gate 内完成；单 hart 由 trap gate 保证�
 统一为 `InvalidUserBuffer`，不派发用户 pager；需要跨调用持有的内存必须改用 Buffer/MemoryObject。
 
 production kernel 已包含按值消费 permit 的 from-user/to-user adapter 及上述 exact-PC fault fixup，
-但 generation-local Buffer arena、formal trap 与真实 BootGeneration owner 仍必须一次接线；在此以前
-共享 decoder 可以识别规范 wire，运行时必须无副作用返回 `UnsupportedOperation`，不能因 leaf helper
-已经存在就用 legacy usercopy、synthetic Buffer 或未绑定 generation 的 arena 提前开放。
+`ProcessSelf::SnapshotControlBuffer` 的 production 接线已作为一个窄联合事务出现：同一 trap gate
+观察 Active BootGeneration、current Live StartFact、caller HandleTable 与 generation-local Buffer
+arena，并核对 uaccess permit 的 process/lifecycle epoch/AddressSpace 后才复制和发布。BootGeneration
+尚未 Active 或已 Unhealthy 时无副作用返回 `UnsupportedOperation`。该 bootstrap operation 的闭合不
+开放 Endpoint/Invocation/Reply；后者仍必须等待 immutable operation-policy registry 与 IPC owner 的
+完整联合路由，不能因 leaf helper 已经存在就用 legacy usercopy、synthetic Buffer 或未绑定 generation
+的 arena 提前开放。
 
 ## 4. `cap_invoke`
 

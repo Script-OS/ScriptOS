@@ -15,19 +15,23 @@
 use core::cell::UnsafeCell;
 use core::mem::MaybeUninit;
 
+use security::Deadline;
 use shared::{
     boot_bundle::MAX_BOOT_ROOTS,
     boot_root::MAX_BOOT_ENDPOINT_QUEUE_UNITS,
     kernel_abi::{
-        ExecutionClass, HandleType, KernelStatus, MAX_WAIT_SPECS, PROCESS_CONTROL_BUFFER_MAX_BYTES,
+        CapInvokeRequest, ExecutionClass, HandleType, KernelStatus, MAX_WAIT_SPECS,
+        PROCESS_CONTROL_BUFFER_MAX_BYTES,
     },
 };
+use sos_kernel::buffer::{snapshot_control_buffer, ControlBufferSnapshotSource};
 use sos_kernel::capability::ObjectRef;
 use sos_kernel::endpoint::{EndpointArena, PublicationPermitArena};
 use sos_kernel::invocation::InvocationArena;
 use sos_kernel::lifecycle::{
-    CurrentExecutionProjection, InitialThreadPublication, ProcessHandleTableAccess,
-    ProcessPublication, ProcessPublicationAccess, StartCommitAuthority,
+    CurrentExecutionProjection, CurrentUserAccess, ExecutionSubject, InitialThreadPublication,
+    PermitIssuer, ProcessHandleTableAccess, ProcessPublication, ProcessPublicationAccess,
+    StartCommitAuthority, StartFact,
 };
 use sos_kernel::objects::ObjectAuthority;
 use sos_kernel::reply::ReplyArena;
@@ -647,6 +651,76 @@ pub unsafe fn wait_core() -> &'static mut ProductionWaitCore {
 pub unsafe fn object_authority() -> &'static mut ProductionObjects {
     // SAFETY：init 已完成；只投影 exact ObjectAuthority field，单 hart 顺序执行。
     unsafe { &mut *core::ptr::addr_of_mut!((*production_runtime_authority_ptr()).objects) }
+}
+
+struct ProductionControlSnapshotSource<'authority> {
+    lifecycle: &'authority ProductionLifeAuthority,
+}
+
+impl ControlBufferSnapshotSource for ProductionControlSnapshotSource<'_> {
+    fn copy_control_snapshot(
+        &mut self,
+        fact: StartFact,
+        local_va: u64,
+        output: &mut [u8],
+    ) -> Result<(), KernelStatus> {
+        let permit = self.lifecycle.prepare_current_user_range(
+            local_va,
+            output.len(),
+            CurrentUserAccess::Read,
+        )?;
+        if permit.process() != fact.process
+            || permit.lifecycle_epoch() != fact.lifecycle_epoch
+            || permit.address_space() != fact.address_space
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        crate::uaccess::copy_from_current_user(permit, output)
+    }
+}
+
+/// The only production composite for `ProcessSelf::SnapshotControlBuffer`.
+///
+/// No authority reference escapes this function. The single-hart trap gate jointly observes the
+/// Active BootGeneration, the exact Live caller/current AddressSpace, the caller HandleTable and
+/// the generation-local control Buffer arena before the copy can publish either object or handle.
+/// `Unhealthy` and every pre-Active phase remain effect-free `UnsupportedOperation`.
+pub fn snapshot_current_control_buffer(
+    process_slot: usize,
+    request: CapInvokeRequest,
+    now: Deadline,
+) -> Result<[u64; 3], KernelStatus> {
+    let caller = process_object_ref(process_slot).ok_or(KernelStatus::InvalidHandle)?;
+    let runtime = production_runtime_authority_ptr();
+    // SAFETY: formal trap execution is the unique single-hart runtime gate. These projections are
+    // exact disjoint fields; the immutable lifecycle borrow remains live through uaccess, while
+    // only the independent ObjectAuthority and caller table are mutated.
+    let lifecycle = unsafe { &*core::ptr::addr_of!((*runtime).lifecycle) };
+    let ledger = unsafe { &*core::ptr::addr_of!((*runtime).boot_generation) };
+    let fact = lifecycle.start_fact(caller)?;
+    let generation = ledger.active_runtime_generation()?;
+    if fact.process != fact.context.process
+        || match (fact.context.subject, fact.issuer) {
+            (
+                ExecutionSubject::BootRoot {
+                    generation: subject_generation,
+                    ..
+                },
+                PermitIssuer::BootServiceSet {
+                    generation: issuer_generation,
+                },
+            ) => subject_generation != generation || issuer_generation != generation,
+            (ExecutionSubject::User(_), PermitIssuer::Assembler { .. }) => false,
+            _ => true,
+        }
+    {
+        return Err(KernelStatus::StalePermit);
+    }
+    let table =
+        unsafe { &mut *core::ptr::addr_of_mut!((*production_process_ptr(process_slot)).handles) };
+    let objects = unsafe { &mut *core::ptr::addr_of_mut!((*runtime).objects) };
+    let mut source = ProductionControlSnapshotSource { lifecycle };
+    snapshot_control_buffer(lifecycle, caller, table, objects, &mut source, request, now)
 }
 
 /// StartCommit 的 Process/Thread 发布到真实生产表（PROCESSES/THREADS statics）

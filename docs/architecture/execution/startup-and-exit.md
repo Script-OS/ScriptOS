@@ -510,8 +510,17 @@ production 内核现在已经把 lifecycle、`BootGenerationLedger`、Buffer/Dev
 `StartCommit` 的大权限对象。Process/Thread/HandleTable production tables 仍由 exact-slot
 publication 维护，但与该聚合体共用同一 gate；代码不提供 whole-owner accessor，只允许联合事务
 借用自己需要的互不重叠字段。当前只有既有 lifecycle/wait/non-IPC object 窄入口，boot ledger、
-MemoryControl 与 IPC arenas 仍对 production trap 不可达，所以这个 ownership closure 本身不会让
-一个 legacy Process 获得 BootRoot 身份、Endpoint 或控制 Buffer。
+MemoryControl 与 IPC arenas 尚未成为通用 production trap 路由；boot ledger 只被下述控制 Buffer
+联合门窄借用，所以这个 ownership closure 本身不会让一个 legacy Process 获得 BootRoot 身份、
+Endpoint 或控制 Buffer。
+
+第一个允许从该聚合体开放的普通 runtime operation 是
+`ProcessSelf::SnapshotControlBuffer`，但它不是绕过 C3 的例外：只有 ledger 已进入 `Active`，且同一
+trap gate 联合借用 current Live StartFact、caller 唯一 HandleTable、control Buffer arena 与
+current-AddressSpace uaccess permit 时才可提交。`Unhealthy` 继续拒绝新控制 Buffer；BootRoot 的
+subject/issuer generation 必须精确匹配。M1 单代、激活后不可替换，因此 User process 由同一
+runtime owner 隐含绑定；将来支持并存/替换 generation 前必须显式扩展 StartFact/object domain，不能
+让单代假设悄悄变成多代授权。
 
 BootServiceSet的Device initial handle只允许出现在boot-critical driver root：一个root最多一个，PM
 genesis和SYSTEM MM root均禁止声明。该限制同时存在于D125 machine profile构造与SoS semantic verifier，

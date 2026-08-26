@@ -914,9 +914,25 @@ domain从exact ObjectRef派生，调用方不能自报。这个窄uaccess原语�
 当前 mechanism 已实现 shared decoder、runtime typed constructor、exact ProcessSelf/lifecycle
 grant 校验、HandleTable/BufferArena 双容量 preflight、一次复制、immutable publish 与失败零发布；
 Buffer slot/generation 上限也已经与 24-bit RawHandle 可表示域一致。production lifecycle 已能形成
-真实 mapping/PTE/resident permit，kernel binary 也有 fault-safe SUM leaf adapter，但二者尚未通过
-BootGeneration joint router 交给控制 Buffer composite，production trap 仍明确未接线；只有 C3
-BootGeneration owner、generation-local arena 与该 adapter 能在同一提交安装时才允许开放。
+真实 mapping/PTE/resident permit，kernel binary 也有 fault-safe SUM leaf adapter。二者现已通过
+下述 BootGeneration joint router 交给控制 Buffer composite；当前 legacy boot 的 ledger 仍为
+`Empty`，所以 wire 实际无副作用返回 `UnsupportedOperation`，不会因代码入口存在而提前开放。
+
+这里的“同一提交”不要求把尚未具备 immutable operation-policy registry 的 Endpoint IPC 一并
+开放。`SnapshotControlBuffer` 是关闭 descriptor bootstrap 环的唯一 ProcessSelf operation，可以先在
+一个更窄的 production composite 中独立闭合：trap gate 必须同时观察 `BootGenerationLedger=Active`、
+current scheduler publication、exact Live `StartFact`、caller 唯一 HandleTable 与同一
+`ProductionRuntimeAuthority` 内的 control Buffer arena；随后以该 `StartFact` 取得一次性
+`CurrentUserRangePermit`，并在 permit 的 process/lifecycle epoch/AddressSpace 与前述 fact 全等后才
+执行 copy 和 publish。任何检查、copy、mint 或 handle issue 失败均零发布。`Unhealthy` 不等于普通
+runtime 可继续铸造控制对象，本 operation 在该 phase 仍 fail closed；恢复、审计和关机使用各自
+显式授权的控制路径，不能借 ProcessSelf 绕行。
+
+M1 的 `ProductionRuntimeAuthority` 在一次 kernel lifetime 中只承载一个、激活后不可替换的
+BootGeneration，所以普通 assembler 启动的 User process 与该 owner 同域，BootRoot 还必须由
+`ExecutionSubject::BootRoot`/`PermitIssuer::BootServiceSet` 精确匹配 active generation。未来若允许
+多个 generation 并存或原地 replacement，必须把 generation 纳入 User process 的 StartFact/runtime
+domain 并给 object arena 增加 exact generation identity；不得复用本 M1 单代隐含关系。
 
 设备与块/网络路径正式采用“IPC 控制面 + 受控共享数据面”：初始化、配置、授权、错误恢复和关闭走 typed IPC；块、包、网络帧等高频数据走 BufferHandle/ring；完成通知走 `Send` 或 stream event。数据面 handle 不授予 MMIO、整个块设备或 DMA ownership。DMA buffer 必须是 `Pinned` 并绑定设备/IOMMU domain；无 IOMMU 时使用 SYSTEM driver-owned bounce buffer，普通 workspace 不直接 DMA。该规则扩充 D72，并取代全 VU U=1 RW 映射。
 

@@ -1077,6 +1077,19 @@ impl BootGenerationLedger {
         self.generation
     }
 
+    /// Observe the generation only while this M1 owner admits ordinary runtime operations.
+    ///
+    /// This value is not authority and does not validate a caller identity. The production
+    /// composite must obtain its StartFact directly from the jointly borrowed lifecycle owner and
+    /// match BootRoot subject/issuer itself. Recovery/teardown paths use separate explicit gates.
+    #[doc(hidden)]
+    pub fn active_runtime_generation(&self) -> Result<BootGenerationId, KernelStatus> {
+        if self.phase != BootGenerationPhase::Active {
+            return Err(KernelStatus::UnsupportedOperation);
+        }
+        self.generation.ok_or(KernelStatus::UnsupportedOperation)
+    }
+
     pub fn begin<'source>(
         &mut self,
         source: BootGenerationMaterializationSource<'source>,
@@ -3848,4 +3861,27 @@ const fn digest_is_zero(digest: &[u8; 32]) -> bool {
         index += 1;
     }
     true
+}
+
+#[cfg(test)]
+mod runtime_gate_tests {
+    use super::*;
+
+    #[test]
+    fn ordinary_runtime_generation_exists_only_while_active() {
+        let generation = BootGenerationId::new(17).unwrap();
+        let mut ledger = BootGenerationLedger::new();
+        assert_eq!(
+            ledger.active_runtime_generation(),
+            Err(KernelStatus::UnsupportedOperation)
+        );
+        ledger.generation = Some(generation);
+        ledger.phase = BootGenerationPhase::Active;
+        assert_eq!(ledger.active_runtime_generation(), Ok(generation));
+        ledger.phase = BootGenerationPhase::Unhealthy;
+        assert_eq!(
+            ledger.active_runtime_generation(),
+            Err(KernelStatus::UnsupportedOperation)
+        );
+    }
 }

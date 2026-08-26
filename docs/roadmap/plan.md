@@ -677,9 +677,9 @@ C1/C2 mechanism，也不要求把整个 C7 cutover 拆成兼容双轨。
     whole-owner引用，现有trap只借用lifecycle/wait/non-IPC object三个exact fields。当前build profile为
     Endpoint 16×最多64 FIFO units、Invocation/Reply各64、publication permit 16、control Buffer
     28×480 bytes、WaitSource 96、registration 512；这些只是需要machine-policy capacity preflight的
-    kernel资源上限，不是ABI或固定root拓扑。IPC/ledger/MemoryControl字段仍无production访问器，
-    dispatcher继续fail closed。下一切片必须用BootGeneration绑定的joint-borrow router和current-AS
-    short-pin/uaccess permit原子打开，不得先接一条半路由。
+    kernel资源上限，不是ABI或固定root拓扑。IPC/MemoryControl字段仍无production访问器；ledger只允许
+    control Buffer联合门观察Active generation，不能取得可变authority。Endpoint dispatcher继续fail
+    closed，后续必须与immutable policy registry及IPC owner整条接入，不得先接一条半路由。
   - **Progress（2026-08-27，current-AddressSpace immediate uaccess mechanism）**：短期copyin/copyout不新增
     HandleType、ResidentPage长期pin状态或release receipt。唯一permit由lifecycle authority从production
     scheduler publication的exact Running Thread/Live Process/current satp取得身份，核对current Thread
@@ -697,6 +697,19 @@ C1/C2 mechanism，也不要求把整个 C7 cutover 拆成兼容双轨。
     PC的load/store access/page fault跳到清SUM/marker的失败尾段，其余S-mode fault继续panic。该fixup
     不派发pager、不调度、不重试，也不把VA/permit跨trap保存；Rust adapter必须按值消费
     `CurrentUserRangePermit`并逐字节数核对调用方向与slice长度。
+  - **Decision（2026-08-27，control Buffer production joint gate）**：第一个接线目标只开放
+    `ProcessSelf::SnapshotControlBuffer`，不与尚缺immutable operation-policy registry的Endpoint IPC
+    捆绑。唯一production composite在同一trap gate要求ledger=`Active`，联合current Live StartFact、
+    caller唯一HandleTable、同一runtime owner的control Buffer arena与current-AS permit，并重查permit的
+    process/lifecycle epoch/AddressSpace；任一失败零发布，`Unhealthy`同样拒绝。M1单代且active后不可
+    replacement，User process由同一runtime owner绑定；未来多generation并存/替换必须显式扩展
+    StartFact与object generation domain，不继承该隐含关系。
+  - **Progress（2026-08-27，control Buffer production route）**：production trap 已只对
+    `Process + SnapshotControlBuffer`进入上述联合门；ledger只公开非授权性的Active generation观察，
+    exact StartFact必须由composite现场从lifecycle取得，不能用调用者传入/缓存的审计fact鉴权。copy source
+    再把permit的process/lifecycle epoch/AddressSpace与该fact全等核对后按值消费，成功才mint immutable
+    Buffer并issue handle。当前legacy boot ledger=`Empty`，所以路径仍实际fail closed；Endpoint/
+    Invocation/Reply及policy registry没有被顺带开放。
   - formal `cap_invoke` 已按 handle type/mode 分发 Endpoint 的 Start/Send/
     Receive 内部 mechanism；meta Close 仍走共用 dispatcher 并经 IpcObjectRouter
     释放引用；新 Invocation/Reply wire 与两条copyout都须等待上述原子 sink并保持
@@ -1170,9 +1183,9 @@ C1/C2 mechanism，也不要求把整个 C7 cutover 拆成兼容双轨。
   current lifecycle revocation、有限 BootMonotonic deadline，并在复制前完成 HandleTable 与 BufferArena
   容量预检。受信 snapshot adapter 取得 exact StartFact/AddressSpace，一次复制后发布与原地址脱钩的
   immutable Buffer；失败零发布，revocation 从 exact Buffer ObjectRef 派生。slot 容量、最后可签发
-  generation 与 Retired 条件已经统一到 24-bit RawHandle 可表示范围。formal release 结果为 shared 86/86、
-  runtime-native 3/3、sos-kernel 382/382。production PTE/uaccess adapter、generation-local owner 与 trap
-  仍须在 C3 原子接线，在此之前 formal runtime 继续 `UnsupportedOperation`。
+  generation 与 Retired 条件已经统一到 24-bit RawHandle 可表示范围。production PTE/uaccess adapter、
+  generation-local owner与trap现已由Active-only joint gate闭合；当前legacy boot ledger=`Empty`，所以
+  实际formal runtime仍返回`UnsupportedOperation`，等C3真实激活后才可用。Endpoint IPC未因此开放。
 - **Required gates**：T1、T3–T5；外部 harness 对账 QEMU DTB 与 resource inventory；
   `-m` 最小值/256MiB/512MiB/1GiB 的全部 range 都被保留或纳管；`-smp 1/2/4` 的
   enabled hart 全部 online/schedulable；多 block image size 与多盘下 config capacity
