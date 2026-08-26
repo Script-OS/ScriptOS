@@ -874,6 +874,9 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   gate；不保留兼容 re-export。block request 直接区分 Read/Write/Flush，adapter-local
   BufferTransferId 只作 live attachment 关联而不授权；reset 将 read 终结为 Cancelled，
   write/flush 终结为 CompletionUnknown，driver payload 不能伪造这两个 reset-only 结果。
+  D124现代Version=2 MMIO negotiation/config/queue/reset/interrupt机制已从HiveBase adapter抽成
+  唯一`no_std` `virtio-block-core`；HiveBase与未来VU driver复用它，但Device/MMIO/DMA/interrupt/
+  protected-LBA authority仍只存在于各自外层，冻结的Version=1 `virtio-blk`不兼容重导出。
   以上均为 host mechanism；
   后续 activation slice 已加入 HiveBase bounded lease authority、authenticated VS→HS
   gateway transport、kernel one-shot activation permit、live `SealedCaller`/AddressSpace
@@ -2021,8 +2024,11 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   storage验证并完成Ready composite，同时修正64-bit MappingId、zero source offset、zero degraded
   entropy quality与private-page zero seal epoch四项错误限制。formal gate现同时审计/物化PM与MM root。
   **仍未完成**：production BootGeneration owner、BootMemoryHandoff cap dispatch、MM Ready/ReadyFailed
-  current-execution special route与test BootGeneration machine wiring；这些必须作为下一原子切片一起接线，
-  当前production trap继续fail closed，不能把ELF可构建误报为机器可启动。
+  current-execution special route与test BootGeneration machine wiring。它们的production可达切换必须
+  在同一个原子提交中完成；但D125又要求十个真实root artifacts齐全后才能生成test generation，
+  因此其Device/VirtIO/root producer等依赖机制允许先以production不可达、可独立验证的切片落地。
+  任何前置切片都不得提前开放trap、生成占位root或声称机器可启动；当前production trap继续
+  fail closed，不能把ELF可构建误报为机器可启动。
 - **Progress（2026-08-25，boot root lifecycle 容量前置）**：actual root lifecycle capacity
   已进入唯一 `BootRootMaterializer` journal，且成为 mapping/resident/page reservation 的硬前置。
   materializer 先按 canonical root index 接管 exact Building AddressSpace，再由 lifecycle 同时

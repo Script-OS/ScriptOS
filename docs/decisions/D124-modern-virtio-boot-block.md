@@ -19,6 +19,15 @@ C7 与旧 runtime 一起删除。
 现代 VirtIO transport，应增加该平台自己的正式 driver/profile，而不是在本 adapter 内恢复
 历史兼容分支。
 
+现代 transport 的协议机制只有一份，位于无权威、`no_std` 的
+`virtio-block-core`。它只处理 Version=2 身份检查、feature negotiation、稳定 geometry
+snapshot、split-queue register publication、DRIVER_OK、reset、queue notify与interrupt closure；
+输入只有调用方已选择的 policy、exact device-visible queue addresses和一个借用的MMIO register
+adapter。它不发现设备、不映射MMIO、不分配或pin DMA、不持有DeviceHandle/PhysicalDeviceId、
+不解释protected LBA，也不产生lease/quiesce/durability receipt。HiveBase boot adapter与未来VU
+block driver必须复用这份机制，各自在外层保留自己的Device、memory、interrupt和request-lifetime
+authority。冻结的`crates/virtio-blk`不重导出或调用该核心，避免把legacy runtime变成兼容入口。
+
 ## 1. 设备准入与 feature 契约
 
 在任何 slot/control I/O 前，HiveBase 必须把一个 exact D121 transport resource 与以下 config
@@ -41,6 +50,13 @@ adapter 只协商 `VERSION_1 | BLK_SIZE | FLUSH`。设备可以提供其它未�
 可绑定到 `Bound` 的动态 `BootBlockResourceFact`、attempt receipt 或 source lease。D121 已从
 DTB 发布的 `Discovered` hardware facts 保留为失败诊断事实，并随 inventory 进入
 `Failed(reason)`；它们不得被解释成可用 production resource。
+
+feature policy由调用方显式提供给共享核心：required/optional/forbidden三组必须互斥，queue size
+必须是非零、至多32768的二次幂，且required必须包含`VERSION_1`。D124 boot profile的optional为空、
+forbidden只含`RO`；因此设备额外提供的未知feature永远不会被意外协商。queue placement只接受
+nonzero且分别满足descriptor 16-byte、driver ring 2-byte、device ring 4-byte对齐的设备地址；这些
+检查还按actual queue size checked计算三段完整span（包含尾部event field）并拒绝任意重叠；它们只
+证明wire形状，不把数值升级为DMA authority。
 
 缺少 `FLUSH` 不是性能降级。D123 的 inactive control-page full write 只有在同一 queue 的
 `VIRTIO_BLK_T_FLUSH` 成功完成后才形成 durable commit；没有该 feature，NORMAL boot 必须在

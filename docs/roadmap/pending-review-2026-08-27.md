@@ -1080,6 +1080,29 @@ block request直接用封闭枚举表达`Read | Write | Flush`，不再用“零
   raw device capacity的ambient grant。
 
 这项只形成正式SYSTEM服务可复用的authority-free状态机，不宣称block driver artifact已经存在。
-后续顺序仍是：production BootGeneration owner与MM route闭合；Device map/DMA/interrupt typed composite
-接线；现代VirtIO transport从HiveBase boot adapter中提取共享的无策略核心；最后由真实SYSTEM block
-root把三者组合并发布Endpoint。默认machine仍只有一个normal workspace，A/B只用于测试矩阵。
+后续最终可达顺序仍是：production BootGeneration owner与MM route闭合；Device map/DMA/interrupt
+typed composite接线；真实SYSTEM block root组合共享transport并发布Endpoint。依赖机制可以在到达
+该切换点前独立落地，但不能提前开放trap。默认machine仍只有一个normal workspace，A/B只用于测试矩阵。
+
+## 48. 解除C3“原子接线”和十root前置条件之间的依赖环
+
+对正式kernel入口继续审计后，原计划中“BootGeneration owner、BootMemoryHandoff dispatch、MM
+Ready/ReadyFailed route、test BootGeneration machine wiring下一切片一次完成”的字面顺序无法执行：
+D125禁止在十个真实SYSTEM root artifacts齐全前生成C3 test generation，而block/rng root又依赖
+Device联合权威和现代transport。若把“原子”解释为禁止先落任何依赖机制，就会形成owner等待root、
+root等待Device/transport、Device route又等待owner的闭环。
+
+这里固定区分两类边界：
+
+- production可达性切换仍必须是一个整提交：同一唯一owner同时取得ledger/materializer/lifecycle/
+  WaitCore/typed producers，开放BootMemoryHandoff CapInvoke和MM Ready/ReadyFailed special route，并由
+  exact test BootGeneration证明。缺任一项就继续`UnsupportedOperation`，不保留runtime switch；
+- 该提交的无权威或不可达依赖机制允许先独立落地并验证，例如root ELF、canonical producer、现代
+  VirtIO协议核心、Device/MM/DMA composite和owner storage/layout。它们不能注册production trap、
+  不能生成synthetic Live caller、不能把两root/占位root当D125 generation，也不能修改旧harness。
+
+因此下一实现批次先抽出现代VirtIO核心。`virtio-block-core`是唯一Version=2协议机制，只处理MMIO
+身份/feature/config/split queue/reset/notify/interrupt closure；HiveBase仍持protected boot reader的
+PhysicalDevice、reservation、LBA policy与source closure，未来VU driver则持DeviceHandle、SYSTEM MM
+pin与Buffer adapter。core接受的queue device address只是已验证placement，不是DMA grant。冻结的
+Version=1 `virtio-blk`不重导出、不调用新core，并在C7随旧runtime删除。

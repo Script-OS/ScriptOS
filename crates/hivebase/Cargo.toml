@@ -13,3 +13,4 @@ formal-boot = []
 sbi-rt = { version = "0.0.3", default-features = false, features = ["legacy"] }
 shared = { path = "../shared", features = ["machine-generation"] }
 blake3 = { version = "1.8", default-features = false }
+virtio-block-core = { path = "../virtio-block-core" }

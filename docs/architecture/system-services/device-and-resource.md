@@ -571,7 +571,10 @@ receipt gate，以及正式 `scriptos-system-services` 中唯一的 block
 LBA/buffer/credit/completion epoch 和 UART/RNG source epoch；冻结的 legacy
 `sos-services` 不再导出这份状态机。block request 以封闭类型区分 Read/Write/Flush，
 reset-only Cancelled/CompletionUnknown 不能由 driver completion 伪造，BufferTransferId
-只关联 adapter 已保留的 live Buffer attachment而不单独授权。physical grant 与 kernel driver binding 已拆为不同权威事实：HiveBase bounded
+只关联 adapter 已保留的 live Buffer attachment而不单独授权。现代VirtIO MMIO Version=2的
+negotiation/config/split-queue/reset/interrupt纯机制只有`virtio-block-core`一份，HiveBase boot
+adapter和未来VU driver共同消费；该core不持Device/MMIO/DMA/interrupt/LBA authority，也不向冻结的
+Version=1 `virtio-blk`提供兼容重导出。physical grant 与 kernel driver binding 已拆为不同权威事实：HiveBase bounded
 lease authority、authenticated VS→HS gateway transport、kernel one-shot activation permit、
 live `SealedCaller`/AddressSpace 联结、失败回滚与幂等 consumed result 已有 host/cross
 mechanism；gateway rollback 不能确认时整条 gateway generation fail-closed，禁止继续发放

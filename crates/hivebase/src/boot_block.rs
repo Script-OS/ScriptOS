@@ -18,50 +18,31 @@ use crate::boot_reservation::{
 use crate::boot_store::{
     AuthorizedBootControlFlush, AuthorizedBootControlWrite, AuthorizedBootRead,
 };
+use virtio_block_core::{
+    activate_after_reset as activate_modern_transport,
+    close_interrupt_path as close_modern_interrupt_path,
+    ensure_operational as ensure_modern_transport_operational, notify_queue as notify_modern_queue,
+    reset_device, reset_modern_device, ModernBlockPolicy,
+    ModernBlockRegisterAccess as VirtioMmioRegisters, ModernBlockTransportError,
+    SplitQueuePlacement, VIRTIO_BLK_F_BLK_SIZE, VIRTIO_BLK_F_FLUSH, VIRTIO_BLK_F_RO,
+    VIRTIO_F_VERSION_1, VIRTIO_MMIO_REQUIRED_BYTES,
+};
+#[cfg(test)]
+use virtio_block_core::{
+    REG_CONFIG_BLOCK_SIZE, REG_CONFIG_CAPACITY_HIGH, REG_CONFIG_CAPACITY_LOW,
+    REG_CONFIG_GENERATION, REG_DEVICE_FEATURES, REG_DEVICE_FEATURES_SEL, REG_DEVICE_ID,
+    REG_DRIVER_FEATURES, REG_DRIVER_FEATURES_SEL, REG_INTERRUPT_ACK, REG_INTERRUPT_STATUS,
+    REG_MAGIC_VALUE, REG_QUEUE_NOTIFY, REG_QUEUE_NUM_MAX, REG_QUEUE_READY, REG_STATUS,
+    REG_VENDOR_ID, REG_VERSION, STATUS_DEVICE_NEEDS_RESET, STATUS_FAILED, STATUS_FEATURES_OK,
+};
 
+#[cfg(test)]
 const VIRTIO_MMIO_MAGIC: u32 = 0x7472_6976;
+#[cfg(test)]
 const VIRTIO_MMIO_VERSION_MODERN: u32 = 2;
+#[cfg(test)]
 const VIRTIO_DEVICE_BLOCK: u32 = 2;
 
-const REG_MAGIC_VALUE: u32 = 0x000;
-const REG_VERSION: u32 = 0x004;
-const REG_DEVICE_ID: u32 = 0x008;
-const REG_VENDOR_ID: u32 = 0x00c;
-const REG_DEVICE_FEATURES: u32 = 0x010;
-const REG_DEVICE_FEATURES_SEL: u32 = 0x014;
-const REG_DRIVER_FEATURES: u32 = 0x020;
-const REG_DRIVER_FEATURES_SEL: u32 = 0x024;
-const REG_QUEUE_SEL: u32 = 0x030;
-const REG_QUEUE_NUM_MAX: u32 = 0x034;
-const REG_QUEUE_NUM: u32 = 0x038;
-const REG_QUEUE_READY: u32 = 0x044;
-const REG_QUEUE_NOTIFY: u32 = 0x050;
-const REG_INTERRUPT_STATUS: u32 = 0x060;
-const REG_INTERRUPT_ACK: u32 = 0x064;
-const REG_STATUS: u32 = 0x070;
-const REG_QUEUE_DESC_LOW: u32 = 0x080;
-const REG_QUEUE_DESC_HIGH: u32 = 0x084;
-const REG_QUEUE_DRIVER_LOW: u32 = 0x090;
-const REG_QUEUE_DRIVER_HIGH: u32 = 0x094;
-const REG_QUEUE_DEVICE_LOW: u32 = 0x0a0;
-const REG_QUEUE_DEVICE_HIGH: u32 = 0x0a4;
-const REG_CONFIG_GENERATION: u32 = 0x0fc;
-const REG_CONFIG_CAPACITY_LOW: u32 = 0x100;
-const REG_CONFIG_CAPACITY_HIGH: u32 = 0x104;
-const REG_CONFIG_BLOCK_SIZE: u32 = 0x114;
-const REQUIRED_MMIO_BYTES: u64 = 0x118;
-
-const STATUS_ACKNOWLEDGE: u32 = 1;
-const STATUS_DRIVER: u32 = 2;
-const STATUS_DRIVER_OK: u32 = 4;
-const STATUS_FEATURES_OK: u32 = 8;
-const STATUS_DEVICE_NEEDS_RESET: u32 = 64;
-const STATUS_FAILED: u32 = 128;
-
-const VIRTIO_BLK_F_RO: u64 = 1 << 5;
-const VIRTIO_BLK_F_BLK_SIZE: u64 = 1 << 6;
-const VIRTIO_BLK_F_FLUSH: u64 = 1 << 9;
-const VIRTIO_F_VERSION_1: u64 = 1 << 32;
 const REQUIRED_FEATURES: u64 = VIRTIO_F_VERSION_1 | VIRTIO_BLK_F_BLK_SIZE | VIRTIO_BLK_F_FLUSH;
 
 pub(crate) const BOOT_VIRTQUEUE_SIZE: u32 = 8;
@@ -88,9 +69,6 @@ const _: () = {
     assert!(BOOT_REQUEST_STATUS_OFFSET + BOOT_REQUEST_STATUS_BYTES <= BOOT_BOUNCE_OFFSET);
     assert!(BOOT_BOUNCE_OFFSET + BOOT_BOUNCE_BYTES as u64 <= BOOT_VIRTQUEUE_RESERVATION_BYTES);
 };
-const RESET_POLL_LIMIT: usize = 64;
-const CONFIG_SNAPSHOT_LIMIT: usize = 8;
-
 const VIRTQ_DESC_F_NEXT: u16 = 1;
 const VIRTQ_DESC_F_WRITE: u16 = 2;
 const VIRTIO_BLK_T_IN: u32 = 0;
@@ -133,11 +111,6 @@ pub(crate) enum BootBlockTransportError {
     InterruptClosureFailed,
 }
 
-pub(crate) trait VirtioMmioRegisters {
-    fn read32(&mut self, offset: u32) -> u32;
-    fn write32(&mut self, offset: u32, value: u32);
-}
-
 /// Volatile access to one exact D121 MMIO byte resource.  It does not own or grant the resource;
 /// construction remains unsafe until the device authority has proved exclusive bootstrap
 /// ownership of this range.
@@ -153,7 +126,7 @@ impl VolatileVirtioMmio {
     pub(crate) unsafe fn from_exact_resource(base: u64, bytes: u64) -> Option<Self> {
         if base == 0
             || base % 4 != 0
-            || bytes < REQUIRED_MMIO_BYTES
+            || bytes < VIRTIO_MMIO_REQUIRED_BYTES
             || base.checked_add(bytes).is_none()
         {
             return None;
@@ -930,10 +903,12 @@ impl<R: VirtioMmioRegisters> ReadyModernVirtioBlock<R> {
         dma_acquire_fence();
         let notifications_suppressed = self.queue.read_u16(BOOT_DEVICE_RING_OFFSET) & 1 != 0;
         if !notifications_suppressed {
-            self.registers
-                .as_mut()
-                .expect("live request journal must retain MMIO registers")
-                .write32(REG_QUEUE_NOTIFY, 0);
+            notify_modern_queue(
+                self.registers
+                    .as_mut()
+                    .expect("live request journal must retain MMIO registers"),
+                0,
+            );
         }
         Ok(request_id)
     }
@@ -947,19 +922,12 @@ impl<R: VirtioMmioRegisters> ReadyModernVirtioBlock<R> {
     }
 
     fn ensure_transport_operational(&mut self) -> Result<(), BootBlockTransportError> {
-        let status = self
-            .registers
-            .as_mut()
-            .expect("live request journal must retain MMIO registers")
-            .read32(REG_STATUS);
-        let required = STATUS_ACKNOWLEDGE | STATUS_DRIVER | STATUS_FEATURES_OK | STATUS_DRIVER_OK;
-        if status & required != required
-            || status & (STATUS_DEVICE_NEEDS_RESET | STATUS_FAILED) != 0
-        {
-            Err(BootBlockTransportError::TransportFailed)
-        } else {
-            Ok(())
-        }
+        ensure_modern_transport_operational(
+            self.registers
+                .as_mut()
+                .expect("live request journal must retain MMIO registers"),
+        )
+        .map_err(boot_transport_error)
     }
 
     const fn completion_for(&self, request: BootBlockRequestRecord) -> BootBlockCompletion {
@@ -1018,8 +986,8 @@ impl<R: VirtioMmioRegisters> ReadyModernVirtioBlock<R> {
             .registers
             .as_mut()
             .expect("live adapter must own its register bank");
-        reset_modern_device(registers)?;
-        close_polling_interrupt_path(registers)?;
+        reset_modern_device(registers, 0).map_err(boot_transport_error)?;
+        close_modern_interrupt_path(registers).map_err(boot_transport_error)?;
         dma_acquire_fence();
         self.reset_complete = true;
         self.request_state = BootBlockRequestState::Faulted;
@@ -1052,7 +1020,7 @@ impl<R: VirtioMmioRegisters> ReadyModernVirtioBlock<R> {
             .registers
             .as_mut()
             .expect("live adapter must own its register bank");
-        reset_modern_device(registers)?;
+        reset_modern_device(registers, 0).map_err(boot_transport_error)?;
         self.accepting_requests = false;
         self.request_state = BootBlockRequestState::Faulted;
         self.reset_complete = true;
@@ -1084,7 +1052,7 @@ impl<R: VirtioMmioRegisters> Drop for ReadyModernVirtioBlock<R> {
             if let Some(registers) = self.registers.as_mut() {
                 // A type-local Drop can only attempt to stop DMA. Its enclosing physical-device
                 // owner must remain BootstrapOwned/Quarantined; this is never a closure receipt.
-                let _ = reset_modern_device(registers);
+                let _ = reset_modern_device(registers, 0);
             }
         }
         self.queue.quarantine();
@@ -1122,7 +1090,7 @@ pub(crate) fn activate_modern_virtio_block<R: VirtioMmioRegisters>(
     match result {
         Ok(resource) => {
             if queue.commit_live().is_err() {
-                if reset_modern_device(&mut registers).is_err() {
+                if reset_modern_device(&mut registers, 0).is_err() {
                     queue.quarantine();
                     return Err(BootBlockTransportError::BootMemoryQuarantined);
                 }
@@ -1149,7 +1117,7 @@ pub(crate) fn activate_modern_virtio_block<R: VirtioMmioRegisters>(
                 BootBlockTransportError::WrongMagic
                 | BootBlockTransportError::UnsupportedTransportVersion
                 | BootBlockTransportError::WrongDevice => reset_device(&mut registers),
-                _ => reset_modern_device(&mut registers),
+                _ => reset_modern_device(&mut registers, 0),
             };
             if reset.is_err() {
                 queue.quarantine();
@@ -1171,204 +1139,34 @@ fn activate_after_reset<R: VirtioMmioRegisters>(
     resource_revision: u64,
     queue: &BootVirtqueueMemory,
 ) -> Result<BootBlockResourceFact, BootBlockTransportError> {
-    if registers.read32(REG_MAGIC_VALUE) != VIRTIO_MMIO_MAGIC {
-        return Err(BootBlockTransportError::WrongMagic);
-    }
-    if registers.read32(REG_VERSION) != VIRTIO_MMIO_VERSION_MODERN {
-        return Err(BootBlockTransportError::UnsupportedTransportVersion);
-    }
-    if registers.read32(REG_DEVICE_ID) != VIRTIO_DEVICE_BLOCK {
-        return Err(BootBlockTransportError::WrongDevice);
-    }
-    let vendor_id = registers.read32(REG_VENDOR_ID);
-
-    write_status(registers, STATUS_ACKNOWLEDGE)?;
-    write_status(registers, STATUS_ACKNOWLEDGE | STATUS_DRIVER)?;
-
-    let offered_features = read_device_features(registers);
-    if offered_features & REQUIRED_FEATURES != REQUIRED_FEATURES {
-        return Err(BootBlockTransportError::MissingRequiredFeature);
-    }
-    if offered_features & VIRTIO_BLK_F_RO != 0 {
-        return Err(BootBlockTransportError::ReadOnlyDevice);
-    }
-    write_driver_features(registers, REQUIRED_FEATURES);
-    registers.write32(
-        REG_STATUS,
-        STATUS_ACKNOWLEDGE | STATUS_DRIVER | STATUS_FEATURES_OK,
-    );
-    let feature_status = registers.read32(REG_STATUS);
-    if feature_status & (STATUS_DEVICE_NEEDS_RESET | STATUS_FAILED) != 0 {
-        return Err(BootBlockTransportError::DriverActivationFailed);
-    }
-    if feature_status & STATUS_FEATURES_OK == 0 {
-        return Err(BootBlockTransportError::FeatureNegotiationRejected);
-    }
-    if feature_status & (STATUS_ACKNOWLEDGE | STATUS_DRIVER) != STATUS_ACKNOWLEDGE | STATUS_DRIVER {
-        return Err(BootBlockTransportError::DriverActivationFailed);
-    }
-
-    registers.write32(REG_QUEUE_SEL, 0);
-    if registers.read32(REG_QUEUE_READY) != 0 {
-        return Err(BootBlockTransportError::QueueAlreadyActive);
-    }
-    let queue_size_max = registers.read32(REG_QUEUE_NUM_MAX);
-    if queue_size_max < BOOT_VIRTQUEUE_SIZE {
-        return Err(BootBlockTransportError::QueueTooSmall);
-    }
-
-    let (capacity_sectors, logical_block_bytes, capacity_blocks) =
-        read_stable_block_config(registers)?;
-
-    registers.write32(REG_QUEUE_NUM, BOOT_VIRTQUEUE_SIZE);
-    write_u64(
-        registers,
-        REG_QUEUE_DESC_LOW,
-        REG_QUEUE_DESC_HIGH,
+    let policy = ModernBlockPolicy::new(
+        0,
+        BOOT_VIRTQUEUE_SIZE,
+        REQUIRED_FEATURES,
+        0,
+        VIRTIO_BLK_F_RO,
+    )
+    .expect("the fixed D124 modern block policy is structurally valid");
+    let placement = SplitQueuePlacement::new(
         queue.descriptor_table_address(),
-    );
-    write_u64(
-        registers,
-        REG_QUEUE_DRIVER_LOW,
-        REG_QUEUE_DRIVER_HIGH,
         queue.driver_ring_address(),
-    );
-    write_u64(
-        registers,
-        REG_QUEUE_DEVICE_LOW,
-        REG_QUEUE_DEVICE_HIGH,
         queue.device_ring_address(),
-    );
-    registers.write32(REG_QUEUE_READY, 1);
-    if registers.read32(REG_QUEUE_READY) != 1 {
-        return Err(BootBlockTransportError::QueueActivationFailed);
-    }
-
-    write_status(
-        registers,
-        STATUS_ACKNOWLEDGE | STATUS_DRIVER | STATUS_FEATURES_OK | STATUS_DRIVER_OK,
-    )?;
-    let status = registers.read32(REG_STATUS);
-    let required_status =
-        STATUS_ACKNOWLEDGE | STATUS_DRIVER | STATUS_FEATURES_OK | STATUS_DRIVER_OK;
-    if status & required_status != required_status
-        || status & (STATUS_DEVICE_NEEDS_RESET | STATUS_FAILED) != 0
-    {
-        return Err(BootBlockTransportError::DriverActivationFailed);
-    }
+    )
+    .ok_or(BootBlockTransportError::InvalidMmioResource)?;
+    let configured =
+        activate_modern_transport(registers, policy, placement).map_err(boot_transport_error)?;
 
     Ok(BootBlockResourceFact {
         resource_digest,
         physical_device,
         resource_revision,
-        vendor_id,
-        offered_features,
-        queue_size_max,
-        logical_block_bytes,
-        capacity_sectors,
-        capacity_blocks,
+        vendor_id: configured.vendor_id(),
+        offered_features: configured.offered_features(),
+        queue_size_max: configured.queue_size_max(),
+        logical_block_bytes: configured.logical_block_bytes(),
+        capacity_sectors: configured.capacity_sectors(),
+        capacity_blocks: configured.capacity_blocks(),
     })
-}
-
-fn reset_device<R: VirtioMmioRegisters>(registers: &mut R) -> Result<(), BootBlockTransportError> {
-    registers.write32(REG_STATUS, 0);
-    for _ in 0..RESET_POLL_LIMIT {
-        if registers.read32(REG_STATUS) == 0 {
-            return Ok(());
-        }
-    }
-    Err(BootBlockTransportError::DeviceResetFailed)
-}
-
-fn reset_modern_device<R: VirtioMmioRegisters>(
-    registers: &mut R,
-) -> Result<(), BootBlockTransportError> {
-    reset_device(registers)?;
-    registers.write32(REG_QUEUE_SEL, 0);
-    if registers.read32(REG_QUEUE_READY) == 0 {
-        Ok(())
-    } else {
-        Err(BootBlockTransportError::DeviceResetFailed)
-    }
-}
-
-fn close_polling_interrupt_path<R: VirtioMmioRegisters>(
-    registers: &mut R,
-) -> Result<(), BootBlockTransportError> {
-    let pending = registers.read32(REG_INTERRUPT_STATUS);
-    if pending & !0b11 != 0 {
-        return Err(BootBlockTransportError::InterruptClosureFailed);
-    }
-    if pending != 0 {
-        registers.write32(REG_INTERRUPT_ACK, pending);
-    }
-    if registers.read32(REG_INTERRUPT_STATUS) != 0 {
-        return Err(BootBlockTransportError::InterruptClosureFailed);
-    }
-    Ok(())
-}
-
-fn write_status<R: VirtioMmioRegisters>(
-    registers: &mut R,
-    status: u32,
-) -> Result<(), BootBlockTransportError> {
-    registers.write32(REG_STATUS, status);
-    let actual = registers.read32(REG_STATUS);
-    if actual & status != status || actual & (STATUS_DEVICE_NEEDS_RESET | STATUS_FAILED) != 0 {
-        Err(BootBlockTransportError::DriverActivationFailed)
-    } else {
-        Ok(())
-    }
-}
-
-fn read_device_features<R: VirtioMmioRegisters>(registers: &mut R) -> u64 {
-    registers.write32(REG_DEVICE_FEATURES_SEL, 0);
-    let low = registers.read32(REG_DEVICE_FEATURES) as u64;
-    registers.write32(REG_DEVICE_FEATURES_SEL, 1);
-    let high = registers.read32(REG_DEVICE_FEATURES) as u64;
-    low | (high << 32)
-}
-
-fn write_driver_features<R: VirtioMmioRegisters>(registers: &mut R, features: u64) {
-    registers.write32(REG_DRIVER_FEATURES_SEL, 0);
-    registers.write32(REG_DRIVER_FEATURES, features as u32);
-    registers.write32(REG_DRIVER_FEATURES_SEL, 1);
-    registers.write32(REG_DRIVER_FEATURES, (features >> 32) as u32);
-}
-
-fn read_stable_block_config<R: VirtioMmioRegisters>(
-    registers: &mut R,
-) -> Result<(u64, u32, u64), BootBlockTransportError> {
-    for _ in 0..CONFIG_SNAPSHOT_LIMIT {
-        let before = registers.read32(REG_CONFIG_GENERATION);
-        let capacity_sectors = u64::from(registers.read32(REG_CONFIG_CAPACITY_LOW))
-            | (u64::from(registers.read32(REG_CONFIG_CAPACITY_HIGH)) << 32);
-        let logical_block_bytes = registers.read32(REG_CONFIG_BLOCK_SIZE);
-        let after = registers.read32(REG_CONFIG_GENERATION);
-        if before != after {
-            continue;
-        }
-        if !valid_logical_block_size(logical_block_bytes) || capacity_sectors == 0 {
-            return Err(BootBlockTransportError::InvalidBlockGeometry);
-        }
-        let capacity_bytes = capacity_sectors
-            .checked_mul(512)
-            .ok_or(BootBlockTransportError::CapacityOverflow)?;
-        if capacity_bytes % u64::from(logical_block_bytes) != 0 {
-            return Err(BootBlockTransportError::InvalidBlockGeometry);
-        }
-        let capacity_blocks = capacity_bytes / u64::from(logical_block_bytes);
-        if capacity_blocks == 0 {
-            return Err(BootBlockTransportError::InvalidBlockGeometry);
-        }
-        return Ok((capacity_sectors, logical_block_bytes, capacity_blocks));
-    }
-    Err(BootBlockTransportError::UnstableConfiguration)
-}
-
-fn write_u64<R: VirtioMmioRegisters>(registers: &mut R, low: u32, high: u32, value: u64) {
-    registers.write32(low, value as u32);
-    registers.write32(high, (value >> 32) as u32);
 }
 
 #[inline]
@@ -1406,10 +1204,6 @@ fn dma_acquire_fence() {
     compiler_fence(Ordering::Acquire);
 }
 
-const fn valid_logical_block_size(bytes: u32) -> bool {
-    bytes >= 512 && bytes <= 4096 && bytes.is_power_of_two()
-}
-
 const fn digest_is_zero(digest: &[u8; 32]) -> bool {
     let mut index = 0;
     while index < digest.len() {
@@ -1419,6 +1213,48 @@ const fn digest_is_zero(digest: &[u8; 32]) -> bool {
         index += 1;
     }
     true
+}
+
+const fn boot_transport_error(error: ModernBlockTransportError) -> BootBlockTransportError {
+    match error {
+        ModernBlockTransportError::InvalidQueuePlacement => {
+            BootBlockTransportError::InvalidMmioResource
+        }
+        ModernBlockTransportError::DeviceResetFailed => BootBlockTransportError::DeviceResetFailed,
+        ModernBlockTransportError::WrongMagic => BootBlockTransportError::WrongMagic,
+        ModernBlockTransportError::UnsupportedTransportVersion => {
+            BootBlockTransportError::UnsupportedTransportVersion
+        }
+        ModernBlockTransportError::WrongDevice => BootBlockTransportError::WrongDevice,
+        ModernBlockTransportError::MissingRequiredFeature => {
+            BootBlockTransportError::MissingRequiredFeature
+        }
+        ModernBlockTransportError::ForbiddenFeature => BootBlockTransportError::ReadOnlyDevice,
+        ModernBlockTransportError::FeatureNegotiationRejected => {
+            BootBlockTransportError::FeatureNegotiationRejected
+        }
+        ModernBlockTransportError::QueueAlreadyActive => {
+            BootBlockTransportError::QueueAlreadyActive
+        }
+        ModernBlockTransportError::QueueTooSmall => BootBlockTransportError::QueueTooSmall,
+        ModernBlockTransportError::QueueActivationFailed => {
+            BootBlockTransportError::QueueActivationFailed
+        }
+        ModernBlockTransportError::UnstableConfiguration => {
+            BootBlockTransportError::UnstableConfiguration
+        }
+        ModernBlockTransportError::InvalidBlockGeometry => {
+            BootBlockTransportError::InvalidBlockGeometry
+        }
+        ModernBlockTransportError::CapacityOverflow => BootBlockTransportError::CapacityOverflow,
+        ModernBlockTransportError::DriverActivationFailed => {
+            BootBlockTransportError::DriverActivationFailed
+        }
+        ModernBlockTransportError::TransportFailed => BootBlockTransportError::TransportFailed,
+        ModernBlockTransportError::InterruptClosureFailed => {
+            BootBlockTransportError::InterruptClosureFailed
+        }
+    }
 }
 
 pub(crate) const fn boot_reservation_transport_error(
