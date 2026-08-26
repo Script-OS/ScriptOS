@@ -9,13 +9,14 @@
 pub mod device_data;
 pub mod mm_registry;
 
-use mm_registry::MmBootRegistryError;
+use mm_registry::{MmBootRegistryError, MmRuntimeLayoutError};
 use runtime_native::trap::KernelCallError;
 use shared::{
     boot_memory_import::{
         BootMemoryImportStreamError, BootMemoryImportStreamView, BOOT_MEMORY_IMPORT_STREAM_REVISION,
     },
     kernel_abi::KernelStatus,
+    memory_service::MmDeviceLayoutProviderStatus,
     system_boot::MM_BOOT_IMPORT_MAX_BYTES,
 };
 
@@ -69,6 +70,21 @@ pub const fn mm_boot_registry_failure_status(error: MmBootRegistryError) -> Kern
         MmBootRegistryError::CapacityExceeded => KernelStatus::ResourceExhausted,
         MmBootRegistryError::InvalidRecord => KernelStatus::AbiRevisionMismatch,
         MmBootRegistryError::WrongPhase => KernelStatus::AlreadyCompleted,
+    }
+}
+
+pub const fn mm_runtime_layout_failure_status(
+    error: MmRuntimeLayoutError,
+) -> MmDeviceLayoutProviderStatus {
+    match error {
+        MmRuntimeLayoutError::InvalidRequest => MmDeviceLayoutProviderStatus::InvalidRequest,
+        MmRuntimeLayoutError::UnauthorizedCaller => MmDeviceLayoutProviderStatus::NotAuthorized,
+        MmRuntimeLayoutError::StaleRequest | MmRuntimeLayoutError::StaleReservation => {
+            MmDeviceLayoutProviderStatus::StaleRequest
+        }
+        MmRuntimeLayoutError::CapacityExceeded => MmDeviceLayoutProviderStatus::CapacityExceeded,
+        MmRuntimeLayoutError::WrongPhase => MmDeviceLayoutProviderStatus::WrongPhase,
+        MmRuntimeLayoutError::NotActive => MmDeviceLayoutProviderStatus::Unavailable,
     }
 }
 
@@ -127,6 +143,22 @@ mod tests {
         assert_eq!(
             verify_boot_memory_import_window(&words, 0, 32),
             Err(BootMemoryImportStreamError::WrongRevision)
+        );
+    }
+
+    #[test]
+    fn mm_layout_ledger_errors_remain_provider_statuses() {
+        assert_eq!(
+            mm_runtime_layout_failure_status(MmRuntimeLayoutError::UnauthorizedCaller),
+            MmDeviceLayoutProviderStatus::NotAuthorized
+        );
+        assert_eq!(
+            mm_runtime_layout_failure_status(MmRuntimeLayoutError::StaleReservation),
+            MmDeviceLayoutProviderStatus::StaleRequest
+        );
+        assert_eq!(
+            mm_runtime_layout_failure_status(MmRuntimeLayoutError::NotActive),
+            MmDeviceLayoutProviderStatus::Unavailable
         );
     }
 }

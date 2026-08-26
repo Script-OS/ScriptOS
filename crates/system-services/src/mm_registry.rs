@@ -10,7 +10,10 @@ use shared::{
         BootMemoryImportIdentity, BootMemoryImportObjectRecord, BootMemoryImportPageRecord,
         BootMemoryImportRootRecord, BootMemoryImportStreamHeader, BootMemoryImportStreamView,
     },
-    kernel_abi::VirtualLayoutReservationId,
+    kernel_abi::{
+        ReceivedCallerIdentity, ReceivedIssuerKind, ReceivedSubjectKind, VirtualLayoutReservationId,
+    },
+    memory_service::{MmDeviceLayoutRequestId, MmDeviceLayoutSpec},
     system_boot::{MM_LAYOUT_REGIONS_PER_ROOT, MM_RUNTIME_LAYOUT_MAX_RESERVATIONS},
 };
 
@@ -35,9 +38,10 @@ pub enum MmBootRegistryPhase {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MmRuntimeLayoutError {
     NotActive,
-    UnknownAddressSpace,
     CapacityExceeded,
     InvalidRequest,
+    UnauthorizedCaller,
+    StaleRequest,
     StaleReservation,
     WrongPhase,
 }
@@ -53,6 +57,46 @@ impl MmLayoutOperationId {
     }
 }
 
+/// Exact kernel-minted caller facts retained by SYSTEM MM for one driver layout lifecycle.
+/// This is an authorization audit fact, not a capability and not caller-constructible input.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MmDeviceLayoutRequester {
+    process: BootMemoryImportIdentity,
+    boot_generation: u64,
+    root_role: u64,
+    workspace: u64,
+    package_instance: u64,
+}
+
+impl MmDeviceLayoutRequester {
+    pub const fn process(self) -> BootMemoryImportIdentity {
+        self.process
+    }
+
+    pub const fn boot_generation(self) -> u64 {
+        self.boot_generation
+    }
+
+    pub const fn root_role(self) -> u64 {
+        self.root_role
+    }
+
+    pub const fn workspace(self) -> u64 {
+        self.workspace
+    }
+
+    pub const fn package_instance(self) -> u64 {
+        self.package_instance
+    }
+}
+
+/// Result of admitting or replaying one authenticated ReserveDeviceLayout request.
+#[derive(Debug, PartialEq, Eq)]
+pub enum MmDeviceLayoutReserveDecision {
+    Project(PreparedMmRuntimeLayoutProjection),
+    Ready(MmRuntimeLayoutReservation),
+}
+
 /// SYSTEM MM's complete local fact for one post-import device layout reservation.
 ///
 /// Returning this value only reveals a registry fact. The opaque reservation id becomes usable by
@@ -62,11 +106,14 @@ impl MmLayoutOperationId {
 pub struct MmRuntimeLayoutReservation {
     id: VirtualLayoutReservationId,
     operation: MmLayoutOperationId,
+    requester: MmDeviceLayoutRequester,
+    request: MmDeviceLayoutRequestId,
+    previous_request_high_water: u64,
     boot_generation: u64,
     address_space: BootMemoryImportIdentity,
     layout_generation: u32,
     region: PlacedRegion,
-    writable: bool,
+    spec: MmDeviceLayoutSpec,
 }
 
 impl MmRuntimeLayoutReservation {
@@ -76,6 +123,14 @@ impl MmRuntimeLayoutReservation {
 
     pub const fn operation(self) -> MmLayoutOperationId {
         self.operation
+    }
+
+    pub const fn requester(self) -> MmDeviceLayoutRequester {
+        self.requester
+    }
+
+    pub const fn request(self) -> MmDeviceLayoutRequestId {
+        self.request
     }
 
     pub const fn boot_generation(self) -> u64 {
@@ -94,8 +149,12 @@ impl MmRuntimeLayoutReservation {
         self.region
     }
 
+    pub const fn spec(self) -> MmDeviceLayoutSpec {
+        self.spec
+    }
+
     pub const fn writable(self) -> bool {
-        self.writable
+        self.spec.writable()
     }
 }
 
@@ -155,6 +214,9 @@ pub struct MmAddressSpaceLayout {
     window_start: u64,
     window_end: u64,
     initial_region_count: usize,
+    requester: Option<MmDeviceLayoutRequester>,
+    request_high_water: u64,
+    retryable_abort: Option<MmRuntimeLayoutReservation>,
     regions: VirtualLayoutRegistry<MM_LAYOUT_REGIONS_PER_ROOT>,
 }
 
@@ -167,6 +229,9 @@ impl MmAddressSpaceLayout {
             window_start: root.layout_window_start,
             window_end: root.layout_window_end,
             initial_region_count: 0,
+            requester: None,
+            request_high_water: 0,
+            retryable_abort: None,
             regions: VirtualLayoutRegistry::new(),
         }
     }
@@ -391,35 +456,87 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
             .and_then(|_| self.layouts.get(root_index)?.as_ref())
     }
 
-    /// Reserve one device-class virtual range in the exact imported AddressSpace registry.
+    /// Admit or recover one direct authenticated ReserveDeviceLayout request.
     ///
-    /// The caller is the trusted SYSTEM MM request adapter: it must already have authenticated the
-    /// driver and target policy and supplied an MM-approved entropy stream. This method allocates
-    /// no kernel authority and does not expose the record to the driver; publication occurs only
-    /// after [`Self::commit_runtime_layout_projection`].
-    pub fn prepare_device_layout_projection(
+    /// Target AddressSpace identity is derived only from the kernel-minted caller facts. The
+    /// caller supplies neither Process nor AddressSpace selectors. A new request first occupies
+    /// both its per-root request high-water and a generation-wide reservation slot; publication to
+    /// the driver still waits for [`Self::commit_runtime_layout_projection`].
+    pub fn prepare_device_layout_reservation(
         &mut self,
-        address_space: BootMemoryImportIdentity,
-        length: u64,
-        alignment: u64,
-        writable: bool,
+        caller: ReceivedCallerIdentity,
+        request: MmDeviceLayoutRequestId,
+        spec: MmDeviceLayoutSpec,
         rng: &mut LayoutRng,
-    ) -> Result<PreparedMmRuntimeLayoutProjection, MmRuntimeLayoutError> {
+    ) -> Result<MmDeviceLayoutReserveDecision, MmRuntimeLayoutError> {
         if self.phase != MmBootRegistryPhase::Active {
             return Err(MmRuntimeLayoutError::NotActive);
+        }
+        let (layout_index, requester) = self.resolve_device_layout_requester(caller)?;
+
+        for slot in self.runtime_layouts.iter().copied() {
+            let record = match slot {
+                MmRuntimeLayoutSlot::Projecting(record)
+                | MmRuntimeLayoutSlot::Reserved(record)
+                | MmRuntimeLayoutSlot::ReleasePending(record) => record,
+                MmRuntimeLayoutSlot::Vacant { .. } | MmRuntimeLayoutSlot::Retired => continue,
+            };
+            if record.requester != requester || record.request != request {
+                continue;
+            }
+            if !runtime_request_matches(record, spec) {
+                return Err(MmRuntimeLayoutError::StaleRequest);
+            }
+            return match slot {
+                MmRuntimeLayoutSlot::Projecting(_) => Ok(MmDeviceLayoutReserveDecision::Project(
+                    PreparedMmRuntimeLayoutProjection { record },
+                )),
+                MmRuntimeLayoutSlot::Reserved(_) => {
+                    Ok(MmDeviceLayoutReserveDecision::Ready(record))
+                }
+                MmRuntimeLayoutSlot::ReleasePending(_) => Err(MmRuntimeLayoutError::WrongPhase),
+                MmRuntimeLayoutSlot::Vacant { .. } | MmRuntimeLayoutSlot::Retired => unreachable!(),
+            };
+        }
+        if self
+            .last_runtime_releases
+            .iter()
+            .flatten()
+            .any(|record| record.requester == requester && record.request == request)
+        {
+            return Err(MmRuntimeLayoutError::StaleRequest);
+        }
+        if self.runtime_layouts.iter().copied().any(|slot| {
+            matches!(
+                slot,
+                MmRuntimeLayoutSlot::Projecting(record)
+                    | MmRuntimeLayoutSlot::ReleasePending(record)
+                    if record.requester == requester
+            )
+        }) {
+            return Err(MmRuntimeLayoutError::WrongPhase);
         }
         if self.next_layout_operation == 0 {
             return Err(MmRuntimeLayoutError::CapacityExceeded);
         }
-        let layout_index = self
-            .layouts
-            .iter()
-            .position(|layout| {
-                layout
-                    .as_ref()
-                    .is_some_and(|layout| layout.address_space == address_space)
-            })
-            .ok_or(MmRuntimeLayoutError::UnknownAddressSpace)?;
+
+        let layout = self.layouts[layout_index]
+            .as_ref()
+            .expect("the authenticated root layout must exist");
+        if layout.requester.is_some_and(|bound| bound != requester) {
+            return Err(MmRuntimeLayoutError::UnauthorizedCaller);
+        }
+        let aborted = layout.retryable_abort;
+        if let Some(aborted) =
+            aborted.filter(|aborted| aborted.requester == requester && aborted.request == request)
+        {
+            if !runtime_request_matches(aborted, spec) {
+                return Err(MmRuntimeLayoutError::StaleRequest);
+            }
+        } else if request.raw() <= layout.request_high_water {
+            return Err(MmRuntimeLayoutError::StaleRequest);
+        }
+
         let slot_index = self
             .runtime_layouts
             .iter()
@@ -436,8 +553,8 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
             .regions
             .place(
                 RegionKind::Device,
-                length,
-                alignment,
+                spec.length(),
+                spec.alignment(),
                 MM_DEVICE_LAYOUT_GUARD_BYTES,
                 MM_DEVICE_LAYOUT_GUARD_BYTES,
                 layout.window_start,
@@ -451,17 +568,25 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
             id: VirtualLayoutReservationId::new(slot_index as u32, generation)
                 .expect("vacant runtime layout generations are never zero"),
             operation,
+            requester,
+            request,
+            previous_request_high_water: layout.request_high_water,
             boot_generation: self
                 .header
                 .expect("an Active registry always retains its import header")
                 .generation,
-            address_space,
+            address_space: layout.address_space,
             layout_generation: layout.layout_generation,
             region,
-            writable,
+            spec,
         };
+        layout.requester = Some(requester);
+        layout.request_high_water = request.raw();
+        layout.retryable_abort = None;
         self.runtime_layouts[slot_index] = MmRuntimeLayoutSlot::Projecting(record);
-        Ok(PreparedMmRuntimeLayoutProjection { record })
+        Ok(MmDeviceLayoutReserveDecision::Project(
+            PreparedMmRuntimeLayoutProjection { record },
+        ))
     }
 
     /// Publish one local reservation after the exact MemoryControl projection succeeded. This is
@@ -487,6 +612,19 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
             _ => panic!("runtime layout projection token is stale"),
         }
         self.release_runtime_region(prepared.record);
+        let layout = self
+            .layouts
+            .iter_mut()
+            .flatten()
+            .find(|layout| {
+                layout.address_space == prepared.record.address_space
+                    && layout.layout_generation == prepared.record.layout_generation
+            })
+            .expect("the aborted request must retain its authenticated root layout");
+        assert_eq!(layout.requester, Some(prepared.record.requester));
+        assert_eq!(layout.request_high_water, prepared.record.request.raw());
+        layout.request_high_water = prepared.record.previous_request_high_water;
+        layout.retryable_abort = Some(prepared.record);
         self.runtime_layouts[slot] = MmRuntimeLayoutSlot::Vacant {
             next_generation: prepared.record.id.generation(),
         };
@@ -495,31 +633,74 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
     /// Enter the no-abort local release phase after trusted MemoryControl observation returned the
     /// exact kernel `Released` fact. `Ok(None)` is the exact-idempotent result for a release already
     /// committed locally.
-    pub fn prepare_runtime_layout_release(
+    pub fn prepare_device_layout_release(
         &mut self,
+        caller: ReceivedCallerIdentity,
+        request: MmDeviceLayoutRequestId,
         reservation: VirtualLayoutReservationId,
     ) -> Result<Option<PreparedMmRuntimeLayoutRelease>, MmRuntimeLayoutError> {
         if self.phase != MmBootRegistryPhase::Active {
             return Err(MmRuntimeLayoutError::NotActive);
         }
+        let (layout_index, requester) = self.resolve_device_layout_requester(caller)?;
+        let target_address_space = self.layouts[layout_index]
+            .as_ref()
+            .expect("the authenticated root layout must exist")
+            .address_space;
+        let slot_index = reservation.slot() as usize;
+        if let Some(record) = self
+            .last_runtime_releases
+            .get(slot_index)
+            .copied()
+            .flatten()
+            .filter(|record| record.id == reservation)
+        {
+            return if record.requester == requester
+                && record.request == request
+                && record.address_space == target_address_space
+            {
+                Ok(None)
+            } else {
+                Err(MmRuntimeLayoutError::StaleRequest)
+            };
+        }
         let slot = self
             .runtime_layouts
-            .get(reservation.slot() as usize)
+            .get(slot_index)
             .copied()
             .ok_or(MmRuntimeLayoutError::StaleReservation)?;
-        if self.last_runtime_releases[reservation.slot() as usize]
-            .is_some_and(|record| record.id == reservation)
-        {
-            return Ok(None);
-        }
         match slot {
-            MmRuntimeLayoutSlot::Reserved(record) if record.id == reservation => {
-                self.runtime_layouts[reservation.slot() as usize] =
-                    MmRuntimeLayoutSlot::ReleasePending(record);
+            MmRuntimeLayoutSlot::Reserved(record)
+                if record.id == reservation
+                    && record.requester == requester
+                    && record.request == request
+                    && record.address_space == target_address_space =>
+            {
+                self.runtime_layouts[slot_index] = MmRuntimeLayoutSlot::ReleasePending(record);
                 Ok(Some(PreparedMmRuntimeLayoutRelease { record }))
             }
-            MmRuntimeLayoutSlot::ReleasePending(record) if record.id == reservation => {
+            MmRuntimeLayoutSlot::ReleasePending(record)
+                if record.id == reservation
+                    && record.requester == requester
+                    && record.request == request
+                    && record.address_space == target_address_space =>
+            {
                 Ok(Some(PreparedMmRuntimeLayoutRelease { record }))
+            }
+            MmRuntimeLayoutSlot::Projecting(record)
+                if record.id == reservation
+                    && record.requester == requester
+                    && record.request == request
+                    && record.address_space == target_address_space =>
+            {
+                Err(MmRuntimeLayoutError::WrongPhase)
+            }
+            MmRuntimeLayoutSlot::Projecting(record)
+            | MmRuntimeLayoutSlot::Reserved(record)
+            | MmRuntimeLayoutSlot::ReleasePending(record)
+                if record.id == reservation =>
+            {
+                Err(MmRuntimeLayoutError::StaleRequest)
             }
             MmRuntimeLayoutSlot::Vacant { .. }
             | MmRuntimeLayoutSlot::Projecting(_)
@@ -595,6 +776,85 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
         }
     }
 
+    /// Resolve one direct boot driver solely from kernel-minted Receive facts and the active import
+    /// registry. Any mismatch fails closed; no request payload selector participates in this step.
+    fn resolve_device_layout_requester(
+        &self,
+        caller: ReceivedCallerIdentity,
+    ) -> Result<(usize, MmDeviceLayoutRequester), MmRuntimeLayoutError> {
+        let header = self.header.ok_or(MmRuntimeLayoutError::NotActive)?;
+        if !caller.is_well_formed()
+            || caller.subject_kind != ReceivedSubjectKind::BootRoot
+            || caller.issuer_kind != ReceivedIssuerKind::BootServiceSet
+            || caller.subject_primary != header.generation
+            || caller.issuer_revision != header.generation
+        {
+            return Err(MmRuntimeLayoutError::UnauthorizedCaller);
+        }
+
+        let mut matched_root = None;
+        for (index, root) in self
+            .roots
+            .iter()
+            .take(header.root_count as usize)
+            .copied()
+            .flatten()
+            .enumerate()
+        {
+            if root.role != caller.subject_role {
+                continue;
+            }
+            if matched_root.is_some() {
+                return Err(MmRuntimeLayoutError::UnauthorizedCaller);
+            }
+            matched_root = Some((index, root));
+        }
+        let (layout_index, root) = matched_root.ok_or(MmRuntimeLayoutError::UnauthorizedCaller)?;
+
+        let mut object_count = 0usize;
+        for object in self
+            .objects
+            .iter()
+            .take(header.object_count as usize)
+            .copied()
+            .flatten()
+            .filter(|object| object.root_index == root.root_index)
+        {
+            object_count += 1;
+            if object.workspace != caller.workspace_id
+                || object.package_instance != caller.package_instance_id
+            {
+                return Err(MmRuntimeLayoutError::UnauthorizedCaller);
+            }
+        }
+        if object_count != root.object_count as usize {
+            return Err(MmRuntimeLayoutError::WrongPhase);
+        }
+
+        let requester = MmDeviceLayoutRequester {
+            process: BootMemoryImportIdentity {
+                slot: caller.process_slot,
+                generation: caller.process_generation,
+            },
+            boot_generation: header.generation,
+            root_role: root.role,
+            workspace: caller.workspace_id,
+            package_instance: caller.package_instance_id,
+        };
+        let layout = self
+            .layouts
+            .get(layout_index)
+            .and_then(Option::as_ref)
+            .ok_or(MmRuntimeLayoutError::WrongPhase)?;
+        if layout.root_index != root.root_index || layout.address_space != root.address_space {
+            return Err(MmRuntimeLayoutError::WrongPhase);
+        }
+        if layout.requester.is_some_and(|bound| bound != requester) {
+            return Err(MmRuntimeLayoutError::UnauthorizedCaller);
+        }
+        Ok((layout_index, requester))
+    }
+
     fn release_runtime_region(&mut self, record: MmRuntimeLayoutReservation) {
         let layout = self
             .layouts
@@ -610,6 +870,10 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
             .release_exact(record.region)
             .expect("release preflight keeps the exact runtime region registered");
     }
+}
+
+fn runtime_request_matches(record: MmRuntimeLayoutReservation, spec: MmDeviceLayoutSpec) -> bool {
+    record.spec == spec && record.region.size() == spec.length()
 }
 
 fn mm_layout_error(error: LayoutError) -> MmBootRegistryError {
@@ -686,6 +950,35 @@ mod tests {
     const OBJECT_TAG: u64 = 2;
     const PAGE_TAG: u64 = 3;
 
+    fn driver_caller() -> ReceivedCallerIdentity {
+        ReceivedCallerIdentity {
+            process_slot: 8,
+            process_generation: 1,
+            subject_kind: ReceivedSubjectKind::BootRoot,
+            issuer_kind: ReceivedIssuerKind::BootServiceSet,
+            subject_primary: 7,
+            subject_role: 2,
+            workspace_id: 3,
+            package_instance_id: 4,
+            issuer_revision: 7,
+        }
+    }
+
+    fn request(raw: u64) -> MmDeviceLayoutRequestId {
+        MmDeviceLayoutRequestId::new(raw).unwrap()
+    }
+
+    fn spec(page_count: u32, alignment_log2: u8, writable: bool) -> MmDeviceLayoutSpec {
+        MmDeviceLayoutSpec::new(page_count, alignment_log2, writable).unwrap()
+    }
+
+    fn projection(decision: MmDeviceLayoutReserveDecision) -> PreparedMmRuntimeLayoutProjection {
+        match decision {
+            MmDeviceLayoutReserveDecision::Project(prepared) => prepared,
+            MmDeviceLayoutReserveDecision::Ready(_) => panic!("expected an unpublished projection"),
+        }
+    }
+
     #[test]
     fn candidate_owns_records_and_activation_is_monotonic() {
         let mut registry = MmBootRegistry::<1, 1, 1>::new();
@@ -749,58 +1042,56 @@ mod tests {
 
     #[test]
     fn runtime_projection_abort_release_and_generation_reuse_are_atomic() {
-        let target = BootMemoryImportIdentity {
-            slot: 3,
-            generation: 1,
-        };
+        let caller = driver_caller();
+        let first_request = request(1);
+        let first_spec = spec(1, 12, true);
         let mut registry = MmBootRegistry::<1, 1, 1>::new();
         let words = fixture();
         let view = BootMemoryImportStreamView::parse(&words).unwrap();
         registry.stage(view).unwrap();
         assert_eq!(
-            registry.prepare_device_layout_projection(
-                target,
-                PAGE_SIZE,
-                PAGE_SIZE,
-                true,
+            registry.prepare_device_layout_reservation(
+                caller,
+                first_request,
+                first_spec,
                 &mut LayoutGenerator::deterministic(1).rng(),
             ),
             Err(MmRuntimeLayoutError::NotActive)
         );
         registry.mark_ready().unwrap();
+        let wrong_generation = ReceivedCallerIdentity {
+            subject_primary: 8,
+            issuer_revision: 8,
+            ..caller
+        };
         assert_eq!(
-            registry.prepare_device_layout_projection(
-                BootMemoryImportIdentity {
-                    slot: 4,
-                    generation: 1,
-                },
-                PAGE_SIZE,
-                PAGE_SIZE,
-                false,
+            registry.prepare_device_layout_reservation(
+                wrong_generation,
+                first_request,
+                first_spec,
                 &mut LayoutGenerator::deterministic(10).rng(),
             ),
-            Err(MmRuntimeLayoutError::UnknownAddressSpace)
-        );
-        assert_eq!(
-            registry.prepare_device_layout_projection(
-                target,
-                PAGE_SIZE,
-                3 * PAGE_SIZE,
-                false,
-                &mut LayoutGenerator::deterministic(11).rng(),
-            ),
-            Err(MmRuntimeLayoutError::InvalidRequest)
+            Err(MmRuntimeLayoutError::UnauthorizedCaller)
         );
 
-        let first = registry
-            .prepare_device_layout_projection(
-                target,
-                PAGE_SIZE,
-                PAGE_SIZE,
-                true,
-                &mut LayoutGenerator::deterministic(2).rng(),
-            )
-            .unwrap();
+        let first = projection(
+            registry
+                .prepare_device_layout_reservation(
+                    caller,
+                    first_request,
+                    first_spec,
+                    &mut LayoutGenerator::deterministic(2).rng(),
+                )
+                .unwrap(),
+        );
+        assert_eq!(
+            first.record().requester().process(),
+            BootMemoryImportIdentity {
+                slot: caller.process_slot,
+                generation: caller.process_generation,
+            }
+        );
+        assert_eq!(first.record().request(), first_request);
         assert_eq!(
             first.record().id(),
             VirtualLayoutReservationId::new(0, 1).unwrap()
@@ -824,15 +1115,25 @@ mod tests {
         assert_eq!(registry.runtime_layout_count(), 0);
         assert_eq!(registry.layout(0).unwrap().regions().count(), 1);
 
-        let second = registry
-            .prepare_device_layout_projection(
-                target,
-                2 * PAGE_SIZE,
-                2 * PAGE_SIZE,
-                false,
+        assert_eq!(
+            registry.prepare_device_layout_reservation(
+                caller,
+                first_request,
+                spec(2, 13, false),
                 &mut LayoutGenerator::deterministic(3).rng(),
-            )
-            .unwrap();
+            ),
+            Err(MmRuntimeLayoutError::StaleRequest)
+        );
+        let second = projection(
+            registry
+                .prepare_device_layout_reservation(
+                    caller,
+                    first_request,
+                    first_spec,
+                    &mut LayoutGenerator::deterministic(4).rng(),
+                )
+                .unwrap(),
+        );
         assert_eq!(
             second.record().id(),
             VirtualLayoutReservationId::new(0, 1).unwrap()
@@ -844,9 +1145,20 @@ mod tests {
             registry.runtime_layout_reservation(published.id()),
             Ok(published)
         );
+        assert_eq!(
+            registry
+                .prepare_device_layout_reservation(
+                    caller,
+                    first_request,
+                    first_spec,
+                    &mut LayoutGenerator::deterministic(5).rng(),
+                )
+                .unwrap(),
+            MmDeviceLayoutReserveDecision::Ready(published)
+        );
 
         let release = registry
-            .prepare_runtime_layout_release(published.id())
+            .prepare_device_layout_release(caller, first_request, published.id())
             .unwrap()
             .unwrap();
         assert_eq!(registry.runtime_layout_count(), 1);
@@ -858,37 +1170,117 @@ mod tests {
         assert_eq!(registry.runtime_layout_count(), 0);
         assert_eq!(registry.layout(0).unwrap().regions().count(), 1);
         assert_eq!(
-            registry.prepare_runtime_layout_release(published.id()),
+            registry.prepare_device_layout_release(caller, first_request, published.id()),
             Ok(None)
         );
+        assert_eq!(
+            registry.prepare_device_layout_release(caller, request(2), published.id()),
+            Err(MmRuntimeLayoutError::StaleRequest)
+        );
 
-        let next = registry
-            .prepare_device_layout_projection(
-                target,
-                PAGE_SIZE,
-                PAGE_SIZE,
-                false,
-                &mut LayoutGenerator::deterministic(4).rng(),
-            )
-            .unwrap();
+        let next_request = request(2);
+        let next = projection(
+            registry
+                .prepare_device_layout_reservation(
+                    caller,
+                    next_request,
+                    spec(1, 12, false),
+                    &mut LayoutGenerator::deterministic(6).rng(),
+                )
+                .unwrap(),
+        );
         assert_eq!(
             next.record().id(),
             VirtualLayoutReservationId::new(0, 2).unwrap()
         );
         assert_eq!(next.record().operation().raw(), 3);
         assert_eq!(
-            registry.prepare_runtime_layout_release(published.id()),
+            registry.prepare_device_layout_release(caller, first_request, published.id()),
             Ok(None)
+        );
+        assert_eq!(
+            registry.prepare_device_layout_release(
+                caller,
+                next_request,
+                VirtualLayoutReservationId::new(1000, 1).unwrap(),
+            ),
+            Err(MmRuntimeLayoutError::StaleReservation)
         );
         registry.abort_runtime_layout_projection(next);
     }
 
     #[test]
-    fn runtime_reservation_budget_is_generation_wide() {
-        let target = BootMemoryImportIdentity {
-            slot: 3,
-            generation: 1,
+    fn caller_identity_is_derived_from_the_active_boot_root_and_then_bound() {
+        let mut registry = MmBootRegistry::<1, 1, 1>::new();
+        registry
+            .stage(BootMemoryImportStreamView::parse(&fixture()).unwrap())
+            .unwrap();
+        registry.mark_ready().unwrap();
+        let caller = driver_caller();
+
+        for forged in [
+            ReceivedCallerIdentity {
+                subject_primary: 8,
+                issuer_revision: 8,
+                ..caller
+            },
+            ReceivedCallerIdentity {
+                workspace_id: 4,
+                ..caller
+            },
+            ReceivedCallerIdentity {
+                package_instance_id: 5,
+                ..caller
+            },
+            ReceivedCallerIdentity {
+                subject_kind: ReceivedSubjectKind::User,
+                issuer_kind: ReceivedIssuerKind::Assembler,
+                subject_primary: 9,
+                subject_role: 0,
+                issuer_revision: 9,
+                ..caller
+            },
+        ] {
+            assert_eq!(
+                registry.prepare_device_layout_reservation(
+                    forged,
+                    request(1),
+                    spec(1, 12, false),
+                    &mut LayoutGenerator::deterministic(7).rng(),
+                ),
+                Err(MmRuntimeLayoutError::UnauthorizedCaller)
+            );
+        }
+
+        let prepared = projection(
+            registry
+                .prepare_device_layout_reservation(
+                    caller,
+                    request(1),
+                    spec(1, 12, false),
+                    &mut LayoutGenerator::deterministic(8).rng(),
+                )
+                .unwrap(),
+        );
+        registry.commit_runtime_layout_projection(prepared);
+        let other_process = ReceivedCallerIdentity {
+            process_slot: caller.process_slot + 1,
+            ..caller
         };
+        assert_eq!(
+            registry.prepare_device_layout_reservation(
+                other_process,
+                request(1),
+                spec(1, 12, false),
+                &mut LayoutGenerator::deterministic(2).rng(),
+            ),
+            Err(MmRuntimeLayoutError::UnauthorizedCaller)
+        );
+    }
+
+    #[test]
+    fn runtime_reservation_budget_is_generation_wide() {
+        let caller = driver_caller();
         let mut registry = MmBootRegistry::<1, 1, 1>::new();
         registry
             .stage(BootMemoryImportStreamView::parse(&fixture()).unwrap())
@@ -896,9 +1288,16 @@ mod tests {
         registry.mark_ready().unwrap();
         let mut rng = LayoutGenerator::deterministic(0x5eed).rng();
         for expected_slot in 0..MM_RUNTIME_LAYOUT_MAX_RESERVATIONS {
-            let prepared = registry
-                .prepare_device_layout_projection(target, PAGE_SIZE, PAGE_SIZE, false, &mut rng)
-                .unwrap();
+            let prepared = projection(
+                registry
+                    .prepare_device_layout_reservation(
+                        caller,
+                        request(expected_slot as u64 + 1),
+                        spec(1, 12, false),
+                        &mut rng,
+                    )
+                    .unwrap(),
+            );
             assert_eq!(prepared.record().id().slot(), expected_slot as u32);
             registry.commit_runtime_layout_projection(prepared);
         }
@@ -907,8 +1306,12 @@ mod tests {
             MM_RUNTIME_LAYOUT_MAX_RESERVATIONS
         );
         assert_eq!(
-            registry
-                .prepare_device_layout_projection(target, PAGE_SIZE, PAGE_SIZE, false, &mut rng,),
+            registry.prepare_device_layout_reservation(
+                caller,
+                request(MM_RUNTIME_LAYOUT_MAX_RESERVATIONS as u64 + 1),
+                spec(1, 12, false),
+                &mut rng,
+            ),
             Err(MmRuntimeLayoutError::CapacityExceeded)
         );
     }

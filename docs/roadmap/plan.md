@@ -2470,6 +2470,17 @@ C1/C2 mechanism，也不要求把整个 C7 cutover 拆成兼容双轨。
   current closed-world MM initial table同步固定slot 0 ProcessSelf、slot 1 BootMemoryHandoff、slot 2
   MemoryControl，均为generation 1；这是SYSTEM MM PackageRevision/BootGeneration契约而非全局ABI槽位。
   driver Endpoint与approved runtime entropy接入前，memory-manager仍不调用runtime layout ledger。
+- **Decision / Progress（2026-08-27，SOSMMDLY/v1）**：driver→MM device-layout接口固定为独立Endpoint
+  revision 1，Reserve/Release各只用两个inline word，不接收PID/Process/AddressSpace或caller自报身份，也不为
+  小控制请求引入Buffer。target由kernel-minted、direct non-delegated current_sender的BootGeneration/root/
+  workspace/package在import registry中唯一解析；request id在exact Process generation内严格单调并定义
+  reservation完整生命周期，Projecting/Reserved/release tombstone均按同key恢复，字段漂移和跨Process重放拒绝。
+  provider status与transport KernelStatus分域，失败inline必须清零。shared authority-free wire decoder/client
+  response verifier已成为后续Endpoint adapter与boot invocation policy的共同契约。SYSTEM MM registry现从
+  active import root/object set复核kernel-minted caller，首个合法调用绑定exact Process generation，以per-root
+  high-water、Projecting/Reserved、单槽retryable-abort和terminal release tombstone实现有界exact-idempotent
+  request ledger；typed ledger error到provider status的映射不污染transport KernelStatus。approved entropy、
+  BootGeneration initial-handle/invocation policy和receive/reply adapter仍是下一切片，完成前接口不可达。
 - **Progress（2026-08-27，SYSTEM MM最终private registry Candidate）**：shared verifier现把通过canonical
   stream校验的header/root/object/page投影为不含borrow/capability的owned records，并新增root/object/page
   跨记录identity、range、source/content policy、resident uniqueness与namespace high-water闭环。SYSTEM MM

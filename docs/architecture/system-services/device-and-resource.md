@@ -447,6 +447,15 @@ DeviceHandle 指定 `window_index、layout reservation、window offset、长度�
 只在当前 lease/resource revision 内有意义；最终 GVA 只能取自 exact reservation。调用不得携带
 HPA/GPA，也不得请求超出 HiveBase receipt ceiling 的子窗口。
 
+当前M1的driver必须直接调用`SOSMMDLY/v1` Endpoint；请求不携带PID、Process或AddressSpace selector，
+SYSTEM MM从kernel-minted current_sender BootGeneration/root/workspace/package事实解析driver自己的exact
+AddressSpace。v1禁止delegation和resource-service代调。Reserve/Release共用driver单调request id定义同一
+reservation生命周期，回复丢失只能重放同key同字段；完整inline wire、provider status与recovery规则见
+[`memory-service.md` §DeviceLayout Endpoint v1](memory-service.md#devicelayout-endpoint-v1)。这条Endpoint
+client由BootGeneration直接装入exact driver InitialHandleTable且禁止跨Process transfer/delegation；MM在首个
+合法调用上绑定exact Process generation。该capability只允许请求虚拟布局，不授予Device、MMIO、DMA或
+MemoryControl。
+
 正式提交联合以下四个 authority：
 
 1. SYSTEM MM 的 `VirtualLayoutRegistry`预留exact GVA/length/perms，并在AddressSpace mechanism中

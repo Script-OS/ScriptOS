@@ -576,6 +576,51 @@ descriptor。MemoryControl 的重试 identity 是 AddressSpace + reservation + e
 success shape 或 Close 失败，MM request adapter 必须停止推进该请求并进入自身 unhealthy/恢复路径，不能
 把可能泄漏的本地 handle 当成下一次调用的输入。
 
+##### DeviceLayout Endpoint v1
+
+driver 到 SYSTEM MM 的设备布局控制面使用独立 Endpoint interface，而不是调用 MemoryControl、提交
+AddressSpaceId 或复用普通 heap/pager operation：
+
+```text
+InterfaceId       [0x534f_534d_4d44_4c59, 0x0000_0000_0000_0001] # SOSMMDLY/v1
+InterfaceRevision 1
+operation 1       ReserveDeviceLayout
+operation 2       ReleaseDeviceLayout
+```
+
+两项 operation 都只接受 expects-reply、非 delegated、`origin == current_sender`、inline=2、descriptor=0、
+attachment=0 与有限 deadline。`Reserve` 的 word0 是 driver 在当前 exact Process generation 内严格单调的
+nonzero request id；word1 的 low32 是 page count，bits32..39 是 alignment log2（当前只接受12..38），
+bit40 是 writable ceiling，其余位必须为0。`Release` 的 word0 仍是创建该 reservation 的同一 request id，
+word1 是 exact `VirtualLayoutReservationId`。成功 Reserve 返回`[reservation, gva]`，成功 Release返回
+`[reservation, 0]`；失败不返回部分地址或reservation。
+
+request id定义一条 reservation 的完整生命周期，不为release再创建第二个身份。MM以
+`(BootGeneration, current_sender Process slot/generation, root role, workspace, package instance,
+request id)`作为幂等键：同key同字段在Projecting时恢复同一MemoryControl事务，在Reserved时返回原成功；
+同key字段漂移、低于high-water且已离开有界恢复窗的请求或跨Process重放均拒绝。Release只有在caller、key与
+reservation三者全等时才进入；terminal tombstone使同一Release回复丢失后可等值成功。明确的
+MemoryControl pre-mutation失败可以保留一个有界retryable-abort事实并重试同key，但不得让修改后的字段借旧key
+重新选址；ambiguous结果始终保留Projecting并reconcile。
+
+身份字段全部来自kernel-minted Receive envelope。当前M1只接受
+`BootRoot + BootServiceSet`，并要求subject BootGeneration、issuer revision等于MM active generation；
+root role在import registry中唯一，workspace/package必须与该root对象集合一致。请求payload不含Process、PID、
+UserId、workspace、package、role或AddressSpace，MM从通过上述检查的root record取得exact target AddressSpace。
+该Endpoint client只能由BootGeneration装入exact driver InitialHandleTable，grant禁止跨Process
+attachment transfer/delegation；持有该handle及其sealed invocation policy是第一道授权。MM接受该root的首个
+合法调用时把layout ledger永久绑定到current_sender exact Process slot/generation，之后的Process漂移、错误
+BootGeneration和跨root目标均拒绝。这个绑定不是payload自报的进程认领协议；Endpoint尚未按上述initial-table
+契约发布时，handler与ledger必须保持不可达。当前禁止gateway/resource-service代调，未来若需要代理必须新建
+显式delegation interface/policy revision，不能放宽v1的`origin == current_sender`。
+
+provider status是service protocol而非KernelStatus：0 Success、1 InvalidRequest、2 NotAuthorized、
+3 StaleRequest、4 Pending、5 CapacityExceeded、6 WrongPhase、7 Unavailable。非Success回复的两个inline word
+必须全零；transport/delivery failure继续由InvocationResult envelope的KernelStatus表达，不能折叠为provider
+status。Endpoint adapter在driver授权、request账与approved entropy都通过后才进入本地Projecting；只有
+MemoryControl成功才发布Reserved并回复。Endpoint接线前该协议只是不可达的wire/registry契约，不得用host
+直接调用冒充生产可用。
+
 MemoryControl v1只开放`ProjectDeviceLayoutReservation / CancelUnconsumedDeviceLayoutReservation /
 ObserveDeviceLayoutReservation / AcknowledgeDeviceLayoutRelease`。它不开放普通map/protect/page-in，
 也不把“MemoryControl”解释成任意内核内存管理员。每次调用从current sealed caller、Live StartFact与

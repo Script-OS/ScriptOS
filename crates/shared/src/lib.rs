@@ -30,6 +30,7 @@ pub mod invocation_policy;
 pub mod kernel_abi;
 #[cfg(feature = "machine-generation")]
 pub mod machine_generation;
+pub mod memory_service;
 #[cfg(feature = "platform-resource")]
 pub mod platform_resource;
 pub mod startup_abi;
