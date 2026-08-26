@@ -80,10 +80,13 @@ binding、后续故障证据和 C7 旧路径删除；**不表示 C1/C2 phase 被
 P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。任何新增 `ACTIVE`
 任务必须进入这个同一 batch，或先在本节原子重定义唯一边界。
 
-本 batch 内第三个可运行 root 不能绕过依赖顺序：先固定完整 Native IPC wire（已完成），再由
-BootGeneration 建立唯一 generation-local Process/Buffer/Endpoint/Invocation/Reply/Wait owner 与
-fault-safe current-AddressSpace uaccess gate；随后把 SYSTEM MM 的 Endpoint provider、root-pinned
-MemoryControl 与该 owner 在同一 lifecycle publication 中激活；最后 block driver 才能通过 MM
+本 batch 内第三个可运行 root 不能绕过依赖顺序：完整 Native IPC wire 已完成；唯一
+generation-local Process/Buffer/Endpoint/Invocation/Reply/Wait/MemoryControl owner 的物理聚合也已
+建立，但 ledger/IPC/MemoryControl 字段仍未对 production dispatcher 开放。下一步先由
+BootGeneration transaction 把该 owner 绑定到 exact generation，并建立 fault-safe
+current-AddressSpace uaccess gate与只借用 exact fields 的 composite router；随后把 SYSTEM MM 的
+Endpoint provider、root-pinned MemoryControl 与该 owner 在同一 lifecycle publication 中激活；
+最后 block driver 才能通过 MM
 Endpoint取得虚拟布局并使用 exact DeviceHandle 完成真实初始化后报告 Ready。只会 Ready 的 driver、
 synthetic Endpoint、零容量 object arena、boot-only layout handle、legacy PID bridge或第二套 dispatcher
 都不能作为阶段桥。这个次序只是 C3 production binding 的内部前置门，不重新打开已 phase-exit 的
@@ -663,8 +666,20 @@ C1/C2 mechanism，也不要求把整个 C7 cutover 拆成兼容双轨。
     result attachment与恢复语义的Endpoint Blocking trap；同步路径只能组合
     Start→wait→TakeResult。Endpoint `RequestAvailable`与Invocation `Terminal`的唯一readiness bit
     同时上提为shared ABI常量，runtime只用现有WaitOne提供两个typed constructor，不增加WaitHandle。
-    shared canonical decoder、envelope正反向解析、runtime typed constructor/result parser tests已通过；production dispatcher、uaccess permit与generation-local IPC owner
-    仍等待本batch的整提交接线，不能把wire完成冒充service IPC已可用。
+    shared canonical decoder、envelope正反向解析、runtime typed constructor/result parser tests已通过；
+    production dispatcher、uaccess permit与generation-local IPC owner的BootGeneration绑定仍等待
+    本batch的整提交接线，不能把wire完成冒充service IPC已可用。
+  - **Progress（2026-08-27，production runtime owner substrate）**：kernel binary 已删除分散的
+    `LIFE_AUTHORITY`/零容量`WAIT_AUTHORITY`/零容量`OBJECT_AUTHORITY`，改为一个启动前原地初始化的
+    `ProductionRuntimeAuthority`，唯一物理持有 lifecycle、BootGeneration ledger、Buffer/Device/DMA、
+    Endpoint/Invocation/Reply、publication permits、WaitCore与MemoryControl。Process/Thread/HandleTable
+    production tables因exact-slot publication继续独立存放，但与聚合体共用同一gate；代码不暴露
+    whole-owner引用，现有trap只借用lifecycle/wait/non-IPC object三个exact fields。当前build profile为
+    Endpoint 16×最多64 FIFO units、Invocation/Reply各64、publication permit 16、control Buffer
+    28×480 bytes、WaitSource 96、registration 512；这些只是需要machine-policy capacity preflight的
+    kernel资源上限，不是ABI或固定root拓扑。IPC/ledger/MemoryControl字段仍无production访问器，
+    dispatcher继续fail closed。下一切片必须用BootGeneration绑定的joint-borrow router和current-AS
+    short-pin/uaccess permit原子打开，不得先接一条半路由。
   - formal `cap_invoke` 已按 handle type/mode 分发 Endpoint 的 Start/Send/
     Receive 内部 mechanism；meta Close 仍走共用 dispatcher 并经 IpcObjectRouter
     释放引用；新 Invocation/Reply wire 与两条copyout都须等待上述原子 sink并保持

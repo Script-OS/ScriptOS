@@ -15,16 +15,27 @@
 use core::cell::UnsafeCell;
 use core::mem::MaybeUninit;
 
-use shared::kernel_abi::{ExecutionClass, HandleType, KernelStatus};
+use shared::{
+    boot_bundle::MAX_BOOT_ROOTS,
+    boot_root::MAX_BOOT_ENDPOINT_QUEUE_UNITS,
+    kernel_abi::{
+        ExecutionClass, HandleType, KernelStatus, MAX_WAIT_SPECS, PROCESS_CONTROL_BUFFER_MAX_BYTES,
+    },
+};
 use sos_kernel::capability::ObjectRef;
+use sos_kernel::endpoint::{EndpointArena, PublicationPermitArena};
+use sos_kernel::invocation::InvocationArena;
 use sos_kernel::lifecycle::{
     InitialThreadPublication, ProcessHandleTableAccess, ProcessPublication,
     ProcessPublicationAccess, StartCommitAuthority,
 };
 use sos_kernel::objects::ObjectAuthority;
+use sos_kernel::reply::ReplyArena;
 use sos_kernel::{
+    boot_generation_ledger::BootGenerationLedger,
     capability::{HandleTable, MAX_HANDLES_PER_PROCESS},
     wait::{ThreadKey, WaitCore},
+    MemoryControlAuthority,
 };
 
 use crate::console::{putdec, puthex, putstr};
@@ -545,34 +556,79 @@ static KERNEL_STACKS: KernelStacks = KernelStacks(UnsafeCell::new(
     [KernelStack([0; KERNEL_STACK_BYTES]); MAX_THREADS],
 ));
 
-/// WAIT-1 production lifecycle 首切片。当前旧 trap 还没有公开 wait source，因此
-/// SOURCES/REGISTRATIONS 明确为 0；它只让真实 Thread create/freeze/finalize 先
-/// 进入同一个 per-Thread WaitEntry authority。第一个 waitable typed object arena
-/// 接入时再由其容量核算替换 0；不可变控制 Buffer 不是 WaitSource，不能为了宣称
-/// 已接入先造假的 source。
-/// 生产 WaitCore 实例类型（trap.rs formal dispatcher 的参数类型）。
-pub type ProductionWaitCore = WaitCore<MAX_THREADS, 0, 0>;
-struct WaitAuthority(UnsafeCell<ProductionWaitCore>);
-// SAFETY：当前 production kernel 单 hart，trap handler 持续关闭 SIE；所有访问都
-// 位于 Process/Thread lifecycle gate。SMP 前必须改成同一个显式锁，不能复制状态。
-unsafe impl Sync for WaitAuthority {}
-static WAIT_AUTHORITY: WaitAuthority = WaitAuthority(UnsafeCell::new(ProductionWaitCore::new()));
+/// 当前 C3 production build profile 的有界资源上限。它们不进入 Native ABI，也不把
+/// `MAX_BOOT_ROOTS` 或每 Endpoint 的 64-unit wire ceiling解释成所有 future generation 的
+/// 固定拓扑。machine policy/bundle capacity preflight 只能接受落在本 build profile 内的
+/// root graph；扩大 profile 必须与 kernel image/BSS、resident reserve 和 fault/recovery
+/// 预算一起重新验证。
+const PRODUCTION_ENDPOINTS: usize = MAX_BOOT_ROOTS;
+const PRODUCTION_ENDPOINT_QUEUE_UNITS: usize = MAX_BOOT_ENDPOINT_QUEUE_UNITS as usize;
+const PRODUCTION_INVOCATIONS_PER_THREAD: usize = 2;
+const PRODUCTION_INVOCATIONS: usize = MAX_THREADS * PRODUCTION_INVOCATIONS_PER_THREAD;
+const PRODUCTION_REPLIES: usize = PRODUCTION_INVOCATIONS;
+const PRODUCTION_PUBLICATION_PERMITS: usize = PRODUCTION_ENDPOINTS;
+const PRODUCTION_CONTROL_BUFFERS: usize = MAX_PROCS * 2;
+const PRODUCTION_CONTROL_BUFFER_BYTES: usize = PROCESS_CONTROL_BUFFER_MAX_BYTES as usize;
+const PRODUCTION_WAIT_SOURCES: usize =
+    PRODUCTION_ENDPOINTS + PRODUCTION_INVOCATIONS + MAX_BOOT_ROOTS;
+const PRODUCTION_WAIT_REGISTRATIONS: usize = MAX_THREADS * MAX_WAIT_SPECS as usize;
+
+/// 生产 WaitCore 实例类型（trap.rs formal dispatcher 的参数类型）。每个 Endpoint、
+/// Invocation 与 non-PM root StartPermit 都从同一 source arena 取号；每个 Thread 最多
+/// 同时登记 ABI v4 的 `MAX_WAIT_SPECS` 个 source。
+pub type ProductionWaitCore =
+    WaitCore<MAX_THREADS, PRODUCTION_WAIT_SOURCES, PRODUCTION_WAIT_REGISTRATIONS>;
 
 /// 生产 ClockEpoch（D102）：HiveBase BootMonotonic 权威接线前，本 boot
 /// generation 的固定 epoch。deadline 的 ClockEpoch 语义完整保留（不匹配即
 /// 结构化拒绝）；BootServiceSet/时间服务接入时替换该值的来源，不改语义。
 pub const PRODUCTION_CLOCK_EPOCH: u32 = 1;
 
-/// 生产 object authority：容量 0 的真实 [`ObjectAuthority`]（无 MM-backed
-/// 数据面、无 StartCommit 铸造的 handle）。formal dispatcher 对空 handle
-/// table 的结构化失败不伪造任何对象；第一个 typed arena 接入时按容量
-/// 核算替换泛型参数，不另建平行 authority。
-type ProductionObjects = ObjectAuthority<0, 0>;
-struct ObjectAuthorityCell(UnsafeCell<ProductionObjects>);
-// SAFETY：同 WaitAuthority——单 hart trap 临界区内顺序访问。
-unsafe impl Sync for ObjectAuthorityCell {}
-static OBJECT_AUTHORITY: ObjectAuthorityCell =
-    ObjectAuthorityCell(UnsafeCell::new(ProductionObjects::new()));
+/// Buffer/Device/DMA 的 generation-local 非 IPC object authority。Buffer 是 bounded
+/// immutable control plane object，不代表 MM-backed payload data plane。
+type ProductionObjects =
+    ObjectAuthority<PRODUCTION_CONTROL_BUFFERS, PRODUCTION_CONTROL_BUFFER_BYTES>;
+type ProductionEndpoints = EndpointArena<PRODUCTION_ENDPOINTS, PRODUCTION_ENDPOINT_QUEUE_UNITS>;
+type ProductionInvocations = InvocationArena<PRODUCTION_INVOCATIONS>;
+type ProductionReplies = ReplyArena<PRODUCTION_REPLIES>;
+type ProductionPublicationPermits = PublicationPermitArena<PRODUCTION_PUBLICATION_PERMITS>;
+
+/// 当前 BootGeneration 的唯一生产运行时所有者。
+///
+/// Process/Thread/HandleTable 真值仍在本模块的 production tables 中，因为
+/// [`ProductionProcessPublication`] 必须对 exact slot 做不重叠 raw projection；其余
+/// lifecycle、boot ledger、Buffer/Device、IPC、Wait 与 MemoryControl mechanism 则只在
+/// 本聚合体中各存在一份。聚合体没有全对象访问器：trap/composite 只能取得所需的
+/// exact disjoint field，避免一个 ambient `&mut ProductionRuntimeAuthority` 与 caller
+/// HandleTable、publication 或另一个 authority 借用重叠。
+#[allow(dead_code)]
+struct ProductionRuntimeAuthority {
+    lifecycle: ProductionLifeAuthority,
+    boot_generation: BootGenerationLedger,
+    waits: ProductionWaitCore,
+    objects: ProductionObjects,
+    memory_control: MemoryControlAuthority,
+    endpoints: ProductionEndpoints,
+    invocations: ProductionInvocations,
+    replies: ProductionReplies,
+    publication_permits: ProductionPublicationPermits,
+}
+
+struct ProductionRuntimeAuthorityCell(UnsafeCell<MaybeUninit<ProductionRuntimeAuthority>>);
+// SAFETY：当前 production kernel 单 hart，trap handler 持续关闭 SIE；所有访问都
+// 位于同一个 Process/Thread/runtime lifecycle gate。SMP 前必须把本 cell 换成同一个
+// 显式锁，不能复制任一字段状态。
+unsafe impl Sync for ProductionRuntimeAuthorityCell {}
+
+static PRODUCTION_RUNTIME_AUTHORITY: ProductionRuntimeAuthorityCell =
+    ProductionRuntimeAuthorityCell(UnsafeCell::new(MaybeUninit::uninit()));
+
+fn production_runtime_authority_ptr() -> *mut ProductionRuntimeAuthority {
+    PRODUCTION_RUNTIME_AUTHORITY
+        .0
+        .get()
+        .cast::<ProductionRuntimeAuthority>()
+}
 
 /// formal `wait_control` 的唯一生产 wait authority 入口（trap.rs 专用）。
 /// 单 gate 纪律与机制库一致；不得绕过它复制第二份 WaitCore 状态。
@@ -580,8 +636,8 @@ static OBJECT_AUTHORITY: ObjectAuthorityCell =
 /// 调用方必须持有唯一的单 hart trap/lifecycle gate，且返回引用存活期间不得
 /// 再取得同一 authority 的任何共享或可变引用。SMP 接入时由同一显式锁取代。
 pub unsafe fn wait_core() -> &'static mut ProductionWaitCore {
-    // SAFETY：单 hart 顺序执行（见 WaitAuthority 注释）。
-    unsafe { &mut *WAIT_AUTHORITY.0.get() }
+    // SAFETY：init 已完成；只投影 exact WaitCore field，单 hart 顺序执行。
+    unsafe { &mut *core::ptr::addr_of_mut!((*production_runtime_authority_ptr()).waits) }
 }
 
 /// 生产 object authority 入口（cap_invoke meta 路径的 release hook 边界）。
@@ -589,8 +645,8 @@ pub unsafe fn wait_core() -> &'static mut ProductionWaitCore {
 /// 调用方必须持有唯一的单 hart trap/lifecycle gate，且返回引用存活期间不得
 /// 再取得同一 object authority 的引用。
 pub unsafe fn object_authority() -> &'static mut ProductionObjects {
-    // SAFETY：单 hart 顺序执行（见 ObjectAuthorityCell 注释）。
-    unsafe { &mut *OBJECT_AUTHORITY.0.get() }
+    // SAFETY：init 已完成；只投影 exact ObjectAuthority field，单 hart 顺序执行。
+    unsafe { &mut *core::ptr::addr_of_mut!((*production_runtime_authority_ptr()).objects) }
 }
 
 /// StartCommit 的 Process/Thread 发布到真实生产表（PROCESSES/THREADS statics）
@@ -662,24 +718,15 @@ pub type ProductionLifeAuthority = StartCommitAuthority<
     ProductionProcessPublication,
 >;
 
-/// 生产 lifecycle authority（单 hart；`proc::init()` 在首次 trap 前初始化）。
-/// `MaybeUninit`：初始化经 `StartCommitAuthority::init_into` 逐字段写，
-/// 不在 `init()` 栈帧构造整个 authority 临时（boot 栈保护；C3 恢复
-/// HANDLES 容量后同样安全）。
-static mut LIFE_AUTHORITY: MaybeUninit<ProductionLifeAuthority> = MaybeUninit::uninit();
-
 /// 生产 lifecycle authority 唯一访问点（trap.rs formal 路由专用）。
 /// # Safety
 /// 调用方必须持有唯一的单 hart trap/lifecycle gate，且返回引用存活期间不得
-/// 再取得 LIFE_AUTHORITY 的任何引用。
+/// 再取得 lifecycle field 的任何引用。
 pub unsafe fn life_authority() -> &'static mut ProductionLifeAuthority {
     // SAFETY：单 hart trap 临界区顺序访问（与 PROCESSES/THREADS 同 gate）；
-    // `proc::init()` 在启动时（任何 trap 前）完成初始化。裸地址运算避免
-    // static mut 引用 lint，语义与其它 static 的 UnsafeCell 模式一致。
-    unsafe {
-        let slot = core::ptr::addr_of_mut!(LIFE_AUTHORITY);
-        (&mut *slot).assume_init_mut()
-    }
+    // `proc::init()` 在启动时（任何 trap 前）完成整个 aggregate 初始化，只投影
+    // exact lifecycle field。
+    unsafe { &mut *core::ptr::addr_of_mut!((*production_runtime_authority_ptr()).lifecycle) }
 }
 
 impl ProcessHandleTableAccess<MAX_HANDLES_PER_PROCESS> for ProductionProcessPublication {
@@ -811,7 +858,7 @@ impl ProcessPublicationAccess for ProductionProcessPublication {
             }
             let key = ThreadKey::new(thread.slot, thread.generation)
                 .ok_or(KernelStatus::InvalidHandle)?;
-            (&*WAIT_AUTHORITY.0.get()).preflight_bind_thread(key)?;
+            wait_core().preflight_bind_thread(key)?;
         }
         Ok(())
     }
@@ -849,7 +896,7 @@ impl ProcessPublicationAccess for ProductionProcessPublication {
             t.frame.regs[12] = publication.startup_abi_revision as usize;
             let key = ThreadKey::new(publication.thread.slot, publication.thread.generation)
                 .expect("preflighted Thread identity must be valid");
-            (&mut *WAIT_AUTHORITY.0.get()).commit_bind_thread(key);
+            wait_core().commit_bind_thread(key);
         }
         // 挂入真实 ready queue（与生产 scheduler 一致；preflight 已保证
         // infallible——Reserved -> Created -> Ready 经同一提交点）。
@@ -1120,18 +1167,28 @@ pub fn init() {
         for t in (&mut *THREADS.0.get()).iter_mut() {
             *t = Thread::vacant();
         }
-        *WAIT_AUTHORITY.0.get() = ProductionWaitCore::new();
         *CURRENT_THREAD.0.get() = INVALID_SLOT;
         *CURRENT_CTX.0.get() = 0;
         *CURRENT_ADDRESS_SPACE_SATP.0.get() = 0;
         *CURRENT_KERNEL_STACK_TOP.0.get() = 0;
-        // 原地逐字段构造：不在 init() 栈帧构造整个 authority 临时
-        // （HANDLES=8 时 ~39KB sret 槽曾逼近 boot 栈上限，C3 恢复容量会
-        // 溢出），init_into 直接写 static。
+        // 原地逐字段构造：不在 init() 栈帧构造整个 aggregate 临时。任何 trap
+        // 都只能在 init 返回后取得字段引用，因此只有最后一个 field 写入完成后
+        // aggregate 才被视为已发布。
+        let runtime = production_runtime_authority_ptr();
         ProductionLifeAuthority::init_into(
-            &mut *core::ptr::addr_of_mut!(LIFE_AUTHORITY),
+            &mut *core::ptr::addr_of_mut!((*runtime).lifecycle)
+                .cast::<MaybeUninit<ProductionLifeAuthority>>(),
             ProductionProcessPublication { _exclusive: () },
         );
+        core::ptr::addr_of_mut!((*runtime).boot_generation).write(BootGenerationLedger::new());
+        core::ptr::addr_of_mut!((*runtime).waits).write(ProductionWaitCore::new());
+        core::ptr::addr_of_mut!((*runtime).objects).write(ProductionObjects::new());
+        core::ptr::addr_of_mut!((*runtime).memory_control).write(MemoryControlAuthority::new());
+        core::ptr::addr_of_mut!((*runtime).endpoints).write(ProductionEndpoints::new());
+        core::ptr::addr_of_mut!((*runtime).invocations).write(ProductionInvocations::new());
+        core::ptr::addr_of_mut!((*runtime).replies).write(ProductionReplies::new());
+        core::ptr::addr_of_mut!((*runtime).publication_permits)
+            .write(ProductionPublicationPermits::new());
     }
 }
 
@@ -1150,7 +1207,7 @@ fn next_generation(current: u32) -> u32 {
 fn bind_thread_wait(thread: usize, generation: u32) {
     let key = ThreadKey::new(thread as u32, generation)
         .expect("published Thread generation must be non-zero");
-    let result = unsafe { (&mut *WAIT_AUTHORITY.0.get()).bind_thread(key) };
+    let result = unsafe { wait_core().bind_thread(key) };
     assert!(
         result.is_ok(),
         "Thread publish must bind one fresh production WaitEntry"
@@ -1160,7 +1217,7 @@ fn bind_thread_wait(thread: usize, generation: u32) {
 fn freeze_and_unbind_thread_wait(thread: usize, generation: u32) {
     let key =
         ThreadKey::new(thread as u32, generation).expect("live Thread generation must be non-zero");
-    let waits = unsafe { &mut *WAIT_AUTHORITY.0.get() };
+    let waits = unsafe { wait_core() };
     assert!(
         waits.freeze_thread(key).is_ok(),
         "D90 must freeze the exact bound Thread wait entry"

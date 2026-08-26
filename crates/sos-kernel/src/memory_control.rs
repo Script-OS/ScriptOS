@@ -168,13 +168,18 @@ impl ActiveMemoryControlFact {
 
 /// M1 保持一个 generation-local control slot；未来 MM replacement 仍必须推进 object
 /// generation/ControlEpoch，不能把当前对象原地改绑。
-pub(crate) struct MemoryControlAuthority {
+pub struct MemoryControlAuthority {
     slot: MemoryControlSlot,
     last_boot_generation: Option<BootGenerationId>,
 }
 
 impl MemoryControlAuthority {
-    pub(crate) const fn new() -> Self {
+    /// 在空状态构造 generation-local control slot。
+    ///
+    /// 构造函数公开只为了让 production kernel binary 物理持有该机制；所有状态转换
+    /// 仍是 crate-private，只能由受信 boot/ready composite 到达。导出 Rust 类型不会
+    /// 产生 Native ABI 调用路径。
+    pub const fn new() -> Self {
         Self {
             slot: MemoryControlSlot::Vacant { next_generation: 1 },
             last_boot_generation: None,

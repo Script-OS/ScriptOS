@@ -595,8 +595,8 @@ fn formal_wait_control(
         let table = unsafe { &proc::process_mut(cur_process).handles };
         match prepare_wait_control(
             table,
-            // SAFETY：OBJECT_AUTHORITY 与 WaitCore/Process table 不重叠，且由
-            // 同一 trap gate 独占。
+            // SAFETY：production aggregate 的 ObjectAuthority exact field 与
+            // WaitCore/Process table 不重叠，且由同一 trap gate 独占。
             unsafe { proc::object_authority() },
             waits,
             thread,

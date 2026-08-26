@@ -504,12 +504,21 @@ Process/ExitOperation 下完成 lease revoke、hardware stop 和全部 MMIO/DMA 
 receipt 缺失时 D90 finalize 必须保持 Reclaiming。完整顺序见
 [`system-services/device-and-resource.md`](../system-services/device-and-resource.md) §7。
 
+production 内核现在已经把 lifecycle、`BootGenerationLedger`、Buffer/Device、IPC arenas、
+`WaitCore`、root-pinned `MemoryControl` 和 Endpoint publication permits 放入同一个
+`ProductionRuntimeAuthority`。这里解决的是“这一代状态到底由谁持有”，不是新增一个可以绕过
+`StartCommit` 的大权限对象。Process/Thread/HandleTable production tables 仍由 exact-slot
+publication 维护，但与该聚合体共用同一 gate；代码不提供 whole-owner accessor，只允许联合事务
+借用自己需要的互不重叠字段。当前只有既有 lifecycle/wait/non-IPC object 窄入口，boot ledger、
+MemoryControl 与 IPC arenas 仍对 production trap 不可达，所以这个 ownership closure 本身不会让
+一个 legacy Process 获得 BootRoot 身份、Endpoint 或控制 Buffer。
+
 BootServiceSet的Device initial handle只允许出现在boot-critical driver root：一个root最多一个，PM
 genesis和SYSTEM MM root均禁止声明。该限制同时存在于D125 machine profile构造与SoS semantic verifier，
 不能靠producer约定；多个物理设备必须拆为多个driver root并显式进入root DAG。
 
-这仍不是完整生产启动闭环。BootGeneration/RootProcessSpec、assembler 普通进程
-LaunchAuthority 铸造、SYSTEM MM 的真实 ResidentPage/PageAuthority、pager trap 与
+这仍不是完整生产启动闭环。聚合体中的 `BootGenerationLedger` 还处于 Empty，RootProcessSpec、
+assembler 普通进程 LaunchAuthority 铸造、SYSTEM MM 的真实 ResidentPage/PageAuthority、pager trap 与
 MM endpoint，以及旧 POC runtime 的 C7 原子删除尚未接入；因此当前 legacy
 `create_process`/`exit_process` 只作为冻结回归路径存在，不能补写
 ExecutionContext、初始 capability 或 BootServiceSet 角色。formal ABI 机制已经是

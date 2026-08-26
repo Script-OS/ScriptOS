@@ -25,6 +25,7 @@ pub mod invocation;
 pub mod ipc_core;
 pub mod lifecycle;
 mod memory_control;
+pub use memory_control::MemoryControlAuthority;
 pub mod objects;
 pub mod reply;
 pub mod vm;

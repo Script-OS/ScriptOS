@@ -528,15 +528,36 @@ wait(Endpoint.RequestAvailable) → Receive。Reply 没有第二个 deadline，e
 `(Reply,Commit)` 将 `a2.low32` 用作 provider status、保留两个完整 inline result word，只有结果
 attachment 才需要 descriptor；其他 operation 不得复用这条特例。
 
-这些 wire 仍不是 production activation。formal internal gate 已有 Start/Send/Receive mechanism，
-但 production AddressSpace short-pin/uaccess sink、generation-local Endpoint/Invocation/Reply arena、
-policy registry 与同一 lifecycle owner 尚未原子接线；旧 Receive adapter 又只返回 ReplyHandle、丢弃
-request/context。因此所有新 IPC intrinsic 在上述 owner 就绪前必须无副作用 fail closed，不能借旧
-进程号消息、synthetic table 或跨页表写入提前开放。`prepare_wait_control` 已能解析
-Endpoint/Invocation handle，并支持同一 wait 上的多个 Invocation source；
+这些 wire 仍不是 production activation，不过 production owner 的物理形态已经不再是空白。
+当前 kernel build 只保留一个 `ProductionRuntimeAuthority`，它在任何 trap 发生前原地初始化，内部
+唯一持有 lifecycle authority、`BootGenerationLedger`、Buffer/Device/DMA object authority、
+`WaitCore`、`MemoryControlAuthority`、Endpoint/Invocation/Reply arenas 和
+`PublicationPermitArena`。Process、Thread 与其唯一 HandleTable 仍保存在同一 `proc` 模块的
+production tables 中，因为 `StartCommit` 必须对 exact slot 做不重叠 publication；这不是第二个
+runtime owner。聚合体本身没有 ambient `&mut` 入口，现有 trap 只能在同一单 hart gate 下分别借用
+lifecycle、wait 或 non-IPC object 的 exact field，IPC/ledger/MemoryControl 字段暂时没有独立访问器。
+因此一个未来 composite 必须同时取得它实际需要的互不重叠字段，不能先把整个聚合体借出去，再从
+另一个全局补拿 Process HandleTable 或 publication。
+
+当前 C3 kernel build profile 提供 16 个 Endpoint 槽，每个槽最多使用 signed plan 声明的
+`1..=64` 个 FIFO unit；64 个 Invocation 槽、64 个 Reply 槽、16 个 publication permit 槽；
+28 个最大 480-byte 的不可变 control Buffer；以及 96 个 WaitSource 和 512 个 registration。
+96 的组成是 `16 Endpoint + 64 Invocation + 16 root StartPermit`，512 则是
+`32 Thread × ABI v4 MAX_WAIT_SPECS(16)`。这些值只是当前 build 的失败闭合资源 profile，既不是
+Native ABI，也不是所有 machine generation 的固定拓扑。bundle/machine policy 必须在任何对象
+铸造前证明实际 root graph、per-Endpoint `resource_units`、并发 Invocation/Reply 和 recovery reserve
+都落在该 profile 内；超出只能整代拒绝或换一个重新核算过的 kernel build，不能静默截断、共享隐藏
+队列或退回 legacy IPC。
+
+owner 已存在不等于路径已经可调用。production AddressSpace short-pin/uaccess sink、把
+Endpoint/Invocation/Reply 与 Buffer/Device/Clock/BootGeneration 合并起来的 typed router、immutable
+policy registry，以及 boot staging/publication 与该 owner 的联合 transaction 仍未接线；旧 Receive
+adapter 又只返回 ReplyHandle、丢弃 request/context。因此所有新 IPC intrinsic 在这些 composite
+闭合前必须无副作用 fail closed，不能借旧进程号消息、synthetic table 或跨页表写入提前开放。
+`prepare_wait_control` 已能解析 Endpoint/Invocation handle，并支持同一 wait 上的多个 Invocation source；
 wait 的 Cancel/timeout 不 Cancel 仍 Pending 的 invocation。production `wait_control`
-已能把普通 formal wait park 到 Thread，但 Endpoint/Invocation arena 尚未进入该
-production WaitCore，所以同步组合仍 fail closed。reclaim reserve、production
+已能把普通 formal wait park 到 Thread，但 owner 内的 Endpoint/Invocation source 尚未通过
+production router 分配并发布到同一 WaitCore，所以同步组合仍 fail closed。reclaim reserve、production
 IPC object router/policy registry、普通退出的 provider-death coordinator 和 direct handoff 都未接入；
 当前 boot MM ReadyFailed provider-death 子阶段属于已否决实现，必须删除；MM 初始化报告不得触发IPC回收。
 任何 production 路径在这些边界完成前
