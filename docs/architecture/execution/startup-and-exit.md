@@ -1379,6 +1379,14 @@ preflight。随后同一不可失败 gate 严格按下列顺序提交：
 4. 发布 Process Live/satp；最后才令首 Thread Ready 并进入调度器。
 
 因此 scheduler 不可能观察到“PM 已运行但 endpoint/facet/ledger 尚未提交”的窗口。
+调度切换还必须以一个提交点同步发布 current Thread、其 exact Process 和 Process 保存的 AddressSpace
+`satp`；这个只读 current-execution projection 是 Native immediate uaccess 的唯一起点。lifecycle
+authority 会把投影反查到同一 `StartFact` 与 Live AddressSpace owner/ASID/root，再重新计算 `satp`；
+它不能接受 trap payload 自报 PID、AddressSpaceId 或页表根。由此产生的一次性 range permit 只借用
+当前 lifecycle/runtime gate，不改变长期 ResidentPage 状态，也不能跨调度、退出、缺页处理或下一次
+trap 保存。未来多 hart 调度器必须让 current projection、AddressSpace mutation 与该 permit 共用同一
+显式锁；仅把现有单 hart `UnsafeCell` 换成若干原子字段不能维持这项不变量。
+
 `PmHandoffSealed` 只是成功 gate 内的中间状态，外部不能停在这里。若任一可失败 preflight 拒绝，
 则根本没有 PM RawHandle、endpoint publication、machine activation、StartFact 或 started bit：
 materializer 先 effect-free 准备 PM table、publication permit 与 lifecycle failure 的完整回收，随后

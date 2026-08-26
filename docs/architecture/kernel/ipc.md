@@ -237,6 +237,31 @@ HandleTable 不变；不能在弹队后调用可 fault 的普通 uaccess，也�
 这条规则映射一个所有 provider 共享的接收页。copyout permit 不进入 Invocation/
 恢复 journal，返回用户态前必须释放。
 
+这里的“短期固定”不是第二套 ResidentPage pin 状态，也不新增 HandleType。kernel 只维护一个
+`CurrentUserRangePermit` 形态的局部线性值：它必须由 lifecycle authority 在持有当前 runtime
+mutation gate 时，从 production scheduler publication 的 exact Running Thread、Live Process 与
+`CURRENT_ADDRESS_SPACE_SATP` 投影取得当前执行身份；VU payload、raw PID、well-known slot 或调用者传入的
+`satp` 都不能参与构造。authority 随后要求该 Process 的 `StartFact(process,thread,lifecycle_epoch,
+address_space)`、Live AddressSpace 的 owner/ASID/root 和 production Process 保存的 `satp` 全部一致，
+并由 root/ASID 重新计算 `satp` 作逐位核对。任何一项漂移都在 IPC/Buffer effect 前 fail closed。
+
+permit 的范围固定为本次 immediate uaccess 的 exact `local_va..local_va+bytes`，当前 ABI 上限为 480
+bytes，所以最多覆盖两个 4KiB resident leaf。每个覆盖页都必须同时命中一条 Live MappingRecord、
+位于 record 正文而非两侧 guard、PTE 为 U=1 且具本次需要的 read/write 权限、leaf owner 为
+ResidentPage 而不是 Device，并记录 exact MappingId/generation、ResidentPageId 和权限快照。相邻两个
+合法 MappingRecord 可以共同覆盖一个跨页 range；安全边界是“每一个 byte/page 都有独立完整证明”，
+不是人为要求同一个 mapping。DownwardStack 的 reserved-but-uncommitted 部分没有 resident PTE，因此
+自然拒绝，不触发 pager。
+
+这个 permit 不 `Clone`、不 `Copy`、不序列化，也没有 generation slot、引用计数或长期 pin counter。
+它的 Rust lifetime 借用 exact lifecycle authority，令安全代码在 permit 存活期间不能执行
+map/unmap/protect/freeze/reclaim；production 单 hart 还由同一 trap gate 保证 scheduler 与 Process table
+不变化，未来 SMP 必须把相同语义放进同一显式 runtime lock，不能只靠原子读取几个字段。复制必须在
+permit 生命周期内打开最窄的 SUM 窗口并立即关闭；窗口内 fault 由 kernel fault-safe recovery 转成
+`InvalidUserBuffer`，不得派发用户 pager、重试半个 IPC 事务或让 permit 跨 trap 保存。permit 释放不
+产生 receipt，因为它从未改变长期 authority state；需要跨 gate、跨进程或异步保存的内存必须使用
+正式 Buffer/MemoryObject transfer/pin 协议。
+
 result attachment 是反向绑定同一 exact Invocation 的独立三段事务，不是
 request BorrowScope 的延长：
 

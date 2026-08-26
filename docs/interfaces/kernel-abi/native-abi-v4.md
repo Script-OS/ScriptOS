@@ -277,9 +277,23 @@ Device/MMIO、非 guard 且不会触发 pager，然后在一个受控 SUM/uacces
 必须通过 SYSTEM MM/相应 provider 的 typed Endpoint 获取现有 MemoryObject 的受限 Buffer view。
 
 这个本地 VA 只是与 AtomicWait 同类的“立即解析输入”，不是可序列化 capability。普通 provider、
-IPC payload、磁盘 plan 和跨 workspace 协议仍不得传裸 VA/GPA/HPA。production uaccess adapter、
-generation-local Buffer arena 与 formal trap 必须和真实 BootGeneration owner 一次接线；在此以前
-共享 decoder可以识别规范 wire，但运行时必须无副作用返回 `UnsupportedOperation`。
+IPC payload、磁盘 plan 和跨 workspace 协议仍不得传裸 VA/GPA/HPA。current execution 只能来自
+scheduler publication 中 exact Running Thread、Live Process 和当前 `satp` 的内核投影，再与
+`StartFact`、Live AddressSpace owner/ASID/root 逐项核对；wire 中没有、以后也不预留“调用者自报
+AddressSpace/satp”的字段。完整 range 必须逐页命中 Live MappingRecord 正文与 resident user leaf，
+满足本次 read/write 权限并拒绝 guard、Device/MMIO 和未提交的 stack reservation。当前 480-byte
+ceiling 令一次访问最多跨两个 4KiB leaf，但两个 leaf 仍分别绑定 exact MappingId/generation 与
+ResidentPageId，不能只检查首尾 PTE。
+
+成功 preflight 产生的 kernel-local permit 不属于 ABI object：它不可 Clone/Copy/序列化，不占
+HandleType，不形成长期 resident pin，也不产生 release receipt。permit 以 lifetime 借用 lifecycle
+mutation gate，复制在同一 gate 内完成；单 hart 由 trap gate 保证，未来 SMP 必须以同一 runtime lock
+保持等价原子性。SUM 只在 permit 覆盖的 exact range copy 期间打开，随后立即关闭。任何 copy fault
+统一为 `InvalidUserBuffer`，不派发用户 pager；需要跨调用持有的内存必须改用 Buffer/MemoryObject。
+
+production uaccess adapter、generation-local Buffer arena 与 formal trap 必须和真实 BootGeneration
+owner 一次接线；在此以前共享 decoder 可以识别规范 wire，但运行时必须无副作用返回
+`UnsupportedOperation`。
 
 ## 4. `cap_invoke`
 
