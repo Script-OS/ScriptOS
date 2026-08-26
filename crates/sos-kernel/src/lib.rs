@@ -22,6 +22,7 @@ pub mod endpoint;
 pub mod fault;
 pub mod formal_bootstrap;
 pub mod invocation;
+pub mod invocation_policy;
 pub mod ipc_core;
 pub mod lifecycle;
 mod memory_control;

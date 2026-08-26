@@ -716,7 +716,8 @@ C1/C2 mechanism，也不要求把整个 C7 cutover 拆成兼容双轨。
     `PolicySetDigest` 证明。固定容量 registry 按完整 set 原子追加，同 key+同 digest 幂等、同 key+
     异 digest fail closed，M1 不做单项删除、压缩或复用。规则覆盖 operation/mode/call-kind、
     inline/descriptor shape、逐 attachment type/transfer/grant ceiling，以及
-    BudgetSet/outstanding/depth decision；lookup 返回的 digest 必须进入 invocation grant 与 audit。
+    maximum call ticks、BudgetSet/outstanding/depth decision；lookup 返回的 digest 必须进入
+    invocation grant 与 audit。
     下一实现门是完成该 mechanism，再把 BootServiceSet/Assembler 的完整 rule producer 与
     `PolicySetSeal -> PublicationPermit` 联合密封接入。只有 machine profile 裸 ID 的 boot
     Endpoint 在此之前不得进入 production dispatch。

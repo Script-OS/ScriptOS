@@ -768,8 +768,8 @@ M1 的 `BudgetSet` 是 kernel-minted、固定维度的资源 reservation fact，
 路径只能消费或继续收窄，不能在 Receive 后放大。
 
 immutable `InvocationPolicy` 对一次已授权 Own/Delegated operation 返回 `operation_units`、本次
-`BudgetSet` reservation、per-origin outstanding ceiling、每维累计 ceiling 和 absolute
-maximum delegation depth。kernel 从
+maximum call ticks、`BudgetSet` reservation、per-origin outstanding ceiling、每维累计 ceiling
+和 absolute maximum delegation depth。kernel 从
 Endpoint publication 自行组成 charge domain
 `(provider workspace, provider package instance, invocation_policy_id)`，不能接受 payload
 自报 domain。charge owner 从 sealed origin 投影为 `(UserId, WorkspaceId,
@@ -778,7 +778,7 @@ PackageInstanceId)`，故同一 package principal 不能靠生成多个 Process 
 不同 ceiling 是 immutable registry 自相矛盾，ledger 必须 fail closed，不能按较大值刷新
 已有账本；跨 idle 周期的稳定性由 boot generation 中 content-bound
 `invocation_policy_id` 及 immutable registry 保证，不能改成 provider 可变配置。
-`operation_units`、`cpu_ticks` reservation 和 outstanding ceiling 必须非零；四维
+`operation_units`、maximum call ticks、`cpu_ticks` reservation 和 outstanding ceiling 必须非零；四维
 reservation 必须逐维不超过累计 ceiling。即使 operation 最终只返回错误，也会消耗内核与
 provider CPU，不能用零 CPU reservation 制造“不计费调用”。
 

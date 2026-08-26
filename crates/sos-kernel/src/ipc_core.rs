@@ -21,8 +21,9 @@ use crate::endpoint::{
 use crate::invocation::{
     CallContext, CallId, InvocationArena, InvocationAuditBinding, InvocationAuthority,
     InvocationBinding, InvocationBudgetSet, InvocationChargeDomain, InvocationGrantDigest,
-    InvocationPolicyDecision, InvocationRequest, InvocationResult, INVOCATION_CANCEL,
-    INVOCATION_TAKE_RESULT, INVOCATION_TERMINAL, INVOCATION_WAIT,
+    InvocationPolicyAuthorization, InvocationPolicyDecision, InvocationRequest, InvocationResult,
+    PolicySetDigest, INVOCATION_CANCEL, INVOCATION_TAKE_RESULT, INVOCATION_TERMINAL,
+    INVOCATION_WAIT,
 };
 use crate::lifecycle::CallerIdentityAccess;
 use crate::reply::{ReplyArena, REPLY_DELEGATE, REPLY_USE};
@@ -40,6 +41,7 @@ use shared::kernel_abi::{
 /// 绑定的 exact fact，不得在稳态调用中重新按名字/最新版求解 provider；同一 boot
 /// generation 的 exact publication/operation 必须重复返回相同 accounting ceilings。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
 pub enum InvocationCallKind {
     Own,
     Delegated,
@@ -53,7 +55,7 @@ pub trait InterfacePolicyAccess {
         attachments: &[TransferRequest],
         mode: InvokeMode,
         call_kind: InvocationCallKind,
-    ) -> Result<InvocationPolicyDecision, KernelStatus>;
+    ) -> Result<InvocationPolicyAuthorization, KernelStatus>;
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -71,6 +73,7 @@ fn invocation_grant_digest<const HANDLES: usize>(
     deadline: Deadline,
     invocation_revocation: RevocationStamp,
     policy: InvocationPolicyDecision,
+    policy_set_digest: PolicySetDigest,
     delegation_proof: Option<Capability>,
 ) -> Result<InvocationGrantDigest, KernelStatus> {
     let mut hasher = blake3::Hasher::new();
@@ -103,10 +106,12 @@ fn invocation_grant_digest<const HANDLES: usize>(
     hasher.update(&invocation_revocation.authority.to_le_bytes());
     hasher.update(&invocation_revocation.epoch.to_le_bytes());
     hasher.update(&policy.operation_units.to_le_bytes());
+    hasher.update(&policy.maximum_call_ticks.to_le_bytes());
     hash_invocation_budget(&mut hasher, policy.reservation);
     hasher.update(&policy.per_origin_outstanding_limit.to_le_bytes());
     hash_invocation_budget(&mut hasher, policy.per_origin_budget_limit);
     hasher.update(&[policy.maximum_delegation_depth]);
+    hasher.update(&policy_set_digest.bytes());
 
     if descriptor == RawHandle::INVALID {
         hasher.update(&[0]);
@@ -1154,13 +1159,14 @@ impl<
         };
         let mut immutable_request = request.request;
         immutable_request.set_descriptor_words(descriptor_words)?;
-        let policy_decision = policy.authorize(
+        let policy_authorization = policy.authorize(
             route.publication,
             immutable_request,
             attachments,
             mode,
             call_kind,
         )?;
+        let policy_decision = policy_authorization.decision;
         endpoint_capability
             .grant
             .permits(
@@ -1216,6 +1222,7 @@ impl<
             request.deadline,
             request.invocation_revocation,
             policy_decision,
+            policy_authorization.policy_set_digest,
             delegation.map(|(_, capability)| capability),
         )?;
 
@@ -1245,6 +1252,7 @@ impl<
                     interface_revision: route.publication.interface_revision,
                     operation_set_id: route.publication.operation_set_id,
                     invocation_policy_id: route.publication.invocation_policy_id,
+                    policy_set_digest: policy_authorization.policy_set_digest,
                     mode,
                 },
                 expects_reply,
@@ -2439,10 +2447,18 @@ mod tests {
     fn policy_decision() -> InvocationPolicyDecision {
         InvocationPolicyDecision {
             operation_units: 2,
+            maximum_call_ticks: 1_000,
             reservation: InvocationBudgetSet::new(10, 1, 64, 1),
             per_origin_outstanding_limit: 8,
             per_origin_budget_limit: InvocationBudgetSet::new(80, 8, 512, 8),
             maximum_delegation_depth: 4,
+        }
+    }
+
+    fn policy_authorization() -> InvocationPolicyAuthorization {
+        InvocationPolicyAuthorization {
+            decision: policy_decision(),
+            policy_set_digest: PolicySetDigest::from_authority([0xA5; 32]),
         }
     }
 
@@ -2456,14 +2472,14 @@ mod tests {
             attachments: &[TransferRequest],
             mode: InvokeMode,
             _call_kind: InvocationCallKind,
-        ) -> Result<InvocationPolicyDecision, KernelStatus> {
+        ) -> Result<InvocationPolicyAuthorization, KernelStatus> {
             if publication.operation_set_id == 7
                 && request.operation == OperationId(42)
                 && request.inline_count == 1
                 && attachments.is_empty()
                 && matches!(mode, InvokeMode::Start | InvokeMode::Send)
             {
-                Ok(policy_decision())
+                Ok(policy_authorization())
             } else {
                 Err(KernelStatus::UnsupportedOperation)
             }
@@ -2667,7 +2683,7 @@ mod tests {
             attachments: &[TransferRequest],
             _mode: InvokeMode,
             _call_kind: InvocationCallKind,
-        ) -> Result<InvocationPolicyDecision, KernelStatus> {
+        ) -> Result<InvocationPolicyAuthorization, KernelStatus> {
             if publication.operation_set_id == 7
                 && request.operation == OperationId(42)
                 && request.descriptor_word_count == 1
@@ -2675,7 +2691,7 @@ mod tests {
                 && request.attachment_count as usize == attachments.len()
                 && !attachments.is_empty()
             {
-                Ok(policy_decision())
+                Ok(policy_authorization())
             } else {
                 Err(KernelStatus::UnsupportedOperation)
             }
@@ -2797,7 +2813,7 @@ mod tests {
             mode: TransferMode::Delegate,
             requested: GrantBounds::new(Rights::from_bits(1), Deadline::new(100, 1), 8, 0),
         };
-        let digest = |endpoint_epoch, required_right, request, transfer, policy| {
+        let digest = |endpoint_epoch, required_right, request, transfer, policy, policy_digest| {
             invocation_grant_digest(
                 &table,
                 endpoint,
@@ -2812,6 +2828,7 @@ mod tests {
                 Deadline::new(100, 1),
                 RevocationStamp::new(30, 1),
                 policy,
+                policy_digest,
                 None,
             )
             .unwrap()
@@ -2822,6 +2839,7 @@ mod tests {
             invocation_request,
             transfer,
             policy_decision(),
+            PolicySetDigest::from_authority([0xA5; 32]),
         );
 
         let mut different_payload = invocation_request;
@@ -2834,6 +2852,7 @@ mod tests {
                 different_payload,
                 transfer,
                 policy_decision(),
+                PolicySetDigest::from_authority([0xA5; 32]),
             ),
             baseline
         );
@@ -2844,6 +2863,7 @@ mod tests {
                 invocation_request,
                 transfer,
                 policy_decision(),
+                PolicySetDigest::from_authority([0xA5; 32]),
             ),
             baseline
         );
@@ -2854,6 +2874,7 @@ mod tests {
                 invocation_request,
                 transfer,
                 policy_decision(),
+                PolicySetDigest::from_authority([0xA5; 32]),
             ),
             baseline
         );
@@ -2866,6 +2887,7 @@ mod tests {
                 different_operation,
                 transfer,
                 policy_decision(),
+                PolicySetDigest::from_authority([0xA5; 32]),
             ),
             baseline
         );
@@ -2878,6 +2900,7 @@ mod tests {
                 invocation_request,
                 narrower_transfer,
                 policy_decision(),
+                PolicySetDigest::from_authority([0xA5; 32]),
             ),
             baseline
         );
@@ -2890,6 +2913,18 @@ mod tests {
                 invocation_request,
                 transfer,
                 narrower_budget,
+                PolicySetDigest::from_authority([0xA5; 32]),
+            ),
+            baseline
+        );
+        assert_ne!(
+            digest(
+                7,
+                ENDPOINT_INVOKE,
+                invocation_request,
+                transfer,
+                policy_decision(),
+                PolicySetDigest::from_authority([0xA6; 32]),
             ),
             baseline
         );
@@ -3104,6 +3139,7 @@ mod tests {
         assert_eq!(audit.interface_id, [5, 6]);
         assert_eq!(audit.operation_set_id, 7);
         assert_eq!(audit.invocation_policy_id, 8);
+        assert_eq!(audit.policy_set_digest.bytes(), [0xA5; 32]);
         assert_eq!(audit.operation, OperationId(42));
         assert_eq!(audit.operation_units, 2);
         assert_eq!(audit.context.budget, policy_decision().reservation);
@@ -4575,7 +4611,7 @@ mod tests {
                 _attachments: &[TransferRequest],
                 _mode: InvokeMode,
                 _call_kind: InvocationCallKind,
-            ) -> Result<InvocationPolicyDecision, KernelStatus> {
+            ) -> Result<InvocationPolicyAuthorization, KernelStatus> {
                 Err(KernelStatus::UnsupportedOperation)
             }
         }
@@ -4588,10 +4624,10 @@ mod tests {
                 _attachments: &[TransferRequest],
                 _mode: InvokeMode,
                 _call_kind: InvocationCallKind,
-            ) -> Result<InvocationPolicyDecision, KernelStatus> {
-                let mut decision = policy_decision();
-                decision.operation_units = 17;
-                Ok(decision)
+            ) -> Result<InvocationPolicyAuthorization, KernelStatus> {
+                let mut authorization = policy_authorization();
+                authorization.decision.operation_units = 17;
+                Ok(authorization)
             }
         }
 

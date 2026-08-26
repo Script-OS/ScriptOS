@@ -41,6 +41,21 @@ impl InvocationGrantDigest {
     }
 }
 
+/// Content identity of one complete canonical operation-policy set.  The
+/// registry, never a caller or Endpoint payload, is the only producer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PolicySetDigest([u8; 32]);
+
+impl PolicySetDigest {
+    pub(crate) const fn from_authority(bytes: [u8; 32]) -> Self {
+        Self(bytes)
+    }
+
+    pub const fn bytes(self) -> [u8; 32] {
+        self.0
+    }
+}
+
 /// Kernel-minted root audit identity. CallId is arena-local and generational;
 /// this sequence is independent and never reused by slot recycling.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -121,6 +136,8 @@ impl InvocationBudgetSet {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InvocationPolicyDecision {
     pub operation_units: u64,
+    /// Maximum `deadline - dispatch_now` admitted by this operation policy.
+    pub maximum_call_ticks: u64,
     pub reservation: InvocationBudgetSet,
     pub per_origin_outstanding_limit: u32,
     pub per_origin_budget_limit: InvocationBudgetSet,
@@ -129,12 +146,21 @@ pub struct InvocationPolicyDecision {
 }
 
 impl InvocationPolicyDecision {
-    fn is_well_formed(self) -> bool {
+    pub(crate) fn is_well_formed(self) -> bool {
         self.operation_units != 0
+            && self.maximum_call_ticks != 0
             && self.reservation.cpu_ticks != 0
             && self.per_origin_outstanding_limit != 0
             && self.reservation.fits_within(self.per_origin_budget_limit)
     }
+}
+
+/// Exact registry result consumed by one dispatch.  The digest identifies the
+/// immutable set from which the accounting decision was selected.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InvocationPolicyAuthorization {
+    pub decision: InvocationPolicyDecision,
+    pub policy_set_digest: PolicySetDigest,
 }
 
 /// Kernel-composed accounting domain. The provider publication, not payload,
@@ -192,6 +218,7 @@ pub struct InvocationAuditBinding {
     pub interface_revision: u32,
     pub operation_set_id: u64,
     pub invocation_policy_id: u64,
+    pub policy_set_digest: PolicySetDigest,
     pub mode: InvokeMode,
 }
 
@@ -240,6 +267,7 @@ pub struct InvocationAuditRecord {
     pub interface_revision: u32,
     pub operation_set_id: u64,
     pub invocation_policy_id: u64,
+    pub policy_set_digest: PolicySetDigest,
     pub operation: OperationId,
     pub operation_units: u64,
     pub mode: InvokeMode,
@@ -306,7 +334,7 @@ pub struct InvocationRequest {
 }
 
 impl InvocationRequest {
-    fn is_well_formed(self) -> bool {
+    pub(crate) fn is_well_formed(self) -> bool {
         if self.expected_interface_revision == 0
             || self.inline_count > MAX_INLINE_WORDS
             || self.descriptor_word_count as u16 > MAX_DESCRIPTOR_WORDS
@@ -851,6 +879,9 @@ impl<
             return Err(KernelStatus::ClockEpochMismatch);
         }
         if now.ticks >= binding.deadline.ticks {
+            return Err(KernelStatus::DeadlineExceeded);
+        }
+        if binding.deadline.ticks - now.ticks > binding.policy.maximum_call_ticks {
             return Err(KernelStatus::DeadlineExceeded);
         }
         if self.arena.next_audit_event_sequence == 0 {
@@ -1521,6 +1552,7 @@ impl<
                 interface_revision: audit.draft.binding.interface_revision,
                 operation_set_id: audit.draft.binding.operation_set_id,
                 invocation_policy_id: audit.draft.binding.invocation_policy_id,
+                policy_set_digest: audit.draft.binding.policy_set_digest,
                 operation: audit.draft.operation,
                 operation_units: audit.draft.operation_units,
                 mode: audit.draft.binding.mode,
@@ -1790,6 +1822,7 @@ mod tests {
             },
             policy: InvocationPolicyDecision {
                 operation_units: 1,
+                maximum_call_ticks: 1_000,
                 reservation: InvocationBudgetSet::new(10, 1, 64, 1),
                 per_origin_outstanding_limit: 4,
                 per_origin_budget_limit: InvocationBudgetSet::new(40, 4, 256, 4),
@@ -1803,6 +1836,7 @@ mod tests {
                 interface_revision: 1,
                 operation_set_id: 10,
                 invocation_policy_id: 11,
+                policy_set_digest: PolicySetDigest::from_authority([0xA5; 32]),
                 mode: InvokeMode::Start,
             },
             expects_reply: true,
@@ -1859,6 +1893,12 @@ mod tests {
         assert_eq!(
             authority.create(reserved_operation, Deadline::new(1, 6)),
             Err(KernelStatus::InvalidDescriptor)
+        );
+        let mut overlong = binding(caller, provider, endpoint, 9, Deadline::new(100, 6));
+        overlong.policy.maximum_call_ticks = 98;
+        assert_eq!(
+            authority.create(overlong, Deadline::new(1, 6)),
+            Err(KernelStatus::DeadlineExceeded)
         );
         let mut forged_provider = binding(caller, provider, endpoint, 9, Deadline::new(100, 6));
         forged_provider.audit.provider_identity = sealed(caller);
@@ -2174,6 +2214,7 @@ mod tests {
         assert_eq!(record.interface_revision, 1);
         assert_eq!(record.operation_set_id, 10);
         assert_eq!(record.invocation_policy_id, 11);
+        assert_eq!(record.policy_set_digest.bytes(), [0xA5; 32]);
         assert_eq!(record.operation, OperationId(7));
         assert_eq!(record.operation_units, 1);
         assert_eq!(record.mode, InvokeMode::Start);
