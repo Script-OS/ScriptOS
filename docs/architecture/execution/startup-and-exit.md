@@ -1307,9 +1307,11 @@ manifest、provider memory 或“最新版”策略。Boot machine profile、sem
 materializer cleanup 与 HiveBase `InventoryFailed` acknowledgment 均已提交后，才与 ledger 回到
 `Empty` 同步销毁 registry；transaction drop、source handoff 失败或普通 Endpoint 撤销都不能清空。
 `Active/Unhealthy` 在 M1 没有 registry replacement，整代状态只随 reboot/whole-generation
-teardown 消失。尚未完成的是 production dispatcher 对 ledger+registry+IPC authorities 的联合只读
-借用，以及 ordinary Assembler 的 effective-set producer；这两项接线完成前，production Endpoint
-trap 必须保持 fail closed。
+teardown 消失。production Endpoint Start/Send/Receive dispatcher 已完成对 ledger+registry+IPC
+authorities、Live lifecycle identity 与 exact Process HandleTable 的联合借用，并在 pre-Active/Unhealthy
+状态无副作用拒绝。尚未完成的是 ordinary Assembler 的 effective-set producer、boot Endpoint 向该
+owner 的正式 publication，以及同一启动链进入 Active 的 production generation；这些 producer 完成前
+现有启动仍没有可调用的 ordinary Endpoint，不能把 dispatcher 接线误报成 IPC 已激活。
 
 成功路径在 Process 可调度前依次不可失败提交 Endpoint publication permit、machine-facet activation、
 ledger started bit 与该 StartPermit 的 Terminal readiness，随后才由 lifecycle 发布 Process Live 和

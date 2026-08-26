@@ -229,13 +229,18 @@ Receive 不为每个请求再创建 Buffer/InvocationContext 对象，也不要�
 先有可写共享 Buffer；它把信封 copyout 到 current provider AddressSpace 的一次性
 local range。这与 AtomicWait/ProcessSelf control snapshot 使用同一条边界：VA 只在
 当前调用的 exact AddressSpace 中立即解析，不持久、不跨 Process、不成为
-capability。但 Receive 的线性化更严格：先根据 live queue head 计算 exact bytes，
-再验证并短期固定 U=1/writable/resident/非Device/非guard 的整段输出，且取得
-预检后不可失败的 copyout permit；随后才能一次弹出 FIFO、发布 Reply/
-attachment handles、标记 Received 并 copyout。容量或映射失败必须保持队头和
-HandleTable 不变；不能在弹队后调用可 fault 的普通 uaccess，也不能为绕过
-这条规则映射一个所有 provider 共享的接收页。copyout permit 不进入 Invocation/
-恢复 journal，返回用户态前必须释放。
+capability。但 Receive 的线性化更严格：先根据 live queue head 和尚不可见的 target
+reservation 计算 exact bytes，再验证并短期固定 U=1/writable/resident/非Device/非guard
+的整段输出。`ReceivedInvocationEnvelope.revision` 是 copyout 的发布标记：kernel 先把
+该 4-byte 字段清零，再写入其余 canonical bytes；任一步 fault 都保持当前 Pending 队头、
+Reply/attachment reservation 与 HandleTable publication 不变，provider 也不能把 revision=0
+的残留解释成有效信封。只有全部可失败检查和主体 copy 都成功后，kernel 才在同一个
+runtime gate 内不可失败地弹出 FIFO、发布 Reply/attachment handles、标记 Received；最后
+写入 canonical revision，发布 exact envelope。最后一次 4-byte store 仍受同一个
+`CurrentUserRangePermit` 保护；若它在 resident/PTE/runtime gate 未变化时仍 fault，属于 kernel
+不变量破坏而不是可回滚的用户错误。成功返回以前 revision 不得可见，失败返回以后用户必须把
+整个输出区视为未定义。不能在弹队后调用普通可失败 uaccess，也不能为绕过这条规则映射一个
+所有 provider 共享的接收页。copyout permit 不进入 Invocation/恢复 journal，返回用户态前必须释放。
 
 这里的“短期固定”不是第二套 ResidentPage pin 状态，也不新增 HandleType。kernel 只维护一个
 `CurrentUserRangePermit` 形态的局部线性值：它必须由 lifecycle authority 在持有当前 runtime
@@ -582,21 +587,42 @@ Native ABI，也不是所有 machine generation 的固定拓扑。bundle/machine
 都落在该 profile 内；超出只能整代拒绝或换一个重新核算过的 kernel build，不能静默截断、共享隐藏
 队列或退回 legacy IPC。
 
-owner 已存在不等于路径已经可调用。lifecycle mechanism 已能从 exact production current projection
+owner 已存在不等于当前 boot 已经产生可调用对象。lifecycle mechanism 已能从 exact production current projection
 形成上述 lifetime-bound `CurrentUserRangePermit`，并逐页核对 U/perms/MappingRecord/ResidentPage；
 production kernel 也已包含按值消费 permit 的 from-user/to-user leaf adapter 与 exact-PC fault fixup。
-把 Endpoint/Invocation/Reply 与 Buffer/Device/Clock/BootGeneration 合并起来的 typed router、immutable
-policy registry，以及 boot staging/publication 与该 owner 的联合 transaction 仍未接线；旧 Receive
-adapter 又只返回 ReplyHandle、丢弃 request/context。因此所有新 IPC intrinsic 在这些 composite
-闭合前必须无副作用 fail closed，不能借旧进程号消息、synthetic table 或跨页表写入提前开放。
+Endpoint Start/Send/Receive 现已接入唯一 production composite：它联合 Active BootGeneration、exact
+generation policy registry、Live caller/provider、IPC/Object/Wait authorities 与所需 HandleTable；Receive
+通过同一 current-range permit 先写无效 revision 和 canonical body，提交 FIFO/Reply/attachment/audit 后
+才发布 revision，完整 request/context 不再由旧 adapter 丢弃。同 Process attachment 也已使用单表
+transaction，不构造重叠的双 `&mut`。但普通 Assembler/boot 启动链尚未向该 owner 发布可用 Endpoint，
+现有 legacy boot 的 ledger 也不进入 Active，因此实际 ordinary IPC 仍在入口无副作用 fail closed；
+不能为制造运行证据借旧进程号消息、synthetic table 或跨页表写入提前发布对象。
 `prepare_wait_control` 已能解析 Endpoint/Invocation handle，并支持同一 wait 上的多个 Invocation source；
 wait 的 Cancel/timeout 不 Cancel 仍 Pending 的 invocation。production `wait_control`
-已能把普通 formal wait park 到 Thread，但 owner 内的 Endpoint/Invocation source 尚未通过
-production router 分配并发布到同一 WaitCore，所以同步组合仍 fail closed。reclaim reserve、production
-IPC object router/policy registry、普通退出的 provider-death coordinator 和 direct handoff 都未接入；
+已能把普通 formal wait park 到 Thread，Endpoint/Invocation wake 也由 ordinary dispatcher 在同一 trap
+gate 内交回唯一 WaitCore；在正式 Endpoint producer/Active test generation 到来前同步组合仍不可达。
+Invocation Cancel/TakeResult、Reply Commit、Endpoint meta、普通退出的 provider-death coordinator、
+reclaim reserve 和 direct handoff 仍未接入 production composite；
 当前 boot MM ReadyFailed provider-death 子阶段属于已否决实现，必须删除；MM 初始化报告不得触发IPC回收。
-任何 production 路径在这些边界完成前
-都不得把 low-level `enqueue_bound_invocation` 暴露为普通调用接口。
+任何 production 路径都不得绕过上述唯一 composite 暴露 low-level `enqueue_bound_invocation`。
+
+production dispatcher 的借用边界也是安全不变量，而不是 Rust 实现细节。它先从 caller
+HandleTable 的 Endpoint capability 和 Endpoint publication 得到 exact provider Process，再由
+lifecycle authority 证明 caller/provider 都是 Live sealed identity；随后才投影所需的 HandleTable。
+不同 Process 只能取得两个 exact、互不重叠的 table projection。同一 Process 自调用只能取得一张
+table，并走 single-table attachment transaction：source slot 与 target reservation slot 必须不同，
+Move/Delegate/Borrow 的 escrow、retain、publish、abort 与普通跨 Process 路径具有相同原子语义。
+不得为了复用双表 helper 对同一 table 构造两个 `&mut`，也不得把同进程 attachment 静默降级为
+inline raw handle、无 transfer grant 的普通整数或一律拒绝的实现缺口。provider 的 Process slot、
+generation 与身份只能由 Endpoint publication + lifecycle 真值导出，不能由 caller、PID 或固定槽补填。
+
+普通 Endpoint operation 还必须在同一个 trap/runtime gate 内联合借用
+`BootGenerationLedger`、lifecycle、generation-local policy registry、Endpoint/Invocation/Reply/Wait
+arenas、non-IPC object authority 与所需 Process table。只有 ledger=`Active` 且 registry generation
+全等时才能进入调用；BootRoot caller 的 subject/issuer generation 还必须等于 active generation。
+`Unhealthy` 与全部 pre-Active phase 无副作用 fail closed。该 composite 不导出长期 registry/table
+引用，也不新增第二 dispatcher。meta Close/Restrict/Duplicate 与恢复/退出仍按各自 authority gate
+处理，不能借 ordinary IPC 的 Active gate 夺走终态清理能力。
 
 ### 2.16.4 激活、解析与稳态调用路径
 

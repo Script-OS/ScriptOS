@@ -48,10 +48,34 @@ pub(crate) fn copy_to_current_user(
     permit: CurrentUserRangePermit<'_>,
     input: &[u8],
 ) -> Result<(), KernelStatus> {
-    if permit.access() != CurrentUserAccess::Write || permit.bytes() != input.len() {
+    if permit.bytes() != input.len() {
         return Err(KernelStatus::InvalidDescriptor);
     }
-    let user = usize::try_from(permit.local_va()).map_err(|_| KernelStatus::InvalidDescriptor)?;
+    copy_to_current_user_part(&permit, 0, input)
+}
+
+/// Copy one bounded subrange while retaining the same exact range permit across a multi-stage
+/// publication. Receive uses this to invalidate the revision, copy the body, commit kernel state,
+/// and finally publish the revision without releasing the lifecycle/runtime gate in between.
+pub(crate) fn copy_to_current_user_part(
+    permit: &CurrentUserRangePermit<'_>,
+    offset: usize,
+    input: &[u8],
+) -> Result<(), KernelStatus> {
+    if permit.access() != CurrentUserAccess::Write
+        || input.is_empty()
+        || offset
+            .checked_add(input.len())
+            .is_none_or(|end| end > permit.bytes())
+    {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+    let offset = u64::try_from(offset).map_err(|_| KernelStatus::InvalidDescriptor)?;
+    let local_va = permit
+        .local_va()
+        .checked_add(offset)
+        .ok_or(KernelStatus::InvalidDescriptor)?;
+    let user = usize::try_from(local_va).map_err(|_| KernelStatus::InvalidDescriptor)?;
     // SAFETY：permit 已证明 current satp 下完整 range 为 writable U=1 resident leaf；
     // input 在调用期间不可变。汇编只把 exact 用户 store fault 转成非零返回。
     let outcome = unsafe {

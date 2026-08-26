@@ -1958,6 +1958,147 @@ pub fn prepare_request_attachments<O: ObjectAccess, const S: usize, const T: usi
     )
 }
 
+/// Same-Process request attachment staging. A Process has one HandleTable, so this path must
+/// never manufacture two mutable references to it merely to reuse the cross-Process helper.
+/// Source slots are occupied at preflight and target slots are vacant, hence every selected pair
+/// is disjoint; the single-table commit below preserves the same escrow/reservation transaction.
+pub(crate) fn prepare_request_attachments_same<O: ObjectAccess, const N: usize>(
+    table: &mut HandleTable<N>,
+    requests: &[TransferRequest],
+    invocation: ObjectRef,
+    objects: &mut O,
+    now: Deadline,
+) -> Result<usize, KernelStatus> {
+    validate_invocation_operation(invocation)?;
+    if requests.len() > MAX_HANDLE_ATTACHMENTS as usize {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+    if table.slots.iter().any(|slot| {
+        matches!(slot, Slot::Escrowed { operation, .. } if *operation == invocation)
+            || matches!(slot, Slot::Reserved { operation, .. } if *operation == invocation)
+    }) {
+        return Err(KernelStatus::AlreadyCompleted);
+    }
+
+    let mut prepared: [Option<Capability>; MAX_HANDLE_ATTACHMENTS as usize] =
+        [None; MAX_HANDLE_ATTACHMENTS as usize];
+    let mut source_slots = [usize::MAX; MAX_HANDLE_ATTACHMENTS as usize];
+    let mut target_slots = [usize::MAX; MAX_HANDLE_ATTACHMENTS as usize];
+    let scope = borrow_scope_for(invocation)?;
+
+    for (index, request) in requests.iter().enumerate() {
+        let parts = request.source.decode().ok_or(KernelStatus::InvalidHandle)?;
+        if source_slots[..index].contains(&(parts.slot as usize)) {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let (source_slot, capability) = table.locate(request.source)?;
+        if capability.is_borrowed()
+            || matches!(
+                capability.object.kind,
+                HandleType::BootMemoryHandoff
+                    | HandleType::MemoryControl
+                    | HandleType::Device
+                    | HandleType::StartPermit
+            )
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let current_revocation = objects.current_revocation(capability.object)?;
+        capability
+            .grant
+            .permits(Rights::NONE, now, 0, current_revocation)
+            .map_err(map_grant_use_error)?;
+        let grant = match request.mode {
+            TransferMode::Borrow | TransferMode::Move => capability
+                .grant
+                .restrict(request.requested)
+                .map_err(map_narrow_error)?,
+            TransferMode::Delegate => capability
+                .grant
+                .delegate(request.requested)
+                .map_err(map_narrow_error)?,
+        };
+        prepared[index] = Some(Capability {
+            object: capability.object,
+            grant,
+            retention: match request.mode {
+                TransferMode::Borrow => Retention::Borrowed(scope),
+                TransferMode::Move | TransferMode::Delegate => Retention::Owned,
+            },
+            mobility: capability.mobility,
+        });
+        source_slots[index] = source_slot;
+    }
+
+    let mut found = 0;
+    for (slot, state) in table.slots.iter().enumerate() {
+        if matches!(state, Slot::Vacant { .. }) && found < requests.len() {
+            target_slots[found] = slot;
+            found += 1;
+        }
+    }
+    if found != requests.len() {
+        return Err(KernelStatus::HandleTableFull);
+    }
+
+    let mut retained = [false; MAX_HANDLE_ATTACHMENTS as usize];
+    for (index, request) in requests.iter().enumerate() {
+        if request.mode == TransferMode::Move {
+            continue;
+        }
+        let object = prepared[index]
+            .expect("prepared same-table reservation must exist")
+            .object;
+        if let Err(error) = objects.retain(object) {
+            for rollback in 0..index {
+                if retained[rollback] {
+                    objects.release(
+                        prepared[rollback]
+                            .expect("retained same-table reservation must exist")
+                            .object,
+                    );
+                }
+            }
+            return Err(error);
+        }
+        retained[index] = true;
+    }
+
+    for index in 0..requests.len() {
+        let source_slot = source_slots[index];
+        let target_slot = target_slots[index];
+        debug_assert_ne!(source_slot, target_slot);
+        let (source_generation, source_capability) = match table.slots[source_slot] {
+            Slot::Occupied {
+                generation,
+                capability,
+            } => (generation, capability),
+            _ => unreachable!("validated same-table source must remain occupied"),
+        };
+        let target_generation = match table.slots[target_slot] {
+            Slot::Vacant { next_generation } => next_generation,
+            _ => unreachable!("validated same-table target must remain vacant"),
+        };
+        if requests[index].mode == TransferMode::Move {
+            table.slots[source_slot] = Slot::Escrowed {
+                generation: source_generation,
+                capability: source_capability,
+                operation: invocation,
+            };
+        }
+        table.slots[target_slot] = Slot::Reserved {
+            generation: target_generation,
+            capability: prepared[index].expect("prepared same-table reservation must exist"),
+            operation: invocation,
+            mode: requests[index].mode,
+            source_slot: source_slot as u32,
+            source_generation,
+            published: false,
+        };
+    }
+    Ok(requests.len())
+}
+
 /// Invoke 的线性化点调用。所有 target reservations 仍不可见；本函数只把它们标记为
 /// 已随 Invocation/FIFO 发布，并永久消费 Move source generation。随后 terminal cleanup
 /// 只能 release Move ownership，不能复活 sender slot。
@@ -1967,6 +2108,42 @@ pub fn publish_request_attachments<const S: usize, const T: usize>(
     invocation: ObjectRef,
 ) -> Result<usize, KernelStatus> {
     publish_invocation_attachments(source, target, invocation, true)
+}
+
+pub(crate) fn publish_request_attachments_same<const N: usize>(
+    table: &mut HandleTable<N>,
+    invocation: ObjectRef,
+) -> Result<usize, KernelStatus> {
+    validate_invocation_operation(invocation)?;
+    let mut source_slots = [usize::MAX; MAX_HANDLE_ATTACHMENTS as usize];
+    let mut target_slots = [usize::MAX; MAX_HANDLE_ATTACHMENTS as usize];
+    let mut modes = [TransferMode::Move; MAX_HANDLE_ATTACHMENTS as usize];
+    let count = collect_invocation_reservations(
+        table,
+        table,
+        invocation,
+        false,
+        true,
+        (&mut source_slots, &mut target_slots, &mut modes),
+    )?;
+    for target_slot in &target_slots[..count] {
+        match &mut table.slots[*target_slot] {
+            Slot::Reserved { published, .. } => *published = true,
+            _ => unreachable!("collected same-table reservation must remain reserved"),
+        }
+    }
+    for index in 0..count {
+        if modes[index] != TransferMode::Move {
+            continue;
+        }
+        let source_slot = source_slots[index];
+        let generation = match table.slots[source_slot] {
+            Slot::Escrowed { generation, .. } => generation,
+            _ => unreachable!("collected same-table Move must remain escrowed"),
+        };
+        table.slots[source_slot] = vacated_after(generation);
+    }
+    Ok(count)
 }
 
 fn publish_invocation_attachments<const S: usize, const T: usize>(
@@ -2019,6 +2196,61 @@ pub fn abort_request_attachments<O: ObjectAccess, const S: usize, const T: usize
     objects: &mut O,
 ) -> Result<usize, KernelStatus> {
     abort_invocation_attachments(source, target, invocation, true, objects)
+}
+
+pub(crate) fn abort_request_attachments_same<O: ObjectAccess, const N: usize>(
+    table: &mut HandleTable<N>,
+    invocation: ObjectRef,
+    objects: &mut O,
+) -> Result<usize, KernelStatus> {
+    validate_invocation_operation(invocation)?;
+    let mut source_slots = [usize::MAX; MAX_HANDLE_ATTACHMENTS as usize];
+    let mut target_slots = [usize::MAX; MAX_HANDLE_ATTACHMENTS as usize];
+    let mut modes = [TransferMode::Move; MAX_HANDLE_ATTACHMENTS as usize];
+    let count = collect_invocation_reservations(
+        table,
+        table,
+        invocation,
+        false,
+        true,
+        (&mut source_slots, &mut target_slots, &mut modes),
+    )?;
+    for index in 0..count {
+        if modes[index] != TransferMode::Move {
+            continue;
+        }
+        let source_slot = source_slots[index];
+        let (generation, capability) = match table.slots[source_slot] {
+            Slot::Escrowed {
+                generation,
+                capability,
+                ..
+            } => (generation, capability),
+            _ => unreachable!("collected same-table Move must remain escrowed"),
+        };
+        table.slots[source_slot] = Slot::Occupied {
+            generation,
+            capability,
+        };
+    }
+    for index in 0..count {
+        let target_slot = target_slots[index];
+        let (generation, capability) = match table.slots[target_slot] {
+            Slot::Reserved {
+                generation,
+                capability,
+                ..
+            } => (generation, capability),
+            _ => unreachable!("collected same-table target must remain reserved"),
+        };
+        table.slots[target_slot] = Slot::Vacant {
+            next_generation: generation,
+        };
+        if modes[index] != TransferMode::Move {
+            objects.release(capability.object);
+        }
+    }
+    Ok(count)
 }
 
 fn abort_invocation_attachments<O: ObjectAccess, const S: usize, const T: usize>(

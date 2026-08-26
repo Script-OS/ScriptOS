@@ -283,6 +283,26 @@ C1/C2 mechanism，也不要求把整个 C7 cutover 拆成兼容双轨。
   trusted adapter。随后补齐Revoking后的pager/device/layout receipts与Retired/finalize gate，以及
   materializer-aware的“PM在MM Started但未Ready时死亡”整图teardown；这些完成前不得把generic D90、
   role check、普通Close或直接函数调用当兼容桥。
+- **Decision（2026-08-27，production IPC dispatcher 原子边界）**：Endpoint Start/Send/Receive 只能由
+  一个联合 runtime composite 同时观察 Active BootGeneration、exact generation policy registry、Live
+  caller/provider sealed identity、IPC/Object/Wait arenas 与所需 Process-local HandleTable。provider 先由
+  Endpoint publication 解析，之后才投影 table；跨 Process 使用不重叠双表，同 Process 使用单表 transfer
+  transaction，禁止为复用双表 helper 制造两个 `&mut`、拒绝 self attachment 或把 raw handle 塞回 payload。
+  Receive 以 envelope revision 作为 copyout commit marker：先清零 revision 并 fault-safe 写 body，失败零
+  queue/handle publication；随后不可失败提交 FIFO/Reply/attachment/audit，最后在同一 range permit 下写 revision。
+  post-commit marker fault 是 kernel invariant failure，不允许把已经提交的 request 伪装成用户态 copy error。
+- **Progress（2026-08-27，production Endpoint Start/Send/Receive dispatcher）**：capability mechanism 已补齐
+  single-table request attachment 的 prepare/publish/abort 对称事务，self Move/Delegate/Borrow 不再需要重叠双表
+  借用；Receive 以 revision marker sink 在 FIFO/handle publication 前完成可失败 body copy，提交后只执行受同一
+  permit 保护的 marker store。`proc` 内唯一 composite 先从 Endpoint publication 导出 provider，再联合 Active
+  ledger、exact registry、Live lifecycle identity、IPC/Object/Wait authorities 与一张或两张不重叠 table；formal
+  trap 同门交付全部 WakeBatch。host 同进程/fault/retry 证据和 cross/ELF/debt 门已闭合后，三项 operation 才视为
+  dispatcher 已接线。普通 Assembler/boot Endpoint producer 与进入 Active 的 production generation 尚未完成，
+  所以 legacy boot 仍无可调用 Endpoint、无副作用 fail closed，不得把路由存在误报为系统 IPC 已激活。
+- **Next gate（IPC production binding）**：先让正式启动链原子发布最小 SYSTEM Endpoint/MemoryControl graph 并进入
+  Active，再在同一 authority 模式下接 Invocation Cancel/TakeResult、Reply Commit、Endpoint meta 与普通退出
+  provider-death/D90。不得先开放无 attachment 子集、另设 synthetic peer table、复活旧 dispatcher，或把
+  Receive 退回“先 pop 再 copy”的半实现状态。
 - **Goal**：在 `shared` 中固定 `KernelABIRevision`、`TrapAbiClass`、三类 logical call、`KernelStatus`、typed raw handle、deadline、invoke/wait/current-execution 的有界 wire 类型；同时建立独立 ABI 规格。
 - **Must include**：
   - exact revision 与 fail-closed mismatch；

@@ -564,6 +564,19 @@ fn formal_cap_invoke(cur_thread: usize, cur_process: usize, request: CapInvokeRe
             Err(status) => formal_failure(cur_thread, status),
         };
     }
+    if request.control.operation().0 < 0xffff_ff00
+        && request
+            .target
+            .decode()
+            .is_some_and(|parts| parts.kind == HandleType::Endpoint)
+    {
+        let commit = proc::dispatch_current_ipc(cur_process, request, now);
+        let words = commit.result.words;
+        // SAFETY: the IPC composite released its unique WaitCore borrow before returning the
+        // batch; this trap still owns the same single-hart runtime/scheduler gate.
+        deliver_wait_batch(unsafe { proc::wait_core() }, commit.wakes);
+        return formal_return(cur_thread, words);
+    }
     let caller = match proc::process_object_ref(cur_process) {
         Some(process) => process,
         None => return formal_failure(cur_thread, KernelStatus::InvalidHandle),
@@ -752,8 +765,10 @@ fn wait_result_words(result: WaitResult) -> [u64; 4] {
 /// （docs/architecture/kernel/process-thread-and-scheduling.md §2.21.8）：以当前时刻终结全部到期 wait（唯一 terminal CAS），把
 /// kernel-owned 结果写回各 Thread 自己的 TrapFrame（a0..a3，不触碰任何
 /// 用户 VA），并使此前真正 Waiting 的 Thread 各入 Ready 一次。
-fn expire_due_and_deliver(waits: &mut proc::ProductionWaitCore) {
-    let batch = waits.expire_due(production_now());
+fn deliver_wait_batch(
+    waits: &mut proc::ProductionWaitCore,
+    batch: sos_kernel::wait::WakeBatch<{ proc::MAX_THREADS }>,
+) {
     for wait in batch.as_slice() {
         let wait = *wait;
         let thread = wait.thread.slot as usize;
@@ -769,6 +784,11 @@ fn expire_due_and_deliver(waits: &mut proc::ProductionWaitCore) {
         frame.regs[13] = pack_wait_observation(result.spec_index, result.readiness) as usize;
         proc::make_ready(thread);
     }
+}
+
+fn expire_due_and_deliver(waits: &mut proc::ProductionWaitCore) {
+    let batch = waits.expire_due(production_now());
+    deliver_wait_batch(waits, batch);
 }
 
 /// （docs/architecture/kernel/process-thread-and-scheduling.md §2.21.8）：timer 编程 = min(下一时间片, 最早 formal wait deadline)。

@@ -6,10 +6,12 @@
 //! host Blocking Invoke/Receive 融合走 WaitCore；production trap park 尚未接入。
 
 use crate::capability::{
-    abort_request_attachments, abort_result_attachments, commit_request_attachment_delivery,
-    commit_result_attachment_delivery, dispatch_cap_invoke, preflight_result_attachment_delivery,
-    prepare_request_attachments, prepare_result_attachments, preview_request_attachment_delivery,
-    publish_request_attachments, publish_result_attachments, read_invocation_descriptor,
+    abort_request_attachments, abort_request_attachments_same, abort_result_attachments,
+    commit_request_attachment_delivery, commit_result_attachment_delivery, dispatch_cap_invoke,
+    preflight_result_attachment_delivery, prepare_request_attachments,
+    prepare_request_attachments_same, prepare_result_attachments,
+    preview_request_attachment_delivery, publish_request_attachments,
+    publish_request_attachments_same, publish_result_attachments, read_invocation_descriptor,
     release_request_attachments, release_result_attachments, Capability, HandleTable, ObjectAccess,
     ObjectRef, TransferRequest,
 };
@@ -226,6 +228,38 @@ pub struct CapInvokeCommit<const THREADS: usize> {
     pub wakes: WakeBatch<THREADS>,
 }
 
+impl<const THREADS: usize> CapInvokeCommit<THREADS> {
+    pub fn failure(status: KernelStatus) -> Self {
+        trap_status(status)
+    }
+}
+
+/// Provider table projection selected only after resolving the exact Endpoint publication.
+/// `SameProcess` carries no second reference: the capability mechanism must use its dedicated
+/// single-table transaction and must never alias the caller table as two `&mut` values.
+pub enum InvocationPeerTable<'table, const HANDLES: usize> {
+    SameProcess,
+    Distinct(&'table mut HandleTable<HANDLES>),
+}
+
+/// Two-stage, bounded Receive copyout. `prepare` may fail before any delivery publication and
+/// must leave the envelope revision invalid. `publish` runs only after the FIFO/handle/audit
+/// commit and therefore cannot report a recoverable error.
+pub trait ReceiveEnvelopeSink {
+    fn prepare(&mut self, encoded: &[u8]) -> Result<(), KernelStatus>;
+    fn publish(&mut self, revision: [u8; 4]);
+}
+
+struct NoopReceiveEnvelopeSink;
+
+impl ReceiveEnvelopeSink for NoopReceiveEnvelopeSink {
+    fn prepare(&mut self, _encoded: &[u8]) -> Result<(), KernelStatus> {
+        Ok(())
+    }
+
+    fn publish(&mut self, _revision: [u8; 4]) {}
+}
+
 // Receive 返回 kernel-owned bounded request/attachment arrays；no_std slow path 不用 Box，
 // 也不返回指向 arena、会跨 gate 失效的借用。
 #[allow(clippy::large_enum_variant)]
@@ -233,6 +267,7 @@ pub struct CapInvokeCommit<const THREADS: usize> {
 pub enum ReceiveResult<const THREADS: usize> {
     Delivered {
         reply: RawHandle,
+        envelope_bytes: usize,
         call: CallId,
         caller: ObjectRef,
         context: CallContext,
@@ -547,6 +582,34 @@ impl<
         request: InvokeStartRequest,
         now: Deadline,
     ) -> Result<InvokeStartResult<THREADS>, KernelStatus> {
+        self.invoke_start_routed(
+            caller_table,
+            InvocationPeerTable::Distinct(provider_table),
+            external_objects,
+            policy,
+            identities,
+            request,
+            now,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn invoke_start_routed<
+        P: InterfacePolicyAccess,
+        O: ObjectAccess,
+        I: CallerIdentityAccess,
+        const CALLER_HANDLES: usize,
+        const PROVIDER_HANDLES: usize,
+    >(
+        &mut self,
+        caller_table: &mut HandleTable<CALLER_HANDLES>,
+        provider_table: InvocationPeerTable<'_, PROVIDER_HANDLES>,
+        external_objects: &mut O,
+        policy: &P,
+        identities: &I,
+        request: InvokeStartRequest,
+        now: Deadline,
+    ) -> Result<InvokeStartResult<THREADS>, KernelStatus> {
         if caller_table.available() == 0 {
             return Err(KernelStatus::HandleTableFull);
         }
@@ -598,6 +661,34 @@ impl<
         &mut self,
         caller_table: &mut HandleTable<CALLER_HANDLES>,
         provider_table: &mut HandleTable<PROVIDER_HANDLES>,
+        external_objects: &mut O,
+        policy: &P,
+        identities: &I,
+        request: InvokeStartRequest,
+        now: Deadline,
+    ) -> Result<SendResult<THREADS>, KernelStatus> {
+        self.send_routed(
+            caller_table,
+            InvocationPeerTable::Distinct(provider_table),
+            external_objects,
+            policy,
+            identities,
+            request,
+            now,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn send_routed<
+        P: InterfacePolicyAccess,
+        O: ObjectAccess,
+        I: CallerIdentityAccess,
+        const CALLER_HANDLES: usize,
+        const PROVIDER_HANDLES: usize,
+    >(
+        &mut self,
+        caller_table: &mut HandleTable<CALLER_HANDLES>,
+        provider_table: InvocationPeerTable<'_, PROVIDER_HANDLES>,
         external_objects: &mut O,
         policy: &P,
         identities: &I,
@@ -921,6 +1012,105 @@ impl<
         request: CapInvokeRequest,
         now: Deadline,
     ) -> CapInvokeCommit<THREADS> {
+        self.cap_invoke_routed(
+            current_table,
+            InvocationPeerTable::Distinct(peer_table),
+            external_objects,
+            policy,
+            identities,
+            current_process,
+            request,
+            now,
+            None,
+        )
+    }
+
+    /// Production-capable variant. The caller derives `peer_table` from the exact Endpoint
+    /// publication and supplies a current-AddressSpace sink only for Receive.
+    #[allow(clippy::too_many_arguments)]
+    pub fn cap_invoke_with_sink<
+        P: InterfacePolicyAccess,
+        O: ObjectAccess,
+        I: CallerIdentityAccess,
+        const CURRENT: usize,
+        const PEER: usize,
+    >(
+        &mut self,
+        current_table: &mut HandleTable<CURRENT>,
+        peer_table: InvocationPeerTable<'_, PEER>,
+        external_objects: &mut O,
+        policy: &P,
+        identities: &I,
+        current_process: ObjectRef,
+        request: CapInvokeRequest,
+        now: Deadline,
+        receive_sink: &mut dyn ReceiveEnvelopeSink,
+    ) -> CapInvokeCommit<THREADS> {
+        self.cap_invoke_routed(
+            current_table,
+            peer_table,
+            external_objects,
+            policy,
+            identities,
+            current_process,
+            request,
+            now,
+            Some(receive_sink),
+        )
+    }
+
+    /// Routed Start/Send/meta entry for a provider projection that may be same-Process. Receive
+    /// remains closed unless the caller uses [`Self::cap_invoke_with_sink`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn cap_invoke_with_peer<
+        P: InterfacePolicyAccess,
+        O: ObjectAccess,
+        I: CallerIdentityAccess,
+        const CURRENT: usize,
+        const PEER: usize,
+    >(
+        &mut self,
+        current_table: &mut HandleTable<CURRENT>,
+        peer_table: InvocationPeerTable<'_, PEER>,
+        external_objects: &mut O,
+        policy: &P,
+        identities: &I,
+        current_process: ObjectRef,
+        request: CapInvokeRequest,
+        now: Deadline,
+    ) -> CapInvokeCommit<THREADS> {
+        self.cap_invoke_routed(
+            current_table,
+            peer_table,
+            external_objects,
+            policy,
+            identities,
+            current_process,
+            request,
+            now,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn cap_invoke_routed<
+        P: InterfacePolicyAccess,
+        O: ObjectAccess,
+        I: CallerIdentityAccess,
+        const CURRENT: usize,
+        const PEER: usize,
+    >(
+        &mut self,
+        current_table: &mut HandleTable<CURRENT>,
+        peer_table: InvocationPeerTable<'_, PEER>,
+        external_objects: &mut O,
+        policy: &P,
+        identities: &I,
+        current_process: ObjectRef,
+        request: CapInvokeRequest,
+        now: Deadline,
+        receive_sink: Option<&mut dyn ReceiveEnvelopeSink>,
+    ) -> CapInvokeCommit<THREADS> {
         if request.control.operation().0 >= 0xffff_ff00 {
             let mut objects = IpcObjectRouter {
                 endpoints: self.endpoints,
@@ -953,6 +1143,7 @@ impl<
                 current_process,
                 request,
                 now,
+                receive_sink,
             ),
             _ => trap_status(KernelStatus::UnsupportedOperation),
         }
@@ -968,13 +1159,14 @@ impl<
     >(
         &mut self,
         current_table: &mut HandleTable<CURRENT>,
-        peer_table: &mut HandleTable<PEER>,
+        peer_table: InvocationPeerTable<'_, PEER>,
         external_objects: &mut O,
         policy: &P,
         identities: &I,
         current_process: ObjectRef,
         request: CapInvokeRequest,
         now: Deadline,
+        receive_sink: Option<&mut dyn ReceiveEnvelopeSink>,
     ) -> CapInvokeCommit<THREADS> {
         match request.control.mode() {
             InvokeMode::Blocking => trap_status(KernelStatus::UnsupportedOperation),
@@ -995,10 +1187,32 @@ impl<
                 {
                     return trap_status(KernelStatus::InvalidDescriptor);
                 }
-                // The split host composite already returns every immutable delivery fact. The
-                // production Native route remains closed until an AddressSpace-backed short-pin
-                // sink can make copyout infallible after FIFO/handle publication.
-                trap_status(KernelStatus::UnsupportedOperation)
+                let Some(receive_sink) = receive_sink else {
+                    return trap_status(KernelStatus::UnsupportedOperation);
+                };
+                match self.receive_with_sink(
+                    current_table,
+                    external_objects,
+                    request.target,
+                    current_process,
+                    now,
+                    minted_revocation(now),
+                    receive_sink,
+                ) {
+                    Ok(ReceiveResult::Delivered {
+                        reply,
+                        envelope_bytes,
+                        wakes,
+                        ..
+                    }) => trap_receive(reply, envelope_bytes, wakes),
+                    Ok(ReceiveResult::WouldBlock { wakes }) => {
+                        trap_status_with_wakes(KernelStatus::WouldBlock, wakes)
+                    }
+                    Ok(ReceiveResult::Failed { status, wakes }) => {
+                        trap_status_with_wakes(status, wakes)
+                    }
+                    Err(status) => trap_status(status),
+                }
             }
             InvokeMode::Start | InvokeMode::Send => {
                 let capability =
@@ -1023,7 +1237,7 @@ impl<
                     invocation_revocation: minted_revocation(now),
                 };
                 if request.control.mode() == InvokeMode::Start {
-                    match self.invoke_start(
+                    match self.invoke_start_routed(
                         current_table,
                         peer_table,
                         external_objects,
@@ -1036,7 +1250,7 @@ impl<
                         Err(status) => trap_status(status),
                     }
                 } else {
-                    match self.send(
+                    match self.send_routed(
                         current_table,
                         peer_table,
                         external_objects,
@@ -1063,7 +1277,7 @@ impl<
     >(
         &mut self,
         caller_table: &mut HandleTable<CALLER_HANDLES>,
-        provider_table: &mut HandleTable<PROVIDER_HANDLES>,
+        mut provider_table: InvocationPeerTable<'_, PROVIDER_HANDLES>,
         external_objects: &mut O,
         policy: &P,
         identities: &I,
@@ -1125,6 +1339,11 @@ impl<
         let descriptor_words = parsed.as_ref().map_or(&[][..], |value| value.words());
         let attachments = parsed.as_ref().map_or(&[][..], |value| value.attachments());
         let delegation_parent = parsed.as_ref().and_then(|value| value.delegation_parent());
+        if matches!(&provider_table, InvocationPeerTable::SameProcess)
+            && caller_table.available() < attachments.len() + usize::from(expects_reply)
+        {
+            return Err(KernelStatus::HandleTableFull);
+        }
         // Send becomes terminal at the exact Receive delivery point and has no provider-owned
         // Reply lifetime. A Borrow would therefore be revoked before the provider can execute its
         // first instruction with the delivered handle. Reject the impossible lifetime instead of
@@ -1272,14 +1491,23 @@ impl<
                     waits: self.waits,
                     external: external_objects,
                 };
-                prepare_request_attachments(
-                    caller_table,
-                    provider_table,
-                    attachments,
-                    invocation,
-                    &mut objects,
-                    now,
-                )
+                match &mut provider_table {
+                    InvocationPeerTable::SameProcess => prepare_request_attachments_same(
+                        caller_table,
+                        attachments,
+                        invocation,
+                        &mut objects,
+                        now,
+                    ),
+                    InvocationPeerTable::Distinct(provider) => prepare_request_attachments(
+                        caller_table,
+                        *provider,
+                        attachments,
+                        invocation,
+                        &mut objects,
+                        now,
+                    ),
+                }
             };
             if let Err(error) = prepare {
                 let mut invocation_authority =
@@ -1307,12 +1535,17 @@ impl<
                         waits: self.waits,
                         external: external_objects,
                     };
-                    abort_request_attachments(
-                        caller_table,
-                        provider_table,
-                        invocation,
-                        &mut objects,
-                    )
+                    match &mut provider_table {
+                        InvocationPeerTable::SameProcess => {
+                            abort_request_attachments_same(caller_table, invocation, &mut objects)
+                        }
+                        InvocationPeerTable::Distinct(provider) => abort_request_attachments(
+                            caller_table,
+                            *provider,
+                            invocation,
+                            &mut objects,
+                        ),
+                    }
                     .expect("failed enqueue must rollback prepared request attachments");
                 }
                 let mut invocation_authority =
@@ -1325,8 +1558,15 @@ impl<
             }
         };
         if !attachments.is_empty() {
-            publish_request_attachments(caller_table, provider_table, invocation)
-                .expect("enqueued invocation must publish all prepared request attachments");
+            match &mut provider_table {
+                InvocationPeerTable::SameProcess => {
+                    publish_request_attachments_same(caller_table, invocation)
+                }
+                InvocationPeerTable::Distinct(provider) => {
+                    publish_request_attachments(caller_table, *provider, invocation)
+                }
+            }
+            .expect("enqueued invocation must publish all prepared request attachments");
         }
 
         let mut invocation_authority = InvocationAuthority::new(self.invocations, self.waits);
@@ -1350,6 +1590,29 @@ impl<
         provider: ObjectRef,
         now: Deadline,
         reply_revocation: RevocationStamp,
+    ) -> Result<ReceiveResult<THREADS>, KernelStatus> {
+        let mut sink = NoopReceiveEnvelopeSink;
+        self.receive_with_sink(
+            provider_table,
+            external_objects,
+            endpoint_handle,
+            provider,
+            now,
+            reply_revocation,
+            &mut sink,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn receive_with_sink<O: ObjectAccess, const HANDLES: usize>(
+        &mut self,
+        provider_table: &mut HandleTable<HANDLES>,
+        external_objects: &mut O,
+        endpoint_handle: RawHandle,
+        provider: ObjectRef,
+        now: Deadline,
+        reply_revocation: RevocationStamp,
+        sink: &mut dyn ReceiveEnvelopeSink,
     ) -> Result<ReceiveResult<THREADS>, KernelStatus> {
         validate_process(provider)?;
         let endpoint_capability =
@@ -1517,6 +1780,45 @@ impl<
                     continue;
                 }
             }
+            let envelope = match prepare_received_invocation_envelope(
+                expects_reply,
+                binding.call,
+                binding.caller,
+                context,
+                request,
+                attachment_count,
+                attachments,
+            ) {
+                Ok(envelope) => envelope,
+                Err(error) if cleaned => {
+                    return Ok(ReceiveResult::Failed {
+                        status: error,
+                        wakes,
+                    })
+                }
+                Err(error) => return Err(error),
+            };
+            let mut encoded = [0u8; shared::kernel_abi::RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES];
+            let envelope_bytes = match envelope.encode(&mut encoded) {
+                Ok(bytes) => bytes,
+                Err(error) if cleaned => {
+                    return Ok(ReceiveResult::Failed {
+                        status: error,
+                        wakes,
+                    })
+                }
+                Err(error) => return Err(error),
+            };
+            if let Err(error) = sink.prepare(&encoded[..envelope_bytes]) {
+                return if cleaned {
+                    Ok(ReceiveResult::Failed {
+                        status: error,
+                        wakes,
+                    })
+                } else {
+                    Err(error)
+                };
+            }
             let reply = if expects_reply {
                 Some(self.replies.create(invocation, binding, reply_revocation)?)
             } else {
@@ -1590,8 +1892,10 @@ impl<
                 InvocationAuthority::new(self.invocations, self.waits).release(invocation);
                 RawHandle::INVALID
             };
+            sink.publish(shared::kernel_abi::RECEIVED_INVOCATION_ENVELOPE_REVISION.to_le_bytes());
             return Ok(ReceiveResult::Delivered {
                 reply: reply_handle,
+                envelope_bytes,
                 call: binding.call,
                 caller: binding.caller,
                 context,
@@ -2384,6 +2688,24 @@ fn trap_handle<const THREADS: usize>(
     }
 }
 
+fn trap_receive<const THREADS: usize>(
+    reply: RawHandle,
+    envelope_bytes: usize,
+    wakes: WakeBatch<THREADS>,
+) -> CapInvokeCommit<THREADS> {
+    CapInvokeCommit {
+        result: TrapResultWords {
+            words: [
+                KernelStatus::Success as u64,
+                reply.raw(),
+                envelope_bytes as u64,
+                0,
+            ],
+        },
+        wakes,
+    }
+}
+
 fn trap_status<const THREADS: usize>(status: KernelStatus) -> CapInvokeCommit<THREADS> {
     trap_status_with_wakes(status, WakeBatch::new())
 }
@@ -2667,6 +2989,46 @@ mod tests {
 
         fn release(&mut self, _object: ObjectRef) {
             self.releases += 1;
+        }
+    }
+
+    struct RecordingReceiveSink {
+        fail_prepare: bool,
+        prepared: bool,
+        published: bool,
+        encoded: [u8; shared::kernel_abi::RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES],
+        encoded_len: usize,
+    }
+
+    impl RecordingReceiveSink {
+        fn new(fail_prepare: bool) -> Self {
+            Self {
+                fail_prepare,
+                prepared: false,
+                published: false,
+                encoded: [0; shared::kernel_abi::RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES],
+                encoded_len: 0,
+            }
+        }
+    }
+
+    impl ReceiveEnvelopeSink for RecordingReceiveSink {
+        fn prepare(&mut self, encoded: &[u8]) -> Result<(), KernelStatus> {
+            assert!(!self.prepared && !self.published);
+            self.prepared = true;
+            self.encoded[..encoded.len()].copy_from_slice(encoded);
+            self.encoded_len = encoded.len();
+            if self.fail_prepare {
+                Err(KernelStatus::InvalidUserBuffer)
+            } else {
+                Ok(())
+            }
+        }
+
+        fn publish(&mut self, revision: [u8; 4]) {
+            assert!(self.prepared && !self.published);
+            assert_eq!(revision, self.encoded[..4]);
+            self.published = true;
         }
     }
 
@@ -2979,6 +3341,278 @@ mod tests {
                 grant(ENDPOINT_SEND, Deadline::new(200, 1), revocation),
             )
             .unwrap()
+    }
+
+    #[test]
+    fn same_process_move_attachment_uses_one_table_and_publishes_only_at_receive() {
+        let mut endpoints = Endpoints::new();
+        let mut invocations = Invocations::new();
+        let mut replies = Replies::new();
+        let mut waits = Core::new();
+        let mut table = Table::new();
+        let mut life = Life::new(crate::lifecycle::NoopPublication::new());
+        let process = start_live(&mut life, 30);
+
+        let mut endpoint_authority = EndpointAuthority::new(&mut endpoints, &mut waits);
+        let endpoint = endpoint_authority.create_unpublished(process, 2).unwrap();
+        let endpoint_revocation = endpoint_authority.current_revocation(endpoint).unwrap();
+        endpoint_authority
+            .publish_fixture(endpoint, process, publication_for(30))
+            .unwrap();
+        let receive_endpoint = table
+            .issue(
+                endpoint,
+                grant(
+                    Rights::from_bits(ENDPOINT_RECEIVE.bits() | ENDPOINT_WAIT_RECEIVE.bits()),
+                    Deadline::new(200, 1),
+                    endpoint_revocation,
+                ),
+            )
+            .unwrap();
+        endpoint_authority.retain(endpoint).unwrap();
+        let invoke_endpoint = table
+            .issue(
+                endpoint,
+                grant(ENDPOINT_INVOKE, Deadline::new(200, 1), endpoint_revocation),
+            )
+            .unwrap();
+
+        let descriptor_object = object(HandleType::Buffer, 50);
+        let moved_object = object(HandleType::File, 51);
+        let object_revocation = RevocationStamp::new(50, 1);
+        let descriptor = table
+            .issue(
+                descriptor_object,
+                grant(
+                    Rights::from_bits(1),
+                    Deadline::new(200, 1),
+                    object_revocation,
+                ),
+            )
+            .unwrap();
+        let moved = table
+            .issue(
+                moved_object,
+                grant(
+                    Rights::from_bits(1),
+                    Deadline::new(200, 1),
+                    object_revocation,
+                ),
+            )
+            .unwrap();
+        let records = [attachment(moved, TransferMode::Move)];
+        let mut objects = AttachmentObjects::new(descriptor_object, &[0xBEEF], &records);
+        let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+        let started = ipc
+            .invoke_start_routed(
+                &mut table,
+                InvocationPeerTable::<8>::SameProcess,
+                &mut objects,
+                &AttachmentPolicy,
+                &life,
+                attached_invoke_request(process, invoke_endpoint, 1, descriptor, 1),
+                Deadline::new(1, 1),
+            )
+            .unwrap();
+        assert_eq!(
+            table.resolve(moved, HandleType::File, Rights::NONE),
+            Err(KernelStatus::StaleHandle)
+        );
+
+        let ReceiveResult::Delivered {
+            attachment_count,
+            attachments,
+            reply,
+            ..
+        } = ipc
+            .receive(
+                &mut table,
+                &mut objects,
+                receive_endpoint,
+                process,
+                Deadline::new(2, 1),
+                RevocationStamp::new(60, 1),
+            )
+            .unwrap()
+        else {
+            panic!("same-Process request must deliver through the single table")
+        };
+        assert_eq!(attachment_count, 1);
+        assert_eq!(
+            table
+                .resolve(attachments[0], HandleType::File, Rights::from_bits(1))
+                .unwrap()
+                .object,
+            moved_object
+        );
+        assert_ne!(reply, RawHandle::INVALID);
+        assert!(table
+            .resolve(started.invocation, HandleType::Invocation, INVOCATION_WAIT)
+            .is_ok());
+    }
+
+    #[test]
+    fn same_process_start_reserves_attachment_and_invocation_slots_before_enqueue() {
+        let mut endpoints = Endpoints::new();
+        let mut invocations = Invocations::new();
+        let mut replies = Replies::new();
+        let mut waits = Core::new();
+        let mut table = HandleTable::<5>::new();
+        let mut life = Life::new(crate::lifecycle::NoopPublication::new());
+        let process = start_live(&mut life, 30);
+
+        let mut endpoint_authority = EndpointAuthority::new(&mut endpoints, &mut waits);
+        let endpoint = endpoint_authority.create_unpublished(process, 2).unwrap();
+        let endpoint_revocation = endpoint_authority.current_revocation(endpoint).unwrap();
+        endpoint_authority
+            .publish_fixture(endpoint, process, publication_for(30))
+            .unwrap();
+        table
+            .issue(
+                endpoint,
+                grant(ENDPOINT_RECEIVE, Deadline::new(200, 1), endpoint_revocation),
+            )
+            .unwrap();
+        endpoint_authority.retain(endpoint).unwrap();
+        let invoke_endpoint = table
+            .issue(
+                endpoint,
+                grant(ENDPOINT_INVOKE, Deadline::new(200, 1), endpoint_revocation),
+            )
+            .unwrap();
+
+        let descriptor_object = object(HandleType::Buffer, 50);
+        let moved_object = object(HandleType::File, 51);
+        let object_revocation = RevocationStamp::new(50, 1);
+        let descriptor = table
+            .issue(
+                descriptor_object,
+                grant(
+                    Rights::from_bits(1),
+                    Deadline::new(200, 1),
+                    object_revocation,
+                ),
+            )
+            .unwrap();
+        let moved = table
+            .issue(
+                moved_object,
+                grant(
+                    Rights::from_bits(1),
+                    Deadline::new(200, 1),
+                    object_revocation,
+                ),
+            )
+            .unwrap();
+        assert_eq!(table.available(), 1);
+        let before = table.snapshot_id();
+        let records = [attachment(moved, TransferMode::Move)];
+        let mut objects = AttachmentObjects::new(descriptor_object, &[0xBEEF], &records);
+        let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+
+        assert_eq!(
+            ipc.invoke_start_routed(
+                &mut table,
+                InvocationPeerTable::<5>::SameProcess,
+                &mut objects,
+                &AttachmentPolicy,
+                &life,
+                attached_invoke_request(process, invoke_endpoint, 1, descriptor, 1),
+                Deadline::new(1, 1),
+            ),
+            Err(KernelStatus::HandleTableFull)
+        );
+        assert_eq!(table.snapshot_id(), before);
+        assert!(table
+            .resolve(moved, HandleType::File, Rights::from_bits(1))
+            .is_ok());
+        assert_eq!(
+            EndpointAuthority::new(&mut endpoints, &mut waits)
+                .queue_len(endpoint)
+                .unwrap(),
+            0
+        );
+        assert_eq!(objects.retains, 0);
+        assert_eq!(objects.releases, 0);
+    }
+
+    #[test]
+    fn receive_sink_failure_preserves_pending_head_and_revision_publish_is_last() {
+        let mut endpoints = Endpoints::new();
+        let mut invocations = Invocations::new();
+        let mut replies = Replies::new();
+        let mut waits = Core::new();
+        let mut caller_table = Table::new();
+        let mut provider_table = Table::new();
+        let mut objects = NoExternalObjects;
+        let mut life = Life::new(crate::lifecycle::NoopPublication::new());
+        let caller = start_live(&mut life, 30);
+        let provider = start_live(&mut life, 31);
+        let (endpoint, caller_endpoint, provider_endpoint) = setup_endpoint(
+            &mut endpoints,
+            &mut waits,
+            &mut caller_table,
+            &mut provider_table,
+            provider,
+            &life,
+        );
+        let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+        ipc.invoke_start(
+            &mut caller_table,
+            &mut provider_table,
+            &mut objects,
+            &Policy,
+            &life,
+            invoke_request(caller, caller_endpoint, 1),
+            Deadline::new(1, 1),
+        )
+        .unwrap();
+        let provider_occupied = provider_table.occupied();
+        let mut failing = RecordingReceiveSink::new(true);
+        assert_eq!(
+            ipc.receive_with_sink(
+                &mut provider_table,
+                &mut objects,
+                provider_endpoint,
+                provider,
+                Deadline::new(2, 1),
+                RevocationStamp::new(60, 1),
+                &mut failing,
+            ),
+            Err(KernelStatus::InvalidUserBuffer)
+        );
+        assert!(failing.prepared && !failing.published);
+        assert_eq!(provider_table.occupied(), provider_occupied);
+        assert_eq!(
+            EndpointAuthority::new(&mut *ipc.endpoints, &mut *ipc.waits).queue_len(endpoint),
+            Ok(1)
+        );
+
+        let mut success = RecordingReceiveSink::new(false);
+        let ReceiveResult::Delivered { envelope_bytes, .. } = ipc
+            .receive_with_sink(
+                &mut provider_table,
+                &mut objects,
+                provider_endpoint,
+                provider,
+                Deadline::new(3, 1),
+                RevocationStamp::new(60, 2),
+                &mut success,
+            )
+            .unwrap()
+        else {
+            panic!("unchanged queue head must remain deliverable")
+        };
+        assert!(success.prepared && success.published);
+        assert_eq!(envelope_bytes, success.encoded_len);
+        assert_eq!(
+            EndpointAuthority::new(&mut *ipc.endpoints, &mut *ipc.waits).queue_len(endpoint),
+            Ok(0)
+        );
+        assert!(shared::kernel_abi::ReceivedInvocationEnvelope::decode(
+            &success.encoded[..success.encoded_len]
+        )
+        .is_ok());
     }
 
     #[test]

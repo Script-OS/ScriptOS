@@ -15,23 +15,26 @@
 use core::cell::UnsafeCell;
 use core::mem::MaybeUninit;
 
-use security::Deadline;
+use security::{Deadline, Rights};
 use shared::{
     boot_bundle::MAX_BOOT_ROOTS,
     boot_root::MAX_BOOT_ENDPOINT_QUEUE_UNITS,
     kernel_abi::{
-        CapInvokeRequest, ExecutionClass, HandleType, KernelStatus, MAX_WAIT_SPECS,
+        CapInvokeRequest, ExecutionClass, HandleType, InvokeMode, KernelStatus, MAX_WAIT_SPECS,
         PROCESS_CONTROL_BUFFER_MAX_BYTES,
     },
 };
 use sos_kernel::buffer::{snapshot_control_buffer, ControlBufferSnapshotSource};
 use sos_kernel::capability::ObjectRef;
-use sos_kernel::endpoint::{EndpointArena, PublicationPermitArena};
+use sos_kernel::endpoint::{EndpointArena, EndpointAuthority, PublicationPermitArena};
 use sos_kernel::invocation::InvocationArena;
+use sos_kernel::ipc_core::{
+    CapInvokeCommit, InvocationPeerTable, IpcAuthority, ReceiveEnvelopeSink,
+};
 use sos_kernel::lifecycle::{
-    CurrentExecutionProjection, CurrentUserAccess, ExecutionSubject, InitialThreadPublication,
-    PermitIssuer, ProcessHandleTableAccess, ProcessPublication, ProcessPublicationAccess,
-    StartCommitAuthority, StartFact,
+    CurrentExecutionProjection, CurrentUserAccess, CurrentUserRangePermit, ExecutionSubject,
+    InitialThreadPublication, PermitIssuer, ProcessHandleTableAccess, ProcessPublication,
+    ProcessPublicationAccess, StartCommitAuthority, StartFact,
 };
 use sos_kernel::objects::ObjectAuthority;
 use sos_kernel::reply::ReplyArena;
@@ -679,24 +682,11 @@ impl ControlBufferSnapshotSource for ProductionControlSnapshotSource<'_> {
     }
 }
 
-/// The only production composite for `ProcessSelf::SnapshotControlBuffer`.
-///
-/// No authority reference escapes this function. The single-hart trap gate jointly observes the
-/// Active BootGeneration, the exact Live caller/current AddressSpace, the caller HandleTable and
-/// the generation-local control Buffer arena before the copy can publish either object or handle.
-/// `Unhealthy` and every pre-Active phase remain effect-free `UnsupportedOperation`.
-pub fn snapshot_current_control_buffer(
-    process_slot: usize,
-    request: CapInvokeRequest,
-    now: Deadline,
-) -> Result<[u64; 3], KernelStatus> {
-    let caller = process_object_ref(process_slot).ok_or(KernelStatus::InvalidHandle)?;
-    let runtime = production_runtime_authority_ptr();
-    // SAFETY: formal trap execution is the unique single-hart runtime gate. These projections are
-    // exact disjoint fields; the immutable lifecycle borrow remains live through uaccess, while
-    // only the independent ObjectAuthority and caller table are mutated.
-    let lifecycle = unsafe { &*core::ptr::addr_of!((*runtime).lifecycle) };
-    let ledger = unsafe { &*core::ptr::addr_of!((*runtime).boot_generation) };
+fn active_runtime_caller(
+    lifecycle: &ProductionLifeAuthority,
+    ledger: &BootGenerationLedger,
+    caller: ObjectRef,
+) -> Result<StartFact, KernelStatus> {
     let fact = lifecycle.start_fact(caller)?;
     let generation = ledger.active_runtime_generation()?;
     if fact.process != fact.context.process
@@ -716,11 +706,189 @@ pub fn snapshot_current_control_buffer(
     {
         return Err(KernelStatus::StalePermit);
     }
+    Ok(fact)
+}
+
+struct ProductionReceiveEnvelopeSink<'authority> {
+    lifecycle: &'authority ProductionLifeAuthority,
+    fact: StartFact,
+    local_va: u64,
+    capacity: usize,
+    permit: Option<CurrentUserRangePermit<'authority>>,
+}
+
+impl ReceiveEnvelopeSink for ProductionReceiveEnvelopeSink<'_> {
+    fn prepare(&mut self, encoded: &[u8]) -> Result<(), KernelStatus> {
+        if self.permit.is_some()
+            || encoded.len() < core::mem::size_of::<u32>()
+            || encoded.len() > self.capacity
+        {
+            return Err(KernelStatus::InvalidUserBuffer);
+        }
+        let permit = self.lifecycle.prepare_current_user_range(
+            self.local_va,
+            encoded.len(),
+            CurrentUserAccess::Write,
+        )?;
+        if permit.process() != self.fact.process
+            || permit.lifecycle_epoch() != self.fact.lifecycle_epoch
+            || permit.address_space() != self.fact.address_space
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+
+        // revision=0 is the invalid publication marker. A body fault therefore cannot leave a
+        // decoder-acceptable envelope while the queue head and reserved handles remain pending.
+        crate::uaccess::copy_to_current_user_part(&permit, 0, &[0; 4])?;
+        crate::uaccess::copy_to_current_user_part(&permit, 4, &encoded[4..])?;
+        self.permit = Some(permit);
+        Ok(())
+    }
+
+    fn publish(&mut self, revision: [u8; 4]) {
+        let permit = self
+            .permit
+            .take()
+            .expect("Receive publish requires one prepared current-user range");
+        crate::uaccess::copy_to_current_user_part(&permit, 0, &revision).expect(
+            "resident current-user Receive marker cannot fault after kernel delivery commit",
+        );
+    }
+}
+
+/// The only production composite for `ProcessSelf::SnapshotControlBuffer`.
+///
+/// No authority reference escapes this function. The single-hart trap gate jointly observes the
+/// Active BootGeneration, the exact Live caller/current AddressSpace, the caller HandleTable and
+/// the generation-local control Buffer arena before the copy can publish either object or handle.
+/// `Unhealthy` and every pre-Active phase remain effect-free `UnsupportedOperation`.
+pub fn snapshot_current_control_buffer(
+    process_slot: usize,
+    request: CapInvokeRequest,
+    now: Deadline,
+) -> Result<[u64; 3], KernelStatus> {
+    let caller = process_object_ref(process_slot).ok_or(KernelStatus::InvalidHandle)?;
+    let runtime = production_runtime_authority_ptr();
+    // SAFETY: formal trap execution is the unique single-hart runtime gate. These projections are
+    // exact disjoint fields; the immutable lifecycle borrow remains live through uaccess, while
+    // only the independent ObjectAuthority and caller table are mutated.
+    let lifecycle = unsafe { &*core::ptr::addr_of!((*runtime).lifecycle) };
+    let ledger = unsafe { &*core::ptr::addr_of!((*runtime).boot_generation) };
+    let _fact = active_runtime_caller(lifecycle, ledger, caller)?;
     let table =
         unsafe { &mut *core::ptr::addr_of_mut!((*production_process_ptr(process_slot)).handles) };
     let objects = unsafe { &mut *core::ptr::addr_of_mut!((*runtime).objects) };
     let mut source = ProductionControlSnapshotSource { lifecycle };
     snapshot_control_buffer(lifecycle, caller, table, objects, &mut source, request, now)
+}
+
+/// The only production composite for ordinary Endpoint Start/Send/Receive.
+///
+/// It never exposes the aggregate owner or a Process table reference. The provider table is
+/// projected only after the caller Endpoint capability resolves an exact published provider and
+/// lifecycle proves that provider is still Live. Same-Process calls carry one table reference and
+/// use the capability mechanism's single-table transaction.
+pub fn dispatch_current_ipc(
+    process_slot: usize,
+    request: CapInvokeRequest,
+    now: Deadline,
+) -> CapInvokeCommit<MAX_THREADS> {
+    let failure = CapInvokeCommit::failure;
+    let caller = match process_object_ref(process_slot) {
+        Some(caller) => caller,
+        None => return failure(KernelStatus::InvalidHandle),
+    };
+    let runtime = production_runtime_authority_ptr();
+    // SAFETY: formal trap execution owns the single-hart runtime gate. Every projection below is
+    // an exact disjoint field; Process tables live outside the aggregate and exact distinct slots
+    // are projected separately.
+    let lifecycle = unsafe { &*core::ptr::addr_of!((*runtime).lifecycle) };
+    let ledger = unsafe { &*core::ptr::addr_of!((*runtime).boot_generation) };
+    let fact = match active_runtime_caller(lifecycle, ledger, caller) {
+        Ok(fact) => fact,
+        Err(status) => return failure(status),
+    };
+    let current_table_read =
+        unsafe { &*core::ptr::addr_of!((*production_process_ptr(process_slot)).handles) };
+
+    let provider_slot = if matches!(request.control.mode(), InvokeMode::Start | InvokeMode::Send) {
+        let endpoint =
+            match current_table_read.resolve(request.target, HandleType::Endpoint, Rights::NONE) {
+                Ok(capability) => capability.object,
+                Err(status) => return failure(status),
+            };
+        let route = {
+            let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*runtime).endpoints) };
+            let waits = unsafe { &mut *core::ptr::addr_of_mut!((*runtime).waits) };
+            match EndpointAuthority::new(endpoints, waits).route(endpoint) {
+                Ok(route) => route,
+                Err(status) => return failure(status),
+            }
+        };
+        if lifecycle.sealed_caller(route.provider).is_err() {
+            return failure(KernelStatus::OperationDenied);
+        }
+        let slot = route.provider.slot as usize;
+        if process_object_ref(slot) != Some(route.provider) {
+            return failure(KernelStatus::StalePermit);
+        }
+        slot
+    } else {
+        process_slot
+    };
+
+    let current_table =
+        unsafe { &mut *core::ptr::addr_of_mut!((*production_process_ptr(process_slot)).handles) };
+    let peer = if provider_slot == process_slot {
+        InvocationPeerTable::SameProcess
+    } else {
+        let provider_table = unsafe {
+            &mut *core::ptr::addr_of_mut!((*production_process_ptr(provider_slot)).handles)
+        };
+        InvocationPeerTable::Distinct(provider_table)
+    };
+    let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*runtime).endpoints) };
+    let invocations = unsafe { &mut *core::ptr::addr_of_mut!((*runtime).invocations) };
+    let replies = unsafe { &mut *core::ptr::addr_of_mut!((*runtime).replies) };
+    let waits = unsafe { &mut *core::ptr::addr_of_mut!((*runtime).waits) };
+    let objects = unsafe { &mut *core::ptr::addr_of_mut!((*runtime).objects) };
+    let mut ipc = IpcAuthority::new(endpoints, invocations, replies, waits);
+
+    if request.control.mode() == InvokeMode::Receive {
+        let capacity = match usize::try_from(request.inline_words[1]) {
+            Ok(capacity) => capacity,
+            Err(_) => return failure(KernelStatus::InvalidDescriptor),
+        };
+        let mut sink = ProductionReceiveEnvelopeSink {
+            lifecycle,
+            fact,
+            local_va: request.inline_words[0],
+            capacity,
+            permit: None,
+        };
+        ipc.cap_invoke_with_sink(
+            current_table,
+            peer,
+            objects,
+            ledger,
+            lifecycle,
+            caller,
+            request,
+            now,
+            &mut sink,
+        )
+    } else {
+        ipc.cap_invoke_with_peer(
+            current_table,
+            peer,
+            objects,
+            ledger,
+            lifecycle,
+            caller,
+            request,
+            now,
+        )
+    }
 }
 
 /// StartCommit 的 Process/Thread 发布到真实生产表（PROCESSES/THREADS statics）
