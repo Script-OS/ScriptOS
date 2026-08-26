@@ -752,7 +752,7 @@ continuation/queue/reply reference 前把 result 与 terminal instant 写入同�
 capsule 记录 CallContext、exact sealed provider identity/Endpoint+epoch、publication 中的
 provider workspace/package、
 InterfaceId/revision、OperationSetId/InvocationPolicyId、OperationId/actual operation units、
-BudgetSet、InvokeMode、attachment count、dispatch/receive/terminal instant 和
+PolicySetDigest、BudgetSet、InvokeMode、attachment count、dispatch/receive/terminal instant 和
 transport/provider outcome，但不记录 inline words、descriptor words 或 result
 payload。audit capacity 与 Invocation capacity 是两个分别可耗尽的 bounded resource；
 audit capsule 不足必须在任何 queue/attachment effect 前返回 `AuditUnavailable`，不能降级为
@@ -781,6 +781,35 @@ PackageInstanceId)`，故同一 package principal 不能靠生成多个 Process 
 `operation_units`、`cpu_ticks` reservation 和 outstanding ceiling 必须非零；四维
 reservation 必须逐维不超过累计 ceiling。即使 operation 最终只返回错误，也会消耗内核与
 provider CPU，不能用零 CPU reservation 制造“不计费调用”。
+
+`OperationSetId` 与 `InvocationPolicyId` 在 M1 中只是当前 BootGeneration 内的非零、
+不透明 registry key：它们不是 capability，也不是 content hash，不能因为一个 `u64`
+“看起来像摘要”就把它当成不可变性证据。真正的不可变事实是 kernel-owned
+`InvocationPolicyRegistry` 中经过 canonical encoding 后的完整 BLAKE3-256
+`PolicySetDigest`。digest 至少绑定 BootGeneration、producer issuer、InterfaceId/revision、
+两个 registry key，以及按 `(OperationId, InvokeMode, CallKind)` 严格递增排列的全部规则。
+每条规则固定允许的 inline/descriptor 长度区间、exact attachment 数、逐位置 HandleType、
+transfer-mode 集合、最大 rights/operation budget/delegation depth，以及上述完整
+`InvocationPolicyDecision`。payload 的业务含义仍由 provider 验证；kernel policy 只负责
+不可绕过的 transport shape、capability transfer 与资源上限，不能复制应用协议解析器。
+
+registry 采用 generation-lifetime、固定容量、逐 policy-set 原子追加的模型。BootServiceSet
+只能向自己的 exact generation 安装 machine-policy 已证明的集合；ordinary package 只能由
+Assembler 根据已验证 package/interface contract 与 exact AssemblyRevision 安装。一次安装先在
+输入 view 中完成全量 well-formed、canonical order、容量与冲突检查，随后才不可失败地写入整个
+set；同 key+同 digest 是 exact-idempotent，同 key+不同 digest 是 generation integrity failure，
+不能覆盖、取较新值或按较宽规则合并。M1 不删除、压缩或复用单个 policy slot；未被 Endpoint
+引用的已提交集合也保持为无 authority 的不可变事实，直到整代 teardown 一并回收。
+Assembler/boot producer 必须在发布任何 Endpoint 前预留这份有限容量，容量不足只允许整次激活
+失败或创建新 generation，不能让不受信调用通过反复发布/撤销耗尽 registry。
+
+Endpoint publication permit 必须绑定 registry 返回的 exact `PolicySetSeal`，并核对
+InterfaceId/revision、OperationSetId、InvocationPolicyId、BootGeneration 与完整 digest；只保存
+几个裸 ID 的 permit 不足以开放生产 Endpoint。dispatch 只持有 registry 的 read-only facet，按
+publication + operation/mode/call-kind 做唯一 lookup，并在任何 Invocation/audit/attachment effect
+前重验 request shape。lookup 成功返回 decision 与 exact digest；digest 同时进入
+InvocationGrantDigest、CallContext 对应的 audit binding 和最终 audit capsule。这样 ID slot 即使在
+另一代重用，旧 invocation bytes、日志或 Endpoint publication 也不能被解释为新策略。
 
 resource ledger 与 `InvocationArena` 位于同一 authority gate。dispatch 固定先完成 policy
 求值与 handle operation-units 检查，再同时 preflight Invocation/audit/charge capacity；之后

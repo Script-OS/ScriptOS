@@ -492,6 +492,13 @@ cancel、审计和 attachment transaction。内核可以在将来优化为 direc
 能完整表达 result envelope、返回附件和中断恢复的新版 wire 以前，不能把只返回三个寄存器的
 半实现叫作 Blocking，也不能让融合路径获得不同错误、重放 operation 或改变线性化点。
 
+`OperationSetId`/`InvocationPolicyId` 不出现在调用方可填写的 wire 中，也不占用
+`HandleType`：它们是 Endpoint publication 内当前 BootGeneration 的不透明 registry key，
+不是 capability 或 content hash。publication permit 还必须绑定 kernel-computed 的完整
+`PolicySetDigest`；每次 Start/Send lookup 返回的同一 digest 进入 invocation grant 与审计事实。
+用户态即使从 Receive/audit 观察到这些 ID 或 digest，也只能把它们当不可伪造的身份投影，回填
+这些字节不能选择策略、扩大 operation set 或恢复任何权利。
+
 #### 4.2.2 Endpoint Receive copyout 与可信请求信封
 
 Receive 是 Endpoint transport operation，不占用 provider operation-set：

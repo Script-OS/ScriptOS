@@ -710,6 +710,16 @@ C1/C2 mechanism，也不要求把整个 C7 cutover 拆成兼容双轨。
     再把permit的process/lifecycle epoch/AddressSpace与该fact全等核对后按值消费，成功才mint immutable
     Buffer并issue handle。当前legacy boot ledger=`Empty`，所以路径仍实际fail closed；Endpoint/
     Invocation/Reply及policy registry没有被顺带开放。
+  - **Decision（2026-08-27，immutable operation-policy registry）**：
+    `OperationSetId`/`InvocationPolicyId` 只作 BootGeneration-local opaque key，不能兼任
+    capability 或 content hash；完整 canonical rule set 由 kernel-computed BLAKE3-256
+    `PolicySetDigest` 证明。固定容量 registry 按完整 set 原子追加，同 key+同 digest 幂等、同 key+
+    异 digest fail closed，M1 不做单项删除、压缩或复用。规则覆盖 operation/mode/call-kind、
+    inline/descriptor shape、逐 attachment type/transfer/grant ceiling，以及
+    BudgetSet/outstanding/depth decision；lookup 返回的 digest 必须进入 invocation grant 与 audit。
+    下一实现门是完成该 mechanism，再把 BootServiceSet/Assembler 的完整 rule producer 与
+    `PolicySetSeal -> PublicationPermit` 联合密封接入。只有 machine profile 裸 ID 的 boot
+    Endpoint 在此之前不得进入 production dispatch。
   - formal `cap_invoke` 已按 handle type/mode 分发 Endpoint 的 Start/Send/
     Receive 内部 mechanism；meta Close 仍走共用 dispatcher 并经 IpcObjectRouter
     释放引用；新 Invocation/Reply wire 与两条copyout都须等待上述原子 sink并保持

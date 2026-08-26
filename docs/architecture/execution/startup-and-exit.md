@@ -1286,6 +1286,16 @@ HiveBaseGateway 与 `BootMachineFacetAuthority` 对同一 generation/role/Proces
 Prepared set 做集合全等。post-MM root 出现 `BootMemoryHandoff` 必须 terminal fail，因为该 one-shot
 object 只属于 exact MM root。
 
+Endpoint 的 operation policy 也必须在 source lease 关闭前完成事实迁移。machine profile 中的
+`operation_set_id`/`invocation_policy_id` 只是索引，不能替代实际规则；BootServiceSet producer 必须把
+canonical operation-policy set 安装进 exact BootGeneration 的固定容量
+`InvocationPolicyRegistry`，取得包含完整 BLAKE3-256 digest 的 kernel-private `PolicySetSeal`，再用
+该 seal 密封 `PublicationPermit`。ordinary package 由 Assembler 对已验证 package/interface contract
+和 exact AssemblyRevision 执行同一过程。policy set 的安装按完整集合原子追加，发布后只读且 M1
+只随整代 teardown 回收；Endpoint StartCommit 只消费已绑定 seal 的 permit，不重新读取 disk、包
+manifest、provider memory 或“最新版”策略。真实 boot/assembler producer 尚未携带完整规则并完成
+这条联合密封以前，production Endpoint trap 必须保持 fail closed。
+
 成功路径在 Process 可调度前依次不可失败提交 Endpoint publication permit、machine-facet activation、
 ledger started bit 与该 StartPermit 的 Terminal readiness，随后才由 lifecycle 发布 Process Live 和
 initial Thread Ready。若 ledger admission 已成功而 lifecycle/producer 的后续 preflight 拒绝，则先
