@@ -807,7 +807,9 @@ request 返回；profile 同时必须携带非空、canonical 的完整 invocati
 BootServiceSet policy digest 并随 semantic proof 冻结，materializer 不得在启动时重查可变
 profile。materializer 必须先向 exact-generation immutable registry 原子安装全集并取得
 `PolicySetSeal`，publication permit 再把该 seal 与 actual Endpoint、provider 和 draft 共同密封；
-仅有 operation/policy 裸 ID 的 profile 不得进入生产发布。Endpoint
+仅有 operation/policy 裸 ID 的 profile 不得进入生产发布。StartCommit 消费 permit 时必须把 seal 的
+exact `PolicySetDigest` 一并固化进 Endpoint Published 状态；后续 dispatch 从 registry 得到的 digest
+与该值不全等时，在产生任何 IPC effect 前 fail closed。Endpoint
 在 source 仍受保护时，materializer 必须把该 profile、actual Endpoint 与 move-only provider
 `BootRootLaunchDraft` 密封进现有一次性 `PublicationPermitArena`；不得把 profile 裸抄到一个
 source-release 后仍可任意复用的配置表，也不得伪造尚未 Live 的 `SealedCaller`。Endpoint 在 root
@@ -1297,8 +1299,10 @@ canonical operation-policy set 安装进 exact BootGeneration 的固定容量
 该 seal 密封 `PublicationPermit`。ordinary package 由 Assembler 对已验证 package/interface contract
 和 exact AssemblyRevision 执行同一过程。policy set 的安装按完整集合原子追加，发布后只读且 M1
 只随整代 teardown 回收；Endpoint StartCommit 只消费已绑定 seal 的 permit，不重新读取 disk、包
-manifest、provider memory 或“最新版”策略。真实 boot/assembler producer 尚未携带完整规则并完成
-这条联合密封以前，production Endpoint trap 必须保持 fail closed。
+manifest、provider memory 或“最新版”策略。Boot machine profile、semantic digest 与 materializer
+的完整规则安装/联合密封 mechanism 已闭合；尚未完成的是 generation-local production owner 对该
+registry 的全生命周期持有、production dispatcher 联合借用，以及 ordinary Assembler 的
+effective-set producer。在这三项接线完成前，production Endpoint trap 必须保持 fail closed。
 
 成功路径在 Process 可调度前依次不可失败提交 Endpoint publication permit、machine-facet activation、
 ledger started bit 与该 StartPermit 的 Terminal readiness，随后才由 lifecycle 发布 Process Live 和

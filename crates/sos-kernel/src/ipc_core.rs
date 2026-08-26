@@ -1160,6 +1160,9 @@ impl<
             mode,
             call_kind,
         )?;
+        if policy_authorization.policy_set_digest != route.policy_set_digest {
+            return Err(KernelStatus::StalePermit);
+        }
         let policy_decision = policy_authorization.decision;
         endpoint_capability
             .grant
@@ -2932,24 +2935,16 @@ mod tests {
         provider: ObjectRef,
         life: &Life,
     ) -> (ObjectRef, RawHandle, RawHandle) {
-        use crate::endpoint::{PublicationPermitArena, TrampolineId};
         let mut authority = EndpointAuthority::new(endpoints, waits);
         let endpoint = authority.create_unpublished(provider, 2).unwrap();
         let endpoint_revocation = authority.current_revocation(endpoint).unwrap();
         let identity = life.sealed_caller(provider).unwrap();
-        let mut permits = PublicationPermitArena::<2>::new();
-        let permit = permits
-            .seal(
-                life,
-                identity.issuer,
-                provider,
-                endpoint,
-                publication_for(identity.package_instance.raw()),
-                TrampolineId::new(1).unwrap(),
-            )
-            .unwrap();
         authority
-            .publish_with_permit(&mut permits, life, permit, endpoint, provider)
+            .publish_fixture(
+                endpoint,
+                provider,
+                publication_for(identity.package_instance.raw()),
+            )
             .unwrap();
         let provider_rights =
             Rights::from_bits(ENDPOINT_RECEIVE.bits() | ENDPOINT_WAIT_RECEIVE.bits());
@@ -4597,6 +4592,7 @@ mod tests {
     fn denied_policy_does_not_allocate_invocation_or_touch_queue() {
         struct Deny;
         struct OverBudget;
+        struct WrongPolicySet;
         impl InterfacePolicyAccess for Deny {
             fn authorize(
                 &self,
@@ -4622,6 +4618,22 @@ mod tests {
                 let mut authorization = policy_authorization();
                 authorization.decision.operation_units = 17;
                 Ok(authorization)
+            }
+        }
+
+        impl InterfacePolicyAccess for WrongPolicySet {
+            fn authorize(
+                &self,
+                _publication: EndpointPublication,
+                _request: InvocationRequest,
+                _attachments: &[TransferRequest],
+                _mode: InvokeMode,
+                _call_kind: InvocationCallKind,
+            ) -> Result<InvocationPolicyAuthorization, KernelStatus> {
+                Ok(InvocationPolicyAuthorization {
+                    decision: policy_decision(),
+                    policy_set_digest: PolicySetDigest::from_authority([0xA6; 32]),
+                })
             }
         }
 
@@ -4668,6 +4680,18 @@ mod tests {
                 Deadline::new(1, 1),
             ),
             Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(
+            ipc.invoke_start(
+                &mut caller_table,
+                &mut provider_table,
+                &mut objects,
+                &WrongPolicySet,
+                &life,
+                invoke_request(caller, caller_endpoint, 8),
+                Deadline::new(1, 1),
+            ),
+            Err(KernelStatus::StalePermit)
         );
         assert_eq!(caller_table.occupied(), occupied);
         drop(ipc);
@@ -5328,20 +5352,12 @@ mod tests {
         let endpoint_revocation = EndpointAuthority::new(&mut endpoints, &mut waits)
             .current_revocation(endpoint)
             .unwrap();
-        let identity = life.sealed_caller(provider).unwrap();
-        let mut permits = crate::endpoint::PublicationPermitArena::<2>::new();
-        let permit = permits
-            .seal(
-                &life,
-                identity.issuer,
-                provider,
-                endpoint,
-                publication_for(identity.package_instance.raw()),
-                crate::endpoint::TrampolineId::new(1).unwrap(),
-            )
-            .unwrap();
         EndpointAuthority::new(&mut endpoints, &mut waits)
-            .publish_with_permit(&mut permits, &life, permit, endpoint, provider)
+            .publish_fixture(
+                endpoint,
+                provider,
+                publication_for(life.sealed_caller(provider).unwrap().package_instance.raw()),
+            )
             .unwrap();
         life.require_ipc_reclaim(provider).unwrap();
         life.install_live(

@@ -823,9 +823,12 @@ deny-all 占位、裸 ID fallback 或为测试保留的生产旁路。
 
 Endpoint publication permit 必须绑定 registry 返回的 exact `PolicySetSeal`，并核对
 InterfaceId/revision、OperationSetId、InvocationPolicyId、BootGeneration 与完整 digest；只保存
-几个裸 ID 的 permit 不足以开放生产 Endpoint。dispatch 只持有 registry 的 read-only facet，按
-publication + operation/mode/call-kind 做唯一 lookup，并在任何 Invocation/audit/attachment effect
-前重验 request shape。lookup 成功返回 decision 与 exact digest；digest 同时进入
+几个裸 ID 的 permit 不足以开放生产 Endpoint。publication commit 必须把该 seal 的 exact
+`PolicySetDigest` 固化进 Endpoint 的 `Published` 状态；生产构建不存在省略 seal、只传 publication
+字段的直接发布入口。dispatch 只持有 registry 的 read-only facet，按 publication +
+operation/mode/call-kind 做唯一 lookup，并在任何 Invocation/audit/attachment effect 前重验 request
+shape。lookup 成功返回 decision 与 exact digest；该 digest 必须与 Endpoint 在发布时固化的 digest
+全等，不一致返回 `StalePermit` 且零 Invocation/queue/audit/attachment effect。通过后 digest 同时进入
 InvocationGrantDigest、CallContext 对应的 audit binding 和最终 audit capsule。这样 ID slot 即使在
 另一代重用，旧 invocation bytes、日志或 Endpoint publication 也不能被解释为新策略。
 

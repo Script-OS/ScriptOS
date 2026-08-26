@@ -2,10 +2,11 @@
 //!
 //! Endpoint 队列只保存 exact generational Invocation ObjectRef，不保存 payload 自报
 //! sender/PID。组合层 publish 必须消费 assembler/BootServiceSet 密封的
-//! [`PublicationPermit`]；[`EndpointAuthority::publish`] 只是 permit 通过后的
-//! 机械提交，不是用户可调用的凭证。
+//! [`PublicationPermitId`]；生产路径不存在省略 exact policy seal 的直接发布入口。
 
 use crate::capability::{ObjectAccess, ObjectRef};
+use crate::invocation::PolicySetDigest;
+use crate::invocation_policy::{InvocationPolicyRegistry, PolicySetSeal};
 use crate::lifecycle::{
     BootRootLaunchDraft, BoundExecutionContext, CallerIdentityAccess, ExecutionSubject,
     PermitIssuer, SealedCaller,
@@ -88,6 +89,7 @@ enum PublicationPermitSlot {
         provider: ObjectRef,
         endpoint: ObjectRef,
         publication: EndpointPublication,
+        policy_set: PolicySetSeal,
         #[allow(dead_code)]
         trampoline: TrampolineId,
     },
@@ -140,6 +142,7 @@ pub(crate) struct PreparedBootEndpointPublication {
     endpoint: ObjectRef,
     provider: ObjectRef,
     publication: EndpointPublication,
+    policy_set_digest: PolicySetDigest,
     endpoint_epoch: u64,
 }
 
@@ -157,13 +160,15 @@ impl<const N: usize> PublicationPermitArena<N> {
         }
     }
 
-    pub fn seal<I: CallerIdentityAccess>(
+    pub fn seal<I: CallerIdentityAccess, const POLICY_SETS: usize, const POLICY_RULES: usize>(
         &mut self,
         identities: &I,
+        policies: &InvocationPolicyRegistry<POLICY_SETS, POLICY_RULES>,
         issuer: PermitIssuer,
         provider: ObjectRef,
         endpoint: ObjectRef,
         publication: EndpointPublication,
+        policy_set: PolicySetSeal,
         trampoline: TrampolineId,
     ) -> Result<PublicationPermitId, KernelStatus> {
         if !publication.is_well_formed() {
@@ -179,17 +184,29 @@ impl<const N: usize> PublicationPermitArena<N> {
         if caller.issuer != issuer {
             return Err(KernelStatus::StalePermit);
         }
-        self.insert_prepared(issuer, provider, endpoint, publication, trampoline)
+        policies
+            .validate_seal(policy_set, issuer, publication)
+            .map_err(|_| KernelStatus::StalePermit)?;
+        self.insert_prepared(
+            issuer,
+            provider,
+            endpoint,
+            publication,
+            policy_set,
+            trampoline,
+        )
     }
 
     /// Seal one boot provider publication while its exact lifecycle draft is still unpublished.
     /// The move-only draft, rather than a caller-supplied context or a synthetic Live identity,
     /// supplies Process/package/workspace and BootGeneration issuer facts.
-    pub(crate) fn seal_boot(
+    pub(crate) fn seal_boot<const POLICY_SETS: usize, const POLICY_RULES: usize>(
         &mut self,
         draft: &BootRootLaunchDraft,
+        policies: &InvocationPolicyRegistry<POLICY_SETS, POLICY_RULES>,
         endpoint: ObjectRef,
         publication: EndpointPublication,
+        policy_set: PolicySetSeal,
         trampoline: TrampolineId,
     ) -> Result<PublicationPermitId, KernelStatus> {
         if !publication.is_well_formed() {
@@ -200,13 +217,18 @@ impl<const N: usize> PublicationPermitArena<N> {
         if context.process != draft.process() || !publication.matches_boot_context(context) {
             return Err(KernelStatus::OperationDenied);
         }
+        let issuer = PermitIssuer::BootServiceSet {
+            generation: draft.boot_generation(),
+        };
+        policies
+            .validate_seal(policy_set, issuer, publication)
+            .map_err(|_| KernelStatus::StalePermit)?;
         self.insert_prepared(
-            PermitIssuer::BootServiceSet {
-                generation: draft.boot_generation(),
-            },
+            issuer,
             draft.process(),
             endpoint,
             publication,
+            policy_set,
             trampoline,
         )
     }
@@ -217,6 +239,7 @@ impl<const N: usize> PublicationPermitArena<N> {
         provider: ObjectRef,
         endpoint: ObjectRef,
         publication: EndpointPublication,
+        policy_set: PolicySetSeal,
         trampoline: TrampolineId,
     ) -> Result<PublicationPermitId, KernelStatus> {
         let slot = self
@@ -234,6 +257,7 @@ impl<const N: usize> PublicationPermitArena<N> {
             provider,
             endpoint,
             publication,
+            policy_set,
             trampoline,
         };
         PublicationPermitId::new(slot as u32, generation).ok_or(KernelStatus::ResourceExhausted)
@@ -260,7 +284,7 @@ impl<const N: usize> PublicationPermitArena<N> {
         provider: ObjectRef,
     ) -> Result<u32, KernelStatus> {
         self.prepared(permit, endpoint, provider)
-            .map(|(_, _, generation)| generation)
+            .map(|(_, _, _, generation)| generation)
     }
 
     pub(crate) fn commit_abort_prepared(&mut self, permit: PublicationPermitId, generation: u32) {
@@ -283,7 +307,7 @@ impl<const N: usize> PublicationPermitArena<N> {
         permit: PublicationPermitId,
         endpoint: ObjectRef,
         provider: ObjectRef,
-    ) -> Result<(EndpointPublication, PermitIssuer, u32), KernelStatus> {
+    ) -> Result<(EndpointPublication, PermitIssuer, PolicySetSeal, u32), KernelStatus> {
         let slot = permit.slot as usize;
         if slot >= N {
             return Err(KernelStatus::InvalidHandle);
@@ -308,12 +332,13 @@ impl<const N: usize> PublicationPermitArena<N> {
                 provider: sealed_provider,
                 endpoint: sealed_endpoint,
                 publication,
+                policy_set,
                 ..
             } if generation == permit.generation => {
                 if sealed_provider != provider || sealed_endpoint != endpoint {
                     Err(KernelStatus::StalePermit)
                 } else {
-                    Ok((publication, issuer, generation))
+                    Ok((publication, issuer, policy_set, generation))
                 }
             }
             _ => Err(KernelStatus::StaleHandle),
@@ -326,8 +351,9 @@ impl<const N: usize> PublicationPermitArena<N> {
         endpoint: ObjectRef,
         provider: ObjectRef,
         context: BoundExecutionContext,
-    ) -> Result<(EndpointPublication, u32), KernelStatus> {
-        let (publication, issuer, generation) = self.prepared(permit, endpoint, provider)?;
+    ) -> Result<(EndpointPublication, PolicySetDigest, u32), KernelStatus> {
+        let (publication, issuer, policy_set, generation) =
+            self.prepared(permit, endpoint, provider)?;
         let ExecutionSubject::BootRoot {
             generation: boot_generation,
             ..
@@ -344,7 +370,7 @@ impl<const N: usize> PublicationPermitArena<N> {
         {
             return Err(KernelStatus::StalePermit);
         }
-        Ok((publication, generation))
+        Ok((publication, policy_set.digest(), generation))
     }
 
     /// Snapshot every still-prepared publication permit owned by one exact boot provider. The
@@ -430,7 +456,10 @@ impl<const N: usize> Default for PublicationPermitArena<N> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum EndpointState {
     Unpublished,
-    Published(EndpointPublication),
+    Published {
+        publication: EndpointPublication,
+        policy_set_digest: PolicySetDigest,
+    },
     Dead,
 }
 
@@ -506,7 +535,7 @@ impl<const N: usize, const QUEUE: usize> EndpointArena<N, QUEUE> {
             None => return Err(KernelStatus::InvalidHandle),
         };
         match live.state {
-            EndpointState::Published(_) => {}
+            EndpointState::Published { .. } => {}
             EndpointState::Unpublished => return Err(KernelStatus::OperationDenied),
             EndpointState::Dead => return Err(KernelStatus::ProviderDead),
         }
@@ -544,6 +573,7 @@ pub struct EndpointRoute {
     pub provider: ObjectRef,
     pub endpoint_epoch: u64,
     pub publication: EndpointPublication,
+    pub(crate) policy_set_digest: PolicySetDigest,
 }
 
 /// `provider_died` 的结果必须在同一个外层 IPC/lifecycle gate 中消费：每个 drained
@@ -648,13 +678,12 @@ impl<
         Ok(endpoint)
     }
 
-    /// 机械提交。组合层必须先消费 [`PublicationPermitArena::seal`] 的 permit，
-    /// 再调用 [`Self::publish_with_permit`]；生产 trap 不得直接走本方法。
-    pub fn publish(
+    fn publish_bound(
         &mut self,
         endpoint: ObjectRef,
         provider: ObjectRef,
         publication: EndpointPublication,
+        policy_set_digest: PolicySetDigest,
     ) -> Result<u64, KernelStatus> {
         let live = *self.locate(endpoint)?;
         if live.provider != provider {
@@ -671,9 +700,29 @@ impl<
             .references
             .checked_add(1)
             .ok_or(KernelStatus::ResourceExhausted)?;
-        published.state = EndpointState::Published(publication);
+        published.state = EndpointState::Published {
+            publication,
+            policy_set_digest,
+        };
         self.arena.slots[endpoint.slot as usize] = EndpointSlot::Live(published);
         Ok(published.endpoint_epoch)
+    }
+
+    /// Mechanism-only fixture. Production has no publication path that can omit a
+    /// registry-issued `PolicySetSeal`.
+    #[cfg(test)]
+    pub(crate) fn publish_fixture(
+        &mut self,
+        endpoint: ObjectRef,
+        provider: ObjectRef,
+        publication: EndpointPublication,
+    ) -> Result<u64, KernelStatus> {
+        self.publish_bound(
+            endpoint,
+            provider,
+            publication,
+            PolicySetDigest::from_authority([0xA5; 32]),
+        )
     }
 
     /// 消费一次性 publication permit 并发布 endpoint。重复消费返回原 epoch。
@@ -688,12 +737,13 @@ impl<
         if let Ok(epoch) = permits.consumed_epoch(permit) {
             return Ok(epoch);
         }
-        let (publication, issuer, generation) = permits.prepared(permit, endpoint, provider)?;
+        let (publication, issuer, policy_set, generation) =
+            permits.prepared(permit, endpoint, provider)?;
         let caller = identities.sealed_caller(provider)?;
         if caller.issuer != issuer || !publication.matches_caller(caller) {
             return Err(KernelStatus::OperationDenied);
         }
-        let epoch = self.publish(endpoint, provider, publication)?;
+        let epoch = self.publish_bound(endpoint, provider, publication, policy_set.digest())?;
         permits.mark_consumed(permit, generation, epoch);
         Ok(epoch)
     }
@@ -709,7 +759,7 @@ impl<
         provider: ObjectRef,
         context: BoundExecutionContext,
     ) -> Result<PreparedBootEndpointPublication, KernelStatus> {
-        let (publication, permit_generation) =
+        let (publication, policy_set_digest, permit_generation) =
             permits.prepared_boot(permit, endpoint, provider, context)?;
         let live = self.locate(endpoint)?;
         if live.provider != provider {
@@ -727,6 +777,7 @@ impl<
             endpoint,
             provider,
             publication,
+            policy_set_digest,
             endpoint_epoch: live.endpoint_epoch,
         })
     }
@@ -757,14 +808,17 @@ impl<
             .references
             .checked_add(1)
             .expect("boot endpoint preflight fixed reference capacity");
-        published.state = EndpointState::Published(plan.publication);
+        published.state = EndpointState::Published {
+            publication: plan.publication,
+            policy_set_digest: plan.policy_set_digest,
+        };
         self.arena.slots[plan.endpoint.slot as usize] = EndpointSlot::Live(published);
         permits.mark_consumed(plan.permit, plan.permit_generation, plan.endpoint_epoch);
     }
 
     pub fn publication(&self, endpoint: ObjectRef) -> Result<EndpointPublication, KernelStatus> {
         match self.locate(endpoint)?.state {
-            EndpointState::Published(publication) => Ok(publication),
+            EndpointState::Published { publication, .. } => Ok(publication),
             EndpointState::Unpublished => Err(KernelStatus::OperationDenied),
             EndpointState::Dead => Err(KernelStatus::ProviderDead),
         }
@@ -800,13 +854,18 @@ impl<
 
     pub fn route(&self, endpoint: ObjectRef) -> Result<EndpointRoute, KernelStatus> {
         let live = self.locate_published(endpoint)?;
-        let EndpointState::Published(publication) = live.state else {
+        let EndpointState::Published {
+            publication,
+            policy_set_digest,
+        } = live.state
+        else {
             unreachable!()
         };
         Ok(EndpointRoute {
             provider: live.provider,
             endpoint_epoch: live.endpoint_epoch,
             publication,
+            policy_set_digest,
         })
     }
 
@@ -926,7 +985,7 @@ impl<
         let mut dead = live;
         dead.source_live = false;
         dead.endpoint_epoch = dead.endpoint_epoch.saturating_add(1);
-        let was_published = matches!(dead.state, EndpointState::Published(_));
+        let was_published = matches!(dead.state, EndpointState::Published { .. });
         dead.state = EndpointState::Dead;
         let mut invocations = [None; QUEUE];
         let count = dead.queue_len;
@@ -969,7 +1028,7 @@ impl<
     fn locate_published(&self, endpoint: ObjectRef) -> Result<&LiveEndpoint<QUEUE>, KernelStatus> {
         let live = self.locate(endpoint)?;
         match live.state {
-            EndpointState::Published(_) => Ok(live),
+            EndpointState::Published { .. } => Ok(live),
             EndpointState::Unpublished => Err(KernelStatus::OperationDenied),
             EndpointState::Dead => Err(KernelStatus::ProviderDead),
         }
@@ -1089,6 +1148,13 @@ fn validate_ref(object: ObjectRef, expected: HandleType) -> Result<(), KernelSta
 mod tests {
     use super::*;
     use crate::wait::{ThreadKey, WaitCommit, WaitSpec, WaitStart};
+    use crate::{
+        invocation::{InvocationBudgetSet, InvocationPolicyDecision},
+        invocation_policy::{InvocationPolicyRule, InvocationPolicySetKey},
+        ipc_core::InvocationCallKind,
+        lifecycle::BootGenerationId,
+    };
+    use shared::kernel_abi::{InvokeMode, OperationId};
 
     type Arena = EndpointArena<3, 2>;
     type Core = WaitCore<3, 5, 5>;
@@ -1108,6 +1174,44 @@ mod tests {
         }
     }
 
+    type Policies = InvocationPolicyRegistry<2, 2>;
+
+    fn policy_for(
+        generation: BootGenerationId,
+        issuer: PermitIssuer,
+        publication: EndpointPublication,
+        operation: u32,
+    ) -> (Policies, PolicySetSeal) {
+        let mut policies = Policies::new(generation);
+        let rule = InvocationPolicyRule::new(
+            OperationId(operation),
+            InvokeMode::Start,
+            InvocationCallKind::Own,
+            0,
+            0,
+            0,
+            0,
+            0,
+            InvocationPolicyRule::empty_attachments(),
+            InvocationPolicyDecision {
+                operation_units: 1,
+                maximum_call_ticks: 10,
+                reservation: InvocationBudgetSet::new(1, 0, 0, 0),
+                per_origin_outstanding_limit: 1,
+                per_origin_budget_limit: InvocationBudgetSet::new(1, 0, 0, 0),
+                maximum_delegation_depth: 0,
+            },
+        );
+        let seal = policies
+            .install_set(
+                issuer,
+                InvocationPolicySetKey::from_publication(publication),
+                &[rule],
+            )
+            .unwrap();
+        (policies, seal)
+    }
+
     #[test]
     fn publish_enqueue_wait_and_receive_share_one_readiness_source() {
         let mut arena = Arena::new();
@@ -1125,7 +1229,10 @@ mod tests {
             ),
             Err(KernelStatus::OperationDenied)
         );
-        assert_eq!(authority.publish(endpoint, provider, publication()), Ok(1));
+        assert_eq!(
+            authority.publish_fixture(endpoint, provider, publication()),
+            Ok(1)
+        );
 
         let rights = Rights::from_bits(ENDPOINT_RECEIVE.bits() | ENDPOINT_WAIT_RECEIVE.bits());
         let source = authority
@@ -1180,10 +1287,13 @@ mod tests {
         let mut authority = EndpointAuthority::new(&mut arena, &mut waits);
         let endpoint = authority.create_unpublished(provider, 2).unwrap();
         assert_eq!(
-            authority.publish(endpoint, attacker, publication()),
+            authority.publish_fixture(endpoint, attacker, publication()),
             Err(KernelStatus::OperationDenied)
         );
-        assert_eq!(authority.publish(endpoint, provider, publication()), Ok(1));
+        assert_eq!(
+            authority.publish_fixture(endpoint, provider, publication()),
+            Ok(1)
+        );
         let invocation = object(HandleType::Invocation, 3);
         authority
             .enqueue_bound_invocation(endpoint, invocation)
@@ -1211,7 +1321,7 @@ mod tests {
         let mut authority = EndpointAuthority::new(&mut arena, &mut waits);
         let endpoint = authority.create_unpublished(provider, 2).unwrap();
         authority
-            .publish(endpoint, provider, publication())
+            .publish_fixture(endpoint, provider, publication())
             .unwrap();
         let first = object(HandleType::Invocation, 1);
         let second = object(HandleType::Invocation, 2);
@@ -1259,7 +1369,7 @@ mod tests {
             ))
         );
         authority
-            .publish(endpoint, provider, publication())
+            .publish_fixture(endpoint, provider, publication())
             .unwrap();
         authority
             .enqueue_bound_invocation(endpoint, object(HandleType::Invocation, 1))
@@ -1281,7 +1391,7 @@ mod tests {
         let mut authority = EndpointAuthority::new(&mut arena, &mut waits);
         let endpoint = authority.create_unpublished(provider, 2).unwrap();
         authority
-            .publish(endpoint, provider, publication())
+            .publish_fixture(endpoint, provider, publication())
             .unwrap();
         let source = authority
             .resolve_wait_source(
@@ -1334,7 +1444,7 @@ mod tests {
 
         let waiting_endpoint = authority.create_unpublished(provider, 2).unwrap();
         authority
-            .publish(waiting_endpoint, provider, publication())
+            .publish_fixture(waiting_endpoint, provider, publication())
             .unwrap();
         let waiting_source = authority
             .resolve_wait_source(
@@ -1388,7 +1498,7 @@ mod tests {
         let mut authority = EndpointAuthority::new(&mut arena, &mut waits);
         let endpoint = authority.create_unpublished(provider, 2).unwrap();
         authority
-            .publish(endpoint, provider, publication())
+            .publish_fixture(endpoint, provider, publication())
             .unwrap();
         authority.release(endpoint);
         assert_eq!(authority.publication(endpoint), Ok(publication()));
@@ -1408,7 +1518,7 @@ mod tests {
         let mut authority = EndpointAuthority::new(&mut arena, &mut waits);
         let endpoint = authority.create_unpublished(provider, 2).unwrap();
         authority
-            .publish(endpoint, provider, publication())
+            .publish_fixture(endpoint, provider, publication())
             .unwrap();
         assert_eq!(
             authority.resolve_wait_source(endpoint, ENDPOINT_RECEIVE, ENDPOINT_REQUEST_AVAILABLE,),
@@ -1561,20 +1671,42 @@ mod tests {
         let mut authority = EndpointAuthority::new(&mut arena, &mut waits);
         let endpoint = authority.create_unpublished(provider, 2).unwrap();
         let mut permits = Permits::new();
+        let issuer = PermitIssuer::BootServiceSet {
+            generation: draft.boot_generation(),
+        };
+        let (policies, policy_set) =
+            policy_for(draft.boot_generation(), issuer, bound_publication(41), 1);
+        let (_, wrong_policy_set) =
+            policy_for(draft.boot_generation(), issuer, bound_publication(41), 2);
         assert_eq!(
             permits.seal_boot(
                 &draft,
+                &policies,
                 endpoint,
                 bound_publication(99),
+                policy_set,
                 TrampolineId::new(1).unwrap(),
             ),
             Err(KernelStatus::OperationDenied)
         );
+        assert_eq!(
+            permits.seal_boot(
+                &draft,
+                &policies,
+                endpoint,
+                bound_publication(41),
+                wrong_policy_set,
+                TrampolineId::new(1).unwrap(),
+            ),
+            Err(KernelStatus::StalePermit)
+        );
         let permit = permits
             .seal_boot(
                 &draft,
+                &policies,
                 endpoint,
                 bound_publication(41),
+                policy_set,
                 TrampolineId::new(1).unwrap(),
             )
             .unwrap();
@@ -1590,8 +1722,10 @@ mod tests {
         let replacement = permits
             .seal_boot(
                 &draft,
+                &policies,
                 endpoint,
                 bound_publication(41),
+                policy_set,
                 TrampolineId::new(1).unwrap(),
             )
             .unwrap();
@@ -1612,23 +1746,29 @@ mod tests {
         let issuer = PermitIssuer::Assembler {
             assembly: crate::lifecycle::AssemblyRevision::new(60).unwrap(),
         };
+        let (policies, policy_set) =
+            policy_for(BootGenerationId::new(91).unwrap(), issuer, publication, 1);
         let permit = permits
             .seal(
                 &life,
+                &policies,
                 issuer,
                 provider,
                 endpoint,
                 publication,
+                policy_set,
                 TrampolineId::new(1).unwrap(),
             )
             .unwrap();
         assert_eq!(
             permits.seal(
                 &life,
+                &policies,
                 issuer,
                 provider,
                 endpoint,
                 bound_publication(99),
+                policy_set,
                 TrampolineId::new(1).unwrap(),
             ),
             Err(KernelStatus::OperationDenied)
@@ -1644,10 +1784,12 @@ mod tests {
         assert_eq!(
             permits.seal(
                 &life,
+                &policies,
                 issuer,
                 object(HandleType::Process, 9),
                 endpoint,
                 publication,
+                policy_set,
                 TrampolineId::new(1).unwrap(),
             ),
             Err(KernelStatus::InvalidHandle)

@@ -317,6 +317,16 @@ pub enum InvocationPolicyRegistryError {
     CapacityExhausted,
 }
 
+impl InvocationPolicyRegistryError {
+    pub(crate) const fn kernel_status(self) -> KernelStatus {
+        match self {
+            Self::InvalidSet => KernelStatus::InvalidDescriptor,
+            Self::WrongGeneration | Self::Conflict => KernelStatus::StalePermit,
+            Self::CapacityExhausted => KernelStatus::ResourceExhausted,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 struct PolicySetRecord {
     issuer: PermitIssuer,

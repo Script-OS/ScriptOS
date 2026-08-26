@@ -1685,6 +1685,7 @@ mod tests {
             BootTransportContentReceipt, ResidentCapabilityKey, ResidentContentReceipt,
             ResidentPageAuthority, ResidentScrubRequest, ScrubbedResidentReceipt,
         },
+        invocation_policy::InvocationPolicyRegistry,
         lifecycle::{
             AddressSpaceId, AddressSpacePhase, BootGenerationId, BoundExecutionContext,
             ExitOperationId, InitialGrantDigest, LaunchOperationId, LifecycleEpoch,
@@ -4149,6 +4150,7 @@ mod tests {
         let mut endpoint_arena = EndpointArena::<1, 4>::new();
         let mut endpoint_waits = WaitCore::<2, 2, 0>::new();
         let mut publication_permits = PublicationPermitArena::<1>::new();
+        let mut policies = InvocationPolicyRegistry::<2, 32>::new(transaction.generation());
         let mut handoff = BootMemoryHandoffAuthority::new();
         let mut memory_control = MemoryControlAuthority::new();
         let mut machine_facets = BootMachineFacetAuthority::new();
@@ -4160,12 +4162,15 @@ mod tests {
                 &mut lifecycle,
                 &mut endpoint_authority,
                 &mut publication_permits,
+                &mut policies,
                 &mut handoff,
                 &mut memory_control,
                 &mut machine_facets,
                 &mut DeviceAuthority::<0, 0>::new(),
             )
             .unwrap();
+        assert_eq!(policies.installed_sets(), 1);
+        assert_eq!(policies.installed_rules(), 1);
         let pm_process = materializer.initial_handle_object(0, 0).unwrap();
         let child_permit = materializer.initial_handle_object(0, 1).unwrap();
         let endpoint = materializer.initial_handle_object(0, 2).unwrap();
@@ -4256,6 +4261,7 @@ mod tests {
         let mut endpoint_arena = EndpointArena::<1, 4>::new();
         let mut endpoint_waits = WaitCore::<2, 2, 1>::new();
         let mut publication_permits = PublicationPermitArena::<1>::new();
+        let mut policies = InvocationPolicyRegistry::<2, 32>::new(transaction.generation());
         let mut handoff = BootMemoryHandoffAuthority::new();
         let mut memory_control = MemoryControlAuthority::new();
         let mut machine_facets = BootMachineFacetAuthority::new();
@@ -4267,6 +4273,7 @@ mod tests {
                 &mut lifecycle,
                 &mut endpoint_authority,
                 &mut publication_permits,
+                &mut policies,
                 &mut handoff,
                 &mut memory_control,
                 &mut machine_facets,
@@ -4654,6 +4661,7 @@ mod tests {
         let mut endpoint_arena = EndpointArena::<2, 4>::new();
         let mut endpoint_waits = WaitCore::<3, 6, 2>::new();
         let mut publication_permits = PublicationPermitArena::<2>::new();
+        let mut policies = InvocationPolicyRegistry::<2, 32>::new(transaction.generation());
         let mut handoff = BootMemoryHandoffAuthority::new();
         let mut memory_control = MemoryControlAuthority::new();
         let mut machine_facets = BootMachineFacetAuthority::new();
@@ -4665,6 +4673,7 @@ mod tests {
                 &mut lifecycle,
                 &mut endpoint_authority,
                 &mut publication_permits,
+                &mut policies,
                 &mut handoff,
                 &mut memory_control,
                 &mut machine_facets,
@@ -4903,6 +4912,7 @@ mod tests {
         let mut endpoint_arena = EndpointArena::<2, 4>::new();
         let mut endpoint_waits = WaitCore::<3, 6, 2>::new();
         let mut publication_permits = PublicationPermitArena::<2>::new();
+        let mut policies = InvocationPolicyRegistry::<2, 32>::new(transaction.generation());
         let mut handoff = BootMemoryHandoffAuthority::new();
         let mut memory_control = MemoryControlAuthority::new();
         let mut machine_facets = BootMachineFacetAuthority::new();
@@ -4914,6 +4924,7 @@ mod tests {
                 &mut lifecycle,
                 &mut endpoint_authority,
                 &mut publication_permits,
+                &mut policies,
                 &mut handoff,
                 &mut memory_control,
                 &mut machine_facets,
@@ -5285,6 +5296,7 @@ mod tests {
         let mut endpoint_arena = EndpointArena::<2, 4>::new();
         let mut endpoint_waits = WaitCore::<3, 6, 2>::new();
         let mut publication_permits = PublicationPermitArena::<2>::new();
+        let mut policies = InvocationPolicyRegistry::<2, 32>::new(transaction.generation());
         let mut handoff = BootMemoryHandoffAuthority::new();
         let mut memory_control = MemoryControlAuthority::new();
         let mut machine_facets = BootMachineFacetAuthority::new();
@@ -5297,6 +5309,7 @@ mod tests {
                 &mut lifecycle,
                 &mut endpoint_authority,
                 &mut publication_permits,
+                &mut policies,
                 &mut handoff,
                 &mut memory_control,
                 &mut machine_facets,
@@ -5490,6 +5503,7 @@ mod tests {
         let mut endpoint_arena = EndpointArena::<2, 4>::new();
         let mut endpoint_waits = WaitCore::<3, 6, 2>::new();
         let mut publication_permits = PublicationPermitArena::<2>::new();
+        let mut policies = InvocationPolicyRegistry::<2, 32>::new(transaction.generation());
         let mut handoff = BootMemoryHandoffAuthority::new();
         let mut memory_control = MemoryControlAuthority::new();
         let mut machine_facets = BootMachineFacetAuthority::new();
@@ -5502,6 +5516,7 @@ mod tests {
                 &mut lifecycle,
                 &mut endpoint_authority,
                 &mut publication_permits,
+                &mut policies,
                 &mut handoff,
                 &mut memory_control,
                 &mut machine_facets,
@@ -5565,6 +5580,7 @@ mod tests {
         let mut endpoint_arena = EndpointArena::<2, 4>::new();
         let mut endpoint_waits = WaitCore::<3, 6, 2>::new();
         let mut publication_permits = PublicationPermitArena::<2>::new();
+        let mut policies = InvocationPolicyRegistry::<2, 32>::new(transaction.generation());
         let mut handoff = BootMemoryHandoffAuthority::new();
         let mut memory_control = MemoryControlAuthority::new();
         let mut machine_facets = BootMachineFacetAuthority::new();
@@ -5576,6 +5592,7 @@ mod tests {
                 &mut lifecycle,
                 &mut endpoint_authority,
                 &mut publication_permits,
+                &mut policies,
                 &mut handoff,
                 &mut memory_control,
                 &mut machine_facets,
@@ -5822,6 +5839,7 @@ mod tests {
         let mut endpoint_arena = EndpointArena::<2, 4>::new();
         let mut endpoint_waits = WaitCore::<3, 6, 2>::new();
         let mut publication_permits = PublicationPermitArena::<2>::new();
+        let mut policies = InvocationPolicyRegistry::<2, 32>::new(transaction.generation());
         let mut handoff = BootMemoryHandoffAuthority::new();
         let mut memory_control = MemoryControlAuthority::new();
         let mut machine_facets = BootMachineFacetAuthority::new();
@@ -5833,6 +5851,7 @@ mod tests {
                 &mut lifecycle,
                 &mut endpoint_authority,
                 &mut publication_permits,
+                &mut policies,
                 &mut handoff,
                 &mut memory_control,
                 &mut machine_facets,
@@ -6066,6 +6085,7 @@ mod tests {
         let mut endpoint_arena = EndpointArena::<2, 4>::new();
         let mut endpoint_waits = WaitCore::<3, 6, 2>::new();
         let mut publication_permits = PublicationPermitArena::<2>::new();
+        let mut policies = InvocationPolicyRegistry::<2, 32>::new(transaction.generation());
         let mut handoff = BootMemoryHandoffAuthority::new();
         let mut memory_control = MemoryControlAuthority::new();
         let mut machine_facets = BootMachineFacetAuthority::new();
@@ -6077,6 +6097,7 @@ mod tests {
                 &mut lifecycle,
                 &mut endpoint_authority,
                 &mut publication_permits,
+                &mut policies,
                 &mut handoff,
                 &mut memory_control,
                 &mut machine_facets,
@@ -6334,6 +6355,7 @@ mod tests {
         let mut endpoint_arena = EndpointArena::<1, 4>::new();
         let mut endpoint_waits = WaitCore::<2, 2, 1>::new();
         let mut publication_permits = PublicationPermitArena::<1>::new();
+        let mut policies = InvocationPolicyRegistry::<2, 32>::new(transaction.generation());
         let mut handoff = BootMemoryHandoffAuthority::new();
         let mut memory_control = MemoryControlAuthority::new();
         let mut machine_facets = BootMachineFacetAuthority::new();
@@ -6345,6 +6367,7 @@ mod tests {
                 &mut lifecycle,
                 &mut endpoint_authority,
                 &mut publication_permits,
+                &mut policies,
                 &mut handoff,
                 &mut memory_control,
                 &mut machine_facets,
@@ -6492,6 +6515,7 @@ mod tests {
         let mut endpoint_arena = EndpointArena::<1, 4>::new();
         let mut endpoint_waits = WaitCore::<2, 2, 0>::new();
         let mut publication_permits = PublicationPermitArena::<1>::new();
+        let mut policies = InvocationPolicyRegistry::<2, 32>::new(transaction.generation());
         let mut handoff = BootMemoryHandoffAuthority::new();
         let mut memory_control = MemoryControlAuthority::new();
         let mut machine_facets = BootMachineFacetAuthority::new();
@@ -6503,6 +6527,7 @@ mod tests {
                 &mut lifecycle,
                 &mut endpoint_authority,
                 &mut publication_permits,
+                &mut policies,
                 &mut handoff,
                 &mut memory_control,
                 &mut machine_facets,
@@ -6596,6 +6621,7 @@ mod tests {
         let mut endpoint_arena = EndpointArena::<1, 4>::new();
         let mut endpoint_waits = WaitCore::<2, 2, 0>::new();
         let mut no_publication_capacity = PublicationPermitArena::<0>::new();
+        let mut policies = InvocationPolicyRegistry::<2, 32>::new(transaction.generation());
         let mut handoff = BootMemoryHandoffAuthority::new();
         let mut memory_control = MemoryControlAuthority::new();
         let mut machine_facets = BootMachineFacetAuthority::new();
@@ -6609,6 +6635,7 @@ mod tests {
                     &mut lifecycle,
                     &mut endpoint_authority,
                     &mut no_publication_capacity,
+                    &mut policies,
                     &mut handoff,
                     &mut memory_control,
                     &mut machine_facets,
@@ -7351,6 +7378,7 @@ mod tests {
         let mut endpoint_arena = EndpointArena::<1, 4>::new();
         let mut endpoint_waits = WaitCore::<2, 2, 0>::new();
         let mut publication_permits = PublicationPermitArena::<1>::new();
+        let mut policies = InvocationPolicyRegistry::<2, 32>::new(transaction.generation());
         let mut handoff = BootMemoryHandoffAuthority::new();
         let mut memory_control = MemoryControlAuthority::new();
         let mut machine_facets = BootMachineFacetAuthority::new();
@@ -7364,6 +7392,7 @@ mod tests {
                     &mut lifecycle,
                     &mut endpoint_authority,
                     &mut publication_permits,
+                    &mut policies,
                     &mut handoff,
                     &mut memory_control,
                     &mut machine_facets,

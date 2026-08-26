@@ -70,13 +70,14 @@ use crate::{
         PreparedResidentRelease, PreparedResidentSlot, ResidentContentReceipt,
         ResidentPageAuthority, ResidentPageSource, ResidentScrubRequest, ScrubbedResidentReceipt,
     },
+    invocation_policy::{InvocationPolicyRegistry, InvocationPolicySetKey},
     lifecycle::{
         AddressSpaceId, AddressSpacePhase, AssemblyRevision, BootGenerationId, BootRootLaunchDraft,
         BootRootLaunchSpec, BootStartFailedHandback, BootStartPublicationEffects,
         BoundExecutionContext, ChargeOwner, ExecutionSubject, ExitOperationId, InitialLayoutSeal,
         InitialMappingPopulation, InitialPagerMode, LaunchOperationId, MappingId,
         MappingObjectBinding, MappingObjectKind, MappingRecord, MemoryObjectId, PackageInstanceId,
-        PageShareMode, PreparedBootLaunchCapacity, PreparedBootLayoutRollback,
+        PageShareMode, PermitIssuer, PreparedBootLaunchCapacity, PreparedBootLayoutRollback,
         PreparedBootRootLaunchHandback, PreparedBootRootLaunchPlan, PreparedBootRootReady,
         PreparedInitialLayoutSeal, PreparedInitialMapping, PreparedInitialMappingRemoval,
         PreparedMappingSlot, ProcessHandleTableAccess, ProcessPublicationAccess, RootRoleId,
@@ -2960,6 +2961,8 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         const WAIT_SOURCES: usize,
         const WAIT_REGISTRATIONS: usize,
         const PUBLICATION_PERMITS: usize,
+        const POLICY_SETS: usize,
+        const POLICY_RULES: usize,
         const DEVICES: usize,
         const DEVICE_ATTACHMENTS: usize,
     >(
@@ -2984,6 +2987,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
             WAIT_REGISTRATIONS,
         >,
         publication_permits: &mut PublicationPermitArena<PUBLICATION_PERMITS>,
+        policies: &mut InvocationPolicyRegistry<POLICY_SETS, POLICY_RULES>,
         handoff: &mut BootMemoryHandoffAuthority,
         memory_control: &mut MemoryControlAuthority,
         machine_facets: &mut BootMachineFacetAuthority,
@@ -2996,6 +3000,9 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
             return Err(BootMaterializerError::WrongPhase);
         }
         self.require_transaction(transaction)?;
+        if policies.generation() != transaction.generation() {
+            return Err(BootMaterializerError::WrongTransaction);
+        }
 
         let result = (|| {
             for root_index in 0..self.blueprint.root_count as usize {
@@ -3013,9 +3020,6 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                     let trampoline = TrampolineId::new(profile.trampoline_id)
                         .ok_or(BootMaterializerError::WrongTransaction)?;
                     let draft = self.root_launch_draft(root_index)?;
-                    let endpoint = endpoints
-                        .create_unpublished(draft.process(), intent.resource_units)
-                        .map_err(BootMaterializerError::AuthorityRejected)?;
                     let context = draft.context();
                     let publication = EndpointPublication {
                         package_instance_id: [context.package_instance.raw(), 0],
@@ -3025,10 +3029,27 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                         operation_set_id: profile.operation_set_id,
                         invocation_policy_id: profile.invocation_policy_id,
                     };
+                    let issuer = PermitIssuer::BootServiceSet {
+                        generation: transaction.generation(),
+                    };
+                    let policy_set = policies
+                        .install_profile_set(
+                            issuer,
+                            InvocationPolicySetKey::from_publication(publication),
+                            profile.rules,
+                        )
+                        .map_err(|error| {
+                            BootMaterializerError::AuthorityRejected(error.kernel_status())
+                        })?;
+                    let endpoint = endpoints
+                        .create_unpublished(draft.process(), intent.resource_units)
+                        .map_err(BootMaterializerError::AuthorityRejected)?;
                     let publication_permit = match publication_permits.seal_boot(
                         draft,
+                        policies,
                         endpoint,
                         publication,
+                        policy_set,
                         trampoline,
                     ) {
                         Ok(permit) => permit,
