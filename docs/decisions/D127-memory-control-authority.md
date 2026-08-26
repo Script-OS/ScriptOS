@@ -1,0 +1,122 @@
+# SYSTEM MM 运行期内存控制权威（D127）
+
+> 状态：**已确认**（2026-08-27）。本决策直接取代“受信 SYSTEM MM adapter”作为
+> 未具名环境特权的过渡表述。它不改变 D115 的一次性 `BootMemoryHandoff`，也不把
+> SYSTEM 角色名、裸 `AddressSpaceId` 或 MM 自己的 Endpoint 提升为内核授权。
+
+## 问题
+
+SYSTEM MM 在 `BootMemoryHandoff + Ready` 后拥有 `MemoryObject`、`MappingRecord`、
+`VirtualLayoutRegistry` 与 resident accounting 的策略真值，但 VS PTE、AddressSpace generation、
+device-only leaf owner 与 D90 gate 仍属于内核。两者之间必须存在一个正式、可错型拒绝、可随 MM
+代际撤销的控制入口。
+
+当前实现已经有 `project_device_layout_reservation`、取消未消费 reservation 与 release
+acknowledgement 等机械状态机，却只把调用方写成 crate-private “trusted SYSTEM MM adapter”。
+这不能证明生产调用来自 exact MM，也无法回答 MM Ready 以前、MM 死亡以后、旧 generation
+重放或 handle 转移时应发生什么。以下替代都不成立：
+
+- `BootMemoryHandoff` 是一次所有权移交；Ready 后复用它会把 one-shot bootstrap authority 变成
+  隐藏的常驻 MM API；
+- `AddressSpaceHandle` 在 `StartPrepare` 中以唯一 Move 归入目标 Process，不能再复制给 MM；
+- `ProcessSelf`、BootRoot role 或“调用者是 SYSTEM”只是环境身份，不是 capability；
+- Endpoint 请求只证明调用了某个 provider，不赋予 provider 修改内核 AddressSpace 的权力；
+- `VirtualLayoutReservationId`、GVA 和 `AddressSpaceId` 都只是选择器，不能自证来源。
+
+## 决策
+
+Native kernel ABI 直接推进到 **v4**，从通用核心保留区分配
+`HandleType::MemoryControl = 20`。v1–v3 从未成为 production contract，不保留旧 decoder、旧
+BootGeneration 或运行时 compatibility branch。
+
+`MemoryControl` 是唯一 SYSTEM MM runtime kernel-control capability。它不是 MemoryObject、
+AddressSpace、pager Endpoint、数据 Buffer 或通用“内核管理员”句柄。它只授权其 interface revision
+明确定义的机械 operation；新增 operation 必须先给出输入 scope、状态机、失败原子性与恢复契约，
+不能把未知 operation 解释为任意 map/protect。
+
+### 铸造、绑定与激活
+
+Boot initial-handle storage schema 增加 `BootHandleSourceKind::MemoryControl = 9`。每个
+BootGeneration 必须恰好有一个该 intent，并且它与唯一 `BootMemoryHandoff` 位于同一 exact root；
+machine policy 还必须确认该 root 是本 generation 的 SYSTEM MM。普通包、assembler、PM、Device
+service 与用户进程不能请求或铸造该 source kind。
+
+materializer 只建立 `Prepared` control object，并把唯一 raw handle 安装进 exact MM sealed
+InitialHandleTable。binding 至少固定：
+
+```text
+MemoryControlBinding
+  BootGenerationId
+  root index + RootRoleId
+  MM Process ObjectRef + LifecycleEpoch
+  MM AddressSpaceId
+  InitialHandleTableSnapshotId
+  MemoryControlEpoch / PagerEpoch
+  imported registry digest
+  state = Prepared | Active | Revoking | Retired
+```
+
+`Prepared` handle 在 MM Ready 前只能被内核识别并返回 `WrongState`；它不能执行任何 runtime
+memory mutation。D115 的联合 MM Ready gate 在 registry commit、materializer retirement、
+`BootMemoryHandoff` consume、ledger fact 都已不可失败提交后，绑定 exact registry digest/epoch，
+把 control object 推进为 `Active`，最后发布 MM Ready。任一前置失败保留同一 Prepared object 和
+同一 handle 供 exact retry，不能另铸一个 authority。
+
+该 handle 是 root-pinned、不可复制、不可 Restrict、不可 Move/Delegate/Borrow，也不接受普通
+meta Close。MM 主动结束仍走 `ProcessExitDeclare`；MM 死亡或 generation teardown 由可信 lifecycle
+gate 把 authority 推进为 `Revoking`，先拒绝新 operation，再完成 pager/device/layout closure，最后
+`Retired`。M1 不支持原地 MM replacement；未来 replacement 必须取得新的 object generation 与
+MemoryControlEpoch，旧 handle 永久 stale。
+
+### v1 operation 集
+
+MemoryControl interface v1 只闭合已经存在的 device virtual-layout projection，不顺带开放普通
+map/protect/page-in。四个 operation 为：
+
+1. `ProjectDeviceLayoutReservation`：把 MM 已在 `VirtualLayoutRegistry` 选择的 exact
+   `AddressSpaceId + VirtualLayoutReservationId + GVA + length + permission ceiling` 投影到内核；
+2. `CancelUnconsumedDeviceLayoutReservation`：只把 exact `DeviceReserved` 推进到 `Released`；
+3. `ObserveDeviceLayoutReservation`：无副作用返回 projection 的 exact phase，以及存在时的
+   `DeviceAttachmentId + DeviceMappingId`，用于丢回复和 crash reconciliation；
+4. `AcknowledgeDeviceLayoutRelease`：只确认 exact `Released` terminal fact，随后才允许 projection
+   slot 进入下一 generation 或永久 retire。
+
+所有调用都必须从当前 Process 的 handle table 解析 exact `MemoryControl`，再与 kernel-sealed
+current caller、Live StartFact、MM root binding、LifecycleEpoch、BootGeneration、control epoch 和
+target AddressSpace generation 全等复核。payload 中的 process/root/workspace/role 不参与授权。
+
+`Project` 只能机械核对页对齐、checked range、权限上限、AddressSpace phase、初始 mapping/guard 与
+既有 device reservation overlap；它不选择 GVA，也不授权 MMIO。后续 Device transaction仍必须同时
+消费 exact DeviceHandle、driver identity、HiveBase lease/aperture 与该 reservation。相反，Device
+失败也无权替 MM 释放 placement。
+
+`Project`、`Cancel`、`Acknowledge` 对同一 exact identity 幂等；不同 generation、AddressSpace、
+range、permissions 或 terminal fact 一律失败且零副作用。`Observe` 是 observation，不是 receipt 或
+capability。它不能返回 HPA/GPA，也不能把已经释放的 attachment 复活。
+
+### ABI 与存储 revision
+
+增加 type tag 会改变 handle decoder，故必须提升 Native kernel ABI，而不是在 v3 下偷偷解释保留值。
+Boot initial-handle source kind 属于独立 storage schema，也必须提升其格式 revision；两个编号域不能
+直接 cast。ScriptOS 不提供 v3→v4 shim：boot verifier、shared decoder、runtime-native、kernel ELF
+常量、正式文档与 test BootGeneration 必须原子切换。
+
+## 安全与故障结论
+
+- compromise/buggy MM 仍按 TCB fail-stop 模型处理，但它不能凭角色名、伪造 caller 字段或把 control
+  handle 转交 driver 来扩大入口；
+- `MemoryControl` 不替代 DeviceHandle、LaunchAuthority、FaultReply、charge plan 或
+  `BootMemoryHandoff`，因此不会合并四个既有 authority domain；
+- reply 丢失只允许 exact-idempotent replay/Observe，不允许另取 reservation、operation 或 handle；
+- MM Ready 前、MM 已 Revoking、旧 epoch、错误 owner、未知 operation 与 malformed descriptor 全部在
+ 任何 AddressSpace/PTE/projection mutation 前拒绝。
+
+## 实施顺序
+
+1. 文档、ADR 与 PLAN 先固定 v4/type/source/interface/state machine；
+2. shared/runtime 实现 exact decoder、typed constructors 与 revision/ELF assertion；
+3. kernel 增加 bounded `MemoryControlAuthority`，先用 host mechanism test连接现有 projection ledger；
+4. BootGeneration/materializer 生产者和 MM Ready composite 原子安装/激活唯一 handle；
+5. production trap 只在上述 owner 全部存在后开放 v1 operations，再接 SYSTEM MM client；
+6. 删除 crate-private ambient adapter；C3 运行证据必须覆盖 Ready 前拒绝、错误 caller/epoch、重放、
+   Map/Unmap丢回复reconcile、MM death 与 D90 gate。

@@ -402,6 +402,20 @@ SYSTEM MM 观察 exact terminal fact并提交 acknowledgement 后，kernel才推
 复用区间；ack回复丢失后的同generation重试幂等成功。该 identity 不是新 handle、
 不授权 MMIO/HPA/GPA，也不把普通 `MappingRecord<MemoryObject>` 冒充 device attachment。
 
+上述“通过 AddressSpace mechanism 建立 projection”不是环境内的 trusted function call。D127 固定
+唯一正式入口为 root-pinned `MemoryControl` handle：BootGeneration 为 exact SYSTEM MM initial table
+建立 Prepared object，D115 联合 Ready gate在接管registry后原子激活。`BootMemoryHandoff` 仍只消费
+一次，不能在Ready后复用；SYSTEM role、ProcessSelf、MM Endpoint、裸 AddressSpaceId 或 reservation id
+均不能代替control capability。handle不可Close/Restrict/transfer，MM死亡先使其Revoking并拒绝新操作。
+
+MemoryControl v1只开放`ProjectDeviceLayoutReservation / CancelUnconsumedDeviceLayoutReservation /
+ObserveDeviceLayoutReservation / AcknowledgeDeviceLayoutRelease`。它不开放普通map/protect/page-in，
+也不把“MemoryControl”解释成任意内核内存管理员。每次调用从current sealed caller、Live StartFact与
+control binding复核exact MM Process/LifecycleEpoch/AddressSpace/BootGeneration/epoch；target AS与
+reservation只是选择器。Observe无副作用返回projection phase及存在时的attachment/mapping identity，
+使Map/Unmap回复丢失可以按同一identity reconcile，而不另取reservation。具体wire见Native ABI v4；
+boot source kind属于独立storage revision，不能与HandleType数值互换。
+
 这里的 alignment 是每个 placement group 的真实最终 GVA 对齐，不只是“至少 4KiB”。
 NativeLoadPlan 中同组 member 保持各自声明的相对 offset；因为所有 alignment 都是 2 的
 幂且 relative offset 已按 member alignment 校验，sealer 必须以组内最大 alignment 选择

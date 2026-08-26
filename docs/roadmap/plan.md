@@ -74,7 +74,7 @@
 当前唯一 `ActiveBatch = C3-BOOT-SYSTEM-ROOT-BUILD`。C1 formal runtime mechanism 与
 C2 resource/MM mechanism 已于 2026-08-24 到达各自的 **phase exit**；当前 batch 只允许
 把这些机制与 BOOT-1、STORE-1、RNG-1、IDENTITY-1、PKG-1 合成为同一个 raw
-BootGeneration / PM-first / SYSTEM roots 闭包。ABI-3、AUTH-1、WAIT-1、IPC-1、LIFE-1、
+BootGeneration / PM-first / SYSTEM roots 闭包。ABI-4、AUTH-1、WAIT-1、IPC-1、LIFE-1、
 MM-1、MM-2、PAGER-1、PAGER-2、DEV-1 保持 `ACTIVE`，仅表示它们尚需完成 C3 production
 binding、后续故障证据和 C7 旧路径删除；**不表示 C1/C2 phase 被重新打开**。CORE-1、
 P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。任何新增 `ACTIVE`
@@ -189,37 +189,38 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
 
 ## 7. P1：formal ABI 与微内核主干
 
-### ABI-3 Native kernel ABI v3
+### ABI-4 Native kernel ABI v4
 
 - **Status**：`ACTIVE`
 - **Architecture**：`docs/architecture/kernel/faults-and-interrupts.md` §2.24 / D110。
-- **Progress (2026-08-24)**：已建立 `docs/interfaces/kernel-abi/native-abi-v3.md` 与
-  `shared::kernel_abi`；固定 revision/class、`a7=0/1/2`、寄存器槽、
+- **Progress (2026-08-24，v3前身机制)**：已建立 Native ABI 与
+  `shared::kernel_abi`的首个正式候选；固定revision/class、`a7=0/1/2`、寄存器槽、
   `(slot,generation,type)`、status、descriptor/attachment/wait wire layout，
   并实现无副作用寄存器第一阶段 decoder。shared host release 线级测试 14/14，
   rustup stable 的 `riscv64gc-unknown-none-elf` release build 通过；kernel
   `entry.S` 的 ABI `.equ` 由 `global_asm const` 直接消费 Rust 常量，ELF `nm`
-  实证 revision=3、call=0/1/2、slot/generation=24。CORE-1 已把实际 trap
+  当时实证revision=3、call=0/1/2、slot/generation=24；D127要求在开放production前原子重生为v4，
+  这份旧revision ELF证据不能作为ABI-4出口。CORE-1 已把实际 trap
   runtime 切到 kernel-owned `TrapFrame`、per-Thread kernel stack 和独立 satp
   projection，并固定 integer-only `sstatus` 清洗。0/1/2 formal dispatcher 已接到
   production trap，并按 ProcessAbi 与冻结的旧 0–12 分流；但尚无 D114/C3 输入可
   铸造完整 ScriptOsNative 进程，历史 runtime 仍在运行，所以保持 `ACTIVE`，不得
-  宣称系统已经激活 v3。D113 已把 type 9 重定为 StartPermit、增加
+  宣称系统已经激活Native ABI。D113 已把 type 9 重定为 StartPermit、增加
   LaunchAuthority 17，并从目标机制删除 generic KernelPermit/GrantSnapshot。
   当前仓库没有 C SDK，不为不存在的消费者新增一份手写 C 常量副本。
-- **Progress（2026-08-27，ABI v3/BootRootReady）**：v1/v2 从未激活，因此直接以
-  revision 3 取代，不保留 decoder、target 或 compatibility route。`current_execution`
+- **Progress（2026-08-27，v3 BootRootReady mechanism，v4原样继承）**：`current_execution`
   增加唯一 canonical `BootRootReady`：调用方只传非零 256-bit ready-contract
   digest，身份必须由 current Live StartFact 派生，SYSTEM MM 仍只走 memory-handoff
-  联合门。shared decoder、typed Native client、文档/产物 exact revision 已原子更新；
+  联合门。shared decoder、typed Native client与mechanism已经闭合；D127只推进outer ABI revision/
+  HandleType，不改变该operation wire，也不保留v3 decoder；
   production BootGenerationLedger+WaitCore 接线前 formal trap 无副作用拒绝，不伪造
   receipt。同一 revision 预留 StartPermit `CommitEligible|Terminal` wait interests，由
   BOOT-1 的联合 ledger/wait gate 落地。
-- **Progress（2026-08-27，WaitOne inline fast path）**：v3 尚未激活，因此直接把保留的
+- **Progress（2026-08-27，WaitOne inline fast path）**：当时v3尚未激活，因此直接把保留的
   `wait_control operation=4` 固定为 canonical `WaitOne`，不保留此前不存在的旧解释。
   target/interests/observed sequence 使用 `a3..a5`，spec count、`a4.high32` 与 `a6`
   必须为零；成功固定返回 user-key/spec-index 0。后续对抗审计发现“只返回 sequence/index”无法
-  让多-bit interest 的调用方判断哪个 predicate 成立，现已在同一尚未激活的 ABI v3 中把
+  让多-bit interest 的调用方判断哪个 predicate 成立，现已在同一尚未激活的 ABI v4 中把
   `a3.high32` 固定为与 sequence 同 snapshot 的 readiness level、`a3.low32` 保持 spec index；不保留
   旧 zero-high-half 解释。sequence-only change 可返回 level=0 的 spurious success，非零 level 也只
   用于选择下一次 typed operation，不取代其 authority recheck。shared decoder、typed Native client 与
@@ -237,6 +238,18 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   operation-set、Prepared、跨 owner/lifecycle、错 epoch/right/shape 均零调用。production
   `ObjectAuthority` 仍显式拒绝 Clock：HiveBase producer + active facet + composite router 未在 C3
   接线前，不得把当前 `rdtime + fixed epoch` 迁移支架宣称为正式 Clock v1。
+- **Decision（2026-08-27，D127 MemoryControl/ABI v4）**：现有device layout projection只有
+  crate-private“trusted MM adapter”，不能证明生产caller。直接推进Native ABI到revision 4并分配
+  `HandleType::MemoryControl=20`；boot storage另增`BootHandleSourceKind::MemoryControl=9`，必须与唯一
+  BootMemoryHandoff同处exact MM root。control object在initial table中Prepared，D115联合MM Ready才
+  激活并绑定registry/control epoch；不可Close/Restrict/transfer，MM death先Revoking。v1只含
+  Project/Cancel/Observe/Acknowledge四项device-layout operation，不授权普通map/protect、MMIO或物理地址。
+  v1–v3均不保留decoder或BootGeneration兼容支路。
+- **Implementation gate（D127）**：当前Rust常量、HandleType、boot-root storage revision与producer仍是
+  v3/无MemoryControl，故ABI-4保持`ACTIVE`。下一原子切片必须同时更新shared/runtime/kernel ELF断言、
+  exact decoder/typed constructor与host/cross测试；随后独立机制切片实现bounded MemoryControlAuthority，
+  再由BootGeneration/materializer/Ready composite和production trap接线。任一producer缺失时type20
+  operation必须无副作用拒绝，不能暂时回落到role check或直接公开crate-private adapter。
 - **Goal**：在 `shared` 中固定 `KernelABIRevision`、`TrapAbiClass`、三类 logical call、`KernelStatus`、typed raw handle、deadline、invoke/wait/current-execution 的有界 wire 类型；同时建立独立 ABI 规格。
 - **Must include**：
   - exact revision 与 fail-closed mismatch；
@@ -253,7 +266,7 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
 ### CORE-1 Process、Thread 与 trap frame
 
 - **Status**：`IMPLEMENTED`
-- **Depends on**：ABI-3、P0-B。
+- **Depends on**：ABI-4、P0-B。
 - **Architecture**：`docs/architecture/kernel/process-thread-and-scheduling.md` §2.21.1–2、`docs/architecture/kernel/faults-and-interrupts.md` §2.24.7 / D100/D110。
 - **Progress (2026-08-20)**：第一轮纵向切换已经完成。
   - `Process` 只保留 `Live/Vacant/Retired`、地址空间 satp、迁移期 IPC queue/watcher、
@@ -359,7 +372,7 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
     2100 次切片及双 workspace close-out）通过。旧 syscall 文本债务同时从 87
     收紧到 84。
   - 2026-08-20 已收口此前 ABI 阻塞项：当时按 revision 1 修正 `HandleAttachment` 为
-    40 bytes；该历史 revision 现已由 Native ABI v3 取代，当前规格仍为
+    40 bytes；该历史 revision 现已由 Native ABI v4 取代，当前规格仍为
     40 bytes，新增 `u64 operation_budget_ceiling`；该标量只在 exact
     `(HandleType, InterfaceRevision)` domain 内解释，CPU/内存/I/O 等多维配额仍由
     CallContext/BudgetSet 记账。Restrict/Duplicate 使用 `a6:BufferHandle` 指向
@@ -399,7 +412,7 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
     SYSTEM MM 的 ResidentPage/大 Buffer 数据面、pager/真实服务输入、T4/T5 并发
     故障测试，以及 C7 对旧 0–12/runtime 的一次性删除。因此本任务仍是 `ACTIVE`；
     production publication 和 formal trap 已存在不等于 Native ABI runtime 已切换。
-- **Depends on**：CORE-1、ABI-3。
+- **Depends on**：CORE-1、ABI-4。
 - **Architecture**：`docs/architecture/system-model/capability-model.md` §2.4、`docs/architecture/kernel/ipc.md` §2.16.3/6、`docs/architecture/kernel/time-and-entropy.md` §2.23.1 / D69/D70/D82/D83/D109。
 - **Goal**：每个 Process 建立 typed local handle table；内核绑定可信 `(UserId,WorkspaceId,PackageInstanceId,ProcessId)`，调用时生成不可由 payload 覆盖的 CallerContext。
 - **Mechanics**：slot generation、type/right check、Close/Restrict/Duplicate、Borrow/Move/Delegate 原子 transfer、revoke epoch、deadline/budget ceiling、slot retirement。
@@ -551,7 +564,7 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
     receipt。失败保持全对象集不变，exact retry 可返回零工作量但同一 provider identity；queue
     或 in-flight Reply 都不能让 caller 永久等待。
   - canonical invocation descriptor parser 已接入真实 HandleTable/Buffer object 读取
-    边界：revision 3 最多 16 个额外 `u64` words、8 个 attachment、480 bytes，只接受
+    边界：revision 4 最多 16 个额外 `u64` words、8 个 attachment、480 bytes，只接受
     exact `header -> words -> attachments` 紧凑布局和 exact Buffer window。kernel 在
     grant/deadline/revocation 校验后只读取一次，再把结果保存到 fixed kernel-owned
     arrays；count 不一致、gap/尾随、脏保留位、非法 transfer mode 与重复 source slot
@@ -565,7 +578,7 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
     head 会先 terminal+cleanup 再继续 FIFO；Reply、Cancel、per-provider deadline 与
     provider death 都清理同一 reservation/BorrowScope。
   - result attachment 已实现反向 Reply Prepare → Success terminal publish → TakeResult
-    delivery/abandon。revision 3 result descriptor 不接收 scalar words，只允许
+    delivery/abandon。revision 4 result descriptor 不接收 scalar words，只允许
     Move/Delegate；Borrow 与“把当前 ReplyHandle 当 result source”在 effect 前拒绝。
     child grant 若在 terminal 后失效，TakeResult 保留 immutable terminal fact、返回独立
     delivery status、释放整组 reservation 并一次性消费。caller 在 Reply 前关闭全部
@@ -1651,7 +1664,7 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   链入Yield ecall，formal custom-target/ELF gate因而同时证明客户端寄存器桥可构建。该切片不新增
   BootRoot Ready或PM协议；这些必须先固定正式schema，不能从服务内联汇编旁路。
 - **Progress（2026-08-27，StartPermit typed commit boundary）**：LaunchAuthority/StartPermit
-  的三个 operation number 已从 kernel 私有常量上提为 `shared::kernel_abi` 的 ABI v3 唯一定义，
+  的三个 operation number 已从 kernel 私有常量上提为 `shared::kernel_abi` 的 ABI v4 唯一定义，
   不保留内核侧第二份公开编号。shared decoder 现在按 exact target type/op 先验证 Blocking、zero
   inline、有限 nonzero-epoch deadline、descriptor presence 与 control attachment count；lifecycle
   route 在读取 descriptor 或触发 terminal start failure 前再次验证同一 shape，并以同一
@@ -1720,7 +1733,7 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   Endpoint/machine/mapping typed reclaim已完成。三-root closed loop覆盖 service首次 fault、MM随后退出
   不覆盖首因和 exact retry。production router/statics仍待 C3 接线。
 - **Progress（2026-08-27，ordinary BootRoot ReadyFailed transaction）**：补齐普通 post-MM service
-  的 typed 初始化失败闭环。Native ABI v3 `current_execution operation=4` 固定
+  的 typed 初始化失败闭环。Native ABI v4 `current_execution operation=4` 固定
   `status + nonzero failure_digest`，不复用 caller-reported ProcessExit reason；kernel从 current Live
   StartFact派生 root identity，并固定 `ProcessSelf + InitializationFailed`。联合事务先完成D90 freeze，
   再以同一TerminationFact提交ledger `RootReadyFailed`与所有未启动permit Terminal；generic RootLost
@@ -1939,7 +1952,7 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   不可见、错误 count 零修改、exact abort release 与正式 publish。下一步仍需把 ProcessSelf、
   RootStartPermit、Endpoint pair、HiveBase facet、BootMonotonic 与 BootMemoryHandoff 各自的 typed
   producer 接到唯一 materializer journal；机制完成不等于 producer/receipt 闭环。
-- **Progress（2026-08-25，BootMemoryHandoff 渐进绑定 authority）**：Native ABI v3 的
+- **Progress（2026-08-25，BootMemoryHandoff 渐进绑定 authority）**：Native ABI v4 的
   `HandleType::BootMemoryHandoff=32` 已落到 generation-local 单槽线性对象：mint 先固定 exact
   generation/MM role/MM Process/prepared lifecycle epoch/registry snapshot，BootStaged 提交后再以
   exact target table 计算出的 `HandleTableSnapshotId` 推进为 Prepared；StartCommit 前的 arm plan
@@ -2250,7 +2263,7 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
 ### NATIVE-1 ScriptOS Native ELF、NativeLoadPlan 与 Rust custom target
 
 - **Status**：`TODO`
-- **Depends on**：ABI-3、MM-2、PKG-1、ASM-1、LIFE-1。
+- **Depends on**：ABI-4、MM-2、PKG-1、ASM-1、LIFE-1。
 - **Goal**：提供 Rust custom target、linker policy、CRT/`_start`、panic/allocator、StartupData/EnvBlock parser、最小 libOS 和 package builder；输出真实 `ET_DYN` PIE/PIC、`NT_SOS_ABI/IMPORTS`、content/runtime-semantic PackageRevision inputs与detached signed BuildProvenanceAttestation，先跑通 single-member LoadPlan，再以真实 `/deps` 多 ELF corpus 完成 edge-bound eager relocation、GOT/PLT、TLS/RELRO；StartCommit 前 exact ABI/InitialThreadPlan 核对。
 - **Required gates**：T1–T5；hello/coreutils 由 SDK 从零构建、malformed ELF corpus、segment/relocation overflow、ASLR 多次启动、W^X/text relocation、unknown note、dependency/version/symbol mismatch、两个版本并存、至少一个超出纯 `R_RISCV_RELATIVE` 的真实依赖调用、old kernel revision拒绝、无 runtime path/SONAME 搜索。
 - **Deletes**：`--oformat=binary` flat app、固定 VA image、PM copy image、QEMU loader app source。

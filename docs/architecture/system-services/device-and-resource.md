@@ -145,7 +145,7 @@ HandleType，也不向 Package Store暴露 LBA/key/control bytes。
 
 ## 3. DeviceHandle 对象与激活事务
 
-Native ABI v3 固定 `Device` type tag 19；18 已保留给 `EnvView`。一个 DeviceHandle
+Native ABI v4 固定 `Device` type tag 19；18 已保留给 `EnvView`。一个 DeviceHandle
 解析到内核 Device authority 中的 `(slot, object_generation)`，live record 至少固定：
 
 ```text
@@ -458,6 +458,12 @@ HPA/GPA，也不得请求超出 HiveBase receipt ceiling 的子窗口。
 4. HiveBase 以 lease/window 和内部 aperture reservation 预留 exact G-stage/MMIO
    resource mapping；返回的是 opaque aperture/page-span fact，不向 VU 暴露物理地址；
 
+第1项的生产入口由D127 `MemoryControl` capability承担，不是kernel对SYSTEM role的环境特判。
+该root-pinned handle只存在于exact MM initial table并在联合Ready激活；`Project`调用仍由MM选择GVA，
+kernel只做generation/range/guard/overlap机械核对。Ready前、MM Revoking、错误caller/epoch或把handle
+转交driver的尝试必须在projection mutation前失败。DeviceHandle不能调用MemoryControl，
+MemoryControl也不授予window/aperture，因此四个authority没有合并。
+
 成功提交联合固定VS PTE、G-stage mapping、TLB shootdown所需事实和
 `DeviceMmioAttachment(device, lease_epoch, window, AS generation, GVA, length,
 VirtualLayoutReservationId, DeviceApertureId, mapping_operation, unmap_operation?)`。Live MMIO attachment
@@ -514,6 +520,11 @@ acknowledgement 后把同一 registry slot 推进到下一 generation或在 gene
 acknowledgement 前，普通 placement
 和 D90 都继续被该 reservation 阻塞。尚未消费的 `DeviceReserved` 只能由 SYSTEM MM 显式取消并先进入
 `Released`，Device/driver 失败路径不得代签释放。
+
+观察/确认同样走MemoryControl v1，而不是读取kernel内部表或相信Device provider回报。`Observe`在
+Prepared/DeviceLive/DeviceClosing时返回exact attachment+mapping identity，在DeviceReserved/Released
+时返回零identity；ack后同generation丢回复重试由last-release tombstone精确成功。错误AddressSpace、
+reservation generation或control epoch都失败，不得因为raw slot相同而命中。
 
 AddressSpace 的 device ledger 与 `MappingRecord<MemoryObject>`/ResidentPage ledger 是两个
 所有权域。普通 `unmap/protect/query_resident` 遇到 device owner 必须

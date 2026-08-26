@@ -1162,6 +1162,15 @@ handoff authority 还必须保存单调 boot-generation high-water；无论 rele
 Prepared 还是 Armed，都不得为同一或更旧 BootGeneration 重铸替代 object。新的 object 只可能
 属于更大的 generation，并使用推进后的 object generation。
 
+D127 为同一 MM root 的 sealed InitialHandlePlan 另外要求唯一
+`BootHandleSourceKind::MemoryControl`。它不是 handoff 的第二个引用：materializer建立独立的
+Prepared、root-pinned runtime control object，binding固定同一generation/root/MM Process/
+LifecycleEpoch/AddressSpace与InitialHandleTable snapshot。boot semantic verifier必须证明
+MemoryControl和BootMemoryHandoff intent恰好各一个且同root，不能由PM、磁盘resource key或普通
+Endpoint补出。联合MM Ready gate在handoff consume和registry接管后才激活MemoryControl并绑定
+registry digest/control epoch；Ready前所有runtime operation均拒绝。MM退出时由generation/lifecycle
+closure撤销它，不能借普通Close或transfer绕过清理。
+
 SYSTEM MM 通过 sealed initial table 中的 exact `BootMemoryHandoff` 读取 immutable import stream，但
 读取数据与提交权威严格分开。stream 由 handoff-owned、bounded、sealed、`RO+NX` temporary import
 window 承载；materializer在 MM `InitialLayoutSeal` 前完成 canonical encoding、tail-zero、digest 与

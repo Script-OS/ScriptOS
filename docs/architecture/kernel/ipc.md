@@ -840,7 +840,7 @@ inline storage 而增加第二种公开 Buffer handle 或恢复 SharedMutable �
 arena 尚未由 production StartCommit/operation 铸造 handle，也不提供 WaitSource；它
 只证明真实对象 generation、引用和 descriptor 读取边界已经不再依赖 fake accessor。
 
-控制 Buffer 的引导入口固定为 Native ABI v3 `ProcessSelf::SnapshotControlBuffer`，不新增
+控制 Buffer 的引导入口固定为 Native ABI v4 `ProcessSelf::SnapshotControlBuffer`，不新增
 `BufferFactory` handle或SYSTEM服务。它只允许当前Live Process把自己当前AddressSpace中的
 `1..=480` bytes做一次受检复制，成功后返回与原VA脱钩的kernel-owned immutable Buffer。
 内核必须先核对ProcessSelf grant、lifecycle/AddressSpace、完整U=1 readable resident range、

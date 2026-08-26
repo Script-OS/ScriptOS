@@ -1,11 +1,12 @@
-# ScriptOS Native kernel ABI v3
+# ScriptOS Native kernel ABI v4
 
 > 维护说明（2026-08-27）：Native ABI v1/v2 都从未激活。v2 只固定了
-> `BootMemoryHandoff` type tag；v3 首次增加普通 BootRoot 的 typed Ready/ReadyFailed 声明。当前
-> 权威规格直接取代 v1/v2，不保留 decoder、target 或 compatibility route。
+> `BootMemoryHandoff` type tag；v3 增加普通 BootRoot 的 typed Ready/ReadyFailed 声明但仍未激活；
+> D127 的 `MemoryControl` 使当前权威规格直接推进为v4并取代v1–v3，不保留decoder、target或
+> compatibility route。
 
 本文是 D110 的定量执行规格。`docs/architecture/kernel/faults-and-interrupts.md` 决定职责和安全语义，
-本文决定 revision 3 的位布局、寄存器、保留位和失败行为，
+本文决定 revision 4 的位布局、寄存器、保留位和失败行为，
 `crates/shared/src/kernel_abi.rs` 是 Rust 侧可执行定义。三者冲突时必须停止实现并
 同时修正，不能让汇编、Rust wrapper 和内核各自保留一份“差不多相同”的常量。
 
@@ -23,7 +24,7 @@ BootGeneration、`StartCommit` exact revision、新最小服务闭包启用和�
 
 ## 1. 版本和适用范围
 
-| 字段 | v3 值 | 含义 |
+| 字段 | v4 值 | 含义 |
 |---|---:|---|
 | `KernelABIRevision` | `3` | NativeLoadPlan、StartCommit 和启动描述必须 exact match |
 | `TrapAbiClass` | `1` | `ScriptOsNative`；当前不启用 foreign/Linux route |
@@ -31,7 +32,7 @@ BootGeneration、`StartCommit` exact revision、新最小服务闭包启用和�
 | byte order | little-endian | descriptor 和 attachment 的整数编码 |
 
 revision 不是 capability negotiation。应用不能靠探测未知 syscall 选择旧路径，也
-不能请求“至少 revision 3”。assembler 先根据 ELF requirement 生成
+不能请求“至少 revision 4”。assembler 先根据 ELF requirement 生成
 NativeLoadPlan，内核在 StartCommit 再核对 exact revision；不匹配时进程没有任何
 用户态执行机会。
 
@@ -42,7 +43,7 @@ reserved bit/field 必须为零，reserved/unknown enum tag、call、operation�
 字段纳入 canonical digest/审计事实并补齐正反向测试；不能只在旧 decoder 中把某个保留值改成
 可接受。预留区间不承诺未来一定使用，也不形成对当前二进制的后向兼容义务。
 
-v3 只定义三种 `KernelCall`：
+v4 只定义三种 `KernelCall`：
 
 | `a7` | 名称 | 所有者 |
 |---:|---|---|
@@ -69,10 +70,10 @@ VU 用 `ecall` 进入 VS kernel：
 - trap entry 在把完整用户可见状态保存到当前 Thread 的 kernel-owned trap frame
   以前，不得借用其中任何寄存器。内核栈和 trap frame 都不放在用户栈。
 - 返回前强制形成 VU `sstatus`：清除 supervisor privilege、SUM、MXR、内核
-  interrupt 和未保存 extension state 的可注入位。v3 的确切 mask 与 frame
+  interrupt 和未保存 extension state 的可注入位。v4 的确切 mask 与 frame
   布局由下一节固定。
 - NativeLoadPlan 未声明 FPU/vector execution class 时，相应指令 fault；声明后必须
-  按 Thread 所有权保存/恢复。v3 不允许“能执行但跨线程不保存”的中间状态。
+  按 Thread 所有权保存/恢复。v4 不允许“能执行但跨线程不保存”的中间状态。
 
 ### 2.1 RV64 integer trap frame 与 domain 切换
 
@@ -110,7 +111,7 @@ TrapFrame (repr(C), align 8, size 0x108)
 5. 返回时先恢复 exact `CURRENT_CTX`/AddressSpace，再把 frame 指针写回
    `sscratch`，最后恢复整数寄存器并 `sret`。
 
-v3 当前唯一可运行的 execution class 是 `NativeRv64Integer`。每次返回都执行：
+v4 当前唯一可运行的 execution class 是 `NativeRv64Integer`。每次返回都执行：
 
 ```text
 sstatus &= !0x000c_6702  # clear SIE|SPP|VS[1:0]|FS[1:0]|SUM|MXR
@@ -121,7 +122,7 @@ sstatus |=  0x0000_0020  # set SPIE; sret 后 VU interrupt enable
 per-Thread extension save area、dirty-state ownership 和 context-switch probe 前，
 任何 FPU/vector 指令都必须 fault，不能只在某些 Thread 或某些切换路径上偶然可用。
 
-阻塞操作必须提供 BootMonotonic 上的有限绝对 deadline。v3 没有“永不超时”
+阻塞操作必须提供 BootMonotonic 上的有限绝对 deadline。v4 没有“永不超时”
 sentinel；`u64::MAX` 只是普通 tick 值，若超出调用者或平台可表达范围必须拒绝。
 deadline 由 `ticks:u64 + clock_epoch:u32 + reserved:u32` 表示，reserved 必须为零。
 相对 timeout、wall clock、错误 ClockEpoch 或比既有 grant/invocation ceiling 更晚的
@@ -148,14 +149,14 @@ deadline 都不能被静默修正。
 - handle 值只能出现在 ABI 指定的 target/result/attachment 槽。provider payload
   中碰巧相同的整数永远不被解释为 handle。
 
-v3 类型标签为：Endpoint 1、Reply 2、Invocation 3、Process 4、Thread 5、
+v4 类型标签为：Endpoint 1、Reply 2、Invocation 3、Process 4、Thread 5、
 Buffer 6、SharedRegion 7、Clock 8、StartPermit 9、HiveBaseGateway 10、
 ByteSource 11、ByteSink 12、Namespace 13、Directory 14、File 15、
-AddressSpace 16、LaunchAuthority 17、EnvView 18、Device 19。20–31 保留给
+AddressSpace 16、LaunchAuthority 17、EnvView 18、Device 19、MemoryControl 20。21–31 保留给
 内核核心类型；`BootMemoryHandoff` 固定为 32；33–63 保留给 boot/system
 线性 authority 类型；64–65535 未分配。所有未分配或未知 tag 必须 fail closed，不能
 按数值猜测 object kind、rights 或接口。EnvView 由 MM-1/LIFE-1/ENV-1 定义；Device
-由 DEV-1 定义。新增 type tag 仍需要新的 ABI revision；同一 type 的 provider
+由 DEV-1 定义；MemoryControl 由 D127/MM-1 定义。新增 type tag 仍需要新的 ABI revision；同一 type 的 provider
 interface 演进使用独立的 InterfaceRevision，不消耗 kernel ABI tag。
 
 这里的 `HandleType::BootMemoryHandoff = 32` 只属于 Native generational handle 的
@@ -302,7 +303,7 @@ generation-local Buffer arena 与 formal trap 必须和真实 BootGeneration own
 | 32..39 | `InvokeMode` | Blocking=0、Start=1、Send=2、Receive=3 |
 | 40..47 | inline count | 0..2 |
 | 48..55 | attachment count | 0..8 |
-| 56..63 | flags | v3 必须为 0 |
+| 56..63 | flags | v4 必须为 0 |
 
 target、control、deadline、两个 inline word 足以覆盖 common fast path。任何超出
 inline 的 scalar word 或任何 handle attachment 都使用 `a6:BufferHandle`，不传裸
@@ -333,12 +334,12 @@ u32 context_handle_low
 u32 context_handle_high
 ```
 
-`flags` revision 3 只定义 bit 0 `DELEGATED`，其余位必须为 0。普通 OwnCall 要求
+`flags` revision 4 只定义 bit 0 `DELEGATED`，其余位必须为 0。普通 OwnCall 要求
 `flags=0` 且两个 context words 都为 0；`DELEGATED=1` 时两者按 little-endian 组合成一个
 非零 local `ReplyHandle`，它必须具有 `REPLY_DELEGATE` 并绑定当前 provider 的 live、已
 Receive、未 terminal parent Invocation。这个 handle 只授权派生 CallContext，不计入
 attachment_count、不转移给 child，也不替代 endpoint target；同一 Reply object 的任何
-duplicate alias 也不能同时出现在 attachment 中。revision 3 只允许
+duplicate alias 也不能同时出现在 attachment 中。revision 4 只允许
 InvokeStart/Blocking 使用 `DELEGATED`；Send/Receive/meta operation 一律拒绝。
 
 Reply interface revision 1 的 rights 固定为 bit 0 `REPLY_USE`、bit 1
@@ -347,14 +348,14 @@ Reply interface revision 1 的 rights 固定为 bit 0 `REPLY_USE`、bit 1
 `REPLY_USE`，此后同一个 Reply object 仍可回复但不能派生 child；Duplicate 不重置 object-level
 consumed 状态，也不能扩大被移除的 right。
 
-revision 3 只接受唯一的紧凑布局，不接受等价但不同的 offset：
+revision 4 只接受唯一的紧凑布局，不接受等价但不同的 offset：
 
 - `word_count == 0` 时 `words_offset = 0`，否则 `words_offset = 32`；
 - `attachment_count == 0` 时 `attachments_offset = 0`，否则
   `attachments_offset = 32 + word_count * 8`；
 - `total_bytes = 32 + word_count * 8 + attachment_count * 40`，且
   BufferHandle 的授权窗口长度必须恰好等于 `total_bytes`；
-- 因而 revision 3 的 descriptor 最大为 `32 + 16*8 + 8*40 = 480`
+- 因而 revision 4 的 descriptor 最大为 `32 + 16*8 + 8*40 = 480`
   bytes。更大的数据必须作为 operation schema 声明的 typed BufferHandle 传递，不能
   扩大控制 descriptor。
 
@@ -414,7 +415,7 @@ BorrowScope 终点。
 也不会把尚未出队的附件提前暴露给 provider。任何阶段都不得出现“消息没有正式发布
 但 source Move 已丢失”或“附件可见但可信 CallerContext 尚未交付”的半状态。
 
-result attachment 复用同一 32-byte header/40-byte attachment record，但 revision 3
+result attachment 复用同一 32-byte header/40-byte attachment record，但 revision 4
 的 result descriptor 必须 `word_count=0`，且只允许 `Move | Delegate`；`Borrow` 没有
 跨 Reply 存续的可信 BorrowScope，必须拒绝。Reply 在 terminal 以前为 caller 预留全部
 不可见 slots：若 `Success` 赢得唯一 terminal，才发布 reservation 并永久消费 Move；
@@ -516,7 +517,7 @@ Blocking 严格等价于 Start、等待 InvocationHandle、TakeResult 的融合�
 Receive 严格等价于等待 Endpoint readiness 后取一个请求。fast path 只减少切换，
 不改变 CallId、deadline、ReplyHandle、cancel、资源归因和错误。
 
-### 4.3 LaunchAuthority / StartPermit：StartCommit schema（v3，D113）
+### 4.3 LaunchAuthority / StartPermit：StartCommit schema（v4，D113）
 
 StartCommit 是 assembler 启动普通进程的唯一入口。它原子发布 Process 内部的
 immutable ExecutionContext 与目标 HandleTable、AddressSpace 和初始 Thread；启动
@@ -734,6 +735,60 @@ schema/digest 做全等复核。窗口必须是 sealed `RO+NX`、仅当前 MM �
 不可再用；不允许保留 `SnapshotDescribe/SnapshotRead` decoder、第二个 Buffer transport或raw pointer
 fallback。完整 stream revision/record schema 属于 boot-memory import storage interface，见
 [`memory-service.md`](../../architecture/system-services/memory-service.md)，不得从 Rust struct layout推导。
+
+#### MemoryControl v1（D127）
+
+`MemoryControl=20` 是 exact SYSTEM MM 的 root-pinned runtime kernel-control capability；它与
+one-shot `BootMemoryHandoff=32` 是两个对象。boot initial-handle storage schema 以独立的
+`BootHandleSourceKind::MemoryControl=9` 声明它；两个编号域禁止 cast。每个 BootGeneration 恰好一个
+MemoryControl intent，并与唯一 BootMemoryHandoff intent 位于同一 MM root。control object 在
+materialization 时为 Prepared，只有 D115 联合 MM Ready 提交才能绑定 imported registry digest/
+MemoryControlEpoch 并推进 Active。Ready 前调用返回 `WrongState`，不能把 role check 当临时授权。
+
+MemoryControl handle 不能经普通 meta Close/Restrict/Duplicate 操纵，也不能作为 IPC attachment
+Move/Delegate/Borrow。MM 退出走 `ProcessExitDeclare`；generation teardown/replacement由内核先使其
+Revoking、拒绝新 mutation，再完成 layout/pager/device closure。M1 不支持原地 replacement。
+
+v1 interface 固定：
+
+```text
+InterfaceId              [0x534f_534d_454d_4354, 0x0000_0000_0000_0001]
+InterfaceRevision        1
+OperationSetId           0x534f_534d_4354_0001
+rights                   Project=bit0, Cancel=bit1, Observe=bit2, Acknowledge=bit3
+known-rights mask        0x0000_0000_0000_000f
+```
+
+所有 operation 使用 `a7=0 cap_invoke`、Blocking、inline=0、attachment=0、有限
+BootMonotonic deadline；`a6` 必须是 immutable BufferHandle，descriptor words 按 little-endian u64
+解释，reserved bits必须为零。`AddressSpaceId` 编码固定为 `low32=slot, high32=generation`，两者都由
+kernel结合当前 active MemoryControl重新核对；它不是 capability。
+
+| operation | id/right | descriptor words | success `a1..a3` |
+|---|---|---|---|
+| `ProjectDeviceLayoutReservation` | 1/bit0 | 5 words：AS identity、`VirtualLayoutReservationId`、GVA、length、flags(bit0=writable) | 全零 |
+| `CancelUnconsumedDeviceLayoutReservation` | 2/bit1 | 2 words：AS identity、reservation | 全零 |
+| `ObserveDeviceLayoutReservation` | 3/bit2 | 2 words：AS identity、reservation | `a1=phase`、`a2=attachment identity`、`a3=DeviceMappingId` |
+| `AcknowledgeDeviceLayoutRelease` | 4/bit3 | 2 words：AS identity、reservation | 全零 |
+
+reservation 使用既有 nonzero `slot:32 + generation:32` 编码。Project 的 GVA/length必须4KiB对齐、
+checked range完整，flags除bit0外为零；一次 operation 的 schema units定义为`length/4KiB`，不得超过
+handle grant ceiling。其余三项 units=1。Project 对相同 identity/range/perms幂等；同reservation但
+任一字段不同返回`AlreadyCompleted`或`StalePermit`且零副作用。
+
+Observe 的 phase 稳定值为 `DeviceReserved=1, Prepared=2, DeviceLive=3, DeviceClosing=4,
+Released=5`。`a2` 在存在 attachment 时编码`low32=slot, high32=generation`，`a3`为非零 mapping id；
+DeviceReserved/Released 的 `a2=a3=0`。ack 后对旧 exact reservation 的观察仍从 last-release tombstone
+返回 Released；错误 AddressSpace或generation返回 stale。Observation只是恢复信息，不是 capability、
+terminal receipt或新授权，也不返回GPA/HPA。
+
+kernel route 必须先解析 caller table 中 exact type20 object，再全等验证 current sealed caller、Live
+StartFact、MM Process/LifecycleEpoch/AddressSpace、BootGeneration、MemoryControlEpoch 与 Active state，
+最后才解析 target identity并进入 AddressSpace projection gate。payload 不能自报MM/root/workspace。
+Project只保存MM已选择的虚拟区间并做机械overlap/guard/phase核对，不选择GVA、不发布PTE、不授权
+MMIO；Device Map仍需独立DeviceHandle、driver binding与HiveBase aperture。完整状态机见
+[`memory-service.md`](../../architecture/system-services/memory-service.md) 与
+[`device-and-resource.md`](../../architecture/system-services/device-and-resource.md)。
 
 **StartFact 的 InitialLayoutSealDigest canonical 字节格式**（当前实现阶段）：
 
@@ -961,7 +1016,7 @@ SyncEpoch + MappingEpoch`，校验对齐、width、mapping right 和对象同步
 u64、user_key u64。BufferHandle 至少覆盖 `count * 32` bytes，kernel 只读取这个
 有界前缀。count=0 表示 sleep-until deadline，不创建另一个 timer/sleep 对象。
 
-`StartPermit` 的 v3 interest mask 只有 bit0 `CommitEligible` 和 bit1 `Terminal`。前者表示
+`StartPermit` 的 v4 interest mask 只有 bit0 `CommitEligible` 和 bit1 `Terminal`。前者表示
 BootGeneration ledger 中该 root 的 exact direct StartAfter mask 已全部 Ready；后者表示
 permit 已 Commit/Abort，或 generation 已 Unhealthy。其它 bit 必须在任何 registration
 之前返回 `InvalidDescriptor`。StartPermit 保持 rights=0：它是不可分割、不可委托的
@@ -977,7 +1032,7 @@ sequence`、`a3.low32=0`、`a3.high32=observed readiness level`。level 与 sequ
 用于选择下一次 typed operation，该 operation 仍自行重查 authority/state。
 
 返回 level 是 wait API 可用性的必要部分：一个 interest mask 可以包含多个 bit，若只返回 sequence，
-调用方无法区分哪个 predicate 成立，只能用有副作用 operation 猜状态或再阻塞一次。ABI v3 尚未
+调用方无法区分哪个 predicate 成立，只能用有副作用 operation 猜状态或再阻塞一次。ABI v4 尚未
 激活，因此本 schema 直接取代此前文档中的 zero/high-reserved 结果，不保留旧 decoder。对
 StartPermit，level 只能包含 `CommitEligible|Terminal`；runtime typed result 拒绝未知 bit、非零
 WaitOne spec index 或 dirty user key。Terminal 与 CommitEligible 若同时可见，协调者必须优先按
@@ -1056,7 +1111,7 @@ Process 保持 Frozen/ExitPending 并升级 workspace generation unhealthy，绝
 
 ## 7. KernelStatus
 
-v3 的稳定值如下：
+v4 的稳定值如下：
 
 | value | status | boundary |
 |---:|---|---|
@@ -1090,7 +1145,7 @@ provider 的 `NotFound`、文件错误、包解析失败、terminal profile 错�
 ## 8. 实现和验证门
 
 当前 Rust 定义已经锁定 enum 值、handle roundtrip、invalid bits、控制字 ceiling、
-reserved bits 和 wire size。ABI-3 仍保持 `ACTIVE`，直到以下门全部完成：
+reserved bits 和 wire size。ABI-4 仍保持 `ACTIVE`，直到以下门全部完成：
 
 1. CORE-1 已完成先保存后使用、`sstatus`、integer-only FPU/vector policy、
    `sscratch` nested-trap 规则和真实 QEMU roundtrip；x1–x31 canary 已在既有
@@ -1159,5 +1214,5 @@ reserved bits 和 wire size。ABI-3 仍保持 `ACTIVE`，直到以下门全部�
    preservation probe 和 fast/slow 等价测试全部留下可复现证据。
 
 在这些门完成前，文档中的数值已经是实现输入，但不能声称系统已经运行 Native
-ABI v3。这个区分是有意的：先把契约变成可测试对象，再让 runtime 一次性切换，
+ABI v4。这个区分是有意的：先把契约变成可测试对象，再让 runtime 一次性切换，
 不制造长期兼容层。

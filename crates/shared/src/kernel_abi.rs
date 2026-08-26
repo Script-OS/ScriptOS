@@ -1,8 +1,8 @@
-//! ScriptOS Native kernel ABI revision 3 的线级契约。
+//! ScriptOS Native kernel ABI revision 4 的线级契约。
 //!
 //! 本模块只描述“位如何解释”，不放进程、调度、授权或 provider 策略。所有
 //! 来自非可信调用方的整数都必须先经过本模块定义的解码和保留位校验，不能
-//! 直接转成 Rust `enum`。完整寄存器语义见 `docs/interfaces/kernel-abi/native-abi-v3.md`。
+//! 直接转成 Rust `enum`。完整寄存器语义见 `docs/interfaces/kernel-abi/native-abi-v4.md`。
 
 use core::mem::{align_of, size_of};
 
@@ -277,7 +277,7 @@ pub const META_OPERATION_RESTRICT: OperationId = OperationId(0xffff_ff01);
 pub const META_OPERATION_DUPLICATE: OperationId = OperationId(0xffff_ff02);
 
 /// LaunchAuthority / StartPermit are kernel-intrinsic interfaces. Their operation numbers are
-/// part of Native ABI revision 3 and therefore live in the shared wire schema rather than in a
+/// part of Native ABI revision 4 and therefore live in the shared wire schema rather than in a
 /// kernel implementation module.
 pub const LAUNCH_AUTHORITY_OPERATION_START_PREPARE: OperationId = OperationId(1);
 pub const START_PERMIT_OPERATION_STAGE_HANDLES: OperationId = OperationId(1);
@@ -556,9 +556,9 @@ impl AbsoluteDeadline {
 
 /// 每次调用允许直接放在 `a4..a5` 的小参数数量。
 pub const MAX_INLINE_WORDS: u8 = 2;
-/// revision 3 的每次调用 attachment 上限。
+/// revision 4 的每次调用 attachment 上限。
 pub const MAX_HANDLE_ATTACHMENTS: u8 = 8;
-/// revision 3 invocation descriptor 中的额外 `u64` 参数上限。
+/// revision 4 invocation descriptor 中的额外 `u64` 参数上限。
 pub const MAX_DESCRIPTOR_WORDS: u16 = 16;
 /// canonical header + 16 words + 8 attachments 的最大精确窗口。
 pub const MAX_INVOCATION_DESCRIPTOR_BYTES: u32 = 32 + 16 * 8 + 8 * 40;
@@ -578,7 +578,7 @@ pub const RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES: usize = RECEIVED_INVOCATION_EN
     + MAX_HANDLE_ATTACHMENTS as usize * 8;
 pub const RECEIVED_INVOCATION_EXPECTS_REPLY: u16 = 1 << 0;
 pub const RECEIVED_INVOCATION_DELEGATED: u16 = 1 << 1;
-/// revision 3 的单次 wait-many 目标上限。
+/// revision 4 的单次 wait-many 目标上限。
 pub const MAX_WAIT_SPECS: u8 = 16;
 
 /// `StartPermit` 的内在 wait facet：exact StartAfter 依赖已全部 Ready，
@@ -592,7 +592,7 @@ pub const START_PERMIT_READY_MASK: u32 =
 /// `cap_invoke.a1` 的位级控制字。
 ///
 /// 低到高依次为 operation:32、mode:8、inline_count:8、attachment_count:8、
-/// flags:8。revision 3 的 flags 必须为 0。
+/// flags:8。revision 4 的 flags 必须为 0。
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CapInvokeControl(u64);
@@ -680,7 +680,7 @@ impl WaitOperation {
 
 /// `wait_control.a0` 的位级控制字。
 ///
-/// operation:8、spec_count:8、flags:16、reserved:32；revision 3 中 flags 与
+/// operation:8、spec_count:8、flags:16、reserved:32；revision 4 中 flags 与
 /// reserved 都必须为 0。
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -901,7 +901,7 @@ pub struct GrantRestriction {
     pub operation_budget_ceiling: u64,
     pub deadline_epoch: u32,
     pub delegation_depth: u8,
-    /// revision 3 必须全部为 0。
+    /// revision 4 必须全部为 0。
     pub reserved: [u8; 3],
 }
 
@@ -983,7 +983,7 @@ impl GrantRestriction {
 pub struct InvocationDescriptorHeader {
     pub abi_revision: u32,
     pub header_bytes: u16,
-    /// revision 3 只允许 [`INVOCATION_DESCRIPTOR_DELEGATED`]。
+    /// revision 4 只允许 [`INVOCATION_DESCRIPTOR_DELEGATED`]。
     pub flags: u16,
     pub word_count: u16,
     pub attachment_count: u16,
@@ -1528,7 +1528,7 @@ impl ReceivedInvocationEnvelope {
 pub struct WaitSpec {
     pub target: RawHandle,
     pub interests: u32,
-    /// revision 3 必须为 0。
+    /// revision 4 必须为 0。
     pub flags: u32,
     pub expected: u64,
     pub user_key: u64,
