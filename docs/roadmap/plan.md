@@ -1016,6 +1016,18 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   legacy QEMU VERIFY在guest执行前因当前`sos-kernel`LOAD尾`0x8520f020`与固定
   `service-mm@0x85200000`重叠而被QEMU拒绝，故本条没有伪称运行证据。C7前必须恢复冻结harness或先由
   test BootGeneration无缺口替代它，不能继续把当前旧harness记作可运行T3基线。
+- **Progress（2026-08-27，formal private Device MMIO transport）**：shared private extension以append-only
+  `7..=11` 增加`PrepareMmio/CommitMmio/AbortMmio/UnmapMmio/ReleaseMmio`，不改写旧`0..=6`。
+  六字request只携带lease/aperture、window range与operation，workspace/root/VMID/hart mask/HPA都不在
+  payload中；所有reserved word、缩窄和bool均严格校验。formal trap现在只在record-embedded
+  workspace/root/decision-hart、exact hgatp和`scause=10`全部一致时，把Device extension交给同一
+  `BootPrivateHandoffOwner`；owner同时持有bounded aperture authority与已发布
+  `BootWorkspaceGStageOwner`，因而没有第二个G-stage/residency权威。冻结的legacy `GuestContext`路径对
+  MMIO function恒返WrongState。SoS侧typed register adapter完成exact prepare/commit/unmap/release重建，
+  malformed或unknown committed response会保留aperture并隔离整个transport generation。host kernel 377 tests、
+  HiveBase RISC-V cross check通过；本切片没有绕过上一条披露的legacy QEMU LOAD重叠，也没有
+  宣称QEMU运行证据。Native `Device=19` CapInvoke、SYSTEM driver/Buffer adapter、DMA control object、
+  interrupt/queue/reset transport仍是DEV-1的剩余gate。
 - **Required gates**：T1、T3–T5；外部 harness 对账 QEMU DTB 与 resource inventory；
   `-m` 最小值/256MiB/512MiB/1GiB 的全部 range 都被保留或纳管；`-smp 1/2/4` 的
   enabled hart 全部 online/schedulable；多 block image size 与多盘下 config capacity

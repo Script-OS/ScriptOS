@@ -1,7 +1,7 @@
 //! HiveBase physical-device 与 lease 的 bounded authority。
 //!
 //! 本模块不理解 kernel Process/AddressSpace，也不接受 workspace 自报。production gateway
-//! 必须先由 [`crate::workspace::current_resource_identity`] 从活动 guest 推导主体，再调用这里。
+//! 必须由 legacy `GuestContext` 或 formal record-embedded trap owner推导主体，再调用这里。
 //! 设备实际寄存器区只保存在 private resource spec 中；跨层 grant 只公开 window ceiling。
 
 #![allow(dead_code)]
@@ -652,6 +652,7 @@ pub struct PreparedMmioAperture {
 pub enum PrepareMmioApertureOutcome {
     Prepared(PreparedMmioAperture),
     AlreadyCommitted(DeviceMmioApertureGrant),
+    TerminalAborted,
 }
 
 /// HiveBase 的 bounded MMIO aperture authority。guest-physical first-fit 只比较同一
@@ -686,7 +687,9 @@ impl<const APERTURES: usize> MmioApertureAuthority<APERTURES> {
         operation: DeviceGatewayOperationId,
     ) -> Result<PrepareMmioApertureOutcome, DeviceAuthorityError> {
         if let Some(existing) = self.slots.iter().find_map(|slot| match *slot {
-            MmioApertureSlot::Prepared(record) | MmioApertureSlot::Live(record)
+            MmioApertureSlot::Prepared(record)
+            | MmioApertureSlot::Live(record)
+            | MmioApertureSlot::Aborted(record)
                 if record.lease == lease && record.operation == operation =>
             {
                 Some((*slot, record))
@@ -712,6 +715,7 @@ impl<const APERTURES: usize> MmioApertureAuthority<APERTURES> {
                 MmioApertureSlot::Live(_) => {
                     Ok(PrepareMmioApertureOutcome::AlreadyCommitted(record.grant()))
                 }
+                MmioApertureSlot::Aborted(_) => Ok(PrepareMmioApertureOutcome::TerminalAborted),
                 _ => unreachable!(),
             };
         }
@@ -826,12 +830,12 @@ impl<const APERTURES: usize> MmioApertureAuthority<APERTURES> {
             MmioApertureSlot::Unmapped { record, receipt }
                 if record.aperture == aperture && receipt.unmap_operation() == operation =>
             {
-                return Ok(receipt)
+                return Ok(receipt);
             }
             MmioApertureSlot::Released { record, receipt }
                 if record.aperture == aperture && receipt.unmap_operation() == operation =>
             {
-                return Ok(receipt)
+                return Ok(receipt);
             }
             _ => {}
         }
@@ -1405,7 +1409,7 @@ impl<const PINS: usize, const WORKSPACES: usize> DmaBackingPinAuthority<PINS, WO
             DmaBackingSlot::Unpinned { grant, .. } | DmaBackingSlot::Released { grant, .. }
                 if grant.unpin_operation() == operation =>
             {
-                return Ok(grant)
+                return Ok(grant);
             }
             _ => {}
         }
@@ -1838,7 +1842,7 @@ impl<const BINDINGS: usize> DmaDeviceBindingAuthority<BINDINGS> {
             | DmaDeviceBindingSlot::Released { receipt, .. }
                 if receipt.unmap_operation() == operation =>
             {
-                return Ok(receipt)
+                return Ok(receipt);
             }
             _ => {}
         }
@@ -3484,9 +3488,47 @@ fn resolution_words(resolution: PhysicalDeviceResolution) -> [u64; 8] {
     ]
 }
 
+fn mmio_grant_words(grant: DeviceMmioApertureGrant) -> [u64; 8] {
+    [
+        DeviceGatewayStatus::Success as u64,
+        grant.aperture().packed(),
+        grant.lease().packed(),
+        grant.lease_epoch(),
+        grant.workspace().packed(),
+        grant.operation().raw(),
+        grant.gpa_base(),
+        grant.page_count() as u64 | ((grant.writable() as u64) << 32),
+    ]
+}
+
+fn mmio_unmap_words(receipt: DeviceMmioUnmapReceipt) -> [u64; 8] {
+    [
+        DeviceGatewayStatus::Success as u64,
+        receipt.aperture().packed(),
+        receipt.lease().packed(),
+        receipt.lease_epoch(),
+        receipt.mapping_operation().raw(),
+        receipt.unmap_operation().raw(),
+        0,
+        0,
+    ]
+}
+
 /// VS-kernel→HS 私有 gateway 的唯一分发面。`args` 对应 guest a0..a5；workspace
 /// 永远从当前 guest 反查，args 中不存在 workspace 字段。
 pub fn gateway_dispatch(function: u64, args: [u64; 6]) -> [u64; 8] {
+    let workspace = match crate::workspace::current_resource_identity() {
+        Some(workspace) => workspace,
+        None => return failure(DeviceAuthorityError::InvalidSpec),
+    };
+    gateway_dispatch_for_workspace(function, args, workspace)
+}
+
+fn gateway_dispatch_for_workspace(
+    function: u64,
+    args: [u64; 6],
+    workspace: WorkspaceResourceIdentity,
+) -> [u64; 8] {
     let frozen = match crate::platform::frozen_receipt() {
         Some(receipt) => receipt,
         None => return failure(DeviceAuthorityError::WrongState),
@@ -3502,8 +3544,20 @@ pub fn gateway_dispatch(function: u64, args: [u64; 6]) -> [u64; 8] {
     if !authority.admits_frozen_inventory(frozen) {
         return failure(DeviceAuthorityError::WrongState);
     }
+    gateway_dispatch_base(function, args, workspace, authority)
+}
+
+fn gateway_dispatch_base<const DEVICES: usize, const LEASES: usize>(
+    function: DeviceGatewayFunction,
+    args: [u64; 6],
+    workspace: WorkspaceResourceIdentity,
+    authority: &mut PhysicalDeviceAuthority<DEVICES, LEASES>,
+) -> [u64; 8] {
     match function {
         DeviceGatewayFunction::PrepareLease => {
+            if args[1] == 0 || args[1] > u32::MAX as u64 || args[3..] != [0; 3] {
+                return failure(DeviceAuthorityError::InvalidSpec);
+            }
             let device = match PhysicalDeviceId::from_packed(args[0]) {
                 Some(device) => device,
                 None => return failure(DeviceAuthorityError::InvalidDevice),
@@ -3511,10 +3565,6 @@ pub fn gateway_dispatch(function: u64, args: [u64; 6]) -> [u64; 8] {
             let operation = match DeviceGatewayOperationId::new(args[2]) {
                 Some(operation) => operation,
                 None => return failure(DeviceAuthorityError::StaleOperation),
-            };
-            let workspace = match crate::workspace::current_resource_identity() {
-                Some(workspace) => workspace,
-                None => return failure(DeviceAuthorityError::InvalidSpec),
             };
             match authority.prepare_lease(device, workspace, args[1] as u32, operation) {
                 Ok(PrepareLeaseOutcome::Prepared(prepared)) => {
@@ -3528,6 +3578,9 @@ pub fn gateway_dispatch(function: u64, args: [u64; 6]) -> [u64; 8] {
             }
         }
         DeviceGatewayFunction::CommitLease => {
+            if args[2..] != [0; 4] {
+                return failure(DeviceAuthorityError::InvalidSpec);
+            }
             let lease = match DeviceLeaseId::from_packed(args[0]) {
                 Some(lease) => lease,
                 None => return failure(DeviceAuthorityError::InvalidLease),
@@ -3542,6 +3595,9 @@ pub fn gateway_dispatch(function: u64, args: [u64; 6]) -> [u64; 8] {
             }
         }
         DeviceGatewayFunction::AbortLease => {
+            if args[2..] != [0; 4] {
+                return failure(DeviceAuthorityError::InvalidSpec);
+            }
             let lease = match DeviceLeaseId::from_packed(args[0]) {
                 Some(lease) => lease,
                 None => return failure(DeviceAuthorityError::InvalidLease),
@@ -3556,6 +3612,9 @@ pub fn gateway_dispatch(function: u64, args: [u64; 6]) -> [u64; 8] {
             }
         }
         DeviceGatewayFunction::ReadLiveGrant => {
+            if args[1..] != [0; 5] {
+                return failure(DeviceAuthorityError::InvalidSpec);
+            }
             let lease = match DeviceLeaseId::from_packed(args[0]) {
                 Some(lease) => lease,
                 None => return failure(DeviceAuthorityError::InvalidLease),
@@ -3566,6 +3625,9 @@ pub fn gateway_dispatch(function: u64, args: [u64; 6]) -> [u64; 8] {
             }
         }
         DeviceGatewayFunction::ReadWindow => {
+            if args[2..] != [0; 4] {
+                return failure(DeviceAuthorityError::InvalidSpec);
+            }
             let lease = match DeviceLeaseId::from_packed(args[0]) {
                 Some(lease) => lease,
                 None => return failure(DeviceAuthorityError::InvalidLease),
@@ -3590,6 +3652,9 @@ pub fn gateway_dispatch(function: u64, args: [u64; 6]) -> [u64; 8] {
             ]
         }
         DeviceGatewayFunction::BeginRevoke => {
+            if args[2..] != [0; 4] {
+                return failure(DeviceAuthorityError::InvalidSpec);
+            }
             let lease = match DeviceLeaseId::from_packed(args[0]) {
                 Some(lease) => lease,
                 None => return failure(DeviceAuthorityError::InvalidLease),
@@ -3625,6 +3690,191 @@ pub fn gateway_dispatch(function: u64, args: [u64; 6]) -> [u64; 8] {
                 Err(error) => failure(error),
             }
         }
+        DeviceGatewayFunction::PrepareMmio
+        | DeviceGatewayFunction::CommitMmio
+        | DeviceGatewayFunction::AbortMmio
+        | DeviceGatewayFunction::UnmapMmio
+        | DeviceGatewayFunction::ReleaseMmio => failure(DeviceAuthorityError::WrongState),
+    }
+}
+
+/// Formal raw-kernel Device gateway. The caller identity is supplied only by the stopped
+/// record-embedded trap frame after the boot composite has verified workspace/root/hart
+/// provenance. The register payload never contains a workspace selector or host address.
+pub(crate) fn gateway_dispatch_formal<B: GStageMmioBackend, const APERTURES: usize>(
+    function: u64,
+    args: [u64; 6],
+    workspace: WorkspaceResourceIdentity,
+    apertures: &mut MmioApertureAuthority<APERTURES>,
+    backend: &mut B,
+) -> [u64; 8] {
+    let function = match DeviceGatewayFunction::from_raw(function) {
+        Some(function) => function,
+        None => return failure(DeviceAuthorityError::InvalidSpec),
+    };
+    if !matches!(
+        function,
+        DeviceGatewayFunction::PrepareMmio
+            | DeviceGatewayFunction::CommitMmio
+            | DeviceGatewayFunction::AbortMmio
+            | DeviceGatewayFunction::UnmapMmio
+            | DeviceGatewayFunction::ReleaseMmio
+    ) {
+        return gateway_dispatch_for_workspace(function as u64, args, workspace);
+    }
+    let frozen = match crate::platform::frozen_receipt() {
+        Some(receipt) => receipt,
+        None => return failure(DeviceAuthorityError::WrongState),
+    };
+    let authority = match authority_mut() {
+        Ok(authority) => authority,
+        Err(error) => return failure(error),
+    };
+    if !authority.admits_frozen_inventory(frozen) {
+        return failure(DeviceAuthorityError::WrongState);
+    }
+    gateway_dispatch_mmio(function, args, workspace, authority, apertures, backend)
+}
+
+fn gateway_dispatch_mmio<
+    B: GStageMmioBackend,
+    const DEVICES: usize,
+    const LEASES: usize,
+    const APERTURES: usize,
+>(
+    function: DeviceGatewayFunction,
+    args: [u64; 6],
+    workspace: WorkspaceResourceIdentity,
+    authority: &mut PhysicalDeviceAuthority<DEVICES, LEASES>,
+    apertures: &mut MmioApertureAuthority<APERTURES>,
+    backend: &mut B,
+) -> [u64; 8] {
+    match function {
+        DeviceGatewayFunction::PrepareMmio => {
+            if args[1] > u16::MAX as u64 || args[4] > 1 {
+                return failure(DeviceAuthorityError::InvalidSpec);
+            }
+            let lease = match DeviceLeaseId::from_packed(args[0]) {
+                Some(lease) => lease,
+                None => return failure(DeviceAuthorityError::InvalidLease),
+            };
+            let operation = match DeviceGatewayOperationId::new(args[5]) {
+                Some(operation) => operation,
+                None => return failure(DeviceAuthorityError::StaleOperation),
+            };
+            match apertures.prepare(
+                authority,
+                backend,
+                lease,
+                workspace,
+                args[1] as u16,
+                args[2],
+                args[3],
+                args[4] == 1,
+                operation,
+            ) {
+                Ok(PrepareMmioApertureOutcome::Prepared(prepared)) => [
+                    DeviceGatewayStatus::Success as u64,
+                    prepared.aperture.packed(),
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                ],
+                Ok(PrepareMmioApertureOutcome::AlreadyCommitted(grant)) => mmio_grant_words(grant),
+                Ok(PrepareMmioApertureOutcome::TerminalAborted) => {
+                    let mut words = [0; 8];
+                    words[0] = DeviceGatewayStatus::TerminalAborted as u64;
+                    words
+                }
+                Err(error) => failure(error),
+            }
+        }
+        DeviceGatewayFunction::CommitMmio | DeviceGatewayFunction::AbortMmio => {
+            if args[2..] != [0; 4] {
+                return failure(DeviceAuthorityError::InvalidSpec);
+            }
+            let aperture = match DeviceApertureId::from_packed(args[0]) {
+                Some(aperture) => aperture,
+                None => return failure(DeviceAuthorityError::InvalidLease),
+            };
+            let operation = match DeviceGatewayOperationId::new(args[1]) {
+                Some(operation) => operation,
+                None => return failure(DeviceAuthorityError::StaleOperation),
+            };
+            let prepared = PreparedMmioAperture {
+                aperture,
+                operation,
+            };
+            if function == DeviceGatewayFunction::CommitMmio {
+                match apertures.commit(backend, prepared) {
+                    Ok(grant) => mmio_grant_words(grant),
+                    Err(error) => failure(error),
+                }
+            } else {
+                match apertures.abort(authority, backend, prepared) {
+                    Ok(()) => [0; 8],
+                    Err(error) => failure(error),
+                }
+            }
+        }
+        DeviceGatewayFunction::UnmapMmio => {
+            if args[2..] != [0; 4] {
+                return failure(DeviceAuthorityError::InvalidSpec);
+            }
+            let aperture = match DeviceApertureId::from_packed(args[0]) {
+                Some(aperture) => aperture,
+                None => return failure(DeviceAuthorityError::InvalidLease),
+            };
+            let operation = match DeviceGatewayOperationId::new(args[1]) {
+                Some(operation) => operation,
+                None => return failure(DeviceAuthorityError::StaleOperation),
+            };
+            match apertures.unmap(authority, backend, aperture, operation) {
+                Ok(receipt) => mmio_unmap_words(receipt),
+                Err(error) => failure(error),
+            }
+        }
+        DeviceGatewayFunction::ReleaseMmio => {
+            if args[5] != 0 {
+                return failure(DeviceAuthorityError::InvalidSpec);
+            }
+            let receipt = DeviceMmioUnmapReceipt::new(
+                match DeviceApertureId::from_packed(args[0]) {
+                    Some(aperture) => aperture,
+                    None => return failure(DeviceAuthorityError::InvalidLease),
+                },
+                match DeviceLeaseId::from_packed(args[1]) {
+                    Some(lease) => lease,
+                    None => return failure(DeviceAuthorityError::InvalidLease),
+                },
+                args[2],
+                match DeviceGatewayOperationId::new(args[3]) {
+                    Some(operation) => operation,
+                    None => return failure(DeviceAuthorityError::StaleOperation),
+                },
+                match DeviceGatewayOperationId::new(args[4]) {
+                    Some(operation) => operation,
+                    None => return failure(DeviceAuthorityError::StaleOperation),
+                },
+            );
+            let Some(receipt) = receipt else {
+                return failure(DeviceAuthorityError::InvalidSpec);
+            };
+            match apertures.release(authority, receipt) {
+                Ok(()) => [0; 8],
+                Err(error) => failure(error),
+            }
+        }
+        DeviceGatewayFunction::PrepareLease
+        | DeviceGatewayFunction::CommitLease
+        | DeviceGatewayFunction::AbortLease
+        | DeviceGatewayFunction::ReadLiveGrant
+        | DeviceGatewayFunction::ReadWindow
+        | DeviceGatewayFunction::BeginRevoke
+        | DeviceGatewayFunction::ResolveResource => unreachable!("base gateway returned above"),
     }
 }
 
@@ -3879,7 +4129,8 @@ mod tests {
             .unwrap()
         {
             PrepareMmioApertureOutcome::Prepared(prepared) => prepared,
-            PrepareMmioApertureOutcome::AlreadyCommitted(_) => unreachable!(),
+            PrepareMmioApertureOutcome::AlreadyCommitted(_)
+            | PrepareMmioApertureOutcome::TerminalAborted => unreachable!(),
         };
         let grant = apertures.commit(&mut backend, prepared).unwrap();
         let revoke = devices.begin_revoke(lease, operation(3)).unwrap();
@@ -3907,6 +4158,124 @@ mod tests {
             PrepareLeaseOutcome::AlreadyCommitted(_) => unreachable!(),
         };
         assert_ne!(replacement.lease, lease);
+    }
+
+    #[test]
+    fn formal_mmio_register_dispatch_is_canonical_and_exactly_retryable() {
+        let (mut devices, lease, _) = live_test_device(DmaIsolation::NoIommuBounce);
+        let mut apertures = MmioApertureAuthority::<1>::new(
+            KernelDeviceApertureProfile::new(0x2000_0000, 0x2001_0000).unwrap(),
+        );
+        let mut backend = TestMmioBackend::default();
+        let prepared_words = gateway_dispatch_mmio(
+            DeviceGatewayFunction::PrepareMmio,
+            [lease.packed(), 0, 0, DEVICE_PAGE_BYTES, 1, 2],
+            workspace(),
+            &mut devices,
+            &mut apertures,
+            &mut backend,
+        );
+        assert_eq!(prepared_words[0], DeviceGatewayStatus::Success as u64);
+        let aperture = DeviceApertureId::from_packed(prepared_words[1]).unwrap();
+        assert_eq!(&prepared_words[2..], &[0; 6]);
+
+        let malformed = gateway_dispatch_mmio(
+            DeviceGatewayFunction::CommitMmio,
+            [aperture.packed(), 2, 1, 0, 0, 0],
+            workspace(),
+            &mut devices,
+            &mut apertures,
+            &mut backend,
+        );
+        assert_eq!(malformed[0], DeviceGatewayStatus::InvalidRequest as u64);
+        assert_eq!(backend.prepared, Some(aperture));
+
+        let grant = gateway_dispatch_mmio(
+            DeviceGatewayFunction::CommitMmio,
+            [aperture.packed(), 2, 0, 0, 0, 0],
+            workspace(),
+            &mut devices,
+            &mut apertures,
+            &mut backend,
+        );
+        assert_eq!(grant[0], DeviceGatewayStatus::Success as u64);
+        assert_eq!(grant[1], aperture.packed());
+        assert_eq!(grant[2], lease.packed());
+        assert_eq!(grant[4], workspace().packed());
+        assert_eq!(grant[5], 2);
+
+        let receipt = gateway_dispatch_mmio(
+            DeviceGatewayFunction::UnmapMmio,
+            [aperture.packed(), 3, 0, 0, 0, 0],
+            workspace(),
+            &mut devices,
+            &mut apertures,
+            &mut backend,
+        );
+        assert_eq!(receipt[0], DeviceGatewayStatus::Success as u64);
+        assert_eq!(receipt[4], 2);
+        assert_eq!(receipt[5], 3);
+        let released = gateway_dispatch_mmio(
+            DeviceGatewayFunction::ReleaseMmio,
+            [
+                receipt[1], receipt[2], receipt[3], receipt[4], receipt[5], 0,
+            ],
+            workspace(),
+            &mut devices,
+            &mut apertures,
+            &mut backend,
+        );
+        assert_eq!(released, [0; 8]);
+    }
+
+    #[test]
+    fn formal_mmio_retry_distinguishes_exact_terminal_abort_from_generic_stale() {
+        let (mut devices, lease, _) = live_test_device(DmaIsolation::NoIommuBounce);
+        let mut apertures = MmioApertureAuthority::<1>::new(
+            KernelDeviceApertureProfile::new(0x2000_0000, 0x2001_0000).unwrap(),
+        );
+        let mut backend = TestMmioBackend::default();
+        let request = [lease.packed(), 0, 0, DEVICE_PAGE_BYTES, 1, 2];
+        let prepared = gateway_dispatch_mmio(
+            DeviceGatewayFunction::PrepareMmio,
+            request,
+            workspace(),
+            &mut devices,
+            &mut apertures,
+            &mut backend,
+        );
+        let aperture = DeviceApertureId::from_packed(prepared[1]).unwrap();
+        assert_eq!(
+            gateway_dispatch_mmio(
+                DeviceGatewayFunction::AbortMmio,
+                [aperture.packed(), 2, 0, 0, 0, 0],
+                workspace(),
+                &mut devices,
+                &mut apertures,
+                &mut backend,
+            ),
+            [0; 8]
+        );
+        let terminal = gateway_dispatch_mmio(
+            DeviceGatewayFunction::PrepareMmio,
+            request,
+            workspace(),
+            &mut devices,
+            &mut apertures,
+            &mut backend,
+        );
+        assert_eq!(terminal[0], DeviceGatewayStatus::TerminalAborted as u64);
+        assert_eq!(&terminal[1..], &[0; 7]);
+
+        let drifted = gateway_dispatch_mmio(
+            DeviceGatewayFunction::PrepareMmio,
+            [lease.packed(), 0, 0, DEVICE_PAGE_BYTES, 0, 2],
+            workspace(),
+            &mut devices,
+            &mut apertures,
+            &mut backend,
+        );
+        assert_eq!(drifted[0], DeviceGatewayStatus::Stale as u64);
     }
 
     #[test]

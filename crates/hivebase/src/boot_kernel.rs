@@ -1840,7 +1840,8 @@ fn formal_hgatp_value(root: usize, vmid: u16) -> usize {
 }
 
 /// Enter the formal kernel from the record-embedded frame. This function has no legacy return
-/// path; every non-SBH1 trap is terminal and the old rotation dispatcher is unreachable.
+/// path; only the exact boot-handoff and Device private extensions may return, and the old
+/// rotation dispatcher is unreachable.
 pub(crate) unsafe fn enter_formal_kernel(frame: NonNull<BootKernelTrapFrame>) -> ! {
     _enter_formal_boot_kernel(frame.as_ptr())
 }
@@ -1863,26 +1864,48 @@ extern "C" fn boot_kernel_trap_handle(
         && scause == 10
         && sepc == frame.sepc
         && crate::context::this_hart() == frame.decision_hart
-        && crate::csr::read_hgatp() == frame.hgatp_value
-        && frame.regs[17] as u64 == shared::boot_private_handoff::BOOT_PRIVATE_HANDOFF_EXTENSION;
+        && crate::csr::read_hgatp() == frame.hgatp_value;
     if valid {
-        let result = crate::boot_private_handoff::dispatch_exchange(
-            frame.regs[16] as u64,
-            [
-                frame.regs[10] as u64,
-                frame.regs[11] as u64,
-                frame.regs[12] as u64,
-                frame.regs[13] as u64,
-                frame.regs[14] as u64,
-                frame.regs[15] as u64,
-            ],
-            workspace.expect("validated nonzero workspace identity"),
-            frame.hgatp_root,
-        );
-        if let Ok(words) = result {
-            for (index, word) in words.iter().enumerate() {
-                frame.regs[10 + index] = *word as usize;
+        let function = frame.regs[16] as u64;
+        let arguments = [
+            frame.regs[10] as u64,
+            frame.regs[11] as u64,
+            frame.regs[12] as u64,
+            frame.regs[13] as u64,
+            frame.regs[14] as u64,
+            frame.regs[15] as u64,
+        ];
+        let workspace = workspace.expect("validated nonzero workspace identity");
+        let handled = match frame.regs[17] as u64 {
+            shared::boot_private_handoff::BOOT_PRIVATE_HANDOFF_EXTENSION => {
+                crate::boot_private_handoff::dispatch_exchange(
+                    function,
+                    arguments,
+                    workspace,
+                    frame.hgatp_root,
+                )
+                .map(|words| {
+                    for (index, word) in words.iter().enumerate() {
+                        frame.regs[10 + index] = *word as usize;
+                    }
+                })
             }
+            shared::device_gateway::DEVICE_GATEWAY_EXTENSION => {
+                crate::boot_private_handoff::dispatch_device(
+                    function,
+                    arguments,
+                    workspace,
+                    frame.hgatp_root,
+                )
+                .map(|words| {
+                    for (index, word) in words.iter().enumerate() {
+                        frame.regs[10 + index] = *word as usize;
+                    }
+                })
+            }
+            _ => Err(crate::boot_private_handoff::BootPrivateHandoffOwnerError::InvalidRequest),
+        };
+        if handled.is_ok() {
             frame.sepc = sepc
                 .checked_add(4)
                 .unwrap_or_else(|| crate::console::halt());

@@ -715,6 +715,310 @@ pub(crate) enum PreparedApertureOutcome<P> {
     TerminalAborted,
 }
 
+/// Register-level adapter for the authenticated private Device extension. The adapter retains
+/// only reconciliation state; MMIO policy and page-table authority remain in the surrounding
+/// Device/AddressSpace composite and HiveBase. A malformed committed response quarantines the
+/// whole transport generation because no VU-visible value can prove which G-stage effect won.
+pub(crate) struct TransportDeviceMmioApertureGateway<T> {
+    transport: T,
+    quarantined: bool,
+    orphan_aperture: Option<DeviceApertureId>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct TransportPreparedMmioAperture {
+    aperture: DeviceApertureId,
+    lease: DeviceLeaseId,
+    workspace: WorkspaceResourceIdentity,
+    operation: DeviceGatewayOperationId,
+    page_count: u32,
+    writable: bool,
+}
+
+impl<T> TransportDeviceMmioApertureGateway<T> {
+    pub(crate) const fn new(transport: T) -> Self {
+        Self {
+            transport,
+            quarantined: false,
+            orphan_aperture: None,
+        }
+    }
+
+    pub(crate) const fn reconciliation_required(&self) -> bool {
+        self.quarantined
+    }
+
+    #[cfg(test)]
+    const fn quarantined_aperture(&self) -> Option<DeviceApertureId> {
+        self.orphan_aperture
+    }
+}
+
+impl<T: DeviceGatewayTransport> TransportDeviceMmioApertureGateway<T> {
+    fn admit(&self) -> Result<(), KernelStatus> {
+        if self.quarantined {
+            Err(KernelStatus::ProviderDead)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn decode_grant(
+        &mut self,
+        words: [u64; 8],
+        expected: TransportPreparedMmioAperture,
+    ) -> Result<DeviceMmioApertureGrant, KernelStatus> {
+        if words[7] >> 33 != 0 {
+            self.quarantine(expected.aperture);
+            return Err(KernelStatus::ProviderDead);
+        }
+        let Some(aperture) = DeviceApertureId::from_packed(words[1]) else {
+            self.quarantine(expected.aperture);
+            return Err(KernelStatus::ProviderDead);
+        };
+        let Some(lease) = DeviceLeaseId::from_packed(words[2]) else {
+            self.quarantine(expected.aperture);
+            return Err(KernelStatus::ProviderDead);
+        };
+        let Some(workspace) = WorkspaceResourceIdentity::from_packed(words[4]) else {
+            self.quarantine(expected.aperture);
+            return Err(KernelStatus::ProviderDead);
+        };
+        let Some(operation) = DeviceGatewayOperationId::new(words[5]) else {
+            self.quarantine(expected.aperture);
+            return Err(KernelStatus::ProviderDead);
+        };
+        let decoded = DeviceMmioApertureGrant::new(
+            aperture,
+            lease,
+            words[3],
+            workspace,
+            operation,
+            words[6],
+            words[7] as u32,
+            ((words[7] >> 32) & 1) != 0,
+        );
+        let Some(grant) = decoded else {
+            self.quarantine(expected.aperture);
+            return Err(KernelStatus::ProviderDead);
+        };
+        if grant.aperture() != expected.aperture
+            || grant.lease() != expected.lease
+            || grant.workspace() != expected.workspace
+            || grant.operation() != expected.operation
+            || grant.page_count() != expected.page_count
+            || grant.writable() != expected.writable
+        {
+            self.quarantine(expected.aperture);
+            return Err(KernelStatus::ProviderDead);
+        }
+        Ok(grant)
+    }
+
+    /// Decode the status envelope before interpreting an operation-specific success payload.
+    /// Known failures are valid only with a zero payload and imply no effect. Unknown statuses,
+    /// nonzero failure payloads and `TerminalAborted` outside exact prepare reconciliation leave
+    /// the winner unknowable, so the whole transport generation is quarantined.
+    fn admit_response_status(
+        &mut self,
+        words: [u64; 8],
+        aperture: Option<DeviceApertureId>,
+        terminal_abort_allowed: bool,
+    ) -> Result<DeviceGatewayStatus, KernelStatus> {
+        let Some(status) = DeviceGatewayStatus::from_raw(words[0]) else {
+            self.quarantine_response(aperture);
+            return Err(KernelStatus::ProviderDead);
+        };
+        match status {
+            DeviceGatewayStatus::Success => Ok(status),
+            DeviceGatewayStatus::TerminalAborted
+                if terminal_abort_allowed && words[1..] == [0; 7] =>
+            {
+                Ok(status)
+            }
+            DeviceGatewayStatus::TerminalAborted => {
+                self.quarantine_response(aperture);
+                Err(KernelStatus::ProviderDead)
+            }
+            _ if words[1..] == [0; 7] => Err(map_status(words[0])),
+            _ => {
+                self.quarantine_response(aperture);
+                Err(KernelStatus::ProviderDead)
+            }
+        }
+    }
+
+    fn quarantine_response(&mut self, aperture: Option<DeviceApertureId>) {
+        self.quarantined = true;
+        if self.orphan_aperture.is_none() {
+            self.orphan_aperture = aperture;
+        }
+    }
+}
+
+impl<T: DeviceGatewayTransport> DeviceMmioApertureGateway
+    for TransportDeviceMmioApertureGateway<T>
+{
+    type Prepared = TransportPreparedMmioAperture;
+
+    fn prepare(
+        &mut self,
+        lease: DeviceLeaseId,
+        workspace: WorkspaceResourceIdentity,
+        window_index: u16,
+        window_offset: u64,
+        length: u64,
+        writable: bool,
+        operation: DeviceGatewayOperationId,
+    ) -> Result<PreparedApertureOutcome<Self::Prepared>, KernelStatus> {
+        self.admit()?;
+        if length == 0 || length % shared::device_gateway::DEVICE_PAGE_BYTES != 0 {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let page_count = u32::try_from(length / shared::device_gateway::DEVICE_PAGE_BYTES)
+            .map_err(|_| KernelStatus::InvalidDescriptor)?;
+        let words = self.transport.call(
+            DeviceGatewayFunction::PrepareMmio,
+            [
+                lease.packed(),
+                window_index as u64,
+                window_offset,
+                length,
+                writable as u64,
+                operation.raw(),
+            ],
+        );
+        let status = self.admit_response_status(words, None, true)?;
+        if status == DeviceGatewayStatus::TerminalAborted {
+            return Ok(PreparedApertureOutcome::TerminalAborted);
+        }
+        let Some(aperture) = DeviceApertureId::from_packed(words[1]) else {
+            self.quarantined = true;
+            return Err(KernelStatus::ProviderDead);
+        };
+        let prepared = TransportPreparedMmioAperture {
+            aperture,
+            lease,
+            workspace,
+            operation,
+            page_count,
+            writable,
+        };
+        if words[2..] == [0; 6] {
+            return Ok(PreparedApertureOutcome::Prepared(prepared));
+        }
+        self.decode_grant(words, prepared)
+            .map(PreparedApertureOutcome::AlreadyCommitted)
+    }
+
+    fn commit(
+        &mut self,
+        prepared: Self::Prepared,
+    ) -> Result<DeviceMmioApertureGrant, KernelStatus> {
+        self.admit()?;
+        let words = self.transport.call(
+            DeviceGatewayFunction::CommitMmio,
+            [
+                prepared.aperture.packed(),
+                prepared.operation.raw(),
+                0,
+                0,
+                0,
+                0,
+            ],
+        );
+        self.admit_response_status(words, Some(prepared.aperture), false)?;
+        self.decode_grant(words, prepared)
+    }
+
+    fn abort(&mut self, prepared: Self::Prepared) -> Result<(), KernelStatus> {
+        self.admit()?;
+        let words = self.transport.call(
+            DeviceGatewayFunction::AbortMmio,
+            [
+                prepared.aperture.packed(),
+                prepared.operation.raw(),
+                0,
+                0,
+                0,
+                0,
+            ],
+        );
+        self.admit_response_status(words, Some(prepared.aperture), false)?;
+        if words == [0; 8] {
+            Ok(())
+        } else {
+            self.quarantine(prepared.aperture);
+            Err(KernelStatus::ProviderDead)
+        }
+    }
+
+    fn quarantine(&mut self, aperture: DeviceApertureId) {
+        self.quarantined = true;
+        if self.orphan_aperture.is_none() {
+            self.orphan_aperture = Some(aperture);
+        }
+    }
+
+    fn unmap(
+        &mut self,
+        aperture: DeviceApertureId,
+        operation: DeviceGatewayOperationId,
+    ) -> Result<DeviceMmioUnmapReceipt, KernelStatus> {
+        self.admit()?;
+        let words = self.transport.call(
+            DeviceGatewayFunction::UnmapMmio,
+            [aperture.packed(), operation.raw(), 0, 0, 0, 0],
+        );
+        self.admit_response_status(words, Some(aperture), false)?;
+        if words[6] != 0 || words[7] != 0 {
+            self.quarantine(aperture);
+            return Err(KernelStatus::ProviderDead);
+        }
+        let decoded_aperture = DeviceApertureId::from_packed(words[1]);
+        let lease = DeviceLeaseId::from_packed(words[2]);
+        let mapping_operation = DeviceGatewayOperationId::new(words[4]);
+        let unmap_operation = DeviceGatewayOperationId::new(words[5]);
+        let receipt = match (decoded_aperture, lease, mapping_operation, unmap_operation) {
+            (Some(decoded_aperture), Some(lease), Some(mapping), Some(unmap)) => {
+                DeviceMmioUnmapReceipt::new(decoded_aperture, lease, words[3], mapping, unmap)
+            }
+            _ => None,
+        };
+        let Some(receipt) = receipt else {
+            self.quarantine(aperture);
+            return Err(KernelStatus::ProviderDead);
+        };
+        if receipt.aperture() != aperture || receipt.unmap_operation() != operation {
+            self.quarantine(aperture);
+            return Err(KernelStatus::ProviderDead);
+        }
+        Ok(receipt)
+    }
+
+    fn release(&mut self, receipt: DeviceMmioUnmapReceipt) -> Result<(), KernelStatus> {
+        self.admit()?;
+        let words = self.transport.call(
+            DeviceGatewayFunction::ReleaseMmio,
+            [
+                receipt.aperture().packed(),
+                receipt.lease().packed(),
+                receipt.lease_epoch(),
+                receipt.mapping_operation().raw(),
+                receipt.unmap_operation().raw(),
+                0,
+            ],
+        );
+        self.admit_response_status(words, Some(receipt.aperture()), false)?;
+        if words == [0; 8] {
+            Ok(())
+        } else {
+            self.quarantine(receipt.aperture());
+            Err(KernelStatus::ProviderDead)
+        }
+    }
+}
+
 /// Trusted hardware-stop seam. `begin` closes new HS resource creation for the exact lease;
 /// `stop_and_release` may succeed only after platform quiesce/reset and must retain an
 /// exact-idempotent Released tombstone so a lost response can be retried with the same request.
@@ -1306,6 +1610,7 @@ fn map_status(raw: u64) -> KernelStatus {
         Some(DeviceGatewayStatus::Busy) => KernelStatus::OperationDenied,
         Some(DeviceGatewayStatus::Exhausted) => KernelStatus::ResourceExhausted,
         Some(DeviceGatewayStatus::WrongState) => KernelStatus::ProviderDead,
+        Some(DeviceGatewayStatus::TerminalAborted) => KernelStatus::StalePermit,
         None => KernelStatus::InvalidDescriptor,
     }
 }
@@ -1324,8 +1629,8 @@ impl DeviceGatewayTransport for ProductionDeviceGatewayTransport {
         let mut a5 = args[5] as usize;
         let mut a6 = function as usize;
         let mut a7 = DEVICE_GATEWAY_EXTENSION as usize;
-        // SAFETY：这是 kernel-only VS ecall；HiveBase 以 scause=10 和当前
-        // GuestContext认证来源。所有寄存器均为 inlateout，不遗留隐式结果。
+        // SAFETY：这是 kernel-only VS ecall；formal HiveBase 以 scause=10、当前hgatp、
+        // record-embedded workspace/root/decision-hart认证来源。所有寄存器均为inlateout。
         unsafe {
             core::arch::asm!(
                 "ecall",
@@ -1446,6 +1751,15 @@ mod tests {
                     }
                     out
                 }
+                DeviceGatewayFunction::PrepareMmio
+                | DeviceGatewayFunction::CommitMmio
+                | DeviceGatewayFunction::AbortMmio
+                | DeviceGatewayFunction::UnmapMmio
+                | DeviceGatewayFunction::ReleaseMmio => {
+                    let mut out = [0; 8];
+                    out[0] = DeviceGatewayStatus::WrongState as u64;
+                    out
+                }
             }
         }
     }
@@ -1466,6 +1780,203 @@ mod tests {
             }),
             physical,
         )
+    }
+
+    struct MmioWireTransport {
+        lease: DeviceLeaseId,
+        workspace: WorkspaceResourceIdentity,
+        aperture: DeviceApertureId,
+        mapping_operation: DeviceGatewayOperationId,
+        malformed_commit: bool,
+        unknown_commit_status: bool,
+        terminal_abort: bool,
+        calls: usize,
+    }
+
+    impl MmioWireTransport {
+        fn grant(&self) -> [u64; 8] {
+            [
+                DeviceGatewayStatus::Success as u64,
+                self.aperture.packed(),
+                self.lease.packed(),
+                7,
+                self.workspace.packed(),
+                self.mapping_operation.raw(),
+                0x2000_0000,
+                1 | (1u64 << 32),
+            ]
+        }
+    }
+
+    impl DeviceGatewayTransport for MmioWireTransport {
+        fn call(&mut self, function: DeviceGatewayFunction, args: [u64; 6]) -> [u64; 8] {
+            self.calls += 1;
+            match function {
+                DeviceGatewayFunction::PrepareMmio => {
+                    assert_eq!(args[0], self.lease.packed());
+                    assert_eq!(args[3], shared::device_gateway::DEVICE_PAGE_BYTES);
+                    assert_eq!(args[5], self.mapping_operation.raw());
+                    if self.terminal_abort {
+                        [
+                            DeviceGatewayStatus::TerminalAborted as u64,
+                            0,
+                            0,
+                            0,
+                            0,
+                            0,
+                            0,
+                            0,
+                        ]
+                    } else {
+                        [0, self.aperture.packed(), 0, 0, 0, 0, 0, 0]
+                    }
+                }
+                DeviceGatewayFunction::CommitMmio => {
+                    let mut grant = self.grant();
+                    if self.unknown_commit_status {
+                        grant = [u64::MAX, 0, 0, 0, 0, 0, 0, 0];
+                    } else if self.malformed_commit {
+                        grant[4] ^= 1;
+                    }
+                    grant
+                }
+                DeviceGatewayFunction::AbortMmio => [0; 8],
+                DeviceGatewayFunction::UnmapMmio => [
+                    0,
+                    self.aperture.packed(),
+                    self.lease.packed(),
+                    7,
+                    self.mapping_operation.raw(),
+                    args[1],
+                    0,
+                    0,
+                ],
+                DeviceGatewayFunction::ReleaseMmio => [0; 8],
+                DeviceGatewayFunction::PrepareLease
+                | DeviceGatewayFunction::CommitLease
+                | DeviceGatewayFunction::AbortLease
+                | DeviceGatewayFunction::ReadLiveGrant
+                | DeviceGatewayFunction::ReadWindow
+                | DeviceGatewayFunction::BeginRevoke
+                | DeviceGatewayFunction::ResolveResource => {
+                    let mut out = [0; 8];
+                    out[0] = DeviceGatewayStatus::WrongState as u64;
+                    out
+                }
+            }
+        }
+    }
+
+    fn mmio_wire(
+        malformed_commit: bool,
+        unknown_commit_status: bool,
+        terminal_abort: bool,
+    ) -> TransportDeviceMmioApertureGateway<MmioWireTransport> {
+        TransportDeviceMmioApertureGateway::new(MmioWireTransport {
+            lease: DeviceLeaseId::new(2, 3).unwrap(),
+            workspace: WorkspaceResourceIdentity::new(0, 1).unwrap(),
+            aperture: DeviceApertureId::new(4, 5).unwrap(),
+            mapping_operation: DeviceGatewayOperationId::new(9).unwrap(),
+            malformed_commit,
+            unknown_commit_status,
+            terminal_abort,
+            calls: 0,
+        })
+    }
+
+    #[test]
+    fn private_mmio_wire_preserves_exact_prepare_commit_unmap_release_identity() {
+        let mut gateway = mmio_wire(false, false, false);
+        let prepared = match gateway
+            .prepare(
+                gateway.transport.lease,
+                gateway.transport.workspace,
+                0,
+                0,
+                shared::device_gateway::DEVICE_PAGE_BYTES,
+                true,
+                gateway.transport.mapping_operation,
+            )
+            .unwrap()
+        {
+            PreparedApertureOutcome::Prepared(prepared) => prepared,
+            _ => panic!("fresh wire fixture must prepare"),
+        };
+        let grant = gateway.commit(prepared).unwrap();
+        assert_eq!(grant.aperture(), gateway.transport.aperture);
+        assert_eq!(grant.workspace(), gateway.transport.workspace);
+        let unmap_operation = DeviceGatewayOperationId::new(10).unwrap();
+        let receipt = gateway.unmap(grant.aperture(), unmap_operation).unwrap();
+        assert_eq!(receipt.mapping_operation(), grant.operation());
+        assert_eq!(receipt.unmap_operation(), unmap_operation);
+        gateway.release(receipt).unwrap();
+        assert_eq!(gateway.transport.calls, 4);
+        assert!(!gateway.reconciliation_required());
+    }
+
+    #[test]
+    fn malformed_committed_mmio_grant_quarantines_the_transport_generation() {
+        let mut gateway = mmio_wire(true, false, false);
+        let prepared = match gateway
+            .prepare(
+                gateway.transport.lease,
+                gateway.transport.workspace,
+                0,
+                0,
+                shared::device_gateway::DEVICE_PAGE_BYTES,
+                true,
+                gateway.transport.mapping_operation,
+            )
+            .unwrap()
+        {
+            PreparedApertureOutcome::Prepared(prepared) => prepared,
+            _ => panic!("fresh wire fixture must prepare"),
+        };
+        assert_eq!(gateway.commit(prepared), Err(KernelStatus::ProviderDead));
+        assert_eq!(gateway.quarantined_aperture(), Some(prepared.aperture));
+        assert_eq!(gateway.abort(prepared), Err(KernelStatus::ProviderDead));
+    }
+
+    #[test]
+    fn unknown_committed_mmio_status_quarantines_instead_of_becoming_descriptor_error() {
+        let mut gateway = mmio_wire(false, true, false);
+        let prepared = match gateway
+            .prepare(
+                gateway.transport.lease,
+                gateway.transport.workspace,
+                0,
+                0,
+                shared::device_gateway::DEVICE_PAGE_BYTES,
+                true,
+                gateway.transport.mapping_operation,
+            )
+            .unwrap()
+        {
+            PreparedApertureOutcome::Prepared(prepared) => prepared,
+            _ => panic!("fresh wire fixture must prepare"),
+        };
+        assert_eq!(gateway.commit(prepared), Err(KernelStatus::ProviderDead));
+        assert_eq!(gateway.quarantined_aperture(), Some(prepared.aperture));
+    }
+
+    #[test]
+    fn exact_terminal_mmio_abort_is_not_confused_with_transport_failure() {
+        let mut gateway = mmio_wire(false, false, true);
+        assert!(matches!(
+            gateway
+                .prepare(
+                    gateway.transport.lease,
+                    gateway.transport.workspace,
+                    0,
+                    0,
+                    shared::device_gateway::DEVICE_PAGE_BYTES,
+                    true,
+                    gateway.transport.mapping_operation,
+                )
+                .unwrap(),
+            PreparedApertureOutcome::TerminalAborted
+        ));
+        assert!(!gateway.reconciliation_required());
     }
 
     fn reserve_boot_device(devices: &mut DeviceAuthority<2, 2>) -> ObjectRef {

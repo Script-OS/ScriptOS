@@ -35,6 +35,16 @@ pub enum DeviceGatewayFunction {
     /// Resolve one machine-policy resource digest against the already Frozen D121 inventory.
     /// This is a read-only kernel→HiveBase query, not lease authority.
     ResolveResource = 6,
+    /// Reserve one exact G-stage MMIO aperture without publishing a valid leaf.
+    PrepareMmio = 7,
+    /// Publish the already prepared aperture and complete its exact shootdown.
+    CommitMmio = 8,
+    /// Cancel one still-unpublished aperture reservation.
+    AbortMmio = 9,
+    /// Revoke the G-stage leaves for one live aperture and return an exact receipt.
+    UnmapMmio = 10,
+    /// Consume the exact unmap receipt after the VS mapping has already detached.
+    ReleaseMmio = 11,
 }
 
 impl DeviceGatewayFunction {
@@ -47,6 +57,11 @@ impl DeviceGatewayFunction {
             4 => Some(Self::ReadWindow),
             5 => Some(Self::BeginRevoke),
             6 => Some(Self::ResolveResource),
+            7 => Some(Self::PrepareMmio),
+            8 => Some(Self::CommitMmio),
+            9 => Some(Self::AbortMmio),
+            10 => Some(Self::UnmapMmio),
+            11 => Some(Self::ReleaseMmio),
             _ => None,
         }
     }
@@ -61,6 +76,9 @@ pub enum DeviceGatewayStatus {
     Busy = 3,
     Exhausted = 4,
     WrongState = 5,
+    /// Exact retry proved that the named operation owns a terminal abort tombstone and no
+    /// cross-layer resource remains live. This is stronger than a generic stale-operation error.
+    TerminalAborted = 6,
 }
 
 impl DeviceGatewayStatus {
@@ -72,6 +90,7 @@ impl DeviceGatewayStatus {
             3 => Some(Self::Busy),
             4 => Some(Self::Exhausted),
             5 => Some(Self::WrongState),
+            6 => Some(Self::TerminalAborted),
             _ => None,
         }
     }
@@ -1110,6 +1129,29 @@ mod tests {
             DeviceLeaseId::new(3, 4).unwrap(),
             WorkspaceResourceIdentity::new(5, 6).unwrap(),
         )
+    }
+
+    #[test]
+    fn private_gateway_function_numbers_are_append_only_and_exact() {
+        let expected = [
+            DeviceGatewayFunction::PrepareLease,
+            DeviceGatewayFunction::CommitLease,
+            DeviceGatewayFunction::AbortLease,
+            DeviceGatewayFunction::ReadLiveGrant,
+            DeviceGatewayFunction::ReadWindow,
+            DeviceGatewayFunction::BeginRevoke,
+            DeviceGatewayFunction::ResolveResource,
+            DeviceGatewayFunction::PrepareMmio,
+            DeviceGatewayFunction::CommitMmio,
+            DeviceGatewayFunction::AbortMmio,
+            DeviceGatewayFunction::UnmapMmio,
+            DeviceGatewayFunction::ReleaseMmio,
+        ];
+        for (raw, function) in expected.into_iter().enumerate() {
+            assert_eq!(DeviceGatewayFunction::from_raw(raw as u64), Some(function));
+            assert_eq!(function as u64, raw as u64);
+        }
+        assert_eq!(DeviceGatewayFunction::from_raw(expected.len() as u64), None);
     }
 
     #[test]

@@ -11535,6 +11535,15 @@ mod tests {
                     out[4..8].copy_from_slice(&args[..4]);
                     out
                 }
+                DeviceGatewayFunction::PrepareMmio
+                | DeviceGatewayFunction::CommitMmio
+                | DeviceGatewayFunction::AbortMmio
+                | DeviceGatewayFunction::UnmapMmio
+                | DeviceGatewayFunction::ReleaseMmio => {
+                    let mut out = [0; 8];
+                    out[0] = DeviceGatewayStatus::WrongState as u64;
+                    out
+                }
             }
         }
     }

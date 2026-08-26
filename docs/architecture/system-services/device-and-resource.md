@@ -342,10 +342,25 @@ wire。type tag 的稳定不等于未定义 operation 已经可调用。
 ### 3.1 HiveBase gateway 的认证与重放边界
 
 gateway 是 VS kernel→HS 的私有机制 ABI，不是 Native ABI、SBI personality 或可转交
-Endpoint。VU ecall 先由 VS 捕获，普通进程没有绕过内核直接调用它的路径；HS 仍必须验证
-trap 来源为当前 live guest，并从 `GuestContext -> WorkspaceResourceIdentity` 自行取主体，
-拒绝 guest 参数自报 workspace。gateway request 只携带 generational resource/lease id、
-operation id、window index 和范围等机械字段，不携带 PID、AddressSpace 或物理地址。
+Endpoint。VU ecall 先由 VS 捕获，普通进程没有绕过内核直接调用它的路径。formal
+raw-kernel路径不从寄存器或legacy `GuestContext`推测主体：HS先验证`scause=10`、
+exact `sepc`、当前`hgatp`、decision hart以及record-embedded workspace/root，再由已安装的
+`BootPrivateHandoffOwner`/`BootWorkspaceGStageOwner`给出`WorkspaceResourceIdentity`。冻结的legacy
+router只保留lease回归面，不能到达新G-stage MMIO backend。两条路径都拒绝guest参数自报
+workspace、root、VMID、hart mask或物理地址。gateway request只携带generational
+resource/lease/aperture id、operation id、window index和范围等机械字段，不携带PID、
+AddressSpace、HPA或可由VU选择的GPA。
+
+私有extension当前的append-only function号为`0..=11`：`PrepareLease/CommitLease/AbortLease/
+ReadLiveGrant/ReadWindow/BeginRevoke/ResolveResource`使用`0..=6`，`PrepareMmio/CommitMmio/
+AbortMmio/UnmapMmio/ReleaseMmio`使用`7..=11`。未知function、超范围缩窄、非零reserved
+register和非canonical bool均在HS第一个副作用前拒绝；后续语义只能追加新function，不重解释已有
+编号。MMIO prepare的六字参数严格为`lease, window_index, window_offset, length,
+writable, operation`；workspace和GPA由HS权威派生。prepare只返回opaque aperture，commit才返回
+`aperture + lease/epoch + workspace + operation + GPA/page-count/RW`。unmap receipt绑定mapping与更大的
+unmap operation，release必须回传exact receipt tuple。这些语义能完整放入寄存器，因此MMIO不新增
+control page；后续页集DMA必须用独立的受保护control object，不得把HPA/GPA列表硬塞进寄存器或复用
+boot source mailbox。
 
 `PhysicalDeviceLeaseGrant` 只是一次已认证 gateway 往返产生的事实，不因其线级字段可复制
 就自动成为 capability。内核不得提供“从任意 Buffer 解码 grant 后 mint Device”的入口；
@@ -493,8 +508,12 @@ Device map/unmap只有在root已经发布、workspace/root匹配且没有pending
 operation、active/resident快照与range；commit/abort必须exact匹配，成功commit后执行`resident=active`。
 未来machine profile若批准多hart route，必须在同一owner补齐“进入hart先做VMID closure再登记
 active+resident；切出先离开旧hgatp再只清active；pending期间禁止两者”的调度接线，不能新增第二份
-residency表。当前single-hart owner已闭合Device leaf的target来源，但private SBI transport、Device
-CapInvoke及多hart调度接线仍未完成，因此production MMIO继续关闭。
+residency表。当前single-hart owner已闭合Device leaf的target来源，formal private transport也已把
+lease/resolve与MMIO `7..=11`号operation接入同一owner。SoS侧register adapter会重建typed grant/
+receipt并逐字核对；成功回复畸形、未知status或错误回复携带非零保留字时，保留可解码的exact aperture并
+隔离整个transport generation。但Native
+Device CapInvoke尚未把`Device=19`、Buffer descriptor、live caller和这个adapter组成production mutation
+gate，DMA/interrupt/queue/reset的私有编码也未开放，因此仍不宣称用户可达的production MMIO已完成。
 
 ## 5. DMA、Buffer 与 no-IOMMU bounce
 

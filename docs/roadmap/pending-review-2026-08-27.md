@@ -1383,3 +1383,43 @@ VERIFY时，QEMU在执行任何guest指令前拒绝当前HEAD：重新全量构�
 旧harness当前已不能作为运行证据，也就没有实际执行本轮共享RFENCE gate。不能把cross build写成QEMU
 通过。C7前置门必须单开P0：要么在不建立双runtime/新兼容地址层的前提下恢复这份冻结harness，要么
 先让test BootGeneration完整替代其判定；在二者之一完成前，“旧harness仍是可回退T3证据”不再成立。
+
+## 57. private Device transport先只开放寄存器能完整表达的MMIO闭环
+
+对照shared、HiveBase与SoS后确认，底层Device并不是“还没有协议”：lease、MMIO、DMA、revoke的
+typed authority和host composite都已存在，缺口是formal raw-kernel trap只接受boot handoff extension，
+shared六寄存器Device extension也只定义了lease/resolve `0..=6`。直接新造一张control page会把能在
+寄存器内完整表达的MMIO也拖入第二套mailbox生命周期，同时掩盖现有G-stage owner实际已经具备
+正式backend的事实。
+
+代review的定稿和实现如下：
+
+- 保留唯一`DEVICE_GATEWAY_EXTENSION`，function号append-only：原`0..=6`不变，`7..=11`依次为
+  `PrepareMmio/CommitMmio/AbortMmio/UnmapMmio/ReleaseMmio`。不增Native syscall、HandleType、SBI
+  personality或legacy alias；
+- `PrepareMmio`的六个argument只是`lease, window_index, window_offset, length, writable,
+  operation`。HS对u16/u32缩窄、bool和所有reserved word做canonical检查；原lease function也同步
+  补上了忽略reserved word与interface revision截断的漏洞。request中永远没有workspace、root、VMID、
+  hart mask、HPA或caller-selected GPA；
+- prepare返回opaque `DeviceApertureId`且G-stage leaf仍无效；commit才返回绑定exact lease/
+  epoch/workspace/operation的GPA span。unmap回执绑定mapping operation与严格更大的unmap operation，
+  release必须回传该exact tuple。回复丢失时重试原operation，不取新号；
+- formal `boot_kernel_trap_handle`只在`scause=10 + exact sepc + current hgatp + decision hart +
+  record workspace/root`全部一致时接收Device extension。它把调用交给已安装的
+  `BootPrivateHandoffOwner`；后者一次持有`MmioApertureAuthority<32>`和现有
+  `BootWorkspaceGStageOwner`，因而aperture ledger、页表、VMID和residency没有第二个owner。Frozen
+  inventory之前统一WrongState；冻结的legacy `GuestContext` router对`7..=11`永不可达；
+- SoS增加基于同一`DeviceGatewayTransport`的typed MMIO adapter。它对prepare/commit/unmap/release的
+  每一个identity和位域重建并逐字比对；HS已声称success却返回零/错型/错workspace/错operation/
+  错page count、未知status或带非零保留字的回复时，不把它降级为普通descriptor error，而是记录exact
+  orphan aperture（如果可解码）并关闭整个transport generation。没有“只关某个function”的半隔离状态；
+- MMIO wire语义不需要control page。页集DMA才超出六寄存器的完整表达能力；后续必须单独
+  定义kernel-only、VU-invisible、generation-bound的Device control object，不复用boot source mailbox，也不传页的
+  HPA/GPA列表。
+
+验证边界：SoS host 377 tests通过，新增wire用例覆盖exact四段往返、malformed/unknown commit隔离与
+exact terminal-abort区分；
+HiveBase使用已安装RISC-V target的cross check通过。旧QEMU harness仍受§56披露的LOAD重叠阻断，
+本轮没有运行guest，不声称T3。Native `Device=19` CapInvoke还没有把live driver、typed Buffer
+descriptor和该adapter收入同一production gate；DMA/interrupt/queue/reset/stop的wire也仍关闭。下一切片应先
+定义Device CapInvoke的最小operation schema与kernel production owner，不在协议尚未闭合时暴露MMIO给VU。

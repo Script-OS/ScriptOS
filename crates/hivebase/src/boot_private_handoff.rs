@@ -27,7 +27,9 @@ use crate::boot_reservation::{
 };
 use crate::boot_store::{BootSourceLeaseAuthority, BootSourcePresentation};
 #[cfg(target_arch = "riscv64")]
-use crate::device_gstage::BootWorkspaceGStageOwner;
+use crate::device::MmioApertureAuthority;
+#[cfg(target_arch = "riscv64")]
+use crate::device_gstage::{BootWorkspaceGStageOwner, BOOT_DEVICE_APERTURE_SLOTS};
 use crate::platform::{
     BootGenerationBindingRequest, InventoryBoundReceipt, InventoryFailedReceipt,
     InventoryFrozenReceipt,
@@ -664,6 +666,7 @@ impl BootPrivateSession {
 pub(crate) struct BootPrivateHandoffOwner {
     page: BootHandoffPageReservation,
     aperture: BootPrivateApertureMap,
+    device_apertures: MmioApertureAuthority<BOOT_DEVICE_APERTURE_SLOTS>,
     gstage: BootWorkspaceGStageOwner,
     source: BootSourceLeaseAuthority,
     session: BootPrivateSession,
@@ -716,10 +719,12 @@ impl BootPrivateHandoffOwner {
             .map_err(|_| BootPrivateHandoffOwnerError::KernelExecution)?;
         let gstage = BootWorkspaceGStageOwner::from_boot_execution(device_tables, kernel.receipt())
             .map_err(|_| BootPrivateHandoffOwnerError::KernelExecution)?;
+        let device_apertures = MmioApertureAuthority::new(gstage.profile());
         page.write_page_from(&response);
         Ok(Self {
             page,
             aperture,
+            device_apertures,
             gstage,
             source,
             session,
@@ -778,6 +783,26 @@ impl BootPrivateHandoffOwner {
             }
             HandoffOperation::SourcePresented => Err(BootPrivateHandoffOwnerError::InvalidRequest),
         }
+    }
+
+    /// Dispatch the one authenticated Device extension against the same formal workspace/root
+    /// owner that carries the live G-stage backend. The operation payload cannot select another
+    /// workspace, root, VMID or hart residency generation.
+    pub(crate) fn device_gateway(
+        &mut self,
+        function: u64,
+        arguments: [u64; 6],
+        workspace: WorkspaceResourceIdentity,
+        hgatp_root: usize,
+    ) -> Result<[u64; 8], BootPrivateHandoffOwnerError> {
+        self.validate_trap_provenance(workspace, hgatp_root)?;
+        Ok(crate::device::gateway_dispatch_formal(
+            function,
+            arguments,
+            workspace,
+            &mut self.device_apertures,
+            &mut self.gstage,
+        ))
     }
 
     fn validate_trap_provenance(
@@ -988,6 +1013,26 @@ pub(crate) fn dispatch_exchange(
         .ok_or(BootPrivateHandoffOwnerError::Conflict)?;
     owner.exchange(workspace, hgatp_root)?;
     Ok([0; 6])
+}
+
+/// Formal Device endpoint. Unlike the legacy router, this path reaches the Device G-stage backend
+/// only through the installed boot-generation composite and its record-derived provenance.
+#[cfg(target_arch = "riscv64")]
+pub(crate) fn dispatch_device(
+    function: u64,
+    arguments: [u64; 6],
+    workspace: WorkspaceResourceIdentity,
+    hgatp_root: usize,
+) -> Result<[u64; 8], BootPrivateHandoffOwnerError> {
+    if crate::context::this_hart() != crate::mp::init_hart_id() {
+        return Err(BootPrivateHandoffOwnerError::WrongHart);
+    }
+    // SAFETY: the exact provenance gate below and decision-hart serialization are shared with
+    // private source handoff; no second G-stage/table owner can be installed.
+    let owner = unsafe { &mut *BOOT_PRIVATE_HANDOFF_OWNER.0.get() }
+        .as_mut()
+        .ok_or(BootPrivateHandoffOwnerError::Conflict)?;
+    owner.device_gateway(function, arguments, workspace, hgatp_root)
 }
 
 fn doorbell_shape_is_exact(function: u64, arguments: [u64; 6]) -> bool {

@@ -2,8 +2,8 @@
 //!
 //! This module is production-shaped but deliberately not reachable from the formal trap yet. The
 //! C3 boot owner moves the existing root plus pre-reserved L1/L0 pages and the generation-scoped
-//! active/resident shootdown authority into one exact backend. The private Device gateway is still
-//! deliberately closed until its typed trap operation and remaining resource adapters exist.
+//! active/resident shootdown authority into one exact backend. The formal private Device gateway
+//! can reach this owner only after record-derived trap provenance and Frozen inventory checks.
 
 #![allow(dead_code)]
 
@@ -27,7 +27,7 @@ const TABLE_BYTES: usize = 4096;
 const MAX_PHYSICAL_EXCLUSIVE: u64 = 1u64 << 56;
 const MAX_PAGES_PER_MAPPING: u32 = 16;
 #[cfg(target_arch = "riscv64")]
-const BOOT_DEVICE_APERTURE_SLOTS: usize = 32;
+pub(crate) const BOOT_DEVICE_APERTURE_SLOTS: usize = 32;
 
 const PTE_V: usize = 1 << 0;
 const PTE_R: usize = 1 << 1;
@@ -644,6 +644,10 @@ impl BootWorkspaceGStageOwner {
             && self.target.topology_is_exact()
             && self.leaf_table_is_exact()
             && self.shootdown.matches_provenance(workspace, hgatp_root)
+    }
+
+    pub(crate) const fn profile(&self) -> KernelDeviceApertureProfile {
+        self.target.profile()
     }
 
     pub(crate) fn prepare_initial_activation(

@@ -3477,6 +3477,15 @@ mod tests {
                     words
                 }
                 DeviceGatewayFunction::AbortLease | DeviceGatewayFunction::BeginRevoke => [0; 8],
+                DeviceGatewayFunction::PrepareMmio
+                | DeviceGatewayFunction::CommitMmio
+                | DeviceGatewayFunction::AbortMmio
+                | DeviceGatewayFunction::UnmapMmio
+                | DeviceGatewayFunction::ReleaseMmio => {
+                    let mut words = [0; 8];
+                    words[0] = DeviceGatewayStatus::WrongState as u64;
+                    words
+                }
             }
         }
     }
