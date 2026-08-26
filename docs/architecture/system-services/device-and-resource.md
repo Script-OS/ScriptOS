@@ -222,8 +222,9 @@ DeviceHandle、activation permit arena、MMIO adapter或MM pin authority所有�
 slot/generation。取号本身没有副作用，也不授权gateway调用；每个事务必须先完成全部本地preflight，
 再把号固化到自己的Prepared/reconciliation record，之后才可触碰HiveBase。发生重试时从record取回
 同号，绝不再次mint。当前boot、post-start activation、MMIO map/unmap、DMA backing
-pin/unpin和Device-domain DMA bind/unbind机制已按这条边界接线；Device revoke仍须在
-production入口开放前删除raw operation参数缝并接入自己的typed journal。
+pin/unpin、Device-domain DMA bind/unbind和per-Device revoke机制均已按这条边界接线。一个driver
+持有多个Device时，每个physical lease各取一个不同operation；driver级D90 receipt只聚合终态，
+不建立第二套序号。
 
 gateway reconciliation不是一个永久关闭所有设备激活的全局bool，而是exact operation owner。若prepare/
 commit后的完整grant读取或exact abort结果不确定，gateway与reservation同时保留同一operation；其他
@@ -409,11 +410,11 @@ AlreadyCommitted grant或终结abort；不得另建attachment。unmap失败时�
 `LiveMmio(unmap_operation) + VsDetached`，重试exact unmap/release receipt。operation id耗尽不回绕，
 返回resource exhausted并保持安全侧阻塞。
 
-driver revoke不是擦除上述journal的捷径。`begin_driver_revoke`在分配revoke sequence或改变
-Device状态前，必须检查同driver的Prepared MMIO/DMA是否已持有gateway operation；只有纯本地
-reservation可安全丢弃。存在跨层journal时整个revoke begin零副作用失败，必须先用原
-operation完成reconciliation。这一限制同样适用于driver突然死亡的D90清理，安全性不以
-“进程已死”为由降级。
+driver revoke不是擦除上述journal的捷径。每个Device的revoke begin在取号或改变Device状态前，
+必须检查该Device的全部Prepared MMIO/DMA owner；不论是否已经持有gateway operation，都由原map
+composite终结，revoke一律不代为删除。尤其Prepared DMA同时在pin authority中有paired use，Device
+authority单边清理会制造可提前unpin的悬空事实。存在Prepared owner时本次begin零副作用失败；
+原事务完成或取得exact terminal abort后再重试。driver突然死亡的D90清理也不得降低这条边界。
 
 四个 authority 的可观察状态和线性化点固定如下：
 
@@ -607,12 +608,21 @@ Vacant -> Live -> Revoking -> Revoked -> Vacant(next generation)
                          \-> Quarantined
 ```
 
-- `Live -> Revoking` 是 revoke 线性化点：推进/终结 revocation epoch、拒绝新
-  MMIO/DMA/interrupt/queue 操作，并绑定 exact driver exit/revoke operation；
+- revoke operation来自本BootGeneration唯一`DeviceGatewayOperationAuthority`；`Live -> Revoking`
+  发生在首次HiveBase effect之前，绑定exact Device、driver exit、physical lease generation/epoch和
+  一个per-Device operation。一个driver的多个Device不得共用同号；
+- `Live -> Revoking` 推进revocation epoch并拒绝新MMIO/DMA/interrupt/queue建立；已有Live
+  attachment仍可携带更高operation走逆序unmap。Prepared owner必须先由原事务终结，revoke不清理；
 - Revoking 期间逐项消费 MMIO unmap、DMA quiesce/unpin、interrupt detach 和 hardware
   reset receipt；任一陈旧或错设备 receipt 均拒绝；
-- 全部 attachment 为零且 HiveBase 确认硬件停止后才能生成 typed
-  `DriverDeviceReclaimReceipt`；
+- HiveBase lease同时统计Prepared/Live/Unmapped的MMIO aperture与DMA binding；两类计数、interrupt/
+  queue use均为零且平台backend已quiesce/reset，才能产生stopped grant。terminal release进入绑定
+  exact lease/epoch/resource revision/revoke operation的`Released`幂等墓碑，并返回不同于stopped fact的
+  `PhysicalDeviceReleasedGrant`；回复丢失用同tuple重试；
+- kernel本地attachment为零、验证stopped grant且HiveBase terminal release成功后，单个Device才进入
+  `Revoked`。kernel只把`PhysicalDeviceReleasedGrant`联结成`DeviceReleasedReceipt`，不能把较早的
+  stopped grant代签为释放完成。全部属于该driver的Device都到达这个终态后，Device authority才生成opaque
+  `DriverDeviceReclaimReceipt`；receipt没有可伪造或复用的driver级revoke sequence；
 - lifecycle 只接受 receipt 中 exact Process/exit operation，然后才允许记录
   Device reclaim domain；记录与 Device authority 消费同一 receipt 处于一个外层 gate，
   receipt 未被消费前，即使最后一个 DeviceHandle 已 Close，object slot 也不得复用。PM
@@ -645,7 +655,9 @@ DMA GPA/HPA、独立 DTB 解析、固定 virtio aperture/slot 扫描与固定 RA
 截至 2026-08-26，closed-world host mechanism 已实现 `Device=19` 解码、exact
 driver/lease/AS binding、MMIO/DMA generational attachment prepare/commit/abort/detach、
 no-IOMMU bounce 限制、driver revoke/stop/reclaim receipt、提前 Close 不复用、D90 联合
-receipt gate，以及正式 `scriptos-system-services` 中唯一的 block
+receipt gate、per-Device中央operation journal、Revoking期既有attachment解绑、HiveBase
+MMIO/DMA双use计数与exact-idempotent physical lease release墓碑，以及正式
+`scriptos-system-services` 中唯一的 block
 LBA/buffer/credit/completion epoch 和 UART/RNG source epoch；冻结的 legacy
 `sos-services` 不再导出这份状态机。block request 以封闭类型区分 Read/Write/Flush，
 reset-only Cancelled/CompletionUnknown 不能由 driver completion 伪造，BufferTransferId
@@ -668,7 +680,8 @@ kernel tombstone且不发生pin ABA。Device-domain DMA binding也已有shared o
 unmap receipt、HiveBase bounded `Prepared/Live/Unmapped/Released` ledger和kernel三权威map/unmap
 composite：不确定map保留attachment+pin-use+同operation，typed quiesce与unmap operation在HS调用前
 持久化，terminal release后两份本地事实同门不可失败删除；no-IOMMU在kernel和HiveBase都只接受
-driver-private bounce。当前仍未迁移的是Device revoke composite，也尚未获得production
+driver-private bounce。Device revoke host composite也已取消本地sequence和多lease共用operation，
+并在HS stable release之后才发布本地Revoked事实。当前尚未获得production
 BootGeneration owner对Frozen receipt/唯一operation authority的持续持有、正式4KiB G-stage
 backend/IOMMU-or-bounce implementation、private SBI transport 与 production SYSTEM
 resource-service/Memory/Buffer Endpoint adapter；interrupt route 与 production

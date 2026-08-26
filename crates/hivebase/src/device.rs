@@ -24,9 +24,9 @@ use shared::device_gateway::{
     DeviceGatewayStatus, DeviceLeaseId, DeviceMmioApertureGrant, DeviceMmioUnmapReceipt,
     DeviceWindowGrant, DmaBackingPinGrant, DmaBackingPinId, DmaBackingUnpinGrant, DmaDeviceAddress,
     DmaDeviceBindingGrant, DmaDeviceBindingId, DmaDeviceUnmapReceipt, DmaDirection, DmaIsolation,
-    PhysicalDeviceId, PhysicalDeviceLeaseGrant, PhysicalDeviceResolution,
-    PhysicalDeviceStoppedGrant, PinnedDmaKind, WorkspaceResourceIdentity, DEVICE_PAGE_BYTES,
-    DEVICE_WINDOW_LIMIT,
+    PhysicalDeviceId, PhysicalDeviceLeaseGrant, PhysicalDeviceReleasedGrant,
+    PhysicalDeviceResolution, PhysicalDeviceStoppedGrant, PinnedDmaKind, WorkspaceResourceIdentity,
+    DEVICE_PAGE_BYTES, DEVICE_WINDOW_LIMIT,
 };
 use shared::platform_resource::{
     canonical_platform_resource_digest as hash_platform_resource, PlatformInterruptDigestInput,
@@ -232,6 +232,8 @@ struct LeaseBinding {
     /// Prepared/Live/Unmapped device-domain bindings all count as active. The exact binding
     /// ledger owns identities; this counter prevents lease stop/reuse from bypassing that ledger.
     active_dma_bindings: u32,
+    /// Prepared/Live/Unmapped G-stage apertures remain lease uses until their terminal release.
+    active_mmio_apertures: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -281,6 +283,13 @@ enum LeaseSlot {
         revoke_operation: DeviceGatewayOperationId,
     },
     Revoked {
+        generation: u32,
+        binding: LeaseBinding,
+        revoke_operation: DeviceGatewayOperationId,
+    },
+    /// Exact-idempotent terminal tombstone. The physical owner is already unleased, but the old
+    /// tuple remains recoverable until a higher operation reuses this slot generation.
+    Released {
         generation: u32,
         binding: LeaseBinding,
         revoke_operation: DeviceGatewayOperationId,
@@ -730,7 +739,7 @@ impl<const APERTURES: usize> MmioApertureAuthority<APERTURES> {
         if operation.raw() <= devices.gateway_operation_floor(lease)? {
             return Err(DeviceAuthorityError::StaleOperation);
         }
-        devices.preflight_dma_binding_capacity(lease)?;
+        devices.preflight_mmio_aperture_capacity(lease)?;
         let source = devices.resolve_mmio_source(
             lease,
             workspace,
@@ -780,7 +789,7 @@ impl<const APERTURES: usize> MmioApertureAuthority<APERTURES> {
             page_count: source.page_count,
             writable,
         };
-        devices.commit_dma_binding_operation(lease, operation);
+        devices.commit_mmio_aperture_operation(lease, operation);
         self.slots[slot] = MmioApertureSlot::Prepared(record);
         Ok(PrepareMmioApertureOutcome::Prepared(PreparedMmioAperture {
             aperture,
@@ -807,8 +816,9 @@ impl<const APERTURES: usize> MmioApertureAuthority<APERTURES> {
         }
     }
 
-    pub fn abort<B: GStageMmioBackend>(
+    pub fn abort<const DEVICES: usize, const LEASES: usize, B: GStageMmioBackend>(
         &mut self,
+        devices: &mut PhysicalDeviceAuthority<DEVICES, LEASES>,
         backend: &mut B,
         prepared: PreparedMmioAperture,
     ) -> Result<(), DeviceAuthorityError> {
@@ -816,6 +826,7 @@ impl<const APERTURES: usize> MmioApertureAuthority<APERTURES> {
         match self.slots[slot] {
             MmioApertureSlot::Prepared(record) if record.operation == prepared.operation => {
                 backend.abort_map(prepared.aperture);
+                devices.release_mmio_aperture(record.lease);
                 self.slots[slot] = MmioApertureSlot::Aborted(record);
                 Ok(())
             }
@@ -869,7 +880,11 @@ impl<const APERTURES: usize> MmioApertureAuthority<APERTURES> {
 
     /// kernel 已持有 VsDetached token 后确认消费 HS receipt。Released tombstone
     /// 让丢失回复的相同调用可幂等重试；只有更高 operation 开始时才可回收 slot。
-    pub fn release(&mut self, receipt: DeviceMmioUnmapReceipt) -> Result<(), DeviceAuthorityError> {
+    pub fn release<const DEVICES: usize, const LEASES: usize>(
+        &mut self,
+        devices: &mut PhysicalDeviceAuthority<DEVICES, LEASES>,
+        receipt: DeviceMmioUnmapReceipt,
+    ) -> Result<(), DeviceAuthorityError> {
         let slot = self.locate(receipt.aperture())?;
         match self.slots[slot] {
             MmioApertureSlot::Unmapped {
@@ -879,6 +894,7 @@ impl<const APERTURES: usize> MmioApertureAuthority<APERTURES> {
                 && record.lease == receipt.lease()
                 && record.lease_epoch == receipt.lease_epoch() =>
             {
+                devices.release_mmio_aperture(record.lease);
                 self.slots[slot] = MmioApertureSlot::Released { record, receipt };
                 Ok(())
             }
@@ -2004,6 +2020,11 @@ impl<const DEVICES: usize, const LEASES: usize> PhysicalDeviceAuthority<DEVICES,
                     binding,
                     revoke_operation,
                     ..
+                }
+                | LeaseSlot::Released {
+                    binding,
+                    revoke_operation,
+                    ..
                 } => {
                     high = high
                         .max(binding.last_gateway_operation)
@@ -2415,15 +2436,7 @@ impl<const DEVICES: usize, const LEASES: usize> PhysicalDeviceAuthority<DEVICES,
         if operation.raw() <= record.last_operation {
             return Err(DeviceAuthorityError::StaleOperation);
         }
-        let lease_slot = self
-            .leases
-            .iter()
-            .position(|slot| matches!(slot, LeaseSlot::Vacant { .. }))
-            .ok_or(DeviceAuthorityError::ResourceExhausted)?;
-        let generation = match self.leases[lease_slot] {
-            LeaseSlot::Vacant { next_generation } => next_generation,
-            _ => unreachable!(),
-        };
+        let (lease_slot, generation) = self.reserve_lease_slot(operation)?;
         let lease_epoch = self.take_lease_epoch()?;
         let lease = DeviceLeaseId::new(lease_slot as u32, generation)
             .ok_or(DeviceAuthorityError::GenerationRetired)?;
@@ -2434,6 +2447,7 @@ impl<const DEVICES: usize, const LEASES: usize> PhysicalDeviceAuthority<DEVICES,
             interface_revision,
             last_gateway_operation: 0,
             active_dma_bindings: 0,
+            active_mmio_apertures: 0,
         };
         self.leases[lease_slot] = LeaseSlot::Prepared {
             generation,
@@ -2487,8 +2501,8 @@ impl<const DEVICES: usize, const LEASES: usize> PhysicalDeviceAuthority<DEVICES,
                 operation, binding, ..
             } if operation == prepared.operation => binding,
             // activation rollback：VS 已提交 lease、但尚未发布任何 G-stage/IOMMU
-            // attachment 时，允许用同一 acquire operation 精确取消。未来接入
-            // aperture 后，本分支还必须验证 attachment count == 0。
+            // attachment 时，允许用同一 acquire operation 精确取消；下方双use计数
+            // 证明MMIO aperture与DMA binding均为零。
             LeaseSlot::Live {
                 acquire_operation,
                 binding,
@@ -2496,6 +2510,9 @@ impl<const DEVICES: usize, const LEASES: usize> PhysicalDeviceAuthority<DEVICES,
             } if acquire_operation == prepared.operation => binding,
             _ => return Err(DeviceAuthorityError::WrongState),
         };
+        if binding.active_dma_bindings != 0 || binding.active_mmio_apertures != 0 {
+            return Err(DeviceAuthorityError::WrongState);
+        }
         self.clear_active(binding.physical_device, prepared.lease)?;
         self.vacate_lease(slot, prepared.lease.generation());
         Ok(())
@@ -2556,7 +2573,10 @@ impl<const DEVICES: usize, const LEASES: usize> PhysicalDeviceAuthority<DEVICES,
                 generation,
                 binding,
                 revoke_operation,
-            } if revoke_operation == ticket.operation && binding.active_dma_bindings == 0 => {
+            } if revoke_operation == ticket.operation
+                && binding.active_dma_bindings == 0
+                && binding.active_mmio_apertures == 0 =>
+            {
                 let spec = self.spec(binding.physical_device)?;
                 let stopped = PhysicalDeviceStoppedGrant::new(
                     binding.physical_device,
@@ -2577,7 +2597,10 @@ impl<const DEVICES: usize, const LEASES: usize> PhysicalDeviceAuthority<DEVICES,
                 binding,
                 revoke_operation,
                 ..
-            } if revoke_operation == ticket.operation && binding.active_dma_bindings == 0 => {
+            } if revoke_operation == ticket.operation
+                && binding.active_dma_bindings == 0
+                && binding.active_mmio_apertures == 0 =>
+            {
                 let spec = self.spec(binding.physical_device)?;
                 PhysicalDeviceStoppedGrant::new(
                     binding.physical_device,
@@ -2595,18 +2618,28 @@ impl<const DEVICES: usize, const LEASES: usize> PhysicalDeviceAuthority<DEVICES,
     pub fn release_stopped(
         &mut self,
         stopped: PhysicalDeviceStoppedGrant,
-    ) -> Result<(), DeviceAuthorityError> {
+    ) -> Result<PhysicalDeviceReleasedGrant, DeviceAuthorityError> {
         let slot = self.locate_lease(stopped.lease())?;
-        let binding = match self.leases[slot] {
+        let (generation, binding, revoke_operation, already_released) = match self.leases[slot] {
             LeaseSlot::Revoked {
+                generation,
                 binding,
                 revoke_operation,
-                ..
             } if revoke_operation == stopped.revoke_operation()
                 && binding.physical_device == stopped.physical_device()
                 && binding.lease_epoch == stopped.lease_epoch() =>
             {
-                binding
+                (generation, binding, revoke_operation, false)
+            }
+            LeaseSlot::Released {
+                generation,
+                binding,
+                revoke_operation,
+            } if revoke_operation == stopped.revoke_operation()
+                && binding.physical_device == stopped.physical_device()
+                && binding.lease_epoch == stopped.lease_epoch() =>
+            {
+                (generation, binding, revoke_operation, true)
             }
             _ => return Err(DeviceAuthorityError::WrongState),
         };
@@ -2614,12 +2647,18 @@ impl<const DEVICES: usize, const LEASES: usize> PhysicalDeviceAuthority<DEVICES,
         if spec.resource_revision != stopped.resource_revision() {
             return Err(DeviceAuthorityError::InvalidSpec);
         }
-        if binding.active_dma_bindings != 0 {
+        if binding.active_dma_bindings != 0 || binding.active_mmio_apertures != 0 {
             return Err(DeviceAuthorityError::WrongState);
         }
-        self.clear_active(binding.physical_device, stopped.lease())?;
-        self.vacate_lease(slot, stopped.lease().generation());
-        Ok(())
+        if !already_released {
+            self.clear_active(binding.physical_device, stopped.lease())?;
+            self.leases[slot] = LeaseSlot::Released {
+                generation,
+                binding,
+                revoke_operation,
+            };
+        }
+        Ok(PhysicalDeviceReleasedGrant::new(stopped))
     }
 
     fn grant(
@@ -2794,6 +2833,54 @@ impl<const DEVICES: usize, const LEASES: usize> PhysicalDeviceAuthority<DEVICES,
             .ok_or(DeviceAuthorityError::ResourceExhausted)
     }
 
+    fn preflight_mmio_aperture_capacity(
+        &self,
+        lease: DeviceLeaseId,
+    ) -> Result<(), DeviceAuthorityError> {
+        let slot = self.locate_lease(lease)?;
+        let binding = match self.leases[slot] {
+            LeaseSlot::Live { binding, .. } => binding,
+            _ => return Err(DeviceAuthorityError::WrongState),
+        };
+        binding
+            .active_mmio_apertures
+            .checked_add(1)
+            .map(|_| ())
+            .ok_or(DeviceAuthorityError::ResourceExhausted)
+    }
+
+    fn commit_mmio_aperture_operation(
+        &mut self,
+        lease: DeviceLeaseId,
+        operation: DeviceGatewayOperationId,
+    ) {
+        self.commit_gateway_operation(lease, operation);
+        let slot = self
+            .locate_lease(lease)
+            .expect("MMIO aperture preflight fixed exact lease generation");
+        let LeaseSlot::Live { binding, .. } = &mut self.leases[slot] else {
+            unreachable!("new MMIO aperture requires live lease")
+        };
+        binding.active_mmio_apertures = binding
+            .active_mmio_apertures
+            .checked_add(1)
+            .expect("MMIO aperture count overflow was preflighted");
+    }
+
+    fn release_mmio_aperture(&mut self, lease: DeviceLeaseId) {
+        let slot = self
+            .locate_lease(lease)
+            .expect("MMIO aperture release fixed exact lease generation");
+        let binding = match &mut self.leases[slot] {
+            LeaseSlot::Live { binding, .. } | LeaseSlot::Revoking { binding, .. } => binding,
+            _ => unreachable!("MMIO aperture release requires active lease"),
+        };
+        binding.active_mmio_apertures = binding
+            .active_mmio_apertures
+            .checked_sub(1)
+            .expect("exact MMIO aperture release cannot underflow lease use count");
+    }
+
     fn commit_dma_binding_operation(
         &mut self,
         lease: DeviceLeaseId,
@@ -2858,6 +2945,39 @@ impl<const DEVICES: usize, const LEASES: usize> PhysicalDeviceAuthority<DEVICES,
         Ok(current)
     }
 
+    fn reserve_lease_slot(
+        &self,
+        operation: DeviceGatewayOperationId,
+    ) -> Result<(usize, u32), DeviceAuthorityError> {
+        if let Some((slot, generation)) =
+            self.leases
+                .iter()
+                .enumerate()
+                .find_map(|(slot, value)| match value {
+                    LeaseSlot::Vacant { next_generation } => Some((slot, *next_generation)),
+                    _ => None,
+                })
+        {
+            return Ok((slot, generation));
+        }
+        self.leases
+            .iter()
+            .enumerate()
+            .find_map(|(slot, value)| match value {
+                LeaseSlot::Released {
+                    generation,
+                    binding,
+                    revoke_operation,
+                } if operation.raw() > revoke_operation.raw()
+                    && operation.raw() > binding.last_gateway_operation =>
+                {
+                    generation.checked_add(1).map(|next| (slot, next))
+                }
+                _ => None,
+            })
+            .ok_or(DeviceAuthorityError::ResourceExhausted)
+    }
+
     fn vacate_lease(&mut self, slot: usize, generation: u32) {
         self.leases[slot] = match generation.checked_add(1) {
             Some(next_generation) => LeaseSlot::Vacant { next_generation },
@@ -2881,7 +3001,8 @@ impl<const DEVICES: usize, const LEASES: usize> PhysicalDeviceAuthority<DEVICES,
             Some(LeaseSlot::Prepared { generation, .. })
             | Some(LeaseSlot::Live { generation, .. })
             | Some(LeaseSlot::Revoking { generation, .. })
-            | Some(LeaseSlot::Revoked { generation, .. }) => *generation,
+            | Some(LeaseSlot::Revoked { generation, .. })
+            | Some(LeaseSlot::Released { generation, .. }) => *generation,
             _ => return Err(DeviceAuthorityError::InvalidLease),
         };
         if generation == lease.generation() {
@@ -3590,6 +3711,48 @@ mod tests {
         unmapped: Option<DmaDeviceBindingId>,
     }
 
+    #[derive(Default)]
+    struct TestMmioBackend {
+        prepared: Option<DeviceApertureId>,
+        live: Option<DeviceApertureId>,
+    }
+
+    impl GStageMmioBackend for TestMmioBackend {
+        fn prepare_map(
+            &mut self,
+            aperture: DeviceApertureId,
+            _workspace: WorkspaceResourceIdentity,
+            _gpa_base: u64,
+            _host_page_start: u64,
+            _page_count: u32,
+            _writable: bool,
+        ) -> Result<(), DeviceAuthorityError> {
+            self.prepared = Some(aperture);
+            Ok(())
+        }
+
+        fn commit_map(&mut self, aperture: DeviceApertureId) {
+            assert_eq!(self.prepared.take(), Some(aperture));
+            self.live = Some(aperture);
+        }
+
+        fn abort_map(&mut self, aperture: DeviceApertureId) {
+            assert_eq!(self.prepared.take(), Some(aperture));
+        }
+
+        fn preflight_unmap(&self, aperture: DeviceApertureId) -> Result<(), DeviceAuthorityError> {
+            if self.live == Some(aperture) {
+                Ok(())
+            } else {
+                Err(DeviceAuthorityError::WrongState)
+            }
+        }
+
+        fn commit_unmap(&mut self, aperture: DeviceApertureId) {
+            assert_eq!(self.live.take(), Some(aperture));
+        }
+    }
+
     impl DmaDeviceBindingBackend for TestDmaDeviceBackend {
         fn prepare_binding(
             &mut self,
@@ -3710,6 +3873,58 @@ mod tests {
         );
         assert!(backend.prepared.is_none());
         assert_eq!(devices.gateway_operation_floor(lease), Ok(1));
+    }
+
+    #[test]
+    fn mmio_aperture_blocks_stop_until_terminal_release_and_lease_release_retries() {
+        let (mut devices, lease, physical) = live_test_device(DmaIsolation::NoIommuBounce);
+        let mut apertures = MmioApertureAuthority::<1>::new(
+            DeviceGpaApertureProfile::new(0x4000_0000, 0x4001_0000).unwrap(),
+        );
+        let mut backend = TestMmioBackend::default();
+        let prepared = match apertures
+            .prepare(
+                &mut devices,
+                &mut backend,
+                lease,
+                workspace(),
+                0,
+                0,
+                DEVICE_PAGE_BYTES,
+                true,
+                operation(2),
+            )
+            .unwrap()
+        {
+            PrepareMmioApertureOutcome::Prepared(prepared) => prepared,
+            PrepareMmioApertureOutcome::AlreadyCommitted(_) => unreachable!(),
+        };
+        let grant = apertures.commit(&mut backend, prepared).unwrap();
+        let revoke = devices.begin_revoke(lease, operation(3)).unwrap();
+        assert_eq!(
+            devices.record_hardware_stopped(revoke),
+            Err(DeviceAuthorityError::WrongState)
+        );
+        let unmapped = apertures
+            .unmap(&mut devices, &mut backend, grant.aperture(), operation(4))
+            .unwrap();
+        assert_eq!(
+            devices.record_hardware_stopped(revoke),
+            Err(DeviceAuthorityError::WrongState)
+        );
+        apertures.release(&mut devices, unmapped).unwrap();
+        let stopped = devices.record_hardware_stopped(revoke).unwrap();
+        let released = devices.release_stopped(stopped).unwrap();
+        assert_eq!(devices.release_stopped(stopped).unwrap(), released);
+
+        let replacement = match devices
+            .prepare_lease(physical, workspace(), 1, operation(5))
+            .unwrap()
+        {
+            PrepareLeaseOutcome::Prepared(prepared) => prepared,
+            PrepareLeaseOutcome::AlreadyCommitted(_) => unreachable!(),
+        };
+        assert_ne!(replacement.lease, lease);
     }
 
     #[test]

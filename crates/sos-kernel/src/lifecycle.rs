@@ -11456,16 +11456,16 @@ mod tests {
     use crate::capability::prepare_initial_handles;
     use crate::device::{
         DeviceActivationPermitArena, DeviceActivationPolicyReceipt, DeviceClass, DeviceLeaseId,
-        DeviceLeaseReceipt, DeviceStoppedReceipt, DmaIsolation, PhysicalDeviceId,
-        PhysicalDeviceLeaseGrant, PhysicalDeviceStoppedGrant, DEVICE_CONTROL,
+        DeviceLeaseReceipt, DeviceReleasedReceipt, DmaIsolation, PhysicalDeviceId,
+        PhysicalDeviceLeaseGrant, PhysicalDeviceReleasedGrant, PhysicalDeviceStoppedGrant,
+        DEVICE_CONTROL,
     };
     use crate::device_gateway::{activate_device, DeviceGatewayTransport, DeviceLeaseGateway};
     use crate::lifecycle::testutil::{fixture_charge_owner, fixture_mapping_binding};
     use crate::objects::ObjectAuthority;
     use crate::wait::{WaitCommit, WaitCore, WaitStart};
     use shared::device_gateway::{
-        DeviceGatewayFunction, DeviceGatewayOperationId, DeviceGatewayStatus, DeviceWindowGrant,
-        WorkspaceResourceIdentity,
+        DeviceGatewayFunction, DeviceGatewayStatus, DeviceWindowGrant, WorkspaceResourceIdentity,
     };
     use shared::kernel_abi::TransferMode;
 
@@ -13934,25 +13934,31 @@ mod tests {
             Err(KernelStatus::StalePermit)
         );
 
-        let (sequence, count) = objects
+        let mut device_operations =
+            DeviceGatewayOperationAuthority::from_floor_for_test(100).unwrap();
+        let revoke = objects
             .devices_mut()
-            .begin_driver_revoke(process, exit)
+            .begin_device_revoke(device, process, exit, &mut device_operations)
             .unwrap();
-        assert_eq!(count, 1);
         let binding = objects.devices().binding(device).unwrap();
         let stopped = PhysicalDeviceStoppedGrant::new(
             binding.physical_device,
             binding.lease,
             binding.lease_epoch,
             binding.resource_revision,
-            DeviceGatewayOperationId::new(sequence).unwrap(),
+            revoke.operation,
         )
         .unwrap();
         objects
             .devices_mut()
-            .record_device_stopped(
+            .record_device_released(
                 device,
-                DeviceStoppedReceipt::from_hivebase_grant(stopped, device, sequence).unwrap(),
+                DeviceReleasedReceipt::from_hivebase_grant(
+                    PhysicalDeviceReleasedGrant::new(stopped),
+                    device,
+                    revoke.operation,
+                )
+                .unwrap(),
             )
             .unwrap();
         let device_receipt = objects

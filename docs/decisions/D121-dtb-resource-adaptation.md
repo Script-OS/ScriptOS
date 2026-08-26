@@ -55,17 +55,18 @@ SoS 侧这份命名空间固定由 `BootGenerationLedger` 模块内的
 activation、post-start activation、MMIO map/unmap与DMA backing pin/unpin已经共同从它取号。
 Device-domain DMA bind/unbind也已在首次跨层副作用前把新号写入Prepared/Live attachment，重试读取
 原号；backing pin/unpin、binding map/unmap是同一命名空间中的四个不同identity，不能互相复用。
-Device revoke仍须按同一规则迁移，不能让CapInvoke payload、resource service或局部arena携带另一个
-counter。revoke与production transport完成前Device operation入口继续关闭。
+Device revoke同样按每个physical lease独立取号并先写入`Revoking` journal；driver级D90聚合不再有
+局部counter或共享sequence。CapInvoke payload、resource service和局部arena均不能提供operation。
+production stop/reset transport完成前Device operation入口继续关闭。
 
 MMIO journal的线性化点不是HS grant返回之后才记号。mapping operation必须在首次
 gateway prepare之前写入Prepared attachment；unmap operation必须在VS-first detach之前
 写入Live attachment，但只能在AddressSpace已完成effect-free owner/perms preflight之后取号。
 不确定的prepare/commit/abort/unmap/release都保留这个exact owner。只有受信
 gateway证明exact terminal abort，或unmap receipt已terminal release，才能删除journal并推进
-attachment generation；通用local abort无权擦除可能已跨层的operation。driver revoke begin
-也必须先零副作用检查这些journal；发现未终结operation就整体拒绝，不先分配sequence、
-不改Device状态。
+attachment generation；通用local abort无权擦除可能已跨层的operation。per-Device revoke begin
+也必须先零副作用检查全部Prepared owner；发现任一owner就拒绝，不取号、不改Device状态，且不因
+owner尚未越过gateway就由Device authority单边清理。
 
 DMA backing pin使用同一条规则但journal owner不是Device attachment。SYSTEM MM plan、pin slot和
 ResidentPage exact reservations全部成功后，`DmaPinAuthority`才取号并将其固化为Prepared pin的

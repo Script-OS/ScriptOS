@@ -888,7 +888,8 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   HS调用前写入Prepared pin，unpin在零device-use preflight后写入Revoking；不确定结果保留exact
   resident reservation/journal，只有exact terminal abort/release才能推进generation。Device-domain
   DMA bind/unbind也已使用同一authority，分别把mapping/unmap号固化到Prepared/Live attachment；
-  Device revoke仍须按同一规则迁移才能开放production入口。
+  Device revoke也已按每个Device/physical lease独立取号，operation在首次HS effect前固化到
+  `Revoking`；driver级D90 receipt不再携带第二套sequence，多Device不能共用operation。
   以上均为 host mechanism；
   后续 activation slice 已加入 HiveBase bounded lease authority、authenticated VS→HS
   gateway transport、kernel one-shot activation permit、live `SealedCaller`/AddressSpace
@@ -969,8 +970,20 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   release失败使用同一operation和HS tombstone重试。host fixture覆盖commit effect后回复丢失恢复、
   release首次失败、pin提前unpin拒绝和exact retry；HS测试同时覆盖no-IOMMU transferred拒绝与
   operation/request漂移。剩余项是正式IOMMU/连续bounce backend、private SBI transport、SYSTEM
-  MM/Buffer/driver adapter、BootGeneration production owner和Device revoke闭环；因此DEV-1仍是
+  MM/Buffer/driver adapter、BootGeneration production owner和production Device stop/reset wire；
+  因此DEV-1仍是
   `ACTIVE`而不是`VERIFIED`。
+- **Progress（2026-08-26，Device revoke closure slice）**：kernel删除Device-local
+  `next_revoke_sequence`与driver级共享sequence；每个Device从本代唯一operation authority取不同号，
+  Prepared MMIO/DMA owner存在时零副作用拒绝且不代替原composite清理，Revoking只封闭新建并允许
+  已有Live attachment以更高operation逆序unmap。HiveBase physical lease同时核算MMIO aperture与
+  DMA binding use，任何Prepared/Live/Unmapped use都阻止hardware-stopped；terminal release保留
+  exact `Released` tombstone、返回独立`PhysicalDeviceReleasedGrant`并允许同tuple重试，后续更高lease
+  generation才复用slot。kernel只在本地attachment为零、HS reset/stopped字段完全匹配且released grant
+  验证成功后发布Revoked，随后
+  才能聚合opaque D90 receipt。host测试覆盖begin/stop回复不确定时同operation恢复、两个Device不同号、
+  Prepared owner不被revoke擦除、MMIO unmapped但未release仍阻止stop、release同tuple幂等与下一lease
+  generation推进。正式platform reset、interrupt/queue use和private SBI编码仍是production gate。
 - **Required gates**：T1、T3–T5；外部 harness 对账 QEMU DTB 与 resource inventory；
   `-m` 最小值/256MiB/512MiB/1GiB 的全部 range 都被保留或纳管；`-smp 1/2/4` 的
   enabled hart 全部 online/schedulable；多 block image size 与多盘下 config capacity

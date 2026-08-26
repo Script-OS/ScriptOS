@@ -9,14 +9,17 @@ use crate::capability::{ObjectAccess, ObjectRef};
 use crate::device::{
     DeviceActivationOutcome, DeviceActivationPermitArena, DeviceActivationPermitId,
     DeviceAttachmentCommitReceipt, DeviceAttachmentDetachReceipt, DeviceAttachmentId,
-    DeviceAuthority, DeviceDmaRequest, DeviceLeaseReceipt, DeviceMmioRequest, DmaBackingPinReceipt,
-    DmaBackingUnpinReceipt, DmaBackingUnpinRequest, DmaDeviceQuiesceReceipt, DmaPinAuthority,
-    MmDmaPinPlan, PreparedDmaPinTransaction, PreparedDmaPinUse,
+    DeviceAuthority, DeviceDmaRequest, DeviceLeaseReceipt, DeviceMmioRequest,
+    DeviceReleasedReceipt, DeviceRevokeRequest, DmaBackingPinReceipt, DmaBackingUnpinReceipt,
+    DmaBackingUnpinRequest, DmaDeviceQuiesceReceipt, DmaPinAuthority, MmDmaPinPlan,
+    PreparedDmaPinTransaction, PreparedDmaPinUse,
 };
 use crate::fault::{ResidentDmaBackingFact, ResidentPageAuthority, MAX_RESIDENT_DMA_PIN_PAGES};
 use crate::lifecycle::{ProcessHandleTableAccess, ProcessPublicationAccess, StartCommitAuthority};
 use crate::objects::ObjectAuthority;
 use security::Deadline;
+#[cfg(test)]
+use shared::device_gateway::PhysicalDeviceStoppedGrant;
 #[cfg(target_arch = "riscv64")]
 use shared::device_gateway::DEVICE_GATEWAY_EXTENSION;
 use shared::device_gateway::{
@@ -24,8 +27,8 @@ use shared::device_gateway::{
     DeviceGatewayStatus, DeviceLeaseId, DeviceMmioApertureGrant, DeviceMmioUnmapReceipt,
     DeviceWindowGrant, DmaBackingPinGrant, DmaBackingPinId, DmaBackingUnpinGrant, DmaDeviceAddress,
     DmaDeviceBindingGrant, DmaDeviceBindingId, DmaDeviceUnmapReceipt, DmaDirection, DmaIsolation,
-    PhysicalDeviceId, PhysicalDeviceLeaseGrant, PhysicalDeviceResolution,
-    WorkspaceResourceIdentity, DEVICE_WINDOW_LIMIT,
+    PhysicalDeviceId, PhysicalDeviceLeaseGrant, PhysicalDeviceReleasedGrant,
+    PhysicalDeviceResolution, WorkspaceResourceIdentity, DEVICE_WINDOW_LIMIT,
 };
 use shared::kernel_abi::KernelStatus;
 
@@ -710,6 +713,69 @@ pub(crate) enum PreparedApertureOutcome<P> {
     /// Trusted exact reconciliation proved that this operation reached terminal abort and owns no
     /// aperture. The kernel may now consume its local Prepared journal.
     TerminalAborted,
+}
+
+/// Trusted hardware-stop seam. `begin` closes new HS resource creation for the exact lease;
+/// `stop_and_release` may succeed only after platform quiesce/reset and must retain an
+/// exact-idempotent Released tombstone so a lost response can be retried with the same request.
+pub(crate) trait DeviceRevokeGateway {
+    fn begin(&mut self, request: DeviceRevokeRequest) -> Result<(), KernelStatus>;
+    fn stop_and_release(
+        &mut self,
+        request: DeviceRevokeRequest,
+    ) -> Result<PhysicalDeviceReleasedGrant, KernelStatus>;
+    fn quarantine(&mut self, request: DeviceRevokeRequest);
+}
+
+/// Persist the per-Device operation before the first HS effect, then close new HS mappings. Any
+/// uncertain result leaves the Device in Revoking with this exact operation as recovery owner.
+pub(crate) fn begin_device_revoke<
+    G: DeviceRevokeGateway,
+    const DEVICES: usize,
+    const ATTACHMENTS: usize,
+>(
+    gateway: &mut G,
+    devices: &mut DeviceAuthority<DEVICES, ATTACHMENTS>,
+    operations: &mut DeviceGatewayOperationAuthority,
+    device: ObjectRef,
+    driver: ObjectRef,
+    exit: crate::lifecycle::ExitOperationId,
+) -> Result<DeviceRevokeRequest, KernelStatus> {
+    let request = devices.begin_device_revoke(device, driver, exit, operations)?;
+    gateway.begin(request)?;
+    Ok(request)
+}
+
+/// Terminal half after all MMIO/DMA/interrupt/queue owners have closed. HS first proves reset and
+/// durable release; only the exact returned grant may move the local Device to Revoked.
+pub(crate) fn finish_device_revoke<
+    G: DeviceRevokeGateway,
+    const DEVICES: usize,
+    const ATTACHMENTS: usize,
+>(
+    gateway: &mut G,
+    devices: &mut DeviceAuthority<DEVICES, ATTACHMENTS>,
+    device: ObjectRef,
+    driver: ObjectRef,
+    exit: crate::lifecycle::ExitOperationId,
+) -> Result<(), KernelStatus> {
+    let request = devices.preflight_device_stop(device, driver, exit)?;
+    let grant = gateway.stop_and_release(request)?;
+    let Some(receipt) =
+        DeviceReleasedReceipt::from_hivebase_grant(grant, request.device, request.operation)
+    else {
+        gateway.quarantine(request);
+        return Err(KernelStatus::ProviderDead);
+    };
+    if grant.physical_device() != request.physical_device
+        || grant.lease() != request.lease
+        || grant.lease_epoch() != request.lease_epoch
+        || grant.resource_revision() != request.resource_revision
+    {
+        gateway.quarantine(request);
+        return Err(KernelStatus::ProviderDead);
+    }
+    devices.record_device_released(device, receipt)
 }
 
 /// HS device-domain mapping authority. The implementation is an authenticated private gateway;
@@ -1685,6 +1751,104 @@ mod tests {
         (life, objects, driver, device, lease)
     }
 
+    struct FakeRevokeGateway {
+        request: Option<DeviceRevokeRequest>,
+        fail_begin_once: bool,
+        fail_stop_once: bool,
+        quarantined: bool,
+    }
+
+    impl DeviceRevokeGateway for FakeRevokeGateway {
+        fn begin(&mut self, request: DeviceRevokeRequest) -> Result<(), KernelStatus> {
+            match self.request {
+                None => self.request = Some(request),
+                Some(found) if found == request => {}
+                Some(_) => return Err(KernelStatus::StalePermit),
+            }
+            if self.fail_begin_once {
+                self.fail_begin_once = false;
+                Err(KernelStatus::ProviderDead)
+            } else {
+                Ok(())
+            }
+        }
+
+        fn stop_and_release(
+            &mut self,
+            request: DeviceRevokeRequest,
+        ) -> Result<PhysicalDeviceReleasedGrant, KernelStatus> {
+            if self.request != Some(request) {
+                return Err(KernelStatus::StalePermit);
+            }
+            if self.fail_stop_once {
+                self.fail_stop_once = false;
+                return Err(KernelStatus::ProviderDead);
+            }
+            PhysicalDeviceStoppedGrant::new(
+                request.physical_device,
+                request.lease,
+                request.lease_epoch,
+                request.resource_revision,
+                request.operation,
+            )
+            .map(PhysicalDeviceReleasedGrant::new)
+            .ok_or(KernelStatus::InvalidDescriptor)
+        }
+
+        fn quarantine(&mut self, request: DeviceRevokeRequest) {
+            assert_eq!(self.request, Some(request));
+            self.quarantined = true;
+        }
+    }
+
+    #[test]
+    fn revoke_composite_reuses_one_per_device_operation_across_ambiguous_replies() {
+        let (_life, mut objects, driver, device, _) = live_device_fixture();
+        let exit = ExitOperationId::new(70).unwrap();
+        let mut operations = DeviceGatewayOperationAuthority::from_floor_for_test(200).unwrap();
+        let mut gateway = FakeRevokeGateway {
+            request: None,
+            fail_begin_once: true,
+            fail_stop_once: true,
+            quarantined: false,
+        };
+        assert_eq!(
+            begin_device_revoke(
+                &mut gateway,
+                objects.devices_mut(),
+                &mut operations,
+                device,
+                driver,
+                exit,
+            ),
+            Err(KernelStatus::ProviderDead)
+        );
+        let request = begin_device_revoke(
+            &mut gateway,
+            objects.devices_mut(),
+            &mut operations,
+            device,
+            driver,
+            exit,
+        )
+        .unwrap();
+        assert_eq!(
+            request.operation,
+            DeviceGatewayOperationId::new(200).unwrap()
+        );
+        assert_eq!(
+            finish_device_revoke(&mut gateway, objects.devices_mut(), device, driver, exit),
+            Err(KernelStatus::ProviderDead)
+        );
+        finish_device_revoke(&mut gateway, objects.devices_mut(), device, driver, exit).unwrap();
+        let receipt = objects
+            .devices_mut()
+            .finish_driver_revoke(driver, exit)
+            .unwrap();
+        assert_eq!(receipt.device_count(), 1);
+        assert!(!gateway.quarantined);
+    }
+
     #[derive(Clone, Copy)]
     struct FakePreparedAperture(DeviceApertureId);
 
@@ -1920,9 +2084,12 @@ mod tests {
             Err(KernelStatus::StalePermit)
         );
         assert_eq!(
-            objects
-                .devices_mut()
-                .begin_driver_revoke(driver, ExitOperationId::new(1).unwrap()),
+            objects.devices_mut().begin_device_revoke(
+                device,
+                driver,
+                ExitOperationId::new(1).unwrap(),
+                &mut operations,
+            ),
             Err(KernelStatus::StalePermit)
         );
 

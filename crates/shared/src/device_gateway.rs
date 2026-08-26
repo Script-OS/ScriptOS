@@ -1009,9 +1009,8 @@ impl PhysicalDeviceLeaseGrant {
     }
 }
 
-/// HiveBase 已完成 quiesce/reset 且撤销 physical lease 后产生的事实。它不含 kernel
-/// Device ObjectRef；kernel 必须把它与本地 binding/revoke sequence 联结后才能生成 D90
-/// 所消费的收据。
+/// HiveBase 已完成 quiesce/reset 后产生的事实。它尚不证明 physical lease 已完成terminal
+/// release；kernel只能把后续 [`PhysicalDeviceReleasedGrant`] 联结到本地Device transaction。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PhysicalDeviceStoppedGrant {
     physical_device: PhysicalDeviceId,
@@ -1060,6 +1059,44 @@ impl PhysicalDeviceStoppedGrant {
 
     pub const fn revoke_operation(self) -> DeviceGatewayOperationId {
         self.revoke_operation
+    }
+}
+
+/// Exact terminal physical-lease release fact. Same-tuple retries return the same value from the
+/// HiveBase Released tombstone; constructing equal bytes outside the authenticated private
+/// gateway does not confer authority.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PhysicalDeviceReleasedGrant {
+    stopped: PhysicalDeviceStoppedGrant,
+}
+
+impl PhysicalDeviceReleasedGrant {
+    pub const fn new(stopped: PhysicalDeviceStoppedGrant) -> Self {
+        Self { stopped }
+    }
+
+    pub const fn stopped(self) -> PhysicalDeviceStoppedGrant {
+        self.stopped
+    }
+
+    pub const fn physical_device(self) -> PhysicalDeviceId {
+        self.stopped.physical_device()
+    }
+
+    pub const fn lease(self) -> DeviceLeaseId {
+        self.stopped.lease()
+    }
+
+    pub const fn lease_epoch(self) -> u64 {
+        self.stopped.lease_epoch()
+    }
+
+    pub const fn resource_revision(self) -> u64 {
+        self.stopped.resource_revision()
+    }
+
+    pub const fn revoke_operation(self) -> DeviceGatewayOperationId {
+        self.stopped.revoke_operation()
     }
 }
 
@@ -1139,6 +1176,20 @@ mod tests {
         assert_eq!(grant.lease(), lease);
         assert_eq!(grant.workspace(), workspace);
         assert_eq!(grant.windows()[0].bytes(), Some(DEVICE_PAGE_BYTES));
+    }
+
+    #[test]
+    fn terminal_release_preserves_the_exact_stopped_tuple() {
+        let (device, lease, _) = ids();
+        let operation = DeviceGatewayOperationId::new(12).unwrap();
+        let stopped = PhysicalDeviceStoppedGrant::new(device, lease, 9, 10, operation).unwrap();
+        let released = PhysicalDeviceReleasedGrant::new(stopped);
+        assert_eq!(released.stopped(), stopped);
+        assert_eq!(released.physical_device(), device);
+        assert_eq!(released.lease(), lease);
+        assert_eq!(released.lease_epoch(), 9);
+        assert_eq!(released.resource_revision(), 10);
+        assert_eq!(released.revoke_operation(), operation);
     }
 
     #[test]

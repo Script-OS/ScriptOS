@@ -1153,7 +1153,8 @@ operation一起删除。HS可能已有live aperture，但SoS失去了唯一recon
   不可失败地清PTE并进入`VsDetached`。unmap/release失败后，
   `LiveMmio(unmap_operation) + VsDetached` 共同保留，重试必须使用同号；
 - 这一批提交时只收口MMIO；后续§51已闭合backing pin/unpin。Device-domain DMA bind/unbind与
-  Device revoke仍是DEV-1债务，production CapInvoke/private SBI继续关闭。
+  本节完成时Device revoke仍是DEV-1债务；该阶段性描述已由后续§53取代，production
+  CapInvoke/private SBI继续关闭。
 
 回归证据覆盖了“HS可能已commit、abort失败”后原operation恢复发布，以及unmap首次
 失败后第二次仍发送exact同op。
@@ -1181,7 +1182,7 @@ owner；“quarantine后释放本地状态”不是安全回滚。
 - backing pin/unpin只解决“这些resident pages是否被HS固定”。把live backing绑定到某个Device
   lease/IOMMU domain是另一组事务，需要独立mapping/unmap operation、共享grant与gateway composite。
   在本节完成点，`DmaDeviceBindingReceipt`等仍只是不可达host零件；后续§52已删除它并闭合新的
-  bind/unbind机制，Device revoke仍是下一批DEV-1缺口。
+  bind/unbind机制；本节完成时Device revoke仍是下一批DEV-1缺口，该阶段性描述已由§53取代。
 
 回归证据新增“不确定commit后同pin generation、同operation恢复发布”和“malformed grant保留journal，
 只有exact terminal abort后才允许新generation”；完整kernel测试371项全绿。
@@ -1224,4 +1225,44 @@ binding-use gate，`Unmapped`尚未`Released`仍禁止unpin；no-IOMMU普通Tran
 前即被拒绝。PhysicalDevice lease同时计数Prepared/Live/Unmapped binding，硬件stopped fact和lease
 reuse都要求计数归零，不能靠绕过binding ledger提前回收设备。当前没有借此开放production入口：
 真实IOMMU/连续bounce backend、private SBI编码、
-SYSTEM MM/Buffer/driver adapter、BootGeneration owner和Device revoke仍是后续审阅项。
+SYSTEM MM/Buffer/driver adapter、BootGeneration owner和Device revoke仍是后续审阅项。这里关于revoke的
+阶段性描述已由§53取代。
+
+## 53. Device revoke 以每个 physical lease 的独立 operation 收口
+
+继续把§52接到driver death/D90时，现有host机制暴露出四个相互关联的错误：kernel另设
+`next_revoke_sequence`，绕开本BootGeneration唯一operation authority；一次driver级sequence被复用于
+多个physical lease；Device先进入`Revoking`后，DMA unmap仍要求`locate_live`而无法执行；HiveBase
+只统计DMA binding，不统计MMIO aperture，且`release_stopped`立即清槽，回复丢失后同一调用无法证明
+旧lease已经释放。它们不能分别用宽松判断修补，否则会产生多个恢复所有者。
+
+定稿如下：
+
+- revoke是**每个Device/physical lease一笔**cross-layer transaction。kernel先对exact Device、driver、
+  D90 `ExitOperationId`和全部Prepared journal做无副作用检查，再从同一
+  `DeviceGatewayOperationAuthority`取一个新号，并在第一次HiveBase调用前固化到该Device的
+  `Revoking`记录。一个driver持有N个Device就有N个不同operation；driver级
+  `DriverDeviceReclaimReceipt`只聚合全部per-device terminal事实，不发明第二个序号或权限；
+- `Live -> Revoking(operation)`立即拒绝新MMIO/DMA/interrupt/queue建立，但已有Live attachment必须仍能
+  走既有逆序事务完成unmap。所有Prepared attachment——包括尚未越过gateway的纯本地记录——都由原
+  map composite持有，revoke不得顺手删除；发现它们时begin零副作用失败。这样DMA的paired pin-use不会
+  被Device authority单边遗失；
+- HiveBase `begin_revoke`只封闭新建资源，Revoking lease仍允许携带更高operation的MMIO/DMA unmap。
+  hardware-stopped grant只有在该lease的MMIO aperture计数、DMA binding计数以及以后接入的interrupt/
+  queue use全部为零，且受信平台backend已经完成quiesce/reset后才能产生；kernel本地attachment也必须
+  为零才能消费；
+- stopped grant不是lease release。HiveBase release必须进入exact-idempotent `Released` tombstone，绑定
+  physical device、lease generation/epoch、resource revision和revoke operation；同一请求重放成功，
+  错tuple拒绝，并返回语义不同的`PhysicalDeviceReleasedGrant`。只有更高代际operation开始时才可回收
+  该tombstone；此时旧请求的stale结果只表示已有更高不可逆事实，不能复活旧lease；
+- kernel只在HiveBase terminal release成功后把`PhysicalDeviceReleasedGrant`收束为本地
+  `DeviceReleasedReceipt`，再把Device变成`Revoked`。较早的stopped grant不能代签。回复不确定
+  时保持`Revoking(operation)`，用原号恢复；不得先给D90 receipt。全部属于driver的Device都处于
+  `Revoked`、attachment为零后，Device authority才铸造opaque driver级receipt；lifecycle与Device
+  authority仍在一个外层gate中消费它；
+- 无法reset、事实畸形或operation不一致时隔离该physical lease/Device及其剩余attachment。不能把
+  `ProviderDead`、空attachment布尔值或“driver已经退出”解释成释放成功。
+
+本节不增加Native ABI，不为旧revoke sequence保留兼容解码；`revoke_sequence`字段、getter和本地counter
+直接删除。production private SBI的stop/release编码仍需在正式backend具备platform reset、interrupt与
+queue closure后一次开放；host composite先作为closed-world机制验证，不把半条revoke路径暴露给VU。

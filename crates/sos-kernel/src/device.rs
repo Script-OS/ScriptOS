@@ -23,7 +23,8 @@ pub use shared::device_gateway::{
     DeviceMmioApertureGrant, DeviceMmioUnmapReceipt, DmaBackingPinGrant, DmaBackingPinId,
     DmaBackingUnpinGrant, DmaDeviceAddress, DmaDeviceBindingGrant, DmaDeviceBindingId,
     DmaDeviceUnmapReceipt, DmaDirection, DmaIsolation, PhysicalDeviceId, PhysicalDeviceLeaseGrant,
-    PhysicalDeviceResolution, PhysicalDeviceStoppedGrant, PinnedDmaKind, WorkspaceResourceIdentity,
+    PhysicalDeviceReleasedGrant, PhysicalDeviceResolution, PhysicalDeviceStoppedGrant,
+    PinnedDmaKind, WorkspaceResourceIdentity,
 };
 use shared::device_gateway::{
     DEVICE_KNOWN_RIGHTS, DEVICE_PAGE_BYTES, DEVICE_RIGHT_BIND_DMA, DEVICE_RIGHT_CONTROL,
@@ -1775,22 +1776,22 @@ impl DeviceAttachmentDetachReceipt {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct DeviceStoppedReceipt {
+pub struct DeviceReleasedReceipt {
     device: ObjectRef,
     physical_device: PhysicalDeviceId,
     lease: DeviceLeaseId,
     lease_epoch: u64,
     resource_revision: u64,
-    revoke_sequence: u64,
+    revoke_operation: DeviceGatewayOperationId,
 }
 
-impl DeviceStoppedReceipt {
+impl DeviceReleasedReceipt {
     pub(crate) const fn from_hivebase_grant(
-        grant: PhysicalDeviceStoppedGrant,
+        grant: PhysicalDeviceReleasedGrant,
         device: ObjectRef,
-        revoke_sequence: u64,
+        revoke_operation: DeviceGatewayOperationId,
     ) -> Option<Self> {
-        if revoke_sequence == 0 || grant.revoke_operation().raw() != revoke_sequence {
+        if grant.revoke_operation().raw() != revoke_operation.raw() {
             return None;
         }
         Some(Self {
@@ -1799,9 +1800,21 @@ impl DeviceStoppedReceipt {
             lease: grant.lease(),
             lease_epoch: grant.lease_epoch(),
             resource_revision: grant.resource_revision(),
-            revoke_sequence,
+            revoke_operation,
         })
     }
+}
+
+/// One exact Device/physical-lease revoke transaction. It is persisted in the Device slot before
+/// the first HiveBase effect and is never shared with another Device owned by the same driver.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct DeviceRevokeRequest {
+    pub(crate) device: ObjectRef,
+    pub(crate) physical_device: PhysicalDeviceId,
+    pub(crate) lease: DeviceLeaseId,
+    pub(crate) lease_epoch: u64,
+    pub(crate) resource_revision: u64,
+    pub(crate) operation: DeviceGatewayOperationId,
 }
 
 /// Device authority 唯一能铸造的 D90 receipt；PM 不能构造或代签。
@@ -1809,7 +1822,6 @@ impl DeviceStoppedReceipt {
 pub struct DriverDeviceReclaimReceipt {
     driver: ObjectRef,
     exit: ExitOperationId,
-    revoke_sequence: u64,
     device_count: u32,
 }
 
@@ -1824,10 +1836,6 @@ impl DriverDeviceReclaimReceipt {
 
     pub const fn device_count(self) -> u32 {
         self.device_count
-    }
-
-    pub const fn revoke_sequence(self) -> u64 {
-        self.revoke_sequence
     }
 }
 
@@ -1861,14 +1869,13 @@ enum DeviceSlot {
         generation: u32,
         record: DeviceRecord,
         exit: ExitOperationId,
-        revoke_sequence: u64,
-        hardware_stopped: bool,
+        revoke_operation: DeviceGatewayOperationId,
     },
     Revoked {
         generation: u32,
         record: DeviceRecord,
         exit: ExitOperationId,
-        revoke_sequence: u64,
+        released: DeviceReleasedReceipt,
         receipt_consumed: bool,
     },
     Retired,
@@ -1925,7 +1932,6 @@ pub(crate) struct DeviceMintPlan {
 pub struct DeviceAuthority<const DEVICES: usize, const ATTACHMENTS: usize> {
     devices: [DeviceSlot; DEVICES],
     attachments: [AttachmentSlot; ATTACHMENTS],
-    next_revoke_sequence: u64,
 }
 
 impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, ATTACHMENTS> {
@@ -1935,7 +1941,6 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
         Self {
             devices: [DeviceSlot::fresh(); DEVICES],
             attachments: [AttachmentSlot::fresh(); ATTACHMENTS],
-            next_revoke_sequence: 1,
         }
     }
 
@@ -2947,7 +2952,7 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
             }
             AttachmentSlot::Vacant { .. } | AttachmentSlot::Retired => unreachable!(),
         };
-        let binding = self.record(self.locate_live(attachment.device)?)?.binding;
+        let binding = self.record(self.locate_active(attachment.device)?)?.binding;
         let dma_binding = attachment.dma_binding.ok_or(KernelStatus::StalePermit)?;
         let mapping_operation = attachment
             .mapping_operation
@@ -3054,7 +3059,7 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
         let AttachmentSlot::LiveDma(value) = self.attachments[slot] else {
             return Err(KernelStatus::StalePermit);
         };
-        let binding = self.record(self.locate_live(value.device)?)?.binding;
+        let binding = self.record(self.locate_active(value.device)?)?.binding;
         if request.device != value.device
             || request.lease != binding.lease
             || request.lease_epoch != binding.lease_epoch
@@ -3087,182 +3092,148 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
             .expect("same-gate DMA detach preflight must remain exact");
     }
 
-    pub fn begin_driver_revoke(
+    pub(crate) fn begin_device_revoke(
         &mut self,
+        device: ObjectRef,
         driver: ObjectRef,
         exit: ExitOperationId,
-    ) -> Result<(u64, u32), KernelStatus> {
+        operations: &mut DeviceGatewayOperationAuthority,
+    ) -> Result<DeviceRevokeRequest, KernelStatus> {
         if driver.kind != HandleType::Process {
             return Err(KernelStatus::WrongHandleType);
         }
-        let mut live_count = 0u32;
-        let mut existing = None;
-        for slot in &self.devices {
-            match slot {
-                DeviceSlot::Live { record, .. } if record.binding.driver == driver => {
-                    live_count = live_count
-                        .checked_add(1)
-                        .ok_or(KernelStatus::ResourceExhausted)?;
-                }
-                DeviceSlot::Revoking {
-                    record,
-                    exit: found,
-                    revoke_sequence,
-                    ..
-                } if record.binding.driver == driver => {
-                    if *found != exit {
-                        return Err(KernelStatus::AlreadyCompleted);
-                    }
-                    existing = match existing {
-                        None => Some(*revoke_sequence),
-                        Some(sequence) if sequence == *revoke_sequence => Some(sequence),
-                        Some(_) => return Err(KernelStatus::StalePermit),
-                    };
-                }
-                DeviceSlot::Revoked {
-                    record,
-                    exit: found,
-                    revoke_sequence,
-                    ..
-                } if record.binding.driver == driver => {
-                    if *found != exit {
-                        return Err(KernelStatus::AlreadyCompleted);
-                    }
-                    existing = match existing {
-                        None => Some(*revoke_sequence),
-                        Some(sequence) if sequence == *revoke_sequence => Some(sequence),
-                        Some(_) => return Err(KernelStatus::StalePermit),
-                    };
-                }
-                _ => {}
+        let slot = self.locate(device)?;
+        match self.devices[slot] {
+            DeviceSlot::Revoking {
+                record,
+                exit: found,
+                revoke_operation,
+                ..
+            } if record.binding.driver == driver && found == exit => {
+                return Ok(device_revoke_request(
+                    device,
+                    record.binding,
+                    revoke_operation,
+                ));
             }
+            DeviceSlot::Revoking { .. } | DeviceSlot::Revoked { .. } => {
+                return Err(KernelStatus::AlreadyCompleted)
+            }
+            DeviceSlot::BootReserved { .. } => return Err(KernelStatus::StalePermit),
+            DeviceSlot::Live { record, .. } if record.binding.driver != driver => {
+                return Err(KernelStatus::OperationDenied)
+            }
+            DeviceSlot::Live { .. } => {}
+            DeviceSlot::Vacant { .. } | DeviceSlot::Retired => unreachable!(),
         }
-        if live_count == 0 {
-            let sequence = existing.ok_or(KernelStatus::InvalidHandle)?;
-            return Ok((sequence, self.driver_device_count(driver)?));
-        }
-        if existing.is_some() {
+
+        // Prepared map state belongs to its original composite. Revoke cannot erase even a local
+        // reservation because PreparedDma has a paired pin-use in another authority.
+        if self.attachments.iter().any(|attachment| match attachment {
+            AttachmentSlot::PreparedMmio(value) => value.device == device,
+            AttachmentSlot::PreparedDma(value) => value.device == device,
+            _ => false,
+        }) {
             return Err(KernelStatus::StalePermit);
         }
-        // Revoke may discard only reservations that never crossed the gateway boundary. Any exact
-        // MMIO/DMA operation journal must first reach a typed terminal through reconciliation;
-        // otherwise advancing the Device to Revoking would strand the only recovery owner.
-        for attachment in &self.attachments {
-            let (device, crossed_gateway) = match attachment {
-                AttachmentSlot::PreparedMmio(value) => {
-                    (value.device, value.mapping_operation.is_some())
-                }
-                AttachmentSlot::PreparedDma(value) => {
-                    (value.device, value.mapping_operation.is_some())
-                }
-                _ => continue,
-            };
-            if crossed_gateway
-                && self
-                    .binding(device)
-                    .is_ok_and(|binding| binding.driver == driver)
-            {
-                return Err(KernelStatus::StalePermit);
-            }
-        }
-        let sequence = self.next_revoke_sequence;
-        self.next_revoke_sequence = self
-            .next_revoke_sequence
+        let DeviceSlot::Live {
+            generation,
+            mut record,
+        } = self.devices[slot]
+        else {
+            unreachable!("revoke preflight fixed one exact live Device")
+        };
+        let next_revocation_epoch = record
+            .revocation
+            .epoch
             .checked_add(1)
             .ok_or(KernelStatus::ResourceExhausted)?;
+        let operation = operations.mint()?;
+        record.revocation.epoch = next_revocation_epoch;
+        let request = device_revoke_request(device, record.binding, operation);
+        self.devices[slot] = DeviceSlot::Revoking {
+            generation,
+            record,
+            exit,
+            revoke_operation: operation,
+        };
+        Ok(request)
+    }
 
-        for attachment_slot in 0..ATTACHMENTS {
-            let abort = match self.attachments[attachment_slot] {
-                AttachmentSlot::PreparedMmio(value) if value.mapping_operation.is_none() => {
-                    value.device
-                }
-                AttachmentSlot::PreparedDma(value) if value.mapping_operation.is_none() => {
-                    value.device
-                }
-                _ => continue,
-            };
-            if self
-                .binding(abort)
-                .is_ok_and(|binding| binding.driver == driver)
-            {
-                let generation = match self.attachments[attachment_slot] {
-                    AttachmentSlot::PreparedMmio(value) => value.id.generation,
-                    AttachmentSlot::PreparedDma(value) => value.id.generation,
-                    _ => unreachable!(),
-                };
-                self.vacate_attachment(attachment_slot, generation);
-            }
-        }
-        for slot in 0..DEVICES {
-            let DeviceSlot::Live {
-                generation,
-                mut record,
-            } = self.devices[slot]
-            else {
-                continue;
-            };
-            if record.binding.driver != driver {
-                continue;
-            }
-            record.revocation.epoch = record.revocation.epoch.saturating_add(1);
-            self.devices[slot] = DeviceSlot::Revoking {
+    pub(crate) fn record_device_released(
+        &mut self,
+        device: ObjectRef,
+        receipt: DeviceReleasedReceipt,
+    ) -> Result<(), KernelStatus> {
+        let slot = self.locate(device)?;
+        let (generation, record, exit, revoke_operation) = match self.devices[slot] {
+            DeviceSlot::Revoking {
                 generation,
                 record,
                 exit,
-                revoke_sequence: sequence,
-                hardware_stopped: false,
-            };
-        }
-        Ok((sequence, live_count))
-    }
-
-    pub fn record_device_stopped(
-        &mut self,
-        device: ObjectRef,
-        receipt: DeviceStoppedReceipt,
-    ) -> Result<(), KernelStatus> {
-        let slot = self.locate(device)?;
-        match &mut self.devices[slot] {
-            DeviceSlot::Revoking {
-                record,
-                revoke_sequence,
-                hardware_stopped,
-                ..
-            } => {
-                if receipt.device != device
-                    || receipt.physical_device != record.binding.physical_device
-                    || receipt.lease != record.binding.lease
-                    || receipt.lease_epoch != record.binding.lease_epoch
-                    || receipt.resource_revision != record.binding.resource_revision
-                    || receipt.revoke_sequence != *revoke_sequence
-                {
-                    return Err(KernelStatus::StalePermit);
-                }
-                *hardware_stopped = true;
-                Ok(())
-            }
-            DeviceSlot::Revoked {
-                record,
-                revoke_sequence,
-                ..
-            } => {
-                if receipt.device != device
-                    || receipt.physical_device != record.binding.physical_device
-                    || receipt.lease != record.binding.lease
-                    || receipt.lease_epoch != record.binding.lease_epoch
-                    || receipt.resource_revision != record.binding.resource_revision
-                    || receipt.revoke_sequence != *revoke_sequence
-                {
-                    Err(KernelStatus::StalePermit)
-                } else {
+                revoke_operation,
+            } => (generation, record, exit, revoke_operation),
+            DeviceSlot::Revoked { released, .. } => {
+                return if released == receipt {
                     Ok(())
+                } else {
+                    Err(KernelStatus::StalePermit)
                 }
             }
             DeviceSlot::BootReserved { .. } | DeviceSlot::Live { .. } => {
-                Err(KernelStatus::StalePermit)
+                return Err(KernelStatus::StalePermit);
             }
             DeviceSlot::Vacant { .. } | DeviceSlot::Retired => unreachable!(),
+        };
+        if receipt.device != device
+            || receipt.physical_device != record.binding.physical_device
+            || receipt.lease != record.binding.lease
+            || receipt.lease_epoch != record.binding.lease_epoch
+            || receipt.resource_revision != record.binding.resource_revision
+            || receipt.revoke_operation != revoke_operation
+            || self.device_has_attachments(record.binding.lease)
+        {
+            return Err(KernelStatus::StalePermit);
         }
+        self.devices[slot] = DeviceSlot::Revoked {
+            generation,
+            record,
+            exit,
+            released: receipt,
+            receipt_consumed: false,
+        };
+        Ok(())
+    }
+
+    /// Recovery getter and terminal-stop preflight. The gateway must not reset/release hardware
+    /// while any kernel attachment still owns the lease.
+    pub(crate) fn preflight_device_stop(
+        &self,
+        device: ObjectRef,
+        driver: ObjectRef,
+        exit: ExitOperationId,
+    ) -> Result<DeviceRevokeRequest, KernelStatus> {
+        let slot = self.locate(device)?;
+        let (record, found_exit, operation) = match self.devices[slot] {
+            DeviceSlot::Revoking {
+                record,
+                exit,
+                revoke_operation,
+                ..
+            } => (record, exit, revoke_operation),
+            DeviceSlot::Revoked { .. } => return Err(KernelStatus::AlreadyCompleted),
+            DeviceSlot::BootReserved { .. } | DeviceSlot::Live { .. } => {
+                return Err(KernelStatus::StalePermit)
+            }
+            DeviceSlot::Vacant { .. } | DeviceSlot::Retired => unreachable!(),
+        };
+        if record.binding.driver != driver
+            || found_exit != exit
+            || self.device_has_attachments(record.binding.lease)
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok(device_revoke_request(device, record.binding, operation))
     }
 
     pub fn finish_driver_revoke(
@@ -3271,87 +3242,36 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
         exit: ExitOperationId,
     ) -> Result<DriverDeviceReclaimReceipt, KernelStatus> {
         let mut count = 0u32;
-        let mut sequence = None;
         for slot in &self.devices {
             match slot {
-                DeviceSlot::Revoking {
-                    record,
-                    exit: found_exit,
-                    revoke_sequence,
-                    hardware_stopped,
-                    ..
-                } if record.binding.driver == driver => {
-                    if *found_exit != exit || !*hardware_stopped {
-                        return Err(KernelStatus::StalePermit);
-                    }
-                    if self.device_has_attachments(record.binding.lease) {
-                        return Err(KernelStatus::StalePermit);
-                    }
-                    sequence = same_sequence(sequence, *revoke_sequence)?;
-                    count += 1;
-                }
                 DeviceSlot::Revoked {
                     record,
                     exit: found_exit,
-                    revoke_sequence,
                     ..
                 } if record.binding.driver == driver => {
                     if *found_exit != exit {
                         return Err(KernelStatus::AlreadyCompleted);
                     }
-                    sequence = same_sequence(sequence, *revoke_sequence)?;
-                    count += 1;
+                    count = count
+                        .checked_add(1)
+                        .ok_or(KernelStatus::ResourceExhausted)?;
                 }
-                DeviceSlot::Live { record, .. } if record.binding.driver == driver => {
+                DeviceSlot::Live { record, .. } | DeviceSlot::Revoking { record, .. }
+                    if record.binding.driver == driver =>
+                {
                     return Err(KernelStatus::StalePermit)
                 }
                 _ => {}
             }
         }
-        let sequence = sequence.ok_or(KernelStatus::InvalidHandle)?;
-        for slot in 0..DEVICES {
-            let DeviceSlot::Revoking {
-                generation,
-                record,
-                exit: found_exit,
-                revoke_sequence,
-                ..
-            } = self.devices[slot]
-            else {
-                continue;
-            };
-            if record.binding.driver == driver {
-                debug_assert_eq!(found_exit, exit);
-                debug_assert_eq!(revoke_sequence, sequence);
-                self.devices[slot] = DeviceSlot::Revoked {
-                    generation,
-                    record,
-                    exit,
-                    revoke_sequence,
-                    receipt_consumed: false,
-                };
-            }
+        if count == 0 {
+            return Err(KernelStatus::InvalidHandle);
         }
         Ok(DriverDeviceReclaimReceipt {
             driver,
             exit,
-            revoke_sequence: sequence,
             device_count: count,
         })
-    }
-
-    fn driver_device_count(&self, driver: ObjectRef) -> Result<u32, KernelStatus> {
-        self.devices
-            .iter()
-            .filter(|slot| match slot {
-                DeviceSlot::Live { record, .. }
-                | DeviceSlot::Revoking { record, .. }
-                | DeviceSlot::Revoked { record, .. } => record.binding.driver == driver,
-                _ => false,
-            })
-            .try_fold(0u32, |count, _| {
-                count.checked_add(1).ok_or(KernelStatus::ResourceExhausted)
-            })
     }
 
     fn device_has_attachments(&self, lease: DeviceLeaseId) -> bool {
@@ -3416,6 +3336,18 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
             DeviceSlot::Revoking { .. } | DeviceSlot::Revoked { .. } => {
                 Err(KernelStatus::ProviderDead)
             }
+            DeviceSlot::Vacant { .. } | DeviceSlot::Retired => unreachable!(),
+        }
+    }
+
+    /// Existing attachment teardown remains legal after revoke has closed creation. Revoked is
+    /// excluded because terminal device publication requires the attachment ledger to be empty.
+    fn locate_active(&self, device: ObjectRef) -> Result<usize, KernelStatus> {
+        let slot = self.locate(device)?;
+        match self.devices[slot] {
+            DeviceSlot::Live { .. } | DeviceSlot::Revoking { .. } => Ok(slot),
+            DeviceSlot::BootReserved { .. } => Err(KernelStatus::StalePermit),
+            DeviceSlot::Revoked { .. } => Err(KernelStatus::ProviderDead),
             DeviceSlot::Vacant { .. } | DeviceSlot::Retired => unreachable!(),
         }
     }
@@ -3608,14 +3540,10 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceReclaimAccess
                 DeviceSlot::Revoked {
                     record,
                     exit,
-                    revoke_sequence,
                     receipt_consumed,
                     ..
                 } if record.binding.driver == receipt.driver => {
-                    if *exit != receipt.exit
-                        || *revoke_sequence != receipt.revoke_sequence
-                        || *receipt_consumed
-                    {
+                    if *exit != receipt.exit || *receipt_consumed {
                         return Err(KernelStatus::StalePermit);
                     }
                     count = count
@@ -3643,14 +3571,12 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceReclaimAccess
                     generation,
                     record,
                     exit,
-                    revoke_sequence,
                     receipt_consumed: false,
+                    ..
                 } => (
                     generation,
                     record.references,
-                    record.binding.driver == receipt.driver
-                        && exit == receipt.exit
-                        && revoke_sequence == receipt.revoke_sequence,
+                    record.binding.driver == receipt.driver && exit == receipt.exit,
                 ),
                 _ => continue,
             };
@@ -3736,11 +3662,18 @@ fn mmio_attachment_matches_request(
         && attachment.writable == request.writable
 }
 
-fn same_sequence(found: Option<u64>, next: u64) -> Result<Option<u64>, KernelStatus> {
-    match found {
-        None => Ok(Some(next)),
-        Some(value) if value == next => Ok(Some(value)),
-        Some(_) => Err(KernelStatus::StalePermit),
+fn device_revoke_request(
+    device: ObjectRef,
+    binding: DeviceBinding,
+    operation: DeviceGatewayOperationId,
+) -> DeviceRevokeRequest {
+    DeviceRevokeRequest {
+        device,
+        physical_device: binding.physical_device,
+        lease: binding.lease,
+        lease_epoch: binding.lease_epoch,
+        resource_revision: binding.resource_revision,
+        operation,
     }
 }
 
@@ -3809,16 +3742,25 @@ mod tests {
         }
     }
 
-    fn stopped(binding: DeviceBinding, device: ObjectRef, sequence: u64) -> DeviceStoppedReceipt {
+    fn released(
+        binding: DeviceBinding,
+        device: ObjectRef,
+        operation: DeviceGatewayOperationId,
+    ) -> DeviceReleasedReceipt {
         let grant = PhysicalDeviceStoppedGrant::new(
             binding.physical_device,
             binding.lease,
             binding.lease_epoch,
             binding.resource_revision,
-            DeviceGatewayOperationId::new(sequence).unwrap(),
+            operation,
         )
         .unwrap();
-        DeviceStoppedReceipt::from_hivebase_grant(grant, device, sequence).unwrap()
+        DeviceReleasedReceipt::from_hivebase_grant(
+            PhysicalDeviceReleasedGrant::new(grant),
+            device,
+            operation,
+        )
+        .unwrap()
     }
 
     fn sealed(driver: ObjectRef) -> SealedCaller {
@@ -5146,6 +5088,7 @@ mod tests {
         let driver = process(1);
         let exit = ExitOperationId::new(90).unwrap();
         let mut devices = Devices::new();
+        let mut operations = DeviceGatewayOperationAuthority::from_floor_for_test(100).unwrap();
         let device = devices
             .mint(receipt(driver, DmaIsolation::NoIommuBounce, 1))
             .unwrap();
@@ -5154,8 +5097,9 @@ mod tests {
             .unwrap()
             .0;
         commit(&mut devices, device, mmio);
-        let (sequence, count) = devices.begin_driver_revoke(driver, exit).unwrap();
-        assert_eq!(count, 1);
+        let revoke = devices
+            .begin_device_revoke(device, driver, exit, &mut operations)
+            .unwrap();
         assert_eq!(
             devices.prepare_mmio(device, sealed(driver), mmio_request(driver)),
             Err(KernelStatus::ProviderDead)
@@ -5165,18 +5109,65 @@ mod tests {
             Err(KernelStatus::StalePermit)
         );
         let binding = devices.binding(device).unwrap();
-        devices
-            .record_device_stopped(device, stopped(binding, device, sequence))
-            .unwrap();
         assert_eq!(
-            devices.finish_driver_revoke(driver, exit),
+            devices.record_device_released(device, released(binding, device, revoke.operation)),
             Err(KernelStatus::StalePermit)
         );
         detach(&mut devices, device, mmio);
+        devices
+            .record_device_released(device, released(binding, device, revoke.operation))
+            .unwrap();
         let reclaim = devices.finish_driver_revoke(driver, exit).unwrap();
         assert_eq!(reclaim.driver(), driver);
         assert_eq!(reclaim.exit(), exit);
         assert_eq!(reclaim.device_count(), 1);
+    }
+
+    #[test]
+    fn revoke_preserves_prepared_owner_and_mints_distinct_operations_per_device() {
+        let driver = process(1);
+        let exit = ExitOperationId::new(90).unwrap();
+        let mut devices = Devices::new();
+        let mut operations = DeviceGatewayOperationAuthority::from_floor_for_test(100).unwrap();
+        let first = devices
+            .mint(receipt(driver, DmaIsolation::NoIommuBounce, 1))
+            .unwrap();
+        let second = devices
+            .mint(receipt(driver, DmaIsolation::NoIommuBounce, 2))
+            .unwrap();
+        let prepared = devices
+            .prepare_mmio(first, sealed(driver), mmio_request(driver))
+            .unwrap()
+            .0;
+        assert_eq!(
+            devices.begin_device_revoke(first, driver, exit, &mut operations),
+            Err(KernelStatus::StalePermit)
+        );
+        devices.abort_attachment(prepared).unwrap();
+
+        let first_revoke = devices
+            .begin_device_revoke(first, driver, exit, &mut operations)
+            .unwrap();
+        let second_revoke = devices
+            .begin_device_revoke(second, driver, exit, &mut operations)
+            .unwrap();
+        assert_eq!(first_revoke.operation.raw(), 100);
+        assert_eq!(second_revoke.operation.raw(), 101);
+        assert_ne!(first_revoke.operation, second_revoke.operation);
+
+        for (device, revoke) in [(first, first_revoke), (second, second_revoke)] {
+            let binding = devices.binding(device).unwrap();
+            devices
+                .record_device_released(device, released(binding, device, revoke.operation))
+                .unwrap();
+        }
+        assert_eq!(
+            devices
+                .finish_driver_revoke(driver, exit)
+                .unwrap()
+                .device_count(),
+            2
+        );
     }
 
     #[test]
@@ -5217,14 +5208,17 @@ mod tests {
         let driver = process(1);
         let exit = ExitOperationId::new(90).unwrap();
         let mut devices = Devices::new();
+        let mut operations = DeviceGatewayOperationAuthority::from_floor_for_test(100).unwrap();
         let device = devices
             .mint(receipt(driver, DmaIsolation::NoIommuBounce, 1))
             .unwrap();
         devices.retain(device).unwrap();
-        let (sequence, _) = devices.begin_driver_revoke(driver, exit).unwrap();
+        let revoke = devices
+            .begin_device_revoke(device, driver, exit, &mut operations)
+            .unwrap();
         let binding = devices.binding(device).unwrap();
         devices
-            .record_device_stopped(device, stopped(binding, device, sequence))
+            .record_device_released(device, released(binding, device, revoke.operation))
             .unwrap();
         let reclaim = devices.finish_driver_revoke(driver, exit).unwrap();
         devices.preflight_driver_reclaim(reclaim).unwrap();
@@ -5248,15 +5242,18 @@ mod tests {
         let driver = process(1);
         let exit = ExitOperationId::new(90).unwrap();
         let mut devices = Devices::new();
+        let mut operations = DeviceGatewayOperationAuthority::from_floor_for_test(100).unwrap();
         let device = devices
             .mint(receipt(driver, DmaIsolation::NoIommuBounce, 1))
             .unwrap();
-        let (sequence, _) = devices.begin_driver_revoke(driver, exit).unwrap();
+        let revoke = devices
+            .begin_device_revoke(device, driver, exit, &mut operations)
+            .unwrap();
         devices.release(device);
         assert_eq!(devices.reference_count(device), Ok(0));
         let binding = devices.binding(device).unwrap();
         devices
-            .record_device_stopped(device, stopped(binding, device, sequence))
+            .record_device_released(device, released(binding, device, revoke.operation))
             .unwrap();
         let reclaim = devices.finish_driver_revoke(driver, exit).unwrap();
         assert_eq!(devices.reference_count(device), Ok(0));
