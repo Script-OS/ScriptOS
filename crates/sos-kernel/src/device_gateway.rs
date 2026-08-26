@@ -211,6 +211,9 @@ impl<T: DeviceGatewayTransport> DeviceGenerationOwner<T> {
             DeviceMmioRequest {
                 address_space: binding.address_space,
                 mapping,
+                layout_reservation: descriptor
+                    .layout_reservation()
+                    .ok_or(KernelStatus::InvalidDescriptor)?,
                 window_index: descriptor.window_index(),
                 window_offset: descriptor.window_offset(),
                 gva: descriptor.gva(),
@@ -1666,6 +1669,15 @@ pub(crate) fn map_device_mmio<
             saved_operation,
         } => (attachment, saved_operation),
         crate::device::PrepareDeviceMmioOutcome::AlreadyLive(attachment) => {
+            lifecycle.validate_live_device_mapping(
+                request.address_space,
+                request.layout_reservation,
+                attachment.id,
+                request.mapping,
+                request.gva,
+                request.length,
+                request.writable,
+            )?;
             return Ok(DeviceMmioMapOutcome {
                 attachment: attachment.id,
                 aperture: attachment.aperture.ok_or(KernelStatus::StalePermit)?,
@@ -1677,6 +1689,7 @@ pub(crate) fn map_device_mmio<
     };
     let address_plan = match lifecycle.prepare_device_mapping(
         request.address_space,
+        request.layout_reservation,
         attachment,
         request.mapping,
         request.gva,
@@ -1843,8 +1856,12 @@ pub(crate) fn unmap_device_mmio<
     let binding = objects.devices().binding(mmio.device)?;
     let aperture = mmio.aperture.ok_or(KernelStatus::StalePermit)?;
     let mapping_operation = mmio.mapping_operation.ok_or(KernelStatus::StalePermit)?;
-    let detach_plan =
-        lifecycle.prepare_device_mapping_detach(mmio.address_space, attachment, mmio.mapping)?;
+    let detach_plan = lifecycle.prepare_device_mapping_detach(
+        mmio.address_space,
+        mmio.layout_reservation,
+        attachment,
+        mmio.mapping,
+    )?;
     let unmap_operation = objects
         .devices_mut()
         .prepare_mmio_unmap_operation(attachment, operations)?;
@@ -1860,9 +1877,6 @@ pub(crate) fn unmap_device_mmio<
         return Err(KernelStatus::ProviderDead);
     }
     gateway.release(receipt)?;
-    lifecycle
-        .finish_device_mapping_detach(detached)
-        .expect("same-gate detached token must remain exact");
     objects
         .devices_mut()
         .detach_attachment(
@@ -1874,6 +1888,7 @@ pub(crate) fn unmap_device_mmio<
             ),
         )
         .expect("exact HS receipt makes Device detach infallible in the same gate");
+    lifecycle.finish_device_mapping_detach(detached);
     Ok(())
 }
 
@@ -2818,16 +2833,26 @@ mod tests {
         }
     }
 
-    fn mmio_request(life: &Life, driver: ObjectRef) -> DeviceMmioRequest {
-        DeviceMmioRequest {
+    fn mmio_request(life: &mut Life, driver: ObjectRef) -> DeviceMmioRequest {
+        let request = DeviceMmioRequest {
             address_space: life.start_fact(driver).unwrap().address_space,
             mapping: DeviceMappingId::new(40).unwrap(),
+            layout_reservation: shared::kernel_abi::VirtualLayoutReservationId::new(0, 1).unwrap(),
             window_index: 0,
             window_offset: 0,
             gva: 0x1000_0000,
             length: shared::device_gateway::DEVICE_PAGE_BYTES,
             writable: true,
-        }
+        };
+        life.project_device_layout_reservation(
+            request.address_space,
+            request.layout_reservation,
+            request.gva,
+            request.length,
+            request.writable,
+        )
+        .unwrap();
+        request
     }
 
     #[test]
@@ -2836,7 +2861,7 @@ mod tests {
         let mut gateway = FakeApertureGateway::new(lease);
         let mut operations = DeviceGatewayOperationAuthority::from_floor_for_test(20).unwrap();
         gateway.already_committed = true; // crash-retry reconstruction path
-        let request = mmio_request(&life, driver);
+        let request = mmio_request(&mut life, driver);
         let outcome = map_device_mmio(
             &mut gateway,
             &mut life,
@@ -2882,14 +2907,27 @@ mod tests {
             objects.devices().live_mmio_attachment(outcome.attachment),
             Err(KernelStatus::AlreadyCompleted)
         );
+        life.acknowledge_device_layout_release(request.address_space, request.layout_reservation)
+            .unwrap();
     }
 
     #[test]
     fn native_generation_owner_maps_and_unmaps_each_mapping_key_exactly_once() {
         let (mut life, mut objects, driver, device, lease) = live_device_fixture();
+        let layout_reservation = shared::kernel_abi::VirtualLayoutReservationId::new(0, 1).unwrap();
+        let address_space = life.start_fact(driver).unwrap().address_space;
+        life.project_device_layout_reservation(
+            address_space,
+            layout_reservation,
+            0x1000_0000,
+            shared::device_gateway::DEVICE_PAGE_BYTES,
+            true,
+        )
+        .unwrap();
         let descriptor = DeviceMmioMapDescriptor::new(
             0,
             40,
+            layout_reservation,
             0,
             0x1000_0000,
             shared::device_gateway::DEVICE_PAGE_BYTES,
@@ -2897,6 +2935,19 @@ mod tests {
         )
         .unwrap();
         let descriptor_object = objects.mint_buffer(&descriptor.to_le_bytes()).unwrap();
+        let wrong_descriptor = DeviceMmioMapDescriptor::new(
+            0,
+            39,
+            shared::kernel_abi::VirtualLayoutReservationId::new(1, 1).unwrap(),
+            0,
+            0x1000_0000,
+            shared::device_gateway::DEVICE_PAGE_BYTES,
+            true,
+        )
+        .unwrap();
+        let wrong_descriptor_object = objects
+            .mint_buffer(&wrong_descriptor.to_le_bytes())
+            .unwrap();
         let descriptor_revocation = objects.current_revocation(descriptor_object).unwrap();
         let mut table = HandleTable::<4>::new();
         let device_handle = table
@@ -2914,6 +2965,15 @@ mod tests {
                 GrantCeiling::new(
                     GrantBounds::new(BUFFER_READ, Deadline::new(100, 3), 0, 0),
                     descriptor_revocation,
+                ),
+            )
+            .unwrap();
+        let wrong_descriptor_handle = table
+            .issue(
+                wrong_descriptor_object,
+                GrantCeiling::new(
+                    GrantBounds::new(BUFFER_READ, Deadline::new(100, 3), 0, 0),
+                    objects.current_revocation(wrong_descriptor_object).unwrap(),
                 ),
             )
             .unwrap();
@@ -2938,6 +2998,26 @@ mod tests {
             inline_words: [0, 0],
             descriptor: descriptor_handle,
         };
+        let mut wrong_map = map;
+        wrong_map.descriptor = wrong_descriptor_handle;
+        let calls_before_wrong_reservation = owner.gateway.transport.calls;
+        assert_eq!(
+            owner
+                .dispatch_mmio(
+                    &mut life,
+                    driver,
+                    &table,
+                    &mut objects,
+                    wrong_map,
+                    Deadline::new(50, 3),
+                )
+                .words,
+            [KernelStatus::StalePermit as u64, 0, 0, 0]
+        );
+        assert_eq!(
+            owner.gateway.transport.calls,
+            calls_before_wrong_reservation
+        );
         let expected_map = [
             KernelStatus::Success as u64,
             40,
@@ -3038,7 +3118,7 @@ mod tests {
         let mut operations = DeviceGatewayOperationAuthority::from_floor_for_test(20).unwrap();
         gateway.fail_commit_once = true;
         gateway.fail_abort_once = true;
-        let request = mmio_request(&life, driver);
+        let request = mmio_request(&mut life, driver);
 
         assert_eq!(
             map_device_mmio(
@@ -3104,7 +3184,7 @@ mod tests {
         let (mut life, mut objects, driver, device, lease) = live_device_fixture();
         let mut gateway = FakeApertureGateway::new(lease);
         let mut operations = DeviceGatewayOperationAuthority::from_floor_for_test(20).unwrap();
-        let request = mmio_request(&life, driver);
+        let request = mmio_request(&mut life, driver);
         gateway.fail_prepare_once = true;
 
         assert_eq!(
@@ -3178,7 +3258,7 @@ mod tests {
         let mut gateway = FakeApertureGateway::new(lease);
         let mut operations = DeviceGatewayOperationAuthority::from_floor_for_test(20).unwrap();
         gateway.gpa = 0x0000_0080_0000_0000; // host VmCore page-table pool guest address
-        let request = mmio_request(&life, driver);
+        let request = mmio_request(&mut life, driver);
         assert_eq!(
             map_device_mmio(
                 &mut gateway,

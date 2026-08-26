@@ -506,6 +506,15 @@ authority单边清理会制造可提前unpin的悬空事实。存在Prepared own
 | HiveBase aperture | `Prepared`，私有 HPA/GPA 与 G-stage 资源已预留但未发布 | `Live`，G-stage 已发布并 `hfence.gvma` | `Unmapped`，G-stage 已清且保留 exact receipt | `Released` 幂等 tombstone，后续更高 operation 才可复用 slot |
 | G-stage backend | unpublished reservation | valid PTE | PTE clear + `hfence.gvma` | 无硬件引用 |
 
+`Released` 与“projection 槽已空闲”不是同一状态。SYSTEM MM 必须以 exact
+`(VirtualLayoutReservationId, AddressSpace generation)`观察并确认 terminal fact；kernel 只在该
+acknowledgement 后把同一 registry slot 推进到下一 generation或在 generation 耗尽时退役。ack 回复
+丢失时，空闲/退役 projection 槽只保留一份不再阻塞资源的 last-release identity tombstone，以便相同
+旧 generation 与 AddressSpace 幂等成功、错误 AddressSpace 仍失败；旧 generation 不能再次投影。在
+acknowledgement 前，普通 placement
+和 D90 都继续被该 reservation 阻塞。尚未消费的 `DeviceReserved` 只能由 SYSTEM MM 显式取消并先进入
+`Released`，Device/driver 失败路径不得代签释放。
+
 AddressSpace 的 device ledger 与 `MappingRecord<MemoryObject>`/ResidentPage ledger 是两个
 所有权域。普通 `unmap/protect/query_resident` 遇到 device owner 必须
 `OperationDenied`；device revoke 必须同时匹配 attachment slot+generation 和 MappingId。
@@ -808,7 +817,8 @@ Version=1 `virtio-blk`提供兼容重导出。physical grant 与 kernel driver b
 lease authority、authenticated VS→HS gateway transport、kernel one-shot activation permit、
 live `SealedCaller`/AddressSpace 联结、失败回滚与幂等 consumed result 已有 host/cross
 mechanism；gateway rollback 不能确认时整条 gateway generation fail-closed，禁止继续发放
-lease。device-only VS PTE owner、AddressSpace `Prepared/Live/VsDetached` ledger、HiveBase
+lease。device-only VS PTE owner、AddressSpace
+`DeviceReserved/Prepared/DeviceLive/DeviceClosing/Released` projection ledger、HiveBase
 bounded GPA aperture authority 和G-stage map/reverse mechanism也已形成host/cross
 机制，包含 HS 已提交重建、VS-first 后 HS 失败重试、恶意 GPA alias 隔离测试。DMA pin
 正式契约已经收束为 SYSTEM MM policy、ResidentPage exact page set、HiveBase physical
@@ -821,11 +831,13 @@ unmap receipt、HiveBase bounded `Prepared/Live/Unmapped/Released` ledger和kern
 composite：不确定map保留attachment+pin-use+同operation，typed quiesce与unmap operation在HS调用前
 持久化，terminal release后两份本地事实同门不可失败删除；no-IOMMU在kernel和HiveBase都只接受
 driver-private bounce。Device revoke host composite也已取消本地sequence和多lease共用operation，
-并在HS stable release之后才发布本地Revoked事实。当前不可达候选的exact 48-byte descriptor、
+并在HS stable release之后才发布本地Revoked事实。当前不可达候选已直接切换为exact 56-byte descriptor，
 Map/Unmap typed adapter、单调mapping-key高水位、Released tombstone以及move持有operation namespace与
 private session的`DeviceGenerationOwner`已有host证据；同key Live/Released重试都不会重复触发gateway，
-driver身份还额外绑定StartFact lifecycle epoch与AddressSpace。它尚未消费SYSTEM MM
-`VirtualLayoutReservationId`，因此不是目标56-byte Device v1 wire；该owner也故意尚不可从production trap到达。
+driver身份还额外绑定StartFact lifecycle epoch与AddressSpace。descriptor中的非零
+`VirtualLayoutReservationId`现在必须全等消费SYSTEM MM已投影的AddressSpace generation、GVA、length与
+permissions；projection随Map/Unmap推进并在MM acknowledgement前持续阻止D90/ABA。48-byte decoder已删除。
+该owner仍故意尚不可从production trap到达。
 当前尚未获得production
 BootGeneration owner对Frozen receipt/唯一operation authority的持续持有。formal raw-boot owner现已
 持有manifest-bound Device GPA profile与预留L1/L0 target，代码也已有尚不可达的真实4KiB leaf

@@ -62,8 +62,8 @@ use security::{Deadline, GrantBounds, GrantCeiling, RevocationStamp, Rights};
 use shared::boot_root::MAX_INITIAL_HANDLE_ENTRIES;
 use shared::kernel_abi::{
     AbsoluteDeadline, CapInvokeRequest, CurrentExecutionRequest, ExecutionClass, HandleType,
-    InvokeMode, KernelStatus, RawHandle, TransferMode, TrapResultWords, CLOCK_OPERATION_NOW,
-    CLOCK_RIGHT_READ_NOW, KERNEL_ABI_REVISION,
+    InvokeMode, KernelStatus, RawHandle, TransferMode, TrapResultWords, VirtualLayoutReservationId,
+    CLOCK_OPERATION_NOW, CLOCK_RIGHT_READ_NOW, KERNEL_ABI_REVISION,
     LAUNCH_AUTHORITY_OPERATION_START_PREPARE as OP_START_PREPARE, MAX_HANDLE_ATTACHMENTS,
     META_OPERATION_CLOSE, START_PERMIT_OPERATION_COMMIT as OP_START_COMMIT,
     START_PERMIT_OPERATION_STAGE_HANDLES as OP_START_STAGE_HANDLES,
@@ -1841,40 +1841,65 @@ impl AddressSpaceSlot {
     }
 }
 
+/// SYSTEM MM `VirtualLayoutRegistry` 的 generation-qualified kernel projection。
+/// 这里不做 placement，也不铸造 reservation identity；它只在 device composite
+/// 期间固定 exact AddressSpace generation/range/perms，并阻止 D90 或范围复用越过
+/// 尚未闭合的 VS/HS 事务。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DeviceVirtualLayoutReservation {
+    id: VirtualLayoutReservationId,
+    space: AddressSpaceId,
+    gva: u64,
+    length: u64,
+    writable: bool,
+}
+
 /// AddressSpace authority 保存的 device-only PTE binding。它与初始
 /// MappingRecord 分域：普通 pager/MM mutation 永远看不到、也不能修改它。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct DeviceAddressMapping {
-    space: AddressSpaceId,
+    reservation: DeviceVirtualLayoutReservation,
     attachment: DeviceAttachmentId,
     mapping: DeviceMappingId,
-    gva: u64,
-    length: u64,
-    writable: bool,
     owner: vm::DevicePteOwner,
 }
 
 #[derive(Clone, Copy)]
 enum DeviceAddressMappingSlot {
-    Vacant,
+    Vacant {
+        next_generation: u32,
+        last_release: Option<DeviceVirtualLayoutReservation>,
+    },
+    /// SYSTEM MM 已完成 placement，kernel 只保存 exact generation projection。
+    DeviceReserved(DeviceVirtualLayoutReservation),
     /// VS 页表路径与 leaf owner 槽已预留，但 PTE V 位尚未发布。
     Prepared(DeviceAddressMapping),
     /// HiveBase aperture 与 VS PTE 均已提交。
-    Live(DeviceAddressMapping),
+    DeviceLive(DeviceAddressMapping),
     /// VS PTE 已撤下并完成 sfence；必须等 HiveBase HS unmap/hfence receipt
     /// 后才能删除 record、允许 AddressSpace D90 回收。
-    VsDetached(DeviceAddressMapping),
+    DeviceClosing(DeviceAddressMapping),
+    /// Device attachment 与 HS aperture 已终止；SYSTEM MM 尚未确认观察，因此
+    /// reservation generation 和 AddressSpace D90 仍不可复用。
+    Released(DeviceVirtualLayoutReservation),
+    Retired(DeviceVirtualLayoutReservation),
 }
 
 impl DeviceAddressMappingSlot {
     const fn fresh() -> Self {
-        Self::Vacant
+        Self::Vacant {
+            next_generation: 1,
+            last_release: None,
+        }
     }
 
-    const fn record(self) -> Option<DeviceAddressMapping> {
+    const fn reservation(self) -> Option<DeviceVirtualLayoutReservation> {
         match self {
-            Self::Prepared(record) | Self::Live(record) | Self::VsDetached(record) => Some(record),
-            Self::Vacant => None,
+            Self::DeviceReserved(reservation) | Self::Released(reservation) => Some(reservation),
+            Self::Prepared(record) | Self::DeviceLive(record) | Self::DeviceClosing(record) => {
+                Some(record.reservation)
+            }
+            Self::Vacant { .. } | Self::Retired(_) => None,
         }
     }
 }
@@ -1900,7 +1925,7 @@ pub(crate) struct ResolvedAddressSpaceDeviceMap {
 /// VS-first revoke 的阶段回执。持有该值表示 PTE 已清除，但 HS aperture 尚未
 /// 被确认撤销；丢失它不会解除 ledger/D90 gate。
 #[derive(Clone, Copy)]
-pub(crate) struct VsDetachedAddressSpaceDeviceMap {
+pub(crate) struct DeviceClosingAddressSpaceDeviceMap {
     slot: usize,
     record: DeviceAddressMapping,
 }
@@ -5141,7 +5166,7 @@ impl<
         if self
             .device_mappings
             .iter()
-            .filter_map(|entry| entry.record())
+            .filter_map(|entry| entry.reservation())
             .any(|record| record.space == address_space)
         {
             return Err(KernelStatus::OperationDenied);
@@ -5519,32 +5544,49 @@ impl<
         }
     }
 
-    /// C2：为 exact Device MMIO attachment 在 Live AddressSpace 中预留独立
-    /// PTE owner 与页表路径。该步骤不发布 PTE，也不接收裸 guest/host physical address；所有可失败
-    /// 检查和容量预留均先于 HiveBase G-stage aperture commit。
-    pub(crate) fn prepare_device_mapping(
+    /// 受信 SYSTEM MM adapter 把 `VirtualLayoutRegistry` 已完成 placement 的 exact
+    /// device reservation 投影进 kernel。该入口不选择地址、不铸造 id，也不发布 PTE；普通
+    /// Device CapInvoke 只能引用已经存在的投影。
+    pub(crate) fn project_device_layout_reservation(
         &mut self,
         space: AddressSpaceId,
-        attachment: DeviceAttachmentId,
-        mapping: DeviceMappingId,
+        reservation: VirtualLayoutReservationId,
         gva: u64,
         length: u64,
         writable: bool,
-    ) -> Result<PreparedAddressSpaceDeviceMap, KernelStatus> {
-        if attachment.kind != DeviceAttachmentKind::Mmio {
-            return Err(KernelStatus::WrongHandleType);
-        }
+    ) -> Result<(), KernelStatus> {
         vm::validate_page_range(gva, length).map_err(vm_status)?;
         let page_count =
             usize::try_from(length / vm::PAGE_SIZE).map_err(|_| KernelStatus::ResourceExhausted)?;
         if page_count > MAX_DEVICE_MAPPING_PAGES {
             return Err(KernelStatus::ResourceExhausted);
         }
-        let owner = vm::DevicePteOwner::new(attachment.slot, attachment.generation, mapping.raw())
-            .ok_or(KernelStatus::InvalidDescriptor)?;
+        let projection_slot = reservation.slot() as usize;
+        if projection_slot >= self.device_mappings.len() {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let reservation_record = DeviceVirtualLayoutReservation {
+            id: reservation,
+            space,
+            gva,
+            length,
+            writable,
+        };
+        match self.device_mappings[projection_slot] {
+            DeviceAddressMappingSlot::DeviceReserved(found) if found == reservation_record => {
+                return Ok(())
+            }
+            DeviceAddressMappingSlot::Vacant {
+                next_generation, ..
+            } if next_generation == reservation.generation() => {}
+            DeviceAddressMappingSlot::Vacant { .. } => return Err(KernelStatus::StaleHandle),
+            DeviceAddressMappingSlot::Retired(_) => return Err(KernelStatus::ResourceExhausted),
+            _ => return Err(KernelStatus::AlreadyCompleted),
+        }
+
         let space_slot = self.locate_address_space(space)?;
-        let (root, layout) = match self.address_spaces[space_slot] {
-            AddressSpaceSlot::Live { root, layout, .. } => (root, layout),
+        let layout = match self.address_spaces[space_slot] {
+            AddressSpaceSlot::Live { layout, .. } => layout,
             AddressSpaceSlot::Frozen { .. } => return Err(KernelStatus::ProcessExiting),
             AddressSpaceSlot::Building { .. }
             | AddressSpaceSlot::InitialLayoutSealed { .. }
@@ -5574,29 +5616,170 @@ impl<
         for existing in self
             .device_mappings
             .iter()
-            .filter_map(|slot| slot.record())
-            .filter(|record| record.space == space)
+            .filter_map(|slot| slot.reservation())
+            .filter(|existing| existing.space == space)
         {
             let existing_range = (existing.gva, existing.gva + existing.length);
-            if existing.attachment == attachment
-                || existing.mapping == mapping
-                || range_overlaps(range, existing_range)
-            {
+            if range_overlaps(range, existing_range) {
                 return Err(KernelStatus::OperationDenied);
             }
         }
-        let slot = self
+        self.device_mappings[projection_slot] =
+            DeviceAddressMappingSlot::DeviceReserved(reservation_record);
+        Ok(())
+    }
+
+    /// SYSTEM MM 取消一个尚未被 Device composite 消费的 reservation。`Released` 是
+    /// terminal fact，不代表槽已经可复用；必须再由 exact acknowledgement 推进 generation。
+    pub(crate) fn release_unconsumed_device_layout_reservation(
+        &mut self,
+        space: AddressSpaceId,
+        reservation: VirtualLayoutReservationId,
+    ) -> Result<(), KernelStatus> {
+        let slot = reservation.slot() as usize;
+        let state = self
             .device_mappings
-            .iter()
-            .position(|slot| matches!(slot, DeviceAddressMappingSlot::Vacant))
-            .ok_or(KernelStatus::ResourceExhausted)?;
+            .get(slot)
+            .copied()
+            .ok_or(KernelStatus::InvalidDescriptor)?;
+        match state {
+            DeviceAddressMappingSlot::DeviceReserved(found)
+                if found.id == reservation && found.space == space =>
+            {
+                self.device_mappings[slot] = DeviceAddressMappingSlot::Released(found);
+                Ok(())
+            }
+            DeviceAddressMappingSlot::Released(found)
+                if found.id == reservation && found.space == space =>
+            {
+                Ok(())
+            }
+            DeviceAddressMappingSlot::Vacant {
+                next_generation,
+                last_release: Some(found),
+            } if reservation.generation().checked_add(1) == Some(next_generation)
+                && found.id == reservation
+                && found.space == space =>
+            {
+                Ok(())
+            }
+            DeviceAddressMappingSlot::Retired(found)
+                if found.id == reservation && found.space == space =>
+            {
+                Ok(())
+            }
+            _ => Err(KernelStatus::StalePermit),
+        }
+    }
+
+    /// SYSTEM MM 对 exact `Released` terminal fact 的确认。只有这个提交点才允许同一
+    /// registry slot 的下一 generation 投影；回复丢失后的旧 generation 重试幂等成功。
+    pub(crate) fn acknowledge_device_layout_release(
+        &mut self,
+        space: AddressSpaceId,
+        reservation: VirtualLayoutReservationId,
+    ) -> Result<(), KernelStatus> {
+        let slot = reservation.slot() as usize;
+        let state = self
+            .device_mappings
+            .get(slot)
+            .copied()
+            .ok_or(KernelStatus::InvalidDescriptor)?;
+        match state {
+            DeviceAddressMappingSlot::Released(found)
+                if found.id == reservation && found.space == space =>
+            {
+                self.device_mappings[slot] = if reservation.generation() == u32::MAX {
+                    DeviceAddressMappingSlot::Retired(found)
+                } else {
+                    DeviceAddressMappingSlot::Vacant {
+                        next_generation: reservation.generation() + 1,
+                        last_release: Some(found),
+                    }
+                };
+                Ok(())
+            }
+            DeviceAddressMappingSlot::Vacant {
+                next_generation,
+                last_release: Some(found),
+            } if reservation.generation().checked_add(1) == Some(next_generation)
+                && found.id == reservation
+                && found.space == space =>
+            {
+                Ok(())
+            }
+            DeviceAddressMappingSlot::Retired(found)
+                if found.id == reservation && found.space == space =>
+            {
+                Ok(())
+            }
+            _ => Err(KernelStatus::StalePermit),
+        }
+    }
+
+    /// C2：消费 exact SYSTEM MM reservation，为 Device MMIO attachment 在 Live
+    /// AddressSpace 中预留独立 PTE owner 与页表路径。该步骤不发布 PTE，也不接收裸
+    /// guest/host physical address；所有可失败检查和容量预留均先于 HiveBase commit。
+    pub(crate) fn prepare_device_mapping(
+        &mut self,
+        space: AddressSpaceId,
+        reservation: VirtualLayoutReservationId,
+        attachment: DeviceAttachmentId,
+        mapping: DeviceMappingId,
+        gva: u64,
+        length: u64,
+        writable: bool,
+    ) -> Result<PreparedAddressSpaceDeviceMap, KernelStatus> {
+        if attachment.kind != DeviceAttachmentKind::Mmio {
+            return Err(KernelStatus::WrongHandleType);
+        }
+        vm::validate_page_range(gva, length).map_err(vm_status)?;
+        let page_count =
+            usize::try_from(length / vm::PAGE_SIZE).map_err(|_| KernelStatus::ResourceExhausted)?;
+        if page_count > MAX_DEVICE_MAPPING_PAGES {
+            return Err(KernelStatus::ResourceExhausted);
+        }
+        let projection_slot = reservation.slot() as usize;
+        let reservation_record = match self.device_mappings.get(projection_slot).copied() {
+            Some(DeviceAddressMappingSlot::DeviceReserved(found))
+                if found.id == reservation
+                    && found.space == space
+                    && found.gva == gva
+                    && found.length == length
+                    && found.writable == writable =>
+            {
+                found
+            }
+            _ => return Err(KernelStatus::StalePermit),
+        };
+        let owner = vm::DevicePteOwner::new(attachment.slot, attachment.generation, mapping.raw())
+            .ok_or(KernelStatus::InvalidDescriptor)?;
+        let space_slot = self.locate_address_space(space)?;
+        let (root, layout) = match self.address_spaces[space_slot] {
+            AddressSpaceSlot::Live { root, layout, .. } => (root, layout),
+            AddressSpaceSlot::Frozen { .. } => return Err(KernelStatus::ProcessExiting),
+            AddressSpaceSlot::Building { .. }
+            | AddressSpaceSlot::InitialLayoutSealed { .. }
+            | AddressSpaceSlot::DraftBound { .. }
+            | AddressSpaceSlot::TerminalRollback { .. } => {
+                return Err(KernelStatus::OperationDenied)
+            }
+            AddressSpaceSlot::Vacant { .. }
+            | AddressSpaceSlot::Reclaimed { .. }
+            | AddressSpaceSlot::Retired => unreachable!("located AddressSpace must be occupied"),
+        };
+        debug_assert!(layout.mappings.iter().flatten().all(|record| {
+            let guards = guard_ranges(record).expect("sealed layout guard facts stay valid");
+            let mapping_range = (
+                guards.0.map_or(record.base, |guard| guard.0),
+                guards.1.map_or(record.base + record.size, |guard| guard.1),
+            );
+            !range_overlaps((gva, gva + length), mapping_range)
+        }));
         let record = DeviceAddressMapping {
-            space,
+            reservation: reservation_record,
             attachment,
             mapping,
-            gva,
-            length,
-            writable,
             owner,
         };
         let mut pages: [Option<vm::PreparedDevicePageMap>; MAX_DEVICE_MAPPING_PAGES] =
@@ -5619,9 +5802,9 @@ impl<
         }
         // VM reservations 全部成功后才发布 outer Prepared record；此前任何失败
         // 对设备 mapping ledger 都是零效果。
-        self.device_mappings[slot] = DeviceAddressMappingSlot::Prepared(record);
+        self.device_mappings[projection_slot] = DeviceAddressMappingSlot::Prepared(record);
         Ok(PreparedAddressSpaceDeviceMap {
-            slot,
+            slot: projection_slot,
             record,
             pages,
             page_count,
@@ -5688,7 +5871,44 @@ impl<
                 resolved_page.expect("every resolved device page must exist"),
             );
         }
-        self.device_mappings[slot] = DeviceAddressMappingSlot::Live(record);
+        self.device_mappings[slot] = DeviceAddressMappingSlot::DeviceLive(record);
+    }
+
+    /// Device `AlreadyLive` retry must still join the exact SYSTEM MM projection rather than
+    /// trusting the Device attachment tombstone alone.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn validate_live_device_mapping(
+        &self,
+        space: AddressSpaceId,
+        reservation: VirtualLayoutReservationId,
+        attachment: DeviceAttachmentId,
+        mapping: DeviceMappingId,
+        gva: u64,
+        length: u64,
+        writable: bool,
+    ) -> Result<(), KernelStatus> {
+        let state = self
+            .device_mappings
+            .get(reservation.slot() as usize)
+            .copied()
+            .ok_or(KernelStatus::InvalidDescriptor)?;
+        match state {
+            DeviceAddressMappingSlot::DeviceLive(record)
+                if record.reservation
+                    == (DeviceVirtualLayoutReservation {
+                        id: reservation,
+                        space,
+                        gva,
+                        length,
+                        writable,
+                    })
+                    && record.attachment == attachment
+                    && record.mapping == mapping =>
+            {
+                Ok(())
+            }
+            _ => Err(KernelStatus::StalePermit),
+        }
     }
 
     /// HiveBase prepare/commit 未成功时放弃全部 VS reservation。调用完成后 PTE
@@ -5709,14 +5929,16 @@ impl<
         {
             self.vm.abort_prepared_device_map(prepared_page);
         }
-        self.device_mappings[prepared.slot] = DeviceAddressMappingSlot::Vacant;
+        self.device_mappings[prepared.slot] =
+            DeviceAddressMappingSlot::DeviceReserved(prepared.record.reservation);
     }
 
     /// Effect-free revoke preflight. Live/Frozen AddressSpaces both allow detach; Frozen blocks new
-    /// mappings, not exit cleanup. An already `VsDetached` exact record is an idempotent retry.
+    /// mappings, not exit cleanup. An already `DeviceClosing` exact record is an idempotent retry.
     pub(crate) fn prepare_device_mapping_detach(
         &self,
         space: AddressSpaceId,
+        reservation: VirtualLayoutReservationId,
         attachment: DeviceAttachmentId,
         mapping: DeviceMappingId,
     ) -> Result<PreparedAddressSpaceDeviceDetach, KernelStatus> {
@@ -5733,36 +5955,42 @@ impl<
             | AddressSpaceSlot::Reclaimed { .. }
             | AddressSpaceSlot::Retired => unreachable!("located AddressSpace must be occupied"),
         };
-        let slot = self
+        let slot = reservation.slot() as usize;
+        let state = self
             .device_mappings
-            .iter()
-            .position(|slot| {
-                matches!(slot,
-                    DeviceAddressMappingSlot::Live(record)
-                    | DeviceAddressMappingSlot::VsDetached(record)
-                        if record.space == space
-                            && record.attachment == attachment
-                            && record.mapping == mapping)
-            })
-            .ok_or(KernelStatus::StaleHandle)?;
-        let record = match self.device_mappings[slot] {
-            DeviceAddressMappingSlot::Live(record) => record,
-            DeviceAddressMappingSlot::VsDetached(record) => {
+            .get(slot)
+            .copied()
+            .ok_or(KernelStatus::InvalidDescriptor)?;
+        let record = match state {
+            DeviceAddressMappingSlot::DeviceLive(record)
+                if record.reservation.id == reservation
+                    && record.reservation.space == space
+                    && record.attachment == attachment
+                    && record.mapping == mapping =>
+            {
+                record
+            }
+            DeviceAddressMappingSlot::DeviceClosing(record)
+                if record.reservation.id == reservation
+                    && record.reservation.space == space
+                    && record.attachment == attachment
+                    && record.mapping == mapping =>
+            {
                 return Ok(PreparedAddressSpaceDeviceDetach {
                     slot,
                     record,
                     root: None,
                 });
             }
-            _ => unreachable!("position fixed live or detached device mapping"),
+            _ => return Err(KernelStatus::StaleHandle),
         };
         let expected_perms = vm::PagePerms {
             read: true,
-            write: record.writable,
+            write: record.reservation.writable,
             execute: false,
         };
-        for step in 0..record.length / vm::PAGE_SIZE {
-            let va = record.gva + step * vm::PAGE_SIZE;
+        for step in 0..record.reservation.length / vm::PAGE_SIZE {
+            let va = record.reservation.gva + step * vm::PAGE_SIZE;
             if self.vm.query_device_owner(root, va).map_err(vm_status)? != Some(record.owner)
                 || self.vm.query_perms(root, va).map_err(vm_status)? != Some(expected_perms)
             {
@@ -5777,47 +6005,45 @@ impl<
     }
 
     /// VS-first detach commit. The preceding token fixed every leaf owner and permission, so PTE
-    /// clear plus sfence and the outer `VsDetached` publication contain no fallible step.
+    /// clear plus sfence and the outer `DeviceClosing` publication contain no fallible step.
     pub(crate) fn commit_device_mapping_detach(
         &mut self,
         prepared: PreparedAddressSpaceDeviceDetach,
-    ) -> VsDetachedAddressSpaceDeviceMap {
+    ) -> DeviceClosingAddressSpaceDeviceMap {
         let PreparedAddressSpaceDeviceDetach { slot, record, root } = prepared;
         let Some(root) = root else {
             assert!(matches!(
                 self.device_mappings[slot],
-                DeviceAddressMappingSlot::VsDetached(found) if found == record
+                DeviceAddressMappingSlot::DeviceClosing(found) if found == record
             ));
-            return VsDetachedAddressSpaceDeviceMap { slot, record };
+            return DeviceClosingAddressSpaceDeviceMap { slot, record };
         };
         assert!(matches!(
             self.device_mappings[slot],
-            DeviceAddressMappingSlot::Live(found) if found == record
+            DeviceAddressMappingSlot::DeviceLive(found) if found == record
         ));
-        for step in 0..record.length / vm::PAGE_SIZE {
-            let va = record.gva + step * vm::PAGE_SIZE;
+        for step in 0..record.reservation.length / vm::PAGE_SIZE {
+            let va = record.reservation.gva + step * vm::PAGE_SIZE;
             self.vm
                 .unmap_device_4k(root, va, record.owner)
                 .expect("full device leaf preflight fixed every detach target");
         }
-        self.device_mappings[slot] = DeviceAddressMappingSlot::VsDetached(record);
-        VsDetachedAddressSpaceDeviceMap { slot, record }
+        self.device_mappings[slot] = DeviceAddressMappingSlot::DeviceClosing(record);
+        DeviceClosingAddressSpaceDeviceMap { slot, record }
     }
 
     /// HiveBase 已完成 G-stage unmap + hfence 后消费 receipt，删除最后的
     /// AddressSpace device record。该提交点之后 guest-physical aperture 才可复用。
     pub(crate) fn finish_device_mapping_detach(
         &mut self,
-        detached: VsDetachedAddressSpaceDeviceMap,
-    ) -> Result<(), KernelStatus> {
-        if !matches!(
+        detached: DeviceClosingAddressSpaceDeviceMap,
+    ) {
+        assert!(matches!(
             self.device_mappings.get(detached.slot),
-            Some(DeviceAddressMappingSlot::VsDetached(record)) if *record == detached.record
-        ) {
-            return Err(KernelStatus::StalePermit);
-        }
-        self.device_mappings[detached.slot] = DeviceAddressMappingSlot::Vacant;
-        Ok(())
+            Some(DeviceAddressMappingSlot::DeviceClosing(record)) if *record == detached.record
+        ));
+        self.device_mappings[detached.slot] =
+            DeviceAddressMappingSlot::Released(detached.record.reservation);
     }
 
     /// 测试 fixture：按 SealedLayout 真实化铸造（Building 逐 record 装
@@ -9544,13 +9770,13 @@ impl<
         space: AddressSpaceId,
         resident_lifecycle: &R,
     ) -> Result<(), KernelStatus> {
-        // Prepared/Live/VsDetached 任一 device record 都是尚未闭合的外部资源
-        // 事务。尤其 VsDetached 已无 PTE，不能依赖页表遍历发现；必须由独立
-        // ledger gate 阻止 AS generation/slot 复用，直到 HS unmap receipt 被消费。
+        // DeviceReserved/Prepared/DeviceLive/DeviceClosing/Released 任一 projection
+        // 都是尚未由 SYSTEM MM 完成观察确认的外部事务。尤其 DeviceClosing/Released
+        // 已无 PTE，不能依赖页表遍历发现。
         if self
             .device_mappings
             .iter()
-            .filter_map(|slot| slot.record())
+            .filter_map(|slot| slot.reservation())
             .any(|record| record.space == space)
         {
             return Err(KernelStatus::OperationDenied);
@@ -13563,6 +13789,7 @@ mod tests {
             kind: DeviceAttachmentKind::Mmio,
         };
         let mapping = DeviceMappingId::new(11).unwrap();
+        let reservation = VirtualLayoutReservationId::new(0, 1).unwrap();
         let gva = 0x0000_1000_0000;
         let length = 2 * vm::PAGE_SIZE;
 
@@ -13575,10 +13802,9 @@ mod tests {
             _ => unreachable!(),
         };
         assert_eq!(
-            auth.prepare_device_mapping(
+            auth.project_device_layout_reservation(
                 space,
-                attachment,
-                mapping,
+                reservation,
                 initial_base,
                 vm::PAGE_SIZE,
                 true,
@@ -13587,10 +13813,9 @@ mod tests {
             Some(KernelStatus::OperationDenied)
         );
         assert_eq!(
-            auth.prepare_device_mapping(
+            auth.project_device_layout_reservation(
                 space,
-                attachment,
-                mapping,
+                VirtualLayoutReservationId::new(1, 1).unwrap(),
                 gva,
                 (MAX_DEVICE_MAPPING_PAGES as u64 + 1) * vm::PAGE_SIZE,
                 true,
@@ -13598,17 +13823,69 @@ mod tests {
             .err(),
             Some(KernelStatus::ResourceExhausted)
         );
+        let unused = VirtualLayoutReservationId::new(1, 1).unwrap();
+        auth.project_device_layout_reservation(
+            space,
+            unused,
+            gva + 32 * vm::PAGE_SIZE,
+            vm::PAGE_SIZE,
+            false,
+        )
+        .unwrap();
+        auth.release_unconsumed_device_layout_reservation(space, unused)
+            .unwrap();
+        auth.release_unconsumed_device_layout_reservation(space, unused)
+            .unwrap();
+        let foreign_space = AddressSpaceId::new(space.slot + 1, space.generation).unwrap();
+        assert_eq!(
+            auth.acknowledge_device_layout_release(foreign_space, unused),
+            Err(KernelStatus::StalePermit)
+        );
+        auth.acknowledge_device_layout_release(space, unused)
+            .unwrap();
+        assert_eq!(
+            auth.acknowledge_device_layout_release(foreign_space, unused),
+            Err(KernelStatus::StalePermit)
+        );
+        auth.acknowledge_device_layout_release(space, unused)
+            .unwrap();
+        assert_eq!(
+            auth.project_device_layout_reservation(
+                space,
+                unused,
+                gva + 32 * vm::PAGE_SIZE,
+                vm::PAGE_SIZE,
+                false,
+            ),
+            Err(KernelStatus::StaleHandle)
+        );
+        let unused_next = VirtualLayoutReservationId::new(1, 2).unwrap();
+        auth.project_device_layout_reservation(
+            space,
+            unused_next,
+            gva + 32 * vm::PAGE_SIZE,
+            vm::PAGE_SIZE,
+            false,
+        )
+        .unwrap();
+        auth.release_unconsumed_device_layout_reservation(space, unused_next)
+            .unwrap();
+        auth.acknowledge_device_layout_release(space, unused_next)
+            .unwrap();
+        auth.project_device_layout_reservation(space, reservation, gva, length, true)
+            .unwrap();
 
         // Prepared 只占页表路径/owner ledger，硬件尚不可见；abort 精确归还
         // 页表容量与 outer record，随后同一 identity 可以重新准备。
         let free_before = auth.vm.free_pages();
         let prepared = auth
-            .prepare_device_mapping(space, attachment, mapping, gva, length, true)
+            .prepare_device_mapping(space, reservation, attachment, mapping, gva, length, true)
             .unwrap();
         assert_eq!(auth.vm.query_perms(root, gva), Ok(None));
         assert_eq!(
             auth.prepare_device_mapping(
                 space,
+                reservation,
                 attachment,
                 mapping,
                 gva + 4 * vm::PAGE_SIZE,
@@ -13616,13 +13893,13 @@ mod tests {
                 false,
             )
             .err(),
-            Some(KernelStatus::OperationDenied)
+            Some(KernelStatus::StalePermit)
         );
         auth.abort_prepared_device_mapping(prepared);
         assert_eq!(auth.vm.free_pages(), free_before);
 
         let prepared = auth
-            .prepare_device_mapping(space, attachment, mapping, gva, length, true)
+            .prepare_device_mapping(space, reservation, attachment, mapping, gva, length, true)
             .unwrap();
         let resolved = auth
             .resolve_committed_device_aperture(&prepared, 0x0000_0000_9000_0000)
@@ -13674,6 +13951,7 @@ mod tests {
         assert_eq!(
             auth.prepare_device_mapping_detach(
                 space,
+                reservation,
                 attachment,
                 DeviceMappingId::new(12).unwrap(),
             )
@@ -13681,7 +13959,7 @@ mod tests {
             Some(KernelStatus::StaleHandle)
         );
         let detach_plan = auth
-            .prepare_device_mapping_detach(space, attachment, mapping)
+            .prepare_device_mapping_detach(space, reservation, attachment, mapping)
             .unwrap();
         let detached = auth.commit_device_mapping_detach(detach_plan);
         assert_eq!(auth.vm.query_perms(root, gva), Ok(None));
@@ -13689,7 +13967,15 @@ mod tests {
             auth.preflight_reclaim_address_space(space, &resident),
             Err(KernelStatus::OperationDenied)
         );
-        auth.finish_device_mapping_detach(detached).unwrap();
+        auth.finish_device_mapping_detach(detached);
+        assert_eq!(
+            auth.preflight_reclaim_address_space(space, &resident),
+            Err(KernelStatus::OperationDenied)
+        );
+        auth.acknowledge_device_layout_release(space, reservation)
+            .unwrap();
+        auth.acknowledge_device_layout_release(space, reservation)
+            .unwrap();
         assert_eq!(
             auth.preflight_reclaim_address_space(space, &resident),
             Ok(())

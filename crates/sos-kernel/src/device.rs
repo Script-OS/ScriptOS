@@ -30,7 +30,7 @@ use shared::device_gateway::{
     DEVICE_KNOWN_RIGHTS, DEVICE_PAGE_BYTES, DEVICE_RIGHT_BIND_DMA, DEVICE_RIGHT_CONTROL,
     DEVICE_RIGHT_MAP_MMIO, DEVICE_WINDOW_LIMIT,
 };
-use shared::kernel_abi::{HandleType, KernelStatus, RawHandle};
+use shared::kernel_abi::{HandleType, KernelStatus, RawHandle, VirtualLayoutReservationId};
 
 pub const DEVICE_PAGE_SIZE: u64 = DEVICE_PAGE_BYTES;
 pub const MAX_DEVICE_WINDOWS: usize = DEVICE_WINDOW_LIMIT;
@@ -609,6 +609,7 @@ impl DeviceAttachmentId {
 pub struct DeviceMmioRequest {
     pub address_space: AddressSpaceId,
     pub mapping: DeviceMappingId,
+    pub layout_reservation: VirtualLayoutReservationId,
     pub window_index: u16,
     pub window_offset: u64,
     pub gva: u64,
@@ -623,6 +624,7 @@ pub struct DeviceMmioAttachment {
     pub lease_epoch: u64,
     pub address_space: AddressSpaceId,
     pub mapping: DeviceMappingId,
+    pub layout_reservation: VirtualLayoutReservationId,
     pub window_index: u16,
     pub window_offset: u64,
     pub gva: u64,
@@ -2503,6 +2505,7 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
             lease_epoch: record.binding.lease_epoch,
             address_space: request.address_space,
             mapping: request.mapping,
+            layout_reservation: request.layout_reservation,
             window_index: request.window_index,
             window_offset: request.window_offset,
             gva: request.gva,
@@ -3777,6 +3780,7 @@ fn mmio_attachment_matches_request(
     attachment.device == device
         && attachment.address_space == request.address_space
         && attachment.mapping == request.mapping
+        && attachment.layout_reservation == request.layout_reservation
         && attachment.window_index == request.window_index
         && attachment.window_offset == request.window_offset
         && attachment.gva == request.gva
@@ -3856,6 +3860,7 @@ mod tests {
         DeviceMmioRequest {
             address_space: AddressSpaceId::new(driver.slot, 3).unwrap(),
             mapping: DeviceMappingId::new(40).unwrap(),
+            layout_reservation: VirtualLayoutReservationId::new(0, 1).unwrap(),
             window_index: 0,
             window_offset: 0,
             gva: 0x5000_0000,

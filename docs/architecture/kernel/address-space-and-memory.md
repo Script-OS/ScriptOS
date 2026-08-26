@@ -166,13 +166,17 @@ Device attachment slot/generation 与 MappingId；它不是 page handle，也不
   MappingRecord、page cache、file/anonymous pager、swap 或 resident charge；
 - device unmap 必须 exact owner 全页 preflight，清 PTE/parent、完成 `sfence.vma` 后才释放
   leaf owner；错误 attachment generation 或 MappingId 无副作用；
-- AddressSpace 另存 `Prepared/Live/VsDetached` device ledger。D90 在遍历 resident leaf 前
-  必须先证明该 ledger 对当前 AS generation 为空；`VsDetached` 已无 PTE，单靠页表扫描
-  无法发现尚未闭合的 HS aperture。
+- AddressSpace 以同一个有界 ledger 保存 SYSTEM MM layout reservation 的 kernel projection
+  与 device-only PTE owner，状态固定为
+  `DeviceReserved -> Prepared -> DeviceLive -> DeviceClosing -> Released`。`Released` 只证明
+  Device attachment、VS PTE 与 HS aperture 已终止；SYSTEM MM 对 exact slot+generation 确认后
+  才推进 projection generation 并允许复用。D90 在遍历 resident leaf 前必须证明当前 AS
+  generation 不存在上述任一状态；`DeviceClosing/Released` 已无 PTE，单靠页表扫描无法发现。
 
-该分域不是第二份设备策略权威：Device authority 保存 driver/lease/window 与 attachment，
-AddressSpace ledger 只保存 PTE 撤销所需的派生 owner/位置事实，HiveBase 独占 HPA/G-stage
-事实。三者只能由 device mapping composite 按
+该分域不是第二份设备策略权威：SYSTEM MM 独占 placement policy 与
+`VirtualLayoutRegistry`，Device authority 保存 driver/lease/window 与 attachment，AddressSpace
+ledger 只保存 MM reservation 的代际投影及 PTE 撤销所需派生事实，HiveBase 独占 HPA/G-stage
+事实。四者只能由 device mapping composite 按
 [`device-and-resource.md` §4](../system-services/device-and-resource.md) 的顺序联合推进。
 
 ### 2.10.3 exact-hart translation 与 I-cache closure

@@ -394,8 +394,12 @@ reservation 至少绑定 exact AddressSpace generation、GVA/length、权限上�
 transaction只能消费这个exact reservation，不能仅凭driver自报GVA或kernel对当前PTE做一次overlap检查
 来补签布局权威。kernel projection只保存机械占位/消费状态，不复制MM placement policy；MM在Map结果
 丢失时从它reconcile，区间始终保持reserved而不会被普通placement复用。AddressSpace/kernel仍负责机械核对reservation、
-预留 device-only PTE owner 和提交/撤销页表；Map abort、Unmap 与 D90 必须把同一 reservation 推进到
-terminal release，SYSTEM MM 只有观察到该 terminal fact 后才可复用区间。该 identity 不是新 handle、
+预留 device-only PTE owner 和提交/撤销页表。尚未发布设备映射的本地失败或 HiveBase exact terminal
+abort 只把 projection 退回 `DeviceReserved`，不能替 MM 擅自释放 placement；MM 可显式取消未消费
+reservation并令其进入 `Released`。正常 Unmap 必须把同一 reservation 推进到 `Released`；D90 在
+`DeviceReserved/Prepared/DeviceLive/DeviceClosing/Released` 任一状态都拒绝复用 AddressSpace。
+SYSTEM MM 观察 exact terminal fact并提交 acknowledgement 后，kernel才推进该slot generation并允许
+复用区间；ack回复丢失后的同generation重试幂等成功。该 identity 不是新 handle、
 不授权 MMIO/HPA/GPA，也不把普通 `MappingRecord<MemoryObject>` 冒充 device attachment。
 
 这里的 alignment 是每个 placement group 的真实最终 GVA 对齐，不只是“至少 4KiB”。

@@ -922,17 +922,15 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   直接 mint Device。跨层 MMIO 提交顺序固定为 HS G-stage 先提交但仍对 VU 不可达、VS
   device PTE 后发布；crash reconciliation 按 operation id 清除孤儿 aperture，不引入旧 runtime
   bridge。
-- **Progress（2026-08-24，MMIO authority/composite slice）**：VS `VmCore` 的 leaf owner
+- **Progress（2026-08-24，MMIO authority/composite slice；已由2026-08-27 layout projection切片收口）**：VS `VmCore` 的 leaf owner
   已正式拆为 Resident 与 Device 两域；device prepare 只预留路径/稀疏 owner slot，不发布
   PTE，commit 后固定 R、按 grant W、恒 NX，普通 pager/unmap/protect 无法操作。AddressSpace
-  另有 32 项 bounded device ledger 和 `Prepared -> Live -> VsDetached -> Vacant` 状态，单
-  operation 当前最多 16 个 4KiB 页；`VsDetached` 即使已无 PTE 仍阻止 D90，直到 exact HS
-  unmap/hfence receipt 被消费。HiveBase 已有 per-workspace GPA first-fit aperture authority、
+  另有 32 项 bounded device ledger；其旧局部PTE状态已由后续SYSTEM MM projection状态机取代，单
+  operation 当前最多 16 个 4KiB 页。HiveBase 已有 per-workspace GPA first-fit aperture authority、
   private HPA source resolution、per-lease operation floor 与 backend prepare/commit/unmap
   契约；shared grant只返回aperture/GPA span，不含HPA。当前kernel/HS composite固定
   HS-first map、VS-first unmap 顺序，host 测试覆盖 HS committed 重建、VS clear 后 HS 失败
-  重试、错aperture/operation与恶意GPA别名页表池时gateway quarantine；它尚未包含SYSTEM MM
-  `VirtualLayoutReservationId`，对应债务见后文。本切片没有给
+  重试、错aperture/operation与恶意GPA别名页表池时gateway quarantine。本切片没有给
   旧 2MiB 全局 MMIO runtime 增加 adapter：正式 4KiB G-stage backend/SBI function 要在新
   BootGeneration resource closure 接入，之前仍不宣称 production MMIO 已替换。
 - **Architecture correction（2026-08-24，DMA pin）**：MM pin 不归 Device authority
@@ -1032,7 +1030,7 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   宣称QEMU运行证据。Native `Device=19` CapInvoke、SYSTEM driver/Buffer adapter、DMA control object、
   interrupt/queue/reset transport仍是DEV-1的剩余gate。
 - **Progress（2026-08-27，Native Device v1不可达generation-owner slice）**：Native ABI固定
-  `MapMmio=1/UnmapMmio=2`与exact 48-byte immutable Buffer descriptor，不引入raw syscall、SBI
+  `MapMmio=1/UnmapMmio=2`与exact immutable Buffer descriptor，不引入raw syscall、SBI
   personality、旧operation alias或物理地址字段。kernel将lease/MMIO恢复与隔离状态合并为唯一
   `DeviceGatewaySession`，并新增move持有该session与ledger唯一operation namespace的
   `DeviceGenerationOwner`。Map在副作用前验证Device/Buffer handle、MapMmio/Buffer.Read grant、
@@ -1042,12 +1040,17 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   tombstone复用后旧key仍Stale。SoS host 378 tests通过；production trap刻意保持UnsupportedOperation，
   只有BootGeneration owner、SYSTEM driver和真实初始Device/Buffer handles能整提交发布时才允许打开。
   因此本条只闭合wire/owner/mechanism，不改变DEV-1 `ACTIVE`状态，也不声称QEMU T3。
-- **Migration debt（2026-08-27，Device GVA归还MM布局权威）**：上述48-byte descriptor与当前
-  `prepare_device_mapping(gva, length, ...)`只证明kernel本地overlap/device-PTE机制，尚未消费SYSTEM MM
-  `VirtualLayoutRegistry` reservation，不能作为production wire。目标v1直接改为56 bytes，新增非零
-  `VirtualLayoutReservationId`并要求GVA/length/perms与MM记录全等；需补MM reserve/release接口、kernel
-  projected reservation状态、Map/Unmap/D90联合事务，并重生成shared/runtime/kernel tests。production
-  Device trap在这些债务闭合前继续`UnsupportedOperation`，不保留48-byte decoder。
+- **Progress（2026-08-27，Device GVA归还MM布局权威）**：Device v1直接不兼容切换为exact 56-byte
+  descriptor并删除48-byte decoder；新增非零`VirtualLayoutReservationId(slot:32,generation:32)`，该值
+  不是capability，只能全等消费受信SYSTEM MM adapter预先建立的AddressSpace generation、GVA、length、
+  permissions projection。kernel不另做placement，以原32项有界device ledger统一承载
+  `DeviceReserved -> Prepared -> DeviceLive -> DeviceClosing -> Released`；本地/HS terminal map abort只退回
+  `DeviceReserved`，未消费取消只能由MM发起。Unmap在Device detach和HS stable release后进入`Released`，
+  SYSTEM MM exact acknowledgement才推进slot generation或退役；ack前包括Released在内的全部状态均阻止
+  D90；Vacant/Retired只保留一份last-release identity tombstone，使旧generation无法ABA、丢失ack可按原
+  AddressSpace幂等重试且伪造AddressSpace失败。shared descriptor、Device request/attachment、generation
+  owner、Map/Unmap composite与host tests已重生成；production Device trap仍保持`UnsupportedOperation`，
+  等待C3真实SYSTEM MM adapter、BootGeneration owner和初始handle整提交接线。
 - **Decision（2026-08-27，control Buffer bootstrap closure）**：Device MapMmio、IPC descriptor、
   WaitMany与Restrict/Duplicate共同依赖BufferHandle；若要求先经MM Endpoint创建Buffer，则第一次
   Endpoint descriptor本身形成循环。v3因此在既有ProcessSelf v1上定义唯一

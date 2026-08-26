@@ -309,8 +309,43 @@ pub const PROCESS_CONTROL_BUFFER_MAX_BYTES: u64 = MAX_INVOCATION_DESCRIPTOR_BYTE
 /// owned by the kernel-wide Close/Restrict/Duplicate contract.
 pub const DEVICE_OPERATION_MAP_MMIO: OperationId = OperationId(1);
 pub const DEVICE_OPERATION_UNMAP_MMIO: OperationId = OperationId(2);
-pub const DEVICE_MMIO_MAP_DESCRIPTOR_BYTES: usize = 48;
+pub const DEVICE_MMIO_MAP_DESCRIPTOR_BYTES: usize = 56;
 pub const DEVICE_MMIO_MAP_FLAG_WRITABLE: u32 = 1 << 0;
+
+/// SYSTEM MM `VirtualLayoutRegistry` 中一次 generation-qualified device range reservation。
+///
+/// 这个值只定位 kernel 已从受信 MM adapter 投影的记录，不是 capability，也不授予映射
+/// 权。低 32 位是 registry slot，高 32 位是 generation；generation 0 永不签发，耗尽的
+/// slot 必须退役而不能回绕。
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct VirtualLayoutReservationId(u64);
+
+impl VirtualLayoutReservationId {
+    pub const fn new(slot: u32, generation: u32) -> Option<Self> {
+        if generation == 0 {
+            None
+        } else {
+            Some(Self(slot as u64 | ((generation as u64) << 32)))
+        }
+    }
+
+    pub const fn from_raw(raw: u64) -> Option<Self> {
+        Self::new(raw as u32, (raw >> 32) as u32)
+    }
+
+    pub const fn raw(self) -> u64 {
+        self.0
+    }
+
+    pub const fn slot(self) -> u32 {
+        self.0 as u32
+    }
+
+    pub const fn generation(self) -> u32 {
+        (self.0 >> 32) as u32
+    }
+}
 
 /// Native Device v1 MapMmio descriptor. This is a declaration of one driver-virtual mapping
 /// requirement, not a physical mapping authority: AddressSpace/workspace/lease and all guest/host
@@ -324,6 +359,7 @@ pub struct DeviceMmioMapDescriptor {
     flags: u32,
     reserved: u32,
     mapping_key: u64,
+    layout_reservation: u64,
     window_offset: u64,
     gva: u64,
     length: u64,
@@ -335,6 +371,7 @@ impl DeviceMmioMapDescriptor {
     pub const fn new(
         window_index: u16,
         mapping_key: u64,
+        layout_reservation: VirtualLayoutReservationId,
         window_offset: u64,
         gva: u64,
         length: u64,
@@ -351,6 +388,7 @@ impl DeviceMmioMapDescriptor {
             },
             reserved: 0,
             mapping_key,
+            layout_reservation: layout_reservation.raw(),
             window_offset,
             gva,
             length,
@@ -368,6 +406,7 @@ impl DeviceMmioMapDescriptor {
             && self.flags & !DEVICE_MMIO_MAP_FLAG_WRITABLE == 0
             && self.reserved == 0
             && self.mapping_key != 0
+            && VirtualLayoutReservationId::from_raw(self.layout_reservation).is_some()
             && self.window_offset % crate::device_gateway::DEVICE_PAGE_BYTES == 0
             && self.gva % crate::device_gateway::DEVICE_PAGE_BYTES == 0
             && self.length != 0
@@ -382,6 +421,10 @@ impl DeviceMmioMapDescriptor {
 
     pub const fn mapping_key(self) -> u64 {
         self.mapping_key
+    }
+
+    pub const fn layout_reservation(self) -> Option<VirtualLayoutReservationId> {
+        VirtualLayoutReservationId::from_raw(self.layout_reservation)
     }
 
     pub const fn window_offset(self) -> u64 {
@@ -411,17 +454,21 @@ impl DeviceMmioMapDescriptor {
                 bytes[16], bytes[17], bytes[18], bytes[19], bytes[20], bytes[21], bytes[22],
                 bytes[23],
             ]),
-            window_offset: u64::from_le_bytes([
+            layout_reservation: u64::from_le_bytes([
                 bytes[24], bytes[25], bytes[26], bytes[27], bytes[28], bytes[29], bytes[30],
                 bytes[31],
             ]),
-            gva: u64::from_le_bytes([
+            window_offset: u64::from_le_bytes([
                 bytes[32], bytes[33], bytes[34], bytes[35], bytes[36], bytes[37], bytes[38],
                 bytes[39],
             ]),
-            length: u64::from_le_bytes([
+            gva: u64::from_le_bytes([
                 bytes[40], bytes[41], bytes[42], bytes[43], bytes[44], bytes[45], bytes[46],
                 bytes[47],
+            ]),
+            length: u64::from_le_bytes([
+                bytes[48], bytes[49], bytes[50], bytes[51], bytes[52], bytes[53], bytes[54],
+                bytes[55],
             ]),
         }
     }
@@ -434,14 +481,15 @@ impl DeviceMmioMapDescriptor {
         bytes[8..12].copy_from_slice(&self.flags.to_le_bytes());
         bytes[12..16].copy_from_slice(&self.reserved.to_le_bytes());
         bytes[16..24].copy_from_slice(&self.mapping_key.to_le_bytes());
-        bytes[24..32].copy_from_slice(&self.window_offset.to_le_bytes());
-        bytes[32..40].copy_from_slice(&self.gva.to_le_bytes());
-        bytes[40..48].copy_from_slice(&self.length.to_le_bytes());
+        bytes[24..32].copy_from_slice(&self.layout_reservation.to_le_bytes());
+        bytes[32..40].copy_from_slice(&self.window_offset.to_le_bytes());
+        bytes[40..48].copy_from_slice(&self.gva.to_le_bytes());
+        bytes[48..56].copy_from_slice(&self.length.to_le_bytes());
         bytes
     }
 }
 
-const _: () = assert!(core::mem::size_of::<DeviceMmioMapDescriptor>() == 48);
+const _: () = assert!(core::mem::size_of::<DeviceMmioMapDescriptor>() == 56);
 
 /// `cap_invoke` 的传输方式。
 #[repr(u8)]
@@ -1574,6 +1622,7 @@ mod tests {
         let descriptor = DeviceMmioMapDescriptor::new(
             3,
             7,
+            VirtualLayoutReservationId::new(5, 9).unwrap(),
             0x2000,
             0x4000_0000,
             crate::device_gateway::DEVICE_PAGE_BYTES,
@@ -1586,6 +1635,10 @@ mod tests {
         assert!(descriptor.is_well_formed());
         assert_eq!(descriptor.window_index(), 3);
         assert_eq!(descriptor.mapping_key(), 7);
+        assert_eq!(
+            descriptor.layout_reservation(),
+            VirtualLayoutReservationId::new(5, 9)
+        );
         assert!(descriptor.writable());
 
         let mut malformed = bytes;
@@ -1596,6 +1649,9 @@ mod tests {
         assert!(!DeviceMmioMapDescriptor::from_le_bytes(malformed).is_well_formed());
         malformed = bytes;
         malformed[16..24].copy_from_slice(&0u64.to_le_bytes());
+        assert!(!DeviceMmioMapDescriptor::from_le_bytes(malformed).is_well_formed());
+        malformed = bytes;
+        malformed[24..32].copy_from_slice(&0u64.to_le_bytes());
         assert!(!DeviceMmioMapDescriptor::from_le_bytes(malformed).is_well_formed());
     }
 
