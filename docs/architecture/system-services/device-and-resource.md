@@ -496,11 +496,14 @@ completion冒充 durable flush。
 workspace、展示扩容选择并事务化修改 quota/grant 是独立的容量策略，后置于 M1；运行中
 disk resize、自动扩容和既有持久格式迁移也不由 block driver 暗中执行。
 
-queue credit 有界；耗尽返回结构化 backpressure，不覆盖 in-flight descriptor。完成只
+queue credit 有界；`Read`/`Write`携带exact Buffer window，`Flush`不携带Buffer或LBA但同样
+占用一个credit并绑定request/queue/lease epoch；禁止以零长度I/O或空handle伪装flush。耗尽返回
+结构化 backpressure，不覆盖 in-flight descriptor。完成只
 接受当前 DeviceLease/queue epoch 下仍 Pending 的 exact request id；重复完成返回
 AlreadyCompleted，旧 epoch completion 只清理/审计，绝不写 client Buffer。driver
 reset/restart 必须推进 queue epoch，并把结果未知的非幂等 write 标为明确的
-`CompletionUnknown`，不能自动重放。
+`CompletionUnknown`，pending flush同样标记`CompletionUnknown`，不能自动重放。pending read可由
+本地reset transaction终结为`Cancelled`；这两个reset-only结果不能由driver completion payload自报。
 
 ### 6.2 UART/console
 
@@ -561,11 +564,14 @@ DMA GPA/HPA、独立 DTB 解析、固定 virtio aperture/slot 扫描与固定 RA
 在此之前建立 closed-world target authority 和测试，不为旧路径增加 bridge、双 dispatcher
 或“临时可信”豁免；债务计数只能下降不能上升。
 
-截至 2026-08-24，closed-world host mechanism 已实现 `Device=19` 解码、exact
+截至 2026-08-26，closed-world host mechanism 已实现 `Device=19` 解码、exact
 driver/lease/AS binding、MMIO/DMA generational attachment prepare/commit/abort/detach、
 no-IOMMU bounce 限制、driver revoke/stop/reclaim receipt、提前 Close 不复用、D90 联合
-receipt gate，以及 service 层 block LBA/buffer/credit/completion epoch 和 UART/RNG source
-epoch。physical grant 与 kernel driver binding 已拆为不同权威事实：HiveBase bounded
+receipt gate，以及正式 `scriptos-system-services` 中唯一的 block
+LBA/buffer/credit/completion epoch 和 UART/RNG source epoch；冻结的 legacy
+`sos-services` 不再导出这份状态机。block request 以封闭类型区分 Read/Write/Flush，
+reset-only Cancelled/CompletionUnknown 不能由 driver completion 伪造，BufferTransferId
+只关联 adapter 已保留的 live Buffer attachment而不单独授权。physical grant 与 kernel driver binding 已拆为不同权威事实：HiveBase bounded
 lease authority、authenticated VS→HS gateway transport、kernel one-shot activation permit、
 live `SealedCaller`/AddressSpace 联结、失败回滚与幂等 consumed result 已有 host/cross
 mechanism；gateway rollback 不能确认时整条 gateway generation fail-closed，禁止继续发放

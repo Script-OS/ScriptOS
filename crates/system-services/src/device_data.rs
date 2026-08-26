@@ -1,73 +1,156 @@
-//! DEV-1 SYSTEM driver/resource service 的纯数据面状态机。
+//! Authority-free data-plane state for trusted SYSTEM device services.
 //!
-//! 微内核不解析 LBA、virtio descriptor、UART session 或 entropy health policy。本模块
-//! 在用户态服务层固定 block queue 的边界/credit/completion epoch，以及 UART/RNG
-//! source adapter 的 sealed-source epoch。它不触达 MMIO/DMA，也不接受裸地址；真实
-//! Endpoint/BufferHandle adapter 尚未接入 production trap。
+//! This module never owns a `DeviceHandle`, MMIO mapping, DMA address or `Buffer` capability.
+//! A production Endpoint/Buffer adapter must authenticate the caller and retain the exact live
+//! buffer attachment before constructing the local correlation values accepted here.
 
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BlockOperation {
     Read = 1,
     Write = 2,
+    Flush = 3,
 }
 
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BufferCustody {
-    /// device/service 只读取 caller bytes；用于 block write。
+    /// The service may read the exact window for a block write.
     ReadBorrowed = 1,
-    /// 写 ownership 已转给 service，完成前 caller 不得观察；用于 block read。
+    /// The service owns observation of the exact window until a block read completes.
     WriteTransferred = 2,
 }
 
-/// kernel/MM adapter 已解析并验证过的 MM-backed Buffer exact window。
-/// slot/generation 只用于关联，不是可凭数值伪造的授权。
+/// Adapter-local correlation identity for one retained Buffer attachment.
+///
+/// This value is deliberately not a Native handle and is never authorization by itself. The
+/// Endpoint adapter must resolve it back to the still-live Invocation/Buffer attachment whenever
+/// data is copied or a completion is delivered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ValidatedBufferWindow {
-    pub slot: u32,
-    pub generation: u32,
-    pub authorized_length: u64,
-    pub custody: BufferCustody,
+pub struct BufferTransferId {
+    slot: u32,
+    generation: u32,
 }
 
-impl ValidatedBufferWindow {
-    pub const fn from_validated_handle(
-        slot: u32,
-        generation: u32,
+impl BufferTransferId {
+    pub const fn from_adapter(slot: u32, generation: u32) -> Option<Self> {
+        if generation == 0 {
+            None
+        } else {
+            Some(Self { slot, generation })
+        }
+    }
+
+    pub const fn slot(self) -> u32 {
+        self.slot
+    }
+
+    pub const fn generation(self) -> u32 {
+        self.generation
+    }
+}
+
+/// Authority-free projection of an exact Buffer window already retained by the trusted adapter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BoundBufferWindow {
+    transfer: BufferTransferId,
+    authorized_length: u64,
+    custody: BufferCustody,
+}
+
+impl BoundBufferWindow {
+    pub const fn from_adapter(
+        transfer: BufferTransferId,
         authorized_length: u64,
         custody: BufferCustody,
     ) -> Option<Self> {
-        if generation == 0 || authorized_length == 0 {
+        if authorized_length == 0 {
             None
         } else {
             Some(Self {
-                slot,
-                generation,
+                transfer,
                 authorized_length,
                 custody,
             })
         }
     }
+
+    pub const fn transfer(self) -> BufferTransferId {
+        self.transfer
+    }
+
+    pub const fn authorized_length(self) -> u64 {
+        self.authorized_length
+    }
+
+    pub const fn custody(self) -> BufferCustody {
+        self.custody
+    }
 }
 
+/// Canonical service-side request shape. `Flush` cannot carry an accidental Buffer or LBA.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct BlockRequest {
-    pub operation: BlockOperation,
-    pub lba: u64,
-    pub block_count: u32,
-    pub buffer: ValidatedBufferWindow,
-    pub buffer_offset: u64,
+pub enum BlockRequest {
+    Read {
+        lba: u64,
+        block_count: u32,
+        buffer: BoundBufferWindow,
+        buffer_offset: u64,
+    },
+    Write {
+        lba: u64,
+        block_count: u32,
+        buffer: BoundBufferWindow,
+        buffer_offset: u64,
+    },
+    Flush,
 }
 
+impl BlockRequest {
+    pub const fn operation(self) -> BlockOperation {
+        match self {
+            Self::Read { .. } => BlockOperation::Read,
+            Self::Write { .. } => BlockOperation::Write,
+            Self::Flush => BlockOperation::Flush,
+        }
+    }
+}
+
+/// Queue-local exact request identity. It is data, not a transferable completion authority.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BlockTicket {
-    pub slot: u32,
-    pub generation: u32,
-    pub queue_epoch: u64,
-    pub request_id: u64,
-    pub lease_epoch: u64,
-    pub transfer_bytes: u64,
+    slot: u32,
+    generation: u32,
+    queue_epoch: u64,
+    request_id: u64,
+    lease_epoch: u64,
+    transfer_bytes: u64,
+}
+
+impl BlockTicket {
+    pub const fn slot(self) -> u32 {
+        self.slot
+    }
+
+    pub const fn generation(self) -> u32 {
+        self.generation
+    }
+
+    pub const fn queue_epoch(self) -> u64 {
+        self.queue_epoch
+    }
+
+    pub const fn request_id(self) -> u64 {
+        self.request_id
+    }
+
+    pub const fn lease_epoch(self) -> u64 {
+        self.lease_epoch
+    }
+
+    pub const fn transfer_bytes(self) -> u64 {
+        self.transfer_bytes
+    }
 }
 
 #[repr(u8)]
@@ -76,17 +159,29 @@ pub enum BlockCompletionOutcome {
     Success = 1,
     DeviceError = 2,
     Cancelled = 3,
-    /// reset/restart 后无法证明非幂等 write 是否已落盘；禁止自动重放。
+    /// Reset/revoke cannot prove whether a non-idempotent effect reached stable media.
     CompletionUnknown = 4,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BlockCompletion {
-    pub ticket: BlockTicket,
-    pub outcome: BlockCompletionOutcome,
-    pub operation: BlockOperation,
-    pub buffer: ValidatedBufferWindow,
-    pub buffer_offset: u64,
+    ticket: BlockTicket,
+    outcome: BlockCompletionOutcome,
+    request: BlockRequest,
+}
+
+impl BlockCompletion {
+    pub const fn ticket(self) -> BlockTicket {
+        self.ticket
+    }
+
+    pub const fn outcome(self) -> BlockCompletionOutcome {
+        self.outcome
+    }
+
+    pub const fn request(self) -> BlockRequest {
+        self.request
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -104,6 +199,7 @@ pub struct BlockResetSummary {
     pub new_queue_epoch: u64,
     pub reads_cancelled: u32,
     pub writes_unknown: u32,
+    pub flushes_unknown: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -129,7 +225,10 @@ impl BlockSlot {
     }
 }
 
-/// 单个 device lease 的有界 block queue。N 是 service resource-policy 参数，不是 ABI。
+/// Bounded queue for one exact live device lease.
+///
+/// `capacity_blocks` is the logical namespace already approved by resource policy. In
+/// particular, protected boot ranges must have been removed before this value is constructed.
 pub struct BlockQueue<const N: usize> {
     capacity_blocks: u64,
     logical_block_size: u32,
@@ -147,7 +246,8 @@ impl<const N: usize> BlockQueue<N> {
         queue_epoch: u64,
     ) -> Option<Self> {
         if capacity_blocks == 0
-            || logical_block_size == 0
+            || logical_block_size < 512
+            || logical_block_size > 4096
             || !logical_block_size.is_power_of_two()
             || lease_epoch == 0
             || queue_epoch == 0
@@ -166,9 +266,25 @@ impl<const N: usize> BlockQueue<N> {
         })
     }
 
+    pub const fn capacity_blocks(&self) -> u64 {
+        self.capacity_blocks
+    }
+
+    pub const fn logical_block_size(&self) -> u32 {
+        self.logical_block_size
+    }
+
+    pub const fn lease_epoch(&self) -> u64 {
+        self.lease_epoch
+    }
+
+    pub const fn queue_epoch(&self) -> u64 {
+        self.queue_epoch
+    }
+
     pub fn submit(&mut self, request: BlockRequest) -> Result<BlockTicket, BlockDataError> {
         let transfer_bytes = self.validate_request(request)?;
-        if self.next_request_id == u64::MAX {
+        if self.next_request_id == 0 {
             return Err(BlockDataError::EpochExhausted);
         }
         let slot = self
@@ -180,15 +296,16 @@ impl<const N: usize> BlockQueue<N> {
             BlockSlot::Vacant { next_generation } => next_generation,
             _ => unreachable!(),
         };
+        let request_id = self.next_request_id;
+        self.next_request_id = request_id.checked_add(1).unwrap_or(0);
         let ticket = BlockTicket {
             slot: slot as u32,
             generation,
             queue_epoch: self.queue_epoch,
-            request_id: self.next_request_id,
+            request_id,
             lease_epoch: self.lease_epoch,
             transfer_bytes,
         };
-        self.next_request_id += 1;
         self.slots[slot] = BlockSlot::Pending {
             generation,
             ticket,
@@ -197,14 +314,17 @@ impl<const N: usize> BlockQueue<N> {
         Ok(ticket)
     }
 
-    /// trusted driver completion path；caller payload 不能直接调用本入口。
+    /// Trusted driver completion path. Reset-only outcomes are not accepted from device data.
     pub fn complete(
         &mut self,
         ticket: BlockTicket,
         observed_lease_epoch: u64,
         outcome: BlockCompletionOutcome,
     ) -> Result<(), BlockDataError> {
-        if observed_lease_epoch != self.lease_epoch
+        if !matches!(
+            outcome,
+            BlockCompletionOutcome::Success | BlockCompletionOutcome::DeviceError
+        ) || observed_lease_epoch != self.lease_epoch
             || ticket.lease_epoch != self.lease_epoch
             || ticket.queue_epoch != self.queue_epoch
         {
@@ -216,28 +336,18 @@ impl<const N: usize> BlockQueue<N> {
                 generation,
                 ticket: found,
                 request,
-            } => {
-                if found != ticket
-                    || matches!(
-                        outcome,
-                        BlockCompletionOutcome::Cancelled
-                            | BlockCompletionOutcome::CompletionUnknown
-                    )
-                {
-                    return Err(BlockDataError::StaleCompletion);
-                }
+            } if found == ticket => {
                 self.slots[slot] = BlockSlot::Completed {
                     generation,
                     completion: BlockCompletion {
                         ticket,
                         outcome,
-                        operation: request.operation,
-                        buffer: request.buffer,
-                        buffer_offset: request.buffer_offset,
+                        request,
                     },
                 };
                 Ok(())
             }
+            BlockSlot::Pending { .. } => Err(BlockDataError::StaleCompletion),
             BlockSlot::Completed { .. } => Err(BlockDataError::AlreadyCompleted),
             BlockSlot::Vacant { .. } | BlockSlot::Retired => unreachable!(),
         }
@@ -256,15 +366,14 @@ impl<const N: usize> BlockQueue<N> {
                 self.recycle_slot(slot, generation);
                 Ok(completion)
             }
-            BlockSlot::Pending { .. } => Err(BlockDataError::StaleCompletion),
-            BlockSlot::Completed { .. } => Err(BlockDataError::StaleCompletion),
+            BlockSlot::Pending { .. } | BlockSlot::Completed { .. } => {
+                Err(BlockDataError::StaleCompletion)
+            }
             BlockSlot::Vacant { .. } | BlockSlot::Retired => unreachable!(),
         }
     }
 
-    /// driver reset/lease replacement。Pending read 变 Cancelled；Pending write 变
-    /// CompletionUnknown。终态保留在原 slot，consumer 必须显式领取，不能因 reset
-    /// 丢失非幂等 write 的未知结果。
+    /// Advance the lease and queue epochs without discarding uncertain terminal outcomes.
     pub fn reset(&mut self, new_lease_epoch: u64) -> Result<BlockResetSummary, BlockDataError> {
         if new_lease_epoch == 0 || new_lease_epoch <= self.lease_epoch {
             return Err(BlockDataError::StaleCompletion);
@@ -275,6 +384,7 @@ impl<const N: usize> BlockQueue<N> {
             .ok_or(BlockDataError::EpochExhausted)?;
         let mut reads_cancelled = 0u32;
         let mut writes_unknown = 0u32;
+        let mut flushes_unknown = 0u32;
         for slot in 0..N {
             let BlockSlot::Pending {
                 generation,
@@ -284,7 +394,7 @@ impl<const N: usize> BlockQueue<N> {
             else {
                 continue;
             };
-            let outcome = match request.operation {
+            let outcome = match request.operation() {
                 BlockOperation::Read => {
                     reads_cancelled = reads_cancelled
                         .checked_add(1)
@@ -297,15 +407,19 @@ impl<const N: usize> BlockQueue<N> {
                         .ok_or(BlockDataError::EpochExhausted)?;
                     BlockCompletionOutcome::CompletionUnknown
                 }
+                BlockOperation::Flush => {
+                    flushes_unknown = flushes_unknown
+                        .checked_add(1)
+                        .ok_or(BlockDataError::EpochExhausted)?;
+                    BlockCompletionOutcome::CompletionUnknown
+                }
             };
             self.slots[slot] = BlockSlot::Completed {
                 generation,
                 completion: BlockCompletion {
                     ticket,
                     outcome,
-                    operation: request.operation,
-                    buffer: request.buffer,
-                    buffer_offset: request.buffer_offset,
+                    request,
                 },
             };
         }
@@ -314,6 +428,7 @@ impl<const N: usize> BlockQueue<N> {
             new_queue_epoch,
             reads_cancelled,
             writes_unknown,
+            flushes_unknown,
         };
         self.lease_epoch = new_lease_epoch;
         self.queue_epoch = new_queue_epoch;
@@ -328,31 +443,51 @@ impl<const N: usize> BlockQueue<N> {
     }
 
     fn validate_request(&self, request: BlockRequest) -> Result<u64, BlockDataError> {
-        if request.block_count == 0 || request.buffer_offset % self.logical_block_size as u64 != 0 {
+        let (lba, block_count, buffer, buffer_offset, expected_custody) = match request {
+            BlockRequest::Read {
+                lba,
+                block_count,
+                buffer,
+                buffer_offset,
+            } => (
+                lba,
+                block_count,
+                Some(buffer),
+                buffer_offset,
+                Some(BufferCustody::WriteTransferred),
+            ),
+            BlockRequest::Write {
+                lba,
+                block_count,
+                buffer,
+                buffer_offset,
+            } => (
+                lba,
+                block_count,
+                Some(buffer),
+                buffer_offset,
+                Some(BufferCustody::ReadBorrowed),
+            ),
+            BlockRequest::Flush => return Ok(0),
+        };
+        if block_count == 0 || buffer_offset % self.logical_block_size as u64 != 0 {
             return Err(BlockDataError::InvalidRequest);
         }
-        let end_lba = request
-            .lba
-            .checked_add(request.block_count as u64)
+        let end_lba = lba
+            .checked_add(u64::from(block_count))
             .ok_or(BlockDataError::InvalidRequest)?;
         if end_lba > self.capacity_blocks {
             return Err(BlockDataError::InvalidRequest);
         }
-        let bytes = (request.block_count as u64)
-            .checked_mul(self.logical_block_size as u64)
+        let bytes = u64::from(block_count)
+            .checked_mul(u64::from(self.logical_block_size))
             .ok_or(BlockDataError::InvalidRequest)?;
-        if request
-            .buffer_offset
+        let buffer = buffer.expect("read/write always carry a typed buffer window");
+        if buffer_offset
             .checked_add(bytes)
-            .is_none_or(|end| end > request.buffer.authorized_length)
+            .is_none_or(|end| end > buffer.authorized_length())
+            || Some(buffer.custody()) != expected_custody
         {
-            return Err(BlockDataError::InvalidRequest);
-        }
-        let expected = match request.operation {
-            BlockOperation::Read => BufferCustody::WriteTransferred,
-            BlockOperation::Write => BufferCustody::ReadBorrowed,
-        };
-        if request.buffer.custody != expected {
             return Err(BlockDataError::InvalidRequest);
         }
         Ok(bytes)
@@ -397,8 +532,8 @@ pub enum SourceAdapterKind {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SourceDriverId {
-    pub slot: u32,
-    pub generation: u32,
+    slot: u32,
+    generation: u32,
 }
 
 impl SourceDriverId {
@@ -430,8 +565,7 @@ pub enum SourceGateError {
     EpochExhausted,
 }
 
-/// UART/RNG driver 到上层 provider 的窄 source gate。它只认证来源和顺序；
-/// Entropy Service 是否给 sample 记 entropy credit 仍由独立 health policy 决定。
+/// Narrow source-origin gate shared by UART and entropy adapters.
 pub struct SourceEpochGate {
     kind: SourceAdapterKind,
     driver: SourceDriverId,
@@ -519,15 +653,19 @@ impl SourceEpochGate {
 mod tests {
     use super::*;
 
-    fn window(custody: BufferCustody, length: u64) -> ValidatedBufferWindow {
-        ValidatedBufferWindow::from_validated_handle(1, 1, length, custody).unwrap()
+    fn window(custody: BufferCustody, length: u64) -> BoundBufferWindow {
+        BoundBufferWindow::from_adapter(
+            BufferTransferId::from_adapter(1, 1).unwrap(),
+            length,
+            custody,
+        )
+        .unwrap()
     }
 
-    fn read(lba: u64, blocks: u32) -> BlockRequest {
-        BlockRequest {
-            operation: BlockOperation::Read,
+    fn read(lba: u64, block_count: u32) -> BlockRequest {
+        BlockRequest::Read {
             lba,
-            block_count: blocks,
+            block_count,
             buffer: window(BufferCustody::WriteTransferred, 4096),
             buffer_offset: 0,
         }
@@ -535,20 +673,33 @@ mod tests {
 
     #[test]
     fn lba_buffer_and_custody_are_checked_before_credit() {
+        assert!(BlockQueue::<1>::new(8, 256, 3, 5).is_none());
+        assert!(BlockQueue::<1>::new(8, 8192, 3, 5).is_none());
         let mut queue = BlockQueue::<2>::new(8, 512, 3, 5).unwrap();
         assert_eq!(
             queue.submit(read(7, 2)),
             Err(BlockDataError::InvalidRequest)
         );
-        let mut overflow = read(u64::MAX, 2);
-        assert_eq!(queue.submit(overflow), Err(BlockDataError::InvalidRequest));
-        overflow = read(0, 1);
-        overflow.buffer.authorized_length = 256;
-        assert_eq!(queue.submit(overflow), Err(BlockDataError::InvalidRequest));
-        let mut wrong_custody = read(0, 1);
-        wrong_custody.buffer.custody = BufferCustody::ReadBorrowed;
         assert_eq!(
-            queue.submit(wrong_custody),
+            queue.submit(read(u64::MAX, 2)),
+            Err(BlockDataError::InvalidRequest)
+        );
+        assert_eq!(
+            queue.submit(BlockRequest::Read {
+                lba: 0,
+                block_count: 1,
+                buffer: window(BufferCustody::WriteTransferred, 256),
+                buffer_offset: 0,
+            }),
+            Err(BlockDataError::InvalidRequest)
+        );
+        assert_eq!(
+            queue.submit(BlockRequest::Read {
+                lba: 0,
+                block_count: 1,
+                buffer: window(BufferCustody::ReadBorrowed, 512),
+                buffer_offset: 0,
+            }),
             Err(BlockDataError::InvalidRequest)
         );
         assert_eq!(queue.occupied(), 0);
@@ -559,7 +710,7 @@ mod tests {
         let mut queue = BlockQueue::<1>::new(8, 512, 3, 5).unwrap();
         let ticket = queue.submit(read(0, 1)).unwrap();
         assert_eq!(
-            queue.submit(read(1, 1)),
+            queue.submit(BlockRequest::Flush),
             Err(BlockDataError::QueueExhausted)
         );
         queue
@@ -570,7 +721,7 @@ mod tests {
             Err(BlockDataError::AlreadyCompleted)
         );
         assert_eq!(
-            queue.take_completion(ticket).unwrap().outcome,
+            queue.take_completion(ticket).unwrap().outcome(),
             BlockCompletionOutcome::Success
         );
         assert_eq!(
@@ -580,18 +731,19 @@ mod tests {
     }
 
     #[test]
-    fn reset_preserves_unknown_write_and_rejects_old_device_completion() {
-        let mut queue = BlockQueue::<2>::new(8, 512, 3, 5).unwrap();
+    fn flush_has_no_buffer_and_reset_preserves_unknown_non_idempotent_effects() {
+        let mut queue = BlockQueue::<3>::new(8, 512, 3, 5).unwrap();
         let read_ticket = queue.submit(read(0, 1)).unwrap();
         let write_ticket = queue
-            .submit(BlockRequest {
-                operation: BlockOperation::Write,
+            .submit(BlockRequest::Write {
                 lba: 1,
                 block_count: 1,
                 buffer: window(BufferCustody::ReadBorrowed, 512),
                 buffer_offset: 0,
             })
             .unwrap();
+        let flush_ticket = queue.submit(BlockRequest::Flush).unwrap();
+        assert_eq!(flush_ticket.transfer_bytes(), 0);
         assert_eq!(
             queue.reset(4).unwrap(),
             BlockResetSummary {
@@ -599,6 +751,7 @@ mod tests {
                 new_queue_epoch: 6,
                 reads_cancelled: 1,
                 writes_unknown: 1,
+                flushes_unknown: 1,
             }
         );
         assert_eq!(
@@ -606,13 +759,31 @@ mod tests {
             Err(BlockDataError::StaleCompletion)
         );
         assert_eq!(
-            queue.take_completion(read_ticket).unwrap().outcome,
+            queue.take_completion(read_ticket).unwrap().outcome(),
             BlockCompletionOutcome::Cancelled
         );
         assert_eq!(
-            queue.take_completion(write_ticket).unwrap().outcome,
+            queue.take_completion(write_ticket).unwrap().outcome(),
             BlockCompletionOutcome::CompletionUnknown
         );
+        let flush = queue.take_completion(flush_ticket).unwrap();
+        assert_eq!(flush.outcome(), BlockCompletionOutcome::CompletionUnknown);
+        assert_eq!(flush.request(), BlockRequest::Flush);
+    }
+
+    #[test]
+    fn reset_only_outcomes_cannot_be_forged_by_the_driver() {
+        let mut queue = BlockQueue::<1>::new(8, 512, 3, 5).unwrap();
+        let ticket = queue.submit(BlockRequest::Flush).unwrap();
+        assert_eq!(
+            queue.complete(ticket, 3, BlockCompletionOutcome::Cancelled),
+            Err(BlockDataError::StaleCompletion)
+        );
+        assert_eq!(
+            queue.complete(ticket, 3, BlockCompletionOutcome::CompletionUnknown),
+            Err(BlockDataError::StaleCompletion)
+        );
+        assert_eq!(queue.occupied(), 1);
     }
 
     #[test]

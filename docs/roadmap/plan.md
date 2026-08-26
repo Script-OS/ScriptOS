@@ -869,8 +869,12 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   attachment、trusted composite receipt、no-IOMMU 仅 driver-private bounce、revoke/stop、
   receipt 未消费或 handle 未关闭均禁止 slot 复用；`install_device_live` 与 D90 typed
   Device receipt gate 已闭环。普通 Invocation attachment 无法转交 DeviceHandle。
-  sos-services 已有 block LBA/Buffer custody/有界 credit/queue+lease epoch/unknown write
-  completion 状态机，以及 UART/entropy source epoch gate。以上均为 host mechanism；
+  `scriptos-system-services` 已从冻结的 legacy `sos-services` 接管唯一 block
+  LBA/Buffer custody/有界 credit/queue+lease epoch 状态机与 UART/entropy source epoch
+  gate；不保留兼容 re-export。block request 直接区分 Read/Write/Flush，adapter-local
+  BufferTransferId 只作 live attachment 关联而不授权；reset 将 read 终结为 Cancelled，
+  write/flush 终结为 CompletionUnknown，driver payload 不能伪造这两个 reset-only 结果。
+  以上均为 host mechanism；
   后续 activation slice 已加入 HiveBase bounded lease authority、authenticated VS→HS
   gateway transport、kernel one-shot activation permit、live `SealedCaller`/AddressSpace
   联结、失败回滚和幂等 consumed result；rollback 无法确认会使 gateway generation

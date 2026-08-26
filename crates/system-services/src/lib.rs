@@ -6,6 +6,8 @@
 
 #![no_std]
 
+pub mod device_data;
+
 use runtime_native::trap::KernelCallError;
 use shared::{
     boot_memory_import::{

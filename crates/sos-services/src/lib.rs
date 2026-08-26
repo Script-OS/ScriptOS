@@ -90,8 +90,6 @@ pub fn clean() -> bool {
     false
 }
 
-/// DEV-1 block queue 与 UART/RNG source epoch 的纯用户态服务模型。
-pub mod device_data;
 /// MM-2/PAGER-2 anonymous slice：commitment、匿名零页与双 guard/逐页增长
 /// stack 服务模型（host 可测，不接生产 trap/IPC）。无权威 placement 算法来自
 /// `layout-core`，本模块不兼容重导出。

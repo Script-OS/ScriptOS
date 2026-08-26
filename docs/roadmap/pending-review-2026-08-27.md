@@ -1049,3 +1049,37 @@ ScriptOS Native MM ELF、canonical PackageRevision producer、kernel typed route
 BootGeneration owner，把 `BootMemoryHandoff` cap route和 MM Ready/ReadyFailed special router一起接入
 同一 lifecycle/ledger/wait mutation gate，再允许 PM/MM packages进入 test BootGeneration。不能只把
 Describe/Read塞进generic `ObjectAuthority`，也不能只让 Ready成功而没有同代 materializer owner。
+
+## 47. 正式 block 数据面先脱离 legacy runtime；Device wire 仍等待联合 authority
+
+对 C3 的下一批 root 做依赖审计后，不能直接复用 `crates/virtio-blk`：它明确是冻结到 C7 删除的
+Version=1 驱动，依赖固定 aperture 扫描、caller 提供 GPA 和旧 A/B workspace 数值修正。把它链接进
+新的 block root 会绕过 D121/D124、DeviceHandle、MMIO attachment 和 DMA pin 四个已经定稿的边界。
+也不能先给 `HandleType::Device` 增加一个收 raw GVA/GPA/pin 的临时 `CapInvoke` operation；现有
+权威契约要求 Device、AddressSpace、HiveBase aperture 与 SYSTEM MM pin 在同一 production composite
+内提交，单独存在的 wire 只会制造假可达面。
+
+当前可独立闭合、且后续不会被推翻的最小切片是把纯 block service 数据面从冻结的
+`sos-services` 移入 `scriptos-system-services`。不保留旧 crate re-export，也不复制第二份实现。
+状态机不持有 DeviceHandle、MMIO、DMA address 或 Buffer capability；Endpoint/Buffer adapter完成
+真实 attachment 校验后，只给它一个 adapter-local、generational `BufferTransferId` 关联键。该数值
+不是授权，client payload中的同值必须被忽略，完成或取消时仍由 adapter向 live Invocation/Buffer
+authority重新解析。
+
+block request直接用封闭枚举表达`Read | Write | Flush`，不再用“零长度+空Buffer”伪装flush：
+
+- Read要求`WriteTransferred` buffer custody，成功完成前caller不能观察目标window；
+- Write要求`ReadBorrowed`，driver只读exact授权window；
+- Flush没有Buffer或LBA，仍占用queue credit并绑定request/queue/lease epoch；
+- device completion只能产生`Success | DeviceError`。`Cancelled`和`CompletionUnknown`只由本地
+  reset/revoke transaction生成，不能由driver completion payload自报；
+- reset推进queue epoch。pending Read变`Cancelled`，pending Write和Flush变
+  `CompletionUnknown`；这些终态继续占据原slot，直到consumer显式领取，禁止自动重放或静默丢失；
+- LBA、block count、乘法、Buffer offset/length和custody在占用credit前全部checked。这里的
+  `capacity_blocks`是上层resource policy已经排除protected boot ranges后的logical namespace，不是
+  raw device capacity的ambient grant。
+
+这项只形成正式SYSTEM服务可复用的authority-free状态机，不宣称block driver artifact已经存在。
+后续顺序仍是：production BootGeneration owner与MM route闭合；Device map/DMA/interrupt typed composite
+接线；现代VirtIO transport从HiveBase boot adapter中提取共享的无策略核心；最后由真实SYSTEM block
+root把三者组合并发布Endpoint。默认machine仍只有一个normal workspace，A/B只用于测试矩阵。
