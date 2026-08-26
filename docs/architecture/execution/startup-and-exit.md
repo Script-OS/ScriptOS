@@ -1622,9 +1622,22 @@ tail-zero并release fence后才能doorbell；HiveBase复制/清零到exact resid
 
 HiveBase resident ledger以4KiB slot为有界记录，区分semantic resident与boot transport identity，并对
 `Acquire/Initialize/Seal/Scrub/AbortAcquire`保存exact request digest和terminal tombstone。完全相同的
-operation重试返回原结果；同id异参数拒绝。content失败保留原backing供等值重试，scrub只允许在SoS已经
+operation重试返回原结果；同id异参数拒绝。content拒绝保留原backing，纠正请求必须使用更高operation id，
+scrub只允许在SoS已经
 提交PTE/fence/attachment closure后发生。只有全部这些真实gateway receipts进入materializer journal，首次
 MM Ready composite才可能从当前fail-closed状态开放。
+
+生产dispatch只在boot source session已经`Bound`且仍持有authenticated source lease时接受function 1；它在
+同一次trap provenance检查中联合decision hart、workspace generation、current hgatp、kernel execution record、
+control/source/resident backing和G-stage leaves。canonical解析失败或上述任一权威事实失配直接终止boot attempt；
+只有canonical request的动态状态/range/source拒绝才写结构化response。ResidentExchange不读写handoff session
+sequence，也不能推进`Frozen/Failed`；source terminal closure后function 1不可再达。
+
+当前生产侧已经完成1024-slot ledger、HS-owned zero/copy/digest/scrub、scratch擦除、authenticated semantic
+source定位、import aggregate重算与`SBH1::ResidentExchange`分流。该完成点仍不等于root materialization：SoS
+尚未把kernel-private wire response导入`BootResidentBackingReceipt`、`ResidentContentReceipt`、transport/
+seal/scrub receipt，也尚未把这些事实写入materializer journal。因此Ready gate继续关闭，且不得用直接调用
+HiveBase ledger、fixture gateway或伪造receipt绕过下一阶段adapter。
 
 `BootMemoryImportGateway::prepare_import`是关闭window前最后一个可失败点：返回错误必须保证其私有
 candidate state不存在或已完整撤销；MM随后可以报告nonterminal initialization failure并按预算重试，

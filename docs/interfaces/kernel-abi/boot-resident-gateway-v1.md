@@ -31,6 +31,13 @@ HiveBase从HS-owned control backing读取scratch，重算请求中的`source_dig
 backing，关闭写窗口，再清零scratch，最后才发布response。semantic root image copy不经过scratch；
 HiveBase从仍live的authenticated boot source按root/mapping/page、source digest/offset/bytes定位并复制。
 
+`Initialize(Transport)`的scratch摘要固定为BLAKE3：domain
+`ScriptOS BootResidentGatewayScratch v1\0`，随后依次输入`source_bytes`的little-endian `u32`和完整4096
+bytes scratch；`source_bytes`必须在1..=4096，且其后的tail必须全零，否则摘要无定义、请求被拒绝。初始化成功后的
+`content_digest`固定为BLAKE3：domain `ScriptOS BootResidentGatewayContent v1\0`，随后输入完整canonical
+Initialize request page（包括其message digest）和最终exact 4096 resident bytes。两个算法都只是可复算完整性，
+不认证调用者，也不能单独导入typed receipt。
+
 ## 3. Canonical page布局
 
 magic为`SOSBRG01`，version为1，header bytes为128，body bytes为272，page bytes为4096。
@@ -124,16 +131,31 @@ BackingLive -> AbortAcquire -> Aborted tombstone
   page预期digest、stream offset/bytes。Success返回nonzero content digest与seal epoch；HiveBase必须在
   response前擦除scratch。
 - `Seal`：只允许Transport，绑定whole-window page count、binding digest与transfer digest。HiveBase必须
-  重算所有live transport page的canonical aggregate；Success返回nonzero source seal epoch。
+  从page 0重读stream revision、logical word count、root/object/resident actual counts、BootGeneration、source
+  epoch与bundle digest，证明actual bytes向上取整恰为page count，并按page index唯一收齐同一AddressSpace/
+  binding的全部ContentLive页，再使用Boot Memory Import v2算法重算canonical aggregate。header内嵌digest、
+  request transfer digest与重算结果必须三者全等；Success返回nonzero source seal epoch。
 - `Scrub`：只在SoS已证明PTE清除、all-resident-hart fence与attachment closure后调用。HiveBase清零
   exact backing并关闭target operation，whole 2MiB extent及G-stage megapage仍存活。
 - `AbortAcquire`：只允许尚未进入content/VS binding的BackingLive。它清零并关闭target operation，不能
   代替已发布PTE后的Scrub。
 
 同一operation id与完全相同request message digest重试必须返回相同terminal response；同id任一字段
-不同必须`Conflict`或fail closed。content暂时失败保留BackingLive以便重试同一Initialize，不能分配
-第二页。Scrubbed/Aborted tombstone至少保留到SoS消费response并开始更高generation Acquire；复用后旧
+不同必须`Conflict`或fail closed。content拒绝保留BackingLive；原operation重试仍返回原拒绝，调用方只能在
+同一backing/identity上以更高operation id提交纠正后的Initialize，不能分配第二页。Scrubbed/Aborted
+tombstone至少保留到SoS消费response并开始更高generation Acquire；复用后旧
 重试只能`Stale`，不能重新产生旧receipt。
+
+operation id是当前Bound session的全局单调序列，不是per-slot计数。成功的`CopySealed`、
+`Initialize(Transport)`与whole-window `Seal`直接使用各自operation id作为nonzero seal epoch；因此成功
+response重放不会另铸epoch，也不需要第二个计数authority。generation达到`u32::MAX`并完成Scrub/Abort后，
+该slot永久Retired；operation id达到`u64::MAX`后整个session不再接受新operation。
+
+M1的拒绝历史同样有界：每个slot最多保留一条当前generation的结构化拒绝，另有一条不归属合法slot/
+whole-window的全局拒绝。它们允许一次失败content请求在保留BackingLive的同时用更高operation id纠正，且旧
+错误仍可精确重放；同一作用域出现第二条不同拒绝表示trusted kernel-private adapter已经偏离状态机，整个boot
+attempt fail closed，不以无界error log承受恶意请求。进入更高ResidentPage generation后，旧slot拒绝与旧成功
+tombstone一起变为`Stale`。
 
 ## 6. Request/response规则
 
@@ -147,6 +169,12 @@ request固定`owner=SoS,status=Request,correlation=0,failure=0`，且所有resul
 SoS必须先验证完整message digest与correlation，再从当前pending typed request全等复核每个输入字段，
 最后由kernel-private constructor导入operation-specific receipt。仅解析出同值struct、只看status=Success、
 只看GPA或只比较unkeyed digest都不能产生权威。
+
+`failure_reason` v1稳定编码为：1=wrong binding，2=slot out of range，3=stale generation，
+4=generation gap，5=wrong state，6=identity mismatch，7=target operation mismatch，8=semantic source
+invalid，9=scratch invalid，10=whole-window aggregate invalid，11=operation/generation retired，
+12=rejection budget exhausted，13=operation id conflict，14=operation id stale。12所代表的预算耗尽在生产
+dispatcher中直接升级为boot-attempt fail closed，不保证还能安全写回第二条结构化错误。
 
 本v1不提供兼容fallback。任何字段或operation语义变化必须提升独立gateway version并原子切换两端；不得
 在同一function里按宽松parser猜测版本。

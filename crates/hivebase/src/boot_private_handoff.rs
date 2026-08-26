@@ -18,6 +18,11 @@ use shared::boot_private_handoff::{
     BOOT_PRIVATE_RESIDENT_ARENA_BYTES, BOOT_PRIVATE_SOURCE_WINDOW_BASE,
     BOOT_PRIVATE_SOURCE_WINDOW_CEILING_BYTES,
 };
+#[cfg(target_arch = "riscv64")]
+use shared::boot_resident_gateway::{
+    BootResidentGatewayPage, ResidentGatewayOwner, ResidentGatewayStatus,
+    BOOT_RESIDENT_GATEWAY_PAGE_BYTES,
+};
 use shared::device_gateway::WorkspaceResourceIdentity;
 
 use crate::boot_kernel::{
@@ -26,6 +31,11 @@ use crate::boot_kernel::{
 use crate::boot_reservation::{
     BootHandoffControlBacking, BootHandoffPageReservation, BootResidentArenaBacking,
     BootResidentArenaReservation, BootSourceApertureBacking,
+};
+#[cfg(target_arch = "riscv64")]
+use crate::boot_resident_gateway::{
+    BootResidentDataPlane, BootResidentGatewayBinding, BootResidentGatewayFatal,
+    BootResidentGatewaySource, ProductionBootResidentLedgerLease,
 };
 use crate::boot_store::{BootSourceLeaseAuthority, BootSourcePresentation};
 #[cfg(target_arch = "riscv64")]
@@ -106,6 +116,7 @@ pub(crate) enum BootPrivateHandoffOwnerError {
     InventoryTransition,
     ResourceAccounting,
     KernelExecution,
+    ResidentGateway,
 }
 
 /// Move-only ownership of one new boot workspace's root and dedicated private L1 table.
@@ -313,6 +324,44 @@ impl BootPrivateApertureMap {
         self.resident
             .mapping_backing()
             .map_err(|_| BootPrivateApertureError::InvalidBacking)
+    }
+
+    #[cfg(target_arch = "riscv64")]
+    fn zero_resident_page(&mut self, slot: usize) -> Result<(), BootResidentGatewayFatal> {
+        if self.state != ApertureState::SourceLive || validate_live_mapping(self).is_err() {
+            return Err(BootResidentGatewayFatal::DataPlaneInvariant);
+        }
+        self.resident
+            .zero_page(slot)
+            .map_err(|_| BootResidentGatewayFatal::DataPlaneInvariant)
+    }
+
+    #[cfg(target_arch = "riscv64")]
+    fn write_resident_page(
+        &mut self,
+        slot: usize,
+        page: &[u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES],
+    ) -> Result<(), BootResidentGatewayFatal> {
+        if self.state != ApertureState::SourceLive || validate_live_mapping(self).is_err() {
+            return Err(BootResidentGatewayFatal::DataPlaneInvariant);
+        }
+        self.resident
+            .write_page(slot, page)
+            .map_err(|_| BootResidentGatewayFatal::DataPlaneInvariant)
+    }
+
+    #[cfg(target_arch = "riscv64")]
+    fn read_resident_word(
+        &self,
+        slot: usize,
+        word: usize,
+    ) -> Result<u64, BootResidentGatewayFatal> {
+        if self.state != ApertureState::SourceLive || validate_live_mapping(self).is_err() {
+            return Err(BootResidentGatewayFatal::DataPlaneInvariant);
+        }
+        self.resident
+            .read_page_word(slot, word)
+            .map_err(|_| BootResidentGatewayFatal::DataPlaneInvariant)
     }
 
     pub(crate) fn matches_live_backings(
@@ -542,6 +591,15 @@ impl BootPrivateSession {
         )
     }
 
+    fn bound_receipt(&self) -> Option<InventoryBoundReceipt> {
+        match self.state {
+            BootPrivateSessionState::Bound { receipt, .. } => Some(receipt),
+            BootPrivateSessionState::Presented { .. }
+            | BootPrivateSessionState::Frozen(_)
+            | BootPrivateSessionState::Failed(_) => None,
+        }
+    }
+
     fn exact_retry(
         &self,
         request: &[u8; BOOT_PRIVATE_HANDOFF_PAGE_BYTES],
@@ -719,7 +777,52 @@ pub(crate) struct BootPrivateHandoffOwner {
     gstage: BootWorkspaceGStageOwner,
     source: BootSourceLeaseAuthority,
     session: BootPrivateSession,
+    resident_ledger: ProductionBootResidentLedgerLease,
     kernel: KernelBootstrapExecutionRecord,
+}
+
+#[cfg(target_arch = "riscv64")]
+struct BootPrivateResidentDataPlane<'a> {
+    page: &'a mut BootHandoffPageReservation,
+    aperture: &'a mut BootPrivateApertureMap,
+}
+
+#[cfg(target_arch = "riscv64")]
+impl BootResidentDataPlane for BootPrivateResidentDataPlane<'_> {
+    fn zero_resident_page(&mut self, slot: usize) -> Result<(), BootResidentGatewayFatal> {
+        self.aperture.zero_resident_page(slot)
+    }
+
+    fn write_resident_page(
+        &mut self,
+        slot: usize,
+        page: &[u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES],
+    ) -> Result<(), BootResidentGatewayFatal> {
+        self.aperture.write_resident_page(slot, page)
+    }
+
+    fn read_resident_word(
+        &self,
+        slot: usize,
+        word: usize,
+    ) -> Result<u64, BootResidentGatewayFatal> {
+        self.aperture.read_resident_word(slot, word)
+    }
+
+    fn read_scratch_page(
+        &self,
+        page: &mut [u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES],
+    ) -> Result<(), BootResidentGatewayFatal> {
+        self.page
+            .read_scratch_into(page)
+            .map_err(|_| BootResidentGatewayFatal::DataPlaneInvariant)
+    }
+
+    fn scrub_scratch_page(&mut self) -> Result<(), BootResidentGatewayFatal> {
+        self.page
+            .scrub_scratch()
+            .map_err(|_| BootResidentGatewayFatal::DataPlaneInvariant)
+    }
 }
 
 #[cfg(target_arch = "riscv64")]
@@ -769,6 +872,8 @@ impl BootPrivateHandoffOwner {
         let gstage = BootWorkspaceGStageOwner::from_boot_execution(device_tables, kernel.receipt())
             .map_err(|_| BootPrivateHandoffOwnerError::KernelExecution)?;
         let device_apertures = MmioApertureAuthority::new(gstage.profile());
+        let resident_ledger = ProductionBootResidentLedgerLease::claim()
+            .map_err(|_| BootPrivateHandoffOwnerError::ResidentGateway)?;
         page.write_page_from(&response);
         Ok(Self {
             page,
@@ -777,6 +882,7 @@ impl BootPrivateHandoffOwner {
             gstage,
             source,
             session,
+            resident_ledger,
             kernel,
         })
     }
@@ -832,6 +938,66 @@ impl BootPrivateHandoffOwner {
             }
             HandoffOperation::SourcePresented => Err(BootPrivateHandoffOwnerError::InvalidRequest),
         }
+    }
+
+    /// Process the resident function only while the source handoff session is formally Bound.
+    /// The response is written after all backing/scratch effects and ledger publication complete.
+    pub(crate) fn resident_exchange(
+        &mut self,
+        workspace: WorkspaceResourceIdentity,
+        hgatp_root: usize,
+    ) -> Result<(), BootPrivateHandoffOwnerError> {
+        self.validate_trap_provenance(workspace, hgatp_root)?;
+        let bound = self
+            .session
+            .bound_receipt()
+            .ok_or(BootPrivateHandoffOwnerError::InvalidRequest)?;
+        let source = self
+            .source
+            .kernel_materialization_source()
+            .ok_or(BootPrivateHandoffOwnerError::InvalidBacking)?;
+        let lease = source.presentation().lease();
+        if lease.boot_attempt() != bound.boot_attempt()
+            || lease.physical_slot_generation() != bound.physical_slot_generation()
+            || lease.source_lease_epoch() != bound.source_lease_epoch()
+            || lease.bundle_digest() != bound.bundle_digest()
+        {
+            return Err(BootPrivateHandoffOwnerError::InvalidBacking);
+        }
+        let binding = BootResidentGatewayBinding::new(
+            bound.boot_generation(),
+            bound.source_lease_epoch(),
+            bound.bundle_digest(),
+        )
+        .ok_or(BootPrivateHandoffOwnerError::ResidentGateway)?;
+        let source = BootResidentGatewaySource::new(lease.bundle_digest(), source.bytes())
+            .ok_or(BootPrivateHandoffOwnerError::InvalidBacking)?;
+        let mut request_bytes = [0u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES];
+        self.page.read_page_into(&mut request_bytes);
+        let request = BootResidentGatewayPage::parse_digest_verified(&request_bytes)
+            .map_err(|_| BootPrivateHandoffOwnerError::InvalidRequest)?
+            .page();
+        if request.parts().owner != ResidentGatewayOwner::SoS
+            || request.parts().status != ResidentGatewayStatus::Request
+        {
+            return Err(BootPrivateHandoffOwnerError::InvalidRequest);
+        }
+        let mut data = BootPrivateResidentDataPlane {
+            page: &mut self.page,
+            aperture: &mut self.aperture,
+        };
+        let response = self
+            .resident_ledger
+            .exchange(
+                request.parts(),
+                request.message_digest(),
+                binding,
+                source,
+                &mut data,
+            )
+            .map_err(|_| BootPrivateHandoffOwnerError::ResidentGateway)?;
+        self.page.write_page_from(&response);
+        Ok(())
     }
 
     /// Dispatch the one authenticated Device extension against the same formal workspace/root
@@ -1052,7 +1218,9 @@ pub(crate) fn dispatch_exchange(
     if crate::context::this_hart() != crate::mp::init_hart_id() {
         return Err(BootPrivateHandoffOwnerError::WrongHart);
     }
-    if !doorbell_shape_is_exact(function, arguments) {
+    let function = BootPrivateHandoffFunction::from_raw(function)
+        .ok_or(BootPrivateHandoffOwnerError::InvalidRequest)?;
+    if arguments != [0; 6] {
         return Err(BootPrivateHandoffOwnerError::InvalidRequest);
     }
     // SAFETY: same decision-hart serialization as installation. `exchange` does not return until
@@ -1060,7 +1228,12 @@ pub(crate) fn dispatch_exchange(
     let owner = unsafe { &mut *BOOT_PRIVATE_HANDOFF_OWNER.0.get() }
         .as_mut()
         .ok_or(BootPrivateHandoffOwnerError::Conflict)?;
-    owner.exchange(workspace, hgatp_root)?;
+    match function {
+        BootPrivateHandoffFunction::Exchange => owner.exchange(workspace, hgatp_root)?,
+        BootPrivateHandoffFunction::ResidentExchange => {
+            owner.resident_exchange(workspace, hgatp_root)?
+        }
+    }
     Ok([0; 6])
 }
 
@@ -1082,11 +1255,6 @@ pub(crate) fn dispatch_device(
         .as_mut()
         .ok_or(BootPrivateHandoffOwnerError::Conflict)?;
     owner.device_gateway(function, arguments, workspace, hgatp_root)
-}
-
-fn doorbell_shape_is_exact(function: u64, arguments: [u64; 6]) -> bool {
-    BootPrivateHandoffFunction::from_raw(function) == Some(BootPrivateHandoffFunction::Exchange)
-        && arguments == [0; 6]
 }
 
 fn encode_handoff_page(
@@ -1682,19 +1850,22 @@ mod tests {
     }
 
     #[test]
-    fn private_doorbell_accepts_only_exchange_with_zero_register_payload() {
-        assert!(doorbell_shape_is_exact(
-            BootPrivateHandoffFunction::Exchange.raw(),
-            [0; 6]
-        ));
-        assert!(!doorbell_shape_is_exact(1, [0; 6]));
+    fn private_doorbell_functions_are_exact_and_require_zero_register_payload() {
+        assert_eq!(
+            BootPrivateHandoffFunction::from_raw(BootPrivateHandoffFunction::Exchange.raw()),
+            Some(BootPrivateHandoffFunction::Exchange)
+        );
+        assert_eq!(
+            BootPrivateHandoffFunction::from_raw(
+                BootPrivateHandoffFunction::ResidentExchange.raw()
+            ),
+            Some(BootPrivateHandoffFunction::ResidentExchange)
+        );
+        assert_eq!(BootPrivateHandoffFunction::from_raw(2), None);
         for index in 0..6 {
             let mut arguments = [0; 6];
             arguments[index] = 1;
-            assert!(!doorbell_shape_is_exact(
-                BootPrivateHandoffFunction::Exchange.raw(),
-                arguments
-            ));
+            assert_ne!(arguments, [0; 6]);
         }
     }
 }

@@ -19,6 +19,10 @@ pub const BOOT_RESIDENT_GATEWAY_BODY_BYTES: usize = 272;
 pub const BOOT_RESIDENT_GATEWAY_PAGE_BYTES: usize = BOOT_PRIVATE_HANDOFF_PAGE_BYTES;
 pub const BOOT_RESIDENT_GATEWAY_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootResidentGatewayPage v1\0";
 pub const BOOT_RESIDENT_GATEWAY_RECEIPT_DOMAIN: &[u8] = b"ScriptOS BootResidentGatewayReceipt v1\0";
+pub const BOOT_RESIDENT_GATEWAY_SCRATCH_DIGEST_DOMAIN: &[u8] =
+    b"ScriptOS BootResidentGatewayScratch v1\0";
+pub const BOOT_RESIDENT_GATEWAY_CONTENT_DIGEST_DOMAIN: &[u8] =
+    b"ScriptOS BootResidentGatewayContent v1\0";
 
 const CORRELATION_DIGEST_START: usize = 48;
 const CORRELATION_DIGEST_END: usize = 80;
@@ -383,6 +387,51 @@ pub fn boot_resident_gateway_success_receipt_digest(
     Some(BootResidentGatewayReceiptDigest(
         success_receipt_digest_unchecked(parts),
     ))
+}
+
+/// Digest the one canonical transport scratch page before the private doorbell is rung.
+///
+/// The source length is part of the digest and every byte after it must already be zero. This is
+/// an integrity calculation only: it neither proves that the bytes came from the kernel-only
+/// scratch mapping nor grants permission to initialize a resident page.
+#[cfg(feature = "boot-handoff")]
+pub fn boot_resident_gateway_scratch_digest(source_bytes: u32, page: &[u8]) -> Option<[u8; 32]> {
+    let source_bytes = usize::try_from(source_bytes).ok()?;
+    if page.len() != BOOT_RESIDENT_GATEWAY_PAGE_BYTES
+        || source_bytes == 0
+        || source_bytes > page.len()
+        || page[source_bytes..].iter().any(|byte| *byte != 0)
+    {
+        return None;
+    }
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(BOOT_RESIDENT_GATEWAY_SCRATCH_DIGEST_DOMAIN);
+    hasher.update(&(source_bytes as u32).to_le_bytes());
+    Some(*hasher.update(page).finalize().as_bytes())
+}
+
+/// Bind the exact initialized 4KiB bytes to the complete canonical Initialize request.
+///
+/// HiveBase computes this only after it has authenticated the trap/session and completed the
+/// backing write. Keeping the derivation in the authority-free codec lets the private SoS adapter
+/// verify test vectors without turning equal bytes into a content receipt.
+#[cfg(feature = "boot-handoff")]
+pub fn boot_resident_gateway_content_digest(
+    request: BootResidentGatewayParts,
+    page: &[u8],
+) -> Option<[u8; 32]> {
+    if request.owner != ResidentGatewayOwner::SoS
+        || request.status != ResidentGatewayStatus::Request
+        || request.operation != ResidentGatewayOperation::Initialize
+        || page.len() != BOOT_RESIDENT_GATEWAY_PAGE_BYTES
+    {
+        return None;
+    }
+    let request = BootResidentGatewayPage::new(request).ok()?.encode().ok()?;
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(BOOT_RESIDENT_GATEWAY_CONTENT_DIGEST_DOMAIN);
+    hasher.update(&request);
+    Some(*hasher.update(page).finalize().as_bytes())
 }
 
 fn validate_parts(parts: &BootResidentGatewayParts) -> Result<(), BootResidentGatewayError> {
@@ -1012,6 +1061,39 @@ mod tests {
             BootResidentGatewayPage::parse_digest_verified(&corrupted),
             Err(BootResidentGatewayError::MessageDigestMismatch)
         ));
+    }
+
+    #[cfg(feature = "boot-handoff")]
+    #[test]
+    fn scratch_and_content_digests_bind_length_tail_and_request() {
+        let mut bytes = [0u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES];
+        bytes[..3].copy_from_slice(b"abc");
+        let scratch = boot_resident_gateway_scratch_digest(3, &bytes).unwrap();
+        assert_ne!(scratch, [0; 32]);
+        assert_ne!(
+            scratch,
+            boot_resident_gateway_scratch_digest(4, &bytes).unwrap()
+        );
+        bytes[10] = 1;
+        assert_eq!(boot_resident_gateway_scratch_digest(3, &bytes), None);
+        bytes[10] = 0;
+
+        let mut initialize = semantic(ResidentGatewayOperation::Initialize);
+        initialize.target_operation = 10;
+        initialize.content_policy = ResidentGatewayContentPolicy::ZeroPrivate;
+        initialize.object_generation = 1;
+        let content = boot_resident_gateway_content_digest(initialize, &bytes).unwrap();
+        let mut different = initialize;
+        different.operation_id += 1;
+        assert_ne!(
+            content,
+            boot_resident_gateway_content_digest(different, &bytes).unwrap()
+        );
+        bytes[0] ^= 1;
+        assert_ne!(
+            content,
+            boot_resident_gateway_content_digest(initialize, &bytes).unwrap()
+        );
     }
 
     #[test]

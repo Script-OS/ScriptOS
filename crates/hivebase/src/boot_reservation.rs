@@ -839,6 +839,49 @@ impl BootHandoffPageReservation {
         handoff_full_fence();
     }
 
+    /// Snapshot the kernel-only scratch page after the stopped formal kernel has release-published
+    /// it. The scratch page is disjoint from the mailbox and never returned as a borrowed slice.
+    pub(crate) fn read_scratch_into(
+        &self,
+        destination: &mut [u8; BOOT_HANDOFF_PAGE_BYTES],
+    ) -> Result<(), BootReservationError> {
+        let backing = self.mapping_backing()?;
+        if backing.backing_bytes() < 2 * BOOT_HANDOFF_PAGE_BYTES {
+            return Err(BootReservationError::BackingAuthorityMismatch);
+        }
+        handoff_full_fence();
+        for (offset, byte) in destination.iter_mut().enumerate() {
+            // SAFETY: the live control lease covers the second canonical page. Volatile reads are
+            // required because the stopped guest wrote through its private G-stage projection.
+            *byte = unsafe {
+                self.cpu_base
+                    .as_ptr()
+                    .add(BOOT_HANDOFF_PAGE_BYTES + offset)
+                    .read_volatile()
+            };
+        }
+        Ok(())
+    }
+
+    /// Remove all dynamic payload bytes before any ResidentExchange response is published.
+    pub(crate) fn scrub_scratch(&mut self) -> Result<(), BootReservationError> {
+        let backing = self.mapping_backing()?;
+        if backing.backing_bytes() < 2 * BOOT_HANDOFF_PAGE_BYTES {
+            return Err(BootReservationError::BackingAuthorityMismatch);
+        }
+        for offset in 0..BOOT_HANDOFF_PAGE_BYTES {
+            // SAFETY: identical exact second-page ownership proof to `read_scratch_into`.
+            unsafe {
+                self.cpu_base
+                    .as_ptr()
+                    .add(BOOT_HANDOFF_PAGE_BYTES + offset)
+                    .write_volatile(0)
+            };
+        }
+        handoff_full_fence();
+        Ok(())
+    }
+
     pub(crate) fn mapping_backing(
         &self,
     ) -> Result<BootHandoffControlBacking, BootReservationError> {
@@ -1012,6 +1055,76 @@ impl BootResidentArenaReservation {
         ));
         authority.resident.state = ReservationState::Live;
         self.state = ResidentArenaState::Published;
+    }
+
+    fn published_page_offset(&self, slot: usize) -> Result<usize, BootReservationError> {
+        if self.state != ResidentArenaState::Published
+            || slot >= shared::boot_private_handoff::BOOT_PRIVATE_RESIDENT_PAGE_SLOTS
+        {
+            return Err(BootReservationError::BackingAuthorityMismatch);
+        }
+        self.mapping_backing()?;
+        slot.checked_mul(BOOT_HANDOFF_PAGE_BYTES)
+            .filter(|offset| {
+                offset
+                    .checked_add(BOOT_HANDOFF_PAGE_BYTES)
+                    .is_some_and(|end| end <= self.backing.end - self.backing.start)
+            })
+            .ok_or(BootReservationError::BackingAuthorityMismatch)
+    }
+
+    pub(crate) fn zero_page(&mut self, slot: usize) -> Result<(), BootReservationError> {
+        let base = self.published_page_offset(slot)?;
+        for offset in 0..BOOT_HANDOFF_PAGE_BYTES {
+            // SAFETY: `published_page_offset` proved the exact byte lies in the live resident
+            // lease. The private gateway serializes all page operations on the decision hart.
+            unsafe { self.cpu_base.as_ptr().add(base + offset).write_volatile(0) };
+        }
+        handoff_full_fence();
+        Ok(())
+    }
+
+    pub(crate) fn write_page(
+        &mut self,
+        slot: usize,
+        source: &[u8; BOOT_HANDOFF_PAGE_BYTES],
+    ) -> Result<(), BootReservationError> {
+        let base = self.published_page_offset(slot)?;
+        for (offset, byte) in source.iter().copied().enumerate() {
+            // SAFETY: identical exact-page proof to `zero_page`; no resident slice escapes.
+            unsafe {
+                self.cpu_base
+                    .as_ptr()
+                    .add(base + offset)
+                    .write_volatile(byte)
+            };
+        }
+        handoff_full_fence();
+        Ok(())
+    }
+
+    pub(crate) fn read_page_word(
+        &self,
+        slot: usize,
+        word: usize,
+    ) -> Result<u64, BootReservationError> {
+        let base = self.published_page_offset(slot)?;
+        let byte_offset = word
+            .checked_mul(core::mem::size_of::<u64>())
+            .filter(|offset| *offset + core::mem::size_of::<u64>() <= BOOT_HANDOFF_PAGE_BYTES)
+            .ok_or(BootReservationError::BackingAuthorityMismatch)?;
+        handoff_full_fence();
+        let mut bytes = [0u8; 8];
+        for (index, byte) in bytes.iter_mut().enumerate() {
+            // SAFETY: the checked word range is wholly inside the exact published page.
+            *byte = unsafe {
+                self.cpu_base
+                    .as_ptr()
+                    .add(base + byte_offset + index)
+                    .read_volatile()
+            };
+        }
+        Ok(u64::from_le_bytes(bytes))
     }
 
     /// Complete final arena closure after the caller has revoked the whole private G-stage branch

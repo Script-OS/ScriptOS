@@ -1,0 +1,1748 @@
+//! HiveBase side of the formal boot resident gateway.
+//!
+//! This module is a bounded operation journal inside the existing boot-workspace composite owner.
+//! It owns no frame, G-stage root, source lease or policy. All byte effects are delegated to that
+//! owner's already-live private aperture, while this ledger supplies the exact generational state,
+//! idempotency and tombstones required by the `SBH1::ResidentExchange` wire.
+
+#![allow(dead_code)]
+
+use core::mem::MaybeUninit;
+#[cfg(target_arch = "riscv64")]
+use core::{cell::UnsafeCell, ptr::NonNull};
+
+use shared::boot_bundle::{boot_bundle_digest, boot_object_digest, BootBundleView, BootObjectKind};
+use shared::boot_memory_import::{
+    expected_stream_words, BootMemoryImportTransferHasher, BOOT_MEMORY_IMPORT_HEADER_WORDS,
+    BOOT_MEMORY_IMPORT_STREAM_FLAGS, BOOT_MEMORY_IMPORT_STREAM_MAGIC,
+    BOOT_MEMORY_IMPORT_STREAM_REVISION,
+};
+use shared::boot_private_handoff::{
+    BOOT_PRIVATE_RESIDENT_ARENA_BASE, BOOT_PRIVATE_RESIDENT_PAGE_BYTES,
+    BOOT_PRIVATE_RESIDENT_PAGE_SLOTS,
+};
+use shared::boot_resident_gateway::{
+    boot_resident_gateway_content_digest, boot_resident_gateway_scratch_digest,
+    boot_resident_gateway_success_receipt_digest, BootResidentGatewayPage,
+    BootResidentGatewayParts, ResidentGatewayContentPolicy, ResidentGatewayOperation,
+    ResidentGatewayOwner, ResidentGatewayPageKind, ResidentGatewayStatus,
+    BOOT_RESIDENT_GATEWAY_PAGE_BYTES,
+};
+use shared::boot_root::{RootImageMappingKind, RootImagePlanView, ROOT_PAGE_BYTES};
+
+const CONTENT_DIGEST_WORD_START: usize = 18;
+const CONTENT_DIGEST_WORD_END: usize = 22;
+
+const FAILURE_WRONG_BINDING: u64 = 1;
+const FAILURE_SLOT_OUT_OF_RANGE: u64 = 2;
+const FAILURE_STALE_GENERATION: u64 = 3;
+const FAILURE_GENERATION_GAP: u64 = 4;
+const FAILURE_WRONG_STATE: u64 = 5;
+const FAILURE_IDENTITY_MISMATCH: u64 = 6;
+const FAILURE_TARGET_MISMATCH: u64 = 7;
+const FAILURE_SOURCE_INVALID: u64 = 8;
+const FAILURE_SCRATCH_INVALID: u64 = 9;
+const FAILURE_AGGREGATE_INVALID: u64 = 10;
+const FAILURE_OPERATION_RETIRED: u64 = 11;
+const FAILURE_REJECTION_BUDGET: u64 = 12;
+const FAILURE_OPERATION_CONFLICT: u64 = 13;
+const FAILURE_OPERATION_STALE: u64 = 14;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BootResidentGatewayFatal {
+    DataPlaneInvariant,
+    LedgerInvariant,
+    RejectionBudgetExhausted,
+}
+
+/// The only byte effects the ledger may request from its enclosing composite owner. Implementors
+/// must validate the live typed backing before mutating and must never expose a physical address or borrowed
+/// resident slice to this state machine.
+pub(crate) trait BootResidentDataPlane {
+    fn zero_resident_page(&mut self, slot: usize) -> Result<(), BootResidentGatewayFatal>;
+
+    fn write_resident_page(
+        &mut self,
+        slot: usize,
+        page: &[u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES],
+    ) -> Result<(), BootResidentGatewayFatal>;
+
+    fn read_resident_word(&self, slot: usize, word: usize)
+        -> Result<u64, BootResidentGatewayFatal>;
+
+    fn read_scratch_page(
+        &self,
+        page: &mut [u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES],
+    ) -> Result<(), BootResidentGatewayFatal>;
+
+    fn scrub_scratch_page(&mut self) -> Result<(), BootResidentGatewayFatal>;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct BootResidentGatewayBinding {
+    boot_generation: u64,
+    source_lease_epoch: u64,
+    bundle_digest: [u8; 32],
+}
+
+impl BootResidentGatewayBinding {
+    pub(crate) const fn new(
+        boot_generation: u64,
+        source_lease_epoch: u64,
+        bundle_digest: [u8; 32],
+    ) -> Option<Self> {
+        if boot_generation == 0 || source_lease_epoch == 0 || digest_is_zero(&bundle_digest) {
+            None
+        } else {
+            Some(Self {
+                boot_generation,
+                source_lease_epoch,
+                bundle_digest,
+            })
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct BootResidentGatewaySource<'a> {
+    bundle_digest: [u8; 32],
+    bytes: &'a [u8],
+}
+
+impl<'a> BootResidentGatewaySource<'a> {
+    pub(crate) const fn new(bundle_digest: [u8; 32], bytes: &'a [u8]) -> Option<Self> {
+        if digest_is_zero(&bundle_digest) || bytes.is_empty() {
+            None
+        } else {
+            Some(Self {
+                bundle_digest,
+                bytes,
+            })
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct OperationKey {
+    id: u64,
+    request_digest: [u8; 32],
+}
+
+impl OperationKey {
+    const EMPTY: Self = Self {
+        id: 0,
+        request_digest: [0; 32],
+    };
+
+    const fn new(id: u64, request_digest: [u8; 32]) -> Self {
+        Self { id, request_digest }
+    }
+
+    const fn is_present(self) -> bool {
+        self.id != 0
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ContentOperationRecord {
+    key: OperationKey,
+    content_digest: [u8; 32],
+    seal_epoch: u64,
+}
+
+impl ContentOperationRecord {
+    const EMPTY: Self = Self {
+        key: OperationKey::EMPTY,
+        content_digest: [0; 32],
+        seal_epoch: 0,
+    };
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ErrorOperationRecord {
+    key: OperationKey,
+    status: ResidentGatewayStatus,
+    reason: u64,
+}
+
+impl ErrorOperationRecord {
+    const EMPTY: Self = Self {
+        key: OperationKey::EMPTY,
+        status: ResidentGatewayStatus::Failed,
+        reason: 0,
+    };
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ResidentSlotIdentity {
+    Empty,
+    Semantic {
+        workspace: u64,
+        root_index: u32,
+        mapping_index: u32,
+        page_index: u32,
+    },
+    Transport {
+        address_space_slot: u32,
+        address_space_generation: u32,
+        page_index: u32,
+        source_bytes: u32,
+        byte_offset: u64,
+        binding_digest: [u8; 32],
+    },
+}
+
+impl ResidentSlotIdentity {
+    fn from_acquire(request: BootResidentGatewayParts) -> Self {
+        match request.page_kind {
+            ResidentGatewayPageKind::Semantic => Self::Semantic {
+                workspace: request.workspace,
+                root_index: request.root_index,
+                mapping_index: request.mapping_index,
+                page_index: request.page_index,
+            },
+            ResidentGatewayPageKind::Transport => Self::Transport {
+                address_space_slot: request.address_space_slot,
+                address_space_generation: request.address_space_generation,
+                page_index: request.page_index,
+                source_bytes: request.source_bytes,
+                byte_offset: request.byte_offset,
+                binding_digest: request.binding_digest,
+            },
+        }
+    }
+
+    fn matches_page_request(self, request: BootResidentGatewayParts) -> bool {
+        match (self, request.page_kind) {
+            (
+                Self::Semantic {
+                    workspace,
+                    root_index,
+                    mapping_index,
+                    page_index,
+                },
+                ResidentGatewayPageKind::Semantic,
+            ) => {
+                request.workspace == workspace
+                    && request.root_index == root_index
+                    && request.mapping_index == mapping_index
+                    && request.page_index == page_index
+            }
+            (
+                Self::Transport {
+                    address_space_slot,
+                    address_space_generation,
+                    page_index,
+                    source_bytes,
+                    byte_offset,
+                    binding_digest,
+                },
+                ResidentGatewayPageKind::Transport,
+            ) => {
+                request.address_space_slot == address_space_slot
+                    && request.address_space_generation == address_space_generation
+                    && request.page_index == page_index
+                    && request.binding_digest == binding_digest
+                    && (request.operation != ResidentGatewayOperation::Initialize
+                        || request.source_bytes == source_bytes
+                            && request.byte_offset == byte_offset)
+            }
+            _ => false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ResidentSlotState {
+    Vacant,
+    BackingLive,
+    ContentLive,
+    Scrubbed,
+    Aborted,
+    Retired,
+}
+
+#[derive(Clone, Copy)]
+struct ResidentSlotRecord {
+    state: ResidentSlotState,
+    generation: u32,
+    identity: ResidentSlotIdentity,
+    acquire: OperationKey,
+    content: ContentOperationRecord,
+    terminal: OperationKey,
+    error: ErrorOperationRecord,
+}
+
+impl ResidentSlotRecord {
+    const fn vacant() -> Self {
+        Self {
+            state: ResidentSlotState::Vacant,
+            generation: 1,
+            identity: ResidentSlotIdentity::Empty,
+            acquire: OperationKey::EMPTY,
+            content: ContentOperationRecord::EMPTY,
+            terminal: OperationKey::EMPTY,
+            error: ErrorOperationRecord::EMPTY,
+        }
+    }
+
+    fn response_record(self, operation_id: u64) -> Option<StoredResponse> {
+        if self.acquire.id == operation_id {
+            return Some(StoredResponse::Acquire(self.acquire));
+        }
+        if self.content.key.id == operation_id {
+            return Some(StoredResponse::Content(self.content));
+        }
+        if self.terminal.id == operation_id {
+            return Some(StoredResponse::Release(self.terminal));
+        }
+        if self.error.key.id == operation_id {
+            return Some(StoredResponse::Error(self.error));
+        }
+        None
+    }
+}
+
+#[derive(Clone, Copy)]
+struct SealOperationRecord {
+    key: OperationKey,
+    binding_digest: [u8; 32],
+    page_count: u32,
+    transfer_digest: [u8; 32],
+    seal_epoch: u64,
+}
+
+impl SealOperationRecord {
+    const EMPTY: Self = Self {
+        key: OperationKey::EMPTY,
+        binding_digest: [0; 32],
+        page_count: 0,
+        transfer_digest: [0; 32],
+        seal_epoch: 0,
+    };
+}
+
+#[derive(Clone, Copy)]
+enum StoredResponse {
+    Acquire(OperationKey),
+    Content(ContentOperationRecord),
+    Seal(SealOperationRecord),
+    Release(OperationKey),
+    Error(ErrorOperationRecord),
+}
+
+impl StoredResponse {
+    const fn key(self) -> OperationKey {
+        match self {
+            Self::Acquire(key) | Self::Release(key) => key,
+            Self::Content(record) => record.key,
+            Self::Seal(record) => record.key,
+            Self::Error(record) => record.key,
+        }
+    }
+}
+
+pub(crate) struct BootResidentOperationLedger<const SLOTS: usize> {
+    last_operation_id: u64,
+    slots: [ResidentSlotRecord; SLOTS],
+    seal: SealOperationRecord,
+    global_error: ErrorOperationRecord,
+}
+
+impl<const SLOTS: usize> BootResidentOperationLedger<SLOTS> {
+    #[cfg(test)]
+    const fn for_test() -> Self {
+        Self {
+            last_operation_id: 0,
+            slots: [ResidentSlotRecord::vacant(); SLOTS],
+            seal: SealOperationRecord::EMPTY,
+            global_error: ErrorOperationRecord::EMPTY,
+        }
+    }
+
+    fn init_in_place(out: &mut MaybeUninit<Self>) {
+        let this = out.as_mut_ptr();
+        // SAFETY: the unpublished static storage is claimed once. Every field and slot is written
+        // exactly once before the exclusive lease is returned to the composite owner.
+        unsafe {
+            core::ptr::addr_of_mut!((*this).last_operation_id).write(0);
+            core::ptr::addr_of_mut!((*this).seal).write(SealOperationRecord::EMPTY);
+            core::ptr::addr_of_mut!((*this).global_error).write(ErrorOperationRecord::EMPTY);
+            let slots = core::ptr::addr_of_mut!((*this).slots).cast::<ResidentSlotRecord>();
+            for index in 0..SLOTS {
+                slots.add(index).write(ResidentSlotRecord::vacant());
+            }
+        }
+    }
+
+    pub(crate) fn exchange<D: BootResidentDataPlane>(
+        &mut self,
+        request: BootResidentGatewayParts,
+        request_digest: [u8; 32],
+        binding: BootResidentGatewayBinding,
+        source: BootResidentGatewaySource<'_>,
+        data: &mut D,
+    ) -> Result<[u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES], BootResidentGatewayFatal> {
+        if request.owner != ResidentGatewayOwner::SoS
+            || request.status != ResidentGatewayStatus::Request
+            || digest_is_zero(&request_digest)
+        {
+            return Err(BootResidentGatewayFatal::LedgerInvariant);
+        }
+        if let Some(record) = self.find_operation(request.operation_id) {
+            return if record.key().request_digest == request_digest {
+                encode_stored_response(request, request_digest, record)
+            } else {
+                encode_error_response(
+                    request,
+                    request_digest,
+                    ResidentGatewayStatus::Conflict,
+                    FAILURE_OPERATION_CONFLICT,
+                )
+            };
+        }
+        if request.operation_id <= self.last_operation_id {
+            return encode_error_response(
+                request,
+                request_digest,
+                ResidentGatewayStatus::Stale,
+                FAILURE_OPERATION_STALE,
+            );
+        }
+        if self.last_operation_id == u64::MAX {
+            return encode_error_response(
+                request,
+                request_digest,
+                ResidentGatewayStatus::ResourceExhausted,
+                FAILURE_OPERATION_RETIRED,
+            );
+        }
+        if request.boot_generation != binding.boot_generation
+            || request.source_lease_epoch != binding.source_lease_epoch
+            || source.bundle_digest != binding.bundle_digest
+        {
+            return self.record_global_error(
+                request,
+                request_digest,
+                ResidentGatewayStatus::InvalidRequest,
+                FAILURE_WRONG_BINDING,
+            );
+        }
+        match request.operation {
+            ResidentGatewayOperation::Acquire => self.acquire(request, request_digest, data),
+            ResidentGatewayOperation::Initialize => {
+                self.initialize(request, request_digest, binding, source, data)
+            }
+            ResidentGatewayOperation::Seal => self.seal(request, request_digest, binding, data),
+            ResidentGatewayOperation::Scrub => self.release(
+                request,
+                request_digest,
+                ResidentSlotState::ContentLive,
+                ResidentSlotState::Scrubbed,
+                data,
+            ),
+            ResidentGatewayOperation::AbortAcquire => self.release(
+                request,
+                request_digest,
+                ResidentSlotState::BackingLive,
+                ResidentSlotState::Aborted,
+                data,
+            ),
+        }
+    }
+
+    fn find_operation(&self, operation_id: u64) -> Option<StoredResponse> {
+        if self.seal.key.id == operation_id {
+            return Some(StoredResponse::Seal(self.seal));
+        }
+        if self.global_error.key.id == operation_id {
+            return Some(StoredResponse::Error(self.global_error));
+        }
+        self.slots
+            .iter()
+            .find_map(|slot| slot.response_record(operation_id))
+    }
+
+    fn acquire<D: BootResidentDataPlane>(
+        &mut self,
+        request: BootResidentGatewayParts,
+        request_digest: [u8; 32],
+        data: &mut D,
+    ) -> Result<[u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES], BootResidentGatewayFatal> {
+        let slot_index = request.resident_slot as usize;
+        if slot_index >= SLOTS {
+            return self.record_global_error(
+                request,
+                request_digest,
+                ResidentGatewayStatus::ResourceExhausted,
+                FAILURE_SLOT_OUT_OF_RANGE,
+            );
+        }
+        let slot = self.slots[slot_index];
+        let expected_generation = match slot.state {
+            ResidentSlotState::Vacant => Some(slot.generation),
+            ResidentSlotState::Scrubbed | ResidentSlotState::Aborted => {
+                slot.generation.checked_add(1)
+            }
+            ResidentSlotState::BackingLive | ResidentSlotState::ContentLive => None,
+            ResidentSlotState::Retired => None,
+        };
+        let Some(expected_generation) = expected_generation else {
+            let (status, reason) = if slot.state == ResidentSlotState::Retired {
+                (
+                    ResidentGatewayStatus::ResourceExhausted,
+                    FAILURE_OPERATION_RETIRED,
+                )
+            } else if request.resident_generation <= slot.generation {
+                (ResidentGatewayStatus::Stale, FAILURE_STALE_GENERATION)
+            } else {
+                (ResidentGatewayStatus::WrongState, FAILURE_WRONG_STATE)
+            };
+            return self.record_slot_error(slot_index, request, request_digest, status, reason);
+        };
+        if request.resident_generation != expected_generation {
+            let (status, reason) = if request.resident_generation < expected_generation {
+                (ResidentGatewayStatus::Stale, FAILURE_STALE_GENERATION)
+            } else {
+                (
+                    ResidentGatewayStatus::InvalidRequest,
+                    FAILURE_GENERATION_GAP,
+                )
+            };
+            return self.record_slot_error(slot_index, request, request_digest, status, reason);
+        }
+        if let ResidentSlotIdentity::Transport {
+            page_index,
+            source_bytes,
+            byte_offset,
+            binding_digest,
+            ..
+        } = ResidentSlotIdentity::from_acquire(request)
+        {
+            let expected_offset = u64::from(page_index)
+                .checked_mul(BOOT_PRIVATE_RESIDENT_PAGE_BYTES)
+                .ok_or(BootResidentGatewayFatal::LedgerInvariant)?;
+            if byte_offset != expected_offset
+                || source_bytes == 0
+                || digest_is_zero(&binding_digest)
+                || self.seal.key.is_present()
+            {
+                return self.record_slot_error(
+                    slot_index,
+                    request,
+                    request_digest,
+                    ResidentGatewayStatus::InvalidRequest,
+                    FAILURE_IDENTITY_MISMATCH,
+                );
+            }
+        }
+        data.zero_resident_page(slot_index)?;
+        let carried_error = if slot.state == ResidentSlotState::Vacant {
+            slot.error
+        } else {
+            ErrorOperationRecord::EMPTY
+        };
+        self.slots[slot_index] = ResidentSlotRecord {
+            state: ResidentSlotState::BackingLive,
+            generation: request.resident_generation,
+            identity: ResidentSlotIdentity::from_acquire(request),
+            acquire: OperationKey::new(request.operation_id, request_digest),
+            content: ContentOperationRecord::EMPTY,
+            terminal: OperationKey::EMPTY,
+            error: carried_error,
+        };
+        self.last_operation_id = request.operation_id;
+        encode_success_response(
+            request,
+            request_digest,
+            StoredResponse::Acquire(self.slots[slot_index].acquire),
+        )
+    }
+
+    fn initialize<D: BootResidentDataPlane>(
+        &mut self,
+        request: BootResidentGatewayParts,
+        request_digest: [u8; 32],
+        binding: BootResidentGatewayBinding,
+        source: BootResidentGatewaySource<'_>,
+        data: &mut D,
+    ) -> Result<[u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES], BootResidentGatewayFatal> {
+        let slot_index = request.resident_slot as usize;
+        if slot_index >= SLOTS {
+            return self.record_global_error(
+                request,
+                request_digest,
+                ResidentGatewayStatus::ResourceExhausted,
+                FAILURE_SLOT_OUT_OF_RANGE,
+            );
+        }
+        let slot = self.slots[slot_index];
+        if request.resident_generation < slot.generation {
+            return self.record_slot_error(
+                slot_index,
+                request,
+                request_digest,
+                ResidentGatewayStatus::Stale,
+                FAILURE_STALE_GENERATION,
+            );
+        }
+        if slot.state != ResidentSlotState::BackingLive {
+            return self.record_slot_error(
+                slot_index,
+                request,
+                request_digest,
+                ResidentGatewayStatus::WrongState,
+                FAILURE_WRONG_STATE,
+            );
+        }
+        if request.resident_generation != slot.generation
+            || !slot.identity.matches_page_request(request)
+        {
+            return self.record_slot_error(
+                slot_index,
+                request,
+                request_digest,
+                ResidentGatewayStatus::InvalidRequest,
+                FAILURE_IDENTITY_MISMATCH,
+            );
+        }
+        if request.target_operation != slot.acquire.id {
+            return self.record_slot_error(
+                slot_index,
+                request,
+                request_digest,
+                ResidentGatewayStatus::InvalidRequest,
+                FAILURE_TARGET_MISMATCH,
+            );
+        }
+
+        let page = match request.page_kind {
+            ResidentGatewayPageKind::Semantic => {
+                match semantic_page_bytes(request, binding, source) {
+                    Ok(page) => page,
+                    Err(()) => {
+                        return self.record_slot_error(
+                            slot_index,
+                            request,
+                            request_digest,
+                            ResidentGatewayStatus::InvalidRequest,
+                            FAILURE_SOURCE_INVALID,
+                        )
+                    }
+                }
+            }
+            ResidentGatewayPageKind::Transport => {
+                let mut page = [0u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES];
+                data.read_scratch_page(&mut page)?;
+                let digest = boot_resident_gateway_scratch_digest(request.source_bytes, &page);
+                data.scrub_scratch_page()?;
+                if digest != Some(request.source_digest) {
+                    return self.record_slot_error(
+                        slot_index,
+                        request,
+                        request_digest,
+                        ResidentGatewayStatus::InvalidRequest,
+                        FAILURE_SCRATCH_INVALID,
+                    );
+                }
+                page
+            }
+        };
+        data.write_resident_page(slot_index, &page)?;
+        let content_digest = boot_resident_gateway_content_digest(request, &page)
+            .ok_or(BootResidentGatewayFatal::LedgerInvariant)?;
+        let seal_epoch = if matches!(
+            request.content_policy,
+            ResidentGatewayContentPolicy::CopySealed | ResidentGatewayContentPolicy::ImportBytes
+        ) {
+            request.operation_id
+        } else {
+            0
+        };
+        let content = ContentOperationRecord {
+            key: OperationKey::new(request.operation_id, request_digest),
+            content_digest,
+            seal_epoch,
+        };
+        self.slots[slot_index].content = content;
+        self.slots[slot_index].state = ResidentSlotState::ContentLive;
+        self.last_operation_id = request.operation_id;
+        encode_success_response(request, request_digest, StoredResponse::Content(content))
+    }
+
+    fn seal<D: BootResidentDataPlane>(
+        &mut self,
+        request: BootResidentGatewayParts,
+        request_digest: [u8; 32],
+        binding: BootResidentGatewayBinding,
+        data: &mut D,
+    ) -> Result<[u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES], BootResidentGatewayFatal> {
+        if self.seal.key.is_present() {
+            return self.record_global_error(
+                request,
+                request_digest,
+                ResidentGatewayStatus::WrongState,
+                FAILURE_WRONG_STATE,
+            );
+        }
+        if !self.transport_window_matches(request, binding, data)? {
+            return self.record_global_error(
+                request,
+                request_digest,
+                ResidentGatewayStatus::InvalidRequest,
+                FAILURE_AGGREGATE_INVALID,
+            );
+        }
+        let record = SealOperationRecord {
+            key: OperationKey::new(request.operation_id, request_digest),
+            binding_digest: request.binding_digest,
+            page_count: request.page_count,
+            transfer_digest: request.transfer_digest,
+            seal_epoch: request.operation_id,
+        };
+        self.seal = record;
+        self.last_operation_id = request.operation_id;
+        encode_success_response(request, request_digest, StoredResponse::Seal(record))
+    }
+
+    fn release<D: BootResidentDataPlane>(
+        &mut self,
+        request: BootResidentGatewayParts,
+        request_digest: [u8; 32],
+        expected_state: ResidentSlotState,
+        terminal_state: ResidentSlotState,
+        data: &mut D,
+    ) -> Result<[u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES], BootResidentGatewayFatal> {
+        let slot_index = request.resident_slot as usize;
+        if slot_index >= SLOTS {
+            return self.record_global_error(
+                request,
+                request_digest,
+                ResidentGatewayStatus::ResourceExhausted,
+                FAILURE_SLOT_OUT_OF_RANGE,
+            );
+        }
+        let slot = self.slots[slot_index];
+        if request.resident_generation < slot.generation {
+            return self.record_slot_error(
+                slot_index,
+                request,
+                request_digest,
+                ResidentGatewayStatus::Stale,
+                FAILURE_STALE_GENERATION,
+            );
+        }
+        if slot.state != expected_state {
+            return self.record_slot_error(
+                slot_index,
+                request,
+                request_digest,
+                ResidentGatewayStatus::WrongState,
+                FAILURE_WRONG_STATE,
+            );
+        }
+        if request.resident_generation != slot.generation
+            || !slot.identity.matches_page_request(request)
+        {
+            return self.record_slot_error(
+                slot_index,
+                request,
+                request_digest,
+                ResidentGatewayStatus::InvalidRequest,
+                FAILURE_IDENTITY_MISMATCH,
+            );
+        }
+        if request.target_operation != slot.acquire.id {
+            return self.record_slot_error(
+                slot_index,
+                request,
+                request_digest,
+                ResidentGatewayStatus::InvalidRequest,
+                FAILURE_TARGET_MISMATCH,
+            );
+        }
+        data.zero_resident_page(slot_index)?;
+        let terminal = OperationKey::new(request.operation_id, request_digest);
+        self.slots[slot_index].terminal = terminal;
+        self.slots[slot_index].state = if slot.generation == u32::MAX {
+            ResidentSlotState::Retired
+        } else {
+            terminal_state
+        };
+        self.last_operation_id = request.operation_id;
+        encode_success_response(request, request_digest, StoredResponse::Release(terminal))
+    }
+
+    fn transport_window_matches<D: BootResidentDataPlane>(
+        &self,
+        request: BootResidentGatewayParts,
+        binding: BootResidentGatewayBinding,
+        data: &D,
+    ) -> Result<bool, BootResidentGatewayFatal> {
+        let page_count = request.page_count as usize;
+        if page_count == 0 || page_count > SLOTS {
+            return Ok(false);
+        }
+        let Some(first_slot) = self.transport_slot(request.binding_digest, 0) else {
+            return Ok(false);
+        };
+        let first_identity = self.slots[first_slot].identity;
+        let ResidentSlotIdentity::Transport {
+            address_space_slot,
+            address_space_generation,
+            ..
+        } = first_identity
+        else {
+            return Err(BootResidentGatewayFatal::LedgerInvariant);
+        };
+        let magic = data.read_resident_word(first_slot, 0)?;
+        let revision_flags = data.read_resident_word(first_slot, 1)?;
+        let logical_words = data.read_resident_word(first_slot, 2)?;
+        let Ok(logical_words) = usize::try_from(logical_words) else {
+            return Ok(false);
+        };
+        if logical_words < BOOT_MEMORY_IMPORT_HEADER_WORDS {
+            return Ok(false);
+        }
+        let packed_counts = data.read_resident_word(first_slot, 3)?;
+        let packed_pages = data.read_resident_word(first_slot, 4)?;
+        let root_count = packed_counts as u32 as usize;
+        let object_count = (packed_counts >> 32) as u32 as usize;
+        let resident_page_count = packed_pages as u32 as usize;
+        let generation = data.read_resident_word(first_slot, 5)?;
+        let source_lease_epoch = data.read_resident_word(first_slot, 6)?;
+        let mut bundle_digest = [0u8; 32];
+        for index in 0..4 {
+            bundle_digest[index * 8..index * 8 + 8].copy_from_slice(
+                &data
+                    .read_resident_word(first_slot, 7 + index)?
+                    .to_le_bytes(),
+            );
+        }
+        let logical_bytes = match logical_words.checked_mul(core::mem::size_of::<u64>()) {
+            Some(bytes) if bytes != 0 => bytes,
+            _ => return Ok(false),
+        };
+        let expected_pages = match logical_bytes.checked_add(BOOT_RESIDENT_GATEWAY_PAGE_BYTES - 1) {
+            Some(bytes) => bytes / BOOT_RESIDENT_GATEWAY_PAGE_BYTES,
+            None => return Ok(false),
+        };
+        if magic != BOOT_MEMORY_IMPORT_STREAM_MAGIC
+            || revision_flags as u32 != BOOT_MEMORY_IMPORT_STREAM_REVISION
+            || (revision_flags >> 32) as u32 != BOOT_MEMORY_IMPORT_STREAM_FLAGS
+            || packed_pages >> 32 != 0
+            || expected_stream_words(root_count, object_count, resident_page_count)
+                != Some(logical_words)
+            || generation != binding.boot_generation
+            || source_lease_epoch != binding.source_lease_epoch
+            || bundle_digest != binding.bundle_digest
+            || expected_pages != page_count
+        {
+            return Ok(false);
+        }
+        let mut matched_pages = 0usize;
+        for slot in &self.slots {
+            if !matches!(slot.state, ResidentSlotState::ContentLive) {
+                continue;
+            }
+            let ResidentSlotIdentity::Transport {
+                address_space_slot: found_slot,
+                address_space_generation: found_generation,
+                page_index,
+                source_bytes,
+                byte_offset,
+                binding_digest,
+            } = slot.identity
+            else {
+                continue;
+            };
+            if binding_digest != request.binding_digest {
+                continue;
+            }
+            let page_index = page_index as usize;
+            let start = match page_index.checked_mul(BOOT_RESIDENT_GATEWAY_PAGE_BYTES) {
+                Some(start) => start,
+                None => return Ok(false),
+            };
+            let expected_source = logical_bytes
+                .saturating_sub(start)
+                .min(BOOT_RESIDENT_GATEWAY_PAGE_BYTES);
+            if page_index >= page_count
+                || found_slot != address_space_slot
+                || found_generation != address_space_generation
+                || byte_offset != start as u64
+                || source_bytes as usize != expected_source
+            {
+                return Ok(false);
+            }
+            matched_pages += 1;
+        }
+        if matched_pages != page_count {
+            return Ok(false);
+        }
+
+        let mut transfer = BootMemoryImportTransferHasher::new();
+        let mut embedded_digest = [0u8; 32];
+        for word_index in 0..logical_words {
+            let page_index = word_index / (BOOT_RESIDENT_GATEWAY_PAGE_BYTES / 8);
+            let page_word = word_index % (BOOT_RESIDENT_GATEWAY_PAGE_BYTES / 8);
+            let Some(slot) = self.transport_slot(request.binding_digest, page_index as u32) else {
+                return Ok(false);
+            };
+            let word = data.read_resident_word(slot, page_word)?;
+            if (CONTENT_DIGEST_WORD_START..CONTENT_DIGEST_WORD_END).contains(&word_index) {
+                let offset = (word_index - CONTENT_DIGEST_WORD_START) * 8;
+                embedded_digest[offset..offset + 8].copy_from_slice(&word.to_le_bytes());
+            }
+            transfer.update_word(word_index, word);
+        }
+        Ok(embedded_digest == request.transfer_digest
+            && transfer.finalize() == request.transfer_digest)
+    }
+
+    fn transport_slot(&self, binding_digest: [u8; 32], page_index: u32) -> Option<usize> {
+        let mut found = None;
+        for (slot_index, slot) in self.slots.iter().enumerate() {
+            if slot.state != ResidentSlotState::ContentLive {
+                continue;
+            }
+            if matches!(
+                slot.identity,
+                ResidentSlotIdentity::Transport {
+                    binding_digest: digest,
+                    page_index: index,
+                    ..
+                } if digest == binding_digest && index == page_index
+            ) {
+                if found.is_some() {
+                    return None;
+                }
+                found = Some(slot_index);
+            }
+        }
+        found
+    }
+
+    fn record_slot_error(
+        &mut self,
+        slot_index: usize,
+        request: BootResidentGatewayParts,
+        request_digest: [u8; 32],
+        status: ResidentGatewayStatus,
+        reason: u64,
+    ) -> Result<[u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES], BootResidentGatewayFatal> {
+        if self.slots[slot_index].error.key.is_present() {
+            return Err(BootResidentGatewayFatal::RejectionBudgetExhausted);
+        }
+        let record = ErrorOperationRecord {
+            key: OperationKey::new(request.operation_id, request_digest),
+            status,
+            reason,
+        };
+        self.slots[slot_index].error = record;
+        self.last_operation_id = request.operation_id;
+        encode_stored_response(request, request_digest, StoredResponse::Error(record))
+    }
+
+    fn record_global_error(
+        &mut self,
+        request: BootResidentGatewayParts,
+        request_digest: [u8; 32],
+        status: ResidentGatewayStatus,
+        reason: u64,
+    ) -> Result<[u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES], BootResidentGatewayFatal> {
+        if self.global_error.key.is_present() {
+            return Err(BootResidentGatewayFatal::RejectionBudgetExhausted);
+        }
+        let record = ErrorOperationRecord {
+            key: OperationKey::new(request.operation_id, request_digest),
+            status,
+            reason,
+        };
+        self.global_error = record;
+        self.last_operation_id = request.operation_id;
+        encode_stored_response(request, request_digest, StoredResponse::Error(record))
+    }
+}
+
+fn semantic_page_bytes(
+    request: BootResidentGatewayParts,
+    binding: BootResidentGatewayBinding,
+    source: BootResidentGatewaySource<'_>,
+) -> Result<[u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES], ()> {
+    if source.bundle_digest != binding.bundle_digest
+        || boot_bundle_digest(source.bytes) != binding.bundle_digest
+        || request.object_generation == 0
+        || request.object_page_index != u64::from(request.page_index)
+    {
+        return Err(());
+    }
+    let bundle = BootBundleView::parse(source.bytes).map_err(|_| ())?;
+    let root = bundle.root(request.root_index as usize).map_err(|_| ())?;
+    let plan_object = bundle
+        .object(root.root_image_plan_object as usize)
+        .map_err(|_| ())?;
+    let plan_bytes = bundle
+        .object_bytes(root.root_image_plan_object as usize)
+        .map_err(|_| ())?;
+    if plan_object.kind != BootObjectKind::RootImagePlan
+        || boot_object_digest(plan_object.kind, plan_bytes) != plan_object.digest
+    {
+        return Err(());
+    }
+    let plan = RootImagePlanView::parse(plan_bytes).map_err(|_| ())?;
+    let mapping = plan
+        .mapping(request.mapping_index as usize)
+        .map_err(|_| ())?;
+    let page_delta = u64::from(request.page_index)
+        .checked_mul(ROOT_PAGE_BYTES)
+        .ok_or(())?;
+    if page_delta >= mapping.memory_bytes {
+        return Err(());
+    }
+    let mut page = [0u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES];
+    match (request.content_policy, mapping.kind) {
+        (
+            ResidentGatewayContentPolicy::ZeroPrivate,
+            RootImageMappingKind::ZeroedPrivate | RootImageMappingKind::Stack,
+        ) => Ok(page),
+        (ResidentGatewayContentPolicy::CopyPrivate, RootImageMappingKind::PrivateImage)
+        | (ResidentGatewayContentPolicy::CopySealed, RootImageMappingKind::SealedImage) => {
+            let image_index = plan.header().root_image_bytes_object as usize;
+            let image_object = bundle.object(image_index).map_err(|_| ())?;
+            let image_bytes = bundle.object_bytes(image_index).map_err(|_| ())?;
+            if image_object.kind != BootObjectKind::RootImageBytes
+                || boot_object_digest(image_object.kind, image_bytes) != image_object.digest
+                || plan
+                    .validate_image_object(image_index as u32, image_object.bytes)
+                    .is_err()
+                || request.source_digest != image_object.digest
+            {
+                return Err(());
+            }
+            let expected_offset = mapping.source_offset.checked_add(page_delta).ok_or(())?;
+            let remaining = mapping.source_bytes.checked_sub(page_delta).ok_or(())?;
+            let expected_bytes = remaining.min(ROOT_PAGE_BYTES);
+            if expected_bytes == 0
+                || request.byte_offset != expected_offset
+                || u64::from(request.source_bytes) != expected_bytes
+            {
+                return Err(());
+            }
+            let start = usize::try_from(expected_offset).map_err(|_| ())?;
+            let end = start.checked_add(expected_bytes as usize).ok_or(())?;
+            page[..expected_bytes as usize].copy_from_slice(image_bytes.get(start..end).ok_or(())?);
+            Ok(page)
+        }
+        _ => Err(()),
+    }
+}
+
+fn encode_stored_response(
+    request: BootResidentGatewayParts,
+    request_digest: [u8; 32],
+    record: StoredResponse,
+) -> Result<[u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES], BootResidentGatewayFatal> {
+    match record {
+        StoredResponse::Error(error) => {
+            encode_error_response(request, request_digest, error.status, error.reason)
+        }
+        _ => encode_success_response(request, request_digest, record),
+    }
+}
+
+fn encode_success_response(
+    request: BootResidentGatewayParts,
+    request_digest: [u8; 32],
+    record: StoredResponse,
+) -> Result<[u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES], BootResidentGatewayFatal> {
+    let mut response = request;
+    response.owner = ResidentGatewayOwner::HiveBase;
+    response.status = ResidentGatewayStatus::Success;
+    response.correlation_digest = request_digest;
+    response.failure_reason = 0;
+    response.gpa = 0;
+    response.seal_epoch = 0;
+    response.content_digest = [0; 32];
+    response.receipt_digest = [1; 32];
+    match record {
+        StoredResponse::Acquire(_) => {
+            response.gpa = BOOT_PRIVATE_RESIDENT_ARENA_BASE
+                .checked_add(u64::from(request.resident_slot) * BOOT_PRIVATE_RESIDENT_PAGE_BYTES)
+                .ok_or(BootResidentGatewayFatal::LedgerInvariant)?;
+        }
+        StoredResponse::Content(content) => {
+            response.content_digest = content.content_digest;
+            response.seal_epoch = content.seal_epoch;
+        }
+        StoredResponse::Seal(seal) => response.seal_epoch = seal.seal_epoch,
+        StoredResponse::Release(_) => {}
+        StoredResponse::Error(_) => return Err(BootResidentGatewayFatal::LedgerInvariant),
+    }
+    response.receipt_digest = boot_resident_gateway_success_receipt_digest(response)
+        .ok_or(BootResidentGatewayFatal::LedgerInvariant)?
+        .bytes();
+    BootResidentGatewayPage::new(response)
+        .and_then(BootResidentGatewayPage::encode)
+        .map_err(|_| BootResidentGatewayFatal::LedgerInvariant)
+}
+
+fn encode_error_response(
+    request: BootResidentGatewayParts,
+    request_digest: [u8; 32],
+    status: ResidentGatewayStatus,
+    reason: u64,
+) -> Result<[u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES], BootResidentGatewayFatal> {
+    if status == ResidentGatewayStatus::Request
+        || status == ResidentGatewayStatus::Success
+        || reason == 0
+    {
+        return Err(BootResidentGatewayFatal::LedgerInvariant);
+    }
+    let mut response = request;
+    response.owner = ResidentGatewayOwner::HiveBase;
+    response.status = status;
+    response.correlation_digest = request_digest;
+    response.gpa = 0;
+    response.seal_epoch = 0;
+    response.failure_reason = reason;
+    response.content_digest = [0; 32];
+    response.receipt_digest = [0; 32];
+    BootResidentGatewayPage::new(response)
+        .and_then(BootResidentGatewayPage::encode)
+        .map_err(|_| BootResidentGatewayFatal::LedgerInvariant)
+}
+
+const fn digest_is_zero(digest: &[u8; 32]) -> bool {
+    let mut index = 0usize;
+    while index < digest.len() {
+        if digest[index] != 0 {
+            return false;
+        }
+        index += 1;
+    }
+    true
+}
+
+pub(crate) type ProductionBootResidentOperationLedger =
+    BootResidentOperationLedger<BOOT_PRIVATE_RESIDENT_PAGE_SLOTS>;
+
+#[cfg(target_arch = "riscv64")]
+struct ProductionLedgerStorage {
+    claimed: bool,
+    ledger: MaybeUninit<ProductionBootResidentOperationLedger>,
+}
+
+#[cfg(target_arch = "riscv64")]
+struct ProductionLedgerCell(UnsafeCell<ProductionLedgerStorage>);
+
+#[cfg(target_arch = "riscv64")]
+// SAFETY: the decision hart claims the storage once before formal entry; the returned move-only
+// lease is then held exclusively by the installed boot-private composite owner.
+unsafe impl Sync for ProductionLedgerCell {}
+
+#[cfg(target_arch = "riscv64")]
+static PRODUCTION_LEDGER: ProductionLedgerCell =
+    ProductionLedgerCell(UnsafeCell::new(ProductionLedgerStorage {
+        claimed: false,
+        ledger: MaybeUninit::uninit(),
+    }));
+
+#[cfg(target_arch = "riscv64")]
+pub(crate) struct ProductionBootResidentLedgerLease {
+    ledger: NonNull<ProductionBootResidentOperationLedger>,
+}
+
+#[cfg(target_arch = "riscv64")]
+impl ProductionBootResidentLedgerLease {
+    pub(crate) fn claim() -> Result<Self, BootResidentGatewayFatal> {
+        if crate::context::this_hart() != crate::mp::init_hart_id() {
+            return Err(BootResidentGatewayFatal::LedgerInvariant);
+        }
+        // SAFETY: decision-hart serialization protects the one-shot claim. The storage is never
+        // reset or rekeyed within the kernel incarnation.
+        let storage = unsafe { &mut *PRODUCTION_LEDGER.0.get() };
+        if storage.claimed {
+            return Err(BootResidentGatewayFatal::LedgerInvariant);
+        }
+        BootResidentOperationLedger::init_in_place(&mut storage.ledger);
+        storage.claimed = true;
+        Ok(Self {
+            ledger: NonNull::from(unsafe { storage.ledger.assume_init_mut() }),
+        })
+    }
+
+    pub(crate) fn exchange<D: BootResidentDataPlane>(
+        &mut self,
+        request: BootResidentGatewayParts,
+        request_digest: [u8; 32],
+        binding: BootResidentGatewayBinding,
+        source: BootResidentGatewaySource<'_>,
+        data: &mut D,
+    ) -> Result<[u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES], BootResidentGatewayFatal> {
+        // SAFETY: the move-only lease is stored only in the decision-hart composite owner.
+        unsafe { self.ledger.as_mut() }.exchange(request, request_digest, binding, source, data)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+
+    use std::vec;
+
+    use shared::boot_bundle::{
+        BootObjectKind, BOOT_BUNDLE_HEADER_BYTES, BOOT_BUNDLE_MAGIC, BOOT_BUNDLE_VERSION,
+        BOOT_OBJECT_ALIGNMENT, BOOT_OBJECT_RECORD_BYTES, BOOT_PAYLOAD_ALIGNMENT,
+        BOOT_ROOT_RECORD_BYTES, ROOT_FLAG_PM_GENESIS,
+    };
+    use shared::boot_memory_import::compute_transfer_digest;
+    use shared::boot_root::{
+        ROOT_IMAGE_FLAG_WIRED_ONLY, ROOT_IMAGE_MAPPING_BYTES, ROOT_IMAGE_PLAN_HEADER_BYTES,
+        ROOT_IMAGE_PLAN_MAGIC, ROOT_IMAGE_PLAN_VERSION, ROOT_LOADER_POLICY_REVISION,
+        ROOT_STARTUP_ABI_REVISION,
+    };
+    use shared::kernel_abi::{ExecutionClass, TrapAbiClass};
+
+    use super::*;
+
+    struct FixtureDataPlane<const SLOTS: usize> {
+        pages: [[u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES]; SLOTS],
+        scratch: [u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES],
+        scratch_scrubs: usize,
+    }
+
+    impl<const SLOTS: usize> FixtureDataPlane<SLOTS> {
+        const fn new() -> Self {
+            Self {
+                pages: [[0; BOOT_RESIDENT_GATEWAY_PAGE_BYTES]; SLOTS],
+                scratch: [0; BOOT_RESIDENT_GATEWAY_PAGE_BYTES],
+                scratch_scrubs: 0,
+            }
+        }
+    }
+
+    impl<const SLOTS: usize> BootResidentDataPlane for FixtureDataPlane<SLOTS> {
+        fn zero_resident_page(&mut self, slot: usize) -> Result<(), BootResidentGatewayFatal> {
+            self.pages
+                .get_mut(slot)
+                .ok_or(BootResidentGatewayFatal::DataPlaneInvariant)?
+                .fill(0);
+            Ok(())
+        }
+
+        fn write_resident_page(
+            &mut self,
+            slot: usize,
+            page: &[u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES],
+        ) -> Result<(), BootResidentGatewayFatal> {
+            *self
+                .pages
+                .get_mut(slot)
+                .ok_or(BootResidentGatewayFatal::DataPlaneInvariant)? = *page;
+            Ok(())
+        }
+
+        fn read_resident_word(
+            &self,
+            slot: usize,
+            word: usize,
+        ) -> Result<u64, BootResidentGatewayFatal> {
+            let start = word
+                .checked_mul(8)
+                .filter(|start| *start + 8 <= BOOT_RESIDENT_GATEWAY_PAGE_BYTES)
+                .ok_or(BootResidentGatewayFatal::DataPlaneInvariant)?;
+            let bytes = self
+                .pages
+                .get(slot)
+                .and_then(|page| page.get(start..start + 8))
+                .ok_or(BootResidentGatewayFatal::DataPlaneInvariant)?;
+            Ok(u64::from_le_bytes(bytes.try_into().unwrap()))
+        }
+
+        fn read_scratch_page(
+            &self,
+            page: &mut [u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES],
+        ) -> Result<(), BootResidentGatewayFatal> {
+            *page = self.scratch;
+            Ok(())
+        }
+
+        fn scrub_scratch_page(&mut self) -> Result<(), BootResidentGatewayFatal> {
+            self.scratch.fill(0);
+            self.scratch_scrubs += 1;
+            Ok(())
+        }
+    }
+
+    fn binding() -> BootResidentGatewayBinding {
+        BootResidentGatewayBinding::new(7, 9, [0x41; 32]).unwrap()
+    }
+
+    fn source() -> BootResidentGatewaySource<'static> {
+        BootResidentGatewaySource::new([0x41; 32], &[1]).unwrap()
+    }
+
+    fn transport(
+        operation: ResidentGatewayOperation,
+        operation_id: u64,
+    ) -> BootResidentGatewayParts {
+        BootResidentGatewayParts {
+            owner: ResidentGatewayOwner::SoS,
+            operation,
+            status: ResidentGatewayStatus::Request,
+            page_kind: ResidentGatewayPageKind::Transport,
+            content_policy: ResidentGatewayContentPolicy::None,
+            operation_id,
+            target_operation: 0,
+            correlation_digest: [0; 32],
+            boot_generation: 7,
+            source_lease_epoch: 9,
+            workspace: 0,
+            resident_slot: 0,
+            resident_generation: 1,
+            root_index: 0,
+            mapping_index: 0,
+            page_index: 0,
+            address_space_slot: 3,
+            address_space_generation: 4,
+            source_bytes: 4096,
+            object_slot: 0,
+            object_generation: 0,
+            object_page_index: 0,
+            byte_offset: 0,
+            page_count: 0,
+            gpa: 0,
+            seal_epoch: 0,
+            failure_reason: 0,
+            binding_digest: [0x42; 32],
+            source_digest: [0; 32],
+            transfer_digest: [0; 32],
+            content_digest: [0; 32],
+            receipt_digest: [0; 32],
+        }
+    }
+
+    fn semantic(
+        operation: ResidentGatewayOperation,
+        operation_id: u64,
+    ) -> BootResidentGatewayParts {
+        let mut request = transport(operation, operation_id);
+        request.page_kind = ResidentGatewayPageKind::Semantic;
+        request.workspace = 11;
+        request.address_space_slot = 0;
+        request.address_space_generation = 0;
+        request.source_bytes = 0;
+        request.binding_digest = [0; 32];
+        request
+    }
+
+    fn encoded_request(
+        parts: BootResidentGatewayParts,
+    ) -> ([u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES], [u8; 32]) {
+        let bytes = BootResidentGatewayPage::new(parts)
+            .unwrap()
+            .encode()
+            .unwrap();
+        let page = BootResidentGatewayPage::parse_digest_verified(&bytes)
+            .unwrap()
+            .page();
+        (bytes, page.message_digest())
+    }
+
+    fn response_parts(bytes: &[u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES]) -> BootResidentGatewayParts {
+        BootResidentGatewayPage::parse_digest_verified(bytes)
+            .unwrap()
+            .page()
+            .parts()
+    }
+
+    fn run<const SLOTS: usize>(
+        ledger: &mut BootResidentOperationLedger<SLOTS>,
+        data: &mut FixtureDataPlane<SLOTS>,
+        request: BootResidentGatewayParts,
+    ) -> [u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES] {
+        let (_, digest) = encoded_request(request);
+        ledger
+            .exchange(request, digest, binding(), source(), data)
+            .unwrap()
+    }
+
+    fn run_with<const SLOTS: usize>(
+        ledger: &mut BootResidentOperationLedger<SLOTS>,
+        data: &mut FixtureDataPlane<SLOTS>,
+        request: BootResidentGatewayParts,
+        binding: BootResidentGatewayBinding,
+        source: BootResidentGatewaySource<'_>,
+    ) -> [u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES] {
+        let (_, digest) = encoded_request(request);
+        ledger
+            .exchange(request, digest, binding, source, data)
+            .unwrap()
+    }
+
+    fn put_u16(bytes: &mut [u8], offset: usize, value: u16) {
+        bytes[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
+    }
+
+    fn put_u32(bytes: &mut [u8], offset: usize, value: u32) {
+        bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+    }
+
+    fn put_u64(bytes: &mut [u8], offset: usize, value: u64) {
+        bytes[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
+    }
+
+    fn align_up(value: usize, alignment: usize) -> usize {
+        (value + alignment - 1) & !(alignment - 1)
+    }
+
+    fn semantic_bundle() -> (std::vec::Vec<u8>, [u8; 32]) {
+        let mut plan = vec![0u8; ROOT_IMAGE_PLAN_HEADER_BYTES + 3 * ROOT_IMAGE_MAPPING_BYTES];
+        plan[0..8].copy_from_slice(&ROOT_IMAGE_PLAN_MAGIC);
+        put_u16(&mut plan, 8, ROOT_IMAGE_PLAN_VERSION);
+        put_u16(&mut plan, 10, ROOT_IMAGE_PLAN_HEADER_BYTES as u16);
+        put_u32(&mut plan, 12, ROOT_IMAGE_FLAG_WIRED_ONLY);
+        put_u16(&mut plan, 16, ROOT_IMAGE_MAPPING_BYTES as u16);
+        put_u16(&mut plan, 18, ExecutionClass::NativeRv64Integer as u16);
+        put_u32(&mut plan, 20, 1);
+        put_u16(&mut plan, 24, TrapAbiClass::ScriptOsNative as u16);
+        put_u16(&mut plan, 26, ROOT_STARTUP_ABI_REVISION);
+        put_u32(&mut plan, 28, ROOT_LOADER_POLICY_REVISION);
+        put_u32(&mut plan, 32, 3);
+        put_u32(&mut plan, 36, 3);
+        put_u32(&mut plan, 40, 0);
+        put_u32(&mut plan, 44, 2);
+        put_u32(&mut plan, 48, u32::MAX);
+        put_u32(&mut plan, 52, 3);
+        put_u64(&mut plan, 56, 2);
+        put_u64(&mut plan, 64, 0x3ff0);
+        plan[80..112].fill(0xA5);
+        put_u32(&mut plan, 112, 1);
+        put_u32(&mut plan, 116, u32::MAX);
+        put_u32(
+            &mut plan,
+            124,
+            shared::startup_abi::STARTUP_DATA_HEADER_BYTES as u32,
+        );
+
+        let code = ROOT_IMAGE_PLAN_HEADER_BYTES;
+        put_u16(&mut plan, code, RootImageMappingKind::SealedImage as u16);
+        put_u16(&mut plan, code + 2, 1 | 4);
+        put_u64(&mut plan, code + 16, 0x2000);
+        put_u64(&mut plan, code + 24, ROOT_PAGE_BYTES);
+        put_u64(&mut plan, code + 40, 0x2000);
+
+        let startup = code + ROOT_IMAGE_MAPPING_BYTES;
+        put_u16(&mut plan, startup, RootImageMappingKind::SealedImage as u16);
+        put_u16(&mut plan, startup + 2, 1);
+        put_u32(&mut plan, startup + 4, 1);
+        put_u64(&mut plan, startup + 16, ROOT_PAGE_BYTES);
+        put_u64(&mut plan, startup + 24, ROOT_PAGE_BYTES);
+        put_u64(&mut plan, startup + 32, 2 * ROOT_PAGE_BYTES);
+        put_u64(&mut plan, startup + 40, ROOT_PAGE_BYTES);
+
+        let stack = startup + ROOT_IMAGE_MAPPING_BYTES;
+        put_u16(&mut plan, stack, RootImageMappingKind::Stack as u16);
+        put_u16(&mut plan, stack + 2, 1 | 2);
+        put_u32(&mut plan, stack + 4, 2);
+        put_u64(&mut plan, stack + 8, ROOT_PAGE_BYTES);
+        put_u64(&mut plan, stack + 16, 0x4000);
+        put_u64(&mut plan, stack + 24, ROOT_PAGE_BYTES);
+        put_u64(&mut plan, stack + 48, ROOT_PAGE_BYTES);
+        put_u64(&mut plan, stack + 56, ROOT_PAGE_BYTES);
+
+        let mut image = vec![0u8; 3 * ROOT_PAGE_BYTES as usize];
+        for (index, byte) in image.iter_mut().take(0x2000).enumerate() {
+            *byte = (index as u8).wrapping_mul(17).wrapping_add(3);
+        }
+        let payloads: [&[u8]; 6] = [&plan, b"e", b"h", &image, b"k", b"i"];
+        let kinds = [
+            BootObjectKind::RootImagePlan,
+            BootObjectKind::ExecutionContext,
+            BootObjectKind::InitialHandlePlan,
+            BootObjectKind::RootImageBytes,
+            BootObjectKind::KernelBootstrapPlan,
+            BootObjectKind::KernelImageBytes,
+        ];
+        let roots_offset = BOOT_BUNDLE_HEADER_BYTES;
+        let dependencies_offset = roots_offset + BOOT_ROOT_RECORD_BYTES;
+        let objects_offset = dependencies_offset;
+        let payload_offset = align_up(
+            objects_offset + kinds.len() * BOOT_OBJECT_RECORD_BYTES,
+            BOOT_PAYLOAD_ALIGNMENT,
+        );
+        let mut bundle = vec![0u8; payload_offset];
+        let mut object_offset = payload_offset;
+        for (index, payload) in payloads.iter().enumerate() {
+            object_offset = align_up(object_offset, BOOT_OBJECT_ALIGNMENT);
+            bundle.resize(object_offset, 0);
+            let record = objects_offset + index * BOOT_OBJECT_RECORD_BYTES;
+            put_u16(&mut bundle, record, kinds[index].raw());
+            put_u64(&mut bundle, record + 8, object_offset as u64);
+            put_u64(&mut bundle, record + 16, payload.len() as u64);
+            let digest = boot_object_digest(kinds[index], payload);
+            bundle[record + 24..record + 56].copy_from_slice(&digest);
+            bundle.extend_from_slice(payload);
+            object_offset += payload.len();
+        }
+        bundle.resize(align_up(bundle.len(), BOOT_OBJECT_ALIGNMENT), 0);
+        bundle[0..8].copy_from_slice(&BOOT_BUNDLE_MAGIC);
+        put_u16(&mut bundle, 8, BOOT_BUNDLE_VERSION);
+        put_u16(&mut bundle, 10, BOOT_BUNDLE_HEADER_BYTES as u16);
+        let bundle_len = bundle.len();
+        put_u64(&mut bundle, 16, bundle_len as u64);
+        put_u64(&mut bundle, 24, 1);
+        put_u32(&mut bundle, 32, 1);
+        put_u32(&mut bundle, 36, 0);
+        put_u32(&mut bundle, 40, kinds.len() as u32);
+        put_u64(&mut bundle, 48, roots_offset as u64);
+        put_u64(&mut bundle, 56, dependencies_offset as u64);
+        put_u64(&mut bundle, 64, objects_offset as u64);
+        put_u64(&mut bundle, 72, payload_offset as u64);
+        put_u64(&mut bundle, 80, (bundle_len - payload_offset) as u64);
+        put_u64(&mut bundle, roots_offset, 1);
+        put_u32(&mut bundle, roots_offset + 8, ROOT_FLAG_PM_GENESIS);
+        put_u32(&mut bundle, roots_offset + 12, 1);
+        put_u32(&mut bundle, roots_offset + 16, 0);
+        put_u32(&mut bundle, roots_offset + 20, 1);
+        put_u32(&mut bundle, roots_offset + 24, 2);
+        let image_digest = boot_object_digest(BootObjectKind::RootImageBytes, &image);
+        (bundle, image_digest)
+    }
+
+    fn one_page_stream() -> (std::vec::Vec<u64>, [u8; 32]) {
+        let word_count = expected_stream_words(1, 1, 1).unwrap();
+        let mut words = vec![0u64; word_count];
+        words[0] = BOOT_MEMORY_IMPORT_STREAM_MAGIC;
+        words[1] = u64::from(BOOT_MEMORY_IMPORT_STREAM_REVISION);
+        words[2] = word_count as u64;
+        words[3] = 1 | (1u64 << 32);
+        words[4] = 1;
+        words[5] = binding().boot_generation;
+        words[6] = binding().source_lease_epoch;
+        for index in 0..4 {
+            words[7 + index] = u64::from_le_bytes(
+                binding().bundle_digest[index * 8..index * 8 + 8]
+                    .try_into()
+                    .unwrap(),
+            );
+        }
+        let digest = compute_transfer_digest(&words);
+        for index in 0..4 {
+            words[CONTENT_DIGEST_WORD_START + index] =
+                u64::from_le_bytes(digest[index * 8..index * 8 + 8].try_into().unwrap());
+        }
+        (words, digest)
+    }
+
+    fn load_words(page: &mut [u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES], words: &[u64]) {
+        page.fill(0);
+        for (index, word) in words.iter().copied().enumerate() {
+            page[index * 8..index * 8 + 8].copy_from_slice(&word.to_le_bytes());
+        }
+    }
+
+    #[test]
+    fn transport_lifecycle_is_exact_idempotent_and_reuse_stales_old_operations() {
+        let mut ledger = BootResidentOperationLedger::<2>::for_test();
+        let mut data = FixtureDataPlane::<2>::new();
+
+        let (words, transfer_digest) = one_page_stream();
+        let mut acquire = transport(ResidentGatewayOperation::Acquire, 1);
+        acquire.source_bytes = (words.len() * 8) as u32;
+        let acquire_response = run(&mut ledger, &mut data, acquire);
+        assert_eq!(
+            response_parts(&acquire_response).status,
+            ResidentGatewayStatus::Success
+        );
+        assert_eq!(
+            response_parts(&acquire_response).gpa,
+            BOOT_PRIVATE_RESIDENT_ARENA_BASE
+        );
+        assert_eq!(run(&mut ledger, &mut data, acquire), acquire_response);
+
+        let mut conflict = acquire;
+        conflict.address_space_slot += 1;
+        assert_eq!(
+            response_parts(&run(&mut ledger, &mut data, conflict)).status,
+            ResidentGatewayStatus::Conflict
+        );
+
+        load_words(&mut data.scratch, &words);
+        let mut initialize = transport(ResidentGatewayOperation::Initialize, 2);
+        initialize.target_operation = 1;
+        initialize.content_policy = ResidentGatewayContentPolicy::ImportBytes;
+        initialize.source_bytes = (words.len() * 8) as u32;
+        initialize.source_digest =
+            boot_resident_gateway_scratch_digest(initialize.source_bytes, &data.scratch).unwrap();
+        let initialize_response = run(&mut ledger, &mut data, initialize);
+        let initialize_parts = response_parts(&initialize_response);
+        assert_eq!(initialize_parts.status, ResidentGatewayStatus::Success);
+        assert_eq!(initialize_parts.seal_epoch, 2);
+        assert_ne!(initialize_parts.content_digest, [0; 32]);
+        assert!(data.scratch.iter().all(|byte| *byte == 0));
+        assert_eq!(data.scratch_scrubs, 1);
+        assert_eq!(run(&mut ledger, &mut data, initialize), initialize_response);
+        assert_eq!(data.scratch_scrubs, 1);
+
+        let mut seal = transport(ResidentGatewayOperation::Seal, 3);
+        seal.resident_slot = 0;
+        seal.resident_generation = 0;
+        seal.page_index = 0;
+        seal.address_space_slot = 0;
+        seal.address_space_generation = 0;
+        seal.source_bytes = 0;
+        seal.page_count = 1;
+        seal.transfer_digest = transfer_digest;
+        let seal_response = run(&mut ledger, &mut data, seal);
+        let sealed = response_parts(&seal_response);
+        assert_eq!(sealed.status, ResidentGatewayStatus::Success, "{sealed:?}");
+        assert_eq!(sealed.seal_epoch, 3);
+        assert_eq!(run(&mut ledger, &mut data, seal), seal_response);
+
+        let mut scrub = transport(ResidentGatewayOperation::Scrub, 4);
+        scrub.target_operation = 1;
+        scrub.source_bytes = 0;
+        let scrub_response = run(&mut ledger, &mut data, scrub);
+        assert_eq!(
+            response_parts(&scrub_response).status,
+            ResidentGatewayStatus::Success
+        );
+        assert!(data.pages[0].iter().all(|byte| *byte == 0));
+        assert_eq!(run(&mut ledger, &mut data, initialize), initialize_response);
+
+        let mut next = semantic(ResidentGatewayOperation::Acquire, 5);
+        next.resident_generation = 2;
+        assert_eq!(
+            response_parts(&run(&mut ledger, &mut data, next)).status,
+            ResidentGatewayStatus::Success
+        );
+        assert_eq!(
+            response_parts(&run(&mut ledger, &mut data, initialize)).status,
+            ResidentGatewayStatus::Stale
+        );
+    }
+
+    #[test]
+    fn invalid_scratch_is_scrubbed_and_backing_survives_one_corrected_operation() {
+        let mut ledger = BootResidentOperationLedger::<1>::for_test();
+        let mut data = FixtureDataPlane::<1>::new();
+        let mut acquire = transport(ResidentGatewayOperation::Acquire, 1);
+        acquire.source_bytes = 3;
+        assert_eq!(
+            response_parts(&run(&mut ledger, &mut data, acquire)).status,
+            ResidentGatewayStatus::Success
+        );
+
+        let mut expected = [0u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES];
+        expected[..3].copy_from_slice(b"abc");
+        data.scratch[..3].copy_from_slice(b"abd");
+        let mut initialize = transport(ResidentGatewayOperation::Initialize, 2);
+        initialize.target_operation = 1;
+        initialize.content_policy = ResidentGatewayContentPolicy::ImportBytes;
+        initialize.source_bytes = 3;
+        initialize.source_digest =
+            boot_resident_gateway_scratch_digest(initialize.source_bytes, &expected).unwrap();
+        let rejected = run(&mut ledger, &mut data, initialize);
+        assert_eq!(
+            response_parts(&rejected).status,
+            ResidentGatewayStatus::InvalidRequest
+        );
+        assert!(data.scratch.iter().all(|byte| *byte == 0));
+        assert_eq!(run(&mut ledger, &mut data, initialize), rejected);
+
+        data.scratch = expected;
+        let mut corrected = initialize;
+        corrected.operation_id = 3;
+        assert_eq!(
+            response_parts(&run(&mut ledger, &mut data, corrected)).status,
+            ResidentGatewayStatus::Success
+        );
+        assert_eq!(data.pages[0][..3], *b"abc");
+        assert!(data.pages[0][3..].iter().all(|byte| *byte == 0));
+    }
+
+    #[test]
+    fn abort_acquire_scrubs_and_preserves_terminal_retry_until_next_generation() {
+        let mut ledger = BootResidentOperationLedger::<1>::for_test();
+        let mut data = FixtureDataPlane::<1>::new();
+        let acquire = semantic(ResidentGatewayOperation::Acquire, 1);
+        run(&mut ledger, &mut data, acquire);
+        data.pages[0][0] = 0x55;
+        let mut abort = semantic(ResidentGatewayOperation::AbortAcquire, 2);
+        abort.target_operation = 1;
+        let response = run(&mut ledger, &mut data, abort);
+        assert_eq!(
+            response_parts(&response).status,
+            ResidentGatewayStatus::Success
+        );
+        assert!(data.pages[0].iter().all(|byte| *byte == 0));
+        assert_eq!(run(&mut ledger, &mut data, abort), response);
+    }
+
+    #[test]
+    fn semantic_copy_and_zero_are_derived_from_the_authenticated_bundle() {
+        let (bundle, image_digest) = semantic_bundle();
+        let bundle_digest = boot_bundle_digest(&bundle);
+        let binding = BootResidentGatewayBinding::new(7, 9, bundle_digest).unwrap();
+        let source = BootResidentGatewaySource::new(bundle_digest, &bundle).unwrap();
+        let mut ledger = BootResidentOperationLedger::<2>::for_test();
+        let mut data = FixtureDataPlane::<2>::new();
+
+        let acquire = semantic(ResidentGatewayOperation::Acquire, 1);
+        assert_eq!(
+            response_parts(&run_with(&mut ledger, &mut data, acquire, binding, source)).status,
+            ResidentGatewayStatus::Success
+        );
+        let mut initialize = semantic(ResidentGatewayOperation::Initialize, 2);
+        initialize.target_operation = 1;
+        initialize.content_policy = ResidentGatewayContentPolicy::CopySealed;
+        initialize.source_bytes = ROOT_PAGE_BYTES as u32;
+        initialize.object_slot = 5;
+        initialize.object_generation = 1;
+        initialize.source_digest = image_digest;
+        let response = response_parts(&run_with(
+            &mut ledger,
+            &mut data,
+            initialize,
+            binding,
+            source,
+        ));
+        assert_eq!(response.status, ResidentGatewayStatus::Success);
+        assert_eq!(response.seal_epoch, 2);
+        let image = BootBundleView::parse(&bundle)
+            .unwrap()
+            .object_bytes(3)
+            .unwrap();
+        assert_eq!(&data.pages[0], &image[..ROOT_PAGE_BYTES as usize]);
+
+        let mut zero_acquire = semantic(ResidentGatewayOperation::Acquire, 3);
+        zero_acquire.resident_slot = 1;
+        zero_acquire.mapping_index = 2;
+        assert_eq!(
+            response_parts(&run_with(
+                &mut ledger,
+                &mut data,
+                zero_acquire,
+                binding,
+                source
+            ))
+            .status,
+            ResidentGatewayStatus::Success
+        );
+        data.pages[1].fill(0x55);
+        let mut zero = semantic(ResidentGatewayOperation::Initialize, 4);
+        zero.resident_slot = 1;
+        zero.mapping_index = 2;
+        zero.target_operation = 3;
+        zero.content_policy = ResidentGatewayContentPolicy::ZeroPrivate;
+        zero.object_slot = 6;
+        zero.object_generation = 1;
+        let zero_response =
+            response_parts(&run_with(&mut ledger, &mut data, zero, binding, source));
+        assert_eq!(zero_response.status, ResidentGatewayStatus::Success);
+        assert_eq!(zero_response.seal_epoch, 0);
+        assert!(data.pages[1].iter().all(|byte| *byte == 0));
+    }
+}

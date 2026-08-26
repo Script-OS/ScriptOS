@@ -2373,6 +2373,20 @@ C1/C2 mechanism，也不要求把整个 C7 cutover 拆成兼容双轨。
   `hfence.gvma`并清空table后才能scrub/release，脱离该closure proof的析构一律quarantine。formal host/cross/
   ELF/debt门及HiveBase RISC-V test type-check通过。当前完成的是物理owner与翻译生命周期，bounded
   per-slot operation ledger和`SBH1::ResidentExchange`生产dispatch仍是下一切片，不能据此开放Ready。
+- **Progress（2026-08-27，HiveBase resident ledger/dispatch）**：现有formal boot-workspace composite
+  owner已经接入唯一production `SBH1::ResidentExchange=1`路径；function 0/1继续共用control backing但按
+  codec和状态机严格分流，`a0..a5`非零、非decision hart、非current workspace/hgatp、非Bound session或
+  source/control/resident/G-stage事实失配均fail closed。HiveBase静态区原地初始化1024-slot有界ledger，owner
+  只持move-only lease；每slot保存Acquire/Initialize/terminal与一条rejection tombstone，operation id全session
+  单调，同id异digest Conflict，generation复用后旧operation Stale。生产data plane已完成exact 4KiB GPA派生、
+  HS-owned zero/copy/scrub、transport scratch tail/digest校验后必擦除、semantic bundle/root/plan/image digest与
+  source range重算、import v2 header/actual counts/binding/AddressSpace/transfer aggregate三方核对；sealed content
+  与whole-window seal以各自operation id作为epoch，不新增计数authority。authority-free scratch/content digest
+  算法和failure reason已写入versioned wire spec；host隔离harness覆盖exact retry、同id冲突、一次content拒绝后
+  纠正、scrub/abort、代际Stale、transport Seal及authenticated semantic copy/zero，RISC-V production tests
+  type-check通过。SoS kernel-private adapter/materializer journal尚未接线，故production Ready继续fail closed；
+  下一切片只能把wire success导入现有typed receipt constructors并闭合rollback，不能新增gateway owner或fixture
+  旁路。
 - **Progress（2026-08-27，sealed import window mechanism）**：已增加唯一kernel-private
   `BootImportWindowAuthority` journal，并在同一个`ResidentPageAuthority`中加入与MemoryObject claims完全
   分型的transport reserved/materializing/live状态；transport不能取得普通install handle、fault或DMA

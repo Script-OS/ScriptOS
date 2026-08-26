@@ -304,8 +304,23 @@ identity、workspace、policy、source length/digest 或 backing operation 不�
 aborted tombstone 至少保留到 SoS 消费 receipt 并开始该 slot 的更高 acquire；开始复用以后旧重试只能
 返回 terminal stale，不能重新产生 receipt 或影响新 owner。operation id 耗尽使该 slot 永久 retired。
 
+生产ledger直接内嵌于formal boot-workspace composite owner，1024-slot backing storage在HiveBase静态区
+一次原地初始化，owner只持move-only独占lease；它不进入16KiB boot stack，也不是可独立安装、替换或跨
+generation rekey的authority。operation id对整个Bound session全局单调。每slot只保留Acquire、Initialize、
+terminal与一条当前generation rejection的有界记录，另有唯一whole-window Seal和global rejection记录；合法
+adapter一次内容拒绝后可以用更高operation纠正，第二条不同的同作用域拒绝直接使boot attempt fail closed，
+禁止用无界日志吸收恶意或失配kernel请求。
+
+semantic Initialize不接受SoS提供的内容指针：HiveBase每次从仍live source lease重算完整bundle digest，解析
+root与RootImagePlan，重算plan/image object digest，再由mapping kind、page index机械得到zero/copy policy、
+exact source offset与source bytes。transport Acquire固定page index对应的stream offset/bytes；Initialize不得
+改写这两个字段。Seal从resident page 0重读import v2 header，核对generation/source epoch/bundle、actual
+root/object/resident counts与logical bytes，按同一binding和AddressSpace唯一收齐全部页并重算aggregate。成功
+的sealed content与whole-window seal直接以各自operation id作为seal epoch，不再增加第二个epoch authority。
+
 失败顺序是安全契约：acquire 后、resident bind 前的拒绝必须由 exact `AbortAcquire` 清零并关闭旧
-operation；content 失败保留 `BackingLive` 和同一 request 供重试，不再分配第二页；PTE 已发布后不得走
+operation；content拒绝保留`BackingLive`，原operation保持原拒绝，纠正只能用更高operation id绑定同一
+backing/identity，不再分配第二页；PTE已发布后不得走
 acquire abort，只能先完成 VS unmap、all-resident-hart fence 和 attachment closure，再请求 HiveBase
 scrub。HiveBase scrub 只清 exact 4KiB page并撤销该 page operation，whole extent/G-stage mapping继续
 由本 kernel incarnation持有。formal kernel shutdown或generation owner失效时，必须先撤销整个
@@ -318,9 +333,9 @@ boot-private G-stage branch并完成 generation shootdown，随后整 extent scr
 provider/seal receipt。最终 fault 安装必须把 page prepare、charge commit、整页清零或
 verified fill、PTE 写入与 FaultWait terminalization 放在一个组合事务中，PTE `V` 是最
 后的可见性发布点。当前 C2 host slice 已实现 opaque MAC authority、prepared/abort/
-commit、exact attachment、scrub receipt 与代际回收；真实 HiveBase gateway、charge
-receipt 和 production PTE/D90 组合接线仍是后续切片，不能把 host 机制证据描述为
-NORMAL 已可用。
+commit、exact attachment、scrub receipt 与代际回收；当前production HiveBase D121 arena、operation ledger和
+`SBH1::ResidentExchange` dispatch已经闭合，但SoS kernel-private typed adapter、charge receipt和production
+PTE/D90组合接线仍是后续切片，不能把任一侧的孤立证据描述为NORMAL已可用。
 
 启动期也不得绕过同一边界。InitialLayout 的 `MappingRecord` 必须固定 exact
 MemoryObject generation/object-page base、kind/share、SecurityScope、WorkspaceId 与

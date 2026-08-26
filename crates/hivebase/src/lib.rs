@@ -30,6 +30,7 @@ mod boot_block;
 mod boot_kernel;
 mod boot_private_handoff;
 mod boot_reservation;
+mod boot_resident_gateway;
 mod boot_store;
 mod console;
 mod context;
