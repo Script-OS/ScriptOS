@@ -2297,6 +2297,16 @@ C1/C2 mechanism，也不要求把整个 C7 cutover 拆成兼容双轨。
   D90/代级放弃时把Armed/Closing window纳入同一terminal composite、其余八个真实root artifacts，以及
   十个root的production owner/wiring。完成前
   production router继续fail closed；host fixture不得冒充服务接线。
+- **Progress（2026-08-27，production boot subgraph/Describe）**：既有
+  `BootRootMaterializer + BootMemoryHandoffAuthority + import-window journal`已经作为一个 opaque、原地初始化的
+  boot 子状态纳入唯一`ProductionRuntimeAuthority`；该封装不新增authority，也不暴露whole-owner、raw token
+  或第二份registry。formal `BootMemoryHandoff::ImportWindowDescribe` route已经联合Active ledger、current Live
+  MM StartFact、Process-local exact type-32 grant/revocation与materializer的MmStarted/registry/Armed/window
+  全等复核，按current BootMonotonic snapshot检查有限grant，成功只返回GVA/exact bytes/schema。当前旧启动路径
+  不会合成或初始化该子状态，所以该operation在真实BootGeneration producer接入前保持`WrongState`；这不是
+  兼容旁路。production HiveBase scrub gateway、resident authority和MM private-registry adapter进入同一闭包
+  以前，`BootRootReady`与MM initialization diagnostics继续无副作用拒绝；不得以fixture、synthetic
+  materializer、Describe成功或ordinary Ready helper作阶段桥。
 - **Progress（2026-08-27，sealed import window mechanism）**：已增加唯一kernel-private
   `BootImportWindowAuthority` journal，并在同一个`ResidentPageAuthority`中加入与MemoryObject claims完全
   分型的transport reserved/materializing/live状态；transport不能取得普通install handle、fault或DMA

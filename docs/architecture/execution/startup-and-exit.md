@@ -1223,6 +1223,21 @@ DeviceAttachment `(slot,generation)` 与 nonzero mapping id；不得从 caller p
 Project/Cancel/Acknowledge 成功返回零 payload，Observe 返回 canonical 三个 observation words。
 所有 meta Close/Restrict/Duplicate 继续拒绝 MemoryControl；D90/recovery 不得借 ordinary dispatcher 推进。
 
+production kernel 的 crate 边界不能改变上述所有权。`BootRootMaterializer`、
+`BootMemoryHandoffAuthority` 与 import-window journal 必须作为同一个 opaque boot 子状态原地存放在唯一
+`ProductionRuntimeAuthority` 中；这个子状态只是既有 authority/journal 的物理封装，不是新的授权实体，
+也不得提供 whole-owner、raw token 或 materializer registry accessor。大尺寸 materializer 只能从已验证的
+`BootGenerationMaterialization` 直接在最终静态存储中初始化，不能先在 boot stack 构造再移动；初始化失败
+保持该槽未发布，Live materializer 则只能经完整 handoff 或 typed teardown 退役。
+
+formal `BootMemoryHandoff::ImportWindowDescribe` 路由只允许借用该 opaque 子状态、current Process 的唯一
+HandleTable、current Live `StartFact` 与 Active ledger generation。它先解析 exact type-32 handle并按当前
+BootMonotonic snapshot重查 root-pinned grant/revocation，再让 materializer重新核对 `MmStarted`、exact MM
+draft、完整 registry digest、唯一 Armed handoff和 sealed window binding，最后返回描述。该只读路由不因此
+获得 Ready、scrub、resident recycle 或 MM registry commit 权威；这些仍必须等待 production HiveBase
+resident gateway与MM private-registry adapter加入同一个联合提交闭包，不能用 fixture、synthetic state或
+“Describe成功”替代。
+
 SYSTEM MM 通过 sealed initial table 中的 exact `BootMemoryHandoff` 读取 immutable import stream，但
 读取数据与提交权威严格分开。stream 由 handoff-owned、bounded、sealed、`RO+NX` temporary import
 window 承载；materializer在 MM `InitialLayoutSeal` 前完成 canonical encoding、tail-zero、digest 与

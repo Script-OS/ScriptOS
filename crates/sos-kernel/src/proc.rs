@@ -42,7 +42,7 @@ use sos_kernel::{
     boot_generation_ledger::{BootGenerationLedger, BOOT_GENERATION_POLICY_SETS},
     capability::{HandleTable, MAX_HANDLES_PER_PROCESS},
     wait::{ThreadKey, WaitCore},
-    MemoryControlAuthority,
+    MemoryControlAuthority, ProductionBootGenerationState,
 };
 
 use crate::console::{putdec, puthex, putstr};
@@ -612,6 +612,7 @@ type ProductionPublicationPermits = PublicationPermitArena<PRODUCTION_PUBLICATIO
 struct ProductionRuntimeAuthority {
     lifecycle: ProductionLifeAuthority,
     boot_generation: BootGenerationLedger,
+    boot: ProductionBootGenerationState,
     waits: ProductionWaitCore,
     objects: ProductionObjects,
     memory_control: MemoryControlAuthority,
@@ -922,6 +923,39 @@ pub fn dispatch_current_memory_control(
     let objects = unsafe { &*core::ptr::addr_of!((*runtime).objects) };
     let table = unsafe { &*core::ptr::addr_of!((*production_process_ptr(process_slot)).handles) };
     control.dispatch_device_layout(ledger, lifecycle, fact, table, objects, request, now)
+}
+
+/// The only production-shaped `BootMemoryHandoff::ImportWindowDescribe` route. It observes the
+/// exact Active generation and current Live root before entering the opaque boot subgraph; no
+/// materializer journal or handoff token crosses the library boundary.
+pub fn dispatch_current_boot_memory_handoff(
+    process_slot: usize,
+    request: CapInvokeRequest,
+    now: Deadline,
+) -> shared::kernel_abi::TrapResultWords {
+    let failure = |status| shared::kernel_abi::TrapResultWords {
+        words: [status as u64, 0, 0, 0],
+    };
+    let caller = match process_object_ref(process_slot) {
+        Some(caller) => caller,
+        None => return failure(KernelStatus::InvalidHandle),
+    };
+    let runtime = production_runtime_authority_ptr();
+    // SAFETY: formal trap execution owns the single-hart runtime gate. This route holds only
+    // immutable, disjoint projections and cannot publish or retire boot state.
+    let lifecycle = unsafe { &*core::ptr::addr_of!((*runtime).lifecycle) };
+    let ledger = unsafe { &*core::ptr::addr_of!((*runtime).boot_generation) };
+    let fact = match active_runtime_caller(lifecycle, ledger, caller) {
+        Ok(fact) => fact,
+        Err(status) => return failure(status),
+    };
+    let generation = match ledger.active_runtime_generation() {
+        Ok(generation) => generation,
+        Err(status) => return failure(status),
+    };
+    let boot = unsafe { &*core::ptr::addr_of!((*runtime).boot) };
+    let table = unsafe { &*core::ptr::addr_of!((*production_process_ptr(process_slot)).handles) };
+    boot.dispatch_import_window_describe(generation, fact, table, request, now)
 }
 
 /// StartCommit 的 Process/Thread 发布到真实生产表（PROCESSES/THREADS statics）
@@ -1493,6 +1527,7 @@ pub fn init() {
             ProductionProcessPublication { _exclusive: () },
         );
         core::ptr::addr_of_mut!((*runtime).boot_generation).write(BootGenerationLedger::new());
+        core::ptr::addr_of_mut!((*runtime).boot).write(ProductionBootGenerationState::new());
         core::ptr::addr_of_mut!((*runtime).waits).write(ProductionWaitCore::new());
         core::ptr::addr_of_mut!((*runtime).objects).write(ProductionObjects::new());
         core::ptr::addr_of_mut!((*runtime).memory_control).write(MemoryControlAuthority::new());

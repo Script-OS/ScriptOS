@@ -4165,6 +4165,32 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
             .map_err(BootMaterializerError::LedgerRejected)
     }
 
+    /// Recompute the complete MM-started authority context before exposing the sealed transport
+    /// window. The raw handle selects the one root-pinned object but contributes no identity or
+    /// registry facts of its own.
+    pub(crate) fn describe_mm_import_window(
+        &self,
+        handoff: &BootMemoryHandoffAuthority,
+        start: StartFact,
+        presented_handoff: ObjectRef,
+    ) -> Result<crate::boot_import_window::BootImportWindowDescription, BootMaterializerError> {
+        let (expected_handoff, registry) = self.preflight_mm_started_context(start)?;
+        if presented_handoff != expected_handoff {
+            return Err(BootMaterializerError::WrongTransaction);
+        }
+        let armed = handoff
+            .armed_fact(expected_handoff, start)
+            .map_err(BootMaterializerError::AuthorityRejected)?;
+        if armed.generation() != self.generation
+            || armed.registry_snapshot_digest() != registry.registry_digest()
+        {
+            return Err(BootMaterializerError::WrongTransaction);
+        }
+        self.import_window
+            .describe(expected_handoff, start)
+            .map_err(BootMaterializerError::AuthorityRejected)
+    }
+
     /// Transfer the fully verified registry to SYSTEM MM and publish first Ready in one composite.
     ///
     /// The move-only gateway plan survives the safe, resumable middle state: every temporary PTE

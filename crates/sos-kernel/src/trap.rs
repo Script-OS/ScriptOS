@@ -546,7 +546,8 @@ fn formal_dispatch(cur_thread: usize, cur_process: usize) -> usize {
 /// `cap_invoke` -> production typed router。ProcessSelf 的唯一 control-Buffer bootstrap
 /// operation 进入 Active-BootGeneration/current-AS 联合门；LaunchAuthority/StartPermit 的
 /// StartPrepare/StartStageHandles/StartCommit 与 meta Close(StartPermit) 转 production
-/// lifecycle authority；其余 target/operation 落回机制库 meta dispatcher
+/// lifecycle authority；BootMemoryHandoff Describe、MemoryControl 与 Endpoint 各进入自己的
+/// generation-bound窄联合门；其余 target/operation 落回机制库 meta dispatcher
 /// （Close/Restrict/Duplicate + typed provider 面）。trap 层只做寄存器薄适配，全部语义在
 /// authority + capability 层。
 fn formal_cap_invoke(cur_thread: usize, cur_process: usize, request: CapInvokeRequest) -> usize {
@@ -563,6 +564,15 @@ fn formal_cap_invoke(cur_thread: usize, cur_process: usize, request: CapInvokeRe
             }
             Err(status) => formal_failure(cur_thread, status),
         };
+    }
+    if request.control.operation().0 < 0xffff_ff00
+        && request
+            .target
+            .decode()
+            .is_some_and(|parts| parts.kind == HandleType::BootMemoryHandoff)
+    {
+        let result = proc::dispatch_current_boot_memory_handoff(cur_process, request, now);
+        return formal_return(cur_thread, result.words);
     }
     if request.control.operation().0 < 0xffff_ff00
         && request

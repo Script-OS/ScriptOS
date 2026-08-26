@@ -4421,10 +4421,23 @@ mod tests {
         );
         handoff.verify_armed(handoff_object, mm_fact).unwrap();
         assert_eq!(lifecycle.start_fact(mm_process).unwrap(), mm_fact);
+        assert_eq!(
+            materializer.describe_mm_import_window(&handoff, mm_fact, memory_control_object,),
+            Err(BootMaterializerError::WrongTransaction)
+        );
+        let import_description = materializer
+            .describe_mm_import_window(&handoff, mm_fact, handoff_object)
+            .unwrap();
 
         let logical_words =
             u64::from_le_bytes(gateway.import_window_bytes[16..24].try_into().unwrap()) as usize;
         let exact_bytes = logical_words * core::mem::size_of::<u64>();
+        assert_eq!(import_description.exact_bytes as usize, exact_bytes);
+        assert_ne!(import_description.gva, 0);
+        assert_eq!(
+            import_description.schema_revision,
+            shared::boot_memory_import::BOOT_MEMORY_IMPORT_STREAM_REVISION
+        );
         assert!(gateway.import_window_bytes[exact_bytes..]
             .iter()
             .all(|byte| *byte == 0));
@@ -4588,6 +4601,10 @@ mod tests {
             .active_fact(memory_control_object, committed.start())
             .unwrap();
         assert_eq!(memory_control.phase(), MemoryControlPhase::Active);
+        assert_eq!(
+            materializer.describe_mm_import_window(&handoff, mm_fact, handoff_object),
+            Err(BootMaterializerError::WrongPhase)
+        );
         assert_eq!(
             ledger.validate_active_memory_control(active_control),
             Ok(())
