@@ -884,7 +884,10 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   unmap在effect-free AS detach preflight后、VS-first detach commit前把unmap operation写入Live
   attachment；不确定结果保留exact
   journal并且generic abort/revoke begin不可擦除；已跨层Prepared journal会使revoke begin
-  零副作用失败并要求先reconcile。DMA/revoke仍须按同一规则迁移才能开放production入口。
+  零副作用失败并要求先reconcile。DMA backing pin/unpin也已改由同一authority取号：pin在首次
+  HS调用前写入Prepared pin，unpin在零device-use preflight后写入Revoking；不确定结果保留exact
+  resident reservation/journal，只有exact terminal abort/release才能推进generation。Device-domain
+  DMA bind/unbind与revoke仍须按同一规则迁移才能开放production入口。
   以上均为 host mechanism；
   后续 activation slice 已加入 HiveBase bounded lease authority、authenticated VS→HS
   gateway transport、kernel one-shot activation permit、live `SealedCaller`/AddressSpace
@@ -943,7 +946,10 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   recycle，Device 每次 live-resolve 且 M1 只允许一个 device-use。HiveBase 已有 bounded
   physical backing-pin authority、per-resource-workspace operation floor、同一 G-stage GPA
   overlap gate 与 private backend HPA-alias contract；shared grant 不含 GPA/HPA。pin composite
-  在全部本地 preflight 后提交 HS，malformed grant quarantine 并撤销本地 reservation；unpin
+  在全部本地preflight后从唯一代际authority取号并先写Prepared journal再提交HS；transport/
+  commit/abort不确定和malformed grant quarantine都保留原operation与resident reservation，
+  exact retry恢复同一witness，只有gateway证明terminal abort才允许释放。unpin不再接受caller operation，
+  而是在零device-use后取号固化进Revoking，并
   固定 HS physical unpin → resident detach → HS terminal release → kernel generation reuse，
   release 失败保留可重试 tombstone。shared 19 项与 kernel 264 项 host test 全绿，kernel/
   HiveBase RISC-V cross build 通过。正式 Frozen-inventory gateway、IOMMU-or-bounce backend、

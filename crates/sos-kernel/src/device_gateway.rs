@@ -322,6 +322,9 @@ impl DmaBackingPinGatewayRequest {
 pub(crate) trait DmaBackingPinGateway {
     type Prepared: Copy;
 
+    /// An `Err` is not proof of zero effect. `abort` may return `Ok` only after the exact operation
+    /// is terminal and owns no Prepared/Live backing; otherwise the kernel retains its journal and
+    /// retries `prepare` with the same operation.
     fn prepare(
         &mut self,
         request: &DmaBackingPinGatewayRequest,
@@ -339,6 +342,9 @@ pub(crate) trait DmaBackingPinGateway {
 pub(crate) enum PreparedDmaBackingOutcome<P> {
     Prepared(P),
     AlreadyCommitted(DmaBackingPinGrant),
+    /// Trusted exact reconciliation proved that the operation owns no backing pin. Only this
+    /// outcome permits the kernel to discard the crossed-gateway Prepared journal.
+    TerminalAborted,
 }
 
 fn dma_backing_request(prepared: &PreparedDmaPinTransaction) -> DmaBackingPinGatewayRequest {
@@ -355,7 +361,9 @@ fn dma_backing_request(prepared: &PreparedDmaPinTransaction) -> DmaBackingPinGat
         page_count: prepared.page_count(),
         pages,
         page_set_digest: prepared.page_set_digest(),
-        operation: prepared.operation(),
+        operation: prepared
+            .saved_operation()
+            .expect("gateway request requires a persisted DMA pin operation"),
     }
 }
 
@@ -372,30 +380,55 @@ pub(crate) fn pin_dma_buffer<
     gateway: &mut G,
     pins: &mut DmaPinAuthority<PINS>,
     resident: &mut ResidentPageAuthority<RESIDENTS, RESIDENT_ATTACHMENTS>,
+    operations: &mut DeviceGatewayOperationAuthority,
     plan: MmDmaPinPlan,
     resolved_pages: &[crate::vm::ResolvedResidentPage],
-    operation: DeviceGatewayOperationId,
 ) -> Result<crate::device::PinnedDmaBufferReceipt, KernelStatus> {
-    let prepared = pins.prepare_pin(plan, resolved_pages, resident, operation)?;
+    let mut prepared = pins.prepare_pin(plan, resolved_pages, resident)?;
+    let operation = match prepared.saved_operation() {
+        Some(operation) => operation,
+        None => match operations.mint() {
+            Ok(operation) => {
+                if let Err(error) = pins.bind_prepared_pin_operation(&mut prepared, operation) {
+                    pins.abort_local_pin(prepared, resident)
+                        .expect("fresh DMA pin remains local when operation binding fails");
+                    return Err(error);
+                }
+                operation
+            }
+            Err(error) => {
+                pins.abort_local_pin(prepared, resident)
+                    .expect("operation exhaustion precedes every HiveBase DMA pin effect");
+                return Err(error);
+            }
+        },
+    };
     let request = dma_backing_request(&prepared);
     let gateway_prepared = match gateway.prepare(&request) {
         Ok(outcome) => outcome,
         Err(error) => {
-            pins.abort_pin(prepared, resident)
-                .expect("unpublished local pin must remain abortable");
+            // Transport failure does not prove that HiveBase retained no Prepared/Live backing.
+            // The exact pin operation and resident reservation remain the retry owner.
             return Err(error);
         }
     };
     let grant = match gateway_prepared {
+        PreparedDmaBackingOutcome::TerminalAborted => {
+            pins.abort_pin_terminal(prepared, operation, resident)
+                .expect("exact terminal abort must match the DMA pin journal");
+            return Err(KernelStatus::StalePermit);
+        }
         PreparedDmaBackingOutcome::AlreadyCommitted(grant) => grant,
         PreparedDmaBackingOutcome::Prepared(gateway_prepared) => {
             match gateway.commit(gateway_prepared) {
                 Ok(grant) => grant,
                 Err(error) => {
-                    let rollback = gateway.abort(gateway_prepared);
-                    pins.abort_pin(prepared, resident)
-                        .expect("unpublished local pin must remain abortable");
-                    return if rollback.is_ok() {
+                    let rollback_succeeded = gateway.abort(gateway_prepared).is_ok();
+                    if rollback_succeeded {
+                        pins.abort_pin_terminal(prepared, operation, resident)
+                            .expect("terminal HiveBase abort must match the DMA pin journal");
+                    }
+                    return if rollback_succeeded {
                         Err(error)
                     } else {
                         Err(KernelStatus::ProviderDead)
@@ -411,8 +444,8 @@ pub(crate) fn pin_dma_buffer<
         && grant.operation() == request.operation();
     if !exact || receipt.is_none() {
         gateway.quarantine(grant.backing());
-        pins.abort_pin(prepared, resident)
-            .expect("malformed HS grant cannot publish local pin state");
+        // A malformed committed fact is an HS orphan, not proof of zero effect. Keep the exact
+        // local journal/resident reservation for trusted reconciliation.
         return Err(KernelStatus::ProviderDead);
     }
     if pins
@@ -423,8 +456,6 @@ pub(crate) fn pin_dma_buffer<
         .is_err()
     {
         gateway.quarantine(grant.backing());
-        pins.abort_pin(prepared, resident)
-            .expect("unpublished local pin must remain abortable after bind rejection");
         return Err(KernelStatus::ProviderDead);
     }
     pins.commit_pin(prepared, resident)
@@ -443,10 +474,10 @@ pub(crate) fn unpin_dma_buffer<
     gateway: &mut G,
     pins: &mut DmaPinAuthority<PINS>,
     resident: &mut ResidentPageAuthority<RESIDENTS, RESIDENT_ATTACHMENTS>,
+    operations: &mut DeviceGatewayOperationAuthority,
     pin: crate::device::DmaPinId,
-    operation: DeviceGatewayOperationId,
 ) -> Result<(), KernelStatus> {
-    let request = pins.begin_unpin(pin, operation)?;
+    let request = pins.begin_unpin(pin, operations)?;
     let grant = gateway.unpin(request)?;
     if grant.backing() != request.backing()
         || grant.workspace() != request.hivebase_workspace()

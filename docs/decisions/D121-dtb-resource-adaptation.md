@@ -52,7 +52,8 @@ SoS 侧这份命名空间固定由 `BootGenerationLedger` 模块内的
 `DeviceGatewayOperationAuthority` 表达。ledger 只有在提交 exact
 `InventoryFrozenReceipt` 后才能签发一次；第二次签发、`SourceReleasePending` 前提前签发、zero floor
 和耗尽后回绕都失败。authority不是Handle、不可复制，也没有production raw-floor构造器；boot
-activation、post-start activation与MMIO map/unmap已经共同从它取号。DMA/revoke composite在首次跨层副作用前也
+activation、post-start activation、MMIO map/unmap与DMA backing pin/unpin已经共同从它取号。
+Device-domain DMA bind/unbind与revoke composite在首次跨层副作用前也
 必须把新号写入各自typed journal，重试读取原号，不能让CapInvoke payload、resource service或局部
 arena携带另一个counter。后几类consumer完成迁移前production Device operation入口继续关闭。
 
@@ -64,6 +65,14 @@ gateway证明exact terminal abort，或unmap receipt已terminal release，才能
 attachment generation；通用local abort无权擦除可能已跨层的operation。driver revoke begin
 也必须先零副作用检查这些journal；发现未终结operation就整体拒绝，不先分配sequence、
 不改Device状态。
+
+DMA backing pin使用同一条规则但journal owner不是Device attachment。SYSTEM MM plan、pin slot和
+ResidentPage exact reservations全部成功后，`DmaPinAuthority`才取号并将其固化为Prepared pin的
+`pin_operation`。transport/commit/abort不确定或畸形committed grant时，Prepared pin与resident
+reservation一起保留；exact retry由ResidentPage authority重建move-only witness并复用原号。
+generic local abort只接受尚无operation的纯本地pin；已跨层pin只能由受信gateway的exact terminal
+abort终结。backing unpin在零device-use的effect-free preflight后取号并进入Revoking，后续
+unpin/release重试从Revoking或BackingDetached读取同号，不接受caller参数。
 
 `Frozen` 是该 machine boot attempt 的资源发布线性化点，只能在以下事实全部成立后提交：同一
 generation 的全部 root 已形成联合 resident materialization receipt；HiveBase 已 exact-idempotent

@@ -1123,10 +1123,10 @@ identity；如果production composite继续接受裸operation参数，又会把�
 - authority不是Handle、不可复制、不进Native ABI。production不存在raw-floor构造器；测试构造器只在
   `cfg(test)`中；
 - activation permit arena只保留slot/generation，seal时借用同一authority取号。boot reserved Device、
-  post-start resource-service activation与MMIO map/unmap因此已经共享一个counter；
+  post-start resource-service activation、MMIO map/unmap与DMA backing pin/unpin因此已经共享一个counter；
 - 取号不是授权。事务要先完成本地无副作用preflight，再把operation固化进exact typed journal，随后
   才能触碰HiveBase；重试复用journal中的同号，不能再mint；
-- DMA/revoke当前host mechanism仍带裸operation接缝，后续必须按同一规则迁移。在此之前
+- Device-domain DMA bind/unbind与revoke当前host mechanism仍带裸operation接缝，后续必须按同一规则迁移。在此之前
   production Device CapInvoke与private SBI接线继续关闭，不能把本次authority收口写成DEV-1完成。
 
 ## 50. MMIO operation journal必须早于跨层副作用
@@ -1151,8 +1151,36 @@ operation一起删除。HS可能已有live aperture，但SoS失去了唯一recon
   detach preflight token，再把代际authority铸造的unmap operation写入Live attachment，然后
   不可失败地清PTE并进入`VsDetached`。unmap/release失败后，
   `LiveMmio(unmap_operation) + VsDetached` 共同保留，重试必须使用同号；
-- 这一批只收口MMIO。DMA pin/bind/unpin与Device revoke的raw operation缝仍是DEV-1债务，
-  production CapInvoke/private SBI继续关闭。
+- 这一批提交时只收口MMIO；后续§51已闭合backing pin/unpin。Device-domain DMA bind/unbind与
+  Device revoke仍是DEV-1债务，production CapInvoke/private SBI继续关闭。
 
 回归证据覆盖了“HS可能已commit、abort失败”后原operation恢复发布，以及unmap首次
 失败后第二次仍发送exact同op。
+
+## 51. DMA backing pin与Device-domain binding分开收口
+
+继续审计DMA后发现，旧实现虽然已经保存`pin_operation`，但`pin_dma_buffer`仍由调用者传裸号，
+并在gateway prepare失败、commit后abort失败以及malformed committed grant时统一撤销本地pin与
+resident reservation。HS可能已经持有live backing，此时kernel会同时失去operation和exact page-set
+owner；“quarantine后释放本地状态”不是安全回滚。
+
+定稿并实现如下：
+
+- backing pin在SYSTEM MM plan、pin slot与全部ResidentPage reservation完成后，才从唯一代际
+  `DeviceGatewayOperationAuthority`取号；在第一次gateway调用前写入Prepared pin journal；
+- operation尚未绑定时的本地失败可调用`abort_local_pin`。operation可能已越过gateway后，transport
+  error、commit/abort不确定和malformed grant都保留Prepared pin与resident reservation；
+- retry用同一plan与exact resolved page set命中旧Prepared记录，ResidentPage authority逐页重查
+  object index/workspace/security scope/share/source/backing operation以及`dma_pin_prepared` owner，
+  再重建move-only witness；不创建第二份reservation；
+- 只有受信gateway返回exact `TerminalAborted`，专用终结路径才释放resident reservation并推进
+  pin generation。quarantine只隔离HS orphan，不授予local abort；
+- backing unpin不再接受caller operation。零device-use preflight后取号并固化进Revoking；unpin、
+  resident detach和terminal release任一步失败，后续都从Revoking/BackingDetached恢复同号；
+- backing pin/unpin只解决“这些resident pages是否被HS固定”。把live backing绑定到某个Device
+  lease/IOMMU domain是另一组事务，需要独立mapping/unmap operation、共享grant与gateway composite。
+  当前`DmaDeviceBindingReceipt`等仍是不可达host零件，不能据此宣称DMA数据面可用；它与Device revoke
+  是下一批DEV-1缺口。
+
+回归证据新增“不确定commit后同pin generation、同operation恢复发布”和“malformed grant保留journal，
+只有exact terminal abort后才允许新generation”；完整kernel测试371项全绿。

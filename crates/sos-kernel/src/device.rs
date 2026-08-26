@@ -853,7 +853,9 @@ struct DmaPinRecord {
     receipt: PinnedDmaBufferReceipt,
     hivebase_workspace: WorkspaceResourceIdentity,
     backing: Option<DmaBackingPinId>,
-    pin_operation: DeviceGatewayOperationId,
+    /// Persisted before the first HiveBase backing-pin call. `None` is a purely local reservation
+    /// and may be aborted without reconciliation; `Some` is the exact recovery owner.
+    pin_operation: Option<DeviceGatewayOperationId>,
     page_set_digest: [u8; 32],
     page_count: usize,
     pages: [Option<crate::vm::ResidentPageId>; MAX_RESIDENT_DMA_PIN_PAGES],
@@ -900,7 +902,7 @@ pub(crate) struct PreparedDmaPinTransaction {
     resident: PreparedResidentDmaPin,
     hivebase_workspace: WorkspaceResourceIdentity,
     page_set_digest: [u8; 32],
-    operation: DeviceGatewayOperationId,
+    operation: Option<DeviceGatewayOperationId>,
 }
 
 impl PreparedDmaPinTransaction {
@@ -916,7 +918,7 @@ impl PreparedDmaPinTransaction {
         self.page_set_digest
     }
 
-    pub(crate) const fn operation(&self) -> DeviceGatewayOperationId {
+    pub(crate) const fn saved_operation(&self) -> Option<DeviceGatewayOperationId> {
         self.operation
     }
 
@@ -1059,7 +1061,6 @@ impl<const PINS: usize> DmaPinAuthority<PINS> {
         plan: MmDmaPinPlan,
         resolved_pages: &[crate::vm::ResolvedResidentPage],
         resident: &mut ResidentPageAuthority<RESIDENTS, RESIDENT_ATTACHMENTS>,
-        operation: DeviceGatewayOperationId,
     ) -> Result<PreparedDmaPinTransaction, KernelStatus> {
         let expected_pages = usize::try_from(plan.length / DEVICE_PAGE_SIZE)
             .map_err(|_| KernelStatus::InvalidDescriptor)?;
@@ -1068,6 +1069,43 @@ impl<const PINS: usize> DmaPinAuthority<PINS> {
             || expected_pages > MAX_RESIDENT_DMA_PIN_PAGES
         {
             return Err(KernelStatus::InvalidDescriptor);
+        }
+        let expected_share = match plan.kind {
+            PinnedDmaKind::DriverPrivateBounce => crate::lifecycle::PageShareMode::Private,
+            PinnedDmaKind::TransferredBuffer => crate::lifecycle::PageShareMode::WriteTransferred,
+        };
+        for state in &self.slots {
+            let DmaPinSlot::Prepared { record, .. } = state else {
+                continue;
+            };
+            if !dma_pin_record_matches_plan(record, plan, resolved_pages) {
+                continue;
+            }
+            let pin = record.receipt.pin;
+            let prepared = resident.resume_prepared_dma_pin(
+                pin,
+                plan.object,
+                plan.object_offset / DEVICE_PAGE_SIZE,
+                plan.workspace,
+                plan.security_scope,
+                expected_share,
+                resolved_pages,
+            )?;
+            let (hivebase_workspace, page_set_digest, pages) =
+                dma_pin_backing_facts(pin, plan, &prepared);
+            if hivebase_workspace != record.hivebase_workspace
+                || page_set_digest != record.page_set_digest
+                || pages != record.pages
+            {
+                return Err(KernelStatus::StalePermit);
+            }
+            return Ok(PreparedDmaPinTransaction {
+                pin,
+                resident: prepared,
+                hivebase_workspace,
+                page_set_digest,
+                operation: record.pin_operation,
+            });
         }
         let slot = self
             .slots
@@ -1080,10 +1118,6 @@ impl<const PINS: usize> DmaPinAuthority<PINS> {
         };
         let pin = DmaPinId::new(slot as u32, generation).ok_or(KernelStatus::ResourceExhausted)?;
         let first_object_page = plan.object_offset / DEVICE_PAGE_SIZE;
-        let expected_share = match plan.kind {
-            PinnedDmaKind::DriverPrivateBounce => crate::lifecycle::PageShareMode::Private,
-            PinnedDmaKind::TransferredBuffer => crate::lifecycle::PageShareMode::WriteTransferred,
-        };
         let prepared = resident.prepare_dma_pin(
             pin,
             plan.object,
@@ -1093,32 +1127,8 @@ impl<const PINS: usize> DmaPinAuthority<PINS> {
             expected_share,
             resolved_pages,
         )?;
-        let mut pages = [None; MAX_RESIDENT_DMA_PIN_PAGES];
-        let mut hasher = blake3::Hasher::new();
-        hasher.update(b"ScriptOS DMA resident page set v1\0");
-        hasher.update(&pin.slot.to_le_bytes());
-        hasher.update(&pin.generation.to_le_bytes());
-        hasher.update(&plan.object.slot.to_le_bytes());
-        hasher.update(&plan.object.generation.to_le_bytes());
-        hasher.update(&plan.object_offset.to_le_bytes());
-        hasher.update(&plan.length.to_le_bytes());
-        let first_fact = prepared
-            .backing_fact(0)
-            .expect("non-empty resident pin has a first backing fact");
-        let hivebase_workspace = first_fact.hivebase_workspace;
-        hasher.update(&hivebase_workspace.packed().to_le_bytes());
-        for index in 0..prepared.page_count() {
-            let fact = prepared
-                .backing_fact(index)
-                .expect("resident prepare returned a dense exact page set");
-            debug_assert_eq!(fact.hivebase_workspace, hivebase_workspace);
-            let page = fact.page.resident_id();
-            pages[index] = Some(page);
-            hasher.update(&page.slot_for_authority().to_le_bytes());
-            hasher.update(&page.generation_for_authority().to_le_bytes());
-            hasher.update(&fact.backing_operation.to_le_bytes());
-        }
-        let page_set_digest = *hasher.finalize().as_bytes();
+        let (hivebase_workspace, page_set_digest, pages) =
+            dma_pin_backing_facts(pin, plan, &prepared);
         let receipt = PinnedDmaBufferReceipt::from_mm_pin_authority(
             pin,
             plan.object,
@@ -1137,7 +1147,7 @@ impl<const PINS: usize> DmaPinAuthority<PINS> {
                 receipt,
                 hivebase_workspace,
                 backing: None,
-                pin_operation: operation,
+                pin_operation: None,
                 page_set_digest,
                 page_count: expected_pages,
                 pages,
@@ -1150,8 +1160,31 @@ impl<const PINS: usize> DmaPinAuthority<PINS> {
             resident: prepared,
             hivebase_workspace,
             page_set_digest,
-            operation,
+            operation: None,
         })
+    }
+
+    /// Bind the generation-wide operation before the first HiveBase effect. This mutates both the
+    /// durable pin journal and its short-lived witness in one kernel gate; exact retries recover
+    /// the same value from the journal instead of minting again.
+    pub(crate) fn bind_prepared_pin_operation(
+        &mut self,
+        prepared: &mut PreparedDmaPinTransaction,
+        operation: DeviceGatewayOperationId,
+    ) -> Result<(), KernelStatus> {
+        let slot = self.locate(prepared.pin)?;
+        let DmaPinSlot::Prepared { record, .. } = &mut self.slots[slot] else {
+            return Err(KernelStatus::AlreadyCompleted);
+        };
+        match (record.pin_operation, prepared.operation) {
+            (None, None) if record.backing.is_none() => {
+                record.pin_operation = Some(operation);
+                prepared.operation = Some(operation);
+                Ok(())
+            }
+            (Some(found), Some(witness)) if found == operation && witness == operation => Ok(()),
+            _ => Err(KernelStatus::StalePermit),
+        }
     }
 
     pub(crate) fn bind_prepared_backing(
@@ -1167,7 +1200,7 @@ impl<const PINS: usize> DmaPinAuthority<PINS> {
             || backing.hivebase_workspace != record.hivebase_workspace
             || backing.page_count as usize != record.page_count
             || backing.page_set_digest != record.page_set_digest
-            || backing.operation != record.pin_operation
+            || Some(backing.operation) != record.pin_operation
         {
             return Err(KernelStatus::StalePermit);
         }
@@ -1196,19 +1229,57 @@ impl<const PINS: usize> DmaPinAuthority<PINS> {
             DmaPinSlot::Vacant { .. } | DmaPinSlot::Retired => unreachable!(),
         };
         let _backing = record.backing.ok_or(KernelStatus::StalePermit)?;
+        if record.pin_operation != prepared.operation || prepared.operation.is_none() {
+            return Err(KernelStatus::StalePermit);
+        }
         resident.commit_dma_pin(prepared.resident);
         self.slots[slot] = DmaPinSlot::Live { generation, record };
         Ok(record.receipt)
     }
 
-    pub(crate) fn abort_pin<const RESIDENTS: usize, const RESIDENT_ATTACHMENTS: usize>(
+    pub(crate) fn abort_local_pin<const RESIDENTS: usize, const RESIDENT_ATTACHMENTS: usize>(
         &mut self,
         prepared: PreparedDmaPinTransaction,
         resident: &mut ResidentPageAuthority<RESIDENTS, RESIDENT_ATTACHMENTS>,
     ) -> Result<(), KernelStatus> {
         let slot = self.locate(prepared.pin)?;
         let generation = match self.slots[slot] {
-            DmaPinSlot::Prepared { generation, .. } => generation,
+            DmaPinSlot::Prepared { generation, record }
+                if record.pin_operation.is_none()
+                    && prepared.operation.is_none()
+                    && record.backing.is_none() =>
+            {
+                generation
+            }
+            DmaPinSlot::Prepared { .. } => return Err(KernelStatus::StalePermit),
+            DmaPinSlot::Live { .. }
+            | DmaPinSlot::Revoking { .. }
+            | DmaPinSlot::BackingDetached { .. } => return Err(KernelStatus::AlreadyCompleted),
+            DmaPinSlot::Vacant { .. } | DmaPinSlot::Retired => unreachable!(),
+        };
+        resident.abort_dma_pin(prepared.resident);
+        self.vacate(slot, generation);
+        Ok(())
+    }
+
+    /// Consume a trusted terminal HiveBase abort. Once an operation may have crossed the gateway,
+    /// this is the only path allowed to release resident reservations and advance pin generation.
+    pub(crate) fn abort_pin_terminal<const RESIDENTS: usize, const RESIDENT_ATTACHMENTS: usize>(
+        &mut self,
+        prepared: PreparedDmaPinTransaction,
+        operation: DeviceGatewayOperationId,
+        resident: &mut ResidentPageAuthority<RESIDENTS, RESIDENT_ATTACHMENTS>,
+    ) -> Result<(), KernelStatus> {
+        let slot = self.locate(prepared.pin)?;
+        let generation = match self.slots[slot] {
+            DmaPinSlot::Prepared { generation, record }
+                if record.pin_operation == Some(operation)
+                    && prepared.operation == Some(operation)
+                    && record.backing.is_none() =>
+            {
+                generation
+            }
+            DmaPinSlot::Prepared { .. } => return Err(KernelStatus::StalePermit),
             DmaPinSlot::Live { .. }
             | DmaPinSlot::Revoking { .. }
             | DmaPinSlot::BackingDetached { .. } => return Err(KernelStatus::AlreadyCompleted),
@@ -1328,38 +1399,37 @@ impl<const PINS: usize> DmaPinAuthority<PINS> {
     pub(crate) fn begin_unpin(
         &mut self,
         pin: DmaPinId,
-        unpin_operation: DeviceGatewayOperationId,
+        operations: &mut DeviceGatewayOperationAuthority,
     ) -> Result<DmaBackingUnpinRequest, KernelStatus> {
         let slot = self.locate(pin)?;
-        let (generation, record) = match self.slots[slot] {
+        let (generation, record, unpin_operation) = match self.slots[slot] {
             DmaPinSlot::Live { generation, record } => {
-                if record.prepared_use.is_some()
-                    || record.attached_use.is_some()
-                    || unpin_operation.raw() <= record.pin_operation.raw()
-                {
+                if record.prepared_use.is_some() || record.attached_use.is_some() {
                     return Err(KernelStatus::OperationDenied);
+                }
+                let pin_operation = record.pin_operation.ok_or(KernelStatus::StalePermit)?;
+                let unpin_operation = operations.mint()?;
+                if unpin_operation.raw() <= pin_operation.raw() {
+                    return Err(KernelStatus::StalePermit);
                 }
                 self.slots[slot] = DmaPinSlot::Revoking {
                     generation,
                     record,
                     unpin_operation,
                 };
-                (generation, record)
+                (generation, record, unpin_operation)
             }
             DmaPinSlot::Revoking {
                 generation,
                 record,
                 unpin_operation: found,
-            } if found == unpin_operation => (generation, record),
+            } => (generation, record, found),
             DmaPinSlot::BackingDetached {
                 generation,
                 record,
                 grant,
-            } if grant.unpin_operation() == unpin_operation => (generation, record),
-            DmaPinSlot::Prepared { .. } | DmaPinSlot::Revoking { .. } => {
-                return Err(KernelStatus::StalePermit)
-            }
-            DmaPinSlot::BackingDetached { .. } => return Err(KernelStatus::StalePermit),
+            } => (generation, record, grant.unpin_operation()),
+            DmaPinSlot::Prepared { .. } => return Err(KernelStatus::StalePermit),
             DmaPinSlot::Vacant { .. } | DmaPinSlot::Retired => unreachable!(),
         };
         debug_assert_eq!(generation, pin.generation);
@@ -1368,7 +1438,9 @@ impl<const PINS: usize> DmaPinAuthority<PINS> {
             pin,
             hivebase_workspace: record.hivebase_workspace,
             page_set_digest: record.page_set_digest,
-            pin_operation: record.pin_operation,
+            pin_operation: record
+                .pin_operation
+                .expect("published DMA pin must retain its mapping operation"),
             unpin_operation,
         })
     }
@@ -1415,7 +1487,7 @@ impl<const PINS: usize> DmaPinAuthority<PINS> {
                 .expect("Revoking pin must have a backing pin")
             || grant.workspace() != record.hivebase_workspace
             || grant.page_set_digest() != record.page_set_digest
-            || grant.pin_operation() != record.pin_operation
+            || Some(grant.pin_operation()) != record.pin_operation
             || grant.unpin_operation() != unpin_operation
         {
             return Err(KernelStatus::StalePermit);
@@ -1488,6 +1560,63 @@ impl<const PINS: usize> DmaPinAuthority<PINS> {
             None => DmaPinSlot::Retired,
         };
     }
+}
+
+fn dma_pin_record_matches_plan(
+    record: &DmaPinRecord,
+    plan: MmDmaPinPlan,
+    resolved_pages: &[crate::vm::ResolvedResidentPage],
+) -> bool {
+    record.receipt.object == plan.object
+        && record.receipt.custodian == plan.custodian
+        && record.receipt.workspace == plan.workspace
+        && record.receipt.security_scope == plan.security_scope
+        && record.receipt.object_offset == plan.object_offset
+        && record.receipt.length == plan.length
+        && record.receipt.kind == plan.kind
+        && record.receipt.allowed_direction == plan.allowed_direction
+        && record.page_count == resolved_pages.len()
+        && record.pages[..record.page_count]
+            .iter()
+            .zip(resolved_pages)
+            .all(|(found, resolved)| *found == Some(resolved.resident_id()))
+}
+
+fn dma_pin_backing_facts(
+    pin: DmaPinId,
+    plan: MmDmaPinPlan,
+    prepared: &PreparedResidentDmaPin,
+) -> (
+    WorkspaceResourceIdentity,
+    [u8; 32],
+    [Option<crate::vm::ResidentPageId>; MAX_RESIDENT_DMA_PIN_PAGES],
+) {
+    let mut pages = [None; MAX_RESIDENT_DMA_PIN_PAGES];
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"ScriptOS DMA resident page set v1\0");
+    hasher.update(&pin.slot.to_le_bytes());
+    hasher.update(&pin.generation.to_le_bytes());
+    hasher.update(&plan.object.slot.to_le_bytes());
+    hasher.update(&plan.object.generation.to_le_bytes());
+    hasher.update(&plan.object_offset.to_le_bytes());
+    hasher.update(&plan.length.to_le_bytes());
+    let first_fact = prepared
+        .backing_fact(0)
+        .expect("non-empty resident pin has a first backing fact");
+    let hivebase_workspace = first_fact.hivebase_workspace;
+    hasher.update(&hivebase_workspace.packed().to_le_bytes());
+    for (index, page) in pages.iter_mut().enumerate().take(prepared.page_count()) {
+        let fact = prepared
+            .backing_fact(index)
+            .expect("resident pin witness contains a dense exact page set");
+        assert_eq!(fact.hivebase_workspace, hivebase_workspace);
+        let resident = fact.page.resident_id();
+        *page = Some(resident);
+        hasher.update(&resident.slot_for_authority().to_le_bytes());
+        hasher.update(&resident.generation_for_authority().to_le_bytes());
+        hasher.update(&fact.backing_operation.to_le_bytes());
+    }
+    (hivebase_workspace, *hasher.finalize().as_bytes(), pages)
 }
 
 impl<const PINS: usize> Default for DmaPinAuthority<PINS> {
@@ -3859,7 +3988,12 @@ mod tests {
         live: Option<DmaBackingPinGrant>,
         unpinned: Option<DmaBackingUnpinGrant>,
         malformed_page_count: bool,
+        fail_prepare_once: bool,
+        fail_commit_once: bool,
+        terminal_aborted: bool,
         fail_release_once: bool,
+        last_pin_operation: Option<DeviceGatewayOperationId>,
+        last_unpin_operation: Option<DeviceGatewayOperationId>,
         quarantined: Option<DmaBackingPinId>,
     }
 
@@ -3873,6 +4007,17 @@ mod tests {
         {
             for index in 0..request.page_count() {
                 assert!(request.page(index).is_some());
+            }
+            match self.last_pin_operation {
+                None => self.last_pin_operation = Some(request.operation()),
+                Some(found) => assert_eq!(found, request.operation()),
+            }
+            if self.fail_prepare_once {
+                self.fail_prepare_once = false;
+                return Err(KernelStatus::ProviderDead);
+            }
+            if self.terminal_aborted {
+                return Ok(crate::device_gateway::PreparedDmaBackingOutcome::TerminalAborted);
             }
             if let Some(grant) = self.live {
                 if grant.workspace() == request.workspace()
@@ -3904,6 +4049,11 @@ mod tests {
             let grant = self.prepared.take().ok_or(KernelStatus::StalePermit)?;
             if grant.backing() != prepared {
                 return Err(KernelStatus::StalePermit);
+            }
+            if self.fail_commit_once {
+                self.fail_commit_once = false;
+                self.live = Some(grant);
+                return Err(KernelStatus::ProviderDead);
             }
             let grant = if self.malformed_page_count {
                 DmaBackingPinGrant::new(
@@ -3941,6 +4091,10 @@ mod tests {
             &mut self,
             request: DmaBackingUnpinRequest,
         ) -> Result<DmaBackingUnpinGrant, KernelStatus> {
+            match self.last_unpin_operation {
+                None => self.last_unpin_operation = Some(request.unpin_operation()),
+                Some(found) => assert_eq!(found, request.unpin_operation()),
+            }
             if let Some(grant) = self.unpinned {
                 if grant.backing() == request.backing()
                     && grant.unpin_operation() == request.unpin_operation()
@@ -4180,15 +4334,16 @@ mod tests {
                 ),
                 &reversed,
                 &mut resident,
-                DeviceGatewayOperationId::new(199).unwrap(),
             ),
             Err(KernelStatus::OperationDenied)
         ));
         let mut backing_gateway = FakeDmaBackingGateway::default();
+        let mut operations = DeviceGatewayOperationAuthority::from_floor_for_test(200).unwrap();
         let live = crate::device_gateway::pin_dma_buffer(
             &mut backing_gateway,
             &mut pins,
             &mut resident,
+            &mut operations,
             pin_plan(
                 driver,
                 object,
@@ -4196,7 +4351,6 @@ mod tests {
                 DmaDirection::DeviceWrites,
             ),
             &resolved,
-            DeviceGatewayOperationId::new(200).unwrap(),
         )
         .unwrap();
         let pin = live.pin;
@@ -4217,7 +4371,6 @@ mod tests {
                 ),
                 &resolved,
                 &mut resident,
-                DeviceGatewayOperationId::new(201).unwrap(),
             ),
             Err(KernelStatus::OperationDenied)
         ));
@@ -4313,7 +4466,7 @@ mod tests {
             Some(dma_binding)
         );
         assert_eq!(
-            pins.begin_unpin(pin, DeviceGatewayOperationId::new(400).unwrap()),
+            pins.begin_unpin(pin, &mut operations),
             Err(KernelStatus::OperationDenied)
         );
 
@@ -4355,8 +4508,8 @@ mod tests {
                 &mut backing_gateway,
                 &mut pins,
                 &mut resident,
+                &mut operations,
                 pin,
-                DeviceGatewayOperationId::new(400).unwrap(),
             ),
             Err(KernelStatus::ProviderDead)
         );
@@ -4365,8 +4518,8 @@ mod tests {
             &mut backing_gateway,
             &mut pins,
             &mut resident,
+            &mut operations,
             pin,
-            DeviceGatewayOperationId::new(400).unwrap(),
         )
         .unwrap();
         assert!(matches!(
@@ -4391,7 +4544,62 @@ mod tests {
     }
 
     #[test]
-    fn malformed_dma_backing_grant_is_quarantined_and_local_pin_is_aborted() {
+    fn uncertain_dma_backing_commit_retains_exact_pin_operation_and_resumes() {
+        let driver = process(1);
+        let (mut resident, object, resolved) = resident_dma_pages(PageShareMode::WriteTransferred);
+        let mut pins = DmaPinAuthority::<1>::new();
+        let mut gateway = FakeDmaBackingGateway {
+            fail_commit_once: true,
+            ..FakeDmaBackingGateway::default()
+        };
+        let mut operations = DeviceGatewayOperationAuthority::from_floor_for_test(500).unwrap();
+        let plan = pin_plan(
+            driver,
+            object,
+            PinnedDmaKind::TransferredBuffer,
+            DmaDirection::DeviceWrites,
+        );
+
+        assert_eq!(
+            crate::device_gateway::pin_dma_buffer(
+                &mut gateway,
+                &mut pins,
+                &mut resident,
+                &mut operations,
+                plan,
+                &resolved,
+            ),
+            Err(KernelStatus::ProviderDead)
+        );
+        let retry = pins.prepare_pin(plan, &resolved, &mut resident).unwrap();
+        let pin = retry.pin;
+        assert_eq!(
+            retry.saved_operation(),
+            Some(DeviceGatewayOperationId::new(500).unwrap())
+        );
+        assert_eq!(
+            pins.abort_local_pin(retry, &mut resident),
+            Err(KernelStatus::StalePermit)
+        );
+
+        let live = crate::device_gateway::pin_dma_buffer(
+            &mut gateway,
+            &mut pins,
+            &mut resident,
+            &mut operations,
+            plan,
+            &resolved,
+        )
+        .unwrap();
+        assert_eq!(live.pin, pin);
+        assert_eq!(
+            gateway.last_pin_operation,
+            Some(gateway.live.unwrap().operation())
+        );
+    }
+
+    #[test]
+    fn malformed_dma_backing_grant_retains_journal_until_exact_terminal_abort() {
         let driver = process(1);
         let (mut resident, object, resolved) = resident_dma_pages(PageShareMode::WriteTransferred);
         let mut pins = DmaPinAuthority::<1>::new();
@@ -4399,20 +4607,22 @@ mod tests {
             malformed_page_count: true,
             ..FakeDmaBackingGateway::default()
         };
+        let mut operations = DeviceGatewayOperationAuthority::from_floor_for_test(600).unwrap();
+        let plan = pin_plan(
+            driver,
+            object,
+            PinnedDmaKind::TransferredBuffer,
+            DmaDirection::DeviceWrites,
+        );
 
         assert_eq!(
             crate::device_gateway::pin_dma_buffer(
                 &mut gateway,
                 &mut pins,
                 &mut resident,
-                pin_plan(
-                    driver,
-                    object,
-                    PinnedDmaKind::TransferredBuffer,
-                    DmaDirection::DeviceWrites,
-                ),
+                &mut operations,
+                plan,
                 &resolved,
-                DeviceGatewayOperationId::new(500).unwrap(),
             ),
             Err(KernelStatus::ProviderDead)
         );
@@ -4421,22 +4631,34 @@ mod tests {
             Some(DmaBackingPinId::new(4, 1).unwrap())
         );
 
-        // The malformed HS fact never publishes a local pin and cannot strand the
-        // exact resident-page reservations.
-        let retry = pins
-            .prepare_pin(
-                pin_plan(
-                    driver,
-                    object,
-                    PinnedDmaKind::TransferredBuffer,
-                    DmaDirection::DeviceWrites,
-                ),
-                &resolved,
+        let retry = pins.prepare_pin(plan, &resolved, &mut resident).unwrap();
+        let old_pin = retry.pin;
+        assert_eq!(
+            retry.saved_operation(),
+            Some(DeviceGatewayOperationId::new(600).unwrap())
+        );
+        assert_eq!(
+            pins.abort_local_pin(retry, &mut resident),
+            Err(KernelStatus::StalePermit)
+        );
+
+        gateway.live = None;
+        gateway.terminal_aborted = true;
+        assert_eq!(
+            crate::device_gateway::pin_dma_buffer(
+                &mut gateway,
+                &mut pins,
                 &mut resident,
-                DeviceGatewayOperationId::new(501).unwrap(),
-            )
-            .unwrap();
-        pins.abort_pin(retry, &mut resident).unwrap();
+                &mut operations,
+                plan,
+                &resolved,
+            ),
+            Err(KernelStatus::StalePermit)
+        );
+        let fresh = pins.prepare_pin(plan, &resolved, &mut resident).unwrap();
+        assert_eq!(fresh.pin.slot, old_pin.slot);
+        assert_ne!(fresh.pin.generation, old_pin.generation);
+        pins.abort_local_pin(fresh, &mut resident).unwrap();
     }
 
     #[test]
@@ -4454,11 +4676,10 @@ mod tests {
                 ),
                 &resolved,
                 &mut resident,
-                DeviceGatewayOperationId::new(10).unwrap(),
             )
             .unwrap();
         let stale = first.pin;
-        pins.abort_pin(first, &mut resident).unwrap();
+        pins.abort_local_pin(first, &mut resident).unwrap();
         let second = pins
             .prepare_pin(
                 pin_plan(
@@ -4469,7 +4690,6 @@ mod tests {
                 ),
                 &resolved,
                 &mut resident,
-                DeviceGatewayOperationId::new(11).unwrap(),
             )
             .unwrap();
         assert_ne!(second.pin, stale);
@@ -4477,7 +4697,7 @@ mod tests {
             pins.live_receipt(stale),
             Err(KernelStatus::StaleHandle)
         ));
-        pins.abort_pin(second, &mut resident).unwrap();
+        pins.abort_local_pin(second, &mut resident).unwrap();
     }
 
     #[test]

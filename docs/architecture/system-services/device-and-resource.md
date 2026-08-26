@@ -221,7 +221,8 @@ DeviceHandle、activation permit arena、MMIO adapter或MM pin authority所有�
 `InventoryFrozenReceipt`中的inclusive floor且每代最多签发一次；activation permit arena只管理permit
 slot/generation。取号本身没有副作用，也不授权gateway调用；每个事务必须先完成全部本地preflight，
 再把号固化到自己的Prepared/reconciliation record，之后才可触碰HiveBase。发生重试时从record取回
-同号，绝不再次mint。当前boot、post-start activation与MMIO map/unmap机制已按这条边界接线；DMA/revoke仍须在
+同号，绝不再次mint。当前boot、post-start activation、MMIO map/unmap与DMA backing pin/unpin机制已按这条边界接线；
+Device-domain DMA bind/unbind与revoke仍须在
 production入口开放前删除raw operation参数缝并接入各自typed journal。
 
 gateway reconciliation不是一个永久关闭所有设备激活的全局bool，而是exact operation owner。若prepare/
@@ -464,6 +465,18 @@ DMA attach 的可恢复提交顺序固定为：
    在 HiveBase commit 前结束；HS 已提交而本地未发布的 crash window 由 operation id
    reconciliation 清理。
 
+这里必须区分两组相邻但不同的事务。第一组是SYSTEM MM建立/解除physical backing pin：本地
+pin slot与resident page reservations全部成功后，kernel从本代唯一operation authority取号并在
+第一次HiveBase调用前写入Prepared pin journal。prepare/commit/abort不确定或畸形committed grant
+只会隔离gateway并保留journal；重试恢复同一resident witness与operation。只有exact terminal abort
+能释放Prepared reservation。backing unpin则在确认零device-use后取号并写入Revoking，HS unpin、
+resident detach或terminal release任一步失败都从Revoking/BackingDetached重用同号。
+
+第二组是把已经live的backing pin绑定到某个Device lease/domain。它需要独立的mapping operation、
+`DmaDeviceBindingId`和unmap operation，不能复用backing pin/unpin的operation，也不能把前一组完成
+写成device已经能够DMA。当前这一组仍只有不可达host机制零件，尚未形成共享grant与唯一gateway
+composite；production入口继续关闭。
+
 普通 `DeviceAttachmentCommitReceipt` 不能让 Prepared DMA 变 Live；DMA 必须先绑定 exact
 HiveBase DMA grant。detach 严格逆序：停止新 queue submit → quiesce/reset → HiveBase
 device binding teardown/hfence receipt → Device attachment 删除 → pin-use detach。只有 pin
@@ -612,8 +625,9 @@ bounded GPA aperture authority 和四权威 map/reverse composite 也已形成 h
 正式契约已经收束为 SYSTEM MM policy、ResidentPage exact page set、HiveBase physical
 backing pin 与 Device attachment 四份真值；receipt 必须 live-resolve，不能自证。bounded
 kernel pin/resident recycle ledger、HiveBase backing-pin authority、opaque shared grant 和
-可重试 pin/unpin composite 已有 host/cross 证据；malformed HS grant 会 quarantine，HS
-terminal release 失败保留 kernel tombstone 且不发生 pin ABA。它们尚未
+可重试 pin/unpin composite 已有 host/cross 证据；pin/unpin已接入代际operation authority，
+不确定commit与malformed HS grant会保留exact Prepared journal，HS terminal release失败保留
+kernel tombstone且不发生pin ABA。Device-domain DMA bind/unbind与revoke仍未迁移。它们尚未
 获得production BootGeneration owner对Frozen receipt/唯一operation authority的持续持有、正式 4KiB G-stage
 backend/IOMMU-or-bounce implementation、private SBI transport 与 production SYSTEM
 resource-service/Memory/Buffer Endpoint adapter；interrupt route 与 production

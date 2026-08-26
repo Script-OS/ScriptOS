@@ -2056,6 +2056,92 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         })
     }
 
+    /// Reconstruct the move-only witness for an exact resident-page reservation that deliberately
+    /// survived an uncertain HiveBase outcome. This does not create a second reservation: every
+    /// page must still name the same pin in `dma_pin_prepared`, and all immutable MM claims and
+    /// backing facts are rechecked before the witness is returned.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn resume_prepared_dma_pin(
+        &self,
+        pin: DmaPinId,
+        object: MemoryObjectId,
+        first_object_page: u64,
+        workspace: WorkspaceId,
+        security_scope: SecurityScopeId,
+        expected_share: PageShareMode,
+        resolved_pages: &[vm::ResolvedResidentPage],
+    ) -> Result<PreparedResidentDmaPin, KernelStatus> {
+        if pin.generation == 0
+            || object.generation == 0
+            || security_scope.raw() == 0
+            || resolved_pages.is_empty()
+            || resolved_pages.len() > MAX_RESIDENT_DMA_PIN_PAGES
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let mut pages = [None; MAX_RESIDENT_DMA_PIN_PAGES];
+        let mut pin_hivebase_workspace = None;
+        for (index, resolved) in resolved_pages.iter().copied().enumerate() {
+            let page_id = resolved.resident_id();
+            if pages[..index].iter().flatten().any(|page| {
+                let page: &PreparedResidentDmaPage = page;
+                page.resolved.resident_id() == page_id
+            }) {
+                return Err(KernelStatus::OperationDenied);
+            }
+            let page_slot = page_id.slot_for_authority() as usize;
+            let Some(ResidentPageSlot::Live {
+                generation,
+                claims,
+                resolved: found,
+                backing_operation,
+                hivebase_workspace,
+                install_prepared,
+                dma_pin_prepared,
+                dma_pin,
+                ..
+            }) = self.pages.get(page_slot)
+            else {
+                return Err(KernelStatus::StaleHandle);
+            };
+            let expected_object_page = first_object_page
+                .checked_add(index as u64)
+                .ok_or(KernelStatus::InvalidDescriptor)?;
+            if *generation != page_id.generation_for_authority()
+                || *found != resolved
+                || claims.object != object
+                || claims.object_page_index != expected_object_page
+                || claims.workspace != workspace
+                || claims.security_scope != security_scope
+                || claims.share != expected_share
+                || claims.source != ResidentPageSource::OwnedInitialized
+                || *backing_operation == 0
+                || *install_prepared
+                || *dma_pin_prepared != Some(pin)
+                || dma_pin.is_some()
+            {
+                return Err(KernelStatus::OperationDenied);
+            }
+            match pin_hivebase_workspace {
+                None => pin_hivebase_workspace = Some(*hivebase_workspace),
+                Some(expected) if expected == *hivebase_workspace => {}
+                Some(_) => return Err(KernelStatus::OperationDenied),
+            }
+            pages[index] = Some(PreparedResidentDmaPage {
+                page_slot,
+                generation: *generation,
+                resolved,
+                backing_operation: *backing_operation,
+                hivebase_workspace: *hivebase_workspace,
+            });
+        }
+        Ok(PreparedResidentDmaPin {
+            pin,
+            page_count: resolved_pages.len(),
+            pages,
+        })
+    }
+
     pub(crate) fn commit_dma_pin(&mut self, prepared: PreparedResidentDmaPin) {
         for page in prepared.pages[..prepared.page_count].iter().flatten() {
             let ResidentPageSlot::Live {

@@ -265,6 +265,16 @@ DMA pin 不是把 `Residency` 字段从 `Pageable` 改成 `Wired`，也不是由
    `DmaPinId`。Device authority 每次 prepare/commit 都重新解析这条 live record，而不是
    信任调用者保存的 receipt 副本。
 
+跨 kernel resident authority 与 HiveBase backing authority 的提交不能靠“函数返回错误”判断
+是否零副作用。顺序固定为：SYSTEM MM plan、pin slot和全部resident page先完成本地reservation →
+从本BootGeneration唯一`DeviceGatewayOperationAuthority`取号并写入Prepared pin journal →
+第一次HiveBase prepare/commit → 核对完整grant → resident pin与kernel pin一并发布Live。
+operation没有写入journal前，取号耗尽等本地失败可以完整abort；operation一旦可能送达HiveBase，
+transport error、commit/abort结果不确定和畸形committed grant都必须保留同一Prepared pin及resident
+reservation。重试从journal恢复exact operation和move-only resident witness，不重新预留页面、
+不铸造新号。只有受信gateway证明该exact operation已经terminal abort且没有backing，才能释放
+reservation并推进`DmaPinId` generation。`quarantine(backing)`只是隔离HS孤儿，不是这份证明。
+
 `PinnedDmaBufferReceipt` 是 kernel-internal 的 opaque observation，不是 capability wire，
 不提供“从 Buffer bytes 导入 receipt”的入口。它即使被可信内核代码复制，也必须通过
 live `DmaPinId` 重查；unpin、pin generation 变化、custodian/Workspace/SecurityScope 漂移、
@@ -275,24 +285,27 @@ pin 状态单向推进：
 
 ```text
 Vacant(next generation)
-  -> Prepared(MM plan + exact resident reservations)
+  -> PreparedLocal(MM plan + exact resident reservations)
+  -> PreparedGateway(exact pin operation + backing?)
   -> Live(HiveBase backing-pin id/epoch)
   -> Revoking(no new device attachment)
   -> BackingDetached(HiveBase unpin receipt consumed)
   -> Vacant(next generation) | Retired
-Prepared -> Aborted -> Vacant(next generation) | Retired
+PreparedLocal -> LocalAborted -> Vacant(next generation) | Retired
+PreparedGateway -> ExactTerminalAborted -> Vacant(next generation) | Retired
 ```
 
 当前 C2 closed-world slice 已实现上述 bounded kernel pin ledger、ResidentPage exact
 reservation/recycle gate、HiveBase backing-pin authority、opaque shared grant 与可重试的
-pin/unpin composite；host 测试覆盖 malformed HS grant quarantine、单 device-use、方向/
-window 约束及 terminal release 失败后的 tombstone 重试，RISC-V kernel/HiveBase cross
-build 已通过。尚缺的是把 private gateway 接到 Frozen inventory 下的正式
+pin/unpin composite。backing pin与unpin都从同一代际operation authority取号并在首次跨层副作用前
+固化；host测试覆盖不确定commit后同号恢复、malformed HS grant quarantine且保留journal、
+exact terminal abort、单device-use、方向/window约束及terminal release失败后的同号tombstone重试。
+尚缺的是把 private gateway 接到 Frozen inventory 下的正式
 G-stage/IOMMU-or-bounce backend、SYSTEM MM/Buffer Endpoint 与 production runtime；因此
 这里只是 C2 机制闭包证据，不是 NORMAL DMA 已可用。
 
-prepare 的任一步失败必须撤销全部尚未发布的 resident reservation；Live 以后不能用普通
-abort。一个 M1 pin 同时只允许一个 live device attachment；需要把同一 bytes 交给另一
+纯本地prepare失败必须撤销全部尚未发布的resident reservation；已绑定gateway operation的
+Prepared与Live以后都不能用普通abort。一个 M1 pin 同时只允许一个 live device attachment；需要把同一 bytes 交给另一
 设备时必须建立新的、无重叠 pin，避免跨 device domain 共享不可追踪的 DMA ownership。
 device detach 只把 pin 从 Attached 恢复为 Live，不等于 unpin。unpin 固定逆序为：设备
 quiesce/reset receipt → device/IOMMU attachment 删除 → pin 阻止新 attachment → HiveBase
