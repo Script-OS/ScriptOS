@@ -23,6 +23,7 @@ pub mod boot_policy;
 pub mod boot_private_handoff;
 pub mod boot_root;
 pub mod boot_slot;
+pub mod build_provenance;
 pub mod device_gateway;
 pub mod kernel_abi;
 #[cfg(feature = "machine-generation")]

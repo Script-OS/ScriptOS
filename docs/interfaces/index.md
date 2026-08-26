@@ -14,7 +14,8 @@ wire 纪律：每种格式只有一个 Rust wire source（Native kernel ABI =
 `crates/shared/src/kernel_abi.rs`；BootService bundle envelope/root/kernel objects =
 `crates/shared/src/boot_bundle.rs` + `crates/shared/src/boot_root.rs` +
 `crates/shared/src/boot_kernel.rs`；protected boot slot =
-`crates/shared/src/boot_slot.rs`）、固定 endian/size/alignment/reserved-bit、host/cross
+`crates/shared/src/boot_slot.rs`；detached build provenance =
+`crates/shared/src/build_provenance.rs`）、固定 endian/size/alignment/reserved-bit、host/cross
 layout 测试 —— 见
 [`development/implementation-guidelines.md`](../development/implementation-guidelines.md) §4。
 架构正文与接口规格冲突时必须停止实现，并在同一次文档更新中消除冲突。

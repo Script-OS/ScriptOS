@@ -107,4 +107,7 @@ MM 的 package contract还通过 shared boot-memory stream revision、supported 
 `BuildProvenanceAttestation` 作为供应链对象单独交付；attestation不进入RootImagePlan、不新增可传递
 package capability或第二种启动receipt。后续 manifest/profile producer从canonical plan回读revision；
 Package Store从persistent manifest/content独立重算revision，再按当前admission policy独立验证一个或
-多个attestation。
+多个attestation。v1 exact encoding、input digest与signature coverage由
+[`build-provenance-v1.md`](../../interfaces/storage-formats/build-provenance-v1.md)唯一固定；当前
+closed-world producer已经输出并自验该detached对象，旧的`NativeBuildContractDigest`不再进入
+PackageRevision公式。

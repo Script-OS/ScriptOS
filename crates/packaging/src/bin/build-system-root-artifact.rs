@@ -4,9 +4,11 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+use ed25519_dalek::pkcs8::DecodePrivateKey;
+use ed25519_dalek::SigningKey;
 use packaging::system_root_package::{
-    build_system_root_package_artifact, NativeBuildContract, SystemRootPackageBuildError,
-    SystemRootPackageDependency, SystemRootPackagePolicy,
+    build_system_root_package_artifact, NativeBuildContract, SystemRootBuildProvenance,
+    SystemRootPackageBuildError, SystemRootPackageDependency, SystemRootPackagePolicy,
 };
 use shared::system_boot::{
     mm_ready_contract_digest, pm_ready_contract_digest, MM_ENTRY_CONTRACT_ID, PM_ENTRY_CONTRACT_ID,
@@ -21,8 +23,11 @@ fn main() {
 
 fn run() -> Result<(), String> {
     let arguments = parse_arguments(env::args_os().skip(1))?;
-    if arguments.plan == arguments.image {
-        return Err("plan and image outputs must be distinct".into());
+    if arguments.plan == arguments.image
+        || arguments.plan == arguments.provenance
+        || arguments.image == arguments.provenance
+    {
+        return Err("plan, image and provenance outputs must be pairwise distinct".into());
     }
     let elf = fs::read(&arguments.elf)
         .map_err(|error| format!("cannot read {}: {error}", arguments.elf.display()))?;
@@ -38,6 +43,14 @@ fn run() -> Result<(), String> {
             arguments.linker_script.display()
         )
     })?;
+    let signing_key_der = fs::read(&arguments.provenance_signing_key).map_err(|error| {
+        format!(
+            "cannot read provenance signing key {}: {error}",
+            arguments.provenance_signing_key.display()
+        )
+    })?;
+    let signing_key = SigningKey::from_pkcs8_der(&signing_key_der)
+        .map_err(|_| "provenance signing key is not canonical Ed25519 PKCS#8 DER")?;
     let artifact = build_system_root_package_artifact(
         &elf,
         SystemRootPackagePolicy {
@@ -45,6 +58,11 @@ fn run() -> Result<(), String> {
             stack_bytes: arguments.stack_bytes,
             entry_contract: arguments.system_root_contract.entry_contract(),
             ready_contract_digest: arguments.system_root_contract.ready_contract_digest(),
+            dependencies: &arguments.dependencies,
+        },
+        SystemRootBuildProvenance {
+            source_revision_digest: arguments.source_revision_digest,
+            source_content_digest: arguments.source_content_digest,
             native_build: NativeBuildContract {
                 compiler: arguments.compiler_contract.as_bytes(),
                 target_spec: &target_spec,
@@ -52,7 +70,10 @@ fn run() -> Result<(), String> {
                 codegen: arguments.codegen_contract.as_bytes(),
                 linker_script: &linker_script,
             },
-            dependencies: &arguments.dependencies,
+            build_environment_digest: arguments.build_environment_digest,
+            builder_identity: arguments.builder_identity,
+            trust_policy_epoch: arguments.provenance_trust_policy_epoch,
+            signing_key: &signing_key,
         },
     )
     .map_err(format_build_error)?;
@@ -62,11 +83,20 @@ fn run() -> Result<(), String> {
         let _ = fs::remove_file(&arguments.plan);
         return Err(error);
     }
+    if let Err(error) = write_new(
+        &arguments.provenance,
+        &artifact.build_provenance_attestation,
+    ) {
+        let _ = fs::remove_file(&arguments.image);
+        let _ = fs::remove_file(&arguments.plan);
+        return Err(error);
+    }
     println!(
-        "SYSTEM root package ready: revision={} plan={} bytes image={} bytes",
+        "SYSTEM root package ready: revision={} plan={} bytes image={} bytes provenance={} bytes",
         format_digest(artifact.package_revision_digest),
         artifact.plan.len(),
-        artifact.image.len()
+        artifact.image.len(),
+        artifact.build_provenance_attestation.len()
     );
     Ok(())
 }
@@ -76,6 +106,7 @@ struct Arguments {
     elf: PathBuf,
     plan: PathBuf,
     image: PathBuf,
+    provenance: PathBuf,
     root_image_object: u32,
     stack_bytes: u64,
     system_root_contract: SystemRootContract,
@@ -84,6 +115,12 @@ struct Arguments {
     cargo_contract: String,
     codegen_contract: String,
     linker_script: PathBuf,
+    source_revision_digest: [u8; 32],
+    source_content_digest: [u8; 32],
+    build_environment_digest: [u8; 32],
+    builder_identity: [u8; 32],
+    provenance_trust_policy_epoch: u64,
+    provenance_signing_key: PathBuf,
     dependencies: Vec<SystemRootPackageDependency>,
 }
 
@@ -91,6 +128,7 @@ fn parse_arguments(mut arguments: impl Iterator<Item = OsString>) -> Result<Argu
     let mut elf = None;
     let mut plan = None;
     let mut image = None;
+    let mut provenance = None;
     let mut root_image_object = None;
     let mut stack_bytes = None;
     let mut system_root_contract = None;
@@ -99,6 +137,12 @@ fn parse_arguments(mut arguments: impl Iterator<Item = OsString>) -> Result<Argu
     let mut cargo_contract = None;
     let mut codegen_contract = None;
     let mut linker_script = None;
+    let mut source_revision_digest = None;
+    let mut source_content_digest = None;
+    let mut build_environment_digest = None;
+    let mut builder_identity = None;
+    let mut provenance_trust_policy_epoch = None;
+    let mut provenance_signing_key = None;
     let mut dependencies = Vec::new();
     while let Some(flag) = arguments.next() {
         let value = arguments
@@ -108,6 +152,9 @@ fn parse_arguments(mut arguments: impl Iterator<Item = OsString>) -> Result<Argu
             Some("--elf") => set_once(&mut elf, PathBuf::from(value), "--elf")?,
             Some("--plan") => set_once(&mut plan, PathBuf::from(value), "--plan")?,
             Some("--image") => set_once(&mut image, PathBuf::from(value), "--image")?,
+            Some("--provenance") => {
+                set_once(&mut provenance, PathBuf::from(value), "--provenance")?
+            }
             Some("--root-image-object") => set_once(
                 &mut root_image_object,
                 parse_u32(&value, "root image object")?,
@@ -144,6 +191,36 @@ fn parse_arguments(mut arguments: impl Iterator<Item = OsString>) -> Result<Argu
             Some("--linker-script") => {
                 set_once(&mut linker_script, PathBuf::from(value), "--linker-script")?
             }
+            Some("--source-revision-digest") => set_once(
+                &mut source_revision_digest,
+                parse_digest(&value, "source revision digest")?,
+                "--source-revision-digest",
+            )?,
+            Some("--source-content-digest") => set_once(
+                &mut source_content_digest,
+                parse_digest(&value, "source content digest")?,
+                "--source-content-digest",
+            )?,
+            Some("--build-environment-digest") => set_once(
+                &mut build_environment_digest,
+                parse_digest(&value, "build environment digest")?,
+                "--build-environment-digest",
+            )?,
+            Some("--builder-identity") => set_once(
+                &mut builder_identity,
+                parse_digest(&value, "builder identity")?,
+                "--builder-identity",
+            )?,
+            Some("--provenance-trust-policy-epoch") => set_once(
+                &mut provenance_trust_policy_epoch,
+                parse_nonzero_u64(&value, "provenance trust policy epoch")?,
+                "--provenance-trust-policy-epoch",
+            )?,
+            Some("--provenance-signing-key") => set_once(
+                &mut provenance_signing_key,
+                PathBuf::from(value),
+                "--provenance-signing-key",
+            )?,
             Some("--dependency-binding") => dependencies.push(parse_dependency_binding(&value)?),
             _ => return Err(format!("unknown argument {}", flag.to_string_lossy())),
         }
@@ -152,6 +229,7 @@ fn parse_arguments(mut arguments: impl Iterator<Item = OsString>) -> Result<Argu
         elf: elf.ok_or("missing --elf")?,
         plan: plan.ok_or("missing --plan")?,
         image: image.ok_or("missing --image")?,
+        provenance: provenance.ok_or("missing --provenance")?,
         root_image_object: root_image_object.ok_or("missing --root-image-object")?,
         stack_bytes: stack_bytes.ok_or("missing --stack-bytes")?,
         system_root_contract: system_root_contract.ok_or("missing --system-root-contract")?,
@@ -160,6 +238,14 @@ fn parse_arguments(mut arguments: impl Iterator<Item = OsString>) -> Result<Argu
         cargo_contract: cargo_contract.ok_or("missing --cargo-contract")?,
         codegen_contract: codegen_contract.ok_or("missing --codegen-contract")?,
         linker_script: linker_script.ok_or("missing --linker-script")?,
+        source_revision_digest: source_revision_digest.ok_or("missing --source-revision-digest")?,
+        source_content_digest: source_content_digest.ok_or("missing --source-content-digest")?,
+        build_environment_digest: build_environment_digest
+            .ok_or("missing --build-environment-digest")?,
+        builder_identity: builder_identity.ok_or("missing --builder-identity")?,
+        provenance_trust_policy_epoch: provenance_trust_policy_epoch
+            .ok_or("missing --provenance-trust-policy-epoch")?,
+        provenance_signing_key: provenance_signing_key.ok_or("missing --provenance-signing-key")?,
         dependencies,
     })
 }
@@ -185,6 +271,15 @@ fn parse_u64(value: &OsStr, name: &str) -> Result<u64, String> {
         .ok_or_else(|| format!("{name} is not UTF-8"))?
         .parse()
         .map_err(|_| format!("invalid {name}"))
+}
+
+fn parse_nonzero_u64(value: &OsStr, name: &str) -> Result<u64, String> {
+    let value = parse_u64(value, name)?;
+    if value == 0 {
+        Err(format!("{name} must be nonzero"))
+    } else {
+        Ok(value)
+    }
 }
 
 fn parse_digest(value: &OsStr, name: &str) -> Result<[u8; 32], String> {
@@ -311,6 +406,8 @@ mod tests {
             "root.plan",
             "--image",
             "root.image",
+            "--provenance",
+            "root.provenance",
             "--root-image-object",
             "7",
             "--stack-bytes",
@@ -327,6 +424,18 @@ mod tests {
             "rustflags exact",
             "--linker-script",
             "crates/runtime-native/linker.ld",
+            "--source-revision-digest",
+            "1123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "--source-content-digest",
+            "2123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "--build-environment-digest",
+            "3123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "--builder-identity",
+            "4123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "--provenance-trust-policy-epoch",
+            "7",
+            "--provenance-signing-key",
+            "provenance-key.der",
         ]
         .into_iter()
         .map(OsString::from)
@@ -340,6 +449,8 @@ mod tests {
         assert_eq!(arguments.stack_bytes, 65536);
         assert_eq!(arguments.system_root_contract, SystemRootContract::PmV1);
         assert_eq!(arguments.compiler_contract, "rustc exact");
+        assert_eq!(arguments.provenance_trust_policy_epoch, 7);
+        assert_eq!(arguments.provenance, PathBuf::from("root.provenance"));
         assert!(arguments.dependencies.is_empty());
         assert_eq!(
             arguments.system_root_contract.entry_contract(),

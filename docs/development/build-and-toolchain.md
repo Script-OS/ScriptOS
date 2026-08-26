@@ -42,21 +42,28 @@ plan/image 的工具链闭环；它不能被 machine manifest 当作 PM/MM 等 S
   SYSTEM root roster、workspace、grant或签名；它不对外提供允许手填package digest的
   SYSTEM-root CLI。旧`sos-services` fixed-address/legacy ABI工件不得冒充该输入。
 - 真实 SYSTEM root 的host入口是`cargo run -p packaging --bin build-system-root-artifact --
-  --elf <root.elf> --plan <root.plan> --image <root.image> --root-image-object <bundle-index>
+  --elf <root.elf> --plan <root.plan> --image <root.image> --provenance <root.provenance>
+  --root-image-object <bundle-index>
   --stack-bytes <page-multiple> --system-root-contract <pm-v1/...>
   --compiler-contract <exact-rustc-vV> --target-spec <target.json>
   --cargo-contract <exact-build-std-args> --codegen-contract <exact-rustflags>
-  --linker-script <linker.ld> [--dependency-binding <slot:64-hex>]...`。root contract来自shared
-  canonical vocabulary，不接受外部Entry/Ready digest；producer从raw ELF、实际Native构建契约与
-  严格递增的exact dependency slot bindings派生PackageRevision。当前实现的第一个契约是
+  --linker-script <linker.ld> --source-revision-digest <64-hex>
+  --source-content-digest <64-hex> --build-environment-digest <64-hex>
+  --builder-identity <64-hex> --provenance-trust-policy-epoch <nonzero-u64>
+  --provenance-signing-key <Ed25519-PKCS8.der>
+  [--dependency-binding <slot:64-hex>]...`。root contract来自shared
+  canonical vocabulary，不接受外部Entry/Ready digest；producer从raw ELF、canonical Native runtime
+  semantic profile与严格递增的exact dependency slot bindings派生PackageRevision；实际构建契约只进入
+  detached、signed provenance。当前实现的第一个契约是
   `pm-v1`，第二个是`mm-v1`。`scriptos-pm` 与 `scriptos-mm` 都是 relocation-free、zero-entry
   ET_DYN；MM 的最大 closed-world import stream 直接形成其 BootWired `.bss` capacity，不依赖 heap。
   两者目前只形成真实 SYSTEM package/root artifacts；closed-world root roster 未闭合前不进 machine
   manifest，也不把固定的十个 root、A/B workspace 或某个测试拓扑写成实现前提。
-  两个输出均使用`create_new + sync_all`且写失败会
-  删除本次已创建的另一半，不覆盖既有文件。两个任意路径不存在跨文件系统事务，因此这只是
+  三个输出均使用`create_new + sync_all`且写失败会
+  删除本次已创建的前序输出，不覆盖既有文件。三个任意路径不存在跨文件系统事务，因此这只是
   no-clobber/failure-atomic builder边界，不是可发布的BootGeneration；后续bundle producer必须
-  同时消费并重验plan/image object digest，不能观察到其中一个就授予任何authority。
+  同时消费并重验plan/image object digest，并按当前policy验证detached provenance；不能观察到其中
+  一个就授予任何authority。
 - `crates/boot/run.sh` 是当前 POC 的 QEMU 装配/运行入口，不是目标 boot authority。正式
   cutover 后，boot image、Package Store、AssemblyRevision 和 StartCommit 必须取代其中的
   QEMU loader、固定地址和模式字节装配。

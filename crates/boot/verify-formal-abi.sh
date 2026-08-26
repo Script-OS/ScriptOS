@@ -256,6 +256,14 @@ then
 fi
 
 KERNEL_ARTIFACT_DIR=$(mktemp -d "${TMPDIR:-/tmp}/scriptos-kernel-artifact.XXXXXX")
+# Exercise detached provenance with a public test-only Ed25519 seed. No production trust policy
+# contains this key. PKCS#8 DER = canonical Ed25519 header + 32 bytes of 0x53.
+FORMAL_PROVENANCE_KEY="$KERNEL_ARTIFACT_DIR/formal-provenance-test-key.der"
+printf '\060\056\002\001\000\060\005\006\003\053\145\160\004\042\004\040\123\123\123\123\123\123\123\123\123\123\123\123\123\123\123\123\123\123\123\123\123\123\123\123\123\123\123\123\123\123\123\123' > "$FORMAL_PROVENANCE_KEY"
+FORMAL_SOURCE_REVISION_DIGEST=1123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+FORMAL_SOURCE_CONTENT_DIGEST=2123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+FORMAL_BUILD_ENVIRONMENT_DIGEST=3123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+FORMAL_BUILDER_IDENTITY=4123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
 cleanup_kernel_artifact() {
     case "$KERNEL_ARTIFACT_DIR" in
         "${TMPDIR:-/tmp}"/scriptos-kernel-artifact.*)
@@ -282,6 +290,7 @@ env RUSTC="$RUSTC_BIN" "$CARGO_BIN" run -p packaging --release \
     --elf "$FORMAL_PM_ELF" \
     --plan "$KERNEL_ARTIFACT_DIR/pm.plan" \
     --image "$KERNEL_ARTIFACT_DIR/pm.image" \
+    --provenance "$KERNEL_ARTIFACT_DIR/pm.provenance" \
     --root-image-object 1 \
     --stack-bytes 65536 \
     --system-root-contract pm-v1 \
@@ -289,14 +298,22 @@ env RUSTC="$RUSTC_BIN" "$CARGO_BIN" run -p packaging --release \
     --target-spec "$FORMAL_NATIVE_TARGET" \
     --cargo-contract "$FORMAL_NATIVE_CARGO_CONTRACT" \
     --codegen-contract "$FORMAL_NATIVE_CODEGEN_CONTRACT" \
-    --linker-script crates/runtime-native/linker.ld
+    --linker-script crates/runtime-native/linker.ld \
+    --source-revision-digest "$FORMAL_SOURCE_REVISION_DIGEST" \
+    --source-content-digest "$FORMAL_SOURCE_CONTENT_DIGEST" \
+    --build-environment-digest "$FORMAL_BUILD_ENVIRONMENT_DIGEST" \
+    --builder-identity "$FORMAL_BUILDER_IDENTITY" \
+    --provenance-trust-policy-epoch 1 \
+    --provenance-signing-key "$FORMAL_PROVENANCE_KEY"
 test -s "$KERNEL_ARTIFACT_DIR/pm.plan"
 test -s "$KERNEL_ARTIFACT_DIR/pm.image"
+test -s "$KERNEL_ARTIFACT_DIR/pm.provenance"
 env RUSTC="$RUSTC_BIN" "$CARGO_BIN" run -p packaging --release \
     --bin build-system-root-artifact -- \
     --elf "$FORMAL_MM_ELF" \
     --plan "$KERNEL_ARTIFACT_DIR/mm.plan" \
     --image "$KERNEL_ARTIFACT_DIR/mm.image" \
+    --provenance "$KERNEL_ARTIFACT_DIR/mm.provenance" \
     --root-image-object 2 \
     --stack-bytes 65536 \
     --system-root-contract mm-v1 \
@@ -304,9 +321,16 @@ env RUSTC="$RUSTC_BIN" "$CARGO_BIN" run -p packaging --release \
     --target-spec "$FORMAL_NATIVE_TARGET" \
     --cargo-contract "$FORMAL_NATIVE_CARGO_CONTRACT" \
     --codegen-contract "$FORMAL_NATIVE_CODEGEN_CONTRACT" \
-    --linker-script crates/runtime-native/linker.ld
+    --linker-script crates/runtime-native/linker.ld \
+    --source-revision-digest "$FORMAL_SOURCE_REVISION_DIGEST" \
+    --source-content-digest "$FORMAL_SOURCE_CONTENT_DIGEST" \
+    --build-environment-digest "$FORMAL_BUILD_ENVIRONMENT_DIGEST" \
+    --builder-identity "$FORMAL_BUILDER_IDENTITY" \
+    --provenance-trust-policy-epoch 1 \
+    --provenance-signing-key "$FORMAL_PROVENANCE_KEY"
 test -s "$KERNEL_ARTIFACT_DIR/mm.plan"
 test -s "$KERNEL_ARTIFACT_DIR/mm.image"
+test -s "$KERNEL_ARTIFACT_DIR/mm.provenance"
 if "$NM_BIN" "$FORMAL_BOOT_ELF" | rg -n \
     'scenario|run_rotation|read_boot_mode|mode_normal|mode_clean|start_with_dtb'
 then
@@ -359,6 +383,7 @@ rustfmt --edition 2021 --check \
     crates/packaging/src/bin/build-system-root-artifact.rs \
     crates/shared/src/machine_generation.rs \
     crates/shared/src/boot_kernel.rs \
+    crates/shared/src/build_provenance.rs \
     crates/hivebase/src/formal_trap.rs \
     crates/hivebase/src/formal_start.rs \
     crates/hivebase/src/raw_boot.rs \

@@ -1610,21 +1610,20 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
 
   `packaging` 新增closed-world SYSTEM root PackageRevision候选producer：domain-separated BLAKE3同时
   绑定raw ELF、Entry/Ready contract、Kernel/Trap/Startup/loader revisions、strictly-increasing
-  `DependencySlotId -> exact runtime PackageRevision`和Native build-contract digest；build contract又绑定实际compiler、target spec、
-  Cargo/build-std、codegen/link flags与linker script。role/index/generation/object ordinal/stack/grants仍属于
+  `DependencySlotId -> exact runtime PackageRevision`。role/index/generation/object ordinal/stack/grants仍属于
   deployment policy，不污染package identity。formal gate现从同一份实际构建参数生成PM ELF与
   revision/root plan/image，并检查ET_DYN、entry 0、RVC、无relocation/INTERP/W+X及legacy symbols/strings。
   该切片只形成第一个真实root artifact；十个root未全部完成前，PM仍不进入
   `MachineGenerationManifest`/signed bundle/raw image，production legacy trap/router也不接线。下一实现
-  对象为SYSTEM MM的私有registry import adapter。该producer把完整build contract纳入PackageRevision的
-  公式已被3A否决，只记Current implementation evidence。
-- **Migration debt（2026-08-27，PackageRevision/provenance分层）**：把producer中的
-  `NativeBuildContractDigest`从PackageRevision公式删除，改为raw ELF + canonical target/runtime semantic
-  contract + exact dependency bindings；另行生成绑定exact PackageRevision、source/compiler/target spec/
-  Cargo/build-std/flags/linker/environment与trust policy epoch的signed `BuildProvenanceAttestation`。
-  Package Store/admission policy独立验证attestation；同bytes/同semantic contract/不同provenance必须得到
-  同一PackageRevision，不同semantic contract必须得到不同revision。更新CLI、schema与identity corpus，
-  不保留旧digest decoder。完整供应链reconciliation仍按M1边界后置，但root producer不得继续输出假digest。
+  对象为SYSTEM MM的私有registry import adapter。
+- **Progress（2026-08-27，PackageRevision/provenance分层闭合）**：closed-world producer 已删除
+  `NativeBuildContractDigest`对PackageRevision的污染；revision现只绑定raw ELF、canonical Native RV64
+  semantic profile、Kernel/Trap/Startup/loader/Entry/Ready contract与exact dependency bindings。
+  `BuildProvenanceAttestation v1`另以512-byte canonical detached对象绑定exact revision、source/compiler/
+  target spec/Cargo/codegen/linker/environment/builder、trust-policy epoch与policy-selected Ed25519 key；shared
+  parser/strict verifier、CLI三输出no-clobber rollback和formal PM/MM producer均已接线。identity corpus证明
+  同bytes/同semantic contract/不同provenance保持同revision但attestation不同；旧公式/decoder不存在。
+  Package Store完整多attestation admission/revocation与供应链reconciliation仍按PKG-1边界实现。
 - **Progress（2026-08-27，manifest-backed BootServiceSet policy mechanism）**：新增无权威
   `BootServiceSetPolicyProfile`，在构造时固定canonical root order/role/direct dependency、唯一PM/MM、
   四类object/package digest、EntryContract/ABI/SYSTEM context revisions、launch window及按exact

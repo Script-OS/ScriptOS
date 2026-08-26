@@ -19,6 +19,12 @@ pub const C3_SYSTEM_ROOT_COUNT: u32 = 10;
 pub const C3_PM_ROOT_INDEX: u32 = 0;
 pub const C3_MM_ROOT_INDEX: u32 = 1;
 
+/// Canonical runtime-semantic target profile used by the current Native RV64 SYSTEM roots.
+/// The raw JSON target file and compiler invocation belong to build provenance; this identifier
+/// covers only the ABI/data-layout/ISA contract that changes load or execution semantics.
+pub const SCRIPTOS_NATIVE_RV64_SEMANTIC_PROFILE_ID: [u8; 32] =
+    *b"SOS.Native.RV64IMAC.lp64.v1\0\0\0\0\0";
+
 /// C3 root roles are generation-local and deliberately equal to `root_index + 1`.
 pub const C3_ROOT_ROLE_IDS: [u64; C3_SYSTEM_ROOT_COUNT as usize] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
 
