@@ -7456,65 +7456,6 @@ impl<
         .expect("boot-root exit preflight fixed the exact D90 transition")
     }
 
-    /// SYSTEM MM first-Ready failure is a narrower pre-MM D90 gate. PM is the only boot
-    /// coordinator, so MM must not own an ordinary child-launch closure before publishing Ready.
-    /// Proving that closure empty lets the outer materializer transaction freeze MM without
-    /// borrowing a resource router and WaitCore through the same EndpointAuthority at once.
-    pub(crate) fn preflight_boot_mm_ready_failure_with_waits<
-        const WT: usize,
-        const WS: usize,
-        const WR: usize,
-    >(
-        &self,
-        root: BootRootStartPlan,
-        exit: ExitOperationId,
-        status: u64,
-        waits: &WaitCore<WT, WS, WR>,
-    ) -> Result<PreparedBootRootExit<HANDLES>, KernelStatus> {
-        let plan = self.preflight_boot_root_exit_with_waits(
-            root,
-            exit,
-            TerminationCause::InitializationFailed,
-            TerminationActor::ProcessSelf,
-            status,
-            waits,
-        )?;
-        if plan.abort_count != 0 {
-            return Err(KernelStatus::OperationDenied);
-        }
-        Ok(plan)
-    }
-
-    /// Infallible half of [`Self::preflight_boot_mm_ready_failure_with_waits`]. Initial handles,
-    /// provider endpoints and resident memory stay in the D90/materializer journals; this commit
-    /// only freezes execution and publishes the exact InitializationFailed fact.
-    pub(crate) fn commit_boot_mm_ready_failure_with_waits<
-        const WT: usize,
-        const WS: usize,
-        const WR: usize,
-    >(
-        &mut self,
-        plan: PreparedBootRootExit<HANDLES>,
-        waits: &mut WaitCore<WT, WS, WR>,
-    ) -> TerminationFact {
-        assert_eq!(plan.abort_count, 0);
-        assert_eq!(
-            self.boot_root_live_start_from_ledger(plan.root),
-            Ok(plan.start)
-        );
-        assert_eq!(plan.cause, TerminationCause::InitializationFailed);
-        assert_eq!(plan.actor, TerminationActor::ProcessSelf);
-        self.commit_freeze_waiters(plan.root.process(), waits);
-        self.declare_exit_core(
-            plan.root.process(),
-            plan.exit,
-            plan.cause,
-            plan.actor,
-            plan.status,
-        )
-        .expect("MM ReadyFailed preflight fixed the exact D90 transition")
-    }
-
     fn boot_root_live_start_from_ledger(
         &self,
         root: BootRootStartPlan,

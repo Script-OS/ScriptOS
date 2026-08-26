@@ -1730,15 +1730,18 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   BootServiceSet有界CPU/时间预算与退避重试；预算窗口耗尽只停止主动执行。MM真正D90/fault或HiveBase
   明确取消本代时，才由HiveBase授权generation teardown，kernel复用各authority的typed D90/IPC/VM/
   resident/Device/handoff closure；不在同一BootGeneration替换MM。
-- **Migration debt（2026-08-27，删除MM-specific failed-generation coordinator）**：当前
-  `BootMemoryHandoff::{Failed,...}`、`BootMemoryHandoffFailureFact/ReleaseReceipt`、ledger MM
-  `RootReadyFailed/Unhealthy`分支、materializer九个`MmReadyFailure*`阶段、
-  `BootFailedGenerationCleanupReceipt`及相应root-by-root cleanup tests均是被否决实现，不能接入
-  production router。实现应删除这些MM-specialized状态与duplicate cleanup driver，使用已经固定并
-  接入shared/runtime的MM-specific `a1.high32=stage` wire，新增同slot bounded latest diagnostics与
-  exact-report幂等；ordinary root/PM ReadyFailed、真正MM process loss、
-  `TerminalRollback`机械删除态与各authority已有typed teardown原语只保留其通用职责。迁移完成前
-  SYSTEM MM failure-report special route继续fail closed，不能让旧巨型状态机成为可达路径。
+- **Progress（2026-08-27，MM initialization diagnostics mechanism）**：已删除被否决的
+  `BootMemoryHandoff::Failed`、failure fact/release receipt、ledger MM `RootReadyFailed/Unhealthy`
+  分支、materializer九个`MmReadyFailure*`阶段、`BootFailedGenerationCleanupReceipt`、duplicate
+  cleanup driver及相应root-by-root测试。kernel-private composite现在只接受exact Live MM
+  `PreparedBootRootReady`，从materializer重取唯一handoff并要求其仍为同一`Armed + StartFact`，时间
+  只能由trusted `BootMonotonicSource`取得；ledger在原slot保存完整StartFact/handoff、latest
+  stage/status/digest、首末时间和饱和计数。相同连续report精确幂等，不同report替换latest；整个过程
+  不改BootGeneration health、Process、handoff、materializer或permit，且诊断存在时仍可走同一成功
+  import/Ready事务并封存诊断。ordinary root/PM ReadyFailed、真正MM process loss、
+  `TerminalRollback`机械删除态与各authority已有typed teardown原语只保留其通用职责。shared/runtime
+  的MM-specific `a1.high32=stage` wire已固定；production failure-report router仍保持fail closed，待
+  current-execution身份、trusted clock与有界boot diagnostic projection在同一composite接线后再开放。
 - **Progress（2026-08-27，post-materializer launch identity correction）**：root resident receipt
   新增显式 LaunchOperationId，并与原有 exact LaunchAuthority 一起进入 root-set digest；ledger
   root-start plan携带二者，lifecycle要求当前 permit slot authority/operation全等，StartFact launch

@@ -1627,7 +1627,7 @@ mod tests {
             BootGenerationLedger, BootGenerationLedgerError, BootGenerationMaterialization,
             BootGenerationPhase, BootGenerationRollbackReceipt, BootGenerationUnhealthyReason,
             BootPmHandoffReceipt, BootRootMaterializationReceipt, BootRootReadyFailureReceipt,
-            BootRootReadyReceipt, DeviceGatewayOperationAuthority,
+            BootRootReadyReceipt,
         },
         boot_layout::{
             prepare_boot_root_layout, BootLayoutDomain, BootLayoutEntropyDecision,
@@ -1637,8 +1637,7 @@ mod tests {
         boot_materializer::{
             BootBackingRequest, BootContentRequest, BootMaterializerError, BootMemoryImportGateway,
             BootMemoryImportSnapshot, BootMemoryObjectSource, BootMonotonicError,
-            BootMonotonicSource, BootPublishedRollbackOutcome, BootResidentGateway,
-            BootRootMaterializer, BootScrubRequest,
+            BootMonotonicSource, BootResidentGateway, BootRootMaterializer, BootScrubRequest,
         },
         boot_memory_handoff::{BootMemoryHandoffAuthority, BootMemoryHandoffPhase},
         boot_private_handoff::{
@@ -1658,8 +1657,6 @@ mod tests {
             BootResidentBackingReceipt, BootResidentContentPolicy, ResidentCapabilityKey,
             ResidentContentReceipt, ResidentPageAuthority, ScrubbedResidentReceipt,
         },
-        invocation::InvocationArena,
-        ipc_core::IpcAuthority,
         lifecycle::{
             AddressSpaceId, AddressSpacePhase, BootGenerationId, BoundExecutionContext,
             ExitOperationId, InitialGrantDigest, LaunchOperationId, LifecycleEpoch,
@@ -1668,7 +1665,6 @@ mod tests {
             TerminationFact, WorkspaceId,
         },
         objects::ObjectAuthority,
-        reply::ReplyArena,
         wait::{ThreadKey, WaitCommit, WaitCore, WaitSpec, WaitStart},
     };
     use security::Deadline;
@@ -1706,9 +1702,9 @@ mod tests {
     };
     use shared::kernel_abi::HandleType;
     use shared::kernel_abi::{
-        ExecutionClass, KernelStatus, TrapAbiClass, BOOT_MONOTONIC_CLOCK_INTERFACE_ID,
-        BOOT_MONOTONIC_CLOCK_OPERATION_SET_ID, START_PERMIT_READY_COMMIT_ELIGIBLE,
-        START_PERMIT_READY_TERMINAL,
+        ExecutionClass, KernelStatus, MmInitializationFailureStage, TrapAbiClass,
+        BOOT_MONOTONIC_CLOCK_INTERFACE_ID, BOOT_MONOTONIC_CLOCK_OPERATION_SET_ID,
+        START_PERMIT_READY_COMMIT_ELIGIBLE, START_PERMIT_READY_TERMINAL,
     };
     use shared::startup_abi::{
         STARTUP_ARG_RECORD_BYTES, STARTUP_DATA_FLAG_NO_ENVIRONMENT, STARTUP_DATA_HEADER_BYTES,
@@ -4331,7 +4327,7 @@ mod tests {
     }
 
     #[test]
-    fn mm_ready_failure_poisoning_preserves_pm_and_materializer_cleanup_ownership() {
+    fn mm_initialization_failure_is_bounded_nonterminal_diagnostic() {
         let bytes = semantic_three_root_bundle();
         let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
         let semantic = verify_boot_root_plans(authenticated, &ThreeRootPolicy).unwrap();
@@ -4371,12 +4367,9 @@ mod tests {
             )
             .unwrap();
         let pm_process = materializer.initial_handle_object(0, 0).unwrap();
-        let pm_endpoint = materializer.initial_handle_object(0, 3).unwrap();
-        let service_permit = materializer.initial_handle_object(0, 2).unwrap();
         let mm_process = materializer.initial_handle_object(1, 0).unwrap();
         let handoff_object = materializer.initial_handle_object(1, 2).unwrap();
-        let service_process = materializer.initial_handle_object(2, 0).unwrap();
-        let service_endpoint = materializer.initial_handle_object(2, 1).unwrap();
+        let wrong_handoff = materializer.initial_handle_object(0, 0).unwrap();
         materializer
             .stage_prepared_initial_handles(
                 &mut lifecycle,
@@ -4393,7 +4386,7 @@ mod tests {
         drop(transaction);
         acknowledge_exact_source(&mut ledger).unwrap();
 
-        let pm_start = materializer
+        materializer
             .start_pm(
                 &mut ledger,
                 &mut lifecycle,
@@ -4405,19 +4398,14 @@ mod tests {
                 Deadline::new(1_001, 9),
             )
             .unwrap();
-        endpoint_authority
-            .wait_core_mut()
-            .bind_thread(ThreadKey::new(pm_start.thread.slot, pm_start.thread.generation).unwrap())
-            .unwrap();
-        let pm_ready = ledger
+        let _ = ledger
             .record_root_ready_from_lifecycle_with_wait(
                 lifecycle.preflight_boot_root_ready(pm_process).unwrap(),
                 [0x72; 32],
                 endpoint_authority.wait_core_mut(),
             )
             .unwrap();
-        assert!(pm_ready.wakes().as_slice().is_empty());
-        let mm_start = materializer
+        let mm_start = *materializer
             .start_mm(
                 &mut ledger,
                 &mut lifecycle,
@@ -4428,553 +4416,154 @@ mod tests {
                 &mut DeviceAuthority::<0, 0>::new(),
                 Deadline::new(1_001, 9),
             )
-            .unwrap();
-        let mm_start = *mm_start.value();
-        endpoint_authority
-            .wait_core_mut()
-            .bind_thread(ThreadKey::new(mm_start.thread.slot, mm_start.thread.generation).unwrap())
-            .unwrap();
+            .unwrap()
+            .value();
 
-        assert_eq!(
-            materializer.fail_mm_ready(
+        let health_before = ledger.health().unwrap();
+        let mut diagnostic_clock = FixtureBootMonotonic {
+            calls: 0,
+            result: Ok(Deadline::new(1_010, 9)),
+        };
+        let first = materializer
+            .record_mm_initialization_failure(
                 &mut ledger,
-                &mut lifecycle,
-                &mut endpoint_authority,
-                &mut handoff,
-                mm_process,
-                ExitOperationId::new(0xB1).unwrap(),
-                11,
-                [0; 32],
-            ),
-            Err(BootMaterializerError::AuthorityRejected(
-                KernelStatus::InvalidDescriptor
-            ))
+                &handoff,
+                &mut diagnostic_clock,
+                lifecycle.preflight_boot_root_ready(mm_process).unwrap(),
+                handoff_object,
+                MmInitializationFailureStage::ImportWindowVerify,
+                KernelStatus::InvalidDescriptor,
+                [0xB2; 32],
+            )
+            .unwrap();
+        assert_eq!(first.start(), mm_start);
+        assert_eq!(first.handoff_object(), handoff_object);
+        assert_eq!(first.retry_count(), 1);
+        assert_eq!(first.first_observed_at(), Deadline::new(1_010, 9));
+        assert_eq!(first.last_observed_at(), Deadline::new(1_010, 9));
+
+        diagnostic_clock.result = Ok(Deadline::new(1_011, 9));
+        let replay = materializer
+            .record_mm_initialization_failure(
+                &mut ledger,
+                &handoff,
+                &mut diagnostic_clock,
+                lifecycle.preflight_boot_root_ready(mm_process).unwrap(),
+                handoff_object,
+                MmInitializationFailureStage::ImportWindowVerify,
+                KernelStatus::InvalidDescriptor,
+                [0xB2; 32],
+            )
+            .unwrap();
+        assert_eq!(replay, first);
+
+        diagnostic_clock.result = Ok(Deadline::new(1_012, 9));
+        let latest = materializer
+            .record_mm_initialization_failure(
+                &mut ledger,
+                &handoff,
+                &mut diagnostic_clock,
+                lifecycle.preflight_boot_root_ready(mm_process).unwrap(),
+                handoff_object,
+                MmInitializationFailureStage::CandidateRegistryBuild,
+                KernelStatus::UnsupportedOperation,
+                [0xB3; 32],
+            )
+            .unwrap();
+        assert_eq!(latest.retry_count(), 2);
+        assert_eq!(latest.first_observed_at(), first.first_observed_at());
+        assert_eq!(latest.last_observed_at(), Deadline::new(1_012, 9));
+        assert_eq!(
+            latest.stage(),
+            MmInitializationFailureStage::CandidateRegistryBuild
         );
+        assert_eq!(latest.status(), KernelStatus::UnsupportedOperation);
+        assert_eq!(latest.failure_digest(), [0xB3; 32]);
+        assert_eq!(latest.generation(), health_before.generation);
+        assert_eq!(latest.root_index(), 1);
+
+        assert_eq!(ledger.phase(), BootGenerationPhase::Active);
+        assert_eq!(ledger.health(), Some(health_before));
         assert_eq!(handoff.phase(), BootMemoryHandoffPhase::Armed);
         assert_eq!(
             lifecycle.process_lifecycle(mm_process),
             Ok(ProcessLifecycle::Live)
         );
-
-        let observer = ThreadKey::new(2, 1).unwrap();
-        endpoint_authority
-            .wait_core_mut()
-            .bind_thread(observer)
-            .unwrap();
-        let service_source = ledger
-            .resolve_start_permit_wait_source(service_permit, START_PERMIT_READY_TERMINAL)
-            .unwrap();
-        let service_wait = match endpoint_authority
-            .wait_core_mut()
-            .prepare_wait(
-                observer,
-                &[WaitSpec {
-                    source: service_source,
-                    interests: START_PERMIT_READY_TERMINAL,
-                    observed_sequence: 0,
-                    user_key: 0xB2,
-                }],
-                Deadline::new(1_100, 9),
-                Deadline::new(1_002, 9),
-            )
-            .unwrap()
-        {
-            WaitStart::Prepared(wait) => wait,
-            WaitStart::Immediate(_) => panic!("service permit is not terminal before MM failure"),
-        };
         assert_eq!(
-            endpoint_authority
-                .wait_core_mut()
-                .commit_wait(service_wait, Deadline::new(1_002, 9))
-                .unwrap(),
-            WaitCommit::Waiting
-        );
-
-        let failure_digest = [0xB2; 32];
-        let failed = materializer
-            .fail_mm_ready(
+            materializer.record_mm_initialization_failure(
                 &mut ledger,
-                &mut lifecycle,
-                &mut endpoint_authority,
-                &mut handoff,
-                mm_process,
-                ExitOperationId::new(0xB2).unwrap(),
-                11,
-                failure_digest,
-            )
-            .unwrap();
-        assert_eq!(failed.wakes().as_slice(), &[service_wait]);
-        assert_eq!(failed.value().process, mm_process);
-        assert_eq!(failed.value().cause, TerminationCause::InitializationFailed);
-        assert_eq!(failed.value().actor, TerminationActor::ProcessSelf);
-        assert_eq!(failed.value().status, 11);
-        assert!(materializer.mm_ready_failure_cleanup_pending());
-        assert_eq!(handoff.phase(), BootMemoryHandoffPhase::Failed);
-        let handoff_failure = handoff.failed_fact(handoff_object).unwrap();
-        assert_eq!(handoff_failure.start(), mm_start);
-        assert_eq!(handoff_failure.failure_digest(), failure_digest);
-        assert_eq!(ledger.phase(), BootGenerationPhase::Unhealthy);
-        assert_eq!(ledger.health().unwrap().started_mask, 0b011);
-        assert_eq!(ledger.health().unwrap().ready_mask, 0b001);
-        assert_eq!(ledger.mm_handoff_digest(), [0; 32]);
-        assert_eq!(
-            ledger.health().unwrap().unhealthy,
-            Some((1, BootGenerationUnhealthyReason::RootReadyFailed))
-        );
-        assert_eq!(
-            ledger.observe_root_ready_failure(mm_process, failure_digest),
-            Ok(())
-        );
-        assert_eq!(
-            lifecycle.process_lifecycle(mm_process),
-            Ok(ProcessLifecycle::ExitPending)
-        );
-        assert_eq!(
-            lifecycle.process_lifecycle(pm_process),
-            Ok(ProcessLifecycle::Live)
-        );
-        assert_eq!(
-            lifecycle.process_lifecycle(service_process),
-            Ok(ProcessLifecycle::Prepared)
-        );
-        assert!(endpoint_authority
-            .current_revocation(service_endpoint)
-            .is_ok());
-
-        let wait_result = endpoint_authority
-            .wait_core_mut()
-            .take_result(service_wait)
-            .unwrap();
-        assert_eq!(wait_result.status, KernelStatus::Success);
-        assert_eq!(wait_result.readiness, START_PERMIT_READY_TERMINAL);
-        let WaitStart::Immediate(observed) = endpoint_authority
-            .wait_core_mut()
-            .prepare_wait(
-                observer,
-                &[WaitSpec {
-                    source: service_source,
-                    interests: START_PERMIT_READY_TERMINAL,
-                    observed_sequence: 0,
-                    user_key: 0xB2,
-                }],
-                Deadline::new(1_100, 9),
-                Deadline::new(1_002, 9),
-            )
-            .unwrap()
-        else {
-            panic!("MM ReadyFailed must terminalize every unstarted permit")
-        };
-        assert_eq!(observed.readiness, START_PERMIT_READY_TERMINAL);
-
-        let repeated = materializer
-            .fail_mm_ready(
-                &mut ledger,
-                &mut lifecycle,
-                &mut endpoint_authority,
-                &mut handoff,
-                mm_process,
-                ExitOperationId::new(0xB2).unwrap(),
-                11,
-                failure_digest,
-            )
-            .unwrap();
-        assert_eq!(repeated.value(), failed.value());
-        assert!(repeated.wakes().as_slice().is_empty());
-        assert_eq!(
-            materializer.fail_mm_ready(
-                &mut ledger,
-                &mut lifecycle,
-                &mut endpoint_authority,
-                &mut handoff,
-                mm_process,
-                ExitOperationId::new(0xB4).unwrap(),
-                11,
-                failure_digest,
+                &handoff,
+                &mut diagnostic_clock,
+                lifecycle.preflight_boot_root_ready(mm_process).unwrap(),
+                wrong_handoff,
+                MmInitializationFailureStage::EntryContract,
+                KernelStatus::InvalidDescriptor,
+                [0xB4; 32],
             ),
             Err(BootMaterializerError::WrongTransaction)
         );
+        diagnostic_clock.result = Err(BootMonotonicError::Unavailable);
         assert_eq!(
-            materializer.fail_mm_ready(
+            materializer.record_mm_initialization_failure(
                 &mut ledger,
-                &mut lifecycle,
-                &mut endpoint_authority,
-                &mut handoff,
-                mm_process,
-                ExitOperationId::new(0xB2).unwrap(),
-                12,
-                failure_digest,
+                &handoff,
+                &mut diagnostic_clock,
+                lifecycle.preflight_boot_root_ready(mm_process).unwrap(),
+                handoff_object,
+                MmInitializationFailureStage::EntryContract,
+                KernelStatus::InvalidDescriptor,
+                [0xB4; 32],
             ),
-            Err(BootMaterializerError::WrongTransaction)
+            Err(BootMaterializerError::ClockUnavailable)
         );
+        diagnostic_clock.result = Ok(Deadline::new(1_009, 9));
         assert_eq!(
-            materializer.fail_mm_ready(
+            materializer.record_mm_initialization_failure(
                 &mut ledger,
-                &mut lifecycle,
-                &mut endpoint_authority,
-                &mut handoff,
-                mm_process,
-                ExitOperationId::new(0xB2).unwrap(),
-                11,
-                [0xB3; 32],
+                &handoff,
+                &mut diagnostic_clock,
+                lifecycle.preflight_boot_root_ready(mm_process).unwrap(),
+                handoff_object,
+                MmInitializationFailureStage::EntryContract,
+                KernelStatus::InvalidDescriptor,
+                [0xB4; 32],
             ),
-            Err(BootMaterializerError::WrongTransaction)
+            Err(BootMaterializerError::LedgerRejected(
+                BootGenerationLedgerError::InvalidFailureFact
+            ))
         );
-
-        let mut device_operations =
-            DeviceGatewayOperationAuthority::from_floor_for_test(1).unwrap();
-        let denied = start_post_mm_root(
-            &mut ledger,
-            &mut lifecycle,
-            &mut endpoint_authority,
-            &mut publication_permits,
-            &mut handoff,
-            &mut machine_facets,
-            &mut DeviceAuthority::<0, 0>::new(),
-            &mut device_operations,
-            &mut DeviceGatewaySession::new(FixtureNoopDeviceGateway),
-            pm_process,
-            service_permit,
-            Deadline::new(1_003, 9),
-        )
-        .unwrap_err();
+        assert_eq!(ledger.mm_initialization_diagnostic(), Some(latest));
+        diagnostic_clock.result = Ok(Deadline::new(1_013, 9));
         assert_eq!(
-            denied.error(),
-            crate::boot_start::BootRootStartError::LedgerRejected(
-                BootGenerationLedgerError::WrongPhase
-            )
-        );
-        assert_eq!(
-            lifecycle.process_lifecycle(service_process),
-            Ok(ProcessLifecycle::Prepared)
+            materializer.record_mm_initialization_failure(
+                &mut ledger,
+                &handoff,
+                &mut diagnostic_clock,
+                lifecycle.preflight_boot_root_ready(mm_process).unwrap(),
+                handoff_object,
+                MmInitializationFailureStage::EntryContract,
+                KernelStatus::Success,
+                [0xB4; 32],
+            ),
+            Err(BootMaterializerError::LedgerRejected(
+                BootGenerationLedgerError::InvalidFailureFact
+            ))
         );
 
         let mut import_gateway = FixtureBootMemoryImportGateway::new();
-        assert_eq!(
-            materializer.commit_boot_memory_handoff_and_mm_ready(
+        let _ = materializer
+            .commit_boot_memory_handoff_and_mm_ready(
                 &mut ledger,
                 &mut handoff,
                 &mut import_gateway,
                 endpoint_authority.wait_core_mut(),
-                lifecycle.preflight_boot_root_ready(pm_process).unwrap(),
+                lifecycle.preflight_boot_root_ready(mm_process).unwrap(),
                 handoff_object,
                 [0x73; 32],
-            ),
-            Err(BootMaterializerError::WrongPhase)
-        );
-        assert_eq!(import_gateway.prepare_calls, 0);
-
-        drop(endpoint_authority);
-        let mut invocations = InvocationArena::<1>::new();
-        let mut replies = ReplyArena::<1>::new();
-        let mut external_objects = ObjectAuthority::<0, 0>::new();
-        let mut ipc = IpcAuthority::new(
-            &mut endpoint_arena,
-            &mut invocations,
-            &mut replies,
-            &mut endpoint_waits,
-        );
-        assert_eq!(
-            materializer.reclaim_mm_ready_failure_ipc(
-                &ledger,
-                &mut lifecycle,
-                &mut ipc,
-                &handoff,
-                &mut external_objects,
-                mm_process,
-                ExitOperationId::new(0xB4).unwrap(),
-                Deadline::new(1_004, 9),
-            ),
-            Err(BootMaterializerError::WrongTransaction)
-        );
-        let ipc_cleanup = materializer
-            .reclaim_mm_ready_failure_ipc(
-                &ledger,
-                &mut lifecycle,
-                &mut ipc,
-                &handoff,
-                &mut external_objects,
-                mm_process,
-                ExitOperationId::new(0xB2).unwrap(),
-                Deadline::new(1_004, 9),
             )
             .unwrap();
-        assert_eq!(ipc_cleanup.receipt().provider(), mm_process);
-        assert_eq!(ipc_cleanup.invalidated_endpoints, 0);
-        assert_eq!(ipc_cleanup.drained_invocations, 0);
-        assert!(ipc_cleanup.wakes.as_slice().is_empty());
-        assert_eq!(
-            lifecycle.process_lifecycle(mm_process),
-            Ok(ProcessLifecycle::Reclaiming)
-        );
-        assert!(materializer.mm_ready_failure_cleanup_pending());
-        assert!(ObjectAccess::current_revocation(&ipc, pm_endpoint).is_ok());
-
-        let repeated_cleanup = materializer
-            .reclaim_mm_ready_failure_ipc(
-                &ledger,
-                &mut lifecycle,
-                &mut ipc,
-                &handoff,
-                &mut external_objects,
-                mm_process,
-                ExitOperationId::new(0xB2).unwrap(),
-                Deadline::new(1_005, 9),
-            )
-            .unwrap();
-        assert_eq!(repeated_cleanup.receipt().provider(), mm_process);
-        assert_eq!(repeated_cleanup.invalidated_endpoints, 0);
-        assert_eq!(repeated_cleanup.drained_invocations, 0);
-
-        drop(ipc);
-        let mut endpoint_authority =
-            EndpointAuthority::new(&mut endpoint_arena, &mut endpoint_waits);
-        let pm_exit = terminate_boot_pm(
-            &mut ledger,
-            &mut lifecycle,
-            &mut endpoint_authority,
-            &mut publication_permits,
-            &mut handoff,
-            &mut machine_facets,
-            &mut DeviceAuthority::<0, 0>::new(),
-            pm_process,
-            ExitOperationId::new(0xB5).unwrap(),
-            TerminationCause::ExitDeclared,
-            TerminationActor::ProcessSelf,
-            11,
-        )
-        .unwrap();
-        assert!(pm_exit.wakes().as_slice().is_empty());
-        assert_eq!(pm_exit.value().process, pm_process);
-        assert_eq!(
-            lifecycle.process_lifecycle(pm_process),
-            Ok(ProcessLifecycle::ExitPending)
-        );
-        assert_eq!(
-            lifecycle.process_lifecycle(service_process),
-            Ok(ProcessLifecycle::ExitPending)
-        );
-
-        drop(endpoint_authority);
-        let mut ipc = IpcAuthority::new(
-            &mut endpoint_arena,
-            &mut invocations,
-            &mut replies,
-            &mut endpoint_waits,
-        );
-        let pm_ipc_cleanup = materializer
-            .reclaim_pm_after_mm_ready_failure_ipc(
-                &ledger,
-                &mut lifecycle,
-                &mut ipc,
-                &handoff,
-                &mut external_objects,
-                pm_process,
-                ExitOperationId::new(0xB5).unwrap(),
-                Deadline::new(1_006, 9),
-            )
-            .unwrap();
-        assert_eq!(pm_ipc_cleanup.receipt().provider(), pm_process);
-        assert_eq!(pm_ipc_cleanup.invalidated_endpoints, 1);
-        assert_eq!(pm_ipc_cleanup.drained_invocations, 0);
-        assert!(pm_ipc_cleanup.wakes.as_slice().is_empty());
-        assert_eq!(
-            lifecycle.process_lifecycle(pm_process),
-            Ok(ProcessLifecycle::Reclaiming)
-        );
-        assert!(materializer.mm_ready_failure_cleanup_pending());
-
-        let repeated_pm_cleanup = materializer
-            .reclaim_pm_after_mm_ready_failure_ipc(
-                &ledger,
-                &mut lifecycle,
-                &mut ipc,
-                &handoff,
-                &mut external_objects,
-                pm_process,
-                ExitOperationId::new(0xB5).unwrap(),
-                Deadline::new(1_007, 9),
-            )
-            .unwrap();
-        assert_eq!(repeated_pm_cleanup.receipt().provider(), pm_process);
-        assert_eq!(repeated_pm_cleanup.invalidated_endpoints, 0);
-        assert_eq!(repeated_pm_cleanup.drained_invocations, 0);
-
-        materializer
-            .begin_mm_ready_failure_layout_rollback(&ledger, &mut lifecycle, &handoff)
-            .unwrap();
-        materializer
-            .begin_mm_ready_failure_layout_rollback(&ledger, &mut lifecycle, &handoff)
-            .unwrap();
-        for start in [pm_start, mm_start] {
-            let space = ObjectRef::new(
-                HandleType::AddressSpace,
-                start.address_space.slot,
-                start.address_space.generation,
-            )
-            .unwrap();
-            assert_eq!(
-                lifecycle.address_space_phase(space),
-                Ok(AddressSpacePhase::TerminalRollback)
-            );
-        }
-
-        drop(ipc);
-        resident_gateway.fail_scrub_on_call = Some(3);
-        assert_eq!(
-            materializer.rollback_published_pages(
-                &mut lifecycle,
-                &mut resident_gateway,
-                &mut external_objects,
-                &mut endpoint_waits,
-                &mut resident,
-            ),
-            Err(BootMaterializerError::AuthorityRejected(
-                KernelStatus::ProviderDead
-            ))
-        );
-        assert_eq!(resident_gateway.scrub_calls, 3);
-        assert!(materializer.mm_ready_failure_cleanup_pending());
-        assert_eq!(
-            materializer.rollback_published_pages(
-                &mut lifecycle,
-                &mut resident_gateway,
-                &mut external_objects,
-                &mut endpoint_waits,
-                &mut resident,
-            ),
-            Ok(BootPublishedRollbackOutcome::MemoryReclaimed)
-        );
-        assert_eq!(resident_gateway.scrub_calls, 22);
-        assert_eq!(materializer.record(0, 0), None);
-        assert_eq!(
-            materializer.rollback_published_pages(
-                &mut lifecycle,
-                &mut resident_gateway,
-                &mut external_objects,
-                &mut endpoint_waits,
-                &mut resident,
-            ),
-            Ok(BootPublishedRollbackOutcome::MemoryReclaimed)
-        );
-        assert_eq!(resident_gateway.scrub_calls, 22);
-        assert!(materializer.mm_ready_failure_cleanup_pending());
-
-        let root_spaces = core::array::from_fn::<_, 3, _>(|root_index| {
-            ledger
-                .root_materialization_receipt(root_index)
-                .unwrap()
-                .address_space()
-        });
-        let mm_wait_thread =
-            ThreadKey::new(mm_start.thread.slot, mm_start.thread.generation).unwrap();
-        endpoint_waits
-            .preflight_unbind_thread(mm_wait_thread)
-            .unwrap();
-        // SAFETY: the immediately preceding exact preflight fixed this test-only WaitCore slot.
-        unsafe { endpoint_waits.commit_unbind_thread(mm_wait_thread) };
-        let mut ipc = IpcAuthority::new(
-            &mut endpoint_arena,
-            &mut invocations,
-            &mut replies,
-            &mut endpoint_waits,
-        );
-        assert!(matches!(
-            materializer.finalize_mm_ready_failure_roots(
-                &ledger,
-                &mut lifecycle,
-                &mut ipc,
-                &mut handoff,
-                &mut machine_facets,
-                &mut DeviceAuthority::<0, 0>::new(),
-                &mut external_objects,
-                &mut resident,
-            ),
-            Err(BootMaterializerError::AuthorityRejected(
-                KernelStatus::StaleHandle | KernelStatus::InvalidHandle
-            ))
-        ));
-        assert_eq!(
-            lifecycle.process_lifecycle(service_process),
-            Ok(ProcessLifecycle::Completed)
-        );
-        assert_eq!(
-            lifecycle.process_lifecycle(mm_process),
-            Ok(ProcessLifecycle::Reclaiming)
-        );
-        assert_eq!(handoff.phase(), BootMemoryHandoffPhase::Failed);
-        assert_eq!(
-            materializer.retire_mm_ready_failure_generation(&ledger, &lifecycle, &handoff),
-            Err(BootMaterializerError::WrongPhase)
-        );
-        ipc.wait_core_mut().bind_thread(mm_wait_thread).unwrap();
-        materializer
-            .finalize_mm_ready_failure_roots(
-                &ledger,
-                &mut lifecycle,
-                &mut ipc,
-                &mut handoff,
-                &mut machine_facets,
-                &mut DeviceAuthority::<0, 0>::new(),
-                &mut external_objects,
-                &mut resident,
-            )
-            .unwrap();
-        assert_eq!(handoff.phase(), BootMemoryHandoffPhase::Vacant);
-        for process in [pm_process, mm_process, service_process] {
-            assert_eq!(
-                lifecycle.process_lifecycle(process),
-                Ok(ProcessLifecycle::Completed)
-            );
-        }
-        for address_space in root_spaces {
-            let space = ObjectRef::new(
-                HandleType::AddressSpace,
-                address_space.slot,
-                address_space.generation,
-            )
-            .unwrap();
-            assert_eq!(
-                lifecycle.address_space_phase(space),
-                Ok(AddressSpacePhase::Reclaimed)
-            );
-        }
-        assert_eq!(
-            lifecycle.completion_record(mm_process).unwrap().termination,
-            *failed.value()
-        );
-        assert!(materializer.mm_ready_failure_cleanup_pending());
-        materializer
-            .finalize_mm_ready_failure_roots(
-                &ledger,
-                &mut lifecycle,
-                &mut ipc,
-                &mut handoff,
-                &mut machine_facets,
-                &mut DeviceAuthority::<0, 0>::new(),
-                &mut external_objects,
-                &mut resident,
-            )
-            .unwrap();
-        assert_eq!(handoff.phase(), BootMemoryHandoffPhase::Vacant);
-        let retired = materializer
-            .retire_mm_ready_failure_generation(&ledger, &lifecycle, &handoff)
-            .unwrap();
-        assert_eq!(retired.generation(), ledger.health().unwrap().generation);
-        assert_eq!(retired.failed_handoff(), handoff_object);
-        assert_eq!(retired.released_objects(), 9);
-        assert_eq!(retired.released_mappings(), 9);
-        assert_eq!(retired.released_pages(), 21);
-        assert_eq!(retired.released_root_launches(), 3);
-        assert_eq!(retired.released_address_spaces(), 3);
-        assert_ne!(retired.cleanup_digest(), [0; 32]);
-        assert!(!materializer.mm_ready_failure_cleanup_pending());
-        assert_eq!(
-            materializer
-                .retire_mm_ready_failure_generation(&ledger, &lifecycle, &handoff)
-                .unwrap(),
-            retired
-        );
-        assert_eq!(handoff.phase(), BootMemoryHandoffPhase::Vacant);
+        assert_eq!(ledger.mm_initialization_diagnostic(), Some(latest));
+        assert_eq!(handoff.phase(), BootMemoryHandoffPhase::Committed);
     }
 
     #[test]

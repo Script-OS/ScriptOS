@@ -28,7 +28,7 @@ use shared::{
         BootHandleSourceKind, InitialHandleIntent, RootImageMappingKind,
         MAX_INITIAL_HANDLE_ENTRIES, MAX_ROOT_IMAGE_MAPPINGS, NO_MAPPING_INDEX, ROOT_PAGE_BYTES,
     },
-    kernel_abi::{AbsoluteDeadline, HandleType, KernelStatus},
+    kernel_abi::{AbsoluteDeadline, HandleType, KernelStatus, MmInitializationFailureStage},
 };
 
 use security::{Deadline, GrantBounds, GrantCeiling, Rights};
@@ -41,17 +41,15 @@ use crate::{
     boot_generation_ledger::{
         boot_root_input_digest, BootCapacityReservationReceipt, BootGenerationHealth,
         BootGenerationLedger, BootGenerationLedgerError, BootGenerationMaterialization,
-        BootGenerationPhase, BootGenerationRollbackReceipt, BootGenerationUnhealthyReason,
-        BootGenerationWaitCommit, BootResidentMaterializationReceipt,
-        BootRootMaterializationReceipt, PreparedBootPmStart, PreparedBootRootStart,
+        BootGenerationRollbackReceipt, BootGenerationWaitCommit, BootMmInitializationDiagnostic,
+        BootResidentMaterializationReceipt, BootRootMaterializationReceipt, PreparedBootPmStart,
+        PreparedBootRootStart,
     },
     boot_layout::{BootMappingPlacement, BootRootLayoutPlan},
     boot_machine_facets::{
         BootMachineFacetAuthority, BootMachineFacetBinding, PreparedBootMachineFacetActivation,
     },
-    boot_memory_handoff::{
-        BootMemoryHandoffAuthority, BootMemoryHandoffFailureReleaseReceipt, BootObjectRouter,
-    },
+    boot_memory_handoff::{BootMemoryHandoffAuthority, BootObjectRouter},
     boot_start::{terminate_boot_pm_ready_failed_from_materializer, BootPmTerminationError},
     capability::{HandleTableSnapshotId, ObjectAccess, ObjectRef, PreparedBootInitialHandle},
     device::{BootDeviceReservationSpec, DeviceAuthority},
@@ -65,19 +63,18 @@ use crate::{
         PreparedResidentInstall, PreparedResidentRelease, PreparedResidentSlot,
         ResidentContentReceipt, ResidentPageAuthority, ResidentPageSource, ScrubbedResidentReceipt,
     },
-    ipc_core::{IpcAuthority, IpcProviderDeath},
     lifecycle::{
         AddressSpaceId, AddressSpacePhase, AssemblyRevision, BootGenerationId, BootRootLaunchDraft,
         BootRootLaunchSpec, BootStartFailedHandback, BootStartPublicationEffects,
-        BoundExecutionContext, ChargeOwner, CompletionRecord, ExecutionSubject, ExitOperationId,
-        InitialLayoutSeal, InitialMappingPopulation, InitialPagerMode, LaunchOperationId,
-        MappingId, MappingObjectBinding, MappingObjectKind, MappingRecord, MemoryObjectId,
-        PackageInstanceId, PageShareMode, PreparedBootLaunchCapacity, PreparedBootLayoutRollback,
+        BoundExecutionContext, ChargeOwner, ExecutionSubject, ExitOperationId, InitialLayoutSeal,
+        InitialMappingPopulation, InitialPagerMode, LaunchOperationId, MappingId,
+        MappingObjectBinding, MappingObjectKind, MappingRecord, MemoryObjectId, PackageInstanceId,
+        PageShareMode, PreparedBootLaunchCapacity, PreparedBootLayoutRollback,
         PreparedBootRootLaunchHandback, PreparedBootRootLaunchPlan, PreparedBootRootReady,
-        PreparedBootTerminalLayoutRollback, PreparedInitialLayoutSeal, PreparedInitialMapping,
-        PreparedInitialMappingRemoval, PreparedMappingSlot, ProcessHandleTableAccess,
-        ProcessPublicationAccess, RootRoleId, SecurityScopeId, StartCommitAuthority, StartFact,
-        TerminationActor, TerminationCause, TerminationFact, WorkspaceId,
+        PreparedInitialLayoutSeal, PreparedInitialMapping, PreparedInitialMappingRemoval,
+        PreparedMappingSlot, ProcessHandleTableAccess, ProcessPublicationAccess, RootRoleId,
+        SecurityScopeId, StartCommitAuthority, StartFact, TerminationActor, TerminationCause,
+        TerminationFact, WorkspaceId,
     },
     vm,
     wait::{WaitCore, WakeBatch},
@@ -88,7 +85,6 @@ const OBJECT_REGISTRY_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootMemoryObjectRegistry
 const CAPACITY_RECEIPT_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootCapacityJournal v2\0";
 const ROOT_MATERIALIZATION_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootRootMaterialization v2\0";
 const MATERIALIZER_ROLLBACK_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootMaterializerRollback v1\0";
-const FAILED_GENERATION_CLEANUP_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootFailedGenerationCleanup v1\0";
 pub(crate) const MAX_BOOT_MEMORY_OBJECTS: usize = MAX_BOOT_ROOTS * MAX_ROOT_IMAGE_MAPPINGS;
 pub(crate) const MAX_BOOT_RESIDENT_PAGES: usize = vm::PRODUCTION_VM_LEAF_ATTACHMENTS;
 pub(crate) const MAX_BOOT_INITIAL_HANDLES: usize = MAX_BOOT_ROOTS * MAX_INITIAL_HANDLE_ENTRIES;
@@ -487,65 +483,8 @@ impl BootMaterializerRollbackReceipt {
     }
 }
 
-/// Final audit fact for a generation whose resident source was already committed and whose MM
-/// then failed before first Ready. It is deliberately disjoint from
-/// [`BootMaterializerRollbackReceipt`]: there is no conversion to a source/ledger rollback and no
-/// capability to recover the retired materializer journal.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct BootFailedGenerationCleanupReceipt {
-    generation: BootGenerationId,
-    bundle_digest: [u8; 32],
-    source_lease_epoch: u64,
-    root_mask: u16,
-    failed_handoff: ObjectRef,
-    failure_digest: [u8; 32],
-    released_objects: u32,
-    released_mappings: u32,
-    released_pages: u64,
-    released_root_launches: u32,
-    released_address_spaces: u32,
-    cleanup_digest: [u8; 32],
-}
-
-impl BootFailedGenerationCleanupReceipt {
-    pub(crate) const fn generation(self) -> BootGenerationId {
-        self.generation
-    }
-
-    pub(crate) const fn failed_handoff(self) -> ObjectRef {
-        self.failed_handoff
-    }
-
-    pub(crate) const fn released_objects(self) -> u32 {
-        self.released_objects
-    }
-
-    pub(crate) const fn released_mappings(self) -> u32 {
-        self.released_mappings
-    }
-
-    pub(crate) const fn released_pages(self) -> u64 {
-        self.released_pages
-    }
-
-    pub(crate) const fn released_root_launches(self) -> u32 {
-        self.released_root_launches
-    }
-
-    pub(crate) const fn released_address_spaces(self) -> u32 {
-        self.released_address_spaces
-    }
-
-    pub(crate) const fn cleanup_digest(self) -> [u8; 32] {
-        self.cleanup_digest
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BootPublishedRollbackOutcome {
-    /// Mapping/PTE/resident/backing cleanup is complete, but the failed generation still owns
-    /// terminal Process/HandleTable/AddressSpace/LaunchAuthority and handoff cleanup obligations.
-    MemoryReclaimed,
     /// Every materializer-owned lifecycle and memory resource is retired; only this variant may
     /// be bridged into a generation rollback receipt.
     Retired(BootMaterializerRollbackReceipt),
@@ -556,7 +495,6 @@ impl BootPublishedRollbackOutcome {
     pub(crate) const fn retired_receipt(self) -> Option<BootMaterializerRollbackReceipt> {
         match self {
             Self::Retired(receipt) => Some(receipt),
-            Self::MemoryReclaimed => None,
         }
     }
 }
@@ -582,15 +520,6 @@ enum BootMaterializerPhase {
     PmReadyFailurePending,
     PmStartFailed,
     MmStarted,
-    MmReadyFailurePending,
-    MmReadyFailureIpcReclaimed,
-    MmReadyFailureAllIpcReclaimed,
-    MmReadyFailureLayoutsRollback,
-    MmReadyFailureRollbackPrepared,
-    MmReadyFailureRollbackDetached,
-    MmReadyFailureMemoryReclaimed,
-    MmReadyFailureRootsFinalizing,
-    MmReadyFailureRootsFinalized,
     MmStartFailed,
     LaunchDraftsFailed,
     LaunchHandbackD90,
@@ -919,9 +848,6 @@ pub(crate) struct BootRootMaterializer<
     reserved_launch_count: usize,
     drafted_launch_count: usize,
     handback_count: usize,
-    terminal_finalized_root_count: usize,
-    failed_handoff_release: Option<BootMemoryHandoffFailureReleaseReceipt>,
-    failed_generation_cleanup_receipt: Option<BootFailedGenerationCleanupReceipt>,
     mapping_phases: [BootMappingJournalPhase; OBJECTS],
     mapping_tokens: [MaybeUninit<PreparedMappingSlot>; OBJECTS],
     prepared_mapping_tokens: [MaybeUninit<PreparedInitialMapping>; OBJECTS],
@@ -1027,9 +953,6 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
             core::ptr::addr_of_mut!((*this).reserved_launch_count).write(0);
             core::ptr::addr_of_mut!((*this).drafted_launch_count).write(0);
             core::ptr::addr_of_mut!((*this).handback_count).write(0);
-            core::ptr::addr_of_mut!((*this).terminal_finalized_root_count).write(0);
-            core::ptr::addr_of_mut!((*this).failed_handoff_release).write(None);
-            core::ptr::addr_of_mut!((*this).failed_generation_cleanup_receipt).write(None);
             core::ptr::addr_of_mut!((*this).mapping_phases)
                 .write([BootMappingJournalPhase::Empty; OBJECTS]);
             core::ptr::addr_of_mut!((*this).mapping_tokens)
@@ -3780,528 +3703,53 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
         ))
     }
 
-    /// Terminate SYSTEM MM before its first Ready publication without pretending that registry
-    /// import occurred. All fallible checks cover the current Live MM identity, Armed handoff,
-    /// materializer registry, ledger terminal readiness and the empty MM child-launch closure.
-    /// The commit freezes MM, records the handoff failure and poisons the generation; physical
-    /// D90/page/endpoint cleanup remains owned by this journal in `MmReadyFailurePending`.
-    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
-    pub(crate) fn fail_mm_ready<
-        const PROCESSES: usize,
-        const THREADS: usize,
-        const PERMITS: usize,
-        const HANDLES: usize,
-        const ADDRESS_SPACES: usize,
-        const AUTHORITIES: usize,
-        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
-        const VM_POOL: usize,
-        const ENDPOINTS: usize,
-        const QUEUE: usize,
-        const WAIT_THREADS: usize,
-        const WAIT_SOURCES: usize,
-        const WAIT_REGISTRATIONS: usize,
-    >(
-        &mut self,
+    /// Persist a bounded MM initialization observation without changing lifecycle, generation,
+    /// materializer or handoff phase. The caller identity is an unforgeable lifecycle token; the
+    /// unique handoff object and registry are re-derived from this journal, and the authority must
+    /// still prove the exact object Armed for the same StartFact.
+    pub(crate) fn record_mm_initialization_failure<C: BootMonotonicSource>(
+        &self,
         ledger: &mut BootGenerationLedger,
-        lifecycle: &mut StartCommitAuthority<
-            PROCESSES,
-            THREADS,
-            PERMITS,
-            HANDLES,
-            ADDRESS_SPACES,
-            AUTHORITIES,
-            PUB,
-            VM_POOL,
-        >,
-        endpoints: &mut EndpointAuthority<
-            '_,
-            ENDPOINTS,
-            QUEUE,
-            WAIT_THREADS,
-            WAIT_SOURCES,
-            WAIT_REGISTRATIONS,
-        >,
-        handoff: &mut BootMemoryHandoffAuthority,
-        mm_process: ObjectRef,
-        exit: ExitOperationId,
-        status: u32,
+        handoff: &BootMemoryHandoffAuthority,
+        clock: &mut C,
+        caller: PreparedBootRootReady,
+        presented_handoff: ObjectRef,
+        stage: MmInitializationFailureStage,
+        status: KernelStatus,
         failure_digest: [u8; 32],
-    ) -> Result<BootGenerationWaitCommit<TerminationFact, WAIT_THREADS>, BootMaterializerError>
-    {
-        if self.phase == BootMaterializerPhase::MmReadyFailurePending {
-            let handoff_object = self.mm_handoff_object()?;
-            let handoff_fact = handoff
-                .failed_fact(handoff_object)
-                .map_err(BootMaterializerError::AuthorityRejected)?;
-            let (verified_object, registry) =
-                self.preflight_mm_started_context(handoff_fact.start())?;
-            if verified_object != handoff_object
-                || handoff_fact.start().process != mm_process
-                || handoff_fact.registry_snapshot_digest() != registry.registry_digest()
-                || handoff_fact.failure_digest() != failure_digest
-            {
-                return Err(BootMaterializerError::WrongTransaction);
-            }
-            ledger
-                .observe_root_ready_failure(mm_process, failure_digest)
-                .map_err(BootMaterializerError::LedgerRejected)?;
-            let recorded = ledger
-                .root_termination_fact(mm_process)
-                .map_err(BootMaterializerError::LedgerRejected)?
-                .ok_or(BootMaterializerError::WrongTransaction)?;
-            let lifecycle_fact = lifecycle
-                .termination_fact(mm_process)
-                .map_err(BootMaterializerError::AuthorityRejected)?;
-            if recorded != lifecycle_fact
-                || recorded.exit != exit
-                || recorded.cause != TerminationCause::InitializationFailed
-                || recorded.actor != TerminationActor::ProcessSelf
-                || recorded.status != u64::from(status)
-            {
-                return Err(BootMaterializerError::WrongTransaction);
-            }
-            return Ok(BootGenerationWaitCommit::new(recorded, WakeBatch::new()));
-        }
+    ) -> Result<BootMmInitializationDiagnostic, BootMaterializerError> {
         if self.phase != BootMaterializerPhase::MmStarted {
             return Err(BootMaterializerError::WrongPhase);
         }
-
-        let caller = lifecycle
-            .preflight_boot_root_ready(mm_process)
-            .map_err(BootMaterializerError::AuthorityRejected)?;
         let start = caller.into_start_fact();
-        let (handoff_object, registry) = self.preflight_mm_started_context(start)?;
-        let handoff_plan = handoff
-            .preflight_ready_failure(handoff_object, start, failure_digest)
-            .map_err(BootMaterializerError::AuthorityRejected)?;
-        if handoff_plan.fact().registry_snapshot_digest() != registry.registry_digest() {
+        let (expected_handoff, registry) = self.preflight_mm_started_context(start)?;
+        if presented_handoff != expected_handoff {
             return Err(BootMaterializerError::WrongTransaction);
         }
-        let ledger_plan = ledger
-            .preflight_mm_ready_failure_with_wait(&handoff_plan, endpoints.wait_core_mut())
-            .map_err(BootMaterializerError::LedgerRejected)?;
-        let lifecycle_plan = lifecycle
-            .preflight_boot_mm_ready_failure_with_waits(
-                ledger_plan.root(),
-                exit,
-                u64::from(status),
-                endpoints.wait_core_mut(),
-            )
+        let handoff_fact = handoff
+            .armed_fact(expected_handoff, start)
             .map_err(BootMaterializerError::AuthorityRejected)?;
-
-        let termination = lifecycle
-            .commit_boot_mm_ready_failure_with_waits(lifecycle_plan, endpoints.wait_core_mut());
-        let handoff_fact = handoff.commit_ready_failure(handoff_plan);
-        let (_, wakes) = ledger
-            .commit_mm_ready_failure_with_wait(
-                ledger_plan,
+        if handoff_fact.registry_snapshot_digest() != registry.registry_digest() {
+            return Err(BootMaterializerError::WrongTransaction);
+        }
+        let observed_at = clock
+            .snapshot()
+            .map_err(|_| BootMaterializerError::ClockUnavailable)?;
+        ledger
+            .record_mm_initialization_diagnostic(
                 handoff_fact,
-                termination,
-                endpoints.wait_core_mut(),
+                stage,
+                status,
+                failure_digest,
+                observed_at,
             )
-            .into_parts();
-        self.phase = BootMaterializerPhase::MmReadyFailurePending;
-        Ok(BootGenerationWaitCommit::new(termination, wakes))
+            .map_err(BootMaterializerError::LedgerRejected)
     }
 
-    #[cfg(test)]
-    pub(crate) const fn mm_ready_failure_cleanup_pending(&self) -> bool {
-        matches!(
-            self.phase,
-            BootMaterializerPhase::MmReadyFailurePending
-                | BootMaterializerPhase::MmReadyFailureIpcReclaimed
-                | BootMaterializerPhase::MmReadyFailureAllIpcReclaimed
-                | BootMaterializerPhase::MmReadyFailureLayoutsRollback
-                | BootMaterializerPhase::MmReadyFailureRollbackPrepared
-                | BootMaterializerPhase::MmReadyFailureRollbackDetached
-                | BootMaterializerPhase::MmReadyFailureMemoryReclaimed
-                | BootMaterializerPhase::MmReadyFailureRootsFinalizing
-                | BootMaterializerPhase::MmReadyFailureRootsFinalized
-        )
-    }
-
-    /// First monotonic physical-cleanup step after SYSTEM MM fails before Ready. The logical
-    /// failure transaction already froze the exact Process and retained this materializer as the
-    /// sole registry owner. This bridge now begins D90 reclaim, closes every provider Endpoint and
-    /// pending Invocation through the full IPC authority, and consumes its opaque receipt iff the
-    /// frozen lifecycle snapshot says MM published a provider surface. It deliberately leaves the
-    /// initial HandleTable, AddressSpace and resident/backing journal intact for later substages.
+    /// Transfer the fully verified registry to SYSTEM MM and publish first Ready in one composite.
+    /// Gateway prepare is the last fallible step; import commit, journal retirement, handoff
+    /// commit and Ready publication are one infallible mutation gate.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn reclaim_mm_ready_failure_ipc<
-        const PROCESSES: usize,
-        const THREADS: usize,
-        const PERMITS: usize,
-        const HANDLES: usize,
-        const ADDRESS_SPACES: usize,
-        const AUTHORITIES: usize,
-        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
-        const VM_POOL: usize,
-        const ENDPOINTS: usize,
-        const QUEUE: usize,
-        const INVOCATIONS: usize,
-        const REPLIES: usize,
-        const IPC_THREADS: usize,
-        const IPC_SOURCES: usize,
-        const IPC_REGISTRATIONS: usize,
-        O: ObjectAccess,
-    >(
-        &mut self,
-        ledger: &BootGenerationLedger,
-        lifecycle: &mut StartCommitAuthority<
-            PROCESSES,
-            THREADS,
-            PERMITS,
-            HANDLES,
-            ADDRESS_SPACES,
-            AUTHORITIES,
-            PUB,
-            VM_POOL,
-        >,
-        ipc: &mut IpcAuthority<
-            '_,
-            ENDPOINTS,
-            QUEUE,
-            INVOCATIONS,
-            REPLIES,
-            IPC_THREADS,
-            IPC_SOURCES,
-            IPC_REGISTRATIONS,
-        >,
-        handoff: &BootMemoryHandoffAuthority,
-        external_objects: &mut O,
-        mm_process: ObjectRef,
-        exit: ExitOperationId,
-        now: Deadline,
-    ) -> Result<IpcProviderDeath<IPC_THREADS>, BootMaterializerError> {
-        if !matches!(
-            self.phase,
-            BootMaterializerPhase::MmReadyFailurePending
-                | BootMaterializerPhase::MmReadyFailureIpcReclaimed
-        ) {
-            return Err(BootMaterializerError::WrongPhase);
-        }
-        let handoff_object = self.mm_handoff_object()?;
-        let handoff_fact = handoff
-            .failed_fact(handoff_object)
-            .map_err(BootMaterializerError::AuthorityRejected)?;
-        let (verified_object, registry) =
-            self.preflight_mm_started_context(handoff_fact.start())?;
-        if verified_object != handoff_object
-            || handoff_fact.start().process != mm_process
-            || handoff_fact.registry_snapshot_digest() != registry.registry_digest()
-        {
-            return Err(BootMaterializerError::WrongTransaction);
-        }
-        let recorded = ledger
-            .root_termination_fact(mm_process)
-            .map_err(BootMaterializerError::LedgerRejected)?
-            .ok_or(BootMaterializerError::WrongTransaction)?;
-        let lifecycle_fact = lifecycle
-            .termination_fact(mm_process)
-            .map_err(BootMaterializerError::AuthorityRejected)?;
-        if recorded != lifecycle_fact
-            || recorded.exit != exit
-            || recorded.cause != TerminationCause::InitializationFailed
-            || recorded.actor != TerminationActor::ProcessSelf
-        {
-            return Err(BootMaterializerError::WrongTransaction);
-        }
-        let requires_ipc = lifecycle
-            .reclaim_requires_ipc(mm_process, exit)
-            .map_err(BootMaterializerError::AuthorityRejected)?;
-        lifecycle
-            .begin_reclaim(mm_process, exit)
-            .map_err(BootMaterializerError::AuthorityRejected)?;
-        let death = {
-            let table = lifecycle
-                .reclaim_table(mm_process)
-                .map_err(BootMaterializerError::AuthorityRejected)?;
-            ipc.provider_died(mm_process, table, external_objects, now)
-                .map_err(BootMaterializerError::AuthorityRejected)?
-        };
-        if requires_ipc {
-            lifecycle
-                .record_ipc_reclaim_receipt(mm_process, exit, death.receipt())
-                .map_err(BootMaterializerError::AuthorityRejected)?;
-        }
-        self.phase = BootMaterializerPhase::MmReadyFailureIpcReclaimed;
-        Ok(death)
-    }
-
-    /// Close the second and last possibly-published provider surface only after the existing PM
-    /// termination composite has frozen PM and terminalized every still-unstarted root. Before MM
-    /// Ready, policy permits only PM and MM to have reached StartCommit; proving every root's
-    /// ledger/lifecycle termination pair keeps the later whole-generation page rollback dense and
-    /// avoids inventing a per-root sparse registry.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn reclaim_pm_after_mm_ready_failure_ipc<
-        const PROCESSES: usize,
-        const THREADS: usize,
-        const PERMITS: usize,
-        const HANDLES: usize,
-        const ADDRESS_SPACES: usize,
-        const AUTHORITIES: usize,
-        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
-        const VM_POOL: usize,
-        const ENDPOINTS: usize,
-        const QUEUE: usize,
-        const INVOCATIONS: usize,
-        const REPLIES: usize,
-        const IPC_THREADS: usize,
-        const IPC_SOURCES: usize,
-        const IPC_REGISTRATIONS: usize,
-        O: ObjectAccess,
-    >(
-        &mut self,
-        ledger: &BootGenerationLedger,
-        lifecycle: &mut StartCommitAuthority<
-            PROCESSES,
-            THREADS,
-            PERMITS,
-            HANDLES,
-            ADDRESS_SPACES,
-            AUTHORITIES,
-            PUB,
-            VM_POOL,
-        >,
-        ipc: &mut IpcAuthority<
-            '_,
-            ENDPOINTS,
-            QUEUE,
-            INVOCATIONS,
-            REPLIES,
-            IPC_THREADS,
-            IPC_SOURCES,
-            IPC_REGISTRATIONS,
-        >,
-        handoff: &BootMemoryHandoffAuthority,
-        external_objects: &mut O,
-        pm_process: ObjectRef,
-        exit: ExitOperationId,
-        now: Deadline,
-    ) -> Result<IpcProviderDeath<IPC_THREADS>, BootMaterializerError> {
-        if !matches!(
-            self.phase,
-            BootMaterializerPhase::MmReadyFailureIpcReclaimed
-                | BootMaterializerPhase::MmReadyFailureAllIpcReclaimed
-        ) {
-            return Err(BootMaterializerError::WrongPhase);
-        }
-        let handoff_object = self.mm_handoff_object()?;
-        let handoff_fact = handoff
-            .failed_fact(handoff_object)
-            .map_err(BootMaterializerError::AuthorityRejected)?;
-        let (verified_object, registry) =
-            self.preflight_mm_started_context(handoff_fact.start())?;
-        if verified_object != handoff_object
-            || handoff_fact.registry_snapshot_digest() != registry.registry_digest()
-        {
-            return Err(BootMaterializerError::WrongTransaction);
-        }
-
-        let pm_root_index = self.blueprint.pm_root_index as usize;
-        let mm_root_index = self.blueprint.mm_root_index as usize;
-        let expected_started = (1u16 << pm_root_index) | (1u16 << mm_root_index);
-        let health = ledger
-            .health()
-            .ok_or(BootMaterializerError::WrongTransaction)?;
-        if health.started_mask != expected_started
-            || health.ready_mask != 1u16 << pm_root_index
-            || self.drafted_launch_count != self.blueprint.root_count as usize
-        {
-            return Err(BootMaterializerError::WrongTransaction);
-        }
-
-        let mut pm_termination = None;
-        for root_index in 0..self.blueprint.root_count as usize {
-            // SAFETY: both accepted phases retain the complete launch-draft prefix as the exact
-            // identity journal for this failed generation.
-            let process =
-                unsafe { self.root_launch_drafts[root_index].assume_init_ref() }.process();
-            let recorded = ledger
-                .root_termination_fact(process)
-                .map_err(BootMaterializerError::LedgerRejected)?
-                .ok_or(BootMaterializerError::WrongTransaction)?;
-            let lifecycle_fact = lifecycle
-                .termination_fact(process)
-                .map_err(BootMaterializerError::AuthorityRejected)?;
-            if recorded != lifecycle_fact {
-                return Err(BootMaterializerError::WrongTransaction);
-            }
-            if root_index == pm_root_index {
-                pm_termination = Some(recorded);
-            }
-        }
-        let pm_termination = pm_termination.ok_or(BootMaterializerError::WrongTransaction)?;
-        if pm_termination.process != pm_process
-            || pm_termination.exit != exit
-            || matches!(
-                pm_termination.cause,
-                TerminationCause::StartFailed | TerminationCause::InitializationFailed
-            )
-        {
-            return Err(BootMaterializerError::WrongTransaction);
-        }
-
-        let requires_ipc = lifecycle
-            .reclaim_requires_ipc(pm_process, exit)
-            .map_err(BootMaterializerError::AuthorityRejected)?;
-        lifecycle
-            .begin_reclaim(pm_process, exit)
-            .map_err(BootMaterializerError::AuthorityRejected)?;
-        let death = {
-            let table = lifecycle
-                .reclaim_table(pm_process)
-                .map_err(BootMaterializerError::AuthorityRejected)?;
-            ipc.provider_died(pm_process, table, external_objects, now)
-                .map_err(BootMaterializerError::AuthorityRejected)?
-        };
-        if requires_ipc {
-            lifecycle
-                .record_ipc_reclaim_receipt(pm_process, exit, death.receipt())
-                .map_err(BootMaterializerError::AuthorityRejected)?;
-        }
-        self.phase = BootMaterializerPhase::MmReadyFailureAllIpcReclaimed;
-        Ok(death)
-    }
-
-    /// Move every exact failed-generation AddressSpace into lifecycle's teardown-only rollback
-    /// state. All roots are prepared before the first transition; after commit, ordinary mapping
-    /// construction remains structurally unavailable and later page-detach failure can only retry
-    /// forward against the same dense materializer journal.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn begin_mm_ready_failure_layout_rollback<
-        const PROCESSES: usize,
-        const THREADS: usize,
-        const PERMITS: usize,
-        const HANDLES: usize,
-        const ADDRESS_SPACES: usize,
-        const AUTHORITIES: usize,
-        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
-        const VM_POOL: usize,
-    >(
-        &mut self,
-        ledger: &BootGenerationLedger,
-        lifecycle: &mut StartCommitAuthority<
-            PROCESSES,
-            THREADS,
-            PERMITS,
-            HANDLES,
-            ADDRESS_SPACES,
-            AUTHORITIES,
-            PUB,
-            VM_POOL,
-        >,
-        handoff: &BootMemoryHandoffAuthority,
-    ) -> Result<(), BootMaterializerError> {
-        if self.phase == BootMaterializerPhase::MmReadyFailureLayoutsRollback {
-            for root_index in 0..self.blueprint.root_count as usize {
-                let root = self
-                    .blueprint
-                    .root(root_index)
-                    .ok_or(BootMaterializerError::WrongRoot)?;
-                // SAFETY: the committed rollback phase retains the complete draft identity
-                // prefix; no launch token is consumed by the layout transition.
-                let process =
-                    unsafe { self.root_launch_drafts[root_index].assume_init_ref() }.process();
-                let termination = ledger
-                    .root_termination_fact(process)
-                    .map_err(BootMaterializerError::LedgerRejected)?
-                    .ok_or(BootMaterializerError::WrongTransaction)?;
-                lifecycle
-                    .validate_boot_terminal_layout_rollback(
-                        process,
-                        termination.exit,
-                        self.generation,
-                        root.role,
-                        self.root_seal_digests[root_index]
-                            .ok_or(BootMaterializerError::WrongPhase)?,
-                    )
-                    .map_err(BootMaterializerError::AuthorityRejected)?;
-            }
-            return Ok(());
-        }
-        if self.phase != BootMaterializerPhase::MmReadyFailureAllIpcReclaimed {
-            return Err(BootMaterializerError::WrongPhase);
-        }
-        let handoff_object = self.mm_handoff_object()?;
-        let handoff_fact = handoff
-            .failed_fact(handoff_object)
-            .map_err(BootMaterializerError::AuthorityRejected)?;
-        let (verified_object, registry) =
-            self.preflight_mm_started_context(handoff_fact.start())?;
-        if verified_object != handoff_object
-            || handoff_fact.registry_snapshot_digest() != registry.registry_digest()
-        {
-            return Err(BootMaterializerError::WrongTransaction);
-        }
-
-        for root_index in 0..self.blueprint.root_count as usize {
-            self.blueprint
-                .root(root_index)
-                .ok_or(BootMaterializerError::WrongRoot)?;
-            self.root_seal_digests[root_index].ok_or(BootMaterializerError::WrongPhase)?;
-            // SAFETY: AllIpcReclaimed retains the complete canonical draft prefix.
-            let process =
-                unsafe { self.root_launch_drafts[root_index].assume_init_ref() }.process();
-            let termination = ledger
-                .root_termination_fact(process)
-                .map_err(BootMaterializerError::LedgerRejected)?
-                .ok_or(BootMaterializerError::WrongTransaction)?;
-            let lifecycle_fact = lifecycle
-                .termination_fact(process)
-                .map_err(BootMaterializerError::AuthorityRejected)?;
-            if termination != lifecycle_fact {
-                return Err(BootMaterializerError::WrongTransaction);
-            }
-        }
-
-        let mut prepared =
-            [const { MaybeUninit::<PreparedBootTerminalLayoutRollback>::uninit() }; MAX_BOOT_ROOTS];
-        let mut prepared_count = 0usize;
-        for root_index in 0..self.blueprint.root_count as usize {
-            let root = self
-                .blueprint
-                .root(root_index)
-                .expect("failed-generation preflight fixed every canonical root");
-            // SAFETY: AllIpcReclaimed retains the complete canonical draft prefix.
-            let process =
-                unsafe { self.root_launch_drafts[root_index].assume_init_ref() }.process();
-            let termination = ledger
-                .root_termination_fact(process)
-                .expect("failed-generation preflight fixed the ledger root")
-                .expect("failed-generation preflight fixed its termination fact");
-            let token = match lifecycle.prepare_boot_terminal_layout_rollback(
-                process,
-                termination.exit,
-                self.generation,
-                root.role,
-                self.root_seal_digests[root_index]
-                    .expect("failed-generation preflight fixed the seal digest"),
-            ) {
-                Ok(token) => token,
-                Err(status) => {
-                    for token in prepared.iter_mut().take(prepared_count).rev() {
-                        // SAFETY: prepare is effect-free and initialized only this prefix.
-                        unsafe { token.assume_init_drop() };
-                    }
-                    return Err(BootMaterializerError::AuthorityRejected(status));
-                }
-            };
-            prepared[root_index].write(token);
-            prepared_count += 1;
-        }
-        for token in prepared.iter_mut().take(prepared_count) {
-            // SAFETY: full-batch preflight initialized the prefix; every token commits once.
-            lifecycle.commit_boot_terminal_layout_rollback(unsafe { token.assume_init_read() });
-        }
-        self.phase = BootMaterializerPhase::MmReadyFailureLayoutsRollback;
-        Ok(())
-    }
-
-    /// SYSTEM MM 的第二线性化点。caller 只能来自当前 Live MM Process；presented handoff
-    /// 必须是其 sealed initial table 中的唯一 object。所有 fallible kernel checks 先完成，
-    /// gateway prepare 是最后一个可失败点，之后的 ownership/retirement/Ready commit 不可失败。
     pub(crate) fn commit_boot_memory_handoff_and_mm_ready<
         G: BootMemoryImportGateway,
         const WAIT_THREADS: usize,
@@ -4493,21 +3941,15 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
         Ok((roots, registry, transfer_digest))
     }
 
-    /// Shared preflight for the two mutually exclusive exits from `MmStarted`: successful
-    /// registry import or first-Ready failure. It verifies one exact MM StartFact, the unique
-    /// handoff object and the complete materializer registry before either path may mutate state.
+    /// Shared preflight for successful registry import and non-terminal initialization
+    /// diagnostics. It verifies one exact MM StartFact, the unique handoff object and the complete
+    /// materializer registry before either path may observe or mutate state.
     fn preflight_mm_started_context(
         &self,
         start: StartFact,
     ) -> Result<(ObjectRef, BootObjectRegistryReceipt), BootMaterializerError> {
-        if !matches!(
-            self.phase,
-            BootMaterializerPhase::MmStarted
-                | BootMaterializerPhase::MmReadyFailurePending
-                | BootMaterializerPhase::MmReadyFailureIpcReclaimed
-                | BootMaterializerPhase::MmReadyFailureAllIpcReclaimed
-                | BootMaterializerPhase::MmReadyFailureLayoutsRollback
-        ) || self.drafted_launch_count != self.blueprint.root_count as usize
+        if self.phase != BootMaterializerPhase::MmStarted
+            || self.drafted_launch_count != self.blueprint.root_count as usize
             || self.reserved_launch_count != self.blueprint.root_count as usize
             || self.owned_address_space_count != self.blueprint.root_count as usize
             || self.object_count != self.blueprint.requirements.memory_objects as usize
@@ -4524,8 +3966,7 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
         if mm_root_index >= self.drafted_launch_count {
             return Err(BootMaterializerError::WrongPhase);
         }
-        // SAFETY: both accepted phases retain the complete canonical launch-draft prefix; the
-        // pending failure phase keeps it precisely for exact-idempotent recovery and cleanup.
+        // SAFETY: MmStarted retains the complete canonical launch-draft prefix.
         let mm_draft = unsafe { self.root_launch_drafts[mm_root_index].assume_init_ref() };
         let mm_seal_digest = self.root_seal_digests[mm_root_index]
             .filter(|digest| !digest_is_zero(digest))
@@ -4626,9 +4067,6 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
         self.reserved_launch_count = 0;
         self.drafted_launch_count = 0;
         self.handback_count = 0;
-        self.terminal_finalized_root_count = 0;
-        self.failed_handoff_release = None;
-        self.failed_generation_cleanup_receipt = None;
 
         self.mapping_phases.fill(BootMappingJournalPhase::Empty);
         for slot in &mut self.mapping_tokens {
@@ -5431,57 +4869,9 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
         if self.phase == BootMaterializerPhase::Retired {
             return Err(BootMaterializerError::WrongPhase);
         }
-        if self.phase == BootMaterializerPhase::MmReadyFailureMemoryReclaimed {
-            if self.reserved_page_count != 0
-                || self.reserved_mapping_count != 0
-                || self.object_count != 0
-            {
-                return Err(BootMaterializerError::WrongPhase);
-            }
-            for root_index in 0..self.blueprint.root_count as usize {
-                let root = self
-                    .blueprint
-                    .root(root_index)
-                    .ok_or(BootMaterializerError::WrongRoot)?;
-                // SAFETY: failed-generation memory cleanup retains the full canonical draft
-                // prefix until typed D90 finalization releases each root.
-                let process =
-                    unsafe { self.root_launch_drafts[root_index].assume_init_ref() }.process();
-                let termination = lifecycle
-                    .termination_fact(process)
-                    .map_err(BootMaterializerError::AuthorityRejected)?;
-                lifecycle
-                    .validate_boot_terminal_layout_rollback(
-                        process,
-                        termination.exit,
-                        self.generation,
-                        root.role,
-                        self.root_seal_digests[root_index]
-                            .ok_or(BootMaterializerError::WrongPhase)?,
-                    )
-                    .map_err(BootMaterializerError::AuthorityRejected)?;
-            }
-            return Ok(BootPublishedRollbackOutcome::MemoryReclaimed);
-        }
-        let mm_ready_failure = matches!(
-            self.phase,
-            BootMaterializerPhase::MmReadyFailureLayoutsRollback
-                | BootMaterializerPhase::MmReadyFailureRollbackPrepared
-                | BootMaterializerPhase::MmReadyFailureRollbackDetached
-        );
-        let (rollback_entry, rollback_prepared, rollback_detached) = if mm_ready_failure {
-            (
-                BootMaterializerPhase::MmReadyFailureLayoutsRollback,
-                BootMaterializerPhase::MmReadyFailureRollbackPrepared,
-                BootMaterializerPhase::MmReadyFailureRollbackDetached,
-            )
-        } else {
-            (
-                BootMaterializerPhase::PagesPublished,
-                BootMaterializerPhase::PublishedRollbackPrepared,
-                BootMaterializerPhase::PublishedRollbackDetached,
-            )
-        };
+        let rollback_entry = BootMaterializerPhase::PagesPublished;
+        let rollback_prepared = BootMaterializerPhase::PublishedRollbackPrepared;
+        let rollback_detached = BootMaterializerPhase::PublishedRollbackDetached;
         if matches!(
             self.phase,
             BootMaterializerPhase::InitialHandleProducersPrepared
@@ -5861,10 +5251,6 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
             fold_rollback_object(&mut self.rollback_digest_state, record);
             self.rollback_released_objects += 1;
         }
-        if mm_ready_failure {
-            self.phase = BootMaterializerPhase::MmReadyFailureMemoryReclaimed;
-            return Ok(BootPublishedRollbackOutcome::MemoryReclaimed);
-        }
         self.release_root_lifecycle_capacity(lifecycle, resident)?;
         self.root_scopes = [None; MAX_BOOT_ROOTS];
         self.root_receipts = [None; MAX_BOOT_ROOTS];
@@ -5890,622 +5276,6 @@ impl<const OBJECTS: usize, const PAGES: usize> BootRootMaterializer<OBJECTS, PAG
         ))
     }
 
-    /// Complete the D90-owned half of an MM-Ready failed generation after every resident page,
-    /// mapping and memory object has been detached and scrubbed. Roots finalize in reverse
-    /// canonical order. Each iteration performs all fallible lifecycle/WaitCore checks before an
-    /// infallible commit closes the exact HandleTable, reclaims its teardown-only AddressSpace,
-    /// recycles Process/Thread/permit publication and revokes the root LaunchAuthority.
-    ///
-    /// A failed MM handoff observation is consumed only by closing MM's exact table; the handoff
-    /// authority mints the retained receipt in that same release hook. `RootsFinalized` remains a
-    /// recoverable cleanup subphase: it does not retire this materializer or fabricate a source
-    /// rollback receipt for a source lease that was already consumed at RootsMaterialized.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn finalize_mm_ready_failure_roots<
-        const PROCESSES: usize,
-        const THREADS: usize,
-        const PERMITS: usize,
-        const HANDLES: usize,
-        const ADDRESS_SPACES: usize,
-        const AUTHORITIES: usize,
-        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
-        const VM_POOL: usize,
-        const ENDPOINTS: usize,
-        const QUEUE: usize,
-        const INVOCATIONS: usize,
-        const REPLIES: usize,
-        const IPC_THREADS: usize,
-        const IPC_SOURCES: usize,
-        const IPC_REGISTRATIONS: usize,
-        const RESIDENTS: usize,
-        const ATTACHMENTS: usize,
-        const DEVICES: usize,
-        const DEVICE_ATTACHMENTS: usize,
-        O: ObjectAccess,
-    >(
-        &mut self,
-        ledger: &BootGenerationLedger,
-        lifecycle: &mut StartCommitAuthority<
-            PROCESSES,
-            THREADS,
-            PERMITS,
-            HANDLES,
-            ADDRESS_SPACES,
-            AUTHORITIES,
-            PUB,
-            VM_POOL,
-        >,
-        ipc: &mut IpcAuthority<
-            '_,
-            ENDPOINTS,
-            QUEUE,
-            INVOCATIONS,
-            REPLIES,
-            IPC_THREADS,
-            IPC_SOURCES,
-            IPC_REGISTRATIONS,
-        >,
-        handoff: &mut BootMemoryHandoffAuthority,
-        machine_facets: &mut BootMachineFacetAuthority,
-        devices: &mut DeviceAuthority<DEVICES, DEVICE_ATTACHMENTS>,
-        external_objects: &mut O,
-        resident: &mut ResidentPageAuthority<RESIDENTS, ATTACHMENTS>,
-    ) -> Result<(), BootMaterializerError> {
-        let root_count = self.blueprint.root_count as usize;
-        let mm_root_index = self.blueprint.mm_root_index as usize;
-        if self.phase == BootMaterializerPhase::MmReadyFailureMemoryReclaimed {
-            if self.reserved_page_count != 0
-                || self.reserved_mapping_count != 0
-                || self.object_count != 0
-                || self.terminal_finalized_root_count != 0
-                || self.drafted_launch_count != root_count
-                || self.reserved_launch_count != root_count
-                || self.owned_address_space_count != root_count
-            {
-                return Err(BootMaterializerError::WrongPhase);
-            }
-            self.phase = BootMaterializerPhase::MmReadyFailureRootsFinalizing;
-        }
-        if !matches!(
-            self.phase,
-            BootMaterializerPhase::MmReadyFailureRootsFinalizing
-                | BootMaterializerPhase::MmReadyFailureRootsFinalized
-        ) || self.terminal_finalized_root_count > root_count
-            || self.drafted_launch_count + self.terminal_finalized_root_count != root_count
-            || self.reserved_launch_count + self.terminal_finalized_root_count != root_count
-            || self.owned_address_space_count + self.terminal_finalized_root_count != root_count
-        {
-            return Err(BootMaterializerError::WrongPhase);
-        }
-
-        let handoff_object = if let Some(receipt) = self.failed_handoff_release {
-            receipt.object()
-        } else {
-            self.mm_handoff_object()?
-        };
-        let registry = self
-            .object_registry_receipt
-            .ok_or(BootMaterializerError::WrongPhase)?;
-        let expected_handoff_fact = if let Some(receipt) = self.failed_handoff_release {
-            receipt.fact()
-        } else {
-            handoff
-                .failed_fact(handoff_object)
-                .map_err(BootMaterializerError::AuthorityRejected)?
-        };
-        let mm_resident_root = ledger
-            .root_materialization_receipt(mm_root_index)
-            .map_err(BootMaterializerError::LedgerRejected)?;
-        if expected_handoff_fact.generation() != self.generation
-            || expected_handoff_fact.mm_role()
-                != self
-                    .blueprint
-                    .root(mm_root_index)
-                    .ok_or(BootMaterializerError::WrongRoot)?
-                    .role
-            || expected_handoff_fact.start().process != mm_resident_root.process()
-            || expected_handoff_fact.initial_handle_table()
-                != self.root_initial_handle_snapshots[mm_root_index]
-                    .ok_or(BootMaterializerError::WrongPhase)?
-            || expected_handoff_fact.registry_snapshot_digest() != registry.registry_digest()
-            || digest_is_zero(&expected_handoff_fact.failure_digest())
-        {
-            return Err(BootMaterializerError::WrongTransaction);
-        }
-
-        // A retry after one or more root commits must prove the exact completed suffix from the
-        // ledger's immutable resident identities and lifecycle tombstones before touching the
-        // next root.
-        for root_index in root_count - self.terminal_finalized_root_count..root_count {
-            let resident_root = ledger
-                .root_materialization_receipt(root_index)
-                .map_err(BootMaterializerError::LedgerRejected)?;
-            let recorded = ledger
-                .root_termination_fact(resident_root.process())
-                .map_err(BootMaterializerError::LedgerRejected)?
-                .ok_or(BootMaterializerError::WrongTransaction)?;
-            let completion = lifecycle
-                .completion_record(resident_root.process())
-                .map_err(BootMaterializerError::AuthorityRejected)?;
-            let space = ObjectRef::new(
-                HandleType::AddressSpace,
-                resident_root.address_space().slot,
-                resident_root.address_space().generation,
-            )
-            .ok_or(BootMaterializerError::WrongTransaction)?;
-            if resident_root.generation() != self.generation
-                || resident_root.root_index() as usize != root_index
-                || completion.termination != recorded
-                || completion.exit != recorded.exit
-                || !completion.handle_reclaimed
-                || !completion.address_space_reclaimed
-                || lifecycle.address_space_phase(space) != Ok(AddressSpacePhase::Reclaimed)
-            {
-                return Err(BootMaterializerError::WrongTransaction);
-            }
-        }
-
-        if self.phase == BootMaterializerPhase::MmReadyFailureRootsFinalized {
-            return if self.terminal_finalized_root_count == root_count
-                && self.failed_handoff_release.is_some()
-            {
-                Ok(())
-            } else {
-                Err(BootMaterializerError::WrongPhase)
-            };
-        }
-
-        while self.terminal_finalized_root_count != root_count {
-            let root_index = root_count - self.terminal_finalized_root_count - 1;
-            let root = self
-                .blueprint
-                .root(root_index)
-                .ok_or(BootMaterializerError::WrongRoot)?;
-            let resident_root = ledger
-                .root_materialization_receipt(root_index)
-                .map_err(BootMaterializerError::LedgerRejected)?;
-            // SAFETY: RootsFinalizing retains the exact unfinalized canonical draft prefix;
-            // progress consumes only its last element after the full D90 commit succeeds.
-            let draft = unsafe { self.root_launch_drafts[root_index].assume_init_ref() };
-            if resident_root.generation() != self.generation
-                || resident_root.root_index() as usize != root_index
-                || resident_root.role() != root.role
-                || resident_root.process() != draft.process()
-                || resident_root.thread() != draft.thread()
-                || resident_root.start_permit() != draft.permit()
-                || resident_root.address_space() != draft.address_space()
-                || resident_root.launch_authority() != draft.authority()
-                || resident_root.expected_context() != draft.context()
-                || resident_root.prepared_lifecycle_epoch() != draft.lifecycle_epoch()
-            {
-                return Err(BootMaterializerError::WrongTransaction);
-            }
-            let recorded = ledger
-                .root_termination_fact(draft.process())
-                .map_err(BootMaterializerError::LedgerRejected)?
-                .ok_or(BootMaterializerError::WrongTransaction)?;
-            let lifecycle_fact = lifecycle
-                .termination_fact(draft.process())
-                .map_err(BootMaterializerError::AuthorityRejected)?;
-            if recorded != lifecycle_fact
-                || recorded.lifecycle_epoch != draft.lifecycle_epoch()
-                || recorded.address_space != Some(draft.address_space())
-                || recorded.context != Some(draft.context())
-            {
-                return Err(BootMaterializerError::WrongTransaction);
-            }
-            let handoff_count = lifecycle
-                .reclaim_table(draft.process())
-                .map_err(BootMaterializerError::AuthorityRejected)?
-                .object_handle_count(handoff_object);
-            if handoff_count != usize::from(root_index == mm_root_index) {
-                return Err(BootMaterializerError::WrongTransaction);
-            }
-            let prepared = lifecycle
-                .prepare_boot_terminal_finalize(
-                    draft,
-                    recorded.exit,
-                    self.root_seal_digests[root_index].ok_or(BootMaterializerError::WrongPhase)?,
-                    ipc.wait_core(),
-                    resident,
-                )
-                .map_err(BootMaterializerError::AuthorityRejected)?;
-
-            // No fallible operation is permitted below this line for the current root. The wait
-            // split exists only to end the WaitCore borrow before the IPC object router borrow.
-            lifecycle.commit_boot_terminal_wait_unbind(&prepared, ipc.wait_core_mut());
-            let failed_release = {
-                let mut ipc_objects = ipc.object_router(external_objects);
-                let mut objects =
-                    BootObjectRouter::new(&mut ipc_objects, handoff, machine_facets, devices);
-                let finalized =
-                    lifecycle.commit_boot_terminal_finalize(prepared, &mut objects, resident);
-                assert_eq!(finalized.process, draft.process());
-                assert_eq!(finalized.exit, recorded.exit);
-                objects.take_failed_handoff_release()
-            };
-            if root_index == mm_root_index {
-                let receipt = failed_release
-                    .expect("MM terminal HandleTable must consume its unique failed handoff");
-                assert_eq!(receipt.object(), handoff_object);
-                assert_eq!(receipt.fact(), expected_handoff_fact);
-                assert!(self.failed_handoff_release.replace(receipt).is_none());
-            } else {
-                assert!(failed_release.is_none());
-            }
-
-            // SAFETY: the exact reverse draft was just finalized and its authority revoked in
-            // the same lifecycle commit. No later fallible step observes this move-only witness.
-            let draft = unsafe { self.root_launch_drafts[root_index].assume_init_read() };
-            fold_rollback_root_draft(&mut self.rollback_digest_state, root_index as u32, &draft);
-            fold_rollback_address_space(
-                &mut self.rollback_digest_state,
-                root_index as u32,
-                draft.address_space(),
-            );
-            self.rollback_released_root_launches += 1;
-            self.rollback_released_address_spaces += 1;
-            self.drafted_launch_count -= 1;
-            self.reserved_launch_count -= 1;
-            self.owned_address_space_count -= 1;
-            self.root_address_spaces[root_index] = None;
-            self.terminal_finalized_root_count += 1;
-        }
-        self.phase = BootMaterializerPhase::MmReadyFailureRootsFinalized;
-        Ok(())
-    }
-
-    /// Audit and retire the last materializer-owned shadow state of an MM-first-Ready failed
-    /// generation. This step owns no live resource mutation: all Process, HandleTable,
-    /// AddressSpace, resident and handoff authorities must already expose their exact terminal
-    /// facts. The returned receipt can report cleanup to the recovery coordinator but can never
-    /// be converted into a source rollback.
-    pub(crate) fn retire_mm_ready_failure_generation<
-        const PROCESSES: usize,
-        const THREADS: usize,
-        const PERMITS: usize,
-        const HANDLES: usize,
-        const ADDRESS_SPACES: usize,
-        const AUTHORITIES: usize,
-        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
-        const VM_POOL: usize,
-    >(
-        &mut self,
-        ledger: &BootGenerationLedger,
-        lifecycle: &StartCommitAuthority<
-            PROCESSES,
-            THREADS,
-            PERMITS,
-            HANDLES,
-            ADDRESS_SPACES,
-            AUTHORITIES,
-            PUB,
-            VM_POOL,
-        >,
-        handoff: &BootMemoryHandoffAuthority,
-    ) -> Result<BootFailedGenerationCleanupReceipt, BootMaterializerError> {
-        if self.phase == BootMaterializerPhase::Retired {
-            return self
-                .failed_generation_cleanup_receipt
-                .ok_or(BootMaterializerError::WrongPhase);
-        }
-        let root_count = self.blueprint.root_count as usize;
-        let requirements = self.blueprint.requirements;
-        let mm_root_index = self.blueprint.mm_root_index as usize;
-        let expected_started_mask =
-            (1u16 << self.blueprint.pm_root_index) | (1u16 << self.blueprint.mm_root_index);
-        let expected_ready_mask = 1u16 << self.blueprint.pm_root_index;
-        if self.phase != BootMaterializerPhase::MmReadyFailureRootsFinalized
-            || self.failed_generation_cleanup_receipt.is_some()
-            || self.terminal_finalized_root_count != root_count
-            || self.drafted_launch_count != 0
-            || self.reserved_launch_count != 0
-            || self.owned_address_space_count != 0
-            || self.handback_count != 0
-            || self.reserved_page_count != 0
-            || self.reserved_mapping_count != 0
-            || self.object_count != 0
-            || self.rollback_released_objects != requirements.memory_objects
-            || self.rollback_released_mappings != requirements.mapping_records
-            || self.rollback_released_pages != requirements.resident_pages()
-            || self.rollback_released_root_launches != self.blueprint.root_count
-            || self.rollback_released_address_spaces != self.blueprint.root_count
-            || self.root_address_spaces.iter().any(Option::is_some)
-            || self
-                .mapping_phases
-                .iter()
-                .any(|phase| *phase != BootMappingJournalPhase::Empty)
-            || self
-                .page_phases
-                .iter()
-                .any(|phase| *phase != BootPageJournalPhase::Empty)
-            || self.mapping_address_spaces.iter().any(Option::is_some)
-            || self.mapping_records.iter().any(Option::is_some)
-            || self.page_locations.iter().any(Option::is_some)
-            || self.resident_claims.iter().any(Option::is_some)
-            || self.content_policies.iter().any(Option::is_some)
-            || self.live_page_facts.iter().any(Option::is_some)
-            || self.objects.iter().any(Option::is_some)
-            || self.initial_handles.iter().any(Option::is_some)
-            || self.prepared_initial_handle_count != requirements.initial_handle_slots as usize
-        {
-            return Err(BootMaterializerError::WrongPhase);
-        }
-        let health = ledger.health().ok_or(BootMaterializerError::WrongPhase)?;
-        if ledger.phase() != BootGenerationPhase::Unhealthy
-            || health.generation != self.generation
-            || health.started_mask != expected_started_mask
-            || health.ready_mask != expected_ready_mask
-            || health.unhealthy
-                != Some((
-                    mm_root_index as u32,
-                    BootGenerationUnhealthyReason::RootReadyFailed,
-                ))
-        {
-            return Err(BootMaterializerError::WrongTransaction);
-        }
-
-        let registry = self
-            .object_registry_receipt
-            .ok_or(BootMaterializerError::WrongPhase)?;
-        if registry.generation() != self.generation
-            || registry.bundle_digest() != self.blueprint.bundle_digest
-            || registry.object_count() != requirements.memory_objects
-            || registry.root_count() != self.blueprint.root_count
-        {
-            return Err(BootMaterializerError::WrongTransaction);
-        }
-        let handoff_release = self
-            .failed_handoff_release
-            .ok_or(BootMaterializerError::WrongPhase)?;
-        handoff
-            .validate_failed_release(handoff_release)
-            .map_err(BootMaterializerError::AuthorityRejected)?;
-        let handoff_fact = handoff_release.fact();
-        if handoff_fact.generation() != self.generation
-            || handoff_fact.registry_snapshot_digest() != registry.registry_digest()
-            || digest_is_zero(&handoff_fact.failure_digest())
-        {
-            return Err(BootMaterializerError::WrongTransaction);
-        }
-
-        let mut hasher = blake3::Hasher::new();
-        hasher.update(FAILED_GENERATION_CLEANUP_DIGEST_DOMAIN);
-        hasher.update(&self.generation.raw().to_le_bytes());
-        hasher.update(&self.blueprint.bundle_digest);
-        hasher.update(&self.source_lease_epoch.to_le_bytes());
-        hasher.update(&boot_root_mask(self.blueprint.root_count).to_le_bytes());
-        hasher.update(&health.started_mask.to_le_bytes());
-        hasher.update(&health.ready_mask.to_le_bytes());
-        hasher.update(&(mm_root_index as u32).to_le_bytes());
-        hasher.update(&[BootGenerationUnhealthyReason::RootReadyFailed as u8]);
-        hasher.update(&self.rollback_released_objects.to_le_bytes());
-        hasher.update(&self.rollback_released_mappings.to_le_bytes());
-        hasher.update(&self.rollback_released_pages.to_le_bytes());
-        hasher.update(&self.rollback_released_root_launches.to_le_bytes());
-        hasher.update(&self.rollback_released_address_spaces.to_le_bytes());
-        hasher.update(&self.rollback_digest_state);
-        hash_object_registry_receipt(&mut hasher, registry);
-
-        let mut observed_handoff_count = 0usize;
-        for root_index in 0..root_count {
-            let root = self
-                .blueprint
-                .root(root_index)
-                .ok_or(BootMaterializerError::WrongRoot)?;
-            let resident_root = ledger
-                .root_materialization_receipt(root_index)
-                .map_err(BootMaterializerError::LedgerRejected)?;
-            let termination = ledger
-                .root_termination_fact(resident_root.process())
-                .map_err(BootMaterializerError::LedgerRejected)?
-                .ok_or(BootMaterializerError::WrongTransaction)?;
-            let completion = lifecycle
-                .completion_record(resident_root.process())
-                .map_err(BootMaterializerError::AuthorityRejected)?;
-            let object_receipt =
-                self.root_receipts[root_index].ok_or(BootMaterializerError::WrongPhase)?;
-            let scope = self.root_scopes[root_index].ok_or(BootMaterializerError::WrongPhase)?;
-            let context =
-                self.root_contexts[root_index].ok_or(BootMaterializerError::WrongPhase)?;
-            let layout_digest = self.root_layout_digests[root_index]
-                .filter(|digest| !digest_is_zero(digest))
-                .ok_or(BootMaterializerError::WrongPhase)?;
-            let seal_digest = self.root_seal_digests[root_index]
-                .filter(|digest| !digest_is_zero(digest))
-                .ok_or(BootMaterializerError::WrongPhase)?;
-            let initial_table = self.root_initial_handle_snapshots[root_index]
-                .filter(|snapshot| !digest_is_zero(&snapshot.bytes()))
-                .ok_or(BootMaterializerError::WrongPhase)?;
-            let space = ObjectRef::new(
-                HandleType::AddressSpace,
-                resident_root.address_space().slot,
-                resident_root.address_space().generation,
-            )
-            .ok_or(BootMaterializerError::WrongTransaction)?;
-            if resident_root.generation() != self.generation
-                || resident_root.root_index() as usize != root_index
-                || resident_root.role() != root.role
-                || resident_root.expected_context() != context
-                || resident_root.prepared_lifecycle_epoch() != termination.lifecycle_epoch
-                || resident_root.final_layout_digest() != seal_digest
-                || resident_root.initial_handle_table() != initial_table
-                || object_receipt.generation != self.generation
-                || object_receipt.root_index as usize != root_index
-                || object_receipt.role != root.role
-                || object_receipt.security_scope != scope
-                || termination.process != resident_root.process()
-                || termination.address_space != Some(resident_root.address_space())
-                || termination.context != Some(context)
-                || completion.termination != termination
-                || completion.process != resident_root.process()
-                || completion.exit != termination.exit
-                || completion.finalized.process != resident_root.process()
-                || completion.finalized.exit != termination.exit
-                || !completion.handle_reclaimed
-                || !completion.address_space_reclaimed
-                || lifecycle.address_space_phase(space) != Ok(AddressSpacePhase::Reclaimed)
-            {
-                return Err(BootMaterializerError::WrongTransaction);
-            }
-
-            hasher.update(&(root_index as u32).to_le_bytes());
-            hasher.update(&resident_root.materialization_digest());
-            hash_root_object_receipt(&mut hasher, object_receipt);
-            hash_context(&mut hasher, context);
-            hasher.update(&layout_digest);
-            hasher.update(&seal_digest);
-            hasher.update(&initial_table.bytes());
-            hash_completion_record(&mut hasher, completion);
-            for handle_index in 0..MAX_INITIAL_HANDLE_ENTRIES {
-                let object = self.initial_handle_objects
-                    [initial_handle_journal_index(root_index, handle_index)];
-                if handle_index < root.initial_handle_count as usize {
-                    let object = object.ok_or(BootMaterializerError::WrongPhase)?;
-                    hash_object_ref(&mut hasher, object);
-                    observed_handoff_count +=
-                        usize::from(object.kind == HandleType::BootMemoryHandoff);
-                    if object.kind == HandleType::Endpoint
-                        && !self.endpoint_journal[..self.endpoint_count]
-                            .iter()
-                            .flatten()
-                            .any(|entry| entry.endpoint == object)
-                    {
-                        return Err(BootMaterializerError::WrongTransaction);
-                    }
-                } else if object.is_some() {
-                    return Err(BootMaterializerError::WrongPhase);
-                }
-            }
-        }
-        if self.root_contexts[root_count..].iter().any(Option::is_some)
-            || self.root_receipts[root_count..].iter().any(Option::is_some)
-            || self.root_scopes[root_count..].iter().any(Option::is_some)
-            || self.root_layout_digests[root_count..]
-                .iter()
-                .any(Option::is_some)
-            || self.root_seal_digests[root_count..]
-                .iter()
-                .any(Option::is_some)
-            || self.root_initial_handle_snapshots[root_count..]
-                .iter()
-                .any(Option::is_some)
-            || observed_handoff_count != 1
-            || self.endpoint_count != requirements.endpoint_objects as usize
-            || self.endpoint_journal[..self.endpoint_count]
-                .iter()
-                .any(Option::is_none)
-            || self.endpoint_journal[self.endpoint_count..]
-                .iter()
-                .any(Option::is_some)
-            || self.endpoint_journal[..self.endpoint_count]
-                .iter()
-                .flatten()
-                .any(|entry| !self.initial_handle_objects.contains(&Some(entry.endpoint)))
-        {
-            return Err(BootMaterializerError::WrongTransaction);
-        }
-        hash_object_ref(&mut hasher, handoff_release.object());
-        hash_start_fact(&mut hasher, handoff_fact.start());
-        hasher.update(&handoff_fact.mm_role().raw().to_le_bytes());
-        hasher.update(&handoff_fact.initial_handle_table().bytes());
-        hasher.update(&handoff_fact.registry_snapshot_digest());
-        hasher.update(&handoff_fact.failure_digest());
-        let cleanup_digest = *hasher.finalize().as_bytes();
-        assert!(!digest_is_zero(&cleanup_digest));
-        let receipt = BootFailedGenerationCleanupReceipt {
-            generation: self.generation,
-            bundle_digest: self.blueprint.bundle_digest,
-            source_lease_epoch: self.source_lease_epoch,
-            root_mask: boot_root_mask(self.blueprint.root_count),
-            failed_handoff: handoff_release.object(),
-            failure_digest: handoff_fact.failure_digest(),
-            released_objects: self.rollback_released_objects,
-            released_mappings: self.rollback_released_mappings,
-            released_pages: self.rollback_released_pages,
-            released_root_launches: self.rollback_released_root_launches,
-            released_address_spaces: self.rollback_released_address_spaces,
-            cleanup_digest,
-        };
-        self.commit_retire_after_failed_generation(receipt);
-        Ok(receipt)
-    }
-
-    /// Infallible shadow scrub after the complete failed-generation audit. Every move-only token
-    /// was consumed by earlier substages; this only removes stale identity/history copies before
-    /// publishing Retired and retaining the opaque exact-retry receipt.
-    fn commit_retire_after_failed_generation(
-        &mut self,
-        receipt: BootFailedGenerationCleanupReceipt,
-    ) {
-        assert_eq!(
-            self.phase,
-            BootMaterializerPhase::MmReadyFailureRootsFinalized
-        );
-        for slot in &mut self.root_launch_capacity {
-            *slot = MaybeUninit::uninit();
-        }
-        for slot in &mut self.root_launch_drafts {
-            *slot = MaybeUninit::uninit();
-        }
-        for slot in &mut self.root_start_failed_handbacks {
-            *slot = MaybeUninit::uninit();
-        }
-        self.root_contexts.fill(None);
-        self.root_address_spaces.fill(None);
-        self.root_layout_digests.fill(None);
-        self.root_layout_generations.fill(None);
-        self.root_initial_sp_offsets.fill(None);
-        self.root_entropy_quality.fill(None);
-        self.root_layout_seals.fill(None);
-        self.root_seal_digests.fill(None);
-        for deadlines in &mut self.root_initial_handle_deadlines {
-            deadlines.fill(None);
-        }
-        self.clear_initial_handle_journal();
-
-        self.mapping_phases.fill(BootMappingJournalPhase::Empty);
-        self.mapping_address_spaces.fill(None);
-        self.mapping_records.fill(None);
-        self.page_phases.fill(BootPageJournalPhase::Empty);
-        self.page_locations.fill(None);
-        self.resident_claims.fill(None);
-        self.content_policies.fill(None);
-        self.live_page_facts.fill(None);
-        self.objects.fill(None);
-        self.root_scopes.fill(None);
-        self.root_receipts.fill(None);
-        self.object_registry_receipt = None;
-
-        self.owned_address_space_count = 0;
-        self.reserved_launch_count = 0;
-        self.drafted_launch_count = 0;
-        self.handback_count = 0;
-        self.terminal_finalized_root_count = 0;
-        self.failed_handoff_release = None;
-        self.reserved_mapping_count = 0;
-        self.reserved_page_count = 0;
-        self.object_count = 0;
-        self.next_capacity_root_index = 0;
-        self.next_backing_page = 0;
-        self.next_content_page = 0;
-        self.next_root_index = 0;
-        self.next_mapping_id = 0;
-        self.next_security_scope_id = 0;
-        self.next_package_instance_id = 0;
-        self.rollback_released_objects = 0;
-        self.rollback_released_mappings = 0;
-        self.rollback_released_pages = 0;
-        self.rollback_released_root_launches = 0;
-        self.rollback_released_address_spaces = 0;
-        self.rollback_digest_state = [0; 32];
-        self.failed_generation_cleanup_receipt = Some(receipt);
-        self.phase = BootMaterializerPhase::Retired;
-    }
-
-    /// Abort the effect-free published rollback reservation prefix. Resident release plans do
-    /// not mutate their authority; VM and lifecycle reservations are returned in strict reverse
-    /// order, restoring the exact PagesPublished state.
     fn abort_published_rollback_preparation<
         const PROCESSES: usize,
         const THREADS: usize,
@@ -7710,94 +6480,6 @@ fn hash_boot_root_draft(hasher: &mut blake3::Hasher, draft: &BootRootLaunchDraft
     hasher.update(&draft.address_space().generation.to_le_bytes());
     hasher.update(&draft.lifecycle_epoch().raw().to_le_bytes());
     hash_context(hasher, draft.context());
-}
-
-fn hash_object_registry_receipt(hasher: &mut blake3::Hasher, receipt: BootObjectRegistryReceipt) {
-    hasher.update(&receipt.generation.raw().to_le_bytes());
-    hasher.update(&receipt.bundle_digest);
-    hasher.update(&receipt.object_count.to_le_bytes());
-    hasher.update(&receipt.root_count.to_le_bytes());
-    hasher.update(&receipt.next_object_slot.to_le_bytes());
-    hasher.update(&receipt.object_slot_generation_high_water.to_le_bytes());
-    hasher.update(&receipt.next_mapping_id.to_le_bytes());
-    hasher.update(&receipt.next_security_scope_id.to_le_bytes());
-    hasher.update(&receipt.registry_digest);
-}
-
-fn hash_start_fact(hasher: &mut blake3::Hasher, fact: StartFact) {
-    hash_object_ref(hasher, fact.process);
-    hash_object_ref(hasher, fact.thread);
-    hasher.update(&fact.launch.raw().to_le_bytes());
-    hasher.update(&fact.lifecycle_epoch.raw().to_le_bytes());
-    hasher.update(fact.initial_grant_digest.as_bytes());
-    hasher.update(&fact.initial_layout_seal_digest);
-    hasher.update(&fact.address_space.slot.to_le_bytes());
-    hasher.update(&fact.address_space.generation.to_le_bytes());
-    match fact.issuer {
-        crate::lifecycle::PermitIssuer::Assembler { assembly } => {
-            hasher.update(&[0]);
-            hasher.update(&assembly.raw().to_le_bytes());
-        }
-        crate::lifecycle::PermitIssuer::BootServiceSet { generation } => {
-            hasher.update(&[1]);
-            hasher.update(&generation.raw().to_le_bytes());
-        }
-    }
-    hash_context(hasher, fact.context);
-    hasher.update(&fact.abi_revision.to_le_bytes());
-    hasher.update(&fact.start_commit_sequence.to_le_bytes());
-}
-
-fn hash_completion_record(hasher: &mut blake3::Hasher, completion: CompletionRecord) {
-    let termination = completion.termination;
-    hash_object_ref(hasher, termination.process);
-    hasher.update(&termination.exit.raw().to_le_bytes());
-    hasher.update(&[match termination.cause {
-        TerminationCause::ExitDeclared => 0,
-        TerminationCause::StartFailed => 1,
-        TerminationCause::InitializationFailed => 2,
-        TerminationCause::Fault => 3,
-        TerminationCause::Killed => 4,
-    }]);
-    hasher.update(&[match termination.actor {
-        TerminationActor::ProcessSelf => 0,
-        TerminationActor::Kernel => 1,
-        TerminationActor::AuthorizedController => 2,
-    }]);
-    hasher.update(&termination.status.to_le_bytes());
-    hasher.update(&termination.lifecycle_epoch.raw().to_le_bytes());
-    if let Some(address_space) = termination.address_space {
-        hasher.update(&[1]);
-        hasher.update(&address_space.slot.to_le_bytes());
-        hasher.update(&address_space.generation.to_le_bytes());
-    } else {
-        hasher.update(&[0]);
-    }
-    if let Some(context) = termination.context {
-        hasher.update(&[1]);
-        hash_context(hasher, context);
-    } else {
-        hasher.update(&[0]);
-    }
-    hasher.update(&[termination.attachment_count]);
-    for attachment in termination.attachments {
-        if let Some(object) = attachment {
-            hasher.update(&[1]);
-            hash_object_ref(hasher, object);
-        } else {
-            hasher.update(&[0]);
-        }
-    }
-    hash_object_ref(hasher, completion.finalized.process);
-    hasher.update(&completion.finalized.exit.raw().to_le_bytes());
-    hasher.update(&[completion.finalized.threads_released]);
-    hasher.update(&(completion.finalized.handles_closed as u64).to_le_bytes());
-    hasher.update(&[
-        completion.handle_reclaimed as u8,
-        completion.address_space_reclaimed as u8,
-        completion.ipc_reclaimed as u8,
-        completion.device_reclaimed as u8,
-    ]);
 }
 
 fn hash_root_object_receipt(hasher: &mut blake3::Hasher, receipt: BootRootObjectReceipt) {
