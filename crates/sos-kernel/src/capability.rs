@@ -2099,6 +2099,44 @@ pub(crate) fn preflight_request_attachment_delivery<O: ObjectAccess, const T: us
     preflight_invocation_attachment_delivery(target, invocation, objects, now, true)
 }
 
+/// Return the exact RawHandles that a successful Receive commit will publish, without changing a
+/// target slot. The caller must retain the same HandleTable/object authority gate until commit;
+/// this preview exists so request-envelope encoding and copyout capacity can be preflighted before
+/// FIFO or handle publication.
+pub(crate) fn preview_request_attachment_delivery<O: ObjectAccess, const T: usize>(
+    target: &HandleTable<T>,
+    invocation: ObjectRef,
+    output: &mut [RawHandle],
+    objects: &O,
+    now: Deadline,
+) -> Result<usize, KernelStatus> {
+    let count = preflight_request_attachment_delivery(target, invocation, objects, now)?;
+    if output.len() < count {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+    let mut index = 0;
+    for (target_slot, state) in target.slots.iter().enumerate() {
+        let Slot::Reserved {
+            generation,
+            capability,
+            operation,
+            published: true,
+            ..
+        } = state
+        else {
+            continue;
+        };
+        if *operation != invocation {
+            continue;
+        }
+        output[index] = RawHandle::new(target_slot as u32, *generation, capability.object.kind)
+            .expect("reserved target raw handle must be representable");
+        index += 1;
+    }
+    debug_assert_eq!(index, count);
+    Ok(count)
+}
+
 fn preflight_invocation_attachment_delivery<O: ObjectAccess, const T: usize>(
     target: &HandleTable<T>,
     invocation: ObjectRef,

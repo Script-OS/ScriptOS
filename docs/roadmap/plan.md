@@ -592,11 +592,28 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
     与 FIFO 提交：要求 `ENDPOINT_SEND`，入队成功不签发 caller
     InvocationHandle，对象只由 continuation 与 queue reference 持有。满队列
     返回 `ResourceExhausted` 且不得丢弃。Receive 领取后 Success-terminal，
-    `ReplyHandle` 为 INVALID；同一 FIFO 可先 Send 后 Invoke。
+    `ReplyHandle` 为 INVALID；同一 FIFO 可先 Send 后 Invoke。Send 因没有
+    provider-owned terminal 生命期，现已在任何 attachment reservation/Move
+    escrow 前拒绝 Borrow，只允许 Move/Delegate，不再交付返回时已 stale 的
+    伪 Borrow handle。
+  - **Progress（2026-08-27，Native Receive delivery contract）**：审计发现 internal
+    `ReceiveResult` 已含 caller/CallContext/request/attachment，但 formal Native adapter 只返回
+    ReplyHandle，因而任何真实 provider 都无法读取请求。v3 现已固定唯一
+    `Endpoint operation=0 + Receive + inline(local_va,capacity)` shape；输出是最大
+    384-byte、little-endian `ReceivedInvocationEnvelope v1`，包含 interface/operation、
+    CallId/deadline/audit trace、kernel-sealed origin/current sender、immutable words 和已发布
+    provider-local attachment handles。identity projection 明确不是 capability，replay bytes
+    不能恢复权利。shared encoder/decoder 已验证 canonical length/reserved/identity/
+    handle 约束，`runtime-native` 已有 typed constructor。生产接线必须由 current
+    StartFact/AddressSpace 在弹出 FIFO 前对 exact U=1 writable resident range 取得短期
+    不可失败 copyout permit，然后与 Reply/attachment publication 同门提交；映射/
+    容量失败保持队头不变。该 production uaccess sink 尚未接入，在此之前
+    不得以旧的“只返回 ReplyHandle”adapter 声称 IPC-1 可用。
   - formal `cap_invoke` 已按 handle type/mode 分发 Endpoint 的 Start/Send/
-    Receive：返回 `a0..a3`，meta Close 仍走共用 dispatcher 并经 IpcObjectRouter
+    Receive 内部 mechanism；meta Close 仍走共用 dispatcher 并经 IpcObjectRouter
     释放引用；Blocking 融合与 Invocation/Reply operation schema 明确
-    `UnsupportedOperation`，不得改走旧进程号发送路径。expected interface revision 取自
+    `UnsupportedOperation`，新 Receive copyout 也须等待上述原子 sink，不得改走旧进程号
+    发送或丢弃 request 的返回路径。expected interface revision 取自
     handle 绑定的 publication，不是 payload。
   - host Blocking 融合已实现为 InvokeStart → Invocation.Terminal wait →
     TakeResult，并在领取后关闭内部 InvocationHandle。deadline 与 provider death

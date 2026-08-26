@@ -10,9 +10,11 @@ use shared::kernel_abi::{
     CurrentExecutionRequest, DecodedKernelRequest, InvokeMode, KernelCall, KernelStatus,
     MmInitializationFailureStage, RawHandle, TrapRequestWords, WaitArguments, WaitControlRequest,
     WaitControlWord, WaitOperation, BOOT_MEMORY_HANDOFF_OPERATION_IMPORT_WINDOW_DESCRIBE,
-    CLOCK_OPERATION_NOW, META_OPERATION_CLOSE, PROCESS_CONTROL_BUFFER_MAX_BYTES,
-    PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER, START_PERMIT_OPERATION_COMMIT,
-    START_PERMIT_READY_COMMIT_ELIGIBLE, START_PERMIT_READY_MASK, START_PERMIT_READY_TERMINAL,
+    CLOCK_OPERATION_NOW, ENDPOINT_OPERATION_RECEIVE, META_OPERATION_CLOSE,
+    PROCESS_CONTROL_BUFFER_MAX_BYTES, PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER,
+    RECEIVED_INVOCATION_ENVELOPE_HEADER_BYTES, RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES,
+    START_PERMIT_OPERATION_COMMIT, START_PERMIT_READY_COMMIT_ELIGIBLE, START_PERMIT_READY_MASK,
+    START_PERMIT_READY_TERMINAL,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -132,6 +134,35 @@ impl TrapCall {
             .expect("ProcessSelf::SnapshotControlBuffer fixed control is canonical"),
             deadline,
             inline_words: [local_va, bytes],
+            descriptor: RawHandle::INVALID,
+        })
+    }
+
+    /// Receive one request into a bounded, immediately consumed local output range. The kernel
+    /// validates and temporarily fixes the current provider mapping before it removes the queue
+    /// head; the address is never persisted or accepted as caller identity.
+    pub fn endpoint_receive(
+        endpoint: RawHandle,
+        local_va: u64,
+        capacity: u64,
+        deadline: AbsoluteDeadline,
+    ) -> Result<Self, KernelStatus> {
+        require_handle_type(endpoint, shared::kernel_abi::HandleType::Endpoint)?;
+        if local_va == 0
+            || capacity < RECEIVED_INVOCATION_ENVELOPE_HEADER_BYTES as u64
+            || capacity > RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES as u64
+            || local_va.checked_add(capacity).is_none()
+            || deadline.clock_epoch == 0
+            || !deadline.is_well_formed()
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        Self::cap_invoke(CapInvokeRequest {
+            target: endpoint,
+            control: CapInvokeControl::new(ENDPOINT_OPERATION_RECEIVE, InvokeMode::Receive, 2, 0)
+                .expect("Endpoint::Receive fixed control is canonical"),
+            deadline,
+            inline_words: [local_va, capacity],
             descriptor: RawHandle::INVALID,
         })
     }
@@ -719,6 +750,40 @@ mod tests {
         dirty_deadline.reserved = 1;
         assert_eq!(
             TrapCall::snapshot_control_buffer(process, 0x8000, 48, dirty_deadline),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        let endpoint = RawHandle::new(12, 2, HandleType::Endpoint).unwrap();
+        let receive_deadline = AbsoluteDeadline::new(400, 5);
+        let receive = TrapCall::endpoint_receive(
+            endpoint,
+            0x9000,
+            RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES as u64,
+            receive_deadline,
+        )
+        .unwrap();
+        assert_eq!(
+            decode_request(receive.call() as u64, receive.words()),
+            Ok(DecodedKernelRequest::CapInvoke(CapInvokeRequest {
+                target: endpoint,
+                control: CapInvokeControl::new(
+                    ENDPOINT_OPERATION_RECEIVE,
+                    InvokeMode::Receive,
+                    2,
+                    0,
+                )
+                .unwrap(),
+                deadline: receive_deadline,
+                inline_words: [0x9000, RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES as u64],
+                descriptor: RawHandle::INVALID,
+            }))
+        );
+        assert_eq!(
+            TrapCall::endpoint_receive(
+                endpoint,
+                0x9000,
+                (RECEIVED_INVOCATION_ENVELOPE_HEADER_BYTES - 1) as u64,
+                receive_deadline,
+            ),
             Err(KernelStatus::InvalidDescriptor)
         );
         let handoff = RawHandle::new(11, 2, HandleType::BootMemoryHandoff).unwrap();

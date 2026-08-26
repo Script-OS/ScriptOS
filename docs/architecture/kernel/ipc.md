@@ -205,10 +205,37 @@ request attachment 不是普通的“立刻跨表复制”，而是绑定 exact 
    target handle 生命周期；Borrow 在 invocation terminal 时按 BorrowScope 一次撤销并
    推进 target generation。
 
+`Send` 在 Receive delivery 点就立即 terminal，且不产生 provider 可控的 Reply
+生命期，因此只允许 `Move | Delegate` attachment。`Borrow` 必须在任何 escrow/
+reservation/FIFO effect 前以 `InvalidDescriptor` 拒绝；否则 Receive 返回时 BorrowScope
+已终结，将会交付一个 provider 还未执行就 stale 的伪 handle。需要临时
+借用的单向业务必须改用 `InvokeStart` 并以 Reply/cancel/deadline 作为可验证
+terminal，不增加一个隐藏 Send acknowledgement 对象。
+
 这个划分同时保证两件事：publish 成功以后不能把 Move 假装成“从未发生”而交还给
 sender；Receive 以前也不能为了减少一次提交就让 provider 提前解析 handle。descriptor
 只在 Prepare 前由 immutable BufferHandle exact window 读取一次，之后所有阶段只使用
 kernel-owned fixed arrays，不能在排队后重新读取可能变化的调用者内存。
+
+Native provider 必须真实取得上述 immutable request 和 kernel-observed
+CallContext，不能只收到 ReplyHandle。D70 因此固定一个 authority-free 的
+`ReceivedInvocationEnvelope v1`：它包含 exact interface revision/operation、CallId/
+deadline/audit trace、origin/current-sender sealed identity、inline/descriptor words 和已发布的
+provider-local attachment raw handles；不包含内核裸指针、caller HandleTable snapshot/
+grant digest、物理地址或可回送的身份权威。canonical little-endian layout 和 384-byte
+ceiling 由 Native ABI 手册固定，共享 decoder 只验证 bytes，不恢复 capability。
+
+Receive 不为每个请求再创建 Buffer/InvocationContext 对象，也不要求 provider
+先有可写共享 Buffer；它把信封 copyout 到 current provider AddressSpace 的一次性
+local range。这与 AtomicWait/ProcessSelf control snapshot 使用同一条边界：VA 只在
+当前调用的 exact AddressSpace 中立即解析，不持久、不跨 Process、不成为
+capability。但 Receive 的线性化更严格：先根据 live queue head 计算 exact bytes，
+再验证并短期固定 U=1/writable/resident/非Device/非guard 的整段输出，且取得
+预检后不可失败的 copyout permit；随后才能一次弹出 FIFO、发布 Reply/
+attachment handles、标记 Received 并 copyout。容量或映射失败必须保持队头和
+HandleTable 不变；不能在弹队后调用可 fault 的普通 uaccess，也不能为绕过
+这条规则映射一个所有 provider 共享的接收页。copyout permit 不进入 Invocation/
+恢复 journal，返回用户态前必须释放。
 
 result attachment 是反向绑定同一 exact Invocation 的独立三段事务，不是
 request BorrowScope 的延长：
@@ -485,14 +512,18 @@ Move/Delegate 则由 object-level one-shot TakeResult 交付或 abandon。public
 的 `CallContext` 已固化第一跳 origin/current_sender、完整 sealed charge owner、
 `InvocationGrantDigest`、root delegation digest 和独立 `AuditTraceId`；payload 自报的
 Process ObjectRef 不能通过 identity lookup，Invocation 槽复用也不复用 trace sequence。
-Send 已走同一 sealed caller / policy / FIFO 路径，但入队成功不等于 provider 完成，
-Receive 也不签发 ReplyHandle。固定成本 kernel audit capsule 已实现
+Send 已走同一 sealed caller / policy / FIFO 路径，但入队成功不等于 provider 完成；
+provider Receive 领取 Send 时不签发 ReplyHandle。固定成本 kernel audit capsule 已实现
 `Reserved -> Dispatched -> [Received] -> Terminal -> Drained`，并在任何可观察 effect 前
 fail closed；root 与嵌套 `DelegatedCall` 都取得独立 `AuditEventId`，同一调用链共享
 `AuditTraceId` 并按 event sequence 排空。尚未展开的是 AUDIT-1 drain consumer/SYSTEM
 reserve/hash-chain/持久化，以及跨 scheduler/MM/device 的实际 resource consumption。
 `BudgetSet` 与 per-origin/provider-policy reservation ledger 已闭合。formal `cap_invoke` 已能把 Endpoint
-Start/Send/Receive 分进同一 IPC gate 并返回 `a0..a3`。host Blocking 融合等于
+Start/Send/Receive 分进同一 IPC gate，但旧 Receive trap adapter 只返回 ReplyHandle，丢弃了
+internal request/context。shared ABI 和 runtime 现已固定 canonical copyout 请求及
+`ReceivedInvocationEnvelope v1`；在 production AddressSpace short-pin/uaccess sink 与 IPC gate 原子
+接线前，formal runtime 必须对该新 Receive shape 无副作用拒绝，不能继续以
+只有 ReplyHandle 的返回值声称服务 IPC 可用。host Blocking 融合等于
 InvokeStart → wait(Invocation.Terminal) → TakeResult；阻塞 Receive 等于
 wait(Endpoint.RequestAvailable) → Receive。`prepare_wait_control` 已能解析
 Endpoint/Invocation handle，并支持同一 wait 上的多个 Invocation source；

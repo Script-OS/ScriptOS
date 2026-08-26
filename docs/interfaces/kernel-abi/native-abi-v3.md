@@ -306,7 +306,9 @@ generation-local Buffer arena 与 formal trap 必须和真实 BootGeneration own
 
 target、control、deadline、两个 inline word 足以覆盖 common fast path。任何超出
 inline 的 scalar word 或任何 handle attachment 都使用 `a6:BufferHandle`，不传裸
-pointer。attachment count 非零而 descriptor handle 为零、声明 count 不一致或
+pointer。唯一例外是 `Endpoint.Receive`：`a4/a5` 是当前 provider AddressSpace 中
+仅供本次内核调用立即 copyout 的 `local_va/capacity`，不是 payload、对象身份或可保存
+指针。attachment count 非零而 descriptor handle 为零、声明 count 不一致或
 多余 inline 槽非零，都返回 `InvalidDescriptor`，不能猜测调用方意图。
 
 返回时：`a0=KernelStatus`，成功后的 `a1..a3` 是 interface schema 声明的最多三个
@@ -401,6 +403,13 @@ request attachment 使用三阶段事务：
    Receive 后 Move/Delegate 按普通 target handle 生命周期存在；Borrow 在 invocation
    terminal 时按 BorrowScope 原子撤销并推进 target generation。
 
+`Send` 没有 ReplyHandle，也会在 exact Receive delivery 点立刻 terminal。因此 Send
+descriptor 只允许 `Move | Delegate`，出现 `Borrow` 必须在任何 attachment reservation、
+Move escrow、FIFO 或 audit effect 前返回 `InvalidDescriptor`。否则 Borrow 会在 Receive
+返回前被终结，provider 得到一个尚未执行第一条指令就已经 stale 的伪交付。需要临时
+借用的调用必须使用 `Start/Blocking Invoke`，由 Reply/cancel/deadline 提供可信
+BorrowScope 终点。
+
 因此“Invoke 已成功但之后取消/超时/provider death”不会伪装成发送失败并复活 Move，
 也不会把尚未出队的附件提前暴露给 provider。任何阶段都不得出现“消息没有正式发布
 但 source Move 已丢失”或“附件可见但可信 CallerContext 尚未交付”的半状态。
@@ -420,6 +429,88 @@ status。最后一个 InvocationHandle 在领取前 Close 时释放未领取 res
 Cancel invocation；caller 若在 Reply 前已无观察 handle，成功 result Move 仍先提交再
 立即 release，绝不复活 provider source。通用 meta Close 和 Process finalization 也
 必须遵循同一 abandon 规则。
+
+#### 4.2.1 Endpoint Receive copyout 与可信请求信封
+
+Receive 是 Endpoint transport operation，不占用 provider operation-set：
+
+| target | operation | mode | deadline | inline | attachment/descriptor | success |
+|---|---:|---|---|---|---|---|
+| Endpoint | 0 | Receive | 有限 BootMonotonic | `local_va`,`capacity` | 0 / INVALID | `a1=ReplyHandle或0`,`a2=envelope_bytes`,`a3=0` |
+
+`capacity` 必须在 `176..=384`，`local_va` 非零且 checked-add 不溢出。调用方通常提供
+384-byte 对齐栈/arena 窗口；内核只写 exact `envelope_bytes`，其余容量保持不变。
+队列为空时可以在不读取或固定该窗口的情况下返回 `WouldBlock`。存在 live queue head
+后，内核先算出 exact envelope 长度，并以 current provider 的 live StartFact/
+AddressSpace 验证完整目标 range 为 U=1、writable、resident、非 Device/guard，且本次
+不会触发 pager；随后在 AddressSpace mutation gate 下取得短期不可序列化 copyout
+permit。容量不足、映射错误、页非 resident、权限错误或 pin/预检失败均不弹出 FIFO、
+不发布 Reply/attachment handle，也不写部分信封。
+
+成功路径的提交顺序固定为：预留并验证 Reply/attachment table slots与copyout permit →
+弹出 exact FIFO head → 发布 provider-local attachment handles/ReplyHandle并标记 Received →
+从内核 fixed arrays 编码信封 → 以不可失败 copyout 写入已固定窗口 → 返回用户态。copyout
+permit 只跨这一个内核提交点，返回前释放；不能进入 Invocation、handle、恢复 journal 或
+任何跨进程接口。若平台不能保证预检后的写入不可失败，就必须保持 Receive fail closed，
+不能先弹队再尝试普通 uaccess。Blocking Receive 的 wait/wake 只是在同一提交前增加等待，
+不改变该顺序。
+
+请求信封 revision 1 使用 little-endian canonical layout，最大 384 bytes：
+
+```text
+offset size field
+0      4    abi_revision = 1
+4      2    header_bytes = 176
+6      2    flags: bit0 EXPECTS_REPLY, bit1 DELEGATED; others 0
+8      4    total_bytes = 176 + inline_count*8 + word_count*8 + attachment_count*8
+12     4    provider interface_revision
+16     4    provider OperationId
+20     1    inline_count <= 2
+21     1    descriptor_word_count <= 16
+22     1    attachment_count <= 8
+23     1    delegation_depth; nonzero iff DELEGATED
+24     4    reserved = 0
+28     4    deadline ClockEpoch
+32     8    deadline ticks
+40     4    CallId slot
+44     4    CallId generation; nonzero
+48     4    AuditTrace ClockEpoch
+52     4    reserved = 0
+56     8    AuditTrace sequence; nonzero
+64     56   origin ReceivedCallerIdentity
+120    56   current_sender ReceivedCallerIdentity
+176    ...  u64 inline_words[inline_count]
+...    ...  u64 descriptor_words[descriptor_word_count]
+...    ...  RawHandle attachments[attachment_count]
+```
+
+每个 `ReceivedCallerIdentity` 固定 56 bytes：
+
+```text
+u32 process_object_slot
+u32 process_object_generation
+u8  subject_kind             # User=0, BootRoot=1
+u8  issuer_kind              # Assembler=0, BootServiceSet=1
+u8  reserved[6]              # 0
+u64 subject_primary          # UserId 或 BootGenerationId
+u64 subject_role             # User 为0；BootRoot 为RootRoleId
+u64 workspace_id
+u64 package_instance_id
+u64 issuer_revision          # AssemblyRevision 或 BootGenerationId
+```
+
+User 必须与 Assembler issuer 配对且 `subject_role=0`；BootRoot 必须与
+BootServiceSet issuer 配对，`subject_primary==issuer_revision` 且 role 非零。所有 identity
+都来自 sealed CallContext，不从 caller descriptor、inline words、环境变量、PID 或 well-known
+slot 补填。`process_object_slot/generation` 是内核对象观察值，不是 provider table 中的
+RawHandle；整份信封也只是对本次调用的不可变观察，保存、转发或回送其 bytes 都不能获得
+caller capability。跨服务 delegated call 会保留 `origin`，并把 `current_sender` 更新为
+直接上游；服务做业务授权时必须明确选择所需身份，不能把 payload 中的自报用户覆盖它。
+
+信封中的 attachment raw 值已经属于当前 provider HandleTable。Invoke 的 Borrow 一直有效到
+exact terminal；Move/Delegate 按普通 handle 生命周期存在。Send 因前述规则不可能携带
+Borrow。信封 decoder 必须拒绝错误 revision/header/total、非零 reserved/未知 flag、错误
+identity 配对、越界 count、无效或重复 attachment handle，以及尾随 bytes。
 
 Blocking 严格等价于 Start、等待 InvocationHandle、TakeResult 的融合实现；
 Receive 严格等价于等待 Endpoint readiness 后取一个请求。fast path 只减少切换，

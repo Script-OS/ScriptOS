@@ -564,6 +564,20 @@ pub const MAX_DESCRIPTOR_WORDS: u16 = 16;
 pub const MAX_INVOCATION_DESCRIPTOR_BYTES: u32 = 32 + 16 * 8 + 8 * 40;
 /// Invocation descriptor carries a local ReplyHandle as delegation context.
 pub const INVOCATION_DESCRIPTOR_DELEGATED: u16 = 1 << 0;
+/// Endpoint Receive is a transport operation rather than a provider operation. Operation zero is
+/// reserved for its one canonical request shape.
+pub const ENDPOINT_OPERATION_RECEIVE: OperationId = OperationId(0);
+/// Revision of the kernel-minted request envelope copied into the current provider AddressSpace.
+pub const RECEIVED_INVOCATION_ENVELOPE_REVISION: u32 = 1;
+/// Fixed prefix containing trusted call and caller identity facts.
+pub const RECEIVED_INVOCATION_ENVELOPE_HEADER_BYTES: usize = 176;
+/// Header + two inline words + sixteen descriptor words + eight provider-local handles.
+pub const RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES: usize = RECEIVED_INVOCATION_ENVELOPE_HEADER_BYTES
+    + MAX_INLINE_WORDS as usize * 8
+    + MAX_DESCRIPTOR_WORDS as usize * 8
+    + MAX_HANDLE_ATTACHMENTS as usize * 8;
+pub const RECEIVED_INVOCATION_EXPECTS_REPLY: u16 = 1 << 0;
+pub const RECEIVED_INVOCATION_DELEGATED: u16 = 1 << 1;
 /// revision 3 的单次 wait-many 目标上限。
 pub const MAX_WAIT_SPECS: u8 = 16;
 
@@ -1080,6 +1094,434 @@ impl InvocationDescriptorHeader {
     }
 }
 
+/// Subject and issuer tags carried only as kernel-minted Receive observations. They are not
+/// capabilities and never authorize an operation when copied back in a later request.
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReceivedSubjectKind {
+    User = 0,
+    BootRoot = 1,
+}
+
+impl ReceivedSubjectKind {
+    pub const fn from_raw(raw: u8) -> Option<Self> {
+        match raw {
+            0 => Some(Self::User),
+            1 => Some(Self::BootRoot),
+            _ => None,
+        }
+    }
+}
+
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReceivedIssuerKind {
+    Assembler = 0,
+    BootServiceSet = 1,
+}
+
+impl ReceivedIssuerKind {
+    pub const fn from_raw(raw: u8) -> Option<Self> {
+        match raw {
+            0 => Some(Self::Assembler),
+            1 => Some(Self::BootServiceSet),
+            _ => None,
+        }
+    }
+}
+
+/// Canonical 56-byte projection of one sealed caller identity. `process_slot/generation` identify
+/// a kernel-observed Process object generation, not a RawHandle in either process table.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReceivedCallerIdentity {
+    pub process_slot: u32,
+    pub process_generation: u32,
+    pub subject_kind: ReceivedSubjectKind,
+    pub issuer_kind: ReceivedIssuerKind,
+    /// UserId for User; BootGenerationId for BootRoot.
+    pub subject_primary: u64,
+    /// Zero for User; RootRoleId for BootRoot.
+    pub subject_role: u64,
+    pub workspace_id: u64,
+    pub package_instance_id: u64,
+    /// AssemblyRevision for Assembler; BootGenerationId for BootServiceSet.
+    pub issuer_revision: u64,
+}
+
+impl ReceivedCallerIdentity {
+    pub const BYTE_LEN: usize = 56;
+
+    pub const fn is_well_formed(self) -> bool {
+        if self.process_generation == 0
+            || self.subject_primary == 0
+            || self.workspace_id == 0
+            || self.package_instance_id == 0
+            || self.issuer_revision == 0
+        {
+            return false;
+        }
+        match (self.subject_kind, self.issuer_kind) {
+            (ReceivedSubjectKind::User, ReceivedIssuerKind::Assembler) => self.subject_role == 0,
+            (ReceivedSubjectKind::BootRoot, ReceivedIssuerKind::BootServiceSet) => {
+                self.subject_role != 0 && self.subject_primary == self.issuer_revision
+            }
+            _ => false,
+        }
+    }
+
+    pub const fn from_le_bytes(bytes: [u8; Self::BYTE_LEN]) -> Option<Self> {
+        let subject_kind = match ReceivedSubjectKind::from_raw(bytes[8]) {
+            Some(kind) => kind,
+            None => return None,
+        };
+        let issuer_kind = match ReceivedIssuerKind::from_raw(bytes[9]) {
+            Some(kind) => kind,
+            None => return None,
+        };
+        if bytes[10] != 0
+            || bytes[11] != 0
+            || bytes[12] != 0
+            || bytes[13] != 0
+            || bytes[14] != 0
+            || bytes[15] != 0
+        {
+            return None;
+        }
+        let identity = Self {
+            process_slot: u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]),
+            process_generation: u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]),
+            subject_kind,
+            issuer_kind,
+            subject_primary: u64::from_le_bytes([
+                bytes[16], bytes[17], bytes[18], bytes[19], bytes[20], bytes[21], bytes[22],
+                bytes[23],
+            ]),
+            subject_role: u64::from_le_bytes([
+                bytes[24], bytes[25], bytes[26], bytes[27], bytes[28], bytes[29], bytes[30],
+                bytes[31],
+            ]),
+            workspace_id: u64::from_le_bytes([
+                bytes[32], bytes[33], bytes[34], bytes[35], bytes[36], bytes[37], bytes[38],
+                bytes[39],
+            ]),
+            package_instance_id: u64::from_le_bytes([
+                bytes[40], bytes[41], bytes[42], bytes[43], bytes[44], bytes[45], bytes[46],
+                bytes[47],
+            ]),
+            issuer_revision: u64::from_le_bytes([
+                bytes[48], bytes[49], bytes[50], bytes[51], bytes[52], bytes[53], bytes[54],
+                bytes[55],
+            ]),
+        };
+        if identity.is_well_formed() {
+            Some(identity)
+        } else {
+            None
+        }
+    }
+
+    pub const fn to_le_bytes(self) -> [u8; Self::BYTE_LEN] {
+        let process_slot = self.process_slot.to_le_bytes();
+        let process_generation = self.process_generation.to_le_bytes();
+        let subject_primary = self.subject_primary.to_le_bytes();
+        let subject_role = self.subject_role.to_le_bytes();
+        let workspace_id = self.workspace_id.to_le_bytes();
+        let package_instance_id = self.package_instance_id.to_le_bytes();
+        let issuer_revision = self.issuer_revision.to_le_bytes();
+        [
+            process_slot[0],
+            process_slot[1],
+            process_slot[2],
+            process_slot[3],
+            process_generation[0],
+            process_generation[1],
+            process_generation[2],
+            process_generation[3],
+            self.subject_kind as u8,
+            self.issuer_kind as u8,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            subject_primary[0],
+            subject_primary[1],
+            subject_primary[2],
+            subject_primary[3],
+            subject_primary[4],
+            subject_primary[5],
+            subject_primary[6],
+            subject_primary[7],
+            subject_role[0],
+            subject_role[1],
+            subject_role[2],
+            subject_role[3],
+            subject_role[4],
+            subject_role[5],
+            subject_role[6],
+            subject_role[7],
+            workspace_id[0],
+            workspace_id[1],
+            workspace_id[2],
+            workspace_id[3],
+            workspace_id[4],
+            workspace_id[5],
+            workspace_id[6],
+            workspace_id[7],
+            package_instance_id[0],
+            package_instance_id[1],
+            package_instance_id[2],
+            package_instance_id[3],
+            package_instance_id[4],
+            package_instance_id[5],
+            package_instance_id[6],
+            package_instance_id[7],
+            issuer_revision[0],
+            issuer_revision[1],
+            issuer_revision[2],
+            issuer_revision[3],
+            issuer_revision[4],
+            issuer_revision[5],
+            issuer_revision[6],
+            issuer_revision[7],
+        ]
+    }
+}
+
+/// Owned, authority-free representation of the exact bytes delivered by Endpoint Receive.
+/// Provider-local attachment handles are observations of already-published table entries; replaying
+/// these bytes never recreates an entry or a caller identity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReceivedInvocationEnvelope {
+    pub expects_reply: bool,
+    pub delegated: bool,
+    pub interface_revision: u32,
+    pub operation: OperationId,
+    pub inline_count: u8,
+    pub descriptor_word_count: u8,
+    pub attachment_count: u8,
+    pub delegation_depth: u8,
+    pub deadline: AbsoluteDeadline,
+    pub call_slot: u32,
+    pub call_generation: u32,
+    pub audit_trace_epoch: u32,
+    pub audit_trace_sequence: u64,
+    pub origin: ReceivedCallerIdentity,
+    pub current_sender: ReceivedCallerIdentity,
+    pub inline_words: [u64; MAX_INLINE_WORDS as usize],
+    pub descriptor_words: [u64; MAX_DESCRIPTOR_WORDS as usize],
+    pub attachments: [RawHandle; MAX_HANDLE_ATTACHMENTS as usize],
+}
+
+impl ReceivedInvocationEnvelope {
+    pub fn encoded_len(&self) -> Option<usize> {
+        if !self.is_well_formed() {
+            return None;
+        }
+        Some(
+            RECEIVED_INVOCATION_ENVELOPE_HEADER_BYTES
+                + self.inline_count as usize * 8
+                + self.descriptor_word_count as usize * 8
+                + self.attachment_count as usize * 8,
+        )
+    }
+
+    pub fn is_well_formed(&self) -> bool {
+        let structurally_valid = self.interface_revision != 0
+            && self.inline_count <= MAX_INLINE_WORDS
+            && self.descriptor_word_count as u16 <= MAX_DESCRIPTOR_WORDS
+            && self.attachment_count <= MAX_HANDLE_ATTACHMENTS
+            && self.call_generation != 0
+            && self.audit_trace_epoch != 0
+            && self.audit_trace_sequence != 0
+            && self.deadline.clock_epoch != 0
+            && self.deadline.is_well_formed()
+            && self.delegated == (self.delegation_depth != 0)
+            && self.origin.is_well_formed()
+            && self.current_sender.is_well_formed()
+            && self.inline_words[self.inline_count as usize..]
+                .iter()
+                .all(|word| *word == 0)
+            && self.descriptor_words[self.descriptor_word_count as usize..]
+                .iter()
+                .all(|word| *word == 0)
+            && self.attachments[self.attachment_count as usize..]
+                .iter()
+                .all(|handle| *handle == RawHandle::INVALID)
+            && self.attachments[..self.attachment_count as usize]
+                .iter()
+                .all(|handle| handle.decode().is_some());
+        if !structurally_valid {
+            return false;
+        }
+        for left in 0..self.attachment_count as usize {
+            for right in left + 1..self.attachment_count as usize {
+                if self.attachments[left] == self.attachments[right] {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    pub fn encode(&self, output: &mut [u8]) -> Result<usize, KernelStatus> {
+        let total = self.encoded_len().ok_or(KernelStatus::InvalidDescriptor)?;
+        if output.len() < total {
+            return Err(KernelStatus::InvalidUserBuffer);
+        }
+        output[..total].fill(0);
+        output[0..4].copy_from_slice(&RECEIVED_INVOCATION_ENVELOPE_REVISION.to_le_bytes());
+        output[4..6]
+            .copy_from_slice(&(RECEIVED_INVOCATION_ENVELOPE_HEADER_BYTES as u16).to_le_bytes());
+        let mut flags = 0u16;
+        if self.expects_reply {
+            flags |= RECEIVED_INVOCATION_EXPECTS_REPLY;
+        }
+        if self.delegated {
+            flags |= RECEIVED_INVOCATION_DELEGATED;
+        }
+        output[6..8].copy_from_slice(&flags.to_le_bytes());
+        output[8..12].copy_from_slice(&(total as u32).to_le_bytes());
+        output[12..16].copy_from_slice(&self.interface_revision.to_le_bytes());
+        output[16..20].copy_from_slice(&self.operation.0.to_le_bytes());
+        output[20] = self.inline_count;
+        output[21] = self.descriptor_word_count;
+        output[22] = self.attachment_count;
+        output[23] = self.delegation_depth;
+        output[28..32].copy_from_slice(&self.deadline.clock_epoch.to_le_bytes());
+        output[32..40].copy_from_slice(&self.deadline.ticks.to_le_bytes());
+        output[40..44].copy_from_slice(&self.call_slot.to_le_bytes());
+        output[44..48].copy_from_slice(&self.call_generation.to_le_bytes());
+        output[48..52].copy_from_slice(&self.audit_trace_epoch.to_le_bytes());
+        output[56..64].copy_from_slice(&self.audit_trace_sequence.to_le_bytes());
+        output[64..120].copy_from_slice(&self.origin.to_le_bytes());
+        output[120..176].copy_from_slice(&self.current_sender.to_le_bytes());
+        let mut cursor = RECEIVED_INVOCATION_ENVELOPE_HEADER_BYTES;
+        for word in &self.inline_words[..self.inline_count as usize] {
+            output[cursor..cursor + 8].copy_from_slice(&word.to_le_bytes());
+            cursor += 8;
+        }
+        for word in &self.descriptor_words[..self.descriptor_word_count as usize] {
+            output[cursor..cursor + 8].copy_from_slice(&word.to_le_bytes());
+            cursor += 8;
+        }
+        for handle in &self.attachments[..self.attachment_count as usize] {
+            output[cursor..cursor + 8].copy_from_slice(&handle.raw().to_le_bytes());
+            cursor += 8;
+        }
+        debug_assert_eq!(cursor, total);
+        Ok(total)
+    }
+
+    pub fn decode(input: &[u8]) -> Result<Self, KernelStatus> {
+        if input.len() < RECEIVED_INVOCATION_ENVELOPE_HEADER_BYTES
+            || input.len() > RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let u16_at = |offset: usize| u16::from_le_bytes([input[offset], input[offset + 1]]);
+        let u32_at = |offset: usize| {
+            u32::from_le_bytes([
+                input[offset],
+                input[offset + 1],
+                input[offset + 2],
+                input[offset + 3],
+            ])
+        };
+        let u64_at = |offset: usize| {
+            u64::from_le_bytes([
+                input[offset],
+                input[offset + 1],
+                input[offset + 2],
+                input[offset + 3],
+                input[offset + 4],
+                input[offset + 5],
+                input[offset + 6],
+                input[offset + 7],
+            ])
+        };
+        if u32_at(0) != RECEIVED_INVOCATION_ENVELOPE_REVISION
+            || u16_at(4) as usize != RECEIVED_INVOCATION_ENVELOPE_HEADER_BYTES
+            || u32_at(24) != 0
+            || u32_at(52) != 0
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let flags = u16_at(6);
+        if flags & !(RECEIVED_INVOCATION_EXPECTS_REPLY | RECEIVED_INVOCATION_DELEGATED) != 0 {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let total = u32_at(8) as usize;
+        if total != input.len() {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let inline_count = input[20];
+        let descriptor_word_count = input[21];
+        let attachment_count = input[22];
+        let expected = RECEIVED_INVOCATION_ENVELOPE_HEADER_BYTES
+            .checked_add(inline_count as usize * 8)
+            .and_then(|value| value.checked_add(descriptor_word_count as usize * 8))
+            .and_then(|value| value.checked_add(attachment_count as usize * 8))
+            .ok_or(KernelStatus::InvalidDescriptor)?;
+        if expected != total
+            || inline_count > MAX_INLINE_WORDS
+            || descriptor_word_count as u16 > MAX_DESCRIPTOR_WORDS
+            || attachment_count > MAX_HANDLE_ATTACHMENTS
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let mut origin_bytes = [0u8; ReceivedCallerIdentity::BYTE_LEN];
+        origin_bytes.copy_from_slice(&input[64..120]);
+        let mut sender_bytes = [0u8; ReceivedCallerIdentity::BYTE_LEN];
+        sender_bytes.copy_from_slice(&input[120..176]);
+        let origin = ReceivedCallerIdentity::from_le_bytes(origin_bytes)
+            .ok_or(KernelStatus::InvalidDescriptor)?;
+        let current_sender = ReceivedCallerIdentity::from_le_bytes(sender_bytes)
+            .ok_or(KernelStatus::InvalidDescriptor)?;
+        let mut inline_words = [0u64; MAX_INLINE_WORDS as usize];
+        let mut descriptor_words = [0u64; MAX_DESCRIPTOR_WORDS as usize];
+        let mut attachments = [RawHandle::INVALID; MAX_HANDLE_ATTACHMENTS as usize];
+        let mut cursor = RECEIVED_INVOCATION_ENVELOPE_HEADER_BYTES;
+        for word in &mut inline_words[..inline_count as usize] {
+            *word = u64_at(cursor);
+            cursor += 8;
+        }
+        for word in &mut descriptor_words[..descriptor_word_count as usize] {
+            *word = u64_at(cursor);
+            cursor += 8;
+        }
+        for handle in &mut attachments[..attachment_count as usize] {
+            *handle = RawHandle::from_raw_unchecked(u64_at(cursor));
+            cursor += 8;
+        }
+        let envelope = Self {
+            expects_reply: flags & RECEIVED_INVOCATION_EXPECTS_REPLY != 0,
+            delegated: flags & RECEIVED_INVOCATION_DELEGATED != 0,
+            interface_revision: u32_at(12),
+            operation: OperationId(u32_at(16)),
+            inline_count,
+            descriptor_word_count,
+            attachment_count,
+            delegation_depth: input[23],
+            deadline: AbsoluteDeadline::new(u64_at(32), u32_at(28)),
+            call_slot: u32_at(40),
+            call_generation: u32_at(44),
+            audit_trace_epoch: u32_at(48),
+            audit_trace_sequence: u64_at(56),
+            origin,
+            current_sender,
+            inline_words,
+            descriptor_words,
+            attachments,
+        };
+        if !envelope.is_well_formed() {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        Ok(envelope)
+    }
+}
+
 /// wait-many 中的固定 32-byte 目标记录。
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1374,6 +1816,25 @@ fn decode_cap_invoke(words: [u64; 7]) -> Result<DecodedKernelRequest, KernelStat
     // already an authenticated part of this register image and must not be ignored.
     let has_finite_deadline = deadline.clock_epoch != 0;
     match (target_parts.kind, control.operation()) {
+        (HandleType::Endpoint, ENDPOINT_OPERATION_RECEIVE)
+            if control.mode() == InvokeMode::Receive
+                && (control.inline_count() != 2
+                    || control.attachment_count() != 0
+                    || !has_finite_deadline
+                    || words[4] == 0
+                    || words[5] < RECEIVED_INVOCATION_ENVELOPE_HEADER_BYTES as u64
+                    || words[5] > RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES as u64
+                    || words[4].checked_add(words[5]).is_none()
+                    || descriptor != RawHandle::INVALID) =>
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        (HandleType::Endpoint, _)
+            if control.mode() == InvokeMode::Receive
+                && control.operation() != ENDPOINT_OPERATION_RECEIVE =>
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
         (HandleType::LaunchAuthority, LAUNCH_AUTHORITY_OPERATION_START_PREPARE)
             if control.mode() != InvokeMode::Blocking
                 || control.inline_count() != 0
@@ -2465,6 +2926,127 @@ mod tests {
         assert_eq!(
             decode_request(99, TrapRequestWords { words: [0; 7] }),
             Err(KernelStatus::UnknownKernelCall)
+        );
+    }
+
+    #[test]
+    fn endpoint_receive_requires_the_canonical_copyout_shape() {
+        let endpoint = RawHandle::new(7, 3, HandleType::Endpoint).unwrap();
+        let control =
+            CapInvokeControl::new(ENDPOINT_OPERATION_RECEIVE, InvokeMode::Receive, 2, 0).unwrap();
+        let canonical = TrapRequestWords {
+            words: [
+                endpoint.raw(),
+                control.raw(),
+                100,
+                4,
+                0x4000,
+                RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES as u64,
+                0,
+            ],
+        };
+        assert!(matches!(
+            decode_request(KernelCall::CapInvoke as u64, canonical),
+            Ok(DecodedKernelRequest::CapInvoke(_))
+        ));
+
+        let wrong_operation =
+            CapInvokeControl::new(OperationId(1), InvokeMode::Receive, 2, 0).unwrap();
+        let mut invalid = canonical;
+        invalid.words[1] = wrong_operation.raw();
+        assert_eq!(
+            decode_request(KernelCall::CapInvoke as u64, invalid),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        for (index, value) in [
+            (3, 0),
+            (4, 0),
+            (5, (RECEIVED_INVOCATION_ENVELOPE_HEADER_BYTES - 1) as u64),
+            (5, (RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES + 1) as u64),
+        ] {
+            let mut invalid = canonical;
+            invalid.words[index] = value;
+            assert_eq!(
+                decode_request(KernelCall::CapInvoke as u64, invalid),
+                Err(KernelStatus::InvalidDescriptor)
+            );
+        }
+    }
+
+    #[test]
+    fn received_invocation_envelope_round_trips_and_rejects_forged_identity_bytes() {
+        let origin = ReceivedCallerIdentity {
+            process_slot: 5,
+            process_generation: 7,
+            subject_kind: ReceivedSubjectKind::User,
+            issuer_kind: ReceivedIssuerKind::Assembler,
+            subject_primary: 11,
+            subject_role: 0,
+            workspace_id: 13,
+            package_instance_id: 17,
+            issuer_revision: 19,
+        };
+        let sender = ReceivedCallerIdentity {
+            process_slot: 23,
+            process_generation: 29,
+            subject_kind: ReceivedSubjectKind::BootRoot,
+            issuer_kind: ReceivedIssuerKind::BootServiceSet,
+            subject_primary: 31,
+            subject_role: 37,
+            workspace_id: 41,
+            package_instance_id: 43,
+            issuer_revision: 31,
+        };
+        let attachment = RawHandle::new(47, 53, HandleType::Buffer).unwrap();
+        let envelope = ReceivedInvocationEnvelope {
+            expects_reply: true,
+            delegated: true,
+            interface_revision: 3,
+            operation: OperationId(59),
+            inline_count: 2,
+            descriptor_word_count: 2,
+            attachment_count: 1,
+            delegation_depth: 1,
+            deadline: AbsoluteDeadline::new(61, 67),
+            call_slot: 71,
+            call_generation: 73,
+            audit_trace_epoch: 79,
+            audit_trace_sequence: 83,
+            origin,
+            current_sender: sender,
+            inline_words: [89, 97],
+            descriptor_words: {
+                let mut words = [0; MAX_DESCRIPTOR_WORDS as usize];
+                words[0] = 101;
+                words[1] = 103;
+                words
+            },
+            attachments: {
+                let mut handles = [RawHandle::INVALID; MAX_HANDLE_ATTACHMENTS as usize];
+                handles[0] = attachment;
+                handles
+            },
+        };
+        let mut bytes = [0xa5; RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES];
+        let len = envelope.encode(&mut bytes).unwrap();
+        assert_eq!(len, RECEIVED_INVOCATION_ENVELOPE_HEADER_BYTES + 40);
+        assert_eq!(
+            ReceivedInvocationEnvelope::decode(&bytes[..len]),
+            Ok(envelope)
+        );
+        assert!(bytes[len..].iter().all(|byte| *byte == 0xa5));
+
+        let mut malformed = bytes;
+        malformed[74] = 1;
+        assert_eq!(
+            ReceivedInvocationEnvelope::decode(&malformed[..len]),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        malformed = bytes;
+        malformed[6] |= 1 << 7;
+        assert_eq!(
+            ReceivedInvocationEnvelope::decode(&malformed[..len]),
+            Err(KernelStatus::InvalidDescriptor)
         );
     }
 }

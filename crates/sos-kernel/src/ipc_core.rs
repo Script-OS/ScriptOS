@@ -7,8 +7,8 @@
 
 use crate::capability::{
     abort_request_attachments, abort_result_attachments, commit_request_attachment_delivery,
-    commit_result_attachment_delivery, dispatch_cap_invoke, preflight_request_attachment_delivery,
-    preflight_result_attachment_delivery, prepare_request_attachments, prepare_result_attachments,
+    commit_result_attachment_delivery, dispatch_cap_invoke, preflight_result_attachment_delivery,
+    prepare_request_attachments, prepare_result_attachments, preview_request_attachment_delivery,
     publish_request_attachments, publish_result_attachments, read_invocation_descriptor,
     release_request_attachments, release_result_attachments, Capability, HandleTable, ObjectAccess,
     ObjectRef, TransferRequest,
@@ -251,6 +251,126 @@ pub enum ReceiveResult<const THREADS: usize> {
         status: KernelStatus,
         wakes: WakeBatch<THREADS>,
     },
+}
+
+fn received_caller_identity(
+    caller: crate::lifecycle::SealedCaller,
+) -> Result<shared::kernel_abi::ReceivedCallerIdentity, KernelStatus> {
+    let (subject_kind, subject_primary, subject_role) = match caller.subject {
+        crate::lifecycle::ExecutionSubject::User(user) => {
+            (shared::kernel_abi::ReceivedSubjectKind::User, user.raw(), 0)
+        }
+        crate::lifecycle::ExecutionSubject::BootRoot { generation, role } => (
+            shared::kernel_abi::ReceivedSubjectKind::BootRoot,
+            generation.raw(),
+            role.raw(),
+        ),
+    };
+    let (issuer_kind, issuer_revision) = match caller.issuer {
+        crate::lifecycle::PermitIssuer::Assembler { assembly } => (
+            shared::kernel_abi::ReceivedIssuerKind::Assembler,
+            assembly.raw(),
+        ),
+        crate::lifecycle::PermitIssuer::BootServiceSet { generation } => (
+            shared::kernel_abi::ReceivedIssuerKind::BootServiceSet,
+            generation.raw(),
+        ),
+    };
+    let identity = shared::kernel_abi::ReceivedCallerIdentity {
+        process_slot: caller.process.slot,
+        process_generation: caller.process.generation,
+        subject_kind,
+        issuer_kind,
+        subject_primary,
+        subject_role,
+        workspace_id: caller.workspace.raw(),
+        package_instance_id: caller.package_instance.raw(),
+        issuer_revision,
+    };
+    if identity.is_well_formed() {
+        Ok(identity)
+    } else {
+        Err(KernelStatus::InvalidDescriptor)
+    }
+}
+
+/// Build the exact immutable envelope before any Receive publication. `attachments` must come
+/// from `preview_request_attachment_delivery` while the same table/object gate is held.
+pub(crate) fn prepare_received_invocation_envelope(
+    expects_reply: bool,
+    call: CallId,
+    caller: ObjectRef,
+    context: CallContext,
+    request: InvocationRequest,
+    attachment_count: u8,
+    attachments: [RawHandle; MAX_HANDLE_ATTACHMENTS as usize],
+) -> Result<shared::kernel_abi::ReceivedInvocationEnvelope, KernelStatus> {
+    if call != context.call
+        || caller != context.current_sender.process
+        || attachment_count != request.attachment_count
+    {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+    let envelope = shared::kernel_abi::ReceivedInvocationEnvelope {
+        expects_reply,
+        delegated: context.delegation.depth != 0,
+        interface_revision: request.expected_interface_revision,
+        operation: request.operation,
+        inline_count: request.inline_count,
+        descriptor_word_count: request.descriptor_word_count,
+        attachment_count,
+        delegation_depth: context.delegation.depth,
+        deadline: shared::kernel_abi::AbsoluteDeadline::new(
+            context.deadline.ticks,
+            context.deadline.clock_epoch,
+        ),
+        call_slot: call.slot,
+        call_generation: call.generation,
+        audit_trace_epoch: context.audit_trace.clock_epoch,
+        audit_trace_sequence: context.audit_trace.sequence,
+        origin: received_caller_identity(context.origin)?,
+        current_sender: received_caller_identity(context.current_sender)?,
+        inline_words: request.inline,
+        descriptor_words: request.descriptor_words,
+        attachments,
+    };
+    if envelope.is_well_formed() {
+        Ok(envelope)
+    } else {
+        Err(KernelStatus::InvalidDescriptor)
+    }
+}
+
+/// Host postcondition adapter for the split Receive mechanism. Production cannot call this after
+/// delivery and then attempt fallible copyout; it must use the prepare helper above before FIFO
+/// mutation and keep the encoded fixed array under the short-pin permit.
+pub(crate) fn encode_received_invocation_envelope<const THREADS: usize>(
+    received: &ReceiveResult<THREADS>,
+    output: &mut [u8],
+) -> Result<usize, KernelStatus> {
+    let ReceiveResult::Delivered {
+        reply,
+        call,
+        caller,
+        context,
+        request,
+        attachment_count,
+        attachments,
+        ..
+    } = received
+    else {
+        return Err(KernelStatus::WouldBlock);
+    };
+    prepare_received_invocation_envelope(
+        *reply != RawHandle::INVALID,
+        *call,
+        *caller,
+        *context,
+        *request,
+        *attachment_count,
+        *attachments,
+    )?
+    .encode(output)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -860,23 +980,26 @@ impl<
         match request.control.mode() {
             InvokeMode::Blocking => trap_status(KernelStatus::UnsupportedOperation),
             InvokeMode::Receive => {
-                match self.receive(
-                    current_table,
-                    external_objects,
-                    request.target,
-                    current_process,
-                    now,
-                    minted_revocation(now),
-                ) {
-                    Ok(ReceiveResult::Delivered { reply, wakes, .. }) => trap_handle(reply, wakes),
-                    Ok(ReceiveResult::WouldBlock { wakes }) => {
-                        trap_status_with_wakes(KernelStatus::WouldBlock, wakes)
-                    }
-                    Ok(ReceiveResult::Failed { status, wakes }) => {
-                        trap_status_with_wakes(status, wakes)
-                    }
-                    Err(status) => trap_status(status),
+                if request.control.operation() != shared::kernel_abi::ENDPOINT_OPERATION_RECEIVE
+                    || request.control.inline_count() != 2
+                    || request.control.attachment_count() != 0
+                    || request.descriptor != RawHandle::INVALID
+                    || request.deadline.clock_epoch == 0
+                    || request.inline_words[0] == 0
+                    || request.inline_words[1]
+                        < shared::kernel_abi::RECEIVED_INVOCATION_ENVELOPE_HEADER_BYTES as u64
+                    || request.inline_words[1]
+                        > shared::kernel_abi::RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES as u64
+                    || request.inline_words[0]
+                        .checked_add(request.inline_words[1])
+                        .is_none()
+                {
+                    return trap_status(KernelStatus::InvalidDescriptor);
                 }
+                // The split host composite already returns every immutable delivery fact. The
+                // production Native route remains closed until an AddressSpace-backed short-pin
+                // sink can make copyout infallible after FIFO/handle publication.
+                trap_status(KernelStatus::UnsupportedOperation)
             }
             InvokeMode::Start | InvokeMode::Send => {
                 let capability =
@@ -1003,6 +1126,17 @@ impl<
         let descriptor_words = parsed.as_ref().map_or(&[][..], |value| value.words());
         let attachments = parsed.as_ref().map_or(&[][..], |value| value.attachments());
         let delegation_parent = parsed.as_ref().and_then(|value| value.delegation_parent());
+        // Send becomes terminal at the exact Receive delivery point and has no provider-owned
+        // Reply lifetime. A Borrow would therefore be revoked before the provider can execute its
+        // first instruction with the delivered handle. Reject the impossible lifetime instead of
+        // publishing a handle that is already stale on return.
+        if !expects_reply
+            && attachments
+                .iter()
+                .any(|attachment| attachment.mode == shared::kernel_abi::TransferMode::Borrow)
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
         if delegation_parent.is_some_and(|parent| {
             attachments
                 .iter()
@@ -1328,6 +1462,8 @@ impl<
                     invocation_authority.call_context(invocation)?,
                 )
             };
+            let mut attachments = [RawHandle::INVALID; MAX_HANDLE_ATTACHMENTS as usize];
+            let mut attachment_count = 0;
             if request.attachment_count != 0 {
                 let delivery_error = {
                     let objects = IpcObjectRouter {
@@ -1337,8 +1473,19 @@ impl<
                         waits: self.waits,
                         external: external_objects,
                     };
-                    preflight_request_attachment_delivery(provider_table, invocation, &objects, now)
-                        .err()
+                    match preview_request_attachment_delivery(
+                        provider_table,
+                        invocation,
+                        &mut attachments,
+                        &objects,
+                        now,
+                    ) {
+                        Ok(count) => {
+                            attachment_count = count as u8;
+                            None
+                        }
+                        Err(error) => Some(error),
+                    }
                 };
                 if let Some(error) = delivery_error {
                     wakes.extend(
@@ -1389,14 +1536,18 @@ impl<
             };
             debug_assert_eq!(received.invocation, invocation);
             wakes.extend(received.wakes);
-            let mut attachments = [RawHandle::INVALID; MAX_HANDLE_ATTACHMENTS as usize];
-            let attachment_count = if request.attachment_count == 0 {
-                0
-            } else {
-                commit_request_attachment_delivery(provider_table, invocation, &mut attachments)
-                    .expect("preflighted attachment delivery must commit without failure")
-                    as u8
-            };
+            if request.attachment_count != 0 {
+                let preview = attachments;
+                let committed = commit_request_attachment_delivery(
+                    provider_table,
+                    invocation,
+                    &mut attachments,
+                )
+                .expect("preflighted attachment delivery must commit without failure")
+                    as u8;
+                debug_assert_eq!(committed, attachment_count);
+                debug_assert_eq!(attachments, preview);
+            }
             debug_assert_eq!(attachment_count, request.attachment_count);
             InvocationAuthority::new(self.invocations, self.waits)
                 .mark_received(invocation, now)
@@ -2850,6 +3001,18 @@ mod tests {
                 RevocationStamp::new(40, 1),
             )
             .unwrap();
+        let mut envelope_bytes = [0u8; shared::kernel_abi::RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES];
+        let envelope_len =
+            encode_received_invocation_envelope(&received, &mut envelope_bytes).unwrap();
+        let envelope =
+            shared::kernel_abi::ReceivedInvocationEnvelope::decode(&envelope_bytes[..envelope_len])
+                .unwrap();
+        assert!(envelope.expects_reply);
+        assert_eq!(envelope.operation, OperationId(42));
+        assert_eq!(envelope.inline_words[0], 0xCAFE);
+        assert_eq!(envelope.origin.process_slot, caller.slot);
+        assert_eq!(envelope.origin.process_generation, caller.generation);
+        assert_eq!(envelope.current_sender, envelope.origin);
         let ReceiveResult::Delivered {
             reply,
             call,
@@ -4599,6 +4762,79 @@ mod tests {
     }
 
     #[test]
+    fn send_rejects_borrow_before_any_attachment_reservation() {
+        let mut endpoints = Endpoints::new();
+        let mut invocations = Invocations::new();
+        let mut replies = Replies::new();
+        let mut waits = Core::new();
+        let mut caller_table = Table::new();
+        let mut provider_table = Table::new();
+        let mut life = Life::new(crate::lifecycle::NoopPublication::new());
+        let caller = start_live(&mut life, 30);
+        let provider = start_live(&mut life, 31);
+        let (endpoint, _, _) = setup_endpoint(
+            &mut endpoints,
+            &mut waits,
+            &mut caller_table,
+            &mut provider_table,
+            provider,
+            &life,
+        );
+        let send_handle =
+            issue_send_handle(&mut endpoints, &mut waits, &mut caller_table, endpoint);
+        let revocation = RevocationStamp::new(50, 1);
+        let descriptor_object = object(HandleType::Buffer, 70);
+        let descriptor = caller_table
+            .issue(
+                descriptor_object,
+                grant(
+                    crate::capability::BUFFER_READ,
+                    Deadline::new(200, 1),
+                    revocation,
+                ),
+            )
+            .unwrap();
+        let borrowed = caller_table
+            .issue(
+                object(HandleType::Directory, 72),
+                grant(Rights::from_bits(1), Deadline::new(200, 1), revocation),
+            )
+            .unwrap();
+        let records = [attachment(
+            borrowed,
+            shared::kernel_abi::TransferMode::Borrow,
+        )];
+        let mut objects = AttachmentObjects::new(descriptor_object, &[0xBEEF], &records);
+        let caller_occupied = caller_table.occupied();
+        let provider_pending = provider_table.pending();
+        let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+
+        assert_eq!(
+            ipc.send(
+                &mut caller_table,
+                &mut provider_table,
+                &mut objects,
+                &AttachmentPolicy,
+                &life,
+                attached_invoke_request(caller, send_handle, 42, descriptor, 1),
+                Deadline::new(1, 1),
+            ),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        assert_eq!(caller_table.occupied(), caller_occupied);
+        assert_eq!(provider_table.pending(), provider_pending);
+        assert_eq!(objects.retains, 0);
+        assert!(caller_table
+            .resolve(borrowed, HandleType::Directory, Rights::from_bits(1))
+            .is_ok());
+        drop(ipc);
+        assert_eq!(
+            EndpointAuthority::new(&mut endpoints, &mut waits).queue_len(endpoint),
+            Ok(0)
+        );
+    }
+
+    #[test]
     fn send_queue_full_is_backpressure_and_does_not_drop() {
         let mut endpoints = Endpoints::new();
         let mut invocations = Invocations::new();
@@ -5165,8 +5401,27 @@ mod tests {
         }
     }
 
+    fn cap_receive_request(target: RawHandle) -> CapInvokeRequest {
+        CapInvokeRequest {
+            target,
+            control: CapInvokeControl::new(
+                shared::kernel_abi::ENDPOINT_OPERATION_RECEIVE,
+                InvokeMode::Receive,
+                2,
+                0,
+            )
+            .unwrap(),
+            deadline: AbsoluteDeadline::new(100, 1),
+            inline_words: [
+                0x4000,
+                shared::kernel_abi::RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES as u64,
+            ],
+            descriptor: RawHandle::INVALID,
+        }
+    }
+
     #[test]
-    fn cap_invoke_start_receive_and_send_are_typed_endpoint_operations() {
+    fn cap_invoke_start_and_send_are_typed_while_receive_copyout_stays_closed() {
         let mut endpoints = Endpoints::new();
         let mut invocations = Invocations::new();
         let mut replies = Replies::new();
@@ -5216,7 +5471,7 @@ mod tests {
         );
         assert_eq!(
             consumer_receive.result.words[0],
-            KernelStatus::OperationDenied as u64
+            KernelStatus::InvalidDescriptor as u64
         );
 
         let words = TrapRequestWords {
@@ -5258,11 +5513,26 @@ mod tests {
             &Policy,
             &life,
             provider,
-            cap_request(provider_endpoint, InvokeMode::Receive, 0xCAFE),
+            cap_receive_request(provider_endpoint),
             Deadline::new(2, 1),
         );
-        assert_eq!(received.result.words[0], KernelStatus::Success as u64);
-        let reply = RawHandle::from_raw_unchecked(received.result.words[1]);
+        assert_eq!(
+            received.result.words[0],
+            KernelStatus::UnsupportedOperation as u64
+        );
+        let ReceiveResult::Delivered { reply, .. } = ipc
+            .receive(
+                &mut provider_table,
+                &mut objects,
+                provider_endpoint,
+                provider,
+                Deadline::new(2, 1),
+                RevocationStamp::new(40, 41),
+            )
+            .unwrap()
+        else {
+            panic!("split host Receive must still expose the internal delivery mechanism")
+        };
         assert_ne!(reply, RawHandle::INVALID);
         ipc.reply(
             &mut provider_table,
@@ -5300,11 +5570,27 @@ mod tests {
             &Policy,
             &life,
             provider,
-            cap_request(provider_endpoint, InvokeMode::Receive, 0xCAFE),
+            cap_receive_request(provider_endpoint),
             Deadline::new(4, 1),
         );
-        assert_eq!(send_received.result.words[0], KernelStatus::Success as u64);
-        assert_eq!(send_received.result.words[1], 0);
+        assert_eq!(
+            send_received.result.words[0],
+            KernelStatus::UnsupportedOperation as u64
+        );
+        let ReceiveResult::Delivered { reply, .. } = ipc
+            .receive(
+                &mut provider_table,
+                &mut objects,
+                provider_endpoint,
+                provider,
+                Deadline::new(4, 1),
+                RevocationStamp::new(40, 42),
+            )
+            .unwrap()
+        else {
+            panic!("split host Receive must deliver the queued Send")
+        };
+        assert_eq!(reply, RawHandle::INVALID);
 
         let closed = ipc.cap_invoke(
             &mut caller_table,
